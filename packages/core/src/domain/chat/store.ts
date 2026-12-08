@@ -909,6 +909,36 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
+  /** [filelog M2 规则 1 修订] 整体替换服务端已知的待确认层；本地乐观气泡按身份保留——
+   *  已登记、未隐藏、未出现在新持久层 id 集 / 别名值集 / 新待确认层的旧气泡放回（消息体
+   *  仍在旧待确认层）。编辑重发 / 排队气泡不再被重拉快照抹掉，直到其确认（规则 2 清登记）
+   *  或同 key 定稿（规则 3 解除隐藏）到达。instance 变化（runtime 重启）清空登记。 */
+  function applySnapshotPendingWithLocalBubbles(
+    st: SessionFoldState,
+    snapshot: HistorySnapshot,
+    persistent: Map<number, Message>,
+    instanceChanged: boolean,
+  ): void {
+    const oldPending = st.pending
+    st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    if (instanceChanged) {
+      st.localUser.clear()
+      return
+    }
+    const persistentIds = new Set([...persistent.values()].map((message) => message.id))
+    const aliasValues = new Set(st.aliases.values())
+    for (const [key, entry] of [...st.localUser]) {
+      if (entry.masked) continue
+      if (persistentIds.has(key) || aliasValues.has(key) || st.pending.has(key)) continue
+      const body = oldPending.get(key)
+      if (body === undefined) {
+        st.localUser.delete(key) // 无体可放回：登记残留（理论不可达，防御清理）
+        continue
+      }
+      st.pending.set(key, body)
+    }
+  }
+
   function applyFileLogSnapshot(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
     const st = getFoldState(sessionId)
     if (snapshot.prepend === true) {
@@ -937,28 +967,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.windowStartOrdinal = windowStartOrdinal
     st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
-    // [filelog M2 规则 1 修订] 整体替换服务端已知的待确认层；本地乐观气泡按身份保留——
-    // 已登记、未隐藏、未出现在新持久层 id 集 / 别名值集 / 新待确认层的旧气泡放回（消息体
-    // 仍在旧待确认层）。编辑重发 / 排队气泡不再被重拉快照抹掉，直到其确认（规则 2 清登记）
-    // 或同 key 定稿（规则 3 解除隐藏）到达。
-    const oldPending = st.pending
-    st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
-    if (instanceChanged) {
-      st.localUser.clear()
-    } else {
-      const persistentIds = new Set([...persistent.values()].map((message) => message.id))
-      const aliasValues = new Set(st.aliases.values())
-      for (const [key, entry] of [...st.localUser]) {
-        if (entry.masked) continue
-        if (persistentIds.has(key) || aliasValues.has(key) || st.pending.has(key)) continue
-        const body = oldPending.get(key)
-        if (body === undefined) {
-          st.localUser.delete(key) // 无体可放回：登记残留（理论不可达，防御清理）
-          continue
-        }
-        st.pending.set(key, body)
-      }
-    }
+    applySnapshotPendingWithLocalBubbles(st, snapshot, persistent, instanceChanged)
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
     const state = resolveSnapshotInflightState(inflight)
     applySnapshotInflightMessages(st, inflight, state)
@@ -2376,6 +2385,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * - plain 分区（mock 传输 / 纯投影消费方）：气泡住投影数组——按 id 移除该条 + 清本地登记
    *   （无折叠簿记，不做折叠重建——plain 投影不含折叠层，误重建会清空分区）。
    */
+  /** 按 id / piEntryId 双身份命中即从层中删除（返回是否有变化）。待确认层与在途层共用
+   *  同一命中语义（removeLocalUserMessage 的两层扫描单点）。 */
+  function deleteByIdentityFrom(layer: Map<string, Message>, messageId: string): boolean {
+    let changed = false
+    for (const [key, message] of [...layer]) {
+      if (message.id === messageId || (message.piEntryId !== undefined && message.piEntryId === messageId)) {
+        layer.delete(key)
+        changed = true
+      }
+    }
+    return changed
+  }
+
   function removeLocalUserMessage(sessionId: string, messageId: string, mode: 'mask' | 'delete' = 'mask'): void {
     const st = foldStates.get(sessionId)
     const filelog = st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)
@@ -2386,7 +2408,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       if (st !== undefined) st.localUser.delete(messageId)
       return
     }
-    let changed = false
+    let localRemoved = false
     const localEntry = st.localUser.get(messageId)
     if (localEntry !== undefined) {
       if (mode === 'mask') localEntry.masked = true
@@ -2394,21 +2416,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         st.localUser.delete(messageId)
         st.pending.delete(messageId)
       }
-      changed = true
+      localRemoved = true
     }
-    for (const [key, message] of [...st.pending]) {
-      if (message.id === messageId || (message.piEntryId !== undefined && message.piEntryId === messageId)) {
-        st.pending.delete(key)
-        changed = true
-      }
-    }
-    for (const [key, message] of [...st.inflightMessages]) {
-      if (message.id === messageId || (message.piEntryId !== undefined && message.piEntryId === messageId)) {
-        st.inflightMessages.delete(key)
-        changed = true
-      }
-    }
-    if (changed) rebuildFileLogProjection(sessionId, st)
+    const removedPending = deleteByIdentityFrom(st.pending, messageId)
+    const removedInflight = deleteByIdentityFrom(st.inflightMessages, messageId)
+    if (localRemoved || removedPending || removedInflight) rebuildFileLogProjection(sessionId, st)
   }
 
   /** 截断 session 消息到 messageId（编辑重发用）。filelog 分区转调本地乐观气泡移除

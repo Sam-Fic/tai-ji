@@ -12,6 +12,7 @@
  * 纯契约层验证；runtime 读取编排（history-reader）与 renderer 消费点引用同一类型定义。
  */
 import { describe, it, expect, expectTypeOf } from 'vitest'
+import { isResyncReason } from '../protocol'
 import type { ChatLogNoticeDiagnostics, ClientMessageMap, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType } from '../protocol'
 // 跨包可达性：index.ts 对 protocol.ts 是显式 allowlist（非 export *），协议联合经包根
 // 入口 re-export（ServerMessageType 在 allowlist 内）——下游消费方按同形状导入。
@@ -99,5 +100,21 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       | `message.${'compactionSummary'}`
     expectTypeOf<Extract<ServerMessageType, RetiredChatFrame>>().toEqualTypeOf<never>()
     expectTypeOf<Extract<ServerMessageTypeFromRoot, RetiredChatFrame>>().toEqualTypeOf<never>()
+  })
+})
+
+describe('isResyncReason 值域判别（chat-log T-c：runtime 归一入口）', () => {
+  it('七值词表成员逐一放行（与 ResyncReason 类型值域一一对应，少放行 = 合法路径被归一 unspecified）', () => {
+    const members: readonly ResyncReason[] = ['switch-back', 'switch-in', 'reconnect', 'runtime-restart', 'load-more', 'revoke', 'unspecified']
+    for (const value of members) expect(isResyncReason(value)).toBe(true)
+  })
+
+  it('词表外字符串 / 非串 → false（runtime 归一 unspecified，不透传不拒帧）', () => {
+    expect(isResyncReason('reconnect ')).toBe(false)
+    expect(isResyncReason('RECONNECT')).toBe(false)
+    expect(isResyncReason('')).toBe(false)
+    expect(isResyncReason(42)).toBe(false)
+    expect(isResyncReason(null)).toBe(false)
+    expect(isResyncReason(undefined)).toBe(false)
   })
 })

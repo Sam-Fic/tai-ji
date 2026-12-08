@@ -1,4 +1,5 @@
 import { useTurnElapsed } from '../composables/useTurnElapsed';
+import { useTurnViewport } from '../composables/useTurnViewport';
 import { mockChatProvide } from './helpers';
 import { deriveTurnAggregates, turnStableId, type MessageTurn, type TurnAggregates } from '@taiji/core/domain/chat';
 import type { Message } from '@taiji/shared';
@@ -7,7 +8,7 @@ import { mount } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, nextTick, ref, type Ref } from 'vue';
+import { defineComponent, h, nextTick, ref, type Ref } from 'vue';
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 
 // ======================================================================
@@ -1141,6 +1142,66 @@ describe('useTurnElapsed 完成收起回调退役（C3）', () => {
   it('签名双参收敛：不再暴露任何收起回调面（返回集 = elapsed/startedAt/endedAt/isLive/generatedTokens）', () => {
     const { wrapper, exposed } = mountElapsed(() => ({ startedAt: T0, endedAt: 0, generatedTokens: 0 }), ref(true))
     expect(Object.keys(exposed).sort()).toEqual(['elapsed', 'endedAt', 'generatedTokens', 'isLive', 'startedAt'])
+    wrapper.unmount()
+  })
+})
+
+// ======================================================================
+// ← turn-viewport.test.ts
+// ======================================================================
+
+class MockIntersectionObserver {
+  static instances: MockIntersectionObserver[] = []
+  readonly observed: Element[] = []
+  disconnected = false
+  constructor(readonly callback: IntersectionObserverCallback) {
+    MockIntersectionObserver.instances.push(this)
+  }
+  observe(el: Element): void { this.observed.push(el) }
+  disconnect(): void { this.disconnected = true }
+  emit(isIntersecting: boolean): void {
+    const target = this.observed[0]
+    this.callback([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+  }
+}
+
+function viewportFixture() {
+  return defineComponent({
+    setup() {
+      const { root, offscreen } = useTurnViewport()
+      return () => h('div', { ref: root, class: offscreen.value ? 'turn-offscreen' : '' }, 'turn')
+    },
+  })
+}
+
+describe('useTurnViewport', () => {
+  afterEach(() => { vi.unstubAllGlobals(); MockIntersectionObserver.instances = [] })
+
+  it('按 IntersectionObserver 事实标记屏外并在视口内恢复，卸载断开观察', async () => {
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+    const wrapper = mount(viewportFixture())
+    await nextTick()
+    const observer = MockIntersectionObserver.instances[0]
+    expect(observer.observed).toEqual([wrapper.element])
+    expect(wrapper.classes()).not.toContain('turn-offscreen')
+
+    observer.emit(false)
+    await nextTick()
+    expect(wrapper.classes()).toContain('turn-offscreen')
+
+    observer.emit(true)
+    await nextTick()
+    expect(wrapper.classes()).not.toContain('turn-offscreen')
+
+    wrapper.unmount()
+    expect(observer.disconnected).toBe(true)
+  })
+
+  it('无 IntersectionObserver 时保持可见，不回退轮询或滚动猜测', () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const wrapper = mount(viewportFixture())
+    expect(wrapper.text()).toBe('turn')
+    expect(wrapper.classes()).not.toContain('turn-offscreen')
     wrapper.unmount()
   })
 })

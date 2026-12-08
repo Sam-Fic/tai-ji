@@ -22,13 +22,18 @@ import {
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
   decodeNewlineEscapes,
+  joinBlockChunks,
+  overrideSubagentDirectiveDisplay,
   parseBgNotifyDetails,
   parseManagedSessionNotify,
+  parseQuotaWatchFinishedNotify,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
   parseWorkflowResultNotify,
   resolveNoticeDisplay,
+  subagentDirectiveRowVisible,
 } from '../message'
+import type { Message } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
   it('四成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息；第四成员 quota-watch:finished = provider-aggregation 守望唤醒，contracts/quota-watch__finished isCompleteNotify 登记，2026-12-07 quota-watch trunk）', () => {
@@ -335,5 +340,116 @@ describe('schema-driven notification consumers', () => {
     expect(parseWorkflowResultNotify({ runId: 'r', reason: 'future', __gui__: {} })).toEqual({ runId: 'r', outcome: 'neutral' })
     expect(parseManagedSessionNotify({ notifyId: 'n', status: 'completed' })).toEqual({ notifyId: 'n', outcome: 'success' })
     expect(parseManagedSessionNotify({ notifyId: '', status: 'completed' })).toBeNull()
+  })
+})
+
+describe('overrideSubagentDirectiveDisplay（filelog 确认路径 display 覆写单点，m1）', () => {
+  const directiveDetails = { subagentId: 'rec-1', slug: 'build', direction: 'user' }
+
+  function messageOf(over: Record<string, unknown>): Message {
+    return {
+      id: 'm1',
+      role: 'system',
+      content: '看一下构建结果',
+      status: 'complete',
+      timestamp: 1,
+      display: false,
+      ...over,
+    } as Message
+  }
+
+  it('customType 命中且载荷可解析 → display 覆写 true，其余字段原样透传（新对象）', () => {
+    const m = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE, details: directiveDetails })
+    const out = overrideSubagentDirectiveDisplay(m)
+    expect(out).not.toBe(m)
+    expect(out.display).toBe(true)
+    expect(out.id).toBe('m1')
+    expect(out.content).toBe('看一下构建结果')
+    expect(out.details).toEqual(directiveDetails)
+  })
+
+  it('customType 不命中 → 原样返回（同引用，非定向消息零拷贝透传）', () => {
+    const m = messageOf({ customType: 'quota-watch:finished', details: {} })
+    expect(overrideSubagentDirectiveDisplay(m)).toBe(m)
+  })
+
+  it('customType 命中但载荷畸形（缺 subagentId / details 缺失）→ 原样返回（畸形降级隐藏，不覆写）', () => {
+    const malformed = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE, details: { slug: 'build' } })
+    expect(overrideSubagentDirectiveDisplay(malformed)).toBe(malformed)
+    expect(malformed.display).toBe(false)
+    const noDetails = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE })
+    expect(overrideSubagentDirectiveDisplay(noDetails)).toBe(noDetails)
+  })
+
+  it('subagentDirectiveRowVisible 与覆写同判别：载荷可解析 true / 畸形 false', () => {
+    expect(subagentDirectiveRowVisible(directiveDetails)).toBe(true)
+    expect(subagentDirectiveRowVisible(undefined)).toBe(false)
+    expect(subagentDirectiveRowVisible(null)).toBe(false)
+    expect(subagentDirectiveRowVisible({ subagentId: 'rec-1' })).toBe(false)
+    expect(subagentDirectiveRowVisible({ subagentId: 'rec-1', slug: 'build', direction: 'agent' })).toBe(false)
+  })
+})
+
+describe('joinBlockChunks（分块链表唯一 join 出口，chat-log perf-batch）', () => {
+  it('undefined = 无链表（闭合块 / 权威体直写形态）→ 空串', () => {
+    expect(joinBlockChunks(undefined)).toBe('')
+  })
+
+  it('chunks 各段顺序拼接；len 是块内绝对长度（偏移门控锚），不参与拼接', () => {
+    expect(joinBlockChunks({ chunks: ['ab', 'cd'], len: 4 })).toBe('abcd')
+    expect(joinBlockChunks({ chunks: [], len: 0 })).toBe('')
+  })
+})
+
+describe('parseQuotaWatchFinishedNotify（quota-watch:finished 三态解析，契约 = quota-watch__finished）', () => {
+  const base = {
+    sessionId: 'sess-1',
+    providerId: 'kimi',
+    reason: 'recovered',
+    untilMs: null,
+    expectedResetAt: null,
+    fiveHour: null,
+  }
+
+  it('词表内 reason → 三态映射（recovered/deadline=success、terminated=neutral、其余四值=failed）+ reason 原值透传', () => {
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'recovered' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'success', reason: 'recovered',
+    })
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'deadline' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'success', reason: 'deadline',
+    })
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'terminated' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral', reason: 'terminated',
+    })
+    for (const failed of ['first-query-failed', 'poll-failed', 'no-window', 'no-result'] as const) {
+      expect(parseQuotaWatchFinishedNotify({ ...base, reason: failed })?.outcome).toBe('failed')
+    }
+  })
+
+  it('reason 缺失 → 记录级中性（outcome neutral、无 reason），不静默当成功', () => {
+    expect(parseQuotaWatchFinishedNotify({
+      sessionId: base.sessionId, providerId: base.providerId, untilMs: null, expectedResetAt: null, fiveHour: null,
+    })).toEqual({ sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral' })
+  })
+
+  it('reason 词表外 → 与缺失同路：记录级中性（outcome neutral、无 reason），不猜不拒帧', () => {
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'mystery' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral',
+    })
+  })
+
+  it('身份不可得（sessionId / providerId 缺失或空串）→ null（消费侧落消息级中性）', () => {
+    expect(parseQuotaWatchFinishedNotify({
+      providerId: base.providerId, reason: base.reason, untilMs: null, expectedResetAt: null, fiveHour: null,
+    })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ ...base, sessionId: '' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ ...base, providerId: '' })).toBeNull()
+  })
+
+  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+    expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify('nope')).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(42)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify([{ ...base }])).toBeNull()
   })
 })

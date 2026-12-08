@@ -9,6 +9,7 @@
  * 4. 聚合块键稳定性（AX1 两方向）+ v-memo deps 完整性（S-3 非末位成员翻转）
  * 5. [actions-anchor] 操作栏插槽只挂 trace 末单元为正文的块
  * 6. 正文颜色逐消息派生（chat-flow-text-color D1）
+ * 7. 变更集卡归属接线：工具轮 fileChanges 卡渲染、末轮无字段不渲染
  *
  * 用真实 flattenTurnBlocks / splitProcessSegments（RC-1，不 mock core）。
  * 并入计数摘要行 / 接管态（展开全部）已随 D1/D9 退役，旧窗口切片断言组随之删除；
@@ -1123,5 +1124,52 @@ describe('chat-flow-v2 G9 长叶: 切换行序锚边界', () => {
     expect(blocks[1].attributes()['data-testid']).toBe('turn-switch-notice')
     expect(blocks[2].text()).toContain('第二段')
     expect(blocks[3].text()).toContain('已切换模型')
+  })
+})
+
+// ======================================================================
+// ← turn-changeset.test.ts
+// ======================================================================
+
+describe('Turn 变更集卡归属', () => {
+  const CS_SID = 'turn-changeset-session'
+
+  it('工具轮 assistant 带 fileChanges、末轮 assistant 无字段时仍渲染卡片', () => {
+    const turn: MessageTurn = {
+      index: 1,
+      user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW },
+      assistants: [
+        {
+          id: 'a-tool',
+          role: 'assistant',
+          content: '工具轮',
+          status: 'complete',
+          timestamp: NOW,
+          fileChanges: [{ filePath: 'a.ts', status: 'modified', addLines: 2, delLines: 1 }],
+        },
+        { id: 'a-final', role: 'assistant', content: '最终回复', status: 'complete', timestamp: NOW + 1 },
+      ],
+      isStreaming: false,
+      hasFoldable: false,
+    }
+    const wrapper = mount(Turn, {
+      props: { turn, sessionId: CS_SID, isLastTurn: false },
+      global: {
+        provide: mockChatProvide({ isExpanded: () => false }),
+        stubs: {
+          UserBubble: true,
+          TurnMeta: true,
+          TurnSummary: true,
+          ChangeSetCard: {
+            props: ['fileChanges', 'status', 'sessionId'],
+            template: '<div data-testid="change-set-card">{{ fileChanges.length }}:{{ sessionId }}</div>',
+          },
+          MarkdownRenderer: { props: ['content'], template: '<div>{{ content }}</div>' },
+        },
+      },
+    })
+    const card = wrapper.find('[data-testid="change-set-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.text()).toBe(`1:${CS_SID}`)
   })
 })

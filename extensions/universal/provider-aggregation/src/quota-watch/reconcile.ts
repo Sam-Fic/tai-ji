@@ -99,6 +99,27 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
   return isWatchResultFile(result) && (result.reason === 'recovered' || result.reason === 'deadline')
 }
 
+/** 盘上结果归属判定：结果可读且四项身份全等才算本次守望的结果；残留 / 无文件按无结果处理。 */
+function claimWatchResult(result: WatchResultFile | null, state: WatchStateFile): WatchResultFile | null {
+  return result !== null && watchResultBelongsTo(result, state) ? result : null
+}
+
+/** 终态记录的对账分支（running 前置检查已过）：delivered 守门员 + 未送达补投面。 */
+function planTerminalReconcile(state: WatchStateFile, facts: ReconcileFacts): ReconcilePlan {
+  if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
+  const unclaimed = claimWatchResult(facts.result, state)
+  if (unclaimed !== null) {
+    // stopped + terminated：取消语义已由 /quota-wait stop 命令回执交付，补投
+    // 「等待失败」消息会与回执矛盾——mark-delivered 计划，编排侧落盘收口；
+    // stopped + recovered/deadline 的竞态唤醒补送面保留。
+    if (state.status === 'stopped' && unclaimed.reason === 'terminated') {
+      return { action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' }
+    }
+    return { action: 'redeliver', result: unclaimed }
+  }
+  return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
+}
+
 /**
  * 对账决策表（design.md「守望状态机」RECONCILE 行的入口预筛）：
  * - 无记录 → skip；
@@ -117,25 +138,12 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
  */
 export function planReconcile(state: WatchStateFile | null, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
   if (state === null) return { action: 'skip', why: 'no-watch-record' }
-  if (state.status !== 'running') {
-    if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
-    const unclaimed = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
-    if (unclaimed !== null) {
-      // stopped + terminated：取消语义已由 /quota-wait stop 命令回执交付，补投
-      // 「等待失败」消息会与回执矛盾——mark-delivered 计划，编排侧落盘收口；
-      // stopped + recovered/deadline 的竞态唤醒补送面保留。
-      if (state.status === 'stopped' && unclaimed.reason === 'terminated') {
-        return { action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' }
-      }
-      return { action: 'redeliver', result: unclaimed }
-    }
-    return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
-  }
+  if (state.status !== 'running') return planTerminalReconcile(state, facts)
   if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }
   const identity = classifyWatchPid(state, facts.probe)
   if (identity === 'alive-matching') return { action: 'in-flight', why: 'foreign-watch-in-flight' }
   // 身份不符的盘上结果 = 残留：既不能当本次结果补送，也不能把它的内容交给失败消息
-  const result = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
+  const result = claimWatchResult(facts.result, state)
   if (isDeliverableResult(result)) return { action: 'deliver-finish', result }
   if (mode === 'settle-edge' && result === null) return { action: 'skip', why: 'edge-requires-result' }
   return { action: 'deliver-fail', result }
