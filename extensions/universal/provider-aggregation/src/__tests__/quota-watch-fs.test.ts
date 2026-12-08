@@ -399,23 +399,24 @@ describe('守望注册表装配（overlay 三畸形） / buildQuotaPresetView', 
     expect(changed.fingerprint).not.toBeNull()
     expect(changed.fingerprint).not.toBe(outcome.fingerprint)
 
-    // 坏 JSON → 无指纹（无可比基准，帧不带字段，CLI 不比对）
+    // 坏 JSON → 缺席哨兵指纹（rr2-3：帧恒带字段，CLI 恒比对；不再是无指纹不比对）
     writeFileSync(overlay, 'not json {{{', 'utf8')
     const after = readOverlaySectionWithFingerprint(dataDir, (m) => warns.push(m))
-    expect(after.fingerprint).toBeNull()
+    expect(after.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+    expect(after.fingerprint).not.toBe(outcome.fingerprint)
     expect(after.degrade).toBe('invalid-json')
     expect(warns.some((m) => m.includes('not valid JSON'))).toBe(true)
   })
 
-  it('overlay 缺失 / 非常规文件 → 无指纹（帧不带该字段，CLI 不比对）（card-08-1）', () => {
+  it('overlay 缺失 / 非常规文件 → 缺席哨兵指纹（rr2-3：帧恒带该字段，CLI 恒比对）（card-08-1）', () => {
     const absent = readOverlaySectionWithFingerprint(makeDataDir(), () => {})
-    expect(absent.fingerprint).toBeNull()
+    expect(absent.fingerprint).toMatch(/^[0-9a-f]{16}$/)
     expect(absent.section).toBeNull()
 
     const dataDir = makeDataDir()
     mkdirSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), { recursive: true })
     const outcome = readOverlaySectionWithFingerprint(dataDir, () => {})
-    expect(outcome.fingerprint).toBeNull()
+    expect(outcome.fingerprint).toBe(absent.fingerprint)
   })
 })
 
@@ -701,10 +702,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('守望 CLI overlay 写盘纯度（c
     }), 'utf8')
 
     const stateDir = join(workDir, 'ext-sessions', 'purity-sess', 'quota-watch')
+    // rr2-3：CLI 恒比对指纹——直跑帧带上与 arm 同源的读点指纹（同一份 overlay）
+    const overlayFingerprint = readOverlaySectionWithFingerprint(workDir, () => {}).fingerprint
     const frame = {
       version: 1, sessionId: 'purity-sess', providerId: 'purity-prov',
       fetcherId: 'purity-fetcher', dataDir: workDir,
       credential: 'bearer-cred', authKind: 'api-key', stateDir,
+      overlayFingerprint,
       startedAtMs: Date.now(),
       untilMs: Date.now() + 1500,
       pollIntervalMs: 200,

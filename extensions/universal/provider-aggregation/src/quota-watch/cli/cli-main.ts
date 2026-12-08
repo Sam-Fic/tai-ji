@@ -14,9 +14,9 @@
  * 注册表自建（对比二选定）：启动时经 watch-registry 单源读帧里 dataDir 指向的
  * overlay 文件（与 runtime 同一份、过同一个域 guard），调能力层同一个纯函数
  * buildQuotaFetcherRegistry 构建注册表，按 fetcherId 取实现；overlay 各畸形分因告警
- * 一行后回退纯基线；帧带 overlayFingerprint 时与本次读出的数据段归一化指纹比对，
- * 不一致 = 帧不可执行（退出码 2 不写结果文件，rr-2——凭据按 arm 时刻解析、注册表
- * 按 CLI 时刻读取，两者不是同一版配置时凭据不得按未校验的配置发出；扩展侧分流
+ * 一行后回退纯基线；与本次读出的数据段归一化指纹（缺席/降级 = 缺席哨兵值，rr2-3）
+ * 恒比对，不一致 = 帧不可执行（退出码 2 不写结果文件，rr-2——凭据按 arm 时刻解析、
+ * 注册表按 CLI 时刻读取，两者不是同一版配置时凭据不得按未校验的配置发出；扩展侧分流
  * 「fetcher 配置可能已变化，请重新执行 /quota-wait」，重跑按新配置重新解析凭据）；
  * fetcherId 不在注册表 = 帧不可执行（退出码 2，不写结果文件）。
  *
@@ -500,9 +500,10 @@ async function main(): Promise<void> {
   // 帧不可执行（rr-2）：overlay 在 arm 之后被改写（runtime 热刷新窗口）或此刻损坏——
   // 帧里的凭据按 arm 时刻的配置解析，与本次读出的注册表不是同一版，不得照常发出。
   // 退出码 2、不写结果文件；扩展侧按退出码 2 分流「fetcher 配置可能已变化，请重新
-  // 执行 /quota-wait」（重跑按新配置重新解析凭据）。arm 时 overlay 缺席/畸形则帧无
-  // 指纹字段，无可比基准，不比对。
-  if (frame.overlayFingerprint !== undefined && frame.overlayFingerprint !== fingerprint) {
+  // 执行 /quota-wait」（重跑按新配置重新解析凭据）。比对恒执行（rr2-3）：arm 时刻
+  // 缺席/畸形的帧带缺席哨兵值，与 CLI 时刻任何不同读结论（含缺席 vs 有效、有效 vs
+  // 缺席、缺字段）都判不一致——缺口只堵一半时凭据仍会按未经 arm 校验的配置外发。
+  if (frame.overlayFingerprint !== fingerprint) {
     process.stderr.write(`${exit2Marker('fingerprint-mismatch')} overlay changed between arm and CLI start — re-run /quota-wait (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }

@@ -30,6 +30,8 @@ import {
   OPENDESIGN_FETCHER_ID,
   ensureStagedCli,
   opendesignBody,
+  OVERLAY_ABSENT_FINGERPRINT,
+  overlayFingerprintOfSection,
   setupCliDataDir,
   startMockQuotaServer,
   waitFor,
@@ -165,6 +167,9 @@ const frame = {
   credential: config.credential ?? 'e2e-mock-key',
   authKind: config.authKind ?? 'api-key',
   stateDir,
+  // rr2-3：CLI 恒比对指纹——写了 overlay 带数据段指纹，未写带缺席哨兵（与 CLI 时刻
+  // 读结论一致；算错会失配退出，自显为红）
+  overlayFingerprint: cliData.section !== null ? overlayFingerprintOfSection(cliData.section) : OVERLAY_ABSENT_FINGERPRINT,
   ...(config.params !== undefined ? { params: config.params } : {}),
   ...(config.frame ?? {}),
 }

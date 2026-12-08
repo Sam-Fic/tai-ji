@@ -346,9 +346,10 @@ export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输�
   fetcherId: string
   credential: string
   authKind: WatchAuthKind
-  /** arm 时刻 overlay 内容指纹（sha256 前 16 hex；undefined = overlay 缺席/畸形无可比
-   * 基准，帧不带该字段——card-01-2 / card-05-3 / card-08-1）。 */
-  overlayFingerprint?: string
+  /** arm 时刻 overlay 内容指纹（恒为 16 位小写 hex：健康读 = 归一化数据段指纹，缺席/
+   * 畸形/形状被拒 = 缺席哨兵值——rr2-3 帧恒带该字段，CLI 恒比对；card-01-2 / card-05-3 /
+   * card-08-1）。 */
+  overlayFingerprint: string
 }
 
 /**
@@ -373,7 +374,7 @@ export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null =
     stateDir,
     startedAtMs: input.startedAtMs,
     ...(input.untilMs !== null ? { untilMs: input.untilMs } : {}),
-    ...(input.overlayFingerprint !== undefined ? { overlayFingerprint: input.overlayFingerprint } : {}),
+    overlayFingerprint: input.overlayFingerprint,
     pollIntervalMs: Math.floor(clampToRange(QUOTA_WATCH_POLL_INTERVAL_MS, FRAME_POLL_INTERVAL_MIN_MS, FRAME_POLL_INTERVAL_MAX_MS)),
     resetBufferMs: clampToRange(QUOTA_WATCH_RESET_BUFFER_MS, 0, FRAME_RESET_BUFFER_MAX_MS),
     maxConsecutiveFailures: Math.floor(clampToRange(QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES, 1, FRAME_MAX_CONSECUTIVE_FAILURES_MAX)),
@@ -581,9 +582,9 @@ export class QuotaWatchService {
         launch,
         target: target.target,
         untilMs,
-        // arm 时刻 overlay 数据段指纹（card-01-2 / card-05-3 / card-08-1）；overlay
-        // 缺席/畸形/形状被拒 = null → undefined（帧不带该字段，CLI 无可比基准不比对）
-        overlayFingerprint: overlay.fingerprint ?? undefined,
+        // arm 时刻 overlay 指纹（card-01-2 / card-05-3 / card-08-1）：健康读 = 数据段
+        // 归一化指纹，缺席/畸形/形状被拒 = 缺席哨兵值（rr2-3 帧恒带该字段，CLI 恒比对）
+        overlayFingerprint: overlay.fingerprint,
       }
     } catch (err) {
       return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`) }

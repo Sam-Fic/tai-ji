@@ -2248,10 +2248,25 @@ describe('帧 overlay 指纹（card-01-2 / card-05-3 / card-08-1）', () => {
     expect(isWatchFrame(frame)).toBe(true)
   })
 
-  it('指纹缺席（overlay 缺席/畸形）→ 帧无该字段，guard 仍通过', () => {
-    const frame = buildWatchFrame(frameInput(), dataDir)
-    expect('overlayFingerprint' in frame).toBe(false)
-    expect(isWatchFrame(frame)).toBe(true)
+  it('指纹恒带（rr2-3）：overlay 缺席/畸形 → 帧带缺席哨兵指纹（16 位 hex），guard 通过且与有效指纹可判不一致', () => {
+    // rr2-3 之前该形态帧无字段、CLI 跳过比对（有意留下的单向缺口）——改为恒带哨兵值
+    const absentDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-fp-'))
+    const healthyDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-fp-healthy-'))
+    try {
+      const absent = readOverlaySectionWithFingerprint(absentDir, () => {})
+      const frame = buildWatchFrame(frameInput(absent.fingerprint), dataDir)
+      expect(frame.overlayFingerprint).toMatch(/^[0-9a-f]{16}$/)
+      expect(isWatchFrame(frame)).toBe(true)
+      // 哨兵值与任何有效数据段指纹可比对：CLI 时刻 overlay 变有效 → 不一致 → 帧不可执行
+      mkdirSync(join(healthyDir, 'remote-config'), { recursive: true })
+      writeFileSync(join(healthyDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({ version: 1, fetchers: {} }), 'utf8')
+      const healthy = readOverlaySectionWithFingerprint(healthyDir, () => {})
+      expect(healthy.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+      expect(healthy.fingerprint).not.toBe(absent.fingerprint)
+    } finally {
+      rmSync(absentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(healthyDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 
   it('指纹形态畸形（长度错 / 非 hex / 大写）→ guard 拒绝（比对基准不可被污染）', () => {

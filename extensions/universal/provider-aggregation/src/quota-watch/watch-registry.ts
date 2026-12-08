@@ -14,7 +14,9 @@
  * overlayFingerprint，CLI 读后比对，不一致按「帧不可执行」退出码 2 结束（rr-2——
  * 凭据按 arm 时刻解析、注册表按 CLI 时刻读取，两者不是同一版配置时凭据不得按未
  * 校验的配置发出）；指纹对归一化数据段计算（rr-2：信封 checkedAt 变化不再触发误报，
- * arm 与 CLI 同一函数同一基准）。本读点是 overlay 的唯一读取点（rr-5 单读改造）：
+ * arm 与 CLI 同一函数同一基准），缺席/降级各形态写缺席哨兵值（rr2-3：帧恒带指纹
+ * 字段、CLI 恒比对，双向状态转移都拦得住）。本读点是 overlay 的唯一读取点（rr-5
+ * 单读改造）：
  * 注册表段与 presets 视图（fetcher-view.buildQuotaPresetView）都从一次读的产物派生，
  * fetchers 段畸形连坐 presets 一并回退基线，与 runtime 单处读点行为对齐（rr-12）。
  * 基线只读包内存量（@taiji/quota-fetchers 编译期 import），本模块零基线副本；手写
@@ -63,13 +65,13 @@ export function overlayDegradeWarnMessage(kind: OverlayDegradeKind, detail?: str
   }
 }
 
-/** overlay 读结论：覆盖段（null = 覆盖缺席或连坐拒用）+ 同一次读出数据段的归一化指纹
- * （null = 无可比基准——缺席/非常规/读失败/不是合法 JSON/形状不合法形态，分因告警已
- * 各自落行，帧不带指纹字段）+ 本次读的降级分因（null = 数据段健康在场；rr-5 的
- * no-fetcher 回执按它分流「overlay 文件坏了」还是「provider 没配置」）。 */
+/** overlay 读结论：覆盖段（null = 覆盖缺席或连坐拒用）+ 同一次读的指纹（恒为 16 位
+ * hex——健康读 = 归一化数据段指纹，缺席/降级 = 缺席哨兵值，rr2-3：帧恒带指纹字段，
+ * CLI 恒比对）+ 本次读的降级分因（null = 数据段健康在场；rr-5 的 no-fetcher 回执按
+ * 它分流「overlay 文件坏了」还是「provider 没配置」）。 */
 export interface OverlayReadOutcome {
   section: QuotaFetchersRemoteConfig | null
-  fingerprint: string | null
+  fingerprint: string
   degrade: OverlayDegradeKind | null
 }
 
@@ -89,6 +91,18 @@ function canonicalJson(value: unknown): string {
 function overlayFingerprintOf(section: unknown): string {
   return createHash('sha256').update(canonicalJson(section), 'utf8').digest('hex').slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
 }
+
+/**
+ * 覆盖缺席/降级的指纹哨兵（rr2-3）：对字面量 no-overlay 做与数据段同样的哈希——
+ * 确定性 16 位小写 hex，形态与有效指纹同表（帧 guard 单表不改）。缺席、非常规、读
+ * 失败、非法 JSON、形状被拒五种读结论同值：它们的注册表语义同为纯基线（哨兵相等 =
+ * 两次读都按基线执行，一致）；与任何有效数据段指纹相同 = SHA-256 碰撞，概率可忽略。
+ * rr2-3 之前 arm 对这些形态不写指纹字段、CLI 跳过比对，凭据按未经 arm 校验的配置
+ * 外发；恒带指纹后两个方向的状态转移（arm 有效→CLI 坏 / arm 坏→CLI 有效）都落进
+ * 同一道比对。
+ */
+const OVERLAY_ABSENT_SENTINEL_SOURCE = 'no-overlay'
+const OVERLAY_ABSENT_FINGERPRINT = createHash('sha256').update(OVERLAY_ABSENT_SENTINEL_SOURCE, 'utf8').digest('hex').slice(0, FRAME_OVERLAY_FINGERPRINT_CHARS)
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -131,34 +145,34 @@ export function readOverlaySectionWithFingerprint(dataDir: string, warn: Registr
   const probe = probeReadableFile(path)
   if (probe.kind === 'absent') {
     warn(overlayDegradeWarnMessage('absent'))
-    return { section: null, fingerprint: null, degrade: 'absent' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'absent' }
   }
   if (probe.kind === 'irregular') {
     warn(overlayDegradeWarnMessage('irregular', probe.description))
-    return { section: null, fingerprint: null, degrade: 'irregular' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'irregular' }
   }
   if (probe.kind === 'failed') {
     warn(overlayDegradeWarnMessage('unreadable', overlayReadFailureDetail(probe.error)))
-    return { section: null, fingerprint: null, degrade: 'unreadable' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'unreadable' }
   }
   let raw: string
   try {
     raw = readFileSync(path, 'utf8')
   } catch (err) {
     warn(overlayDegradeWarnMessage('unreadable', overlayReadFailureDetail(err)))
-    return { section: null, fingerprint: null, degrade: 'unreadable' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'unreadable' }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
     warn(overlayDegradeWarnMessage('invalid-json'))
-    return { section: null, fingerprint: null, degrade: 'invalid-json' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'invalid-json' }
   }
   const section = overlaySectionOf(parsed)
   if (section === null) {
     warn(overlayDegradeWarnMessage('shape'))
-    return { section: null, fingerprint: null, degrade: 'shape' }
+    return { section: null, fingerprint: OVERLAY_ABSENT_FINGERPRINT, degrade: 'shape' }
   }
   return { section, fingerprint: overlayFingerprintOf(section), degrade: null }
 }
