@@ -5,8 +5,10 @@
  *
  * [HISTORICAL] 背景（2026-07-27 预存 bug）：chokidar v4 移除 native fsevents 绑定，macOS 上
  * 退化为纯 Node fs.watch，对「新建子目录 / 新文件」事件不可靠（nodejs/node#52601），实测触发率
- * ~40%（flaky）。2026-08-28 复测该缺陷在当前 Node 不再复现，默认走原生事件（无 polling 降级）——
- * 本测试随之成为原生事件路径的回归检查，正是它要防的场景。
+ * ~40%（flaky）。2026-08-28 复测该缺陷在当前 Node 不再复现，曾改走原生事件；2026-12-08
+ * dev-merge 质量门证伪（coverage 插桩 + 3 worker 满并行跑全套件时 W5a/W5b 双双 12s 零事件、
+ * 其余 9787 用例全绿；隔离跑亚秒级全绿）——实现改回 darwin 轮询（skill-registry.ts
+ * WATCH_OPTIONS），本测试继续作为「新建子目录必触发 rescan」契约的回归检查。
  *
  * 本文件不 mock chokidar（顶层的 vi.mock('chokidar') 仅作用于 skill-registry.test.ts 同文件作用域，
  * 独立 test 文件默认走真实 chokidar），用真实磁盘 + 跨进程 spawn 创建 skill 子目录，验证 onChange 被触发。
@@ -103,10 +105,11 @@ describe.skipIf(
       reg.onChange(e => events.push({ scope: e.scope, affectedSessionIds: e.affectedSessionIds }))
 
       // 等 watcher 建立监听的确定性信号 = chokidar 'ready' 事件（初始扫描完成 + 底层
-      // fs.watch 全部建立）——ready 后创建的文件必然触发事件。
+      // 监听全部建立：darwin 轮询 = 首轮 stat 扫描完成，非 darwin = fs.watch 句柄挂载完成）
+      // ——ready 后创建的文件必然被后续轮询窗 / 原生事件捕获。
       // [HISTORICAL] 原 300ms 墙钟余量源自 polling 时代的 first-tick baseline 竞态
-      // （新建文件若先于 first-tick 落盘会被 baseline 吞掉）；原生事件路径无此竞态，
-      // 'ready' 是建立监听完成的事件化形态，不再依赖墙钟余量。
+      // （新建文件若先于 first-tick 落盘会被 baseline 吞掉）；'ready' 之后落盘的变更
+      // 不存在 baseline 竞态，无需墙钟余量。
       const globalWatcher = (reg as unknown as { globalWatcher: FSWatcher | null }).globalWatcher
       expect(globalWatcher, 'global watcher should be attached by initGlobal').not.toBeNull()
       await new Promise<void>((resolve, reject) => {
@@ -117,7 +120,8 @@ describe.skipIf(
       // 跨进程新建 skill 子目录（不经 settings，模拟用户直接磁盘操作）
       createSkillSubdir(skillDir, 'new-skill-w5a')
 
-      // 等 watcher 触发（原生事件驱动，亚秒级）；上界 WATCH_DETECT_DEADLINE_MS（CI 抖动缓冲）
+        // 等 watcher 触发（darwin 轮询：interval + debounce 上界 ~1.8s；非 darwin 原生事件亚秒级）
+        // 上界 WATCH_DETECT_DEADLINE_MS（CI 抖动缓冲）
       await vi.waitFor(() => {
         expect(events.length).toBeGreaterThan(0)
       }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 200 })

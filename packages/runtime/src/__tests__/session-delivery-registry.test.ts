@@ -25,6 +25,7 @@ import {
 } from '../services/session/session-delivery-registry.js'
 import type { IManagedSessionView } from '../services/session/types.js'
 import { applySessionOccupancyTransition } from '../services/session/event-interpreter.js'
+import { publishSkillNotices } from '../services/session/skill-notice-publisher.js'
 import type { IPiEngine } from '../services/ports/pi-engine.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { ServerMessage } from '@taiji/shared'
@@ -1385,5 +1386,66 @@ describe('error turn 收尾竞态：响应后 occupancy 写点退役（error-tur
 
     expect(h.promptCalls.length).toBeGreaterThanOrEqual(2) // 重试达成
     expect(h.view.occupancy?.turn).toBe('dispatching') // 响应处理完仍保持（无响应后写点）
+  })
+})
+
+// ════════════════ 来源: skill-notice-publisher.test.ts（dev-merge 质量门并簇；本文件被测的
+// session-delivery-registry 是 publishSkillNotices 的生产消费方，line 1082 受理终局广播链）════════════════
+// clientUuid 标记提取口径（dmg-r1-16 回归）：发送侧把权威标记尾附在文本末尾（core useChat 经
+// shared markerLiteral），正文里的粘贴字面标记在前——提取取**末个**匹配，与 host-internals
+// msg-id-mapper 的 extractClientUuid 同口径；取首个会把内联提示行锚到粘贴 uuid。
+const PASTED_UUID = '11111111-1111-4111-8111-111111111111'
+const PUBLISH_AUTH_UUID = '22222222-2222-4222-8222-222222222222'
+
+const PUBLISH_NOTICES: SkillNotice[] = [{ reason: 'skill_missing', skills: ['ghost'] }]
+
+interface PublishedFrame { // oe-exempt:20261208:test:测试内 mock bus 发布帧捕获夹具形状（makePublishBus 与断言辅助函数共用）
+  type: string
+  payload?: { clientUuid?: string; details?: { clientUuid?: string } }
+}
+
+function makePublishBus(): { published: PublishedFrame[]; bus: IMessageBus } {
+  const published: PublishedFrame[] = []
+  const bus = {
+    publish: (_sessionId: string, frame: PublishedFrame) => {
+      published.push(frame)
+    },
+  } as unknown as IMessageBus
+  return { published, bus }
+}
+
+function liveAndRecordClientUuids(published: PublishedFrame[]): { live?: string; record?: string } {
+  return {
+    live: published.find((frame) => frame.type === 'session.skillNotice')?.payload?.clientUuid,
+    record: published.find((frame) => frame.type === 'message.notice')?.payload?.details?.clientUuid,
+  }
+}
+
+describe('publishSkillNotices clientUuid 标记提取', () => {
+  it('正文粘贴 u- 形态字面标记时，两条发布腿都锚定末个（权威尾附）标记', () => {
+    const { published, bus } = makePublishBus()
+    const sentText = `正文 <!--taiji:msg:u-${PASTED_UUID}-->\n<!--taiji:msg:${PUBLISH_AUTH_UUID}-->`
+    publishSkillNotices(bus, 's1', sentText, PUBLISH_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({
+      live: `u-${PUBLISH_AUTH_UUID}`,
+      record: `u-${PUBLISH_AUTH_UUID}`,
+    })
+  })
+
+  it('仅权威标记时与原口径一致（裸 uuid 归一为 u-<uuid>）', () => {
+    const { published, bus } = makePublishBus()
+    publishSkillNotices(bus, 's1', `正文\n<!--taiji:msg:${PUBLISH_AUTH_UUID}-->`, PUBLISH_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({
+      live: `u-${PUBLISH_AUTH_UUID}`,
+      record: `u-${PUBLISH_AUTH_UUID}`,
+    })
+  })
+
+  it('无 uuid 标记时 clientUuid 缺省（无气泡可锚定）', () => {
+    const { published, bus } = makePublishBus()
+    publishSkillNotices(bus, 's1', '纯文本', PUBLISH_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({ live: undefined, record: undefined })
+    expect('clientUuid' in (published.find((frame) => frame.type === 'session.skillNotice')?.payload ?? {}))
+      .toBe(false)
   })
 })

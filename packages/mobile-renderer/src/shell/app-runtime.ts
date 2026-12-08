@@ -42,8 +42,11 @@ import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scope
 import { createComposerInjectionStore } from '@taiji/core/domain/composer/context'
 // 队列编辑锚定判定（chat-flow-consistency D6：单锚定不变式 core 下沉，桌面 composer-shell 同源）
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
-// [filelog M2-a] 快照元数据/窗口归一单源（refreshHistoryAfterGap 消费）
-import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat'
+// [filelog M2-a] 快照元数据/窗口归一单源（refreshHistoryAfterGap 消费）。
+// 走 truncated-window 子路径而非 domain/chat barrel：本模块被 composer.test / app-runtime.test
+// 等渲染层测试装载，barrel 会把整个 chat domain（effects/registry、changeset、chunk-processor…）
+// 拖进每个测试文件的模块图（dev-merge 质量门 CPU 棘轮 2026-12-08：顶层 import 装载开销排查项）。
+import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat/truncated-window'
 import { showErrorBar } from './error-bar'
 import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
