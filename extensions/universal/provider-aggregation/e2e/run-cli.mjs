@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * run-cli.mjs —— 守望 CLI 直跑探针（C1-C6 + 枝内边界；真进程层：staged 产物 + 本地
- * mock 额度服务，零 pi 进程）。入参帧经 stdin 管道写入（读后保持打开），场景：
+ * mock 额度服务，零 pi 进程）。入参帧经 stdin 管道写入（读后保持打开），帧形态 =
+ * fetcherId + dataDir（watch-registry 枝；CLI 按帧 dataDir 读 overlay 过域 guard 构建
+ * 注册表后按 fetcherId 取实现），场景：
  *   recover            首查高已用、第二次低已用 → pct-drop 恢复退出（C1）
  *   no-window          应答无 5h 窗口字段 → exit 5（C2）
  *   first-query-failed 首查 401 → exit 3 + unauthorized + 恢复指引（C3）
@@ -14,17 +16,24 @@
  *   host-gone-until    无宿主 + 显式长 until → 守到 min(重置+缓冲, until) 的前者
  *   terminated-early   首查在途收 SIGTERM → 等 in-flight 落定后 terminated 收尾，不多发查询
  *   terminated-give-up 放弃阈值轮的失败查询在途收 SIGTERM → terminated 收尾，不改判 poll-failed（M1 回归）
+ * watch-registry 枝新增（W2 / W6）：
+ *   opendesign         fetcherId=opendesign 走手写实现（mock 先九成后一成）→ 恢复退出
+ *   unknown-fetcher    fetcherId 不在注册表 → exit 2 且不写结果文件
  * 断言面：进程退出码、result.json 字段、watch.log 标记行。
  */
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  OPENDESIGN_FETCHER_ID,
   ensureStagedCli,
+  opendesignBody,
+  setupCliDataDir,
   startMockQuotaServer,
   waitFor,
+  WATCH_FETCHER_ID,
   windowBody,
 } from './lib/harness.mjs'
 
@@ -107,37 +116,62 @@ const scenarios = {
     signalDuringQueryIndex: 3,
     expect: { exit: 0, reason: 'terminated', polledRounds: 2 },
   },
+  // ── watch-registry 枝新增（W2 / W6：按 fetcherId 走注册表） ─────────
+  opendesign: {
+    // 手写实现（常驻注册表，overlay 无需声明）：opendesign 线形态先九成后一成 →
+    // pct-drop 恢复退出（W2）
+    responses: [{ body: opendesignBody(90, 600_000) }, { body: opendesignBody(10, 500_000) }],
+    fetcherId: OPENDESIGN_FETCHER_ID,
+    // opendesign 无覆盖写入：手写实现来自能力层包，dataDir 里 remote-config 文件缺席
+    // = 纯基线 ⊕ 手写注册表（顺带覆盖「overlay 缺失回退纯基线」的直跑面）
+    noOverlay: true,
+    authKind: 'cookie',
+    credential: 'e2e-fake-cookie=1; session=e2e',
+    frame: { pollIntervalMs: 250, resetBufferMs: 300 },
+    expect: { exit: 0, reason: 'recovered', signal: 'pct-drop' },
+  },
+  'unknown-fetcher': {
+    // fetcherId 不在注册表 = 帧不可执行：exit 2 且不写结果文件（W6）。不写 overlay
+    // ——覆盖写进注册表会让 id 变为在册，注册表缺席面必须来自纯基线 ⊕ 手写
+    responses: [],
+    fetcherId: 'no-such-fetcher',
+    noOverlay: true,
+    expect: { exit: 2, noResult: true },
+  },
 }
 
 const config = scenarios[scenario]
 if (config === undefined) {
-  console.error(`unknown scenario: ${scenario}（recover / no-window / first-query-failed / poll-failed / host-gone / terminated / bad-frame / no-reset-no-until / host-gone-until / terminated-early / terminated-give-up）`)
+  console.error(`unknown scenario: ${scenario}（recover / no-window / first-query-failed / poll-failed / host-gone / terminated / bad-frame / no-reset-no-until / host-gone-until / terminated-early / terminated-give-up / opendesign / unknown-fetcher）`)
   process.exit(1)
 }
 
 // CLI 直跑不需要 taiji 数据目录面（状态目录即入参帧 stateDir），但沿 mkdtemp 纪律建独立目录
 const stateDir = mkdtempSync(join(tmpdir(), 'quota-watch-cli-e2e-'))
 const mock = await startMockQuotaServer(config.responses)
-const fetchers = config.fetcherOverride ?? {
-  label: 'E2E Mock Quota',
-  auth: ['api-key'],
-  credential: 'bearer',
-  requests: [{ name: 'main', url: `http://127.0.0.1:${mock.port}/quota` }],
-  windows: [
-    { slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } },
-  ],
-}
-writeFileSync(join(stateDir, 'fetcher-used.json'), JSON.stringify(fetchers))
+// 注册表数据源（新帧形态）：声明式场景 overlay 写 mock fetcher（fetcherId 入帧）；
+// opendesign 场景不写（手写实现常驻注册表，dataDir 无 overlay 文件 = 纯基线 ⊕ 手写）
+const cliData = setupCliDataDir(mock.port, {
+  ...(config.fetcherId !== undefined ? { fetcherId: config.fetcherId } : {}),
+  skipOverlay: config.noOverlay === true,
+})
 
 const frame = {
   version: 1,
   sessionId: 'e2e-cli-session',
   providerId: 'e2e-quota-provider',
-  fetcher: fetchers,
-  credential: 'e2e-mock-key',
-  authKind: 'api-key',
+  fetcherId: config.fetcherId ?? WATCH_FETCHER_ID,
+  dataDir: cliData.dataDir,
+  credential: config.credential ?? 'e2e-mock-key',
+  authKind: config.authKind ?? 'api-key',
   stateDir,
+  ...(config.params !== undefined ? { params: config.params } : {}),
   ...(config.frame ?? {}),
+}
+if (config.fetcherId === OPENDESIGN_FETCHER_ID) {
+  // 手写 opendesign 的资源维度参数：workspaceUrl 指向本地 mock（acceptance 公共约定，
+  // 不访问外网不用真实凭据）
+  frame.params = { workspaceUrl: `http://127.0.0.1:${mock.port}/opendesign` }
 }
 
 const child = spawn(process.execPath, [cli], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -210,4 +244,5 @@ if (!logText.includes('polledRounds') && result?.polledRounds === undefined && c
 console.log(`[e2e] run-cli ${scenario}: PASS`)
 mock.close()
 rmSync(stateDir, { recursive: true, force: true })
+cliData.cleanup()
 process.exit(0)

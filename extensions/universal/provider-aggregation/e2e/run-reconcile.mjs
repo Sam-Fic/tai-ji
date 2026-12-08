@@ -7,6 +7,7 @@
  *                        → stop 不发信号、按已结束收尾、该进程仍存活（bystander-alive）
  *   host-exit            L5：守望运行中 SIGKILL 宿主 pi → 子进程不被带走（stdin EOF 转
  *                        无宿主收尾），守到窗口时刻以 deadline 结束留结果
+ *   host-exit-opendesign W5：同 host-exit，守望对象是 opendesign provider（手写实现）
  *   redeliver            L6：结果就绪但宿主在投递前退出 → 重启后同会话 session_start
  *                        对账补送唤醒消息（--session-id 固定会话身份，重启同会话）
  *   redeliver-idempotent L7：已投递结果再经历一次重启对账 → 唤醒消息总数仍为 1
@@ -24,7 +25,9 @@ import { join } from 'node:path'
 
 import {
   ensureStagedCli,
+  opendesignBody,
   REPO_ROOT,
+  setupOpendesignWatchDataDir,
   setupWatchDataDir,
   startMockQuotaServer,
   waitFor,
@@ -118,10 +121,10 @@ async function armWatch(pi, args) {
   assert(res.success !== false, `arm failed: ${res.error}\nstderr=${pi.state.stderrBuf.slice(0, 800)}`)
 }
 
-/** 公共前奏：mock + 隔离数据目录 + 临时会话目录。 */
-async function beginSession(scenarioName, responses) {
+/** 公共前奏：mock + 隔离数据目录 + 临时会话目录（fixture 定制守望对象数据面）。 */
+async function beginSession(scenarioName, responses, fixture = null) {
   const mock = await startMockQuotaServer(responses)
-  const { dataDir } = setupWatchDataDir(mock.port)
+  const { dataDir } = fixture !== null ? fixture(mock.port) : setupWatchDataDir(mock.port)
   const sessionDir = mkdtempSync(join(tmpdir(), `quota-watch-${scenarioName}-sessions-`))
   return { mock, dataDir, sessionDir }
 }
@@ -202,14 +205,31 @@ async function runPidReuse() {
 
 // ── L5：宿主退出（子进程不被带走，守到 deadline 留结果） ──────────────────────
 
-async function runHostExit() {
-  const { mock, dataDir, sessionDir } = await beginSession('host-exit', [{ body: windowBody(95, 600_000) }])
-  const sessionId = 'e2e-lifecycle-host-exit'
+/** host-exit 场景装配：声明式缺省 / opendesign（手写实现守望对象，W5）。 */
+const HOST_EXIT_VARIANTS = {
+  'host-exit': {
+    responses: [{ body: windowBody(95, 600_000) }],
+    sessionId: 'e2e-lifecycle-host-exit',
+    armArgs: 'e2e-quota-provider +8s',
+    fixture: null,
+  },
+  'host-exit-opendesign': {
+    responses: [{ body: opendesignBody(95, 600_000) }],
+    sessionId: 'e2e-lifecycle-host-exit-opendesign',
+    armArgs: 'e2e-opendesign-provider +8s',
+    fixture: (port) => setupOpendesignWatchDataDir(port),
+  },
+}
+
+async function runHostExit(variantName = 'host-exit') {
+  const variant = HOST_EXIT_VARIANTS[variantName]
+  const { mock, dataDir, sessionDir } = await beginSession(variantName, variant.responses, variant.fixture)
+  const sessionId = variant.sessionId
   const watchDir = watchDirOf(dataDir, sessionId)
   const pi = startPiRpc({ sessionDir, dataDir, sessionId })
 
   try {
-    await armWatch(pi, 'e2e-quota-provider +8s')
+    await armWatch(pi, variant.armArgs)
     await waitFor(() => existsSync(join(watchDir, 'watch.json')), 15000, 'watch.json created')
     const cliPid = readJson(join(watchDir, 'watch.json')).pid
     assert(pidAlive(cliPid), 'setup: watch child not alive')
@@ -231,11 +251,11 @@ async function runHostExit() {
     const result = readJson(join(watchDir, 'result.json'))
     const stateStillRunning = readJson(join(watchDir, 'watch.json')).status === 'running'
 
-    console.log(`scenario=host-exit reason=${result.reason} child-outlives-host=${childOutlives ? 1 : 0} state-left-running=${stateStillRunning ? 1 : 0}`)
+    console.log(`scenario=${variantName} reason=${result.reason} child-outlives-host=${childOutlives ? 1 : 0} state-left-running=${stateStillRunning ? 1 : 0}`)
     assert(result.reason === 'deadline', `expected reason=deadline, got ${result.reason}`)
     assert(childOutlives, 'child-outlives-host: watch child died with the host')
     assert(stateStillRunning, 'state-left-running: watch.json should stay running (no host to drive CHILD_EXIT)')
-    console.log('[e2e] run-reconcile host-exit: PASS')
+    console.log(`[e2e] run-reconcile ${variantName}: PASS`)
   } finally {
     teardown({ mocks: [mock], processes: [pi.child], dirs: [dataDir, sessionDir] })
   }
@@ -357,7 +377,8 @@ async function runDeadNoResult() {
 
 const SCENARIO_RUNNERS = {
   'pid-reuse': runPidReuse,
-  'host-exit': runHostExit,
+  'host-exit': () => runHostExit('host-exit'),
+  'host-exit-opendesign': () => runHostExit('host-exit-opendesign'),
   'redeliver': () => runRedeliver({}),
   'redeliver-idempotent': runRedeliverIdempotent,
   'dead-no-result': runDeadNoResult,
@@ -366,7 +387,7 @@ const SCENARIO_RUNNERS = {
 
 const runner = SCENARIO_RUNNERS[scenario]
 if (runner === undefined) {
-  console.error(`unknown scenario: ${scenario}（pid-reuse / host-exit / redeliver / redeliver-idempotent / dead-no-result / port-fallback）`)
+  console.error(`unknown scenario: ${scenario}（pid-reuse / host-exit / host-exit-opendesign / redeliver / redeliver-idempotent / dead-no-result / port-fallback）`)
   process.exit(1)
 }
 await ensureStagedCli()

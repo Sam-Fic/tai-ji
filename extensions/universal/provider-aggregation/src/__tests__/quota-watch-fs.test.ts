@@ -3,7 +3,7 @@
  * 覆盖面（coverage-gate 增量面的 fs 适配半边——纯函数半边在 quota-watch.test.ts）：
  *  - provider-quota-config：providers.json quota 窄面读取（缺失/损坏/无条目/字段全集/表）
  *  - fetcher-resolve：models.json provider 信息窄面（缺失/损坏/条目收窄）
- *  - fetcher-view：基线 ⊕ 远程覆盖合并视图与 preset 视图（信封形态/损坏回退/缺席回退）
+ *  - watch-registry：overlay 三畸形（缺失/坏 JSON/形状不合法）回退纯基线并告警 + preset 视图
  *  - cli-path：CLI 产物路径双形态探测（bundle 同目录 / 仓库根 staged 树 / 双缺 null）
  *  - watch-store 写侧与名额占位生命周期（原子写权限位 / slot acquire-busy-回收-release /
  *    stop 占位判定 / 旧结果清理 / 日志句柄打开 / 结果文件读取守卫）
@@ -18,9 +18,10 @@ import { describe, expect, it } from 'vitest'
 import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import { resolveQuotaWatchCliPath } from '../quota-watch/cli-path.ts'
-import { buildFetcherConfigView, buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
+import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
 import { readProviderInfoTable } from '../quota-watch/fetcher-resolve.ts'
 import { readProviderQuotaConfig, readProviderQuotaTable } from '../quota-watch/provider-quota-config.ts'
+import { buildWatchRegistry } from '../quota-watch/watch-registry.ts'
 import {
   acquireArmSlot,
   clearWatchResult,
@@ -149,39 +150,83 @@ describe('readProviderInfoTable：models.json provider 信息窄面', () => {
   })
 })
 
-// ── fetcher-view：基线 ⊕ 远程覆盖（fs 适配半边） ─────────────────────────
+// ── watch-registry：overlay 三畸形回退纯基线并告警（fs 适配半边） ─────────
 
-describe('buildFetcherConfigView / buildQuotaPresetView', () => {
-  it('基线可读（真实 assets 副本）→ 视图非空；dataDir 无覆盖 = 纯基线', () => {
-    const view = buildFetcherConfigView(makeDataDir())
-    expect(view.size).toBeGreaterThan(0)
-    expect(buildQuotaPresetView(makeDataDir()).length).toBeGreaterThan(0)
+describe('buildWatchRegistry（overlay 三畸形） / buildQuotaPresetView', () => {
+  /** 完整合法的声明式覆盖条目（域 guard 可过；条目形状权威在能力层 isDeclarativeFetcherConfig）。 */
+  const overlayCfg = () => ({
+    label: 'Over', auth: ['api-key'], credential: 'bearer',
+    requests: [{ name: 'main', url: 'http://127.0.0.1:9/quota' }],
+    windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
   })
 
-  it('信封形态覆盖（生产磁盘形态）→ 同 id 整体替换 + 新 id 并入', () => {
+  it('overlay 缺失（文件不在场）→ 纯基线 ⊕ 手写注册表 + 一行告警（W11）', () => {
+    const warns: string[] = []
+    const registry = buildWatchRegistry(makeDataDir(), (m) => warns.push(m))
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('absent')
+    // 手写 opendesign 常驻（基线副本已随 assets 退役——注册表只来自能力层包）
+    expect(registry.has('opendesign')).toBe(true)
+    expect(registry.ids().length).toBeGreaterThan(1)
+  })
+
+  it('信封形态覆盖（生产磁盘形态）→ 新 id 并入注册表', () => {
     const dataDir = makeDataDir()
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
     writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
       version: 1, checkedAt: Date.now(), source: 'test', etags: {},
-      data: { version: 1, fetchers: { 'e2e-over': { label: 'Over', requests: [] } } },
+      data: { version: 1, fetchers: { 'e2e-over': overlayCfg() } },
     }), 'utf8')
-    const view = buildFetcherConfigView(dataDir)
-    expect(view.has('e2e-over')).toBe(true)
+    const warns: string[] = []
+    const registry = buildWatchRegistry(dataDir, (m) => warns.push(m))
+    expect(warns).toHaveLength(0)
+    expect(registry.has('e2e-over')).toBe(true)
+    expect(registry.has('opendesign')).toBe(true)
   })
 
-  it('覆盖损坏（非法 JSON / 非法信封）→ 回退纯基线不抛', () => {
-    const dataDir = makeDataDir()
-    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
-    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), 'broken {', 'utf8')
-    expect(buildFetcherConfigView(dataDir).size).toBe(buildFetcherConfigView(makeDataDir()).size)
+  it('三种畸形各自回退纯基线并告警：不是合法 JSON / 信封形状不合法 / 数据段或条目畸形连坐（W11）', () => {
+    const baselineIds = () => buildWatchRegistry(makeDataDir(), () => {}).ids()
 
-    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
+    // 畸形一：不是合法 JSON
+    const badJson = makeDataDir()
+    mkdirSync(join(badJson, 'remote-config'), { recursive: true })
+    writeFileSync(join(badJson, 'remote-config', 'quota-fetchers.json'), 'broken {', 'utf8')
+    const warnsJson: string[] = []
+    const registryJson = buildWatchRegistry(badJson, (m) => warnsJson.push(m))
+    expect(warnsJson).toHaveLength(1)
+    expect(warnsJson[0]).toContain('not valid JSON')
+    expect([...registryJson.ids()].sort()).toEqual([...baselineIds()].sort())
+
+    // 畸形二：信封形状不合法（带信封特征键但不满足信封判据——runtime 同形 absent）
+    const badEnvelope = makeDataDir()
+    mkdirSync(join(badEnvelope, 'remote-config'), { recursive: true })
+    writeFileSync(join(badEnvelope, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
       version: 1, checkedAt: 'not-a-number', data: {},
     }), 'utf8')
-    expect(buildFetcherConfigView(dataDir).has('e2e-over')).toBe(false)
+    const warnsEnvelope: string[] = []
+    const registryEnvelope = buildWatchRegistry(badEnvelope, (m) => warnsEnvelope.push(m))
+    expect(warnsEnvelope).toHaveLength(1)
+    expect(warnsEnvelope[0]).toContain('shape rejected')
+    expect([...registryEnvelope.ids()].sort()).toEqual([...baselineIds()].sort())
+
+    // 畸形三：数据段被域 guard 整体拒用（data version 不符 / 条目畸形连坐——对比二代价三：
+    // 整个 overlay 回退基线，不部分采纳）
+    for (const data of [{ version: 2, fetchers: {} }, { version: 1, fetchers: { broken: { label: 'x', requests: [] } } }]) {
+      const badData = makeDataDir()
+      mkdirSync(join(badData, 'remote-config'), { recursive: true })
+      writeFileSync(join(badData, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
+        version: 1, checkedAt: Date.now(), data,
+      }), 'utf8')
+      const warnsData: string[] = []
+      const registryData = buildWatchRegistry(badData, (m) => warnsData.push(m))
+      expect(warnsData).toHaveLength(1)
+      expect(warnsData[0]).toContain('shape rejected')
+      expect([...registryData.ids()].sort()).toEqual([...baselineIds()].sort())
+      expect(registryData.has('broken')).toBe(false)
+    }
   })
 
-  it('presets 段在场 → 整体替换基线；段畸形 → 回退基线', () => {
+  it('presets 段在场 → 整体替换基线；段畸形 → 回退基线（preset 半边维持各自校验现状）', () => {
     const dataDir = makeDataDir()
     mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
     const baselineLen = buildQuotaPresetView(makeDataDir()).length

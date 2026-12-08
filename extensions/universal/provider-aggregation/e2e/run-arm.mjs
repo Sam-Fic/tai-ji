@@ -9,8 +9,12 @@
  *   route-all-blocked    R1：聚合路由成员全部低于阈值 → 第二级 route-primary（prov-a）
  *   route-partial        R2：首选端点被额度挡下 → 第一级 route-live（prov-b）
  *   route-explicit       R3：显式 provider 参数覆盖缺省解析（prov-c）
- *   unresolved           R4：四种解析不出情形 → 回执报错零进程启动（zero-spawn）
+ *   unresolved           R4：七种解析不出情形 → 回执报错零进程启动（zero-spawn）
+ *                        （路由已停用 / 端点全窗外 / 无模型 / 截止写法不合法，加 W4 新增
+ *                         无 quota 配置 / quota 已停用 / fetcher 名不在注册表）
  *   physical-default     R5：当前模型是物理 provider 模型 → current-model（prov-a）
+ *   opendesign           W3：quota 指向手写 fetcher 的 provider 可起守望——回执
+ *                        「守望已启动」且不含「无额度查询配置」（receipt-ok=1）
  * 断言面：进程退出码、文件系统状态（watch.json / result.json / watch.log）、会话文件
  * 里的消息条目（customType quota-watch:finished）、rpc 通道的 notify 回执帧。
  * 路由场景经 set_model RPC 切当前模型（聚合路由 / 物理模型），fixture 见
@@ -22,13 +26,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  OPENDESIGN_PROVIDER_ID,
   ensureStagedCli,
+  opendesignBody,
   REPO_ROOT,
+  setupOpendesignWatchDataDir,
   setupRouteWatchDataDir,
   setupWatchDataDir,
   startMockQuotaServer,
   watchEnv,
   waitFor,
+  WATCH_FETCHER_ID,
   windowBody,
 } from './lib/harness.mjs'
 
@@ -79,6 +87,17 @@ const scenarios = {
     expectSessionMessage: true,
   },
   // ── B-route：R1-R5（守望对象解析） ─────────────────────────────────────
+  opendesign: {
+    // W3：quota 配置指向手写 fetcher（opendesign）的 provider 可起守望——回执
+    // 「守望已启动」且不含误导文案；守望到点结束（W7-W10 链路回归的 opendesign 面）
+    args: `/quota-wait ${OPENDESIGN_PROVIDER_ID} +8s`,
+    responses: [{ body: opendesignBody(95, 600_000) }],
+    fixture: (port) => setupOpendesignWatchDataDir(port),
+    expectReason: 'deadline',
+    expectReceipt: '守望已启动',
+    forbiddenReceipt: '无额度查询配置',
+    expectSessionMessage: true,
+  },
   'route-all-blocked': {
     // R1：成员全部低于阈值（prov-a 剩余 10 / prov-b 剩余 5，均 < 阈值 50）→ 第二级
     args: '/quota-wait +3s',
@@ -142,7 +161,7 @@ const LIFECYCLE_RUNNERS = {
 
 const config = scenarios[scenario]
 if (config === undefined && scenario !== 'unresolved' && LIFECYCLE_RUNNERS[scenario] === undefined) {
-  console.error(`unknown scenario: ${scenario}（recover / deadline / files / deadline-default / route-all-blocked / route-partial / route-explicit / unresolved / physical-default / duplicate / stop-then-arm / stop / cli-failure）`)
+  console.error(`unknown scenario: ${scenario}（recover / deadline / files / deadline-default / opendesign / route-all-blocked / route-partial / route-explicit / unresolved / physical-default / duplicate / stop-then-arm / stop / cli-failure）`)
   process.exit(1)
 }
 
@@ -255,12 +274,25 @@ async function collectSessionEvidence(cfg, sessionDir, finalState) {
   return { sessionHasMessage, sessionNeedleHit }
 }
 
-/** 场景断言（reason / 会话消息 / needle / target 任一不符 = FAIL 退出）。 */
-function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, cleanup) {
+/** 场景断言（reason / 回执 / 会话消息 / needle / target 任一不符 = FAIL 退出）。 */
+function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, notifies, cleanup) {
   const { sessionHasMessage, sessionNeedleHit } = evidence
   if (result.reason !== cfg.expectReason) {
     console.error(`[e2e] FAIL reason ${result.reason} != ${cfg.expectReason}\nstderr=${stderrBuf.slice(0, 2000)}`)
     cleanup(1)
+  }
+  let receiptOk = false
+  if (cfg.expectReceipt !== undefined || cfg.forbiddenReceipt !== undefined) {
+    // spawnArmRpcSession 的 notifies 是 {message, notifyType} 对象；统一取 message 串
+    const messages = notifies.map((m) => (typeof m === 'string' ? m : String(m?.message ?? '')))
+    const hit = cfg.expectReceipt !== undefined && messages.find((m) => m.includes(cfg.expectReceipt))
+    const misled = cfg.forbiddenReceipt !== undefined && messages.some((m) => m.includes(cfg.forbiddenReceipt))
+    receiptOk = hit !== undefined && !misled
+    if (!receiptOk) {
+      console.error(`[e2e] FAIL receipt: expect=${cfg.expectReceipt} forbiddenHit=${misled}\nnotifies=${JSON.stringify(notifies)}`)
+      cleanup(1)
+    }
+    console.log(`receipt-ok=${receiptOk ? 1 : 0}`)
   }
   if (cfg.expectSessionMessage === true && !sessionHasMessage) {
     console.error('[e2e] FAIL: wake message (quota-watch:finished) not found in session file')
@@ -318,7 +350,7 @@ async function runArmScenario(name, cfg) {
   const { dataDir } = cfg.fixture !== undefined ? cfg.fixture(mock.port) : setupWatchDataDir(mock.port)
   const sessionDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-sessions-'))
 
-  const { child, rpc, stderr } = spawnArmRpcSession(sessionDir, dataDir)
+  const { child, rpc, notifies, stderr } = spawnArmRpcSession(sessionDir, dataDir)
 
   function cleanup(code) {
     try { child.kill('SIGKILL') } catch {}
@@ -346,7 +378,7 @@ async function runArmScenario(name, cfg) {
 
     printScenarioSummary(name, cfg, watchDir, finalState, result, evidence)
     const stderrBuf = stderr()
-    assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, cleanup)
+    assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, notifies, cleanup)
     assertSchema(cfg, watchDir, finalState, result, cleanup)
 
     console.log(`[e2e] run-arm ${name}: PASS`)
@@ -403,6 +435,38 @@ async function runUnresolved() {
       args: '/quota-wait prov-a not-a-time',
       expectReceipt: '截止时刻无法识别',
     },
+    // watch-registry 枝新增三个子情形（W4：真没配置的 provider 仍被拒绝、零进程启动）
+    // ——三者走 noFetcher 回执（恢复动作 + 可守望清单，无用法行），expectUsage 豁免
+    {
+      // provider 没有 quota 配置（providers.json 条目无 quota 域）
+      label: 'no-quota-config',
+      routes: [],
+      setModel: null,
+      args: '/quota-wait prov-a +3s',
+      quotaFor: () => null,
+      expectReceipt: '无额度查询配置',
+      expectUsage: false,
+    },
+    {
+      // quota 配置已停用（enabled=false）
+      label: 'quota-disabled',
+      routes: [],
+      setModel: null,
+      args: '/quota-wait prov-a +3s',
+      quotaFor: () => ({ enabled: false, fetcher: WATCH_FETCHER_ID }),
+      expectReceipt: '无额度查询配置',
+      expectUsage: false,
+    },
+    {
+      // quota 指向注册表里没有的 fetcher 名（手动 fetcher 不在册 → 显式失败不落兜底）
+      label: 'ghost-fetcher',
+      routes: [],
+      setModel: null,
+      args: '/quota-wait prov-a +3s',
+      quotaFor: () => ({ enabled: true, fetcher: 'ghost-fetcher-not-registered', credentialSource: 'exclusive', apiKeySet: true }),
+      expectReceipt: '无额度查询配置',
+      expectUsage: false,
+    },
   ]
 
   let failed = 0
@@ -424,7 +488,7 @@ async function runUnresolved() {
 async function runUnresolvedCase(c) {
   const responses = [{ body: windowBody(90, 600_000) }]
   const mock = await startMockQuotaServer(responses)
-  const { dataDir } = setupRouteWatchDataDir(mock.port, { routes: c.routes, writeAuth: c.writeAuth })
+  const { dataDir } = setupRouteWatchDataDir(mock.port, { routes: c.routes, writeAuth: c.writeAuth, quotaFor: c.quotaFor })
   const sessionDir = mkdtempSync(join(tmpdir(), 'quota-watch-unresolved-sessions-'))
   const child = spawn(PI_BIN, [
     '-ne', '--mode', 'rpc',
@@ -472,12 +536,15 @@ async function runUnresolvedCase(c) {
       if (res.success === false) throw new Error(`set_model failed: ${res.error}`)
     }
     await rpc('prompt', { message: c.args }, 30000)
-    // 回执断言：error notify 含期望文案（json/print 才抛错；rpc 走 notify 通道）
+    // 回执断言：error notify 含期望文案（json/print 才抛错；rpc 走 notify 通道）；
+    // 目标解析类回执必带用法行，noFetcher 类回执（expectUsage=false）带恢复动作
     const hit = notifies.find((m) => m.includes(c.expectReceipt))
     if (hit === undefined) {
       result.detail = `receipt not found; notifies=${JSON.stringify(notifies)}\nstderr=${stderrBuf.slice(0, 800)}`
-    } else if (!hit.includes('用法：/quota-wait')) {
+    } else if (c.expectUsage !== false && !hit.includes('用法：/quota-wait')) {
       result.detail = `receipt missing usage line: ${hit}`
+    } else if (c.expectUsage === false && !hit.includes('恢复动作：')) {
+      result.detail = `receipt missing recovery line: ${hit}`
     } else {
       // zero-spawn 断言：ext-sessions 树不存在或无任何 watch.json（含 CLI 目录未建）
       const extSessionsRoot = join(dataDir, 'ext-sessions')
