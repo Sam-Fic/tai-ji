@@ -29,6 +29,20 @@ import { commitMessages, type MessagesRef } from './mutations'
 const REVIEW_STATUSES: ReadonlySet<ChangeSetStatus> = new Set(['partially-reviewed', 'resolved', 'superseded'])
 
 /**
+ * 两个变更集快照是否逐项相同（parity 循环 N7 裁决：流层判「本轮相对上一轮无增量」用）。
+ * 比较维度 = filePath / status / addLines / delLines 全同（pi lastAssistant.fileChanges
+ * 是累积快照，未改文件的轮也带全量集合——快照逐项相同即无增量，不重复渲染卡）。
+ * undefined 视作 0（addLines 精化 0→4 属增量，会正确判不等）。
+ */
+export function fileChangesEqual(a: FileChange[], b: FileChange[]): boolean {
+  if (a.length !== b.length) return false
+  const key = (c: FileChange) =>
+    `${c.filePath}\u0000${c.status}\u0000${c.addLines ?? 0}\u0000${c.delLines ?? 0}`
+  const bKeys = new Set(b.map(key))
+  return a.every((c) => bKeys.has(key(c)))
+}
+
+/**
  * 合并 FileChange[]（accumulating 增量合并）。同 filePath 取最新项（后者覆盖前者），
  * 保留 addLines/delLines（若新项未带则沿用旧项）。ready 帧传 [] 作 baseline 即全集替换。
  */

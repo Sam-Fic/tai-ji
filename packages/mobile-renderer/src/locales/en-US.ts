@@ -281,7 +281,7 @@ export default {
       'subagentsOpen': 'View subagents',
       'observedDuration': 'Observed duration',
       'stop': 'Stop turn',
-      'ended': 'Ended',
+      'ended': 'Turn ended',
     },
     runBand: {
       running: '{count} subagents running',

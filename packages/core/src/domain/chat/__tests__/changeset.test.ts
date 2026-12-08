@@ -16,11 +16,34 @@ import { describe, it, expect } from 'vitest'
 import type { ShallowRef } from 'vue'
 import { shallowRef } from 'vue'
 import type { FileChange, Message } from '@taiji/shared'
-import { mergeFileChanges, createChangeSetController } from '../changeset'
+import { fileChangesEqual, mergeFileChanges, createChangeSetController } from '../changeset'
 
 function fc(filePath: string, extra: Partial<FileChange> = {}): FileChange {
   return { filePath, status: 'modified', ...extra } as FileChange
 }
+
+describe('fileChangesEqual（parity 循环 N7：无增量轮抑制判定）', () => {
+  const fc = (filePath: string, status: 'added' | 'modified' | 'deleted', addLines?: number, delLines?: number): FileChange => ({
+    filePath,
+    status,
+    ...(addLines !== undefined ? { addLines } : {}),
+    ...(delLines !== undefined ? { delLines } : {}),
+  })
+
+  it('同集合同值 → true（快照逐项相同 = 无增量，顺序无关）', () => {
+    expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added', 4)])).toBe(true)
+    expect(
+      fileChangesEqual([fc('a.md', 'added', 4), fc('b.ts', 'modified', 2, 1)], [fc('b.ts', 'modified', 2, 1), fc('a.md', 'added', 4)]),
+    ).toBe(true)
+  })
+
+  it('行数精化（无计数→4）或文件集/状态变化 → false（增量轮正常渲染）', () => {
+    expect(fileChangesEqual([fc('a.md', 'added')], [fc('a.md', 'added', 4)])).toBe(false)
+    expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added', 4), fc('b.ts', 'added', 1)])).toBe(false)
+    expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'modified', 4)])).toBe(false)
+    expect(fileChangesEqual([], [fc('a.md', 'added', 4)])).toBe(false)
+  })
+})
 
 describe('mergeFileChanges', () => {
   it('incoming 为空时原样返回 baseline', () => {

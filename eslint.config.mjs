@@ -279,11 +279,12 @@ export default [
   // 双路 + 尾部快路径三条路径 + D5 边界聚合），基线 499 行贴软上限。本次 C6 liveOnly 独立成项
   // （规则 4 拆分 + liveOnly 缓冲落位函数 + 各关闭点 flush 接线）净增 26 行折算 525，按
   // 「微超即提额，保留软上限告警」先例（pi-provider-store / transport server）提额，长期
-  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。
+  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。[parity N7 2026-12-08] changeSetUnchanged
+  // 相邻快照对比派生（fileChangesEqual 全量/增量双路）再增折算 545，微超即提额同先例。
   {
     files: ['packages/core/src/domain/chat/message-turns.ts'],
     rules: {
-      'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
     },
   },
     // [chat-flow-consistency U1] effects/registry：message.* 广播 effect 注册表（每事件一

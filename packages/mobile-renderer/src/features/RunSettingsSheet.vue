@@ -37,6 +37,13 @@ const stepsText = computed(() =>
 const stopped = ref(false)
 /** 结束态展示 = 显式停止过 ∨ 打开时回合已不活跃 */
 const ended = computed(() => stopped.value || !turnActive.value)
+// 「本轮已停止」是回合作用域事实：新回合开始（在途信号 false→true 跳变）即重置——上一轮
+// 的停止事实已定格在观测分区，不随面板存活进下一轮（parity 循环修复：18 号截图「页头生成中
+// + 面板已结束」同屏矛盾的根因 = stopped 跨回合存活，ended 被上一轮的 stopped 拉成 true，
+// 与页头在途信号不同源）。
+watch(turnActive, (active, prev) => {
+  if (active && !prev) stopped.value = false
+})
 
 /** 已观察时长（P2-20 §9.3.7/§10.19 第四格）：快照已透出观察起点（observedStartAt），
  *  时长 = now − 起点。显示跳动需要时钟——1s tick 仅回合活跃时推进（SessionRow nowTick

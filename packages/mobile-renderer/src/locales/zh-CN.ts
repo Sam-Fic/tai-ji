@@ -283,7 +283,7 @@ export default {
       'subagentsOpen': '查看子代理',
       'observedDuration': '已观察时长',
       'stop': '停止本轮',
-      'ended': '已结束',
+      'ended': '本轮已结束',
     },
     runBand: {
       running: '{count} 个子代理运行中',

@@ -181,6 +181,24 @@ describe('RunSettingsSheet 数值源（W4 观察分区读口）', () => {
     expect(bodyEl('mobile-run-settings-steps')?.textContent).toBe('—')
   })
 
+  it('停止过 → 新回合上升沿重置停止态（ended 不被上一轮 stopped 拉真，页头/面板状态同源）', async () => {
+    holder.messagesRef.value = [userMsg(), assistantWith(toolCall({ status: 'completed' }))]
+    mountObserver('sid-reset', true)
+    wrapper = await mountSheet('sid-reset')
+    expect(bodyEl('mobile-run-settings-stop')).not.toBeNull()
+    // 停止本轮（Teleport 树内经物理 DOM 点）→ abort 生效 isActive 翻 false → ended=true
+    ;(document.querySelector('[data-testid="mobile-run-settings-stop"]') as HTMLElement).click()
+    holder.activeRef.value = { 'sid-reset': false }
+    await flushPromises()
+    expect(bodyEl('mobile-run-settings-stop')).toBeNull()
+    expect(bodyEl('mobile-run-settings-ended')).not.toBeNull()
+    // 回合 2 上升沿：stopped 重置 → ended=false → 停止钮回归、结束行消失
+    holder.activeRef.value = { 'sid-reset': true }
+    await nextTick()
+    expect(bodyEl('mobile-run-settings-stop')).not.toBeNull()
+    expect(bodyEl('mobile-run-settings-ended')).toBeNull()
+  })
+
   it('回合结束（下降沿）→ 分区定格终值，「已结束」态仍呈现最终轮次/步数（§9.2.9）', async () => {
     holder.messagesRef.value = [userMsg(), assistantWith(toolCall({ status: 'completed' }))]
     mountObserver('sid-live', true)

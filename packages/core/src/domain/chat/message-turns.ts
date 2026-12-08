@@ -57,7 +57,8 @@
 import {
   parseBackgroundBashDetails,
 } from '@taiji/shared'
-import type { Message } from '@taiji/shared'
+import type { FileChange, Message } from '@taiji/shared'
+import { fileChangesEqual } from './changeset'
 import { isHiddenCompleteNotify, isMidTurnSwitch } from './model-switch-turns'
 import { deriveNotifySummary } from './notify-summary'
 import type { NotifySummary } from './notify-summary'
@@ -97,6 +98,10 @@ export interface MessageTurn {
    *  任务完成）触发的续跑 turn。W4 据此渲染「后台任务完成」起点行（替代 user 气泡）。
    *  undefined = user 锚 turn 或 assistant 自启 turn（现状形态）。 */
   trigger?: 'bg-notify'
+  /** 本 turn 变更集与上一 turn 快照逐项相同（parity 循环 N7 裁决）：pi lastAssistant.fileChanges
+   *  是累积快照，未改文件的轮也带全量集合——分组层对比相邻 turn 判无增量，mobile 渲染层据此
+   *  抑制重复卡（桌面不消费，行为零变化）。undefined = 本 turn 无快照或无上一 turn，照常渲染。 */
+  changeSetUnchanged?: boolean
   /** bg-notify 边界行聚合派生视图（D5）：仅 trigger:'bg-notify' 的 turn 有值（分组层规则 2
    *  从 hiddenNotifies 派生，两个构造点同款携带——避免只在快路径构造点派生、全量路径缺字段）。
    *  纯派生值（可随时从 hiddenNotifies 重建），渲染层零解析零回扫。
@@ -680,7 +685,28 @@ function reuseOrRebuildTurn(
     const expected = computeIsStreaming(g.assistants, isLastTurn, forceWorking)
     return prevTurn.isStreaming === expected ? prevTurn : { ...prevTurn, isStreaming: expected }
   }
-  return turnFromGroup(g, abs + 1, isLastTurn, forceWorking)
+  const prevAs = abs > 0 ? cache.turnObjects[abs - 1]?.assistants : undefined
+  const prevSnapshot = prevAs ? prevAs[prevAs.length - 1]?.fileChanges ?? null : null
+  const rebuilt = turnFromGroup(g, abs + 1, isLastTurn, forceWorking)
+  return { ...rebuilt, changeSetUnchanged: changeSetUnchangedOf(rebuilt.assistants, prevSnapshot) }
+}
+
+/** N7 派生（parity 循环裁决）：本回合快照 vs 上一带快照回合的基线——逐项相同 = 无增量；
+ *  无本回合快照或无基线（首回合）= undefined。 */
+function changeSetUnchangedOf(assistants: Message[], prevSnapshot: FileChange[] | null): boolean | undefined {
+  const snap = assistants[assistants.length - 1]?.fileChanges
+  return snap ? (prevSnapshot !== null ? fileChangesEqual(snap, prevSnapshot) : undefined) : undefined
+}
+
+/** 全量 turns 的 changeSetUnchanged 批量派生（基线随带快照 turn 推进：行数精化 0→4 /
+ *  文件集变化都判不等 → 正常渲染）。mobile 渲染层消费，桌面不读该字段。 */
+function deriveChangeSetFlags(turns: MessageTurn[]): void {
+  let prevSnapshot: FileChange[] | null = null
+  for (const turn of turns) {
+    turn.changeSetUnchanged = changeSetUnchangedOf(turn.assistants, prevSnapshot)
+    const snap = turn.assistants[turn.assistants.length - 1]?.fileChanges
+    if (snap) prevSnapshot = snap
+  }
 }
 
 /** TurnGroup → MessageTurn 唯一构造工厂（全量版与增量重建两个构造点共用，字段清单单点）。
@@ -939,15 +965,9 @@ export function toRenderItemsIncremental(
   forceWorking: boolean,
   cache: TurnRenderCache | undefined,
 ): RenderItem[] {
-  if (!cache) {
-    return toRenderItems(sourceMessages, forceWorking)
-  }
-  if (cache.lastSourceRef === sourceMessages) {
-    return redriveLastTurnStreaming(cache, forceWorking)
-  }
-  if (isTailAppendOrReplace(cache.lastSourceRef, sourceMessages)) {
-    return rebuildTailFromLastTurn(cache, sourceMessages, forceWorking)
-  }
+  if (!cache) return toRenderItems(sourceMessages, forceWorking)
+  if (cache.lastSourceRef === sourceMessages) return redriveLastTurnStreaming(cache, forceWorking)
+  if (isTailAppendOrReplace(cache.lastSourceRef, sourceMessages)) return rebuildTailFromLastTurn(cache, sourceMessages, forceWorking)
   return fullRescan(cache, sourceMessages, forceWorking)
 }
 
@@ -957,6 +977,7 @@ export function toRenderItems(
 ): RenderItem[] {
   const { slots, groups } = groupRenderInput(messages)
   const turns: MessageTurn[] = groups.map((g, i) => turnFromGroup(g, i + 1, i === groups.length - 1, forceWorking))
+  deriveChangeSetFlags(turns)
   return slots.map((s): RenderItem =>
     s.slot === 'turn' ? { kind: 'turn', turn: turns[s.group] } : s.item,
   )

@@ -8,7 +8,7 @@
  * 运行：pnpm --filter @taiji/core exec vitest run src/domain/chat/__tests__/message-turns-model-switch.test.ts
  */
 import { describe, expect, it } from 'vitest'
-import type { Message } from '@taiji/shared'
+import type { FileChange, Message } from '@taiji/shared'
 import { toRenderItems, toRenderItemsIncremental, createTurnRenderCache, type RenderItem } from '../message-turns'
 
 let seq = 0
@@ -193,5 +193,37 @@ describe('规则 4c 长叶：回合内语义消息不当边界（G1-2 修复回�
     const items = toRenderItems([userMsg('u1'), assistantMsg('a1'), switchMsg('sw1'), compaction, assistantMsg('a2')])
     expect(staticNoticeIds(items)).toEqual(['sw1', 'c1'])
     expect(turnOf(items[0]).notices).toBeUndefined()
+  })
+})
+
+// ── changeSetUnchanged 派生（parity 循环 N7 裁决）：累积快照逐项相同 = 无增量 ──
+describe('MessageTurn.changeSetUnchanged（toRenderItems 分组层判定）', () => {
+  const fcAssistant = (id: string, fileChanges: FileChange[] | undefined): Message =>
+    makeMsg({ id, role: 'assistant', content: 'done', ...(fileChanges !== undefined ? { fileChanges } : {}) })
+  const snap = (path: string, addLines?: number): FileChange =>
+    ({ filePath: path, status: 'added', ...(addLines !== undefined ? { addLines } : {}) })
+
+  it('快照逐项相同 → changeSetUnchanged=true（无增量轮）；基线随带快照 turn 推进', () => {
+    const items = toRenderItems([
+      userMsg('u1'), fcAssistant('a1', [snap('a.md', 4)]),
+      userMsg('u2'), fcAssistant('a2', [snap('a.md', 4)]),
+    ])
+    const t1 = items.filter((i) => i.kind === 'turn')[0].turn
+    const t2 = items.filter((i) => i.kind === 'turn')[1].turn
+    expect(t1.changeSetUnchanged).toBeUndefined()
+    expect(t2.changeSetUnchanged).toBe(true)
+  })
+
+  it('行数精化（无计数→4）/ 文件集变化 → false（增量轮正常渲染）；无快照轮不推进基线', () => {
+    const items = toRenderItems([
+      userMsg('u1'), fcAssistant('a1', [snap('a.md')]),
+      userMsg('u2'), fcAssistant('a2', [snap('a.md', 4)]),
+      userMsg('u3'), fcAssistant('a3', undefined),
+      userMsg('u4'), fcAssistant('a4', [snap('a.md', 4)]),
+    ])
+    const turns = items.filter((i) => i.kind === 'turn').map((i) => i.turn)
+    expect(turns[1].changeSetUnchanged).toBe(false)
+    expect(turns[2].changeSetUnchanged).toBeUndefined()
+    expect(turns[3].changeSetUnchanged).toBe(true)
   })
 })

@@ -260,7 +260,7 @@
 
       <!-- 变更集卡（W10，ADR-0024）：mt-3 = 12px 过程行节奏档（demo --blk-gap-tight） -->
       <ChangeSetCard
-        v-if="changeSetFileChanges.length > 0"
+        v-if="changeSetFileChanges.length > 0 && !props.turn.changeSetUnchanged"
         class="mt-3"
         :file-changes="changeSetFileChanges"
         :status="changeSetStatus"
@@ -323,8 +323,7 @@ const props = withDefaults(
   }>(),
   { turnInFlight: undefined },
 )
-
-/** 密度档（§6.2）：setup 期一次 inject（inject 禁在 computed 内调用），派生类名按档切换 */
+// 密度档（§6.2）：setup 期一次 inject（inject 禁在 computed 内调用），派生类名按档切换
 const density = useChatDensity()
 
 /** trace 容器行主体字号（§6.2 密度维度）：desktop 档 = 原静态类原位，mobile 13px 密度档 */
