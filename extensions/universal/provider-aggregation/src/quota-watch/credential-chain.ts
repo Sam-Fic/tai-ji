@@ -97,10 +97,13 @@ function unavailable(detail: string): ResolvedWatchCredential {
  * 凭据格式单一检查点（rr-10：两条通道汇合处，resolveWatchCredential 的唯一成功出口）：
  * 含换行/控制字符的凭据作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②）——
  * provider 通道（modelRegistry Key）与 secrets 文件通道同样覆盖，显式拒绝不发请求。
+ * 首尾空白先归一（与文件通道装配面的 trim 同语义；provider 通道此前靠 HTTP 头发送时
+ * 去首尾空白才可用——检查点上移后在此统一，尾部换行的可用凭据不误拒）。
  */
 function checkedCredential(credential: string, authKind: WatchAuthKind): ResolvedWatchCredential {
-  if (CREDENTIAL_CONTROL_CHARS.test(credential)) return { ok: false, reason: 'credential-invalid-format' }
-  return { ok: true, credential, authKind }
+  const normalized = credential.trim()
+  if (CREDENTIAL_CONTROL_CHARS.test(normalized)) return { ok: false, reason: 'credential-invalid-format' }
+  return { ok: true, credential: normalized, authKind }
 }
 
 /**

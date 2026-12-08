@@ -1267,9 +1267,12 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     expect(nulKey).toEqual({ ok: false, reason: 'credential-invalid-format' })
     const oauthNul = await resolveWatchCredential('p', ['oauth'], quota, deps({ apiKey: 'tok\u0001tail' }))
     expect(oauthNul).toEqual({ ok: false, reason: 'credential-invalid-format' })
-    // provider 通道合法值照常取用（检查点不误伤）
+    // provider 通道合法值照常取用（检查点不误伤）；尾换行先归一（与文件通道 trim 同
+    // 语义——复审 rr-i2 P1 的可用凭据形态不误拒），归一后返回归一值
     const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
     expect(ok).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
+    const trailing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key\n' }))
+    expect(trailing).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
   })
 
   it('provider 来源：auth 数组序逐形态（api-key 走 provider 通道、cookie 走专属文件）', async () => {
