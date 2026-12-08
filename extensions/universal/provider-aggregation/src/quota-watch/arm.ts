@@ -877,8 +877,16 @@ export class QuotaWatchService {
       return this.overlayFaultReceipt(overlay.degrade, providerId, dataDir)
     }
     const read = overlay ?? readOverlaySectionWithFingerprint(dataDir, warn)
+    const quotaTable = readProviderQuotaTable(agentDir)
+    // 清单路径同样上浮 enabled 畸形告警（rr2-8）：rr-9 把告警交给 arm 层去重入口时
+    // 只接了目标 provider 解析点；这里逐 provider 经同一 warnOnce 发出（目标自身已发
+    // 过的同一文案被去重，恰一行），修复前「可守望的 provider」清单丢其他 provider
+    // 的告警行的回退。
+    for (const config of Object.values(quotaTable)) {
+      if (config.enabledWarning !== undefined) warn(config.enabledWarning)
+    }
     const watchable = listWatchableProviderIds({
-      quotaTable: readProviderQuotaTable(agentDir),
+      quotaTable,
       providerInfoTable: readProviderInfoTable(agentDir),
       fetcherIds: new Set(buildQuotaFetcherRegistry(read.section).ids()),
       presets: buildQuotaPresetView(read.section),

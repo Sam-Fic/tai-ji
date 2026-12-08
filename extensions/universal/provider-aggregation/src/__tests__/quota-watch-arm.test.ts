@@ -295,6 +295,35 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
+  it('可守望清单路径上浮其他 provider 的 enabled 畸形告警（rr2-8，经同一去重入口恰各行）', async () => {
+    // 目标 provider 无 quota 配置 → no-fetcher 清单段读全表：另两个 provider 的
+    // enabled 畸形值要各出一行告警（rr-9 上浮到 arm 层后清单路径曾丢行）
+    seedWatchSurface()
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({ version: 1, providers: {
+      [PROVIDER]: {},
+      'bad-a': { quota: { enabled: 'false', fetcher: 'test-fetcher' } },
+      'bad-b': { quota: { enabled: 0, fetcher: 'test-fetcher' } },
+      'ok-c': { quota: { enabled: true, fetcher: 'test-fetcher' } },
+    } }), 'utf8')
+    const { service } = makeService()
+    const receipt = await service.arm(armInput())
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('可守望的 provider')
+    const enabledWarns = armLoggerWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('quota.enabled is not a boolean'))
+    expect(enabledWarns).toHaveLength(2)
+    // 目标自身 enabled 畸形 → 解析点与清单点同文案，去重后恰一行（rr-9 语义保持）
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({ version: 1, providers: {
+      [PROVIDER]: { quota: { enabled: 'false', fetcher: 'test-fetcher' } },
+      'bad-b': { quota: { enabled: 0, fetcher: 'test-fetcher' } },
+    } }), 'utf8')
+    armLoggerWarn.mockClear()
+    const { service: second } = makeService()
+    const secondReceipt = await second.arm(armInput())
+    expect(secondReceipt.level).toBe('error')
+    const secondWarns = armLoggerWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('quota.enabled is not a boolean'))
+    expect(secondWarns).toHaveLength(2)
+  })
+
   it('凭据缺失（exclusive 且 Key 文件缺）→ no-credential 回执零进程启动', async () => {
     mkdirSync(join(agentDir, 'config'), { recursive: true })
     writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
