@@ -57,7 +57,7 @@
 | 类别 | 帧 | 字段与语义 |
 |---|---|---|
 | 沿用（契约不变） | `message.delta_batch` | `{ sessionId, seq?, deltas?, progress? }`，每 event-loop 拍一帧，偏移门控（ADR-0205）；`seq` 是传输簿记，仅供 `client.ack` 与出站合并，core 对话规则不读；提示可丢 |
-| 沿用 | `message.tool_call_update` | `{ key, toolCallId, outputTail, outputRawTail? }`，运行中工具输出尾窗；toolResult 确认到达后丢弃 |
+| 沿用 | `message.tool_call_update` | `{ key, toolCallId, outputTail, outputRawTail? }`，运行中工具输出尾窗；按 `toolCallId` 幂等更新（`closedTools` 门控），宿主已在待确认层/持久层照常应用运行态，toolResult 确认帧到达后以其为权威覆盖 [m2] |
 | 沿用 | `session.restored` / `session.exited` 等生命周期帧、`occupancy` / `subagents` 等状态主题 | 留 ring / stateSnapshot，承担 revive 与重订阅 |
 | 扩展 | `message.message_end` | 原载荷 + `{ key, ordinal?, entryId? }`；− `seq` / `epoch` / `durableKey`。同拍配对成功时带 `ordinal` 与 `entryId`，且 `entry` 替换为文件 entry（即确认，消费方按规则 2 直接进持久层）；未配对时无 `ordinal`，消费方按规则 3 进待确认层 |
 | 扩展 | `message.notice` | + `afterOrdinal`；− `seq` / `epoch`。提示记录挂载位置；锚定消息尚未确认时 `afterOrdinal` = 当前水位（挂到当前持久层尾部） |
