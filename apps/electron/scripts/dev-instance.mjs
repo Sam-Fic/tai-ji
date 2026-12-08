@@ -213,8 +213,36 @@ function relayChildExit(child) {
   })
 }
 
+/**
+ * 父死自清 watchdog（孤儿 shell 加固③）：信号转发（上方加固②）只在收到信号时触发，
+ * 补的口是「发起方（AI 会话/脚本）异常死亡、没有任何信号发下来」——本进程被内核收养成
+ * 孤儿，整树无人认领挂夜（2026-12-08 清理实证：三棵这样的树挂了 23 小时）。
+ * 判定锚定 OS 确定性事实而非墙钟推测：Unix 父进程死后内核收养孤儿，process.ppid 随即
+ * 改变（macOS 收养给 launchd 即变 1；本机 Node v24 实证 process.ppid 是动态 getter，
+ * 非启动快照），5 秒只是轮询间隔 = 检测延迟上限，不参与判定——孤儿是挂夜级问题，
+ * 秒级延迟无感。
+ * 不启用：初始 ppid 即 1（launchd 直启 = 显式脱离父进程启动的孤立用法，避免误杀）；
+ * 非 Unix（无收养语义，且无上方信号转发链可复用，自发 SIGTERM 只死自身不清子树）。
+ */
+function installOrphanWatchdog(initialPpid, isUnix) {
+  if (!isUnix) return
+  if (initialPpid === 1) return
+  const timer = setInterval(() => {
+    if (process.ppid !== initialPpid) {
+      clearInterval(timer)
+      console.error(`[dev-instance] 父进程 pid=${initialPpid} 已死且无信号下发（孤儿树）→ 自发 SIGTERM 走既有优雅退出链`)
+      // 复用既有 SIGTERM handler（转发子树 SIGTERM → 子树 exit → 重抛收尾），
+      // 不另写第二套退出逻辑
+      process.kill(process.pid, 'SIGTERM')
+    }
+  }, 5000)
+  timer.unref()
+}
+
 function launch(env) {
   runPreSteps(env)
+  // 父 pid 启动期快照（装配器的发起方，如 AI 会话/脚本 shell）——下方 orphan watchdog 判定基准
+  const initialPpid = process.ppid
   // Ctrl+C → SIGTERM 转译（孤儿 shell 加固②）：concurrently 子树 detached 成独立进程组，
   // 终端 Ctrl+C 的 SIGINT 只达本装配器，由下方 handler 向子树进程组转发 SIGTERM——
   // 链路经 electron main 的 SIGTERM handler → app.quit() → before-quit 优雅链
@@ -232,6 +260,7 @@ function launch(env) {
   })
   if (isUnix && child.pid) installUnixSignalForwarding(child)
   else relayChildExit(child)
+  installOrphanWatchdog(initialPpid, isUnix)
 }
 
 // ── CLI ───────────────────────────────────────────────────────────
