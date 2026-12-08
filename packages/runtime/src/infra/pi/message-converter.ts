@@ -68,7 +68,7 @@ export function liftHistoryToEntries(raw: unknown[], entryIds?: string[]): PiEnt
     const entryId = entryIds?.[i] ?? inlineId
     const tsMs = typeof rec.timestamp === 'number' ? rec.timestamp : Date.now()
     // wire 伪角色 modelChange（mapSessionEntries 对 pi model_change entry 的映射形态）：还原成
-    // 专用 entry，与实时侧合成的 model_change entry 走 reducer 同一分支
+    // 专用 entry，与尾读确认路径携带的 model_change entry 走 reducer 同一分支
     if (rec.role === 'modelChange') {
       entries.push({
         type: 'model_change',

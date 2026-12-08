@@ -3,8 +3,9 @@
  *
  * 口径：首个记录只写基线（没有「从什么切到什么」）；与上一生效值相同的重复写入不出行
  *（pi 同模型 setModel 也会落 entry）；真实变化 → 一条 system 行，带前后模型。
- * 该派生是回放（真实 entry）与实时（扩展转发 model_select → runtime 帧 → 合成 entry）两路的
- * 唯一实现——两路喂同一 reducer，字段由同一构造产出。
+ * 该派生是模型切换行的唯一实现：实时侧由尾读器确认 pi 落盘的 model_change entry
+ *（message.entry_appended）直接喂 reducer，回放侧经 liftHistoryToEntries 还原成同一种
+ * entry——两路喂同一 reducer，字段由同一构造产出。
  */
 import { describe, expect, it } from 'vitest'
 import type { PiEntry } from '@taiji/shared'

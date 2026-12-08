@@ -276,7 +276,7 @@ export function mapSessionEntries(entries: PiSessionEntry[], leafId?: string): M
       }
       case 'model_change': {
         // 模型切换记录：映射为 wire 伪角色 modelChange，liftHistoryToEntries 还原成专用 entry，
-        // 与实时侧合成的 model_change entry 走 reducer 同一分支
+        // 与尾读确认路径携带的 model_change entry 走 reducer 同一分支
         pushMapped(messages, entryIds, entry.id, {
           role: 'modelChange',
           provider: entry.provider,

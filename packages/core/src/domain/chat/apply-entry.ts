@@ -725,7 +725,7 @@ function dispatchMessageEntry(c: ChatStateCollector, entry: PiMessageEntry): voi
 
 /** model_change case 体（chat-flow-v2 模型切换行）：首个记录只是基线（没有「从什么切到
  *  什么」），不出行；与上一生效值相同的重复写入不出行（pi 同模型 setModel 也会落 entry）；
- *  真实变化 → system 行，回放与实时（合成 entry）两路同一派生。 */
+ *  真实变化 → system 行；实时（尾读确认）与回放（历史窗口还原）两路同一派生。 */
 function dispatchModelChangeEntry(c: ChatStateCollector, entry: PiModelChangeEntry): void {
   const provider = typeof entry.provider === 'string' ? entry.provider : ''
   const modelId = typeof entry.modelId === 'string' ? entry.modelId : ''
