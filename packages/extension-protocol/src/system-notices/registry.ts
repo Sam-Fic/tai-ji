@@ -280,6 +280,21 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-session-manager',
     trigger: 'watch 应答 settle / 死亡',
   },
+  // quota-watch 完成通知（provider-aggregation 守望）：结果语义走投递端口确认式送达
+  // （幂等键 quota-watch:<sessionId>:<startedAtMs>——startedAtMs 防 pid 复用判重吞消息），
+  // steer 档唤醒会话（结果要触发一个回合让模型继续原任务）。失败收尾（first-query-failed
+  // / poll-failed / no-result）同 customType 同通道。契约面 = contracts/quota-watch__finished.ts
+  // （isCompleteNotify: true，完成通知对拍两向登记）。
+  {
+    customType: 'quota-watch:finished',
+    audience: 'result',
+    channel: 'immediate',
+    display: true,
+    body: 'phrase',
+    dedupe: 'port-ledger',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: '守望子进程 exit 边沿 / 重启对账补送（port.deliver，steer 档）',
+  },
   // 压缩完成回执：分界行（compactionSummary entry → ui 的行）已经是用户侧的唯一呈现，
   // 本条只留模型侧事实回执（display:false）。同一事实两份可见文案同屏 = 2026-11-29 用户
   // 报的重复问题之一，在此结构性消除。
@@ -364,6 +379,21 @@ export const SYSTEM_NOTICES = [
     dedupe: 'none',
     owner: '@zhushanwen/pi-goal',
     trigger: 'before_agent_start 返回值（目标状态摘要；/goal 命令与 agent_end 另走 sendMessage deliverAs:steer|followUp，同 customType）',
+  },
+  // quota-watch 可守望提醒（provider-aggregation 守望）：一次性事实（正文只陈述已发生的
+  // 路由判定，不写用量数字——agent 受众既有要求），走 immediate + triggerTurn:false 静默
+  // 注入（进模型上下文、不触发回合、不进对话流）。去重 = 写侧按（会话 × 路由 × provider）
+  // 边沿触发（端点从「未被额度挡下」变「被挡下」只提醒一次），非通道机制，故 dedupe:none。
+  // 契约面 = contracts/quota-watch__hint.ts。
+  {
+    customType: 'quota-watch:hint',
+    audience: 'agent',
+    channel: 'immediate',
+    display: false,
+    body: 'payload',
+    dedupe: 'none',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: 'route 求值（部分回落的额度边沿；sendMessage display:false + triggerTurn:false）',
   },
   {
     customType: 'goal-context-exceeded',

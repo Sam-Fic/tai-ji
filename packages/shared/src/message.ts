@@ -7,7 +7,7 @@ import type { WorkflowDoneReason } from './workflow'
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
 // CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
 // 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
-import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
 import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
@@ -794,6 +794,76 @@ export function parseManagedSessionNotify(details: unknown): ManagedSessionNotif
   const raw = accepted.reason ?? accepted.status
   if (raw === undefined) return null
   return { notifyId: accepted.notifyId as string, outcome: raw === 'completed' ? 'success' : raw === 'failed' ? 'failed' : 'neutral' }
+}
+
+// quota-watch:finished reason 七值词表镜像（shared 不引 extension 源码、无 typebox 依赖，
+// 按 WORKFLOW_DONE_REASON 同款本地镜像：契约面 = extension-protocol
+// contracts/quota-watch__finished QuotaWatchFinishReason——result.json 六值 + 投递侧合成
+// no-result，值漂移由消费测试与契约文件对拍锁定）。
+export type QuotaWatchFinishedOutcome = 'success' | 'failed' | 'neutral'
+
+type QuotaWatchFinishReasonValue =
+  | 'recovered'
+  | 'deadline'
+  | 'terminated'
+  | 'first-query-failed'
+  | 'poll-failed'
+  | 'no-window'
+  | 'no-result'
+
+/**
+ * reason → 三态判定镜像表（Record 穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
+ * 与 deadline（等到截止时刻窗口翻新后退出）= 等待成功结束；terminated = 用户主动取消
+ * （中性，不冒充成败）；其余四值为失败收尾 → failed。
+ */
+const QUOTA_WATCH_FINISH_REASON_OUTCOME: Record<QuotaWatchFinishReasonValue, QuotaWatchFinishedOutcome> = {
+  recovered: 'success',
+  deadline: 'success',
+  terminated: 'neutral',
+  'first-query-failed': 'failed',
+  'poll-failed': 'failed',
+  'no-window': 'failed',
+  'no-result': 'failed',
+}
+
+/** quota-watch:finished 完成通知的解析结果（身份 + 守望对象 + 三态判定）。 */
+export interface QuotaWatchFinishedNotify {
+  /** 守望归属会话（details.sessionId）——聚合层去重键 */
+  sessionId: string
+  /** 守望对象 provider id（details.providerId）——收纳明细行摘要文本 */
+  providerId: string
+  /** 三态判定（消费侧映射：failed → failedCount；neutral → neutralCount；success → 成功计数） */
+  outcome: QuotaWatchFinishedOutcome
+  /** 词表内的 reason 原值；缺失/词表外时不写入（保持 undefined，消费侧只看 outcome） */
+  reason?: QuotaWatchFinishReasonValue
+}
+
+/**
+ * 防御性解析 customType:"quota-watch:finished" 的 details → 完成通知三态。
+ *
+ * 生产端：extensions/universal/provider-aggregation/src/quota-watch/deliver.ts
+ * buildWatchDetails（details = {sessionId, providerId, reason, untilMs, expectedResetAt,
+ * fiveHour}，契约 = contracts/quota-watch__finished）。
+ *
+ * 失败分级（workflow-result 同口径）：
+ * - sessionId / providerId 任一缺失 / 非串 / 空串 → null：身份不可得，消费侧落
+ *   「消息级」中性（不产出 record、只增 neutralCount）
+ * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性（不静默当成功）
+ */
+export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinishedNotify | null {
+  const accepted = acceptContractRecord(QuotaWatchFinishedContract.schema, details)
+  if (!accepted) return null
+  const sessionId = asRecordString(accepted.sessionId)
+  const providerId = asRecordString(accepted.providerId)
+  if (!sessionId || !providerId) return null
+  const raw = accepted.reason
+  const reason =
+    typeof raw === 'string' && Object.prototype.hasOwnProperty.call(QUOTA_WATCH_FINISH_REASON_OUTCOME, raw)
+      ? (raw as QuotaWatchFinishReasonValue)
+      : null
+  return reason !== null
+    ? { sessionId, providerId, outcome: QUOTA_WATCH_FINISH_REASON_OUTCOME[reason], reason }
+    : { sessionId, providerId, outcome: 'neutral' }
 }
 
 // ── Flow-2 代码变更审查数据契约（FileChanges 通道）──────────────────

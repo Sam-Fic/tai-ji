@@ -31,9 +31,9 @@ import {
 } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
-  it('三成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息）', () => {
+  it('四成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息；第四成员 quota-watch:finished = provider-aggregation 守望唤醒，contracts/quota-watch__finished isCompleteNotify 登记，2026-12-07 quota-watch trunk）', () => {
     expect(COMPLETE_NOTIFY_CUSTOM_TYPES).toEqual(
-      new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify']),
+      new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify', 'quota-watch:finished']),
     )
   })
 })

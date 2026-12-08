@@ -50,10 +50,20 @@ import {
   PROVIDER_INSTANCES_FILENAME,
   PROVIDERS_EXTRAS_FILENAME,
   QUOTA_CACHE_FILENAME,
+  QUOTA_WATCH_DIRNAME,
+  QUOTA_WATCH_LOG_FILENAME,
+  QUOTA_WATCH_RESULT_FILENAME,
+  QUOTA_WATCH_STATE_FILENAME,
   REMOTE_CONFIG_DIRNAME,
+  SESSION_STORE_DIRNAME,
   getProviderExtrasPath,
   getProviderInstancesPath,
   getQuotaCachePath,
+  getQuotaSecretPath,
+  getQuotaWatchDir,
+  getQuotaWatchLogPath,
+  getQuotaWatchResultPath,
+  getQuotaWatchStatePath,
   getRemoteConfigCachePath,
 } from './provider-store-paths'
 
@@ -248,8 +258,57 @@ describe("provider-store-paths：路径公式（唯一权威源字节形态）",
     expect(REMOTE_CONFIG_DIRNAME).toBe("remote-config")
   })
 
+  it("quota-watch 目录 = <dataDir>/ext-sessions/<sessionId>/quota-watch（session 树域，G13 取舍）", () => {
+    expect(getQuotaWatchDir("/data/taiji", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch")
+    expect(SESSION_STORE_DIRNAME).toBe("ext-sessions")
+    expect(QUOTA_WATCH_DIRNAME).toBe("quota-watch")
+  })
+
+  it("quota-watch 三个文件路径 = 目录下 watch.json / result.json / watch.log", () => {
+    expect(getQuotaWatchStatePath("/data/taiji", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch/watch.json")
+    expect(getQuotaWatchResultPath("/data/taiji", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch/result.json")
+    expect(getQuotaWatchLogPath("/data/taiji", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch/watch.log")
+    expect(QUOTA_WATCH_STATE_FILENAME).toBe("watch.json")
+    expect(QUOTA_WATCH_RESULT_FILENAME).toBe("result.json")
+    expect(QUOTA_WATCH_LOG_FILENAME).toBe("watch.log")
+  })
+
+  it("quota-watch 路径公式：sessionId 非法形态直接抛（路径穿越防线的公式内闸）", () => {
+    expect(() => getQuotaWatchDir("/data/taiji", "../escape")).toThrow(/invalid sessionId/)
+    expect(() => getQuotaWatchStatePath("/data/taiji", "a/b")).toThrow(/invalid sessionId/)
+    // 冒号形态（btw 虚拟 id）同拒——同域正则禁冒号
+    expect(() => getQuotaWatchResultPath("/data/taiji", "btw:xyz")).toThrow(/invalid sessionId/)
+  })
+
+  it("quota 专属凭据文件 = <dataDir>/secrets/<providerId>-<apikey|cookie>.txt（与 runtime 写方同字面量）", () => {
+    expect(getQuotaSecretPath("/data/taiji", "zai-coding-cn", "apikey")).toBe("/data/taiji/secrets/zai-coding-cn-apikey.txt")
+    expect(getQuotaSecretPath("/data/taiji", "zai-coding-cn", "cookie")).toBe("/data/taiji/secrets/zai-coding-cn-cookie.txt")
+  })
+
+  it("quota 专属凭据文件：providerId 非法形态直接抛（路径穿越防线的公式内闸）", () => {
+    // `..` 穿越（join 后逃逸出 secrets 分区）
+    expect(() => getQuotaSecretPath("/data/taiji", "../escape", "apikey")).toThrow(/invalid providerId/)
+    // 绝对路径
+    expect(() => getQuotaSecretPath("/data/taiji", "/etc/passwd", "apikey")).toThrow(/invalid providerId/)
+    // 空串（文法首字符必为字母数字）
+    expect(() => getQuotaSecretPath("/data/taiji", "", "cookie")).toThrow(/invalid providerId/)
+    // 含路径分隔符
+    expect(() => getQuotaSecretPath("/data/taiji", "a/b", "apikey")).toThrow(/invalid providerId/)
+    expect(() => getQuotaSecretPath("/data/taiji", "a\\b", "cookie")).toThrow(/invalid providerId/)
+    // 含空白
+    expect(() => getQuotaSecretPath("/data/taiji", "a b", "apikey")).toThrow(/invalid providerId/)
+    // 错误信息含非法值与期望文法
+    expect(() => getQuotaSecretPath("/data/taiji", "../escape", "apikey")).toThrow((/invalid providerId .*expected/))
+  })
+
+  it("quota 专属凭据文件：合法 provider id 文法不受影响（回归——首字符字母数字 + 点/下划线/连字符）", () => {
+    expect(getQuotaSecretPath("/data/taiji", "0leading-digit", "apikey")).toBe("/data/taiji/secrets/0leading-digit-apikey.txt")
+    expect(getQuotaSecretPath("/data/taiji", "z.ai_coding-cn", "cookie")).toBe("/data/taiji/secrets/z.ai_coding-cn-cookie.txt")
+  })
+
   it("基址已以分隔符收尾时不重复补（两侧形态一致）", () => {
     expect(getProviderInstancesPath("/data/taiji/")).toBe("/data/taiji/provider-instances.json")
     expect(getProviderExtrasPath("C:\\agent\\")).toBe("C:\\agent\\config\\providers.json")
+    expect(getQuotaWatchDir("/data/taiji/", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch")
   })
 })

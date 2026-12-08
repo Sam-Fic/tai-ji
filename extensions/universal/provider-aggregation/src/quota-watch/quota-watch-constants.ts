@@ -1,0 +1,36 @@
+/**
+ * 守望运行参数缺省值单源（api.md「配置」节缺省表；建议新增的常量模块——每次启动
+ * 守望时取值写进入参帧，无热更新。真机探针经入参帧把 pollIntervalMs 与 resetBufferMs
+ * 调到百毫秒级，使单条 case 秒级完成）。
+ */
+
+/**
+ * 探针/测试注入位（B16 工厂 options 同性质）：env 覆盖入参帧参数，生产未设置 = 缺省值。
+ * 只收正数；非正数/非数值静默回缺省（注入值不可信，不产 0 间隔轮询）。
+ */
+function envPositiveNumber(name: string): number | undefined {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return undefined
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+/** 两次额度查询的最小间隔（默认 15 分钟；探针经 TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS 注入百毫秒级）。 */
+export const QUOTA_WATCH_POLL_INTERVAL_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_POLL_INTERVAL_MS') ?? 900_000
+/** 预计重置时刻之后再等多久（缺省截止 = 首查重置时刻 + 60 秒，G2；探针同注入）。 */
+export const QUOTA_WATCH_RESET_BUFFER_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_RESET_BUFFER_MS') ?? 60_000
+/** 连续查询失败达到该次数即放弃（约一个间隔周期的 4 倍，zcode 技能同值）。 */
+export const QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES = envPositiveNumber('TAIJI_QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES') ?? 4
+/** 单次额度请求的网络超时（ADR-0190 白名单第一项：远程网络调用超时）。 */
+export const QUOTA_WATCH_REQUEST_TIMEOUT_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_REQUEST_TIMEOUT_MS') ?? 8_000
+/** 显式截止时刻相对当前的最小提前量（探针经 TAIJI_QUOTA_WATCH_MIN_LEAD_MS 放宽到
+ * 秒级——acceptance 公共约定「真机探针经入参帧把轮询间隔与重置缓冲调到百毫秒级，
+ * 单条 case 秒级完成」，+5s 截止须能过闸）。 */
+export const QUOTA_WATCH_MIN_LEAD_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_MIN_LEAD_MS') ?? 20_000
+
+/** 幂等键前缀（`quota-watch:<sessionId>:<startedAtMs>`；startedAtMs 防 pid 复用把
+ * 下一次守望的消息判成重复吞掉——scheduler backend 同族教训）。 */
+export const QUOTA_WATCH_KEY_PREFIX = 'quota-watch'
+
+/** 守望 CLI 产物文件名（staged 包根；bundle-extensions.mjs 预构建产物）。 */
+export const QUOTA_WATCH_CLI_FILENAME = 'quota-watch-cli.js'

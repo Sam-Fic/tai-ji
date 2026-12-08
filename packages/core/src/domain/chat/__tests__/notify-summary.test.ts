@@ -94,6 +94,61 @@ describe('deriveNotifySummary · managed-session-notify 分支', () => {
   })
 })
 
+// ── quota-watch:finished 分支（round-2 dmg-r2-1：专属解析前该 customType 走 bg-notify
+// 泛化解析必 null → 记录被吞成 unparsed 中性；本组用例锁定专属分支的提取与行派生）
+
+function quotaWatchMsg(details: unknown, id = 'qw1', content = '[quota-watch 等待结束] 额度已恢复：5 小时窗口已翻新'): Message {
+  return {
+    id,
+    role: 'system',
+    content,
+    status: 'complete',
+    timestamp: 0,
+    customType: 'quota-watch:finished',
+    ...(details !== undefined ? { details } : {}),
+  } as Message
+}
+
+describe('deriveNotifySummary · quota-watch:finished 分支', () => {
+  it('recovered → success（count 1，键 = sessionId 去重）', () => {
+    const summary = deriveNotifySummary([
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }),
+    ])
+    expect(summary).toMatchObject({ count: 1, failedCount: 0, neutralCount: 0, outcomes: ['success'] })
+  })
+
+  it('deadline → success；terminated → neutral（用户取消不冒充成败）；poll-failed → failed', () => {
+    const summary = deriveNotifySummary([
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'deadline', untilMs: null, expectedResetAt: null, fiveHour: null }),
+      quotaWatchMsg({ sessionId: 's-2', providerId: 'p-B', reason: 'terminated', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw2'),
+      quotaWatchMsg({ sessionId: 's-3', providerId: 'p-C', reason: 'poll-failed', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw3'),
+    ])
+    expect(summary).toMatchObject({
+      count: 3,
+      failedCount: 1,
+      neutralCount: 1,
+      outcomes: ['success', 'neutral', 'failed'],
+    })
+  })
+
+  it('同 sessionId 多条（重放/重复投递）→ 去重计 1', () => {
+    const summary = deriveNotifySummary([
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }),
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw-dup'),
+    ])
+    expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
+  })
+
+  it('sessionId / providerId 缺失或 details 非对象 → unparsed 降级（neutralCount+1，零 record）', () => {
+    const summary = deriveNotifySummary([
+      quotaWatchMsg({ providerId: 'p-A', reason: 'recovered' }, 'qw-a'), // 无 sessionId
+      quotaWatchMsg({ sessionId: 's-1', reason: 'recovered' }, 'qw-b'), // 无 providerId
+      quotaWatchMsg(null, 'qw-c'), // details 非对象
+    ])
+    expect(summary).toMatchObject({ count: 0, failedCount: 0, neutralCount: 3, outcomes: [] })
+  })
+})
+
 // ── deriveFoldedNoticeRows · 收纳明细行
 // settle 后 TurnMeta 展开区逐条明细行的数据派生：三通道 + 托管会话的载荷 → 行视图单点。
 
@@ -226,6 +281,41 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
     expect(rows).toEqual([
       expect.objectContaining({ type: 'managed', summary: 'ms-1', outcome: 'success', id: 'ms-1' }),
     ])
+  })
+
+  it('quota-watch:finished：providerId 摘要 / content 原文悬停 / sessionId 身份 / reason 三态', () => {
+    const rows = deriveFoldedNoticeRows([
+      quotaWatchMsg(
+        { sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null },
+        'qw1',
+        '[quota-watch 等待结束] 额度已恢复（提前检测到窗口翻新），当前 5 小时窗口已用 12%',
+      ),
+      quotaWatchMsg(
+        { sessionId: 's-2', providerId: 'p-B', reason: 'poll-failed', untilMs: null, expectedResetAt: null, fiveHour: null },
+        'qw2',
+        '[quota-watch 等待失败] 连续多轮额度查询失败，已放弃等待',
+      ),
+      quotaWatchMsg(
+        { sessionId: 's-3', providerId: 'p-C', reason: 'terminated', untilMs: null, expectedResetAt: null, fiveHour: null },
+        'qw3',
+        '[quota-watch 等待失败] 守望已取消（收到终止信号后收尾）',
+      ),
+    ])
+    expect(rows).toEqual([
+      expect.objectContaining({ type: 'quota-watch', summary: 'p-A', fullText: '[quota-watch 等待结束] 额度已恢复（提前检测到窗口翻新），当前 5 小时窗口已用 12%', outcome: 'success', id: 's-1' }),
+      expect.objectContaining({ type: 'quota-watch', summary: 'p-B', outcome: 'failed', id: 's-2' }),
+      expect.objectContaining({ type: 'quota-watch', summary: 'p-C', outcome: 'neutral', id: 's-3' }),
+    ])
+    expect(rows[0]!.durationMs).toBeUndefined()
+  })
+
+  it('quota-watch:finished 解析失败（details 缺身份）→ 跳过不产行；与其他通知混合保持到达序', () => {
+    const rows = deriveFoldedNoticeRows([
+      systemMsg({ id: 'b1', details: { taskId: 't1', command: 'cmd', durationMs: 5, endReason: 'natural', exitCode: 0 } }),
+      quotaWatchMsg({ reason: 'recovered' }, 'qw-bad'), // 无 sessionId/providerId → null → 跳过
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'deadline', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw-ok'),
+    ])
+    expect(rows.map((r) => r.id)).toEqual(['t1', 's-1'])
   })
 
   it('混合：保持到达序；bash 解析失败（无 details）跳过不产行', () => {

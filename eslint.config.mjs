@@ -497,6 +497,14 @@ export default [
   // 通过——检查必须在 import 面直接红灯。测试/bench/mocks 的深路径是 u-2c 已裁决
   // 设计（测试消费符号不塞 barrel），经 vitest alias + tsconfig paths 双轨解析，
   // 不受本块限制；断链信号 = extensions:typecheck 红，修复 = 改 specifier。
+  //
+  // [dmg-r1-3] 同一面第二道：extensions 生产码禁相对路径 import 跳出包根——相对路径
+  // 跨树指源（如 cli-main.ts 曾以 6 级 ../ 直指 packages/runtime 内部源码）绕过依赖
+  // 声明（package.json）与 SSOT 登记（extension-dependencies.json）两道面。跨包消费
+  // 走包名 import + 依赖声明（构建期依赖进 devDependencies，运行时依赖进
+  // dependencies）+ extension-dependencies.json 登记。域段清单 = 仓库根顶层目录 +
+  // extensions 分组目录；scripts 不入列（scheduler/subagent-workflow/provider-live-sync
+  // 包根有同名资产目录，包内 ../scripts/ 是合法路径）。
   {
     files: ['extensions/**/src/**/*.ts'],
     ignores: [
@@ -516,6 +524,14 @@ export default [
                 '恢复：走主 barrel（from "@zhushanwen/subagent-core"）或 exports 已登记子入口' +
                 `（${coreSubentryAllowlist.join('、')}）；` +
                 '确需新子入口 = 在 core package.json exports 登记（semver 决策）后自动放行。',
+            },
+            {
+              regex: '^\\.\\./.*\\/(?:packages|apps|configs|docs|e2e|patches|resources|extensions|universal|taiji|shared|test-guard|taste-lint|test-results)\\/',
+              message:
+                'extensions 生产码禁相对路径 import 跳出包根（dmg-r1-3：相对路径跨树指源绕过 ' +
+                '依赖声明与 extension-dependencies.json 登记两道面）——跨包消费走包名 import ' +
+                '+ package.json 依赖声明 + extension-dependencies.json 登记。恢复：specifier ' +
+                '改为目标包的包名子路径（构建期 bundle inline 依赖声明进 devDependencies）。',
             },
           ],
         },

@@ -51,9 +51,23 @@
 
 import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { assertDetails, QuotaWatchHintContract } from "@zhushanwen/extension-protocol/contracts";
 import type { AggregationRoute } from "@zhushanwen/extension-protocol/aggregation";
 import { RoutesConfigReader, type ConsumedRoutesSectionRead } from "./config-store.ts";
 import { QuotaCacheReader } from "./quota-cache-reader.ts";
+import { QuotaWatchService } from "./quota-watch/arm.ts";
+import { registerQuotaWaitCommand } from "./quota-watch/command.ts";
+import { registerQuotaWaitArmTool } from "./quota-watch/tool.ts";
+import {
+	buildQuotaWatchHintContent,
+	buildQuotaWatchHintDetails,
+	planHintEdge,
+	quotaBlockedEndpoints,
+	quotaWatchHintStateKey,
+	quotaWatchSessionHintPrefix,
+	QUOTA_WATCH_HINT_CUSTOM_TYPE,
+} from "./quota-watch/hint.ts";
+import { flattenSingleLine } from "./quota-watch/display-text.ts";
 import {
 	decideRoute,
 	endpointThinkingLevels,
@@ -62,6 +76,7 @@ import {
 	resolveThinkingLevel,
 	MEMBER_BLOCK_REASON_LABELS,
 	type MemberBlockReason,
+	type MemberEvaluation,
 	type RouteEvaluation,
 	type RouteFailoverState,
 } from "./router.ts";
@@ -106,6 +121,15 @@ interface AggregationState { // oe-exempt:20261106:framework:扩展内部状态�
 	 * 不在此列。
 	 */
 	failures: Map<string, ReadonlyMap<string, number>>
+	/**
+	 * `${sessionId}\0${routeId}` → 仍被额度条件挡下的 providerId 集（可守望提醒的去重状态，B-detect）。
+	 *
+	 * 闭包内存（design.md「对比五」：状态只存闭包内存，宿主重启后至多再提醒一次）；
+	 * 边沿语义与更新规则见 quota-watch/hint.ts planHintEdge。键 = `${sessionId}\0${routeId}`
+	 * （会话 × 路由维度；provider 维度是 Set 内容），同一 pi 进程内多会话交错求值互不
+	 * 串扰（card-08-3）。session_start 只清本会话的键。
+	 */
+	hintBlocked: Map<string, ReadonlySet<string>>
 }
 
 function createState(): AggregationState {
@@ -115,6 +139,7 @@ function createState(): AggregationState {
 		deletedIds: new Set(),
 		definitions: new Map(),
 		failures: new Map(),
+		hintBlocked: new Map(),
 	}
 }
 
@@ -128,26 +153,92 @@ function formatBlockReasons(reasons: readonly MemberBlockReason[]): string {
 
 /**
  * 无候选端点的结构化错误（矩阵「全部端点不可选」行：逐端点列明落选原因 + 恢复指引，AX5）。
+ *
+ * addQuotaWaitGuidance（B-detect / D2）：落选原因含额度时在文案尾部追加 /quota-wait
+ * 指引（design.md「对比五」选定行——无可用端点场景模型上下文零注入，错误文案里的
+ * 指引是用户当场能用的出口）；纯时间窗落选不加。
  */
 function buildNoCandidateError(
 	route: AggregationRoute,
 	evaluation: Extract<RouteEvaluation, { outcome: "no-candidate" }>,
 	unresolvableRefs: readonly string[],
+	addQuotaWaitGuidance: boolean,
 ): Error {
 	const lines: string[] = []
 	for (const member of evaluation.members) {
 		if (member.available) continue
-		lines.push(`${member.memberRef}（${formatBlockReasons(member.reasons)}）`)
+		lines.push(`${flattenSingleLine(member.memberRef)}（${formatBlockReasons(member.reasons)}）`)
 	}
 	for (const ref of unresolvableRefs) {
-		lines.push(`${ref}（${ENDPOINT_UNRESOLVABLE_LABEL}）`)
+		lines.push(`${flattenSingleLine(ref)}（${ENDPOINT_UNRESOLVABLE_LABEL}）`)
 	}
-	return new Error(`模型路由 "${route.id}"（${route.name}）：当前无可用端点：${lines.join("；")}。请检查路由端点的时间窗/额度条件配置，或在模型选择器更换模型。`)
+	const guidance = addQuotaWaitGuidance
+		? `额度可能已耗尽：可执行 /quota-wait 命令守望额度恢复，恢复后本会话会收到通知并继续原任务。`
+		: ""
+	return new Error(`模型路由 "${flattenSingleLine(route.id)}"（${flattenSingleLine(route.name)}）：当前无可用端点：${lines.join("；")}。请检查路由端点的时间窗/额度条件配置，或在模型选择器更换模型。${guidance}`)
 }
 
 /** 候选端点全部不可解析的结构化错误（悬空端点：设置页标记提示的运行时兜底呈现）。 */
 function buildUnresolvableError(route: AggregationRoute, refs: readonly string[]): Error {
-	return new Error(`模型路由 "${route.id}"（${route.name}）：候选端点都不在当前模型目录：${refs.join("；")}（${ENDPOINT_UNRESOLVABLE_LABEL}）。请在设置页检查路由端点引用的 provider 与模型是否仍然存在。`)
+	return new Error(`模型路由 "${flattenSingleLine(route.id)}"（${flattenSingleLine(route.name)}）：候选端点都不在当前模型目录：${refs.map((ref) => flattenSingleLine(ref)).join("；")}（${ENDPOINT_UNRESOLVABLE_LABEL}）。请在设置页检查路由端点引用的 provider 与模型是否仍然存在。`)
+}
+
+/**
+ * 可守望提醒检测点（G6 / B-detect；api.md「挂点」表 route 回调行第二句）。
+ *
+ * 触发形态（design.md「对比五」选定行）：路由成功但有端点被额度条件挡下（部分回落）时，
+ * 用 display:false + triggerTurn:false 的 sendMessage 把提醒静默送进模型上下文——不触发
+ * 回合、不进对话流（docs/extensions/extension-conventions.md:178），模型最早在下一次
+ * 模型请求读到（暂存到本轮工具结果写入后追加，design.md「对比五·注入时点」）。
+ *
+ * 数据来源：decideRoute 带出的逐端点求值明细（router.ts——候选结果同样携带 members，
+ * 不多求值一次）。retry 透传路径在检测点之前返回，不经过这里。
+ *
+ * 去重（design.md「对比五·去重边界」）：（会话 × 路由 id × provider id）键的边沿触发，
+ * 状态在 state.hintBlocked 闭包内存，判定单源 planHintEdge。无候选求值不进本函数
+ * （不注入也不消耗机会）；被挡 provider 本会话已有守望在运行（watch.isWatchRunningFor，
+ * 判定与单名额同源）的端点本轮剔除——不注入也不消耗提醒机会。
+ *
+ * 降级（api.md 挂点表）：发送失败只记 warn，不影响路由结果。
+ */
+function runQuotaWatchHintDetection(
+	pi: ExtensionAPI,
+	state: AggregationState,
+	watch: QuotaWatchService | null,
+	route: AggregationRoute,
+	members: readonly MemberEvaluation[],
+	sessionId: string,
+): void {
+	const stateKey = quotaWatchHintStateKey(sessionId, route.id)
+	const blockedAll = quotaBlockedEndpoints(route, members)
+	if (blockedAll.length === 0) {
+		state.hintBlocked.delete(stateKey) // 全部恢复：清状态，下次再挡按新边沿提醒（D4）
+		return
+	}
+	const blockedAllProviderIds = new Set(blockedAll.map((endpoint) => endpoint.providerId))
+	const blocked = watch !== null
+		? blockedAll.filter((endpoint) => !watch.isWatchRunningFor(sessionId, endpoint.providerId))
+		: blockedAll
+	const previous = state.hintBlocked.get(stateKey) ?? new Set<string>()
+	const { hint, next } = planHintEdge(previous, blocked, blockedAllProviderIds)
+	state.hintBlocked.set(stateKey, next)
+	if (hint.length === 0) return
+	const message = {
+		customType: QUOTA_WATCH_HINT_CUSTOM_TYPE,
+		content: buildQuotaWatchHintContent(route.id, hint),
+		display: false,
+		details: buildQuotaWatchHintDetails(route.id, hint),
+	} as const
+	try {
+		// 写侧契约断言（C-ext-33 写侧兑现）：details 违例 producerSchema → CompatContractViolation
+		// 落下方 catch，warn 后放弃注入（与发送失败同径降级，不影响路由结果）。
+		assertDetails(QuotaWatchHintContract.producerSchema, QuotaWatchHintContract.customType, message.details)
+		// pi.sendMessage（ExtensionAPI 出口）为同步 void：空闲时同帧 append 进会话态、
+		// 进下一轮模型上下文，不触发回合（docs/extensions/extension-conventions.md:178）。
+		pi.sendMessage(message, { triggerTurn: false })
+	} catch (err) {
+		logger.warn(`quota-watch hint injection failed: ${err instanceof Error ? err.message : String(err)}`)
+	}
 }
 
 /**
@@ -170,13 +261,14 @@ function registerRouteDefinitions(
 	quotaReader: QuotaCacheReader,
 	routes: readonly AggregationRoute[],
 	resolveContextWindow: ResolveAggregationContextWindow | undefined,
+	watch: QuotaWatchService | null,
 ): void {
 	const definitions = buildVirtualModelDefinitions(routes, resolveContextWindow)
 	for (let index = 0; index < routes.length; index++) {
 		const route = routes[index]!
 		const definition: ExtensionVirtualModel = {
 			...definitions[index]!,
-			route: (request, ctx) => evaluateAndRoute(pi, state, reader, quotaReader, route.id, request, ctx),
+			route: (request, ctx) => evaluateAndRoute(pi, state, reader, quotaReader, watch, route.id, request, ctx),
 		}
 		pi.registerVirtualModel(definition)
 		state.registeredIds.add(route.id)
@@ -219,6 +311,7 @@ function applyReadResult(
 	quotaReader: QuotaCacheReader,
 	read: ConsumedRoutesSectionRead,
 	resolveContextWindow: ResolveAggregationContextWindow | undefined,
+	watch: QuotaWatchService | null,
 ): void {
 	if (read.status === "corrupt" || read.status === "unreadable") {
 		logger.warn(`routes config ${read.status} — keeping last valid registrations (${read.reason})`)
@@ -228,7 +321,7 @@ function applyReadResult(
 		markVanishedIds(state, new Set()) // 文件消失 = 全集 vanished：删除态 + 链内计数一并退役
 		return
 	}
-	registerRouteDefinitions(pi, state, reader, quotaReader, read.file.routes, resolveContextWindow)
+	registerRouteDefinitions(pi, state, reader, quotaReader, read.file.routes, resolveContextWindow, watch)
 	markVanishedIds(state, new Set(read.file.routes.map(r => r.id)))
 }
 
@@ -238,7 +331,7 @@ function applyReadResult(
  * 与 applyReadResult 的差异点：新增 id（文件有、本进程未注册）不注册——运行中会话的
  * 新建路由不热注册（D1 ③ 边界），留给下次会话加载（工厂期 / session_start 对账）。
  */
-function reconcileRegisteredOnly(pi: ExtensionAPI, state: AggregationState, reader: RoutesConfigReader, quotaReader: QuotaCacheReader, ctx: ExtensionContext): void {
+function reconcileRegisteredOnly(pi: ExtensionAPI, state: AggregationState, reader: RoutesConfigReader, quotaReader: QuotaCacheReader, watch: QuotaWatchService | null, ctx: ExtensionContext): void {
 	const { changed, read } = reader.readIfChanged()
 	if (!changed) return
 	if (read.status === "corrupt" || read.status === "unreadable") {
@@ -250,7 +343,7 @@ function reconcileRegisteredOnly(pi: ExtensionAPI, state: AggregationState, read
 		return
 	}
 	const registeredRoutes = read.file.routes.filter(route => state.registeredIds.has(route.id))
-	registerRouteDefinitions(pi, state, reader, quotaReader, registeredRoutes, route => resolveContextWindowFromDirectory(ctx.modelRegistry, route))
+	registerRouteDefinitions(pi, state, reader, quotaReader, registeredRoutes, route => resolveContextWindowFromDirectory(ctx.modelRegistry, route), watch)
 	markVanishedIds(state, new Set(read.file.routes.map(r => r.id)))
 }
 
@@ -364,11 +457,12 @@ function evaluateAndRoute(
 	state: AggregationState,
 	reader: RoutesConfigReader,
 	quotaReader: QuotaCacheReader,
+	watch: QuotaWatchService | null,
 	routeId: string,
 	request: ModelRouteRequest,
 	ctx: ExtensionContext,
 ): ModelRoute {
-	reconcileRegisteredOnly(pi, state, reader, quotaReader, ctx)
+	reconcileRegisteredOnly(pi, state, reader, quotaReader, watch, ctx)
 
 	const route = requireActiveRoute(state, routeId)
 
@@ -407,8 +501,15 @@ function evaluateAndRoute(
 	if (decision.outcome === "no-candidate") {
 		// 观察可能已 burnt 端点但无处落盘（throw 路径无 state 出口）——终局观察幂等重导
 		// （跳过虚拟模型消息向前找物理结局），下一轮求值重新 derive，不依赖镜像。
-		throw buildNoCandidateError(route, decision, [])
+		// 无候选求值不注入提醒也不消耗提醒机会（design.md「对比五·去重边界」）；落选原因
+		// 含额度时错误文案尾部加 /quota-wait 指引（B-detect / D2）。
+		const quotaInvolved = decision.members.some(member => !member.available && member.reasons.includes("quota-below-threshold"))
+		throw buildNoCandidateError(route, decision, [], quotaInvolved)
 	}
+
+	// 检测点（B-detect / D1/D3/D4/D5）：部分回落时按边沿静默注入可守望提醒。放在
+	// retry 透传之后（透传路径不触发检测）与模型解析之前（悬空端点 throw 路径也已提醒）。
+	runQuotaWatchHintDetection(pi, state, watch, route, decision.members, ctx.sessionManager.getSessionId())
 
 	// 按偏好序解析物理模型（第一个可解析的即命中；部分候选悬空时静默落选续试——AX5）。
 	const unresolvableRefs: string[] = []
@@ -452,11 +553,31 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 	const reader = new RoutesConfigReader(options?.configPath)
 	const quotaReader = new QuotaCacheReader(options?.quotaCachePath)
 
+	// 守望服务（/quota-wait 命令：免模型启动独立子进程守望，G1/G2；命令与工具共用同一
+	// 处理函数——工具入口归 B-detect）。getter 形态与 scheduler 同款：registerCommand
+	// 在 factory 顶层，handler 执行时 service 已就绪。路由视图读注册状态（requireActiveRoute
+	// 同序判别：删除 → 停用 → 定义），额度快照读 QuotaCacheReader（mtime 门 + 新鲜度过滤）。
+	const watchService = new QuotaWatchService(pi, {
+		getRouteView: (routeId) => {
+			if (state.deletedIds.has(routeId)) return { status: "deleted" }
+			if (state.disabledIds.has(routeId)) return { status: "disabled" }
+			const route = state.definitions.get(routeId)
+			return route !== undefined ? { status: "active", route } : { status: "deleted" }
+		},
+		readFreshQuotaSnapshots: (nowMs) => quotaReader.readFreshSnapshots(nowMs),
+	})
+	registerQuotaWaitCommand(pi, () => watchService)
+
+	// 起守望工具（B-detect / G6：模型读到可守望提醒后可直接调用；exposure 取缺省 direct
+	// ——design.md「对比六」。与命令共用 QuotaWatchService.arm 同一处理函数，单名额判定
+	// 与主候选解析不漂移）。
+	registerQuotaWaitArmTool(pi, () => watchService)
+
 	// ① 工厂期全量注册（同步工厂体内——pending flush 先于 --model 解析，AS12）。
 	//    此时无 modelRegistry 可解析（会话未装配），contextWindow 不声明（session_start
 	//    对账补齐）；thinkingLevels 并集来自配置声明，无需目录。
 	const factoryRead = reader.readIfChanged()
-	if (factoryRead.changed) applyReadResult(pi, state, reader, quotaReader, factoryRead.read, undefined)
+	if (factoryRead.changed) applyReadResult(pi, state, reader, quotaReader, factoryRead.read, undefined, watchService)
 
 	// ② session_start 对账（D1 ②）：readLatest 全量重读（无视 mtime 门——求值前重读会
 	//    消费文件内容但只处理已注册 id，新增 id 被有意忽略；门控对账会让被消费的新增 id
@@ -465,14 +586,49 @@ export default function providerAggregation(pi: ExtensionAPI, options?: { config
 	//    失败不阻断会话启动（下次 session_start 重试）。
 	pi.on("session_start", async (_event, sessionCtx) => {
 		try {
-			applyReadResult(pi, state, reader, quotaReader, reader.readLatest(), route => resolveContextWindowFromDirectory(sessionCtx.modelRegistry, route))
+			applyReadResult(pi, state, reader, quotaReader, reader.readLatest(), route => resolveContextWindowFromDirectory(sessionCtx.modelRegistry, route), watchService)
 			// session 维度收口：failures 生命周期 = 活跃重试链——新 session 不存在跨会话的
 			// 活链，上一会话残留计数（≥ maxRetries 时）会把新会话一次账户类 fail-fast 误判
 			// 「预算用尽」→ 误 burnt，软避让跨轮次持续。整表清零使字段注释与实现一致
 			// （burnt 不走闭包——持久化在 router state 随请求往返，不受此影响）。
 			state.failures.clear()
+			// 提醒去重状态的会话维度收口（B-detect：键含 sessionId）：只清本会话的键，
+			// 同进程其他会话的边沿状态不受影响（card-08-3）。
+			const sessionId = sessionCtx.sessionManager.getSessionId()
+			for (const key of [...state.hintBlocked.keys()]) {
+				if (key.startsWith(quotaWatchSessionHintPrefix(sessionId))) state.hintBlocked.delete(key)
+			}
 		} catch (err) {
 			logger.error(`session-start aggregation reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
+
+	// 守望对账边沿（B-lifecycle；api.md「挂点」表 session_start / agent_settled / input
+	// 三行）：会话启动全量 RECONCILE——宿主重启后结果就绪未投递的补送唤醒（L6）、已投递
+	// 终态即返回（幂等，L7）、未送达终态带身份匹配结果补投一次（deliver.ts rejected 落账
+	// 的补送边沿）、running 而进程不在且无结果收口为 failed（L8）；在途守望
+	// 不动（ADR-0122 只补投不重启）。agent_settled / input 只做一件事：在途守望已有
+	// 结果文件时补送（异进程在途守望晚于会话启动结束的补投面）。对账异常只记 warn，
+	// 不阻断会话启动与回合收尾（api.md 挂点表降级行为）。
+	pi.on("session_start", async (_event, sessionCtx) => {
+		try {
+			await watchService.reconcile(sessionCtx.sessionManager.getSessionId(), "session-start")
+		} catch (err) {
+			logger.warn(`quota-watch session-start reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
+	pi.on("agent_settled", async (_event, agentCtx) => {
+		try {
+			await watchService.reconcile(agentCtx.sessionManager.getSessionId(), "settle-edge")
+		} catch (err) {
+			logger.warn(`quota-watch agent_settled reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	})
+	pi.on("input", async (_event, inputCtx) => {
+		try {
+			await watchService.reconcile(inputCtx.sessionManager.getSessionId(), "settle-edge")
+		} catch (err) {
+			logger.warn(`quota-watch input reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
 		}
 	})
 }

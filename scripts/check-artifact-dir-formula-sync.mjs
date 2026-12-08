@@ -88,6 +88,16 @@
  * （extension 启动占位写点）。任一漂移 = runtime 写的 ext-config 与两侧读侧落点错位
  * （retry-rules message_end 改写静默空转 + 引擎失败分类静默回落内置层）。
  *
+ * 【第十组断言（域 11，dmg-r1-6）】quota-watch 守望目录公式：`packages/extension-protocol/
+ * src/provider-store-paths.ts` 头注自述「与 shared paths.getSessionStoreDir 同公式镜像——
+ * 字面量一致性由本守卫对拍机检守护」「sessionId 正则三方一致性由对拍机检守护」（dmg-r1-6
+ * 之前本守卫源清单不含该文件，两条均为虚报）。现按声明收编为真，对拍两轴：树根段常量
+ * SESSION_STORE_DIRNAME ↔ shared SESSION_STORE_DIR_SEGMENT；assertPiSessionId 内联
+ * sessionId 校验正则成为 shared PI_SESSION_ID_PATTERN 的第四对拍方（shared
+ * session-store-paths ↔ system-prompt 镜像 ↔ runtime pi-paths ↔ extension-protocol
+ * 守望公式）。任一漂移 = 守望状态/结果/日志落点逃出 session 存储树（随会话删除不回收）
+ * 或非法 sessionId 分区穿越判据分叉，均无红灯。
+ *
  * 形态照搬 scripts/check-capability-allowlist-sync.mjs（读源文件文本、零散文解析、
  * 提取失败一律 fail、`--self-test` 纯函数自检）。
  *
@@ -221,6 +231,16 @@ export const RETRY_RULES_EXT_PKG_NAME = 'retry-rules'
 /** retry-rules extension 启动占位写点的声明位（JSON 路径，报错文案用）。 */
 export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig[0].path'
 
+// ── 第十组对拍（域 11，quota-watch 守望目录公式，dmg-r1-6）符号 ──────────────
+/** 镜像侧源文件（extension-protocol provider-store-paths，守望目录公式 + sessionId 同域校验）。 */
+export const PROVIDER_STORE_PATHS_SRC = join(ROOT, 'packages', 'extension-protocol', 'src', 'provider-store-paths.ts')
+/** 镜像侧树根段常量名（与 shared SESSION_STORE_DIR_SEGMENT 同字面）。 */
+export const PSP_STORE_SEGMENT_CONST = 'SESSION_STORE_DIRNAME'
+/** 镜像侧 sessionId 校验函数块锚点（正则所在函数）。 */
+export const PSP_ASSERT_FN_ANCHOR = 'function assertPiSessionId'
+/** 镜像侧守望目录公式函数块锚点（树根段常量的消费点，防常量保留而公式重写字面量）。 */
+export const PSP_QUOTA_WATCH_DIR_FN_ANCHOR = 'export function getQuotaWatchDir'
+
 /** 函数体截取锚点（含 `export function` 前缀，避免匹配到调用点）。 */
 const SHARED_ANCHOR = `export function ${SHARED_FN}`
 const MIRROR_ANCHOR = `export function ${MIRROR_FN}`
@@ -308,6 +328,11 @@ export function extractInterfaceMembers(blockText) {
 /** 镜像侧函数块是否经两个段常量（根段 + 域段，而非重写字面量）拼路径。 */
 export function mirrorUsesSegmentConst(blockText) {
   return /join\([^,]+,\s*SESSION_STORE_DIR_SEGMENT\s*,\s*sessionId\s*,\s*SESSION_ARTIFACTS_DIR_SEGMENT\)/.test(blockText)
+}
+
+/** 域 11 镜像守望目录公式是否经树根段常量（而非重写字面量）拼路径。 */
+export function pspUsesStoreSegmentConst(blockText) {
+  return /joinPath\([^,]+,\s*SESSION_STORE_DIRNAME\s*,\s*sessionId\s*,\s*QUOTA_WATCH_DIRNAME\)/.test(blockText)
 }
 
 // ── 第六组（域 6）提取器：session-reader 裸字面量形态（非常量声明，逐字锁定调用形态——
@@ -714,6 +739,46 @@ function selfTestRetryRulesConfigFormula(assert) {
   assert(extractStartupConfigPath('{bad json').error !== undefined, '非法 JSON 报 error')
 }
 
+/** 第十组（域 11，quota-watch 守望目录公式，dmg-r1-6）纯函数自检：树根段常量 + 内联 sessionId 正则提取。 */
+function selfTestProviderStorePaths(assert) {
+  const sharedText = `export const SESSION_STORE_DIR_SEGMENT = 'ext-sessions'
+
+const PI_SESSION_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/`
+
+  // 镜像侧形态（provider-store-paths.ts：单引号常量 + assertPiSessionId 内联正则 +
+  // joinPath 三段拼路径；头注释里的 assertPiSessionId 提及不干扰函数块锚点）
+  const pspText = `/**
+ * 守望目录公式（头注释提及 assertPiSessionId 不含 function 前缀，锚点不误命中）。
+ */
+export const SESSION_STORE_DIRNAME = 'ext-sessions'
+
+/** 守望状态/结果/日志所在域名目录。 */
+export const QUOTA_WATCH_DIRNAME = 'quota-watch'
+
+function assertPiSessionId(sessionId: string): void {
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(sessionId)) {
+    throw new Error(\`invalid sessionId (path traversal blocked): \${sessionId}\`)
+  }
+}
+
+export function getQuotaWatchDir(dataDir: string, sessionId: string): string {
+  assertPiSessionId(sessionId)
+  return joinPath(dataDir, SESSION_STORE_DIRNAME, sessionId, QUOTA_WATCH_DIRNAME)
+}
+function other() {}`
+
+  assert(extractConstLiteral(pspText, PSP_STORE_SEGMENT_CONST).value === 'ext-sessions', '镜像守望公式树根段常量提取')
+  const assertBlock = extractFunctionBlock(pspText, PSP_ASSERT_FN_ANCHOR)
+  assert(
+    extractSessionIdRegex(assertBlock.text).value === extractConstRegex(sharedText, SHARED_PATTERN_CONST).value,
+    '域 11 两侧 sessionId 正则一致（样例）',
+  )
+  const watchDirBlock = extractFunctionBlock(pspText, PSP_QUOTA_WATCH_DIR_FN_ANCHOR)
+  assert(pspUsesStoreSegmentConst(watchDirBlock.text), '镜像守望公式经树根段常量拼路径')
+  assert(!pspUsesStoreSegmentConst("return joinPath(dataDir, 'ext-sessions', sessionId, QUOTA_WATCH_DIRNAME)"), '镜像守望公式重写死字面量判 false')
+  assert(extractFunctionBlock(pspText, 'export function missing').error !== undefined, '镜像守望公式函数缺失报 error')
+}
+
 function selfTestCases(assert) {
   selfTestFormulaPairing(assert)
   selfTestTreePairing(assert)
@@ -723,6 +788,7 @@ function selfTestCases(assert) {
   selfTestSessionReaderDiscovery(assert)
   selfTestArchiveMirrorFields(assert)
   selfTestRetryRulesConfigFormula(assert)
+  selfTestProviderStorePaths(assert)
 }
 
 if (process.argv.includes('--self-test')) runSelfTest('artifact-dir-formula-sync', selfTestCases)
@@ -1287,8 +1353,62 @@ function compareRetryRulesConfigFormula(runtimeText, engineText, llmSharedText, 
   }
 }
 
+/**
+ * ⑩ quota-watch 守望目录公式对拍（域 11，dmg-r1-6）：extension-protocol
+ * provider-store-paths 的树根段常量 / assertPiSessionId 内联 sessionId 校验正则与
+ * shared 逐字一致——守望状态/结果/日志落 `<dataDir>/ext-sessions/<sessionId>/quota-watch/`，
+ * 树根段漂移 = 落点逃出 session 存储树（随会话删除不回收），正则漂移 = 分区穿越判据
+ * 与 pi 会话 id 权威域分叉，均无红灯。
+ */
+function compareProviderStorePaths(storeText, pspText, sharedStoreSegment, sharedRegex) {
+  const watchDirBlock = extractFunctionBlock(pspText, PSP_QUOTA_WATCH_DIR_FN_ANCHOR)
+  const assertBlock = extractFunctionBlock(pspText, PSP_ASSERT_FN_ANCHOR)
+  if (watchDirBlock.error) fail(`镜像 ${PSP_QUOTA_WATCH_DIR_FN_ANCHOR} 提取失败: ${watchDirBlock.error}`)
+  if (assertBlock.error) fail(`镜像 ${PSP_ASSERT_FN_ANCHOR} 提取失败: ${assertBlock.error}`)
+  exitIfFailed('域 11 守望目录公式对拍：函数块提取失败，按上方 ✗ 修复后重跑')
+
+  const extracted = {
+    pspStoreSegment: extractConstLiteral(pspText, PSP_STORE_SEGMENT_CONST),
+    pspRegex: extractSessionIdRegex(assertBlock.text),
+  }
+  for (const [label, r] of [
+    [`镜像树根段常量 ${PSP_STORE_SEGMENT_CONST}`, extracted.pspStoreSegment],
+    ['镜像 sessionId 校验正则', extracted.pspRegex],
+  ]) {
+    if (r.error) fail(`${label} 提取失败: ${r.error}`)
+  }
+  exitIfFailed('域 11 守望目录公式对拍：字面量提取失败，按上方 ✗ 修复后重跑')
+
+  if (extracted.pspStoreSegment.value === sharedStoreSegment) {
+    ok(`域 11 存储树根段一致（'${extracted.pspStoreSegment.value}'，shared ↔ extension-protocol 守望公式镜像）`)
+  } else {
+    fail(
+      `域 11 存储树根段漂移: shared='${sharedStoreSegment}' vs 镜像='${extracted.pspStoreSegment.value}'` +
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${STORE_SEGMENT_CONST} 与 ${PROVIDER_STORE_PATHS_SRC} 的 ${PSP_STORE_SEGMENT_CONST}`,
+    )
+  }
+  if (extracted.pspRegex.value === sharedRegex) {
+    ok(`域 11 sessionId 校验正则一致（${extracted.pspRegex.value}，shared 正则第四对拍方）`)
+  } else {
+    fail(
+      `域 11 sessionId 校验正则漂移: shared=${sharedRegex} vs 镜像=${extracted.pspRegex.value}` +
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${SHARED_PATTERN_CONST} 与 ${PROVIDER_STORE_PATHS_SRC} 的 ${PSP_ASSERT_FN_ANCHOR}` +
+        `（同域规则：首尾字母数字，中间允许 [A-Za-z0-9._-]，禁 :）`,
+    )
+  }
+  if (pspUsesStoreSegmentConst(watchDirBlock.text)) {
+    ok(`域 11 镜像 getQuotaWatchDir 经 ${PSP_STORE_SEGMENT_CONST} 拼路径（无旁路字面量）`)
+  } else {
+    fail(
+      `镜像 getQuotaWatchDir 未经 ${PSP_STORE_SEGMENT_CONST} 拼路径` +
+        `——恢复动作：改为 joinPath(dataDir, ${PSP_STORE_SEGMENT_CONST}, sessionId, QUOTA_WATCH_DIRNAME)` +
+        '（重写死字面量会被本守卫漏掉漂移）',
+    )
+  }
+}
+
 function main() {
-  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText] = readSourcesOrFail([
+  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText] = readSourcesOrFail([
     [SHARED_PATHS_SRC, 'shared paths 源文件'],
     [SHARED_STORE_SRC, 'shared session-store-paths 源文件'],
     [SYSTEM_PROMPT_SRC, 'system-prompt 源文件'],
@@ -1304,6 +1424,7 @@ function main() {
     [ENGINE_RETRY_RULES_SRC, '引擎 retry-rules 读侧源文件'],
     [LLM_SHARED_CONFIG_SRC, 'llm-shared config 源文件'],
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
+    [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
   ])
 
   const { sharedBlock, mirrorBlock } = extractFormulaBlocksOrFail(sharedText, mirrorText)
@@ -1319,9 +1440,10 @@ function main() {
   compareSessionReaderDiscovery(storeText, rootsText, lits.sharedStoreSegment.value, lits.sharedRegex.value)
   compareArchiveMirror(sharedText, storeText, ledgerText, runtimePathsText, runtimeText, sharedSchemaText, rendererText)
   compareRetryRulesConfigFormula(retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText)
+  compareProviderStorePaths(storeText, providerStorePathsText, lits.sharedStoreSegment.value, lits.sharedRegex.value)
 
   guardExit(
-    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕逐字一致）',
+    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕逐字一致）',
     '产物目录公式对拍未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
   )
 }

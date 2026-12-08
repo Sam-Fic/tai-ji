@@ -1,0 +1,131 @@
+/**
+ * provider → quota fetcher 配置解析（design.md「主候选的定义」第 1 步的 fetcher 半边；
+ * trunk 遗留归 B-route：quota.fetcher 未配置时按 preset 自动匹配）。
+ *
+ * 解析序与 runtime QuotaService.getFetcherForProvider 同语义（单源规则
+ * shared resolveQuotaFetcherId：手动 quota.fetcher 在册优先 → baseUrl/name 经
+ * matchQuotaPreset 匹配 → 第三级 providerId 恰好等于 fetcher id）：
+ * - preset 命中但 id 不在合并视图 = 显式失败（下线的 fetcher 不得静默换源——
+ *   quota-providers「只增不改名」契约的消费侧镜像），不落第三级兜底；
+ * - 解析不出 = 回执报错并列出可守望 provider（design.md 第 1 步）。
+ *
+ * 纯核心（resolveWatchFetcherId / listWatchableProviderIds）零 IO：quota 配置表 /
+ * provider 信息表 / fetcher 视图键集 / preset 表全部注入；fs 适配器只在模块尾部
+ * （models.json provider 信息窄面读取）。
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+
+import { join } from 'node:path'
+
+import { matchQuotaPreset, type QuotaPreset } from '@taiji/shared/quota-presets'
+import { getLogger } from '@zhushanwen/pi-extension-logger'
+
+import type { ProviderQuotaConfig } from './provider-quota-config.ts'
+
+const logger = getLogger('provider-aggregation')
+
+/** provider 信息窄面（models.json ProviderConfig 的 name/baseUrl 两键——preset 匹配输入）。 */
+export interface WatchProviderInfo { // oe-exempt:20261207:framework:models.json 读侧结构窄面，单实现为设计终态
+	baseUrl?: string
+	name?: string
+}
+
+/** fetcher 解析结果：命中（id 在合并视图内）或解析不出。 */
+export type WatchFetcherResolution =
+	| { ok: true; fetcherId: string }
+	| { ok: false }
+
+/**
+ * provider → fetcher id 三级解析（纯函数；与 QuotaService.getFetcherForProvider 同序）。
+ * 返回 ok:true 时 id 必在 fetcherIds 内（合并视图键集）。
+ */
+export function resolveWatchFetcherId(input: {
+	quota: ProviderQuotaConfig | null
+	providerId: string
+	providerInfo: WatchProviderInfo | undefined
+	/** 合并视图键集（baseline ⊕ 远程覆盖的 fetcher id 全集）。 */
+	fetcherIds: ReadonlySet<string>
+	presets: readonly QuotaPreset[]
+}): WatchFetcherResolution {
+	const manual = input.quota?.fetcher
+	const view = input.fetcherIds
+	const presetId = matchQuotaPreset(
+		{ baseUrl: input.providerInfo?.baseUrl, name: input.providerInfo?.name },
+		input.presets,
+	)?.fetcher
+	// 手动 id 在册优先；手动 id 不在册（下线/拼错）落 preset 匹配；两者皆无落第三级
+	// providerId 兜底。preset 命中但不在册的 id 不落第三级——末尾 view.has 统一显式失败。
+	const resolved =
+		(manual !== undefined && manual !== '' && view.has(manual) ? manual : presetId)
+		?? (view.has(input.providerId) ? input.providerId : undefined)
+	if (resolved === undefined || !view.has(resolved)) return { ok: false }
+	return { ok: true, fetcherId: resolved }
+}
+
+/**
+ * 可守望 provider 全集（design.md 第 1 步「列出可守望的 provider」；providers 键序）：
+ * quota 配置在场且未停用，且 fetcher 能解析到合并视图内的 id。
+ */
+export function listWatchableProviderIds(input: {
+	quotaTable: Record<string, ProviderQuotaConfig>
+	providerInfoTable: Record<string, WatchProviderInfo>
+	fetcherIds: ReadonlySet<string>
+	presets: readonly QuotaPreset[]
+}): string[] {
+	const watchable: string[] = []
+	for (const [providerId, quota] of Object.entries(input.quotaTable)) {
+		if (quota.enabled === false) continue
+		const resolved = resolveWatchFetcherId({
+			quota,
+			providerId,
+			providerInfo: input.providerInfoTable[providerId],
+			fetcherIds: input.fetcherIds,
+			presets: input.presets,
+		})
+		if (resolved.ok) watchable.push(providerId)
+	}
+	return watchable
+}
+
+/** models.json 绝对路径（pi 约定 `<agentDir>/models.json`——agent-session-services 同式拼接）。 */
+function modelsJsonPath(agentDir: string): string {
+	return join(agentDir, 'models.json')
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** 单 provider 条目的信息窄面（只取 name/baseUrl 两键；其余不触碰）。 */
+function providerInfoOf(entry: unknown): WatchProviderInfo | undefined {
+	if (!isPlainObject(entry)) return undefined
+	const info: WatchProviderInfo = {}
+	if (typeof entry['baseUrl'] === 'string') info.baseUrl = entry['baseUrl']
+	if (typeof entry['name'] === 'string') info.name = entry['name']
+	return info
+}
+
+/**
+ * 读 models.json 全部 provider 的信息窄面（preset 匹配输入表）。文件缺失/损坏 =
+ * 空表（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）。
+ */
+export function readProviderInfoTable(agentDir: string): Record<string, WatchProviderInfo> {
+	const path = modelsJsonPath(agentDir)
+	if (!existsSync(path)) return {}
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(readFileSync(path, 'utf8'))
+	} catch (err) {
+		logger.warn(`models.json read failed — provider info treated as absent (${err instanceof Error ? err.message : String(err)})`)
+		return {}
+	}
+	const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
+	if (!isPlainObject(providers)) return {}
+	const table: Record<string, WatchProviderInfo> = {}
+	for (const [id, entry] of Object.entries(providers)) {
+		const info = providerInfoOf(entry)
+		if (info !== undefined) table[id] = info
+	}
+	return table
+}
