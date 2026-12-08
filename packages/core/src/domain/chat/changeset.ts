@@ -29,17 +29,23 @@ import { commitMessages, type MessagesRef } from './mutations'
 const REVIEW_STATUSES: ReadonlySet<ChangeSetStatus> = new Set(['partially-reviewed', 'resolved', 'superseded'])
 
 /**
- * 两个变更集快照是否逐项相同（parity 循环 N7 裁决：流层判「本轮相对上一轮无增量」用）。
- * 比较维度 = filePath / status / addLines / delLines 全同（pi lastAssistant.fileChanges
- * 是累积快照，未改文件的轮也带全量集合——快照逐项相同即无增量，不重复渲染卡）。
- * undefined 视作 0（addLines 精化 0→4 属增量，会正确判不等）。
+ * 两个变更集快照是否逐项相同（parity 循环 N7 裁决：分组层判「本轮相对上一轮无增量」用）。
+ * filePath / status 硬比；行数（addLines/delLines）**双方都带值才参与**——一侧缺失 = 该维度
+ * 未知，不构成增量证据（round-4 修复：pi 静态提取的快照不带行数〔帧未到达的挂起/流式轮〕，
+ * 与相邻帧形态快照按「缺失=0」硬比会误判增量，ask 挂起轮的降级重复卡即此根因；最终态收敛：
+ * ready 帧到达后 lastAssistant 形态补全行数，真实行数变化〔文件被改〕在双方带值时仍判不等）。
+ * 未跟踪文件行数已由 computeLineCounts 读盘回退统一（仓库状态纯函数），常态两侧同值。
  */
 export function fileChangesEqual(a: FileChange[], b: FileChange[]): boolean {
   if (a.length !== b.length) return false
-  const key = (c: FileChange) =>
-    `${c.filePath}\u0000${c.status}\u0000${c.addLines ?? 0}\u0000${c.delLines ?? 0}`
-  const bKeys = new Set(b.map(key))
-  return a.every((c) => bKeys.has(key(c)))
+  const byPath = new Map(b.map((c) => [c.filePath, c]))
+  return a.every((c) => {
+    const o = byPath.get(c.filePath)
+    if (!o || c.status !== o.status) return false
+    if (c.addLines !== undefined && o.addLines !== undefined && c.addLines !== o.addLines) return false
+    if (c.delLines !== undefined && o.delLines !== undefined && c.delLines !== o.delLines) return false
+    return true
+  })
 }
 
 /**

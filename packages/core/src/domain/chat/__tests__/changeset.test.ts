@@ -37,11 +37,13 @@ describe('fileChangesEqual（parity 循环 N7：无增量轮抑制判定）', ()
     ).toBe(true)
   })
 
-  it('行数缺失（键退化为 0）或文件集/状态变化 → false（读盘修复后该形态仅存于读盘失败降级）', () => {
-    expect(fileChangesEqual([fc('a.md', 'added')], [fc('a.md', 'added', 4)])).toBe(false)
+  it('行数一侧缺失 = 维度未知不参与（pi 静态提取形态 vs 帧形态判等，round-4）；状态/文件集硬比', () => {
+    expect(fileChangesEqual([fc('a.md', 'added')], [fc('a.md', 'added', 4)])).toBe(true)
     expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added', 4), fc('b.ts', 'added', 1)])).toBe(false)
     expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'modified', 4)])).toBe(false)
     expect(fileChangesEqual([], [fc('a.md', 'added', 4)])).toBe(false)
+    expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added', 6)])).toBe(false)
+    expect(fileChangesEqual([fc('a.md', 'added', 4)], [fc('a.md', 'added')])).toBe(true)
   })
 })
 
