@@ -13,6 +13,7 @@
     "@taiji/electron",
     "@taiji/frontend",
     "@taiji/mobile-renderer",
+    "@taiji/quota-fetchers",
     "@taiji/runtime",
     "@taiji/shared",
     "@taiji/ui",
