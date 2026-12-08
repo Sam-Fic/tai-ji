@@ -3800,7 +3800,7 @@
         },
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/__tests__/delta-batch-coalescer.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
         },
         {
           "type": "review",
@@ -3830,7 +3830,7 @@
       "enforcement": [
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/__tests__/delta-batch-coalescer.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
         },
         {
           "type": "machine",

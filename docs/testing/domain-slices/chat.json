@@ -216,8 +216,6 @@
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts",
-    "packages/runtime/src/services/session/__tests__/user-key-registry.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-pi-entries.test.ts",
     "packages/shared/src/__tests__/chat-notice.test.ts"
   ],
   "sharedBy": {

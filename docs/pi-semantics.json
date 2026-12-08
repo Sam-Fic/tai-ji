@@ -2413,7 +2413,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-image-hint.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
     },
     "verifiedWith": "1.8.0"
   }
