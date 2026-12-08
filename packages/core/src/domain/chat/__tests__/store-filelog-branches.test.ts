@@ -7,7 +7,7 @@
  * 断言只锁可观测投影与告警，不锁内部 Map 形状。
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { Message, ServerMessage } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, overrideSubagentDirectiveDisplay, type Message, type ServerMessage } from '@taiji/shared'
 import { createChatStore } from '../store'
 import { createInitialChatViewState, replayEntries } from '../apply-entry'
 import type { HistorySnapshot } from '../store-types'
@@ -650,6 +650,73 @@ describe('登记文本 ≠ 落盘文本的 /skill: 形态单气泡（M4 顺序�
       messages: [assistant({ id: 'a-1', ordinal: 1 }), { ...skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'), id: 'u-skill-1', ordinal: 2, piEntryId: 'e-skill' } as unknown as Message],
     }))
     expect(store.getMessages(SID).filter((m) => m.id === 'u-skill-1')).toHaveLength(1)
+  })
+})
+
+describe('子代理定向气泡通道一致（m1）', () => {
+  const directiveEntry = (id: string): Record<string, unknown> => ({
+    type: 'custom_message',
+    id,
+    parentId: null,
+    timestamp: 't',
+    customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
+    content: '定向文本',
+    details: { subagentId: 'sub-1', slug: 'reviewer', direction: 'user' },
+    display: false,
+  })
+  const rowFields = (m: Message | undefined): unknown =>
+    m === undefined ? undefined : { role: m.role, customType: m.customType, content: m.content, details: m.details, display: m.display }
+
+  it('确认路径派生可见（display 覆写单点），delta_batch 重建后不消失', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const row = store.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(row).toBeDefined()
+    expect(row?.display).toBe(true)
+    expect(row?.role).toBe('system')
+    // 折叠重建（无关 hint 帧触发 rebuildFileLogProjection）后仍在——overlay 时代被抹掉的根因
+    record(store, 'message.delta_batch', { deltas: [], progress: [] })
+    expect(store.getMessages(SID).some((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE && m.display === true)).toBe(true)
+  })
+
+  it('确认路径与快照路径对同一 custom_message 派生结果深度相等', () => {
+    // 确认路径
+    const confirmStore = createChatStore()
+    confirmStore.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    record(confirmStore, 'message.entry_appended', { ordinal: 1, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const confirmRow = confirmStore.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    // 快照路径（同一 entry 由 runtime 装配进 messages 的派生面——快照消息 = replay 派生 +
+    // runtime 侧 overrideSubagentDirectiveDisplay 覆写后的形态，core 原样信任）
+    const snapshotStore = createChatStore()
+    const derived = overrideSubagentDirectiveDisplay(replayEntries([directiveEntry('e-dir') as never]).messages[0] as Message)
+    snapshotStore.applySnapshot(SID, snapshotOf({
+      watermark: 1,
+      messages: [{ ...derived, id: 'e-dir', ordinal: 1, piEntryId: 'e-dir' } as Message],
+    }))
+    const snapshotRow = snapshotStore.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(rowFields(confirmRow)).toEqual(rowFields(snapshotRow))
+    expect(snapshotRow?.display).toBe(true)
+  })
+
+  it('filelog 分区停用 overlay：appendSubagentDirective no-op（不产第二份）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const before = store.getMessages(SID).length
+    store.appendSubagentDirective(SID, { subagentId: 'sub-1', slug: 'reviewer', direction: 'user', text: '定向文本' })
+    expect(store.getMessages(SID)).toHaveLength(before)
+    expect(store.getMessages(SID).filter((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)).toHaveLength(1)
+  })
+
+  it('legacy（plain）分区 overlay 保留：appendSubagentDirective 照常插入', () => {
+    const store = createChatStore()
+    store.hydrate(SID, [assistant({ id: 'a-plain' })])
+    store.appendSubagentDirective(SID, { subagentId: 'sub-1', slug: 'reviewer', direction: 'user', text: '定向文本' })
+    const overlay = store.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(overlay).toBeDefined()
+    expect(overlay?.display).toBe(true)
+    expect(overlay?.id).toMatch(/^cm-/)
   })
 })
 

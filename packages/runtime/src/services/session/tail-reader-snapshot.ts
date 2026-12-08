@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
-import { resolveNoticeDisplay } from '@taiji/shared'
+import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isPiSessionId } from '@taiji/shared/session-store-paths'
@@ -244,6 +244,13 @@ function matchesTrackerOpenText(item: TailFileEntry, openTexts: ReadonlyMap<stri
 function applyReloadTransforms(messages: Message[], window: readonly TailFileEntry[], segmentsMetadata: SegmentsMetadataFile | null): void {
   for (const message of messages) {
     if (message.customType === undefined) continue
+    // [m1] 定向子代理气泡经 shared 覆写单点（与 core filelog 确认路径同一判别——两链路
+    // 派生深度一致）；其余 customType 维持 resolveNoticeDisplay 的 reload 判别。
+    if (message.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
+      const overridden = overrideSubagentDirectiveDisplay(message)
+      if (overridden !== message) Object.assign(message, overridden)
+      continue
+    }
     const display = resolveNoticeDisplay(message.customType, message.display, message.details, 'reload')
     if (display !== message.display) message.display = display
   }

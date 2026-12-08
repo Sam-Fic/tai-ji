@@ -47,7 +47,7 @@ import type {
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, joinBlockChunks } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, joinBlockChunks, overrideSubagentDirectiveDisplay } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
 import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
@@ -1079,7 +1079,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // ……应用后回写（真实切换更新基线；首条只写基线不出行语义保持）
     st.lastModel = nextViewState.lastModel
     const derived = nextViewState.messages.map((message) => ({
-      ...message,
+      // [m1] 定向子代理气泡通道覆写（与 runtime 快照装配同一 shared 单点）——filelog 确认
+      // 路径就地放行，两链路派生深度一致；legacy/mock 分区的 live 通道不经此处
+      //（message.customStart 走 effects，resolveNoticeDisplay 'live' 保持广播 overlay 载体）。
+      ...overrideSubagentDirectiveDisplay(message),
       ...(message.toolCalls === undefined ? {} : {
         toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
           ? { ...tool, status: 'completed' as const }
@@ -2328,6 +2331,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 同款）不污染 reducer 累积态。
    */
   const appendSubagentDirective = (sessionId: string, data: SubagentDirectiveData): void => {
+    // [m1] filelog 分区停用 overlay：确认路径已派生可见行（overrideSubagentDirectiveDisplay
+    // 单点），overlay 只写投影会被折叠重建抹掉（本函数在此前正是 m1 的根因载体）。
+    // legacy/mock 分区保留 overlay 载体（U2c 契约不动——live 通道派生仍隐藏）。
+    const st = foldStates.get(sessionId)
+    if (st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)) return
     const prev = messages.value.get(sessionId)?.value ?? []
     commitMessages(messages, sessionId, [
       ...prev,

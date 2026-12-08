@@ -87,9 +87,31 @@ export function resolveNoticeDisplay(
   // 该判定需要 details，故本函数是 details 敏感的单一判别点。
   if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
     if (channel === 'live') return persisted
-    return parseSubagentDirective('', details) !== null
+    return subagentDirectiveRowVisible(details)
   }
   return entry.display
+}
+
+/**
+ * [m1] 定向子代理气泡可见性判别单点：details 可解析出定向载荷才可见（畸形降级隐藏）。
+ * 两处调用（m1「reload 通道判别收敛单点」）：resolveNoticeDisplay 的 reload 分支与
+ * overrideSubagentDirectiveDisplay——filelog 确认路径的 live 派生不再依赖广播 overlay
+ * （overlay 只写投影，折叠重建即抹掉），按同一判别就地放行，确认 ≡ 快照两链路深度一致。
+ */
+export function subagentDirectiveRowVisible(details: unknown): boolean {
+  return parseSubagentDirective('', details) !== null
+}
+
+/**
+ * [m1] 定向子代理气泡的通道覆写单点（Message 级）：customType 命中且载荷可解析 → display
+ * 置 true，其余字段原样透传。消费方 = runtime 快照装配（applyReloadTransforms）与 core
+ * filelog 确认路径（applyConfirmedEntry）；legacy/mock 分区的 live 通道不经本函数
+ * （resolveNoticeDisplay 'live' 保持持久化值隐藏——可见载体仍是广播 overlay，U2c 契约不动）。
+ */
+export function overrideSubagentDirectiveDisplay(message: Message): Message {
+  if (message.customType !== SUBAGENT_DIRECTIVE_CUSTOM_TYPE) return message
+  if (!subagentDirectiveRowVisible(message.details)) return message
+  return { ...message, display: true }
 }
 
 // subagent-directive customType SSOT：经 extension-protocol 单源 re-export（生产侧
