@@ -80,7 +80,6 @@ import { ExtensionLogTaijiClientMsgIdMapperContract as Contract78 } from "./taij
 import { ExtensionLogTaijiSystemPromptExtensionContract as Contract79 } from "./taiji-system-prompt-extension__log"
 import { TaijiClientMsgIdContract as Contract80 } from "./taiji.client-msg-id"
 import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current-system-prompt"
-import { TaijiModelSelectContract as Contract82 } from "./taiji__model-select"
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
 import { ExtensionLogTodoContract as Contract85 } from "./todo__log"
@@ -182,7 +181,6 @@ export const CONTRACTS = {
   'taiji-system-prompt-extension:log': { ...Contract79, id: 'taiji-system-prompt-extension:log' },
   'taiji.client-msg-id': { ...Contract80, id: 'taiji.client-msg-id' },
   'taiji:current-system-prompt': { ...Contract81, id: 'taiji:current-system-prompt' },
-  'taiji:model-select': { ...Contract82, id: 'taiji:model-select' },
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },
   'todo:log': { ...Contract85, id: 'todo:log' },
