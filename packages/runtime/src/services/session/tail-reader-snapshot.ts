@@ -84,7 +84,7 @@ interface SidecarCacheEntry { // oe-exempt:20261202:framework:sidecar 解析缓�
   parsed: SegmentsMetadataFile | null
 }
 const SIDECAR_CACHE_CAPACITY = 32
-const sidecarCache = new Map<string, SidecarCacheEntry>()
+const sidecarCache = new Map<string, SidecarCacheEntry>() // @data-owner #100（纯派生可重建读缓存，失效/淘汰语义见登记表主表 #100）
 
 /**
  * segments.json sidecar 同步读取（快照装配段无 await）。文件缺失/损坏 → null（user 气泡
