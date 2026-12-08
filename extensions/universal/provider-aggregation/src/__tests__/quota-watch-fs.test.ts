@@ -735,4 +735,115 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('守望 CLI overlay 写盘纯度（c
     expect(sha256Of(overlayPath)).toBe(before)
     rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }, 30_000)
+
+  it('指纹不一致 = 帧不可执行（rr-2）：exit 2、不写 result.json、stderr 带 cause 标记，模拟服务零命中', async () => {
+    const { spawn } = await import('node:child_process')
+    const workDir = makeDataDir()
+    const cliPath = await buildCliBundle(workDir)
+
+    let mockHits = 0
+    const { createServer } = await import('node:http')
+    const mock = createServer((_req, res) => {
+      mockHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: { pct: 50, resetMs: 600_000 } }))
+    })
+    await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', resolve))
+    const mockPort = (mock.address() as { port: number }).port
+
+    const overlayPath = join(workDir, 'remote-config', 'quota-fetchers.json')
+    mkdirSync(join(workDir, 'remote-config'), { recursive: true })
+    writeFileSync(overlayPath, JSON.stringify({
+      version: 1, checkedAt: Date.now(),
+      data: { version: 1, fetchers: { 'fp-mismatch-fetcher': {
+        label: 'FP Probe', auth: ['api-key'], credential: 'bearer',
+        requests: [{ name: 'main', url: `http://127.0.0.1:${mockPort}/quota` }],
+        windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
+      } } },
+    }), 'utf8')
+
+    const stateDir = join(workDir, 'ext-sessions', 'fp-sess', 'quota-watch')
+    // 帧指纹 = 陈旧值（arm 之后的 overlay 已被改写的形态）：CLI 不得照常执行
+    const frame = {
+      version: 1, sessionId: 'fp-sess', providerId: 'fp-prov',
+      fetcherId: 'fp-mismatch-fetcher', dataDir: workDir,
+      credential: 'bearer-cred', authKind: 'api-key', stateDir,
+      startedAtMs: Date.now(),
+      untilMs: Date.now() + 1500,
+      overlayFingerprint: '0123456789abcdef',
+      pollIntervalMs: 1000,
+      resetBufferMs: 300,
+    }
+    const child = spawn(process.execPath, [cliPath], { stdio: ['pipe', 'pipe', 'pipe'] })
+    child.stdin.write(`${JSON.stringify(frame)}\n`)
+    child.stdin.end()
+    const stderr: string[] = []
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')))
+    const exitCode = await new Promise<number | null>((resolve) => {
+      if (child.exitCode !== null) return resolve(child.exitCode)
+      child.on('exit', (code) => resolve(code))
+    })
+    mock.close()
+
+    expect(exitCode).toBe(2)
+    expect(existsSync(join(stateDir, 'result.json'))).toBe(false)
+    const errText = stderr.join('')
+    expect(errText).toContain('exit2 cause=fingerprint-mismatch')
+    expect(mockHits).toBe(0)
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }, 30_000)
+})
+
+// ── 升格单测：占位原子创建矩阵 + stop 分流（rr-1 / rr-6） ─────────────────
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)('arm 占位与 stop 分流（rr-1 / rr-6 升格）', () => {
+  it('占位负载 = 本进程活 pid（新负载形态）→ acquire busy / stop 探测 held', async () => {
+    const dataDir = makeDataDir()
+    const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    const { getProcessStartTimeSec } = await import('@zhushanwen/extension-protocol/background-task')
+    const startSec = getProcessStartTimeSec(process.pid)
+    if (startSec === undefined) throw new Error('ps unavailable in test env')
+    writeFileSync(lockPath, `${process.pid} ${startSec}`, 'utf8')
+    expect(acquireArmSlot(dataDir, SESSION).kind).toBe('busy')
+    expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('held')
+    expect(existsSync(lockPath)).toBe(true)
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('死 pid 唯一名 tmp 残留 → acquire 顺带清扫（rr-1 确定性通道）；活 pid tmp 不动', () => {
+    const dataDir = makeDataDir()
+    const dir = getQuotaWatchDir(dataDir, SESSION)
+    mkdirSync(dir, { recursive: true })
+    const deadTmp = join(dir, `arm.lock.99998.deadbeef.tmp`)
+    const liveTmp = join(dir, `arm.lock.${process.pid}.cafe01.tmp`)
+    writeFileSync(deadTmp, '99998 1', 'utf8')
+    writeFileSync(liveTmp, `${process.pid} 1`, 'utf8')
+    expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
+    expect(existsSync(deadTmp)).toBe(false)
+    expect(existsSync(liveTmp)).toBe(true)
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('stop：arm.lock 被 FIFO 占用 → 回执含「移走该路径」且不再声称守望正在启动（rr-6）', async () => {
+    const { QuotaWatchService } = await import('../quota-watch/arm.ts')
+    const dataDir = makeDataDir()
+    const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    execSync(`mkfifo ${JSON.stringify(lockPath)}`)
+    const prev = process.env.TAIJI_AGENT_DATA_DIR
+    process.env.TAIJI_AGENT_DATA_DIR = dataDir
+    try {
+      const service = new QuotaWatchService({} as never, { getRouteView: () => undefined, readFreshQuotaSnapshots: () => new Map() })
+      const r = await service.stop(SESSION)
+      expect(r.level).toBe('info')
+      expect(r.text).toContain('移走该路径')
+      expect(r.text).toContain('没有在运行的守望')
+      expect(r.text).not.toContain('正在启动')
+    } finally {
+      if (prev === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
+      else process.env.TAIJI_AGENT_DATA_DIR = prev
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
 })

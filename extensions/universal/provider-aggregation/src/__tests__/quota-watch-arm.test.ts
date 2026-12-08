@@ -1261,6 +1261,17 @@ describe('credential-chain：来源判定与逐形态解析', () => {
     expect(bom).toEqual({ ok: true, credential: 'k=v', authKind: 'cookie' })
   })
 
+  it('provider 通道凭据含控制字符 = credential-invalid-format（rr-10：检查点在两通道汇合处）', async () => {
+    const quota = { enabled: true } as const
+    const nulKey = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-x\u0000tail' }))
+    expect(nulKey).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    const oauthNul = await resolveWatchCredential('p', ['oauth'], quota, deps({ apiKey: 'tok\u0001tail' }))
+    expect(oauthNul).toEqual({ ok: false, reason: 'credential-invalid-format' })
+    // provider 通道合法值照常取用（检查点不误伤）
+    const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
+    expect(ok).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
+  })
+
   it('provider 来源：auth 数组序逐形态（api-key 走 provider 通道、cookie 走专属文件）', async () => {
     const quota = { enabled: true } as const
     const ok = await resolveWatchCredential('p', ['api-key', 'cookie'], quota, deps({ apiKey: 'provider-key', cookieFile: 'k=v' }))
@@ -2338,6 +2349,42 @@ describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () =
     expect(FRAME_POLL_INTERVAL_MIN_MS).toBeGreaterThanOrEqual(1000)
   })
 
+  it('帧数值字段全数入表（rr-3）：resetBufferMs / maxConsecutiveFailures / requestTimeoutMs 畸形与越界被拒、合法值通过', () => {
+    expect(isWatchFrame({ ...base, resetBufferMs: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: {} })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: -1 })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: 3_600_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: 0 })).toBe(true)
+    expect(isWatchFrame({ ...base, resetBufferMs: 3_600_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 1.5 })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 101 })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 100 })).toBe(true)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 0 })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 300_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 300_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 1e12 })).toBe(false)
+  })
+
+  it('等待计算不变量（rr-3）：非有限 deadline/reset 按不约束收敛；产出恒为有限正整数且 ≤ setTimeout 上限', () => {
+    const NOW = 1_000_000
+    // NaN resetDeadline（畸形帧残留）不传染算术：按不约束处理，等待 = interval
+    expect(pollBackoffWaitMs(15_000, NOW + 3_600_000, Number.NaN, NOW)).toBe(15_000)
+    // NaN deadline 防御：按不约束处理
+    expect(pollBackoffWaitMs(15_000, Number.NaN, NOW + 3_600_000, NOW)).toBe(15_000)
+    // 非有限 interval 回落地板
+    expect(pollBackoffWaitMs(Number.NaN, NOW + 3_600_000, NOW + 3_600_000, NOW)).toBe(1000)
+    // 大 interval + 远截止：钳到 setTimeout 32 位上限（不再被 Node 按 1ms 触发）
+    expect(pollBackoffWaitMs(1e12, NOW + 90 * 24 * 3_600_000, Number.POSITIVE_INFINITY, NOW)).toBeLessThanOrEqual(2_147_483_647)
+    // 产出恒为正整数
+    const wait = pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW + 900_000 + 123, NOW)
+    expect(Number.isInteger(wait)).toBe(true)
+    expect(wait).toBeGreaterThan(0)
+  })
+
   it('FRAME_PROVIDER_ID_MAX_CHARS 与命令文法 PROVIDER_ID_MAX_LENGTH 同值（两侧上界 parity）', () => {
     expect(FRAME_PROVIDER_ID_MAX_CHARS).toBe(PROVIDER_ID_MAX_LENGTH)
   })
@@ -2393,5 +2440,25 @@ describe('no-result 注册表面分流（card-01-2 / card-05-3 / card-08-1）', 
     const content = buildWatchMessageContent(noResult)
     expect(content).toContain('磁盘已满')
     expect(content).not.toContain('重新执行 /quota-wait')
+  })
+
+  it('noResultCause=frame → 如实说明入参校验失败与字段名（rr-4），不再归因 fetcher 配置', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'frame', noResultDetail: 'resetBufferMs' })
+    expect(content).toContain('守望入参校验失败')
+    expect(content).toContain('resetBufferMs')
+    expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+
+  it('noResultCause=frame 无字段补充 → 仍如实说明校验失败（标记行缺失字段时）', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'frame' })
+    expect(content).toContain('守望入参校验失败')
+    expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+
+  it('noResultCause=state-dir → 指向数据目录权限/磁盘（rr-4），不再归因 fetcher 配置', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'state-dir' })
+    expect(content).toContain('状态目录不可用')
+    expect(content).toContain('数据目录权限')
+    expect(content).not.toContain('fetcher 配置可能已变化')
   })
 })

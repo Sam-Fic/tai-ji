@@ -61,6 +61,22 @@ describe('workspaceUrl 守卫（card-09-2）', () => {
   })
 })
 
+describe('workspaceUrl 守卫：内嵌用户名口令（rr-7 / card-09-2 同族）', () => {
+  it.each([
+    ['仅用户名', `https://user@amr-api.open-design.ai/api/v1/workspaces/ws01?token=${TOKEN}`],
+    ['仅口令', `https://:URLPASS9876543210@amr-api.open-design.ai/api/v1/workspaces/ws01?token=${TOKEN}`],
+    ['用户名 + 口令', `https://user:URLPASS9876543210@amr-api.open-design.ai/api/v1/workspaces/ws01?token=${TOKEN}`],
+  ])('%s → parse（配置侧归因），请求不出发，URL 整串（含凭据）不进 warn 出口', async (_name, url) => {
+    const out = await fetchWith(url)
+    expect(out).toEqual({ ok: false, reason: 'parse' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    const warnText = warnings.join('\n')
+    expect(warnText).not.toContain(TOKEN)
+    expect(warnText).not.toContain('URLPASS9876543210')
+    expect(warnText).not.toContain('user@amr-api')
+  })
+})
+
 describe('合法目标的真实网络异常（card-09-2 归因边界）', () => {
   it('undici 形态的 fetch failed（消息不内嵌 URL）→ network 归因保持，查询串不落 warn 出口', async () => {
     fetchMock.mockRejectedValue(new Error('fetch failed'))
