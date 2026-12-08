@@ -665,6 +665,23 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     expect(modelList.some(m => m.providerId === BASE)).toBe(false)
   })
 
+  it('models.json override 的合法字符串 apiKey → 算凭据（正向对照，pin 住 hasUsableStoredApiKey 的放行半边）', () => {
+    // F-G2-3/RX2-02 锁的是畸形形态的拒绝半边；本条锁正向：合法字符串 apiKey 仍算凭据
+    // （apiKeySet=true/connected/enabled）——若收口误伤合法值（trim 后非空的字符串被拒），
+    // 或删掉收口行（回归宽松 truthy）导致本用例反向波动，都应在此变红。
+    const store = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: 'sk-normal-key' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const all = listProviders(store, undefined, undefined, resolverWith([]), { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(true)
+    expect(row.status).toBe('connected')
+    expect(row.enabled).toBe(true)
+  })
+
   it('taijiExtra 条目 apiKey 为空白串（手改 models.json 产物）→ 生产 resolver 判不算凭据，门控仍生效（RX-01）', () => {
     // F-G2-3 用例锁的是对象形态且用空集桩 resolver；本条用真实 ProviderCredentialResolver
     // 锁生产路径：修复前 isUsableApiKey 只拒 ''，'   ' 进批量清单 → apiKeySet=true /
