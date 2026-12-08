@@ -9,10 +9,12 @@
  * extension-protocol aggregation），标签不进载荷。
  *
  * 规则：
- * - name trim 后空白 → 标签 = id；
- * - 同列表内 name 全等（大小写敏感；扩大到大小写不敏感/模糊匹配属误伤面，显式不做）
- *   的行 ≥2 → `${name} (${id})`；
- * - 其余 → name 原值。
+ * - name 非字符串（models.json 手工编辑产物，读侧无逐条校验）或 trim 后空白 → 标签 = id；
+ * - 同列表内 name trim 归一后全等（大小写敏感；扩大到大小写不敏感/模糊匹配属误伤面，
+ *   显式不做；首尾空格差异参与碰撞判定——HTML 折叠空白后视觉同名不可辨）的行 ≥2 →
+ *   `${name} (${id})`；
+ * - 其余 → name trim 原值。所有返回标签均无首尾空白（展示层本就折叠空白，trim 无信息
+ *   损失；保留空白会让「trim 归一碰撞」与「显示原值」在同一函数里自相矛盾）。
  * kind='aggregation'（路由聚合条目，无渠道身份）整体排除：不产出标签、不参与同名判定。
  * 纯函数零 IO；碰撞判定只依赖传入的同一份列表，无时序假设。
  *
@@ -25,18 +27,26 @@ export type ProviderLabelRow = Pick<ProviderInfo, 'id' | 'name'> & Partial<Pick<
 
 export function buildProviderLabelIndex(providers: readonly ProviderLabelRow[]): Map<ProviderId, string> {
   const eligible = providers.filter((p) => p.kind !== 'aggregation')
+  // 碰撞判定键 = name.trim()（trim 归一，F-G2-2）；非字符串 name 视同空白（F-G2-1：
+  // unknown 中转绕开类型系统恒真收窄，运行时防御不靠 as 断言）。
+  const nameOf = (p: ProviderLabelRow): string => {
+    const raw: unknown = p.name
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
   const nameCounts = new Map<string, number>()
   for (const p of eligible) {
-    if (p.name.trim() === '') continue
-    nameCounts.set(p.name, (nameCounts.get(p.name) ?? 0) + 1)
+    const name = nameOf(p)
+    if (name === '') continue
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
   }
   const labels = new Map<ProviderId, string>()
   for (const p of eligible) {
-    if (p.name.trim() === '') {
+    const name = nameOf(p)
+    if (name === '') {
       labels.set(p.id, p.id)
       continue
     }
-    labels.set(p.id, (nameCounts.get(p.name) ?? 0) >= 2 ? `${p.name} (${p.id})` : p.name)
+    labels.set(p.id, (nameCounts.get(name) ?? 0) >= 2 ? `${name} (${p.id})`.trim() : name)
   }
   return labels
 }

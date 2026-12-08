@@ -24,13 +24,14 @@
         :class="statusDot(provider.status)"
       />
 
-      <!-- 启用开关（名称左侧）。新建态无开关 -->
+      <!-- 启用开关（名称左侧）。新建态无开关。aria-label 用展示名（P-c07-3：与行名同一
+           身份——同名行时读屏听到的名字必须可辨，原始 name 无消歧后缀） -->
       <Switch
         v-if="!isNew"
         :model-value="provider.enabled"
         class="shrink-0"
         :disabled="toggling"
-        :aria-label="`${provider.name} ${t('settings.provider.colEnabled')}`"
+        :aria-label="`${displayName ?? provider.name} ${t('settings.provider.colEnabled')}`"
         @click.stop
         @update:model-value="emit('toggle-enabled', $event)"
       />

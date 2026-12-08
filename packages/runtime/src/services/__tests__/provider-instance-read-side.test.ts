@@ -18,7 +18,9 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { ProviderId, ProviderInstance } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import { ProviderCredentialResolver, type ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
+import { ModelService } from '../model-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
 import {
@@ -448,6 +450,27 @@ describe('实例展示名解析四态（K2 存量兼容读：别名视同缺省�
     expect(row.kind).toBe('instance')
     expect(row.name).toBe('Anthropic')
   })
+
+  it('别名前后空白（trim 后合法）→ 展示名 = trim 后别名，与真名行在标签层碰撞消歧（F-G2-2）', () => {
+    // 读侧派生 trim（修复前返回未 trim 原值 ' Anthropic '，前导空白参与标签碰撞判定失效）。
+    // 文件零改写：trim 只在返回值，instance.name 落盘不动。
+    // base 用 opendesign（模板名 'OpenDesign' ≠ 别名 'Anthropic'）：避开 K2「别名 = 模板名
+    // 视同缺省」分支——若用 anthropic，trim 后恰撞模板名会走编号派生，trim 语义被掩盖。
+    const configStoreWithRealNameRow = {
+      readModels: () => ({ providers: { 'my-key': { apiKey: 'k', name: 'Anthropic' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const rows = listProviders(configStoreWithRealNameRow, undefined, undefined, makeResolver([]), {
+      listSync: () => [instance({ id: 'opendesign-2', instanceOf: 'opendesign', apiKey: 'k', name: ' Anthropic ' })],
+    })
+    const instanceRow = rows.find(r => r.id === 'opendesign-2')!
+    expect(instanceRow.name).toBe('Anthropic')
+    // 标签层：trim 归一后两行同名（真名 custom 行 vs 空白变体实例行）→ 都带消歧后缀
+    const labels = buildProviderLabelIndex(rows)
+    expect(labels.get(instanceRow.id)).toBe('Anthropic (opendesign-2)')
+    expect(labels.get('my-key' as ProviderId)).toBe('Anthropic (my-key)')
+  })
 })
 
 describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例抑制、删除后回归）', () => {
@@ -528,5 +551,31 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
   it('快照 taijiExtra 判据单点消费：opendesign 经 isTaijiExtraProvider 认定为附加段，定义行随之常驻', () => {
     expect(isTaijiExtraProvider(BASE)).toBe(true)
     expect(rowOf([], BASE)?.kind).toBe('catalog')
+  })
+
+  it('taijiExtra 条目 apiKey 为非字符串（非空对象）→ 不算凭据，门控仍生效、模板模型不进 model.list（F-G2-3）', () => {
+    // models.json 手工编辑产物：宽松 truthy 判定（!!override?.apiKey）会把对象误判已配置，
+    // 未配置门控被绕过 → enabled=true、模板模型进 model.list、选中发请求必败。收窄为
+    // 「非空字符串才算凭据」后门控不受畸形 apiKey 影响。
+    const maliciousStore = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: { stolen: 'object' } } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const all = listProviders(maliciousStore, undefined, undefined, resolverWith([]), { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
+    // model.list 聚合链（两条派生链判 enabled !== false）：门控行的模板模型不进选择集
+    const modelService = new ModelService({} as ConstructorParameters<typeof ModelService>[0])
+    modelService.setServices(
+      {} as Parameters<ModelService['setServices']>[0],
+      { getScopedModels: (): string[] => [] } as Parameters<ModelService['setServices']>[1],
+      {} as Parameters<ModelService['setServices']>[2],
+    )
+    const modelList = modelService.aggregateModelsWithScoped(all, [])
+    expect(modelList.some(m => m.providerId === BASE)).toBe(false)
   })
 })

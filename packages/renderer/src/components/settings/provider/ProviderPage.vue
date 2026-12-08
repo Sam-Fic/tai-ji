@@ -151,8 +151,8 @@
       v-model:open="deleteDialogOpen"
       :variant="deleteTarget?.kind === 'catalog' ? 'default' : 'danger'"
       :title="deleteTarget?.kind === 'catalog'
-        ? t('settings.provider.removeConfirmTitle', { name: deleteTarget?.name ?? '' })
-        : t('settings.provider.deleteConfirmTitle', { name: deleteTarget?.name ?? '' })"
+        ? t('settings.provider.removeConfirmTitle', { name: deleteTargetLabel })
+        : t('settings.provider.deleteConfirmTitle', { name: deleteTargetLabel })"
       :description="deleteTarget?.kind === 'catalog'
         ? t('settings.provider.removeConfirmDesc')
         : t('settings.provider.deleteConfirmDesc')"
@@ -286,6 +286,8 @@ const {
 const builtinProviders = ref<BuiltinProviderTemplate[]>([])
 const selectedTemplate = ref<BuiltinProviderTemplate | null>(null)
 const showQuickSetup = ref(false)
+/** QuickSetup 保存 in-flight 标记（D1-01 双建守卫，handler 层即阻断，不传播到子弹窗）。 */
+const quickSetupSubmitting = ref(false)
 
 // RD-4#10：远程模型目录陈旧标记（refreshProviderCatalogs failed[] / reject → 「目录可能过期」）
 const { catalogsStale, refreshCatalogs } = useProviderCatalogsStale()
@@ -349,13 +351,12 @@ const existingAuthMethod = computed(() => {
  * - remoteSource 模板（models.json 落盘域，附加段实例不在本批）与 oauth / ambient 形态
  *   （凭据落 auth.json 的单账号语义）→ 既有 setProvider（upsert）。
  */
-async function onQuickSetupSave({
-  providerId,
-  data,
-}: {
-  providerId: string
-  data: SetProviderData
-}): Promise<void> {
+async function onQuickSetupSave(body: { providerId: string; data: SetProviderData }): Promise<void> {
+  const { providerId, data } = body
+  // in-flight 守卫（D1-01）：保存按钮 disabled 只绑输入校验，await 窗口内仍可点击，双击会
+  // 双建实例。守卫落在本 handler 层即阻断——不向 ProviderQuickSetup 传播新 prop（入口单点）。
+  if (quickSetupSubmitting.value) return
+  quickSetupSubmitting.value = true
   const template = selectedTemplate.value
   const instanceEligible = template !== null && !template.remoteSource
     && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
@@ -381,7 +382,7 @@ async function onQuickSetupSave({
       // 密钥（显示 ≠ 生效）。runtime 的 config.setProvider 同样拒收（instance_id_occupied），
       // 这里前置拦截只为把原因说在动作之前；改用 API 密钥保存即走创建实例分支。
       const occupant = props.providers.find(p => p.id === providerId && p.kind === 'instance')
-      if (occupant) return toast.error(t('settings.provider.instanceIdOccupied', { name: occupant.name }))
+      if (occupant) return toast.error(t('settings.provider.instanceIdOccupied', { name: providerLabelOf(occupant) }))
       const res = await transport.setProvider(providerId, data)
       showQuickSetup.value = false
       selectedTemplate.value = null
@@ -394,6 +395,8 @@ async function onQuickSetupSave({
   } catch (e) {
     // 失败保留弹窗（可重试/可取消）；错误文案透传（runtime 结构化拒绝 reason 或 transport 错误）
     toast.error(e instanceof Error ? e.message : String(e))
+  } finally {
+    quickSetupSubmitting.value = false
   }
 }
 
@@ -582,6 +585,9 @@ const providerLabelIndex = computed(() => buildProviderLabelIndex(props.provider
 function providerLabelOf(p: ProviderInfo): string {
   return providerLabelIndex.value.get(p.id) ?? p.name
 }
+
+/** 删除确认标题的对象名（P-c07-3）：与行名同一标签单点——同名行时对话框必须可辨删的是哪条。 */
+const deleteTargetLabel = computed(() => (deleteTarget.value ? providerLabelOf(deleteTarget.value) : ''))
 
 /** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */
 const hasInstanceRows = computed(() => channelProviders.value.some(p => p.kind === 'instance'))

@@ -390,7 +390,12 @@ function buildCatalogProviderInfo(
   // 手动填 key 的旧数据（迁移前错位）合理扩展，双源判定避免遗漏。
   // D3 链 5（凭据收尾）：credentialIdSet 由 resolver 批量 sync 版单次给出（auth.json ∪
   // models.json，构造必需注入——M2fg）。
-  const apiKeySet = credentialIdSet.has(id) || !!override?.apiKey
+  // apiKeySet 类型收窄（F-G2-3）：非字符串 apiKey（models.json 手工编辑产物）不算凭据
+  // ——宽松 truthy 判定曾只影响 status 显示，K8 未配置门控（下）落地后它首次具备「放行
+  // 模型可见性」实质后果，非空对象会被误判已配置从而绕过门控。空白串同理不算（与
+  // hasUsableInstanceApiKey「空串不算凭据」实例侧同一判据）。
+  const apiKeySet = credentialIdSet.has(id)
+    || (typeof override?.apiKey === 'string' && override.apiKey.trim() !== '')
   const overrideModels = override?.models ?? []
   const display = resolveCatalogDisplayFields(id, override, builtinP, extras)
   // 未配置门控（provider-instance-identity K8 / G7）：附加段（taijiExtra）渠道的定义行常驻
@@ -484,7 +489,7 @@ function buildInstanceProviderInfo(
  */
 function resolveInstanceDisplayName(instance: ProviderInstance, builtinP: BuiltinProviderTemplate | undefined): string {
   const alias = instance.name?.trim() ?? ''
-  if (alias !== '' && alias !== builtinP?.name) return instance.name as string
+  if (alias !== '' && alias !== builtinP?.name) return alias
   return deriveInstanceDisplayName(instance, builtinP)
 }
 

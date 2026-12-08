@@ -577,6 +577,50 @@ describe('ProviderPage', () => {
     })
   })
 
+  // ══ P-c07-3: 身份展示面接标签（删除确认 / 开关 aria-label / 占用 toast，与行名同一标签单点） ═
+
+  describe('P-c07-3: 身份展示面接标签（删除确认 / 开关 aria-label / 占用 toast）', () => {
+    it('启用开关 aria-label 用消歧标签（读屏听到的名字与行名同一身份，原始 name 无后缀）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const ariaOf = (id: string) =>
+        wrapper.find(`[data-testid="provider-card"][data-provider-id="${id}"] button[aria-label]`).attributes('aria-label')
+      expect(ariaOf('anthropic')).toContain('Anthropic (anthropic)')
+      expect(ariaOf('pinst-id-custom')).toContain('Anthropic (pinst-id-custom)')
+    })
+
+    it('删除确认标题用消歧标签（同名行时对话框可辨删的是哪条）；换目标行标题各带自己的 id', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic"] [data-testid="provider-delete-btn"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (anthropic)')
+
+      // 不经确认直接换目标行：标题随 deleteTarget 更新，各带自己的 id（非同一文案复用）
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"] [data-testid="provider-delete-btn"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (pinst-id-custom)')
+    })
+
+    it('instanceIdOccupied toast 用消歧标签（占用行与同名行并存时可辨占用者是谁）', async () => {
+      const occupant: ProviderInfo = { ...INSTANCE_P, id: 'zai-coding-cn', instanceOf: 'zai-coding-cn', name: 'Z.AI Coding CN' }
+      const sameNameCustom: ProviderInfo = { ...CUSTOM_P, name: 'Z.AI Coding CN' }
+      wrapper = mountPage([occupant, sameNameCustom])
+      await flushPromises()
+
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-quicksetup-save-oauth-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(configMock.setProvider).not.toHaveBeenCalled()
+      // 修复前 toast 用 occupant.name 原值（无后缀）：两行视觉同名 'Z.AI Coding CN'，指认不出占用实例
+      expect(useToast().toasts.value.some(t => t.type === 'error' && t.message.includes('Z.AI Coding CN (zai-coding-cn)'))).toBe(true)
+    })
+  })
+
   describe('provider-instances: QuickSetup 创建流分流（无独立实例入口，runtime 判定 id）', () => {
     it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf 且不转发 name（模板名原样作别名会短路 runtime 编号派生）', async () => {
       configMock.createProviderInstance.mockResolvedValueOnce({ providerId: 'zai-coding-cn' })
@@ -632,6 +676,32 @@ describe('ProviderPage', () => {
 
       expect(configMock.setProvider).toHaveBeenCalledWith('zai-coding-cn', expect.objectContaining({ name: 'Z.AI Coding CN' }))
       expect(configMock.createProviderInstance).not.toHaveBeenCalled()
+    })
+
+    it('onQuickSetupSave 进行中二次触发 → createProviderInstance 仅被调一次（D1-01 双建守卫）；失败收终后守卫复位可重试', async () => {
+      // 挂起 promise：把 await 窗口拉长到手动释放，模拟保存按钮 disabled 只绑输入校验时
+      // await 期间仍可点击的真实双击形态（守卫行为断言不碰内部标记位）。
+      let rejectFn!: (e: Error) => void
+      configMock.createProviderInstance.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => { rejectFn = reject }),
+      )
+      wrapper = mountPage([])
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+      const saveBtn = wrapper.find('[data-testid="stub-quicksetup-save-instance-btn"]')
+
+      await saveBtn.trigger('click') // ① 进入 await 窗口（pending）
+      await saveBtn.trigger('click') // ② in-flight 重复触发 → handler 层守卫阻断双建
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+
+      // ③ 失败收终（失败保留弹窗：模板保持选中）→ 守卫复位，合法重试可再次进入
+      rejectFn(new Error('boom'))
+      await flushPromises()
+      await saveBtn.trigger('click')
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(2)
     })
   })
 
