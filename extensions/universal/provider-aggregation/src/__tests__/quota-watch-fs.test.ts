@@ -667,16 +667,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('守望 CLI overlay 写盘纯度（c
     const stderr: string[] = []
     child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')))
 
-    // 等 CLI 收尾（显式截止 1.5s 后到点 → reason=deadline 写 result.json 退出）
+    // 等 CLI 收尾（显式截止 1.5s 后到点 → reason=deadline 写 result.json 退出）；
+    // 用例自身 30s 超时兜底，CLI 不退即红（异常行为本就该显性失败）
     const resultPath = join(stateDir, 'result.json')
-    const deadline = Date.now() + 15_000
-    while (!existsSync(resultPath) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25))
-    }
+    await vi.waitFor(() => expect(existsSync(resultPath)).toBe(true), { timeout: 15_000, interval: 25 })
     const exitCode = await new Promise<number | null>((resolve) => {
       if (child.exitCode !== null) return resolve(child.exitCode)
       child.on('exit', (code) => resolve(code))
-      setTimeout(() => resolve(null), 5_000)
     })
     mock.close()
 

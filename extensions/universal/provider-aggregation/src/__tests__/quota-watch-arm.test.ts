@@ -2305,7 +2305,7 @@ describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () =
     expect(isWatchFrame({ ...base, authKind: 'a'.repeat(FRAME_AUTH_KIND_MAX_CHARS + 1) })).toBe(false)
   })
 
-  it('untilMs 须正有限数：字符串 / 负数 / Infinity / 0 拒绝（card-06-2，NaN 不再进 setTimeout）', () => {
+  it('untilMs 须正有限数：字符串 / 负数 / Infinity / 0 拒绝（card-06-2，NaN 不再进延时器）', () => {
     expect(isWatchFrame({ ...base, untilMs: Date.now() + 60_000 })).toBe(true)
     expect(isWatchFrame({ ...base, untilMs: 'tomorrow' })).toBe(false)
     expect(isWatchFrame({ ...base, untilMs: -1 })).toBe(false)
