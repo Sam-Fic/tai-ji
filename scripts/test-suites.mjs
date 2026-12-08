@@ -88,6 +88,9 @@ const SCRIPTS_GUARD_FILES = [
   // 一行安装脚本单测（install.sh / install.ps1 的离线工具模式：清单解析、最新版解析、sha256 校验；
   // PowerShell 用例按本机是否有 pwsh 决定跑或跳过；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/install-scripts.test.mjs',
+  // 孤儿进程检测网判定矩阵单测（orphan-process-scan 纯函数注入 ps 文本，零真进程；
+  // ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/orphan-process-scan.test.mjs',
 ]
 
 /**

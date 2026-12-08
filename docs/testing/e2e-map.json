@@ -6938,6 +6938,31 @@
       "note": "2026-12-05 D1 交付。run = 检查器本体（零依赖，读 ci.yml + 登记表 + pre-commit 模板/premerge/quality-gates/test-suites 四个执行面文件，ubuntu 可跑）+ 判定函数单测；拦截面 = pre-commit 触发段 + pr-pre-merge.sh ci-gate-parity 步 + invariants job ci-gate-parity 步，三面同命令。"
     },
     {
+      "id": "E2E-PIPE-37",
+      "summary": "taiji 域孤儿进程检测网（orphan-process-scan）：ps 全表采集 → 域筛选 → 在册闭包豁免（pi-holder.json 读不到/解析失败降级空集 + 警告）→ PPID=1 形态白名单（crashpad / TaiJi GUI 主进程）→ 孤儿根 + 弃管树后代判定；默认只报不杀，--kill 显式授权才清理；判定矩阵由注入 ps 文本的纯函数单测锁定（零真进程零真 IO）",
+      "scope": [
+        "scripts/orphan-process-scan.mjs",
+        "scripts/__tests__/orphan-process-scan.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/orphan-process-scan.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/orphan-process-scan.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "npx vitest run scripts/__tests__/orphan-process-scan.test.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/orphan-process-scan.mjs",
+      "note": "R2 态：dev-merge cleanup 与 pr-cr-fix 收尾的卫生检查挂点（非质量门，不阻断终态）；判定语义定稿于脚本头注释（authority = 脚本本体，约定落在代码）。--kill 真进程处置为会话显式授权动作，不进自动化。"
+    },
+    {
       "id": "E2E-INTEG-81",
       "summary": "structured-output ↔ subagent-workflow 跨包 schema 契约（真实 typebox / pi-ai SDK；首载 transform 链慢用例豁免登记）",
       "scope": [
