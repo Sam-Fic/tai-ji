@@ -160,19 +160,49 @@ function scanNoSkillCliPath() {
   console.log('no-skill-cli-ref: ok（扩展源码与构建配置零技能目录路径引用）')
 }
 
-/** P8 watch-registry-read-only（card-08-2 缺口二）：overlay 读侧单源模块零写族 fs 调用。
- * overlay 唯一写方 = runtime 拉取器（data-source-registry 登记 + design.md 保护行）：
- * watch-registry 是守望侧唯一的 overlay 读点，出现写族 import（writeFileSync / mkdirSync /
- * renameSync / unlinkSync / appendFileSync / rmSync）即「守望侧偷写 overlay」回归信号。
- * 断言面按现实 import 收窄：该文件现实只 import readFileSync（读族），写族一个不许有。 */
+/** P8 watch-registry-read-only（card-08-2 缺口二；rr2-9 接线、rr2-10 扩全）：守望侧
+ * 源码的写族 fs 调用面核查。overlay 唯一写方 = runtime 拉取器（data-source-registry
+ * 登记 + design.md 保护行），守望侧任何文件偷写 overlay 都是回归信号。
+ *
+ * 扫描语义（如实登记，防假绿）：
+ * - 扫描名册 = 同步写族 + fs.promises 写族 + 流式写 + 哑导别名：按标识符匹配，别名
+ *   形态（`import { writeFileSync as w }` / `const { writeFile } = require('fs')` /
+ *   `fs.promises.writeFile`）在 import/调用处都保留原词，同被命中。
+ * - 断言面 = quota-watch/ 全部 .ts（含 cli/）。其中两个「写面契约文件」按各自名单
+ *   白名单：watch-store.ts（watch.json / arm.lock / watch.log 的唯一写方）与
+ *   cli/cli-main.ts（result.json / 状态目录的唯一写方）——名单外的写族出现即红，
+ *   新增写面必须显式更新名单。
+ * - 已知残余（不在本扫描断言面，另行覆盖）：白名单两文件自身仍可能对 overlay 路径
+ *   偷写（写族 API 与 overlay 路径的关联静态不可判），内容变化由集成测试层「守望
+ *   CLI overlay 写盘纯度」用例（quota-watch-fs.test.ts，sha256 前后不变）兜住；同
+ *   字节回写的截断窗口登记在 design.md 保护行。arm 所在扩展进程对 overlay 的写点
+ *   同样不在静态可判面。 */
+const WATCH_WRITE_FAMILY = /\b(writeFileSync|writeSync|ftruncateSync|fdatasyncSync|fsyncSync|createWriteStream|renameSync|unlinkSync|rmSync|rmdirSync|mkdirSync|appendFileSync|chmodSync|lchmodSync|chownSync|lchownSync|utimesSync|lutimesSync|cpSync|mkdtempSync|mkdtemp|linkSync|symlinkSync|truncateSync|copyFileSync|copyFile|writeFile|appendFile|truncate)\b/g
+const WATCH_WRITE_CONTRACT_FILES = {
+  'watch-store.ts': ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'linkSync', 'unlinkSync'],
+  'cli/cli-main.ts': ['mkdirSync', 'writeFileSync', 'renameSync', 'unlinkSync'],
+}
+
 function scanWatchRegistryReadOnly() {
-  const file = join(EXT_SRC, 'quota-watch', 'watch-registry.ts')
-  const text = readFileSync(file, 'utf8')
-  const code = text.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
-  const writeFamily = /\b(writeFileSync|mkdirSync|renameSync|unlinkSync|appendFileSync|rmSync)\b/g
-  const hits = code.match(writeFamily) ?? []
-  if (hits.length > 0) fail(`watch-registry.ts 出现写族 fs 调用（overlay 唯一写方 = runtime 拉取器，读侧单源不得偷写）:\n${[...new Set(hits)].join(', ')}`)
-  console.log('watch-registry-read-only: ok（watch-registry 零写族 fs 调用，overlay 写侧单源保持 runtime）')
+  const watchDir = join(EXT_SRC, 'quota-watch')
+  const files = walk(watchDir).filter((f) => f.endsWith('.ts'))
+  if (files.length === 0) fail('quota-watch 目录不存在或无 TS 源码')
+  const hits = []
+  for (const { file, text } of readAll(files)) {
+    const rel = file.slice(watchDir.length + 1)
+    const code = text.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
+    const found = [...new Set(code.match(WATCH_WRITE_FAMILY) ?? [])]
+    if (found.length === 0) continue
+    const contract = WATCH_WRITE_CONTRACT_FILES[rel]
+    if (contract === undefined) {
+      hits.push(`${rel}: ${found.join(', ')}`)
+      continue
+    }
+    const outsideContract = found.filter((name) => !contract.includes(name))
+    if (outsideContract.length > 0) hits.push(`${rel}: 名单外写族 ${outsideContract.join(', ')}（写面契约名单 = ${contract.join(', ')}）`)
+  }
+  if (hits.length > 0) fail(`守望侧源码出现写族 fs 调用（overlay 唯一写方 = runtime 拉取器；写面契约文件见 static-scan 名单注释）:\n${hits.join('\n')}`)
+  console.log('watch-registry-read-only: ok（守望侧源码零名单外写族 fs 调用；overlay 写侧单源保持 runtime）')
 }
 
 const check = process.argv[2]

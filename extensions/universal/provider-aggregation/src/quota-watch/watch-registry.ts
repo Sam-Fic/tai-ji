@@ -41,16 +41,15 @@ import { probeReadableFile } from './fs-read-guard.ts'
 /** overlay 告警出口（扩展进程注入 logger.warn，CLI 注入 stderr 写；warn sink 既有通道）。 */
 export type RegistryWarnSink = (message: string) => void
 
-/** overlay 降级分因词表（registry 读点与 presets 读点共用同一文案单源——card-05-4 的
- * 「同一故障单行告警」以文案相等为去重前提）。 */
+/** overlay 降级分因词表（唯一读点 rr-5 的分因面；文案单源 overlayDegradeWarnMessage）。 */
 export type OverlayDegradeKind = 'absent' | 'irregular' | 'unreadable' | 'invalid-json' | 'shape'
 
 /**
  * overlay 降级分因告警文案（单源；缺失/特殊文件/权限与其他读失败/解析失败/形状不合法
- * 各自一句诊断 + 一句恢复动作）。registry 与 presets 两个读点对同一故障产出同一行——
- * arm 调用链的去重 sink 按整串去重后只落一行。
+ * 各自一句诊断 + 一句恢复动作）。读点已单读化（rr-5），同一 arm 对同一故障只在唯一
+ * 读点产出这一行；no-fetcher 清单段的 enabled 告警走 arm 层的同一去重入口（rr2-8）。
  */
-export function overlayDegradeWarnMessage(kind: OverlayDegradeKind, detail?: string): string {
+function overlayDegradeWarnMessage(kind: OverlayDegradeKind, detail?: string): string {
   switch (kind) {
     case 'absent':
       return 'quota-fetchers remote overlay file absent — baseline-only registry (created by the runtime quota refresh; no action needed)'

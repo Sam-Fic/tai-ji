@@ -130,7 +130,7 @@ interface Exit2CauseMark { // oe-exempt:20261207:framework:跨进程标记解析
 }
 
 /**
- * 从 watch.log 尾部取退出码 2 的成因标记（rr-4）：CLI 的三种 exit 2 各写一行
+ * 从 watch.log 尾部取退出码 2 的成因标记（rr-4）：CLI 的四种 exit 2 各写一行
  * `[quota-watch] exit2 cause=<cause>`，取尾窗内最后一枚。读前文件类型守卫（FIFO 不进
  * open，fs-read-guard 同助手）；打开/读取失败或无标记 = null——调用方按退出码 2 的
  * 历史语义归因，不发明原因。
@@ -478,8 +478,9 @@ export class QuotaWatchService {
     dataDir: string,
     input: { sessionId: string; explicitProviderId: string | null; untilMs: number | null; ctx: ExtensionContext },
   ): Promise<QuotaWatchReceipt> {
-    // 同一 arm 调用共用去重 sink（card-05-4）：启动段与 no-fetcher 清单段的 registry /
-    // presets 重复读点对同一 overlay 故障只落一行。
+    // 同一 arm 调用共用去重 sink（card-05-4）：overlay 告警已随唯一读点单行化（rr-5），
+    // 去重面保留给 providers.json enabled 告警——目标解析点与 no-fetcher 清单点
+    // （rr2-8）可能对同一畸形各产出一行，同文案去重后恰一行。
     const warnOnce = createWarnOnce((message) => logger.warn(message))
     const blocked = this.checkArmSlot(dataDir, input.sessionId)
     if (blocked !== null) return blocked

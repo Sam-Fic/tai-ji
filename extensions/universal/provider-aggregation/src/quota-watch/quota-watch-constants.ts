@@ -51,8 +51,9 @@ export const QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES = envPositiveNumber('TAIJI_QUO
 /** 单次额度请求的网络超时（ADR-0190 白名单第一项：远程网络调用超时）。 */
 export const QUOTA_WATCH_REQUEST_TIMEOUT_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_REQUEST_TIMEOUT_MS') ?? DEFAULT_REQUEST_TIMEOUT_MS
 /** 显式截止时刻相对当前的最小提前量（探针经 TAIJI_QUOTA_WATCH_MIN_LEAD_MS 放宽到
- * 秒级——acceptance 公共约定「真机探针经入参帧把轮询间隔与重置缓冲调到百毫秒级，
- * 单条 case 秒级完成」，+5s 截止须能过闸）。 */
+ * 秒级——acceptance 公共约定「真机探针经入参帧或环境变量注入运行参数，轮询间隔有
+ * 1000 毫秒地板，间隔亚秒注入已不生效；单条 case 经显式截止与 resetBuffer 控制
+ * 时长」，+5s 截止须能过闸）。 */
 export const QUOTA_WATCH_MIN_LEAD_MS = envPositiveNumber('TAIJI_QUOTA_WATCH_MIN_LEAD_MS') ?? DEFAULT_MIN_LEAD_MS
 
 /** 幂等键前缀（`quota-watch:<sessionId>:<startedAtMs>`；startedAtMs 防 pid 复用把

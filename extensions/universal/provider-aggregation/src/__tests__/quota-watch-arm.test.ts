@@ -2487,7 +2487,7 @@ describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () =
     expect(isWatchFrame({ ...base, params: { k: 'v'.repeat(FRAME_PARAMS_VALUE_MAX_CHARS) } })).toBe(true)
   })
 
-  it('等待计算不变量（rr-3）：非有限 deadline/reset 按不约束收敛；产出恒为有限正整数且 ≤ setTimeout 上限', () => {
+  it('等待计算不变量（rr-3）：非有限 deadline/reset 按不约束收敛；产出恒为有限正整数且不超定时器 32 位上限', () => {
     const NOW = 1_000_000
     // NaN resetDeadline（畸形帧残留）不传染算术：按不约束处理，等待 = interval
     expect(pollBackoffWaitMs(15_000, NOW + 3_600_000, Number.NaN, NOW)).toBe(15_000)

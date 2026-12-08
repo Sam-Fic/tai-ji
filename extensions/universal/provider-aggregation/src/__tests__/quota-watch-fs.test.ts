@@ -50,12 +50,20 @@ import {
 
 const SESSION = 'fs-unit-sess'
 
+/** makeDataDir 建出的目录登记（afterEach 统一清理——rr2-13：此前 52 处调用只有个别
+ * 用例自带 rmSync，每跑一遍在本文件留下数十个系统临时目录）。 */
+const madeDataDirs: string[] = []
+
 afterEach(() => {
   loggerWarn.mockClear()
+  for (const dir of madeDataDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  madeDataDirs.length = 0
 })
 
 function makeDataDir(): string {
-  return mkdtempSync(join(tmpdir(), 'quota-watch-fs-unit-'))
+  const dir = mkdtempSync(join(tmpdir(), 'quota-watch-fs-unit-'))
+  madeDataDirs.push(dir)
+  return dir
 }
 
 /** 测试侧注册表装配小助手（rr-17：buildWatchRegistry 生产入口退役，测试走唯一读点

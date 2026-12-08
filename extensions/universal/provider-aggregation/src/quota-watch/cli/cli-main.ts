@@ -154,7 +154,7 @@ async function readFrame(): Promise<FrameReadOutcome> {
 }
 
 /**
- * 退出码 2 的归因标记行（rr-4）：三种成因各带机器可辨的 `cause=` 位（frame-rejected
+ * 退出码 2 的归因标记行（rr-4）：四种成因各带机器可辨的 `cause=` 位（frame-rejected
  * 附首个未过字段名；fingerprint-mismatch 见指纹比对段；fetcher-not-in-registry 见
  * 注册表段；state-dir-unavailable 见状态目录段）——扩展侧收口读 watch.log 尾行按
  * 标记分流会话消息，不再一律归因「fetcher 配置可能已变化」。
@@ -529,7 +529,8 @@ async function main(): Promise<void> {
   }
   const pid = process.pid
   // 缺省值单源 quota-watch-constants（env 注入通道对直跑/无帧字段形态同样生效——
-  // acceptance 公共约定「经入参帧或环境变量把轮询间隔与重置缓冲调到百毫秒级」；
+  // acceptance 公共约定「真机探针经入参帧或环境变量注入运行参数」（轮询间隔有
+  // 1000 毫秒地板，card-06-2 / rr-3：百毫秒级间隔注入不再生效）；
   // card-06-2：帧值/env 缺省都按 FRAME_POLL_INTERVAL_MIN_MS 地板钳制——0/亚秒小数
   // 间隔不再进调度算术，实际轮询间隔不低于 1s）
   const pollIntervalMs = Math.max(FRAME_POLL_INTERVAL_MIN_MS, frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS)

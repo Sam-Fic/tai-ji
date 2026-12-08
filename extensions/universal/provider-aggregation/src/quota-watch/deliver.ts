@@ -46,7 +46,7 @@ export interface WatchMessageSource { // oe-exempt:20261207:framework:投递取�
   firstQuery: FiveHourSnapshot | null
   lastQuery: FiveHourSnapshot | null
   failure?: WatchFailure
-  /** 仅 reason='no-result' 的分流位（rr-4 机器可辨归因）：CLI 三种退出码 2 成因经
+  /** 仅 reason='no-result' 的分流位（rr-4 机器可辨归因）：CLI 四种退出码 2 成因经
    * watch.log 尾行 `exit2 cause=` 标记分流——'registry' = fetcher 配置面（fetcherId
    * 不在注册表 / overlay 指纹不一致），正文指向「fetcher 配置可能已变化，重新执行
    * /quota-wait」（重跑按新配置重新解析凭据）；'frame' = 入参帧校验失败
@@ -99,7 +99,7 @@ export function buildWatchMessageContent(result: WatchMessageSource): string {
   if (result.reason === 'recovered' || result.reason === 'deadline') {
     return `[quota-watch 等待结束] ${recoveredHeadline(result)}\n${DISPOSAL_NOTE}\n${AUTOMATED_NOTE}`
   }
-  // no-result 分流（card-01-2 / card-05-3 / card-08-1）：CLI 退出码 2 的三种成因经
+  // no-result 分流（card-01-2 / card-05-3 / card-08-1）：CLI 退出码 2 的四种成因经
   // watch.log 尾行标记分流（rr-4）——registry 面（含指纹不一致）指向重新执行
   // /quota-wait；帧校验失败如实说明字段；状态目录不可用指向数据目录权限/磁盘；
   // 无标记的退出码 2 与其余进程面失败保持原提示。
