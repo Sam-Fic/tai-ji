@@ -74,6 +74,7 @@ import {
   readWatchState,
   readWatchStateDetailed,
   releaseArmSlot,
+  RecoveryActionError,
   writeWatchState,
 } from './watch-store.ts'
 
@@ -97,16 +98,19 @@ function createWarnOnce(sink: (message: string) => void): (message: string) => v
 }
 
 /**
- * arm 启动链写面故障的分因组装（card-05-7）：errno 形态走 describeFsWriteFailure 的
- * errno 表；非 errno 的显式抛错（如 openWatchLog 的「watch.log 不是常规文件：<路径>」、
- * clearWatchResult 的路径被非常规文件占用）直接透传原话——不再被 errno 表吞成无
- * errno 的「磁盘写入失败」。
+ * arm 启动链写面故障的分因组装（card-05-7 / rr-11）：errno 形态走 describeFsWriteFailure
+ * 的 errno 表；非 errno 的显式抛错直接透传原话——自带恢复动作的（RecoveryActionError，
+ * 如 openWatchLog 的 watch.log 不是常规文件、clearWatchResult 的路径被非常规文件占用）
+ * 优先用错误自带的动作（与 arm.lock 占位那一例同句「移走该路径后重试」），其余用通用句。
  */
 function describeArmLaunchFsFailure(err: unknown): FsWriteFailureDetail {
   const code = (err as NodeJS.ErrnoException | null)?.code
   if (typeof code === 'string' && code !== '') return describeFsWriteFailure(err)
   const reason = err instanceof Error ? err.message : String(err)
-  return { reason, recovery: '恢复动作：检查数据目录权限、磁盘空间与状态文件路径后重试' }
+  const recovery = err instanceof RecoveryActionError
+    ? err.recovery
+    : '恢复动作：检查数据目录权限、磁盘空间与状态文件路径后重试'
+  return { reason, recovery }
 }
 
 /** 数据目录不可用的统一回执文案（arm / buildWatchFrame 同一句，card-05-6 / card-08-4）。 */
@@ -525,6 +529,9 @@ export class QuotaWatchService {
     // 可守望 provider。手写 fetcher（opendesign）经同一注册表可守望，G4）
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? ''
     const quota = readProviderQuotaConfig(agentDir, providerId)
+    // quota.enabled 畸形告警经同一去重入口（rr-9）：config 与 table 两个读点读同一
+    // 文件，告警文案单源 provider-quota-config，arm 层 warnOnce 保证一次 arm 恰一行。
+    if (quota?.enabledWarning !== undefined) warn(quota.enabledWarning)
     if (quota === null || quota.enabled === false) {
       return this.noFetcherStage(providerId, dataDir, agentDir, warn)
     }

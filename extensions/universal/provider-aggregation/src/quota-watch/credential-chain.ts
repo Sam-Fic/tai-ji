@@ -61,21 +61,21 @@ function supportsExclusiveCredential(auth: readonly WatchAuthKind[]): boolean {
  * 作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②），显式拒绝。 */
 const CREDENTIAL_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
-/** secrets 单文件读取结论（card-05-5：缺失 / 读失败 / 内容畸形三态分开，不合并丢因）。 */
+/** secrets 单文件读取结论（card-05-5：缺失 / 读失败两态分开，不合并丢因；内容畸形
+ * 的判定已收敛到通道汇合处的单一检查点——rr-10，provider 通道同样覆盖）。 */
 type SecretRead =
   | { kind: 'ok'; value: string }
   | { kind: 'missing' }
   | { kind: 'unavailable'; detail: string }
-  | { kind: 'invalid-format' }
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
 /** secrets 单文件读取：缺失（ENOENT）/空 = missing；读盘异常 = unavailable（detail
- * 携带 errno 原文）；内容含换行/控制字符 = invalid-format。注入面只持 readSecretFile
- * ——缺失语义由 ENOENT 判别在链内收敛；非常规文件（FIFO 等）的读前守卫在生产装配面
- * （arm readSecretFile → fs-read-guard），此处只对读抛错分因。 */
+ * 携带 errno 原文）。注入面只持 readSecretFile——缺失语义由 ENOENT 判别在链内收敛；
+ * 非常规文件（FIFO 等）的读前守卫在生产装配面（arm readSecretFile → fs-read-guard），
+ * 此处只对读抛错分因。 */
 function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apikey' | 'cookie'): SecretRead {
   const path = getQuotaSecretPath(deps.dataDir, providerId, kind)
   let value: string | null
@@ -86,7 +86,6 @@ function readSecret(deps: CredentialLookupDeps, providerId: string, kind: 'apike
     return { kind: 'unavailable', detail: errText(err) }
   }
   if (value === null || value === '') return { kind: 'missing' }
-  if (CREDENTIAL_CONTROL_CHARS.test(value)) return { kind: 'invalid-format' }
   return { kind: 'ok', value }
 }
 
@@ -95,9 +94,20 @@ function unavailable(detail: string): ResolvedWatchCredential {
 }
 
 /**
+ * 凭据格式单一检查点（rr-10：两条通道汇合处，resolveWatchCredential 的唯一成功出口）：
+ * 含换行/控制字符的凭据作为 HTTP 头值 fetch 必抛且会被误归 network（card-05-5②）——
+ * provider 通道（modelRegistry Key）与 secrets 文件通道同样覆盖，显式拒绝不发请求。
+ */
+function checkedCredential(credential: string, authKind: WatchAuthKind): ResolvedWatchCredential {
+  if (CREDENTIAL_CONTROL_CHARS.test(credential)) return { ok: false, reason: 'credential-invalid-format' }
+  return { ok: true, credential, authKind }
+}
+
+/**
  * 凭据解析链（api.md 凭据获取路径）。任何形态都没有可用凭据 → no-credential；
  * secrets 读盘异常 → credential-unavailable（显式失败带 errno，不伪装成没有）；
- * 凭据内容畸形 → credential-invalid-format（不发请求，不冒充网络失败）。
+ * 凭据内容畸形（两通道汇合处统一判定，rr-10）→ credential-invalid-format（不发请求，
+ * 不冒充网络失败）。
  */
 export async function resolveWatchCredential(
   providerId: string,
@@ -108,8 +118,7 @@ export async function resolveWatchCredential(
   // exclusive 收窄（runtime 同语义）：专属 Key 语义只在 auth 声明含 api-key 时成立
   if (resolveQuotaCredentialSource(quota) === 'exclusive' && supportsExclusiveCredential(auth)) {
     const read = readSecret(deps, providerId, 'apikey')
-    if (read.kind === 'ok') return { ok: true, credential: read.value, authKind: 'api-key' }
-    if (read.kind === 'invalid-format') return { ok: false, reason: 'credential-invalid-format' }
+    if (read.kind === 'ok') return checkedCredential(read.value, 'api-key')
     if (read.kind === 'unavailable') return unavailable(read.detail)
     return { ok: false, reason: 'no-credential' }
   }
@@ -117,13 +126,12 @@ export async function resolveWatchCredential(
     for (const kind of auth) {
       if (kind === 'api-key' || kind === 'oauth') {
         const credential = await deps.getApiKeyForProvider(providerId)
-        if (credential !== undefined && credential !== '') return { ok: true, credential, authKind: kind }
+        if (credential !== undefined && credential !== '') return checkedCredential(credential, kind)
         continue
       }
       // cookie：额度专属 Cookie 文件（quota-service.getCredential cookie 分支同源）
       const read = readSecret(deps, providerId, 'cookie')
-      if (read.kind === 'ok') return { ok: true, credential: read.value, authKind: 'cookie' }
-      if (read.kind === 'invalid-format') return { ok: false, reason: 'credential-invalid-format' }
+      if (read.kind === 'ok') return checkedCredential(read.value, 'cookie')
       if (read.kind === 'unavailable') return unavailable(read.detail)
       // missing → 继续下一形态
     }

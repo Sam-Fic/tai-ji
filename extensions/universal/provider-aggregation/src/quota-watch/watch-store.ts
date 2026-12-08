@@ -270,13 +270,30 @@ export function readWatchResult(dataDir: string, sessionId: string): WatchResult
 }
 
 /**
+ * 带恢复动作的显式错误（rr-11）：与 errno 形态错误走不同回执组装——arm 的
+ * describeArmLaunchFsFailure 优先取用本类的 recovery，非常规文件占路径的恢复动作
+ * 与 arm.lock 那一例一致（移走该路径后重试），不再被通用句覆盖。
+ */
+export class RecoveryActionError extends Error {
+  readonly recovery: string
+  constructor(message: string, recovery: string) {
+    super(message)
+    this.name = 'RecoveryActionError'
+    this.recovery = recovery
+  }
+}
+
+/**
  * 打开 watch.log 追加句柄；路径存在且不是常规文件（FIFO 等）时抛错，绝不阻塞在 open。
- * 打开成功后补 chmod 0600（已存在旧文件也收口到文件权限位）。
+ * 抛错带路径专属恢复动作（rr-11）。打开成功后补 chmod 0600（已存在旧文件也收口到
+ * 文件权限位）。
  */
 export function openWatchLog(dataDir: string, sessionId: string): number {
   const path = getQuotaWatchLogPath(dataDir, sessionId)
   const probe = probeRegularFile(path)
-  if (probe.kind === 'irregular') throw new Error(`watch.log 不是常规文件：${path}`)
+  if (probe.kind === 'irregular') {
+    throw new RecoveryActionError(`watch.log 不是常规文件：${path}`, '恢复动作：移走该路径后重试')
+  }
   if (probe.kind === 'failed') throw probe.error
   const fd = openSync(path, 'a', WATCH_FILE_MODE)
   try {
@@ -289,7 +306,8 @@ export function openWatchLog(dataDir: string, sessionId: string): number {
 
 /**
  * 清掉上一次守望遗留的 result.json（arm 起新守望前调用：身份比对之外的第二道防线）。
- * 目录占位等无法 unlink 的形态抛出原始 errno（调用方回执 error，零进程启动）。
+ * 目录占位等无法 unlink 的形态抛出带恢复动作的分因错误（rr-11；调用方回执 error，
+ * 零进程启动）。
  */
 export function clearWatchResult(dataDir: string, sessionId: string): void {
   const path = getQuotaWatchResultPath(dataDir, sessionId)
@@ -299,7 +317,10 @@ export function clearWatchResult(dataDir: string, sessionId: string): void {
   if (probe.kind === 'irregular') {
     // card-05-7：目录占位的 unlink 在 macOS 上报 EPERM，会被 errno 表误读成「权限不足」
     // ——非常规形态在抛错前显式分因（挡路的是该路径本身，不是目录权限）。
-    throw new Error(`旧守望结果文件路径被非常规文件（${irregularDetail(probe.stats)}）占用，无法清理：${path}`)
+    throw new RecoveryActionError(
+      `旧守望结果文件路径被非常规文件（${irregularDetail(probe.stats)}）占用，无法清理：${path}`,
+      '恢复动作：移走该路径后重试',
+    )
   }
   unlinkSync(path)
 }

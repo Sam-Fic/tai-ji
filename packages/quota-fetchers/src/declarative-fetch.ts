@@ -11,9 +11,13 @@ import type { DeclarativeFetcherConfig } from './declarative-engine.js'
 const REQUEST_TIMEOUT_MS = 8000
 
 /**
- * fetch 目标解析守卫（card-04-3）：仅 http/https 且 host 非空。overlay 被换后凭据的去向
- * 完全由 requests[].url 决定，file:/data: 等非网络 scheme 与空 host 目标在此拒发——请求
- * 不出发即归 parse（配置侧归因），不走 fetch 抛错被误归 network 的路径。
+ * fetch 目标解析守卫（card-04-3）：仅 http/https 且 host 非空，且不含内嵌用户名口令
+ * （rr-7：`http://user:<口令>@host/` 此前放行，fetch 对其抛「Request cannot be
+ * constructed from a URL that includes credentials: <整串>」——异常消息带 URL 原文
+ * 经 warn 出口写进 watch.log，凭据随配置漂移泄漏进日志）。目标被换后凭据的去向
+ * 完全由 requests[].url 决定，非网络 scheme / 空 host / 内嵌凭据目标在此拒发——请求
+ * 不出发即归 parse（配置侧归因），不走 fetch 抛错被误归 network 的路径；拒绝只返回
+ * null，URL 原文不出现在任何回吐面。
  * 单一来源：declarative-fetch（请求执行层）与 opendesign（手写 fetcher 的 workspaceUrl）
  * 共用，引擎入口 fetchPrimary 与手写出口都在请求出发前调本函数。
  */
@@ -24,7 +28,10 @@ export function parseFetchableUrl(url: string): URL | null {
   } catch {
     return null
   }
-  return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? (parsed.host !== '' ? parsed : null) : null
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  if (parsed.host === '') return null
+  if (parsed.username !== '' || parsed.password !== '') return null
+  return parsed
 }
 
 /** 单请求结果（fetchPrimary）：setCookies = 该响应捕获的原始 Set-Cookie 行（无则缺省）。 */

@@ -86,13 +86,12 @@ export const opendesignFetcher: ProviderQuotaFetcher = {
     const workspaceUrl = config?.quotaParams?.workspaceUrl
     if (!workspaceUrl) return { ok: false, reason: 'not_configured' }
 
-    // URL 守卫前置（card-09-2）：非法地址不进 fetch——过去「Failed to parse URL from
-    // <原文>」会把参数原文（含查询串）经 warn 出口写进 watch.log 且被骨架归 network；
-    // 拒绝语义 = 配置侧归因（parse），不发请求、整串不落日志。守卫是本出口唯一回吐
-    // 防线（单点载荷）：合法目标的真实网络异常消息（undici「fetch failed」+ cause）不内嵌
-    // URL，网络归因语义不变
-
-
+    // URL 守卫前置（card-09-2 / rr-7）：非法地址与内嵌用户名口令的地址不进 fetch——
+    // 过去「Failed to parse URL from <原文>」与「Request cannot be constructed from a
+    // URL that includes credentials: <整串>」都会把参数原文经 warn 出口写进 watch.log
+    // 且被骨架归 network；拒绝语义 = 配置侧归因（parse），不发请求、URL 整串（含查询
+    // 串与凭据）不落日志。守卫是本出口唯一回吐防线（单点载荷）：合法目标的真实网络
+    // 异常消息（undici「fetch failed」+ cause）不内嵌 URL，网络归因语义不变。
     if (parseFetchableUrl(workspaceUrl) === null) return { ok: false, reason: 'parse' }
 
     const result = await fetchQuotaJson(
