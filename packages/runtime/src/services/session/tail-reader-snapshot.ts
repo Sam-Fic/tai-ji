@@ -69,7 +69,7 @@ interface TailReaderSnapshotSource {
 }
 
 type TailReaderFileSnapshot = Pick<TailReaderSnapshot,
-  'messages' | 'truncated' | 'loadedTurns' | 'totalTurnsEstimate' | 'leafEntryId' | 'windowStartOrdinal'
+  'messages' | 'truncated' | 'loadedTurns' | 'totalTurnsEstimate' | 'leafEntryId' | 'windowStartOrdinal' | 'lastModel'
 >
 
 /**
@@ -304,10 +304,13 @@ export class TailReaderFileSnapshotCache {
     if (query?.includeOversizeBodies === true && fileRead.oversizeRawByOrdinal !== undefined) {
       resolveOversizeWindow(window, fileRead.oversizeRawByOrdinal, source.filePath)
     }
+    // [chat-flow-v2 M3] 窗口含 model_change 时从内存活跃路径前缀段取最近一条 model_change
+    // 作基线（selectWindowEntries 返回 active 后缀切片，前缀已在内存——零新增读盘）。
+    const lastModel = selectPrefixLastModel(active, window)
     const excluded = computePendingExclusions(window, source)
     const ordinalByEntryId = new Map<string, number>()
     for (const item of window) ordinalByEntryId.set(item.entryId, item.ordinal)
-    const messages = buildSnapshotMessages(window, excluded, ordinalByEntryId, source)
+    const messages = buildSnapshotMessages(window, excluded, ordinalByEntryId, source, lastModel)
     applyReloadTransforms(messages, window, source.segmentsMetadata ?? null)
     this.key = key
     this.value = {
@@ -317,6 +320,7 @@ export class TailReaderFileSnapshotCache {
       totalTurnsEstimate: countUserTurns(active),
       leafEntryId,
       windowStartOrdinal: window[0]?.ordinal ?? 0,
+      lastModel,
     }
     this.chainBreak = selection.chainBreak
     return { value: this.value, chainBreak: selection.chainBreak }
@@ -331,6 +335,7 @@ function emptySnapshotValue(leafEntryId: string | null): TailReaderFileSnapshot 
     totalTurnsEstimate: 0,
     leafEntryId,
     windowStartOrdinal: 0,
+    lastModel: undefined,
   }
 }
 
@@ -412,14 +417,54 @@ function resolveOversizeWindow(
   }
 }
 
+/**
+ * [chat-flow-v2 M3] 活跃路径前缀段（window 之前）最近一条 model_change 的生效模型。
+ * 窗口含 model_change 才取（无切换记录的窗口不需要基线——reducer 首条只写基线不出行，
+ * 无基线与 undefined 基线同语义）；前缀无切换记录 → undefined。窗口是 active 的后缀切片，
+ * 前缀已在内存，零新增读盘。
+ */
+function selectPrefixLastModel(
+  active: readonly TailFileEntry[],
+  window: readonly TailFileEntry[],
+): { provider: string; modelId: string } | undefined {
+  const windowStart = window[0]?.ordinal
+  const windowHasModelChange = window.some((item) => modelChangeOf(item.entry) !== undefined)
+  if (!windowHasModelChange) return undefined
+  for (let index = active.length - 1; index >= 0; index -= 1) {
+    const item = active[index]!
+    if (windowStart !== undefined && item.ordinal >= windowStart) continue
+    const model = modelChangeOf(item.entry)
+    if (model !== undefined) return model
+  }
+  return undefined
+}
+
+/** model_change entry 的生效模型字段子集（防御解析：type / provider / modelId 缺一即非基线）。 */
+function modelChangeOf(entry: unknown): { provider: string; modelId: string } | undefined {
+  if (typeof entry !== 'object' || entry === null) return undefined
+  const record = entry as Record<string, unknown>
+  if (record['type'] !== 'model_change') return undefined
+  const provider = record['provider']
+  const modelId = record['modelId']
+  if (typeof provider !== 'string' || typeof modelId !== 'string') return undefined
+  if (provider === '' && modelId === '') return undefined
+  return { provider, modelId }
+}
+
 function buildSnapshotMessages(
   window: readonly TailFileEntry[],
   excluded: ReadonlySet<number>,
   ordinalByEntryId: ReadonlyMap<string, number>,
   source: TailReaderSnapshotSource,
+  lastModel: { provider: string; modelId: string } | undefined,
 ): Message[] {
   const replayable = window.filter((item) => item.entry !== undefined && !excluded.has(item.ordinal))
-  return replayEntries(replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>)).messages.map((message) => {
+  // [chat-flow-v2 M3] 重放初始态带前缀模型基线：窗口内首个 model_change 与基线比较出行
+  //（与游标翻页路径 convertWindowEntries 的基线语义一致——两路派生收敛）。
+  return replayEntries(
+    replayable.map((item) => item.entry as unknown as NonNullable<ConfirmedEntry['entry']>),
+    lastModel !== undefined ? { ...createInitialChatViewState(), lastModel } : undefined,
+  ).messages.map((message) => {
     // [chat-log filelog R1/F-02] 派生消息（compaction / custom_message / branch_summary /
     // model_change / bashExecution / custom role）不写 piEntryId，其 id 就是来源 entry id——
     // 序号/别名/clientUuid 查表按 `piEntryId ?? id`，并把解析到的 entry id 回填 piEntryId

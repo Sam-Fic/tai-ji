@@ -9,6 +9,8 @@ export function buildSessionSnapshotReply(
   return {
     sessionId,
     messages: cut.messages,
+    // [chat-flow-v2 M3] 模型切换行基线随快照透传（core 置 st.lastModel，确认路径出行判据）
+    ...(cut.lastModel !== undefined && { lastModel: cut.lastModel }),
     truncated: cut.truncated,
     loadedTurns: cut.loadedTurns,
     totalTurnsEstimate: cut.totalTurnsEstimate,

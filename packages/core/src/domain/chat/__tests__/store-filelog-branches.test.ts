@@ -9,6 +9,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Message, ServerMessage } from '@taiji/shared'
 import { createChatStore } from '../store'
+import { createInitialChatViewState, replayEntries } from '../apply-entry'
 import type { HistorySnapshot } from '../store-types'
 
 const SID = 'sess-filelog-branches'
@@ -558,6 +559,56 @@ describe('filelog 思考链按需拉正文（M6 applyBodySnapshot filelog 分支
     })
     store.applyBodySnapshot(SID, 'live-done', 0, '迟到的拉取体')
     expect(store.getMessages(SID).find((m) => m.id === 'e-done')?.content).toBe('final')
+  })
+})
+
+describe('模型切换行基线透传（M3 lastModel）', () => {
+  function modelChangeEntry(id: string, modelId: string): Record<string, unknown> {
+    return { type: 'model_change', id, parentId: null, timestamp: 't', provider: 'faux', modelId }
+  }
+
+  it('快照带基线后首个 model_change 确认出行（旧行为 = 不出行）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: { provider: 'faux', modelId: 'faux-1' } }))
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-mc1', entry: modelChangeEntry('e-mc1', 'faux-2') })
+    const row = store.getMessages(SID).find((m) => m.modelSwitch !== undefined)
+    expect(row).toBeDefined()
+    expect(row?.modelSwitch).toMatchObject({ provider: 'faux', modelId: 'faux-2', previousModelId: 'faux-1' })
+  })
+
+  it('同一批 entry：live 确认投影与快照重载投影深度相等（两路派生收敛）', () => {
+    const baseline = { provider: 'faux', modelId: 'faux-1' }
+    // live：基线快照 + 逐条确认
+    const liveStore = createChatStore()
+    liveStore.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: baseline }))
+    record(liveStore, 'message.entry_appended', { ordinal: 1, entryId: 'e-mc1', entry: modelChangeEntry('e-mc1', 'faux-2') })
+    record(liveStore, 'message.entry_appended', { ordinal: 2, entryId: 'e-mc2', entry: modelChangeEntry('e-mc2', 'faux-1') })
+    // reload：同一批 entry 以同基线重放 → 快照整体替换（pathVersion 前进）
+    const replayStore = createChatStore()
+    replayStore.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: baseline }))
+    const replayed = replayEntries(
+      [modelChangeEntry('e-mc1', 'faux-2'), modelChangeEntry('e-mc2', 'faux-1')] as never[],
+      { ...createInitialChatViewState(), lastModel: baseline },
+    ).messages.map((message, index) => ({ ...message, ordinal: index + 1 }))
+    replayStore.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 2,
+      messages: replayed,
+      lastModel: baseline,
+    }))
+    expect(replayStore.getMessages(SID)).toEqual(liveStore.getMessages(SID))
+  })
+
+  it('前插页不带基线：prependHistory 不动 st.lastModel（M3 边界）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      windowStartOrdinal: 5,
+      messages: [assistant({ id: 'a-5', ordinal: 5 })],
+      lastModel: { provider: 'faux', modelId: 'faux-1' },
+    }))
+    store.prependHistory(SID, [assistant({ id: 'prep-4', ordinal: 4 })], { pathVersion: { instance: 'cov', n: 1 }, prepend: true })
+    expect(store.testInternals._foldStatesForTest.get(SID)!.lastModel).toEqual({ provider: 'faux', modelId: 'faux-1' })
   })
 })
 

@@ -23,6 +23,12 @@ export interface SnapshotMeta {
   fileChanges?: FileChangeRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进序号空间；水位语义不动） */
   prepend?: boolean
+  /**
+   * [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行的 reducer 基线）。
+   * applyFileLogSnapshot 置 st.lastModel，确认路径（applyConfirmedEntry）作初始基线并在
+   * 应用后回写——窗口内首个 model_change 与基线比较出行，实时与重载两路一致。
+   */
+  lastModel?: { provider: string; modelId: string }
 }
 
 /** applySnapshot 的快照入参（meta + messages）。 */
@@ -72,6 +78,11 @@ export interface SessionFoldState {
   closedBlocks: Set<string>
   closedTools: Set<string>
   prefixOrdinals: number[]
+  /**
+   * [chat-flow-v2 M3] 模型切换行基线（快照携带置入，确认路径应用后回写）。
+   * undefined = 本地无基线（窗口内首条 model_change 只写基线不出行——旧行为不变）。
+   */
+  lastModel?: { provider: string; modelId: string }
 }
 
 /**

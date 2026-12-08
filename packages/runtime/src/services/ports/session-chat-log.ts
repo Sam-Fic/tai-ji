@@ -32,6 +32,8 @@ export interface ChatLogSnapshotView {
   totalTurnsEstimate: number
   /** 活跃路径窗口折叠 + 在途物化后的消息页 */
   messages: Message[]
+  /** [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行 reducer 基线；缺省 = 无）。 */
+  lastModel?: { provider: string; modelId: string }
   inflight: InflightSnapshot
   pending?: Message[]
   /** 提示记录段（快照整体替换后按序重投影，core notice-record 单点应用）。 */

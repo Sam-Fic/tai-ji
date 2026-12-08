@@ -962,6 +962,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.pathVersion = incoming
     st.fileLogMode = true
     st.watermark = watermark
+    // [chat-flow-v2 M3] 快照权威置入模型切换行基线（确认路径出行判据的初始值）
+    st.lastModel = snapshot.lastModel
     st.notices = new Map((snapshot.notices ?? []).map((record) => [record.key, record]))
     st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => [record.key, record]))
     applySnapshotTurnInFlight(sessionId, state)
@@ -1070,8 +1072,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       deliveredToolResultIds: new Set(previous.flatMap((message) =>
         (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
       lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
+      // [chat-flow-v2 M3] 基线传入（首个 model_change 确认与基线比较出行）……
+      ...(st.lastModel !== undefined && { lastModel: st.lastModel }),
     }
-    const derived = applyEntry(state, entry as PiEntry).messages.map((message) => ({
+    const nextViewState = applyEntry(state, entry as PiEntry)
+    // ……应用后回写（真实切换更新基线；首条只写基线不出行语义保持）
+    st.lastModel = nextViewState.lastModel
+    const derived = nextViewState.messages.map((message) => ({
       ...message,
       ...(message.toolCalls === undefined ? {} : {
         toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'

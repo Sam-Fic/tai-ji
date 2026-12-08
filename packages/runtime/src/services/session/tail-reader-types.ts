@@ -29,6 +29,12 @@ export interface TailReaderSnapshot { // oe-exempt:20261202:framework:快照装�
   pathVersion: PathVersion
   leafEntryId: string | null
   windowStartOrdinal: number
+  /**
+   * [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行的 reducer 基线）。
+   * 窗口含 model_change 且活跃路径窗口前存在切换记录时携带；其余 undefined（reducer 首条
+   * 记录只写基线不出行的语义不变——窗口内切换照常出行，无基线时窗口内首条只建基线）。
+   */
+  lastModel?: { provider: string; modelId: string }
   inflight: InflightSnapshot
   pending: Message[]
   notices: NoticeRecord[]

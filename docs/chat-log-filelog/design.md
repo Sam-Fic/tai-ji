@@ -133,9 +133,9 @@ core（每会话派生视图）
 |---|---|---|
 | `session.history`（复用） | reply 字段变更：`watermark` 改为文件尾序号；新增 `pathVersion`、`leafEntryId`、`windowStartOrdinal`、`pending`；退役 `epoch`、`anchorEntryId` | 快照 = 活跃路径窗口折叠 + 在途 + 待确认 + 提示记录 + 变更集记录。reply 由快照装配的同步段产出并即时回复；leafId 核对在其后的异步段，判定导航时另推 `session.snapshot`（见「快照装配」） |
 | `session.subscribe`（复用） | 请求 = `{ sessionId, fromOrdinal?, fromSeq?, reason? }`（`fromOrdinal` = 文件序号回放位；`fromSeq` = ring 传输 seq 回放位，非对话帧缺口判定；`reason` = 重同步诊断）；reply `records` 改 `entries`（序号大于 fromOrdinal 的活跃路径 entry）；退役 `epoch` | 回放直接读文件；`gap` 只在路径版本变化时出现 |
-| `session.snapshot`（建议新增，R→C 推送） | 载荷 = `session.history` reply | runtime 检测到路径变更 / 文件改写 / 配对失败时主动让消费方整体替换 |
+| `session.snapshot`（建议新增，R→C 推送） | 载荷 = `session.history` reply（含 [chat-flow-v2 M3] `lastModel` 基线） | runtime 检测到路径变更 / 文件改写 / 配对失败时主动让消费方整体替换 |
 | `message.entry_appended`（建议新增） | `{sessionId, ordinal, entryId, key?, entry?}` | 确认：非消息类行、晚到的待确认行、超阈值行（无 entry）。超阈值行 = 单行字节数大于 `TAIL_READ_INLINE_MAX_BYTES`（256 KB），只带 `{ordinal, entryId, type}` |
-| `message.message_end`（扩展） | 原载荷 + `{key, ordinal?, entryId?}`；同拍配对成功时 `entry` 替换为文件 entry；退役 `seq` / `epoch` / `durableKey` | 带 ordinal 时即确认；无 ordinal 时进待确认层。配对成功的超阈值行只带 `{ordinal, entryId}`，不带 `entry` |
+| `message.message_end`（扩展） | 原载荷 + `{key, ordinal?, entryId?}`；同拍配对成功时 `entry` 替换为文件 entry；退役 `seq` / `epoch` / `durableKey` | 带 ordinal 时即确认；无 ordinal 时进待确认层。配对成功的超阈值行只带 `{ordinal, entryId}`，不带 `entry`。`model_change` 行确认/重放经 reducer 出行（首个记录只写基线不出行）；基线由快照 `lastModel` 携带（[chat-flow-v2 M3]，pi 落盘不发事件 PS-110） |
 | `message.notice`（扩展） | + `afterOrdinal`；退役 `seq` / `epoch` | 提示记录挂载位置；锚定消息尚未确认时 `afterOrdinal` = 当前 W（挂到当前持久层尾部） |
 | `message.message_start` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update` / `delta_batch` | 退役 `epoch`；保留传输用 `seq`（仅供 `client.ack` 与出站合并，core 对话规则不读），降为提示帧（可丢） | 只影响瞬态显示；权威体 = 确认的 entry |
 | `message.bind` / `message.epoch` | 退役 | 身份不再需要绑定；路径变化由 `pathVersion` 承载 |
@@ -143,7 +143,7 @@ core（每会话派生视图）
 
 ##### 4. core 的派生规则（全部规则，共六条）
 
-1. **快照**：接受条件 = `pathVersion.instance ≠ 本地` ∨ `pathVersion.n > 本地` ∨（`n = 本地` ∧ `watermark ≥ 本地 W`）；其余一律拒绝，零状态变化。接受时整体替换持久层、待确认层（服务端已知的部分）、提示记录层，置 W 与 pathVersion；**本地乐观气泡按身份保留**——待确认层里登记为本地乐观提交（appendUser 按键登记）且未被新快照覆盖的气泡跨快照保留（同 instance 允许 n 递增；instance 变化清空登记），编辑重发/排队气泡不因基线拉取消失；在途层按三态替换——「已知空」清空、「已知有」替换、「未知」（新 runtime 未见过 `message_start`）保留本地；instance 不同或 n 递增时同时丢弃「加载更早」已加载的前缀页。
+1. **快照**：接受条件 = `pathVersion.instance ≠ 本地` ∨ `pathVersion.n > 本地` ∨（`n = 本地` ∧ `watermark ≥ 本地 W`）；其余一律拒绝，零状态变化。接受时整体替换持久层、待确认层（服务端已知的部分）、提示记录层，置 W 与 pathVersion，并置 `lastModel`（[chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型——模型切换行 reducer 基线随快照透传，确认路径出行判据的初始值；缺省 = 窗口前无切换记录）；**本地乐观气泡按身份保留**——待确认层里登记为本地乐观提交（appendUser 按键登记）且未被新快照覆盖的气泡跨快照保留（同 instance 允许 n 递增；instance 变化清空登记），编辑重发/排队气泡不因基线拉取消失；在途层按三态替换——「已知空」清空、「已知有」替换、「未知」（新 runtime 未见过 `message_start`）保留本地；instance 不同或 n 递增时同时丢弃「加载更早」已加载的前缀页。
 2. **确认**（`message.entry_appended`，或带序号的 `message.message_end`）：持久层已有该序号 → 不写持久层，但仍按 `key` 移除待确认层与在途层同一条；序号小于已加载窗口起点 → 丢弃并清理同 key 临时层；否则经 `applyEntry` 写入持久层（序号 ≤ W 时属于窗口内回填，不静默丢），按 `key` 移除待确认层与在途层同一条，`W := max(W, ordinal)`。
 3. **message_end（无序号）**：按 key 写入待确认层，立即显示定稿内容。
 4. **提示帧**（`message_start` / `delta_batch` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update`）：按偏移或 key 幂等更新在途层；目标块已进入待确认层或持久层 → 丢弃。
