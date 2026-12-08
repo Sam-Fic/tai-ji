@@ -1,14 +1,13 @@
 /**
- * A3-5 回归（prune 波次 1）：待确认层内容去重的身份判定。
+ * A3-5 回归（prune 波次 1；[filelog m3] 修订）：待确认层互斥只认身份，内容签名去重退役。
  *
- * 内容相同 ≠ 同一条消息。判定键必须区分：
- * - 「同一逻辑消息的重复呈现」＝文件领先幽灵（F01 收口对象）→ 仍按内容/身份收口；
+ * 内容相同 ≠ 同一条消息：
  * - 「两条独立的同内容消息」（连发两次「继续」、工具对同一命令回显同样输出）
- *   → 各自存活，带序号确认后各占一位。
- *
- * 身份依据：待确认帧 / 快照 pending 段经 applyEntry 派生自带 piEntryId（= pi entry id）；
- * 持久层条目有自己的 ordinal / key 绑定。piEntryId 缺位的最小 pending 形态（F01core
- * 契约面）维持内容判定。
+ *   → 各自存活，带序号确认后各占一位（m3 后无任何内容扫描删除面）；
+ * - 「同一逻辑消息的重复呈现」＝文件领先幽灵 → 按身份收口：规则 2 确认按键/按 entryId
+ *   移除待确认层；规则 3 写入前身份守卫（同 entry 已在持久层尾部窗口 / 别名已指向该 key
+ *   则不写）。快照 pending 段整体信任（runtime 快照装配承担文件行互斥），无身份可判的
+ *   最小 pending 形态不再按内容收口。
  *
  * 运行：cd packages/core && node --import tsx probes/chat-log-filelog/pending-content-identity.mts
  */
@@ -122,7 +121,8 @@ function pendingEnd(store: ReturnType<typeof makeStore>['store'], key: string, e
       scope.stop()
     }
   }
-  // ④b 同 entry 幽灵残影（piEntryId 同绑）→ 收口
+  // ④b [filelog m3 修订] 快照 pending 段整体信任：同 entry 幽灵残影不再由 core 内容扫描收口
+  //（文件行互斥的职责在 runtime 快照装配 computePendingExclusions；残余靠下一次快照整体替换清除）
   {
     const scope = effectScope(true)
     const { store, dispose } = makeStore()
@@ -130,13 +130,13 @@ function pendingEnd(store: ReturnType<typeof makeStore>['store'], key: string, e
       store.applySnapshot(SID, freshSnapshot([
         { id: 'k-ghost', role: 'assistant', content: '继续', status: 'complete', timestamp: 0, piEntryId: 'pci-s1' },
       ]) as never)
-      ok(store.getMessages(SID).filter((message) => message.content === '继续').length === 1, '④b snapshot pending ghost bound to the same entry id collapses')
+      ok(store.getMessages(SID).filter((message) => message.content === '继续').length === 2, '④b snapshot pending segment is trusted verbatim (no content-scan collapse)')
     } finally {
       dispose()
       scope.stop()
     }
   }
-  // ④c 无 piEntryId 的最小 pending 形态（F01core 契约面）→ 内容判定收口
+  // ④c [filelog m3 修订] 无 piEntryId 的最小 pending 形态同样保留（内容判定面退役）
   {
     const scope = effectScope(true)
     const { store, dispose } = makeStore()
@@ -144,11 +144,28 @@ function pendingEnd(store: ReturnType<typeof makeStore>['store'], key: string, e
       store.applySnapshot(SID, freshSnapshot([
         { id: 'k-dup', role: 'assistant', content: '继续', status: 'complete', timestamp: 0 },
       ]) as never)
-      ok(store.getMessages(SID).filter((message) => message.content === '继续').length === 1, '④c keyless minimal pending copy still deduped by content (F01core)')
+      ok(store.getMessages(SID).filter((message) => message.content === '继续').length === 2, '④c keyless minimal pending copy retained (content dedupe retired)')
     } finally {
       dispose()
       scope.stop()
     }
+  }
+}
+
+// ── ⑤ [filelog m3] 无 key 确认先到、同 piEntryId 待确认后到不写第二份（规则 3 写入前守卫）──
+{
+  const scope = effectScope(true)
+  const { store, dispose } = makeStore()
+  try {
+    store.applySnapshot(SID, baseSnapshot() as never)
+    store.applyRecord(SID, { type: 'message.entry_appended', payload: { sessionId: SID, ordinal: 1, entryId: 'pci-late', entry: assistantEntry('pci-late', { text: 'LATE', timestamp: 1 }) } } as never)
+    ok(store.getMessages(SID).filter((message) => message.content === 'LATE').length === 1, '⑤ precondition: keyless confirmation landed the entry into persistent')
+    pendingEnd(store, 'k-late', assistantEntry('pci-late', { text: 'LATE', timestamp: 1 }))
+    ok(!store.testInternals._foldStatesForTest.get(SID)!.pending.has('k-late'), '⑤ identity guard blocks the second pending copy (same piEntryId already in persistent tail)')
+    ok(store.getMessages(SID).filter((message) => message.content === 'LATE').length === 1, '⑤ exactly one copy in projection')
+  } finally {
+    dispose()
+    scope.stop()
   }
 }
 

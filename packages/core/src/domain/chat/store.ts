@@ -637,55 +637,24 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.dirtyFileChangeKeys.clear()
   }
 
-  /**
-   * 消息内容签名（role + content 的稳定串）：待确认/在途副本与持久层的同消息判定键。
-   * content 可能是 string 或 Segment[]，同一进程内 JSON.stringify 稳定可比。
-   */
-  function messageContentSignature(message: Message): string {
-    return `${message.role}:${JSON.stringify(message.content ?? '')}`
-  }
-
   function persistentTailMessages(st: SessionFoldState, limit: number): Message[] {
     const all = persistentMessagesOf(st)
     return all.slice(Math.max(0, all.length - limit))
   }
 
   /**
-   * [chat-log filelog F01 配套] 清除与持久层内容重复的**待确认**副本（快照 persistent ×
-   * 待确认层互斥）。场景：文件行已确认（确认帧可能无 key 可删——超阈值行 / turn_complete
-   * 后 flush 的无 key 确认）而同一条消息仍以 live key 滞留待确认层 → 两份并存。
-   * 判定 = 定稿副本与持久层尾部同 role 同内容逐字相同（定稿对定稿，无前缀猜测）。
-   * 比较范围限定持久层尾部，防「历史同内容消息」误伤合法的重复消息（其确认到达后自然落持久层）。
-   *
-   * [A3-5] 内容相同 ≠ 同一条消息：判定键必须区分「同一逻辑消息的重复呈现」（文件领先
-   * 幽灵，本函数收口对象）与「两条独立的同内容消息」（连发两次「继续」、工具对同一命令
-   * 回显同样输出）。待确认副本自带 pi entry 身份（message_end 帧 / 快照 pending 段均经
-   * applyEntry 派生，piEntryId = entry.id）时按身份裁决——持久层尾部存在同 entry id、
-   * 同 live key 绑定或该 entry 的别名绑定才判同一消息；身份不同即内容逐字相同也保留
-   *（其带序号确认到达后自然落持久层各占一位）。piEntryId 缺位的待确认副本（快照 pending
-   * 最小形态 / 乐观投递剥除）无身份可判，维持内容判定（F01core 契约面）。
-   *
-   * 在途层不做内容前缀去重：流式正文与任何同 role 消息的前缀重合是合法形态
-   * （重复内容的连续两条 assistant——midturn fixture 的 'xxx…' 即此类），前缀匹配会误删
-   * 活气泡。known-present 快照的文件行 × 在途层互斥由 runtime 快照装配精确承担
-   * （未确认行 × 开启中 tracker 消息的摘要级排除，见 tail-reader-snapshot
-   * computePendingExclusions）；unknown 保留本地在途层是 D-24 契约（重启窗口内
-   * 本地在飞消息不丢），重叠由该消息的确认到达后收口。
+   * [filelog m3] 规则 3 写入前身份守卫（原内容签名去重 pruneTransientDuplicatesOfPersistent
+   * 退役——内容签名谓词等价于「用户文本多重集」，DESIGN §4 已点名不存在）：无 key 确认先到
+   *（同 entry 已在持久层尾部窗口 / 别名已指向该 key）时不再写第二份待确认副本。
+   * 内容相同的独立消息（连发两次「继续」）不再有任何扫描删除面——各占一位。
+   * 快照 persistent × 临时层互斥由 runtime 快照装配精确承担（computePendingExclusions）；
+   * 残余形态 = runtime 重启丢登记表后的残留气泡，靠快照整体替换清除。
    */
-  function pruneTransientDuplicatesOfPersistent(st: SessionFoldState): void {
-    const tail = persistentTailMessages(st, PENDING_DEDUPE_TAIL_SIZE)
-    if (tail.length === 0) return
-    const signatures = new Set(tail.map(messageContentSignature))
-    const tailEntryIds = new Set(tail.map((message) => message.piEntryId).filter((id): id is string => id !== undefined))
-    const tailIds = new Set(tail.map((message) => message.id))
-    const isSameLogicalEntry = (key: string, entryId: string): boolean =>
-      tailEntryIds.has(entryId) || tailIds.has(key) || st.aliases.get(entryId) === key
-    for (const [key, message] of [...st.pending]) {
-      if (!signatures.has(messageContentSignature(message))) continue
-      const entryId = message.piEntryId
-      if (entryId !== undefined && !isSameLogicalEntry(key, entryId)) continue // A3-5-IDENTITY-GUARD
-      st.pending.delete(key)
-    }
+  function pendingEndDuplicateByIdentity(st: SessionFoldState, key: string, message: Message): boolean {
+    const entryId = message.piEntryId
+    if (entryId === undefined) return false
+    if (st.aliases.get(entryId) === key) return true
+    return persistentTailMessages(st, PENDING_DEDUPE_TAIL_SIZE).some((m) => m.piEntryId === entryId)
   }
 
   /**
@@ -986,9 +955,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 在途工具尾窗并入持久层宿主（须在 closedTools 种子之后：种子按 output 保守闭合，
     // 合并时对运行中 callId 撤销闭合）
     mergeInflightToolsIntoPersistent(st, inflight)
-    // 快照 persistent × 临时层互斥防线（filelog F01/F02）：文件领先/重启窗口内同一条消息
-    // 可能同时在持久层与待确认/在途层——整体替换后按内容前缀清一份，投影恒单份。
-    pruneTransientDuplicatesOfPersistent(st)
+    // [filelog m3] 快照 persistent × 临时层互斥不再做内容扫描：文件行 × 待确认层互斥由
+    // runtime 快照装配精确承担（tail-reader-snapshot computePendingExclusions）；快照
+    // pending 段整体信任（规则 1），残余靠下一次快照整体替换清除。
     st.inflight = inflight
     st.pathVersion = incoming
     st.fileLogMode = true
@@ -1082,7 +1051,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   function settleConfirmation(sessionId: string, st: SessionFoldState): void {
-    pruneTransientDuplicatesOfPersistent(st)
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -1213,12 +1181,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (message === undefined) return
     // [filelog M1] 规则 3 同 key 到达 = 该消息的权威定稿体已至，解除本地乐观气泡 masked
     //（morph 后排队投递的送达定稿经本路径重新可见）
+    // [filelog m3] 写入前身份守卫：无 key 确认先到（同 entry 已在持久层尾部窗口 / 别名已
+    // 指向该 key）→ 不写第二份待确认副本（其确认帧可能无 key 可删）
+    if (pendingEndDuplicateByIdentity(st, key, message)) return
     const localEntry = st.localUser.get(key)
     if (localEntry !== undefined) localEntry.masked = false
     st.pending.set(key, message)
-    // 待确认副本与持久层互斥（filelog F-01 配套）：文件行已先确认（同内容已在持久层）时
-    // 不留第二份待确认副本（其确认帧可能无 key 可删）
-    pruneTransientDuplicatesOfPersistent(st)
     rebuildFileLogProjection(sessionId, st)
   }
 

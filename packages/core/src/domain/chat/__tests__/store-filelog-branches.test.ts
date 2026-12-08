@@ -159,7 +159,7 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
     expect(live?.toolCalls?.[0]).toMatchObject({ id: 'tc-1', status: 'running', output: 'tail' })
   })
 
-  it('待确认副本与持久层尾部互斥：无身份同内容删除；有不同 piEntryId 身份保留（A3-5）', () => {
+  it('同内容无身份两份都保留（m3 反转 F01 内容判定）：内容签名去重退役，快照 pending 段整体信任', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
       watermark: 10,
@@ -169,8 +169,27 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
         assistant({ id: 'p-legit', content: 'same', status: 'complete', piEntryId: 'other-entry' }),
       ],
     }))
-    expect(store.getMessages(SID).map((m) => m.id)).not.toContain('p-ghost')
+    expect(store.getMessages(SID).map((m) => m.id)).toContain('p-ghost')
     expect(store.getMessages(SID).map((m) => m.id)).toContain('p-legit')
+  })
+
+  it('无 key 确认先到、同 piEntryId 待确认后到不写第二份（m3 规则 3 写入前身份守卫）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    // 无 key 确认先到：entry 落持久层（别名不登记——确认帧无 key）
+    record(store, 'message.entry_appended', {
+      ordinal: 1,
+      entryId: 'e-first',
+      entry: { type: 'message', id: 'e-first', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'DUP' }], timestamp: 5 } },
+    })
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['e-first'])
+    // 同 piEntryId 的待确认后到（无 key 确认场景下 live message_end 补发）→ 身份守卫拦下
+    record(store, 'message.message_end', {
+      key: 'k-late',
+      entry: { type: 'message', id: 'e-first', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'DUP' }], timestamp: 5 } },
+    })
+    expect(store.getMessages(SID).filter((m) => m.id === 'k-late')).toHaveLength(0)
+    expect(store.testInternals._foldStatesForTest.get(SID)!.pending.has('k-late')).toBe(false)
   })
 
   it('prependHistory 缺 meta.pathVersion 拒绝；prepend 快照陈旧版本 / 缺序号拒绝，合法前缀页并入窗口外', () => {
