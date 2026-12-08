@@ -7,7 +7,7 @@
     渲染：折叠卡（header 计数 + 状态指示 + 展开文件列表，A/M/D badge + 行数）。
     默认收起——用户点击 header 展开，展开后点击文件行在 DrawerPanel detail tab 查看 diff。
   -->
-  <div v-if="fileChanges.length > 0" class="change-set-card bg-surface rounded-card" data-testid="change-set-card">
+  <div v-if="fileChanges.length > 0" :class="cardClass" data-testid="change-set-card">
     <!-- header：点击折叠/展开（桌面）；移动密度 = 打开变更集首文件 diff（design G7：
          整卡入口，桌面分支字节不变——点击分流与折叠 chevron 均 density 门控） -->
     <div
@@ -15,7 +15,9 @@
       data-testid="change-set-header"
       @click="onHeaderClick"
     >
-      <ChevronRight class="size-3 shrink-0 text-neutral-mid transition-transform" :class="collapsed ? '' : 'rotate-90'" />
+      <!-- 行首 chevron：桌面折叠指示；mobile 密度删（卡头已分流为打开 diff，折叠信号由
+           独立 toggle chevron 承载——双 chevron 语义不明，mobile-ui-next Wave-D 收敛） -->
+      <ChevronRight v-if="!isMobileDensity" class="size-3 shrink-0 text-neutral-mid transition-transform" :class="collapsed ? '' : 'rotate-90'" />
       <FileEdit class="size-3.5 shrink-0 text-info" />
       <span class="text-[length:var(--text-sm)] font-medium text-neutral-fg">{{ t('panel.changeset.title') }}</span>
       <span class="rounded-sm bg-surface px-1.5 py-0.5 text-[length:var(--text-2xs)] text-neutral-dim">{{ fileChanges.length }}</span>
@@ -38,6 +40,30 @@
       >
         <ChevronRight class="size-3" :class="collapsed ? '' : 'rotate-90'" />
       </Button>
+    </div>
+
+    <!-- 增删比例条（mobile-ui-next §9.2.3 / 原型 .cs-bar）：4px 双色条（added/deleted），
+         宽度按 addLines/delLines 占比；mobile 密度专属（桌面折叠态下无比例条位），
+         全零行数不渲染（无信息量的空条）。纯装饰（aria-hidden）：比例信息由行数
+         汇总文本承载 -->
+    <div
+      v-if="isMobileDensity && totalAdd + totalDel > 0"
+      class="mx-3 mb-2 flex h-[4px] gap-[2px] overflow-hidden rounded-full bg-[color:var(--surface-2)]"
+      data-testid="change-set-bar"
+      aria-hidden="true"
+    >
+      <span
+        v-if="totalAdd > 0"
+        class="h-full bg-[color:var(--diff-add-strong)]"
+        :style="{ width: addBarPct }"
+        data-testid="change-set-bar-add"
+      />
+      <span
+        v-if="totalDel > 0"
+        class="h-full bg-[color:var(--diff-del-strong)]"
+        :style="{ width: delBarPct }"
+        data-testid="change-set-bar-del"
+      />
     </div>
 
     <!-- 展开详情：文件清单（点击行 → DrawerPanel detail tab 查看 diff） -->
@@ -84,8 +110,19 @@ const props = defineProps<{
  * +/- 可见，spec §9.2.3）、卡头点击 = 打开首文件 diff（整卡入口）、卡头内折叠 chevron
  * （卡头已用于开 diff，折叠需独立目标）。桌面密度三处均不进入：初值收起、卡头 = 折叠
  * 开关、无 chevron 节点——桌面分支字节不变（快照 + T5 双证）。
+ * Wave-D 追加四处：卡面 1px --border（原型 .changeset-card 亮底描边形态；桌面无描边
+ * 维持现状）、卡头下增删比例条（原型 .cs-bar）、行首 chevron 删除（双 chevron 收敛）、
+ * ready 态 pill 转 --mid 中性字（原型 .cs-review 无底 mid 字；--info 青蓝底 pill 违反
+ * spec §13.1 不新增色相）。
  */
 const isMobileDensity = useChatDensity() === 'mobile'
+
+/** 卡面类串：desktop 分支与原静态串逐字相同（快照字节红线）；mobile 补 1px --border */
+const cardClass = computed(() =>
+  isMobileDensity
+    ? 'change-set-card bg-card rounded-card border border-[var(--border)]'
+    : 'change-set-card bg-surface rounded-card',
+)
 
 /**
  * 移动密度默认展开（文件行直接可见——真机 T2 无需先点卡头）；桌面默认收起（现状不变）。
@@ -111,7 +148,18 @@ function onHeaderClick(): void {
 
 /** 状态 badge 文案（响应式：status 变化时重算） */
 const statusLabel = computed(() => resolveStatusLabel(props.status))
-const statusClass = computed(() => resolveStatusClass(props.status))
+
+/**
+ * 状态 badge 类（Wave-D mobile 门控）：ready/缺省（「待审阅」）在 mobile 密度转 --mid
+ * 中性字（原型 .cs-review 形态）——青蓝 info 底 pill 违反 spec §13.1 不新增色相；其余
+ * 状态两密度维持（accumulating accent = §13.1 运行态强调保留）。desktop 分支输出原串。
+ */
+const statusClass = computed(() => {
+  if (!isMobileDensity) return resolveStatusClass(props.status)
+  return props.status === 'ready' || props.status === undefined
+    ? 'text-neutral-mid'
+    : resolveStatusClass(props.status)
+})
 
 function resolveStatusLabel(status: ChangeSetStatus | undefined): string {
   switch (status) {
@@ -141,6 +189,17 @@ const totalAdd = computed(() =>
 const totalDel = computed(() =>
   props.fileChanges.reduce((sum, c) => sum + (c.delLines ?? 0), 0),
 )
+
+/** 比例条段宽（原型 .cs-bar 双色占比；两位小数精度防 flex gap 累积误差，全零不达模板） */
+const BAR_PERCENT_SCALE = 1000
+const BAR_PERCENT_DECIMALS = 10
+const addBarPct = computed(() => barSegmentPct(totalAdd.value))
+const delBarPct = computed(() => barSegmentPct(totalDel.value))
+function barSegmentPct(part: number): string {
+  const total = totalAdd.value + totalDel.value
+  if (total <= 0) return '0%'
+  return `${Math.round((part / total) * BAR_PERCENT_SCALE) / BAR_PERCENT_DECIMALS}%`
+}
 
 /** 单文件变更状态 badge（A/M/D/U） */
 function changeLabel(status: FileChange['status']): string {

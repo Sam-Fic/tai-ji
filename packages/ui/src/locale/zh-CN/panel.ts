@@ -220,6 +220,9 @@ export default {
     // 思考词复用 thinkingBlock（语义域同源，不另立第二套键）——重试标记键不登记：
     // 终态③裁决默认不渲染重试标记（无结构判定源），键的需求方 = 0。
     aggProcessLabel: '过程',
+    // mobile 密度聚合头主词（mobile-ui-next §9.2.3 / 原型 .process-head「本轮过程 · N 步」）：
+    // 桌面保持「过程」单源不动，mobile 档另立键——桌面 DOM 字节不变红线（chat-density 快照）
+    aggProcessLabelMobile: '本轮过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
     // 无详情宿主（MF-12）：移动壳无右抽屉，过程卡成员行转显式禁用态时的悬停提示
@@ -715,7 +718,8 @@ export default {
   changeset: {
     title: '变更集',
     generating: '生成中',
-    pendingReview: '待审查',
+    // spec 状态词表（mobile-ui-next §9.2.3）：「待审阅」——审查语义中性词，桌面移动共用单源
+    pendingReview: '待审阅',
     partiallyReviewed: '部分已审',
     resolved: '已完成',
     superseded: '已过期',

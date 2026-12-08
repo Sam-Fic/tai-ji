@@ -124,9 +124,13 @@
           :class="isExpanded(turnKey) ? 'rotate-90 text-accent' : ''"
         />
         <!-- 思考/工具计数段：chipn chips（demo .workmeta .chipn：hairline 边框 + 6px 圆角 +
-             1×8 padding + mid 字 + bg-input 底），段间距由外层 flex gap 10px 承担（无 ml） -->
+             1×8 padding + mid 字 + bg-input 底），段间距由外层 flex gap 10px 承担（无 ml）。
+             工具计数 chip mobile 密度删除（mobile-ui-next Wave-D 规格四：落成轮 trace 默认
+             折叠的步数信息由过程卡聚合头「本轮过程 · N 步」单点承载，双写即漂移源；
+             桌面保持现状字节不变）。思考 chip 两密度保留：mobile 聚合头不拼思考分句，
+             信息仅此一处不双写 -->
         <span v-if="thinkCount > 0" class="badge badge-think inline-flex items-center gap-[5px] rounded-sm border border-hairline bg-bg-input px-2 py-px font-mono text-[length:var(--text-xs)] text-neutral-mid tabular-nums">{{ t('panel.message.thinkCount', { count: thinkCount }) }}</span>
-        <span v-if="toolCount > 0" class="badge badge-tool inline-flex items-center gap-[5px] rounded-sm border border-hairline bg-bg-input px-2 py-px font-mono text-[length:var(--text-xs)] text-neutral-mid tabular-nums">{{ t('panel.message.toolCount', { count: toolCount }) }}</span>
+        <span v-if="toolCount > 0 && !isMobile" class="badge badge-tool inline-flex items-center gap-[5px] rounded-sm border border-hairline bg-bg-input px-2 py-px font-mono text-[length:var(--text-xs)] text-neutral-mid tabular-nums">{{ t('panel.message.toolCount', { count: toolCount }) }}</span>
       </Button>
     </div>
     <!-- 轮头底部全宽分隔横线：分隔轮头行与本轮正文（trace），两端渐隐 gradient 与 SystemNotice /
@@ -153,7 +157,7 @@ import {
   FOLDED_TYPE_WORD_KEY,
 } from './folded-notice'
 import { RUNNING_LOADER_SVG } from './block-icon'
-import { useChatViewDeps } from './chat-view-deps'
+import { useChatViewDeps, useChatDensity } from './chat-view-deps'
 import { formatClock } from './format-utils'
 
 const props = withDefaults(
@@ -189,6 +193,9 @@ const props = withDefaults(
 
 // turn 展开/折叠经 ChatViewDeps inject（renderer 壳绑 useTurnExpansion store）
 const { isExpanded, toggleExpand: toggle } = useChatViewDeps()
+
+/** 密度档（mobile-ui-next Wave-D）：mobile 下 TurnMeta 工具计数 chip 删除（聚合头单点承载，规格四） */
+const isMobile = useChatDensity() === 'mobile'
 
 const { t } = useI18n()
 

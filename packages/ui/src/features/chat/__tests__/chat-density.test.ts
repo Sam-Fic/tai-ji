@@ -24,6 +24,12 @@ import { mockChatProvide } from './helpers'
 import ThinkingRow from '../ThinkingRow.vue'
 import BlockScrollBox from '../BlockScrollBox.vue'
 import ChangeSetCard from '../ChangeSetCard.vue'
+import AggregateSummaryRow from '../process-aggregate/AggregateSummaryRow.vue'
+import AggregateTape from '../process-aggregate/AggregateTape.vue'
+import SegmentToolRow from '../process-aggregate/SegmentToolRow.vue'
+import TurnMeta from '../TurnMeta.vue'
+import type { FlatBlock, MessageTurn, ProcessSegment } from '@taiji/core/domain/chat'
+import type { ChangeSetStatus, ToolCall } from '@taiji/shared'
 
 const FIXTURE_DIR = join(__dirname, '__fixtures__')
 
@@ -208,4 +214,262 @@ describe('ChangeSetCard density（变更集卡双密度行为分流）', () => {
   function wrapperExists(wrapper: ReturnType<typeof mount>): boolean {
     return wrapper.find('[data-testid="change-set-card"]').exists()
   }
+})
+
+// ── Wave-D mobile 密度新形态（mobile-ui-next 视觉 parity：卡面方向反转 / 增删比例条 /
+// 过程卡 44/46px 行高回归 / 成员行结果摘要 / 聚合头「本轮过程 · N 步 · 时长」/ TurnMeta
+// 工具 chip 收敛）────────────────────────────
+// 桌面分支字节不变由上方快照承载（fixture 逐字比对）；本组锁 mobile 新形态 + desktop
+// 旧形态双断言。文案断言用全局 key-echo mock（t 返回 key + 命名参数替换），
+// 「aggProcessLabel」是「aggProcessLabelMobile」的前缀子串——desktop 侧用不含 Mobile 后缀
+// 做负向断言。
+
+const NOW_MS = 1700000000000
+
+/** Wave-D 双密度组共用 deps provide（openDrawer spy 供行为对账） */
+function mountWithDensity(component: Parameters<typeof mount>[0], props: Record<string, unknown>, density?: 'mobile') {
+  return mount(component, {
+    props: props as never,
+    global: { provide: mockChatProvide(density ? { density } : {}) },
+  })
+}
+
+/** 最小 ProcessSegment（契约字段齐备；counts 为测试作者写定的事实声明，切段口径归 core 单测） */
+function makeSegment(over: Partial<ProcessSegment> = {}): ProcessSegment {
+  return {
+    id: 'seg:0',
+    members: [],
+    groups: [],
+    units: [],
+    counts: { categoryCounts: { explore: 0, edit: 0, exec: 0 }, thinkingCount: 0, totalDurationMs: 0, failedCount: 0 },
+    followedByText: true,
+    ...over,
+  }
+}
+
+/** FlatBlock 手工构造（countText 只读 block.kind；ref 形态不影响本组断言） */
+function flatMember(kind: 'thinking' | 'tool', i: number): FlatBlock {
+  return { assistantId: 'a1', assistantStatus: 'complete', block: { kind, ref: {} }, flatIndex: i } as unknown as FlatBlock
+}
+
+/** ToolCall fixture（grep 非命令类 → 显示工具名；bash 才是 exec 命令类） */
+function makeTool(over: Partial<ToolCall> = {}): ToolCall {
+  return {
+    id: 'tc-w1',
+    toolName: 'grep',
+    input: { pattern: 'parity' },
+    status: 'completed',
+    startTime: NOW_MS,
+    endTime: NOW_MS + 48,
+    output: 'first hit\nsecond hit',
+    ...over,
+  } as ToolCall
+}
+
+function makeTurnMetaTurn(): MessageTurn {
+  return {
+    index: 1,
+    user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW_MS },
+    assistants: [{ id: 'a1', role: 'assistant', content: 'done', status: 'complete', timestamp: NOW_MS }],
+    isStreaming: false,
+    hasFoldable: true,
+  } as unknown as MessageTurn
+}
+
+function mountTurnMeta(density?: 'mobile') {
+  return mountWithDensity(TurnMeta, {
+    turn: makeTurnMetaTurn(),
+    isWorkingTurn: false,
+    isStreaming: false,
+    thinkCount: 1,
+    toolCount: 3,
+    elapsed: '5s',
+    turnIndex: 1,
+    turnKey: 'tk-1',
+    sessionId: 's1',
+    startedAt: NOW_MS,
+    endedAt: NOW_MS + 5000,
+    isLive: false,
+  }, density)
+}
+
+describe('Wave-D ChangeSetCard mobile 形态（比例条 / pill 中性字 / chevron 收敛 / 卡面描边）', () => {
+  /** 本组独立 mount（上方 describe 的 mountCard 不跨作用域）；fixture 同源：modified(+2/−1) + added(无行数) */
+  const csFileChanges = [
+    { filePath: 'src/app.ts', status: 'modified' as const, addLines: 2, delLines: 1 },
+    { filePath: 'README.md', status: 'added' as const },
+  ]
+
+  function mountCs(density: 'desktop' | 'mobile', status?: ChangeSetStatus) {
+    const openDrawer = vi.fn()
+    return mount(ChangeSetCard, {
+      props: { fileChanges: csFileChanges, sessionId: 's1', ...(status ? { status } : {}) },
+      global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer, ...(density === 'mobile' ? { density } : {}) } } },
+    })
+  }
+
+  it('移动密度：卡头下 4px 增删比例条（added/deleted 双色段宽按 addLines/delLines 占比）', () => {
+    const wrapper = mountCs('mobile')
+    const bar = wrapper.find('[data-testid="change-set-bar"]')
+    expect(bar.exists()).toBe(true)
+    // fixture：modified(+2/−1) + added(无行数) → totalAdd=2 totalDel=1 → 66.7% / 33.3%
+    expect(bar.find('[data-testid="change-set-bar-add"]').attributes('style')).toContain('width: 66.7%')
+    expect(bar.find('[data-testid="change-set-bar-del"]').attributes('style')).toContain('width: 33.3%')
+    expect(bar.classes()).toContain('h-[4px]')
+  })
+
+  it('桌面密度：无比例条节点（占比信息由行数汇总文本承载，桌面分支零新增 DOM）', () => {
+    const wrapper = mountCs('desktop')
+    expect(wrapper.find('[data-testid="change-set-bar"]').exists()).toBe(false)
+  })
+
+  it('移动密度：全零行数（两文件均无 addLines/delLines）不渲染空比例条', () => {
+    const openDrawer = vi.fn()
+    const wrapper = mount(ChangeSetCard, {
+      props: { fileChanges: [{ filePath: 'a.ts', status: 'modified' as const }, { filePath: 'b.ts', status: 'added' as const }], sessionId: 's1' },
+      global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer, density: 'mobile' } } },
+    })
+    expect(wrapper.find('[data-testid="change-set-bar"]').exists()).toBe(false)
+  })
+
+  it('待审阅 pill：mobile 转 --mid 中性字无底色（--info 青蓝底违反 §13.1 不新增色相），desktop 维持 info 底', () => {
+    const mountWithStatus = (density: 'desktop' | 'mobile') => {
+      const openDrawer = vi.fn()
+      return mount(ChangeSetCard, {
+        props: { fileChanges: csFileChanges, sessionId: 's1', status: 'ready' as const },
+        global: { provide: { [ChatViewDepsKey as symbol]: { openDrawer, ...(density === 'mobile' ? { density } : {}) } } },
+      })
+    }
+    const statusPill = (wrapper: ReturnType<typeof mount>) =>
+      wrapper.findAll('[data-testid="change-set-header"] span')
+        .filter((w) => w.classes().includes('rounded-sm') && !w.classes().includes('bg-surface'))
+        .at(0)
+    const desktopPill = statusPill(mountWithStatus('desktop'))
+    expect(desktopPill?.classes()).toContain('bg-info-soft')
+    expect(desktopPill?.classes()).toContain('text-info')
+    const mobilePill = statusPill(mountWithStatus('mobile'))
+    expect(mobilePill?.classes()).toContain('text-neutral-mid')
+    expect(mobilePill?.classes()).not.toContain('bg-info-soft')
+  })
+
+  it('双 chevron 收敛：mobile 只留折叠 toggle chevron（行首 chevron 删），desktop 维持行首唯一', () => {
+    const desktop = mountCs('desktop')
+    expect(desktop.find('[data-testid="change-set-header"] .transition-transform').exists()).toBe(true)
+    expect(desktop.find('[data-testid="change-set-toggle"]').exists()).toBe(false)
+    const mobile = mountCs('mobile')
+    expect(mobile.find('[data-testid="change-set-header"] .transition-transform').exists()).toBe(false)
+    expect(mobile.find('[data-testid="change-set-toggle"] .size-3').exists()).toBe(true)
+  })
+
+  it('逐文件 +/-（spec §9.2.3）：mobile 默认展开态下文件行直接可见 +N/−N 计数', () => {
+    const wrapper = mountCs('mobile')
+    const firstFile = wrapper.findAll('[data-testid="change-set-file"]').at(0)
+    expect(firstFile?.text()).toContain('+2')
+    expect(firstFile?.text()).toContain('-1')
+  })
+
+  it('卡面描边（原型 .changeset-card）：mobile 卡面补 1px --border，desktop 卡面类串不变', () => {
+    const desktop = mountCs('desktop')
+    expect(desktop.find('[data-testid="change-set-card"]').classes()).toEqual(['change-set-card', 'bg-surface', 'rounded-card'])
+    const mobile = mountCs('mobile')
+    expect(mobile.find('[data-testid="change-set-card"]').classes()).toContain('border')
+    expect(mobile.find('[data-testid="change-set-card"]').classes()).toContain('border-[var(--border)]')
+  })
+})
+
+describe('Wave-D 过程卡 mobile 密度（卡面方向反转 / 44px 卡头 / 聚合头文案 + 时长 / 46px 成员行 + 结果摘要）', () => {
+  const twoStepsOneThinking = makeSegment({
+    members: [flatMember('tool', 0), flatMember('thinking', 1), flatMember('tool', 2)],
+    counts: { categoryCounts: { explore: 2, edit: 0, exec: 0 }, thinkingCount: 1, totalDurationMs: 1200, failedCount: 0 },
+  })
+
+  it('卡面方向反转（§13.4 卡片必须比页底亮）：mobile = --bg-card 亮底 + 1px --border + radius 12；desktop 维持 --bg-input 凹陷档', () => {
+    const desktop = mountWithDensity(AggregateTape, { segment: twoStepsOneThinking, live: false, open: false })
+    const desktopTape = desktop.find('[data-testid="agg-tape"]')
+    expect(desktopTape.classes()).toContain('bg-[color:var(--bg-input)]')
+    expect(desktopTape.classes()).toContain('rounded-[var(--radius)]')
+    expect(desktopTape.classes()).not.toContain('bg-surface')
+    expect(desktopTape.classes()).not.toContain('border')
+    const mobile = mountWithDensity(AggregateTape, { segment: twoStepsOneThinking, live: false, open: false }, 'mobile')
+    const mobileTape = mobile.find('[data-testid="agg-tape"]')
+    expect(mobileTape.classes()).toContain('bg-card')
+    expect(mobileTape.classes()).toContain('border')
+    expect(mobileTape.classes()).toContain('border-[var(--border)]')
+    expect(mobileTape.classes()).toContain('rounded-[var(--radius-card)]')
+    expect(mobileTape.classes()).not.toContain('bg-[color:var(--bg-input)]')
+  })
+
+  it('卡头 44px 热区（§13.3）：mobile 根行/按钮换 min-h-[44px]（固定 24px 行高退场），desktop 维持 --proc-tape-row-h', () => {
+    const desktop = mountWithDensity(AggregateSummaryRow, { segment: twoStepsOneThinking, expanded: false, live: false })
+    expect(desktop.find('[data-testid="agg-summary-row"]').classes()).toContain('h-[length:var(--proc-tape-row-h)]')
+    expect(desktop.find('[data-testid="agg-summary-row"]').classes()).not.toContain('min-h-[44px]')
+    const mobile = mountWithDensity(AggregateSummaryRow, { segment: twoStepsOneThinking, expanded: false, live: false }, 'mobile')
+    expect(mobile.find('[data-testid="agg-summary-row"]').classes()).toContain('min-h-[44px]')
+    expect(mobile.find('[data-testid="agg-summary-row"]').classes()).not.toContain('h-[length:var(--proc-tape-row-h)]')
+  })
+
+  it('聚合头文案（spec §9.2.3「本轮过程 · N 步 · 时长」）：mobile 主词另立键 + countText 只拼步数 + 落成态段总时长；desktop 维持「过程 N 步 · 思考 M」无时长', () => {
+    const desktop = mountWithDensity(AggregateSummaryRow, { segment: twoStepsOneThinking, expanded: false, live: false })
+    const desktopText = desktop.text()
+    expect(desktopText).toContain('panel.message.aggProcessLabel')
+    expect(desktopText).not.toContain('aggProcessLabelMobile')
+    expect(desktopText).toContain('panel.message.runGroupSteps 2')
+    expect(desktopText).toContain('panel.message.procThinkCount 1')
+    expect(desktop.find('[data-testid="agg-summary-duration"]').exists()).toBe(false)
+    const mobile = mountWithDensity(AggregateSummaryRow, { segment: twoStepsOneThinking, expanded: false, live: false }, 'mobile')
+    const mobileText = mobile.text()
+    expect(mobileText).toContain('aggProcessLabelMobile')
+    expect(mobileText).toContain('panel.message.runGroupSteps 2')
+    expect(mobileText).not.toContain('panel.message.procThinkCount')
+    // totalDurationMs=1200 → formatDuration → '1s'；只落成态显示
+    const duration = mobile.find('[data-testid="agg-summary-duration"]')
+    expect(duration.exists()).toBe(true)
+    expect(duration.text()).toBe('1s')
+    const mobileLive = mountWithDensity(AggregateSummaryRow, { segment: twoStepsOneThinking, expanded: false, live: true }, 'mobile')
+    expect(mobileLive.find('[data-testid="agg-summary-duration"]').exists()).toBe(false)
+  })
+
+  it('成员行 46px 热区 + 两行主体 + 结果摘要（原型 .tool-row/.tool-main）：mobile 生效，desktop 单行旧形态', () => {
+    const desktop = mountWithDensity(SegmentToolRow, { tool: makeTool() })
+    const desktopRow = desktop.find('[data-testid="agg-tool-row"]')
+    expect(desktopRow.classes()).toContain('h-[length:var(--proc-tape-row-h)]')
+    expect(desktopRow.classes()).not.toContain('min-h-[46px]')
+    expect(desktopRow.classes()).toContain('cursor-pointer')
+    expect(desktop.find('[data-testid="agg-tool-main-md"]').exists()).toBe(false)
+    expect(desktop.find('[data-testid="agg-tool-result"]').exists()).toBe(false)
+
+    const mobile = mountWithDensity(SegmentToolRow, { tool: makeTool() }, 'mobile')
+    const mobileRow = mobile.find('[data-testid="agg-tool-row"]')
+    expect(mobileRow.classes()).toContain('min-h-[46px]')
+    expect(mobileRow.classes()).not.toContain('h-[length:var(--proc-tape-row-h)]')
+    // 两行主体：上行工具名+参数（agg-tool-param 仍在），下行结果摘要 = output 首个非空行
+    expect(mobile.find('[data-testid="agg-tool-main-md"]').exists()).toBe(true)
+    expect(mobile.find('[data-testid="agg-tool-param"]').exists()).toBe(true)
+    const result = mobile.find('[data-testid="agg-tool-result"]')
+    expect(result.exists()).toBe(true)
+    expect(result.text()).toBe('first hit')
+    // 耗时（行尾已有字段）：48ms
+    expect(mobileRow.text()).toContain('48ms')
+  })
+
+  it('结果摘要状态分流：error / running 不产摘要行（失败/进行中信号已有专门承载）', () => {
+    const errored = mountWithDensity(SegmentToolRow, { tool: makeTool({ status: 'error', output: undefined, endTime: undefined }) }, 'mobile')
+    expect(errored.find('[data-testid="agg-tool-result"]').exists()).toBe(false)
+    expect(errored.find('[data-testid="agg-tool-failed"]').exists()).toBe(true)
+    const running = mountWithDensity(SegmentToolRow, { tool: makeTool({ status: 'running', endTime: undefined, output: 'booting\n' }) }, 'mobile')
+    expect(running.find('[data-testid="agg-tool-result"]').exists()).toBe(false)
+  })
+})
+
+describe('Wave-D TurnMeta 工具计数 chip 收敛（聚合头「本轮过程 · N 步」单点承载，双写即漂移源）', () => {
+  it('mobile：badge-tool 不渲染（思考 chip 保留——聚合头 mobile 不拼思考分句，信息仅此一处）', () => {
+    const mobile = mountTurnMeta('mobile')
+    expect(mobile.find('[data-testid="turn-meta-1"] .badge-tool').exists()).toBe(false)
+    expect(mobile.find('.badge-think').exists()).toBe(true)
+  })
+
+  it('desktop：badge-tool 维持（现状字节不变，快照 fixture 含该节点）', () => {
+    const desktop = mountTurnMeta()
+    expect(desktop.find('[data-testid="turn-meta-1"] .badge-tool').exists()).toBe(true)
+  })
 })
