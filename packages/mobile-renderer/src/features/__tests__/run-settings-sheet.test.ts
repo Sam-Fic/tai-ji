@@ -21,7 +21,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, defineComponent, h, nextTick } from 'vue'
 import type { Message, SubagentRecord, ToolCall } from '@taiji/shared'
 import RunSettingsSheet from '../RunSettingsSheet.vue'
-import { useTurnObservation, __testing as turnObservationTesting } from '../turn-observation'
+import { useTurnObservation, turnObservationOf, __testing as turnObservationTesting } from '../turn-observation'
 import { resetSheetManagerForTesting } from '../../shell/sheet-manager'
 import { i18n } from '../../i18n'
 
@@ -192,5 +192,54 @@ describe('RunSettingsSheet 数值源（W4 观察分区读口）', () => {
     // ended 结构：已结束标记 + 停止钮消失（快照时代的终值呈现语义保留）
     expect(bodyEl('mobile-run-settings-ended')).not.toBeNull()
     expect(bodyEl('mobile-run-settings-stop')).toBeNull()
+  })
+
+  // ── P2-20 重试链续轮（Wave-A）：pi attempt 内自动重试 = attempt 收尾（下降沿定格）
+  //    → 重试新流（重新上升沿）→ 再收尾（再定格）。无续轮判定时最后窗口胜出，定格被
+  //    覆盖成 0 工具 + 亚秒时长（真机「已结束」态 00:00 / 0/0 的根因）。 ──
+  it('重试链续轮：error 收尾 + 无新 user 的重新上升沿延续同轮——定格不被空窗覆盖', async () => {
+    holder.messagesRef.value = [userMsg(), assistantWith(toolCall({ status: 'completed' }))]
+    mountObserver('sid-retry', true)
+    // attempt 收尾：以 error 收尾定格（pi attempt 级 finalize，retryStates 不清）
+    holder.activeRef.value = { 'sid-retry': false }
+    holder.messagesRef.value = [
+      ...holder.messagesRef.value,
+      { id: 'm-err', role: 'assistant', content: '', status: 'error', timestamp: 2 } as Message,
+    ]
+    await nextTick()
+    const first = turnObservationOf('sid-retry')
+    expect(first?.completedSteps).toBe(1)
+    expect(first?.totalSteps).toBe(1)
+    expect(first?.endedDurationMs).not.toBeNull()
+    // 重试新流：无新 user + 尾部 error 的重新上升沿 → 延续同轮（轮次不推进、轮锚不动、
+    // 观察起点按定格时长回推重建）
+    holder.activeRef.value = { 'sid-retry': true }
+    await nextTick()
+    const resumed = turnObservationOf('sid-retry')
+    expect(resumed?.observedRound).toBe(1)
+    expect(resumed?.observedStartAt).not.toBeNull()
+    expect(resumed?.completedSteps).toBe(1)
+    expect(resumed?.totalSteps).toBe(1)
+    // 重试窗口再收尾 → 全窗口重写定格（不是 0/0）
+    holder.activeRef.value = { 'sid-retry': false }
+    await nextTick()
+    const final = turnObservationOf('sid-retry')
+    expect(final?.completedSteps).toBe(1)
+    expect(final?.totalSteps).toBe(1)
+    expect(final?.endedDurationMs).not.toBeNull()
+  })
+
+  it('正常收尾后的新 user 轮次 → 新回合（续轮判定不误吞真新轮）', async () => {
+    holder.messagesRef.value = [userMsg(), assistantWith(toolCall({ status: 'completed' }))]
+    mountObserver('sid-new', true)
+    holder.activeRef.value = { 'sid-new': false }
+    await nextTick()
+    expect(turnObservationOf('sid-new')?.observedRound).toBe(1)
+    // 新 user 入分区 + 新上升沿 → 轮次推进、定格清零（与续轮分支互斥的对照面）
+    holder.messagesRef.value = [...holder.messagesRef.value, userMsg()]
+    holder.activeRef.value = { 'sid-new': true }
+    await nextTick()
+    expect(turnObservationOf('sid-new')?.observedRound).toBe(2)
+    expect(turnObservationOf('sid-new')?.endedDurationMs).toBeNull()
   })
 })

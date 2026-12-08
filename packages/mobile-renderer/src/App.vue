@@ -449,3 +449,15 @@ watch(() => shellConnectionState.value === 'connected', (connected) => {
     />
   </div>
 </template>
+
+<style>
+/* Wave-A P2 遮罩对比度（C-21）壳级覆盖：ui Sheet 原语遮罩色 --m-scrim =
+   color-mix(--scrim(0.8) 66%, transparent) → 实际 alpha ≈ 0.53，真机压暗不足
+   （Sheet 身后内容过透、操作区分辨率下降）。spec 定值 0.66；原语桌面共用零改动
+   （桌面快照字节不变），本规则仅移动壳生效——Portal 落 body、.sheet-overlay 为
+   原语模板类，变量级覆盖保持原语消费点（bg-[var(--m-scrim)]）不变；rgba 直写
+   顺带消除 color-mix 在旧 WebView 不支持时遮罩整体失效的面。 */
+.sheet-overlay {
+  --m-scrim: rgba(0, 0, 0, 0.66);
+}
+</style>
