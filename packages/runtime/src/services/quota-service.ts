@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import type { NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaCredentialSource, QuotaConfigurePayload, QuotaFetchFailureReason, QuotaFetcherConfig } from '@taiji/shared'
 import { mergeCookieHeader, normalizeCookieHeader, resolveQuotaCredentialSource, resolveQuotaFetcherId, supportsExclusiveCredential } from '@taiji/shared'
 import { mapLegacyWorkspaceParams, normalizeQuotaParams, paramSpecsForFetcher, resolveParamsValue } from './quota-params.js'
+import { getQuotaSecretPath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { getQuotaFetcher, listQuotaPresets } from './quota-providers/index.js'
 import { QuotaCache } from './quota-cache.js'
 import { getProviderConfig } from '../infra/pi/pi-provider-store.js'
@@ -155,6 +156,8 @@ export class QuotaService {
   private lastFetchTime: Map<string, number> = new Map()
   /** cookie 文件目录 */
   private secretsDir: string
+  /** 数据根（凭据文件路径公式经 extension-protocol getQuotaSecretPath 单源，G13） */
+  private readonly dataDir: string
   /** 从 providerId 解析 ProviderInfo 的回调 */
   private getProviderInfo: ProviderInfoResolver
   /** providers.json 存储（quota 配置持久化落点，A1-5 写侧切换） */
@@ -173,6 +176,7 @@ export class QuotaService {
   constructor(options: QuotaServiceOptions) {
     const dir = options.dataDir ?? getDataDir()
     this.cache = new QuotaCache(dir)
+    this.dataDir = dir
     this.secretsDir = join(dir, 'secrets')
     this.getProviderInfo = options.getProviderInfo ?? (() => undefined)
     this.extrasStore = options.providerExtrasStore
@@ -945,14 +949,16 @@ export class QuotaService {
     }
   }
 
-  /** cookie 文件路径：`<dataDir>/secrets/<providerId>-cookie.txt` */
+  /** cookie 文件路径：`<dataDir>/secrets/<providerId>-cookie.txt`（公式单源
+   *  extension-protocol getQuotaSecretPath——G13 并入：与守望凭据链同源同字面量；
+   *  providerId 形态守卫 assertProviderId 在包侧，非法 id fail-fast 防路径穿越） */
   private getCookiePath(providerId: string): string {
-    return join(this.secretsDir, `${providerId}-cookie.txt`)
+    return getQuotaSecretPath(this.dataDir, providerId, 'cookie')
   }
 
-  /** Coding Plan 专属 API Key 文件路径：`<dataDir>/secrets/<providerId>-apikey.txt` */
+  /** Coding Plan 专属 API Key 文件路径：`<dataDir>/secrets/<providerId>-apikey.txt`（公式单源同上） */
   private getApiKeyPath(providerId: string): string {
-    return join(this.secretsDir, `${providerId}-apikey.txt`)
+    return getQuotaSecretPath(this.dataDir, providerId, 'apikey')
   }
 
   /**

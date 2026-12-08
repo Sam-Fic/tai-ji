@@ -18,7 +18,8 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { join } from 'node:path'
 
-import { matchQuotaPreset, type QuotaPreset } from '@taiji/shared/quota-presets'
+import type { QuotaPreset } from '@taiji/shared/quota-presets'
+import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
 import type { ProviderQuotaConfig } from './provider-quota-config.ts'
@@ -39,6 +40,11 @@ export type WatchFetcherResolution =
 /**
  * provider → fetcher id 三级解析（纯函数；与 QuotaService.getFetcherForProvider 同序）。
  * 返回 ok:true 时 id 必在 fetcherIds 内（合并视图键集）。
+ *
+ * 两级规则单源 = shared resolveQuotaFetcherId（G13 并入：runtime QuotaService 与本侧
+ * 经同一函数消费「手动 quota.fetcher 在册优先 → preset 匹配」，hasFetcher 语义各自声明
+ * ——本侧在册判定 = 合并视图键集成员）。第三级 providerId 兜底是本侧消费策略（shared
+ * 函数不含）：preset 命中但不在册的 id 不落第三级——末尾 view.has 统一显式失败。
  */
 export function resolveWatchFetcherId(input: {
 	quota: ProviderQuotaConfig | null
@@ -48,16 +54,13 @@ export function resolveWatchFetcherId(input: {
 	fetcherIds: ReadonlySet<string>
 	presets: readonly QuotaPreset[]
 }): WatchFetcherResolution {
-	const manual = input.quota?.fetcher
 	const view = input.fetcherIds
-	const presetId = matchQuotaPreset(
-		{ baseUrl: input.providerInfo?.baseUrl, name: input.providerInfo?.name },
-		input.presets,
-	)?.fetcher
-	// 手动 id 在册优先；手动 id 不在册（下线/拼错）落 preset 匹配；两者皆无落第三级
-	// providerId 兜底。preset 命中但不在册的 id 不落第三级——末尾 view.has 统一显式失败。
 	const resolved =
-		(manual !== undefined && manual !== '' && view.has(manual) ? manual : presetId)
+		resolveQuotaFetcherId(
+			{ baseUrl: input.providerInfo?.baseUrl, name: input.providerInfo?.name, quota: { fetcher: input.quota?.fetcher } },
+			input.presets,
+			(id) => view.has(id),
+		)
 		?? (view.has(input.providerId) ? input.providerId : undefined)
 	if (resolved === undefined || !view.has(resolved)) return { ok: false }
 	return { ok: true, fetcherId: resolved }
