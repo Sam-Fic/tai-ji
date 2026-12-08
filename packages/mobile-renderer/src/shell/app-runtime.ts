@@ -42,6 +42,8 @@ import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scope
 import { createComposerInjectionStore } from '@taiji/core/domain/composer/context'
 // 队列编辑锚定判定（chat-flow-consistency D6：单锚定不变式 core 下沉，桌面 composer-shell 同源）
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
+// [filelog M2-a] 快照元数据/窗口归一单源（refreshHistoryAfterGap 消费）
+import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat'
 import { showErrorBar } from './error-bar'
 import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
@@ -118,21 +120,8 @@ const sessionApiPort: SessionApiPort = {
 /** 重同步缺口的历史整体刷新（表外序号缺口与订阅 gap 共用编排，filelog F05）。 */
 function refreshHistoryAfterGap(sessionId: string): void {
   void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
-    chatStore.reconcileHistory(sessionId, reply.messages, {
-      truncated: reply.truncated,
-      loadedTurns: reply.loadedTurns,
-      totalTurnsEstimate: reply.totalTurnsEstimate,
-    }, {
-      watermark: reply.watermark,
-      pathVersion: reply.pathVersion,
-      leafEntryId: reply.leafEntryId,
-      windowStartOrdinal: reply.windowStartOrdinal,
-      pending: reply.pending,
-      inflight: reply.inflight,
-      notices: reply.notices,
-      fileChanges: reply.fileChanges,
-      prepend: reply.prepend,
-    })
+    // [filelog M2-a] 快照元数据归一单源（原逐字段手抄展开）
+    chatStore.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
   }).catch((error: unknown) => {
     console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
   })

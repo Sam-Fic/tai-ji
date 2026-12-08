@@ -38,7 +38,7 @@ import type { SessionLiveStateStore } from './live-state.js'
 // [D6-⑨ 缺陷#2] toolResult 图片落盘编排（hydrate 通路统一收敛，见 reconcileFromReply）。
 // session→chat 单向依赖（chat 域不 import session 域，无环；truncated-window 同先例）；
 // AC10：跨域经 '@taiji/core/domain/chat' 公开 index API 消费（self-reference）。
-import { historyWindowFromReply, type SnapshotMeta } from '@taiji/core/domain/chat'
+import { historyWindowFromReply, snapshotMetaFromReply, type SnapshotMeta } from '@taiji/core/domain/chat'
 import { collectImagesFromMessages, persistImagesNewestFirst } from '@taiji/core/domain/chat'
 import type { SessionApiPort, PanelOrchestrationPort, SessionEntryPort } from './api-port'
 import type { createSessionStore } from './store'
@@ -344,21 +344,11 @@ export function createUseSession(deps: UseSessionDeps) {
     // [u4d] 窗口状态随 reconcile 一并写入 chat store（truncated/loadedTurns/totalTurnsEstimate
     // 单点存截断窗口状态；合并语义见 store.reconcileHistory——truncated=true 窗口段覆盖、
     // 更早历史保留，false 收敛顶部条）
-    // [chat-log filelog] 快照元数据（watermark/pathVersion/leaf/windowStart/pending/inflight/
-    // notices/fileChanges/prepend）随 reply 透传 applySnapshot（规则 1 快照整体替换）。
+    // [chat-log filelog] 快照元数据随 reply 透传 applySnapshot（规则 1 快照整体替换）——
+    // [filelog M2-a] 逐字段展开收敛 snapshotMetaFromReply 单源（9 字段拣选一处维护）。
     // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-record
     // 单点，key 幂等）。
-    const meta = {
-      ...(reply.watermark !== undefined && { watermark: reply.watermark }),
-      ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
-      ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
-      ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
-      ...(reply.pending !== undefined && { pending: reply.pending }),
-      ...(reply.inflight !== undefined && { inflight: reply.inflight }),
-      ...(reply.notices !== undefined && { notices: reply.notices }),
-      ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
-      ...(reply.prepend !== undefined && { prepend: reply.prepend }),
-    }
+    const meta = snapshotMetaFromReply(reply)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)
     else chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply))
     void persistImagesNewestFirst(sessionId, collectImagesFromMessages(reply.messages))

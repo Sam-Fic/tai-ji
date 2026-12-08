@@ -143,7 +143,7 @@ core（每会话派生视图）
 
 ##### 4. core 的派生规则（全部规则，共六条）
 
-1. **快照**：接受条件 = `pathVersion.instance ≠ 本地` ∨ `pathVersion.n > 本地` ∨（`n = 本地` ∧ `watermark ≥ 本地 W`）；其余一律拒绝，零状态变化。接受时整体替换持久层、待确认层、提示记录层，置 W 与 pathVersion；在途层按三态替换——「已知空」清空、「已知有」替换、「未知」（新 runtime 未见过 `message_start`）保留本地；instance 不同或 n 递增时同时丢弃「加载更早」已加载的前缀页。
+1. **快照**：接受条件 = `pathVersion.instance ≠ 本地` ∨ `pathVersion.n > 本地` ∨（`n = 本地` ∧ `watermark ≥ 本地 W`）；其余一律拒绝，零状态变化。接受时整体替换持久层、待确认层（服务端已知的部分）、提示记录层，置 W 与 pathVersion；**本地乐观气泡按身份保留**——待确认层里登记为本地乐观提交（appendUser 按键登记）且未被新快照覆盖的气泡跨快照保留（同 instance 允许 n 递增；instance 变化清空登记），编辑重发/排队气泡不因基线拉取消失；在途层按三态替换——「已知空」清空、「已知有」替换、「未知」（新 runtime 未见过 `message_start`）保留本地；instance 不同或 n 递增时同时丢弃「加载更早」已加载的前缀页。
 2. **确认**（`message.entry_appended`，或带序号的 `message.message_end`）：持久层已有该序号 → 不写持久层，但仍按 `key` 移除待确认层与在途层同一条；序号小于已加载窗口起点 → 丢弃并清理同 key 临时层；否则经 `applyEntry` 写入持久层（序号 ≤ W 时属于窗口内回填，不静默丢），按 `key` 移除待确认层与在途层同一条，`W := max(W, ordinal)`。
 3. **message_end（无序号）**：按 key 写入待确认层，立即显示定稿内容。
 4. **提示帧**（`message_start` / `delta_batch` / `block_end` / `tool_call_start` / `tool_call_end` / `tool_call_update`）：按偏移或 key 幂等更新在途层；目标块已进入待确认层或持久层 → 丢弃。

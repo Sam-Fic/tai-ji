@@ -321,8 +321,96 @@ describe('提示帧分支（delta / progress / block_end / 工具三宿主）', 
   })
 })
 
-describe('投影出口分支', () => {
-  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
+describe('本地乐观气泡身份守卫（filelog M2 规则 1 修订）', () => {
+  function userMessage(id: string, text: string): Message {
+    return { id, role: 'user', content: [{ type: 'text', text }], status: 'complete', timestamp: 1, ordinal: 2 }
+  }
+
+  it('同 instance（n 递增）快照整体替换后本地乐观气泡按身份保留', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 乐观气泡（appendUser filelog 分支：登记 + 待确认层）
+    const key = store.appendUser(SID, [{ type: 'text', text: 'optimistic' }], 'u-local-1')
+    expect(store.getMessages(SID).map((m) => m.id)).toContain(key)
+    // 同 instance n 递增的重拉快照（服务端尚不知道该消息）整体替换，气泡仍在
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    const kept = store.getMessages(SID).find((m) => m.id === 'u-local-1')
+    expect(kept).toBeDefined()
+    // 其后的重复快照（服务端仍不知道）同样保留——不因重拉消失
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 3 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-1')).toBe(true)
+  })
+
+  it('instance 变化（runtime 重启）清空本地乐观气泡登记，不再放回', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'optimistic' }], 'u-local-2')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-2')).toBe(true)
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov-next', n: 0 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-2')).toBe(false)
+  })
+
+  it('按键守卫：key 已被确认（持久层 / 别名 / 待确认层命中）不再加气泡', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 场景 A：受理回执晚于确认——乐观 key 已在持久层（别名值集命中）
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-u1',
+      key: 'u-confirmed',
+      entry: { type: 'message', id: 'e-u1', parentId: null, timestamp: 't', message: { role: 'user', content: [{ type: 'text', text: 'late-accept' }], timestamp: 5 } },
+    })
+    const idA = store.appendUser(SID, [{ type: 'text', text: 'late-accept' }], 'u-confirmed')
+    expect(idA).toBe('u-confirmed')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirmed')).toHaveLength(1)
+    // 场景 B：key 已在待确认层（重复提交同 id）——不重复加
+    store.appendUser(SID, [{ type: 'text', text: 'first' }], 'u-pending-key')
+    const countBefore = store.getMessages(SID).filter((m) => m.id === 'u-pending-key').length
+    store.appendUser(SID, [{ type: 'text', text: 'second' }], 'u-pending-key')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-pending-key')).toHaveLength(countBefore)
+    // 场景 C：未命中 key 正常加气泡
+    store.appendUser(SID, [{ type: 'text', text: 'fresh' }], 'u-fresh')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-fresh')).toBe(true)
+  })
+
+  it('快照替换后确认本地气泡（规则 2）：气泡移除且登记清空，后续同 key 不再复活', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'will-confirm' }], 'u-confirm-me')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-confirm-me')).toBe(true)
+    // 确认帧（规则 2）：同 key 持久层落地 + 待确认层移除 + 登记清空
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-confirm', key: 'u-confirm-me' })
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+    // 再来一张服务端仍只含已确认内容的快照：确认后的消息在持久层，不再有乐观副本
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), userMessage('u-confirm-me', 'will-confirm')],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+    // 同 instance n 递增的后续快照：该 key 已在持久层 id 集，不放回、不重复
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 3 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), userMessage('u-confirm-me', 'will-confirm')],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+  })
+})
+
+describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
       watermark: 3,

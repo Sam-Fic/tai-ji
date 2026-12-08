@@ -49,6 +49,16 @@ export interface SessionFoldState {
   /** 当前已加载持久层窗口的首个文件序号；窗口外晚到确认只清待确认态。 */
   windowStartOrdinal: number
   pending: Map<string, Message>
+  /**
+   * [filelog M2 规则 1 修订] 本地乐观气泡登记表（key = clientUuid，消息体仍住 pending）。
+   * 身份守卫承担「本地乐观气泡跨快照保留 / 乐观移除不复活 / 按键守卫」三面：
+   * - 规则 1 快照整体替换后同 instance（允许 n 递增）按登记放回未确认气泡；
+   * - truncateFrom 命中本地项置 masked（正文留待确认层供超阈值正文提升），投影跳过 masked 项；
+   * - 规则 2 确认（removePendingAndInflight）与规则 3 同 key 到达（解除 masked）收口登记。
+   *   （字段名用 masked 不用 hidden——会话域 hidden 同名列已退场并受
+   *   scripts/check-session-hidden-surface.mjs 门禁看管，同名复用即触红。）
+   */
+  localUser: Map<string, { masked: boolean }>
   inflightMessages: Map<string, Message>
   notices: Map<string, NoticeRecord>
   fileChanges: Map<string, FileChangeRecord>

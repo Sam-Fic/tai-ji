@@ -537,6 +537,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         persistent: new Map(),
         windowStartOrdinal: 0,
         pending: new Map(),
+        localUser: new Map(),
         inflightMessages: new Map(),
         notices: new Map(),
         fileChanges: new Map(),
@@ -593,9 +594,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 重投影）。F-R3 保真：每条记录的每次内容变化恰好派发一次（full 或 dirty）。
    */
   function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
+    // [filelog M1] masked 本地项不出投影（正文留待确认层供超阈值正文提升 capturePromotedBody）
+    const pendingProjection = [...st.pending].filter(([key]) => st.localUser.get(key)?.masked !== true).map(([, message]) => message)
     const next = [
       ...persistentMessagesOf(st),
-      ...st.pending.values(),
+      ...pendingProjection,
       ...st.inflightMessages.values(),
     ]
     const notices = [...st.notices.entries()]
@@ -943,6 +946,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const watermark = snapshot.watermark ?? 0
     if (rejectStaleFileLogSnapshot(sessionId, st, incoming, watermark)) return
     const pathChanged = isSnapshotPathChanged(st, incoming)
+    // [filelog M2 规则 1 修订] instance 变化（runtime 重启）清空本地乐观气泡登记；同 instance
+    // （允许 n 递增——活跃路径变更 / 断链）按登记放回未确认气泡。须在 reset 前 capture。
+    const instanceChanged = st.pathVersion !== undefined && incoming.instance !== st.pathVersion.instance
     resetSnapshotPathScopedState(st, incoming, pathChanged)
     const windowStartOrdinal = snapshot.windowStartOrdinal
       ?? minSnapshotOrdinal(snapshot.messages)
@@ -952,7 +958,28 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.windowStartOrdinal = windowStartOrdinal
     st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
+    // [filelog M2 规则 1 修订] 整体替换服务端已知的待确认层；本地乐观气泡按身份保留——
+    // 已登记、未隐藏、未出现在新持久层 id 集 / 别名值集 / 新待确认层的旧气泡放回（消息体
+    // 仍在旧待确认层）。编辑重发 / 排队气泡不再被重拉快照抹掉，直到其确认（规则 2 清登记）
+    // 或同 key 定稿（规则 3 解除隐藏）到达。
+    const oldPending = st.pending
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    if (instanceChanged) {
+      st.localUser.clear()
+    } else {
+      const persistentIds = new Set([...persistent.values()].map((message) => message.id))
+      const aliasValues = new Set(st.aliases.values())
+      for (const [key, entry] of [...st.localUser]) {
+        if (entry.masked) continue
+        if (persistentIds.has(key) || aliasValues.has(key) || st.pending.has(key)) continue
+        const body = oldPending.get(key)
+        if (body === undefined) {
+          st.localUser.delete(key) // 无体可放回：登记残留（理论不可达，防御清理）
+          continue
+        }
+        st.pending.set(key, body)
+      }
+    }
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
     const state = resolveSnapshotInflightState(inflight)
     applySnapshotInflightMessages(st, inflight, state)
@@ -980,15 +1007,21 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (key !== undefined) {
       st.pending.delete(key)
       st.inflightMessages.delete(key)
+      // [filelog M2] 确认收口本地乐观气泡登记（幂等：重复确认走同一路径，登记不残留）
+      st.localUser.delete(key)
     }
     if (entryId !== undefined) {
       const alias = st.aliases.get(entryId)
       if (alias !== undefined) {
         st.pending.delete(alias)
         st.inflightMessages.delete(alias)
+        st.localUser.delete(alias)
       }
       for (const [pendingKey, message] of st.pending) {
-        if (message.piEntryId === entryId) st.pending.delete(pendingKey)
+        if (message.piEntryId === entryId) {
+          st.pending.delete(pendingKey)
+          st.localUser.delete(pendingKey)
+        }
       }
       for (const [inflightKey, message] of st.inflightMessages) {
         if (message.piEntryId === entryId) st.inflightMessages.delete(inflightKey)
@@ -1178,6 +1211,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.inflightMessages.delete(key)
     const message = messageFromEntry(entry as PiEntry, key)
     if (message === undefined) return
+    // [filelog M1] 规则 3 同 key 到达 = 该消息的权威定稿体已至，解除本地乐观气泡 masked
+    //（morph 后排队投递的送达定稿经本路径重新可见）
+    const localEntry = st.localUser.get(key)
+    if (localEntry !== undefined) localEntry.masked = false
     st.pending.set(key, message)
     // 待确认副本与持久层互斥（filelog F-01 配套）：文件行已先确认（同内容已在持久层）时
     // 不留第二份待确认副本（其确认帧可能无 key 可删）
@@ -1654,7 +1691,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn(`[chat] plain snapshot into file-log session rejected sid=${sessionId}`)
       return
     }
-    commitMessages(messages, sessionId, truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m }))))
+    // [filelog M2-c plain 对应物] 本地乐观气泡按身份保留（与 filelog 规则 1 修订同一语义）：
+    // appendUser 登记的乐观提交（服务端未知的本地事实）不被基线拉取抹掉。按 clientUuid 精确
+    // 身份放回（非内容匹配、无启发式合并——mergeBaselineWithLive 语义不复活）。
+    const prev = messages.value.get(sessionId)?.value ?? []
+    const localRegistry = foldStates.get(sessionId)?.localUser
+    const localBubbles = localRegistry === undefined
+      ? []
+      : [...localRegistry]
+        .filter(([key, entry]) => !entry.masked && !snapshot.messages.some((m) => m.id === key))
+        .map(([key]) => prev.find((m) => m.id === key))
+        .filter((m): m is Message => m !== undefined)
+    commitMessages(messages, sessionId, truncateToolOutputBatch([...snapshot.messages.map((m) => ({ ...m })), ...localBubbles]))
     if (window) setHistoryWindow(sessionId, window)
   }
 
@@ -1847,13 +1895,37 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const { piEntryId: _clientEntryId, ...derivedMsg } = derived.messages[derived.messages.length - 1]!
     const foldState = foldStates.get(sessionId)
     if (foldState?.pathVersion !== undefined) {
-      foldState.pending.set(derivedMsg.id, { ...derivedMsg, content: segments })
-      rebuildFileLogProjection(sessionId, foldState)
+      // [filelog M2-d 按键守卫] key 已在持久层 id 集 / 别名值集 / 待确认层 = 该消息已被服务端
+      // 事实覆盖（「受理回执晚于确认」形态）——不加气泡不登记，投影不动。
+      if (!isLocalUserKeyKnown(foldState, derivedMsg.id)) {
+        foldState.pending.set(derivedMsg.id, { ...derivedMsg, content: segments })
+        foldState.localUser.set(derivedMsg.id, { masked: false })
+        rebuildFileLogProjection(sessionId, foldState)
+      }
       return derivedMsg.id
     }
     const prev = messages.value.get(sessionId)?.value ?? []
     commitMessages(messages, sessionId, [...prev, { ...derivedMsg, content: segments }])
+    // [filelog M2-c plain 对应物] plain 分支同样登记（foldState 惰性建；fileLogMode/pathVersion
+    // 不置位，分区模式判定不受影响）——基线拉取按身份保留该乐观气泡（见 applySnapshotTo）。
+    const plainFold = getFoldState(sessionId)
+    plainFold.localUser.set(derivedMsg.id, { masked: false })
     return derivedMsg.id
+  }
+
+  /**
+   * [filelog M2-d] 本地乐观按键守卫谓词：key 与文件侧事实（持久层 id / 别名登记 / 待确认层）
+   * 任一命中即「服务端已知该消息」，乐观气泡不再重复呈现。
+   */
+  function isLocalUserKeyKnown(st: SessionFoldState, key: string): boolean {
+    if (st.pending.has(key)) return true
+    for (const message of st.persistent.values()) {
+      if (message.id === key) return true
+    }
+    for (const aliasKey of st.aliases.values()) {
+      if (aliasKey === key) return true
+    }
+    return false
   }
 
   // ── inflight 记账/回收（[steer-bubble u0/D2] 契约层：state 见上，调用方接线归 u1/u2）──

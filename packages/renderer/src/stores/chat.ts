@@ -30,6 +30,7 @@
  */
 import { defineStore } from 'pinia'
 import { createChatStore, setGapHistoryRefreshPort } from '@taiji/core'
+import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat'
 import { extractMainSessionId } from '@taiji/shared'
 import { session as sessionApi, chat as chatApi } from '@/api'
 import { agentCallLruLinkage } from '@/composables/features/chat/agentcall-lru-linkage'
@@ -59,21 +60,8 @@ export const useChatStore = defineStore('chat', () => {
 /** 重同步缺口的历史整体刷新（表外序号缺口与订阅 gap 共用编排）。 */
 function refreshHistoryAfterGap(sessionId: string): void {
   void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
-    useChatStore().reconcileHistory(sessionId, reply.messages, {
-      truncated: reply.truncated,
-      loadedTurns: reply.loadedTurns,
-      totalTurnsEstimate: reply.totalTurnsEstimate,
-    }, {
-      watermark: reply.watermark,
-      pathVersion: reply.pathVersion,
-      leafEntryId: reply.leafEntryId,
-      windowStartOrdinal: reply.windowStartOrdinal,
-      pending: reply.pending,
-      inflight: reply.inflight,
-      notices: reply.notices,
-      fileChanges: reply.fileChanges,
-      prepend: reply.prepend,
-    })
+    // [filelog M2-a] 快照元数据归一单源（原逐字段手抄展开）
+    useChatStore().reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
   }).catch((error: unknown) => {
     console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
   })
