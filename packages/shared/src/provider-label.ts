@@ -25,6 +25,10 @@ import type { ProviderId, ProviderInfo } from './provider'
 
 export type ProviderLabelRow = Pick<ProviderInfo, 'id' | 'name'> & Partial<Pick<ProviderInfo, 'kind'>>
 
+// 同名消歧触发线：同列表内 trim 归一全等的行达到 2 行即视为视觉同名不可辨（HTML 折叠
+// 空白后用户无法区分），须附 id 后缀；1 行唯一时直接展示原值。
+const DUPLICATE_NAME_THRESHOLD = 2
+
 export function buildProviderLabelIndex(providers: readonly ProviderLabelRow[]): Map<ProviderId, string> {
   const eligible = providers.filter((p) => p.kind !== 'aggregation')
   // 碰撞判定键 = name.trim()（trim 归一，F-G2-2）；非字符串 name 视同空白（F-G2-1：
@@ -46,7 +50,7 @@ export function buildProviderLabelIndex(providers: readonly ProviderLabelRow[]):
       labels.set(p.id, p.id)
       continue
     }
-    labels.set(p.id, (nameCounts.get(name) ?? 0) >= 2 ? `${name} (${p.id})`.trim() : name)
+    labels.set(p.id, (nameCounts.get(name) ?? 0) >= DUPLICATE_NAME_THRESHOLD ? `${name} (${p.id})`.trim() : name)
   }
   return labels
 }
