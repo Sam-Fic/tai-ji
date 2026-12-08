@@ -39,7 +39,7 @@ import { buildWatchRegistry, readOverlaySectionWithFingerprint } from '../quota-
 import {
   acquireArmSlot,
   clearWatchResult,
-  isArmSlotHeld,
+  probeArmSlotHold,
   openWatchLog,
   readWatchResult,
   releaseArmSlot,
@@ -463,23 +463,23 @@ describe('watch-store 写侧与占位生命周期', () => {
     const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
     mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
     // pid 2^22 上界内几乎不可能存活的本机 pid（macOS pid_max 99999）
-    writeFileSync(lockPath, JSON.stringify({ pid: 99998, startedAtMs: 1 }), 'utf8')
+    writeFileSync(lockPath, '99998 1', 'utf8')
     expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
   })
 
-  it('isArmSlotHeld：无锁 false；本进程锁 true；合法已死锁清除后 false', () => {
+  it('probeArmSlotHold：无锁 free；本进程锁 held；合法已死锁清除后 free（rr-6 与 acquire 同一探测）', () => {
     const dataDir = makeDataDir()
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(false)
+    expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('free')
     const acquired = acquireArmSlot(dataDir, SESSION)
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+    expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('held')
     if (acquired.kind === 'acquired') releaseArmSlot(acquired.slot)
     const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
-    writeFileSync(lockPath, JSON.stringify({ pid: 99998, startedAtMs: 1 }), 'utf8')
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(false)
+    writeFileSync(lockPath, '99998 1', 'utf8')
+    expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('free')
     expect(existsSync(lockPath)).toBe(false)
   })
 
-  it('arm.lock 是非常规文件（目录占位）→ blocked（回执指向移走路径，card-05-7）/ held true fail-closed（card-05-1）', () => {
+  it('arm.lock 是非常规文件（目录占位）→ acquire blocked + stop 探测 blocked 同结论（card-05-7 / rr-6）', () => {
     const dataDir = makeDataDir()
     mkdirSync(join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock'), { recursive: true })
     const acquired = acquireArmSlot(dataDir, SESSION)
@@ -488,35 +488,39 @@ describe('watch-store 写侧与占位生命周期', () => {
       expect(acquired.reason).toContain('directory')
       expect(acquired.reason).toContain('arm.lock')
     }
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+    const held = probeArmSlotHold(dataDir, SESSION)
+    expect(held.kind).toBe('blocked')
+    if (held.kind === 'blocked') expect(held.reason).toContain('directory')
   })
 
-  // ── card-02-1：0 字节 / 不可解析占位 = 写者第二步失败的残留，视同陈旧抢占 ──
+  // ── card-02-1 / rr-1：0 字节 / 不可解析占位 = 旧版两步写入或强杀的遗留，保守接管 ──
 
-  it('arm.lock 0 字节残留（写者 open 成功 write 失败形态）→ warn 留痕后接管（card-02-1）', () => {
+  it('arm.lock 0 字节残留（旧版写者第二步失败形态）→ warn 留痕后接管；占位负载为原子写入的 pid 负载（rr-1）', () => {
     const dataDir = makeDataDir()
     const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
     mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
     writeFileSync(lockPath, '', 'utf8')
     const acquired = acquireArmSlot(dataDir, SESSION)
     expect(acquired.kind).toBe('acquired')
-    // 接管后占位内容 = 本进程持有者（不再是残留）
-    expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid)
+    // 接管后占位内容 = 本进程持有者（`<pid> <pidStartTimeSec>` 负载；不再是残留）
+    const tokens = readFileSync(lockPath, 'utf8').trim().split(/\s+/)
+    expect(Number(tokens[0])).toBe(process.pid)
+    expect(readFileSync(lockPath, 'utf8')).not.toContain('{')
   })
 
-  it('arm.lock 不可解析残留（强杀形态）→ warn 留痕后接管；isArmSlotHeld 同判清除（card-02-1）', () => {
+  it('arm.lock 不可解析残留（强杀形态）→ warn 留痕后接管；probeArmSlotHold 同判清除（card-02-1）', () => {
     const dataDir = makeDataDir()
     const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
     mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
     writeFileSync(lockPath, 'not json {{{', 'utf8')
     expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
-    // isArmSlotHeld：残留 → 清掉返回 false（不再永久回「守望正在启动」）
+    // probeArmSlotHold：残留 → 清掉返回 free（不再永久回「守望正在启动」）
     writeFileSync(lockPath, '', 'utf8')
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(false)
+    expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('free')
     expect(existsSync(lockPath)).toBe(false)
   })
 
-  it('arm.lock 是 FIFO → blocked（card-05-7：busy「正在启动」文案不再误导；不进可能挂起的 open）', () => {
+  it('arm.lock 是 FIFO → acquire blocked + stop 探测 blocked（card-05-7 / rr-6：不进可能挂起的 open）', () => {
     const dataDir = makeDataDir()
     const lockPath = join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock')
     mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
@@ -524,7 +528,9 @@ describe('watch-store 写侧与占位生命周期', () => {
     const acquired = acquireArmSlot(dataDir, SESSION)
     expect(acquired.kind).toBe('blocked')
     if (acquired.kind === 'blocked') expect(acquired.reason).toContain('FIFO')
-    expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+    const held = probeArmSlotHold(dataDir, SESSION)
+    expect(held.kind).toBe('blocked')
+    if (held.kind === 'blocked') expect(held.reason).toContain('FIFO')
   })
 
   it('result.json 是非常规文件（目录占位）→ 按无结果处理（readWatchResult null）', () => {

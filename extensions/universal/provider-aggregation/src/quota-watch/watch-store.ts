@@ -23,10 +23,12 @@
 import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -34,7 +36,7 @@ import {
 } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { isPidAlive } from '@zhushanwen/extension-protocol/background-task'
+import { getProcessStartTimeSec, isPidAlive } from '@zhushanwen/extension-protocol/background-task'
 import {
   getQuotaWatchDir,
   getQuotaWatchLogPath,
@@ -316,67 +318,158 @@ export type ArmSlotAcquireResult =
   | { kind: 'busy' }
   | { kind: 'blocked'; reason: string }
 
-/** 占位持有者文件内容判定：pid = 合法 JSON 且 pid 是正整数时取值，否则 null
- * （0 字节 / 读失败 / 不可解析 / pid 形态不合法）。 */
-function readArmSlotHolderPid(lockPath: string): number | null {
-  let raw: string
-  try {
-    raw = readFileSync(lockPath, 'utf8')
-  } catch {
-    return null
-  }
+/** 占位探测结论（acquire 与 stop 共用同一判定单源——rr-6）：free = 无占位；held =
+ * 占位在且持有者进程活；stale = 占位在但持有者已死 / 0 字节 / 不可解析（接管判定）；
+ * blocked = 路径被非常规文件占用。 */
+type ArmSlotProbe =
+  | { kind: 'free' }
+  | { kind: 'held' }
+  | { kind: 'stale' }
+  | { kind: 'blocked'; reason: string }
+
+/** 占位负载字段数（pid + pidStartTimeSec）。 */
+const SLOT_PAYLOAD_FIELD_COUNT = 2
+
+/** 占位持有者内容解析（rr-1 判定矩阵的解析半边）：`<pid> <pidStartTimeSec>` 空白分隔
+ * 负载，可解析返回 { pid, startSec? }；0 字节 / 不可解析 / pid 形态不合法返回 null
+ * （调用方按 stale 接管）。旧版 JSON 负载（{pid, startedAtMs}）兼容读取为 pid 单判
+ * ——升级窗口内的旧占位不误判接管。 */
+function parseArmSlotHolder(raw: string): { pid: number; startSec?: number } | null {
+  const fields = raw.trim().split(/\s+/)
+  const pid = Number(fields[0])
+  if (!Number.isInteger(pid) || pid <= 0) return legacyJsonSlotHolder(raw)
+  if (fields.length === 1) return { pid }
+  if (fields.length === SLOT_PAYLOAD_FIELD_COUNT && /^\d+$/.test(fields[1])) return { pid, startSec: Number(fields[1]) }
+  return legacyJsonSlotHolder(raw)
+}
+
+/** 旧版 JSON 负载兼容读取；不可解析 → null（调用方按残留占位接管并 warn 留痕）。 */
+function legacyJsonSlotHolder(raw: string): { pid: number } | null {
   try {
     const parsed: unknown = JSON.parse(raw)
     const pid = (parsed as { pid?: unknown } | null)?.pid
-    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) return pid
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) return { pid }
   } catch (err) {
-    // 不可解析 → null（调用方按残留占位接管并 warn 留痕，此处 debug 记原文）
     logger.debug(`quota-watch arm slot holder content unparseable: ${err instanceof Error ? err.message : String(err)}`)
   }
   return null
 }
 
 /**
- * 原子占位：`<quota-watch>/arm.lock` 以 O_CREAT|O_EXCL 创建（writeFileSync flag 'wx'），
- * 内容写持有者 pid 与获取时刻。已存在时按持有者判活：同进程 / 活进程 = busy；
- * 合法 JSON 且 pid 已死 = 陈旧占位，删除后重试一次。0 字节或不可解析 = 写者第二步
- * 失败的残留（open 成功后 write 失败如 EFBIG/ENOSPC，或进程在两步间被强杀）——视同
- * 陈旧抢占，warn 留痕后接管（card-02-1：残留占位会把该会话的 arm/stop 永久卡死在
- * 「正在启动」；接管窗口 = 内核 open→write 间隙，微秒级，且有 watch.json 单名额判定
- * 兜底）。路径被非常规文件占用 = blocked（card-05-7：无守望在跑，busy 文案误导）。
+ * 占位持有者判定（rr-1 保守接管矩阵）：内容可解析且持有者活（pid 判活 + 启动时刻一致
+ * 双判，启动时刻复用 watch.json 身份核验现成的 getProcessStartTimeSec）= held；
+ * pid 已死 / 启动时刻不符（pid 已被复用）/ 0 字节 / 不可解析 = stale；读失败（非
+ * ENOENT）保守按 held——不再视同 null 触发接管。
+ */
+function probeArmSlotState(lockPath: string): ArmSlotProbe {
+  const probe = probeRegularFile(lockPath)
+  if (probe.kind === 'absent') return { kind: 'free' }
+  if (probe.kind === 'irregular') {
+    return { kind: 'blocked', reason: `占位路径被非常规文件（${irregularDetail(probe.stats)}）占用：${lockPath}` }
+  }
+  if (probe.kind === 'failed') {
+    return { kind: 'blocked', reason: `占位路径探测失败（${errText(probe.error)}）：${lockPath}` }
+  }
+  let raw: string
+  try {
+    raw = readFileSync(lockPath, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { kind: 'free' }
+    logger.warn(`quota-watch arm slot read failed — treated as held (${errText(err)}): ${lockPath}`)
+    return { kind: 'held' }
+  }
+  const holder = parseArmSlotHolder(raw)
+  if (holder === null) return { kind: 'stale' }
+  if (!isPidAlive(holder.pid)) return { kind: 'stale' }
+  if (holder.startSec !== undefined) {
+    const actual = getProcessStartTimeSec(holder.pid)
+    if (actual !== undefined && actual !== holder.startSec) return { kind: 'stale' }
+  }
+  return { kind: 'held' }
+}
+
+/** 占位持有者负载（rr-1）：`<pid> <pidStartTimeSec>`——登记值与判定值同源
+ * getProcessStartTimeSec；ps 不可用平台缺该字段（判定退化为 pid 判活单判，保守不变）。 */
+function armSlotPayload(): string {
+  const startSec = getProcessStartTimeSec(process.pid)
+  return startSec !== undefined ? `${process.pid} ${startSec}\n` : `${process.pid}\n`
+}
+
+/** 占位单步原子创建（rr-1）：持有者内容先落唯一名 tmp，再 link 换正式占位——目标在
+ * 场即 EEXIST 失败，发布即内容完整，不存在「先建空文件再补写」的被读窗口；进程任何
+ * 一步崩溃只会留下唯一名 tmp（acquire 入口按文件名 pid 判活清扫），不再产生空占位。
+ * 返回 false = EEXIST；其余错误向上抛。 */
+function linkSlotFromTmp(lockPath: string, payload: string): boolean {
+  const tmp = `${lockPath}.${process.pid}.${randomBytes(TMP_RANDOM_BYTES).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, payload, { encoding: 'utf8', mode: WATCH_FILE_MODE })
+    try {
+      linkSync(tmp, lockPath)
+      return true
+    } finally {
+      // link 成功后 tmp 与正式占位同一 inode，删 tmp 只留正式占位；link 失败删 tmp 清
+      // 自己的残留。删除失败留给 cleanupDeadSlotTmp 按 pid 判活兜底
+      try {
+        unlinkSync(tmp)
+      } catch (err) {
+        // ENOENT = 常态，静默；其余清理失败 debug 留痕
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+          logger.debug(`quota-watch arm slot tmp cleanup skipped: ${errText(err)}`)
+        }
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw err
+    return false
+  }
+}
+
+/** 唯一名 tmp 残留清扫（rr-1 确定性通道）：文件名里编码的持有者 pid 已死才删（判活，
+ * 不用时间阈值——活进程的 tmp 属于正在进行的另一次 acquire）。 */
+function cleanupDeadSlotTmp(dir: string): void {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const match = /^arm\.lock\.(\d+)\.[0-9a-f]+\.tmp$/.exec(name)
+    if (match === null) continue
+    const pid = Number(match[1])
+    if (pid === process.pid || isPidAlive(pid)) continue
+    try {
+      unlinkSync(`${dir}/${name}`)
+    } catch (err) {
+      // best-effort：清不掉（权限/竞态）留待下次 acquire 再扫，debug 留痕
+      logger.debug(`quota-watch arm slot tmp sweep skipped (${name}): ${errText(err)}`)
+    }
+  }
+}
+
+/**
+ * 原子占位（rr-1 单步创建）：持有者内容先写唯一名 tmp 再 link 换
+ * `<quota-watch>/arm.lock`，目标在场即 EEXIST。既有占位判定与 stop 入口共用同一探测
+ * （probeArmSlotState——rr-6）：持有者活（pid 判活 + 启动时刻一致双判）= busy；pid
+ * 已死 / 启动时刻不符 / 0 字节 / 不可解析 = 陈旧接管（warn 留痕后 unlink 重 link，
+ * 仍 EEXIST = busy）；占位读失败（非 ENOENT）保守按 busy；路径被非常规文件占用 =
+ * blocked（card-05-7：无守望在跑，busy 文案误导）。接管窗口不再是内核 open→write
+ * 间隙——link 语义下「目标在场即失败」，不存在双持窗口；陈旧接管保留是为清掉旧版
+ * 两步写入与强杀留下的遗留占位（card-02-1：不清会把该会话的 arm/stop 永久卡死）。
  */
 export function acquireArmSlot(dataDir: string, sessionId: string): ArmSlotAcquireResult {
   const dir = getQuotaWatchDir(dataDir, sessionId)
   ensureWatchDir(dir)
   const lockPath = `${dir}/arm.lock`
-  const payload = `${JSON.stringify({ pid: process.pid, startedAtMs: Date.now() })}\n`
+  cleanupDeadSlotTmp(dir)
+  const payload = armSlotPayload()
   for (let attempt = 0; attempt < ARM_SLOT_ACQUIRE_ATTEMPTS; attempt += 1) {
-    try {
-      writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: WATCH_FILE_MODE })
-      return { kind: 'acquired', slot: { lockPath } }
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw err
-    }
-    const probe = probeRegularFile(lockPath)
-    if (probe.kind === 'irregular') {
-      return { kind: 'blocked', reason: `占位路径被非常规文件（${irregularDetail(probe.stats)}）占用：${lockPath}` }
-    }
-    if (probe.kind === 'failed') {
-      return { kind: 'blocked', reason: `占位路径探测失败（${probe.error instanceof Error ? probe.error.message : String(probe.error)}）：${lockPath}` }
-    }
-    if (probe.kind === 'absent') continue
-    const holderPid = readArmSlotHolderPid(lockPath)
-    if (holderPid === null) {
-      // card-02-1：0 字节 / 不可解析 = 残留占位，warn 留痕后接管
-      logger.warn(`quota-watch arm slot holder file empty or unparseable — taking over stale slot: ${lockPath}`)
-      try {
-        unlinkSync(lockPath)
-      } catch {
-        return { kind: 'busy' }
-      }
-      continue
-    }
-    if (holderPid === process.pid || isPidAlive(holderPid)) return { kind: 'busy' }
+    if (linkSlotFromTmp(lockPath, payload)) return { kind: 'acquired', slot: { lockPath } }
+    const probe = probeArmSlotState(lockPath)
+    if (probe.kind === 'blocked') return { kind: 'blocked', reason: probe.reason }
+    if (probe.kind === 'held') return { kind: 'busy' }
+    if (probe.kind === 'free') continue // 占位在 link 与探测之间消失：重试 link
+    logger.warn(`quota-watch arm slot holder is stale (dead pid or unparseable content) — taking over stale slot: ${lockPath}`)
     try {
       unlinkSync(lockPath)
     } catch {
@@ -396,31 +489,32 @@ export function releaseArmSlot(slot: ArmSlot): void {
   }
 }
 
-/** stop 的占位判定：存在且持有者仍活 → true；合法且已死 → 清掉返回 false；
- * 0 字节 / 不可解析 = 残留占位（card-02-1 同判 acquire 侧）→ warn 留痕清掉返回 false
- * ——消除「守望正在启动，稍后重试 /quota-wait stop」的永久卡死。 */
-export function isArmSlotHeld(dataDir: string, sessionId: string): boolean {
+/** stop 入口的占位判定结论（rr-6）：held = arm 在「检查 → spawn → 写 running」窗口内；
+ * blocked = 占位路径被非常规文件占用（没有守望在启动，「正在启动」文案会误导重试，
+ * 回执带与 arm 同一句恢复动作）；free = 无在途 arm。 */
+export type ArmSlotHoldProbe =
+  | { kind: 'free' }
+  | { kind: 'held' }
+  | { kind: 'blocked'; reason: string }
+
+/**
+ * stop 的占位探测（与 acquireArmSlot 共用 probeArmSlotState 同一结论——rr-6）：stale
+ * 残留占位（card-02-1 同判 acquire 侧）warn 留痕清掉按 free；清理失败保守按 held。
+ */
+export function probeArmSlotHold(dataDir: string, sessionId: string): ArmSlotHoldProbe {
   const lockPath = `${getQuotaWatchDir(dataDir, sessionId)}/arm.lock`
-  const probe = probeRegularFile(lockPath)
-  if (probe.kind === 'absent') return false
-  if (probe.kind !== 'regular') return true
-  const holderPid = readArmSlotHolderPid(lockPath)
-  if (holderPid === null) {
-    logger.warn(`quota-watch arm slot holder file empty or unparseable — taking over stale slot: ${lockPath}`)
+  const probe = probeArmSlotState(lockPath)
+  if (probe.kind === 'stale') {
+    logger.warn(`quota-watch arm slot holder is stale (dead pid or unparseable content) — clearing stale slot: ${lockPath}`)
     try {
       unlinkSync(lockPath)
+      return { kind: 'free' }
     } catch {
-      return true
+      return { kind: 'held' }
     }
-    return false
   }
-  if (holderPid === process.pid || isPidAlive(holderPid)) return true
-  try {
-    unlinkSync(lockPath)
-  } catch {
-    return true
-  }
-  return false
+  if (probe.kind === 'blocked') return { kind: 'blocked', reason: probe.reason }
+  return probe.kind === 'held' ? { kind: 'held' } : { kind: 'free' }
 }
 
 function errText(err: unknown): string {

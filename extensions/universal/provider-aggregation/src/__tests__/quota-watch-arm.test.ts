@@ -74,7 +74,7 @@ import { buildQuotaWatchHintContent, buildQuotaWatchHintDetails, planHintEdge, q
 import { parseQuotaWaitToolParams, registerQuotaWaitArmTool } from '../quota-watch/tool.ts'
 import { evaluateRoute, type RouteQuotaSnapshot } from '../router.ts'
 import { AGGREGATION_PROVIDER_ID, type AggregationMember, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
-import { acquireArmSlot, isArmSlotHeld, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
+import { readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 import { getProcessStartTimeSec } from '@zhushanwen/extension-protocol/background-task'
 
 // spawn 全 mock（编排测试不发真进程）；执行器走本进程 node（assertLaunchCommandAvailable

@@ -60,7 +60,7 @@ import { quotaWatchMachine, EMPTY_WATCH_CTX } from './watch-machine.ts'
 import {
   acquireArmSlot,
   clearWatchResult,
-  isArmSlotHeld,
+  probeArmSlotHold,
   openWatchLog,
   readWatchResult,
   readWatchState,
@@ -394,7 +394,7 @@ export class QuotaWatchService {
       return receipt('error', `守望名额占位失败：${acquired.reason}。恢复动作：移走该路径后重试`)
     }
     if (acquired.kind === 'busy') {
-      // 占位负载只有持有者 pid 与获取时刻（watch-store.acquireArmSlot）：holder 的
+      // 占位负载只有持有者 pid 与启动时刻（watch-store.acquireArmSlot）：holder 的
       // provider/until 在占位窗口内不可知，显式 null——工具出口的 summary/details
       // 不得出「for undefined」（M3）。
       return {
@@ -1039,9 +1039,13 @@ export class QuotaWatchService {
     }
     const state = detailed.kind === 'ok' ? detailed.state : null
     if (state === null || state.status !== 'running') {
-      // 占位存在 = arm 在「检查 → spawn → 写 running」窗口内（card-01-2）：不静默回
-      // 「没有在运行的守望」，明确告诉用户启动中。
-      if (isArmSlotHeld(dataDir, sessionId)) return receipt('info', '守望正在启动，稍后重试 /quota-wait stop')
+      // 占位探测与 acquireArmSlot 共用同一结论（rr-6）：held = arm 在「检查 → spawn →
+      // 写 running」窗口内（card-01-2），不静默回「没有在运行的守望」；blocked = 占位
+      // 路径被非常规文件占用——没有守望在启动，「正在启动」会误导重试，如实说明并给
+      // 与 arm 占位失败回执同一句恢复动作。
+      const slot = probeArmSlotHold(dataDir, sessionId)
+      if (slot.kind === 'held') return receipt('info', '守望正在启动，稍后重试 /quota-wait stop')
+      if (slot.kind === 'blocked') return receipt('info', `没有在运行的守望。${slot.reason}。恢复动作：移走该路径后重试`)
       return receipt('info', '没有在运行的守望')
     }
     return this.stopRunningWatch(dataDir, sessionId, state)

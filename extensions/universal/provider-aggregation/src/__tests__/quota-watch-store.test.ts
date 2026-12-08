@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest'
 import { getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import { buildCorruptStateReceipt, QuotaWatchService } from '../quota-watch/arm.ts'
-import { acquireArmSlot, isArmSlotHeld, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
+import { acquireArmSlot, probeArmSlotHold, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 
 const SESSION = 'store-unit-sess'
 
@@ -272,16 +272,15 @@ describe('watch-store 存取异常分支补口', () => {
     }
   })
 
-  it('acquireArmSlot：陈旧占位（持锁 pid 已死）+ 目录只读 → 清理失败按 busy', () => {
+  it('acquireArmSlot：目录只读（唯一名 tmp 建不了）→ 抛错由 arm 回执「占位失败」（rr-1 单步创建）', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
-      // pid 4194304 在 macOS pid 上限之外：真值判死，不依赖探测环境
-      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      writeFileSync(join(dir, 'arm.lock'), '4194304 1')
       chmodSync(dir, 0o555)
       try {
-        expect(acquireArmSlot(dataDir, SESSION).kind).toBe('busy')
+        expect(() => acquireArmSlot(dataDir, SESSION)).toThrowError()
       } finally {
         chmodSync(dir, 0o700)
       }
@@ -290,27 +289,28 @@ describe('watch-store 存取异常分支补口', () => {
     }
   })
 
-  it('isArmSlotHeld：锁内容不可解析 → 视为在占（fail-closed 不猜陈旧）', () => {
+  it('probeArmSlotHold：锁内容不可解析 → stale 清掉按 free（rr-1 保守接管，不再永久「正在启动」）', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, 'arm.lock'), '{not-json')
-      expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+      expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('free')
+      expect(readdirSync(dir).some((n) => n === 'arm.lock')).toBe(false)
     } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 
-  it('isArmSlotHeld：陈旧锁（持锁 pid 已死）清理失败 → 视为在占', () => {
+  it('probeArmSlotHold：陈旧锁（持锁 pid 已死）清理失败 → 保守按 held', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      writeFileSync(join(dir, 'arm.lock'), '4194304 1')
       chmodSync(dir, 0o555)
       try {
-        expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+        expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('held')
       } finally {
         chmodSync(dir, 0o700)
       }
