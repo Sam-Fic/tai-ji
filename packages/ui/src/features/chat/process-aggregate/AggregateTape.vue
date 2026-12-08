@@ -94,7 +94,7 @@ const segment = computed(() => props.segment)
 const isMobile = useChatDensity() === 'mobile'
 const tapeClass = computed(() =>
   isMobile
-    ? 'agg-tape flex min-w-0 flex-col rounded-[var(--radius-card)] border border-[var(--border)] bg-card'
+    ? 'agg-tape flex min-w-0 flex-col rounded-[var(--radius-card)] border border-[var(--border)] bg-bg-card'
     : 'agg-tape flex min-w-0 flex-col rounded-[var(--radius)] bg-[color:var(--bg-input)]',
 )
 

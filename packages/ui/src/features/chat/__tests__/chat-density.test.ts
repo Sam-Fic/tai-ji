@@ -392,7 +392,7 @@ describe('Wave-D 过程卡 mobile 密度（卡面方向反转 / 44px 卡头 / �
     expect(desktopTape.classes()).not.toContain('border')
     const mobile = mountWithDensity(AggregateTape, { segment: twoStepsOneThinking, live: false, open: false }, 'mobile')
     const mobileTape = mobile.find('[data-testid="agg-tape"]')
-    expect(mobileTape.classes()).toContain('bg-card')
+    expect(mobileTape.classes()).toContain('bg-bg-card')
     expect(mobileTape.classes()).toContain('border')
     expect(mobileTape.classes()).toContain('border-[var(--border)]')
     expect(mobileTape.classes()).toContain('rounded-[var(--radius-card)]')

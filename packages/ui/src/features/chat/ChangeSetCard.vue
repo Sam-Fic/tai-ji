@@ -120,7 +120,7 @@ const isMobileDensity = useChatDensity() === 'mobile'
 /** 卡面类串：desktop 分支与原静态串逐字相同（快照字节红线）；mobile 补 1px --border */
 const cardClass = computed(() =>
   isMobileDensity
-    ? 'change-set-card bg-card rounded-card border border-[var(--border)]'
+    ? 'change-set-card bg-bg-card rounded-card border border-[var(--border)]'
     : 'change-set-card bg-surface rounded-card',
 )
 
