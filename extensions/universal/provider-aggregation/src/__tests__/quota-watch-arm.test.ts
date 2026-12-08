@@ -71,7 +71,8 @@ import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
 import { overlaySectionOf, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
 import { listWatchableProviderIds, resolveWatchFetcherId } from '../quota-watch/fetcher-resolve.ts'
 import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
-import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
+import { resolveQuotaCredentialSource } from '@taiji/shared/quota-types'
+import { resolveWatchCredential } from '../quota-watch/credential-chain.ts'
 import { buildQuotaWatchHintContent, buildQuotaWatchHintDetails, planHintEdge, quotaBlockedEndpoints, quotaWatchHintStateKey, quotaWatchSessionHintPrefix, QUOTA_WATCH_HINT_CUSTOM_TYPE, QUOTA_WATCH_TOOL_NAME, type HintEndpoint } from '../quota-watch/hint.ts'
 import { parseQuotaWaitToolParams, registerQuotaWaitArmTool } from '../quota-watch/tool.ts'
 import { evaluateRoute, type RouteQuotaSnapshot } from '../router.ts'
@@ -1268,7 +1269,7 @@ describe('credential-chain：来源判定与逐形态解析', () => {
   it('来源判定：显式值优先，缺省按 apiKeySet 推断', () => {
     expect(resolveQuotaCredentialSource({ credentialSource: 'provider', apiKeySet: true })).toBe('provider')
     expect(resolveQuotaCredentialSource({ apiKeySet: true })).toBe('exclusive')
-    expect(resolveQuotaCredentialSource(null)).toBe('provider')
+    expect(resolveQuotaCredentialSource(undefined)).toBe('provider')
   })
 
   it('exclusive + auth 含 api-key：只读专属 Key 文件，缺失 = no-credential（不回退）', async () => {

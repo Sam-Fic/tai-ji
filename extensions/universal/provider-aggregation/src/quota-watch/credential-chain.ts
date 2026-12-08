@@ -2,10 +2,9 @@
  * 守望凭据解析链（api.md 对比三选定形态：扩展取凭据写进入参帧，CLI 不碰凭据文件）。
  *
  * 链序与 runtime QuotaService.resolveCredential/getCredential 对齐（B40）：
- * - 凭证来源（显式值优先）：credentialSource ?? (apiKeySet → exclusive，否则 provider)
- *   ——shared resolveQuotaCredentialSource 同判据。shared 无 quota 子路径导出、裸根
- *   import 触发 pi 子树 C-ext-31 准入门禁，扩展侧按同字段最小实现（收敛条件：shared
- *   补 quota 子路径导出后改 import 单源）。
+ * - 凭证来源（显式值优先 + exclusive 收窄）：shared 单源判定（resolveQuotaCredentialSource /
+ *   supportsExclusiveCredential，@taiji/shared/quota-types；UI 与 runtime 同函数，
+ *   G13「能并则并」并入，消灭镜像双改分歧面）。
  * - exclusive 且 fetcher.auth 含 api-key：只读额度专属 Key 文件（缺失 = 无凭据，不回退
  *   ——「显示用 A、实际用 B」防线，runtime 同语义）。
  * - 其余按 fetcher.auth 数组序逐形态解析：api-key → provider 凭据通道
@@ -17,6 +16,7 @@
  */
 
 
+import { resolveQuotaCredentialSource, supportsExclusiveCredential } from '@taiji/shared/quota-types'
 import { getQuotaSecretPath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import type { ProviderQuotaConfig } from './provider-quota-config.ts'
@@ -46,16 +46,6 @@ export interface CredentialLookupDeps { // oe-exempt:20261207:framework:凭据�
   readSecretFile: (path: string) => string | null
   /** taiji 数据根目录（secrets 基址）。 */
   dataDir: string
-}
-
-/** 凭证来源解析（显式值优先；shared resolveQuotaCredentialSource 同判据的镜像实现）。 */
-export function resolveQuotaCredentialSource(quota: ProviderQuotaConfig | null): 'provider' | 'exclusive' {
-  return quota?.credentialSource ?? (quota?.apiKeySet ? 'exclusive' : 'provider')
-}
-
-/** 额度专属 Key 对该凭证形态是否适用（shared supportsExclusiveCredential 同判据镜像）。 */
-function supportsExclusiveCredential(auth: readonly WatchAuthKind[]): boolean {
-  return auth.includes('api-key')
 }
 
 /** 凭据内容控制字符面（C0 + DEL）：凭据经 trim 后仍含换行/NUL 等即内容畸形——
@@ -137,7 +127,7 @@ export async function resolveWatchCredential(
   deps: CredentialLookupDeps,
 ): Promise<ResolvedWatchCredential> {
   // exclusive 收窄（runtime 同语义）：专属 Key 语义只在 auth 声明含 api-key 时成立
-  if (resolveQuotaCredentialSource(quota) === 'exclusive' && supportsExclusiveCredential(auth)) {
+  if (resolveQuotaCredentialSource(quota ?? undefined) === 'exclusive' && supportsExclusiveCredential(auth)) {
     const read = readSecret(deps, providerId, 'apikey')
     if (read.kind === 'ok') return checkedCredential(read.value, 'api-key')
     if (read.kind === 'unavailable') return unavailable(read.detail)
