@@ -25,10 +25,13 @@
  * 先例一致。
  */
 import { randomUUID } from 'node:crypto'
-import { accessSync, closeSync, constants as fsConstants, lstatSync, openSync } from 'node:fs'
+import { accessSync, closeSync, constants as fsConstants, openSync, readSync, statSync } from 'node:fs'
 import type { ISessionService } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
+// DR-1：变更中守卫只读查询（登记已上移到服务层挂点：SessionService 门面 delete /
+// lifecycle.deleteByCwd 聚合逐项 / ArchiveService.archive——见守卫模块文件头）。
+import { sessionMutationGuard } from '../services/session/session-mutation-guard.js'
 // 通知债权状态机（u-claims）：本 handler 是其唯一受理侧消费方；组合根 index.ts 经
 // 本模块导出的映射/回执助手（toWatchRespondPayload 等）消费同一批素材。
 import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutcome } from '../services/session/notify-claims.js'
@@ -36,7 +39,7 @@ import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutc
 // ArchiveService 仅类型导入（可选注入，缺省 = 停用象限报可操作错误）。
 import { ArchiveError } from '../services/archive/archive-service.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
-import { toErrorMessage } from '../utils/errors.js'
+import { toErrorMessage, isEnoent } from '../utils/errors.js'
 import { SESSION_MANAGER_ACTIONS } from '@zhushanwen/extension-protocol'
 import {
   isSessionManagerCreateParams,
@@ -95,16 +98,21 @@ const TARGET_NOT_FOUND_HINT =
 const TARGET_NOT_RUNNING_ERROR = 'target session is not running — nothing to abort'
 
 /**
- * 内核 not-found 词形判定（card-01-1/07-2/05-6）：门后目标消失（send 的 restore 抛点、
- * delete/archive 的「Session X not found」、abort 在 client 缺席窗口的 dispatcher 文案）
- * 与门内统一文案共用「not found」子串。命中即映射为 TARGET_NOT_FOUND_ERROR + re-list hint，
- * 内核原文进日志不进回包（设计非功能第 4 项「不泄露 dispatcher 内部文案」覆盖到门后消失形态）。
- * create 携 sessionId 的错误先行分流（恢复路径优先），不经本映射。
+ * 内核 not-found 词形判定（card-01-1/07-2/05-6；DR-7 收窄）：只匹配内核 dispatcher /
+ * lifecycle / archive 定位 miss 的已知精确抛点词形（开头锚定 + sessionId + 固定短语）——
+ * ①「Session <id> not found…」（lifecycle delete scanned 分支 / dispatcher abort 缺席窗口 /
+ *    archive 定位 miss，可带括号后缀）；
+ * ②「Persisted session <id> not found…」（send gate 后 restore 抛点，带中文后缀）。
+ * 大小写敏感（内核词形固定小写）。旧 /not found/i 宽松子串会把 ArchiveError 包裹的路径
+ * 文本（目录名可含 "not found"）与无关内核文案（如 "Model not found:"）也改写成 not-found
+ * 回包——目标在册却被导向 re-list；ArchiveError 改写后 code 与 error 自相矛盾（DR-7）。
+ * 收窄后非内核形态原样透传。TARGET_NOT_FOUND_ERROR 全等分支必须保留：history 等 gate
+ * throw 的门内统一文案不以「Session」开头，不被上两式覆盖。
  */
-const KERNEL_NOT_FOUND_PATTERN = /not found/i
+const KERNEL_NOT_FOUND_PATTERNS = [/^Session \S+ not found\b/, /^Persisted session \S+ not found\b/]
 
 function isTargetNotFoundForm(message: string): boolean {
-  return message === TARGET_NOT_FOUND_ERROR || KERNEL_NOT_FOUND_PATTERN.test(message)
+  return message === TARGET_NOT_FOUND_ERROR || KERNEL_NOT_FOUND_PATTERNS.some((p) => p.test(message))
 }
 
 /**
@@ -152,13 +160,17 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
  * 时抛可操作错误——scanLedgers 对根 readdir 失败静默返回空列表（归档域「目录即事实源」语义
  * 不改），handler 在调用前把「不可读」与「从未归档（不存在）」区分开，不静默降级成「无归档」
  * 假象（L6）。
+ *
+ * DR-6：statSync 跟随符号链接（跟仓内同族读点成文先例 session-model-tail-read.ts——链接到
+ * 目录的归档根按链接目标真实形态判定；lstat 会把链接本身判非目录误报 not readable）。
+ * 坏链接（stat 抛 ENOENT）= 从未归档的合法空态放行（catch 分支语义不变）。
  */
 function assertArchiveRootReadable(root: string): void {
   let stat
   try {
-    stat = lstatSync(root)
+    stat = statSync(root)
   } catch {
-    return // ENOENT = 从未归档的合法空态，放行
+    return // ENOENT = 从未归档的合法空态（含坏链接），放行
   }
   if (!stat.isDirectory()) {
     throw new Error(`${ARCHIVE_ROOT_UNREADABLE_ERROR} (root is not a directory: ${root})`)
@@ -228,17 +240,101 @@ export function collectStderrTail(stderr: string): string | undefined {
  * 后用户创建的会话也是通知目标，其 error/stopped 回合不得经「非 managed 一律不读」短路谎报
  * completed。
  *
- * 读链 fail-visible（card-05-1/2/3）：读失败与「无依据」可区分——
- * ① lstat 常规文件前置：FIFO/目录占位等非常规文件绝不进入读链（openSync/readFileSync 会
- *   永久阻塞主线程且无超时兜底，ADR-0190 禁时间基机制——防线必须在读之前）；
+ * 读链 fail-visible（card-05-1/2/3 + DR-2/5/6）：读失败与「无依据」可区分——
+ * ① 常规文件前置（card-05-3；DR-2 扩到 sidecar；DR-6 改 statSync）：主 JSONL 与读链首站
+ *   sidecar（`filePath + '.meta.json'`，extractSessionOutcome 先读它）在进入读链前都必须是
+ *   常规文件——FIFO/目录占位等非常规文件绝不进读链（openSync/readFileSync 会永久阻塞主线程
+ *   且无超时兜底，ADR-0190 禁时间基机制——防线必须在读之前）。statSync 跟随符号链接
+ *   （DR-6，跟仓内成文先例 session-model-tail-read.ts：链接到常规 JSONL 的会话文件按链接
+ *   目标真实形态判定、照常验证）；主文件 stat ENOENT = 未落盘/坏链接的无依据正常路径
+ *   （infra 提取器 INVAR-tail-7 的既有吞错口径：ENOENT → null → completed），sidecar
+ *   ENOENT = 缺席合法（infra 回退 JSONL）；其余 stat 错误（EACCES/ELOOP 等）→ 显式失败。
  * ② 提取链抛错（如 EISDIR 穿透）→ 捕获映射显式失败，不再穿透 agent_settled 订阅者链被
  *   fanOutSettled 吞成一条 warn（claim 永停 injected）；
  * ③ 提取返回 null（无依据）时开放探测一次（open+close 单 syscall）：不可读（chmod/EACCES）
- *   → 显式失败；可读 → 确为无依据，null 仍映射 completed（原回流口径不变）。
+ *   → 显式失败；可读 → 确为无依据，进 ④ 尾行格式校验（DR-5）；
+ * ④ 有界尾行格式校验（DR-5）：取主 JSONL 尾部有界窗口的最后一个非空行 JSON.parse——
+ *   解析失败（崩溃半写的截断尾行）= 依据损坏 → 显式失败，不再经「可读 + 无 session_end」
+ *   冒充 completed。这是格式级校验（JSONL = JSON Lines 通用格式：每行一个独立 JSON 值），
+ *   不解析 pi entry 语义（pi 词汇纪律：本模块不持 pi 词汇）。窗口从 64KB 起、行首不在
+ *   窗口内时倍增扩窗直到文件头（超长单行不被窗口切断误判）；无非空行（空文件）= 通过
+ *   （可读无依据 → completed 既有口径不扩）。
  * 显式失败复用 error→failed 通知词形（SETTLE_BASIS_UNREADABLE），不冒充 completed。
  * 组合根 index.ts subscribeAgentSettledIn 回调消费（readOutcome = sessionStore
  * .extractSessionOutcome 透传）；探针 p-sfi-handler.mjs SFI-C3 与真机 SFI-C01 直测本助手。
  */
+
+/** ④ 尾行校验的初始窗口（字节）；行首不在窗口内时按此倍数扩窗。 */
+const TAIL_CHECK_WINDOW_BYTES = 64 * 1024
+const TAIL_CHECK_WINDOW_GROWTH = 8
+
+/**
+ * ④ 尾行校验的窗口内取行（DR-5）：返回最后一个「行首可证明在窗口内」的非空行；null =
+ * 无非空行（空文件）。残片判定：最后一个非空行是窗口首段（index 0）且窗口起点 > 0 →
+ * 行首在窗口外（超长单行被切断），调用方扩窗重读。
+ */
+function lastVerifiableLineOf(text: string, windowStart: number): string | null | 'truncated' {
+  const lines = text.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim()
+    if (line === '') continue
+    if (i === 0 && windowStart > 0) return 'truncated' // 行首在窗口外，需扩窗
+    return line
+  }
+  return null
+}
+
+/** 主 JSONL 尾行格式校验本体（④；stat/读/解析失败都归 fail-visible 出声，不抛）。 */
+function verifyJsonlTailFormat(sessionFile: string, fileSize: number): boolean {
+  let window = TAIL_CHECK_WINDOW_BYTES
+  for (;;) {
+    const start = Math.max(0, fileSize - window)
+    let fd: number
+    try {
+      fd = openSync(sessionFile, 'r')
+    } catch (e) {
+      console.warn(
+        `[session-manager] settle outcome basis unreadable (tail read open failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
+      )
+      return false
+    }
+    let line: string | null | 'truncated'
+    try {
+      const length = fileSize - start
+      const buf = Buffer.alloc(length)
+      const bytesRead = readSync(fd, buf, 0, length, start)
+      line = lastVerifiableLineOf(buf.toString('utf-8', 0, bytesRead), start)
+    } catch (e) {
+      console.warn(
+        `[session-manager] settle outcome basis unreadable (tail read failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
+      )
+      return false
+    } finally {
+      closeSync(fd)
+    }
+    if (line === 'truncated') {
+      if (start === 0) {
+        // 已到文件头仍是首段非空行：唯一行占满全文件且行首即文件头——完整行，照常校验
+        line = null
+      } else {
+        window *= TAIL_CHECK_WINDOW_GROWTH
+        continue
+      }
+    }
+    if (line !== null) {
+      try {
+        JSON.parse(line)
+      } catch (e) {
+        console.warn(
+          `[session-manager] settle outcome basis tail line is not valid JSON (truncated/corrupted) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
+        )
+        return false
+      }
+    }
+    return true
+  }
+}
+
 export function extractSettleOutcomeFor(
   claims: ClaimLedger,
   sessionId: string,
@@ -248,19 +344,46 @@ export function extractSettleOutcomeFor(
   if (!claims.hasClaimsOf(sessionId)) return null
   const sessionFile = summary?.sessionFile
   if (sessionFile === undefined) return null
-  // ① 常规文件前置（card-05-3）：lstat 不跟随 symlink 目标打开，非常规直接失败，不进读链
+  // ① 常规文件前置（card-05-3；DR-6 statSync 跟链接）：非常规绝不进读链
   let stat
   try {
-    stat = lstatSync(sessionFile)
+    stat = statSync(sessionFile)
   } catch (e) {
+    if (isEnoent(e)) {
+      // DR-6：主文件未落盘（pi 首次 flush 前）/坏链接 = 无依据正常路径（infra 既有吞错口径
+      // INVAR-tail-7：ENOENT → null → completed），不误报 failed（通知谎报失败是 G12 另一面）
+      return null
+    }
     console.warn(
-      `[session-manager] settle outcome basis unreadable (lstat failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
+      `[session-manager] settle outcome basis unreadable (stat failed) — notify as failed, not completed: ${sessionFile} (${toErrorMessage(e)})`,
     )
     return SETTLE_BASIS_UNREADABLE
   }
   if (!stat.isFile()) {
     console.warn(
       `[session-manager] settle outcome basis is not a regular file — notify as failed, not completed: ${sessionFile}`,
+    )
+    return SETTLE_BASIS_UNREADABLE
+  }
+  // ①b 读链首站 sidecar 前置（DR-2）：extractSessionOutcome 先读 `.meta.json`——它被置换为
+  // FIFO/目录占位时 ①②③ 形同虚设（readFileSync 对 FIFO 永久阻塞），必须在读链前挡住。
+  const sidecarPath = `${sessionFile}.meta.json`
+  let sidecarStat
+  try {
+    sidecarStat = statSync(sidecarPath)
+  } catch (e) {
+    if (!isEnoent(e)) {
+      // stat 非 ENOENT 失败（EACCES/ELOOP 等）：无法证明安全，fail-visible。ENOENT = 缺席
+      // 合法（infra 对缺 sidecar 安静回退 JSONL，主文件前置已挡主文件的故障形态）
+      console.warn(
+        `[session-manager] settle outcome sidecar unreadable (stat failed) — notify as failed, not completed: ${sidecarPath} (${toErrorMessage(e)})`,
+      )
+      return SETTLE_BASIS_UNREADABLE
+    }
+  }
+  if (sidecarStat && !sidecarStat.isFile()) {
+    console.warn(
+      `[session-manager] settle outcome sidecar is not a regular file — notify as failed, not completed: ${sidecarPath}`,
     )
     return SETTLE_BASIS_UNREADABLE
   }
@@ -285,6 +408,8 @@ export function extractSettleOutcomeFor(
     )
     return SETTLE_BASIS_UNREADABLE
   }
+  // ④ 尾行格式校验（DR-5）：可读但损坏的依据（崩溃半写的截断尾行）不再冒充 completed
+  if (!verifyJsonlTailFormat(sessionFile, stat.size)) return SETTLE_BASIS_UNREADABLE
   return null
 }
 
@@ -361,7 +486,8 @@ export function deliverRespondTargets(
  * onSessionDeath 同 deathSeq 批终结全部种类债权（有 watch 者即时删除并携素材；无 watch 者
  * 主账摘除 + 死亡 catch-up 保留真实终态供迟到 watch catch-up，card-03-1）→ terminated
  * 非空则逐 target respond（携 sessionFilePath / exitCode / stderrTail）→ clearSession 清
- * 残留记录 + seq/undelivered 计数器（死亡 catch-up 支撑的桶条目豁免，保留事实可见）。
+ * 残留记录 + seq/undelivered 计数器（死亡 catch-up 支撑的桶条目豁免，保留事实可见；父键
+ * 外层桶回收与 cause 绑定——仅 'delete' 回收，'exit' 不回收，DR-4）。
  * 迟到 exit 路径查无记录自然静默。
  *
  * 顺序不变量 = ClaimLedger 文件头「调用序约定」（先 onSessionDeath 取素材、后 clearSession，
@@ -385,7 +511,11 @@ export function settleClaimsOnDeath(
       ...(extra.stderrTail !== undefined ? { stderrTail: extra.stderrTail } : {}),
     })
   }
-  claims.clearSession(sessionId)
+  // DR-4：父键外层桶回收与死亡 cause 绑定——'delete'（父被真删除）回收父桶（card-08-2
+  // 本意：无消费方的死父桶，身份键滞留面关闭）；'exit'（进程终局退出，含归档退场）不回收：
+  // 同一退出事件里组合根先 orphanByParent(P) 刚把孤儿事实入账，无条件删桶会抵消它（记录
+  // 仍在册 orphang、计数归零 = status/list 看不到「有结果未送达」，DR-4）。
+  claims.clearSession(sessionId, { reclaimParentBuckets: cause === 'delete' })
 }
 
 /** dispatch 的统一返回形状：即时应答 action 的结果 + 错误闭环（send 同步失败 / create 后置失败）——watch 纯应答通道三分支（fail-closed / 挂等 / 晚 respond）均返回 null，不产生本形状 */
@@ -457,17 +587,6 @@ export class SessionManagerHandler {
   constructor(private readonly opts: SessionManagerHandlerOptions) {}
 
   /**
-   * 变更中目标集（card-03-2/02-2/03-3）：delete/archive 的死亡收尾（fireDeathDisposition →
-   * settleClaimsOnDeath）先于「目标不可寻址」落地，中间隔着 await 窗口（destroySession /
-   * cascade / trash）——窗口内新到达的 send/watch 曾能过存在性门，claim 入账后永无收尾
-   * （watch 长挂根因）。守卫：handler 进入变更型 action 时先登记目标、finally 清除；
-   * sessionExists 与 handleStatus 对变更中的 id 一律判不存在（send 在门口被拒、并发
-   * archive∥delete 第二者在门口被拒即互斥）。纯内存集合，事件循环单线程顺序语义，
-   * 无时间基（ADR-0190）。
-   */
-  private readonly mutatingSessions = new Set<string>()
-
-  /**
    * 处理 session manager 请求。
    *
    * @param requestId       pi extension_ui_request id（回写 response 用；watch 分支 = watchId）
@@ -500,22 +619,29 @@ export class SessionManagerHandler {
       // → 附 sessionId + hint 恢复路径（设计文档 §5.2 原子性 catch 面）。
       const rawMessage = toErrorMessage(e)
       const errorResult: SessionManagerErrorResult = { error: rawMessage }
-      // ArchiveError 特判（session-manager-archive-delete 决策 5）：归档域结构化错误码
-      // additive 透传（如 archive_generating）——善后层恢复指引的第一跳；非归档域错误无 code。
       if (e instanceof ArchiveError) {
+        // DR-7：归档域结构化错误只透传 code（instanceof 特判优先且独占）——ArchiveError
+        // message 可含路径文本（目录名可含 "not found" 子串），通用映射不再作用于它
+        //（旧序下改写成 target session not found + re-list hint 而 code 仍是 archive_io_error
+        // 的自相矛盾回包，DR-7）。
         errorResult.code = e.code
-      }
-      const createdId = (e as { sessionId?: string }).sessionId
-      if (createdId) {
-        errorResult.sessionId = createdId
-        errorResult.hint = 'use send_to_session to retry'
-      } else if (isTargetNotFoundForm(rawMessage)) {
-        // card-01-1/07-2/05-6：门后目标消失（delete/archive/abort 的内核 not-found 抛点）与
-        // 门内统一文案（history 等 gate throw）同映射：内核原文进日志不进回包（不泄露
-        // dispatcher 内部文案），回包统一 TARGET_NOT_FOUND_ERROR + re-list hint（与 send 对齐）。
-        console.warn(`[session-manager] target not found (kernel form mapped): ${rawMessage}`)
-        errorResult.error = TARGET_NOT_FOUND_ERROR
-        errorResult.hint = TARGET_NOT_FOUND_HINT
+      } else {
+        // create 已成功但后续步骤失败时，handleCreate 在错误对象上携带 sessionId
+        // → 附 sessionId + hint 恢复路径（设计文档 §5.2 原子性 catch 面）。
+        const createdId = (e as { sessionId?: string }).sessionId
+        if (createdId) {
+          errorResult.sessionId = createdId
+          errorResult.hint = 'use send_to_session to retry'
+        } else if (isTargetNotFoundForm(rawMessage)) {
+          // card-01-1/07-2/05-6：门后目标消失（delete/archive/abort 的内核 not-found 抛点）与
+          // 门内统一文案（history 等 gate throw）同映射：内核原文进日志不进回包（不泄露
+          // dispatcher 内部文案），回包统一 TARGET_NOT_FOUND_ERROR + re-list hint（与 send 对齐）。
+          // DR-7：映射判定收窄为内核精确词形（KERNEL_NOT_FOUND_PATTERNS），路径文本与
+          // 无关内核文案的 "not found" 子串不再误映射。
+          console.warn(`[session-manager] target not found (kernel form mapped): ${rawMessage}`)
+          errorResult.error = TARGET_NOT_FOUND_ERROR
+          errorResult.hint = TARGET_NOT_FOUND_HINT
+        }
       }
       this.respond(parentSessionId, requestId, errorResult)
     }
@@ -629,13 +755,15 @@ export class SessionManagerHandler {
    * params 不参与判定。
    *
    * 另两道否决腿（均在内存腿判定处）：
-   * - card-03-2 变更中目标（delete/archive await 窗口）→ false：新 claim 无法入账、
-   *   并发变更型 action 第二者在门口被拒；
+   * - card-03-2 变更中目标（delete/archive await 窗口；DR-1 起守卫登记在服务层挂点：
+   *   SessionService 门面 delete / lifecycle.deleteByCwd 聚合逐项 / ArchiveService.archive，
+   *   GUI 与 agent 两类入口同源）→ false：新 claim 无法入账、并发变更型 action 第二者
+   *   在门口被拒；handler 只读查询守卫单例，不再自维护登记集合；
    * - card-06-1（R5 裁决）btw 旁路线：活跃线 surface==='btw' 一律判不存在——旁路线只能
    *   操作别的 session、不能被操作。磁盘扫描面已由 scanner 只列 sidebar 过滤，此处只挡内存腿。
    */
   private sessionExists(sessionId: string): boolean {
-    if (this.mutatingSessions.has(sessionId)) return false
+    if (sessionMutationGuard.isMutating(sessionId)) return false
     const summary = this.opts.sessionService.getSummary(sessionId)
     if (summary !== undefined) return summary.surface !== 'btw'
     return this.opts.sessionService
@@ -883,7 +1011,9 @@ export class SessionManagerHandler {
       const message = toErrorMessage(e)
       // card-01-1：门后目标消失（gate 通过后 restore 抛点）→ 统一映射，不回退内核原文；
       // hint 导向 re-list（目标已不在，重试同一 id 无意义）。原文进日志不进回包。
-      if (KERNEL_NOT_FOUND_PATTERN.test(message)) {
+      // DR-7：与 handle() 同一谓词（isTargetNotFoundForm），收窄为内核精确词形——非内核
+      // 形态（路径含 "not found" 子串、"Model not found:" 等无关文案）原样透传。
+      if (isTargetNotFoundForm(message)) {
         console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)
         return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
       }
@@ -933,9 +1063,9 @@ export class SessionManagerHandler {
    */
   private async handleStatus(parentSessionId: string, params: SessionManagerStatusParams): Promise<SessionManagerStatusResult> {
     const { sessionId } = params
-    // card-03-2/card-06-1：变更中目标（delete/archive await 窗口）与 btw 旁路线 → 与不在册
-    // 同形（not_found），不给窗口内新查询/入账任何存在性表象。
-    if (this.mutatingSessions.has(sessionId)) {
+    // card-03-2/card-06-1：变更中目标（delete/archive await 窗口，DR-1 起查询服务层守卫
+    // 单例）与 btw 旁路线 → 与不在册同形（not_found），不给窗口内新查询/入账任何存在性表象。
+    if (sessionMutationGuard.isMutating(sessionId)) {
       return { status: 'not_found', undeliveredResults: 0 }
     }
     const summary = this.opts.sessionService.getSummary(sessionId)
@@ -1076,8 +1206,9 @@ export class SessionManagerHandler {
     await this.opts.sessionService.abort(sessionId, 'agent')
     const claims = this.opts.claims
     if (claims) {
-      // card-08-1：只清发起方自己的 claim（parent 维度过滤）——他父在册债权留给真实死亡收尾
-      // 结算（abort 杀死目标 → 死亡处置按真实 cause 兑现他父承诺），第三方 abort 不再静默
+      // card-08-1：只清发起方自己的 claim（parent 维度过滤）——他父在册债权留给真实收尾链
+      // 结算（DR-11 以代码真实行为为准：abort 只中止目标当前回合、进程保留，他父债权经
+      // agent_settled → settle(X,'stopped') 兑现，不经死亡处置），第三方 abort 不再静默
       // 作废他人 willNotify 承诺。
       const batch = claims.abortClaims(sessionId, parentSessionId)
       deliverRespondTargets(claims, batch.targets, this.watchRespond)
@@ -1098,14 +1229,9 @@ export class SessionManagerHandler {
     if (!this.sessionExists(sessionId)) {
       throw new Error(TARGET_NOT_FOUND_ERROR)
     }
-    // card-03-2：变更中登记（finally 清除）——死亡收尾先于「目标不可寻址」落地的 await 窗口
-    // 内，新 send/claim 在门口被拒、并发变更型 action（card-03-3）第二者在门口被拒。
-    this.mutatingSessions.add(sessionId)
-    try {
-      await this.opts.sessionService.delete(sessionId)
-    } finally {
-      this.mutatingSessions.delete(sessionId)
-    }
+    // DR-1：变更中登记在服务层门面（sessionService.delete 内 acquire/finally release）——
+    // handler 不再自维护登记（GUI session.delete 同一窗口同一事实源），本处只保留存在性门。
+    await this.opts.sessionService.delete(sessionId)
     return { sessionId, deleted: true }
   }
 
@@ -1134,13 +1260,9 @@ export class SessionManagerHandler {
     if (!archiveService) {
       throw new Error(ARCHIVE_SERVICE_MISSING_ERROR)
     }
-    // card-03-2：变更中登记（finally 清除），同 handleDelete。
-    this.mutatingSessions.add(sessionId)
-    try {
-      await archiveService.archive(sessionId)
-    } finally {
-      this.mutatingSessions.delete(sessionId)
-    }
+    // DR-1：变更中登记在归档执行体（archiveService.archive 内 acquire/finally release）——
+    // handler 不再自维护登记（GUI session.archive 同一窗口同一事实源）。
+    await archiveService.archive(sessionId)
     return { sessionId, archived: true }
   }
 

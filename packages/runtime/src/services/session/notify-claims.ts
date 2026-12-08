@@ -149,7 +149,7 @@ export interface DeathBatch {
   targets: RespondTarget[]
 }
 
-/** 主 abort 结果（D2/D4：入口同步抹除该 child 全部 claim；lifetime 不受 abort 影响）。 */
+/** 主 abort 结果（D2/D4：abort 动作成功后调用；父维度过滤 card-08-1；lifetime 不受 abort 影响）。 */
 export interface AbortBatch {
   /** 受影响的全部 claim（含当场删除的无 watch 记录——快照） */
   aborted: ClaimView[]
@@ -189,8 +189,10 @@ export interface ClaimLedger {
   settle(sessionId: string, outcome: SettleOutcome): SettleBatch
   /**
    * 主 abort（handleAbort 在 abort 动作成功后调用，card-01-2：副作用后置——动作失败则债权零损伤）。
-   * 只清 kind=claim 且**只清发起方自己的**（card-08-1：parentSid 维度过滤——他父在册债权留给
-   * 真实死亡收尾结算，第三方 abort 不得静默作废他人 willNotify 承诺）。
+   * 只清 kind=claim 且**只清发起方自己的**（card-08-1：parentSid 维度过滤——他父在册债权
+   * 留给真实收尾链结算：abort 只中止目标当前回合、进程保留（DR-11 以代码真实行为为准），
+   * 他父债权经 agent_settled → settle(X,'stopped') 兑现；第三方 abort 不得静默作废他人
+   * willNotify 承诺）。
    */
   abortClaims(sessionId: string, parentSid: string): AbortBatch
   /**
@@ -211,10 +213,12 @@ export interface ClaimLedger {
   onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition
   /**
    * session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器；undelivered
-   * 桶按父遍历清理，死亡 catch-up 支撑的桶条目豁免——card-03-1；另同步回收该 id 作为父键的
-   * 外层桶与其名下死亡 catch-up 项——card-08-2）。
+   * 桶按父遍历清理，死亡 catch-up 支撑的桶条目豁免——card-03-1；父键外层桶回收仅在
+   * reclaimParentBuckets（父被真删除）时执行——DR-4：父进程终局退出不回收，同事件内
+   * orphanByParent 刚入账的孤儿事实不被抵消；另同步回收该 id 作为父键的死亡 catch-up 项
+   * ——card-08-2）。
    */
-  clearSession(sessionId: string): number
+  clearSession(sessionId: string, opts?: { reclaimParentBuckets?: boolean }): number
   /** 查记录（catch-up 布尔式入口：getClaim(...)?.state === 'fulfilled'）。 */
   getClaim(parentSid: string, notifyId: string): ClaimView | undefined
   /** 在册记录总数（D7b：runtime 退出时非零 → bridge warn 含计数）。 */
@@ -476,9 +480,9 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   function abortClaims(sessionId: string, parentSid: string): AbortBatch {
     // 只清 kind=claim（D1 债权定义）；lifetime 随 session 生灭，abort 不触碰（裁决2 载体）。
-    // card-08-1：只清发起方自己的（parentSid 维度过滤）——他父在册债权留给真实死亡收尾
-    // 结算（abort 会杀死目标进程 → 死亡处置按真实 cause 兑现他父承诺），第三方 abort
-    // 不得静默作废他人 willNotify 承诺。
+    // card-08-1：只清发起方自己的（parentSid 维度过滤）——他父在册债权留给真实收尾链结算
+    //（DR-11：abort 只中止目标当前回合、进程保留，他父债权经 agent_settled →
+    // settle(X,'stopped') 兑现，不经死亡处置），第三方 abort 不得静默作废他人 willNotify 承诺。
     const candidates = recordsOfSession(sessionId).filter(
       (r) => r.kind === 'claim' && isLive(r) && r.parentSid === parentSid,
     )
@@ -568,6 +572,21 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
         const keys = catchUpByTarget.get(cu.sessionId)
         keys?.delete(key)
         if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
+        // DR-3：送达成功 → undelivered 事实回收——retainDeathCatchUp 的入账语义是「未被
+        // 领取也 status/list 可见」；迟到 watch 已成功领取（respond 成功回执）后事实从
+        // 「未送达」变为「已送达」，计数不回收会把已送达的通知永久计成未送达（与
+        // undeliveredResults「not yet delivered」声明相反）。此后 catchUpExists 豁免也不再
+        // 成立，clearSession(目标) 的桶遍历即可正常清残留键。
+        const bySid = undeliveredByParent.get(parentSid)
+        if (bySid) {
+          const n = (bySid.get(cu.sessionId) ?? 0) - 1
+          if (n <= 0) {
+            bySid.delete(cu.sessionId)
+            if (bySid.size === 0) undeliveredByParent.delete(parentSid)
+          } else {
+            bySid.set(cu.sessionId, n)
+          }
+        }
         return 'deleted'
       }
       return 'noop'
@@ -594,15 +613,20 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     return false
   }
 
-  function clearSession(sessionId: string): number {
+  function clearSession(sessionId: string, opts: { reclaimParentBuckets?: boolean } = {}): number {
     const removed = recordsOfSession(sessionId)
     for (const r of removed) unlink(r)
     bySession.delete(sessionId)
     settleSeqBySession.delete(sessionId)
     deathSeqBySession.delete(sessionId)
-    // card-08-2：该 id 作为父键的外层桶同步回收（父会话被删除 → 其名下全部桶无消费方，
-    // 纯身份键滞留面关闭）。
-    undeliveredByParent.delete(sessionId)
+    // card-08-2（DR-4 精确化）：该 id 作为父键的外层桶回收只在「父被真删除」路径执行
+    //（settleClaimsOnDeath 按 cause==='delete' 传入）——父进程终局退出不是回收理由：同一
+    // 退出事件里 orphanByParent(P) 刚把 P 名下记录转 orphaned 并入账桶计数（孤儿事实），
+    // 无条件删桶会抵消刚入账的事实（DR-4）；P 冷会话重开后 status/list 仍应看到「有结果
+    // 未送达」。桶随 P 真删除（本标志）或目标消亡（下方遍历）回收。
+    if (opts.reclaimParentBuckets === true) {
+      undeliveredByParent.delete(sessionId)
+    }
     // undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键。
     // card-03-1：死亡 catch-up 支撑的桶条目跳过——保留事实供迟到 watch 期间 status/list 可见。
     for (const [parentSid, bySid] of undeliveredByParent) {

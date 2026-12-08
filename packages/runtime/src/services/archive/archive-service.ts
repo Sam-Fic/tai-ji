@@ -22,6 +22,9 @@ import { basename, join } from 'node:path'
 import type { ArchiveErrorCode, ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { cascadeDeleteSessionContent } from '../session/session-content-cascade.js'
+// DR-1（card-03-2 收口）：归档窗口守卫（与 SessionService 门面 delete / lifecycle 聚合删除
+// 同一单例事实源，见守卫模块文件头）。
+import { sessionMutationGuard } from '../session/session-mutation-guard.js'
 // 段 ⑤ scheduler 任务库分片清点（purge 与 delete 同一删点，purge 走 ledger.cwd）
 import { purgeSchedulerShard } from '../session/scheduler-shard-purge.js'
 import { parseJsonl } from '../../utils/jsonl.js'
@@ -207,7 +210,23 @@ export class ArchiveService {
    * 搬移 / writeStagingLedger 簿记骨架）——拆分只为单函数分支数受控，步骤顺序与
    * 错误映射逐条不变。
    */
+  /**
+   * 归档入口（DR-1/card-03-2 同构收口）：变更中守卫登记——GUI 侧栏归档（session-message-handler）
+   * 与 agent archive_session 两入口同经本方法，await 窗口（teardownForArchive 杀 pi / 搬移 /
+   * 压缩派发）内 agent send/watch 在存在性门口被拒、claim 零入账。与 delete 同一守卫单例
+   * （并发 archive∥delete 同 id 的门口互斥由 handler 查询守卫承担；同 id 二次 acquire 由
+   * 引用计数对称释放）。执行体见 archiveInner（原 archive 本体，行为不变）。
+   */
   async archive(sessionId: string): Promise<{ sessionId: string }> {
+    sessionMutationGuard.acquire(sessionId)
+    try {
+      return await this.archiveInner(sessionId)
+    } finally {
+      sessionMutationGuard.release(sessionId)
+    }
+  }
+
+  private async archiveInner(sessionId: string): Promise<{ sessionId: string }> {
     // 门 1：生成中拒绝（D13——杀 pi 会丢尾部未落盘 entry）。
     if (this.deps.isGenerating(sessionId)) {
       throw new ArchiveError('archive_generating', `会话正在生成中，无法归档 (sessionId=${sessionId})`)

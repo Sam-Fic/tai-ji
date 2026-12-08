@@ -34,12 +34,14 @@ const STDERR_TAIL_LIMIT = 400;
 export const NOTIFY_LABEL_BUDGET = 200;
 
 /**
- * 压平多行为单行（[\r\n]+ → 单空格）。为什么在本扩展构建点做：通知正文是
+ * 压平多行为单行（行分隔符族 → 单空格）。为什么在本扩展构建点做：通知正文是
  * 「一行一字段」结构，消费方（父 agent）按行读；换行随 label/stderrTail 混入即
  * 伪造结构行（prune card-04-1/04-2）。幂等——对已压平文本再压不变。
+ * DR-8：行分隔符不止 \r\n——U+2028/U+2029（JS LineTerminator）与 NEL(U+0085) 同样
+ * 会在消费侧成行（JSON.stringify 不转义它们），一并压平。
  */
 export function flattenToOneLine(value: string): string {
-	return value.replace(/[\r\n]+/g, " ");
+	return value.replace(/[\r\n\u2028\u2029\u0085]+/g, " ");
 }
 
 /**
@@ -49,7 +51,11 @@ export function flattenToOneLine(value: string): string {
  */
 export function clampNotifyLabel(label: string): string {
 	const flat = flattenToOneLine(label);
-	return flat.length > NOTIFY_LABEL_BUDGET ? `${flat.slice(0, NOTIFY_LABEL_BUDGET)}…` : flat;
+	if (flat.length <= NOTIFY_LABEL_BUDGET) return flat;
+	// DR-8：码点安全截断——按码元 slice 会切开代理对（astral 字符残留孤立代理项再接省略号，
+	// 消费侧渲染成 U+FFFD），Array.from 按码点切再拼，预算按码点数计。
+	const chars = Array.from(flat);
+	return chars.length <= NOTIFY_LABEL_BUDGET ? flat : `${chars.slice(0, NOTIFY_LABEL_BUDGET).join("")}…`;
 }
 
 export interface ManagedNotifyContentParams {

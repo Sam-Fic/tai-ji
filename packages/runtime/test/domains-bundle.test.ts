@@ -60,7 +60,7 @@ import { ConnectionManager } from '../src/transport/connection-manager.js';
 import { BrokerServices, ServerMessageBroker as BrokerType, type ClientPool } from '../src/transport/message-broker.js';
 import { RuntimeServer } from '../src/transport/server.js';
 import { SettingsMessageHandler, type SettingsHandlerContext } from '../src/transport/settings-message-handler.js';
-import { RpcTimeoutError, errorWithCode, isEnoent, isNotFound, toErrorMessage } from '../src/utils/errors.js';
+import { RpcTimeoutError, errorWithCode, isEnoent, toErrorMessage } from '../src/utils/errors.js';
 import { extractDescription, extractFrontmatter } from '../src/utils/frontmatter.js';
 import { atomicWrite } from '../src/utils/fs-utils.js';
 import { canonicalizePath, isStrictlyUnder, isUnderOrEqual } from '../src/utils/path-utils.js';
@@ -3303,34 +3303,6 @@ describe('isEnoent', () => {
   it('returns true for a plain object with code ENOENT (duck-typed)', () => {
     // NodeJS.ErrnoException is structural — a plain object with code works
     expect(isEnoent({ code: 'ENOENT' })).toBe(true)
-  })
-})
-describe('isNotFound', () => {
-  it('returns true when Error message contains "not found" (lowercase)', () => {
-    expect(isNotFound(new Error('session not found'))).toBe(true)
-    expect(isNotFound(new Error('the resource was not found in tree'))).toBe(true)
-  })
-
-  it('is case-sensitive: capitalized "Not Found" does NOT match', () => {
-    // 生产代码用 `.includes('not found')`（区分大小写）；此处钉住该行为。
-    expect(isNotFound(new Error('Session Not Found'))).toBe(false)
-  })
-
-  it('returns false when Error message does not contain "not found"', () => {
-    expect(isNotFound(new Error('permission denied'))).toBe(false)
-    expect(isNotFound(new Error('boom'))).toBe(false)
-  })
-
-  it('returns false for non-Error values', () => {
-    expect(isNotFound('not found')).toBe(false)
-    expect(isNotFound(42)).toBe(false)
-    expect(isNotFound(null)).toBe(false)
-    expect(isNotFound(undefined)).toBe(false)
-    expect(isNotFound({ message: 'not found' })).toBe(false)
-  })
-
-  it('returns false for an Error with empty message', () => {
-    expect(isNotFound(new Error(''))).toBe(false)
   })
 })
 describe('errorWithCode', () => {

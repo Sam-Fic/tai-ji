@@ -226,3 +226,37 @@ describe("card-03-3: archive_io_error 恢复指引——归档状态未知，不
 		expect(d).toContain("sidebar");
 	});
 });
+
+// ══════════════════════════════════════════════════════════════
+// DR-8：压平覆盖全行分隔符族 + 截断码点安全（定向复审 DR-8 回归）
+// ══════════════════════════════════════════════════════════════
+
+describe("DR-8: 压平覆盖 U+2028/U+2029/NEL 行分隔符；截断码点安全不切代理对", () => {
+	it("DR-8: 行分隔符族（U+2028/U+2029/NEL）一并压平（修复前仅 \\r\\n）", () => {
+		expect(flattenToOneLine("a\u2028b\u2029c\u0085d")).toBe("a b c d");
+		expect(flattenToOneLine("x\u2028\u2029y")).toBe("x y"); // 连续分隔符归单空格（幂等族语义）
+		expect(flattenToOneLine("a\r\n\r\nb\nc")).toBe("a b c"); // 原有 \r\n 行为保持
+	});
+
+	it("DR-8: 预算边界落在 astral 字符（代理对）上——完整保留首个 astral，无孤立代理项（修复前 slice 切半代理）", () => {
+		const astral = "𐍈"; // U+10348，UTF-16 代理对（length=2）
+		const label = "x".repeat(NOTIFY_LABEL_BUDGET - 1) + astral.repeat(10);
+		const clamped = clampNotifyLabel(label);
+		expect(clamped.endsWith("…")).toBe(true);
+		// 截断体按码点数 = 200（前 199 个 x + 完整的第一个 astral）
+		expect(Array.from(clamped.slice(0, -1))).toHaveLength(NOTIFY_LABEL_BUDGET);
+		expect(clamped).not.toContain("\uFFFD"); // 无孤立代理项渲染成替换符
+		expect(clamped.startsWith("x".repeat(NOTIFY_LABEL_BUDGET - 1) + astral)).toBe(true);
+	});
+
+	it("DR-8: 端到端——含 U+2028 的 label 进正文后单行且无分隔符残留", () => {
+		const content = buildManagedNotifyContent({
+			label: "a\u2028b",
+			sessionId: "s1",
+			status: "completed",
+		});
+		expect(content.split("\n")).toHaveLength(1);
+		expect(content.includes("\u2028")).toBe(false);
+		expect(content).toContain('Managed session "a b" (s1)');
+	});
+});

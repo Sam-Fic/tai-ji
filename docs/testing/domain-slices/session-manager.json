@@ -15,7 +15,8 @@
     ],
     "runtime": [
       "packages/runtime/src/transport/session-manager-handler.ts",
-      "packages/runtime/src/services/session/notify-claims.ts"
+      "packages/runtime/src/services/session/notify-claims.ts",
+      "packages/runtime/src/services/session/session-mutation-guard.ts"
     ]
   },
   "tests": [
@@ -32,7 +33,9 @@
   "contracts": [
     {
       "carrier": "packages/runtime/src/services/session/notify-claims.ts",
-      "on": ["subagent"],
+      "on": [
+        "subagent"
+      ],
       "note": "通知债权 watch 桥：SETTLEMENT_REASONS 结清词表与 subagent-core run-vocabulary 双处对齐，改债权登记/结清语义需联跑 subagent 域（domain-slicing-analysis §3.2 例证 3）"
     }
   ],

@@ -13,7 +13,7 @@
  */
 import { afterEach } from 'vitest'
 import { describe, expect, it, vi } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionManagerHandler } from '../transport/session-manager-handler.js'
@@ -21,6 +21,8 @@ import type { SessionManagerHandlerOptions } from '../transport/session-manager-
 import { extractSettleOutcomeFor, settleClaimsOnDeath } from '../transport/session-manager-handler.js'
 import { createClaimLedger } from '../services/session/notify-claims.js'
 import type { ClaimLedger, SettleOutcome } from '../services/session/notify-claims.js'
+import { sessionMutationGuard } from '../services/session/session-mutation-guard.js'
+import { ArchiveError } from '../services/archive/archive-service.js'
 import { scanLedgers } from '../services/archive/archive-paths.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import type { ArchiveService } from '../services/archive/archive-service.js'
@@ -84,6 +86,8 @@ function makeMockOptions(overrides: Partial<SessionManagerHandlerOptions> = {}):
 
 afterEach(() => {
   while (spawnedLedgers.length > 0) spawnedLedgers.pop()!.dispose()
+  // DR-1：守卫单例是跨用例共享事实源——断言失败中断未走 finally 时防御性清空，不污染后续用例
+  sessionMutationGuard.resetForTests()
 })
 
 function makeSessionSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -124,13 +128,23 @@ function armSent(ledger: ClaimLedger, parentSid: string, notifyId: string, sessi
 // ─── card-03-2 / card-02-2 / card-03-3：变更中守卫（delete/archive await 窗口）─────────
 
 describe('变更中守卫（card-03-2 / card-02-2 / card-03-3）', () => {
-  /** pending delete 场景：delete 挂在手动 promise 上模拟 destroySession/cascade await 窗口 */
+  /** pending delete 场景：delete 挂在手动 promise 上模拟 destroySession/cascade await 窗口。
+   * DR-1：真装配下守卫 acquire/release 在服务层门面（SessionService.delete 内 try/finally）——
+   * mock 模拟同一行为：delete 被调时 acquire、手动 release 时配对释放（handler 不再自维护登记）。 */
   function makePendingDeleteOptions(): { opts: SessionManagerHandlerOptions; release: () => void } {
     let release: () => void = () => {}
     const opts = makeMockOptions({
       sessionService: makeMockSessionService({
         getSummary: vi.fn().mockImplementation((sid: string) => (sid === 's1' ? makeSessionSummary({ id: 's1' }) : undefined)),
-        delete: vi.fn().mockImplementation(() => new Promise<void>((res) => { release = res })),
+        delete: vi.fn().mockImplementation((sid: string) => {
+          sessionMutationGuard.acquire(sid)
+          return new Promise<void>((res) => {
+            release = () => {
+              sessionMutationGuard.release(sid)
+              res()
+            }
+          })
+        }),
       }),
     })
     return { opts, release: () => release() }
@@ -174,7 +188,16 @@ describe('变更中守卫（card-03-2 / card-02-2 / card-03-3）', () => {
 
   it('card-03-3: 并发 archive∥delete —— 第二个变更型 action 在门口被拒（互斥）', async () => {
     let releaseArchive: () => void = () => {}
-    const archive = vi.fn().mockImplementation(() => new Promise<void>((res) => { releaseArchive = res }))
+    // DR-1：守卫 acquire 在归档执行体（ArchiveService.archive）——mock 模拟同一行为
+    const archive = vi.fn().mockImplementation((sid: string) => {
+      sessionMutationGuard.acquire(sid)
+      return new Promise<void>((res) => {
+        releaseArchive = () => {
+          sessionMutationGuard.release(sid)
+          res()
+        }
+      })
+    })
     const opts = makeMockOptions({
       archiveService: { archive } as unknown as ArchiveService,
       sessionService: makeMockSessionService({
@@ -208,14 +231,19 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     expect(respondAt(opts, 0)).toEqual({ queued: true, willNotify: true })
     // 窗口内目标被删除：死亡收尾（真实链 = delete 死亡处置汇聚点 settleClaimsOnDeath('delete')）
     settleClaimsOnDeath(opts.claims!, 's1', 'delete', handler.watchRespond, () => undefined)
+    // 从未被领取也计入 undeliveredResults（status/list 事实可见；DR-3 语义：此刻 catch-up
+    // 未被领取，事实在册）
+    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(1)
     // 迟到 watch → catch-up 应答真实死亡原因 'deleted'（非 fail-closed 'cancelled' 静默吞通知）
     await handler.handle('req-watch', PARENT, 'watch', { notifyId: VALID_NID })
     expect(respondAt(opts, 1)).toEqual({ reason: 'deleted', sessionId: 's1', deathSeq: 1, fulfillsN: 1 })
-    // 从未被领取也计入 undeliveredResults（status/list 事实可见）
-    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(1)
+    // DR-3：送达成功（respond 成功回执）→ 计数回收——已送达不再计「未送达」，与
+    // undeliveredResults 的 not-yet-delivered 声明一致（原断言在应答后仍期望 1，与新语义冲突，
+    // 随 DR-3 修复同步调整断言时序）
+    expect(opts.claims!.undeliveredCount('s1', PARENT)).toBe(0)
   })
 
-  it('card-08-1: abort 只清发起方自己的 claim——他父债权留给真实死亡收尾结算', async () => {
+  it('card-08-1: abort 只清发起方自己的 claim——他父债权留给真实收尾链结算（DR-11：settle(\'stopped\') 兑现，非死亡处置）', async () => {
     const NID_A = 'sm-12345678-1234-4234-8234-123456789013'
     const NID_B = 'sm-12345678-1234-4234-8234-123456789014'
     const opts = makeMockOptions()
@@ -223,16 +251,18 @@ describe('死亡 catch-up 与 abort 语义（card-03-1 / card-08-1 / card-01-2�
     armSent(opts.claims!, 'parent-a', NID_A, 's1')
     opts.claims!.openWatch('parent-a', NID_A, 'w-a')
     armSent(opts.claims!, 'parent-b', NID_B, 's1') // B 无 watch（工具往返窗口）
-    // A 对共享目标 abort
+    // A 对共享目标 abort（DR-11：abort 只停回合、进程保留——旧测试把它建模成进程死亡、
+    // 锚在死亡收尾链上，不实，已改锚真实兑现链）
     await handler.handle('req-abort', 'parent-a', 'abort', { sessionId: 's1' })
     expect(respondAt(opts, 0)).toEqual({ reason: 'cancelled', sessionId: 's1' }) // 只 A 收 cancelled
     expect(opts.claims!.getClaim('parent-a', NID_A)).toBeUndefined()
     // 关键断言：B 的债权零损伤（第三方 abort 不再静默作废他人承诺）
     expect(opts.claims!.getClaim('parent-b', NID_B)?.state).toBe('injected')
-    // 目标因 abort 死亡 → 真实死亡收尾按真实 cause 兑现 B 的承诺（index 1 = abort 成功回包）
-    settleClaimsOnDeath(opts.claims!, 's1', 'exit', handler.watchRespond, () => undefined)
+    // 真实兑现链（DR-11 回归锚从死亡结算改为真实流程）：agent_settled('stopped') →
+    // settle(X,'stopped') 兑现 B 的承诺 → B 迟到 watch 收快照应答（词形 stopped）
+    opts.claims!.settle('s1', 'stopped')
     await handler.handle('req-watch-b', 'parent-b', 'watch', { notifyId: NID_B })
-    expect(respondAt(opts, 2)).toEqual({ reason: 'exited', sessionId: 's1', deathSeq: 1, fulfillsN: 1 })
+    expect(respondAt(opts, 2)).toEqual({ reason: 'stopped', sessionId: 's1', settleSeq: 1, fulfillsN: 1 })
   })
 
   it('card-01-2: abort 动作失败 → 调用方收错误、债权零损伤（副作用后置，先 abort 后 claims）', async () => {
@@ -411,7 +441,9 @@ describe('账本谓词与输入上界（card-07-5 / card-08-2 / card-06-2）', (
     ledger.arm({ parentSid: PARENT, notifyId: 'n2', kind: 'claim', sessionId: 't2' })
     ledger.orphanByParent(PARENT)
     expect(ledger.undeliveredCountForParent(PARENT)).toBe(2)
-    ledger.clearSession(PARENT) // 父会话被删除
+    // DR-4 收窄：父桶回收只由「父被真删除」触发——settleClaimsOnDeath('delete') 按 cause
+    // 传 reclaimParentBuckets:true；进程终局退出（'exit'）不回收（见 DR-4 用例）。
+    ledger.clearSession(PARENT, { reclaimParentBuckets: true }) // 父会话被删除
     expect(ledger.undeliveredCountForParent(PARENT)).toBe(0)
     expect(ledger.undeliveredCount('t1', PARENT)).toBe(0)
     expect(ledger.undeliveredCount('t2', PARENT)).toBe(0)
@@ -535,5 +567,228 @@ describe('btw 边界与文案映射（card-06-1 / card-01-1 / card-07-2 / card-0
     expect(respondAt(opts, 2)).toEqual({ error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT })
     await handler.handle('r-arch', PARENT, 'archive', { sessionId: 'ghost' })
     expect(respondAt(opts, 3)).toEqual({ error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT })
+  })
+})
+
+// ─── 定向复审 DR-1..DR-8 / DR-11 回归（每条修复一个 test，断言对外可观察行为）────────
+
+describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
+  /** 与真实 extractSessionOutcome 同构的吞错替身（INVAR-tail-7：读错误不抛，返回 null） */
+  const swallowAndNull = (f: string): SettleOutcome => {
+    try {
+      readFileSync(f, 'utf-8')
+    } catch {
+      /* 读失败吞掉 */
+    }
+    return null
+  }
+
+  function ledgerWithClaim(): ClaimLedger {
+    const ledger = createClaimLedger()
+    armSent(ledger, PARENT, VALID_NID, 's1')
+    return ledger
+  }
+
+  it('DR-1: 守卫引用计数嵌套对称释放；GUI 删除窗口（同一事实源）内 agent send 零入账、status 判不存在、并发变更第二者门口互斥', async () => {
+    // 腿a：引用计数嵌套（deleteByCwd 批内与并发单删同 id 二次 acquire → 先完成者不提前解除）
+    sessionMutationGuard.acquire('gx')
+    sessionMutationGuard.acquire('gx')
+    expect(sessionMutationGuard.isMutating('gx')).toBe(true)
+    sessionMutationGuard.release('gx')
+    expect(sessionMutationGuard.isMutating('gx')).toBe(true) // 计数仍 1，窗口未关
+    sessionMutationGuard.release('gx')
+    expect(sessionMutationGuard.isMutating('gx')).toBe(false)
+    // 腿b：GUI 发起的删除窗口（守卫已登记 = GUI session.delete await 中）——handler 查询
+    // 同一守卫单例：send 零入账（DR-1 修复前 GUI 入口不经 handler，窗口内照常过门入账）
+    sessionMutationGuard.acquire('s1')
+    try {
+      const opts = makeMockOptions({
+        sessionService: makeMockSessionService({
+          getSummary: vi.fn().mockImplementation((sid: string) => (sid === 's1' ? makeSessionSummary({ id: 's1' }) : undefined)),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle('r-send', PARENT, 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
+      expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
+      expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零入账（watch 永挂根因关闭）
+      await handler.handle('r-status', PARENT, 'status', { sessionId: 's1' })
+      expect(respondAt(opts, 1)).toEqual({ status: 'not_found', undeliveredResults: 0 })
+      // 并发变更型第二者（agent delete）在门口被拒，执行体不被触碰
+      await handler.handle('r-del', PARENT, 'delete', { sessionId: 's1' })
+      expect(respondAt(opts, 2).error).toBe(TARGET_NOT_FOUND_ERROR)
+      expect(opts.sessionService.delete).not.toHaveBeenCalled()
+    } finally {
+      sessionMutationGuard.release('s1')
+    }
+    expect(sessionMutationGuard.isMutating('s1')).toBe(false) // 窗口关闭后恢复可寻址
+  })
+
+  it('DR-2: settle 前置扩到读链首站 sidecar——sidecar 目录占位（FIFO 同族）绝不进读链', () => {
+    const dir = makeTempDir('dr2')
+    const sessionFile = join(dir, 'session.jsonl')
+    writeFileSync(sessionFile, '{}\n')
+    mkdirSync(`${sessionFile}.meta.json`) // sidecar 被目录占位（FIFO 同族；card-05-3 同款替形）
+    const ledger = ledgerWithClaim()
+    const realRead = vi.fn(() => null)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, realRead)).toBe('error')
+    expect(realRead).not.toHaveBeenCalled() // 读链未进入（readFileSync 对 FIFO 永久阻塞的构造性防线）
+  })
+
+  it('DR-3: 死亡 catch-up 迟到 watch 送达成功 → undelivered 计数回收；失败仍保留（未送达事实不变）', () => {
+    // 成功腿：保留项被成功领取（respond 成功回执）→ 事实从「未送达」变「已送达」，计数回收
+    const okLedger = createClaimLedger()
+    armSent(okLedger, PARENT, VALID_NID, 's1')
+    okLedger.onSessionDeath('s1', 'delete') // 无 watch → catch-up 保留 + undelivered +1
+    expect(okLedger.undeliveredCount('s1', PARENT)).toBe(1)
+    expect(okLedger.onRespond(PARENT, VALID_NID, true)).toBe('deleted')
+    expect(okLedger.undeliveredCount('s1', PARENT)).toBe(0)
+    expect(okLedger.undeliveredCountForParent(PARENT)).toBe(0)
+    // 失败腿：未送达事实保留（发起方可重试 watch，不双计不回收）
+    const failLedger = createClaimLedger()
+    armSent(failLedger, PARENT, VALID_NID, 's1')
+    failLedger.onSessionDeath('s1', 'delete')
+    expect(failLedger.onRespond(PARENT, VALID_NID, false)).toBe('noop')
+    expect(failLedger.undeliveredCount('s1', PARENT)).toBe(1)
+  })
+
+  it('DR-4: 父进程终局退出不回收父键外层桶（孤儿事实保留）；真删除才回收（card-08-2 收窄）', () => {
+    const ledger = createClaimLedger()
+    ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
+    // 组合根 exit 事件序：orphanByParent(P)（孤儿事实入账）→ 终局发声 → clearSession(P)
+    ledger.orphanByParent(PARENT)
+    expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
+    // exit 形态（不传 reclaim）：修复前此处把刚入账的孤儿事实清零（记录在册计数归零）
+    ledger.clearSession(PARENT)
+    expect(ledger.undeliveredCount('t1', PARENT)).toBe(1)
+    expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
+    // 父真删除（delete 处置，reclaim）→ 桶回收（card-08-2 本意保持）
+    ledger.clearSession(PARENT, { reclaimParentBuckets: true })
+    expect(ledger.undeliveredCount('t1', PARENT)).toBe(0)
+    expect(ledger.undeliveredCountForParent(PARENT)).toBe(0)
+  })
+
+  it('DR-5: 可读但损坏的依据（截断尾行）→ 显式失败；合法尾行与空文件仍 completed（既有口径不扩）', () => {
+    const dir = makeTempDir('dr5')
+    const sessionFile = join(dir, 'session.jsonl')
+    const ledger = ledgerWithClaim()
+    // 截断尾行（崩溃半写）：可读、无完整 session_end → 修复前 completed（谎报回合完成），现在显式失败
+    writeFileSync(sessionFile, '{"type":"user"}\n{"type":"assistant","tex')
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, swallowAndNull)).toBe('error')
+    // 合法尾行（无 session_end 记录）→ null → completed（口径不变，不扩语义）
+    writeFileSync(sessionFile, '{"type":"user"}\n{"type":"assistant"}\n')
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, swallowAndNull)).toBe(null)
+    // 空文件（零消息）→ 无非空行 → 校验通过 → null（可读无依据仍 completed）
+    writeFileSync(sessionFile, '')
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, swallowAndNull)).toBe(null)
+    // 超长单行（> 64KB 窗口）：行首不在窗口内 → 扩窗重读，不误报损坏
+    const bigLine = JSON.stringify({ type: 'big', text: 'y'.repeat(200 * 1024) })
+    writeFileSync(sessionFile, `${bigLine}\n`)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile }, swallowAndNull)).toBe(null)
+  })
+
+  it('DR-6: symlink→常规 JSONL 照常 settle；坏链接 = 无依据正常路径；链接到目录仍拦；symlink 归档根与簿记照常可读', async () => {
+    const dir = makeTempDir('dr6')
+    const ledger = ledgerWithClaim()
+    // 腿1：链接到常规 JSONL 的 session 文件——修复前 lstat 判非文件每回合误报 failed，现在照常 null
+    const real = join(dir, 'real.jsonl')
+    writeFileSync(real, '{}\n')
+    const link = join(dir, 'linked.jsonl')
+    symlinkSync(real, link)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: link }, swallowAndNull)).toBe(null)
+    // 腿2：坏链接（stat ENOENT）= 无依据正常路径（completed），不谎报失败
+    const broken = join(dir, 'broken.jsonl')
+    symlinkSync(join(dir, 'missing-target'), broken)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: broken }, swallowAndNull)).toBe(null)
+    // 腿3：链接到目录（非常规目标）仍被 stat 捕获 → 显式失败（FIFO 语义不变）
+    const dirTarget = join(dir, 'dir-target')
+    mkdirSync(dirTarget)
+    const linkToDir = join(dir, 'link-to-dir.jsonl')
+    symlinkSync(dirTarget, linkToDir)
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: linkToDir }, swallowAndNull)).toBe('error')
+    // 腿5：主文件 ENOENT（pi 首次 flush 前未落盘）= 无依据正常路径 → null（不误报 failed）
+    expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: join(dir, 'never-flushed.jsonl') }, swallowAndNull)).toBe(null)
+    // 腿4：symlink 归档根 → 目录照常放行（修复前 lstat 判非目录误报 not readable）；
+    // symlink 簿记（→ 常规文件）照常进扫描列表
+    const root = join(dir, 'real-archive-root')
+    mkdirSync(join(root, 'bucket'), { recursive: true })
+    writeFileSync(
+      join(root, 'bucket', 'x.archive.json'),
+      JSON.stringify({ sessionId: 'a1', name: 'n', originalFile: 'x.jsonl', cwd: '/w', archivedAt: new Date().toISOString(), rawBytes: 0, status: 'staging', summary: null }),
+    )
+    const linkedRoot = join(dir, 'linked-archive-root')
+    symlinkSync(root, linkedRoot)
+    const listArchiveEntries = vi.fn().mockReturnValue([])
+    const opts = makeMockOptions({
+      archiveService: { archiveRoot: linkedRoot, listArchiveEntries } as unknown as ArchiveService,
+      sessionService: makeMockSessionService({ listPersistedSessions: vi.fn().mockReturnValue([]) }),
+    })
+    const handler = new SessionManagerHandler(opts)
+    await handler.handle('r-list', PARENT, 'list', { includeArchived: true })
+    expect(respondAt(opts).error).toBeUndefined() // 不再误报 archive storage root is not readable
+    expect(listArchiveEntries).toHaveBeenCalled()
+    const warn = vi.fn()
+    expect(scanLedgers(linkedRoot, warn).length).toBe(1) // symlink 簿记照常扫描
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('DR-7: ArchiveError（message 含 not found 子串）只透传 code 不改写；非内核词形不误映射；内核精确词形仍映射 + re-list hint', async () => {
+    // 腿1：archive 抛 ArchiveError（路径含 "not found" 子串）——修复前被通用映射改写成
+    // target session not found + re-list hint 而 code 仍是 archive_io_error（自相矛盾回包）
+    const archive = vi.fn().mockRejectedValue(new ArchiveError('archive_io_error', '归档搬移失败: /data/not found dir/x.jsonl (EACCES)'))
+    const opts = makeMockOptions({
+      archiveService: { archive } as unknown as ArchiveService,
+      sessionService: makeMockSessionService({
+        getSummary: vi.fn().mockImplementation((sid: string) => (sid === 's1' ? makeSessionSummary({ id: 's1' }) : undefined)),
+      }),
+    })
+    const handler = new SessionManagerHandler(opts)
+    await handler.handle('r-arch', PARENT, 'archive', { sessionId: 's1' })
+    const resp = respondAt(opts)
+    expect(resp.code).toBe('archive_io_error')
+    expect(resp.error).not.toBe(TARGET_NOT_FOUND_ERROR) // 原文保留，不被改写
+    expect(resp.hint).toBeUndefined() // 不误导 re-list
+    // 腿2：send 抛非内核词形（"Model not found:"）→ 原文透传 + unreachable hint（不误导 re-list）
+    const opts2 = makeMockOptions({
+      delivery: makeMockDelivery({
+        getOrCreateDelivery: vi.fn().mockReturnValue({
+          sendChecked: vi.fn().mockRejectedValue(new Error('Model not found: p/m')),
+          send: vi.fn(),
+          flush: vi.fn(),
+          depth: vi.fn().mockReturnValue(0),
+          dispose: vi.fn(),
+        }),
+      }),
+    })
+    const handler2 = new SessionManagerHandler(opts2)
+    await handler2.handle('r-send', PARENT, 'send', { sessionId: 's1', prompt: 'x' })
+    const resp2 = respondAt(opts2)
+    expect(resp2.error).toBe('Model not found: p/m')
+    expect(resp2.hint).not.toBe(TARGET_NOT_FOUND_HINT)
+    // 腿3：内核精确词形（lifecycle delete scanned 抛点）仍映射 + re-list hint（card-01-1 行为保持）
+    const opts3 = makeMockOptions({
+      sessionService: makeMockSessionService({
+        getSummary: vi.fn().mockImplementation((sid: string) => (sid === 's1' ? makeSessionSummary({ id: 's1' }) : undefined)),
+        delete: vi.fn().mockRejectedValue(new Error('Session s1 not found')),
+      }),
+    })
+    const handler3 = new SessionManagerHandler(opts3)
+    await handler3.handle('r-del', PARENT, 'delete', { sessionId: 's1' })
+    expect(respondAt(opts3).error).toBe(TARGET_NOT_FOUND_ERROR)
+    expect(respondAt(opts3).hint).toBe(TARGET_NOT_FOUND_HINT)
+  })
+
+  it('DR-11: abort 不产生死亡词形——他父 watch 应答 stopped（真实链：agent_settled → settle）', async () => {
+    const NID_B = 'sm-12345678-1234-4234-8234-123456789014'
+    const opts = makeMockOptions()
+    const handler = new SessionManagerHandler(opts)
+    armSent(opts.claims!, 'parent-b', NID_B, 's1')
+    // 他父发起的 abort（DR-11：只停回合、进程保留——旧注释把它建模成进程死亡，不实）
+    await handler.handle('req-abort', 'parent-a', 'abort', { sessionId: 's1' })
+    // 真实兑现链：agent_settled('stopped') → settle(X,'stopped')；无死亡事件
+    opts.claims!.settle('s1', 'stopped')
+    await handler.handle('req-watch', 'parent-b', 'watch', { notifyId: NID_B })
+    const payload = respondAt(opts, 1)
+    expect(payload.reason).toBe('stopped') // 非 exited/deleted（死亡词形不出现）
+    expect(payload.deathSeq).toBeUndefined()
   })
 })
