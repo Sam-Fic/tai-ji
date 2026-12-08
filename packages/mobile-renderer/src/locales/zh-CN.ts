@@ -228,6 +228,7 @@ export default {
       permissionApproved: '已允许本次权限请求',
       permissionDenied: '已拒绝本次权限请求',
       subagentStopped: '已停止子代理 {name}',
+      appendFailed: '动作通知保存失败',
     },
     activity: {
       turnTitle: '当前回合',

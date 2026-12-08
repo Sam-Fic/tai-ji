@@ -25,7 +25,7 @@
  */
 import type {
   QuotaPreset,
-  Message, ModelInfo, ServerMessage, ServerMessageMap, ServerMessageUnion, SessionSummary, SessionGroup, ProviderInfo, BuiltinProviderTemplate,
+  Message, ModelInfo, ServerMessageMap, ServerMessageUnion, SessionSummary, SessionGroup, ProviderInfo, BuiltinProviderTemplate,
   BashDispatchReceipt,
   SkillInfo, AgentInfo, PluginInfo, SetProviderData,
   PluginUiSnapshotPayload,
@@ -70,7 +70,7 @@ import type {
   ExtensionUpgradeResult,
   ProviderInstancesCorruption,
 } from '@taiji/shared'
-import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT } from '@taiji/shared'
+import { recommendedExtensions, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, DEFAULT_PRESETS, DELIVERY_PREVIEW_MAX_CHARS, QUOTA_PRESETS, RETRY_RULES_BASELINE, QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT, nextNoticeKey } from '@taiji/shared'
 import { createSession, fixtureMessages, fixtureSessions, e2eTestSession } from './data'
 import { fixtureProviders, fixtureSkills, fixtureAgents, fixtureExtensions, toCandidate } from './settings-data'
 import { MOCK_MODELS, mockModelToInfo, FILE_CANDIDATES } from './composer-data'
@@ -976,16 +976,44 @@ const sessionImpl = {
   /**
    * Mock subscribe（runtime-message-bus wave:renderer-subscribe）：与 real session.subscribe 同接口。
    * mock 模式无真实 bus ring，返回空 snapshot + stateSnapshot + lastSeq=0（无历史可回放）。
+   * [chat-log filelog] 快照元数据显式补齐（托管定稿，同 getHistory）：watermark 0 /
+   * inflight 空、entries 空数组——real reply 的日志侧字段在 mock 下有确定值，消费方
+   * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
-  async subscribe(_sessionId: string, _fromSeq?: number): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean }> {
+  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
-    return { snapshot: [], stateSnapshot: [], lastSeq: 0 }
+    return { snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
+  },
+
+  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+    await sleep(TIMING.ack)
+    return {
+      snapshot: [],
+      stateSnapshot: [],
+      lastSeq: 0,
+      entries: [],
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
   },
 
   /** Mock unsubscribe（对称 subscribe，ack 型 stub resolve 即可） */
   async unsubscribe(_sessionId: string): Promise<void> {
     await sleep(TIMING.ack)
+  },
+
+  /**
+   * [chat-log conflation-ack] Mock client.ack（fire-and-forget stub）。
+   *
+   * mock 模式没有 runtime 出站层可回报——ack 的语义（消费方把已应用水位告诉 runtime）在 mock
+   * 下无接收方，故为 no-op。签名与 real 域全等（G4 锚定 SessionDomain）。
+   */
+  ackWatermark(_sessionId: string, _watermark: number): boolean {
+    return true
   },
 
   // ── wave:runtime-patch ipc-converge-a3 W2：业务持久化写 stub（与 real domain 同接口）──
@@ -1005,9 +1033,10 @@ const sessionImpl = {
     await sleep(TIMING.ack)
     return { path: payload.fromPath }
   },
-  /** Mock writeSegments：ack 型 stub resolve（void）。 */
-  async writeSegments(_payload: { sessionId: string; entry: import('@taiji/shared').SegmentsMetadataEntry }): Promise<void> {
+  /** Mock writeSegments：ack 型 stub（无淘汰 = 空回执，与 protocol 回执形状同构 [prune RV2-12]）。 */
+  async writeSegments(_payload: { sessionId: string; entry: import('@taiji/shared').SegmentsMetadataEntry }): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
     await sleep(TIMING.ack)
+    return {}
   },
   // ── 导入会话（import-session U5 → sess-session-import u-foundation 多源扩展；与
   //     real domain 同接口，门面三元要求两侧同构；r1-S19：payload 类型 import shared
@@ -1128,11 +1157,21 @@ const chatImpl = {
    * （truncated=false，loadedTurns 数 fixture user 消息）。query 游标参数 mock 不模拟翻页
    * （fixture 无窗口概念，恒返回全量——与 truncated=false 一致）；类型引 real 域 HistoryQuery
    *（G4 锚定，杜绝内联形状漂移）。
+   *
+   * [chat-log filelog] 快照元数据显式补齐（托管定稿）：watermark 0 + inflight 空。
+   * 字段显式给出而非缺省，让 mock 与 real 的 reply 形状逐字段对齐。
    */
   async getHistory(sessionId: string, _query?: realChatDomain.HistoryQuery): Promise<realChatDomain.HistoryResult> {
     await sleep(TIMING.ack)
     const messages = (fixtureMessages[sessionId] ?? []).map((m) => ({ ...m }))
-    return { messages, truncated: false, loadedTurns: messages.filter((m) => m.role === 'user').length, totalTurnsEstimate: messages.filter((m) => m.role === 'user').length }
+    return {
+      messages,
+      truncated: false,
+      loadedTurns: messages.filter((m) => m.role === 'user').length,
+      totalTurnsEstimate: messages.filter((m) => m.role === 'user').length,
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+    }
   },
 
   /**
@@ -1226,6 +1265,16 @@ const chatImpl = {
       type: 'message.bashAborted',
       payload: { sessionId, timestamp: Date.now() },
     })
+  },
+
+  /**
+   * [chat-log perf-batch P4] body.subscribe mock：mock 无 runtime 日志，按「块不在场」回
+   * （closed: true + 空 text）——与 runtime 对未种子化 session 的回包同形，调用方按本地
+   * 已有正文呈现。
+   */
+  async subscribeBody(_sessionId: string, _key: string, _contentIndex: number): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }> {
+    await sleep(TIMING.ack)
+    return { from: 0, text: '', closed: true, type: 'thinking' }
   },
 
   /**
@@ -1367,6 +1416,15 @@ const chatImpl = {
   // [u5a/MF-1-8 退役] `steer` / `followUp` mock 镜像已删除（连同其 queue_update 镜像链，见上方注）：
   // u3b 统一 submit 化后 core 编排零调用，u3c 后队列区数据源 = session.delivery 帧，本链
   // 无任何消费方。协议侧 message.steer / message.follow_up 条目已随 runtime 通路删除同批退役。
+
+  async appendNotice(sessionId: string, text: string): Promise<ServerMessageMap['notice.append']> {
+    const key = nextNoticeKey()
+    pushSession(sessionId, {
+      type: 'message.notice',
+      payload: { sessionId, key, kind: 'mobile-action', text, afterOrdinal: 0 },
+    })
+    return { sessionId, key, afterOrdinal: 0 }
+  },
 
   streamSubscribe(sessionId: string, handler: (msg: ServerMessageUnion) => void): () => void {
     let set = streamHandlers.get(sessionId)

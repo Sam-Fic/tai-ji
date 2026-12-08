@@ -51,6 +51,7 @@ import type { SessionDeliveryRegistry, DeliverySubmitResult } from './session-de
 import type { DeliveryIntent } from '@zhushanwen/session-delivery'
 import type { SendPromptReason } from '@taiji/shared'
 import { BashDispatcher, type InternalBashDispatchReceipt } from './bash-dispatcher.js'
+import { userKeyRegistry } from './user-key-registry.js'
 
 /**
  * abort 发起方分型（U2 修复）：userStopped 拦截链复用 abort 完整链时区分「用户操作」
@@ -338,6 +339,7 @@ export class MessageDispatcher {
       ...(opts.clientUuid !== undefined && { clientUuid: opts.clientUuid }),
       ...(opts.intent !== undefined && { intent: opts.intent }),
     })
+    userKeyRegistry.register(sessionId, content, result.clientUuid)
     console.log(
       `[message-dispatcher] submitted to delivery kernel: sid=${sessionId}, id=${result.clientUuid}, lane=${result.lane}, state=${result.state}`,
     )

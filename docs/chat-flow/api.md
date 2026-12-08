@@ -22,13 +22,10 @@
 
 | 挂点 | 位置 | 形态 |
 |---|---|---|
-| pi 扩展监听 | `extensions/taiji/host-internals/src/` | `pi.on('model_select', …)`（事件由 pi `setModel` 在模型真实变化时发出，携带 model / previousModel / source） |
-| 扩展 → runtime 信号 | 同上 | `pi.sendMessage({ customType: 'taiji:model-select', display: false, details: { provider, modelId, previousProvider, previousModelId, source } }, { triggerTurn: false })`（沿用压缩落盘信号同款通道） |
-| runtime 分诊 | `packages/runtime/src/services/session/event-interpreter.ts` | customType + details 双判据 → 广播 WS 帧 `message.modelSwitch`（带切换前模型；模型 id 为空不广播） |
-| WS 帧契约 | `packages/shared/src/protocol.ts` | `'message.modelSwitch': { sessionId, provider?, modelId, previousProvider?, previousModelId?, timestamp }`。previous* 供前端在没有会话基线时补基线 |
-| 前端合成 entry | `packages/core/src/domain/chat/effects/registry.ts` | 按帧构造合成 `model_change` entry（id `ms-<uuid>`）。切换行的派生依赖「上一生效模型」，不走「空 state 派生」的入流骨架：handler 经 `ctx.getLastModel`（`effect-types.ts`，实现在 `store.getLastModel`）读权威 state 的模型基线，缺且帧带切换前模型时先喂一条基线 entry；权威 state 与渲染列表用同一基线、同一 reducer 派生 |
+| pi 扩展监听 / 扩展 → runtime 信号 / runtime 分诊 / WS 帧契约 / 前端合成 entry（**已退役**） | — | 原 `model_select` 实时通道（host-internals `pi.on('model_select', …)` → `taiji:model-select` custom message → `message.modelSwitch` WS 帧 → 前端合成 `model_change` entry）已整体退役：唯一事实源 = pi 落盘的 `model_change` entry（`setModel` / cycle 与 `_recordSelection` 两个写点），无扩展转发、无 RPC 事件。现行通路见「尾读确认」与「历史回放」两行，及 `docs/architecture/data-source-registry.md` #7 ⑫ |
+| 尾读确认 | `packages/runtime/src/services/session/tail-reader.ts`、`packages/runtime/src/services/session/tail-reader-snapshot.ts` | `model_change` 行无 live 配对，尾读器直接发 `message.entry_appended{entry}` 确认（`emitConfirmation`）；快照装配 `buildSnapshotMessages` 以 `replayEntries` 把窗口内 entry 喂同一 reducer——切换行在确认到达时即出现 |
 | core 派生 | `packages/core/src/domain/chat/apply-entry.ts` | `model_change` case：会话首条记录只记基线；与上一生效模型相同的记录不出行；真实变化 → `modelSwitch` 系统消息 |
-| 历史回放 | `packages/runtime/src/infra/pi/session-entry-mapper.ts`、`message-converter.ts` | `mapSessionEntries` 把 pi 落盘的 `model_change` 映射成 wire 伪角色 `{ role: 'modelChange', provider, modelId, timestamp }`；`liftHistoryToEntries` 把它还原成专用 `model_change` entry（与实时合成的是同一种 entry） |
+| 历史回放 | `packages/runtime/src/infra/pi/session-entry-mapper.ts`、`message-converter.ts` | `mapSessionEntries` 把 pi 落盘的 `model_change` 映射成 wire 伪角色 `{ role: 'modelChange', provider, modelId, timestamp }`；`liftHistoryToEntries` 把它还原成专用 `model_change` entry（与尾读确认路径携带的是同一种 entry） |
 | 历史窗口的模型基线 | `packages/runtime/src/services/session-history.ts` | `convertWindowEntries(entries, store, segments?, orphans?, windowSource?)`：`windowSource = { filePath, endOffset? }`。窗口不含文件头且含 `model_change` 时，以窗口起点处的生效模型前插一条基线伪消息（不产消息，只让 reducer 有上一模型可比）；其余情况不读文件 |
 | 窗口基线查找 | `packages/runtime/src/infra/pi/session-model-tail-read.ts` | `findModelChangeBaselineBefore(filePath, fromParentId, endOffset?)`：读 `[0, endOffset)` 建 id → 父节点映射，从 `fromParentId`（窗口第一条 entry 的真实父亲）沿父链回溯，取链上最近一条 `model_change`。被撤子树里的记录不在链上。文件不变且起点不变时命中进程内缓存（上限 16 条） |
 | 逆读终点 | `packages/runtime/src/utils/history-reverse-read.ts` | `forEachReversedLineChunk(filePath, { endOffset }, visit)`：只向前读 `[0, endOffset)`；endOffset 须落在行首 |

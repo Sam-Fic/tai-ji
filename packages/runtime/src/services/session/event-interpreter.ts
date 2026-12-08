@@ -25,6 +25,8 @@
  *     + disposed 销毁短路（登记方向 ②）
  *   - event-interpreter-compaction.ts：CompactionNotifier——compaction 双事件到 WS 帧 +
  *     副作用回调的纯同步编排（无内部状态，不牵动主循环时序，评估为低风险）
+ *   - event-interpreter-file-changes.ts：FileChangesEmissionState——file_changes 发射状态
+ *     （宿主锚 / 内容签名去重 / 迟到守卫日志），不持 diffChain（帧序三件套仍在主类）
  * 保留在本类：file_changes 帧序三件套（diffChain/turnGen/turnFinalizing 与 turn-start/end、
  * tool-call hook 链交织，抽取牵动主循环时序）、session-manager 路由（单 case 5 行透传，
  * 不构成独立变化原因量）、occupancy 原语与 UserStoppedGate（多模块共享原语/门面，非本类私有域）。
@@ -43,9 +45,15 @@ import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
 import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
-import { CompactionNotifier, pickCompactionEntryForSignal } from './event-interpreter-compaction.js'
+import { CompactionNotifier } from './event-interpreter-compaction.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
+import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
+// [chat-log T-b1] 内容块全量体簿记（块闭合记录帧的来源，抽取自本文件）
+import { BlockTextTracker } from './event-interpreter-block-tracker.js'
+// [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
+import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
+import { attachLiveUserKey, userKeyRegistry, type UserKeyRegistry } from './user-key-registry.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -54,9 +62,6 @@ import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/exten
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）；smart-context 落盘信号
 // 词表与 details 判读同源（C1 分界行实时化，扩展写侧同源消费）
 import {
-  MODEL_SELECT_CUSTOM_TYPE,
-  parseCompactionPersistSignal,
-  SMART_CONTEXT_NOTICE_CUSTOM_TYPE,
   SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
   WORKFLOW_RESULT_CUSTOM_TYPE,
 } from '@zhushanwen/extension-protocol'
@@ -406,6 +411,12 @@ export interface EventInterpreterOptions {
   cwd?: string
   /** WS 帧发送。 */
   send: (msg: ServerMessage) => void
+  /** user message_end 的 clientUuid 摘要队列；缺省用组合根共享实例。 */
+  userKeys?: UserKeyRegistry
+  /** 转发前钩子：message_end 在此完成尾读配对，其余帧用于在途观测。 */
+  beforeForward?: (msg: ServerMessage) => ServerMessage
+  /** 本拍翻译事件全部处理后的尾读触发点；同步执行，无定时器。 */
+  afterChatTick?: () => void
   /** file_changes diff 引擎（port，组合根注入 infra 实现，采集经 GitStateService 异步）。 */
   fileChangeDiff?: IFileChangeDiff
   /** plugin hook 执行（onBeforeToolCall/onAfterToolResult/onPiEvent）。组合根注入 pluginService.executeHooks。 */
@@ -414,8 +425,7 @@ export interface EventInterpreterOptions {
   onContextUpdate?: (sessionId: string, data: { inputTokens: number; totalTokens: number }) => void
   /**
    * 压缩事实点的上下文估算登记（组合根注入 sessionService.applyCompactionContextEstimate）。
-   * 两路汇聚：compaction_end 成功的 estimatedTokensAfter（CompactionNotifier）/
-   * smart-context 后台落盘信号的 tokensAfter（handleCompactionPersistSignal）。压缩后无新
+   * 两路汇聚：compaction_end 成功的 estimatedTokensAfter（CompactionNotifier）。压缩后无新
    * turn 窗口内 context.update 服务该估算值而非无值占位帧（前端「已用 0」根因修复）。
    */
   onCompactionContextEstimate?: (sessionId: string, estimatedTokens: number) => void
@@ -552,16 +562,6 @@ export interface EventInterpreterOptions {
    * taiji flush 的 live 入流位置与落盘位置一致（级联末）。
    */
   onAgentSettled?: (sessionId: string) => void
-  /**
-   * C1（feat-compaction-closure 分界行实时化）：get_entries 全量 entry 拉取回调（组合根注入
-   * pm.getClient(sessionId)?.getEntries()）。smart-context 落盘信号（customStart 帧的
-   * customType + details.source 双判据命中）到达时，经本通道取该 compaction entry 合成
-   * message.compactionSummary 帧（后台压缩按设计不伪造 pi 事件，分界行的 live 帧经此补发，
-   * 字段口径与 compaction_end 通路一致）。延迟解析 client：interpreter 在
-   * session 创建时构造，client 可能尚未 spawn；未注入 / client 未就绪 / 拉取失败 → 降级
-   * 不发帧（warn 留痕），重开会话仍可见分界行（reload 通路无依赖）。
-   */
-  getPiEntries?: () => Promise<readonly unknown[] | undefined>
 }
 
 /** 可能改文件的工具（baseline diff 触发判定，与原 event-adapter 一致）。 */
@@ -585,6 +585,7 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
   'turn-start': true,
   'tool-call-start': true,
   'tool-call-index': true,
+  'block-end': true,
   'tool-call-end': true,
   'turn-end': true,
   'turn-usage': true,
@@ -614,6 +615,8 @@ function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
 export class EventInterpreter {
   /** 当前 assistant message 的 id（message_start 设置，file_changes 挂载目标，跨事件保持） */
   private currentMessageId: string | undefined
+  /** [chat-log filelog F-R3] 变更集卡的宿主锚 + 内容签名去重（状态与日志单源见协作对象）。 */
+  private readonly fileChanges = new FileChangesEmissionState()
   /** 本 turn write 工具写入的 content（untracked 行数回退用，message_start 重置换新）。 */
   private writeContents: Map<string, string> = new Map()
   /**
@@ -639,6 +642,11 @@ export class EventInterpreter {
    * 前端按 contentIndex 有序插入 contentBlocks（§11 检查点 3 两条路径顺序语义统一）。
    */
   private toolCallContentIndex: Map<string, number> = new Map()
+  /**
+   * [chat-log T-b1] 内容块 delta 累积与闭合查找（message.block_end 记录帧的全量体来源）；
+   * 形态与零定时器约束见该模块头注释。turn-start 随 currentMessageId 换代。
+   */
+  private readonly blockTracker = new BlockTextTracker()
 
   /**
    * 会话销毁清理（组合根经 EventAdapter.detach 转调）：清在途 settling 延迟 timer + 置
@@ -666,6 +674,10 @@ export class EventInterpreter {
       onTraceSync: opts.onTraceSync,
       onContextRewritten: () => opts.onCompactionContextRewritten?.(sessionId),
     })
+  }
+
+  private send(frame: ServerMessage): void {
+    this.opts.send(this.opts.beforeForward?.(frame) ?? frame)
   }
 
   /**
@@ -699,7 +711,22 @@ export class EventInterpreter {
           const t = ev.message.type
           if ((t === 'message.text_delta' || t === 'message.thinking_delta')
             && !('customType' in (ev.message.payload ?? {}))) {
-            this.opts.send(ev.message)
+            // [chat-log T-b1] 块 delta 累积（message.block_end 记录帧的全量体来源）必须落在
+            // 快速路径上——否则高频 delta 绕过 handle，块闭合时拿不到全量体。
+            // [chat-log perf-batch] 累积的返回值是该 delta 的块内绝对偏移锚（key + from），
+            // 写进帧 payload：legacy 逐条帧由此获得偏移锚（F-2026-11-30-1），批帧的 from
+            // 也由同一簿记推导（bus 侧 toPendingDelta 直读）。
+            const anchor = this.blockTracker.accumulate(
+              t === 'message.text_delta' ? 'text' : 'thinking',
+              (ev.message.payload as { contentIndex?: unknown }).contentIndex as number | undefined,
+              (ev.message.payload as { delta?: unknown }).delta as string,
+            )
+            if (anchor !== undefined) {
+              const payload = ev.message.payload as Record<string, unknown>
+              payload['key'] = anchor.key
+              payload['from'] = anchor.from
+            }
+            this.send(ev.message)
             continue
           }
         }
@@ -708,6 +735,7 @@ export class EventInterpreter {
         this.handleIsolatedEventError(ev, err)
       }
     }
+    this.opts.afterChatTick?.()
   }
 
   /**
@@ -782,6 +810,9 @@ export class EventInterpreter {
         // 缓存 toolCall 产出顺序锚点（pi toolcall_start），tool-call-start 到达时附到 WS 帧
         this.toolCallContentIndex.set(ev.toolCallId, ev.contentIndex)
         return
+      case 'block-end':
+        this.handleBlockEnd(ev)
+        return
       case 'tool-call-end':
         void this.handleToolCallEnd(ev)
         return
@@ -805,34 +836,48 @@ export class EventInterpreter {
     )
   }
 
+  // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
+  // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
+  // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
+  // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
+  // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
+  private annotateMessageEndPayload(message: ServerMessage): void {
+    const anchorPayload = message.payload as { entry?: unknown; messageId?: string; key?: string }
+    const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
+    if (anchorEntry?.message?.role === 'user') {
+      attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
+    }
+    if (anchorEntry?.message?.role !== 'assistant' || this.currentMessageId === undefined) return
+    anchorPayload.messageId = this.currentMessageId
+    // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
+    // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键）。翻译层若把其它
+    // 身份塞进 key 会让尾读器配对簿记（openStartOrder 与 InflightTracker）看不到该
+    // 消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空。
+    // 本行按契约把 key 改回 live key。
+    if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
+      anchorPayload.key = this.currentMessageId
+    }
+  }
+
+  private notifyMessageEndHook(message: ServerMessage): void {
+    const endPayload = message.payload as { entry?: unknown } | undefined
+    this.opts.executeHooks?.('onPiEvent', { event: 'message_end', entry: endPayload?.entry }).catch(() => {})
+  }
+
   /** 对话内容流事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleConversationEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
       case 'noop':
         return true
       case 'message':
-        // [chat-flow-consistency D3 定位升级] assistant 帧附加 messageId——必须在 send 之前
-        // 改写 payload（后写则帧已发出、前端收不到锚点）。翻译层同步附加：message 帧无 hook
-        // 延迟、捕获时机无竞态；currentMessageId = message_start 翻译产物（assistantTurnStart
-        // 的 a-uuid），与前端 live 气泡 id 同一 id 空间——前端定稿重建 / textFinalized 定位
-        // 升级为「id 锚定优先、位置兜底」。user/toolResult/custom 帧不带。
-        if (ev.message.type === 'message.message_end') {
-          const anchorPayload = ev.message.payload as { entry?: unknown; messageId?: string }
-          const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown } } | undefined
-          if (anchorEntry?.message?.role === 'assistant' && this.currentMessageId !== undefined) {
-            anchorPayload.messageId = this.currentMessageId
-          }
-        }
-        this.opts.send(ev.message)
+        if (ev.message.type === 'message.message_end') this.annotateMessageEndPayload(ev.message)
+        this.send(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
         // 观测登记点——bridge 转发链退役后插件事件感知唯一通路 = 本 stdout 触发点族
         //（agent_start/tool_execution_*/agent_end 既有 + 本次补 message_end/turn_end）。
         // message_end 是同形剔除词（pi-protocol PiEventNameHomoglyphExempt），字面量直写不违规
         //（U4 同文件协调声明口径）；载荷 = 帧携带的 entry（持久化锚定载体，与 reload 同构）。
-        if (ev.message.type === 'message.message_end') {
-          const endPayload = ev.message.payload as { entry?: unknown } | undefined
-          this.opts.executeHooks?.('onPiEvent', { event: 'message_end', entry: endPayload?.entry }).catch(() => {})
-        }
+        if (ev.message.type === 'message.message_end') this.notifyMessageEndHook(ev.message)
         // composer-gen-stats（genstats-speed-llm-window D1/D2）：assistant message_end 帧 =
         // LLM 请求窗口关闭点（先于工具执行到达，pi 语义 P1）→ 结算窗口时长（role 检查与
         // payload 防御提取在协作对象内）。委托原样保留转发后的调用位置——关闭时点语义不变。
@@ -841,14 +886,10 @@ export class EventInterpreter {
         this.handleSubagentBgNotify(ev.message)
         // workflow-result（run 完成）：广播 session.workflows 增量信号
         this.handleWorkflowResult(ev.message)
-        // smart-context 落盘信号（C1）：命中后取 compaction entry 合成对话流分界行帧
-        this.handleCompactionPersistSignal(ev.message)
-        // 模型切换信号（chat-flow-v2 msw-live）：命中后广播 message.modelSwitch 帧
-        this.handleModelSelectSignal(ev.message)
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
-        this.opts.send({
+        this.send({
           type: 'subagent.stream_delta' as ServerMessageType,
           payload: { sessionId: ev.sessionId, recordId: ev.recordId, lines: ev.lines },
         })
@@ -862,6 +903,26 @@ export class EventInterpreter {
       default:
         return false
     }
+  }
+
+  /**
+   * [chat-log T-b1] 内容块闭合 → message.block_end 记录帧（api.md「协议帧」表：块闭合
+   * 全量体，W 定义里的权威记录之一）。全量体取自本回合 delta 累积；无归属消息 / 无累积
+   * 文本时丢弃该记录帧（不产空块闭合——消费方按块长度门控，空闭合无信息量）。
+   */
+  private handleBlockEnd(ev: PiTranslatedEvent & { kind: 'block-end' }): void {
+    const closed = this.blockTracker.close(ev.blockType, ev.contentIndex)
+    if (closed === null) return
+    this.send({
+      type: 'message.block_end',
+      payload: {
+        sessionId: this.sessionId,
+        key: this.blockTracker.owner,
+        contentIndex: closed.contentIndex,
+        type: ev.blockType,
+        text: closed.text,
+      },
+    })
   }
 
   /** turn 生命周期事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
@@ -884,6 +945,8 @@ export class EventInterpreter {
         // 替换新 Map（非原地 clear）：上一 turn 排在 diff 链上的 ready 计算闭包仍持有旧引用，
         // 原地清空会让 untracked 行数回退拿不到 content。
         this.writeContents = new Map()
+        // [chat-log T-b1] 块全量体簿记随回合换代（上回合的 block_end 已在闭合时点产出）。
+        this.blockTracker.reset(ev.messageId)
         return true
       case 'turn-end':
         this.handleTurnEnd(ev)
@@ -1100,11 +1163,16 @@ export class EventInterpreter {
     if (contentIndex !== undefined) ev.entry.contentIndex = contentIndex
     if (messageIdAtEvent !== undefined) ev.entry.messageId = messageIdAtEvent
 
-    this.opts.send({
+    this.send({
       type: 'message.tool_call_start',
       payload: {
         sessionId: this.sessionId,
         entry: ev.entry,
+        // [chat-log T-b1] 工具记录帧的 key / hostKey（api.md「协议帧」表）：key = pi
+        // toolCallId（tool_call_start / end 同 key，按 toolCallId 幂等 upsert），
+        // hostKey = 所属 assistant 的 live key。
+        key: toolCallId,
+        ...(messageIdAtEvent !== undefined ? { hostKey: messageIdAtEvent } : {}),
       },
     })
     // 锚点已消费，清除缓存（防 Map 无限增长；同 id 重复 start 无意义）
@@ -1115,6 +1183,10 @@ export class EventInterpreter {
   private async handleToolCallEnd(ev: PiTranslatedEvent & { kind: 'tool-call-end' }): Promise<void> {
     const { toolCallId, toolName, isError } = ev
     let output = ev.output
+    // [chat-flow-consistency C1] 锚点捕获前移：hook 与 diff 链都是异步的，迟到形态下
+    // （帧后置于下一回合 message_start）await 期间 currentMessageId 会被改写；hostKey 必须
+    // 取事件到达时刻的归属 assistant live key。
+    const messageIdAtEvent = this.currentMessageId
     const { details, images } = ev
 
     if (this.opts.executeHooks) {
@@ -1157,13 +1229,17 @@ export class EventInterpreter {
       }
     }
 
-    this.opts.send({
+    this.send({
       type: 'message.tool_call_end',
       payload: {
         sessionId: this.sessionId,
         // [W21] entry：toolResult message entry 形态（hook 改写时 content 已同步，
         // 见上方 hook 分支注释），前端直接喂 applyEntry 回填。
         entry: ev.entry,
+        // [chat-log T-b1] key / hostKey（api.md「协议帧」表）：key = pi toolCallId，
+        // hostKey = 所属 assistant 的 live key（tool_call_start 同值）。
+        key: toolCallId,
+        ...(messageIdAtEvent !== undefined ? { hostKey: messageIdAtEvent } : {}),
       },
     })
 
@@ -1180,8 +1256,14 @@ export class EventInterpreter {
 
   /** turn-end（agent_end）：转发 message.complete + context.update 回写 + onTurnFinalize（副作用）+ 观测 hook + file_changes ready diff + 清空态。 */
   private handleTurnEnd(ev: PiTranslatedEvent & { kind: 'turn-end' }): void {
-    this.opts.send(ev.message)
+    this.send(ev.message)
 
+    // [chat-log T-b2] message.turn_complete 记录帧双发（托管定稿：message.complete 的真正
+    // 退役归后续枝，本段在 agent_end 翻译点同时发既有帧与新记录帧——同 seq 段、记录帧入日志）。
+    // 构造单点在 event-interpreter-turn-complete.ts（reason 映射 + turnKey 取用）。
+    this.send(buildTurnCompleteFrame(this.sessionId, this.currentMessageId, ev.message.payload))
+
+    // context.update 回写（inputTokens > 0 时）
     if (ev.inputTokens) {
       this.opts.onContextUpdate?.(this.sessionId, { inputTokens: ev.inputTokens, totalTokens: ev.totalTokens ?? 0 })
     }
@@ -1236,11 +1318,10 @@ export class EventInterpreter {
    * handleTurnEnd 不 await（禁止阻塞 turn-end 处理链）。
    */
   private sendDiffFileChanges(changeSetStatus: 'accumulating' | 'ready'): Promise<void> {
-    if (this.turnFinalizing && changeSetStatus === 'accumulating') {
-      console.debug(`[event-interpreter] file_changes accumulating suppressed by turnFinalizing sid=${this.sessionId}`)
+    if (this.fileChanges.suppressLateAccumulating(changeSetStatus, this.turnFinalizing, this.sessionId)) {
       return Promise.resolve()
     }
-    const messageId = this.currentMessageId
+    const messageId = this.fileChanges.resolveMessageId(changeSetStatus, this.currentMessageId)
     if (!messageId) return Promise.resolve()
     const { cwd, fileChangeDiff } = this.opts
     if (!cwd || !fileChangeDiff) return Promise.resolve()
@@ -1249,32 +1330,34 @@ export class EventInterpreter {
     const writeContents = this.writeContents
     const run = async (): Promise<void> => {
       // 回合代际检查（仅 accumulating，见上方 JSDoc 第 2 条）：排链到执行之间可能已跨 turn
-      if (changeSetStatus === 'accumulating' && gen !== this.turnGen) {
-        console.debug(`[event-interpreter] file_changes accumulating dropped by turn-generation guard sid=${this.sessionId}`)
-        return
-      }
+      if (this.fileChanges.staleTurn(changeSetStatus, gen, this.turnGen, 'pre', this.sessionId)) return
       const current = await fileChangeDiff.snapshotGitStatus(cwd)
       if (!current) return
       const changes: FileChange[] = fileChangeDiff.diffSnapshots(current)
       if (changes.length === 0) return
+      // [chat-log filelog F-R3] 内容签名去重：全集语义下同一事实不产第二条记录。
+      if (this.fileChanges.isDuplicate(changes, changeSetStatus)) return
       const numstatMap = await fileChangeDiff.numstat(cwd)
       // 二次 gen 校验（仅 accumulating）：采集 await 窗口内跨 turn 的迟到帧不发出（检查覆盖整个链上生命周期）
-      if (changeSetStatus === 'accumulating' && gen !== this.turnGen) {
-        console.debug(`[event-interpreter] file_changes accumulating dropped by turn-generation guard (post-await) sid=${this.sessionId}`)
-        return
-      }
+      if (this.fileChanges.staleTurn(changeSetStatus, gen, this.turnGen, 'post', this.sessionId)) return
       // 行数：numstat（已跟踪）+ writeContents 回退（untracked）
       fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents)
-      this.opts.send({
+      this.send({
         type: 'message.file_changes',
         payload: {
           sessionId: this.sessionId,
+          // [dmg-r1-2] 记录键：filelog 折叠以该键 upsert 变更集记录（core handleHintFileChanges
+          // 读 key，缺省回退 messageId）。messageId 是宿主消息 live key（message_start 的
+          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-records 同读
+          // key ?? messageId，live 与快照两条通路键一致。
+          key: messageId,
           messageId,
           fileChanges: changes,
           changeSetStatus,
           isFullSet: true,
         },
       })
+      this.fileChanges.remember(changes, changeSetStatus, messageId)
     }
     // 单段失败不断链：catch 后 diffChain 保持 resolved，后续帧照常排队。
     // warn（非 debug）：链段失败 = 一帧 file_changes 静默丢失，prod info 级日志下应可见
@@ -1316,101 +1399,6 @@ export class EventInterpreter {
     this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
   }
 
-  /**
-   * smart-context 后台压缩落盘信号分诊（C1 分界行实时化，handleSubagentBgNotify 先例同款
-   * customType 分诊位）。双判据命中（customType + details.source）→ 异步取 compaction entry
-   * 合成 message.compactionSummary 帧。
-   *
-   * 为什么在这里合成：后台压缩按设计不伪造 pi 事件（UD6：appendCompaction 纯追加无事件），
-   * 分界行的 live 帧原本唯一来源是 pi compaction_end 事件——后台路径落盘后分界行只在重开
-   * 翻译时出现。本方法补 live 帧，字段口径与 compaction_end 通路（CompactionNotifier
-   * onCompactionEnd 成功分支）一致，消费侧 core registry 既有 handler 喂同一 reducer
-   * （live ≡ reload 构造性成立）。
-   *
-   * customStart 帧本身照常转发前端（display:false 消息在 core message-turns 分组管线透明
-   * 跳过，对话流不渲染——信号不是给用户看的）；分界行帧在其后追加，顺序即信号到达序。
-   */
-  private handleCompactionPersistSignal(msg: ServerMessage): void {
-    const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
-    if (payload?.customType !== SMART_CONTEXT_NOTICE_CUSTOM_TYPE) return
-    const signal = parseCompactionPersistSignal(payload.details)
-    if (!signal) return
-    // 压缩后上下文估算（扩展在落盘现场按 pi 同款公式估算）：登记 + markDirty，压缩后无新
-    // turn 窗口内 context.update 服务估算值而非无值占位帧（前端「已用 0」的根因修复——
-    // 后台压缩不产生 pi compaction_end，同步通路的 estimatedTokensAfter 登记点在此缺位，
-    // 落盘信号是后台路径唯一的估算事实源）。非正数不登记（无意义估算，维持占位帧语义）。
-    if (signal.tokensAfter !== undefined && signal.tokensAfter > 0) {
-      this.opts.onCompactionContextEstimate?.(this.sessionId, signal.tokensAfter)
-    }
-    void this.emitCompactionSummaryForPersistSignal(signal.compactionId)
-  }
-
-  /**
-   * 落盘信号 → compaction entry 拉取 → 合成 message.compactionSummary 帧（fire-and-forget：
-   * get_entries 是异步 RPC，不阻塞 interpret 批次——handleToolCallStart 异步 handler 同款）。
-   *
-   * 降级契约（信号通道不产生新故障面）：entry 拉取失败 / 未注入 / 目标缺失 → 不发帧、
-   * 不抛错、warn 留痕——最坏结果 = 分界行退回「重开会话才可见」原状，不阻断事件流。
-   */
-  /**
-   * 模型切换信号分诊（chat-flow-v2 msw-live）：host-internals 在 pi `model_select` 后发隐藏的
-   * custom message（customType `taiji:model-select`）。本方法按 customType 分诊，广播
-   * message.modelSwitch 帧——带切换后的 provider/modelId 与切换前的 previous*（pi 事件的
-   * previousModel）。前端合成 model_change entry 喂与重开回放同一个 reducer：有会话基线时
-   * 按基线派生，没有时（pi 新建会话落盘的初始记录不经事件送达）用 previous* 补基线。
-   * 信号本身照常转发前端（display:false 消息由分组层透明跳过，不渲染）。
-   */
-  private handleModelSelectSignal(msg: ServerMessage): void {
-    const payload = msg.payload as { customType?: string; details?: Record<string, unknown> } | undefined
-    if (payload?.customType !== MODEL_SELECT_CUSTOM_TYPE) return
-    const details = payload.details
-    if (!details) return
-    const provider = typeof details.provider === 'string' ? details.provider : ''
-    const modelId = typeof details.modelId === 'string' ? details.modelId : ''
-    if (modelId === '') return
-    const previousProvider = typeof details.previousProvider === 'string' ? details.previousProvider : ''
-    const previousModelId = typeof details.previousModelId === 'string' ? details.previousModelId : ''
-    this.opts.send({
-      type: 'message.modelSwitch',
-      payload: {
-        sessionId: this.sessionId,
-        ...(provider !== '' && { provider }),
-        modelId,
-        ...(previousModelId !== '' && { previousProvider: previousProvider, previousModelId }),
-        timestamp: Date.now(),
-      },
-    })
-  }
-
-  private async emitCompactionSummaryForPersistSignal(compactionId?: string): Promise<void> {
-    try {
-      const entries = await this.opts.getPiEntries?.()
-      const entry = pickCompactionEntryForSignal(entries, compactionId)
-      if (!entry) {
-        console.warn(
-          `[event-interpreter] compaction persist signal: no compaction entry found (id=${compactionId ?? 'none'}), divider frame dropped, sid=${this.sessionId}`,
-        )
-        return
-      }
-      // 帧字段口径与 CompactionNotifier.onCompactionEnd 成功分支一致（timestamp 客户端时钟
-      // 为既有 live/reload 异源差异，registry 端 id 客户端生成 cmp-<uuid> 照旧）
-      this.opts.send({
-        type: 'message.compactionSummary',
-        payload: {
-          sessionId: this.sessionId,
-          summary: entry.summary,
-          tokensBefore: entry.tokensBefore,
-          timestamp: Date.now(),
-        },
-      })
-    } catch (err: unknown) {
-      // 降级策略（best-effort）：信号链路只承载「分界行提前出现」，失败不阻断 interpret
-      // 批次与事件流，最坏结果 = 分界行退回重开可见原状——warn 留痕后吞掉，不上抛。
-      console.warn(
-        `[event-interpreter] compaction persist signal handling failed (divider frame dropped): ${toErrorMessage(err)}`,
-      )
-    }
-  }
 
   // ── compaction 生命周期编排已迁 CompactionNotifier（event-interpreter-compaction.ts，T4）──
 

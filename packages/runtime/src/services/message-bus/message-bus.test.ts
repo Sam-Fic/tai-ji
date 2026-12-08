@@ -29,6 +29,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { MessageBus, topicOf } from './message-bus.js'
+import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
+import { DeltaBatchCoalescer } from './delta-batch-coalescer.js'
+import { ChatLogBusSink } from './chat-log-record-sink.js'
 import type { BusClient } from './types.js'
 
 // ── mock helpers ─────────────────────────────────────────────
@@ -64,6 +67,12 @@ function createMockMessage(
 }
 
 /**
+ * delta 合并批出站 guard 的小阈值（告警 1KB / 截断 8KB——与 outbound-frame-guard.test.ts 同款
+ * 阈值参数化：测试注入小阈值走真实分档逻辑，生产路径用 shared 默认 8MB/32MB）。
+ */
+const DELTA_GUARD_OPTS = { warnBytes: 1024, truncateBytes: 8 * 1024 }
+
+/**
  * 复刻 session-message-handler subscribe case 的 gap 判定表达式（R-03：gap 唯一判定点），
  * 让 bus 层测试可以直接断言 handler 视角的 gap 结论。
  */
@@ -71,6 +80,17 @@ function handlerGapFrom(result: { snapshot: ServerMessage[] }, fromSeq: number):
   const oldestSeq = result.snapshot[0]?.seq ?? 0
   return fromSeq < oldestSeq
 }
+
+describe('C7 dead batch interface retirement', () => {
+  it('重复记录追加、旧 flush 与零调用进度接口不存在', () => {
+    // [chat-log filelog] 记录化接口随日志副本退役：sink 只有观察 / 富化 / 广播三面。
+    expect('append' in ChatLogBusSink.prototype).toBe(false)
+    expect('appendChatLogRecord' in MessageBus.prototype).toBe(false)
+    expect('flushBefore' in DeltaBatchBusAdapter.prototype).toBe(false)
+    expect('offerProgress' in DeltaBatchCoalescer.prototype).toBe(false)
+    expect('unsubscribeBody' in MessageBus.prototype).toBe(false)
+  })
+})
 
 describe('MessageBus', () => {
   // ── TC1：publish 分配 per-session 单调 seq ──────────────────────
@@ -573,7 +593,12 @@ describe('MessageBus', () => {
   })
 
   // ── D5-1：transient 消息无 seq、不入 ring、不推进 seq 计数 ──────────────────────
-  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', () => {
+  // [chat-log perf-batch] delta 类 transient（text_delta / thinking_delta）在缺省 batch 模式下
+  // 被同拍合并成一条 message.delta_batch（拍尾 flush）；其余 transient（terminal.data /
+  // plugin:viewUpdate）仍逐条直传。transient 语义（无 seq / 不入 ring / 不推进计数器）不变。
+  // [chat-log conflation-ack] 消费方先回水位（client.ack → bus.acknowledge）——未追平记录位置时
+  // 批会被扣留合并，故本例在发 delta 前先 ack，验的正是「ack 及时 = 逐批发送、顺序保证不变」。
+  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', async () => {
     const bus = new MessageBus(10)
     const sid = 's1'
     const ws = createMockClient()
@@ -582,26 +607,110 @@ describe('MessageBus', () => {
     // 先发一条 stream（seq=1）建立基线
     bus.publish(sid, createMockMessage('message.message_start', { n: 'base' }))
     expect(JSON.parse(ws.sent[0]).seq).toBe(1)
+    // 消费方回报水位（client.ack）：追平 seq=1 → 后续 delta 批不扣留
+    bus.acknowledge(sid, 1)
 
-    // transient：直传订阅者但无 seq 字段
+    // transient：直传订阅者但无 seq 字段。delta 类被同拍合并——下一条非 delta 帧发布前
+    // 先冲刷待发批（顺序保证），故批帧落在 terminal.data 之前。
     bus.publish(sid, createMockMessage('message.text_delta', { delta: 'tok' }))
     bus.publish(sid, createMockMessage('terminal.data', { chunk: 'out' }))
     bus.publish(sid, createMockMessage('plugin:viewUpdate', { view: 'v' }))
 
     expect(ws.sent).toHaveLength(4)
-    const t1 = JSON.parse(ws.sent[1])
+    const batch = JSON.parse(ws.sent[1])
     const t2 = JSON.parse(ws.sent[2])
     const t3 = JSON.parse(ws.sent[3])
     // transient 消息无 seq 字段（routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）
-    expect(t1.seq).toBeUndefined()
+    expect(batch.seq).toBeUndefined()
     expect(t2.seq).toBeUndefined()
     expect(t3.seq).toBeUndefined()
-    expect(t1.type).toBe('message.text_delta')
+    expect(batch.type).toBe('message.delta_batch')
+    expect(t2.type).toBe('terminal.data')
 
     // ring 长度不变（transient 不入 ring）、seq 计数不变（transient 不分配）
     const { snapshot, lastSeq } = bus.subscribe(sid, createMockClient())
     expect(snapshot).toHaveLength(1) // 仅基线 stream 消息
     expect(lastSeq).toBe(1) // 3 条 transient 未推进计数器
+  })
+
+  // ── [chat-log conflation-ack] ack 滞后时同块 delta 批被扣留合并（K1 的 bus 级形态）──────
+  it('conflation-ack: 消费方未回水位时同块 delta 批扣留合并，ack 到达后放行一条', async () => {
+    const bus = new MessageBus(10)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 记录帧建立 seq 锚（legacy 已回报水位 0，后续批判为滞后）
+    bus.publish(sid, createMockMessage('message.message_start', { key: 'a-1' }))
+    bus.acknowledge(sid, 0)
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'warm', contentIndex: 0, from: 0, delta: 'warmup' }))
+    await Promise.resolve()
+    const before = ws.sent.length
+    // 三个拍各一条同块 delta（拍界只靠微任务排空，无任何定时器）
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'he' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 2, delta: 'llo' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 5, delta: '!' }))
+    await Promise.resolve()
+    // 三批全部扣留：除基线记录帧外零 delta 出站
+    expect(ws.sent.length).toBe(before)
+    // 消费方追平 → 放行一条，正文 concat
+    bus.acknowledge(sid, 1)
+    expect(ws.sent.length).toBe(before + 1)
+    const frame = JSON.parse(ws.sent[ws.sent.length - 1]!)
+    expect(frame.type).toBe('message.delta_batch')
+    // 合并粒度 = 帧：三条 delta 逐条保留，文本顺序拼接
+    expect(frame.payload.deltas).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 2, text: 'llo' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 5, text: '!' },
+    ])
+  })
+
+  // ── C-comm-14：delta 合并批出站过等价双档判定（dmg-r3-4）───────────────────
+  // 逐条 text_delta / thinking_delta 在 publish 中折算进批即提前 return（不是 wire 帧），
+  // 合并后的 message.delta_batch 由出站单点（sendTo / broadcastLoggedRecord /
+  // broadcastSelective）调用 guardSerializedOutboundFrame 做与 push 主通路同档的字节判定：
+  // ≤告警档放行；告警档~截断档放行 + 哨兵 warn；超截断档整条丢弃（批未登记大字段，miss 语义）。
+  it('dmg-r3-4: 合并 delta 批超告警档 → 8MB 哨兵 warn 且帧照常送达（per-client sendTo 路径）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 生产 per-client 路径：先回水位建立背压基线（否则批被 conflation 扣留）
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'y'.repeat(2000) }))
+    await Promise.resolve()
+
+    const batch = ws.sent.map((s) => JSON.parse(s) as ServerMessage).find((f) => f.type === 'message.delta_batch')
+    expect(batch).toBeDefined()
+    expect((batch!.payload as { deltas: Array<{ text: string }> }).deltas[0]!.text).toHaveLength(2000)
+    expect(
+      warn.mock.calls.some(
+        (args) => String(args[0]).includes('[outbound-frame-guard] large outbound push frame (warn)') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
+  })
+
+  it('dmg-r3-4: 合并 delta 批超截断档 → 整条丢弃不发送（per-client sendTo 路径）', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(ws.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+    expect(
+      error.mock.calls.some(
+        (args) => String(args[0]).includes('dropped oversize outbound push frame') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
   })
 
   // ── D5-3/R-03：state+stream 混合 session 正常重连不误报 gap ──────────────────────
@@ -866,5 +975,86 @@ describe('MessageBus', () => {
     expect(s1.stateSnapshot).toHaveLength(1)
     expect(s2.stateSnapshot).toHaveLength(1)
     expect(s1.stateSnapshot[0]).not.toBe(s2.stateSnapshot[0])
+  })
+})
+
+// ── [chat-log] 出站口装配 + body 订阅选择性出站（perf-batch P4，增量覆盖率补齐） ──
+describe('[chat-log] chatLog 出站口与 body 订阅', () => {
+  it('setChatLogFrameObserver / setChatLogFrameEnricher 注入生效：notice 帧经观察口与富化口', () => {
+    const bus = new MessageBus()
+    const observer = vi.fn()
+    const enricher = vi.fn()
+    bus.setChatLogFrameObserver(observer)
+    bus.setChatLogFrameEnricher(enricher)
+
+    bus.publish('sid-log', createMockMessage('message.notice', { key: 'n-1', kind: 'turn-stopped' }))
+
+    expect(observer).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+    expect(enricher).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+  })
+
+  it('subscribeBody 后 thinking delta 按连接选择性出站（批帧携带订阅块；transient 不占 seq）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-body', client)
+    bus.subscribeBody('sid-body', client, 'msg-1', 3)
+    // 引导位（ADR-0206 ③）：从未 ack 的连接按扣留处理——本例验的是 body 订阅分化，先回水位放行
+    bus.acknowledge('sid-body', 0, client)
+
+    bus.publish('sid-body', createMockMessage('message.thinking_delta', { key: 'msg-1', contentIndex: 3, delta: '思' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: unknown[] }).deltas).toHaveLength(1)
+    expect(bus.lastSeq('sid-body')).toBe(0)
+  })
+})
+
+describe('[chat-log] legacy 会话级 ack + body 订阅选择性广播', () => {
+  it('ack 追平后 legacy 批走按连接挑帧广播（broadcastSelective）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-legacy', client)
+    bus.subscribeBody('sid-legacy', client, 'msg-7', 1)
+    // 会话级 ack（无 client）= legacy 背压簿记：everAcked 置位，拍尾不再扣留
+    bus.acknowledge('sid-legacy', 100)
+
+    bus.publish('sid-legacy', createMockMessage('message.thinking_delta', { key: 'msg-7', contentIndex: 1, delta: '想' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual(['想'])
+  })
+
+  it('dmg-r3-4: legacy 全量广播段（broadcastLoggedRecord）同样过双档判定——超截断档不发', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-drop', client)
+    // 会话级 ack（无 client）= legacy 全量广播路径（chat-log-record-sink.broadcastLoggedRecord）
+    bus.acknowledge('sid-legacy-drop', 0)
+
+    bus.publish('sid-legacy-drop', createMockMessage('message.text_delta', { key: 'msg-9', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+  })
+
+  it('dmg-r3-4: legacy body 订阅分化路径（broadcastSelective）同样过双档判定——超截断档不发给该连接', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-selective', client)
+    bus.subscribeBody('sid-legacy-selective', client, 'msg-8', 0)
+    bus.acknowledge('sid-legacy-selective', 0)
+
+    bus.publish('sid-legacy-selective', createMockMessage('message.thinking_delta', { key: 'msg-8', contentIndex: 0, from: 0, delta: 'w'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
   })
 })

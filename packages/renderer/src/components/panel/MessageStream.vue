@@ -343,15 +343,17 @@ const renderItems = computed(() =>
     currentMessages.value,
     forceWorking.value, // useSubagentThinking 返回（声明在下方）——computed getter 惰性求值，安全前向引用
     turnCacheState.current.value.value, // 双层 .value：分区 shallowRef → TurnRenderCache
+    chat.isGenerating(props.sessionId), // [chat-log T-a2] 回合级在途穿透（工具窗口保工作态）
   ),
 )
 
-/** skill 注入提示 + streamItems 拼接（u5）：订阅/per-session 分区/toast 副作用与 interleave
- *  组装都在 useSkillNoticeStream.ts（useSkillNoticeStreamItems）。
+/** skill 注入提示 + streamItems 拼接（u5；filelog-verify 起渲染源 = core 记录投影）：
+ *  内联行 entries 从 currentMessages 的 skill-notice 系统消息派生（记录层随快照收敛，
+ *  切回 / 重连 / 重开可得）；live 分区仅承载 toast（useSkillNoticeStream.ts）。
  *  [索引一致性硬约束] streamItems 是 lastUserTurnIdx / useStreamingPin / rail 的基准；:data
  *  消费其 1:1 派生视图 streamViewItems（下方，同长度同顺序）——混用 renderItems 与 streamItems
  *  两基准会错固定/错跳，派生视图不换基准。 */
-const { streamItems } = useSkillNoticeStreamItems(sessionId, renderItems)
+const { streamItems } = useSkillNoticeStreamItems(sessionId, renderItems, currentMessages)
 
 /** 渲染项里最后一个 turn（streaming 滚动判定 + hasWorkingTurn 派生用）。 */
 const lastRenderTurn = computed(() => {

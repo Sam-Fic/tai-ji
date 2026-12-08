@@ -14,10 +14,16 @@ import type {
   DeliveryPeekReply,
   DeliveryResyncReply,
   DeliverySubmitReply,
+  FileChangeRecord,
+  InflightSnapshot,
   Message,
+  NoticeRecord,
+  PathVersion,
   Segment,
+  ResyncReason,
   ServerMessageUnion,
   SessionEditAndResendReply,
+  ServerMessageMap,
   BashDispatchReceipt,
 } from '@taiji/shared'
 import { isNotDeliveredError } from '../../errors'
@@ -36,17 +42,44 @@ export interface HistoryResult {
   loadedTurns: number
   /** [u4b] session 的 turn 总数估计（读到头为精确值，窗口截断时为下界） */
   totalTurnsEstimate: number
+  // ── 文件即日志快照元数据（docs/chat-log-filelog/api.md「命令」节）──
+  /** 快照水位 W（文件尾序号） */
+  watermark?: number
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  windowStartOrdinal?: number
+  /** 待确认层全量体（无序号 message_end） */
+  pending?: Message[]
+  /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
+  inflight?: InflightSnapshot
+  /**
+   * 提示记录段（afterOrdinal 升序）：notice 不产 entry，快照整体替换会抹掉投影里的
+   * 提示行——applySnapshot 在替换后按序应用（复用 notice-record 单源投影，key 幂等）。
+   */
+  notices?: NoticeRecord[]
+  /**
+   * file_changes 记录段（afterOrdinal 升序）：变更集卡是该记录的派生态，快照整体替换
+   * 抹挂载——applySnapshot 在替换后按序应用（复用 file_changes effect 单点）。
+   */
+  fileChanges?: FileChangeRecord[]
+  /** true = messages 是 cursor 之前的一页（前缀段，不进 seq 空间） */
+  prepend?: boolean
 }
 
 /**
  * session.history 可选查询参数（[u6] crash-resilience §3.3 D4 中期分页协议）。
  * cursor = turn 边界锚点 entryId（renderer 当前窗口最早消息的 piEntryId），带 cursor 返回
  * 锚点之前的最近窗口（活跃/离线两路径共用语义）；limitTurns/maxBytes 覆盖默认预算。
+ *
+ * [chat-log T-c] reason = 本次拉取的重同步触发路径（可选，透传请求体；runtime 写进
+ * 「重同步诊断记录」日志，缺省 'unspecified'）——调用点在最靠近事实处标注，core 不读
+ * reply 侧变化（纯诊断字段）。
  */
 export interface HistoryQuery {
   cursor?: string
   limitTurns?: number
   maxBytes?: number
+  reason?: ResyncReason
 }
 
 /**
@@ -60,7 +93,13 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
   const reply = await sendCommand(
     'session.history',
     query
-      ? { sessionId, ...(query.cursor !== undefined && { cursor: query.cursor }), ...(query.limitTurns !== undefined && { limitTurns: query.limitTurns }), ...(query.maxBytes !== undefined && { maxBytes: query.maxBytes }) }
+      ? {
+        sessionId,
+        ...(query.cursor !== undefined && { cursor: query.cursor }),
+        ...(query.limitTurns !== undefined && { limitTurns: query.limitTurns }),
+        ...(query.maxBytes !== undefined && { maxBytes: query.maxBytes }),
+        ...(query.reason !== undefined && { reason: query.reason }),
+      }
       : { sessionId },
   )
   return {
@@ -68,7 +107,25 @@ export async function getHistory(sessionId: string, query?: HistoryQuery): Promi
     truncated: reply.truncated,
     loadedTurns: reply.loadedTurns,
     totalTurnsEstimate: reply.totalTurnsEstimate,
+    ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+    ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
+    ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
+    ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
+    ...(reply.pending !== undefined && { pending: reply.pending }),
+    ...(reply.inflight !== undefined && { inflight: reply.inflight }),
+    // [chat-log T-f F7] notice 记录段（seq ≤ W 升序）随 reply 透传——applySnapshot 整体
+    // 替换后按序重投影，提示行不被替换抹掉。
+    ...(reply.notices !== undefined && { notices: reply.notices }),
+    // [chat-log T-i R3] file_changes 记录段（seq ≤ W 升序）随 reply 透传——变更集卡不被
+    // 整体替换抹掉（同 notices 范式）。
+    ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
+    ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
+}
+
+/** mobile 动作通知：runtime 记录回执是本地呈现的唯一成功依据。 */
+export function appendNotice(sessionId: string, text: string): Promise<ServerMessageMap['notice.append']> {
+  return sendCommand('notice.append', { sessionId, kind: 'mobile-action', text })
 }
 
 /**
@@ -274,6 +331,24 @@ export async function bash(
 /** 取消进行中的 bash 执行（调 pi abort_bash） */
 export function abortBash(sessionId: string): Promise<void> {
   return sendCommand('message.abortBash', { sessionId })
+}
+
+/**
+ * [chat-log perf-batch P4] 按需拉取某块正文（思考链点开，api.md「命令」节 `body.subscribe`）。
+ *
+ * reply = `{ from: 0, text, closed }` 全量体；副作用 = runtime 把该连接的后续
+ * `message.delta_batch` 标记为携带该块 delta（点开前只收 progress）。
+ *
+ * 失败（无日志 / 块不在场）不 reject：runtime 恒回 `closed: true` + 空 text，调用方按
+ * 「本地已有正文」呈现——权威体在 block_end / message_end 记录里，本 RPC 只是流式期的
+ * 增量入口，不是正确性前提。
+ */
+export async function subscribeBody(
+  sessionId: string,
+  key: string,
+  contentIndex: number,
+): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }> {
+  return sendCommand('body.subscribe', { sessionId, key, contentIndex })
 }
 
 /**

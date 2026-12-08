@@ -347,8 +347,8 @@ function sidOf(m: ServerMessage): unknown {
 
 /** transient 直传帧载体（分区语义与帧类型无关；payload 形状任意 Record）。 */
 const transientDelta = (sessionId: string, i: number): ServerMessage => ({
-  type: 'message.text_delta',
-  payload: { sessionId, content: `${sessionId}#${i}` },
+  type: 'terminal.data',
+  payload: { sessionId, data: `${sessionId}#${i}` },
 })
 
 

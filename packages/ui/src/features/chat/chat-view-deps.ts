@@ -146,6 +146,15 @@ export interface ChatViewDeps {
   openBrowser: (url: string, sessionId: string) => void
   /** 点击文件路径（useFileTree.selectFile 经壳桥接） */
   onFileClick: (path: string) => void
+  /**
+   * [chat-log perf-batch P4] 按需拉取某块正文（思考链点开）。
+   *
+   * 流式期思考卡只显示 header + 进度 chip（正文不进 DOM）；用户点开时经本回调发
+   * `body.subscribe`，runtime 回 from:0 全量体并把该连接的后续 `message.delta_batch`
+   * 标记为携带该块 delta。optional：未 provide（测试 mock 壳）时点开只显示本地已有内容
+   * （快照 / block_end 权威体），不收流式增量。
+   */
+  subscribeBody?: (sessionId: string, key: string, contentIndex: number) => void
 
   // ── 数据加载（纯函数经壳桥接）──
   /** 加载文件候选（MarkdownRenderer 路径识别白名单 + 歧义解析，useFileSearch 经壳桥接） */

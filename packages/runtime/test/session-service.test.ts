@@ -1590,9 +1590,12 @@ describe('SessionService · Facade', () => {
       // join：restore 内核只进入一次（没有第二路并发 restore）
       expect(kernelSpy).toHaveBeenCalledTimes(1)
       resolveRestore({} as SessionSummary)
-      // 双方都等恢复完成后继续；随后都因 getClient 无 client 而 reject（符合无进程的真实场景）
-      await expect(first).rejects.toThrow('client not available')
-      await expect(second).rejects.toThrow('client not available')
+      // 双方都等恢复完成后继续；随后都因恢复后无 summary/client 而 reject（符合无进程的真实场景）。
+      // [chat-log T-f F6] ensureActive 慢路径现经 facade.restoreSession 收敛：恢复内核成功但
+      // getSummary 落空时先触发 facade 的 summary 守卫（session-service.ts restoreSession），
+      // 不再到达 ensureActive 的 `client not available` 兜底——断言对齐现行契约。
+      await expect(first).rejects.toThrow(/dedup-sid restored but summary unavailable/)
+      await expect(second).rejects.toThrow(/dedup-sid restored but summary unavailable/)
       expect(kernelSpy).toHaveBeenCalledTimes(1)
       kernelSpy.mockRestore()
     })

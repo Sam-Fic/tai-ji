@@ -229,6 +229,8 @@ export default {
     aggProcessLabel: 'Process',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
+    thinkingProgressChars: 'chars',
     // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
     // the process-card member row is in its explicit disabled state
     aggToolRowNoDetail: 'No details on mobile',

@@ -20,8 +20,9 @@
        悬挂时间戳（DOM scrollIntoView 通路生效；virtua scrollToIndex 不读 scroll-margin，
        其落点补偿归 virtua API 侧）。 -->
   <div
+    ref="rootRef"
     class="content-col flex flex-col gap-[12px] [scroll-margin-top:8px]"
-    :class="isLastTurn ? '' : 'pb-5'"
+    :class="[isLastTurn ? '' : 'pb-5', offscreen ? 'turn-offscreen' : '']"
     :data-testid="`turn-${turn.index}`"
   >
     <!-- 收纳完成通知的临时外部行：工作态按
@@ -302,7 +303,8 @@ import { useTurnElapsed } from './composables/useTurnElapsed'
 import { formatDurationHms } from './format-utils'
 import { useChatViewDeps, useChatDensity } from './chat-view-deps'
 import { useTurnTrace } from './composables/use-turn-trace'
-
+import { useTurnViewport } from './composables/useTurnViewport'
+const { root: rootRef, offscreen } = useTurnViewport()
 const props = withDefaults(
   defineProps<{
     turn: MessageTurn
@@ -610,30 +612,22 @@ watch(isWorkingTurn, (working, prev) => {
  * （turn-expansion 两段式契约）与 session 销毁清分区。
  */
 const { elapsed, startedAt, endedAt, isLive, generatedTokens } = useTurnElapsed(
-  () => turnAggregates.value,
-  () => isTurnRunning.value,
+  () => turnAggregates.value, () => isTurnRunning.value,
 )
 
-/** 变更集卡（W10） */
-const changeSetFileChanges = computed(() => lastAssistant.value?.fileChanges ?? [])
-const changeSetStatus = computed(() => {
-  const msg = lastAssistant.value
-  if (!msg) return undefined
-  return getChangeSetStatus(props.sessionId, msg.id)
-})
-
-/** 本 session 是否可编辑 */
+/** 变更集卡（W10）：文件变更挂在工具轮 assistant，末轮纯文本 assistant 可能没有该字段。 */
+const changeSetMessage = computed(() => props.turn.assistants.reduceRight<MessageTurn['assistants'][number] | undefined>(
+  (found, message) => found ?? ((message.fileChanges?.length ?? 0) > 0 ? message : undefined), undefined,
+))
+const changeSetFileChanges = computed(() => changeSetMessage.value?.fileChanges ?? [])
+const changeSetStatus = computed(() => changeSetMessage.value === undefined ? undefined : getChangeSetStatus(props.sessionId, changeSetMessage.value.id))
 const isSessionEditable = computed(() => isActive(props.sessionId))
-
 /**
  * streaming-tail 光标显隐（IF2/ES1）：isStreaming && 末单元不是「进行中的工具活动」。
  * 末单元是聚合块且段内末成员为 running 工具 → 隐藏（聚合窗自带进行中信号，lastUnitIsRunningTool）；
  * 其余（末单元是正文 / 无任何单元的防御性兜底 ES1）→ 显示。
  */
-const showStreamingCursor = computed(() => {
-  if (!isStreaming.value) return false
-  return !lastUnitIsRunningTool()
-})
+const showStreamingCursor = computed(() => isStreaming.value && !lastUnitIsRunningTool())
 </script>
 
 <style scoped>

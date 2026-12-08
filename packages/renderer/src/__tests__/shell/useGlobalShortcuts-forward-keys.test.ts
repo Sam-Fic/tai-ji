@@ -477,7 +477,7 @@ describe('useSidebar 重连对账接线（U8；connection-datasync-ssot §6.4 �
     notifyConnectedEdge()
     await flushReconcile()
     expect(mockGetHistory).toHaveBeenCalledTimes(1)
-    expect(mockGetHistory).toHaveBeenCalledWith('rc-sid')
+    expect(mockGetHistory).toHaveBeenCalledWith('rc-sid', expect.objectContaining({ reason: expect.any(String) }))
     scope.stop()
   })
 

@@ -87,6 +87,11 @@ for (const k of Object.keys(STOCK)) STOCK[k] = '存量：二波清单外文件�
 
 const EXEMPT = {
   ...STOCK,
+  // chat-log static-scan-base helper（filelog 完备性机检的增量扫描底座）：diffFromBase =
+  // execFileSync('git', ['diff', '--name-only']) 只读基线判定（tree-plant root 记录优先），
+  // 毫秒级确定性返回、无进程等待窗口、无网络——非「真进程面」用例形态（C05-F1 mkfifo
+  // 同款豁免取向）。测试文件按分支原形态 import 门控符号；helper 路径在此登记豁免。
+  'packages/core/probes/chat-log/static-scan-base.mjs': 'X1 豁免（只读 git diff 基线扫描，确定性非真进程面）',
   // resume-retry 用户取消用例（0.13.9 CI 归因改造：固定 80ms 盲等在慢 CI 上早于
   // create/send 落账 → create×0 假失败）：取消前等 fake app-server 子进程把 create/send
   // 写进流水文件——journal 是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；

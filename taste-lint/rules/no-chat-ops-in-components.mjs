@@ -41,6 +41,10 @@ const OPS_FIELDS = new Set([
   'setChangeSetStatus', 'markChangeSetsSuperseded', 'markHistoryFailed',
   'clearHistoryError',
   'hydrate', 'setMessages', 'reconcileHistory',
+  // [chat-log T-a1] 会话日志折叠入口（快照五规则 + 记录顺序门控；applyMessageEvent 已委托 applyRecord）
+  'applySnapshot', 'applyRecord',
+  // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
+  'applyBodySnapshot',
   'prependHistory', 'applySubagentStreamDelta', 'finalizeSubagentStream',
   'applySubagentStreamChunk', 'applySubagentStreamState', 'requestSubagentStreamState',
   'sealSubagentStream', 'markSubagentStreamDegraded', 'clearSubagentChunkState', 'clearSubagentChunkStateForSession',

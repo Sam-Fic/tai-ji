@@ -217,6 +217,9 @@ export default [
   // [feat-provider-routing 集成线 2026-11] aggregation 契约根出口随 route 求值接线
   // （quota freshness 谓词等纯函数出口）追加，折算 544 > 540 微超——同型提额 560，
   // 超限即再暴露。
+  // [dev-0.13.8 并入 2026-12-01] quota-call-refresh 域（类型 + 三常量）、smart-context
+  // 通知 re-export、平台能力契约域（platform-kind / platform-capabilities）并入，
+  // 折算 573 > 560 微超——同型提额 580，超限即再暴露。
   {
     files: ['packages/shared/src/index.ts'],
     rules: {

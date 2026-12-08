@@ -6,6 +6,10 @@
       "purpose": "session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，实施计划 u-foundation：类型 + 词表 + 解析校验的单一权威源）。"
     },
     {
+      "file": "chat-notice.ts",
+      "purpose": "对话流提示行契约（chat-log T-b2）：runtime 是 stopReason 唯一权威源、产 notice 记录，core 只按记录投影——stopReason 白名单 / 帧构造单点 / key 词表两侧共用，防「runtime 产得出、core 映射不到」漂移。"
+    },
+    {
       "file": "codemode.ts",
       "purpose": "codemode 域 WS 协议契约（runtime ↔ renderer 共享，接口先行）。"
     },

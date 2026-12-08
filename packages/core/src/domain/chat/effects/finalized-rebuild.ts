@@ -14,7 +14,7 @@
 import type { Message, PiMessageEntry, ThinkingBlock, ToolCall } from '@taiji/shared'
 // [chat-flow-consistency D3] live 定稿重建复用 reload 侧权威转换（collectContentParts /
 // usageField 导出共享——「live ≡ reload」构造性保持）
-import { collectContentParts, normalizeContentParts, usageField } from '../apply-entry-convert'
+import { collectContentParts, normalizeContentParts, assistantReplayError, usageField } from '../apply-entry-convert'
 import { toMs } from '../apply-entry-utils'
 import { findLastAssistantIndex, findToolCallOwner } from '../chunk-processor'
 import { commitMessages } from '../mutations'
@@ -30,10 +30,11 @@ import { isDevMode } from '../../../platform/dev-mode'
  * （apply-entry-convert 的 collectContentParts / usageField——「live ≡ reload」构造性保持）。
  * 重复思考在定稿时刻被重建消除（载荷只有一份思考条目 → 重建后只有一个思考块）。
  *
- * 定位：id 锚定优先、位置兜底（§6 呈报 1 采纳的升级）——帧级 messageId 是 interpreter
- * currentMessageId（runtime a-uuid，与 live 气泡 id 同一 id 空间，构造性可匹配）；锚点
- * 缺失（旧 runtime / 异常帧）时回退末条 streaming assistant 位置定位（行为与升级前一致）。
- * 不做 sealed 丢弃：已收尾成中断态的气泡，权威载荷到达时按载荷覆写（status 复原 complete，
+ * 定位：id 锚定优先、位置兜底（§6 呈报 1 采纳的升级）——[chat-log T-a2] 锚点读序
+ * key（新契约 live key）优先、messageId（旧名）兼容；锚点缺失（旧 runtime / 异常帧）时
+ * 回退末条 streaming assistant 位置定位（行为与升级前一致，过渡期兼容）；锚点未命中且无
+ * streaming 兜底（message_start 记录丢失）→ 按 key 物化权威气泡（fold 完备性，见函数体）。
+ * 不做 sealed 丢弃：已收尾成中断态的气泡，权威载荷到达时按载荷覆写（status 按记录派生，
  * error 文案退役——中断呈现是传输层事故的临时态；isInterrupted 是用户主动中止的事实标记，
  * 保留）。
  *
@@ -116,11 +117,13 @@ function joinToolCalls(
 }
 
 /**
- * 定稿重建的 Message 构造：载荷字段整条覆写 + live 状态保留。status 规则 2 正常路径不动
- *（streaming 保持到回合末尾统一收尾——sealed guard 依赖）；已终态（断连收尾的中断态）复原
- * complete（中断呈现是传输层事故的临时态，规则 1，error 文案随载荷覆写退役——与载荷全文
- * 并存会双显）。载荷无对应内容时显式清 undefined：重建是权威整条覆写，delta 阶段的残留
- *（协议异常形态下的 thinking/toolCalls 块）不得存活过定稿（toEqual 语义下 undefined ≡ 缺失）。
+ * 定稿重建的 Message 构造：载荷字段整条覆写 + status 按记录派生。
+ * [chat-log T-a2] 规则 2 退役（design.md 改源表第 9 行）：status 不再保持 streaming 到
+ * 回合级——message_end 应用即终态（与重放侧 buildMessage 同口径），回合级在途由
+ * turnInFlight 承载；已终态（断连收尾的中断态）的 error 文案随载荷覆写退役（与载荷全文
+ * 并存会双显），isInterrupted 随 spread 保留。载荷无对应内容时显式清 undefined：重建是
+ * 权威整条覆写，delta 阶段的残留（协议异常形态下的 thinking/toolCalls 块）不得存活过
+ * 定稿（toEqual 语义下 undefined ≡ 缺失）。
  */
 function finalizeRebuiltMessage(
   target: Message,
@@ -130,18 +133,25 @@ function finalizeRebuiltMessage(
   rebuiltToolCalls: ToolCall[],
 ): Message {
   const entryMs = toMs(entry.timestamp)
-  // 中断呈现随载荷覆写退役：error 文案（断连兜底）与载荷全文并存会双显；status 按规则 2
-  // 正常路径不动（streaming 保持到回合末尾统一收尾——sealed guard 依赖）。
-  const stillStreaming = target.status === 'streaming'
-  const restored = stillStreaming ? target : { ...target, error: undefined }
+  // [chat-log T-a2] 规则 2 退役：status 按记录派生——message_end 应用即终态，与重放侧
+  // buildMessage 同口径（stopReason==='error' → 'error'，其余 'complete'）；error 文案由
+  // 载荷派生（assistantReplayError 单源，live ≡ reload，L35），非 error 载荷显式清
+  // undefined（中断呈现退役）；isInterrupted 随 spread 保留。回合级在途由 turnInFlight
+  // 承载，消息级 streaming 不再保持到回合末尾。
+  const replayError = assistantReplayError(entry.message)
   return {
-    ...restored,
-    status: stillStreaming ? 'streaming' : 'complete',
+    ...target,
+    status: entry.message.stopReason === 'error' ? 'error' : 'complete',
+    error: replayError.error,
     content: acc.textContent,
     contentBlocks: acc.contentBlocks,
     thinking: rebuiltThinking.length > 0 ? rebuiltThinking : undefined,
     toolCalls: rebuiltToolCalls.length > 0 ? rebuiltToolCalls : undefined,
     usage: usageField(entry.message).usage,
+    // [chat-log perf-batch] 定稿 = 权威全量体整条覆写：delta 阶段的分块链表与进度 chip 是
+    // 瞬态簿记，不得存活过定稿（与「delta 阶段残留的 thinking/toolCalls 块不得存活」同取向）。
+    // 缺省即清除（spread 后的显式 undefined，toEqual 语义下 ≡ 字段缺失）。
+    textChunks: undefined,
     // endedAt = entry 落盘时刻（handleMessageEnd 以 body.timestamp 构造，与 reload 侧
     // applyEntryEndTimes 同源）；toMs 对畸形值降级 0——0 会以 nullish 穿透消费侧 ?? 回退，
     // 非 >0 不写（保持回退 timestamp 的既有缺省行为）。
@@ -150,16 +160,12 @@ function finalizeRebuiltMessage(
   }
 }
 
-export function rebuildAssistantOnFinalize(
-  ctx: Pick<MessageEffectContext, 'messages'>,
+/** 定稿重建构造体（原位重建与缺失物化两路共用，字段清单单点）。 */
+function buildRebuiltMessage(
   sid: string,
+  target: Message,
   entry: PiMessageEntry,
-  anchorMessageId: string | undefined,
-): void {
-  const prev = ctx.messages.value.get(sid)?.value ?? []
-  const idx = locateFinalizeTarget(prev, anchorMessageId, sid)
-  if (idx < 0) return
-  const target = prev[idx]
+): Message {
   const body = entry.message
   // 权威转换：与 reload 侧同一 collectContentParts（baseId 用气泡自身 id——重建不改气泡 id，
   // 派生 thinking/toolCall id 只要求与 contentBlocks 引用一一对应，同一命名空间内自洽）。
@@ -170,12 +176,51 @@ export function rebuildAssistantOnFinalize(
   const prevThinking = target.thinking ?? []
   const rebuiltThinking: ThinkingBlock[] = acc.thinking.map((derived, i) => {
     const existing = prevThinking[i]
-    return existing ? { ...existing, id: derived.id, content: derived.content } : derived
+    // [chat-log perf-batch] 保 live 折叠态 / 起止时刻，但清掉 delta 阶段的瞬态簿记
+    // （分块链表 + 进度 chip + contentIndex 锚点）——正文由载荷权威体整条覆写，contentBlocks
+    // 的 contentIndex 由 collectContentParts 重新派生，live 锚点字段不得存活过定稿。
+    if (existing === undefined) return derived
+    const { chunks: _chunks, progress: _progress, contentIndex: _contentIndex, ...rest } = existing
+    return { ...rest, id: derived.id, content: derived.content }
   })
   const rebuiltToolCalls = joinToolCalls(target.toolCalls ?? [], acc.toolCalls, sid, target.id)
-  const rebuilt = finalizeRebuiltMessage(target, entry, acc, rebuiltThinking, rebuiltToolCalls)
+  return finalizeRebuiltMessage(target, entry, acc, rebuiltThinking, rebuiltToolCalls)
+}
+
+export function rebuildAssistantOnFinalize(
+  ctx: Pick<MessageEffectContext, 'messages'>,
+  sid: string,
+  entry: PiMessageEntry,
+  anchorMessageId: string | undefined,
+): void {
+  const prev = ctx.messages.value.get(sid)?.value ?? []
+  const idx = locateFinalizeTarget(prev, anchorMessageId, sid)
+  if (idx < 0) {
+    // [chat-log T-a2] 锚点未命中且无末条 streaming 兜底 = message_start 记录丢失
+    // （seq-gap / 断连窗口）：message_end 记录是权威全量体，fold 必须物化该消息——
+    // 按 key（live key）新建气泡。anchorMessageId 缺省 = 帧未携带 live key（畸形帧 /
+    // legacy 形态），无从定位归属消息，维持 no-op——这是永久防御语义（防畸形帧把
+    // 权威体挂到错误气泡），不是过渡期规则，不随记录帧 key 覆盖率变化而删。
+    if (anchorMessageId === undefined) return
+    const entryMs = toMs(entry.timestamp)
+    const materialized = buildRebuiltMessage(
+      sid,
+      {
+        id: anchorMessageId,
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+        timestamp: entryMs > 0 ? entryMs : Date.now(),
+        contentBlocks: [],
+      },
+      entry,
+    )
+    commitMessages(ctx.messages, sid, [...prev, materialized])
+    return
+  }
+  const target = prev[idx]
   const next = [...prev]
-  next[idx] = rebuilt
+  next[idx] = buildRebuiltMessage(sid, target, entry)
   commitMessages(ctx.messages, sid, next)
 }
 

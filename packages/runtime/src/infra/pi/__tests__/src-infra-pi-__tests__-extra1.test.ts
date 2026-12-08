@@ -515,13 +515,20 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
     }
 
     expect(interpret).toHaveBeenCalledTimes(1)
-    const msg = soleMessage(interpret.mock.calls[0][0] as PiTranslatedEvent[])
     // MF-1-13 锁定：非终结 stream_warn（不是 stream_error——registry 对后者无条件
-    // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段
+    // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段。
+    // [chat-log T-b2] 双发：stream_warn 帧 + notice{stream-warn} 记录帧（投影归 core
+    // notice-record；同原因去重语义不变——两帧同批产出/同批静默）。
+    const batch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
+    expect(batch).toHaveLength(2)
+    const msg = soleMessage([batch[0]!])
     expect(msg.type).toBe('message.stream_warn')
     expect(msg.payload.sessionId).toBe('s1')
     expect('kind' in msg.payload).toBe(false)
     expect(String(msg.payload.content)).toContain('事件翻译失败')
+    const notice = soleMessage([batch[1]!])
+    expect(notice.type).toBe('message.notice')
+    expect(notice.payload.kind).toBe('stream-warn')
     expect(adapterFailLogged).toBe(true)
   })
 
@@ -567,10 +574,16 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
       errSpy.mockRestore()
     }
 
-    // 两帧同因 → 第二帧静默（日志仍每帧照记）；第三帧异因 → 新 stream_warn
-    expect(interpret).toHaveBeenCalledTimes(2)
-    const first = soleMessage(interpret.mock.calls[0][0] as PiTranslatedEvent[])
-    const second = soleMessage(interpret.mock.calls[1][0] as PiTranslatedEvent[])
+    // 两帧同因 → 第二帧以空批次进入 interpret（不重复显形）；第三帧异因 → 新 stream_warn + notice 双帧
+    expect(interpret).toHaveBeenCalledTimes(3)
+    const firstBatch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
+    const duplicateBatch = interpret.mock.calls[1][0] as PiTranslatedEvent[]
+    const secondBatch = interpret.mock.calls[2][0] as PiTranslatedEvent[]
+    expect(firstBatch).toHaveLength(2)
+    expect(duplicateBatch).toHaveLength(0)
+    expect(secondBatch).toHaveLength(2)
+    const first = soleMessage([firstBatch[0]!])
+    const second = soleMessage([secondBatch[0]!])
     expect(first.type).toBe('message.stream_warn')
     expect(second.type).toBe('message.stream_warn')
     expect(String(first.payload.content)).not.toBe(String(second.payload.content))

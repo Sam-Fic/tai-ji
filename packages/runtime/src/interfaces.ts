@@ -378,6 +378,8 @@ export interface ISessionService {
     },
   ): Promise<SessionSummary>
   hasActiveSession(sessionId: string): boolean
+  /** 会话在场判定（[prune A1-3]）：lifecycle 在册 ∨ 磁盘扫描可发现；未知 / 已销毁 id = false。 */
+  sessionExists?(sessionId: string): boolean
   getSummary(sessionId: string): SessionSummary | undefined
   /**
    * 取活跃 session 的运行时状态视图（occupancy 四维 / lastActiveAt 等可写字段；
@@ -491,7 +493,7 @@ export interface ISessionService {
   /** 迁移 tmpdir 图片到 attachments 持久化目录。安全校验：fromPath 白名单（tmpdir/attachments） */
   migrateImage(fromPath: string, sessionId: string, fileName: string): Promise<{ path: string }>
   /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖） */
-  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void>
+  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }>
 
   /**
    * M3：标记源 session 已交接给新 session（内存写 handedOffTo + 磁盘写 handoff_marker）。

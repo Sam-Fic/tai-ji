@@ -1,4 +1,5 @@
 // coverage-file-gate-exempt: 组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts / infra/remote-access-wiring.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载
+import { randomUUID } from 'node:crypto'
 import { RuntimeServer } from './transport/server.js'
 import { hostname, platform, release } from 'node:os'
 // remote-access 装配决策 helper（U0.1 三字段 / A22 连接串兜底输出；决策逻辑本体在
@@ -6,6 +7,10 @@ import { hostname, platform, release } from 'node:os'
 import { buildRemoteAccessListenOptions, printRemoteConnectionHints } from './infra/remote-access-wiring.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 import { SessionService } from './services/session/session-service.js'
+// chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
+import { buildFileLogSnapshotView } from './services/session/file-log-service.js'
+import { buildSessionSnapshotReply } from './services/session/session-snapshot.js'
+import { TailReaderRegistry } from './services/session/tail-reader-registry.js'
 import { REVOKED_SIGNAL_CUSTOM_TYPE } from './services/session/revoke-orchestrator.js'
 // BtwService 组合根接线（btw-question M2-b，B2 授权）：依赖六项按其 docstring 归位本文件。
 import { BtwService } from './services/session/btw-service.js'
@@ -537,8 +542,39 @@ async function main(): Promise<void> {
     sessionService.getSession(sessionId)?.sessionFilePath ?? sessionService.findScannedSession(sessionId)?.filePath
   // 首参缺省 = DEFAULT_RING_CAPACITY（1000）。D1（u8）：resolver 见上方 const（两通路共用）；
   // resolver 抛错被 resolvePathSafe 吞掉退化为「（见 runtime 日志）」占位，不打断消息流转。
+  //
+  // chat-log 文件即日志（docs/chat-log-filelog/api.md）：尾读器注册表在 bus 之后构造——
+  // send 走 bus.publish，推送快照经 buildFileLogSnapshotView 装配；同一实例随后经
+  // sessionService.setChatLog 交给门面（transport 消费的窄端口）。
   const messageBus = new MessageBus(undefined, { ...DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
     resolveSessionFilePath })
+  const tailReaders = new TailReaderRegistry({
+    resolveFile: (sessionId) => resolveSessionFilePath(sessionId) ?? undefined,
+    send: (sessionId, frame) => messageBus.publish(sessionId, frame),
+    pushSnapshot: (sessionId, snapshot) => {
+      const cut = buildFileLogSnapshotView(snapshot)
+      messageBus.publish(sessionId, { type: 'session.snapshot', payload: buildSessionSnapshotReply(sessionId, cut) })
+    },
+    instance: randomUUID(),
+    isActive: (sessionId) => sessionService.getSession(sessionId) !== undefined,
+  })
+  messageBus.setChatLogFrameObserver((sessionId, frame) => {
+    // message_end 已在 beforeForward 配对；其余帧统一在 bus 出站口观察，覆盖直接 publish 的 notice/fileChanges。
+    if (frame.type === 'message.message_end' || frame.type === 'message.entry_appended' || frame.type === 'session.snapshot') return
+    tailReaders.ensure(sessionId).observeFrame(frame)
+  })
+  // [chat-log filelog R15] notice 的 afterOrdinal 序列化前注入：live 帧锚点与 runtime 提示
+  // 记录（observeFrame 的 tailOrdinal 兜底）共用同一个尾读器水位——否则 core 按本地 W 挂载、
+  // runtime 记录按尾序号记录，重同步后同一提示行位置移位。file_changes 不注入：尾读器构造
+  // 记录用自持 tailOrdinal（文件顺序），core 不读该字段；changeSetInvalidated 是 live-only
+  // 非记录（尾读器跳过），两处注入均无消费者。
+  messageBus.setChatLogFrameEnricher((sessionId, frame) => {
+    if (frame.type !== 'message.notice') return
+    const payload: unknown = frame.payload
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return
+    if ((payload as Record<string, unknown>)['afterOrdinal'] !== undefined) return
+    ;(payload as Record<string, unknown>)['afterOrdinal'] = tailReaders.ensure(sessionId).watermark
+  })
   server.setMessageBus(messageBus)
 
   // ── Phase 1: create all service instances (no cross-service deps at construction time) ──
@@ -951,6 +987,7 @@ async function main(): Promise<void> {
   })
 
   const createAdapter = (sessionId: string, send: (msg: import('@taiji/shared').ServerMessage) => void, cwd?: string) => {
+    const reader = (): ReturnType<typeof tailReaders.ensure> => tailReaders.ensure(sessionId)
     // EventInterpreter 持有业务态（currentMessageId/writeContents/diffChain 帧序三件套）+ 业务回调，
     // 消费 EventAdapter 翻译出的 PiTranslatedEvent[]，执行 hook / diff / 回写 / 路由副作用。
     const interpreter = new EventInterpreter(sessionId, {
@@ -958,6 +995,15 @@ async function main(): Promise<void> {
       // SessionService.initializeManagedSession 调用时传入（该处已有 cwd 参数）。
       cwd,
       send,
+      beforeForward: (msg) => {
+        if (msg.type === 'message.message_end') return reader().prepareMessageEnd(msg)
+        if (msg.type === 'message.notice') {
+          const payload = msg.payload as Record<string, unknown>
+          if (typeof payload['afterOrdinal'] !== 'number') payload['afterOrdinal'] = reader().watermark
+        }
+        return msg
+      },
+      afterChatTick: () => reader().tick(),
       fileChangeDiff,
       onExtensionUIRequest: (requestId, sid, method, payload) => {
         server.registerExtensionTimeout(sid, requestId, method, payload)
@@ -1056,18 +1102,6 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // C1（feat-compaction-closure 分界行实时化）：smart-context 落盘信号 → get_entries 拉取
-      // compaction entry 合成对话流分界行帧。延迟解析 client：interpreter 在
-      // session 创建时构造，client 可能尚未 spawn——返回 undefined 由 interpreter 降级
-      // （不发帧、warn 留痕），不抛错。
-      getPiEntries: async () => {
-        const client = pm.getClient(sessionId)
-        if (!client) return undefined
-        const msg = await client.getEntries()
-        // GetEntriesResponse 形状（pi-session-data）：data 已由 sendCommand 归一（data ?? payload）
-        const data = msg.data as { entries?: unknown[] } | undefined
-        return data?.entries
-      },
       // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
       // workflow-record）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
@@ -1150,8 +1184,7 @@ async function main(): Promise<void> {
     } satisfies ITurnIndexScanner,
   )
 
-  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。
-  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
+  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
   // subscribeSettled 经上方 agentSettledListeners 多播（interpreter onAgentSettled 注入点的
   // 分发路径）；onSettledMessage = notify-once D2 受理回执锚（delivered → markInjected /
   // rejected → 投递失败路径 disarm，claimLedger 消费）；port.send 的 ensureActive →
@@ -1167,6 +1200,7 @@ async function main(): Promise<void> {
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,
+    getWatermark: (sid) => tailReaders.get(sid)?.watermark,
     // [remote-use-mobile-v2 §6.3 fallback] prompt 受理写点补发整表广播（未读「新投递」
     // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
     broadcastSessionList: () => server.broadcastSessionList(),
@@ -1180,6 +1214,15 @@ async function main(): Promise<void> {
   // 编排 getter）——原 getActiveDeliveryRegistry 进程内活动槽已删除，装配经本调用显式流转
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
+  // chat-log 文件即日志：尾读器门面装配（注册表与上方 bus 出站观察共用同一实例）。
+  // 活跃路径核对（dmg-r4-1 收口）归 services 层：门面经本调用拿到 pi 叶子读 / 广播出口 /
+  // 活跃判定，领域判定实现见 services/session/session-leaf-verify.ts，transport 只调端口。
+  sessionService.setChatLog({
+    tailReaders,
+    getPiEntries: (sessionId, since) => sessionService.getPiEntries(sessionId, since),
+    publish: (sessionId, frame) => messageBus.publish(sessionId, frame),
+    isActiveSession: (sessionId) => sessionService.hasActiveSession(sessionId),
+  })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除
@@ -1963,6 +2006,8 @@ async function main(): Promise<void> {
     //（reconcile 无运行时即 no-op → runtime 重启后无提交活动时槽位滞留永不收养）。实现与
     // 顺序论证见 services/session/reattach-delivery-trigger.ts。
     restore: createReattachRestore({
+      // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
+      // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
       restore: (sessionId) => sessionService.restoreSession(sessionId),
       ensureDeliveryRuntime: (sessionId) => { sessionDelivery.getOrCreateDelivery(sessionId) },
       reconcile: (sessionId) => sessionDelivery.reconcile(sessionId, 'pi-restored'),

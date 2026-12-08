@@ -175,6 +175,33 @@ export function parseSubagentDirective(content: unknown, details: unknown): Suba
  */
 export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
 
+/**
+ * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
+ * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
+ * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
+ * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
+ */
+export const SKILL_NOTICE_CUSTOM_TYPE = 'skill-notice'
+
+/** skill 注入提示的失效/降级 reason 词表（runtime skill-injector 产出，details.reason）。 */
+export type SkillNoticeReasonKind =
+  | 'skill_missing'
+  | 'skill_read_failed'
+  | 'marker_malformed'
+  | 'mapping_unavailable'
+  | 'budget_exceeded'
+  | 'context_window_unavailable'
+
+/** reason 词表的运行时值（core 投影门禁与 renderer 派生守卫共用，禁各写一份字面量）。 */
+export const SKILL_NOTICE_REASONS: readonly SkillNoticeReasonKind[] = [
+  'skill_missing',
+  'skill_read_failed',
+  'marker_malformed',
+  'mapping_unavailable',
+  'budget_exceeded',
+  'context_window_unavailable',
+]
+
 /** 恢复提示条形态：restored = 恢复成功（T4 文案）；restoreFailed = 熔断终态（含重试按钮）。 */
 export type PiRespawnNoticeVariant = 'restored' | 'restoreFailed'
 
@@ -369,6 +396,50 @@ export interface ThinkingBlock {
   startTime?: number
   /** Thinking 结束的毫秒时间戳（由后端 thinking_end 事件提供） */
   endTime?: number
+  /**
+   * pi content array 中的产出顺序索引（chat-log perf-batch 枝）。
+   *
+   * 存在的理由：`message.delta_batch` 的偏移门控按 `(key, contentIndex)` 定位块，而 thinking
+   * 块在投影侧的锚点是 `contentBlocks` 里 `type==='thinking'` 且 `contentIndex` 相等的条目。
+   * 建块时点把索引写进块本体，UI 侧才能用同一个三元组发 `body.subscribe`（点开思考卡才拉正文），
+   * 不必反查 contentBlocks。
+   */
+  contentIndex?: number
+  /**
+   * 分块链表（chat-log perf-batch 枝，design.md 契约要点 5）：流式期 delta 按偏移推入，
+   * 每批只 join 一次（`joinBlockChunks` 单点）。`block_end{thinking}` / `message_end` 权威体
+   * 落位后清除（闭合块无分块链表，正文住 content）。
+   */
+  chunks?: BlockChunks
+  /**
+   * 流式进度提示（`message.delta_batch` 的 progress 段）：只喂进度 chip，不参与正文。
+   * 按需订阅思考正文时（用户未点开）它是唯一可见反馈——正文不进 DOM。
+   */
+  progress?: { bytes: number; chars: number }
+}
+
+/**
+ * 内容块分块链表（chat-log perf-batch 枝，design.md 契约要点 5 / streaming-perf-design §3.2）。
+ *
+ * 形态：`chunks` 是增量段数组，`len` 是块内绝对长度（各段长度之和）。delta 的 `from` 必须
+ * 等于 `len` 才推入，否则丢弃并等 `block_end` / `message_end` 权威全量体（偏移幂等）。
+ *
+ * 为什么不是「每 delta 一次字符串拼接」：批处理下一帧含 N 条 delta，拼 N 次 cons string 再被
+ * 每帧读取反复 flatten 是 O(n²) 风险；推入数组 + 每批 join 一次是 O(n)/批。
+ */
+export interface BlockChunks {
+  chunks: string[]
+  len: number
+}
+
+/**
+ * 分块链表 → 全文（唯一 join 出口；禁散落 `.join('')`）。
+ *
+ * `undefined` = 无分块链表（闭合块 / 权威体直写形态）→ 空串：调用方在那些形态下读
+ * `Message.content` / `ThinkingBlock.content`，不走本函数。
+ */
+export function joinBlockChunks(block: BlockChunks | undefined): string {
+  return block === undefined ? '' : block.chunks.join('')
 }
 
 /** 有序内容块类型，保证流式消息各 block 按到达顺序渲染 */
@@ -933,6 +1004,12 @@ export interface Message {
   thinking?: ThinkingBlock[]
   /** 有序内容块，记录 thinking/toolCall/text 的实际到达顺序 */
   contentBlocks?: ContentBlock[]
+  /**
+   * 正文块分块链表（chat-log perf-batch 枝）：单消息单正文块（正文住 `content`），流式期
+   * delta 按偏移推入本链表、每批经 `joinBlockChunks` 单点 join 回写 `content`；`block_end` /
+   * `message_end` 权威体落位后清除（正文直写，无链表）。
+   */
+  textChunks?: BlockChunks
   usage?: Usage
   timestamp: number
   /**
@@ -1035,6 +1112,8 @@ export interface Message {
    * 缺失时（在线重开的 session 走 RPC）fork 需 fallback 读 JSONL 按 timestamp 匹配。
    */
   piEntryId?: string
+  /** 文件行序号（从 0 起）；仅文件确认或快照持久层消息携带，用于消费方按序号唯一接纳。 */
+  ordinal?: number
   /**
    * live-only 消息标记（conversation-turn-attribution D4）：该消息在 pi session 文件中
    * 无对应 entry（如 stream_warn 非终结提示——pi 静默卡死健康警告 / busy 拒绝等，见

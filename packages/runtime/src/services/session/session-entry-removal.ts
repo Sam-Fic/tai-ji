@@ -84,6 +84,8 @@ export interface SessionEntryRemovalDeps {
   disposeRecords: (sessionId: string) => void
   /** wave:runtime-wiring（GAP1）：MessageBus 该 session 状态清理（幂等，未注入时 no-op）。 */
   clearMessageBusSession: (sessionId: string) => void
+  /** chat-log T-b1：会话日志销毁（LRU 驱逐 / 删除 / 进程退出 / restore 清场同汇聚点；未注入 no-op）。 */
+  disposeFileLogState?: (sessionId: string) => void
 }
 
 /** journal 登记 detailDigest 上限（设计 D1 防漏设计①：内嵌摘要 ≤2KB，与 pi-respawn 同口径）。 */
@@ -253,6 +255,11 @@ export class SessionEntryRemovalOrchestrator {
     // turn 边界清理是阶段 2 的精细化策略（届时评估）。
     runDestroyStepIsolated('messageBus.clearSession', sessionId, () => {
       this.deps.clearMessageBusSession(sessionId)
+    })
+    // chat-log T-b1：会话日志销毁（同汇聚点，幂等）。日志不落盘，清理即整条丢弃；随后
+    // 重新激活会经 restoreSession / 首次 history 重新种子（新 SessionLog 实例）。
+    runDestroyStepIsolated('sessionLog.dispose', sessionId, () => {
+      this.deps.disposeFileLogState?.(sessionId)
     })
     // [B5 触发点收窄 2026-09-15] plugin sessionData 清理（tombstone + trash + 分区摘除）
     // 的历史挂点在本尾段，已迁出至 lifecycle.delete 真删除路径（session-lifecycle.ts delete

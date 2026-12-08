@@ -283,9 +283,6 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.0)(zod@3.25.76)
-      '@zhushanwen/extension-protocol':
-        specifier: workspace:*
-        version: link:../../../packages/extension-protocol
       '@zhushanwen/pi-extension-logger':
         specifier: workspace:*
         version: link:../../shared/extension-logger

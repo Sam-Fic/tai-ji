@@ -226,6 +226,7 @@ export default {
       permissionApproved: 'Permission request approved',
       permissionDenied: 'Permission request denied',
       subagentStopped: 'Stopped subagent {name}',
+      appendFailed: 'Could not save the action notice',
     },
     activity: {
       turnTitle: 'Current turn',

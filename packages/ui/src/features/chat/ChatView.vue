@@ -49,12 +49,14 @@ const props = withDefaults(
   defineProps<{
     messages: Message[]
     sessionId: string
-    /** 回合在飞信号（透传给 Turn 折叠门，chat-turn-fold 2026-12-01 裁决语义） */
+    /** 回合在飞信号（透传给 Turn 折叠门，chat-turn-fold 2026-12-01 裁决语义；chat-log 侧为
+     *  chat.isGenerating 的改源值——桌面壳传入，缺省 false 兼容未接线壳，mobile 壳工具执行
+     *  窗口内 turn 不保持工作态，与桌面差异登记在案） */
     turnInFlight?: boolean
   }>(),
   { turnInFlight: false },
 )
 
-/** 扁平 messages → RenderItem 列表（turn + system 穿插），core 纯函数分组 */
-const renderItems = computed(() => toRenderItems(props.messages))
+/** 扁平 messages → RenderItem 列表（turn + system 穿插），core 纯函数分组；[chat-log T-a2] 回合级在途透传 computeIsStreaming（末位回合工具窗口保工作态）。 */
+const renderItems = computed(() => toRenderItems(props.messages, false, props.turnInFlight ?? false))
 </script>

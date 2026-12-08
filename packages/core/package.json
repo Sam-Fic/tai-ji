@@ -134,6 +134,10 @@
     "./domain/usage/usage-analysis-math": {
       "types": "./src/domain/usage/usage-analysis-math.ts",
       "import": "./src/domain/usage/usage-analysis-math.ts"
+    },
+    "./domain/chat/apply-entry": {
+      "types": "./src/domain/chat/apply-entry.ts",
+      "import": "./src/domain/chat/apply-entry.ts"
     }
   },
   "scripts": {

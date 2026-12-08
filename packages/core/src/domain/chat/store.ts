@@ -4,14 +4,18 @@
  * FileChanges 通道 / 收尾出口设计 / 子域控制器委托）见 ./README.md。
  * 本文件仅保留与代码行为直接绑定的短契约注释。
  */
-import { computed, ref, shallowRef, type ComputedRef, type ShallowRef } from 'vue'
+import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
+import { markLastAssistantInterrupted, resetNaturalTurnEnd } from './effects/complete-streaming'
+import { applyThinkingBodySnapshot } from './effects/delta-batch'
+import { noticeMessageFromRecord, shouldProjectTurnStopped } from './effects/notice-record'
 import {
   applyEntry,
   createChatViewStateBuffer,
   createInitialChatViewState,
+  type ChatViewState,
   type ChatViewStateBuffer,
 } from './apply-entry'
 import { createStreamingStateMachine, type SubagentStreamStateSnapshot } from './streaming-state-machine'
@@ -27,19 +31,26 @@ import { markBashError, clearExecutingBash } from './bash-effects'
 import { createChangeSetController } from './changeset'
 import { createTruncatedWindowController, type HistoryWindow } from './truncated-window'
 import type {
+  Delta,
+  FileChangeRecord,
+  InflightSnapshot,
   Message,
+  NoticeRecord,
+  PathVersion,
   PiEntry,
   PiMessageEntry,
   PiToolCallEntryForm,
   Segment,
   ServerMessage,
   ServerMessageMap,
+  ServerMessageType,
   SubagentDirectiveData,
   ToolCall,
 } from '@taiji/shared'
-import { segmentsToText, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, PI_RESPAWN_NOTICE_CUSTOM_TYPE, isActiveTurnPhase, joinBlockChunks } from '@taiji/shared'
 import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import type { RetryState, FinalizeReason } from './store-types'
+import type { HistorySnapshot, SessionFoldState, SnapshotMeta } from './store-types'
 import { isDevMode } from '../../platform/dev-mode'
 import { randomUuid } from '../../utils/random-uuid'
 import { issueMessageClientUuid } from './message-client-uuid'
@@ -91,258 +102,42 @@ function attachRunningToolCall(prev: Message[], form: PiToolCallEntryForm): Mess
   return next
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * [steer-bubble u3 / D3]
- * 基线（服务端 getHistory 快照）与 live 分区的两步合并——reconcileHistory 与 hydrate
- * 共用同一函数（设计 U3：live ≡ reload，两条历史刷新入口语义同源）。
- *
- * 背景（F2）：切入 session 的 getHistory 存在一次本地 RPC 往返窗口——快照取得时消息
- * 未投递、返回前 pi 恰好投递（drain 帧 → appendUser 入流），旧快照整量替换会抹掉已
- * 显示的用户气泡（G4 违背）。
- *
- * 步骤① 尾部保护段收集：从分区尾向前收集「streaming assistant（pi 无对应 entry 的
- * 进行中实体，直接替换会让后续 text_delta 被检查丢弃、流永久停滞）或 user
- * （piEntryId 缺失或不在基线 id 集——live overlay 的结构性特征：appendUser 剥除
- * piEntryId 且 id 为客户端 u-<uuid>，与基线 entry 派生 uuidv7 永不相等）」的连续段，
- * 遇其他已确认消息即停——已确认部分由基线接管（基线是准确相）。
- *
- * 步骤② user 正序-尾窗对齐去重：a = min(保护段 user 数 n, 基线尾部连续 user 数 k)，
- * 保护段**正数**第 1..a 条 ↔ 基线尾部正数第 k−a+1..k 条逐位对齐，对齐上的保护段
- * user 剔除（基线版本已含该消息），其余 n−a 条保留。方向依据：投递序 = 落盘序
- * （pi session 文件 appendFileSync 按投递序追加），基线滞后时缺的是尾部新消息
- * （后缀），对齐必然从保护段头部（先投递）对起。**不能倒序**：k < n 时倒序会把
- * 保护段最新条（基线没有）错配到基线最新条（较旧）——剔掉基线没有的、留下基线
- * 已有的，恰好双计反转（设计 D3 不采用项）。
- *
- * 已知边界（设计 D3，可接受）：跨 turn 重发相同文本时数量对齐可能误剔新 overlay——
- * 表现为该消息暂以基线旧版本显示（位置在历史区），不丢消息不重复，新 entry 落盘后
- * 下一轮 reconcile 自然收敛。
- *
- * 步骤③ [crash-resilience D7 reconcile 修复] respawn 提示条拣回：appendRespawnNotice 的
- * liveOnly system 提示条（u8，T4 崩溃恢复横幅）无 piEntryId、也不满足尾部保护段条件
- * （system 非 streaming/user）——不拣回则任何切入 reconcile 都会清掉已插入的提示条，
- * 重显只能依赖 ring 回放重触发 session.restored（时序未声明）。合并结果产出后从旧分区
- * 拣回提示条重插（restoreRespawnNotices），范围严格收窄
- * customType=PI_RESPAWN_NOTICE_CUSTOM_TYPE（stream_warn 等其他 liveOnly 消息保持
- * 一次性语义不受影响）。无 TTL（ADR-0190）：提示条不再按龄消退，驻留至 session 删除
- * / 分区清理。
+ * 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——头部前置 tick 判定的读法。
  */
-/**
- * user 消息文本派生视图（mergeBaselineWithLive 文本多重集判据用）。比较是**派生视图级**而非
- * 「pi 文本 ≡ 提交文本」字节恒等（composer-multi-skill-injection §3.5-① R4 修正，
- * 过时前提实施期同批更正）：两侧经本函数同规则转换——sidecar 命中消息的基线 content
- * 已被 runtime backfillSegments 换回原始 Segment[]，与 live overlay（原始 segments）
- * 同源命中（不双计）；真实失配域仅 sidecar 丢失的兜底反解析路径（剥块残留分隔空白
- * 等字节差，含 skill chip 消息）。
- */
-/** 消息的文件侧身份（piEntryId 优先，缺省回退消息 id）——窗口切分锚与基线前置判定的共同读法。 */
 function fileSideId(m: Message): string {
   return m.piEntryId ?? m.id
 }
 
 /**
- * [u6] 窗口合并切分锚（reconcileHistory 消费）：window.truncated（窗口响应）时，窗口基线
- * 首条的文件侧身份在分区中的下标——锚之前的分区消息属「已加载的更早历史」，保留不动，
- * 仅锚及之后被响应刷新。返回 ≤0 = 无更早历史可保留（0 = 分区无更早历史；-1 = 窗口首条
- * 不在分区——异常改写，或非窗口响应/空基线）→ 调用方退化为整体合并。
+ * [chat-log filelog F-06] file-log 模式下放行到 legacy effects 的非对话投影帧：重试横幅
+ * （auto_retry_* → retryStates）、bash 执行态（bashStart/bashAborted → ephemeral
+ * executingBash）与错误气泡（message.error → finalizeSession + 错误气泡，见 dmg-r1-1）。
+ * 这些 effect 只写旁路状态、不产文件侧承载的消息项（message.error 产的错误气泡是 runtime
+ * 侧事实，pi 文件无对应 entry，不会与文件确认路径双计；该气泡只进渲染 ref，fold 重投影后
+ * 不再保留——错误本身在 runtime 日志 / RPC envelope 留痕，记录化属后续枝）；message.error 经 finalizeSession
+ * 复位 turnInFlight 与 pendingSend，这正是「发送被 BeforeSend 否决 / hook 异常」时用户
+ * 唯一的可见反馈（useChat 对 message_blocked 抑制 toast 的前提是 runtime 已广播错误气泡）。
+ * customStart / modelSwitch / compactionSummary / branchSummary / bashResult 等 live 专任帧
+ * 按设计退役出对话投影（design.md §7），不进本集合——**bashResult 尤其不得入集**：
+ * bashResultEffect 会构造 bashExecution message entry 并 commit（bash-effects.ts），与文件
+ * 确认的同一 bashExecution entry 重复；executingBash 的 filelog 清除点改在
+ * applyFileLogConfirmation 收到 bashExecution 确认时（见该函数）。
  */
-function windowedBaselineSplitIdx(cur: Message[], history: Message[], window?: HistoryWindow): number {
-  if (!window?.truncated || history.length === 0) return -1
-  const windowFirstId = fileSideId(history[0]!)
-  return cur.findIndex((m) => fileSideId(m) === windowFirstId)
-}
+const FILE_LOG_EFFECT_PASSTHROUGH_TYPES: ReadonlySet<ServerMessageType> = new Set<ServerMessageType>([
+  'message.auto_retry_start',
+  'message.auto_retry_end',
+  'message.bashStart',
+  'message.bashAborted',
+  'message.error',
+])
 
-function userMessageText(m: Message): string {
-  const c = m.content
-  if (typeof c === 'string') return c
-  if (Array.isArray(c)) return segmentsToText(c as Segment[])
-  return ''
-}
-
-function mergeBaselineWithLive(baseline: Message[], partition: Message[]): Message[] {
-  // 基线身份集：piEntryId 与 id 双收（user/assistant 消息带 piEntryId；system 族无
-  // piEntryId 字段但 id 即 entry 派生 uuidv7——与 hydrate 锚取值 `piEntryId ?? id` 对称）。
-  // 分区 user 的已确认判据 = 身份任一命中：piEntryId 命中覆盖真实基线派生视图（前轮
-  // reconcile/hydrate 注入的消息），id 命中兜底同 id 形态；live overlay 的 u-<uuid> id
-  // 与基线 uuidv7 是两个永不相等的 id 空间（mutations.ts prependHistory 同款论证），
-  // 不会被误判已确认。
-  // [turn-key 身份保留 2026-10-24] 基线下标反查表（首次出现优先——entry id/id 在基线内唯一，
-  // 防御性取首）：供命中分区消息回查自己对应的基线副本下标，见函数尾「身份保留」。
-  // 键集即基线身份集（piEntryId 与 id 双收——user/assistant 消息带 piEntryId；system 族无
-  // piEntryId 字段但 id 即 entry 派生 uuidv7——与 hydrate 锚取值 `piEntryId ?? id` 对称）：
-  // 分区 user 的已确认判据 = 身份任一命中（identityConfirmed 读两表 has）：piEntryId 命中
-  // 覆盖真实基线派生视图（前轮 reconcile/hydrate 注入的消息），id 命中兑底同 id 形态；live
-  // overlay 的 u-<uuid> id 与基线 uuidv7 是两个永不相等的 id 空间（mutations.ts
-  // prependHistory 同款论证），不会被误判已确认。
-  const baselineIdxByEntryId = new Map<string, number>()
-  const baselineIdxById = new Map<string, number>()
-  baseline.forEach((m, i) => {
-    if (m.piEntryId !== undefined && !baselineIdxByEntryId.has(m.piEntryId)) {
-      baselineIdxByEntryId.set(m.piEntryId, i)
-    }
-    if (!baselineIdxById.has(m.id)) baselineIdxById.set(m.id, i)
-  })
-  // [steer-bubble Gate B 修复 2026-08-30] user 文本多重集判据（第三判据）：
-  // AC-2 实跑暴露的结构性竞态——pi 文件（基线源）对「message_end(user) 帧已落盘但帧
-  // 仍在途」的消息领先于 live 帧流，此时 overlay（乐观/路径 1 投递插入，身份判据结构性
-  // 永假：piEntryId 剥除 + id 空间不相交）会被当 live-only 保护保留，与基线权威副本
-  // 双计（实测 R3-PROMPT 前端 2 条 / pi 1 条；触发形态 = 基线尾部为 assistant（k=0）
-  // 时数量尾窗对齐 a=0 失去去重能力）。文本判据是**派生视图级比较**（composer-multi-skill-
-  // injection §3.5-① R4 修正，早期注释「pi 文本 ≡ 提交文本」为过时前提）：比较域 =
-  // userMessageText 两侧派生视图（基线 Array content 经 segmentsToText 序列化），非 pi
-  // 落盘字节。sidecar 命中消息的基线 content 经 runtime backfillSegments 换回原始
-  // Segment[]，与 live 侧（原始 segments）同源 → 文本命中不双计；真实失配域 = sidecar
-  // 丢失的兜底反解析路径——反解析产物与提交文本存在剥块残留分隔空白等字节差（含
-  // skill chip 消息），判据在该域失配落回身份+数量对齐现状（同类失配先例 = 行首
-  // skill 展开消息）。多重集按分区正序（= 投递序 = pi 落盘序）消费，
-  // 每条基线副本至多抵消一条 overlay；被消费的基线副本同步从步骤②的尾窗 k 中排除
-  // （消费按序 = 基线 user 序前缀，尾部遇 consumed 即止），防同文本双投递场景
-  // （AC-2b：[T,T] overlay、基线只含 1×T）被数量对齐二次错剔未落盘副本。
-  const baselineUserIdxByText = new Map<string, number[]>()
-  baseline.forEach((m, i) => {
-    if (m.role !== 'user') return
-    const t = userMessageText(m)
-    if (!t) return
-    const q = baselineUserIdxByText.get(t)
-    if (q) q.push(i)
-    else baselineUserIdxByText.set(t, [i])
-  })
-  const consumedBaselineIdx = new Set<number>()
-  // 返回值从 boolean 改为「被消费的基线副本下标 | null」（[turn-key 身份保留]：调用方
-  // 据此把分区已建立的消息 id 带到合并结果，见函数尾）。
-  const consumeBaselineUserText = (t: string): number | null => {
-    if (!t) return null
-    const q = baselineUserIdxByText.get(t)
-    if (!q || q.length === 0) return null
-    const idx = q.shift()!
-    consumedBaselineIdx.add(idx)
-    return idx
-  }
-  const identityConfirmed = (m: Message): boolean =>
-    (m.piEntryId !== undefined && baselineIdxByEntryId.has(m.piEntryId)) || baselineIdxById.has(m.id)
-  // 预计算整分区三态确认标记（正序消费多重集——尾部 walk 的逆序调用序会把同文本
-  // 新 overlay 错配到基线旧副本上，AC-2b 同文本双投递场景实测暴露）：
-  // 'identity' = 前轮合并注入的基线派生视图；'text' = 与基线副本文本同源的 dup overlay；
-  // false = 未确认（live-only 候选）。
-  // matchedBaselineIdx[i] = 分区第 i 条消息对应的基线副本下标（identity/text 命中才有值），
-  // 与 confirmKinds 同一次正序遍历产出（文本多重集消费序不变）。
-  type ConfirmKind = 'identity' | 'text' | false
-  const matchedBaselineIdx: Array<number | undefined> = []
-  const confirmKinds: ConfirmKind[] = partition.map((m, i) => {
-    if (identityConfirmed(m)) {
-      matchedBaselineIdx[i] =
-        (m.piEntryId !== undefined ? baselineIdxByEntryId.get(m.piEntryId) : undefined)
-        ?? baselineIdxById.get(m.id)
-      return 'identity'
-    }
-    if (m.role === 'user') {
-      const idx = consumeBaselineUserText(userMessageText(m))
-      if (idx !== null) {
-        matchedBaselineIdx[i] = idx
-        return 'text'
-      }
-    }
-    return false
-  })
-
-  // 步骤①：尾部保护段。'text' 确认的 dup overlay **透明跳过**（丢弃但不停止 walk——
-  // 它前面的 streaming assistant 仍可能 live-only，F2 组合形态 [streaming, dup-overlay]
-  // 若在 dup 处停止会把 streaming 实体踢出保护、流被基线替换后 delta 检查丢弃）；
-  // 'identity' 确认或 complete assistant（非 streaming 的已定稿消息）才停止。
-  const protectedSeg: Message[] = []
-  for (let i = partition.length - 1; i >= 0; i--) {
-    const kind = confirmKinds[i]!
-    if (kind === 'text') continue
-    const m = partition[i]!
-    if (kind === 'identity') break
-    const isLiveStreaming = m.role === 'assistant' && m.status === 'streaming'
-    const isUnconfirmedUser = m.role === 'user'
-    if (!isLiveStreaming && !isUnconfirmedUser) break
-    protectedSeg.unshift(m)
-  }
-
-  // 步骤②：user 正序-尾窗对齐去重（剔除保护段头部 a 条 user——它们已被基线尾部覆盖）
-  let k = 0
-  while (k < baseline.length) {
-    const idx = baseline.length - 1 - k
-    if (baseline[idx]!.role !== 'user') break
-    if (consumedBaselineIdx.has(idx)) break
-    k++
-  }
-  const protectedUserIdx: number[] = []
-  for (let i = 0; i < protectedSeg.length; i++) {
-    if (protectedSeg[i]!.role === 'user') protectedUserIdx.push(i)
-  }
-  const a = Math.min(protectedUserIdx.length, k)
-  const alignedIdx = new Set(protectedUserIdx.slice(0, a))
-  const keptTail = protectedSeg.filter((_, i) => !alignedIdx.has(i))
-  // [turn-key 身份保留 2026-10-24] 命中分区消息的已建立 id 带到合并结果：基线副本内容权威
-  // 不变，id 改用分区版本（identity 命中 = piEntryId/id 对应；text 命中 = 文本多重集配对，
-  // 配对序与上方去重消费完全一致，不引入第二套配对）。
-  //
-  // 为什么（缺陷背景，A8 三次复现）：分区 live 消息 id（user = 投递标记 clientUuid、
-  // assistant = a-<uuid>）与盘上 entry 派生 id（uuidv7 截短形态）是两个不相交空间
-  // （turn-expansion.ts 头注释同款论证）。本函数原实现一律以基线副本替换已确认消息，
-  // 任何 hydrated reconcile（重连对账 refreshHistory /
-  // 撤回后刷新）都会把整个分区换成 entry id 空间——turnStableId（M5 stable-key = 首条
-  // 消息 id）随之全变，turn-expansion 展开分区按旧 id 记录的展开态被静默挂空（C4 两段式
-  // 契约的「驻留期 turn 稳定 id 不变，手动展开保持」对 live-id 消息失守）：已展开回合
-  // 折叠、展开点击写旧 key 读新 key 恒 false。身份保留后，驻留期 reconcile 不再换 id，
-  // 展开态跨 reconcile 稳定；走盘重载（分区已空、无对应可保留）id 空间切换与 C4 显式
-  // 重置语义不受影响。
-  const adoptIdByBaselineIdx = new Map<number, string>()
-  partition.forEach((m, i) => {
-    const idx = matchedBaselineIdx[i]
-    if (idx !== undefined) adoptIdByBaselineIdx.set(idx, m.id)
-  })
-  // 步骤③：respawn 提示条拣回重插（见函数头注释与 restoreRespawnNotices——不拣回则
-  // 任何切入 reconcile 都会清掉 liveOnly 提示条）
-  return restoreRespawnNotices(
-    partition,
-    [
-      ...baseline.map((m, i) => {
-        const pid = adoptIdByBaselineIdx.get(i)
-        return pid !== undefined && pid !== m.id ? { ...m, id: pid } : { ...m }
-      }),
-      ...keptTail,
-    ],
-  )
-}
-
-/** respawn 提示条判定（appendRespawnNotice u8 唯一写入点的消息形态）。 */
-function isRespawnNotice(m: Message): boolean {
-  return m.role === 'system' && m.liveOnly === true && m.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE
-}
-
-/**
- * 从旧分区拣回 respawn 提示条重插进合并结果（mergeBaselineWithLive 尾段调用）。
- *
- * 位置锚定：提示条在分区中的前驱消息文件侧身份（piEntryId ?? id）——基线克隆保留
- * piEntryId，跨 reconcile 锚位稳定；前驱不存在（提示条是分区首条）或锚未命中合并结果
- * （前驱是已被基线去重/窗口截掉的 live overlay）→ 退化为尾部追加（提示条是横幅，
- * 时序精度次要于可见性）。连续提示条（restored 后紧跟 restoreFailed）按分区序依次
- * 插入，前一条插入后即成为后一条的可命中锚。
- *
- * 幂等：提示条恒不在基线（无 pi entry）、也恒不进尾部保护段（步骤① walk 在 system
- * complete 处 break），重插不会产生副本。
- */
-function restoreRespawnNotices(partition: Message[], merged: Message[]): Message[] {
-  let result = merged
-  const mergedIds = new Set(result.map((m) => m.piEntryId ?? m.id))
-  for (let i = 0; i < partition.length; i++) {
-    const notice = partition[i]!
-    if (!isRespawnNotice(notice)) continue
-    if (mergedIds.has(notice.id)) continue
-    const anchor = i > 0 ? partition[i - 1] : undefined
-    const anchorId = anchor !== undefined ? (anchor.piEntryId ?? anchor.id) : undefined
-    const aIdx = anchorId !== undefined ? result.findIndex((m) => (m.piEntryId ?? m.id) === anchorId) : -1
-    result = aIdx >= 0
-      ? [...result.slice(0, aIdx + 1), notice, ...result.slice(aIdx + 1)]
-      : [...result, notice]
-    mergedIds.add(notice.id)
-  }
-  return result
-}
+/** 待确认副本与持久层的同内容比较窗口（尾部条数）——限定比较范围防历史同内容误伤。 */
+const PENDING_DEDUPE_TAIL_SIZE = 4
 
 /**
  * 构造 chat 域全部 state + actions。factory 模式与归位历史见 ./README.md。
@@ -384,6 +179,23 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 与 isGenerating 正交：add 在 send 前，delete 在 message_start（正常）/ finalizeSession（异常）。
    */
   const pendingSend = ref<Set<string>>(new Set())
+  /**
+   * [chat-log T-a2] 回合级在途分区（session id Set）：本回合首个 message_start 记录之后
+   * 尚无 turn_complete 记录 = 在途。设计依据：docs/chat-log/design.md「回合级在途派生点
+   * 改源」表——isGenerating 族今天以「∃ assistant.status==='streaming'」为源，消息级
+   * complete 后的工具执行窗口内会翻 false；改源后 isGenerating = 本 Set 成员判定，工具
+   * 执行窗口（所有 mid-turn 气泡已 complete）内保持 true。
+   *
+   * 写点：message_start 置位（effects/registry 经 ctx.setTurnInFlight）/ finalizeSession
+   * 复位 / 快照整体替换时按快照重算（无定时器）/ disposeSession 与 LRU 驱逐同点清理
+   *（生命周期随分区销毁）。
+   * Map（非 Set）+ 就地 set/delete（不做不可变整体替换）：读方 isGenerating(sid) 以
+   * `.get(sid)` 建立单 key 响应式依赖——A session 的置位/复位不触发 B session 的派生重算
+   * （旧 sessionStreamingFlags per-session computed 的失效收敛语义在此保持，见 D-3 R2）。
+   *
+   * // @data-owner #106 —— per-session 回合级在途标记（chat-log T-a2；登记表 #106）
+   */
+  const turnInFlight = ref<Map<string, boolean>>(new Map())
   /**
    * [session-occupancy u5b / D1] occupancy 派生视图分区（session.occupancy state topic 驱动，
    * per-session 三维 {turn, compacting, bash}）。occupancy 权威在 runtime（D3 状态机），本
@@ -529,38 +341,35 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     subagentStreamPull: options.subagentStreamPull,
   })
 
-  // ── 派生态（D-3 per-session 惰性派生，D-005 语义保留）──
+  // ── 派生态 ──
+
+  // [chat-log T-a2] 旧 per-session streaming flag 惰性派生缓存（D-3，SSOT = 消息数组扫
+  // status==='streaming'）随回合级在途改源整体退役：消息级 status 不再保持 streaming 到
+  // 回合末尾（message_end 应用即 complete，规则 2 退役），消息数组不再是回合级在途的事实源。
 
   /**
-   * per-session streaming flag 惰性派生缓存（D-3，07 文档 §3.3.1(4)）。
-   *
-   * 取代旧 `streamingSessionIds` 全 Map 重扫 computed（R2：状态未变也 O(Σ消息) 重算的
-   * 长对话卡顿放大器）。SSOT 仍是消息数组——每个 flag 是定义在其 sid 分区 ref 上的
-   * computed（零 drift），惰性创建（没人问过的 session 不建不算），A session 的 token
-   * 提交只失效 A 的 flag，B 的 flag 不重算。
-   *
-   * [生命周期] 本 Map 与 messages Map 同生共死：`disposeSession` 与 LRU 驱逐
-   * （lru.deleteMessageKey）都删对应条目——这是 D-3 引入的唯一新增生命周期状态，
-   * 漏删即慢泄漏（07 文档 §3.3.2 cleanup 契约）。
+   * [chat-log T-a2] turnInFlight Set 写入（不可变替换，与 pendingSend 同范式）。写点：
+   * - 置位：message.message_start 记录（回合首气泡占位，effects/registry 经 ctx）。
+   * - 复位：finalizeSession（turn_complete / 旧 message.complete 过渡期兼容收尾统一出口）
+   *   / 快照整体替换（按快照重算）/ disposeSession + LRU 驱逐清理。
    */
-  const sessionStreamingFlags = new Map<string, ComputedRef<boolean>>()
+  function setTurnInFlight(sessionId: string, inFlight: boolean): void {
+    // 就地 set/delete（响应式 Map 单 key 依赖，见分区声明）；同值 no-op 防无谓触发
+    if ((turnInFlight.value.get(sessionId) ?? false) === inFlight) return
+    if (inFlight) turnInFlight.value.set(sessionId, true)
+    else turnInFlight.value.delete(sessionId)
+  }
 
   /**
-   * 指定 session 是否有 streaming assistant 实体（惰性派生，无 setter）。
-   * 不变式：`isGenerating(sid) ≡ ∃ m ∈ messages[sid], m.role === 'assistant' && m.status === 'streaming'`。
-   * 仅反映 assistant streaming——bash 消息（role:'system'）不计入（B1，见 ./README.md）。
-   * 判定与旧 streamingSessionIds 逐字等价（仅扫 assistant + status==='streaming'）。
+   * 指定 session 是否有回合在途（[chat-log T-a2] 改源：回合级在途派生点 SSOT）。
+   * 不变式：`isGenerating(sid) ≡ turnInFlight.has(sid)` —— 首个 message_start 记录置位、
+   * turn_complete 记录（或旧 message.complete 帧过渡期兼容收尾）复位；工具执行窗口
+   * （所有 mid-turn 气泡已 complete、turn_complete 未到）内保持 true。occupancy.turn
+   * （dispatching/generating/settling）是交叉校验源，不是主源。
+   * bash 消息（role:'system'）不计入（B1 语义随改源自然保留——bashStart 不置位本 Set）。
    */
   function isGenerating(sessionId: string): boolean {
-    let flag = sessionStreamingFlags.get(sessionId)
-    if (!flag) {
-      flag = computed(() => {
-        const arr = messages.value.get(sessionId)?.value ?? []
-        return arr.some((m) => m.role === 'assistant' && m.status === 'streaming')
-      })
-      sessionStreamingFlags.set(sessionId, flag)
-    }
-    return flag.value
+    return turnInFlight.value.get(sessionId) === true
   }
 
   /** 活跃（派生）：`isActive(sid) ≡ isGenerating(sid) ∨ pendingSend.has(sid)`。现仅作乐观窗并集成分（停止按钮判定已迁 composer-shell effectivePhase——occupancy 投影 ∨ isActive 并集）；另驱动 steer guard / B 策略路由。 */
@@ -571,6 +380,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** 取指定 session 的消息数组（空时返回空数组，不写入 Map）。D-1 后读内层 ref 的 .value（接口形状不变，消费方零改动） */
   function getMessages(sessionId: string): Message[] {
     return messages.value.get(sessionId)?.value ?? []
+  }
+
+  /** 文件序号水位；旧日志模式不暴露该值，订阅方据此选择 ordinal 通道。 */
+  function getFileLogWatermark(sessionId: string): number | undefined {
+    const st = foldStates.get(sessionId)
+    return st?.fileLogMode === true || st?.pathVersion !== undefined ? st.watermark : undefined
+  }
+
+  /** 提示记录只读视图；依赖 messages ref，使快照替换后消费方重算（skill 记录本身不改消息）。 */
+  function getNotices(sessionId: string): readonly NoticeRecord[] {
+    void messages.value
+    return [...(foldStates.get(sessionId)?.notices.values() ?? [])]
   }
 
   /** W3 H3：session 是否在 LRU 豁免集（streaming/pending/compacting/handoff 不驱逐，AC-9）。
@@ -599,7 +420,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     if (changed) changeSetStatuses.value = next
   }
   /** LRU 驱逐依赖（setup 时构造一次复用，闭包经 getter 延迟读取无快照陈旧，详见 ./README.md）。
-   *  D-3：deleteStreamingFlag 注入——deleteMessageKey 删 key 时同步清 streaming flag 派生缓存。
+   *  D-3：deleteStreamingFlag 注入——deleteMessageKey 删 key 时同步清 streaming 派生状态
+   *  （[chat-log T-a2] 改源后该回调清 turnInFlight 分区——回合在途标记随分区销毁，残留
+   *  即该 session 永久 LRU 豁免 + 永久 generating 呈现）。
    *  W19 review Fix-2：deleteChangeSetStatusesFor 注入——删 messages 分区时同步清该 sid 的
    *  changeSetStatuses 前缀条目（此前仅 disposeSession 清理，LRU 驱逐不清 → map 泄漏）。
    *  W21：同回调内联清 entryStates 分区（reducer 累积态随 messages 分区同生共死——驱逐重进后
@@ -614,10 +437,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     messages,
     hydrated,
     isLruExempt,
-    (sid) => sessionStreamingFlags.delete(sid),
+    (sid) => setTurnInFlight(sid, false),
     (sid) => {
       deleteChangeSetStatusesFor(sid)
       entryStates.delete(sid)
+      // [chat-log T-a1] 折叠状态同点清理（重建型簿记，驱逐重进后由新快照重建）
+      foldStates.delete(sid)
       // [u4d] 截断窗口状态同点清理（重建型，驱逐重进后重 hydrate 重建）
       clearHistoryWindow(sid)
       // [session-cold-switch-perf §3.3-3] 基线前置 tick 分区同点清理（重建型事件计数，
@@ -688,63 +513,1242 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     return baselinePrependTicks.value.get(sessionId) ?? 0
   }
 
+  // ── 会话日志折叠（[chat-log T-a1] 快照 + 水位 + 记录，唯一投影来源）──
+
   /**
-   * 注入历史（首入 session）。W2 H3 截断回流（AC-10），W3 touchLru。
-   *
-   * [steer-bubble u3/D3] 未 hydrate 的分区也可能持有 live 实体（send 乐观插入 /
-   * steer 投递 overlay 先于 hydrate 到达）——快照不含它们时整量替换会抹掉已显示
-   * 气泡（F2 的首入窗口，G4）。与 reconcileHistory 走同一合并函数（设计 U3：
-   * live ≡ reload，两条历史刷新入口语义同源）。分区为空时合并结果 = 基线本身，
-   * 与旧的整量替换行为逐字等价。
-   *
-   * [u4d] window（u4b session.history 窗口契约，可选）随注入写入截断窗口状态：
-   * hydrate 路径是窗口状态的唯一写点之一（reconcileHistory 对称），缺省不写——消费方
-   * 按「无截断」处理。
-   *
-   * [u6] hydrate 尾窗锚（hydrateAnchors，W5 D5）已退役：「加载更早」改走游标翻页，
-   * 游标取分区当前最旧消息的文件侧身份（useChat.loadMoreHistory），不再依赖 hydrate
-   * 一次性写入的静态锚。
+   * // @data-owner #111 —— per-session 文件即日志折叠状态（消费方状态 = {watermark,
+   * pathVersion, persistent, pending, inflight, notices, fileChanges}，docs/chat-log-filelog/
+   * design.md §4 六条规则）。
+   * 权威源 = pi 会话文件（session.history 快照 + 确认帧 ordinal），本 Map 是消费方
+   * 折叠基线：唯一写方 = applySnapshotTo（规则 1 快照整体替换）/ applyRecord（确认与提示）；
+   * 唯一读方 = 两者自身 + 测试逃生舱。非 Vue ref（[ADR-0049 例外]：factory 单例 Map，存纯
+   * 折叠簿记非响应式业务状态——投影响应式由 messages 分区承载）。disposeSession / LRU 驱逐
+   * 同点清理。
    */
-  function hydrate(sessionId: string, history: Message[], window?: HistoryWindow): void {
+  const foldStates = new Map<string, SessionFoldState>()
+
+  /** 取（惰性建）指定 session 的折叠状态分区。 */
+  function getFoldState(sessionId: string): SessionFoldState {
+    let st = foldStates.get(sessionId)
+    if (st === undefined) {
+      st = {
+        watermark: 0,
+        inflight: undefined,
+        persistent: new Map(),
+        windowStartOrdinal: 0,
+        pending: new Map(),
+        inflightMessages: new Map(),
+        notices: new Map(),
+        fileChanges: new Map(),
+        dirtyFileChangeKeys: new Set(),
+        aliases: new Map(),
+        closedBlocks: new Set(),
+        closedTools: new Set(),
+        prefixOrdinals: [],
+      }
+      foldStates.set(sessionId, st)
+    }
+    return st
+  }
+
+  function noticePayloadOf(record: NoticeRecord): Record<string, unknown> {
+    return {
+      key: record.key,
+      kind: record.kind,
+      ...(record.text !== undefined ? { text: record.text } : {}),
+      ...(record.variant !== undefined ? { variant: record.variant } : {}),
+      ...(record.details !== undefined ? { details: record.details } : {}),
+      afterOrdinal: record.afterOrdinal,
+    }
+  }
+
+  function fileChangePayloadOf(record: FileChangeRecord): Record<string, unknown> {
+    return {
+      key: record.key,
+      messageId: record.messageId ?? record.key,
+      changeSetStatus: record.status,
+      isFullSet: record.isFullSet ?? true,
+      ...(record.fileChanges !== undefined ? { fileChanges: record.fileChanges } : {}),
+    }
+  }
+
+  function persistentMessagesOf(st: SessionFoldState): Message[] {
+    return [...st.persistent.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, message]) => message)
+  }
+
+  function lastAssistantWithToolCallsIndex(messages: readonly Message[]): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if ((messages[index]!.toolCalls?.length ?? 0) > 0) return index
+    }
+    return -1
+  }
+
+  /**
+   * [prune A2-5] fileChanges 派发分流：incremental（默认）只派发 dirtyFileChangeKeys 里的
+   * 脏记录——记录 upsert 时登记、派发后清空，每条确认的重建不再对全部历史记录逐条重派
+   * `message.file_changes`（记录数 N 随会话龄只增，N×K 次派发全部落在渲染主线程）；
+   * full 仅限整表重建入口（规则 1 快照整体替换，st.fileChanges 换新表后消费方需要全量
+   * 重投影）。F-R3 保真：每条记录的每次内容变化恰好派发一次（full 或 dirty）。
+   */
+  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
+    const next = [
+      ...persistentMessagesOf(st),
+      ...st.pending.values(),
+      ...st.inflightMessages.values(),
+    ]
+    const notices = [...st.notices.entries()]
+      .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
+    for (const [, notice] of notices) {
+      if (next.some((message) => message.id === notice.key)) continue
+      if (notice.kind === 'turn-stopped' && !shouldProjectTurnStopped(sessionId, next)) continue
+      const message = noticeMessageFromRecord(notice.kind, notice.key, noticePayloadOf(notice))
+      if (message === undefined) continue
+      let insertAt = 0
+      for (let index = 0; index < next.length; index += 1) {
+        const ordinal = next[index]!.ordinal
+        if (ordinal !== undefined && ordinal <= notice.afterOrdinal) insertAt = index + 1
+      }
+      next.splice(insertAt, 0, message)
+    }
+    commitMessages(messages, sessionId, truncateToolOutputBatch(next.map((message) => ({ ...message }))))
+    if (mode === 'full') {
+      st.dirtyFileChangeKeys.clear()
+      for (const record of st.fileChanges.values()) {
+        dispatchMessageEventTo(sessionId, {
+          type: 'message.file_changes',
+          payload: { sessionId, ...fileChangePayloadOf(record) },
+        })
+      }
+      return
+    }
+    for (const key of st.dirtyFileChangeKeys) {
+      const record = st.fileChanges.get(key)
+      if (record === undefined) continue
+      dispatchMessageEventTo(sessionId, {
+        type: 'message.file_changes',
+        payload: { sessionId, ...fileChangePayloadOf(record) },
+      })
+    }
+    st.dirtyFileChangeKeys.clear()
+  }
+
+  /**
+   * 消息内容签名（role + content 的稳定串）：待确认/在途副本与持久层的同消息判定键。
+   * content 可能是 string 或 Segment[]，同一进程内 JSON.stringify 稳定可比。
+   */
+  function messageContentSignature(message: Message): string {
+    return `${message.role}:${JSON.stringify(message.content ?? '')}`
+  }
+
+  function persistentTailMessages(st: SessionFoldState, limit: number): Message[] {
+    const all = persistentMessagesOf(st)
+    return all.slice(Math.max(0, all.length - limit))
+  }
+
+  /**
+   * [chat-log filelog F01 配套] 清除与持久层内容重复的**待确认**副本（快照 persistent ×
+   * 待确认层互斥）。场景：文件行已确认（确认帧可能无 key 可删——超阈值行 / turn_complete
+   * 后 flush 的无 key 确认）而同一条消息仍以 live key 滞留待确认层 → 两份并存。
+   * 判定 = 定稿副本与持久层尾部同 role 同内容逐字相同（定稿对定稿，无前缀猜测）。
+   * 比较范围限定持久层尾部，防「历史同内容消息」误伤合法的重复消息（其确认到达后自然落持久层）。
+   *
+   * [A3-5] 内容相同 ≠ 同一条消息：判定键必须区分「同一逻辑消息的重复呈现」（文件领先
+   * 幽灵，本函数收口对象）与「两条独立的同内容消息」（连发两次「继续」、工具对同一命令
+   * 回显同样输出）。待确认副本自带 pi entry 身份（message_end 帧 / 快照 pending 段均经
+   * applyEntry 派生，piEntryId = entry.id）时按身份裁决——持久层尾部存在同 entry id、
+   * 同 live key 绑定或该 entry 的别名绑定才判同一消息；身份不同即内容逐字相同也保留
+   *（其带序号确认到达后自然落持久层各占一位）。piEntryId 缺位的待确认副本（快照 pending
+   * 最小形态 / 乐观投递剥除）无身份可判，维持内容判定（F01core 契约面）。
+   *
+   * 在途层不做内容前缀去重：流式正文与任何同 role 消息的前缀重合是合法形态
+   * （重复内容的连续两条 assistant——midturn fixture 的 'xxx…' 即此类），前缀匹配会误删
+   * 活气泡。known-present 快照的文件行 × 在途层互斥由 runtime 快照装配精确承担
+   * （未确认行 × 开启中 tracker 消息的摘要级排除，见 tail-reader-snapshot
+   * computePendingExclusions）；unknown 保留本地在途层是 D-24 契约（重启窗口内
+   * 本地在飞消息不丢），重叠由该消息的确认到达后收口。
+   */
+  function pruneTransientDuplicatesOfPersistent(st: SessionFoldState): void {
+    const tail = persistentTailMessages(st, PENDING_DEDUPE_TAIL_SIZE)
+    if (tail.length === 0) return
+    const signatures = new Set(tail.map(messageContentSignature))
+    const tailEntryIds = new Set(tail.map((message) => message.piEntryId).filter((id): id is string => id !== undefined))
+    const tailIds = new Set(tail.map((message) => message.id))
+    const isSameLogicalEntry = (key: string, entryId: string): boolean =>
+      tailEntryIds.has(entryId) || tailIds.has(key) || st.aliases.get(entryId) === key
+    for (const [key, message] of [...st.pending]) {
+      if (!signatures.has(messageContentSignature(message))) continue
+      const entryId = message.piEntryId
+      if (entryId !== undefined && !isSameLogicalEntry(key, entryId)) continue // A3-5-IDENTITY-GUARD
+      st.pending.delete(key)
+    }
+  }
+
+  /**
+   * [chat-log filelog F04] 快照在途工具尾窗并入持久层宿主：assistant 已 message_end（openMessages
+   * 已闭合）而工具仍在运行时，inflight.tools 的 hostKey 只命中持久层消息——此前该段被整体丢弃，
+   * 持久层工具停留在 running 且无 outputTail，切回后运行中工具的输出尾窗丢失、后续 update 被吞。
+   * 合并 = 该 toolCall 置回 running + 写入 outputTail，并从 closedTools 撤销（种子判定在合并前跑，
+   * outputTail 会命中「有 output 即闭合」的保守种子）。
+   */
+  function mergeInflightToolsIntoPersistent(st: SessionFoldState, inflight: InflightSnapshot): void {
+    for (const tool of inflight.tools) {
+      if (tool.hostKey === undefined) continue
+      for (const [ordinal, message] of st.persistent) {
+        if (message.id !== tool.hostKey && message.piEntryId !== tool.hostKey) continue
+        const calls = message.toolCalls
+        if (calls === undefined) continue
+        const index = calls.findIndex((call) => call.id === tool.toolCallId)
+        if (index < 0) continue
+        const call = calls[index]!
+        if (call.output !== undefined && tool.outputTail === '' || call.status === 'error') continue
+        const next = [...calls]
+        next[index] = {
+          ...call,
+          status: 'running' as const,
+          ...(tool.outputTail !== '' ? { output: tool.outputTail } : {}),
+        }
+        st.persistent.set(ordinal, { ...message, toolCalls: next })
+        st.closedTools.delete(tool.toolCallId)
+      }
+    }
+  }
+
+  function materializeInflightSnapshot(inflight: InflightSnapshot): Map<string, Message> {
+    const result = new Map<string, Message>()
+    const keys = new Set<string>(inflight.openMessages?.map((message) => message.key) ?? [])
+    for (const block of inflight.blocks) keys.add(block.key)
+    const toolsByHost = new Map<string, InflightSnapshot['tools']>()
+    for (const tool of inflight.tools) {
+      if (tool.hostKey === undefined) continue
+      const list = toolsByHost.get(tool.hostKey) ?? []
+      list.push(tool)
+      toolsByHost.set(tool.hostKey, list)
+    }
+    for (const key of keys) {
+      const blocks = inflight.blocks
+        .filter((block) => block.key === key)
+        .sort((a, b) => a.contentIndex - b.contentIndex)
+      const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('')
+      const thinking = blocks
+        .filter((block) => block.type === 'thinking')
+        .map((block) => ({
+          id: `th-${key}-${block.contentIndex}`,
+          content: block.text,
+          collapsed: false,
+          startTime: Date.now(),
+          contentIndex: block.contentIndex,
+          ...(block.text === '' ? {} : { chunks: { chunks: [block.text], len: block.text.length } }),
+        }))
+      const inflightTools = (toolsByHost.get(key) ?? []).map((tool) => ({
+        id: tool.toolCallId,
+        toolName: 'tool',
+        input: {},
+        status: 'running' as const,
+        startTime: Date.now(),
+        ...(tool.outputTail === '' ? {} : { output: tool.outputTail }),
+      }))
+      result.set(key, {
+        id: key,
+        role: 'assistant',
+        content: text,
+        status: 'streaming',
+        timestamp: Date.now(),
+        ...(text === '' ? {} : { textChunks: { chunks: [text], len: text.length } }),
+        ...(thinking.length > 0 ? { thinking } : {}),
+        ...(inflightTools.length > 0 ? { toolCalls: inflightTools } : {}),
+      })
+    }
+    return result
+  }
+
+  function applyFileLogPrepend(sessionId: string, st: SessionFoldState, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    const incoming = snapshot.pathVersion
+    if (incoming === undefined) {
+      console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
+      return
+    }
+    if (st.pathVersion !== undefined && (st.pathVersion.instance !== incoming.instance || st.pathVersion.n !== incoming.n)) {
+      console.warn('[chat] stale file-log prepend rejected', { sessionId, pathVersion: incoming })
+      return
+    }
+    // case A（已有 pathVersion 基线）：windowStart = 既有窗口首序号，页消息必然更低，
+    // ordinal 边界排除挡住越界/迟到页；case B（fileLogMode 已置位、尚无快照基线）：页只
+    // 覆盖最旧确认之前的更早历史，与确认层 ordinal 空间不相交，页首 ordinal == 页自带
+    // windowStartOrdinal——按边界排除会把整页丢弃，只按已持有判重。
+    const hasBaseline = st.pathVersion !== undefined
+    const windowStart = hasBaseline ? st.windowStartOrdinal : snapshot.windowStartOrdinal ?? 0
+    const additions = new Map<number, Message>()
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        console.warn('[chat] file-log prepend message missing ordinal', { sessionId, id: message.id })
+        continue
+      }
+      if ((hasBaseline && message.ordinal >= windowStart) || st.persistent.has(message.ordinal)) continue
+      additions.set(message.ordinal, { ...message })
+    }
+    for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
+    st.prefixOrdinals = [...st.persistent.keys()].filter((ordinal) => ordinal < windowStart).sort((a, b) => a - b)
+    // filelog F15：prepend 先于首个快照到达时也建立 pathVersion/fileLogMode 基线——不落盘会让
+    // 后续 hint 帧回退 legacy 分支、且下一次同 pathVersion 全量快照被误判 pathChanged 丢掉已前插页。
+    st.pathVersion = incoming
+    st.fileLogMode = true
+    st.windowStartOrdinal = windowStart
+    rebuildFileLogProjection(sessionId, st)
+    if (window) setHistoryWindow(sessionId, window)
+    lruTouch(sessionId)
+  }
+
+  function reportSnapshotInconsistency(message: string): void {
+    const error = new Error(message)
+    if (isDevMode()) throw error
+    console.warn(error.message)
+  }
+
+  function rejectStaleFileLogSnapshot(
+    sessionId: string,
+    st: SessionFoldState,
+    incoming: PathVersion,
+    watermark: number,
+  ): boolean {
+    const local = st.pathVersion
+    if (local === undefined) return false
+    if (incoming.instance === local.instance && incoming.n === local.n && watermark < st.watermark) {
+      console.warn(
+        `[chat] applySnapshot rejected stale snapshot sid=${sessionId} ` +
+          `watermark=${watermark}<local=${st.watermark}`,
+      )
+      return true
+    }
+    if (incoming.instance === local.instance && incoming.n < local.n) {
+      console.warn(`[chat] applySnapshot rejected older path version sid=${sessionId}`)
+      return true
+    }
+    return false
+  }
+
+  function isSnapshotPathChanged(st: SessionFoldState, incoming: PathVersion): boolean {
+    const local = st.pathVersion
+    return local === undefined || incoming.instance !== local.instance || incoming.n > local.n
+  }
+
+  function minSnapshotOrdinal(messages: readonly Message[]): number | undefined {
+    let minOrdinal: number | undefined
+    for (const message of messages) {
+      if (message.ordinal === undefined) continue
+      if (minOrdinal === undefined || message.ordinal < minOrdinal) minOrdinal = message.ordinal
+    }
+    return minOrdinal
+  }
+
+  function resetSnapshotPathScopedState(st: SessionFoldState, incoming: PathVersion, pathChanged: boolean): void {
+    if (pathChanged) st.prefixOrdinals = []
+    if (st.pathVersion !== undefined && incoming.instance !== st.pathVersion.instance) {
+      st.aliases.clear()
+      st.closedBlocks.clear()
+    }
+    if (pathChanged) st.closedTools.clear()
+  }
+
+  function buildSnapshotPersistentMap(
+    sessionId: string,
+    st: SessionFoldState,
+    snapshot: HistorySnapshot,
+    pathChanged: boolean,
+    windowStartOrdinal: number,
+    watermark: number,
+  ): Map<number, Message> {
+    const persistent = new Map<number, Message>()
+    if (!pathChanged) {
+      for (const [ordinal, message] of st.persistent) {
+        if (ordinal < windowStartOrdinal) persistent.set(ordinal, message)
+      }
+    }
+    for (const message of snapshot.messages) {
+      if (message.ordinal === undefined) {
+        reportSnapshotInconsistency(`[chat] snapshot persistent message missing ordinal sid=${sessionId} id=${message.id}`)
+        continue
+      }
+      if (persistent.has(message.ordinal)) {
+        reportSnapshotInconsistency(`[chat] duplicate snapshot ordinal sid=${sessionId} ordinal=${message.ordinal}`)
+        continue
+      }
+      persistent.set(message.ordinal, { ...message })
+      if (message.piEntryId !== undefined && message.id !== message.piEntryId) {
+        st.aliases.set(message.piEntryId, message.id)
+      }
+    }
+    for (const ordinal of persistent.keys()) {
+      if (ordinal <= watermark) continue
+      reportSnapshotInconsistency(`[chat] snapshot ordinal beyond watermark sid=${sessionId} ordinal=${ordinal}>${watermark}`)
+      persistent.delete(ordinal)
+    }
+    return persistent
+  }
+
+  // closedTools 种子（filelog F04 修正）：只有「有 output」或「error」才足以证明工具已闭合。
+  // 文件重放对未执行完的 toolCall 默认给 status:'completed'（无 output）——按旧判定会把
+  // 切回时仍在运行的工具误标闭合，后续 tool_call_update 全被丢弃。
+  function seedClosedToolsFromMessages(st: SessionFoldState, persistent: Map<number, Message>): void {
+    for (const message of persistent.values()) {
+      for (const tool of message.toolCalls ?? []) {
+        if (tool.output !== undefined || tool.status === 'error') st.closedTools.add(tool.id)
+      }
+    }
+  }
+
+  function resolveSnapshotInflightState(inflight: InflightSnapshot): 'known-empty' | 'known-present' | 'unknown' {
+    return inflight.state
+      ?? ((inflight.blocks.length > 0 || inflight.tools.length > 0) ? 'known-present' : 'known-empty')
+  }
+
+  function applySnapshotInflightMessages(
+    st: SessionFoldState,
+    inflight: InflightSnapshot,
+    state: 'known-empty' | 'known-present' | 'unknown',
+  ): void {
+    if (state === 'known-empty') st.inflightMessages.clear()
+    else if (state === 'known-present') st.inflightMessages = materializeInflightSnapshot(inflight)
+    // unknown：新 runtime 未见 message_start，本地在途层原样保留，turnInFlight 不复位。
+  }
+
+  function applySnapshotTurnInFlight(
+    sessionId: string,
+    state: 'known-empty' | 'known-present' | 'unknown',
+  ): void {
+    if (state === 'known-present') setTurnInFlight(sessionId, true)
+    else if (state === 'known-empty') {
+      // [chat-log filelog F-04] known-empty 只表达「runtime 已观察到 turn 终态（或从未见过
+      // 回合开始）」——残留 pending 是待配对副本而非回合在途的事实。旧读法
+      // `pending.size > 0` 会把幽灵 pending 翻成 isGenerating=true 且没有任何复位点
+      // （确认帧不复位 turnInFlight，唯一复位点是下一个 turn_complete），切回一次即卡死。
+      setTurnInFlight(sessionId, false)
+    }
+  }
+
+  function applyFileLogSnapshot(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    const st = getFoldState(sessionId)
+    if (snapshot.prepend === true) {
+      applyFileLogPrepend(sessionId, st, snapshot, window)
+      return
+    }
+    const incoming = snapshot.pathVersion
+    if (incoming === undefined) {
+      // 运行时契约（docs/chat-log-filelog/api.md）：快照恒携带 pathVersion。缺省 = 违约帧，
+      // 整体拒绝（零状态变化，warn 可观测），不猜 instance。
+      console.warn(`[chat] file-log snapshot missing pathVersion sid=${sessionId}`)
+      return
+    }
+    const watermark = snapshot.watermark ?? 0
+    if (rejectStaleFileLogSnapshot(sessionId, st, incoming, watermark)) return
+    const pathChanged = isSnapshotPathChanged(st, incoming)
+    resetSnapshotPathScopedState(st, incoming, pathChanged)
+    const windowStartOrdinal = snapshot.windowStartOrdinal
+      ?? minSnapshotOrdinal(snapshot.messages)
+      ?? (pathChanged ? 0 : st.windowStartOrdinal)
+    const persistent = buildSnapshotPersistentMap(sessionId, st, snapshot, pathChanged, windowStartOrdinal, watermark)
+    seedClosedToolsFromMessages(st, persistent)
+    st.windowStartOrdinal = windowStartOrdinal
+    st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
+    st.persistent = persistent
+    st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
+    const state = resolveSnapshotInflightState(inflight)
+    applySnapshotInflightMessages(st, inflight, state)
+    // 在途工具尾窗并入持久层宿主（须在 closedTools 种子之后：种子按 output 保守闭合，
+    // 合并时对运行中 callId 撤销闭合）
+    mergeInflightToolsIntoPersistent(st, inflight)
+    // 快照 persistent × 临时层互斥防线（filelog F01/F02）：文件领先/重启窗口内同一条消息
+    // 可能同时在持久层与待确认/在途层——整体替换后按内容前缀清一份，投影恒单份。
+    pruneTransientDuplicatesOfPersistent(st)
+    st.inflight = inflight
+    st.pathVersion = incoming
+    st.fileLogMode = true
+    st.watermark = watermark
+    st.notices = new Map((snapshot.notices ?? []).map((record) => [record.key, record]))
+    st.fileChanges = new Map((snapshot.fileChanges ?? []).map((record) => [record.key, record]))
+    applySnapshotTurnInFlight(sessionId, state)
+    // [prune A2-5] 规则 1 整体替换后唯一的全量派发点（fileChanges 段换新表，消费方需要
+    // 全量重投影）；其余重建一律走增量派发。
+    rebuildFileLogProjection(sessionId, st, 'full') // PRUNE2-A2-5-INCREMENTAL-DISPATCH
+    if (window) setHistoryWindow(sessionId, window)
+    lruTouch(sessionId)
+  }
+
+  function removePendingAndInflight(st: SessionFoldState, key: string | undefined, entryId: string | undefined): void {
+    if (key !== undefined) {
+      st.pending.delete(key)
+      st.inflightMessages.delete(key)
+    }
+    if (entryId !== undefined) {
+      const alias = st.aliases.get(entryId)
+      if (alias !== undefined) {
+        st.pending.delete(alias)
+        st.inflightMessages.delete(alias)
+      }
+      for (const [pendingKey, message] of st.pending) {
+        if (message.piEntryId === entryId) st.pending.delete(pendingKey)
+      }
+      for (const [inflightKey, message] of st.inflightMessages) {
+        if (message.piEntryId === entryId) st.inflightMessages.delete(inflightKey)
+      }
+    }
+  }
+
+  function readConfirmationIdentity(
+    payload: Record<string, unknown>,
+  ): { ordinal: number; entryId: string } | undefined {
+    const ordinal = payload['ordinal']
+    const entryId = payload['entryId']
+    if (typeof ordinal !== 'number' || !Number.isInteger(ordinal) || ordinal < 0 || typeof entryId !== 'string') {
+      return undefined
+    }
+    return { ordinal, entryId }
+  }
+
+  // [prune wave2 防御] 畸形确认帧形状守卫（波次 1 报告遗留第 1 条）：message 类 entry 在场
+  // 但 message 缺失 / role 非字符串时，投影派生（applyEntry 读 message.role）会抛 TypeError
+  // 并炸掉整条 route-inbound 链——显式丢弃 + warn（fail-visible），不进投影。非 message 类
+  // entry（custom / bashExecution / model_change 等自有形状）不经此判定，照常投影。
+  function hasMalformedMessageShape(rawEntry: unknown): boolean {
+    if (!isRecord(rawEntry)) return false
+    if (rawEntry['type'] !== 'message' && rawEntry['type'] !== undefined) return false
+    return !isRecord(rawEntry['message']) || typeof rawEntry['message']['role'] !== 'string'
+  }
+
+  function recordClosedToolResult(st: SessionFoldState, rawEntry: unknown): void {
+    if (!isRecord(rawEntry)) return
+    const message = rawEntry['message']
+    if (!isRecord(message)) return
+    if (message['role'] !== 'toolResult' || typeof message['toolCallId'] !== 'string') return
+    st.closedTools.add(message['toolCallId'])
+  }
+
+  /** bashExecution message entry 判定（role 判别单点；filelog executingBash 的清除锚，见 dmg-r1-1）。 */
+  function isBashExecutionEntry(rawEntry: unknown): boolean {
+    if (!isRecord(rawEntry)) return false
+    const message = rawEntry['message']
+    return isRecord(message) && message['role'] === 'bashExecution'
+  }
+
+  // 超阈值确认帧省略 entry（filelog F03/R3）：配对/确认先删临时层，随后无正文可落持久层，
+  // 正文在下次快照前从投影消失。删层前捕获临时层正文，无 entry 时提升为持久层（保留 key、
+  // 补 piEntryId/ordinal），正文不再凭空消失。
+  function capturePromotedBody(
+    st: SessionFoldState,
+    key: string | undefined,
+    aliasKeyBefore: string | undefined,
+  ): Message | undefined {
+    if (key !== undefined) {
+      const body = st.pending.get(key) ?? st.inflightMessages.get(key)
+      if (body !== undefined) return body
+    }
+    if (aliasKeyBefore === undefined) return undefined
+    return st.pending.get(aliasKeyBefore) ?? st.inflightMessages.get(aliasKeyBefore)
+  }
+
+  function settleConfirmation(sessionId: string, st: SessionFoldState): void {
+    pruneTransientDuplicatesOfPersistent(st)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyConfirmedEntry(
+    sessionId: string,
+    st: SessionFoldState,
+    entry: unknown,
+    key: string | undefined,
+    ordinal: number,
+    entryId: string,
+    type: string | undefined,
+  ): void {
+    const previous = persistentMessagesOf(st)
+    const state: ChatViewState = {
+      messages: previous,
+      orphanToolResults: [],
+      deliveredToolResultIds: new Set(previous.flatMap((message) =>
+        (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
+      lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
+    }
+    const derived = applyEntry(state, entry as PiEntry).messages.map((message) => ({
+      ...message,
+      ...(message.toolCalls === undefined ? {} : {
+        toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
+          ? { ...tool, status: 'completed' as const }
+          : tool),
+      }),
+    }))
+    const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+    const assignedOrdinals = new Set<number>()
+    for (const message of derived) {
+      const old = previousByKey.get(message.piEntryId ?? message.id)
+      if (old !== undefined) {
+        st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
+        continue
+      }
+      if (assignedOrdinals.has(ordinal)) {
+        console.warn('[chat] confirmation produced duplicate ordinal', { sessionId, ordinal, entryId, type })
+        continue
+      }
+      st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
+      assignedOrdinals.add(ordinal)
+    }
+  }
+
+  function applyFileLogConfirmation(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const identity = readConfirmationIdentity(payload)
+    if (identity === undefined) return
+    const { ordinal, entryId } = identity
+    const key = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    const type = typeof payload['type'] === 'string' ? payload['type'] : undefined
+    const rawEntry = payload['entry']
+    if (hasMalformedMessageShape(rawEntry)) {
+      console.warn('[chat] entry_appended with malformed message shape dropped', { sessionId, entryId, ordinal }) // PRUNE2-A2-5-SHAPE-GUARD
+      return
+    }
+    recordClosedToolResult(st, rawEntry)
+    const aliasKeyBefore = st.aliases.get(entryId)
+    const promotedBody = capturePromotedBody(st, key, aliasKeyBefore)
+    removePendingAndInflight(st, key, entryId)
+    // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
+    // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
+    if (key !== undefined) st.aliases.set(entryId, key)
+    if (st.persistent.has(ordinal)) {
+      settleConfirmation(sessionId, st)
+      return
+    }
+    if (ordinal < st.windowStartOrdinal) {
+      console.warn('[chat] late-lower-ordinal outside-window dropped', {
+        sessionId,
+        ordinal,
+        entryId,
+        type,
+        windowStartOrdinal: st.windowStartOrdinal,
+        watermark: st.watermark,
+      })
+      settleConfirmation(sessionId, st)
+      return
+    }
+    if (ordinal <= st.watermark) {
+      console.debug('[chat] late-lower-ordinal backfill', {
+        sessionId,
+        ordinal,
+        entryId,
+        type,
+        windowStartOrdinal: st.windowStartOrdinal,
+        watermark: st.watermark,
+      })
+    }
+    if (rawEntry !== undefined) {
+      // [dmg-r1-1] filelog 的 bash 执行态清除点：bashExecution entry 的确认即终态落地。
+      // 该帧（message.bashResult）在本分区不派发 legacy effects（其 effect 会构造同一
+      // bashExecution entry 与文件确认双计，见 FILE_LOG_EFFECT_PASSTHROUGH_TYPES 注释），
+      // 故 executingBash 的成对清点改挂确认路径；重复确认 / 窗口外行在上方已早退，重放
+      // 历史确认不会误清正在执行的 spinner。
+      if (isBashExecutionEntry(rawEntry)) clearExecutingBash(sessionId)
+      applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type)
+    } else if (promotedBody !== undefined) {
+      // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
+      st.persistent.set(ordinal, {
+        ...promotedBody,
+        id: key ?? promotedBody.id,
+        piEntryId: entryId,
+        ordinal,
+        status: 'complete',
+      })
+    }
+    st.watermark = Math.max(st.watermark, ordinal)
+    settleConfirmation(sessionId, st)
+  }
+
+  function messageFromEntry(entry: PiEntry, key: string): Message | undefined {
+    const message = applyEntry(createInitialChatViewState(), entry).messages[0]
+    return message === undefined ? undefined : { ...message, id: key, status: 'complete' }
+  }
+
+  function applyFileLogPendingEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry']
+    if (entry === undefined) return
+    const key = typeof payload['key'] === 'string'
+      ? payload['key']
+      : typeof payload['messageId'] === 'string'
+        ? payload['messageId']
+        : undefined
+    if (key === undefined) return
+    st.inflightMessages.delete(key)
+    const message = messageFromEntry(entry as PiEntry, key)
+    if (message === undefined) return
+    st.pending.set(key, message)
+    // 待确认副本与持久层互斥（filelog F-01 配套）：文件行已先确认（同内容已在持久层）时
+    // 不留第二份待确认副本（其确认帧可能无 key 可删）
+    pruneTransientDuplicatesOfPersistent(st)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyDeltaToInflight(message: Message, delta: Delta): Message | undefined {
+    if (delta.type === 'text') {
+      const block = message.textChunks ?? {
+        chunks: message.content === '' ? [] : [message.content as string],
+        len: typeof message.content === 'string' ? message.content.length : 0,
+      }
+      if (block.len !== delta.from) return undefined
+      const textChunks = { chunks: [...block.chunks, delta.text], len: block.len + delta.text.length }
+      return { ...message, content: joinBlockChunks(textChunks), textChunks }
+    }
+    const thinking = [...(message.thinking ?? [])]
+    const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
+    if (index < 0) {
+      thinking.push({
+        id: `th-${message.id}-${delta.contentIndex}`,
+        content: delta.text,
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: delta.contentIndex,
+        chunks: { chunks: [delta.text], len: delta.text.length },
+      })
+      return { ...message, thinking }
+    }
+    const block = thinking[index]!
+    const chunks = block.chunks ?? { chunks: block.content === '' ? [] : [block.content], len: block.content.length }
+    if (chunks.len !== delta.from) return undefined
+    const nextChunks = { chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length }
+    thinking[index] = { ...block, content: joinBlockChunks(nextChunks), chunks: nextChunks }
+    return { ...message, thinking }
+  }
+
+  function applyProgressToInflight(message: Message, progress: { contentIndex: number; bytes: number; chars: number }): Message {
+    const thinking = [...(message.thinking ?? [])]
+    const index = thinking.findIndex((block) => block.contentIndex === progress.contentIndex)
+    if (index < 0) {
+      thinking.push({
+        id: `th-${message.id}-${progress.contentIndex}`,
+        content: '',
+        collapsed: false,
+        startTime: Date.now(),
+        contentIndex: progress.contentIndex,
+        progress: { bytes: progress.bytes, chars: progress.chars },
+      })
+      return { ...message, thinking }
+    }
+    thinking[index] = { ...thinking[index]!, progress: { bytes: progress.bytes, chars: progress.chars } }
+    return { ...message, thinking }
+  }
+
+  function updateToolCallInMessage(
+    message: Message,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): Message | undefined {
+    const index = message.toolCalls?.findIndex((call) => call.id === callId) ?? -1
+    if (index < 0) return undefined
+    const toolCalls = [...message.toolCalls!]
+    toolCalls[index] = update(toolCalls[index]!)
+    return { ...message, toolCalls }
+  }
+
+  function updateInflightToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    if (hostKey !== undefined) {
+      const inflight = st.inflightMessages.get(hostKey)
+      if (inflight === undefined) return false
+      const next = updateToolCallInMessage(inflight, callId, update)
+      if (next === undefined) return false
+      st.inflightMessages.set(hostKey, next)
+      return true
+    }
+    for (const [inflightKey, inflight] of st.inflightMessages) {
+      const next = updateToolCallInMessage(inflight, callId, update)
+      if (next === undefined) continue
+      st.inflightMessages.set(inflightKey, next)
+      return true
+    }
+    return false
+  }
+
+  function isToolHost(hostKey: string | undefined, message: Message): boolean {
+    return hostKey === undefined || message.id === hostKey || message.piEntryId === hostKey
+  }
+
+  function updatePersistentToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    for (const [ordinal, message] of st.persistent) {
+      if (!isToolHost(hostKey, message)) continue
+      const next = updateToolCallInMessage(message, callId, update)
+      if (next === undefined) continue
+      st.persistent.set(ordinal, next)
+      return true
+    }
+    return false
+  }
+
+  // 待确认层宿主（filelog F07）：无序号 message_end 已把宿主移入 pending 时，工具提示
+  // 不能因「只查 inflight/persistent」而全部丢失。
+  function updatePendingToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    for (const [pendingKey, message] of st.pending) {
+      if (!isToolHost(hostKey, message)) continue
+      const next = updateToolCallInMessage(message, callId, update)
+      if (next === undefined) continue
+      st.pending.set(pendingKey, next)
+      return true
+    }
+    return false
+  }
+
+  function updateToolCall(
+    st: SessionFoldState,
+    hostKey: string | undefined,
+    callId: string,
+    update: (call: ToolCall) => ToolCall,
+  ): boolean {
+    return updateInflightToolCall(st, hostKey, callId, update)
+      || updatePersistentToolCall(st, hostKey, callId, update)
+      || updatePendingToolCall(st, hostKey, callId, update)
+  }
+
+  // key = live key（新契约）；messageId = 旧字段名（兼容期保留——runtime 双发或旧单发，
+  // 两者读序不敏感，与 legacy effect 的读序一致）。
+  function fileLogHintKey(payload: Record<string, unknown>): string | undefined {
+    if (typeof payload['key'] === 'string' && payload['key'] !== '') return payload['key']
+    if (typeof payload['messageId'] === 'string' && payload['messageId'] !== '') return payload['messageId']
+    return undefined
+  }
+
+  function handleHintMessageStart(sessionId: string, st: SessionFoldState, key: string | undefined): void {
+    // filelog F-06：message_start 的旁路状态清理与 legacy effect 同语义——file-log 模式
+    // 下该帧只落到本分支，漏清会让 isPendingSend 整回合滞留 true、重试横幅挂满新流
+    // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
+    clearPendingSend(sessionId)
+    resetNaturalTurnEnd(sessionId)
+    if (retryStates.value.has(sessionId)) {
+      const nextMap = new Map(retryStates.value)
+      nextMap.delete(sessionId)
+      retryStates.value = nextMap
+    }
+    if (key === undefined) return
+    if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
+    if (!st.inflightMessages.has(key)) {
+      st.inflightMessages.set(key, {
+        id: key,
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+        timestamp: Date.now(),
+        contentBlocks: [],
+      })
+    }
+    setTurnInFlight(sessionId, true)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyHintProgress(
+    st: SessionFoldState,
+    progress: Array<{ key?: unknown; contentIndex?: unknown; bytes?: unknown; chars?: unknown }>,
+  ): void {
+    for (const item of progress) {
+      if (typeof item.key !== 'string' || typeof item.contentIndex !== 'number'
+        || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
+      const message = st.inflightMessages.get(item.key)
+      if (message === undefined) continue
+      st.inflightMessages.set(item.key, applyProgressToInflight(message, {
+        contentIndex: item.contentIndex,
+        bytes: item.bytes,
+        chars: item.chars,
+      }))
+    }
+  }
+
+  function handleHintDeltaBatch(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const deltas = Array.isArray(payload['deltas']) ? payload['deltas'] as Delta[] : []
+    const progress = Array.isArray(payload['progress']) ? payload['progress'] as Array<{
+      key?: unknown
+      contentIndex?: unknown
+      bytes?: unknown
+      chars?: unknown
+    }> : []
+    applyHintProgress(st, progress)
+    for (const delta of deltas) {
+      if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
+      const message = st.inflightMessages.get(delta.key)
+      if (message === undefined) continue
+      const updated = applyDeltaToInflight(message, delta)
+      if (updated !== undefined) st.inflightMessages.set(delta.key, updated)
+    }
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintTextDelta(
+    sessionId: string,
+    st: SessionFoldState,
+    payload: Record<string, unknown>,
+    key: string | undefined,
+    type: 'text' | 'thinking',
+  ): void {
+    if (key === undefined) return
+    const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    if (st.closedBlocks.has(`${key}:${contentIndex}`)) return
+    const message = st.inflightMessages.get(key)
+    if (message === undefined) return
+    const updated = applyDeltaToInflight(message, {
+      key,
+      contentIndex,
+      type,
+      from: typeof payload['from'] === 'number' ? payload['from'] : 0,
+      text: typeof payload['delta'] === 'string' ? payload['delta'] : '',
+    })
+    if (updated !== undefined) st.inflightMessages.set(key, updated)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintBlockEnd(
+    sessionId: string,
+    st: SessionFoldState,
+    payload: Record<string, unknown>,
+    key: string | undefined,
+  ): void {
+    if (key === undefined) return
+    const message = st.inflightMessages.get(key)
+    if (message === undefined) return
+    const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
+    const text = typeof payload['text'] === 'string' ? payload['text'] : ''
+    if (payload['type'] === 'thinking') {
+      const thinking = (message.thinking ?? []).map((block) => block.contentIndex === contentIndex
+        ? { ...block, content: text, chunks: { chunks: [text], len: text.length } }
+        : block)
+      st.inflightMessages.set(key, { ...message, thinking })
+    } else {
+      st.inflightMessages.set(key, {
+        ...message,
+        content: text,
+        textChunks: { chunks: [text], len: text.length },
+      })
+    }
+    st.closedBlocks.add(`${key}:${contentIndex}`)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  type ToolHintHost =
+    | { layer: 'inflight'; message: Message }
+    | { layer: 'persistent'; ordinal: number; message: Message }
+    | { layer: 'pending'; key: string; message: Message }
+
+  function findMessageEntryByHost<T>(entries: Iterable<[T, Message]>, hostKey: string): [T, Message] | undefined {
+    for (const entry of entries) {
+      if (entry[1].id === hostKey || entry[1].piEntryId === hostKey) return entry
+    }
+    return undefined
+  }
+
+  // 宿主查找顺序：inflight → persistent → pending（待确认层，filelog F07：宿主已随无序号
+  // message_end 移入 pending 时工具照常挂载）
+  function resolveToolHintHost(st: SessionFoldState, hostKey: string | undefined): ToolHintHost | undefined {
+    if (hostKey === undefined) return undefined
+    const inflight = st.inflightMessages.get(hostKey)
+    if (inflight !== undefined) return { layer: 'inflight', message: inflight }
+    const persistent = findMessageEntryByHost(st.persistent, hostKey)
+    if (persistent !== undefined) return { layer: 'persistent', ordinal: persistent[0], message: persistent[1] }
+    const pending = findMessageEntryByHost(st.pending, hostKey)
+    return pending === undefined ? undefined : { layer: 'pending', key: pending[0], message: pending[1] }
+  }
+
+  function writeToolHintHost(st: SessionFoldState, host: ToolHintHost, toolCalls: ToolCall[]): void {
+    if (host.layer === 'inflight') st.inflightMessages.set(host.message.id, { ...host.message, toolCalls })
+    else if (host.layer === 'persistent') st.persistent.set(host.ordinal, { ...host.message, toolCalls })
+    else st.pending.set(host.key, { ...host.message, toolCalls })
+  }
+
+  function handleHintToolCallStart(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry'] as PiToolCallEntryForm | undefined
+    if (entry === undefined || typeof entry.toolCallId !== 'string') return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : entry.messageId
+    const callId = entry.toolCallId
+    if (st.closedTools.has(callId)) return
+    const host = resolveToolHintHost(st, hostKey)
+    if (host === undefined) return
+    const existing = host.message.toolCalls?.find((call) => call.id === callId)
+    if (existing !== undefined && (existing.output !== undefined || existing.status === 'error')) return
+    const toolCalls = existing === undefined
+      ? [...(host.message.toolCalls ?? []), {
+        id: callId,
+        toolName: entry.toolName,
+        input: entry.arguments,
+        status: 'running' as const,
+        startTime: Date.now(),
+      }]
+      : host.message.toolCalls!.map((call) => call.id === callId
+        ? { ...call, toolName: entry.toolName, input: entry.arguments, status: 'running' as const }
+        : call)
+    writeToolHintHost(st, host, toolCalls)
+    setTurnInFlight(sessionId, true)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintToolCallUpdate(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const callId = payload['toolCallId']
+    if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+    // 运行判据与 closedTools 种子对称（filelog F04）：completed 且无 output 不足以证明
+    // 已闭合（文件重放默认给 completed），仍接受运行中更新
+    const updated = updateToolCall(st, hostKey, callId, (call) => call.status === 'running'
+      || (call.status === 'completed' && call.output === undefined)
+      ? {
+        ...call,
+        ...(typeof payload['detail'] === 'string' ? { detail: payload['detail'] } : {}),
+        ...(typeof payload['output'] === 'string' ? { output: payload['output'] } : {}),
+        ...(typeof payload['outputRaw'] === 'string' ? { outputRaw: payload['outputRaw'] } : {}),
+      }
+      : call)
+    if (updated) rebuildFileLogProjection(sessionId, st)
+  }
+
+  function toolCallOutputText(content: unknown): string | undefined {
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return undefined
+    return content
+      .filter((part) => isRecord(part) && part['type'] === 'text' && typeof part['text'] === 'string')
+      .map((part) => (part as { text: string }).text)
+      .join('\n')
+  }
+
+  function handleHintToolCallEnd(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const entry = payload['entry'] as PiMessageEntry | undefined
+    const callId = entry?.message.toolCallId
+    if (typeof callId !== 'string' || st.closedTools.has(callId)) return
+    const hostKey = typeof payload['hostKey'] === 'string' ? payload['hostKey'] : undefined
+    const output = toolCallOutputText(entry?.message.content)
+    const updated = updateToolCall(st, hostKey, callId, (call) => ({
+      ...call,
+      status: entry?.message.isError === true ? 'error' as const : 'completed' as const,
+      ...(output !== undefined ? { output } : {}),
+      endTime: Date.now(),
+    }))
+    if (!updated) return
+    st.closedTools.add(callId)
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintTurnComplete(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    // [chat-flow-consistency willRetry 分层] willRetry=true 是 pi 自动重试的 attempt 级
+    // 中间失败，回合仍在途——只清本 attempt 的在途气泡归属，回合级标记与在途层保持，
+    // 与 legacy finalizeTurnEffect 的 willRetry 早退同判据（filelog F-07）。
+    if (payload['willRetry'] === true) {
+      rebuildFileLogProjection(sessionId, st)
+      return
+    }
+    st.inflightMessages.clear()
+    st.closedBlocks.clear()
+    setTurnInFlight(sessionId, false)
+    rebuildFileLogProjection(sessionId, st)
+    // [dmg-r1-3] reason=aborted 派生 isInterrupted（design.md:90 契约），与 legacy
+    // turnCompleteEffect（complete-streaming.ts:243）同判据；willRetry 早退分支不标记
+    //（attempt 级终态回合仍在途）。挂末位 assistant、幂等；先重建后标记——重建按折叠
+    // 簿记整体重排投影，先标记会被本函数出口的 commit 覆写。
+    if (payload['reason'] === 'aborted') markLastAssistantInterrupted(messages, sessionId)
+  }
+
+  function handleHintNotice(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    const noticeKey = typeof payload['key'] === 'string' ? payload['key'] : undefined
+    const kind = typeof payload['kind'] === 'string' ? payload['kind'] : undefined
+    if (noticeKey === undefined || kind === undefined) return
+    st.notices.set(noticeKey, {
+      key: noticeKey,
+      kind,
+      text: typeof payload['text'] === 'string' ? payload['text'] : undefined,
+      variant: typeof payload['variant'] === 'string' ? payload['variant'] : undefined,
+      details: payload['details'] as Record<string, unknown> | undefined,
+      afterOrdinal: typeof payload['afterOrdinal'] === 'number' ? payload['afterOrdinal'] : st.watermark,
+    })
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function handleHintFileChanges(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
+    // 记录键取 key ?? messageId（fileLogHintKey）：生产帧历史形态只带 messageId
+    //（event-interpreter sendDiffFileChanges），而记录身份与卡片挂载宿主同源，可互替。
+    const recordKey = fileLogHintKey(payload)
+    if (recordKey === undefined) return
+    st.fileChanges.set(recordKey, {
+      key: recordKey,
+      status: (payload['changeSetStatus'] as FileChangeRecord['status'] | undefined) ?? 'accumulating',
+      messageId: typeof payload['messageId'] === 'string' ? payload['messageId'] : recordKey,
+      fileChanges: payload['fileChanges'] as FileChangeRecord['fileChanges'],
+      isFullSet: payload['isFullSet'] === true,
+    })
+    st.dirtyFileChangeKeys.add(recordKey) // PRUNE2-A2-5-INCREMENTAL-DISPATCH
+    rebuildFileLogProjection(sessionId, st)
+  }
+
+  function applyFileLogHint(sessionId: string, st: SessionFoldState, frame: ServerMessage): void {
+    const payload = frame.payload as Record<string, unknown>
+    const key = fileLogHintKey(payload)
+    switch (frame.type) {
+      case 'message.message_start': return handleHintMessageStart(sessionId, st, key)
+      case 'message.delta_batch': return handleHintDeltaBatch(sessionId, st, payload)
+      case 'message.text_delta': return handleHintTextDelta(sessionId, st, payload, key, 'text')
+      case 'message.thinking_delta': return handleHintTextDelta(sessionId, st, payload, key, 'thinking')
+      case 'message.block_end': return handleHintBlockEnd(sessionId, st, payload, key)
+      case 'message.tool_call_start': return handleHintToolCallStart(sessionId, st, payload)
+      case 'message.tool_call_update': return handleHintToolCallUpdate(sessionId, st, payload)
+      case 'message.tool_call_end': return handleHintToolCallEnd(sessionId, st, payload)
+      case 'message.turn_complete': return handleHintTurnComplete(sessionId, st, payload)
+      case 'message.notice': return handleHintNotice(sessionId, st, payload)
+      case 'message.file_changes': return handleHintFileChanges(sessionId, st, payload)
+      // [dmg-r1-2] changeSetInvalidated 是 session 级失效信号（git commit 后工作区 diff
+      // 重置），不是单记录变更集：生产帧只有 {sessionId, reason}，hostKey 不可达
+      //（git handler 发帧时无宿主消息上下文）。按记录 upsert 会退化成 messageId=sessionId
+      // 的幽灵记录，既有卡片永不 superseded——直接走 changeset 控制器的 session 级失效。
+      case 'message.changeSetInvalidated': return markChangeSetsSuperseded(sessionId)
+      default: return
+    }
+  }
+
+  function applyFileLogRecord(sessionId: string, frame: ServerMessage): void {
+    const st = getFoldState(sessionId)
+    const payload = frame.payload as Record<string, unknown>
+    if (frame.type === 'message.entry_appended') {
+      applyFileLogConfirmation(sessionId, st, payload)
+      return
+    }
+    if (frame.type === 'message.message_end') {
+      if (typeof payload['ordinal'] === 'number') applyFileLogConfirmation(sessionId, st, payload)
+      else applyFileLogPendingEnd(sessionId, st, payload)
+      return
+    }
+    // filelog F-06：非对话投影的提示帧放行到 legacy effects——重试横幅（auto_retry_* 写
+    // retryStates）、bash 执行态（bashStart/bashAborted 写 ephemeral executingBash）与错误
+    // 气泡（message.error：finalizeSession + 无 streaming 实体时追加错误消息）都不产文件侧
+    // 承载的消息项，路由给 effects 注册表不会与文件确认路径的投影重复。其余 live 专任帧
+    //（customStart / bashResult 等，设计 §7）不产消息项或已由确认承载，维持 default no-op。
+    if (FILE_LOG_EFFECT_PASSTHROUGH_TYPES.has(frame.type)) {
+      dispatchMessageEventTo(sessionId, frame)
+      return
+    }
+    applyFileLogHint(sessionId, st, frame)
+  }
+
+  /**
+   * applySnapshotTo：快照应用入口，按分区模式分派：
+   * - 带 pathVersion（filelog 契约，runtime 恒带）→ applyFileLogSnapshot（规则 1 整体替换，
+   *   拒绝条件在函数内判定；notices / fileChanges 记录段随整体替换按序重投影）。
+   * - 无 pathVersion（mock 传输 / 纯投影消费方的 plain 快照）→ 投影整体替换，不进折叠簿记
+   *   （[HISTORICAL] 旧「epoch 0 文件直读快照」的 plain 语义——mock 模式与纯投影装配依赖它）。
+   *   已在 filelog 模式的分区收到 plain 快照 = 运行时违约，拒绝（防两模式状态互踩）。
+   */
+  function applySnapshotTo(sessionId: string, snapshot: HistorySnapshot, window?: HistoryWindow): void {
+    if (snapshot.pathVersion !== undefined) {
+      applyFileLogSnapshot(sessionId, snapshot, window)
+      return
+    }
+    if (foldStates.get(sessionId)?.fileLogMode === true || foldStates.get(sessionId)?.pathVersion !== undefined) {
+      console.warn(`[chat] plain snapshot into file-log session rejected sid=${sessionId}`)
+      return
+    }
+    commitMessages(messages, sessionId, truncateToolOutputBatch(snapshot.messages.map((m) => ({ ...m }))))
+    if (window) setHistoryWindow(sessionId, window)
+  }
+
+  /** applySnapshot 公共入口（重同步快照直送；窗口状态随响应编排时经 reconcileHistory / hydrate）。 */
+  function applySnapshot(sessionId: string, snapshot: HistorySnapshot): void {
+    applySnapshotTo(sessionId, snapshot)
+  }
+
+  /**
+   * [chat-log perf-batch P4] 应用 `body.subscribe` 的 reply（按需拉取的块正文，from:0 全量体）。
+   *
+   * 落点与 delta_batch 的 thinking 推入同一套簿记（分块链表 + 单点 join），使随后到达的
+   * 增量能按 `from` 偏移无缝续写。定位：key（live key）锚定优先，缺省回退末位 assistant
+   * （与 block-close 的永久防御同口径）。
+   *
+   * 为什么不经 effects 注册表：本帧是 RPC **reply**（按 msg.id 路由），不是 push 帧——没有
+   * seq、不经 route-inbound。store 方法是它在投影侧的唯一入口。
+   */
+  function applyBodySnapshot(sessionId: string, key: string, contentIndex: number, text: string): void {
+    const prev = messages.value.get(sessionId)?.value ?? []
+    const idx = key === '' ? -1 : prev.findIndex((m) => m.id === key && m.role === 'assistant')
+    const at = idx >= 0 ? idx : findLastAssistantIndex(prev)
+    if (at < 0) return
+    const updated = applyThinkingBodySnapshot(prev[at]!, contentIndex, text)
+    if (updated === prev[at]) return
+    const next = [...prev]
+    next[at] = updated
+    commitMessages(messages, sessionId, next)
+  }
+
+  /**
+   * applyRecord：帧应用唯一入口（文件即日志六条规则，docs/chat-log-filelog/design.md §4）。
+   * 确认（entry_appended / 带 ordinal 的 message_end）进持久层；提示帧进在途层；
+   * 提示帧白名单（auto_retry / bash 执行态）放行 legacy effects。旧记录门控机已随纪元
+   * 退役——对话事实不再有缺口判定（文件只增），seq 只属传输簿记（client.ack）。
+   */
+  function applyRecord(sessionId: string, frame: ServerMessage): void {
+    const existing = foldStates.get(sessionId)
+    if (existing?.fileLogMode === true || existing?.pathVersion !== undefined || frame.type === 'message.entry_appended'
+      || (frame.type === 'message.message_end' && typeof (frame.payload as { ordinal?: unknown }).ordinal === 'number')) {
+      const st = existing ?? getFoldState(sessionId)
+      st.fileLogMode = true
+      applyFileLogRecord(sessionId, frame)
+      return
+    }
+    // 非 filelog 分区（mock 传输 / 纯投影消费方）：帧照 legacy effects 直派发——
+    // filelog 折叠器只服务带 pathVersion 的分区，模式不混跑。
+    dispatchMessageEventTo(sessionId, frame)
+  }
+
+  /** message.* 帧单一出口：经 dispatchMessageEvent 查 effects/registry 执行全部副作用。 */
+  function dispatchMessageEventTo(sessionId: string, msg: ServerMessage): void {
+    dispatchMessageEvent(
+      {
+        messages,
+        retryStates,
+        applyFileChanges,
+        markChangeSetsSuperseded,
+        finalizeSession,
+        clearPendingSend,
+        sealStreamingAssistants,
+        appendUser,
+        applyEntryFrame,
+        getInflight,
+        decrementInflight,
+        clearInflight,
+        // [chat-log T-a2] 回合级在途置位（message_start）——复位统一走 finalizeSession
+        setTurnInFlight,
+      },
+      sessionId,
+      msg,
+    )
+  }
+
+  /**
+   * 注入历史（首入 session）——applySnapshot 薄壳（[chat-log T-a1]：合并启发式退役，首入 =
+   * 规则 1 快照整体替换，分区为空时与旧整量替换行为逐字等价）。一次性守卫保留（重复 hydrate no-op）。
+   *
+   * [u4d] window（u4b session.history 窗口契约，可选）随注入写入截断窗口状态；meta（chat-log
+   * 快照元数据，可选）透传 applySnapshotTo——旧 runtime reply 缺省 = epoch 0 文件直读快照
+   * 语义（整体替换、不推进 W）。
+   */
+  function hydrate(sessionId: string, history: Message[], window?: HistoryWindow, meta?: SnapshotMeta): void {
     if (hydrated.value.has(sessionId)) return
-    const cur = messages.value.get(sessionId)?.value ?? []
-    commitMessages(messages, sessionId, truncateToolOutputBatch(mergeBaselineWithLive(history, cur)))
-    // [u4d] 窗口状态随 hydrate 写入（每次 hydrate 都是 fresh getHistory 响应，覆盖语义正确）
+    applySnapshotTo(sessionId, { messages: history, ...meta }, window)
     if (window) setHistoryWindow(sessionId, window)
     hydrated.value = new Set(hydrated.value).add(sessionId)
     lruTouch(sessionId) // W3: LRU recency
   }
 
   /**
-   * 切入 reconcile：entry 历史（服务端 getHistory 快照）与 live 分区合并。
-   *
-   * [背景 session-reconcile 2026-08-22] 后台 session（agent-managed 子 session）在
- * 前端不在场时推进/完成 turn——hydrate 的一次性检查会让切入后的新 entry 永不出现
- * （最后输出看不到）；且 pi entries 不含进行中消息（entry 完成才 append），直接
- * 替换会抹掉 live streaming 实体 → 后续 text_delta 被 isLastAssistantStreaming
- * 检查丢弃 → 流永久停滞。合并方向（登记表 #7 切入 reconcile 规则）：
-   * **entry 历史为基线，分区尾部 streaming 实体追加其后**（live 真相优先于 entry 快照）。
-   *
-   * - 未 hydrate → 等价 hydrate（原语义：合并注入 + 标记 + [u4d] 窗口状态）
-   * - 已 hydrate + window.truncated=false（全量响应）→ 基线替换 + 保留尾部保护段
-   *   （streaming assistant + 未确认 user，[steer-bubble u3/D3] 两步合并，见
-   *   mergeBaselineWithLive——快照滞后窗口不丢已投递气泡、不双计）
-   * - 已 hydrate + window.truncated=true（[u6] 窗口响应，crash-resilience §3.3 D4 合并
-   *   语义改造）：**仅合并覆盖最近窗口，已加载的更早历史保留，禁止整体替换**（否则
-   *   「加载更早」翻到的历史会在下次切入时被静默清掉——设计 A5b 负面场景）。切分锚 =
-   *   窗口首条消息的文件侧身份（piEntryId ?? id）在分区中的位置：锚之前的段原样保留，
-   *   锚及之后走 mergeBaselineWithLive（尾部保护段语义不丢）；锚未命中（窗口首条不在
-   *   分区——分区无更早历史 / 异常改写）→ 退化为整体合并（现状语义，窗口覆盖全部分区）。
-   *
-   * [u4d] window（可选）随切入刷新覆盖窗口状态（窗口响应 truncated=true 时顶部条保持
-   * 「加载更早」入口；全量响应 false 时消失）。
-   */
-  /**
-   * [session-cold-switch-perf §3.3-3 滚动位置保持] 基线在分区头部插入更早历史（reconcile
-   * 整体合并的头部前置形态：当前窗口首条被更早首条替换）→ tick +1 通知 renderer 喂
-   * virtua :shift 保位。判定 = 分区非空 + 变长 + 首条文件侧身份变化：keptEarlier 路径
-   * （窗口合并）头部原样保留天然不触发；hydrate 首次填充（分区空）与等长刷新（重连对账）
-   * 不触发。
+   * [session-cold-switch-perf §3.3-3 滚动位置保持] 基线在分区头部插入更早历史（快照替换的
+   * 头部前置形态：当前窗口首条被更早首条替换）→ tick +1 通知 renderer 喂 virtua :shift 保位。
+   * 判定 = 分区非空 + 变长 + 首条文件侧身份变化；首次填充（分区空）与等长刷新（重连对账）不触发。
    */
   function bumpBaselinePrependTickIfNeeded(sessionId: string, cur: Message[], next: Message[]): void {
     if (
@@ -759,32 +1763,25 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
   }
 
-  function reconcileHistory(sessionId: string, history: Message[], window?: HistoryWindow): void {
+  /**
+   * 切入 reconcile / 重连对账 / 撤回后刷新——applySnapshot 薄壳（[chat-log T-a1]：合并启发式
+   * 整体退役，历史刷新入口只剩「按水位替换」一条路径）。
+   *
+   * - 未 hydrate → 等价 hydrate（快照注入 + 标记 + [u4d] 窗口状态）
+   * - 已 hydrate → 规则 1 快照整体替换（含水位回退拒绝）+ 头部前置 tick 判定
+   *
+   * [u4d] window（可选）随刷新覆盖窗口状态；meta（chat-log 快照元数据，可选）透传。
+   */
+  function reconcileHistory(sessionId: string, history: Message[], window?: HistoryWindow, meta?: SnapshotMeta): void {
     if (!hydrated.value.has(sessionId)) {
-      hydrate(sessionId, history, window)
+      hydrate(sessionId, history, window, meta)
       return
     }
     const cur = messages.value.get(sessionId)?.value ?? []
-    // [u6] 窗口合并切分：切分锚之前的分区消息属「已加载的更早历史」——保留不动，仅锚及
-    // 之后被响应刷新。锚 ≤0（分区无更早历史 / 窗口首条不在分区 / 非窗口响应）→ 走整体
-    // 合并：窗口已覆盖分区全部文件侧内容，无更早历史可保留。
-    const splitIdx = windowedBaselineSplitIdx(cur, history, window)
-    if (splitIdx > 0) {
-      const merged = mergeBaselineWithLive(history, cur.slice(splitIdx))
-      commitMessages(messages, sessionId, [
-        ...cur.slice(0, splitIdx),
-        ...truncateToolOutputBatch(merged),
-      ])
-      if (window) setHistoryWindow(sessionId, window)
-      lruTouch(sessionId)
-      return
-    }
-    const merged = mergeBaselineWithLive(history, cur)
-    const next = truncateToolOutputBatch(merged)
-    bumpBaselinePrependTickIfNeeded(sessionId, cur, next)
-    commitMessages(messages, sessionId, next)
+    applySnapshotTo(sessionId, { messages: history, ...meta }, window)
     if (window) setHistoryWindow(sessionId, window)
     lruTouch(sessionId) // W3: LRU recency（切入刷新视同活跃访问）
+    bumpBaselinePrependTickIfNeeded(sessionId, cur, messages.value.get(sessionId)?.value ?? [])
   }
 
   /** 直接覆盖某 session 的消息（subagent 虚拟 session 用，不受 hydrated 检查；回流路径截断 AC-10/D9）。 */
@@ -793,8 +1790,17 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     commitMessages(messages, sessionId, cloned)
   }
 
-  /** W4 H4：全量历史去重合并到头部（加载更多）。截断 + 委托 chat-mutations。 */
-  function prependHistory(sessionId: string, fullHistory: Message[]): void {
+  /** W4 H4：全量历史去重合并到头部（加载更多）。文件即日志模式只接受带 ordinal 的前缀页。 */
+  function prependHistory(sessionId: string, fullHistory: Message[], meta?: SnapshotMeta): void {
+    const st = foldStates.get(sessionId)
+    if (st?.fileLogMode === true || st?.pathVersion !== undefined || meta?.pathVersion !== undefined) {
+      if (meta?.pathVersion === undefined) {
+        console.warn('[chat] file-log prepend missing pathVersion', { sessionId })
+        return
+      }
+      applyFileLogPrepend(sessionId, st ?? getFoldState(sessionId), { messages: fullHistory, ...meta, prepend: true })
+      return
+    }
     prependHistoryMut(messages, sessionId, truncateToolOutputBatch(fullHistory.map((m) => ({ ...m }))))
   }
 
@@ -839,6 +1845,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 按 piEntryId 精确定位，原直插路径无此字段走 timestamp+role JSONL 匹配兜底）。
     const derived = applyEntry(createInitialChatViewState(), entry)
     const { piEntryId: _clientEntryId, ...derivedMsg } = derived.messages[derived.messages.length - 1]!
+    const foldState = foldStates.get(sessionId)
+    if (foldState?.pathVersion !== undefined) {
+      foldState.pending.set(derivedMsg.id, { ...derivedMsg, content: segments })
+      rebuildFileLogProjection(sessionId, foldState)
+      return derivedMsg.id
+    }
     const prev = messages.value.get(sessionId)?.value ?? []
     commitMessages(messages, sessionId, [...prev, { ...derivedMsg, content: segments }])
     return derivedMsg.id
@@ -917,16 +1929,6 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   }
 
   /**
-   * 读 per-session reducer state 的模型基线（最近一条生效 model_change；无记录 = undefined）。
-   * 消费点 = message.modelSwitch 的 effect：切换行的派生依赖前置 state（上一生效模型），
-   * handler 经本方法取到与权威 state 相同的基线，再派生本条消息进 overlay。
-   * 返回的基线对象按替换更新（reducer setLastModel），读方不就地改写。
-   */
-  function getLastModel(sessionId: string): { provider: string; modelId: string } | undefined {
-    return entryStates.get(sessionId)?.state.lastModel
-  }
-
-  /**
    * [E-4] subagent entry 帧消费（subagent-realtime-channel §6.1/§6.2）：虚拟分区喂
    * applyEntry + 基线派生视图 + toolCall overlay。
    *
@@ -983,25 +1985,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * message.* 事件单一入口（F2 消除 double-dispatch）：经 dispatchMessageEvent 查 effects/registry.ts 执行全部副作用。非 message.* / 未注册 type no-op。重构等价性见 ./README.md。
    */
   function applyMessageEvent(sessionId: string, msg: ServerMessage): void {
-    dispatchMessageEvent(
-      {
-        messages,
-        retryStates,
-        applyFileChanges,
-        markChangeSetsSuperseded,
-        finalizeSession,
-        clearPendingSend,
-        sealStreamingAssistants,
-        appendUser,
-        applyEntryFrame,
-        getLastModel,
-        getInflight,
-        decrementInflight,
-        clearInflight,
-      },
-      sessionId,
-      msg,
-    )
+    if (msg.type === 'session.snapshot') {
+      applySnapshot(sessionId, msg.payload as unknown as HistorySnapshot)
+      return
+    }
+    // [chat-log T-a1] 统一经 applyRecord（记录门控）：无 seq 帧走兼容路径行为不变，
+    // 带 seq 记录帧统一过顺序门控——live push 与订阅回放同一入口（F2 单一入口不变）。
+    applyRecord(sessionId, msg)
   }
 
   // ── 收尾出口（唯一，D-007 真收尾非翻 flag）──
@@ -1015,6 +2005,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 清 pendingSend（bash 消息不经此收尾：finalizeMessages 跳过 bash，
     // 其生命周期由 bashResultEffect/markBashError 独立管理，不应被 assistant 收尾误清）。
     clearPendingSend(sessionId)
+    // [chat-log T-a2] 回合在途复位（单一出口）：turn_complete 记录与 message.complete 帧
+    // 共用本出口（双发期兼容：T-b2 起 runtime 在 agent_end 翻译点同时发两帧，二者语义同源，
+    // finalizeSession 幂等——turnInFlight 已 false 时 no-op）；message.complete 的真正退役
+    // （mock / route-inbound / 全部消费方迁移）归后续枝。willRetry=true 的 attempt 级终态
+    // 不经本函数（registry 提前分支），回合在途保持 true。
+    setTurnInFlight(sessionId, false)
     // 收尾日志（D5）：异常 reason 维持 dev 门（dev 留痕）；normal/aborted 正常路径不打
     //（去长对话噪音）。（原 reason === 'timeout' 常驻 warn 分支随 pendingSend 30s 空窗
     // timer 退役——ADR-0122 时间平抑红线，收尾全事件驱动。）
@@ -1117,6 +2113,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 无 streaming entity → 直接追加 error 消息（条目构造单源 createAssistantErrorMessage）。
     commitMessages(messages, sessionId, [...prev, createAssistantErrorMessage(errorText)])
     clearPendingSend(sessionId)
+    // [dmg-r1-3] 回合中段（assistant 已 message_end、工具执行 / 消息间隙）命中本分支时
+    // 没有 streaming 实体可走 finalizeSession，但回合级在途标记仍为 true——进程退出 /
+    // error envelope 后必须在本分支同样复位，否则 isGenerating 永久 true（LRU 豁免 +
+    // 停止按钮错误态）直到下一张 known-empty 快照。setTurnInFlight 幂等，legacy 路径
+    // （非 filelog）的 finalizeSession 已有同一复位点，重复调用 no-op。
+    setTurnInFlight(sessionId, false)
   }
 
   /**
@@ -1294,7 +2296,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 避免 TS 将不同 Map 元素推断为具体联合类型导致 new Map(ref.value) 不兼容。
     // inflightCounts（[steer-bubble D4]）：disposeSession 同步清 inflight——确认基线随分区
     // 销毁作废（与 LRU 驱逐的刻意豁免不同，见 lruEvictDeps 处声明注释）。
-    const mapRefs: { value: Map<string, unknown> }[] = [messages, retryStates, inflightCounts, compactingReasons, occupancies, historyWindows, submitSeqs, baselinePrependTicks]
+    const mapRefs: { value: Map<string, unknown> }[] = [messages, retryStates, inflightCounts, compactingReasons, occupancies, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
     const setRefs: { value: Set<string> }[] = [hydrated, pendingSend, failedHistory, respawnPending]
     for (const ref of mapRefs) {
       if (ref.value.has(sessionId)) {
@@ -1316,15 +2318,16 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     deleteChangeSetStatusesFor(sessionId)
     // [W21] reducer 累积态分区同点清理（与 LRU 驱逐的 deleteMessageKey 内联清理同语义）
     entryStates.delete(sessionId)
+    // [chat-log T-a1] 会话日志折叠状态同点清理（快照/记录簿记随分区销毁；重进由新快照重建）
+    foldStates.delete(sessionId)
     // [D3 closure] executingBash ephemeral 分区同点清理（bash-effects 模块级 Map 挂接本
     // 编排——session 删除无残留；形态定案理由见 bash-effects.ts 文件头注释）
     clearExecutingBash(sessionId)
     // [fix-chat-flow-stuck C-3] 回合终态竞态标记同点清理（effects/registry 模块级 Set，
     // 与 executingBash 同编排清理范式）
     clearNaturalTurnEndSeen(sessionId)
-    // D-3 生命周期：streaming flag 惰性派生缓存随 messages 分区同点清理（漏删即慢泄漏，
-    // 07 文档 §3.3.2 cleanup 契约）。
-    sessionStreamingFlags.delete(sessionId)
+    // [chat-log T-a2] turnInFlight 随 setRefs 分区销毁（回合在途标记随会话删除同点清理，
+    // 旧 sessionStreamingFlags D-3 同语义；回合重建由快照/记录重放恢复）
     // [B2 subagent-stream-chunk §4.3] subagent chunk 分区状态机随 session 销毁清除——本方法
     // 是双壳删除编排链成员（useSidebar.deleteSession / app-runtime.deleteSession →
     // triggerSessionCleanups → hooks.disposeChat → useChat.disposeSession → 此处），session
@@ -1348,12 +2351,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     baselinePrependTicks,
     hydrated,
     getMessages,
+    getFileLogWatermark,
+    getNotices,
     getRetryState,
     getChangeSetStatus, setChangeSetStatus,
     markChangeSetsSuperseded,
     isHydrated, markHistoryFailed, clearHistoryError,
     getBaselinePrependTick,
     hydrate, setMessages, reconcileHistory,
+    // [chat-log T-a1] 确认/提示帧应用入口（文件即日志六条规则；applyMessageEvent 已内部
+    // 委托 applyRecord，两入口并存供调用方按语义显式选择）
+    applySnapshot, applyRecord,
+    // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
+    applyBodySnapshot,
     // [u4d] 历史预算截断窗口状态（ref + 读/写/清，SSOT 见 truncated-window.ts）
     historyWindows, getHistoryWindow, setHistoryWindow, clearHistoryWindow,
     prependHistory,
@@ -1383,6 +2393,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     applyMessageEvent,
     isGenerating,
     isActive,
+    isLruExempt,
     finalizeSession,
     sealStreamingAssistants,
     finalizeAllStreaming,
@@ -1423,10 +2434,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
      * 将 testInternals 归入 ops 面拦截组件访问。
      */
     testInternals: {
-      /** D-3 streaming flag 惰性派生缓存（断言 disposeSession/LRU 驱逐清理语义用，生产代码勿读）。 */
-      _sessionStreamingFlagsForTest: sessionStreamingFlags,
+      /** [chat-log T-a2] turnInFlight 分区（回合级在途标记；断言置位/复位/清理语义用，生产代码勿读）。 */
+      _turnInFlightForTest: turnInFlight,
       /** [W21] per-session reducer 累积态（buffer 活容器，断言 applyEntryFrame 喂入/清理语义用，生产代码勿读；读值形态经 `.state` 访问）。 */
       _entryStatesForTest: entryStates,
+      /** [chat-log T-a1] per-session 折叠状态（快照/门控簿记断言用，生产代码勿读）。 */
+      _foldStatesForTest: foldStates,
     },
   }
 }
@@ -1456,8 +2469,8 @@ export type ChatStoreReaders = Pick<
   | 'historyWindows'
   | 'submitSeqs'
   | 'baselinePrependTicks'
-  | 'getMessages' | 'getRetryState' | 'getChangeSetStatus'
-  | 'isHydrated' | 'isGenerating' | 'isActive'
+  | 'getMessages' | 'getFileLogWatermark' | 'getNotices' | 'getRetryState' | 'getChangeSetStatus'
+  | 'isHydrated' | 'isGenerating' | 'isActive' | 'isLruExempt'
   | 'isCompacting' | 'getCompactingReason' | 'isHandingOff'
   | 'sessionPhase' | 'isPendingSend'
   | 'isRespawnPending'
@@ -1479,6 +2492,9 @@ export type ChatStoreOps = Pick<
   ChatStoreInstance,
   | 'setChangeSetStatus' | 'markChangeSetsSuperseded' | 'markHistoryFailed'
   | 'clearHistoryError' | 'hydrate' | 'setMessages' | 'reconcileHistory'
+  | 'applySnapshot' | 'applyRecord'
+  // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
+  | 'applyBodySnapshot'
   | 'prependHistory' | 'applySubagentStreamDelta' | 'finalizeSubagentStream'
   | 'applySubagentStreamChunk' | 'applySubagentStreamState' | 'requestSubagentStreamState'
   | 'sealSubagentStream' | 'markSubagentStreamDegraded' | 'clearSubagentChunkState' | 'clearSubagentChunkStateForSession'

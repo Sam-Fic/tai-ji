@@ -66,6 +66,8 @@ describe("live-state-write-paths", () => {
       compactBackground: vi.fn(),
       bash: vi.fn(),
       abortBash: vi.fn(),
+      // [chat-log perf-batch P4] body.subscribe（本套件不触达思考链按需拉取）
+      subscribeBody: vi.fn(),
       getHistory: vi.fn(),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
@@ -226,6 +228,7 @@ describe("truncated-window", () => {
       compactBackground: vi.fn().mockResolvedValue(undefined),
       bash: vi.fn().mockResolvedValue(undefined),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn(() => vi.fn()),
       // [U5 消息撤回] ChatApiPort 新增必选成员（revokeMessage/cancelDelivery）——本套件不触达
@@ -327,7 +330,7 @@ describe("truncated-window", () => {
       // 「加载更早」→ session.history 带 cursor（游标 = 分区最旧消息 m1 的 id）
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [makeMsg('m0')], truncated: false, loadedTurns: 10, totalTurnsEstimate: 30 })
       await f.useChat.loadMoreHistory('s1')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1', reason: 'load-more' })
       // 翻页到头 → truncated=false → 顶部条消失（需求③收敛态）
       expect(f.useChat.hasMoreHistory('s1')).toBe(false)
       expect(f.chatStore.getHistoryWindow('s1')!.truncated).toBe(false)
@@ -836,6 +839,7 @@ describe("useChat", () => {
       // bash 回执契约（dmg-r1-2）：默认 = 已执行并收尾（BashDispatchReceipt settled）
       bash: vi.fn().mockResolvedValue({ status: 'settled' }),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
@@ -1112,7 +1116,7 @@ describe("useChat", () => {
       // 游标翻页走 getHistory（带 cursor = 分区最旧消息 m1 的 id）；空页（翻页到头）收敛
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
       await f.useChat.loadMoreHistory('s11')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1', reason: 'load-more' })
       expect(f.useChat.hasMoreHistory('s11')).toBe(false)
       f.dispose()
     })
@@ -1795,15 +1799,17 @@ describe("useChat", () => {
 
       f.emit('s-join', msg('s-join', 'message.message_start', { messageId: 'a-join' }))
 
-      // 过渡态收尾（同步于 enqueue 前——流式帧处理前 T4 条已在流内，先于 assistant 气泡）
+      // 过渡态收尾（同步于 enqueue 前——流式帧处理前恢复横幅已在流内，先于 assistant 气泡）
       expect(f.chatStore.isRespawnPending('s-join')).toBe(false)
       expect(f.sessionStore.revive).toHaveBeenCalledWith('s-join')
-      const notice = f.chatStore
-        .getMessages('s-join')
-        .find((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored')
-      expect(notice).toBeDefined()
-      // fallbackText 经 deps.t（fixture 返回 key 本身）
-      expect(notice!.content).toBe('panel.message.respawnRestored')
+      // [chat-log T-b2] 恢复横幅由 runtime notice 记录承载（pi-respawn 发布点随
+      // session.restored 同发 message.notice{kind:'pi-respawn'}），本地 liveOnly 直插已删。
+      // 投影语义（customType + variant + display）见 chat-log-notice-record.test.ts。
+      expect(
+        f.chatStore
+          .getMessages('s-join')
+          .some((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored'),
+      ).toBe(false)
       f.dispose()
     })
 
@@ -2004,7 +2010,8 @@ describe("useChat", () => {
       expect(f.chatApi.revokeMessage).toHaveBeenCalledWith('sr3', 'entry-1')
       expect(f.chatApi.cancelDelivery).not.toHaveBeenCalled()
       // 重新拉取经 reconcileHistory 写入分区（live ≡ reload 汇合点）
-      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3')
+      // [chat-log T-c] reason=revoke（撤回后刷新的触发路径标注，供 runtime 诊断日志区分）
+      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3', { reason: 'revoke' })
       expect(f.chatStore.getMessages('sr3').map((m) => m.id)).toEqual(['m1'])
       // 草稿回填：content 剥标记后送 composer（D7）
       expect(f.restoreDraft).toHaveBeenCalledWith('sr3', { text: '原文内容' })

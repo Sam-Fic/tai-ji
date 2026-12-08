@@ -15,6 +15,7 @@ import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // 活跃路径裁剪纯函数（message-revoke U6a 交付的导出 SSOT——runtime 派生读者按 census §4.1
 // 复用，不自含重复实现）
 import { computeActivePathEntries } from './session-entry-mapper.js'
+import { isRegularSessionFile } from './session-file-regular.js'
 // 逆序分块读工具（u4b 交付物，D5 共享 IO 形态）。infra → services 依赖倒挂豁免（同
 // session-lifecycle.ts 的 R3 ports 倒挂惯例）：D5③ 消费方在本文件（infra/pi），共享
 // 工具落点在 u4b 领地（services/session）；工具零业务依赖，无循环引用。
@@ -1193,9 +1194,7 @@ function collectSessionMetaIntoResults(filePath: string, results: ScannedSession
   try {
     const meta = scanSessionMeta(filePath, degraded)
     if (meta) results.push(meta)
-  } catch {
-    noteScanDegraded(degraded, 'scanFail', filePath)
-  }
+  } catch { noteScanDegraded(degraded, 'scanFail', filePath) }
 }
 
 /** cwd 分组子目录收录：文件名过滤（isScannableSessionFile，排除崩溃残留）后逐文件。 */
@@ -1203,7 +1202,7 @@ function scanCwdGroupDir(groupDir: string, results: ScannedSessionMeta[], degrad
   try {
     const files = readdirSync(groupDir).filter(isScannableSessionFile)
     for (const file of files) {
-      collectSessionMetaIntoResults(join(groupDir, file), results, degraded)
+      if (isRegularSessionFile(join(groupDir, file))) collectSessionMetaIntoResults(join(groupDir, file), results, degraded)
     }
   } catch {
     // RT-3#2：子目录列举失败 = 整个 cwd 分组的会话未收录，必须显形
@@ -1226,7 +1225,7 @@ function scanSessionsDirEntry(sessionsDir: string, entry: string, results: Scann
     // sessionScanDirCount 计数点（写者唯一的另一处）：cwd 分组子目录逐一枚举
     sessionScanDirCount.last += 1
     scanCwdGroupDir(entryPath, results, degraded)
-  } else if (isScannableSessionFile(entry)) {
+  } else if (isScannableSessionFile(entry) && isRegularSessionFile(entryPath)) {
     collectSessionMetaIntoResults(entryPath, results, degraded)
   }
 }

@@ -222,6 +222,9 @@ export default {
     aggProcessLabel: '过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // [chat-log perf-batch P4] 思考块流式期进度 chip 的字符数后缀（正文按需拉取，未点开时
+    // 它是思考块唯一的可见反馈）
+    thinkingProgressChars: '字',
     // 无详情宿主（MF-12）：移动壳无右抽屉，过程卡成员行转显式禁用态时的悬停提示
     aggToolRowNoDetail: '移动端暂无详情入口',
     // 过程卡窗口滚动提示（chat-flow-v2）：进行中贴底时写「更早 N 条」、上滚后写「回到最新」；

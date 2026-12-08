@@ -101,7 +101,7 @@ export function useChatViewDeps(
   const { error: toastError } = useToast()
   const chat = useChatStore()
   const sessionStore = useSessionStore()
-  const { abortBash, editAndResend, revokeMessage } = useChat()
+  const { abortBash, editAndResend, revokeMessage, subscribeBody } = useChat()
   const tts = useTtsPlayer()
   const { enabled: ttsSpeechEnabled } = useTtsSpeechEnabled()
   const turnExpansion = useTurnExpansion(sessionId)
@@ -335,6 +335,12 @@ export function useChatViewDeps(
     onFileClick: (path: string): void => {
       // per-session：选中态落位 + 同步注入 detail tab（W3 注入语义；目标会话 = 本 deps 绑定会话）
       fileTreeStore.selectFile(sessionId.value, path)
+    },
+    // [chat-log perf-batch P4] 思考链按需拉正文：点开思考卡时经 useChat.subscribeBody 发
+    // body.subscribe（runtime 回 from:0 全量体 + 把该连接的后续 delta_batch 标记为携带该块
+    // delta），reply 的正文由 core 写进投影（applyBodySnapshot）。
+    subscribeBody: (sid: string, key: string, contentIndex: number): void => {
+      void subscribeBody(sid, key, contentIndex)
     },
 
     // ── 数据加载 ──

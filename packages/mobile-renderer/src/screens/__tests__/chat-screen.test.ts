@@ -35,13 +35,16 @@ const {
   editAndResendMock,
   revokeMessageMock,
   abortBashMock,
+  appendNoticeMock,
   chatIsActive,
 } = vi.hoisted(() => ({
   editAndResendMock: vi.fn<(sid: string, userMessageId: string, segments: unknown[]) => Promise<boolean>>(),
   revokeMessageMock: vi.fn<(sid: string, targetId: string) => Promise<void>>(),
   abortBashMock: vi.fn<(sid: string) => Promise<void>>(),
+  appendNoticeMock: vi.fn<(sessionId: string, text: string) => Promise<{ sessionId: string; seq: number; epoch: number; key: string }>>(),
   // 容器：mock 工厂内填充 Vue ref（响应式源——computed isActive 依赖追踪需要真 ref，
   // 普通对象属性读取不触发重算，终态翻转用例会恒真）
+  appendNoticeReceipt: { current: null as { sessionId: string; seq: number; epoch: number; key: string } | null },
   chatIsActive: { current: null as { value: boolean } | null },
 }))
 
@@ -64,6 +67,13 @@ vi.mock('../../shell/app-runtime', async (importOriginal) => {
       abortBash: abortBashMock,
     },
   }
+})
+
+// notice.append RPC 域 mock：动作通知走「RPC 成功回执 → applyRecord 投影」契约
+//（app-runtime.appendActionNotice），本文件重试用例断言其投影落分区。
+vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
+  return { ...actual, appendNotice: appendNoticeMock }
 })
 
 const SID = 'sid-chat-screen'
@@ -271,12 +281,14 @@ describe('出错条与重试（§6.14 / V-3 主路径 / 验收条款 4 通知半
     chatStore.hydrate(SID, [userMsg('u1', '帮我校验'), assistantError('e1', '引擎进程异常退出')])
     const wrapper = await mountScreen()
 
+    appendNoticeMock.mockResolvedValue({ sessionId: SID, seq: 1, epoch: 1, key: 'n-retry' })
     await wrapper.get('[data-testid="chat-turn-retry"]').trigger('click')
     await flushPromises()
 
     expect(editAndResendMock).toHaveBeenCalledTimes(1)
     expect(editAndResendMock).toHaveBeenCalledWith(SID, 'u1', [{ type: 'text', text: '帮我校验' }])
-    // 通知半（§6.20）：真实分区尾部 system 行——appendSystemNotice 首个生产消费链路的第二个触发点
+    // 通知半（§6.20 / chat-log notice.append 契约）：RPC 成功回执后经 applyRecord 投影——
+    // 真实分区尾部 system 行（notice 记录投影，role:'system' 与旧 appendSystemNotice 形态一致）
     const msgs = chatStore.getMessages(SID)
     const last = msgs[msgs.length - 1]
     expect(last?.role).toBe('system')

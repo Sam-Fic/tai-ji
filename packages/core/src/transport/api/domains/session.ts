@@ -1,15 +1,17 @@
 /**
  * Session 域 —— list/create/switchSession。
  *
- * 依赖方向：transport + pending（经 request helper 统一发送 ClientMessage 并关联 Promise）。
+ * 依赖方向：transport + pending（经 request helper 统一发送 ClientMessage 并关联 Promise）
+ *   + ws-client.send（client.ack / ack 型 fire-and-forget，与 extension.ui_response 同范式）。
  *
  * 注：方法名用 switchSession 而非 switch（switch 是 TS 保留字）。
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessage, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
+import { send } from '../../ws-client'
 
 /** PI_THINKING_LEVELS 成员判定（shared 权威词表，string → ThinkingLevel 类型收窄） */
 function isPiThinkingLevel(value: string): value is ThinkingLevel {
@@ -458,13 +460,27 @@ export function revokeMessage(sessionId: string, targetId: string): Promise<Sess
  * fromSeq：可选，指定起始 seq 回拉（gap 检测触发 reconcile 时传当前缺失的 seq）。
  * 首次订阅不传（runtime 从 ring 末尾开始）。
  *
+ * [chat-log T-c] reason：本次订阅的重同步触发路径（可选，透传请求体；runtime 写进
+ * 「重同步诊断记录」日志，缺省 'unspecified'）——重连 / runtime 重启由 resubscribeAll
+ * 标注，首次订阅与 seq 回拉不标注（无触发路径信息的内部回拉）。
+ *
  * 返回类型由 ReplyPayloadMap['session.subscribe'] 自动推导（payload 消费型）。
  */
 export async function subscribe(
   sessionId: string,
   fromSeq?: number,
-): Promise<{ snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number; gap?: boolean }> {
-  return command('session.subscribe', { sessionId, fromSeq })
+  reason?: ResyncReason,
+): Promise<ServerMessageMap['session.subscribe']> {
+  return command('session.subscribe', { sessionId, fromSeq, reason })
+}
+
+/** 以文件序号水位订阅；对话事实按 ordinal 回放。 */
+export async function subscribeByOrdinal(
+  sessionId: string,
+  fromOrdinal?: number,
+  reason?: ResyncReason,
+): Promise<ServerMessageMap['session.subscribe']> {
+  return command('session.subscribe', { sessionId, fromOrdinal, reason })
 }
 
 /**
@@ -475,6 +491,18 @@ export async function subscribe(
  */
 export function unsubscribe(sessionId: string): Promise<void> {
   return command('session.unsubscribe', { sessionId })
+}
+
+/**
+ * 回水位（`client.ack`，chat-log conflation-ack 枝 K1 / api.md「命令」节）。
+ *
+ * 无 reply 的 fire-and-forget：不经 `command`（不占 pending id、不等回执）。runtime 出站层据此
+ * 判定消费方滞后并合并同块 delta——合并只依据这个 ack 事实，不依据任何时间量（ADR-0190）。
+ *
+ * 返回 false = WS 非 OPEN 未送出（调用方无需处理：下一次水位前进时会再报一次）。
+ */
+export function ackWatermark(sessionId: string, watermark: number): boolean {
+  return send({ type: 'client.ack', payload: { sessionId, watermark } })
 }
 
 // ── wave:runtime-patch ipc-converge-a3 W2：业务持久化写（从 main IPC 迁 WS）──
@@ -495,12 +523,15 @@ export function migrateImage(payload: {
 }): Promise<{ path: string }> {
   return command('session.migrateImage', payload)
 }
-/** 追加/覆盖 segments.json sidecar（atomic 写） */
-export async function writeSegments(payload: {
+/** 追加/覆盖 segments.json sidecar（atomic 写）。回执携带淘汰信息（[prune RV-10/RV2-12]：
+ * sidecar 上界 drop-oldest 触发时 evicted = 本次写入淘汰的最旧条目数、reason = 淘汰原因；
+ * 缺省 = 无淘汰。调用方不得丢弃回执——淘汰意味着最旧结构化段重载不再回填，消费方据此
+ * 上浮可见诊断）。 */
+export function writeSegments(payload: {
   sessionId: string
   entry: import('@taiji/shared').SegmentsMetadataEntry
-}): Promise<void> {
-  await command('session.writeSegments', payload)
+}): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
+  return command('session.writeSegments', payload)
 }
 
 // ── session-trace（design D4，trace-ui 单元）──

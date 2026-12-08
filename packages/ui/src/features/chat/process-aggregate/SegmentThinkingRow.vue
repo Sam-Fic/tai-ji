@@ -2,13 +2,18 @@
   过程卡 · 思考行（chat-flow-v2 → 2026-11-28 用户裁决方案 A「分节头」）：思考是「关于下一步动作的
   说明」，不是动作——形态与工具行拉开（面 + 字重 + 首句预览三种手段同用），不再只靠灯泡图标区分。
     头行（恒渲染，28px，3% 中性底 = 小节头）：灯泡 + 「思考」fg-2 中档字重 + 耗时（进行中 =
-      accent「进行中」）+ 首句预览（1 行省略；进行中 = 最新一行 + 光标；点开时隐藏，正文紧随其下）
-      + 箭头（点开旋转 90°）。
+      accent「进行中」）+ 进度 chip（字符数）+ 首句预览（1 行省略；进行中 = 最新一行 + 光标；
+      点开时隐藏，正文紧随其下）+ 箭头（点开旋转 90°）。
     点开：头行之下全文（MarkdownRenderer thinking 变体；进行中为纯文本 + 末尾光标），不设内滚——
       过程卡窗口自身滚动（与右抽屉工具详情「默认展开、整面板滚动」同一裁决）。
   展开态由卡持有（AggregateTape 的展开集合，经 AggregateExpandedBody 透传）：卡头的活动 chip
   也能点开同一段思考，状态只能有一个来源。
   流式判定沿用 isThinkingStreaming（有 start 无 end）；落成后的段即使某块缺 endTime 也按已结束显示。
+
+  [chat-log perf-batch P4] 流式期正文按需拉取：未点开时本地没有思考正文（点开时经
+  body.subscribe 拉全文，thinking_end / block_end 权威体收尾），DOM 无正文 = 不进 markdown 管线的
+  前提（streaming-perf-design §1「流式期思考链零可见输出」/ §3.1）。进行中时头行的可见反馈 =
+  进度 chip（message.delta_batch 的 progress 段）+ 预览位光标。
   GPU 约束（2026-11 性能线）：头行底色为平色（无渐变 / 模糊 / backdrop），箭头旋转（挂 HTML 包装 span，SVG 根 transform 不被合成）与光标闪烁只动
   transform / opacity，正文入场只动 opacity，无 box-shadow 动画、无 height 过渡。
   原生 div + role=button（两位 reviewer 结论冲突后的登记项，S-15）：设计系统 Button 无法表达
@@ -41,13 +46,22 @@
         class="shrink-0 text-accent"
         data-testid="agg-thinking-running"
       >{{ t('panel.message.aggGroupRunning') }}</span>
+      <!-- [chat-log perf-batch P4] 流式期进度 chip：正文按需拉取（点开才推），未点开时它是
+           思考块唯一的可见反馈（streaming-perf-design §3.1）。字符数来自
+           message.delta_batch 的 progress 段。与「进行中」并存（一个说状态、一个说进度）。 -->
+      <span
+        v-if="progressChars > 0"
+        class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums [font-weight:var(--fw-text)] text-neutral-dim"
+        data-testid="agg-thinking-progress"
+      >{{ progressLabel }}</span>
       <span
         v-else-if="duration"
         class="shrink-0 font-mono text-[length:var(--text-xs)] tabular-nums text-neutral-dim [font-weight:var(--fw-text)]"
         data-testid="agg-thinking-duration"
       >{{ duration }}</span>
       <!-- 首句预览（点开时让位给正文）：已结束 = 首个非空行；进行中 = 最新一行 + 光标。
-           文本与光标分两个 flex 子项：truncate 只作用于文本，光标不被省略号裁掉 -->
+           文本与光标分两个 flex 子项：truncate 只作用于文本，光标不被省略号裁掉。
+           按需拉取下流式期本地常无正文（预览文本为空），可见反馈由进度 chip 承担 -->
       <span
         v-if="!expanded"
         class="flex min-w-0 flex-1 items-center gap-1 text-[length:var(--text-xs)] text-neutral-dim"
@@ -63,7 +77,8 @@
         aria-hidden="true"
       ><ChevronRight class="size-3.5" :class="expanded ? 'text-accent' : 'text-neutral-dim'" /></span>
     </div>
-    <!-- 正文：点开才渲染；进行中为纯文本 + 光标（流式期间不走 markdown 渲染） -->
+    <!-- 正文：点开才渲染（chat-log perf-batch P4：点开时 body.subscribe 拉全文并持续增长）；
+         进行中为纯文本 + 光标（流式期间不走 markdown 渲染） -->
     <div
       v-if="expanded"
       class="agg-think-tx"
@@ -81,13 +96,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Lightbulb } from '@lucide/vue'
 import type { ThinkingBlock } from '@taiji/shared'
 import MarkdownRenderer from '../MarkdownRenderer.vue'
 import './aggregate-motion.css'
 import { isThinkingStreaming } from '../composables/useProcessAggregate'
+// 可选依赖：ChatViewDeps token 缺失（叶子组件脱离 ChatView 树的测试宿主）时回退 undefined，
+// subscribeBody 缺席即跳过订阅（同 useChatDensity 的容错形态）。
+import { ChatViewDepsKey } from '../chat-view-deps'
 import { formatDuration } from '../format-utils'
 
 const props = defineProps<{
@@ -99,6 +117,12 @@ const props = defineProps<{
   sessionId?: string | null
   /** 段进行中（isLive 透传）：仅作流式判定开关——完成段即使误传 live，历史块也恒非流式 */
   live?: boolean
+  /**
+   * [chat-log perf-batch P4] 所属 assistant 的 live key + 块在 pi content array 的索引。
+   * 点开时经 ChatViewDeps.subscribeBody 发 `body.subscribe`（runtime 据此把该块的 delta
+   * 推给本连接）。缺省 = 不订阅（只显示本地已有正文：快照 / block_end 权威体）。
+   */
+  messageKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -106,9 +130,16 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const deps = inject(ChatViewDepsKey, undefined)
 
 /** 本块流式中（有 start 无 end；完成段恒 false） */
 const streaming = computed(() => props.live === true && isThinkingStreaming(props.thinking))
+
+/** 进度 chip 的字符数（progress 段；0 = 无进度数据） */
+const progressChars = computed(() => props.thinking.progress?.chars ?? 0)
+
+/** 进度 chip 文案（千分位；与工具行尾窗计数同形态） */
+const progressLabel = computed(() => `${progressChars.value.toLocaleString()} ${t('panel.message.thinkingProgressChars')}`)
 
 /** 首句预览：首个非空行，去掉 markdown 标题 / 列表标记（预览是给人扫读的句子，不是源码） */
 const previewText = computed(() => {
@@ -136,6 +167,25 @@ const duration = computed(() => {
   if (typeof start !== 'number' || typeof end !== 'number' || end <= start) return ''
   return formatDuration(end - start)
 })
+
+/**
+ * [chat-log perf-batch P4] 点开时按需订阅思考正文。
+ *
+ * 订阅是带宽优化不是正确性前提（正文的权威来源恒为 block_end / message_end 记录，快照也带
+ * 在飞全量体）——故 subscribeBody 缺席（测试 mock 壳 / 未接壳宿主）时静默跳过，不阻断
+ * 展开本身。
+ */
+watch(
+  () => props.expanded,
+  (open) => {
+    const sid = props.sessionId
+    const key = props.messageKey
+    const contentIndex = props.thinking.contentIndex
+    if (sid === undefined || sid === null || key === undefined || contentIndex === undefined) return
+    if (open) deps?.subscribeBody?.(sid, key, contentIndex)
+  },
+  { immediate: true },
+)
 </script>
 
 <style scoped>

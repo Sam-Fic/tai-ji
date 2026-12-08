@@ -2257,24 +2257,13 @@
     },
     {
       "id": "C-proc-16",
-      "summary": "renderer 进程崩溃显式失败（ADR-0122 事实驱动：失败显式上报，手动重试是唯一恢复通道）：render-process-gone（clean-exit 正常退出除外）一次崩溃即加载静态错误页 crash.html（packages/renderer/public/ 静态文件，vite 拷入 renderer/dist 随包发布；错误页与重试目标同属应用源，重试导航经 query 传参回应用源——data: URL opaque origin 被 Blink 发起方源检查拦截致重试失效的形态已退役）——无自动 reload、无熔断预算、无恢复提示条（OOM 类崩溃 reload 后大概率再崩）；崩溃详情（windowId/reason/exitCode/detectedAt + sessionId/渲染进程 pid 与存活毫秒/exitCodeHint 语义提示/macOS .ips 指针（单次查找不重试）/崩溃前最近一拍堆采样）经 main-logger 落 main 侧日志 + crash-journal 崩溃记录（reason 透传 Electron RenderProcessGoneDetails 枚举；扩展字段登记于 shared crash-journal-schema；恢复链事件 error-page-entered/recovered 同本登记），评估器数 crash / 按 reason 分类；crashReporter 本地启用（uploadToServer:false，crashDumps 落 <dataDir>/crash-dumps，Blink V8 OOM handler 的 v8-oom-location/v8-oom-detail crash key 随 minidump 留档）；renderer JS 错误现场经错误捕获三件套（app.config.errorHandler / window error / unhandledrejection）抑制 Vue 默认整树卸载，并经 renderer-log IPC 落 main 侧日志（每窗口每分钟限流 100 条，超限计数合并为一条汇总行，防错误风暴分钟级刷 GB）；【2026-09-12 恢复登记】原 C-proc-12 被 dev-0.9.17 合并对侧条目撞号占用（该号现为引擎协议边界），改登 C-proc-16；【2026-11-30 修订】fix-renderer-crash-recovery F1-F5：错误页 data: URL 改静态文件 loadFile、crashReporter 启用、崩溃行取证字段补全、恢复链事件登记、diagnostics:heap-sample 事件边界堆采样（零定时器，ADR-0190）",
+      "summary": "renderer 进程崩溃显式失败（ADR-0122 事实驱动：失败显式上报，手动重试是唯一恢复通道）：render-process-gone（clean-exit 正常退出除外）一次崩溃即加载静态错误页——无自动 reload、无熔断预算、无恢复提示条（OOM 类崩溃 reload 后大概率再崩）；崩溃详情（windowId/reason/exitCode/时间戳）经 main-logger 落 main 侧日志 + crash-journal 崩溃记录（reason 透传 Electron RenderProcessGoneDetails 枚举，评估器数 crash / 按 reason 分类）；renderer JS 错误现场经错误捕获三件套（app.config.errorHandler / window error / unhandledrejection）抑制 Vue 默认整树卸载，并经 renderer-log IPC 落 main 侧日志（每窗口每分钟限流 100 条，超限计数合并为一条汇总行，防错误风暴分钟级刷 GB）；【2026-09-12 恢复登记】原 C-proc-12 被 dev-0.9.17 合并对侧条目撞号占用（该号现为引擎协议边界），改登 C-proc-16",
       "scope": [
         "apps/electron/main/window/window-factory.ts",
         "apps/electron/main/logs/main-logger.ts",
         "apps/electron/main/logs/crash-journal.ts",
         "apps/electron/main/logs/renderer-log-handler.ts",
-        "packages/renderer/src/boot/error-reporter.ts",
-        "apps/electron/main/diagnostics/renderer-forensics-registry.ts",
-        "apps/electron/main/diagnostics/crash-forensics-annotations.ts",
-        "apps/electron/main/diagnostics/heap-sample-ipc.ts",
-        "apps/electron/main/browser/browser-view-manager.ts",
-        "apps/electron/main/main.ts",
-        "apps/electron/preload/preload.ts",
-        "packages/renderer/src/boot/heap-observer.ts",
-        "packages/renderer/public/crash.html",
-        "packages/shared/src/crash-journal-schema.ts",
-        "packages/shared/src/ipc-channels.ts",
-        "packages/shared/src/ipc-payloads.ts"
+        "packages/renderer/src/boot/error-reporter.ts"
       ],
       "authority": [
         "architecture/crash-forensics-and-watchdog.md"
@@ -3658,6 +3647,202 @@
         {
           "type": "review",
           "agent": "review-electron-build"
+        }
+      ]
+    },
+    {
+      "id": "C-state-21",
+      "summary": "对话流投影只能由「快照整体替换 + 确认/提示帧增量」得到，禁止合并启发式（文件即日志，docs/chat-log-filelog/design.md §4 六条规则）：mergeBaselineWithLive / user 文本多重集 / 尾部保护段 / 锚点拼接 / restoreRespawnNotices 整体退役（filelog-retire 删除实现面）；hydrate / reconcileHistory 退化为 applySnapshot（规则 1 快照整体替换：pathVersion 三元比较接受/拒绝）；确认（entry_appended / 带 ordinal 的 message_end）按 ordinal 幂等接纳进持久层，提示记录（notice / turn_complete / file_changes / bash_start）按 key 幂等；textFinalized 不参与任何身份或合并判定（仅展示派生字段）",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/**",
+        "packages/core/src/domain/session/**",
+        "packages/core/src/transport/**"
+      ],
+      "authority": [
+        "chat-log-filelog/design.md",
+        "adr/decisions.md"
+      ],
+      "dimensions": [
+        "state-isolation"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-state-22",
+      "summary": "delta 门控 = 块闭合，不以 assistant status 为判据（chat-log 方案 A 契约要点 5 / 改源表第 8 行）：text / thinking 块门控 = 该块闭合（block_end 记录已应用，或所属消息 message_end 已应用 = textFinalized；thinking 块自身闭合 = endTime）；tool_call_update 门控 = toolCallId 锚定 + 该工具 tool_call_end（或 message_end{toolResult}）已应用（toolCall 状态非 running）；tool_call_start 不受「块闭合即拒」约束（工具执行晚于 assistant message_end，C#9）——旧 sealed guard isLastAssistantStreaming（∃ status==='streaming' 扫描）整体退役；回合级在途（isGenerating 族）改源 turnInFlight 记录派生（message_start 置位 / turn_complete 复位 / 快照 inflight 重算，无定时器），消息级 status 按记录派生（message_end 应用即终态，规则 2 退役）",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/**",
+        "packages/ui/src/features/chat/**",
+        "packages/renderer/src/components/panel/**",
+        "packages/renderer/src/composables/**"
+      ],
+      "authority": [
+        "chat-log/design.md",
+        "chat-log/api.md"
+      ],
+      "dimensions": [
+        "state-isolation"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-state-23",
+      "summary": "pi 会话文件即唯一有序日志，runtime 不保存日志副本（docs/chat-log-filelog/design.md G2）：runtime 只持读游标、待确认队列、未配对行缓冲、键别名表、在途状态（InflightTracker，迁至 services/session/event-interpreter-inflight-tracker.ts）、提示记录——尾读器（services/session/tail-reader.ts 族）每 pi 事件拍续读新增完整行，确认帧 = message.entry_appended {ordinal, entryId, entry?}；快照恒由尾读状态装配（session.history / session.subscribe / session.snapshot 三入口共用）；无种子、无纪元、无锚（session-log 目录与 record-kinds.json 已随 filelog-retire 删除）；TAIJI_CHAT_LOG_ANCHOR_TURNS 环境变量退役",
+      "scope": [
+        "packages/runtime/src/services/session/**",
+        "packages/runtime/src/services/message-bus/**",
+        "packages/runtime/src/transport/**",
+        "packages/shared/src/protocol.ts"
+      ],
+      "authority": [
+        "chat-log-filelog/design.md",
+        "chat-log-filelog/api.md",
+        "adr/decisions.md"
+      ],
+      "dimensions": [
+        "state-isolation"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-state-24",
+      "summary": "对话流可显示内容全部经新载体承载 + 完备性可机检（chat-log-filelog G6 / api.md「对话流可显示内容对账表」）：登记 SSOT = docs/chat-log-filelog/api.md（entry 类型登记表 12 种 + 对账表 32 行），机器副本 record-kinds.json 随 session-log 目录删除，机检 scripts/check-chat-log-completeness.mjs 改写为 file-log 侧等价完备性——① entry 类型全集三方对账（pi 落盘类型 ↔ reducer case ↔ 尾读确认路径）；② 提示/失效帧类型集合（notice kind 值域三方 + 失效帧在场 + 退役帧零回流）；③ 对账表 32 行逐行映射五类新载体（持久层/在途段/提示记录/状态主题/UI 本地态）并与原运行表行数对拍；④ pi 事件消费三分；⑤ 直插点登记扫描——未登记即红",
+      "scope": [
+        "packages/runtime/src/services/session/**",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "docs/chat-log-filelog/api.md",
+        "scripts/check-chat-log-completeness.mjs"
+      ],
+      "authority": [
+        "chat-log-filelog/api.md",
+        "chat-log-filelog/design.md"
+      ],
+      "dimensions": [
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "scripts/check-chat-log-completeness.mjs"
+        }
+      ]
+    },
+    {
+      "id": "C-data-30",
+      "summary": "消息身份 = 文件行位置（ordinal）+ entry id，双源皆由 pi 分配（docs/chat-log-filelog/design.md「坐标与身份」节）：identity-bind 写入侧与 message.bind 帧退役（extensions/taiji/host-internals/src/identity-bind.ts 删除，filelog-retire）；pi 文件零新增字段——存量 taijiMsgId / taijiEntryId 读侧忽略（读方已删，entry-tree-builder 的 clientUuidMap 只读 taiji.client-msg-id custom entry）；user 消息重载 key 由 msg-id-mapper 写 taiji.client-msg-id（U1 宿主裁决 2026-12-01 采纳恢复，唯一合法 custom entry 写入）；runtime 侧身份配对 = role + 内容摘要（尾读器单点），不做任何按 timestamp / responseId / 正文的 join；core 消费侧 Message.id = 别名 ?? clientUuidMap ?? entryId",
+      "scope": [
+        "extensions/taiji/host-internals/src/**",
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/infra/pi/entry-tree-builder.ts",
+        "packages/core/src/domain/chat/**",
+        "packages/shared/src/pi-entry.ts",
+        "packages/shared/src/message.ts"
+      ],
+      "authority": [
+        "chat-log-filelog/design.md",
+        "adr/decisions.md"
+      ],
+      "dimensions": [
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-state-25",
+      "summary": "delta 同拍合并 + 偏移幂等（chat-log perf-batch，ADR-0205 / design.md 契约要点 5 / api.md「协议帧」表 message.delta_batch 行）：① 批的边界 = 事件循环同一拍的同步可读全集，flush = 该拍首条 delta 入队时一次性 queueMicrotask 调度——禁毫秒级 timer / 稳定窗 / 退避 / 任何「等 N 时间看还有没有更多」的判据（ADR-0190；queueMicrotask 是 JS 执行模型的一部分不是计时器）；② 顺序保证：任何非 delta 帧发布前先冲刷待发批（flushBefore），delta 不得晚于其后同拍发布的 record / hint 跨过消费方；③ 偏移幂等：块内容存 chunks + len，block.len === from 才推入、否则丢弃并等 block_end / message_end / 快照的权威全量体；legacy 逐条帧由 runtime 补 from（块簿记推导），both 双发期两条通道自去重（先到者推进 block.len、后到者被门丢弃），禁另建「已见 batch 就抑制 legacy」的标志位；④ 一拍内不合并同块的多条 delta（帧级合批归本约束，同块 concat 归 conflation-ack 枝 K1 的 ack 驱动判据）——提前合并会让「每百条 delta 的分区 ref 赋值次数」失去分母；⑤ 块内容读取统一经 shared joinBlockChunks 单点，禁散落 .join('')；⑥ 记录帧的 key 恒为 live key（message_start / message_end / block_end / tool_* / InflightTracker 四方共用的闭合簿记键）——新身份字段必须另起字段名，禁把 durableKey 之类塞进 key（F-2026-11-30-15：塞了即 message_start 与 message_end 永不配对、快照多物化 streaming 占位 + inflight 恒非空）",
+      "scope": [
+        "packages/runtime/src/services/message-bus/**",
+        "packages/runtime/src/services/session-log/**",
+        "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/core/src/domain/chat/**",
+        "packages/shared/src/message.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/ui/src/features/chat/**"
+      ],
+      "authority": [
+        "adr/decisions.md#adr-0205",
+        "chat-log/design.md",
+        "chat-log/api.md",
+        "chat-log/t1-rootcause.md"
+      ],
+      "dimensions": [
+        "state-isolation",
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "packages/core/probes/chat-log/static-scan.mjs"
+        },
+        {
+          "type": "machine",
+          "hook": "packages/runtime/src/services/message-bus/__tests__/delta-batch-coalescer.test.ts"
+        },
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
+    },
+    {
+      "id": "C-state-26",
+      "summary": "ack 事实驱动的 delta 帧合并（chat-log conflation-ack 枝 K1，ADR-0206 / design.md 树形拆分 conflation-ack 行 / api.md「命令」节 client.ack）：出站合并层按「上一条批产生时的 record seq 位置 > 消费方已回水位」二值判定扣留——同 (sessionId, key, blockKind, contentIndex) 的后续批折入 per-session 扣留批，追平后放行成一帧；禁任何以时间量作判据的形态（定时器 / 延迟窗口 / 攒批时间 / 「等 N 条再看」，ADR-0190），触发只允许「新批产生」与「client.ack 到达」两个事件。配套硬约束：① seq 锚必须在 delta offer 时取（拍尾取会把拍内后发的 record 算进来，健康消费方被逐拍误判——P1 真机实测 seqAt=20/21 而 acked=13）；② 从未收到 ack 的消费方一律扣留（引导位：无证据即按滞后处理，首条 ack 到达即放行）；③ 无订阅者的 session 不扣留（无人回报水位，扣留只堆积）；④ 合并粒度 = 帧不是 delta 条目——条目数是 P1 指标「帧数 / delta 条数 ×100」的分母（ADR-0205 ④ 预警），把条目合掉分母随合并塌缩（P1 真机 1.41 → 28.57 红）；⑤ 记录类帧（record / hint / 生命周期）不参与合并、顺序不变，放行只由 ack 驱动（禁「权威体超前就丢」的短路——P1 首轮红：ack 回路到达前丢光本该放行的批）；⑥ 消费方必须真的回水位——core live 分发路径对每条推进水位的 seq 帧报一次 client.ack（ackedWatermark 去重，纯文本流式期零额外帧），subscribeSession 收敛点报基线，端口经动态 import 装配（静态 import 会把 ws-client 拉进 route-inbound 静态图破坏 mock 拦截）",
+      "scope": [
+        "packages/runtime/src/services/message-bus/**",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/core/src/coordination/**",
+        "packages/core/src/transport/api/domains/session.ts",
+        "packages/core/src/transport/mock/index.ts"
+      ],
+      "authority": [
+        "adr/decisions.md#adr-0206",
+        "chat-log/design.md",
+        "chat-log/api.md"
+      ],
+      "dimensions": [
+        "state-isolation",
+        "data-governance"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "packages/runtime/src/services/message-bus/__tests__/delta-batch-coalescer.test.ts"
+        },
+        {
+          "type": "machine",
+          "hook": "packages/core/src/coordination/subscription-state.test.ts"
+        },
+        {
+          "type": "machine",
+          "hook": "packages/runtime/probes/chat-log/conflation-ack.mts"
+        },
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
         }
       ]
     }

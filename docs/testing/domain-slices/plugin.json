@@ -1,62 +1,61 @@
 {
-  "name": "plugin",
-  "summary": "taiji 插件系统（runtime services/plugin-service 整目录 + transport/plugin-message-handler + test/plugin-* 契约族 + plugin-sdk 契约寄宿 runtime + core transport/api plugin 域 + shared plugin 契约三件；renderer PluginProviderFlow W2-B 冻结在 settings 域）",
-  "layers": [
-    "runtime",
-    "core",
-    "shared"
+ "name": "plugin",
+ "summary": "taiji 插件系统（runtime services/plugin-service 整目录 + transport/plugin-message-handler + test/plugin-* 契约族 + plugin-sdk 契约寄宿 runtime + core transport/api plugin 域 + shared plugin 契约三件；renderer PluginProviderFlow W2-B 冻结在 settings 域）",
+ "layers": [
+  "runtime",
+  "core",
+  "shared"
+ ],
+ "scope": {
+  "runtime": [
+   "packages/runtime/src/services/plugin-service/**",
+   "packages/runtime/test/fixtures/plugins/probe-container-plugin/**",
+   "packages/runtime/src/transport/plugin-message-handler.ts"
   ],
-  "scope": {
-    "runtime": [
-      "packages/runtime/src/services/plugin-service/**",
-      "packages/runtime/test/fixtures/plugins/probe-container-plugin/**",
-      "packages/runtime/src/transport/plugin-message-handler.ts"
-    ],
-    "sdk": [
-      "packages/plugin-sdk/**",
-      "packages/create-taiji-plugin/**"
-    ],
-    "core": [
-      "packages/core/src/transport/api/domains/plugin.ts"
-    ],
-    "shared": [
-      "packages/shared/src/plugin.ts",
-      "packages/shared/src/plugin-capability-map.ts",
-      "packages/shared/src/plugin-namespace.ts",
-      "packages/shared/src/plugin-view-scope.ts"
-    ],
-    "extensions": [
-      "extensions/taiji/host-internals/**"
-    ],
-    "renderer": [
-      "packages/renderer/src/lib/content-slots.ts"
-    ],
-    "ui": [
-      "packages/ui/src/lib/contribution-icons.ts"
-    ]
-  },
-  "tests": [
-    "extensions/taiji/host-internals/src/__tests__/agent-ext.test.ts",
-    "extensions/taiji/host-internals/src/__tests__/model-select-forwarder.test.ts",
-    "extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts",
-    "packages/core/src/transport/api/__tests__/plugin-domain-rpc.test.ts",
-    "packages/renderer/src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
-    "packages/runtime/src/services/plugin-service/**",
-    "packages/runtime/test/plugin-catalog.test.ts",
-    "packages/runtime/test/plugin-host-actions.test.ts",
-    "packages/runtime/test/plugin-host-process.test.ts",
-    "packages/runtime/test/plugin-hot-reload.test.ts",
-    "packages/runtime/test/plugin-permission-approval-wake.test.ts",
-    "packages/runtime/test/plugin-permission-push.test.ts",
-    "packages/runtime/test/plugin-registry-bundle.test.ts",
-    "packages/runtime/test/plugin-rpc-bundle.test.ts",
-    "packages/runtime/test/plugin-service-bundle.test.ts",
-    "packages/shared/src/__tests__/plugin-capability-map.test.ts",
-    "packages/shared/src/__tests__/plugin-namespace.test.ts",
-    "packages/shared/src/__tests__/plugin-view-scope.test.ts",
-    "packages/shared/src/__tests__/plugin.test.ts"
+  "sdk": [
+   "packages/plugin-sdk/**",
+   "packages/create-taiji-plugin/**"
   ],
-  "sharedBy": {},
-  "contracts": [],
-  "e2eRules": []
+  "core": [
+   "packages/core/src/transport/api/domains/plugin.ts"
+  ],
+  "shared": [
+   "packages/shared/src/plugin.ts",
+   "packages/shared/src/plugin-capability-map.ts",
+   "packages/shared/src/plugin-namespace.ts",
+   "packages/shared/src/plugin-view-scope.ts"
+  ],
+  "extensions": [
+   "extensions/taiji/host-internals/**"
+  ],
+  "renderer": [
+   "packages/renderer/src/lib/content-slots.ts"
+  ],
+  "ui": [
+   "packages/ui/src/lib/contribution-icons.ts"
+  ]
+ },
+ "tests": [
+  "extensions/taiji/host-internals/src/__tests__/agent-ext.test.ts",
+  "extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts",
+  "packages/core/src/transport/api/__tests__/plugin-domain-rpc.test.ts",
+  "packages/renderer/src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
+  "packages/runtime/src/services/plugin-service/**",
+  "packages/runtime/test/plugin-catalog.test.ts",
+  "packages/runtime/test/plugin-host-actions.test.ts",
+  "packages/runtime/test/plugin-host-process.test.ts",
+  "packages/runtime/test/plugin-hot-reload.test.ts",
+  "packages/runtime/test/plugin-permission-approval-wake.test.ts",
+  "packages/runtime/test/plugin-permission-push.test.ts",
+  "packages/runtime/test/plugin-registry-bundle.test.ts",
+  "packages/runtime/test/plugin-rpc-bundle.test.ts",
+  "packages/runtime/test/plugin-service-bundle.test.ts",
+  "packages/shared/src/__tests__/plugin-capability-map.test.ts",
+  "packages/shared/src/__tests__/plugin-namespace.test.ts",
+  "packages/shared/src/__tests__/plugin-view-scope.test.ts",
+  "packages/shared/src/__tests__/plugin.test.ts"
+ ],
+ "sharedBy": {},
+ "contracts": [],
+ "e2eRules": []
 }

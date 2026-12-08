@@ -104,15 +104,22 @@ describe('投递失败观测（deliver-dropped）', () => {
     expect(deliverDrops()).toHaveLength(0)
   })
 
-  it('正常路径零日志：live 订阅者送达成功不产生任何 bus-observe 事件', () => {
+  it('正常路径零日志：live 订阅者送达成功不产生任何 bus-observe 事件', async () => {
     const bus = new MessageBus()
     const ws = mockClient()
     bus.subscribe('s1', ws)
     bus.publish('s1', stateMessage('session.planState', { planState: { isActive: false } }))
     bus.publish('s1', stateMessage('session.occupancy'))
-    bus.publish('s1', stateMessage('message.text_delta'))
+    bus.publish('s1', stateMessage('message.text_delta', { delta: 'tok' }))
+    // [chat-log conflation-ack] 消费方先回水位（未追平记录位置时段会被扣留合并）
+    bus.acknowledge('s1', 2)
 
+    // [chat-log perf-batch] delta 类 transient 走同拍合并：冲刷在微任务 checkpoint，
+    // 同步断言只看到两条 state 帧；排空后批帧到场（仍是 3 帧、零观测事件）。
+    expect(ws.sent).toHaveLength(2)
+    await Promise.resolve()
     expect(ws.sent).toHaveLength(3)
+    expect(JSON.parse(ws.sent[2]!).type).toBe('message.delta_batch')
     expect(deliverDrops()).toHaveLength(0)
     // 只有 subscribe 一条生命周期事件，无投递失败事件
     expect(observeEvents().map(([m]) => m)).toEqual(['[bus-observe] subscribe'])

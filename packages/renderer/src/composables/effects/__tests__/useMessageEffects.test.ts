@@ -169,14 +169,17 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     expect(storeMocks.toastError).toHaveBeenCalledTimes(1)
   })
 
-  it('onSessionRestored → 收尾过渡态（clearRespawnPending）+ core 序列经 factory（revive + restored 提示条 + 重订阅）', async () => {
+  // [chat-log T-b2] restored 横幅的本地 liveOnly 直插已删除：runtime 在恢复成功出口同发
+  // session.restored 帧与 message.notice{kind:'pi-respawn'} 记录帧，投影归 core
+  // notice-record handler（壳只传 notices 文案给 restoreFailed 形态，该形态无 runtime 生产点）。
+  it('onSessionRestored → 收尾过渡态（clearRespawnPending）+ core 序列经 factory（revive + 重订阅）', async () => {
     effects.onSessionRestored!('s1', { attempts: 2 })
 
     // 壳扩展④回收
     expect(storeMocks.clearRespawnPending).toHaveBeenCalledWith('s1')
-    // core 序列透传（revive + 提示条文案由 factory 内部消费 i18n 注入值）
+    // core 序列透传（revive）
     expect(storeMocks.revive).toHaveBeenCalledWith('s1')
-    expect(storeMocks.appendRespawnNotice).toHaveBeenCalledWith('s1', 'restored', expect.any(String))
+    expect(storeMocks.appendRespawnNotice).not.toHaveBeenCalled()
     // 重订阅（恢复 live 订阅 + 完整回放）
     expect(subscribeRpc).toHaveBeenCalledTimes(1)
     await flushSubscribes()

@@ -97,6 +97,15 @@ export interface IManagedSessionView {
    */
   bashRunToken: string | undefined
   /**
+   * [chat-log T-b2] 在跑 bash 的记录级幂等键（与 message.bashStart / bash_execution entry
+   * 记录同 key；纯运行时态不进 toSummary）。
+   *
+   * sendBash 占用 slot 时写入，终态（bashResult / flush）与 abortBash 兜底帧读取——abort 的
+   * bash_aborted 记录据此与 bash_start 记录配对（「有 bash_start 记录而无同键终态记录」即
+   * 执行中，api.md 帧表折叠派生语义）。releaseBashReservation 清 undefined。
+   */
+  bashKey?: string
+  /**
    * bash 结果待落列（W1 fix-chat-flow-order，D2 双分支镜像 pi）。
    *
    * session 处于 streaming（活跃 run）时，sendBash 收到的 pi bash RPC 结果压入此列
@@ -272,6 +281,12 @@ export interface SessionOccupancyStateStore {
  * recordBashResult 落盘时刻），不取 flush 时刻——保证 entry timestamp 两侧一致。
  */
 export interface PendingBashResultData {
+  /**
+   * [chat-log T-b2] 本次 bash 执行的记录级幂等键（与 message.bashStart 记录的 key 同值）：
+   * flush 时随终态一起入日志的 bash_execution entry 记录用它做 key——「有 bash_start 记录
+   * 而无同键终态记录」即执行中（api.md 帧表 bash_start / bash_aborted 的折叠派生语义）。
+   */
+  bashKey?: string
   command: string
   output: string
   exitCode: number | null
@@ -329,6 +344,13 @@ export type PiTranslatedEvent =
    * 前端按 contentIndex 有序插入 contentBlocks（§11 检查点 3：两条填充路径统一顺序语义）。
    */
   | { kind: 'tool-call-index'; toolCallId: string; contentIndex: number }
+  /**
+   * 内容块闭合（chat-log T-b1，api.md「协议帧」表 message.block_end）：pi `text_end` /
+   * `thinking_end` 时点。adapter 只带块类型与 contentIndex（pi thinking_end 事件不带
+   * contentIndex——wire payload 仅 { sessionId }），全量体由 interpreter 从本 turn 的 delta
+   * 累积缓存取出后合成 block_end 记录帧（W 定义里的权威全量体之一）。
+   */
+  | { kind: 'block-end'; blockType: 'text' | 'thinking'; contentIndex: number | undefined }
   /** 工具调用结束 —— interpreter 跑 onAfterToolResult hook（改写 output）+ 触发 file_changes diff。 */
   | {
       kind: 'tool-call-end'
@@ -466,7 +488,8 @@ export type PiTranslatedEvent =
   | { kind: 'agent-settled' }
   /**
    * compaction 生命周期结束（pi compaction_end）—— interpreter 唯一驱动 compaction 全部前端态：
-   * - result 真值（成功）→ message.compactionSummary + applyContextUpdate + session.compacted + 复位 occupancy.compacting
+   * - result 真值（成功）→ applyContextUpdate + session.compacted + 复位 occupancy.compacting
+   *   （分界行 live 投影由尾读确认的 compaction entry 承载，filelog-retire 退役专用帧）
    * - 无 errorMessage 真值（aborted）→ session.compacted（不带 error，前端 flush queue）+ 复位
    * - errorMessage 真值（failed）→ session.compacted{error} + message.error 对话流提示 + 复位
    *

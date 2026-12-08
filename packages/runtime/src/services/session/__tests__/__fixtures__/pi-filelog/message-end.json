@@ -1,0 +1,32 @@
+{
+  "type": "message_end",
+  "message": {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "PI_SEMANTICS_FAUX_OK"
+      }
+    ],
+    "api": "faux",
+    "provider": "faux",
+    "model": "faux-1",
+    "usage": {
+      "input": 499,
+      "output": 5,
+      "cacheRead": 0,
+      "cacheWrite": 499,
+      "totalTokens": 1003,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "stopReason": "stop",
+    "timestamp": 1796154572771,
+    "thinkingLevel": "off"
+  }
+}

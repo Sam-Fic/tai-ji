@@ -6,8 +6,8 @@
  * plugin 各为独立进程/独立构建单元），编译期拦截不可行，多侧手抄仅靠注释纪律
  * 同步，无任何机器信号——本脚本把「多侧同步改」变成可机检的失败：
  *   - 'taiji.client-msg-id'：pi session custom entry，承载 userEntryId → clientUuid
- *     映射（runtime entry-tree-builder / revoke-orchestrator × host-internals 扩展的
- *     msg-id-mapper 模块）
+ *     映射（host-internals msg-id-mapper 写入；runtime entry-tree-builder /
+ *     tail-reader-file / revoke-orchestrator 读侧消费）
  *   - 'taiji:revoked'：LabelEntry 撤回信号，runtime 侧以 custom entry 补记失效，
  *     host-internals 扩展（host-commands 模块）消费（scheduler-manager 面板撤回镜像链
  *     已随任务库方案 B 退役，不再登记）
@@ -49,11 +49,12 @@ const GROUPS = [
   {
     literal: 'taiji.client-msg-id',
     files: [
+      'extensions/taiji/host-internals/src/msg-id-mapper.ts',
       'packages/runtime/src/infra/pi/entry-tree-builder.ts',
       // 2026-12-01 edit-resend：locateTarget 纯函数自 revoke-orchestrator 搬入共享模块，
       // 消费点（CLIENT_MSG_ID_TYPE）随迁，runtime 侧登记文件随之改指（edit-resend 设计表 1 A-rt-class）
       'packages/runtime/src/services/session/session-tree-snapshot.ts',
-      'extensions/taiji/host-internals/src/msg-id-mapper.ts',
+      'packages/runtime/src/services/session/tail-reader-file.ts',
     ],
   },
   {

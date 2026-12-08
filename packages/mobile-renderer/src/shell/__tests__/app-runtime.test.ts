@@ -38,8 +38,9 @@ import {
 } from '@taiji/core'
 // app-runtime 组装在 vi.mock 注册（hoist 先于全部 import 生效）后解析——transport 出口
 // 已是替身，组装链其余保持真实
-import { __testing, chatStore, liveStateStore, selectSession } from '../app-runtime'
+import { __testing, appendActionNotice, chatStore, liveStateStore, selectSession, useChatInstance } from '../app-runtime'
 import { errorBarMessage, __testing as errorBarTesting } from '../error-bar'
+import { i18n } from '../../i18n'
 
 const {
   mockStreamSubscribe,
@@ -48,7 +49,9 @@ const {
   mockSwitchSession,
   mockGetHistory,
   mockEditAndResend,
+  mockSubscribeBody,
   mockCommand,
+  mockAppendNotice,
 } = vi.hoisted(() => ({
   mockStreamSubscribe: vi.fn(() => vi.fn()),
   mockUnsubscribe: vi.fn(() => Promise.resolve()),
@@ -64,7 +67,11 @@ const {
       submit: { clientUuid: 'u-mock', state: 'in-flight' as const, lane: 'direct' as const },
     }),
   ),
+  mockSubscribeBody: vi.fn(() =>
+    Promise.resolve({ from: 0 as const, text: 'body', closed: true, type: 'thinking' as const }),
+  ),
   mockCommand: vi.fn(),
+  mockAppendNotice: vi.fn(),
 }))
 
 vi.mock('@taiji/core/transport/api', async (importOriginal) => {
@@ -73,7 +80,14 @@ vi.mock('@taiji/core/transport/api', async (importOriginal) => {
 })
 vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
-  return { ...actual, streamSubscribe: mockStreamSubscribe, getHistory: mockGetHistory, editAndResend: mockEditAndResend }
+  return {
+    ...actual,
+    streamSubscribe: mockStreamSubscribe,
+    getHistory: mockGetHistory,
+    editAndResend: mockEditAndResend,
+    appendNotice: mockAppendNotice,
+    subscribeBody: mockSubscribeBody,
+  }
 })
 vi.mock('@taiji/core/transport/api/domains/session', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/session')>()
@@ -160,6 +174,51 @@ describe('SessionApiPort 归档 RPC 透传（[u-renderer-entry]）', () => {
   })
 })
 
+describe('ChatApiPort 正文按需拉取透传（perf-batch P4）', () => {
+  beforeEach(() => {
+    mockSubscribeBody.mockClear()
+  })
+
+  it('subscribeBody 成员透传 body.subscribe（useChat 点开思考链的壳侧装配源）', async () => {
+    await useChatInstance.subscribeBody('sid-body', 'key-1', 2)
+    expect(mockSubscribeBody).toHaveBeenCalledWith('sid-body', 'key-1', 2)
+  })
+})
+
+describe('序号缺口历史整体刷新编排（[chat-log filelog F05]）', () => {
+  beforeEach(() => {
+    resetChatModuleStateForTest()
+    mockGetHistory.mockClear()
+  })
+
+  it('成功路径：getHistory(reason=reconnect) 后经 chatStore.reconcileHistory 整体替换窗口', async () => {
+    const reconcileSpy = vi.spyOn(chatStore, 'reconcileHistory')
+    __testing.refreshHistoryAfterGap('gap-ok')
+    await vi.waitFor(() => expect(reconcileSpy).toHaveBeenCalled())
+    expect(mockGetHistory).toHaveBeenCalledWith('gap-ok', { reason: 'reconnect' })
+    expect(reconcileSpy).toHaveBeenCalledWith(
+      'gap-ok',
+      [],
+      expect.objectContaining({ truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
+      expect.objectContaining({}),
+    )
+    reconcileSpy.mockRestore()
+  })
+
+  it('失败路径：getHistory reject 时 warn 留痕且不向上抛（fire-and-forget）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGetHistory.mockRejectedValueOnce(new Error('net down'))
+    expect(() => __testing.refreshHistoryAfterGap('gap-fail')).not.toThrow()
+    await vi.waitFor(() =>
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('history refresh after ordinal gap failed for gap-fail'),
+        expect.any(Error),
+      ),
+    )
+    warnSpy.mockRestore()
+  })
+})
+
 describe('core toast 通道装配（A7/U14）', () => {
   beforeEach(() => {
     errorBarTesting.resetErrorBarForTest()
@@ -183,6 +242,36 @@ describe('core toast 通道装配（A7/U14）', () => {
     __testing.errorBarToast.error('second')
 
     expect(errorBarMessage.value).toBe('second')
+  })
+})
+
+describe('mobile 动作通知记录化（B5）', () => {
+  beforeEach(() => {
+    resetChatModuleStateForTest()
+    errorBarTesting.resetErrorBarForTest()
+    mockAppendNotice.mockReset()
+  })
+
+  it('RPC 在途不乐观直插；成功回执后才投影 system 行', async () => {
+    let resolveReceipt!: (value: { sessionId: string; seq: number; epoch: number; key: string }) => void
+    mockAppendNotice.mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve }))
+
+    const pending = appendActionNotice('b5-sid', '已停止子代理')
+    expect(mockAppendNotice).toHaveBeenCalledWith('b5-sid', '已停止子代理')
+    expect(chatStore.getMessages('b5-sid')).toHaveLength(0)
+
+    resolveReceipt({ sessionId: 'b5-sid', seq: 1, epoch: 1, key: 'n-b5' })
+    await pending
+    expect(chatStore.getMessages('b5-sid')).toEqual([
+      expect.objectContaining({ id: 'n-b5', role: 'system', content: '已停止子代理' }),
+    ])
+  })
+
+  it('RPC 失败不投影，并经既有错误条通道显式上报', async () => {
+    mockAppendNotice.mockRejectedValue(new Error('rpc lost'))
+    await appendActionNotice('b5-failed', '已停止子代理')
+    expect(chatStore.getMessages('b5-failed')).toHaveLength(0)
+    expect(errorBarMessage.value).toBe((i18n.global.t as (key: string) => string)('mobile.notices.appendFailed'))
   })
 })
 

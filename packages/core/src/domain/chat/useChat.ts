@@ -22,11 +22,13 @@ import type { Segment, ServerMessage, ServerMessageUnion, MessageBlockedCode } f
 import { segmentsToPrompt, restoreRevokedDraft, markerLiteral, MESSAGE_BLOCKED_CODE, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import {
   subscribeSession,
+  subscribeSessionFromOrdinal,
   clearSubscription,
   invalidateSubscription,
   resetSubscriptionStates,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
+import type { SnapshotMeta } from './store-types'
 import { historyWindowFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
@@ -259,6 +261,16 @@ export const EXTENSION_COMMAND_ERROR_RATE_LIMIT_MS = 60_000
 const extensionCommandErrorLastShownAt = new Map<string, number>()
 
 /**
+ * [prune RV2-12] segments sidecar 淘汰可见诊断的每会话一次去重（sessionId 集合）：淘汰是
+ * 有界降级（最旧条目让位新条目），连发写入会连续触发回执——toast 只在该会话首次淘汰时弹，
+ * 结构化 warn 每次都留痕。清理挂点：resetChatModuleStateForTest（与同文件其余模块级集合
+ * 同模式）。
+ */
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态——toast 首次淘汰去重集合，
+// 非数据一致性事实；登记于登记表 §4 ⑧ 豁免清单 segmentsSidecarEvictionWarned 行，dmg-r1-10）
+const segmentsSidecarEvictionWarned = new Set<string>()
+
+/**
  * [RD-1#9 / R1-B12 双轨收敛] 未列 session.* 帧类型的一次性 dev warn（观测补齐，非行为变更）。
  *
  * streamSubscribe 回调的 session.* switch default 对「有意 no-op」的帧（exited/restored/
@@ -311,6 +323,9 @@ export function resetChatModuleStateForTest(): void {
   // 上一用例的命令条目/限频状态带进下一用例的 handled/孤儿对账/toast 断言）
   handledDeliveryTargets.clear()
   extensionCommandErrorLastShownAt.clear()
+  // [prune RV2-12] 清 sidecar 淘汰可见诊断去重集合（残留成员会让下一用例的「首次淘汰弹
+  // toast」断言因上一用例已弹过而静默失效）
+  segmentsSidecarEvictionWarned.clear()
   // [u4d] 截断窗口状态随 chat store per-instance，无需模块级 reset
   // [投递所有权内核 u3b] 清内核派生视图 + morph 段（测试间不 reset 会把上一用例的
   // session.delivery 派生视图带进下一用例的回执/morph 断言）
@@ -541,6 +556,61 @@ function handleSessionDelivery(
  * 切条，shared SSOT）回填草稿；revoked:false → 按 D8 错误码 toast（映射 SSOT 在
  * REVOKE_ERROR_TOAST_KEYS）。
  */
+type HistoryReply = Awaited<ReturnType<UseChatDeps['chatApi']['getHistory']>>
+
+function historyMetaFromReply(history: HistoryReply): SnapshotMeta {
+  return {
+    ...(history.watermark !== undefined && { watermark: history.watermark }),
+    ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
+    ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
+    ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
+    ...(history.pending !== undefined && { pending: history.pending }),
+    ...(history.inflight !== undefined && { inflight: history.inflight }),
+    // 提示记录段随 reply 透传（撤回后的新快照同样携带）
+    ...(history.notices !== undefined && { notices: history.notices }),
+    // file_changes 记录段随 reply 透传（撤回后的新快照同样携带）
+    ...(history.fileChanges !== undefined && { fileChanges: history.fileChanges }),
+    ...(history.prepend !== undefined && { prepend: history.prepend }),
+  }
+}
+
+// 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
+// [chat-log filelog] 快照元数据随 reply 透传（无任一字段时不传 meta，调用形态不变）。
+async function refreshHistoryAfterRevoke(sid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
+  try {
+    const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
+    const meta = historyMetaFromReply(history)
+    if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)
+    else chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
+  } catch (e) {
+    // best-effort 降级：撤回已生效（runtime ⑥校验过才 reply），重新拉取失败只 stale 不失真——
+    // warn 留痕，对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏 fire-and-forget 契约。
+    console.warn(`[useChat] post-revoke history refresh failed for ${sid}:`, e)
+  }
+}
+
+function restoreRevokeDraft(sid: string, content: string, deps: UseChatDeps): void {
+  // 草稿回填（D7）：content 含投递裸标记，剥标记/整批切条后送 composer
+  const draft = restoreRevokedDraft(content)
+  if (!draft.trim()) return
+  try {
+    deps.restoreDraft?.(sid, { text: draft })
+  } catch (e) {
+    // best-effort 降级：回填是撤回的增强不是前提（重新拉取已做，原文在旧分支文件可审计）；
+    // 壳层 DOM 故障不重抛——fire-and-forget 契约 + warn 留痕。
+    console.warn(`[useChat] post-revoke draft restore failed for ${sid}:`, e)
+  }
+}
+
+function toastRevokeFailure(error: unknown, deps: UseChatDeps): void {
+  // vid 门拒绝（防御纵深——按钮层已裁剪撤回入口，理论不可达）：专属文案指引回主会话
+  if (isVidRpcRejected(error)) {
+    deps.toast.error(deps.t('composable.vidViewReadonly'))
+    return
+  }
+  deps.toast.error(deps.t('composable.revokeFailed', { msg: toErrorMessage(error) }))
+}
+
 async function handleRevokeMessage(
   sid: string,
   targetId: string,
@@ -558,38 +628,15 @@ async function handleRevokeMessage(
   try {
     reply = await deps.chatApi.revokeMessage(sid, targetId)
   } catch (e) {
-    // vid 门拒绝（防御纵深——按钮层已裁剪撤回入口，理论不可达）：专属文案指引回主会话
-    if (isVidRpcRejected(e)) {
-      deps.toast.error(deps.t('composable.vidViewReadonly'))
-      return
-    }
-    const msg = toErrorMessage(e)
-    deps.toast.error(deps.t('composable.revokeFailed', { msg }))
+    toastRevokeFailure(e, deps)
     return
   }
   if (!reply.revoked) {
     deps.toast.error(deps.t(REVOKE_ERROR_TOAST_KEYS[reply.error]))
     return
   }
-  // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，reconcileHistory 是汇合点）。
-  try {
-    const history = await deps.chatApi.getHistory(sid)
-    chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
-  } catch (e) {
-    // best-effort 降级：撤回已生效（runtime ⑥校验过才 reply），重新拉取失败只 stale 不失真——
-    // warn 留痕，对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏 fire-and-forget 契约。
-    console.warn(`[useChat] post-revoke history refresh failed for ${sid}:`, e)
-  }
-  // 草稿回填（D7）：content 含投递裸标记，剥标记/整批切条后送 composer
-  const draft = restoreRevokedDraft(reply.content)
-  if (!draft.trim()) return
-  try {
-    deps.restoreDraft?.(sid, { text: draft })
-  } catch (e) {
-    // best-effort 降级：回填是撤回的增强不是前提（重新拉取已做，原文在旧分支文件可审计）；
-    // 壳层 DOM 故障不重抛——fire-and-forget 契约 + warn 留痕。
-    console.warn(`[useChat] post-revoke draft restore failed for ${sid}:`, e)
-  }
+  await refreshHistoryAfterRevoke(sid, chat, deps)
+  restoreRevokeDraft(sid, reply.content, deps)
 }
 
 /**
@@ -962,19 +1009,21 @@ function handleSessionThinkingLevelSet(
  *
  * 收尾信号 = 恢复窗口内该 session 的 message.message_start 到达：新 pi 已在处理用户
  * 消息，「恢复完成」事实成立（恢复窗口订阅自 exited 时建立，恢复后的帧必经本 handler）。
- * 执行与 useMessageEffects.handleSessionRestored 同构的收尾：清过渡态 + T4 恢复提示条
- * （复用 respawnRestored 文案）+ dead 复位。无超时兜底（时间机制删除裁决），本 gate
- * 即用户操作侧的收尾出口之一。
+ * 执行与 useMessageEffects.handleSessionRestored 同构的收尾：清过渡态 + dead 复位。恢复横幅
+ * 由 runtime notice 记录承载（chat-log T-b2），本 gate 不再产提示行。无超时兜底（时间机制
+ * 删除裁决），本 gate 即用户操作侧的收尾出口之一。
  */
 function consumeRespawnWindowOnTurnStart(
   sid: string,
   chat: ChatStoreInstance,
   sessionStore: SessionStoreLike,
-  deps: EnsureStreamSubDeps,
 ): void {
   if (!chat.isRespawnPending(sid)) return
   chat.clearRespawnPending(sid)
-  chat.appendRespawnNotice(sid, 'restored', deps.t('panel.message.respawnRestored'))
+  // [chat-log T-b2] 恢复横幅（restored 形态）由 runtime notice 记录承载（pi-respawn 发布点
+  // 随 session.restored 同发 message.notice{kind:'pi-respawn'}），本处不再 liveOnly 直插
+  // ——直插与记录投影双通道会产生两行。restoreFailed 形态无 runtime 生产点（A#4），
+  // 仍走 lifecycle-effects 的壳侧直插。
   sessionStore.revive(sid)
 }
 
@@ -991,6 +1040,10 @@ function handleSessionFrame(
   msg: ServerMessageUnion,
 ): void {
   switch (msg.type) {
+    case 'session.snapshot': {
+      chat.applyMessageEvent(sid, msg)
+      break
+    }
     // [fix-handoff-with-message] session.handoffStarted 不再处理：前端已删除「正在交接…」
     // system notice（改由 composer stop 按钮提供取消入口）。runtime 仍广播此消息，前端忽略即可。
     case 'session.compacting': {
@@ -1062,8 +1115,16 @@ export function ensureStreamSubscription(
   // fire-and-forget（不 await）：ensureStreamSubscription 是同步函数（被 send/sendBash 等同步路径
   // 调用），不能改 async（破坏调用链签名）。subscribeSession 内部 catch 失败 console.warn，
   // 不标记 subscribed（下次可重试）。subscribe RPC 失败属连接级故障，WS 重连后重新建立。
-  void subscribeSession(sid).catch((e) =>
-    console.warn(`[useChat] subscribeSession failed for session ${sid}:`, e),
+  const fromOrdinal = chat.getFileLogWatermark(sid)
+  const subscription = fromOrdinal === undefined
+    ? subscribeSession(sid)
+    : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
+      deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
+        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), reply)
+      }),
+    )
+  void subscription.catch((e) =>
+    console.warn(`[useChat] subscribe failed for session ${sid}:`, e),
   )
   const unsub = deps.chatApi.streamSubscribe(sid, (msg) => {
     // [HISTORICAL → u3b 退役] send.rejected handler 已删除：内核排队取代拒绝（D5——内核
@@ -1091,10 +1152,13 @@ export function ensureStreamSubscription(
       // [crash-resilience T4 回流修复] 恢复窗口收尾 gate（dispatch 前——同步于流式帧处理
       // 之前插 T4 提示条，保证条目在 assistant 气泡之前；非 message_start 帧 no-op）
       if (msg.type === 'message.message_start') {
-        consumeRespawnWindowOnTurnStart(sid, chat, sessionStore, deps)
+        consumeRespawnWindowOnTurnStart(sid, chat, sessionStore)
       }
       try {
-        chat.applyMessageEvent(sid, msg)
+        // [chat-log T-a1] message.* 帧统一经 store.applyRecord（记录顺序门控）——live push 与
+        // 订阅回放（subscribeSession records → routeInbound → 本 handler）同一入口；无 seq 帧
+        // 走兼容路径行为不变。applyMessageEvent 已内部委托 applyRecord（别名保留）。
+        chat.applyRecord(sid, msg)
       } catch (e) {
         // best-effort 降级策略：单帧副作用失败仅 warn 落盘，不逆传中断订阅回调——
         // 后续流式帧继续消费（对齐 useChat 其余 best-effort catch 同一取舍）。
@@ -1144,11 +1208,24 @@ function prepareSubmitPayload(
   // 异步 fire-and-forget：失败 console.warn 不阻断（sidecar 丢失只是降级为占位文本，非硬错误）。
   // landing 态 session 尚未创建时（sessionId 为占位）不写——submitFirstMessage 在 session.create 后
   // 调 chat.send，send 内部 appendUser 用已创建的 newSid，故调用方收到的 sessionId 恒有效。
+  // [prune RV2-12] 回执消费：sidecar 上界 drop-oldest（evicted > 0）= 最旧结构化段重载不再
+  // 回填（badge 退化占位文本）——升级为可见诊断（toast.warning，每会话一次防刷屏 + 结构化
+  // warn 留痕），不再只落 runtime 日志。
   if (needsBackfill && sessionId) {
     deps
       .writeSegments({
         sessionId,
         entry: { clientUuid, segments, timestamp: Date.now() },
+      })
+      .then((receipt) => {
+        if (receipt === undefined || receipt === null) return
+        const evicted = typeof receipt.evicted === 'number' ? receipt.evicted : 0
+        if (evicted <= 0) return
+        const reason = typeof receipt.reason === 'string' ? receipt.reason : 'unknown'
+        console.warn(`[useChat] segments sidecar evicted oldest entries (badge backfill degraded) sessionId=${sessionId} evicted=${evicted} reason=${reason}`)
+        if (segmentsSidecarEvictionWarned.has(sessionId)) return
+        segmentsSidecarEvictionWarned.add(sessionId)
+        deps.toast.warning(deps.t('composable.segmentsSidecarEvicted', { count: evicted })) // PRUNE5-RV2-12-VISIBLE-DIAG
       })
       .catch((e) => console.warn('[useChat] writeSegments failed:', e))
   }
@@ -1161,6 +1238,35 @@ function prepareSubmitPayload(
   // 投递身份的裸标记由内核出站侧统一附加。
   const markedPromptText = needsBackfill ? `${promptText}\n${markerLiteral(clientUuid)}` : promptText
   return { markedPromptText, needsBackfill }
+}
+
+/**
+ * [chat-log perf-batch P4] 思考链按需拉正文（ChatViewDeps.subscribeBody 的壳侧装配源）。
+ * 模块级形态（deps 经参注入，prepareSubmitPayload 同款——max-lines-per-function 减行）。
+ *
+ * 两段：① 发 RPC 让 runtime 把该连接的后续 `message.delta_batch` 标记为携带该块 delta
+ * （出站过滤，点开前只收 progress）；② 把 reply 的 from:0 全量体写进投影——否则从点开到
+ * 下一个增量到达之间正文是空的（首拍可能隔一个事件循环）。
+ *
+ * 失败不 throw：RPC 失败时本地已有正文（快照 / block_end 权威体）照常显示，流式增量缺失
+ * 由 block_end 收敛（提示可丢、事实记录不受影响）。
+ */
+async function subscribeBody(
+  deps: UseChatDeps,
+  chat: ChatStoreInstance,
+  sessionId: string,
+  key: string,
+  contentIndex: number,
+): Promise<void> {
+  try {
+    const reply = await deps.chatApi.subscribeBody(sessionId, key, contentIndex)
+    chat.applyBodySnapshot(sessionId, key, contentIndex, reply.text)
+  } catch (e) {
+    // best-effort 降级（非静默）：失败已显式 warn。投影不回流式增量，但正文的权威来源是
+    // block_end / message_end 记录（提示可丢、事实记录不受影响，design.md 契约要点 1），
+    // 故不 throw、不 toast——用户侧无恢复动作可做。
+    console.warn(`[useChat] body.subscribe failed sid=${sessionId} key=${key} idx=${contentIndex}:`, e)
+  }
 }
 
 /**
@@ -1792,17 +1898,23 @@ export function createUseChat(deps: UseChatDeps) {
    */
   async function loadMoreHistory(sessionId: string): Promise<boolean> {
     try {
-      const oldest = chat.getMessages(sessionId)[0]
+      // filelog F06：游标取「第一条带文件序号的消息」的文件侧身份。提示行（notice）可能被
+      // 插到投影头部且没有 piEntryId——按投影首条取游标会让 cursor 变成提示行 key，
+      // runtime 按 entryId 定位未命中 → 永远返回空页，旧历史翻不出来。
+      const all = chat.getMessages(sessionId)
+      const oldestFileMessage = all.find((message) => message.ordinal !== undefined)
+      const fallback = oldestFileMessage === undefined ? all[0] : undefined
+      const oldest = oldestFileMessage ?? fallback
       const cursor = oldest ? (oldest.piEntryId ?? oldest.id) : undefined
       if (cursor === undefined) {
         // 分区为空却请求翻页（理论不可达：truncated=true 时分区非空）——防御短路
         console.warn(`[useChat] loadMoreHistory skipped for session ${sessionId}: empty partition (no cursor anchor)`)
         return false
       }
-      const reply = await deps.chatApi.getHistory(sessionId, { cursor })
+      const reply = await deps.chatApi.getHistory(sessionId, { cursor, reason: 'load-more' })
       // 空页（翻页到头）短路：分区不变，仅窗口状态收敛（下方统一写）
       if (reply.messages.length > 0) {
-        chat.prependHistory(sessionId, reply.messages)
+        chat.prependHistory(sessionId, reply.messages, reply)
       }
       const prev = chat.getHistoryWindow(sessionId)
       const page = historyWindowFromReply(reply)
@@ -1866,6 +1978,9 @@ export function createUseChat(deps: UseChatDeps) {
     disposeSession,
     sendBash,
     abortBash,
+    // [chat-log perf-batch P4] 思考链按需拉正文（ChatViewDeps.subscribeBody 的壳侧装配源）
+    subscribeBody: (sessionId: string, key: string, contentIndex: number) =>
+      subscribeBody(deps, chat, sessionId, key, contentIndex),
     // [u5a 退役] 前身 clearQueueState 转发（forceQuit 清 pi queue_update 快照）已删：
     // queueStates 分区及其读侧与写侧随本单元退役，pi 槽位回收由 delivery.drain 承担（u3c）。
     // 队列区数据源 = session.delivery 派生视图（disposeSession → clearDeliveryProjection 清理）。

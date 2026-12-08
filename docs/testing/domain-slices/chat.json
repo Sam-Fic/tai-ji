@@ -11,12 +11,14 @@
   "scope": {
     "core": [
       "packages/core/src/domain/chat/**",
-      "packages/core/src/domain/session/**"
+      "packages/core/src/domain/session/**",
+      "packages/core/probes/chat-log-filelog/**"
     ],
     "shared": [
       "packages/shared/src/session.ts",
       "packages/shared/src/session-occupancy.ts",
-      "packages/shared/src/revoke-restore.ts"
+      "packages/shared/src/revoke-restore.ts",
+      "packages/shared/src/chat-notice.ts"
     ],
     "runtime": [
       "packages/runtime/src/infra/pi/session-file-locator.ts",
@@ -73,7 +75,33 @@
       "packages/runtime/src/services/session/types.ts",
       "packages/runtime/src/services/session/user-stopped-mark-store.ts",
       "packages/runtime/src/services/session/warmup-pi-slot.ts",
-      "packages/runtime/src/utils/protocol-scheduler-store.ts"
+      "packages/runtime/src/utils/protocol-scheduler-store.ts",
+      "packages/runtime/probes/chat-log-filelog/**",
+      "packages/runtime/src/services/message-bus/chat-log-record-sink.ts",
+      "packages/runtime/src/services/ports/session-chat-log.ts",
+      "packages/runtime/src/services/session/__tests__/__fixtures__/pi-filelog/message-end.json",
+      "packages/runtime/src/services/session/__tests__/__fixtures__/pi-filelog/session-line.json",
+      "packages/runtime/src/services/session/chat-log-binding.ts",
+      "packages/runtime/src/services/session/chat-log-budgets.ts",
+      "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+      "packages/runtime/src/services/session/event-interpreter-file-changes.ts",
+      "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
+      "packages/runtime/src/services/session/event-interpreter-turn-complete.ts",
+      "packages/runtime/src/services/session/file-log-service.ts",
+      "packages/runtime/src/services/session/session-leaf-verify.ts",
+      "packages/runtime/src/services/session/session-pi-entries.ts",
+      "packages/runtime/src/services/session/session-snapshot.ts",
+      "packages/runtime/src/services/session/tail-reader-file-index.ts",
+      "packages/runtime/src/services/session/tail-reader-file.ts",
+      "packages/runtime/src/services/session/tail-reader-frame.ts",
+      "packages/runtime/src/services/session/tail-reader-records.ts",
+      "packages/runtime/src/services/session/tail-reader-registry.ts",
+      "packages/runtime/src/services/session/tail-reader-scan.ts",
+      "packages/runtime/src/services/session/tail-reader-snapshot.ts",
+      "packages/runtime/src/services/session/tail-reader-types.ts",
+      "packages/runtime/src/services/session/tail-reader.ts",
+      "packages/runtime/src/services/session/user-key-registry.ts",
+      "packages/runtime/src/transport/session-message-handler.ts"
     ],
     "renderer": [
       "packages/renderer/src/stores/chat.ts",
@@ -114,11 +142,9 @@
     "packages/renderer/src/composables/effects/__tests__/useMessageEffects.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-message-stream-rail-freeze-reset.test.ts",
     "packages/renderer/src/composables/panel/__tests__/useChatViewDeps.test.ts",
-    "packages/runtime/src/__tests__/event-interpreter-compaction-signal.test.ts",
     "packages/runtime/src/__tests__/event-interpreter.test.ts",
     "packages/runtime/src/__tests__/message-dispatcher-send-rejection.test.ts",
     "packages/runtime/src/__tests__/model-switch-history.test.ts",
-    "packages/runtime/src/__tests__/model-switch-signal.test.ts",
     "packages/runtime/src/__tests__/probes/p-adopt.test.ts",
     "packages/runtime/src/__tests__/replicated-state.test.ts",
     "packages/runtime/src/__tests__/services/reattach-delivery-trigger.test.ts",
@@ -184,7 +210,15 @@
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts"
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
+    "packages/core/probes/chat-log/static-scan-base.test.mjs",
+    "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave1.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts",
+    "packages/runtime/src/services/session/__tests__/user-key-registry.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-pi-entries.test.ts",
+    "packages/shared/src/__tests__/chat-notice.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

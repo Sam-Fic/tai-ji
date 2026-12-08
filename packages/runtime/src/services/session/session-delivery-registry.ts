@@ -57,6 +57,7 @@ import type {
 } from '@zhushanwen/session-delivery'
 import type { Segment } from '@taiji/shared'
 import { markerLiteral, MSG_ID_TAG_RE, SKILL_MARKER_TAG } from '@taiji/shared'
+import { userKeyRegistry } from './user-key-registry.js'
 // [chat-flow-consistency D1 采用 2] 「回合进行中」判定集合唯一函数读口（settling 纳入 steer）
 import { isActiveTurnPhase } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
@@ -86,6 +87,8 @@ export interface SessionDeliveryDeps {
   recordWorkspace(cwd: string): void
   /** MessageBus 当前值（skillNotice 广播 + 投递失败 message.error 用） */
   getMessageBus(): IMessageBus | null
+  /** 当前文件水位（skill notice 的 afterOrdinal 锚点）。 */
+  getWatermark?(sessionId: string): number | undefined
   /**
    * 整表会话列表广播（remote-use-mobile-v2 §6.3 fallback）：prompt 受理（deliverOne 尾部
    * markSessionActive 后）补发既有 config.sessions 帧——未读信号的「新投递」触发源
@@ -1039,17 +1042,19 @@ export function createSessionDeliveryRegistry(
     // [A1 切源] session cwd 作 project skill 扫描基准——视图缺失时 undefined = global-only
     //（宁缺毋错，不猜 cwd）
     const injection = await injector.inject(client, text, deps.getSession(sessionId)?.cwd)
+    if (entryId !== undefined) userKeyRegistry.update(sessionId, entryId, injection.text)
     markDispatchingIfIdle(sessionId)
     let disposition: InputDisposition | undefined
     try {
       disposition = await promptAwaitingCompaction(sessionId, state, client, injection.text, opts)
     } catch (e) {
+      if (entryId !== undefined) userKeyRegistry.remove(sessionId, entryId)
       settleDispatching(sessionId, 'reject-other')
       throw e
     }
     settleAcceptedEntry(sessionId, state, handle, entryId, disposition)
     if (disposition === 'handled') settleDispatching(sessionId, 'idle')
-    publishSkillNotices(deps.getMessageBus(), sessionId, text, injection.notices)
+    publishSkillNotices(deps.getMessageBus(), sessionId, text, injection.notices, deps.getWatermark?.(sessionId), entryId)
     // [occupancy 置位退役] 记账-only（dispatching 置位归 prompt 发起前的 markDispatchingIfIdle，
     // 竞态根因见 markSessionActive 注释——handled 终局回落语义由上方 settleDispatching 承担）
     markSessionActive(sessionId)
@@ -1953,6 +1958,7 @@ export function createSessionDeliveryRegistry(
       return { clientUuid: id, state: entryStateOf(rt, id) ?? 'queued', lane, ...(unmarked ? { isCommand: true } : {}) }
     },
     async cancel(sessionId, clientUuid) {
+      userKeyRegistry.remove(sessionId, clientUuid)
       const rt = runtimes.get(sessionId)
       if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
       // 先 peek 快照（handle.cancel 的 onChange 剪枝会在终态时出表——引用先持）
@@ -2004,7 +2010,9 @@ export function createSessionDeliveryRegistry(
     async edit(sessionId, clientUuid, input) {
       const rt = runtimes.get(sessionId)
       if (!rt) return { edited: false, reason: 'not-found' }
-      return await editEntry(sessionId, rt, clientUuid, input)
+      const outcome = await editEntry(sessionId, rt, clientUuid, input)
+      if (outcome.edited) userKeyRegistry.update(sessionId, clientUuid, input.content)
+      return outcome
     },
     drain(sessionId) {
       const rt = runtimes.get(sessionId)
@@ -2133,6 +2141,7 @@ export function createSessionDeliveryRegistry(
       notifyWaiters(rt)
     },
     dispose(sessionId) {
+      userKeyRegistry.clear(sessionId)
       const rt = runtimes.get(sessionId)
       if (!rt) return
       rt.disposed = true

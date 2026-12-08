@@ -12,7 +12,7 @@
  * 纯契约层验证；runtime 读取编排（history-reader）与 renderer 消费点引用同一类型定义。
  */
 import { describe, it, expect, expectTypeOf } from 'vitest'
-import type { ClientMessageMap, ServerMessage, ServerMessageMap, ServerMessageType } from '../protocol'
+import type { ChatLogNoticeDiagnostics, ClientMessageMap, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType } from '../protocol'
 // 跨包可达性：index.ts 对 protocol.ts 是显式 allowlist（非 export *），协议联合经包根
 // 入口 re-export（ServerMessageType 在 allowlist 内）——下游消费方按同形状导入。
 import type { ServerMessageType as ServerMessageTypeFromRoot } from '../index'
@@ -24,16 +24,18 @@ const RETIRED_SEGMENTS = ['session.historyCache', 'Ready'] as const
 type RetiredFrameName = `${(typeof RETIRED_SEGMENTS)[0]}${(typeof RETIRED_SEGMENTS)[1]}`
 
 describe('session.history 协议形状契约（turn-boundary-index D4 查询形状不变）', () => {
-  it('请求形状：cursor/limitTurns/maxBytes 三可选参数 + sessionId 必需（ClientMessageMap 登记逐字段）', () => {
+  it('请求形状：cursor/limitTurns/maxBytes/reason 四可选参数 + sessionId 必需（ClientMessageMap 登记逐字段）', () => {
     // 字段集与 optional 性锁定：新增/删除/必填化任一变化即编译红（D4 范围外红线）
+    // [chat-log T-c] reason：重同步触发路径（可选，透传供 runtime 写诊断日志）
     expectTypeOf<ClientMessageMap['session.history']>().toEqualTypeOf<{
       sessionId: string
       cursor?: string
       limitTurns?: number
       maxBytes?: number
+      reason?: ResyncReason
     }>()
     // 可构造性：全参数帧（游标翻页形态）合法
-    const page: ClientMessageMap['session.history'] = { sessionId: 's1', cursor: 'c8d048cb', limitTurns: 5, maxBytes: 64 }
+    const page: ClientMessageMap['session.history'] = { sessionId: 's1', cursor: 'c8d048cb', limitTurns: 5, maxBytes: 64, reason: 'load-more' }
     expect(page.sessionId).toBe('s1')
     expect(page.cursor).toBe('c8d048cb')
     // 缺省帧（最近窗口形态）合法且可选项省略后不可读出
@@ -41,9 +43,10 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
     expect(recent.cursor).toBeUndefined()
     expect(recent.limitTurns).toBeUndefined()
     expect(recent.maxBytes).toBeUndefined()
+    expect(recent.reason).toBeUndefined()
   })
 
-  it('响应形状：messages/truncated/loadedTurns/totalTurnsEstimate 必需 + session 可选（ServerMessageMap 登记逐字段）', () => {
+  it('响应形状：历史窗口必需字段 + 文件序号/pathVersion/在途三态/待确认段（ServerMessageMap 登记逐字段）', () => {
     expectTypeOf<ServerMessageMap['session.history']>().toEqualTypeOf<{
       sessionId: string
       session?: SessionSummary
@@ -51,6 +54,16 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       truncated: boolean
       loadedTurns: number
       totalTurnsEstimate: number
+      watermark?: number
+      pathVersion?: PathVersion
+      leafEntryId?: string | null
+      windowStartOrdinal?: number
+      inflight?: InflightSnapshot
+      pending?: Message[]
+      notices?: NoticeRecord[]
+      noticeDiagnostics?: ChatLogNoticeDiagnostics
+      fileChanges?: FileChangeRecord[]
+      prepend?: boolean
     }>()
     // 最小合法响应（最近窗口空页形态——零 turn 兼容分支的协议承载）
     const empty: ServerMessageMap['session.history'] = {
@@ -75,5 +88,16 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
   it('退役负向断言：缓存就绪通知帧名不在 ServerMessageType（经包根入口同步核对——回流即 Extract 命中非 never 编译红）', () => {
     expectTypeOf<Extract<ServerMessageType, RetiredFrameName>>().toEqualTypeOf<never>()
     expectTypeOf<Extract<ServerMessageTypeFromRoot, RetiredFrameName>>().toEqualTypeOf<never>()
+  })
+
+  it('退役负向断言：bind / epoch / modelSwitch / compactionSummary 帧名不在 ServerMessageType（filelog-retire 退役，回流即编译红）', () => {
+    // 帧名以模板字面量类型拼接持有（源码零完整字面量，与上方 RETIRED_SEGMENTS 同口径）
+    type RetiredChatFrame =
+      | `message.${'bind'}`
+      | `message.${'epoch'}`
+      | `message.${'modelSwitch'}`
+      | `message.${'compactionSummary'}`
+    expectTypeOf<Extract<ServerMessageType, RetiredChatFrame>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<ServerMessageTypeFromRoot, RetiredChatFrame>>().toEqualTypeOf<never>()
   })
 })

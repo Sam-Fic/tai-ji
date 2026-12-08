@@ -180,3 +180,6 @@ package-lock.json.*
 # check-clean-artifacts 门禁的离线对账数据源，closeout 交付物），非原始采集物——
 # 原始物在 .run / 会话 artifacts，去向由 raw-artifacts-manifest.json 对账
 !docs/perf/final-measurement/*.cpuprofile
+
+# tree-plant chat-log-filelog 运行：D2 探针输出（含本机绝对路径与大会话采样日志，不入库；报告本体 fact-check.parts/*.md 在库）
+docs/chat-log-filelog/fact-check.parts/probe-*/

@@ -2,6 +2,11 @@ export type {
   ClientMessageType, ClientMessage, ClientMessageMap,
   SetProviderData,
   ServerMessageType, ServerMessage, ServerMessageMap, ServerMessageMapBase, ServerMessageUnion,
+  // chat-log 方案 A（log-core 契约前移）：快照在飞块 / 拍批 delta 类型（core 折叠器与
+  // renderer 消费方跨包具名消费）
+  InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
+  PathVersion, ConfirmedEntry, NoticeRecord, FileChangeRecord,
+  ChatLogNoticeDiagnostics,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,
@@ -98,6 +103,10 @@ export type { SubagentSetModelKnownFailureReason } from './protocol'
 // hook 否决类分类码值常量（msg-pipeline-debloat D4-2 同族）：runtime 落码点 +
 // core useChat 判别点统一引用，跨包禁止手抄字面量。
 export { MESSAGE_BLOCKED_CODE } from './protocol'
+// 重同步触发路径词表（chat-log T-c）：session.history / session.subscribe 请求体可选 reason 的
+// 值域 SSOT + runtime 归一判别，core 调用点与 runtime handler 统一引用，禁手抄字面量。
+export { RESYNC_REASONS, isResyncReason } from './protocol'
+export type { ResyncReason } from './protocol'
 // worktree 默认基线哨兵 'auto'（C-comm-22）：renderer Settings 缺省值 + runtime
 // DefaultBaseResolver 判别点统一引用，跨包禁止手抄字面量。
 export { WORKTREE_AUTO_BASE_BRANCH } from './protocol'
@@ -107,6 +116,7 @@ export { stripDeliveryMarkers, restoreRevokedDraft } from './revoke-restore'
 export type {
   MessageRole, MessageStatus, ToolCallStatus,
   ToolCall, ThinkingBlock, ContentBlockType, ContentBlock, Usage, Message,
+  BlockChunks,
   FileChangeStatus, FileChange, ChangeSetStatus,
   CompactionSummary, BranchSummary,
   BgNotifyRecord, BgNotifyDetails,
@@ -119,7 +129,8 @@ export type {
 } from './message'
 export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
-export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseManagedSessionNotify, parseQuotaWatchFinishedNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, isMessageClientUuid, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT } from './message'
+export type { SkillNoticeReasonKind } from './message'
+export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, isMessageClientUuid, parseManagedSessionNotify } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -274,6 +285,13 @@ export {
   validateRetryRuleFields,
   validateRetryRuleList,
 } from './retry-rules'
+// 对话流提示行共享词表（chat-log T-b2：runtime notice 生产点与 core 投影规则同一份事实）
+export {
+  TRUNCATED_STOP_REASONS,
+  buildNoticeFrame,
+  nextNoticeKey,
+  type ChatNoticeRecordPayload,
+} from './chat-notice'
 // LLM 网络代理域（llm-network-proxy 设计 §5 U1：类型 + 校验 + 匹配语义纯函数，SSOT；
 // extension 侧 bundle 隔离复制同语义实现时以本出口为准）
 export type {
@@ -343,7 +361,7 @@ export type { ProviderApiType } from './constants'
 // renderer（浏览器）整包 import，import 本身安全（constants.ts 模块顶层无 process 访问），
 // 但 renderer 严禁调用（process 未定义 ReferenceError）；main / runtime 专用，
 // 完整警示见 constants.ts 内 JSDoc。
-export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays } from './constants'
+export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, NOTICE_APPEND_LOG_UNAVAILABLE, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from './constants'
 // runtime 实例标识 env 名（connection-datasync-ssot §6.1：main spawn 注入方与
 // runtime auth 应答读取方跨包共用，禁字面量分叉）。
 export { RUNTIME_ID_ENV } from './constants'
@@ -764,7 +782,7 @@ export type {
   SessionsRecoveryProgressPayload,
 } from './readiness'
 export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './readiness'
-// 平台能力契约域（多 OS 体验统一，ADR-0200）：平台词表 + 窗口外壳能力派生——
+// 平台能力契约域（多 OS 体验统一，ADR-0207）：平台词表 + 窗口外壳能力派生——
 // renderer usePlatformChrome.getChromeCaps 与 main 窗口分支的共同契约；常量字段
 // （nativeTrafficLights/inAppCornerRadius/dragStripRequired）承载裁决后的事实，
 // 消费方禁写平台 if（门禁见 docs/architecture/cross-platform-divergences.md）。
