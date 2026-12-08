@@ -377,6 +377,17 @@ function resolveCatalogDisplayFields(
   }
 }
 
+/**
+ * models.json provider.apiKey 的可用凭据判定（trim 后非空白字符串）——与 resolver 的
+ * isUsableApiKey / hasUsableInstanceApiKey 实例侧判定同一口径（凭据存在性三源同判据）。
+ * RX2-02 收口：custom 源此前 `!!config.apiKey` 宽松 truthy，空白串与非字符串（手改
+ * models.json 产物）被误判已配置（status=connected）而 resolver 判无凭据（显示 ≠ 生效）。
+ * catalog 路径 apiKeySet 收窄（F-G2-3）同走本判定。
+ */
+function hasUsableStoredApiKey(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
 /** catalog 源单条 ProviderInfo 装配（listProviders catalog 循环体提取，行为逐字保持）。 */
 function buildCatalogProviderInfo(
   id: string,
@@ -395,7 +406,7 @@ function buildCatalogProviderInfo(
   // 模型可见性」实质后果，非空对象会被误判已配置从而绕过门控。空白串同理不算（与
   // hasUsableInstanceApiKey「空白串不算凭据」实例侧同一判据）。
   const apiKeySet = credentialIdSet.has(id)
-    || (typeof override?.apiKey === 'string' && override.apiKey.trim() !== '')
+    || hasUsableStoredApiKey(override?.apiKey)
   const overrideModels = override?.models ?? []
   const display = resolveCatalogDisplayFields(id, override, builtinP, extras)
   // 未配置门控（provider-instance-identity K8 / G7）：附加段（taijiExtra）渠道的定义行常驻
@@ -515,7 +526,11 @@ function buildCustomProviderInfo(
   enabledModels: string[],
 ): ProviderInfo {
   const userModels = (config.models ?? []).map(m => toUserInfoModel(m, extras?.modelStates))
-  const apiKeySet = !!config.apiKey
+  // apiKeySet 与 catalog 路径（F-G2-3）同口径收窄（RX2-02）：非空白字符串才算已配置——
+  // 宽松 truthy（!!config.apiKey）会把空白串与对象形态误判已配置（status=connected），
+  // 而 resolver hasProviderCredential=false（显示 ≠ 生效：额度拉取 / 连接测试 / zcode
+  // 镜像都按无凭据处理）。
+  const apiKeySet = hasUsableStoredApiKey(config.apiKey)
   // id 来自 models.json 的磁盘 key（反序列化边界，design D5）→ as ProviderId 提升
   return {
     id: id as ProviderId,
@@ -529,7 +544,7 @@ function buildCustomProviderInfo(
     // M6 status 派生：apiKey 或凭据源任一 → connected。
     // B3/D3 链 5：复用批量单次读的 credentialIdSet（resolver sync 版，构造必需注入——M2fg），
     // 消除每次循环 hasCredentialSync 的 N+1 读盘。
-    status: (config.apiKey || credentialIdSet.has(id))
+    status: (apiKeySet || credentialIdSet.has(id))
       ? 'connected' as const
       : 'not_configured' as const,
     // T9/M5 models 合并：用户自定义 models 非空 → 保留；为空 → builtin models 兜底

@@ -329,10 +329,11 @@ const visibleProviders = computed(() => {
         ? models
         : models.filter(
           (m) =>
-            (m.name ?? '').toLowerCase().includes(q) ||
+            String(m.name ?? '').toLowerCase().includes(q) ||
               m.id.toLowerCase().includes(q) ||
-              // 非 string name（读侧畸形透传）不参与筛词（String() 归一防崩，F-G2-1 同构）：
-              // 该行仍按 id 可搜到，筛词匹配原始 name/id 的语义不变。
+              // 非 string name（读侧畸形透传，provider 级 / 模型级同链）以 String() 形态参与
+              // 筛词（String() 归一防崩，F-G2-1 同构）：对象 name 归一为 '[object object]'，
+              // 该行仍按 id / 归一化 name 可搜到，筛词匹配原始 name/id 的语义不变。
               String(provider.name ?? '').toLowerCase().includes(q) ||
               provider.id.toLowerCase().includes(q),
         )

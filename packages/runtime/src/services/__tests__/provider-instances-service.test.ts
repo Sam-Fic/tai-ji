@@ -639,8 +639,7 @@ describe('resolver 第三源位次（api.md 定稿：auth.json → instances →
     return {
       authService: { getCredential: vi.fn(async (id: string) => authIds.includes(id) ? { type: 'api_key' as const, key: `auth-key-${id}` } : undefined) },
       authStorage: {
-        hasCredentialSync: vi.fn((id: string) => authIds.includes(id)),
-        listCredentialIds: vi.fn(() => authIds),
+        getAllSync: vi.fn(() => Object.fromEntries(authIds.map(id => [id, { type: 'api_key' as const, key: `auth-key-${id}` }]))),
       },
       configStore: {
         readModels: vi.fn(() => ({ providers: modelProviders })),
@@ -686,7 +685,7 @@ describe('resolver 第三源位次（api.md 定稿：auth.json → instances →
   it('未注入 instances → 无实例源（向后兼容降级）；实例源读不到非实例 id', async () => {
     const noInstances = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) },
     })
     await expect(noInstances.resolveProviderApiKeyRaw('anthropic-2')).resolves.toBeUndefined()
@@ -851,7 +850,7 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
   function makeSyncDeps(over: Partial<ZcodeProviderSyncDeps> = {}): ZcodeProviderSyncDeps {
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) },
       instances: store,
     } as unknown as ProviderCredentialResolverDeps)

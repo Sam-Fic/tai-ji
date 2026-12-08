@@ -95,4 +95,30 @@ describe('RouteQuickCreatePanel：非字符串 name 防御（RX-02 / F-G2-1 同�
     expect(wrapper.find('[data-testid="route-quick-filter-empty"]').exists()).toBe(true)
     expect(visibleProviderIds(wrapper)).toEqual([])
   })
+
+  it('模型级 name 非字符串（RX2-03 同形漏口）：筛词不抛，坏行按 id 与 String 化 name 可搜到', async () => {
+    // 模型级 name 与 provider 级 name 走同一条读侧透传链（models.json models[].name 原样透传），
+    // 同一条 filter 表达式内 (m.name ?? '').toLowerCase() 对 number 直调字符串方法 → TypeError。
+    // 修复 = 与 provider.name 同款 String() 归一（同一表达式内一种归一形态）。
+    const wrapper = mountPanel([
+      providerOf('m-evil-provider', 'M Evil Provider', [{ id: 'm-evil-model', name: 123 as unknown as string }]),
+      providerOf('m-good-provider', 'M Good Provider', [{ id: 'm-good-model', name: 'M Good Model' }]),
+    ])
+    const filterInput = wrapper.find('[data-testid="route-quick-filter"]')
+
+    // 筛词命中好行前会先对坏行模型执行谓词：修复前此处即抛
+    await filterInput.setValue('m-good-model')
+    await flushPromises()
+    expect(visibleProviderIds(wrapper)).toEqual(['m-good-provider'])
+
+    // 坏行按模型 id 可搜到（id 匹配语义保留）
+    await filterInput.setValue('m-evil-model')
+    await flushPromises()
+    expect(visibleProviderIds(wrapper)).toEqual(['m-evil-provider'])
+
+    // 非字符串 name 以 String() 形态参与筛词（number → '123' 可命中；与 provider 级同语义）
+    await filterInput.setValue('123')
+    await flushPromises()
+    expect(visibleProviderIds(wrapper)).toEqual(['m-evil-provider'])
+  })
 })

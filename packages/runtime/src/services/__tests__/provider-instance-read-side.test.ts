@@ -85,7 +85,7 @@ function toProviderModelOf(m: { id: string; name?: string; api?: string; baseUrl
 function makeResolver(instances: ProviderInstance[]): ProviderCredentialResolver {
   const deps: ProviderCredentialResolverDeps = {
     authService: { getCredential: vi.fn(async () => undefined) },
-    authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+    authStorage: { getAllSync: vi.fn(() => ({})) },
     configStore: {
       readModels: vi.fn(() => ({ providers: {} })),
       getProviderConfig: vi.fn(() => undefined),
@@ -180,7 +180,7 @@ describe('凭据 resolver：command 形态与空白串读侧都不算凭据', ()
   it('command 形态命中即不降级低优先源（显式配置错误不被 models.json 残留静默接住）', async () => {
     const deps: ProviderCredentialResolverDeps = {
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: {
         readModels: vi.fn(() => ({ providers: { 'anthropic-2': { apiKey: 'models-json-key' } } })),
         getProviderConfig: vi.fn(() => ({ apiKey: 'models-json-key' })),
@@ -203,25 +203,46 @@ describe('凭据 resolver：command 形态与空白串读侧都不算凭据', ()
     expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set(['anthropic-3']))
   })
 
-  it('auth.json 空白串凭据（api_key key / oauth access）→ 常规解析与回显都不算凭据（readAuthCredentialKey 空白串收窄）', async () => {
+  it('auth.json 空白串凭据（api_key key / oauth access）→ 同步存在性、批量清单、常规解析与回显都不算凭据（RX2-01：同步/异步同判据）', async () => {
+    // 修复前同步形态走条目存在性（hasCredentialSync=true / listCredentialIds 含 id）——
+    // 设置页判已配置/已连接、K8 门控放行，而解析返回 undefined（同步/异步口径分叉）。
+    // 收口后同步判定读条目内容走 trim 门，四形态同结论：条目存在但 key 空白 = 无凭据。
     const deps: ProviderCredentialResolverDeps = {
       authService: { getCredential: vi.fn(async () => ({ type: 'api_key', key: '   ' }) as Credential) },
-      authStorage: { hasCredentialSync: vi.fn(() => true), listCredentialIds: vi.fn(() => ['anthropic']) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'api_key', key: '   ' } }) as Record<string, Credential>) },
       configStore: {
         readModels: vi.fn(() => ({ providers: {} })),
         getProviderConfig: vi.fn(() => undefined),
       } as unknown as IConfigStore,
     }
     const resolver = new ProviderCredentialResolver(deps)
+    expect(resolver.hasProviderCredential('anthropic')).toBe(false)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set())
     await expect(resolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
     await expect(resolver.resolveProviderApiKeyRaw('anthropic')).resolves.toBeUndefined()
 
-    // oauth access 同判：空白串 access 不当生效凭据（readKey undefined；回显本就不出协议）
+    // oauth access 同判：空白串 access 不当生效凭据（同步不算、readKey undefined；回显本就不出协议）
     const oauthResolver = new ProviderCredentialResolver({
       ...deps,
       authService: { getCredential: vi.fn(async () => ({ type: 'oauth', access: '  ', refresh: 'r', expires: 0 }) as Credential) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'oauth', access: '  ', refresh: 'r', expires: 0 } }) as Record<string, Credential>) },
     })
+    expect(oauthResolver.hasProviderCredential('anthropic')).toBe(false)
+    expect(oauthResolver.listCredentialBackedProviderIds()).toEqual(new Set())
     await expect(oauthResolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
+  })
+
+  it('auth.json 条目 key 含前后空格但非全空白 → 仍算凭据（trim 只拒全空白，不误伤有效值）', () => {
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'api_key', key: ' sk-abc ' } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: vi.fn(() => ({ providers: {} })),
+        getProviderConfig: vi.fn(() => undefined),
+      } as unknown as IConfigStore,
+    })
+    expect(resolver.hasProviderCredential('anthropic')).toBe(true)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set(['anthropic']))
   })
 })
 
@@ -337,6 +358,36 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     expect(row.apiKeySet).toBe(false)
     expect(row.authMethod).toBeUndefined()
     expect(row.status).toBe('not_configured')
+  })
+
+  it('custom 条目 apiKey 为空白串/非字符串 → 行不标已配置（RX2-02：!!config.apiKey 收窄为 trim 非空字符串判定，与 catalog 同判）', () => {
+    // 修复前宽松 truthy（!!config.apiKey）把空白串与对象形态误判已配置（apiKeySet=true /
+    // status=connected），而 resolver 判无凭据（显示 ≠ 生效：额度拉取 / 连接测试 / zcode
+    // 镜像都按无凭据处理）。收窄后与 catalog 路径（F-G2-3）同一表达式。enabled 不在此门控
+    // （custom 行 deriveEnabled 不看凭据），不断言。
+    const store = {
+      readModels: () => ({
+        providers: {
+          'my-blank': { apiKey: '   ', name: 'My Blank' },
+          'my-obj': { apiKey: { stolen: 1 }, name: 'My Obj' },
+          'my-valid': { apiKey: 'sk-real', name: 'My Valid' },
+        },
+      }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const rows = listProviders(store, undefined, undefined, makeResolver([]), { listSync: () => [] })
+    const blank = rows.find(r => r.id === 'my-blank')!
+    expect(blank.kind).toBe('custom')
+    expect(blank.apiKeySet).toBe(false)
+    expect(blank.status).toBe('not_configured')
+    const obj = rows.find(r => r.id === 'my-obj')!
+    expect(obj.apiKeySet).toBe(false)
+    expect(obj.status).toBe('not_configured')
+    // 对照：有效凭据仍判已配置（收窄不误伤）
+    const valid = rows.find(r => r.id === 'my-valid')!
+    expect(valid.apiKeySet).toBe(true)
+    expect(valid.status).toBe('connected')
   })
 })
 
@@ -626,7 +677,7 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     } as unknown as IConfigStore
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: {
         readModels: () => ({ providers: { [BASE]: { apiKey: '   ' } } }),
         getProviderConfig: () => ({ apiKey: '   ' }),
@@ -641,5 +692,39 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     expect(row.apiKeySet).toBe(false)
     expect(row.status).toBe('not_configured')
     expect(row.enabled).toBe(false)
+  })
+
+  it('auth.json 空白 key 条目经同步判定 → 不进批量清单，K8 门控不放行（RX2-01：同步/异步同判据）', () => {
+    // 修复前同步形态走条目存在性：auth.json {opendesign:{type:'api_key',key:'   '}} →
+    // 批量清单含 id → apiKeySet=true / enabled=true，K8 未配置门控被绕过，而同一
+    // resolver 的解析返回 undefined。收口后同步判定读条目内容走 trim 门，与 RX-01
+    // 的 models.json 空白串用例同结论。
+    const blankAuthResolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ [BASE]: { type: 'api_key', key: '   ' } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: () => ({ providers: {} }),
+        getProviderConfig: () => undefined,
+      } as unknown as IConfigStore,
+    })
+    expect(blankAuthResolver.hasProviderCredential(BASE)).toBe(false)
+    expect(blankAuthResolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    const row = listProviders(configStore, undefined, undefined, blankAuthResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
+
+    // oauth 空白 access 同判（oauth access 与 api key 都是 trim 非空才算凭据）
+    const blankOauthResolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ [BASE]: { type: 'oauth', access: '  ', refresh: 'r', expires: 0 } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: () => ({ providers: {} }),
+        getProviderConfig: () => undefined,
+      } as unknown as IConfigStore,
+    })
+    const oauthRow = listProviders(configStore, undefined, undefined, blankOauthResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    expect(oauthRow.apiKeySet).toBe(false)
+    expect(oauthRow.enabled).toBe(false)
   })
 })
