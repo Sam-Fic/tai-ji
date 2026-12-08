@@ -95,8 +95,8 @@ export interface ChatHydratePort {
   /** 注入历史消息（chat store hydrate） */
   hydrate(sessionId: string, messages: Message[]): void
   /**
-   * 切入 reconcile：快照五规则（[chat-log T-a1] 锚点拼接 / 整体替换 / 水位回退拒绝；
-   * 原合并启发式已退役）。在飞消息不丢的保证 = 快照携带 inflight（新 runtime 日志切快照）。
+   * 切入 reconcile：文件即日志六条规则之规则 1 快照整体替换（[chat-log T-a1]，含水位回退
+   * 拒绝）。在飞消息不丢的保证 = 在飞层由快照 inflight 三态携带（尾读器从 pi 文件装配）。
    * [u4d] window（可选）随刷新写入截断窗口状态——truncated 必须与分区当前内容同步
    * （窗口响应把分区截回尾窗时 truncated=true，「加载更早」顶部条重显）。
    * [chat-log T-a1] meta（可选）= session.history reply 的快照元数据透传。
@@ -359,7 +359,6 @@ export function createUseSession(deps: UseSessionDeps) {
       ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
       ...(reply.prepend !== undefined && { prepend: reply.prepend }),
     }
-    console.log('[dbg] reconcileFromReply', sessionId, JSON.stringify(meta), reply.messages.length)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)
     else chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply))
     void persistImagesNewestFirst(sessionId, collectImagesFromMessages(reply.messages))

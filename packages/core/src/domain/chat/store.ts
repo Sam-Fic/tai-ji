@@ -8,7 +8,7 @@ import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
 import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
-import { resetNaturalTurnEnd } from './effects/complete-streaming'
+import { markLastAssistantInterrupted, resetNaturalTurnEnd } from './effects/complete-streaming'
 import { applyThinkingBodySnapshot } from './effects/delta-batch'
 import { noticeMessageFromRecord, shouldProjectTurnStopped } from './effects/notice-record'
 import {
@@ -772,14 +772,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       console.warn('[chat] stale file-log prepend rejected', { sessionId, pathVersion: incoming })
       return
     }
-    const windowStart = st.pathVersion === undefined ? snapshot.windowStartOrdinal ?? 0 : st.windowStartOrdinal
+    // case A（已有 pathVersion 基线）：windowStart = 既有窗口首序号，页消息必然更低，
+    // ordinal 边界排除挡住越界/迟到页；case B（fileLogMode 已置位、尚无快照基线）：页只
+    // 覆盖最旧确认之前的更早历史，与确认层 ordinal 空间不相交，页首 ordinal == 页自带
+    // windowStartOrdinal——按边界排除会把整页丢弃，只按已持有判重。
+    const hasBaseline = st.pathVersion !== undefined
+    const windowStart = hasBaseline ? st.windowStartOrdinal : snapshot.windowStartOrdinal ?? 0
     const additions = new Map<number, Message>()
     for (const message of snapshot.messages) {
       if (message.ordinal === undefined) {
         console.warn('[chat] file-log prepend message missing ordinal', { sessionId, id: message.id })
         continue
       }
-      if (message.ordinal >= windowStart || st.persistent.has(message.ordinal)) continue
+      if ((hasBaseline && message.ordinal >= windowStart) || st.persistent.has(message.ordinal)) continue
       additions.set(message.ordinal, { ...message })
     }
     for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
@@ -1545,6 +1550,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.closedBlocks.clear()
     setTurnInFlight(sessionId, false)
     rebuildFileLogProjection(sessionId, st)
+    // [dmg-r1-3] reason=aborted 派生 isInterrupted（design.md:90 契约），与 legacy
+    // turnCompleteEffect（complete-streaming.ts:243）同判据；willRetry 早退分支不标记
+    //（attempt 级终态回合仍在途）。挂末位 assistant、幂等；先重建后标记——重建按折叠
+    // 簿记整体重排投影，先标记会被本函数出口的 commit 覆写。
+    if (payload['reason'] === 'aborted') markLastAssistantInterrupted(messages, sessionId)
   }
 
   function handleHintNotice(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
@@ -1720,7 +1730,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   /**
    * 注入历史（首入 session）——applySnapshot 薄壳（[chat-log T-a1]：合并启发式退役，首入 =
-   * 快照五规则，分区为空时与旧整量替换行为逐字等价）。一次性守卫保留（重复 hydrate no-op）。
+   * 规则 1 快照整体替换，分区为空时与旧整量替换行为逐字等价）。一次性守卫保留（重复 hydrate no-op）。
    *
    * [u4d] window（u4b session.history 窗口契约，可选）随注入写入截断窗口状态；meta（chat-log
    * 快照元数据，可选）透传 applySnapshotTo——旧 runtime reply 缺省 = epoch 0 文件直读快照
@@ -1737,8 +1747,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /**
    * [session-cold-switch-perf §3.3-3 滚动位置保持] 基线在分区头部插入更早历史（快照替换的
    * 头部前置形态：当前窗口首条被更早首条替换）→ tick +1 通知 renderer 喂 virtua :shift 保位。
-   * 判定 = 分区非空 + 变长 + 首条文件侧身份变化：锚点拼接路径头部原样保留天然不触发；
-   * 首次填充（分区空）与等长刷新（重连对账）不触发。
+   * 判定 = 分区非空 + 变长 + 首条文件侧身份变化；首次填充（分区空）与等长刷新（重连对账）不触发。
    */
   function bumpBaselinePrependTickIfNeeded(sessionId: string, cur: Message[], next: Message[]): void {
     if (
@@ -1755,10 +1764,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   /**
    * 切入 reconcile / 重连对账 / 撤回后刷新——applySnapshot 薄壳（[chat-log T-a1]：合并启发式
-   * 整体退役，历史刷新入口只剩「按水位替换」一条路径，锚点拼接语义见 applySnapshotTo 规则④）。
+   * 整体退役，历史刷新入口只剩「按水位替换」一条路径）。
    *
    * - 未 hydrate → 等价 hydrate（快照注入 + 标记 + [u4d] 窗口状态）
-   * - 已 hydrate → 快照五规则（锚点拼接 / 整体替换 / 水位回退拒绝）+ 头部前置 tick 判定
+   * - 已 hydrate → 规则 1 快照整体替换（含水位回退拒绝）+ 头部前置 tick 判定
    *
    * [u4d] window（可选）随刷新覆盖窗口状态；meta（chat-log 快照元数据，可选）透传。
    */
@@ -2349,7 +2358,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     isHydrated, markHistoryFailed, clearHistoryError,
     getBaselinePrependTick,
     hydrate, setMessages, reconcileHistory,
-    // [chat-log T-a1] 会话日志折叠入口（快照五规则 + 记录顺序门控；applyMessageEvent 已内部
+    // [chat-log T-a1] 确认/提示帧应用入口（文件即日志六条规则；applyMessageEvent 已内部
     // 委托 applyRecord，两入口并存供调用方按语义显式选择）
     applySnapshot, applyRecord,
     // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）

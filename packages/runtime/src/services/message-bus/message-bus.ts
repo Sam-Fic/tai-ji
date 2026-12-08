@@ -552,9 +552,9 @@ export class MessageBus implements IMessageBus {
       state.seqCounter += 1
       message.seq = state.seqCounter
     }
-    // ── chat-log T-b1/T-b2：record 帧补 key/epoch（序列化前——wire 帧携带）。取用只读 get
-    // 不 ensure（日志由 SessionLogSeeder 在 session 激活 / reattach 时创建，惰性建实例会让
-    // 「未种子化日志」被误当已激活）。落点与契约见 ChatLogRecordSink.enrichRecordFrame。
+    // filelog R15：message.notice 的 afterOrdinal 由尾读器水位注入（file_changes 用尾读器
+    // 自持 tailOrdinal，changeSetInvalidated 为 live-only 不注入）。落点与契约见
+    // ChatLogRecordSink.enrichRecordFrame。
     this.chatLog.enrichRecordFrame(sessionId, message)
     let payload: string
     try {
