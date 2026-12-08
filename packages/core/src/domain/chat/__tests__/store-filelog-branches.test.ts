@@ -512,6 +512,55 @@ describe('本地乐观气泡移除（filelog M1）', () => {
   })
 })
 
+describe('filelog 思考链按需拉正文（M6 applyBodySnapshot filelog 分支）', () => {
+  function seedInflight(store: ReturnType<typeof createChatStore>, key: string): void {
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.message_start', { key })
+    record(store, 'message.thinking_delta', { key, contentIndex: 2, from: 0, delta: '思' })
+  }
+
+  it('拉正文后跟一拍增量：全量体落首个分块，from===len 续接（正文保留且续写）', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-body')
+    // 点开思考链 → body.subscribe reply（from:0 全量体）
+    store.applyBodySnapshot(SID, 'live-body', 2, '思考链全文')
+    expect(store.getMessages(SID).find((m) => m.id === 'live-body')?.thinking?.[0]?.content).toBe('思考链全文')
+    // 下一拍增量（runtime tracker 绝对偏移 = 全量长度）自然续接
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-body', contentIndex: 2, type: 'thinking', from: 5, text: '（续）' }],
+      progress: [],
+    })
+    expect(store.getMessages(SID).find((m) => m.id === 'live-body')?.thinking?.[0]?.content).toBe('思考链全文（续）')
+  })
+
+  it('拉正文后跟一拍无关 delta_batch（另一消息）：正文经折叠重建不丢', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-body2')
+    store.applyBodySnapshot(SID, 'live-body2', 2, '思考链全文')
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-body2', contentIndex: 0, type: 'text', from: 0, text: 'answer' }],
+      progress: [],
+    })
+    const live = store.getMessages(SID).find((m) => m.id === 'live-body2')!
+    expect(live.thinking?.[0]?.content).toBe('思考链全文')
+    expect(live.content).toBe('answer')
+  })
+
+  it('宿主已在持久层（流已定稿）时忽略：持久层正文不被就地改写', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-done')
+    // 回合终态：在途层清空，宿主经确认进持久层
+    record(store, 'message.turn_complete', { key: 'turn-x', reason: 'stop' })
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-done',
+      entry: { type: 'message', id: 'e-done', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'final' }], timestamp: 6 } },
+    })
+    store.applyBodySnapshot(SID, 'live-done', 0, '迟到的拉取体')
+    expect(store.getMessages(SID).find((m) => m.id === 'e-done')?.content).toBe('final')
+  })
+})
+
 describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({

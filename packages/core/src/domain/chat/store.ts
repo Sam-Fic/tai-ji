@@ -1686,10 +1686,28 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 增量能按 `from` 偏移无缝续写。定位：key（live key）锚定优先，缺省回退末位 assistant
    * （与 block-close 的永久防御同口径）。
    *
+   * [filelog M6] filelog 分支：目标优先在途层（st.inflightMessages.get(key)，key 空取在途层
+   * 最后一条 assistant）——点开思考链前折叠状态块长 0，正文全量落成首个分块（len = 其长度），
+   * 下一拍 runtime tracker 绝对偏移增量 from === len 自然续接；随后 rebuildFileLogProjection
+   * 让重建不再覆盖刚拉的正文（旧实现只写投影数组，下一拍 handleHintDeltaBatch 用空折叠层
+   * 重建即闪失）。不命中（块已 closedBlocks、宿主已进待确认层/持久层）忽略——确认 entry 与
+   * block_end 是权威体，对持久层就地改正文违反 DESIGN §4「不允许对持久层消息任何就地修改」。
+   *
    * 为什么不经 effects 注册表：本帧是 RPC **reply**（按 msg.id 路由），不是 push 帧——没有
    * seq、不经 route-inbound。store 方法是它在投影侧的唯一入口。
    */
   function applyBodySnapshot(sessionId: string, key: string, contentIndex: number, text: string): void {
+    const st = foldStates.get(sessionId)
+    if (st !== undefined && (st.fileLogMode === true || st.pathVersion !== undefined)) {
+      const target = (key !== '' ? st.inflightMessages.get(key) : undefined)
+        ?? [...st.inflightMessages.values()].reverse().find((m) => m.role === 'assistant')
+      if (target === undefined) return
+      const updated = applyThinkingBodySnapshot(target, contentIndex, text)
+      if (updated === target) return
+      st.inflightMessages.set(target.id, updated)
+      rebuildFileLogProjection(sessionId, st)
+      return
+    }
     const prev = messages.value.get(sessionId)?.value ?? []
     const idx = key === '' ? -1 : prev.findIndex((m) => m.id === key && m.role === 'assistant')
     const at = idx >= 0 ? idx : findLastAssistantIndex(prev)
