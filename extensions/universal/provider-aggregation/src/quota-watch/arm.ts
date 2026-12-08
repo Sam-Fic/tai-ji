@@ -2,10 +2,11 @@
  * 守望编排（G1/G2：命令与工具同一处理函数；CHILD_EXIT / STOP / RECONCILE 三事件全落
  * 本模块——对账边沿接线在 index.ts，决策表与 pid 身份判定单源 reconcile.ts）。
  *
- * 流程（api.md「挂点」表 registerCommand 行）：解析参数与守望对象 → 取凭据与 fetcher
- * 配置 → 构造入参帧 → detached spawn（标准输入管道 + watch.log 落 stdout/stderr）→
- * 写 watch.json running → 回执。退出边沿：读 result.json → 驱动状态机 CHILD_EXIT →
- * 投递 → 写终态。任何解析或启动失败都回执 error，零进程启动（G1）。
+ * 流程（api.md「挂点」表 registerCommand 行）：解析参数与守望对象 → 按注册表解析
+ * fetcher id 与凭据 → 构造入参帧（fetcherId + dataDir，api.md 入参帧契约）→ detached
+ * spawn（标准输入管道 + watch.log 落 stdout/stderr）→ 写 watch.json running → 回执。
+ * 退出边沿：读 result.json → 驱动状态机 CHILD_EXIT → 投递 → 写终态。任何解析或启动
+ * 失败都回执 error，零进程启动（G1）。
  *
  * ADR-0190 边界：本模块零定时器零轮询——等待全部在 CLI 子进程；扩展侧只挂事件边沿
  * （child exit）。子进程启动是扩展运行环境的已知例外（extension-conventions 运行环境
@@ -28,8 +29,9 @@ import type { RouteQuotaSnapshot } from '../router.ts'
 import { resolveQuotaWatchCliPath } from './cli-path.ts'
 import { displayProviderId, redactSecrets, safeEcho } from './display-text.ts'
 import { resolveWatchCredential, type CredentialLookupDeps } from './credential-chain.ts'
-import { buildFetcherConfigView, buildQuotaPresetView } from './fetcher-view.ts'
+import { buildQuotaPresetView } from './fetcher-view.ts'
 import { listWatchableProviderIds, readProviderInfoTable, resolveWatchFetcherId } from './fetcher-resolve.ts'
+import { buildWatchRegistry } from './watch-registry.ts'
 import { readProviderQuotaConfig, readProviderQuotaTable, type ProviderQuotaConfig } from './provider-quota-config.ts'
 import { resolveRouteWatchEndpoint } from './route-target.ts'
 import {
@@ -254,7 +256,8 @@ export interface FrameBuildInput { // oe-exempt:20261207:framework:帧装配输�
   startedAtMs: number
   untilMs: number | null
   quota: ProviderQuotaConfig
-  fetcherConfig: Record<string, unknown>
+  /** fetcher 在注册表里的 id（帧只带 id——「怎么查」由 CLI 按注册表解析，对比二选定）。 */
+  fetcherId: string
   credential: string
   authKind: WatchAuthKind
 }
@@ -270,7 +273,8 @@ export function buildWatchFrame(input: FrameBuildInput, dataDir: string | null =
     version: FRAME_VERSION,
     sessionId: input.sessionId,
     providerId: input.providerId,
-    fetcher: input.fetcherConfig as WatchFrame['fetcher'],
+    fetcherId: input.fetcherId,
+    dataDir,
     credential: input.credential,
     authKind: input.authKind,
     params: input.quota.params,
@@ -413,33 +417,34 @@ export class QuotaWatchService {
     if (!target.ok) return target
     const providerId = target.providerId
 
-    // provider quota 配置 + fetcher 解析（基线 ⊕ 远程覆盖；fetcher 未配置按 preset
-    // 自动匹配——QuotaService.getFetcherForProvider 同序；解析不出列可守望 provider）
+    // provider quota 配置 + fetcher 解析（注册表 = 纯基线 ⊕ 手写 ⊕ overlay；fetcher
+    // 未配置按 preset 自动匹配——QuotaService.getFetcherForProvider 同序；解析不出列
+    // 可守望 provider。手写 fetcher（opendesign）经同一注册表可守望，G4）
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? ''
     const quota = readProviderQuotaConfig(agentDir, providerId)
     if (quota === null || quota.enabled === false) {
       return this.noFetcherStage(providerId, dataDir, agentDir)
     }
-    const fetcherView = buildFetcherConfigView(dataDir)
+    const registry = buildWatchRegistry(dataDir, (message) => logger.warn(message))
     const fetcher = resolveWatchFetcherId({
       quota,
       providerId,
       providerInfo: readProviderInfoTable(agentDir)[providerId],
-      fetcherIds: new Set(fetcherView.keys()),
+      fetcherIds: new Set(registry.ids()),
       presets: buildQuotaPresetView(dataDir),
     })
     if (!fetcher.ok) {
       return this.noFetcherStage(providerId, dataDir, agentDir)
     }
-    const fetcherConfig = fetcherView.get(fetcher.fetcherId)
-    if (fetcherConfig === undefined) {
-      // 防御分支：resolveWatchFetcherId 已保证 id 在视图内，正常控制流不可达
+    const entry = registry.get(fetcher.fetcherId)
+    if (entry === null) {
+      // 防御分支：resolveWatchFetcherId 已保证 id 在注册表内，正常控制流不可达
       return this.noFetcherStage(providerId, dataDir, agentDir)
     }
 
-    // 凭据（对比三选定：扩展取凭据经管道下发，CLI 不碰凭据）
-    const auth = Array.isArray(fetcherConfig['auth']) ? (fetcherConfig['auth'] as WatchAuthKind[]) : []
-    const credential = await resolveWatchCredential(providerId, auth, quota, this.credentialDeps(input.ctx, dataDir))
+    // 凭据（对比三选定：扩展取凭据经管道下发，CLI 不碰凭据；auth 声明从注册表条目取
+    // ——手写与声明式同一来源，帧不再携带配置对象）
+    const credential = await resolveWatchCredential(providerId, entry.auth, quota, this.credentialDeps(input.ctx, dataDir))
     if (!credential.ok) {
       return { ok: false as const, receipt: receipt('error', `${redactSecrets(displayProviderId(providerId))} 无额度查询配置或无可用凭据。恢复动作：在 taiji 设置页为该 provider 配置额度查询后重试`) }
     }
@@ -453,7 +458,7 @@ export class QuotaWatchService {
     try {
       const launch = await resolveEngineNodeLaunch({ entryPath: cliPath, hostKind: hostKindOf('pi', process.env) })
       assertLaunchCommandAvailable(launch.command)
-      return { ok: true as const, providerId, quota, fetcherConfig, credential, launch, target: target.target, untilMs }
+      return { ok: true as const, providerId, quota, fetcherId: fetcher.fetcherId, credential, launch, target: target.target, untilMs }
     } catch (err) {
       return { ok: false as const, receipt: receipt('error', `找不到可用的 node 执行器。恢复动作：确认 PATH 上有 node，或使用 taiji 打包版（${toErrorMessage(err)}）`) }
     }
@@ -495,7 +500,7 @@ export class QuotaWatchService {
         startedAtMs,
         untilMs: prepared.untilMs,
         quota: prepared.quota,
-        fetcherConfig: prepared.fetcherConfig,
+        fetcherId: prepared.fetcherId,
         credential: prepared.credential.credential,
         authKind: prepared.credential.authKind,
       }, dataDir)
@@ -670,7 +675,7 @@ export class QuotaWatchService {
     const watchable = listWatchableProviderIds({
       quotaTable: readProviderQuotaTable(agentDir),
       providerInfoTable: readProviderInfoTable(agentDir),
-      fetcherIds: new Set(buildFetcherConfigView(dataDir).keys()),
+      fetcherIds: new Set(buildWatchRegistry(dataDir, (message) => logger.warn(message)).ids()),
       presets: buildQuotaPresetView(dataDir),
     })
     const listing = watchable.length > 0

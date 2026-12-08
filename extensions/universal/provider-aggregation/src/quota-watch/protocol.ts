@@ -70,23 +70,18 @@ export const WATCH_STATE_VERSION = WATCH_PROTOCOL_VERSION
 /** result.json 结构版本。 */
 export const WATCH_RESULT_VERSION = WATCH_PROTOCOL_VERSION
 
-// ── 声明式 fetcher 配置形状（CLI 只消费形状，guard 引擎侧单源；此处按需窄面） ──
-
-/** 入参帧携带的声明式 fetcher 配置（DeclarativeFetcherConfig 的结构窄面——CLI 原样
- * 交给引擎 runDeclarativeFetcher，本模块不校验其内部字段）。 */
-export interface FrameFetcherConfig { // oe-exempt:20261207:framework:taiji 远程配置域内形状跨进程窄面，单实现为设计终态
-  label: string
-  auth: readonly WatchAuthKind[]
-  credential: 'bearer' | 'raw' | 'cookie'
-  [key: string]: unknown
-}
-
-/** 守望 CLI 入参帧（api.md「守望 CLI 的参数契约」表；扩展经 stdin 首行 JSON 下发）。 */
+/** 守望 CLI 入参帧（api.md「守望 CLI 的入参帧」表；扩展经 stdin 首行 JSON 下发）。
+ * fetcherId + dataDir 形态（watch-registry 枝，design.md 对比二选定）：帧只带 id 与
+ * 数据根，「怎么查」由 CLI 读盘上同一份 overlay 过域 guard 后按 id 查注册表——
+ * 声明式与手写同一条查询路径；旧形态（fetcher 为配置对象）的帧被 guard 拒绝。 */
 export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约（扩展写侧 ↔ CLI 读侧共用），单实现为设计终态
   version: typeof FRAME_VERSION
   sessionId: string
   providerId: string
-  fetcher: FrameFetcherConfig
+  /** fetcher 在注册表里的 id（非空字符串；不在注册表 = 退出码 2 不写结果文件）。 */
+  fetcherId: string
+  /** taiji 数据根目录：CLI 用它定位 overlay 文件（与 runtime 读同一份）。 */
+  dataDir: string
   credential: string
   authKind: WatchAuthKind
   params?: Record<string, string>
@@ -110,21 +105,18 @@ function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly
   return checks.every(([key, check]) => check(obj[key]))
 }
 
-/** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。 */
+/** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。
+ * fetcherId / dataDir 必为非空字符串——缺任一、或仍是旧形态（fetcher 配置对象）的帧
+ * 一律拒绝（退出码 2，不写结果文件；W11 锁定）。 */
 const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
   ['sessionId', isNonEmptyString],
   ['providerId', isNonEmptyString],
+  ['fetcherId', isNonEmptyString],
+  ['dataDir', isNonEmptyString],
   ['stateDir', isNonEmptyString],
   ['credential', isNonEmptyString],
   ['authKind', (v) => typeof v === 'string'],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
-]
-
-/** fetcher 内层字段规格（frame guard）。 */
-const FRAME_FETCHER_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
-  ['label', (v) => typeof v === 'string'],
-  ['auth', Array.isArray],
-  ['credential', (v) => typeof v === 'string'],
 ]
 
 /** 逐字段入参帧 guard（畸形帧 = 退出码 2，不写结果文件）。 */
@@ -132,9 +124,7 @@ export function isWatchFrame(v: unknown): v is WatchFrame {
   if (typeof v !== 'object' || v === null) return false
   const f = v as Record<string, unknown>
   if (f['version'] !== FRAME_VERSION) return false
-  if (!fieldsPass(f, FRAME_FIELD_CHECKS)) return false
-  if (typeof f['fetcher'] !== 'object' || f['fetcher'] === null) return false
-  return fieldsPass(f['fetcher'] as Record<string, unknown>, FRAME_FETCHER_FIELD_CHECKS)
+  return fieldsPass(f, FRAME_FIELD_CHECKS)
 }
 
 // ── 结果文件（result.json；唯一写方 = CLI） ──────────────────────────────

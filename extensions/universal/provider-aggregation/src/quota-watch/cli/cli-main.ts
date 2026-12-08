@@ -1,34 +1,40 @@
 #!/usr/bin/env node
 /**
- * 守望 CLI 入口（G7：并入 taiji 仓，构建期直接 import 能力层包的声明式引擎内核，
- * 消灭对 quota-wait 技能目录副本的依赖）。
+ * 守望 CLI 入口（G7：并入 taiji 仓，构建期直接 import 能力层包；G4：按入参帧的
+ * fetcherId 查注册表取实现——声明式与手写同一条查询路径，代码里没有「只认声明式」
+ * 的分支）。
  *
  * 进程形态：由 provider-aggregation 扩展 detached spawn 的独立 node 进程（打包态经
  * 注入执行器 + ELECTRON_RUN_AS_NODE）；唯一消费形态 = bundle-extensions.mjs 预构建的
  * 单文件 JS 产物（staged 包根 quota-watch-cli.js），TS 源码不是运行形态。stdin 首行
- * JSON = 入参帧（api.md「守望 CLI 的参数契约」），读到帧后标准输入保持打开——流结束
+ * JSON = 入参帧（api.md「守望 CLI 的入参帧」），读到帧后标准输入保持打开——流结束
  * 即宿主已退出，转入无宿主收尾（G11：守到 min(预计重置点+buffer, until) 退出留结果，
  * 投递责任转交会话对账）。stdout/stderr 由扩展追加到 watch.log。
+ *
+ * 注册表自建（对比二选定）：启动时经 watch-registry 单源读帧里 dataDir 指向的
+ * overlay 文件（与 runtime 同一份、过同一个域 guard），调能力层同一个纯函数
+ * buildQuotaFetcherRegistry 构建注册表，按 fetcherId 取实现；overlay 三种畸形回退
+ * 纯基线并 stderr 告警，fetcherId 不在注册表 = 帧不可执行（退出码 2，不写结果文件）。
  *
  * 轮询循环在本进程内（ADR-0190 白名单外的定时器禁令只约束扩展进程；CLI 独立进程的
  * 等待循环是守望语义本体）。恢复信号 = 相对上一轮「额度变多」（pct-drop / used-drop /
  * reset-jump，zcode 参照实现同判据）；到点退出 = 显式截止或缺省窗口重置 + 缓冲。
  *
  * 退出码（api.md）：0 正常（recovered / deadline / terminated）；2 入参帧非法或读不到
- * （不写结果文件）；3 首查失败；4 连续查询失败达到上限；5 无 5 小时窗口数据。
+ * （含 fetcherId 不在注册表；不写结果文件）；3 首查失败；4 连续查询失败达到上限；
+ * 5 无 5 小时窗口数据。
  */
 
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// 构建期 import 能力层包引擎内核（bundle-extensions.mjs 单文件构建全量 inline；TS 源码
+// 构建期 import 能力层包（bundle-extensions.mjs 单文件构建全量 inline；TS 源码
 // 形态仅供类型检查，运行形态恒为预构建产物）。跨树消费必须走包名 import（devDependencies
 // 声明 @taiji/quota-fetchers workspace 链接解析；eslint 禁生产码相对路径跳出包根同守），
 // 禁相对路径指源；能力层包零 runtime 依赖，pi 子树准入纯度由 C-ext-31 产物补扫 + 守望
 // 静态扫描 cli-package-import 模式同守。
-import { isDeclarativeFetcherConfig, runDeclarativeFetcher } from '@taiji/quota-fetchers'
-import { setQuotaEngineWarnSink } from '@taiji/quota-fetchers'
+import { setQuotaEngineWarnSink, type ProviderQuotaFetcher } from '@taiji/quota-fetchers'
 
 import {
   CLI_EXIT_BAD_FRAME,
@@ -57,6 +63,7 @@ import {
   QUOTA_WATCH_POLL_INTERVAL_MS,
   QUOTA_WATCH_RESET_BUFFER_MS,
 } from '../quota-watch-constants.ts'
+import { buildWatchRegistry } from '../watch-registry.ts'
 
 // 引擎内核 warn 出口 → stderr（watch.log 落盘通道；runtime 进程在组合根接 logger）
 setQuotaEngineWarnSink((message, details) => {
@@ -148,15 +155,11 @@ function writeResult(stateDir: string, result: WatchResultFile): void {
 /** 单次额度查询；成功返回 5h 快照与原始数据，失败返回引擎 reason。 */
 async function queryOnce(
   frame: WatchFrame,
+  entry: ProviderQuotaFetcher,
 ): Promise<{ ok: true; snapshot: FiveHourSnapshot; wins: readonly unknown[] } | { ok: false; reason: WatchFetchFailureReason }> {
-  // 帧契约只验 label/auth/credential 三项（isWatchFrame），声明式配置的完整形态在此处
-  // 经引擎 guard 过闸——wire 漂移 fail-visible 归 parse，绝不带畸形配置发请求。
-  if (!isDeclarativeFetcherConfig(frame.fetcher)) return { ok: false, reason: 'parse' }
-  const outcome = await runDeclarativeFetcher(
-    frame.fetcher,
-    frame.credential,
-    { quotaParams: frame.params },
-  )
+  // 实现来自注册表条目（声明式经引擎封装、手写为原生实现），配置在入表前已各自过闸
+  // （基线包加载时校验、overlay 过域 guard）——此处凭据与参数按 fetchQuota 契约直传。
+  const outcome = await entry.fetchQuota(frame.credential, frame.authKind, { quotaParams: frame.params })
   if (!outcome.ok) return { ok: false, reason: outcome.reason }
   // QuotaWindow 与 WatchWindowView 结构同形——此处直传即静态校验，结构漂移在 tsc 红
   return { ok: true, snapshot: fiveHourSnapshotOf(outcome.data.wins), wins: outcome.data.wins }
@@ -296,12 +299,13 @@ function finishDeadline(
 /** 首查（终止优先语义 + 两类失败出口都在本段收口；成功返回快照与原始 wins）。 */
 async function runFirstQuery(
   frame: WatchFrame,
+  entry: ProviderQuotaFetcher,
   pid: number,
   startedAtMs: number,
   isTerminated: () => boolean,
 ): Promise<{ snapshot: FiveHourSnapshot; wins: readonly unknown[] }> {
   try {
-    const outcome = await queryOnce(frame)
+    const outcome = await queryOnce(frame, entry)
     if (!outcome.ok) {
       // 首查在途收到 stop：终止语义优先于失败语义（扩展侧 STOP 已落终态，不再收失败消息）
       if (isTerminated()) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
@@ -328,6 +332,7 @@ async function awaitNextWake(
 /** 轮询循环共享的不可变装配（变量态 baseline/lastQuery/failures/rounds 留在 pollLoop 内）。 */
 interface PollLoopContext {
   frame: WatchFrame
+  entry: ProviderQuotaFetcher
   pid: number
   startedAtMs: number
   expectedResetAt: string | null
@@ -359,7 +364,7 @@ async function runPollStep(
   const finishTerminatedNow = (snapshot: FiveHourSnapshot): never =>
     finishTerminated(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, snapshot, rounds)
   try {
-    const outcome = await queryOnce(ctx.frame)
+    const outcome = await queryOnce(ctx.frame, ctx.entry)
     if (!outcome.ok) throw new Error(outcome.reason)
     const cur = outcome.snapshot
     // SIGTERM 落在查询在途（card-01-1）：响应返回后先复查终止标志，不再执行
@@ -431,6 +436,18 @@ async function main(): Promise<void> {
     process.stderr.write('[quota-watch] invalid or unreadable frame (exit 2)\n')
     process.exit(CLI_EXIT_BAD_FRAME)
   }
+  // 注册表自建（对比二选定）：读帧里 dataDir 的 overlay（与 runtime 同一份文件、
+  // 过同一个域 guard），调能力层同一个纯函数构建；overlay 畸形回退纯基线并 stderr
+  // 告警（watch-registry 读侧出口注入）。fetcherId 不在注册表 = 帧不可执行：退出码 2
+  // 且不写结果文件，stderr 写明 id（api.md 启动序列「取实现」行）。
+  const registry = buildWatchRegistry(frame.dataDir, (message) => {
+    process.stderr.write(`[quota-watch] ${message}\n`)
+  })
+  const entry = registry.get(frame.fetcherId)
+  if (entry === null) {
+    process.stderr.write(`[quota-watch] fetcherId not in registry: ${frame.fetcherId} (exit 2)\n`)
+    process.exit(CLI_EXIT_BAD_FRAME)
+  }
   // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
   // 直跑（探针/无帧字段）回落 CLI 启动时刻。
   const startedAtMs = typeof frame.startedAtMs === 'number' ? frame.startedAtMs : Date.now()
@@ -466,7 +483,7 @@ async function main(): Promise<void> {
   const isTerminated = () => terminated
 
   // 首查
-  const first = await runFirstQuery(frame, pid, startedAtMs, isTerminated)
+  const first = await runFirstQuery(frame, entry, pid, startedAtMs, isTerminated)
 
   // 首查在途收到 stop：终止优先于 no-window / 到点判定（此时 lastQuery 尚未产生）
   if (terminated) finishTerminated(frame, pid, startedAtMs, null, first.snapshot, null, 0)
@@ -493,6 +510,7 @@ async function main(): Promise<void> {
 
   await pollLoop({
     frame,
+    entry,
     pid,
     startedAtMs,
     expectedResetAt,
