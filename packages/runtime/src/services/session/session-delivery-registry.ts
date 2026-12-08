@@ -955,6 +955,12 @@ export function createSessionDeliveryRegistry(
    * reject-other / full-reset 统一停止），本文件三处收回写方（:895 busy 拒收、:1022 真失败
    * settleDispatching、:1026 handled 回落）与其余文件写方构造性覆盖。
    */
+  /** [M4] 会话占用态空闲判定（markDispatchingIfIdle 与顺序捕获队头置位的同源判定）。 */
+  function occupancyIdle(sessionId: string): boolean {
+    const view = viewOf(sessionId)
+    return (view?.occupancy?.turn ?? 'idle') === 'idle'
+  }
+
   function markDispatchingIfIdle(sessionId: string): void {
     const view = viewOf(sessionId)
     if (view && (view.occupancy?.turn ?? 'idle') === 'idle') {
@@ -1043,17 +1049,28 @@ export function createSessionDeliveryRegistry(
     //（宁缺毋错，不猜 cwd）
     const injection = await injector.inject(client, text, deps.getSession(sessionId)?.cwd)
     if (entryId !== undefined) userKeyRegistry.update(sessionId, entryId, injection.text)
+    // [M4] 顺序捕获队头（判定与 markDispatchingIfIdle 同源；transition 前读 idle——置位后
+    // occupancy 进 dispatching，idle 判定须先于它）。busy/steer 不置位 = 退回摘要匹配现状。
+    const idleAtPrompt = occupancyIdle(sessionId)
     markDispatchingIfIdle(sessionId)
+    if (entryId !== undefined && idleAtPrompt) userKeyRegistry.beginPrompt(sessionId, entryId)
     let disposition: InputDisposition | undefined
     try {
       disposition = await promptAwaitingCompaction(sessionId, state, client, injection.text, opts)
     } catch (e) {
       if (entryId !== undefined) userKeyRegistry.remove(sessionId, entryId)
+      if (entryId !== undefined) userKeyRegistry.endPrompt(sessionId, entryId) // [M4]
       settleDispatching(sessionId, 'reject-other')
       throw e
     }
     settleAcceptedEntry(sessionId, state, handle, entryId, disposition)
-    if (disposition === 'handled') settleDispatching(sessionId, 'idle')
+    if (disposition === 'handled') {
+      // [M4] handled 终局（命令接管，永无 message_end 回执）：登记与顺序捕获队头一并回收
+      // （抛错臂 remove 为既有先例）——防幽灵队头在后续 message_end 上误捕获。
+      if (entryId !== undefined) userKeyRegistry.remove(sessionId, entryId)
+      if (entryId !== undefined) userKeyRegistry.endPrompt(sessionId, entryId)
+      settleDispatching(sessionId, 'idle')
+    }
     publishSkillNotices(deps.getMessageBus(), sessionId, text, injection.notices, deps.getWatermark?.(sessionId), entryId)
     // [occupancy 置位退役] 记账-only（dispatching 置位归 prompt 发起前的 markDispatchingIfIdle，
     // 竞态根因见 markSessionActive 注释——handled 终局回落语义由上方 settleDispatching 承担）

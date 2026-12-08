@@ -61,3 +61,48 @@ describe('UserKeyRegistry', () => {
     expect(keys.take(SID, 'first question')).toBe(A)
   })
 })
+
+describe('[M4] 顺序捕获（/skill: 展开改写的顺序解）', () => {
+  const C = 'u-33333333-3333-4333-8333-333333333333'
+  const REGISTERED = '/skill:1 整理这个目录'
+  const EXPANDED = [{ type: 'text', text: '<skill name="1" location="/abs/SKILL.md">\n整理这个目录\n</skill>' }]
+
+  it('顺序捕获命中：两级摘要未命中且队头已置位 → 弹出队头；同 clientUuid 队列登记一并移除', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(SID, REGISTERED, C)
+    keys.beginPrompt(SID, C)
+    // pi 落盘展开文本：摘要与前缀两级必失配（PS-24/PS-27）→ 第三级按序捕获
+    expect(keys.take(SID, EXPANDED)).toBe(C)
+    // 队列登记同步弹出：同摘要的后续 message_end 不再误命中（另一条真重复消息按现状走）
+    keys.register(SID, REGISTERED, A)
+    expect(keys.take(SID, REGISTERED)).toBe(A)
+    expect(keys.take(SID, REGISTERED)).toBeUndefined()
+  })
+
+  it('队头未置位（busy/steer 退回现状）：不捕获，返回 undefined', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(SID, REGISTERED, C)
+    // 未 beginPrompt 直接消费展开文本 → 摘要两级未命中且无队头
+    expect(keys.take(SID, EXPANDED)).toBeUndefined()
+    // beginPrompt 后被别的会话消费不串号
+    keys.beginPrompt(SID, C)
+    expect(keys.take('session-b', EXPANDED)).toBeUndefined()
+    expect(keys.take(SID, EXPANDED)).toBe(C)
+  })
+
+  it('endPrompt（受理抛错 / handled 终局）后不捕获；clear 同点回收', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(SID, REGISTERED, C)
+    keys.beginPrompt(SID, C)
+    keys.endPrompt(SID, C)
+    expect(keys.take(SID, EXPANDED)).toBeUndefined()
+    // 非 当前队头的 endPrompt no-op
+    keys.beginPrompt(SID, C)
+    keys.endPrompt(SID, A)
+    expect(keys.take(SID, EXPANDED)).toBe(C)
+    // clear 清空队头
+    keys.beginPrompt(SID, C)
+    keys.clear(SID)
+    expect(keys.take(SID, EXPANDED)).toBeUndefined()
+  })
+})

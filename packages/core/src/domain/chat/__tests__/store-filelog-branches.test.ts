@@ -612,6 +612,47 @@ describe('模型切换行基线透传（M3 lastModel）', () => {
   })
 })
 
+describe('登记文本 ≠ 落盘文本的 /skill: 形态单气泡（M4 顺序捕获的 core 收口面）', () => {
+  const skillUserEntry = (id: string, text: string): Record<string, unknown> => ({
+    type: 'message', id, parentId: null, timestamp: 't',
+    message: { role: 'user', content: [{ type: 'text', text }], timestamp: 5 },
+  })
+
+  it('乐观 /skill: 登记 → 展开文本 message_end 同 key 替换 → 确认后恰单份（文本与 reload 一致）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 乐观气泡 = 登记文本（/skill: 命令原文）
+    store.appendUser(SID, [{ type: 'text', text: '/skill:1 整理这个目录' }], 'u-skill-1')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-skill-1')).toHaveLength(1)
+    // runtime 顺序捕获命中 → message_end{user} 带同 key，entry = pi 展开文本（≠ 登记文本）
+    // 规则 3 同 key：待确认体替换为落盘权威文本 + 解除乐观态（M2/m3 后按 key 身份收口，
+    // 无内容签名去重——文本失配不产生第二份）
+    record(store, 'message.message_end', {
+      key: 'u-skill-1',
+      entry: skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'),
+    })
+    const expandedPending = store.getMessages(SID).filter((m) => m.id === 'u-skill-1')
+    expect(expandedPending).toHaveLength(1)
+    // reducer 把 <skill> 体转成 skill segment（chip 形态，与 reload 同派生）
+    expect(JSON.stringify(expandedPending[0]?.content)).toContain('"type":"skill"')
+    // 确认（规则 2，带 key）：持久层单份，登记收口
+    record(store, 'message.entry_appended', {
+      ordinal: 2, entryId: 'e-skill', key: 'u-skill-1',
+      entry: skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'),
+    })
+    const confirmed = store.getMessages(SID).filter((m) => m.id === 'u-skill-1')
+    expect(confirmed).toHaveLength(1)
+    expect(JSON.stringify(confirmed[0]?.content)).toContain('"type":"skill"')
+    // 同 instance 快照（服务端已含确认行）不再出现第二份
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), { ...skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'), id: 'u-skill-1', ordinal: 2, piEntryId: 'e-skill' } as unknown as Message],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-skill-1')).toHaveLength(1)
+  })
+})
+
 describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({

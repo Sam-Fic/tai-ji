@@ -47,6 +47,27 @@ function digestOf(normalized: string): string {
 /** Per-session FIFO of delivery clientUuid values keyed by marker-stripped content digest. */
 export class UserKeyRegistry {
   private readonly queues = new Map<string, PendingUserKey[]>()
+  /**
+   * [M4] 顺序捕获队头（per-session clientUuid）：空闲投递（occupancy idle）的 prompt 发起
+   * 前置位（session-delivery-registry deliverOne 门控，busy/steer 不置位）；受理抛错或
+   * handled 终局（永无 message_end 回执的终局族）回收。内核串行投递保证空闲 prompt 之后
+   * 首条 user message_end 归属本条——pi `/skill:` 展开改写（PS-24/PS-27）使登记摘要与
+   * 落盘文本两侧必然失配，摘要/前缀两级都不命中时按序捕获。
+   */
+  private readonly promptHeads = new Map<string, string>()
+
+  /**
+   * [M4] 顺序捕获队头置位（deliverOne 调 prompt 前、仅会话占用态空闲时调用——判定与
+   * markDispatchingIfIdle 同源）。幂等覆盖（同 session 串行投递下旧队头必已被 end/消费）。
+   */
+  beginPrompt(sessionId: string, clientUuid: string): void {
+    this.promptHeads.set(sessionId, clientUuid)
+  }
+
+  /** [M4] 顺序捕获队头回收（受理抛错 / handled 终局）。非当前队头 no-op。 */
+  endPrompt(sessionId: string, clientUuid: string): void {
+    if (this.promptHeads.get(sessionId) === clientUuid) this.promptHeads.delete(sessionId)
+  }
 
   register(sessionId: string, content: unknown, clientUuid: string | undefined): void {
     if (clientUuid === undefined || !clientUuid.startsWith('u-')) return
@@ -69,7 +90,17 @@ export class UserKeyRegistry {
     if (index < 0) {
       index = queue.findIndex((item) => item.text !== '' && normalized.startsWith(item.text)) // PRUNE-C8-2-PREFIX-FALLBACK
     }
-    if (index < 0) return undefined
+    if (index < 0) {
+      // [M4] 第三级顺序捕获：两级摘要匹配都未命中且队头已置位（空闲投递的 prompt 在途）→
+      // 按序弹出返回。`/skill:` 展开改写（PS-24/PS-27）后落盘文本与登记文本两侧必然失配，
+      // 摘要无解；内核串行投递保证空闲 prompt 之后首条 user message_end 归属本条。
+      // 忙时（steer/queued 排队后乱序消费）队头未置位 → undefined，退回 `m-<uuid>`（现状）。
+      const head = this.promptHeads.get(sessionId)
+      if (head === undefined) return undefined
+      this.promptHeads.delete(sessionId)
+      this.remove(sessionId, head) // 同 clientUuid 的队列登记一并弹出（防其摘要/前缀在后续 message_end 上误命中）
+      return head
+    }
     const [item] = queue.splice(index, 1)
     if (queue.length === 0) this.queues.delete(sessionId)
     return item?.clientUuid
@@ -90,6 +121,7 @@ export class UserKeyRegistry {
 
   clear(sessionId: string): void {
     this.queues.delete(sessionId)
+    this.promptHeads.delete(sessionId)
   }
 }
 
