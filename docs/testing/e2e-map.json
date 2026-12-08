@@ -152,6 +152,10 @@
           "ref": "e2e/visual/composer.spec.ts"
         },
         {
+          "kind": "spec",
+          "ref": "e2e/visual/hidden-animation-pause.spec.ts"
+        },
+        {
           "kind": "harness",
           "ref": "e2e/visual/fixtures/visual-server.ts"
         },
