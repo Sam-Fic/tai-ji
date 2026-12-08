@@ -128,8 +128,8 @@ async function assertSettingsCards(r2, ctx, ev) {
   await ui2.screenshot('t2-identity-legacy-cards')
 }
 
-/** 命令通道：旧客户端载荷（携带 name 别名）直调 create RPC。 */
-async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededEntries) {
+/** 命令通道 create RPC：旧客户端载荷（携带 name 别名）直调，断言 reply 并返回。 */
+async function createViaLegacyPayload(protocol, ev) {
   const created = await protocol.call(
     'config.providerInstances.create',
     { instanceOf: BASE, apiKey: CREATE_KEY, name: LEGACY_NAME },
@@ -141,8 +141,11 @@ async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededE
     expected: `providerId='${BASE}-4'`,
     actual: String(created.providerId),
   })
+  return created
+}
 
-  const reply = await getProviders(protocol)
+/** B(命令通道)：anthropic-4 行 name 兼容读派生展示。 */
+function assertRow4Derived(reply, ev) {
   const row4 = providerRow(reply, `${BASE}-4`)
   ev.assert('B(命令通道): anthropic-4 行 name = Anthropic-4（落盘别名 = 模板名 → 兼容读派生展示）',
     row4?.kind === 'instance' && row4?.name === 'Anthropic-4', {
@@ -150,6 +153,10 @@ async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededE
       expected: "kind='instance' name='Anthropic-4'",
       actual: `kind=${String(row4?.kind)} name=${JSON.stringify(row4?.name)}`,
     })
+}
+
+/** B(命令通道)：前三条 name 仍派生（别名读不影响新行判定）。 */
+function assertPriorNamesStable(reply, ev) {
   ev.assert('B(命令通道): 前三条 name 仍派生（别名读不影响新行判定）',
     providerRow(reply, BASE)?.name === 'Anthropic'
       && providerRow(reply, `${BASE}-2`)?.name === 'Anthropic-2'
@@ -158,23 +165,35 @@ async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededE
       expected: "Anthropic / Anthropic-2 / Anthropic-3",
       actual: `${JSON.stringify(providerRow(reply, BASE)?.name)} / ${JSON.stringify(providerRow(reply, `${BASE}-2`)?.name)} / ${JSON.stringify(providerRow(reply, `${BASE}-3`)?.name)}`,
     })
+}
 
+/** C(命令通道)：实例文件恰 4 条，前三条与预置逐字段相等（读路径之外的唯一写 = 本次 create）；返回落盘全量。 */
+function assertStoredAfterCreate(dataDir, ev, seededEntries) {
   const stored = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
   const proj = (i) => JSON.stringify({ id: i?.id, instanceOf: i?.instanceOf, apiKey: i?.apiKey, name: i?.name })
-  const e4 = stored.find((i) => i.id === `${BASE}-4`)
+  const prefixMatches = IDS.every((id, idx) => proj(stored[idx]) === proj(seededEntries[idx]))
   ev.assert('C(命令通道): 实例文件恰 4 条，前三条与预置逐字段相等（读路径之外的唯一写 = 本次 create）',
-    stored.length === 4 && IDS.every((id, idx) => proj(stored[idx]) === proj(seededEntries[idx])), {
+    stored.length === 4 && prefixMatches, {
       channel: 'C',
       expected: `4 条；前三条 = 预置（含 name='${LEGACY_NAME}' 原样）`,
-      actual: `length=${stored.length} match=${IDS.every((id, idx) => proj(stored[idx]) === proj(seededEntries[idx]))}`,
+      actual: `length=${stored.length} match=${prefixMatches}`,
     })
+  return stored
+}
+
+/** C(命令通道)：anthropic-4 落盘条目 = RPC 携带载荷原样（别名保留，K2 在读侧接管）。 */
+function assertCreatedEntry(stored, ev) {
+  const e4 = stored.find((i) => i.id === `${BASE}-4`)
   ev.assert("C(命令通道): anthropic-4 落盘条目 name = 'Anthropic'（RPC 携带的别名原样保留——K2 在读侧接管）",
     e4?.instanceOf === BASE && e4?.apiKey === CREATE_KEY && e4?.name === LEGACY_NAME, {
       channel: 'C',
       expected: `instanceOf='${BASE}' apiKey='${CREATE_KEY}' name='${LEGACY_NAME}'`,
       actual: `instanceOf=${String(e4?.instanceOf)} apiKey=${String(e4?.apiKey)} name=${JSON.stringify(e4?.name)}`,
     })
+}
 
+/** C(命令通道)：scopedModels 与基线相等（实例创建链不触 providers.json，G6）。 */
+function assertScopedUnchanged(dataDir, ev, scopedBefore) {
   const scopedAfter = scopedOf(dataDir)
   ev.assert('C(命令通道): scopedModels 与基线相等（实例创建链不触 providers.json，G6）',
     scopedEqual(scopedBefore, scopedAfter), {
@@ -182,6 +201,17 @@ async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededE
       expected: `与基线相等（${scopedBefore === null ? '文件不存在' : `${scopedBefore.length} 条`}）`,
       actual: `前=${scopedBefore === null ? 'absent' : JSON.stringify(scopedBefore)} 后=${scopedAfter === null ? 'absent' : JSON.stringify(scopedAfter)}`,
     })
+}
+
+/** 命令通道：旧客户端载荷（携带 name 别名）直调 create RPC，断言派生 / 落盘 / scoped 全链。 */
+async function assertCommandChannel(protocol, ev, dataDir, scopedBefore, seededEntries) {
+  await createViaLegacyPayload(protocol, ev)
+  const reply = await getProviders(protocol)
+  assertRow4Derived(reply, ev)
+  assertPriorNamesStable(reply, ev)
+  const stored = assertStoredAfterCreate(dataDir, ev, seededEntries)
+  assertCreatedEntry(stored, ev)
+  assertScopedUnchanged(dataDir, ev, scopedBefore)
 }
 
 export async function run(ctx) {

@@ -114,10 +114,11 @@ function setMessage(reply, ev, step) {
 }
 
 /**
- * 段 1 / 段 3 共用的定义行断言：kind=catalog、未配置、禁用。
+ * 段 1 / 段 3 共用的定义行断言拆成两块：三态态（kind/apiKeySet/enabled）与模板投影（名 + 模型集）。
+ * 原单函数两块合写圈复杂度超门禁（17>15），判据一字不变，只拆函数。
  * `label` 用于区分两个段位的断言文本（同一判据，两处执行）。
  */
-function assertDefinitionRow(reply, ev, label) {
+function assertDefinitionRowState(reply, ev, label) {
   const row = providerRow(reply, BASE)
   ev.assert(
     `B(${label}): ${BASE} 行 kind=catalog、apiKeySet=false、enabled=false（定义行常驻未配置态）`,
@@ -128,6 +129,10 @@ function assertDefinitionRow(reply, ev, label) {
       actual: `kind=${String(row?.kind)} apiKeySet=${String(row?.apiKeySet)} enabled=${String(row?.enabled)} status=${String(row?.status)}`,
     },
   )
+}
+
+function assertDefinitionRowTemplate(reply, ev, label) {
+  const row = providerRow(reply, BASE)
   ev.assert(
     `B(${label}): ${BASE} 定义行携带快照模板名与模板模型集（行可预览，只是未配置不可选）`,
     row?.name === TEMPLATE_NAME && Array.isArray(row?.models) && row.models.length === SNAPSHOT.models.length,
@@ -137,7 +142,12 @@ function assertDefinitionRow(reply, ev, label) {
       actual: `name=${JSON.stringify(row?.name)} models=${Array.isArray(row?.models) ? row.models.length : 'missing'}`,
     },
   )
-  return row
+}
+
+function assertDefinitionRow(reply, ev, label) {
+  assertDefinitionRowState(reply, ev, label)
+  assertDefinitionRowTemplate(reply, ev, label)
+  return providerRow(reply, BASE)
 }
 
 /** model.list 中某 provider 的模型集（判定每轮现查，无固定 sleep）。 */
@@ -146,16 +156,8 @@ async function modelIdsOf(protocol, providerId) {
   return { reply: ml, ids: modelIdsByProvider(ml).get(providerId) ?? [] }
 }
 
-export async function run(ctx) {
-  const { protocol, ev, dataDir, log } = ctx
-  const gotchas = [
-    '段间重装配用 page.reload()（WS 重连 → sendInitialState 现读盘），不裸重启实例：faux 装配的 models.json 条目无 baseUrl，裸重启不带 faux env 时 pi 拒载，r2 内 session.create 必挂（picker-key 枝 2026-12-07 实测）',
-    '首实例删除走 RPC（删除链 UI 分支是 catalog 型确认弹窗，本 case 判据在读侧三态，免弹窗编排）',
-    '附加段判据取快照 taijiExtra 标记（前置断言）：快照若不含该 provider，本 case 前提不成立（应改用快照内实际附加段 id）',
-    'prelude 的 hasCredential / apiKeySet 判定看 auth.json ∪ models.json ∪ 实例三源：全新数据目录三源皆空 → false',
-  ]
-
-  // ── 前置：快照确实含 opendesign 且标记为附加段（case 成立条件） ──
+/** 前置断言：快照确实含 opendesign 且标记为附加段 + 全新装配基线（case 成立条件）。 */
+function assertPrelude(ev, dataDir) {
   ev.assert(
     `前置：快照含 ${BASE} 且 taijiExtra=true（定义行判据的成立条件）`,
     SNAPSHOT.taijiExtra && SNAPSHOT.models.length > 0,
@@ -171,8 +173,39 @@ export async function run(ctx) {
     expected: '文件不存在',
     actual: readRaw(instancesFilePath(dataDir)) === null ? '不存在' : '存在',
   })
+}
 
-  // ══ 段 1（常驻）：定义行在、模型不在 ══
+/** A(段 1)：引导卡计数不把定义行模板模型算「已接入」（F1 实机锚：faux 演员渠道是
+ *  已接入渠道，引导卡渲染且计数 = faux 模型数；定义行 enabled=false 的 14 个模板
+ *  模型不计入。组件单测同族判据在 ProviderPage.test 引导卡 F1 用例）。 */
+async function assertGuideCardCounts(ctx) {
+  const { protocol, ev, ui, instance } = ctx
+  const fauxModelCount = (await modelIdsOf(protocol, 'faux')).ids.length
+  const opened1 = await openSettingsProviderPage(ui, 'testid=provider-list-header')
+  ev.assert('A(段 1): 设置页 provider 页打开（引导卡断言前置）', opened1, {
+    channel: 'A',
+    expected: 'settings-nav-provider + provider-list-header 可见',
+    actual: opened1 ? '可见' : '导航失败（3 次重试后）',
+  })
+  const guideShown = await waitForVisible(ui, 'testid=provider-route-guide', { timeoutMs: 5_000 })
+  const pageA1 = await instance.page()
+  const guideText = guideShown
+    ? (await pageA1.locator('[data-testid="provider-route-guide"]').innerText()).replace(/\s+/g, ' ')
+    : ''
+  ev.assert(
+    `A(段 1): 引导卡计数只含已接入渠道（faux ${fauxModelCount} 个；定义行 ${SNAPSHOT.models.length} 个模板模型不算，F1）`,
+    guideShown && guideText.includes(`${fauxModelCount} 个模型已接入`) && !guideText.includes(`${fauxModelCount + SNAPSHOT.models.length} 个模型已接入`),
+    {
+      channel: 'A',
+      expected: `contains '${fauxModelCount} 个模型已接入' and not '${fauxModelCount + SNAPSHOT.models.length} 个模型已接入'`,
+      actual: guideShown ? JSON.stringify(guideText).slice(0, 200) : '引导卡未渲染',
+    },
+  )
+}
+
+/** 段 1（常驻）：定义行在、模型不在；返回 scopedModels 基线（G6 三段记账的对照起点）。 */
+async function seg1ResidentDefinition(ctx) {
+  const { protocol, ev, dataDir } = ctx
   const reply1 = await getProviders(protocol)
   setMessage(reply1, ev, 'config.getProviders.seg1')
   assertDefinitionRow(reply1, ev, '段 1')
@@ -188,34 +221,15 @@ export async function run(ctx) {
       actual: `ids=[${ml1.ids.slice(0, 6).join(',')}${ml1.ids.length > 6 ? ',…' : ''}] count=${ml1.ids.length}`,
     },
   )
-  const scopedBaseline = scopedOf(dataDir)
 
-  // ── A(段 1)：引导卡计数不把定义行模板模型算「已接入」（F1 实机锚：faux 演员渠道是
-  //    已接入渠道，引导卡渲染且计数 = faux 模型数；定义行 enabled=false 的 14 个模板
-  //    模型不计入。组件单测同族判据在 ProviderPage.test 引导卡 F1 用例）──
-  const fauxModelCount = (await modelIdsOf(protocol, 'faux')).ids.length
-  const opened1 = await openSettingsProviderPage(ctx.ui, 'testid=provider-list-header')
-  ev.assert('A(段 1): 设置页 provider 页打开（引导卡断言前置）', opened1, {
-    channel: 'A',
-    expected: 'settings-nav-provider + provider-list-header 可见',
-    actual: opened1 ? '可见' : '导航失败（3 次重试后）',
-  })
-  const guideShown = await waitForVisible(ctx.ui, 'testid=provider-route-guide', { timeoutMs: 5_000 })
-  const pageA1 = await ctx.instance.page()
-  const guideText = guideShown
-    ? (await pageA1.locator('[data-testid="provider-route-guide"]').innerText()).replace(/\s+/g, ' ')
-    : ''
-  ev.assert(
-    `A(段 1): 引导卡计数只含已接入渠道（faux ${fauxModelCount} 个；定义行 ${SNAPSHOT.models.length} 个模板模型不算，F1）`,
-    guideShown && guideText.includes(`${fauxModelCount} 个模型已接入`) && !guideText.includes(`${fauxModelCount + SNAPSHOT.models.length} 个模型已接入`),
-    {
-      channel: 'A',
-      expected: `contains '${fauxModelCount} 个模型已接入' and not '${fauxModelCount + SNAPSHOT.models.length} 个模型已接入'`,
-      actual: guideShown ? JSON.stringify(guideText).slice(0, 200) : '引导卡未渲染',
-    },
-  )
+  await assertGuideCardCounts(ctx)
+  return scopedOf(dataDir)
+}
 
-  // ══ 段 2（抑制）：预置首实例 + 后缀实例 → 重装配 → 定义行消失 ══
+/** 段 2（抑制）：预置首实例 + 后缀实例 → page.reload() 重装配 → 定义行消失、三行 kind=instance。
+ *  返回页面句柄（段 3 设置页断言复用同一页面，页内数据已由 reload 后的初始状态推送更新）。 */
+async function seg2SuppressCatalog(ctx) {
+  const { protocol, ev, dataDir, ui, instance } = ctx
   seedInstancesFile(
     dataDir,
     [BASE, SUFFIX_2, SUFFIX_3].map((id) => ({ id, instanceOf: BASE, apiKey: KEYS[id], name: '' })),
@@ -226,9 +240,9 @@ export async function run(ctx) {
   addEnabledPatterns(dataDir, [BASE, SUFFIX_2, SUFFIX_3].map((id) => `${id}/*`))
   ev.step({ step: 'seed.instances', channel: 'C', exitCode: 0, stats: { ids: [BASE, SUFFIX_2, SUFFIX_3].join(',') } })
 
-  const page = await ctx.instance.page()
+  const page = await instance.page()
   await page.reload()
-  await ctx.ui.expectVisible('testid=sidebar-settings', { timeoutMs: 30_000 })
+  await ui.expectVisible('testid=sidebar-settings', { timeoutMs: 30_000 })
 
   const reply2 = await getProviders(protocol)
   const rows2 = setMessage(reply2, ev, 'config.getProviders.seg2')
@@ -262,8 +276,12 @@ export async function run(ctx) {
       actual: `count=${ml2.ids.length} ids=[${ml2.ids.slice(0, 5).join(',')}…]`,
     },
   )
+  return page
+}
 
-  // ══ 段 3（现身）：删除首实例 → 定义行回归 ══
+/** 段 3（现身）B 通道：RPC 删首实例 → 定义行回归、兄弟实例不受影响。 */
+async function seg3RevealChannelB(ctx) {
+  const { protocol, ev } = ctx
   const del = await protocol.call('config.providerInstances.delete', { providerId: BASE }, { timeoutMs: 60_000 })
   ev.assert('B(段 3): 删除首实例的 reply = { providerId, deleted:true }', del?.providerId === BASE && del?.deleted === true, {
     channel: 'B',
@@ -293,6 +311,11 @@ export async function run(ctx) {
       actual: `kind=${String(providerRow(reply3, SUFFIX_3)?.kind)}`,
     },
   )
+}
+
+/** 段 3（现身）B 通道模型面：定义行回归未配置 → 模型集再次为空；后缀实例模型仍在。 */
+async function assertModelsAfterFirstDelete(ctx) {
+  const { protocol, ev } = ctx
   const ml3 = await modelIdsOf(protocol, BASE)
   const suffixModelIds = (await modelIdsOf(protocol, SUFFIX_2)).ids
   ev.assert(
@@ -304,9 +327,13 @@ export async function run(ctx) {
       actual: `${BASE}=${ml3.ids.length} ${SUFFIX_2}=${suffixModelIds.length}`,
     },
   )
+}
 
-  // ── A：设置页三态呈现（页内数据已由 reload + 广播更新，导航到 provider 页读 DOM） ──
-  const opened = await openSettingsProviderPage(ctx.ui, 'testid=provider-list-header')
+/** 段 3（现身）A 通道：设置页三态呈现（页内数据已由 reload + 广播更新，导航到 provider 页读 DOM）——
+ *  定义行按模板名呈现且无徽章；兄弟实例徽章解析模板名（G7）。 */
+async function seg3SettingsUi(ctx, page) {
+  const { ev, ui } = ctx
+  const opened = await openSettingsProviderPage(ui, 'testid=provider-list-header')
   ev.assert('A: 设置页 provider 页打开（条件重试导航）', opened, {
     channel: 'A',
     expected: 'settings-nav-provider + provider-list-header 可见',
@@ -350,8 +377,10 @@ export async function run(ctx) {
     },
   )
   await ctx.ui.screenshot('t6-identity-base-row')
+}
 
-  // ── C：scopedModels 三段全程前后相等（定义行/实例增删都不写白名单） ──
+/** C：scopedModels 三段全程前后相等（定义行/实例增删都不写白名单，G6 交叉验证）。 */
+function assertScopedUnchanged(ev, dataDir, scopedBaseline) {
   const scopedFinal = scopedOf(dataDir)
   ev.assert(
     'C: providers.json scopedModels 三段全程前后相等（G6 交叉验证：零自动写入）',
@@ -362,6 +391,31 @@ export async function run(ctx) {
       actual: `前=${scopedBaseline === null ? 'absent' : JSON.stringify(scopedBaseline)} 后=${scopedFinal === null ? 'absent' : JSON.stringify(scopedFinal)}`,
     },
   )
+}
+
+export async function run(ctx) {
+  const { ev, dataDir, log } = ctx
+  const gotchas = [
+    '段间重装配用 page.reload()（WS 重连 → sendInitialState 现读盘），不裸重启实例：faux 装配的 models.json 条目无 baseUrl，裸重启不带 faux env 时 pi 拒载，r2 内 session.create 必挂（picker-key 枝 2026-12-07 实测）',
+    '首实例删除走 RPC（删除链 UI 分支是 catalog 型确认弹窗，本 case 判据在读侧三态，免弹窗编排）',
+    '附加段判据取快照 taijiExtra 标记（前置断言）：快照若不含该 provider，本 case 前提不成立（应改用快照内实际附加段 id）',
+    'prelude 的 hasCredential / apiKeySet 判定看 auth.json ∪ models.json ∪ 实例三源：全新数据目录三源皆空 → false',
+  ]
+
+  await assertPrelude(ev, dataDir)
+
+  // ══ 段 1（常驻）：定义行在、模型不在 ══
+  const scopedBaseline = await seg1ResidentDefinition(ctx)
+
+  // ══ 段 2（抑制）：预置首实例 + 后缀实例 → 重装配 → 定义行消失 ══
+  const page = await seg2SuppressCatalog(ctx)
+
+  // ══ 段 3（现身）：删除首实例 → 定义行回归 ══
+  await seg3RevealChannelB(ctx)
+  await assertModelsAfterFirstDelete(ctx)
+
+  await seg3SettingsUi(ctx, page)
+  assertScopedUnchanged(ev, dataDir, scopedBaseline)
 
   log('T6 完成：定义行常驻 / 首实例抑制 / 删除后现身 + 徽章模板名解析 + scopedModels 零写入断言全过')
   return { gotchas }

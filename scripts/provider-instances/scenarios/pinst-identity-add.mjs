@@ -78,16 +78,10 @@ async function addViaQuickSetup(ui, ev, tag, apiKey) {
   ev.step({ step: `quick-setup.${tag}`, channel: 'A', exitCode: 0, stats: { base: BASE, apiKey } })
 }
 
-export async function run(ctx) {
-  const { protocol, ev, dataDir, log } = ctx
-  const page = await ctx.instance.page()
-  const gotchas = [
-    'anthropic 快照 authMode=both 且 envVars 非空 → QuickSetup 默认 env；实例凭据承载形态须显式切明文（auth-option-plaintext）',
-    'provider-instances.json 首启不落盘（读路径不物化文件）——基线断言 = 文件不存在，创建后才恰 2 条',
-  ]
-
-  // ── 基线：实例文件不存在 + scopedModels 记账（零自动写入的对照面） ──
-  const opened = await openSettingsProviderPage(ctx.ui, 'testid=provider-list-header')
+/** 基线断言：设置页可达 + 实例文件不在场；返回 scopedModels 基线（零自动写入的对照面）。 */
+async function assertBaseline(ctx, dataDir) {
+  const { ev, ui } = ctx
+  const opened = await openSettingsProviderPage(ui, 'testid=provider-list-header')
   ev.assert('A: 设置页 provider 页打开（条件重试导航）', opened, {
     channel: 'A',
     expected: 'settings-nav-provider + provider-list-header 可见',
@@ -99,13 +93,11 @@ export async function run(ctx) {
     expected: '文件不存在',
     actual: readRaw(instancesFile) === null ? '不存在' : '存在',
   })
-  const scopedBefore = scopedOf(dataDir)
+  return scopedOf(dataDir)
+}
 
-  // ── UI 驱动连续添加两次 ──
-  await addViaQuickSetup(ctx.ui, ev, 'first', KEY_1)
-  await addViaQuickSetup(ctx.ui, ev, 'second', KEY_2)
-
-  // ── B：目录两行 kind=instance，name 编号派生 ──
+/** B：目录两行 kind=instance，name 编号派生（首实例 = base 模板名，第二实例 = -2 后缀）。 */
+async function assertDerivedRows(protocol, ev) {
   const reply = await getProviders(protocol)
   const row1 = providerRow(reply, BASE)
   const row2 = providerRow(reply, SUFFIX_ID)
@@ -122,29 +114,29 @@ export async function run(ctx) {
       expected: `kind='instance' name='Anthropic-2'`,
       actual: `kind=${String(row2?.kind)} name=${JSON.stringify(row2?.name)}`,
     })
+}
 
-  // ── C：实例文件恰 2 条、无 name 键、凭据独立 ──
-  const stored = readJsonIfExists(instancesFile)?.instances ?? []
-  ev.assert('C: provider-instances.json 恰 2 条', stored.length === 2, {
-    channel: 'C',
-    expected: 'instances.length=2',
-    actual: `length=${stored.length} ids=[${stored.map((i) => i.id).join(',')}]`,
-  })
-  const e1 = stored.find((i) => i.id === BASE)
-  const e2 = stored.find((i) => i.id === SUFFIX_ID)
+/** C：两条均无 name 键（UI 创建不转发别名——缺省触发 runtime 编号派生）。 */
+function assertNoNameKeys(e1, e2, ev) {
   ev.assert('C: 两条均无 name 键（UI 创建不转发别名——缺省触发 runtime 编号派生）',
     Boolean(e1) && Boolean(e2) && !('name' in e1) && !('name' in e2), {
       channel: 'C',
       expected: "两实例条目均无 name 键",
       actual: `hasName(${BASE})=${e1 ? String('name' in e1) : 'missing'} hasName(${SUFFIX_ID})=${e2 ? String('name' in e2) : 'missing'}`,
     })
+}
+
+/** C：凭据哨兵各自独立落盘（两条实例互不串 key）。 */
+function assertCredentialSentinels(e1, e2, ev) {
   ev.assert('C: 凭据哨兵各自独立落盘', e1?.apiKey === KEY_1 && e2?.apiKey === KEY_2 && KEY_1 !== KEY_2, {
     channel: 'C',
     expected: `apiKey '${KEY_1}' / '${KEY_2}'`,
     actual: `k1=${String(e1?.apiKey)} k2=${String(e2?.apiKey)}`,
   })
+}
 
-  // ── C：scopedModels 零自动写入（创建流不触 providers.json） ──
+/** C：scopedModels 两次添加前后逐项相等（创建流不触 providers.json，G6）。 */
+function assertScopedUnchanged(ev, dataDir, scopedBefore) {
   const scopedAfter = scopedOf(dataDir)
   ev.assert('C: providers.json scopedModels 两次添加前后逐项相等（零自动写入，G6）',
     scopedEqual(scopedBefore, scopedAfter), {
@@ -152,16 +144,20 @@ export async function run(ctx) {
       expected: `前后相等（基线 ${scopedBefore === null ? '文件不存在' : `${scopedBefore.length} 条`}）`,
       actual: `前=${scopedBefore === null ? 'absent' : JSON.stringify(scopedBefore)} 后=${scopedAfter === null ? 'absent' : JSON.stringify(scopedAfter)}`,
     })
+}
 
-  // ── B：创建流端到端可见（anthropic-2 模型进 model.list） ──
+/** B：创建流端到端可见（anthropic-2 模型进 model.list）。 */
+async function assertModelVisible(protocol, ev) {
   const ml = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(SUFFIX_ID) ?? []).length > 0)
   ev.assert('B: model.list 条件轮询出现 anthropic-2 模型（创建即端到端可见）', Boolean(ml), {
     channel: 'B',
     expected: 'anthropic-2 模型集非空',
     actual: ml ? `count=${(modelIdsByProvider(ml).get(SUFFIX_ID) ?? []).length}` : '轮询 20s 未出现',
   })
+}
 
-  // ── A：设置页 Anthropic-2 卡恰 1 张且含实例徽章 ──
+/** A：设置页 Anthropic-2 卡恰 1 张且含实例徽章（关系徽章保留）。 */
+async function assertSettingsCard(page, ev) {
   const card2 = page.locator('[data-testid="provider-card"]', { hasText: 'Anthropic-2' })
   await card2.first().waitFor({ state: 'visible', timeout: 30_000 })
   ev.assert('A: 设置页 provider-card(hasText Anthropic-2) 计数 = 1（无第二张同名卡）', (await card2.count()) === 1, {
@@ -176,7 +172,47 @@ export async function run(ctx) {
     expected: 'badge count=1 且可见',
     actual: `count=${await badge2.count()} text=${JSON.stringify((await badge2.first().innerText()).trim())}`,
   })
-  await ctx.ui.screenshot('t1-identity-add-anthropic-2')
+}
+
+export async function run(ctx) {
+  const { protocol, ev, dataDir, log, ui } = ctx
+  const page = await ctx.instance.page()
+  const gotchas = [
+    'anthropic 快照 authMode=both 且 envVars 非空 → QuickSetup 默认 env；实例凭据承载形态须显式切明文（auth-option-plaintext）',
+    'provider-instances.json 首启不落盘（读路径不物化文件）——基线断言 = 文件不存在，创建后才恰 2 条',
+  ]
+
+  // ── 基线：实例文件不存在 + scopedModels 记账（零自动写入的对照面） ──
+  const scopedBefore = await assertBaseline(ctx, dataDir)
+
+  // ── UI 驱动连续添加两次 ──
+  await addViaQuickSetup(ui, ev, 'first', KEY_1)
+  await addViaQuickSetup(ui, ev, 'second', KEY_2)
+
+  // ── B：目录两行 kind=instance，name 编号派生 ──
+  await assertDerivedRows(protocol, ev)
+
+  // ── C：实例文件恰 2 条、无 name 键、凭据独立 ──
+  const stored = readJsonIfExists(instancesFilePath(dataDir))?.instances ?? []
+  ev.assert('C: provider-instances.json 恰 2 条', stored.length === 2, {
+    channel: 'C',
+    expected: 'instances.length=2',
+    actual: `length=${stored.length} ids=[${stored.map((i) => i.id).join(',')}]`,
+  })
+  const e1 = stored.find((i) => i.id === BASE)
+  const e2 = stored.find((i) => i.id === SUFFIX_ID)
+  assertNoNameKeys(e1, e2, ev)
+  assertCredentialSentinels(e1, e2, ev)
+
+  // ── C：scopedModels 零自动写入（创建流不触 providers.json） ──
+  assertScopedUnchanged(ev, dataDir, scopedBefore)
+
+  // ── B：创建流端到端可见（anthropic-2 模型进 model.list） ──
+  await assertModelVisible(protocol, ev)
+
+  // ── A：设置页 Anthropic-2 卡恰 1 张且含实例徽章 ──
+  await assertSettingsCard(page, ev)
+  await ui.screenshot('t1-identity-add-anthropic-2')
 
   log('T1 完成：编号派生 + 无 name 键落盘 + scopedModels 零写入断言全过')
   return { gotchas }
