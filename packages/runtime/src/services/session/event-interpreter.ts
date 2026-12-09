@@ -1047,19 +1047,24 @@ export class EventInterpreter {
   }
 
   /** tool-call-start：跑 onBeforeToolCall hook（可阻断/改写 input）后产出 tool_call_start WS 帧 + onPiEvent hook。 */
+  /**
+   * write content 捕获（untracked 文件行数回退的数据源——numstat 不报告 untracked，
+   * computeLineCounts 从本 Map 按 filePath 取行数）。入口同步捕获：await 前落位，
+   * 锚点捕获同判例。仅 write 且 path/content 均为 string 时登记（同文件重写覆盖旧值；
+   * Map 累积保留语义见 turn-start 处注释——untracked 文件持续在场直至 commit）。
+   */
+  private captureWriteContent(toolName: string, input: unknown): void {
+    if (toolName !== 'write' || !input || typeof input !== 'object') return
+    const args = input as Record<string, unknown>
+    if (typeof args.path === 'string' && typeof args.content === 'string' && args.content !== '') {
+      this.writeContents.set(args.path, args.content)
+    }
+  }
+
   private async handleToolCallStart(ev: PiTranslatedEvent & { kind: 'tool-call-start' }): Promise<void> {
     const { toolCallId, toolName } = ev
     let input = ev.input
-    // write content 捕获（untracked 文件行数回退的数据源——numstat 不报告 untracked，
-    // computeLineCounts 从本 Map 按 filePath 取行数）。入口同步捕获：await 前落位，
-    // 锚点捕获同判例。仅 write 且 path/content 均为 string 时登记（同文件重写覆盖旧值）。
-    if (toolName === 'write' && input && typeof input === 'object') {
-      const args = input as Record<string, unknown>
-      if (typeof args.path === 'string' && typeof args.content === 'string' && args.content !== '') {
-        this.writeContents.set(args.path, args.content)
-      } else {
-      }
-    }
+    this.captureWriteContent(toolName, input)
     // [chat-flow-consistency C1] 锚点捕获前移：在任何 await 之前同步读 currentMessageId。
     // hook 是异步的——迟到形态下（帧后置于下一回合 message_start）await 期间 turn-start
     // 可能已把 currentMessageId 改写为新回合 id，await 后再读会把迟到帧错锚到新回合；

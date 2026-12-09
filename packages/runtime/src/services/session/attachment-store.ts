@@ -159,41 +159,15 @@ export class AttachmentStore {
     fileName: string,
   ): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }> {
     if (!sessionId) throw new Error('remove-session-attachment requires non-empty sessionId')
-    if (
-      !fileName
-      || fileName.includes('/')
-      || fileName.includes('\\')
-      || fileName.includes('..')
-      || /[\x00-\x1f]/.test(fileName)
-    ) {
-      throw new Error('remove-session-attachment: illegal fileName（路径分隔符 / .. / 控制字符 / 空串）')
-    }
+    assertRemovableFileName(fileName)
     // getAttachmentsDir 内已校验 sessionId 字符集（防路径穿越）
     const dir = getAttachmentsDir(sessionId)
     const target = resolve(dir, fileName)
     if (!isStrictlyUnder(dir, target)) {
       throw new Error('remove-session-attachment: fileName resolves outside attachments dir')
     }
-    // sidecar 引用检查（防误删已发送附件——唯一事实源，语义见方法头注释）
-    const sidecarPath = join(dir, 'segments.json')
-    if (existsSync(sidecarPath)) {
-      let entries: SegmentsMetadataEntry[] | null = null
-      try {
-        const parsed = JSON.parse(readFileSync(sidecarPath, 'utf-8')) as SegmentsMetadataFile
-        if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) entries = parsed.entries
-      } catch {
-        // 读不了/解析不了 → entries 保持 null，降级为 unverifiable（下方统一告警拒删）
-        entries = null
-      }
-      if (entries === null) {
-        console.warn('[session-service] removeAttachment: segments.json 空/损坏，无法证明附件未被引用，拒绝删除（防误删已发送附件）', fileName)
-        return { removed: false, reason: 'unverifiable' }
-      }
-      const referenced = entries.some((entry) =>
-        entry.segments.some((seg) => seg.type === 'image' && seg.fileName === fileName),
-      )
-      if (referenced) return { removed: false, reason: 'referenced' }
-    }
+    const sidecarReason = readSidecarReferenceReason(dir, fileName)
+    if (sidecarReason) return { removed: false, reason: sidecarReason }
     if (!existsSync(target)) return { removed: false, reason: 'not_found' }
     // mac 走废纸篓（可恢复）；trash 失败保留原地 + 抛结构化错误（含恢复指引），向上透传
     await this.trashPort.trashFile(target)
@@ -259,6 +233,43 @@ export class AttachmentStore {
       throw new Error('write-segments-metadata failed')
     }
   }
+}
+
+/** removeAttachment 的 fileName 合法性断言（路径分隔符 / .. / 控制字符 / 空串）。 */
+function assertRemovableFileName(fileName: string): void {
+  if (
+    !fileName
+    || fileName.includes('/')
+    || fileName.includes('\\')
+    || fileName.includes('..')
+    || /[\x00-\x1f]/.test(fileName)
+  ) {
+    throw new Error('remove-session-attachment: illegal fileName（路径分隔符 / .. / 控制字符 / 空串）')
+  }
+}
+
+/**
+ * sidecar 引用检查（防误删已发送附件——唯一事实源）。返回拒绝删除的 reason，可删返回 null。
+ * segments.json 读不了/解析不了 → unverifiable（无法证明附件未被引用，拒绝删除防误删）。
+ */
+function readSidecarReferenceReason(dir: string, fileName: string): 'referenced' | 'unverifiable' | null {
+  const sidecarPath = join(dir, 'segments.json')
+  if (!existsSync(sidecarPath)) return null
+  let entries: SegmentsMetadataEntry[] | null = null
+  try {
+    const parsed = JSON.parse(readFileSync(sidecarPath, 'utf-8')) as SegmentsMetadataFile
+    if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) entries = parsed.entries
+  } catch {
+    entries = null
+  }
+  if (entries === null) {
+    console.warn('[session-service] removeAttachment: segments.json 空/损坏，无法证明附件未被引用，拒绝删除（防误删已发送附件）', fileName)
+    return 'unverifiable'
+  }
+  const referenced = entries.some((entry) =>
+    entry.segments.some((seg) => seg.type === 'image' && seg.fileName === fileName),
+  )
+  return referenced ? 'referenced' : null
 }
 
 /** 生成 YYYYMMDD-HHMM 时间戳（displayName 用，本地时区；原样搬自 main privileged-handlers） */

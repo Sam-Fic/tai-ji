@@ -23,14 +23,9 @@ function walk(dir, out = []) {
   return out
 }
 
-export function check() {
+/** ① 词表封闭（F7）：SheetName 联合声明与 design 声明的 11 槽双向对照 */
+function checkSheetVocabulary(read) {
   const problems = []
-  const files = walk(srcRoot)
-  const read = (p) => readFileSync(join(srcRoot, p), 'utf-8')
-
-  // ① 词表封闭（F7：原断言只查 attachmentSource/subagentDetail 两个从未存在过的名字，
-  //    对任何回归都恒真 = 假证明。现改为：枚举 SheetName 联合声明的真实成员集，与 design
-  //    声明的 10 槽逐项对照——任何槽位增删都必须同步改这里，漏改即红）
   const sm = read('shell/sheet-manager.ts')
   if (!sm.includes("'runSettings'")) problems.push('词表：sheet-manager 缺 runSettings 槽')
   const expectedSlots = [
@@ -47,17 +42,14 @@ export function check() {
   for (const slot of declared) {
     if (!expectedSlots.includes(slot)) problems.push(`词表：SheetName 多出未登记槽 ${slot}`)
   }
+  return problems
+}
 
-  // ② 能力边界文案双侧（G5）
-  for (const loc of ['locales/zh-CN.ts', 'locales/en-US.ts']) {
-    const src = read(loc)
-    if (!src.includes('capabilityText')) problems.push(`能力边界：${loc} 缺 capabilityText key`)
-  }
-
-  // ③ 附件入口双触点（G6）：meta 行回形针 + 浮层合成入口；accept=image/*
+/** ③ 附件入口双触点（G6）：meta 行回形针 + 浮层合成入口；accept 契约在共享 picker 单点 */
+function checkAttachmentEntries(read) {
+  const problems = []
   if (!read('features/Composer.vue').includes('mobile-composer-attach')) problems.push('附件：Composer meta 行缺回形针入口')
   if (!read('features/InputOverlay.vue').includes('mobile-overlay-attach')) problems.push('附件：InputOverlay 缺合成入口')
-  // accept 契约在共享 picker 单点（S3-C15/F8：两个宿主不再各持副本；宿主仍须各自接入）
   if (!read('features/attach-picker.ts').includes("input.accept = 'image/*'")) {
     problems.push('附件：features/attach-picker.ts 选择器缺 accept=image/*（B4 仅图片）')
   }
@@ -66,21 +58,39 @@ export function check() {
   }
   if (!existsSync(join(srcRoot, 'features/AttachmentTray.vue'))) problems.push('附件：AttachmentTray.vue 缺失')
   if (!existsSync(join(srcRoot, 'shell/attachments.ts'))) problems.push('附件：shell/attachments.ts 缺失')
+  return problems
+}
 
-  // ④ §9.4.2 明确禁止项零出现（检查更新/清理缓存/通知触觉开关文案）
+/** 文案双侧公共扫描（②⑤④ 共用）：逐 locale 执行断言回调收集问题 */
+function scanLocales(read, collect) {
+  const problems = []
   for (const loc of ['locales/zh-CN.ts', 'locales/en-US.ts']) {
-    const src = read(loc)
-    for (const banned of ['检查更新', '清理缓存', '清理工具输出', 'Check for updates', 'Clear cache']) {
-      if (src.includes(banned)) problems.push(`禁止项：${loc} 出现「${banned}」文案（§9.4.2 明确禁止）`)
-    }
+    collect(problems, loc, read(loc))
   }
+  return problems
+}
 
-  // ⑤ 运行设置不提供暂停/继续（spec §9.3.7 不新增——用户可见文案层检查）
-  for (const loc of ['locales/zh-CN.ts', 'locales/en-US.ts']) {
-    const src = read(loc)
-    const runSettingsBlock = src.slice(src.indexOf('runSettings:'), src.indexOf('runBand:'))
-    if (/暂停|继续|pause|resume/i.test(runSettingsBlock)) problems.push(`运行设置：${loc} 出现暂停/继续文案（spec §9.3.7 明示不提供）`)
-  }
+export function check() {
+  const read = (p) => readFileSync(join(srcRoot, p), 'utf-8')
+  const problems = [
+    ...checkSheetVocabulary(read),
+    // ② 能力边界文案双侧（G5）
+    ...scanLocales(read, (acc, loc, src) => {
+      if (!src.includes('capabilityText')) acc.push(`能力边界：${loc} 缺 capabilityText key`)
+    }),
+    ...checkAttachmentEntries(read),
+    // ④ §9.4.2 明确禁止项零出现（检查更新/清理缓存/通知触觉开关文案）
+    ...scanLocales(read, (acc, loc, src) => {
+      for (const banned of ['检查更新', '清理缓存', '清理工具输出', 'Check for updates', 'Clear cache']) {
+        if (src.includes(banned)) acc.push(`禁止项：${loc} 出现「${banned}」文案（§9.4.2 明确禁止）`)
+      }
+    }),
+    // ⑤ 运行设置不提供暂停/继续（spec §9.3.7 不新增——用户可见文案层检查）
+    ...scanLocales(read, (acc, loc, src) => {
+      const runSettingsBlock = src.slice(src.indexOf('runSettings:'), src.indexOf('runBand:'))
+      if (/暂停|继续|pause|resume/i.test(runSettingsBlock)) acc.push(`运行设置：${loc} 出现暂停/继续文案（spec §9.3.7 明示不提供）`)
+    }),
+  ]
 
   return { ok: problems.length === 0, problems, summary: problems.length === 0 ? '词表/文案/附件入口/禁止项全净' : `${problems.length} 条残留` }
 }

@@ -39,64 +39,94 @@ const checks = {
    * ④ DESTINATION_DOMAINS = ['sessions']
    * ⑤ navigateRoute('activity') 表外 throw（tsx 运行探针）
    * ⑥ locales 零 mobile.nav.* 残留（zh-CN/en-US 双侧）
-   * ⑦ ChatScreen「更多」仍 openSheet('command')（阶段 1 保持现状）
+   * ⑦ ChatScreen 不回引已删除的 command sheet（词表封闭）
    */
   'ia-shell-removal': () => {
-    const problems = []
-    // ① 物理删除
-    for (const rel of [`${M}/components/BottomNav.vue`, `${M}/screens/ActivityScreen.vue`]) {
-      if (existsSync(resolve(REPO_ROOT, rel))) problems.push(`${rel} 仍存在（须物理删除，不保留空壳）`)
-    }
-    // ② 全 src 零引用（排除 __tests__）
-    const hits = execFileSync('grep', ['-rl', '--include=*.vue', '--include=*.ts', '-e', 'BottomNav', '-e', 'ActivityScreen', resolve(REPO_ROOT, M)], { encoding: 'utf8' })
-      .split('\n')
-      .filter((l) => l.trim() !== '' && !l.includes('__tests__'))
-    if (hits.length > 0) problems.push(`src 内仍有引用（非测试）：\n${hits.map((h) => `  ${h.replace(REPO_ROOT + '/', '')}`).join('\n')}`)
-    // ③④ route.ts 形态
-    const route = read(`${M}/shell/route.ts`)
-    if (route === null) {
-      problems.push(`${M}/shell/route.ts 不存在`)
-    } else {
-      const typeDecl = route.match(/export type ShellRoute = ([^\n]+)/)
-      if (!typeDecl) problems.push('ShellRoute 类型声明未找到')
-      else if (typeDecl[1].includes('activity')) problems.push(`ShellRoute 仍含 'activity'：${typeDecl[1].trim()}`)
-      const domains = route.match(/DESTINATION_DOMAINS[^=]*=\s*\[([^\]]*)\]/)
-      if (!domains) problems.push('DESTINATION_DOMAINS 清单未找到')
-      else if (domains[1].trim() !== "'sessions'") problems.push(`DESTINATION_DOMAINS 应收敛为 ['sessions']，实际 [${domains[1].trim()}]`)
-    }
-    // ⑤ navigateRoute('activity') throw 探针（tsx 直引源码运行；node 环境注入 window stub）
-    let probe
-    try {
-      probe = execFileSync(
-        'pnpm',
-        [
-          '--filter', '@taiji/mobile-renderer', 'exec', 'tsx', '-e',
-          `globalThis.window = { addEventListener() {}, removeEventListener() {} }; const r = require('./src/shell/route'); r.resetRouteForTesting(); r.navigateRoute('sessions'); try { r.navigateRoute('activity'); console.log('NO_THROW'); } catch { console.log('THROWN'); }`,
-        ],
-        { encoding: 'utf8', cwd: resolve(REPO_ROOT, 'packages/mobile-renderer'), timeout: 60000 },
-      )
-    } catch (err) {
-      problems.push(`navigateRoute('activity') 探针运行失败：${String(err).slice(0, 200)}`)
-      return problems
-    }
-    if (!probe.includes('THROWN')) problems.push(`navigateRoute('activity') 未 throw（表外转移须 fail-fast）：${probe.trim().slice(-120)}`)
-    // ⑥ locales 零 mobile.nav.* / tabs.activity 残留（双侧）
-    for (const loc of ['zh-CN', 'en-US']) {
-      const locSrc = read(`${M}/locales/${loc}.ts`)
-      if (locSrc === null) {
-        problems.push(`locales/${loc}.ts 不存在`)
-        continue
-      }
-      if (/mobile\s*\.\s*nav\b/.test(locSrc)) problems.push(`${loc}.ts 仍含 mobile.nav.* key`)
-      const tabsBlock = locSrc.match(/tabs:\s*\{([^}]*)\}/)
-      if (tabsBlock && /activity/.test(tabsBlock[1])) problems.push(`${loc}.ts mobile.tabs 仍含 activity key`)
-    }
-    // ⑦ 「更多」保持现状（阶段 1 不切 runSettings）
-    const chat = read(`${M}/screens/ChatScreen.vue`)
-    if (chat === null) problems.push('ChatScreen.vue 不存在')
-    else if (!chat.includes("openSheet('command')")) problems.push(`ChatScreen「更多」不再指向 command（阶段 3 前须保持现状）`)
+    const problems = [
+      ...checkPhysicalRemoval(),
+      ...checkRouteShape(),
+      ...checkNavigateThrow(),
+      ...checkLocaleResidue(),
+      ...checkChatMoreStatusQuo(),
+    ]
     return problems
   },
+}
+
+/** ①② 物理删除 + 全 src 零引用（排除 __tests__） */
+function checkPhysicalRemoval() {
+  const problems = []
+  for (const rel of [`${M}/components/BottomNav.vue`, `${M}/screens/ActivityScreen.vue`]) {
+    if (existsSync(resolve(REPO_ROOT, rel))) problems.push(`${rel} 仍存在（须物理删除，不保留空壳）`)
+  }
+  const hits = execFileSync('grep', ['-rl', '--include=*.vue', '--include=*.ts', '-e', 'BottomNav', '-e', 'ActivityScreen', resolve(REPO_ROOT, M)], { encoding: 'utf8' })
+    .split('\n')
+    .filter((l) => l.trim() !== '' && !l.includes('__tests__'))
+  if (hits.length > 0) problems.push(`src 内仍有引用（非测试）：\n${hits.map((h) => `  ${h.replace(REPO_ROOT + '/', '')}`).join('\n')}`)
+  return problems
+}
+
+/** ③④ route.ts 形态：ShellRoute 类型 + DESTINATION_DOMAINS 收敛 */
+function checkRouteShape() {
+  const problems = []
+  const route = read(`${M}/shell/route.ts`)
+  if (route === null) {
+    problems.push(`${M}/shell/route.ts 不存在`)
+    return problems
+  }
+  const typeDecl = route.match(/export type ShellRoute = ([^\n]+)/)
+  if (!typeDecl) problems.push('ShellRoute 类型声明未找到')
+  else if (typeDecl[1].includes('activity')) problems.push(`ShellRoute 仍含 'activity'：${typeDecl[1].trim()}`)
+  const domains = route.match(/DESTINATION_DOMAINS[^=]*=\s*\[([^\]]*)\]/)
+  if (!domains) problems.push('DESTINATION_DOMAINS 清单未找到')
+  else if (domains[1].trim() !== "'sessions'") problems.push(`DESTINATION_DOMAINS 应收敛为 ['sessions']，实际 [${domains[1].trim()}]`)
+  return problems
+}
+
+/** ⑤ navigateRoute('activity') throw 探针（tsx 直引源码运行；node 环境注入 window stub） */
+function checkNavigateThrow() {
+  const problems = []
+  let probe
+  try {
+    probe = execFileSync(
+      'pnpm',
+      [
+        '--filter', '@taiji/mobile-renderer', 'exec', 'tsx', '-e',
+        `globalThis.window = { addEventListener() {}, removeEventListener() {} }; const r = require('./src/shell/route'); r.resetRouteForTesting(); r.navigateRoute('sessions'); try { r.navigateRoute('activity'); console.log('NO_THROW'); } catch { console.log('THROWN'); }`,
+      ],
+      { encoding: 'utf8', cwd: resolve(REPO_ROOT, 'packages/mobile-renderer'), timeout: 60000 },
+    )
+  } catch (err) {
+    problems.push(`navigateRoute('activity') 探针运行失败：${String(err).slice(0, 200)}`)
+    return problems
+  }
+  if (!probe.includes('THROWN')) problems.push(`navigateRoute('activity') 未 throw（表外转移须 fail-fast）：${probe.trim().slice(-120)}`)
+  return problems
+}
+
+/** ⑥ locales 零 mobile.nav.* / tabs.activity 残留（双侧） */
+function checkLocaleResidue() {
+  const problems = []
+  for (const loc of ['zh-CN', 'en-US']) {
+    const locSrc = read(`${M}/locales/${loc}.ts`)
+    if (locSrc === null) {
+      problems.push(`locales/${loc}.ts 不存在`)
+      continue
+    }
+    if (/mobile\s*\.\s*nav\b/.test(locSrc)) problems.push(`${loc}.ts 仍含 mobile.nav.* key`)
+    const tabsBlock = locSrc.match(/tabs:\s*\{([^}]*)\}/)
+    if (tabsBlock && /activity/.test(tabsBlock[1])) problems.push(`${loc}.ts mobile.tabs 仍含 activity key`)
+  }
+  return problems
+}
+
+/** ⑦ command sheet 已随功能删除（SheetName 词表无 'command'）：ChatScreen 不得回引已删除 API */
+function checkChatMoreStatusQuo() {
+  const problems = []
+  const chat = read(`${M}/screens/ChatScreen.vue`)
+  if (chat === null) problems.push('ChatScreen.vue 不存在')
+  else if (chat.includes("openSheet('command')")) problems.push('ChatScreen 仍引用已删除的 command sheet（词表已无该槽）')
+  return problems
 }
 
 const id = process.argv[2] === '--check' ? process.argv[3] : null
