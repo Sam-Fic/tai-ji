@@ -65,6 +65,7 @@ import {
   isWatchFrame,
   pollBackoffWaitMs,
   resolveDefaultDeadlineMs,
+  WATCH_FAILURE_HINT_MAX_CHARS,
   type WatchFetchFailureReason,
 } from '../protocol.ts'
 import {
@@ -90,6 +91,21 @@ const FAILURE_HINTS: Record<WatchFetchFailureReason, string> = {
   'credential-unavailable': '凭证文件读取失败：检查 taiji secrets 目录文件状态',
   'credential-unsupported': '凭证形态不支持：修正 taiji 侧凭据配置',
   'cookie-invalid-format': 'Cookie 格式无效（无 name=value 对）：在 taiji 设置页重新粘贴整串 Cookie',
+}
+
+/** 不可归类异常 hint 前缀（内部异常与网络/凭证等引擎归因在正文中可辨）。 */
+const INTERNAL_HINT_PREFIX = '内部异常：'
+/** 内部异常消息截断界：hint 总长留在 result.json guard 界 WATCH_FAILURE_HINT_MAX_CHARS 内。 */
+const INTERNAL_HINT_MESSAGE_MAX_CHARS = WATCH_FAILURE_HINT_MAX_CHARS - INTERNAL_HINT_PREFIX.length
+
+/**
+ * 不可归类异常的失败 hint：真实异常消息单行化后并入 hint，落 result.json 随失败消息
+ * 直达会话（deliver 读侧对 hint 再统一单行化 + 截断 + 脱敏后才进正文），引擎内部异常
+ * 不再穿 FAILURE_HINTS.network 的网络排障指引误导排障。reason 位仍取九值词表（跨进程
+ * 契约不扩值），'network' 在此仅表示「非引擎可归类」。
+ */
+function internalExceptionHint(thrownMessage: string): string {
+  return `${INTERNAL_HINT_PREFIX}${flattenSingleLine(thrownMessage, INTERNAL_HINT_MESSAGE_MAX_CHARS)}`
 }
 
 const MS_PER_SEC = 1000
@@ -272,7 +288,8 @@ function finishTerminated(
   }))
 }
 
-/** 首查失败终态出口（reason 失败 / 抛错两形态共用装配）。 */
+/** 首查失败终态出口（reason 失败 / 抛错两形态共用装配）。抛错形态 = 不可归类异常：
+ * 真实消息并入 failure.hint（internalExceptionHint），不再套用词表排障指引。 */
 function finishFirstQueryFailure(
   frame: WatchFrame,
   pid: number,
@@ -280,7 +297,7 @@ function finishFirstQueryFailure(
   reason: WatchFetchFailureReason,
   thrownMessage: string | null,
 ): never {
-  if (thrownMessage !== null) log(`first query threw: ${thrownMessage}`)
+  if (thrownMessage !== null) log(`first query threw: ${flattenSingleLine(thrownMessage)}`)
   else log(`first query failed (${reason}): ${FAILURE_HINTS[reason]}`)
   finish(frame.stateDir, buildResult(frame, pid, startedAtMs, {
     exitCode: CLI_EXIT_FIRST_QUERY_FAILED,
@@ -289,7 +306,7 @@ function finishFirstQueryFailure(
     firstQuery: null,
     lastQuery: null,
     polledRounds: 0,
-    failure: { reason, hint: FAILURE_HINTS[reason] },
+    failure: { reason, hint: thrownMessage !== null ? internalExceptionHint(thrownMessage) : FAILURE_HINTS[reason] },
   }))
 }
 
@@ -351,7 +368,14 @@ async function runFirstQuery(
     return outcome
   } catch (err) {
     if (isTerminated()) finishTerminated(frame, pid, startedAtMs, null, null, null, 0)
-    finishFirstQueryFailure(frame, pid, startedAtMs, 'network', err instanceof Error ? err.message : String(err))
+    // 抛错归因与轮询段同判据（isFailureFetchReason）：消息命中词表走对应 hint；否则按
+    // 'network' 位收口，真实消息并入 hint（internalExceptionHint），不再给网络排障指引
+    const message = err instanceof Error ? err.message : String(err)
+    if (isFailureFetchReason(message)) {
+      finishFirstQueryFailure(frame, pid, startedAtMs, message, null)
+    } else {
+      finishFirstQueryFailure(frame, pid, startedAtMs, 'network', message)
+    }
   }
 }
 
@@ -425,9 +449,14 @@ async function runPollStep(
     log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
     return { baseline: cur, lastQuery: cur, failures: 0 }
   } catch (err) {
-    const reason: WatchFetchFailureReason = err instanceof Error && isFailureFetchReason(err.message) ? err.message : 'network'
+    const message = err instanceof Error ? err.message : String(err)
+    const classified = isFailureFetchReason(message)
+    const reason: WatchFetchFailureReason = classified ? message : 'network'
     const nextFailures = failures + 1
     log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
+    // 不可归类异常的原始消息落 watch.log 一行，并在放弃时并入 failure.hint——
+    // 引擎内部异常不穿 FAILURE_HINTS.network 的网络排障指引误导排障
+    if (!classified) log(`round ${rounds} threw: ${flattenSingleLine(message)}`)
     if (nextFailures >= ctx.maxConsecutiveFailures) {
       // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
       // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
@@ -440,7 +469,7 @@ async function runPollStep(
         firstQuery: ctx.firstSnapshot,
         lastQuery,
         polledRounds: rounds,
-        failure: { reason, hint: FAILURE_HINTS[reason] },
+        failure: { reason, hint: classified ? FAILURE_HINTS[reason] : internalExceptionHint(message) },
       }))
     }
     return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
