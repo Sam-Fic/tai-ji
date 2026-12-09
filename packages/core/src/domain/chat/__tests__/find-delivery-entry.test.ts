@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { findDeliveryEntry, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
 
-function seed(sid: string, entries: Array<{ clientUuid: string; state: 'queued' | 'in-flight' | 'delivered' | 'failed'; lane?: 'direct' | 'steer' | 'queued' }>): void {
+function seed(sid: string, entries: Array<{ clientUuid: string; state: 'queued' | 'delivering' | 'delivered' | 'failed'; lane?: 'direct' | 'steer' | 'queued' }>): void {
   replaceDeliveryProjection(
     sid,
     entries.map((e) => ({ clientUuid: e.clientUuid, preview: 'p', state: e.state, lane: e.lane ?? 'steer' })),
@@ -23,9 +23,9 @@ describe('findDeliveryEntry（[MF-1-4] 撤回在途判定谓词单点）', () =>
   })
 
   it('派生视图命中 → 返回条目对象（调用方按 state 细分，非布尔）', () => {
-    seed('s1', [{ clientUuid: 'u-1', state: 'in-flight', lane: 'direct' }])
+    seed('s1', [{ clientUuid: 'u-1', state: 'delivering', lane: 'direct' }])
     const entry = findDeliveryEntry('s1', 'u-1')
-    expect(entry).toMatchObject({ clientUuid: 'u-1', state: 'in-flight', lane: 'direct' })
+    expect(entry).toMatchObject({ clientUuid: 'u-1', state: 'delivering', lane: 'direct' })
   })
 
   it('派生视图无该 session / 无该条目 → undefined（revokeMessage 据此走已送达路径）', () => {

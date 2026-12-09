@@ -690,7 +690,7 @@ export default {
     // 内核条目态文案（G3：每条未送达消息有明确形态与状态；failed 统一「发送未确认」——
     // 结果未确定（断连/受理失败两成因共用上界口径），行=状态、错误气泡=事件详情分层）
     stateQueued: '排队中',
-    stateInFlight: '投递中',
+    stateDelivering: '投递中',
     stateFailed: '发送未确认',
     cancelQueued: '撤销排队',
     cancelUnavailable: '消息已投递，无法撤销',

@@ -2,7 +2,7 @@
 //
 // §6.22 状态机契约逐条锁定：
 //   queued    → 「排队中」+ 取消 × 可点（delivery.cancel）
-//   in-flight → 「投递中」，取消钮结构性不在 DOM（受理后条目不可撤——显示与事实一致）
+//   delivering → 「投递中」，取消钮结构性不在 DOM（受理后条目不可撤——显示与事实一致）
 //   failed    → 「发送未确认」+ 重试钮 → delivery.resync(sid, [clientUuid])（复审 F6 移入）
 //   delivered → 不渲染（core deliveryQueueEntries 谓词滤除）；cancelled 不在快照条目状态
 //   词表（DeliveryFrameEntry.state 四值，取消即离场）——两者「不显示」均为结构性保证，
@@ -93,13 +93,13 @@ describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('in-flight：状态徽标「投递中」+ 取消钮结构性不在 DOM（§6.22 不可取消——渲染面即禁）', () => {
-    setProjection(SID, [entry('f1', 'in-flight', 'steer', '投递中消息')])
+  it('delivering：状态徽标「投递中」+ 取消钮结构性不在 DOM（§6.22 不可取消——渲染面即禁）', () => {
+    setProjection(SID, [entry('f1', 'delivering', 'steer', '投递中消息')])
     const wrapper = mountStrip()
 
     const row = rowsOf(wrapper)[0]!
-    expect(row.find('[data-testid="mobile-queue-state-in-flight"]').text()).toBe(
-      tOf('mobile.queueStrip.stateInFlight'),
+    expect(row.find('[data-testid="mobile-queue-state-delivering"]').text()).toBe(
+      tOf('mobile.queueStrip.stateDelivering'),
     )
     expect(row.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(false)
     // 重试钮同样仅 failed 态
@@ -172,10 +172,10 @@ describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×、failed=重试、in-flight=无动作钮）', () => {
+  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×、failed=重试、delivering=无动作钮）', () => {
     setProjection(SID, [
       entry('q1', 'queued', 'queued', '排队甲'),
-      entry('f1', 'in-flight', 'steer', '投递乙'),
+      entry('f1', 'delivering', 'steer', '投递乙'),
       entry('x1', 'failed', 'queued', '失败丙'),
     ])
     const wrapper = mountStrip()
@@ -225,7 +225,7 @@ describe('QueueStrip 取消失败三分支（§3.4 失败域拆分，各自明�
   })
 
   it('不可撤（cancelled=false 带 reason）：reason 入文案', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already in-flight' })
+    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already delivering' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
     const wrapper = mountStrip()
 
@@ -233,7 +233,7 @@ describe('QueueStrip 取消失败三分支（§3.4 失败域拆分，各自明�
     await flushPromises()
 
     expect(wrapper.get('[data-testid="mobile-queue-strip-error"]').text()).toBe(
-      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already in-flight' }),
+      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already delivering' }),
     )
     wrapper.unmount()
   })

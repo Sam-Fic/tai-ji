@@ -55,7 +55,7 @@ const rows = computed<DeliveryFrameEntry[]>(() =>
  *  空串为类型完备性占位——若未来谓词放宽也不出假文案） */
 const STATE_TEXT_KEY: Record<DeliveryFrameEntry['state'], string> = {
   queued: 'mobile.queueStrip.stateQueued',
-  'in-flight': 'mobile.queueStrip.stateInFlight',
+  delivering: 'mobile.queueStrip.stateDelivering',
   failed: 'mobile.queueStrip.stateFailed',
   delivered: '',
 }

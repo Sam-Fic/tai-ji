@@ -600,8 +600,8 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
       expect(wrapper.find('svg.lucide-zap').exists()).toBe(false)
     })
 
-    it('in-flight 行 → Zap icon（accent）+「投递中」chip', () => {
-      const wrapper = mountQB({ rows: [row('u-2', '正在投递的消息', 'in-flight')] })
+    it('delivering 行 → Zap icon（accent）+「投递中」chip', () => {
+      const wrapper = mountQB({ rows: [row('u-2', '正在投递的消息', 'delivering')] })
       expect(wrapper.text()).toContain('正在投递的消息')
       expect(wrapper.text()).toContain('投递中')
       expect(wrapper.find('svg.lucide-zap').exists()).toBe(true)
@@ -618,8 +618,8 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
       expect(chip.classes()).toContain('text-danger')
     })
 
-    it('queued/in-flight 行不渲染重试钮（仅 failed 行有重试入口）', () => {
-      const wrapper = mountQB({ rows: [row('u-4', '排队', 'queued'), row('u-5', '投递中', 'in-flight')] })
+    it('queued/delivering 行不渲染重试钮（仅 failed 行有重试入口）', () => {
+      const wrapper = mountQB({ rows: [row('u-4', '排队', 'queued'), row('u-5', '投递中', 'delivering')] })
       expect(wrapper.find('[data-testid="queue-retry-u-4"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="queue-retry-u-5"]').exists()).toBe(false)
     })
@@ -689,8 +689,8 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
       expect(wrapper.emitted('cancel')).toEqual([['u-9']])
     })
 
-    it('in-flight 行 × 同样可撤（V10：投递中走内核收回-重投，UI 无禁用态）', async () => {
-      const wrapper = mountQB({ rows: [row('u-10', '投递中的消息', 'in-flight')] })
+    it('delivering 行 × 同样可撤（V10：投递中走内核收回-重投，UI 无禁用态）', async () => {
+      const wrapper = mountQB({ rows: [row('u-10', '投递中的消息', 'delivering')] })
       const cancel = wrapper.find('[data-testid="queue-cancel-u-10"]')
       await cancel.trigger('click')
       expect(wrapper.emitted('cancel')).toEqual([['u-10']])

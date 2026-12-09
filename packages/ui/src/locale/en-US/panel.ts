@@ -710,7 +710,7 @@ export default {
     // Kernel entry state labels (G3: every undelivered message has an explicit shape + state;
     // failed = unified "unconfirmed" — outcome unknown, row shows state while the error bubble carries details)
     stateQueued: 'Queued',
-    stateInFlight: 'Sending',
+    stateDelivering: 'Sending',
     stateFailed: 'Unconfirmed',
     cancelQueued: 'Cancel queued message',
     cancelUnavailable: 'Already delivered — cannot be cancelled',

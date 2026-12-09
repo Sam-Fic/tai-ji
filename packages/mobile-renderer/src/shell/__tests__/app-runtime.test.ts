@@ -61,7 +61,7 @@ const {
     Promise.resolve({
       sessionId: 'u5-edit-sid',
       edited: true as const,
-      submit: { clientUuid: 'u-mock', state: 'in-flight' as const, lane: 'direct' as const },
+      submit: { clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const },
     }),
   ),
   mockCommand: vi.fn(),

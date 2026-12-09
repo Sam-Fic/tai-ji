@@ -2656,7 +2656,7 @@ export type WorkflowRunEventsReply =
  */export interface DeliveryFrameEntry {
   clientUuid: string
   preview: string
-  state: 'queued' | 'in-flight' | 'delivered' | 'failed'
+  state: 'queued' | 'delivering' | 'delivered' | 'failed'
   lane: 'direct' | 'steer' | 'queued'
 }
 

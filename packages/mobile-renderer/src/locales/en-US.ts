@@ -273,7 +273,7 @@ export default {
     },
     queueStrip: {
       stateQueued: 'Queued',
-      stateInFlight: 'Delivering',
+      stateDelivering: 'Delivering',
       stateFailed: 'Unconfirmed',
       cancel: 'Cancel delivery',
       retry: 'Retry',

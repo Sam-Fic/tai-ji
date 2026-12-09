@@ -244,7 +244,7 @@ describe("effects-delivery-receipt", () => {
   }
 
   function entry(over: Partial<DeliveryFrameEntry> = {}): DeliveryFrameEntry {
-    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'in-flight', lane: 'steer', ...over }
+    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'steer', ...over }
   }
 
   beforeEach(() => {
@@ -320,7 +320,7 @@ describe("effects-delivery-receipt", () => {
 
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, 'plain text'))
 
-      expect(getDeliveryProjection(SID)[0]?.state).toBe('in-flight')
+      expect(getDeliveryProjection(SID)[0]?.state).toBe('delivering')
       expect(ctx.appendUser).not.toHaveBeenCalled()
       expect(ctx.inflightOf()).toBe(0)
     })
@@ -332,7 +332,7 @@ describe("effects-delivery-receipt", () => {
 
       dispatchMessageEvent(ctx, SID, userEndFrame(SID, 'hi', UUID))
 
-      expect(getDeliveryProjection(SID)[0]?.state).toBe('in-flight')
+      expect(getDeliveryProjection(SID)[0]?.state).toBe('delivering')
       expect(ctx.inflightOf()).toBe(0)
     })
 
@@ -602,7 +602,7 @@ describe("effects-delivery-receipt", () => {
       // m- 收养形态气泡 id 无 u- 前缀：迟到回执经 ③ 的气泡双形态判定（裸 / u-）构造性 miss，
       // ① 命中入流落点的已显示登记补齐该缺口
       const ADOPTED = 'm-mustgqln-3'
-      replaceDeliveryProjection(SID, [{ clientUuid: ADOPTED, preview: '收养消息', state: 'in-flight', lane: 'direct' }])
+      replaceDeliveryProjection(SID, [{ clientUuid: ADOPTED, preview: '收养消息', state: 'delivering', lane: 'direct' }])
       const ctx = makeCtx()
       ctx.addInflight(1)
 
@@ -686,7 +686,7 @@ describe("user-delivery", () => {
   }
 
   function entry(over: Partial<DeliveryFrameEntry> = {}): DeliveryFrameEntry {
-    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'in-flight', lane: 'direct', ...over }
+    return { clientUuid: CLIENT_UUID, preview: 'hi', state: 'delivering', lane: 'direct', ...over }
   }
 
   /** 发送端本地乐观气泡（appendUser 保留原 id 契约：气泡 id = 内核条目 clientUuid，hasLocalBubble 按 id 匹配）。 */

@@ -275,7 +275,7 @@ export default {
     },
     queueStrip: {
       stateQueued: '排队中',
-      stateInFlight: '投递中',
+      stateDelivering: '投递中',
       stateFailed: '发送未确认',
       cancel: '取消发送',
       retry: '重试',
