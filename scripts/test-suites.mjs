@@ -88,6 +88,9 @@ const SCRIPTS_GUARD_FILES = [
   // 一行安装脚本单测（install.sh / install.ps1 的离线工具模式：清单解析、最新版解析、sha256 校验；
   // PowerShell 用例按本机是否有 pwsh 决定跑或跳过；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/install-scripts.test.mjs',
+  // 宿主剥离键词表三方对账检查单测（branch-review G2：登记表 ↔ gate/env-purity 两消费字面量；
+  // tmpdir fixture × spawnSync 直测检查本体 + 真仓恒绿断言；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs',
 ]
 
 /**

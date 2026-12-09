@@ -7415,6 +7415,27 @@
       "owner": "scripts/",
       "authority": "docs/independent-update/acceptance.md",
       "note": "B-PD12；离线工具模式（--plan / -PlanOnly 等）与安装流程共用同一批函数，零网络零安装；PowerShell 用例只在本机有 pwsh / powershell 时执行，其余环境跳过"
+    },
+    {
+      "id": "E2E-HOSTSTRIP-01",
+      "summary": "宿主剥离键词表三方对账检查（host-strip-env-keys-sync）：登记表 test-guard/host-strip-env-keys.json 的 keys（单一登记、唯一手改点）× quality-gates.mjs HOST_ONLY_ENV_KEYS × env-purity.ts HOST_IDENTITY_ENV_KEYS 两消费字面量键集零漂移机检 + 两消费文件互指注释在场断言（「宿主注入、子进程必剥」键此前只靠注释人工同步，键集已实际分叉过一轮）",
+      "scope": [
+        "scripts/check-host-strip-env-keys-sync.mjs",
+        "scripts/__tests__/check-host-strip-env-keys-sync.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-host-strip-env-keys-sync.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-host-strip-env-keys-sync.mjs",
+      "owner": "test-guard/",
+      "authority": "scripts/check-host-strip-env-keys-sync.mjs",
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + scripts/quality-gates.mjs + test-guard/env-purity.ts + test-guard/host-strip-env-keys.json + 本脚本单测，见 .githooks/install-hooks.sh 同名段；看护对象是登记表与两消费字面量载体而非本脚本；退出码契约 0=三方一致 / 1=漂移并逐条打印恢复动作）；本表 run = 自含冒烟（与 pre-commit 同一命令，--root 缺省 = 仓库根）；检查非恒绿证明（gate 表缺登记键 / purity 表多未登记键 / 登记表非法·重复·键形态非法 / 互指注释丢失 / 消费侧声明改名各一例红）由 scripts/__tests__/check-host-strip-env-keys-sync.test.mjs 回归测试覆盖（fixture 全在 tmpdir，另含真仓只读恒绿断言防检查与登记表互相漂移）（同处登记 scope）。新增宿主剥离键在登记表登记并同步两消费字面量与 hook 触发 pathspec；无独立约束/ADR 登记，设计决策（为何字面量对拍而非 import：env-purity.ts 不 import 源码模块以保持 vitest setup 独立形态）记录在脚本头注释块，故 authority 自指"
     }
   ]
 }

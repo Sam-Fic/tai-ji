@@ -37,6 +37,12 @@ const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
  *
  * 两键泄漏都只在 taiji 宿主 / 子代理 shell 内跑测才红，主会话 shell 恒绿——与身份族
  * 同属「运行者进程身份决定红绿」的非确定性。
+ *
+ * 键集单一登记 = test-guard/host-strip-env-keys.json（gate 侧 scripts/quality-gates.mjs
+ * 的 HOST_ONLY_ENV_KEYS 同表消费）；对账检查 = node scripts/check-host-strip-env-keys-sync.mjs
+ * （登记表 ↔ 本字面量 ↔ gate 表三方字面量 grep 对账，漂移必红）。本文件保持不 import
+ * 源码模块纪律，对账走字面量 grep 而非 import；新增宿主注入单键 = 登记表与本表同批补，
+ * 漏改任一处必红。
  */
 const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET'] as const
 

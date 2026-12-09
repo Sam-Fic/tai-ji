@@ -401,6 +401,17 @@ describe('buildGateEnv：门禁子进程 PATH 自举', () => {
       rmSync(pnpmHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
+  it('宿主剥离键（登记表 test-guard/host-strip-env-keys.json 全集）从 gate 子进程 env 中删除，其余 env 不受牵连', () => {
+    const env = buildGateEnv({
+      PATH: '/usr/bin:/bin',
+      MY_FLAG: '1',
+      TAIJI_AGENT_SUBAGENT: '1',
+      TAIJI_PI_HOLDER_SOCKET: '/tmp/holder.sock',
+    })
+    expect(env.TAIJI_AGENT_SUBAGENT).toBeUndefined()
+    expect(env.TAIJI_PI_HOLDER_SOCKET).toBeUndefined()
+    expect(env.MY_FLAG).toBe('1')
+  })
   it('不存在的候选目录不追加', () => {
     const env = buildGateEnv({ PATH: '/usr/bin', PNPM_HOME: join(tmpdir(), 'quality-gates-nonexistent-xyz') })
     expect(env.PATH.split(delimiter)).not.toContain(join(tmpdir(), 'quality-gates-nonexistent-xyz'))

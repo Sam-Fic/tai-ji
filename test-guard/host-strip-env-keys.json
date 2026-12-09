@@ -1,0 +1,10 @@
+{
+  "_meta": {
+    "purpose": "宿主注入、子进程必剥 env 键单一登记表（SSOT）。这些键由 taiji 宿主 / 子代理 shell 写入运行环境，测试与门禁子进程继承后会把自身误判成宿主 / 引擎子代理（holderMode 翻转 / subagent 降级路径误触发），产生「运行者进程身份决定红绿」的非确定性假红（2026-12-08 dev-merge-gates 三连假红即 TAIJI_PI_HOLDER_SOCKET 泄漏所致）。消费方两处，键集必须与本表一致：① scripts/quality-gates.mjs buildGateEnv 的 HOST_ONLY_ENV_KEYS（gate 子进程 spawnSync env 剥离）；② test-guard/env-purity.ts 的 HOST_IDENTITY_ENV_KEYS（vitest setup 净化；该文件不 import 源码模块，保留字面量形态）。两表曾只靠注释人工同步并已分叉过一轮（TAIJI_AGENT_SUBAGENT 只在 env-purity 侧），机器对账 = node scripts/check-host-strip-env-keys-sync.mjs（本表 ↔ 两消费字面量三方 grep 对账；pre-commit 触发式 + CI scripts guards 单测覆盖）。PI_SUBAGENT_ 前缀族是前缀形态净化（env-purity 的 HOST_IDENTITY_ENV_PREFIXES，SDK 侧加键天然覆盖），不属本单键表。",
+    "addKey": "新增宿主注入变量：本表 keys 与两处消费字面量同批补齐（漏改任何一处 → 对账检查红灯），并在两处消费注释补一句该键的泄漏症状。"
+  },
+  "keys": [
+    "TAIJI_AGENT_SUBAGENT",
+    "TAIJI_PI_HOLDER_SOCKET"
+  ]
+}
