@@ -112,6 +112,7 @@ export default {
     queueEditCancelled: 'Original message was cancelled; your edit was sent as a new message',
     queueEditNotFound: 'Original message is gone; your edit was sent as a new message',
     queueEditUnconfirmed: 'Delivery status of the original message unconfirmed; your edit was sent as a new message',
+    queueEditBusy: 'Original message is being delivered — retry later; your edit was sent as a new message',
   },
   message: {
     copy: 'Copy',

@@ -106,10 +106,15 @@ function makeHarness(opts: HarnessOptions = {}) {
   const store = opts.store ?? makeMemStore()
   for (const record of opts.seedRecords ?? []) store.persist(record)
   const injector = { inject: vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] })) } as unknown as SkillInjector
+  /** ensureActive 前置挂起闸（C01-2 ensureActive 往返窗竞态用；null = 直通）。 */
+  const ensureGate = { gate: null as null | (() => Promise<void>) }
   const registry = createSessionDeliveryRegistry(
     {
       getSession: (sid) => (sid === 's1' ? view : undefined),
-      ensureActive: async () => client as unknown as IPiEngine,
+      ensureActive: async () => {
+        if (ensureGate.gate) await ensureGate.gate()
+        return client as unknown as IPiEngine
+      },
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => ({ publish: vi.fn() } as unknown as IMessageBus),
@@ -120,7 +125,12 @@ function makeHarness(opts: HarnessOptions = {}) {
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 80; i += 1) await Promise.resolve()
   }
-  return { registry, client, view, store, promptCalls, flush }
+  return { registry, client, view, store, promptCalls, flush, ensureGate }
+}
+
+/** 宏任务推进（waitDeliverable 释放边沿的 holdEdgeTick = setTimeout(0)——微任务 flush 不跨）。 */
+async function settleMacrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 0))
 }
 
 /** 投递承诺记录构造（文本通道受理形态：payload.content 尾附裸标记）。 */
@@ -487,6 +497,114 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
     const fresh = makeServiceHarness()
     expect(await fresh.service.manageMessage('t1', { action: 'edit', content: '只有新正文' })).toEqual({ revoked: false, error: 'no-target' })
     expect(fresh.locateEntry).not.toHaveBeenCalled()
+  })
+})
+
+describe('C 组：出站交接窗忙拒与交接前生效（C01-2/C04-5/C07-6 回归）', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('持有窗（未交接）pending edit 即时生效：回执 edited + 释放后出站新文本（C04-5）', async () => {
+    const store = makeMemStore()
+    const h = makeHarness({ store, compacting: true })
+    h.registry.getOrCreateDelivery('s1')
+    h.registry.submit('s1', { content: '活态持有期排队的原文', clientUuid: A })
+    await h.flush()
+    expect(h.promptCalls).toEqual([]) // 持有窗：出站挂起，文本尚未进底层通道
+
+    const outcome = await h.registry.editQueued('s1', A, 'A 改口后的新正文')
+    expect(outcome).toEqual({ edited: true, rev: 1 })
+    ;(h.view.occupancy as { compacting: boolean }).compacting = false
+    h.registry.notifyHoldRelease('s1')
+    await settleMacrotasks() // holdEdgeTick = setTimeout(0)：释放边沿后跨宏任务推进续投链
+    await h.flush()
+    // 出站交接前以条目当前 payload 为准：出站即新文本（改口不丢失）
+    expect(h.promptCalls.some((t) => t.includes('活态持有期排队的原文'))).toBe(false)
+    expect(h.promptCalls.some((t) => t.includes('A 改口后的新正文'))).toBe(true)
+    h.registry.dispose('s1')
+  })
+
+  it('prompt RPC 往返窗（已交接）pending revoke/edit 显式忙拒：不本地终结不谎报（C01-2/C07-6）', async () => {
+    const store = makeMemStore()
+    const h = makeHarness({ store })
+    h.registry.getOrCreateDelivery('s1')
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    ;(h.client.prompt as ReturnType<typeof vi.fn>).mockImplementation(async (...args: unknown[]) => {
+      await gate
+      h.promptCalls.push(String(args[0]))
+      return {} as never
+    })
+    h.registry.submit('s1', { content: 'SECRET-MSG', clientUuid: A })
+    await h.flush() // 出站推进至 prompt RPC 往返窗内挂起
+
+    const revokeOutcome = await h.registry.revokeQueued('s1', A)
+    expect(revokeOutcome).toEqual({ revoked: false, reason: 'busy' })
+    const editOutcome = await h.registry.editQueued('s1', A, '不应生效的新文')
+    expect(editOutcome).toEqual({ edited: false, reason: 'busy' })
+    // 忙拒不本地终结：条目仍在活跃集（出站完成后可重试）
+    expect(h.registry.entries('s1')?.active.some((e) => e.id === A)).toBe(true)
+    expect(store.lines.some((l) => l.t === 'discard' && l.id === A)).toBe(false)
+
+    release()
+    await h.flush()
+    // 出站赢得竞态（文本已交接）；服务层映射 busy（六码闭集）
+    expect(h.promptCalls.some((t) => t.includes('SECRET-MSG'))).toBe(true)
+    h.registry.dispose('s1')
+
+    const b = makeServiceHarness()
+    b.revokeQueued.mockResolvedValue({ revoked: false, reason: 'busy' })
+    b.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: 'x' })
+    expect(await b.service.manageMessage('s1', { action: 'revoke', deliveryId: A })).toEqual({ revoked: false, error: 'busy' })
+    expect(b.revokeQueued).toHaveBeenCalledTimes(1) // busy 是本边沿终态应答：不重定位
+    b.editQueued.mockResolvedValue({ edited: false, reason: 'busy' })
+    expect(await b.service.manageMessage('s1', { action: 'edit', deliveryId: A, content: 'x' })).toEqual({ revoked: false, error: 'busy' })
+  })
+
+  it('ensureActive 往返窗内 revoke：撤销生效、文本不出站（C01-2 窗复查）', async () => {
+    const store = makeMemStore()
+    const h = makeHarness({ store })
+    h.registry.getOrCreateDelivery('s1')
+    let release!: () => void
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    h.ensureGate.gate = () => gate
+    h.registry.submit('s1', { content: 'SECRET-ENSURE', clientUuid: A })
+    await h.flush() // 出站推进至 ensureActive 往返窗内挂起
+
+    const outcome = await h.registry.revokeQueued('s1', A)
+    expect(outcome.revoked).toBe(true) // 未交接：本地终结 + 回执属实
+    release()
+    await h.flush()
+    // 窗复查拦截：文本不出站落会话记录（R1）
+    expect(h.promptCalls.some((t) => t.includes('SECRET-ENSURE'))).toBe(false)
+    h.registry.dispose('s1')
+  })
+
+  it('countUnsettled 口径：records −（耐久终局 ∪ ok）——正常送达不计入（C07-4）', () => {
+    const store = makeMemStore()
+    const h = makeHarness({ store })
+    h.registry.getOrCreateDelivery('s1')
+    // 2 条已送达（终局行在盘）+ 1 条撤销（settled + discard）+ 1 条真排队
+    store.persist(textRecord(A, '已送达一'))
+    store.ack(A)
+    store.persist(textRecord(B, '已送达二'))
+    store.ack(B)
+    const cancelled = 'u-9c1e2b3a-1111-4222-8333-444455556668'
+    store.persist(textRecord(cancelled, '已撤销'))
+    store.ack(cancelled)
+    store.discard(cancelled)
+    const queued = 'u-9c1e2b3a-1111-4222-8333-444455556669'
+    store.persist(textRecord(queued, '真排队'))
+    expect(h.registry.countUnsettled('s1')).toBe(1) // 只算真排队；已送达/已撤销不计入
+    h.registry.dispose('s1')
   })
 })
 

@@ -664,9 +664,10 @@ describe('回收语义（V9/V11）：cancel/drain 不广播 message.error', () =
     expect(h.registry.entries('s1')?.tombstones).toMatchObject([{ id, state: 'cancelled' }])
   })
 
-  it('投递中（出站批次在途、条目仍 queued）撤销：无 message.error + 挂起 waiter 收尾不留悬挂', async () => {
+  it('投递中（出站批次在途、文本已交接）撤销：显式忙拒不终结（C01-2），无 message.error', async () => {
     const h = makeHarness()
-    // 出站批次卡在 prompt（未受理窗口）：条目仍 queued，sendChecked 挂起（reject 面可达）
+    // 出站批次卡在 prompt（交接后往返窗）：条目仍 queued，撤销忙拒（文本已出本地之手，
+    // 本地终结会谎报撤销成功而文本照落）；sendChecked waiter 随出站收尾（无悬挂）
     h.client.prompt.mockImplementation(() => new Promise(() => {}))
     const id = 'u-10000002-0000-4000-8000-000000000002'
     h.registry.submit('s1', { content: '投递中撤的', clientUuid: id })
@@ -676,10 +677,10 @@ describe('回收语义（V9/V11）：cancel/drain 不广播 message.error', () =
     const outcome = await h.registry.cancel('s1', id)
     await h.flush()
 
-    expect(outcome.cancelled).toBe(true)
-    expect(outcome.content).toContain('投递中撤的')
+    expect(outcome).toEqual({ cancelled: false, reason: 'busy' })
     expect(errorsOf(h.published)).toHaveLength(0)
-    expect(h.registry.entries('s1')?.tombstones).toMatchObject([{ id, state: 'cancelled' }])
+    expect(h.registry.entries('s1')?.active.some((e) => e.id === id)).toBe(true) // 不本地终结
+    expect(h.registry.entries('s1')?.tombstones).toEqual([])
   })
 
   it('delivery.drain（forceQuit 全量回收）：无 message.error + 全文取回 + cancelled 判重锚', async () => {

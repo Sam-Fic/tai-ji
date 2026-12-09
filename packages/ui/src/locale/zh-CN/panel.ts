@@ -108,6 +108,7 @@ export default {
     queueEditCancelled: '原消息已撤销，修改内容已作为新消息发送',
     queueEditNotFound: '原消息已不在队列，修改内容已作为新消息发送',
     queueEditUnconfirmed: '原消息投递状态未确认，修改内容已作为新消息发送',
+    queueEditBusy: '原消息正在投递，请稍后重试；修改内容已作为新消息发送',
   },
   message: {
     copy: '复制',

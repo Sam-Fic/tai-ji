@@ -2731,11 +2731,13 @@ export interface DeliveryPeekReply {
  *   裁决采纳的第四值，回执如实化（既未编辑成功也未确定送达）。
  * - 'cancelled'：条目已被撤销终结（含并发撤销他径兑现）。
  * - 'not-found'：runtime 无此条目（重启 / drain / id 不曾存在）。
+ * - 'busy'：条目文本已交接底层通道（出站 prompt RPC 往返窗，C07-6）——替换会与在途
+ *   文本双投，显式忙拒；出站完成后重试即可。
  */
 export interface DeliveryEditReply {
   clientUuid: string
   edited: boolean
-  reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found'
+  reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy'
 }
 
 /**

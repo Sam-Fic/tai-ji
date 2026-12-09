@@ -113,13 +113,16 @@ describe('DeliveryStore 契约：终局 ack', () => {
       expect(store.undelivered.has('sid-1')).toBe(false)
       expect(store.terminals.has('sid-1')).toBe(true) // 持久终局（防复活）
       expect(store.loadTerminalIds()).toContain('sid-1')
+      // [C04-4/C07-3] 撤销终局补写 discard 行：settled 与送达终局同形，而重放对
+      //「settled + 会话记录无凭据」一律补投（T9）——无 discard 行则已撤销消息重启后复活
+      expect(store.calls.discard).toBe(1)
     } finally {
       warnSpy.mockRestore()
       handle.dispose()
     }
   })
 
-  it('drain 全量终局 → 全部 ack', () => {
+  it('drain 全量终局 → 全部 ack + discard（forceQuit 草稿回滚不重放复活，C04-4）', () => {
     const { store, port } = makeStoreWithPort()
     const handle = createDelivery(port, { store })
     try {
@@ -129,6 +132,8 @@ describe('DeliveryStore 契约：终局 ack', () => {
       expect(drained).toHaveLength(2)
       expect(store.undelivered.size).toBe(0)
       expect(store.terminals).toEqual(new Set(['sid-1', 'sid-2']))
+      // [C04-4/C07-3] drain 同撤销终局：逐条补写 discard 行（重放不再把取回草稿当补投投出）
+      expect(store.calls.discard).toBe(2)
     } finally {
       handle.dispose()
     }

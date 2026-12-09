@@ -289,11 +289,12 @@ export default {
       editConflict: 'Already editing another message — abandon that edit first',
       editGone: 'Original message is no longer in the queue',
       editPeekFailed: 'Failed to fetch original text: {msg}',
-      // Edit-reply four-value toasts (Q3: content always goes out as a new message, only the toast differs)
+      // Edit-reply five-value toasts (Q3 + C07-6 busy: content always goes out as a new message, only the toast differs)
       editDelivered: 'Original message was delivered; your edit was sent as a new message',
       editCancelled: 'Original message was cancelled; your edit was sent as a new message',
       editNotFound: 'Original message is gone; your edit was sent as a new message',
       editUnconfirmed: 'Delivery status of the original message unconfirmed; your edit was sent as a new message',
+      editBusy: 'Original message is being delivered — retry later; your edit was sent as a new message',
     },
     tokenInput: {
       title: 'Credentials required',

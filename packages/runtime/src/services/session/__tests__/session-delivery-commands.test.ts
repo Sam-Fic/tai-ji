@@ -119,6 +119,7 @@ describe('v13.1 D1 closeTarget：忙时拒绝 / force abort+归档 / 未结清�
         okIds: ['b'],
         corruptLines: 0,
       }),
+      loadTerminalIds: () => [] as readonly string[], // [C07-4] 口径消费点：耐久终局集（此替身无终局行）
     }
     const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) }, store })
     // 不建投递运行时（store 替身只承载 closeTarget 的只读计数；内核端口由既有用例覆盖）

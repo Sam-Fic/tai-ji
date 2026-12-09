@@ -128,6 +128,9 @@ export class MessageManageService {
         if (outcome.revoked) {
           return { action: 'revoked', layer: 'pending', revoked: true, content: outcome.content ?? locate.content }
         }
+        // [C01-2] 出站交接窗忙拒：文本已交接底层通道，撤销待出站完成后下一边沿重试
+        //（不重定位——busy 是本边沿的终态应答，非 no-target）。
+        if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
         // 撤销失败的典型竞态 = 定位后已投递（already delivered）：重定位一次落 landed
         const reLocated = await registry.locateEntry(target, { deliveryId: locate.deliveryId })
         if (reLocated?.layer === 'landed') {
@@ -137,6 +140,8 @@ export class MessageManageService {
       }
       const outcome: QueuedEditOutcome = await registry.editQueued(target, locate.deliveryId, input.content ?? '')
       if (outcome.edited) return { action: 'edited', layer: 'pending', rev: outcome.rev ?? 1 }
+      // [C07-6] 出站批内已交接 edit 忙拒映射（六码闭集 busy；非 busy 失败仍折叠 no-target）。
+      if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
       return { revoked: false, error: 'no-target' }
     }
 

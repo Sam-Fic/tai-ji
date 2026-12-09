@@ -266,6 +266,15 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
    */
   confirmAccepted(id: string): boolean
   /**
+   * 出站交接申报（C01-2/C04-5 忙拒边界）：port 在把条目文本交接底层通道（prompt /
+   * sendCustomMessage RPC 发起前）调用。申报后该 queued 条目的撤销/编辑由调用方按
+   * 显式忙拒应答（hasHandoffStarted）；内核 edit 对已交接的批内条目维持拒绝（替换会
+   * 与在途文本双投）。每次组批自动重置（重新申报制）。幂等：未知/非 queued no-op。
+   */
+  markHandoffStarted(id: string): void
+  /** 交接申报查询（忙拒裁决源）：条目当前 queued 且已申报交接底层通道。 */
+  hasHandoffStarted(id: string): boolean
+  /**
    * 断连事件驱动的显式失败终局（ADR-0122 命令终局事件化的断连路径）：把全部 delivering
    * 条目批量转 failed 终态（留守活跃集等用户处置：resync 重试 / cancel 移除），
    * 逐条 onSettled('rejected') 显式上报。queued 条目不触碰（未触达底层通道，随队列
@@ -287,10 +296,11 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
    * 原位替换条目内容（chat-flow-consistency D6 edit 原语）：语义 = 替换指定条目的 payload
    * 且**条目 id 与排队位置均不变**——上层只见「替换内容，位置保持」，收回-全部-保序重投是
    * registry 编排层组合 requeue 的内部细节，本原语不感知 pi。
-   * 接受 queued（未触达底层通道，替换后出站即新文本；持有期排队的常态）/ failed（留守行
-   * 编辑，替换后由调用方 requeue 重投）/ delivering（registry 收回路径：clear_queue 已把
-   * 文本收回后、requeue 重投前的窗口内替换）。拒绝：终态/未知 id（false）、queued 但已在
-   * 出站批内（受理登记窗口——文本可能已进底层通道，替换会双投，调用方按悬空窗口处置）。
+   * 接受 queued（未交接底层通道：非批内留守 + 批内挂起未申报 handoff 的常态——持有窗内
+   * 替换即新文本出站，C04-5）/ failed（留守行编辑，替换后由调用方 requeue 重投）/
+   * delivering（registry 收回路径：clear_queue 已把文本收回后、requeue 重投前的窗口内替换）。
+   * 拒绝：终态/未知 id（false）、queued 且在出站批内**且已申报交接**（markHandoffStarted）
+   * （文本可能已进底层通道，替换会双投——调用方按显式忙拒应答）。
    * msg.payload 同步替换引用（onSettled per-message 契约的消费方拿到替换后内容）。
    */
   edit(id: string, payload: DeliveryPayload): boolean
@@ -501,6 +511,14 @@ export function createDelivery(
    */
   let inflightBatch: KernelEntry[] = []
   let inFlight = false // in-flight 防重：至多一个 port.send 在途
+  /**
+   * 出站交接申报集（C01-2/C04-5 忙拒边界）：port 已把条目文本交接底层通道（prompt /
+   * sendCustomMessage RPC 发起前申报，markHandoffStarted）。此后的 queued 条目撤销/编辑
+   * 不再可能拦截文本——内核 edit 对已交接的批内条目维持拒绝（替换会与在途文本双投）；
+   * 撤销的忙拒裁决在 registry 编排层（消费 hasHandoffStarted 查询）。生命周期 = 每次组批
+   * 清零重报（pump/doSend），成员终态出批时随 finalize/confirmAccepted 删除。
+   */
+  const handoffStartedIds = new Set<string>()
   let disposed = false
   let settledUnsub: (() => void) | undefined
   let missingKeyWarned = false // #12 dedupeKey 缺失提示按 handle 一次性
@@ -552,6 +570,23 @@ export function createDelivery(
       store.ack(id)
     } catch (err) {
       throw new DeliveryAckPersistError(id, state, err)
+    }
+  }
+
+  /**
+   * [C04-4/C07-3 防复活] cancelled 终局补写 discard 行：settled 终局行与送达终局同形，
+   * 而 v13.1 重放以「终局行不蒙住裁决」对「settled 行 + 会话记录无凭据」一律补投
+   * （T9 早 ack 窗）——用户撤销/取回的承诺会借此在重启后复活再投出。discard 行使折叠
+   * 层（loadAll().records）永久移除该承诺，重放不再看到它；settled 行照旧保留（判重
+   * 索引 + 防同 id 新承诺复活双保险）。写失败 best-effort warn 留痕（同盘故障面，
+   * 重放可能再补投——与 DeliveryAckPersistError 的 at-least-once 口径一致）。
+   */
+  function discardStore(id: string): void {
+    if (!store) return
+    try {
+      store.discard(id)
+    } catch (err) {
+      warn(`store.discard failed after cancelled terminal (id=${id}); replay may re-deliver this cancelled promise`, err)
     }
   }
 
@@ -637,6 +672,7 @@ export function createDelivery(
    */
   function finalizeEntry(e: KernelEntry, state: Extract<DeliveryEntryState, 'delivered' | 'cancelled'>): void {
     ackStore(e.id, state)
+    if (state === 'cancelled') discardStore(e.id) // [C04-4/C07-3] 撤销终局补写 discard 行（防重启重放复活，见 discardStore 注释）
     // —— 以下内存登记仅在持久终局落盘成功后执行（磁盘确认前的内存单方终态 = 状态分叉）——
     // 终态同步摘出出站批次（dmg-r1-1）：终态条目不得随在途批次引用留存，否则迟到
     // 路径（旧批次引用等）会把已撤销/已送达文本随批次再次处理。原地 splice 保持
@@ -818,8 +854,8 @@ export function createDelivery(
     let changed = false
     for (const e of batch) {
       if (disposed) break
-      if (!inRegistry(e)) continue
-      if (e.state !== 'queued') continue
+      if (!inRegistry(e) || e.state !== 'queued') continue
+      handoffStartedIds.delete(e.id) // 组批即重置交接申报（上一轮残留不清会让重投批内条目永久忙拒）
       e.state = 'delivering'
       e.updatedAt = now()
       changed = true
@@ -934,6 +970,7 @@ export function createDelivery(
         // 无标记条目组批隔离（D2②）：在途窗口（上一条 prompt RPC 往返 / 压缩等待）内连发的
         // 多条 checked 挂起经本处汇成一批——批内含无标记条目时只取队首一条单独出站，
         // 防裸命令/技能文本与普通条目被分隔符拼接为一条 composed（pi 命令解析必然 miss）。
+        for (const w of batch) handoffStartedIds.delete(w.id) // 组批即重置交接申报
         inflightBatch = isolateUnmarkedEntry(batch)
         inFlight = true
         attemptSend()
@@ -959,6 +996,7 @@ export function createDelivery(
     if (batch.length === 0) return
     inFlight = true
     inflightBatch = batch
+    for (const e of batch) handoffStartedIds.delete(e.id) // 组批即重置交接申报（retain 留守重投的残留清理）
     attemptSend()
   }
 
@@ -1322,6 +1360,9 @@ export function createDelivery(
       cancelFinalize(e)
       return { kind: 'cancelled', entry: snapshot(e) }
     }
+    // queued：未交接底层通道（pre-handoff 批内挂起/留守）本地终结；已交接
+    //（markHandoffStarted 申报后）不在此拒——忙拒裁决归 registry 编排层
+    //（消费 hasHandoffStarted，本地终结会谎报撤销成功而文本照落会话记录）。
     // queued（含出站批次中）/failed：本地终结（× 移除 failed 同路径）
     rejectWaitersOf(e, new DeliveryReclaimError('cancelled', id))
     cancelFinalize(e)
@@ -1338,9 +1379,13 @@ export function createDelivery(
     const e = activeIndex.get(id)
     if (!e) return false
     if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return false
-    // queued 且已在出站批（受理登记窗口，扩展③）：文本可能已进底层通道，替换会双投——
-    // 拒绝，调用方（registry 编排）按悬空窗口降级（回执 unconfirmed）
-    if (e.state === 'queued' && inflightBatch.includes(e)) return false
+    // queued 且已在出站批：分交接前后两态（C04-5 修复语义）——
+    // - 未交接（markHandoffStarted 未申报，如 compaction 持有窗/在途防重挂起）：文本尚未
+    //   进底层通道，替换安全且即时生效（出站交接前以条目当前 payload 为准，替换即新文
+    //   本出站）——放行；
+    // - 已交接（port 申报 handoff）：文本可能已进底层通道，替换会双投——拒绝，调用方
+    //   （registry 编排）按显式忙拒应答（不再降级 unconfirmed 收回路径）。
+    if (e.state === 'queued' && inflightBatch.includes(e) && handoffStartedIds.has(e.id)) return false
     e.payload = payload
     // msg 与条目 payload 单一真值：onSettled per-message 契约的消费方（通知 record 等）
     // 拿到的必须是替换后内容
@@ -1392,6 +1437,7 @@ export function createDelivery(
       // failed 态）。
       try {
         ackStore(e.id, 'cancelled')
+        discardStore(e.id) // [C04-4/C07-3] drain（forceQuit 草稿回滚）同撤销终局：补写 discard 行防重启重放复活
         const idx = active.indexOf(e)
         if (idx !== -1) active.splice(idx, 1)
         activeIndex.delete(e.id)
@@ -1416,6 +1462,23 @@ export function createDelivery(
     checkedPending.length = 0
     if (drained.length > 0) notifyChange()
     return result
+  }
+
+  /**
+   * 出站交接申报（C01-2 忙拒边界的 port 侧申报点，语义同 confirmAccepted 的申报制）：
+   * port 在把条目文本交接底层通道（prompt / sendCustomMessage RPC 发起前）调用，申报后
+   * 该条目在 queued 态下的撤销/编辑由调用方按显式忙拒应答（hasHandoffStarted 查询），
+   * 内核 edit 对已交接批内条目维持拒绝（双投面）。幂等：未知/终态 id no-op。
+   */
+  function markHandoffStarted(id: string): void {
+    const e = activeIndex.get(id)
+    if (!e || e.state !== 'queued') return
+    handoffStartedIds.add(id)
+  }
+
+  /** 交接申报查询（忙拒裁决源）：条目当前 queued 且已申报交接底层通道。 */
+  function hasHandoffStarted(id: string): boolean {
+    return handoffStartedIds.has(id)
   }
 
   /**
@@ -1446,5 +1509,5 @@ export function createDelivery(
     dedupSet?.clear()
   }
 
-  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, requeue, cancel, edit, failInFlight, drain, dispose }
+  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, markHandoffStarted, hasHandoffStarted, requeue, cancel, edit, failInFlight, drain, dispose }
 }

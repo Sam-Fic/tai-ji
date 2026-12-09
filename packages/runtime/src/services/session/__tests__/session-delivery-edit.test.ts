@@ -102,7 +102,7 @@ describe('delivery.peek / delivery.edit 编排（chat-flow-consistency D6）', (
     h.registry.dispose('s1')
   })
 
-  it('edit queued（出站批内挂起 = 持有期常态）：内核拒绝替换 → unconfirmed（跌落收回路径收场）', async () => {
+  it('edit queued（出站批内挂起未交接 = 持有期常态）：原位替换即时生效（C04-5：替换即新文本出站）', async () => {
     const h = makeEditHarness()
     ;(h.view.occupancy as { compacting: boolean }).compacting = true
     h.registry.getOrCreateDelivery('s1')
@@ -110,13 +110,12 @@ describe('delivery.peek / delivery.edit 编排（chat-flow-consistency D6）', (
     await h.flush()
     expect(h.client.prompt).not.toHaveBeenCalled() // 持有期未出站（port.send 挂起中）
 
-    // 挂起中文本已在 attemptSend 同步段定格：替换结构上不可达 → unconfirmed
-    //（修改内容按普通新消息发出由前端降级通路承载；原条目按定格文本照常投递不丢）
+    // 未交接批内挂起：替换安全（文本尚未进底层通道）→ 原位替换 + 耐久覆盖（C04-5）
     const outcome = await h.registry.edit('s1', A, { content: '持有新文' })
-    expect(outcome).toEqual({ edited: false, reason: 'unconfirmed' })
+    expect(outcome).toEqual({ edited: true })
 
-    // 解除持有 → 原文本照常出站（内容不丢；原身份标记）。唤醒链时序：wake 后先 flush
-    // 让 holdEdgeTick 的 setTimeout 排程（fake timers 冻结的微任务先行），再跑计时器
+    // 解除持有 → 新文本出站（交接前以条目当前 payload 为准，改口不丢失）。唤醒链时序：
+    // wake 后先 flush 让 holdEdgeTick 的 setTimeout 排程（fake timers 冻结的微任务先行），再跑计时器
     ;(h.view.occupancy as { compacting: boolean }).compacting = false
     h.registry.notifyHoldRelease('s1')
     await h.flush()
@@ -124,8 +123,22 @@ describe('delivery.peek / delivery.edit 编排（chat-flow-consistency D6）', (
     await h.flush()
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
     const outbound = h.client.prompt.mock.calls[0]![0] as string
-    expect(outbound.startsWith('持有原文\n')).toBe(true)
+    expect(outbound.startsWith('持有新文\n')).toBe(true)
     expect(outbound.endsWith(markerLiteral(bare(A)))).toBe(true)
+    h.registry.dispose('s1')
+  })
+
+  it('edit queued（出站交接窗已申报 handoff）：显式忙拒 busy（C07-6，不再误报 unconfirmed/no-target）', async () => {
+    const h = makeEditHarness()
+    h.registry.getOrCreateDelivery('s1')
+    h.client.prompt.mockImplementation(() => new Promise(() => {})) // prompt RPC 往返窗挂起
+    h.registry.submit('s1', { content: '交接原文', clientUuid: A })
+    await h.flush()
+
+    const outcome = await h.registry.edit('s1', A, { content: '交接新文' })
+    expect(outcome).toEqual({ edited: false, reason: 'busy' })
+    // 忙拒不本地终结：条目仍在活跃集，出站完成后下一边沿重试
+    expect(h.registry.entries('s1')?.active.some((e) => e.id === A)).toBe(true)
     h.registry.dispose('s1')
   })
 
