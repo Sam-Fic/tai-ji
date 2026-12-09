@@ -96,7 +96,7 @@ import { writeRecordBinding } from "../persistence/state-marker.ts";
 import { identityBindingPayload } from "../persistence/record-store-terminal.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import type { ClosedReason, ExecutionMode } from "../domain/record-types.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 import type { AgentEvent, WorktreeHandle, ExecuteOptions, ExecutionHandle } from "../assembly/types.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 // [R6/D-R4-4] 跨聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
@@ -185,20 +185,20 @@ export interface RunOrchestrationDeps {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string },
-  ) => ExecutionRecord;
+  ) => RecordExecutionState;
   /** [R3 RecordAccess 显式接口] worktree 前置失败的 early-return handle。 */
-  readonly buildEarlyFailedHandle: (record: ExecutionRecord) => ExecutionHandle;
+  readonly buildEarlyFailedHandle: (record: RecordExecutionState) => ExecutionHandle;
   /** [R3 RecordLifecycle 显式接口] D-017 时序收尾（doFinalizeRecord 委托）。 */
   readonly finalizeRecord: (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     result: AgentResult,
     status: "closed",
     closedReason?: ClosedReason,
   ) => Promise<void>;
   /** [R3 RecordLifecycle 显式接口] run() 创建期异常的收尾。 */
-  readonly finalizeFailed: (record: ExecutionRecord, err: unknown) => Promise<AgentResult>;
+  readonly finalizeFailed: (record: RecordExecutionState, err: unknown) => Promise<AgentResult>;
   /** [R3 RecordLifecycle 显式接口] 排队中被 abort 的收尾（[U5] cancel 语义 settle）。 */
-  readonly finalizeAborted: (record: ExecutionRecord) => Promise<AgentResult>;
+  readonly finalizeAborted: (record: RecordExecutionState) => Promise<AgentResult>;
   /** [D3-A4 窗口键自管] executeAndAwait（runAndFinalize 独占路径）的 one-shot 窗口
    *  引擎收尾：窗口键 = record.id（与 journal taskId 同键）。chat 域轮次 dispose 归
    *  ChatRounds、workflow 域归 finalizeRun（run.runId）——本路径 record origin=tool
@@ -211,7 +211,7 @@ export interface RunOrchestrationDeps {
    *  opts/identity 全量透传保 schema/maxTurns 等首轮声明（Continuation 续轮按
    *  record 最小重建）；kickOffChatRound 回调随 one-shot 分支消亡删除。 */
   readonly startFirstChatRound: (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     opts: ExecuteOptions,
   ) => void;
 }
@@ -449,7 +449,7 @@ export class RunOrchestration {
    * 站点所在的 run 收敛 catch 按 run 失败收尾；绑定写维持 best-effort（记账侧）。
    * sessionFile 未回填（undefined）时静默跳过（绑定无从谈起、亦无写权可声明）。
    */
-  writeBindingForRecord(record: ExecutionRecord): void {
+  writeBindingForRecord(record: RecordExecutionState): void {
     const sessionFile = record.sessionFile;
     if (!sessionFile) return;
     this.deps.getStore().acquireWriteLease(sessionFile, record.id);
@@ -652,7 +652,7 @@ export class RunOrchestration {
    * 编排分段保持「装配（池槽/worktree）→ 执行 → 回收（finally）→ 错误收尾 → 终态收尾」。
    */
   async runAndFinalize(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     opts: ExecuteOptions,
     identity: ResolvedIdentity,
     signal: AbortSignal | undefined,
@@ -764,7 +764,7 @@ export class RunOrchestration {
    * 挂起机制已删——close 在途执行改为忙时拒绝，本路径无收尾轮归档消费。
    */
   async settleOneShotOutcome(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     result: AgentResult,
     aborted: boolean,
   ): Promise<void> {
@@ -829,7 +829,7 @@ export class RunOrchestration {
 
   /** AgentOutcome → execution AgentResult 单一映射源（workflow run 域映射；
    *  exitCode null = 被信号杀死的合成终态，error 如实透传）。 */
-  outcomeToAgentResult(record: ExecutionRecord, outcome: AgentOutcome): AgentResult {
+  outcomeToAgentResult(record: RecordExecutionState, outcome: AgentOutcome): AgentResult {
     if (outcome.sessionFile !== undefined) {
       record.sessionFile = outcome.sessionFile;
       // [D3a 时机①] 统一入口 writeBindingForRecord 内 acquire 写权声明（U2b）。
@@ -868,7 +868,7 @@ export class RunOrchestration {
    * 分层并发配额：depth 越深可用配额越少（下限 1）。fork 深度护栏在池维度的映射，
    * 公式约定以 concurrency-pool.ts 注释为登记处、此处为唯一代码锚点。
    */
-  effectiveMaxConcurrentFor(record: ExecutionRecord): number {
+  effectiveMaxConcurrentFor(record: RecordExecutionState): number {
     return Math.max(1, this.deps.getPool().maxConcurrent - record.depth);
   }
 
@@ -876,7 +876,7 @@ export class RunOrchestration {
    *  继续执行；失败返回终态 result 供调用方 early-return（该路径在 try/finally 之前，
    *  不触发轮次资源回收——与原控制流逐字节一致）。 */
   async acquirePoolOrFinalize(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     signal: AbortSignal | undefined,
     priority: number,
   ): Promise<AgentResult | undefined> {
@@ -896,7 +896,7 @@ export class RunOrchestration {
   /** [U04 提取·回收] 轮次资源回收（finally 语义，幂等）：池槽归还（仅 pooled 且 acquire
    *  成功）、streaming widget 清除。 */
   releaseRoundResources(
-    _record: ExecutionRecord,
+    _record: RecordExecutionState,
     holdSlot: boolean,
     stream: AgentStreamSink | undefined,
   ): void {

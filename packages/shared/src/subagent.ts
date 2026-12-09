@@ -310,7 +310,7 @@ export interface SubagentRecord {
 /**
  * 轮收条事实快照（{@link SubagentRecord.lastRound} 的载荷形状）。
  *
- * 事实维度与轮收条（record-round-idle 帧）同源——本接口只承载事实不承载推断：
+ * 事实维度与轮收条（record-execution-idle 帧）同源——本接口只承载事实不承载推断：
  * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
  * 失败分类是收尾边沿一次产出的 {@link FailureCause}（下游只读不可替换）。
  */

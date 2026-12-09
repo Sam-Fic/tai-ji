@@ -45,7 +45,7 @@ import { type BgNotifyRecord, notifyGateAllowsDelivery } from "../notify/notifie
 import { isAnchorResolvable, transcriptAnchorOf } from "./cold-lookup.ts";
 // [U5 / §3.2.5] worktree 续聊重建 outcome（三失败形态判别联合）。
 import type { WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 // settle 站点事实载荷单点（收尾边沿六字段条件收集——onRunSettled 分流与两 settle
 // 分支共用；usage 经 roundUsageSnapshot 适配轮收条词形）。
 import { settlementFactsOf, type SettlementFacts } from "../domain/record-model.ts";
@@ -107,7 +107,7 @@ export function buildReopenSummaryPrompt(input: {
  * [池抽象降级 2026-09-13] 原 poolKey 字段已随 ResumeAnchor 协议范围退役删除——
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
-export function resumeAnchorOf(record: ExecutionRecord): ResumeAnchor {
+export function resumeAnchorOf(record: RecordExecutionState): ResumeAnchor {
   const anchor = transcriptAnchorOf(record);
   if (anchor !== undefined && anchor.engine === "zcode") {
     return {
@@ -161,38 +161,38 @@ export interface ContinuationDispatchInput {
 export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatRound 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
-  dispatchChatRound(record: ExecutionRecord, input: ContinuationDispatchInput): void;
+  dispatchChatRound(record: RecordExecutionState, input: ContinuationDispatchInput): void;
   /** 轮终簿记（doFinalizeRoundToIdle wrapper，D7 outcome 入参）。 */
-  finalizeRoundOutcome(record: ExecutionRecord, outcome: RoundSettlementOutcomeAlias): Promise<void>;
+  finalizeRoundOutcome(record: RecordExecutionState, outcome: RoundSettlementOutcomeAlias): Promise<void>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
-  notifyComplete(record: ExecutionRecord): void;
+  notifyComplete(record: RecordExecutionState): void;
   /** 失败通知直投（独立构造载荷——不经 toNotifyRecord 检查映射，正文不读 record.result）。 */
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(recordId: string): Promise<void>;
   /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
    *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
-  engineSupportsConversation(record: ExecutionRecord): boolean;
+  engineSupportsConversation(record: RecordExecutionState): boolean;
   /** D4 revive 格的宿主侧：revive 后的 record register + 迁移上报（entry 落盘）。 */
-  reviveClosedRecord(record: ExecutionRecord): void;
+  reviveClosedRecord(record: RecordExecutionState): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
    *  [W1/R1 方案 A] 宿主闭包经 transcriptAnchorOf 单点分派两引擎锚（pi = sessionFile /
    *  zcode = engineHandle.sessionRef）——两引擎对 true/false 语义同构。
    *  false = CAS 拒绝（record 非 idle——竞态收尾）或 binding 持久化失败，调用方按
    *  降级失败响亮上抛（D1a：原 zcode 静默降级分支已随闭包接线删除）。 */
-  reopenRecord(record: ExecutionRecord): boolean;
+  reopenRecord(record: RecordExecutionState): boolean;
   /** 轮始簿记（store.markRoundStarted：status=running + result/stopReason 清除 +
    *  迁移上报 entry 落盘——[U2b 修复轮/D2] 收敛原 dispatchRoundAsync 三行现场写；
    *  [U6/D4] stopReason 清点随轮始清点族扩字段）。 */
-  markRoundStarted(record: ExecutionRecord): void;
+  markRoundStarted(record: RecordExecutionState): void;
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
    */
-  rebuildWorktree(record: ExecutionRecord): Promise<WorktreeRebuildOutcome>;
+  rebuildWorktree(record: RecordExecutionState): Promise<WorktreeRebuildOutcome>;
   /**
    * [U5 / §3.2.5 形态②] apply 冲突的用户可见提示通道（appendEntry 落主 session，
    * 含 patch 备份路径）。
@@ -230,12 +230,12 @@ export class ConversationContinuation {
   private pendingReopenSummary: string | undefined;
 
   constructor(
-    private readonly record: ExecutionRecord,
+    private readonly record: RecordExecutionState,
     private readonly host: ContinuationHost,
   ) {}
 
   /** 当前绑定的 record（service 侧缓存刷新判定用——跨重启冷查重建新对象）。 */
-  get boundRecord(): ExecutionRecord {
+  get boundRecord(): RecordExecutionState {
     return this.record;
   }
 
@@ -572,7 +572,7 @@ export class ConversationContinuation {
    *  dispatchRoundAsync 两处重复的内联构造归一为单点（两处载荷与字段检查逐字节等价
    *  ——提取自原内联 buildReopenSummaryPrompt 调用，零判据变化）。
    */
-  private reopenSummaryFor(record: ExecutionRecord): string {
+  private reopenSummaryFor(record: RecordExecutionState): string {
     return buildReopenSummaryPrompt({
       id: record.id,
       task: record.task,
@@ -623,7 +623,7 @@ export class ConversationContinuation {
       if (rebuild.kind === "degrade-reopen") {
         return { kind: "dispatch", freshSession: true, summaryPrefix: this.reopenSummaryFor(record), worktreeNotice: undefined };
       }
-      type MutableRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRecord[K] };
+      type MutableRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
       (record as MutableRecord).worktreeHandle = rebuild.handle;
       if (rebuild.kind === "conflict") {
         const worktreeNotice =

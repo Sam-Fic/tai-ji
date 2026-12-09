@@ -32,7 +32,7 @@ import { ResurrectDeniedError } from "../domain/record-types.ts";
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
 import { isPiTranscriptRef } from "../domain/record-model.ts";
 import type { ClosedReason, StopReason, TranscriptRef } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -49,20 +49,20 @@ export interface TerminalCtx {
   /** [D8 v7] manifest 同步写目录（构造时快照；undefined = 纯内存测试形态）。 */
   /** manifest 目录晚绑定取值（rootSessionId 树内分区，写点现取——调用时解引用）。 */
   manifestDir: (() => string) | undefined;
-  archive: (record: ExecutionRecord) => void;
-  register: (record: ExecutionRecord) => void;
-  reportRecordTransition: (record: ExecutionRecord) => void;
+  archive: (record: RecordExecutionState) => void;
+  register: (record: RecordExecutionState) => void;
+  reportRecordTransition: (record: RecordExecutionState) => void;
   /** manifest 落盘统一通道（record-store.ts 私有 writeManifestPersisted 注入位）。 */
   writeManifestPersisted: (id: string, manifest: ManifestRecord) => void;
   /** 终态 manifest 落盘（record-store.ts 私有 writeTerminalManifest 注入位）。 */
-  writeTerminalManifest: (record: ExecutionRecord) => void;
+  writeTerminalManifest: (record: RecordExecutionState) => void;
   /**
    * [W1 / D3 表行 5] 终局事件 + v2 终态条目（record-settled 帧，markSettled 写点；
    * archive 真终局路径同款注入位）。幂等检查（fold 已 settled 跳过）在被调侧。
    */
-  settleViaJournal: (record: ExecutionRecord, endedAt: number) => void;
+  settleViaJournal: (record: RecordExecutionState, endedAt: number) => void;
   /** [W1 / D3] record 事件追加注入位（markReopened 的 record-reopened 帧）。 */
-  appendJournalEvent: (record: ExecutionRecord, input: RecordEventInput) => void;
+  appendJournalEvent: (record: RecordExecutionState, input: RecordEventInput) => void;
   /**
    * [② 读侧换源] fold 访问注入位（markResurrected 的 revive 基线水合消费——
    * record-store 构造点绑定 `this.eventStreamFace?.foldOf`；事件流未接线返回
@@ -82,7 +82,7 @@ export interface TerminalCtx {
  * 整体放弃」的前置失败路径，恒返回 true。
  */
 function legacyTerminalWrite(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   label: string,
   ctx: TerminalCtx,
 ): boolean {
@@ -122,7 +122,7 @@ function legacyTerminalWrite(
  * @returns true = 持久化写侧完成（收条 sidecar 退场后本编排无前置失败路径）。
  * @deprecated U5 退役（归 markSettled / markSettledOut / 编排性关闭新编排承接）。
  */
-export function markFinalizedImpl(record: ExecutionRecord, _closedReason: ClosedReason | undefined, ctx: TerminalCtx): boolean {
+export function markFinalizedImpl(record: RecordExecutionState, _closedReason: ClosedReason | undefined, ctx: TerminalCtx): boolean {
   // closedReason 已随收条 sidecar 退场无处落盘（legacyTerminalWrite 不消费）——参数
   // 保留（调用方签名兼容），U5 退役时随本原语一并删除。
   return legacyTerminalWrite(record, "markFinalized", ctx);
@@ -141,7 +141,7 @@ export function markFinalizedImpl(record: ExecutionRecord, _closedReason: Closed
  *
  * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃轮标记）。
  */
-export function markCancelledImpl(record: ExecutionRecord, ctx: TerminalCtx): boolean {
+export function markCancelledImpl(record: RecordExecutionState, ctx: TerminalCtx): boolean {
   return legacyTerminalWrite(
     record,
     "markCancelled",
@@ -183,7 +183,7 @@ export function markCancelledImpl(record: ExecutionRecord, ctx: TerminalCtx): bo
  * @throws Error acquire 或终态位删除失败（含双锚皆缺——无锚点无法声明写权）；
  *         zcode 锚被异进程持有时 ResurrectDeniedError（含 pid 与恢复指引）。
  */
-export function markResurrectedImpl(record: ExecutionRecord, wasClosed: boolean, ctx: TerminalCtx): void {
+export function markResurrectedImpl(record: RecordExecutionState, wasClosed: boolean, ctx: TerminalCtx): void {
   const { id, sessionFile } = record;
   const zcodeAnchor = sessionFile === undefined ? zcodeRefOf(record) : undefined;
   // 写权声明键：pi = 子 session 文件；zcode = transcriptRef 派生锚基底。双锚皆缺
@@ -250,12 +250,12 @@ export function markResurrectedImpl(record: ExecutionRecord, wasClosed: boolean,
  * manifest 派生视图落盘（settle/收尾/回收共用的写侧单点；写序敏感，
  * 调用方负责决定其后是否接 entry 上报 + 通知——见 commitDerivedTransition）。
  */
-function persistDerivedManifest(record: ExecutionRecord, ctx: TerminalCtx): void {
+function persistDerivedManifest(record: RecordExecutionState, ctx: TerminalCtx): void {
   ctx.writeManifestPersisted(record.id, derivedManifestRecord(recordToSubagent(record)));
 }
 
 /** persistDerivedManifest + entry 上报 + 通知重渲（settle/收尾的标准收尾三元组，写序固定）。 */
-function commitDerivedTransition(record: ExecutionRecord, ctx: TerminalCtx): void {
+function commitDerivedTransition(record: RecordExecutionState, ctx: TerminalCtx): void {
   persistDerivedManifest(record, ctx);
   ctx.reportRecordTransition(record);
   ctx.notifyChange();
@@ -267,7 +267,7 @@ function commitDerivedTransition(record: ExecutionRecord, ctx: TerminalCtx): voi
  * 反向）。双锚皆缺（spawn 窗口期未确立锚）无声明可释——静默跳过（acquire 同形态
  * 硬拒，对称成立）。
  */
-export function releaseWriteLeaseImpl(record: ExecutionRecord, ctx: TerminalCtx): void {
+export function releaseWriteLeaseImpl(record: RecordExecutionState, ctx: TerminalCtx): void {
   if (record.sessionFile !== undefined) {
     ctx.releaseLease(record.sessionFile);
     return;
@@ -300,7 +300,7 @@ export function releaseWriteLeaseImpl(record: ExecutionRecord, ctx: TerminalCtx)
  *        值域见 types.ts StopReason；展示 + 排障，U6 起参与 isOccupied 判定）。
  * @returns true = 收尾完成；false = CAS 拒绝（record 非 running）。
  */
-export function markSettledImpl(record: ExecutionRecord, stopReason: StopReason, ctx: TerminalCtx): boolean {
+export function markSettledImpl(record: RecordExecutionState, stopReason: StopReason, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] CAS 前置判定走机器（settle：仅 running 源
   // 合法）——表外拒绝经 result 策略转 warn + return false 保形。
   if (!permanentSessionStatusMachine.transition(record.status, "settle").ok) {
@@ -369,7 +369,7 @@ export function markSettledImpl(record: ExecutionRecord, stopReason: StopReason,
  * @returns true = 重开完成；false = CAS 拒绝（record 非 idle）或 binding 持久化
  *          失败（内存侧已回滚，record 保持重开前形态）。
  */
-export function markReopenedImpl(record: ExecutionRecord, transcriptRef: TranscriptRef, ctx: TerminalCtx): boolean {
+export function markReopenedImpl(record: RecordExecutionState, transcriptRef: TranscriptRef, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] 准入判定走机器自环行（reopened：仅 idle
   // 源合法——不翻边，成功后 record 仍 idle，翻边归调用链紧随的 tryEnterRunning；
   // 不发翻边事件、与翻边判定同词表同构，留域内 CAS 即双轨）。binding 写盘失败 →
@@ -433,7 +433,7 @@ export function markReopenedImpl(record: ExecutionRecord, transcriptRef: Transcr
  * markFinalized/markCancelled 终态路径 merge 复用）。
  */
 export function settleSnapshotPatch(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
 ): Pick<RecordBinding, "totalTokens" | "turns" | "endedAt" | "round" | "epoch" | "lastAbandonedRound"> {
   return {
     totalTokens: record.totalTokens,
@@ -477,7 +477,7 @@ export type BindingIdentityPayload = Pick<
  * 丢字段（origin/parentRunId/stepIndex 都因此出过事故）。差异部分（统计快照与
  * transcriptRef）由 fullBindingPayload 追加。
  */
-export function identityBindingPayload(record: ExecutionRecord): BindingIdentityPayload {
+export function identityBindingPayload(record: RecordExecutionState): BindingIdentityPayload {
   return {
     v: 1,
     recordId: record.id,
@@ -510,7 +510,7 @@ export function identityBindingPayload(record: ExecutionRecord): BindingIdentity
  *
  * 结构 = 身份域子载荷（identityBindingPayload 单源）+ 统计快照 + 可选 transcriptRef。
  */
-export function fullBindingPayload(record: ExecutionRecord, transcriptRef: TranscriptRef | undefined): RecordBinding {
+export function fullBindingPayload(record: RecordExecutionState, transcriptRef: TranscriptRef | undefined): RecordBinding {
   return {
     ...identityBindingPayload(record),
     ...settleSnapshotPatch(record),
@@ -524,7 +524,7 @@ export function fullBindingPayload(record: ExecutionRecord, transcriptRef: Trans
  * 写失败的窗口下统计基准不丢——「binding 为单基准」的写侧可靠性收尾）。best-effort
  * 语义同写侧（state-marker.writeRecordBinding 内部 warn 不抛）。
  */
-export function persistSettleSnapshot(basePath: string, record: ExecutionRecord, transcriptRef?: TranscriptRef): void {
+export function persistSettleSnapshot(basePath: string, record: RecordExecutionState, transcriptRef?: TranscriptRef): void {
   const existing = readRecordBinding(basePath);
   if (existing === undefined) {
     writeRecordBinding(basePath, fullBindingPayload(record, transcriptRef));
@@ -561,7 +561,7 @@ export function persistSettleSnapshot(basePath: string, record: ExecutionRecord,
  *
  * @returns true = 终态写点完成（幂等，恒 true）。
  */
-export function markSettledOutImpl(record: ExecutionRecord, ctx: TerminalCtx): boolean {
+export function markSettledOutImpl(record: RecordExecutionState, ctx: TerminalCtx): boolean {
   // [S5 修复] worktree 绑定随收尾消亡：调用方（archiveRecord / disposeAllRecords）
   // 已在收尾前完成 patch 前移 + worktree 回收，handle 指向已删目录——残留会让
   // Continuation 重建检查（!record.worktreeHandle 判「绑定丢失」）永不触发，续聊

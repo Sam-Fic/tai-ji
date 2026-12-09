@@ -19,7 +19,7 @@ import type { UiRequestHandler } from "../ui/dialog-queue.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { StatusFilter } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { CloseSubagentResult, RecordSnapshot, SubagentRecord } from "../assembly/types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
@@ -50,12 +50,12 @@ export interface SubagentQueries {
    投递编排，只动 chatActions 组。 */
 export interface SubagentChatActions {
   /** 按 id 查 record 并做归属校验（message/close action 的统一入口）。 */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): ExecutionRecord;
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState;
   /** close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。 */
-  closeSubagent(record: ExecutionRecord, force: boolean): Promise<CloseSubagentResult>;
+  closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult>;
   /** message 统一投递入口（modeless：全 record → ConversationContinuation.onMessage，
    *  [H1 U6] interrupt 参数随 D2 打断统一语义退役）。 */
-  deliverChatMessage(record: ExecutionRecord, text: string): Promise<void>;
+  deliverChatMessage(record: RecordExecutionState, text: string): Promise<void>;
 }
 
 /**

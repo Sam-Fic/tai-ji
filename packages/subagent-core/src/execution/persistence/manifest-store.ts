@@ -98,7 +98,7 @@ export interface ManifestRecord {
   createdAt: number;
   completedAt?: number;
   sessionFile?: string;
-  /** FR-7 补字段：manifest 写入时从 ExecutionRecord 抓取，供 manifestToSubagent 映射真实值。 */
+  /** FR-7 补字段：manifest 写入时从 RecordExecutionState 抓取，供 manifestToSubagent 映射真实值。 */
   task?: string;
   slug?: string;
   model?: string;

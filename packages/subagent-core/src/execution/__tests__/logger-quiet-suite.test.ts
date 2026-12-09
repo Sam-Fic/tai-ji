@@ -105,7 +105,7 @@ import {
   type RecordBinding,
 } from "../persistence/state-marker.ts";
 
-import { isPiTranscriptRef, isZcodeTranscriptRef, isValidStopReason, type AgentResult as ExecutionAgentResult, type ExecutionRecord } from "../domain/record-model.ts";
+import { isPiTranscriptRef, isZcodeTranscriptRef, isValidStopReason, type AgentResult as ExecutionAgentResult, type RecordExecutionState } from "../domain/record-model.ts";
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
 import { NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, ResurrectDeniedError, STOP_REASONS, type Epoch, type TranscriptRef } from "../domain/record-types.ts";
 
@@ -575,7 +575,7 @@ afterEach(() => {
 // re-export 壳同名符号）在合并文件内冲突，别名 ExecutionAgentResult——体用点 1 处随改
 // （函数返回类型标注，断言零改动）。
 {
-function makeMinimalRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeMinimalRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "finalize-test",
     agent: "worker",
@@ -599,7 +599,7 @@ function makeMinimalRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionR
     sessionFile: undefined,
     controller: undefined,
     ...overrides,
-  } as ExecutionRecord;
+  } as RecordExecutionState;
 }
 
 function makeMinimalResult(): ExecutionAgentResult {
@@ -2161,7 +2161,7 @@ let manifestDir: string;
 
 
 /** 最小可收尾 record（running 形态 + sessionFile 锚）。 */
-function runningRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function runningRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const rec = createRecord("bg-1", {
     agent: "general-purpose",
     model: "test/model",
@@ -2171,7 +2171,7 @@ function runningRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
     startedAt: 1,
   });
   (rec as { sessionFile?: string }).sessionFile = path.join(sessionsDir, "child.jsonl");
-  return Object.assign(rec, over) as ExecutionRecord;
+  return Object.assign(rec, over) as RecordExecutionState;
 }
 
 /** 回填点已跑过的存量 binding（markSettled 的 updateRecordBinding 前置）。 */
@@ -2607,7 +2607,7 @@ afterEach(() => {
 //      completed/failed 不得混入——词表混淆回归锚）；
 //   ③ RecordBinding 新字段（epoch/transcriptRef/lastAbandonedRound）持久化
 //      往返保真 + 损坏载荷守卫归一 + 存量 binding 零迁移；
-//   ④ ExecutionRecord 新字段可选性（构造零破坏：缺省 undefined + 可选赋值）；
+//   ④ RecordExecutionState 新字段可选性（构造零破坏：缺省 undefined + 可选赋值）；
 //   ⑤ store 新收口原语骨架 throw not implemented（生产路径禁调的编程错误信号）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
@@ -2840,9 +2840,9 @@ afterEach(() => {
   });
 });
 
-// ── ④ ExecutionRecord 新字段可选性 ──────────────────────────────────────────
+// ── ④ RecordExecutionState 新字段可选性 ──────────────────────────────────────────
 
-describe("ExecutionRecord 新字段可选性（构造零破坏）", () => {
+describe("RecordExecutionState 新字段可选性（构造零破坏）", () => {
 beforeEach(() => {
   psDir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-types-"));
 });
@@ -2939,7 +2939,7 @@ function newStore(pi?: { appendEntry?: (customType: string, data: unknown) => vo
 }
 
 /** pi 锚 record（running 形态，sessionFile 指向磁盘已存在的子文件）。 */
-function piRecord(id: string, sessionFile: string, over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function piRecord(id: string, sessionFile: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const rec = createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
@@ -2950,7 +2950,7 @@ function piRecord(id: string, sessionFile: string, over: Partial<ExecutionRecord
     rootSessionId: "root-1",
   });
   (rec as { sessionFile?: string }).sessionFile = sessionFile;
-  return Object.assign(rec, over) as ExecutionRecord;
+  return Object.assign(rec, over) as RecordExecutionState;
 }
 
 /** 最小合法子 session 文件（session header + subagent-identity entry）。 */
@@ -2987,7 +2987,7 @@ function appendRecordEntryLine(mainSessionFile: string, data: unknown): void {
 }
 
 /** zcode 锚 record（engineHandle.sessionRef 单源形态——transcriptAnchorOf 派生链）。 */
-function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const rec = createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
@@ -2999,7 +2999,7 @@ function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partia
     engine: "zcode",
   });
   rec.engineHandle = { sessionRef: { sessionId, dbPath }, poolKey: "shared" };
-  return Object.assign(rec, over) as ExecutionRecord;
+  return Object.assign(rec, over) as RecordExecutionState;
 }
 
 // ── ① revive 前轮统计保留（事件流折叠基准 + 跨轮连续）──────────────────
@@ -3146,9 +3146,9 @@ afterEach(() => {
       engineHandle: { sessionRef: { sessionFile: child }, poolKey: "shared" },
       epoch: 0,
     });
-    await stream.append("bg-facts", { type: "record-round-started", ts: 2, round: 0, epoch: 0 });
+    await stream.append("bg-facts", { type: "record-execution-started", ts: 2, round: 0, epoch: 0 });
     await stream.append("bg-facts", {
-      type: "record-round-idle",
+      type: "record-execution-idle",
       ts: 900,
       round: 1,
       stopReason: "failed",
@@ -3188,9 +3188,9 @@ afterEach(() => {
     writeIdentityChild(child, "bg-ok-facts");
     const stream = createRecordEventStream(() => manifestDir);
     await seedCreated(stream, "bg-ok-facts");
-    await stream.append("bg-ok-facts", { type: "record-round-started", ts: 2, round: 0, epoch: 0 });
+    await stream.append("bg-ok-facts", { type: "record-execution-started", ts: 2, round: 0, epoch: 0 });
     await stream.append("bg-ok-facts", {
-      type: "record-round-idle",
+      type: "record-execution-idle",
       ts: 900,
       round: 1,
       stopReason: "completed",
@@ -3583,7 +3583,7 @@ function writeLegacyBinding(sessionFile: string, id: string, startedAt: number):
   });
 }
 
-function makeExecutionRecord(id: string, overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeRecordExecutionState(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const r = createRecord(id, {
     agent: "worker",
     model: "test/model",
@@ -3674,7 +3674,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
 
   it("markSettled 轮间 idle（无 closedReason）→ legacy status=running + executionStatus=idle", () => {
     const store = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeExecutionRecord("sa-settle");
+    const record = makeRecordExecutionState("sa-settle");
     store.register(record);
     store.markSettled(record, "gc");
 
@@ -3688,7 +3688,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
 
   it("markSettledOut 收口落账 → legacy status=running + executionStatus=idle（[u-arch / §3.4 方案 A] 收起概念删除）", () => {
     const store = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeExecutionRecord("sa-arch");
+    const record = makeRecordExecutionState("sa-arch");
     store.register(record);
     store.markSettled(record, "gc");
     store.markSettledOut(record);
@@ -3735,7 +3735,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
   it("双写回读：settle 产物（legacy running + executionStatus idle）manifest 源读回 idle 非 running", () => {
     // 写侧：settle（legacy running 下行 + 权威词 idle）
     const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeExecutionRecord("sa-roundtrip");
+    const record = makeRecordExecutionState("sa-roundtrip");
     writer.register(record);
     writer.markSettled(record, "gc");
     writer.dispose();
@@ -3751,7 +3751,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
 
   it("双写回读：markSettledOut 收口落账产物 manifest 源读回 idle（intent 停写停读）", () => {
     const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeExecutionRecord("sa-arch-rt");
+    const record = makeRecordExecutionState("sa-arch-rt");
     writer.register(record);
     writer.markSettled(record, "gc");
     writer.markSettledOut(record);
@@ -3771,7 +3771,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
       poolKey: "shared",
     };
     const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
-    const record = makeExecutionRecord("sa-zc", {
+    const record = makeRecordExecutionState("sa-zc", {
       engine: "zcode",
       engineHandle,
     });
@@ -3910,7 +3910,7 @@ function writeSessionJsonl(
   fs.writeFileSync(filePath, `${header}\n${identityEntry}\n${assistantMsg}\n`, "utf-8");
 }
 
-function makeRecord(id: string, overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const r = createRecord(id, {
     agent: "worker",
     model: "test/model",
@@ -5084,7 +5084,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
   });
 
   /** workflow record fixture（sessionFile 预先落盘并回填 record——锚基底可写）。 */
-  function makeWorkflowRecord(id: string, sessionFile: string, stepIndex: number): ExecutionRecord {
+  function makeWorkflowRecord(id: string, sessionFile: string, stepIndex: number): RecordExecutionState {
     const base = createRecord(id, {
       agent: "general-purpose",
       model: "prov/model-1",
@@ -5106,7 +5106,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     const record = makeWorkflowRecord("sa-step-write", sessionFile, 4);
     // 生产构造点：run 应答回填点统一入口（RunOrchestration.writeBindingForRecord）
     const runOrchestration = (service as unknown as {
-      runOrchestration: { writeBindingForRecord(r: ExecutionRecord): void };
+      runOrchestration: { writeBindingForRecord(r: RecordExecutionState): void };
     }).runOrchestration;
     runOrchestration.writeBindingForRecord(record);
 
@@ -5189,7 +5189,7 @@ interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合
 }
 
 /** chatMode 续聊 record（首轮已完成、等待续聊；sessionFile 预置在指定目录）。 */
-function makeChatRecord(id: string, sessionFile: string): ExecutionRecord {
+function makeChatRecord(id: string, sessionFile: string): RecordExecutionState {
   const record = createRecord(id, {
     agent: "general-purpose",
     model: "prov/model-1",
@@ -5631,7 +5631,7 @@ describe("SubagentService", () => {
     }
 
     /** 构造一个 running background record（带 controller）并注册到 store。 */
-    function registerRunningBackground(service: SubagentService, id: string): ExecutionRecord {
+    function registerRunningBackground(service: SubagentService, id: string): RecordExecutionState {
       const controller = new AbortController();
       const record = createRecord(id, {
         agent: "general-purpose",
@@ -5649,7 +5649,7 @@ describe("SubagentService", () => {
     }
 
     /** 构造一个 running sync record（无 controller）并注册到 store。 */
-    function registerRunningSync(service: SubagentService, id: string): ExecutionRecord {
+    function registerRunningSync(service: SubagentService, id: string): RecordExecutionState {
       const record = createRecord(id, {
         agent: "general-purpose",
         model: "test/model",
@@ -5665,7 +5665,7 @@ describe("SubagentService", () => {
     }
 
     /** 构造一个终态 background record 并注册（用于「无 running」场景）。 */
-    function registerTerminalBackground(service: SubagentService, id: string): ExecutionRecord {
+    function registerTerminalBackground(service: SubagentService, id: string): RecordExecutionState {
       const controller = new AbortController();
       const record = createRecord(id, {
         agent: "general-purpose",
@@ -5871,7 +5871,7 @@ describe("SubagentService", () => {
     }
 
     /** 手动构造 running background record（带 controller）并注册到 store（绕过 execute/spawn）。 */
-    function injectRunningBackground(service: SubagentService, id: string): ExecutionRecord {
+    function injectRunningBackground(service: SubagentService, id: string): RecordExecutionState {
       const controller = new AbortController();
       const record = createRecord(id, {
         agent: "general-purpose",
@@ -6106,7 +6106,7 @@ describe("[§1.4 (a)] pi 绑定作废（dispose 收尾 + 显式作废转发）",
 
 
 /** chatMode idle record（第一轮已完成，等待续聊）。sessionFile 由调用方覆盖为 agentDir 下路径。 */
-function makeIdleRecord(id = "sa-chat"): ExecutionRecord {
+function makeIdleRecord(id = "sa-chat"): RecordExecutionState {
   const record = createRecord(id, {
     agent: "general-purpose",
     model: "test/test-model",
@@ -6127,7 +6127,7 @@ function makeIdleRecord(id = "sa-chat"): ExecutionRecord {
 describe("会话形态续聊投递（run + resume 锚点）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: ExecutionRecord;
+  let record: RecordExecutionState;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const resumeAnchorDirs: string[] = [];
@@ -6148,7 +6148,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
     // [U2a/B5] 轮终簿记收敛 store.markRoundIdle（按 id 查内存）——record 须 register 进
     // store（生产链路 getRecordForAction/run 流程的 record 恒在内存，测试补齐同形态）。
-    (service as unknown as { store: { register: (r: ExecutionRecord) => void } }).store.register(record);
+    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6210,7 +6210,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     // 捕获（spread 字段）而非存引用：revive entry 与轮始 entry 共享同一 record 对象，
     // markRoundStarted 清 result 会回写污染引用捕获。
     const storeLike = service as unknown as {
-      store: { reportRecordTransition: (rec: ExecutionRecord) => void };
+      store: { reportRecordTransition: (rec: RecordExecutionState) => void };
     };
     const entrySnapshots: Array<{ status?: string; result?: string; round?: number }> = [];
     const transitionSpy = vi.spyOn(storeLike.store, "reportRecordTransition").mockImplementation((rec) => {
@@ -6288,7 +6288,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: ExecutionRecord;
+  let record: RecordExecutionState;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const deliverDirs: string[] = [];
@@ -6307,7 +6307,7 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
     // [U4] 锚可解析性要求文件真实在盘（isAnchorResolvable = existsSync）。
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
     // [U2a/B5] markRoundIdle 按 id 查 store 内存——record 须 register（见上 describe 注）。
-    (service as unknown as { store: { register: (r: ExecutionRecord) => void } }).store.register(record);
+    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6347,7 +6347,7 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
 describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: ExecutionRecord;
+  let record: RecordExecutionState;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const mf1Dirs: string[] = [];
@@ -6365,7 +6365,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
     // [U4] 锚可解析性要求文件真实在盘（isAnchorResolvable = existsSync）。
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
     // [U2a/B5] markRoundIdle 按 id 查 store 内存——record 须 register（见上 describe 注）。
-    (service as unknown as { store: { register: (r: ExecutionRecord) => void } }).store.register(record);
+    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6399,7 +6399,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
     const recordB = makeIdleRecord("sa-chat-b");
     recordB.sessionFile = path.join(agentDir, "fake-session-b.jsonl");
     // [U2a/B5] 同 beforeEach——recordB 须 register 进 store（markRoundIdle 内存查）。
-    (service as unknown as { store: { register: (r: ExecutionRecord) => void } }).store.register(recordB);
+    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(recordB);
 
     await service.chatActions.deliverChatMessage(record, "A msg");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
@@ -6599,8 +6599,8 @@ interface ParentGuardInternals { // oe-exempt:20261205:framework:测试夹具 in
 function makeRecord(
   id: string,
   sessionRootId: string,
-  overrides: Partial<ExecutionRecord> = {},
-): ExecutionRecord {
+  overrides: Partial<RecordExecutionState> = {},
+): RecordExecutionState {
   return createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
@@ -7123,12 +7123,12 @@ let currentFakePort: ReturnType<typeof makeFakePort> | undefined;
 /** 暴露私有 store / notifyHost 的接口（测试专用 cast）。
  *  [D4-①] notifyComplete 已随通知簇搬至 notify-host——经 notifyHost 面访问。
  *  [merge 适配] notifyComplete 调用点已改 notifyHost 直通（U2）：入参为
- *  ExecutionRecord（非 toNotifyRecord 映射后的 BgNotifyRecord）。 */
+ *  RecordExecutionState（非 toNotifyRecord 映射后的 BgNotifyRecord）。 */
 type ServiceInternals = {
   store: RecordStore;
   notifyHost: {
     notify(record: { id: string; status: string; round?: number }): void;
-    notifyComplete(record: ExecutionRecord): void;
+    notifyComplete(record: RecordExecutionState): void;
   };
 };
 
@@ -7136,7 +7136,7 @@ function makeTmpAgentDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "notify-round-chain-"));
 }
 
-function makeRecord(id = "sa-test"): ExecutionRecord {
+function makeRecord(id = "sa-test"): RecordExecutionState {
   return createRecord(id, {
     agent: "general-purpose",
     model: "test-model",
@@ -7466,7 +7466,7 @@ function makePi(): TestPi {
 
 interface StoreHarness { // oe-exempt:20260928:framework:测试替身形状契约——本仓测试 fake 注入常规形态（RecordStore duck-type 面 + 断言用句柄）
   store: RecordStore;
-  memory: Map<string, ExecutionRecord>;
+  memory: Map<string, RecordExecutionState>;
   disk: Map<string, SubagentRecord>;
   /** [W4 收敛] 判据第三级替身面（id → 收编停因）。 */
   adoptedStopReasons: Map<string, string>;
@@ -7476,7 +7476,7 @@ interface StoreHarness { // oe-exempt:20260928:framework:测试替身形状契�
  *  findAdoptedStopReasonSync 三个读点——真实磁盘发现需 session 文件扫描，与本文件
  *  断言范围无关）。 */
 function makeStore(): StoreHarness {
-  const memory = new Map<string, ExecutionRecord>();
+  const memory = new Map<string, RecordExecutionState>();
   const disk = new Map<string, SubagentRecord>();
   // [W4 收敛] sweep 判据第三级的替身面：id → 收编停因（生产实现读收编 manifest）。
   const adoptedStopReasons = new Map<string, string>();
@@ -7511,9 +7511,9 @@ function makeBinding(overrides: {
   return { binding, store: storeHarness, pi };
 }
 
-/** 内存 ExecutionRecord 替身（字段访问范围：id/agent/slug/status/result/
+/** 内存 RecordExecutionState 替身（字段访问范围：id/agent/slug/status/result/
  *  rootSessionId/startedAt/closedReason）。 */
-function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "bg-1",
     agent: "worker",
@@ -7526,7 +7526,7 @@ function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
     rootSessionId: "root-1",
     turnCount: 3,
     ...overrides,
-  } as ExecutionRecord;
+  } as RecordExecutionState;
 }
 
 /** 磁盘 SubagentRecord 替身（findLightById 返回形态，最小字段集）。 */

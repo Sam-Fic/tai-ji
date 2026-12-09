@@ -1782,7 +1782,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 0,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1796,7 +1796,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       status: 'idle' as const,
       lastSeq: 3,
       lastEvent: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1814,7 +1814,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('续跑第二轮：round-started 在 round-idle 后 → running（roundIdle 在场不作 idle 判据）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 3,
       ts: 2500,
@@ -1833,7 +1833,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-round-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('running')
@@ -1851,7 +1851,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 1,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1864,7 +1864,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 5,
-      lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.status).toBe('running')
@@ -1878,7 +1878,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 0,
       epoch: 1,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1900,12 +1900,12 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.stopReason).toBe('reopened')
   })
 
-  // [W1 / F1-46 轮终 result] record-round-idle 携带 result 摘要锚（D3 词表裁决①）：
+  // [W1 / F1-46 轮终 result] record-execution-idle 携带 result 摘要锚（D3 词表裁决①）：
   // 轮终粒度的 result 断供修复——承接 v1 U8b 轮终 result 显示信号（「轮终等待续聊」
   // 的展示侧），终局全文仍只在 v2 终态条目一次性写（D1）。
   it('轮终摘要透传：round-idle.resultSummary 在场（无终态条目）→ result 取轮终摘要', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 3,
       ts: 2500,
@@ -1933,7 +1933,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('reopened 续跑后的新轮终摘要胜过旧终局条目全文（fresh round-idle 胜出）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 6,
       ts: 6000,
@@ -1966,7 +1966,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 0,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 2,
         ts: 2500,
@@ -1988,13 +1988,13 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, settledEntry, fold)!.result).toBe('full result text')
   })
 
-  // [W1 / F2-2 轮终 error] record-round-idle.error 失败原因原文供源（词表裁决）：
+  // [W1 / F2-2 轮终 error] record-execution-idle.error 失败原因原文供源（词表裁决）：
   // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
   // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 markRoundStartedImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 4,
       ts: 3000,
@@ -2022,7 +2022,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('第二轮在途：round-started 在 round-idle 后 → 上轮失败原文不透传（轮始清点语义）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 4,
       ts: 3000,
@@ -2041,7 +2041,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 5,
-      lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
       status: 'running' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
@@ -2049,7 +2049,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 roundIdle 影响）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 2,
       ts: 2500,
@@ -2771,7 +2771,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
 
   it('8 字段条件展开：在场事实字段逐一透出（resultSummary 映射为 result）', () => {
     const lastRound = resolveSubagentLastRound({
-      type: 'record-round-idle',
+      type: 'record-execution-idle',
       seq: 4,
       ts: 4000,
       round: 2,
@@ -2800,7 +2800,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
 
   it('缺席字段不产键（条件展开——最小收条帧只透出在场事实，无 undefined 值键）', () => {
     const lastRound = resolveSubagentLastRound({
-      type: 'record-round-idle',
+      type: 'record-execution-idle',
       seq: 1,
       ts: 1000,
       round: 1,
@@ -2849,7 +2849,7 @@ describe('events-projection-push-equivalence', () => {
     return [
       { type: 'record-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
       { type: 'record-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', epoch: 0 },
-      { type: 'record-round-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
+      { type: 'record-execution-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
       { type: 'record-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
     ]
   }

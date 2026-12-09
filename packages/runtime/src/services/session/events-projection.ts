@@ -170,7 +170,7 @@ function deriveElapsedSeconds(
 /**
  * [projectV2Subagent 拆分] status 两态判据（事件源胜出仲裁的字段级子函数）。
  *
- * status 是两态判据不是终局吸收位判据：轮终收条（record-round-idle，v1 权威词
+ * status 是两态判据不是终局吸收位判据：轮终收条（record-execution-idle，v1 权威词
  * idle 同源）与 reopened（CAS 只接受 idle、不翻 running）都映射 idle；不能用
  * roundIdle 在场判 idle（round-started 不清 roundIdle），以 lastEvent.type 判。
  * fold 在场（含事件文件）时由 fold 定态；窗外无 fold 时终态条目兜底。
@@ -183,7 +183,7 @@ function resolveSubagentStatus(
     return settledEntry !== undefined ? 'idle' : 'running'
   }
   const lastType = fold.lastEvent?.type
-  if (fold.settled !== undefined || lastType === 'record-round-idle' || lastType === 'record-reopened') {
+  if (fold.settled !== undefined || lastType === 'record-execution-idle' || lastType === 'record-reopened') {
     return 'idle'
   }
   return 'running'
@@ -207,7 +207,7 @@ function resolveSubagentStopReason(
   if (fold === undefined) return settledEntry?.stopReason
   if (settled !== undefined) return settled.stopReason
   const lastType = fold.lastEvent?.type
-  if (lastType === 'record-round-idle') return roundIdle?.stopReason
+  if (lastType === 'record-execution-idle') return roundIdle?.stopReason
   if (lastType === 'record-reopened') return 'reopened'
   return undefined
 }
@@ -226,12 +226,12 @@ function resolveSubagentError(
 ): string | undefined {
   if (fold === undefined) return settledEntry?.error
   if (settled !== undefined) return settled.error
-  if (fold.lastEvent?.type === 'record-round-idle') return roundIdle?.error
+  if (fold.lastEvent?.type === 'record-execution-idle') return roundIdle?.error
   return undefined
 }
 
 /**
- * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：record-round-idle 携带
+ * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：record-execution-idle 携带
  * result 摘要锚，承接 v1 U8b 轮终 result 显示信号）：轮终收条晚于终局面（settled
  * 已被 reopened / round-started 清除，或 roundIdle.seq 更新）时轮终摘要胜出——
  * 否则终局面优先（v2 终态条目全文是 D1 唯一全文落点，摘要锚兜底）。

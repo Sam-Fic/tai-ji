@@ -27,7 +27,7 @@ import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
 import type { ExecutionStatus, ExternalState } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentListLastRound, SubagentRecord } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
@@ -561,7 +561,7 @@ export async function messageHandler(
   // 万物可续——任何 idle record 均可续聊，形态枚举 gate 消亡）。
   // 拒绝时经 endedMessageGuard 分流：找不到 → 原错误；异进程占用 → 含 pid 占用拒绝；
   // 跨 session 树 → 归属判据 + fork-from 指引。
-  let record: ExecutionRecord;
+  let record: RecordExecutionState;
   try {
     record = service.chatActions.getRecordForAction(id, { allowReconnect: true });
   } catch (err) {

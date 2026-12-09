@@ -44,14 +44,23 @@
  *           {unsupported:"tree-navigation"}；零 nav 信令、零“追加忽略句”假装成功
  *   UDS-R5 rewind 前置：目标在跑（occupancy dispatching）→ {revoked:false,
  *           error:"busy"}；零 nav 信令零树操作（不杀在途执行）
+ *   UDS-C1 C 档拆解（波 7）：类型面解体（ExecutionRecord 退役不设别名；
+ *           RecordExecutionState 导出；ExecutionStatus 值域 running|idle 保留）、
+ *           角色标记跨包往返（core 写点 → runtime readAgentBinding 读回）、真
+ *           RecordStore transition 写点驱动（顶层/嵌套父会话供源）、rebuildResult
+ *           旧名在场、tsc --noEmit 绿
+ *   UDS-C2 C 档静态门禁：subagent-core/src 全扫（排除 index/alias 文件名）零
+ *           ExecutionRecord 字面（与 acceptance C2 grep 同语义）
  *
  * 运行：env -u TAIJI_PI_HOLDER_SOCKET pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-uds-delivery.mjs UDS-T4
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 // ── 数据目录自隔离：先于一切 runtime 模块加载（顶部静态 import 仅 node 内建）──
 process.env.TAIJI_AGENT_DATA_DIR = mkdtempSync(join(tmpdir(), 'uds-probe-'))
@@ -91,6 +100,14 @@ async function load() {
     RevokeOrchestrator: roMod.RevokeOrchestrator,
     createMessageManageService: msMod.createMessageManageService,
   }
+  // 波 7（C 档）：角色标记跨包往返的 runtime 读侧 + record 写面派生纯函数。
+  const [sfiMod] = await Promise.all([import('../../infra/pi/session-file-utils.js')])
+  MOD.readAgentBinding = sfiMod.readAgentBinding
+  MOD.writeSubagentRoleBinding = coreMod.writeSubagentRoleBinding
+  MOD.parentAgentSessionIdOf = coreMod.parentAgentSessionIdOf
+  MOD.sessionIdOfPiSessionFile = coreMod.sessionIdOfPiSessionFile
+  MOD.INITIAL_RECORD_EVENT_FOLD_STATE = coreMod.INITIAL_RECORD_EVENT_FOLD_STATE
+  MOD.foldRecordEvents = coreMod.foldRecordEvents
   return MOD
 }
 
@@ -904,7 +921,7 @@ async function udsD2() {
 
   const events = readRecordEvents(recordsDir, id)
   const lastLifecycle = events.filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override').at(-1)
-  assertEqual(lastLifecycle?.type, 'record-round-idle', '最后一条状态承载帧 = record-round-idle')
+  assertEqual(lastLifecycle?.type, 'record-execution-idle', '最后一条状态承载帧 = record-execution-idle')
   assertEqual(MOD.deriveStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
 
   // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
@@ -914,7 +931,7 @@ async function udsD2() {
   assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
 
   // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
-  const startedOnly = events.filter((e) => e.type !== 'record-round-idle')
+  const startedOnly = events.filter((e) => e.type !== 'record-execution-idle')
   const staleIdle = MOD.checkStatusProjection({ id, status: 'idle' }, startedOnly)
   assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
   assertEqual(staleIdle.expected, 'running', '报红：派生值 = running（最后一条状态帧是 round-started）')
@@ -1333,6 +1350,128 @@ async function udsR5() {
   assertEqual(readStoreLinesRaw('r5').length, linesBefore.length, '投递记录零改动')
 }
 
+/**
+ * UDS-C1：C 档拆解（波 7）——v13.1 权威形态（api §3：ExecutionRecord 拆解退役不设
+ * 别名；ExecutionStatus 保留原名；列表/状态由 .agent.json 推导）。
+ *
+ * ① 类型面：barrel 导出 RecordExecutionState（拆解后形态）、旧名零出现（无别名）；
+ * ② ExecutionStatus 值域保留：出生 running / 轮终 idle（唯一派生点同源验证）；
+ * ③ 角色标记跨包往返：core 写点（真 RecordStore transition 驱动 + 直调）写
+ *    <sessionFile>.agent.json → runtime readAgentBinding 读回 spawnSource/parent；
+ * ④ rebuildResult 旧签名在场（波 5 已落，拆解不搬不走）。
+ * ⑤ tsc --noEmit 绿（subagent-core 包）。
+ */
+async function udsC1() {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
+  const coreSrc = join(repoRoot, 'packages', 'subagent-core', 'src')
+
+  // ① 类型面：barrel 导出新名、旧名零出现（不设别名）。
+  const barrel = readFileSync(join(coreSrc, 'index.ts'), 'utf8')
+  assert(barrel.includes('export type { RecordExecutionState'), 'barrel 导出拆解后类型 RecordExecutionState')
+  assert(!barrel.includes('ExecutionRecord'), 'barrel 零旧名字面（无 @deprecated 别名）')
+  const recordModel = readFileSync(join(coreSrc, 'execution', 'domain', 'record-model.ts'), 'utf8')
+  assert(recordModel.includes('export interface RecordExecutionState'), '拆解后类型本体在 record-model.ts')
+  assert(!/export (interface|type|const) ExecutionRecord/.test(recordModel), '旧名零声明（不设 @deprecated 别名，v13.1 裁决）')
+
+  // ② ExecutionStatus 值域保留（两态词 running|idle，唯一派生点同源）。
+  assertEqual(MOD.INITIAL_RECORD_EVENT_FOLD_STATE.status, 'running', '出生语义 = running')
+  const createdEvent = {
+    type: 'record-created', seq: 1, ts: 1, id: 'sa-c1', agent: 'a', task: 't', slug: 's',
+    origin: 'tool', rootSessionId: 'r', depth: 0, mode: 'background', startedAt: 1,
+  }
+  const settledEvent = {
+    type: 'record-settled', seq: 2, ts: 2, stopReason: 'completed', endedAt: 2, turns: 1, totalTokens: 1,
+  }
+  assertEqual(MOD.deriveStatusFromEvents([createdEvent, settledEvent]), 'idle', '轮终后派生 = idle')
+
+  // ③ 角色标记跨包往返（真 RecordStore transition 写点驱动）。
+  const sessionsDir = join(WORK_ROOT, 'c1-sessions')
+  mkdirSync(sessionsDir, { recursive: true })
+  const parentFile = join(sessionsDir, '2026-12-09T10-00-00-000Z_parent-sid.jsonl')
+  const childFile = join(sessionsDir, '2026-12-09T10-00-01-000Z_child-sid.jsonl')
+  const nestedFile = join(sessionsDir, '2026-12-09T10-00-02-000Z_nested-sid.jsonl')
+  for (const f of [parentFile, childFile, nestedFile]) writeFileSync(f, '')
+  const captured = []
+  const { store } = makeSubagentStore('c1', captured)
+  const ROOT_SID = 'root-sid'
+
+  // 顶层：父会话 = 根会话（rootSessionId 供源）。
+  const child = makeSubagentRecord('sa-c1-child', { sessionFile: childFile, rootSessionId: ROOT_SID })
+  store.register(child)
+  store.reportRecordTransition(child)
+  assertEqual(MOD.readAgentBinding(childFile), { spawnSource: 'agent', parentAgentSessionId: ROOT_SID },
+    '顶层角色标记：core 写点 → runtime 读侧契约一致')
+
+  // 嵌套：父会话 = 父 record 的 session id（sessionFile 文件名解析），非 rootSessionId
+  //（供源差异是本断言的核心：nested 的 sidecar 指 parent-sid，不是 root-sid）。
+  const parent = makeSubagentRecord('sa-c1-parent', { sessionFile: parentFile, rootSessionId: ROOT_SID })
+  store.register(parent)
+  store.reportRecordTransition(parent)
+  const nested = makeSubagentRecord('sa-c1-nested', {
+    sessionFile: nestedFile, rootSessionId: ROOT_SID, parentRecordId: 'sa-c1-parent', depth: 1,
+  })
+  store.register(nested)
+  store.reportRecordTransition(nested)
+  assertEqual(MOD.readAgentBinding(nestedFile), { spawnSource: 'agent', parentAgentSessionId: 'parent-sid' },
+    '嵌套父会话供源 = 父 record 的 session id（非根回退）')
+  // 直调面：解析纯函数与供源函数（不经 store 内部路径，证据更直接）。
+  assertEqual(MOD.sessionIdOfPiSessionFile(parentFile), 'parent-sid', 'sessionFile → sessionId 解析')
+  assertEqual(
+    MOD.parentAgentSessionIdOf(nested, (id) => (id === 'sa-c1-parent' ? parentFile : undefined)),
+    'parent-sid',
+    '供源函数：嵌套 → 父 record session id；顶层 → rootSessionId',
+  )
+  assertEqual(
+    MOD.parentAgentSessionIdOf(child, () => undefined),
+    ROOT_SID,
+    '供源函数：无父 record 时回落根会话',
+  )
+
+  // ④ rebuildResult 旧签名在场（波 5 已落；拆解不搬不走旧名）。
+  assert(typeof MOD.rebuildResult === 'function', 'rebuildResult 旧名在场')
+  const sample = makeSubagentRecord('sa-c1-result', {
+    turns: [makeTurn('alpha'), makeTurn('beta')],
+  })
+  assertEqual(MOD.rebuildResult(sample), 'alpha\n\nbeta', 'rebuildResult 聚合规则不变')
+
+  // ⑤ tsc --noEmit 绿（subagent-core 包）。
+  const tc = spawnSync('npx', ['tsc', '--noEmit'], {
+    cwd: join(repoRoot, 'packages', 'subagent-core'),
+    encoding: 'utf8',
+    timeout: 180_000,
+  })
+  assert(tc.status === 0, `tsc --noEmit 绿（exit=${tc.status}）\n${tc.stdout ?? ''}\n${tc.stderr ?? ''}`)
+  console.log('  UDS-C1 类型面/角色标记往返/写点驱动/rebuildResult/tsc 全部通过')
+}
+
+/**
+ * UDS-C2：C 档静态门禁——subagent-core/src 全扫（排除 index/alias 文件名）零旧名字面。
+ * 与 acceptance C2 的 grep 同语义（fs-walk 实现，报告扫描面）。
+ */
+async function udsC2() {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url))
+  const rootDir = join(repoRoot, 'packages', 'subagent-core', 'src')
+  const hits = []
+  let scanned = 0
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) {
+        walk(p)
+        continue
+      }
+      if (!name.endsWith('.ts')) continue
+      if (name.includes('index') || name.includes('alias')) continue
+      scanned += 1
+      const content = readFileSync(p, 'utf8')
+      if (content.includes('ExecutionRecord')) hits.push(p)
+    }
+  }
+  walk(rootDir)
+  assert(hits.length === 0, `旧名字面必须零出现（命中 ${hits.length} 处）：\n${hits.join('\n')}`)
+  console.log(`  UDS-C2 扫描 ${scanned} 个 .ts（排除 index/alias 文件名）：零旧名字面`)
+}
+
 const CASES = {
   'UDS-T4': udsT4,
   'UDS-T6': udsT6,
@@ -1355,6 +1494,8 @@ const CASES = {
   'UDS-R3': udsR3,
   'UDS-R4': udsR4,
   'UDS-R5': udsR5,
+  'UDS-C1': udsC1,
+  'UDS-C2': udsC2,
 }
 
 async function main() {

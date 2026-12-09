@@ -123,7 +123,7 @@ function judgeEventTail(events: readonly RecordEvent[]): {
   let lastReceipt: LastReceiptStats = { round: 0, turns: 0, totalTokens: 0 };
   let verdict: "in-flight" | "settled" = "in-flight";
   for (const event of events) {
-    if (event.type === "record-round-idle") {
+    if (event.type === "record-execution-idle") {
       verdict = "settled";
       lastReceipt = {
         round: event.round,
@@ -137,7 +137,7 @@ function judgeEventTail(events: readonly RecordEvent[]): {
         turns: event.turns,
         totalTokens: event.totalTokens,
       };
-    } else if (event.type === "record-round-started") {
+    } else if (event.type === "record-execution-started") {
       // 轮始帧 = 回到在途（续轮形态——轮终收条让位语义被轮始翻转覆盖）+ 在途轮
       // 计数翻转为轮始轮数（补写轮终语义值的基准，见方法头注）。
       verdict = "in-flight";
@@ -212,7 +212,7 @@ async function sweepSingleRecord(
   // 轮计数 = 在途轮的轮终语义值（轮始帧轮数 + 1，对齐 markRoundIdle 递增后落帧）；
   // 统计快照 = 上一收条 carry-forward，缺帧诚实 0）。
   await stream.append(id, {
-    type: "record-round-idle",
+    type: "record-execution-idle",
     ts: now,
     round: lastReceipt.round + 1,
     stopReason: SWEPT_STOP_REASON,

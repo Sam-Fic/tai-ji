@@ -43,7 +43,7 @@ import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { endedMessageGuard } from "../assembly/subagent-actions-core.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { type ModelInfo, type ModelRegistryLike } from "../assembly/model-resolver.ts";
-import { type ExecutionRecord, type ModelOverride } from "../domain/record-model.ts";
+import { type RecordExecutionState, type ModelOverride } from "../domain/record-model.ts";
 import { createRecord, completeLegacyClosed, trySettleLegacyClosed } from "../persistence/execution-record.ts";
 import { ManifestStore, materializeBoundRecordManifest, readRunTerminalManifest, type ManifestRecord } from "../persistence/manifest-store.ts";
 import { createRecordEventStream, recordEventsPath, type RecordEvent } from "../persistence/record-events.ts";
@@ -454,7 +454,7 @@ describe("manifest-store", () => {
     return out;
   }
 
-  function v2MakeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+  function v2MakeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
     const base = createRecord("bg-v2", {
       agent: "worker",
       model: "m",
@@ -792,8 +792,8 @@ describe("terminal-write-latency", () => {
 
 // ── 来源区块：record-store-round-manifest.test.ts ────────────────────────────────────────────────
 describe("record-store-round-manifest", () => {
-  /** 构造 ExecutionRecord（running 基线，over 覆盖）。 */
-  function makeRecord(id: string, over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+  /** 构造 RecordExecutionState（running 基线，over 覆盖）。 */
+  function makeRecord(id: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
     const base = createRecord(id, {
       agent: "worker",
       model: "m",
@@ -1276,7 +1276,7 @@ describe("record-store-orphan-revive", () => {
 
   // ── [W1 / U2a] 收编入口段专属 helper（v2* 前缀防重名）──────────────
 
-  function v2MakeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+  function v2MakeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
     const base = createRecord("bg-v2", {
       agent: "worker",
       model: "m",
@@ -1346,7 +1346,7 @@ describe("record-store-orphan-revive", () => {
     });
 
     /** 崩溃前形态种子：v2 注册条目 + created/bound 帧、无终态（kill -9 等价）。 */
-    function seedCrashedRecord(id: string): ExecutionRecord {
+    function seedCrashedRecord(id: string): RecordExecutionState {
       const captured: unknown[] = [];
       const store = new RecordStore(() => sessionsDir, undefined, v2CapturePi(captured), () => recordsDir);
       const rec = v2MakeRecord({ id });
@@ -1466,7 +1466,7 @@ describe("record-store-orphan-revive", () => {
       liveStore.markResurrected(rec, true);
       expect(liveStore.markRoundStarted(id)).toBe(true);
       expect(
-        v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-round-started"),
+        v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-execution-started"),
       ).toHaveLength(1);
 
       // 轮完成前再崩溃 → 重启二次收编：旧 any-settled 判定会被首次收编的 interrupted
@@ -1877,7 +1877,7 @@ describe("dispose-manifest-recovery", () => {
     return fs.mkdtempSync(path.join(os.tmpdir(), "dispose-manifest-"));
   }
 
-  function makeRecord(overrides: Partial<ExecutionRecord> & { id?: string } = {}): ExecutionRecord {
+  function makeRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
     const { id = "sa-m1", ...rest } = overrides;
     const r = createRecord(id, {
       agent: "general-purpose",
@@ -2279,7 +2279,7 @@ describe("dispose-manifest-recovery", () => {
         id: string;
         chatMode?: boolean;
         result?: string;
-      }): { record: ExecutionRecord; sessionFile: string } {
+      }): { record: RecordExecutionState; sessionFile: string } {
         const sessionFile = path.join(agentDir, `sess-${opts.id}.jsonl`);
         fs.writeFileSync(sessionFile, "{}\n", "utf-8");
         fs.writeFileSync(

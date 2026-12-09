@@ -13,8 +13,8 @@
 // 一致性检查把漂移变成可断言的失败（验收 case D2：不一致报红、正常相等）。
 //
 // 投影契约（journal-aligned）：
-//   - 「状态承载帧」= record-created / record-round-started（running）与
-//     record-round-idle / record-settled / record-reopened（idle）；记账帧
+//   - 「状态承载帧」= record-created / record-execution-started（running）与
+//     record-execution-idle / record-settled / record-reopened（idle）；记账帧
 //     （record-bound / record-model-override）不改变状态。
 //   - 最后一条状态承载帧决定派生值；空流 = 出生 running（createRecord 同源）。
 //   - 一致性核对只在「事件已落账的写点」成立：tryEnterRunning / resurrectClosed 是
@@ -45,7 +45,7 @@ export function deriveStatusFromEvents(
 }
 
 /** 一致性核对的目标形状（内存 record 的最小结构子集）。 */
-export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小结构子集——ExecutionRecord 与测试替身共用，避免域内出现第二套 record 类型
+export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小结构子集——RecordExecutionState 与测试替身共用，避免域内出现第二套 record 类型
   readonly id?: string;
   readonly status: ExecutionStatus;
 }

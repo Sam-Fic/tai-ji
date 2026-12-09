@@ -50,7 +50,7 @@ import type { SubagentRecord } from "../../execution/assembly/types.ts";
 import { RecordEngineIdentityError } from "../../execution/engine/common/session-view-service.ts";
 import { DEFAULT_ENGINE_ID } from "../../execution/engine/registry.ts";
 import { createRecord } from "../../execution/persistence/execution-record.ts";
-import type { ExecutionRecord } from "../../execution/domain/record-model.ts";
+import type { RecordExecutionState } from "../../execution/domain/record-model.ts";
 import {
   MODEL_SWITCH_MEMBER_LIST_LIMIT,
   assertRunNotTerminalForSwitch,
@@ -245,8 +245,8 @@ function fakeSwitchPort(
   return port as SetModelCapableEnginePort;
 }
 
-/** pi 成员 ExecutionRecord（engine 缺席 = pi 缺省派生视图，createRecord 真实构造）。 */
-function makeMemberRecord(id: string, over: { parentRunId?: string; engine?: string } = {}): ExecutionRecord {
+/** pi 成员 RecordExecutionState（engine 缺席 = pi 缺省派生视图，createRecord 真实构造）。 */
+function makeMemberRecord(id: string, over: { parentRunId?: string; engine?: string } = {}): RecordExecutionState {
   return createRecord(id, {
     agent: "reviewer",
     mode: "background",

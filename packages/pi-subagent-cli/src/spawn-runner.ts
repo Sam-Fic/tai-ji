@@ -2,7 +2,7 @@
 //
 // 协议化 spawn 执行器（W7，impl-plan §2.7）——runSpawn 的引擎侧本体迁移。
 //
-// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord /
+// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 RecordExecutionState）
 // session-pending 等宿主编排件；协议化后引擎进程内只保留
 // 「spawn pi 子进程 + stdout pump + 事件翻译 + UI 请求发射 + 结果收集」，宿主侧
 // 记账由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance

@@ -59,7 +59,7 @@ import type { ResolvedIdentity } from "../service/record-access.ts";
 import { createNotifyHost, type NotifyHost, type PiLike } from "../notify/notify-host.ts";
 import type { BgNotifyRecord } from "../notify/notifier.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 import type { AgentUsageTotal, ExecuteOptions, SubagentRecord, ToolCall } from "../assembly/types.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi } from "./helpers/pi-mock.ts";
@@ -68,7 +68,7 @@ import { clearEngines } from "../engine/registry.ts";
 // ── helpers ──────────────────────────────────────────────────
 
 /** workflow origin 的 running record（真实两态机——CAS/终态断言全真）。 */
-function makeWorkflowRecord(id: string): ExecutionRecord {
+function makeWorkflowRecord(id: string): RecordExecutionState {
   return createRecord(id, {
     agent: "reviewer",
     mode: "background",
@@ -449,8 +449,8 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 const FROZEN_NOW = 1788189209000;
 const AN_HOUR_MS = 60 * 60 * 1000;
 
-/** 构造 ExecutionRecord（createRecord 真工厂，over 覆盖到目标形态）。 */
-function makeEndedAtRecord(id: string, over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造 RecordExecutionState（createRecord 真工厂，over 覆盖到目标形态）。 */
+function makeEndedAtRecord(id: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord(id, {
     agent: "worker",
     model: "prov/m1",
@@ -948,7 +948,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
       depth: 0,
       mode: "background",
       modelSource: "frontmatter",
-    } as unknown as ExecutionRecord);
+    } as unknown as RecordExecutionState);
     expect((payload as Record<string, unknown>).modelSource).toBe("frontmatter");
   });
 });
@@ -986,7 +986,7 @@ const wdSuccessResult: AgentResult = {
 
 /** origin=tool 的 record（executeAndAwait 的 record 形态；modeless 后域模型唯一
  *  ExecutionMode="background"——runAndFinalize 恒走池槽路径，getPool 由 stub 承载）。 */
-function makeToolRecord(id: string): ExecutionRecord {
+function makeToolRecord(id: string): RecordExecutionState {
   return createRecord(id, {
     agent: "reviewer",
     mode: "background",

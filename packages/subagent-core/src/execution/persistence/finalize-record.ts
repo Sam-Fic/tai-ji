@@ -32,7 +32,7 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { RecordStore } from "./record-store.ts";
 import { readIdentityHeader, readIdentityTail } from "./session-reconstructor.ts";
 import type { ClosedReason } from "../domain/record-types.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import { collectWorktreePatch } from "../worktree/worktree-patch-collection.ts";
 
@@ -113,7 +113,7 @@ function findSessionFileByRecordIdentity(
  * 文件仍可能真实存在（identity 携带 record.id）——反查命中则终态原语有了锚点，
  * 终态原因不再丢失、alive marker 不再残留；未命中则保持旧行为（best-effort 跳过）。
  */
-function resolveMissingSessionFile(deps: FinalizeDeps, record: ExecutionRecord): void {
+function resolveMissingSessionFile(deps: FinalizeDeps, record: RecordExecutionState): void {
   if (record.sessionFile || !deps.sessionDir) return;
   const resolved = findSessionFileByRecordIdentity(deps.sessionDir, record.id);
   if (resolved) {
@@ -131,7 +131,7 @@ function resolveMissingSessionFile(deps: FinalizeDeps, record: ExecutionRecord):
  * 正文与归档路径（record-lifecycle.archiveWorktreeResources）共用单源原语
  * collectWorktreePatch（登记 §3.1.6）；本壳只补 deps 取值形态与标签。
  */
-async function collectPatchIfWorktree(deps: FinalizeDeps, record: ExecutionRecord): Promise<void> {
+async function collectPatchIfWorktree(deps: FinalizeDeps, record: RecordExecutionState): Promise<void> {
   await collectWorktreePatch({
     record,
     getWorktreeManager: () => deps.worktreeManager,
@@ -143,7 +143,7 @@ async function collectPatchIfWorktree(deps: FinalizeDeps, record: ExecutionRecor
  * Step 3b: worktree cleanup（best-effort 幂等，仅 worktree 绑定时执行）。
  * [Critical] 绝不能因终态原语失败（含 manifest 写失败）而跳过（否则 worktree 泄漏）。
  */
-async function cleanupWorktreeIfBound(deps: FinalizeDeps, record: ExecutionRecord): Promise<void> {
+async function cleanupWorktreeIfBound(deps: FinalizeDeps, record: RecordExecutionState): Promise<void> {
   if (!record.worktreeHandle) return;
   try {
     await deps.worktreeManager.cleanup(record.worktreeHandle);
@@ -166,7 +166,7 @@ async function cleanupWorktreeIfBound(deps: FinalizeDeps, record: ExecutionRecor
  */
 export async function doFinalizeRecord(
   deps: FinalizeDeps,
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   result: AgentResult,
   status: "closed",
   closedReason?: ClosedReason,
@@ -306,7 +306,7 @@ export type RoundSettlementOutcome =
  */
 export async function doFinalizeRoundToIdle(
   deps: FinalizeDeps,
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   outcome: RoundSettlementOutcome,
 ): Promise<void> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportRecordTransition entry 上报；⑩ stopReason

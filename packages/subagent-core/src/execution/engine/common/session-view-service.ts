@@ -81,7 +81,7 @@ const OUTCOME_PLACEHOLDER_TEXT = "(no outcome recorded)";
 // 引擎 id 提取（record 路由段）
 // ============================================================
 
-/** 引擎路由裁决的输入范围（record 快照与 ExecutionRecord 均结构满足）。 */
+/** 引擎路由裁决的输入范围（record 快照与 RecordExecutionState 均结构满足）。 */
 export interface EngineRouteSource {
   /** record.engine（'pi' | 'zcode' | ...；缺席 = pi 缺省）。 */
   engine?: unknown;

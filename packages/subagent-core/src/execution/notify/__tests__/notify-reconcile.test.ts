@@ -316,9 +316,9 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       const lines = [
         JSON.stringify({ type: "record-events", id }),
         JSON.stringify({ type: "record-created", seq: 1, ts: 1, id, agent: "a", task: "t", slug: "s", origin: "tool", rootSessionId: "r", depth: 0, mode: "chat", startedAt: 1 }),
-        JSON.stringify({ type: "record-round-idle", seq: 2, ts: 2, round: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2, round: 1, turns: 1, totalTokens: 0 }),
         JSON.stringify({ type: "record-reopened", seq: 3, ts: 3, epoch: 2, round: 0 }),
-        JSON.stringify({ type: "record-round-idle", seq: 4, ts: 4, round: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 4, ts: 4, round: 1, turns: 1, totalTokens: 0 }),
       ];
       fs.writeFileSync(join(dir, `${id}.events`), `${lines.join("\n")}\n`, "utf-8");
 

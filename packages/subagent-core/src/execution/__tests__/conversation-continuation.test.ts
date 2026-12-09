@@ -83,7 +83,7 @@ import {
   _resetCoreSpawnedChildrenMirrorForTest,
   registerSpawnedChildForRecord,
 } from "../engine/host/spawned-children.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordEntryV2 } from "../persistence/record-entry.ts";
 
 // [U4] 锚可解析性 fixture（模块级——makeRecord 缺省锚消费）：每个用例独立 tmp 文件。
@@ -127,7 +127,7 @@ interface HostCalls {
 let fixtureDir = "";
 let fixtureFile = "";
 
-function makeRecord(overrides: Partial<ExecutionRecord> & { id?: string } = {}): ExecutionRecord {
+function makeRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
   const { id = "sa-cont", ...rest } = overrides;
   const r = createRecord(id, {
     agent: "general-purpose",
@@ -146,7 +146,7 @@ function makeRecord(overrides: Partial<ExecutionRecord> & { id?: string } = {}):
   return r;
 }
 
-function makeHost(record: ExecutionRecord, overrides: Partial<HostCalls> = {}): {
+function makeHost(record: RecordExecutionState, overrides: Partial<HostCalls> = {}): {
   host: ContinuationHost;
   calls: HostCalls;
 } {
@@ -779,7 +779,7 @@ function makeService(): {
 }
 
 /** chatMode 续聊 record（首轮已完成，等待续聊）。 */
-function makeChatRecord(id: string, agentDir: string): ExecutionRecord {
+function makeChatRecord(id: string, agentDir: string): RecordExecutionState {
   const record = createRecord(id, {
     agent: "general-purpose",
     model: "prov/model-1",
@@ -825,12 +825,12 @@ describe("集成：chat 轮末分流（D7）——成功轮 / 失败轮 / 空正
     // [collect 退役] 原 collectCoordinator.route 观察点收敛为 notifyHost.notifyComplete
     //（成功轮完成通知直通路径）。
     const host = (service as unknown as {
-      notifyHost: { notifyComplete(r: ExecutionRecord): void };
+      notifyHost: { notifyComplete(r: RecordExecutionState): void };
     }).notifyHost;
     const storeSpy = vi.spyOn(store, "reportRecordTransition");
     const original = host.notifyComplete.bind(host);
     Object.assign(host, {
-      notifyComplete: (r: ExecutionRecord) => {
+      notifyComplete: (r: RecordExecutionState) => {
         routeOrder.push(`route:round=${r.round}`);
         original(r);
       },
@@ -1132,7 +1132,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeOneShotRecord(id: string): ExecutionRecord {
+  function makeOneShotRecord(id: string): RecordExecutionState {
     const record = createRecord(id, {
       agent: "general-purpose",
       model: "prov/model-1",
@@ -1148,7 +1148,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
   }
 
   async function settleOneShot(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     result: { text: string; success: boolean; error?: string },
     aborted: boolean,
   ): Promise<void> {
@@ -1158,7 +1158,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
       service as unknown as {
         runOrchestration: {
           settleOneShotOutcome: (
-            r: ExecutionRecord,
+            r: RecordExecutionState,
             result: { text: string; success: boolean; error?: string },
             aborted: boolean,
           ) => Promise<void>;
@@ -1474,14 +1474,14 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 轮 / pi one-shot 
     expect(record.totalTokens).toBe(190); // (100+50+20+10) + (7+3)
     expect(record.turnCount).toBe(1);
 
-    // 轮终 settle → [W1/D3 表行 4] record-round-idle 帧携带非零轮统计快照（chat 域
+    // 轮终 settle → [W1/D3 表行 4] record-execution-idle 帧携带非零轮统计快照（chat 域
     // 轮终不终态——终态 = close；v1 轮终 entry 过程面已停写）。
     fake.runs[0]!.settle({ content: "round one reply" });
     await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
     expect(record.totalTokens).toBe(190);
     await vi.waitFor(() => {
       const idleEvents = scanRecordEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id).filter(
-        (e) => e.type === "record-round-idle",
+        (e) => e.type === "record-execution-idle",
       );
       expect(idleEvents.at(-1)).toMatchObject({ stopReason: "completed", totalTokens: 190 });
     }, { interval: 1 });
@@ -1506,7 +1506,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 轮 / pi one-shot 
     // ——release + manifest 派生视图）不在 D3 事件表（record 未终局，message 可续）：
     // 统计终值的持久化锚 = 第二轮 round-idle 帧（200/2），close 本身零新增事件行。
     const eventsAfterClose = scanRecordEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
-    expect(eventsAfterClose.filter((e) => e.type === "record-round-idle").at(-1)).toMatchObject({
+    expect(eventsAfterClose.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "completed",
       totalTokens: 200,
       turns: 2,
@@ -1558,7 +1558,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 轮 / pi one-shot 
     await vi.waitFor(() => expect(record!.status).toBe("idle"), { interval: 1 });
     await vi.waitFor(() => {
       expect(
-        scanRecordEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record!.id).filter((e) => e.type === "record-round-idle").at(-1),
+        scanRecordEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record!.id).filter((e) => e.type === "record-execution-idle").at(-1),
       ).toMatchObject({ stopReason: "completed", totalTokens: 42 });
     }, { interval: 1 });
   });
@@ -1590,7 +1590,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
     sessionId?: string;
     dbPath?: string;
     round?: number;
-  }): ExecutionRecord {
+  }): RecordExecutionState {
     return makeRecord({
       id: "sa-zcode",
       engine: "zcode",
@@ -1780,10 +1780,10 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
   });
 
   /** zcode record（idle、sessionFile 恒 undefined、锚 = engineHandle.sessionRef）。
-   *  engine 走 makeRecord overrides 通道（ExecutionRecord.engine readonly——创建期
+   *  engine 走 makeRecord overrides 通道（RecordExecutionState.engine readonly——创建期
    *  确定不可变，测试经 Object.assign 注入替身值）。model 缺省 undefined = [U4/R4]
    *  用户未指定形态（显式 undefined 经 Object.assign 覆盖 makeRecord 的默认留痕）。 */
-  function makeZcodeChatRecord(id: string, sessionId: string, model?: string | undefined): ExecutionRecord {
+  function makeZcodeChatRecord(id: string, sessionId: string, model?: string | undefined): RecordExecutionState {
     return makeRecord({
       id,
       engine: "zcode",
@@ -2088,7 +2088,7 @@ function makeTmpAgentDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "svc-recovery-bounds-"));
 }
 
-function makeRecoveryRecord(overrides: Partial<ExecutionRecord> & { id?: string } = {}): ExecutionRecord {
+function makeRecoveryRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
   const { id = "sa-test", ...rest } = overrides;
   const r = createRecord(id, {
     agent: "general-purpose",
@@ -2131,13 +2131,13 @@ function privateFn<K extends string>(service: SubagentService, key: K): (...args
  */
 async function deliverChat(
   service: SubagentService,
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   text: string,
 ): Promise<void> {
   return (
     privateFn(service, "deliverChatMessage") as (
       this: SubagentService,
-      r: ExecutionRecord,
+      r: RecordExecutionState,
       t: string,
     ) => Promise<void>
   ).call(service, record, text);

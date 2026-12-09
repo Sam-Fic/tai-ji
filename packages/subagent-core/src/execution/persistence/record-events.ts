@@ -135,14 +135,32 @@ export function isRecordEventHeaderLine(line: string): boolean {
 export const RECORD_EVENT_TYPES = [
   "record-created",
   "record-bound",
-  "record-round-started",
-  "record-round-idle",
+  "record-execution-started",
+  "record-execution-idle",
   "record-settled",
   "record-reopened",
   "record-model-override",
 ] as const;
 
 export type RecordEventType = (typeof RECORD_EVENT_TYPES)[number];
+
+/**
+ * 旧名兼容映射（[unified-delivery-semantics v13.1 波 7] 事件改名 `record-round-*`
+ * → `record-execution-*`：轮（round）词随领域术语表退役为执行（agent run））。
+ *
+ * 存量磁盘 events 文件不能失效——归一点在**行解析层**（parseRecordEventLine）：
+ * 旧名帧读入时归一为新名词表（磁盘旧帧零改写，fold/比较面只见新词）。写侧只写
+ * 新名（record-store-rounds 两帧 + record-restart-sweep 合成帧）。新名只能追加、
+ * 不得再改（第三次改名须先补版本字段，对齐 B 档「格式演进」裁决）。
+ */
+export const LEGACY_RECORD_EVENT_TYPE_ALIASES = {
+  "record-round-started": "record-execution-started",
+  "record-round-idle": "record-execution-idle",
+} as const satisfies Record<string, RecordEventType>;
+
+const LEGACY_RECORD_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
+  Object.keys(LEGACY_RECORD_EVENT_TYPE_ALIASES),
+);
 
 /**
  * 事件公共信封：行级单调序号 + 墙钟时间戳。
@@ -188,7 +206,7 @@ export interface RecordCreatedEvent extends RecordEventEnvelope { // oe-exempt:2
    * 引擎自身缺省解析）。写入点 = 记录创建，故与 created 事件同生。
    */
   model?: string;
-  /** 派发期模型来源（ExecutionRecord.modelSource 同域；缺席 = 未标注/存量）。 */
+  /** 派发期模型来源（RecordExecutionState.modelSource 同域；缺席 = 未标注/存量）。 */
   modelSource?: SubagentModelSource;
   /** 思考档位留痕（同上；undefined = 未指定）。 */
   thinkingLevel?: string;
@@ -218,21 +236,27 @@ export interface RecordBoundEvent extends RecordEventEnvelope { // oe-exempt:202
 }
 
 /**
- * `record-round-started`——轮开始。
+ * `record-execution-started`——执行（agent run）开始。
+ *
+ * [v13.1 波 7 改名] 旧名 `record-round-started`（解析层归一兼容，存量旧名帧读入
+ * 即映射到本类型——磁盘零改写）。
  *
  * 对应现状写点（D3 表行 3）：resumeRound / reopen 后续轮（首轮经 created→bound
  * 隐含，续轮显式写入——record 轮次粒度事件进事件文件 是 D5 增量裁决：不进则
  * .state 仍是事实源，事实源介质数降不到 1）。
  */
-export interface RecordRoundStartedEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  type: "record-round-started";
+export interface RecordExecutionStartedEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+  type: "record-execution-started";
   /** 轮序号（递增，写侧计数链）。 */
   round: number;
   epoch: Epoch;
 }
 
 /**
- * `record-round-idle`——轮终收条（为什么停 + 轮统计快照）。
+ * `record-execution-idle`——执行（agent run）轮终收条（为什么停 + 轮统计快照）。
+ *
+ * [v13.1 波 7 改名] 旧名 `record-round-idle`（解析层归一兼容，存量旧名帧读入
+ * 即映射到本类型——磁盘零改写）。
  *
  * 对应现状写点（D3 表行 4）：markRoundIdle（.state 写点）。.state 降级为本事件
  * 的落盘物化派生视图（D2 sidecar 裁决表 .state 行）。
@@ -243,8 +267,8 @@ export interface RecordRoundStartedEvent extends RecordEventEnvelope { // oe-exe
  * 回落 kind 派生展示词，被接管轮不写）。消费方先读事实字段、缺省回落本值；历史帧
  * 解析按解析词表纪律放行（旧帧只有 stopReason，事实字段缺席）。
  */
-export interface RecordRoundIdleEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  type: "record-round-idle";
+export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+  type: "record-execution-idle";
   /** 轮终时点的累计轮数（[② 读侧换源] ——轮计数进轮终收条帧：revive 水合的折叠源，
    *  原 `.record-binding` round 快照的承载接替；首轮轮终（无 round-started 帧）也在此
    *  落盘轮计数）。 */
@@ -390,8 +414,8 @@ export interface RecordModelOverrideEvent extends RecordEventEnvelope { // oe-ex
 export type RecordEvent =
   | RecordCreatedEvent
   | RecordBoundEvent
-  | RecordRoundStartedEvent
-  | RecordRoundIdleEvent
+  | RecordExecutionStartedEvent
+  | RecordExecutionIdleEvent
   | RecordSettledEvent
   | RecordReopenedEvent
   | RecordModelOverrideEvent;
@@ -409,18 +433,27 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 const RECORD_EVENT_TYPE_SET: ReadonlySet<string> = new Set(RECORD_EVENT_TYPES);
 
 /**
- * 值级事件行判定：JSON 对象 + type 落词表内 + seq 正整数 + ts 有限数值（信封
- * 全词表必填）。载荷字段不在此校验——解码归消费方（与 run 侧
+ * 值级事件行判定：JSON 对象 + type 落词表内（含旧名——归一后返回）+ seq 正整数 +
+ * ts 有限数值（信封全词表必填）。载荷字段不在此校验——解码归消费方（与 run 侧
  * isWorkflowRunEventLine 的最宽共同判定逻辑同哲学：词表外 type / 信封坏值 = 坏行，
  * 载荷形状损坏由 fold/消费方各自的检查承接）。
+ *
+ * [v13.1 波 7 改名兼容] 旧名 `record-round-*` 在本层归一为新名词表——磁盘旧帧
+ * 零改写，下游（fold / 比较面）只见新词；归一产物是新对象（不突变入参）。
  */
 export function parseRecordEventLine(value: unknown): RecordEvent | null {
   if (typeof value !== "object" || value === null) return null;
   const rec = value as { type?: unknown; seq?: unknown; ts?: unknown };
-  if (typeof rec.type !== "string" || !RECORD_EVENT_TYPE_SET.has(rec.type)) return null;
+  if (typeof rec.type !== "string") return null;
+  const legacyType =
+    LEGACY_RECORD_EVENT_TYPE_SET.has(rec.type)
+      ? LEGACY_RECORD_EVENT_TYPE_ALIASES[rec.type as keyof typeof LEGACY_RECORD_EVENT_TYPE_ALIASES]
+      : undefined;
+  if (legacyType === undefined && !RECORD_EVENT_TYPE_SET.has(rec.type)) return null;
   if (typeof rec.seq !== "number" || !Number.isSafeInteger(rec.seq) || rec.seq < 1) return null;
   if (typeof rec.ts !== "number" || !Number.isFinite(rec.ts)) return null;
-  return value as RecordEvent;
+  if (legacyType === undefined) return value as RecordEvent;
+  return { ...(value as object), type: legacyType } as RecordEvent;
 }
 
 /**
@@ -462,7 +495,7 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
   /** 当前 epoch（bound / round-started / reopened 携带；undefined = 恒 0 语义）。 */
   epoch: Epoch | undefined;
   /** 最近一次轮终收条（stopReason + 轮统计快照）。 */
-  roundIdle: RecordRoundIdleEvent | undefined;
+  roundIdle: RecordExecutionIdleEvent | undefined;
   /** 当前终态（record-settled 写入、reopened/round-started 清除；undefined = 未终态）。 */
   settled: RecordSettledEvent | undefined;
   /** 最近一次重开帧（record-reopened 写入；transcriptRef / epoch·round 归零的折叠载体）。 */
@@ -472,8 +505,8 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
    * **唯一派生点**（本字段由 applyRecordEvent 随事件应用同步更新，增量 fold 以
    * 既有 state 为初值时天然续接）。
    *
-   * 语义：最后一条「状态承载帧」决定值——record-created / record-round-started =
-   * running；record-round-idle / record-settled / record-reopened = idle；记账帧
+   * 语义：最后一条「状态承载帧」决定值——record-created / record-execution-started =
+   * running；record-execution-idle / record-settled / record-reopened = idle；记账帧
    *（record-bound / record-model-override）不改状态；空流 = 出生 running
    *（createRecord 的 status:"running" 字面量同源）。
    *
@@ -528,7 +561,7 @@ export function applyRecordEvent(
       return { ...state, identity: event, status: "running", lastSeq: event.seq, lastEvent: event };
     case "record-bound":
       return { ...state, bound: event, epoch: event.epoch, lastSeq: event.seq, lastEvent: event };
-    case "record-round-started":
+    case "record-execution-started":
       // 轮始 = 离开终态（可续实体从终态回边续跑的时序锚）
       return {
         ...state,
@@ -539,7 +572,7 @@ export function applyRecordEvent(
         lastSeq: event.seq,
         lastEvent: event,
       };
-    case "record-round-idle":
+    case "record-execution-idle":
       // 轮终 = 轮计数推进（帧载荷自带累计轮数——[② 读侧换源] revive 水合的折叠源）。
       return {
         ...state,

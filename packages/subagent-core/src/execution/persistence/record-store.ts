@@ -36,7 +36,7 @@
 // | register(record) | 创建入册（既有方法，意图语义补齐） | entry（best-effort）+ 缓存一致性（stat 戳自校验承接） |
 // | appendEvent(id, event) | 事件追加（过程；turns 归约） | entry 变迁（best-effort） |
 // | markRoundStarted(id) | 轮始重置（status=running + result 清除） | entry（best-effort） |
-// | markRoundIdle(id, outcome) | 轮末收口（[two-state-convergence U4/D3] 轮终翻边写 idle；簿记全集①-⑫见方法注释；簿记⑦ `.alive` 保留——写权声明跨轮延续，D3a；⑩⑪ [subagent-observability §3.3.3] 轮终停因事实化（引擎原值经派生展示词进旧展示位，迁移期双写）+ rec.lastRound 事实快照 + binding 快照（轮终停因由 record-round-idle 事件帧承载）；⑫ [B2] 轮终派生 manifest 投影） | binding 快照（A-lite）+ 派生 manifest 投影（[B2]，session-reader 直读主路径数据源）+ entry + 结清发射点②（[§3.3.6] completed/failed/no_result 按轮终事实） |
+// | markRoundIdle(id, outcome) | 轮末收口（[two-state-convergence U4/D3] 轮终翻边写 idle；簿记全集①-⑫见方法注释；簿记⑦ `.alive` 保留——写权声明跨轮延续，D3a；⑩⑪ [subagent-observability §3.3.3] 轮终停因事实化（引擎原值经派生展示词进旧展示位，迁移期双写）+ rec.lastRound 事实快照 + binding 快照（轮终停因由 record-execution-idle 事件帧承载）；⑫ [B2] 轮终派生 manifest 投影） | binding 快照（A-lite）+ 派生 manifest 投影（[B2]，session-reader 直读主路径数据源）+ entry + 结清发射点②（[§3.3.6] completed/failed/no_result 按轮终事实） |
 // | [collect 退役] markBatchFinalized 原语行已随 sync 批机制删除 |
 // | [subagent-observability u3 退役] adoptEngineDeath 原语行已随判定事实化删除（引擎死亡走正常轮终 error 停因，W4 死亡纳管态退役） |
 // | markResurrected(record, wasClosed) | 磁盘终态位翻回活态（acquire-first + 内存翻回 + register，单 try 域原子收敛，任一步失败响亮抛错，D3c） | `.alive` 写（writeSync）先 → 内存翻回 + register（无磁盘终态位清理——磁盘终态由事件流折叠判定，翻回由 record-reopened 帧表达） |
@@ -127,6 +127,7 @@ import {
 // 轮次簿记轴承载（事件落账调用面主体 = RoundsCtx/TerminalCtx 注入位）。RecordStore
 // 是 record 域事件的唯一合法写者（单写者纪律，face 是容器的单点封装）。
 import { RecordEventsWriteFace } from "./record-store-rounds.ts";
+import { parentAgentSessionIdOf, writeSubagentRoleBinding } from "./agent-binding-sidecar.ts";
 // [W1 / U7·D5] 统一保留维护轮入口（record 域触发点）：同域 run-state-evidence
 // 直取（barrel 面只约束壳生产消费）。
 import { runRetentionMaintenanceRound } from "./run-state-evidence.ts";
@@ -189,7 +190,7 @@ import type { RoundsCtx } from "./record-store-rounds.ts";
 import { reconstructFromFile } from "./session-reconstructor.ts";
 import type { IdentityHeaderRecon } from "./session-reconstructor.ts";
 import type { ClosedReason, StopReason, TranscriptRef } from "../domain/record-types.ts";
-import type { ExecutionRecord, ModelOverride } from "../domain/record-model.ts";
+import type { RecordExecutionState, ModelOverride } from "../domain/record-model.ts";
 import type { AgentEvent, RecordSnapshot, SubagentListEvidence, SubagentRecord } from "../assembly/types.ts";
 // [U4a / D3b (a″)] findForeignLiveInstance：孤儿恢复的活实例跳过判据——现查探针
 // 替代重建时 externalInstance 缓存（pid 单判据 + self-pid 排除，比缓存更新鲜）。
@@ -249,7 +250,7 @@ export type RecordStorePi = {
  * 一个 minor 周期内允许签名微调，稳定后转常规 semver 承诺。
  */
 export class RecordStore {
-  private readonly records = new Map<string, ExecutionRecord>();
+  private readonly records = new Map<string, RecordExecutionState>();
   private readonly listeners = new Set<ChangeListener>();
   private _disposed = false;
   /** 孤儿终态恢复的已判定缓存（residual-fixes）：running 残留形态无 sidecar 锚，同进程重复调用跳过。 */
@@ -339,7 +340,13 @@ export class RecordStore {
    * 测试形态不发射）。发射缝选择依据见 TerminalCtx 的「复活登记 · 设计注」——
    * 轮始与轮终注销同点成对，close / model-switch 冷查（不跑轮）不产生幻影登记。
    */
-  private pendingReviveRegister: ((record: ExecutionRecord) => void) | undefined;
+  private pendingReviveRegister: ((record: RecordExecutionState) => void) | undefined;
+
+  /**
+   * [v13.1 波 7] 角色标记 sidecar 已落定集合（maybeWriteRoleBinding 的停试守卫——
+   * 成功后热路径零 fs；archive 时随 record 退场清理）。
+   */
+  private roleBindingSettled = new Set<string>();
 
   /**
    * [H4 三轴拆分] 终态原语轴（record-store-terminal.ts）的写面通道：D7 七名写函数
@@ -474,7 +481,7 @@ export class RecordStore {
    * 不一致 = 写点漂移（代码回归）；只 error 留痕不抛——诊断面不阻断执行链，漂移
    * 事实留在日志供定位（恢复动作：同一写点同时更新 status 与生命周期帧）。
    */
-  private verifyStatusProjectionAtJournalWrite(record: ExecutionRecord): void {
+  private verifyStatusProjectionAtJournalWrite(record: RecordExecutionState): void {
     const fold = this.eventStreamFace?.foldOf(record.id);
     if (fold === undefined || fold.status === record.status) return;
     logger.error(
@@ -509,7 +516,7 @@ export class RecordStore {
    *  纯内存测试形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
    *  [W1 / D5] record 事件文件首写 = 统一保留维护轮的 record 域触发点
    *  （record-only 会话的清理入口——run 域触发点在 pi 壳，本点只传 recordsDir）。 */
-  register(record: ExecutionRecord): void {
+  register(record: RecordExecutionState): void {
     this.records.set(record.id, record);
     // [W1 / D3 表行 1] record-created 帧（唯一事实写）+ v2 注册条目（身份与锚点）。
     // 幂等：事件文件已有创建帧（revive / 重启后重注册）时跳过两面；事件面未接线
@@ -557,8 +564,9 @@ export class RecordStore {
    * completeLegacyClosed 已就绪——与 v1「archive 即完整终态记录」同点）；事件面未接线
    * 时条目面独立工作（终态条目照常，零事件帧）。
    */
-  archive(record: ExecutionRecord): void {
+  archive(record: RecordExecutionState): void {
     this.records.delete(record.id);
+    this.roleBindingSettled.delete(record.id);
     if (record.endedAt !== undefined) {
       if (this.eventStreamFace !== undefined) {
         this.eventStreamFace.settleViaJournal(record, record.endedAt);
@@ -585,12 +593,29 @@ export class RecordStore {
    * 引擎域未变（高频 turns 归约后的过渡调用）时零写入。pi 未注入（session_start
    * 前）语义不变——不阻断主流程。
    */
-  reportRecordTransition(record: ExecutionRecord): void {
+  reportRecordTransition(record: RecordExecutionState): void {
     this.eventStreamFace?.syncBoundEvent(record);
     // [身份换源第一步] record-bound 落账点增量维护反查索引：同进程追加落在既有事件
     // 文件内（不改 recordsDir mtime），惰性重装载的 mtime 判据看不见这次变化——
     // 「本进程刚绑定 secret 的 record」必须立刻可被折叠身份腿反查到。
     this.noteFileToRecordId(record.id, record.sessionFile);
+    this.maybeWriteRoleBinding(record);
+  }
+
+  /**
+   * [v13.1 波 7 前置] spawn 链角色标记 sidecar 补写（design.md「会话角色」推导视图
+   * 的数据源缺口）：sessionFile 已回填且角色标记未落定时每次 transition 尝试，
+   * 成功（已落盘/已确认在场）后内存停试（Set 守卫，热路径零 fs）。pi 延迟写入
+   * 窗口内 JSONL 未落盘 → false → 下一 transition 自然重试（outcome 回填时点文件
+   * 必在）。zcode record 无 sessionFile 恒 false——不标记停试，代价仅参数检查。
+   */
+  private maybeWriteRoleBinding(record: RecordExecutionState): void {
+    if (record.sessionFile === undefined) return;
+    if (this.roleBindingSettled.has(record.id)) return;
+    const parentSessionId = parentAgentSessionIdOf(record, (id) => this.records.get(id)?.sessionFile);
+    if (writeSubagentRoleBinding(record, parentSessionId)) {
+      this.roleBindingSettled.add(record.id);
+    }
   }
 
   // ════════════════════════════════════════════════════════════
@@ -610,7 +635,7 @@ export class RecordStore {
    * 申报——发射缝选择依据见字段注释）。
    * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
    */
-  setPendingReviveRegister(fn: ((record: ExecutionRecord) => void) | undefined): void {
+  setPendingReviveRegister(fn: ((record: RecordExecutionState) => void) | undefined): void {
     this.pendingReviveRegister = fn;
   }
 
@@ -657,7 +682,7 @@ export class RecordStore {
    *      观察项/诊断 tee 路径——下轮轮始不清）；结清发射按轮终事实产 SettlementReason
    *      （completed/failed/cancelled/no_result，roundSettlementReasonOf——簿记⑧同点）；
    *      ⑪ [A-lite / U7] 轮终磁盘面（锚分派对齐 markSettled：
-   *      pi 腿 binding 快照 / zcode 腿锚键 binding 快照——轮终停因由 record-round-idle
+   *      pi 腿 binding 快照 / zcode 腿锚键 binding 快照——轮终停因由 record-execution-idle
    *      事件帧承载，正常轮终后
    *      宿主崩溃 revive 水合 turns/tokens 不归零）；⑫ [B2] 轮终派生 manifest 投影
    *      （writeDerivedManifest——session-reader manifest 直读主路径的数据源，
@@ -695,7 +720,7 @@ export class RecordStore {
    * @returns true = 持久化面完成（恒 true——收条 sidecar 退场后无前置失败路径）。
    * @deprecated U5 退役（归 markSettled / markSettledOut / 编排性关闭新编排承接）。
    */
-  markFinalized(record: ExecutionRecord, closedReason?: ClosedReason): boolean {
+  markFinalized(record: RecordExecutionState, closedReason?: ClosedReason): boolean {
     return markFinalizedImpl(record, closedReason, this.terminalCtx);
   }
 
@@ -710,7 +735,7 @@ export class RecordStore {
    *
    * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃轮标记）。
    */
-  markCancelled(record: ExecutionRecord): boolean {
+  markCancelled(record: RecordExecutionState): boolean {
     return markCancelledImpl(record, this.terminalCtx);
   }
 
@@ -754,7 +779,7 @@ export class RecordStore {
    * @throws Error acquire 失败（含双锚皆缺——无锚点无法声明写权）；
    *         zcode 锚被异进程持有时 ResurrectDeniedError（含 pid 与恢复指引）。
    */
-  markResurrected(record: ExecutionRecord, wasClosed: boolean): void {
+  markResurrected(record: RecordExecutionState, wasClosed: boolean): void {
     markResurrectedImpl(record, wasClosed, this.terminalCtx);
   }
 
@@ -802,7 +827,7 @@ export class RecordStore {
    *        值域见 types.ts StopReason；展示 + 排障，U6 起参与 isOccupied 判定）。
    * @returns true = 收口完成；false = CAS 拒绝（record 非 running）。
    */
-  markSettled(record: ExecutionRecord, stopReason: StopReason): boolean {
+  markSettled(record: RecordExecutionState, stopReason: StopReason): boolean {
     return markSettledImpl(record, stopReason, this.terminalCtx);
   }
 
@@ -826,7 +851,7 @@ export class RecordStore {
    *
    * @returns true = 重开完成；false = CAS 拒绝（record 非 idle）。
    */
-  markReopened(record: ExecutionRecord, transcriptRef: TranscriptRef): boolean {
+  markReopened(record: RecordExecutionState, transcriptRef: TranscriptRef): boolean {
     return markReopenedImpl(record, transcriptRef, this.terminalCtx);
   }
 
@@ -846,7 +871,7 @@ export class RecordStore {
    * @returns true = 记账完成；false = id 不在内存表（未注册/已回收）——调用方校验
    *          型失败路径不会到达此处（record 由调用方从 store 取出），防御留痕。
    */
-  markModelOverride(record: ExecutionRecord, override: ModelOverride): boolean {
+  markModelOverride(record: RecordExecutionState, override: ModelOverride): boolean {
     const existing = this.records.get(record.id);
     if (existing === undefined || existing !== record) {
       logger.debug("[subagents] markModelOverride: record not the in-memory instance, skipping", {
@@ -854,7 +879,7 @@ export class RecordStore {
       });
       return false;
     }
-    type MutableRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRecord[K] };
+    type MutableRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
     (record as MutableRecord).modelOverride = override;
     this.eventStreamFace?.appendJournal(record.id, {
       type: "record-model-override",
@@ -900,7 +925,7 @@ export class RecordStore {
    *
    * @returns true = 收口落账写面完成（幂等，恒 true）。
    */
-  markSettledOut(record: ExecutionRecord): boolean {
+  markSettledOut(record: RecordExecutionState): boolean {
     return markSettledOutImpl(record, this.terminalCtx);
   }
 
@@ -973,7 +998,7 @@ export class RecordStore {
    * [D8 v7] 终态 manifest 落盘（markFinalized/markCancelled 共用，投影 status 恒
    * closed）。同步性与失败语义见 writeManifestPersisted。
    */
-  private writeTerminalManifest(record: ExecutionRecord): void {
+  private writeTerminalManifest(record: RecordExecutionState): void {
     this.writeManifestPersisted(record.id, terminalManifestRecord(record));
   }
 
@@ -1062,7 +1087,7 @@ export class RecordStore {
   }
 
   /** 按 id 查找。返回可变 record（仅 runtime 内部用）。 */
-  getMutable(id: string): ExecutionRecord | undefined {
+  getMutable(id: string): RecordExecutionState | undefined {
     return this.records.get(id);
   }
 
@@ -1097,7 +1122,7 @@ export class RecordStore {
   }
 
   /** 列出全部 running record 的可变引用（disposeAllRecords 级联关闭等编排消费；只读快照走 listRunning）。 */
-  listRunningMutable(): ExecutionRecord[] {
+  listRunningMutable(): RecordExecutionState[] {
     return [...this.records.values()]
       .filter((r) => r.status === "running");
   }
@@ -1641,7 +1666,7 @@ export class RecordStore {
    *
    * 判定规则（收条自事件流折叠派生——scanFile 内 stateMarkerFromFold；
    * `.state` sidecar 读已退场，写面族随事件流改造不再产出）：
-   *   1. 收条在场（record-settled，或末位 record-round-idle）→ idle +
+   *   1. 收条在场（record-settled，或末位 record-execution-idle）→ idle +
    *      stopReason=收条 reason（record-store-rebuild.stateMarkerFromFold）
    *   2. 无收条 → 兜底 idle + interrupted-by-restart（v4 B-1 可续聊语义）
    *

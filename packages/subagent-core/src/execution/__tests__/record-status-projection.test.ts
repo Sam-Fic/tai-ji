@@ -16,6 +16,8 @@ import {
   deriveStatusFromEvents,
 } from "../domain/record-status-projection.ts";
 import { foldRecordEvents, type RecordEvent } from "../persistence/record-events.ts";
+import { SUBAGENT_RECORD_CUSTOM_TYPE } from "../persistence/record-entry.ts";
+import * as rebuildModule from "../persistence/record-store-rebuild.ts";
 
 function created(seq = 1): RecordEvent {
   return {
@@ -35,12 +37,12 @@ function created(seq = 1): RecordEvent {
 }
 
 function roundStarted(seq: number, round: number): RecordEvent {
-  return { type: "record-round-started", seq, ts: 1_780_000_000_000 + seq, round, epoch: 0 };
+  return { type: "record-execution-started", seq, ts: 1_780_000_000_000 + seq, round, epoch: 0 };
 }
 
 function roundIdle(seq: number, round: number): RecordEvent {
   return {
-    type: "record-round-idle",
+    type: "record-execution-idle",
     seq,
     ts: 1_780_000_000_000 + seq,
     round,
@@ -133,12 +135,12 @@ describe("checkStatusProjection / assertStatusProjection：正常相等、不一
 
   it("正常数据相等（真实写点的缓存值 == 事件流派生值）", () => {
     const idleVerdict = checkStatusProjection({ id: "sa-d2", status: "idle" }, lifecycle().slice(0, 3));
-    expect(idleVerdict).toEqual({ ok: true, actual: "idle", expected: "idle", lastEventType: "record-round-idle" });
+    expect(idleVerdict).toEqual({ ok: true, actual: "idle", expected: "idle", lastEventType: "record-execution-idle" });
 
     const runningVerdict = checkStatusProjection({ status: "running" }, throughSecondRoundStarted);
     expect(runningVerdict.ok).toBe(true);
     expect(runningVerdict.expected).toBe("running");
-    expect(runningVerdict.lastEventType).toBe("record-round-started");
+    expect(runningVerdict.lastEventType).toBe("record-execution-started");
   });
 
   it("构造不一致（events 说 idle、record 说 running）→ 报红，不静默通过", () => {
@@ -146,7 +148,7 @@ describe("checkStatusProjection / assertStatusProjection：正常相等、不一
     expect(verdict.ok).toBe(false);
     expect(verdict.actual).toBe("running");
     expect(verdict.expected).toBe("idle");
-    expect(verdict.lastEventType).toBe("record-round-idle");
+    expect(verdict.lastEventType).toBe("record-execution-idle");
   });
 
   it("构造反向不一致（events 说 running、record 说 idle）→ 报红", () => {
@@ -164,5 +166,60 @@ describe("checkStatusProjection / assertStatusProjection：正常相等、不一
     expect(() => assertStatusProjection({ id: "sa-d2", status: "running" }, lifecycle().slice(0, 3))).toThrow(
       /status projection mismatch \(sa-d2\): record\.status=running, events fold=idle.*Fix: status is a cache/,
     );
+  });
+});
+
+// ── [v13.1 波 7 收编登记] 跨域对拍：事件流投影 ⟺ v2 条目定界（record-store-rebuild
+//    v2PairToRecord 的 status 边界语义等价性机检）──────────────────────────
+
+describe("跨域对拍：v2 条目定界与事件流投影边界语义等价（波 7 收编登记）", () => {
+  const { collectV2EntryPairs, v2PairToRecord } = rebuildModule;
+  const entryLine = (data: unknown): string =>
+    JSON.stringify({ type: "custom", customType: SUBAGENT_RECORD_CUSTOM_TYPE, id: "sa-d2", data });
+
+  const registered = {
+    v: 2 as const,
+    kind: "registered" as const,
+    id: "sa-d2",
+    agent: "worker",
+    task: "project status",
+    slug: "worker",
+    origin: "tool" as const,
+    rootSessionId: "root-d2",
+    depth: 0,
+    startedAt: 1_780_000_000_000,
+  };
+  const settledData = {
+    v: 2 as const,
+    kind: "settled" as const,
+    id: "sa-d2",
+    status: "idle" as const,
+    stopReason: "completed",
+    outcome: "completed" as const,
+    endedAt: 1_780_000_004_000,
+    turns: 1,
+    totalTokens: 10,
+  };
+
+  function entryStatus(pairContent: string): "running" | "idle" | null {
+    const pair = collectV2EntryPairs(pairContent).get("sa-d2");
+    if (pair === undefined) return null;
+    return v2PairToRecord("sa-d2", pair)?.status ?? null;
+  }
+
+  it("有终局：fold idle ⟺ 条目定界 idle（同数据同值）", () => {
+    const events = [...lifecycle(), settled(4)];
+    expect(deriveStatusFromEvents(events)).toBe("idle");
+    const content = [entryLine(registered), entryLine(settledData)].join("\n") + "\n";
+    expect(entryStatus(content)).toBe("idle");
+    expect(entryStatus(content)).toBe(deriveStatusFromEvents(events));
+  });
+
+  it("无终局（在途）：fold running ⟺ 条目定界 running（同数据同值）", () => {
+    const events = [created(), roundStarted(2, 1)];
+    expect(deriveStatusFromEvents(events)).toBe("running");
+    const content = entryLine(registered) + "\n";
+    expect(entryStatus(content)).toBe("running");
+    expect(entryStatus(content)).toBe(deriveStatusFromEvents(events));
   });
 });

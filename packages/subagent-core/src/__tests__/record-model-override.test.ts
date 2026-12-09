@@ -12,14 +12,14 @@ import { describe, expect, it } from "vitest";
 // [round5-g 合并产物] 吸收同被测值域（record-model.ts）姊妹件：
 // - subagent-model-source-parity.test.ts（SubagentModelSource 双侧值域对拍，原
 //   src/execution/__tests__/ 下）。
-import type { ExecutionRecord, ModelOverride } from "../execution/domain/record-model.ts";
+import type { RecordExecutionState, ModelOverride } from "../execution/domain/record-model.ts";
 import type { SubagentModelSource as SharedSubagentModelSource } from '@taiji/shared'
 import { SUBAGENT_MODEL_SOURCE_ALL } from '@taiji/shared'
 import type { SubagentModelSource as CoreSubagentModelSource } from "../execution/domain/record-model.ts"
 import { SUBAGENT_MODEL_SOURCES } from "../execution/domain/record-model.ts";
 
-/** 最小合法 ExecutionRecord（必填字段全给；与状态机语义无关的执行内容留空）。 */
-function minimalRecord(): ExecutionRecord {
+/** 最小合法 RecordExecutionState（必填字段全给；与状态机语义无关的执行内容留空）。 */
+function minimalRecord(): RecordExecutionState {
   return {
     id: "bg-1-abc",
     agent: "general-purpose",
@@ -52,9 +52,9 @@ describe("modelOverride 用户覆盖记账字段契约", () => {
       thinkingLevel: "high",
       setAt: 1_760_000_000_000,
     };
-    const record: ExecutionRecord = { ...minimalRecord(), modelOverride: override };
+    const record: RecordExecutionState = { ...minimalRecord(), modelOverride: override };
 
-    const roundTripped = JSON.parse(JSON.stringify(record)) as ExecutionRecord;
+    const roundTripped = JSON.parse(JSON.stringify(record)) as RecordExecutionState;
 
     expect(roundTripped.modelOverride).toEqual(override);
     expect(roundTripped.modelOverride?.ref).toEqual({
@@ -70,9 +70,9 @@ describe("modelOverride 用户覆盖记账字段契约", () => {
       ref: { provider: "zai-coding-cn", modelId: "glm-5.3" },
       setAt: 1_760_000_000_001,
     };
-    const record: ExecutionRecord = { ...minimalRecord(), modelOverride: override };
+    const record: RecordExecutionState = { ...minimalRecord(), modelOverride: override };
 
-    const roundTripped = JSON.parse(JSON.stringify(record)) as ExecutionRecord;
+    const roundTripped = JSON.parse(JSON.stringify(record)) as RecordExecutionState;
 
     expect(roundTripped.modelOverride).toEqual(override);
     expect(roundTripped.modelOverride?.thinkingLevel).toBeUndefined();
@@ -84,7 +84,7 @@ describe("modelOverride 用户覆盖记账字段契约", () => {
     // 模拟旧 session 文件条目：无 modelOverride 键（序列化前也不存在该键）。
     expect(Object.hasOwn(legacy, "modelOverride")).toBe(false);
 
-    const roundTripped = JSON.parse(JSON.stringify(legacy)) as ExecutionRecord;
+    const roundTripped = JSON.parse(JSON.stringify(legacy)) as RecordExecutionState;
 
     expect(roundTripped.modelOverride).toBeUndefined();
     expect(Object.hasOwn(roundTripped, "modelOverride")).toBe(false);

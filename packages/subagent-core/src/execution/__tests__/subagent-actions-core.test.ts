@@ -71,7 +71,7 @@ import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../p
 import { readRecordBinding } from "../persistence/state-marker.ts";
 import { RecordStore } from "../persistence/record-store.ts";
 import { ResurrectDeniedError, type ClosedReason } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
@@ -116,7 +116,7 @@ function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetai
   } as SubagentToolDetails;
 }
 
-function makeExecRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeExecRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "bg-1",
     agent: "/home/u/agents/reader.md",
@@ -141,7 +141,7 @@ function makeExecRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
     controller: undefined,
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as ExecutionRecord;
+  } as RecordExecutionState;
 }
 
 function makeRec(over: Partial<SubagentRecord> = {}): SubagentRecord {

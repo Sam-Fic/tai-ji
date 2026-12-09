@@ -261,10 +261,10 @@ import * as path from "node:path";
 import { RecordLifecycle, type RecordLifecycleDeps } from "../service/record-lifecycle.ts";
 import { createRecord } from "../persistence/execution-record.ts";
 import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { WorktreeManager as WorktreeManagerType } from "../worktree/worktree-manager.ts";
 
-function makeIntentRecord(id: string, overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeIntentRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const r = createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
@@ -289,8 +289,8 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
     assertReady: () => {},
     getStore: () =>
       ({
-        markSettledOut: (_rec: ExecutionRecord) => true,
-        markSettled: (rec: ExecutionRecord) => {
+        markSettledOut: (_rec: RecordExecutionState) => true,
+        markSettled: (rec: RecordExecutionState) => {
           rec.status = "idle";
           return true;
         },
@@ -492,8 +492,8 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
    * gate=false 用例经第三参注入。
    */
   function makeTestRig(
-    record: ExecutionRecord,
-    rebuildImpl: (rec: ExecutionRecord) => Promise<WorktreeRebuildOutcome>,
+    record: RecordExecutionState,
+    rebuildImpl: (rec: RecordExecutionState) => Promise<WorktreeRebuildOutcome>,
     gateAllows = true,
   ) {
     const calls = {

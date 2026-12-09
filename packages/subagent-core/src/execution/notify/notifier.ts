@@ -60,7 +60,7 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 
 /**
  * notify 门的 record 状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
- * 全部从 ExecutionRecord 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
+ * 全部从 RecordExecutionState 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
  */
 export interface NotifyGateRecordState {
   /** record 当前世代（标记判定的比较基准——非标记槽 epoch；跨世代重复帧由

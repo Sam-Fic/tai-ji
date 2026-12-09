@@ -11,12 +11,12 @@ import {
   coreSpawnedChildrenMirror,
   _resetCoreSpawnedChildrenMirrorForTest,
 } from "../engine/host/spawned-children.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
 
-/** 构造最小 ExecutionRecord（status 默认 running）。 */
-function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造最小 RecordExecutionState（status 默认 running）。 */
+function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "sa-test",
     agent: "general-purpose",
@@ -40,7 +40,7 @@ function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
     agentResult: undefined,
     controller: undefined,
     ...overrides,
-  } as ExecutionRecord;
+  } as RecordExecutionState;
 }
 
 describe("lifecycle-predicates (v4 B-1)", () => {

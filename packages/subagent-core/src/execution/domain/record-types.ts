@@ -10,7 +10,7 @@
 // TranscriptRef 族 / AliveMarker）及其配套的判定常量与 `ResurrectDeniedError`。
 //
 // 现状：`execution/assembly/types.ts` 不再 re-export 本文件——领域词汇的权威路径 =
-// execution/domain/，消费方 import 直达本文件；record 聚合（ExecutionRecord）在同
+// execution/domain/，消费方 import 直达本文件；record 聚合（RecordExecutionState）在同
 // 目录 record-model.ts。
 //
 // 依赖方向：本文件零内部依赖（只用 TS 内置与 SDK 类型），不得 import assembly 或
@@ -245,7 +245,7 @@ export interface AbandonedRoundMark { // oe-exempt:20260930:framework:领域值�
   readonly round: number;
 }
 
-/** pi 引擎锚：子 session jsonl 文件（口径与 ExecutionRecord.sessionFile 一致）。 */
+/** pi 引擎锚：子 session jsonl 文件（口径与 RecordExecutionState.sessionFile 一致）。 */
 export interface PiTranscriptRef { // oe-exempt:20260930:framework:领域值对象——pi 会话谱系引用（§2.4 归位搬迁，非新增抽象）
   readonly engine: "pi";
   readonly sessionFile: string;

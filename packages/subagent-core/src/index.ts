@@ -191,7 +191,7 @@ export { CLOSED_REASONS, NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, STOP_REA
 export { DEFAULT_AGENT_NAME } from "./execution/domain/record-model.ts";
 export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentRecord, SubagentToolResult } from "./execution/assembly/types.ts";
 export type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, ExternalState } from "./execution/domain/record-types.ts";
-export type { ExecutionRecord, ModelOverride } from "./execution/domain/record-model.ts";
+export type { RecordExecutionState, ModelOverride } from "./execution/domain/record-model.ts";
 // [subagent-model-switch U6] setModel 编排应答契约 type-only 导出：/subagent-model 命令
 // handler（extension 壳）消费——壳生产消费纪律禁止深路径 import；type-only 编译期擦除，
 // 零运行时情形。形状 SSOT 仍在 service/model-switch.ts。
@@ -377,6 +377,13 @@ export {
   type RecordSettledEvent,
   applyRecordEvent,
 } from "./execution/persistence/record-events.ts";
+// [unified-delivery-semantics 波 7 前置] spawn 链角色标记 sidecar 写点（.agent.json，
+// spawnSource/parentAgentSessionId 推导视图的数据源）与 sessionId 解析纯函数。
+export {
+  parentAgentSessionIdOf,
+  sessionIdOfPiSessionFile,
+  writeSubagentRoleBinding,
+} from "./execution/persistence/agent-binding-sidecar.ts";
 // [unified-delivery-semantics D2] status 缓存投影的唯一读入口与一致性核对
 // （派生值本体 = RecordEventFoldState.status，applyRecordEvent 是唯一写者）。
 export {

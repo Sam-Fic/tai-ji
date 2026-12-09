@@ -7,7 +7,7 @@
 // 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（record-store-terminal 的
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 收条 sidecar
-// 全族已退场（③）——收条由 `record-settled` / `record-round-idle` 事件帧承载，
+// 全族已退场（③）——收条由 `record-settled` / `record-execution-idle` 事件帧承载，
 // StateMarker 只剩内存收条词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
@@ -39,7 +39,7 @@ export type TerminalState = "idle" | "finalized" | "cancelled";
 
 /**
  * 内存收条词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
- * 形态——`.state` sidecar 已退场，收条由 `record-settled` / `record-round-idle`
+ * 形态——`.state` sidecar 已退场，收条由 `record-settled` / `record-execution-idle`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
 export interface StateMarker {

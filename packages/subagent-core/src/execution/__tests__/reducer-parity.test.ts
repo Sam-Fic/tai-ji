@@ -11,7 +11,7 @@
 //   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
 //                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（ExecutionRecord ⊇ ReplayRecordView 可互换）；
+// ①② 逐字段等价锁「容器形状无关」（RecordExecutionState ⊇ ReplayRecordView 可互换）；
 // ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
@@ -29,7 +29,7 @@ import {
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
 
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { AgentEvent, AgentUsage } from "../assembly/types.ts";
 import { createRecord, updateFromEvent } from "../persistence/execution-record.ts";
 
@@ -45,7 +45,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeCore(): ExecutionRecord {
+function makeCore(): RecordExecutionState {
   return createRecord("sa-parity", {
     agent: "reviewer",
     mode: "background",
@@ -60,7 +60,7 @@ function makeFoldView(): ReplayRecordView {
 }
 
 /** 双跑同一事件序列（live 容器 × fold 容器），返回两侧实例供逐字段比对。 */
-function runBoth(events: readonly AgentEvent[]): { core: ExecutionRecord; fold: ReplayRecordView } {
+function runBoth(events: readonly AgentEvent[]): { core: RecordExecutionState; fold: ReplayRecordView } {
   const core = makeCore();
   const fold = makeFoldView();
   for (const event of events) {
@@ -71,7 +71,7 @@ function runBoth(events: readonly AgentEvent[]): { core: ExecutionRecord; fold: 
 }
 
 /** 断言 live 与 fold 的状态侧等价（turns 全文 + 计数 + usage + 失败事实族）。 */
-function expectSameState(core: ExecutionRecord, fold: ReplayRecordView): void {
+function expectSameState(core: RecordExecutionState, fold: ReplayRecordView): void {
   expect(fold.turns).toEqual(core.turns);
   expect(fold.turnCount).toBe(core.turnCount);
   expect(fold.totalTokens).toBe(core.totalTokens);
@@ -80,7 +80,7 @@ function expectSameState(core: ExecutionRecord, fold: ReplayRecordView): void {
 }
 
 /** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: ExecutionRecord): void {
+function expectFoldProjectionParity(events: readonly AgentEvent[], core: RecordExecutionState): void {
   const view = eventsToSessionView(events, "pi", "sess-parity");
   expect(view.source).toBe("journal");
   expect(view.turns).toEqual(core.turns.map(toReplayedTurn));

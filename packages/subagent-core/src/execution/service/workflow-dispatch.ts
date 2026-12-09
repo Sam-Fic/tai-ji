@@ -89,7 +89,7 @@ import { createBackgroundStream, type StreamSink } from "../assembly/stream-sink
 import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 import type { ExecutionMode } from "../domain/record-types.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
@@ -112,8 +112,8 @@ const logger = getLogger("subagents");
  * - missing：内存与磁盘均不可达（池命中但 record 消失）——调用方按未命中降级新建。
  */
 export type MemberReviveOutcome =
-  | { readonly kind: "revived"; readonly record: ExecutionRecord }
-  | { readonly kind: "inFlight"; readonly record: ExecutionRecord }
+  | { readonly kind: "revived"; readonly record: RecordExecutionState }
+  | { readonly kind: "inFlight"; readonly record: RecordExecutionState }
   | { readonly kind: "missing" };
 
 /**
@@ -158,7 +158,7 @@ export interface WorkflowDispatchDeps {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ) => ExecutionRecord;
+  ) => RecordExecutionState;
   /** NotifyHost（record 级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -169,20 +169,20 @@ export interface WorkflowDispatchDeps {
   readonly getSessionRootId: () => string | null;
   /** [RunOrchestration 协作回调] 池槽获取（失败路径含 S1 cancelled 终态收尾）。 */
   readonly acquirePoolOrFinalize: (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     signal: AbortSignal | undefined,
     priority: number,
   ) => Promise<AgentResult | undefined>;
   /** [RunOrchestration 协作回调] AgentOutcome → execution AgentResult 单一映射源。 */
-  readonly outcomeToAgentResult: (record: ExecutionRecord, outcome: AgentOutcome) => AgentResult;
+  readonly outcomeToAgentResult: (record: RecordExecutionState, outcome: AgentOutcome) => AgentResult;
   /** [RunOrchestration 协作回调] one-shot 终态收尾（顶部 D7 origin==="workflow"
    *  CAS 抢锁分支 = 成功即终态化 closed/gc）。 */
-  readonly settleOneShotOutcome: (record: ExecutionRecord, result: AgentResult, aborted: boolean) => Promise<void>;
+  readonly settleOneShotOutcome: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
   /** [R3 RecordLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
-  readonly finalizeFailed: (record: ExecutionRecord, err: unknown) => Promise<AgentResult>;
+  readonly finalizeFailed: (record: RecordExecutionState, err: unknown) => Promise<AgentResult>;
   /** [RunOrchestration 协作回调] 轮次资源回收（finally 语义，幂等）。 */
   readonly releaseRoundResources: (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     holdSlot: boolean,
     stream: AgentStreamSink | undefined,
   ) => void;
@@ -600,7 +600,7 @@ export class WorkflowDispatch {
    * 被 SAR 直调占位路径复用时的检查）短路原样返回。
    */
   private consultOverrideAtTaskSpec(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     identity: ResolvedIdentity,
     opts: AgentCallOpts,
     engine: EnginePort,
@@ -652,7 +652,7 @@ export class WorkflowDispatch {
    * 可选键——条件展开收拢单点，执行核只管编排）。
    */
   private buildRunContext(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     signal: AbortSignal,
     effectiveResolved: ResolvedIdentity["resolved"],
     observedEvent: (event: AgentEvent) => void,
@@ -688,7 +688,7 @@ export class WorkflowDispatch {
   private buildTaskSpec(
     opts: AgentCallOpts,
     engine: EnginePort,
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     effectiveResolved: ResolvedIdentity["resolved"],
   ): AgentCallOpts {
     return {
@@ -716,7 +716,7 @@ export class WorkflowDispatch {
    * 通道承载」——widget 通道收敛点，kickOffChatRound 同款策略，见函数体注释）。
    */
   async runWorkflowEngineTask(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     opts: AgentCallOpts,
     identity: ResolvedIdentity,
     engine: EnginePort,
@@ -822,8 +822,8 @@ export class WorkflowDispatch {
 
 // ── [H2 W2] workflow 域派发 helper（executeWorkflowAgent 专用，M3 语义逐项复刻）──
 
-/** ExecutionRecord 去只读视图（盖章写侧的局部合法形态；本文件两处盖章点共用）。 */
-type MutableStampRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRecord[K] };
+/** RecordExecutionState 去只读视图（盖章写侧的局部合法形态；本文件两处盖章点共用）。 */
+type MutableStampRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
 
 /**
  * [subagent-model-switch §6.6] record.model / thinkingLevel 盖章（复活重新盖章与
@@ -833,7 +833,7 @@ type MutableStampRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRec
  * 落 model/thinkingLevel 内存现值，盖章后随终态收尾自然持久化。
  */
 function restampRecordModel(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   resolved: { model: ModelInfo | undefined; thinkingLevel: string | undefined },
 ): void {
   if (resolved.model === undefined) return;

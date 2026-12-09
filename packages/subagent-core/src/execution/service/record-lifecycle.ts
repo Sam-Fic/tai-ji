@@ -57,7 +57,7 @@ import type { RecordStore } from "../persistence/record-store.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import { collectWorktreePatch } from "../worktree/worktree-patch-collection.ts";
 import type { ClosedReason, StopReason } from "../domain/record-types.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 // close 分流的结果/提示单源在 assembly/types（工具面回执契约），聚合只消费。
 import { CLOSE_BUSY_HINT, type CloseSubagentResult } from "../assembly/types.ts";
 
@@ -228,7 +228,7 @@ export class RecordLifecycle {
    * 该子形态无确定性恢复路径（子文件名 `<ts>_<sessionId>.jsonl` 由子进程生成，
    * 宿主无记录映射），恢复语义降级为「manifest 可见 + fork-from/start 指引」。
    */
-  private promoteSessionFileFromEngineHandle(record: ExecutionRecord): void {
+  private promoteSessionFileFromEngineHandle(record: RecordExecutionState): void {
     if (record.sessionFile !== undefined) return;
     const sessionFile = record.engineHandle?.sessionRef.sessionFile;
     if (typeof sessionFile !== "string" || sessionFile === "") return;
@@ -256,7 +256,7 @@ export class RecordLifecycle {
    * @param record 目标 record（getRecordForAction 已校验归属）
    * @param force true=立即终止（中断在途执行）/ false=空闲才归档
    */
-  async closeSubagent(record: ExecutionRecord, force: boolean): Promise<CloseSubagentResult> {
+  async closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult> {
     this.deps.assertReady();
     if (record.status === "running" && force) {
       // 立即终止 = cancel 语义（不终态化）+ 归档。cancelBackground 的返回值只反映
@@ -284,7 +284,7 @@ export class RecordLifecycle {
    * 立即路径调用（idle / 无在途执行 / force abort 收敛后）。归档即 gate ①静默，故
    * 调用时必须已在途执行落定（force 路径由 cancelBackground 的 settle 先行保证）。
    */
-  async archiveRecord(record: ExecutionRecord, source: string): Promise<void> {
+  async archiveRecord(record: RecordExecutionState, source: string): Promise<void> {
     if (record.worktreeHandle) {
       await this.archiveWorktreeResources(record, source);
     }
@@ -303,7 +303,7 @@ export class RecordLifecycle {
    * 归档写侧（patch 失败 = 续聊重建时无备份可恢复，形态①降级承接；cleanup 失败
    * = reaper 兜底）。
    */
-  private async archiveWorktreeResources(record: ExecutionRecord, source: string): Promise<void> {
+  private async archiveWorktreeResources(record: RecordExecutionState, source: string): Promise<void> {
     const handle = record.worktreeHandle;
     if (!handle) return;
     const manager = this.deps.getWorktreeManager();
@@ -331,7 +331,7 @@ export class RecordLifecycle {
    * 显式回收保活进程（归档后无人再杀它）。随后走 {@link archiveRecord} 归档编排
    * （不终态化——record 留内存 idle + archived，message 寻回可续聊）。
    */
-  async archiveIdleRecord(record: ExecutionRecord): Promise<void> {
+  async archiveIdleRecord(record: RecordExecutionState): Promise<void> {
     // [W3] 实际终止在引擎进程内（kill 链记账 + abort 驱动）。
     killRecordChildWithEscalation(record.id, "archiveIdleRecord");
     await this.archiveRecord(record, "close(idle)");
@@ -375,7 +375,7 @@ export class RecordLifecycle {
    *
    * @returns true = 中断完成；false = record 非 running（无在途轮，cancel 无对象）。
    */
-  private cancelBackground(record: ExecutionRecord): boolean {
+  private cancelBackground(record: RecordExecutionState): boolean {
     record.controller?.abort();
     // [M6/T2④] 显式 kill：abort 轮级 signal 驱动引擎停轮（cancel 帧 → 收敛），
     // killRecordChildWithEscalation 保证镜像/残留进程必死。
@@ -412,7 +412,7 @@ export class RecordLifecycle {
    * [Critical #1] cleanup 不因写失败被跳过（写失败在 Step 2 已响亮上报，cleanup 继续；
    * 详见 finalize-record.ts）。 */
   async finalizeRecord(
-    record: ExecutionRecord,
+    record: RecordExecutionState,
     result: AgentResult,
     status: "closed",
     closedReason?: ClosedReason,
@@ -450,7 +450,7 @@ export class RecordLifecycle {
    * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败轮 record 留内存，
    * worktree 随续聊保留 / 随归档（close）回收。
    */
-  async finalizeFailed(record: ExecutionRecord, err: unknown): Promise<AgentResult> {
+  async finalizeFailed(record: RecordExecutionState, err: unknown): Promise<AgentResult> {
     const errMsg = toErrorMessage(err);
     // durationMs 用真实耗时（startedAt → now），避免失败统计恒为 0 失真。
     const failedResult: AgentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: errMsg, sessionId: record.id, toolCalls: [] };
@@ -479,7 +479,7 @@ export class RecordLifecycle {
    * interrupted + 放弃轮标记，不终态化——排队窗 abort 与在途 abort 同为「用户取消」
    * 语义；workflow origin 维持 cancelled 终态化，D7 例外族）。
    */
-  async finalizeAborted(record: ExecutionRecord): Promise<AgentResult> {
+  async finalizeAborted(record: RecordExecutionState): Promise<AgentResult> {
     const cancelledResult: AgentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: "cancelled by user", sessionId: record.id, toolCalls: [] };
     // [P1b-1] 直写通道删除：workflow origin 的 cancelled 终态化收敛至
     // settleWorkflowRecord 单点（run 域 cancel 语义的 journal 写入 =

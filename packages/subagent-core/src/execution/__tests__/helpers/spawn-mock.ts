@@ -195,7 +195,7 @@ export function mockSessionFileExists(
 
 // ── record / opts / ctx 构造（3 文件一致的最小合法形状）──
 
-/** 构造最小合法的 ExecutionRecord（runSpawn 入参）。 */
+/** 构造最小合法的 RecordExecutionState（runSpawn 入参）。 */
 export function makeRecord(id = "run-1") {
   return createRecord(id, {
     agent: "general-purpose",
@@ -363,7 +363,7 @@ export function tempPromptModule() {
 // ── recursive-visibility / schema-env 族 fixture（env 断言族专用，与上方 makeRecord 系
 // 默认值不同：/fake/* 路径 + test/model 形态参与 PI_SUBAGENT_* 断言，逐字保留原值）──
 
-/** 构造 env 注入断言族的 ExecutionRecord（可 override id/depth）。 */
+/** 构造 env 注入断言族的 RecordExecutionState（可 override id/depth）。 */
 export function makeVisibilityRecord(overrides: { id?: string; depth?: number } = {}) {
   return createRecord(overrides.id ?? "sa-test-record", {
     agent: "general-purpose",

@@ -55,7 +55,7 @@ import type { StreamSink } from "./assembly/stream-sink.ts";
 // [R4] state-marker（writeRecordBinding）已迁 run-orchestration；EngineSdkError/
 // ResumeAnchor（引擎死亡分诊）已迁 run-orchestration。
 import type { ClosedReason } from "./domain/record-types.ts";
-import type { ExecutionRecord, ModelOverride } from "./domain/record-model.ts";
+import type { RecordExecutionState, ModelOverride } from "./domain/record-model.ts";
 import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentRecord } from "./assembly/types.ts";
 // [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
 import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
@@ -759,7 +759,7 @@ export class SubagentService {
    * 按 id 查 record 并做归属校验（message/close action 的统一入口；含 SP-2 冷查复活
    * 与 v4 A-5 直接父校验）。本体已迁 RecordAccess；壳纯转发，签名不变。
    */
-  private getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): ExecutionRecord {
+  private getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState {
     return this.recordAccess.getRecordForAction(id, opts);
   }
 
@@ -774,7 +774,7 @@ export class SubagentService {
    * close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。
    * 本体已迁 RecordLifecycle；壳纯转发，签名不变。
    */
-  private closeSubagent(record: ExecutionRecord, force: boolean): Promise<CloseSubagentResult> {
+  private closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult> {
     return this.recordLifecycle.closeSubagent(record, force);
   }
 
@@ -1026,14 +1026,14 @@ export class SubagentService {
    * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与 record 无关）。
    *  本体在 ChatRounds；壳纯转发（subagent-actions-core 消费）。
    */
-  engineSupportsConversation(record: Pick<ExecutionRecord, "engine">): boolean {
+  engineSupportsConversation(record: Pick<RecordExecutionState, "engine">): boolean {
     return this.chatRounds.engineSupportsConversation(record);
   }
 
   /**
    * [V2 决策 3 → H1 U2 改写 / U6 定形] message 统一投递入口（modeless：全 record）。
    *  本体已迁 ChatRounds；壳纯转发（chatActions 聚合范围消费）。 */
-  private async deliverChatMessage(record: ExecutionRecord, text: string): Promise<void> {
+  private async deliverChatMessage(record: RecordExecutionState, text: string): Promise<void> {
     return this.chatRounds.deliverChatMessage(record, text);
   }
 

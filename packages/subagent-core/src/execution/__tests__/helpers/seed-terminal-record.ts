@@ -125,7 +125,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
       : undefined;
   if (input.idleRound !== undefined) {
     const idleRound: RecordEventInput = {
-      type: "record-round-idle",
+      type: "record-execution-idle",
       ts: input.idleRound.ts ?? input.startedAt + 1000,
       // 轮终累计轮数（[② 读侧换源] ——fold.round 的轮终推进帧）。
       round: input.idleRound.round,
@@ -140,7 +140,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
       created,
       ...(bound !== undefined ? [bound] : []),
       {
-        type: "record-round-started",
+        type: "record-execution-started",
         ts: input.startedAt,
         // 轮始轮数 = 轮终累计 - 1（markRoundStarted 写「已收尾轮数」的生产行为对齐）。
         round: Math.max(input.idleRound.round - 1, 0),
