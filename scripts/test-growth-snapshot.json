@@ -53,6 +53,13 @@
         "keys": [
           "*"
         ]
+      },
+      {
+        "date": "2026-12-09",
+        "reason": "首见包基线登记：用户裁决批准（2026-12-09，dev-merge gates dwfrun-47c77daa 升级呈报后经 AskUserQuestion 批准「批准登记，继续走」）；该包为本分支新增（2026-12-08 3096a0f11 创建，本轮触达 7 测试文件 246 用例全绿），tree-plant finish delivered 终裁背书，登记即固化当前形态为基线",
+        "keys": [
+          "packages/quota-fetchers"
+        ]
       }
     ]
   },
@@ -432,6 +439,14 @@
         "range": 0.03
       },
       "measuredAt": "2026-12-08T01:39:17.841Z"
+    },
+    "packages/quota-fetchers": {
+      "files": 7,
+      "cpuSeconds": {
+        "median": 1.72,
+        "range": 0
+      },
+      "measuredAt": "2026-12-09T02:18:27.200Z"
     }
   }
 }
