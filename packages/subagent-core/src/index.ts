@@ -320,13 +320,17 @@ export {
   readGlobalConfig,
   type GlobalConfigReadResult,
 } from "./execution/assembly/config.ts";
-export { isResumable } from "./execution/lifecycle/lifecycle-predicates.ts";
 export {
   cleanupExpiredEngineJournals,
   startEngineJournalGcTimer,
 } from "./execution/persistence/engine-journal-gc.ts";
 export { createUiRequestHandlerForMode } from "./execution/ui/ui-request-handler-factory.ts";
 export { WorktreeManager } from "./execution/worktree/worktree-manager.ts";
+export {
+  createWorktreeCapability,
+  type WorktreeCapability,
+  type WorktreeCapabilityDeps,
+} from "./execution/worktree/worktree-capability.ts";
 export { SubprocessAgentRunner } from "./execution/assembly/subprocess-agent-runner.ts";
 
 // record 存储侧：RecordStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME

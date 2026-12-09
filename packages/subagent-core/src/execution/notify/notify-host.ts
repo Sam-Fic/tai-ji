@@ -22,7 +22,6 @@
 
 import { displayAgentName } from "../../shared/agent-ref.ts";
 import { isLegacyClosedSettled, snapshot } from "../persistence/execution-record.ts";
-import { isResumable } from "../lifecycle/lifecycle-predicates.ts";
 // [§1.4 (b)] pi 通知通道 best-effort 执行（stale 分诊 + 留痕不冒泡）。
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
 import {
@@ -258,16 +257,11 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // 不携带 closedReason——gate 三元组（notifier.notifyGateAllowsDelivery）在消费点
     // 承担归档静默/放弃轮标记阻断，本映射只管载荷形态。
     const legacyClosed = isLegacyClosedSettled(record);
-    // [N1] isResumable 放行：SP-5 one-shot 成功完成后 markRoundIdle 收尾——失败轮
-    // settle 同形态（[U5] 万物可续），失败通知可达。在跑轮的 record 有活进程，不会被
-    // 误放行。
-    // [two-state-convergence U4/D3a → U5/D4] 轮终翻边 idle：收尾形态从
-    // running-resumable 翻为 idle，isResumable 判据随 [U5/D4] 改 idle 派生（idle 即
-    // resumable）——本子句被前置的 `record.status !== "idle"` 短路吸收（status=idle
-    // 时前三子句已放行），保留为谓词语义的显式对齐。载荷派生视图分支不受
-    // 影响：轮终收尾 idle 统一走 running 载荷（[modeless 波1·SP-5]）。拦截集不变：
-    // running + 活进程仍静默。
-    if (!legacyClosed && record.status !== "idle" && !isResumable(record)) {
+    // [N1] 放行谓词（[D1c] isResumable 退役后直读 status）：旧终态遗留形态放行；轮终
+    // 收尾 idle 放行（失败轮 settle 同形态——[U5] 万物可续，失败通知可达）；在跑轮
+    // （running）静默。载荷派生视图分支不受影响：轮终收尾 idle 统一走 running 载荷
+    //（[modeless 波1·SP-5]）。拦截集不变：running 仍静默。
+    if (!legacyClosed && record.status !== "idle") {
       return undefined;
     }
     // legacyClosed → BgNotifyRecord.closed（旧终态遗留文案族）；轮终收尾

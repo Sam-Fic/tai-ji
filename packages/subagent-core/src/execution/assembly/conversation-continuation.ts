@@ -223,7 +223,24 @@ export class ConversationContinuation {
   /** 在途轮打断通道（D2：abort 轮 signal，非 record 级 cancel——cancelBackground 会
    *  终态化销毁 record，不可用于打断）。 */
   private activeController: AbortController | undefined;
-  /** FIFO 待发消息（在途轮打断窗内到达的 message；abort 收敛后 drain 聚合为一轮）。 */
+  /**
+   * 在途轮打断窗内到达的实时消息（abort 收敛后 drain 聚合为一轮输入）。
+   *
+   * [v13.1 D3 边界声明 —— 两个通道的分工，不得混为一谈]
+   * - **实时通道**（本字段）：`subagent_message` 打到正在跑的会话 = 打断语义（U5 D2：
+   *   abort 在途轮 signal，record 不终态化），消息在本进程内暂存到该轮 settle 后聚合重派。
+   *   它**不承担送达保证**（进程崩溃即丢失）——这一侧行为维持 pi 现状，本轮不改。
+   * - **补投通道**：送达保证归投递承诺集（`delivery-records/` 的 queued 记录 + 重放以
+   *   会话记录裁决）。补投从不走本字段：重放经宿主派发链（deliverCustomOne/deliverOne）
+   *   直接出站，入队不 abort。
+   *
+   * 设计 D3 的「删除 ContinuationQueue（排队 = 投递承诺 queued 集合）」要求把实时通道也
+   * 接到承诺集上，而该承诺集在**父 agent 进程内的投递内核**里尚不存在（session-delivery
+   * 只有 runtime 侧实例）；同时 pi 引擎对 subagent 通道的 steer 能力声明为 unsupported
+   * （capability-gate.ts）——删本字段而无承诺集承接 = 断连/缩短窗口内用户消息静默丢失
+   * （违反 G1）。故删除动作随波 3 D1（close 忙拒 → 不再需要排队语义）与投递承诺集接线
+   * 同批执行；本字段在此之前只作为「abort 与 settle 之间的载体」存在。
+   */
   private readonly queue: string[] = [];
   /** [U4 / §3.2.3] reopen 降级摘要（reviveOrThrow 翻边前检测锚失效时构造，派发检查
    *  消费后即清——单飞检查下无并发消费）。非空 = 本轮按 reopen 降级派发。 */

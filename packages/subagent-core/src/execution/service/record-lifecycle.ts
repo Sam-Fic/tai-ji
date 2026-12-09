@@ -50,7 +50,6 @@ import { bestEffort } from "../assembly/best-effort.ts";
 // finalizeRecord，零编排语义）——消费点直连 persistence，不再反向 import 编排层。
 import { settleWorkflowRecord } from "../persistence/execution-record.ts";
 import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
-import { isResumable } from "../lifecycle/lifecycle-predicates.ts";
 import { doFinalizeRecord } from "../persistence/finalize-record.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { NotifyHost, PiLike } from "../notify/notify-host.ts";
@@ -249,7 +248,7 @@ export class RecordLifecycle {
    *                           Continuation settle 分支 / one-shot 主干尾部，
    *                           顺序约束 [写死]——intent 翻转必须在通知链之后，
    *                           否则 gate ①归档静默吞掉收尾轮通知）
-   *   running + force:false + 无活进程（isResumable）
+   *   running + force:false + 无在途轮
    *                         → 立即归档收尾（archiveIdleRecord）
    *   idle                  → 立即归档收尾（幂等——已 archived 时 markSettledOut no-op）
    *
@@ -267,11 +266,12 @@ export class RecordLifecycle {
         return;
       }
       const inFlightRound = this.deps.hasActiveContinuationRound(record.id);
-      if (!inFlightRound && isResumable(record)) {
-        // 无在跑轮（isResumable = 轮终进程已回收 / 保活态——chat 轮间与 one-shot
-        // 完成态同判；在途轮判据以 Continuation activeRunId 为权威——进程镜像对
-        // 协议轮有 spawn 窗误判面）：立即归档收尾
-        //（archiveIdleRecord 内回收保活进程）。
+      if (!inFlightRound) {
+        // [D1c 修死分支] 无在途轮（轮间 running / 出生与复活翻边窗 / 保活态）：立即归档
+        // 收尾（archiveIdleRecord 内回收保活进程）。旧判据 `isResumable(record)` 是
+        // `status === 'idle'` 的派生——在 running 门内恒假，把这一整类 record 推给
+        // closeAfterRound 挂起（归档无限期推迟到下一个未来轮终）。在途轮的权威判据 =
+        // Continuation activeRunId（进程镜像对协议轮有 spawn 窗误判面）。
         await this.archiveIdleRecord(record);
         return;
       }
