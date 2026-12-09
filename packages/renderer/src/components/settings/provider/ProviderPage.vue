@@ -535,9 +535,7 @@ const deleteTarget = ref<ProviderInfo | null>(null)
 const deleting = ref(false)
 const deleteDialogOpen = computed({
   get: () => deleteTarget.value !== null,
-  set: (open: boolean) => {
-    if (!open) deleteTarget.value = null
-  },
+  set: (open: boolean) => { if (!open) deleteTarget.value = null },
 })
 
 /** 动作错误（删除/启用失败时显示，非静默吞） */
@@ -598,21 +596,23 @@ const deleteTargetLabel = computed(() => (deleteTarget.value ? providerLabelOf(d
 
 /** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */
 const hasInstanceRows = computed(() => channelProviders.value.some(p => p.kind === 'instance'))
-// F1「已接入」判据：渠道行启用且模型集非空——K8 未配置定义行（enabled=false 但模板模型集非空）
-// 与用户停用行都不算，与 model.list 下发口径同构；否则全新数据目录会在 model.list 为空时仍显示「N 个模型已接入」
-const connectedRows = computed(() => channelProviders.value.filter((p) => p.enabled !== false && p.models.length > 0))
+// F1「已接入」判据：渠道行启用且至少一个模型启用——K8 未配置定义行（enabled=false 但模板
+// 模型集非空）与用户停用行都不算；模型级判据与 model.list 聚合过滤同构（aggregateModelsWithScoped
+// 两级 enabled：provider 级 + 模型级 m.enabled !== false）——渠道启用但其模型全部被 modelStates
+// 停用时 model.list 为空，本页同样不得报「N 个模型已接入」（scopedModels 白名单过滤不在此判据内）
+const connectedRows = computed(() =>
+  channelProviders.value.filter((p) => p.enabled !== false && p.models.some(m => m.enabled !== false)),
+)
 /** 已接入模型总数（引导卡文案的 {count}；spec 的「端点数」是路由页数据，接入页不可得） */
-const connectedModelCount = computed(() => connectedRows.value.reduce((sum, p) => sum + p.models.length, 0))
+const connectedModelCount = computed(() =>
+  connectedRows.value.reduce((sum, p) => sum + p.models.filter(m => m.enabled !== false).length, 0),
+)
 
 // ── 渲染列表：渠道列表（kind 过滤后）+ 新建态合成行 ──
 
-const NEW_PROVIDER_SENTINEL: ProviderInfo = {
-  id: NEW_ID,
-  name: '',
-  apiKeySet: false,
-  status: 'not_configured',
-  models: [],
-}
+// 新建态合成行哨兵：字段全零值，仅 expandedId===NEW_ID 时追加进 renderList（一行数据字面量，
+// 拆行是行数噪音——max-lines 500 收敛时就地合并，语义零变化）
+const NEW_PROVIDER_SENTINEL: ProviderInfo = { id: NEW_ID, name: '', apiKeySet: false, status: 'not_configured', models: [] }
 
 const renderList = computed<ProviderInfo[]>(() => {
   return expandedId.value === NEW_ID

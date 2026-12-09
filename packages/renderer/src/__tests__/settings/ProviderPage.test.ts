@@ -512,6 +512,31 @@ describe('ProviderPage 接入页改造（provider-aggregation U5a）', () => {
     expect(guide.text()).not.toContain('16 个模型已接入')
   })
 
+  it('引导卡: 模型级判据对齐 model.list（aggregateModelsWithScoped 两级 enabled）——模型全部停用隐藏、部分停用计数只含启用模型', async () => {
+    // 渠道启用但全部模型被 modelStates 停用（enabled:false）→ model.list 为空 → 引导卡隐藏
+    const allDisabled: ProviderInfo = {
+      id: 'anthropic', name: 'Anthropic', kind: 'catalog', apiKeySet: true,
+      status: 'connected', enabled: true,
+      models: [{ id: 'a1', enabled: false }, { id: 'a2', enabled: false }],
+    }
+    wrapper = mount(ProviderPage, { props: { providers: [allDisabled] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="provider-route-guide"]').exists()).toBe(false)
+
+    // 部分停用（1/2 启用）→ 引导卡在位且计数只含启用模型
+    const partial: ProviderInfo = {
+      ...allDisabled,
+      models: [{ id: 'a1', enabled: false }, { id: 'a2' }],
+    }
+    wrapper.unmount()
+    wrapper = mount(ProviderPage, { props: { providers: [partial] } })
+    await flushPromises()
+    const guide = wrapper.find('[data-testid="provider-route-guide"]')
+    expect(guide.exists()).toBe(true)
+    expect(guide.text()).toContain('1 个模型已接入')
+    expect(guide.text()).not.toContain('2 个模型已接入')
+  })
+
   it('K8 未配置定义行：启停开关与移除按钮不渲染（F2 无效动作），行仍可展开填 key（builtinDefinitionRow）', async () => {
     const defRow: ProviderInfo = {
       id: 'opendesign', name: 'OpenDesign', kind: 'catalog', apiKeySet: false,
