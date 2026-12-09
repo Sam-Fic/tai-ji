@@ -24,11 +24,13 @@ import { formatConnectionHints } from '../utils/connection-hints.js'
  * - remoteTokenProvider：仅开态装配——每次 auth 握手热读 remote-access.json（轮换
  *   文件即生效）；关态不装配，ConnectionManager 不持有读取通道（零文件 IO，且不读
  *   任何 env——D9 ambient 免疫，本设计新增 env 键 = 0）。
- * - mobileStaticHandler（S3 挂载裁决上移组合根）：remoteAccess 开态才探测 dist
- *   （E5 时序等价：启动期一次 statSync，同为 index 装配期）、探测通过才构造 handler
- *   注入；关态 resolveMobileStaticRoot 首行短路（零探测副作用零日志）——mobileDist
- *   单独出现（手工只传 --mobile-dist 不开 flag）不构成开态。静态实现/穿越防护（E4）
- *   在 mobile-static.ts，ConnectionManager 只按「是否注入 handler」分派。
+ * - mobileStaticHandler（S3 挂载裁决上移组合根；M2 E14 装配条件收口）：装配条件 =
+ *   --mobile-dist 在场且探测通过——与 --remote-access flag 解耦（开关免重启后，关态
+ *   启动的 runtime 也持有手机壳 handler，开关切开后手机端立即可用，无需重启补装）；
+ *   remoteAccess flag 只决定 host（0.0.0.0）与 remoteTokenProvider 两条。dist 未传时
+ *   resolveMobileStaticRoot 首行短路（零探测副作用零日志；开态却未传才响亮 E5 告警）。
+ *   静态实现/穿越防护（E4）在 mobile-static.ts，ConnectionManager 只按「是否注入
+ *   handler」分派。
  */
 export function buildRemoteAccessListenOptions(remoteAccess: boolean, mobileDist: string | undefined): RuntimeServerOptions {
   const mobileStaticRoot = resolveMobileStaticRoot({ remoteAccess, mobileDist })

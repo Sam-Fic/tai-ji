@@ -64,7 +64,18 @@ describe('buildRemoteAccessListenOptions（U0.1 装配矩阵）', () => {
     expect(mobileStaticMocks.createHandler).not.toHaveBeenCalled()
   })
 
-  it('mobileDist 单独出现（手工只传 --mobile-dist 不开 flag）不构成开态：零 handler 装配', () => {
+  it('关态 + dist 在场：host/token 仍关态，handler 装配跟随 resolveRoot（M2 E14 装配条件 = dist 在场）', () => {
+    mobileStaticMocks.resolveRoot.mockReturnValue('/tmp/mobile-dist')
+    const opts = buildRemoteAccessListenOptions(false, '/tmp/mobile-dist')
+    expect(opts.host).toBeUndefined()
+    expect(opts.remoteTokenProvider).toBeUndefined()
+    // dist 在场即建 handler（M2 E14/E15：关态启动的 runtime 也持手机壳 handler，开关切开
+    // 即时可用，不再依赖重启补装）；host/token 不随 dist 在场而开
+    expect(mobileStaticMocks.createHandler).toHaveBeenCalledWith('/tmp/mobile-dist')
+    expect(opts.mobileStaticHandler).toEqual({ mock: true })
+  })
+
+  it('关态 + dist 探测未命中：handler undefined（E5 禁用语义不随装配条件收口改变）', () => {
     const opts = buildRemoteAccessListenOptions(false, '/tmp/mobile-dist')
     expect(opts.mobileStaticHandler).toBeUndefined()
     expect(mobileStaticMocks.resolveRoot).toHaveBeenCalledWith({ remoteAccess: false, mobileDist: '/tmp/mobile-dist' })
