@@ -71,7 +71,9 @@ describe("[F1] 不可克隆 return → run failed（非悬挂）— e2e", () => 
       };
 
       const spec: RunSpec = {
-        scriptSource: "return { ok: true, fn: () => 1 };",
+        // NO_AGENT: worker 行为探针（结构化 clone 失败用例），非方言产物——源内
+        // 登记豁免 entry-point 规则（checkEntryPoint 判据），gate D-L 发起位放行。
+        scriptSource: "// NO_AGENT: worker behavior probe (structured-clone failure case)\nreturn { ok: true, fn: () => 1 };",
         args: {},
         scriptName: "f1-non-cloneable",
         scriptPath: "f1-non-cloneable.js",

@@ -35,6 +35,7 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-doc-symbol-drift.test.mjs',
   'scripts/__tests__/check-guide-contract-projection.test.mjs',
   'scripts/__tests__/check-infra-services-import.test.mjs',
+  'scripts/__tests__/check-workflow-scripts.test.mjs',
   'scripts/__tests__/verify-scheduler-e2e.test.mjs',
   'scripts/__tests__/render-sampling-decisions.test.mjs',
   'scripts/__tests__/check-domain-type-path.test.mjs',
