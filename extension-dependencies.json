@@ -584,6 +584,11 @@
           "package": "@taiji/shared",
           "type": "runtime",
           "reason": "运行时值 import（非类型）：src/quota-watch/fetcher-view.ts top-level import QUOTA_PRESETS/isQuotaPreset（@taiji/shared/quota-presets 子路径——quota-fetcher 基线与 preset 形状 guard 数据源），src/quota-watch/fetcher-resolve.ts top-level import resolveQuotaFetcherId（@taiji/shared/quota-refresh-targets 子路径——G13① provider→fetcher 规则单源，扩展 resolveWatchFetcherId 改委托 shared，quota-watch 源码已无 matchQuotaPreset import），src/router.ts top-level import PI_THINKING_LEVELS（pi-preset 子路径，先于本分支已在）。声明位 devDependencies（@taiji/shared 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
+        },
+        {
+          "package": "@taiji/quota-fetchers",
+          "type": "runtime",
+          "reason": "运行时值 import（非类型）：src/quota-watch/arm.ts top-level import buildQuotaFetcherRegistry（守望引擎装配——overlay 段取 provider fetcher 注册表，配额终值与 fetcherIds 面数据源），src/quota-watch/cli/cli-main.ts top-level import buildQuotaFetcherRegistry/setQuotaEngineWarnSink（CLI 子进程侧同一装配 + 引擎 warn sink 单槽注入），src/quota-watch/watch-registry.ts top-level import isQuotaFetchersRemoteConfig（remote 配置形状 guard，与 runtime 读侧共用能力层同一个域 guard）。声明位 devDependencies（@taiji/quota-fetchers 为 private 包不发布、npm 不可解析，进不了 dependencies/peerDependencies 声明位），故按非 package 形态登记；staged 运行形态经 bundle-extensions.mjs 构建期内联、workspace 开发形态经 pnpm hoisted 解析，缺失时扩展模块加载即抛 Cannot find module"
         }
       ]
     },
