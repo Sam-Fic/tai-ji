@@ -252,8 +252,8 @@ export interface DeliveryStoreRecord {
  *   兑底——宁可误吞不误重投）。实现方自负缓存（如读盘一次建 Set）。
  * - loadAll（v13.1 重放数据源）：无参全量读（store 由 file 决定 target，per-file
  *   实例无需 target 参数）。返回 records（全量记录，含已 ok / 已终局项——ok 行丢失
- *   时可重扫不丢承诺）+ okIds（已证实集）+ corruptLines（损坏行计数，D4 上报通道）+
- *   legacySettledIds（旧 ack 行折叠的终局 id 标记）。读失败沿实现方读错误分型上抛
+ *   时可重扫不丢承诺）+ okIds（已证实集）+ corruptLines（损坏行计数，D4 上报通道）。
+ *   读失败沿实现方读错误分型上抛
  *  （磁盘实现 = DiskStoreReadError），不折叠空态。
  * - markOk（v13.1）：写已证实行 `{"t":"ok","id","at"}`——重放以会话记录裁决命中
  *   后的销账索引。ok 是可丢加速索引（非第二事实源）：折叠只填 okIds 不删 record。
@@ -276,12 +276,11 @@ export interface DeliveryStore {
   loadTerminalIds(): readonly string[]
   /** 持久终局按 id 查询（判重第三级）。 */
   hasTerminal(id: string): boolean
-  /** 全量读取（v13.1 重放数据源，无参）：records 含已 ok/已终局项；corruptLines 为 D4 唯一实现通道；legacySettledIds 为旧 ack 行标记。 */
+  /** 全量读取（v13.1 重放数据源，无参）：records 含已 ok/已终局项；corruptLines 为 D4 唯一实现通道。 */
   loadAll(): {
     records: readonly DeliveryStoreRecord[]
     okIds: readonly string[]
     corruptLines: number
-    legacySettledIds: readonly string[]
   }
   /** 写已证实行 ok（重放命中销账索引，可丢可重扫——折叠只填 okIds 不删 record）。 */
   markOk(id: string): void

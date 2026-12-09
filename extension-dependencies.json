@@ -54,6 +54,11 @@
           "package": "@zhushanwen/pi-llm-shared",
           "type": "package",
           "reason": "top-level 静态 import readUiLocale（src/i18n.ts，经 ./ui-locale 子路径出口，ui-preferences.json locale 读取单点），缺失即模块加载抛 Cannot find module"
+        },
+        {
+          "package": "@zhushanwen/session-delivery",
+          "type": "package",
+          "reason": "代码层静态 import（src/delivery-records-count.ts：createDiskDeliveryStore/countUnsettledRecords/DELIVERY_RECORDS_DIRNAME/deliveryRecordsFileName——close 回执 pending:N 宿主计数端口，v13.1 D1a 波2）；缺失时模块加载失败、close 回执 pending 永缺"
         }
       ]
     },

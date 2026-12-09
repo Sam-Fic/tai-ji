@@ -167,7 +167,7 @@ async function rpcMessage(
       subagentId: result.subagentId,
       slug: result.slug,
     });
-    ctx.ui.notify(`Message delivered to subagent ${result.slug} (${result.subagentId})`, "info");
+    ctx.ui.notify(`Message accepted to subagent ${result.slug} (${result.subagentId})`, "info");
   } catch (err) {
     // 失败经结果文件传回（scope:error → runtime 抛分型错误 → WS error envelope →
     // renderer composer 投递路径 toast + restoreSegments 恢复草稿）。prompt 通道本身

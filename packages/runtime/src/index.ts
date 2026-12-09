@@ -27,6 +27,7 @@ import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.j
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
 // u4 追加项（A5/V5）：reattach restore 包装——先建投递运行时再触发对账（reconcile 无运行时即 no-op）。
 import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
@@ -1210,6 +1211,19 @@ async function main(): Promise<void> {
   // （server 启动前完成注入，RPC 到达时注册表必已就绪）。
   sessionService.setDeliveryRegistry(sessionDelivery)
 
+  // [v13.1 E 档接线] message_manage 能力层（design §6 / api §2；agent 工具面唯一对外
+  // 入口的 runtime 执行体）：组合根装配单点——registry getter 晚绑定（上方 sessionId
+  // 单例注册表）、既有撤回/编辑重发编排委托 sessionService 同名方法（V-12 单向：
+  // 编排不反向调用本服务）。消费链 = SessionManagerHandler manage action（marker 通道，
+  // subagent-workflow 扩展 message_manage 工具转发），装配经 server optional
+  // messageManage 注入（下方 new RuntimeServer opts）。
+  const messageManageService = createMessageManageService({
+    registry: () => sessionDelivery,
+    revokeMessage: (sessionId, targetId) => sessionService.revokeMessage(sessionId, targetId),
+    editAndResend: (sessionId, targetId, content, clientUuid) =>
+      sessionService.editAndResend(sessionId, targetId, content, clientUuid),
+  })
+
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
   // 与 sessionService.compact 实例装饰不并入：dev 线 [C2 /compact 后台化]（155e7cde9）已删除
   // resume-decision 模块与同步 compact 编排（dispatcher.compact / rejectCompactIfBusy），
@@ -1721,6 +1735,9 @@ async function main(): Promise<void> {
     // sd-u5：sessionId 单例注册表（上方 createSessionDeliveryRegistry 装配）。
     // 缺席时 server 构造退化实例并 warn（违反单例约束，仅测试装配遗漏场景）。
     delivery: sessionDelivery,
+    // v13.1 E 档：message_manage 能力层透传（上方 createMessageManageService 装配；
+    // SessionManagerHandler manage action 执行体）。
+    messageManage: messageManageService,
     // notify-once U3（偏差 D-1）：通知债权状态机透传 server → SessionManagerHandler
     //（settle/死亡路径在上方组合根直接消费同一实例）。
     claims: claimLedger,

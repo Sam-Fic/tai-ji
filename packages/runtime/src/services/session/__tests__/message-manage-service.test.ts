@@ -67,7 +67,7 @@ function makeMemStore(): DeliveryStore & { lines: Array<Record<string, unknown>>
       return terminal.has(id)
     },
     loadAll() {
-      return { records: [...records.values()], okIds: [...ok], corruptLines: 0, legacySettledIds: [] }
+      return { records: [...records.values()], okIds: [...ok], corruptLines: 0 }
     },
     markOk(id: string): void {
       ok.add(id)

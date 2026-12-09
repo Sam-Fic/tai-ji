@@ -145,22 +145,27 @@ export const RECORD_EVENT_TYPES = [
 export type RecordEventType = (typeof RECORD_EVENT_TYPES)[number];
 
 /**
- * 旧名兼容映射（[unified-delivery-semantics v13.1 波 7] 事件改名 `record-round-*`
- * → `record-execution-*`：轮（round）词随领域术语表退役为执行（agent run））。
- *
- * 存量磁盘 events 文件不能失效——归一点在**行解析层**（parseRecordEventLine）：
- * 旧名帧读入时归一为新名词表（磁盘旧帧零改写，fold/比较面只见新词）。写侧只写
- * 新名（record-store-rounds 两帧 + record-restart-sweep 合成帧）。新名只能追加、
- * 不得再改（第三次改名须先补版本字段，对齐 B 档「格式演进」裁决）。
+ * 旧名兼容映射表（[unified-delivery-semantics v13.1 波 7] 事件改名 `record-round-*`
+ * → `record-execution-*`：轮（round）词随领域术语表退役为执行（agent run））。模块
+ * 私有——读侧唯一入口是下方同名归一函数（存量磁盘 events 文件的归一点在
+ * **行解析层**（parseRecordEventLine）：旧名帧读入时归一为新名词表（磁盘旧帧零改写，
+ * fold/比较面只见新词）。写侧只写新名（record-store-rounds 两帧 + record-restart-sweep
+ * 合成帧）。新名只能追加、不得再改（第三次改名须先补版本字段，对齐 B 档「格式演进」
+ * 裁决）。
  */
-export const LEGACY_RECORD_EVENT_TYPE_ALIASES = {
+const LEGACY_RECORD_EVENT_TYPE_ALIAS_MAP = {
   "record-round-started": "record-execution-started",
   "record-round-idle": "record-execution-idle",
 } as const satisfies Record<string, RecordEventType>;
 
-const LEGACY_RECORD_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
-  Object.keys(LEGACY_RECORD_EVENT_TYPE_ALIASES),
-);
+/**
+ * 旧事件名词归一（波 7 改名兼容读侧唯一入口）：旧名 → 新名，词表外返回 undefined。
+ * 函数形态（非裸映射表导出）——消费方只经由本入口查询，映射表私有使「归一词表」
+ * 不会被子包逐字复制（改名第三次演进时改表不改消费方）。
+ */
+export function LEGACY_RECORD_EVENT_TYPE_ALIASES(eventType: string): RecordEventType | undefined {
+  return LEGACY_RECORD_EVENT_TYPE_ALIAS_MAP[eventType as keyof typeof LEGACY_RECORD_EVENT_TYPE_ALIAS_MAP];
+}
 
 /**
  * 事件公共信封：行级单调序号 + 墙钟时间戳。
@@ -445,10 +450,7 @@ export function parseRecordEventLine(value: unknown): RecordEvent | null {
   if (typeof value !== "object" || value === null) return null;
   const rec = value as { type?: unknown; seq?: unknown; ts?: unknown };
   if (typeof rec.type !== "string") return null;
-  const legacyType =
-    LEGACY_RECORD_EVENT_TYPE_SET.has(rec.type)
-      ? LEGACY_RECORD_EVENT_TYPE_ALIASES[rec.type as keyof typeof LEGACY_RECORD_EVENT_TYPE_ALIASES]
-      : undefined;
+  const legacyType = LEGACY_RECORD_EVENT_TYPE_ALIASES(rec.type);
   if (legacyType === undefined && !RECORD_EVENT_TYPE_SET.has(rec.type)) return null;
   if (typeof rec.seq !== "number" || !Number.isSafeInteger(rec.seq) || rec.seq < 1) return null;
   if (typeof rec.ts !== "number" || !Number.isFinite(rec.ts)) return null;

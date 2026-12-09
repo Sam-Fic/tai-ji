@@ -564,13 +564,23 @@ export interface CancelResponse {
 /**
  * message 的内层响应（挂在 SubagentToolResult.messageResponse，决策 10 瘦身）。
  *
+ * 受理词 v13.1（design「用户可见结果清单」/ api §2）：`delivered` 措辞退役，更名
+ * `accepted`——本通道受理即派发（idle 翻边 / 轮间直派；在途轮忙拒 throw），不承诺
+ * 送达，「delivered」是失败点 #4 措辞根源（攻击 #18）。
+ *
+ * api §2 完整形态 `{accepted:true, deliveryId}` 中的 deliveryId = 投递记录行寻址键，
+ * 语义载体是本通道的持久承诺集（delivery-records/<target>.jsonl + session_start
+ * 重放）——该承诺集接线已登记为 R10 后续波（design §10；忙拒转「入队等下一批」
+ * 同批落地），本字段随接线同批补齐；先行返回不可寻址的 id 会诱导 message_manage
+ * no-target 循环（ADR-0122 ⑨：回执不虚设 affordance）。
+ *
  * [R1 删除记录] 旧 PendingMessage（在途消息缓存条目，消费确认制，设计决策 6 状态×
  * interrupt 映射）已随 deliverToRunning 一并删除——SP-5 upgrade 后无生产调用方，
  * 配套三段消费链（push / message_start shift / redeliverPending 补投）全部不可达。
  * 详见 subagent-service.ts 的删除记录注释。
  */
 export interface MessageResponse {
-  delivered: true;
+  accepted: true;
 }
 
 /**

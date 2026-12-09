@@ -2024,7 +2024,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
 // （probeAndCache 两级判据），fold（record-created 帧，宿主 register 恒写 origin）
 // 不参与——workflow 成员收尾出内存后冷查重建 origin=undefined，D7 域边界检查
 // （messageHandler record.origin === "workflow"）不命中，成员被误续聊
-//（S3b 真机实证：subagent_message 返回 delivered:true 并成功 round 2）。
+//（S3b 真机实证：subagent_message 返回受理成功回执并成功 round 2）。
 // ============================================================
 describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () => {
   let rootDir: string;

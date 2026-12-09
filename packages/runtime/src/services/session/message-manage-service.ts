@@ -19,9 +19,12 @@
  * busy；content-blocked 为 landed edit 独有）：
  *   busy / no-target / not-user-message / nav-failed / pi-reclaimed / content-blocked
  *
- * 落点声明（d5 影响面 §2.1「波 6 终裁」的边界登记）：agent 工具面（subagent-workflow
- * 工具注册 + marker 通道转发）不在本枝；本服务是 runtime 侧能力层，工具面接线时经
- * session-manager marker 通道转发至本入口（不新增 WS 帧）。
+ * 落点声明（d5 影响面 §2.1「波 6 终裁」，v13.1 修剪波 2 已接线）：agent 工具面 =
+ * subagent-workflow 扩展 message_manage 工具（snake_case，deferred），经
+ * SESSION_MANAGER_MARKER select 通道 {action:'manage', params} 转发至本服务
+ *（SessionManagerHandler manage action 路由，组合根 createMessageManageService 装配）。
+ * 不新增 WS 帧；既有 session.revokeMessage / session.editAndResend RPC 已标
+ * @deprecated（renderer 仍可调，V-12 单向）。
  */
 import { randomUUID } from 'node:crypto'
 

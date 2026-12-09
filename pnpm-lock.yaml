@@ -945,6 +945,9 @@ importers:
       '@zhushanwen/pi-subagent-cli':
         specifier: workspace:*
         version: link:../../../packages/pi-subagent-cli
+      '@zhushanwen/session-delivery':
+        specifier: workspace:*
+        version: link:../../../packages/session-delivery
       '@zhushanwen/subagent-core':
         specifier: workspace:*
         version: link:../../../packages/subagent-core

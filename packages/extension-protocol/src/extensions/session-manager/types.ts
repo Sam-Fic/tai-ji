@@ -21,6 +21,7 @@ export interface SessionManagerParams {
   delete: SessionManagerDeleteParams
   archive: SessionManagerArchiveParams
   watch: SessionManagerWatchParams
+  manage: SessionManagerManageParams
 }
 
 /** create action 参数 */
@@ -128,6 +129,27 @@ export interface SessionManagerArchiveParams {
 export interface SessionManagerWatchParams {
   /** 目标 claim/lifetime 的幂等键（`sm-` 前缀 UUID，形态自检见 isSessionManagerNotifyId） */
   notifyId: string
+}
+
+/**
+ * manage action 参数（unified-delivery-semantics v13.1 E 档：message_manage 工具面
+ * 的转发载荷，design §6 / api §2）。嵌套 {action, params} 契约 SSOT 在本模块
+ * （watch action 先例）；工具注册落点 = subagent-workflow 扩展（d5 §2.1 波 6 终裁）。
+ *
+ * 语义门在 runtime MessageManageService（定位顺序 entryId → deliveryId → content、
+ * edit 无 id 键拒收、landed edit 要求 user 条目）——协议层只做类型范围检查。
+ */
+export interface SessionManagerManageParams {
+  /** 目标会话 id（managed session；子代理目标由 runtime 判层收窄语义回 no-target，registered） */
+  target: string
+  /** 操作：revoke（撤回）| edit（改口） */
+  action: 'revoke' | 'edit'
+  /** 定位键：会话记录条目 id（landed 直查） */
+  entryId?: string
+  /** 定位键：投递承诺 id（精确匹配） */
+  deliveryId?: string
+  /** revoke：pending 模糊定位键；edit：替换后的新正文 */
+  content?: string
 }
 
 // ── params 运行时检查（信任边界：params 来自 extension_ui_request，LLM 可控 JSON）──
@@ -254,6 +276,22 @@ export function isSessionManagerWatchParams(v: unknown): v is SessionManagerWatc
   if (!isRecord(v)) return false
   const keys = Object.keys(v)
   return keys.length === 1 && keys[0] === 'notifyId' && isSessionManagerNotifyId(v.notifyId)
+}
+
+/**
+ * manage：target + action 必填（action 收窄到 revoke/edit 词表），三定位键可选
+ * string。非封闭键集（额外键放行不拒绝，与 list 同式——handler 只读声明字段）。
+ * 语义门槛（edit 的 id 键要求 / 定位顺序）归 runtime MessageManageService。
+ */
+export function isSessionManagerManageParams(v: unknown): v is SessionManagerManageParams {
+  return (
+    isRecord(v) &&
+    typeof v.target === 'string' &&
+    (v.action === 'revoke' || v.action === 'edit') &&
+    isOptionalString(v.entryId) &&
+    isOptionalString(v.deliveryId) &&
+    isOptionalString(v.content)
+  )
 }
 
 /** create 结果 */

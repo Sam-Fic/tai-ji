@@ -753,7 +753,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
       kind: "message",
       subagentId: "bg-1",
       slug: "src-slug",
-      response: { delivered: true },
+      response: { accepted: true },
     });
     expect(deliverChatMessage).toHaveBeenCalledWith(chatRecord, "go on");
   });
@@ -894,7 +894,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
         }),
         { subagentId: "bg-1", text: "hi" },
       );
-      expect(r.response.delivered).toBe(true);
+      expect(r.response.accepted).toBe(true);
       expect(deliver).toHaveBeenCalled();
     }
   });
@@ -2582,7 +2582,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: reason });
 
     const result = await messageHandler(service, { subagentId: `sa-u4-${reason}`, text: "follow up" });
-    expect(result.response.delivered).toBe(true);
+    expect(result.response.accepted).toBe(true);
     expect(result.subagentId).toBe(`sa-u4-${reason}`); // 同 id，不开新 record
 
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
@@ -2636,10 +2636,10 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     fs.rmSync(file); // 锚失效：transcript 被 GC 回收
 
     const r = await service.chatActions.deliverChatMessage(record, "continue after gc").then(
-      () => ({ delivered: true as const }),
+      () => ({ accepted: true as const }),
       (e: unknown) => e,
     );
-    expect(r).toEqual({ delivered: true });
+    expect(r).toEqual({ accepted: true });
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
 
     // 世代推进：round 归零 + epoch+1 + stopReason=reopened（markReopened 原语副作用）

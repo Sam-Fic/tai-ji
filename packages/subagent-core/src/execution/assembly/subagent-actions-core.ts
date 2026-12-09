@@ -596,8 +596,10 @@ export async function messageHandler(
   // 统一投递：Continuation 编排（§3.4——两态分流 / D2 打断语义）。
   // [H1 U6] 旧「进程死活分流热/冷路径」消亡（每轮 = 新 run + resume 锚点），
   // interrupt 参数随 D2 打断统一语义退役（在途轮存在即打断入队，不区分抢占/排队）。
+  // 受理回执词 v13.1（design 用户可见结果清单 / api §2）：delivered → accepted
+  //（受理即派发不承诺送达；deliveryId 随本通道持久承诺集接线（R10 登记）同批补齐）。
   await service.chatActions.deliverChatMessage(record, text);
-  return { kind: "message", subagentId: id, slug: record.slug, response: { delivered: true } };
+  return { kind: "message", subagentId: id, slug: record.slug, response: { accepted: true } };
 }
 
 // ============================================================

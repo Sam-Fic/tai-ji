@@ -102,6 +102,9 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * - revokeMessage（message-revoke 设计 §3.3 D2，U4）：session.revokeMessage 七步编排
    *   （RevokeOrchestrator）的转发侧。可选成员形态对齐 getPlanState 先例——缺省仅出现
    *   在测试最小 mock 中，case 内判空走 revoke_unsupported 防御分支。
+   *   @deprecated 通道（v13.1 E 档 V-12 单向）：agent 侧撤回/编辑统一入口 =
+   *   message_manage 工具（marker 通道 manage action → MessageManageService）；本 RPC
+   *   保留一版供 renderer 调用，handler 不调 message_manage（不反向，避免环）。
    * - getWorkflowRunEvents / getWorkflowDag（workflow-visualization U3，设计 §3.1-4/§3.1-5）：
    *   事件流拉取与 DAG 解析两 RPC 的转发侧。可选成员形态对齐 revokeMessage 先例——
    *   缺省仅出现在测试最小 mock 中，case 内判空走 *_unsupported 防御分支。

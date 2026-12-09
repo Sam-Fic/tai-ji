@@ -60,4 +60,11 @@ export {
   type DiskDeliveryStore,
   type DiskDeliveryStoreDeps,
   type DiskStoreFs,
+  // v13.1 生产磁盘布局契约跨进程单源（runtime 装配方写 / 扩展宿主 close 计数端口读）
+  DELIVERY_RECORDS_DIRNAME,
+  deliveryRecordFileId,
+  deliveryRecordsFileName,
+  // v13.1 D1a close 回执 pending:N 口径单一实现（C07-4 修正口径）
+  countUnsettledRecords,
+  type DiskStoreLoadAllResult,
 } from './disk-store.js'

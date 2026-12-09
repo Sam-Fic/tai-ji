@@ -236,11 +236,15 @@ export type ClientMessageType =
   // session.revokeMessage（消息撤回设计 D2）：已送达消息的 session 树内回退撤回（S8 已消费层）。
   // 归 session 域而非 delivery 域——语义是 session 树操作不是投递操作；在途态由 UI 路由
   // 既有 delivery.cancel（D6 统一入口，RPC 层不合并），错开两域职责。
+  // @deprecated（v13.1 E 档 V-12）：agent 侧撤回/编辑统一入口 = message_manage 工具
+  // （subagent-workflow 扩展，marker 通道 manage action）；本 RPC 保留一版，renderer
+  // 仍可调；不反向调用 message_manage（避免环）。
   | 'session.revokeMessage'
   // session.editAndResend（edit-resend 设计）：已送达 / 无内核条目目标的「树内回退 + 重发」
   // 单 RPC（runtime EditResendOrchestrator 编排：定位 → __taiji_nav__ 回退 → 复核 → 经
   // 投递内核投递编辑后文本）。归 session 域同 revokeMessage 先例；与 delivery.edit（在途
   // 队列条目原位编辑）是两个功能（Q3 裁决维持本命名，区别在 docs/edit-resend/api.md）。
+  // @deprecated（v13.1 E 档 V-12）：同 revokeMessage——agent 入口归 message_manage。
   | 'session.editAndResend'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写迁 WS（session 数据单一出口归 runtime）。
   // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
@@ -1159,6 +1163,7 @@ export interface ClientMessageMap {
   // 分派定位是编排侧职责（U4），契约层统一为 string。例外：U8 外来条目保留原 id 可为裸 uuid 形态
   // （chat store appendUser 无前缀校验）——撤回分派对 uuid 形态目标走裸标记通道 b 收编
   // （见 revoke-orchestrator locateTarget）。
+  // @deprecated（v13.1 E 档 V-12）：agent 侧入口 = message_manage 工具；本帧 renderer 专用。
   'session.revokeMessage': { sessionId: string; targetId: string }
   // session.editAndResend（edit-resend 设计）：targetId = 被编辑 user 消息 id 原样（live 态
   // `u-<uuid>` clientUuid / 基线与重开态 pi entryId，形态分派定位 = 撤回同款 locateTarget）。
@@ -1173,6 +1178,7 @@ export interface ClientMessageMap {
     clientUuid: string
     segments?: Segment[]
   }
+  // ^ @deprecated（v13.1 E 档 V-12）：agent 侧入口 = message_manage 工具；本帧 renderer 专用。
   // session.history 参数（D4 中期分页协议，u6-paging-protocol）：
   // - 不带 cursor：最近窗口（u4b 双预算现状）——「打开/切入 session」与 hydrate 通路。
   // - 带 cursor：游标翻页——cursor = turn 边界锚点 entryId（renderer 当前窗口最早消息的
@@ -1887,9 +1893,11 @@ export type ServerMessageType =
   | 'session.deliveryHandled'
   // session.revokeMessage（消息撤回设计 D2/D8）：revokeMessage RPC 的 reply type（与 request
   // 同名——delivery.* / session.subscribe 同款 payload 消费型同名模式）。
+  // @deprecated（v13.1 E 档 V-12）：agent 入口归 message_manage，renderer 专用。
   | 'session.revokeMessage'
   // session.editAndResend（edit-resend 设计）：editAndResend RPC 的 reply type（与 request
   // 同名，payload 消费型同名模式同 revokeMessage 先例）。
+  // @deprecated（v13.1 E 档 V-12）：agent 入口归 message_manage，renderer 专用。
   | 'session.editAndResend'
   | 'project.loaded'
   // project 写命令四件套的 reply type（connection-datasync-ssot §6.6，与 request 同名——

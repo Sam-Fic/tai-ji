@@ -231,14 +231,14 @@ describe("subagent-actions", () => {
   // ============================================================
 
   describe("adapter message/close action", () => {
-  	it("message → content JSON 含 messageResponse.delivered:true", () => {
+  	it("message → content JSON 含 messageResponse.accepted:true", () => {
   		const result = adapter({
   			action: "message",
-  			domain: { kind: "message", subagentId: "sa-1", response: { delivered: true } },
+  			domain: { kind: "message", subagentId: "sa-1", response: { accepted: true } },
   		});
   		const text = (result.content[0] as { text: string }).text;
   		const parsed = JSON.parse(text);
-  		expect(parsed).toMatchObject({ action: "message", messageResponse: { delivered: true } });
+  		expect(parsed).toMatchObject({ action: "message", messageResponse: { accepted: true } });
   	});
 
   	it("close → content JSON 含 closeResponse.closed:true", () => {

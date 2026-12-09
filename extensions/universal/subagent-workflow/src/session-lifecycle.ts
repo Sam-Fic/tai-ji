@@ -68,6 +68,7 @@ import type { WorkflowRun } from "@zhushanwen/subagent-core";
 // 「导入侧折叠直连」语义）
 import { normalizeEngineId } from "@zhushanwen/subagent-core";
 import { JsonlRunStore } from "./jsonl-run-store.ts";
+import { countUnsettledDeliveriesFor } from "./delivery-records-count.ts";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 
 // 模块级 logger（与原 index.ts 同 component 名；setPiHandle 注入后自动走 appendEntry）
@@ -393,7 +394,11 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
   const existingService = getSubagentService();
   const existingModelService = getModelConfigService();
   const modelService = existingModelService ?? new ModelConfigService({ agentDir, cwd });
-  const service = existingService ?? new SubagentService({ cwd, modelService, getMainSessionFile: getCachedMainSessionFile });
+  // [v13.1 D1a] countUnsettledDeliveries 宿主注入（波 3 报告 §3.2 登记的接线项）：
+  // close 回执 pending:N 的数据源 = 磁盘投递记录（delivery-records/<recordId>.jsonl，
+  // 口径/路径单源在 session-delivery；读失败/裸 pi 缺 dataDir → undefined = 回执省略
+  // pending 字段不虚构 0）。实现见 ./delivery-records-count.ts。
+  const service = existingService ?? new SubagentService({ cwd, modelService, getMainSessionFile: getCachedMainSessionFile, countUnsettledDeliveries: countUnsettledDeliveriesFor });
 
   modelService.initModel({
     modelRegistry: ctx.modelRegistry,

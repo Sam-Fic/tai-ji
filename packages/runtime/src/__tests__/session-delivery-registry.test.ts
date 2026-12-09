@@ -104,7 +104,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     loadUndelivered: () => [...outbox.values()],
     loadTerminalIds: () => [],
     hasTerminal: () => false,
-    loadAll: () => ({ records: [...outbox.values()], okIds: [], corruptLines: 0, legacySettledIds: [] }),
+    loadAll: () => ({ records: [...outbox.values()], okIds: [], corruptLines: 0 }),
     markOk: (id) => {
       okIds.add(id)
     },
@@ -1513,7 +1513,7 @@ describe('card-09-2 custom payload 投递与回执', () => {
       loadUndelivered: () => [record],
       loadTerminalIds: () => [],
       hasTerminal: () => false,
-      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0, legacySettledIds: [] }),
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0 }),
       markOk,
     }
     const h = makeHarness({
@@ -1550,7 +1550,7 @@ describe('card-09-2 custom payload 投递与回执', () => {
       loadUndelivered: () => [record],
       loadTerminalIds: () => [],
       hasTerminal: () => false,
-      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0, legacySettledIds: [] }),
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0 }),
       markOk: () => {},
     }
     const h = makeHarness({ outboxStore: store, transcript: [] })

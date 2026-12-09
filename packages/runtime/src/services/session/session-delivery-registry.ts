@@ -41,7 +41,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { createDelivery, createDiskDeliveryStore, DeliveryAckPersistError, DeliveryReclaimError, DiskStoreReadError } from '@zhushanwen/session-delivery'
+import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordFileId, DiskStoreReadError } from '@zhushanwen/session-delivery'
 import type {
   CustomPayload,
   DeliveryCancelResult,
@@ -131,24 +131,11 @@ export interface SessionDeliveryDeps {
 
 // ── 磁盘投递记录生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
 
-/** 磁盘投递记录目录名（`<getDataDir()>/delivery-records/`；磁盘态与 session 文件树分离——
- *  崩溃恢复不依赖 session 文件在场，§3.8 介质分工理由。v13.1 B 档改名：旧
- *  delivery-outbox/ 由装配方启动 rename（见 createDiskDeliveryStoreForSession），rename
- *  不可执行时旧目录经 legacyFile 只读兼容层继续可读（内核只承接读侧行型与文件兼容）。 */
-const DELIVERY_RECORDS_DIRNAME = 'delivery-records'
-/** 旧目录名（v13.1 B 档改名前的历史形态；启动 rename 的一次性迁移源）。 */
+// 磁盘投递记录目录段 / 文件名转义实现在 session-delivery 单源（DELIVERY_RECORDS_DIRNAME /
+// deliveryRecordFileId，见上方 import）：`<getDataDir()>/delivery-records/` 是跨进程磁盘
+// 契约——扩展宿主 close 计数端口读同一目录，字面量镜像会在对拍外漂移。旧目录名
+//（v13.1 B 档改名前的历史形态；启动 rename 的一次性迁移源）仍是本装配层私有的迁移细节。
 const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
-/** 可逆转义的十六进制进制位（charCodeAt → `~<hex>`）。 */
-const HEX_RADIX = 16
-
-/**
- * sessionId → 投递记录文件名安全段（可逆转义：非 `[A-Za-z0-9._-]` 字符逐字 `~<hex>`）。
- * 虚拟 id 家族含冒号（`btw:<piSessionId>`）与路径毒字符，直拼文件名跨平台不安全；
- * 可逆转义保证不同 id 不碰撞（碰撞 = 两个 session 共享判重文件 = 跨会话误吞）。
- */
-function deliveryRecordFileId(sessionId: string): string {
-  return sessionId.replace(/[^A-Za-z0-9._-]/g, (c) => `~${c.charCodeAt(0).toString(HEX_RADIX)}`)
-}
 
 /**
  * 生产磁盘投递记录 store（组合根 createDeliveryStore 装配值）：每 session 一个 JSONL 文件，
@@ -2603,9 +2590,9 @@ export function createSessionDeliveryRegistry(
     if (!store) return undefined
     try {
       const all = store.loadAll()
-      const settled = new Set<string>(all.okIds)
-      for (const id of store.loadTerminalIds()) settled.add(id) // [C07-4] 耐久终局行并入结清集（正常送达/撤销的落盘事实——只减 ok 会把已送达承诺恒计入未结清）
-      return all.records.reduce((n, r) => (settled.has(r.id) ? n : n + 1), 0)
+      // 口径单源 = session-delivery countUnsettledRecords（[C07-4] records −（耐久终局 ∪ ok）；
+      // 本地只保留 store 解析与读失败分型）
+      return countUnsettledRecords(all, store.loadTerminalIds())
     } catch (e) {
       // 读失败 = 计数不可知（与重放同族 fail-visible 口径：不谎报 0）
       warn('countUnsettled: delivery records read failed, sid=', sessionId, e)

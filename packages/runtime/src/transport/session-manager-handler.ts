@@ -4,8 +4,9 @@
  * pi extension 通过 select 通道 + SESSION_MANAGER_MARKER 发送 session 管理请求，
  * runtime event-adapter 检测 marker 后路由到本 handler 的 handle() 方法。
  *
- * 9 个 action：create / send / history / status / list / abort / delete / archive /
- * watch（notify-once D2/D6；delete/archive 终局双 action 见 session-manager-archive-delete U3）。
+ * 10 个 action：create / send / history / status / list / abort / delete / archive /
+ * watch（notify-once D2/D6；delete/archive 终局双 action 见 session-manager-archive-delete U3）/
+ * manage（v13.1 E 档 message_manage 工具面转发，执行体 = MessageManageService）。
  * 响应通过 sendExtensionUiResponse 回写 pi（select value 通道）。
  *
  * notify-once 桥接（设计 U3）：本 handler 是债权状态机（ClaimLedger）的受理侧——
@@ -54,6 +55,7 @@ import {
   isSessionManagerDeleteParams,
   isSessionManagerArchiveParams,
   isSessionManagerWatchParams,
+  isSessionManagerManageParams,
   isSessionManagerNotifyId,
 } from '@zhushanwen/extension-protocol'
 import type {
@@ -78,8 +80,10 @@ import type {
   SessionManagerArchiveResult,
   SessionManagerErrorResult,
   SessionManagerWatchParams,
+  SessionManagerManageParams,
   SessionManagerWatchRespondPayload,
 } from '@zhushanwen/extension-protocol'
+import type { MessageManageReply, MessageManageService } from '../services/session/message-manage-service.js'
 
 /** send 失败时附带的恢复指引（target 不可达：先查状态再重试投递） */
 const SEND_UNREACHABLE_HINT =
@@ -166,6 +170,10 @@ const LIST_MAX_LIMIT = 100
 /** archive action 在归档服务未装配时的可操作错误（缺省注入 = 停用象限显式报错，不静默） */
 const ARCHIVE_SERVICE_MISSING_ERROR =
   'archive service is not available in this runtime — archive_session requires the taiji desktop runtime with archive wiring'
+
+/** manage action 停用象限的可操作错误（组合根漏装配时显式失败，不静默降级） */
+const MESSAGE_MANAGE_MISSING_ERROR =
+  'message manage is not available in this runtime — message_manage requires the taiji desktop runtime with delivery wiring'
 
 /** list 分页参数收窄：向下取整后夹进 [min, max]（非整数取整、越界夹边——导航便利非安全边界） */
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -559,6 +567,7 @@ type SessionManagerDispatchResult =
   | SessionManagerAbortResult
   | SessionManagerDeleteResult
   | SessionManagerArchiveResult
+  | MessageManageReply
   | SessionManagerErrorResult
 
 /**
@@ -605,10 +614,17 @@ export interface SessionManagerHandlerOptions {
    * 不静默；delete 不消费本依赖（执行体 = sessionService.delete，必在）。
    */
   archiveService?: ArchiveService
+  /**
+   * message_manage 能力层（unified-delivery-semantics v13.1 E 档，组合根
+   * createMessageManageService 构造后经 server optional 注入）：manage action 的执行体。
+   * **可选 = 停用语义**：缺席时 manage action 报可操作错误
+   * （MESSAGE_MANAGE_MISSING_ERROR），不静默降级。
+   */
+  messageManage?: MessageManageService
 }
 
 /**
- * SessionManagerHandler — 处理 agent-managed session 的 9 个 action（含 notify-once watch 纯应答通道）。
+ * SessionManagerHandler — 处理 agent-managed session 的 10 个 action（含 notify-once watch 纯应答通道）。
  *
  * handle() 是唯一入口，由 EventInterpreter.onSessionManagerRequest 调用。
  * dispatch() 纯分发（各分支只 return 结果），回写统一由 respond() 收尾；
@@ -622,7 +638,7 @@ export class SessionManagerHandler {
    *
    * @param requestId       pi extension_ui_request id（回写 response 用；watch 分支 = watchId）
    * @param parentSessionId 发起方 session id（response 直发其 pi 进程；create 时注入为父 id）
-   * @param action          9 个 action 之一，或 marker 解析失败哨兵 '__malformed__'
+   * @param action          10 个 action 之一，或 marker 解析失败哨兵 '__malformed__'
    * @param params          action 对应的参数（已由 event-adapter 解析）
    */
   async handle(
@@ -751,6 +767,10 @@ export class SessionManagerHandler {
       watch: {
         isParams: isSessionManagerWatchParams,
         run: (parentSessionId, params, requestId) => this.handleWatch(requestId, parentSessionId, params),
+      },
+      manage: {
+        isParams: isSessionManagerManageParams,
+        run: (parentSessionId, params) => this.handleManage(parentSessionId, params),
       },
     }
 
@@ -1398,5 +1418,28 @@ export class SessionManagerHandler {
         return null
       }
     }
+  }
+
+  /**
+   * manage 分支（v13.1 E 档）：message_manage 工具面的转发执行体——嵌套
+   * {action:'manage', params} 载荷路由到 MessageManageService.manageMessage（定位
+   * entryId → deliveryId → content + pending/landed 两层语义 + 回执表见 api §2）。
+   * 回执 = MessageManageReply 联合（JSON-serializable），respond 通道原样回写；
+   * 服务抛错（registry 未装配等）由 handle 的 catch 折叠 error envelope。
+   * 停用象限：组合根漏装配 → 可操作错误（不静默降级，archiveService 同式）。
+   */
+  private async handleManage(
+    _parentSessionId: string,
+    params: SessionManagerManageParams,
+  ): Promise<MessageManageReply | SessionManagerErrorResult> {
+    if (!this.opts.messageManage) {
+      return { error: MESSAGE_MANAGE_MISSING_ERROR }
+    }
+    return this.opts.messageManage.manageMessage(params.target, {
+      action: params.action,
+      ...(params.entryId !== undefined ? { entryId: params.entryId } : {}),
+      ...(params.deliveryId !== undefined ? { deliveryId: params.deliveryId } : {}),
+      ...(params.content !== undefined ? { content: params.content } : {}),
+    })
   }
 }

@@ -587,7 +587,7 @@ async function udsD8() {
     loadUndelivered: () => [],
     loadTerminalIds: () => [],
     hasTerminal: () => false,
-    loadAll: () => ({ records: [], okIds: [], corruptLines: 0, legacySettledIds: [] }),
+    loadAll: () => ({ records: [], okIds: [], corruptLines: 0 }),
     markOk: () => {},
   }
   const h = makeHarness({ store: brokenStore })
@@ -762,8 +762,7 @@ async function udsB2() {
 
   const store = makeStore('b2')
   assert(store.hasTerminal(legacyTerminalId), '旧 {"t":"ack"} 行读为终局（判重凭据）')
-  const all = store.loadAll()
-  assert(all.legacySettledIds.includes(legacyTerminalId), '旧 ack 行带 legacy 标记')
+  assert(store.loadTerminalIds().includes(legacyTerminalId), '旧 ack 行折叠进终局集（terminalIds，无独立 legacy 集）')
   assertEqual(store.loadUndelivered().length, 0, '终局行排除出待投集（行为正确，不重投）')
 
   // 新写入：ack() 只写 {"t":"settled"}
@@ -786,12 +785,11 @@ async function udsB2() {
   )
   assert(store.hasTerminal(freshId), '新 settled 行读为终局')
 
-  // 重启读取：settled 行 = 终局且不进 legacy 集（legacy 只标旧 ack 行）
+  // 重启读取：settled 行 = 终局（终局集折叠 settled/ack 两型同义，无独立 legacy 集）
   const revived = makeStore('b2')
   assert(revived.hasTerminal(freshId), '重启后 settled 行读为终局')
-  const revivedAll = revived.loadAll()
-  assert(!revivedAll.legacySettledIds.includes(freshId), '新 settled 行不进 legacy 集')
-  assert(revivedAll.legacySettledIds.includes(legacyTerminalId), '旧 ack 行仍带 legacy 标记')
+  assert(revived.loadTerminalIds().includes(freshId), '新 settled 行进终局集')
+  assert(revived.loadTerminalIds().includes(legacyTerminalId), '旧 ack 行仍在终局集')
 }
 
 // ── D2 / D5：subagent-core 真实写点驱动（轻量；record 壳为内存替身，写点走真实现）──

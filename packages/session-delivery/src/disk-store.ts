@@ -6,8 +6,8 @@
  * - `{"t":"record","r":<DeliveryStoreRecord>}`：受理前写入记录（耐久承诺先于投递尝试）；
  * - `{"t":"settled","id":...,"at":...}`：终局（delivered / cancelled 同形，判重只看
  *   id）——终局行保留是判重依据（已撤销消息的防复活凭据同样在此），**单调累积、
- *   不实现清理通道**。v13.1 写侧改名（旧 `{"t":"ack"}` 退役）；读侧两型同义，旧
- *   ack 行折叠进 legacySettledIds（legacy 兼容标记）。**终局行不蒙住重放裁决**：
+ *   不实现清理通道**。v13.1 写侧改名（旧 `{"t":"ack"}` 退役）；读侧两型同义折叠
+ *   进终局集。**终局行不蒙住重放裁决**：
  *   重放（runtime 侧 loadAll 消费方）以会话记录为准，有终局行但会话记录无凭据的
  *   记录仍补投（T9 早 ack 窗口）；
  * - `{"t":"discard","id":...}`：写点已随 v13.1 D9 失败政策统一退役（失败不再无痕
@@ -55,8 +55,8 @@ interface RecordLine { // oe-exempt:20261017:framework:投递记录 JSONL record
   r: DeliveryStoreRecord
 }
 /**
- * 终局行（写侧恒 `t:'settled'`；读侧对历史 `t:'ack'` 行同义兼容，折叠时进
- * legacySettledIds）。写侧改名属 B 档：方法名 DeliveryStore.ack() 不改，只改行型字面。
+ * 终局行（写侧恒 `t:'settled'`；读侧对历史 `t:'ack'` 行同义兼容，折叠时进终局集）。
+ * 写侧改名属 B 档：方法名 DeliveryStore.ack() 不改，只改行型字面。
  */
 interface SettledLine { // oe-exempt:20261017:framework:投递记录 JSONL settled 行形态（终局行，单调累积判重依据）
   t: 'settled' | 'ack'
@@ -128,8 +128,49 @@ export interface DiskStoreLoadAllResult {
   okIds: readonly string[]
   /** 损坏行计数（坏 JSON / 半行 / 未知行型；D4 上报通道）。 */
   corruptLines: number
-  /** 旧 `{"t":"ack"}` 行折叠的终局 id（legacy 兼容标记；新写恒 settled 不进本集）。 */
-  legacySettledIds: readonly string[]
+}
+
+// ── 生产磁盘布局契约（跨进程单一事实源：runtime 装配方与扩展宿主消费方共用）──────
+//
+// 磁盘投递记录的目录段 / 文件名转义是**跨进程磁盘契约**（runtime 写、扩展宿主读——
+// v13.1 D1a close 回执 pending:N 的宿主计数端口读同一目录），常量单源在本文件：
+// 任何一侧自行字面量镜像都会在对拍外漂移（同 id 两个文件名 = 跨进程互不可见）。
+
+/** 磁盘投递记录目录段（`<dataDir>/delivery-records/`；磁盘态与 session 文件树分离）。 */
+export const DELIVERY_RECORDS_DIRNAME = 'delivery-records'
+/** 可逆转义的十六进制进制位（charCodeAt → `~<hex>`）。 */
+const HEX_RADIX = 16
+
+/**
+ * sessionId/target → 投递记录文件名安全段（可逆转义：非 `[A-Za-z0-9._-]` 字符逐字
+ * `~<hex>`）。虚拟 id 家族含冒号（`btw:<piSessionId>`）与路径毒字符，直拼文件名跨平台
+ * 不安全；可逆转义保证不同 id 不碰撞（碰撞 = 两个 session 共享判重文件 = 跨会话误吞）。
+ */
+export function deliveryRecordFileId(target: string): string {
+  return target.replace(/[^A-Za-z0-9._-]/g, (c) => `~${c.charCodeAt(0).toString(HEX_RADIX)}`)
+}
+
+/** target → 投递记录文件全名（转义安全段 + `.jsonl` 后缀）。 */
+export function deliveryRecordsFileName(target: string): string {
+  return `${deliveryRecordFileId(target)}.jsonl`
+}
+
+/**
+ * 未结清投递承诺计数（v13.1 D1a close 回执 `pending:N` 口径的单一实现）：
+ * records −（耐久终局 ∪ ok）。[C07-4 口径修正] 送达/撤销终局由内核 ack 在终局化时写
+ * settled 行（finalizeEntry / drain），ok 行由重放裁决命中销账写（正常送达路径不写 ok）
+ * ——只减 ok 会把已送达承诺恒计入未结清（close 回执与归档上报对任何有历史的会话恒误
+ * 报）。settled-but-未落地（早 ack 窗，T9）不计入：恢复会话后由重放自动补投
+ * （at-least-once），无需用户重发。旧 ack 行折叠在终局集内（isSettledLine 两型同义），
+ * 无需独立 legacy 集。消费方 = runtime countUnsettledOf 与扩展宿主 close 注入端口。
+ */
+export function countUnsettledRecords(
+  all: Pick<DiskStoreLoadAllResult, 'records' | 'okIds'>,
+  terminalIds: readonly string[],
+): number {
+  const settled = new Set<string>(all.okIds)
+  for (const id of terminalIds) settled.add(id)
+  return all.records.reduce((n, r) => (settled.has(r.id) ? n : n + 1), 0)
 }
 
 /**
@@ -158,7 +199,6 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
   let loaded = false
   const records = new Map<string, DeliveryStoreRecord>()
   const terminalIds = new Set<string>()
-  const legacySettledIds = new Set<string>()
   const discardedIds = new Set<string>()
   const okIds = new Set<string>()
   let corruptLines = 0
@@ -171,9 +211,8 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
       return
     }
     if (isSettledLine(line)) {
+      // 旧 ack 行与新 settled 行同义折叠（写侧 B 档改名，读侧两型同族）
       terminalIds.add(line.id)
-      // 旧 ack 行（写侧已改 settled）打 legacy 标记；settled 行同 id 重复折叠不重复登记
-      if (line.t === 'ack') legacySettledIds.add(line.id)
       return
     }
     if (line.t === 'discard') {
@@ -297,7 +336,6 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
         records: [...records.values()],
         okIds: [...okIds],
         corruptLines,
-        legacySettledIds: [...legacySettledIds],
       }
     },
     markOk(id: string): void {

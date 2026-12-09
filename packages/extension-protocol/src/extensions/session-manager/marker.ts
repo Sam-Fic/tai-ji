@@ -8,7 +8,7 @@
 export const SESSION_MANAGER_MARKER = '\x00TAIJI_SESSION_MANAGER'
 
 /**
- * 9 个 action 的运行时集合（与 SessionManagerAction 类型同源——types.ts 从此派生）。
+ * 10 个 action 的运行时集合（与 SessionManagerAction 类型同源——types.ts 从此派生）。
  * event-adapter 用它把 JSON 解析出的 action 字符串收窄为联合类型，
  * 非法值折叠为 '__malformed__' 哨兵（与 handler default 分支同走 cancelled）。
  *
@@ -20,6 +20,13 @@ export const SESSION_MANAGER_MARKER = '\x00TAIJI_SESSION_MANAGER'
  * 不传 timeout、fire-and-forget 长挂 select；必须在本集合内，否则 event-adapter
  * 把它折叠成 '__malformed__'（旧 runtime 兼容象限的静默降级形态），watch 永远到不了
  * handler 路由。
+ *
+ * 'manage'（unified-delivery-semantics v13.1 E 档）：message_manage 工具面的转发
+ * action——agent 工具唯一对外入口（design §6），params 携 {target, action, 定位键}，
+ * runtime handler 路由到 MessageManageService（pending/landed 两层语义）。工具注册
+ * 落点 = subagent-workflow 扩展（d5 §2.1 波 6 终裁：session-manager 扩展被孙进程
+ * 剔除，message_manage「任意目标」要求子代理进程可达）。旧 runtime 兼容象限：
+ * 集合外值折叠 '__malformed__' 同款防线保护本 action。
  */
 export const SESSION_MANAGER_ACTIONS = [
   'create',
@@ -31,4 +38,5 @@ export const SESSION_MANAGER_ACTIONS = [
   'delete',
   'archive',
   'watch',
+  'manage',
 ] as const

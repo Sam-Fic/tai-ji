@@ -5,12 +5,12 @@
  * - persist 受理前写入记录 → loadUndelivered 返回；
  * - settled 终局行（v13.1 写侧字面锁）：ack() 落盘行型 = {"t":"settled"}（旧 ack 字面
  *   退役）→ loadUndelivered 移除 + loadTerminalIds/hasTerminal 命中；
- * - 旧 {"t":"ack"} 行读侧兼容（legacy）：折叠进终局集 + legacySettledIds 标记；
+ * - 旧 {"t":"ack"} 行读侧兼容（legacy）：折叠进终局集（两型同义）；
  * - discard（历史兼容行型，写点已随 D9 退役）→ loadUndelivered 跳过且 hasTerminal 为假；
  * - 文件损坏容错：坏 JSON 行 / 半行 / 未知行型跳过不炸加载 + corruptLines 计数（D4）；
  * - 行序归并：discard 后同 id record 复活；settled 后同 id record 判重保持（宁可误吞
  *   不误重投）；ok 行折叠只填 okIds 不删 record（重放可重扫）；
- * - loadAll 全量读：无参三返回 + records 含已 ok/已终局项 + legacySettledIds；
+ * - loadAll 全量读：无参三返回 + records 含已 ok/已终局项；
  * - markOk 写盘字面（{"t":"ok"}）+ 折叠；
  * - attachSegments meta 补记：loadUndelivered 的 record.meta.segments 取回，后写覆盖先写；
  * - persist 抛错上抛（内核拒收语义：耐久承诺未写入）。
@@ -228,7 +228,7 @@ describe('DiskDeliveryStore — 读失败分型（失败语义折叠修复：读
 
 
 describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy 读 / ok / corruptLines / loadAll / markOk）', () => {
-  it('ack() 写侧落盘行型 = {"t":"settled"}（B 档字面锁；读侧折叠进终局集，不进 legacySettledIds）', () => {
+  it('ack() 写侧落盘行型 = {"t":"settled"}（B 档字面锁；读侧折叠进终局集）', () => {
     const { fs, store } = newStore()
     store.persist(recordOf('a'))
     store.ack('a')
@@ -236,10 +236,9 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(lines).toHaveLength(2)
     expect(lines[1]).toEqual({ t: 'settled', id: 'a', at: expect.any(Number) })
     expect(store.hasTerminal('a')).toBe(true)
-    expect(store.loadAll().legacySettledIds).toEqual([])
   })
 
-  it('旧 {"t":"ack"} 行读侧同义兼容：折叠进终局集 + legacySettledIds 标记', () => {
+  it('旧 {"t":"ack"} 行读侧同义兼容：折叠进终局集', () => {
     const fs = memFs()
     // 历史形态文件整体构造（写侧已不再产生 ack 行；store 首次访问前落盘，确保懒加载读到）
     fsAppendRaw(fs, recordLineRaw('legacy-1'))
@@ -248,7 +247,6 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(store.hasTerminal('legacy-1')).toBe(true)
     expect(store.loadUndelivered()).toEqual([]) // 终局排除语义不变
     const all = store.loadAll()
-    expect(all.legacySettledIds).toEqual(['legacy-1'])
     expect(all.records.map((r) => r.id)).toEqual(['legacy-1']) // 终局不删 record（重放以会话记录裁决）
   })
 
@@ -292,7 +290,6 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
     expect(all.records.map((r) => r.id).sort()).toEqual(['r-live', 'r-ok', 'r-term'])
     expect(all.okIds).toEqual(['r-ok'])
     expect(all.corruptLines).toBe(0)
-    expect(all.legacySettledIds).toEqual([])
   })
 
   it('跨实例重载：ok 行与 corruptLines 计数随文件恢复（重启语义）', () => {
@@ -316,7 +313,7 @@ describe('DiskDeliveryStore — 旧布局只读兼容层（B 档目录改名 del
     return createDiskDeliveryStore({ fs, dir: DIR, file: FILE, legacyFile: LEGACY_FILE })
   }
 
-  it('旧文件记录与终局行参与折叠（旧 ack 行仍标 legacy）', () => {
+  it('旧文件记录与终局行参与折叠（旧 ack 行进终局集）', () => {
     const fs = memFs()
     fsAppendRawAt(fs, LEGACY_FILE, recordLineRaw('legacy-record'))
     fsAppendRawAt(fs, LEGACY_FILE, '{"t":"ack","id":"legacy-record","at":5}\n')
@@ -327,7 +324,6 @@ describe('DiskDeliveryStore — 旧布局只读兼容层（B 档目录改名 del
     expect(store.loadUndelivered().map((r) => r.id)).toEqual(['legacy-live'])
     const all = store.loadAll()
     expect(all.records.map((r) => r.id).sort()).toEqual(['legacy-live', 'legacy-record'])
-    expect(all.legacySettledIds).toEqual(['legacy-record'])
   })
 
   it('同 id 以当前目录后写为准（旧文件先折叠、当前文件后覆盖）', () => {

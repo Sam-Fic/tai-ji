@@ -94,8 +94,6 @@ export function setupFakeTimersSilencedWarn(): void {
 export class MemoryDeliveryStore implements DeliveryStore {
   readonly undelivered = new Map<string, DeliveryStoreRecord>()
   readonly terminals = new Set<string>()
-  /** 旧 ack 行折叠标记（内存假实现无行型，ack() 记入供 legacy 断言；与磁盘实现语义对齐）。 */
-  readonly legacySettled = new Set<string>()
   readonly okIds = new Set<string>()
   /** 方法调用计数（时序 / 三级顺序断言用）。 */
   readonly calls = { persist: 0, ack: 0, discard: 0, loadUndelivered: 0, loadTerminalIds: 0, hasTerminal: 0, loadAll: 0, markOk: 0 }
@@ -140,14 +138,12 @@ export class MemoryDeliveryStore implements DeliveryStore {
     records: readonly DeliveryStoreRecord[]
     okIds: readonly string[]
     corruptLines: number
-    legacySettledIds: readonly string[]
   } {
     this.calls.loadAll++
     return {
       records: [...this.undelivered.values()],
       okIds: [...this.okIds],
       corruptLines: 0,
-      legacySettledIds: [...this.legacySettled],
     }
   }
 

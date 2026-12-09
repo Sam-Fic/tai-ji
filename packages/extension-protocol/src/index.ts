@@ -186,6 +186,7 @@ export type {
   SessionManagerDeleteParams,
   SessionManagerArchiveParams,
   SessionManagerWatchParams,
+  SessionManagerManageParams,
   SessionManagerCreateResult,
   SessionManagerSendResult,
   SessionManagerHistoryResult,
@@ -210,6 +211,7 @@ export {
   isSessionManagerArchiveParams,
   isSessionManagerNotifyId,
   isSessionManagerWatchParams,
+  isSessionManagerManageParams,
   isSessionManagerWatchRespondPayload,
 } from './extensions/session-manager/types'
 export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/session-manager/marker'

@@ -29,6 +29,7 @@
     "src/subagents-events.ts",
     "src/workflow-events.ts",
     "src/workflow-notify.ts",
+    "src/delivery-records-count.ts",
     "src/host/",
     "src/injectors/",
     "src/interface/",
@@ -70,6 +71,7 @@
     "@zhushanwen/pi-extension-logger": "workspace:*",
     "@zhushanwen/pi-llm-shared": "workspace:*",
     "@zhushanwen/pi-subagent-cli": "workspace:*",
+    "@zhushanwen/session-delivery": "workspace:*",
     "@zhushanwen/subagent-core": "workspace:*",
     "@zhushanwen/zcode-subagent-cli": "workspace:*"
   },
