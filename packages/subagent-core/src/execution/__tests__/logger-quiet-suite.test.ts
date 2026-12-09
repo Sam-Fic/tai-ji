@@ -6377,28 +6377,22 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
     for (const d of mf1Dirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("同 record 轮在途连续两条 message → 第二条入队不打断单飞（构造性单写者），轮终 drain 聚合派发", async () => {
+  it("同 record 轮在途第二条 message → 忙时拒绝（不 abort、不二次派发；单写者构造性保持）", async () => {
     // 第一条：派发新轮（run 挂起不 resolve——模拟在途轮）
     await expect(service.chatActions.deliverChatMessage(record, "first msg")).resolves.toBeUndefined();
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
 
-    // 第二条：run 在途 → [H1 U2 / D2 打断语义] abort 在途轮 signal + 入队（不打断单飞、
-    // 不二次派发——修复前双 kickOff 双写 session 的检查由 Continuation 单飞构造性承接）
-    await expect(service.chatActions.deliverChatMessage(record, "second msg")).resolves.toBeUndefined();
+    // 第二条：在途执行 → v13.1 D1 忙时拒绝（内存队列已删；不打断在跑执行、不二次派发）
+    await expect(service.chatActions.deliverChatMessage(record, "second msg")).rejects.toThrow(
+      /busy with an in-flight execution/,
+    );
     expect(fake.runs.length).toBe(1);
-    const continuation = (
-      // [2026-09-13 design-code-sync 接线] continuations 队列已迁 ChatRounds 聚合——
-      // 读取路径改经聚合实例（断言对象与强度不变）。
-      service as unknown as {
-        chatRounds: { continuations: Map<string, { pendingCount: number }> };
-      }
-    ).chatRounds.continuations.get(record.id);
-    expect(continuation?.pendingCount).toBe(1);
+    expect(fake.runs[0]!.ctx.signal?.aborted ?? false).toBe(false);
 
-    // 轮终（应答收敛）→ drain → 队列消息派发为下一轮（单写者前置满足）
+    // 在途轮正常收敛（无队列可 drain → 无后续派发）
     fake.runs[0]!.settle({ content: "done" });
-    await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
-    expect(fake.runs[1]!.task.prompt).toBe("second msg");
+    await vi.waitFor(() => expect(record.status).toBe("idle"), { interval: 1 });
+    expect(fake.runs.length).toBe(1);
   });
 
   it("检查是 record 级：A 在途轮不拦截 B 的 message", async () => {

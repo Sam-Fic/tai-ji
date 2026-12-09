@@ -599,6 +599,34 @@ export class SessionMessageHandler {
       // completion-watch 债权收尾不经本 handler：归档 teardown 发 'archive' 死亡处置登记，
       // 组合根对该值统一 speakSessionDeath(sid, 'exit')——与 agent 工具 archive_session
       // 入口同判（archive-watch-settlement-gap 条目 28）。
+      //
+      // [v13.1 D1] close 分流统一入口（与 subagent-core close 同一决策表）：registry 装配时
+      // 经 closeTarget（忙时拒绝 / force abort+归档 / pending 上报）；缺席（退化装配）回落
+      // 直接归档。忙时拒绝在 wire 上仍按归档域既有错误码呈现（GUI 生成中本就禁用归档，
+      // 该分支只覆盖 RPC 绕过/竞态的防御面）。
+      const registry = this.ctx.deliveryRegistry
+      if (registry) {
+        const outcome = await registry.closeTarget(sessionId, { force: msg.payload.force === true })
+        if (!outcome.closed) {
+          return this.ctx.sendError(
+            ws,
+            'archive_generating',
+            `会话正在生成中，无法归档 (sessionId=${sessionId})。${outcome.hint ?? 'retry after the execution settles, or pass force:true.'}`,
+            msg.id,
+            { sessionId },
+          )
+        }
+        if (outcome.pending !== undefined && outcome.pending > 0) {
+          // 设计「归档时仍有未结清投递」可见上报：承诺不自动取消，恢复会话后由用户重发。
+          console.warn(
+            `[runtime] session.archive: ${outcome.pending} unsettled delivery promise(s) kept as-is, sid=${sessionId}`,
+          )
+        }
+        return this.ctx.reply(ws, msg.id, 'session.archive', {
+          sessionId,
+          ...(outcome.pending !== undefined ? { pending: outcome.pending } : {}),
+        })
+      }
       const result = await archive.archive(sessionId)
       return this.ctx.reply(ws, msg.id, 'session.archive', { sessionId: result.sessionId })
     } catch (e) {

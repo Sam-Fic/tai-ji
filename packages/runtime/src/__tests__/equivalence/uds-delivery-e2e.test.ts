@@ -15,6 +15,10 @@
  * - UDS-T5 目标未挂载：pi 未起时重放 → 跳过、不抛错、不改状态（无 ok、无投递）
  * - UDS-T7 补投不打断在途执行：目标 streaming 中重放 → 该执行正常收尾（stopReason 非
  *   aborted、正文完整送达）→ 补投消息并入下一批（会话记录新 user 条目）
+ * - UDS-D1a force close（abort+归档+pending:N；承诺不取消；重放跳过上报）
+ * - UDS-D1b 忙时 close{force:false} 拒绝（仍运行、零副作用）
+ * - UDS-D1c 无在途执行时 close 立即归档
+ * - UDS-D1d close 不清队列（承诺 queued 集合原样保留、无丢弃回执）
  * - UDS-D7 env 核实（非改动项）：子进程 env 的 PI_SUBAGENT_TASK ≤ 2000 字符 + 截断标记、
  *   id/agent/depth 为独立键；全文以子会话首条 user 消息为准（真 pi 会话文件）
  *
@@ -146,6 +150,12 @@ function makePiRegistry(opts: {
   sessionId: string
   store?: DeliveryStore
   cwd: string
+  /** [v13.1 D1] 归档执行体注入（生产 = 组合根 archiveService.archive）。 */
+  archiveTarget?: (sessionId: string) => Promise<void>
+  /** [v13.1 D1a] 目标已归档判定（重放跳过 + 未结清上报）。 */
+  isSessionArchived?: (sessionId: string) => boolean
+  /** [v13.1 D1a] 用户可见上报捕获（生产 = messageBus；缺省 null）。 */
+  messageBus?: { publish(sessionId: string, message: unknown): void }
 }) {
   const view = makeView(opts.sessionId, opts.cwd)
   const settledCbs: Array<(sid: string) => void> = []
@@ -190,6 +200,10 @@ function makePiRegistry(opts: {
             const resp = await opts.fx.sendCommand('clear_queue', {}, STEP_TIMEOUT_MS)
             return (resp.data as { steering?: string[]; followUp?: string[] }) ?? { steering: [], followUp: [] }
           },
+          abort: async () => {
+            const resp = await opts.fx.sendCommand('abort', {}, STEP_TIMEOUT_MS)
+            expect(resp.success, `pi abort 应受理成功：${JSON.stringify(resp)}`).toBe(true)
+          },
           onEvent: (cb: (event: unknown) => void) => {
             clientEventSubs.add(cb)
             return () => {
@@ -203,8 +217,10 @@ function makePiRegistry(opts: {
         return () => {}
       },
       recordWorkspace: () => {},
-      getMessageBus: () => null,
+      getMessageBus: () => (opts.messageBus ?? null) as never,
       ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store! } : {}),
+      ...(opts.archiveTarget !== undefined ? { archiveTarget: opts.archiveTarget } : {}),
+      ...(opts.isSessionArchived !== undefined ? { isSessionArchived: opts.isSessionArchived } : {}),
     },
     { inject: async (_client: unknown, text: string) => ({ text, notices: [] }) } as unknown as never,
   )
@@ -517,6 +533,246 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
       } finally {
         delete process.env.TAIJI_FAUX_TPS
+        h?.dispose()
+        await fx?.dispose().catch(() => {})
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+    })
+
+    it('UDS-D1a force close：在跑时 close{force:true} + 1 条 queued 承诺 → abort+归档+{closed:true,pending:1}；承诺不取消；重放跳过并上报未结清', { timeout: 180_000 }, async () => {
+      console.log('UDS-D1a RAN')
+      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1a-'))
+      const MARK = 'UDS-D1a-PROBE'
+      const DELIVERY_ID = 'u-d1a00001-0000-4000-8000-000000000001'
+      const LONG_TASK = Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n')
+      let fx: PiFixture | undefined
+      let h: ReturnType<typeof makePiRegistry> | undefined
+      try {
+        process.env.TAIJI_FAUX_TPS = '20'
+        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
+        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
+        const { store, file } = makeStore(dataRoot, 'd1a')
+        // journal 1 条 queued：承诺已落盘、未派发（受理后崩/排队的持久形态）
+        store.persist({
+          id: DELIVERY_ID,
+          lane: 'direct',
+          payload: { kind: 'text', content: `${MARK}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
+          intent: 'after-run',
+          recordedAt: Date.now(),
+          receiptAnchor: 'marker',
+        })
+        const archived: string[] = []
+        const reports: Array<{ sessionId: string; message: unknown }> = []
+        h = makePiRegistry({
+          fx,
+          sessionId,
+          store,
+          cwd: fx.sessionDir,
+          archiveTarget: async (sid) => {
+            archived.push(sid)
+          },
+          isSessionArchived: (sid) => archived.includes(sid),
+          messageBus: { publish: (sid, message) => reports.push({ sessionId: sid, message }) },
+        })
+
+        // 在跑：长任务（faux 层流控制造 streaming 窗口）
+        applySessionOccupancyTransition(h.view, null, 'dispatching')
+        const sendResp = await fx.sendCommand('prompt', { message: 'Count from 1 to 60, one number per line. Do not use any tools.' })
+        expect(sendResp.success).toBe(true)
+        await fx.waitForEvent((e) => e.type === 'message_start' && e.message?.role === 'assistant', {
+          timeoutMs: STEP_TIMEOUT_MS,
+        })
+        expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming, '在跑前提').toBe(true)
+
+        // close{force:true}：abort 当前执行（等 settled 边沿）→ 归档 → 回执 pending:N
+        const outcome = await h.registry.closeTarget(sessionId, { force: true })
+        expect(outcome).toEqual({ closed: true, pending: 1 })
+        expect(archived).toEqual([sessionId])
+        // 当前执行被 abort（真实 pi：assistant 消息体 stopReason=aborted）
+        const abortedEnd = await fx.waitForEvent(
+          (e) =>
+            e.type === 'message_end' &&
+            e.message?.role === 'assistant' &&
+            (e.message as { stopReason?: string }).stopReason === 'aborted',
+          { timeoutMs: STEP_TIMEOUT_MS },
+        )
+        expect(abortedEnd.type).toBe('message_end')
+
+        // 承诺不被标记取消：磁盘行零改动（无 discard / settled / ok；record 仍在）
+        const afterClose = readStoreLines(file)
+        expect(afterClose.filter((l) => l.t === 'record')).toHaveLength(1)
+        expect(afterClose.some((l) => l.t === 'discard')).toBe(false)
+        expect(afterClose.some((l) => l.t === 'settled' || l.t === 'ack')).toBe(false)
+        expect(afterClose.some((l) => l.t === 'ok')).toBe(false)
+
+        // 再次重放：目标已归档 → 跳过 + 上报「N 条未结清」；不往已归档会话投递
+        await h.registry.replayDeliveries(sessionId)
+        expect(await countUserEntriesContaining(fx, MARK)).toBe(0)
+        const unsettled = reports
+          .map((r) => String((r.message as { payload?: { message?: unknown } }).payload?.message ?? ''))
+          .find((m) => m.includes('未结清'))
+        expect(unsettled, `reports=${JSON.stringify(reports)}`).toBeTruthy()
+        expect(unsettled).toContain('1 条投递未结清')
+        expect(unsettled).toContain('未自动取消')
+        // 重放零改动（不写 ok / 不取消承诺）
+        const afterReplay = readStoreLines(file)
+        expect(afterReplay.filter((l) => l.t === 'record')).toHaveLength(1)
+        expect(afterReplay.some((l) => l.t === 'ok' || l.t === 'discard')).toBe(false)
+      } finally {
+        delete process.env.TAIJI_FAUX_TPS
+        h?.dispose()
+        await fx?.dispose().catch(() => {})
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+    })
+
+    it('UDS-D1b 忙时不撒谎：close{force:false} → {closed:false,running:true,hint}；仍运行、零副作用', { timeout: 180_000 }, async () => {
+      console.log('UDS-D1b RAN')
+      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1b-'))
+      const MARK = 'UDS-D1b-PROBE'
+      const DELIVERY_ID = 'u-d1b00002-0000-4000-8000-000000000002'
+      const LONG_TASK = Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n')
+      let fx: PiFixture | undefined
+      let h: ReturnType<typeof makePiRegistry> | undefined
+      try {
+        process.env.TAIJI_FAUX_TPS = '20'
+        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
+        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
+        const { store, file } = makeStore(dataRoot, 'd1b')
+        store.persist({
+          id: DELIVERY_ID,
+          lane: 'direct',
+          payload: { kind: 'text', content: `${MARK}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
+          intent: 'after-run',
+          recordedAt: Date.now(),
+          receiptAnchor: 'marker',
+        })
+        const archived: string[] = []
+        const reports: Array<{ sessionId: string; message: unknown }> = []
+        h = makePiRegistry({
+          fx,
+          sessionId,
+          store,
+          cwd: fx.sessionDir,
+          archiveTarget: async (sid) => {
+            archived.push(sid)
+          },
+          messageBus: { publish: (sid, message) => reports.push({ sessionId: sid, message }) },
+        })
+
+        applySessionOccupancyTransition(h.view, null, 'dispatching')
+        await fx.sendCommand('prompt', { message: 'Count from 1 to 60, one number per line. Do not use any tools.' })
+        await fx.waitForEvent((e) => e.type === 'message_start' && e.message?.role === 'assistant', {
+          timeoutMs: STEP_TIMEOUT_MS,
+        })
+
+        const before = readStoreLines(file)
+        const outcome = await h.registry.closeTarget(sessionId, { force: false })
+
+        expect(outcome).toEqual({
+          closed: false,
+          running: true,
+          hint: 'wait for execution to settle, or force:true',
+        })
+        // 零副作用：不归档、不 abort（仍 streaming）、投递记录零改动、零上报
+        expect(archived).toEqual([])
+        expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming, '仍应运行').toBe(true)
+        expect(readStoreLines(file)).toEqual(before)
+        expect(reports).toEqual([])
+
+        // 在跑执行未被中断：长任务正常收尾（stopReason 非 aborted）
+        const end = await fx.waitForEvent(
+          (e) => e.type === 'message_end' && e.message?.role === 'assistant' && contentToText(e.message?.content).includes('60'),
+          { timeoutMs: STEP_TIMEOUT_MS },
+        )
+        expect((end.message as { stopReason?: string } | undefined)?.stopReason ?? 'stop').not.toBe('aborted')
+      } finally {
+        delete process.env.TAIJI_FAUX_TPS
+        h?.dispose()
+        await fx?.dispose().catch(() => {})
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+    })
+
+    it('UDS-D1c 无在途执行时 close → 立即归档（不挂起、不 abort）', { timeout: 120_000 }, async () => {
+      console.log('UDS-D1c RAN')
+      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1c-'))
+      let fx: PiFixture | undefined
+      let h: ReturnType<typeof makePiRegistry> | undefined
+      try {
+        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-D1C' }] })
+        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
+        const { store } = makeStore(dataRoot, 'd1c')
+        const archived: string[] = []
+        h = makePiRegistry({
+          fx,
+          sessionId,
+          store,
+          cwd: fx.sessionDir,
+          archiveTarget: async (sid) => {
+            archived.push(sid)
+          },
+        })
+
+        // 无在途执行（occupancy 缺省 = idle；get_state 非 streaming）
+        expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming ?? false).toBe(false)
+        const outcome = await h.registry.closeTarget(sessionId, { force: false })
+
+        expect(outcome).toEqual({ closed: true, pending: 0 })
+        expect(archived).toEqual([sessionId])
+      } finally {
+        h?.dispose()
+        await fx?.dispose().catch(() => {})
+        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+    })
+
+    it('UDS-D1d close 不清队列：承诺 queued 集合非空时 close{force:false} → 内容不变、无丢弃回执', { timeout: 120_000 }, async () => {
+      console.log('UDS-D1d RAN')
+      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1d-'))
+      const IDS = ['u-d1d00003-0000-4000-8000-000000000003', 'u-d1d00004-0000-4000-8000-000000000004']
+      let fx: PiFixture | undefined
+      let h: ReturnType<typeof makePiRegistry> | undefined
+      try {
+        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-D1D' }] })
+        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
+        const { store, file } = makeStore(dataRoot, 'd1d')
+        for (const id of IDS) {
+          store.persist({
+            id,
+            lane: 'direct',
+            payload: { kind: 'text', content: `UDS-D1d-PROBE-${id.slice(-4)}\n<!--taiji:msg:${id.replace(/^u-/, '')}-->` },
+            intent: 'after-run',
+            recordedAt: Date.now(),
+            receiptAnchor: 'marker',
+          })
+        }
+        const archived: string[] = []
+        const reports: Array<{ sessionId: string; message: unknown }> = []
+        h = makePiRegistry({
+          fx,
+          sessionId,
+          store,
+          cwd: fx.sessionDir,
+          archiveTarget: async (sid) => {
+            archived.push(sid)
+          },
+          messageBus: { publish: (sid, message) => reports.push({ sessionId: sid, message }) },
+        })
+
+        const before = readStoreLines(file)
+        const outcome = await h.registry.closeTarget(sessionId, { force: false })
+
+        expect(outcome).toEqual({ closed: true, pending: 2 })
+        expect(archived).toEqual([sessionId])
+        // 队列内容不变：两条 record 原样在场；无 discard / settled / ok（承诺未被取消）
+        const after = readStoreLines(file)
+        expect(after.filter((l) => l.t === 'record')).toHaveLength(2)
+        expect(after.map((l) => (l.r as { id?: string })?.id)).toEqual(before.map((l) => (l.r as { id?: string })?.id))
+        expect(after.some((l) => l.t === 'discard' || l.t === 'settled' || l.t === 'ack' || l.t === 'ok')).toBe(false)
+        // 不产生丢弃回执（无 message.error 上报）
+        expect(reports).toEqual([])
+      } finally {
         h?.dispose()
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

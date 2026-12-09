@@ -369,11 +369,22 @@ export const ARCHIVE_ERROR_CODE_COVERAGE_LOCK: [_ArchiveErrorCodeCoversAll] = [t
 /** session.archive 请求（D5 同步段：搬移 + 簿记骨架，目标百毫秒级——rename 同盘零拷贝 + 名称尾读）。 */
 export interface SessionArchiveRequest { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
   sessionId: string
+  /**
+   * [v13.1 D1] 强制关闭：true = 目标有在途执行时先 abort 再归档（在跑工作丢失）。
+   * 缺省/ false = 有在途执行即忙时拒绝（零副作用）——GUI 侧栏归档只在空闲时启用，
+   * 不传本字段。
+   */
+  force?: boolean
 }
 
 /** session.archive reply（成功 ack；归档角标刷新走 config.sessions 广播帧携带的 archiveCount）。 */
 export interface SessionArchiveReply { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
   sessionId: string
+  /**
+   * [v13.1 D1a] 归档时该目标仍未结清的投递承诺数（未自动取消；恢复会话后由用户重发）。
+   * 0 / 缺席 = 无未结清承诺。
+   */
+  pending?: number
 }
 
 /** session.unarchive 请求（解压回原路径，原 project 分组随旁挂自动还原）。 */

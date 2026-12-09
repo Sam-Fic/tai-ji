@@ -959,7 +959,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 // ============================================================
 // closeHandler
 // ============================================================
-describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", () => {
+describe("⛔4 closeHandler（v13.1 D1 close 四行回执：忙时拒绝 / 归档 / pending）", () => {
 
   beforeAll(() => {
     vi.useFakeTimers({ now: FROZEN_NOW });
@@ -976,13 +976,13 @@ describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", ()
 
   it("force:true / 缺省 false → closeSubagent(record, force) 透传 + closed:true", async () => {
     const record = makeExecRecord({ id: "bg-1" });
-    const closeForce = vi.fn(async () => {});
+    const closeForce = vi.fn(async () => ({ closed: true as const }));
     const r1 = await closeHandler(
       makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeForce }),
       { subagentId: "bg-1", force: true },
     );
     expect(r1).toEqual({ kind: "close", subagentId: "bg-1", response: { closed: true } });
-    const closeGrace = vi.fn(async () => {});
+    const closeGrace = vi.fn(async () => ({ closed: true as const }));
     const r2 = await closeHandler(
       makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeGrace }),
       { subagentId: "bg-1" },
@@ -990,6 +990,34 @@ describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", ()
     expect(r2).toEqual({ kind: "close", subagentId: "bg-1", response: { closed: true } });
     expect(closeForce).toHaveBeenCalledWith(record, true);
     expect(closeGrace).toHaveBeenCalledWith(record, false);
+  });
+
+  it("D1b 忙时拒绝臂：closeSubagent 回 closed:false → 回执 {closed:false, running:true, hint}", async () => {
+    const record = makeExecRecord({ id: "bg-busy" });
+    const closeBusy = vi.fn(async () => ({
+      closed: false as const,
+      running: true as const,
+      hint: "wait for execution to settle, or force:true",
+    }));
+    const r = await closeHandler(
+      makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeBusy }),
+      { subagentId: "bg-busy" },
+    );
+    expect(r).toEqual({
+      kind: "close",
+      subagentId: "bg-busy",
+      response: { closed: false, running: true, hint: "wait for execution to settle, or force:true" },
+    });
+  });
+
+  it("D1a 回执：closed:true 携带 pending:N（未结清投递承诺数）", async () => {
+    const record = makeExecRecord({ id: "bg-pending" });
+    const closePending = vi.fn(async () => ({ closed: true as const, pending: 1 }));
+    const r = await closeHandler(
+      makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closePending }),
+      { subagentId: "bg-pending", force: true },
+    );
+    expect(r).toEqual({ kind: "close", subagentId: "bg-pending", response: { closed: true, pending: 1 } });
   });
 });
 

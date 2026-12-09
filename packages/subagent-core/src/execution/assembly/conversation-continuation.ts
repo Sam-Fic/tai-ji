@@ -8,7 +8,8 @@
 //   - onMessage：D4 状态迁移表的 message 行（终态分流 / 在途轮打断入队 / 轮间直派）；
 //   - dispatchRound：每轮派发（stale-child 兜底 → 载荷组装检查 → 泛化派发主干）；
 //   - onRunSettled：run 应答回调（resolve 时点 = agent_settled，D7）——终态检查整体
-//     early-return → settle 段交棒 → 成功/失败轮末分流（D7）→ drain 队列。
+//     early-return → settle 段交棒 → 成功/失败轮末分流（D7）。（v13.1 D1：内存队列
+//     与 drain 已删——在途期间到达的实时消息由 onMessage 显式拒绝。）
 //
 // 红线（单写者不变量，两级声明）的实现归属：
 //   - cancel/正常路径 = 构造性保证：本类单飞——abort 收敛（进程退出 = run 应答收敛）
@@ -131,7 +132,7 @@ export interface ContinuationRoundHandlers {
   onSettled(outcome: AgentOutcome): void;
   /** run reject（prepare 期失败——进程创建前；转失败轮末分流）。 */
   onRejected(err: unknown): void;
-  /** acquire 排队窗被打断/取消（无 run 产生）：不终态化、不通知，直接 drain。 */
+  /** acquire 排队窗被打断/取消（无 run 产生）：不终态化、不通知。 */
   onAbandoned(): void;
 }
 
@@ -188,12 +189,6 @@ export interface ContinuationHost {
    *  [U6/D4] stopReason 清点随轮始清点族扩字段）。 */
   markRoundStarted(record: ExecutionRecord): void;
   /**
-   * [U5 / §3.2.5 顺序约束] closeAfterRound 挂起标志的归档消费点（chat 域）：收尾轮
-   * 通知送达（route/notify 已过 gate 并写账）之后调用——归档即 gate ①静默，提前
-   * 调用会吞掉收尾轮通知。
-   */
-  archiveAfterClosingRound(record: ExecutionRecord): Promise<void>;
-  /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
    */
@@ -223,25 +218,13 @@ export class ConversationContinuation {
   /** 在途轮打断通道（D2：abort 轮 signal，非 record 级 cancel——cancelBackground 会
    *  终态化销毁 record，不可用于打断）。 */
   private activeController: AbortController | undefined;
-  /**
-   * 在途轮打断窗内到达的实时消息（abort 收敛后 drain 聚合为一轮输入）。
-   *
-   * [v13.1 D3 边界声明 —— 两个通道的分工，不得混为一谈]
-   * - **实时通道**（本字段）：`subagent_message` 打到正在跑的会话 = 打断语义（U5 D2：
-   *   abort 在途轮 signal，record 不终态化），消息在本进程内暂存到该轮 settle 后聚合重派。
-   *   它**不承担送达保证**（进程崩溃即丢失）——这一侧行为维持 pi 现状，本轮不改。
-   * - **补投通道**：送达保证归投递承诺集（`delivery-records/` 的 queued 记录 + 重放以
-   *   会话记录裁决）。补投从不走本字段：重放经宿主派发链（deliverCustomOne/deliverOne）
-   *   直接出站，入队不 abort。
-   *
-   * 设计 D3 的「删除 ContinuationQueue（排队 = 投递承诺 queued 集合）」要求把实时通道也
-   * 接到承诺集上，而该承诺集在**父 agent 进程内的投递内核**里尚不存在（session-delivery
-   * 只有 runtime 侧实例）；同时 pi 引擎对 subagent 通道的 steer 能力声明为 unsupported
-   * （capability-gate.ts）——删本字段而无承诺集承接 = 断连/缩短窗口内用户消息静默丢失
-   * （违反 G1）。故删除动作随波 3 D1（close 忙拒 → 不再需要排队语义）与投递承诺集接线
-   * 同批执行；本字段在此之前只作为「abort 与 settle 之间的载体」存在。
-   */
-  private readonly queue: string[] = [];
+  // [v13.1 D1] 内存续聊队列已删除（设计裁决：排队 = 投递承诺 queued 集合（持久））。
+  // 该通道（父 agent 进程内 `subagent_message`）目前**没有**持久承诺集承接：
+  // `packages/session-delivery` 仅 runtime / delivery-port 消费，subagent-core 受
+  // D9 依赖闭包红线禁 import；pi 引擎对该通道的 steer 声明为 unsupported
+  // （capability-gate.ts），无插播通道。因此在本通道接入承诺集之前，在途执行期间
+  // 到达的实时消息一律**显式拒绝**（onMessage），不静默丢弃、不 abort 在跑执行。
+
   /** [U4 / §3.2.3] reopen 降级摘要（reviveOrThrow 翻边前检测锚失效时构造，派发检查
    *  消费后即清——单飞检查下无并发消费）。非空 = 本轮按 reopen 降级派发。 */
   private pendingReopenSummary: string | undefined;
@@ -258,11 +241,6 @@ export class ConversationContinuation {
 
   get hasActiveRound(): boolean {
     return this.activeRunId !== undefined;
-  }
-
-  /** 待发队列长度（诊断/测试）。 */
-  get pendingCount(): number {
-    return this.queue.length;
   }
 
   // ── 首轮派发（start，§3.5 终态数据流入口）──────────
@@ -285,8 +263,8 @@ export class ConversationContinuation {
    * [U4 / §3.2.2 事件表] 两态分流：
    *   - idle → reviveOrThrow（万物可续：升级 gate + tryEnterRunning 翻边；锚失效
    *     在派发检查走 reopen 降级；archived → 隐含寻回）；
-   *   - running（有在途轮）→ D2 打断：abort 在途轮 signal（record 不终态化）+
-   *     入队，abort 收敛后 drain；
+   *   - running（有在途轮）→ **忙时拒绝**（v13.1 D1：内存队列已删、pi steer 对本
+   *     通道 unsupported——不 abort、不静默丢弃，父 agent 等本轮落定后重发）；
    *   - running（轮间 idle）→ 直接派发新轮。
    *
    * @throws Error 升级 gate 拒绝 / reopen CAS 竞态（同步拒绝，文案即指引）。
@@ -299,14 +277,14 @@ export class ConversationContinuation {
       this.reviveOrThrow();
     }
     if (this.activeRunId !== undefined) {
-      // D2 打断语义：消息即时生效，永不「忙」拒绝。占位窗（activeController 未建）
-      // 到达的消息仅入队——派发完成后轮终 drain 承接。
-      // [U5] 在途轮存在 = 用户继续对话——close 优雅收尾挂起作废（closeAfterRound
-      // 是「这轮结束后收起」的意愿，新 message 表达了相反意愿）。
-      record.closeAfterRound = undefined;
-      this.activeController?.abort();
-      this.queue.push(text);
-      return;
+      // [v13.1 D1] 在途执行 → **忙时拒绝**（不 abort、不入内存队列、不静默丢弃）。
+      // pi 引擎对本通道 steer = unsupported（无插播通道），内存队列随 D1 删除后无
+      // 第二去处；拒绝文案即恢复动作（父 agent 等本轮落定后重发）。
+      throw new Error(
+        `subagent ${record.id} is busy with an in-flight execution — the message was not queued ` +
+          `and nothing was lost. Recovery: wait for the current execution to settle, ` +
+          `then send action:'message' again (or use action:'close' + a new subagent if the round is stuck).`,
+      );
     }
     this.dispatchRoundGuarded([text], false);
   }
@@ -314,9 +292,9 @@ export class ConversationContinuation {
   // ── [U5] 立即打断面（cancel / 编排性关闭的 Continuation 侧触发）────────────
 
   /**
-   * abort 在途轮 + 清空队列 + **废弃轮身份**（[U5] 消费方变化：原 close 行专用——
-   * close 改优雅收尾后现消费方 = cancelBackground / disposeAllRecords 的立即打断
-   * 路径）。record 的 settle/归档由调用方编排（store 意图原语），本方法只做轮级打断。
+   * abort 在途轮 + **废弃轮身份**（[v13.1 D1] 队列已删除，本方法只管轮级打断；
+   * 消费方 = cancelBackground / disposeAllRecords 的立即打断路径）。record 的
+   * settle/归档由调用方编排（store 意图原语），本方法只做轮级打断。
    *
    * [S1 P1 修复] 轮身份废弃是 cancel 语义的必要组成：取消轮的 run 应答要等引擎
    * 停轮收敛（pi SIGTERM → trap-flush → 退出实测可达 15s）才返回——本方法返回时
@@ -327,19 +305,9 @@ export class ConversationContinuation {
    * 丢弃，message 直接派发新轮。D2 打断（onMessage 的在途轮打断）不入此列——那是
    * 轮仍活跃的续聊打断，activeRunId 保留至该轮自然收敛。
    */
-  abortAndClearQueue(): void {
+  abortActiveRound(): void {
     this.activeController?.abort();
-    this.queue.length = 0;
     this.clearActiveRound();
-  }
-
-  /**
-   * 仅清空队列（不打断在途轮）——[U5] close 优雅收尾的排队消息处置：close 意愿
-   * 优先于排队消息（「这件事告一段落」——close 前打断入队的消息随收起作废，在途轮
-   * 照常跑完）。与 {@link abortAndClearQueue} 的差异 = 不 abort activeController。
-   */
-  clearQueue(): void {
-    this.queue.length = 0;
   }
 
   // ── run 应答回调（resolve = agent_settled，D7）────────────────────
@@ -361,7 +329,6 @@ export class ConversationContinuation {
   onRunSettled(outcome: AgentOutcome): void {
     this.clearActiveRound();
     if (this.record.status !== "running") {
-      this.queue.length = 0;
       return;
     }
     if (outcome.error !== undefined) {
@@ -384,11 +351,9 @@ export class ConversationContinuation {
     voidRoundFinalChain(this.settleRoundFailed(toErrorMessage(err)), "settleRoundFailed (onRoundRejected)");
   }
 
-  /** acquire 被打断/排队窗取消（无 run 产生）：不终态化、不通知，直接 drain。 */
+  /** acquire 被打断/排队窗取消（无 run 产生）：不终态化、不通知（无后续派发）。 */
   onRoundAbandoned(): void {
     this.clearActiveRound();
-    if (this.record.status !== "running") return;
-    this.drain();
   }
 
   // ── 派发（§3.4 dispatchRound）────────────────────────────────────
@@ -489,7 +454,6 @@ export class ConversationContinuation {
     if (record.status !== "running") {
       // 兜底窗内 close/cancel 抢先收尾 → 本轮作废（终态检查同构语义）。
       this.clearActiveRound();
-      this.queue.length = 0;
       return;
     }
     // ①' [U5 / §3.2.5 worktree 续聊重建] 绑定丢失（跨重启 / 归档后 worktreeHandle
@@ -513,7 +477,6 @@ export class ConversationContinuation {
     // 由结构本身保证）；处置与 :460 的终态门逐字同形。
     if (record.status !== "running") {
       this.clearActiveRound();
-      this.queue.length = 0;
       return;
     }
 
@@ -705,7 +668,7 @@ export class ConversationContinuation {
   // ── 轮末分流（D7）────────────────────────────────────────────────
 
   /** 成功分支：轮终簿记（success）→ notifyGate 三元组门 → route（次序：route 晚于簿记）
-   *  → closeAfterRound 归档消费（[U5] 顺序约束：通知送达后才归档）。 */
+   *  （v13.1 D1：closeAfterRound 归档消费已删——close 改忙时拒绝，无收尾轮归档）。 */
   private async settleRoundSuccess(outcome: AgentOutcome): Promise<void> {
     const record = this.record;
     await this.host.finalizeRoundOutcome(record, {
@@ -717,19 +680,12 @@ export class ConversationContinuation {
       // 分支）由此可达。
       ...settlementFactsOf(outcome),
     });
-    // 成功通知：「门 → 直发」双闸（[U5] gate 三元组：①归档静默/②放弃轮标记阻断/
-    // ③收尾轮豁免 = 构造性——closeAfterRound 归档挂在本通知之后，settle 时点
-    // intent 尚未翻转；正文权威 = record.result = 本轮 content）。
+    // 成功通知：「门 → 直发」双闸（[v13.1 D1] closeAfterRound 挂起机制已删——
+    // 归档只发生在 close 的立即路径（idle / 无在途执行 / force），本通知与归档无
+    // 时序耦合；正文权威 = record.result = 本轮 content）。
     if (notifyGateAllowsDelivery(record)) {
       this.host.notifyComplete(record);
-      // [U5 / §3.2.5 close 顺序约束] 收尾轮通知送达后归档（closeAfterRound 挂起消费，
-      // chat 域挂点）。归档后 drain：record 已 archived（intent 翻转，占用位 idle
-      // 化由后续流程承接）——drain 的 status 检查决定排队消息去留。
-      if (record.closeAfterRound === true) {
-        await this.host.archiveAfterClosingRound(record);
-      }
     }
-    this.drain();
   }
 
   /**
@@ -753,7 +709,6 @@ export class ConversationContinuation {
       ...(facts ?? {}),
     });
     if (!notifyGateAllowsDelivery(record)) {
-      this.drain();
       return;
     }
     // [subagent-observability §3.3.7①] 失败轮应答 = 轮应答五分支通道：载荷带
@@ -781,85 +736,6 @@ export class ConversationContinuation {
       ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     };
     this.host.notifyRecord(notify);
-    // [U5 / §3.2.5 close 顺序约束] 失败收尾轮通知送达后归档（closeAfterRound 挂起
-    // 消费——优雅 close 后轮失败，失败通知必须先送达，归档静默只作用于其后的回注）。
-    if (record.closeAfterRound === true) {
-      await this.host.archiveAfterClosingRound(record);
-    }
-    this.drain();
-  }
-
-  /**
-   * 队列 drain：abort 收敛（单写者前置满足）后按序派发；多条聚合为一轮输入。
-   *
-   * [A2] 内部续派路径的检查 throw 必须就地转错误范围：本方法运行在 settle 后续派
-   *（settleRoundSuccess/settleRoundFailed 尾部，async 函数体内的同步调用）与
-   * onRoundAbandoned 的 fire-and-forget 链上，dispatchRoundGuarded 的同步检查 throw
-   *（锚点缺失 / worktree 绑定丢失 / controller 缺失）若逃逸即成 unhandled rejection
-   *（Node ≥15 默认崩宿主）且队列消息静默丢失。可达触发例：首轮在途时 message 打断
-   * 入队 → 首轮崩溃（合成 outcome 无 sessionFile）→ 失败 settle → drain 以
-   * firstRound=false 走锚点检查 → throw。转换语义：失败通知（独立载荷过 notifyGate
-   * 门，与 settleRoundFailed 失败单发同构——record 轮终落 idle 可续聊，载荷
-   * closed+failed 仅是文案载体）+ 队列丢弃留痕（warn）。onMessage 同步入口的检查
-   * throw 保留（设计 §3.1 失败路径表的工具错误范围，不经本方法）。
-   */
-  private drain(): void {
-    // 终态簿记冻结（close/cancel 抢先收尾窗——endedAt 已设）不复活，排队消息作废
-    // （旧检查「非 running 即清队列」的终态拦截语义保持）。
-    if (this.record.status !== "running" && this.record.endedAt !== undefined) {
-      this.queue.length = 0;
-      return;
-    }
-    if (this.queue.length === 0) return;
-    const next = this.queue.splice(0);
-    try {
-      // [two-state-convergence U4/D3a 实施期补点] 轮终翻边 idle：排队消息续派前经
-      // revive 过站翻回 running（与 onMessage 同一准入——升级 gate + tryEnterRunning +
-      // revive 迁移上报），不再静默丢弃。桥接期轮终保持 running 时本分支不可达；
-      // 翻边后 settle 尾部 drain 必经（dispatchRoundGuarded 的 running 检查由此满足）。
-      // revive 同步拒绝（升级 gate / CAS 竞态——当前形态不可达，防御保留）走下方
-      // 既有丢弃通知侧（[A2] 错误就地转面语义不变）。
-      if (this.record.status !== "running") {
-        this.reviveOrThrow();
-      }
-      this.dispatchRoundGuarded(next, false);
-    } catch (err) {
-      const reason = toErrorMessage(err);
-      logger.warn(
-        `[subagent] queued message dispatch rejected for ${this.record.id}: ${reason} — ` +
-        `${next.length} queued message(s) dropped`,
-      );
-      if (notifyGateAllowsDelivery(this.record)) {
-        // dedup 身份必须独立于同轮失败通知（settleRoundFailed 缺省 key = `id:round`）：
-        // 主可达场景「首轮崩溃 → 失败 settle（通知1 发出）→ drain 检查 throw → 丢弃
-        // 通知（通知2）」中两通知同轮同 key，沿用缺省 key 会被 ledger/内核按 key 永久
-        // 去重吞掉（notifier dedupe 永久 + ledger 幂等）——「队列消息被丢」的显式反馈
-        // 永不可达。故经 dedupKey 传 `id:round:drain-drop`：
-        //   - 带 round：不同轮的 drain 丢弃是不同事件（各轮 queue 的消息不同，每次都
-        //     应显式反馈），不带 round 会让本 bug 在「第二轮及以后」以同构路径复现；
-        //   - 同轮重放同 key 合理：同轮 drain 丢弃是同一事件的反馈（queue 已 splice
-        //     清空，单飞检查下同轮不会二次丢弃），at-least-once 幂等语义成立。
-        const dropDedupKey = this.record.round != null
-          ? `${this.record.id}:${this.record.round}:drain-drop`
-          : `${this.record.id}:drain-drop`;
-        this.host.notifyRecord({
-          id: this.record.id,
-          // status:"closed" + outcome:"failed" 载荷 = 失败文案形态（settleRoundFailed
-          // 同构）——载荷只是通知文案载体，record 实态轮终已落 idle 可续聊。
-          status: "closed",
-          closedReason: "gc",
-          outcome: "failed",
-          agent: this.record.agent,
-          ...(this.record.model !== undefined ? { model: this.record.model } : {}),
-          error: `queued message could not be dispatched: ${reason}`,
-          startedAt: this.record.startedAt,
-          endedAt: Date.now(),
-          round: this.record.round,
-          ...(this.record.sessionFile !== undefined ? { sessionFile: this.record.sessionFile } : {}),
-          dedupKey: dropDedupKey,
-        });
-      }
-    }
   }
 
   private clearActiveRound(): void {

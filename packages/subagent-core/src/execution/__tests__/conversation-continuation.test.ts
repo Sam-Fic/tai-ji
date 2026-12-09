@@ -1,8 +1,8 @@
 // src/execution/__tests__/conversation-continuation.test.ts
 //
 // [H1 U2] ConversationContinuation 单测族（§5 U2 验收清单逐项对应用例）+ SubagentService
-// 集成测试侧（one-shot 四分支回归 / closeAfterRound 优雅收尾消费（U5：在途轮不打断，挂起 →
-// 轮终通知送达后归档）/ 引擎死亡单发通知 / stale-child 兜底 / 收割链之外的 chat 编排侧）。
+// 集成测试侧（one-shot 四分支回归 / v13.1 D1 close 四行分流 / 引擎死亡单发通知 /
+// stale-child 兜底 / 收割链之外的 chat 编排侧）。
 //
 // 设计权威源：docs/architecture/subagent-chat-run-unification.md §3.4（伪码即实现契约）/
 // §3.3 D4 状态迁移表 / D5 双写点 gate / D7 轮末分流。Continuation 单测 = mock host
@@ -10,7 +10,8 @@
 //（与 delivery-methods.test.ts 同源 setup 形态）。
 //
 // [round5-g 合并产物] 本文件吸收同 mock 形态（logger + spawned-children kill spy）的服务终止语义姊妹件：
-// - cancel-close-after-round.test.ts（cancel / disposeAllRecords 打断作废 closeAfterRound 挂起）
+// - cancel-close-after-round.test.ts（cancel / disposeAllRecords 立即打断；v13.1 D1 后
+//   挂起机制已删，用例收缩为 cancel/dispose 语义 + close 忙拒关系）
 // - subagent-service-recovery-bounds.test.ts（回收上界 kill 收敛 + record-access 越界）
 // 同簇另四件（notify-round-chain / record-binding /
 // run-orchestration-write-lease / run-orchestration-zcode-chat）经复筛否决并入：其
@@ -220,11 +221,7 @@ function makeHost(record: ExecutionRecord, overrides: Partial<HostCalls> = {}): 
       calls.order.push(`roundStart:${rec.id}`);
       calls.roundStarts.push(rec.id);
     },
-    // [U5] 新增 host 成员（closeAfterRound 收尾归档消费 / worktree 重建 / 冲突提示）。
-    archiveAfterClosingRound: async (rec) => {
-      calls.order.push(`archive:${rec.id}`);
-      calls.archived.push({ recordId: rec.id, source: "test" });
-    },
+    // [v13.1 D1] closeAfterRound 归档消费成员已删；worktree 重建 / 冲突提示保留。
     rebuildWorktree: async (rec) => {
       calls.rebuilt.push(rec.id);
       // 缺省 mock = 重建成功（无 handle 的 record 回填假 handle——hadWorktree 用例消费）。
@@ -402,8 +399,8 @@ describe("ConversationContinuation — [U4 万物可续] idle → running 翻边
   });
 });
 
-describe("ConversationContinuation — D2 打断 / abort 不终态化 / 单飞", () => {
-  it("轮在途 message → abort 在途轮 signal + 入队（record 不终态化、不二次派发）", async () => {
+describe("ConversationContinuation — v13.1 D1 在途执行忙时拒绝（内存队列已删）", () => {
+  it("轮在途 message → 显式忙时拒绝（不 abort 在途执行、不派发、不静默丢弃）", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
@@ -411,35 +408,39 @@ describe("ConversationContinuation — D2 打断 / abort 不终态化 / 单飞",
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
     const round1Signal = calls.dispatched[0]!.signal;
 
-    cont.onMessage("interrupt: change angle");
-
-    // D2：打断 = 轮级 abort（非 record 级 cancel——record 保持 running）
-    expect(round1Signal.aborted).toBe(true);
+    // v13.1 D1：忙时拒绝（设计「均不打断在跑执行」+ pi steer 对本通道 unsupported；
+    // 队列已删，无第二去处——拒绝即反馈，父 agent 等本轮落定后重发）。
+    expect(() => cont.onMessage("interrupt: change angle")).toThrow(/busy with an in-flight execution/);
+    expect(round1Signal.aborted).toBe(false); // 不打断在跑执行
     expect(record.status).toBe("running");
-    expect(cont.pendingCount).toBe(1);
     expect(calls.dispatched.length).toBe(1); // 单飞：无二次派发
-    expect(calls.order.filter((s) => s.startsWith("dispatch")).length).toBe(1);
+    expect(cont.hasActiveRound).toBe(true); // 在途轮保持
   });
 
-  it("abort 收敛（onRunSettled 失败形态）→ drain 聚合队列为下一轮（单写者前置满足后才派发）", async () => {
+  it("拒绝不产生任何状态副作用：record 字段与在途轮标识不变", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstRound({ task: "round 1", slug: "cont" });
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    cont.onMessage("msg A");
-    cont.onMessage("msg B");
+    const snapshot = {
+      status: record.status,
+      round: record.round,
+      stopReason: record.stopReason,
+      endedAt: record.endedAt,
+    };
 
-    // 被打断轮以失败形态收敛（abort 合成 error outcome）
-    cont.onRunSettled(makeOutcome({ content: "", error: "engine_run_failed: run aborted" }));
-
-    // 失败簿记 + drain：两条聚合为一轮输入
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(2), { interval: 1 });
-    expect(calls.dispatched[1]!.task).toBe("msg A\n\nmsg B");
-    expect(cont.pendingCount).toBe(0);
+    expect(() => cont.onMessage("msg")).toThrow();
+    expect({
+      status: record.status,
+      round: record.round,
+      stopReason: record.stopReason,
+      endedAt: record.endedAt,
+    }).toEqual(snapshot);
+    expect(cont.hasActiveRound).toBe(true);
   });
 
-  it("record 终态化后 onRunSettled → 整体 early-return：不簿记、不通知、不 drain（close 抢先）", async () => {
+  it("record 终态化后 onRunSettled → 整体 early-return：不簿记、不通知（close 抢先）", async () => {
     const record = makeRecord({});
     record.status = "idle";
     record.closedReason = "user-close";
@@ -451,7 +452,6 @@ describe("ConversationContinuation — D2 打断 / abort 不终态化 / 单飞",
     expect(calls.finalized.length).toBe(0);
     expect(calls.routed.length).toBe(0);
     expect(calls.notified.length).toBe(0);
-    expect(cont.pendingCount).toBe(0);
 
     // 失败形态应答（迟到）同样 early-return
     cont.onRunSettled(makeOutcome({ content: "", error: "late failure" }));
@@ -459,25 +459,24 @@ describe("ConversationContinuation — D2 打断 / abort 不终态化 / 单飞",
     expect(calls.notified.length).toBe(0);
   });
 
-  it("close 语义（abortAndClearQueue）→ abort 在途 + 清空队列（终态化由 host.closeNow 承接）", async () => {
+  it("abortActiveRound → abort 在途轮 + 废弃轮身份（终态化归编排方；无队列可清）", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstRound({ task: "round 1", slug: "cont" });
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
     const signal = calls.dispatched[0]!.signal;
-    cont.onMessage("queued during round");
 
-    cont.abortAndClearQueue();
+    cont.abortActiveRound();
 
     expect(signal.aborted).toBe(true);
-    expect(cont.pendingCount).toBe(0);
-    expect(record.status).toBe("running"); // 终态化归 closeNow（编排方调用）
+    expect(cont.hasActiveRound).toBe(false);
+    expect(record.status).toBe("running"); // 终态化归编排方调用
   });
 });
 
 describe("ConversationContinuation — [S1 P1] cancel 废弃轮身份 + 迟到轮应答丢弃（轮身份校验）", () => {
-  it("cancel（abortAndClearQueue）废弃轮身份：hasActiveRound=false，后续 message 不走 D2 打断入队、直接派发新轮", async () => {
+  it("cancel（abortActiveRound）废弃轮身份：hasActiveRound=false，后续 message 直接派发新轮", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
@@ -486,15 +485,14 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃轮身份 + 迟到�
     expect(cont.hasActiveRound).toBe(true);
 
     // cancel 编排（record-lifecycle cancelBackground 的 Continuation 面）：abort 轮 +
-    // 清队列 + 轮身份废弃；record settle 为 idle 由调用方承接（此处最小模拟）。
-    cont.abortAndClearQueue();
+    // 轮身份废弃；record settle 为 idle 由调用方承接（此处最小模拟）。
+    cont.abortActiveRound();
     expect(cont.hasActiveRound).toBe(false);
     record.status = "idle";
 
     // 旧轮 run 仍在途（未模拟收敛）——message revive 不入队、直接派发新轮
     //（修复前：activeRunId 残留 → 走 D2 打断分支入队，被死轮拖到引擎收敛才 drain）。
     cont.onMessage("after cancel");
-    expect(cont.pendingCount).toBe(0);
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(2), { interval: 1 });
     expect(calls.dispatched[1]!.task).toBe("after cancel");
   });
@@ -508,7 +506,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃轮身份 + 迟到�
     const staleHandlers = calls.dispatched[0]!.handlers;
 
     // cancel → revive → 新轮已占位（旧轮 run 应答仍未到达——pi 停轮收敛可达 15s）
-    cont.abortAndClearQueue();
+    cont.abortActiveRound();
     record.status = "idle";
     cont.onMessage("after cancel");
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(2), { interval: 1 });
@@ -533,24 +531,26 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃轮身份 + 迟到�
     expect(loggerMock.warn).toHaveBeenCalledWith(expect.stringContaining("#r2"));
   });
 
-  it("D2 打断的正常收敛不受轮身份校验影响：在途轮 message 打断入队 → 该轮应答（轮身份未变）→ 正常簿记 + drain", async () => {
+  it("在途轮 message = 忙时拒绝（不产生迟到应答路径）；该轮应答按轮身份正常收敛", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
     cont.startFirstRound({ task: "round 1", slug: "cont" });
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    cont.onMessage("queued msg"); // D2 打断（abort 轮 signal + 入队，轮身份保留）
+    // v13.1 D1：在途执行 = 忙时拒绝（不 abort、不入队）
+    expect(() => cont.onMessage("queued msg")).toThrow(/busy with an in-flight execution/);
 
-    // 该轮收敛应答经 handlers 闭包到达（activeRunId 未变）→ 校验放行 → 正常失败簿记 + drain
+    // 该轮收敛应答经 handlers 闭包到达（activeRunId 未变）→ 校验放行 → 正常失败簿记
     calls.dispatched[0]!.handlers.onSettled(
       makeOutcome({ content: "", error: "engine_run_failed: run aborted" }),
     );
 
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(calls.finalized.length).toBe(1), { interval: 1 });
     expect(calls.finalized).toEqual([
       { recordId: record.id, outcome: { kind: "failed", reason: "engine_run_failed: run aborted" } },
     ]);
-    expect(calls.dispatched[1]!.task).toBe("queued msg");
+    // 无后续派发（队列语义已删）
+    expect(calls.dispatched.length).toBe(1);
   });
 });
 
@@ -648,7 +648,7 @@ describe("ConversationContinuation — 轮末分流（D7）与通知侧", () => 
     // 在途轮置放弃轮标记）——迟到的在途轮应答在 onRunSettled 入口被 status 检查拦截
     //（迟到簿记若发生会污染 dispose 的 settle 簿记——round 多跳/result 覆盖，整个
     // 丢弃才是正确语义）。[u-arch] gate ① 静默删除后「dispose 后迟到应答不注入」由
-    // 三层承接：status 检查（本用例达点）+ 轮身份检查（dispose 的 abortAndClearQueue
+    // 三层承接：status 检查（本用例达点）+ 轮身份检查（dispose 的 abortActiveRound
     // 废弃轮身份）+ notifyId 账本去重；gate ② 标记的命中形态见下方 cancel 防双发用例。
     record.status = "idle";
     record.stopReason = "interrupted-by-parent";
@@ -739,114 +739,6 @@ describe("ConversationContinuation — 轮末分流（D7）与通知侧", () => 
     );
   });
 
-  it("[A2] drain 检查失败 → 不 throw（无 unhandled rejection）+ 队列丢弃失败通知 + queue 清空（controller 缺失防御触发链）+ 丢弃通知独立 dedup 身份过真实去重链", async () => {
-    // 可达触发链：[U4] 锚点缺失格已随万物可续消亡（无锚续轮 = 降级 fresh 直派）、
-    // [U5] worktree 绑定丢失检查改为自动重建（不 throw）——drain 同步检查现存的
-    // throw = controller 缺失防御（MF-4）。首轮在途 message 打断入队 → 首轮失败
-    // settle → drain 以 firstRound=false 走 controller 检查 → throw。修复前 throw
-    // 逃逸 settleRoundFailed 的 void promise = unhandled rejection（Node ≥15 默认
-    // 崩宿主）且队列消息静默丢失。
-    const record = makeRecord({ id: "sa-drain-guard", sessionFile: undefined });
-    const { host, calls } = makeHost(record);
-
-    // 通知侧接真实 notifier + 投递端口（unified-delivery 波 2 生产装配形态：
-    // ContinuationHost.notifyRecord → notifyHost.notify → createNotifier().notify →
-    // port.deliver 主投）。纯 push mock 不过真实判重——修复前丢弃通知与同轮失败单发
-    // 同 key（`id:round`）会被投递日志幂等吞（delivered 恒 1 条），本用例的 2 条断言
-    // 即该 bug 的回归锚。fake port = 同 id 幂等吞 + 受理即记录（delivered）。
-    const seenIds = new Set<string>();
-    const delivered: Array<{ customType: string; content: string; display: boolean; details?: unknown }> = [];
-    const fakePort: DeliveryPortHandle = {
-      deliver(envelope, _opts) {
-        const id = envelope.id ?? "gen-id";
-        if (seenIds.has(id)) return { kind: "swallowed", reason: "already-seen" };
-        seenIds.add(id);
-        delivered.push({
-          customType: envelope.payload.customType,
-          content: envelope.payload.content,
-          display: envelope.payload.display,
-          details: envelope.payload.details,
-        });
-        return { kind: "accepted", id };
-      },
-      flush: () => {},
-    };
-    configureNotifyDomain({ getDeliveryPort: () => fakePort });
-    const notifier = createNotifier({
-      sendMessage: () => {}, // port 主投不经此端口；仅缺席直发兜底消费
-      isIdle: () => true,
-    });
-    const origNotifyRecord = host.notifyRecord;
-    host.notifyRecord = (n) => {
-      origNotifyRecord(n);
-      notifier.notify(n);
-    };
-
-    try {
-      const cont = new ConversationContinuation(record, host);
-      cont.startFirstRound({ task: "round 1", slug: "cont" }); // firstRound=true，无锚点检查
-      await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-      cont.onMessage("queued while running");
-      expect(cont.pendingCount).toBe(1);
-
-      // 防御形态触发：controller 丢失（MF-4 内部态错误——drain 检查 throw 面）
-      record.controller = undefined;
-      // 首轮失败收敛 → settleRoundFailed 尾部 drain 触发 controller 检查 throw（修复后就地转错误范围）
-      cont.onRunSettled(makeOutcome({ content: "", error: "engine_crashed: child died" }));
-
-      // 第一条 = 失败单发（既有语义）；第二条 = drain 检查失败的队列丢弃通知
-      await vi.waitFor(() => expect(calls.notified.length).toBe(2), { interval: 1 });
-      const dropped = calls.notified[1]!;
-      expect(dropped.status).toBe("closed");
-      expect(dropped.outcome).toBe("failed");
-      expect(dropped.error).toContain("queued message could not be dispatched");
-      expect(dropped.error).toContain("not ready for a new message");
-      // 独立 dedup 身份：与同轮失败单发 key（`id:round`）区分，避免被永久去重吞掉
-      expect(dropped.dedupKey).toBe("sa-drain-guard:1:drain-drop");
-      // 真实判重链上两条都可达（修复前第二条同 key 被投递日志幂等吞——本断言红），
-      // 且第二条 notifyId 独立、正文为丢弃文案（key 独立性在投递产物上可见）
-      await vi.waitFor(() => expect(delivered).toHaveLength(2), { interval: 1 });
-      expect(delivered[0]!.details).toMatchObject({ notifyId: "sa-drain-guard:1" });
-      expect(delivered[1]!.details).toMatchObject({ notifyId: "sa-drain-guard:1:drain-drop" });
-      expect(delivered[1]!.content).toContain("queued message could not be dispatched");
-      // 队列清空 + record 保持 running（轮在途打断，非轮终）+ 无僵尸轮派发
-      expect(cont.pendingCount).toBe(0);
-      expect(record.status).toBe("running");
-      expect(calls.dispatched.length).toBe(1);
-      // 队列丢弃留痕（warn）
-      expect(loggerMock.warn).toHaveBeenCalledWith(
-        expect.stringContaining("queued message dispatch rejected"),
-      );
-    } finally {
-      // dispose notifier + 重置通知域端口注入——防泄漏到同文件后续用例
-      //（configureNotifyDomain 是进程级覆盖式注入，残留 fake port 会把后续用例的
-      // 通知吸收进本用例闭包）。
-      notifier.dispose();
-      resetNotifyDomainForTests();
-    }
-  });
-
-  it("[A2] drain 检查失败 + notifyGate 三元组门拦（[U5] 放弃轮标记命中）→ 通知不发（防双发语义一致）", async () => {
-    const record = makeRecord({ id: "sa-drain-gate", sessionFile: undefined });
-    // [U5] cancel 已先行（放弃轮标记 {epoch 0, round 1}）——失败 settle 的 round
-    // 推进（=1）不越过标记轮：失败单发与 drain 丢弃通知同被 gate ②阻断。
-    record.lastAbandonedRound = { epoch: 0, round: 1 };
-    const { host, calls } = makeHost(record);
-    const cont = new ConversationContinuation(record, host);
-    cont.startFirstRound({ task: "round 1", slug: "cont" });
-    await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    cont.onMessage("queued while running");
-    // 防御形态触发：controller 丢失（drain 检查 throw 面）
-    record.controller = undefined;
-    cont.onRunSettled(makeOutcome({ content: "", error: "boom" }));
-
-    // 失败单发被门拦（既有语义）→ drain 检查失败的通知同被门拦：notified 恒 0
-    await vi.waitFor(() => expect(calls.finalized.length).toBe(1), { interval: 1 });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(calls.notified.length).toBe(0);
-    expect(cont.pendingCount).toBe(0);
-    expect(calls.dispatched.length).toBe(1);
-  });
 });
 
 // ============================================================
@@ -1035,7 +927,7 @@ describe("集成：chat 轮末分流（D7）——成功轮 / 失败轮 / 空正
   });
 });
 
-describe("集成：close 优雅收尾（[U5] §3.2.5 close = 收尾写入 journal 记录：在途轮不打断，closeAfterRound 挂起 → 轮终通知送达后收尾写入 journal 记录）", () => {
+describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归档 / 无在途执行立即归档 / pending 上报）", () => {
   let agentDir: string;
   let service: SubagentService;
   let store: RecordStore;
@@ -1055,67 +947,102 @@ describe("集成：close 优雅收尾（[U5] §3.2.5 close = 收尾写入 journa
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("轮在途 close(force:false) → 优雅收尾挂起（closeAfterRound=true，不打断在途轮）→ 轮终通知送达后收尾写入 journal 记录（idle + closeAfterRound 消费）", async () => {
+  it("D1b：在途执行 close(force:false) → 忙时拒绝（不打断、不归档、零副作用）", async () => {
     const record = makeChatRecord("sa-close-mid", agentDir);
     store.register(record);
     await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
+    const signal = fake.runs[0]!.ctx.signal!;
 
-    await service["closeSubagent"](record, false);
+    const outcome = await service["closeSubagent"](record, false);
 
-    // [U5] close = 优雅收尾：不打断在途轮——closeAfterRound 挂起（设计 close 行
-    // 「在途轮优雅收尾后收尾写入 journal 记录」），status 保持 running（轮在途）。
+    expect(outcome).toEqual({
+      closed: false,
+      running: true,
+      hint: "wait for execution to settle, or force:true",
+    });
+    // 零副作用：不打断在跑执行、不归档、record 仍 running 且不在途标记未被清
+    expect(signal.aborted).toBe(false);
     expect(record.status).toBe("running");
-    expect(record.closeAfterRound).toBe(true);
-
-    // 轮终收敛：收尾轮 settle → 轮次通知送达（route 过 gate ③豁免）→ 收尾写入 journal 记录消费点。
-    fake.runs[0]!.settle({ content: "closing round text" });
-    // 收尾轮 settle 后 idle + 关闭挂起标志已消费（[two-state-convergence U4/D3]
-    // 轮终翻边 idle——收尾完成信号由 status + closeAfterRound 消费承载）
-    await vi.waitFor(() => expect(record.closeAfterRound).toBeUndefined(), { interval: 1 });
-    // 顺序约束 [写死]：收尾写入 journal 记录前轮次通知已送达（pi.sendMessage 被调——轮次通知
-    // 先于收尾写入 journal 记录，不吞收尾轮通知）。
-    expect(pi.sendMessage).toHaveBeenCalled();
-    expect(record.status).toBe("idle");
-    // 「已结束」提示（chatMode 收尾通知一条）
-    await vi.waitFor(() => {
-      const calls = pi.sendMessage.mock.calls;
-      expect(calls.length).toBeGreaterThanOrEqual(2);
-    }, { interval: 1 });
+    expect(record.stopReason).toBeUndefined();
+    expect(record.endedAt).toBeUndefined();
+    // 归档判定（真实信号）：record 仍在 store 的 running 集合内（markSettledOut 未执行）
+    expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(true);
+    // 在途执行保持可收敛（未被打断）
+    fake.runs[0]!.settle({ content: "round done" });
+    await vi.waitFor(() => expect(record.status).toBe("idle"), { interval: 1 });
   });
 
-  it("close 收尾后 queue 不再派发（idle 收尾），message 寻回 revive 派发新轮", async () => {
-    const record = makeChatRecord("sa-close-queue", agentDir);
+  it("D1a：force:true → abort 当前执行 + 归档 + 回 {closed:true, pending:N}（promise 不取消）", async () => {
+    const record = makeChatRecord("sa-close-force", agentDir);
     store.register(record);
-    await service.chatActions.deliverChatMessage(record, "round");
+    await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    // 在途轮打断入队
-    await service.chatActions.deliverChatMessage(record, "queued msg");
-    // [2026-09-13 design-code-sync 接线] continuations 队列已迁 ChatRounds 聚合——
-    // 读取路径改经聚合实例（断言对象与强度不变）。
-    const conts = (
-      service as unknown as { chatRounds: { continuations: Map<string, { pendingCount: number }> } }
-    ).chatRounds.continuations;
-    expect(conts.get(record.id)?.pendingCount).toBe(1);
+    const signal = fake.runs[0]!.ctx.signal!;
 
-    // [U5] close 优雅收尾挂起（不打断在途轮、不清队列——轮终后收尾写入 journal 记录消费）。
-    await service["closeSubagent"](record, false);
-    expect(record.closeAfterRound).toBe(true);
+    const outcome = await service["closeSubagent"](record, true);
 
-    // 轮终收敛：settle → 通知送达 → 收尾写入 journal 记录（closeAfterRound 消费 + idle）。close 时
-    // 排队消息已随 close 意愿作废（clearQueue——不打断在途轮）→ 轮终 drain 无排队可
-    // 派发（无续轮）。
-    fake.runs[0]!.settle({ content: "late" });
-    await vi.waitFor(() => expect(record.closeAfterRound).toBeUndefined(), { interval: 1 });
+    // abort 当前执行（in-flight round 的轮级 signal 被 abort）
+    expect(signal.aborted).toBe(true);
+    // 归档 = markSettledOut（intent archived + `.alive` release）；record 留内存 idle
+    expect(outcome).toEqual({ closed: true });
+    expect(record.status).toBe("idle");
+    expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(false);
+    expect(pi.sendMessage).toHaveBeenCalled(); // 「已收起」提示（归档提示载体）
+    // 迟到轮应答不再归档/不通知（轮身份已废弃的迟到丢弃链见 S1 P1 组）
+    fake.runs[0]!.settle({ content: "late partial" });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(conts.get(record.id)?.pendingCount ?? 0).toBe(0);
-    expect(fake.runs.length).toBe(1); // 队列已随 close 作废——无 drain 派发
-    // [U5] 收尾后 message = 隐含寻回：reviveOrThrow 翻回 running 派发续聊轮（不翻任何
-    // 意愿字段——两态下复活资格本就由 status/锚判据承载；锚文件由 fake 引擎持有
-    //（fixture 目录无实体文件）→ reopen 降级 + fresh 派发承接）
+    expect(record.status).toBe("idle");
+  });
+
+  it("D1c：running 但无在途执行 → 立即归档（不等下一个未来轮终）", async () => {
+    const record = makeChatRecord("sa-close-noround", agentDir);
+    // running 但 Continuation 无在途轮（出生/翻边窗口形态）——直接 register 不派发
+    store.register(record);
+    expect(record.status).toBe("running");
+
+    const outcome = await service["closeSubagent"](record, false);
+
+    expect(outcome).toEqual({ closed: true });
+    // 归档判据 = 归档点补发注销（pending:unregister，reason=completed）——markSettledOut
+    // 不改 status（running + intent=archived 是归档态）；「已收起」提示对 running record
+    // 被 toNotifyRecord 的在跑抑制跳过（既有语义，非本用例断言面））
+    expect(pi.events.emit).toHaveBeenCalledWith(
+      "pending:unregister",
+      expect.objectContaining({ id: record.id, reason: "completed" }),
+    );
+    expect(record.lastAbandonedRound).toBeUndefined(); // 未 abort（无在途执行）
+    expect(fake.runs.length).toBe(0); // 未派发任何执行
+  });
+
+  it("D1a 附：宿主注入承诺集计数时回执携带 pending:N（不自动取消承诺）", async () => {
+    const record = makeChatRecord("sa-close-pending", agentDir);
+    store.register(record);
+    const counting = new SubagentService({
+      cwd: agentDir,
+      modelService: (service as unknown as { modelService: ModelConfigService }).modelService,
+      countUnsettledDeliveries: () => 1,
+    });
+    counting.initSession({ pi, sessionId: "root-session" });
+    const countingStore = (counting as unknown as ServiceInternals).store;
+    countingStore.register(record);
+    try {
+      const outcome = await counting["closeSubagent"](record, false);
+      expect(outcome).toEqual({ closed: true, pending: 1 });
+    } finally {
+      counting.dispose();
+    }
+  });
+
+  it("归档后 message 寻回：revive 派发新轮（close 不终态化）", async () => {
+    const record = makeChatRecord("sa-close-revive", agentDir);
+    store.register(record);
+    await service["closeSubagent"](record, true);
+    expect(record.status).toBe("idle");
+
     await service.chatActions.deliverChatMessage(record, "after close");
-    await vi.waitFor(() => expect(record.status).toBe("running"), { interval: 1 });
-    await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
+    expect(record.status).toBe("running");
   });
 });
 
@@ -1248,25 +1175,23 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
     expect(record.closedReason).toBeUndefined();
   });
 
-  it("分支②：成功 + closeAfterRound → settle（SP-5 落 idle 可续聊），挂起标志留给主干 route 后归档消费（[U5] 顺序约束）", async () => {
+  it("分支②：成功轮 settle 幂等（重复 settle 不重复簿记——v13.1 D1 后无 closeAfterRound 消费）", async () => {
     const record = makeOneShotRecord("sa-oneshot-close");
-    record.closeAfterRound = true;
     await settleOneShot(record, { text: "done", success: true }, false);
-    // [U5] settle 不终态化；标志不清——归档消费在主干尾部 route 之后（本单元
-    // settleOneShotOutcome 的职责边界 = settle，通知/归档归 kickOffChatRound 主干）。
     expect(record.status).toBe("idle");
     expect(record.result).toBe("done");
-    expect(record.closeAfterRound).toBe(true);
     expect(record.closedReason).toBeUndefined();
+    // 重复 settle 幂等（record 非 running → CAS 前置直接返回）
+    await settleOneShot(record, { text: "done again", success: true }, false);
+    expect(record.result).toBe("done");
   });
 
-  it("分支③：失败 + closeAfterRound → settle failed（落 idle 可续聊），挂起标志留给主干归档消费（[U5]）", async () => {
+  it("分支③：失败轮 settle（落 idle 可续聊；v13.1 D1 后无 closeAfterRound 消费）", async () => {
     const record = makeOneShotRecord("sa-oneshot-fail-close");
-    record.closeAfterRound = true;
     await settleOneShot(record, { text: "", success: false, error: "boom" }, false);
     expect(record.status).toBe("idle");
     expect(record.lastError).toBe("boom");
-    expect(record.closeAfterRound).toBe(true);
+    expect(record.closedReason).toBeUndefined();
   });
 
   it("分支④：失败（无挂起）→ settle failed 不终态化（[U5] 万物可续——失败轮可续聊；[two-state-convergence U4] 落 idle）", async () => {
@@ -1284,8 +1209,6 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
     expect(record.stopReason).toBe("interrupted");
     expect(record.closedReason).toBeUndefined();
     expect(record.lastAbandonedRound).toEqual({ epoch: 0, round: 0 });
-    // cancel 优先于 close 挂起（用户显式叫停——挂起作废）
-    expect(record.closeAfterRound).toBeUndefined();
   });
 });
 
@@ -2097,7 +2020,7 @@ describe("[§1.4 (c)] 轮终链断头保护（voidRoundFinalChain）", () => {
 
 // ══════ 来源: cancel-close-after-round.test.ts ══════
 
-describe("集成：cancel × closeAfterRound（[区1-U2] cancel / 编排性关闭打断作废优雅收尾挂起）", () => {
+describe("集成：v13.1 D1 close 忙拒与 cancel/dispose 的关系（无挂起机制）", () => {
   let agentDir: string;
   let service: SubagentService;
   let store: RecordStore;
@@ -2117,58 +2040,42 @@ describe("集成：cancel × closeAfterRound（[区1-U2] cancel / 编排性关�
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("close 挂起 → cancel 抢先 settle（挂起作废）→ message 新轮 → 轮终不收尾，record 保持可续聊", async () => {
+  it("忙时 close 拒绝后 cancel 照常中断（close 未留下任何收尾意愿，轮终不意外归档）", async () => {
     const record = makeChatRecord("sa-cancel-close", agentDir);
     store.register(record);
     await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
 
-    // close 优雅收尾挂起（在途轮不打断——closeAfterRound=true）。
-    await service["closeSubagent"](record, false);
-    expect(record.closeAfterRound).toBe(true);
+    // 忙时拒绝（不打断、不置意愿）
+    const rejected = await service["closeSubagent"](record, false);
+    expect(rejected.closed).toBe(false);
 
-    // cancel 抢先 settle：打断在途轮 + settle interrupted——挂起随打断作废
-    //（cancel 语义 = 暂停这一轮可以继续聊，与「收尾下一轮」意愿相反）。
+    // cancel 中止这一轮：settle interrupted + 放弃轮标记
     const cancelled = service.cancel(record.id);
     expect(cancelled).toBe(true);
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("interrupted");
-    expect(record.closeAfterRound).toBeUndefined();
 
-    // 中断轮的收敛应答迟到：onRunSettled 被 status 检查拦截（不簿记、不清队列）
-    //——挂起清除只能由 cancel 侧承担（本修复的缺陷链环节）。
+    // 迟到轮应答被 status 检查拦截；后续 message 正常续聊（无残留收尾）
     fake.runs[0]!.settle({ content: "interrupted round partial" });
     await new Promise((resolve) => setTimeout(resolve, 20));
-
-    // 用户 message：cancel 后的正常续聊轮（idle 复活 + 新轮派发）。
     await service.chatActions.deliverChatMessage(record, "new round after cancel");
     await vi.waitFor(() => expect(fake.runs.length).toBe(2), { interval: 1 });
     fake.runs[1]!.settle({ content: "continuation reply" });
-
-    // 轮终：通知送达但**不收尾**——残留挂起会在此触发 archiveAfterClosingRound
-    // 意外收尾（回归失败信号）。cancel = 暂停这一轮：record 留 idle 可续聊，
-    // 占用位不动。
     await vi.waitFor(() => expect(record.result).toBe("continuation reply"), { interval: 1 });
     expect(record.round).toBe(2);
-    expect(record.closeAfterRound).toBeUndefined();
     expect(record.status).toBe("idle");
   });
 
-  it("close 挂起 → disposeAllRecords 编排性关闭（挂起作废 + 立即收尾写入 journal 记录）", async () => {
+  it("disposeAllRecords（编排性关闭）与 close 独立：立即打断 + settle interrupted-by-parent", async () => {
     const record = makeChatRecord("sa-dispose-close", agentDir);
     store.register(record);
     await service.chatActions.deliverChatMessage(record, "long round");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
 
-    await service["closeSubagent"](record, false);
-    expect(record.closeAfterRound).toBe(true);
-
     const count = service.disposeAllRecords("parent-fork");
 
-    // 编排性关闭 = 立即打断 + settle interrupted-by-parent + 收尾写入 journal 记录——
-    // 挂起（等轮终收尾）意愿被立即收尾完全取代，随打断作废。
     expect(count).toBe(1);
-    expect(record.closeAfterRound).toBeUndefined();
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(record.hadWorktree === true || record.worktreeHandle === undefined).toBe(true);

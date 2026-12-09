@@ -450,14 +450,9 @@ export interface ExecutionRecord { // oe-exempt:20260930:framework:领域聚合�
   // [ADR-0081 空闲回收机制退役] idleSince（GC 定时器 TTL 判据锚）已退役删除——机制删除
   // 后生产零读点（写点 markSettledImpl / markRoundIdle 随删）；磁盘存量字段的读取
   // 按宽容形状处理（多余 JSON 字段无害）。
-  /**
-   * close 优雅关闭标志（M2-B3）。record 运行中调 `close {force:false}` 时置 true；
-   * 收尾轮的轮次通知送达后收尾写入 journal 记录的消费（Continuation settle 分支 / one-shot 主干尾部，
-   * 顺序约束 [写死]——收尾写入 journal 记录必须在通知链之后，提前会丢收尾轮通知）。
-   * undefined/false = 正常 idle 分流（轮次完成进 idle 等续聊）。
-   * 仅 running 时有意义；force:true（立即终止）不走此标志。
-   */
-  closeAfterRound?: boolean;
+  // [v13.1 D1] closeAfterRound（close 优雅收尾挂起标志）已删除：close 在途执行时
+  // **忙时拒绝**（父重试或 force:true），「记住收尾意愿、轮终再归档」的挂起机制整体退役。
+  // 磁盘存量字段按宽容形状处理（多余 JSON 字段无害）。
 
   // ── 完成 ──
   endedAt: number | undefined;

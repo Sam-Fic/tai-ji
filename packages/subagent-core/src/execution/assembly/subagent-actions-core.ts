@@ -29,6 +29,8 @@ import { displayAgentName } from "../../shared/agent-ref.ts";
 import type { ExecutionStatus, ExternalState } from "../domain/record-types.ts";
 import type { ExecutionRecord } from "../domain/record-model.ts";
 import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentListLastRound, SubagentRecord } from "./types.ts";
+import { CLOSE_BUSY_HINT } from "./types.ts";
+
 import { ResurrectDeniedError } from "../domain/record-types.ts";
 // [modeless 波1] message 资格 gate 的错误构造（文案/错误码/恢复指引单一权威，与
 // Continuation revive 翻边格写点②共用）+ 引擎路由裁决单点（engine 留痕缺省 = pi；
@@ -603,16 +605,14 @@ export async function messageHandler(
 // ============================================================
 
 /**
- * close action handler：结束 subagent（[U5 / §3.2.5] close = 收尾写入 journal 记录——
- * 会话落 ended 侧，不终态化；对话模式为主，one-shot 同样支持）。
+ * close action handler：结束 subagent（close = 资源收尾——归档，不终态化；可寻回续聊）。
  *
- * force 语义（设计决策 5/10 × [U5] 意愿动作重定义）：
- *   force:false（默认）= 优雅收尾——
- *     无在跑轮（timer armed / 无活进程）→ 立即收尾写入 journal 记录（回收保活进程 + markSettledOut）
- *     有活进程在跑轮 → 置 closeAfterRound 挂起，收尾轮 settle → 轮次通知送达 → 收尾写入 journal 记录
- *     （顺序约束 [写死]）——返回 {closed:true} 即承诺轮结束后资源已释放
- *   force:true = 立即终止——cancel 语义（abort 轮 + settle interrupted + 放弃轮
- *     标记）+ 随即收尾写入 journal 记录
+ * v13.1 D1 四行分流（设计 §6 D1 / api §2；忙时拒绝 + 父重试取代「记住意愿自动收」）：
+ *   force:false（缺省）+ 在途执行 → **忙时拒绝** `{closed:false, running:true, hint}`
+ *     ——零副作用（不置收尾意愿、不清队列、不 abort），父重试或改 force:true；
+ *   force:false + 无在途执行（running 轮间 / idle） → 立即归档 `{closed:true}`；
+ *   force:true → abort 当前执行 → 归档 → `{closed:true, pending:N}`（N = 未结清
+ *     投递承诺数；**不自动取消**这些承诺，重放对已归档 target 跳过并上报）。
  *
  * 行为分流委托 chatActions.closeSubagent（归属检查由 chatActions.getRecordForAction 把关）。
  */
@@ -626,9 +626,15 @@ export async function closeHandler(
 
   // 归属检查（决策 3）+ 行为分流（chatActions.closeSubagent）
   const record = service.chatActions.getRecordForAction(id);
-  await service.chatActions.closeSubagent(record, force);
+  const outcome = await service.chatActions.closeSubagent(record, force);
 
-  return { kind: "close", subagentId: id, response: { closed: true } };
+  return {
+    kind: "close",
+    subagentId: id,
+    response: outcome.closed
+      ? { closed: true, ...(outcome.pending !== undefined ? { pending: outcome.pending } : {}) }
+      : { closed: false, running: true, hint: outcome.hint ?? CLOSE_BUSY_HINT },
+  };
 }
 
 // ============================================================

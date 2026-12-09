@@ -56,7 +56,7 @@ import type { StreamSink } from "./assembly/stream-sink.ts";
 // ResumeAnchor（引擎死亡分诊）已迁 run-orchestration。
 import type { ClosedReason } from "./domain/record-types.ts";
 import type { ExecutionRecord, ModelOverride } from "./domain/record-model.ts";
-import type { AgentEvent, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentRecord } from "./assembly/types.ts";
+import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentRecord } from "./assembly/types.ts";
 // [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
 import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
 import { SET_MODEL_NOT_ACTIVE_CODE } from "@zhushanwen/subagent-engine-sdk";
@@ -387,12 +387,12 @@ export class SubagentService {
       abortContinuationQueue: (id) => {
         this.chatRounds.abortContinuationQueue(id);
       },
-      // [U5] close 优雅收尾的排队消息作废（不打断在途轮）。
-      clearContinuationQueue: (id) => {
-        this.chatRounds.clearContinuationQueue(id);
-      },
-      // [U5] 在途轮查询（close 分流判据——Continuation.activeRunId 权威）。
+      // [v13.1 D1] 在途执行查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。
       hasActiveContinuationRound: (id) => this.chatRounds.hasActiveContinuationRound(id),
+      // [v13.1 D1a] close 回执 pending:N（宿主注入承诺集计数；缺席 = 省略字段）。
+      ...(init.countUnsettledDeliveries !== undefined
+        ? { countUnsettledDeliveries: init.countUnsettledDeliveries }
+        : {}),
     });
     // [R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排 + pool/worktree 资源；
     // [2026-09-13 design-code-sync] Continuation 协作范围已迁 ChatRounds，chat 域轮次
@@ -771,18 +771,15 @@ export class SubagentService {
   // 消费，删转发判据满足）。
 
   /**
-   * close action 的统一行为分流（running 子态 × force：优雅收尾挂起 / force 走
-   * cancelBackground + 归档）。本体已迁 RecordLifecycle；壳纯转发，签名不变。
+   * close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。
+   * 本体已迁 RecordLifecycle；壳纯转发，签名不变。
    */
-  private closeSubagent(record: ExecutionRecord, force: boolean): Promise<void> {
+  private closeSubagent(record: ExecutionRecord, force: boolean): Promise<CloseSubagentResult> {
     return this.recordLifecycle.closeSubagent(record, force);
   }
 
-  // [H1 U6] closeAfterRoundSettled（[M5] chat 域「轮完成时终态化」消费方）已随 chat 域
-  // closeAfterRound 挂起标志退役删除：D4 close = abort 在途 + 清空队列 + 立即终态化
-  //（[U5] 旧 closeChatIdle 语义 = abort + 清队 + 立即终态化，已改优雅收尾归档）；
-  // one-shot 域的 closeAfterRound 消费走 consumePendingArchive（主干尾部 route 后归档）
-  //（settleOneShotOutcome，照旧）。
+  // [v13.1 D1] closeAfterRound 挂起机制已整体退役：close 在途执行 = 忙时拒绝
+  // （父重试 / force:true），无「轮终再归档」消费点。
 
   // ── 域 #17 取消 聚合转发（R3 抽取；本体 execution/service/record-lifecycle.ts）──
 

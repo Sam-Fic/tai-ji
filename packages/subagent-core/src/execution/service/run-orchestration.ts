@@ -760,9 +760,8 @@ export class RunOrchestration {
    * 消费方只剩 workflow 域 runAndFinalize——chat 域全 record 改经 Continuation 轮终
    * 簿记）：成功/失败轮 settle（markRoundIdle——落 idle 等续聊 [two-state-convergence
    * U4/D3]，万物可续 G1）；被 abort 的轮走 cancel 语义（interrupted + 放弃轮标记）。
-   * CAS 前置检查失败（cancel/dispose 抢先 settle）静默跳过。closeAfterRound 挂起标志不清——
-   * 收尾落定消费在主干尾部 route 之后（顺序约束 [写死]：收尾轮 settle → 轮次通知送达 →
-   * 收尾落定，见 kickOffChatRound 尾部 consumePendingArchive）。
+   * CAS 前置检查失败（cancel/dispose 抢先 settle）静默跳过。[v13.1 D1] closeAfterRound
+   * 挂起机制已删——close 在途执行改为忙时拒绝，本路径无收尾轮归档消费。
    */
   async settleOneShotOutcome(
     record: ExecutionRecord,
@@ -788,8 +787,7 @@ export class RunOrchestration {
     if (aborted) {
       // [U5] cancel 语义（abort 到达本收尾 = cancel/dispose 未及处理的竞态补位）：
       // settle interrupted + 放弃轮标记（与 cancelBackground 同构——经 store.markSettled
-      // CAS，竞态抢先时静默跳过）。closeAfterRound 挂起作废（用户已 cancel）。
-      record.closeAfterRound = undefined;
+      // CAS，竞态抢先时静默跳过）。
       record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
       this.deps.getStore().markSettled(record, "interrupted");
       return;

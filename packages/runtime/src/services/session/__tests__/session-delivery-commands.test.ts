@@ -37,6 +37,10 @@ interface HarnessOptions { // oe-exempt:20261004:test:测试 harness 参数包�
   entries?: unknown[]
   /** getCommands 拒绝（清单失败降级用例）。 */
   commandsError?: Error
+  /** [v13.1 D1] 持久投递记录替身（closeTarget 的 pending 计数源；缺省 = 无 store）。 */
+  store?: { loadAll(): { records: Array<{ id: string }>; okIds: string[]; corruptLines: number } }
+  /** [v13.1 D1] 归档执行体替身（生产 = ArchiveService.archive）。 */
+  archiveTarget?: (sessionId: string) => Promise<void>
 }
 
 function makeHarness(opts: HarnessOptions = {}) {
@@ -58,6 +62,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     getEntries: vi.fn(async () => ({ data: { entries: opts.entries ?? [] } }) as never),
     clearQueue: vi.fn(async () => ({ steering: [], followUp: [] }) as never),
     onEvent: vi.fn(() => () => {}),
+    abort: vi.fn(async () => ({}) as never),
   }
   const published: Array<{ type: string; payload: unknown }> = []
   const inject = vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] }))
@@ -73,6 +78,8 @@ function makeHarness(opts: HarnessOptions = {}) {
       },
       recordWorkspace: () => {},
       getMessageBus: () => ({ publish: vi.fn((_sid: string, msg: { type: string; payload: unknown }) => published.push(msg)) } as unknown as IMessageBus),
+      ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store as never } : {}),
+      ...(opts.archiveTarget !== undefined ? { archiveTarget: opts.archiveTarget } : {}),
     },
     injector,
   )
@@ -92,6 +99,49 @@ async function attachWithCommandList(h: ReturnType<typeof makeHarness>): Promise
   await h.registry.reconcile('s1', 'agent-settled')
   await h.flush()
 }
+
+describe('v13.1 D1 closeTarget：忙时拒绝 / force abort+归档 / 未结清计数', () => {
+  it('忙时拒绝（occupancy=generating）：{closed:false,running:true,hint}，零副作用', async () => {
+    const archived: string[] = []
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) } })
+    applySessionOccupancyTransition(h.view, null, 'dispatching')
+    const outcome = await h.registry.closeTarget('s1', { force: false })
+    expect(outcome).toEqual({ closed: false, running: true, hint: 'wait for execution to settle, or force:true' })
+    expect(archived).toEqual([])
+    expect(h.client.abort).not.toHaveBeenCalled()
+  })
+
+  it('force：abort → settled 边沿 → 归档 → {closed:true,pending:N}', async () => {
+    const archived: string[] = []
+    const store = {
+      loadAll: () => ({
+        records: [{ id: 'a' }, { id: 'b' }],
+        okIds: ['b'],
+        corruptLines: 0,
+      }),
+    }
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) }, store })
+    // 不建投递运行时（store 替身只承载 closeTarget 的只读计数；内核端口由既有用例覆盖）
+    applySessionOccupancyTransition(h.view, null, 'dispatching')
+    const pending = h.registry.closeTarget('s1', { force: true })
+    await h.flush()
+    // abort 已发；settled 边沿到达前不归档
+    expect(h.client.abort).toHaveBeenCalledTimes(1)
+    expect(archived).toEqual([])
+    h.emitSettled()
+    await expect(pending).resolves.toEqual({ closed: true, pending: 1 })
+    expect(archived).toEqual(['s1'])
+  })
+
+  it('idle：立即归档（不 abort）；无持久 store 时省略 pending（未知不虚构 0）', async () => {
+    const archived: string[] = []
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) } })
+    const outcome = await h.registry.closeTarget('s1', { force: false })
+    expect(outcome).toEqual({ closed: true })
+    expect(archived).toEqual(['s1'])
+    expect(h.client.abort).not.toHaveBeenCalled()
+  })
+})
 
 describe('D2①：命令识别与不注标出站', () => {
   beforeEach(() => {

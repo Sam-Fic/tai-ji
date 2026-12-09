@@ -87,11 +87,10 @@ export interface NotifyGateRecordState {
  *   notifyId（id:epoch:round）投递日志判重（reopen 前最后轮必已同步入账，晚到
  *   回注必为重复帧——设计 §3.2.7 论证）。
  *
- * 收尾轮豁免（构造性）：close 挂起等待的最后一轮（closeAfterRound 消费）通知正常
- * 送达——close 不置放弃轮标记（标记只由 cancel/编排性关闭的 abort 置位），且收尾
- * 写入 journal 记录的编排挂在轮次通知送达之后（§3.2.5 顺序约束 [写死]），settle 时点 record 仍
- * running 非放弃轮，不命中。收尾后的残余迟到回注由轮身份检查（Continuation
- * abortAndClearQueue 废弃轮身份）+ 投递日志 notifyId 判重承接。
+ * [v13.1 D1] 收尾轮豁免概念随 closeAfterRound 挂起机制删除而退役：close 在途执行
+ * 改为忙时拒绝，不存在「等待收尾轮的 close」——门的判据收敛为放弃轮标记单维。
+ * 迟到回注的最终拦断面 = 轮身份检查（Continuation.abortActiveRound 废弃轮身份）+
+ * 投递日志 notifyId 判重。
  *
  * 正常轮通知不该被旧标记吞的论证（为何比较 record.round 而非标记槽）：正常轮 N settle
  * 后 round 已推进（markRoundIdle +1），回注轮 = record.round > 标记轮 → 放行，重复帧由

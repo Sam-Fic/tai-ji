@@ -118,10 +118,15 @@ export interface SessionDeliveryDeps {
   onDispatchAccepted?: (sessionId: string, msg: DeliveryMessage) => void
   /**
    * 目标会话归档判定（v13.1 重放开关表「目标已归档」行）：true = 重放跳过该 target 并
-   * 上报未结清数。缺席（未注入）= 视为未归档（跳过判定退化为「未挂载 return」——
-   * 完整归档语义随波 3 D1a 落地）。
+   * 上报未结清数。缺席（未注入）= 视为未归档（跳过判定退化为「未挂载 return」）。
    */
   isSessionArchived?: (sessionId: string) => boolean
+  /**
+   * [v13.1 D1a] 归档执行体（close 的归档动作）：组合根注入 ArchiveService.archive——
+   * 与 GUI `session.archive` / agent 工具同链（搬移 + 簿记 + 进程收尾）。
+   * 缺席（测试装配）= closeTarget 只做分流与承诺计数，不执行归档（调用方自持）。
+   */
+  archiveTarget?: (sessionId: string) => Promise<void>
 }
 
 // ── 磁盘投递记录生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
@@ -245,6 +250,18 @@ export interface DeliveryEditInput {
   segments?: Segment[]
 }
 
+/** [v13.1 D1] close 忙时拒绝提示（与 subagent-core CLOSE_BUSY_HINT 同字面——api §2）。 */
+const CLOSE_BUSY_HINT = 'wait for execution to settle, or force:true'
+
+/** [v13.1 D1] 目标关闭回执（closeTarget；语义见接口注释）。 */
+export interface CloseTargetResult {
+  closed: boolean
+  running?: true
+  hint?: string
+  /** 未结清投递承诺数（无持久 store 时省略——未知不虚构 0）。 */
+  pending?: number
+}
+
 /** 对账触发点（设计 D3；全事件驱动——对账只由事件边沿触发，无定时触发点） */
 export type ReconcileTrigger =
   | 'agent-settled'
@@ -325,6 +342,26 @@ export interface SessionDeliveryRegistry {
    * 读取失败 → 锁箱上报（T6）；corruptLines > 0 → 上报不重投（D4）。
    */
   replayDeliveries(sessionId: string): Promise<void>
+  /**
+   * [v13.1 D1a] 目标未结清投递承诺数（close 回执 `pending:N` 的数据源）：口径 =
+   * `store.loadAll()` 的 records 减去 okIds（discard 行按 store 折叠语义已不在 records
+   * 内）。undefined = 无持久 store（未知，不虚构 0）。
+   */
+  countUnsettled(sessionId: string): number | undefined
+  /**
+   * [v13.1 D1] 目标关闭（归档动作）四行分流——与 subagent-core `closeSubagent` 同一
+   * 决策表（runtime 侧的执行体 = ArchiveService）：
+   *
+   *   - 有在途执行 + !force → **忙时拒绝** `{closed:false, running:true, hint}`（零副作用：
+   *     不 abort、不归档、不动投递记录）；
+   *   - 有在途执行 + force → abort 当前执行（事件驱动等 settle 边沿）→ 归档 →
+   *     `{closed:true, pending:N}`；
+   *   - 无在途执行（idle / running 轮间）→ 归档 → `{closed:true, pending:N}`。
+   *
+   * **不自动取消**未结清投递：承诺保持原状（磁盘记录零改动），回执只是计数上报；
+   * 归档后重放按 `isSessionArchived` 跳过该 target 并上报未结清数。
+   */
+  closeTarget(sessionId: string, opts?: { force?: boolean }): Promise<CloseTargetResult>
   /**
    * pi 断连事件输入（v13.1 D10：断连未知 → 回排队 + 上报「未知」，不标失败）：
    * pi 进程退出/断连时由 onSessionExit 链调用（removeSessionEntry 与 MessageBus 清理之前，
@@ -2389,6 +2426,104 @@ export function createSessionDeliveryRegistry(
     return [...new Set(deduped)]
   }
 
+  /**
+   * [v13.1 D1a] 目标未结清投递承诺数：records − okIds（discard 行已由 store 折叠移除）。
+   * 优先用已装配运行时的 store；无运行时则经 createDeliveryStore 只读开一个实例
+   * （磁盘懒加载，单次读）。undefined = 本装配无持久 store（未知，不虚构 0）。
+   */
+  function countUnsettledOf(sessionId: string): number | undefined {
+    const store = runtimes.get(sessionId)?.store
+      ?? deps.createDeliveryStore?.(sessionId)
+    if (!store) return undefined
+    try {
+      const all = store.loadAll()
+      const ok = new Set(all.okIds)
+      return all.records.reduce((n, r) => (ok.has(r.id) ? n : n + 1), 0)
+    } catch (e) {
+      // 读失败 = 计数不可知（与重放同族 fail-visible 口径：不谎报 0）
+      warn('countUnsettled: delivery records read failed, sid=', sessionId, e)
+      return undefined
+    }
+  }
+
+  /** 在途执行判定（runtime 权威 occupancy 派生，C-data-19）：turn ∈ {dispatching, generating}。 */
+  function hasInFlightExecution(sessionId: string): boolean {
+    return isGeneratingTurn(viewOf(sessionId)?.occupancy?.turn)
+  }
+
+  /** close 的 abort 等待者（进程死亡边沿收敛；事件驱动，无定时器）。 */
+  const closeDisconnectHandlers = new Set<(sessionId: string) => void>()
+
+  /**
+   * 一次执行收敛边沿等待（事件驱动，无定时器）：settled（正常停轮）或 pi 断连（进程
+   * 死亡 - 不可能再有 settled）任一到达即收敛。订阅先于 abort 建立，防漏边沿。
+   */
+  function waitForSettleEdge(sessionId: string): { promise: Promise<void>; cancel: () => void } {
+    let unsub: (() => void) | undefined
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      unsub?.()
+      closeDisconnectHandlers.delete(onDisconnect)
+      resolveOnce()
+    }
+    let resolveOnce: () => void = () => {}
+    const promise = new Promise<void>((resolve) => {
+      resolveOnce = resolve
+      unsub = deps.subscribeAgentSettled((sid) => {
+        if (sid === sessionId) finish()
+      })
+    })
+    const onDisconnect = (sid: string): void => {
+      if (sid === sessionId) finish()
+    }
+    closeDisconnectHandlers.add(onDisconnect)
+    return {
+      promise,
+      cancel: () => {
+        done = true
+        unsub?.()
+        closeDisconnectHandlers.delete(onDisconnect)
+      },
+    }
+  }
+
+  /**
+   * [v13.1 D1] 目标关闭（归档动作）四行分流——执行体 = deps.archiveTarget（组合根注入
+   * ArchiveService，与 GUI/agent 两入口同链）。忙时拒绝零副作用；force 先 abort 当前
+   * 执行并等 settled 边沿（事件驱动），再归档。未结清投递记录零改动（不自动取消）。
+   */
+  async function closeTargetOf(
+    sessionId: string,
+    opts?: { force?: boolean },
+  ): Promise<CloseTargetResult> {
+    const force = opts?.force === true
+    const inFlight = hasInFlightExecution(sessionId)
+    if (inFlight && !force) {
+      return { closed: false, running: true, hint: CLOSE_BUSY_HINT }
+    }
+    if (inFlight) {
+      // abort 当前执行 → 等 settle 边沿（归档门 isGenerating 才放行；abort 的收敛由
+      // 引擎事件驱动，不设墙钟）。abort/ensureActive 失败不吞：进程可能已死，
+      // 归档门按真实事实（isGenerating=false）自会放行，错误留痕即可。
+      const edge = waitForSettleEdge(sessionId)
+      try {
+        const client = await deps.ensureActive(sessionId)
+        await client.abort()
+        await edge.promise
+      } catch (e) {
+        edge.cancel()
+        warn('closeTarget: abort in-flight execution failed; archiving on current facts, sid=', sessionId, e)
+      }
+    }
+    if (deps.archiveTarget) {
+      await deps.archiveTarget(sessionId)
+    }
+    const pending = countUnsettledOf(sessionId)
+    return pending === undefined ? { closed: true } : { closed: true, pending }
+  }
+
   const registry: SessionDeliveryRegistry = {
     getOrCreateDelivery(sessionId) {
       return ensureRuntime(sessionId).handle
@@ -2598,7 +2733,15 @@ export function createSessionDeliveryRegistry(
       if (!rt) return Promise.resolve()
       return replayDeliveries(sessionId, rt)
     },
+    countUnsettled(sessionId) {
+      return countUnsettledOf(sessionId)
+    },
+    closeTarget(sessionId, opts) {
+      return closeTargetOf(sessionId, opts)
+    },
     onPiDisconnected(sessionId) {
+      // [v13.1 D1] close 的 abort 等待在进程死亡边沿收敛（无 settled 可等）。
+      for (const handler of [...closeDisconnectHandlers]) handler(sessionId)
       const rt = runtimes.get(sessionId)
       if (!rt || rt.disposed) return
       const inFlightEntries = rt.handle.entriesFull().active.filter((e) => e.state === 'delivering')

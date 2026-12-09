@@ -1186,13 +1186,20 @@ async function main(): Promise<void> {
       claimLedger.markInjected(parentSid, notifyId)
     },
     // v13.1 重放「目标已归档」跳过判定（开关表 D1a 行；晚绑定——archiveService 在下方
-    // 构造，经 ref 持有；缺席/查询失败 = 视为未归档，跳过语义随波 3 D1a 完整落地）。
+    // 构造，经 ref 持有；缺席/查询失败 = 视为未归档）。
     isSessionArchived: (sid) => {
       try {
         return archiveServiceRef.current?.listArchiveEntries().some((e) => e.sessionId === sid) ?? false
       } catch {
         return false
       }
+    },
+    // [v13.1 D1a] close 的归档执行体（closeTarget → abort → 本闭包；与 GUI RPC /
+    // agent 工具两入口同链）。晚绑定同上：archiveService 构造在 registry 之后。
+    archiveTarget: async (sid) => {
+      const service = archiveServiceRef.current
+      if (!service) throw new Error('archive service is not available in this runtime (close archival wiring)')
+      await service.archive(sid)
     },
   },
   // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource

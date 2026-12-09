@@ -573,9 +573,35 @@ export interface MessageResponse {
   delivered: true;
 }
 
-/** close 的内层响应（挂在 SubagentToolResult.closeResponse，决策 10 瘦身）。 */
-export interface CloseResponse {
-  closed: true;
+/**
+ * close 的内层响应（挂在 SubagentToolResult.closeResponse，决策 10 瘦身）。
+ *
+ * v13.1 D1 四行分流（设计 §6 D1 / api §2）：
+ *   - running + force:false 且在执行 → `{closed:false, running:true, hint}`（忙时拒绝，
+ *     **零副作用**：不置收尾意愿、不清队列、不 abort；父重试或改 force:true）；
+ *   - running + force:true / running 无在途执行 / idle → `{closed:true, pending?}`
+ *     （force = abort 当前执行后归档；其余立即归档）。
+ *
+ * `pending` = 该目标未结清投递承诺数（设计「不自动取消未结清投递」的可见上报）。
+ * 宿主未接承诺集计数端口时省略该字段（**不虚构 0**——未知与「确认为 0」语义不同）。
+ */
+export type CloseResponse =
+  | { closed: true; pending?: number }
+  | { closed: false; running: true; hint: string };
+
+/** close 忙时拒绝的可操作提示（api §2 回执字面：父 agent 重试或改 force:true）。 */
+export const CLOSE_BUSY_HINT = "wait for execution to settle, or force:true";
+
+/**
+ * close 分流的领域结果（record-lifecycle 产出 → handler 映射为 {@link CloseResponse}）：
+ * `closed:false` 只可能来自忙时拒绝（running 且有在途执行，带 `running:true` + 可操作
+ * `hint`）；`closed:true` 可携带 `pending`（未结清投递承诺数，宿主未接计数端口时省略）。
+ */
+export interface CloseSubagentResult {
+  readonly closed: boolean;
+  readonly running?: true;
+  readonly hint?: string;
+  readonly pending?: number;
 }
 
 /**
