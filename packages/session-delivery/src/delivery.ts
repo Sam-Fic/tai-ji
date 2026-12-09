@@ -275,6 +275,24 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
   /** 交接申报查询（忙拒裁决源）：条目当前 queued 且已申报交接底层通道。 */
   hasHandoffStarted(id: string): boolean
   /**
+   * 出站批成员查询（[DR2-2] 旧轮协程失效裁决源）：id 当前在出站批次内。port 侧出站
+   * 协程在持有窗挂起期间条目可能已被摘出原批又被 requeue（requeue = 新出站轮）——
+   * 释放边沿不在批 = 旧轮协程无出站权，跳过派发（重排条目由新轮唯一出站，防同一
+   * 承诺旧轮新轮各投一次）。
+   */
+  isInflightBatchMember(id: string): boolean
+  /**
+   * 撤销语义改写的持久复活写点（[DR2-2]）：persist-failed parked 形态（撤销遇 ack 写
+   * 失败，磁盘 = record + discard 折叠）的条目被用户重试（resync）/ 改口（edit）受理
+   * 时，磁盘以同 id 新 record 行重新受理（折叠语义「discard 后同 id 新 record = 记录
+   * 复活」），重试承诺重新受重放保护（送达回执前退出 → 重启重放补投）。payloadOverride
+   * = 改口新正文（形态由调用方按原条目通道重建）；缺省持久条目当前 payload。身份字段
+   * （lane/intent/receiptAnchor/unmarked/meta）取自内核条目单一事实源。D8 先持久后
+   * 受理：写失败返回 false（调用方不受理、回执 persist-failed）；无 store / 条目缺席
+   * = true（无可耐久化承诺，受理照常）；终态条目拒绝（防复活纪律，false）。
+   */
+  reviveDurableRecord(id: string, payloadOverride?: DeliveryPayload): boolean
+  /**
    * 断连事件驱动的显式失败终局（ADR-0122 命令终局事件化的断连路径）：把全部 delivering
    * 条目批量转 failed 终态（留守活跃集等用户处置：resync 重试 / cancel 移除），
    * 逐条 onSettled('rejected') 显式上报。queued 条目不触碰（未触达底层通道，随队列
@@ -547,18 +565,43 @@ export function createDelivery(
    * 返回 persist-failed / sendChecked 同步 throw），不进入投递流程。
    * record = 条目创建时点的持久化派生数据（intent 按条目定型解析——重入队时按原档重报）。
    */
-  function persistRecord(e: KernelEntry): void {
+  function persistRecord(e: KernelEntry, payloadOverride?: DeliveryPayload): void {
     if (!store) return
     store.persist({
       id: e.id,
       lane: e.lane,
-      payload: e.payload,
+      payload: payloadOverride ?? e.payload,
       intent: e.msg.intent ?? cfg.intent,
       recordedAt: e.createdAt,
       receiptAnchor: e.receiptAnchor,
       unmarked: e.unmarked,
       meta: e.msg.meta,
     })
+  }
+
+  /**
+   * 撤销语义改写的持久复活写点（[DR2-2] persist-failed parked 形态的重试/改口受理）：
+   * [DR-5] 写序下撤销遇 ack 写失败，磁盘 = record + discard（折叠层记录已移除）而条目
+   * parked failed 留守内核——用户 resync 重试 / edit 改口受理即「撤销语义被投递意图
+   * 覆盖」，磁盘以同 id 新 record 行重新受理（折叠语义「discard 后同 id 新 record =
+   * 记录复活」），重试承诺重新受重放保护（送达回执前退出 → 重启重放补投）。身份字段
+   * （lane/intent/receiptAnchor/unmarked/meta）取自内核条目单一事实源——重放保真重报
+   * 不丢凭据档位。D8 先持久后受理：写失败显式返回 false（调用方不受理、回执
+   * persist-failed）。无 store / 条目缺席 = 无可耐久化承诺，返回 true（受理照常）；
+   * 终态条目拒绝（防复活纪律，返回 false）。
+   */
+  function reviveDurableRecord(id: string, payloadOverride?: DeliveryPayload): boolean {
+    if (!store) return true
+    const e = activeIndex.get(id)
+    if (!e) return true
+    if (e.state === 'delivered' || e.state === 'cancelled') return false
+    try {
+      persistRecord(e, payloadOverride)
+      return true
+    } catch (err) {
+      warn(`store.persist failed on revive (revoked intent overwritten by retry/edit); durable promise NOT restored (id=${id})`, err)
+      return false
+    }
   }
 
   /**
@@ -1525,6 +1568,16 @@ export function createDelivery(
   }
 
   /**
+   * 出站批成员查询（[DR2-2] 旧轮协程失效裁决源）：id 当前在出站批次内。port 侧出站
+   * 协程在持有窗（waitDeliverable）挂起期间，条目可能被摘出原批（parkAsFailed 撤销
+   * 留守同步摘批）又被 requeue——requeue 语义 = 新出站轮，旧轮协程对本条目不再有
+   * 出站权，释放边沿以本查询裁决（不在批 = 跳过派发，重排条目由新轮唯一出站）。
+   */
+  function isInflightBatchMember(id: string): boolean {
+    return inflightBatch.some((e) => e.id === id)
+  }
+
+  /**
    * 终态回调契约：dispose 丢弃 active/出站条目但**不**触发 onSettled(_, 'rejected')
    * （sendChecked 挂起除外——显式 reject 兜底）。依赖 onSettled 做清理/对账的调用方须
    * 自行在 dispose 路径补记账（scheduler 场景由 resume 重放兜底）。
@@ -1553,5 +1606,5 @@ export function createDelivery(
     dedupSet?.clear()
   }
 
-  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, markHandoffStarted, hasHandoffStarted, requeue, cancel, edit, failInFlight, drain, dispose }
+  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, markHandoffStarted, hasHandoffStarted, isInflightBatchMember, reviveDurableRecord, requeue, cancel, edit, failInFlight, drain, dispose }
 }

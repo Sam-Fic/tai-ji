@@ -18,12 +18,13 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
-import { specialFileKindOf } from '@zhushanwen/session-delivery'
+import { specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 import type { ScannedSessionMeta } from './session-file-utils.js'
 
-// [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）：词表 = session-delivery fs-guard
-// 单源（[DR-9] 同构 helper 收敛；runtime 消费面与投递记录门同词表，不再本地维护）。
+// [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）：词表 = extension-protocol fs-guard
+// 单源（[DR-9] 同构 helper 收敛；[DR2-6] 迁出投递内核包后落跨层契约包 ./fs-guard 子出口，
+// runtime 消费面与投递记录门同词表，不再本地维护）。
 // readBindingSidecar 的 lstat 判别门保留内联形态：其 ENOENT 分支 = 「从未绑定」继续走
 // 读路径安静分流，与 fs-guard isRegularFileSync 的「失败归 false」语义不同，不可同门。
 

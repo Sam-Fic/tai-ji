@@ -86,7 +86,9 @@
       "packages/ui/src/features/chat/**"
     ],
     "kernel": [
-      "packages/session-delivery/src/**"
+      "packages/session-delivery/src/**",
+      "packages/extension-protocol/src/fs-guard.ts",
+      "packages/extension-protocol/src/fs-guard-entry.ts"
     ]
   },
   "tests": [

@@ -41,7 +41,8 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordsFileName, DiskStoreReadError, isRegularFileSync, specialFileKindOf, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
+import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordsFileName, DiskStoreReadError, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
+import { isRegularFileSync, specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
 import type { DiskStoreLoadAllResult } from '@zhushanwen/session-delivery'
 import type {
   CustomPayload,
@@ -152,7 +153,7 @@ const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
 // legacyFile 前置层），命中即改用 fail-visible 非阻塞替身 store（读 = 全量读显式分型上抛
 // [DR-7]、写 = 显式失败携带文件形态与恢复动作），投递流程对该 target 可见降级，不阻塞
 // 全局（readFileSync 打开 FIFO 会永久挂起且无墙钟可依，ADR-0190——唯一防线 = 打开前
-// lstat）。判别与形态名词词表 = session-delivery fs-guard 单源（[DR-9] 三份同构 helper
+// lstat）。判别与形态名词词表 = extension-protocol fs-guard 单源（[DR-9] 三份同构 helper
 // 收敛，本文件不再自持）。
 
 /**
@@ -1372,6 +1373,13 @@ export function createSessionDeliveryRegistry(
     if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return
     await waitDeliverable(sessionId, state)
+    // [DR2-2] 旧轮协程失效（requeue = 新出站轮契约）：持有窗挂起期间条目被摘出原批
+    //（persist-failed 撤销留守 parkAsFailed 同步摘批）又被 resync / failed 编辑 requeue
+    // 时，本协程所属旧出站轮对该条目已无出站权——释放边沿直接跳过（抑制消费与派发
+    // 都不属于旧轮；confirmAccepted 对非批成员结构性落空）。不跳过则旧轮照投 + 新轮
+    //（requeue 后 onSendOk → pump 组批）再投 = 同一承诺出站两次。直投 / 重放通路不传
+    // entryId，不受本裁决。
+    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return // [DR2-2] 旧轮失效·文本通路
     // [C05-4] 持有窗内登记的撤销意图抑制（persist-failed parked 留守形态）：释放边沿出站前
     // 拦截——用户刚尝试撤销的正文不得在「结果未定」形态下照投。consume-once（与顶部同语义），
     // 意图由用户重试 cancel（写盘恢复后补落终局）或重启重放兑现。
@@ -1512,6 +1520,9 @@ export function createSessionDeliveryRegistry(
     if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return
     await waitDeliverable(sessionId, state)
+    // [DR2-2] 旧轮协程失效（与 deliverOne 同语义，custom 平行分支同裁决）：不在批 = 旧轮
+    // 无出站权，重排条目由新轮唯一出站。
+    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return // [DR2-2] 旧轮失效·custom 通路
     // [C05-4] 持有窗内登记的撤销意图抑制（与 deliverOne 同语义，consume-once；
     // [DR-6] 独立集 revokeHoldSuppressed，消费点与顶部 suppressed 检查分离）。
     if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
@@ -2729,8 +2740,14 @@ export function createSessionDeliveryRegistry(
     // 撤销意图抑制（C05-4 persist-failed parked 形态）随之清除——否则持有释放边沿复查
     // 会把重试出站当「撤销未兑现」拦下（独立集后顶部检查已不吞，但边沿复查仍消费本集；
     // 意图冲突以用户后行动为准，撤销本体仍可通过再次 cancel 兑现）。
-    for (const id of toRequeue) rt.revokeHoldSuppressed.delete(id)
-    const requeued = toRequeue.length > 0 ? rt.handle.requeue(toRequeue) : 0
+    // [DR2-2 撤销语义改写] persist-failed parked 形态的磁盘承诺已被 discard 折叠——重试
+    // 受理前先写同 id 复活行恢复磁盘承诺（送达回执前退出 → 重启重放补投），写失败该条
+    // 不重排（留守 failed，可再试或经 GUI cancel 兑现撤销），抑制保留。
+    const requeueAccepted: string[] = []
+    for (const id of toRequeue) {
+      if (reviveSuppressedRecord(rt, id)) requeueAccepted.push(id)
+    }
+    const requeued = requeueAccepted.length > 0 ? rt.handle.requeue(requeueAccepted) : 0
     if (requeued > 0) {
       rt.handle.flush()
       warn(`resync: retry ${requeued} failed entry(ies) as user-requested, sid=`, sessionId, toRequeue)
@@ -2977,7 +2994,13 @@ export function createSessionDeliveryRegistry(
     try {
       const all = store.loadAll()
       const record = queuedRecordOf(store, all, id)
-      if (!record) return true
+      if (!record) {
+        // [DR2-2] persist-failed parked 形态（撤销意图抑制在册、磁盘被 discard 折叠）：
+        // 改口受理 = 撤销语义改写——磁盘以同 id 复活行恢复承诺（D8 先持久后受理；写失败
+        // 回执 persist-failed，内核条目不替换）。非抑制形态的记录缺席照旧静默跳过
+        //（pending 之外无承诺可耐久化，内核编辑是本形态唯一事实源）。
+        return reviveSuppressedRecord(rt, id, editedLiveRecordPayload(rt, id, content))
+      }
       const prevRev = typeof record.meta?.rev === 'number' ? record.meta.rev : 0
       store.persist({
         ...record,
@@ -2990,6 +3013,29 @@ export function createSessionDeliveryRegistry(
       warn('edit: durable record overwrite failed (kernel entry NOT replaced, receipt fails), sid=', sessionIdOfRuntime(rt), id, e)
       return false
     }
+  }
+
+  /**
+   * [DR2-2] 撤销意图抑制条目的磁盘承诺复活（重试 / 改口受理 = 撤销语义改写）：被抑制
+   * 条目的磁盘形态 = record + discard（[DR-5] 写序下 discard 先于失败的 ack 落盘，折叠
+   * 层已把记录移除）——受理前经内核复活写点重写同 id record 行，保证「送达回执前退出
+   * → 重启重放补投」与 locateEntry 对该活承诺可定位。D8 先持久后受理：复活写失败返回
+   * false，抑制保留（意图未兑现），调用方不受理且回执 persist-failed；成功 = 清抑制
+   *（撤销语义已被投递意图覆盖）。
+   */
+  function reviveSuppressedRecord(rt: SessionRuntime, id: string, payload?: DeliveryPayload): boolean {
+    if (!rt.revokeHoldSuppressed.has(id)) return true
+    if (!rt.handle.reviveDurableRecord(id, payload)) return false
+    rt.revokeHoldSuppressed.delete(id)
+    return true
+  }
+
+  /** [DR2-2] 改口复活行的 payload 重建（形态以内核活条目为准——记录已折叠无盘形态可循；非 text 保形换 content）。 */
+  function editedLiveRecordPayload(rt: SessionRuntime, id: string, content: string): DeliveryPayload | undefined {
+    const live = rt.handle.entriesFull().active.find((e) => e.id === id)
+    if (!live) return undefined
+    if (live.payload.kind !== 'text') return { ...live.payload, content }
+    return { kind: 'text', content: rt.unmarkedEntryIds.has(id) ? content : withDeliveryMarker(content, id) }
   }
 
   /** 出站裸标记尾附剥离（pending 撤销回执原文；标记不存在时原文返回）。 */
@@ -3042,6 +3088,13 @@ export function createSessionDeliveryRegistry(
         }
       }
       const store = rt.store
+      // [DR2-1] 活态优先（顺序契约：内核 = 活态事实源，磁盘 = 持久事实源）：persist-failed
+      // parked 形态磁盘已被 discard 行折叠，承诺仍在内核活跃集留守（failed「结果未定」）——
+      // 先查内核在册非终局条目（命中即 pending，正文取内核 payload），再落磁盘（重启形态）。
+      // 只查磁盘会让 message_manage revoke/edit{deliveryId} 对该活承诺回 no-target
+      //（GUI cancel/edit 入口可达，工具入口断裂）。
+      const liveEntry = rt.handle.entriesFull().active.find((e) => e.id === key.deliveryId)
+      if (liveEntry) return { layer: 'pending', deliveryId: liveEntry.id, content: payloadText(liveEntry.payload) }
       if (store) {
         const record = queuedRecordOf(store, store.loadAll(), key.deliveryId)
         if (record) return { layer: 'pending', deliveryId: record.id, content: payloadText(record.payload) }
@@ -3054,6 +3107,14 @@ export function createSessionDeliveryRegistry(
     // 回执 content 回吐全文构成跨会话探测通道），由调用方收窄键后重试。
     if (key.content !== undefined && key.content !== '') {
       const store = rt.store
+      // [DR2-1] content 模糊键同契约活态优先：先在内核活跃集内模糊命中（排队承诺的活态
+      // 形态，含 parked failed），未命中再落磁盘；两域不合并计数（同 id 两域同形，合并
+      // 会双计制造伪歧义）。
+      const liveHits = rt.handle.entriesFull().active
+        .filter((e) => payloadText(e.payload).includes(key.content as string))
+        .sort((a, b) => a.createdAt - b.createdAt)
+      if (liveHits.length > 1) throw new DeliveryLocateAmbiguousError(sessionId, liveHits.map((e) => e.id))
+      if (liveHits.length === 1) return { layer: 'pending', deliveryId: liveHits[0]!.id, content: payloadText(liveHits[0]!.payload) }
       if (store) {
         const all = store.loadAll()
         const needle = key.content

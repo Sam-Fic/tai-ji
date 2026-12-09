@@ -34,6 +34,10 @@
     "./provider-store-paths": {
       "types": "./src/provider-store-paths.ts",
       "import": "./src/provider-store-paths.ts"
+    },
+    "./fs-guard": {
+      "types": "./src/fs-guard-entry.ts",
+      "import": "./src/fs-guard-entry.ts"
     }
   },
   "publishConfig": {
@@ -60,6 +64,10 @@
       "./scheduler-store": {
         "types": "./dist/scheduler-store-entry.d.ts",
         "import": "./dist/scheduler-store-entry.js"
+      },
+      "./fs-guard": {
+        "types": "./dist/fs-guard-entry.d.ts",
+        "import": "./dist/fs-guard-entry.js"
       }
     }
   },

@@ -808,8 +808,17 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     const handler2 = new SessionManagerHandler(opts2)
     await handler2.handle('r-send', PARENT, 'send', { sessionId: 's1', prompt: 'x' })
     const resp2 = respondAt(opts2)
-    expect(resp2.error).toBe('Model not found: p/m')
+    // [DR2-3] 腿2按现行首败回包契约修正（原断言「原文透传」自 wave1 e14e48056 起过期，
+    // W4 90227855a 定稿现文案；门控关闭态不收集本文件致六波未发现，CI 门控开启态必红）：
+    // [C02-3/C04-6] 事实驱动语义——原文进原因段 + 已受理并留队 + 补投归重放对账，
+    // 禁「将自动补投」失真承诺与 retry 话术；hint = 重放接管指引（不误导 re-list）。
+    expect(resp2.error).toContain('Model not found: p/m')
+    expect(resp2.error).toContain('已受理并留队')
+    expect(resp2.error).toContain('重放对账')
+    expect(resp2.error).not.toContain('将自动补投')
+    expect(resp2.hint).toContain('delivery promise kept in queue')
     expect(resp2.hint).not.toBe(TARGET_NOT_FOUND_HINT)
+    expect(resp2.hint).not.toContain('retry')
     // 腿3：内核精确词形（lifecycle delete scanned 抛点）仍映射 + re-list hint（card-01-1 行为保持）
     const opts3 = makeMockOptions({
       sessionService: makeMockSessionService({

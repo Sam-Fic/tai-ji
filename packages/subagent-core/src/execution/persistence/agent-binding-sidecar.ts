@@ -82,7 +82,8 @@ export function writeSubagentRoleBinding(record: RecordExecutionState, parentSes
       // 打开 FIFO 会永久阻塞且 record transition 同步链上无墙钟可依，ADR-0190）——按
       // 「本跳过、后续 transition 重试」同态 fail-visible 降级（debug 含形态与恢复动作；
       // 本文件日志口径 = debug，与既有 sidecar 读写点一致），不读取、不覆盖、不反噬主链。
-      // [DR-9] 形态名词与 isFile 判别的全仓单源 = @zhushanwen/session-delivery fs-guard
+      // [DR-9] 形态名词与 isFile 判别的全仓单源 = @zhushanwen/extension-protocol fs-guard
+      // （[DR2-6] 迁出投递内核包后的落点；本镜像为 D9 闭包红线下的登记豁免，不 import）
       //（specialFileKindOf/isRegularFileSync）；本处为登记豁免的独立镜像——D9 依赖闭包
       // 红线禁 subagent-core import 该包（scripts/check-subagent-core-closure.mjs
       // BANNED_EXACT），且本门只需 isFile 二值判别（无 kind 名词面）；漂移面 = 语义无
