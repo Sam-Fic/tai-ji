@@ -131,7 +131,9 @@ function readAuthCredentialKey(credential: Credential): { key: string; kind: Pro
   // 空白串不算凭据（trim 判定，与 apiKeySet 收窄同语义）：手改 auth.json 落出 '   ' 形态
   // 的 key/access 与缺失同判——存在性判定（hasSync / 批量清单，isUsableAuthCredential）
   // 与读取同走此门，不下发外部请求。taiji 侧判据比 pi 的「key 非空」严一档（pi 只拒
-  // ''），空白串作 Bearer 同样是畸形凭据。
+  // ''），空白串作 Bearer 同样是畸形凭据。pi 断言实装锚点（ADR-0063 I4）：
+  // @earendil-works/pi-coding-agent@1.8.0 dist/core/provider-composer.js:265（check 内
+  // `if (input.credential.key)` truthy 判定只拒 falsy，空白串通过）——升级 pi 时随实装版重验。
   if (credential.type === 'api_key') {
     if (!isUsableApiKey(credential.key)) return undefined
     return toReadKeyOutcome(resolveCredentialValue(credential.key, credential.env))
@@ -140,6 +142,9 @@ function readAuthCredentialKey(credential: Credential): { key: string; kind: Pro
   // 非 api_key 条目（oauth；auth.json 被外部改写时也可能是未知 type）一律按 'oauth' 处置。
   // 本分支是 taiji 侧独立的 fail-closed 保守判定（非 pi 语义——pi 的 read 对未知 type
   // 条目同样原样返回、交消费方处置；taiji 不把未知形态的 access 当静态 key 下发外部通道）。
+  // pi 断言实装锚点（ADR-0063 I4）：@earendil-works/pi-coding-agent@1.8.0
+  // dist/core/auth-storage.js:431-439（readStoredCredential 对 data[providerId] 无 type
+  // 判别原样返回，catch 归 undefined）——升级 pi 时随实装版重验。
   // trim 门与 isUsableAuthCredential 的 oauth 分支同一表达式（该函数返回 boolean 无法
   // 收窄 access 类型，此处保留内联形态，两处由测试锁定同判）。
   return typeof access === 'string' && access.trim() !== '' ? { key: access, kind: 'oauth' } : undefined
