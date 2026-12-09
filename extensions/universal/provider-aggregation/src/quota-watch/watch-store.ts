@@ -18,6 +18,9 @@
  *
  * 权限位（card-09-1）：守望目录 0700、三文件 0600；目录随首写建立时设 mode，已存在
  * 目录补 chmod（best-effort，失败只 warn——权限错误由后续写入口按 errno 回执）。
+ *
+ * 日志尺寸上限（dmg-r1-7）：watch.log 是追加型不解析，openWatchLog 在追加打开前超
+ * WATCH_LOG_MAX_BYTES 即轮转 `.old`（单文件保留最近一份；轮转失败 warn 后照常追加）。
  */
 
 import { randomBytes } from 'node:crypto'
@@ -46,6 +49,7 @@ import {
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
 import { irregularKindDescription, probeFile } from './fs-read-guard.ts'
+import { WATCH_LOG_MAX_BYTES } from './quota-watch-constants.ts'
 import { isWatchResultFile, isWatchStateFile, type WatchResultFile, type WatchStateFile } from './protocol.ts'
 
 const logger = getLogger('provider-aggregation')
@@ -271,10 +275,30 @@ export class RecoveryActionError extends Error {
   }
 }
 
+/** 轮转目标后缀（单文件保留最近一份超限前的历史；每次轮转覆盖上一份）。 */
+const WATCH_LOG_ROTATED_SUFFIX = '.old'
+
+/**
+ * 超限轮转（branch-review dmg-r1-7）：watch.log 追加打开零上限时跨多次 arm 持续增长
+ * 无界（until 最长 366 天、轮询地板 1s）。rename 换名 `.old` 覆盖上一份（POSIX 原子；
+ * 上限 = quota-watch-constants WATCH_LOG_MAX_BYTES，登记值见 extension-conventions.md
+ * 守望 CLI spawn 条目）。轮转失败不阻断 arm——尺寸上限是磁盘纪律不是正确性前提，
+ * 与 chmod 失败同径 warn 后按超限日志继续追加。
+ */
+function rotateOversizedWatchLog(path: string, size: number): void {
+  try {
+    renameSync(path, `${path}${WATCH_LOG_ROTATED_SUFFIX}`)
+    logger.warn(`quota-watch log rotated (size ${size} > cap ${WATCH_LOG_MAX_BYTES}): ${path}`)
+  } catch (err) {
+    logger.warn(`quota-watch log rotate failed — appending oversized log (${errText(err)}): ${path}`)
+  }
+}
+
 /**
  * 打开 watch.log 追加句柄；路径存在且不是常规文件（FIFO 等）时抛错，绝不阻塞在 open。
  * 抛错带路径专属恢复动作（rr-11）。打开成功后补 chmod 0600（已存在旧文件也收口到
- * 文件权限位）。
+ * 文件权限位）。追加打开前超 WATCH_LOG_MAX_BYTES 先轮转 `.old`（单文件上限口径：
+ * watch.log + watch.log.old ≤ 2×上限 + 当前一次守望的追加量）。
  */
 export function openWatchLog(dataDir: string, sessionId: string): number {
   const path = getQuotaWatchLogPath(dataDir, sessionId)
@@ -283,6 +307,7 @@ export function openWatchLog(dataDir: string, sessionId: string): number {
     throw new RecoveryActionError(`watch.log 不是常规文件：${path}`, '恢复动作：移走该路径后重试')
   }
   if (probe.kind === 'failed') throw probe.error
+  if (probe.kind === 'regular' && probe.stats.size > WATCH_LOG_MAX_BYTES) rotateOversizedWatchLog(path, probe.stats.size)
   const fd = openSync(path, 'a', WATCH_FILE_MODE)
   try {
     chmodSync(path, WATCH_FILE_MODE)

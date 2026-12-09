@@ -62,3 +62,15 @@ export const QUOTA_WATCH_KEY_PREFIX = 'quota-watch'
 
 /** 守望 CLI 产物文件名（staged 包根；bundle-extensions.mjs 预构建产物）。 */
 export const QUOTA_WATCH_CLI_FILENAME = 'quota-watch-cli.js'
+
+/**
+ * watch.log 追加打开前的尺寸上限（字节；超限轮转 `.old`，单文件保留最近一份历史）。
+ * 磁盘纪律非帧运行参数——无 env 注入位（开放给探针调只会制造与生产不同的日志形态）。
+ * 上限登记值见 docs/extensions/extension-conventions.md「运行环境」守望 CLI spawn 条目；
+ * 实施点 = watch-store.openWatchLog（branch-review dmg-r1-7：追加打开零上限，跨多次
+ * arm 持续增长无界——until 最长 366 天、轮询地板 1s）。
+ */
+const WATCH_LOG_MAX_MIB = 2
+const BYTES_PER_KB = 1024
+const BYTES_PER_MIB = BYTES_PER_KB * BYTES_PER_KB
+export const WATCH_LOG_MAX_BYTES = WATCH_LOG_MAX_MIB * BYTES_PER_MIB

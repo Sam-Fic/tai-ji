@@ -6,16 +6,17 @@
  *  - 损坏拒绝回执按类别分流（arm / stop 共用 builder；M4）
  *  - 名额占位被占的 busy 回执（M3：显式 null，不给工具出口 undefined）
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import { buildCorruptStateReceipt, QuotaWatchService } from '../quota-watch/arm.ts'
-import { acquireArmSlot, probeArmSlotHold, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
+import { WATCH_LOG_MAX_BYTES } from '../quota-watch/quota-watch-constants.ts'
+import { acquireArmSlot, openWatchLog, probeArmSlotHold, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 
 const SESSION = 'store-unit-sess'
 
@@ -332,6 +333,67 @@ describe('watch-store 存取异常分支补口', () => {
       expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
       expect(existsSync(deadWithhold)).toBe(false)
       expect(existsSync(ownTmp)).toBe(true)
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ── watch.log 尺寸上限轮转（dmg-r1-7：追加打开零上限 = 跨多次 arm 无界增长） ──
+
+describe('openWatchLog：watch.log 尺寸上限轮转', () => {
+  function makeOversizedLog(): string {
+    const dataDir = makeDataDir()
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    writeFileSync(getQuotaWatchLogPath(dataDir, SESSION), 'x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+    return dataDir
+  }
+
+  it('超限 → 轮转 .old（原内容整体保留在 .old，新句柄写新文件）', () => {
+    const dataDir = makeOversizedLog()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      const fd = openWatchLog(dataDir, SESSION)
+      try {
+        writeFileSync(fd, 'fresh', 'utf8')
+      } finally {
+        closeSync(fd)
+      }
+      expect(readFileSync(`${logPath}.old`, 'utf8')).toBe('x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+      expect(readFileSync(logPath, 'utf8')).toBe('fresh')
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('未超限 → 不轮转（无 .old 产生，原内容保留）', () => {
+    const dataDir = makeDataDir()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+      writeFileSync(logPath, 'under-cap', 'utf8')
+      const fd = openWatchLog(dataDir, SESSION)
+      closeSync(fd)
+      expect(existsSync(`${logPath}.old`)).toBe(false)
+      expect(readFileSync(logPath, 'utf8')).toContain('under-cap')
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('轮转失败（.old 被目录占位，rename EISDIR）→ warn 不抛，句柄照常返回、超限日志原样在场', () => {
+    const dataDir = makeOversizedLog()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      mkdirSync(`${logPath}.old`, { recursive: true })
+      const fd = openWatchLog(dataDir, SESSION)
+      try {
+        expect(fd).toBeGreaterThan(0)
+        // 轮转未发生：超限日志留在 watch.log（降级 = 按超限日志继续追加），路径原样
+        expect(readFileSync(logPath, 'utf8')).toBe('x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+      } finally {
+        closeSync(fd)
+      }
     } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
