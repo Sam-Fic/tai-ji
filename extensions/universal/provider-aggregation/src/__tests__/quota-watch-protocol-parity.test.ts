@@ -2,7 +2,7 @@
  * quota-watch 跨进程词表 / 镜像字面量 parity 单测（dmg-r1-6：protocol.ts 头注曾声明
  * 「词表漂移由字面量一致性对拍兜住」而仓内并无任何对拍——本文件把该声明落为真）。
  *
- * 覆盖四轴（漂移即红）：
+ * 覆盖五轴（漂移即红）：
  *  ① WatchAuthKind ↔ shared QuotaAuthKind（三元词表，SSOT = shared quota-types.ts）
  *  ② WatchFetchFailureReason ↔ shared QuotaFetchFailureReason（九值词表）+ 派生表
  *    FETCH_FAILURE_REASONS 经 isFailureFetchReason 对联合词表全覆盖
@@ -13,6 +13,10 @@
  *    bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE、verify-staged-extensions.mjs
  *    EXTENSION_CLI_PRODUCTS 曾各自登记无对拍——TS 侧改值时既有 mjs 成对校验不红，
  *    cli-path.ts 运行时按常量找不到产物，守望通道静默降级为回执不可用）：三值相等
+ *  ⑤ shared QuotaWatchFinishReasonValue ↔ 契约 QuotaWatchFinishReason（七值词表，
+ *    SSOT = extension-protocol contracts/quota-watch__finished.ts；dmg-r3-6：shared
+ *    message.ts 侧为手抄镜像，镜像表 Record 键集 tsc 锁只锁镜像自身，锁不住镜像 ↔
+ *    契约间漂移——词表外 reason 落 neutral，outcome 判定静默失真）
  *
  * 词表在两侧均为纯类型联合（运行时无值可比），parity 走源文本提取——与
  * scripts/check-artifact-dir-formula-sync.mjs 对拍机检同型：读双侧源文本提取字面量，
@@ -37,14 +41,17 @@ const SHARED_QUOTA_TYPES_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'quo
 const QUOTA_WATCH_CONSTANTS_SRC = join(REPO_ROOT, 'extensions', 'universal', 'provider-aggregation', 'src', 'quota-watch', 'quota-watch-constants.ts')
 const BUNDLE_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'bundle-extensions.mjs')
 const VERIFY_STAGED_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'verify-staged-extensions.mjs')
+const SHARED_MESSAGE_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'message.ts')
+const QUOTA_WATCH_CONTRACT_SRC = join(REPO_ROOT, 'packages', 'extension-protocol', 'src', 'contracts', 'quota-watch__finished.ts')
 
 /**
- * 从源文本提取 `export type <typeName> = 'a' | 'b' | …` 联合的字面量组（声明块取到
- * 下一空行为止，块内逐个单引号字面量；缺失 / 形态变化一律 throw——parity 轴失守
- * 必须显性红，不允许静默绿）。
+ * 从源文本提取 `export type <typeName> = 'a' | 'b' | …`（或非导出 `type <typeName> =`，
+ * 轴⑤ shared 镜像词表未导出）联合的字面量组（声明块取到下一空行为止，块内逐个单引号
+ * 字面量；缺失 / 形态变化一律 throw——parity 轴失守必须显性红，不允许静默绿）。
  */
 function extractUnionLiterals(src: string, label: string, typeName: string): string[] {
-  const startMarker = `export type ${typeName} =`
+  // `type X =` 同时命中 `export type X =` 的尾段，两种形态一个标记即可
+  const startMarker = `type ${typeName} =`
   const start = src.indexOf(startMarker)
   if (start < 0) throw new Error(`${label}: 未找到 ${startMarker} 声明（改名 / 形态变化？）`)
   const end = src.indexOf('\n\n', start)
@@ -83,6 +90,15 @@ function extractCliFilenameFromVerifyScript(src: string): string {
   const m = src.match(/const EXTENSION_CLI_PRODUCTS = \{\s*"([^"]+)":\s*"([^"]+)"/)
   if (!m) throw new Error('verify-staged-extensions.mjs: 未找到 EXTENSION_CLI_PRODUCTS 字面量表（改名 / 形态变化？）')
   return m[2]
+}
+
+/** 从契约源文本提取 QuotaWatchFinishReason 的 Type.Literal 集（轴⑤；typebox 联合运行时无值可比，走源文本提取）。 */
+function extractFinishReasonLiteralsFromContract(src: string): string[] {
+  const m = src.match(/const QuotaWatchFinishReason = Type\.Union\(\[([\s\S]*?)\]\)/)
+  if (!m) throw new Error('quota-watch__finished.ts: 未找到 const QuotaWatchFinishReason = Type.Union([…]) 声明（改名 / 形态变化？）')
+  const literals = [...m[1].matchAll(/Type\.Literal\('([^']+)'\)/g)].map((x) => x[1])
+  if (literals.length === 0) throw new Error('quota-watch__finished.ts: QuotaWatchFinishReason 联合内未提取到 Type.Literal 字面量（形态变化？）')
+  return literals
 }
 
 describe('quota-watch 跨进程词表 parity（dmg-r1-6）', () => {
@@ -140,5 +156,16 @@ describe('守望 CLI 产物文件名三处字面量 parity（dmg-r2-6）', () =>
     const verifyValue = extractCliFilenameFromVerifyScript(readFileSync(VERIFY_STAGED_SCRIPT_SRC, 'utf8'))
     expect(bundleValue).toBe(tsValue)
     expect(verifyValue).toBe(tsValue)
+  })
+})
+
+describe('shared reason 七值词表 ↔ 契约 Literal parity（dmg-r3-6）', () => {
+  it('⑤ shared QuotaWatchFinishReasonValue 镜像与契约 QuotaWatchFinishReason Literal 集相等（SSOT = contracts/quota-watch__finished.ts）', () => {
+    const sharedMessageSrc = readFileSync(SHARED_MESSAGE_SRC, 'utf8')
+    const contractSrc = readFileSync(QUOTA_WATCH_CONTRACT_SRC, 'utf8')
+    const mirror = extractUnionLiterals(sharedMessageSrc, 'message.ts', 'QuotaWatchFinishReasonValue')
+    const contract = extractFinishReasonLiteralsFromContract(contractSrc)
+    expect(mirror).toHaveLength(7)
+    expect([...mirror].sort()).toEqual([...contract].sort())
   })
 })
