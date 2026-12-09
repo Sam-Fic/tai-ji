@@ -16,7 +16,6 @@ import { resolve } from "node:path";
 
 // WorkflowMeta 规范来源是 shared/resource-meta.ts（m1 DM1）；WorkflowSource 来自 workflow-script
 import type { WorkflowSource } from "./models/workflow-script.ts";
-import { clearLintMemo } from "./models/workflow-script.ts";
 import type { WorkflowMeta } from "../shared/resource-meta.ts";
 import { getCachedFile, getCachedFileContent, clearFileCache } from "../shared/resource-discovery.ts";
 import { parseResourceMeta } from "../shared/meta-parser.ts";
@@ -308,8 +307,6 @@ export async function getWorkflowByPath(ref: string): Promise<CachedWorkflowMeta
  */
 export function invalidateCache(): void {
   // m5：清统一 mtime 缓存层 + bucket（测试隔离 + mtime 漏判场景手动刷新兜底）
-  // IF9：连带清 workflow-script validate 的 lint memo（同源文件缓存，测试隔离统一走它）
   clearFileCache();
   cache.clear();
-  clearLintMemo();
 }

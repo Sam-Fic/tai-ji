@@ -166,6 +166,28 @@ const r2 = await h.ask("y");
     const bad = analyze(`const w = maybe();\nconst r = await w.ask("x");`);
     expect(ruleOf(bad.findings, "R-D")).toHaveLength(1);
   });
+
+  it("模板名构造点（含插值，真实产物普遍形态）：直接链与 const 绑定均通过，nameLiteral 记源文本", () => {
+    const a = analyze([
+      'const h = agent(`reviewer-${n}-r${round}`, "你是审查员");',
+      'const r1 = await h.ask("x");',
+      'const r2 = await agent(`fixer-${n}`, "你是修复员").ask("y");',
+    ].join("\n"));
+    expect(a.findings).toHaveLength(0);
+    // 绑定形态登记构造点：插值模板名无静态值 → nameLiteral = 源文本切片（含反引号与插值）
+    expect(a.constructions.map((c) => c.nameLiteral)).toContainEqual("`reviewer-${n}-r${round}`");
+    expect(a.constructions[0]?.bindingName).toBe("h");
+  });
+
+  it("let 声明后赋值形态（h = agent(...)）：绑定登记，R-D 同样通过", () => {
+    const a = analyze([
+      "let h;",
+      'h = agent("agg", "聚合 agent");',
+      'const r = await h.ask("x");',
+    ].join("\n"));
+    expect(a.findings).toHaveLength(0);
+    expect(a.constructions.map((c) => c.bindingName)).toContain("h");
+  });
 });
 
 describe("script-analysis: R-F shadow 禁止", () => {

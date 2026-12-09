@@ -66,7 +66,7 @@ export interface DispatchSite { // oe-exempt:20261210:framework:workflow-dialect
 export interface ConstructionSite { // oe-exempt:20261210:framework:workflow-dialect 分析器产物数据形状——chained-ask 模板解析与 R-D 判定的回溯表条目（非抽象接口），同 DialectRule 先例
   /** 绑定名（`const h = agent(...)` 时有；直接链形态无绑定名）。 */
   bindingName?: string;
-  /** 构造点第一实参的字符串值（模板名的静态事实）。 */
+  /** 构造点第一实参：纯字面量时 = 字符串值；模板字面量（含插值）时 = 源文本切片（含反引号与 ${...}，parser 显示层的原始形态）。 */
   nameLiteral: string;
   line: number;
   column: number;
@@ -128,6 +128,18 @@ function literalStringOf(node: AcornNode | undefined): string | undefined {
   return undefined;
 }
 
+/**
+ * 字符串形态实参：StringLiteral，或任意 TemplateLiteral（含插值）。
+ * 原生链式签名 agent(name, persona) 的名字普遍带插值（实例名带轮次/序号，如
+ * `dmg-reviewer-${dim}-r${round}`）——插值只影响名字的显示值，不影响「这是字符串实参」
+ * 的形态事实；构造点判定（isTwoStringAgentCall）按形态，不要求静态求值（那是 R-B
+ * 对 phase 分区名的更高要求——分区清单必须 sound）。显示值取源文本（见 constructions 登记）。
+ */
+function isStringArg(node: AcornNode | undefined): boolean {
+  if (node == null) return false;
+  return (node.type === "Literal" && typeof node.value === "string") || node.type === "TemplateLiteral";
+}
+
 const calleeName = (node: AcornNode): string | undefined => {
   if (node.type !== "CallExpression") return undefined;
   const callee = node.callee as AcornNode;
@@ -136,11 +148,11 @@ const calleeName = (node: AcornNode): string | undefined => {
 
 const isCallOf = (node: AcornNode, name: string): boolean => calleeName(node) === name;
 
-/** 两字符串 agent 调用（原生链式签名的构造点形态）。 */
+/** 两字符串 agent 调用（原生链式签名的构造点形态；字符串形态含模板字面量，见 isStringArg）。 */
 function isTwoStringAgentCall(node: AcornNode): boolean {
   if (!isCallOf(node, "agent")) return false;
   const args = node.arguments as AcornNode[];
-  return args.length === 2 && literalStringOf(args[0]) !== undefined && literalStringOf(args[1]) !== undefined;
+  return args.length === 2 && isStringArg(args[0]) && isStringArg(args[1]);
 }
 
 /** `.ask(` 成员调用（含 optional chaining；computed 形态 `x["ask"](` 不认——方言不收）。 */
@@ -195,6 +207,8 @@ export const WORKFLOW_DIALECT_RULES: readonly DialectRule[] = [
 
 interface AnalysisCtx { // oe-exempt:20261210:framework:workflow-dialect 分析器内部数据形状（非抽象接口），同 DialectRule 先例
   program: AcornNode;
+  /** 原始源文本（模板名构造点的 nameLiteral 源文本切片用）。 */
+  source: string;
   findings: DialectFinding[];
   dispatchSites: DispatchSite[];
   constructions: ConstructionSite[];
@@ -549,6 +563,19 @@ function checkRGHelperDisplayName(ctx: AnalysisCtx): void {
   }
 }
 
+/** 构造点登记（声明初始化与赋值两形态共用；nameLiteral 纯字面量取值、模板取源文本切片）。 */
+function registerConstruction(ctx: AnalysisCtx, bindingName: string, call: AcornNode): void {
+  const args = call.arguments as AcornNode[];
+  const construction: ConstructionSite = {
+    bindingName,
+    nameLiteral: literalStringOf(args[0]) ?? ctx.source.slice((args[0] as AcornNode).start, (args[0] as AcornNode).end),
+    line: call.loc?.start.line ?? 0,
+    column: (call.loc?.start.column ?? -1) + 1,
+  };
+  ctx.constructions.push(construction);
+  ctx.constructionByName.set(bindingName, construction);
+}
+
 // ── 主遍历：派发点 / 构造点 / phase 字面量收集 ──
 
 /**
@@ -573,15 +600,18 @@ function mainWalk(ctx: AnalysisCtx, helperBodyStack: AcornNode[], node: AcornNod
     const id = node.id as AcornNode | undefined;
     const init = node.init as AcornNode | undefined;
     if (id != null && id.type === "Identifier" && typeof id.name === "string" && init != null && isTwoStringAgentCall(init)) {
-      const args = init.arguments as AcornNode[];
-      const construction: ConstructionSite = {
-        bindingName: id.name,
-        nameLiteral: literalStringOf(args[0]) as string,
-        line: init.loc?.start.line ?? 0,
-        column: (init.loc?.start.column ?? -1) + 1,
-      };
-      ctx.constructions.push(construction);
-      ctx.constructionByName.set(id.name, construction);
+      registerConstruction(ctx, id.name, init);
+    }
+  }
+
+  // 赋值形态（`let h; h = agent("n", "p")`——pr-lifecycle 的 aggAgent 写法）：绑定语义与
+  // const 初始化同构（名字 = 构造点），R-D 的 const 绑定判定同样放行；同名重复赋值后者
+  // 胜（与声明表同约定）。
+  if (node.type === "AssignmentExpression" && (node.operator as string) === "=") {
+    const left = node.left as AcornNode;
+    const right = node.right as AcornNode;
+    if (left.type === "Identifier" && typeof left.name === "string" && isTwoStringAgentCall(right)) {
+      registerConstruction(ctx, left.name, right);
     }
   }
 
@@ -644,6 +674,7 @@ export function analyzeWorkflowScript(source: string): WorkflowScriptAnalysisRes
 
   const ctx: AnalysisCtx = {
     program,
+    source,
     findings: [],
     dispatchSites: [],
     constructions: [],

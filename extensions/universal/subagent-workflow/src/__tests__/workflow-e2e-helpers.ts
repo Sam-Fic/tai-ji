@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { JsonlRunStore } from "../jsonl-run-store.ts";
 import {
+  lintScript,
   parseResourceMeta,
   runWorkflow,
   runSummary,
@@ -219,7 +220,7 @@ export async function runWorkflowToSettled(
   if (!script || !script.available) {
     throw new Error(`workflow script not found or unavailable: ${name}`);
   }
-  const lintResult = script.validate();
+  const lintResult = lintScript(script.sourceCode);
   if (!lintResult.valid) {
     const errors = lintResult.findings
       .filter((f) => f.severity === "error")
