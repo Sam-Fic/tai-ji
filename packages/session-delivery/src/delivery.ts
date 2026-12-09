@@ -941,6 +941,22 @@ export function createDelivery(
    *   事件驱动重入队），store 记录保留；不发失败终局通知（留守非终局；失败可见性走
    *   warn 留痕）。失败轮不主动重投（见尾部 pump 抑制）。
    */
+  // [C-P22] 失败 err 进日志前按批内条目正文遮蔽（D6 同族口径：失败日志不回吐正文全文）。
+  // 底层错误文本可能拼接被拒 prompt 原文（如 pi engine_prompt_rejected 把 failure.detail
+  // 拼进文案），err 原样交给 warn 出口会把正文带进日志（缺省 console.warn 经 patchConsole
+  // tee 落盘）。只做包含替换：正文 ≥8 字符才参与（超短正文会误伤错误文本的无关片段）；
+  // 返回遮蔽后的文本形态（warn 出口 err 位接受任意形态，字符串化不损诊断信息：错误类别
+  // 与非正文片段保留）。
+  function redactErrAgainstPayloads(err: unknown, batch: readonly KernelEntry[]): string {
+    const raw = err instanceof Error ? err.message : String(err ?? '')
+    let out = raw
+    for (const e of batch) {
+      const content = e.msg.payload.content
+      if (content.length >= 8 && out.includes(content)) out = out.split(content).join('[redacted]')
+    }
+    return out
+  }
+
   function onSendFail(err: unknown): void {
     if (disposed) return
     const batch = inflightBatch
@@ -951,7 +967,7 @@ export function createDelivery(
     //（retain 形态空闲目标无下一组批边沿 = 本进程内永久误拒，W4 首败回包「已受理并留队」
     // 的承诺随之不可撤回/改口）。
     for (const e of batch) handoffStartedIds.delete(e.id)
-    warn('port.send failed (first-failure stop, no kernel retry)', err)
+    warn('port.send failed (first-failure stop, no kernel retry)', redactErrAgainstPayloads(err, batch))
     const rejected = settleChecked(batch, err, checkedPending)
     let changed = false
     let retained = false

@@ -424,3 +424,47 @@ describe('设计内等待拒不计首败（F1-13，onSendDeferred）', () => {
     }
   })
 })
+
+describe('失败 err 进日志前按正文遮蔽（C-P22，D6 同族：日志不回吐正文全文）', () => {
+  it('port.send 抛含正文原文的错误 → warn 收到遮蔽文本（[redacted]），不含正文全文', () => {
+    const secret = 'sk-proj-ABCDEF0123456789-secret-body'
+    const port = makeMockPort({
+      send: () => {
+        throw new Error(`engine_prompt_rejected: pi rejected the prompt command: ${secret}.`)
+      },
+    })
+    const warnCalls: unknown[][] = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnCalls.push(args)
+    })
+    const handle = createDelivery(port)
+    try {
+      handle.send(textMsg(secret), { id: 'sid-1' })
+      const flattened = warnCalls.map((a) => a.join(' ')).join('\n')
+      expect(flattened).not.toContain(secret) // 正文全文不入日志
+      expect(flattened).toContain('[redacted]') // 遮蔽标记在场（可诊断：错误类别保留）
+      expect(flattened).toContain('engine_prompt_rejected') // 非正文片段保留
+    } finally {
+      warnSpy.mockRestore()
+      handle.dispose()
+    }
+  })
+
+  it('错误文本不含正文（普通 fs 错误）→ 原样保留不误伤', () => {
+    const port = makeMockPort({ send: () => { throw new Error('EPIPE: broken pipe') } })
+    const warnCalls: unknown[][] = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnCalls.push(args)
+    })
+    const handle = createDelivery(port)
+    try {
+      handle.send(textMsg('a-ordinary-message-body'), { id: 'sid-2' })
+      const flattened = warnCalls.map((a) => a.join(' ')).join('\n')
+      expect(flattened).toContain('EPIPE: broken pipe')
+      expect(flattened).not.toContain('[redacted]')
+    } finally {
+      warnSpy.mockRestore()
+      handle.dispose()
+    }
+  })
+})
