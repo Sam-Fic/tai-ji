@@ -47,7 +47,8 @@ export interface NotifySummary {
 
 /** 聚合中间记录：bg-notify 单条/批成员与 workflow-result 归一形态（去重 + 判据 + 耗时共用） */
 interface NotifyRecordEntry {
-  /** 去重键：BgNotifyRecord.id（轮终 key `id:round` 的 id 部）/ workflow details.runId */
+  /** 去重键：BgNotifyRecord.id（轮终 key `id:round` 的 id 部）/ workflow details.runId /
+   *  quota-watch 终态消息 msg.id（dmg-r1-4） */
   key: string
   /** 轮次排序键（round ?? -1；归档/提示类无 round 让位于轮终；workflow 无轮次概念恒 -1） */
   round: number
@@ -93,7 +94,9 @@ function judgeBgNotifyRecord(record: BgNotifyRecord): NotifyOutcome {
 
 /** 隐藏通知消息 → record 列表（D5 record 口径）：subagent-bg-notify single→1 /
  *  batch→items.length；workflow-result→1（去重键 details.runId）；managed-session-notify→1
- *  （去重键 details.notifyId，D9）；quota-watch:finished→1（去重键 details.sessionId）。
+ *  （去重键 details.notifyId，D9）；quota-watch:finished→1（去重键 msg.id——投递侧一次守望
+ *  终态 = 一条消息（arm.ts 每终态一次 deliverWatchFinished），session 不作去重键，否则同窗
+ *  同 session 第二次守望终态被吞计致 count/failedCount 失真，dmg-r1-4）。
  *  message 级 parse null
  *  → 零 record + unparsed 1。 */
 function extractNotifyRecords(msg: Message): NotifyExtraction {
@@ -123,7 +126,10 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
     const parsed = parseQuotaWatchFinishedNotify(msg.details)
     if (!parsed) return { records: [], unparsed: 1 }
     return {
-      records: [{ key: parsed.sessionId, round: -1, outcome: parsed.outcome }],
+      // 去重键 = msg.id（dmg-r1-4）：details 无 per-watch 唯一位（startedAtMs 只进投递
+      // 幂等键、deliveryId 契约可选但生产端不写入），而投递侧一次终态 = 一条消息，
+      // msg.id 即 per-watch 唯一位；session 作键会把同窗第二次守望终态吞计。
+      records: [{ key: msg.id, round: -1, outcome: parsed.outcome }],
       unparsed: 0,
     }
   }

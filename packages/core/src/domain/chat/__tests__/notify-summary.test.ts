@@ -131,11 +131,25 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
     })
   })
 
-  it('同 sessionId 多条（重放/重复投递）→ 去重计 1', () => {
+  it('同 sessionId 两次守望终态同窗 → 逐条计 2（去重键 msg.id，session 不作键——dmg-r1-4 回归）', () => {
     const summary = deriveNotifySummary([
       quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }),
       quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw-dup'),
     ])
+    expect(summary).toMatchObject({ count: 2, failedCount: 0, neutralCount: 0, outcomes: ['success', 'success'] })
+  })
+
+  it('同 sessionId 两次守望终态且第二次失败 → failedCount 累计不吞（dmg-r1-4）', () => {
+    const summary = deriveNotifySummary([
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null }),
+      quotaWatchMsg({ sessionId: 's-1', providerId: 'p-B', reason: 'poll-failed', untilMs: null, expectedResetAt: null, fiveHour: null }, 'qw-fail'),
+    ])
+    expect(summary).toMatchObject({ count: 2, failedCount: 1, outcomes: ['success', 'failed'] })
+  })
+
+  it('同 msg.id 重复（同一消息重放）→ 仍按消息去重计 1', () => {
+    const msg = quotaWatchMsg({ sessionId: 's-1', providerId: 'p-A', reason: 'recovered', untilMs: null, expectedResetAt: null, fiveHour: null })
+    const summary = deriveNotifySummary([msg, { ...msg }])
     expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
   })
 
