@@ -82,6 +82,8 @@ vi.mock('@taiji/shared/paths', () => ({
   // feat 独立升级域：session 存储树推导面随域接入（路径单源 @taiji/shared/paths）——
   // mock 工厂缺导出会让 import 面拿到 undefined，故与 getDataDir 同源补齐
   getSessionStoreDir: () => '/mock/home/.taiji/ext-sessions',
+  // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
+  getSessionLogsDir: () => mkdtempSync(join(tmpdir(), 'rpc-args-mock-')),
 }))
 
 vi.mock('node:os', async (importOriginal) => {
@@ -133,6 +135,10 @@ describe('rpc-client-preset-args', () => {
     procExitHandlers.length = 0
     spawnEnv = {}
     capturedEnv = null
+    // 文件级钉 direct：宿主链路可能泄漏 TAIJI_PI_HOLDER_SOCKET，带 sessionId 的 spawn
+    // 会被引到 holder 形态（不经 node:child_process mock 拦截面，tee 真盘写 /mock 树必炸）。
+    // :535 起的 holder 分支用例自行 stubEnv 覆盖本钉。
+    vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '')
   })
 
   describe('RpcClient preset args CLI', () => {
