@@ -58,8 +58,10 @@ export function useRemoteLinkFormValidation() {
   function validateName(): boolean {
     nameError.value = ''
     if (!saveChecked.value) return true
+    // 名称可留空（desktop-remote-connect M2 §2.2：连接过自动进列表，不要求用户命名）——
+    // main 侧缺省 = 远端 hostname 回退 host（archive-connected.ts）；只拦超长（shared 上界）
     const name = hostName.value.trim()
-    if (name === '' || name.length > REMOTE_LABEL_MAX_LENGTH) {
+    if (name.length > REMOTE_LABEL_MAX_LENGTH) {
       nameError.value = t('settings.remoteLink.dialog.nameError')
       return false
     }

@@ -1604,7 +1604,7 @@ export default {
       tokenError: '令牌格式不正确：应为 64 位十六进制字符。',
       nameLabel: '主机名称',
       namePlaceholder: '例：工作室 Mac mini',
-      nameError: '请填写主机名称。',
+      nameError: '主机名称过长（上限 100 字）。',
       saveLabel: '保存到主机列表',
       paste: '粘贴连接串',
       pasteErrorRead: '无法读取剪贴板，请手动粘贴到地址与令牌输入框。',

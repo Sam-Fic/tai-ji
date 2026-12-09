@@ -1599,7 +1599,7 @@ export default {
       tokenError: 'Malformed token: expected 64 hex characters.',
       nameLabel: 'Host name',
       namePlaceholder: 'e.g. Studio Mac mini',
-      nameError: 'Enter a host name.',
+      nameError: 'Host name is too long (max 100 characters).',
       saveLabel: 'Save to host list',
       paste: 'Paste connection string',
       pasteErrorRead: 'Could not read the clipboard. Paste into the address and token fields manually.',

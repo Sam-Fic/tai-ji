@@ -442,7 +442,11 @@ async function onSubmitForm(): Promise<void> {
     host: parsedAddr.host,
     port: parsedAddr.port,
     token: token.value.trim(),
-    ...(saveChecked.value ? { name: hostName.value.trim(), save: true } : {}),
+    // 名称留空不传 name 字段（main 校验拒空串；缺省语义 = 远端 hostname 回退 host，
+    // archive-connected.ts——§2.2 连接过自动进列表，不要求用户命名）
+    ...(saveChecked.value
+      ? { save: true, ...(hostName.value.trim() !== '' ? { name: hostName.value.trim() } : {}) }
+      : {}),
   }
   await startConnect(payload)
 }
