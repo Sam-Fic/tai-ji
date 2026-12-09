@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-09T01:03:27.500Z",
-    "totalFiles": 401
+    "generatedAt": "2026-12-09T03:22:03.568Z",
+    "totalFiles": 404
   },
   "packages": {
     "packages/core": [
@@ -32,6 +32,7 @@
       "src/__tests__/equivalence/session-manager-full-e2e.test.ts",
       "src/__tests__/equivalence/thinking-level-effective-e2e.test.ts",
       "src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts",
+      "src/__tests__/infra/pi/rpc-client-activity-bundle.test.ts",
       "src/__tests__/infra/single-instance-guard.test.ts",
       "src/__tests__/infra/subagent-control/channel-tree.test.ts",
       "src/__tests__/infra/subagent-control/control-server.test.ts",
@@ -44,6 +45,7 @@
       "src/__tests__/logger-rotation.test.ts",
       "src/__tests__/logger.test.ts",
       "src/__tests__/model-switch-history.test.ts",
+      "src/__tests__/process-manager-pi-path-reset.test.ts",
       "src/__tests__/process-manager-settings-corruption-gate.test.ts",
       "src/__tests__/rpc-client-bundle.test.ts",
       "src/__tests__/scan-external.test.ts",
@@ -77,6 +79,7 @@
       "src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts",
       "src/infra/pi/__tests__/pi-store-bundle.test.ts",
       "src/infra/pi/__tests__/rpc-client-lf-framing.test.ts",
+      "src/infra/pi/__tests__/rpc-client-observability-bundle.test.ts",
       "src/infra/pi/__tests__/session-file-utils-find-last-entry.test.ts",
       "src/infra/pi/__tests__/session-file-utils-header-version.test.ts",
       "src/infra/pi/__tests__/session-model-reverse-read.test.ts",
