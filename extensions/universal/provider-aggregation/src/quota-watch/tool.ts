@@ -17,6 +17,7 @@ import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-codi
 
 import { isValidProviderId, PROVIDER_ID_MAX_LENGTH, QUOTA_WAIT_USAGE_LINE } from './command.ts'
 import type { QuotaWatchService } from './arm.ts'
+import { QUOTA_WATCH_TOOL_NAME } from './hint.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
 import { displayProviderId, flattenSingleLine, redactSecrets, safeEcho } from './display-text.ts'
 import { parseUntil } from './until-parse.ts'
@@ -84,7 +85,7 @@ export interface QuotaWaitArmDetails {
  */
 export function registerQuotaWaitArmTool(pi: ExtensionAPI, getService: () => QuotaWatchService | null): void {
   pi.registerTool({
-    name: 'quota_wait_arm',
+    name: QUOTA_WATCH_TOOL_NAME,
     label: 'Quota Watch',
     description:
       'Arm a quota watch: a background process waits until the provider quota recovers (5-hour window resets) ' +

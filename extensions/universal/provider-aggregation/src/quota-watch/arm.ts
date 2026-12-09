@@ -587,7 +587,7 @@ export class QuotaWatchService {
     // unhandled rejection；记 warn 后状态留 running，交给后续对账收口。
     const onExit = (code: number | null): void => {
       this.running.delete(sessionId)
-      this.handleChildExit(sessionId, state, pid, startedAtMs, code).catch((err) => {
+      this.handleChildExit(sessionId, pid, startedAtMs, code).catch((err) => {
         logger.warn(`quota-watch CHILD_EXIT handling failed: ${toErrorMessage(err)}`)
       })
     }
@@ -692,7 +692,6 @@ export class QuotaWatchService {
   /** CHILD_EXIT 驱动（状态机裁决 + 投递 + 终态落盘；api.md 挂点表「子进程 exit 事件」行）。 */
   private async handleChildExit(
     sessionId: string,
-    armState: WatchStateFile,
     pid: number,
     startedAtMs: number,
     exitCode: number | null,

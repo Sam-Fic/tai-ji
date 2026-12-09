@@ -87,6 +87,10 @@ export class InflightTracker {
     if (message === undefined) return
     const previous = message.get(slot)
     const delta = typeof payload['delta'] === 'string' ? payload['delta'] : ''
+    // 偏移幂等门（与 applyRawDelta 同形，F-2026-11-30-1）：from 与块当前长度不符的增量
+    // 丢弃（重复/乱序 delta 直拼会叠写错乱；当前产出点不可达，防御保留）。
+    const from = typeof payload['from'] === 'number' ? payload['from'] : previous?.text.length ?? 0
+    if (from !== (previous?.text.length ?? 0)) return
     message.set(slot, { type, text: previous === undefined ? delta : previous.text + delta })
   }
 

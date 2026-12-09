@@ -85,10 +85,21 @@ export class UserKeyRegistry {
     if (queue === undefined) return undefined
     // 精确摘要优先；未命中走前缀兜底（C8-2）：pi 对大图会把提示文本追加到用户文本尾部
     //（image-process 归一化改写，不经 taiji），登记侧摘要取注入前文本 → 摘要必失配。
-    // 规范化后「登记文本是落盘文本前缀」即同一提交，按队列序取首个命中项并弹出。
+    // 规范化后「登记文本是落盘文本前缀」即同一提交，取最长前缀命中弹出：队列可含前缀
+    // 包含对（B 以 A 为前缀）且 steer 乱序落盘时，短项 A 也是 B 落盘文本的前缀，按队列序
+    // 取首个命中会误弹 A（PS-109/PS-24 改写归一化使 B' 仍以 A.text 开头，放大该形态）；
+    // 等长并列取队首，保持同文 FIFO 序。
     let index = queue.findIndex((item) => item.digest === digestOf(normalized))
     if (index < 0) {
-      index = queue.findIndex((item) => item.text !== '' && normalized.startsWith(item.text)) // PRUNE-C8-2-PREFIX-FALLBACK
+      // PRUNE-C8-2-PREFIX-FALLBACK
+      index = -1
+      let longest = 0
+      for (const [i, item] of queue.entries()) {
+        if (item.text !== '' && normalized.startsWith(item.text) && item.text.length > longest) {
+          longest = item.text.length
+          index = i
+        }
+      }
     }
     if (index < 0) {
       // [M4] 第三级顺序捕获：两级摘要匹配都未命中且队头已置位（空闲投递的 prompt 在途）→

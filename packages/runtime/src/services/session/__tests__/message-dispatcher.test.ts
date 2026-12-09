@@ -1770,6 +1770,20 @@ describe('UserKeyRegistry', () => {
     expect(keys.take(REG_SID, [{ type: 'text', text: 'unrelated text with suffix' }])).toBeUndefined()
     expect(keys.take(REG_SID, 'first question')).toBe(REG_KEY_A)
   })
+
+  it('队列含前缀包含对 + steer 乱序落盘 + 改写归一化：取最长前缀命中弹 B，不误弹短项 A', () => {
+    const keys = new UserKeyRegistry()
+    // 前缀包含对：B 以 A 为前缀；steer 乱序使 B 后登记却先落盘
+    keys.register(REG_SID, '帮我写个脚本', REG_KEY_A)
+    keys.register(REG_SID, '帮我写个脚本的测试', REG_KEY_B)
+    // B 落盘文本经归一化改写（PS-109 图片提示追加形态）→ 摘要必失配；此时 A、B 都是
+    // 落盘文本的前缀，按队列序取首个命中会误弹 A，最长前缀命中才归 B
+    const bNormalized = [{ type: 'text', text: '帮我写个脚本的测试\n[Image: original 4000x3000, displayed at 2000x1500.]' }]
+    expect(keys.take(REG_SID, bNormalized)).toBe(REG_KEY_B)
+    // 短项 A 未被误弹，仍被其精确文本消费
+    expect(keys.take(REG_SID, '帮我写个脚本')).toBe(REG_KEY_A)
+    expect(keys.take(REG_SID, '帮我写个脚本')).toBeUndefined()
+  })
 })
 
 // ── [M4] 顺序捕获（并入自 user-key-registry.test.ts 的 M4 段）───────────────
