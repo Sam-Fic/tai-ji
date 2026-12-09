@@ -2439,5 +2439,22 @@
       "note": "消费方：runtime 尾读器经文件行确认 model_change（tail-reader-model-baseline.test.ts 锁基线透传），实时侧无任何 model_change 事件帧通道。pi 升级时重验：agent-session.js setModel 体内是否新增事件 emit（grep 'emit' 于 :2150 附近函数体）；出现即触发 claim 失效复核"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-112",
+    "claim": "扩展 sendMessage（ExtensionAPI 出口，bindCore 绑定）同步 void 即返——绑定侧 fire-and-forget：内部 Promise 不 await、.catch 走 emitError 不上抛；`{ triggerTurn: false }` 调用（无论空闲或 streaming，isStreaming 条件被 triggerTurn:false 短路）恒走 else 同帧分支，副作用三件套同帧完成：① `agent.state.messages.push(appMessage)` 进会话态（下一轮模型上下文的内存消息数组）；② `sessionManager.appendCustomMessageEntry` 落 custom_message 条目（经 _appendEntry → _persist 同步链，见 PS-14——custom_message 类型条目不过首写门控，非 user/assistant 消息不触发 jsonl 创建）；③ 同步 emit message_start/message_end。不触发回合（triggerTurn:false 短路 _runAgentPrompt）、无异步投递窗口——调用返回后消费方读 getEntries 即见该条目",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "sendCustomMessage 的 triggerTurn:false else 分支 + bindCore sendMessage 绑定",
+        "note": "sendCustomMessage :1448-1482 —— nextTurn 入 _pendingNextTurnMessages :1461-1462；isStreaming && triggerTurn!==false 走 steer/followUp :1463-1468；triggerTurn 走 await _runAgentPrompt :1469-1470；else（triggerTurn:false，同帧分支）:1471-1481：push agent.state.messages :1472 + appendCustomMessageEntry :1473-1478 + 同步 emit message_start/message_end :1479-1480。扩展侧绑定 runner.bindCore sendMessage :2495-2502（同步 void，promise .catch → emitError）。appendCustomMessageEntry 本体 = session-manager :1171-1188（entry type:\"custom_message\"，_appendEntry :1186）【行号锚按 pi-mono main 分支 src 核实（pi@1.8.0，2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-2）；dist 形态按符号名定位】"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "生产消费方已生效：provider-aggregation quota-watch hint 注入（src/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

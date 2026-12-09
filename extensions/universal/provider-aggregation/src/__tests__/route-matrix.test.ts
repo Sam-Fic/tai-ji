@@ -1131,7 +1131,7 @@ describe('listWatchableProviderIds：可守望全集（design「主候选的定�
 
 // ── preset 视图 overlay 形态 ────────────────────────────────────────────
 
-describe('overlayPresetsOf：远程 preset 段形态（信封/裸表/畸形）', () => {
+describe('overlayPresetsOf：远程 preset 段形态（数据段/畸形）', () => {
   const preset = (fetcher: string): QuotaPreset => ({
     fetcher,
     label: fetcher,
@@ -1139,19 +1139,24 @@ describe('overlayPresetsOf：远程 preset 段形态（信封/裸表/畸形）',
     match: { namePattern: `\\b${fetcher}\\b` },
   })
 
-  it('信封 data.presets 整体替换语义：在场返回该表', () => {
-    const overlay = overlayPresetsOf({ version: 1, checkedAt: 1, data: { version: 1, fetchers: {}, presets: [preset('remote-a')] } })
-    expect(overlay).toEqual([preset('remote-a')])
+  it('数据段 presets 整体替换语义：在场返回该表（生产形态：唯一读点已拆信封）', () => {
+    const section = { version: 1, fetchers: {}, presets: [preset('remote-a')] }
+    expect(overlayPresetsOf(section)).toEqual([preset('remote-a')])
   })
 
-  it('裸表 presets（探针 fixture 形态）兼容', () => {
-    expect(overlayPresetsOf({ version: 1, presets: [preset('raw-a')] })).toEqual([preset('raw-a')])
+  it('数据段带同名未知键 checkedAt/data → 恒按数据段读顶层 presets（rr2-11，信封分支已删）', () => {
+    // 域 guard 不拒未知键：数据段恰好带 checkedAt（数字）与 data 键时，信封分支会读
+    // 进 data.presets 把顶层合法 presets 丢掉——删分支后未知键不改变读取位置
+    const tricky = { version: 1, fetchers: {}, presets: [preset('top')], checkedAt: 1, data: { version: 1, presets: [preset('junk')] } }
+    expect(overlayPresetsOf(tricky)).toEqual([preset('top')])
+    const nullData = { version: 1, fetchers: {}, presets: [preset('top')], checkedAt: 1, data: null }
+    expect(overlayPresetsOf(nullData)).toEqual([preset('top')])
   })
 
   it('段缺席 / 结构损坏 / 元素畸形 → null（回退基线，与 runtime 整体拒用同语义）', () => {
-    expect(overlayPresetsOf({ version: 1, checkedAt: 1, data: { version: 1 } })).toBeNull()
-    expect(overlayPresetsOf({ version: 1, checkedAt: 1, data: { version: 1, presets: 'x' } })).toBeNull()
-    expect(overlayPresetsOf({ version: 1, checkedAt: 1, data: { version: 1, presets: [{ fetcher: 'x' }] } })).toBeNull()
+    expect(overlayPresetsOf({ version: 1 })).toBeNull()
+    expect(overlayPresetsOf({ version: 1, presets: 'x' })).toBeNull()
+    expect(overlayPresetsOf({ version: 1, presets: [{ fetcher: 'x' }] })).toBeNull()
     expect(overlayPresetsOf({ version: 2 })).toBeNull()
     expect(overlayPresetsOf(null)).toBeNull()
   })

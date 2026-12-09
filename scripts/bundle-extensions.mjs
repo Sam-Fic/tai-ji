@@ -215,9 +215,6 @@ const QUOTA_WATCH_CLI_ENTRY = join(
 	"cli-main.ts",
 );
 const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
-/** runtime fetcher 基线配置（扩展 assets 副本的漂移对拍源）。 */
-const RUNTIME_BASELINE_FETCHERS_JSON = join(REPO_ROOT, "packages", "runtime", "src", "services", "quota-providers", "baseline-fetchers.json");
-const EXTENSION_BASELINE_FETCHERS_JSON = join(REPO_ROOT, "extensions", "universal", "provider-aggregation", "assets", "quota-fetchers-baseline.json");
 
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
 const WORKFLOW_DIR_PACKAGES = new Set(["subagent-workflow"]);
@@ -315,20 +312,9 @@ async function copyBinDir(srcDir, outDir, extraAssets) {
 	extraAssets.push("bin/");
 }
 
-/** 通用 assets 目录拷贝（provider-aggregation 的 assets/——quota-fetchers-baseline.json
- * 包内副本，基线漂移门见 assertBaselineNotDrifted）。 */
-async function copyAssetsDir(srcDir, outDir, extraAssets) {
-	const src = join(srcDir, "assets");
-	if (!existsSync(src)) {
-		throw new Error(`assets dir missing: ${src}（包内基线副本资产缺失 = 打包配置回归）`);
-	}
-	await cp(src, join(outDir, "assets"), { recursive: true });
-	extraAssets.push("assets/");
-}
-
 // 按包名 short 分发的特殊资产拷贝（顺序敏感：permission → workflows → agents →
-// templates → bin → assets，与 extraAssets 汇总顺序及 fail-fast 先后一致）。templates /
-// bin / assets 条目是否拷贝由共享登记表驱动（PACKAGE_ASSET_DIRS[short] 含对应目录名即拷，MF-1-17）
+// templates → bin，与 extraAssets 汇总顺序及 fail-fast 先后一致）。templates /
+// bin 条目是否拷贝由共享登记表驱动（PACKAGE_ASSET_DIRS[short] 含对应目录名即拷，MF-1-17）
 async function copySpecialAssets(short, srcDir, outDir, extraAssets) {
 	if (short === "permission") await copyPermissionWasm(outDir, extraAssets);
 	if (WORKFLOW_DIR_PACKAGES.has(short)) await copyWorkflowDir(outDir, extraAssets);
@@ -338,9 +324,6 @@ async function copySpecialAssets(short, srcDir, outDir, extraAssets) {
 	}
 	if ((PACKAGE_ASSET_DIRS[short] ?? []).includes("bin")) {
 		await copyBinDir(srcDir, outDir, extraAssets);
-	}
-	if ((PACKAGE_ASSET_DIRS[short] ?? []).includes("assets")) {
-		await copyAssetsDir(srcDir, outDir, extraAssets);
 	}
 }
 
@@ -449,33 +432,13 @@ async function bundleAllExtensions() {
 	}
 }
 
-/** fetcher 基线漂移门：扩展 assets 副本必须与 runtime 基线逐字节等值（JSON 语义比对）。
- * 副本存在原因（pi 子树禁 import runtime 运行时模块 + JSON import 依赖
- * resolveJsonModule）见 assets 文件头与 staged-asset-dirs.mjs 登记表注释；副本漂移 =
- * 扩展侧守望按旧基线解析 fetcher、runtime 侧按新基线执行——同一 fetcher id 两端行为
- * 劈叉。改 baseline-fetchers.json 必须同 commit 更新副本（本门在构建期红灯拦截）。 */
-async function assertBaselineNotDrifted() {
-	const [runtime, extension] = await Promise.all([
-		readFile(RUNTIME_BASELINE_FETCHERS_JSON, "utf8"),
-		readFile(EXTENSION_BASELINE_FETCHERS_JSON, "utf8"),
-	]);
-	const normalized = (raw) => JSON.stringify(JSON.parse(raw));
-	if (normalized(runtime) !== normalized(extension)) {
-		throw new Error(
-			`quota-fetchers baseline drifted: ${EXTENSION_BASELINE_FETCHERS_JSON} 与 ${RUNTIME_BASELINE_FETCHERS_JSON} 不等值\n` +
-				`恢复：把 packages/runtime/src/services/quota-providers/baseline-fetchers.json 同步复制到 extensions/universal/provider-aggregation/assets/quota-fetchers-baseline.json 后重试`,
-		);
-	}
-}
-
 /**
  * 守望 CLI 专项构建（G7：扩展自带 CLI——单文件 ES 产物，staged 与 index.js 同目录随
  * 应用打包；运行形态恒为本产物，TS 源码仅供类型检查）。与引擎包 build 同形态（独立
  * build + 全量 inline），另有两点差异：
- *  - alias '@taiji/shared' → shared quota-types.ts：引擎内核（declarative-engine 族）
- *    的 shared 值依赖只有 normalizeCookieHeader / extractQuotaWorkspaceId 两个纯函数，
- *    裸根 barrel 会连带 paths.ts 准入检查代码入产物（C-ext-31 禁入物）——alias 钉到
- *    纯模块。内核未来新增其它 shared 值 import 时此处缺失导出即构建红灯（fail-fast）。
+ *  - 无别名：CLI 只 import 能力层包 @taiji/quota-fetchers，该包对 shared 仅走子路径
+ *    纯模块（quota-types / quota-presets，C-ext-31 禁入物不在依赖图内）——裸根别名
+ *    特例随能力下沉退役（quota-fetchers-layer 主干）。
  *  - 产物名非 index.js：pi manifest 不引用它（loader 不加载），仅由扩展在 /quota-wait
  *    时经执行器矩阵 spawn；因此 C-ext-31 门禁对其单独补扫（下方 findPiEnvAdmissionGuardMarker）。
  */
@@ -490,7 +453,6 @@ async function bundleQuotaWatchCli() {
 		target: "node18",
 		sourcemap: true,
 		keepNames: true,
-		alias: { "@taiji/shared": join(REPO_ROOT, "packages/shared/src/quota-types.ts") },
 		outfile: QUOTA_WATCH_CLI_OUTFILE,
 		logLevel: "warning",
 	});
@@ -609,7 +571,6 @@ async function main() {
 		console.log(`[hint] ${totalWarnings} esbuild warning(s) — 多为 tree-shaking 建议，详见上方输出`);
 	}
 
-	await assertBaselineNotDrifted();
 	await bundleQuotaWatchCli();
 
 	await bundleEngines();

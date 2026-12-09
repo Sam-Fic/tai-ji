@@ -9,11 +9,33 @@
  * 探针命令在任务仓根执行；本目录不进 vitest 默认档（真进程层，e2e-map 登记）。
  */
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// ── overlay 指纹（rr2-3：CLI 恒比对，直跑帧必须带同源指纹） ──────────────────
+
+/** 与 watch-registry.canonicalJson 同一归一化（对象键递归排序）。探针侧镜像：算错
+ * 时 CLI 指纹比对必然失配退出（exit 2），漂移自显为红，不会静默假绿。 */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`
+  if (typeof value === 'object' && value !== null) {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** 数据段指纹（sha256 前 16 位小写 hex；与 watch-registry.overlayFingerprintOf 同基准）。 */
+export function overlayFingerprintOfSection(section) {
+  return createHash('sha256').update(canonicalJson(section), 'utf8').digest('hex').slice(0, 16)
+}
+
+/** 覆盖缺席/降级的哨兵指纹（watch-registry 对字面量 no-overlay 的同式哈希；rr2-3：
+ * 直跑帧在不写 overlay 的场景带本值，与 CLI 时刻缺席读结论一致）。 */
+export const OVERLAY_ABSENT_FINGERPRINT = createHash('sha256').update('no-overlay', 'utf8').digest('hex').slice(0, 16)
 
 /** 仓库根（探针约定 cwd = 仓库根；脚本直跑时从位置上溯）。 */
 export const REPO_ROOT = existsSync(join(process.cwd(), 'scripts', 'bundle-extensions.mjs'))
@@ -77,6 +99,10 @@ export async function startMockQuotaServer(responses) {
 export const WATCH_PROVIDER_ID = 'e2e-quota-provider'
 export const WATCH_FETCHER_ID = 'e2e-mock-quota'
 
+/** opendesign provider id（手写 fetcher 场景守望对象；quota.fetcher 显式指向注册表 id）。 */
+export const OPENDESIGN_PROVIDER_ID = 'e2e-opendesign-provider'
+export const OPENDESIGN_FETCHER_ID = 'opendesign'
+
 /** 声明式 fetcher 配置（engine guard 可过的最小面；pct direct / resetSec relativeMs）。 */
 export function mockFetcherConfig(port) {
   return {
@@ -97,6 +123,23 @@ export function mockFetcherConfig(port) {
 /** 5h 窗口应答体（pct = 已用百分比；resetMs = 距重置毫秒，引擎 relativeMs 折秒）。 */
 export function windowBody(pct, resetMs) {
   return { data: { pct, resetMs } }
+}
+
+/**
+ * opendesign coding-plan-usage 应答体（窗口数组按 durationSeconds 取值：18000 = 5h、
+ * 604800 = 7d；credits 以字符串数值下发，resetsAt 给将来 ISO 时刻——acceptance 公共
+ * 约定「按 opendesign 的响应形态应答」）。pct = used/limit 换算基数 100。
+ */
+export function opendesignBody(pct, resetSec) {
+  const used = pct
+  const limit = 100
+  const iso = (sec) => new Date(Date.now() + sec * 1000).toISOString()
+  return {
+    windows: [
+      { durationSeconds: 18000, usedCredits: String(used), limitCredits: String(limit), remainingCredits: String(limit - used), resetsAt: iso(resetSec) },
+      { durationSeconds: 604800, usedCredits: String(used), limitCredits: String(limit), remainingCredits: String(limit - used), resetsAt: iso(7 * 86400) },
+    ],
+  }
 }
 
 /**
@@ -145,6 +188,71 @@ export function setupWatchDataDir(mockPort, overrides = {}) {
   return { dataDir, agentDir }
 }
 
+/**
+ * CLI 直跑场景的注册表数据源（新帧形态 fetcherId+dataDir）：mkdtemp 数据根 +
+ * remote-config/quota-fetchers.json 裸表覆盖（声明式 mock fetcher 指向本地 mock 服务）。
+ * skipOverlay = true 时不写覆盖文件（手写 opendesign 常驻注册表，顺带覆盖「overlay
+ * 缺失回退纯基线」的直跑面）。返回 section = 写入的数据段（skipOverlay 时 null），
+ * 供调用方按 rr2-3 语义装配帧指纹。帧的 stateDir 由调用方另建（与 dataDir 解耦：CLI
+ * 按 stateDir 落结果文件、按 dataDir 读 overlay）。
+ */
+export function setupCliDataDir(mockPort, { fetcherId = WATCH_FETCHER_ID, fetcherConfig = null, skipOverlay = false } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'quota-watch-cli-data-'))
+  let section = null
+  if (!skipOverlay) {
+    section = { version: 1, fetchers: { [fetcherId]: fetcherConfig ?? mockFetcherConfig(mockPort) } }
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify(section, null, 2))
+  }
+  return { dataDir, section, cleanup: () => rmSync(dataDir, { recursive: true, force: true }) }
+}
+
+/**
+ * opendesign provider 场景隔离数据目录（真实 pi 进程链路；新帧形态下守望按注册表
+ * id 'opendesign' 取手写实现）：providers.json quota 显式 fetcher=opendesign +
+ * params.workspaceUrl 指向本地 mock + secrets 专属 Cookie 文件。mock 预置数据形态
+ * 见 acceptance 公共约定（窗口数组 / credits 字符串 / resetsAt ISO）。
+ */
+export function setupOpendesignWatchDataDir(mockPort, overrides = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'quota-watch-opendesign-e2e-'))
+  const agentDir = join(dataDir, 'agent')
+  mkdirSync(join(agentDir, 'config'), { recursive: true })
+  mkdirSync(join(dataDir, 'secrets'), { recursive: true })
+  writeFileSync(join(agentDir, 'config', 'providers.json'), JSON.stringify({
+    version: 1,
+    providers: {
+      [OPENDESIGN_PROVIDER_ID]: {
+        quota: {
+          enabled: true,
+          fetcher: OPENDESIGN_FETCHER_ID,
+          cookieSet: true,
+          params: { workspaceUrl: `http://127.0.0.1:${mockPort}/opendesign` },
+        },
+      },
+    },
+  }, null, 2))
+  writeFileSync(join(dataDir, 'secrets', `${OPENDESIGN_PROVIDER_ID}-cookie.txt`), 'e2e-fake-cookie=1; session=e2e\n')
+  // pi 启动需要「有可用模型」才能受理 prompt（命令执行本身零模型轮）——离线假 provider
+  //（与 setupWatchDataDir 同款）
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
+    providers: {
+      'e2e-base': {
+        name: 'E2E Base Provider', api: 'openai-completions', baseUrl: 'http://127.0.0.1:9/e2e-unbound',
+        models: [{ id: 'e2e-base-1', name: 'E2E Base One' }],
+      },
+    },
+  }, null, 2))
+  writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ 'e2e-base': { type: 'api_key', key: 'sk-e2e-fake' } }, null, 2))
+  if (overrides.overlay !== false) {
+    mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
+    writeFileSync(join(dataDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({
+      version: 1,
+      fetchers: {},
+    }, null, 2))
+  }
+  return { dataDir, agentDir }
+}
+
 // ── 路由场景 fixture（B-route：R1-R5；路由配置域 + 模型目录 + 额度缓存） ──────────
 
 /** 路由成员 provider id 全集（R 场景三端点）。 */
@@ -172,10 +280,14 @@ export function setupRouteWatchDataDir(mockPort, opts = {}) {
   mkdirSync(join(dataDir, 'remote-config'), { recursive: true })
   const providerIds = opts.providerIds ?? ROUTE_PROVIDER_IDS
   const providers = {}
+  // quota 形态可按 provider 定制（unresolved 扩展子情形：无 quota 配置 / 已停用 /
+  // 指向注册表外 fetcher 名）；null = 不写 quota 域；缺省 = 可守望配置。
+  const quotaFor = opts.quotaFor ?? (() => ({
+    enabled: true, fetcher: WATCH_FETCHER_ID, credentialSource: 'exclusive', apiKeySet: true,
+  }))
   for (const id of providerIds) {
-    providers[id] = {
-      quota: { enabled: true, fetcher: WATCH_FETCHER_ID, credentialSource: 'exclusive', apiKeySet: true },
-    }
+    const quota = quotaFor(id)
+    providers[id] = quota === null ? {} : { quota }
   }
   const extrasFile = { version: 1, providers }
   if (opts.routes !== undefined) extrasFile.routes = { version: 1, routes: opts.routes }

@@ -15,11 +15,13 @@ import { PROVIDER_ID_PATTERN } from '@zhushanwen/extension-protocol/provider-sto
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 
 import { receipt, type QuotaWatchReceipt, type QuotaWatchService } from './arm.ts'
-import { safeEcho } from './display-text.ts'
+import { SAFE_ECHO_MAX_CHARS, safeEcho } from './display-text.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
 import { parseUntil } from './until-parse.ts'
 
 const USAGE_LINE = '用法：/quota-wait [<provider-id>] [+2m 或 18:11]；/quota-wait stop 取消'
+/** 起守望位置参数上限（provider-id + until 两 token；超出即用法回执）。 */
+const ARM_TOKEN_MAX = 2
 /** provider id 长度上限（card-06-1：无上界时 3000 字符也能过文法）；显式边界回执。 */
 export const PROVIDER_ID_MAX_LENGTH = 128
 
@@ -75,8 +77,8 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
     if (tokens.length > 1) return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`stop 不接受额外参数：${safeEcho(tokens.slice(1).join(' '))}`) }
     return { kind: 'stop', explicitProviderId: null, untilMs: null, receipt: null }
   }
-  if (tokens.length > 2) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`参数过多：${safeEcho(tokens.slice(2).join(' '))}`) }
+  if (tokens.length > ARM_TOKEN_MAX) {
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receiptUsage(`参数过多：${safeEcho(tokens.slice(ARM_TOKEN_MAX).join(' '))}`) }
   }
   if (tokens.length === 1) {
     // 单参数：先按 <until> 文法匹配，匹配不上按 <provider-id> 处理
@@ -95,7 +97,7 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
       kind: 'arm',
       explicitProviderId: null,
       untilMs: null,
-      receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(first, 64)}）：${until.reason}。${USAGE_LINE}`),
+      receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(first, SAFE_ECHO_MAX_CHARS)}）：${until.reason}。${USAGE_LINE}`),
     }
   }
   // 双参数：第一个是 provider-id，第二个是 until
@@ -108,7 +110,7 @@ export function parseQuotaWaitArgs(args: string, nowMs: number, minLeadMs: numbe
   }
   const until = parseUntil(tokens[1]!, nowMs, minLeadMs)
   if (!until.ok) {
-    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(tokens[1]!, 64)}）：${until.reason}。${USAGE_LINE}`) }
+    return { kind: 'arm', explicitProviderId: null, untilMs: null, receipt: receipt(`error`, `截止时刻无法识别（${safeEcho(tokens[1]!, SAFE_ECHO_MAX_CHARS)}）：${until.reason}。${USAGE_LINE}`) }
   }
   return { kind: 'arm', explicitProviderId: providerId, untilMs: until.untilMs, receipt: null }
 }

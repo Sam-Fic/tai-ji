@@ -26,8 +26,7 @@
   "files": [
     "src/",
     "index.ts",
-    "skills/",
-    "assets/"
+    "skills/"
   ],
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
@@ -39,7 +38,7 @@
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",
-    "@taiji/runtime": "workspace:*",
+    "@taiji/quota-fetchers": "workspace:*",
     "@taiji/shared": "workspace:*",
     "@vitest/coverage-v8": "^4.1.9",
     "vitest": "^4.1.8"

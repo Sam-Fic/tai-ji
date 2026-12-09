@@ -18,6 +18,14 @@
       "types": "./src/quota-presets.ts",
       "import": "./src/quota-presets.ts"
     },
+    "./quota-types": {
+      "types": "./src/quota-types.ts",
+      "import": "./src/quota-types.ts"
+    },
+    "./quota-refresh-targets": {
+      "types": "./src/quota-refresh-targets.ts",
+      "import": "./src/quota-refresh-targets.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"

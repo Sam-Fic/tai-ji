@@ -178,21 +178,38 @@ export function getQuotaWatchLogPath(dataDir: string, sessionId: string): string
 export type QuotaSecretKind = 'apikey' | 'cookie'
 
 /**
- * provider id 文法（单一权威源）：首字符字母数字，其余允许点/下划线/连字符。扩展侧
- * quota-watch command 的 isValidProviderId（文法 + 长度上界）从本模块 import 同一文法
- * （消本地副本），显式入参与守望路由候选解析出的 id 由此共用一套形态裁决。
+ * provider id 展示文法（单一权威源）：首字符字母数字，其余允许点/下划线/连字符。
+ * 消费方 = 扩展侧 quota-watch command 的 isValidProviderId（文法 + 长度上界）——
+ * 命令/工具显式入参的质量闸。本文法不承担路径安全职责（card-07-1：自定义 provider
+ * id = 用户填的名称，空格/中文/下划线开头是合法在册 id，runtime 凭据四路径按基线
+ * 放行；守卫与文法分离见 assertProviderId）。
  */
 export const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
+/** 路径危险形态的控制字符面（C0 + DEL：文件名非法，且换行会破日志/回执行）。 */
+const PROVIDER_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+/** Windows 盘符前缀（`C:` 驱动器相对形态——win32 上 join 后逃逸出 secrets 分区）。 */
+const PROVIDER_ID_WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/
+
 /**
- * providerId 同域校验（assertPiSessionId 同款防穿越理由）：providerId 直拼进凭据文件名
- * （`<providerId>-<kind>.txt`），非法 id 会在 join 后逃逸出 secrets 分区（路径穿越），
- * 统一在此 throw（fail-fast）。命令/工具的显式 providerId 经扩展侧 isValidProviderId
- * 先行校验，但守望路由候选解析出的 id 不经过那道闸——本入口守卫是路径侧最后防线。
+ * providerId 路径穿越守卫（card-07-1：只拒危险形态，不判展示文法）：providerId 直拼
+ * 进凭据文件名（`<providerId>-<kind>.txt`），能逃逸出 secrets 分区的只有路径危险
+ * 形态——含路径分隔符（`/`、`\`；POSIX 绝对路径与 UNC 皆含分隔符）、Windows 盘符
+ * 前缀、`..` 段（分隔符已禁，段只可能整串）、控制字符、空串，统一在此 throw
+ * （fail-fast）。展示文法违规（空格/中文/下划线开头等）穿越安全且基线行为可用，
+ * 不在此拒绝——命令/工具入参的文法闸是扩展侧 isValidProviderId（PROVIDER_ID_PATTERN
+ * + 长度上界），两道闸分工：路径侧防穿越、命令侧管文法。
  */
 function assertProviderId(providerId: string): void {
-  if (!PROVIDER_ID_PATTERN.test(providerId)) {
-    throw new Error(`invalid providerId (path traversal blocked): ${providerId} (expected /^[A-Za-z0-9][A-Za-z0-9._-]*$/)`)
+  const traversalUnsafe =
+    providerId === ''
+    || PROVIDER_ID_CONTROL_CHARS.test(providerId)
+    || providerId.includes('/')
+    || providerId.includes('\\')
+    || PROVIDER_ID_WINDOWS_DRIVE_PREFIX.test(providerId)
+    || providerId === '..'
+  if (traversalUnsafe) {
+    throw new Error(`invalid providerId (path traversal blocked): ${providerId}`)
   }
 }
 
@@ -201,7 +218,8 @@ function assertProviderId(providerId: string): void {
  *
  * 与 runtime QuotaService.getApiKeyPath/getCookiePath 的拼接同字面量（watch 扩展侧
  * 只读这些文件取额度专属凭据写进入参帧；写方 = runtime QuotaService.writeSecretFile，
- * 0600 落盘）。providerId 过文法校验（fail-fast，防穿越）。
+ * 0600 落盘）。providerId 过路径穿越守卫（fail-fast；展示文法不在此判，见
+ * assertProviderId）。
  *
  * @param dataDir taiji 数据根目录
  * @param providerId taiji provider id（非法形态直接抛）

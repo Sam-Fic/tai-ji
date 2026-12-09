@@ -14,14 +14,16 @@
  * （models.json provider 信息窄面读取）。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 import { join } from 'node:path'
 
-import { matchQuotaPreset, type QuotaPreset } from '@taiji/shared/quota-presets'
+import type { QuotaPreset } from '@taiji/shared/quota-presets'
+import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
-import type { ProviderQuotaConfig } from './provider-quota-config.ts'
+import { probeReadableFile } from './fs-read-guard.ts'
+import { configFileReadFailureDetail, quotaConfigFileReadFaultText, type QuotaConfigFileReadFault, type ProviderQuotaConfig } from './provider-quota-config.ts'
 
 const logger = getLogger('provider-aggregation')
 
@@ -39,6 +41,11 @@ export type WatchFetcherResolution =
 /**
  * provider → fetcher id 三级解析（纯函数；与 QuotaService.getFetcherForProvider 同序）。
  * 返回 ok:true 时 id 必在 fetcherIds 内（合并视图键集）。
+ *
+ * 两级规则单源 = shared resolveQuotaFetcherId（G13 并入：runtime QuotaService 与本侧
+ * 经同一函数消费「手动 quota.fetcher 在册优先 → preset 匹配」，hasFetcher 语义各自声明
+ * ——本侧在册判定 = 合并视图键集成员）。第三级 providerId 兜底是本侧消费策略（shared
+ * 函数不含）：preset 命中但不在册的 id 不落第三级——末尾 view.has 统一显式失败。
  */
 export function resolveWatchFetcherId(input: {
 	quota: ProviderQuotaConfig | null
@@ -48,16 +55,13 @@ export function resolveWatchFetcherId(input: {
 	fetcherIds: ReadonlySet<string>
 	presets: readonly QuotaPreset[]
 }): WatchFetcherResolution {
-	const manual = input.quota?.fetcher
 	const view = input.fetcherIds
-	const presetId = matchQuotaPreset(
-		{ baseUrl: input.providerInfo?.baseUrl, name: input.providerInfo?.name },
-		input.presets,
-	)?.fetcher
-	// 手动 id 在册优先；手动 id 不在册（下线/拼错）落 preset 匹配；两者皆无落第三级
-	// providerId 兜底。preset 命中但不在册的 id 不落第三级——末尾 view.has 统一显式失败。
 	const resolved =
-		(manual !== undefined && manual !== '' && view.has(manual) ? manual : presetId)
+		resolveQuotaFetcherId(
+			{ baseUrl: input.providerInfo?.baseUrl, name: input.providerInfo?.name, quota: { fetcher: input.quota?.fetcher } },
+			input.presets,
+			(id) => view.has(id),
+		)
 		?? (view.has(input.providerId) ? input.providerId : undefined)
 	if (resolved === undefined || !view.has(resolved)) return { ok: false }
 	return { ok: true, fetcherId: resolved }
@@ -89,8 +93,8 @@ export function listWatchableProviderIds(input: {
 }
 
 /** models.json 绝对路径（pi 约定 `<agentDir>/models.json`——agent-session-services 同式拼接）。 */
-function modelsJsonPath(agentDir: string): string {
-	return join(agentDir, 'models.json')
+export function modelsJsonPath(agentDir: string): string {
+  return join(agentDir, 'models.json')
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -106,26 +110,54 @@ function providerInfoOf(entry: unknown): WatchProviderInfo | undefined {
 	return info
 }
 
+/** models.json 信息窄面的读结论（table + 故障分因；分因词表共用 provider-quota-config）。 */
+export interface ProviderInfoTableRead {
+  table: Record<string, WatchProviderInfo>
+  fault: QuotaConfigFileReadFault | null
+}
+
 /**
  * 读 models.json 全部 provider 的信息窄面（preset 匹配输入表）。文件缺失/损坏 =
- * 空表（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）。
+ * 空表 + fault null（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）；
+ * 读不了 / 解析失败 = 空表 + fault 分因（warn 一行含分因，arm 层据此分流回执）。
+ * 读前文件类型守卫（card-05-2，助手 fs-read-guard）：FIFO/socket/目录/设备干净失败
+ * 回空表。
  */
-export function readProviderInfoTable(agentDir: string): Record<string, WatchProviderInfo> {
-	const path = modelsJsonPath(agentDir)
-	if (!existsSync(path)) return {}
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(readFileSync(path, 'utf8'))
-	} catch (err) {
-		logger.warn(`models.json read failed — provider info treated as absent (${err instanceof Error ? err.message : String(err)})`)
-		return {}
-	}
-	const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
-	if (!isPlainObject(providers)) return {}
-	const table: Record<string, WatchProviderInfo> = {}
-	for (const [id, entry] of Object.entries(providers)) {
-		const info = providerInfoOf(entry)
-		if (info !== undefined) table[id] = info
-	}
-	return table
+export function readProviderInfoTable(agentDir: string): ProviderInfoTableRead {
+  const path = modelsJsonPath(agentDir)
+  const probe = probeReadableFile(path)
+  if (probe.kind === 'irregular' || probe.kind === 'failed') {
+    const fault: QuotaConfigFileReadFault = probe.kind === 'irregular'
+      ? { kind: 'irregular', description: probe.description }
+      : { kind: 'unreadable', detail: configFileReadFailureDetail(probe.error) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
+  }
+  if (probe.kind === 'absent') return { table: {}, fault: null }
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (err) {
+    // probe 后窗口内文件被移走（ENOENT）与缺席同语义：按无配置收口，不落读故障
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { table: {}, fault: null }
+    const fault: QuotaConfigFileReadFault = { kind: 'unreadable', detail: configFileReadFailureDetail(err) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    const fault: QuotaConfigFileReadFault = { kind: 'invalid-json', detail: err instanceof Error ? err.message : String(err) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
+  }
+  const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
+  if (!isPlainObject(providers)) return { table: {}, fault: null }
+  const table: Record<string, WatchProviderInfo> = {}
+  for (const [id, entry] of Object.entries(providers)) {
+    const info = providerInfoOf(entry)
+    if (info !== undefined) table[id] = info
+  }
+  return { table, fault: null }
 }

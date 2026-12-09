@@ -26,7 +26,7 @@
  * 字段值禁写 JSON null（pi models.json 可选字段 null 会拒载整个 provider）——唯一例外是
  * `thinkingLevelMap` 的内层 value（null = 该档不支持，pi 语义）。
  */
-import { isRecord, isOptionalField } from '../quota-providers/types.js'
+import { isRecord, isOptionalField } from '@taiji/quota-fetchers'
 import { loadRemoteConfig } from './remote-config-fetch.js'
 
 /** 远程域缓存名（<getDataDir()>/remote-config/provider-model-metadata.json）。 */

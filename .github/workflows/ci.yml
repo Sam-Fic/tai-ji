@@ -150,6 +150,14 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @zhushanwen/state-machine run typecheck
 
+      # 能力层包（quota fetcher 引擎/注册表/手写 fetcher，runtime 与守望 CLI 两消费方）：
+      # 独立包 tsconfig，不被任何其他包的 tsconfig include；runtime 构建走 tsup 只剥
+      # 类型不查类型，缺本步则包内类型破坏零编译期信号。
+      - name: TypeCheck - quota-fetchers
+        id: typecheck-quota-fetchers
+        continue-on-error: true
+        run: pnpm --filter @taiji/quota-fetchers run typecheck
+
       # 跨层契约包（system-notices 登记表 / 会话协议等，被 20+ 扩展与 runtime 三层 import）：
       # 它不在任何包的 tsconfig include 里，缺本步则包内类型破坏（含 `as const` 联合
       # 访问不存在的成员）在 CI 零编译期信号。tsconfig 不 exclude 测试文件，故本步
@@ -222,6 +230,7 @@ jobs:
           if [ "${{ steps.typecheck-shared.outcome }}" != "success" ]; then echo "::error title=TypeCheck-shared::failed"; failed=1; fi
           if [ "${{ steps.typecheck-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-core::failed"; failed=1; fi
           if [ "${{ steps.typecheck-state-machine.outcome }}" != "success" ]; then echo "::error title=TypeCheck-state-machine::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-quota-fetchers.outcome }}" != "success" ]; then echo "::error title=TypeCheck-quota-fetchers::failed"; failed=1; fi
           if [ "${{ steps.typecheck-extension-protocol.outcome }}" != "success" ]; then echo "::error title=TypeCheck-extension-protocol::failed"; failed=1; fi
           if [ "${{ steps.typecheck-sdk.outcome }}" != "success" ]; then echo "::error title=TypeCheck-sdk::failed"; failed=1; fi
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
@@ -235,8 +244,8 @@ jobs:
   # 现为契约 SSOT，runtime 经 plugin-types 薄壳 re-export 消费——不存在「两份
   # 文件需保持同步」的漂移风险，sync-types.sh 生成方向已不存在。
 
-  # Test 拆分为 5 个并行 job（原串行 214s → 关键路径 ~120s，省 ~95s；state-machine
-  # 基础设施包 2026-10 独立成第 5 个 job，套件秒级）。
+  # Test 拆分为 6 个并行 job（原串行 214s → 关键路径 ~120s，省 ~95s；state-machine
+  # 基础设施包 2026-10 独立成 job，quota-fetchers 能力层包拆包后独立成 job，套件秒级）。
   # runner 分钟数总量不变（ubuntu 充足），build gate 语义保持（任一失败不启动 build）。
   # mac 完整 main tests（updater-script-integration 的 mac 专属用例）仍由 build.yml mac 平台跑，
   # 此处 test-main 只跑 ubuntu 上能跑的子集。
@@ -420,6 +429,38 @@ jobs:
 
       - name: Test
         run: pnpm --filter @zhushanwen/state-machine run test
+        env:
+          TAIJI_TEST_INTEGRATION: '1'
+
+      - name: Slow-case gate (default track)
+        run: node scripts/check-slow-tests.mjs
+
+  # quota-fetchers 能力层包（额度 fetcher 引擎/注册表/手写 fetcher，runtime 与守望 CLI
+  # 两消费方）独立 test job：拆包后按域独立成 job（形态同 test-state-machine，秒级套件
+  # 不并入其他 test job 的分片逻辑）。
+  test-quota-fetchers:
+    name: Test (quota-fetchers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm --filter @taiji/quota-fetchers run test
         env:
           TAIJI_TEST_INTEGRATION: '1'
 
@@ -1231,7 +1272,7 @@ jobs:
   # （sdk-sync 已随 plugin-types SSOT 收敛删除——SDK 升权威源、runtime 薄壳 re-export，无同步可查。）
   build:
     name: Build
-    needs: [lint, typecheck, test-runtime, test-renderer, test-main, test-state-machine, test-extensions, e2e-visual, e2e-behavior, e2e-on-diff]
+    needs: [lint, typecheck, test-runtime, test-renderer, test-main, test-state-machine, test-quota-fetchers, test-extensions, e2e-visual, e2e-behavior, e2e-on-diff]
     uses: ./.github/workflows/build.yml
     with:
       upload-artifacts: false

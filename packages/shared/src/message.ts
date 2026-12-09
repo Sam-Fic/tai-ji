@@ -921,7 +921,8 @@ const QUOTA_WATCH_FINISH_REASON_OUTCOME: Record<QuotaWatchFinishReasonValue, Quo
 
 /** quota-watch:finished 完成通知的解析结果（身份 + 守望对象 + 三态判定）。 */
 export interface QuotaWatchFinishedNotify {
-  /** 守望归属会话（details.sessionId）——聚合层去重键 */
+  /** 守望归属会话（details.sessionId）——收纳明细行 id（聚合去重键 = 终态消息 msg.id，
+   *  同 session 多次守望终态各自计数，见 core notify-summary dmg-r1-4） */
   sessionId: string
   /** 守望对象 provider id（details.providerId）——收纳明细行摘要文本 */
   providerId: string

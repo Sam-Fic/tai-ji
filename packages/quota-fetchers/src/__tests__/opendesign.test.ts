@@ -9,13 +9,9 @@
  * - 非法窗口项丢弃（不整单拒绝）；两窗口全缺 → no-subscription
  * - 401 → unauthorized；网络异常 → network
  *
- * 运行：cd packages/runtime && npx vitest run src/services/quota-providers/__tests__/opendesign.test.ts
+ * 运行：cd packages/quota-fetchers && npx vitest run src/__tests__/opendesign.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-vi.mock('../../../infra/logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}))
 
 import { opendesignFetcher } from '../opendesign.js'
 

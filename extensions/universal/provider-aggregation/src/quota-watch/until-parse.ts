@@ -21,11 +21,22 @@ const RELATIVE_UNIT_MS: Record<string, number> = {
 /** 一天毫秒数（HH:mm 已过取明天的换算锚）。 */
 const DAY_MS = 86_400_000
 
+/** 毫秒换算秒的除数（错误文案里把 minLeadMs 折算成秒展示）。 */
+const MS_PER_SEC = 1000
+
 /** 相对时长数字段最大位数（防 400 位数字被 Number 解析为 Infinity）。 */
 const RELATIVE_MAX_DIGITS = 9
 
-/** 相对时长上限（一年；超出即回执非法，不产生不可达截止时刻）。 */
-const MAX_RELATIVE_DURATION_MS = 366 * DAY_MS
+/** 相对时长上限天数（一年；闰年富余 +1 天）。 */
+const MAX_RELATIVE_DAYS = 366
+
+/** 相对时长上限（超出即回执非法，不产生不可达截止时刻）。 */
+const MAX_RELATIVE_DURATION_MS = MAX_RELATIVE_DAYS * DAY_MS
+
+/** 钟表字段上界（HH:mm[:ss] 文法的合法范围）。 */
+const CLOCK_MAX_HOUR = 23
+const CLOCK_MAX_MINUTE = 59
+const CLOCK_MAX_SECOND = 59
 
 export type UntilParseResult =
   | { ok: true; untilMs: number }
@@ -53,7 +64,7 @@ function parseRelativeUntil(raw: string, nowMs: number, minLeadMs: number): Unti
   }
   const target = nowMs + durationMs
   if (!Number.isFinite(target)) return { ok: false, reason: '相对时长换算后超出可表示时刻范围' }
-  if (target <= nowMs + minLeadMs) return { ok: false, reason: `相对截止时刻过早（须晚于当前 ${Math.round(minLeadMs / 1000)} 秒）` }
+  if (target <= nowMs + minLeadMs) return { ok: false, reason: `相对截止时刻过早（须晚于当前 ${Math.round(minLeadMs / MS_PER_SEC)} 秒）` }
   return { ok: true, untilMs: target }
 }
 
@@ -64,12 +75,12 @@ function parseClockUntil(raw: string, nowMs: number, minLeadMs: number): UntilPa
   const hour = Number(clock[1])
   const minute = Number(clock[2])
   const second = Number(clock[3] ?? 0)
-  if (hour > 23 || minute > 59 || second > 59) return { ok: false, reason: '时刻字段超出钟表范围' }
+  if (hour > CLOCK_MAX_HOUR || minute > CLOCK_MAX_MINUTE || second > CLOCK_MAX_SECOND) return { ok: false, reason: '时刻字段超出钟表范围' }
   const today = new Date(nowMs)
   today.setHours(hour, minute, second, 0)
   // 已过取明天（文法约定）
   const target = today.getTime() > nowMs ? today.getTime() : today.getTime() + DAY_MS
-  if (target <= nowMs + minLeadMs) return { ok: false, reason: `时刻过早（已过取明天后仍须晚于当前 ${Math.round(minLeadMs / 1000)} 秒）` }
+  if (target <= nowMs + minLeadMs) return { ok: false, reason: `时刻过早（已过取明天后仍须晚于当前 ${Math.round(minLeadMs / MS_PER_SEC)} 秒）` }
   return { ok: true, untilMs: target }
 }
 
@@ -85,7 +96,7 @@ function parseAbsoluteUntil(raw: string, nowMs: number, minLeadMs: number): Unti
     && roundTrip.getDate() === Number(d) && roundTrip.getHours() === Number(h) && roundTrip.getMinutes() === Number(mi)
     && roundTrip.getSeconds() === Number(s ?? 0)
   if (!matches || Number.isNaN(target)) return { ok: false, reason: '日期字段不构成合法时刻' }
-  if (target <= nowMs + minLeadMs) return { ok: false, reason: `绝对截止时刻过早（须晚于当前 ${Math.round(minLeadMs / 1000)} 秒）` }
+  if (target <= nowMs + minLeadMs) return { ok: false, reason: `绝对截止时刻过早（须晚于当前 ${Math.round(minLeadMs / MS_PER_SEC)} 秒）` }
   return { ok: true, untilMs: target }
 }
 

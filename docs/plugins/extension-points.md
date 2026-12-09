@@ -144,7 +144,7 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | T15 | session 导入源 | `services/session/import-source.ts`（`SessionImportSource`） | `index.ts` 的组合根 source 表（当前 2 个：external-file / zcode） | `已达` 表格驱动 |
 | T16 | subagent 引擎 | `packages/subagent-engine-sdk/src/port-contract.ts` | `subagent-core` 引擎注册 + `engines.json` | `已达` |
 | T17 | RPC 消息域 | `transport/*-message-handler.ts` | `transport/server.ts` 静态注册 | `空壳` 每新增域必须改 server |
-| T18 | 配额 fetcher | `services/quota-providers/` + `configs/remote/quota-fetchers.json` | 声明式引擎 `declarative-engine.ts` | `已达` 远程热更新 |
+| T18 | 配额 fetcher | `@taiji/quota-fetchers`（`packages/quota-fetchers/src/`）+ `configs/remote/quota-fetchers.json` | 能力层声明式引擎 `declarative-engine.ts`（runtime 适配只剩 `services/quota-providers/index.ts`） | `已达` 远程热更新 |
 | T19 | provider 模板 | `configs/remote/builtin-providers.json` + `remote-config/` | 远程拉取 | `已达` 远程热更新 |
 | T20 | TTS provider | `infra/tts/`（`base.ts` + 3 实装） | 固定表 | `空壳` 非表格驱动 |
 | T21 | 插件清单目录（可安装插件列表） | `configs/remote/v2-plugins.json` | `plugin-catalog.ts` | `已达` 远程热更新 |

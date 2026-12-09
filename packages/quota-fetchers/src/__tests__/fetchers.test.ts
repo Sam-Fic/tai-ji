@@ -7,29 +7,28 @@
  * - index.test.ts
  * - quota-providers-contract.test.ts
  *
- * 运行：cd packages/runtime && TAIJI_SKIP_REAL_PI=1 npx vitest run src/services/quota-providers/__tests__/fetchers.test.ts
+ * 运行：cd packages/quota-fetchers && npx vitest run src/__tests__/fetchers.test.ts
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll, afterAll } from 'vitest'
-import type { QuotaPreset, QuotaFetchOutcome } from '@taiji/shared'
-import { normalizeCookieHeader, isQuotaPreset, QUOTA_PRESETS } from '@taiji/shared'
-import { getQuotaFetcher, isQuotaFetchersRemoteConfig, listQuotaPresets } from '../index.js'
+import type { QuotaPreset } from '@taiji/shared/quota-presets'
+import { isQuotaPreset, QUOTA_PRESETS } from '@taiji/shared/quota-presets'
+import type { QuotaFetchOutcome } from '@taiji/shared/quota-types'
+import { buildQuotaFetcherRegistry, isQuotaFetchersRemoteConfig } from '../index.js'
 import type { ProviderQuotaFetcher, QuotaAuthKind } from '../types.js'
-
-vi.mock('../../../infra/logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}))
-
-vi.mock('../../../infra/logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}))
 
 const remoteState = vi.hoisted(() => ({ payload: undefined as unknown }))
 
-vi.mock('../../remote-config/remote-config-fetch.js', () => ({
-  loadRemoteConfig: vi.fn((_domain: string, guard: (v: unknown) => boolean) =>
-    remoteState.payload !== undefined && guard(remoteState.payload) ? remoteState.payload : undefined),
-}))
+// 装配（G2 薄适配后）：runtime 适配文件留守 getQuotaFetcher / listQuotaPresets（读
+// overlay 缓存 + 接日志出口，读盘通道不可入能力层包），包内测试直驱纯注册表构建——
+// overlay 入参 undefined 即纯基线。
+const registry = buildQuotaFetcherRegistry()
+const getQuotaFetcher = (id: string): ProviderQuotaFetcher | null => registry.get(id)
+// runtime 适配 listQuotaPresets 的合并视图纯链（guard 拒绝/缺席 → 基线，通过 → 远程整体替换）
+const presetsViewOf = (payload: unknown): readonly QuotaPreset[] => {
+  const overlay = payload !== undefined && isQuotaFetchersRemoteConfig(payload) ? payload : undefined
+  return overlay?.presets ?? QUOTA_PRESETS
+}
 
 
 describe('fetchers', () => {
@@ -1032,7 +1031,7 @@ describe('opencode', () => {
  *
  * wire 形态实测锚点（2026-10-19 真响应）：microCents 字符串数值、month 无 startsAt。
  *
- * 运行：cd packages/runtime && npx vitest run src/services/quota-providers/__tests__/opencode.test.ts
+ * 运行：cd packages/quota-fetchers && npx vitest run src/__tests__/fetchers.test.ts（opencode 节已并入本文件）
  */
 
 // W3 迁移：被测对象换为「基线配置 ⊕ 声明式引擎」，fixture 断言不变 = 等价证明。
@@ -1241,7 +1240,7 @@ describe('opencodeFetcher · 既有语义回归', () => {
 
 describe('index', () => {
 /**
- * quota-providers 注册表层单测（index.ts）：
+ * 能力层注册表单测（quota-fetchers index.ts）：
  *
  * 1. isQuotaFetchersRemoteConfig —— 远程 quota-fetchers 域 guard。fetchers 段逐元素全字段
  *    校验（isDeclarativeFetcherConfig）；presets 段逐元素 QuotaPreset 形状校验（isQuotaPreset）。
@@ -1250,12 +1249,9 @@ describe('index', () => {
  * 2. listQuotaPresets 合并视图链路：guard 拒绝 → 整体拒用回退基线 QUOTA_PRESETS（不部分
  *    采纳，remote-config fail-safe 链语义）；guard 通过 → 远程 presets 整体替换基线。
  *
- * loadRemoteConfig 以 vi.mock 注入远程 payload（纯缓存读侧无网络；cacheSnapshots 模块级
- * 状态不参与——本文件只经 guard/payload 通道驱动）。
+ * 远程 payload 由 remoteState 直接注入（能力层包不读盘不联网；listQuotaPresets 的读缓存
+ * 通道留守 runtime 适配文件，合并视图纯链经 presetsViewOf 按同序驱动）。
  */
-
-// 相对测试文件（src/services/quota-providers/__tests__/）解析到 src/services/remote-config/，
-// 与 index.ts 的 import spec（'../remote-config/remote-config-fetch.js'）同一模块实例。
 
 /** 合法 fetcher 配置 fixture（基线 zhipu 条目等价形态，过 isDeclarativeFetcherConfig）。 */
 const VALID_FETCHER = {
@@ -1366,13 +1362,13 @@ describe('isQuotaFetchersRemoteConfig（远程域 guard）', () => {
 
 describe('listQuotaPresets 合并视图（guard 拒绝 → 基线兜底链路）', () => {
   it('无远程覆盖（payload undefined）→ 基线 QUOTA_PRESETS', () => {
-    expect(listQuotaPresets()).toBe(QUOTA_PRESETS)
+    expect(presetsViewOf(remoteState.payload)).toBe(QUOTA_PRESETS)
   })
 
   it('远程 payload 被 guard 拒绝（preset 元素缺 match）→ 整体拒用回退基线 QUOTA_PRESETS', () => {
     // 混入一条畸形元素（缺 match）：若 guard 放行，前端/匹配链解构该元素即 TypeError
     remoteState.payload = remoteConfig({ presets: [{ fetcher: 'f', label: 'L', auth: ['api-key'] }] })
-    expect(listQuotaPresets()).toBe(QUOTA_PRESETS)
+    expect(presetsViewOf(remoteState.payload)).toBe(QUOTA_PRESETS)
   })
 
   it('远程 presets 合法 → 整体替换基线（远程表权威）', () => {
@@ -1381,7 +1377,7 @@ describe('listQuotaPresets 合并视图（guard 拒绝 → 基线兜底链路）
     ] as unknown as QuotaPreset[]
     remoteState.payload = remoteConfig({ presets: remotePresets })
 
-    const presets = listQuotaPresets()
+    const presets = presetsViewOf(remoteState.payload)
     expect(presets).toEqual(remotePresets)
     expect(presets).not.toBe(QUOTA_PRESETS)
   })
@@ -1398,7 +1394,7 @@ describe('quota-providers-contract', () => {
  * - kimi 绝对量输出（used/limit/unit）；zhipu/minimax 维持现状输出（无新字段，向后兼容）
  * - fetcher.auth 能力声明与 QUOTA_PRESETS.auth 对齐（SSOT 一致性）
  *
- * 测试框架：vitest。运行：cd packages/runtime && npx vitest run test/services/quota-providers-contract.test.ts
+ * 测试框架：vitest。运行：cd packages/quota-fetchers && npx vitest run src/__tests__/fetchers.test.ts
  */
 // W3 迁移：被测对象从硬编码 TS fetcher 换为「基线配置 ⊕ 声明式引擎」注册表——
 // 同一批契约断言不变 = 等价证明（A2-1 错误通道 + A2-3 绝对量输出语义保持）。
@@ -1812,7 +1808,7 @@ describe('opencodeFetcher — A2-1 错误通道', () => {
 
 describe('QUOTA_PRESETS.auth 与 fetcher.auth 对齐（A2-1 数组化；presets = 基线 ⊕ 远程合并视图）', () => {
   it('每个 preset 的 auth 声明与对应 fetcher 完全一致（含数组序）', () => {
-    for (const preset of listQuotaPresets()) {
+    for (const preset of presetsViewOf(remoteState.payload)) {
       const fetcher = getQuotaFetcher(preset.fetcher)
       expect(fetcher, `fetcher ${preset.fetcher} 未注册`).toBeDefined()
       expect(fetcher?.auth, `preset ${preset.fetcher} auth 与 fetcher 声明不一致`).toEqual(preset.auth)
@@ -1820,7 +1816,7 @@ describe('QUOTA_PRESETS.auth 与 fetcher.auth 对齐（A2-1 数组化；presets 
   })
 
   it('kimi-coding 声明双形态、zhipu/minimax 仅 api-key、mimo/opencode-go 仅 cookie', () => {
-    const byId = new Map(listQuotaPresets().map(p => [p.fetcher, p.auth]))
+    const byId = new Map(presetsViewOf(remoteState.payload).map(p => [p.fetcher, p.auth]))
     expect(byId.get('kimi-coding')).toEqual(['api-key', 'oauth'])
     expect(byId.get('zhipu')).toEqual(['api-key'])
     expect(byId.get('minimax')).toEqual(['api-key'])

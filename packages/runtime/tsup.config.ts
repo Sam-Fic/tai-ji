@@ -67,7 +67,7 @@ export default defineConfig({
   // （exports 直指 src，esbuild 直接编译无需 build 前置）——同 pi-file-lock 先例。
   // 首个 runtime import 触发单元 = services/archive 归档单元声明（D6-M1）；
   // services/canvas（canvasLifecycleMachine，M5）为后续 import 点。
-  noExternal: ['ws', 'semver', 'fast-glob', 'tar', '@taiji/shared', '@zhushanwen/extension-protocol', '@zhushanwen/session-delivery', '@taiji/core', '@zhushanwen/subagent-core', '@zhushanwen/subagent-engine-sdk', '@zhushanwen/state-machine', '@zhushanwen/pi-file-lock', '@zhushanwen/pi-rpc', '@earendil-works/pi-ai', 'chokidar', '@iarna/toml', 'taiji-plugin-sdk', '@zhushanwen/session-core', '@zhushanwen/zcode-session-source'],
+  noExternal: ['ws', 'semver', 'fast-glob', 'tar', '@taiji/shared', '@taiji/quota-fetchers', '@zhushanwen/extension-protocol', '@zhushanwen/session-delivery', '@taiji/core', '@zhushanwen/subagent-core', '@zhushanwen/subagent-engine-sdk', '@zhushanwen/state-machine', '@zhushanwen/pi-file-lock', '@zhushanwen/pi-rpc', '@earendil-works/pi-ai', 'chokidar', '@iarna/toml', 'taiji-plugin-sdk', '@zhushanwen/session-core', '@zhushanwen/zcode-session-source'],
   // platform: 'node' 已自动处理所有 node:* 内置模块，无需手动 external
   // node-pty 是 native module（含 .node 二进制），不能打包进 JS bundle：
   // 其 JS 入口用 node-gyp-build 动态 require prebuilds/<platform>/*.node，

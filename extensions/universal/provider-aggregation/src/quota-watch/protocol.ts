@@ -3,13 +3,17 @@
  * 的参数契约」「存储」节，不自造字段）。
  *
  * 零依赖约束：本模块被 CLI 入口（src/quota-watch/cli/，esbuild 单文件产物）与扩展
- * 生产码共同 import——纯类型与纯函数，禁止任何 pi / runtime 运行时依赖。跨进程
+ * 生产码共同 import——纯类型与纯函数，禁止任何 pi / runtime 运行时依赖。唯一的例外
+ * 登记：quota-watch-constants（rr-17 把 1000 毫秒地板并成单源的落点）只含常量与
+ * env 注入读，随 esbuild 内联，不引入 pi / runtime 运行时依赖。跨进程
  * 词表类型（QuotaAuthKind / QuotaFetchFailureReason / QuotaWindow）在本地以同字面量
  * 联合声明（SSOT 仍是 shared quota-types.ts；pi 子树禁裸根 import '@taiji/shared'
  * ——C-ext-31 源码级机检，故不 re-export 而是窄面镜像，词表漂移由
  * src/__tests__/quota-watch-protocol-parity.test.ts 与 shared 权威词表的字面量相等
  * parity 测试兜住）。
  */
+
+import { POLL_INTERVAL_FLOOR_MS } from './quota-watch-constants.ts'
 
 // ── shared 词表的跨进程窄面（字面量与 shared quota-types.ts 同表） ─────────
 
@@ -70,23 +74,18 @@ export const WATCH_STATE_VERSION = WATCH_PROTOCOL_VERSION
 /** result.json 结构版本。 */
 export const WATCH_RESULT_VERSION = WATCH_PROTOCOL_VERSION
 
-// ── 声明式 fetcher 配置形状（CLI 只消费形状，guard 引擎侧单源；此处按需窄面） ──
-
-/** 入参帧携带的声明式 fetcher 配置（DeclarativeFetcherConfig 的结构窄面——CLI 原样
- * 交给引擎 runDeclarativeFetcher，本模块不校验其内部字段）。 */
-export interface FrameFetcherConfig { // oe-exempt:20261207:framework:taiji 远程配置域内形状跨进程窄面，单实现为设计终态
-  label: string
-  auth: readonly WatchAuthKind[]
-  credential: 'bearer' | 'raw' | 'cookie'
-  [key: string]: unknown
-}
-
-/** 守望 CLI 入参帧（api.md「守望 CLI 的参数契约」表；扩展经 stdin 首行 JSON 下发）。 */
+/** 守望 CLI 入参帧（api.md「守望 CLI 的入参帧」表；扩展经 stdin 首行 JSON 下发）。
+ * fetcherId + dataDir 形态（watch-registry 枝，design.md 对比二选定）：帧只带 id 与
+ * 数据根，「怎么查」由 CLI 读盘上同一份 overlay 过域 guard 后按 id 查注册表——
+ * 声明式与手写同一条查询路径；旧形态（fetcher 为配置对象）的帧被 guard 拒绝。 */
 export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约（扩展写侧 ↔ CLI 读侧共用），单实现为设计终态
   version: typeof FRAME_VERSION
   sessionId: string
   providerId: string
-  fetcher: FrameFetcherConfig
+  /** fetcher 在注册表里的 id（非空字符串；不在注册表 = 退出码 2 不写结果文件）。 */
+  fetcherId: string
+  /** taiji 数据根目录：CLI 用它定位 overlay 文件（与 runtime 读同一份）。 */
+  dataDir: string
   credential: string
   authKind: WatchAuthKind
   params?: Record<string, string>
@@ -98,6 +97,14 @@ export interface WatchFrame { // oe-exempt:20261207:framework:跨进程帧契约
   resetBufferMs?: number
   maxConsecutiveFailures?: number
   requestTimeoutMs?: number
+  /** overlay 指纹（恒 16 位小写 hex：arm 时刻健康读 = 数据段归一化指纹，缺席/畸形/
+   * 形状被拒 = 缺席哨兵值）。CLI 读 overlay 后恒比对：任何不一致（含缺席 vs 有效、
+   * 有效 vs 缺席、字段缺失）按帧不可执行处理（退出码 2 不写结果文件，rr-2——帧里的
+   * 凭据按 arm 时刻配置解析，与 CLI 读到的注册表不是同一版时不得照常发出；rr2-3：
+   * 单向比对会漏掉 arm 时刻读不到有效 overlay 的转移）。guard 对 undefined 的豁免
+   * 仅供旧帧兼容判定，arm 产出的帧恒带该字段。
+   * card-01-2 / card-05-3 / card-08-1。 */
+  overlayFingerprint?: string
 }
 
 /** 非空字符串判定（guard 规格表共用原子）。 */
@@ -105,26 +112,129 @@ function isNonEmptyString(v: unknown): boolean {
   return typeof v === 'string' && v !== ''
 }
 
+// ── 帧字段上界与轮询地板（card-06-5 / card-06-2 / card-06-1） ─────────────
+
+/** 帧字符串字段长度上界（card-06-5）：fetcherId / providerId 与命令文法
+ * PROVIDER_ID_MAX_LENGTH（command.ts）同值 128——parity 由 arm 单测锁定；路径字段
+ * 1024；sessionId 256；authKind 词表三值（api-key / oauth / cookie，最长 api-key
+ * 7 字符）上界取 16 富余。凭据字段不设长度上界（rr-4：card-06-5 只要求 fetcherId
+ * 与 dataDir 上界；8193 字符的合法长 Cookie 被拒 = 功能回退，凭据体积由帧经 stdin
+ * 单发管道传递本身有界）。 */
+export const FRAME_FETCHER_ID_MAX_CHARS = 128
+export const FRAME_PROVIDER_ID_MAX_CHARS = 128
+export const FRAME_SESSION_ID_MAX_CHARS = 256
+export const FRAME_PATH_MAX_CHARS = 1024
+export const FRAME_AUTH_KIND_MAX_CHARS = 16
+/** 帧 params 上界（rr2-12，取能容纳现网合法用例的最小宽松值）：键数 16（workspaceUrl
+ * 与 headerFroms 参数键的现实用量远低于此）、键名 128（与 providerId 同界）、值必须
+ * 是字符串且 ≤4096（值经 headerFroms 直进请求头，URL 形态富余量）。 */
+export const FRAME_PARAMS_MAX_ENTRIES = 16
+export const FRAME_PARAMS_KEY_MAX_CHARS = 128
+export const FRAME_PARAMS_VALUE_MAX_CHARS = 4096
+/** overlay 指纹长度（sha256 hex 前 16 位）。 */
+export const FRAME_OVERLAY_FINGERPRINT_CHARS = 16
+/** 轮询间隔地板 ms（card-06-2）：guard 拒非正整数畸形（0/负/小数/字符串不进调度
+ * 算术）；正整数亚秒帧由 CLI 消费面按本值钳制——帧值有效，实际轮询间隔不低于地板。
+ * 单源 = quota-watch-constants.POLL_INTERVAL_FLOOR_MS（rr-17 三份 1000ms 常量并一）。 */
+export const FRAME_POLL_INTERVAL_MIN_MS = POLL_INTERVAL_FLOOR_MS
+/** 轮询间隔上界 ms（rr-3）：合法正整数可以大到 1e12——等待毫秒超 setTimeout 32 位
+ * 上限时 Node 立即按 1ms 触发（实证 714 次/s 带凭据请求风暴），帧值一并钳进有效窗。 */
+export const FRAME_POLL_INTERVAL_MAX_MS = 3_600_000
+/** 重置缓冲上界 ms（rr-3）：畸形值（"abc"/{}）此前不在帧校验表，resetDeadline 变
+ * NaN 直达 setTimeout（Node 按 1ms 触发——每秒 700+ 次带凭据请求）。 */
+export const FRAME_RESET_BUFFER_MAX_MS = 3_600_000
+/** 连续失败放弃阈值上界（rr-3）：正整数形态校验（非整数/字符串不进放弃判定）。 */
+export const FRAME_MAX_CONSECUTIVE_FAILURES_MAX = 100
+/** 单请求超时上界 ms（rr-3）：有限正数形态校验。 */
+export const FRAME_REQUEST_TIMEOUT_MAX_MS = 300_000
+/** Node setTimeout 32 位上限（ORDER_MAX 同值先例：packages/core content-slot-registry）：
+ * 等待毫秒超过该值被立即按 1ms 触发（忙轮询风暴的第二入口——rr-3 C3 用例；等待计算
+ * 产出钳到该值以下）。 */
+export const MAX_TIMEOUT_MS = 2147483647
+
+/** 上界非空字符串判定工厂（guard 规格表共用；typeof 内联收窄——isNonEmptyString 不做类型谓词）。 */
+function isBoundedNonEmptyString(maxChars: number): (v: unknown) => boolean {
+  return (v: unknown) => typeof v === 'string' && v !== '' && v.length <= maxChars
+}
+
+/** overlay 指纹规格：16 位小写 hex（sha256 前缀；undefined 豁免——可选字段不破必填面）。 */
+function isOverlayFingerprintValue(v: unknown): boolean {
+  return v === undefined
+    || (typeof v === 'string' && v.length === FRAME_OVERLAY_FINGERPRINT_CHARS && /^[0-9a-f]{16}$/.test(v))
+}
+
+/**
+ * params 规格（rr2-12 入表）：缺省豁免；否则须为普通对象（数组/null/标量拒绝），
+ * 键数与键名长度有界、值全为有界字符串——值经声明式 headerFroms 直进请求头，非
+ * 字符串值此前被串成 '[object Object]'/'a,b' 发出（手改配置的漂移伪装成远端行为，
+ * opendesign 的 params.workspaceUrl=123 则伪装成「响应解析失败」）。
+ */
+function isFrameParamsValue(v: unknown): boolean {
+  if (v === undefined) return true
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const entries = Object.entries(v as Record<string, unknown>)
+  if (entries.length > FRAME_PARAMS_MAX_ENTRIES) return false
+  return entries.every(([key, value]) =>
+    key.length <= FRAME_PARAMS_KEY_MAX_CHARS
+    && typeof value === 'string'
+    && value.length <= FRAME_PARAMS_VALUE_MAX_CHARS)
+}
+
+/**
+ * 下次唤醒等待毫秒（纯函数；CLI awaitNextWake 单点消费，card-06-1；等待时长计算的
+ * 唯一出口——rr-3 收敛点）。基线 = min(interval, 到 deadline 余量, 到 resetDeadline
+ * 余量)；基线非正（重置点已过）时抬到地板——每圈查询间隔不低于 1s；deadline 余量
+ * 不足地板时按余量睡（到点判定不漂移）。
+ *
+ * 输出不变量（rr-3）：任何路径产出的值都是有限正整数，≥ 地板（轮询驱动）、≤ 到
+ * deadline 的剩余量、≤ MAX_TIMEOUT_MS（setTimeout 32 位上限——超出被 Node 立即按
+ * 1ms 触发的忙轮询第二入口）。输入防御：非有限 deadline/resetDeadline 按「不约束」
+ * 收敛（畸形帧字段残留的 NaN 不进算术）；非有限/非正的产出防御回落地板，非正数
+ * 不进 setTimeout。
+ */
+export function pollBackoffWaitMs(pollIntervalMs: number, deadline: number, resetDeadline: number, now: number): number {
+  const interval = Number.isFinite(pollIntervalMs) && pollIntervalMs > 0 ? pollIntervalMs : FRAME_POLL_INTERVAL_MIN_MS
+  const unconstrainedIfNotFinite = (v: number): number => (Number.isFinite(v) ? v : Number.POSITIVE_INFINITY)
+  const toDeadline = unconstrainedIfNotFinite(deadline) - now
+  const baseline = Math.min(interval, toDeadline, unconstrainedIfNotFinite(resetDeadline) - now)
+  const wait = Math.max(baseline, FRAME_POLL_INTERVAL_MIN_MS)
+  const capped = Math.min(
+    wait,
+    Number.isFinite(toDeadline) && toDeadline > 0 ? toDeadline : MAX_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+  )
+  return Number.isFinite(capped) && capped > 0 ? Math.ceil(capped) : FRAME_POLL_INTERVAL_MIN_MS
+}
+
 /** 字段规格表判定（key → check 逐项过；guard 主循环单点）。 */
 function fieldsPass(obj: Record<string, unknown>, checks: ReadonlyArray<readonly [string, (v: unknown) => boolean]>): boolean {
   return checks.every(([key, check]) => check(obj[key]))
 }
 
-/** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。 */
+/** 顶层字段规格（frame guard；optional 字段的 undefined 豁免折进 check 闭包）。
+ * fetcherId / dataDir 必为非空字符串——缺任一、或仍是旧形态（fetcher 配置对象）的帧
+ * 一律拒绝（退出码 2，不写结果文件；W11 锁定）。card-06-2：untilMs 须正有限数（拒
+ * 字符串/负数/Infinity）；pollIntervalMs 须正整数（拒 0/负/小数/字符串）。card-06-5：
+ * 字符串字段带上界。rr-3：四个数值字段全数入表——resetBufferMs 有限数且 ≥0 ≤ 上界、
+ * maxConsecutiveFailures 正整数 ≤ 上界、requestTimeoutMs 有限正数 ≤ 上界、
+ * pollIntervalMs 加上界（NaN/越界值不进等待时长计算与放弃判定）。rr2-12：params
+ * 入表（普通对象、键数/键长有界、值全为有界字符串）。 */
 const FRAME_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
-  ['sessionId', isNonEmptyString],
-  ['providerId', isNonEmptyString],
-  ['stateDir', isNonEmptyString],
+  ['sessionId', isBoundedNonEmptyString(FRAME_SESSION_ID_MAX_CHARS)],
+  ['providerId', isBoundedNonEmptyString(FRAME_PROVIDER_ID_MAX_CHARS)],
+  ['fetcherId', isBoundedNonEmptyString(FRAME_FETCHER_ID_MAX_CHARS)],
+  ['dataDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
+  ['stateDir', isBoundedNonEmptyString(FRAME_PATH_MAX_CHARS)],
   ['credential', isNonEmptyString],
-  ['authKind', (v) => typeof v === 'string'],
+  ['authKind', (v) => typeof v === 'string' && v.length <= FRAME_AUTH_KIND_MAX_CHARS],
+  ['params', isFrameParamsValue],
   ['startedAtMs', (v) => v === undefined || isFiniteNumber(v)],
-]
-
-/** fetcher 内层字段规格（frame guard）。 */
-const FRAME_FETCHER_FIELD_CHECKS: ReadonlyArray<readonly [string, (v: unknown) => boolean]> = [
-  ['label', (v) => typeof v === 'string'],
-  ['auth', Array.isArray],
-  ['credential', (v) => typeof v === 'string'],
+  ['untilMs', (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v > 0)],
+  ['pollIntervalMs', (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) > 0 && (v as number) <= FRAME_POLL_INTERVAL_MAX_MS)],
+  ['resetBufferMs', (v: unknown) => v === undefined || (isFiniteNumber(v) && (v as number) >= 0 && (v as number) <= FRAME_RESET_BUFFER_MAX_MS)],
+  ['maxConsecutiveFailures', (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) > 0 && (v as number) <= FRAME_MAX_CONSECUTIVE_FAILURES_MAX)],
+  ['requestTimeoutMs', (v: unknown) => v === undefined || (isFiniteNumber(v) && (v as number) > 0 && (v as number) <= FRAME_REQUEST_TIMEOUT_MAX_MS)],
+  ['overlayFingerprint', isOverlayFingerprintValue],
 ]
 
 /** 逐字段入参帧 guard（畸形帧 = 退出码 2，不写结果文件）。 */
@@ -132,9 +242,25 @@ export function isWatchFrame(v: unknown): v is WatchFrame {
   if (typeof v !== 'object' || v === null) return false
   const f = v as Record<string, unknown>
   if (f['version'] !== FRAME_VERSION) return false
-  if (!fieldsPass(f, FRAME_FIELD_CHECKS)) return false
-  if (typeof f['fetcher'] !== 'object' || f['fetcher'] === null) return false
-  return fieldsPass(f['fetcher'] as Record<string, unknown>, FRAME_FETCHER_FIELD_CHECKS)
+  return fieldsPass(f, FRAME_FIELD_CHECKS)
+}
+
+/** 首个未通过帧校验的字段名（rr-4 诊断输出：退出码 2 的 frame-rejected 归因带上
+ * 字段名——重跑必然同样失败，用户需要知道哪个字段越界）。整帧不可解析 / 版本不符
+ * 返回 'frame' / 'version'；guard 全过返回 null。与 isWatchFrame 共用同一规格表。 */
+export function firstRejectedFrameField(v: unknown): string | null {
+  if (typeof v !== 'object' || v === null) return 'frame'
+  const f = v as Record<string, unknown>
+  if (f['version'] !== FRAME_VERSION) return 'version'
+  const failed = FRAME_FIELD_CHECKS.find(([key, check]) => !check(f[key]))
+  return failed === undefined ? null : failed[0]
+}
+
+/** 数值入窗钳制（rr-3 帧装配侧）：env 注入值与缺省值一律钳进帧校验窗——非有限值
+ * 回落窗下界，保证 arm 产出的帧恒过 guard（与 CLI 消费面的地板钳制同口径）。 */
+export function clampToRange(v: number, min: number, max: number): number {
+  const finite = Number.isFinite(v) ? v : min
+  return Math.min(Math.max(finite, min), max)
 }
 
 // ── 结果文件（result.json；唯一写方 = CLI） ──────────────────────────────
@@ -211,10 +337,15 @@ function isFiniteIntNonNegative(v: unknown): boolean {
 /** 控制字符判定（hint / expectedResetAt 的单行文本校验共用字符类）。 */
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
-/** expectedResetAt 规格：null 豁免；字符串 ≤64 且无控制字符。 */
+/** expectedResetAt 最大字符数（ISO 时刻串富余量；投递展示位截断与 guard 同界）。 */
+export const EXPECTED_RESET_AT_MAX_CHARS = 64
+/** 失败 hint 最大字符数（CLI 装配侧即受此界；投递展示位另按更紧值截断）。 */
+export const WATCH_FAILURE_HINT_MAX_CHARS = 1000
+
+/** expectedResetAt 规格：null 豁免；字符串 ≤EXPECTED_RESET_AT_MAX_CHARS 且无控制字符。 */
 function isExpectedResetAt(v: unknown): boolean {
   if (v === null) return true
-  return typeof v === 'string' && v.length <= 64 && !CONTROL_CHARS.test(v)
+  return typeof v === 'string' && v.length <= EXPECTED_RESET_AT_MAX_CHARS && !CONTROL_CHARS.test(v)
 }
 
 /** 五小时窗口快照 guard（result.json 内层字段逐字段校验——card-04-2）。 */
@@ -232,7 +363,7 @@ function isWatchFailureValue(v: unknown): v is WatchFailure {
   if (typeof v !== 'object' || v === null) return false
   const f = v as Record<string, unknown>
   if (typeof f['reason'] !== 'string' || !isFailureFetchReason(f['reason'])) return false
-  if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > 1000) return false
+  if (typeof f['hint'] !== 'string' || f['hint'].length === 0 || f['hint'].length > WATCH_FAILURE_HINT_MAX_CHARS) return false
   return !CONTROL_CHARS.test(f['hint'])
 }
 
@@ -370,16 +501,19 @@ export function fiveHourSnapshotOf(wins: readonly WatchWindowView[] | undefined)
 /**
  * 缺省截止时刻（ms）：显式 until 优先；未给 until = 首查重置点 + 缓冲。两者皆缺时
  * 无从守起（6 小时缺省兜底不移植——design.md 显式不做表）→ 返回 null，调用方按
- * no-window（退出码 5）收尾，不允许无界等待。
+ * no-window（退出码 5）收尾，不允许无界等待。输入防御（rr-3）：非有限 until 或
+ * 产出（畸形帧字段残留的 NaN）按「无从守起」收敛——宿主退出判定不吃 NaN
+ * （NaN 截止此前会让 `Date.now() >= deadline` 恒假，进程不自行退出）。
  */
 export function resolveDefaultDeadlineMs(
   untilMs: number | undefined,
   expectedResetAtMs: number | null,
   resetBufferMs: number,
 ): number | null {
-  if (untilMs !== undefined) return untilMs
-  if (expectedResetAtMs === null) return null
-  return expectedResetAtMs + resetBufferMs
+  if (untilMs !== undefined) return Number.isFinite(untilMs) && untilMs > 0 ? untilMs : null
+  if (expectedResetAtMs === null || !Number.isFinite(expectedResetAtMs)) return null
+  const deadline = expectedResetAtMs + resetBufferMs
+  return Number.isFinite(deadline) ? deadline : null
 }
 
 /** 无窗口数据判定：pct 与 resetSec 双缺 = 该套餐无 5 小时窗口（退出码 5）。 */
@@ -406,6 +540,8 @@ export function describeFsWriteFailure(err: unknown): FsWriteFailureDetail {
       case 'EISDIR':
       case 'ENOTDIR':
         return '状态文件路径被目录或非常规文件占用'
+      case 'EEXIST':
+        return '目标路径已被其他文件占用'
       case 'ENOSPC':
         return '磁盘空间不足'
       case 'EROFS':

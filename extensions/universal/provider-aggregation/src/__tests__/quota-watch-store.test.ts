@@ -6,16 +6,17 @@
  *  - 损坏拒绝回执按类别分流（arm / stop 共用 builder；M4）
  *  - 名额占位被占的 busy 回执（M3：显式 null，不给工具出口 undefined）
  */
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 
 import { buildCorruptStateReceipt, QuotaWatchService } from '../quota-watch/arm.ts'
-import { acquireArmSlot, isArmSlotHeld, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
+import { WATCH_LOG_MAX_BYTES } from '../quota-watch/quota-watch-constants.ts'
+import { acquireArmSlot, openWatchLog, probeArmSlotHold, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 
 const SESSION = 'store-unit-sess'
 
@@ -272,16 +273,15 @@ describe('watch-store 存取异常分支补口', () => {
     }
   })
 
-  it('acquireArmSlot：陈旧占位（持锁 pid 已死）+ 目录只读 → 清理失败按 busy', () => {
+  it('acquireArmSlot：目录只读（唯一名 tmp 建不了）→ 抛错由 arm 回执「占位失败」（rr-1 单步创建）', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
-      // pid 4194304 在 macOS pid 上限之外：真值判死，不依赖探测环境
-      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      writeFileSync(join(dir, 'arm.lock'), '4194304 1')
       chmodSync(dir, 0o555)
       try {
-        expect(acquireArmSlot(dataDir, SESSION).kind).toBe('busy')
+        expect(() => acquireArmSlot(dataDir, SESSION)).toThrowError()
       } finally {
         chmodSync(dir, 0o700)
       }
@@ -290,29 +290,109 @@ describe('watch-store 存取异常分支补口', () => {
     }
   })
 
-  it('isArmSlotHeld：锁内容不可解析 → 视为在占（fail-closed 不猜陈旧）', () => {
+  it('probeArmSlotHold：锁内容不可解析 → stale 清掉按 free（rr-1 保守接管，不再永久「正在启动」）', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, 'arm.lock'), '{not-json')
-      expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+      expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('free')
+      expect(readdirSync(dir).some((n) => n === 'arm.lock')).toBe(false)
     } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 
-  it('isArmSlotHeld：陈旧锁（持锁 pid 已死）清理失败 → 视为在占', () => {
+  it('probeArmSlotHold：陈旧锁（持锁 pid 已死）清理失败 → 保守按 held', () => {
     const dataDir = makeDataDir()
     try {
       const dir = getQuotaWatchDir(dataDir, SESSION)
       mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'arm.lock'), JSON.stringify({ pid: 4194304, startedAtMs: 1 }))
+      writeFileSync(join(dir, 'arm.lock'), '4194304 1')
       chmodSync(dir, 0o555)
       try {
-        expect(isArmSlotHeld(dataDir, SESSION)).toBe(true)
+        expect(probeArmSlotHold(dataDir, SESSION).kind).toBe('held')
       } finally {
         chmodSync(dir, 0o700)
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('acquireArmSlot：死进程遗留的暂扣文件（rr2-2 withhold）随 acquire 清扫，活进程的不动', () => {
+    const dataDir = makeDataDir()
+    try {
+      const dir = getQuotaWatchDir(dataDir, SESSION)
+      mkdirSync(dir, { recursive: true })
+      // 死 pid 的暂扣残留（接管方在暂扣与删除之间崩溃的形态）与活 pid（本进程）的 tmp
+      const deadWithhold = join(dir, 'arm.lock.withhold.99998.0a1b2c')
+      writeFileSync(deadWithhold, '99998 1', 'utf8')
+      const ownTmp = join(dir, `arm.lock.${process.pid}.0a1b2c.tmp`)
+      writeFileSync(ownTmp, `${process.pid} 1`, 'utf8')
+      expect(acquireArmSlot(dataDir, SESSION).kind).toBe('acquired')
+      expect(existsSync(deadWithhold)).toBe(false)
+      expect(existsSync(ownTmp)).toBe(true)
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ── watch.log 尺寸上限轮转（dmg-r1-7：追加打开零上限 = 跨多次 arm 无界增长） ──
+
+describe('openWatchLog：watch.log 尺寸上限轮转', () => {
+  function makeOversizedLog(): string {
+    const dataDir = makeDataDir()
+    mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+    writeFileSync(getQuotaWatchLogPath(dataDir, SESSION), 'x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+    return dataDir
+  }
+
+  it('超限 → 轮转 .old（原内容整体保留在 .old，新句柄写新文件）', () => {
+    const dataDir = makeOversizedLog()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      const fd = openWatchLog(dataDir, SESSION)
+      try {
+        writeFileSync(fd, 'fresh', 'utf8')
+      } finally {
+        closeSync(fd)
+      }
+      expect(readFileSync(`${logPath}.old`, 'utf8')).toBe('x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+      expect(readFileSync(logPath, 'utf8')).toBe('fresh')
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('未超限 → 不轮转（无 .old 产生，原内容保留）', () => {
+    const dataDir = makeDataDir()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+      writeFileSync(logPath, 'under-cap', 'utf8')
+      const fd = openWatchLog(dataDir, SESSION)
+      closeSync(fd)
+      expect(existsSync(`${logPath}.old`)).toBe(false)
+      expect(readFileSync(logPath, 'utf8')).toContain('under-cap')
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('轮转失败（.old 被目录占位，rename EISDIR）→ warn 不抛，句柄照常返回、超限日志原样在场', () => {
+    const dataDir = makeOversizedLog()
+    try {
+      const logPath = getQuotaWatchLogPath(dataDir, SESSION)
+      mkdirSync(`${logPath}.old`, { recursive: true })
+      const fd = openWatchLog(dataDir, SESSION)
+      try {
+        expect(fd).toBeGreaterThan(0)
+        // 轮转未发生：超限日志留在 watch.log（降级 = 按超限日志继续追加），路径原样
+        expect(readFileSync(logPath, 'utf8')).toBe('x'.repeat(WATCH_LOG_MAX_BYTES + 1))
+      } finally {
+        closeSync(fd)
       }
     } finally {
       rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

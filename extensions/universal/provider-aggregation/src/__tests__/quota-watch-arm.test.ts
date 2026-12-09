@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
-import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
+import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuotaWatchResultPath, getQuotaWatchStatePath } from '@zhushanwen/extension-protocol/provider-store-paths'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -35,6 +35,7 @@ import {
 import {
   QuotaWatchService,
   buildArmSuccessReceipt,
+  buildWatchFrame,
   receipt,
   resolveWatchTarget,
   type QuotaWatchReceipt,
@@ -46,22 +47,37 @@ import {
   isNoWindowData,
   isWatchFrame,
   isWatchResultFile,
+  pollBackoffWaitMs,
   resolveDefaultDeadlineMs,
+  FRAME_AUTH_KIND_MAX_CHARS,
+  FRAME_FETCHER_ID_MAX_CHARS,
+  FRAME_OVERLAY_FINGERPRINT_CHARS,
+  FRAME_PATH_MAX_CHARS,
+  FRAME_PROVIDER_ID_MAX_CHARS,
+  FRAME_POLL_INTERVAL_MIN_MS,
+  FRAME_PARAMS_MAX_ENTRIES,
+  FRAME_PARAMS_KEY_MAX_CHARS,
+  FRAME_PARAMS_VALUE_MAX_CHARS,
+  FRAME_SESSION_ID_MAX_CHARS,
   type FiveHourSnapshot,
   type WatchStateFile,
 } from '../quota-watch/protocol.ts'
 import { quotaWatchMachine, EMPTY_WATCH_CTX } from '../quota-watch/watch-machine.ts'
 import { classifyWatchPid, planReconcile, watchResultBelongsTo, type ReconcileFacts } from '../quota-watch/reconcile.ts'
-import { displayProviderId, redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
+import { dedupeDisplayLabels, displayProviderId, redactSecrets, safeEcho } from '../quota-watch/display-text.ts'
 import { parseUntil } from '../quota-watch/until-parse.ts'
-import { parseQuotaWaitArgs, registerQuotaWaitCommand } from '../quota-watch/command.ts'
-import { mergeFetcherConfigView, overlayFetchersOf } from '../quota-watch/fetcher-view.ts'
-import { resolveQuotaCredentialSource, resolveWatchCredential } from '../quota-watch/credential-chain.ts'
+import { PROVIDER_ID_MAX_LENGTH, parseQuotaWaitArgs, registerQuotaWaitCommand } from '../quota-watch/command.ts'
+import { buildQuotaFetcherRegistry } from '@taiji/quota-fetchers'
+import { overlaySectionOf, readOverlaySectionWithFingerprint } from '../quota-watch/watch-registry.ts'
+import { listWatchableProviderIds, resolveWatchFetcherId } from '../quota-watch/fetcher-resolve.ts'
+import { buildQuotaPresetView } from '../quota-watch/fetcher-view.ts'
+import { resolveQuotaCredentialSource } from '@taiji/shared/quota-types'
+import { resolveWatchCredential } from '../quota-watch/credential-chain.ts'
 import { buildQuotaWatchHintContent, buildQuotaWatchHintDetails, planHintEdge, quotaBlockedEndpoints, quotaWatchHintStateKey, quotaWatchSessionHintPrefix, QUOTA_WATCH_HINT_CUSTOM_TYPE, QUOTA_WATCH_TOOL_NAME, type HintEndpoint } from '../quota-watch/hint.ts'
 import { parseQuotaWaitToolParams, registerQuotaWaitArmTool } from '../quota-watch/tool.ts'
 import { evaluateRoute, type RouteQuotaSnapshot } from '../router.ts'
 import { AGGREGATION_PROVIDER_ID, type AggregationMember, type AggregationRoute } from '@zhushanwen/extension-protocol/aggregation'
-import { acquireArmSlot, isArmSlotHeld, readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
+import { readWatchResult, readWatchStateDetailed, writeWatchState } from '../quota-watch/watch-store.ts'
 import { getProcessStartTimeSec } from '@zhushanwen/extension-protocol/background-task'
 
 // spawn 全 mock（编排测试不发真进程）；执行器走本进程 node（assertLaunchCommandAvailable
@@ -91,7 +107,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   return { ...actual, spawn: spawnMock }
 })
-/** 投递端口默认无绑定（走 pi.sendMessage 直发兜底）；port 用例内覆写。 */
+/** 投递端口默认无绑定（端口缺席 → 不直发，未送达留对账补送）；port 用例内覆写。 */
 const deliveryPortMock = vi.hoisted(() => vi.fn(() => undefined))
 vi.mock('@zhushanwen/pi-delivery-port', () => ({
   getDeliveryPort: deliveryPortMock,
@@ -119,6 +135,11 @@ vi.mock('@zhushanwen/subagent-engine-sdk', async (importOriginal) => {
     resolveEngineNodeLaunch: vi.fn(async () => ({ command: process.execPath, args: ['fake-cli-entry.js'], electronRunAsNode: false })),
   }
 })
+/** 扩展 logger 捕获（card-05-4 单行告警断言用；其余用例不断言日志内容）。 */
+const armLoggerWarn = vi.hoisted(() => vi.fn())
+vi.mock('@zhushanwen/pi-extension-logger', () => ({
+  getLogger: () => ({ warn: armLoggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
+}))
 
 const SESSION = 'arm-unit-sess'
 const PROVIDER = 'prov-a'
@@ -220,6 +241,7 @@ afterEach(() => {
   arrangeSpawnSuccess()
   pidProbe.alive.clear()
   pidProbe.startSec.clear()
+  armLoggerWarn.mockClear()
 })
 
 describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
@@ -274,6 +296,35 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
+  it('可守望清单路径上浮其他 provider 的 enabled 畸形告警（rr2-8，经同一去重入口恰各行）', async () => {
+    // 目标 provider 无 quota 配置 → no-fetcher 清单段读全表：另两个 provider 的
+    // enabled 畸形值要各出一行告警（rr-9 上浮到 arm 层后清单路径曾丢行）
+    seedWatchSurface()
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({ version: 1, providers: {
+      [PROVIDER]: {},
+      'bad-a': { quota: { enabled: 'false', fetcher: 'test-fetcher' } },
+      'bad-b': { quota: { enabled: 0, fetcher: 'test-fetcher' } },
+      'ok-c': { quota: { enabled: true, fetcher: 'test-fetcher' } },
+    } }), 'utf8')
+    const { service } = makeService()
+    const receipt = await service.arm(armInput())
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('可守望的 provider')
+    const enabledWarns = armLoggerWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('quota.enabled is not a boolean'))
+    expect(enabledWarns).toHaveLength(2)
+    // 目标自身 enabled 畸形 → 解析点与清单点同文案，去重后恰一行（rr-9 语义保持）
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({ version: 1, providers: {
+      [PROVIDER]: { quota: { enabled: 'false', fetcher: 'test-fetcher' } },
+      'bad-b': { quota: { enabled: 0, fetcher: 'test-fetcher' } },
+    } }), 'utf8')
+    armLoggerWarn.mockClear()
+    const { service: second } = makeService()
+    const secondReceipt = await second.arm(armInput())
+    expect(secondReceipt.level).toBe('error')
+    const secondWarns = armLoggerWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('quota.enabled is not a boolean'))
+    expect(secondWarns).toHaveLength(2)
+  })
+
   it('凭据缺失（exclusive 且 Key 文件缺）→ no-credential 回执零进程启动', async () => {
     mkdirSync(join(agentDir, 'config'), { recursive: true })
     writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
@@ -287,15 +338,36 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
-  it('凭据读盘异常（Key 路径是目录）→ credential-unavailable 分支短路零进程启动', async () => {
+  it('凭据内容含换行 → 「凭据格式非法」回执零进程启动（card-05-5②，不发请求不归网络失败），且不删旧结果不建日志（rr2-5 附带：自检先于写盘）', async () => {
     seedWatchSurface()
-    // 专属 Key 路径换成目录：readFileSync EISDIR 上抛 → 链捕获分流 unavailable（arm 侧出口统一文案）
-    rmSync(join(dataDir, 'secrets', `${PROVIDER}-apikey.txt`))
+    writeFileSync(join(dataDir, 'secrets', `${PROVIDER}-apikey.txt`), 'sk-a\nsk-b', 'utf8')
+    // 上一次守望留下的结果文件在场：帧自检失败不得先删它（自检只依赖帧字段，先于
+    // clearWatchResult / openWatchLog）
+    const stateDir = getQuotaWatchDir(dataDir, SESSION)
+    mkdirSync(stateDir, { recursive: true })
+    const previousResult = join(stateDir, 'result.json')
+    writeFileSync(previousResult, '{"version":1,"stale":true}', 'utf8')
+    const { service } = makeService()
+    const receipt = await service.arm(armInput())
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('凭据格式非法')
+    expect(receipt.text).not.toContain('无额度查询配置或无可用凭据')
+    expect(spawnMock).not.toHaveBeenCalled()
+    expect(existsSync(previousResult)).toBe(true)
+    expect(existsSync(join(stateDir, 'watch.log'))).toBe(false)
+  })
+
+  it('凭据读盘异常（Key 路径是目录）→ 「凭据读取失败」分笔回执零进程启动（card-05-5①）', async () => {
+    seedWatchSurface()
+    // 专属 Key 路径换成目录：读前守卫干净拒绝 → 链分流 unavailable → 「凭据读取失败」
+    // 专属文案（不再与「无凭据」混一句）
+    rmSync(join(dataDir, 'secrets', `${PROVIDER}-apikey.txt`), { force: true, maxRetries: 5, retryDelay: 20 })
     mkdirSync(join(dataDir, 'secrets', `${PROVIDER}-apikey.txt`))
     const { service } = makeService()
     const receipt = await service.arm(armInput())
     expect(receipt.level).toBe('error')
-    expect(receipt.text).toContain('无额度查询配置或无可用凭据')
+    expect(receipt.text).toContain('凭据读取失败')
+    expect(receipt.text).not.toContain('无额度查询配置或无可用凭据')
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
@@ -375,8 +447,10 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
 })
 
 describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () => {
-  it('child exit 无结果文件 → failed 收口 + 唤醒消息投递（no-result mock 半边）', async () => {
+  it('child exit 无结果文件 → failed 收口 + 唤醒消息经投递端口入账（no-result mock 半边）', async () => {
     seedWatchSurface()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-delivery-noresult' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     const { service } = makeService()
     await service.arm(armInput())
     fakeChild.emit('exit', 0)
@@ -389,7 +463,9 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(state.status).toBe('failed')
     expect(state.delivered).toBe(true)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(state.deliveryId).toBe('port-delivery-noresult')
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('投递端口在场 → deliver accepted 收口（delivered true + 端口 id）', async () => {
@@ -427,6 +503,24 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     expect(state.status).toBe('failed')
     expect(state.delivered).toBe(false)
     expect(state.deliveryId).toBeUndefined()
+  })
+
+  it('投递端口缺席 → 不直发（C-ext-19 唯一出口），delivered=false 留对账补送', async () => {
+    seedWatchSurface()
+    const { service, pi } = makeService()
+    await service.arm(armInput())
+    fakeChild.emit('exit', 0)
+    const statePath = getQuotaWatchStatePath(dataDir, SESSION)
+    for (let i = 0; i < 50; i++) {
+      await flushMicrotasks()
+      if (existsSync(statePath) && JSON.parse(readFileSync(statePath, 'utf8')).status === 'failed') break
+    }
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(state.status).toBe('failed')
+    expect(state.delivered).toBe(false)
+    expect(state.deliveryId).toBeUndefined()
+    expect(pi.sendMessage).not.toHaveBeenCalled()
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('stop：running → 终态写 stopped + 死 pid 按已结束收尾回执', async () => {
@@ -485,18 +579,21 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     expect(after.delivered).toBe(true)
   })
 
-  it('竞态唤醒面保留：stop 后 CLI 已写 deadline 结果 → 对账照旧补送唤醒消息（delivered 翻 true）', async () => {
+  it('竞态唤醒面保留：stop 后 CLI 已写 deadline 结果 → 对账照旧经端口补送唤醒消息（delivered 翻 true）', async () => {
     seedWatchSurface()
     const { service } = makeService()
     await service.arm(armInput())
     await service.stop(SESSION)
     seedTerminatedStyleResult('deadline')
 
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-redeliver-deadline' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await service.reconcile(SESSION, 'session-start')
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8')) as { status: string, delivered: boolean }
     expect(after.status).toBe('stopped')
     expect(after.delivered).toBe(true)
+    expect(sentMessages).toHaveLength(0)
   })
 })
 
@@ -606,18 +703,32 @@ describe('quota-watch 状态机：终态再入与表外拒绝（design 表行 8 
 // ── protocol guards 与判定谓词 ─────────────────────────────────────────
 
 describe('protocol：isWatchFrame / isWatchResultFile / 轮询判定', () => {
+  // 新帧形态（fetcherId + dataDir，watch-registry 枝；api.md 入参帧契约）
   const frame = {
     version: 1, sessionId: 's', providerId: 'p',
-    fetcher: { label: 'L', auth: ['api-key'], credential: 'bearer' },
+    fetcherId: 'opendesign', dataDir: '/tmp/data',
     credential: 'c', authKind: 'api-key', stateDir: '/tmp/x',
   }
 
-  it('合法帧过 guard；版本/缺字段/坏 fetcher 拒绝', () => {
+  it('合法帧过 guard；版本/缺字段/空值拒绝', () => {
     expect(isWatchFrame(frame)).toBe(true)
     expect(isWatchFrame({ ...frame, version: 2 })).toBe(false)
     expect(isWatchFrame({ ...frame, sessionId: '' })).toBe(false)
-    expect(isWatchFrame({ ...frame, fetcher: { auth: [] } })).toBe(false)
     expect(isWatchFrame(null)).toBe(false)
+  })
+
+  it('新帧形态必填面：缺 fetcherId 或 dataDir、空串均拒绝（W11 锁定）', () => {
+    expect(isWatchFrame({ ...frame, fetcherId: undefined })).toBe(false)
+    expect(isWatchFrame({ ...frame, fetcherId: '' })).toBe(false)
+    expect(isWatchFrame({ ...frame, dataDir: undefined })).toBe(false)
+    expect(isWatchFrame({ ...frame, dataDir: '' })).toBe(false)
+  })
+
+  it('旧形态帧（fetcher 为声明式配置对象、无 fetcherId/dataDir）拒绝——两端同构建产物，写读版本恒一致', () => {
+    const legacy = { ...frame, fetcher: { label: 'L', auth: ['api-key'], credential: 'bearer' } }
+    delete (legacy as Record<string, unknown>)['fetcherId']
+    delete (legacy as Record<string, unknown>)['dataDir']
+    expect(isWatchFrame(legacy)).toBe(false)
   })
 
   it('结果文件 guard：字段缺失与非法 reason 拒绝', () => {
@@ -919,6 +1030,20 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
     expect(mismatched.action === 'deliver-fail' || mismatched.action === 'deliver-finish').toBe(true)
   })
 
+  it('异进程活但 ps 不可核验（startSec undefined）→ 失败收口降级 skip 留痕（两态分叉）', () => {
+    // 不可核验 ≠ 确证死亡：session-start 投失败消息即 delivered=true 终态，CLI 真完成
+    // 后的唤醒会被 CHILD_EXIT stale 守卫丢弃且不再重试——skip 留痕，盘上 running 记录
+    // 不动，留给下次 session_start 对账重试。
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: undefined } }), 'session-start'))
+      .toEqual({ action: 'skip', why: 'alive-unverifiable' })
+    // startSec 有值但与登记不符 = 确证 pid 复用 → 保持孤儿收口（不降级）
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: START_SEC + 5 } }), 'session-start'))
+      .toMatchObject({ action: 'deliver-fail', result: null })
+    // 不可核验但盘上有身份匹配的终局结果 → 照常补送唤醒（结果本身即守望结论，非假失败）
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: undefined }, result: finishResult as ReconcileFacts['result'] }), 'session-start'))
+      .toMatchObject({ action: 'deliver-finish', result: finishResult })
+  })
+
   it('进程不在 + 结果可读且为 recovered/deadline → deliver-finish（补送唤醒，L6）', () => {
     for (const result of [belongsToState(okResult('recovered')), finishResult]) {
       const plan = planReconcile(stateFixture(), facts({ result: result as ReconcileFacts['result'] }), 'session-start')
@@ -977,71 +1102,205 @@ describe('quota-watch 状态机：RECONCILE 对 terminated 结果落 failed（�
 
 // ── fetcher 合并视图（信封生产形态 + 裸表 fixture 兼容；纯函数） ─────────
 
-describe('fetcher-view：overlay 文件形态与合并优先级', () => {
+describe('watch-registry：overlay 文件形态与域 guard（纯核心半边；fs 半边在 quota-watch-fs）', () => {
   const envelope = (fetchers: unknown, over: Record<string, unknown> = {}) => ({
     version: 1, checkedAt: 123, source: 'github', etags: {}, data: { version: 1, fetchers }, ...over,
   })
-  const cfg = (label: string) => ({ label, auth: ['api-key'], credential: 'bearer' })
-  const baseline = { 'base-a': cfg('A'), shared: cfg('old') }
-
-  it('信封形态（生产写方）：取 data 段为覆盖表', () => {
-    const overlay = overlayFetchersOf(envelope({ 'e2e-mock-quota': cfg('M') }))
-    expect(overlay).toEqual({ 'e2e-mock-quota': cfg('M') })
+  // 域 guard 可过的完整声明式条目（旧桩 {label,auth,credential} 过不了 isDeclarativeFetcherConfig
+  // ——随注册表形态换成完整面；覆盖语义由能力层纯函数保证，本侧只测段提取与拒用）
+  const cfg = (label: string) => ({
+    label, auth: ['api-key'], credential: 'bearer',
+    requests: [{ name: 'main', url: 'http://127.0.0.1:9/quota' }],
+    windows: [{ slot: 'fiveHour', pct: { path: 'data.pct', via: 'direct' }, resetSec: { path: 'data.resetMs', mode: 'relativeMs' } }],
   })
 
-  it('信封 data 段覆盖基线（同 id 覆盖 + 新 id 追加）', () => {
-    const view = mergeFetcherConfigView(baseline, envelope({ shared: cfg('new'), extra: cfg('E') }))
-    expect(view.get('shared')).toEqual(cfg('new'))
-    expect(view.get('base-a')).toEqual(cfg('A'))
-    expect(view.get('extra')).toEqual(cfg('E'))
-    expect(view.size).toBe(3)
+  it('信封形态（生产写方）：取 data 段为覆盖段', () => {
+    const overlay = overlaySectionOf(envelope({ 'e2e-mock-quota': cfg('M') }))
+    expect(overlay?.fetchers?.['e2e-mock-quota']).toBeDefined()
   })
 
-  it('信封损坏（data 段非对象 / version 不符 / fetchers 段非对象）回退基线', () => {
-    expect(mergeFetcherConfigView(baseline, envelope('not-object')).get('shared')).toEqual(cfg('old'))
-    expect(mergeFetcherConfigView(baseline, { version: 1, checkedAt: 1, data: { version: 2, fetchers: {} } }).size).toBe(2)
-    expect(mergeFetcherConfigView(baseline, { version: 1, checkedAt: 1, data: { version: 1, fetchers: 'x' } }).size).toBe(2)
-    expect(overlayFetchersOf({ version: 1, checkedAt: 1, data: null })).toBeNull()
+  it('域 guard 拒绝的段整体不采纳（畸形条目连坐——对比二代价三：整个 overlay 回退基线）', () => {
+    expect(overlaySectionOf(envelope({ broken: { label: 'no-windows', auth: ['api-key'], credential: 'bearer' } }))).toBeNull()
+    expect(overlaySectionOf({ version: 1, checkedAt: 1, data: { version: 2, fetchers: {} } })).toBeNull()
+    expect(overlaySectionOf({ version: 1, checkedAt: 1, data: { version: 1, fetchers: 'x' } })).toBeNull()
+    expect(overlaySectionOf({ version: 1, checkedAt: 1, data: null })).toBeNull()
+    expect(overlaySectionOf('not-object')).toBeNull()
   })
 
   it('信封检测优先：顶层散落 fetchers 字段不再消费', () => {
-    const view = mergeFetcherConfigView(baseline, {
+    const overlay = overlaySectionOf({
       version: 1, checkedAt: 1, data: { version: 1, fetchers: { 'from-data': cfg('D') } },
       fetchers: { 'from-raw': cfg('R') },
     })
-    expect(view.has('from-data')).toBe(true)
-    expect(view.has('from-raw')).toBe(false)
+    expect(overlay?.fetchers?.['from-data']).toBeDefined()
+    expect(overlay?.fetchers?.['from-raw']).toBeUndefined()
   })
 
-  it('裸表形态（探针 fixture）兼容；形态不符拒绝', () => {
-    expect(overlayFetchersOf({ version: 1, fetchers: { 'e2e-mock-quota': cfg('M') } })).toEqual({ 'e2e-mock-quota': cfg('M') })
-    expect(mergeFetcherConfigView(baseline, { version: 1, fetchers: { shared: cfg('new') } }).get('shared')).toEqual(cfg('new'))
-    expect(overlayFetchersOf({ version: 2, fetchers: {} })).toBeNull()
-    expect(overlayFetchersOf({ version: 1, fetchers: 'x' })).toBeNull()
-    expect(overlayFetchersOf('x')).toBeNull()
+  it('裸表形态（探针 fixture）兼容；version 不符拒绝', () => {
+    expect(overlaySectionOf({ version: 1, fetchers: { 'e2e-mock-quota': cfg('M') } })?.fetchers?.['e2e-mock-quota']).toBeDefined()
+    expect(overlaySectionOf({ version: 2, fetchers: {} })).toBeNull()
+    expect(overlaySectionOf({ version: 1, fetchers: 'x' })).toBeNull()
   })
 
-  it('覆盖缺席 / 基线为空的边界', () => {
-    expect(mergeFetcherConfigView(baseline, null).size).toBe(2)
-    expect(mergeFetcherConfigView(baseline, { version: 1 }).size).toBe(2)
-    expect(mergeFetcherConfigView({}, envelope({ extra: cfg('E') })).get('extra')).toEqual(cfg('E'))
-    expect(overlayFetchersOf({ version: 1, checkedAt: 1, data: { version: 1 } })).toEqual({})
+  it('覆盖缺席边界：空段（无 fetchers 键）= 合法覆盖但零条目', () => {
+    expect(overlaySectionOf({ version: 1 })).toEqual({ version: 1 })
+    expect(overlaySectionOf({ version: 1, checkedAt: 1, data: { version: 1 } })).toEqual({ version: 1 })
+  })
+})
+
+// ── watch-registry：注册表装配与可守望清单（W11；G4 单测半边） ─────────────
+
+describe('watch-registry：手写 fetcher 常驻注册表与可守望清单', () => {
+  it('overlay 缺席即纯基线 ⊕ 手写：id 集含 opendesign，quota.fetcher=opendesign 解析命中并列入可守望清单', () => {
+    const registry = buildQuotaFetcherRegistry(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
+    expect(registry.has('opendesign')).toBe(true)
+    const fetcherIds = new Set(registry.ids())
+    const quota = { enabled: true, fetcher: 'opendesign' }
+    const presets = buildQuotaPresetView(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
+    const resolved = resolveWatchFetcherId({
+      quota,
+      providerId: 'prov-open',
+      providerInfo: { name: 'OpenDesign' },
+      fetcherIds,
+      presets,
+    })
+    expect(resolved).toEqual({ ok: true, fetcherId: 'opendesign' })
+    const watchable = listWatchableProviderIds({
+      quotaTable: { 'prov-open': quota },
+      providerInfoTable: { 'prov-open': { name: 'OpenDesign' } },
+      fetcherIds,
+      presets,
+    })
+    expect(watchable).toContain('prov-open')
+    // 手写条目的 auth 声明供凭据链使用（opendesign 只认 cookie）
+    expect(registry.get('opendesign')?.auth).toContain('cookie')
+  })
+
+  it('quota 指向注册表里没有的 fetcher 名 → 显式失败（不落第三级兜底，W4 单测半边）', () => {
+    const registry = buildQuotaFetcherRegistry(readOverlaySectionWithFingerprint(dataDir, () => {}).section)
+    const resolved = resolveWatchFetcherId({
+      quota: { enabled: true, fetcher: 'ghost-fetcher-not-registered' },
+      providerId: 'prov-x',
+      providerInfo: undefined,
+      fetcherIds: new Set(registry.ids()),
+      presets: [],
+    })
+    expect(resolved).toEqual({ ok: false })
+  })
+})
+
+describe('opendesign provider 起守望：命令与工具同一处理函数（W11；误导回执结构性消失）', () => {
+  /** opendesign provider 全链 fixture：quota.fetcher=opendesign + secrets Cookie（无 overlay——手写常驻注册表）。 */
+  function seedOpendesignProvider(): void {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
+      version: 1,
+      providers: { 'prov-open': { quota: { enabled: true, fetcher: 'opendesign', cookieSet: true } } },
+    }), 'utf8')
+    mkdirSync(join(dataDir, 'secrets'), { recursive: true })
+    writeFileSync(join(dataDir, 'secrets', 'prov-open-cookie.txt'), 'ck=1\n', 'utf8')
+  }
+
+  const commandCtx = () => ({
+    mode: 'rpc',
+    ui: { notify: (message: string, level: string) => notifyCalls.push([message, level]) },
+    sessionManager: { getSessionId: () => 's1' },
+  })
+  let notifyCalls: Array<[string, string]> = []
+  beforeEach(() => { notifyCalls = [] })
+
+  function assertOpendesignFrame(): void {
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    const stdinWrite = fakeChild.stdin.write as ReturnType<typeof vi.fn>
+    // stdin.write 跨用例累积（fakeChild 复用）——取最近一次下发帧
+    const frame = JSON.parse((stdinWrite.mock.calls.at(-1) as [string])[0])
+    expect(frame.fetcherId).toBe('opendesign')
+    expect(frame.dataDir).toBe(dataDir)
+    expect(frame.authKind).toBe('cookie')
+    expect(frame.credential).toBe('ck=1')
+  }
+
+  it('命令入口：回执「守望已启动」且不含「无额度查询配置」，帧带 fetcherId+dataDir', async () => {
+    seedOpendesignProvider()
+    const { api, commands } = capturePi()
+    const { service } = makeService()
+    registerQuotaWaitCommand(api as never, () => service)
+    await commands.get('quota-wait')!.handler('prov-open', commandCtx() as never)
+    expect(notifyCalls[0]?.[1]).toBe('info')
+    expect(notifyCalls[0]?.[0]).toContain('守望已启动')
+    expect(notifyCalls[0]?.[0]).not.toContain('无额度查询配置')
+    assertOpendesignFrame()
+  })
+
+  it('工具入口：同一处理函数在 opendesign 配置下起守望（details.status=armed）', async () => {
+    seedOpendesignProvider()
+    const { api, tools } = capturePi()
+    const { service } = makeService()
+    registerQuotaWaitArmTool(api as never, () => service)
+    const execute = tools[0]!['execute'] as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<{ content: Array<{ type: string, text: string }>, details: Record<string, unknown> }>
+    const result = await execute('t1', { provider: 'prov-open' }, undefined, undefined, { sessionManager: { getSessionId: () => 's1' } })
+    expect(result.content[0]?.text).toContain('守望已启动')
+    expect(result.content[0]?.text).not.toContain('无额度查询配置')
+    expect(result.details.status).toBe('armed')
+    assertOpendesignFrame()
+  })
+
+  it('真没配置的 provider：命令与工具两个入口都拒绝，同文案 error 回执零进程启动（W11）', async () => {
+    // 不写 providers.json：readProviderQuotaConfig null → noFetcher 回执
+    const { api, commands, tools } = capturePi()
+    const { service } = makeService()
+    registerQuotaWaitCommand(api as never, () => service)
+    registerQuotaWaitArmTool(api as never, () => service)
+
+    await commands.get('quota-wait')!.handler('prov-x', commandCtx() as never)
+    expect(notifyCalls[0]?.[1]).toBe('error')
+    expect(notifyCalls[0]?.[0]).toContain('无额度查询配置或无可用凭据')
+    expect(spawnMock).not.toHaveBeenCalled()
+
+    const execute = tools[0]!['execute'] as (id: string, params: unknown, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<unknown>
+    await expect(execute('t1', { provider: 'prov-x' }, undefined, undefined, { sessionManager: { getSessionId: () => 's1' } })).rejects.toThrow(
+      '无额度查询配置或无可用凭据',
+    )
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('回执文案：可守望 provider 清单含手写 fetcher 的 provider（误导回执消失的列表面）', async () => {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
+      version: 1,
+      providers: {
+        'prov-x': {},
+        'prov-open': { quota: { enabled: true, fetcher: 'opendesign', cookieSet: true } },
+      },
+    }), 'utf8')
+    const { service } = makeService()
+    const receipt = await service.arm(armInput(null, {}, 'prov-x'))
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('无额度查询配置或无可用凭据')
+    expect(receipt.text).toContain('可守望的 provider')
+    expect(receipt.text).toContain('prov-open')
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 })
 
 // ── 凭据链（纯核；查找面全注入） ───────────────────────────────────────
 
 describe('credential-chain：来源判定与逐形态解析', () => {
-  const deps = (overrides: { apiKey?: string; apikeyFile?: string | Error; cookieFile?: string | Error }) => ({
+  // 文件缺席 = ENOENT（与生产 readSecretFile 同语义：文件不在 → 抛 ENOENT）；空串 =
+  // 文件在场但空白（rr2-5 后照常下传，由通道汇合处的格式检查点判「空凭据」）
+  const enoent = (): Error => Object.assign(new Error("ENOENT: no such file or directory"), { code: 'ENOENT' })
+  const deps = (overrides: { apiKey?: string; apikeyFile?: string | Error | null; cookieFile?: string | Error | null }) => ({
     getApiKeyForProvider: async () => overrides.apiKey,
     // 与 arm.ts 装配面同语义：readFileSync(path,'utf8').trim()（trim 是装配面职责）
     readSecretFile: (path: string) => {
       if (path.endsWith('apikey.txt')) {
         if (overrides.apikeyFile instanceof Error) throw overrides.apikeyFile
-        return (overrides.apikeyFile ?? '').trim()
+        if (overrides.apikeyFile === undefined) throw enoent()
+        return overrides.apikeyFile.trim()
       }
       if (overrides.cookieFile instanceof Error) throw overrides.cookieFile
-      return (overrides.cookieFile ?? '').trim()
+      if (overrides.cookieFile === undefined) throw enoent()
+      return overrides.cookieFile.trim()
     },
     dataDir: '/data',
   })
@@ -1049,17 +1308,88 @@ describe('credential-chain：来源判定与逐形态解析', () => {
   it('来源判定：显式值优先，缺省按 apiKeySet 推断', () => {
     expect(resolveQuotaCredentialSource({ credentialSource: 'provider', apiKeySet: true })).toBe('provider')
     expect(resolveQuotaCredentialSource({ apiKeySet: true })).toBe('exclusive')
-    expect(resolveQuotaCredentialSource(null)).toBe('provider')
+    expect(resolveQuotaCredentialSource(undefined)).toBe('provider')
   })
 
   it('exclusive + auth 含 api-key：只读专属 Key 文件，缺失 = no-credential（不回退）', async () => {
     const quota = { enabled: true, credentialSource: 'exclusive', apiKeySet: true } as const
     const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: ' sk-x ' }))
     expect(ok).toEqual({ ok: true, credential: 'sk-x', authKind: 'api-key' })
-    const missing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key', apikeyFile: null }))
+    const missing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
     expect(missing).toEqual({ ok: false, reason: 'no-credential' })
+    // 在场但空白 = 空凭据（rr2-5 格式检查点分因），不按缺失、不回退 provider 通道
+    const blank = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key', apikeyFile: '   \n' }))
+    expect(blank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
     const ioError = await resolveWatchCredential('p', ['api-key'], quota, deps({ apikeyFile: new Error('EACCES') }))
-    expect(ioError).toEqual({ ok: false, reason: 'credential-unavailable' })
+    expect(ioError).toEqual({ ok: false, reason: 'credential-unavailable', detail: 'EACCES' })
+  })
+
+  it('凭据读失败与缺失分开（card-05-5①）：EACCES = credential-unavailable 带 errno detail，缺失保持 no-credential', async () => {
+    const quota = { enabled: true } as const
+    const cookieIoError = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: new Error("EACCES: permission denied, open '/d/secrets/p-cookie.txt'") }))
+    expect(cookieIoError.ok).toBe(false)
+    if (!cookieIoError.ok) {
+      expect(cookieIoError.reason).toBe('credential-unavailable')
+      expect(cookieIoError.detail).toContain('EACCES')
+    }
+    const cookieMissing = await resolveWatchCredential('p', ['cookie'], quota, deps({}))
+    expect(cookieMissing).toEqual({ ok: false, reason: 'no-credential' })
+  })
+
+  it('凭据内容含换行/控制字符 = credential-invalid-format（card-05-5②），不发请求不当凭据', async () => {
+    const quota = { enabled: true } as const
+    const newline = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=b\nc=d' }))
+    expect(newline).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
+    const nul = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=b\u0000tail' }))
+    expect(nul).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
+    const exclusiveNewline = await resolveWatchCredential('p', ['api-key'], { enabled: true, credentialSource: 'exclusive', apiKeySet: true } as const, deps({ apikeyFile: 'sk-x\nsecond-line' }))
+    expect(exclusiveNewline).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
+    // BOM 形态（探针 B3e 对照）：装配面 trim 吃掉 BOM，内容合法照常取用
+    const bom = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: '﻿k=v' }))
+    expect(bom).toEqual({ ok: true, credential: 'k=v', authKind: 'cookie' })
+  })
+
+  it('provider 通道凭据含控制字符 = credential-invalid-format（rr-10：检查点在两通道汇合处）', async () => {
+    const quota = { enabled: true } as const
+    const nulKey = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-x\u0000tail' }))
+    expect(nulKey).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
+    const oauthNul = await resolveWatchCredential('p', ['oauth'], quota, deps({ apiKey: 'tok\u0001tail' }))
+    expect(oauthNul).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含换行或控制字符，不能作为请求头发送' })
+    // provider 通道合法值照常取用（检查点不误伤）；尾换行先归一（与文件通道 trim 同
+    // 语义——复审 rr-i2 P1 的可用凭据形态不误拒），归一后返回归一值
+    const ok = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key' }))
+    expect(ok).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
+    const trailing = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'provider-key\n' }))
+    expect(trailing).toEqual({ ok: true, credential: 'provider-key', authKind: 'api-key' })
+  })
+
+  it('纯空白凭据两通道同判「凭据格式非法（空凭据）」（rr2-5）：provider 通道与文件通道不再分叉', async () => {
+    const quota = { enabled: true } as const
+    // provider 通道：纯空白 Key trim 后为空串——此前过格式判定进帧装配被帧自检拦下，
+    // 回执误导指向「守望运行参数」
+    const providerBlank = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: '   ' }))
+    expect(providerBlank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
+    // 文件通道：纯空白 Cookie——此前 readSecret 按 missing 回「无凭据」，与 provider
+    // 通道分叉；改为同判格式非法（空凭据）
+    const fileBlank = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: ' \n\t ' }))
+    expect(fileBlank).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '空凭据' })
+    // 真缺失（文件不在）语义不变：仍 no-credential
+    const absent = await resolveWatchCredential('p', ['cookie'], quota, deps({}))
+    expect(absent).toEqual({ ok: false, reason: 'no-credential' })
+  })
+
+  it('凭据含 Latin-1（U+00FF）之外字符 = credential-invalid-format（rr2-7），不归因网络失败', async () => {
+    const quota = { enabled: true } as const
+    // 文件通道：粘贴混入中文的 Cookie（Node HTTP 客户端拒绝码点 >255 的头值字符，
+    // 此前守望照常启动、请求发出前抛错、首查误归 network）
+    const cookie = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=中' }))
+    expect(cookie).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含请求头不可编码字符，不能作为请求头发送' })
+    // provider 通道同判（同一检查点）
+    const key = await resolveWatchCredential('p', ['api-key'], quota, deps({ apiKey: 'sk-ｘ全角' }))
+    expect(key).toEqual({ ok: false, reason: 'credential-invalid-format', detail: '凭据内容含请求头不可编码字符，不能作为请求头发送' })
+    // Latin-1 内的高位字符（0x80-0xff）是 Node 头值合法面，不误拒
+    const latin1 = await resolveWatchCredential('p', ['cookie'], quota, deps({ cookieFile: 'a=1; b=ÿ' }))
+    expect(latin1).toEqual({ ok: true, credential: 'a=1; b=ÿ', authKind: 'cookie' })
   })
 
   it('provider 来源：auth 数组序逐形态（api-key 走 provider 通道、cookie 走专属文件）', async () => {
@@ -1663,12 +1993,14 @@ describe('arm 聚合路由目标全链', () => {
       [PROVIDER]: { quota: { enabled: true, fetcher: 'cookie-fetcher', credentialSource: 'provider' } },
     })), 'utf8')
     const cookiePath = join(dataDir, 'secrets', `${PROVIDER}-cookie.txt`)
-    rmSync(cookiePath, { force: true })
+    rmSync(cookiePath, { force: true, maxRetries: 5, retryDelay: 20 })
     mkdirSync(cookiePath)
     const { service } = makeService()
     const receipt = await service.arm(armInput())
     expect(receipt.level).toBe('error')
-    expect(receipt.text).toContain('无额度查询配置或无可用凭据')
+    // card-05-5：读失败分笔回执「凭据读取失败」，不再与「无凭据」混一句
+    expect(receipt.text).toContain('凭据读取失败')
+    expect(receipt.text).not.toContain('无额度查询配置或无可用凭据')
     expect(spawnMock).not.toHaveBeenCalled()
   })
 })
@@ -1804,7 +2136,9 @@ describe('退出边沿与收尾补口', () => {
     }
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(state.status).toBe('failed')
-    expect(state.delivered).toBe(true)
+    // 端口缺席（默认无绑定）→ 不直发：未送达落盘留对账补送
+    expect(state.delivered).toBe(false)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('投递 await 期间记录被换 → 陈旧收尾跳过（写回前二次校验）', async () => {
@@ -1835,8 +2169,10 @@ describe('退出边沿与收尾补口', () => {
     expect(after.delivered).toBe(false)
   })
 
-  it('终态写失败 → 唤醒已投递、状态保持 running、不抛（退出边沿无回执通道）', async () => {
+  it('终态写失败 → 唤醒经端口已投递、状态保持 running、不抛（退出边沿无回执通道）', async () => {
     seedWatchSurface()
+    const portDeliver = vi.fn(() => ({ kind: 'accepted', id: 'port-delivery-writefail' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     const { service } = makeService()
     await service.arm(armInput())
     const watchDir = getQuotaWatchDir(dataDir, SESSION)
@@ -1846,7 +2182,8 @@ describe('退出边沿与收尾补口', () => {
       for (let i = 0; i < 20; i++) await flushMicrotasks()
       const state = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
       expect(state.status).toBe('running')
-      expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+      expect(portDeliver).toHaveBeenCalledTimes(1)
+      expect(sentMessages).toHaveLength(0)
     } finally {
       chmodSync(watchDir, 0o700)
     }
@@ -1859,7 +2196,7 @@ describe('对账（reconcile）补口', () => {
     exitCode: 0, reason: 'recovered', untilMs: null, expectedResetAt: null, firstQuery: null, lastQuery: null, polledRounds: 1,
   })
 
-  it('进程不在 + 有归属结果 → RECONCILE 落 finished 补投唤醒', async () => {
+  it('进程不在 + 有归属结果 → RECONCILE 落 finished 经端口补投唤醒', async () => {
     seedWatchSurface()
     const { service } = makeService()
     await service.arm(armInput())
@@ -1867,11 +2204,15 @@ describe('对账（reconcile）补口', () => {
     writeFileSync(getQuotaWatchResultPath(dataDir, SESSION), JSON.stringify(belongingResult(state.startedAtMs)), 'utf8')
     // 第二个服务实例：本进程无句柄（进程级重启形态），pid 424242 真值判死
     const { service: otherProcessService } = makeService()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-reconcile-1' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
     expect(after.status).toBe('finished')
     expect(after.delivered).toBe(true)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(after.deliveryId).toBe('port-reconcile-1')
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('结果文件身份不符 → 对账按无结果落 failed（残留不给失败消息当内容）', async () => {
@@ -1884,7 +2225,9 @@ describe('对账（reconcile）补口', () => {
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
     expect(after.status).toBe('failed')
-    expect(after.delivered).toBe(true)
+    // 端口缺席（默认无绑定）→ 不直发：未送达落盘留对账补送
+    expect(after.delivered).toBe(false)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('端口拒绝落账 delivered=false → session-start 对账补投（终态 status 不变 + delivered 落 true）', async () => {
@@ -1905,14 +2248,18 @@ describe('对账（reconcile）补口', () => {
     expect(rejected.status).toBe('finished')
     expect(rejected.delivered).toBe(false)
     expect(sentMessages).toHaveLength(0)
-    // 第二进程（无句柄）session-start 对账：终态未送达 + 结果身份匹配 → 补投（端口缺省无绑定 → 直发）
+    // 第二进程（无句柄）session-start 对账：终态未送达 + 结果身份匹配 → 端口恢复后经端口补投
     const { service: otherProcessService } = makeService()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-redeliver-1' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(after.status).toBe('finished')
     expect(after.delivered).toBe(true)
+    expect(after.deliveryId).toBe('port-redeliver-1')
     expect(after.startedAtMs).toBe(armState.startedAtMs)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('已投递终态（delivered=true）→ 对账 skip 零补投（L7 幂等守门员）', async () => {
@@ -2007,5 +2354,449 @@ describe('stop 与守望占用判定补口', () => {
     // 损坏按占用（不注入提醒的保守面）
     writeFileSync(`${getQuotaWatchStatePath(dataDir, SESSION)}.corrupt-marker`, '', 'utf8')
     expect(service.isWatchRunningFor(SESSION, 'other-prov')).toBe(true)
+  })
+})
+
+// ── 波 3 补口：arm↔CLI 一致性凭据 / 帧数值与长度 guard / 退避地板 / 清单防碰撞
+//    （card-01-2 / card-05-3 / card-08-1 / card-06-1 / card-06-2 / card-06-5 / card-04-5） ──
+
+describe('帧 overlay 指纹（card-01-2 / card-05-3 / card-08-1）', () => {
+  const frameInput = (overlayFingerprint?: string): Parameters<typeof buildWatchFrame>[0] => ({
+    sessionId: SESSION,
+    providerId: PROVIDER,
+    startedAtMs: 1,
+    untilMs: null,
+    quota: { enabled: true },
+    fetcherId: 'test-fetcher',
+    credential: 'c',
+    authKind: 'api-key',
+    ...(overlayFingerprint !== undefined ? { overlayFingerprint } : {}),
+  } as Parameters<typeof buildWatchFrame>[0])
+
+  it('帧装配带指纹字段；guard 接受 16 位小写 hex 形态', () => {
+    const fp = 'a'.repeat(FRAME_OVERLAY_FINGERPRINT_CHARS)
+    const frame = buildWatchFrame(frameInput(fp), dataDir)
+    expect(frame.overlayFingerprint).toBe(fp)
+    expect(isWatchFrame(frame)).toBe(true)
+  })
+
+  it('指纹恒带（rr2-3）：overlay 缺席/畸形 → 帧带缺席哨兵指纹（16 位 hex），guard 通过且与有效指纹可判不一致', () => {
+    // rr2-3 之前该形态帧无字段、CLI 跳过比对（有意留下的单向缺口）——改为恒带哨兵值
+    const absentDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-fp-'))
+    const healthyDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-fp-healthy-'))
+    try {
+      const absent = readOverlaySectionWithFingerprint(absentDir, () => {})
+      const frame = buildWatchFrame(frameInput(absent.fingerprint), dataDir)
+      expect(frame.overlayFingerprint).toMatch(/^[0-9a-f]{16}$/)
+      expect(isWatchFrame(frame)).toBe(true)
+      // 哨兵值与任何有效数据段指纹可比对：CLI 时刻 overlay 变有效 → 不一致 → 帧不可执行
+      mkdirSync(join(healthyDir, 'remote-config'), { recursive: true })
+      writeFileSync(join(healthyDir, 'remote-config', 'quota-fetchers.json'), JSON.stringify({ version: 1, fetchers: {} }), 'utf8')
+      const healthy = readOverlaySectionWithFingerprint(healthyDir, () => {})
+      expect(healthy.fingerprint).toMatch(/^[0-9a-f]{16}$/)
+      expect(healthy.fingerprint).not.toBe(absent.fingerprint)
+    } finally {
+      rmSync(absentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(healthyDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('指纹形态畸形（长度错 / 非 hex / 大写）→ guard 拒绝（比对基准不可被污染）', () => {
+    const fp16 = 'a'.repeat(FRAME_OVERLAY_FINGERPRINT_CHARS)
+    const withFp = (fp: string): Parameters<typeof buildWatchFrame>[0] => frameInput(fp)
+    expect(isWatchFrame(buildWatchFrame(withFp('a'.repeat(15)), dataDir))).toBe(false)
+    expect(isWatchFrame(buildWatchFrame(withFp('a'.repeat(17)), dataDir))).toBe(false)
+    expect(isWatchFrame(buildWatchFrame(withFp('g'.repeat(16)), dataDir))).toBe(false)
+    expect(isWatchFrame(buildWatchFrame(withFp('A'.repeat(16)), dataDir))).toBe(false)
+    expect(isWatchFrame(buildWatchFrame(withFp(fp16), dataDir))).toBe(true)
+  })
+
+  it('全链成功：帧指纹 = overlay 唯一读点对归一化数据段的指纹（arm 时刻读出同源派生，rr-2）', async () => {
+    seedWatchSurface()
+    const { service } = makeService()
+    expect((await service.arm(armInput())).level).toBe('info')
+    const stdinWrite = fakeChild.stdin.write as ReturnType<typeof vi.fn>
+    const frame = JSON.parse((stdinWrite.mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }
+    expect(frame.overlayFingerprint).toBe(readOverlaySectionWithFingerprint(dataDir, () => {}).fingerprint)
+  })
+
+  it('overlay 在两次 arm 之间被改写：数据段变化 → 指纹变化；仅 checkedAt 变化 → 指纹不变（rr-2 归一化基准）', async () => {
+    seedWatchSurface()
+    const first = makeService()
+    expect((await first.service.arm(armInput())).level).toBe('info')
+    const fp1 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-2) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
+
+    // runtime 热刷新形态一：只更新信封 checkedAt（数据段不变）——指纹不得变化（rr-2）
+    const overlayPath = join(dataDir, 'remote-config', 'quota-fetchers.json')
+    writeFileSync(overlayPath, JSON.stringify({ ...quotaFetchersEnvelope(), checkedAt: Date.now() + 5_000 }), 'utf8')
+    rmSync(getQuotaWatchStatePath(dataDir, SESSION), { force: true, maxRetries: 5, retryDelay: 20 })
+    rmSync(join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock'), { force: true, maxRetries: 5, retryDelay: 20 })
+    const second = makeService()
+    expect((await second.service.arm(armInput())).level).toBe('info')
+    const fp2 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
+    expect(fp1).toMatch(/^[0-9a-f]{16}$/)
+    expect(fp2).toBe(fp1)
+
+    // 形态二：数据段内容变化（新增 fetcher 条目）——指纹随之变化（劈叉窗口可被比对出）
+    const envelope = quotaFetchersEnvelope()
+    const baseFetcher = (envelope.data as { fetchers: Record<string, unknown> }).fetchers['test-fetcher']
+    writeFileSync(overlayPath, JSON.stringify({
+      ...envelope,
+      data: { ...envelope.data, fetchers: { ...(envelope.data as { fetchers: Record<string, unknown> }).fetchers, 'extra-fetcher': baseFetcher } },
+    }), 'utf8')
+    rmSync(getQuotaWatchStatePath(dataDir, SESSION), { force: true, maxRetries: 5, retryDelay: 20 })
+    rmSync(join(getQuotaWatchDir(dataDir, SESSION), 'arm.lock'), { force: true, maxRetries: 5, retryDelay: 20 })
+    const third = makeService()
+    expect((await third.service.arm(armInput())).level).toBe('info')
+    const fp3 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
+    expect(fp3).toMatch(/^[0-9a-f]{16}$/)
+    expect(fp3).not.toBe(fp2)
+  })
+})
+
+// ── legacy workspace 读侧映射（dmg-r1-1 回归）：providers.json 只带旧版单 workspace
+//    字段时帧 params 折入 workspaceUrl——映射单源 @taiji/shared mapLegacyWorkspaceParams，
+//    runtime fetch 侧（quota-service resolveParamsForFetch）经同一函数消费，两侧行为一致 ──
+
+describe('legacy workspace 帧映射（shared mapLegacyWorkspaceParams 单源消费）', () => {
+  const frameBase = {
+    sessionId: SESSION,
+    providerId: PROVIDER,
+    startedAtMs: 1,
+    untilMs: null,
+    fetcherId: 'test-fetcher',
+    credential: 'c',
+    authKind: 'api-key' as const,
+    overlayFingerprint: 'a'.repeat(FRAME_OVERLAY_FINGERPRINT_CHARS),
+  }
+
+  it('quota 只带旧版 workspace → 帧 params 折入 { workspaceUrl }；params 在场优先；都缺 → undefined', () => {
+    const legacy = buildWatchFrame({ ...frameBase, quota: { enabled: true, workspace: 'https://legacy.example/ws' } } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(legacy.params).toEqual({ workspaceUrl: 'https://legacy.example/ws' })
+    expect(isWatchFrame(legacy)).toBe(true)
+
+    const paramsFirst = buildWatchFrame({
+      ...frameBase,
+      quota: { enabled: true, params: { workspaceUrl: 'https://canonical.example/ws' }, workspace: 'https://legacy.example/ws' },
+    } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(paramsFirst.params).toEqual({ workspaceUrl: 'https://canonical.example/ws' })
+
+    const none = buildWatchFrame({ ...frameBase, quota: { enabled: true } } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(none.params).toBeUndefined()
+  })
+
+  it('arm 全链：providers.json 带 legacy workspace → stdin 帧 params 带 workspaceUrl（起守望不丢 legacy 值）', async () => {
+    seedWatchSurface()
+    // 覆写 providers.json：quota 段带旧版 workspace 单字段（无 params）
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify(providersEnvelope({
+      [PROVIDER]: { quota: { enabled: true, fetcher: 'test-fetcher', credentialSource: 'exclusive', apiKeySet: true, workspace: 'https://legacy.example/ws' } },
+    })), 'utf8')
+    const { service } = makeService()
+    expect((await service.arm(armInput())).level).toBe('info')
+    const stdinWrite = fakeChild.stdin.write as ReturnType<typeof vi.fn>
+    const frame = JSON.parse((stdinWrite.mock.calls.at(-1) as [string])[0]) as { params?: Record<string, string> }
+    expect(frame.params).toEqual({ workspaceUrl: 'https://legacy.example/ws' })
+  })
+})
+
+// ── providers.json / models.json 读故障分因回执（dmg-r1-2 回归）：配置文件在场但
+//    读不了 / 解析失败时回执指向文件与修复动作（errno / 权限），不再回「无额度查询
+//    配置」把用户引去设置页重配（比照 overlayFaultReceipt 分因形态） ──
+
+describe('配置文件读故障分因回执（读失败不与无配置混同）', () => {
+  it('providers.json 读权限失败（EACCES）→ 回执带「读取失败 (EACCES)」与权限恢复动作，不误导重配', async () => {
+    seedWatchSurface()
+    const extrasPath = getProviderExtrasPath(agentDir)
+    chmodSync(extrasPath, 0o000)
+    try {
+      const { service } = makeService()
+      const r = await service.arm(armInput())
+      expect(r.level).toBe('error')
+      expect(r.text).toContain('配置文件读取失败')
+      expect(r.text).toContain('read failed (EACCES)')
+      expect(r.text).toContain('providers.json')
+      expect(r.text).toContain('修正该文件的读取权限后重试')
+      expect(r.text).not.toContain('无额度查询配置')
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      chmodSync(extrasPath, 0o644)
+    }
+  })
+
+  it('providers.json 被目录占位 → 回执带「not a regular file」与移走动作（card-05-2 干净失败）', async () => {
+    mkdirSync(join(agentDir, 'config', 'providers.json'), { recursive: true })
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('not a regular file (directory)')
+    expect(r.text).toContain('providers.json')
+    expect(r.text).toContain('移走该路径后重试')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('providers.json 坏 JSON → 回执分因「not valid JSON」，恢复动作指向内容修复/重配', async () => {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), 'not json {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('not valid JSON')
+    expect(r.text).toContain('providers.json')
+    expect(r.text).toContain('重新配置额度查询')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('models.json 坏 JSON + quota.fetcher 手动在册 → 不挡守望（解析不依赖 providerInfo，帧照常下发）', async () => {
+    seedWatchSurface()
+    writeFileSync(join(agentDir, 'models.json'), 'broken {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('info')
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('models.json 坏 JSON + 无手动 fetcher（自动匹配）→ no-fetcher 回执分因指向 models.json，不误导重配', async () => {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
+      version: 1,
+      providers: { [PROVIDER]: { quota: { enabled: true } } },
+    }), 'utf8')
+    writeFileSync(join(agentDir, 'models.json'), 'broken {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('配置文件读取失败')
+    expect(r.text).toContain('not valid JSON')
+    expect(r.text).toContain('models.json')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('帧字段长度上界与数值 guard（card-06-2 / card-06-5）', () => {
+  const base = {
+    version: 1, sessionId: 's', providerId: 'p',
+    fetcherId: 'opendesign', dataDir: '/tmp/data',
+    credential: 'c', authKind: 'api-key', stateDir: '/tmp/x',
+  }
+
+  it('字符串字段超上界 → 拒绝；上界边界值 → 通过（card-06-5）', () => {
+    expect(isWatchFrame({ ...base, fetcherId: 'a'.repeat(FRAME_FETCHER_ID_MAX_CHARS) })).toBe(true)
+    expect(isWatchFrame({ ...base, fetcherId: 'a'.repeat(FRAME_FETCHER_ID_MAX_CHARS + 1) })).toBe(false)
+    expect(isWatchFrame({ ...base, providerId: 'p'.repeat(FRAME_PROVIDER_ID_MAX_CHARS) })).toBe(true)
+    expect(isWatchFrame({ ...base, providerId: 'p'.repeat(FRAME_PROVIDER_ID_MAX_CHARS + 1) })).toBe(false)
+    expect(isWatchFrame({ ...base, sessionId: 's'.repeat(FRAME_SESSION_ID_MAX_CHARS) })).toBe(true)
+    expect(isWatchFrame({ ...base, sessionId: 's'.repeat(FRAME_SESSION_ID_MAX_CHARS + 1) })).toBe(false)
+    expect(isWatchFrame({ ...base, dataDir: `/d/${'x'.repeat(FRAME_PATH_MAX_CHARS)}` })).toBe(false)
+    expect(isWatchFrame({ ...base, stateDir: `/s/${'x'.repeat(FRAME_PATH_MAX_CHARS)}` })).toBe(false)
+    // 凭据不设长度上界（rr-4：8193 字符的合法长 Cookie 不得被拒——card-06-5 只要求
+    // fetcherId 与 dataDir 上界）；空凭据仍拒绝
+    expect(isWatchFrame({ ...base, credential: 'c'.repeat(8193) })).toBe(true)
+    expect(isWatchFrame({ ...base, credential: 'c'.repeat(90_000) })).toBe(true)
+    expect(isWatchFrame({ ...base, credential: '' })).toBe(false)
+    expect(isWatchFrame({ ...base, authKind: 'a'.repeat(FRAME_AUTH_KIND_MAX_CHARS + 1) })).toBe(false)
+  })
+
+  it('untilMs 须正有限数：字符串 / 负数 / Infinity / 0 拒绝（card-06-2，NaN 不再进延时器）', () => {
+    expect(isWatchFrame({ ...base, untilMs: Date.now() + 60_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, untilMs: 'tomorrow' })).toBe(false)
+    expect(isWatchFrame({ ...base, untilMs: -1 })).toBe(false)
+    expect(isWatchFrame({ ...base, untilMs: Number.POSITIVE_INFINITY })).toBe(false)
+    expect(isWatchFrame({ ...base, untilMs: 0 })).toBe(false)
+  })
+
+  it('pollIntervalMs 须正整数：0 / 负数 / 小数 / 字符串拒绝（card-06-2，0 间隔不进调度算术）', () => {
+    expect(isWatchFrame({ ...base, pollIntervalMs: 60_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 0 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: -100 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 0.5 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 0.0001 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: '150' })).toBe(false)
+  })
+
+  it('帧 pollIntervalMs 低于地板由 CLI 消费面钳制：FRAME_POLL_INTERVAL_MIN_MS 常量在场且 ≥1000（card-06-2 兼容口径）', () => {
+    expect(FRAME_POLL_INTERVAL_MIN_MS).toBeGreaterThanOrEqual(1000)
+  })
+
+  it('帧数值字段全数入表（rr-3）：resetBufferMs / maxConsecutiveFailures / requestTimeoutMs 畸形与越界被拒、合法值通过', () => {
+    expect(isWatchFrame({ ...base, resetBufferMs: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: {} })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: -1 })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: 3_600_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, resetBufferMs: 0 })).toBe(true)
+    expect(isWatchFrame({ ...base, resetBufferMs: 3_600_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 1.5 })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 101 })).toBe(false)
+    expect(isWatchFrame({ ...base, maxConsecutiveFailures: 100 })).toBe(true)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 'abc' })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 0 })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 300_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, requestTimeoutMs: 300_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_000 })).toBe(true)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 3_600_001 })).toBe(false)
+    expect(isWatchFrame({ ...base, pollIntervalMs: 1e12 })).toBe(false)
+  })
+
+  it('params 入表（rr2-12）：非普通对象 / 非字符串值 / 键数键长值长越界拒绝；缺省与合法对象通过', () => {
+    // 缺省豁免；合法对象（workspaceUrl 与 headerFroms 参数键的现实形态）通过
+    expect(isWatchFrame({ ...base })).toBe(true)
+    expect(isWatchFrame({ ...base, params: { workspaceUrl: 'http://127.0.0.1:9/opendesign', w: 'v' } })).toBe(true)
+    // 非对象形态：数组 / null / 标量拒绝（此前非字符串值被串成 '[object Object]' 发出）
+    expect(isWatchFrame({ ...base, params: { w: { nested: true } } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: ['a', 'b'] } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: 123 } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { w: true } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: null })).toBe(false)
+    expect(isWatchFrame({ ...base, params: ['a'] })).toBe(false)
+    expect(isWatchFrame({ ...base, params: 'workspaceUrl=x' })).toBe(false)
+    // 键数与键长 / 值长有界（FRAME_PARAMS_* 常量同源）
+    const many: Record<string, string> = {}
+    for (let i = 0; i < FRAME_PARAMS_MAX_ENTRIES; i += 1) many[`k${i}`] = 'v'
+    expect(isWatchFrame({ ...base, params: many })).toBe(true)
+    many.overflow = 'v'
+    expect(isWatchFrame({ ...base, params: many })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { [`${'k'.repeat(FRAME_PARAMS_KEY_MAX_CHARS)}x`]: 'v' } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { k: `${'v'.repeat(FRAME_PARAMS_VALUE_MAX_CHARS)}x` } })).toBe(false)
+    expect(isWatchFrame({ ...base, params: { k: 'v'.repeat(FRAME_PARAMS_VALUE_MAX_CHARS) } })).toBe(true)
+  })
+
+  it('等待计算不变量（rr-3）：非有限 deadline/reset 按不约束收敛；产出恒为有限正整数且不超定时器 32 位上限', () => {
+    const NOW = 1_000_000
+    // NaN resetDeadline（畸形帧残留）不传染算术：按不约束处理，等待 = interval
+    expect(pollBackoffWaitMs(15_000, NOW + 3_600_000, Number.NaN, NOW)).toBe(15_000)
+    // NaN deadline 防御：按不约束处理
+    expect(pollBackoffWaitMs(15_000, Number.NaN, NOW + 3_600_000, NOW)).toBe(15_000)
+    // 非有限 interval 回落地板
+    expect(pollBackoffWaitMs(Number.NaN, NOW + 3_600_000, NOW + 3_600_000, NOW)).toBe(1000)
+    // 大 interval + 远截止：钳到 setTimeout 32 位上限（不再被 Node 按 1ms 触发）
+    expect(pollBackoffWaitMs(1e12, NOW + 90 * 24 * 3_600_000, Number.POSITIVE_INFINITY, NOW)).toBeLessThanOrEqual(2_147_483_647)
+    // 产出恒为正整数
+    const wait = pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW + 900_000 + 123, NOW)
+    expect(Number.isInteger(wait)).toBe(true)
+    expect(wait).toBeGreaterThan(0)
+  })
+
+  it('FRAME_PROVIDER_ID_MAX_CHARS 与命令文法 PROVIDER_ID_MAX_LENGTH 同值（两侧上界 parity）', () => {
+    expect(FRAME_PROVIDER_ID_MAX_CHARS).toBe(PROVIDER_ID_MAX_LENGTH)
+  })
+})
+
+describe('pollBackoffWaitMs 退避地板（card-06-1）', () => {
+  const NOW = 1_000_000
+
+  it('正常窗口：min(interval, deadline 余量, reset 余量) 基线语义保持', () => {
+    expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW + 900_000, NOW)).toBe(900_000)
+    expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW + 5_000, NOW)).toBe(5_000)
+    expect(pollBackoffWaitMs(900_000, NOW + 5_000, NOW + 3_600_000, NOW)).toBe(5_000)
+  })
+
+  it('重置点已过（resetDeadline 成过去）→ 非正等待抬到 1000ms 地板（不再忙轮询风暴）', () => {
+    expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW - 60_000, NOW)).toBe(1000)
+    expect(pollBackoffWaitMs(900_000, NOW + 3_600_000, NOW, NOW)).toBe(1000)
+  })
+
+  it('deadline 余量不足地板 → 按余量睡（到点判定不漂移）；deadline 已过 → 地板（rr-3：非正数不进定时器）', () => {
+    expect(pollBackoffWaitMs(900_000, NOW + 300, NOW - 60_000, NOW)).toBe(300)
+    expect(pollBackoffWaitMs(900_000, NOW, NOW - 60_000, NOW)).toBe(1000)
+    expect(pollBackoffWaitMs(900_000, NOW - 1_000, NOW - 60_000, NOW)).toBe(1000)
+  })
+})
+
+describe('dedupeDisplayLabels 清单防碰撞（card-04-5）', () => {
+  it('折叠撞形的不同 id 显示值追加 #序号——清单内条目显示可区分', () => {
+    expect(dedupeDisplayLabels(['a_b', 'a_b', 'a_b'])).toEqual(['a_b', 'a_b#2', 'a_b#3'])
+    expect(dedupeDisplayLabels(['sk-***', 'sk-***'])).toEqual(['sk-***', 'sk-***#2'])
+  })
+
+  it('无碰撞清单逐字保持（首个无后缀值保持可照抄）', () => {
+    expect(dedupeDisplayLabels(['mimo', 'zai-coding-cn'])).toEqual(['mimo', 'zai-coding-cn'])
+    expect(dedupeDisplayLabels([])).toEqual([])
+  })
+})
+
+describe('no-result 注册表面分流（card-01-2 / card-05-3 / card-08-1）', () => {
+  const noResult = {
+    reason: 'no-result' as const, providerId: 'p', untilMs: null, expectedResetAt: null,
+    firstQuery: null, lastQuery: null,
+  }
+
+  it('noResultCause=registry → 正文指向重新执行 /quota-wait（不再误导排查磁盘）', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'registry' })
+    expect(content).toContain('fetcher 配置可能已变化')
+    expect(content).toContain('重新执行 /quota-wait')
+    expect(content).not.toContain('磁盘已满')
+  })
+
+  it('noResultCause 缺席（进程面失败）→ 保持原提示', () => {
+    const content = buildWatchMessageContent(noResult)
+    expect(content).toContain('磁盘已满')
+    expect(content).not.toContain('重新执行 /quota-wait')
+  })
+
+  it('noResultCause=frame → 如实说明入参校验失败与字段名（rr-4），不再归因 fetcher 配置', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'frame', noResultDetail: 'resetBufferMs' })
+    expect(content).toContain('守望入参校验失败')
+    expect(content).toContain('resetBufferMs')
+    expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+
+  it('noResultCause=frame 无字段补充 → 仍如实说明校验失败（标记行缺失字段时）', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'frame' })
+    expect(content).toContain('守望入参校验失败')
+    expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+
+  it('noResultCause=state-dir → 指向数据目录权限/磁盘（rr-4），不再归因 fetcher 配置', () => {
+    const content = buildWatchMessageContent({ ...noResult, noResultCause: 'state-dir' })
+    expect(content).toContain('状态目录不可用')
+    expect(content).toContain('数据目录权限')
+    expect(content).not.toContain('fetcher 配置可能已变化')
+  })
+})
+
+describe('noResultAttribution：exit2 成因标记分流（rr-4；CHILD_EXIT 与对账同一张表——rr2-6）', () => {
+  type Attribution = Pick<WatchMessageSource, 'noResultCause' | 'noResultDetail'>
+  const attributionOf = (logTail: string | null, exitCode: number | null): Attribution => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'quota-watch-arm-attr-'))
+    try {
+      if (logTail !== null) {
+        mkdirSync(getQuotaWatchDir(dataDir, SESSION), { recursive: true })
+        writeFileSync(getQuotaWatchLogPath(dataDir, SESSION), logTail, 'utf8')
+      }
+      const { service } = makeService()
+      const probe = service as unknown as {
+        noResultAttribution(dataDir: string, sessionId: string, exitCode: number | null): Attribution
+      }
+      return probe.noResultAttribution(dataDir, SESSION, exitCode)
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  }
+  const marker = (cause: string, rest = ''): string =>
+    `[quota-watch] exit2 cause=${cause}${rest}\n`
+
+  it('CHILD_EXIT exit 2：fingerprint-mismatch 标记 → registry 面（指向重新执行）', () => {
+    expect(attributionOf(marker('fingerprint-mismatch'), 2)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('fetcher-not-in-registry'), 2)).toEqual({ noResultCause: 'registry' })
+  })
+
+  it('CHILD_EXIT exit 2：frame-rejected 带字段 / state-dir-unavailable 各自分因', () => {
+    expect(attributionOf(marker('frame-rejected', ' field=credential'), 2)).toEqual({ noResultCause: 'frame', noResultDetail: 'credential' })
+    expect(attributionOf(marker('state-dir-unavailable'), 2)).toEqual({ noResultCause: 'state-dir' })
+  })
+
+  it('CHILD_EXIT exit 2 无标记 → registry 归因（退出码 2 历史语义）；非 2 退出码不读标记', () => {
+    expect(attributionOf(null, 2)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('fingerprint-mismatch'), 3)).toEqual({})
+  })
+
+  it('RECONCILE（exitCode null）：有标记按同一张表分流，无标记落通用句（rr2-6）', () => {
+    expect(attributionOf(marker('fingerprint-mismatch'), null)).toEqual({ noResultCause: 'registry' })
+    expect(attributionOf(marker('frame-rejected', ' field=stream'), null)).toEqual({ noResultCause: 'frame', noResultDetail: 'stream' })
+    expect(attributionOf(marker('state-dir-unavailable'), null)).toEqual({ noResultCause: 'state-dir' })
+    expect(attributionOf(null, null)).toEqual({})
   })
 })

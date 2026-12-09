@@ -19,11 +19,11 @@
  *   level → `Z.ai`）。
  */
 
-import type { QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaWindow } from '@taiji/shared'
-import { INFINITE_WIN, isFailReason, isRecord, isoResetRemaining, numericField } from './types.js'
-import { isHeaderFromsValid, resolveHeaderFroms, type HeaderFrom } from './header-froms.js'
+import type { QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaWindow } from '@taiji/shared/quota-types'
+import { INFINITE_WIN, isRecord, isoResetRemaining, numericField } from './types.js'
+import { resolveHeaderFroms, type HeaderFrom } from './header-froms.js'
 import { fetchAuxiliaryRequests, fetchPrimary } from './declarative-fetch.js'
-import { normalizeCookieHeader } from '@taiji/shared'
+import { normalizeCookieHeader } from '@taiji/shared/quota-types'
 
 /** 动态请求头来源（2026-10 泛化，替代原 precondition 单通道；实现与 guard 在 header-froms.ts）。 */
 export type DeclarativeHeaderFrom = HeaderFrom
@@ -98,161 +98,15 @@ export interface DeclarativeFetcherConfig { // oe-exempt:20261019:framework:taij
   windows: DeclarativeWindow[]
 }
 
-// ── 配置 guard（字段级，拒绝即整体拒用回退基线）──────────────────
+// ── 配置形状 guard：本体在 declarative-config-guard.ts（行数门抽取，同 header-froms 先例）；
+// 公开入口经此处再导出保持既有 import 面（index.ts / 随迁测试文件不改 import）。
+export { isDeclarativeFetcherConfig } from './declarative-config-guard.js'
 
-const CREDENTIAL_MODES: readonly QuotaCredentialMode[] = ['bearer', 'raw', 'cookie']
-const SLOTS: readonly QuotaSlot[] = ['fiveHour', 'week', 'month']
-const RESET_MODES: readonly ResetSecMode[] = ['iso', 'epochMs', 'relativeLabel', 'zonelessUtcWallClock', 'epochMsElseRelativeLabel', 'relativeMs', 'epochSecOrMs']
-const PCT_VIAS: readonly PctVia[] = ['direct', 'percent01to100', 'usedOverLimit', 'remainingToUsed', 'fractionRemainingToUsed']
-const REQUEST_METHODS: readonly QuotaRequestMethod[] = ['GET', 'POST']
-
-/** 路径字段形态：单路径串或双形态数组（protojson camelCase / snake_case 皆合法，首命中生效）。 */
-function isPathValid(v: unknown): boolean {
-  if (typeof v === 'string') return v !== ''
-  return Array.isArray(v) && v.length > 0 && v.every((p) => typeof p === 'string' && p !== '')
-}
-
-// 窗口 guard 按子对象分组（每组只对一组决策依赖字段负责；分组本身 = DeclarativeWindow
-// 的可选字段清单，主 guard 逐字段调子 guard）。
-
-function isGateValid(g: unknown): boolean {
-  if (!isRecord(g) || typeof g['path'] !== 'string' || g['path'] === '') return false
-  return g['missing'] === 'query-fail' || g['missing'] === 'infinite-win'
-}
-
-function isGateValueValid(g: unknown): boolean {
-  if (!isRecord(g) || !isPathValid(g['path'])) return false
-  const hasEquals = typeof g['equals'] === 'number'
-  const hasNotEquals = typeof g['notEquals'] === 'number'
-  // equals / notEquals 至少一个（且类型为 number）——全缺 = 恒真门控无意义，拒
-  return hasEquals || hasNotEquals
-}
-
-function isPctValid(p: unknown): boolean {
-  if (!isRecord(p)) return false
-  // usedOverLimit 的 pct 由 usedLimit 派生，无独立字段路径
-  const pathRequired = p['via'] !== 'usedOverLimit'
-  if (typeof p['via'] !== 'string' || !(PCT_VIAS as readonly string[]).includes(p['via'])) return false
-  return !pathRequired || isPathValid(p['path'])
-}
-
-function isResetSecValid(r: unknown): boolean {
-  if (!isRecord(r) || !isPathValid(r['path'])) return false
-  if (typeof r['mode'] !== 'string' || !(RESET_MODES as readonly string[]).includes(r['mode'])) return false
-  return r['fromRequest'] === undefined || typeof r['fromRequest'] === 'string'
-}
-
-function isUsedLimitValid(u: unknown): boolean {
-  if (!isRecord(u) || !isPathValid(u['limit'])) return false
-  // used 可选：used 直给 ∵ limit−remaining 折算两种派生源至少其一（stepfun 月度 credit 只有
-  // total+residual——残值是剩余量，used 由引擎折算，禁止把残值当 used 的倒置映射）
-  if (u['used'] !== undefined && !isPathValid(u['used'])) return false
-  if (u['remaining'] !== undefined && !isPathValid(u['remaining'])) return false
-  const hasUsed = u['used'] !== undefined
-  const hasRemaining = u['remaining'] !== undefined
-  if (!(hasUsed || hasRemaining)) return false
-  return u['unit'] === undefined || typeof u['unit'] === 'string'
-}
-
-/** 窗口基础字段（slot + fromRequest）。 */
-function isWindowBaseFieldsValid(w: Record<string, unknown>): boolean {
-  if (typeof w['slot'] !== 'string' || !(SLOTS as readonly string[]).includes(w['slot'])) return false
-  if (w['fromRequest'] !== undefined && typeof w['fromRequest'] !== 'string') return false
-  return true
-}
-
-/** 可选子对象字段统一形态：未定义合法（缺省跳过），已定义必须过子 guard。 */
-function isOptionalSubObjectValid(w: Record<string, unknown>, key: string, guard: (x: unknown) => boolean): boolean {
-  return w[key] === undefined || guard(w[key])
-}
-
-function isWindowValid(w: unknown): boolean {
-  if (!isRecord(w)) return false
-  if (!isWindowBaseFieldsValid(w)) return false
-  return (
-    isOptionalSubObjectValid(w, 'gate', isGateValid) &&
-    isOptionalSubObjectValid(w, 'gateValue', isGateValueValid) &&
-    isOptionalSubObjectValid(w, 'pct', isPctValid) &&
-    isOptionalSubObjectValid(w, 'resetSec', isResetSecValid) &&
-    isOptionalSubObjectValid(w, 'usedLimit', isUsedLimitValid)
-  )
-}
-
-// 顶层 guard 按字段段分组（分组本身 = DeclarativeFetcherConfig 的字段清单：必选标量段 /
-// 可选段 / requests 段 / windows 段）。
-
-function isAuthArrayValid(v: unknown[]): boolean {
-  return v.every(a => typeof a === 'string')
-}
-
-function isRequestEntryValid(r: unknown): boolean {
-  if (!isRecord(r) || typeof r['name'] !== 'string' || r['name'] === '' || typeof r['url'] !== 'string' || r['url'] === '') return false
-  if (r['role'] !== undefined && r['role'] !== 'primary' && r['role'] !== 'auxiliary') return false
-  if (r['method'] !== undefined && !(REQUEST_METHODS as readonly string[]).includes(r['method'] as string)) return false
-  return r['body'] === undefined || typeof r['body'] === 'string'
-}
-
-function isStatusMapValid(m: unknown): boolean {
-  return isRecord(m) && Object.values(m).every(isFailReason)
-}
-
-/** bodyCode.success 词表元素合法性（protojson 枚举可为名称串或数值——双形态兼容）。 */
-function isBodyCodeSuccessElementValid(s: unknown): boolean {
-  return typeof s === 'string' || typeof s === 'number' || typeof s === 'boolean'
-}
-
-/** bodyCode.success 合法性：标量或非空数组（protojson 枚举双形态）。 */
-function isBodyCodeSuccessValid(success: unknown): boolean {
-  if (Array.isArray(success)) return success.length > 0 && success.every(isBodyCodeSuccessElementValid)
-  return isBodyCodeSuccessElementValid(success)
-}
-
-function isBodyCodeValid(b: unknown): boolean {
-  if (!isRecord(b) || !isPathValid(b['path'])) return false
-  if (!isBodyCodeSuccessValid(b['success'])) return false
-  if (b['map'] !== undefined && !isRecord(b['map'])) return false
-  if (b['else'] !== undefined && !isFailReason(b['else'])) return false
-  if (b['missing'] !== undefined && b['missing'] !== 'else' && b['missing'] !== 'parse') return false
-  return b['successRequires'] === undefined || isPathValid(b['successRequires'])
-}
-
-function isRequiredScalarFieldsValid(v: Record<string, unknown>): boolean {
-  if (typeof v['label'] !== 'string' || v['label'] === '') return false
-  if (!Array.isArray(v['auth']) || !isAuthArrayValid(v['auth'])) return false
-  if (typeof v['credential'] !== 'string' || !(CREDENTIAL_MODES as readonly string[]).includes(v['credential'])) return false
-  return true
-}
-
-function isOptionalFieldsValid(v: Record<string, unknown>): boolean {
-  if (v['strictNumbers'] !== undefined && typeof v['strictNumbers'] !== 'boolean') return false
-  if (v['extraHeaders'] !== undefined && !isRecord(v['extraHeaders'])) return false
-  if (v['headerFroms'] !== undefined && !isHeaderFromsValid(v['headerFroms'])) return false
-  if (v['statusMap'] !== undefined && !isStatusMapValid(v['statusMap'])) return false
-  if (v['bodyCode'] !== undefined && !isBodyCodeValid(v['bodyCode'])) return false
-  if (v['requires'] !== undefined && !Array.isArray(v['requires'])) return false
-  return true
-}
-
-function isRequestsSectionValid(v: Record<string, unknown>): boolean {
-  if (!Array.isArray(v['requests']) || (v['requests'] as unknown[]).length === 0) return false
-  return (v['requests'] as unknown[]).every(isRequestEntryValid)
-}
-
-function isWindowsSectionValid(v: Record<string, unknown>): boolean {
-  if (!Array.isArray(v['windows']) || (v['windows'] as unknown[]).length === 0) return false
-  return (v['windows'] as unknown[]).every(isWindowValid)
-}
-
-/** 声明式配置形状 guard（决策依赖字段全字段级校验；拒绝 = 整体拒用）。 */
-export function isDeclarativeFetcherConfig(v: unknown): v is DeclarativeFetcherConfig {
-  if (!isRecord(v)) return false
-  return (
-    isRequiredScalarFieldsValid(v) &&
-    isOptionalFieldsValid(v) &&
-    isRequestsSectionValid(v) &&
-    isWindowsSectionValid(v)
-  )
-}
+/** resetSec 钳制上界：100 年（儒略年秒数）。Date 安全表述范围远大于此（±8.64e15 ms），
+ *  取 ±100 年为「窗口时长仍如实可用」的边界——超界服务端数值（如 remaining=1e20 ms →
+ *  resetSec≈1e17 s）按边界值产出，expectedResetAt 的 toISOString 不再抛 RangeError
+ *  （card-06-3：越界曾致守望以「意外失败」收尾且不写结果文件）。 */
+const RESET_SEC_LIMIT_SEC = 3155760000
 
 // ── 字段路径原语 ────────────────────────────────────────────
 
@@ -560,6 +414,21 @@ function isInfiniteWinFromPct(
   return win.pct?.via === 'usedOverLimit' && !usedLimit
 }
 
+/** pct 钳制到 [0,100]（card-06-3）：服务端 pct 越界（-50 / 1e308）原样产出会拼出
+ *  「当前 5 小时窗口已用 -50%」的唤醒正文；内置边界（remainingToUsed 等）之外的 via
+ *  在归一化出口统一钳制，越界不抛错、产出按边界值如实呈现。 */
+function clampPct(v: number | null): number | null {
+  return v === null ? null : Math.max(0, Math.min(PERCENT_SCALE, v))
+}
+
+/** resetSec 钳制到 Date 安全表述范围（card-06-3）：各求值器输出 ≥0 或 null，上界钳到
+ *  100 年——超界服务端数值（remaining=1e20 ms → resetSec≈1e17 s）按边界值如实产出，
+ *  下游 expectedResetAt 的 toISOString 不再抛 RangeError（越界曾致守望以「意外失败」
+ *  收尾且不写结果文件）。 */
+function clampResetSec(sec: number | null): number | null {
+  return sec === null ? null : Math.min(Math.max(sec, 0), RESET_SEC_LIMIT_SEC)
+}
+
 /** pct 求值；`infiniteWin` = 主数据不可知整窗 INFINITE_WIN（direct/usedOverLimit 派生链）。 */
 function evalWindowPct(
   win: DeclarativeWindow,
@@ -574,6 +443,8 @@ function evalWindowPct(
   }
   if (isInfiniteWinFromPct(win, pct, usedLimit)) return { pct, infiniteWin: true }
   if (win.pct?.via === 'usedOverLimit' && usedLimit) pct = Math.round((usedLimit.used / usedLimit.limit) * PERCENT_SCALE)
+  // card-06-3 归一化出口统一钳制（direct / percent01to100 / usedOverLimit 派生共用）
+  pct = clampPct(pct)
   return { pct }
 }
 
@@ -617,7 +488,8 @@ function evalWindow(
   const { pct, infiniteWin } = evalWindowPct(win, source, strict, usedLimit)
   if (infiniteWin) return { win: INFINITE_WIN }
 
-  const resetSec = evalWindowResetSec(win, reqs, source, failSafeSources)
+  // card-06-3：服务端数值越界钳制在窗口装配出口统一收口（主请求与辅助降级源共用）
+  const resetSec = clampResetSec(evalWindowResetSec(win, reqs, source, failSafeSources))
 
   if (usedLimit && win.usedLimit?.output !== false) {
     return { win: { pct, used: usedLimit.used, limit: usedLimit.limit, unit: usedLimit.unit, resetSec } }
@@ -683,10 +555,15 @@ function assertBodyCodeUsable(code: unknown, bodyCode: DeclarativeBodyCode, allo
   if (!legal) throw new WireDriftError(`illegal body code: ${JSON.stringify(code)}`)
 }
 
-/** 业务失败 reason 分派：map[码] 命中优先（仅标量码可作 map 键），缺省 else，末档 no-subscription。 */
+/** 业务失败 reason 分派：map[码] 命中优先（仅标量码可作 map 键），缺省 else，末档 no-subscription。
+ *  查表走自有键（card-04-2）：业务码来自服务端响应、内容不可信——普通对象取值会让
+ *  'constructor' / 'toString' / 'hasOwnProperty' / '__proto__' 等码命中 Object.prototype
+ *  继承属性，把词表外值带进失败通道；Object.entries 建 Map 断原型链，查无自有键走 else。 */
 function bodyCodeMappedFailureReason(code: unknown, bodyCode: DeclarativeBodyCode): QuotaFetchFailureReason {
-  const mapped = (typeof code === 'string' || typeof code === 'number') ? bodyCode.map?.[String(code)] : undefined
-  return mapped ?? bodyCode.else ?? 'no-subscription'
+  const scalarCode = typeof code === 'string' || typeof code === 'number' ? String(code) : null
+  if (scalarCode === null || bodyCode.map === undefined) return bodyCode.else ?? 'no-subscription'
+  const table: ReadonlyMap<string, QuotaFetchFailureReason> = new Map(Object.entries(bodyCode.map))
+  return table.get(scalarCode) ?? bodyCode.else ?? 'no-subscription'
 }
 
 /** 在体业务码判定（mimo code / minimax base_resp.status_code / zhipu success boolean /

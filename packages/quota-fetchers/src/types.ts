@@ -1,12 +1,11 @@
 /**
- * Quota provider 类型 — runtime 实现层。
+ * Quota provider 类型 — 能力层（quota-fetchers）实现层。
  *
- * re-export shared 类型 + 添加 runtime 专用常量。
+ * re-export shared 类型 + 引擎内核共用常量。
  * 设计文档：docs/architecture/v3-specs/coding-plan-quota/design.md
  */
 
-import type { QuotaWindow, QuotaWins, NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaFetcherConfig } from '@taiji/shared'
-import { toErrorMessage } from '../../utils/errors.js'
+import type { QuotaWindow, QuotaWins, NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaFetchFailureReason, QuotaFetchOutcome, QuotaFetcherConfig } from '@taiji/shared/quota-types'
 
 /**
  * 引擎内核的日志出口（注入式 sink）——替换原对 runtime logger 的静态 import。
@@ -69,6 +68,13 @@ export function isFailReason(v: unknown): v is QuotaFetchFailureReason {
 /** shape guard 公共前置：v 是非 null 对象（各平台 guard 首行统一用）。 */
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
+}
+
+/** shape guard 公共前置：v 是 plain object（非 null 且非数组）。「id→条目」映射段专用——
+ *  isRecord 对数组也放行，映射段若收数组，Object.entries 会以数组下标（"0"、"1"）为 id
+ *  把条目静默送进下游（card-04-1：fetchers 段为数组整体放行的漏口）。 */
+export function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 const MS_PER_SEC = 1000
@@ -161,7 +167,7 @@ export async function fetchQuotaJson<T>(
   } catch (err) {
     // fetch 网络异常 / 超时 → network（架构约定 #4 落盘，禁止静默 catch）。
     // RT-7#6：debug → warn——打包态日志级别 info 会过滤 debug，网络失败成因生产不可见。
-    const msg = toErrorMessage(err)
+    const msg = err instanceof Error ? err.message : String(err)
     warn(`[${logTag}] fetch failed`, { error: msg })
     return { ok: false, reason: 'network' }
   }

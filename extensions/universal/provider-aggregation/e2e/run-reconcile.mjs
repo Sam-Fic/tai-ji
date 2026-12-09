@@ -7,12 +7,15 @@
  *                        → stop 不发信号、按已结束收尾、该进程仍存活（bystander-alive）
  *   host-exit            L5：守望运行中 SIGKILL 宿主 pi → 子进程不被带走（stdin EOF 转
  *                        无宿主收尾），守到窗口时刻以 deadline 结束留结果
+ *   host-exit-opendesign W5：同 host-exit，守望对象是 opendesign provider（手写实现）
  *   redeliver            L6：结果就绪但宿主在投递前退出 → 重启后同会话 session_start
  *                        对账补送唤醒消息（--session-id 固定会话身份，重启同会话）
  *   redeliver-idempotent L7：已投递结果再经历一次重启对账 → 唤醒消息总数仍为 1
  *   dead-no-result       L8：watch.json running、进程已不在且无结果文件 → 对账进 failed
  *                        并投递失败消息，随后可重新启动守望
- *   port-fallback        L9：投递端口缺席 → 降级 pi.sendMessage 直发并 warn（direct-send）
+ *   port-fallback        L9：投递端口缺席 → 不直发（C-ext-19）只 warn 留痕（观察位 =
+ *                        扩展文件日志），delivered 保持 false、零唤醒条目；装载投递端口
+ *                        重启同会话 → 对账补送 delivered=true（8d647c089 契约：直发兜底已删）
  * 断言面：进程退出码 / 文件系统状态（watch.json / result.json / watch.log）/ 会话文件
  * 里的消息条目与 appendEntry 日志 / rpc 通道 notify 回执帧。杀宿主进程只对探针自起的
  * pi 进程操作（SIGKILL 前记录 pid），不触碰探针树外任何进程。
@@ -24,7 +27,9 @@ import { join } from 'node:path'
 
 import {
   ensureStagedCli,
+  opendesignBody,
   REPO_ROOT,
+  setupOpendesignWatchDataDir,
   setupWatchDataDir,
   startMockQuotaServer,
   waitFor,
@@ -33,6 +38,10 @@ import {
 } from './lib/harness.mjs'
 
 const EXT = join(REPO_ROOT, 'extensions/universal/provider-aggregation')
+/** 投递端口装配扩展（生产形态：base-tool-enhance session_start 绑定端口，infrastructure
+ * 档必载；装载它重启 = 端口在位，缺席场景不装载。8d647c089 后直发兜底已删，唤醒 /
+ * 失败消息唯一出口 = 投递端口，补送断言必须经真端口）。 */
+const PORT_HOST_EXT = join(REPO_ROOT, 'extensions/universal/base-tool-enhance')
 const PI_BIN = join(REPO_ROOT, 'node_modules/.bin/pi')
 const scenario = process.argv[2] ?? 'redeliver'
 
@@ -44,13 +53,21 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true } catch { return false }
 }
 
-/** 起 pi rpc 会话（固定 --session-id 使重启落到同一 sessionId；帧解析面与 run-arm 同款）。 */
-function startPiRpc({ sessionDir, dataDir, sessionId }) {
-  const args = ['-ne', '--mode', 'rpc', '--session-dir', sessionDir, '--approve', '--extension', EXT]
+/** 起 pi rpc 会话（固定 --session-id 使重启落到同一 sessionId；帧解析面与 run-arm 同款）。
+ * withDeliveryPort：额外装载投递端口装配扩展（排前加载，session_start 先绑端口再轮到
+ * 守望对账——生产重启形态，L6/L7/L8 补送与 L9 后半用；缺省不装载 = 端口缺席窗口）。
+ * extLog：注入 TAIJI_AGENT_EXT_LOG=1 打开扩展文件日志（logger fileLog 通道），供 L9
+ * 前半断言端口缺席 warn——pi 语义下会话文件只在首条 user/assistant 消息落盘时创建
+ * （SessionManager._persist，[PS-14]），缺席窗口按新契约零消息落盘，会话文件断言
+ * 结构性不可达。 */
+function startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort = false, extLog = false }) {
+  const args = ['-ne', '--mode', 'rpc', '--session-dir', sessionDir, '--approve']
+  if (withDeliveryPort) args.push('--extension', PORT_HOST_EXT)
+  args.push('--extension', EXT)
   if (sessionId !== undefined) args.push('--session-id', sessionId)
   const child = spawn(PI_BIN, args, {
     cwd: REPO_ROOT,
-    env: { ...process.env, ...watchEnv(dataDir) },
+    env: { ...process.env, ...watchEnv(dataDir, extLog ? { TAIJI_AGENT_EXT_LOG: '1' } : {}) },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const state = { stderrBuf: '', notifies: [] }
@@ -89,6 +106,14 @@ function sessionFilesText(sessionDir) {
   return readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl')).map((f) => readFileSync(join(sessionDir, f), 'utf8')).join('\n')
 }
 
+/** 扩展文件日志全文（logger fileLog 落 <agentDir>/logs/<ext>-YYYY-MM-DD.log，跨日期文件
+ * 聚合；EXT_LOG 未开或缺席 = 空串）。 */
+function extLogsText(dataDir) {
+  const logDir = join(dataDir, 'agent', 'logs')
+  if (!existsSync(logDir)) return ''
+  return readdirSync(logDir).filter((f) => f.endsWith('.log')).map((f) => readFileSync(join(logDir, f), 'utf8')).join('\n')
+}
+
 /** 会话文件里某子串的出现次数（唤醒消息条目计数用）。 */
 function countInSessionFiles(sessionDir, needle) {
   const text = sessionFilesText(sessionDir)
@@ -101,6 +126,13 @@ function countInSessionFiles(sessionDir, needle) {
 /** watch 目录（session 树 quota-watch 域；sessionId 由 --session-id 固定）。 */
 function watchDirOf(dataDir, sessionId) {
   return join(dataDir, 'ext-sessions', sessionId, 'quota-watch')
+}
+
+/** 会话文件里真正的唤醒消息条目数（custom_message 形态精确锚）。8d647c089 后唤醒经
+ * 投递端口：端口把 outbox / ack 日志行（type:'custom'，payload 内嵌同串 customType）
+ * 也落进会话文件，裸子串计数会误计日志行——精确锚只数 type=custom_message 的消息条目。 */
+function countWakeMessages(sessionDir) {
+  return countInSessionFiles(sessionDir, '"type":"custom_message","customType":"quota-watch:finished"')
 }
 
 function readJson(path) {
@@ -118,10 +150,10 @@ async function armWatch(pi, args) {
   assert(res.success !== false, `arm failed: ${res.error}\nstderr=${pi.state.stderrBuf.slice(0, 800)}`)
 }
 
-/** 公共前奏：mock + 隔离数据目录 + 临时会话目录。 */
-async function beginSession(scenarioName, responses) {
+/** 公共前奏：mock + 隔离数据目录 + 临时会话目录（fixture 定制守望对象数据面）。 */
+async function beginSession(scenarioName, responses, fixture = null) {
   const mock = await startMockQuotaServer(responses)
-  const { dataDir } = setupWatchDataDir(mock.port)
+  const { dataDir } = fixture !== null ? fixture(mock.port) : setupWatchDataDir(mock.port)
   const sessionDir = mkdtempSync(join(tmpdir(), `quota-watch-${scenarioName}-sessions-`))
   return { mock, dataDir, sessionDir }
 }
@@ -202,14 +234,31 @@ async function runPidReuse() {
 
 // ── L5：宿主退出（子进程不被带走，守到 deadline 留结果） ──────────────────────
 
-async function runHostExit() {
-  const { mock, dataDir, sessionDir } = await beginSession('host-exit', [{ body: windowBody(95, 600_000) }])
-  const sessionId = 'e2e-lifecycle-host-exit'
+/** host-exit 场景装配：声明式缺省 / opendesign（手写实现守望对象，W5）。 */
+const HOST_EXIT_VARIANTS = {
+  'host-exit': {
+    responses: [{ body: windowBody(95, 600_000) }],
+    sessionId: 'e2e-lifecycle-host-exit',
+    armArgs: 'e2e-quota-provider +8s',
+    fixture: null,
+  },
+  'host-exit-opendesign': {
+    responses: [{ body: opendesignBody(95, 600_000) }],
+    sessionId: 'e2e-lifecycle-host-exit-opendesign',
+    armArgs: 'e2e-opendesign-provider +8s',
+    fixture: (port) => setupOpendesignWatchDataDir(port),
+  },
+}
+
+async function runHostExit(variantName = 'host-exit') {
+  const variant = HOST_EXIT_VARIANTS[variantName]
+  const { mock, dataDir, sessionDir } = await beginSession(variantName, variant.responses, variant.fixture)
+  const sessionId = variant.sessionId
   const watchDir = watchDirOf(dataDir, sessionId)
   const pi = startPiRpc({ sessionDir, dataDir, sessionId })
 
   try {
-    await armWatch(pi, 'e2e-quota-provider +8s')
+    await armWatch(pi, variant.armArgs)
     await waitFor(() => existsSync(join(watchDir, 'watch.json')), 15000, 'watch.json created')
     const cliPid = readJson(join(watchDir, 'watch.json')).pid
     assert(pidAlive(cliPid), 'setup: watch child not alive')
@@ -231,17 +280,17 @@ async function runHostExit() {
     const result = readJson(join(watchDir, 'result.json'))
     const stateStillRunning = readJson(join(watchDir, 'watch.json')).status === 'running'
 
-    console.log(`scenario=host-exit reason=${result.reason} child-outlives-host=${childOutlives ? 1 : 0} state-left-running=${stateStillRunning ? 1 : 0}`)
+    console.log(`scenario=${variantName} reason=${result.reason} child-outlives-host=${childOutlives ? 1 : 0} state-left-running=${stateStillRunning ? 1 : 0}`)
     assert(result.reason === 'deadline', `expected reason=deadline, got ${result.reason}`)
     assert(childOutlives, 'child-outlives-host: watch child died with the host')
     assert(stateStillRunning, 'state-left-running: watch.json should stay running (no host to drive CHILD_EXIT)')
-    console.log('[e2e] run-reconcile host-exit: PASS')
+    console.log(`[e2e] run-reconcile ${variantName}: PASS`)
   } finally {
     teardown({ mocks: [mock], processes: [pi.child], dirs: [dataDir, sessionDir] })
   }
 }
 
-// ── L6：重启同会话对账补送（port-fallback = 同链路 + warn 断言） ──────────────
+// ── L6：装载投递端口重启同会话对账补送；L9 = 缺席窗口断言 + 端口装载补送 ──────
 
 async function runRedeliver({ assertWarnFallback = false } = {}) {
   const name = assertWarnFallback ? 'port-fallback' : 'redeliver'
@@ -253,21 +302,36 @@ async function runRedeliver({ assertWarnFallback = false } = {}) {
   try {
     await orphanResult({ dataDir, sessionDir, sessionId })
 
-    // 重启同会话（--session-id 复用）：session_start 对账补送唤醒消息
-    pi2 = startPiRpc({ sessionDir, dataDir, sessionId })
+    if (assertWarnFallback) {
+      // L9 前半（端口缺席 = 装配异常窗口，不装载端口装配扩展重启）：session_start
+      // 对账走终态收口 → deliverWatchFinished 端口缺席不直发（C-ext-19），只 warn
+      // 'left undelivered' + delivered 保持 false，唤醒消息零落盘——留 session_start /
+      // agent_settled / input 三边沿对账补送。warn 观察位 = 扩展文件日志（EXT_LOG 开
+      // 闸；pi 会话文件只在首条 user/assistant 消息落盘时创建 [PS-14]，缺席窗口按
+      // 契约零消息，appendEntry 只留内存，会话文件断言结构性不可达）
+      pi2 = startPiRpc({ sessionDir, dataDir, sessionId, extLog: true })
+      await waitFor(() => extLogsText(dataDir).includes('left undelivered'), 20000, 'port-absent warn (left undelivered) in extension log')
+      await waitFor(() => {
+        const s = readJson(join(watchDir, 'watch.json'))
+        return s.status === 'finished' && s.delivered === false
+      }, 30000, 'port-absent state (finished + delivered stays false)')
+      const noDirectSend = countWakeMessages(sessionDir) === 0
+      console.log(`scenario=${name} phase=port-absent warn=left-undelivered delivered=false no-direct-send=${noDirectSend ? 1 : 0}`)
+      assert(noDirectSend, 'no-direct-send: wake message must not land while port absent (C-ext-19)')
+      pi2.child.kill('SIGKILL')
+      pi2 = null
+    }
+
+    // 重启同会话（--session-id 复用）装载投递端口：session_start 对账补送唤醒消息
+    // （L9 = 缺席窗口后的端口恢复补送面，同 redeliver 链路）
+    pi2 = startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort: true })
     await waitFor(() => {
       const s = readJson(join(watchDir, 'watch.json'))
       return s.status === 'finished' && s.delivered === true
     }, 30000, 'reconcile delivered (finished + delivered=true)')
-    await waitFor(() => countInSessionFiles(sessionDir, 'quota-watch:finished') >= 1, 20000, 'wake message in session file')
+    await waitFor(() => countWakeMessages(sessionDir) >= 1, 20000, 'wake message in session file')
 
     console.log(`scenario=${name} quota-watch:finished=1 delivered=true`)
-    if (assertWarnFallback) {
-      // 端口缺席降级直发的 warn（appendEntry 进会话文件；探针环境不装载装配端口的扩展）
-      const warnHit = sessionFilesText(sessionDir).includes('falls back to direct send')
-      console.log(`direct-send=${warnHit ? 1 : 0}`)
-      assert(warnHit, 'direct-send warn not found in session log entries')
-    }
     console.log(`[e2e] run-reconcile ${name}: PASS`)
   } finally {
     teardown({ mocks: [mock], processes: pi2 !== null ? [pi2.child] : [], dirs: [dataDir, sessionDir] })
@@ -285,20 +349,20 @@ async function runRedeliverIdempotent() {
   try {
     await orphanResult({ dataDir, sessionDir, sessionId })
 
-    // 第一次重启：对账补送（与 L6 同链路）
-    const pi2 = startPiRpc({ sessionDir, dataDir, sessionId })
+    // 第一次重启（装载投递端口，生产重启形态）：对账补送（与 L6 同链路）
+    const pi2 = startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort: true })
     pis.push(pi2.child)
     await waitFor(() => readJson(join(watchDir, 'watch.json')).delivered === true, 30000, 'first reconcile delivered')
-    await waitFor(() => countInSessionFiles(sessionDir, 'quota-watch:finished') === 1, 20000, 'first wake message counted')
+    await waitFor(() => countWakeMessages(sessionDir) === 1, 20000, 'first wake message counted')
 
-    // 第二次重启：session_start 对账入口先判终态即返回 → 消息总数仍为 1
-    const pi3 = startPiRpc({ sessionDir, dataDir, sessionId })
+    // 第二次重启（同装载）：session_start 对账入口先判终态即返回 → 消息总数仍为 1
+    const pi3 = startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort: true })
     pis.push(pi3.child)
     // 会话就绪 + 终态已定的确定性信号：stop 对终态记录回执「没有在运行的守望」
     await pi3.rpc('prompt', { message: '/quota-wait stop' })
     const receipt = pi3.state.notifies.find((m) => m.includes('没有在运行的守望'))
     assert(receipt !== undefined, `terminal skip not observed; notifies=${JSON.stringify(pi3.state.notifies)}\nstderr=${pi3.state.stderrBuf.slice(0, 800)}`)
-    const deliveredCount = countInSessionFiles(sessionDir, 'quota-watch:finished')
+    const deliveredCount = countWakeMessages(sessionDir)
 
     console.log(`scenario=redeliver-idempotent delivered-count=${deliveredCount}`)
     assert(deliveredCount === 1, `idempotent redelivery: expected 1 wake message, got ${deliveredCount}`)
@@ -314,7 +378,8 @@ async function runDeadNoResult() {
   const { mock, dataDir, sessionDir } = await beginSession('dead-no-result', [{ body: windowBody(90, 600_000) }])
   const sessionId = 'e2e-lifecycle-dead-no-result'
   const watchDir = watchDirOf(dataDir, sessionId)
-  const pi = startPiRpc({ sessionDir, dataDir, sessionId })
+  // 装载投递端口（生产形态）：失败消息唯一出口 = 投递端口（8d647c089 直发兜底已删）
+  const pi = startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort: true })
 
   try {
     // 记录指向一个已死进程（真起真杀，防 pid 碰巧复用；无结果文件）
@@ -357,7 +422,8 @@ async function runDeadNoResult() {
 
 const SCENARIO_RUNNERS = {
   'pid-reuse': runPidReuse,
-  'host-exit': runHostExit,
+  'host-exit': () => runHostExit('host-exit'),
+  'host-exit-opendesign': () => runHostExit('host-exit-opendesign'),
   'redeliver': () => runRedeliver({}),
   'redeliver-idempotent': runRedeliverIdempotent,
   'dead-no-result': runDeadNoResult,
@@ -366,7 +432,7 @@ const SCENARIO_RUNNERS = {
 
 const runner = SCENARIO_RUNNERS[scenario]
 if (runner === undefined) {
-  console.error(`unknown scenario: ${scenario}（pid-reuse / host-exit / redeliver / redeliver-idempotent / dead-no-result / port-fallback）`)
+  console.error(`unknown scenario: ${scenario}（pid-reuse / host-exit / host-exit-opendesign / redeliver / redeliver-idempotent / dead-no-result / port-fallback）`)
   process.exit(1)
 }
 await ensureStagedCli()

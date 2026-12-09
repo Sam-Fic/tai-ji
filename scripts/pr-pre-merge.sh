@@ -315,6 +315,9 @@ if [[ "$MODE" != "default" ]]; then
     run_step "typecheck:shared" bash -c 'pnpm --filter @taiji/shared run typecheck'
     run_step "typecheck:core" bash -c 'pnpm --filter @taiji/core run typecheck'
     run_step "typecheck:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run typecheck'
+    # quota-fetchers 能力层包（runtime 与守望 CLI 两消费方）：独立包 tsconfig，
+    # 与 CI TypeCheck - quota-fetchers 步同命令同源（2026-12-08 拆包接线）
+    run_step "typecheck:quota-fetchers" bash -c 'pnpm --filter @taiji/quota-fetchers run typecheck'
 fi
 
 # ── Step 1.5: shared 模块准入检查（全仓模式 <1s，与 CI invariants shared-admission 同命令同源）
@@ -348,6 +351,9 @@ if [[ "$MODE" == "default" ]]; then
     # state-machine 基础设施包测试（runtime/subagent-core/extension-protocol/goal 四消费方）：
     # 秒级套件，CI test-state-machine job 同命令（缺口候选收编 2026-12-05）
     run_step "test:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run test'
+    # quota-fetchers 能力层包测试（runtime 与守望 CLI 两消费方）：秒级套件，
+    # CI test-quota-fetchers job 同命令（2026-12-08 拆包接线）
+    run_step "test:quota-fetchers" bash -c 'pnpm --filter @taiji/quota-fetchers run test'
 elif [[ "$MODE" == "test-result" ]]; then
     # extensions / renderer 线由 coverage-gate 承接（插桩口径），此处不重复执行，
     # 判定以注入值计入最终 result；runtime 线实跑——无插桩，TAIJI_SKIP_REAL_PI=1 跑

@@ -40,6 +40,9 @@ grep -rln "from '@zhushanwen/session-core'" extensions --include='*.ts' | grep -
 grep -rln 'createReadStream' extensions/ --include='*.ts' | grep -v '\.test\.' | grep -v __tests__
 grep -rln 'readSessionFileEntries' extensions/ --include='*.ts' | grep -v '\.test\.' | grep -v __tests__
 
+# E3 · extensions e2e 探针读者（2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-1 补锚：E1/E2 限 *.ts 生产码、S1 限 scripts/，extensions 各包 e2e/ 下 .mjs 探针裸 readFileSync 读 session .jsonl 拼断言面的形态在全部既有锚点射程外；`.jsonl` 字面量锚保持该读者族可检索，命中侧四探针已登记于 §4.4 末行——provider-aggregation quota-watch e2e 探针 run-reconcile / run-arm / run-detect / run-gui，当前无其他命中）
+grep -rln --include='*.mjs' '\.jsonl' extensions | grep '/e2e/'
+
 # R1 · runtime 侧 jsonl 解析原语消费（6 文件）
 grep -rln "utils/jsonl" packages/runtime/src --include='*.ts' | grep -v '\.test\.' | grep -v __tests__ | grep -v 'src/utils/jsonl.ts'
 
@@ -154,6 +157,7 @@ grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/
 | `services/archive/archive-self-heal.ts` | 行 4 孤儿明文首行 header 读取（`parseSessionHeader` 取 sessionId/cwd 归属判定——R2 锚点命中；2026-10-20 dev-merge branch-review dmg-r1-3 补登，当次 diff 引入） | 非派生视图读者 | 启动自愈 = 崩溃残留的文件维护管线（归位 / 补簿记 / 搬回原位），逐文件事实驱动、不派生展示视图、不丢行——同 restore-seeding 归一化管线口径（N11 同族）；读取对象 = 归档目录内孤儿文件（非活跃树），header 读取只承载归属判定非内容重建 | — |
 | `scripts/sweep-orphan-session-dirs.mjs` | `readSessionHeaderId` 活跃会话 id 取数源（pi 会话文件 `<dataDir>/agent/sessions/**/*.jsonl` 与 btw 线文件 `<storeRoot>/<mainSid>/btw/*.jsonl` 首行 header 取 `entry.id`，`collectPiSessionIds` / `collectBtwLineIds` 逐个调用；2026-10-25 dev-merge branch-review dmg-r1-2 补登，当次 diff 引入——scripts/ 无构建链 ESM 同语义镜像读者，§2 既有锚点族 grep 范围只覆盖 packages/runtime/src、extensions/、resources/plugins，可检索性由 S1 锚承载） | 非派生视图读者 | header id = 会话身份事实，只读首行、不消费消息内容；删除目标构造性不含带 session 文件的目录（id 命中即保留）——同 archive-self-heal header-only 口径（身份判定，非内容重建）；脚本写点登记见 data-source-registry §4 ㉑ | — |
 | `scripts/s2-session-entry-diff.mjs` | S2 判据的会话条目增量白名单工具（`parseSessionFile` 整文件 `readFileSync` 读 + 逐行解析，before/after 两时点各一遍；`diffSessionLines` 以 entry.id 为指纹做多重集差集取增量；`classifyEntry` 对增量条目按条目类型对照基线清单判 allow/forbid/unknown——裸 `readFileSync` 形态不被 §2 既有锚点族 E1/E2/R1-R4/S1 任一覆盖，可检索性由 S1 增补的 `parseSessionFile\|diffSessionLines` 函数名锚承载；2026-10-31 dev-merge branch-review dmg-r1-1 补登，当次 diff 引入） | 非派生视图读者（审计工具） | 只读两时点快照做增量判定，不派生展示视图、不注入模型上下文；按「主 session JSONL 条目类型基线清单」判白名单，基线单源 = `packages/shared/src/execution/main-session-entry-baseline.json`（工具运行时直读、零内嵌副本）；审计口径 = 不从文件/日志中抹除——增量条目是否违规按文件事实判定，被撤子树条目照实参与判定，同 §3 session-reader 豁免登记形态（撤回后审计工具仍可查全量文件事实）；工具本体随 u-m0 交付，A2 / M3-5 判据直接消费 |
+| `extensions/universal/provider-aggregation/e2e/{run-reconcile,run-arm,run-detect,run-gui}.mjs` | quota-watch 真机 e2e 探针族的 session 断言面四读点（run-reconcile `sessionFilesText` / `countInSessionFiles` / `countWakeMessages`，run-arm `collectSessionEvidence`，run-detect `sessionTextOf` / `hintMessagesOf`，run-gui `collectSessionText` 递归 agent 目录树——其余三探针扫 `--session-dir` 隔离目录；readdirSync + readFileSync 裸读会话 `.jsonl` 拼文，断言唤醒消息 `quota-watch:finished` custom_message 条目 / 失败消息 / hint 消息的在场与计数；裸读形态不被 E1/E2/S1 任一覆盖，可检索性由 E3 锚承载；2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-1 补登，当次 diff 引入） | 照实（e2e 断言面） | 唤醒 / 失败 / hint 消息是否落盘 = 投递已发生事实（断言面按文件事实判，重建即伪造，与 §3 通知对账读者同口径）；接入单元 = `docs/testing/e2e-map.json` E2E-QWATCH-01 e2e 清单（探针资产随 quota-watch 交付、pi bump 门禁跑面）；会话目录 mkdtemp 隔离 + teardown rmSync 自起自清，断言面不回灌模型上下文、不派生生产视图，撤回管线不触及 |
 
 ### 4.5 消费方委托（锚点命中、自身不读文件）
 

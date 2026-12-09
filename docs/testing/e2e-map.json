@@ -3,7 +3,7 @@
     "name": "taiji e2e 资产登记表（SSOT）",
     "description": "全部 e2e 资产与其触发范围的机器可读登记：「改了哪个域 → 跑哪些 e2e」的对账依据。summary 仅导航；资产内容与执行口径的权威源是 authority 指向的文档与 asset 本体。收录以磁盘实际为准（脚本/目录改名或增删时同 commit 更新本表）。",
     "fields": {
-      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链）",
+      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链） / CHATLOG（chat-log 域：会话日志折叠 / 快照锚派生 / 记录投影的实机验收 case T1 切回零重复与 T2 断连重连 + runtime 重启，faux 演员零 token）",
       "summary": "一句话摘要（仅导航）",
       "scope": "代码 glob 数组（触发范围）。只支持两种形态：<prefix>/** 前缀通配与精确路径（与 scripts/select-constraints.mjs 同款零依赖匹配语义：prefix/** → startsWith，精确路径 → 全等）",
       "layer": "L1 = 零 token mock/smoke（CI 固定环节）| L2 = 真实进程非真实 LLM（真实 app/pi 进程、mock 构建或 mock 数据）| L2.5 = faux（真实进程 + faux LLM 演员，凭证无关零 token）| L3 = 真实 LLM",
@@ -149,11 +149,11 @@
         },
         {
           "kind": "spec",
-          "ref": "e2e/visual/hidden-animation-pause.spec.ts"
+          "ref": "e2e/visual/composer.spec.ts"
         },
         {
           "kind": "spec",
-          "ref": "e2e/visual/composer.spec.ts"
+          "ref": "e2e/visual/hidden-animation-pause.spec.ts"
         },
         {
           "kind": "harness",
@@ -1292,7 +1292,7 @@
     },
     {
       "id": "E2E-PIPE-01",
-      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测；含注释卫生扫描器 scan-what-comments（what 型注释候选圈定，判定权在人工/worker）",
+      "summary": "review-pipeline 工程门脚本组：quality-gates（typecheck 三处 + coverage/metrics 聚合 + 盲区判定）/ changeset-check（check_changeset 唯一实装）/ cross-branch-overlap（兄弟线 diff 交集）单测锁 + pr-pre-merge 一体化脚本 + skill-data-dir（gate 产物目录解析单一出口）；单测层极端形态静态检查 + CI 慢用例门禁自测",
       "scope": [
         "scripts/quality-gates.mjs",
         "scripts/changeset-check.mjs",
@@ -1306,8 +1306,7 @@
         "scripts/test-suites.mjs",
         "scripts/check-test-suite-wiring.mjs",
         "scripts/lib/ci-yaml-runs.mjs",
-        "scripts/__tests__/check-test-suite-wiring.test.mjs",
-        "scripts/scan-what-comments.mjs"
+        "scripts/__tests__/check-test-suite-wiring.test.mjs"
       ],
       "layer": "L1",
       "assets": [
@@ -1366,10 +1365,6 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-test-suite-wiring.test.mjs"
-        },
-        {
-          "kind": "script",
-          "ref": "scripts/scan-what-comments.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -2384,7 +2379,7 @@
     },
     {
       "id": "E2E-PISYNC-01",
-      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 八项声明基准 ↔ node_modules 实装基准对账（S1-S8），升级 pi 后锚点漏同步在提交期红",
+      "summary": "pi 构建期派生锚点检查（check-pi-sync）：build.yml PI_VERSION / prepare 脚本默认值 / shared PI_VERSION 常量（packages/shared/src/pi-distribution.ts）/ builtin-providers 快照 / extensions peerDeps / KNOWN_PI_API_TYPES / pi-tui / dev binary 九项声明基准 ↔ node_modules 实装基准对账（S1-S9，S9 = 共享常量），升级 pi 后锚点漏同步在提交期红",
       "scope": [
         "scripts/check-pi-sync.mjs"
       ],
@@ -5160,7 +5155,7 @@
     },
     {
       "id": "E2E-INTEG-67",
-      "summary": "btw fork CLI 组：真 pi 子进程 bootstrap（forkViaCliPi RPC 握手交付 / 非原子写全链 / 退出码非 0 回落，TAIJI_TEST_INTEGRATION 门控）",
+      "summary": "btw fork CLI 组：真 pi 子进程 bootstrap（forkViaCliPi 一次性 fork / SIGTERM 宽限升级 / 池化 fork 装配链，TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
         "packages/runtime/src/services/session/btw-fork-exec.ts",
         "packages/runtime/src/services/session/btw-service.ts"
@@ -5177,7 +5172,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/btw-lifecycle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：writeFakePi 真 node 子进程的 btw-fork-cli describe 整体门控；2026-12-01 issue #80 起就绪检测由 fs.watch + SIGTERM 改为 get_state RPC 握手交付——ADR-0190 时间机制删除裁决，taiji 不再向引导进程发任何信号；btw-lifecycle / btw-contract-inject / btw-create-branches 三簇 mock 驱动逻辑用例留无门控默认组）。触发条件 = scope 内 fork 执行链 diff 命中。断言本质 = pi 声明交付（get_state 回应的 sessionFile）+ 退出码 0 门槛 + 失败残留清理（回应前退出 / success=false / 回应后异常退出三路均回落 no-source 且线目录零 .jsonl 残留）+ 非原子写 fake pi（open 与 write 间隔 ≥100ms）× 5 次 createLine 全链无截断误登记 + deps 装配与回落。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
+      "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：writeFakePi 真 node 子进程 + fs.watch 事件驱动就绪检测的 btw-fork-cli describe 整体门控——ADR-0188 时间机制删除后轮询/SIGTERM 宽限升级已退役；btw-lifecycle / btw-contract-inject / btw-create-branches 三簇 mock 驱动逻辑用例留无门控默认组）。触发条件 = scope 内 fork 执行链 diff 命中。断言本质 = 线目录新 .jsonl 探测（任意事件投递先序下结果一致——fork 成败以交付物同步目录查询裁决，优先序契约，v0.13.4 CI 满载 flake 修复 2026-11-26）+ deps 装配与回落。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
     },
     {
       "id": "E2E-INTEG-68",
@@ -6954,6 +6949,31 @@
       "note": "2026-12-05 D1 交付。run = 检查器本体（零依赖，读 ci.yml + 登记表 + pre-commit 模板/premerge/quality-gates/test-suites 四个执行面文件，ubuntu 可跑）+ 判定函数单测；拦截面 = pre-commit 触发段 + pr-pre-merge.sh ci-gate-parity 步 + invariants job ci-gate-parity 步，三面同命令。"
     },
     {
+      "id": "E2E-PIPE-37",
+      "summary": "taiji 域孤儿进程检测网（orphan-process-scan）：ps 全表采集 → 域筛选 → 在册闭包豁免（pi-holder.json 读不到/解析失败降级空集 + 警告）→ PPID=1 形态白名单（crashpad / TaiJi GUI 主进程）→ 孤儿根 + 弃管树后代判定；默认只报不杀，--kill 显式授权才清理；判定矩阵由注入 ps 文本的纯函数单测锁定（零真进程零真 IO）",
+      "scope": [
+        "scripts/orphan-process-scan.mjs",
+        "scripts/__tests__/orphan-process-scan.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/orphan-process-scan.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/orphan-process-scan.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "npx vitest run scripts/__tests__/orphan-process-scan.test.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/orphan-process-scan.mjs",
+      "note": "R2 态：dev-merge cleanup 与 pr-cr-fix 收尾的卫生检查挂点（非质量门，不阻断终态）；判定语义定稿于脚本头注释（authority = 脚本本体，约定落在代码）。--kill 真进程处置为会话显式授权动作，不进自动化。"
+    },
+    {
       "id": "E2E-INTEG-81",
       "summary": "structured-output ↔ subagent-workflow 跨包 schema 契约（真实 typebox / pi-ai SDK；首载 transform 链慢用例豁免登记）",
       "scope": [
@@ -7390,6 +7410,647 @@
         "skipReason": "真机独占资源：每场景起独立 dev 实例（faux + CDP + 真 holder/pi），分钟级耗时；按改动范围触发，不进 CI 固定环节——R2 登记"
       },
       "note": "B-H1–B-H30；真机场景必须串行空载，进程现场失败先保全日志再归因"
+    },
+    {
+      "id": "E2E-INSTALL-01",
+      "summary": "一行安装脚本：清单解析、镜像选择、sha256 校验与 GitCode 最新版解析的离线自测",
+      "scope": [
+        "install.sh",
+        "install.ps1",
+        "scripts/__tests__/install-scripts.test.mjs",
+        "scripts/__tests__/fixtures/release-manifest.sample.json",
+        "scripts/__tests__/fixtures/gitcode-release-latest.sample.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "install.sh"
+        },
+        {
+          "kind": "script",
+          "ref": "install.ps1"
+        },
+        {
+          "kind": "harness",
+          "ref": "scripts/__tests__/install-scripts.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/install-scripts.test.mjs",
+      "owner": "scripts/",
+      "authority": "docs/independent-update/acceptance.md",
+      "note": "B-PD12；离线工具模式（--plan / -PlanOnly 等）与安装流程共用同一批函数，零网络零安装；PowerShell 用例只在本机有 pwsh / powershell 时执行，其余环境跳过"
+    },
+    {
+      "id": "E2E-QWATCH-01",
+      "summary": "provider-aggregation 守望（quota-watch）：staged CLI 直跑（恢复/无窗口/首查失败/连续失败/无宿主收尾/终止 + 手写 fetcher opendesign/未知 fetcherId 拒绝）+ /quota-wait 命令真机链（免模型起守望、到点退出、session 树状态文件 schema、缺省窗口重置+缓冲、opendesign 配置起守望、真没配置零进程拒绝）+ 检测兜底真机链（提醒静默注入/边沿去重/工具起守望）+ 静态扫描（零定时器/引擎内核纯度/能力层包与 CLI 引用/数据目录防线/技能路径消灭/守望侧零名单外写族调用）",
+      "scope": [
+        "extensions/universal/provider-aggregation/**",
+        "packages/quota-fetchers/src/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-cli.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-arm.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/static-scan.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-gui.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-reconcile.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "extensions/universal/provider-aggregation/e2e/run-detect.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-timers && node extensions/universal/provider-aggregation/e2e/static-scan.mjs engine-core-imports && node extensions/universal/provider-aggregation/e2e/static-scan.mjs cli-package-import && node extensions/universal/provider-aggregation/e2e/static-scan.mjs data-dir-guard && node extensions/universal/provider-aggregation/e2e/static-scan.mjs no-skill-cli-path && node extensions/universal/provider-aggregation/e2e/static-scan.mjs watch-registry-read-only && node extensions/universal/provider-aggregation/e2e/run-cli.mjs recover && node extensions/universal/provider-aggregation/e2e/run-cli.mjs opendesign && node extensions/universal/provider-aggregation/e2e/run-arm.mjs recover && node extensions/universal/provider-aggregation/e2e/run-arm.mjs unresolved && node extensions/universal/provider-aggregation/e2e/run-detect.mjs partial",
+      "owner": "extensions/universal/provider-aggregation",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "note": "trunk case T1-T5 + C 族机制。run-cli 十二场景：recover/no-window/first-query-failed/poll-failed/host-gone/terminated = C1-C6，bad-frame/no-reset-no-until/host-gone-until/terminated-early = B-cli 枝内边界（exit 2 不写结果 / 无重置点无 until 按无窗口收尾 / 无宿主钳制 min(重置+缓冲, until) / 首查在途终止优先），opendesign/unknown-fetcher = W2/W6（fetcherId 走能力层注册表：手写实现经注册表解析检出恢复信号 / id 不在注册表 exit 2 不写结果）；run-arm 十三场景：recover/deadline/files/deadline-default = T2/T3/T4/T5，route-all-blocked/route-partial/route-explicit/physical-default = R1/R2/R3/R5（set_model 切聚合路由或物理模型，fixture 见 lib/harness.mjs setupRouteWatchDataDir：routes 域 + 模型目录 + quota-cache 新鲜快照），unresolved = R4 七子情形（路由停用/全员窗外/无模型/截止写法不合法 + provider 无 quota 配置/quota 停用/quota 指向注册表外 fetcher 名，断言 error 回执 + zero-spawn 无 watch.json），opendesign = W3（quota 配置指向 opendesign 的 provider 起守望，回执核对 receipt-ok），duplicate/stop-then-arm/stop = L1/L2/L3（单名额回执与子进程计数 / stop 后解除重起 / stop 不投递），cli-failure = L10（首查 401 → CHILD_EXIT failed 路径投递失败消息）；run-reconcile 七场景 = B-lifecycle 生命周期面：pid-reuse = L4（stop 前 pid 身份核对，bystander 存活）、host-exit = L5（SIGKILL 宿主 pi 后子进程无宿主收尾守到 deadline）、host-exit-opendesign = W5（opendesign 守望同 host-exit 语义，child-outlives-host=1）、redeliver/redeliver-idempotent = L6/L7（--session-id 固定会话身份，重启对账补送 + 幂等键下消息总数为 1）、dead-no-result = L8（running 无进程无结果 → failed + 失败消息 + 可重起）、port-fallback = L9（端口缺席 → 不直发（C-ext-19），warn 留痕 + delivered 保持 false + 零唤醒消息，留 session_start/agent_settled/input 三边沿对账补送；再装载投递端口扩展（base-tool-enhance）重启同会话对账补送 delivered=true）；run-detect 八场景 = B-detect 检测兜底面：partial = D1（部分回落多轮只注入一条 display:false 提醒、无可见行），no-candidate = D2（无可用端点错误文案带 /quota-wait 指引 + 零提醒），suppressed = D3（被挡 provider 已有守望 → 静默不消耗机会），re-edge = D4（恢复后再挡提醒再现，quota-cache 中途改写），quiet = D5（无额度阻塞零提醒，负向），no-candidate-zero-injection = D6（模型上下文零注入 + 恢复后 LLM 消息无提醒文本），tool-arm = D7（提醒进上下文 → mock LLM 读到工具清单与提醒后真实调用 quota_wait_arm → 守望 explicit prov-a → 唤醒投递全链），tool-single-slot = D8（工具撞运行中守望回已在运行 child-count=1，stop 后经工具重起）；检测场景 mock LLM 走 openai-completions SSE 脚本应答并记录请求 messages/tools，提示计数按会话文件 quota-watch:hint 条目；run-gui = T1（verify-taiji 隔离 dev 实例 GUI 冒烟，独占资源，人工触发）。static-scan cli-package-import = C5 伴随模式（守望 CLI 入口源码 import 能力层包、扩展源码零 runtime quota-providers 路径引用、能力层包源码零 node:fs）；scope 含能力层包 packages/quota-fetchers/src/**（引擎/注册表/手写 fetcher/随迁测试），包内改动即触发本 rule。真机探针 spawn 真实 pi 进程族，按 e2e 执行准则空载串行；断言只读退出码 / 文件系统 / 会话文件条目 / rpc 通道 notify 回执帧。static-scan watch-registry-read-only = card-08-2 缺口二模式（守望侧源码零名单外写族 fs 调用，写面契约名单 = watch-store.ts 与 cli/cli-main.ts；rr2-9 接线进本命令链、rr2-10 扩全名册）。"
+    },
+    {
+      "id": "E2E-CHATOPS-02",
+      "summary": "chat-log 完备性机检（file-log 侧等价完备性：entry 类型三方对账 / 提示失效帧集合 / 对账表 32 行新载体映射 / pi 事件三分 / 直插点扫描）：对话流可显示内容全部经新载体承载的可机器执行对账，缺登记或无映射即红",
+      "scope": [
+        "docs/chat-log-filelog/api.md",
+        "docs/chat-log/api.md",
+        "packages/core/src/domain/chat/apply-entry.ts",
+        "packages/core/src/domain/chat/effects/notice-record.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/shared/src/chat-notice.ts",
+        "scripts/check-chat-log-completeness.d.mts",
+        "scripts/check-chat-log-completeness.mjs",
+        "scripts/lib/chat-log-ast.d.mts",
+        "scripts/lib/chat-log-ast.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-chat-log-completeness.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-chat-log-completeness.mjs && node scripts/check-chat-log-completeness.mjs --display-surface",
+      "owner": "packages/runtime",
+      "authority": "docs/chat-log/api.md",
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（scripts/check-chat-log-completeness.mjs + record-kinds.json + event-adapter.ts + api.md 四文件任一 diff 命中）；本表 run = 自含冒烟（三档全绿形态，与 pre-commit 同一命令）。约束登记 C-state-24（machine enforcement 指向本脚本），ADR-0210。看护对象 = api.md 两表与 record-kinds.json 的逐行一致 + event-adapter 的 DISPATCHER 归属声明；对账表「UI 本地态」行是显式豁免（不进日志是裁决非缺口）。"
+    },
+    {
+      "id": "E2E-CHATLOG-01",
+      "summary": "chat-log T1 切回零重复：faux 实例低速流式长回合生成中切走再切回——折叠态 + 展开态两步断言 / 哨兵收集根 message-stream / bash 容器级计数 / 失效 skill notice 记录 / 快照来自 runtime 日志（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/switch-back.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/switch-back.mjs --repo . --artifacts-dir .run/chat-log-artifacts/switch-back",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 五条 glob（core / runtime / shared 三包源码 + apps/electron + 资产族自身 e2e/chat-log/**）diff 命中时开发期空载串行执行 run（单 case 上限 600000ms）；PR / merge / CI 门禁不跑。断言口径依据 docs/chat-log/t1-rootcause.md §4 F1/F2/F3 与宿主裁决：折叠态（chat-turn-fold-redesign 2026-11-08 裁决的现行产品形态，不得回退）断末位正文与过程卡 = 0，展开态由剧本自己点开末位回合 TurnMeta chevron 后断 5 个正文各一次 + 过程卡 = 脚本步数 + 哨兵序；哨兵收集根 = [data-testid=\"message-stream\"]（TurnRail 的 agent 摘要是合法产品表面，按 body 收会算成消息重复）；bash 行按容器 turn-inline-bash 计（command/output 双元素不计两份）；skill 覆盖面用失效 name 走 skill_missing 降级分支（成功注入按 D8 契约静默、零记录无 DOM 行可断）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-switch-back.mjs（workspace 级共享、未入 git，不能作为 asset ref）；仓内 e2e/chat-log/switch-back.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127 明确报错、不静默跳过。"
+    },
+    {
+      "id": "E2E-CHATLOG-02",
+      "summary": "chat-log T2 断连重连 + runtime 重启：sever WS 后产品 visibility 重连自愈 / SIGKILL runtime 后 supervisor 广播 runtime-failed 等手动重试（ADR-0190 自动重启已退役），剧本点连接屏 runtime-retry-btn 重连后新进程 reattach 重种子——epoch 翻转（reason=runtime-restart 的 epoch 记录）整体替换且 seq 从 1 / 一次性通知（pi-respawn 崩溃恢复横幅、失效 skill notice 记录）语义 / 杀 pi 三锚定精确定位（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/reconnect-restart.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配，且剧本内 SIGKILL runtime / pi 触发进程级重启：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/reconnect-restart.mjs --repo . --artifacts-dir .run/chat-log-artifacts/reconnect-restart",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（两 case 同一实例资源 app-instance，同 worktree 同时只能跑一个实例，故串行、不可与 01 并发）；PR / merge / CI 门禁不跑。杀 pi 的精确定位（崩溃触发手段）= runtime 直系子进程（ppid = runtimePidOf）∩ command 含 --mode rpc ∩ 实际 cwd（lsof -d cwd）= 会话 cwd，三锚定合取、恰好一个命中才采用，零命中或多命中都抛错并列候选清单——禁「command 含 repo 路径 + 取第一个」（该匹配式命中本 worktree 全部 pi 进程，首跑实测杀错进程、runtime 无 [pi-respawn] 行致横幅断言超时，属剧本缺陷非实现缺陷）。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-reconnect-restart.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/reconnect-restart.mjs 同为 spawnSync 薄壳，.agents 缺失时 exit 127。形态 ① 现行契约（2026-11-30，ADR-0190）：无自动重启，恢复 = 剧本代用户点 runtime-retry-btn；在飞回合随 runtime 死亡、正文从未落盘 → 重启后其哨兵计数 0 是正确终态。[2026-11-30 T-f 状态] F6/F7/F8 已修（docs/chat-log/t1-rootcause.md §4、ADR-0211），真机 exit 0 / verdict=pass（证据 .run/tree-plant/chat-log/exec/T-f/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-03",
+      "summary": "chat-log filelog 轻量探针簇（core/runtime probes/chat-log-filelog）与存量回归探针的脱敏 fixture（midturn-7plus7 事故会话：只留 role / usage / 块长度 / 事件序 / 文件侧身份，正文以等长占位在探针内构造）——F-C1 midturn-reconcile 探针的快照输入；探针本体在 packages/core/probes/chat-log-filelog/ 与 packages/runtime/probes/chat-log-filelog/（以包目录为 cwd 的 node --import tsx 进程内探针，非 playwright 资产，故本 rule 只登记 fixture 数据资产）；原运行 chat-log 探针簇（epoch / bind / 锚点拼接 / 种子）随 filelog-retire 退役，filelog 对应探针承接",
+      "scope": [
+        "e2e/fixtures/chat-log/**",
+        "packages/core/probes/chat-log/**",
+        "packages/runtime/probes/chat-log/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "harness",
+          "ref": "e2e/fixtures/chat-log/midturn-7plus7.json"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/core/probes/chat-log/gpu-static-scan.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "serial": false,
+      "ci": {
+        "runnable": false,
+        "skipReason": "进程内轻量探针（node --import tsx，零 Electron / 零 token），由 acceptance.md C1–C9 / S2–S5 / G2 行按需执行，不进 playwright CI job"
+      },
+      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts",
+      "owner": "chat-log"
+    },
+    {
+      "id": "E2E-CHATLOG-04",
+      "summary": "chat-log R3 六类可显示内容重同步可得性：skill 注入提示（失效 name 走 skill_missing，notice 记录侧）/ composer bash 执行行 / dispatching 窗口点停止的「已停止：回复尚未开始」提示行 / fork 成功反馈行 / 变更集卡（write 工具）/ background-bash 结构化行——每类触发后切走切回（其中一次叠加 WS 断连重连）+ 回合结束后重开 session，断言各行仍在且恰一份（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/display-surface-resync.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/display-surface-resync.mjs --repo . --artifacts-dir .run/chat-log-artifacts/display-surface-resync",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。F-R3 在六类可显示内容切回/重连/重开回归基础上，用原始 skill 标记与可见文本无标记的 skill chip 两次发送覆盖 skill_missing，断言 afterOrdinal 取发送前水位、DOM 内联行恰一份且切回后不重定位；notice.append reply 带 sessionId/afterOrdinal。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-display-surface-resync.mjs（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-05",
+      "summary": "chat-log S1 撤回后刷新：UI 驱动 msg-revoke-button 撤回第二回合的 user 消息（targetId 两套空间的 UI 内部选路）——撤回点之后消失、之前零重复、原文回填草稿、runtime 侧重种子（reason=revoke 的 epoch 记录驻留窗首条）+ reason=revoke 重同步诊断 + 撤回后 history 快照 = 回退后真值（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/revoke-refresh.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/revoke-refresh.mjs --repo . --artifacts-dir .run/chat-log-artifacts/revoke-refresh",
+      "owner": "packages/runtime/src/services/session-log",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-S3 断言撤回后 pathVersion.n 与 watermark 各较撤回前 +1，leafEntryId 等于文件末行 entry.id，并保留 reason=revoke 重同步诊断与投影零重复断言。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-revoke-refresh.mjs（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-06",
+      "summary": "chat-log I1 身份绑定回填：faux 一轮含 toolUse + text 的回合（composer 真实路径下发带哨兵 prompt，投递内核自动附 clientUuid 标记）→ session.logDump 有 bind 记录且 durableKey 与 UI 用户气泡 key 同值、piEntryId 与 pi 会话文件 user entry id 一致；每个 assistant message_end 记录带 durableKey = pi 文件 entry.message.taijiMsgId 且有 bind；分区内 durableKey 唯一；pi 文件零 taiji.client-msg-id / 零 taiji:assistant-entry-id custom entry（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "extensions/taiji/host-internals/src/**",
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/identity-bind.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/identity-bind.mjs --repo . --artifacts-dir .run/chat-log-artifacts/identity-bind",
+      "owner": "extensions/taiji/host-internals/src",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-I1 按 D-31 验证 live assistant key、live/reload user key=u-、piEntryId 对齐、消息体零 taijiMsgId/taijiEntryId/taiji:assistant-entry-id、每条带标记 user 至多一条 taiji.client-msg-id custom entry、乐观气泡恰一份与 Trace 可定位。会话激活按 sid。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-07",
+      "summary": "chat-log P1 性能对照：同一 faux 剧本（长思考 + 长正文，不限速倾泻）改造前后用 scripts/render-sampling 扩展版 lib 采样三项指标（renderer 每秒长任务数 / 每百条 delta 的分区 ref 赋值次数 / GPU 合成层数峰值），与基线 docs/chat-log/baseline/perf-before.json 对照判不回归（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "packages/ui/src/**",
+        "packages/renderer/src/**",
+        "scripts/render-sampling/**",
+        "docs/chat-log/baseline/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/perf-compare.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + 长任务 / LayerTree CDP 采样：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/perf-compare.mjs --repo . --baseline docs/chat-log/baseline/perf-before.json --out .run/chat-log-artifacts/perf-after.json",
+      "owner": "scripts/render-sampling",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/08 串行、不可并发；运行树里 .tree-plant/chat-log.json 的 caseConcurrency 因此固定 1——acceptance 表把 P1/P4 标「独占」，auto 并发度不实现资源键串行，实测三项并跑把 P4 的流式增长断言拖到超时）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。**三项判读口径**（design.md 未决点 U6，不得只挑一项）：① longTasksPerSecond after ≤ before（faux 环境两侧恒 0 条 >50ms 任务，0/0 判不回归，CPU 侧实质信号由同次采样的 ScriptDuration / TaskDuration / LayoutCount 差分承载）；② refAssignmentsPer100Deltas after ≤ before × 0.1（该指标的实机口径 = 入站 delta 帧数 / delta 条数 ×100——分区 ref 赋值次数不可直接插桩（禁改生产代码），轻量探针 P2 已在进程内用 Proxy 证明「一批 = 一次 ref 赋值」，故帧数就是它的 wire 驱动因子）；③ layerPeak after ≤ before + 1（CDP LayerTree.layerTreeDidChange 的 layers 清单，采样末端由 lib 的 forceCompositingCommit 强制一次合成提交才能稳定拿到——流式期的事件 params 不携带 layers；+1 为合成器启发式固有抖动，基线三次实测 25/26/26；采样式统一 reduced-motion 排除一次性入场动画层，基线仍含动画层故 after 判定偏严）。**基线补采口径**（基线文件原不存在）：commit 6a43ae8fe（只含 lib 扩展 + 薄壳，delta 路径零改动）上以 TAIJI_CHAT_LOG_DELTA_MODE=legacy 连采三次，samples 数组留三次原始值，「越小越好」的两个噪声指标（layerPeak / layerCommits）取各次最大值作基线——合成器启发式下有 ±1 固有抖动（实测 layerPeak 25/25/26），取最差次是抗噪不是放宽判据。**为什么 faux 不限速**：pi-ai 的 faux provider 用 setTimeout 逐 chunk 投递，限速形态下每个 delta 独占一个 event-loop 拍，同拍合并结构性是恒等变换、机制无法显现；不限速时以 queueMicrotask 全量倾泻，正是「真实 LLM 突发 + runtime 背压」的合并区间，且两次采样内容逐字相同、零定时器抖动。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-perf-compare.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/perf-compare.mjs 是 spawnSync 薄壳（额外把 --baseline/--out/--collect-baseline 译成 env，runner 的位置参数扫描会把未知 flag 的值当成 scenario 路径；--delta-mode 已随 U9 退役），.agents 缺失时 exit 127。采集模式 = 传 --collect-baseline <path>（同一路径重复采集则聚合 samples 封顶 3 次）。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（三项全绿：longTasksPerSecond 0→0、refAssignmentsPer100Deltas 100→5.57、layerPeak 26→26；标记 PERF_NOT_REGRESSED；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-08",
+      "summary": "chat-log P4 思考链按需：低速长思考流式中思考卡只有 header + 进度 chip（DOM 无思考正文）；点开后 body.subscribe 推来 from:0 全量体且正文随流式持续增长；block_end{thinking} 后折叠卡含全文；重开 session 后全文仍在（快照承载）（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "packages/ui/src/**",
+        "packages/renderer/src/**",
+        "packages/mobile-renderer/src/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/thinking-on-demand.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "node e2e/chat-log/thinking-on-demand.mjs --repo . --artifacts-dir .run/chat-log-artifacts/thinking-on-demand",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件同 E2E-CHATLOG-01（同一实例资源 app-instance，与 01/02/04/05/06/07 串行、不可并发）；PR / merge / CI 门禁不跑。运行须 env -u TAIJI_AGENT_SUBAGENT。低速流式经 meta.env 开 TAIJI_FAUX_TPS=40（把长思考的流式窗口稳定拉开）。**流式期未点开时 DOM 无思考正文**——原「只露最新一行」的尾行视口已随按需拉取退役（正文进 DOM 就会进 markdown 管线，那是流式期思考链最大的隐性成本，streaming-perf-design §1）；进度 chip（agg-thinking-progress）是那段时间里思考块唯一的可见反馈。**持续增长的判据取协议侧而非 DOM**：思考卡的展开态由 AggregateTape 本地持有，段封闭 / 工作态回落都会把窗口收成一行（agg-thinking-row 离场），DOM 读数被卡片折叠搅乱（首跑实测 30s 零增长但通道侧增量正常）；协议侧读「body.subscribe 的 from:0 全量体 + 该连接后续收到的同块 delta」，剧本自己也发一次 body.subscribe 把自己登记成订阅者——否则出站过滤只给未订阅连接发 text delta + progress，基准永远不动。**重开 session 的断言走 session.history 快照**（切回 / 重连 / 重载 的投影收敛入口恒为 applySnapshot，快照 messages 里断思考全文在场 + inflight 为空）；UI 侧切走切回的投影一致性由 T1 专职覆盖，不重复立。多窗口各开各的思考卡的逐连接出站过滤形态本剧本不可证（只驱动单窗口），由单测 message-bus.test.ts 的 delta-batch-coalescer 并簇节覆盖。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-thinking-on-demand.mjs（未入 git，不能作为 asset ref）；仓内 e2e/chat-log/thinking-on-demand.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127。[2026-11-30 perf-batch 状态] 真机 exit 0 / verdict=pass（20/20 断言，标记 THINKING_ON_DEMAND_OK；证据 .run/tree-plant/chat-log/exec/perf-batch/）。"
+    },
+    {
+      "id": "E2E-CHATLOG-09",
+      "summary": "chat-log-filelog F-R1：session.logDump.confirms 与 pi 会话文件逐行对照，零显式排除；确认 entry 序列与文件 entries 经同一 replayEntries 重放后逐字段等价（真 Electron + 真 pi + faux LLM 零 token）",
+      "scope": [
+        "packages/core/src/**",
+        "packages/runtime/src/**",
+        "packages/shared/src/**",
+        "apps/electron/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/export-equiv.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/export-equiv.mjs --repo . --artifacts-dir .run/chat-log-artifacts/export-equiv",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。F-R1 以 session.logDump.confirms 为唯一确认序列：每个非 header 文件行都必须有同 ordinal/entryId/type 的确认，零显式排除；确认 entry 与文件 entries 分别经 core replayEntries 重放后，对消息数、role、块序、usage 逐字段比较。notice 无文件 entry，不参与确认序列，其重同步可得性归 F-R3。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-export-equiv.mjs（未入 git），仓内 e2e/chat-log/export-equiv.mjs 是 spawnSync 薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-10",
+      "summary": "chat-log G1 GPU 对照：真实 toolUse→text 回合流式期采样过程卡 computed mask-image 与 LayerTree 合成层数，尾段固定 reduced-motion 截取 12 行窗口，与改造前同扩展版 lib 采集的基线做像素对照",
+      "scope": [
+        "packages/ui/src/features/chat/**",
+        "scripts/render-sampling/**",
+        "docs/chat-log/baseline/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/gpu-compare.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + 真 pi + CDP LayerTree，CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/gpu-compare.mjs --repo . --baseline docs/chat-log/baseline/gpu-before-dom.json --out .run/chat-log-artifacts/gpu-after-dom.json",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线 = commit 68d17e4e0 的改造前 mask-image 形态，同一扩展版 lib、同一 faux 剧本、同一窗口几何；截图固定 reduced-motion 且只取过程卡窗口，排除动态图标/计时抖动。判据 = 流式期 mask-image 为空、末端层数不增、窗口截图像素差 ≤0.5%。LayerTree 流式事件不携带 layers，层数只取 forceCompositingCommit 后的末端提交。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-11",
+      "summary": "chat-log G3 屏外暂停：两轮真实对话后上滚，使 keepMounted 的流式末回合离开视口；断言其 content-visibility=auto、后代 running 动画 paused，视口内回合保持 visible",
+      "scope": [
+        "packages/ui/src/features/chat/**",
+        "e2e/chat-log/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/offscreen-turns.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + 真 pi + 长会话滚动，CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/offscreen-turns.mjs --repo . --artifacts-dir .run/chat-log-artifacts/offscreen-turns",
+      "owner": "packages/ui/src/features/chat",
+      "authority": "docs/chat-log/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。状态源只有 IntersectionObserver 的 isIntersecting；生产路径零定时器。屏外类移除即恢复，视口内 computed content-visibility 必须为 visible。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-12",
+      "summary": "chat-log severity 1 断言化探针：伪造标记身份剥除（U1 custom entry 写入契约）、FIFO 非常规文件跳过、notice 快照段字节预算与 notice.append 超限拒绝",
+      "scope": [
+        "extensions/taiji/host-internals/src/msg-id-mapper.ts",
+        "packages/runtime/src/infra/pi/session-file-regular.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/session/history-reader.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/shared/src/constants.ts",
+        "packages/shared/src/protocol.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/runtime/probes/chat-log/B3-prune-sev1.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/runtime/probes/chat-log/B4-prune-sev1.mts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": true
+      },
+      "run": "node --import tsx extensions/taiji/host-internals/probes/chat-log/B1-prune-sev1.mts && (cd packages/runtime && node --import tsx probes/chat-log/B3-prune-sev1.mts && node --import tsx probes/chat-log/B4-prune-sev1.mts)",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态：上述任一 scope 路径改动时触发，三条断言化探针串行执行；失败必须非零退出。B3 的 2 秒超时只用于测试基建终止变异体子进程，生产读取路径无超时（ADR-0190）。B4 断言单点 = selectSnapshotNotices（file-log-service，filelog-retire 后的裁剪单点）。"
+    },
+    {
+      "id": "E2E-CHATLOG-13",
+      "summary": "chat-log-filelog F-N1：大于 256KB 的含图 toolResult 尾读阈值、oversize 确认帧与 session.history 重同步预算",
+      "scope": [
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/shared/src/protocol.ts",
+        "e2e/chat-log/tail-read-budget.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/tail-read-budget.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + 真 pi + 含图工具回合与 history RTT 采样，CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/tail-read-budget.mjs --repo . --baseline docs/chat-log-filelog/baseline/resync-before.json --artifacts-dir .run/tree-plant/chat-log-filelog/exec/filelog-runtime-f-n1",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线在尾读代码改动前以同场景、同 faux 脚本采集 24 次 history RTT；改造后要求 oversize 拍存在、确认帧无 entry、尾读采样 p99 < 2ms、history p95 ≤ 基线 p95 × 1.5。采样只覆盖 runtime 文件侧，不包含 WS 出站与 renderer 渲染；含图断言取 history 图片投影与工具详情 image/png，不推断行内像素。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
+    },
+    {
+      "id": "E2E-CHATLOG-14",
+      "summary": "chat-log-filelog core 轻量探针与性质测试：三态在途、前缀页、afterOrdinal、工具门控、入站序号化、LRU 重订阅及固定种子 2000 步独立参照模型",
+      "scope": [
+        "packages/core/src/domain/chat/**",
+        "packages/core/src/coordination/route-inbound.ts",
+        "packages/core/src/coordination/subscription-state.ts",
+        "packages/core/probes/chat-log-filelog/**",
+        "packages/renderer/src/stores/btw-replay.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/midturn-reconcile.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/seq-gap-abc.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/disk-ahead-of-live.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/provider-identity-gap.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/load-more-path.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/tool-record-gate.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/offline-snapshot.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/inflight-tristate.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/shell-entries.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/lru-resubscribe.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/property.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/core/probes/chat-log-filelog/pending-content-identity.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "packages/core/probes/chat-log-filelog/mutation-runner.mts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "ci": {
+        "runnable": true
+      },
+      "run": "cd packages/core && node --import tsx probes/chat-log-filelog/midturn-reconcile.mts && node --import tsx probes/chat-log-filelog/seq-gap-abc.mts && node --import tsx probes/chat-log-filelog/disk-ahead-of-live.mts && node --import tsx probes/chat-log-filelog/provider-identity-gap.mts && node --import tsx probes/chat-log-filelog/load-more-path.mts && node --import tsx probes/chat-log-filelog/tool-record-gate.mts && node --import tsx probes/chat-log-filelog/offline-snapshot.mts && node --import tsx probes/chat-log-filelog/inflight-tristate.mts && node --import tsx probes/chat-log-filelog/shell-entries.mts && node --import tsx probes/chat-log-filelog/lru-resubscribe.mts && node --import tsx probes/chat-log-filelog/property.mts && node --import tsx probes/chat-log-filelog/pending-content-identity.mts",
+      "owner": "packages/core/src/domain/chat",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R1 态：真实 core store/route-inbound 的进程内轻量探针，零 Electron、零 token。F-C4 序列与种子落 .run/chat-log-filelog-probes/property/；F-M1 另跑 node --import tsx probes/chat-log-filelog/mutation-runner.mts，六条规则各一个语义变异体，先 typecheck 再以属性测试断言失败击杀，日志落 .run/tree-plant/chat-log-filelog/exec/mutation/。mutation-runner 会临时改写并恢复 store.ts，不进入本条常驻 run。"
+    },
+    {
+      "id": "E2E-CHATLOG-15",
+      "summary": "chat-log-filelog runtime 轻量探针：显式 history 按需读正文、push/leaf 不解析超阈值行、identity 请求分离、cursor 前缀页物理序号契约与真实 pi 语义",
+      "scope": [
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-snapshot.ts",
+        "packages/runtime/src/services/session/tail-reader-file-index.ts",
+        "packages/runtime/src/services/session/tail-reader-types.ts",
+        "packages/runtime/src/services/session/user-key-registry.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/skill-notice-publisher.ts",
+        "packages/shared/src/chat-notice.ts",
+        "packages/runtime/src/services/ports/session-chat-log.ts",
+        "packages/runtime/src/services/session/file-log-service.ts",
+        "packages/runtime/src/services/session/session-leaf-verify.ts",
+        "packages/runtime/src/services/session/session-snapshot.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/probes/chat-log-filelog/**",
+        "e2e/chat-log/tail-read-sample.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/tail-reader.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/sample-rounding.mts"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/tail-read-sample.mjs"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/cursor-page-contract.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/pi-semantics-filelog.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/user-key.mts"
+        },
+        {
+          "kind": "probe",
+          "ref": "packages/runtime/probes/chat-log-filelog/resync-diagnostics.mts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "F-R4 启动真实 pi 子进程做语义核对（faux 零 token）；由 runtime 分支 gate 按改动范围串行执行，不进常驻 CI job"
+      },
+      "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/sample-rounding.mts && node --import tsx probes/chat-log-filelog/user-key.mts && node --import tsx probes/chat-log-filelog/resync-diagnostics.mts && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
+      "owner": "packages/runtime/src/services/session",
+      "authority": "docs/chat-log-filelog/acceptance.md",
+      "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload user key 摘要队列、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
+    },
+    {
+      "id": "E2E-SCRIPTS-01",
+      "summary": "scan-what-comments 注释清理候选扫描器：what 型注释启发式圈选（why/协议/事故/约束/工具消费标记保留词表豁免），判定权在人工；脚本本体纯函数无外部副作用",
+      "scope": [
+        "scripts/scan-what-comments.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/scan-what-comments.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/scan-what-comments.mjs packages/renderer/src --json >/dev/null && echo SCAN_OK",
+      "owner": "scripts/",
+      "authority": "AGENTS.md",
+      "note": "dev-0.13.8 并入登记（防漏登记门禁）：启发式扫描器，误报两类均接受（命中实为 why / 漏扫后续轮次收），无 fixture 断言可锁"
     },
     {
       "id": "E2E-MOBILES3-01",

@@ -19,7 +19,7 @@ import { isValidProviderId, PROVIDER_ID_MAX_LENGTH, QUOTA_WAIT_USAGE_LINE } from
 import type { QuotaWatchService } from './arm.ts'
 import { QUOTA_WATCH_TOOL_NAME } from './hint.ts'
 import { QUOTA_WATCH_MIN_LEAD_MS } from './quota-watch-constants.ts'
-import { displayProviderId, flattenSingleLine, redactSecrets, safeEcho } from './display-text.ts'
+import { SAFE_ECHO_MAX_CHARS, displayProviderId, flattenSingleLine, redactSecrets, safeEcho } from './display-text.ts'
 import { parseUntil } from './until-parse.ts'
 
 /** 参数 schema（api.md「工具」节：Type.Object 顶层，provider / until 均可选，禁多余键）。 */
@@ -55,7 +55,7 @@ export function parseQuotaWaitToolParams(
   if (params.until !== undefined) {
     const until = parseUntil(params.until, nowMs, minLeadMs)
     if (!until.ok) {
-      return { ok: false, errorText: `截止时刻无法识别（${safeEcho(params.until, 64)}）：${until.reason}。${QUOTA_WAIT_USAGE_LINE}` }
+      return { ok: false, errorText: `截止时刻无法识别（${safeEcho(params.until, SAFE_ECHO_MAX_CHARS)}）：${until.reason}。${QUOTA_WAIT_USAGE_LINE}` }
     }
     untilMs = until.untilMs
   }
@@ -93,7 +93,9 @@ export function registerQuotaWaitArmTool(pi: ExtensionAPI, getService: () => Quo
       'Call it when a quota-watch hint reports an endpoint blocked by quota and the task needs to wait for it, ' +
       'or when the user asks to wait for a provider quota reset. ' +
       'Only one watch can run per session: if one is already running, the running receipt is returned instead of starting a second. ' +
-      'Both parameters are optional with the same semantics as the /quota-wait command.',
+      'Both parameters are optional with the same semantics as the /quota-wait command. ' +
+      'Do not call this to poll current quota status — read the quota-watch hint or ask the user instead. ' +
+      'If a running receipt is returned, do not retry arming — wait for the notification, or use /quota-wait stop to cancel the watch.',
     parameters: QuotaWaitArmParams,
     // executionMode sequential（api.md「工具」节）：守望启动要占名额并写状态文件，
     // 不与其他工具调用并行执行。
