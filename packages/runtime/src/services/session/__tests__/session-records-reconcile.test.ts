@@ -22,8 +22,20 @@
  * 分层：mock 层 = deps 5 方法（与 session-records.test.ts 同形态）；extractor 生产代码
  * 真实执行；fake timers（项目规范）。fixture 复制自 session-records.test.ts（测试文件
  * 间不互相 import）。
+ *
+ * 数据目录隔离：SessionEventProjection 首建会 attach() 冷读 getSubagentRecordsDir(sid,
+ * getConfigDir()) 真实目录（事件源缺省语义）。globalSetup 钉扎的 tmp 数据目录是全部
+ * worker 共享的——fs-pool 在册文件（session-records-projection.test.ts 等）并行运行
+ * 期间会在共享目录写 sid='s1' 的真实事件 fixture，本文件的投影冷读若撞上该窗口，
+ * attach 折叠出事件源派生记录 → endBatch 补发先于 entry 批发布 → 基线帧数断言假红
+ * （2026-12-10 dev-merge-gates coverage 轮实测）。修法与 session-records.test.ts 同款
+ * （getConfigDir/getDataDir 重定向），但本文件对磁盘只读不写（mock 装置自足），故
+ * 指向永不创建的 void 路径即可：coldReadDomain 对目录缺席按静默空读处理（首建缺省
+ * 语义），无需 mkdtemp 建实目录（也避免真 fs 池判据误纳——本文件仍是纯 mock 型单测）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
@@ -34,6 +46,35 @@ import {
   RECORD_RECONCILE_ROUND_BUDGET_MS,
 } from '../session-records.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
+
+/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——见文件头「数据目录隔离」段。 */
+const dataDirRef = vi.hoisted(() => ({ dir: '' }))
+
+vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/pi-paths.js')>()
+  return {
+    ...actual,
+    getPiAgentDir: () => dataDirRef.dir,
+    // 投影事件源目录（recordsDir 第二参）与生产 getConfigDir 同源，一并重定向
+    getConfigDir: () => dataDirRef.dir,
+  }
+})
+
+// session 存储树数据根（<dataDir>/ext-sessions/）同 ref 重定向——守卫锚与 fixture
+// 树根一致的既有形态（session-records.test.ts 同款）
+vi.mock('@taiji/shared/paths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/shared/paths')>()
+  return {
+    ...actual,
+    getDataDir: () => dataDirRef.dir,
+  }
+})
+
+// 文件级装置：worker 进程唯一且永不创建的 void 路径（forks 池每文件独立进程，pid 分区
+// 足够防撞）——目录缺席 = coldReadDomain 静默空读（首建缺省语义），并发 worker 写共享
+// tmp 数据目录的 fixture 对本文件不可见，且无需任何建删清理
+beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
+afterEach(() => { dataDirRef.dir = '' })
 
 /** get_entries RPC 返回形态（pi GetEntriesResponse：{entries, leafId}）。 */
 type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null } }
