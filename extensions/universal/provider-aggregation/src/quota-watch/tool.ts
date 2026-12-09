@@ -92,7 +92,9 @@ export function registerQuotaWaitArmTool(pi: ExtensionAPI, getService: () => Quo
       'Call it when a quota-watch hint reports an endpoint blocked by quota and the task needs to wait for it, ' +
       'or when the user asks to wait for a provider quota reset. ' +
       'Only one watch can run per session: if one is already running, the running receipt is returned instead of starting a second. ' +
-      'Both parameters are optional with the same semantics as the /quota-wait command.',
+      'Both parameters are optional with the same semantics as the /quota-wait command. ' +
+      'Do not call this to poll current quota status — read the quota-watch hint or ask the user instead. ' +
+      'If a running receipt is returned, do not retry arming — wait for the notification, or use /quota-wait stop to cancel the watch.',
     parameters: QuotaWaitArmParams,
     // executionMode sequential（api.md「工具」节）：守望启动要占名额并写状态文件，
     // 不与其他工具调用并行执行。
