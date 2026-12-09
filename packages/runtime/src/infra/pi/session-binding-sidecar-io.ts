@@ -15,11 +15,24 @@
  * 单例语义：sessionMetaCache / scanDirCache 全仓唯一实例（ESM 模块只加载一次），
  * 迁移不是复制；file-utils 经 re-export 维持原导出路径，消费方 import 无感。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 import type { ScannedSessionMeta } from './session-file-utils.js'
+
+/** [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）。 */
+function sidecarFileKind(path: string): string {
+  try {
+    const st = lstatSync(path)
+    if (st.isFIFO()) return 'FIFO'
+    if (st.isSocket()) return 'socket'
+    if (st.isDirectory()) return 'directory'
+    return 'non-regular file'
+  } catch {
+    return 'non-regular file'
+  }
+}
 
 // ── W3 文件级 mtime+size 缓存（随骨架迁入：persistBindingSidecar 写后失效依赖它）──
 
@@ -188,6 +201,20 @@ export function _resetSidecarWarnDedupForTest(): void {
 }
 
 export function readBindingSidecar<T>(sidecarPath: string, decode: (binding: unknown) => T | undefined): T | undefined {
+  // [C05-3 2c] 非常规文件（FIFO/socket/device）前置 lstat：不打开不挂起（readFileSync
+  // 打开 FIFO 会永久阻塞且角色推导读点在同步链上，无墙钟可依，ADR-0190）——按「绑定
+  // 缺失」降级（warn-once 含形态与恢复动作），与读失败同族 fail-visible。
+  try {
+    if (!lstatSync(sidecarPath).isFile()) {
+      warnSidecarDegradedOnce(
+        sidecarPath,
+        `sidecar path is not a regular file (${sidecarFileKind(sidecarPath)}) — binding treated as absent（恢复动作：移除或替换该非常规文件）`,
+      )
+      return undefined
+    }
+  } catch {
+    // lstat ENOENT = 从未绑定的正常态：继续走 readFileSync 的 ENOENT 安静分流。
+  }
   let raw: string
   try {
     raw = readFileSync(sidecarPath, 'utf-8')

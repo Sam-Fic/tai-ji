@@ -19,6 +19,11 @@
  * busy；content-blocked 为 landed edit 独有）：
  *   busy / no-target / not-user-message / nav-failed / pi-reclaimed / content-blocked
  *
+ * [C05-4/C01-3 追加码] persist-failed：pending 层撤销/编辑的耐久写盘失败（内核 ack 写
+ * 失败 parked failed / discard 行与同 id 覆盖行写失败）——目标在且意图未兑现，回执
+ * 显式失败（写盘恢复后重试即补落），不折叠 no-target（「persist 抛错 → 回执 rejected」
+ * 全称句成立的唯一缺口补齐）。
+ *
  * 落点声明（d5 影响面 §2.1「波 6 终裁」，v13.1 修剪波 2 已接线）：agent 工具面 =
  * subagent-workflow 扩展 message_manage 工具（snake_case，deferred），经
  * SESSION_MANAGER_MARKER select 通道 {action:'manage', params} 转发至本服务
@@ -39,7 +44,7 @@ import { DeliveryTranscriptReadError } from './session-delivery-registry.js'
 import type { EditResendOutcome } from './edit-resend-orchestrator.js'
 import type { RevokeMessageErrorCode } from '@taiji/shared'
 
-/** message_manage 失败六码闭集（本文件头注释映射表为 SSOT；改码先改映射表）。 */
+/** message_manage 失败码闭集（本文件头注释映射表为 SSOT；改码先改映射表）。persist-failed = [C05-4/C01-3] 撤销/编辑的耐久写盘失败（目标在、意图未兑现，不再折叠 no-target）。 */
 export type MessageManageErrorCode =
   | 'busy'
   | 'no-target'
@@ -47,6 +52,7 @@ export type MessageManageErrorCode =
   | 'nav-failed'
   | 'pi-reclaimed'
   | 'content-blocked'
+  | 'persist-failed'
 
 /**
  * message_manage 回执（api §2 表，逐字段对齐；action 值 = 过去式结果词 revoked/edited）：
@@ -55,7 +61,7 @@ export type MessageManageErrorCode =
  * - pending edit：`{action:"edited", layer:"pending", rev}`（rev = 编辑后代数）；
  * - landed revoke/edit：`{action, layer:"landed", revoked:true, content}`（与既有
  *   session.revokeMessage 同形——content = transcript 原文 raw 含标记，无 entriesAffected）；
- * - 失败：`{revoked:false, error:<六码>}`；
+ * - 失败：`{revoked:false, error:<码>}`（含 [C05-4] persist-failed：耐久写盘失败）；
  * - 引擎无树导航：`{unsupported:"tree-navigation"}`。
  */
 export type MessageManageReply =
@@ -134,6 +140,9 @@ export class MessageManageService {
         // [C01-2] 出站交接窗忙拒：文本已交接底层通道，撤销待出站完成后下一边沿重试
         //（不重定位——busy 是本边沿的终态应答，非 no-target）。
         if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
+        // [C05-4] 撤销终局/discard 写盘失败：目标在且意图未兑现，显式 persist-failed
+        //（不再重定位折叠成 no-target）；写盘恢复后重试即补落终局。
+        if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
         // 撤销失败的典型竞态 = 定位后已投递（already delivered）：重定位一次落 landed
         const reLocated = await registry.locateEntry(target, { deliveryId: locate.deliveryId })
         if (reLocated?.layer === 'landed') {
@@ -143,8 +152,11 @@ export class MessageManageService {
       }
       const outcome: QueuedEditOutcome = await registry.editQueued(target, locate.deliveryId, input.content ?? '')
       if (outcome.edited) return { action: 'edited', layer: 'pending', rev: outcome.rev ?? 1 }
-      // [C07-6] 出站批内已交接 edit 忙拒映射（六码闭集 busy；非 busy 失败仍折叠 no-target）。
+      // [C07-6] 出站批内已交接 edit 忙拒映射（闭集 busy）。
       if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
+      // [C01-3/C07-11/C07-13] 耐久覆盖写失败：目标在且编辑未落盘，显式 persist-failed
+      //（不再折叠 no-target——「persist 抛错 → 回执 rejected」全称句成立）。
+      if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
       return { revoked: false, error: 'no-target' }
     }
 

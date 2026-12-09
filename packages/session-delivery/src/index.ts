@@ -68,3 +68,14 @@ export {
   countUnsettledRecords,
   type DiskStoreLoadAllResult,
 } from './disk-store.js'
+
+export {
+  // [C02-1/C05-1/C05-2] corruptLines 隔离单源（读侧消费方装配点应用，store 不实现隔离）：
+  // withCorruptLineQuarantine = runtime registry buildRuntime 装配点；隔离信息收窄与
+  // 查询形态供重放 D4 分支消费（隔离已发生 → 完好部分重放；不可用 → 保守上报不重投）
+  withCorruptLineQuarantine,
+  quarantineCorruptLines,
+  corruptQuarantineTargetOf,
+  corruptQuarantineInfoOf,
+  type CorruptQuarantineInfo,
+} from './corrupt-quarantine.js'

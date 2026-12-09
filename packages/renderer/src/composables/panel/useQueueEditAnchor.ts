@@ -145,8 +145,8 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
     })()
   }
 
-  /** edit 回执 reason → toast 文案 key（五值分型，Q3 + C07-6 busy；undefined = 契约违规按 unconfirmed 口径兜底）。 */
-  function queueEditReplyToastKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | undefined): string {
+  /** edit 回执 reason → toast 文案 key（五值分型 + persist-failed（C01-3 写盘失败，同型降级 unconfirmed 文案）；undefined = 契约违规按 unconfirmed 口径兜底）。 */
+  function queueEditReplyToastKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' | undefined): string {
     switch (reason) {
       case 'delivered':
         return 'panel.composer.queueEditDelivered'

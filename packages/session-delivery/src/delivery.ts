@@ -322,6 +322,9 @@ export type DeliveryCancelResult =
 export type DrainResult = ReadonlyArray<{ id: string; payload: DeliveryPayload }>
 
 /** 默认配置（D4 策略默认值）。 */
+/** [C05-2] 播种容错的空集返回（模块级常量——恢复源不可读时终局索引播种为空）。 */
+const EMPTY_TERMINAL_SEED: readonly string[] = []
+
 const DEFAULT_CONFIG: Required<Omit<DeliveryConfig, 'dedupe' | 'onSettled' | 'store' | 'proofCheck'>> = {
   intent: 'interrupt-at-turn-boundary',
 }
@@ -531,13 +534,9 @@ export function createDelivery(
   const changeSubs = new Set<() => void>()
 
   // ─── v3 DeliveryStore 装配（设计 §3.5.1）───────────────────
-  // 缺省 undefined = 无耐久层（v2 行为）；提供时构造期播种判重索引（启动 / 重放
-  // 语义：把持久终局记录构建为内存索引，对齐账本 ackedIds 播种）。loadTerminalIds
-  // 抛错不吞——装配错误 fail-fast 早暴露（与 persist 的承诺语义同侧）。
+  // 缺省 undefined = 无耐久层（v2 行为）；提供时构造期播种判重索引（播种体在 warn 定义
+  // 之后——见下方 seedTerminalIndex，[C05-2/C05-3] 播种失败不再 fail-fast）。
   const store: DeliveryStore | undefined = config?.store
-  if (store) {
-    for (const id of store.loadTerminalIds()) terminalIndex.add(id)
-  }
 
   /**
    * 受理前写入记录（耐久承诺先于投递尝试）。抛错 = 承诺未写入 → 调用方拒收条目（send
@@ -1016,6 +1015,24 @@ export function createDelivery(
 
   function warn(msg: string, err?: unknown): void {
     warnSink(msg, err)
+  }
+
+  // 终局索引播种（启动 / 重放语义：把持久终局记录构建为内存索引，对齐账本 ackedIds
+  // 播种；置于 warn 定义之后——播种失败留痕走 warn 出口）。[C05-2/C05-3] 播种失败不再
+  // fail-fast：恢复源（投递记录）不可读/非常规时内核装配不被打断（「宁可没有记忆，
+  // 不能打断对话」——新消息受理不被恢复源可读性绑架）；终局索引播种为空，判重第三级
+  // store.hasTerminal 自带保守降级；后续写路径（persistBeforeAccept）仍 fail-visible
+  // 拒收，不产生无承诺受理。
+  function loadTerminalIdsTolerant(s: DeliveryStore): readonly string[] {
+    try {
+      return s.loadTerminalIds()
+    } catch (err) {
+      warn(`store.loadTerminalIds failed at construction; terminal index seeded empty (delivery records unreadable must not block message send, C05-2/C05-3)`, err)
+      return EMPTY_TERMINAL_SEED // [C05-2] 播种空集容错返回（删本行则播种失败向上抛、新消息受理被打断）
+    }
+  }
+  if (store) {
+    for (const id of loadTerminalIdsTolerant(store)) terminalIndex.add(id)
   }
 
   // ─── dedupe 入口检查（send/sendChecked 共用）──────────────

@@ -2741,11 +2741,13 @@ export interface DeliveryPeekReply {
  * - 'not-found'：runtime 无此条目（重启 / drain / id 不曾存在）。
  * - 'busy'：条目文本已交接底层通道（出站 prompt RPC 往返窗，C07-6）——替换会与在途
  *   文本双投，显式忙拒；出站完成后重试即可。
+ * - 'persist-failed'：编辑的耐久覆盖写盘失败（C01-3/C07-11，D8 先持久后受理）——内核
+ *   条目未被替换、磁盘仍旧文，回执显式失败；写盘恢复后重试即落盘。
  */
 export interface DeliveryEditReply {
   clientUuid: string
   edited: boolean
-  reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy'
+  reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed'
 }
 
 /**

@@ -992,7 +992,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
 
     const outcome = await h.registry.cancel('s1', id)
     // 分型错误不穿出 registry 边界：显式应答 + 重试指引（修复前：promise reject 穿到 RPC 入口）
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     // 条目由内核 parkAsFailed 留守活跃集（非终态、不参与重投），无 tombstone
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
@@ -1016,7 +1016,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
     h.setCleared({ steering: [text], followUp: [] })
 
     const outcome = await h.registry.cancel('s1', id)
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
   })
@@ -1060,7 +1060,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
     await h.flush()
 
     const outcome = await h.registry.cancel('s1', id)
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
 
@@ -1559,5 +1559,117 @@ describe('card-09-2 custom payload 投递与回执', () => {
     await h.flush()
     expect(h.customCalls).toEqual([{ content: 'cross-session text', details: detailsOf('c-6'), deliverAs: 'followUp' }])
     expect(h.promptCalls).toHaveLength(0)
+  })
+})
+
+// ── 修复波 3 回归：耐久写失败回执族 + corruptLines 隔离（C01-3/C07-11/C07-13/C05-4）──
+// 语义：D8 先持久后受理——edit 的耐久覆盖写失败 → 不替换内核条目且回执显式失败
+// （persist-failed），禁止「内核已换新文但回执成功 / 磁盘仍旧文重启回放旧文」；重启形态
+// 的磁盘层覆盖/discard 写失败不再折叠成 not-found/no-target；撤销 persist-failed 登记出站
+// 抑制（parked failed「结果未定」形态不照投）。
+
+describe('修复波 3：耐久写失败回执族（persist-failed 显式失败面）', () => {
+  /** persist 对 meta.rev 覆盖行抛错的 outbox store（模拟 ENOSPC：只让编辑覆盖写失败）。 */
+  function revBrokenStore(seed?: DeliveryStoreRecord): {
+    store: DeliveryStore
+    records: Map<string, DeliveryStoreRecord>
+  } {
+    const records = new Map<string, DeliveryStoreRecord>()
+    if (seed) records.set(seed.id, seed)
+    const store: DeliveryStore = {
+      persist: (record) => {
+        if (record.meta?.rev !== undefined) throw new Error('ENOSPC: no space left on device')
+        records.set(record.id, { ...record })
+      },
+      ack: () => {},
+      discard: (id) => {
+        records.delete(id)
+      },
+      loadUndelivered: () => [...records.values()],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [...records.values()], okIds: [], corruptLines: 0 }),
+      markOk: () => {},
+    }
+    return { store, records }
+  }
+
+  it('C01-3/C07-11：活态 edit 耐久覆盖写失败 → 内核条目不替换 + 回执 persist-failed（不回成功）', async () => {
+    const { store } = revBrokenStore()
+    const h = makeHarness({ outboxStore: store })
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-w3000001-0000-4000-8000-000000000001'
+    h.registry.submit('s1', { content: '旧正文', clientUuid: id })
+    await h.flush()
+
+    const outcome = await h.registry.edit('s1', id, { content: '新正文' })
+    expect(outcome).toEqual({ edited: false, reason: 'persist-failed' })
+    // 内核条目未替换（D8 先持久后受理）：内存仍是旧文，持有释放后出站旧文（与新文无关）
+    expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'queued' }])
+    expect(h.registry.entries('s1')?.active[0]?.payload).toMatchObject({ kind: 'text', content: expect.stringContaining('旧正文') })
+    expect(h.registry.entries('s1')?.active[0]?.payload).toMatchObject({ kind: 'text', content: expect.not.stringContaining('新正文') })
+  })
+
+  it('C07-13：重启形态（记录在盘、内核无条目）edit 磁盘覆盖写失败 → 回执 persist-failed（不折叠 not-found）', async () => {
+    const seed: DeliveryStoreRecord = {
+      id: 'u-w3000002-0000-4000-8000-000000000002',
+      lane: 'direct',
+      payload: { kind: 'text', content: '磁盘旧正文' },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const { store } = revBrokenStore(seed)
+    // 不 reconcile（重放会把在盘记录重投入内核，破坏重启形态）：仅建 runtime，内核零条目
+    const h = makeHarness({ outboxStore: store })
+    h.registry.getOrCreateDelivery('s1')
+
+    const outcome = await h.registry.editQueued('s1', seed.id, '新正文')
+    expect(outcome).toEqual({ edited: false, reason: 'persist-failed' })
+  })
+
+  it('C05-4：pending 撤销遇写盘失败 → 回执 persist-failed；出站抑制登记，持有释放后撤销目标不照投', async () => {
+    const h = makeHarness({ ackBroken: true })
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-w3000003-0000-4000-8000-000000000003'
+    h.registry.submit('s1', { content: '波3要撤销的正文', clientUuid: id })
+    await h.flush()
+
+    const outcome = await h.registry.revokeQueued('s1', id)
+    expect(outcome).toEqual({ revoked: false, reason: 'persist-failed' })
+    expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
+    expect(h.published.filter((m) => m.type === 'message.error')).toHaveLength(0) // 撤销回执承载失败，无自相矛盾错误气泡
+
+    // 持有释放边沿：被 parked failed 的撤销目标不得照投（出站抑制 consume-once）
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await h.flush()
+    expect(h.promptCalls.filter(([text]) => text.includes('波3要撤销的正文'))).toHaveLength(0)
+  })
+
+  it('C05-2：corruptLines>0 且隔离不可用（无文件元数据替身）→ 保守上报不重投（D4 降级门保留）', async () => {
+    const record: DeliveryStoreRecord = {
+      id: 'u-w3000004-0000-4000-8000-000000000004',
+      lane: 'direct',
+      payload: { kind: 'text', content: '完好承诺' },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const corruptStore: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 1 }),
+      markOk: () => {},
+    }
+    const h = makeHarness({ outboxStore: corruptStore })
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+    const err = h.published.find((m) => m.type === 'message.error')
+    expect(err).toBeDefined()
   })
 })

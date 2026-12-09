@@ -207,7 +207,7 @@ async function deliverNew(sid: string, segments: Segment[], comp: NonNullable<ty
 }
 
 /** edit 回执 reason → 错误条文案 key（四值分型，Q3；undefined = 契约违规按 unconfirmed 口径兜底）。 */
-function editReplyNoticeKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | undefined): string {
+function editReplyNoticeKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' | undefined): string {
   switch (reason) {
     case 'delivered':
       return 'mobile.queueStrip.editDelivered'

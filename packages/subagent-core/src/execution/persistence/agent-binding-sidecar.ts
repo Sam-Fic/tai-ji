@@ -22,7 +22,7 @@
 //   - 失败不反噬主链：角色标记是推导辅助事实，不是投递/生命周期事实——写失败
 //     debug 留痕，不抛错。
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
@@ -74,6 +74,24 @@ export function writeSubagentRoleBinding(record: RecordExecutionState, parentSes
       version: 1 as const,
     });
     if (existsSync(sidecarPath)) {
+      // [C05-3 2b] 非常规文件（FIFO/socket/device）前置 lstat：不打开不挂起（readFileSync
+      // 打开 FIFO 会永久阻塞且 record transition 同步链上无墙钟可依，ADR-0190）——按
+      // 「本跳过、后续 transition 重试」同态 fail-visible 降级（warn 含形态与恢复动作），
+      // 不读取、不覆盖、不反噬主链。
+      let sidecarRegular = false
+      try {
+        sidecarRegular = lstatSync(sidecarPath).isFile()
+      } catch {
+        sidecarRegular = false
+      }
+      if (!sidecarRegular) {
+        logger.debug("[subagents] agent binding sidecar path is not a regular file — skipped (no open, no hang)", {
+          id: record.id,
+          sidecarPath,
+          detail: "恢复动作：移除或替换该非常规文件后由后续 transition 重试写入",
+        });
+        return false;
+      }
       // 幂等 + 不越权：一致零写入；不一致不覆盖（另一写者已介入）。
       const existing = readFileSync(sidecarPath, "utf8").trim();
       if (existing === payload) return true;

@@ -21,7 +21,7 @@
  *   UDS-T10 重放单飞：并发触发两次 replayDeliveries(同一 target) → 总补投 = 缺失条数（不翻倍）
  *   UDS-T11 补投终止条件：append 持续失败，同进程连续触发 3 次 → 只补 1 次；重启后再补 1 次
  *   UDS-D3  Claim 注入时机：排队期间触发无关 settle 不兑现 armed；执行派发（prompt 受理）后才 injected
- *   UDS-D4  投递记录损坏：承诺行旁插乱码 → corruptLines > 0 → 上报不重投（不静默）
+ *   UDS-D4  投递记录损坏：承诺行旁插乱码 → corruptLines > 0 → 隔离归档（.corrupt）+ 完好部分照常重放（D4 v2，不静默不永久停摆；隔离不可用 → 保守上报不重投）
  *   UDS-D6  失败日志脱敏：失败一次 → 日志含 id + len + 前 32 字，不含正文全文
  *   UDS-D8  persist 失败不产生假受理：persist 抛错 → 受理被拒（无队列行、无假「已受理」）
  *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
@@ -519,27 +519,52 @@ async function udsD3() {
   assertEqual(ledger.getClaim('p1', NID_B).state, 'injected', '派发后才 injected')
 }
 
-/** UDS-D4：投递记录损坏（corruptLines>0）→ 上报不重投。 */
+/** UDS-D4：投递记录损坏（corruptLines>0）→ 隔离归档（D4 v2）+ 完好部分重放；隔离不可用 → 保守上报不重投。 */
 async function udsD4() {
-  const writer = makeStore('d4')
-  writer.persist(textRecord(uid(0xd4), '损坏文件里的承诺'))
-  writer.ack(uid(0xd4))
-  // 承诺行之后插乱码（投递记录文件自身损坏）——必须在**新实例首读**之前落盘
-  // （磁盘 store 是懒加载一次后内存维护，已加载实例不会重读文件）
-  appendFileSync(recordsFile('d4'), '{"t":"record","r":{broken\n')
-  const store = makeStore('d4')
-  const h = makeHarness({ store })
-  h.registry.getOrCreateDelivery('s1')
+  // D4 v2 主形态：坏行隔离归档 <file>.corrupt，完好承诺照常补投（不再永久停摆——旧语义
+  // 「上报不重投」使损坏行之后新受理的承诺跨重启永不补投，C02-1/C05-1）。
+  {
+    const writer = makeStore('d4')
+    const promiseId = uid(0xd4)
+    writer.persist(textRecord(promiseId, '损坏文件里的完好承诺'))
+    // 完好承诺行之后插乱码（投递记录文件自身损坏）——必须在**新实例首读**之前落盘
+    // （磁盘 store 是懒加载一次后内存维护，已加载实例不会重读文件）
+    appendFileSync(recordsFile('d4'), '{"t":"record","r":{broken\n')
+    const store = makeStore('d4')
+    const h = makeHarness({ store })
+    h.registry.getOrCreateDelivery('s1')
 
-  const all = store.loadAll()
-  assert(all.corruptLines > 0, `corruptLines 应 > 0，实际 ${all.corruptLines}`)
+    const all = store.loadAll()
+    assert(all.corruptLines > 0, `corruptLines 应 > 0，实际 ${all.corruptLines}`)
+    assert(all.records.some((r) => r.id === promiseId), '完好承诺仍在册（隔离不删完好行）')
+    assert(existsSync(`${recordsFile('d4')}.corrupt`), '损坏行已归档到 <file>.corrupt（隔离可见，取证入口）')
 
-  await attach(h)
-  assertEqual(h.promptCalls.length, 0, '投递记录损坏 → 不重投（防双投）')
-  const err = h.published.find((m) => m.type === 'message.error')
-  assert(err !== undefined, '损坏必须上报（不静默）')
-  assert(err.payload.message.includes('投递记录文件损坏'), '上报损坏原因')
-  assert(err.payload.message.includes('恢复动作'), '上报恢复动作')
+    await attach(h)
+    assertEqual(h.promptCalls.length, 1, '完好部分照常重放（隔离后不再永久停摆）')
+    // 故障可见：隔离动作经运行日志上报（fail-visible），不静默吞
+  }
+  // 降级形态：无文件元数据的替身 store（隔离不可用）→ 维持保守上报不重投
+  {
+    const promiseId = uid(0xd41)
+    const corruptStore = {
+      persist() {},
+      ack() {},
+      discard() {},
+      loadUndelivered: () => [],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [], okIds: [], corruptLines: 2 }),
+      markOk() {},
+    }
+    const h = makeHarness({ store: corruptStore })
+    h.registry.getOrCreateDelivery('s1')
+    await attach(h)
+    assertEqual(h.promptCalls.length, 0, '隔离不可用 → 不重投（保守门保留）')
+    const err = h.published.find((m) => m.type === 'message.error')
+    assert(err !== undefined, '隔离不可用时损坏必须上报（不静默）')
+    assert(err.payload.message.includes('投递记录文件损坏'), '上报损坏原因')
+    assert(err.payload.message.includes('恢复动作'), '上报恢复动作')
+  }
 }
 
 /** UDS-D6：失败日志脱敏——含 id + 长度 + 前 32 字，不含正文全文。 */

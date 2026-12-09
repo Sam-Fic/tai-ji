@@ -107,6 +107,14 @@ export interface DiskDeliveryStoreDeps { // oe-exempt:20261017:framework:磁盘 
 /** 磁盘投递记录 store：DeliveryStore 契约 + segments 补记扩展（registry 撤销回填通道）。 */
 export interface DiskDeliveryStore extends DeliveryStore { // oe-exempt:20261017:framework:DeliveryStore 端口的文本投递路径磁盘实现契约
   /**
+   * 隔离装配元数据（[C02-1] 只读暴露，非隔离逻辑）：记录文件路径 + 注入 fs——
+   * corruptLines 隔离（侧文件归档 + 尾部半行终结）的实现在 corrupt-quarantine.ts
+   * （内核包内、读侧消费方装配点应用），store 不实现隔离；本字段只把 store 已知的
+   * (file, fs) 交给装配点（withCorruptLineQuarantine）。内存替身 / 无文件 store
+   * 不携带本字段 → 隔离不可用 → 重放 D4 分支走保守上报降级路径。
+   */
+  readonly recordFileInfo: { file: string; fs: DiskStoreFs }
+  /**
    * segments 快照补记（实现侧扩展，**非 DeliveryStore 端口成员**——内核不感知）：
    * 把提交侧 attachSegments 登记的原始快照追加为 meta 行，随记录跨重启存活；
    * 重放侧经 loadAll 的 record.meta.segments 取回。同 id 多次补记按行序
@@ -190,6 +198,36 @@ export class DiskStoreReadError extends Error {
   }
 }
 
+/**
+ * 行形校验（[C05-2] 已知行型的字段形状门；坏形行归入 corrupt 隔离通道，不再穿透折叠层）。
+ * 返回 undefined = 形状合法（或词表外未知行型：前向兼容静默跳过——版本演进只加行型，
+ * 新版本文件不能锁死旧版重放，不计损坏）；返回字符串 = 损坏原因（replayFile 的
+ * corruptLines 计数与 corrupt-quarantine 的归档分类共用同一判定，双口不分叉）。
+ * 形状门消除的两类穿透：① `{"t":"record"}` 缺 r / r 无 id → applyLine 读 r.id 抛
+ * TypeError（构造期炸内核装配）；② `{"t":"settled"}` 缺 id → terminalIds.add(undefined)
+ * 幽灵终局（hasTerminal(undefined) 恒真）。
+ */
+export function outboxLineShapeError(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return 'line is not an object'
+  const t = (value as { t?: unknown }).t
+  if (typeof t !== 'string') return 'line missing discriminator t'
+  if (t !== 'record' && t !== 'settled' && t !== 'ack' && t !== 'discard' && t !== 'meta' && t !== 'ok') {
+    return undefined // 未知行型：前向兼容静默跳过（不计损坏）
+  }
+  if (t === 'record') {
+    const r = (value as { r?: unknown }).r
+    if (typeof r !== 'object' || r === null) return 'record row missing r'
+    const rid = (r as { id?: unknown }).id
+    if (typeof rid !== 'string' || rid === '') return 'record row missing r.id'
+    const payload = (r as { payload?: unknown }).payload
+    if (typeof payload !== 'object' || payload === null) return 'record row missing r.payload'
+    return undefined
+  }
+  const id = (value as { id?: unknown }).id
+  if (typeof id !== 'string' || id === '') return `${t} row missing id`
+  return undefined
+}
+
 export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDeliveryStore {
   const { fs, dir, file, legacyFile } = deps
   const log = deps.log ?? ((message: string, err?: unknown): void => { console.warn(message, err ?? '') })
@@ -258,14 +296,18 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
         line = JSON.parse(trimmed) as OutboxLine
       } catch {
         // 损坏行（含崩溃写入的中途半行）跳过不炸启动——最坏多投一次，必达优先；
-        // corruptLines 计数经 loadAll 暴露（D4：corruptLines>0 且已发回执 → 上报不重投）
+        // corruptLines 计数经 loadAll 暴露（D4 v2：隔离归档 + 完好部分重放，见
+        // corrupt-quarantine.ts；隔离不可用时重放 D4 分支保守上报不重投）
         corruptLines += 1
         log(`[disk-delivery-store] corrupted line skipped, file=${path}, line=${lineNumber}`)
         continue
       }
-      if (!line || typeof line !== 'object' || typeof (line as { t?: unknown }).t !== 'string') {
+      // [C05-2] 形状门：已知行型字段形状不符（缺 r / 缺 id 等）同归 corrupt 通道——
+      // 不再穿透折叠层（此前会炸构造期或产出 id=undefined 幽灵记录/终局）。
+      const shapeError = outboxLineShapeError(line)
+      if (shapeError !== undefined) {
         corruptLines += 1
-        log(`[disk-delivery-store] malformed line skipped, file=${path}, line=${lineNumber}`)
+        log(`[disk-delivery-store] malformed line skipped (${shapeError}), file=${path}, line=${lineNumber}`)
         continue
       }
       applyLine(line)
@@ -340,7 +382,15 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     },
     markOk(id: string): void {
       ensureLoaded()
-      appendLine({ t: 'ok', id, at: Date.now() })
+      // [C05-4③] ok 行 = 可丢加速索引（本文件头部注「丢失可重扫重建」）：写失败不上抛
+      // （消费方 replayOneRecord 既有「markOk failed (non-fatal, rescannable)」非致命口径
+      // 下沉到唯一写点）——索引缺失由重放重扫天然补偿，不属承诺写（persist/ack/discard
+      // 保持抛错语义不变）。
+      try {
+        appendLine({ t: 'ok', id, at: Date.now() })
+      } catch (err) {
+        log(`[disk-delivery-store] ok index write failed (dispensable index, rescan compensates), file=${file}, id=${id}`, err)
+      }
       applyLine({ t: 'ok', id, at: 0 })
     },
     attachSegments(id: string, segments: readonly unknown[]): void {
@@ -348,5 +398,6 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
       appendLine({ t: 'meta', id, segments: [...segments] })
       applyLine({ t: 'meta', id, segments: [...segments] })
     },
+    recordFileInfo: { file, fs },
   }
 }
