@@ -109,6 +109,8 @@ pi 子进程事件 → infra/pi/event-adapter(翻译) → ServerMessage(WS)
 | 投递条目（delivery 内核） | `queued → in-flight → delivered/failed/cancelled`（每条目记 lane：direct/steer/queued）；delivered/cancelled 转判重 tombstone（轻量元数据，runtime 存活期）；受理 ≠ 送达两阶段，failed 可重试/撤销 | [ADR-0074](adr/decisions.md)（投递所有权内核） |
 | Workflow run 生命周期 | 4 态 `created → running → settling → terminal`（lifecycle，dispatched 并入 running）+ `interrupted` 暂停态（崩溃收编 / terminate 被动失联进入，resume 流回 running——非终局）× outcome 五值 `done/failed/cancelled/time_limited/partially_succeeded`（仅 terminal 态产生、与 lifecycle 正交；interrupted 入 lifecycle 非 outcome；五值含 partially_succeeded——run 终局吸收成员交付、run 级终局优先于成员集合派生，[ADR-0159](adr/decisions.md)，口径对齐 CONTEXT.md），`RUN_MACHINE` 机器声明裁决（`@zhushanwen/state-machine`，[ADR-0152](adr/decisions.md)）、表外 fail-fast；record 事件流（`<runId>.record.jsonl`）为唯一事实源，主 session 每实体只写注册/终态两条 v2 条目（[ADR-0094](adr/decisions.md)、[ADR-0080](adr/decisions.md)、[ADR-0082](adr/decisions.md)） | `subagent-core/src/orchestration/run-events.ts`（[subagents/architecture.md](extensions/subagents/architecture.md) §4） |
 
+**`close` 与 `archive` 语义不可互换**：`close` = 资源收尾（子代理 record 终态写点回收 worktree、释放写权，record 归已结束桶、消息仍可续聊，[ADR-0067](adr/decisions.md)）；`archive` = 物理搬移（session 主文件与旁挂、附件目录搬入归档目录并压缩，可恢复原位，[ADR-0153](adr/decisions.md)）。前者是会话生命周期动作，后者是存储层位置变更。
+
 ## 共享类型（shared）
 
 `packages/shared/` 是独立 npm package，三上下文共享。
