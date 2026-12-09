@@ -1697,6 +1697,8 @@ function makeOkStore(seed: DeliveryStoreRecord): DeliveryStore & { okIds: Set<st
 describe('C04-1 回归：裸标记判送达须伴随完整出站文本（归属校验，live + replay 同判据）', () => {
   it('live：user 帧只含排队承诺的裸标记字面量 → 不判送达；持有释放后真实正文照常出站', async () => {
     const h = makeHarness()
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored') // 先附着（事件流订阅就绪——与生产 attach 时序同构）
     applySessionOccupancyTransition(h.view, null, 'compacting-start')
     const id = 'u-c0400001-0000-4000-8000-000000000001'
     h.registry.submit('s1', { content: '真实正文（应被投递）', clientUuid: id })
