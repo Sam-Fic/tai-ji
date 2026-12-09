@@ -109,7 +109,7 @@
         "packages/renderer/src/__tests__/settings/mcp-section.test.ts",
         "packages/renderer/src/__tests__/settings/pi-presets-page.test.ts",
         "packages/renderer/src/__tests__/settings/provider-edit-body-phase-b.test.ts",
-        "packages/renderer/src/__tests__/settings/remote-access-page.test.ts",
+        "packages/renderer/src/__tests__/settings/remote-connection-page.test.ts",
         "packages/renderer/src/__tests__/settings/settings-page-bundle.test.ts",
         "packages/renderer/src/__tests__/settings/settings-transport-sections.test.ts",
         "packages/renderer/src/__tests__/settings/system-page-update.test.ts",

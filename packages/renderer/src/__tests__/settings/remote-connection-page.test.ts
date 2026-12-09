@@ -1,5 +1,5 @@
 /**
- * RemoteAccessPage · 远程访问设置页测试。
+ * RemoteConnectionPage · 远程连接合并页测试（desktop-remote-connect M2 页面壳）。
  *
  * 覆盖（design remote-use-mobile §3.1 成功路径 1-2 步 + U1.5 验收）：
  *  - 关态渲染：开关 unchecked + 连接入口区不渲染
@@ -16,15 +16,25 @@
  *  - vi.mock('qrcode') 固定 toDataURL 返回（二维码生成是外部纯函数，断言 img src 转发）
  *  - useToast 用真实单例（toasts.value 断言，与 settings-modal-smoke 同形态）
  *
- * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=settings npx vitest run src/__tests__/settings/remote-access-page.test.ts（本文件登记在 domain-map.json settings 域，默认档被排除）
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=settings npx vitest run src/__tests__/settings/remote-connection-page.test.ts（本文件登记在 domain-map.json settings 域，默认档被排除）
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 
 const ipcMocks = vi.hoisted(() => ({
   getRemoteAccessInfo: vi.fn(),
   rotateRemoteAccessToken: vi.fn(),
   setRemoteAccessEnabled: vi.fn(),
+  // 合并页同时挂载 ClientSection（useRemoteLink 消费 rl:* 通道）——no-op 桩
+  rlGetStatus: vi.fn(),
+  rlOnStatusUpdated: vi.fn(),
+  rlConnect: vi.fn(),
+  rlDisconnect: vi.fn(),
+  rlRestartRuntime: vi.fn(),
+  rlHostsList: vi.fn(),
+  rlHostsSave: vi.fn(),
+  rlHostsRemove: vi.fn(),
 }))
 
 vi.mock('@/lib/ipc', () => ipcMocks)
@@ -35,10 +45,10 @@ const qrMocks = vi.hoisted(() => ({
 
 vi.mock('qrcode', () => ({ default: qrMocks }))
 
-import RemoteAccessPage from '@/components/settings/remote-access/RemoteAccessPage.vue'
+import RemoteConnectionPage from '@/components/settings/remote-connection/RemoteConnectionPage.vue'
 import { useToast } from '@/composables/useToast'
 import { pickRekaOption } from '../helpers/reka-select-harness'
-import type { RemoteAccessInfo, RemoteAccessToggleResult } from '@taiji/shared'
+import type { RemoteAccessInfo } from '@taiji/shared'
 
 function makeInfo(overrides: Partial<RemoteAccessInfo> = {}): RemoteAccessInfo {
   return { enabled: false, token: '', createdAt: '2026-09-19T00:00:00Z', urls: [], mobileDistReady: true, ...overrides }
@@ -57,9 +67,15 @@ const FAKE_QR = 'data:image/png;base64,FAKEQR'
 let wrapper: ReturnType<typeof mount> | null = null
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   ipcMocks.getRemoteAccessInfo.mockReset()
   ipcMocks.rotateRemoteAccessToken.mockReset()
   ipcMocks.setRemoteAccessEnabled.mockReset()
+  ipcMocks.rlGetStatus.mockReset()
+  ipcMocks.rlOnStatusUpdated.mockReset()
+  ipcMocks.rlHostsList.mockReset()
+  ipcMocks.rlHostsList.mockResolvedValue([])
+  ipcMocks.rlGetStatus.mockResolvedValue({ phase: 'idle' })
   qrMocks.toDataURL.mockReset()
   qrMocks.toDataURL.mockResolvedValue(FAKE_QR)
   useToast().toasts.value = []
@@ -75,22 +91,29 @@ afterEach(() => {
   wrapper = null
 })
 
-describe('RemoteAccessPage 关态渲染', () => {
-  it('enabled=false：开关 unchecked，连接入口区与 Tailscale 指引不渲染', async () => {
+describe('RemoteConnectionPage 关态渲染（T2 页面壳）', () => {
+  it('enabled=false：开关 unchecked，入口区不渲染（无地址 / 连接串 / 手机行）；两卡标题与页尾警示在场', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo())
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('unchecked')
+    // T2：关态卡 1 只有标题一行——入口区（地址下拉 / 链接 / 二维码）整体不渲染
     expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="remote-access-tailscale-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-url"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-qr"]').exists()).toBe(false)
+    // 页面壳：两卡标题 + 页尾警示行（T1 结构断言面）
+    expect(wrapper.find('[data-testid="server-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="client-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="remote-connection-footer"]').exists()).toBe(true)
   })
 })
 
-describe('RemoteAccessPage 开态渲染', () => {
+describe('RemoteConnectionPage 开态渲染', () => {
   it('enabled=true：链接含 ?token=、二维码 img src 为 qrcode toDataURL 产物', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(ENABLED_INFO)
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('checked')
@@ -106,8 +129,6 @@ describe('RemoteAccessPage 开态渲染', () => {
       `http://192.168.1.5:3210/?token=${'a'.repeat(64)}`,
       expect.anything(),
     )
-    // 警告文案区渲染（design 指定文案 key）
-    expect(wrapper.find('[data-testid="remote-access-warning"]').exists()).toBe(true)
     // 选中局域网候选（kind=lan）→ Tailscale 使用前提提示不渲染
     expect(wrapper.find('[data-testid="remote-access-tailscale-selected-hint"]').exists()).toBe(false)
     // 产物就绪（mobileDistReady=true）→ E5 警告条不渲染
@@ -116,7 +137,7 @@ describe('RemoteAccessPage 开态渲染', () => {
 
   it('urls 为空（runtime 未运行）：渲染空态说明，不渲染链接与二维码', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo({ enabled: true }))
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-no-urls"]').exists()).toBe(true)
@@ -125,7 +146,7 @@ describe('RemoteAccessPage 开态渲染', () => {
 
   it('E5 显形（AM1）：enabled 但 mobileDistReady=false → 渲染 role=alert 警告条（dev 文案指向恢复命令）', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo({ enabled: true, mobileDistReady: false }))
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     const alert = wrapper.find('[data-testid="remote-access-dist-missing"]')
@@ -147,7 +168,7 @@ describe('RemoteAccessPage 开态渲染', () => {
         ],
       }),
     )
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(true)
@@ -171,7 +192,7 @@ describe('RemoteAccessPage 开态渲染', () => {
         ],
       }),
     )
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     // 起点：默认选中数组首项（Tailscale）
@@ -203,7 +224,7 @@ describe('RemoteAccessPage 开态渲染', () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(
       makeInfo({ enabled: true, token: 'b'.repeat(64), urls: [{ url: 'http://100.82.44.102:3210', kind: 'tailscale' }] }),
     )
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(false)
@@ -212,59 +233,50 @@ describe('RemoteAccessPage 开态渲染', () => {
   })
 })
 
-describe('RemoteAccessPage 开关切换确认流', () => {
-  it('点击开关先弹「重启 runtime 生效」确认，不直调 IPC；确认后调 setRemoteAccessEnabled(true) 并刷新连接信息', async () => {
+describe('RemoteConnectionPage 开关直切流（M2：免重启免确认）', () => {
+  it('点击开关直调 setRemoteAccessEnabled(true)（无确认弹窗），返回值刷新连接信息', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo())
-    const toggleResult: RemoteAccessToggleResult = { ...ENABLED_INFO, restarted: true }
-    ipcMocks.setRemoteAccessEnabled.mockResolvedValue(toggleResult)
-    wrapper = mount(RemoteAccessPage)
+    ipcMocks.setRemoteAccessEnabled.mockResolvedValue({ ...ENABLED_INFO })
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     await wrapper.find('[data-testid="remote-access-switch"]').trigger('click')
     await flushPromises()
 
-    // 确认对话框出现（确认文案含「重启 runtime 生效」），IPC 未被调
-    expect(document.body.textContent).toContain('重启 runtime 生效')
-    expect(ipcMocks.setRemoteAccessEnabled).not.toHaveBeenCalled()
-
-    // 确认按钮（ConfirmDialog 内非 ghost 的确认 Button，默认文案「确认」）
-    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === '确认')
-    expect(confirmBtn).toBeTruthy()
-    confirmBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await flushPromises()
-
+    // 无确认弹窗（§2.2：开关即时生效）——直调 IPC
     expect(ipcMocks.setRemoteAccessEnabled).toHaveBeenCalledWith(true)
     // 返回值刷新连接信息：入口区以开态渲染，链接含 token
     expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(`http://192.168.1.5:3210/?token=${'a'.repeat(64)}`)
     // 开关态随返回值更新
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('checked')
+    // 关态独有占位消失
+    expect(document.body.textContent).not.toContain('重启 runtime 生效')
   })
 
-  it('取消确认：不调 IPC，开关保持关态', async () => {
+  it('开关失败（IPC reject，main 已回写关态）：错误 toast 显形，开关保持关态', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo())
-    wrapper = mount(RemoteAccessPage)
+    ipcMocks.setRemoteAccessEnabled.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     await wrapper.find('[data-testid="remote-access-switch"]').trigger('click')
     await flushPromises()
 
-    const cancelBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === '取消')
-    expect(cancelBtn).toBeTruthy()
-    cancelBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await flushPromises()
-
-    expect(ipcMocks.setRemoteAccessEnabled).not.toHaveBeenCalled()
+    // info 未更新 → 开关回弹关态；错误经 toast 显形（useToast 真实单例）
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('unchecked')
+    expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(false)
+    const { toasts } = useToast()
+    expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('换绑回执超时'))).toBe(true)
   })
 })
 
-describe('RemoteAccessPage 轮换流', () => {
+describe('RemoteConnectionPage 轮换流', () => {
   it('点轮换按钮：rotateRemoteAccessToken 被调、链接以新 token 重渲染、info toast 反馈', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(ENABLED_INFO)
     const rotated: RemoteAccessInfo = { ...ENABLED_INFO, token: 'c'.repeat(64) }
     ipcMocks.rotateRemoteAccessToken.mockResolvedValue(rotated)
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     await wrapper.find('[data-testid="remote-access-rotate"]').trigger('click')
@@ -289,7 +301,7 @@ describe('RemoteAccessPage 轮换流', () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(ENABLED_INFO)
     const rotated: RemoteAccessInfo = { ...ENABLED_INFO, token: 'c'.repeat(64) }
     ipcMocks.rotateRemoteAccessToken.mockResolvedValue(rotated)
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     // 第一代仍在途时轮换 → fullUrl 变化触发第二代生成并落 QR-NEW
@@ -304,7 +316,7 @@ describe('RemoteAccessPage 轮换流', () => {
   })
 })
 
-describe('RemoteAccessPage QR 失败降级', () => {
+describe('RemoteConnectionPage QR 失败降级', () => {
   // code-harden 降级显形修复：toDataURL 失败不得只留空白块——占位块渲染提示文案（引导复制链接兜底），
   // 链接/复制通路不受 QR 失败影响
   it('toDataURL reject：占位块渲染失败提示文案，不渲染二维码 img，链接仍可用', async () => {
@@ -312,7 +324,7 @@ describe('RemoteAccessPage QR 失败降级', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(ENABLED_INFO)
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-qr"]').exists()).toBe(false)
@@ -327,10 +339,10 @@ describe('RemoteAccessPage QR 失败降级', () => {
   })
 })
 
-describe('RemoteAccessPage 复制链接', () => {
+describe('RemoteConnectionPage 复制链接', () => {
   it('点复制按钮：clipboard.writeText 收到完整链接（含 token）', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(ENABLED_INFO)
-    wrapper = mount(RemoteAccessPage)
+    wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
     await wrapper.find('[data-testid="remote-access-copy"]').trigger('click')

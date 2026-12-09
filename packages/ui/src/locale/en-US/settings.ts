@@ -44,10 +44,7 @@ export default {
     appearanceDesc: 'Theme, colors and per-region font size',
     usage: 'Usage Statistics',
     usageDesc: 'View token usage and session statistics',
-    remoteAccess: 'Remote Access',
-    remoteAccessDesc: 'Access taiji from a mobile browser (LAN / Tailscale)',
-    remoteLink: 'Remote Hosts',
-    remoteLinkDesc: 'Connect to taiji on another machine and use its sessions',
+    remoteConnection: 'Remote Connection',
     // "New" badge for freshly added nav sections (kept short-term, removed with its milestone)
     newBadge: 'New',
     networkProxy: 'Network Proxy',
@@ -1527,32 +1524,27 @@ export default {
     // ── Isolate chip ──
     isolateClear: 'Clear isolation',
   },
-  // ── Remote access page (RemoteAccessPage) ──
-  remoteAccess: {
-    enableTitle: 'Remote Access',
-    enableDesc: 'Mobile browsers on the same network can connect to taiji here (runtime restarts when toggled)',
+  // ── Remote connection page (desktop-remote-connect M2: merged from the former
+  //    remoteAccess group — server card 1 + client card 2 composed in RemoteConnectionPage;
+  //    confirm-dialog / restart-toast / explainer-row keys removed per §2.2 and the E27
+  //    razor; the security + cross-network hints merge into the footer line) ──
+  remoteConnection: {
+    serverTitle: 'Allow other devices to connect to this machine',
+    clientTitle: 'Connect to other hosts',
+    footerWarning: 'Holding the token equals full control of the other taiji — do not share it. Off-network, replace the address with your Tailscale 100.x address.',
     enableLabel: 'Enable remote access',
-    enableConfirmTitle: 'Runtime restart required',
-    enableConfirmDescOn: 'Enabling restarts the runtime in LAN mode; desktop connections will briefly drop.',
-    enableConfirmDescOff: 'Disabling restarts the runtime back to loopback-only; mobile connections will drop.',
-    toggleRestarted: 'Runtime restarted. Remote access settings are now in effect.',
-    toggleSavedOnly: 'Saved (runtime not running; takes effect on next start).',
-    entryTitle: 'Connection',
-    entryDesc: 'With your phone on the same network, scan the code or open the link to connect.',
-    warning: 'Anyone on the same network holding this link can fully control your taiji (including command execution).',
-    qrAlt: 'Connection QR code',
-    qrFailed: 'QR code failed to generate — use the link above instead.',
-    copyLink: 'Copy link',
-    copied: 'Copied',
+    rotate: 'Rotate token',
+    rotated: 'Rotated. Old links are now invalid; connected devices must scan again.',
     noUrls: 'No LAN address available yet (runtime not running or still restarting). Reopen this panel to refresh.',
     addressLabel: 'Address',
     tailscaleSuffix: ' (Tailscale)',
     tailscaleSelectedHint: 'The selected address goes through Tailscale: the phone must have Tailscale installed and signed in with the same account. On the same network, switch to the LAN address instead.',
-    rotate: 'Rotate token',
-    rotated: 'Token rotated. The old link is now invalid; connected devices must scan again.',
-    firewallHint: 'macOS may show a firewall prompt the first time you enable this. Choose "Allow" (one-time, remembered afterwards).',
-    tailscaleTitle: 'Cross-network access (Tailscale)',
-    tailscaleHint: 'Off the same network: install Tailscale on both the host and the phone, sign in with the same account, then replace the LAN address in the link with the Tailscale 100.x address.',
+    qrAlt: 'Connection QR code',
+    qrFailed: 'QR code failed to generate — use the link above instead.',
+    copyLink: 'Copy link',
+    copied: 'Copied',
+    // One of the two §2.2 keepers: the hint under the connection string (replaces entryDesc)
+    entryHint: 'On another computer: Settings → Remote Connection → paste',
     // vue-i18n literal escape: {'@'} outputs @ (a bare @ triggers INVALID_LINKED_FORMAT compile crash)
     distMissingDev: 'Mobile shell build is missing; the mobile page will be unavailable. To restore: run pnpm --filter {\'@\'}taiji/mobile-renderer build and restart the app.',
     distMissingProd: 'The installed package is missing the mobile shell build; the mobile page is unavailable. Please reinstall the latest version.',
@@ -1561,10 +1553,6 @@ export default {
   //    RemoteLinkDialog / RemoteLinkStatusBar / RemoteHostGroup, desktop-remote-connect M1) ──
   remoteLink: {
     page: {
-      title: 'Remote Hosts',
-      desc: 'Connect to taiji running on another machine and use its sessions from this device.',
-      hostsTitle: 'Hosts',
-      hostsDesc: 'Saved remote taiji hosts. Click connect to enter that machine\'s session list.',
       hostsEmpty: 'No saved hosts yet. Copy the connection string from the server taiji\'s startup console output and paste it below.',
       connect: 'Connect',
       edit: 'Edit',
@@ -1584,8 +1572,6 @@ export default {
       pasteLabel: 'Connection string',
       pastePlaceholder: 'taiji-connect://192.168.1.20:8718/…',
       pasteErrorInvalid: 'The connection string is malformed. Copy the full string from the server taiji\'s startup console output and try again.',
-      securityTitle: 'Security',
-      securityHint: 'A remote host\'s token grants full control of taiji on that machine (including command execution). Use only on trusted networks; disconnect or remove the host when not in use, and rotate the token on the server if a credential leaks.',
       hostPlaceholder: 'Host address, e.g. 192.168.1.20',
       portLabel: 'Port',
       portPlaceholder: 'Port',

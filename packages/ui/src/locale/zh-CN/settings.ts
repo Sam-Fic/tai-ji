@@ -44,10 +44,7 @@ export default {
     appearanceDesc: '主题、配色与分区字号偏好',
     usage: '用量统计',
     usageDesc: '查看 Token 用量与会话统计',
-    remoteAccess: '远程访问',
-    remoteAccessDesc: '从手机浏览器访问 taiji（局域网 / Tailscale）',
-    remoteLink: '远程主机',
-    remoteLinkDesc: '连接其他机器上的 taiji，跨设备使用会话',
+    remoteConnection: '远程连接',
     // 新分区「新增」小标（nav 徽标，新分区上线短期保留，随里程碑清退）
     newBadge: '新增',
     networkProxy: '网络代理',
@@ -1533,31 +1530,26 @@ export default {
     isolateClear: '清除单看',
   },
   // ── 远程访问页（RemoteAccessPage）──
-  remoteAccess: {
-    enableTitle: '远程访问',
-    enableDesc: '同一局域网内的手机浏览器可经此连接 taiji（切换开关时重启 runtime 生效）',
+  // ── 远程连接页（desktop-remote-connect M2：原 remoteAccess 组合并收口——服务端卡 1
+  //    + 客户端卡 2 在 RemoteConnectionPage 组合；确认弹窗/重启 toast/说明行类键随 §2.2
+  //    精简原则与 E27 剃刀删除；安全警示与跨网提示合成页尾 footerWarning）──
+  remoteConnection: {
+    serverTitle: '允许其他设备连接本机',
+    clientTitle: '连接其他主机',
+    footerWarning: '持令牌等于完全控制对方 taiji，不要外传。跨网络时把地址换成 Tailscale 的 100.x。',
     enableLabel: '启用远程访问',
-    enableConfirmTitle: '重启 runtime 生效',
-    enableConfirmDescOn: '开启后 runtime 将以局域网模式重启，桌面连接会短暂中断。',
-    enableConfirmDescOff: '关闭后 runtime 将回到仅本机监听并重启，手机端连接将断开。',
-    toggleRestarted: 'runtime 已重启，远程访问设置已生效。',
-    toggleSavedOnly: '已保存（runtime 未运行，将在下次启动时生效）。',
-    entryTitle: '连接入口',
-    entryDesc: '手机与电脑在同一网络时，扫码或打开链接即可访问。',
-    warning: '同一网络内持有此链接的人可完全控制你的 taiji（含命令执行）。',
+    rotate: '轮换令牌',
+    rotated: '已轮换，旧链接即刻失效；已连接设备需重新扫码。',
+    noUrls: '暂无局域网地址（runtime 未运行或仍在重启），稍后重开本面板刷新。',
+    addressLabel: '地址',
+    tailscaleSuffix: '（Tailscale）',
+    tailscaleSelectedHint: '当前展示的是 Tailscale 地址：手机需安装 Tailscale 并登录同一账号才能访问；同一网络下可切换为局域网地址。',
     qrAlt: '连接二维码',
     qrFailed: '二维码生成失败，可复制上方链接访问',
     copyLink: '复制链接',
     copied: '已复制',
-    noUrls: '暂无局域网地址（runtime 未运行或仍在重启），稍后重开本面板刷新。',
-    addressLabel: '访问地址',
-    tailscaleSuffix: '（Tailscale）',
-    tailscaleSelectedHint: '当前展示的是 Tailscale 地址：手机需安装 Tailscale 并登录同一账号才能访问；同一网络下可切换为局域网地址。',
-    rotate: '轮换 token',
-    rotated: '已轮换，旧链接即刻失效；已连接设备需重新扫码。',
-    firewallHint: '首次开启时 macOS 可能弹出防火墙授权提示，选择「允许」即可（授权一次，之后不再询问）。',
-    tailscaleTitle: '跨网络访问（Tailscale）',
-    tailscaleHint: '不在同一网络时可用 Tailscale 组网访问：主机与手机各安装 Tailscale 并登录同一账号，然后把链接中的局域网地址换成 Tailscale 分配的 100.x 地址。',
+    // §2.2 保留两句之一：连接串下的指引（原 entryDesc 说明行被此句取代）
+    entryHint: '另一台电脑：设置 → 远程连接 → 粘贴',
     // vue-i18n 字面转义：{'@'} 输出 @（裸 @ 会触发 INVALID_LINKED_FORMAT 编译崩溃）
     distMissingDev: '移动壳产物缺失，手机端页面将不可用。恢复：运行 pnpm --filter {\'@\'}taiji/mobile-renderer build 后重启应用',
     distMissingProd: '安装包缺少移动壳产物，手机端页面不可用，请重新安装最新版本',
@@ -1566,10 +1558,6 @@ export default {
   //    RemoteLinkStatusBar / RemoteHostGroup，desktop-remote-connect M1）──
   remoteLink: {
     page: {
-      title: '远程主机',
-      desc: '连接其他机器上的 taiji 并在这台设备上使用它的会话。',
-      hostsTitle: '主机',
-      hostsDesc: '已保存的远程 taiji 主机，点击连接即进入该机的会话列表。',
       hostsEmpty: '还没有保存的主机。从服务器 taiji 启动时的终端输出复制连接串，粘贴到下方添加。',
       connect: '连接',
       edit: '编辑',
@@ -1589,8 +1577,6 @@ export default {
       pasteLabel: '连接串',
       pastePlaceholder: 'taiji-connect://192.168.1.20:8718/…',
       pasteErrorInvalid: '连接串格式不正确。从服务器 taiji 启动时的终端输出完整复制连接串后重试。',
-      securityTitle: '安全说明',
-      securityHint: '远程主机的 token 等同该机器上 taiji 的完全控制权（含命令执行）。仅在可信网络使用；不用时断开连接或移除主机，凭据泄露时在服务器端轮换 token。',
       hostPlaceholder: '主机地址，例 192.168.1.20',
       portLabel: '端口',
       portPlaceholder: '端口',

@@ -32,6 +32,18 @@ vi.mock('@/lib/ipc', () => ({
   testProxy: vi.fn(async () => ({ success: true })),
   getDataDir: vi.fn(async () => undefined),
   chooseDirectory: vi.fn(async () => null),
+  // 远程连接合并页（M2）挂载 ServerSection：拉取降级空态即可（深链用例不消费其内容）
+  getRemoteAccessInfo: vi.fn(async () => ({ enabled: false, token: '', createdAt: '', urls: [], mobileDistReady: true })),
+  rotateRemoteAccessToken: vi.fn(async () => ({ enabled: false, token: '', createdAt: '', urls: [], mobileDistReady: true })),
+  setRemoteAccessEnabled: vi.fn(async () => ({ enabled: false, token: '', createdAt: '', urls: [], mobileDistReady: true })),
+  rlGetStatus: vi.fn(async () => ({ phase: 'idle' })),
+  rlOnStatusUpdated: vi.fn(() => () => {}),
+  rlConnect: vi.fn(async () => undefined),
+  rlDisconnect: vi.fn(async () => undefined),
+  rlRestartRuntime: vi.fn(async () => undefined),
+  rlHostsList: vi.fn(async () => []),
+  rlHostsSave: vi.fn(async () => undefined),
+  rlHostsRemove: vi.fn(async () => undefined),
 }))
 
 // '@/api' mock 工厂 import 必须先于组件 import 求值（vi.hoisted 同族坑，见 settings-modal-smoke.test.ts）
@@ -84,7 +96,7 @@ describe('设置页内置 20 项注册表派生（§6.1 设置页行）', () => 
     expect(keys).toEqual([
       'provider', 'model-route', 'skill', 'agent', 'extension', 'mcp', 'preset',
       'appearance', 'system-prompt', 'rename-session', 'tts', 'terminal',
-      'worktree', 'update', 'remote-access', 'remote-link', 'network-proxy', 'system', 'smart-context-compaction', 'usage',
+      'worktree', 'update', 'remote-access', 'network-proxy', 'system', 'smart-context-compaction', 'usage',
     ])
   })
 
@@ -184,7 +196,7 @@ describe('SettingsModal nav 渲染（观察者 + 使用者视角）', () => {
     const keys = [
       'provider', 'model-route', 'skill', 'agent', 'extension', 'mcp', 'preset',
       'appearance', 'system-prompt', 'rename-session', 'tts', 'terminal',
-      'worktree', 'update', 'remote-access', 'remote-link', 'network-proxy', 'system', 'smart-context-compaction', 'usage',
+      'worktree', 'update', 'remote-access', 'network-proxy', 'system', 'smart-context-compaction', 'usage',
     ]
     for (const key of keys) {
       expect(body.querySelector(`[data-testid="settings-nav-${key}"]`)).not.toBeNull()

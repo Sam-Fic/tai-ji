@@ -1,5 +1,5 @@
 /**
- * RemoteLinkPage（设置 · 远程主机页）单测（desktop-remote-connect M1 设置面）。
+ * ClientSection（远程连接 · 卡 2「连接其他主机」，M2 页面合并后原 RemoteLinkPage 降级）单测。
  *
  * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
  * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts + savable / 派发后粘贴框
@@ -7,7 +7,7 @@
  * 透传 rlHostsRemove。
  * GroupCard/ConfirmDialog 的 portal/teleport 断言统一走 body 查询。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/settings/remote-link/__tests__/RemoteLinkPage.test.ts
+ * 运行：cd packages/renderer && npx vitest run src/components/settings/remote-connection/__tests__/ClientSection.test.ts
  */
 import { createPinia, setActivePinia } from 'pinia'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -29,7 +29,7 @@ vi.mock('@/lib/ipc', () => ipc)
 const toastMocks = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), warning: vi.fn(), success: vi.fn() }))
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
 
-import RemoteLinkPage from '@/components/settings/remote-link/RemoteLinkPage.vue'
+import ClientSection from '@/components/settings/remote-connection/ClientSection.vue'
 import { useRemoteLink } from '@/composables/useRemoteLink'
 import zhCN from '@/i18n/locales/zh-CN'
 
@@ -84,7 +84,7 @@ afterEach(() => {
 })
 
 async function mountPage(): Promise<void> {
-  wrapper = mount(RemoteLinkPage, { attachTo: document.body })
+  wrapper = mount(ClientSection, { attachTo: document.body })
   await flushPromises()
 }
 

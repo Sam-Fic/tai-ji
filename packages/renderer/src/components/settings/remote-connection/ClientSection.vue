@@ -1,32 +1,55 @@
 <!--
-  Settings · 远程主机页（desktop-remote-connect 设计 §5 主机管理，M1）。三卡：
-  ① 主机列表（名称/地址/最近连接时间、连接、编辑、移除带确认）；② 添加主机（连接串
-  粘贴框一键预填连接对话框 + 手动输入入口）；③ 安全说明（token 等同完全控制权警示）。
-  连接动作复用全局 RemoteLinkDialog（store 派发，savable 预填语义见对话框组件注释）；
-  编辑在本页行内展开表单（编辑不必发起连接，与连接对话框职责分离）。
+  远程连接 · 卡 2「连接其他主机」（desktop-remote-connect M2 §2.1：单卡——连接串粘贴框
+  + 手动输入入口 + 已保存主机行内管理；连接动作复用全局 RemoteLinkDialog（store 派发，
+  savable 预填语义见对话框组件注释）；移除带确认。原 M1 三卡页头的说明文案与安全说明卡
+  已按 §2.2 精简原则删除（安全警示归页尾一行）。
 -->
 <template>
-  <div class="flex flex-col">
-    <div class="page-head">
-      <div class="head-text">
-        <h2 class="title">{{ t('settings.remoteLink.page.title') }}</h2>
-        <p class="desc">{{ t('settings.remoteLink.page.desc') }}</p>
+  <GroupCard data-testid="client-card">
+    <template #head>
+      <div class="gc-head-text">
+        <h3 class="gc-title">{{ t('settings.remoteConnection.clientTitle') }}</h3>
       </div>
-    </div>
+    </template>
+    <div class="p-[12px_16px]">
+      <!-- 添加主机（连接串粘贴 → 解析预填连接对话框；手动 = 空表单） -->
+      <div class="flex items-center gap-[8px]">
+        <Input
+          v-model="pasteString"
+          class="min-w-0 flex-1 font-mono"
+          autocomplete="off"
+          spellcheck="false"
+          :placeholder="t('settings.remoteLink.page.pastePlaceholder')"
+          :aria-label="t('settings.remoteLink.page.pasteLabel')"
+          data-testid="remote-link-add-paste"
+          @keydown.enter.prevent="onAddFromPaste"
+        />
+        <Button
+          class="h-[32px] flex-none px-[12px] text-[length:var(--text-sm)]"
+          data-testid="remote-link-add-submit"
+          @click="onAddFromPaste"
+        >
+          {{ t('settings.remoteLink.page.add') }}
+        </Button>
+      </div>
+      <p v-if="pasteError !== ''" class="mt-[8px] text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-add-error">{{ pasteError }}</p>
+      <div class="mt-[10px]">
+        <Button
+          variant="ghost"
+          class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+          data-testid="remote-link-add-manual"
+          @click="onAddManual"
+        >
+          {{ t('settings.remoteLink.page.addManual') }}
+        </Button>
+      </div>
 
-    <!-- 卡 1：主机列表 -->
-    <GroupCard data-testid="remote-link-hosts-card">
-      <template #head>
-        <div class="gc-head-text">
-          <h3 class="gc-title">{{ t('settings.remoteLink.page.hostsTitle') }}</h3>
-          <p class="gc-sub">{{ t('settings.remoteLink.page.hostsDesc') }}</p>
-        </div>
-      </template>
-      <div class="p-[12px_16px]">
+      <!-- 已保存主机（行内管理；编辑 token 留空 = 保留原值，不回显明文） -->
+      <div class="mt-[4px]">
         <div
           v-for="host in hosts"
           :key="host.id"
-          class="flex min-h-[44px] items-center gap-[12px] border-t border-hairline py-[8px] first:border-t-0 first:pt-[2px]"
+          class="flex min-h-[44px] items-center gap-[12px] border-t border-hairline py-[8px]"
           :data-testid="`remote-link-host-row-${host.id}`"
         >
           <!-- 展示态 -->
@@ -143,64 +166,7 @@
         </p>
         <p v-if="loadError" class="py-[8px] text-[length:var(--text-sm)] text-danger" role="alert" data-testid="remote-link-hosts-error">{{ loadError }}</p>
       </div>
-    </GroupCard>
-
-    <!-- 卡 2：添加主机（连接串粘贴 + 手动输入入口） -->
-    <GroupCard data-testid="remote-link-add-card">
-      <template #head>
-        <div class="gc-head-text">
-          <h3 class="gc-title">{{ t('settings.remoteLink.page.addTitle') }}</h3>
-          <p class="gc-sub">{{ t('settings.remoteLink.page.addDesc') }}</p>
-        </div>
-      </template>
-      <div class="p-[12px_16px]">
-        <div class="flex items-center gap-[8px]">
-          <Input
-            v-model="pasteString"
-            class="min-w-0 flex-1 font-mono"
-            autocomplete="off"
-            spellcheck="false"
-            :placeholder="t('settings.remoteLink.page.pastePlaceholder')"
-            :aria-label="t('settings.remoteLink.page.pasteLabel')"
-            data-testid="remote-link-add-paste"
-            @keydown.enter.prevent="onAddFromPaste"
-          />
-          <Button
-            class="h-[32px] flex-none px-[12px] text-[length:var(--text-sm)]"
-            data-testid="remote-link-add-submit"
-            @click="onAddFromPaste"
-          >
-            {{ t('settings.remoteLink.page.add') }}
-          </Button>
-        </div>
-        <p v-if="pasteError !== ''" class="mt-[8px] text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-add-error">{{ pasteError }}</p>
-        <div class="mt-[10px]">
-          <Button
-            variant="ghost"
-            class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
-            data-testid="remote-link-add-manual"
-            @click="onAddManual"
-          >
-            {{ t('settings.remoteLink.page.addManual') }}
-          </Button>
-        </div>
-      </div>
-    </GroupCard>
-
-    <!-- 卡 3：安全说明（语气对齐远程访问警示：先后果后动作） -->
-    <GroupCard data-testid="remote-link-security-card">
-      <template #head>
-        <div class="gc-head-text">
-          <h3 class="gc-title">{{ t('settings.remoteLink.page.securityTitle') }}</h3>
-        </div>
-      </template>
-      <div class="p-[12px_16px]">
-        <div class="flex items-start gap-[8px] rounded-sm bg-warn-soft px-[12px] py-[8px]" data-testid="remote-link-security-hint">
-          <AlertTriangle class="mt-[2px] size-[15px] flex-none text-warn" />
-          <p class="text-[length:var(--text-sm)] leading-[1.6] text-warn">{{ t('settings.remoteLink.page.securityHint') }}</p>
-        </div>
-      </div>
-    </GroupCard>
+    </div>
 
     <!-- 移除确认（写明后果：存档与凭据一并清除，已建立连接不断开） -->
     <ConfirmDialog
@@ -211,13 +177,12 @@
       :loading="removing"
       @confirm="onRemoveConfirm"
     />
-  </div>
+  </GroupCard>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle } from '@lucide/vue'
 import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString } from '@taiji/shared'
 import type { RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
