@@ -125,11 +125,20 @@ function planTerminalReconcile(state: WatchStateFile, facts: ReconcileFacts): Re
 /** 孤儿收尾行（进程不在或身份不符，记录进程实际已消失）：身份不符的盘上结果 = 残留，
  * 既不能当本次结果补送，也不能把它的内容交给失败消息。结果可读且为 recovered/deadline
  * → deliver-finish（补送唤醒，L6）；其余 → deliver-fail（失败消息；settle-edge 下无
- * 结果文件时 skip——边沿只补送，无结果收口留给 session_start 对账，L8）。 */
+ * 结果文件时 skip——边沿只补送，无结果收口留给 session_start 对账，L8）。
+ * ps 不可核验的活守望（kill(pid,0) 判活通过但 startSec 缺失——ps 系统级故障 / 输出
+ * 不可解析形态）不收口失败：失败消息一旦投出即 delivered=true 终态，守望 CLI 真完成
+ * 后的退出唤醒会被 CHILD_EXIT stale 守卫丢弃且不再重试 → skip 留痕（盘上 running
+ * 记录不动），留给下次 session_start 对账重试；盘上有身份匹配结果的收尾不受此降级
+ * 影响（结果本身即守望的真实结论，补送不算假失败）。startSec 有值但与登记不符 = 确证
+ * pid 复用，照旧孤儿收口。 */
 function planOrphanReconcile(state: WatchStateFile, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
   const result = matchingResult(facts.result, state)
   if (isDeliverableResult(result)) return { action: 'deliver-finish', result }
   if (mode === 'settle-edge' && result === null) return { action: 'skip', why: 'edge-requires-result' }
+  if (result === null && facts.probe.alive && facts.probe.startSec === undefined) {
+    return { action: 'skip', why: 'alive-unverifiable' }
+  }
   return { action: 'deliver-fail', result }
 }
 
@@ -139,7 +148,8 @@ function planOrphanReconcile(state: WatchStateFile, facts: ReconcileFacts, mode:
  * - 非 running（终态）→ planTerminalReconcile（skip / redeliver / mark-delivered）；
  * - 本进程持有句柄 → in-flight（exit 边沿已挂在本进程，补投归它）；
  * - 异进程活且身份匹配 → in-flight（守望仍在途——结果未定，边沿后续补送）；
- * - 进程不在或身份不符 → planOrphanReconcile（deliver-finish / deliver-fail / skip）。
+ * - 进程不在或身份不符 → planOrphanReconcile（deliver-finish / deliver-fail / skip；
+ *   ps 不可核验的活守望在失败收口前降级 skip，语义见 planOrphanReconcile）。
  */
 export function planReconcile(state: WatchStateFile | null, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
   if (state === null) return { action: 'skip', why: 'no-watch-record' }

@@ -1030,6 +1030,20 @@ describe('planReconcile：RECONCILE 决策表（design.md 状态机 RECONCILE �
     expect(mismatched.action === 'deliver-fail' || mismatched.action === 'deliver-finish').toBe(true)
   })
 
+  it('异进程活但 ps 不可核验（startSec undefined）→ 失败收口降级 skip 留痕（两态分叉）', () => {
+    // 不可核验 ≠ 确证死亡：session-start 投失败消息即 delivered=true 终态，CLI 真完成
+    // 后的唤醒会被 CHILD_EXIT stale 守卫丢弃且不再重试——skip 留痕，盘上 running 记录
+    // 不动，留给下次 session_start 对账重试。
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: undefined } }), 'session-start'))
+      .toEqual({ action: 'skip', why: 'alive-unverifiable' })
+    // startSec 有值但与登记不符 = 确证 pid 复用 → 保持孤儿收口（不降级）
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: START_SEC + 5 } }), 'session-start'))
+      .toMatchObject({ action: 'deliver-fail', result: null })
+    // 不可核验但盘上有身份匹配的终局结果 → 照常补送唤醒（结果本身即守望结论，非假失败）
+    expect(planReconcile(stateFixture(), facts({ probe: { alive: true, startSec: undefined }, result: finishResult as ReconcileFacts['result'] }), 'session-start'))
+      .toMatchObject({ action: 'deliver-finish', result: finishResult })
+  })
+
   it('进程不在 + 结果可读且为 recovered/deadline → deliver-finish（补送唤醒，L6）', () => {
     for (const result of [belongsToState(okResult('recovered')), finishResult]) {
       const plan = planReconcile(stateFixture(), facts({ result: result as ReconcileFacts['result'] }), 'session-start')

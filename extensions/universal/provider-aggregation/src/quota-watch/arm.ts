@@ -1209,7 +1209,15 @@ export class QuotaWatchService {
       result,
       probe: { alive, startSec: alive && state !== null ? getProcessStartTimeSec(state.pid) : undefined },
     }, mode)
-    if (plan.action === 'skip' || plan.action === 'in-flight') return null
+    if (plan.action === 'skip') {
+      // ps 不可核验的活守望降级留痕（决策单源 reconcile.ts）：失败收口延后到守望退出
+      // 或 ps 恢复后的对账，此处只留诊断——静默跳过会掩盖 ps 系统级故障。
+      if (plan.why === 'alive-unverifiable') {
+        logger.warn('quota-watch reconcile skipped — watch pid alive but start time unverifiable (ps unavailable); failure collection deferred to a later reconcile')
+      }
+      return null
+    }
+    if (plan.action === 'in-flight') return null
     if (state === null) return null // 防御分支：deliver/redeliver/mark 只在记录存在时产生，正常控制流不可达
     if (plan.action === 'redeliver') return { state, result: plan.result, redeliver: true, markDelivered: false }
     if (plan.action === 'mark-delivered') return { state, result: null, redeliver: false, markDelivered: true }
