@@ -53,6 +53,13 @@
         "keys": [
           "*"
         ]
+      },
+      {
+        "date": "2026-12-08",
+        "reason": "dev-merge 边界：core files 114->122 为 dev 线在校准（2026-12-08T01:29Z）后经 merge 64035d411 并入的 8 个测试文件，非 fix-chat-filelog-hardening 分支增量（分叉点树即 122，dev worktree 实测 122），基线维护性登记（2026-12-09 用户裁决）",
+        "keys": [
+          "packages/core"
+        ]
       }
     ]
   },
@@ -298,12 +305,12 @@
       "measuredAt": "2026-12-08T01:28:36.644Z"
     },
     "packages/core": {
-      "files": 114,
+      "files": 122,
       "cpuSeconds": {
-        "median": 18.64,
-        "range": 1.49
+        "median": 25.23,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:29:17.288Z"
+      "measuredAt": "2026-12-08T23:57:50.019Z"
     },
     "packages/dom-core": {
       "files": 11,
