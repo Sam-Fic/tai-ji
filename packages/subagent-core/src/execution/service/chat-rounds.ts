@@ -522,7 +522,7 @@ export class ChatRounds {
    *     （continuationFor 装配的单挂点）→ ChatRounds.finalizeRoundToIdle →
    *     doFinalizeRoundToIdle → store.markRoundIdle（finalize-record.ts :277）；
    *     cancel 抢先轮（status 检查 / 轮身份迟到检查拦截）与排队窗放弃（onAbandoned）
-   *     不经 markRoundIdle——其窗口实例由 abortContinuationQueue /
+   *     不经 markRoundIdle——其窗口实例由 abortContinuationRound /
    *     onRecordFinalizedCleanup 两个打断/终态汇聚点补释（见各自接线处）。
    *   ② record-lifecycle.ts :566 finalizeFailed（record 创建期失败的失败轮直写）：
    *     发生在首轮派发（kickOffChatRound）之前，轮窗口实例尚未创建，无需释放接线。
@@ -788,7 +788,7 @@ export class ChatRounds {
    * 与后续 drain（下一轮经轮窗口解析单点重新创建实例，respawn 语义）。
    *
    * [fire-and-forget 收割] 窗口收割不 await（void），与本文件 onRecordFinalizedCleanup /
-   * abortContinuationQueue 的既有 void 形态一致。理由：① dispose 的完成不 gate 任何
+   * abortContinuationRound 的既有 void 形态一致。理由：① dispose 的完成不 gate 任何
    * 下游——先摘后放（窗口状态同步摘除）后，续聊 drain 经轮窗口解析单点 respawn 新实
    * 例，与在途收割无共享状态；失败收集在 disposeWorkflowWindowEngineState 内部留痕；
    * ② 通知时延契约：settleRoundSuccess/settleRoundFailed 在本方法返回后立即发轮终通
@@ -835,8 +835,9 @@ export class ChatRounds {
   /**
    * [R4 / C-5 邻接兑现] Continuation 在途轮打断显式接口——原壳装配闭包
    * `this.continuations.get(id)?.abortAndClearQueue()`（RecordLifecycle deps 的
-   * abortContinuationQueue 回调）：回调经壳装配指本聚合接口。[v13.1 D1] 内存队列
-   * 已删，本接口只做轮级打断（方法名保留，调用点零改动）。
+   * abortContinuationRound 回调）：回调经壳装配指本聚合接口。[v13.1 D1] 内存队列
+   * 已删，本接口只做轮级打断（打断 = 轮级 signal 中止 + 窗口引擎态 dispose，
+   * 无排队语义——方法名不含 queue 即此原因）。
    *
    * [U3 pi-workflow-run-resource-model] 打断面窗口实例补释：消费方 = cancelBackground /
    * disposeAllRecords 的立即打断路径——被取消轮不再有轮终簿记（轮身份已废弃，迟到
@@ -846,9 +847,9 @@ export class ChatRounds {
    * 镜像记账不受影响；续聊 revive 的新轮经轮窗口解析单点重新创建实例（respawn）。
    * fire-and-forget（同步打断链无 await 位；disposeAll 失败收集留痕不抛）。
    */
-  abortContinuationQueue(recordId: string): void {
+  abortContinuationRound(recordId: string): void {
     this.continuations.get(recordId)?.abortActiveRound();
-    void disposeWorkflowWindowEngineState(recordId, "round-aborted", "chat round interrupt (abortContinuationQueue)");
+    void disposeWorkflowWindowEngineState(recordId, "round-aborted", "chat round interrupt (abortContinuationRound)");
   }
 
   /**

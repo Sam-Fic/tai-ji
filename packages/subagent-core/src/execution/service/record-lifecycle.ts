@@ -32,7 +32,7 @@
 //      转发方法——天然兼容聚合化，壳装配零改动（清单①预判兑现）。
 //    - C-4（壳 dispose 直调 continuations.clear）：#14 Continuation 状态清理，壳 dispose
 //      编排消费——R4 领地，本单元留置不动（壳直调壳字段，非跨聚合写）。
-//    - close/cancel/dispose 对 Continuation 在途轮的打断（deps.abortContinuationQueue
+//    - close/cancel/dispose 对 Continuation 在途轮的打断（deps.abortContinuationRound
 //      回调，同 C-5 邻接面；v13.1 D1 后队列清空语义随内存队列删除退场）。
 //    - [collect 退役] 原 cancelBackground 的 collectCoordinator.route 协作（#5
 //      SyncCollect 显式 getter 派生视图）随批机制退役删除。
@@ -68,7 +68,7 @@ const logger = getLogger("subagents");
  *
  * 窄结构类型只声明聚合真实消费的通道（不整实例注入）。跨域边两类：
  * - 断言范围（assertReady）：close/cancel 入口的就绪门（本体在 SessionBaselines，壳转发）。
- * - 跨域汇聚回调（onRecordFinalizedCleanup / abortContinuationQueue）：#14 Continuation
+ * - 跨域汇聚回调（onRecordFinalizedCleanup / abortContinuationRound）：#14 Continuation
  *   协作范围的终态清理与在途轮打断（C-5），壳装配指向壳方法；R4 抽取后改指聚合显式接口。
  *   [collect 退役] 原显式接口协作 getCollectCoordinator（#5 SyncCollect route 投递）
  *   随批机制退役删除。
@@ -95,7 +95,7 @@ export interface RecordLifecycleDeps {
   readonly onRecordFinalizedCleanup: (recordId: string) => void;
   /** [C-5 邻接回调] Continuation 在途轮打断（#14 continuations Map 消费——cancel/
    *  disposeAllRecords 的立即打断路径：中止轮级 signal + 废弃轮身份）。 */
-  readonly abortContinuationQueue: (recordId: string) => void;
+  readonly abortContinuationRound: (recordId: string) => void;
   /** [U5] 在途轮查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。 */
   readonly hasActiveContinuationRound: (recordId: string) => boolean;
   /**
@@ -123,7 +123,7 @@ export class RecordLifecycle {
    *
    *   - **立即打断**在途轮（不挂起、不等收尾——主 session 已 fork/new，进程随宿主
    *     回收）：record.controller.abort（级联轮级 signal）+ kill 链记账 + disarm +
-   *     Continuation 在途轮打断（deps.abortContinuationQueue）；
+   *     Continuation 在途轮打断（deps.abortContinuationRound）；
    *   - settle 回 idle：stopReason=interrupted-by-parent（parent-shutdown 走
    *     interrupted-by-restart——§3.2.2 host shutdown 行），**不终态化**（旧 CAS
    *     closed+parent-* 退役）；在途轮置放弃轮标记（gate ②判据——迟到回注按标记
@@ -168,7 +168,7 @@ export class RecordLifecycle {
       killRecordChildWithEscalation(record.id, `disposeAllRecords (${reason})`);
       // 在途轮打断（Continuation 打断编排的 dispose 侧触发——立即打断不挂起，
       // 在途执行随主 session 分叉作废）。
-      this.deps.abortContinuationQueue(record.id);
+      this.deps.abortContinuationRound(record.id);
       // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点。
       this.promoteSessionFileFromEngineHandle(record);
       if (record.status === "running") {
@@ -382,7 +382,7 @@ export class RecordLifecycle {
     killRecordChildWithEscalation(record.id, "cancelBackground");
     // 在途轮打断（cancel 语义 = 停下这一轮；Continuation 实例保留：record 未消亡，
     // 续聊经 continuationFor 复用）。
-    this.deps.abortContinuationQueue(record.id);
+    this.deps.abortContinuationRound(record.id);
     // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
     // cancel 的 record 经 engineHandle 提升后落真实子文件）。
     this.promoteSessionFileFromEngineHandle(record);

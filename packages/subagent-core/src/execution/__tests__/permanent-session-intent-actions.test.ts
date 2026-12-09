@@ -316,7 +316,7 @@ function makeLifecycleDeps(overrides: Partial<RecordLifecycleDeps> = {}): {
     getSessionsDir: () => "/tmp/sessions",
     getPi: () => null,
     onRecordFinalizedCleanup: () => {},
-    abortContinuationQueue: () => {},
+    abortContinuationRound: () => {},
     hasActiveContinuationRound: () => false,
     ...overrides,
   };

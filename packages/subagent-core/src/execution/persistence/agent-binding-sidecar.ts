@@ -21,6 +21,10 @@
 //     本 record 的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。
 //   - 失败不反噬主链：角色标记是推导辅助事实，不是投递/生命周期事实——写失败
 //     debug 留痕，不抛错。
+//
+// 删除面：`.agent.json` 随子代理会话文件族归删主会话级联删除（runtime
+// session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
+// 2026-10-12 裁决——无孤儿 TTL 清理通道）。
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";

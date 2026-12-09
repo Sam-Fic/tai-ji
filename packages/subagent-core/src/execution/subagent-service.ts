@@ -384,8 +384,8 @@ export class SubagentService {
       // ChatRounds 聚合——R3 装配时指向壳闭包的回调改指聚合显式接口（r0-inventory
       // 清单① C-5 收敛完成；聚合间零直写，G2）。
       onRecordFinalizedCleanup: (id) => this.chatRounds.onRecordFinalizedCleanup(id),
-      abortContinuationQueue: (id) => {
-        this.chatRounds.abortContinuationQueue(id);
+      abortContinuationRound: (id) => {
+        this.chatRounds.abortContinuationRound(id);
       },
       // [v13.1 D1] 在途执行查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。
       hasActiveContinuationRound: (id) => this.chatRounds.hasActiveContinuationRound(id),

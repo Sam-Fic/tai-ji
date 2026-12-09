@@ -40,7 +40,7 @@
 // 3. 跨聚合边收敛（r0-inventory 清单① C-4/C-5）：
 //   - C-4（壳 dispose 直调 continuations.clear）：字段所有权随 Continuation 协作范围迁
 //     chat-rounds.ts，壳经其 clearContinuations() 显式接口（R4 兑现，接线 2026-09-13）。
-//   - C-5（onRecordFinalizedCleanup 跨域汇聚点 + abortContinuationQueue 队列清空）：
+//   - C-5（onRecordFinalizedCleanup 跨域汇聚点 + abortContinuationRound 在途轮打断）：
 //     本体迁 chat-rounds.ts；RecordLifecycle deps 回调（R3 装配时指壳方法）改指聚合
 //     显式接口（R4 兑现，接线 2026-09-13）。
 // 4. 只搬不改：方法体除依赖通道替换（this.X → this.deps.getY()）外逐字节保留
