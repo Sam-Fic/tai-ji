@@ -22,7 +22,13 @@
  *
  * 编排注记：
  * - 段间不裸重启实例（picker-key 枝教训 2026-12-07）：faux 装配的 models.json 条目无
- *   baseUrl，裸重启段不带 faux env 时 pi 拒载该条目，r2 内 session.create 必挂。段 2/3
+ *   baseUrl，裸重启段不带 faux env 时 pi 拒载该条目，r2 内 session.create 必挂。
+ *   拒载锚点（pi 1.8.0 实装 = node_modules/@earendil-works/pi-coding-agent）：
+ *   providers.faux 的 baseUrl 三级皆空（model 条目 / provider 条目 / 内置 catalog
+ *   defaults，faux 非 builtin 故 defaults 恒空），dist/core/provider-composer.js:84-91
+ *   modelFromJson 即 throw「"baseUrl" is required when defining custom models.」→
+ *   dist/core/model-runtime.js:170 记 compositionErrors、:152 deleteProvider 整组拒载。
+ *   pi 升级重验 = 重跑本场景脚本，行为漂移即红。段 2/3
  *   的 renderer 重装配一律 page.reload()（WS 重连 → sendInitialState 现读盘），同实例内
  *   faux 通道保持存活。
  * - 首实例删除走 RPC（非 UI）：删除链的 UI 分支是 catalog 型确认弹窗，本 case 判据是
@@ -396,7 +402,7 @@ function assertScopedUnchanged(ev, dataDir, scopedBaseline) {
 export async function run(ctx) {
   const { ev, dataDir, log } = ctx
   const gotchas = [
-    '段间重装配用 page.reload()（WS 重连 → sendInitialState 现读盘），不裸重启实例：faux 装配的 models.json 条目无 baseUrl，裸重启不带 faux env 时 pi 拒载，r2 内 session.create 必挂（picker-key 枝 2026-12-07 实测）',
+    '段间重装配用 page.reload()（WS 重连 → sendInitialState 现读盘），不裸重启实例：faux 装配的 models.json 条目无 baseUrl，裸重启不带 faux env 时 pi 拒载，r2 内 session.create 必挂（picker-key 枝 2026-12-07 实测；拒载锚点 = pi 1.8.0 实装 node_modules/@earendil-works/pi-coding-agent dist/core/provider-composer.js:84-91 modelFromJson 对 baseUrl 三级皆空即 throw → dist/core/model-runtime.js:170 compositionErrors、:152 deleteProvider 整组拒载；pi 升级重验 = 重跑本场景，漂移即红）',
     '首实例删除走 RPC（删除链 UI 分支是 catalog 型确认弹窗，本 case 判据在读侧三态，免弹窗编排）',
     '附加段判据取快照 taijiExtra 标记（前置断言）：快照若不含该 provider，本 case 前提不成立（应改用快照内实际附加段 id）',
     'prelude 的 hasCredential / apiKeySet 判定看 auth.json ∪ models.json ∪ 实例三源：全新数据目录三源皆空 → false',

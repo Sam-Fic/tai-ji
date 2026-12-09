@@ -22,7 +22,12 @@
  *
  * 编排注记：不用 restartInstance——裸重启段不带 faux env（TAIJI_EXTENSION_PATHS），faux
  * 条目（seed-faux 落盘形态无 baseUrl，靠 faux 扩展在 spawn 期补齐）会被 pi 的 models.json
- * 装载器拒载，r2 内 session.create 必挂（2026-12-07 探针实测）。renderer 重装配改走
+ * 装载器拒载，r2 内 session.create 必挂（2026-12-07 探针实测）。拒载锚点（pi 1.8.0 实装 =
+ * node_modules/@earendil-works/pi-coding-agent）：providers.faux 的 baseUrl 三级皆空
+ *（model 条目 / provider 条目 / 内置 catalog defaults，faux 非 builtin 故 defaults 恒空），
+ * dist/core/provider-composer.js:84-91 modelFromJson 即 throw「"baseUrl" is required when
+ * defining custom models.」→ dist/core/model-runtime.js:170 记 compositionErrors、:152
+ * deleteProvider 整组拒载。pi 升级重验 = 重跑本场景脚本，行为漂移即红。renderer 重装配改走
  * page.reload()（WS 重连 → sendInitialState 现读盘），同实例内 faux 通道保持存活。
  */
 import { createRequire } from 'node:module'
@@ -419,7 +424,7 @@ async function stepScopedAndAssert(ev, protocol, page, ui, dataDir, snapshot) {
 export async function run(ctx) {
   const { protocol, ev, dataDir, log, ui } = ctx
   const gotchas = [
-    '预置发生在启动后：runtime 读路径每次读盘即时生效；renderer providers/models 列表只在 WS 初始状态装配——用 page.reload() 重装配（免实例重启：裸重启段不带 faux env，faux 条目落盘无 baseUrl 会被 pi 拒载，r2 内 session.create 必挂，2026-12-07 探针实测）',
+    '预置发生在启动后：runtime 读路径每次读盘即时生效；renderer providers/models 列表只在 WS 初始状态装配——用 page.reload() 重装配（免实例重启：裸重启段不带 faux env，faux 条目落盘无 baseUrl 会被 pi 拒载，r2 内 session.create 必挂，2026-12-07 探针实测；拒载锚点 = pi 1.8.0 实装 node_modules/@earendil-works/pi-coding-agent dist/core/provider-composer.js:84-91 modelFromJson 对 baseUrl 三级皆空即 throw → dist/core/model-runtime.js:170 compositionErrors、:152 deleteProvider 整组拒载；pi 升级重验 = 重跑本场景，漂移即红）',
     'scopedModels 不预置（键缺失 = 空 = 全量）：段 1「浏览零写入」基线 = null；三段 setScopedModels 首项恒 faux/faux-1（= 当前 default，default 同步零改写 settings.json）',
     '分组标题断言读 textContent 而非 innerText：标题样式带 uppercase 的 CSS text-transform，innerText 会返回大写化文本',
     '段 4 徽标命中端点名经 evaluateRouteAt 现算（members 首个 type none = anthropic-3）；getRouteView 懒拉落地前徽标渲染「路由」原样——文本走条件轮询',
