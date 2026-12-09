@@ -51,6 +51,8 @@ const BLIND_WAIT_EXEMPT = {
   'packages/runtime/src/__tests__/equivalence/delivery-compaction-window-e2e.test.ts':
     'waitUntil 条件轮询的循环间隔',
   'packages/runtime/src/__tests__/equivalence/send-queue-e2e.test.ts': 'waitUntil 条件轮询的循环间隔',
+  'packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts':
+    'waitUntil 条件轮询的循环间隔（先查谓词再 sleep，超时抛错带状态快照；同 send-queue-e2e 形态）',
 }
 
 // 形态 1：resolve 形态盲等（反向引用保证 resolve 变量与 setTimeout 首参一致）

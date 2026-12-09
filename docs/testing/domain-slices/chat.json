@@ -123,6 +123,7 @@
     "packages/runtime/src/__tests__/replicated-state.test.ts",
     "packages/runtime/src/__tests__/services/reattach-delivery-trigger.test.ts",
     "packages/runtime/src/__tests__/session-delivery-registry.test.ts",
+    "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
     "packages/runtime/src/__tests__/session-history-engine-bundle.test.ts",
     "packages/runtime/src/__tests__/session-lifecycle-restore-seeding.test.ts",
     "packages/runtime/src/__tests__/session-record-entries.test.ts",
