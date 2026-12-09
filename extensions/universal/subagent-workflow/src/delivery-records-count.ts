@@ -16,15 +16,21 @@
 // CloseResponse 契约），不谎报 0。D9 闭包红线不涉本模块：红线禁的是 subagent-core
 // import 投递内核（scripts/check-subagent-core-closure.mjs BANNED_EXACT），宿主扩展
 // （subagent-workflow）经 pi-delivery-port 同款路径消费内核是既有装配形态。
+//
+// [DR-2] 非常规文件前置门（C05-3 同构第四读点收口）：主文件与 legacyFile 打开前 lstat——
+// readFileSync 打开 FIFO 会永久挂起且 pi extension 进程同步链上无墙钟可依（ADR-0190）；
+// 非常规 → undefined（省略 pending，与读失败同口径「未知不虚构」，不进入 store 读）。
 
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { getLogger } from "@zhushanwen/pi-extension-logger";
 import {
 	countUnsettledRecords,
 	createDiskDeliveryStore,
 	DELIVERY_RECORDS_DIRNAME,
 	deliveryRecordsFileName,
+	specialFileKindOf,
 } from "@zhushanwen/session-delivery";
 
 /**
@@ -46,6 +52,8 @@ function resolveTaijiDataDir(): string | undefined {
 	return undefined;
 }
 
+const logger = getLogger("subagents");
+
 /**
  * 目标未结清投递承诺数（SubagentServiceInit.countUnsettledDeliveries 宿主实现）。
  * 口径 = session-delivery countUnsettledRecords（records −（耐久终局 ∪ ok），C07-4
@@ -62,10 +70,34 @@ export function countUnsettledDeliveriesFor(recordId: string): number | undefine
 	// 同款读形；本模块纯只读，不做 rename 迁移——迁移义务在写侧装配方）。
 	const legacyDir = join(dataDir, "delivery-outbox");
 	const legacyFile = existsSync(legacyDir) ? join(legacyDir, fileName) : undefined;
+	// [DR-2] lstat 前置门（主文件与 legacyFile 同防）：非常规文件不建 store 不打开
+	//（删则 FIFO 置换即 pi extension 进程同步读永久挂起，无墙钟可依）；形态名词 =
+	// session-delivery fs-guard 单源（[DR-9] 同构 helper 收敛消费面）。
+	const mainFile = join(dir, fileName);
+	if (existsSync(mainFile) && !lstatSync(mainFile).isFile()) {
+		logger.warn(
+			`[subagent-workflow] delivery records path is not a regular file (${specialFileKindOf(mainFile)}): ${mainFile} — close pending count unknown（恢复动作：移除或替换该非常规文件后重启会话进程）`,
+		);
+		return undefined;
+	}
+	if (legacyFile !== undefined && !lstatSync(legacyFile).isFile()) {
+		logger.warn(
+			`[subagent-workflow] legacy delivery records path is not a regular file (${specialFileKindOf(legacyFile)}): ${legacyFile} — legacy layer skipped（恢复动作：移除该非常规文件后重启会话进程）`,
+		);
+		return readUnsettled(mainFile, dir, undefined);
+	}
+	return readUnsettled(mainFile, dir, legacyFile);
+}
+
+function readUnsettled(
+	file: string,
+	dir: string,
+	legacyFile: string | undefined,
+): number | undefined {
 	const store = createDiskDeliveryStore({
 		fs: { existsSync, mkdirSync, readFileSync, appendFileSync },
 		dir,
-		file: join(dir, fileName),
+		file,
 		...(legacyFile === undefined ? {} : { legacyFile }),
 	});
 	try {

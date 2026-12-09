@@ -39,9 +39,10 @@
  * SessionService.setDeliveryRegistry 后置注入消费方（MessageDispatcher / RevokeOrchestrator）
  * ——依赖在构造签名/setter 上可见，无进程内活动槽（装配槽范式已退役）。
  */
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordFileId, DiskStoreReadError, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
+import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordsFileName, DiskStoreReadError, isRegularFileSync, specialFileKindOf, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
+import type { DiskStoreLoadAllResult } from '@zhushanwen/session-delivery'
 import type {
   CustomPayload,
   DeliveryCancelResult,
@@ -131,9 +132,10 @@ export interface SessionDeliveryDeps {
 
 // ── 磁盘投递记录生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
 
-// 磁盘投递记录目录段 / 文件名转义实现在 session-delivery 单源（DELIVERY_RECORDS_DIRNAME /
-// deliveryRecordFileId，见上方 import）：`<getDataDir()>/delivery-records/` 是跨进程磁盘
-// 契约——扩展宿主 close 计数端口读同一目录，字面量镜像会在对拍外漂移。旧目录名
+// 磁盘投递记录目录段 / 文件名实现在 session-delivery 单源（DELIVERY_RECORDS_DIRNAME /
+// deliveryRecordsFileName，见上方 import）：`<getDataDir()>/delivery-records/` 是跨进程磁盘
+// 契约——扩展宿主 close 计数端口读同一目录，字面量镜像会在对拍外漂移（[DR-9] 装配方
+// 同步采用文件名单源，转义公式不再本文件手拼）。旧目录名
 //（v13.1 B 档改名前的历史形态；启动 rename 的一次性迁移源）仍是本装配层私有的迁移细节。
 const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
 
@@ -147,37 +149,17 @@ const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
  * 作为**只读前置层**传入内核（legacyFile）——旧目录仍可读一版，新写入只落 delivery-records/。
  */
 // [C05-3] 非常规文件（FIFO/socket/device）不打开不挂起：读路径 lstat 前置检查（含
-// legacyFile 前置层），命中即改用 fail-visible 非阻塞替身 store（读 = 空、写 = 显式失败
-// 携带文件形态与恢复动作），投递流程对该 target 可见降级，不阻塞全局（readFileSync 打开
-// FIFO 会永久挂起且无墙钟可依，ADR-0190——唯一防线 = 打开前 lstat）。
-function isRegularFileSync(path: string): boolean {
-  try {
-    return lstatSync(path).isFile()
-  } catch {
-    return false // 不存在 / lstat 失败：交由后续 existsSync 分流（不存在 = 合法空态）
-  }
-}
-
-/** [C05-3] 非常规文件形态的可读名词（上报含形态与恢复动作）。 */
-function specialFileKindOf(path: string): string {
-  try {
-    const st = lstatSync(path)
-    if (st.isFIFO()) return 'FIFO'
-    if (st.isSocket()) return 'socket'
-    if (st.isBlockDevice()) return 'block device'
-    if (st.isCharacterDevice()) return 'character device'
-    if (st.isDirectory()) return 'directory'
-    return 'non-regular file'
-  } catch {
-    return 'non-regular file'
-  }
-}
+// legacyFile 前置层），命中即改用 fail-visible 非阻塞替身 store（读 = 全量读显式分型上抛
+// [DR-7]、写 = 显式失败携带文件形态与恢复动作），投递流程对该 target 可见降级，不阻塞
+// 全局（readFileSync 打开 FIFO 会永久挂起且无墙钟可依，ADR-0190——唯一防线 = 打开前
+// lstat）。判别与形态名词词表 = session-delivery fs-guard 单源（[DR-9] 三份同构 helper
+// 收敛，本文件不再自持）。
 
 /**
- * [C05-3] 非常规文件替身 store：读 = 合法空态（不打开不挂起，「宁可没有记忆，不能
- * 打断对话」）；写 = 显式失败（D8 拒收面——承诺不可落入无法读取的存储，回执携带文件
- * 形态与恢复动作）；ok 索引写 = 静默降级（可丢索引语义）。故障本体在装配时 warn 一次
- * （含形态与恢复动作）。
+ * [C05-3] 非常规文件替身 store：读 = fail-visible 显式分型上抛（[DR-7] 同族「不可读」
+ * 与 chmod 000 同形态：close 计数省略 pending 不虚构 0、重放上报不补投——不建模「合法
+ * 空态」断言无记录）；写 = 显式失败（D8 拒收面——承诺不可落入无法读取的存储，回执携带
+ * 文件形态与恢复动作）；故障本体在装配时 warn 一次（含形态与恢复动作）。
  */
 function createNonBlockingDeliveryStoreStub(path: string, kind: string): DeliveryStore {
   const detail = `delivery records path is not a regular file (${kind}): ${path}; 恢复动作：移除或替换该 ${kind} 后重启会话进程`
@@ -198,7 +180,12 @@ function createNonBlockingDeliveryStoreStub(path: string, kind: string): Deliver
     loadUndelivered: () => [],
     loadTerminalIds: () => [],
     hasTerminal: () => false,
-    loadAll: () => ({ records: [], okIds: [], corruptLines: 0 }),
+    // [DR-7] 全量读不再建模「合法空态」：非常规文件 = 记录不可读（未知），显式分型上抛
+    //——消费方 countUnsettledOf catch → undefined（close 回执省略 pending，不虚构 0）、
+    // replayDeliveries catch → 上报不补投，与 chmod 不可读同形态。
+    loadAll(): DiskStoreLoadAllResult {
+      throw new DiskStoreReadError(path, new Error(`non-regular file (${kind})`))
+    },
     markOk() {
       // ok = 可丢加速索引（disk-store 同口径）：写失败不上抛
     },
@@ -223,7 +210,7 @@ export function createDiskDeliveryStoreForSession(sessionId: string): DeliverySt
       console.warn('[session-delivery] legacy delivery-outbox/ rename failed (kept as read-only legacy), sid=', sessionId, e)
     }
   }
-  const fileName = `${deliveryRecordFileId(sessionId)}.jsonl`
+  const fileName = deliveryRecordsFileName(sessionId) // [DR-9] 文件名单源（跨进程磁盘契约，不再手拼转义公式）
   // 兼容读（B 档一版）：旧目录仍在（rename 失败，或新目录已存在使 rename 跳过）时，
   // 旧文件作为只读前置层参与加载；写入恒落新目录（legacyFile 零改写）。
   const mainFile = join(dir, fileName)
@@ -752,8 +739,16 @@ function triggerOfHold(reason: HoldReason | 'compacting-pi'): ReconcileTrigger {
 interface SubmittedRecord {
   /** 内核条目 id（协议层 clientUuid）。 */
   id: string
-  /** 出站全文（含裸标记）。 */
+  /** 出站全文（含裸标记；custom 记录为正文原文，不带标记）。 */
   text: string
+  /**
+   * 记录所属 payload 通道（[DR-4] 拆分定位消费面）：text = 出站全文含裸标记、随内核
+   * 合批出站可参与 splitComposed 逐段定位；custom = sendCustomMessage 平行分支直投
+   *（不进合批、正文无裸标记）——在途/留队期间正文常驻 submitted，若参与拆分定位，
+   * 正文是本批某条文本子串时 indexOf 误命中 → gap 分类判结构不符 → 整批降级一条出站
+   *（逐条撤销粒度丢失）。
+   */
+  kind: 'text' | 'custom'
 }
 
 /** 运行时可变态（与 handle 分离：port 闭包需要它，而 handle 由 createDelivery 后置产出）。 */
@@ -769,6 +764,17 @@ interface RuntimeState {
   segmentsByEntry: Map<string, Segment[]>
   /** rebuild 判定「已送达」的条目 id：重建条目抑制真实投递，只做记账（tombstone 判重锚）。 */
   suppressed: Set<string>
+  /**
+   * [DR-6] C05-4 撤销意图抑制（与 suppressed 分集，语义不可复用）：撤销遇 ack 写失败 →
+   * 条目 parked failed + 本集登记——持有释放边沿不得照投用户刚尝试撤销的正文。
+   * 与 suppressed（rebuild 已判送达 → 出站顶部 skipSuppressedOrRevoked 只记账不碰 pi）
+   * 的消费点刻意不同：本集只在两处消费——① 释放边沿复查（有挂起出站协程的条目，
+   * deliverOne/deliverCustomOne 的 waitDeliverable 返回后）；② 撤销意图兑现/覆盖时的
+   * 配对清除。不进出站顶部检查：无协程的 parked 条目（在途防重排队 / retain 留守）经
+   * 用户 resync 重试 = 用户显式覆盖撤销意图，出站照投——复用 suppressed 会让顶部检查
+   * 把它当「已送达」吞掉（text 永挂 delivering / custom 假 delivered 写 settled 行）。
+   */
+  revokeHoldSuppressed: Set<string>
   /**
    * D10 断连回排队条目的「等待会话记录裁决」集合：抑制直投直到裁决落定（命中 =
    * 送达销账 / miss = 放行重投）。与 suppressed 分集：suppressed 是「已判送达」的
@@ -1067,6 +1073,11 @@ export function createSessionDeliveryRegistry(
     const parts: ComposedPart[] = []
     let cursor = 0
     for (const record of state.submitted.values()) {
+      // [DR-4] 拆分定位只消费 text 记录：custom 记录（正文无裸标记、不经合批出站）的
+      // 正文若与本批某条文本正文构成子串关系，参与定位会在前缀/中段落产生伪 gap →
+      // 整批降级一条出站（C04-2 原实害换触发源）；定位语义 = 「本批成员的出站全文」，
+      // 本批恒为同 kind text（无标记条目组批隔离单条成批，custom 不进 buildBatchPayload）。
+      if (record.kind !== 'text') continue
       const idx = text.indexOf(record.text, cursor)
       if (idx < 0) continue // 不在本批（前批在途回执未到 / 已出册）→ 不驱动拆分
       if (idx > cursor && !consumeGap(text.slice(cursor, idx), state)) return [{ text }]
@@ -1364,8 +1375,10 @@ export function createSessionDeliveryRegistry(
     // [C05-4] 持有窗内登记的撤销意图抑制（persist-failed parked 留守形态）：释放边沿出站前
     // 拦截——用户刚尝试撤销的正文不得在「结果未定」形态下照投。consume-once（与顶部同语义），
     // 意图由用户重试 cancel（写盘恢复后补落终局）或重启重放兑现。
-    if (entryId !== undefined && state.suppressed.has(entryId)) {
-      state.suppressed.delete(entryId)
+    // [DR-6] 消费独立集 revokeHoldSuppressed（撤销意图语义；suppressed 是 rebuild 已判
+    // 送达，两语义消费点不同——顶部检查不读本集，resync 重试不被当已送达吞掉）。
+    if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
+      state.revokeHoldSuppressed.delete(entryId)
       warn('hold released: entry suppressed by in-window revoke intent (persist-failed parked form) — dispatch skipped, sid=', sessionId, 'id=', entryId)
       return
     }
@@ -1499,9 +1512,10 @@ export function createSessionDeliveryRegistry(
     if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return
     await waitDeliverable(sessionId, state)
-    // [C05-4] 持有窗内登记的撤销意图抑制（与 deliverOne 同语义，consume-once）。
-    if (entryId !== undefined && state.suppressed.has(entryId)) {
-      state.suppressed.delete(entryId)
+    // [C05-4] 持有窗内登记的撤销意图抑制（与 deliverOne 同语义，consume-once；
+    // [DR-6] 独立集 revokeHoldSuppressed，消费点与顶部 suppressed 检查分离）。
+    if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
+      state.revokeHoldSuppressed.delete(entryId)
       warn('hold released: entry suppressed by in-window revoke intent (persist-failed parked form) — dispatch skipped, sid=', sessionId, 'id=', entryId)
       return
     }
@@ -2329,7 +2343,8 @@ export function createSessionDeliveryRegistry(
     rt: SessionRuntime,
     args: KernelSubmitArgs,
   ): Promise<void> {
-    rt.submitted.set(bareMarkerId(args.id), { id: args.id, text: args.text })
+    // [DR-4] kind 随 payload 通道定型（payloadOverride = custom 磁盘记录保真重放）。
+    rt.submitted.set(bareMarkerId(args.id), { id: args.id, text: args.text, kind: args.payloadOverride?.kind === 'custom' ? 'custom' : 'text' })
     const message: DeliveryMessage = {
       payload: args.payloadOverride ?? {
         kind: 'text',
@@ -2373,7 +2388,7 @@ export function createSessionDeliveryRegistry(
     const full = rt.handle.entriesFull()
     if (full.active.some((entry) => entry.id === id)) {
       const parked = full.active.find((entry) => entry.id === id)
-      return parked?.state === 'failed' && rt.suppressed.has(id)
+      return parked?.state === 'failed' && rt.revokeHoldSuppressed.has(id) // [DR-6] 撤销意图形态判定随分集（suppressed 是 rebuild 已判送达，不再承载 C05-4）
     }
     return full.tombstones.some((t) => t.id === id && t.state === 'cancelled')
   }
@@ -2475,7 +2490,7 @@ export function createSessionDeliveryRegistry(
             return { accepted: false, deferred: 'verdict-pending' }
           }
           if (entryId !== undefined) {
-            state.submitted.set(bareMarkerId(entryId), { id: entryId, text: msg.payload.content })
+            state.submitted.set(bareMarkerId(entryId), { id: entryId, text: msg.payload.content, kind: 'custom' }) // [DR-4] custom 记录（正文无裸标记，不参与 splitComposed 定位）
           }
           await deliverCustomOne(sessionId, state, handle, msg.payload, toStreamingBehavior(intent), entryId, msg)
           // 刻意不调 confirmAccepted：它把条目从内核 inflightBatch 摘除，会让
@@ -2533,6 +2548,7 @@ export function createSessionDeliveryRegistry(
       submitted: new Map(),
       segmentsByEntry: new Map(),
       suppressed: new Set(),
+      revokeHoldSuppressed: new Set(), // [DR-6] C05-4 撤销意图抑制独立集（删行则运行期 undefined 解引用崩）
       heldForVerdict: new Set(),
       holdWaiters: new Set(),
       piCompactingBlocked: false,
@@ -2709,6 +2725,11 @@ export function createSessionDeliveryRegistry(
         }
       }
     }
+    // [DR-6] 用户显式重试覆盖在册撤销意图：resync 是用户对 failed 条目的主动重投动作，
+    // 撤销意图抑制（C05-4 persist-failed parked 形态）随之清除——否则持有释放边沿复查
+    // 会把重试出站当「撤销未兑现」拦下（独立集后顶部检查已不吞，但边沿复查仍消费本集；
+    // 意图冲突以用户后行动为准，撤销本体仍可通过再次 cancel 兑现）。
+    for (const id of toRequeue) rt.revokeHoldSuppressed.delete(id)
     const requeued = toRequeue.length > 0 ? rt.handle.requeue(toRequeue) : 0
     if (requeued > 0) {
       rt.handle.flush()
@@ -3072,12 +3093,13 @@ export function createSessionDeliveryRegistry(
       // 目标，其首次提交挂起的出站协程在持有释放边沿不得照投（用户刚尝试撤销的正文）。
       // consume-once；意图未兑现（不进 pendingRevoke）——写盘恢复后重试 cancel 接受 failed
       // 态补落终局，或重启重放按 at-least-once 兑现。
-      rt.suppressed.add(clientUuid) // [C05-4] 出站抑制（删则 parked-failed 撤销目标持有释放后照投）
+      rt.revokeHoldSuppressed.add(clientUuid) // [C05-4/DR-6] 出站抑制入独立集（suppressed 是 rebuild 已判送达；复用会让 resync 重试被顶部检查当已送达吞掉）
       return cancelPersistFailedOutcome()
     }
     if (first.kind === 'cancelled') {
       rt.pendingRevoke.delete(clientUuid) // 终态兜底清集（正常路径已由流程点清除）
-      rt.suppressed.delete(clientUuid) // 重试补落后清出站抑制（C05-4 配对）
+      rt.revokeHoldSuppressed.delete(clientUuid) // 撤销意图兑现即清抑制（C05-4/DR-6 配对）
+      rt.suppressed.delete(clientUuid) // rebuild 已判送达残留清集（终态兜底同口径）
       // 撤销即出册（R2-A2）：判定锚随条目终结清除，防同文本后续条目被反查到死记录
       rt.submitted.delete(bareMarkerId(clientUuid))
       return { cancelled: true, content: payloadText(first.entry.payload), ...(segmentsSnapshot !== undefined ? { segments: segmentsSnapshot } : {}) }
@@ -3263,7 +3285,7 @@ export function createSessionDeliveryRegistry(
         intent: input.intent ?? 'interrupt-at-turn-boundary',
       }
       if (unmarked) rt.unmarkedEntryIds.add(id)
-      rt.submitted.set(bareMarkerId(id), { id, text })
+      rt.submitted.set(bareMarkerId(id), { id, text, kind: 'text' })
       // 受理口径（D9⑤ 锁定）：submit 同步返回受理回执（lane + 条目态），不等底层受理——
       // 内核 sendChecked 的 settle 时点与送达正交（受理 ≠ 送达，调用方不被投递阻塞）。
       // 失败（受理失败）按 failed 留守策略收尾（第 11 条）：条目转 failed 留守（队列区
@@ -3700,7 +3722,7 @@ export function createSessionDeliveryRegistry(
    * 的 marker→record.id）不受文本影响，但两消费同表，记录必须与 payload 同源。
    */
   function recordEditSubmission(rt: SessionRuntime, id: string, payload: DeliveryPayload): void {
-    rt.submitted.set(bareMarkerId(id), { id, text: payloadText(payload) })
+    rt.submitted.set(bareMarkerId(id), { id, text: payloadText(payload), kind: payload.kind === 'custom' ? 'custom' : 'text' }) // [DR-4] kind 随替换后 payload 通道定型
   }
 
   /** 终态基线（Q3 分支表分支 1）：无条目 / cancelled / delivered 均不可编辑，短路先于收回。 */
@@ -3747,6 +3769,7 @@ export function createSessionDeliveryRegistry(
       // skipSuppressedOrRevoked 静默吞掉（用户改了内容却永远送不出去）。
       rt.heldForVerdict.delete(clientUuid)
       rt.suppressed.delete(clientUuid)
+      rt.revokeHoldSuppressed.delete(clientUuid) // [DR-6] 用户改口 = 撤销意图被编辑覆盖，抑制随替换清除
       if (stateBefore === 'failed') {
         // failed 行编辑即重发（E7）：requeue 进队首立即出站（compaction 持有由
         // waitDeliverable 拦截，与 resync 重试同路径）

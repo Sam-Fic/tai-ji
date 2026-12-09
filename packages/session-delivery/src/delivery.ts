@@ -518,8 +518,12 @@ export function createDelivery(
    * 出站交接申报集（C01-2/C04-5 忙拒边界）：port 已把条目文本交接底层通道（prompt /
    * sendCustomMessage RPC 发起前申报，markHandoffStarted）。此后的 queued 条目撤销/编辑
    * 不再可能拦截文本——内核 edit 对已交接的批内条目维持拒绝（替换会与在途文本双投）；
-   * 撤销的忙拒裁决在 registry 编排层（消费 hasHandoffStarted 查询）。生命周期 = 每次组批
-   * 清零重报（pump/doSend），成员终态出批时随 finalize/confirmAccepted 删除。
+   * 撤销的忙拒裁决在 registry 编排层（消费 hasHandoffStarted 查询）。生命周期不变量 =
+   * 「集合成员 ⊆ inflightBatch 成员」（申报随入批发生、随离批清除）：出站收尾（onSendOk /
+   * onSendFail / onSendDeferred）与逐条离批（finalizeEntry / parkAsFailed /
+   * confirmAccepted / requeue）同步删除——[DR-1] 失败边沿不清会让「文本不在途」的排队
+   * 承诺被 registry 忙拒误拒（retain 首败留队形态在空闲目标上本进程内永久：无 settled
+   * 边沿不组批，申报残留无自愈点）。
    */
   const handoffStartedIds = new Set<string>()
   let disposed = false
@@ -577,15 +581,17 @@ export function createDelivery(
    * 而 v13.1 重放以「终局行不蒙住裁决」对「settled 行 + 会话记录无凭据」一律补投
    * （T9 早 ack 窗）——用户撤销/取回的承诺会借此在重启后复活再投出。discard 行使折叠
    * 层（loadAll().records）永久移除该承诺，重放不再看到它；settled 行照旧保留（判重
-   * 索引 + 防同 id 新承诺复活双保险）。写失败 best-effort warn 留痕（同盘故障面，
-   * 重放可能再补投——与 DeliveryAckPersistError 的 at-least-once 口径一致）。
+   * 索引 + 防同 id 新承诺复活双保险）。[DR-5] 写失败不再 warn 吞掉：包装分型错误上抛
+   *（同构②收口，与重启形态 discardQueuedRecord 的 persist-failed 口径一致）——撤销
+   * 耐久意图未完整落盘时条目不得登记内存终态（finalizeEntry / drain 的调用方按
+   * DeliveryAckPersistError 同族处置：条目 parkAsFailed + 撤销回执显式失败）。
    */
   function discardStore(id: string): void {
     if (!store) return
     try {
       store.discard(id)
     } catch (err) {
-      warn(`store.discard failed after cancelled terminal (id=${id}); replay may re-deliver this cancelled promise`, err)
+      throw new DeliveryAckPersistError(id, 'cancelled', err)
     }
   }
 
@@ -670,14 +676,20 @@ export function createDelivery(
    * 权威：写盘失败期间该条不视为已终态，恢复后可能重投（at-least-once 显式接受）。
    */
   function finalizeEntry(e: KernelEntry, state: Extract<DeliveryEntryState, 'delivered' | 'cancelled'>): void {
+    // [DR-5] discard 前置于 ack（同构②收口）：撤销终局的磁盘权威序 = discard → settled。
+    // discard 写失败即在任一内存变更前抛 DeliveryAckPersistError 中止（条目不终态，磁盘
+    // 保持「未终局」形态）——旧序（ack 先行）在「ack 成功、discard 失败」窗会留下与送达
+    // 终局同形的 record + settled，重启重放按 T9 补投已撤销正文；前移后该窗不复存在，
+    // 且 ack 失败窗（discard 已落盘）的重放折叠同样不复活。
+    if (state === 'cancelled') discardStore(e.id) // [C04-4/C07-3/DR-5] 撤销终局补写 discard 行（写失败上抛中止终态登记）
     ackStore(e.id, state)
-    if (state === 'cancelled') discardStore(e.id) // [C04-4/C07-3] 撤销终局补写 discard 行（防重启重放复活，见 discardStore 注释）
     // —— 以下内存登记仅在持久终局落盘成功后执行（磁盘确认前的内存单方终态 = 状态分叉）——
     // 终态同步摘出出站批次（dmg-r1-1）：终态条目不得随在途批次引用留存，否则迟到
     // 路径（旧批次引用等）会把已撤销/已送达文本随批次再次处理。原地 splice 保持
     // inFlight 在途 promise 闭包对批数组的引用一致（filter 重赋值会让旧引用复活成员）。
     const batchIdx = inflightBatch.indexOf(e)
     if (batchIdx !== -1) inflightBatch.splice(batchIdx, 1)
+    handoffStartedIds.delete(e.id) // [DR-1] 终态出批即清交接申报（生命周期不变量：集合成员 ⊆ inflightBatch 成员）
     const idx = active.indexOf(e)
     if (idx !== -1) active.splice(idx, 1)
     activeIndex.delete(e.id)
@@ -711,6 +723,7 @@ export function createDelivery(
   function parkAsFailed(e: KernelEntry): void {
     const batchIdx = inflightBatch.indexOf(e)
     if (batchIdx !== -1) inflightBatch.splice(batchIdx, 1)
+    handoffStartedIds.delete(e.id) // [DR-1] 离批即清交接申报（failed 留守经 resync/requeue 回 queued 后不得残留 busy 误拒）
     const ts = now()
     e.state = 'failed'
     e.updatedAt = ts
@@ -890,6 +903,11 @@ export function createDelivery(
     const batch = inflightBatch
     inFlight = false
     inflightBatch = []
+    // [DR-1] 出站失败收尾即清交接申报：批内条目已全部离开出站批（retain → queued 留守 /
+    // failed → failed 留守），文本不在途——申报残留会让撤销/编辑被 registry 忙拒误拒
+    //（retain 形态空闲目标无下一组批边沿 = 本进程内永久误拒，W4 首败回包「已受理并留队」
+    // 的承诺随之不可撤回/改口）。
+    for (const e of batch) handoffStartedIds.delete(e.id)
     warn('port.send failed (first-failure stop, no kernel retry)', err)
     const rejected = settleChecked(batch, err, checkedPending)
     let changed = false
@@ -950,6 +968,9 @@ export function createDelivery(
     const batch = inflightBatch
     inFlight = false
     inflightBatch = []
+    // [DR-1] 设计内等待收尾即清交接申报（防御对称）：deferred 语义 = 文本从未注入底层
+    // 通道，条目留守 queued 等下一边沿重提——申报残留会让下一轮出站前的撤销被误忙拒。
+    for (const e of batch) handoffStartedIds.delete(e.id)
     warn(
       `port.send deferred (designed-in wait, reason=${reason}); ${batch.length} entry(ies) stay queued for next dispatch edge`,
     )
@@ -1305,6 +1326,7 @@ export function createDelivery(
     // delivering 挂起且无回执可等）
     if (!inflightBatch.includes(e)) return false
     inflightBatch.splice(inflightBatch.indexOf(e), 1)
+    handoffStartedIds.delete(e.id) // [DR-1] 离批即清交接申报（受理转 delivering，queued 忙拒裁决不再可达）
     e.state = 'delivering'
     e.updatedAt = now()
     // 受理口径 settle（D9⑤）：checked waiter 收到受理确认即 resolve（受理 ≠ 送达，
@@ -1340,6 +1362,7 @@ export function createDelivery(
     for (const e of found) {
       const idx = active.indexOf(e)
       if (idx !== -1) active.splice(idx, 1)
+      handoffStartedIds.delete(e.id) // [DR-1] 重排 = 新出站轮未交接（清旧申报，queued 忙拒裁决以申报集为准确）
       e.state = 'queued'
       e.updatedAt = now()
       e.settledAt = undefined
@@ -1453,8 +1476,10 @@ export function createDelivery(
       // 失败面 = 逐条 warn 携带 DeliveryAckPersistError，重试入口 = cancel 接受
       // failed 态）。
       try {
+        // [DR-5] drain 同撤销终局（finalizeEntry 同构②收口）：discard 前置于 ack——写失败
+        // 抛 DeliveryAckPersistError 由本 catch 处置（条目 parkAsFailed，不登记终态）。
+        discardStore(e.id) // [C04-4/C07-3/DR-5] drain（forceQuit 草稿回滚）补写 discard 行（写失败上抛中止终态登记）
         ackStore(e.id, 'cancelled')
-        discardStore(e.id) // [C04-4/C07-3] drain（forceQuit 草稿回滚）同撤销终局：补写 discard 行防重启重放复活
         const idx = active.indexOf(e)
         if (idx !== -1) active.splice(idx, 1)
         activeIndex.delete(e.id)
@@ -1472,6 +1497,7 @@ export function createDelivery(
     }
     inflightBatch = []
     inFlight = false
+    handoffStartedIds.clear() // [DR-1] 全量出批 = 申报集清空（生命周期不变量兜底）
     // 挂起中的 checked 不留永久 pending
     for (const w of checkedPending) {
       w.reject(new DeliveryReclaimError('drained'))
@@ -1517,6 +1543,7 @@ export function createDelivery(
     deliveredLog.length = 0
     inflightBatch = []
     inFlight = false
+    handoffStartedIds.clear() // [DR-1] handle 释放 = 申报集清空（生命周期不变量兜底）
     changeSubs.clear()
     // 挂起中的 sendChecked 不留永久 pending
     for (const w of checkedPending) {

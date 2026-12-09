@@ -79,3 +79,11 @@ export {
   corruptQuarantineInfoOf,
   type CorruptQuarantineInfo,
 } from './corrupt-quarantine.js'
+
+export {
+  // [C05-3/DR-2/DR-9] 非常规文件读防线单源（lstat 前置 + 形态名词词表）：所有磁盘
+  // 投递记录 / sidecar 读点打开前共用本门（本包唯一 node:fs 触点，lstat 只读元数据；
+  // subagent-core 受 D9 闭包红线豁免，见 agent-binding-sidecar.ts 注释）
+  isRegularFileSync,
+  specialFileKindOf,
+} from './fs-guard.js'

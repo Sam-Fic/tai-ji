@@ -18,21 +18,14 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
+import { specialFileKindOf } from '@zhushanwen/session-delivery'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 import type { ScannedSessionMeta } from './session-file-utils.js'
 
-/** [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）。 */
-function sidecarFileKind(path: string): string {
-  try {
-    const st = lstatSync(path)
-    if (st.isFIFO()) return 'FIFO'
-    if (st.isSocket()) return 'socket'
-    if (st.isDirectory()) return 'directory'
-    return 'non-regular file'
-  } catch {
-    return 'non-regular file'
-  }
-}
+// [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）：词表 = session-delivery fs-guard
+// 单源（[DR-9] 同构 helper 收敛；runtime 消费面与投递记录门同词表，不再本地维护）。
+// readBindingSidecar 的 lstat 判别门保留内联形态：其 ENOENT 分支 = 「从未绑定」继续走
+// 读路径安静分流，与 fs-guard isRegularFileSync 的「失败归 false」语义不同，不可同门。
 
 // ── W3 文件级 mtime+size 缓存（随骨架迁入：persistBindingSidecar 写后失效依赖它）──
 
@@ -208,7 +201,7 @@ export function readBindingSidecar<T>(sidecarPath: string, decode: (binding: unk
     if (!lstatSync(sidecarPath).isFile()) {
       warnSidecarDegradedOnce(
         sidecarPath,
-        `sidecar path is not a regular file (${sidecarFileKind(sidecarPath)}) — binding treated as absent（恢复动作：移除或替换该非常规文件）`,
+        `sidecar path is not a regular file (${specialFileKindOf(sidecarPath)}) — binding treated as absent（恢复动作：移除或替换该非常规文件）`,
       )
       return undefined
     }
