@@ -2,8 +2,10 @@
  * 守望 fs 读侧 mkdtemp 单测（真 IO，临时目录自建自清；真进程链路走 e2e 探针族）。
  * 覆盖面（coverage-gate 增量面的 fs 适配半边——纯函数半边在 quota-watch.test.ts）：
  *  - provider-quota-config：providers.json quota 窄面读取（缺失/损坏/无条目/字段全集/
- *    表/enabled 畸形 fail-closed/非常规文件守卫）
- *  - fetcher-resolve：models.json provider 信息窄面（缺失/损坏/条目收窄/非常规文件守卫）
+ *    表/enabled 畸形 fail-closed/非常规文件守卫；读故障分因上浮——invalid-json /
+ *    unreadable 带 errno / irregular，缺失不落故障）
+ *  - fetcher-resolve：models.json provider 信息窄面（缺失/损坏/条目收窄/非常规文件守卫，
+ *    读故障同分因词表）
  *  - watch-registry：overlay 畸形分因（缺失/非常规文件/权限/坏 JSON/形状不合法）回退
  *    纯基线并告警 + 内容指纹（card-05-4 / card-08-1）+ preset 视图
  *  - fs-read-guard：读前文件类型探测四态（card-05-2 共享助手，符号链接跟随语义）
@@ -91,27 +93,29 @@ function validStateJson(sessionId = SESSION): string {
 // ── provider-quota-config ────────────────────────────────────────────────
 
 describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
-  it('文件缺失 → null（读不到与没配置对入口语义一致）', () => {
+  it('文件缺失 → config null + fault null（读不到与没配置对入口语义一致）', () => {
     const agentDir = makeDataDir()
-    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toBeNull()
+    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toEqual({ config: null, fault: null })
   })
 
-  it('损坏 JSON → null 且不抛（磁盘异常不发明额外面）', () => {
+  it('损坏 JSON → config null + fault invalid-json 且不抛（值面磁盘异常不发明额外面，分因上浮）', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'config'), { recursive: true })
     writeFileSync(getProviderExtrasPath(agentDir), 'not json {', 'utf8')
-    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toBeNull()
+    const read = readProviderQuotaConfig(agentDir, 'prov-a')
+    expect(read.config).toBeNull()
+    expect(read.fault?.kind).toBe('invalid-json')
   })
 
-  it('无该 provider / 无 quota 域 → null', () => {
+  it('无该 provider / 无 quota 域 → config null + fault null', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'config'), { recursive: true })
     writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
       version: 1,
       providers: { 'prov-b': { quota: { enabled: true } }, 'prov-c': {} },
     }), 'utf8')
-    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toBeNull()
-    expect(readProviderQuotaConfig(agentDir, 'prov-c')).toBeNull()
+    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toEqual({ config: null, fault: null })
+    expect(readProviderQuotaConfig(agentDir, 'prov-c')).toEqual({ config: null, fault: null })
   })
 
   it('字段全集直投（fetcher/cookieSet/apiKeySet/credentialSource/params/workspace）；enabled 缺省按启用读', () => {
@@ -124,8 +128,9 @@ describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
         credentialSource: 'exclusive', params: { ws: 'https://x' }, workspace: 'legacy-ws',
       } } },
     }), 'utf8')
-    const quota = readProviderQuotaConfig(agentDir, 'prov-a')
-    expect(quota).toEqual({
+    const read = readProviderQuotaConfig(agentDir, 'prov-a')
+    expect(read.fault).toBeNull()
+    expect(read.config).toEqual({
       fetcher: 'zai', enabled: true, cookieSet: true, apiKeySet: false,
       credentialSource: 'exclusive', params: { ws: 'https://x' }, workspace: 'legacy-ws',
     })
@@ -138,7 +143,7 @@ describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
       version: 1,
       providers: { 'prov-a': { quota: { enabled: false, fetcher: 'zai' } } },
     }), 'utf8')
-    expect(readProviderQuotaConfig(agentDir, 'prov-a')?.enabled).toBe(false)
+    expect(readProviderQuotaConfig(agentDir, 'prov-a').config?.enabled).toBe(false)
   })
 
   it('enabled 畸形值按停用（card-05-6 fail-closed）：字符串 "false" / 0 / null 不按「开」处理', () => {
@@ -149,18 +154,38 @@ describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
         version: 1,
         providers: { 'prov-a': { quota: { enabled: malformed, fetcher: 'zai' } } },
       }), 'utf8')
-      expect(readProviderQuotaConfig(agentDir, 'prov-a')?.enabled).toBe(false)
+      expect(readProviderQuotaConfig(agentDir, 'prov-a').config?.enabled).toBe(false)
     }
   })
 
-  it('providers.json 是非常规文件（目录占位）→ null / 空表干净失败（card-05-2，不进可能挂起的 open）', () => {
+  it('providers.json 是非常规文件（目录占位）→ config null / 空表 + fault irregular（card-05-2，不进可能挂起的 open）', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'config', 'providers.json'), { recursive: true })
-    expect(readProviderQuotaConfig(agentDir, 'prov-a')).toBeNull()
-    expect(readProviderQuotaTable(agentDir)).toEqual({})
+    const read = readProviderQuotaConfig(agentDir, 'prov-a')
+    expect(read.config).toBeNull()
+    expect(read.fault).toEqual({ kind: 'irregular', description: 'directory' })
+    const tableRead = readProviderQuotaTable(agentDir)
+    expect(tableRead.table).toEqual({})
+    expect(tableRead.fault).toEqual({ kind: 'irregular', description: 'directory' })
   })
 
-  it('readProviderQuotaTable：全表键序读取；providers 域缺失 → 空表', () => {
+  it('providers.json 读权限失败（chmod 000 的 owner 读 EACCES）→ fault unreadable 带 errno（读失败与无配置分因）', () => {
+    const agentDir = makeDataDir()
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    const path = getProviderExtrasPath(agentDir)
+    writeFileSync(path, '{}', 'utf8')
+    chmodSync(path, 0o000)
+    try {
+      const read = readProviderQuotaConfig(agentDir, 'prov-a')
+      expect(read.config).toBeNull()
+      expect(read.fault).toEqual({ kind: 'unreadable', detail: 'EACCES' })
+      expect(readProviderQuotaTable(agentDir).fault).toEqual({ kind: 'unreadable', detail: 'EACCES' })
+    } finally {
+      chmodSync(path, 0o644)
+    }
+  })
+
+  it('readProviderQuotaTable：全表键序读取；providers 域缺失 → 空表 fault null', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'config'), { recursive: true })
     writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
@@ -170,21 +195,24 @@ describe('readProviderQuotaConfig：providers.json quota 窄面', () => {
         'prov-b': {},
       },
     }), 'utf8')
-    const table = readProviderQuotaTable(agentDir)
-    expect(Object.keys(table)).toEqual(['prov-a'])
-    expect(table['prov-a']?.fetcher).toBe('zai')
-    expect(readProviderQuotaTable(makeDataDir())).toEqual({})
+    const read = readProviderQuotaTable(agentDir)
+    expect(read.fault).toBeNull()
+    expect(Object.keys(read.table)).toEqual(['prov-a'])
+    expect(read.table['prov-a']?.fetcher).toBe('zai')
+    expect(readProviderQuotaTable(makeDataDir())).toEqual({ table: {}, fault: null })
   })
 })
 
 // ── fetcher-resolve：models.json 信息窄面 ────────────────────────────────
 
 describe('readProviderInfoTable：models.json provider 信息窄面', () => {
-  it('文件缺失 / 损坏 → 空表（fail-safe：不发明匹配事实）', () => {
-    expect(readProviderInfoTable(makeDataDir())).toEqual({})
+  it('文件缺失 → 空表 fault null；损坏 → 空表 + fault invalid-json（fail-safe：不发明匹配事实，分因上浮）', () => {
+    expect(readProviderInfoTable(makeDataDir())).toEqual({ table: {}, fault: null })
     const agentDir = makeDataDir()
     writeFileSync(join(agentDir, 'models.json'), 'broken {', 'utf8')
-    expect(readProviderInfoTable(agentDir)).toEqual({})
+    const read = readProviderInfoTable(agentDir)
+    expect(read.table).toEqual({})
+    expect(read.fault?.kind).toBe('invalid-json')
   })
 
   it('providers 段条目只取 name/baseUrl 两键；非对象条目丢弃', () => {
@@ -196,16 +224,19 @@ describe('readProviderInfoTable：models.json provider 信息窄面', () => {
         42: { name: 'numeric-key' },
       },
     }), 'utf8')
-    const table = readProviderInfoTable(agentDir)
-    expect(table['prov-a']).toEqual({ name: 'A', baseUrl: 'https://a' })
-    expect(table['prov-b']).toBeUndefined()
-    expect(table['42']).toEqual({ name: 'numeric-key' })
+    const read = readProviderInfoTable(agentDir)
+    expect(read.fault).toBeNull()
+    expect(read.table['prov-a']).toEqual({ name: 'A', baseUrl: 'https://a' })
+    expect(read.table['prov-b']).toBeUndefined()
+    expect(read.table['42']).toEqual({ name: 'numeric-key' })
   })
 
-  it('models.json 是非常规文件（目录占位）→ 空表干净失败（card-05-2，不进可能挂起的 open）', () => {
+  it('models.json 是非常规文件（目录占位）→ 空表 + fault irregular（card-05-2，不进可能挂起的 open）', () => {
     const agentDir = makeDataDir()
     mkdirSync(join(agentDir, 'models.json'), { recursive: true })
-    expect(readProviderInfoTable(agentDir)).toEqual({})
+    const read = readProviderInfoTable(agentDir)
+    expect(read.table).toEqual({})
+    expect(read.fault).toEqual({ kind: 'irregular', description: 'directory' })
   })
 })
 

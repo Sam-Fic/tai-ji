@@ -5,7 +5,7 @@
  */
 
 import type { QuotaParamSpec } from '@taiji/shared'
-import { normalizeQuotaParamValue } from '@taiji/shared'
+import { mapLegacyWorkspaceParams, normalizeQuotaParamValue } from '@taiji/shared'
 import { logger } from '../infra/logger.js'
 
 /** 目标 fetcher 的 param spec 映射（key → spec）；无 preset/无声明 = 空 Map（raw 透传）。 */
@@ -53,16 +53,11 @@ export function normalizeQuotaParams(
 }
 
 /**
- * 旧版 workspace 单字段（2026-10 泛化前持久化）→ params.workspaceUrl 读映射。
- * opencode/opendesign 的 param key 恒为 workspaceUrl，映射无损。
+ * 旧版 workspace 单字段 → params.workspaceUrl 读映射：实现单源 @taiji/shared
+ * （2026-12 迁入——扩展侧守望帧装配经同一函数消费，两侧对同一 providers.json 行为
+ * 一致）；本模块 re-export 保持既有 import 路径（quota-service 等）不变。
  */
-export function mapLegacyWorkspaceParams(
-  quota: { params?: Record<string, string>; workspace?: string } | undefined,
-): Record<string, string> | undefined {
-  if (!quota) return undefined
-  if (quota.params) return quota.params
-  return quota.workspace ? { workspaceUrl: quota.workspace } : undefined
-}
+export { mapLegacyWorkspaceParams };
 
 /**
  * params 逐键三态继承：undefined = 本次不动（继承既有值）；Record = 逐键合并

@@ -22,8 +22,8 @@ import type { QuotaPreset } from '@taiji/shared/quota-presets'
 import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
 
-import { probeReadableFile, readableProbeFailureText } from './fs-read-guard.ts'
-import type { ProviderQuotaConfig } from './provider-quota-config.ts'
+import { probeReadableFile } from './fs-read-guard.ts'
+import { configFileReadFailureDetail, quotaConfigFileReadFaultText, type QuotaConfigFileReadFault, type ProviderQuotaConfig } from './provider-quota-config.ts'
 
 const logger = getLogger('provider-aggregation')
 
@@ -93,8 +93,8 @@ export function listWatchableProviderIds(input: {
 }
 
 /** models.json 绝对路径（pi 约定 `<agentDir>/models.json`——agent-session-services 同式拼接）。 */
-function modelsJsonPath(agentDir: string): string {
-	return join(agentDir, 'models.json')
+export function modelsJsonPath(agentDir: string): string {
+  return join(agentDir, 'models.json')
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -110,32 +110,54 @@ function providerInfoOf(entry: unknown): WatchProviderInfo | undefined {
 	return info
 }
 
+/** models.json 信息窄面的读结论（table + 故障分因；分因词表共用 provider-quota-config）。 */
+export interface ProviderInfoTableRead {
+  table: Record<string, WatchProviderInfo>
+  fault: QuotaConfigFileReadFault | null
+}
+
 /**
  * 读 models.json 全部 provider 的信息窄面（preset 匹配输入表）。文件缺失/损坏 =
- * 空表（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）。读前文件类型
- * 守卫（card-05-2，助手 fs-read-guard）：FIFO/socket/目录/设备干净失败回空表。
+ * 空表 + fault null（fail-safe：自动匹配看不到 baseUrl/name，不发明匹配事实）；
+ * 读不了 / 解析失败 = 空表 + fault 分因（warn 一行含分因，arm 层据此分流回执）。
+ * 读前文件类型守卫（card-05-2，助手 fs-read-guard）：FIFO/socket/目录/设备干净失败
+ * 回空表。
  */
-export function readProviderInfoTable(agentDir: string): Record<string, WatchProviderInfo> {
+export function readProviderInfoTable(agentDir: string): ProviderInfoTableRead {
   const path = modelsJsonPath(agentDir)
   const probe = probeReadableFile(path)
   if (probe.kind === 'irregular' || probe.kind === 'failed') {
-    logger.warn(`models.json read failed — provider info treated as absent (${readableProbeFailureText(probe)})`)
-    return {}
+    const fault: QuotaConfigFileReadFault = probe.kind === 'irregular'
+      ? { kind: 'irregular', description: probe.description }
+      : { kind: 'unreadable', detail: configFileReadFailureDetail(probe.error) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
   }
-  if (probe.kind === 'absent') return {}
+  if (probe.kind === 'absent') return { table: {}, fault: null }
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (err) {
+    // probe 后窗口内文件被移走（ENOENT）与缺席同语义：按无配置收口，不落读故障
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { table: {}, fault: null }
+    const fault: QuotaConfigFileReadFault = { kind: 'unreadable', detail: configFileReadFailureDetail(err) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
+  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'))
+    parsed = JSON.parse(raw)
   } catch (err) {
-    logger.warn(`models.json read failed — provider info treated as absent (${err instanceof Error ? err.message : String(err)})`)
-    return {}
+    const fault: QuotaConfigFileReadFault = { kind: 'invalid-json', detail: err instanceof Error ? err.message : String(err) }
+    logger.warn(`models.json read failed (${quotaConfigFileReadFaultText(fault)}) — provider info treated as absent`)
+    return { table: {}, fault }
   }
   const providers = isPlainObject(parsed) ? parsed['providers'] : undefined
-  if (!isPlainObject(providers)) return {}
+  if (!isPlainObject(providers)) return { table: {}, fault: null }
   const table: Record<string, WatchProviderInfo> = {}
   for (const [id, entry] of Object.entries(providers)) {
     const info = providerInfoOf(entry)
     if (info !== undefined) table[id] = info
   }
-  return table
+  return { table, fault: null }
 }
