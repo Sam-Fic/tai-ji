@@ -58,7 +58,8 @@ function pidAlive(pid) {
  * 守望对账——生产重启形态，L6/L7/L8 补送与 L9 后半用；缺省不装载 = 端口缺席窗口）。
  * extLog：注入 TAIJI_AGENT_EXT_LOG=1 打开扩展文件日志（logger fileLog 通道），供 L9
  * 前半断言端口缺席 warn——pi 语义下会话文件只在首条 user/assistant 消息落盘时创建
- * （SessionManager._persist），缺席窗口按新契约零消息落盘，会话文件断言结构性不可达。 */
+ * （SessionManager._persist，[PS-14]），缺席窗口按新契约零消息落盘，会话文件断言
+ * 结构性不可达。 */
 function startPiRpc({ sessionDir, dataDir, sessionId, withDeliveryPort = false, extLog = false }) {
   const args = ['-ne', '--mode', 'rpc', '--session-dir', sessionDir, '--approve']
   if (withDeliveryPort) args.push('--extension', PORT_HOST_EXT)
@@ -306,8 +307,8 @@ async function runRedeliver({ assertWarnFallback = false } = {}) {
       // 对账走终态收口 → deliverWatchFinished 端口缺席不直发（C-ext-19），只 warn
       // 'left undelivered' + delivered 保持 false，唤醒消息零落盘——留 session_start /
       // agent_settled / input 三边沿对账补送。warn 观察位 = 扩展文件日志（EXT_LOG 开
-      // 闸；pi 会话文件只在首条 user/assistant 消息落盘时创建，缺席窗口按契约零消息，
-      // appendEntry 只留内存，会话文件断言结构性不可达）
+      // 闸；pi 会话文件只在首条 user/assistant 消息落盘时创建 [PS-14]，缺席窗口按
+      // 契约零消息，appendEntry 只留内存，会话文件断言结构性不可达）
       pi2 = startPiRpc({ sessionDir, dataDir, sessionId, extLog: true })
       await waitFor(() => extLogsText(dataDir).includes('left undelivered'), 20000, 'port-absent warn (left undelivered) in extension log')
       await waitFor(() => {
