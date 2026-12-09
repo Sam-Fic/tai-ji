@@ -85,6 +85,7 @@ body{background:#0b0b0d;color:var(--mid);font-family:var(--font-sans);font-size:
 .fin::placeholder{color:var(--faint);font-family:var(--font-sans)}
 .fin:focus{outline:none;border-color:var(--border-strong);box-shadow:0 0 0 2px var(--accent-soft),0 0 0 1px var(--sel-edge)}
 .fin.err{border-color:var(--danger)}
+.sel{height:32px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--r-sm);color:var(--fg);font-family:var(--font-mono);font-size:12.5px;padding:0 10px;max-width:340px;flex:none}
 /* 二维码 */
 .qrwrap{padding:10px 0 6px;border-top:1px solid var(--hairline)}
 .qr{width:132px;height:132px;background:#fff;border-radius:var(--r-sm);padding:8px}
@@ -132,17 +133,20 @@ const ICON={
   qr:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 17v4M17 20h4"/>',refresh:'<path d="M21 12a9 9 0 11-2.64-6.36"/><path d="M21 3v6h-6"/>',monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'};
 const ic=(n,s=16)=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICON[n]+'</svg>';
 const SELF={host:'192.168.1.20',port:3210};
+// 地址候选：对齐 main 侧 lan-addresses.ts 的枚举与排序（Tailscale 按 CGNAT 段识别排前，局域网排后，每网卡一条）
+const URLS=[{url:'100.101.3.7:3210',kind:'tailscale'},{url:'192.168.1.20:3210',kind:'lan'},{url:'192.168.1.24:3210',kind:'lan'}];
 const TOKEN='f3a9c21e88b74d05a6c1e9f7b2d84a10c6f35e89a1d7b4c2e9f03a58d6b1c74f';
 const MASK=TOKEN.slice(0,4)+'…'+TOKEN.slice(-4);
-const STR='taiji-connect://'+SELF.host+':'+SELF.port+'/';
-const URL_='http://'+SELF.host+':'+SELF.port+'/?token=';
+const addr=()=>URLS[S.addr].url;
+const STR=()=> 'taiji-connect://'+addr()+'/';
+const URL_=()=> 'http://'+addr()+'/?token=';
 const SAVED=[{id:'mini',name:'mac-mini',host:'192.168.1.23',port:3212,last:'今天 14:32'},{id:'box',name:'dev-box',host:'192.168.1.31',port:3210,last:'3 天前'}];
 const DISC=[
   {id:'self',self:true,name:'zhushanwen 的 MacBook Pro',host:'192.168.1.20',port:3210,os:'macOS 15.3',ver:'taiji 0.13.12'},
   {id:'mini',name:'mac-mini',host:'192.168.1.23',port:3212,os:'macOS 15.2',ver:'taiji 0.13.12'},
   {id:'box',name:'dev-box',host:'192.168.1.31',port:3210,os:'Ubuntu 24.04',ver:'taiji 0.13.12'},
   {id:'old',name:'studio-imac',host:'192.168.1.40',port:3210,os:'macOS 14.6',ver:'taiji 0.11.16',bad:true}];
-const S={screen:'s1',on:false,shown:false,qr:false,connect:null,connectedHost:null,scan:'idle',rows:[],probed:0,ms:'0'};
+const S={screen:'s1',on:false,shown:false,qr:false,connect:null,connectedHost:null,scan:'idle',rows:[],probed:0,ms:'0',addr:0};
 const btn=(act,label,cls,extra)=>'<button class="btn '+cls+'" data-act="'+act+'"'+(extra||'')+'>'+label+'</button>';
 const copyBtn=(what,label,cls)=>'<button class="btn '+cls+' copy-btn" data-copy="'+what+'">'+ic('copy',13)+label+'</button>';
 const micobtn='<button class="btn quiet" data-act="close-connect" aria-label="关闭">'+ic('x',15)+'</button>';
@@ -155,10 +159,14 @@ function shell(body){const nav=[['通用',['外观|palette','通知|info']],['�
 function cardServer(){
   let h='<div class="gcard" data-card="server"><div class="gchead"><span class="gct">允许其他设备连接本机</span><button class="sw'+(S.on?'':' off')+'" role="switch" aria-checked="'+S.on+'" data-act="toggle" aria-label="允许其他设备连接本机"></button></div>';
   if(S.on){
+    const sel=URLS[S.addr];
     h+='<div class="gcbody">'
-      +'<div class="row"><span class="val" data-testid="str">'+STR+(S.shown?TOKEN:MASK)+'</span>'+btn('toggle-shown',S.shown?'隐藏':'显示','quiet')+copyBtn('str','复制连接串','secondary sm')+'</div>'
+      +(URLS.length>1?'<div class="row" style="padding-top:8px"><span class="lab">地址</span><select class="sel" id="addr-sel" aria-label="访问地址" data-testid="addr-sel">'
+        +URLS.map((u,i)=>'<option value="'+i+'"'+(i===S.addr?' selected':'')+'>'+u.url+(u.kind==='tailscale'?'（Tailscale）':'')+'</option>').join('')+'</select>'
+        +(sel.kind==='tailscale'?'<span class="foot" style="padding:0;flex:1;min-width:0">另一台设备需登录同一 Tailscale 账号</span>':'')+'</div>':'')
+      +'<div class="row"><span class="val" data-testid="str">'+STR()+(S.shown?TOKEN:MASK)+'</span>'+btn('toggle-shown',S.shown?'隐藏':'显示','quiet')+copyBtn('str','复制连接串','secondary sm')+'</div>'
       +'<div class="hint">另一台电脑：设置 → 远程连接 → 粘贴</div>'
-      +'<div class="row"><span class="lab">手机访问</span><span class="val dim">'+URL_+MASK+'</span>'+copyBtn('url','复制链接','quiet')+btn('toggle-qr','二维码','quiet')+btn('rotate','轮换令牌','quiet')+'</div>'
+      +'<div class="row"><span class="lab">手机访问</span><span class="val dim">'+URL_()+MASK+'</span>'+copyBtn('url','复制链接','quiet')+btn('toggle-qr','二维码','quiet')+btn('rotate','轮换令牌','quiet')+'</div>'
       +(S.qr?'<div class="qrwrap"><div class="qr">'+qrSvg()+'</div></div>':'')
       +'</div>';
   }
@@ -197,7 +205,7 @@ function dialog(){const c=S.connect;if(!c)return '';
     +'<div class="dlgfoot"><span class="sp"></span>'+btn('close-connect','取消','quiet')+btn('submit','连接','primary',' id="conn-submit"')+'</div></div></div>'}
 const SCREENS=[
   {id:'s1',tab:'1 · 默认态',setup(){S.on=false;S.connect=null;S.qr=false},cap:{t:'默认态 — 关着时只有一行开关',li:['卡 1 收成一行：标题 + 开关。没有说明文字。','卡 2 一行粘贴框 + 已保存主机。页尾一行灰字放安全提醒与 Tailscale。']}},
-  {id:'s2',tab:'2 · 开启后',setup(){S.on=true;S.connect=null;S.qr=false;S.shown=false},cap:{t:'开启后 — 连接串是主角',li:['令牌默认掩码，「复制连接串」复制全串，「显示」展开。','手机访问收成一行；二维码按需展开。','删掉了设备名、本机身份、地址下拉与所有行说明。']}},
+  {id:'s2',tab:'2 · 开启后',setup(){S.on=true;S.connect=null;S.qr=false;S.shown=false;S.addr=0},cap:{t:'开启后 — 地址下拉驱动连接串与手机链接',li:['地址候选多于一个时顶部出现下拉：Tailscale 地址自动识别（100.64.0.0/10）排前、每网卡局域网 IP 排后；选中 Tailscale 时行内提示使用前提。','连接串与手机链接跟随所选地址。令牌默认掩码，「复制连接串」复制全串。','删掉了设备名、本机身份标签与所有行说明。']}},
   {id:'s3',tab:'3 · 局域网扫描',setup(){S.on=false;S.connect=null;S.qr=false;startScan()},cap:{t:'局域网扫描 — 一行状态 + 一组结果行，不另起卡',li:['入口是粘贴框下那行灰字链；扫描中这行变进度，完成后变「发现 N 台 · 重新扫描」。','结果行与已保存主机同一形态：名字 · 地址 · 系统 · 版本 → 连接。本机不可连，协议不兼容标「需升级」。','扫描只找到地址，点「连接」预填地址，令牌仍需从对方机器复制。']}},
   {id:'s4',tab:'4 · 手动填写',setup(){S.on=false;S.connect={from:'manual'};S.qr=false;S.scan='idle'},cap:{t:'手动填写 — 唯一的表单',li:['粘贴连接串时不出现地址框，地址与令牌自动填入。','没有「保存」勾选框：连接过的主机自动进列表，不要就移除。']}}];
 function startScan(){clearTimers();S.scan='running';S.rows=[];S.probed=0;const total=2200;const t0=performance.now();
@@ -214,7 +222,7 @@ tabsEl.innerHTML=SCREENS.map(s=>'<button class="tab" data-tab="'+s.id+'">'+s.tab
 function err(id,on){const f=document.getElementById(id);if(!f)return false;f.classList.toggle('err',on);const i=f.querySelector('input');if(i)i.classList.toggle('err',on);if(on&&i)i.focus();return !on}
 document.addEventListener('click',e=>{
   const t=e.target.closest('[data-tab]');if(t){show(t.dataset.tab);return}
-  const cp=e.target.closest('.copy-btn');if(cp){const o=cp.innerHTML;cp.innerHTML=ic('check',13)+'已复制';const map={str:STR+TOKEN,url:URL_+TOKEN};try{const p=navigator.clipboard&&navigator.clipboard.writeText(map[cp.dataset.copy]||'');if(p&&p.catch)p.catch(()=>{})}catch(_){}timers.push(setTimeout(()=>{cp.innerHTML=o},1400));return}
+  const cp=e.target.closest('.copy-btn');if(cp){const o=cp.innerHTML;cp.innerHTML=ic('check',13)+'已复制';const map={str:STR()+TOKEN,url:URL_()+TOKEN};try{const p=navigator.clipboard&&navigator.clipboard.writeText(map[cp.dataset.copy]||'');if(p&&p.catch)p.catch(()=>{})}catch(_){}timers.push(setTimeout(()=>{cp.innerHTML=o},1400));return}
   const a=e.target.closest('[data-act]');if(!a)return;const k=a.dataset.act;
   if(k==='toggle'){S.on=!S.on;S.shown=false;S.qr=false;render();return}
   if(k==='toggle-shown'){S.shown=!S.shown;render();return}
@@ -234,6 +242,7 @@ document.addEventListener('click',e=>{
   if(k==='remove'){toast('移除前会确认（略）');return}
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.connect){S.connect=null;render()}});
+document.addEventListener('change',e=>{if(e.target.id==='addr-sel'){S.addr=Number(e.target.value);render();return}});
 document.addEventListener('input',e=>{if(e.target.id==='paste-in')e.target.classList.remove('err')});
 const stagewrap=document.getElementById('stagewrap');
 function fitStage(){const s=Math.max(.3,Math.min(1,Math.max(320,stagewrap.clientWidth-40)/1180));document.getElementById('frame').style.zoom=s===1?'':String(s)}

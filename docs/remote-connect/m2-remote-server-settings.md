@@ -29,9 +29,10 @@
 设置 · 远程连接（单导航项，view id = remote-access）
 
 ┌ 允许其他设备连接本机                                [开关] ┐   关态只有这一行
-│  taiji-connect://<host>:<port>/f3a9…c74f    显示  复制连接串    │   开态：
+│  地址  [100.101.3.7:3210（Tailscale） ▾]  另一台设备需登录同一 Tailscale 账号 │   候选多于一个时出现；选中 Tailscale 时行内提示
+│  taiji-connect://<地址>/f3a9…c74f           显示  复制连接串    │   开态：
 │  另一台电脑：设置 → 远程连接 → 粘贴                          │     连接串默认掩码，复制复制全串
-│  手机访问  http://<host>:<port>/?token=f3a9…c74f  复制链接 二维码 轮换令牌 │
+│  手机访问  http://<地址>/?token=f3a9…c74f  复制链接 二维码 轮换令牌 │
 │  （二维码按需展开）                                           │
 └──────────────────────────────────────────────────────────────┘
 ┌ 连接其他主机                                                  ┐
@@ -51,7 +52,8 @@
 - 页面只做两件事，只有两张卡。开关放卡头，不单独占行；关态时卡 1 只有标题一行。
 - 不写行说明文字。唯一保留的一句是连接串下的「另一台电脑：设置 → 远程连接 → 粘贴」（用户会卡住的点）。Tailscale 指引与安全警示合成页尾一行灰字，不做警告条。
 - 值是主角：连接串、链接用等宽字体直接显示；不设「本机身份」「访问令牌」「连接串」这类标签，不显示设备名（对方机器的连接确认页会显示 hostname，本机自己不需要看）。
-- 手机访问收成一行；二维码不默认展开（主用户场景已转为桌面互连）。多网卡时的地址下拉保留现有 `urls.length > 1` 才出现的逻辑，不常驻。
+- 地址候选多于一个时（多网卡 / Tailscale 并存），卡 1 顶部一行「地址」下拉，是连接串与手机链接共同的数据源。候选用现有 `RemoteAccessInfo.urls`（main 侧 `lan-addresses.ts` 枚举：Tailscale 按 CGNAT 段 `100.64.0.0/10` 自动识别排前、每网卡局域网 IPv4 排后），默认选首项；选中 Tailscale 地址时行内给一句使用前提，不另起说明行。只有一个候选时不渲染下拉，地址直接体现在连接串里。
+- 手机访问收成一行；二维码不默认展开（主用户场景已转为桌面互连）。
 - 已保存主机行只露出「连接」；编辑 / 移除是图标按钮，默认灰、移除悬停才变红（破坏性操作不做最显眼的元素）。
 - 连接对话框不加「保存到主机」勾选框：连接过的主机自动进列表，不要就移除。
 - 文案：短句，不用破折号串、不三连排比；按钮用真动词。
@@ -68,7 +70,7 @@
 
 现状：令牌只以 `http://<ip>:<port>/?token=<token>` 长链接 + 二维码形态出现在「连接入口」卡，面向手机浏览器；面向桌面客户端没有 `taiji-connect://` 串入口（M1 显式取舍，归 M2）。
 
-- 连接串行：`formatConnectionString({ host, port, token })`（`packages/shared/src/remote-link.ts` 现有 SSOT）在 renderer 拼接，host 取 `RemoteAccessInfo.urls` 当前选中项（与二维码链接同源），token 取 `RemoteAccessInfo.token`。
+- 连接串行：`formatConnectionString({ host, port, token })`（`packages/shared/src/remote-link.ts` 现有 SSOT）在 renderer 拼接，host / port 取「地址」下拉当前选中项（与手机链接、二维码同源），token 取 `RemoteAccessInfo.token`。
 - 令牌默认掩码（前 4 位 + … + 后 4 位），「显示」展开，「复制连接串」始终复制全串。
 - 复制动作走现有 `useCopy`。
 - 边界不变：这里显示的是本机自己的 server token，`RemoteAccessPage` 本来就把它拼进手机链接与二维码送进 renderer；「token 不出 main」约束针对客户端保存的对方机器 token（keychain 存档），两者不同。
@@ -146,6 +148,6 @@ A 期零 shared / main / runtime 改动。禁改路径不变：`packages/rendere
 `docs/remote-connect/baseline/taiji-remote-server-settings-prototype.html`，四屏：
 
 1. 默认态（开关关：卡 1 一行；卡 2 粘贴框 + 灰字链 + 已保存主机；页尾一行）
-2. 开启后（连接串掩码 / 显示 / 复制；手机访问一行，二维码按需展开）
+2. 开启后（地址下拉驱动连接串与手机链接，Tailscale 识别与行内提示；连接串掩码 / 显示 / 复制；手机访问一行，二维码按需展开）
 3. 局域网扫描（进度 → 结果行 → 「已保存」分组；本机与需升级两种不可连形态）
 4. 手动填写（地址 + 令牌两字段；粘贴连接串时地址与令牌预填、无地址框）
