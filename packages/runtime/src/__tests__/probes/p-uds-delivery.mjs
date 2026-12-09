@@ -1,0 +1,667 @@
+#!/usr/bin/env node
+/**
+ * p-uds-delivery.mjs — unified-delivery-semantics（投递语义统一）波 1 轻量验收探针。
+ *
+ * 形态（docs/acceptance.md「case 命令形态说明·轻量行」）：tsx 直跑；进程内驱动**真**
+ * SessionDeliveryRegistry + 真 DeliveryStore（disk-store 落 mkdtemp 临时目录）+ 真
+ * ClaimLedger；pi client / session view 为内存替身。判据只读对外可观察结果（投递回执、
+ * 磁盘 JSONL 行、message.error 广播、prompt / sendCustomMessage 调用），不 mock 内部
+ * 实现当判据。
+ *
+ * 数据目录自隔离（C-proc-26）：import 任何 runtime 模块之前自建 mkdtemp 并设
+ * TAIJI_AGENT_DATA_DIR——宿主 shell 泄漏 prod 目录时 getDataDir() 会直接 throw。
+ *
+ * 检查项注册表（编号 → 场景一行；一条命令跑一项，逐项打印 `UDS-<编号> PASS/FAIL`，
+ * 任一 FAIL 退出码非 0）：
+ *   UDS-T4  早 ack 窗口：磁盘有终局行、会话记录无该文本 → 触发重放补投恰好一次；再触发不再补
+ *   UDS-T6  会话记录读取失败（IO/权限）：锁箱 + 上报原因与恢复动作（不补投）；读恢复即解锁
+ *   UDS-T8  id 差集对账：同目标 2 条记录、会话记录只命中 1 条 → 只补投缺失的 1 条
+ *   UDS-T9  registry 侧重放过滤（跨会话早 ack）：custom 记录有终局、会话记录无该
+ *           deliveryId → 不被终局行蒙住，补投；重启后记录命中 → 只销账不重投
+ *   UDS-T10 重放单飞：并发触发两次 replayDeliveries(同一 target) → 总补投 = 缺失条数（不翻倍）
+ *   UDS-T11 补投终止条件：append 持续失败，同进程连续触发 3 次 → 只补 1 次；重启后再补 1 次
+ *   UDS-D3  Claim 注入时机：排队期间触发无关 settle 不兑现 armed；执行派发（prompt 受理）后才 injected
+ *   UDS-D4  投递记录损坏：承诺行旁插乱码 → corruptLines > 0 → 上报不重投（不静默）
+ *   UDS-D6  失败日志脱敏：失败一次 → 日志含 id + len + 前 32 字，不含正文全文
+ *   UDS-D8  persist 失败不产生假受理：persist 抛错 → 受理被拒（无队列行、无假「已受理」）
+ *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
+ *   UDS-D10 断连未知：回排队 + 上报「未知」（不标失败）；会话记录裁决补投
+ *
+ * 运行：env -u TAIJI_PI_HOLDER_SOCKET pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-uds-delivery.mjs UDS-T4
+ * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// ── 数据目录自隔离：先于一切 runtime 模块加载（顶部静态 import 仅 node 内建）──
+process.env.TAIJI_AGENT_DATA_DIR = mkdtempSync(join(tmpdir(), 'uds-probe-'))
+
+const WORK_ROOT = mkdtempSync(join(tmpdir(), 'uds-probe-work-'))
+
+let MOD = null
+async function load() {
+  if (MOD) return MOD
+  const [regMod, claimsMod, sdMod, epMod, interpreterMod] = await Promise.all([
+    import('../../services/session/session-delivery-registry.js'),
+    import('../../services/session/notify-claims.js'),
+    import('@zhushanwen/session-delivery'),
+    import('@zhushanwen/extension-protocol'),
+    import('../../services/session/event-interpreter.js'),
+  ])
+  MOD = {
+    createSessionDeliveryRegistry: regMod.createSessionDeliveryRegistry,
+    createClaimLedger: claimsMod.createClaimLedger,
+    createDiskDeliveryStore: sdMod.createDiskDeliveryStore,
+    DeliveryPersistFailedError: sdMod.DeliveryPersistFailedError,
+    CROSS_SEND_TYPE: epMod.SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+    applySessionOccupancyTransition: interpreterMod.applySessionOccupancyTransition,
+  }
+  return MOD
+}
+
+// ── 断言 / 报告 ─────────────────────────────────────────────────────────────
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg)
+}
+
+function assertEqual(actual, expected, label) {
+  const a = JSON.stringify(actual)
+  const b = JSON.stringify(expected)
+  assert(a === b, `${label}: expected ${b}, got ${a}`)
+}
+
+// ── 内存替身（只存在于本文件）────────────────────────────────────────────────
+
+/** mock session view（occupancy 与 IManagedSessionView 结构兼容）。 */
+function makeView(overrides = {}) {
+  return {
+    id: 's1',
+    cwd: WORK_ROOT,
+    label: 'probe',
+    modelId: 'm1',
+    createdAt: 1,
+    lastActiveAt: 1,
+    tokenCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false },
+    ...overrides,
+  }
+}
+
+/** 逐帧推进微任务队列（投递链各 await 段落地）。 */
+async function flush(rounds = 40) {
+  for (let i = 0; i < rounds; i += 1) await Promise.resolve()
+}
+
+function recordsDir(sessionTag) {
+  return join(WORK_ROOT, `records-${sessionTag}`)
+}
+
+function recordsFile(sessionTag) {
+  return join(recordsDir(sessionTag), `${sessionTag}.jsonl`)
+}
+
+function makeStore(sessionTag) {
+  const { createDiskDeliveryStore } = MOD
+  const dir = recordsDir(sessionTag)
+  mkdirSync(dir, { recursive: true })
+  return createDiskDeliveryStore({
+    fs: { existsSync, mkdirSync, readFileSync, appendFileSync },
+    dir,
+    file: recordsFile(sessionTag),
+    log: () => {},
+  })
+}
+
+/**
+ * 真 registry + 内存替身 client / view。
+ * @param {{store?: unknown, getEntries?: () => unknown, promptError?: Error, claims?: unknown}} opts
+ */
+function makeHarness(opts = {}) {
+  const view = makeView(opts.view)
+  const published = []
+  const promptCalls = []
+  const customCalls = []
+  const settledCbs = []
+  const eventListeners = []
+  let promptError = opts.promptError
+
+  const client = {
+    prompt: async (text, images, behavior) => {
+      promptCalls.push([text, images, behavior])
+      if (promptError) throw promptError
+      return {}
+    },
+    getEntries: async () => {
+      if (opts.getEntries) return await opts.getEntries()
+      return { data: { entries: opts.transcript ?? [] } }
+    },
+    getCommands: async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }],
+    sendCustomMessage: async (payload) => {
+      customCalls.push(payload)
+      return { data: { disposition: 'handled' } }
+    },
+    clearQueue: async () => ({ steering: [], followUp: [] }),
+    onEvent: (cb) => {
+      eventListeners.push(cb)
+      return () => {
+        const i = eventListeners.indexOf(cb)
+        if (i >= 0) eventListeners.splice(i, 1)
+      }
+    },
+  }
+
+  const injector = { inject: async (_client, text) => ({ text, notices: [] }) }
+
+  const deps = {
+    getSession: (sid) => (sid === view.id ? view : undefined),
+    ensureActive: async () => client,
+    subscribeAgentSettled: (cb) => {
+      settledCbs.push(cb)
+      return () => {}
+    },
+    recordWorkspace: () => {},
+    getMessageBus: () => ({ publish: (_sid, msg) => published.push(msg) }),
+    ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store } : {}),
+    ...(opts.claims !== undefined
+      ? {
+          onDispatchAccepted: (_sid, msg) => {
+            const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
+            const parentSid = typeof msg.meta?.parentSid === 'string' ? msg.meta.parentSid : undefined
+            if (notifyId === undefined || parentSid === undefined) return
+            opts.claims.markInjected(parentSid, notifyId)
+          },
+          onSettledMessage: (sid, msg, outcome) => {
+            // 生产组合根只透传上报面（D3/D9）：这里不消费
+            void sid
+            void msg
+            void outcome
+          },
+        }
+      : {}),
+  }
+
+  const registry = MOD.createSessionDeliveryRegistry(deps, injector)
+
+  const emitSettled = (sid = view.id) => {
+    for (const cb of [...settledCbs]) cb(sid)
+  }
+  const userMessageEnd = (text) => {
+    for (const cb of [...eventListeners]) {
+      cb({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text }] } })
+    }
+  }
+  const setPromptError = (err) => {
+    promptError = err
+  }
+  return { registry, deps, view, client, published, promptCalls, customCalls, emitSettled, userMessageEnd, setPromptError }
+}
+
+/**
+ * 附着（生产形态）：reconcile('pi-restored') 是重放的唯一生产触发点——它经
+ * clientForAttachedTrigger 拿到 pi 句柄（rt.client）后尾接 replayDeliveries。
+ * 未附着时重放按 T5「目标未挂载」直接 return（不报错），探针必须先附着再谈补投。
+ */
+async function attach(h, sid = 's1') {
+  await h.registry.reconcile(sid, 'pi-restored')
+  await flush()
+}
+
+// ── 磁盘行构造 ──────────────────────────────────────────────────────────────
+
+/**
+ * 探针内置 id 空间：投递身份必须是合法 uuid 形态（MSG_ID_TAG_RE 身份段 = uuid 或
+ * `m-<base36>-<seq>` 收养形态）——随意构造 'u-t4-record' 会让裸标记不被识别，
+ * 拆段/判重全部退化为「无 id」形态（判据失真）。
+ */
+function uid(seq) {
+  const hex = seq.toString(16).padStart(8, '0')
+  // 身份段形态 = 8-4-4-4-12（MSG_ID_UUID_SEGMENT 严格形态，最后一段 12 位）
+  return `u-${hex}-0000-4000-8000-${hex}${hex.slice(0, 4)}`
+}
+
+/** 出站裸标记（与 registry withDeliveryMarker 同形：正文 + 换行 + 标记）。 */
+function markerOf(id) {
+  return `<!--taiji:msg:${id.replace(/^u-/, '')}-->`
+}
+
+/** 内核 persist 的文本记录形态：payload.content 含裸标记（受理时已拼，不是纯正文）。 */
+function textRecord(id, content, extra = {}) {
+  return {
+    id,
+    lane: 'direct',
+    payload: { kind: 'text', content: `${content}\n${markerOf(id)}` },
+    intent: 'after-run',
+    recordedAt: Date.now(),
+    receiptAnchor: 'marker',
+    ...extra,
+  }
+}
+
+function customRecord(id, content) {
+  return {
+    id,
+    lane: 'direct',
+    payload: {
+      kind: 'custom',
+      content,
+      customType: MOD.CROSS_SEND_TYPE,
+      details: { schemaVersion: 1, kind: 'agent-cross-session-send', sourceSessionId: 'parent', deliveryId: id },
+    },
+    intent: 'after-run',
+    recordedAt: Date.now(),
+    receiptAnchor: 'details-id',
+  }
+}
+
+/** transcript user entry（文本标记扫描口径）。 */
+function userEntry(text) {
+  return { type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } }
+}
+
+/** transcript custom_message entry（details.deliveryId 判重口径）。 */
+function customEntry(deliveryId) {
+  return {
+    type: 'custom_message',
+    customType: MOD.CROSS_SEND_TYPE,
+    details: { schemaVersion: 1, kind: 'agent-cross-session-send', sourceSessionId: 'parent', deliveryId },
+    content: `cross-send ${deliveryId}`,
+  }
+}
+
+// ── 检查项 ──────────────────────────────────────────────────────────────────
+
+/** UDS-T4：早 ack 窗口（磁盘有终局、会话记录无文本）→ 补投一次；连续触发不再补。 */
+async function udsT4() {
+  const store = makeStore('t4')
+  store.persist(textRecord(uid(0x4), '早确认窗口正文'))
+  store.ack(uid(0x4)) // 终局行（早 ack：受理回执已落，transcript 无该文本）
+  const h = makeHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+
+  await attach(h) // 生产触发点：pi-restored 对账尾接重放
+  assertEqual(h.promptCalls.length, 1, '早 ack 窗口应补投恰好一次')
+  assert(h.promptCalls[0][0].includes('早确认窗口正文'), '补投文本 = 原正文')
+
+  await h.registry.replayDeliveries('s1')
+  await flush()
+  assertEqual(h.promptCalls.length, 1, '同进程再触发不再补投（终止条件）')
+}
+
+/** UDS-T6：会话记录读取失败 → 锁箱 + 上报（不补投）；读恢复即解锁。 */
+async function udsT6() {
+  const store = makeStore('t6')
+  store.persist(textRecord(uid(0x6), '读失败期间的消息'))
+  let failRead = true
+  const h = makeHarness({
+    store,
+    getEntries: async () => {
+      if (failRead) throw new Error('EACCES: permission denied, open session.jsonl')
+      return { data: { entries: [] } }
+    },
+  })
+  h.registry.getOrCreateDelivery('s1')
+
+  await attach(h)
+  assertEqual(h.promptCalls.length, 0, '读取失败时不得补投（锁箱）')
+  const lockErr = h.published.find((m) => m.type === 'message.error')
+  assert(lockErr !== undefined, '读取失败必须上报（不静默）')
+  assert(lockErr.payload.message.includes('会话记录读取失败'), '上报原因')
+  assert(lockErr.payload.message.includes('恢复动作'), '上报恢复动作')
+
+  // 锁箱生效：后续投递被拒（不盲投）
+  h.registry.submit('s1', { content: '锁定期新消息', clientUuid: uid(0x60) })
+  await flush()
+  assertEqual(h.promptCalls.length, 0, '锁箱期间投递拒绝，不触达 pi')
+
+  // 事实驱动解锁：读取恢复 + 重放即解锁
+  failRead = false
+  await h.registry.replayDeliveries('s1')
+  await flush()
+  h.registry.submit('s1', { content: '解锁后新消息', clientUuid: uid(0x61) })
+  await flush()
+  assert(
+    h.promptCalls.some(([text]) => text.includes('解锁后新消息')),
+    '读取恢复后投递放行',
+  )
+}
+
+/** UDS-T8：id 差集对账——2 条记录、会话记录只命中 1 条 → 只补缺失的 1 条。 */
+async function udsT8() {
+  const store = makeStore('t8')
+  store.persist(textRecord(uid(0x8a), '第一条正文', { receiptAnchor: 'marker' }))
+  store.persist(textRecord(uid(0x8b), '第二条正文', { receiptAnchor: 'marker' }))
+  // 会话记录里只有 A（裸标记命中）：A 判已送达销账，B 补投
+  const A = uid(0x8a)
+  const h = makeHarness({
+    store,
+    transcript: [userEntry(textRecord(A, '第一条正文').payload.content)],
+  })
+  h.registry.getOrCreateDelivery('s1')
+  await attach(h)
+
+  assertEqual(
+    h.promptCalls.length,
+    1,
+    `只补投缺失的那条（id 差集）；实际投递：${JSON.stringify(h.promptCalls.map(([t]) => String(t).slice(0, 48)))}`,
+  )
+  assert(h.promptCalls[0][0].includes('第二条正文'), '补投的是 B')
+  const all = store.loadAll()
+  assert(all.okIds.includes(uid(0x8a)), '命中条目标 ok（已证实销账）')
+  assert(!all.okIds.includes(uid(0x8b)), '缺失条目未标 ok')
+
+  await h.registry.replayDeliveries('s1')
+  await flush()
+  assertEqual(h.promptCalls.length, 1, '补后两条全命中：不再补投')
+}
+
+/** UDS-T9：registry 侧重放过滤（跨会话早 ack）——未被终局行蒙住；重启后命中只销账。 */
+async function udsT9() {
+  const store = makeStore('t9')
+  store.persist(customRecord(uid(0x9), '跨会话早确认正文'))
+  store.ack(uid(0x9)) // 终局行在盘（loadUndelivered 会跳过它）
+  const h = makeHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+
+  await attach(h)
+  assertEqual(h.customCalls.length, 1, '有终局但会话记录无 deliveryId → 必须补投（不被终局行蒙住）')
+  assert(h.customCalls[0].content.includes('跨会话早确认正文'), '补投内容 = 原正文')
+
+  // 重启（新 registry 同 store），会话记录已含该 deliveryId → 只销账、不重投
+  const h2 = makeHarness({ store, transcript: [customEntry(uid(0x9))] })
+  h2.registry.getOrCreateDelivery('s1')
+  await attach(h2)
+  assertEqual(h2.customCalls.length, 0, '会话记录命中 → 不重投')
+  assert(store.loadAll().okIds.includes(uid(0x9)), '命中写 ok 行（已证实索引）')
+}
+
+/** UDS-T10：重放单飞——并发两次触发，总补投 = 缺失条数（不翻倍）。 */
+async function udsT10() {
+  const store = makeStore('t10')
+  store.persist(textRecord(uid(0x10a), '单飞甲'))
+  store.persist(textRecord(uid(0x10b), '单飞乙'))
+  const h = makeHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+  // 先用一条无关消息附着 pi（生产里 rt.client 来自 reattach / 事件触发）
+  h.registry.submit('s1', { content: '附着用消息', clientUuid: uid(0x10c) })
+  await flush()
+  assertEqual(h.promptCalls.length, 1, '附着消息已投递')
+  // 并发触发两次重放（同一 target）→ 只跑一次：总补投 = 缺失条数（2），不翻倍
+  const p1 = h.registry.replayDeliveries('s1')
+  const p2 = h.registry.replayDeliveries('s1')
+  await Promise.all([p1, p2])
+  await flush()
+  assertEqual(h.promptCalls.length, 3, '总补投 = 缺失条数（第二次直接返回）')
+}
+
+/** UDS-T11：补投终止条件——同进程只补一次；重启（新生命周期）再补一次。 */
+async function udsT11() {
+  const store = makeStore('t11')
+  store.persist(textRecord(uid(0x11), '持续失败的消息'))
+
+  const h1 = makeHarness({ store, promptError: new Error('append failed: ENOSPC') })
+  h1.registry.getOrCreateDelivery('s1')
+  await attach(h1) // 第一次触发（生产形态）
+  for (let i = 0; i < 2; i += 1) {
+    await h1.registry.replayDeliveries('s1')
+    await flush()
+  }
+  assertEqual(h1.promptCalls.length, 1, '同进程连续触发 3 次只补投 1 次')
+  assert(store.loadAll().records.some((r) => r.id === uid(0x11)), '补投失败承诺留队（未 discard）')
+
+  // 重启 = 新生命周期：可再补一次
+  const h2 = makeHarness({ store, promptError: new Error('append failed: ENOSPC') })
+  h2.registry.getOrCreateDelivery('s1')
+  await attach(h2)
+  assertEqual(h2.promptCalls.length, 1, '重启后新生命周期可再补一次（at-least-once）')
+}
+
+/** UDS-D3：Claim 注入锚 = 执行派发——排队期间 settle 不兑现 armed；派发后才 injected。 */
+async function udsD3() {
+  const { createClaimLedger } = MOD
+  const ledger = createClaimLedger()
+  const NID_A = 'sm-00000000-0000-4000-8000-00000000d3a1'
+  const NID_B = 'sm-00000000-0000-4000-8000-00000000d3b2'
+  assert(ledger.arm({ parentSid: 'p1', notifyId: NID_A, kind: 'claim', sessionId: 's1' }).ok, 'arm A')
+  assert(ledger.arm({ parentSid: 'p1', notifyId: NID_B, kind: 'claim', sessionId: 's1' }).ok, 'arm B')
+
+  const h = makeHarness({ claims: ledger })
+  const handle = h.registry.getOrCreateDelivery('s1')
+  // 第一条：idle → 立即派发 → injected
+  await handle.sendChecked(
+    { payload: { kind: 'text', content: '已派发的一条' }, meta: { notifyId: NID_A, parentSid: 'p1' } },
+    { id: uid(0xd3a), receiptAnchor: 'acceptance' },
+  )
+  await flush()
+  assertEqual(h.promptCalls.length, 1, '第一条已派发')
+  assertEqual(ledger.getClaim('p1', NID_A).state, 'injected', '派发成功 = injected')
+
+  // 第二条：压缩持有 → 排队（未派发）。持有条目的 sendChecked 挂起到放行（内核设计内
+  // 等待），这里不 await（生产 = 受理回执在出站受理时才回，提交方不阻塞等待）。
+  MOD.applySessionOccupancyTransition(h.view, null, 'compacting-start')
+  const heldSend = handle.sendChecked(
+    { payload: { kind: 'text', content: '排队的一条' }, meta: { notifyId: NID_B, parentSid: 'p1' } },
+    { id: uid(0xd3b), receiptAnchor: 'acceptance' },
+  )
+  await flush()
+  assertEqual(h.promptCalls.length, 1, '第二条被持有，未派发')
+  assertEqual(ledger.getClaim('p1', NID_B).state, 'armed', '未派发 = 仍 armed（受理不注入）')
+
+  // 排队期间触发无关 settle：armed 不被兑现（D3 的 U5 误兑现根因消除）。
+  // 已 injected 的 A 照常兑现（settle 语义本身不变），断言对象 = 排队中的 B。
+  const batch = ledger.settle('s1', 'normal')
+  assert(
+    batch.fulfilled.every((c) => c.notifyId !== NID_B),
+    '排队中的 claim 不被 settle 兑现',
+  )
+  assertEqual(ledger.getClaim('p1', NID_B).state, 'armed', 'settle 后 B 仍 armed（未注入即未兑现）')
+
+  // 持有解除 → 派发 → injected
+  MOD.applySessionOccupancyTransition(h.view, null, 'compacting-end')
+  h.registry.notifyHoldRelease('s1')
+  await heldSend
+  await flush()
+  assertEqual(h.promptCalls.length, 2, '持有解除后第二条派发')
+  assertEqual(ledger.getClaim('p1', NID_B).state, 'injected', '派发后才 injected')
+}
+
+/** UDS-D4：投递记录损坏（corruptLines>0）→ 上报不重投。 */
+async function udsD4() {
+  const writer = makeStore('d4')
+  writer.persist(textRecord(uid(0xd4), '损坏文件里的承诺'))
+  writer.ack(uid(0xd4))
+  // 承诺行之后插乱码（投递记录文件自身损坏）——必须在**新实例首读**之前落盘
+  // （磁盘 store 是懒加载一次后内存维护，已加载实例不会重读文件）
+  appendFileSync(recordsFile('d4'), '{"t":"record","r":{broken\n')
+  const store = makeStore('d4')
+  const h = makeHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+
+  const all = store.loadAll()
+  assert(all.corruptLines > 0, `corruptLines 应 > 0，实际 ${all.corruptLines}`)
+
+  await attach(h)
+  assertEqual(h.promptCalls.length, 0, '投递记录损坏 → 不重投（防双投）')
+  const err = h.published.find((m) => m.type === 'message.error')
+  assert(err !== undefined, '损坏必须上报（不静默）')
+  assert(err.payload.message.includes('投递记录文件损坏'), '上报损坏原因')
+  assert(err.payload.message.includes('恢复动作'), '上报恢复动作')
+}
+
+/** UDS-D6：失败日志脱敏——含 id + 长度 + 前 32 字，不含正文全文。 */
+async function udsD6() {
+  const tail = 'TAIL_SECRET_SHOULD_NOT_APPEAR'
+  const body = '头'.repeat(40) + tail
+  const store = makeStore('d6')
+  const h = makeHarness({ store, promptError: new Error('connection reset by peer') })
+  h.registry.getOrCreateDelivery('s1')
+
+  const logs = []
+  const origWarn = console.warn
+  console.warn = (...args) => logs.push(args.map((a) => (typeof a === 'string' ? a : String(a))).join(' '))
+  try {
+    // 生产失败通路（sendChecked 首败 → onDeliveryFailure 留痕）——D6 的脱敏日志点
+    h.registry.submit('s1', { content: body, clientUuid: uid(0xd6) })
+    await flush()
+  } finally {
+    console.warn = origWarn
+  }
+
+  const failureLog = logs.find((l) => l.includes('delivery failed (terminal)'))
+  assert(failureLog !== undefined, `失败日志必须留痕（实际日志：${logs.join(' | ')}）`)
+  assert(
+    failureLog.includes('id=') && failureLog.includes(uid(0xd6)),
+    `日志含投递 id（实际：${failureLog}）`,
+  )
+  // 长度口径 = 出站载荷全文（正文 + 裸标记），与 failureLogPreview 的 payloadText 同源
+  const outboundLen = `${body}\n${markerOf(uid(0xd6))}`.length
+  assert(failureLog.includes(`len=${outboundLen}`), `日志含正文长度（期望 ${outboundLen}）：${failureLog}`)
+  assert(failureLog.includes('head="'), '日志含前 32 字摘要')
+  assert(failureLog.includes('头'.repeat(32)), '摘要 = 前 32 字')
+  assert(!failureLog.includes('头'.repeat(33)), '摘要严格截断在 32 字')
+  assert(!failureLog.includes(tail), '日志不得含正文全文（脱敏）')
+}
+
+/** UDS-D8：persist 失败不产生假受理。 */
+async function udsD8() {
+  const brokenStore = {
+    persist: () => {
+      throw new Error('disk full')
+    },
+    ack: () => {},
+    discard: () => {},
+    loadUndelivered: () => [],
+    loadTerminalIds: () => [],
+    hasTerminal: () => false,
+    loadAll: () => ({ records: [], okIds: [], corruptLines: 0, legacySettledIds: [] }),
+    markOk: () => {},
+  }
+  const h = makeHarness({ store: brokenStore })
+  const handle = h.registry.getOrCreateDelivery('s1')
+  const { DeliveryPersistFailedError } = MOD
+  let rejected = null
+  try {
+    await handle.sendChecked({ payload: { kind: 'text', content: '持久化失败的正文' } }, { id: uid(0xd8) })
+  } catch (e) {
+    rejected = e
+  }
+  assert(rejected instanceof DeliveryPersistFailedError, `应回 persist 分型拒绝，实际 ${String(rejected)}`)
+  assert(String(rejected.message).includes('disk full'), '拒绝原因可见（可操作）')
+  await flush()
+  assertEqual(h.promptCalls.length, 0, '未产生假受理（不投递）')
+  assertEqual(h.registry.entries('s1').active.length, 0, '不写队列（承诺未落盘）')
+
+  await attach(h)
+  assertEqual(h.promptCalls.length, 0, '后续重放不补投（无承诺）')
+}
+
+/** UDS-D9：出站首败留队 + 显式上报；重启后重放接管补投。 */
+async function udsD9() {
+  const store = makeStore('d9')
+  const h = makeHarness({ store, promptError: new Error('ECONNRESET during prompt') })
+  h.registry.getOrCreateDelivery('s1')
+  h.registry.submit('s1', { content: '首败留队的正文', clientUuid: uid(0xd9) })
+  await flush()
+
+  const active = h.registry.entries('s1').active
+  assertEqual(active.length, 1, '首败后承诺留队（无痕消失退役）')
+  assertEqual(active[0].state, 'failed', '条目可见留守（failed 行）')
+  const err = h.published.find((m) => m.type === 'message.error')
+  assert(err !== undefined, '首败必须显式上报')
+  assert(store.loadAll().records.some((r) => r.id === uid(0xd9)), '磁盘承诺保留（可重放）')
+
+  // 重启：新生命周期重放接管补投
+  const h2 = makeHarness({ store })
+  h2.registry.getOrCreateDelivery('s1')
+  await attach(h2)
+  assertEqual(h2.promptCalls.length, 1, '重启后重放接管补投')
+  assert(h2.promptCalls[0][0].includes('首败留队的正文'), '补投内容 = 原正文')
+}
+
+/** UDS-D10：断连未知 → 回排队 + 上报「未知」；会话记录裁决补投恰好一次。 */
+async function udsD10() {
+  const store = makeStore('d10')
+  const h = makeHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+  h.registry.submit('s1', { content: '断连时未知的正文', clientUuid: uid(0xd10) })
+  await flush()
+  assertEqual(h.registry.entries('s1').active[0].state, 'delivering', '首投受理后在途')
+
+  h.registry.onPiDisconnected('s1')
+  await flush()
+  assertEqual(
+    h.registry.entries('s1').active[0].state,
+    'queued',
+    `断连未知 → 回排队（不标失败）；实际 ${JSON.stringify(h.registry.entries('s1').active.map((e) => e.state))}，prompts=${h.promptCalls.length}`,
+  )
+  const err = h.published.find((m) => m.type === 'message.error')
+  assert(err !== undefined, '未知必须显式上报')
+  assert(err.payload.message.includes('投递结果未知'), '上报「未知」而非失败')
+  assertEqual(h.promptCalls.length, 1, '断连瞬间不得重发（等待裁决）')
+
+  // 裁决 miss → 补投恰好一次
+  await h.registry.replayDeliveries('s1')
+  await flush()
+  assertEqual(h.promptCalls.length, 2, '会话记录 miss → 补投一次')
+
+  // 裁决命中（另一条同构记录）→ 只销账不重投
+  const store2 = makeStore('d10b')
+  const h2 = makeHarness({ store: store2 })
+  h2.registry.getOrCreateDelivery('s1')
+  h2.registry.submit('s1', { content: '断连但已落记录的正文', clientUuid: uid(0xd1b) })
+  await flush()
+  h2.registry.onPiDisconnected('s1')
+  await flush()
+  const sentText = h2.promptCalls[0][0]
+  h2.client.getEntries = async () => ({ data: { entries: [userEntry(sentText)] } })
+  await h2.registry.replayDeliveries('s1')
+  await flush()
+  assertEqual(h2.promptCalls.length, 1, '会话记录命中 → 不重投')
+  assert(store2.loadAll().okIds.includes(uid(0xd1b)), '命中写 ok 行')
+}
+
+// ── 注册表 / 入口 ───────────────────────────────────────────────────────────
+
+const CASES = {
+  'UDS-T4': udsT4,
+  'UDS-T6': udsT6,
+  'UDS-T8': udsT8,
+  'UDS-T9': udsT9,
+  'UDS-T10': udsT10,
+  'UDS-T11': udsT11,
+  'UDS-D3': udsD3,
+  'UDS-D4': udsD4,
+  'UDS-D6': udsD6,
+  'UDS-D8': udsD8,
+  'UDS-D9': udsD9,
+  'UDS-D10': udsD10,
+}
+
+async function main() {
+  const target = process.argv[2]
+  if (target === undefined) {
+    console.error(`usage: p-uds-delivery.mjs <${Object.keys(CASES).join('|')}>`)
+    process.exit(1)
+  }
+  const run = CASES[target]
+  if (run === undefined) {
+    console.error(`unknown case: ${target}`)
+    process.exit(1)
+  }
+  await load()
+  try {
+    await run()
+    console.log(`${target} PASS`)
+    process.exit(0)
+  } catch (e) {
+    console.log(`${target} FAIL`)
+    console.error(e instanceof Error ? (e.stack ?? e.message) : String(e))
+    process.exit(1)
+  }
+}
+
+await main()

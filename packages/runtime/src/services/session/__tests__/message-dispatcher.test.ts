@@ -353,7 +353,7 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // 直接经 pi streamingBehavior 入队（D1/D3：单一所有者，消息不丢且不失序）
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
     expect(h.promptArgs()[2]).toBe('steer')
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
   })
 
   it('turn=settling（pi post-run 窗口）：零 send.rejected + 受理即出站（v3 settling 持有退役）', async () => {
@@ -368,7 +368,7 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // v3 受理即出站：settling 非 hold 维度（唯一提交侧等待 = compaction）——pi post-run
     // 窗口提交经 prompt(streamingBehavior) 直接入 pi 队列（忙时入队不拒），消息不丢
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
   })
 
   it('compacting 命中：零拒绝广播 + 持有；compaction 结束后自动投递', async () => {
@@ -454,7 +454,7 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     // D1② tombstone 终局（delivered——对账器不重投，resync 判重防线继承）
     const entries = h.registry.entries('s1')
     expect(entries?.tombstones.some((t) => t.state === 'delivered')).toBe(true)
-    expect(entries?.active.some((e) => e.state === 'in-flight' || e.state === 'queued')).toBe(false)
+    expect(entries?.active.some((e) => e.state === 'delivering' || e.state === 'queued')).toBe(false)
   })
 
   it('幂等门：handled 回落不覆盖 generating（turn 事件已推进时不覆盖真实状态）', async () => {

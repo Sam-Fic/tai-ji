@@ -654,7 +654,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
     // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
     await until(
-      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'in-flight').length ?? 0) === 2 ? true : undefined),
+      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'delivering').length ?? 0) === 2 ? true : undefined),
       'both in-flight',
     )
     expect(client1.promptCalls.length).toBe(2)
@@ -670,7 +670,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
 
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A requeued',
     )
     // B：已送达 → 不重投（active 无 B、tombstones delivered）
@@ -690,7 +690,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A in-flight',
     )
 
@@ -720,7 +720,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_C, clientUuid: UUID_C })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
       'C in-flight',
     )
     // segments 快照补记（meta 行跨重启存活）
@@ -739,7 +739,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     r2.getOrCreateDelivery('s1')
     await r2.reconcile('s1', 'pi-restored')
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'in-flight') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
       'C requeued',
     )
 

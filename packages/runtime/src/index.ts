@@ -32,8 +32,9 @@ import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from
 import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
-// D2 受理回执分派 = settleDeliveryReceipt（同模块导出的可测裁决体，组合根只透传）。
-import { createClaimLedger, settleDeliveryReceipt, type DeathCause } from './services/session/notify-claims.js'
+// 债权账本（v13.1 D3：markInjected 锚 = registry onDispatchAccepted 桥接，组合根只透传 meta；
+// 原 D2 受理回执裁决体 settleDeliveryReceipt 已随锚迁移退役）。
+import { createClaimLedger, type DeathCause } from './services/session/notify-claims.js'
 import {
   collectStderrTail,
   deliverRespondTargets,
@@ -1153,6 +1154,8 @@ async function main(): Promise<void> {
     } satisfies ITurnIndexScanner,
   )
 
+  // 归档服务晚绑定引用（delivery registry isSessionArchived 消费——构造序在 registry 之后）
+  const archiveServiceRef: { current?: ArchiveService } = { current: undefined }
   // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。
   // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
   // subscribeSettled 经上方 agentSettledListeners 多播（interpreter onAgentSettled 注入点的
@@ -1173,8 +1176,24 @@ async function main(): Promise<void> {
     // [remote-use-mobile-v2 §6.3 fallback] prompt 受理写点补发整表广播（未读「新投递」
     // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
     broadcastSessionList: () => server.broadcastSessionList(),
-    // notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
-    onSettledMessage: (_sid, msg, outcome) => settleDeliveryReceipt(claimLedger, msg, outcome),
+    // v13.1 D3 注入锚：执行派发事实（prompt / sendCustomMessage 被 pi 受理）→ 债权
+    // markInjected（meta.notifyId/parentSid 透传；受理不注入——受理与派发之间 settle
+    // 不兑现 armed，U5 误兑现根因消除）。create 路径经 sendDirect meta 同锚合一。
+    onDispatchAccepted: (_sid, msg) => {
+      const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
+      const parentSid = typeof msg.meta?.parentSid === 'string' ? msg.meta.parentSid : undefined
+      if (notifyId === undefined || parentSid === undefined) return
+      claimLedger.markInjected(parentSid, notifyId)
+    },
+    // v13.1 重放「目标已归档」跳过判定（开关表 D1a 行；晚绑定——archiveService 在下方
+    // 构造，经 ref 持有；缺席/查询失败 = 视为未归档，跳过语义随波 3 D1a 完整落地）。
+    isSessionArchived: (sid) => {
+      try {
+        return archiveServiceRef.current?.listArchiveEntries().some((e) => e.sessionId === sid) ?? false
+      } catch {
+        return false
+      }
+    },
   },
   // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource
   // 晚绑定占位——下方 SkillRegistry 构造后 bind，三个注入挂点一份映射源，D7 单权威）。
@@ -1607,6 +1626,7 @@ async function main(): Promise<void> {
   // 不影响后续同 session RPC 的正确性。staging 重压缩在大文件上可达秒级，仅崩溃残留场景
   // 出现，正常启动为纯归档根扫描。
   await archiveService.healOnStartup()
+  archiveServiceRef.current = archiveService // 晚绑定回填（delivery registry isSessionArchived 消费）
 
   /**
    * btw.create 主会话解析（handler ctx，BtwRoutingDeps.resolveMain）：活跃路径携带主 turn

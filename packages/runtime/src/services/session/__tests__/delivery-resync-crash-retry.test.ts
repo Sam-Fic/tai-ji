@@ -8,7 +8,7 @@
  *
  * 修复语义：resync `!rt` 时查磁盘 outbox 未终局记录（受理前 persist 的耐久承诺），命中 =
  * 未送达事实在案 → deps.ensureActive 惰性恢复（respawn.ensureRestored 单源 join）→
- * ensureRuntime 重建 → 'pi-restored' 对账尾部 replayUndelivered 以原 id 重投（transcript
+ * ensureRuntime 重建 → 'pi-restored' 对账尾部 replayDeliveries 以原 id 重投（transcript
  * 判重防双发）。未命中保持只读（不复活被 idle 回收的 session，既有裁决边界）。
  *
  * 场景矩阵：
@@ -167,7 +167,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
     h.clients.set('s1', client1)
     registry.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
     await until(
-      () => (registry.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (registry.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A in-flight before crash',
     )
     // 销毁收敛链等价（onSessionExit → removeSessionEntry → delivery.dispose）：failed 留守
@@ -197,7 +197,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
     expect(h.ensureActiveCalls).toContain('s1')
     // 重投证据：原 id 条目恢复在册（in-flight）+ prompt 收到原文
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A requeued in-flight after resync recovery',
     )
     expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(true)

@@ -255,16 +255,21 @@ describe('A2-error-hint-vitest: sendChecked 失败同步返回 error + hint', ()
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
 
     const respond = readRespond(h)
-    expect(respond.error).toBe('pi process died')
+    // v13.1 D9：出站首败 = 承诺已 persist，回包语义「已受理、暂未能送达、将自动补投」
+    expect(respond.error).toContain('pi process died')
+    expect(respond.error).toContain('将自动补投')
     expect(respond.hint).toBe(
       'target session unreachable; retry send_to_session after checking get_session_status',
     )
   })
 
-  it('失败消息不留在队列（同步确认语义：reject 即出队）', async () => {
+  it('失败消息留队（v13.1 D9：首败承诺留队 + 显式上报，重放接管；不再 reject 即出队）', async () => {
     const h = makeHarness({ ensureActiveError: new Error('boom') })
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
-    expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(0)
+    // custom 缺省 retain：首败转回 queued 留守（depth 计 queued），等下一 settled 边沿 /
+    // 重放对账接管——承诺不再无痕消失
+    expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(1)
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('queued')
   })
 })
 

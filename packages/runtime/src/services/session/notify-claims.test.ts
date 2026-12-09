@@ -16,7 +16,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createClaimLedger,
-  settleDeliveryReceipt,
   type ClaimLedger,
   type ClaimLedgerDeps,
   type RespondTarget,
@@ -73,7 +72,7 @@ function deliveredCount(targets: RespondTarget[]): number {
 
 // ─── 场景脚本 helper ────────────────────────────────────────────────────────
 
-/** send 路径形态：arm → 受理回执（envelope meta → markInjected）→ extension 开表。 */
+/** send 路径形态：arm → 注入（v13.1 D3：执行派发 onDispatchAccepted → markInjected）→ extension 开表。 */
 function armSent(l: ClaimLedger, notifyId: string, opts?: { parent?: string; session?: string }): void {
   const parent = opts?.parent ?? P
   const session = opts?.session ?? S
@@ -86,7 +85,7 @@ function armSent(l: ClaimLedger, notifyId: string, opts?: { parent?: string; ses
 function armCreated(l: ClaimLedger, claimId: string, lifetimeId: string, withPrompt: boolean): void {
   if (withPrompt) {
     expect(l.arm({ parentSid: P, notifyId: claimId, kind: 'claim', sessionId: S })).toEqual({ ok: true })
-    expect(l.markInjected(P, claimId)).toBe(true) // sendDirect 受理回执
+    expect(l.markInjected(P, claimId)).toBe(true) // v13.1 D3：sendDirect 派发事实锚定
     l.openWatch(P, claimId, `w-${claimId}`)
   }
   expect(l.arm({ parentSid: P, notifyId: lifetimeId, kind: 'lifetime', sessionId: S })).toEqual({ ok: true })
@@ -527,28 +526,6 @@ describe('D10-E 结构性（附E E1-E8）', () => {
   })
 })
 
-describe('D2 受理回执分派（settleDeliveryReceipt，组合根 onSettledMessage 裁决体）', () => {
-  const msgOf = (meta?: Record<string, unknown>) => ({ payload: {} as never, meta }) as never
-
-  it('delivered → markInjected（受领入账）', () => {
-    const ledger = makeLedger()
-    ledger.arm({ parentSid: P, notifyId: 'n-1', kind: 'claim', sessionId: S })
-    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-1', parentSid: P }), 'delivered')
-    expect(ledger.getClaim(P, 'n-1')?.state).toBe('injected')
-  })
-
-  it('rejected → disarmDeliveryFailed（投递失败路径解除）', () => {
-    const ledger = makeLedger()
-    ledger.arm({ parentSid: P, notifyId: 'n-2', kind: 'claim', sessionId: S })
-    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-2', parentSid: P }), 'rejected')
-    expect(ledger.getClaim(P, 'n-2')).toBeUndefined()
-  })
-
-  it('meta 缺 notifyId / parentSid（非通知消息）零动作不抛', () => {
-    const ledger = makeLedger()
-    expect(() => settleDeliveryReceipt(ledger, msgOf(undefined), 'delivered')).not.toThrow()
-    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 42, parentSid: P }), 'delivered')).not.toThrow()
-    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-3' }), 'delivered')).not.toThrow()
-    expect(ledger.count()).toBe(0)
-  })
-})
+// [v13.1 D3/D9 退役同步] 原「D2 受理回执分派（settleDeliveryReceipt）」describe 块已随
+// 裁决体退役删除：markInjected 新锚 = 执行派发（registry onDispatchAccepted，D3）、rejected
+// 不再 disarm（D9 留队）。meta 守卫范式由组合根 onDispatchAccepted 桥接承载。

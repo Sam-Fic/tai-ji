@@ -444,7 +444,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
 
     await h.flush() // 内核 port.send 受理完成 → in-flight
     expect(h.promptFn).toHaveBeenCalledTimes(1)
-    expect(frameEntries(h)[0]?.state).toBe('in-flight')
+    expect(frameEntries(h)[0]?.state).toBe('delivering')
   })
 
   it('持有态（compacting 中）：lane=queued + state=queued（V9 队列态可撤的帧形态）', async () => {
@@ -1159,12 +1159,12 @@ describe('成功臂映射', () => {
   })
 
   it('isCommand 回执透传；segments 缺省零登记', async () => {
-    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true } })
+    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true } })
     await runEdit(h)
     expect(h.replies[0]?.payload).toEqual({
       sessionId: SID,
       edited: true,
-      submit: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true },
+      submit: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true },
     })
     expect(h.attachSegments).not.toHaveBeenCalled()
   })

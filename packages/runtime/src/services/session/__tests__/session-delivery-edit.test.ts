@@ -187,17 +187,21 @@ describe('delivery.peek / delivery.edit 编排（chat-flow-consistency D6）', (
     h.registry.dispose('s1')
   })
 
-  it('edit failed（E7 留守行）：替换 + 编辑即重发（出站 = 新文本）；随后 cancel 可撤', async () => {
+  it('edit queued（D10 断连回排队行）：替换 + 解除抑制后重发（出站 = 新文本）；随后 cancel 可撤', async () => {
     const h = makeEditHarness()
     h.registry.getOrCreateDelivery('s1')
     h.registry.submit('s1', { content: '失败原文', clientUuid: A })
     await h.flush()
-    h.registry.onPiDisconnected('s1') // 在途条目批量转 failed（断连未确认留守）
-    expect(h.registry.entries('s1')!.active.find((e) => e.id === A)?.state).toBe('failed')
+    h.registry.onPiDisconnected('s1') // v13.1 D10：在途条目回排队（queued + 等待裁决）
+    expect(h.registry.entries('s1')!.active.find((e) => e.id === A)?.state).toBe('queued')
+    // requeue 自带的同步 flush 以「设计内等待」收尾（不出站、不标失败）——让它落地后再改口
+    await h.flush()
+    expect(h.client.prompt).toHaveBeenCalledTimes(1)
 
+    // 改口 = 旧正文的 transcript 裁决与新正文无关：编辑解除抑制并驱动出站
     const outcome = await h.registry.edit('s1', A, { content: '失败新文' })
     expect(outcome).toEqual({ edited: true })
-    await h.flush() // 编辑即重发的出站链（requeue+flush → port.send async）落槽
+    await h.flush() // 编辑即重发的出站链（flush → port.send async）落槽
     expect(h.client.prompt).toHaveBeenCalledTimes(2)
     const redelivered = h.client.prompt.mock.calls[1]![0] as string
     expect(redelivered.startsWith('失败新文\n')).toBe(true)
@@ -242,11 +246,11 @@ describe('delivery.peek / delivery.edit 编排（chat-flow-consistency D6）', (
     await h.flush()
     expect(slots).toEqual([slotText('B3', B), slotText('C0', C)])
 
-    // 断连（in-flight 的 B/C 转 failed 留守）——pi 进程死亡 = 槽位内存随亡（镜像清空）；
-    // 重连后 resync 重试（按传入序保序重投）
+    // 断连（v13.1 D10：在途的 B/C 回排队 queued + 抑制直投）——pi 进程死亡 = 槽位
+    // 内存随亡（镜像清空）；重连后 resync 重试（transcript miss → 解除抑制，按传入序重投）
     h.registry.onPiDisconnected('s1')
     slots.length = 0
-    expect(h.registry.entries('s1')!.active.map((e) => e.state)).toEqual(['failed', 'failed'])
+    expect(h.registry.entries('s1')!.active.map((e) => e.state)).toEqual(['queued', 'queued'])
     const deduped = await h.registry.resync('s1', [B, C])
     expect(deduped).toEqual([])
     await h.flush()

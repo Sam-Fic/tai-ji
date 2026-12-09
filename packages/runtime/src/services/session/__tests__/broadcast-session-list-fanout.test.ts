@@ -133,7 +133,7 @@ describe('§6.3 fallback 写点①：prompt 受理每帧一播、消息活动零
     }
     const registry = createSessionDeliveryRegistry(deps)
     registry.submit('s1', { content: 'legacy assembly' })
-    await until(() => registry.entries('s1')?.active.every((e) => e.state === 'in-flight') ?? false, 'in-flight')
+    await until(() => registry.entries('s1')?.active.every((e) => e.state === 'delivering') ?? false, 'delivering')
     registry.disposeAll()
   })
 })

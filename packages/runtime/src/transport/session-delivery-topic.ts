@@ -52,7 +52,7 @@ export { stripDeliveryMarkers }
  */
 const FRAME_STATE_OF: Readonly<Record<DeliveryEntryState, DeliveryFrameEntry['state'] | null>> = {
   queued: 'queued',
-  'in-flight': 'in-flight',
+  delivering: 'delivering',
   delivered: 'delivered',
   failed: 'failed',
   cancelled: null,

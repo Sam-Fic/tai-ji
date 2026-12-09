@@ -28,6 +28,7 @@ import { randomUUID } from 'node:crypto'
 import { accessSync, closeSync, constants as fsConstants, lstatSync, openSync, readSync, statSync } from 'node:fs'
 import type { ISessionService } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
+import { DeliveryPersistFailedError } from '@zhushanwen/session-delivery'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 // DR-1：变更中守卫只读查询（登记已上移到服务层挂点：SessionService 门面 delete /
 // lifecycle.deleteByCwd 聚合逐项 / ArchiveService.archive——见守卫模块文件头）。
@@ -947,11 +948,14 @@ export class SessionManagerHandler {
   }
 
   /**
-   * 初始 prompt 直投（拆分自 handleCreate 步骤 3 后半）：sendDirect 受理回执
-   * （await 成功）即 markInjected（create 路径直调无 envelope 载体，新 session 必
-   * idle 无 settled 竞态——D2 两路径锚差异）。
-   * 原子回滚（D2）：sendDirect throw → claim 与 lifetime 一并静默 disarm（E7 同族：
-   * 无 respond、无 undelivered 计数），错误对象携 sessionId 走外层 catch 的恢复路径。
+   * 初始 prompt 直投（拆分自 handleCreate 步骤 3 后半）。
+   * v13.1 D3 注入锚：sendDirect 携带债权 meta（notifyId/parentSid）——prompt 被 pi
+   * 受理（执行派发事实，registry deliverOne 统一驱动）经 onDispatchAccepted 锚定
+   * injected；本方法不再直调 markInjected（受理/直投 await ≠ 注入）。create/send
+   * 两路径锚合一（send 路径 = deliverCustomOne 同锚）。
+   * 原子回滚（D8）：sendDirect throw = 直投未受理、**无投递承诺产生**（不走内核
+   * persist）→ claim 与 lifetime 一并静默 disarm（E7 同族：无 respond、无 undelivered
+   * 计数），错误对象携 sessionId 走外层 catch 的恢复路径。
    */
   private async injectInitialPrompt(
     parentSessionId: string,
@@ -963,10 +967,11 @@ export class SessionManagerHandler {
   ): Promise<void> {
     const claims = this.opts.claims
     try {
-      await this.opts.delivery.sendDirect(sessionId, prompt)
-      if (claims && claimArmed && notifyId !== undefined) {
-        claims.markInjected(parentSessionId, notifyId)
-      }
+      await this.opts.delivery.sendDirect(
+        sessionId,
+        prompt,
+        claimArmed && notifyId !== undefined ? { notifyId, parentSid: parentSessionId } : undefined,
+      )
     } catch (e) {
       if (claims) {
         if (claimArmed && notifyId !== undefined) claims.disarmDeliveryFailed(parentSessionId, notifyId)
@@ -1053,11 +1058,10 @@ export class SessionManagerHandler {
             ...(armed ? { meta: { notifyId: armedNotifyId, parentSid: parentSessionId } } : {}),
           },
           // 显式条目 id = details.deliveryId（回执/重放判重同源）。receiptAnchor 保持
-          // 'acceptance'（claim 受理锚定词形与时序不动）；onFailure 显式 forget，抵消
-          // custom payload 的内核缺省 retain（失败不留守，失败即出队契约不变）。
-          // custom 送达事实另由 registry 在 message_end / get_entries 以 details.deliveryId
-          // 复核（无需裸标记）。
-          { id: deliveryId, receiptAnchor: 'acceptance', onFailure: 'forget' },
+          // 'acceptance'（受理即送达的口径例外锁定）。onFailure 申报已随 v13.1 D9 失败
+          // 政策统一移除：首败承诺留队（custom 缺省 retain → queued 边沿重投）+ 显式
+          // 上报，重放以会话记录对账接管——不再「失败即出队」无痕消失。
+          { id: deliveryId, receiptAnchor: 'acceptance' },
         )
       // [session-manager-send-sidecar-stale] 受理成功（含排队：queued 同样是新周期受理）
       // → 清上一回合终态 sidecar，对齐 GUI 通路 message-dispatcher.runAcceptance 受理成功
@@ -1067,18 +1071,28 @@ export class SessionManagerHandler {
       this.opts.sessionService.clearSessionOutcome(sessionId)
       return { queued: true, willNotify: armed }
     } catch (e) {
-      // 投递失败路径（D2 状态机）：armed → 静默删除（主 agent 已同步收到工具 error）
-      if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
       const message = toErrorMessage(e)
+      // v13.1 D8/D9 失败分型：
+      // ① persist 抛错（DeliveryPersistFailedError，D8）= 承诺未落盘、条目已回滚——无
+      //    投递承诺产生 → armed 静默删除（E7）+ 错误回包（不存在「已受理」假象）。
+      // ② 其余 throw（出站首败等，D9）= 承诺已 persist——armed 保留（重放以会话记录
+      //    对账接管补投），回包语义 =「已受理、暂未能送达、将自动补投」（不谎报失败
+      //    终局，不无痕消失）。
+      if (e instanceof DeliveryPersistFailedError) {
+        if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
+        return { error: message, hint: SEND_UNREACHABLE_HINT }
+      }
       // card-01-1：门后目标消失（gate 通过后 restore 抛点）→ 统一映射，不回退内核原文；
       // hint 导向 re-list（目标已不在，重试同一 id 无意义）。原文进日志不进回包。
       // DR-7：与 handle() 同一谓词（isTargetNotFoundForm），收窄为内核精确词形——非内核
       // 形态（路径含 "not found" 子串、"Model not found:" 等无关文案）原样透传。
       if (isTargetNotFoundForm(message)) {
         console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)
+        if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
         return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
       }
-      return { error: message, hint: SEND_UNREACHABLE_HINT }
+      console.warn(`[session-manager] send dispatch failed; promise kept for replay (D9), sid=`, sessionId, message)
+      return { error: `消息已受理，暂未能送达（${message}），将自动补投`, hint: SEND_UNREACHABLE_HINT }
     }
   }
 

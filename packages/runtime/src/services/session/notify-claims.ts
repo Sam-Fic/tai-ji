@@ -17,7 +17,7 @@
  *
  * 状态机（设计 D2 表；「删除」= 记录移除）：
  * ```
- *   ——arm——▶ armed ──markInjected（受理回执）──▶ injected ──settle(kind=claim)──▶ fulfilled{outcomeSnapshot}
+ *   ——arm——▶ armed ──markInjected（执行派发事实，v13.1 D3——registry onDispatchAccepted，受理不注入）──▶ injected ──settle(kind=claim)──▶ fulfilled{outcomeSnapshot}
  *   armed ──disarmDeliveryFailed（投递失败路径）──▶ 删除（静默：无 respond、无 undelivered 计数）
  *   未终结 claim（限发起方父，card-08-1）──abortClaims（handleAbort，abort 动作成功后）──▶ aborted ──onRespond(true)──▶ 删除
  *   未终结 ──orphanByParent（父死亡批量）/ onRespond(false)（respond 失败）──▶ orphaned（吸收态）
@@ -51,9 +51,12 @@
  *   空批不产 respond 不占号）；sessionId 不复用 + 空批不产号 ⇒ clearSession 清零安全。
  */
 
-// notify-once D2 受理回执（settleDeliveryReceipt 助手参数类型；DeliveryMessage 形状
-// SSOT = 投递内核，组合根只透传 meta.notifyId / meta.parentSid）。type-only import：
+// 投递消息 envelope 形状（onDispatchAccepted / 终态上报回调的 meta 透传载体；DeliveryMessage
+// 形状 SSOT = 投递内核，组合根只透传 meta.notifyId / meta.parentSid）。type-only import：
 // 本模块仍是零值依赖纯状态机域，扩展协议包禁令不受影响（session-delivery 是投递内核包）。
+// [v13.1 D3/D9 登记] 原 D2 受理回执裁决体 settleDeliveryReceipt 已退役：markInjected 锚
+// 移执行派发（registry onDispatchAccepted），首败留队后 rejected 不再 disarm（disarm 仅
+// persist 失败路径，DeliveryPersistFailedError 判别）。
 import type { DeliveryMessage } from '@zhushanwen/session-delivery'
 
 
@@ -176,9 +179,9 @@ export interface ClaimLedgerDeps {
 export interface ClaimLedger {
   /** 受理点建债（send/create 至多各一笔 + create 自动 lifetime 一笔）。同键重复 → 拒绝。 */
   arm(p: { parentSid: string; notifyId: string; kind: ClaimKind; sessionId: string }): ArmResult
-  /** 受理回执（send 路径 = delivery onSettled('delivered') 经 envelope meta；create 路径 = sendDirect 受理）。 */
+  /** 注入锚定（v13.1 D3：执行派发事实 = registry onDispatchAccepted——send/create 两路径统一；受理不注入）。 */
   markInjected(parentSid: string, notifyId: string): boolean
-  /** 投递失败路径（sendChecked reject / sendDirect throw）：armed → 静默删除（E7：零通知零计数）。 */
+  /** 投递失败路径（仅 persist 抛错 = DeliveryPersistFailedError 判别；v13.1 D9 后出站首败不再 disarm——armed 保留重放接管）。 */
   disarmDeliveryFailed(parentSid: string, notifyId: string): boolean
   /** watch 开表（单键寻址 (parentSid, notifyId)；单 watch 槽覆盖语义见 WatchRouting）。 */
   openWatch(parentSid: string, notifyId: string, watchId: string): WatchRouting
@@ -689,21 +692,12 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   }
 }
 
-// ─── D2 受理回执分派（组合根 onSettledMessage 的可测裁决体）────────────────────
-
-/**
- * notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
- * delivered → markInjected（受领入账）；rejected → 投递失败路径 disarmDeliveryFailed。
- * meta 缺 notifyId/parentSid（非通知消息）零动作。
- */
-export function settleDeliveryReceipt(claimLedger: ClaimLedger, msg: DeliveryMessage, outcome: 'delivered' | 'rejected'): void {
-  const meta = msg.meta
-  const notifyId = typeof meta?.notifyId === 'string' ? meta.notifyId : undefined
-  const parentSid = typeof meta?.parentSid === 'string' ? meta.parentSid : undefined
-  if (notifyId === undefined || parentSid === undefined) return
-  if (outcome === 'delivered') {
-    claimLedger.markInjected(parentSid, notifyId)
-  } else {
-    claimLedger.disarmDeliveryFailed(parentSid, notifyId)
-  }
-}
+// ─── [v13.1 D3/D9 退役登记] D2 受理回执分派（原 settleDeliveryReceipt）──────────
+//
+// 原裁决体（delivered → markInjected / rejected → disarmDeliveryFailed）已退役，两分支
+// 各有新锚：
+// - markInjected：执行派发事实（registry onDispatchAccepted——prompt / sendCustomMessage
+//   被 pi 受理），受理不注入（D3：受理与注入之间 settle 不兑现 armed，U5 误兑现根因消除）；
+// - disarmDeliveryFailed：仅 persist 失败路径（DeliveryPersistFailedError instanceof，
+//   D8——承诺未落盘无债权保留意义）；出站首败 armed 保留（D9 留队 + 重放接管）。
+// meta 提取范式（notifyId/parentSid 字符串守卫）由组合根 onDispatchAccepted 桥接沿用。

@@ -32,6 +32,7 @@ import type { ClaimLedger, SettleOutcome } from '../services/session/notify-clai
 import type { ISessionService, SessionCreateOptions } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { DeliveryPersistFailedError } from '@zhushanwen/session-delivery'
 
 function makeMockSessionService(overrides: Partial<ISessionService> = {}): ISessionService {
   return {
@@ -322,7 +323,7 @@ describe('SessionManagerHandler', () => {
             }),
           },
         },
-        { id: expect.any(String), receiptAnchor: 'acceptance', onFailure: 'forget' },
+        { id: expect.any(String), receiptAnchor: 'acceptance' }, // v13.1 D9：onFailure 申报移除（首败留队重放接管）
       )
       const [msg, submitOpts] = handle.sendChecked.mock.calls[0] as [
         { payload: { details: { deliveryId: string } } },
@@ -398,7 +399,9 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
       const response = respondAt(opts)
-      expect(response.error).toBe('target session unreachable')
+      // v13.1 D9：出站首败 = 承诺已 persist，回包语义「已受理、暂未能送达、将自动补投」
+      expect(response.error).toContain('target session unreachable')
+      expect(response.error).toContain('将自动补投')
       expect(response.hint).toBe('target session unreachable; retry send_to_session after checking get_session_status')
     })
 
@@ -597,7 +600,8 @@ describe('SessionManagerHandler', () => {
 
       await handler.handle('req-1', 'sid-parent', 'create', { cwd: '/test', prompt: 'init' })
 
-      expect(delivery.sendDirect).toHaveBeenCalledWith('created-1', 'init')
+      // v13.1 D3：无 notifyId 时 meta 缺省（undefined 第三参——envelope 不构造）
+      expect(delivery.sendDirect).toHaveBeenCalledWith('created-1', 'init', undefined)
       expect(opts.sessionService.sendMessage).not.toHaveBeenCalled()
     })
 
@@ -1313,7 +1317,7 @@ describe('SessionManagerHandler', () => {
           },
           meta: { notifyId: VALID_NID, parentSid: 'sid-parent' },
         },
-        { id: expect.any(String), receiptAnchor: 'acceptance', onFailure: 'forget' },
+        { id: expect.any(String), receiptAnchor: 'acceptance' }, // v13.1 D9：onFailure 申报移除
       )
     })
 
@@ -1326,7 +1330,7 @@ describe('SessionManagerHandler', () => {
       expect(second.error).toMatch(/duplicate notifyId/)
     })
 
-    it('send 投递失败（sendChecked reject）→ catch 同步 disarm：记录删除，零 undelivered（E7）', async () => {
+    it('send 投递失败（sendChecked reject = 出站首败，D9）→ armed 保留 + 「已受理将补投」回包', async () => {
       const opts = makeMockOptions({
         delivery: makeMockDelivery({
           getOrCreateDelivery: vi.fn().mockReturnValue({
@@ -1340,14 +1344,38 @@ describe('SessionManagerHandler', () => {
       })
       const handler = new SessionManagerHandler(opts)
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
-      expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
-      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
+      // v13.1 D9 分型②：出站首败 = 承诺已 persist → armed 保留（重放接管），不静默删除
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
-      expect(respond.error).toBe('target session unreachable')
+      expect(respond.error).toContain('已受理')
+      expect(respond.error).toContain('将自动补投')
       expect(respond.willNotify).toBeUndefined() // error 结果不携 willNotify
     })
 
-    it('create 带 prompt+notifyId → claim arm + lifetime 独立键 arm + willNotify:true + markInjected（sendDirect 受理回执）', async () => {
+    it('send persist 失败（DeliveryPersistFailedError，D8）→ catch 同步 disarm：记录删除，零 undelivered（E7）', async () => {
+      const opts = makeMockOptions({
+        delivery: makeMockDelivery({
+          getOrCreateDelivery: vi.fn().mockReturnValue({
+            sendChecked: vi.fn().mockRejectedValue(
+              new DeliveryPersistFailedError('p-1', new Error('disk full')),
+            ),
+            send: vi.fn(),
+            flush: vi.fn(),
+            depth: vi.fn().mockReturnValue(0),
+            dispose: vi.fn(),
+          }),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
+      // v13.1 D8 分型①：persist 抛错 = 承诺未落盘 → armed 静默删除（无「已受理」假象）
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
+      const respond = respondAt(opts)
+      expect(respond.error).toContain('disk full')
+    })
+
+    it('create 带 prompt+notifyId → claim arm + lifetime 独立键 arm + willNotify:true + meta 随 sendDirect 透传（v13.1 D3：注入锚移派发）', async () => {
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
           create: vi.fn().mockResolvedValue(makeSessionSummary({ id: 'created-1' })),
@@ -1359,9 +1387,14 @@ describe('SessionManagerHandler', () => {
       const lifetime = respond.lifetimeNotifyId as string
       expect(lifetime).toMatch(/^sm-/)
       expect(lifetime).not.toBe(VALID_NID) // 双键独立（杜绝撞幂等键）
-      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('injected')
+      // v13.1 D3：handler 不再直调 markInjected（受理 ≠ 注入）——claim 停留 armed，
+      // injected 锚 = registry onDispatchAccepted（prompt 被 pi 受理的派发事实，mock 层
+      // 不触发）；meta 已随 sendDirect 第三参透传。
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       expect(opts.claims!.getClaim('sid-parent', lifetime)?.kind).toBe('lifetime')
       expect(opts.claims!.getClaim('sid-parent', lifetime)?.state).toBe('armed')
+      const sendDirectMock = opts.delivery.sendDirect as ReturnType<typeof vi.fn>
+      expect(sendDirectMock).toHaveBeenCalledWith('created-1', 'init', { notifyId: VALID_NID, parentSid: 'sid-parent' })
     })
 
     it('create sendDirect throw → claim + lifetime 一并原子回滚 + 错误携 sessionId/hint（C-1 登记路径）', async () => {
