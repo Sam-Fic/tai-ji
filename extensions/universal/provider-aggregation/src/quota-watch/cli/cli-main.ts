@@ -39,7 +39,7 @@ import { join } from 'node:path'
 // 声明 @taiji/quota-fetchers workspace 链接解析；eslint 禁生产码相对路径跳出包根同守），
 // 禁相对路径指源；能力层包零 runtime 依赖，pi 子树准入纯度由 C-ext-31 产物补扫 + 守望
 // 静态扫描 cli-package-import 模式同守。
-import { buildQuotaFetcherRegistry, setQuotaEngineWarnSink, type ProviderQuotaFetcher } from '@taiji/quota-fetchers'
+import { buildQuotaFetcherRegistry, setQuotaEngineWarnSink, type ProviderQuotaFetcher, type QuotaFetcherRegistry } from '@taiji/quota-fetchers'
 
 import {
   CLI_EXIT_BAD_FRAME,
@@ -469,40 +469,29 @@ async function pollLoop(ctx: PollLoopContext): Promise<never> {
   }
 }
 
-async function main(): Promise<void> {
-  const { frame, rawLine } = await readFrame()
-  if (frame === null) {
-    // frame-rejected 归因带首个未过字段名（rr-4）：流先于帧结束/空行 = 'stream'；
-    // JSON 解析失败 = 'json'；guard 拒绝 = 规格表首个未过字段。回显经单行化防日志
-    // 行结构破坏（card-04-4）。
-    const field = rawLine === null
-      ? 'stream'
-      : (() => {
-          try {
-            return firstRejectedFrameField(JSON.parse(rawLine)) ?? 'unknown'
-          } catch {
-            return 'json'
-          }
-        })()
-    process.stderr.write(`${exit2Marker('frame-rejected', field)} invalid or unreadable frame (exit 2)\n`)
-    process.exit(CLI_EXIT_BAD_FRAME)
+/** frame 拒收归因（rr-4）：流先于帧结束/空行 = 'stream'；JSON 解析失败 = 'json'；
+ * guard 拒绝 = 规格表首个未过字段。 */
+function resolveFrameRejectionField(rawLine: string | null): string {
+  if (rawLine === null) return 'stream'
+  try {
+    return firstRejectedFrameField(JSON.parse(rawLine)) ?? 'unknown'
+  } catch {
+    return 'json'
   }
-  // 注册表自建（对比二选定）：读帧里 dataDir 的 overlay（与 runtime 同一份文件、
-  // 过同一个域 guard），调能力层同一个纯函数构建；overlay 畸形按分因告警一行并回退
-  // 纯基线（watch-registry 读侧出口注入）。fetcherId 不在注册表 = 帧不可执行：退出码 2
-  // 且不写结果文件，stderr 写明 id（单行化——回显字段不破 watch.log 行结构，card-04-4）。
-  const registryWarn = (message: string): void => {
-    process.stderr.write(`[quota-watch] ${message}\n`)
-  }
-  const { section, fingerprint } = readOverlaySectionWithFingerprint(frame.dataDir, registryWarn)
-  const registry = buildQuotaFetcherRegistry(section)
-  // arm↔CLI 两次读盘的一致性凭据（card-01-2 / card-05-3 / card-08-1）：指纹不一致 =
-  // 帧不可执行（rr-2）：overlay 在 arm 之后被改写（runtime 热刷新窗口）或此刻损坏——
-  // 帧里的凭据按 arm 时刻的配置解析，与本次读出的注册表不是同一版，不得照常发出。
-  // 退出码 2、不写结果文件；扩展侧按退出码 2 分流「fetcher 配置可能已变化，请重新
-  // 执行 /quota-wait」（重跑按新配置重新解析凭据）。比对恒执行（rr2-3）：arm 时刻
-  // 缺席/畸形的帧带缺席哨兵值，与 CLI 时刻任何不同读结论（含缺席 vs 有效、有效 vs
-  // 缺席、缺字段）都判不一致——缺口只堵一半时凭据仍会按未经 arm 校验的配置外发。
+}
+
+/**
+ * 帧可执行校验（不可执行 = stderr 分因一行 + exit 2，不写结果文件）：
+ * - 指纹不一致（rr-2 / card-01-2 / card-05-3 / card-08-1）：overlay 在 arm 之后被改写
+ *   （runtime 热刷新窗口）或此刻损坏——帧里的凭据按 arm 时刻的配置解析，与本次读出的
+ *   注册表不是同一版，不得照常发出。扩展侧按退出码 2 分流「fetcher 配置可能已变化，
+ *   请重新执行 /quota-wait」。比对恒执行（rr2-3）：arm 时刻缺席/畸形的帧带缺席哨兵值，
+ *   与 CLI 时刻任何不同读结论（含缺席 vs 有效、有效 vs 缺席、缺字段）都判不一致——
+ *   缺口只堵一半时凭据仍会按未经 arm 校验的配置外发。
+ * - fetcherId 不在注册表：stderr 写明 id（单行化——回显字段不破 watch.log 行结构，
+ *   card-04-4）。
+ */
+function requireRegistryEntry(frame: WatchFrame, registry: QuotaFetcherRegistry, fingerprint: string): ProviderQuotaFetcher {
   if (frame.overlayFingerprint !== fingerprint) {
     process.stderr.write(`${exit2Marker('fingerprint-mismatch')} overlay changed between arm and CLI start — re-run /quota-wait (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
@@ -512,42 +501,51 @@ async function main(): Promise<void> {
     process.stderr.write(`${exit2Marker('fetcher-not-in-registry')} fetcherId not in registry: ${flattenSingleLine(frame.fetcherId, SAFE_ECHO_MAX_CHARS)} (exit 2)\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
-  // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
-  // 直跑（探针/无帧字段）回落 CLI 启动时刻。
-  const startedAtMs = typeof frame.startedAtMs === 'number' ? frame.startedAtMs : Date.now()
-  // stateDir 兜底建目录：扩展装配面已建（arm.ts mkdirSync recursive），此处自防直跑
-  // 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支；0700 权限位（card-09-1）。
-  // 已存在目录不 chmod：只读目录必须让结果写失败走可操作错误回执（card-05-2）。
-  // 路径被非常规文件占用 = 状态目录不可用：干净分因一行（card-05-7，不再裸栈）+ 按
-  // 帧不可执行退出（2，不写结果文件——stateDir 来自帧，帧所指目录建不了 = 不可执行）。
+  return entry
+}
+
+/**
+ * stateDir 兜底建目录：扩展装配面已建（arm.ts mkdirSync recursive），此处自防直跑
+ * 场景缺失目录时首个终态出口 ENOENT 崩进意外失败分支；0700 权限位（card-09-1）。
+ * 已存在目录不 chmod：只读目录必须让结果写失败走可操作错误回执（card-05-2）。
+ * 路径被非常规文件占用 = 状态目录不可用：干净分因一行（card-05-7，不再裸栈）+ 按
+ * 帧不可执行退出（2，不写结果文件——stateDir 来自帧，帧所指目录建不了 = 不可执行）。
+ */
+function ensureStateDir(stateDir: string): void {
   try {
-    mkdirSync(frame.stateDir, { recursive: true, mode: 0o700 })
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
   } catch (err) {
     const detail = describeFsWriteFailure(err)
-    process.stderr.write(`${exit2Marker('state-dir-unavailable')} watch state dir unavailable (${detail.reason}): ${flattenSingleLine(frame.stateDir, SAFE_ECHO_MAX_CHARS)} — ${detail.recovery}\n`)
+    process.stderr.write(`${exit2Marker('state-dir-unavailable')} watch state dir unavailable (${detail.reason}): ${flattenSingleLine(stateDir, SAFE_ECHO_MAX_CHARS)} — ${detail.recovery}\n`)
     process.exit(CLI_EXIT_BAD_FRAME)
   }
-  const pid = process.pid
-  // 缺省值单源 quota-watch-constants（env 注入通道对直跑/无帧字段形态同样生效——
-  // acceptance 公共约定「真机探针经入参帧或环境变量注入运行参数」（轮询间隔有
-  // 1000 毫秒地板，card-06-2 / rr-3：百毫秒级间隔注入不再生效）；
-  // card-06-2：帧值/env 缺省都按 FRAME_POLL_INTERVAL_MIN_MS 地板钳制——0/亚秒小数
-  // 间隔不再进调度算术，实际轮询间隔不低于 1s）
-  const pollIntervalMs = Math.max(FRAME_POLL_INTERVAL_MIN_MS, frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS)
-  const resetBufferMs = frame.resetBufferMs ?? QUOTA_WATCH_RESET_BUFFER_MS
-  const maxConsecutiveFailures = frame.maxConsecutiveFailures ?? QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES
+}
 
-  // 宿主死亡判据 = 标准输入流结束（对比四选定；不移植 zcode 心跳文件——扩展开周期
-  // 定时器违反 ADR-0190）。读到帧后 stdin 保持打开；'end' 边沿转无宿主收尾。
+/** 运行参数推导（缺省值单源 quota-watch-constants；env 注入通道对直跑/无帧字段形态
+ * 同样生效——acceptance 公共约定「真机探针经入参帧或环境变量注入运行参数」。轮询
+ * 间隔有 1000 毫秒地板，card-06-2 / rr-3：帧值/env 缺省都按 FRAME_POLL_INTERVAL_MIN_MS
+ * 地板钳制——0/亚秒小数间隔不再进调度算术，实际轮询间隔不低于 1s）。 */
+function resolvePollParams(frame: WatchFrame): { pollIntervalMs: number; resetBufferMs: number; maxConsecutiveFailures: number } {
+  return {
+    pollIntervalMs: Math.max(FRAME_POLL_INTERVAL_MIN_MS, frame.pollIntervalMs ?? QUOTA_WATCH_POLL_INTERVAL_MS),
+    resetBufferMs: frame.resetBufferMs ?? QUOTA_WATCH_RESET_BUFFER_MS,
+    maxConsecutiveFailures: frame.maxConsecutiveFailures ?? QUOTA_WATCH_MAX_CONSECUTIVE_FAILURES,
+  }
+}
+
+/**
+ * 宿主死亡判据 = 标准输入流结束（对比四选定；不移植 zcode 心跳文件——扩展开周期
+ * 定时器违反 ADR-0190）。读到帧后 stdin 保持打开；'end' 边沿转无宿主收尾。
+ * SIGTERM：扩展 stop 通道的终止信号 → 写结果（reason=terminated）以 0 退出（C6）。
+ * 终止等待走事件边沿（race 唤醒轮询 sleep），不引入额外定时器。
+ */
+function setupHostTermEdges(): { hostless: () => boolean; isTerminated: () => boolean; terminatedEdge: Promise<void> } {
   let hostless = false
   process.stdin.on('end', () => {
     if (hostless) return
     hostless = true
     log(`${CLI_MARKER_HOSTLESS} host pi process gone — continuing until min(expected reset + buffer, until)`)
   })
-
-  // SIGTERM：扩展 stop 通道的终止信号 → 写结果（reason=terminated）以 0 退出（C6）。
-  // 终止等待走事件边沿（race 唤醒轮询 sleep），不引入额外定时器。
   let terminated = false
   let notifyTerminated: (() => void) | null = null
   const terminatedEdge = new Promise<void>((resolve) => { notifyTerminated = resolve })
@@ -555,26 +553,57 @@ async function main(): Promise<void> {
     terminated = true
     notifyTerminated?.()
   })
-  const isTerminated = () => terminated
+  return { hostless: () => hostless, isTerminated: () => terminated, terminatedEdge }
+}
+
+/** 重置窗口投影（首查得出的窗口重置时刻；G2 缺省截止 = 重置点 + 缓冲；
+ * null = 无重置点：Number.POSITIVE_INFINITY 不约束唤醒窗）。 */
+function computeResetExpectations(snapshot: FiveHourSnapshot, resetBufferMs: number): { expectedResetAtMs: number | null; expectedResetAt: string | null; resetDeadline: number } {
+  const expectedResetAtMs = snapshot.resetSec !== null
+    ? Date.now() + snapshot.resetSec * MS_PER_SEC
+    : null
+  const expectedResetAt = expectedResetAtMs !== null ? new Date(expectedResetAtMs).toISOString() : null
+  const resetDeadline = expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY
+  return { expectedResetAtMs, expectedResetAt, resetDeadline }
+}
+
+async function main(): Promise<void> {
+  const { frame, rawLine } = await readFrame()
+  if (frame === null) {
+    // frame-rejected 归因带首个未过字段名（rr-4）。回显经单行化防日志行结构破坏（card-04-4）。
+    const field = resolveFrameRejectionField(rawLine)
+    process.stderr.write(`${exit2Marker('frame-rejected', field)} invalid or unreadable frame (exit 2)\n`)
+    process.exit(CLI_EXIT_BAD_FRAME)
+  }
+  // 注册表自建（对比二选定）：读帧里 dataDir 的 overlay（与 runtime 同一份文件、
+  // 过同一个域 guard），调能力层同一个纯函数构建；overlay 畸形按分因告警一行并回退
+  // 纯基线（watch-registry 读侧出口注入）。
+  const registryWarn = (message: string): void => {
+    process.stderr.write(`[quota-watch] ${message}\n`)
+  }
+  const { section, fingerprint } = readOverlaySectionWithFingerprint(frame.dataDir, registryWarn)
+  const registry = buildQuotaFetcherRegistry(section)
+  const entry = requireRegistryEntry(frame, registry, fingerprint)
+  // 启动时刻身份字段（card-07-6）：由扩展 arm 下发，结果文件与 watch.json 同值；
+  // 直跑（探针/无帧字段）回落 CLI 启动时刻。
+  const startedAtMs = typeof frame.startedAtMs === 'number' ? frame.startedAtMs : Date.now()
+  ensureStateDir(frame.stateDir)
+  const pid = process.pid
+  const { pollIntervalMs, resetBufferMs, maxConsecutiveFailures } = resolvePollParams(frame)
+  const { hostless, isTerminated, terminatedEdge } = setupHostTermEdges()
 
   // 首查
   const first = await runFirstQuery(frame, entry, pid, startedAtMs, isTerminated)
 
   // 首查在途收到 stop：终止优先于 no-window / 到点判定（此时 lastQuery 尚未产生）
-  if (terminated) finishTerminated(frame, pid, startedAtMs, null, first.snapshot, null, 0)
+  if (isTerminated()) finishTerminated(frame, pid, startedAtMs, null, first.snapshot, null, 0)
 
   if (isNoWindowData(first.snapshot)) {
     finishNoWindow(frame, pid, startedAtMs, first.snapshot, 'no 5h window data for this plan (exit 5)')
   }
 
-  // 预计重置点（首查得出的窗口重置时刻；缺省截止 = 重置点 + 缓冲，G2）
-  const expectedResetAtMs = first.snapshot.resetSec !== null
-    ? Date.now() + first.snapshot.resetSec * MS_PER_SEC
-    : null
-  const expectedResetAt = expectedResetAtMs !== null ? new Date(expectedResetAtMs).toISOString() : null
+  const { expectedResetAtMs, expectedResetAt, resetDeadline } = computeResetExpectations(first.snapshot, resetBufferMs)
   log(`first query: 5h used ${first.snapshot.pct ?? '--'}%, reset in ${first.snapshot.resetSec ?? '--'}s${expectedResetAt !== null ? ` (at ${expectedResetAt})` : ''}`)
-  // 重置窗口缺省截止（null = 无重置点：Number.POSITIVE_INFINITY 不约束唤醒窗）
-  const resetDeadline = expectedResetAtMs !== null ? expectedResetAtMs + resetBufferMs : Number.POSITIVE_INFINITY
 
   // 缺省截止一次推导（显式 until 优先 / 重置点 + 缓冲；null = 无重置点且未给 until，
   // 无从守起 → 按 no-window 收尾，不允许无界等待——design.md 显式不做表）
@@ -594,7 +623,7 @@ async function main(): Promise<void> {
     resetDeadline,
     pollIntervalMs,
     maxConsecutiveFailures,
-    hostless: () => hostless,
+    hostless,
     isTerminated,
     terminatedEdge,
   })

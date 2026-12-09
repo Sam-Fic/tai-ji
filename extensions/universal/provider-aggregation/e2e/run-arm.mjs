@@ -274,26 +274,31 @@ async function collectSessionEvidence(cfg, sessionDir, finalState) {
   return { sessionHasMessage, sessionNeedleHit }
 }
 
-/** 场景断言（reason / 回执 / 会话消息 / needle / target 任一不符 = FAIL 退出）。 */
-function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, notifies, cleanup) {
-  const { sessionHasMessage, sessionNeedleHit } = evidence
-  if (result.reason !== cfg.expectReason) {
-    console.error(`[e2e] FAIL reason ${result.reason} != ${cfg.expectReason}\nstderr=${stderrBuf.slice(0, 2000)}`)
+/** reason 断言（expectReason 不符 = FAIL 退出，附 stderr 头 2000 字符定位）。 */
+function assertScenarioReason(cfg, stderrBuf, result, cleanup) {
+  if (result.reason === cfg.expectReason) return
+  console.error(`[e2e] FAIL reason ${result.reason} != ${cfg.expectReason}\nstderr=${stderrBuf.slice(0, 2000)}`)
+  cleanup(1)
+}
+
+/** 回执断言（expect / forbidden 双针：命中期望串且不命中禁止串才算过）。 */
+function assertScenarioReceipt(cfg, notifies, cleanup) {
+  if (cfg.expectReceipt === undefined && cfg.forbiddenReceipt === undefined) return
+  // spawnArmRpcSession 的 notifies 是 {message, notifyType} 对象；统一取 message 串
+  const messages = notifies.map((m) => (typeof m === 'string' ? m : String(m?.message ?? '')))
+  const hit = cfg.expectReceipt !== undefined && messages.find((m) => m.includes(cfg.expectReceipt))
+  const misled = cfg.forbiddenReceipt !== undefined && messages.some((m) => m.includes(cfg.forbiddenReceipt))
+  const receiptOk = hit !== undefined && !misled
+  if (!receiptOk) {
+    console.error(`[e2e] FAIL receipt: expect=${cfg.expectReceipt} forbiddenHit=${misled}\nnotifies=${JSON.stringify(notifies)}`)
     cleanup(1)
   }
-  let receiptOk = false
-  if (cfg.expectReceipt !== undefined || cfg.forbiddenReceipt !== undefined) {
-    // spawnArmRpcSession 的 notifies 是 {message, notifyType} 对象；统一取 message 串
-    const messages = notifies.map((m) => (typeof m === 'string' ? m : String(m?.message ?? '')))
-    const hit = cfg.expectReceipt !== undefined && messages.find((m) => m.includes(cfg.expectReceipt))
-    const misled = cfg.forbiddenReceipt !== undefined && messages.some((m) => m.includes(cfg.forbiddenReceipt))
-    receiptOk = hit !== undefined && !misled
-    if (!receiptOk) {
-      console.error(`[e2e] FAIL receipt: expect=${cfg.expectReceipt} forbiddenHit=${misled}\nnotifies=${JSON.stringify(notifies)}`)
-      cleanup(1)
-    }
-    console.log(`receipt-ok=${receiptOk ? 1 : 0}`)
-  }
+  console.log(`receipt-ok=${receiptOk ? 1 : 0}`)
+}
+
+/** 会话文件断言（expectSessionMessage / expectSessionNeedle 按 cfg 设置逐项核验）。 */
+function assertSessionEvidence(cfg, evidence, cleanup) {
+  const { sessionHasMessage, sessionNeedleHit } = evidence
   if (cfg.expectSessionMessage === true && !sessionHasMessage) {
     console.error('[e2e] FAIL: wake message (quota-watch:finished) not found in session file')
     cleanup(1)
@@ -302,15 +307,26 @@ function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, 
     console.error(`[e2e] FAIL: session needle (${cfg.expectSessionNeedle}) not found in session file`)
     cleanup(1)
   }
-  if (cfg.expectTarget !== undefined) {
-    const targetOk = finalState.target.kind === cfg.expectTarget.kind
-      && finalState.providerId === cfg.expectTarget.providerId
-    if (!targetOk) {
-      console.error(`[e2e] FAIL target: expected ${JSON.stringify(cfg.expectTarget)}, got ${JSON.stringify({ kind: finalState.target.kind, providerId: finalState.providerId, routeId: finalState.target.routeId, memberRef: finalState.target.memberRef })}`)
-      cleanup(1)
-    }
-    console.log(`[e2e] ok target: ${finalState.target.kind} → ${finalState.providerId}`)
+}
+
+/** 路由 target 断言（expectTarget 设置时核验 kind + providerId）。 */
+function assertScenarioTarget(cfg, finalState, cleanup) {
+  if (cfg.expectTarget === undefined) return
+  const targetOk = finalState.target.kind === cfg.expectTarget.kind
+    && finalState.providerId === cfg.expectTarget.providerId
+  if (!targetOk) {
+    console.error(`[e2e] FAIL target: expected ${JSON.stringify(cfg.expectTarget)}, got ${JSON.stringify({ kind: finalState.target.kind, providerId: finalState.providerId, routeId: finalState.target.routeId, memberRef: finalState.target.memberRef })}`)
+    cleanup(1)
   }
+  console.log(`[e2e] ok target: ${finalState.target.kind} → ${finalState.providerId}`)
+}
+
+/** 场景断言（reason / 回执 / 会话消息 / needle / target 任一不符 = FAIL 退出）。 */
+function assertScenarioExpectations(name, cfg, stderrBuf, watchDir, finalState, result, evidence, notifies, cleanup) {
+  assertScenarioReason(cfg, stderrBuf, result, cleanup)
+  assertScenarioReceipt(cfg, notifies, cleanup)
+  assertSessionEvidence(cfg, evidence, cleanup)
+  assertScenarioTarget(cfg, finalState, cleanup)
 }
 
 /** files 场景 schema 核验（三件套字段齐 + 日志非空 + 无 .tmp 残留 + explicit 目标）。 */

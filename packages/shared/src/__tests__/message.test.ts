@@ -24,6 +24,7 @@ import {
   decodeNewlineEscapes,
   parseBgNotifyDetails,
   parseManagedSessionNotify,
+  parseQuotaWatchFinishedNotify,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
   parseWorkflowResultNotify,
@@ -335,5 +336,86 @@ describe('schema-driven notification consumers', () => {
     expect(parseWorkflowResultNotify({ runId: 'r', reason: 'future', __gui__: {} })).toEqual({ runId: 'r', outcome: 'neutral' })
     expect(parseManagedSessionNotify({ notifyId: 'n', status: 'completed' })).toEqual({ notifyId: 'n', outcome: 'success' })
     expect(parseManagedSessionNotify({ notifyId: '', status: 'completed' })).toBeNull()
+  })
+})
+
+// ── parseQuotaWatchFinishedNotify 防御性解析（quota-watch:finished 消费端）──────
+// 契约面：extension-protocol contracts/quota-watch__finished（消费 schema 全字段
+// optional + additionalProperties:false）；三态判定镜像表七值逐一锁定。
+
+describe('parseQuotaWatchFinishedNotify 合法输入', () => {
+  it('reason 七值全映射：recovered/deadline → success，terminated → neutral，失败四值 → failed（原值随 reason 透传）', () => {
+    const cases: Array<[string, 'success' | 'failed' | 'neutral']> = [
+      ['recovered', 'success'],
+      ['deadline', 'success'],
+      ['terminated', 'neutral'],
+      ['first-query-failed', 'failed'],
+      ['poll-failed', 'failed'],
+      ['no-window', 'failed'],
+      ['no-result', 'failed'],
+    ]
+    for (const [reason, outcome] of cases) {
+      expect(parseQuotaWatchFinishedNotify({ sessionId: 's-1', providerId: 'p-1', reason })).toEqual({
+        sessionId: 's-1',
+        providerId: 'p-1',
+        outcome,
+        reason,
+      })
+    }
+  })
+
+  it('producer 全字段 details：身份与 reason 保留，附加投影字段不透出（返回只含四键）', () => {
+    const parsed = parseQuotaWatchFinishedNotify({
+      sessionId: 's-2',
+      providerId: 'p-2',
+      reason: 'recovered',
+      untilMs: 1000,
+      expectedResetAt: '2026-12-09T00:00:00Z',
+      fiveHour: { pct: 0.5, used: 5, resetSec: 60 },
+    })
+    expect(parsed).toEqual({ sessionId: 's-2', providerId: 'p-2', outcome: 'success', reason: 'recovered' })
+  })
+})
+
+describe('parseQuotaWatchFinishedNotify 防御分支', () => {
+  it('reason 缺失 → 记录级 neutral（不静默当成功，无 reason 键）', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-3', providerId: 'p-3' })).toEqual({
+      sessionId: 's-3',
+      providerId: 'p-3',
+      outcome: 'neutral',
+    })
+  })
+
+  it('reason 词表外 → 契约 optional 字段剥离后同缺失路径 → 记录级 neutral', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-4', providerId: 'p-4', reason: 'future-value' })).toEqual({
+      sessionId: 's-4',
+      providerId: 'p-4',
+      outcome: 'neutral',
+    })
+  })
+
+  it('sessionId / providerId 缺失或非法 → null（身份不可得，消息级中性）', () => {
+    expect(parseQuotaWatchFinishedNotify({ providerId: 'p-5' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-6' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: '', providerId: 'p-7' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-8', providerId: '' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 42, providerId: 'p-9' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-10', providerId: null })).toBeNull()
+  })
+
+  it('details 非对象形态（null / 数组 / 原始类型）→ null（消费侧降级不崩溃）', () => {
+    expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(undefined)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify([{ sessionId: 's', providerId: 'p' }])).toBeNull()
+    expect(parseQuotaWatchFinishedNotify('quota-watch:finished')).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(7)).toBeNull()
+  })
+
+  it('词表外附加键（additionalProperties 违反）不整体拒绝：身份仍可解析', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-11', providerId: 'p-11', unknown: true })).toEqual({
+      sessionId: 's-11',
+      providerId: 'p-11',
+      outcome: 'neutral',
+    })
   })
 })

@@ -99,44 +99,53 @@ function isDeliverableResult(result: WatchResultFile | null): result is WatchRes
   return isWatchResultFile(result) && (result.reason === 'recovered' || result.reason === 'deadline')
 }
 
-/**
- * 对账决策表（design.md「守望状态机」RECONCILE 行的入口预筛）：
- * - 无记录 → skip；
- * - 非 running（终态）两分：已送达 → skip（幂等补送的守门员，L7）；未送达且盘上有
- *   身份匹配的结果文件 → redeliver（补投一次——deliver.ts「rejected → delivered=false
- *   留待对账」的兑现面；无结果文件的未送达终态不补投，合成消息无盘上凭据，重复补投
- *   只会在每次对账反复投递）；组合例外 stopped + terminated → mark-delivered（取消
- *   语义已由 /quota-wait stop 命令回执交付，补投失败消息与回执自相矛盾——编排侧
- *   落盘收口；stopped + recovered/deadline 竞态唤醒补送保留）；
- * - 本进程持有句柄 → in-flight（exit 边沿已挂在本进程，补投归它）；
- * - 异进程活且身份匹配 → in-flight（守望仍在途——结果未定，边沿后续补送）；
- * - 进程不在或身份不符（记录进程实际已消失）：
- *   · 结果可读且为 recovered/deadline → deliver-finish（补送唤醒，L6）；
- *   · 其余 → deliver-fail（失败消息；settle-edge 下无结果文件时 skip——边沿只补送，
- *     无结果收口留给 session_start 对账，L8）。
- */
-export function planReconcile(state: WatchStateFile | null, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
-  if (state === null) return { action: 'skip', why: 'no-watch-record' }
-  if (state.status !== 'running') {
-    if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
-    const unclaimed = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
-    if (unclaimed !== null) {
-      // stopped + terminated：取消语义已由 /quota-wait stop 命令回执交付，补投
-      // 「等待失败」消息会与回执矛盾——mark-delivered 计划，编排侧落盘收口；
-      // stopped + recovered/deadline 的竞态唤醒补送面保留。
-      if (state.status === 'stopped' && unclaimed.reason === 'terminated') {
-        return { action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' }
-      }
-      return { action: 'redeliver', result: unclaimed }
-    }
-    return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
+/** 身份匹配的盘上结果（sessionId / providerId / pid / startedAtMs 四项全等才算本次
+ * 守望的）；不符 = 上一次守望的残留，按「无结果文件」处理（card-03-3 / card-05-3 /
+ * card-08-5）。 */
+function matchingResult(result: WatchResultFile | null, state: WatchStateFile): WatchResultFile | null {
+  return result !== null && watchResultBelongsTo(result, state) ? result : null
+}
+
+/** 终态行（非 running）：已送达 → skip（幂等补送的守门员，L7）；未送达且盘上有身份
+ * 匹配的结果文件 → redeliver（补投一次——deliver.ts「rejected → delivered=false 留待
+ * 对账」的兑现面；无结果文件的未送达终态不补投，合成消息无盘上凭据，重复补投只会在
+ * 每次对账反复投递）；组合例外 stopped + terminated：取消语义已由 /quota-wait stop
+ * 命令回执交付，补投「等待失败」消息会与回执矛盾——mark-delivered 计划，编排侧落盘
+ * 收口（stopped + recovered/deadline 的竞态唤醒补送面保留）。 */
+function planTerminalReconcile(state: WatchStateFile, facts: ReconcileFacts): ReconcilePlan {
+  if (state.delivered) return { action: 'skip', why: `terminal-${state.status}-delivered` }
+  const unclaimed = matchingResult(facts.result, state)
+  if (unclaimed === null) return { action: 'skip', why: `terminal-${state.status}-undelivered-no-result` }
+  if (state.status === 'stopped' && unclaimed.reason === 'terminated') {
+    return { action: 'mark-delivered', why: 'stop-receipt-is-the-delivery' }
   }
-  if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }
-  const identity = classifyWatchPid(state, facts.probe)
-  if (identity === 'alive-matching') return { action: 'in-flight', why: 'foreign-watch-in-flight' }
-  // 身份不符的盘上结果 = 残留：既不能当本次结果补送，也不能把它的内容交给失败消息
-  const result = facts.result !== null && watchResultBelongsTo(facts.result, state) ? facts.result : null
+  return { action: 'redeliver', result: unclaimed }
+}
+
+/** 孤儿收尾行（进程不在或身份不符，记录进程实际已消失）：身份不符的盘上结果 = 残留，
+ * 既不能当本次结果补送，也不能把它的内容交给失败消息。结果可读且为 recovered/deadline
+ * → deliver-finish（补送唤醒，L6）；其余 → deliver-fail（失败消息；settle-edge 下无
+ * 结果文件时 skip——边沿只补送，无结果收口留给 session_start 对账，L8）。 */
+function planOrphanReconcile(state: WatchStateFile, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
+  const result = matchingResult(facts.result, state)
   if (isDeliverableResult(result)) return { action: 'deliver-finish', result }
   if (mode === 'settle-edge' && result === null) return { action: 'skip', why: 'edge-requires-result' }
   return { action: 'deliver-fail', result }
+}
+
+/**
+ * 对账决策表（design.md「守望状态机」RECONCILE 行的入口预筛）：
+ * - 无记录 → skip；
+ * - 非 running（终态）→ planTerminalReconcile（skip / redeliver / mark-delivered）；
+ * - 本进程持有句柄 → in-flight（exit 边沿已挂在本进程，补投归它）；
+ * - 异进程活且身份匹配 → in-flight（守望仍在途——结果未定，边沿后续补送）；
+ * - 进程不在或身份不符 → planOrphanReconcile（deliver-finish / deliver-fail / skip）。
+ */
+export function planReconcile(state: WatchStateFile | null, facts: ReconcileFacts, mode: ReconcileMode): ReconcilePlan {
+  if (state === null) return { action: 'skip', why: 'no-watch-record' }
+  if (state.status !== 'running') return planTerminalReconcile(state, facts)
+  if (facts.hasLiveHandle) return { action: 'in-flight', why: 'exit-edge-owned-here' }
+  const identity = classifyWatchPid(state, facts.probe)
+  if (identity === 'alive-matching') return { action: 'in-flight', why: 'foreign-watch-in-flight' }
+  return planOrphanReconcile(state, facts, mode)
 }
