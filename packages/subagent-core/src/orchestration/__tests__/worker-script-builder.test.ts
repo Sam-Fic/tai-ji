@@ -184,7 +184,7 @@ describe("buildWorkerScript — W2 agent() returnMeta mode", () => {
 
   describe("cache replay returnMeta branch (改动 9c)", () => {
     it("early-returns undefined when !cached", () => {
-      expect(script).toContain("if (!cached) return undefined;");
+      expect(script).toContain("if (!cached) return Promise.resolve(undefined);");
     });
 
     it("branches on opts.returnMeta === true", () => {
@@ -193,7 +193,7 @@ describe("buildWorkerScript — W2 agent() returnMeta mode", () => {
 
     it("cache replay returns {value, sessionFile, worktreePath, error} from cached", () => {
       const cacheBlock = script.match(
-        /if \(opts\.returnMeta === true\) \{[\s\S]*?return _cachedValue;/,
+        /if \(opts\.returnMeta === true\) \{[\s\S]*?return Promise\.resolve\(_cachedValue\);/,
       );
       expect(cacheBlock).toBeTruthy();
       expect(cacheBlock![0]).toContain("value: _cachedValue");
@@ -233,7 +233,8 @@ describe("buildWorkerScript — agent() thinkingLevel passthrough (3 branches)",
 
   it("string branch extracts thinkingLevel from secondArg (parity with model/scene/phase)", () => {
     // agent("prompt", {thinkingLevel:"high"}) → string 分支 opts 提取 thinkingLevel
-    const stringBranch = script.match(/typeof firstArg === "string"[\s\S]*?\};/);
+    // 锁首个 opts 构造块 = string 分支（两字符串句柄分支在它之前且无 opts 构造）
+    const stringBranch = script.match(/opts = \{[\s\S]*?\};/);
     expect(stringBranch).toBeTruthy();
     expect(stringBranch![0]).toContain(
       "thinkingLevel: (secondArg && typeof secondArg === \"object\" && secondArg.thinkingLevel) || $THINKING_LEVEL",
@@ -274,13 +275,13 @@ describe("P3/P4 run-level model/thinkingLevel global injection + agent() fallbac
   });
 
   it("string branch falls back to $MODEL when secondArg.model omitted", () => {
-    const stringBranch = script.match(/typeof firstArg === "string"[\s\S]*?\};/);
+    const stringBranch = script.match(/opts = \{[\s\S]*?\};/);
     expect(stringBranch).toBeTruthy();
     expect(stringBranch![0]).toContain('secondArg.model) || $MODEL');
   });
 
   it("string branch falls back to $THINKING_LEVEL when secondArg.thinkingLevel omitted", () => {
-    const stringBranch = script.match(/typeof firstArg === "string"[\s\S]*?\};/);
+    const stringBranch = script.match(/opts = \{[\s\S]*?\};/);
     expect(stringBranch).toBeTruthy();
     expect(stringBranch![0]).toContain('secondArg.thinkingLevel) || $THINKING_LEVEL');
   });
@@ -405,7 +406,7 @@ describe("buildWorkerScript — _KNOWN_FIELDS module scope 提升（IF6）", () 
 
   it("agent() 体内不再重建 Set（引用 _KNOWN_FIELDS，无 new Set）", () => {
     // agent() 函数体（到 parallel 声明前）内不得有 new Set 构造
-    const agentPos = script.indexOf("async function agent(firstArg, secondArg)");
+    const agentPos = script.indexOf("function agent(firstArg, secondArg)");
     const parallelPos = script.indexOf("async function parallel(calls)");
     expect(agentPos).toBeGreaterThan(-1);
     expect(parallelPos).toBeGreaterThan(agentPos);
@@ -607,7 +608,8 @@ describe("buildWorkerScript — 帧捕获接线（偏移 / 占位符 / 注入函
 interface VmAgentCall {
   type: "agent-call";
   callId: number;
-  opts: { description?: string; agent?: string };
+  // 契约面：链式句柄用例断言 prompt/model/returnMeta/schema（对象分支透传字段全集的子集）
+  opts: { description?: string; agent?: string; prompt?: string; model?: string; returnMeta?: boolean; schema?: unknown };
   phase?: string;
   callSite?: { line: number; column: number };
   dispatchChain?: Array<{ line: number; column: number }>;
@@ -730,6 +732,177 @@ describe("buildWorkerScript — 帧捕获真实 V8 语义（进程内 vm 执行�
     expect(result.agentCalls).toHaveLength(1);
     expect(result.agentCalls[0]!.callSite).toEqual({ line: 2, column: columnOf(lines, 2, "agent(") });
     expect(result.agentCalls[0]!.dispatchChain).toEqual([{ line: 2, column: columnOf(lines, 2, "agent(") }]);
+  });
+});
+
+// ══════ 原生链式签名 agent(name, persona).ask(...)（阶段 1b 引擎句柄）════════
+//
+// 行为 = pi 壳 wfAgent().ask 原样搬入（方言 D-A）：
+// - agent("n", "p") 同步返回 { ask } 句柄（agent 因此去 async 化——async 恒返 Promise，
+//   字面 agent("n","p").ask(...) 取不到 .ask；其余分支显式返 Promise 保真）。
+// - ask 判别第一实参是否命中 registerAskSchemas 注入的 _ASK_SCHEMAS（typeKey → schema）。
+// - 失败不抛：调用层失败 / 结构化无效都返回 { __invalidAsk } 标记对象（公共体
+//   invalidAskNote 校验器依赖的引擎契约）。
+// - 帧捕获：ask 实现体在 PRE 内 → dispatchChain 最内脚本帧 = 脚本里 .ask( 那一行。
+
+/** 受控回话形态（reply 的返回即 agent-result.result 载荷）。 */
+interface ChainedAskReply {
+  content?: string;
+  parsedOutput?: unknown;
+  error?: string;
+}
+
+/**
+ * 链式句柄专用 vm harness：注册表可注入 + 回话按 agent-call 消息构造（schema 命中 / 调用
+ * 失败 / 结构化无效三形态分别驱动）。与 runWorkerScriptInVm 同一 vm 手法（同一 V8、同一
+ * 文件名、同一拼接文本），只是回话不再是固定 content。workerData 经参注入（验 $MODEL 透传）。
+ */
+function runChainedAskInVm(
+  userScript: string,
+  options: { reply?: (call: VmAgentCall) => ChainedAskReply; workerData?: Record<string, unknown> } = {},
+): Promise<VmRunResult> {
+  const code = buildWorkerScript(userScript);
+  const realRequire = createRequire(import.meta.url);
+  const agentCalls: VmAgentCall[] = [];
+  let deliver: ((msg: unknown) => void) | undefined;
+  let finish: (result: VmRunResult) => void = () => {};
+  const done = new Promise<VmRunResult>((resolve) => {
+    finish = resolve;
+  });
+  const parentPort = {
+    postMessage(msg: unknown): void {
+      const rec = msg as { type?: unknown; callId?: unknown; result?: unknown; error?: unknown };
+      if (rec.type === "agent-call") {
+        const call = JSON.parse(JSON.stringify(msg)) as VmAgentCall;
+        agentCalls.push(call);
+        const reply = options.reply?.(call) ?? { parsedOutput: { ok: true } };
+        queueMicrotask(() => {
+          deliver?.({ type: "agent-result", callId: rec.callId, result: { durationMs: 1, ...reply } });
+        });
+      } else if (rec.type === "return") {
+        finish({ agentCalls, returnValue: rec.result });
+      } else if (rec.type === "error") {
+        finish({ agentCalls, errorMessage: String(rec.error) });
+      }
+    },
+    on(_event: string, handler: (msg: unknown) => void): void {
+      deliver = handler;
+    },
+  };
+  const sandbox = {
+    require: (id: string): unknown => (id === "node:worker_threads" ? { parentPort, workerData: options.workerData ?? {} } : realRequire(id)),
+    console: { log() {}, warn() {}, error() {}, info() {} },
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    module: { exports: {} },
+  };
+  vm.createContext(sandbox);
+  new vm.Script(code, { filename: WORKER_SCRIPT_FILE_NAMES[0] }).runInContext(sandbox);
+  return done;
+}
+
+describe("buildWorkerScript — 原生链式签名 agent(name, persona).ask(...)（引擎句柄，阶段 1b）", () => {
+  it("生成源形态：agent 非 async（两字符串分支同步返回句柄）、注册表/注入函数在 IIFE 外模块级", () => {
+    const out = buildWorkerScript("// noop");
+    // 非 async：两字符串形态必须同步返回句柄（字面 agent("n","p").ask(...) 无 await 中间层）
+    expect(out).toContain("function agent(firstArg, secondArg)");
+    expect(out).not.toContain("async function agent(firstArg, secondArg)");
+    expect(out).toContain('typeof firstArg === "string" && typeof secondArg === "string"');
+    // 注册表空表启动 + 注入函数（pi 壳顶层调用一次）；均在 IIFE 外（壳脚本顶层可自由声明同名本地）
+    const iifePos = out.indexOf("(async () => {");
+    expect(out.indexOf("const _ASK_SCHEMAS = {}")).toBeGreaterThan(-1);
+    expect(out.indexOf("const _ASK_SCHEMAS = {}")).toBeLessThan(iifePos);
+    expect(out.indexOf("function registerAskSchemas(obj)")).toBeLessThan(iifePos);
+    expect(out).toContain("Object.assign(_ASK_SCHEMAS, obj)");
+    // 缓存命中/非法参数分支保真为 Promise 形态（parallel thenable 鸭辨与 allSettled 语义依赖）
+    expect(out).toContain("if (!cached) return Promise.resolve(undefined);");
+    expect(out).toContain('return Promise.reject(new Error("agent() requires a prompt string or options object as first argument"))');
+  });
+
+  it("schema 命中：callSpec = persona 前缀 prompt + description + $MODEL + returnMeta，schema 透传注册表条目；parsedOutput 原样返回", async () => {
+    const schema = { type: "object", required: ["v"], properties: { v: { type: "string" } } };
+    const script = [
+      'registerAskSchemas({ SomeKey: ' + JSON.stringify(schema) + ' });',
+      'const h = agent("worker-name", "persona text");',
+      'const out = await h.ask("SomeKey", "do the thing");',
+      "return out;",
+    ].join("\n");
+    const result = await runChainedAskInVm(script, { workerData: { model: "prov/m-1" } });
+    expect(result.errorMessage).toBeUndefined();
+    const call = result.agentCalls[0]!;
+    // persona 拼进 prompt 头部（pi 引擎无独立 persona 槽）；真 prompt 恒在第二参
+    expect(call.opts.prompt).toBe("persona text\n\ndo the thing");
+    expect(call.opts.description).toBe("worker-name");
+    expect(call.opts.model).toBe("prov/m-1");
+    expect(call.opts.returnMeta).toBe(true);
+    expect(call.opts.schema).toEqual(schema);
+    expect(result.returnValue).toEqual({ ok: true });
+  });
+
+  it("散文 ask（未登记 typeKey）：schema 缺席，content 文本原样回传（不做结构化硬校验）", async () => {
+    const script = [
+      'const h = agent("env-fixer", "persona");',
+      'const out = await h.ask("直接散文提问，无 schema");',
+      "return out;",
+    ].join("\n");
+    const result = await runChainedAskInVm(script, { reply: () => ({ content: "plain prose answer" }) });
+    expect(result.errorMessage).toBeUndefined();
+    const call = result.agentCalls[0]!;
+    expect(call.opts.prompt).toBe("persona\n\n直接散文提问，无 schema");
+    expect(call.opts.schema).toBeUndefined();
+    expect(result.returnValue).toBe("plain prose answer");
+  });
+
+  it("调用失败不抛：raw.error → { __invalidAsk: 'n 调用失败：…' }（公共体 invalidAskNote 契约）", async () => {
+    const script = [
+      'registerAskSchemas({ K: { type: "object" } });',
+      'const h = agent("r", "p");',
+      "return await h.ask(\"K\", \"go\");",
+    ].join("\n");
+    const result = await runChainedAskInVm(script, { reply: () => ({ error: "provider boom" }) });
+    expect(result.errorMessage).toBeUndefined(); // 不抛——错误以标记对象回到脚本
+    expect(result.returnValue).toEqual({ __invalidAsk: "r 调用失败：provider boom" });
+  });
+
+  it("结构化无效不抛：parsedOutput/content 均非对象 → { __invalidAsk: 'n 返回无效…' }", async () => {
+    const script = [
+      'registerAskSchemas({ K: { type: "object" } });',
+      'const h = agent("r", "p");',
+      "return await h.ask(\"K\", \"go\");",
+    ].join("\n");
+    const result = await runChainedAskInVm(script, { reply: () => ({ parsedOutput: "not json at all" }) });
+    // parsedOutput 为字符串（非对象形态）绕过 ADR-0092 出口断裂防护（parsedOutput 已定义、无
+    // error），进 ask 的 parseResult → 失败 → 「返回无效」分支
+    expect(result.errorMessage).toBeUndefined();
+    const inv = result.returnValue as { __invalidAsk?: string };
+    expect(typeof inv.__invalidAsk).toBe("string");
+    expect(inv.__invalidAsk).toContain("r 返回无效（无法解析为结构化对象）");
+    expect(inv.__invalidAsk).toContain("not json at all");
+  });
+
+  it("帧捕获：dispatchChain 最内脚本帧 = 脚本里 .ask( 调用行（列 = ask 属性起始列）——ask 实现体在 PRE 内被下界排除", async () => {
+    const script = [
+      'const h = agent("chained", "persona");', // L1：构造点（无派发）
+      'const out = await h.ask("散文");', // L2：.ask 调用行
+      'return out;',
+    ].join("\n");
+    const lines = script.split("\n");
+    const result = await runChainedAskInVm(script, { reply: () => ({ content: "ok" }) });
+    expect(result.errorMessage).toBeUndefined();
+    expect(result.agentCalls).toHaveLength(1);
+    const call = result.agentCalls[0]!;
+    expect(call.callSite).toEqual({ line: 2, column: columnOf(lines, 2, "ask(") });
+    // 链内无 ask 实现体帧（PRE）；外层帧 = 脚本后续同步执行行（链尾）
+    expect(call.dispatchChain?.[0]).toEqual({ line: 2, column: columnOf(lines, 2, "ask(") });
+    expect(call.dispatchChain?.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("非法参数保持 async 时代语义：rejected Promise 而非同步 throw（脚本 await 处冒出 → error 消息）", async () => {
+    const result = await runChainedAskInVm('await agent(123);\nreturn "never";', {
+      reply: () => ({}),
+    });
+    expect(result.errorMessage).toContain("agent() requires a prompt string or options object");
   });
 });
 

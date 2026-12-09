@@ -132,13 +132,18 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，设计 §3.1-3）", 
           // parallel() 原语，此锚点同步调整
           expect(result.dag.parallelGroups.length).toBe(0);
           expect(result.dag.loops.length).toBeGreaterThanOrEqual(1);
-          const reviewer = result.dag.nodes.find((n) => n.templateName.startsWith("reviewer-"));
+          // 阶段 1b（引擎原生链式签名）后：wfAgent(name, persona) 适配层退役，旧解析器的模板名
+          // 来源（wfAgent helper 调用点第一实参猜测）随之消失——过渡期节点模板名记通配 `*`
+          //（matchPattern ^.*$），精确身份由阶段 2 的 dispatchChain 调用点坐标承载（设计 §2.3，
+          // 本解析器届时整体重写）。名字前缀锚点降级为分区落点断言；节点数/循环/分区结构不变量保留。
+          const reviewer = result.dag.nodes.find((n) => n.phase === "并行多维审查（4 个一批）");
           expect(reviewer).toBeDefined();
-          expect(reviewer?.matchPattern).toMatch(/^\^reviewer-/);
+          expect(reviewer?.templateName).toBe("*");
           expect(reviewer?.phase).toBe("并行多维审查（4 个一批）");
-          // helper 派生视图锚点：askAgent 调用点的 callSpec.description 模板可寻且落对分区（pr-lifecycle 的 aggregator 经 askAgent 派发）
-          const aggregator = result.dag.nodes.find((n) => n.templateName.startsWith("aggregator-"));
-          expect(aggregator?.phase).toBe("聚合去重与修复分组");
+          // helper 派生视图锚点：聚合分区节点在蓝图上可寻（模板名过渡期为通配，分区落点不变）
+          const aggregator = result.dag.nodes.find((n) => n.phase === "聚合去重与修复分组");
+          expect(aggregator).toBeDefined();
+          expect(aggregator?.templateName).toBe("*");
         }
       });
     }
