@@ -1,6 +1,6 @@
 ---
 name: provider-aggregation-ext-config
-description: "使用或排查 @zhushanwen/pi-provider-aggregation（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
+description: "使用或排查 @zhushanwen/pi-provider-aggregation（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）、额度守望（/quota-wait 命令与 quota_wait_arm 工具、ext-sessions 守望状态文件族、状态损坏 fail-closed 恢复契约）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、quota-wait、守望、quota_wait_arm、quota-watch、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
 ---
 
 # provider-aggregation 配置与排障指南
@@ -106,6 +106,68 @@ schema 唯一定义点在 `@zhushanwen/extension-protocol/aggregation`（`packag
 （按未知 fail-open 处理）。判定与 runtime 刷新编排共用同一纯函数（@taiji/shared
 aggregation 域），两侧不各自另写时间比较。
 
+## 额度守望（quota-watch / quota-wait）
+
+> 端点被额度条件挡下而任务需要等它恢复时，起一次守望：独立子进程直接查询该 provider 的
+> 额度接口（缺省 15 分钟一轮），等「额度恢复 / 显式截止 / 5 小时窗口翻新+缓冲」任一先到，
+> 结果作为消息投递回本会话。入口两个、共用同一处理函数：`/quota-wait` 命令与模型侧
+> `quota_wait_arm` 工具。单会话单名额：已有守望运行时再起 = 返回运行中回执，不起第二个进程。
+
+### 用法
+
+- `/quota-wait [<provider-id>] [+2m | 18:11 | 绝对时刻]`：两参数都可省。省 provider = 解析当前
+  模型（聚合路由按两级解析取端点，第一级与路由求值同一个 evaluateRoute）；省截止 = 等 5 小时
+  窗口翻新（额度缓存有新鲜快照时回执附预计时刻，以 CLI 首查为准）。单参数先按 `<until>` 文法
+  匹配、不中再按 `<provider-id>` 处理。`/quota-wait stop` 取消本会话守望（不接受额外参数）。
+- `quota_wait_arm` 工具：provider / until 均可选，文法与缺省语义同命令；回执作为工具结果交还
+  模型，解析或启动失败 throw（错误文案与命令 error 回执逐字相同）。调用时机由「可守望提醒」
+  驱动：端点**首次**被额度条件挡下时注入提醒消息（session custom entry `quota-watch:hint`；
+  持续被挡不重复提醒，恢复后再挡再提醒），正文直接指示模型调用本工具等恢复。
+- provider id 文法 `[A-Za-z0-9][A-Za-z0-9._-]*`、≤128 字符。回执出口：rpc/tui 走界面 notify；
+  json / print 模式抛错，stderr 是唯一可见通道。
+
+### 状态文件族（`<dataDir>/ext-sessions/<sessionId>/quota-watch/`）
+
+`<dataDir>` = taiji 数据根目录（runtime `getDataDir()`；pi 子树取 `TAIJI_AGENT_DATA_DIR`，
+缺失时回退 `PI_CODING_AGENT_DIR` 剥最后一层）。守望数据落 session 树：删除会话 = 状态随会话
+整树清理。
+
+| 文件 | 用途 |
+|------|------|
+| `watch.json` | 守望状态机当前状态；写方 = 扩展（tmp+rename 原子写） |
+| `result.json` | CLI 终态结果；唯一写方 = 守望 CLI 子进程（退出前 tmp+rename 写完）。session_start 全面对账、agent_settled / input 边沿补送在途结果（只补投不重启守望） |
+| `watch.log` | CLI 的 stdout/stderr 追加落点，守望失败排查唯一入口 |
+| `arm.lock` | 单名额占位锁（payload = pid + pid 启动时刻）。占用判定 / stop / 对账共用同一 pid 身份判定——进程在但启动时刻对不上不发信号 |
+
+### watch.json 损坏 = fail-closed（起 / 取消守望都被拒绝）
+
+损坏判据：非常规文件 / 读失败 / 非法 JSON / 版本或形态不符。JSON 解析失败自动留证——改名备份
+`watch.json.corrupt-<时间戳>` + 稳定标记 `watch.json.corrupt-marker`；标记在场 = 后续 arm /
+stop 一律拒绝（防「损坏文件消失 = 无守望」的误判起第二个进程）。恢复动作按损坏类别分流，
+回执原文即指引：
+
+- 留证损坏（标记在场或解析失败）：**确认没有旧守望进程在运行后**，删除 `watch.json.corrupt-marker`
+  与 `.corrupt-*` 备份再重试。
+- 非常规文件（不留证）：确认无旧进程后，移走或删除该文件再重试。
+- 读失败（不留证）：确认无旧进程后，修正该文件与所在目录的读取权限再重试。
+
+### 失败排查（入口 = watch.log）
+
+CLI 退出码与 watch.log 内机器可辨标记：
+
+| 退出码 | 含义 |
+|--------|------|
+| `0` | 正常收尾：recovered（额度恢复）/ deadline（到截止）/ terminated（被 stop 终止） |
+| `2` | 帧不可执行，**不写 result.json**：标记 `[quota-watch] exit2 cause=<cause>`（frame-rejected 带 `field=` / fetcher-not-in-registry / state-dir-unavailable / fingerprint-mismatch）；registry 两态的回执指向「重新执行 /quota-wait」 |
+| `3` | 首次额度查询失败 |
+| `4` | 连续查询失败达上限（缺省 4 次）后放弃 |
+| `5` | 无 5 小时窗口数据（no-window，无从守起即收尾，不允许无界等待） |
+
+常见回执恢复动作速查：无额度查询配置 / 凭据格式非法 → taiji 设置页为该 provider 配置额度
+查询；守望 CLI 未构建 → 仓库根执行 `node scripts/bundle-extensions.mjs` 后重试；名额占位失败
+→ 移走回执给出的 `arm.lock` 路径后重试。轮询运行参数可经 `TAIJI_QUOTA_WATCH_*` 环境变量注入
+（轮询间隔下限 1000 毫秒；探针 / 调试用，生产取缺省值）。
+
 ## 配置示例
 
 `<agentDir>/config/providers.json`（与既有顶层键并存，这里只展示 routes 键；window 表是
@@ -181,4 +243,5 @@ simple 模式最小形态：`members` 只留一个 `"type": "none"` 端点、`sp
 
 - 行为总览：本包 `README.md`（注册派生规则、求值语义摘要）。
 - schema 与校验唯一权威：`packages/extension-protocol/src/aggregation.ts`（@zhushanwen/extension-protocol/aggregation 子出口）。
+- 守望状态路径公式（ext-sessions/quota-watch 布局、sessionId 校验）：`packages/extension-protocol/src/provider-store-paths.ts`（@zhushanwen/extension-protocol/provider-store-paths 子出口）。
 - 求值行为契约矩阵：`docs/design/provider-aggregation-route-matrix.md`。
