@@ -35,18 +35,20 @@ function _parseStructuredResult(value) {
   }
   return null;
 }
-const _WORKER_PRE_LINE_COUNT = 439;
+const _WORKER_PRE_LINE_COUNT = 441;
 const _WORKER_SCRIPT_LINE_COUNT = 11;
 const _WORKER_SCRIPT_FILE_NAMES = ["[worker eval]","taiji-workflow-script"];
+const _WORKER_SCRIPT_FILE_PREFIXES = ["blob:"];
 const _WORKER_SCRIPT_FIRST_LINE_INDENT = 2;
 function scriptLineOf(frameLine, preLineCount) {
 	return frameLine - preLineCount;
 }
-function selectWorkerScriptFrames(sites, fileNames, preLineCount, scriptLineCount, firstLineIndent) {
+function selectWorkerScriptFrames(sites, fileNames, preLineCount, scriptLineCount, firstLineIndent, filePrefixes = []) {
 	const chain = [];
 	for (const site of sites) {
 		const fileName = site.getFileName();
-		if (fileName === null || fileNames.indexOf(fileName) < 0) continue;
+		const hit = fileName !== null && (fileNames.indexOf(fileName) >= 0 || filePrefixes.some((p) => fileName.startsWith(p)));
+		if (!hit) continue;
 		const frameLine = site.getLineNumber();
 		const column = site.getColumnNumber();
 		if (frameLine === null || column === null) continue;
@@ -357,7 +359,7 @@ function _safePost(msg, context) {
 
     // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在
     // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。
-    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT);
+    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT, _WORKER_SCRIPT_FILE_PREFIXES);
 
     if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {
       return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));

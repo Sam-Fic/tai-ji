@@ -27,6 +27,7 @@ import {
   selectWorkerScriptFrames,
   WORKER_PRE_LINE_OFFSET,
   WORKER_SCRIPT_FILE_NAMES,
+  WORKER_SCRIPT_FILE_PREFIXES,
   workerScriptLineCount,
   type WorkerStackFrameSource,
 } from "../worker-script-builder.ts";
@@ -469,6 +470,18 @@ describe("selectWorkerScriptFrames / scriptLineOf — 纯函数（伪帧输入�
   const INDENT = 2;
   const select = (sites: readonly WorkerStackFrameSource[], names: readonly string[] = NAMES): ReturnType<typeof selectWorkerScriptFrames> =>
     selectWorkerScriptFrames(sites, names, PRE_LINES, SCRIPT_LINES, INDENT);
+  /** Bun 形态（真机 V0-3 实证）：帧名 = blob:<uuid>，按前缀表命中。 */
+  const selectBun = (sites: readonly WorkerStackFrameSource[]): ReturnType<typeof selectWorkerScriptFrames> =>
+    selectWorkerScriptFrames(sites, NAMES, PRE_LINES, SCRIPT_LINES, INDENT, ["blob:"]);
+
+  it("Bun blob 前缀命中：精确集合不命中时前缀表兜底，行号归一通用；非 blob: 前缀不误命中", () => {
+    const frame = (file: string, line: number, col: number): WorkerStackFrameSource => ({ getFileName: () => file, getLineNumber: () => line, getColumnNumber: () => col });
+    const sites = [frame("blob:2b79331c-e3bc-4d6d-81f2-354b0aa359f3", PRE_LINES + 3, 18), frame("blobfoo-not-blob-url", PRE_LINES + 4, 10)];
+    const r = selectBun(sites);
+    expect(r).toBeDefined();
+    expect(r?.dispatchChain).toHaveLength(1);
+    expect(r?.callSite).toEqual({ line: 3, column: 18 });
+  });
 
   it("scriptLineOf：脚本第 1 行 = 帧行号 preLineCount + 1（已知 PRE 锁定行号归一，禁手抄常量）", () => {
     expect(scriptLineOf(PRE_LINES + 1, PRE_LINES)).toBe(1);
@@ -584,6 +597,9 @@ describe("buildWorkerScript — 帧捕获接线（偏移 / 占位符 / 注入函
     expect(WORKER_SCRIPT_FILE_NAMES).toContain("[worker eval]");
     expect(WORKER_SCRIPT_FILE_NAMES).toContain("taiji-workflow-script");
     expect(out).toContain("const _WORKER_SCRIPT_FILE_NAMES = " + JSON.stringify(WORKER_SCRIPT_FILE_NAMES) + ";");
+    // Bun 编译产物（pi 二进制，内嵌 Bun v1.4.4）的 worker eval 帧名 = blob:<uuid>——真机 V0-3 实证
+    expect(WORKER_SCRIPT_FILE_PREFIXES).toContain("blob:");
+    expect(out).toContain("const _WORKER_SCRIPT_FILE_PREFIXES = " + JSON.stringify(WORKER_SCRIPT_FILE_PREFIXES) + ";");
     // 注入函数 = 宿主导出函数的 toString 原文（单源，模板里无第二份）
     expect(out).toContain(scriptLineOf.toString());
     expect(out).toContain(selectWorkerScriptFrames.toString());
@@ -597,7 +613,7 @@ describe("buildWorkerScript — 帧捕获接线（偏移 / 占位符 / 注入函
       '_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")',
     );
     expect(out).toContain(
-      "selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT)",
+      "selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT, _WORKER_SCRIPT_FILE_PREFIXES)",
     );
   });
 });

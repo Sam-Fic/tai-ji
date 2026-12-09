@@ -78,13 +78,21 @@
 //   （实测：栈尾帧 = POST 末行），不卡上界就会在链尾混入一条脚本外坐标。
 
 /**
- * worker eval 源码帧的文件名集合（V8 CallSite.getFileName() 命中其一 = worker 源码帧）。
- * 首项 = Node 24 worker eval 实测名；次项 = 设计预留的备选名（阶段 0 V0-3 真机复核前未验证：
- * 可行性探针显示 worker eval 不理会 `//# sourceURL` 注释，帧名恒为首项；若 Electron 内嵌
- * Node 报告的是第三个名字，本集合不会命中——两字段缺省不造键，按设计走壳显式透传）。
- * 判定按集合过滤，成员增减只改这一处；worker 侧经 JSON 注入。
+ * worker eval 源码帧的文件名精确集合（V8 CallSite.getFileName() 命中其一 = worker 源码帧；
+ * 前缀命中另见 WORKER_SCRIPT_FILE_PREFIXES）。
+ * 首项 = Node 24 worker eval 实测名；次项 = sourceURL 备选名（两宿主实测均不理会该注释，
+ * 保留为未来运行时的自证通道）。
+ * 真机实证（阶段 0 V0-3，pi 二进制 = Bun 编译产物，内嵌 Bun v1.4.4）：Bun 的 worker eval
+ * 帧名 = `blob:<随机 uuid>`，不落精确集合 → 前缀表命中（行号仍脚本相对，归一逻辑通用）。
+ * 判定按集合 + 前缀过滤，成员增减只改这两处；worker 侧经 JSON 注入。
  */
 export const WORKER_SCRIPT_FILE_NAMES: readonly string[] = ["[worker eval]", "taiji-workflow-script"];
+
+/**
+ * worker eval 源码帧的文件名前缀集合（startsWith 命中）。Bun 的 blob URL 全局唯一对应
+ * 本 worker 的 eval 源码，前缀判定无歧义；`blob:` 带冒号避免误命中同名前缀的普通路径。
+ */
+export const WORKER_SCRIPT_FILE_PREFIXES: readonly string[] = ["blob:"];
 
 /** 纯函数入参的最小帧面（V8 CallSite 的三个位置访问器）——按结构面入参，单测可喂伪帧。 */
 export interface WorkerStackFrameSource {
@@ -127,11 +135,14 @@ export function selectWorkerScriptFrames(
   preLineCount: number,
   scriptLineCount: number,
   firstLineIndent: number,
+  filePrefixes: readonly string[] = [],
 ): { callSite: { line: number; column: number }; dispatchChain: Array<{ line: number; column: number }> } | undefined {
   const chain: Array<{ line: number; column: number }> = [];
   for (const site of sites) {
     const fileName = site.getFileName();
-    if (fileName === null || fileNames.indexOf(fileName) < 0) continue;
+    const hit = fileName !== null &&
+      (fileNames.indexOf(fileName) >= 0 || filePrefixes.some((p) => fileName.startsWith(p)));
+    if (!hit) continue;
     const frameLine = site.getLineNumber();
     const column = site.getColumnNumber();
     if (frameLine === null || column === null) continue;
@@ -223,6 +234,7 @@ const WORKER_TEMPLATE_PRE = [
   'const _WORKER_PRE_LINE_COUNT = __WORKER_PRE_LINE_COUNT__;',
   'const _WORKER_SCRIPT_LINE_COUNT = __WORKER_SCRIPT_LINE_COUNT__;',
   'const _WORKER_SCRIPT_FILE_NAMES = ' + JSON.stringify(WORKER_SCRIPT_FILE_NAMES) + ';',
+  'const _WORKER_SCRIPT_FILE_PREFIXES = ' + JSON.stringify(WORKER_SCRIPT_FILE_PREFIXES) + ';',
   'const _WORKER_SCRIPT_FIRST_LINE_INDENT = ' + WORKER_SCRIPT_FIRST_LINE_PREFIX.length + ';',
   scriptLineOf.toString(),
   selectWorkerScriptFrames.toString(),
@@ -538,7 +550,7 @@ const WORKER_TEMPLATE_PRE = [
       '\n' +
       '    // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在\n' +
       '    // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。\n' +
-      '    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT);\n' +
+      '    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT, _WORKER_SCRIPT_FILE_PREFIXES);\n' +
       '\n' +
       '    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {',
   '      return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));',
