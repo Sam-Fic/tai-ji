@@ -416,29 +416,26 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		vi.useRealTimers();
 	});
 
-	it("显式 forget 首败即弃（真注入 throw）：discard 终局列落盘、settled 边沿不重投、重放不复活", () => {
+	it("显式 forget 已随 D9 收敛：首败留队 + 显式上报，不再 discard（承诺不无痕消失）", () => {
 		const h = makeHost();
 		h.sendThrows.value = true; // 注入通道全程 throw
 		const port = createDeliveryPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "forget" }).kind).toBe("accepted");
 		// 提交链两段：首投被 commitAsBatch 注入门禁 hold（设计内等待，不计首败、无终局落盘）
-		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）：forget → discard。
-		// settleRejected=1 锚定 discard 由真注入失败触发（hold 路径不计数）。
+		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）。
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
-		// forget → 内核 store.discard → ack entry outcome:"discarded"（持久终局列）
-		const acks = h.ackEntries();
-		expect(acks).toHaveLength(1);
-		expect(acks[0]!["data"]).toMatchObject({ v: 2, id: "fg-1", outcome: "discarded" });
+		// v13.1 D9：失败政策统一——forget 的 discard 写点退役，承诺留册不无痕消失
+		expect(h.ackEntries()).toHaveLength(0);
+		// 显式上报：首败不静默（warn 落痕）
+		expect(h.warn.mock.calls.length).toBeGreaterThan(0);
 
 		h.sendThrows.value = false;
-		h.fireSettled(); // forget 条目已弃（retain 才留守重投）：无重投
-		expect(h.sent).toHaveLength(0);
-
-		// 重放差集同判：discard 条目不复活
+		// 承诺留册可重放：新实例 session_start 差集（outbox − delivered − ack）仍见该条目，
+		// 重放即重投（原 forget 语义为 discard 后「重放不复活」，现收敛为可重放）。
 		const second = createDeliveryPort(h.host);
-		expect(second.recover()).toBe(0);
-		expect(h.sent).toHaveLength(0);
+		expect(second.recover()).toBe(1);
+		expect(h.sent).toHaveLength(1);
 	});
 
 	it("提交窗 hold 拒不计首败：forget 条目不被 discard、留册，重提送达成功", () => {
