@@ -923,6 +923,45 @@ function applyAcceptOverwrite(deps, args, snapshot, toMeasure, measured, keySet,
   }
 }
 
+/** 测量循环（每触达包一次运行；junit 时间与墙钟同源产出）。零收集包就地披露，
+ *  返回 ok 测量 / 测量失败违规 / 零收集包三张表。 */
+function measureGatePackages(deps, toMeasure, childEnv, line) {
+  const measured = new Map()
+  const failures = new Map()
+  const skipPkgs = []
+  for (const pkg of toMeasure) {
+    const r = measurePackage(deps, pkg, childEnv)
+    if (r.kind === 'ok') measured.set(pkg, r.current)
+    else if (r.kind === 'skip') skipPkgs.push(pkg)
+    else if (r.kind === 'fail') failures.set(pkg, r.violations)
+    else skipPkgs.push(pkg) // noscript：理论不可达（toMeasure 已按 hasTest 过滤），防御性按跳过披露
+  }
+  if (skipPkgs.length > 0) line(`零收集包（本轮无收集，不判失败）：${skipPkgs.join(', ')}`)
+  return { measured, failures, skipPkgs }
+}
+
+/** 整体聚合轴（2026-12-09 用户裁决）：单包阈放宽到 25% 后对系统性劣化的拦截——聚合
+ *  后核放置方差抵消（实测单包最高 +21.0% 时 47 包总和仅 +3.2%），比例比单包紧。
+ *  只对基线与实测双方均有 CPU 值的包求和；files 轴不进聚合（结构变化逐包判定）。
+ *  返回是否超 10% 聚合阈，超阈就地输出明细与恢复动作。 */
+function judgeAggregateCpuAxis(toMeasure, measured, snapshot, line) {
+  let baseSum = 0
+  let nowSum = 0
+  for (const pkg of toMeasure) {
+    const current = measured.get(pkg)
+    const baseline = snapshot.packages[pkg]
+    if (!current || !baseline || typeof current.cpuSeconds !== 'number' || typeof baseline.cpuSeconds?.median !== 'number') continue
+    baseSum += baseline.cpuSeconds.median
+    nowSum += current.cpuSeconds
+  }
+  if (baseSum > 0 && (nowSum - baseSum) / baseSum > 0.10) {
+    line(`整体聚合：cpuSum ${baseSum.toFixed(2)}s → ${nowSum.toFixed(2)}s（+${(((nowSum - baseSum) / baseSum) * 100).toFixed(1)}%，超 10% 聚合阈——系统性劣化）`)
+    line('  恢复动作：排查新增顶层 import 装载开销 / mock 重组件 / 拆套件')
+    return true
+  }
+  return false
+}
+
 /**
  * 门主流程（deps 注入，runGrowthGate 不直接触 IO/env/子进程）。返回 { exitCode, lines }，
  * lines 已带 [test-growth-gate] 前缀（CLI 逐行打印；quality-gates 接线取 stdout 尾部作 detail）。
@@ -948,17 +987,7 @@ export function runGrowthGate(deps, args) {
   }
 
   // ── 测量（每触达包一次运行；junit 时间与墙钟同源产出）─────────────────
-  const measured = new Map()
-  const failures = new Map()
-  const skipPkgs = []
-  for (const pkg of toMeasure) {
-    const r = measurePackage(deps, pkg, childEnv)
-    if (r.kind === 'ok') measured.set(pkg, r.current)
-    else if (r.kind === 'skip') skipPkgs.push(pkg)
-    else if (r.kind === 'fail') failures.set(pkg, r.violations)
-    else skipPkgs.push(pkg) // noscript：理论不可达（toMeasure 已按 hasTest 过滤），防御性按跳过披露
-  }
-  if (skipPkgs.length > 0) line(`零收集包（本轮无收集，不判失败）：${skipPkgs.join(', ')}`)
+  const { measured, failures, skipPkgs } = measureGatePackages(deps, toMeasure, childEnv, line)
 
   // ── 判定（首见包 / 零收集转非零 → needs-human；accept 覆盖的违规视为已裁决）──
   const nowIso = new Date(deps.nowMs()).toISOString()
@@ -971,23 +1000,7 @@ export function runGrowthGate(deps, args) {
 
   applyAcceptOverwrite(deps, args, snapshot, toMeasure, measured, keySet, line, nowIso)
 
-  // 整体聚合轴（2026-12-09 用户裁决）：单包阈放宽到 25% 后对系统性劣化的拦截——聚合
-  // 后核放置方差抵消（实测单包最高 +21.0% 时 47 包总和仅 +3.2%），比例比单包紧。
-  // 只对基线与实测双方均有 CPU 值的包求和；files 轴不进聚合（结构变化逐包判定）。
-  let baseSum = 0
-  let nowSum = 0
-  for (const pkg of toMeasure) {
-    const current = measured.get(pkg)
-    const baseline = snapshot.packages[pkg]
-    if (!current || !baseline || typeof current.cpuSeconds !== 'number' || typeof baseline.cpuSeconds?.median !== 'number') continue
-    baseSum += baseline.cpuSeconds.median
-    nowSum += current.cpuSeconds
-  }
-  if (baseSum > 0 && (nowSum - baseSum) / baseSum > 0.10) {
-    hasFail = true
-    line(`整体聚合：cpuSum ${baseSum.toFixed(2)}s → ${nowSum.toFixed(2)}s（+${(((nowSum - baseSum) / baseSum) * 100).toFixed(1)}%，超 10% 聚合阈——系统性劣化）`)
-    line('  恢复动作：排查新增顶层 import 装载开销 / mock 重组件 / 拆套件')
-  }
+  if (judgeAggregateCpuAxis(toMeasure, measured, snapshot, line)) hasFail = true
 
   if (hasFail) {
     line(`status=FAIL base=${mergeBase} 触达 ${selected.size} 包，存在超阈值/测量失败/需人工裁决条目`)
