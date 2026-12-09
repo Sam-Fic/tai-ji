@@ -13,7 +13,7 @@ import { flushPromises } from '@vue/test-utils'
 import { dispatchGlobal } from '@taiji/core/transport/api'
 import { providePlatform, __resetPlatformForTesting } from '@taiji/core'
 import type { KVStorage } from '@taiji/core'
-import type { SessionGroup, SessionSummary, ServerMessage } from '@taiji/shared'
+import type { SessionGroup, SessionSummary, ServerMessage, Segment } from '@taiji/shared'
 import {
   deleteSessionWithCascade,
   draftOf,
@@ -293,7 +293,7 @@ describe('删除级联三件（§7.1 删除级联补全）', () => {
     setDraft('sid-del', '未发送的草稿')
     markSessionVisited('sid-del')
     openSheet('sessionActions')
-    expect(draftOf('sid-del')).toBe('未发送的草稿')
+    expect(draftOf('sid-del')).toEqual([{ type: 'text', text: '未发送的草稿' }])
     expect(activeSheet.value).toBe('sessionActions')
     await flushPromises()
     expect(storage.map.get(LAST_VISITED_KEY_PREFIX + 'sid-del')).not.toBeUndefined()
@@ -304,7 +304,7 @@ describe('删除级联三件（§7.1 删除级联补全）', () => {
     // 三件逐项：① 相关 Sheet 关闭；② lastVisitedAt 条目摘除；③ 草稿条目丢弃
     expect(activeSheet.value).toBeNull()
     expect(storage.map.has(LAST_VISITED_KEY_PREFIX + 'sid-del')).toBe(false)
-    expect(draftOf('sid-del')).toBe('')
+    expect(draftOf('sid-del')).toEqual([])
     expect(isSessionUnread('sid-del')).toBe(false)
     expect(mockRemove).toHaveBeenCalledWith('sid-del')
   })
@@ -320,19 +320,36 @@ describe('删除级联三件（§7.1 删除级联补全）', () => {
     await deleteSessionWithCascade('sid-a')
     await flushPromises()
 
-    expect(draftOf('sid-a')).toBe('')
-    expect(draftOf('sid-b')).toBe('b 草稿')
+    expect(draftOf('sid-a')).toEqual([])
+    expect(draftOf('sid-b')).toEqual([{ type: 'text', text: 'b 草稿' }])
   })
 })
 
 // ── 草稿分区（§7.1 草稿生命周期表的壳层载体；Composer 消费面）───────────────────
 
-describe('草稿分区（draftOf/setDraft）', () => {
-  it('空串写入摘除条目（不存空值）；未知会话读空串', () => {
+describe('草稿分区（draftOf/setDraft；P1-3 存储 = Segment[]）', () => {
+  it('空串/空数组写入摘除条目（不存空值）；未知会话读空数组', () => {
     setDraft('s-draft', '内容')
-    expect(draftOf('s-draft')).toBe('内容')
+    expect(draftOf('s-draft')).toEqual([{ type: 'text', text: '内容' }])
     setDraft('s-draft', '')
-    expect(draftOf('s-draft')).toBe('')
-    expect(draftOf('s-never')).toBe('')
+    expect(draftOf('s-draft')).toEqual([])
+    expect(draftOf('s-never')).toEqual([])
+  })
+
+  it('segments 写入原样存储（P1-3：chip 段随存不降级）；空数组摘除', () => {
+    const segments: Segment[] = [
+      { type: 'text', text: '看下 ' },
+      { type: 'skill', name: 'review' },
+      { type: 'subagent', subagentId: 'sa-1', slug: 's1' },
+    ]
+    setDraft('s-seg', segments)
+    expect(draftOf('s-seg')).toEqual(segments)
+    setDraft('s-seg', [])
+    expect(draftOf('s-seg')).toEqual([])
+  })
+
+  it('string 写入兼容通道：归一包成单 text 段存储（读侧对历史 string 值同样包 text 段）', () => {
+    setDraft('s-legacy', '旧形态草稿')
+    expect(draftOf('s-legacy')).toEqual([{ type: 'text', text: '旧形态草稿' }])
   })
 })

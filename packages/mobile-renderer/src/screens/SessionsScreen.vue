@@ -10,12 +10,18 @@
 //
 // 交互：点击行 → markSessionVisited（点入即清）→ core selectSession 13 步切入链 →
 // navigateRoute('chat')（路由状态机单点转移，dead 会话同样可入——F14 已退出历史只读 +
-// 动作 Sheet 重新打开链路）；长按 480ms 打开 SessionActionsSheet（移动 >8px 取消）；
-// 新建入口上抛 new-task 由 App 转 openSheet('newTask')（现 wiring 即终态：Sheet 槽位
-// 统一归 App 的 sheet-manager 单例编排）。
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
+// 动作 Sheet 重新打开链路）；长按 480ms 打开 SessionActionsSheet（移动 >8px 取消），
+// contextmenu/Shift+F10 同一 Sheet 入口（§9.1.5/AC-31 长按替代路径）；行上抛 actions 事件
+// 与长按共用 openSheet('sessionActions') 槽位；新建入口上抛 new-task 由 App 转
+// openSheet('newTask')（现 wiring 即终态：Sheet 槽位统一归 App 的 sheet-manager 单例编排）。
+//
+// 数据新鲜度（B9）：路由进入本屏挂载即 loadSessions 主动重拉一次（App connected 边沿之外
+// 的第二入口）+ 列表体下拉刷新手势（滚到顶时触摸下拉超阈值触发一次重拉；纯事件驱动无
+// 定时器——ADR-0190；阈值具名常量）。首次拉取未完成且列表空时呈现骨架行（§9.1.4
+// 「加载|骨架行；不显示假数据」/AC-20，纯 CSS 无定时器）。
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MessageSquare, Plus, Search } from '@lucide/vue'
+import { MessageSquare, Plus, Search, SlidersHorizontal } from '@lucide/vue'
 import { Button, EmptyState, Input } from '@taiji/ui'
 import type { MobileGroupingDeps, MobileSessionRowModel } from '../shell/sessions-runtime'
 import {
@@ -35,10 +41,12 @@ import {
   sessionStore,
 } from '../shell/app-runtime'
 import { hasRunningSubagents } from '../shell/subagent-records'
+import { groupedList, matchesQuery as matchQuery, projectGroupDisplayName, projectGroupLabel, useSessionGroupMode } from '../shell/grouping'
 import { navigateRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
 import { markSessionVisited } from '../shell/sessions-runtime'
 import type { SessionSummary } from '@taiji/shared'
+import { DEFAULT_PROJECT_ID } from '@taiji/shared'
 import SessionRow from '../components/SessionRow.vue'
 import SessionActionsSheet from '../features/SessionActionsSheet.vue'
 
@@ -71,14 +79,13 @@ const grouped = computed(() => groupSessions(sessionList.value, groupingDeps))
 // 模块级 ref（跨挂载存活；往返 chat → 列表不清空）
 const query = sessionsQuery
 
-function matchesQuery(model: MobileSessionRowModel): boolean {
-  const q = query.value.trim().toLowerCase()
-  if (q === '') return true
-  return model.summary.label.toLowerCase().includes(q)
-}
-
-const inProgressRows = computed(() => grouped.value.inProgress.filter(matchesQuery))
-const recentRows = computed(() => grouped.value.recent.filter(matchesQuery))
+/** 三模式聚合 + 三字段搜索（r2-s3 G1-G3）：过滤在聚合后组内应用，不跨组重排（spec §9.1.6） */
+const { mode: groupModeRef, setMode: setGroupMode } = useSessionGroupMode()
+const groups = computed(() => {
+  const all: MobileSessionRowModel[] = [...grouped.value.inProgress, ...grouped.value.recent]
+  const filtered = all.filter((m) => matchQuery(m, query.value, excerptOf(m)))
+  return groupedList(filtered, groupModeRef.value, groupingDeps)
+})
 
 /** 摘要行文本：已订阅 = 末条消息摘录；未订阅/dead = cwd 尾段（口径见 SessionRow 头注） */
 function excerptOf(model: MobileSessionRowModel): string {
@@ -92,9 +99,10 @@ function excerptOf(model: MobileSessionRowModel): string {
 // ── 点入会话（点入即清 + 切入链 + 路由转移）────────────────────────────────────
 
 async function onOpenSession(sessionId: string): Promise<void> {
-  // 长按弹 Sheet 后的 click 穿透抑制（长按计时器 fire 过则本次 click 是松手伴生事件，v1 同款）
-  if (suppressNextClick) {
-    suppressNextClick = false
+  // 长按弹 Sheet 后的 click 穿透抑制（长按 fire 的那次 press 的伴生 click 才抑制——
+  // 按 press 序列对齐，长按后在行外松手不会污染下一次点击）
+  if (suppressPressSeq !== 0 && suppressPressSeq === pressSeq) {
+    suppressPressSeq = 0
     return
   }
   markSessionVisited(sessionId)
@@ -118,14 +126,19 @@ const actionTarget = ref<SessionSummary | null>(null)
 
 let pressTimer: ReturnType<typeof setTimeout> | null = null
 let pressStart: { x: number; y: number } | null = null
-let suppressNextClick = false
+/** 抑制目标（S3-B09：此前是全局布尔，长按后在行外松手也把下一次任意行点击吞掉——
+ *  改为绑定「被长按的那一行」的 press 序列：只有同一行的伴生 click 才抑制）。 */
+let suppressPressSeq = 0
+let pressSeq = 0
 
 function onRowPointerDown(session: SessionSummary, e: PointerEvent): void {
   clearPressTimer()
+  pressSeq += 1
   pressStart = { x: e.clientX, y: e.clientY }
+  const seq = pressSeq
   pressTimer = setTimeout(() => {
     pressTimer = null
-    suppressNextClick = true
+    suppressPressSeq = seq
     actionTarget.value = session
     openSheet('sessionActions')
   }, LONG_PRESS_MS)
@@ -154,9 +167,68 @@ function clearPressTimer(): void {
 // §6.7 列表滚动位置恢复：列表体容器（挂载回填模块级记录、卸载前记录 scrollTop）
 const listEl = ref<HTMLElement | null>(null)
 
+// ── 进列表重拉 + 首拉骨架（B9 / §9.1.4 AC-20）──────────────────────────────
+
+/** 首次拉取完成标志（仅本挂载周期；App 边沿可能在挂载前已拉——列表在场则骨架不出现） */
+const firstLoadDone = ref(false)
+
+/** 骨架分支判据（加载中 = 尚无错误 + 首拉未完成 + 列表空；不显示假数据，§9.1.4/AC-20） */
+const showSkeleton = computed(() => !firstLoadDone.value && !loadError.value && sessionList.value.length === 0)
+
+/** 骨架行条数（§9.1.4 允 3-5 条，取 5；具名常量供测试同源） */
+const SKELETON_ROW_COUNT = 5
+
 onMounted(() => {
   if (listEl.value) listEl.value.scrollTop = sessionsListScrollRestore()
+  // B9：进入会话列表主动重拉（列表页第二入口；失败落 store.listLoadError → 错误行显因可重试）
+  void loadSessions().finally(() => {
+    firstLoadDone.value = true
+  })
 })
+
+// ── 下拉刷新（B9；纯事件驱动无定时器——ADR-0190；仅列表滚到顶时生效防滚动冲突）──
+
+/** 下拉触发阈值 px（具名常量；触摸下拉越过即触发一次重拉，一次触摸序列至多一次） */
+const PULL_REFRESH_THRESHOLD_PX = 72
+
+const isRefreshing = ref(false)
+let pullStartY: number | null = null
+let pullFired = false
+
+async function triggerRefresh(): Promise<void> {
+  if (isRefreshing.value) return
+  isRefreshing.value = true
+  try {
+    await loadSessions()
+  } finally {
+    isRefreshing.value = false
+  }
+}
+
+function onTouchStart(e: TouchEvent): void {
+  pullStartY = e.touches[0]?.clientY ?? null
+  pullFired = false
+}
+
+function onTouchMove(e: TouchEvent): void {
+  if (pullStartY === null || pullFired || isRefreshing.value) return
+  const y = e.touches[0]?.clientY ?? 0
+  // 仅列表滚到顶（scrollTop <= 0）时累计下拉；未到顶时起点跟随当前触点——
+  // 到顶那一刻从零起算增量（P3-3 审查修复：固定起点会把中部分滑的位移误累计成下拉）
+  if (listEl.value !== null && listEl.value.scrollTop > 0) {
+    pullStartY = y
+    return
+  }
+  const dy = y - pullStartY
+  if (dy >= PULL_REFRESH_THRESHOLD_PX) {
+    pullFired = true
+    void triggerRefresh()
+  }
+}
+
+function onTouchEnd(): void {
+  pullStartY = null
+}
 
 // 屏卸载（路由切走）时长按计时器与 actionSheet 槽位不残留（Sheet 生命周期联动 §7.1 的
 // 消费方事件点职责——manager 不反向 watch）；滚动位置先于卸载记录（onUnmounted 时
@@ -169,6 +241,12 @@ onUnmounted(() => {
   if (activeSheet.value === 'sessionActions') closeSheet()
 })
 
+// Sheet 关闭即清目标（S3-B11：此前 actionTarget 常驻持陈旧 SessionSummary 引用，
+//  列表刷新后可能指向已消失的会话）
+watch(activeSheet, (next) => {
+  if (next !== 'sessionActions') actionTarget.value = null
+})
+
 function onRetry(): void {
   void loadSessions()
 }
@@ -176,32 +254,105 @@ function onRetry(): void {
 function onClearSearch(): void {
   query.value = ''
 }
+
+/** 行上抛 actions（contextmenu/Shift+F10 长按替代路径，§9.1.5/AC-31）→ 与长按同一 Sheet */
+function onRowActions(session: SessionSummary): void {
+  actionTarget.value = session
+  openSheet('sessionActions')
+}
 </script>
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-testid="sessions-screen">
-    <!-- 屏头：标题 + 新建入口（44px 触控档） -->
+    <!-- 屏头：设置入口（36px 低强调容器钮）+ 屏级标题（§13.2 --m-text-display）+ 分组切换与
+         新建入口（44px 触控档）；页头不显示版本号（版本信息只放设置页「关于」） -->
     <div class="flex shrink-0 items-center justify-between px-3 pt-1 pb-1">
-      <h1 class="text-base font-semibold text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
-      <Button
-        variant="ghost"
-        size="icon-44"
-        data-testid="sessions-new-task"
-        :aria-label="t('mobile.sessionList.newTask')"
-        :title="t('mobile.sessionList.newTask')"
-        @click="emit('new-task')"
+      <div class="flex min-w-0 items-center gap-2">
+        <!-- spec §9.1.2「36px 低强调圆形按钮」与原型 radius 10px 圆角方形冲突——取原型：
+             10px 圆角（§13.3 封闭刻度档）+ --surface 底 + 1px --border；图标 16px 达 ≥16px -->
+        <Button
+          variant="secondary"
+          size="icon-36"
+          class="rounded-[10px] bg-surface"
+          data-testid="sessions-settings"
+          :aria-label="t('mobile.settings.title')"
+          :title="t('mobile.settings.title')"
+          @click="navigateRoute('settings')"
+        >
+          <SlidersHorizontal class="size-4" />
+        </Button>
+        <!-- 屏级标题（spec §13.2 L979：--m-text-display 22px / 700，行高标题档 1.32） -->
+        <h1 class="min-w-0 truncate text-[length:var(--m-text-display)] font-bold leading-[var(--m-leading-tight)] text-neutral-fg">{{ t('mobile.tabs.sessions') }}</h1>
+      </div>
+      <div class="flex items-center gap-1">
+        <!-- 分组三段切换（spec §9.1.2-3/L303、§9.1.6 L350：文字标签「按时间 / 按项目 / 按状态」。
+             spec「尺寸略小于新建按钮」落型 = 容器热区 44px（--m-tap）+ 视觉字号 --m-text-cap 12px
+             （§13.2 11-13px 档，calc 缩放）；互斥 aria-pressed 保留（§9.1.6） -->
+        <div class="flex items-center rounded-md border border-neutral-line bg-surface" data-testid="sessions-group-switch" role="group">
+          <!-- taste:allow-native-button 分段控件（aria-pressed 互斥语义，@taiji/ui Button 无分段形态——DirSelectPopover 先例同通道） -->
+          <button
+            v-for="seg in (['time', 'project', 'status'] as const)"
+            :key="seg"
+            type="button"
+            class="flex h-[44px] items-center rounded-md px-2 text-[length:var(--m-text-cap)] font-medium transition-colors"
+            :class="groupModeRef === seg ? 'bg-accent-soft text-accent' : 'text-neutral-mid hover:text-neutral-fg'"
+            :data-testid="`sessions-group-${seg}`"
+            :aria-pressed="groupModeRef === seg"
+            @click="setGroupMode(seg)"
+          >
+            {{ t(`mobile.sessions.groupMode_${seg}`) }}
+          </button>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-44"
+          data-testid="sessions-new-task"
+          :aria-label="t('mobile.sessionList.newTask')"
+          :title="t('mobile.sessionList.newTask')"
+          @click="emit('new-task')"
+        >
+          <Plus class="size-5" />
+        </Button>
+      </div>
+    </div>
+
+    <!-- 搜索框（spec §9.1.2-2/§13.3：高 44px、radius 12px、页边距 16px、占位字号 --m-text-callout 15px；
+         左侧 18px --dim 放大镜，Input 原语几何经 class 覆写、绝对 px 防 rem 漂移） -->
+    <div class="shrink-0 px-4 pb-2">
+      <div class="relative">
+        <Search
+          class="pointer-events-none absolute top-1/2 left-[12px] size-[18px] -translate-y-1/2 text-neutral-dim"
+          aria-hidden="true"
+          data-testid="sessions-search-icon"
+        />
+        <Input
+          v-model="query"
+          :placeholder="t('mobile.sessions.searchPlaceholder')"
+          class="h-[44px] rounded-lg pl-[38px] pr-[12px] text-[length:var(--m-text-callout)]"
+          data-testid="sessions-search"
+        />
+      </div>
+    </div>
+
+    <!-- 列表体（滚动容器：卸载前记录/挂载回填 scrollTop，§6.7 滚动位置恢复；触摸下拉刷新 B9） -->
+    <div
+      ref="listEl"
+      class="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+      @touchstart="onTouchStart"
+      @touchmove="onTouchMove"
+      @touchend="onTouchEnd"
+      @touchcancel="onTouchEnd"
+    >
+      <!-- 下拉刷新进行中指示（role=status；无定时器，随 loadSessions promise 生命周期） -->
+      <p
+        v-if="isRefreshing"
+        data-testid="sessions-refreshing"
+        role="status"
+        class="px-2 py-1 text-center text-xs text-neutral-mid"
       >
-        <Plus class="size-5" />
-      </Button>
-    </div>
+        {{ t('mobile.sessions.refreshing') }}
+      </p>
 
-    <!-- 搜索框 -->
-    <div class="shrink-0 px-3 pb-2">
-      <Input v-model="query" :placeholder="t('mobile.sessions.searchPlaceholder')" data-testid="sessions-search" />
-    </div>
-
-    <!-- 列表体（滚动容器：卸载前记录/挂载回填 scrollTop，§6.7 滚动位置恢复） -->
-    <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
       <p
         v-if="loadError"
         data-testid="sessions-error"
@@ -212,6 +363,26 @@ function onClearSearch(): void {
         {{ loadError ?? t('mobile.sessionList.loadFailed') }}
       </p>
 
+      <!-- 首拉加载骨架（§9.1.4「加载|骨架行；不显示假数据」/AC-20；纯 CSS pulse 无定时器） -->
+      <div
+        v-else-if="showSkeleton"
+        data-testid="sessions-skeleton"
+        class="flex flex-col gap-1"
+        aria-hidden="true"
+      >
+        <div
+          v-for="i in SKELETON_ROW_COUNT"
+          :key="i"
+          class="flex min-h-[72px] items-start rounded-md bg-surface px-2 py-2.5"
+          data-testid="sessions-skeleton-row"
+        >
+          <div class="flex w-full flex-col gap-2">
+            <div class="h-4 w-1/3 animate-pulse rounded bg-neutral-line" />
+            <div class="h-3 w-2/3 animate-pulse rounded bg-neutral-line" />
+          </div>
+        </div>
+      </div>
+
       <!-- 全空态（无会话）：三要素空态 + 新建行动 -->
       <EmptyState
         v-else-if="sessionList.length === 0"
@@ -219,14 +390,14 @@ function onClearSearch(): void {
         :title="t('mobile.sessionList.empty')"
         :description="t('mobile.sessions.emptyDescription')"
       >
-        <Button data-testid="sessions-empty-new-task" @click="emit('new-task')">
+        <Button data-testid="sessions-empty-new-task" class="h-11" @click="emit('new-task')">
           {{ t('mobile.sessionList.newTask') }}
         </Button>
       </EmptyState>
 
       <!-- 搜索无匹配：三要素空态 + 清空搜索行动 -->
       <EmptyState
-        v-else-if="inProgressRows.length === 0 && recentRows.length === 0"
+        v-else-if="groups.length === 0"
         :icon="Search"
         :title="t('mobile.sessions.searchEmptyTitle')"
         :description="t('mobile.sessions.searchEmptyDescription', { query })"
@@ -237,37 +408,25 @@ function onClearSearch(): void {
       </EmptyState>
 
       <template v-else>
-        <section v-if="inProgressRows.length > 0" data-testid="sessions-group-active" class="pb-2">
-          <h2 class="px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ t('mobile.sessions.groupActive') }}
+        <!-- 三模式分组渲染（空组不渲染——groups 已滤空；组头超长省略 spec §9.1.4） -->
+        <section
+          v-for="g in groups"
+          :key="`${groupModeRef}-${g.key}`"
+          :data-testid="`sessions-group-${g.key}`"
+          class="pb-2"
+        >
+          <h2 class="truncate px-2 pb-1 text-xs font-medium text-neutral-mid">
+            {{ groupModeRef === 'project' ? `${projectGroupLabel(g.key === DEFAULT_PROJECT_ID ? t('mobile.sessions.groupProjectDefault') : projectGroupDisplayName(g.rows), g.rows)} · ${g.rows.length}` : t(`mobile.sessions.group_${groupModeRef}_${g.key}`, { count: g.rows.length }) }}
           </h2>
           <ul class="flex flex-col gap-1">
             <SessionRow
-              v-for="model in inProgressRows"
+              v-for="model in g.rows"
               :key="model.summary.id"
               :model="model"
               :active="model.summary.id === activeId"
               :excerpt="excerptOf(model)"
               @open="onOpenSession"
-              @pointerdown="onRowPointerDown(model.summary, $event)"
-              @pointermove="onRowPointerMove"
-              @pointerup="onRowPointerEnd"
-              @pointercancel="onRowPointerEnd"
-            />
-          </ul>
-        </section>
-        <section v-if="recentRows.length > 0" data-testid="sessions-group-recent">
-          <h2 class="px-2 pb-1 text-xs font-medium text-neutral-mid">
-            {{ t('mobile.sessions.groupRecent') }}
-          </h2>
-          <ul class="flex flex-col gap-1">
-            <SessionRow
-              v-for="model in recentRows"
-              :key="model.summary.id"
-              :model="model"
-              :active="model.summary.id === activeId"
-              :excerpt="excerptOf(model)"
-              @open="onOpenSession"
+              @actions="onRowActions"
               @pointerdown="onRowPointerDown(model.summary, $event)"
               @pointermove="onRowPointerMove"
               @pointerup="onRowPointerEnd"

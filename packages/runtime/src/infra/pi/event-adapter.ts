@@ -310,10 +310,9 @@ function handleToolExecutionStart(event: PiToolExecutionStartEvent, _sid: string
  * output/outputRaw/details/images 平铺字段保留：interpreter 的 hook 上下文与 subagent/workflow
  * 编排消费（HookTransform 契约），WS 帧只发 entry。
  *
- * [已知限制] pi tool_execution_end 从不发 args（pi types.ts:430 无此字段），故 write 工具的
- * content 无法在此提取。writeContent 提取逻辑已删除（原为恒 undefined 的死代码）。
- * EventInterpreter 的 writeContents Map 因此恒为空——untracked 行数回退当前不生效，
- * 待后续在 tool_execution_start 路径（该事件发 args）补齐后恢复。详见 pi-protocol.ts 相关注释。
+ * [writeContents 捕获] pi tool_execution_end 从不发 args（pi types.ts:430 无此字段）——write
+ * 工具的 content 提取走 tool_execution_start 路径（该事件发 args）：interpreter 的
+ * handleToolCallStart 入口同步捕获（untracked 文件行数回退的数据源）。end 路径永不提取。
  */
 function handleToolExecutionEnd(event: PiToolExecutionEndEvent, _sid: string): PiTranslatedEvent[] {
   // pi 用 result 是规范字段名（pi 从不发 output，ADR-0037）。

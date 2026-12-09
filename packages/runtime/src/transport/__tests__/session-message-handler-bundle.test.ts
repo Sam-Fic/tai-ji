@@ -416,8 +416,9 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
 
     expect(h.errors).toHaveLength(0)
     expect(replyOf(h, 'delivery.submit')).toEqual({ clientUuid: UUID_A, state: 'queued', lane: 'direct' })
-    // 用户可见断言：队列区唯一数据源帧里出现该条目（clientUuid = 乐观气泡 id，可 morph/可撤）
-    expect(frameEntries(h)).toEqual([{ clientUuid: UUID_A, preview: expect.any(String), state: 'queued', lane: 'direct' }])
+    // 用户可见断言：队列区唯一数据源帧里出现该条目（clientUuid = 乐观气泡 id，可 morph/可撤）；
+    // intent = B1 透传（缺省提交按内核缺省定型 interrupt-at-turn-boundary）
+    expect(frameEntries(h)).toEqual([{ clientUuid: UUID_A, preview: expect.any(String), state: 'queued', lane: 'direct', intent: 'interrupt-at-turn-boundary' }])
   })
 
   it('preview = 展示派生视图：剥除投递标记（双形态）+ 按 DELIVERY_PREVIEW_MAX_CHARS 截断，禁止当全文', async () => {
@@ -460,7 +461,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     )
 
     expect(replyOf(h, 'delivery.submit')).toEqual({ clientUuid: UUID_A, state: 'queued', lane: 'queued' })
-    expect(frameEntries(h)[0]).toEqual({ clientUuid: UUID_A, preview: 'hello', state: 'queued', lane: 'queued' })
+    expect(frameEntries(h)[0]).toEqual({ clientUuid: UUID_A, preview: 'hello', state: 'queued', lane: 'queued', intent: 'interrupt-at-turn-boundary' })
   })
 
   it('生成中（generating）：lane=steer（lane 判定单一实现归 runtime 内核，D1）', async () => {
@@ -489,7 +490,7 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
       WS,
     )
 
-    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A)
+    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A, undefined, undefined)
     expect(replyOf(h, 'delivery.submit')).toMatchObject({ clientUuid: UUID_A })
   })
 
@@ -558,8 +559,8 @@ describe('帧数据源 = 内核派生视图（D9②：cancelled 不映射 / tomb
       [UUID_C, 'queued'],
       [UUID_B, 'delivered'],
     ])
-    // tombstone 元数据不泄漏（帧条目字段集 = D5 四字段）
-    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['clientUuid', 'lane', 'preview', 'state'])
+    // tombstone 元数据不泄漏（帧条目字段集 = D5 四字段 + B1 intent 透传）
+    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['clientUuid', 'intent', 'lane', 'preview', 'state'])
     expect(h.registry.entries(SID)?.tombstones.map((t) => t.id).sort()).toEqual([UUID_A, UUID_B])
   })
 

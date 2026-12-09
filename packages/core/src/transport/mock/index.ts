@@ -1038,6 +1038,11 @@ const sessionImpl = {
     await sleep(TIMING.ack)
     return {}
   },
+  /** Mock removeAttachment（mobile 债务 W2）：ack 型 stub（removed:true——mock 无真实文件系统）。 */
+  async removeAttachment(_payload: { sessionId: string; fileName: string }): Promise<import('@taiji/shared').ServerMessageMap['session.removeAttachment:result']> {
+    await sleep(TIMING.ack)
+    return { removed: true }
+  },
   // ── 导入会话（import-session U5 → sess-session-import u-foundation 多源扩展；与
   //     real domain 同接口，门面三元要求两侧同构；r1-S19：payload 类型 import shared
   //     契约，不手写内联形状）──
@@ -1291,6 +1296,7 @@ const chatImpl = {
     clientUuid: string,
     _images?: Array<{ data: string; mimeType: string }>,
     _segments?: Segment[],
+    _intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<ServerMessageMap['delivery.submit']> {
     cancelled.delete(sessionId)
     await sleep(TIMING.ack)

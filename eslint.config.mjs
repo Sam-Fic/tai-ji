@@ -282,11 +282,22 @@ export default [
   // 双路 + 尾部快路径三条路径 + D5 边界聚合），基线 499 行贴软上限。本次 C6 liveOnly 独立成项
   // （规则 4 拆分 + liveOnly 缓冲落位函数 + 各关闭点 flush 接线）净增 26 行折算 525，按
   // 「微超即提额，保留软上限告警」先例（pi-provider-store / transport server）提额，长期
-  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。
+  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。[parity N7 2026-12-08] changeSetUnchanged
+  // 相邻快照对比派生（fileChangesEqual 全量/增量双路）再增折算 545，微超即提额同先例。
   {
     files: ['packages/core/src/domain/chat/message-turns.ts'],
     rules: {
-      'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 555, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [parity N7 2026-12-09] useChat：createUseChat 融合 turnInFlight 5 参（dev）+ N7
+  // changeSetUnchanged 派生（feat）后有效行 301，微超 300 线 1 行；按「微超即提额，保留
+  // 软上限告警」先例（message-turns / pi-provider-store / transport server 同型）提额
+  // 305，函数再拆属独立重构任务。
+  {
+    files: ['packages/core/src/domain/chat/useChat.ts'],
+    rules: {
+      'max-lines-per-function': ['warn', { max: 305, skipBlankLines: true, skipComments: true }],
     },
   },
     // [chat-flow-consistency U1] effects/registry：message.* 广播 effect 注册表（每事件一
@@ -1079,8 +1090,11 @@ export default [
     // [gate mobile-optimize 2026-12-05] dev-0.13.9 并入（refreshModelSnapshot 按需重载接线
     // + 压缩估算 fetch fallback 兑底）折算 688 > 680 微超——同型提额 690，软上限保留，
     // 超限即再暴露，勿再增行。
+    // [mobile 债务 W2 2026-12-07] removeAttachment 一行委托入列（壳层移除附件 → runtime 删
+    // attachments 文件，防孤儿），折算 704 > 690 微超——同型提额 710，软上限保留，
+    // 超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 690, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点

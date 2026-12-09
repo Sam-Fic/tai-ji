@@ -166,6 +166,18 @@ export const IMAGE_LIMITS = {
 export const MAX_WS_PAYLOAD_BYTES: number = 16 * 1024 * 1024
 
 /**
+ * 单图**原图**安全上限（base64 化后仍不撞传输上限）。
+ * = MAX_WS_PAYLOAD_BYTES / 4/3。壳层选图时用它做前置预检（超限直接显式失败，
+ * 免得走完整个上传把连接撑到 close 1009，用户只看到断连）。
+ */
+// eslint-disable-next-line no-magic-numbers -- 4/3 = base64 编码膨胀率（协议事实，非可调参数）
+export const IMAGE_RAW_SAFE_MAX_BYTES: number = (MAX_WS_PAYLOAD_BYTES * 3) / 4
+
+/** 上一个常量的 MB 表述（错误文案与预检同源，避免两处各自换算） */
+// eslint-disable-next-line no-magic-numbers -- 1024² = MiB 定义（展示单位换算，非可调参数）
+export const IMAGE_RAW_SAFE_MAX_MB: number = IMAGE_RAW_SAFE_MAX_BYTES / 1024 / 1024
+
+/**
  * ADR-0021 §2/§3 预设可选 skill/agent/extension 目录候选（UI 「可选目录」的固定来源）。
  *
  * SSOT：services/skill-dir-config.ts（buildDirConfigs 读取端）与 infra/pi/discovery-store.ts

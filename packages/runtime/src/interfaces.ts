@@ -179,6 +179,8 @@ export interface ISessionService {
     images?: Array<{ data: string; mimeType: string }>,
     clientUuid?: string,
     requireCommand?: string,
+    /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省 steer 语义） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<{
     blocked: boolean
     rejected?: boolean
@@ -494,7 +496,6 @@ export interface ISessionService {
   migrateImage(fromPath: string, sessionId: string, fileName: string): Promise<{ path: string }>
   /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖） */
   writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }>
-
   /**
    * M3：标记源 session 已交接给新 session（内存写 handedOffTo + 磁盘写 handoff_marker）。
    * HandoffService 消费（绑具体类）。仅 active session 生效；非 active 源 session 按

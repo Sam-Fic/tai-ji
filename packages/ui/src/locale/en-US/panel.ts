@@ -227,6 +227,10 @@ export default {
     // reuses thinkingBlock (same semantic domains, no second key set) — no retry-tag key:
     // terminal-state ③ ruled retry tags unrendered (no structural signal), zero key demand.
     aggProcessLabel: 'Process',
+    // Mobile-density aggregate head label (mobile-ui-next §9.2.3 / prototype .process-head
+    // "this round · N steps"): desktop keeps 'Process' untouched — desktop DOM bytes are a
+    // frozen red line (chat-density snapshot), so the mobile variant gets its own key.
+    aggProcessLabelMobile: 'Process this round',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
     // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip

@@ -79,7 +79,7 @@ describe('首屏三态（§6.6 先挂载后连接）：mount 后任意时点 #ap
     shellConnectionState.value = 'connected'
     await Promise.resolve()
     expect(document.querySelector('[data-testid="screen-sessions"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="bottom-nav"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="bottom-nav"]')).toBeNull() // 全壳恒无底部导航（r2-s1 IA 骨架）
     expect(document.getElementById('app')!.children.length).toBeGreaterThan(0)
   })
 })

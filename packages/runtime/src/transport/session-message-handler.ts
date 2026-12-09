@@ -557,6 +557,7 @@ export class SessionMessageHandler {
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
     'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
+    'session.removeAttachment': (msg, ws) => this.handleSessionRemoveAttachment(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
     // chat-log T-b1：消费方回水位（无 reply；出站合并消费归 perf-batch 枝）。
     'client.ack': (msg, ws) => this.handleClientAck(msg, ws),
@@ -1363,6 +1364,19 @@ export class SessionMessageHandler {
     }
   }
 
+  private async handleSessionRemoveAttachment(msg: Extract<ClientMessage, { type: 'session.removeAttachment' }>, ws: WsType): Promise<void> {
+    // 壳层移除附件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在
+    // sessionService.removeAttachment；removed:false 是裁决不是错误（照常 reply），
+    // 抛错仅校验失败/trash 失败（sendError 显式失败）。
+    const { sessionId, fileName } = msg.payload
+    try {
+      const result = await this.ctx.sessionService.removeAttachment(sessionId, fileName)
+      return this.ctx.reply(ws, msg.id, 'session.removeAttachment:result', result)
+    } catch (err) {
+      return this.ctx.sendError(ws, 'remove_attachment_failed', toErrorMessage(err), msg.id, { sessionId })
+    }
+  }
+
   private async handleSessionSubscribe(msg: Extract<ClientMessage, { type: 'session.subscribe' }>, ws: WsType): Promise<void> {
     // wave:runtime-wiring（IF6）：订阅某 session 的 live 事件流。
     // 调 bus.subscribe 注册当前 ws 为订阅者 + 拉 ring 全量 snapshot + stateSnapshot + 最新 seq。
@@ -1879,7 +1893,7 @@ export class SessionMessageHandler {
   // = 常态双发（浪费 + 「同一状态两帧」的消费者歧义）。
 
   private async handleDeliverySubmit(msg: Extract<ClientMessage, { type: 'delivery.submit' }>, ws: WsType): Promise<void> {
-    const { sessionId, content, images, clientUuid, segments } = msg.payload
+    const { sessionId, content, images, clientUuid, segments, intent } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
     // 字段校验（协议范围防御：clientUuid 是内核判重锚 D5② 与出站标记身份源 D2，缺失即无判重语义）。
@@ -1889,11 +1903,15 @@ export class SessionMessageHandler {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isMessageClientUuid(clientUuid)) {
       return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid of form u-<uuid>', msg.id, { sessionId })
     }
+    // intent 词表校验（B1：可选字段，词表外 fail-closed——畸形 intent 不静默当缺省）
+    if (intent !== undefined && intent !== 'interrupt-at-turn-boundary' && intent !== 'after-run') {
+      return this.ctx.sendError(ws, 'invalid_payload', "delivery.submit intent must be 'interrupt-at-turn-boundary' | 'after-run'", msg.id, { sessionId })
+    }
     // 受理入口经 sessionService.sendMessage（「入口 touch + BeforeSend hook + 内核提交」的
     // 唯一组合点）——hook 属受理阶段（用户意图 veto/transform，一次语义），挂在提交入口而非
     // 内核投递执行点：deliverText 在 requeue/rebuild/adopt 下可重入，重投不得重复过 hook
     // （防 transform 双重改写）。受理延迟上界因此含 hook 管线超时（与 message.send 路径一致）。
-    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid)
+    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid, undefined, intent)
     if (outcome.blocked) {
       // hook 否决：dispatcher 已广播 message.error（错误气泡），此处走 error envelope（带
       // msg.id）让 renderer 回滚乐观气泡——与 message.send blocked 先例同构，不得 reply success。

@@ -21,9 +21,15 @@
  * 完全替换式 mock 会随 shared 新增导出静默断联（b5d3e6329 事故根因）；此处仅覆盖测试
  * 需要隔离的常量。
  */
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { vi } from 'vitest'
 
 import type { PiMessage, RpcClient } from '../../src/infra/pi/rpc-client.js'
+
+// 会话日志目录 = 真实可写 tmp 目录（holder tee 在其中 mkdir/写文件；fs-guard 白名单含 os.tmpdir()）
+const mockLogsDir = mkdtempSync(join(tmpdir(), 'rpc-client-mock-'))
 
 // ── 捕获状态（每测试经 resetRpcClientMock 重置）──────────────────────
 
@@ -99,9 +105,13 @@ export async function sharedModule() {
   return { ...actual, ENV_WHITELIST_PREFIXES: ['PATH', 'HOME', 'USER', 'LANG', 'TERM'] }
 }
 
-/** '@taiji/shared/paths' mock 工厂（getDataDir 固定 /mock/home）。 */
+/** '@taiji/shared/paths' mock 工厂（getDataDir 固定 /mock/home；getSessionLogsDir 跟随，
+ *  指向 mock 树内的会话日志目录——rpc-client fail-visible 改造后经此推导 pi stdout tee 路径）。 */
 export function sharedPathsModule() {
-  return { getDataDir: () => '/mock/home/.taiji' }
+  return {
+    getDataDir: () => '/mock/home/.taiji',
+    getSessionLogsDir: () => mockLogsDir,
+  }
 }
 
 /** 'node:os' mock 工厂（importActual spread，仅覆盖 homedir）。 */

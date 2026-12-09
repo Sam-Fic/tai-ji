@@ -1001,7 +1001,6 @@ export function runGrowthGate(deps, args) {
   applyAcceptOverwrite(deps, args, snapshot, toMeasure, measured, keySet, line, nowIso)
 
   if (judgeAggregateCpuAxis(toMeasure, measured, snapshot, line)) hasFail = true
-
   if (hasFail) {
     line(`status=FAIL base=${mergeBase} 触达 ${selected.size} 包，存在超阈值/测量失败/需人工裁决条目`)
     return { exitCode: 1, lines }

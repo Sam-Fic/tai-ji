@@ -970,12 +970,11 @@ export class EventInterpreter {
         // 事件的边界；幂等写直写目标值，retry/followUp 续跑（settling 中再收 turn-start）同样
         // 落 generating。三布尔派生（isGenerating=true）在原语内原子完成。
         this.opts.onOccupancyTransition?.('generating')
-        // 替换新 Map（非原地 clear）：上一 turn 排在 diff 链上的 ready 计算闭包仍持有旧引用，
-        // 原地清空会让 untracked 行数回退拿不到 content。
-        this.writeContents = new Map()
-        // [chat-log T-b1] 块全量体簿记随回合换代（上回合的 block_end 已在闭合时点产出）。
-        this.blockTracker.reset(ev.messageId)
-        return true
+        // 保留累积（parity 循环修复：原「替换新 Map」在 faux 秒回/用户连发场景下会让 ready
+        // 采集拿到空 Map——untracked 行数回退失效，变更集比例条与 +/− 消失）。untracked 文件
+        // 在 git status 里持续在场（直到 commit/删除），行数回退按 path 累积覆盖是正确语义：
+        // 文件离开 changes 全集时 mergeFileChanges 自然不再消费其行数；同 path 重写由捕获侧
+        // set 覆盖。防泄漏边界 = 会话销毁时 interpreter 整体释放。        return true
       case 'turn-end':
         this.handleTurnEnd(ev)
         return true
@@ -1136,9 +1135,24 @@ export class EventInterpreter {
   }
 
   /** tool-call-start：跑 onBeforeToolCall hook（可阻断/改写 input）后产出 tool_call_start WS 帧 + onPiEvent hook。 */
+  /**
+   * write content 捕获（untracked 文件行数回退的数据源——numstat 不报告 untracked，
+   * computeLineCounts 从本 Map 按 filePath 取行数）。入口同步捕获：await 前落位，
+   * 锚点捕获同判例。仅 write 且 path/content 均为 string 时登记（同文件重写覆盖旧值；
+   * Map 累积保留语义见 turn-start 处注释——untracked 文件持续在场直至 commit）。
+   */
+  private captureWriteContent(toolName: string, input: unknown): void {
+    if (toolName !== 'write' || !input || typeof input !== 'object') return
+    const args = input as Record<string, unknown>
+    if (typeof args.path === 'string' && typeof args.content === 'string' && args.content !== '') {
+      this.writeContents.set(args.path, args.content)
+    }
+  }
+
   private async handleToolCallStart(ev: PiTranslatedEvent & { kind: 'tool-call-start' }): Promise<void> {
     const { toolCallId, toolName } = ev
     let input = ev.input
+    this.captureWriteContent(toolName, input)
     // [chat-flow-consistency C1] 锚点捕获前移：在任何 await 之前同步读 currentMessageId。
     // hook 是异步的——迟到形态下（帧后置于下一回合 message_start）await 期间 turn-start
     // 可能已把 currentMessageId 改写为新回合 id，await 后再读会把迟到帧错锚到新回合；
@@ -1370,8 +1384,7 @@ export class EventInterpreter {
       if (this.fileChanges.staleTurn(changeSetStatus, gen, this.turnGen, 'post', this.sessionId)) return
       // 行数：numstat（已跟踪）+ writeContents 回退（untracked）
       fileChangeDiff.computeLineCounts(changes, numstatMap, writeContents)
-      this.send({
-        type: 'message.file_changes',
+      this.send({        type: 'message.file_changes',
         payload: {
           sessionId: this.sessionId,
           // [dmg-r1-2] 记录键：filelog 折叠以该键 upsert 变更集记录（core handleHintFileChanges

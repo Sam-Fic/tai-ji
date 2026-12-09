@@ -10,18 +10,14 @@
 // （v3.4.19 对 pt-[var(--safe-area-top)] / pb-[env(safe-area-inset-bottom)] 均正确
 // 产出工具类，env(safe-area-inset-*, 0px) 变量定义经 postcss 管线原样存活）。
 //
-// 分治边界（u19 裁决）：顶部 + 横向 inset 由壳根 .mobile-shell 一处覆盖（顶部元素
-// 随视图态变化：ErrorBar/连接条/各屏页头——组件级各自处理会漏态，壳根一处覆盖所有
-// 视图态）；底部 inset 由贴底 chrome BottomNav 自身避让（iOS 形态：bar 延伸进 Home
-// Indicator 区，内容 padding 避让，bar 自身背景延伸到屏底）；无底部 chrome 的全屏态
-//（connect 路由 / chat 详情页）内容布局不贴底，底部 inset 不重叠内容。
+// 分治边界（r2-s1 IA 骨架后）：顶部 + 横向 + 底部 inset 全部由壳根 .mobile-shell 一处
+// 覆盖（底部导航删除后壳内无贴底 chrome——各屏内容随壳根 pb 统一让开 Home Indicator，
+// 组件级各自处理会漏态，壳根一处覆盖所有视图态；无双倍扣除——屏内不再有第二层 pb）。
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import App from '../App.vue'
-import BottomNav from '../components/BottomNav.vue'
 import { i18n } from '../i18n'
 import { sessionStore } from '../shell/app-runtime'
 import { hasConnectedOnce, shellConnectionState } from '../shell/connection-view'
@@ -68,35 +64,12 @@ describe('A16: safe-area 布局类挂载（DOM 断言，TC-1 形态）', () => {
     sessionStore.setActiveId(null)
   })
 
-  it('壳根 mobile-shell 挂顶部 + 横向 safe-area 类（顶栏/横向职责，视图态无关）', () => {
+  it('壳根 mobile-shell 挂顶部 + 横向 + 底部 safe-area 类（视图态无关，一处覆盖）', () => {
     wrapper = mountApp()
     const shell = wrapper.get('[data-testid="mobile-shell"]')
     expect(shell.classes()).toContain('pt-[var(--safe-area-top)]')
     expect(shell.classes()).toContain('pr-[var(--safe-area-right)]')
+    expect(shell.classes()).toContain('pb-[var(--safe-area-bottom)]')
     expect(shell.classes()).toContain('pl-[var(--safe-area-left)]')
-  })
-
-  it('壳根不挂底部 safe-area 类（底部 inset 分治给贴底 chrome，防双倍扣除）', () => {
-    wrapper = mountApp()
-    const shell = wrapper.get('[data-testid="mobile-shell"]')
-    expect(shell.classes()).not.toContain('pb-[var(--safe-area-bottom)]')
-  })
-
-  it('connected 态 BottomNav 挂底部 safe-area 类（底导航职责；v2 五路由形态）', async () => {
-    hasConnectedOnce.value = true
-    shellConnectionState.value = 'connected'
-    wrapper = mountApp()
-    await nextTick()
-    const bar = wrapper.get('[data-testid="bottom-nav"]')
-    expect(bar.classes()).toContain('pb-[var(--safe-area-bottom)]')
-  })
-
-  it('BottomNav 独立挂载同样挂底部 safe-area 类（组件自身契约，不依赖 App 接线）', () => {
-    const bar = mount(BottomNav, {
-      global: { plugins: [i18n] },
-      props: { modelValue: 'sessions' as const },
-    })
-    expect(bar.get('[data-testid="bottom-nav"]').classes()).toContain('pb-[var(--safe-area-bottom)]')
-    bar.unmount()
   })
 })

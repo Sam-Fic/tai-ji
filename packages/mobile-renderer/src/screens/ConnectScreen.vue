@@ -44,7 +44,7 @@ function onTokenSubmit(token: string): void {
     <!-- 骨架 + 连接中（首屏默认态）：列表骨架行 + 状态文案（「连接中」可感知，非静默骨架） -->
     <div
       v-if="isConnecting"
-      class="flex flex-1 flex-col gap-3 p-[var(--m-gutter)] pt-[calc(var(--safe-area-top)+var(--m-gutter))]"
+      class="flex flex-1 flex-col gap-3 p-[var(--m-gutter)] pt-[var(--m-gutter)]"
       data-testid="shell-boot-skeleton"
     >
       <Skeleton class="h-6 w-40" data-testid="boot-skeleton-header" />

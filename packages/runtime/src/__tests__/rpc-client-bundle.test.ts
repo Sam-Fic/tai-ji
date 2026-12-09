@@ -73,6 +73,14 @@ describe('rpc-client-bash', () => {
   vi.mock('../infra/pi/pi-provider-store.js', async () =>
     (await import('../../test/helpers/rpc-client-mock')).piProviderStoreModule())
 
+  // 本 bundle 只测 direct spawn 形态（mock 拦的是直接 spawn pi）：宿主注入的 holder socket
+  // env 会把带 sessionId 的 spawn 引到 holder 形态（tee/mkdir 真盘写入，mock 覆盖不到）——
+  // 强制 holderMode()='direct'，测试语义与 env 注入解耦。
+  vi.mock('../infra/pi/holder-process.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../infra/pi/holder-process.js')>()),
+    holderMode: () => 'direct' as const,
+  }))
+
   // logger mock 已并入文件顶的并集工厂（本节原 loggerModule() 声明移除，避免分节重复）
 
   // ── Tests ────────────────────────────────────────────────────────
@@ -84,7 +92,7 @@ describe('rpc-client-bash', () => {
       resetRpcClientMock()
 
       const { RpcClient } = await import('../infra/pi/rpc-client.js')
-      client = new RpcClient({ cwd: '/project' })
+      client = new RpcClient({ cwd: '/project', sessionId: 's-bundle-1' })
       await client.start()
     })
 
@@ -227,6 +235,14 @@ describe('rpc-client-response-guard', () => {
   vi.mock('../infra/pi/pi-provider-store.js', async () =>
     (await import('../../test/helpers/rpc-client-mock')).piProviderStoreModule())
 
+  // 本 bundle 只测 direct spawn 形态（mock 拦的是直接 spawn pi）：宿主注入的 holder socket
+  // env 会把带 sessionId 的 spawn 引到 holder 形态（tee/mkdir 真盘写入，mock 覆盖不到）——
+  // 强制 holderMode()='direct'，测试语义与 env 注入解耦。
+  vi.mock('../infra/pi/holder-process.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../infra/pi/holder-process.js')>()),
+    holderMode: () => 'direct' as const,
+  }))
+
   // logger mock 已并入文件顶的并集工厂（本节原 loggerModule() 声明移除，避免分节重复）
 
   /** 等一个 macrotask，让 promise 的 settle 状态可观测（不用 fake timers——无 timer 断言需求） */
@@ -243,7 +259,7 @@ describe('rpc-client-response-guard', () => {
       resetRpcClientMock()
 
       const { RpcClient } = await import('../infra/pi/rpc-client.js')
-      client = new RpcClient({ cwd: '/project' })
+      client = new RpcClient({ cwd: '/project', sessionId: 's-bundle-1' })
       await client.start()
     })
 
@@ -437,7 +453,7 @@ describe('rpc-client-kill-failed', () => {
     beforeEach(async () => {
       resetRpcClientMock()
       const { RpcClient } = await import('../infra/pi/rpc-client.js')
-      client = new RpcClient({ cwd: '/project' })
+      client = new RpcClient({ cwd: '/project', sessionId: 's-bundle-1' })
       await client.start()
     })
 
@@ -595,7 +611,7 @@ describe('rpc-client-rt2-hardening', () => {
       resetRpcClientMock()
       piSessionLogMock.end.mockClear()
       const { RpcClient } = await import('../infra/pi/rpc-client.js')
-      client = new RpcClient({ cwd: '/project' })
+      client = new RpcClient({ cwd: '/project', sessionId: 's-bundle-1' })
       await client.start()
     })
 
@@ -643,7 +659,7 @@ describe('rpc-client-rt2-hardening', () => {
     beforeEach(async () => {
       resetRpcClientMock()
       const { RpcClient } = await import('../infra/pi/rpc-client.js')
-      client = new RpcClient({ cwd: '/project' })
+      client = new RpcClient({ cwd: '/project', sessionId: 's-bundle-1' })
       await client.start()
     })
 

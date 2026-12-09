@@ -15,6 +15,9 @@
  * 运行：cd packages/runtime && npx vitest run src/__tests__/process-manager-pi-path-reset.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ProcessManager } from '../infra/pi/process-manager.js'
 
 // ── Mocks ────────────────────────────────────────────────────────
@@ -62,7 +65,11 @@ vi.mock('@taiji/shared', async (importOriginal) => {
   return { ...actual, ENV_WHITELIST_PREFIXES: ['PATH', 'HOME', 'USER', 'LANG', 'TERM'] }
 })
 
-vi.mock('@taiji/shared/paths', () => ({ getDataDir: () => '/mock/home/.taiji' }))
+vi.mock('@taiji/shared/paths', () => ({
+  getDataDir: () => '/mock/home/.taiji',
+  // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
+  getSessionLogsDir: () => mkdtempSync(join(tmpdir(), 'pm-mock-')),
+}))
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()

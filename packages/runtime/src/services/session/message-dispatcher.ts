@@ -180,11 +180,18 @@ export class MessageDispatcher {
    * [plugin-header-action-modal-points D6/u5a] requireCommand 透传（可选，既有调用方零改动）：
    * 插件写路径的前置原子校验，插入点见 runAcceptance 内注释。回执 reason 词表见 SendPromptReason。
    */
-  async sendMessage(sessionId: string, content: string, images?: Array<{ data: string; mimeType: string }>, clientUuid?: string, requireCommand?: string): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> {
+  async sendMessage(
+    sessionId: string,
+    content: string,
+    images?: Array<{ data: string; mimeType: string }>,
+    clientUuid?: string,
+    requireCommand?: string,
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
+  ): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> {
     // ── per-session 受理串行链（到达序 = 内核提交序）──
     // 前驱失败不毒化链（catch 吞 rejection，错误范围已由链内各层自广播）。
     const prev = this.sendMessageChains.get(sessionId) ?? Promise.resolve()
-    const run = prev.catch(() => undefined).then(() => this.runAcceptance(sessionId, content, images, clientUuid, requireCommand))
+    const run = prev.catch(() => undefined).then(() => this.runAcceptance(sessionId, content, images, clientUuid, requireCommand, intent))
     this.sendMessageChains.set(sessionId, run)
     run.then(
       () => this.releaseSendChain(sessionId, run),
@@ -200,6 +207,7 @@ export class MessageDispatcher {
     images?: Array<{ data: string; mimeType: string }>,
     clientUuid?: string,
     requireCommand?: string,
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> {
     // ── BeforeSend hook（提交前唯一拦截点）──
     // blocked: 已广播 message.error（错误气泡），此处返回 {blocked:true} 让 handler 改发 error envelope。
@@ -225,7 +233,7 @@ export class MessageDispatcher {
       }
     }
 
-    const receipt = this.submitToKernel(sessionId, hookOutcome.modifiedContent ?? content, { images, clientUuid })
+    const receipt = this.submitToKernel(sessionId, hookOutcome.modifiedContent ?? content, { images, clientUuid, intent })
     // [dmg-r1-1 跨回合终态放行] 内核受理成功 = 新回合周期开启：清上一回合的终态 sidecar，
     // 使本周期终态（新回合完成 done / 失败 error / 再次 abort stopped）不被第一终态优先
     // 检查拦截（否则用户 abort 后继续对话，重启后侧栏永久滞留旧终态——失真根因）。

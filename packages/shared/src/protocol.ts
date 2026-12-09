@@ -246,6 +246,10 @@ export type ClientMessageType =
   // session.writeImage 粘贴截图落地 attachments；session.migrateImage landing tmpdir→attachments 迁移；
   // session.writeSegments 追加/覆盖 segments.json sidecar。原 main IPC handler，现 runtime session-service。
   | 'session.writeImage' | 'session.migrateImage' | 'session.writeSegments'
+  // session.removeAttachment（mobile 债务 W2）：壳层移除附件 → runtime 删 attachments 文件。
+  // 只收 fileName 不收 path（防路径穿越——落点由 getAttachmentsDir(sessionId) 推导）；
+  // 回执 removed:false + reason 是裁决不是错误（referenced=已发送附件仍被对话引用，必须保留）。
+  | 'session.removeAttachment'
   // session.importCandidates / session.import（docs/design/import-session.md（已删除，git 可追溯）§3.3 D5）：导入 pi 会话
   // 两步流——importCandidates 拉候选列表，import 执行导入；reply 同名（request/reply 同名模式）。
   | 'session.importCandidates' | 'session.import'
@@ -573,9 +577,19 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
-  'session.importCandidates', 'session.list', 'session.logDump', 'session.migrateImage', 'notice.append', 'session.purgeArchive', 'session.rename',
+  'session.importCandidates',
+  'session.list',
+  'session.logDump',
+  'session.migrateImage',
+  'notice.append',
+  'session.purgeArchive',
+  'session.rename',
   'body.subscribe',
-  'session.restore', 'session.revokeMessage', 'session.setProject', 'session.setSubagentDefaultEngine',
+  'session.removeAttachment',
+  'session.restore',
+  'session.revokeMessage',
+  'session.setProject',
+  'session.setSubagentDefaultEngine',
   'session.setSubagentEngineDefaultModel', 'session.setThinkingLevel', 'session.subagentAction',
   'session.subscribe', 'session.switch', 'session.unarchive', 'session.unsubscribe', 'session.workflowAction',
   'session.writeImage', 'session.writeSegments',
@@ -1314,6 +1328,9 @@ export interface ClientMessageMap {
   'session.writeImage': { sessionId: string; base64: string; mimeType: string; name: string }
   'session.migrateImage': { fromPath: string; sessionId: string; fileName: string }
   'session.writeSegments': { sessionId: string; entry: SegmentsMetadataEntry }
+  // session.removeAttachment（mobile 债务 W2）：删 attachments 文件。只收 fileName（writeImage
+  // 生成形态 = <uuid>-<name>.<ext>）不收 path——runtime 按 getAttachmentsDir(sessionId) 推导落点。
+  'session.removeAttachment': { sessionId: string; fileName: string }
   // session.subscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF6 契约）：
   // renderer 切换/创建 session 时调用，触发 bus.subscribe 注册订阅 + 拉 ring snapshot。
   // fromSeq 可选：重连场景带 lastSeenSeq，bus 返回 seq > fromSeq 的增量
@@ -1381,7 +1398,17 @@ export interface ClientMessageMap {
   // lane 与条目态（D5）；同步失败走 error envelope（内核 FIFO 无界，正常路径无拒绝态）。
   // segments 可选（ADR-0043 快照）：富消息提交时随 payload 上网，runtime 按 clientUuid
   // 持有快照——cancel/drain reply 回草稿时原样返回（提交侧不传 = 纯文本恢复，不携带）。
-  'delivery.submit': { sessionId: string; content: string; images?: Array<{ data: string; mimeType: string }>; clientUuid: string; segments?: Segment[] }
+  'delivery.submit': {
+    sessionId: string
+    content: string
+    images?: Array<{ data: string; mimeType: string }>
+    clientUuid: string
+    segments?: Segment[]
+    /** 投递意图（B1 裁决：timing 是用户意图，lane 是内核派生；缺省 = 内核缺省 = steer 语义）。
+     *  词表与 @zhushanwen/session-delivery DeliveryIntent 逐字对齐（两包互不依赖的协议对齐义务，
+     *  赋值兼容检查在 runtime 装配处）。'after-run' = followUp（本轮停处延展，结束后另起一轮）。 */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run'
+  }
   // delivery.cancel：单条撤销（V9/V10）。queued 态立即移除；投递中（在底层通道槽位）走
   // 队列级收回-重投路径（D3 复用对账回收）；已 delivered 或收回失败 = 不可撤（§3.4，
   // 条目由对账器下轮兜底）。reply 携带全文 + segments 快照（D7/ADR-0043）——segments 源 =
@@ -2135,6 +2162,7 @@ export type ServerMessageType =
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
   // wave:runtime-patch ipc-converge-a3 W2：业务持久化写 reply（:result 后缀复用 file.write.create:result 约定）
   | 'session.writeImage:result' | 'session.migrateImage:result' | 'session.writeSegments:result'
+  | 'session.removeAttachment:result'
   | 'git.status:result'
   | 'workspace.recentList'
   | 'workspace.defaultSessionDir:result'
@@ -2713,11 +2741,17 @@ export type WorkflowRunEventsReply =
  *   shared 亦不反向依赖），对齐义务由 runtime 适配层赋值兼容检查（session.occupancy
  *   帧与 event-interpreter 同款先例）——改动任一侧必须同步另一侧，错位在 u3a 装配处
  *   编译期红。
+ * - intent 可选（B1 裁决透传）：timing 徽标读意图，lane 是内核派生不冒充 timing（§10.12
+ *   「timing 是意图 state 是状态」）。词表与 delivery.submit intent 逐字一致；缺失
+ *   （旧 runtime 帧）= 消费方回退「—」占位，禁止回退读 lane。内核提交时定型
+ *   （msg.intent ?? config.intent，与 DeliveryStoreRecord.intent 同解析）。
  */export interface DeliveryFrameEntry {
   clientUuid: string
   preview: string
   state: 'queued' | 'in-flight' | 'delivered' | 'failed'
   lane: 'direct' | 'steer' | 'queued'
+  /** 投递意图（B1 透传）：'interrupt-at-turn-boundary' = steer（下一轮边界注入）/'after-run' = followUp（本轮停处延展，结束后另起一轮）。 */
+  intent?: 'interrupt-at-turn-boundary' | 'after-run'
 }
 
 /** delivery.submit 的 reply（D5）：初始 lane 与条目态（同帧条目字段语义，见 DeliveryFrameEntry）。 */
@@ -3646,8 +3680,7 @@ export interface ServerMessageMapBase {
   /** session.migrateImage:result：迁移后新路径（调用方据此更新 segment.path） */
   'session.migrateImage:result': { path: string }
   /** session.writeSegments:result：ack（atomic 写成功）；触发上界淘汰时带 evicted 条数与原因（[prune RV-10] drop-oldest，缺省无淘汰） */
-  'session.writeSegments:result': { evicted?: number; reason?: string }
-  /**
+  'session.writeSegments:result': { evicted?: number; reason?: string }  /**
    * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），records 仍为当前
    * 已记录列表（RPC 契约要求 pending Promise 必然 resolve）。可选字段，正常路径缺省。
    */
@@ -4387,6 +4420,7 @@ export interface ReplyPayloadMap {
   'session.writeImage': ServerMessageMap['session.writeImage:result']
   'session.migrateImage': ServerMessageMap['session.migrateImage:result']
   'session.writeSegments': ServerMessageMap['session.writeSegments:result']
+  'session.removeAttachment': ServerMessageMap['session.removeAttachment:result']
   'file.tree.expand': ServerMessageMap['file.tree.expand:result']
   'git.diff': ServerMessageMap['git.diff:result']
   'git.status': ServerMessageMap['git.status:result']

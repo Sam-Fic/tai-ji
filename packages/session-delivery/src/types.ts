@@ -358,6 +358,8 @@ export interface DeliveryEntry {
   state: DeliveryEntryState
   /** 投递路径（创建时判定后记录，不变，D1）。 */
   lane: DeliveryLane
+  /** 投递意图（提交时定型 = msg.intent ?? config.intent，与 DeliveryStoreRecord.intent 同解析；B1 帧透传源——UI timing 徽标读意图，lane 是派生路径不冒充 timing）。 */
+  intent: DeliveryIntent
   /** 载荷（一期仅 text，DeliveryPayload 联合保留扩展位）。 */
   payload: DeliveryPayload
   /** 入队时间（epoch ms）。 */

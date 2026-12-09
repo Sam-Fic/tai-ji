@@ -1,6 +1,6 @@
 // AC5 结构断言测试套件（W2 建立；remote-use U1.4c 多视图重排改写 TC-1/TC-2；
 // remote-use-mobile-v2 §6.6/§6.7 壳重排再改写——五路由消费（connect/sessions/settings/chat）+
-// BottomNav 三目的域 + BM5 断连不换视图语义保留；v1 两 tab 形态断言已随壳重写退役，
+// 无底部导航（r2-s1 IA 骨架恒无，负向断言兜底）+ BM5 断连不换视图语义保留；v1 两 tab 形态断言已随壳重写退役，
 // v1 组件已清退，老能力映射逐条对账结论落包根 MIGRATION-RECONCILIATION.md。
 //
 // 覆盖（TC-6 构建验收由 cw test gate 的 build 步骤单独跑）：
@@ -74,7 +74,7 @@ describe('TC-1: AC5 五路由结构断言（remote-use-mobile-v2 §6.6/§6.7 壳
     sessionStore.setActiveId(null)
   })
 
-  it('connect 态（首连 connecting）渲染验身页骨架 + 连接中（无 bottom-nav）', () => {
+  it('connect 态（首连 connecting）渲染验身页骨架 + 连接中（无底部导航——全壳恒无）', () => {
     wrapper = mountApp()
     expect(wrapper.find('[data-testid="connect-screen"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="shell-boot-skeleton"]').exists()).toBe(true)
@@ -92,20 +92,18 @@ describe('TC-1: AC5 五路由结构断言（remote-use-mobile-v2 §6.6/§6.7 壳
     expect(wrapper.find('[data-testid="token-submit"]').exists()).toBe(true)
   })
 
-  it('connected 首目的域渲染 sessions 屏 + bottom-nav 三目的域条目', async () => {
+  it('connected 首目的域渲染 sessions 屏（无底部导航 + 页头设置入口在场）', async () => {
     // 直接置态复现 connection-view watch 的置位序（connected 蕴含 hasConnectedOnce，BM5 分支锚点）
     hasConnectedOnce.value = true
     shellConnectionState.value = 'connected'
     wrapper = mountApp()
     await nextTick()
     expect(wrapper.find('[data-testid="screen-sessions"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(true)
-    for (const id of ['sessions', 'activity', 'settings']) {
-      expect(wrapper.find(`[data-testid="mobile-nav-${id}"]`).exists()).toBe(true)
-    }
+    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sessions-settings"]').exists()).toBe(true)
   })
 
-  it('settings 路由渲染设置屏（bottom-nav 保持在场）', async () => {
+  it('settings 路由渲染设置屏（无底部导航 + 关闭出口在场）', async () => {
     hasConnectedOnce.value = true
     shellConnectionState.value = 'connected'
     wrapper = mountApp()
@@ -113,10 +111,11 @@ describe('TC-1: AC5 五路由结构断言（remote-use-mobile-v2 §6.6/§6.7 壳
     navigateRoute('settings')
     await nextTick()
     expect(wrapper.find('[data-testid="settings-screen"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="settings-close"]').exists()).toBe(true)
   })
 
-  it('chat 路由渲染聊天屏 v2（返回出口在场 + bottom-nav 隐藏）', async () => {
+  it('chat 路由渲染聊天屏（返回出口在场 + 无底部导航）', async () => {
     hasConnectedOnce.value = true
     shellConnectionState.value = 'connected'
     // 播种活跃会话（无 summary 的 sid 合法——标题回落「未命名会话」兜底）→ ChatScreen 全量挂载
@@ -249,7 +248,7 @@ describe('BM5: 断线重连中保持路由布局 + 壳顶部断线条', () => {
 
     expect(wrapper.find('[data-testid="shell-reconnecting-banner"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="screen-sessions"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bottom-nav"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="connect-screen"]').exists()).toBe(false)
   })
 
@@ -467,10 +466,10 @@ describe('mobile-v3 P0 枝 1：toolDetail/diffReview 挂载 + 焦点守卫 + 消
     expect(bodyEl('tool-detail-sheet')).toBeNull()
     expect(activeSheet.value).toBeNull()
 
-    // 负向：无载荷槽（form）不随路由关闭（既有 Sheet 行为零变化）
+    // 负向：无载荷槽（form）不随路由关闭（既有 Sheet 行为零变化；置非法态模拟非 chat 消费点）
     openSheet('form')
     await nextTick()
-    shellRoute.value = 'activity'
+    shellRoute.value = 'settings'
     await nextTick()
     expect(activeSheet.value).toBe('form')
   })

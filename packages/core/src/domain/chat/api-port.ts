@@ -51,6 +51,8 @@ export interface ChatApiPort {
     clientUuid: string,
     images?: Array<{ data: string; mimeType: string }>,
     segments?: Segment[],
+    /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<DeliverySubmitReply>
   /**
    * subagent 定向消息 / 生命周期操作（session.subagentAction RPC，composer 四符号 `@` 发送分流）。

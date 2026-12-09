@@ -340,6 +340,9 @@ describe('fork-orphan-cleanup', () => {
 describe('W1/L5: forkSession 失败后清理孤儿 fork 文件', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // 宿主链路可能泄漏 TAIJI_PI_HOLDER_SOCKET：带 sessionId 的 spawn 会被引到 holder
+    // 形态（不经 childProcess mock 拦截面）——本文件断言 direct spawn 形态，钉回 direct。
+    vi.stubEnv('TAIJI_PI_HOLDER_SOCKET', '')
     fsMock.existsSync.mockReturnValue(true)
     forkMock.createForkedSessionFile.mockResolvedValue({
       filePath: forkMock.forkedFilePath,

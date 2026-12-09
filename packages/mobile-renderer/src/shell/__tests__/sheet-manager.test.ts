@@ -71,19 +71,20 @@ describe('Sheet 单例互斥（§6.13）', () => {
     expect(activeSheet.value).toBe('subagentList')
   })
 
-  it('Sheet 名词表封闭（§6.13 九名；新增 Sheet 先扩表；subagentDetail 死项已删）', () => {
+  it('Sheet 名词表封闭（S2-F27 现行 10 槽：r2-s2 新增 inputOverlay/queue；新增 Sheet 先扩表）', () => {
     const all: SheetName[] = [
       'newTask',
       'sessionActions',
       'form',
       'permission',
       'model',
-      'command',
       'subagentList',
       'toolDetail',
       'diffReview',
+      'inputOverlay',
+      'queue',
     ]
-    expect(all).toHaveLength(9)
+    expect(all).toHaveLength(10)
   })
 })
 
@@ -121,6 +122,27 @@ describe('判别联合载荷（mobile-v3 P0 枝 1）', () => {
     openSheet('diffReview', { sessionId: 'sid-diff', filePath: 'src/app.ts' })
     expect(sheetSessionIdOf()).toBe('sid-diff')
     openSheet('model')
+    expect(sheetSessionIdOf()).toBeNull()
+  })
+
+  it('runSettings 载荷引用形态（W4）：只携带归属 sessionId，数值由 Sheet 现查分区', () => {
+    openSheet('runSettings', { sessionId: 'sid-run' })
+    expect(activeSheet.value).toBe('runSettings')
+    expect(sheetPayloadOf('runSettings')).toEqual({ sessionId: 'sid-run' })
+    // 形状锁：快照三件套已退役，载荷键集恒 = ['sessionId']（引用形态，无窗口值成员）
+    const p = sheetPayloadOf('runSettings')
+    expect(p !== undefined && Object.keys(p)).toEqual(['sessionId'])
+    expect(sheetSessionIdOf()).toBe('sid-run')
+  })
+
+  it('queue 载荷化（P3-14 §12.3）：queue 槽进会话上下文槽判（sheetSessionIdOf 非 null）', () => {
+    openSheet('queue', { sessionId: 'sid-queue' })
+    expect(activeSheet.value).toBe('queue')
+    expect(sheetPayloadOf('queue')).toEqual({ sessionId: 'sid-queue' })
+    expect(sheetSessionIdOf()).toBe('sid-queue')
+    // 单槽覆盖后载荷随槽清空，sheetSessionIdOf 回落 null
+    openSheet('model')
+    expect(sheetPayloadOf('queue')).toBeUndefined()
     expect(sheetSessionIdOf()).toBeNull()
   })
 })

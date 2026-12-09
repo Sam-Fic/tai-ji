@@ -1108,6 +1108,9 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../extension-protocol
+      virtua:
+        specifier: ^0.54.2
+        version: 0.54.2(vue@3.5.39(typescript@5.9.3))
       vue:
         specifier: ^3.5
         version: 3.5.39(typescript@5.9.3)

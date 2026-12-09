@@ -534,6 +534,15 @@ export function writeSegments(payload: {
   return command('session.writeSegments', payload)
 }
 
+/** 删除 attachments 附件文件（mobile 债务 W2：壳层移除附件后同步清理 runtime 落盘）。
+ *  只收 fileName 不收 path（防路径穿越）；removed=false + reason 是 runtime 裁决不是错误。 */
+export function removeAttachment(payload: {
+  sessionId: string
+  fileName: string
+}): Promise<ServerMessageMap['session.removeAttachment:result']> {
+  return command('session.removeAttachment', payload)
+}
+
 // ── session-trace（design D4，trace-ui 单元）──
 /**
  * 拉取 session trace 条目清单全量快照（session.getTraceEntries 端口，A1 混合路由：

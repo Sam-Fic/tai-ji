@@ -10,7 +10,10 @@
   又不会被窗口的滚动裁切。
 -->
 <template>
-  <div class="agg-tape flex min-w-0 flex-col rounded-[var(--radius)] bg-[color:var(--bg-input)]" data-testid="agg-tape">
+  <!-- 卡面类串：desktop 分支与原静态串逐字相同（快照字节红线）；mobile 密度换原型
+       .process-card 形态（--surface 亮底 + 1px --border + radius 12，Wave-D 卡面方向反转
+       spec §13.4：暗色卡片表面必须比页面底更亮） -->
+  <div :class="tapeClass" data-testid="agg-tape">
     <AggregateSummaryRow
       :segment="segment"
       :expanded="open"
@@ -69,6 +72,7 @@ import type { ProcessSegment } from '@taiji/core/domain/chat'
 import { Button } from '../../../primitives/button'
 import AggregateSummaryRow from './AggregateSummaryRow.vue'
 import AggregateExpandedBody from './AggregateExpandedBody.vue'
+import { useChatDensity } from '../chat-view-deps'
 import { useTapeActivity, useTapeScroll } from '../composables/useProcessAggregate'
 import AggregateActivityChip from './AggregateActivityChip.vue'
 
@@ -90,6 +94,18 @@ const emit = defineEmits<{
 const windowRef = ref<HTMLElement | null>(null)
 const live = computed(() => props.live)
 const segment = computed(() => props.segment)
+
+/**
+ * 密度门控（mobile-ui-next Wave-D，G17）：卡面方向反转——desktop 维持 --bg-input 凹陷档
+ * （现状字节不变），mobile 换原型 .process-card 形态：--surface 亮底 + 1px --border +
+ * radius 12（--radius-card 同档）。desktop 分支串与原静态 class 逐字相同。
+ */
+const isMobile = useChatDensity() === 'mobile'
+const tapeClass = computed(() =>
+  isMobile
+    ? 'agg-tape flex min-w-0 flex-col rounded-[var(--radius-card)] border border-[var(--border)] bg-bg-card'
+    : 'agg-tape flex min-w-0 flex-col rounded-[var(--radius)] bg-[color:var(--bg-input)]',
+)
 
 const { hint, overTop, overBottom, onScroll, onScrollEnd, onWheel, onHint, attach } = useTapeScroll({
   window: windowRef,

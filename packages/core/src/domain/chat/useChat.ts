@@ -1322,6 +1322,8 @@ export function createUseChat(deps: UseChatDeps) {
     segments: Segment[],
     clientUuid: string,
     precomputedPromptText: string,
+    /** 投递意图（B1：followUp 通路传 'after-run'——内核按意图派生投递时机，steer 语义走缺省） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<DeliverySubmitReply> {
     const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, precomputedPromptText)
     // 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里（segmentsToText 产出裸路径），
@@ -1336,6 +1338,7 @@ export function createUseChat(deps: UseChatDeps) {
       clientUuid,
       undefined,
       needsBackfill ? segments : undefined,
+      intent,
     )
   }
 
@@ -1353,7 +1356,7 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 返回 clientUuid（= 乐观气泡 id = 内核条目 id），供调用方断言/对账。
    */
-  async function submitNewMessage(sid: string, segments: Segment[], promptText: string, clientUuidOverride?: string): Promise<string> {
+  async function submitNewMessage(sid: string, segments: Segment[], promptText: string, clientUuidOverride?: string, intent?: 'interrupt-at-turn-boundary' | 'after-run'): Promise<string> {
     // clientUuid 前移生成（u-<uuid>）：作为 submitSegments 的条目 id（session.delivery 帧 /
     // 送达回执标记 / morph 的身份锚 + clientUuid ↔ pi userEntryId 映射），受理确认后同一 id
     // 上屏气泡（appendUser 显式 id 入参，气泡 id = 内核条目 id 契约不变）。
@@ -1368,7 +1371,7 @@ export function createUseChat(deps: UseChatDeps) {
     const clientUuid = clientUuidOverride ?? issueMessageClientUuid()
     ensureStreamSubscription(sid, chat, session, subDeps)
     // S4：复用调用方算过的 promptText，避免 submitSegments 内部再调一次 segmentsToPrompt。
-    const reply = await submitSegments(sid, segments, clientUuid, promptText)
+    const reply = await submitSegments(sid, segments, clientUuid, promptText, intent)
     applyAcceptedSubmit(chat, sid, segments, clientUuid, reply)
     return clientUuid
   }
@@ -1516,7 +1519,7 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 显式接收 sessionId：与 send 同理，per-panel 隔离。
    */
-  async function followUp(sessionId: string, segments: Segment[]): Promise<boolean> {
+  async function followUp(sessionId: string, segments: Segment[], clientUuid?: string): Promise<boolean> {
     const sid = sessionId
     if (segments.length === 0) return true
     const promptText = segmentsToPrompt(segments)
@@ -1524,11 +1527,14 @@ export function createUseChat(deps: UseChatDeps) {
 
     // 非活跃（含空窗期）退化为普通发送，避免 Alt+⏎ 死键（失败信号原样透传 send 契约）
     if (!chat.isActive(sid)) {
-      return send(sid, segments)
+      return send(sid, segments, clientUuid !== undefined ? { clientUuid } : undefined)
     }
 
     try {
-      await submitNewMessage(sid, segments, promptText)
+      // B1：followUp 意图透传内核（'after-run' = 本轮停处延展，结束后另起一轮）——
+      // u3b 统一提交后这是 followUp 通路与 send 的唯一行为差（修复桌面 Alt+Enter 死键）。
+      // clientUuid 透传（S2-FOLLOWUP：幂等键跟随 send 契约，回执丢失重发不双投）
+      await submitNewMessage(sid, segments, promptText, clientUuid, 'after-run')
       return true
     } catch (e) {
       // toast 抑制判别同 send（D4-2）：message_blocked = runtime 已广播错误气泡，
