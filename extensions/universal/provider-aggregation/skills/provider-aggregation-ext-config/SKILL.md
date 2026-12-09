@@ -1,6 +1,6 @@
 ---
 name: provider-aggregation-ext-config
-description: "使用或排查 @zhushanwen/pi-provider-aggregation（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
+description: "使用或排查 @zhushanwen/pi-provider-aggregation（模型路由 / 聚合模型）时加载。说明路由配置的磁盘位置与 schema（<agentDir>/config/providers.json 顶层 routes 键，权威 schema 在 @taiji/shared aggregation 域）、配置生效机制（工厂期注册 / session_start 对账 / 求值前 mtime 重读，无定时器无文件 watcher）、故障契约（配置损坏保持旧注册继续路由、额度未知 fail-open、停用/删除显式失败）、额度数据来源（quota-cache.json）、额度守望（/quota-wait 命令与 quota_wait_arm 工具：状态存储布局与损坏恢复）与配置示例。触发词：provider-aggregation、模型路由、聚合模型、模型聚合、providers.json、routes 配置、路由不生效、路由不切换、切换模型失败、时间窗、额度阈值、quota、quota-wait、quota-watch、特殊日期、aggregation/<路由id>、aggregation-ext-config。"
 ---
 
 # provider-aggregation 配置与排障指南
@@ -105,6 +105,47 @@ schema 唯一定义点在 `@zhushanwen/extension-protocol/aggregation`（`packag
 额度新鲜度：缓存条目距上次成功取数超过 10 分钟，或任一计费窗口的重置点已过，即判过期
 （按未知 fail-open 处理）。判定与 runtime 刷新编排共用同一纯函数（@taiji/shared
 aggregation 域），两侧不各自另写时间比较。
+
+## 额度守望（quota-watch）
+
+端点被额度挡下时的等待机制：`/quota-wait` 命令与 `quota_wait_arm` 工具是同一动作的
+两个入口（共用同一 arm 处理函数——单名额判定、主候选解析、凭据获取、子进程启动只有
+一份）。守望子进程后台轮询额度，直到 5 小时窗口重置或显式截止，恢复后向本会话投递
+唤醒消息；**取消只经 `/quota-wait stop`**（工具不提供取消与状态查询入口）。
+
+用法（命令与工具同一文法，解析失败回执用法行、零进程启动）：
+
+- `/quota-wait [<provider-id>] [+2m 或 18:11]`：provider 省略 = 守望当前路由的首选
+  端点（聚合路由解析主候选）；截止可省略 = 等 5 小时窗口重置；`stop` 不接受额外参数。
+- 单名额：每会话同时最多一个守望；已有守望运行时再起 = 返回运行中回执，不重复启动。
+
+### 存储布局（`<dataDir>/ext-sessions/<sessionId>/quota-watch/`）
+
+路径公式单源 = extension-protocol provider-store-paths；目录随首写建立。
+
+| 文件 | 唯一写方 | 说明 |
+|------|------|------|
+| `watch.json` | 扩展（tmp+rename 原子写） | 守望状态：`running` / `finished` / `stopped` / `failed` + providerId、pid、startedAtMs、untilMs |
+| `result.json` | 守望 CLI 子进程 | 恢复结果（扩展只读；起守望前清除上一份，防旧结果误投） |
+| `watch.log` | 守望 CLI 子进程 | 子进程 stdout/stderr 追加日志（排障先看这里） |
+| `arm.lock` | 扩展 | 单名额原子占位（O_EXCL 创建，内容 = 持有者 pid + 获取时刻） |
+
+权限位：目录 0700、文件 0600。
+
+### 损坏与恢复
+
+- `watch.json` 非法 JSON / 版本或形态不符：改名留证
+  `watch.json.corrupt-<updatedAtMs>` + 写稳定标记 `watch.json.corrupt-marker`；
+  标记在场期间起守望持续 fail-closed（拒绝新守望，防旧守望失管时起第二个）。
+  **恢复动作：确认没有旧守望进程在运行后，删除 `watch.json.corrupt-marker` 与
+  `.corrupt-*` 备份再重试。**
+- `watch.json` 为非常规文件（FIFO / socket / 目录）或读失败：不留证，按损坏拒绝
+  （arm / stop 回执含状态文件路径与分类恢复动作）。
+- `result.json` 损坏或非常规文件：按「无结果文件」处理，守望以 failed 收尾（不投递
+  旧结果）。
+- `arm.lock`：持有者存活（或内容不可解析）= busy；合法 JSON 且 pid 已死 = 陈旧占位，
+  自动删除后重试一次，无需人工干预。
+- 读失败（EACCES 等）不阻断命令入口与投递边沿：warn 留痕后按「无守望 / 无结果」降级。
 
 ## 配置示例
 

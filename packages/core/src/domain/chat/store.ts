@@ -1690,7 +1690,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     // [filelog M2-c plain 对应物] 本地乐观气泡按身份保留（与 filelog 规则 1 修订同一语义）：
     // appendUser 登记的乐观提交（服务端未知的本地事实）不被基线拉取抹掉。按 clientUuid 精确
-    // 身份放回（非内容匹配、无启发式合并——mergeBaselineWithLive 语义不复活）。
+    // 身份放回（非内容匹配、无启发式合并——旧合并启发式语义不复活）。
     const prev = messages.value.get(sessionId)?.value ?? []
     const localRegistry = foldStates.get(sessionId)?.localUser
     const localBubbles = localRegistry === undefined

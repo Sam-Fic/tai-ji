@@ -353,8 +353,10 @@ export class BashDispatcher {
    */
   /**
    * bash 终态发布：`message.bashResult` live 帧（core bashResultEffect 构造 bashExecution
-   * entry 入流，live 侧维持不变）。pi 已把同构的 bashExecution message 行落盘（RPC 完成即
-   * 追加），重同步后的 bash 行由尾读确认承载——live 帧只承担瞬态显示，不另记日志副本。
+   * entry 入流，live 侧维持不变）。pi 已把同构的 bashExecution message 行落盘（RPC 完成
+   * 即追加：executeBash → recordBashResult 空闲分支直写 agent-session.js:3346，流式中入队
+   * :3343 待 _runAgentPrompt finally :1555 统一落盘），重同步后的 bash 行由尾读确认承载
+   * ——live 帧只承担瞬态显示，不另记日志副本。锚点对齐本仓锁定的 pi 1.8.0 dist。
    */
   private publishBashResult(sessionId: string, data: PendingBashResultData): void {
     this.bus?.publish(sessionId, { type: 'message.bashResult' as const, payload: { sessionId, ...data } })
@@ -366,7 +368,7 @@ export class BashDispatcher {
    * 触发：pi agent_settled（run 级联结束）经 EventInterpreter.onAgentSettled →
    * sessionService.flushPendingBashResults 到达（组合根 index.ts 接线）。时序保证（探针 ②）：
    * pi 在 _runAgentPrompt finally 先 _flushPendingBashMessages（bash entry 统一落盘，
-   * agent-session.js:754）再 _emitAgentSettled（:755），故本方法发布帧时 pi 文件内 bash
+   * agent-session.js:1555）再 _emitAgentSettled（:1557），故本方法发布帧时 pi 文件内 bash
    * entry 已就位，live 入流位置（级联末）与落盘位置一致。
    *
    * 语义：按入列序（= pi RPC 完成序 = pi _pendingBashMessages 落盘序）发布；先清空再发布
