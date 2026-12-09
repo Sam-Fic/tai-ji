@@ -974,7 +974,8 @@ export class EventInterpreter {
         // 采集拿到空 Map——untracked 行数回退失效，变更集比例条与 +/− 消失）。untracked 文件
         // 在 git status 里持续在场（直到 commit/删除），行数回退按 path 累积覆盖是正确语义：
         // 文件离开 changes 全集时 mergeFileChanges 自然不再消费其行数；同 path 重写由捕获侧
-        // set 覆盖。防泄漏边界 = 会话销毁时 interpreter 整体释放。        return true
+        // set 覆盖。防泄漏边界 = 会话销毁时 interpreter 整体释放。
+        return true
       case 'turn-end':
         this.handleTurnEnd(ev)
         return true
