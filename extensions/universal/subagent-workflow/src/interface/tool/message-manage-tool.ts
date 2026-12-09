@@ -64,7 +64,7 @@ export const MessageManageParams = Type.Object({
 	content: Type.Optional(
 		Type.String({
 			description:
-				"For revoke: fuzzy locate key matched against still-pending message text. For edit: REQUIRED — the full replacement text (edit locates by entryId or deliveryId, never by content).",
+				"For revoke: fuzzy locate key matched against still-pending message text of THAT session; multiple matches fail with error 'ambiguous' (narrow the key and retry; the receipt echoes only your key, never the matched full text). For edit: REQUIRED — the full replacement text (edit locates by entryId or deliveryId, never by content).",
 		}),
 	),
 });

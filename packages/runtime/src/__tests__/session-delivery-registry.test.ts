@@ -1673,3 +1673,177 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
     expect(err).toBeDefined()
   })
 })
+
+// ── wave-4 修剪回归（prune-findings C04-1/C04-2/C04-3）：裸标记送达归属 + 合批拆分健壮性 ──
+
+/** 重放用磁盘记录替身（种子单条 record；hasTerminal=false → 命中走 markOk 记账 / miss 走重报） */
+function makeOkStore(seed: DeliveryStoreRecord): DeliveryStore & { okIds: Set<string> } {
+  const okIds = new Set<string>()
+  return {
+    persist: () => {},
+    ack: () => {},
+    discard: () => {},
+    loadUndelivered: () => [],
+    loadTerminalIds: () => [],
+    hasTerminal: () => false,
+    loadAll: () => ({ records: [seed], okIds: [...okIds], corruptLines: 0 }),
+    markOk: (id) => {
+      okIds.add(id)
+    },
+    okIds,
+  }
+}
+
+describe('C04-1 回归：裸标记判送达须伴随完整出站文本（归属校验，live + replay 同判据）', () => {
+  it('live：user 帧只含排队承诺的裸标记字面量 → 不判送达；持有释放后真实正文照常出站', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-c0400001-0000-4000-8000-000000000001'
+    h.registry.submit('s1', { content: '真实正文（应被投递）', clientUuid: id })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+
+    // 攻击帧：进入会话记录的 user 文本只含裸标记字面量（无正文在场）
+    h.emitPiEvent({
+      type: 'message_end',
+      message: { role: 'user', content: [{ type: 'text', text: `（粘贴/注入的一段文本）\n<!--taiji:msg:c0400001-0000-4000-8000-000000000001-->` }] },
+    })
+    await h.flush()
+    expect(h.registry.entries('s1')?.active).toHaveLength(1) // 未被误确认
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    expect(h.promptCalls[0]![0]).toContain('真实正文（应被投递）')
+  })
+
+  it('live 正向对照：完整出站文本（正文+尾标记）回显 → 正常判送达（不重投）', async () => {
+    const h = makeHarness()
+    const id = 'u-c0400002-0000-4000-8000-000000000002'
+    h.registry.submit('s1', { content: '正常投递的正文', clientUuid: id })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    const outbound = h.promptCalls[0]![0] as string
+    // 伪造帧不行、整段出站文本回显行：同键同判据的正向面
+    h.userMessageEnd(outbound)
+    await h.flush()
+    expect(h.registry.entries('s1')?.active).toHaveLength(0)
+  })
+
+  it('replay：磁盘记录 + 会话记录只有伪造标记帧 → 补投（不误销账）；全文在场 → markOk 零出站', async () => {
+    const id = 'u-c0400003-0000-4000-8000-000000000003'
+    const bareId = id.slice(2)
+    const stored: DeliveryStoreRecord = {
+      id,
+      lane: 'direct',
+      payload: { kind: 'text', content: `重放判据正文\n<!--taiji:msg:${bareId}-->` },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const forgedTranscript = [
+      { type: 'message', id: 'e-forged', message: { role: 'user', content: `伪造\n<!--taiji:msg:${bareId}-->` } },
+    ]
+    const forged = makeHarness({ transcript: forgedTranscript, outboxStore: makeOkStore(stored) })
+    forged.registry.getOrCreateDelivery('s1')
+    await forged.registry.reconcile('s1', 'pi-restored')
+    await forged.flush()
+    expect(forged.promptCalls).toHaveLength(1) // 伪造帧不构成送达事实 → 补投
+
+    const genuineTranscript = [
+      { type: 'message', id: 'e-genuine', message: { role: 'user', content: `重放判据正文\n<!--taiji:msg:${bareId}-->` } },
+    ]
+    const genuine = makeHarness({ transcript: genuineTranscript, outboxStore: makeOkStore(stored) })
+    genuine.registry.getOrCreateDelivery('s1')
+    await genuine.registry.reconcile('s1', 'pi-restored')
+    await genuine.flush()
+    expect(genuine.promptCalls).toHaveLength(0) // 全文在场 → 已送达销账
+  })
+})
+
+describe('C04-2/C04-3 回归：合批拆分按在途条目全文定位，外来标记不破坏拆分', () => {
+  it('C04-2：正文中部含不属于任何条目的标记 → 三条逐条出站（不整批降级）', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    h.registry.submit('s1', { content: '第一条', clientUuid: 'u-c0400011-0000-4000-8000-000000000011' })
+    h.registry.submit('s1', {
+      content: `第二条正文\n<!--taiji:msg:0000dead-0000-4000-8000-0000dead0000-->\n第二条尾部`,
+      clientUuid: 'u-c0400012-0000-4000-8000-000000000012',
+    })
+    h.registry.submit('s1', { content: '第三条', clientUuid: 'u-c0400013-0000-4000-8000-000000000013' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    const texts = h.promptCalls.map((c) => c[0] as string)
+    expect(texts.some((t) => t.includes('第一条') && t.includes('第三条'))).toBe(false) // 不合并
+    expect(texts.filter((t) => t.includes('第三条'))).toHaveLength(1)
+    expect(texts.some((t) => t.includes('第一条'))).toBe(true)
+    expect(texts.some((t) => t.includes('第二条正文') && t.includes('第二条尾部'))).toBe(true)
+  })
+
+  it('C04-3：pending edit 把兄弟承诺标记写进正文 → 两条仍逐条出站，各自尾附自身标记', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const idA = 'u-c0400021-0000-4000-8000-000000000021'
+    const idB = 'u-c0400022-0000-4000-8000-000000000022'
+    h.registry.submit('s1', { content: 'A 原文', clientUuid: idA })
+    h.registry.submit('s1', { content: 'B 的真实正文', clientUuid: idB })
+    await h.flush()
+
+    // edit A：新正文嵌入 B 的裸标记（兄弟承诺标记错位形态）
+    const edited = await h.registry.editQueued('s1', idA, `A 新正文\n<!--taiji:msg:c0400022-0000-4000-8000-000000000022-->`)
+    expect(edited).toEqual({ edited: true }) // 无 store 装配无 rev 字段（磁盘层覆盖才带）
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    const texts = h.promptCalls.map((c) => c[0] as string)
+    expect(texts).toHaveLength(2) // 逐条（不整批降级）
+    expect(texts.some((t) => t.includes('A 新正文') && t.includes('B 的真实正文'))).toBe(false)
+    const promptA = texts.find((t) => t.includes('A 新正文'))!
+    expect(promptA.endsWith('<!--taiji:msg:c0400021-0000-4000-8000-000000000021-->')).toBe(true) // 尾附自身标记
+    const promptB = texts.find((t) => t.includes('B 的真实正文'))!
+    expect(promptB.endsWith('<!--taiji:msg:c0400022-0000-4000-8000-000000000022-->')).toBe(true)
+  })
+})
+
+describe('C02-2 回归：直投补投失败上报为事实驱动文案（无「下次对账自动重试」失真承诺）', () => {
+  it('早 ack 窗口直投补投首败 → message.error 上报含重放接管语义，无自动重试承诺', async () => {
+    const id = 'u-c0200001-0000-4000-8000-000000000001'
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [],
+      loadTerminalIds: () => [id],
+      hasTerminal: (x) => x === id,
+      loadAll: () => ({
+        records: [{ id, lane: 'direct', payload: { kind: 'text', content: '直投通道正文' }, intent: 'after-run', recordedAt: 1 }],
+        okIds: [],
+        corruptLines: 0,
+      }),
+      markOk: () => {},
+    }
+    const h = makeHarness({ outboxStore: store, promptError: new Error('EPIPE') })
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored') // attach 尾接重放 → 直投补投首败
+    await h.flush()
+    const notices = h.published
+      .filter((m) => m.type === 'message.error')
+      .map((m) => (m.payload as { message?: string }).message ?? '')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('承诺保留')
+    expect(notices[0]).toContain('重放对账')
+    expect(notices[0]).not.toContain('下次对账自动重试') // [C02-2] D-09 同进程不再补，承诺不失真
+    expect(notices[0]).not.toContain('将自动补投')
+  })
+})

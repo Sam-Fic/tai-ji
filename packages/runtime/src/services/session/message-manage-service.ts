@@ -40,11 +40,11 @@ import type {
   QueuedEditOutcome,
   SessionDeliveryRegistry,
 } from './session-delivery-registry.js'
-import { DeliveryTranscriptReadError } from './session-delivery-registry.js'
+import { DeliveryLocateAmbiguousError, DeliveryTranscriptReadError } from './session-delivery-registry.js'
 import type { EditResendOutcome } from './edit-resend-orchestrator.js'
 import type { RevokeMessageErrorCode } from '@taiji/shared'
 
-/** message_manage 失败码闭集（本文件头注释映射表为 SSOT；改码先改映射表）。persist-failed = [C05-4/C01-3] 撤销/编辑的耐久写盘失败（目标在、意图未兑现，不再折叠 no-target）。 */
+/** message_manage 失败码闭集（本文件头注释映射表为 SSOT；改码先改映射表）。persist-failed = [C05-4/C01-3] 撤销/编辑的耐久写盘失败（目标在、意图未兑现，不再折叠 no-target）。ambiguous = [C09-1] content 模糊键多条命中（唯一性裁决拒绝默选，回执不含命中承诺全文）。 */
 export type MessageManageErrorCode =
   | 'busy'
   | 'no-target'
@@ -53,11 +53,12 @@ export type MessageManageErrorCode =
   | 'pi-reclaimed'
   | 'content-blocked'
   | 'persist-failed'
+  | 'ambiguous'
 
 /**
  * message_manage 回执（api §2 表，逐字段对齐；action 值 = 过去式结果词 revoked/edited）：
  * - pending revoke：`{action:"revoked", layer:"pending", revoked:true, content}`（content
- *   = 剥出站裸标记的承诺原文）；
+ *   = 剥出站裸标记的承诺原文；[C09-1] content 键定位时 = 调用方提供的定位子串，不回吐全文）；
  * - pending edit：`{action:"edited", layer:"pending", rev}`（rev = 编辑后代数）；
  * - landed revoke/edit：`{action, layer:"landed", revoked:true, content}`（与既有
  *   session.revokeMessage 同形——content = transcript 原文 raw 含标记，无 entriesAffected）；
@@ -127,6 +128,8 @@ export class MessageManageService {
       locate = await registry.locateEntry(target, key)
     } catch (e) {
       if (e instanceof DeliveryTranscriptReadError) return { revoked: false, error: 'nav-failed' }
+      // [C09-1] content 模糊键多条命中：歧义拒绝（回执不含命中承诺全文，不默选最早）
+      if (e instanceof DeliveryLocateAmbiguousError) return { revoked: false, error: 'ambiguous' }
       throw e
     }
     if (locate === null) return { revoked: false, error: 'no-target' }
@@ -135,7 +138,12 @@ export class MessageManageService {
       if (input.action === 'revoke') {
         const outcome = await registry.revokeQueued(target, locate.deliveryId)
         if (outcome.revoked) {
-          return { action: 'revoked', layer: 'pending', revoked: true, content: outcome.content ?? locate.content }
+          // [C09-1] content 模糊键定位的撤销回执只回显调用方提供的定位子串，不回吐承诺
+          // 全文——调用方除定位子串外对目标会话排队正文零先验，全文回吐 = 跨会话探测
+          // 通道；id 键定位 = 调用方本就持有该承诺的发送侧先验，全文回显维持既有契约。
+          let contentEcho: string = outcome.content ?? locate.content
+          if (key.content !== undefined && key.deliveryId === undefined) contentEcho = key.content
+          return { action: 'revoked', layer: 'pending', revoked: true, content: contentEcho }
         }
         // [C01-2] 出站交接窗忙拒：文本已交接底层通道，撤销待出站完成后下一边沿重试
         //（不重定位——busy 是本边沿的终态应答，非 no-target）。

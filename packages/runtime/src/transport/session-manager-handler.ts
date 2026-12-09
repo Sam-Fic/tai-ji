@@ -85,9 +85,17 @@ import type {
 } from '@zhushanwen/extension-protocol'
 import type { MessageManageReply, MessageManageService } from '../services/session/message-manage-service.js'
 
-/** send 失败时附带的恢复指引（target 不可达：先查状态再重试投递） */
-const SEND_UNREACHABLE_HINT =
-  'target session unreachable; retry send_to_session after checking get_session_status'
+/**
+ * send 失败附带恢复指引（v13.1 D8/D9 两族分型；[C02-3/C04-6/C07-16] 首败族禁 retry 话术——
+ * 首败承诺已留队，agent 照 hint 重发同正文 = 双投）：
+ * - D8（persist 抛错）：承诺未产生，排除成因后重发安全；
+ * - D9（出站首败）：承诺已留队，重放接管（进程重启 / session_start 差集触发）后补投，
+ *   禁止重发同正文。
+ */
+const SEND_REJECTED_HINT =
+  'delivery rejected — nothing was queued (no promise created); resolve the cause, then resending the same content is safe'
+const SEND_QUEUED_HINT =
+  'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice'
 
 /** card-09-2 §3.2：sourceLabel 只做展示，压平换行 + ≤200 字；不拼进 content。 */
 const CROSS_SEND_SOURCE_LABEL_MAX_CHARS = 200
@@ -1096,11 +1104,11 @@ export class SessionManagerHandler {
       // ① persist 抛错（DeliveryPersistFailedError，D8）= 承诺未落盘、条目已回滚——无
       //    投递承诺产生 → armed 静默删除（E7）+ 错误回包（不存在「已受理」假象）。
       // ② 其余 throw（出站首败等，D9）= 承诺已 persist——armed 保留（重放以会话记录
-      //    对账接管补投），回包语义 =「已受理、暂未能送达、将自动补投」（不谎报失败
-      //    终局，不无痕消失）。
+      //    对账接管补投），回包语义 =「已受理并留队，补投归重放对账接管」（[C02-3/C04-6]
+      //    事实驱动：不谎报失败终局、不承诺「将自动补投」、不诱导重发同正文）。
       if (e instanceof DeliveryPersistFailedError) {
         if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
-        return { error: message, hint: SEND_UNREACHABLE_HINT }
+        return { error: message, hint: SEND_REJECTED_HINT }
       }
       // card-01-1：门后目标消失（gate 通过后 restore 抛点）→ 统一映射，不回退内核原文；
       // hint 导向 re-list（目标已不在，重试同一 id 无意义）。原文进日志不进回包。
@@ -1112,7 +1120,10 @@ export class SessionManagerHandler {
         return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
       }
       console.warn(`[session-manager] send dispatch failed; promise kept for replay (D9), sid=`, sessionId, message)
-      return { error: `消息已受理，暂未能送达（${message}），将自动补投`, hint: SEND_UNREACHABLE_HINT }
+      // [C02-3/C04-6/C07-16] 首败回执事实驱动语义：承诺已留队 + 补投归重放对账（进程重启 /
+      // session_start 差集触发；空闲目标无 settled 边沿，「将自动补投」不成立），禁 retry
+      // 话术（agent 照旧 hint 重发同正文 → 新 deliveryId 双投，同正文无内容级判重）。
+      return { error: `消息已受理并留队，本次出站未送达（${message}）；补投由重放对账接管（进程重启 / session_start 差集触发），请勿重发同一正文（会重复投递）`, hint: SEND_QUEUED_HINT }
     }
   }
 

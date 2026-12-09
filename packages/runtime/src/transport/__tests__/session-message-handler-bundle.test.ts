@@ -843,6 +843,10 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
     // idle 受理即出站（条目 in-flight）；edit 命中收回路径的收回命中分支：
     // clear_queue 返回含目标槽位文本（mock pi client 可控注入）
     await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
+    // [C04-2] 排空出站微任务链后再 edit：标记内嵌正文与普通正文同走 id 携带段（不再经
+    // 双标记降级偶落交接前），先锚定「受理后（confirmAccepted → delivering）」窗口——
+    // prompt 往返窗（queued + handoffStarted）按 C07-6 契约忙拒，非本用例被测主体。
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
     h.piClient.clearQueue.mockImplementation(async () => ({ steering: [MARKED_CONTENT], followUp: [] }) as never)
     await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: UUID_A, content: 'after' }), WS)
 

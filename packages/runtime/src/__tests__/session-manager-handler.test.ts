@@ -399,10 +399,14 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
       const response = respondAt(opts)
-      // v13.1 D9：出站首败 = 承诺已 persist，回包语义「已受理、暂未能送达、将自动补投」
+      // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理并留队 +
+      // 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）与 retry 话术（同正文重发 = 双投）
       expect(response.error).toContain('target session unreachable')
-      expect(response.error).toContain('将自动补投')
-      expect(response.hint).toBe('target session unreachable; retry send_to_session after checking get_session_status')
+      expect(response.error).toContain('已受理并留队')
+      expect(response.error).toContain('重放对账')
+      expect(response.error).not.toContain('将自动补投')
+      expect(response.hint).toBe('delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice')
+      expect(response.hint).not.toContain('retry')
     })
 
     // 存在性门（session-free-interconnect trunk）：按 id 寻址的 action 按「内存在册 ‖ 磁盘扫描在册」
@@ -1348,7 +1352,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
       expect(respond.error).toContain('已受理')
-      expect(respond.error).toContain('将自动补投')
+      expect(respond.error).toContain('请勿重发同一正文')
       expect(respond.willNotify).toBeUndefined() // error 结果不携 willNotify
     })
 
@@ -1373,6 +1377,8 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
       const respond = respondAt(opts)
       expect(respond.error).toContain('disk full')
+      // [C02-3/C04-6] D8 拒收（无承诺产生）与 D9 首败（承诺留队）指引分型：重发安全 ≠ 禁重发
+      expect(respond.hint).toBe('delivery rejected — nothing was queued (no promise created); resolve the cause, then resending the same content is safe')
     })
 
     it('create 带 prompt+notifyId → claim arm + lifetime 独立键 arm + willNotify:true + meta 随 sendDirect 透传（v13.1 D3：注入锚移派发）', async () => {

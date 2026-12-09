@@ -363,6 +363,22 @@ export class DeliveryTranscriptReadError extends Error {
 }
 
 /**
+ * [C09-1] content 模糊键多条命中（locateEntry 的唯一性裁决）：歧义时拒绝裁决不默选
+ * （不取最早记录——默选 = 把破坏性动作应用到调用方未指明的承诺上，且 pending 回执
+ * content 字段会回吐命中记录全文，构成跨会话探测通道）。携带全部命中 deliveryId 供
+ * 调用方收窄键后重试。
+ */
+export class DeliveryLocateAmbiguousError extends Error {
+  constructor(
+    public readonly sessionId: string,
+    public readonly matchedIds: string[],
+  ) {
+    super(`content locate matched ${matchedIds.length} pending promises (sid=${sessionId}): ${matchedIds.join(',')}`)
+    this.name = 'DeliveryLocateAmbiguousError'
+  }
+}
+
+/**
  * [v13.1 E档] pending 层撤销结果（revokeQueued；content = 剥出站裸标记的承诺原文）。
  * reason='persist-failed'（[C05-4]）：撤销终局/discard 行写盘失败——目标在且意图未兑现，
  * 与「已投递竞态」「忙拒」三分（消费方不再折叠成 no-target）。
@@ -1010,17 +1026,21 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * 剩余段切出（段间 gap / 批尾 tail 共用）：非 BATCH_SEP 起始 = 结构不符——放弃拆分整条
-   * 投递（不猜测切分——宁合不裂），返回 false 由调用方整条收尾；BATCH_SEP 之后的未知文本
-   * 非空才成段（agent 通路条目无标记）。
+   * [C04-2/C04-3] gap / 批尾分类（成员段之间的跨度）：跨度只允许 BATCH_SEP 分隔符与
+   * 「已出册段」——尾附不在册标记的整段（撤销 / 已确认，dmg-r1-1：撤销文本不随批次
+   * 重发）。其余形态（无尾锚的正文碎片 / 尾锚在册的错位段）= 结构不符——放弃拆分整条
+   * 投递（不猜测切分——宁合不裂），返回 false 由调用方整条收尾。内核组批恒为同 kind
+   * 标记条目（无标记条目组批隔离单条成批），非撤销段的匿名正文碎片在构造上不可达。
    */
-  function pushRemainderPart(parts: ComposedPart[], raw: string, label: string, state: RuntimeState): boolean {
-    if (!raw.startsWith(BATCH_SEP)) {
-      warn(`splitComposed: unexpected ${label} — delivering as one batch (undo granularity lost), sid=`, state.sessionId)
+  function consumeGap(gap: string, state: RuntimeState): boolean {
+    for (const piece of gap.split(BATCH_SEP)) {
+      if (piece === '') continue
+      const pieceMarkers = extractMarkerIds(piece)
+      const tail = pieceMarkers[pieceMarkers.length - 1]
+      if (tail !== undefined && piece.endsWith(markerLiteral(tail)) && findSubmittedByMarker(state, tail) === undefined) continue
+      warn('splitComposed: unexpected gap piece between batch segments — delivering as one batch (undo granularity lost), sid=', state.sessionId)
       return false
     }
-    const unknown = raw.slice(BATCH_SEP.length)
-    if (unknown.length > 0) parts.push({ text: unknown })
     return true
   }
 
@@ -1028,12 +1048,14 @@ export function createSessionDeliveryRegistry(
    * 合批拆分（u2 适配层；V1/V6/V9/V10 的结构性前提）：内核 doSend/pump 会把同时处于 queued
    * 的多条条目合批为一条 composed 消息（buildBatchPayload 以 BATCH_SEP 连接）——agent 通路的
    * 合批语义保留，但用户消息必须逐条进 transcript（每条一个 user entry + 可单条撤销）。
-   * 拆法：按已提交全文（submitted 表）在 composed 文本中按标记序做**精确子串**定位并逐段切出，
-   * 段携带自身条目 id（deliverOne 的撤销/抑制判定锚 = marker 身份，不再按文本反查）；段间只
-   * 允许 BATCH_SEP 或未知文本（agent 通路条目无标记）。标记在册但 submitted 记录已删 = 撤销
-   * 意图（cancel 即出册，R2-A2）或已送达确认（confirmByMessageEnd 删账）——该段跳过不投
-   * （dmg-r1-1：撤销/已送达文本不随批次重发，撤销粒度不再放大为整批），其余段照常拆分；仅
-   * 定位失败（结构不符）才放弃拆分整条投递（不猜测切分——宁合不裂），放弃即 warn 显形。
+   * 拆法：按在途条目集（submitted 表，登记序 = 内核组批 FIFO 序）对各条目**出站全文**（正文
+   * + 尾标记）做精确子串定位并逐段切出，段携带自身条目 id（deliverOne 的撤销/抑制判定锚 =
+   * marker 身份，不再按文本反查）。[C04-2/C04-3] 标记归属校验：拆分不由标记出现序驱动（正文
+   * 里的标记可能错位——不属于任何在途条目的外来标记随外层条目全文作为正文内容带走，不产生
+   * 幽灵拆分；pending edit 写入的兄弟承诺标记同理，条目定位靠自身全文不靠标记序）。已出册
+   * 条目（撤销 cancel 即出册 R2-A2 / 已送达确认 confirmByMessageEnd 删账）的段落在 gap 分类
+   * 中整段跳过不投（dmg-r1-1：撤销/已送达文本不随批次重发，撤销粒度不再放大为整批）；定位
+   * 失败（结构不符）才放弃拆分整条投递（不猜测切分——宁合不裂），放弃即 warn 显形。
    */
   function splitComposed(text: string, state: RuntimeState, handle: DeliveryHandleV2): ComposedPart[] {
     const markers = extractMarkerIds(text)
@@ -1044,35 +1066,14 @@ export function createSessionDeliveryRegistry(
     }
     const parts: ComposedPart[] = []
     let cursor = 0
-    for (const bare of markers) {
-      const record = findSubmittedByMarker(state, bare)
-      if (record === undefined) {
-        // 撤销/已确认段：出站标记恒尾附（withDeliveryMarker 写侧同形），按标记字面量
-        // 定位段终点整段跳过（含段文本与标记）；全部段被跳过时返回空 parts（调用方
-        // 零段投递 = 全批撤销/已确认的合法收尾）
-        const lit = markerLiteral(bare)
-        const markerEnd = text.indexOf(lit, cursor)
-        if (markerEnd < 0) {
-          warn('splitComposed: revoked/confirmed marker not found in composed batch — delivering as one batch (undo granularity lost), sid=', state.sessionId)
-          return [{ text }]
-        }
-        cursor = markerEnd + lit.length
-        continue
-      }
+    for (const record of state.submitted.values()) {
       const idx = text.indexOf(record.text, cursor)
-      if (idx < 0) {
-        warn('splitComposed: submitted text not found in composed batch — delivering as one batch (undo granularity lost), sid=', state.sessionId)
-        return [{ text }]
-      }
-      if (idx > cursor) {
-        if (!pushRemainderPart(parts, text.slice(cursor, idx), 'gap between batch segments', state)) return [{ text }]
-      }
+      if (idx < 0) continue // 不在本批（前批在途回执未到 / 已出册）→ 不驱动拆分
+      if (idx > cursor && !consumeGap(text.slice(cursor, idx), state)) return [{ text }]
       parts.push({ text: record.text, id: record.id })
       cursor = idx + record.text.length
     }
-    if (cursor < text.length) {
-      if (!pushRemainderPart(parts, text.slice(cursor), 'tail after batch segments', state)) return [{ text }]
-    }
+    if (cursor < text.length && !consumeGap(text.slice(cursor), state)) return [{ text }]
     return parts
   }
 
@@ -1680,7 +1681,14 @@ export function createSessionDeliveryRegistry(
     if (text === '') return
     for (const bare of extractMarkerIds(text)) {
       const record = findSubmittedByMarker(state, bare)
-      if (record && confirmDeliveredVisible(sessionId, rt, record.id)) {
+      // [C04-1] 归属校验（出站回显位判据）：裸标记命中必须伴随完整出站文本（record.text =
+      // 正文 + 尾标记）。标记字面量只是身份凭据——任意进入会话记录的 user 文本（用户粘贴 /
+      // 他方注入）含排队承诺的裸标记不构成送达事实；「正文 + 标记」整体在场才是「裁决只认
+      // 会话记录」的送达事实（合批降级整批出站形态下 record.text 为消息子串，includes 同覆
+      // 盖）。custom 通道的主判据 = details.deliveryId（上方分支），本分支是文本通道唯一
+      // 送达判据，两通道判据键不通用（F41 对账口径）。
+      if (record === undefined || record.text === '' || !text.includes(record.text)) continue
+      if (confirmDeliveredVisible(sessionId, rt, record.id)) {
         state.pendingRevoke.delete(record.id) // delivered 事实 > cancel 意图 → 意图了结（dmg-r1-2）
         state.submitted.delete(bare)
       }
@@ -1862,7 +1870,9 @@ export function createSessionDeliveryRegistry(
       warn('rebuild: skipped pending-revoke entry (revoke intent held), sid=', sessionId, id)
       return
     }
-    const delivered = await transcriptHasMarker(sessionId, rt, id)
+    // [C04-1] 归属判据：text = 出站全文（正文 + 尾标记），全文包含命中才算送达——
+    // 伪造标记字面量（无正文在场）不构成送达事实，与 confirmByMessageEnd 同判据。
+    const delivered = await transcriptHasExactText(sessionId, rt, text)
     if (delivered) rt.suppressed.add(id)
     await submitToKernel(sessionId, rt, { id, text, lane: 'direct' })
     if (delivered) {
@@ -1873,7 +1883,11 @@ export function createSessionDeliveryRegistry(
     warn(`rebuild: marker-only entry ${delivered ? 'delivered' : 'requeued'}, sid=`, sessionId, id)
   }
 
-  /** transcript 标记扫描（get_entries 全量按 uuid 查找；失败保守判未送达=重投，必达优先）。 */
+  /**
+   * transcript 裸标记扫描（get_entries 全量按 uuid 查找；失败保守判未送达=重投，必达优先）。
+   * [C04-1] 本函数降格为「无出站全文可考」时的回退判定（出册竞态，正常不可达）；主判据 =
+   * transcriptHasExactText（出站全文包含，归属校验——标记字面量单独在场不构成送达事实）。
+   */
   async function transcriptHasMarker(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
     const texts = await readTranscriptUserTexts(sessionId, rt)
     if (texts === null) return false
@@ -1908,15 +1922,26 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * transcript 全文包含判定（磁盘投递记录重放的无标记条目判重）：命令/技能条目出站不注标
-   * （无裸标记可扫），已执行文本以 user entry 原文形态在 transcript——全文包含即高置信
-   * 已受理。口径与 transcriptHasMarker 同构（includes 子串）：误判已送达的方向 = 不重投
+   * transcript 全文包含判定（磁盘投递记录重放的无标记条目判重 + [C04-1] 带标记条目主判据）：
+   * 已执行/已送达文本以 user entry 原文形态在 transcript——全文包含即高置信已受理。
+   * 口径 = includes 子串：误判已送达的方向 = 不重投
    * （命令重复执行的副作用比漏投重），必达语义对无凭据条目让位于不重复执行。
    */
   async function transcriptHasExactText(sessionId: string, rt: SessionRuntime, text: string): Promise<boolean> {
     const texts = await readTranscriptUserTexts(sessionId, rt)
     if (texts === null) return false
     return texts.some((t) => t.includes(text))
+  }
+
+  /**
+   * [C04-1] transcript 送达事实判定（撤销/编辑的 delivered 事实检查，同一归属判据）：在册
+   * 出站全文命中（正文 + 尾标记）优先；无在册记录（出册竞态）回退裸标记字面量（宽度 = 旧
+   * 判据，伪造面登记同 confirmByMessageEnd）。
+   */
+  async function transcriptDeliveredOf(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
+    const submitted = rt.submitted.get(bareMarkerId(id))
+    if (submitted !== undefined && submitted.text !== '') return await transcriptHasExactText(sessionId, rt, submitted.text)
+    return await transcriptHasMarker(sessionId, rt, id)
   }
 
   /** 磁盘记录 meta.segments 的形状收窄（磁盘数据不可信：手改/版本漂移按无快照处理）。 */
@@ -1942,7 +1967,7 @@ export function createSessionDeliveryRegistry(
    *   可重复触发不无限重投；重启 = 新生命周期可再补一次（at-least-once 准确定义）；
    * - ② transcript 判重（id 精确匹配，v13.1 F41 裁决键）：custom = JSONL custom_message
    *   的 details.deliveryId（transcriptHasCustomDetailsId 零改造复用）；带标记 text =
-   *   裸标记扫描（transcriptHasMarker）；无标记 text = 全文包含（transcriptHasExactText）。
+   *   出站全文包含（transcriptHasExactText，[C04-1] 归属判据）；无标记 text 同函数同口径。
    *   命中 = 已送达：markOk 销账（ok 行）+ 既有终态记账链（submitToKernel + confirmDelivered，
    *   磁盘终局行单调累积闭环；内核判重吞掉的终局重报只补 ok，无副作用）；
    * - ③ 未命中 → 补投（deliverChatMessage 语义：入队不 abort——目标在跑时并入下一批，
@@ -2098,12 +2123,11 @@ export function createSessionDeliveryRegistry(
     }
     // ①''' per-record 补投标记（D-09/V-08）：本进程已补投过 → skip；重启 = 新生命周期
     if (rt.redeliveredIds.has(id)) return
-    // ② 会话记录裁决（id 精确匹配键，与既有重放同键三分）
+    // ② 会话记录裁决（id 精确匹配键，与既有重放同键三分；[C04-1] 带标记 text = 出站全文
+    // 归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）
     const delivered = record.payload.kind === 'custom'
       ? await transcriptHasCustomDetailsId(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
-      : record.unmarked === true
-        ? await transcriptHasExactText(sessionId, rt, text)
-        : await transcriptHasMarker(sessionId, rt, id)
+      : await transcriptHasExactText(sessionId, rt, text)
     if (delivered) {
       // 已进 transcript = 已送达：markOk 销账（ok 行 = 可丢加速索引）+ 既有终态记账链。
       // 在册条目（D10 回排队）不经 submitToKernel（已在内核）——直接终态销账。
@@ -2204,9 +2228,11 @@ export function createSessionDeliveryRegistry(
       warn('replay: terminal-settled record redelivered directly (early-ack window), sid=', sessionId, 'id=', record.id)
     } catch (e) {
       warn('replay: direct redeliver failed — promise kept for next replay, sid=', sessionId, 'id=', record.id, e)
+      // [C02-2] 文案事实驱动：D-09 补投标记在尝试前已登记（同进程不再补），补投只由重放
+      // 接管（进程重启 / session_start 差集触发）——禁「下次对账自动重试」失真承诺。
       deps.getMessageBus()?.publish(sessionId, {
         type: 'message.error',
-        payload: { sessionId, message: `补投失败（会话记录中未找到该消息），承诺保留，将在下次对账自动重试。` },
+        payload: { sessionId, message: '补投失败（出站未送达），承诺保留；补投由重放对账接管（进程重启 / session_start 差集触发）。' },
       })
     }
   }
@@ -3002,16 +3028,19 @@ export function createSessionDeliveryRegistry(
     }
 
     // 解析顺序 ③：content 模糊键（仅 pending——UR1 已关闭：内容匹配不进送达/落定判定）；
-    // 多条命中取最早记录（recordedAt 序，确定性锚）。
+    // 匹配域 = 该 target 自身的 pending 集合（rt.store 即 per-target 投递记录）；多条命中
+    // = 歧义拒绝（[C09-1] 不默选最早——默选把破坏性动作应用到调用方未指明的承诺上，且
+    // 回执 content 回吐全文构成跨会话探测通道），由调用方收窄键后重试。
     if (key.content !== undefined && key.content !== '') {
       const store = rt.store
       if (store) {
         const all = store.loadAll()
         const needle = key.content
-        const hit = [...all.records]
+        const hits = all.records
+          .filter((r) => payloadText(r.payload).includes(needle) && queuedRecordOf(store, all, r.id) !== undefined)
           .sort((a, b) => a.recordedAt - b.recordedAt)
-          .find((r) => payloadText(r.payload).includes(needle) && queuedRecordOf(store, all, r.id) !== undefined)
-        if (hit) return { layer: 'pending', deliveryId: hit.id, content: payloadText(hit.payload) }
+        if (hits.length > 1) throw new DeliveryLocateAmbiguousError(sessionId, hits.map((r) => r.id))
+        if (hits.length === 1) return { layer: 'pending', deliveryId: hits[0]!.id, content: payloadText(hits[0]!.payload) }
       }
     }
     return null
@@ -3552,7 +3581,7 @@ export function createSessionDeliveryRegistry(
       return { cancelled: false, reason: '已投递不可撤（收回失败，稍后可再试）' }
     }
     await disposeCleared(sessionId, rt, [...cleared.steering, ...cleared.followUp], exclude)
-    if (await transcriptHasMarker(sessionId, rt, clientUuid)) {
+    if (await transcriptDeliveredOf(sessionId, rt, clientUuid)) {
       rt.pendingRevoke.delete(clientUuid) // delivered 事实 > cancel 意图（D-3 口径）→ 意图了结
       rt.redeemedRevokes.delete(clientUuid) // delivered 事实优先：清移交表残留（Q1）
       rt.handle.confirmDelivered(clientUuid)
@@ -3788,7 +3817,7 @@ export function createSessionDeliveryRegistry(
     }
     if (!targetInCleared) {
       // 目标不在收回集：transcript 权威判定（已注入 = delivered；miss = 悬空窗口）
-      if (await transcriptHasMarker(sessionId, rt, clientUuid)) {
+      if (await transcriptDeliveredOf(sessionId, rt, clientUuid)) {
         return { edited: false, reason: 'delivered' }
       }
       return { edited: false, reason: 'unconfirmed' }

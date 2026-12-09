@@ -71,8 +71,8 @@ export class DeliveryAckPersistError extends Error {
  * 「受理前持久化（store.persist）失败」的分型错误（v13.1 D8/D9 分型锚）：persist 抛
  * 错 = 承诺未落盘 → 条目已回滚，**无投递承诺产生**。消费方（session-manager-handler
  * 的 sendChecked catch）据 instanceof 判别后走「拒收 + 债权 disarm」路径（D8）；其余
- * throw（出站首败等）= 承诺已 persist，走「已受理、暂未能送达、将自动补投」路径
- * （D9：armed 保留，重放接管）。
+ * throw（出站首败等）= 承诺已 persist，走「已受理并留队、补投归重放对账接管」路径
+ * （D9：armed 保留，重放接管；[C02-3/C04-6] 回执禁 retry 话术——同正文重发 = 双投）。
  *
  * 结构化字段：entryId = 被拒收条目 id。cause 的原文并入 message（回执要给用户可操作
  * 的原因——「磁盘满」与「权限不足」的恢复动作不同，只报分型等于把原因藏起来）。

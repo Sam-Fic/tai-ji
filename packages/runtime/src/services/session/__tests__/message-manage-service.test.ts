@@ -18,7 +18,7 @@
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/message-manage-service.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSessionDeliveryRegistry, DeliveryTranscriptReadError } from '../session-delivery-registry.js'
+import { createSessionDeliveryRegistry, DeliveryLocateAmbiguousError, DeliveryTranscriptReadError } from '../session-delivery-registry.js'
 import type { DeliveryStore, DeliveryStoreRecord } from '@zhushanwen/session-delivery'
 import { markerLiteral } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
@@ -216,6 +216,22 @@ describe('A 组：registry.locateEntry / revokeQueued / editQueued（v13.1 E 档
     store.persist(textRecord(A, '独 特 正 文'))
     const hit = await h.registry.locateEntry('s1', { content: '独 特 正 文' })
     expect(hit).toEqual({ layer: 'pending', deliveryId: A, content: `独 特 正 文\n${markerLiteral(bare(A))}` })
+    h.registry.dispose('s1')
+  })
+
+  it('[C09-1] locateEntry：content 多条命中 → DeliveryLocateAmbiguousError（携带全部命中 id，拒绝默选）', async () => {
+    const store = makeMemStore()
+    const h = makeHarness({ store })
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored')
+    store.persist(textRecord(A, 'deploy note: password="one"'))
+    store.persist(textRecord(B, 'deploy note: password="two"'))
+    const err = await h.registry.locateEntry('s1', { content: 'password=' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DeliveryLocateAmbiguousError)
+    expect((err as DeliveryLocateAmbiguousError).matchedIds.sort()).toEqual([A, B].sort())
+    // 单条命中仍正常返回（唯一性裁决只在多条时拒绝）
+    const single = await h.registry.locateEntry('s1', { content: 'password="two"' })
+    expect(single).toEqual({ layer: 'pending', deliveryId: B, content: `deploy note: password="two"\n${markerLiteral(bare(B))}` })
     h.registry.dispose('s1')
   })
 
@@ -497,6 +513,25 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
     const fresh = makeServiceHarness()
     expect(await fresh.service.manageMessage('t1', { action: 'edit', content: '只有新正文' })).toEqual({ revoked: false, error: 'no-target' })
     expect(fresh.locateEntry).not.toHaveBeenCalled()
+  })
+
+  it('[C09-1] content 键多条命中 → ambiguous（回执不含命中承诺全文，不默选最早）', async () => {
+    const h = makeServiceHarness()
+    h.locateEntry.mockRejectedValue(new DeliveryLocateAmbiguousError('t1', [A, B]))
+    const reply = await h.service.manageMessage('t1', { action: 'revoke', content: 'password=' })
+    expect(reply).toEqual({ revoked: false, error: 'ambiguous' })
+    expect(h.revokeQueued).not.toHaveBeenCalled() // 歧义不触发破坏性动作
+  })
+
+  it('[C09-1] content 键撤销成功：回执 content = 调用方定位子串（不回吐承诺全文）；id 键维持全文回显契约', async () => {
+    const h = makeServiceHarness()
+    h.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: 'deploy note: password="Hunter2"\n<--m-->' })
+    h.revokeQueued.mockResolvedValue({ revoked: true, content: 'deploy note: password="Hunter2"' })
+    const viaContent = await h.service.manageMessage('t1', { action: 'revoke', content: 'password=' })
+    expect(viaContent).toEqual({ action: 'revoked', layer: 'pending', revoked: true, content: 'password=' })
+
+    const viaId = await h.service.manageMessage('t1', { action: 'revoke', deliveryId: A })
+    expect(viaId).toEqual({ action: 'revoked', layer: 'pending', revoked: true, content: 'deploy note: password="Hunter2"' })
   })
 })
 
