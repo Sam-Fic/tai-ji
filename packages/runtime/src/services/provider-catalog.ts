@@ -82,12 +82,27 @@ export function isCommandCredentialValue(apiKey: unknown): boolean {
 }
 
 /**
- * 实例是否持有可用凭据：trim 后非空白的字符串且非 command 形态。'' 是 schema 违规值；
- * 空白串（'   '，手改文件产物）与 '' 同判不算凭据（与 resolver isUsableApiKey、
+ * 凭据可用性 trim 门共享原语（不含 command 维度）：trim 后非空白的字符串。'' 是 schema
+ * 违规值；空白串（'   '，手改文件产物）与 '' 同判不算凭据。
+ *
+ * 三源同判据的单一实现（RX2-01「显示 ≠ 生效」分叉防线）：resolver.isUsableApiKey（
+ * models.json / auth.json 侧）与 helper.hasUsableStoredApiKey（catalog / custom 源
+ * apiKeySet 收窄）委托本函数，hasUsableInstanceApiKey 在其上叠 command 维度——一处收紧
+ * 三处同收，杜绝「一处收紧另两处忘改」的判据漂移（三源对拍测试锁定同一输入矩阵）。
+ * command 维度只属实例注册面（实例桥读侧拒绝，实装锚点见 hasUsableInstanceApiKey），
+ * auth.json / models.json / catalog 源不存在该维度，故不并入本原语。
+ */
+export function isUsableCredentialValue(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * 实例是否持有可用凭据：trim 门（isUsableCredentialValue）且非 command 形态。'' 是 schema
+ * 违规值；空白串（'   '，手改文件产物）与 '' 同判不算凭据（与 resolver isUsableApiKey、
  * F-G2-3 的 apiKeySet 收窄同一口径——凭据存在性判定三源同判据）。
  */
 export function hasUsableInstanceApiKey(apiKey: unknown): boolean {
-  return typeof apiKey === 'string' && apiKey.trim() !== '' && !isCommandCredentialValue(apiKey)
+  return isUsableCredentialValue(apiKey) && !isCommandCredentialValue(apiKey)
 }
 
 /**

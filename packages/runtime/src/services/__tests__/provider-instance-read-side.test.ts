@@ -32,6 +32,7 @@ import {
   instanceCredentialEnvNames,
   isCommandCredentialValue,
   isTaijiExtraProvider,
+  isUsableCredentialValue,
   readInstanceModelOverride,
 } from '../provider-catalog.js'
 import type { CatalogOverlayState } from '../provider-catalog-refresh.js'
@@ -747,5 +748,75 @@ describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例
     const oauthRow = listProviders(configStore, undefined, undefined, blankOauthResolver, { listSync: () => [] }).find(r => r.id === BASE)!
     expect(oauthRow.apiKeySet).toBe(false)
     expect(oauthRow.enabled).toBe(false)
+  })
+})
+
+describe('凭据可用性判据三源对拍（trim 门共享原语 isUsableCredentialValue）', () => {
+  const BASE = 'opendesign'
+  // 同一输入矩阵打三源公共面：resolver isUsableApiKey 与 helper hasUsableStoredApiKey 是
+  // 私有函数，经各自公共投影观察（auth.json / 实例源桩清空，投影值只由 models.json trim
+  // 门决定）；catalog hasUsableInstanceApiKey 导出直调。历史形态：trim 门曾三处各写一份、
+  // 「三源同判据」注释互引，一处收紧另两处忘改无红灯——收编共享原语后本组对拍防回归
+  // （对拍语义：resolver/helper 全矩阵同输出，catalog 唯 command 形态额外 false）。
+  const MATRIX: ReadonlyArray<{ label: string; value: unknown; usable: boolean }> = [
+    { label: '空串（schema 违规）', value: '', usable: false },
+    { label: '空白串（手改产物）', value: '   ', usable: false },
+    { label: '合法字符串 key', value: 'sk-normal-key', usable: true },
+    { label: 'command 形态（! 前缀）', value: COMMAND_KEY, usable: true },
+    { label: '数字（手改产物）', value: 42, usable: false },
+    { label: 'null', value: null, usable: false },
+    { label: 'undefined（缺失）', value: undefined, usable: false },
+    { label: '非空对象（手改产物）', value: { stolen: 'object' }, usable: false },
+  ]
+
+  /** resolver isUsableApiKey 投影：hasProviderCredential = auth.json(空) ∪ 实例(空) ∪ models.json trim 门。 */
+  function resolverModelsJsonUsable(value: unknown): boolean {
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
+      configStore: {
+        readModels: () => ({ providers: { [BASE]: { apiKey: value } } }),
+        getProviderConfig: () => ({ apiKey: value }),
+      } as unknown as IConfigStore,
+    })
+    return resolver.hasProviderCredential(BASE)
+  }
+
+  /** helper hasUsableStoredApiKey 投影：catalog 行 apiKeySet = 凭据批量清单(空) ∪ 本判定。 */
+  function helperStoredApiKeyUsable(value: unknown): boolean {
+    const store = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: value } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const stubResolver = {
+      hasProviderCredential: () => false,
+      listCredentialBackedProviderIds: () => new Set<string>(),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as Parameters<typeof listProviders>[3]
+    const row = listProviders(store, undefined, undefined, stubResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    return row.apiKeySet
+  }
+
+  it('共享原语：纯 trim 门，全矩阵与 resolver / helper 投影同输出', () => {
+    for (const { value, usable } of MATRIX) {
+      expect(isUsableCredentialValue(value)).toBe(usable)
+      expect(resolverModelsJsonUsable(value)).toBe(usable)
+      expect(helperStoredApiKeyUsable(value)).toBe(usable)
+    }
+  })
+
+  it('catalog 版 = 原语 ∧ 非 command：全矩阵同输出，唯 command 形态额外 false（实例注册面语义，不并入原语）', () => {
+    for (const { value, usable } of MATRIX) {
+      const isCommand = typeof value === 'string' && value.startsWith('!')
+      expect(hasUsableInstanceApiKey(value)).toBe(isCommand ? false : usable)
+    }
+    // command 维度只属实例注册面（实例桥读侧拒绝不注册）；models.json / auth.json /
+    // catalog 源不存在该维度——本条把三源间唯一语义分歧点钉在 command 形态上。
+    expect(hasUsableInstanceApiKey(COMMAND_KEY)).toBe(false)
+    expect(resolverModelsJsonUsable(COMMAND_KEY)).toBe(true)
+    expect(helperStoredApiKeyUsable(COMMAND_KEY)).toBe(true)
   })
 })

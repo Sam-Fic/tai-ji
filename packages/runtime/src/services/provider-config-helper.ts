@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, resolveInstanceModels } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -382,10 +382,11 @@ function resolveCatalogDisplayFields(
  * isUsableApiKey / hasUsableInstanceApiKey 实例侧判定同一口径（凭据存在性三源同判据）。
  * RX2-02 收口：custom 源此前 `!!config.apiKey` 宽松 truthy，空白串与非字符串（手改
  * models.json 产物）被误判已配置（status=connected）而 resolver 判无凭据（显示 ≠ 生效）。
- * catalog 路径 apiKeySet 收窄（F-G2-3）同走本判定。
+ * catalog 路径 apiKeySet 收窄（F-G2-3）同走本判定。实现委托共享原语
+ * isUsableCredentialValue（provider-catalog 单源），三源对拍测试锁定同一输入矩阵。
  */
 function hasUsableStoredApiKey(value: unknown): boolean {
-  return typeof value === 'string' && value.trim() !== ''
+  return isUsableCredentialValue(value)
 }
 
 /** catalog 源单条 ProviderInfo 装配（listProviders catalog 循环体提取，行为逐字保持）。 */
@@ -459,11 +460,17 @@ function buildCatalogProviderInfo(
  * 附加段 = 模板 ⊕ 远程元数据）。读侧每次现取，目录投喂新增的模型在下一次列表读取即出现
  * 在实例行与模型选择器。
  * override 含畸形条目（非对象 / id 不是非空字符串）→ 返回 undefined：该实例按单实例隔离
- * （pi 侧实例桥同样跳过注册），其余实例与 base 行照常——一条坏条目不打穿整张列表。
+ * （pi 侧实例桥同样跳过注册。实装锚点：extensions/universal/provider-live-sync/src/
+ * instances-bridge.ts:646-651 foldOverrideEntries——override 条目缺非空字符串 id 即
+ * skippedPlan warn 整实例不注册；实例桥变更时随实装版重验），其余实例与 base 行照常——
+ * 一条坏条目不打穿整张列表。
  * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
- * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对 command
- * 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离）。
+ * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对
+ * command 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离。实装锚点：
+ * extensions/universal/provider-live-sync/src/instances-bridge.ts:585-599
+ * entryLevelRejection——command 凭据 isCommandCredential 命中即 skippedPlan error
+ * 不注册；实例桥变更时随实装版重验）。
  * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）
  * ——停用实例（enabled:false）不注册进 pi，列表必须显示停用，不能只看白名单。
  * api 字段不派生：实例模型继承 base、各模型 api 可能不同，谎报统一值会误导前端；

@@ -34,7 +34,7 @@ import type { AuthService } from './auth-service.js'
 import type { AuthStorage, Credential } from './auth-storage.js'
 import type { ProviderInstance } from '@taiji/shared'
 import { parseConfigValueTemplate, resolveConfigValueTemplate } from '@zhushanwen/pi-rpc'
-import { isCommandCredentialValue, hasUsableInstanceApiKey } from '../provider-catalog.js'
+import { isCommandCredentialValue, hasUsableInstanceApiKey, isUsableCredentialValue } from '../provider-catalog.js'
 import builtinData from '../../generated/builtin-providers.json'
 
 /** 凭据源标识（与接口返回的 source 同域）。 */
@@ -153,10 +153,11 @@ function readAuthCredentialKey(credential: Credential): { key: string; kind: Pro
 /**
  * models.json / 实例 apiKey 是否是可用凭据（trim 后非空白的字符串）。'' 是 schema 违规值；
  * 空白串（'   '，手改文件产物）与 '' 同判——空白串不算凭据（与 F-G2-3 的 apiKeySet 收窄、
- * hasUsableInstanceApiKey 实例侧判定同一口径，三源同判据）。
+ * hasUsableInstanceApiKey 实例侧判定同一口径，三源同判据）。实现委托共享原语
+ * isUsableCredentialValue（provider-catalog 单源），三源对拍测试锁定同一输入矩阵。
  */
 function isUsableApiKey(apiKey: unknown): apiKey is string {
-  return typeof apiKey === 'string' && apiKey.trim() !== ''
+  return isUsableCredentialValue(apiKey)
 }
 
 /**
