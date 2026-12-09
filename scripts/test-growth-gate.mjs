@@ -21,7 +21,8 @@
  *
  * 阈值体系（自身噪声倍数，基 = 校准轮中位数与极差）：
  *   files 增长 > +1 硬红（恰 +1 → WARN 提示并簇）
- *   cpuSeconds 棘轮：delta > max(2s, 2×cpuRange, 10%×cpuMedian)
+ *   cpuSeconds 棘轮：delta > max(2s, 2×cpuRange, 25%×cpuMedian)
+ *   整体聚合轴：ΣcpuSeconds 涨幅 > 10%（单包阈放宽后的系统性劣化拦截）
  *
  * 快照 schema（v3，单一事实源 = scripts/test-growth-snapshot.json，随校准轮更新入库）：
  *   _meta.schemaVersion           3；门运行时遇非 3 → 整体 SKIP（待重校准）
@@ -310,7 +311,7 @@ function judgeFileCount(current, baseline, violations, warns) {
   }
 }
 
-/** CPU 棘轮：delta > max(2s, 2×cpuRange, 10%×cpuMedian) → 红。一个口径同时覆盖原三轴
+/** CPU 棘轮：delta > max(2s, 2×cpuRange, 25%×cpuMedian) → 红。一个口径同时覆盖原三轴
  *  （v2 的逐文件套件时间 / 包级聚合 / 墙钟棘轮）：同文件膨胀、分散小加量、装载劣化
  *  都在进程树 CPU 总量里显形，且负载无关。 */
 function judgeCpuRatchet(current, baseline, violations) {
@@ -318,7 +319,10 @@ function judgeCpuRatchet(current, baseline, violations) {
   const cc = current.cpuSeconds
   if (!bc || typeof cc !== 'number') return
   const delta = cc - bc.median
-  const threshold = Math.max(2, 2 * (bc.range ?? 0), 0.10 * bc.median)
+  // CPU 百分比阈 25%（2026-12-09 用户裁决）：混合核机器上 vitest worker 落 P/E 核由调度器
+  // 逐轮决定，实测门测膨胀 +11%~+24.8%（taskpolicy 实验：同指令数 E 核 CPU 秒 2.36 倍），
+  // 10% 阈在漂移下误报；25% 封顶覆盖全部实测漂移，系统性劣化由聚合轴拦截。
+  const threshold = Math.max(2, 2 * (bc.range ?? 0), 0.25 * bc.median)
   if (delta > threshold) {
     violations.push({
       message: `cpuSeconds 棘轮：${bc.median.toFixed(2)}s → ${cc.toFixed(2)}s（delta +${delta.toFixed(2)}s > 阈值 ${threshold.toFixed(2)}s，基线 median ${bc.median}s / range ${bc.range ?? 0}s）——进程树 CPU 总量超阈（同文件膨胀/分散小加量/装载劣化都在此显形，负载无关）`,
@@ -892,7 +896,9 @@ function adjudicatePackage(pkg, current, baseline, failures, skipRegistered, cov
   if (!current) return false // 零收集 skip 包
   const { needsHuman, judge } = needsHumanOrJudge(pkg, current, baseline, skipRegistered)
   const { verdict, hasFail } = verdictOf(needsHuman, judge, covered, line)
-  line(`包 ${pkg}：${verdict}（files ${current.files}${baseline ? `，快照 ${baseline.files}` : '，首见'}）`)
+  const cpuNow = typeof current.cpuSeconds === 'number' ? `${current.cpuSeconds.toFixed(2)}s` : 'n/a'
+  const cpuBase = baseline && typeof baseline.cpuSeconds?.median === 'number' ? `${baseline.cpuSeconds.median.toFixed(2)}s` : 'n/a'
+  line(`包 ${pkg}：${verdict}（files ${current.files}${baseline ? `，快照 ${baseline.files}` : '，首见'}，cpu ${cpuNow}，基线 median ${cpuBase}）`)
   discloseJudgeDetail(judge, line)
   return hasFail
 }
@@ -964,6 +970,24 @@ export function runGrowthGate(deps, args) {
   }
 
   applyAcceptOverwrite(deps, args, snapshot, toMeasure, measured, keySet, line, nowIso)
+
+  // 整体聚合轴（2026-12-09 用户裁决）：单包阈放宽到 25% 后对系统性劣化的拦截——聚合
+  // 后核放置方差抵消（实测单包最高 +21.0% 时 47 包总和仅 +3.2%），比例比单包紧。
+  // 只对基线与实测双方均有 CPU 值的包求和；files 轴不进聚合（结构变化逐包判定）。
+  let baseSum = 0
+  let nowSum = 0
+  for (const pkg of toMeasure) {
+    const current = measured.get(pkg)
+    const baseline = snapshot.packages[pkg]
+    if (!current || !baseline || typeof current.cpuSeconds !== 'number' || typeof baseline.cpuSeconds?.median !== 'number') continue
+    baseSum += baseline.cpuSeconds.median
+    nowSum += current.cpuSeconds
+  }
+  if (baseSum > 0 && (nowSum - baseSum) / baseSum > 0.10) {
+    hasFail = true
+    line(`整体聚合：cpuSum ${baseSum.toFixed(2)}s → ${nowSum.toFixed(2)}s（+${(((nowSum - baseSum) / baseSum) * 100).toFixed(1)}%，超 10% 聚合阈——系统性劣化）`)
+    line('  恢复动作：排查新增顶层 import 装载开销 / mock 重组件 / 拆套件')
+  }
 
   if (hasFail) {
     line(`status=FAIL base=${mergeBase} 触达 ${selected.size} 包，存在超阈值/测量失败/需人工裁决条目`)
