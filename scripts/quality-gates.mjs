@@ -868,7 +868,9 @@ function runTestGrowthGate(deps, base, gates) {
     return { exitCode: 2, error: { message: 'test-growth-gate 用法/环境错误（exit 2）', detail: tailLines(out, 30) } }
   }
   const status = r.status === 0 ? (out.match(STATUS_RE)?.[1] === 'SKIP' ? 'SKIP' : 'PASS') : 'FAIL'
-  gates.push({ name: 'test-growth', status, detail: tailLines(out, 20) })
+  // test-growth 门明细全量保留：包名排序下靠前的 FAIL 块（如 core）会被小尾窗截掉，
+  // 造成「每轮随机爆一个包」的假象（2026-12-09 实证：core files 恒红六轮不可见）。
+  gates.push({ name: 'test-growth', status, detail: tailLines(out, 1000) })
   return null
 }
 
