@@ -6,20 +6,21 @@
 //   - batch.js   `subagent_batch` 批量 tool 的专用执行体——纯收集：直接返回全部
 //                成员结果，无归约节点（归约由主 agent 自行完成）
 //   - fan-out.js 通用模板——同一收集内核 + 可选 aggregate 归约段
-// 收拢为单实现的理由：收集语义（成员对象校验 / 派发 / allSettled 降级 / 产物契约
+// 收拢为单实现的理由：收集语义（成员对象校验 / 调用规格构造 / allSettled 结算 / 产物契约
 // 谓词 / 通知体积截断 / partial 收尾）是同一套契约的两处消费，复制两份必然漂移
 //（deliverables 谓词、截断阶梯任一侧漏改即批量行为分叉）。
 //
-// 注入依赖：agent / parallel / log 是 worker 模板宿主注入的自由变量，本模块不 import
-// 它们——由调用方作参数传入（模板自身是这些变量的宿主）。fs 取 Node 内置。
+// 注入依赖：本模块是纯数据内核，不接 agent / parallel——R-A 方言要求注入名只在模板
+// 脚本作用域作裸 callee，派发点在模板脚本的 phase 分区内，不经本模块中转；log 由调用
+// 方传入 settleMembers 供进度日志。fs 取 Node 内置。
 //
 // label 参数 = 调用方模板名（"batch" / "fan-out"）：进错误文案前缀、日志文案、成员
 // description 前缀（成员复用身份键，同 run 内同名在途会拒绝或续写为同一身份）与
 // 收尾 message——同一内核两处消费的归因可读（用户从通知文案一眼看出是哪个入口派的
 // 批次），也是 resume 回放时成员身份不撞车的前提（两模板的 label 不同 → 身份键不同）。
 //
-// 结构：入参校验（parseTasks 编排 + 4 个谓词函数）/ 产物契约谓词 / 派发 / 单成员结算 /
-// 截断与 outcome。函数粒度按 metrics 门禁（maxCyclomatic 15）切分——收集段天然是
+// 结构：入参校验（parseTasks 编排 + 4 个谓词函数）/ 产物契约谓词 / 成员调用规格构造 /
+// 结算 / 截断与 outcome。函数粒度按 metrics 门禁（maxCyclomatic 15）切分——收集段天然是
 // 「多形态分支 × 多字段」的判定矩阵，揉在一个函数里既不可读也不可测。
 "use strict";
 
@@ -177,7 +178,7 @@ function missingDeliverables(member, r) {
   return missing;
 }
 
-// ── 派发 ───────────────────────────────────────────────
+// ── 成员调用规格构造（派发点在模板脚本作用域，R-A）──────────────────
 
 /**
  * 成员级覆盖展开：字段存在且为非空字符串才进 agent() 调用，未指定字段不写 key——
@@ -209,20 +210,23 @@ function buildMemberCall(member, i, label) {
 }
 
 /**
- * 并行派发全部成员。
+ * 全部成员的 agent() 调用规格数组（派发序 = tasks 序；不在本内核派发——调用在模板
+ * 脚本作用域经 `parallel(calls.map((c) => agent(c)))` 裸 callee 直呼完成，R-A 方言）。
+ * 成员 description/身份键构造保持本内核单源（身份键不漂移的关键）。
  *
- * parallel() 接受 Promise 数组；agent() 返回 Promise。allSettled 语义由 parallel 归一化
- * 承担：成员死亡（SIGTERM/引擎崩溃）降级为 {status:"failed", error} 条目，不炸整批。
+ * parallel() 引擎侧承担 allSettled 归一化：成员死亡（SIGTERM/引擎崩溃）降级为
+ * {status:"failed", error} 条目，不炸整批；失败判定由 settleMembers 按条目字段做。
+ *
+ * @param tasks parseTasks 校验后的成员对象数组
+ * @param label 调用方模板名（身份键前缀，两模板不同 → 身份键不撞车）
+ * @returns agent() 对象实参数组（派发序与 tasks 下标一一对应）
  */
-async function dispatchMembers(opts) {
-  const tasks = opts.tasks;
-  return opts.parallel(
-    tasks.map((member, i) => opts.agent(buildMemberCall(member, i, opts.label))),
-  );
+function buildMemberCalls(tasks, label) {
+  return tasks.map((m, i) => buildMemberCall(m, i, label));
 }
 
-// ── 单成员结算 ───────────────────────────────────────────
-// 收集结果：taskIndex/task 以 tasks（派发序）为权威源，不采信成员自报。
+// ── 结算 ─────────────────────────────────────────────
+// 收集结果：task 文本与派发序下标以 tasks（派发序）为权威源，不采信成员自报。
 // [§3.3.10] 声明 deliverables 的成员在结算前先过交付校验：全满足 → 成功交付；
 // 部分满足 → status 维持 ok（不进失败、无 cause），缺项进 partialMembers + 条目
 // observations；全不满足 → failed（agent.no_deliverable——宣称完成但没产物）。
@@ -286,16 +290,16 @@ function settleDeliverablesMember(task, i, r, member) {
 }
 
 /**
- * 并行派发 + allSettled 收集 + 交付结算。
+ * 结算 parallel 归一化后的全部成员结果（allSettled：rawResults[i] 按 status/error
+ * 判失败，与派发序下标一一对应；交付校验语义见上方区块注释）。
+ *
+ * @param rawResults parallel(...) 归一化结果（与 tasks 等长，parallel 归一化保证）
+ * @param tasks parseTasks 校验后的成员对象数组（task 文本与派发序下标的权威源）
+ * @param label 调用方模板名（错误文案前缀 + 日志文案）
+ * @param log 进度日志（注入自由变量）
  * @returns results（派发序）+ partialMembers（部分交付成员清单）+ failedCount
  */
-async function collectMembers(opts) {
-  const tasks = opts.tasks;
-  const label = opts.label;
-  opts.log(label + " 开始，tasks=" + tasks.length);
-
-  const rawResults = await dispatchMembers({ tasks, label, agent: opts.agent, parallel: opts.parallel });
-
+function settleMembers(rawResults, tasks, label, log) {
   const results = [];
   const partialMembers = [];
   let failedCount = 0;
@@ -322,7 +326,7 @@ async function collectMembers(opts) {
     // 全部成员失败 → run failed（终局通知带 NOT task completion 指引）
     throw new Error(label + ": all tasks failed (" + failedCount + "/" + tasks.length + ")");
   }
-  opts.log(label + " 收集完成：ok=" + (tasks.length - failedCount) + " failed=" + failedCount);
+  log(label + " 收集完成：ok=" + (tasks.length - failedCount) + " failed=" + failedCount);
 
   return { results, partialMembers, failedCount };
 }
@@ -415,11 +419,13 @@ function buildOutcome(opts) {
   return outcome;
 }
 
-// 导出面 = 三个编排入口（模板只消费这三个）。RESULTS_BUDGET_CHARS 是内核内部预算
-// 常量（通知体积保序截断），不做导出——无契约消费者；其值由 batch-script.test.ts
+// 导出面 = 四个编排入口（模板只消费这四个）：parseTasks 入参校验 / buildMemberCalls
+// 出调用规格 / settleMembers 结算 / buildOutcome 组装终局。RESULTS_BUDGET_CHARS 是内核
+// 内部预算常量（通知体积保序截断），不做导出——无契约消费者；其值由 batch-script.test.ts
 // 直接 require 本模块文件断言（锁常量而非锁导出面）。
 module.exports = {
   parseTasks,
-  collectMembers,
+  buildMemberCalls,
+  settleMembers,
   buildOutcome,
 };
