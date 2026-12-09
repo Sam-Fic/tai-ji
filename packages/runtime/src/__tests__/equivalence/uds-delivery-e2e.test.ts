@@ -499,7 +499,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         )
         const assistantText = contentToText(longEnd.message?.content)
         expect(assistantText.replace(/\s+/g, '')).toContain(LONG_TASK.replace(/\s+/g, ''))
-        const stopReason = (longEnd as { stopReason?: string }).stopReason
+        // stopReason 在 assistant 消息体上（pi AssistantMessage 字段），不是事件顶层
+        const stopReason = (longEnd.message as { stopReason?: string } | undefined)?.stopReason
         expect(stopReason ?? 'stop').not.toBe('aborted')
 
         // 补投消息并入下一批（会话记录新 user 条目，位于长任务之后）
