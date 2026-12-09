@@ -1660,6 +1660,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: settledRecordEvent(),
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: undefined,
     }
@@ -1706,6 +1707,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 1,
       lastEvent: undefined,
     }
@@ -1730,6 +1732,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
+        status: 'running' as const,
         lastSeq: 1,
         lastEvent: undefined,
       },
@@ -1749,6 +1752,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
+        status: 'running' as const,
         lastSeq: 1,
         lastEvent: undefined,
       },
@@ -1789,6 +1793,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: {
         type: 'record-round-idle' as const,
@@ -1826,6 +1831,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 4,
       lastEvent: { type: 'record-round-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
     }
@@ -1856,6 +1862,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 5,
       lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
     }
@@ -1882,6 +1889,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 4,
       lastEvent: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
     }
@@ -1915,6 +1923,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: roundIdle,
     }
@@ -1944,6 +1953,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 6,
       lastEvent: roundIdle,
+      status: 'idle' as const,
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.result).toBe('new round summary')
@@ -1970,6 +1980,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 3,
       lastEvent: undefined,
+      status: 'idle' as const,
     }
     // 无条目：终局摘要锚
     expect(projectV2Subagent(registered, undefined, fold)!.result).toBe('settled summary')
@@ -2004,6 +2015,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 4,
       lastEvent: roundIdle,
+      status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('engine crashed')
   })
@@ -2030,6 +2042,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 5,
       lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      status: 'running' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
   })
@@ -2056,6 +2069,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 3,
       lastEvent: undefined,
+      status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('settled failure')
   })
@@ -2257,6 +2271,7 @@ describe('mergeEventProjection（单点合并）', () => {
       identity: createdEvent('sa-1'),
       bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
       settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      status: 'running' as const,
     }
     sources.recordFolds.set('sa-1', fold)
     const merged = mergeEventProjection(sources, 's1')
@@ -2272,6 +2287,7 @@ describe('mergeEventProjection（单点合并）', () => {
     sources.recordFolds.set('sa-foreign', {
       identity: foreign, bound: undefined, round: undefined, epoch: undefined,
       roundIdle: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      status: 'running' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
     expect(merged.subagents.has('sa-foreign')).toBe(false)
@@ -2301,6 +2317,7 @@ describe('mergeEventProjection（单点合并）', () => {
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 3, lastEvent: undefined,
+      status: 'idle' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
     // run 骨架行 running 被 record 终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）

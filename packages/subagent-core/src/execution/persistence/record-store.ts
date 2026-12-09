@@ -424,10 +424,14 @@ export class RecordStore {
       writeManifestPersisted: (id, m) => this.writeManifestPersisted(id, m),
       writeTerminalManifest: (r) => this.writeTerminalManifest(r),
       // [W1 / D3] 终局事件 + v2 终态条目（markSettled 写点；archive 真终局路径同款）。
-      settleViaJournal: (r, endedAt) => this.eventStreamFace?.settleViaJournal(r, endedAt),
+      settleViaJournal: (r, endedAt) => {
+        this.eventStreamFace?.settleViaJournal(r, endedAt);
+        this.verifyStatusProjectionAtJournalWrite(r);
+      },
       // [W1 / D3] 事件追加注入位（markReopened 的 record-reopened 帧）。
       appendJournalEvent: (r, input) => {
         this.eventStreamFace?.appendJournal(r.id, input);
+        this.verifyStatusProjectionAtJournalWrite(r);
       },
       // [② 读侧换源] fold 访问注入位（markResurrected 的 revive 基线水合读事件面
       // 折叠——调用时解引用，事件面未接线（纯内存形态）返回 undefined = 水合 no-op）。
@@ -451,9 +455,40 @@ export class RecordStore {
       // record 轮次事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
       appendJournalEvent: (r, input) => {
         this.eventStreamFace?.appendJournal(r.id, input);
+        this.verifyStatusProjectionAtJournalWrite(r);
       },
       notifyChange: () => this.notifyChange(),
     };
+  }
+
+  /**
+   * [unified-delivery-semantics D2] 写入即派生核对：生命周期帧落账点（round-started /
+   * round-idle / settled / reopened）校验内存 status 与事件流派生值一致（派生值 =
+   * fold.status，唯一派生点在 record-events 的 applyRecordEvent）。
+   *
+   * 为何不覆盖 all status 写点：tryEnterRunning / resurrectClosed 是尚未落帧的占用
+   * 声明（claim window）——该窗口内 running 与派生 idle 的差异合法，不参与核对；
+   * record-created 是出生构造（唯一一次，写侧同点）——判别依据见
+   * record-status-projection 模块头。
+   *
+   * 不一致 = 写点漂移（代码回归）；只 error 留痕不抛——诊断面不阻断执行链，漂移
+   * 事实留在日志供定位（恢复动作：同一写点同时更新 status 与生命周期帧）。
+   */
+  private verifyStatusProjectionAtJournalWrite(record: ExecutionRecord): void {
+    const fold = this.eventStreamFace?.foldOf(record.id);
+    if (fold === undefined || fold.status === record.status) return;
+    logger.error(
+      "[subagents] record status projection mismatch at journal write point — status cache drifted from the event stream",
+      {
+        detail: {
+          id: record.id,
+          status: record.status,
+          foldedStatus: fold.status,
+          lastEvent: fold.lastEvent?.type,
+          recovery: "update record.status and the lifecycle frame at the same write point",
+        },
+      },
+    );
   }
 
   /** session_start 后由 SubagentService.initSession 调，注入真实 Pi handle；session
@@ -525,7 +560,10 @@ export class RecordStore {
   archive(record: ExecutionRecord): void {
     this.records.delete(record.id);
     if (record.endedAt !== undefined) {
-      if (this.eventStreamFace !== undefined) this.eventStreamFace.settleViaJournal(record, record.endedAt);
+      if (this.eventStreamFace !== undefined) {
+        this.eventStreamFace.settleViaJournal(record, record.endedAt);
+        this.verifyStatusProjectionAtJournalWrite(record);
+      }
       // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
       else {
         const endedAt = record.endedAt; // 闭包内收窄保持（属性访问不跨函数保留窄化）

@@ -373,6 +373,18 @@ export function getCurrentActivity(
  * 与「拼接所有 assistant message」语义一致。单 turn 场景两者完全等价。
  */
 export function getFullText(record: ExecutionRecord): string {
+  return rebuildResult(record);
+}
+
+/**
+ * [unified-delivery-semantics D5] 结果重建单点：全部执行文本按序拼接（非末条）。
+ *
+ * 规则与 output-collector.getFullText（pi-subagent-cli 镜像实现）同源：turns[].text
+ * 过滤空串后以空行连接。权威源 = 子会话记录聚合出的 turns；record.result 只是
+ * 可丢缓存（副本剃刀 #4）——settled entry 的 result 由同一规则在写点物化，本函数
+ * 按需重算必须与其逐字相等（验收 case D5）。
+ */
+export function rebuildResult(record: ExecutionRecord): string {
   return joinTurnText(record.turns);
 }
 

@@ -7426,7 +7426,10 @@
         "packages/runtime/src/index.ts",
         "packages/session-delivery/src/**",
         "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
-        "packages/runtime/src/__tests__/probes/p-uds-delivery.mjs"
+        "packages/runtime/src/__tests__/probes/p-uds-delivery.mjs",
+        "packages/subagent-core/src/execution/domain/record-status-projection.ts",
+        "packages/subagent-core/src/execution/persistence/record-events.ts",
+        "packages/subagent-core/src/execution/persistence/execution-record.ts"
       ],
       "layer": "L2.5",
       "assets": [
@@ -7448,7 +7451,31 @@
       "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime test -- src/__tests__/equivalence/uds-delivery-e2e'.test.ts'",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容），spec=真 pi 进程（T1/T2/T3/T5/T7/D7）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
+      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 RecordStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等），spec=真 pi 进程（T1/T2/T3/T5/T7/D7）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
+    },
+    {
+      "id": "E2E-UDS-02",
+      "summary": "D2/D5 单元层：record status 事件流投影一致性（正常相等 / 不一致报红）+ rebuildResult 全量轮次拼接与父会话 settled entry result 同源",
+      "scope": [
+        "packages/subagent-core/src/execution/domain/record-status-projection.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-status-projection.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/rebuild-result.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-status-projection.test.ts src/execution/__tests__/rebuild-result.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "mock 型单测（纯函数，零 FS / 零进程），登记动因 = 新文件落在 e2e-map 看护目录（execution/__tests__/ 已有同目录资产，防漏登记门禁按目录看守）。D2：status 由 record 事件流折叠派生（唯一派生点 = RecordEventFoldState.status / applyRecordEvent），正常数据缓存值与派生值相等、构造不一致必须报红（ok=false / assert 抛错）；D5：rebuildResult 与 getFullText 同源（全部轮次文本按序拼接，非末条），终态条目 result（写侧构造器）与重建值逐字相等，反例对照断言可失败。"
     },
     {
       "id": "E2E-INTEG-96",

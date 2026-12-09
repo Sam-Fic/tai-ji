@@ -214,11 +214,14 @@ export type {
 
 // execution-record 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
 // calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentRecord 派生视图族）。
+// rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {
   computeElapsedSeconds,
   deriveOutcome,
   getAllToolCalls,
+  getFullText,
   projectOutcome,
+  rebuildResult,
 } from "./execution/persistence/execution-record.ts";
 
 // SubagentService 聚合范围 + 进程单例访问器（post-convergence D8）：访问器经
@@ -374,6 +377,15 @@ export {
   type RecordSettledEvent,
   applyRecordEvent,
 } from "./execution/persistence/record-events.ts";
+// [unified-delivery-semantics D2] status 缓存投影的唯一读入口与一致性核对
+// （派生值本体 = RecordEventFoldState.status，applyRecordEvent 是唯一写者）。
+export {
+  assertStatusProjection,
+  checkStatusProjection,
+  deriveStatusFromEvents,
+  type RecordStatusProjectionVerdict,
+  type StatusProjectionTarget,
+} from "./execution/domain/record-status-projection.ts";
 // [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送
 // 通道，本模块只保留补读与恢复读原语。
 export {

@@ -26,6 +26,10 @@
  *   UDS-D8  persist 失败不产生假受理：persist 抛错 → 受理被拒（无队列行、无假「已受理」）
  *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
  *   UDS-D10 断连未知：回排队 + 上报「未知」（不标失败）；会话记录裁决补投
+ *   UDS-D2 status 是投影：真 RecordStore 写点逐点核对（缓存值 == 事件流派生值）；
+ *           构造 events/record 不一致 → 一致性检查报红（ok=false / 断言抛错）
+ *   UDS-D5 结果可重建：多轮执行（真轮终物化）后 archive 写出父会话 settled entry——
+ *           rebuildResult() 与该 entry 的 result 逐字相等（非末条，全部轮次拼接）
  *   UDS-B1 旧 delivery-outbox/ 启动 rename；旧目录一版兼容读（旧记录可读）；新写入只
  *           落 delivery-records/（含新旧目录并存时的兼容读形态）
  *   UDS-B2 旧 {"t":"ack"} 行读为终局且带 legacy 标记；新写只写 {"t":"settled",...}
@@ -46,12 +50,13 @@ const WORK_ROOT = mkdtempSync(join(tmpdir(), 'uds-probe-work-'))
 let MOD = null
 async function load() {
   if (MOD) return MOD
-  const [regMod, claimsMod, sdMod, epMod, interpreterMod] = await Promise.all([
+  const [regMod, claimsMod, sdMod, epMod, interpreterMod, coreMod] = await Promise.all([
     import('../../services/session/session-delivery-registry.js'),
     import('../../services/session/notify-claims.js'),
     import('@zhushanwen/session-delivery'),
     import('@zhushanwen/extension-protocol'),
     import('../../services/session/event-interpreter.js'),
+    import('@zhushanwen/subagent-core'),
   ])
   MOD = {
     createSessionDeliveryRegistry: regMod.createSessionDeliveryRegistry,
@@ -61,6 +66,14 @@ async function load() {
     DeliveryPersistFailedError: sdMod.DeliveryPersistFailedError,
     CROSS_SEND_TYPE: epMod.SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
     applySessionOccupancyTransition: interpreterMod.applySessionOccupancyTransition,
+    // D2/D5：真 subagent-core 写点与派生函数（不走 runtime 中转层）。
+    RecordStore: coreMod.RecordStore,
+    parseRecordEventFileLine: coreMod.parseRecordEventFileLine,
+    deriveStatusFromEvents: coreMod.deriveStatusFromEvents,
+    checkStatusProjection: coreMod.checkStatusProjection,
+    assertStatusProjection: coreMod.assertStatusProjection,
+    getFullText: coreMod.getFullText,
+    rebuildResult: coreMod.rebuildResult,
   }
   return MOD
 }
@@ -748,6 +761,236 @@ async function udsB2() {
   assert(revivedAll.legacySettledIds.includes(legacyTerminalId), '旧 ack 行仍带 legacy 标记')
 }
 
+// ── D2 / D5：subagent-core 真实写点驱动（轻量；record 壳为内存替身，写点走真实现）──
+
+/** turn 最小合法形态（与 SDK Turn 同形；D5 只看 text 聚合）。 */
+function makeTurn(text) {
+  return { text, thinking: '', toolCalls: [], usageDelta: undefined, closed: true, closedTs: 1 }
+}
+
+/**
+ * 最小合法 subagent record（字段集与 core createRecord 同形）。
+ *
+ * 不 import core 的 createRecord：保持内核 barrel 导出面最小（D2/D5 的验收面
+ * 只依赖投影函数与重建函数）；字段漂移由探针运行时失败显式上报。
+ */
+function makeSubagentRecord(id, over = {}) {
+  return {
+    id,
+    agent: 'worker',
+    model: 'probe/m1',
+    modelSource: undefined,
+    thinkingLevel: undefined,
+    mode: 'background',
+    task: 'probe task',
+    slug: 'probe',
+    startedAt: 1_700_000_000_000,
+    // 绑定锚（轮终 settle 快照落 .record-binding sidecar——临时目录内，不触真实数据）。
+    sessionFile: join(WORK_ROOT, `${id}.jsonl`),
+    rootSessionId: 'root-w5',
+    parentRecordId: undefined,
+    depth: 0,
+    engine: 'pi',
+    origin: 'tool',
+    parentRunId: undefined,
+    stepIndex: undefined,
+    status: 'running',
+    turns: [makeTurn('')],
+    turnCount: 0,
+    totalTokens: 0,
+    lastError: undefined,
+    errors: [],
+    round: 0,
+    endedAt: undefined,
+    result: undefined,
+    error: undefined,
+    agentResult: undefined,
+    controller: undefined,
+    ...over,
+  }
+}
+
+/**
+ * 真 RecordStore 装配：sessionsDir/manifestDir 均落 WORK_ROOT（临时目录），
+ * pi 通道为内存替身（捕获 appendEntry 载荷 = 父会话条目写面）。
+ * 事件文件（record journal）与 manifest 均真实落盘。
+ */
+function makeSubagentStore(tag, capturedEntries) {
+  const { RecordStore } = MOD
+  const sessionsDir = join(WORK_ROOT, `subagent-sessions-${tag}`)
+  const recordsDir = join(WORK_ROOT, `subagent-records-${tag}`)
+  mkdirSync(sessionsDir, { recursive: true })
+  mkdirSync(recordsDir, { recursive: true })
+  const pi = {
+    appendEntry: (customType, data) => {
+      capturedEntries.push({ customType, data })
+    },
+  }
+  const store = new RecordStore(() => sessionsDir, undefined, pi, () => recordsDir)
+  return { store, recordsDir }
+}
+
+/** 读真实 record 事件文件并解析（头行/坏行宽容；与生产读侧同一解析器）。 */
+function readRecordEvents(recordsDir, id) {
+  const file = join(recordsDir, `${id}.events`)
+  if (!existsSync(file)) return []
+  const events = []
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const event = MOD.parseRecordEventFileLine(line)
+    if (event !== undefined) events.push(event)
+  }
+  return events
+}
+
+/**
+ * UDS-D2：status 是投影。
+ *
+ * ① 真实写点逐点核对：register / markRoundStarted / markRoundIdle 每次落账后，
+ *    record.status（缓存值）与事件流派生值相等（ok=true，lastEvent 对应生命周期帧）。
+ * ② 构造不一致：events 与 record 两个方向各造一次——一致性检查必须报红
+ *    （ok=false，派生值指向事件流真值），断言函数必须抛错（不静默通过）。
+ */
+async function udsD2() {
+  const id = 'sa-d2-w5'
+  const captured = []
+  const { store, recordsDir } = makeSubagentStore('d2', captured)
+  const record = makeSubagentRecord(id)
+  const checkpoints = []
+
+  const verifyAtWritePoint = async (label) => {
+    await flush(8)
+    const events = readRecordEvents(recordsDir, id)
+    const verdict = MOD.checkStatusProjection(record, events)
+    assert(verdict.ok === true, `${label}: 一致性检查应放行（record=${record.status}, expected=${verdict.expected}）`)
+    assertEqual(verdict.actual, verdict.expected, `${label}: 缓存值 == 事件流派生值`)
+    assertEqual(
+      MOD.deriveStatusFromEvents(events),
+      verdict.expected,
+      `${label}: 唯一派生点（fold.status）与核对值同源`,
+    )
+    checkpoints.push(`${label}=${verdict.actual}`)
+  }
+
+  store.register(record)
+  await verifyAtWritePoint('register')
+
+  store.markRoundStarted(id)
+  await verifyAtWritePoint('round-started#1')
+
+  store.markRoundIdle(id, { kind: 'success', content: 'round 1' })
+  await verifyAtWritePoint('round-idle#1')
+
+  store.markRoundStarted(id)
+  await verifyAtWritePoint('round-started#2')
+
+  store.markRoundIdle(id, { kind: 'success', content: 'round 2' })
+  await verifyAtWritePoint('round-idle#2')
+
+  const events = readRecordEvents(recordsDir, id)
+  const lastLifecycle = events.filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override').at(-1)
+  assertEqual(lastLifecycle?.type, 'record-round-idle', '最后一条状态承载帧 = record-round-idle')
+  assertEqual(MOD.deriveStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
+
+  // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
+  const staleRunning = MOD.checkStatusProjection({ id, status: 'running' }, events)
+  assert(staleRunning.ok === false, 'D2 不一致（record=running / events=idle）必须报红')
+  assertEqual(staleRunning.actual, 'running', '报红：actual = 缓存值')
+  assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
+
+  // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
+  const startedOnly = events.filter((e) => e.type !== 'record-round-idle')
+  const staleIdle = MOD.checkStatusProjection({ id, status: 'idle' }, startedOnly)
+  assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
+  assertEqual(staleIdle.expected, 'running', '报红：派生值 = running（最后一条状态帧是 round-started）')
+
+  // 反例③：断言形态也必须报红（抛错），不是静默通过。
+  let threw = false
+  try {
+    MOD.assertStatusProjection({ id, status: 'running' }, events)
+  } catch (e) {
+    threw = true
+    assert(
+      String(e instanceof Error ? e.message : e).includes('status projection mismatch'),
+      'D2 断言错误文案标注 status 投影不一致',
+    )
+  }
+  assert(threw, 'D2 断言不一致必须抛错（不静默通过）')
+
+  // 剩余生命周期写点同样逐点核对（settled / reopened；status 与帧同点落账）。
+  store.markRoundStarted(id)
+  await verifyAtWritePoint('round-started#3')
+  store.markSettled(record, 'completed')
+  await verifyAtWritePoint('settled')
+  store.markReopened(record, { engine: 'pi', sessionFile: record.sessionFile })
+  await verifyAtWritePoint('reopened')
+
+  const finalEvents = readRecordEvents(recordsDir, id)
+  const finalLifecycle = finalEvents
+    .filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override')
+    .at(-1)
+  assertEqual(finalLifecycle?.type, 'record-reopened', '最后一条状态承载帧 = record-reopened')
+  assertEqual(MOD.deriveStatusFromEvents(finalEvents), 'idle', 'reopened 后派生值 = idle')
+
+  console.log(`  UDS-D2 写点核对：${checkpoints.join(' → ')}`)
+}
+
+/**
+ * UDS-D5：结果可重建。
+ *
+ * 三轮执行走真实轮终物化（markRoundStarted / markRoundIdle）：每轮 content 按
+ * 生产规则产出（collectOutcome 的 content = getFullText(record)），轮终写入
+ * record.result；最后 endedAt + archive → 真实 settleViaJournal 写出父会话
+ * settled entry（result 全文唯一落点）。断言：
+ *   rebuildResult(record) === settledEntry.result（逐字）且包含首轮正文（非末条）。
+ * 反例对照：只留末轮文本的缓存值与重建值不相等（断言有牙）。
+ */
+async function udsD5() {
+  const id = 'sa-d5-w5'
+  const captured = []
+  const { store } = makeSubagentStore('d5', captured)
+  const record = makeSubagentRecord(id)
+
+  store.register(record)
+
+  const rounds = [
+    ['round 1 line A', 'round 1 line B'],
+    ['round 2 answer'],
+    ['', 'round 3 answer'],
+  ]
+  const resultAfterRound = []
+  record.turns = []
+  for (const texts of rounds) {
+    store.markRoundStarted(id)
+    record.turns.push(...texts.map(makeTurn))
+    const content = MOD.getFullText(record) // 生产规则：collectOutcome 的 content
+    store.markRoundIdle(id, { kind: 'success', content })
+    resultAfterRound.push(record.result)
+  }
+  await flush(8)
+
+  const expected = 'round 1 line A\n\nround 1 line B\n\nround 2 answer\n\nround 3 answer'
+  assertEqual(resultAfterRound.at(-1), expected, '最后一轮轮终物化 = 全部轮次文本拼接')
+  assertEqual(MOD.rebuildResult(record), expected, 'rebuildResult = 全部执行文本按序拼接（非末条）')
+  assert(MOD.rebuildResult(record).includes('round 1 line A'), 'D5 重建包含首轮文本（不是只取末条）')
+
+  // 父会话 settled entry：真实 archive → settleViaJournal 写面（pi 通道为内存替身）。
+  record.endedAt = 1_700_000_999_000
+  store.archive(record)
+  await flush(8)
+
+  const settledEntries = captured.filter((e) => e.data?.kind === 'settled')
+  assertEqual(settledEntries.length, 1, 'archive 恰好写出一条父会话 settled entry')
+  const settledResult = settledEntries[0].data.result
+  assertEqual(settledResult, MOD.rebuildResult(record), 'D5 断言：settled entry result 与 rebuildResult 逐字相等')
+  assertEqual(settledResult, expected, 'D5 settled entry result = 全部轮次文本拼接')
+
+  // 反例对照：只留末轮文本的缓存形态与重建值不等。
+  const wrongCache = { ...record, result: 'round 3 answer' }
+  assert(wrongCache.result !== MOD.rebuildResult(wrongCache), 'D5 反例：末条缓存 != 全量重建值')
+
+  console.log(`  UDS-D5 轮次=${rounds.length}，settled result 长度=${settledResult.length}，逐字相等`)
+}
+
 const CASES = {
   'UDS-T4': udsT4,
   'UDS-T6': udsT6,
@@ -761,6 +1004,8 @@ const CASES = {
   'UDS-D8': udsD8,
   'UDS-D9': udsD9,
   'UDS-D10': udsD10,
+  'UDS-D2': udsD2,
+  'UDS-D5': udsD5,
   'UDS-B1': udsB1,
   'UDS-B2': udsB2,
 }
