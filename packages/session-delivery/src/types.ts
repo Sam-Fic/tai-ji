@@ -229,7 +229,7 @@ export interface DeliveryStoreRecord {
 
 /**
  * 持久化存储端口（v3，统一语言词条「持久化存储端口」）：内核与耐久层的唯一接口。
- * 两个实现在两半区适配层（本包零 fs 零 pi 知识）：runtime 半区 = 磁盘 outbox 文件
+ * 两个实现在两半区适配层（本包零 fs 零 pi 知识）：runtime 半区 = 磁盘投递记录文件
  * （文本投递路径，波 4 接线）；port 半区 = session entry 读写（通知投递路径，波 2 接线）。
  *
  * 内核行为契约（设计 §3.5.1 + v13.1 重放扩展）：

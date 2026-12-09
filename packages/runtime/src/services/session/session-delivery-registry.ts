@@ -97,7 +97,7 @@ export interface SessionDeliveryDeps {
    */
   broadcastSessionList?(): void
   /**
-   * 磁盘 outbox store 装配（§3.8 波 4，每 session 一个实例）：返回 undefined = 无持久化存储的一侧
+   * 磁盘投递记录 store 装配（§3.8 波 4，每 session 一个实例）：返回 undefined = 无持久化存储的一侧
    * （v2 行为，既有测试装配缺省零变化）。生产 = 组合根传 createDiskDeliveryStoreForSession；
    * 测试可注入内存替身或 undefined。
    */
@@ -124,11 +124,12 @@ export interface SessionDeliveryDeps {
   isSessionArchived?: (sessionId: string) => boolean
 }
 
-// ── 磁盘 outbox 生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
+// ── 磁盘投递记录生产装配（组合根唯一调用点；波 4 §3.8 文本行） ──────────────
 
 /** 磁盘投递记录目录名（`<getDataDir()>/delivery-records/`；磁盘态与 session 文件树分离——
  *  崩溃恢复不依赖 session 文件在场，§3.8 介质分工理由。v13.1 B 档改名：旧
- *  delivery-outbox/ 由装配方启动 rename（见 createDiskDeliveryStoreForSession），内核只承接读侧兼容）。 */
+ *  delivery-outbox/ 由装配方启动 rename（见 createDiskDeliveryStoreForSession），rename
+ *  不可执行时旧目录经 legacyFile 只读兼容层继续可读（内核只承接读侧行型与文件兼容）。 */
 const DELIVERY_RECORDS_DIRNAME = 'delivery-records'
 /** 旧目录名（v13.1 B 档改名前的历史形态；启动 rename 的一次性迁移源）。 */
 const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
@@ -136,20 +137,22 @@ const LEGACY_DELIVERY_OUTBOX_DIRNAME = 'delivery-outbox'
 const HEX_RADIX = 16
 
 /**
- * sessionId → outbox 文件名安全段（可逆转义：非 `[A-Za-z0-9._-]` 字符逐字 `~<hex>`）。
+ * sessionId → 投递记录文件名安全段（可逆转义：非 `[A-Za-z0-9._-]` 字符逐字 `~<hex>`）。
  * 虚拟 id 家族含冒号（`btw:<piSessionId>`）与路径毒字符，直拼文件名跨平台不安全；
  * 可逆转义保证不同 id 不碰撞（碰撞 = 两个 session 共享判重文件 = 跨会话误吞）。
  */
-function deliveryOutboxFileId(sessionId: string): string {
+function deliveryRecordFileId(sessionId: string): string {
   return sessionId.replace(/[^A-Za-z0-9._-]/g, (c) => `~${c.charCodeAt(0).toString(HEX_RADIX)}`)
 }
 
 /**
  * 生产磁盘投递记录 store（组合根 createDeliveryStore 装配值）：每 session 一个 JSONL 文件，
  * 路径经 getDataDir() 动态推导（禁硬编码绝对路径）。fs 适配 = node:fs 四操作。
- * B 档启动迁移（幂等）：首次装配时若见旧 delivery-outbox/ 目录且新目录不存在，整目录
- * rename 为 delivery-records/（纯进程内一次性逻辑——目录名历史不涉行型变化，行内
- * 旧 ack 行由内核读侧兼容承接）。
+ *
+ * B 档启动迁移（幂等）：若见旧 delivery-outbox/ 且新目录不存在，整目录 rename 为
+ * delivery-records/（纯进程内一次性逻辑——目录名历史不涉行型变化，行内旧 ack 行由内核
+ * 读侧兼容承接）。rename 无法执行（跨设备 / 权限）或新目录已存在使 rename 跳过时，旧文件
+ * 作为**只读前置层**传入内核（legacyFile）——旧目录仍可读一版，新写入只落 delivery-records/。
  */
 export function createDiskDeliveryStoreForSession(sessionId: string): DeliveryStore {
   const dataDir = getDataDir()
@@ -160,15 +163,20 @@ export function createDiskDeliveryStoreForSession(sessionId: string): DeliverySt
       renameSync(legacyDir, dir)
       console.warn('[session-delivery] legacy delivery-outbox/ renamed to delivery-records/, sid=', sessionId)
     } catch (e) {
-      // rename 失败（跨设备等）不阻断装配：旧目录原样保留，记录由读侧继续可读
-      // （读路径只看新目录 = 空态，旧记录 defer 到下次触发点重试 rename）
-      console.warn('[session-delivery] legacy delivery-outbox/ rename failed (kept in place), sid=', sessionId, e)
+      // rename 失败（跨设备等）不阻断装配：旧目录原样保留，记录经下面 legacyFile 只读兼容层
+      // 继续可读（不静默丢历史记录，避免已送达承诺重投）。
+      console.warn('[session-delivery] legacy delivery-outbox/ rename failed (kept as read-only legacy), sid=', sessionId, e)
     }
   }
+  const fileName = `${deliveryRecordFileId(sessionId)}.jsonl`
+  // 兼容读（B 档一版）：旧目录仍在（rename 失败，或新目录已存在使 rename 跳过）时，
+  // 旧文件作为只读前置层参与加载；写入恒落新目录（legacyFile 零改写）。
+  const legacyFile = existsSync(legacyDir) ? join(legacyDir, fileName) : undefined
   return createDiskDeliveryStore({
     fs: { existsSync, mkdirSync, readFileSync, appendFileSync },
     dir,
-    file: join(dir, `${deliveryOutboxFileId(sessionId)}.jsonl`),
+    file: join(dir, fileName),
+    ...(legacyFile === undefined ? {} : { legacyFile }),
     log: (message, err) => console.warn(message, 'sid=', sessionId, err ?? ''),
   })
 }
@@ -632,7 +640,7 @@ interface RuntimeState {
    */
   piQueueTexts?: string[]
   /**
-   * 磁盘 outbox store（§3.8 波 4；undefined = 无持久化存储的一侧，v2 行为）：内核 config.store 与
+   * 磁盘投递记录 store（§3.8 波 4；undefined = 无持久化存储的一侧，v2 行为）：内核 config.store 与
    * 重放/补记共用同一实例（registry 是构造方，持引用合法——内核不暴露 store 读取口）。
    */
   store?: DeliveryStore
@@ -643,7 +651,7 @@ interface RuntimeState {
   storeSegments?: (id: string, segments: readonly unknown[]) => void
   /**
    * 重放单飞标志（v13.1 §1.4 D-06）：同一 target 至多一次重放在跑。进程级一次性闸
-   * （旧 outboxReplayed）退役——重放幂等性由 per-record 补投标记（redeliveredIds，
+   * （旧的一进程一次重放标记）退役——重放幂等性由 per-record 补投标记（redeliveredIds，
    * D-09/V-08：每承诺每进程至多补投一次，重启 = 新生命周期）与 ok 销账索引承载。
    */
   replaying: boolean
@@ -693,7 +701,7 @@ export function createSessionDeliveryRegistry(
   injector: SkillInjector = new SkillInjector(new LateBoundSkillSource()),
 ): SessionDeliveryRegistry {
   // @data-owner #15（docs/architecture/data-source-registry.md）：sessionId → 投递运行态
-  // 注册表（内核 handle 的投递队列 = delivery outbox + 适配层 pendingRevoke 等运行态；
+  // 注册表（内核 handle 的投递队列 = 投递记录 + 适配层 pendingRevoke 等运行态；
   // 内存、非持久，session 删除时 dispose 清空）
   const runtimes = new Map<string, SessionRuntime>()
   const runtimeCreatedListeners = new Set<(sessionId: string) => void>()
@@ -1443,7 +1451,7 @@ export function createSessionDeliveryRegistry(
       // 性事件驱动：prompt 响应 disposition（deliverOne 受理终局）、message_end 标记回执、
       // pi 断连事件（onPiDisconnected 批量显式失败）。「没收到回执」在连接正常时无现实
       // 成因（本机链路消息不丢），时间窗扫描是补偿性猜测。
-      // 磁盘 outbox 重放（§3.8 波 4，'pi-restored' 触发点尾接，一次性）：reattach / pi 重生
+      // 磁盘投递记录重放（§3.8 波 4，'pi-restored' 触发点尾接，一次性）：reattach / pi 重生
       // 的对账（clear_queue 收回 → rebuild transcript 判重）先行——rebuild 以原 id 重建的
       // 条目被重放的在册 skip 吸收，两段共享幂等闸；重放自身判重细则见 replayDeliveries。
       // 放 client 解析成功之后：clientForAttachedTrigger 失败（pi 拉不起）时跳过本轮（含
@@ -1604,7 +1612,7 @@ export function createSessionDeliveryRegistry(
   /**
    * custom_message 判重扫描（card-09-2 §6 / §4）：JSONL 中以 type:'custom_message' 落盘的
    * 跨会话条目，凭据是 details.deliveryId（不是 content 里的裸标记）。命中即已送达 ——
-   * outbox 重放只落终态记账、不重投；读取失败保守判未送达（必达优先，同 text 口径）。
+   * 投递记录重放只落终态记账、不重投；读取失败保守判未送达（必达优先，同 text 口径）。
    */
   async function transcriptHasCustomDetailsId(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
     const client = rt.client
@@ -1628,7 +1636,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * transcript 全文包含判定（磁盘 outbox 重放的无标记条目判重）：命令/技能条目出站不注标
+   * transcript 全文包含判定（磁盘投递记录重放的无标记条目判重）：命令/技能条目出站不注标
    * （无裸标记可扫），已执行文本以 user entry 原文形态在 transcript——全文包含即高置信
    * 已受理。口径与 transcriptHasMarker 同构（includes 子串）：误判已送达的方向 = 不重投
    * （命令重复执行的副作用比漏投重），必达语义对无凭据条目让位于不重复执行。
@@ -2152,7 +2160,7 @@ export function createSessionDeliveryRegistry(
   }
 
   function buildRuntime(sessionId: string): SessionRuntime {
-    // 磁盘 outbox store（§3.8 波 4）：deps 缺席 = undefined = 无持久化存储的一侧（v2 行为，既有测试
+    // 磁盘投递记录 store（§3.8 波 4）：deps 缺席 = undefined = 无持久化存储的一侧（v2 行为，既有测试
     // 装配零变化）；生产 = 组合根传 createDiskDeliveryStoreForSession。内核构造期经
     // store.loadTerminalIds 播种判重索引（磁盘终局行跨重启判重）。
     const store = deps.createDeliveryStore?.(sessionId)
@@ -2180,7 +2188,7 @@ export function createSessionDeliveryRegistry(
     const handle = createDelivery(buildPort(sessionId, state, handleRef), {
       // 默认意图：turn 边界抢占（D3）；pi 词汇映射在 toStreamingBehavior
       intent: 'interrupt-at-turn-boundary',
-      // 磁盘 outbox（§3.8 波 4）：内核行为契约 = 受理前 persist / 终局 ack / forget 失败
+      // 磁盘投递记录（§3.8 波 4）：内核行为契约 = 受理前 persist / 终局 ack / forget 失败
       // discard；store 缺席时字段不带（v2 逐字节等价）。
       ...(store !== undefined ? { store } : {}),
       // D9⑤ 记账口径：'delivered' 由确认路径驱动；'rejected' 为失败终局通知（受理失败
@@ -2270,7 +2278,7 @@ export function createSessionDeliveryRegistry(
    * [resync 拆分] 崩溃断连后的 manual retry 恢复支线（§6.22 failed 重试语义 / A5 缺陷修复）：
    * pi 意外死亡的销毁收敛链（onSessionExit → removeSessionEntry → delivery.dispose）把
    * failed 留守条目连同运行时态一并丢弃，UI 仍持 failed 行快照可点重试——原样返回空 =
-   * 静默 no-op，「发送未确认」无限滞留。条目的持久形态 = 磁盘 outbox 未终局记录（受理前
+   * 静默 no-op，「发送未确认」无限滞留。条目的持久形态 = 磁盘投递记录未终局记录（受理前
    * persist 的耐久承诺，§3.8）：命中 = 未送达事实在案。用户重试是显式投递意图
    * （pi-respawn「recovery waits for user action (manual retry / lazy restore)」的 manual
    * retry 支线）——与 readTranscriptUserTexts 的「resync 不拉起 pi」裁决不冲突：该裁决针对
@@ -2288,7 +2296,7 @@ export function createSessionDeliveryRegistry(
     const undelivered = store ? store.loadUndelivered() : []
     const pendingRetry = clientUuids.filter((id) => undelivered.some((r) => r.id === id))
     if (pendingRetry.length === 0) return undefined
-    warn(`resync: ${pendingRetry.length} undelivered entry(ies) survive on disk outbox after teardown — lazy-restoring for manual retry, sid=`, sessionId, pendingRetry)
+    warn(`resync: ${pendingRetry.length} undelivered entry(ies) survive on delivery records after teardown — lazy-restoring for manual retry, sid=`, sessionId, pendingRetry)
     try {
       await deps.ensureActive(sessionId)
     } catch (e) {
@@ -2400,7 +2408,7 @@ export function createSessionDeliveryRegistry(
       // 丢弃——终态条目不可 cancel，快照无消费点，持留即泄漏
       if (!rt.handle.entriesFull().active.some((e) => e.id === clientUuid)) return
       rt.segmentsByEntry.set(clientUuid, [...segments])
-      // 磁盘补记（§3.8 波 4 segments 回填）：快照随 outbox 记录落盘（meta 行），重启重放
+      // 磁盘补记（§3.8 波 4 segments 回填）：快照随投递记录落盘（meta 行），重启重放
       // 后撤销编排仍返回原始 segments；无 store / 无扩展实现时零行为变化。
       rt.storeSegments?.(clientUuid, segments)
     },
@@ -2664,7 +2672,7 @@ export function createSessionDeliveryRegistry(
       rt.unsubClient?.()
       rt.unsubSettled?.()
       rt.handle.dispose()
-      // 磁盘 outbox 文件不随 dispose 删除（§3.8 单调累积登记代价）：磁盘态独立于内存态，
+      // 磁盘投递记录文件不随 dispose 删除（§3.8 单调累积登记代价）：磁盘态独立于内存态，
       // 已终局条目由持久终局行挡住复活（loadUndelivered 不含）；孤儿文件（session 已删）
       // 无消费方，不实现清理通道。
       runtimes.delete(sessionId)

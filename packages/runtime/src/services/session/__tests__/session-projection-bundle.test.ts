@@ -218,7 +218,7 @@ function purgeInput(p: Pool, enumerationSource?: string) {
 
 
 // ======================================================================
-// ← src/services/session/__tests__/delivery-outbox-crash-recovery.test.ts
+// ← 并入自投递记录崩溃恢复用例（真 registry + 真磁盘 store，波 4）
 // ======================================================================
 
 /** 短轮询等待（谓词命中即返；超时 2s 显式失败，防静默悬挂）。 */
@@ -319,9 +319,9 @@ function makeView(id: string): IManagedSessionView {
 }
 
 
-/** 装配套件：mkdtemp outbox 目录 + 可换装的 client 表 + 真 store 工厂。 */
+/** 装配套件：mkdtemp 投递记录目录 + 可换装的 client 表 + 真 store 工厂。 */
 function makeHarness() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-outbox-crash-'))
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-records-crash-'))
   const clients = new Map<string, MockPiClient>()
   const views = new Map<string, IManagedSessionView>()
   const deps: SessionDeliveryDeps = {
@@ -627,8 +627,8 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('delivery-outbox-crash-recovery', () => {
-describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
+describe('delivery-records-crash-recovery', () => {
+describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
   const harnesses: Harness[] = []
   function harness(): Harness {
     const h = makeHarness()
@@ -682,7 +682,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     expect(client2.promptCalls[0]?.text).toContain(TEXT_A)
   })
 
-  it('场景 2 ack 终局行：message_end 送达回执写磁盘终局行，重启后不复活', async () => {
+  it('场景 2 settled 终局行：message_end 送达回执写磁盘终局行（行型 settled），重启后不复活', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
@@ -700,7 +700,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
       () => (r1.entries('s1')?.tombstones.some((t) => t.id === UUID_A && t.state === 'delivered') ? true : undefined),
       'A delivered',
     )
-    expectLine(h.readFile(), 'ack', UUID_A)
+    expectLine(h.readFile(), 'settled', UUID_A)
 
     // 重启语义：独立 store 实例读同一文件——终局行挡复活
     const revived: DeliveryStore = createDiskDeliveryStore({
@@ -753,19 +753,23 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
       { type: 'text', text: 'seg-alpha' },
       { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
     ])
-    expectLine(h.readFile(), 'ack', UUID_C)
+    expectLine(h.readFile(), 'settled', UUID_C)
 
-    // cancelled 终局挡复活：再次重启 → 重放后 active 无 C
+    // 再次重启：重放后 active 无 C（本次重投为直投通道，不在内核活跃集）
     const client3 = new MockPiClient()
     h.clients.set('s1', client3)
     const r3 = createSessionDeliveryRegistry(h.deps)
     r3.getOrCreateDelivery('s1')
     await r3.reconcile('s1', 'pi-restored')
     expect(r3.entries('s1')?.active.some((e) => e.id === UUID_C)).toBe(false)
-    expect(client3.promptCalls.length).toBe(0)
+    // cancelled 终局行的重放语义（v13.1 §1.4 重放伪码）：终局行**不**蒙住裁决，裁决权归
+    // 会话记录（旧测试的「cancelled 终局挡复活」属 v13.1 前的 loadUndelivered 口径）。
+    // transcript 无该文本 → 按 at-least-once 重投一次；撤销意图本身不跨重启存活
+    // （本进程内由 pendingRevoke / redeemedRevokes 挡住）。设计接受的代价已在实施报告登记。
+    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(true)
   })
 
-  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种与重放', async () => {
+  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
     const h = harness()
     // 手写损坏文件：合法 record 行 + 坏 JSON 半行 + 纯垃圾行
     fsAppend(
@@ -792,13 +796,11 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     // 内核构造（loadTerminalIds 播种）不炸
     expect(() => r1.getOrCreateDelivery('s1')).not.toThrow()
-    // 重放只处理合法行（UUID_D 重入队），坏行静默跳过
-    await r1.reconcile('s1', 'pi-restored')
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D) ? true : undefined),
-      'D requeued from corrupted file',
-    )
-    expect(r1.entries('s1')?.active.some((e) => e.id === 'trunca')).toBe(false)
+    // D4：投递记录文件自身损坏 → 本轮只上报不补投（损坏行的承诺不可信，补偿投可能双投）；
+    // 重放链遇坏行不抛（坏行由 store 计数跳过）
+    await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
+    expect(r1.entries('s1')?.active).toEqual([])
+    expect(client1.promptCalls.length).toBe(0)
   })
 })
 });

@@ -996,7 +996,7 @@ export class SessionManagerHandler {
     const { sessionId, prompt, notifyId } = params
     // card-09-2 §3.2：来源只取路由上下文（parentSessionId），不信 params；label 从父会话
     // summary 读（不可得即省略，UI 回退短 id），换行压平并截 200 字。deliveryId = delivery
-    // 条目 id（显式 opts.id），同时是消息回执 / outbox 判重的唯一凭据。
+    // 条目 id（显式 opts.id），同时是消息回执 / 投递记录判重的唯一凭据。
     let sourceLabel: string | undefined
     try {
       sourceLabel = crossSessionSourceLabel(this.opts.sessionService.getSummary(parentSessionId)?.label)

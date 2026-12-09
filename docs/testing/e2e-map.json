@@ -7448,7 +7448,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime test -- src/__tests__/equivalence/uds-delivery-e2e'.test.ts'",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10），spec=真 pi 进程（T1/T2/T3/T5/T7/D7）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
+      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容），spec=真 pi 进程（T1/T2/T3/T5/T7/D7）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
     },
     {
       "id": "E2E-INTEG-96",

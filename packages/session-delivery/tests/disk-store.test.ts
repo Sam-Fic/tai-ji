@@ -14,6 +14,8 @@
  * - markOk 写盘字面（{"t":"ok"}）+ 折叠；
  * - attachSegments meta 补记：loadUndelivered 的 record.meta.segments 取回，后写覆盖先写；
  * - persist 抛错上抛（内核拒收语义：耐久承诺未写入）。
+ * - 旧目录只读兼容层（B 档目录改名）：`legacyFile` 先于当前文件重放（同 id 以当前文件为
+ *   准），新写入只落当前文件、旧文件零改写；旧文件读失败显式上抛。
  *
  * fs 全程内存替身（DiskStoreFs 注入点）——本文件不触真实磁盘。
  */
@@ -307,11 +309,73 @@ describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy �
   })
 })
 
+describe('DiskDeliveryStore — 旧布局只读兼容层（B 档目录改名 delivery-outbox → delivery-records）', () => {
+  const LEGACY_FILE = '/mem-outbox-legacy/s1.jsonl'
+
+  function legacyStore(fs: DiskStoreFs) {
+    return createDiskDeliveryStore({ fs, dir: DIR, file: FILE, legacyFile: LEGACY_FILE })
+  }
+
+  it('旧文件记录与终局行参与折叠（旧 ack 行仍标 legacy）', () => {
+    const fs = memFs()
+    fsAppendRawAt(fs, LEGACY_FILE, recordLineRaw('legacy-record'))
+    fsAppendRawAt(fs, LEGACY_FILE, '{"t":"ack","id":"legacy-record","at":5}\n')
+    fsAppendRawAt(fs, LEGACY_FILE, recordLineRaw('legacy-live'))
+    const store = legacyStore(fs)
+    // 行为正确：旧终局行仍判重（不重投）；旧未终局承诺仍在待投集
+    expect(store.hasTerminal('legacy-record')).toBe(true)
+    expect(store.loadUndelivered().map((r) => r.id)).toEqual(['legacy-live'])
+    const all = store.loadAll()
+    expect(all.records.map((r) => r.id).sort()).toEqual(['legacy-live', 'legacy-record'])
+    expect(all.legacySettledIds).toEqual(['legacy-record'])
+  })
+
+  it('同 id 以当前目录后写为准（旧文件先折叠、当前文件后覆盖）', () => {
+    const fs = memFs()
+    fsAppendRawAt(fs, LEGACY_FILE, recordLineRaw('dup'))
+    fsAppendRawAt(
+      fs,
+      FILE,
+      `${JSON.stringify({ t: 'record', r: recordOf('dup', { recordedAt: 2 }) })}\n`,
+    )
+    const store = legacyStore(fs)
+    expect(store.loadAll().records.map((r) => r.recordedAt)).toEqual([2])
+  })
+
+  it('新写入只落当前文件：旧文件零追加（只读兼容层），重启后两文件合并可读', () => {
+    const fs = memFs()
+    fsAppendRawAt(fs, LEGACY_FILE, recordLineRaw('legacy'))
+    const legacyBefore = fs.files.get(LEGACY_FILE)
+    const store = legacyStore(fs)
+    store.persist(recordOf('fresh'))
+    expect(fs.files.get(LEGACY_FILE)).toBe(legacyBefore)
+    expect(fs.files.get(FILE)).toContain('"fresh"')
+    const revived = legacyStore(fs)
+    expect(revived.loadAll().records.map((r) => r.id).sort()).toEqual(['fresh', 'legacy'])
+  })
+
+  it('旧文件读失败显式上抛（不静默当空态：静默会让已送达承诺重投）', () => {
+    const base = memFs()
+    base.files.set(LEGACY_FILE, recordLineRaw('legacy'))
+    const actualRead = base.readFileSync
+    base.readFileSync = (p: string) => {
+      if (p === LEGACY_FILE) throw new Error('EACCES: permission denied')
+      return actualRead(p)
+    }
+    const store = legacyStore(base)
+    expect(() => store.loadAll()).toThrow(DiskStoreReadError)
+  })
+})
 
 
 /** 原始行追加（绕过 store 写侧，构造历史/损坏形态；fs = newStore() 的内存替身）。 */
 function fsAppendRaw(fs: DiskStoreFs, raw: string): void {
   fs.appendFileSync(FILE, raw)
+}
+
+/** 原始行追加到指定路径（旧布局兼容层构造用）。 */
+function fsAppendRawAt(fs: DiskStoreFs, path: string, raw: string): void {
+  fs.appendFileSync(path, raw)
 }
 
 /** 原始 record 行序列化（好行构造）。 */

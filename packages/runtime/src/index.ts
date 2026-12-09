@@ -1167,7 +1167,7 @@ async function main(): Promise<void> {
     ensureActive: (sid) => sessionService.ensureActive(sid),
     subscribeAgentSettled: subscribeAgentSettledIn(agentSettledListeners),
     recordWorkspace: (cwd) => workspaceService.record(cwd),
-    // 磁盘 outbox 装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
+    // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
     //（受理前 persist / 终局 ack / reattach 重放），路径经 getDataDir() 动态推导。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根

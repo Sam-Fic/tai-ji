@@ -21,7 +21,7 @@
  * 4. 恢复失败降级：ensureActive 拒绝 → 返回空不炸，条目留守 renderer 可再试。
  *
  * 装配 = 真 SessionDeliveryRegistry + 真磁盘 store（mkdtemp 自建自删）+ MockPiClient，
- * 与 delivery-outbox-crash-recovery.test.ts 同款形态。
+ * 与 session-projection-bundle.test.ts 的投递记录崩溃恢复段同款形态。
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import {

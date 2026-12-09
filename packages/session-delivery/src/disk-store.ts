@@ -23,6 +23,12 @@
  * （新承诺覆盖弃置）；同 id 先 settled 后 record = 判重保持（终局集不撤销——宁可误吞
  * 不误重投，与内核 store.hasTerminal 注释口径一致）。
  *
+ * 目录改名兼容（v13.1 B 档）：目录 `delivery-outbox/` → `delivery-records/` 的迁移由装配
+ * 方负责（rename）；rename 无法执行（跨设备失败 / 新目录已存在使 rename 跳过）时，装配
+ * 方把旧文件经 `legacyFile` 传入本实现作为**只读前置层**——加载序 = 旧文件先重放、当前
+ * 文件后重放（同 id 以当前文件为准），写入恒落当前文件，旧文件零改写。因此「旧目录可读
+ * 一版」不依赖 rename 成功，也不存在双写。
+ *
  * 本文件零 node:fs 依赖：全部 fs 操作经 DiskStoreFs 窄接口注入（内核包零 fs 知识纪律，
  * 设计 §3.5.1「两个实现在两半区适配层」）；目录与文件路径由装配方（runtime 侧）动态
  * 推导后以字符串传入。崩溃写入的中途半行由读取容错覆盖（JSON.parse 失败 warn 跳过 +
@@ -30,7 +36,8 @@
  * 需要原子替换协议。损坏行计数经 loadAll().corruptLines 暴露（D4 唯一实现通道：投递
  * 记录文件自身损坏时上报不重投，design §1.5）。
  * 读失败（文件存在但不可读）显式分型上抛 DiskStoreReadError，不折叠成空结果（见
- * ensureLoaded 注释）；文件不存在 = 合法空态。
+ * ensureLoaded 注释）；文件不存在 = 合法空态。旧文件读失败同口径上抛（不静默丢历史
+ * 记录——静默丢会让已送达承诺重投）。
  */
 import type { DeliveryStore, DeliveryStoreRecord } from './types.js'
 
@@ -87,6 +94,12 @@ export interface DiskDeliveryStoreDeps { // oe-exempt:20261017:framework:磁盘 
   dir: string
   /** 投递记录文件（`<dir>/<sessionId 编码>.jsonl`，装配方拼装）。 */
   file: string
+  /**
+   * 旧布局只读前置文件（B 档目录改名的兼容读；缺省 = 无兼容层）。存在时在 `file` 之前
+   * 按行序重放：旧行先折叠、当前文件后写覆盖（同 id 以当前文件为准）。**只读**——
+   * 任何写入恒落 `file`，本文件不被改写；目录 rename 成功时装配方不再传入本参数。
+   */
+  legacyFile?: string
   /** 读取容错与写失败的留痕出口；缺省 console.warn。 */
   log?: (message: string, err?: unknown) => void
 }
@@ -137,8 +150,9 @@ export class DiskStoreReadError extends Error {
 }
 
 export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDeliveryStore {
-  const { fs, dir, file } = deps
+  const { fs, dir, file, legacyFile } = deps
   const log = deps.log ?? ((message: string, err?: unknown): void => { console.warn(message, err ?? '') })
+  let legacyLoaded = false
 
   // 全量行序重放的内存派生数据（懒加载一次；此后运行期直接维护，不重读文件）
   let loaded = false
@@ -181,25 +195,20 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     }
   }
 
-  function ensureLoaded(): void {
-    if (loaded) return
-    if (!fs.existsSync(file)) {
-      loaded = true // 文件不存在 = 合法空态（从未写入），可缓存
-      return
-    }
+  /** 单文件全量行序重放（读失败显式分型上抛；坏行计数跳过）。 */
+  function replayFile(path: string): void {
     let raw: string
     try {
-      raw = fs.readFileSync(file, 'utf8')
+      raw = fs.readFileSync(path, 'utf8')
     } catch (err) {
       // 读失败显式分型上抛（失败语义折叠修复）：不缓存「已加载空态」——loaded 保持
       // false，下次调用重读（瞬时故障自愈）；持久故障的下游形态：persist 一并失败 →
       // 内核 persistBeforeAccept 拒收（不作耐久承诺）；loadAll 上抛 → runtime 重放按
       // 会话锁箱处置（design §1.5）；hasTerminal 上抛 → safeHasTerminal 保守放行 +
-      // warn（重投可见可查）。
-      log(`[disk-delivery-store] read failed (propagating; not treated as empty), file=${file}`, err)
-      throw new DiskStoreReadError(file, err)
+      // warn（重投可见可查）。旧文件读失败同口径（不静默丢历史记录 → 不误重投）。
+      log(`[disk-delivery-store] read failed (propagating; not treated as empty), file=${path}`, err)
+      throw new DiskStoreReadError(path, err)
     }
-    loaded = true
     let lineNumber = 0
     for (const lineText of raw.split('\n')) {
       lineNumber += 1
@@ -212,16 +221,32 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
         // 损坏行（含崩溃写入的中途半行）跳过不炸启动——最坏多投一次，必达优先；
         // corruptLines 计数经 loadAll 暴露（D4：corruptLines>0 且已发回执 → 上报不重投）
         corruptLines += 1
-        log(`[disk-delivery-store] corrupted line skipped, file=${file}, line=${lineNumber}`)
+        log(`[disk-delivery-store] corrupted line skipped, file=${path}, line=${lineNumber}`)
         continue
       }
       if (!line || typeof line !== 'object' || typeof (line as { t?: unknown }).t !== 'string') {
         corruptLines += 1
-        log(`[disk-delivery-store] malformed line skipped, file=${file}, line=${lineNumber}`)
+        log(`[disk-delivery-store] malformed line skipped, file=${path}, line=${lineNumber}`)
         continue
       }
       applyLine(line)
     }
+  }
+
+  function ensureLoaded(): void {
+    if (loaded) return
+    // 旧布局兼容读（B 档一版）：先重放旧文件、再重放当前文件——同 id 以当前文件后写
+    // 为准。legacyLoaded 独立标记：当前文件读失败重试时不重复计数旧文件的坏行。
+    if (!legacyLoaded) {
+      if (legacyFile !== undefined && fs.existsSync(legacyFile)) replayFile(legacyFile)
+      legacyLoaded = true // 成功重放后才落标记（读失败下次重试，不把历史记录静默吞掉）
+    }
+    if (!fs.existsSync(file)) {
+      loaded = true // 文件不存在 = 合法空态（从未写入），可缓存
+      return
+    }
+    replayFile(file)
+    loaded = true
   }
 
   function appendLine(line: OutboxLine): void {

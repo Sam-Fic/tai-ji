@@ -26,6 +26,9 @@
  *   UDS-D8  persist 失败不产生假受理：persist 抛错 → 受理被拒（无队列行、无假「已受理」）
  *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
  *   UDS-D10 断连未知：回排队 + 上报「未知」（不标失败）；会话记录裁决补投
+ *   UDS-B1 旧 delivery-outbox/ 启动 rename；旧目录一版兼容读（旧记录可读）；新写入只
+ *           落 delivery-records/（含新旧目录并存时的兼容读形态）
+ *   UDS-B2 旧 {"t":"ack"} 行读为终局且带 legacy 标记；新写只写 {"t":"settled",...}
  *
  * 运行：env -u TAIJI_PI_HOLDER_SOCKET pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-uds-delivery.mjs UDS-T4
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
@@ -52,6 +55,7 @@ async function load() {
   ])
   MOD = {
     createSessionDeliveryRegistry: regMod.createSessionDeliveryRegistry,
+    createDiskDeliveryStoreForSession: regMod.createDiskDeliveryStoreForSession,
     createClaimLedger: claimsMod.createClaimLedger,
     createDiskDeliveryStore: sdMod.createDiskDeliveryStore,
     DeliveryPersistFailedError: sdMod.DeliveryPersistFailedError,
@@ -626,6 +630,124 @@ async function udsD10() {
 
 // ── 注册表 / 入口 ───────────────────────────────────────────────────────────
 
+/** UDS-B1：旧 delivery-outbox/ 启动 rename + 旧目录一版兼容读 + 新写入只落 delivery-records/。 */
+async function udsB1() {
+  const { createDiskDeliveryStoreForSession } = MOD
+  const dataDir = process.env.TAIJI_AGENT_DATA_DIR
+  const legacyDir = join(dataDir, 'delivery-outbox')
+  const recordsDir = join(dataDir, 'delivery-records')
+  const recordId = uid(0xb1)
+  const freshId = uid(0xb11)
+
+  // ① rename：旧目录 + 一条历史记录 → 装配（启动链）触发整目录 rename
+  mkdirSync(legacyDir, { recursive: true })
+  appendFileSync(
+    join(legacyDir, 's-b1.jsonl'),
+    `${JSON.stringify({ t: 'record', r: textRecord(recordId, '旧目录里的承诺') })}\n`,
+  )
+  const store = createDiskDeliveryStoreForSession('s-b1')
+  assert(!existsSync(legacyDir), '旧 delivery-outbox/ 应已 rename（目录不再存在）')
+  assert(existsSync(join(recordsDir, 's-b1.jsonl')), 'rename 后投递记录落在 delivery-records/')
+  assert(store.loadAll().records.some((r) => r.id === recordId), 'rename 后旧记录仍可读（兼容读）')
+
+  // 新写入只落新目录（旧目录不被重建）
+  store.persist(textRecord(freshId, 'rename 后新写入'))
+  const revived = createDiskDeliveryStoreForSession('s-b1')
+  const revivedAll = revived.loadAll()
+  assert(revivedAll.records.some((r) => r.id === recordId), '重启后旧记录仍可读')
+  assert(revivedAll.records.some((r) => r.id === freshId), '新写入落 delivery-records/ 并可读')
+  assert(!existsSync(legacyDir), '新写入不重建旧目录')
+
+  // ② 兼容读：新旧目录并存（rename 跳过 / rename 失败）→ 旧记录可读，新写入只落新目录
+  const originalDataDir = process.env.TAIJI_AGENT_DATA_DIR
+  process.env.TAIJI_AGENT_DATA_DIR = mkdtempSync(join(tmpdir(), 'uds-probe-b1-coexist-'))
+  try {
+    const coexistDataDir = process.env.TAIJI_AGENT_DATA_DIR
+    const coexistLegacyDir = join(coexistDataDir, 'delivery-outbox')
+    const coexistRecordsDir = join(coexistDataDir, 'delivery-records')
+    const legacyOnlyId = uid(0xb12)
+    const coexistFreshId = uid(0xb13)
+    mkdirSync(coexistLegacyDir, { recursive: true })
+    mkdirSync(coexistRecordsDir, { recursive: true })
+    const legacyFile = join(coexistLegacyDir, 's-b1c.jsonl')
+    appendFileSync(
+      legacyFile,
+      `${JSON.stringify({ t: 'record', r: textRecord(legacyOnlyId, '并存旧目录里的承诺') })}\n`,
+    )
+    const legacyBefore = readFileSync(legacyFile, 'utf8')
+    const coexistStore = createDiskDeliveryStoreForSession('s-b1c')
+    assert(existsSync(coexistLegacyDir), '新目录已存在时 rename 跳过（旧目录保留）')
+    assert(
+      coexistStore.loadAll().records.some((r) => r.id === legacyOnlyId),
+      '兼容读：新旧目录并存时旧目录记录仍可读（一版兼容）',
+    )
+
+    coexistStore.persist(textRecord(coexistFreshId, '并存状态新写入'))
+    const newFile = join(coexistRecordsDir, 's-b1c.jsonl')
+    assert(existsSync(newFile), '新写入只在 delivery-records/ 建文件')
+    const newLines = readFileSync(newFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    assertEqual(newLines.length, 1, '新目录文件只含新写入行')
+    assertEqual(newLines[0].r?.id, coexistFreshId, '新写入行 = 新承诺')
+    assertEqual(readFileSync(legacyFile, 'utf8'), legacyBefore, '旧文件零改写（只读兼容层）')
+
+    const coexistRevived = createDiskDeliveryStoreForSession('s-b1c')
+    const coexistAll = coexistRevived.loadAll()
+    assert(coexistAll.records.some((r) => r.id === legacyOnlyId), '重启后旧记录仍可读（兼容读）')
+    assert(coexistAll.records.some((r) => r.id === coexistFreshId), '重启后新记录可读')
+  } finally {
+    process.env.TAIJI_AGENT_DATA_DIR = originalDataDir
+  }
+}
+
+/** UDS-B2：旧 {"t":"ack"} 行读为终局且带 legacy 标记；新写只写 {"t":"settled",...}。 */
+async function udsB2() {
+  const legacyTerminalId = uid(0xb2a)
+  const freshId = uid(0xb2b)
+  // 历史文件形态：record + 旧 ack 行（写侧已不产生 ack 行，直接构造落盘）
+  mkdirSync(recordsDir('b2'), { recursive: true })
+  appendFileSync(
+    recordsFile('b2'),
+    `${JSON.stringify({ t: 'record', r: textRecord(legacyTerminalId, '旧行型终局正文') })}\n`,
+  )
+  appendFileSync(recordsFile('b2'), `{"t":"ack","id":"${legacyTerminalId}","at":5}\n`)
+
+  const store = makeStore('b2')
+  assert(store.hasTerminal(legacyTerminalId), '旧 {"t":"ack"} 行读为终局（判重凭据）')
+  const all = store.loadAll()
+  assert(all.legacySettledIds.includes(legacyTerminalId), '旧 ack 行带 legacy 标记')
+  assertEqual(store.loadUndelivered().length, 0, '终局行排除出待投集（行为正确，不重投）')
+
+  // 新写入：ack() 只写 {"t":"settled"}
+  store.persist(textRecord(freshId, '新行型正文'))
+  store.ack(freshId)
+  const lines = readFileSync(recordsFile('b2'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  const terminalLines = lines.filter((l) => l.t === 'settled' || l.t === 'ack')
+  const newTerminalLines = terminalLines.filter((l) => l.id === freshId)
+  assertEqual(newTerminalLines.length, 1, '新承诺只产生一行终局行')
+  assertEqual(newTerminalLines[0].t, 'settled', '写侧行型 = settled')
+  assertEqual(newTerminalLines[0].id, freshId, 'settled 行 id = 新承诺')
+  assert(typeof newTerminalLines[0].at === 'number', 'settled 行带 at')
+  assertEqual(
+    terminalLines.filter((l) => l.t === 'ack').length,
+    1,
+    '文件里唯一的 ack 行来自构造的历史文件（写侧不再产生 ack）',
+  )
+  assert(store.hasTerminal(freshId), '新 settled 行读为终局')
+
+  // 重启读取：settled 行 = 终局且不进 legacy 集（legacy 只标旧 ack 行）
+  const revived = makeStore('b2')
+  assert(revived.hasTerminal(freshId), '重启后 settled 行读为终局')
+  const revivedAll = revived.loadAll()
+  assert(!revivedAll.legacySettledIds.includes(freshId), '新 settled 行不进 legacy 集')
+  assert(revivedAll.legacySettledIds.includes(legacyTerminalId), '旧 ack 行仍带 legacy 标记')
+}
+
 const CASES = {
   'UDS-T4': udsT4,
   'UDS-T6': udsT6,
@@ -639,6 +761,8 @@ const CASES = {
   'UDS-D8': udsD8,
   'UDS-D9': udsD9,
   'UDS-D10': udsD10,
+  'UDS-B1': udsB1,
+  'UDS-B2': udsB2,
 }
 
 async function main() {
