@@ -133,11 +133,11 @@ function getSlot(): DeliveryPortSlot {
  * ——内核态按 session 重建，防跨 session 重投）。
  * 调用方随后应调 handle.recover() 完成差集重放（装配点接线）。
  *
- * 出站交接（重绑双投窗口封住）：dispose 前取走前驱「in-flight（已交递 pi，注入由
+ * 出站交接（重绑双投窗口封住）：dispose 前取走前驱「delivering（已交递 pi，注入由
  * pi 侧异步完成）」的已受理 id 集合交接给后继预占——session_start 对同会话连发两次
  * （真机实证，10ms 级间隔）时，前驱在两次 bind 间隙受理并出站的条目（如 subagent
  * 域对账补投）尚未产生送达凭据，后继构造期扫描只见「outbox 无凭据」→ recover 重放
- * = 同一条通知双投（A4 真机实证 recoveryReplays=1 + notify=2）。in-flight 条目由
+ * = 同一条通知双投（A4 真机实证 recoveryReplays=1 + notify=2）。delivering 条目由
  * pi 侧必达注入，重放对它们是纯重复；预占后后继 recover 跳过、条目留 state.outbox，
  * 凭据若最终未落地由后续 rebind 的重放兜底（跨进程重启无前驱可交接，崩溃恢复通道
  * 不变）。queued / failed（未出站——dispose 丢弃）不在交接集合，后继重放恢复语义
@@ -224,6 +224,27 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
     },
     hasTerminal(id: string): boolean {
       return state.ackedIds.has(id) || state.deliveredIds.has(id);
+    },
+    loadAll(): {
+      records: readonly DeliveryStoreRecord[];
+      okIds: readonly string[];
+      corruptLines: number;
+      legacySettledIds: readonly string[];
+    } {
+      // 本端口介质 = session entry（outbox − delivered − ack 差集重放），无磁盘
+      // JSONL 行型：records 取 outbox 全量（含终局项，供重扫不丢承诺）；okIds 恒空
+      // （本通道重放不依赖已证实索引，送达事实由 message_end 回执即 ack 承载）；
+      // corruptLines 恒 0（无行解析面）；legacySettledIds 恒空（无历史 ack 行迁移面）。
+      return {
+        records: [...state.outbox.values()].map(toStoreRecord),
+        okIds: [],
+        corruptLines: 0,
+        legacySettledIds: [],
+      };
+    },
+    markOk(_id: string): void {
+      // 有意 no-op：ok 是可丢加速索引，只服务磁盘 JSONL 重放的销账；本端口重放
+      // 以 session_start 差集裁决（outbox − delivered − ack），写入 ok 反而制造第二事实源。
     },
   };
 
@@ -833,7 +854,7 @@ export function createDeliveryPort(
 
   /**
    * 重绑交接面（bindDeliveryPort 专用，dispose 前调用）：内核 entriesFull 快照中
-   * state=in-flight 的已受理 id 集。in-flight = 已交递 pi（sendMessage 完成，注入
+   * state=delivering 的已受理 id 集。delivering = 已交递 pi（sendMessage 完成，注入
    * 由 pi 侧异步完成）——pi 持有必达，后继重放对它们构成同条通知双投（A4 真机实证
    * recoveryReplays=1 + notify=2），交接预占封住；queued（merge-commit-hold 残留）
    * 与 failed（retain 留守）未出站——dispose 丢弃后由后继重放恢复，不在交接集合。
@@ -841,7 +862,7 @@ export function createDeliveryPort(
   function takeInFlightHandoff(): ReadonlySet<string> {
     const handoff = new Set<string>();
     for (const entry of kernel.entriesFull().active) {
-      if (entry.state === "in-flight") handoff.add(entry.id);
+      if (entry.state === "delivering") handoff.add(entry.id);
     }
     return handoff;
   }
@@ -851,7 +872,7 @@ export function createDeliveryPort(
     let replayed = 0;
     for (const rec of state.outbox.values()) {
       // 幂等（账本 recover 的 items.has 同判）：本实例已受理（缓冲中 / 已交内核）
-      // 的 id 不重建——重放后条目处于 in-flight 等回执（未终局、仍在差集）时，
+      // 的 id 不重建——重放后条目处于 delivering 等回执（未终局、仍在差集）时，
       // 二次 recover 不得重复入账重投。
       if (seenIds.has(rec.id)) continue;
       if (state.ackedIds.has(rec.id) || state.deliveredIds.has(rec.id)) continue;
