@@ -532,7 +532,7 @@ export { REMOTE_ACCESS_FILENAME, REMOTE_TOKEN_HEX64, isRemoteAccessConfigShape }
 // 桌面端远程互连契约 SSOT（desktop-remote-connect 设计 M1 契约骨架——main/runtime/renderer
 // 三条开发流共同 import；纯类型/常量/纯函数无 node 依赖，barrel 安全）。
 export type { RuntimeHostInfo, RemoteLinkPhase, RemoteLinkFailureKind, RemoteLinkStatus, RemoteHostRecord, RemoteHostView, RemoteConnectParts } from './remote-link'
-export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString, formatConnectionString } from './remote-link'
+export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, REMOTE_REMOTE_ACCESS_FRAME_TYPE, REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString, formatConnectionString } from './remote-link'
 // 导入会话 RPC 契约（pi / zcode 多源，runtime/renderer 两端共同 import；多源扩展见 docs/architecture/session-import-sources.md）
 export type {
   ImportSourceKind, ImportWarning, ImportErrorCode,

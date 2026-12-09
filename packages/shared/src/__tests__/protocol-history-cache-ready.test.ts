@@ -52,6 +52,7 @@ describe('session.history 协议形状契约（turn-boundary-index D4 查询形�
       sessionId: string
       session?: SessionSummary
       messages: Message[]
+      lastModel?: { provider: string; modelId: string }
       truncated: boolean
       loadedTurns: number
       totalTurnsEstimate: number

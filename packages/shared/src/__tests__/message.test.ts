@@ -451,6 +451,9 @@ describe('parseQuotaWatchFinishedNotify（quota-watch:finished 三态解析，�
     expect(parseQuotaWatchFinishedNotify('nope')).toBeNull()
     expect(parseQuotaWatchFinishedNotify(42)).toBeNull()
     expect(parseQuotaWatchFinishedNotify([{ ...base }])).toBeNull()
+  })
+})
+
 // ── parseQuotaWatchFinishedNotify 防御性解析（quota-watch:finished 消费端）──────
 // 契约面：extension-protocol contracts/quota-watch__finished（消费 schema 全字段
 // optional + additionalProperties:false）；三态判定镜像表七值逐一锁定。

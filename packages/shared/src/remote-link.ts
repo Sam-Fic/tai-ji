@@ -52,6 +52,20 @@ export const REMOTE_RESTART_FRAME_TYPE = 'runtime.restart' as const satisfies Cl
 export const REMOTE_RESTART_ACK_FRAME_TYPE = 'runtime.restart.ack' as const satisfies ServerMessageType
 
 /**
+ * 远程访问开关免重启示换绑 RPC 的帧 type 字面量（desktop-remote-connect M2，协议登记见
+ * protocol.ts ClientMessageType，成员资格由 satisfies 锁定，见文件头「帧类型说明」）。
+ * 换绑成败以 ack 为准（ADR-0122）；开关权威态在 remote-access.json，帧只是换绑指令通道。
+ */
+export const REMOTE_REMOTE_ACCESS_FRAME_TYPE = 'runtime.remoteAccess' as const satisfies ClientMessageType
+
+/**
+ * 远程访问开关换绑 RPC 的结果回执帧 type 字面量（协议登记见 protocol.ts
+ * ServerMessageType / ServerMessageMapBase）。ack 携换绑终态（ok/bound/detail）：ok=true
+ * 表示重 listen 已完成；ok=false 时 main 侧回写开关文件为关态并上抛错误（面板跟事实走）。
+ */
+export const REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE = 'runtime.remoteAccess.ack' as const satisfies ServerMessageType
+
+/**
  * 远程 runtime 主机信息（auth ack 扩展载荷，连接确认页与已连接 chip 的数据源）。
  * protocolVersion 同时是版本协商的 server 侧回答（客户端比对 REMOTE_PROTOCOL_VERSION）；
  * runtimeId 与 RuntimeTargetSnapshot.runtimeId 同源（spawn 时签发），客户端重启感知
