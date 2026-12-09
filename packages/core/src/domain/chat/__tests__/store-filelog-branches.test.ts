@@ -7,8 +7,9 @@
  * 断言只锁可观测投影与告警，不锁内部 Map 形状。
  */
 import { describe, expect, it, vi } from 'vitest'
-import type { Message, ServerMessage } from '@taiji/shared'
+import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, overrideSubagentDirectiveDisplay, type Message, type ServerMessage } from '@taiji/shared'
 import { createChatStore } from '../store'
+import { createInitialChatViewState, replayEntries } from '../apply-entry'
 import type { HistorySnapshot } from '../store-types'
 
 const SID = 'sess-filelog-branches'
@@ -159,7 +160,7 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
     expect(live?.toolCalls?.[0]).toMatchObject({ id: 'tc-1', status: 'running', output: 'tail' })
   })
 
-  it('待确认副本与持久层尾部互斥：无身份同内容删除；有不同 piEntryId 身份保留（A3-5）', () => {
+  it('同内容无身份两份都保留（m3 反转 F01 内容判定）：内容签名去重退役，快照 pending 段整体信任', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
       watermark: 10,
@@ -169,8 +170,27 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
         assistant({ id: 'p-legit', content: 'same', status: 'complete', piEntryId: 'other-entry' }),
       ],
     }))
-    expect(store.getMessages(SID).map((m) => m.id)).not.toContain('p-ghost')
+    expect(store.getMessages(SID).map((m) => m.id)).toContain('p-ghost')
     expect(store.getMessages(SID).map((m) => m.id)).toContain('p-legit')
+  })
+
+  it('无 key 确认先到、同 piEntryId 待确认后到不写第二份（m3 规则 3 写入前身份守卫）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    // 无 key 确认先到：entry 落持久层（别名不登记——确认帧无 key）
+    record(store, 'message.entry_appended', {
+      ordinal: 1,
+      entryId: 'e-first',
+      entry: { type: 'message', id: 'e-first', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'DUP' }], timestamp: 5 } },
+    })
+    expect(store.getMessages(SID).map((m) => m.id)).toEqual(['e-first'])
+    // 同 piEntryId 的待确认后到（无 key 确认场景下 live message_end 补发）→ 身份守卫拦下
+    record(store, 'message.message_end', {
+      key: 'k-late',
+      entry: { type: 'message', id: 'e-first', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'DUP' }], timestamp: 5 } },
+    })
+    expect(store.getMessages(SID).filter((m) => m.id === 'k-late')).toHaveLength(0)
+    expect(store.testInternals._foldStatesForTest.get(SID)!.pending.has('k-late')).toBe(false)
   })
 
   it('prependHistory 缺 meta.pathVersion 拒绝；prepend 快照陈旧版本 / 缺序号拒绝，合法前缀页并入窗口外', () => {
@@ -321,8 +341,405 @@ describe('提示帧分支（delta / progress / block_end / 工具三宿主）', 
   })
 })
 
-describe('投影出口分支', () => {
-  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
+describe('本地乐观气泡身份守卫（filelog M2 规则 1 修订）', () => {
+  function userMessage(id: string, text: string): Message {
+    return { id, role: 'user', content: [{ type: 'text', text }], status: 'complete', timestamp: 1, ordinal: 2 }
+  }
+
+  it('同 instance（n 递增）快照整体替换后本地乐观气泡按身份保留', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 乐观气泡（appendUser filelog 分支：登记 + 待确认层）
+    const key = store.appendUser(SID, [{ type: 'text', text: 'optimistic' }], 'u-local-1')
+    expect(store.getMessages(SID).map((m) => m.id)).toContain(key)
+    // 同 instance n 递增的重拉快照（服务端尚不知道该消息）整体替换，气泡仍在
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    const kept = store.getMessages(SID).find((m) => m.id === 'u-local-1')
+    expect(kept).toBeDefined()
+    // 其后的重复快照（服务端仍不知道）同样保留——不因重拉消失
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 3 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-1')).toBe(true)
+  })
+
+  it('instance 变化（runtime 重启）清空本地乐观气泡登记，不再放回', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'optimistic' }], 'u-local-2')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-2')).toBe(true)
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov-next', n: 0 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-local-2')).toBe(false)
+  })
+
+  it('按键守卫：key 已被确认（持久层 / 别名 / 待确认层命中）不再加气泡', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 场景 A：受理回执晚于确认——乐观 key 已在持久层（别名值集命中）
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-u1',
+      key: 'u-confirmed',
+      entry: { type: 'message', id: 'e-u1', parentId: null, timestamp: 't', message: { role: 'user', content: [{ type: 'text', text: 'late-accept' }], timestamp: 5 } },
+    })
+    const idA = store.appendUser(SID, [{ type: 'text', text: 'late-accept' }], 'u-confirmed')
+    expect(idA).toBe('u-confirmed')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirmed')).toHaveLength(1)
+    // 场景 B：key 已在待确认层（重复提交同 id）——不重复加
+    store.appendUser(SID, [{ type: 'text', text: 'first' }], 'u-pending-key')
+    const countBefore = store.getMessages(SID).filter((m) => m.id === 'u-pending-key').length
+    store.appendUser(SID, [{ type: 'text', text: 'second' }], 'u-pending-key')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-pending-key')).toHaveLength(countBefore)
+    // 场景 C：未命中 key 正常加气泡
+    store.appendUser(SID, [{ type: 'text', text: 'fresh' }], 'u-fresh')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-fresh')).toBe(true)
+  })
+
+  it('快照替换后确认本地气泡（规则 2）：气泡移除且登记清空，后续同 key 不再复活', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'will-confirm' }], 'u-confirm-me')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-confirm-me')).toBe(true)
+    // 确认帧（规则 2）：同 key 持久层落地 + 待确认层移除 + 登记清空
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-confirm', key: 'u-confirm-me' })
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+    // 再来一张服务端仍只含已确认内容的快照：确认后的消息在持久层，不再有乐观副本
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), userMessage('u-confirm-me', 'will-confirm')],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+    // 同 instance n 递增的后续快照：该 key 已在持久层 id 集，不放回、不重复
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 3 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), userMessage('u-confirm-me', 'will-confirm')],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-confirm-me')).toHaveLength(1)
+  })
+})
+
+describe('本地乐观气泡移除（filelog M1）', () => {
+  function userEntry(id: string, text: string) {
+    return { type: 'message', id, parentId: null, timestamp: 't', message: { role: 'user', content: [{ type: 'text', text }], timestamp: 5 } }
+  }
+
+  it('morph 截断（truncateFrom）后气泡 masked：delta_batch / 快照推送均不复活；规则 3 同 key 定稿解除', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'queued' }], 'u-q1')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(true)
+    // morph 编排：truncateFrom（filelog 分区 = mask，正文留待确认层）
+    store.truncateFrom(SID, 'u-q1', true)
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 后续 delta_batch 重建投影：气泡不复活
+    record(store, 'message.message_start', { key: 'live-m1' })
+    record(store, 'message.delta_batch', { deltas: [{ key: 'live-m1', contentIndex: 0, type: 'text', from: 0, text: 'x' }], progress: [] })
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 快照推送（同 instance n 递增）：不复活（masked 放回被跳过）
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(false)
+    // 规则 3 同 key 定稿到达：解除 masked，气泡以定稿体重现（排队投递送达形态）
+    record(store, 'message.message_end', { key: 'u-q1', entry: userEntry('e-q1', 'queued') })
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q1')).toBe(true)
+  })
+
+  it('morph 后投影尾部流式 assistant 仍在（不连带切掉投影尾部，倒序 morph 攻击面收敛）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'queued' }], 'u-q2')
+    // 排队气泡之后开启流式 assistant（投影中位于气泡之后）
+    record(store, 'message.message_start', { key: 'live-tail' })
+    record(store, 'message.delta_batch', { deltas: [{ key: 'live-tail', contentIndex: 0, type: 'text', from: 0, text: 'streaming' }], progress: [] })
+    store.truncateFrom(SID, 'u-q2', true)
+    expect(store.getMessages(SID).some((m) => m.id === 'u-q2')).toBe(false)
+    const tail = store.getMessages(SID).find((m) => m.id === 'live-tail')
+    expect(tail).toMatchObject({ status: 'streaming', content: 'streaming' })
+  })
+
+  it('连发多条 → morph 倒序逐条截：每条各自移除、互不连带（攻击探针回归）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'm1' }], 'u-b1')
+    store.appendUser(SID, [{ type: 'text', text: 'm2' }], 'u-b2')
+    store.appendUser(SID, [{ type: 'text', text: 'm3' }], 'u-b3')
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(3)
+    // 倒序 morph（handleSessionDelivery 编排形态）：从最后一条起逐条 truncateFrom
+    for (const id of ['u-b3', 'u-b2', 'u-b1']) store.truncateFrom(SID, id, true)
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(0)
+    // 后续确认（持久层写入）也不复活已 morph 气泡
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-b1', key: 'u-b1', entry: userEntry('e-b1', 'm1') })
+    expect(store.getMessages(SID).filter((m) => m.role === 'user')).toHaveLength(1) // 仅持久层确认体
+  })
+
+  it('取消臂真删（removeLocalUserMessage delete）：登记清空 + 正文删除，同 instance 快照不再放回', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    store.appendUser(SID, [{ type: 'text', text: 'cancelled' }], 'u-x1')
+    store.removeLocalUserMessage(SID, 'u-x1', 'delete')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-x1')).toBe(false)
+    // 登记已清：同 instance 快照不放回（对照 M2 masked 形态——彼时登记在，投影暂不呈现但正文保留）
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 })],
+    }))
+    expect(store.getMessages(SID).some((m) => m.id === 'u-x1')).toBe(false)
+  })
+
+  it('plain 分区真删：按投影移除该条 + 清登记，不做折叠重建（mock 传输取消臂形态）', () => {
+    const store = createChatStore()
+    store.hydrate(SID, [assistant({ id: 'a-plain', ordinal: undefined })])
+    store.appendUser(SID, [{ type: 'text', text: 'plain-bubble' }], 'u-plain-1')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-plain-1')).toBe(true)
+    store.removeLocalUserMessage(SID, 'u-plain-1', 'delete')
+    expect(store.getMessages(SID).some((m) => m.id === 'u-plain-1')).toBe(false)
+    expect(store.getMessages(SID).some((m) => m.id === 'a-plain')).toBe(true) // 其余投影不动
+  })
+})
+
+describe('filelog 思考链按需拉正文（M6 applyBodySnapshot filelog 分支）', () => {
+  function seedInflight(store: ReturnType<typeof createChatStore>, key: string): void {
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.message_start', { key })
+    record(store, 'message.thinking_delta', { key, contentIndex: 2, from: 0, delta: '思' })
+  }
+
+  it('拉正文后跟一拍增量：全量体落首个分块，from===len 续接（正文保留且续写）', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-body')
+    // 点开思考链 → body.subscribe reply（from:0 全量体）
+    store.applyBodySnapshot(SID, 'live-body', 2, '思考链全文')
+    expect(store.getMessages(SID).find((m) => m.id === 'live-body')?.thinking?.[0]?.content).toBe('思考链全文')
+    // 下一拍增量（runtime tracker 绝对偏移 = 全量长度）自然续接
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-body', contentIndex: 2, type: 'thinking', from: 5, text: '（续）' }],
+      progress: [],
+    })
+    expect(store.getMessages(SID).find((m) => m.id === 'live-body')?.thinking?.[0]?.content).toBe('思考链全文（续）')
+  })
+
+  it('拉正文后跟一拍无关 delta_batch（另一消息）：正文经折叠重建不丢', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-body2')
+    store.applyBodySnapshot(SID, 'live-body2', 2, '思考链全文')
+    record(store, 'message.delta_batch', {
+      deltas: [{ key: 'live-body2', contentIndex: 0, type: 'text', from: 0, text: 'answer' }],
+      progress: [],
+    })
+    const live = store.getMessages(SID).find((m) => m.id === 'live-body2')!
+    expect(live.thinking?.[0]?.content).toBe('思考链全文')
+    expect(live.content).toBe('answer')
+  })
+
+  it('宿主已在持久层（流已定稿）时忽略：持久层正文不被就地改写', () => {
+    const store = createChatStore()
+    seedInflight(store, 'live-done')
+    // 回合终态：在途层清空，宿主经确认进持久层
+    record(store, 'message.turn_complete', { key: 'turn-x', reason: 'stop' })
+    record(store, 'message.entry_appended', {
+      ordinal: 2,
+      entryId: 'e-done',
+      entry: { type: 'message', id: 'e-done', parentId: null, timestamp: 't', message: { role: 'assistant', content: [{ type: 'text', text: 'final' }], timestamp: 6 } },
+    })
+    store.applyBodySnapshot(SID, 'live-done', 0, '迟到的拉取体')
+    expect(store.getMessages(SID).find((m) => m.id === 'e-done')?.content).toBe('final')
+  })
+})
+
+describe('模型切换行基线透传（M3 lastModel）', () => {
+  function modelChangeEntry(id: string, modelId: string): Record<string, unknown> {
+    return { type: 'model_change', id, parentId: null, timestamp: 't', provider: 'faux', modelId }
+  }
+
+  it('快照带基线后首个 model_change 确认出行（旧行为 = 不出行）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: { provider: 'faux', modelId: 'faux-1' } }))
+    record(store, 'message.entry_appended', { ordinal: 1, entryId: 'e-mc1', entry: modelChangeEntry('e-mc1', 'faux-2') })
+    const row = store.getMessages(SID).find((m) => m.modelSwitch !== undefined)
+    expect(row).toBeDefined()
+    expect(row?.modelSwitch).toMatchObject({ provider: 'faux', modelId: 'faux-2', previousModelId: 'faux-1' })
+  })
+
+  it('同一批 entry：live 确认投影与快照重载投影深度相等（两路派生收敛）', () => {
+    const baseline = { provider: 'faux', modelId: 'faux-1' }
+    // live：基线快照 + 逐条确认
+    const liveStore = createChatStore()
+    liveStore.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: baseline }))
+    record(liveStore, 'message.entry_appended', { ordinal: 1, entryId: 'e-mc1', entry: modelChangeEntry('e-mc1', 'faux-2') })
+    record(liveStore, 'message.entry_appended', { ordinal: 2, entryId: 'e-mc2', entry: modelChangeEntry('e-mc2', 'faux-1') })
+    // reload：同一批 entry 以同基线重放 → 快照整体替换（pathVersion 前进）
+    const replayStore = createChatStore()
+    replayStore.applySnapshot(SID, snapshotOf({ watermark: 0, lastModel: baseline }))
+    const replayed = replayEntries(
+      [modelChangeEntry('e-mc1', 'faux-2'), modelChangeEntry('e-mc2', 'faux-1')] as never[],
+      { ...createInitialChatViewState(), lastModel: baseline },
+    ).messages.map((message, index) => ({ ...message, ordinal: index + 1 }))
+    replayStore.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 2,
+      messages: replayed,
+      lastModel: baseline,
+    }))
+    expect(replayStore.getMessages(SID)).toEqual(liveStore.getMessages(SID))
+  })
+
+  it('前插页不带基线：prependHistory 不动 st.lastModel（M3 边界）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({
+      watermark: 10,
+      windowStartOrdinal: 5,
+      messages: [assistant({ id: 'a-5', ordinal: 5 })],
+      lastModel: { provider: 'faux', modelId: 'faux-1' },
+    }))
+    store.prependHistory(SID, [assistant({ id: 'prep-4', ordinal: 4 })], { pathVersion: { instance: 'cov', n: 1 }, prepend: true })
+    expect(store.testInternals._foldStatesForTest.get(SID)!.lastModel).toEqual({ provider: 'faux', modelId: 'faux-1' })
+  })
+})
+
+describe('登记文本 ≠ 落盘文本的 /skill: 形态单气泡（M4 顺序捕获的 core 收口面）', () => {
+  const skillUserEntry = (id: string, text: string): Record<string, unknown> => ({
+    type: 'message', id, parentId: null, timestamp: 't',
+    message: { role: 'user', content: [{ type: 'text', text }], timestamp: 5 },
+  })
+
+  it('乐观 /skill: 登记 → 展开文本 message_end 同 key 替换 → 确认后恰单份（文本与 reload 一致）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    // 乐观气泡 = 登记文本（/skill: 命令原文）
+    store.appendUser(SID, [{ type: 'text', text: '/skill:1 整理这个目录' }], 'u-skill-1')
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-skill-1')).toHaveLength(1)
+    // runtime 顺序捕获命中 → message_end{user} 带同 key，entry = pi 展开文本（≠ 登记文本）
+    // 规则 3 同 key：待确认体替换为落盘权威文本 + 解除乐观态（M2/m3 后按 key 身份收口，
+    // 无内容签名去重——文本失配不产生第二份）
+    record(store, 'message.message_end', {
+      key: 'u-skill-1',
+      entry: skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'),
+    })
+    const expandedPending = store.getMessages(SID).filter((m) => m.id === 'u-skill-1')
+    expect(expandedPending).toHaveLength(1)
+    // reducer 把 <skill> 体转成 skill segment（chip 形态，与 reload 同派生）
+    expect(JSON.stringify(expandedPending[0]?.content)).toContain('"type":"skill"')
+    // 确认（规则 2，带 key）：持久层单份，登记收口
+    record(store, 'message.entry_appended', {
+      ordinal: 2, entryId: 'e-skill', key: 'u-skill-1',
+      entry: skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'),
+    })
+    const confirmed = store.getMessages(SID).filter((m) => m.id === 'u-skill-1')
+    expect(confirmed).toHaveLength(1)
+    expect(JSON.stringify(confirmed[0]?.content)).toContain('"type":"skill"')
+    // 同 instance 快照（服务端已含确认行）不再出现第二份
+    store.applySnapshot(SID, snapshotOf({
+      pathVersion: { instance: 'cov', n: 2 },
+      watermark: 10,
+      messages: [assistant({ id: 'a-1', ordinal: 1 }), { ...skillUserEntry('e-skill', '<skill name="1" location="/abs/SKILL.md">整理这个目录</skill>'), id: 'u-skill-1', ordinal: 2, piEntryId: 'e-skill' } as unknown as Message],
+    }))
+    expect(store.getMessages(SID).filter((m) => m.id === 'u-skill-1')).toHaveLength(1)
+  })
+})
+
+describe('子代理定向气泡通道一致（m1）', () => {
+  const directiveEntry = (id: string): Record<string, unknown> => ({
+    type: 'custom_message',
+    id,
+    parentId: null,
+    timestamp: 't',
+    customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
+    content: '定向文本',
+    details: { subagentId: 'sub-1', slug: 'reviewer', direction: 'user' },
+    display: false,
+  })
+  const rowFields = (m: Message | undefined): unknown =>
+    m === undefined ? undefined : { role: m.role, customType: m.customType, content: m.content, details: m.details, display: m.display }
+
+  it('确认路径派生可见（display 覆写单点），delta_batch 重建后不消失', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const row = store.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(row).toBeDefined()
+    expect(row?.display).toBe(true)
+    expect(row?.role).toBe('system')
+    // 折叠重建（无关 hint 帧触发 rebuildFileLogProjection）后仍在——overlay 时代被抹掉的根因
+    record(store, 'message.delta_batch', { deltas: [], progress: [] })
+    expect(store.getMessages(SID).some((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE && m.display === true)).toBe(true)
+  })
+
+  it('确认路径与快照路径对同一 custom_message 派生结果深度相等', () => {
+    // 确认路径
+    const confirmStore = createChatStore()
+    confirmStore.applySnapshot(SID, snapshotOf({ watermark: 0 }))
+    record(confirmStore, 'message.entry_appended', { ordinal: 1, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const confirmRow = confirmStore.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    // 快照路径（同一 entry 由 runtime 装配进 messages 的派生面——快照消息 = replay 派生 +
+    // runtime 侧 overrideSubagentDirectiveDisplay 覆写后的形态，core 原样信任）
+    const snapshotStore = createChatStore()
+    const derived = overrideSubagentDirectiveDisplay(replayEntries([directiveEntry('e-dir') as never]).messages[0] as Message)
+    snapshotStore.applySnapshot(SID, snapshotOf({
+      watermark: 1,
+      messages: [{ ...derived, id: 'e-dir', ordinal: 1, piEntryId: 'e-dir' } as Message],
+    }))
+    const snapshotRow = snapshotStore.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(rowFields(confirmRow)).toEqual(rowFields(snapshotRow))
+    expect(snapshotRow?.display).toBe(true)
+  })
+
+  it('filelog 分区停用 overlay：appendSubagentDirective no-op（不产第二份）', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-dir', entry: directiveEntry('e-dir') })
+    const before = store.getMessages(SID).length
+    store.appendSubagentDirective(SID, { subagentId: 'sub-1', slug: 'reviewer', direction: 'user', text: '定向文本' })
+    expect(store.getMessages(SID)).toHaveLength(before)
+    expect(store.getMessages(SID).filter((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)).toHaveLength(1)
+  })
+
+  it('legacy（plain）分区 overlay 保留：appendSubagentDirective 照常插入', () => {
+    const store = createChatStore()
+    store.hydrate(SID, [assistant({ id: 'a-plain' })])
+    store.appendSubagentDirective(SID, { subagentId: 'sub-1', slug: 'reviewer', direction: 'user', text: '定向文本' })
+    const overlay = store.getMessages(SID).find((m) => m.customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE)
+    expect(overlay).toBeDefined()
+    expect(overlay?.display).toBe(true)
+    expect(overlay?.id).toMatch(/^cm-/)
+  })
+})
+
+describe('filelog 分区 inflight 记账（i2）', () => {
+  it('filelog 分区多次提交 incrementInflight 空操作：getInflight 恒 0', () => {
+    const store = createChatStore()
+    store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
+    store.incrementInflight(SID, 1)
+    store.incrementInflight(SID, 1)
+    store.appendUser(SID, [{ type: 'text', text: 'x' }], 'u-i2')
+    expect(store.getInflight(SID)).toBe(0)
+  })
+
+  it('模式进入点收口：legacy 阶段计数在首个 filelog 快照到达时清零', () => {
+    const store = createChatStore()
+    store.incrementInflight(SID, 2)
+    expect(store.getInflight(SID)).toBe(2)
+    store.applySnapshot(SID, snapshotOf({ watermark: 1, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
+    expect(store.getInflight(SID)).toBe(0)
+  })
+})
+
+describe('投影出口分支', () => {  it('getNotices 读取快照提示记录段（依赖 messages ref，快照替换后可见）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
       watermark: 3,

@@ -208,6 +208,10 @@ PLATFORM_SITE_ALLOWLIST = {
         "引擎 SDK spawn 平台分支（既有域）",
     ("packages/runtime/src/services/background-task/*", "process-platform"):
         "runtime 后台任务平台分支（既有域）",
+    ("packages/runtime/src/services/skill-registry.ts", "process-platform"):
+        "skill watcher darwin 恒走轮询守卫：chokidar v4 无 fsevents 绑定，macOS fs.watch 高负载丢「新建子目录」事件，轮询只可能迟到不可能丢失（分歧登记 8.5）",
+    ("packages/runtime/src/services/skill-registry.ts", "platform-literal"):
+        "同上站点：darwin 字面量与 process.platform 同一分支构造（分歧登记 8.5）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "process-platform"):
         "bash 前台 idle 转后台包装层 win 回落官方原生（POSIX shell 包装脚本无 win 等价，显式 background/白名单不受影响，分歧登记 7.11）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "platform-literal"):

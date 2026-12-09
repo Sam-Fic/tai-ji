@@ -703,6 +703,9 @@ function prepareRun(deps, args) {
           gates: [],
           error: {
             message: `quality-gates 互斥锁获取失败：${e.message}`,
+            // 结构化锁冲突标志：编排层（dev-merge-gates workflow）据此做让位重跑判定，
+            // 不对 message 文本做证据搜索（check-no-text-assertion 门禁语义）
+            lockConflict: true,
             recover: '持锁进程在跑则等其结束后重跑；持锁方已退出或 pid 复用时锁会被自动回收；仍异常时 ps aux | grep quality-gates.mjs 核对，无进程在跑可手动删除报错中的锁文件后重跑',
           },
         },
@@ -868,7 +871,9 @@ function runTestGrowthGate(deps, base, gates) {
     return { exitCode: 2, error: { message: 'test-growth-gate 用法/环境错误（exit 2）', detail: tailLines(out, 30) } }
   }
   const status = r.status === 0 ? (out.match(STATUS_RE)?.[1] === 'SKIP' ? 'SKIP' : 'PASS') : 'FAIL'
-  gates.push({ name: 'test-growth', status, detail: tailLines(out, 20) })
+  // test-growth 门明细全量保留：包名排序下靠前的 FAIL 块（如 core）会被小尾窗截掉，
+  // 造成「每轮随机爆一个包」的假象（2026-12-09 实证：core files 恒红六轮不可见）。
+  gates.push({ name: 'test-growth', status, detail: tailLines(out, 1000) })
   return null
 }
 

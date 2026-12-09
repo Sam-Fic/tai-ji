@@ -129,6 +129,7 @@ type EventKind =
   | 'pathChange'
   | 'prepend'
   | 'optimisticUser'
+  | 'removeLocalUser'
   | 'tableConfirm'
   | 'lowOrdinalLate'
   | 'droppedNotice'
@@ -136,7 +137,7 @@ type EventKind =
 type StreamKind = 'start' | 'delta' | 'blockEnd' | 'turnComplete'
 type NoticeKind = 'notice' | 'droppedNotice'
 type SnapshotKind = 'snapshot' | 'staleSnapshot' | 'restart' | 'pathChange'
-type PageKind = 'prepend' | 'optimisticUser'
+type PageKind = 'prepend' | 'optimisticUser' | 'removeLocalUser'
 type ConfirmationKind = Exclude<EventKind, StreamKind | NoticeKind | SnapshotKind | PageKind>
 
 function isStreamKind(kind: EventKind): kind is StreamKind {
@@ -189,6 +190,9 @@ class ReferenceModel {
   windowStartOrdinal = 0
   persistent = new Map<number, RefMessage>()
   pending = new Map<string, RefMessage>()
+  // [filelog M2] 本地乐观气泡登记表（与 store SessionFoldState.localUser 镜像：规则 1 修订
+  // 「整体替换服务端已知的待确认层；本地乐观气泡按身份保留」的参照面）。
+  localUser = new Map<string, { masked: boolean }>()
   inflight = new Map<string, RefMessage>()
   notices = new Map<string, RefNotice>()
   prefixOrdinals: number[] = []
@@ -214,6 +218,9 @@ class ReferenceModel {
 
   applyPendingEnd(key: string, entry: ConfirmationEvent['entry']): void {
     this.inflight.delete(key)
+    // [filelog M1] 规则 3 同 key 到达解除隐藏（镜像 store.applyFileLogPendingEnd）
+    const localEntry = this.localUser.get(key)
+    if (localEntry !== undefined) localEntry.masked = false
     const text = entryText(entry)
     this.pending.set(key, {
       id: key,
@@ -297,10 +304,29 @@ class ReferenceModel {
     const pathChanged = local === undefined || local.instance !== snapshot.pathVersion.instance || snapshot.pathVersion.n > local.n
     if (local !== undefined && local.instance !== snapshot.pathVersion.instance) this.closedBlocks.clear()
     this.persistent = this.mergeSnapshotPersistent(snapshot, pathChanged)
+    // [filelog M2 规则 1 修订镜像] instance 变化清空本地登记；同 instance（允许 n 递增）放回
+    // 未隐藏且未被新快照覆盖的旧气泡（镜像 store.applyFileLogSnapshot；local 复用函数顶部读数）。
+    const instanceChanged = local !== undefined && local.instance !== snapshot.pathVersion.instance
     this.pathVersion = { ...snapshot.pathVersion }
     this.watermark = snapshot.watermark
     this.windowStartOrdinal = snapshot.windowStartOrdinal
+    const oldPending = this.pending
     this.pending = new Map(snapshot.pending.map((message) => [message.id, { ...message }]))
+    if (instanceChanged) {
+      this.localUser.clear()
+    } else {
+      const persistentIds = new Set([...this.persistent.values()].map((message) => message.id))
+      for (const [key, entry] of [...this.localUser]) {
+        if (entry.masked) continue
+        if (persistentIds.has(key) || this.pending.has(key)) continue
+        const body = oldPending.get(key)
+        if (body === undefined) {
+          this.localUser.delete(key)
+          continue
+        }
+        this.pending.set(key, body)
+      }
+    }
     this.notices = new Map(snapshot.notices.map((notice) => [notice.key, { ...notice }]))
     this.applySnapshotInflightState(snapshot)
     this.prefixOrdinals = pathChanged
@@ -322,9 +348,11 @@ class ReferenceModel {
   }
 
   project(): RefMessage[] {
+    // [filelog M1] masked 本地项不出投影（镜像 store.rebuildFileLogProjection）
+    const pendingProjection = [...this.pending].filter(([key]) => this.localUser.get(key)?.masked !== true).map(([, message]) => message)
     const next: RefMessage[] = [
       ...[...this.persistent.entries()].sort((a, b) => a[0] - b[0]).map(([, message]) => message),
-      ...this.pending.values(),
+      ...pendingProjection,
       ...this.inflight.values(),
     ]
     const notices = [...this.notices.values()].sort((a, b) => a.afterOrdinal - b.afterOrdinal)
@@ -347,12 +375,51 @@ class ReferenceModel {
     if (key !== undefined) {
       this.pending.delete(key)
       this.inflight.delete(key)
+      // [filelog M2] 确认收口本地乐观气泡登记（镜像 store.removePendingAndInflight）
+      this.localUser.delete(key)
     }
     for (const [pendingKey, message] of this.pending) {
-      if (message.fileId === entryId) this.pending.delete(pendingKey)
+      if (message.fileId === entryId) {
+        this.pending.delete(pendingKey)
+        this.localUser.delete(pendingKey)
+      }
     }
     for (const [inflightKey, message] of this.inflight) {
       if (message.fileId === entryId) this.inflight.delete(inflightKey)
+    }
+  }
+
+  /**
+   * [filelog M2] 乐观气泡按键守卫（镜像 store.isLocalUserKeyKnown）：key 已在持久层 id 集 /
+   * 待确认层 = 服务端已知，不再登记。参照模型无别名表（本场景确认恒带 entry，别名值 ⊆ 持久层
+   * id 集），镜像面收敛到两个集合。
+   */
+  registerOptimisticUser(id: string, text: string): boolean {
+    if (this.pending.has(id) || [...this.persistent.values()].some((message) => message.id === id)) return false
+    this.pending.set(id, { id, role: 'user', content: text, status: 'complete' })
+    this.localUser.set(id, { masked: false })
+    return true
+  }
+
+  /**
+   * [filelog M1] 本地乐观气泡移除（镜像 store.removeLocalUserMessage）：mask 置 masked
+   * （正文留待确认层）；delete 真删（含登记与正文）。非本地 pending/inflight 的 id/fileId
+   * 命中项删除；持久层零改动。
+   */
+  removeLocalUser(id: string, mode: 'mask' | 'delete'): void {
+    const entry = this.localUser.get(id)
+    if (entry !== undefined) {
+      if (mode === 'mask') entry.masked = true
+      else {
+        this.localUser.delete(id)
+        this.pending.delete(id)
+      }
+    }
+    for (const [key, message] of [...this.pending]) {
+      if (key !== id && (message.id === id || message.fileId === id)) this.pending.delete(key)
+    }
+    for (const [key, message] of [...this.inflight]) {
+      if (key !== id && (message.id === id || message.fileId === id)) this.inflight.delete(key)
     }
   }
 }
@@ -498,6 +565,7 @@ class PropertyScenario {
       pathChange: 0,
       prepend: 0,
       optimisticUser: 0,
+      removeLocalUser: 0,
       tableConfirm: 0,
       lowOrdinalLate: 0,
       droppedNotice: 0,
@@ -759,8 +827,19 @@ class PropertyScenario {
         const id = `u-${++this.serial}`
         const text = `optimistic-${this.serial}`
         this.store.appendUser(SID, textToSegments(text), id)
-        this.reference.pending.set(id, { id, role: 'user', content: text, status: 'complete' })
+        // [filelog M2] 按键守卫镜像（guard 未命中才登记——与 store appendUser 分支同判定）
+        this.reference.registerOptimisticUser(id, text)
         return id
+      }
+      case 'removeLocalUser': {
+        // [filelog M1] 乐观气泡移除/mask 步骤（morph 截断与撤回取消臂两形态）
+        const locals = [...this.reference.localUser.entries()].filter(([, entry]) => !entry.masked)
+        if (locals.length === 0) return 'no-local'
+        const [id] = locals[this.random.int(locals.length)]!
+        const mode = this.random.next() < 0.5 ? 'mask' : 'delete'
+        this.store.removeLocalUserMessage(SID, id, mode)
+        this.reference.removeLocalUser(id, mode)
+        return `${id}:${mode}`
       }
     }
   }

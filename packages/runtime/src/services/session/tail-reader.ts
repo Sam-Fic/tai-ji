@@ -547,7 +547,8 @@ export class TailReader {
   // [chat-log filelog F-01/R2/R4] 回合终态后的统一放行：本回合全部 message_end 已入队，
   // 仍未配对的文件领先行（custom_message / 超阈值行 / 四 role 滞留行）不再有 live 对应——
   // 按设计在 turn_complete / 缓冲预算处统一确认为 entry_appended（一事实一帧），不再立即确认。
-  // 确认帧先出站（core 落持久层），随后的待确认补发在 core 侧按内容去重。
+  // 确认帧先出站（core 落持久层），随后的待确认补发由 core 侧身份收口（[filelog M2] 按键
+  // 守卫 + [filelog m3] 规则 3 写入前身份守卫——不做内容匹配）。
   private flushAfterTurnComplete(): void {
     if (!this.observedTurnComplete) return
     for (const line of this.unmatchedLines.splice(0)) {
@@ -622,7 +623,18 @@ export class TailReader {
   private processLine(line: TailLine, prepared?: PendingConfirm): void {
     const role = tailLineRole(line)
     if (role === 'system') {
-      // system 消息 pi 静默追加、无 live message_end（设计「静默追加」面）→ 立即确认
+      // [m5] pi 1.8.0 工具集变更 system 消息逐条发 message_start/message_end
+      // （pi-agent-core agent-loop runAgentLoop 对 declareToolChanges 产物逐条 emit——
+      // event-adapter MESSAGE_END_ALLOWED_ROLES 含 system 同依据）→ 先按角色+摘要与待确认
+      // 队列配对，命中走带 key 的确认（帧序与四 role 一致）；未命中才是真静默追加面
+      // （系统提示词等），立即确认（既有语义保留，不进未配对缓冲）。
+      const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
+      if (pendingIndex >= 0) {
+        const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
+        if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+        else this.pair(pending!, line)
+        return
+      }
       this.emitConfirmation(line)
       return
     }
@@ -638,8 +650,8 @@ export class TailReader {
         // [chat-log filelog R2 裁决] 超阈值行免摘要配对（正文不读）：无待确认匹配时立即确认
         // 放行 {ordinal, entryId, type}——这是设计步骤 3 + D-17 的契约（F-C5 ⑧/⑨ 断言确认帧
         // 存在且无 entry；「不匹配不告警、不触发整体快照」由未配对计数不含超阈值行承担）。
-        // 文件领先 + 后到 message_end 的两份风险由 core 侧待确认层内容去重收口
-        // （store.pruneTransientDuplicatesOfPersistent），runtime 不缓冲超阈值行。
+        // 文件领先 + 后到 message_end 的两份风险由 core 侧身份收口（[filelog M2] appendUser
+        // 按键守卫 + [filelog m3] 规则 3 写入前身份守卫），runtime 不缓冲超阈值行。
         this.emitConfirmation(line)
         return
       }
@@ -658,6 +670,15 @@ export class TailReader {
     for (let index = 0; index < lines.length;) {
       const line = lines[index]!
       if (line.confirmed === true) {
+        // [m5] 已确认行命中待确认项（行先落地立即确认、message_end 后到的倒序形态）→
+        // 改发带 key 的幂等确认并消费该项（core 规则 2「持久层已有该序号仍按 key 移除」
+        // 幂等收口待确认层）；行保持 confirmed，不再走配对改写。
+        const pendingIndex = this.pendingConfirm.findIndex((item) => lineMatchesPending(line, item))
+        if (pendingIndex >= 0) {
+          const [pending] = this.pendingConfirm.splice(pendingIndex, 1)
+          if (pending === prepared) this.preparedResult = this.buildPairedFrame(pending!, line)
+          else this.pair(pending!, line)
+        }
         index += 1
         continue
       }

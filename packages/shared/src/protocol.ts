@@ -3327,6 +3327,8 @@ export interface ServerMessageMapBase {
     truncated?: boolean
     loadedTurns?: number
     totalTurnsEstimate?: number
+    // [chat-flow-v2 M3] 与 session.history reply 同字段同语义（模型切换行基线）。
+    lastModel?: { provider: string; modelId: string }
     inflight?: InflightSnapshot
     pending?: Message[]
     notices?: NoticeRecord[]
@@ -3864,6 +3866,9 @@ export interface ServerMessageMapBase {
     sessionId: string
     session?: SessionSummary
     messages: Message[]
+    // [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行 reducer 基线；
+    // 缺省 = 窗口前无切换记录或窗口不含 model_change——reducer 首条只写基线不出行语义不变）。
+    lastModel?: { provider: string; modelId: string }
     truncated: boolean
     loadedTurns: number
     totalTurnsEstimate: number

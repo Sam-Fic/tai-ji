@@ -404,7 +404,7 @@ docs/extensions/logging-conventions.md / AGENTS.md       [U8]
 | handoff 2s 退出轮询 | `packages/runtime/src/services/handoff-service.ts`（原 HANDOFF_EXIT_POLL_MS=2_000） | **已事件化**（2026-08-28）：onExit 多播订阅命中即 reject | 轮询存在的唯一理由是 onExit 曾单槽（rpc-client.ts:144 注释）；多播化后理由消失。TC8b 改事件路径验证 |
 | plugin-host 30s memory monitor | `packages/runtime/src/services/plugin-service/plugin-host.ts`（原 MEMORY_MONITOR_DEFAULT_INTERVAL_MS） | **已删除**（2026-08-28） | 无消费者空转：WorkerHandle.lastActiveAt 只写不读（全仓 grep 零读取方），属「有数据无消费者」空转类 |
 | flushAll 5s 周期 ×2 | `session-data-store.ts`、`workspace/recent-workspaces-store.ts`（原 FLUSH_INTERVAL_MS=5_000） | **已删除**（2026-08-28） | 落盘保障已由 per-write debounce 500ms + 退出前 flushAll（plugin-shutdown.ts:64-77 / index.ts shutdown 链）双保险覆盖，周期 flush 是第三重冗余 |
-| skill watch stat-polling | `packages/runtime/src/services/skill-registry.ts:117`（WATCH_OPTIONS.usePolling） | **已显式降级化**（2026-08-28）：默认原生事件，`TAIJI_AGENT_SKILL_WATCH_POLLING=1` 回退 | 2026-07-27 设 polling 的依据（nodejs/node#52601，实测触发率 ~40%）在当前 Node v24.11.1 / macOS 25 复测不再复现（10 轮新建子目录+文件 21/21 事件全到）；真实 watcher 测试 W5a/W5b 在原生事件路径下转绿 |
+| skill watch stat-polling | `packages/runtime/src/services/skill-registry.ts`（WATCH_OPTIONS.usePolling） | **darwin 恒开轮询**（2026-12-08）：1500ms stat 扫描；非 darwin 保持原生事件 | 2026-08-28 的「原生事件」决策被 dev-merge 质量门证伪：coverage 插桩 + 3 worker 满并行跑 runtime 全套件时 W5a/W5b 双双 12s 零事件、其余 9787 用例全绿（隔离跑亚秒级全绿）——macOS fs.watch（libuv FSEvents）对「新建子目录」事件在 CPU 高负载下静默丢失；轮询只可能迟到不可能丢失（watch 范围 = scan 范围的小目录，stat 不占 fd） |
 
 ### C.4 待删除（随 U6 落地，1 项）
 

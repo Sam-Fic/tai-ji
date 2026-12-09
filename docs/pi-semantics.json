@@ -2416,5 +2416,28 @@
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-111",
+    "claim": "setModel 落盘零事件广播且无同模型去重（PS-76「恒落条目」的补充面）：setModel（agent-session.js:2150-2156）在 appendModelChange 前后均不产生任何 agent/message 事件（agent-loop 无对应翻译点，stdout 零帧）——消费方对切换的实时感知只能靠文件尾读确认（model_change 行）或快照重放，不能依赖 live 事件帧；且 append 无同模型去重门（同模型重复 setModel 也落记录，:2150 体内无值比较）。承重：taiji 模型切换行的 lastModel 快照基线（[chat-flow-v2 M3]，确认路径出行判据）与「同模型重复落记录不出行」的 reducer 承接（apply-entry dispatchModelChangeEntry 同值早退）都以此为准——若 pi 未来补发事件帧，实时侧将出现双重感知通道，须重审本基线透传的必要性",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "setModel",
+        "note": ":2150-2156（checkAuth → agent.state.model 赋值 → appendModelChange，体内无事件 emit、无同模型值比较）；对照 _recordModelSelection :350-361（分支导航补记录路径，同样零广播）【行号锚基于 pi@1.8.0 实测】"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "appendModelChange",
+        "note": ":892（append 单点，无去重、无事件）【行号锚基于 pi@1.8.0 实测】"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "消费方：runtime 尾读器经文件行确认 model_change（tail-reader-model-baseline.test.ts 锁基线透传），实时侧无任何 model_change 事件帧通道。pi 升级时重验：agent-session.js setModel 体内是否新增事件 emit（grep 'emit' 于 :2150 附近函数体）；出现即触发 claim 失效复核"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

@@ -23,6 +23,12 @@ export interface SnapshotMeta {
   fileChanges?: FileChangeRecord[]
   /** true = messages 是 cursor 之前的一页（前缀段，不进序号空间；水位语义不动） */
   prepend?: boolean
+  /**
+   * [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行的 reducer 基线）。
+   * applyFileLogSnapshot 置 st.lastModel，确认路径（applyConfirmedEntry）作初始基线并在
+   * 应用后回写——窗口内首个 model_change 与基线比较出行，实时与重载两路一致。
+   */
+  lastModel?: { provider: string; modelId: string }
 }
 
 /** applySnapshot 的快照入参（meta + messages）。 */
@@ -49,6 +55,16 @@ export interface SessionFoldState {
   /** 当前已加载持久层窗口的首个文件序号；窗口外晚到确认只清待确认态。 */
   windowStartOrdinal: number
   pending: Map<string, Message>
+  /**
+   * [filelog M2 规则 1 修订] 本地乐观气泡登记表（key = clientUuid，消息体仍住 pending）。
+   * 身份守卫承担「本地乐观气泡跨快照保留 / 乐观移除不复活 / 按键守卫」三面：
+   * - 规则 1 快照整体替换后同 instance（允许 n 递增）按登记放回未确认气泡；
+   * - truncateFrom 命中本地项置 masked（正文留待确认层供超阈值正文提升），投影跳过 masked 项；
+   * - 规则 2 确认（removePendingAndInflight）与规则 3 同 key 到达（解除 masked）收口登记。
+   *   （字段名用 masked 不用 hidden——会话域 hidden 同名列已退场并受
+   *   scripts/check-session-hidden-surface.mjs 门禁看管，同名复用即触红。）
+   */
+  localUser: Map<string, { masked: boolean }>
   inflightMessages: Map<string, Message>
   notices: Map<string, NoticeRecord>
   fileChanges: Map<string, FileChangeRecord>
@@ -62,6 +78,11 @@ export interface SessionFoldState {
   closedBlocks: Set<string>
   closedTools: Set<string>
   prefixOrdinals: number[]
+  /**
+   * [chat-flow-v2 M3] 模型切换行基线（快照携带置入，确认路径应用后回写）。
+   * undefined = 本地无基线（窗口内首条 model_change 只写基线不出行——旧行为不变）。
+   */
+  lastModel?: { provider: string; modelId: string }
 }
 
 /**

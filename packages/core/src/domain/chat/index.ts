@@ -76,8 +76,9 @@ export type { UseChatDeps, EnsureStreamSubDeps, SessionStoreLike, SessionLiveSta
 export { evictLruWithUnsubscribe } from './useChat'
 export type { LruUnsubscribeDeps } from './useChat'
 // [u4d-truncated-ui] 历史预算截断窗口状态（D4：store SSOT + 响应归一；use-session 切入链消费归一函数）
-export { historyWindowFromReply } from './truncated-window'
-export type { HistoryWindow, HistoryWindowReply } from './truncated-window'
+// [filelog M2] snapshotMetaFromReply：快照元数据归一单源（getHistory 各消费方共用，替换手抄展开）
+export { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
+export type { HistoryWindow, HistoryWindowReply, HistorySnapshotReply } from './truncated-window'
 // [D6-⑨ u7-memory-governance] toolResult 图片落盘编排（core 侧记账/顺序编排；落盘执行方在 main）
 export {
   collectImagesFromMessages,

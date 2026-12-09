@@ -45,6 +45,8 @@ import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
 import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
+// [M5] smart-context 落盘信号词表与解析（extension-protocol 单源；写侧扩展 / 读侧 runtime 同值依赖）
+import { parseCompactionPersistSignal, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import { CompactionNotifier } from './event-interpreter-compaction.js'
 import { LlmWindowSampler } from './event-interpreter-gen-stats.js'
 import { AgentSettledDelayer } from './event-interpreter-settled-delay.js'
@@ -425,8 +427,9 @@ export interface EventInterpreterOptions {
   onContextUpdate?: (sessionId: string, data: { inputTokens: number; totalTokens: number }) => void
   /**
    * 压缩事实点的上下文估算登记（组合根注入 sessionService.applyCompactionContextEstimate）。
-   * 两路汇聚：compaction_end 成功的 estimatedTokensAfter（CompactionNotifier）。压缩后无新
-   * turn 窗口内 context.update 服务该估算值而非无值占位帧（前端「已用 0」根因修复）。
+   * 两路汇聚：① compaction_end 成功的 estimatedTokensAfter（CompactionNotifier）；
+   * ② smart-context 落盘信号的 tokensAfter（handleCompactionPersistSignal，[M5]）。
+   * 压缩后无新 turn 窗口内 context.update 服务该估算值而非无值占位帧（前端「已用 0」根因修复）。
    */
   onCompactionContextEstimate?: (sessionId: string, estimatedTokens: number) => void
   /**
@@ -864,6 +867,28 @@ export class EventInterpreter {
     this.opts.executeHooks?.('onPiEvent', { event: 'message_end', entry: endPayload?.entry }).catch(() => {})
   }
 
+  /**
+   * [M5] smart-context 落盘信号分诊（第二路上下文估算登记）：customType === smart-context 且
+   * details.source = compaction-entry-appended 时读 tokensAfter（> 0 才登记，缺省/0/NaN 不
+   * 登记——扩展读不到投影时 runtime 维持无值占位帧语义）。与 CompactionNotifier 的
+   * compaction_end estimatedTokensAfter 两路汇聚（组合根 onCompactionContextEstimate 单点）。
+   * 只登记估算、不做会话条目查询、不合成展示帧、不复活专任帧（ADR-0209 ④）。
+   */
+  private handleCompactionPersistSignal(message: ServerMessage): void {
+    if (message.type !== 'message.message_end') return
+    // payload 形态收窄（ServerMessageMap 联合不合本形态——防 any 红线走 unknown 检查链）
+    const payload: unknown = message.payload
+    if (!isPlainRecord(payload)) return
+    const entry: unknown = payload['entry']
+    if (!isPlainRecord(entry)) return
+    const entryMessage: unknown = entry['message']
+    if (!isPlainRecord(entryMessage)) return
+    if (entryMessage['customType'] !== SMART_CONTEXT_NOTICE_CUSTOM_TYPE) return
+    const signal = parseCompactionPersistSignal(entryMessage['details'])
+    if (signal === null || signal.tokensAfter === undefined || !(signal.tokensAfter > 0)) return
+    this.opts.onCompactionContextEstimate?.(this.sessionId, signal.tokensAfter)
+  }
+
   /** 对话内容流事件的编排（原 handle 同名 case 逐字迁移）。命中返回 true。 */
   private handleConversationEvent(ev: PiTranslatedEvent): boolean {
     switch (ev.kind) {
@@ -872,6 +897,9 @@ export class EventInterpreter {
       case 'message':
         if (ev.message.type === 'message.message_end') this.annotateMessageEndPayload(ev.message)
         this.send(ev.message)
+        // [M5] smart-context 落盘信号的第二路上下文估算登记（退役提交 4af342e16 连带删除的
+        // 恢复；扩展仍发信号——extensions/universal/smart-context onPersisted → sendCompactionPersistSignal）
+        this.handleCompactionPersistSignal(ev.message)
         // pi1-disposition-chat-flow U4⑤（D7③ stdout 单一通路）：message_end 的 onPiEvent
         // 观测登记点——bridge 转发链退役后插件事件感知唯一通路 = 本 stdout 触发点族
         //（agent_start/tool_execution_*/agent_end 既有 + 本次补 message_end/turn_end）。

@@ -216,6 +216,8 @@
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-model-baseline.test.ts",
+    "packages/runtime/src/services/session/__tests__/tail-reader-system-pairing.test.ts",
     "packages/shared/src/__tests__/chat-notice.test.ts"
   ],
   "sharedBy": {

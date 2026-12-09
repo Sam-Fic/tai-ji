@@ -309,7 +309,14 @@ describe('prune round2 · RV-10 sidecar 上界 drop-oldest 淘汰', () => {
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) await store.writeSegmentsMetadata(sid, entry(index))
     const { handler, replies } = makeHandler({ writeSegmentsMetadata: (s: string, e: unknown) => store.writeSegmentsMetadata(s, e as never) }, chatLog)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    handler.handleSessionMessage({ type: 'session.writeSegments', payload: { sessionId: sid, entry: entry(SEGMENTS_SIDECAR_MAX_ENTRIES) }, id: 'w1' } as ClientMessage, {} as never)
+    // [修复] entry.clientUuid 须过 P-06-03 形态校验（u-<uuid> 小写 hex 五段）：原 12 位数字形态
+    // 落 invalid_payload（sendError，零回执）——触发淘汰的第 513 条改用合法 uuid 形态。
+    const validEntry = (index: number): { clientUuid: string; timestamp: number; segments: Array<{ type: 'text'; text: string }> } => ({
+      clientUuid: `u-${index.toString(16).padStart(8, '0')}-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+      timestamp: index,
+      segments: [{ type: 'text', text: 'x' }],
+    })
+    handler.handleSessionMessage({ type: 'session.writeSegments', payload: { sessionId: sid, entry: validEntry(SEGMENTS_SIDECAR_MAX_ENTRIES) }, id: 'w1' } as ClientMessage, {} as never)
     await vi.waitFor(() => {
       const reply = replies.at(-1)
       expect(reply?.type).toBe('session.writeSegments:result')

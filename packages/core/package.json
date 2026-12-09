@@ -67,6 +67,14 @@
       "types": "./src/domain/chat/index.ts",
       "import": "./src/domain/chat/index.ts"
     },
+    "./domain/chat/truncated-window": {
+      "types": "./src/domain/chat/truncated-window.ts",
+      "import": "./src/domain/chat/truncated-window.ts"
+    },
+    "./domain/chat/chunk-processor": {
+      "types": "./src/domain/chat/chunk-processor.ts",
+      "import": "./src/domain/chat/chunk-processor.ts"
+    },
     "./domain/drawer": {
       "types": "./src/domain/drawer/index.ts",
       "import": "./src/domain/drawer/index.ts"

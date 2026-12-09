@@ -28,8 +28,7 @@ import {
   resetSubscriptionStates,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
-import type { SnapshotMeta } from './store-types'
-import { historyWindowFromReply } from './truncated-window'
+import { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
 import { isVirtualKey } from './lru'
 import { disposeImageCacheForSession } from './image-cache'
 import { toErrorMessage } from '../../utils/error-message'
@@ -556,30 +555,13 @@ function handleSessionDelivery(
  * 切条，shared SSOT）回填草稿；revoked:false → 按 D8 错误码 toast（映射 SSOT 在
  * REVOKE_ERROR_TOAST_KEYS）。
  */
-type HistoryReply = Awaited<ReturnType<UseChatDeps['chatApi']['getHistory']>>
-
-function historyMetaFromReply(history: HistoryReply): SnapshotMeta {
-  return {
-    ...(history.watermark !== undefined && { watermark: history.watermark }),
-    ...(history.pathVersion !== undefined && { pathVersion: history.pathVersion }),
-    ...(history.leafEntryId !== undefined && { leafEntryId: history.leafEntryId }),
-    ...(history.windowStartOrdinal !== undefined && { windowStartOrdinal: history.windowStartOrdinal }),
-    ...(history.pending !== undefined && { pending: history.pending }),
-    ...(history.inflight !== undefined && { inflight: history.inflight }),
-    // 提示记录段随 reply 透传（撤回后的新快照同样携带）
-    ...(history.notices !== undefined && { notices: history.notices }),
-    // file_changes 记录段随 reply 透传（撤回后的新快照同样携带）
-    ...(history.fileChanges !== undefined && { fileChanges: history.fileChanges }),
-    ...(history.prepend !== undefined && { prepend: history.prepend }),
-  }
-}
 
 // 成功：重新拉取 history 替换对话流（树回退后 live ≡ reload，applySnapshot 是汇合点——
-// [chat-log filelog] 快照元数据随 reply 透传（无任一字段时不传 meta，调用形态不变）。
+// [chat-log filelog] 快照元数据随 reply 透传（snapshotMetaFromReply 单源归一，M2）。
 async function refreshHistoryAfterRevoke(sid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
   try {
     const history = await deps.chatApi.getHistory(sid, { reason: 'revoke' })
-    const meta = historyMetaFromReply(history)
+    const meta = snapshotMetaFromReply(history)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), meta)
     else chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
   } catch (e) {
@@ -621,7 +603,7 @@ async function handleRevokeMessage(
   // UserBubble 共享 findDeliveryEntry 单一实现——派生视图宿主同源，禁两处内联 find 漂移）
   const pendingEntry = findDeliveryEntry(sid, targetId)
   if (pendingEntry && pendingEntry.state !== 'delivered') {
-    await handleCancelPendingDelivery(sid, targetId, deps)
+    await handleCancelPendingDelivery(sid, targetId, chat, deps)
     return
   }
   let reply: Awaited<ReturnType<UseChatDeps['chatApi']['revokeMessage']>>
@@ -644,7 +626,7 @@ async function handleRevokeMessage(
  * 已由 runtime 剥标记——WS handler 链统一剥除，回填直用不经 restoreRevokedDraft）。
  * 竞态落败（cancelled=false = 点击瞬间已注入）→ 指引转已送达层撤回，不静默。
  */
-async function handleCancelPendingDelivery(sid: string, clientUuid: string, deps: UseChatDeps): Promise<void> {
+async function handleCancelPendingDelivery(sid: string, clientUuid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
   let reply: DeliveryCancelReply
   try {
     reply = await deps.chatApi.cancelDelivery(sid, clientUuid)
@@ -663,6 +645,14 @@ async function handleCancelPendingDelivery(sid: string, clientUuid: string, deps
     deps.toast.error(deps.t('composable.revokeRestoreContentMissing'))
     return
   }
+  // [filelog M1 取消臂] cancelled:true 且契约校验通过 = 收回已成——执行与 finalizeHandledEntry
+  // 同款三步：① 移除气泡（真删含 localUser 登记——防规则 3 同 key 到达复活已取消气泡；
+  // 非 filelog 分区该调用 no-op，气泡由下方既有路径承载）② 清 dispatching 占位
+  // （clearPendingSend）③ 递减在途计数。此前取消后既不移除气泡也不递减计数——气泡滞留
+  // （下一帧投影重建复活）+ inflight 确认基线泄漏。
+  chat.removeLocalUserMessage(sid, clientUuid, 'delete')
+  chat.clearPendingSend(sid)
+  chat.decrementInflight(sid, 1)
   // [MF-1-2] 撤回入口的草稿回填为纯文本：composerInjection 通道是单值 text 语义（四符号
   // 体系三互斥 schema，无 segments 承载位），chips 完整恢复的通道是队列区 restoreToDraft
   // （composer-shell，restoreSegments 同款）；本路径保留文本回填不降级可见性。
@@ -720,6 +710,10 @@ function applyAcceptedSubmit(
  * [edit-resend] 编辑重发失败后的 history 重拉（best-effort：reconcileHistory 以服务端基线
  * 为准、只保护流式尾部——撤回 reply 驱动的刷新同款形态）。失败只 warn 不重抛（撤回同款
  * 降级：对话流由下次切入/刷新的既有主动拉收敛；重抛会破坏调用方的 fire-and-forget 契约）。
+ * [filelog M2-a] 快照元数据随 reply 透传（snapshotMetaFromReply 单源归一）——filelog 分区
+ * 的重拉此前整体被拒（无元数据 = plain 快照违约拒绝），七调用点全部无效；带元数据后规则 1
+ * 快照整体替换成立，树回退后的权威收敛经尾读器断链检测与本重拉双通道闭合。mock 传输回复
+ * 无 pathVersion 仍走原 plain 分支，行为不变。
  */
 async function refetchHistoryBestEffort(
   sid: string,
@@ -728,7 +722,7 @@ async function refetchHistoryBestEffort(
 ): Promise<void> {
   try {
     const history = await deps.chatApi.getHistory(sid)
-    chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history))
+    chat.reconcileHistory(sid, history.messages, historyWindowFromReply(history), snapshotMetaFromReply(history))
   } catch (e) {
     // best-effort 降级：重拉失败只 stale 不失真（树回退事实在 runtime 侧已成立/已确证失败），
     // 对话流由下次切入/刷新的既有主动拉收敛。
@@ -1120,7 +1114,8 @@ export function ensureStreamSubscription(
     ? subscribeSession(sid)
     : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
       deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
-        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), reply)
+        // [filelog M2-a] 元数据归一单源（原整 reply 透传混入窗口/消息字段，快照面只认 9 个元数据字段）
+        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
       }),
     )
   void subscription.catch((e) =>

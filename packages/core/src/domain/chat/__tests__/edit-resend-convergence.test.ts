@@ -8,7 +8,7 @@
  * - A-01-03：reply 成功后一次 reconcileHistory（getHistory 触发 + 基线合并 + 陈旧基线出清）；
  * - P-04-01：reply content-blocked（载荷形态守卫码）→ 按码 toast + 重拉 + 回填。
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 import { createChatStore } from '../store'
 import { createUseChat, ensureStreamSubscription, resetChatModuleStateForTest } from '../useChat'
@@ -36,6 +36,8 @@ function build(opts: {
   cancelThrows?: boolean
   editAndResendImpl?: () => Promise<unknown>
   historyMessages?: unknown[]
+  /** filelog describe：getHistory reply 全量形态（带 pathVersion 等快照元数据段）。 */
+  historyReply?: Record<string, unknown>
 } = {}): Harness {
   const scope = effectScope(true)
   const chat = scope.run(() => createChatStore())!
@@ -63,7 +65,9 @@ function build(opts: {
     },
     getHistory: async (s: string) => {
       calls.getHistory.push(s)
-      return { messages: opts.historyMessages ?? [], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }
+      // [filelog M2-a] opts.historyReply 在场 = 带 pathVersion 的 filelog reply（漏抓根因修复：
+      // 原 mock 恒不带 pathVersion，refetch 在 filelog 分区被 plain 拒绝臂整体掩盖）。
+      return opts.historyReply ?? { messages: opts.historyMessages ?? [], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }
     },
     streamSubscribe: (s: string, h: (m: unknown) => void) => {
       streamHandlers.set(s, h)
@@ -213,6 +217,94 @@ describe('P-04-01：reply content-blocked（载荷守卫码）按码收敛', () 
     expect(h.calls.getHistory).toEqual([SID])
     expect(h.calls.toast).toEqual(['composable.editResendContentBlocked:content-blocked']) // reason 缺席回退码名
     expect(h.calls.drafts).toEqual(['/__taiji_nav__ e1 taiji:revoked']) // 原文回填，不改写用户内容
+    h.dispose()
+  })
+})
+
+describe('filelog M2：带 pathVersion 快照的编辑重发收敛', () => {
+  // filelog 基线：分区已带 pathVersion（规则 1 模式）。editAndResend 乐观截断 → 失败/成功臂
+  // 的 refetchHistoryBestEffort 必须带元数据收敛（原实现无元数据 = plain 违约拒绝，分区停滞）。
+  function filelogHistoryReply(): Record<string, unknown> {
+    return {
+      messages: [
+        { id: 'fb-u1', role: 'user', content: [{ type: 'text', text: 'U1-FILE' }], ordinal: 1, piEntryId: 'e-u1' },
+        { id: 'fb-a1', role: 'assistant', content: [{ type: 'text', text: 'A1-FILE' }], ordinal: 2, piEntryId: 'e-a1' },
+      ],
+      truncated: false,
+      loadedTurns: 1,
+      totalTurnsEstimate: 1,
+      watermark: 2,
+      pathVersion: { instance: 'cov-edit', n: 1 },
+      leafEntryId: 'e-a1',
+      windowStartOrdinal: 1,
+      pending: [],
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      notices: [],
+      fileChanges: [],
+    }
+  }
+
+  function seedFilelog(h: Harness): void {
+    h.chat.hydrate(SID, (filelogHistoryReply().messages as never[]), { truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }, {
+      watermark: 2,
+      pathVersion: { instance: 'cov-edit', n: 1 },
+      windowStartOrdinal: 1,
+      pending: [],
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      notices: [],
+      fileChanges: [],
+    })
+    // 编辑目标：TARGET 已是持久层事实（别名命中）
+    h.chat.applyRecord(SID, {
+      type: 'message.entry_appended',
+      payload: { sessionId: SID, ordinal: 1, entryId: 'e-u1', key: TARGET },
+    } as never)
+  }
+
+  it('失败臂（edited:false）：重拉带 meta.pathVersion，分区收敛（零 plain 拒绝告警），编辑目标由基线补回', async () => {
+    const h = build({
+      editAndResendImpl: async () => ({ sessionId: SID, edited: false, error: 'busy' }),
+      historyReply: filelogHistoryReply(),
+    })
+    seedFilelog(h)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ok = await h.useChat.editAndResend(SID, TARGET, [{ type: 'text', text: 'EDITED-MSG' }])
+    expect(ok).toBe(false)
+    expect(h.calls.getHistory).toEqual([SID])
+    // 分区收敛：基线整体替换成功（无 plain 违约拒绝告警），树未回退 → 旧目标消息由基线补回
+    const warnText = warn.mock.calls.map((call) => String(call[0])).join('\n')
+    expect(warnText).not.toMatch(/plain snapshot into file-log session rejected/)
+    expect(warnText).not.toMatch(/file-log snapshot missing pathVersion/)
+    const dump = JSON.stringify(h.chat.getMessages(SID))
+    expect(dump).toContain('U1-FILE') // 基线（含旧编辑目标）由快照补回（树未回退）
+    expect(dump).not.toContain('EDITED-MSG') // 失败臂不走受理记账：无编辑稿气泡（编辑稿走草稿回填）
+    expect(h.calls.drafts).toEqual(['EDITED-MSG'])
+    warn.mockRestore()
+    h.dispose()
+  })
+
+  it('成功臂：编辑稿气泡重拉后仍在；确认（规则 2）后恰单份且登记收口', async () => {
+    const h = build({ historyReply: filelogHistoryReply() })
+    seedFilelog(h)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ok = await h.useChat.editAndResend(SID, TARGET, [{ type: 'text', text: 'EDITED-MSG' }])
+    expect(ok).toBe(true)
+    expect(h.calls.getHistory).toEqual([SID])
+    const warnText = warn.mock.calls.map((call) => String(call[0])).join('\n')
+    expect(warnText).not.toMatch(/plain snapshot into file-log session rejected/)
+    // 重拉后编辑稿气泡仍在（快照不知道它，localUser 按身份放回）；气泡 id = 受理 clientUuid（随机 uuid）
+    const bubble = h.chat.getMessages(SID).find((m) => m.role === 'user' && JSON.stringify(m.content).includes('EDITED-MSG'))
+    expect(bubble).toBeDefined()
+    expect(h.chat.getMessages(SID).filter((m) => m.id === bubble!.id)).toHaveLength(1)
+    // 确认到达（规则 2，key = 受理 clientUuid）：按键移除 + 持久层落地，恰单份
+    h.chat.applyRecord(SID, {
+      type: 'message.entry_appended',
+      payload: { sessionId: SID, ordinal: 3, entryId: 'e-new', key: bubble!.id },
+    } as never)
+    const copies = h.chat.getMessages(SID).filter((m) => m.id === bubble!.id)
+    expect(copies).toHaveLength(1)
+    expect(copies[0]?.ordinal).toBe(3)
+    warn.mockRestore()
     h.dispose()
   })
 })
