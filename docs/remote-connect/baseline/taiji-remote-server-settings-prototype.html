@@ -227,7 +227,7 @@ document.addEventListener('click',e=>{
   if(k==='toggle'){S.on=!S.on;S.shown=false;S.qr=false;render();return}
   if(k==='toggle-shown'){S.shown=!S.shown;render();return}
   if(k==='toggle-qr'){S.qr=!S.qr;render();return}
-  if(k==='rotate'){toast('令牌已轮换，旧链接即刻失效');return}
+  if(k==='rotate'){toast('令牌已轮换：下次连接起旧令牌失效，已连接设备不受影响');return}
   if(k==='paste'){const v=(document.getElementById('paste-in')||{}).value||'';const m=v.trim().match(/^taiji-connect:\/\/([^\s:\/]+):(\d{1,5})\/([0-9a-f]{64})$/i);if(!m){const i=document.getElementById('paste-in');i.classList.add('err');i.focus();return}S.connect={from:'paste',host:m[1],port:Number(m[2]),token:m[3]};render();setTimeout(()=>{const i=document.getElementById('c-token');if(i)i.value=S.connect.token},0);return}
   if(k==='manual'){S.connect={from:'manual'};render();return}
   if(k==='scan'){S.scan='running';startScan();render();return}
