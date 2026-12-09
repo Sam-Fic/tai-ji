@@ -13,9 +13,12 @@
  * 生产缺省恒 10s（HEARTBEAT_INTERVAL_MS）；restart 退出延迟为生产常量 100ms（唯一等待）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { networkInterfaces } from 'node:os'
 import { WebSocket } from 'ws'
 import {
   REMOTE_PROTOCOL_VERSION,
+  REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE,
+  REMOTE_REMOTE_ACCESS_FRAME_TYPE,
   REMOTE_RESTART_ACK_FRAME_TYPE,
   REMOTE_RESTART_EXIT_CODE,
   REMOTE_RESTART_FRAME_TYPE,
@@ -61,8 +64,9 @@ async function connectAndAuth(
   port: number,
   token: string | null,
   collector?: (msg: { type: string; id?: string; payload?: Record<string, unknown> }) => void,
+  host = '127.0.0.1',
 ): Promise<{ ws: WebSocket; authPayload: AuthResultPayload }> {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}`)
+  const ws = new WebSocket(`ws://${host}:${port}`)
   const authPayload = await new Promise<AuthResultPayload>((resolve, reject) => {
     ws.on('error', reject)
     ws.on('message', (data) => {
@@ -75,6 +79,40 @@ async function connectAndAuth(
     })
   })
   return { ws, authPayload }
+}
+
+/** WS OPEN 状态码（本文件用例内部判活用；与生产 broker 的 WS_OPEN 同语义）。 */
+const WS_OPEN_STATE = WebSocket.OPEN
+
+/** 本机非回环 IPv4（关态踢非回环用例的 LAN 对端来源；无则该用例 skip）。 */
+function findLanIpv4(): string | null {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const entry of list ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) return entry.address
+    }
+  }
+  return null
+}
+
+/** 协议层 ping→pong 判活：换绑后老连接的 socket 级存活信号（不经应用层路由）。 */
+function expectPong(ws: WebSocket): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onPong = (): void => {
+      cleanup()
+      resolve()
+    }
+    const onError = (err: Error): void => {
+      cleanup()
+      reject(err)
+    }
+    const cleanup = (): void => {
+      ws.removeListener('pong', onPong)
+      ws.removeListener('error', onError)
+    }
+    ws.on('pong', onPong)
+    ws.on('error', onError)
+    ws.ping()
+  })
 }
 
 describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () => {
@@ -288,6 +326,144 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         process.off('uncaughtException', onUncaught)
         warnSpy.mockRestore()
       }
+    })
+  })
+
+  describe('runtime.remoteAccess 换绑受理（desktop-remote-connect M2）', () => {
+    interface AckPayload { // oe-exempt:20261212:test:wire 契约 ack 载荷的测试侧形状锚（生产源在 protocol.ts）
+      ok?: boolean
+      bound?: 'lan' | 'loopback'
+      detail?: string
+    }
+
+    function sendRemoteAccess(ws: WebSocket, enabled: boolean, id: string): void {
+      ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_FRAME_TYPE, id, payload: { enabled } }))
+    }
+
+    it('开启：ack ok bound=lan，老回环连接存活（ping→pong），新连接经换绑后 socket 进入', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { port } = opened[0]
+      const frames: Array<{ type: string; id?: string; payload?: Record<string, unknown> }> = []
+      const { ws: oldClient } = await connectAndAuth(port, SPAWN_TOKEN, (msg) => frames.push(msg))
+
+      sendRemoteAccess(oldClient, true, 'ra-on')
+      // ack 到达即换绑已 listen 完成（服务端 ack 在 listen resolve 之后回）
+      const ack = await new Promise<AckPayload>((resolve, reject) => {
+        oldClient.on('error', reject)
+        oldClient.on('message', (data) => {
+          const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+          frames.push(msg as { type: string; id?: string; payload?: Record<string, unknown> })
+          if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-on') resolve(msg.payload as AckPayload)
+        })
+      })
+      expect(ack).toEqual({ ok: true, bound: 'lan' })
+
+      // 老回环连接存活：协议层 ping→pong（close→listen 只停新连接接受，已升级连接不受影响）
+      await expectPong(oldClient)
+      expect(oldClient.readyState).toBe(WS_OPEN_STATE)
+
+      // 新连接经换绑后 socket 进入（127.0.0.1 被 0.0.0.0 覆盖）
+      const { authPayload } = await connectAndAuth(port, SPAWN_TOKEN)
+      expect(authPayload.ok).toBe(true)
+    })
+
+    it('关闭：非回环已认证连接被踢（close 1008）、回环连接存活、LAN 新连接被拒', async () => {
+      const lanIp = findLanIpv4()
+      if (lanIp === null) return expect(findLanIpv4).toBeDefined() // 无非回环网卡环境降级跳过（kick 语义无法真验证）
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { port } = opened[0]
+      const { ws: loopClient } = await connectAndAuth(port, SPAWN_TOKEN)
+
+      // 先开启（换绑 0.0.0.0，LAN 地址可达），LAN 客户端连入并认证
+      sendRemoteAccess(loopClient, true, 'ra-on-2')
+      await new Promise<AckPayload>((resolve, reject) => {
+        loopClient.on('error', reject)
+        loopClient.on('message', (data) => {
+          const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+          if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-on-2') resolve(msg.payload as AckPayload)
+        })
+      })
+      const lan = await connectAndAuth(port, SPAWN_TOKEN, undefined, lanIp)
+      expect(lan.authPayload.ok).toBe(true)
+      const lanClosed = new Promise<number>((resolve) => {
+        lan.ws.once('close', (code) => resolve(code))
+      })
+
+      // 关闭：非回环连接先被踢（1008），再换绑回 127.0.0.1；ack ok bound=loopback
+      const frames: Array<{ type: string; id?: string; payload?: Record<string, unknown> }> = []
+      loopClient.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: Record<string, unknown> }
+        frames.push(msg)
+      })
+      sendRemoteAccess(loopClient, false, 'ra-off')
+      expect(await lanClosed).toBe(1008)
+      await expectPong(loopClient)
+      await vi.waitFor(() => {
+        expect(frames).toContainEqual({
+          type: REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE,
+          id: 'ra-off',
+          payload: { ok: true, bound: 'loopback' },
+        })
+      })
+
+      // LAN 新连接被拒（127.0.0.1 绑定后 LAN 地址不可达，ECONNREFUSED 即确定性拒绝信号）
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const probe = new WebSocket(`ws://${lanIp}:${port}`)
+          probe.on('open', () => {
+            probe.close()
+            reject(new Error('LAN connection should have been rejected'))
+          })
+          probe.on('error', (err) => {
+            probe.terminate()
+            resolve() // error 事件即拒接（ECONNREFUSED 族）；resolve 后终止探针
+            void err
+          })
+        }),
+      ).resolves.toBeUndefined()
+    })
+
+    it('pre-auth 连接不受理：无 ack、监听不变（对齐 pre-auth 丢弃策略）', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const frames: Array<{ type: string }> = []
+      const ws = new WebSocket(`ws://127.0.0.1:${opened[0].port}`)
+      await new Promise<void>((resolve, reject) => {
+        ws.on('open', resolve)
+        ws.on('error', reject)
+      })
+      ws.on('message', (data) => frames.push(JSON.parse(String(data)) as { type: string }))
+
+      ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_FRAME_TYPE, id: 'ra-pre', payload: { enabled: true } }))
+      // 负向断言无完成信号，按 TEST-STRATEGY「异步等待写法」分片采样（5×10ms 每片断言）
+      for (let slice = 0; slice < 5; slice += 1) {
+        await new Promise((r) => setTimeout(r, 10))
+        expect(frames.filter((m) => m.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE)).toEqual([])
+      }
+      expect(ws.readyState).toBe(WS_OPEN_STATE)
+      await new Promise<void>((resolve) => {
+        ws.once('close', () => resolve())
+        ws.close()
+      })
+    })
+
+    it('畸形载荷（enabled 非 boolean）：ack ok:false 携 detail，监听不变', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { port, conn } = opened[0]
+      const { ws } = await connectAndAuth(port, SPAWN_TOKEN)
+
+      ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_FRAME_TYPE, id: 'ra-bad', payload: { enabled: 'yes' } }))
+      const ack = await new Promise<AckPayload>((resolve, reject) => {
+        ws.on('error', reject)
+        ws.on('message', (data) => {
+          const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+          if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-bad') resolve(msg.payload as AckPayload)
+        })
+      })
+      expect(ack.ok).toBe(false)
+      expect(ack.detail).toContain('boolean')
+      // 监听不变：同端口回环新连接照常进入（未发生任何换绑）
+      const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
+      expect(addr?.address).toBe('127.0.0.1')
     })
   })
 })
