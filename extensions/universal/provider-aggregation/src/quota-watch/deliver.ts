@@ -2,14 +2,14 @@
  * 守望结果投递（唤醒消息 / 失败消息；customType `quota-watch:finished`，登记 =
  * extension-protocol system-notices registry 的 result 行）。
  *
- * 通道（G12）：投递端口确认式送达优先——getDeliveryPort().deliver（steer 档，结果要
- * 触发一个回合）；端口缺席（装配异常窗口）降级 pi.sendMessage 直发并 warn（scheduler
- * backend 同款降级先例）。幂等键 `quota-watch:<sessionId>:<startedAtMs>`：startedAtMs
+ * 通道（G12）：投递端口确认式送达唯一出口——getDeliveryPort().deliver（steer 档，
+ * 结果要触发一个回合）。端口缺席（装配异常窗口）不直发（结果语义通知唯一出口 =
+ * 投递端口，C-ext-19）：只 warn 留痕 + 返回未送达，留 session_start / agent_settled /
+ * input 三边沿对账补送。幂等键 `quota-watch:<sessionId>:<startedAtMs>`：startedAtMs
  * 防 pid 复用把下一次守望的消息按终态条目永久判重吞掉（scheduler backend 同族教训）。
- * rejected（未受理未落账）→ delivered=false 留待对账（B-lifecycle 补送边沿）。
+ * rejected（未受理未落账）与端口缺席 → delivered=false 留待对账（B-lifecycle 补送边沿）。
  */
 
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { assertDetails, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
 import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
@@ -71,7 +71,7 @@ const FAILURE_SENTENCES: Record<string, string> = {
   'terminated': '守望已取消（收到终止信号后收尾）',
 }
 
-/** pi sendMessage 的 msg 鸭子形状（scheduler backend 同款收敛；pi 根入口不导出类型）。 */
+/** 投递消息的鸭子形状（scheduler backend 同款收敛；pi 根入口不导出类型）。 */
 interface WatchMessage { // oe-exempt:20261207:framework:pi custom 消息鸭子形状，单实现为设计终态
   content: string
   customType: string
@@ -134,41 +134,38 @@ export function watchIdempotencyKey(sessionId: string, startedAtMs: number): str
   return `${QUOTA_WATCH_KEY_PREFIX}:${sessionId}:${startedAtMs}`
 }
 
-/** 投递出口（端口 deliver 或直发兜底）；rejected 由调用方落 delivered=false 留待对账。 */
+/** 投递出口（投递端口唯一出口）；端口缺席 / rejected 由调用方落 delivered=false 留待对账。 */
 export async function deliverWatchFinished(
-  pi: ExtensionAPI,
   msg: WatchMessage,
   idempotencyKey: string,
 ): Promise<{ delivered: true; deliveryId: string } | { delivered: false }> {
   const port = getDeliveryPort()
-  if (port !== undefined) {
-    const receipt = port.deliver(
-      {
-        id: idempotencyKey,
-        timing: 'steer',
-        payload: { kind: 'custom', customType: msg.customType, content: msg.content, display: msg.display, details: msg.details },
-      },
-      { onFailure: 'retain' },
-    )
-    if (receipt.kind === 'rejected') {
-      logger.warn(`quota-watch delivery rejected by port (${receipt.reason}; key=${idempotencyKey}) — left for reconcile redelivery`)
-      return { delivered: false }
-    }
-    if (receipt.kind !== 'accepted') {
-      // swallowed = 同幂等键已在系统内（重复边沿），按已送达收口
-      return { delivered: true, deliveryId: idempotencyKey }
-    }
-    return { delivered: true, deliveryId: receipt.id }
+  if (port === undefined) {
+    // 端口缺席（base-tool-enhance session_start 装配异常 / 版本混装窗口）：不直发。
+    // 结果语义通知唯一出口 = 投递端口（C-ext-19：禁绕过入账依赖 pi 内存队列的
+    // at-most-once）；warn 即修复信号，返回未送达留既有 session_start / agent_settled /
+    // input 三边沿对账补送（幂等键判重兜住装配异常窗口），端口恢复后经 port.deliver 入账。
+    logger.warn('delivery port not bound - quota-watch finished left undelivered for reconcile redelivery', { idempotencyKey })
+    return { delivered: false }
   }
-  // 端口缺席（base-tool-enhance session_start 装配异常 / 版本混装窗口）：直发兜底
-  // （steer 档同参形态，与主路径注入语义一致），warn 即修复信号。写侧契约断言
-  // （C-ext-33 写侧兑现）：兜底路径同样过 producerSchema，违例 fail-fast 上抛——
+  // 写侧契约断言（C-ext-33 写侧兑现）：投递前过 producerSchema，违例 fail-fast 上抛——
   // 终态不落盘，记录留 running 由后续对账收口。
-  logger.warn('delivery port not bound - quota-watch finished message falls back to direct send (no dedupe / no durability)', { idempotencyKey })
   assertDetails(QuotaWatchFinishedContract.producerSchema, QuotaWatchFinishedContract.customType, msg.details)
-  await pi.sendMessage(
-    { customType: msg.customType, content: msg.content, display: msg.display, details: msg.details },
-    { deliverAs: 'steer', triggerTurn: true },
+  const receipt = port.deliver(
+    {
+      id: idempotencyKey,
+      timing: 'steer',
+      payload: { kind: 'custom', customType: msg.customType, content: msg.content, display: msg.display, details: msg.details },
+    },
+    { onFailure: 'retain' },
   )
-  return { delivered: true, deliveryId: `direct:${idempotencyKey}` }
+  if (receipt.kind === 'rejected') {
+    logger.warn(`quota-watch delivery rejected by port (${receipt.reason}; key=${idempotencyKey}) — left for reconcile redelivery`)
+    return { delivered: false }
+  }
+  if (receipt.kind !== 'accepted') {
+    // swallowed = 同幂等键已在系统内（重复边沿），按已送达收口
+    return { delivered: true, deliveryId: idempotencyKey }
+  }
+  return { delivered: true, deliveryId: receipt.id }
 }

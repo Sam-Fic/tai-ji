@@ -107,7 +107,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   return { ...actual, spawn: spawnMock }
 })
-/** 投递端口默认无绑定（走 pi.sendMessage 直发兜底）；port 用例内覆写。 */
+/** 投递端口默认无绑定（端口缺席 → 不直发，未送达留对账补送）；port 用例内覆写。 */
 const deliveryPortMock = vi.hoisted(() => vi.fn(() => undefined))
 vi.mock('@zhushanwen/pi-delivery-port', () => ({
   getDeliveryPort: deliveryPortMock,
@@ -447,8 +447,10 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
 })
 
 describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () => {
-  it('child exit 无结果文件 → failed 收口 + 唤醒消息投递（no-result mock 半边）', async () => {
+  it('child exit 无结果文件 → failed 收口 + 唤醒消息经投递端口入账（no-result mock 半边）', async () => {
     seedWatchSurface()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-delivery-noresult' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     const { service } = makeService()
     await service.arm(armInput())
     fakeChild.emit('exit', 0)
@@ -461,7 +463,9 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(state.status).toBe('failed')
     expect(state.delivered).toBe(true)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(state.deliveryId).toBe('port-delivery-noresult')
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('投递端口在场 → deliver accepted 收口（delivered true + 端口 id）', async () => {
@@ -499,6 +503,24 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     expect(state.status).toBe('failed')
     expect(state.delivered).toBe(false)
     expect(state.deliveryId).toBeUndefined()
+  })
+
+  it('投递端口缺席 → 不直发（C-ext-19 唯一出口），delivered=false 留对账补送', async () => {
+    seedWatchSurface()
+    const { service, pi } = makeService()
+    await service.arm(armInput())
+    fakeChild.emit('exit', 0)
+    const statePath = getQuotaWatchStatePath(dataDir, SESSION)
+    for (let i = 0; i < 50; i++) {
+      await flushMicrotasks()
+      if (existsSync(statePath) && JSON.parse(readFileSync(statePath, 'utf8')).status === 'failed') break
+    }
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    expect(state.status).toBe('failed')
+    expect(state.delivered).toBe(false)
+    expect(state.deliveryId).toBeUndefined()
+    expect(pi.sendMessage).not.toHaveBeenCalled()
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('stop：running → 终态写 stopped + 死 pid 按已结束收尾回执', async () => {
@@ -557,18 +579,21 @@ describe('QuotaWatchService：退出边沿与 stop（编排 mock 半边）', () 
     expect(after.delivered).toBe(true)
   })
 
-  it('竞态唤醒面保留：stop 后 CLI 已写 deadline 结果 → 对账照旧补送唤醒消息（delivered 翻 true）', async () => {
+  it('竞态唤醒面保留：stop 后 CLI 已写 deadline 结果 → 对账照旧经端口补送唤醒消息（delivered 翻 true）', async () => {
     seedWatchSurface()
     const { service } = makeService()
     await service.arm(armInput())
     await service.stop(SESSION)
     seedTerminatedStyleResult('deadline')
 
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-redeliver-deadline' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await service.reconcile(SESSION, 'session-start')
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8')) as { status: string, delivered: boolean }
     expect(after.status).toBe('stopped')
     expect(after.delivered).toBe(true)
+    expect(sentMessages).toHaveLength(0)
   })
 })
 
@@ -2097,7 +2122,9 @@ describe('退出边沿与收尾补口', () => {
     }
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(state.status).toBe('failed')
-    expect(state.delivered).toBe(true)
+    // 端口缺席（默认无绑定）→ 不直发：未送达落盘留对账补送
+    expect(state.delivered).toBe(false)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('投递 await 期间记录被换 → 陈旧收尾跳过（写回前二次校验）', async () => {
@@ -2128,8 +2155,10 @@ describe('退出边沿与收尾补口', () => {
     expect(after.delivered).toBe(false)
   })
 
-  it('终态写失败 → 唤醒已投递、状态保持 running、不抛（退出边沿无回执通道）', async () => {
+  it('终态写失败 → 唤醒经端口已投递、状态保持 running、不抛（退出边沿无回执通道）', async () => {
     seedWatchSurface()
+    const portDeliver = vi.fn(() => ({ kind: 'accepted', id: 'port-delivery-writefail' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     const { service } = makeService()
     await service.arm(armInput())
     const watchDir = getQuotaWatchDir(dataDir, SESSION)
@@ -2139,7 +2168,8 @@ describe('退出边沿与收尾补口', () => {
       for (let i = 0; i < 20; i++) await flushMicrotasks()
       const state = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
       expect(state.status).toBe('running')
-      expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+      expect(portDeliver).toHaveBeenCalledTimes(1)
+      expect(sentMessages).toHaveLength(0)
     } finally {
       chmodSync(watchDir, 0o700)
     }
@@ -2152,7 +2182,7 @@ describe('对账（reconcile）补口', () => {
     exitCode: 0, reason: 'recovered', untilMs: null, expectedResetAt: null, firstQuery: null, lastQuery: null, polledRounds: 1,
   })
 
-  it('进程不在 + 有归属结果 → RECONCILE 落 finished 补投唤醒', async () => {
+  it('进程不在 + 有归属结果 → RECONCILE 落 finished 经端口补投唤醒', async () => {
     seedWatchSurface()
     const { service } = makeService()
     await service.arm(armInput())
@@ -2160,11 +2190,15 @@ describe('对账（reconcile）补口', () => {
     writeFileSync(getQuotaWatchResultPath(dataDir, SESSION), JSON.stringify(belongingResult(state.startedAtMs)), 'utf8')
     // 第二个服务实例：本进程无句柄（进程级重启形态），pid 424242 真值判死
     const { service: otherProcessService } = makeService()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-reconcile-1' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
     expect(after.status).toBe('finished')
     expect(after.delivered).toBe(true)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(after.deliveryId).toBe('port-reconcile-1')
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('结果文件身份不符 → 对账按无结果落 failed（残留不给失败消息当内容）', async () => {
@@ -2177,7 +2211,9 @@ describe('对账（reconcile）补口', () => {
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(getQuotaWatchStatePath(dataDir, SESSION), 'utf8'))
     expect(after.status).toBe('failed')
-    expect(after.delivered).toBe(true)
+    // 端口缺席（默认无绑定）→ 不直发：未送达落盘留对账补送
+    expect(after.delivered).toBe(false)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('端口拒绝落账 delivered=false → session-start 对账补投（终态 status 不变 + delivered 落 true）', async () => {
@@ -2198,14 +2234,18 @@ describe('对账（reconcile）补口', () => {
     expect(rejected.status).toBe('finished')
     expect(rejected.delivered).toBe(false)
     expect(sentMessages).toHaveLength(0)
-    // 第二进程（无句柄）session-start 对账：终态未送达 + 结果身份匹配 → 补投（端口缺省无绑定 → 直发）
+    // 第二进程（无句柄）session-start 对账：终态未送达 + 结果身份匹配 → 端口恢复后经端口补投
     const { service: otherProcessService } = makeService()
+    const portDeliver = vi.fn((request: { id: string, payload: { customType: string } }) => ({ kind: 'accepted', id: 'port-redeliver-1' }))
+    deliveryPortMock.mockReturnValueOnce({ deliver: portDeliver })
     await otherProcessService.reconcile(SESSION, 'session-start')
     const after = JSON.parse(readFileSync(statePath, 'utf8'))
     expect(after.status).toBe('finished')
     expect(after.delivered).toBe(true)
+    expect(after.deliveryId).toBe('port-redeliver-1')
     expect(after.startedAtMs).toBe(armState.startedAtMs)
-    expect(sentMessages.map((m) => m.customType)).toContain(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(portDeliver.mock.calls[0][0].payload.customType).toBe(QUOTA_WATCH_FINISHED_CUSTOM_TYPE)
+    expect(sentMessages).toHaveLength(0)
   })
 
   it('已投递终态（delivered=true）→ 对账 skip 零补投（L7 幂等守门员）', async () => {
@@ -2397,6 +2437,127 @@ describe('帧 overlay 指纹（card-01-2 / card-05-3 / card-08-1）', () => {
     const fp3 = (JSON.parse(((fakeChild.stdin.write as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [string])[0]) as { overlayFingerprint?: string }).overlayFingerprint
     expect(fp3).toMatch(/^[0-9a-f]{16}$/)
     expect(fp3).not.toBe(fp2)
+  })
+})
+
+// ── legacy workspace 读侧映射（dmg-r1-1 回归）：providers.json 只带旧版单 workspace
+//    字段时帧 params 折入 workspaceUrl——映射单源 @taiji/shared mapLegacyWorkspaceParams，
+//    runtime fetch 侧（quota-service resolveParamsForFetch）经同一函数消费，两侧行为一致 ──
+
+describe('legacy workspace 帧映射（shared mapLegacyWorkspaceParams 单源消费）', () => {
+  const frameBase = {
+    sessionId: SESSION,
+    providerId: PROVIDER,
+    startedAtMs: 1,
+    untilMs: null,
+    fetcherId: 'test-fetcher',
+    credential: 'c',
+    authKind: 'api-key' as const,
+    overlayFingerprint: 'a'.repeat(FRAME_OVERLAY_FINGERPRINT_CHARS),
+  }
+
+  it('quota 只带旧版 workspace → 帧 params 折入 { workspaceUrl }；params 在场优先；都缺 → undefined', () => {
+    const legacy = buildWatchFrame({ ...frameBase, quota: { enabled: true, workspace: 'https://legacy.example/ws' } } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(legacy.params).toEqual({ workspaceUrl: 'https://legacy.example/ws' })
+    expect(isWatchFrame(legacy)).toBe(true)
+
+    const paramsFirst = buildWatchFrame({
+      ...frameBase,
+      quota: { enabled: true, params: { workspaceUrl: 'https://canonical.example/ws' }, workspace: 'https://legacy.example/ws' },
+    } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(paramsFirst.params).toEqual({ workspaceUrl: 'https://canonical.example/ws' })
+
+    const none = buildWatchFrame({ ...frameBase, quota: { enabled: true } } as Parameters<typeof buildWatchFrame>[0], dataDir)
+    expect(none.params).toBeUndefined()
+  })
+
+  it('arm 全链：providers.json 带 legacy workspace → stdin 帧 params 带 workspaceUrl（起守望不丢 legacy 值）', async () => {
+    seedWatchSurface()
+    // 覆写 providers.json：quota 段带旧版 workspace 单字段（无 params）
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify(providersEnvelope({
+      [PROVIDER]: { quota: { enabled: true, fetcher: 'test-fetcher', credentialSource: 'exclusive', apiKeySet: true, workspace: 'https://legacy.example/ws' } },
+    })), 'utf8')
+    const { service } = makeService()
+    expect((await service.arm(armInput())).level).toBe('info')
+    const stdinWrite = fakeChild.stdin.write as ReturnType<typeof vi.fn>
+    const frame = JSON.parse((stdinWrite.mock.calls.at(-1) as [string])[0]) as { params?: Record<string, string> }
+    expect(frame.params).toEqual({ workspaceUrl: 'https://legacy.example/ws' })
+  })
+})
+
+// ── providers.json / models.json 读故障分因回执（dmg-r1-2 回归）：配置文件在场但
+//    读不了 / 解析失败时回执指向文件与修复动作（errno / 权限），不再回「无额度查询
+//    配置」把用户引去设置页重配（比照 overlayFaultReceipt 分因形态） ──
+
+describe('配置文件读故障分因回执（读失败不与无配置混同）', () => {
+  it('providers.json 读权限失败（EACCES）→ 回执带「读取失败 (EACCES)」与权限恢复动作，不误导重配', async () => {
+    seedWatchSurface()
+    const extrasPath = getProviderExtrasPath(agentDir)
+    chmodSync(extrasPath, 0o000)
+    try {
+      const { service } = makeService()
+      const r = await service.arm(armInput())
+      expect(r.level).toBe('error')
+      expect(r.text).toContain('配置文件读取失败')
+      expect(r.text).toContain('read failed (EACCES)')
+      expect(r.text).toContain('providers.json')
+      expect(r.text).toContain('修正该文件的读取权限后重试')
+      expect(r.text).not.toContain('无额度查询配置')
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      chmodSync(extrasPath, 0o644)
+    }
+  })
+
+  it('providers.json 被目录占位 → 回执带「not a regular file」与移走动作（card-05-2 干净失败）', async () => {
+    mkdirSync(join(agentDir, 'config', 'providers.json'), { recursive: true })
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('not a regular file (directory)')
+    expect(r.text).toContain('providers.json')
+    expect(r.text).toContain('移走该路径后重试')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('providers.json 坏 JSON → 回执分因「not valid JSON」，恢复动作指向内容修复/重配', async () => {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), 'not json {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('not valid JSON')
+    expect(r.text).toContain('providers.json')
+    expect(r.text).toContain('重新配置额度查询')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('models.json 坏 JSON + quota.fetcher 手动在册 → 不挡守望（解析不依赖 providerInfo，帧照常下发）', async () => {
+    seedWatchSurface()
+    writeFileSync(join(agentDir, 'models.json'), 'broken {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('info')
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('models.json 坏 JSON + 无手动 fetcher（自动匹配）→ no-fetcher 回执分因指向 models.json，不误导重配', async () => {
+    mkdirSync(join(agentDir, 'config'), { recursive: true })
+    writeFileSync(getProviderExtrasPath(agentDir), JSON.stringify({
+      version: 1,
+      providers: { [PROVIDER]: { quota: { enabled: true } } },
+    }), 'utf8')
+    writeFileSync(join(agentDir, 'models.json'), 'broken {', 'utf8')
+    const { service } = makeService()
+    const r = await service.arm(armInput())
+    expect(r.level).toBe('error')
+    expect(r.text).toContain('配置文件读取失败')
+    expect(r.text).toContain('not valid JSON')
+    expect(r.text).toContain('models.json')
+    expect(r.text).not.toContain('无额度查询配置')
+    expect(spawnMock).not.toHaveBeenCalled()
   })
 })
 
