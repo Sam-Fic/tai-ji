@@ -4,7 +4,7 @@
  * - 首败即停（ADR-0122）：port.send 失败一次即收尾，全条目统一（无 backoff 重试链）——
  *   unmarked 条目从内核移除（无 tombstone）、checked 条目 reject、普通 send() 条目
  *   onSettled('rejected') 逐条上报后移除
- * - failInFlight：断连事件驱动的显式失败终局——in-flight 条目批量转 failed（留守活跃集
+ * - failInFlight：断连事件驱动的显式失败终局——delivering 条目批量转 failed（留守活跃集
  *   等用户处置），queued 条目不触碰
  * - D2② 组批隔离：无标记条目与普通条目同窗挂起 / 同队列积累时无标记条目恒单独成批
  *   （port.send 收到裸文本，不被 BATCH_SEP 拼接为混合 composed——拼接文本使命令解析与
@@ -33,7 +33,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('首败即停（ADR-0122 统一语义，backoff 自动重试链退役）', () => {
+describe('首败留队（v13.1 D9 失败政策统一：首败留队 + 显式上报，重放接管；backoff 自动重试链退役）', () => {
   it('send() 通路 unmarked 条目：首败从内核移除，不重试（port.send 恰一次）', async () => {
     let calls = 0
     const port = makeMockPort({
@@ -47,9 +47,10 @@ describe('首败即停（ADR-0122 统一语义，backoff 自动重试链退役�
     handle.send(msg('/todos'), { unmarked: true })
     await vi.advanceTimersByTimeAsync(1_000) // 越过原 backoff.ms=100 若干倍（无重试触发点）
     await Promise.resolve()
-    // 首败即停：条目已移除（无 tombstone——未进通道无判重语义），无重试
+    // v13.1 D9 失败政策统一：首败不再移除——failed 留守行（承诺可重放），无重试
     expect(calls).toBe(1)
-    expect(handle.entriesFull().active.some((e) => e.payload.kind === 'text' && e.payload.content === '/todos')).toBe(false)
+    const kept = handle.entriesFull().active.find((e) => e.payload.kind === 'text' && e.payload.content === '/todos')
+    expect(kept?.state).toBe('failed')
     expect(handle.entriesFull().tombstones.length).toBe(0)
   })
 
@@ -68,10 +69,10 @@ describe('首败即停（ADR-0122 统一语义，backoff 自动重试链退役�
     handle.send(msg('普通消息'))
     await vi.advanceTimersByTimeAsync(1_000)
     await Promise.resolve()
-    // 统一首败即停：恰一次发送 + 失败通知面（onSettled rejected）+ 条目移除（无 tombstone）
+    // v13.1 D9 统一：恰一次发送 + 失败通知面（onSettled rejected）+ failed 留守（承诺可重放）
     expect(calls).toBe(1)
     expect(settled).toEqual([{ content: '普通消息', outcome: 'rejected' }])
-    expect(handle.entriesFull().active.length).toBe(0)
+    expect(handle.entriesFull().active[0]?.state).toBe('failed')
     expect(handle.entriesFull().tombstones.length).toBe(0)
   })
 
@@ -83,13 +84,14 @@ describe('首败即停（ADR-0122 统一语义，backoff 自动重试链退役�
     const checked = handle.sendChecked(msg('/plan'), { id: 'cmd-2', unmarked: true })
     await expect(checked).rejects.toThrow('port down')
     await Promise.resolve()
-    expect(handle.entriesFull().active.some((e) => e.id === 'cmd-2')).toBe(false)
+    // v13.1 D9：checked 条目首败 reject（受理口径通知）后条目 failed 留守（承诺可重放）
+    expect(handle.entriesFull().active.find((e) => e.id === 'cmd-2')?.state).toBe('failed')
     handle.dispose()
   })
 })
 
 describe('failInFlight：断连事件驱动的显式失败终局（ADR-0122）', () => {
-  it('in-flight 条目转 failed（留守活跃集）+ onSettled rejected；queued 条目不触碰', async () => {
+  it('delivering 条目转 failed（留守活跃集）+ onSettled rejected；queued 条目不触碰', async () => {
     // 受理即出站下 queued 条目的构造 = custom 条目首败留守（retain 缺省，非终局）
     let sendResolve: (() => void) | undefined
     const port = makeMockPort({
@@ -104,11 +106,11 @@ describe('failInFlight：断连事件驱动的显式失败终局（ADR-0122）',
       onSettled: (_m, outcome) => settled.push(outcome),
     })
     try {
-      // 第一条：受理 → in-flight（sendChecked 受理口径 resolve）
+      // 第一条：受理 → delivering（sendChecked 受理口径 resolve）
       const p1 = handle.sendChecked(textMsg('msg1'), { id: 'e-1' })
       sendResolve!()
       await p1
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering')
       // 第二条：custom 首败留守 queued（retain，失败非终局）
       handle.send({ payload: { kind: 'custom', customType: 'subagents:notify', content: 'msg2', display: true } }, { id: 'e-2' })
       expect(handle.entriesFull().active.find((e) => e.id === 'e-2')!.state).toBe('queued')
@@ -135,16 +137,16 @@ describe('failInFlight：断连事件驱动的显式失败终局（ADR-0122）',
     sendResolve!()
     await p1
     expect(handle.failInFlight('pi connection lost')).toBe(1)
-    // 用户重试：failed → queued → 重投（受理回执到达后转 in-flight）
+    // 用户重试：failed → queued → 重投（受理回执到达后转 delivering）
     expect(handle.requeue(['e-1'])).toBe(1)
     expect(handle.entriesFull().active.find((e) => e.id === 'e-1')!.state).toBe('queued')
     sendResolve!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(handle.entriesFull().active.find((e) => e.id === 'e-1')!.state).toBe('in-flight')
+    expect(handle.entriesFull().active.find((e) => e.id === 'e-1')!.state).toBe('delivering')
     handle.dispose()
   })
 
-  it('幂等：无 in-flight 条目时 failInFlight 返回 0、零回调', () => {
+  it('幂等：无 delivering 条目时 failInFlight 返回 0、零回调', () => {
     // queued 条目构造 = custom 首败留守（retain，未受理不属 failInFlight 触达面）
     const port = makeMockPort({ send: () => ({ accepted: false as const, reason: 'transient' }) })
     const settled: string[] = []

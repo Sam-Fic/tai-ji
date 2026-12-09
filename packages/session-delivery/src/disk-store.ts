@@ -1,32 +1,41 @@
 /**
- * 磁盘 outbox —— DeliveryStore 的 runtime 半区实现（统一消息投递设计 §3.5.1 / §3.8
- * 文本行，波 4；关闭 ADR-0074「outbox 不落盘」代价）。
+ * 磁盘投递记录 —— DeliveryStore 的 runtime 半区实现（统一消息投递设计 §3.5.1 / §3.8
+ * 文本行；v13.1 行型族 = 承诺 / 终局 / 已证实 / 附实四族，状态不入盘）。
  *
  * 形态：JSONL 追加文件，每行一个 JSON 对象（`t` 字段判别行型），单调累积——
  * - `{"t":"record","r":<DeliveryStoreRecord>}`：受理前写入记录（耐久承诺先于投递尝试）；
- * - `{"t":"ack","id":...}`：终局（delivered / cancelled 同形，判重只看 id）——终局行
- *   保留是判重依据（已撤销消息的防复活凭据同样在此），**单调累积、不实现清理通道**；
- * - `{"t":"discard","id":...}`：forget 失败条目的记录移除（无终局无判重语义，区别于
- *   ack——loadUndelivered 跳过、hasTerminal 为假，防重启后被当未投递复活）；
+ * - `{"t":"settled","id":...,"at":...}`：终局（delivered / cancelled 同形，判重只看
+ *   id）——终局行保留是判重依据（已撤销消息的防复活凭据同样在此），**单调累积、
+ *   不实现清理通道**。v13.1 写侧改名（旧 `{"t":"ack"}` 退役）；读侧两型同义，旧
+ *   ack 行折叠进 legacySettledIds（legacy 兼容标记）。**终局行不蒙住重放裁决**：
+ *   重放（runtime 侧 loadAll 消费方）以会话记录为准，有终局行但会话记录无凭据的
+ *   记录仍补投（T9 早 ack 窗口）；
+ * - `{"t":"discard","id":...}`：写点已随 v13.1 D9 失败政策统一退役（失败不再无痕
+ *   移除承诺）——本行型仅由历史文件产生，读侧保留折叠进 discardedIds（旧文件兼容）；
  * - `{"t":"meta","id":...,"segments":...}`：segments 快照补记（runtime 侧撤销编排的
- *   回填通道——重启重放后撤销仍返回原始 segments）。
+ *   回填通道——重启重放后撤销仍返回原始 segments）；
+ * - `{"t":"ok","id":...,"at":...}`：已证实行（v13.1 新增）——重放以会话记录裁决命中
+ *   后的销账索引（省扫描用）。可丢加速索引（非第二事实源）：折叠只填 okIds、
+ *   **不删 record**（否则重放无法重扫），索引丢失可重扫重建。
  *
- * 读取 = 全量行序重放（后行覆盖前行）：record 建记录 / ack 进终局集 / discard 进弃置
- * 集 / meta 并入记录 meta。同 id 先 discard 后 record = 记录复活（新承诺覆盖弃置）；
- * 同 id 先 ack 后 record = 判重保持（终局集不撤销——宁可误吞不误重投，与内核
- * store.hasTerminal 注释口径一致）。
+ * 读取 = 全量行序重放（后行覆盖前行）：record 建记录 / settled·ack 进终局集 / discard
+ * 进弃置集 / meta 并入记录 meta / ok 进已证实集。同 id 先 discard 后 record = 记录复活
+ * （新承诺覆盖弃置）；同 id 先 settled 后 record = 判重保持（终局集不撤销——宁可误吞
+ * 不误重投，与内核 store.hasTerminal 注释口径一致）。
  *
  * 本文件零 node:fs 依赖：全部 fs 操作经 DiskStoreFs 窄接口注入（内核包零 fs 知识纪律，
  * 设计 §3.5.1「两个实现在两半区适配层」）；目录与文件路径由装配方（runtime 侧）动态
- * 推导后以字符串传入。崩溃写入的中途半行由读取容错覆盖（JSON.parse 失败 warn 跳过）
- * ——最坏丢一行 = 最坏多投一次，与「必达优先于去重」语义一致，不需要原子替换协议。
+ * 推导后以字符串传入。崩溃写入的中途半行由读取容错覆盖（JSON.parse 失败 warn 跳过 +
+ * corruptLines 计数）——最坏丢一行 = 最坏多投一次，与「必达优先于去重」语义一致，不
+ * 需要原子替换协议。损坏行计数经 loadAll().corruptLines 暴露（D4 唯一实现通道：投递
+ * 记录文件自身损坏时上报不重投，design §1.5）。
  * 读失败（文件存在但不可读）显式分型上抛 DiskStoreReadError，不折叠成空结果（见
  * ensureLoaded 注释）；文件不存在 = 合法空态。
  */
 import type { DeliveryStore, DeliveryStoreRecord } from './types.js'
 
 /** fs 窄接口（注入点；生产 = node:fs 适配，测试 = 内存替身）。 */
-export interface DiskStoreFs { // oe-exempt:20261017:framework:磁盘 outbox 的 fs 注入端口（runtime 侧注入实现，内核零 fs 知识）
+export interface DiskStoreFs { // oe-exempt:20261017:framework:磁盘投递记录的 fs 注入端口（runtime 侧注入实现，内核零 fs 知识）
   existsSync(path: string): boolean
   mkdirSync(path: string, opts: { recursive: true }): unknown
   readFileSync(path: string, encoding: 'utf8'): string
@@ -34,45 +43,60 @@ export interface DiskStoreFs { // oe-exempt:20261017:framework:磁盘 outbox 的
 }
 
 /** 行型判别字段与记录行负载（文件格式契约，版本演进只加行型不改行义）。 */
-interface RecordLine { // oe-exempt:20261017:framework:outbox JSONL record 行形态（版本化行族，坏行容错读）
+interface RecordLine { // oe-exempt:20261017:framework:投递记录 JSONL record 行形态（版本化行族，坏行容错读）
   t: 'record'
   r: DeliveryStoreRecord
 }
-interface AckLine { // oe-exempt:20261017:framework:outbox JSONL ack 行形态（终局行，单调累积判重依据）
-  t: 'ack'
+/**
+ * 终局行（写侧恒 `t:'settled'`；读侧对历史 `t:'ack'` 行同义兼容，折叠时进
+ * legacySettledIds）。写侧改名属 B 档：方法名 DeliveryStore.ack() 不改，只改行型字面。
+ */
+interface SettledLine { // oe-exempt:20261017:framework:投递记录 JSONL settled 行形态（终局行，单调累积判重依据）
+  t: 'settled' | 'ack'
   id: string
   /** 终局落定时间（epoch ms；诊断信息，判重不读）。 */
   at: number
 }
-interface DiscardLine { // oe-exempt:20261017:framework:outbox JSONL discard 行形态（forget 失败即弃终局）
+interface DiscardLine { // oe-exempt:20261017:framework:投递记录 JSONL discard 行形态（历史文件兼容：D9 前的失败弃置终局）
   t: 'discard'
   id: string
   at: number
 }
-interface MetaLine { // oe-exempt:20261017:framework:outbox JSONL meta 行形态（撤销 segments 跨重启回填载体）
+interface MetaLine { // oe-exempt:20261017:framework:投递记录 JSONL meta 行形态（撤销 segments 跨重启回填载体）
   t: 'meta'
   id: string
   segments: unknown[]
 }
-type OutboxLine = RecordLine | AckLine | DiscardLine | MetaLine
+/** 已证实行（v13.1）：重放裁决命中的销账索引——可丢加速索引，折叠不删 record。 */
+interface OkLine { // oe-exempt:20261017:framework:投递记录 JSONL ok 行形态（会话记录裁决命中的销账索引）
+  t: 'ok'
+  id: string
+  at: number
+}
+/** 行型族（五型：record / settled·ack 同族 / discard / meta / ok）。 */
+type OutboxLine = RecordLine | SettledLine | DiscardLine | MetaLine | OkLine
+
+function isSettledLine(line: OutboxLine): line is SettledLine {
+  return line.t === 'settled' || line.t === 'ack'
+}
 
 export interface DiskDeliveryStoreDeps { // oe-exempt:20261017:framework:磁盘 store 装配契约（DeliveryStore 端口的 runtime 半区实现）
   /** fs 操作面（注入；内核零 node:fs import）。 */
   fs: DiskStoreFs
-  /** outbox 目录（绝对路径，装配方动态推导；首次写入前惰性创建）。 */
+  /** 投递记录目录（绝对路径，装配方动态推导；首次写入前惰性创建）。 */
   dir: string
-  /** outbox 文件（`<dir>/<sessionId 编码>.jsonl`，装配方拼装）。 */
+  /** 投递记录文件（`<dir>/<sessionId 编码>.jsonl`，装配方拼装）。 */
   file: string
   /** 读取容错与写失败的留痕出口；缺省 console.warn。 */
   log?: (message: string, err?: unknown) => void
 }
 
-/** 磁盘 outbox store：DeliveryStore 契约 + segments 补记扩展（registry 撤销回填通道）。 */
+/** 磁盘投递记录 store：DeliveryStore 契约 + segments 补记扩展（registry 撤销回填通道）。 */
 export interface DiskDeliveryStore extends DeliveryStore { // oe-exempt:20261017:framework:DeliveryStore 端口的文本投递路径磁盘实现契约
   /**
    * segments 快照补记（实现侧扩展，**非 DeliveryStore 端口成员**——内核不感知）：
    * 把提交侧 attachSegments 登记的原始快照追加为 meta 行，随记录跨重启存活；
-   * 重放侧经 loadUndelivered 的 record.meta.segments 取回。同 id 多次补记按行序
+   * 重放侧经 loadAll 的 record.meta.segments 取回。同 id 多次补记按行序
    * 后写覆盖先写。
    */
   attachSegments(id: string, segments: readonly unknown[]): void
@@ -83,13 +107,26 @@ function serializeLine(line: OutboxLine): string {
   return `${JSON.stringify(line)}\n`
 }
 
+/** loadAll 返回形态（DeliveryStore 端口契约的内联形状实现侧具名化）。 */
+export interface DiskStoreLoadAllResult {
+  /** 全量记录（含已 ok / 已终局项——ok 行丢失时可重扫，不丢承诺）。 */
+  records: readonly DeliveryStoreRecord[]
+  /** 已证实 id 集（ok 行折叠；可丢加速索引）。 */
+  okIds: readonly string[]
+  /** 损坏行计数（坏 JSON / 半行 / 未知行型；D4 上报通道）。 */
+  corruptLines: number
+  /** 旧 `{"t":"ack"}` 行折叠的终局 id（legacy 兼容标记；新写恒 settled 不进本集）。 */
+  legacySettledIds: readonly string[]
+}
+
 /**
- * outbox 读失败错误（显式分型：读失败 ≠ 空文件）。文件存在但不可读（权限 / 瞬时 fs
+ * 投递记录读失败错误（显式分型：读失败 ≠ 空文件）。文件存在但不可读（权限 / 瞬时 fs
  * 故障）时由 ensureLoaded 抛出——判别形态与 DeliveryReclaimError 同理（进程内同包
- * 调用边界，instanceof 最简判别）。
+ * 调用边界，instanceof 最简判别）。消费侧（runtime 重放）按「会话锁箱 + 上报」处置
+ * （design §1.5 两介质损坏处置）。
  */
 export class DiskStoreReadError extends Error {
-  /** outbox 文件路径（诊断定位）。 */
+  /** 投递记录文件路径（诊断定位）。 */
   readonly file: string
 
   constructor(file: string, cause?: unknown) {
@@ -107,7 +144,10 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
   let loaded = false
   const records = new Map<string, DeliveryStoreRecord>()
   const terminalIds = new Set<string>()
+  const legacySettledIds = new Set<string>()
   const discardedIds = new Set<string>()
+  const okIds = new Set<string>()
+  let corruptLines = 0
   let dirCreated = false
 
   function applyLine(line: OutboxLine): void {
@@ -116,13 +156,20 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
       discardedIds.delete(line.r.id) // discard 后同 id 新 record 行 = 新承诺，记录复活
       return
     }
-    if (line.t === 'ack') {
+    if (isSettledLine(line)) {
       terminalIds.add(line.id)
+      // 旧 ack 行（写侧已改 settled）打 legacy 标记；settled 行同 id 重复折叠不重复登记
+      if (line.t === 'ack') legacySettledIds.add(line.id)
       return
     }
     if (line.t === 'discard') {
       discardedIds.add(line.id)
       records.delete(line.id)
+      return
+    }
+    if (line.t === 'ok') {
+      // 已证实行：只填 okIds，**不删 record**（重放以会话记录裁决，ok 丢失可重扫）
+      okIds.add(line.id)
       return
     }
     // meta 行：segments 并入记录 meta。无 record 在册的 meta 行直接丢弃不保留（此处
@@ -146,9 +193,9 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     } catch (err) {
       // 读失败显式分型上抛（失败语义折叠修复）：不缓存「已加载空态」——loaded 保持
       // false，下次调用重读（瞬时故障自愈）；持久故障的下游形态：persist 一并失败 →
-      // 内核 persistBeforeAccept 拒收（不作耐久承诺）；loadUndelivered 上抛 → runtime
-      // reconcile catch 下轮重试 / resync 经 RPC 中央 catch 回显式错误；hasTerminal
-      // 上抛 → safeHasTerminal 保守放行 + warn（重投可见可查）。
+      // 内核 persistBeforeAccept 拒收（不作耐久承诺）；loadAll 上抛 → runtime 重放按
+      // 会话锁箱处置（design §1.5）；hasTerminal 上抛 → safeHasTerminal 保守放行 +
+      // warn（重投可见可查）。
       log(`[disk-delivery-store] read failed (propagating; not treated as empty), file=${file}`, err)
       throw new DiskStoreReadError(file, err)
     }
@@ -162,11 +209,14 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
       try {
         line = JSON.parse(trimmed) as OutboxLine
       } catch {
-        // 损坏行（含崩溃写入的中途半行）跳过不炸启动——最坏多投一次，必达优先
+        // 损坏行（含崩溃写入的中途半行）跳过不炸启动——最坏多投一次，必达优先；
+        // corruptLines 计数经 loadAll 暴露（D4：corruptLines>0 且已发回执 → 上报不重投）
+        corruptLines += 1
         log(`[disk-delivery-store] corrupted line skipped, file=${file}, line=${lineNumber}`)
         continue
       }
       if (!line || typeof line !== 'object' || typeof (line as { t?: unknown }).t !== 'string') {
+        corruptLines += 1
         log(`[disk-delivery-store] malformed line skipped, file=${file}, line=${lineNumber}`)
         continue
       }
@@ -190,8 +240,9 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     },
     ack(id: string): void {
       ensureLoaded()
-      appendLine({ t: 'ack', id, at: Date.now() })
-      applyLine({ t: 'ack', id, at: 0 })
+      // 写侧行型 settled（v13.1 B 档改名：方法名不改，只改行字面；读侧 ack/settled 同义）
+      appendLine({ t: 'settled', id, at: Date.now() })
+      applyLine({ t: 'settled', id, at: 0 })
     },
     discard(id: string): void {
       ensureLoaded()
@@ -214,6 +265,20 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     hasTerminal(id: string): boolean {
       ensureLoaded()
       return terminalIds.has(id)
+    },
+    loadAll(): DiskStoreLoadAllResult {
+      ensureLoaded()
+      return {
+        records: [...records.values()],
+        okIds: [...okIds],
+        corruptLines,
+        legacySettledIds: [...legacySettledIds],
+      }
+    },
+    markOk(id: string): void {
+      ensureLoaded()
+      appendLine({ t: 'ok', id, at: Date.now() })
+      applyLine({ t: 'ok', id, at: 0 })
     },
     attachSegments(id: string, segments: readonly unknown[]): void {
       ensureLoaded()

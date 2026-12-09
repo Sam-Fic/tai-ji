@@ -146,12 +146,12 @@ describe('DeliveryStore 契约：终局 ack', () => {
     const onSettled = vi.fn()
     const handle = createDelivery(port, { store, onSettled })
     try {
-      handle.send(textMsg('m-1'), { id: 'sid-1' }) // port.send 受理成功 → in-flight 等回执
+      handle.send(textMsg('m-1'), { id: 'sid-1' }) // port.send 受理成功 → delivering 等回执
       expect(handle.confirmDelivered('sid-1')).toBe(false) // 终局未落定
       expect(handle.entriesFull().tombstones).toHaveLength(0) // 内存终局记录不登记
       const active = handle.entriesFull().active
       expect(active.map((e) => e.id)).toEqual(['sid-1']) // 条目留守活跃集
-      expect(active[0]!.state).toBe('in-flight') // 原态保持（未终态）
+      expect(active[0]!.state).toBe('delivering') // 原态保持（未终态）
       expect(onSettled).not.toHaveBeenCalled() // 终态未落定，送达回调不触发
       // 判重一级（在途集）仍含该 id：同 id 重报照常被吞（在途 = 未终态，口径一致）
       expect(handle.send(textMsg('m-1', { dedupeKey: 'k2' }), { id: 'sid-1' })).toEqual({
@@ -309,7 +309,7 @@ describe('DeliveryStore 契约：persist 失败拒收（承诺未落）', () => 
 })
 
 describe('DeliveryStore 契约：失败处置的存储面（discard / 保留）', () => {
-  it('forget 条目首败 → store.discard（无终局语义，防重启复活）', () => {
+  it('forget 条目首败 → 承诺留队可重放（v13.1 D9：discard 写点退役，零 discard 调用）', () => {
     const { store, port } = makeStoreWithPort({
       send: () => ({ accepted: false, reason: 'transient' }),
     })
@@ -317,9 +317,9 @@ describe('DeliveryStore 契约：失败处置的存储面（discard / 保留）'
     const handle = createDelivery(port, { store })
     try {
       handle.send(textMsg('m-1'), { id: 'sid-1' }) // text 缺省 forget
-      expect(store.undelivered.has('sid-1')).toBe(false) // 记录已无痕移除
-      expect(store.calls.discard).toBe(1)
-      expect(store.terminals.has('sid-1')).toBe(false) // 不进终局（无判重语义）
+      expect(store.undelivered.has('sid-1')).toBe(true) // 记录保留（承诺可被 loadAll 重放）
+      expect(store.calls.discard).toBe(0) // discard 写点退役：零调用
+      expect(store.terminals.has('sid-1')).toBe(false) // 留守非终局
     } finally {
       warnSpy.mockRestore()
       handle.dispose()

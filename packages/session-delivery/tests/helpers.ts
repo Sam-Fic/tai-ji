@@ -87,16 +87,22 @@ export function setupFakeTimersSilencedWarn(): void {
 
 /**
  * DeliveryStore 内存假实现：undelivered（Map，待投差集）+ terminals（Set，终局
- * 记录）两视图 + 方法调用计数（判重三级顺序断言：一级命中时三级查询计数不增）。
- * persist 幂等覆盖：同 id 重 persist 覆盖原记录（重启重报形态）。
+ * 记录）+ okIds（Set，已证实集）三视图 + 方法调用计数（判重三级顺序断言：一级命中时
+ * 三级查询计数不增）。persist 幂等覆盖：同 id 重 persist 覆盖原记录（重启重报形态）。
+ * loadAll 返回全量记录（含已终局项，Map 不因 ack 删——与磁盘 store 折叠语义一致）。
  */
 export class MemoryDeliveryStore implements DeliveryStore {
   readonly undelivered = new Map<string, DeliveryStoreRecord>()
   readonly terminals = new Set<string>()
+  /** 旧 ack 行折叠标记（内存假实现无行型，ack() 记入供 legacy 断言；与磁盘实现语义对齐）。 */
+  readonly legacySettled = new Set<string>()
+  readonly okIds = new Set<string>()
   /** 方法调用计数（时序 / 三级顺序断言用）。 */
-  readonly calls = { persist: 0, ack: 0, discard: 0, loadUndelivered: 0, loadTerminalIds: 0, hasTerminal: 0 }
+  readonly calls = { persist: 0, ack: 0, discard: 0, loadUndelivered: 0, loadTerminalIds: 0, hasTerminal: 0, loadAll: 0, markOk: 0 }
   /** persist 到达序（persist 先于投递尝试的时序断言用）。 */
   readonly persistOrder: string[] = []
+  /** markOk 到达序（重放命中销账时序断言用）。 */
+  readonly markOkOrder: string[] = []
 
   persist(record: DeliveryStoreRecord): void {
     this.calls.persist++
@@ -128,5 +134,26 @@ export class MemoryDeliveryStore implements DeliveryStore {
   hasTerminal(id: string): boolean {
     this.calls.hasTerminal++
     return this.terminals.has(id)
+  }
+
+  loadAll(): {
+    records: readonly DeliveryStoreRecord[]
+    okIds: readonly string[]
+    corruptLines: number
+    legacySettledIds: readonly string[]
+  } {
+    this.calls.loadAll++
+    return {
+      records: [...this.undelivered.values()],
+      okIds: [...this.okIds],
+      corruptLines: 0,
+      legacySettledIds: [...this.legacySettled],
+    }
+  }
+
+  markOk(id: string): void {
+    this.calls.markOk++
+    this.markOkOrder.push(id)
+    this.okIds.add(id)
   }
 }

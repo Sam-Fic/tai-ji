@@ -47,8 +47,8 @@ describe('createDelivery warn 出口参数化（U4）', () => {
     const handle = createDelivery(port, { warn: injectedWarn })
 
     handle.send(textMsg('m1'))
-    // 首败即停警告（first-failure stop，无重试），同步可见
-    expect(injectedWarn).toHaveBeenCalledTimes(1)
+    // 首败警告（first-failure stop + D9 留守留痕，无重试），同步可见
+    expect(injectedWarn).toHaveBeenCalledTimes(2)
     expect(injectedWarn.mock.calls[0]?.[0]).toBe('port.send failed (first-failure stop, no kernel retry)')
     expect(consoleWarnSpy).not.toHaveBeenCalled()
 
@@ -81,7 +81,7 @@ describe('createDelivery warn 出口参数化（U4）', () => {
     const handle = createDelivery(port)
 
     handle.send(textMsg('m3'))
-    expect(consoleWarnSpy).toHaveBeenCalledTimes(1)
+    expect(consoleWarnSpy).toHaveBeenCalledTimes(2)
     expect(String(consoleWarnSpy.mock.calls[0]?.[0])).toContain('[session-delivery]')
     expect(String(consoleWarnSpy.mock.calls[0]?.[0])).toContain('port.send failed')
 

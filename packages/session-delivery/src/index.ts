@@ -45,11 +45,15 @@ export {
   // 终局持久化失败分型错误（磁盘权威裁决）：ack 写盘失败 → 内存不登记终态，消费方
   // instanceof 判别后显式上报（外部送达事实不回滚，恢复后可能重投）
   DeliveryAckPersistError,
+  // 受理前持久化失败分型错误（v13.1 D8/D9 分型锚）：persist 抛错 = 无承诺产生，
+  // 消费方 instanceof 判别后走拒收 + 债权 disarm 路径
+  DeliveryPersistFailedError,
 } from './errors.js'
 
 export {
-  // v3 波 4（统一消息投递 §3.8 文本行）：磁盘 outbox——DeliveryStore 的 runtime 半区
-  // 实现（fs 窄接口注入，本包零 node:fs import；目录/文件路径由 runtime 侧动态推导）
+  // v3 波 4（统一消息投递 §3.8 文本行）：磁盘投递记录——DeliveryStore 的 runtime 半区
+  // 实现（fs 窄接口注入，本包零 node:fs import；目录/文件路径由 runtime 侧动态推导；
+  // v13.1 行型族 = record / settled·ack / discard / meta / ok，读失败 DiskStoreReadError）
   createDiskDeliveryStore,
   // 读失败显式分型（读失败 ≠ 空文件）：消费方 instanceof 判别 / 诊断定位
   DiskStoreReadError,

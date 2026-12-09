@@ -5,12 +5,12 @@
  * 设计文档未入 git，裁决随本仓 commit 历史可溯）。零 pi 依赖不变：确认/回收由适配器（runtime
  * registry）调 handle 方法驱动。
  *
- * 五态状态机（D9①，types.ts 迁移表）+ 本文件登记的实施扩展：
- * - queued → in-flight：出站投递被受理（两阶段回执第一阶段，D2）
- * - in-flight → delivered：confirmDelivered（送达回执，D2）
- * - in-flight → queued：requeue（对账回收重投，D3）
+ * 五态状态机（D9①，types.ts 迁移表；状态词 v13.1 in-flight → delivering）+ 本文件登记的实施扩展：
+ * - queued → delivering：出站投递被受理（两阶段回执第一阶段，D2）
+ * - delivering → delivered：confirmDelivered（送达回执，D2）
+ * - delivering → queued：requeue（对账回收重投，D3；断连未知回排队，D10）
  * - queued/failed → cancelled：cancel（本地移除 + tombstone / 用户 × 移除）
- * - in-flight → failed：断连事件驱动的未确认终局（failInFlight，ADR-0122）
+ * - delivering → failed：断连事件驱动的未确认终局（failInFlight，ADR-0122）
  * - queued → failed：出站投递受理失败留守（onFailure='failed'，chat-flow-consistency
  *   第 11 条——与断连未确认同出路，等用户处置）
  * - failed → queued：requeue（用户重试/resync 单条重报）
@@ -20,32 +20,36 @@
  *   送达回执先于受理回执到达的竞态形态（message_end 比 RPC resolve 快，事实优先）；
  *   failed 服务第 11 条受理失败的歧义性终结——迟到的送达回执 / resync 的 transcript
  *   预检命中即确定性送达事实，行随事实消失。
- * - [扩展②] cancel 对 in-flight 两段式：首次调用只标记待收回（条目留守 in-flight，
+ * - [扩展②] cancel 对 delivering 两段式：首次调用只标记待收回（条目留守 delivering，
  *   返回 reclaim-requested，适配器驱动 clear_queue 收回）；适配器收回确认后再次
  *   cancel(id) 终结为 cancelled + tombstone。收回失败不再调 → 条目留守原态
  *   （§3.4「目标条目留守原态」）；若文本实际进了 transcript，confirmDelivered
  *   对已标记条目事实优先转 delivered（delivered 事实 > cancel 意图）。
  * - [扩展③] confirmAccepted 受理登记（分段 port 实现用，dmg-r1-4）：申报批内条目
- *   已由底层通道受理——queued → in-flight + 出批 + checked waiter 受理口径 resolve。
- *   合批分段中途失败时已登记段留守 in-flight（等回执/对账），仅未受理段按失败处理。
+ *   已由底层通道受理——queued → delivering + 出批 + checked waiter 受理口径 resolve。
+ *   合批分段中途失败时已登记段留守 delivering（等回执/对账），仅未受理段按失败处理。
  *
- * 失败语义（ADR-0122 首败即停，2026-10-05 用户裁决，backoff 自动重试链退役）：
- * port.send 失败（含 accepted:false）一次即收尾——处置按条目 onFailure 策略分流：
- * forget 条目 checked reject + 从内核移除；非 checked forget 条目 onSettled('rejected')
- * 逐条显式上报 + 从内核移除；failed 条目（chat-flow-consistency 第 11 条）转 failed
- * 终态留守（不自动重投，等用户处置：resync 重试 / cancel 撤销），checked waiter
- * reject 照常（受理口径通知与条目状态正交）。唯一例外：拒绝回执为 deferred 形态
- * （设计内等待，DeliveryDeferReason——如 port 合批提交窗 hold）不计首败，条目留守
- * 等投递端下一边沿重提（onSendDeferred）。重试决策归消费方（人看页面通知、agent
- * 收失败回执），内核只做忠实投递与事实上报。
+ * 失败语义（v13.1 D9 失败政策统一：首败留队 + 显式上报，重放接管）：
+ * port.send 失败（含 accepted:false）一次即收尾——承诺一律不再无痕消失（forget 的
+ * discard/移除退役，枚举词表保留仅作兼容），失败处置按条目 onFailure 策略的内存态
+ * 呈现分流（磁盘承诺行同形，恒可被 store.loadAll() 重放）：
+ * - forget / failed（同形留守）：条目转 failed 终态留守（不自动重投，等用户处置：
+ *   resync 重试 / cancel 撤销，或重放接管补投）；checked 条目 waiter reject 照常
+ *  （受理口径通知与条目状态正交），非 checked 条目 onSettled('rejected') 逐条显式上报。
+ * - retain：条目转回 queued 留守（下一 settled 边沿 / 外部 flush 事件驱动重入队），
+ *   不发失败终局通知（留守非终局）。
+ * 唯一例外：拒绝回执为 deferred 形态（设计内等待，DeliveryDeferReason——如 port 合批
+ * 提交窗 hold）不计首败，条目留守等投递端下一边沿重提（onSendDeferred）。重试决策归
+ * 消费方与重放（人看页面通知、agent 收失败回执），内核只做忠实投递与事实上报。
  *
  * onSettled 记账口径（D9⑤ 升级）：
- * - 'delivered' = 送达口径：仅 confirmDelivered 驱动回调（受理只转 in-flight，
+ * - 'delivered' = 送达口径：仅 confirmDelivered 驱动回调（受理只转 delivering，
  *   不回调——受理 ≠ 送达的机制化落地）；per-message 契约（ext-simplify-08）在
  *   confirmDelivered 路径同样成立——对每条消息各回调一次，msg 为该条原始消息
  *   （非 composed 合批消息），additive meta（notifyId 等）随原消息引用原样
  *   透传到回调，内核不读不改。
- * - 'rejected' = 失败终局通知（send 首败移除 / failInFlight 断连未确认，仅通知）。
+ * - 'rejected' = 失败终局通知（首败显式上报 / failInFlight 断连未确认，仅通知——D9
+ *   失败政策统一后承诺留队不移除，回调非移除信号）。
  * - 显式例外：sendChecked 的同步 settle 维持受理口径不变——promise 在 port.send
  *   受理成功时点 resolve（session_manager send 的 {queued:true} 契约锚，D9⑤ 锁定），
  *   与 onSettled 送达口径正交。补充受理口径的第二 settle 路径（F1-11）：条目在
@@ -62,7 +66,7 @@
  *
  * 判重（v3 统一：在途条目 → 内存已完结 id 索引 → 持久记录，设计 unified-delivery
  * §3.5.5）：resync 重报/重建以显式 id 查三级判重链去重（send/sendChecked 的 opts.id
- * 命中即吞）。一级 = 活跃集（activeIndex，含 queued/in-flight/failed）；二级 = 内存
+ * 命中即吞）。一级 = 活跃集（activeIndex，含 queued/delivering/failed）；二级 = 内存
  * 已完结 id 索引（terminalIndex：store.loadTerminalIds 启动播种 + 终局即时登记）；
  * 三级 = 持久记录（store.hasTerminal，索引 miss 的持久兜底）。v2 的 tombstone 独立
  * 判重机制与 DeliveryTombstone 类型退役；已撤销消息的防复活凭据 = 撤销时写持久
@@ -72,25 +76,26 @@
  * v3 增量（统一消息投递内核，设计 unified-delivery §3.5）：
  * - DeliveryStore 端口（config.store）：send/sendChecked 受理前先 persist（耐久承诺
  *   先于投递尝试；persist 抛错 = 承诺未落 → 拒收 rejected('persist-failed')，条目
- *   回滚不入队不投递）；终局 delivered / cancelled 时 ack（finalizeEntry / drain）；
- *   forget 失败条目 discard（无终局语义的记录无痕移除，防重启复活）。ack 先于内存
+ *   回滚不入队不投递）；终局 delivered / cancelled 时 ack（finalizeEntry / drain）。
+ *   [v13.1] forget 失败条目 discard 写点已随失败政策统一（D9）退役——失败不再无痕
+ *   移除承诺，承诺恒可被 loadAll() 重放。ack 先于内存
  *   终态登记（磁盘权威，2026-10-30 用户裁决「内存终态必须以磁盘确认为准」）：写盘
  *   失败 → 内存不登记终态（条目留守活跃集非终态）+ 分型错误 DeliveryAckPersistError
  *   显式上报——外部送达事实不回滚，恢复后可能重投（at-least-once 显式接受）；判重
  *   查询（hasTerminal）异常保守放行 + warn；persist 异常 fail-fast 拒收（承诺语义）。
  * - 送达凭据三档（receiptAnchor）：'details-id' 与 'marker' / 'acceptance' 并列
- *   （ADR-0074 词条扩展）。details-id 条目受理后维持 in-flight 等回执（同 marker）；
+ *   （ADR-0074 词条扩展）。details-id 条目受理后维持 delivering 等回执（同 marker）；
  *   判定逻辑以可注入凭据检查函数（config.proofCheck）承载，调用点 =
  *   handle.confirmDeliveredByProof(id)——装配方在回执证据到达时调用，内核按条目
  *   凭据档位分派（非 details-id 条目一律拒绝，防误确认）。
  * - 失败保留策略（opts.onFailure：'forget' | 'retain' | 'failed'，缺省 custom=retain /
- *   text=forget）：retain 条目首败后内存态转回 queued 留守（下一 settled 边沿 /
- *   外部 flush 重入队，事件驱动无定时器；失败轮不主动重投——防 idle 同步失败循环），
- *   store 记录保留（重启经 loadUndelivered 重入队）；forget 条目维持现状首败即停；
- *   failed 条目转 failed 终态留守（无自动重投，等用户 resync 重试 / cancel 撤销——
- *   chat-flow-consistency 第 11 条）。sendChecked 挂起条目缺省/显式 retain 按 forget
- *   处置（同步失败回执契约与 retain 重投矛盾）；显式 failed 放行（reject 是受理口径
- *   通知，failed 留守是条目状态，不自动重投故无矛盾观测）。
+ *   text=forget；v13.1 D9 失败政策统一：三值语义收敛为「首败留队 + 显式上报，
+ *   重放接管」——差异只剩内存态呈现）：retain 条目首败后内存态转回 queued 留守
+ *  （下一 settled 边沿 / 外部 flush 重入队，事件驱动无定时器；失败轮不主动重投——
+ *   防 idle 同步失败循环）；forget 与 failed 条目转 failed 终态留守（无自动重投，
+ *   等用户 resync 重试 / cancel 撤销，或重放接管——chat-flow-consistency 第 11 条；
+ *   forget 的 discard/移除退役）。sendChecked 挂起条目的 retain 归一改写随 D9 退役
+ *  （waiter reject 照常 + 条目留守，语义自洽）。
  * - 受理即出站（v3，唯一出站形态）：受理后立即 port.send（忙闲门禁旁路——承重
  *   前提 = 底层唯一队列忙时不拒，适配层保证）；无合批窗口（队列唯一化后无组批
  *   时机，合批归 port 提交侧承载）；in-flight 防重保留（内核自身并发保护）；
@@ -102,10 +107,10 @@
  * [ADR-0122 退役登记] backoff 自动重试链、port.send settle 挂死兜底
  * （60s）、watchdog 30s 定时复核、无订阅装配 busy 退避轮询——时间平抑/补偿类机制
  * 全部删除。depth() 口径保持 v1 = 尚未受理的
- * 消息数（受理转 in-flight 后不计；「在途未确认」数经 entriesFull() 全量视图消费）。
+ * 消息数（受理转 delivering 后不计；「在途未确认」数经 entriesFull() 全量视图消费）。
  */
 
-import { DeliveryAckPersistError, DeliveryReclaimError } from './errors.js'
+import { DeliveryAckPersistError, DeliveryPersistFailedError, DeliveryReclaimError } from './errors.js'
 import { LruSet } from './lru.js'
 import type {
   DeliveryConfig,
@@ -157,34 +162,34 @@ export interface DeliverySubmitOptions {
    * 送达回执锚申报（msg-pipeline-debloat D1 申报制；v3 三档，ADR-0074 词条扩展）：
    * 提交方声明本条目的送达判定锚。
    * - 'marker'（缺省）= 出站文本尾附裸标记、送达以 message_end 回执命中为准
-   *   （用户消息主通路语义）；受理后维持 in-flight 等回执。
+   *   （用户消息主通路语义）；受理后维持 delivering 等回执。
    * - 'acceptance' = 无回执锚点条目（agent 通路：完成回流 / session_manager send /
    *   notifier 通知——出站文本原样不改），port.send 受理成功即落 delivered 终态
    *   （「受理 = 送达」是唯一可判事实，v1 记账口径 / D9⑤ 显式例外）。
    * - 'details-id'（v3）= 通知条目凭据（deliveryId 由注入端写入 details，业务字段
    *   保持原样）：送达判定 = 对话记录中出现 details 携带本条目 id 的通知条目；受理
-   *   后维持 in-flight 等回执（同 'marker'），终局由装配方调 handle.confirmDeliveredByProof
+   *   后维持 delivering 等回执（同 'marker'），终局由装配方调 handle.confirmDeliveredByProof
    *   驱动（判定逻辑经 config.proofCheck 注入，内核零 pi 知识）。
    *
  * 缺省 'marker' 是刻意的保守取向：无标记提交点漏申报的代价 = 复发已知死锁形态
- * （in-flight 永挂——条目无人确认终态，有全链诊断可查，可见）；误申报 'acceptance' 的代价
+ * （delivering 永挂——条目无人确认终态，有全链诊断可查，可见）；误申报 'acceptance' 的代价
    * = 静默丢送达确认语义（更隐蔽）。两害取可见者。新增无标记投递来源必须显式申报
    * 'acceptance' 或 'details-id' 并登记来源清单（ADR-0074 词条）。
    */
   receiptAnchor?: DeliveryReceiptAnchor
   /**
-   * 失败保留策略（v3）：port.send 首败时本条目的处置（ADR-0122 无内核自动重试不变
-   * ——retain 不是重试机制，是失败条目的留存策略）。
-   * - 'forget' = 首败即停 + 显式上报后移除；store 已 persist 的记录同步 discard。
+   * 失败保留策略（v3 词表；v13.1 D9 语义统一：首败留队 + 显式上报，重放接管——
+   * ADR-0122 无内核自动重试不变，retain 不是重试机制，是失败条目的留存策略）。
+   * 三值的残余差异只在内存态呈现（磁盘承诺行同形，恒可被 loadAll() 重放）：
+   * - 'forget' = 与 'failed' 同形：failed 留守行 + 显式上报（原「首败即停后移除 +
+   *   store discard」写点已退役）；词表保留仅作兼容。
    * - 'retain' = 失败条目留守：内存态转回 queued 等下一 settled 边沿 / 外部 flush
-   *   重入队；store 记录保留（重启经 loadUndelivered 重入队）。
+   *   事件驱动重入队；store 记录保留。
    * - 'failed' = 受理失败转 failed 终态留守（chat-flow-consistency 第 11 条）：不自动
-   *   重投、不 discard，等用户处置（resync 重试 / cancel 撤销），与断连 failInFlight
-   *   的 failed 同态同出路。
-   * 缺省按载荷类型：custom = 'retain' / text = 'forget'（§3.4 缺省值表：交互在席 vs
-   * 无人值守）。sendChecked 挂起条目缺省/显式 retain 按 forget 处置（同步失败回执
-   * 契约与 retain 重投矛盾；一次性 warn）；显式 failed 放行——waiter reject 是受理
-   * 口径通知，failed 留守是条目状态，两者不矛盾（failed 不自动重投）。
+   *   重投、不 discard，等用户处置（resync 重试 / cancel 撤销）或重放接管。
+   * 缺省按载荷类型：custom = 'retain' / text = 'forget'（§3.4 缺省值表）。sendChecked
+   * 挂起条目的 retain 归一改写已随 D9 退役：waiter reject 照常（受理口径通知）+
+   * 条目按申报政策留守，语义自洽。
    */
   onFailure?: DeliveryFailurePolicy
   /**
@@ -236,7 +241,7 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
    */
   onChange(cb: () => void): () => void
   /**
-   * 送达回执驱动转 delivered（D9③）。接受 in-flight（正规送达路径）与 queued
+   * 送达回执驱动转 delivered（D9③）。接受 delivering（正规送达路径）与 queued
    * （扩展①：rebuild 直确认 / 出站中回执先到）。幂等：未知/已终态 no-op。
    * @returns 是否发生了状态转移（诊断/测试用）。
    */
@@ -255,26 +260,26 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
   /**
    * 受理登记（[扩展③]，dmg-r1-4）：分段 port 实现申报「本条目已由底层通道受理」。
    * 只接受当前出站批内的 queued 条目（受理事实锚定于在途投递）；生效即 queued →
-   * in-flight 转移 + 出批 + checked waiter 按受理口径 resolve（D9⑤）。幂等：非批内/
-   * 已转移/未知 id 返回 false。合批分段中途失败时已登记段留守 in-flight（等回执/对账），
+   * delivering 转移 + 出批 + checked waiter 按受理口径 resolve（D9⑤）。幂等：非批内/
+   * 已转移/未知 id 返回 false。合批分段中途失败时已登记段留守 delivering（等回执/对账），
    * 仅未受理段按失败处理——已进底层通道的文本不再误报「投递失败」。
    */
   confirmAccepted(id: string): boolean
   /**
-   * 断连事件驱动的显式失败终局（ADR-0122 命令终局事件化的断连路径）：把全部 in-flight
+   * 断连事件驱动的显式失败终局（ADR-0122 命令终局事件化的断连路径）：把全部 delivering
    * 条目批量转 failed 终态（留守活跃集等用户处置：resync 重试 / cancel 移除），
    * 逐条 onSettled('rejected') 显式上报。queued 条目不触碰（未触达底层通道，随队列
-   * 存活，重连后照常投递）。幂等：无 in-flight 条目返回 0。@returns 终态化条数。
+   * 存活，重连后照常投递）。幂等：无 delivering 条目返回 0。@returns 终态化条数。
    */
   failInFlight(reason: string): number
   /**
    * 回收重置 queued 至队首（保持 ids 相对序，D3 own 处置/failed 重试）。
-   * 只接受 in-flight/failed；queued 幂等跳过（已在队列）；cancelled/delivered
+   * 只接受 delivering/failed；queued 幂等跳过（已在队列）；cancelled/delivered
    * 拒绝（防复活纪律）。@returns 实际重排条数。
    */
   requeue(ids: readonly string[]): number
   /**
-   * 撤销（D9③/§3.1 场景 D）：queued/failed 本地移除 + tombstone；in-flight 标记
+   * 撤销（D9③/§3.1 场景 D）：queued/failed 本地移除 + tombstone；delivering 标记
    * 待收回（扩展②两段式）；已终态幂等返回既有 tombstone。
    */
   cancel(id: string): DeliveryCancelResult
@@ -283,7 +288,7 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
    * 且**条目 id 与排队位置均不变**——上层只见「替换内容，位置保持」，收回-全部-保序重投是
    * registry 编排层组合 requeue 的内部细节，本原语不感知 pi。
    * 接受 queued（未触达底层通道，替换后出站即新文本；持有期排队的常态）/ failed（留守行
-   * 编辑，替换后由调用方 requeue 重投）/ in-flight（registry 收回路径：clear_queue 已把
+   * 编辑，替换后由调用方 requeue 重投）/ delivering（registry 收回路径：clear_queue 已把
    * 文本收回后、requeue 重投前的窗口内替换）。拒绝：终态/未知 id（false）、queued 但已在
    * 出站批内（受理登记窗口——文本可能已进底层通道，替换会双投，调用方按悬空窗口处置）。
    * msg.payload 同步替换引用（onSettled per-message 契约的消费方拿到替换后内容）。
@@ -323,7 +328,7 @@ interface CheckedWaiter {
 
 /**
  * 内核条目：DeliveryEntry + 实现私有字段。msg 为原始消息引用（合批构造 /
- * onSettled 回调身份源）；cancelRequested 为 in-flight 撤销两段式的待收回标记；
+ * onSettled 回调身份源）；cancelRequested 为 delivering 撤销两段式的待收回标记；
  * receiptAnchor 为提交方申报的送达凭据档位（D1 申报制 / v3 三档，沿 opts.id/opts.lane
  * 持久化先例直达内部字段——不进 DeliveryEntry 条目视图 DTO，派生视图零扩散）；
  * unmarked 为无标记出站条目标志（命令/技能，组批隔离判定源；同一持久化先例，
@@ -464,7 +469,7 @@ export function createDelivery(
   // @data-owner #15（docs/architecture/data-source-registry.md）：本条目集是「已向
   // 发起方确认 queued 的待投递消息」的内存 outbox——非持久，runtime 重启即丢
   // （磁盘 outbox 已被设计 §3.2 显式否决，renderer 断连 resync 重报覆盖恢复面）。
-  // active 数组序 = 队列序（含 queued[含出站批次成员]/in-flight/failed 三类活跃条目）。
+  // active 数组序 = 队列序（含 queued[含出站批次成员]/delivering/failed 三类活跃条目）。
   const active: KernelEntry[] = []
   const activeIndex = new Map<string, KernelEntry>()
   /**
@@ -482,8 +487,6 @@ export function createDelivery(
    * 重启后的判重锚 = store.loadTerminalIds 播种）。
    */
   const terminalRecords = new Map<string, DeliveryTerminalRecord>()
-  /** store 装配缺省一次性 warn 去重（checked+retain 覆写）。 */
-  let checkedRetainWarned = false
   /**
    * delivered 完整条目环形留存（派生视图源，D5③「最近 50 条完整条目」）。
    * 上限 = DEFAULT_DELIVERED_WINDOW；判重正确性不依赖它（tombstone 全量）。
@@ -493,7 +496,7 @@ export function createDelivery(
   const checkedPending: CheckedWaiter[] = []
   /**
    * 出站批次：doSend/checked 直投从 active 锁定后、终态前持有引用。条目 state
-   * 保持 queued（受理才转 in-flight，D2 两阶段）；port.send 失败按首败即停收尾
+   * 保持 queued（受理才转 delivering，D2 两阶段）；port.send 失败按首败留队收尾
    * （ADR-0122，批次成员从内核移除）。
    */
   let inflightBatch: KernelEntry[] = []
@@ -808,7 +811,7 @@ export function createDelivery(
     inflightBatch = []
     // D9⑤ 显式例外：checked 的同步 settle 维持受理口径（受理成功即 resolve）
     settleChecked(batch, undefined, checkedPending)
-    // 受理 → in-flight（两阶段回执第一阶段，D2）。'delivered' 的 onSettled 回调
+    // 受理 → delivering（两阶段回执第一阶段，D2）。'delivered' 的 onSettled 回调
     // 不在此触发（D9⑤ 送达口径：由 confirmDelivered 驱动）。
     // 批内条目可能已被 confirmDelivered（回执先到）/cancel（出站中撤销）先行
     // 终结或移出——按在册检查跳过。
@@ -817,14 +820,14 @@ export function createDelivery(
       if (disposed) break
       if (!inRegistry(e)) continue
       if (e.state !== 'queued') continue
-      e.state = 'in-flight'
+      e.state = 'delivering'
       e.updatedAt = now()
       changed = true
     }
     if (changed) notifyChange()
     // D1 申报制：acceptance 条目受理即落地——无回执锚点条目的「受理 = 送达」是唯一
     // 可判事实（提交方申报，内核零 pi 知识零正则），直接终态化（confirmDelivered 幂等，
-    // 对已被先行终结的条目 no-op），不进 in-flight 等回执（永挂源构造性消除）。
+    // 对已被先行终结的条目 no-op），不进 delivering 等回执（永挂源构造性消除）。
     for (const e of batch) {
       if (disposed) break
       if (e.receiptAnchor === 'acceptance') confirmDelivered(e.id)
@@ -833,26 +836,19 @@ export function createDelivery(
   }
 
   /**
-   * 发送失败收尾（ADR-0122 首败即停，2026-10-05 用户裁决）：port.send 失败（含
-   * accepted:false，设计内等待 reason 除外——onSendDeferred）一次即终——重试是
-   * 补偿决策，前提是知道「重试是否安全」，该语义
-   * 知识在消费方手里不在内核手里，内核只做事实上报。失败处置按条目 onFailure
-   * 策略分流（v3）：
-   * - forget（缺省 text / checked 缺省·retain 归一）：checked 条目 waiter reject
-   *   （失败同步交调用方，agent 工具调用收到失败回执）；非 checked 条目
-   *   onSettled('rejected') 逐条显式上报（失败通知面，消费方裁决重发）。全部 forget
-   *   失败条目从内核移除 + store 记录 discard（未受理无判重语义——「失败 = 可能已
-   *   执行」的命令条目重投会重复执行；记录残留会让重启后 loadUndelivered 把已弃
-   *   条目当未投递复活）。
-   * - retain（缺省 custom）：失败条目留守——内存态转回 queued（下一 settled 边沿 /
-   *   外部 flush 重入队，事件驱动无定时器），store 记录保留（重启经 loadUndelivered
-   *   重入队）。失败轮不主动重投（见尾部 pump 抑制）。
-   * - failed（chat-flow-consistency 第 11 条）：条目转 failed 终态留守（queued →
-   *   failed 迁移；不自动重投，等用户 resync 重试 / cancel 撤销），store 记录保留
-   *   （不 discard 不 ack——重启经 loadUndelivered 重放，重放带 transcript 判重防
-   *   线）。checked waiter reject 照常（受理口径通知与条目状态正交——reject = 调用
-   *   方已收失败回执，failed 留守 = 条目可见可处置，与断连 failInFlight 的 failed
-   *   同态同出路：队列区一行 + 错误上报双呈现）。
+   * 发送失败收尾（v13.1 D9 失败政策统一：首败留队 + 显式上报，重放接管）：port.send
+   * 失败（含 accepted:false，设计内等待 reason 除外——onSendDeferred）一次即终——重试
+   * 是补偿决策，前提是知道「重试是否安全」，该语义知识在消费方手里不在内核手里，内核
+   * 只做事实上报。**承诺不再无痕消失**（forget 的 discard/removeActive 写点退役，枚举
+   * 词表保留仅作兼容——磁盘承诺行同形，恒可被 loadAll() 重放）。失败处置按条目
+   * onFailure 策略的内存态呈现分流：
+   * - forget / failed（同形留守）：条目转 failed 终态留守（不自动重投，等用户处置：
+   *   resync 重试 / cancel 撤销，或重放接管补投）；store 记录保留（不 discard 不 ack）。
+   *   失败上报：checked 条目 waiter reject（失败同步交调用方，agent 工具调用收到失败
+   *   回执）；非 checked 条目 onSettled('rejected') 逐条显式上报（失败通知面）。
+   * - retain（缺省 custom）：条目转回 queued 留守（下一 settled 边沿 / 外部 flush
+   *   事件驱动重入队），store 记录保留；不发失败终局通知（留守非终局；失败可见性走
+   *   warn 留痕）。失败轮不主动重投（见尾部 pump 抑制）。
    */
   function onSendFail(err: unknown): void {
     if (disposed) return
@@ -883,28 +879,24 @@ export function createDelivery(
         warn(`entry retained after failure (id=${e.id}); re-dispatch waits for next settled edge or external flush`)
         continue
       }
-      if (e.onFailure === 'failed') {
-        // failed 留守（第 11 条）：转 failed 终态（queued → failed 迁移），活跃集
-        // 留守等用户处置（resync 重试 / cancel 移除）；store 记录保留——重启后经
-        // loadUndelivered 重放，重放带 transcript 判重（已进 transcript 的条目只
-        // 记账不重投）。失败上报：checked 已随 reject 交付；非 checked 走上方
-        // onSettled('rejected') 逐条显式上报。
-        e.state = 'failed'
-        e.updatedAt = ts
-        e.settledAt = ts
-        changed = true
-        warn(`entry kept as failed after rejection (id=${e.id}); awaiting user retry (resync) or cancel`)
-        continue
-      }
-      store?.discard(e.id)
-      removeActive(e)
+      // forget / failed 同形留守（v13.1 D9 失败政策统一：承诺留队 + 显式上报，重放
+      // 接管）——原 forget 分支的 store.discard + removeActive 写点退役：「承诺无痕
+      // 消失」与「说话要算数」不变量冲突，出站首败后承诺必须保持可被 loadAll() 重放
+      // （重放以会话记录裁决防双投）。条目转 failed 终态（queued → failed 迁移），
+      // 活跃集留守等用户处置（resync 重试 / cancel 撤销）；store 记录保留——重放带
+      // transcript 判重（已进 transcript 的条目只销账不重投）。失败上报：checked 已随
+      // reject 交付；非 checked 走上方 onSettled('rejected') 逐条显式上报。
+      e.state = 'failed'
+      e.updatedAt = ts
+      e.settledAt = ts
       changed = true
+      warn(`entry kept as failed after rejection (id=${e.id}); promise kept for replay, awaiting user retry (resync) or cancel`)
     }
     if (changed) notifyChange()
     // 本轮含 retain 留守条目时不主动 pump：idle 下立即重投会形成「失败 → 重投 →
     // 失败」同步循环（首败即停红线的对偶面）。「下一边沿」语义 = 等 settled 边沿 /
     // 外部 flush / 新 send 触发（事件驱动）。failed 留守条目不参与 pump（无自动
-    // 重投——requeue 只接受 in-flight/failed，重试入口 = 用户 resync 驱动）。
+    // 重投——requeue 只接受 delivering/failed，重试入口 = 用户 resync 驱动或重放接管）。
     if (!retained) pump()
   }
 
@@ -1009,30 +1001,36 @@ export function createDelivery(
   // ─── v3 幂等判重（三级：在途条目 → 内存已完结 id 索引 → 持久记录，设计 §3.5.5）───
   function seenId(id: string | undefined): boolean {
     if (id === undefined) return false
-    if (activeIndex.has(id)) return true // 一级：在途（queued/in-flight/failed 活跃集）
+    if (activeIndex.has(id)) return true // 一级：在途（queued/delivering/failed 活跃集）
     if (terminalIndex.has(id)) return true // 二级：内存索引（播种 + 终局即时登记）
     return safeHasTerminal(id) // 三级：持久记录（索引 miss 的持久兜底）
   }
 
-  /** 失败保留策略缺省解析（§3.4 缺省值表：custom = retain / text = forget）。 */
+  /**
+   * 失败保留策略缺省解析（§3.4 缺省值表：custom = retain / text = forget）。v13.1 D9
+   * 失败政策统一后三值的失败处置收敛单形（承诺留队 + 显式上报，恒可重放）——本解析
+   * 只决定失败后的内存态呈现（retain = queued 边沿重投；forget/failed = failed 留守行），
+   * 词表保留仅作兼容（禁改约束：delivery-port import 本类型）。
+   */
   function resolveOnFailure(msg: DeliveryMessage, opts?: DeliverySubmitOptions): DeliveryFailurePolicy {
     return opts?.onFailure ?? (msg.payload.kind === 'custom' ? 'retain' : 'forget')
   }
 
   /**
    * 受理前写入记录 + 失败回滚（v3 耐久承诺先于投递尝试）。persist 抛错 = 承诺未写入 →
-   * 条目回滚出活跃集（未受理未投递，无判重语义——同 forget 首败），调用方按各自
+   * 条目回滚出活跃集（未受理未投递，无判重语义——persist 未落盘即无承诺可重放），调用方按各自
    * 入口契约上报（send 返回 rejected('persist-failed') / sendChecked 同步 throw）。
-   * @returns true = 写入记录成功继续投递流程；false = 已回滚（调用方直接返回）。
+   * @returns ok = 写入记录成功继续投递流程；!ok = 已回滚（调用方直接返回），error 为
+   * 原 persist 异常（并入 DeliveryPersistFailedError 的 message，回执可给出恢复动作）。
    */
-  function persistBeforeAccept(e: KernelEntry): boolean {
+  function persistBeforeAccept(e: KernelEntry): { ok: true } | { ok: false; error: unknown } {
     try {
       persistRecord(e)
-      return true
+      return { ok: true }
     } catch (err) {
       warn(`store.persist failed before accept; entry rejected (id=${e.id})`, err)
       removeActive(e)
-      return false
+      return { ok: false, error: err }
     }
   }
 
@@ -1083,7 +1081,8 @@ export function createDelivery(
     // 4. 入条目（queued）+ 受理前写入记录（v3 耐久承诺先于投递尝试；persist 失败 =
     //    承诺未写入 → 拒收，条目已回滚）
     const entry = createEntry(msg, opts)
-    if (!persistBeforeAccept(entry)) {
+    const persisted = persistBeforeAccept(entry)
+    if (!persisted.ok) {
       return { kind: 'rejected', reason: 'persist-failed' }
     }
 
@@ -1111,24 +1110,21 @@ export function createDelivery(
     // dedupe
     if (!passDedupe(msg)) return // 已见过，resolve
 
-    // v3：checked 挂起条目缺省/显式 retain 按 forget 归一——同步失败回执契约
-    // （waiter reject = 调用方已收到失败）与 retain 的边沿自动重投矛盾（重投成功会
-    // 产生「失败但送达」的矛盾观测）；一次性 warn 留痕。显式 'failed' 放行不归一：
-    // reject 是受理口径通知，failed 留守是条目状态，两者不矛盾（failed 不自动重投，
-    // 「失败但送达」观测不存在；第 11 条文本投递全走 sendChecked，归一即堵死留守）。
-    if (opts?.onFailure === 'retain') {
-      if (!checkedRetainWarned) {
-        checkedRetainWarned = true
-        warn('sendChecked ignores onFailure=retain (checked entries default to forget)')
-      }
-      opts = { ...opts, onFailure: 'forget' }
-    }
+    // [v13.1 D9 登记] 原「checked 条目 retain 按 forget 归一」改写已退役：首败统一
+    // 留队 + 显式上报后，waiter reject（同步失败回执）与条目留守（retain 边沿重投 /
+    // failed 重放接管）不再矛盾——「失败但送达」观测在 at-least-once 语义下属预期形态。
+    // checked 条目按申报政策原样定型（缺省 custom=retain / text=forget，forget 现与
+    // failed 同形留守）。
 
     // 入条目（诊断口径含在途；投递由下方统一循环接管）+ 受理前写入记录（v3；persist
     // 失败 = 承诺未写入 → 同步 throw，条目已回滚）
     const entry = createEntry(msg, opts)
-    if (!persistBeforeAccept(entry)) {
-      throw new Error(`store.persist failed before accept (id=${entry.id})`)
+    const persisted = persistBeforeAccept(entry)
+    if (!persisted.ok) {
+      // 分型错误（v13.1 D8/D9）：persist 抛错 = 承诺未落盘、条目已回滚——消费方
+      // instanceof 判别后走「拒收 + 债权 disarm」（D8），与其余 throw（出站首败 =
+      // 承诺已 persist，armed 保留重放接管，D9）区分。原异常随 cause 透出（回执带原因）。
+      throw new DeliveryPersistFailedError(entry.id, persisted.error)
     }
     ensureSettledSub()
 
@@ -1155,7 +1151,7 @@ export function createDelivery(
 
   function depth(): number {
     // 口径保持 v1：尚未被底层通道受理的消息数（待投队列 + 出站批次在途）。
-    // 已受理的 in-flight 条目不计（所有权已移交 pi 槽位，等回执）；
+    // 已受理的 delivering 条目不计（所有权已移交 pi 槽位，等回执）；
     // 「在途未确认」全量经 entriesFull() 消费（D9②）。
     let n = 0
     for (const e of active) if (e.state === 'queued') n++
@@ -1194,12 +1190,12 @@ export function createDelivery(
     }
     const e = activeIndex.get(id)
     if (!e) return false // 未知 id / 已终态（终局记录在册）：幂等 no-op
-    // 接受 in-flight（正规送达路径）、queued（扩展①：rebuild 直确认 / 出站中
+    // 接受 delivering（正规送达路径）、queued（扩展①：rebuild 直确认 / 出站中
     // 回执先到的竞态——事实优先，delivered 事实 > cancel 意图，含已标记待收回条目）
     // 与 failed（第 11 条：受理失败的歧义性——首败时文本可能已进 transcript 未及
     // 回执；迟到的送达回执 / resync 的 transcript 预检命中即确定性送达事实，终结
     // failed 猜测，行随事实消失）
-    if (e.state !== 'queued' && e.state !== 'in-flight' && e.state !== 'failed') return false
+    if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return false
     try {
       finalizeEntry(e, 'delivered')
     } catch (err) {
@@ -1227,7 +1223,7 @@ export function createDelivery(
     // 凭据检查（marker 走回执命中、acceptance 受理即终态，各有判定通路，误确认
     // 在结构上不可达）
     if (!e || e.receiptAnchor !== 'details-id') return false
-    if (e.state !== 'queued' && e.state !== 'in-flight') return false
+    if (e.state !== 'queued' && e.state !== 'delivering') return false
     if (!cfg.proofCheck) {
       warn(`details-id entry has no proofCheck injected; delivery unconfirmed (id=${id})`)
       return false
@@ -1251,10 +1247,10 @@ export function createDelivery(
     if (!e || e.state !== 'queued') return false
     // 只接受当前出站批成员：受理事实锚定于在途投递——未出站的 queued 条目（在途
     // 防重挂起 / deferred / retain 留守）未触达底层通道，登记即虚报受理（条目会以
-    // in-flight 挂起且无回执可等）
+    // delivering 挂起且无回执可等）
     if (!inflightBatch.includes(e)) return false
     inflightBatch.splice(inflightBatch.indexOf(e), 1)
-    e.state = 'in-flight'
+    e.state = 'delivering'
     e.updatedAt = now()
     // 受理口径 settle（D9⑤）：checked waiter 收到受理确认即 resolve（受理 ≠ 送达，
     // 后续送达仍由 confirmDelivered 驱动 onSettled）
@@ -1276,11 +1272,11 @@ export function createDelivery(
       seen.add(id)
       const e = activeIndex.get(id)
       if (!e) continue
-      // 只接受 in-flight（对账回收，D3 own）/ failed（用户重试/resync 重报）；
+      // 只接受 delivering（对账回收，D3 own）/ failed（用户重试/resync 重报）；
       // queued 幂等跳过（已在队列）；delivered/cancelled 拒绝（终态防复活）；
       // 撤销待收回（cancelRequested，dmg-r1-2）拒绝重排——重排会清撤销标记把用户
       // 已撤销的消息送回投递队列；少排的条目留守原态，调用方经返回数感知
-      if (e.state !== 'in-flight' && e.state !== 'failed') continue
+      if (e.state !== 'delivering' && e.state !== 'failed') continue
       if (e.cancelRequested) continue
       found.push(e)
     }
@@ -1313,8 +1309,8 @@ export function createDelivery(
       if (tb) return { kind: 'already-final', tombstone: { ...tb } }
       return { kind: 'not-found' }
     }
-    if (e.state === 'in-flight') {
-      // 两段式（扩展②）：首次 = 标记待收回（条目留守 in-flight，适配器驱动
+    if (e.state === 'delivering') {
+      // 两段式（扩展②）：首次 = 标记待收回（条目留守 delivering，适配器驱动
       // clear_queue 收回）；已标记的再次调用 = 收回确认 → 终结 cancelled。
       if (!e.cancelRequested) {
         e.cancelRequested = true
@@ -1334,14 +1330,14 @@ export function createDelivery(
 
   /**
    * 原位替换条目内容（chat-flow-consistency D6 edit 原语，见接口注释）：id 与排队位置均
-   * 不变，只换 payload。queued 且在出站批内拒绝（文本可能已进底层通道）——in-flight 是
+   * 不变，只换 payload。queued 且在出站批内拒绝（文本可能已进底层通道）——delivering 是
    * registry 收回路径的合法形态（clear_queue 收回后、requeue 前），不看出站批。
    */
   function edit(id: string, payload: DeliveryPayload): boolean {
     if (disposed) return false
     const e = activeIndex.get(id)
     if (!e) return false
-    if (e.state !== 'queued' && e.state !== 'in-flight' && e.state !== 'failed') return false
+    if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return false
     // queued 且已在出站批（受理登记窗口，扩展③）：文本可能已进底层通道，替换会双投——
     // 拒绝，调用方（registry 编排）按悬空窗口降级（回执 unconfirmed）
     if (e.state === 'queued' && inflightBatch.includes(e)) return false
@@ -1355,7 +1351,7 @@ export function createDelivery(
   }
 
   /**
-   * 断连事件驱动的显式失败终局（failInFlight，ADR-0122）：in-flight 条目批量转
+   * 断连事件驱动的显式失败终局（failInFlight，ADR-0122）：delivering 条目批量转
    * failed（留守活跃集等用户处置：resync 重试 / cancel 移除），逐条 onSettled
    * ('rejected')。queued 条目不触碰；终态/未知条目跳过（幂等）。在途出站批次引用
    * 同步摘除终态成员（dmg-r1-1 同口径）。
@@ -1365,7 +1361,7 @@ export function createDelivery(
     const ts = now()
     let count = 0
     for (const e of active) {
-      if (e.state !== 'in-flight') continue
+      if (e.state !== 'delivering') continue
       const batchIdx = inflightBatch.indexOf(e)
       if (batchIdx !== -1) inflightBatch.splice(batchIdx, 1)
       e.state = 'failed'
@@ -1375,7 +1371,7 @@ export function createDelivery(
       callOnSettled(e.msg, 'rejected')
     }
     if (count > 0) {
-      warn(`failInFlight: ${count} in-flight entry(ies) marked failed (${reason})`)
+      warn(`failInFlight: ${count} delivering entry(ies) marked failed (${reason})`)
       notifyChange()
     }
     return count

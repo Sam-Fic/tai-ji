@@ -1,9 +1,9 @@
 /**
  * u1 状态机全迁移路径（D9①，设计 delivery-ownership-kernel.md §3）。
  *
- * 合法迁移逐条锁定：queued→in-flight（受理）/ in-flight→delivered（confirmDelivered）/
- * in-flight→queued（requeue 对账回收）/ queued→cancelled（cancel 本地移除）/
- * in-flight→cancelled（两段式收回确认）/ in-flight→failed（断连未确认）/ failed→queued
+ * 合法迁移逐条锁定：queued→delivering（受理）/ delivering→delivered（confirmDelivered）/
+ * delivering→queued（requeue 对账回收）/ queued→cancelled（cancel 本地移除）/
+ * delivering→cancelled（两段式收回确认）/ delivering→failed（断连未确认）/ failed→queued
  * （requeue 重试）/ failed→cancelled（× 移除）/ queued→delivered（实施扩展①：rebuild
  * 直确认 / 出站中回执先到）/ queued→failed（受理失败留守，第 11 条）/ failed→delivered
  * （迟到送达回执终结 failed 猜测，事实优先）。
@@ -47,7 +47,7 @@ describe('u1-state 合法迁移路径', () => {
     }
   })
 
-  it('queued → in-flight：出站投递被受理（两阶段回执第一阶段）', async () => {
+  it('queued → delivering：出站投递被受理（两阶段回执第一阶段）', async () => {
     let sendResolve: (() => void) | undefined
     const port = makeMockPort({
       send: () => new Promise<void>((resolve) => { sendResolve = resolve }),
@@ -60,17 +60,17 @@ describe('u1-state 合法迁移路径', () => {
 
     sendResolve!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
     handle.dispose()
   })
 
-  it('in-flight → delivered：confirmDelivered 落终态 + tombstone', async () => {
+  it('delivering → delivered：confirmDelivered 落终态 + tombstone', async () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
     handle.send(textMsg('m1'), { id: 'u-1' })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight') // 同步受理
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering') // 同步受理
 
     expect(handle.confirmDelivered('u-1')).toBe(true)
     expect(handle.entriesFull().active).toHaveLength(0)
@@ -81,12 +81,12 @@ describe('u1-state 合法迁移路径', () => {
     handle.dispose()
   })
 
-  it('in-flight → queued：requeue 对账回收重投（idle 下经 gate 立即第二次投递）', () => {
+  it('delivering → queued：requeue 对账回收重投（idle 下经 gate 立即第二次投递）', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
     handle.send(textMsg('m1'), { id: 'u-1' })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     expect(port.sendCalls).toHaveLength(1)
 
     expect(handle.requeue(['u-1'])).toBe(1)
@@ -94,7 +94,7 @@ describe('u1-state 合法迁移路径', () => {
     expect(port.sendCalls).toHaveLength(2) // 第二次投递 = 回收重投发生
     expect(port.sendCalls[1]!.msg.payload.content).toBe('m1')
     const entry = handle.entriesFull().active[0]!
-    expect(entry.state).toBe('in-flight') // 重投已受理
+    expect(entry.state).toBe('delivering') // 重投已受理
     expect(handle.entriesFull().tombstones).toHaveLength(0) // 中间态不产 tombstone
 
     handle.dispose()
@@ -122,18 +122,18 @@ describe('u1-state 合法迁移路径', () => {
     }
   })
 
-  it('in-flight → cancelled：两段式（首调标记待收回留守 in-flight，二调收回确认终结）', () => {
+  it('delivering → cancelled：两段式（首调标记待收回留守 delivering，二调收回确认终结）', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
     handle.send(textMsg('m1'), { id: 'u-1' })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
-    // 首调：标记待收回，条目留守 in-flight（适配器驱动 clear_queue 收回）
+    // 首调：标记待收回，条目留守 delivering（适配器驱动 clear_queue 收回）
     const first = handle.cancel('u-1')
     expect(first.kind).toBe('reclaim-requested')
-    expect(first).toMatchObject({ entry: { id: 'u-1', state: 'in-flight' } })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(first).toMatchObject({ entry: { id: 'u-1', state: 'delivering' } })
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     expect(handle.entriesFull().tombstones).toHaveLength(0)
 
     // 二调：收回确认 → 终结
@@ -145,13 +145,13 @@ describe('u1-state 合法迁移路径', () => {
     handle.dispose()
   })
 
-  it('in-flight → failed：failInFlight 断连终局（ADR-0122），条目留守 failed 至处置', () => {
+  it('delivering → failed：failInFlight 断连终局（ADR-0122），条目留守 failed 至处置', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
-    // 造 in-flight：受理成功（port.send 默认同步受理）→ 断连终局
+    // 造 delivering：受理成功（port.send 默认同步受理）→ 断连终局
     handle.send(textMsg('m1'), { id: 'u-1' })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     expect(handle.failInFlight('pi connection lost')).toBe(1)
 
     const entry = handle.entriesFull().active[0]!
@@ -176,7 +176,7 @@ describe('u1-state 合法迁移路径', () => {
     expect(handle.requeue(['u-1'])).toBe(1)
     expect(port.sendCalls).toHaveLength(2) // 重投发生
     const entry = handle.entriesFull().active[0]!
-    expect(entry.state).toBe('in-flight') // 重投已受理
+    expect(entry.state).toBe('delivering') // 重投已受理
     expect(entry.settledAt).toBeUndefined()
 
     warnSpy.mockRestore()

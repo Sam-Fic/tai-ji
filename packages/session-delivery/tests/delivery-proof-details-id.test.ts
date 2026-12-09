@@ -3,7 +3,7 @@
  * 「送达凭据（deliveryProof）」）：
  * - 'details-id'：通知条目送达判定 = 对话记录中出现 details 携带本条目 id 的通知
  *   条目；判定逻辑以可注入凭据检查函数（config.proofCheck）承载在内核，调用点 =
- *   handle.confirmDeliveredByProof(id)；条目受理后维持 in-flight 等回执（同 marker）。
+ *   handle.confirmDeliveredByProof(id)；条目受理后维持 delivering 等回执（同 marker）。
  * - 凭据档位分派：非 details-id 条目（marker / acceptance）经 confirmDeliveredByProof
  *   一律拒绝（误确认结构上不可达）。
  * - 降级面：未注入 proofCheck / proofCheck 抛错 → 视为未送达留守 + warn 留痕
@@ -17,8 +17,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDelivery } from '../src/delivery.js'
 import { customMsg, makeMockPort } from './helpers.js'
 
-describe("送达凭据 'details-id'：受理维持 in-flight 等回执", () => {
-  it('details-id 条目受理后不即终态（与 acceptance 分野），留守 in-flight', () => {
+describe("送达凭据 'details-id'：受理维持 delivering 等回执", () => {
+  it('details-id 条目受理后不即终态（与 acceptance 分野），留守 delivering', () => {
     const port = makeMockPort()
     const proofCheck = vi.fn(() => false)
     const handle = createDelivery(port, { proofCheck })
@@ -29,7 +29,7 @@ describe("送达凭据 'details-id'：受理维持 in-flight 等回执", () => {
       })
       expect(result).toEqual({ kind: 'accepted', id: 'sid-1' })
       const [entry] = handle.entriesFull().active
-      expect(entry!.state).toBe('in-flight') // 受理转 in-flight（两阶段第一阶段）
+      expect(entry!.state).toBe('delivering') // 受理转 delivering（两阶段第一阶段）
       expect(proofCheck).not.toHaveBeenCalled() // 受理不触发凭据检查（等回执证据）
       expect(handle.entriesFull().tombstones).toHaveLength(0)
     } finally {
@@ -57,7 +57,7 @@ describe("送达凭据 'details-id'：confirmDeliveredByProof 判定通路", () 
     }
   })
 
-  it('proofCheck false → 留守 in-flight（无终局、无回调）', () => {
+  it('proofCheck false → 留守 delivering（无终局、无回调）', () => {
     const port = makeMockPort()
     const proofCheck = vi.fn(() => false)
     const onSettled = vi.fn()
@@ -65,7 +65,7 @@ describe("送达凭据 'details-id'：confirmDeliveredByProof 判定通路", () 
     try {
       handle.send(customMsg('subagents:notify', 'n-1'), { id: 'sid-1', receiptAnchor: 'details-id' })
       expect(handle.confirmDeliveredByProof('sid-1')).toBe(false)
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering')
       expect(onSettled).not.toHaveBeenCalled()
     } finally {
       handle.dispose()
@@ -151,7 +151,7 @@ describe('confirmDeliveredByProof 降级面（可见留守，不静默）', () =
     try {
       handle.send(customMsg('subagents:notify', 'n-1'), { id: 'sid-1', receiptAnchor: 'details-id' })
       expect(handle.confirmDeliveredByProof('sid-1')).toBe(false)
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering')
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no proofCheck'), '')
     } finally {
       warnSpy.mockRestore()
@@ -169,7 +169,7 @@ describe('confirmDeliveredByProof 降级面（可见留守，不静默）', () =
     try {
       handle.send(customMsg('subagents:notify', 'n-1'), { id: 'sid-1', receiptAnchor: 'details-id' })
       expect(handle.confirmDeliveredByProof('sid-1')).toBe(false)
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering')
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('proofCheck threw'), expect.any(Error))
     } finally {
       warnSpy.mockRestore()

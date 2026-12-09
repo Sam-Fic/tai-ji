@@ -195,7 +195,7 @@ describe('A6-inflight sendChecked', () => {
   })
 })
 
-describe('A6-inflight port.send 首败即停（ADR-0122：失败不静默、不重试）', () => {
+describe('A6-inflight port.send 首败留队（v13.1 D9 失败政策统一：失败不静默、不自动重试、承诺可重放）', () => {
   it('#2 同步抛错 → 首败即 rejected + 条目移除（无重试）', () => {
     const settled: string[] = []
     const port = makeMockPort({
@@ -209,8 +209,9 @@ describe('A6-inflight port.send 首败即停（ADR-0122：失败不静默、不�
     handle.send(textMsg('hello'))
     expect(port.sendCalls).toHaveLength(1) // 恰一次投递
     expect(settled).toEqual(['rejected']) // 失败显式上报
-    expect(handle.entriesFull().active).toHaveLength(0) // 条目移除，不留守
-    expect(handle.entriesFull().tombstones).toHaveLength(0) // 未受理无判重语义
+    // v13.1 D9：首败不再移除——failed 留守（承诺可重放），无重试
+    expect(handle.entriesFull().active[0]?.state).toBe('failed')
+    expect(handle.entriesFull().tombstones).toHaveLength(0) // 留守非终局
 
     warnSpy.mockRestore()
     handle.dispose()
@@ -230,7 +231,8 @@ describe('A6-inflight port.send 首败即停（ADR-0122：失败不静默、不�
     await new Promise((r) => setTimeout(r, 0)) // Promise reject（宏任务）结算
     expect(port.sendCalls).toHaveLength(1)
     expect(settled).toEqual(['rejected'])
-    expect(handle.entriesFull().active).toHaveLength(0)
+    // v13.1 D9：首败不再移除——failed 留守（承诺可重放）
+    expect(handle.entriesFull().active[0]?.state).toBe('failed')
 
     warnSpy.mockRestore()
     handle.dispose()
@@ -238,7 +240,7 @@ describe('A6-inflight port.send 首败即停（ADR-0122：失败不静默、不�
 })
 
 describe('A6-inflight onSettled 终态信号', () => {
-  it('port.send 成功后条目 in-flight；confirmDelivered 驱动 delivered 回调（D9⑤ 送达口径）', () => {
+  it('port.send 成功后条目 delivering；confirmDelivered 驱动 delivered 回调（D9⑤ 送达口径）', () => {
     const settledCalls: { msg: DeliveryMessage; outcome: string }[] = []
     const port = makeMockPort()
     const handle = createDelivery(port, {
@@ -277,7 +279,7 @@ describe('A6-inflight onSettled 终态信号', () => {
     handle.dispose()
   })
 
-  it('async port.send resolve 后条目 in-flight；confirmDelivered 驱动 delivered 回调（D9⑤）', async () => {
+  it('async port.send resolve 后条目 delivering；confirmDelivered 驱动 delivered 回调（D9⑤）', async () => {
     let sendResolve: (() => void) | undefined
     const settledCalls: { msg: DeliveryMessage; outcome: string }[] = []
     const port = makeMockPort({

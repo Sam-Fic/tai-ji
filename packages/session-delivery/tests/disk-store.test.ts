@@ -1,13 +1,17 @@
 /**
- * 磁盘 outbox（DiskDeliveryStore）单测——DeliveryStore 端口契约的磁盘实现行为锁。
+ * 磁盘投递记录（DiskDeliveryStore）单测——DeliveryStore 端口契约的磁盘实现行为锁。
  *
- * 覆盖范围（unified-delivery 波 4 任务书验收）：
+ * 覆盖范围（unified-delivery 波 4 任务书验收 + v13.1 波 1 行型族扩展）：
  * - persist 受理前写入记录 → loadUndelivered 返回；
- * - ack 终局行：delivered / cancelled 同形（判重只看 id）→ loadUndelivered 移除 +
- *   loadTerminalIds/hasTerminal 命中；
- * - discard（forget 失败条目）→ loadUndelivered 跳过且 hasTerminal 为假（区别于 ack）；
- * - 文件损坏容错：坏 JSON 行 / 半行 / 未知行型跳过不炸加载；
- * - 行序归并：discard 后同 id record 复活；ack 后同 id record 判重保持（宁可误吞不误重投）；
+ * - settled 终局行（v13.1 写侧字面锁）：ack() 落盘行型 = {"t":"settled"}（旧 ack 字面
+ *   退役）→ loadUndelivered 移除 + loadTerminalIds/hasTerminal 命中；
+ * - 旧 {"t":"ack"} 行读侧兼容（legacy）：折叠进终局集 + legacySettledIds 标记；
+ * - discard（历史兼容行型，写点已随 D9 退役）→ loadUndelivered 跳过且 hasTerminal 为假；
+ * - 文件损坏容错：坏 JSON 行 / 半行 / 未知行型跳过不炸加载 + corruptLines 计数（D4）；
+ * - 行序归并：discard 后同 id record 复活；settled 后同 id record 判重保持（宁可误吞
+ *   不误重投）；ok 行折叠只填 okIds 不删 record（重放可重扫）；
+ * - loadAll 全量读：无参三返回 + records 含已 ok/已终局项 + legacySettledIds；
+ * - markOk 写盘字面（{"t":"ok"}）+ 折叠；
  * - attachSegments meta 补记：loadUndelivered 的 record.meta.segments 取回，后写覆盖先写；
  * - persist 抛错上抛（内核拒收语义：耐久承诺未写入）。
  *
@@ -219,3 +223,98 @@ describe('DiskDeliveryStore — 读失败分型（失败语义折叠修复：读
     expect(store.hasTerminal('b')).toBe(true)
   })
 })
+
+
+describe('DiskDeliveryStore — v13.1 行型族（settled 写侧 / ack legacy 读 / ok / corruptLines / loadAll / markOk）', () => {
+  it('ack() 写侧落盘行型 = {"t":"settled"}（B 档字面锁；读侧折叠进终局集，不进 legacySettledIds）', () => {
+    const { fs, store } = newStore()
+    store.persist(recordOf('a'))
+    store.ack('a')
+    const lines = fs.files.get(FILE)!.trim().split('\n').map((l) => JSON.parse(l))
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toEqual({ t: 'settled', id: 'a', at: expect.any(Number) })
+    expect(store.hasTerminal('a')).toBe(true)
+    expect(store.loadAll().legacySettledIds).toEqual([])
+  })
+
+  it('旧 {"t":"ack"} 行读侧同义兼容：折叠进终局集 + legacySettledIds 标记', () => {
+    const fs = memFs()
+    // 历史形态文件整体构造（写侧已不再产生 ack 行；store 首次访问前落盘，确保懒加载读到）
+    fsAppendRaw(fs, recordLineRaw('legacy-1'))
+    fsAppendRaw(fs, '{"t":"ack","id":"legacy-1","at":5}\n')
+    const store = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
+    expect(store.hasTerminal('legacy-1')).toBe(true)
+    expect(store.loadUndelivered()).toEqual([]) // 终局排除语义不变
+    const all = store.loadAll()
+    expect(all.legacySettledIds).toEqual(['legacy-1'])
+    expect(all.records.map((r) => r.id)).toEqual(['legacy-1']) // 终局不删 record（重放以会话记录裁决）
+  })
+
+  it('ok 行折叠：markOk 写盘字面 {"t":"ok"} + 只填 okIds 不删 record（重放可重扫）', () => {
+    const { fs, store } = newStore()
+    store.persist(recordOf('ok-1'))
+    store.markOk('ok-1')
+    const lines = fs.files.get(FILE)!.trim().split('\n').map((l) => JSON.parse(l))
+    expect(lines[1]).toEqual({ t: 'ok', id: 'ok-1', at: expect.any(Number) })
+    const all = store.loadAll()
+    expect(all.okIds).toEqual(['ok-1'])
+    expect(all.records.map((r) => r.id)).toEqual(['ok-1']) // ok 不删 record
+    expect(store.hasTerminal('ok-1')).toBe(false) // ok 非终局
+    expect(store.loadUndelivered().map((r) => r.id)).toEqual(['ok-1']) // 未终局集不变
+  })
+
+  it('corruptLines 计数：坏 JSON / 半行 / 无 t 判别字段跳过且计数（D4 通道；未知行型属前向兼容不计）', () => {
+    const fs = memFs()
+    // 损坏行在 store 首次访问前落盘（懒加载一次性读取；运行期追加不重读——与生产一致）
+    fsAppendRaw(fs, recordLineRaw('a'))
+    fsAppendRaw(fs, 'not-json-at-all\n')
+    fsAppendRaw(fs, '{"t":"record","r":{"id":"half\n')
+    fsAppendRaw(fs, '{"notted":true}\n')
+    fsAppendRaw(fs, recordLineRaw('b'))
+    const store = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
+    const all = store.loadAll()
+    // 计数口径 = 解析级损坏（坏 JSON / 崩溃半行 / 缺 t 判别字段）；未知行型（有 t 但
+    // 词表外）属前向兼容静默跳过，不计入损坏（版本演进只加行型，新版本文件不能锁死旧版重放）
+    expect(all.corruptLines).toBe(3)
+    expect(all.records.map((r) => r.id).sort()).toEqual(['a', 'b']) // 好行照常折叠
+  })
+
+  it('loadAll 无参全量读：records 含已 ok / 已终局项，okIds 与 records 并存', () => {
+    const { fs, store } = newStore()
+    store.persist(recordOf('r-ok'))
+    store.persist(recordOf('r-term'))
+    store.persist(recordOf('r-live'))
+    store.markOk('r-ok')
+    store.ack('r-term')
+    const all = store.loadAll()
+    expect(all.records.map((r) => r.id).sort()).toEqual(['r-live', 'r-ok', 'r-term'])
+    expect(all.okIds).toEqual(['r-ok'])
+    expect(all.corruptLines).toBe(0)
+    expect(all.legacySettledIds).toEqual([])
+  })
+
+  it('跨实例重载：ok 行与 corruptLines 计数随文件恢复（重启语义）', () => {
+    const fs = memFs()
+    const first = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
+    first.persist(recordOf('a'))
+    first.markOk('a')
+    fsAppendRaw(fs, 'broken\n')
+    const second = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
+    const all = second.loadAll()
+    expect(all.okIds).toEqual(['a'])
+    expect(all.corruptLines).toBe(1)
+    expect(all.records.map((r) => r.id)).toEqual(['a'])
+  })
+})
+
+
+
+/** 原始行追加（绕过 store 写侧，构造历史/损坏形态；fs = newStore() 的内存替身）。 */
+function fsAppendRaw(fs: DiskStoreFs, raw: string): void {
+  fs.appendFileSync(FILE, raw)
+}
+
+/** 原始 record 行序列化（好行构造）。 */
+function recordLineRaw(id: string): string {
+  return `${JSON.stringify({ t: 'record', r: recordOf(id) })}\n`
+}

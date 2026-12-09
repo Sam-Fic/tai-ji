@@ -9,7 +9,7 @@
 /**
  * 「用户主动回收」对挂起 sendChecked waiter 的 reject 错误类。
  *
- * 产生点（delivery.ts）：cancel 终结条目（queued/failed 本地终结 + in-flight 收回确认）
+ * 产生点（delivery.ts）：cancel 终结条目（queued/failed 本地终结 + delivering 收回确认）
  * 与 drain 全量回收时的 waiter reject。语义：文本已回草稿（V9/V11），条目已被内核
  * 终结——不是投递失败，消费方（registry dispose 错误分级）据 instanceof 判别后
  * 只记日志、不进用户可见错误范围。
@@ -64,5 +64,32 @@ export class DeliveryAckPersistError extends Error {
     this.name = 'DeliveryAckPersistError'
     this.entryId = entryId
     this.state = state
+  }
+}
+
+/**
+ * 「受理前持久化（store.persist）失败」的分型错误（v13.1 D8/D9 分型锚）：persist 抛
+ * 错 = 承诺未落盘 → 条目已回滚，**无投递承诺产生**。消费方（session-manager-handler
+ * 的 sendChecked catch）据 instanceof 判别后走「拒收 + 债权 disarm」路径（D8）；其余
+ * throw（出站首败等）= 承诺已 persist，走「已受理、暂未能送达、将自动补投」路径
+ * （D9：armed 保留，重放接管）。
+ *
+ * 结构化字段：entryId = 被拒收条目 id。cause 的原文并入 message（回执要给用户可操作
+ * 的原因——「磁盘满」与「权限不足」的恢复动作不同，只报分型等于把原因藏起来）。
+ */
+export class DeliveryPersistFailedError extends Error {
+  readonly entryId: string
+
+  constructor(entryId: string, cause?: unknown) {
+    const causeText =
+      cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : cause === undefined ? '' : String(cause)
+    super(
+      causeText === ''
+        ? `store.persist failed before accept (id=${entryId})`
+        : `store.persist failed before accept (id=${entryId}): ${causeText}`,
+      { cause },
+    )
+    this.name = 'DeliveryPersistFailedError'
+    this.entryId = entryId
   }
 }

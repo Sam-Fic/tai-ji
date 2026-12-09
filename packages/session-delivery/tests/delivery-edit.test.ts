@@ -2,7 +2,7 @@
  * edit 原语全行为（chat-flow-consistency D6：原位替换——id 与排队位置均不变）：
  *
  * - queued 替换：payload 换新、位置不动、释放持有后出站文本 = 新内容（保位语义）
- * - in-flight 替换：registry 收回路径（clear_queue 收回后、requeue 前）的合法窗口
+ * - delivering 替换：registry 收回路径（clear_queue 收回后、requeue 前）的合法窗口
  * - failed 替换：留守行编辑（E7），替换后由调用方 requeue 重投
  * - 拒绝面：终态（delivered/cancelled）、未知 id、queued 且在出站批（受理登记窗口，
  *   文本可能已进底层通道——双投防御）、disposed
@@ -49,15 +49,15 @@ describe('kernel edit 原语（chat-flow-consistency D6）', () => {
     handle.dispose()
   })
 
-  it('in-flight 替换（收回路径窗口）：true 且 payload 换新', () => {
+  it('delivering 替换（收回路径窗口）：true 且 payload 换新', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
     handle.send(textMsg('在途原文'), { id: 'u-1', lane: 'steer' })
-    // 受理即出站（v3 唯一出站形态）→ in-flight
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    // 受理即出站（v3 唯一出站形态）→ delivering
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     expect(handle.edit('u-1', { kind: 'text', content: '在途新文' })).toBe(true)
     expect(handle.entriesFull().active[0]!.payload).toEqual({ kind: 'text', content: '在途新文' })
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     handle.dispose()
   })
 
