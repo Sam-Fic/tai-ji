@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
 import path from 'node:path'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { PiConfigStore } from '../src/infra/pi/pi-config-store.js'
 import { PiSessionStore } from '../src/infra/pi/session-store.js'
 import type { IGitInfoReader } from '../src/services/ports/git-info.js'
@@ -137,7 +139,7 @@ vi.mock('@taiji/shared', async (importOriginal) => ({
 vi.mock('@taiji/shared/paths', () => ({
   getDataDir: () => '/mock/home/.taiji',
   // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
-  getSessionLogsDir: () => mkdtempSync(join(tmpdir(), 'skill-paths-mock-')),
+  getSessionLogsDir: () => mkdtempSync(path.join(tmpdir(), 'skill-paths-mock-')),
 }))
 
 // 本文件只测 direct spawn 形态的 --skill args 构造：宿主注入的 holder socket env 会把

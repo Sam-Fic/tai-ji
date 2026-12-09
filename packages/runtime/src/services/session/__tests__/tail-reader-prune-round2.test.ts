@@ -282,7 +282,7 @@ describe('prune round2 · RV-10 sidecar 上界 drop-oldest 淘汰', () => {
   it('满 512 条后新条目淘汰最旧条目写入：warn 一次 + 返回 evicted + 上界保持', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666610'
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const entry = (index: number) => ({ clientUuid: `u-${String(index).padStart(12, '0')}`, timestamp: index, segments: [{ type: 'text' as const, text: `t${index}` }] })
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) {
@@ -304,7 +304,7 @@ describe('prune round2 · RV-10 sidecar 上界 drop-oldest 淘汰', () => {
     const sid = '66666666-6666-4666-8666-666666666611'
     const tailReaders = new TailReaderRegistry({ resolveFile: () => undefined, send: () => {}, instance: 'round2', isActive: () => true })
     const chatLog = new FileLogService({ tailReaders })
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const entry = (index: number) => ({ clientUuid: `u-${String(index).padStart(12, '0')}`, timestamp: index, segments: [{ type: 'text' as const, text: 'x' }] })
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) await store.writeSegmentsMetadata(sid, entry(index))
     const { handler, replies } = makeHandler({ writeSegmentsMetadata: (s: string, e: unknown) => store.writeSegmentsMetadata(s, e as never) }, chatLog)

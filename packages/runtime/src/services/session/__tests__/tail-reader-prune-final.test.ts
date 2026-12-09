@@ -69,7 +69,7 @@ describe('prune final · RV2-1 segments.json 写路径非常规文件守卫', ()
     mkdirSync(attachments, { recursive: true })
     symlinkSync('/dev/null', join(attachments, 'segments.json'))
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const result = store.writeSegmentsMetadata(SID, { clientUuid: 'u-55555555-5555-4555-8555-555555555555', segments: [{ type: 'text', text: 'x' }], timestamp: 1 })
     return result.then((receipt) => {
       expect(receipt).toEqual({ evicted: 0 })

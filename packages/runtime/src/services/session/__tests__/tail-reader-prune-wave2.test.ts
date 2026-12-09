@@ -613,7 +613,7 @@ describe('prune wave2 · B6-2 显式 history 超阈值解析按窗口收敛 + �
 describe('prune wave2 · B6-3 segments sidecar 写入上界 + 读缓存', () => {
   it('writeSegmentsMetadata 拒绝超限条目（单条 / 累计条数）', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const sid = '66666666-6666-4666-8666-666666666666'
     await store.writeSegmentsMetadata(sid, { clientUuid: 'u-1', timestamp: 1, segments: [{ type: 'text', text: 'ok' }] })
     await expect(store.writeSegmentsMetadata(sid, { clientUuid: 'u-2', timestamp: 2, segments: [{ type: 'text', text: 'y'.repeat(80 * 1024) }] })).rejects.toThrow()
