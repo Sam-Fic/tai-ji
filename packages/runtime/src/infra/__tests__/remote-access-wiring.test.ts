@@ -54,23 +54,23 @@ afterEach(() => {
 })
 
 describe('buildRemoteAccessListenOptions（U0.1 装配矩阵）', () => {
-  it('关态：host/remoteTokenProvider/mobileStaticHandler 全 undefined（与 ConnectionManager 缺省逐字节一致）', () => {
+  it('关态：host undefined；remoteTokenProvider 恒装配（M2：热读文件承载关态语义）', () => {
     const opts = buildRemoteAccessListenOptions(false, undefined)
     expect(opts.host).toBeUndefined()
-    expect(opts.remoteTokenProvider).toBeUndefined()
+    expect(opts.remoteTokenProvider).toBeTypeOf('function')
     expect(opts.mobileStaticHandler).toBeUndefined()
     // 关态也走 resolveMobileStaticRoot（实现内首行短路）——组合根装配形态保真
     expect(mobileStaticMocks.resolveRoot).toHaveBeenCalledWith({ remoteAccess: false, mobileDist: undefined })
     expect(mobileStaticMocks.createHandler).not.toHaveBeenCalled()
   })
 
-  it('关态 + dist 在场：host/token 仍关态，handler 装配跟随 resolveRoot（M2 E14 装配条件 = dist 在场）', () => {
+  it('关态 + dist 在场：host 关态，handler 装配跟随 resolveRoot（M2 E14 装配条件 = dist 在场）', () => {
     mobileStaticMocks.resolveRoot.mockReturnValue('/tmp/mobile-dist')
     const opts = buildRemoteAccessListenOptions(false, '/tmp/mobile-dist')
     expect(opts.host).toBeUndefined()
-    expect(opts.remoteTokenProvider).toBeUndefined()
+    expect(opts.remoteTokenProvider).toBeTypeOf('function')
     // dist 在场即建 handler（M2 E14/E15：关态启动的 runtime 也持手机壳 handler，开关切开
-    // 即时可用，不再依赖重启补装）；host/token 不随 dist 在场而开
+    // 即时可用，不再依赖重启补装）；host 不随 dist 在场而开（remoteTokenProvider 恒装配）
     expect(mobileStaticMocks.createHandler).toHaveBeenCalledWith('/tmp/mobile-dist')
     expect(opts.mobileStaticHandler).toEqual({ mock: true })
   })
