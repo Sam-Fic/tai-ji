@@ -539,6 +539,23 @@ export interface RunAskStepFold { // oe-exempt:20260929:framework:workflow/recor
    * 后到不换绑；首派帧 undefined 不造键。
    */
   memberRecordId?: string;
+  /**
+   * [运行时事实字段] 调用点坐标（agent-started 帧 callSite 载荷的骨架落点——最内层脚本帧，
+   * 1-based 行列）。runtime 投影透传到 shared WorkflowAgentCall.callSite：实例 ↔ 静态
+   * 调用点身份挂接键 + 诊断直指脚本行。首派帧缺省不造键。
+   */
+  callSite?: { line: number; column: number };
+  /**
+   * [运行时事实字段] 派发链（agent-started 帧 dispatchChain 载荷——脚本内全部帧，内 → 外；
+   * helper / 链式 .ask / 内核派发的多级匹配用）。与 callSite 同生同灭；缺省不造键。
+   */
+  dispatchChain?: Array<{ line: number; column: number }>;
+  /**
+   * [运行时事实字段] agent 模板绝对路径（agent-started 帧 agentRef 载荷 = AgentCallOpts.agent，
+   * agent 模板唯一事实源——不从 input 全文解析）。runtime 投影透传到 shared
+   * WorkflowAgentCall.agentRef；纯 prompt 调用无此键，缺省不造键。
+   */
+  agentRef?: string;
 }
 
 /** 单个 phase 的状态机投影行（[D3] pending → running → settled 的 fold 半边）。 */
@@ -733,6 +750,11 @@ function foldAgentStartedEvent(
         ...(existing.memberRecordId === undefined && event.memberRecordId !== undefined
           ? { memberRecordId: event.memberRecordId }
           : {}),
+        // [运行时事实字段] 调用点坐标 / agent 模板路径同为「首个携带值落定，后到不覆盖」——
+        // 重派发是确定性重放，同 callId 的坐标必然相同，无需换绑语义
+        ...(existing.callSite === undefined && event.callSite !== undefined ? { callSite: event.callSite } : {}),
+        ...(existing.dispatchChain === undefined && event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
+        ...(existing.agentRef === undefined && event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
       }
       : {
         taskIndex: event.taskIndex,
@@ -741,6 +763,10 @@ function foldAgentStartedEvent(
         ...(event.phase !== undefined ? { phase: event.phase } : {}),
         // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
         ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+        // [运行时事实字段] 调用点坐标 / agent 模板路径随帧落投影；帧缺省不造键
+        ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
+        ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
+        ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
         startedAt: event.ts,
         lastProgressAt: event.ts,
       },

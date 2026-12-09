@@ -156,6 +156,28 @@ export interface WorkflowAgentCall {
    */
   memberRecordId?: string
   /**
+   * [运行时事实字段] 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；
+   * 列与 acorn CallExpression.callee 起始列 0-based + 1 同基）。为什么需要：运行实例 ↔
+   * 静态调用点的身份挂接键（DAG 节点 id = agent-L<line>-C<col>）+ 诊断直指脚本行——
+   * description 名字是脚本作者起的名，不是身份，不能当匹配键。数据通道：core
+   * agent-started.callSite → fold 骨架行 → 本字段（原值透传，短结构化数据不截断）。
+   * 缺席 = 旧 record / 未捕获到脚本帧 / 纯 prompt 调用环境不支持（不造键）。
+   */
+  callSite?: { line: number; column: number }
+  /**
+   * [运行时事实字段] 派发链：脚本内全部帧，内 → 外（直呼 1 帧；helper / 链式 .ask /
+   * require 内核派发多帧）。为什么需要：最内层帧落在 helper 体内实现点（解析器不登记）
+   * 时，沿链向外逐帧匹配静态节点。与 callSite 同生同灭（首元素即 callSite）；缺席不造键。
+   */
+  dispatchChain?: Array<{ line: number; column: number }>
+  /**
+   * [运行时事实字段] agent 模板绝对路径（agent `.md` 文件；= core AgentCallOpts.agent）。
+   * 为什么需要：它是「agent 模板」的唯一事实源——input 是 canonical JSON 全文（事件流
+   * RPC 2KB 截断、契约禁止 parse 消费），从 input 捞 agent 键等于把事实源藏在展示禁区内。
+   * 缺席 = 未指定 agent 模板的调用（纯 prompt）或旧 record（不造键）。
+   */
+  agentRef?: string
+  /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行，run 详情侧按成员标识逐成员
    * 携带——run 级覆盖意图经 runtime 详情载荷组装分发到各成员条目；缺席 = 该 run 无
    * 用户覆盖。与 SubagentRecord.modelOverride 同构，语义见该字段注释）。
@@ -465,6 +487,16 @@ export interface WorkflowRunAgentStartedEntry extends WorkflowRunEventEntryBase 
   memberRecordId?: string
   /** 入参全文的截断值（record 原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
   input?: string
+  /**
+   * [运行时事实字段] 调用点坐标（core agent-started.callSite 原值透传——最内层脚本帧，
+   * 1-based 行列；语义见 WorkflowAgentCall.callSite）。短结构化数据，不进截断白名单，
+   * 原样可消费；缺席 = 旧格式行 / 未捕获到脚本帧（不造键）。
+   */
+  callSite?: { line: number; column: number }
+  /** [运行时事实字段] 派发链（core agent-started.dispatchChain 原值透传；语义见 WorkflowAgentCall.dispatchChain；缺席不造键）。 */
+  dispatchChain?: Array<{ line: number; column: number }>
+  /** [运行时事实字段] agent 模板绝对路径（core agent-started.agentRef 原值透传；语义见 WorkflowAgentCall.agentRef；缺席不造键）。 */
+  agentRef?: string
 }
 
 /** `agent-retrying` 条目（失败尝试后将退避重试——重试轨迹的原始对账出口）。 */

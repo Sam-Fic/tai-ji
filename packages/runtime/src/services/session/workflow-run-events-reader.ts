@@ -306,7 +306,7 @@ function projectRunCreated(event: Extract<WorkflowRunEvent, { type: 'run-created
   }
 }
 
-/** agent-started 条目：input 大字段截断 + 定位字段透传。 */
+/** agent-started 条目：input 大字段截断 + 定位字段透传（含 callSite / dispatchChain / agentRef 运行时事实字段原值透传）。 */
 function projectAgentStarted(event: Extract<WorkflowRunEvent, { type: 'agent-started' }>): WorkflowRunEventEntry {
   const truncatedFields: WorkflowRunEventTruncatedField[] = []
   const input = truncateTextPayload(event.input, 'input', truncatedFields)
@@ -318,6 +318,10 @@ function projectAgentStarted(event: Extract<WorkflowRunEvent, { type: 'agent-sta
     attempt: event.attempt,
     ...(event.phase !== undefined ? { phase: event.phase } : {}),
     ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    // [运行时事实字段] 调用点坐标 / 派发链 / agent 模板路径：短结构化数据原值透传，不进截断白名单
+    ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
+    ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
+    ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
     ...(input !== undefined ? { input } : {}),
     ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
   }

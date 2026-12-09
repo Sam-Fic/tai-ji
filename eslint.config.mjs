@@ -1209,10 +1209,13 @@ export default [
   },
   // terminal-actions.ts：[D15] 终局编排单一入口 + run 事件投递域（单写者链，
   // dispatchRunTrigger 唯一投递入口）——两段共享 per-run 串行队列与活体态缓存。
+  // [2026-12-10 workflow 运行时事实字段阶段 0] dispatchAgentStarted 落 callSite /
+  // dispatchChain / agentRef：两可选形参 + 三条件展开 + 一行类型导入，有效行 +6（870 → 876），
+  // 按「微超即提额」同型登记（agent-started 事件的唯一写点，无处可拆）。
   {
     files: ['packages/subagent-core/src/orchestration/terminal-actions.ts'],
     rules: {
-      'max-lines': ['warn', { max: 870, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 876, skipBlankLines: true, skipComments: true }],
     },
   },
   // resume-run.ts：[U2] interrupted 态 run 的断点续跑编排（重放式恢复：资格校验 →

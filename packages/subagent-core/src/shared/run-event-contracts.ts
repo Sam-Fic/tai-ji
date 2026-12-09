@@ -184,6 +184,28 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
    * 写侧填充责任在 dispatchAgentStarted（terminal-actions 定义，worker-message-pump 派发链调用）。
    */
   input?: string;
+  /**
+   * 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；列与 acorn
+   * callee 起始列 0-based + 1 同基）。为什么落账：运行实例 ↔ 静态调用点的身份挂接键
+   * （解析器节点 id = agent-L<line>-C<col>）+ 诊断直指脚本行；不从 input 解析、不靠
+   * 名字匹配（description 是脚本作者起的名字，不是身份）。可选 = 未捕获到脚本帧
+   * （worker 环境不支持栈帧捕获）或旧格式行——缺省不造键。
+   */
+  callSite?: { line: number; column: number };
+  /**
+   * 派发链：脚本内全部帧，内 → 外（直呼 1 帧；helper / 链式 .ask / require 内核派发
+   * 多帧；内核自身帧不在链上，脚本里调用内核的那一行是链尾）。为什么落账：最内层帧
+   * 落在 helper 体内实现点（解析器不登记）时，沿链向外逐帧匹配静态节点。与 callSite
+   * 同生同灭（首元素即 callSite）。
+   */
+  dispatchChain?: Array<{ line: number; column: number }>;
+  /**
+   * agent 模板绝对路径（= AgentCallOpts.agent，agent `.md` 文件）。为什么落账：它是
+   * 「agent 模板」的唯一事实源——input 是 canonical JSON 全文（RPC 侧 2KB 截断、契约
+   * 禁止 parse 消费），从 input 捞 agent 键等于把事实源藏在展示禁区内。可选 = 未指定
+   * agent 模板的调用（纯 prompt 调用）或旧格式行——缺省不造键。
+   */
+  agentRef?: string;
 }
 
 /** `agent-retrying`——失败尝试后将退避重试（重试轨迹从脚本内部状态变为 record 事件，重试不再能掩盖事故）。 */

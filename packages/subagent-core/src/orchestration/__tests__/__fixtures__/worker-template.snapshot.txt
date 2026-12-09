@@ -1,4 +1,5 @@
 "use strict";
+Error.stackTraceLimit = 64;
 // Module-scope helpers: accessible to BOTH the IIFE body AND the outer
 // .then()/.catch() handlers (which run outside the IIFE). _workerLogs/
 // _pushWorkerLog/_safePost + the parentPort/workerData handles must all live
@@ -13,6 +14,45 @@ const _workerLogs = [];
 // IF6(#12): known agent() fields — hoisted to module scope, built once per worker
 // (was rebuilt inside agent() on every call; field set is call-invariant).
 const _KNOWN_FIELDS = new Set(["prompt", "description", "schema", "model", "scene", "label", "task", "agent", "phase", "skill", "timeoutMs", "maxTurns", "cwd", "fork", "worktree", "returnMeta", "thinkingLevel", "engine"]);
+const _WORKER_PRE_LINE_COUNT = 373;
+const _WORKER_SCRIPT_LINE_COUNT = 11;
+const _WORKER_SCRIPT_FILE_NAMES = ["[worker eval]","taiji-workflow-script"];
+const _WORKER_SCRIPT_FIRST_LINE_INDENT = 2;
+function scriptLineOf(frameLine, preLineCount) {
+	return frameLine - preLineCount;
+}
+function selectWorkerScriptFrames(sites, fileNames, preLineCount, scriptLineCount, firstLineIndent) {
+	const chain = [];
+	for (const site of sites) {
+		const fileName = site.getFileName();
+		if (fileName === null || fileNames.indexOf(fileName) < 0) continue;
+		const frameLine = site.getLineNumber();
+		const column = site.getColumnNumber();
+		if (frameLine === null || column === null) continue;
+		if (frameLine <= preLineCount || frameLine > preLineCount + scriptLineCount) continue;
+		const line = scriptLineOf(frameLine, preLineCount);
+		chain.push({
+			line,
+			column: line === 1 ? column - firstLineIndent : column
+		});
+	};
+	if (chain.length === 0) return undefined;
+	return {
+		callSite: chain[0],
+		dispatchChain: chain
+	};
+}
+function _captureCallSites() {
+  const err = new Error();
+  const original = Error.prepareStackTrace;
+  Error.prepareStackTrace = function (_error, sites) { return sites; };
+  try {
+    const sites = err.stack;
+    return Array.isArray(sites) ? sites : [];
+  } finally {
+    Error.prepareStackTrace = original;
+  }
+}
 function _pushWorkerLog(level, args) {
   try { _workerLogs.push({ level, message: args.map((a) => typeof a === "string" ? a : JSON.stringify(a)).join(" ") }); } catch (e) { /* swallow */ }
 }
@@ -249,7 +289,11 @@ function _safePost(msg, context) {
     const _effectivePhase = opts.phase || _currentPhase;
     delete opts.phase;
 
-    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase }, "agent-call")) {
+    // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在
+    // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。
+    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT);
+
+    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {
       return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));
     }
     return new Promise((resolve, reject) => {

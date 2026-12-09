@@ -25,7 +25,10 @@
  *
  * 通信协议（AC-4 契约；[D3] 新增 phase 消息）：
  * Worker → Main (postMessage):
- * { type: "agent-call", callId: number, opts: AgentCallOpts }
+ * { type: "agent-call", callId: number, opts: AgentCallOpts, phase?: string,
+ *   callSite?: { line: number; column: number }, dispatchChain?: Array<{ line: number; column: number }> }
+ *   —— callSite / dispatchChain = 脚本内调用帧坐标（1-based，归一到脚本文本；捕获与
+ *   区间判定见下方「脚本帧捕获」节）。无脚本帧时两字段都不造键。
  * { type: "return", result: unknown }
  * { type: "error", runId: string, error: string }
  * { type: "log", phase: string, message: string }
@@ -57,11 +60,105 @@
  * per-call timeout 语义一致。
  */
 
+// ── 脚本帧捕获：callSite / dispatchChain 的供源（运行时事实字段）──────────────
+//
+// 为什么在 worker 里捕获调用栈：实例 ↔ 脚本调用点的身份只有执行现场知道。静态解析器
+// 按名字猜（description / helper 名），helper 体内实现行、链式 .ask、require 进来的
+// 内核里的派发都对解析器不可见；V8 栈帧的 (line, column) 是事实坐标，随 agent-call
+// 消息到达壳侧落 agent-started 帧，成为静态节点与运行实例的共同键。
+//
+// 帧区间判定（selectWorkerScriptFrames）：文件名命中 worker 源码名集合，且帧行号落在
+// 脚本体区间 (preLineCount, preLineCount + scriptLineCount]。只按文件名过滤不够——worker
+// 整段源码（PRE / 脚本 / POST）同在一个 eval 文件名下：
+// - 下界排除 PRE 自身帧（agent() 与捕获 helper）；
+// - 上界排除 POST 顶层帧：脚本首个同步调用时，调用栈在 POST 的 `})()` 调用行收尾
+//   （实测：栈尾帧 = POST 末行），不卡上界就会在链尾混入一条脚本外坐标。
+
+/**
+ * worker eval 源码帧的文件名集合（V8 CallSite.getFileName() 命中其一 = worker 源码帧）。
+ * 首项 = Node 24 worker eval 实测名；次项 = 设计预留的备选名（阶段 0 V0-3 真机复核前未验证：
+ * 可行性探针显示 worker eval 不理会 `//# sourceURL` 注释，帧名恒为首项；若 Electron 内嵌
+ * Node 报告的是第三个名字，本集合不会命中——两字段缺省不造键，按设计走壳显式透传）。
+ * 判定按集合过滤，成员增减只改这一处；worker 侧经 JSON 注入。
+ */
+export const WORKER_SCRIPT_FILE_NAMES: readonly string[] = ["[worker eval]", "taiji-workflow-script"];
+
+/** 纯函数入参的最小帧面（V8 CallSite 的三个位置访问器）——按结构面入参，单测可喂伪帧。 */
+export interface WorkerStackFrameSource {
+  getFileName(): string | null;
+  getLineNumber(): number | null;
+  getColumnNumber(): number | null;
+}
+
+/**
+ * 脚本体首行前缀：buildWorkerScript 以 `"\n" + 本前缀 + 脚本` 拼接，首行因此比脚本文本多出前缀宽度的缩进。
+ * 帧列归一减掉的宽度必须与它同源（手抄数字会随拼接形态漂移）。
+ */
+const WORKER_SCRIPT_FIRST_LINE_PREFIX = "  ";
+
+/**
+ * worker 帧行号 → 脚本行号（1-based；脚本体首行 = preLineCount + 1）。
+ *
+ * 纯函数、零闭包依赖：与 selectWorkerScriptFrames 一起经 `Function.prototype.toString`
+ * 原文注入 worker 源码（下方 PRE），宿主侧单测直调——同一份源码，禁止在模板字符串里
+ * 手抄第二份；因此函数体只能引用自身形参。
+ */
+export function scriptLineOf(frameLine: number, preLineCount: number): number {
+  return frameLine - preLineCount;
+}
+
+/**
+ * V8 栈帧 → 脚本体坐标（callSite / dispatchChain 供源）。经 toString 注入 worker，约束同上。
+ *
+ * 坐标归一到脚本文本：行 = scriptLineOf(帧行号)；脚本首行列减 firstLineIndent（= 拼接
+ * 给首行注入的 WORKER_SCRIPT_FIRST_LINE_PREFIX 宽度，V8 列号含这段缩进，不减会让首行
+ * 调用点与 acorn 列（callee 起始列 0-based + 1）错位）。其余行原值。
+ *
+ * 返回 undefined = 无脚本体帧（调用方不造键）；否则 callSite = 最内层脚本帧，
+ * dispatchChain = 全部脚本帧（内 → 外，首元素即 callSite）。非脚本帧（require 进来的
+ * 内核帧、node 内部帧）不在链上，脚本里调用内核的那一行作为链尾脚本帧保留。
+ */
+export function selectWorkerScriptFrames(
+  sites: readonly WorkerStackFrameSource[],
+  fileNames: readonly string[],
+  preLineCount: number,
+  scriptLineCount: number,
+  firstLineIndent: number,
+): { callSite: { line: number; column: number }; dispatchChain: Array<{ line: number; column: number }> } | undefined {
+  const chain: Array<{ line: number; column: number }> = [];
+  for (const site of sites) {
+    const fileName = site.getFileName();
+    if (fileName === null || fileNames.indexOf(fileName) < 0) continue;
+    const frameLine = site.getLineNumber();
+    const column = site.getColumnNumber();
+    if (frameLine === null || column === null) continue;
+    if (frameLine <= preLineCount || frameLine > preLineCount + scriptLineCount) continue;
+    const line = scriptLineOf(frameLine, preLineCount);
+    chain.push({ line, column: line === 1 ? column - firstLineIndent : column });
+  }
+  if (chain.length === 0) return undefined;
+  return { callSite: chain[0], dispatchChain: chain };
+}
+
+/** 文本行数（按 "\n" 计——与 V8 对 eval 源码的行计数同口径；脚本含 \r 等其他行终止符时两侧行号一起漂移，不在本处补偿）。 */
+function countLines(text: string): number {
+  return text.split("\n").length;
+}
+
+/** 脚本文本行数（dispatchChain 上界判定用；口径见 countLines）。 */
+export function workerScriptLineCount(userScript: string): number {
+  return countLines(userScript);
+}
+
+/** PRE 占位符（buildWorkerScript 替换为派生行数；替换值恒单行数字，不改变 PRE 行数）。 */
+const PRE_LINE_COUNT_PLACEHOLDER = "__WORKER_PRE_LINE_COUNT__";
+const SCRIPT_LINE_COUNT_PLACEHOLDER = "__WORKER_SCRIPT_LINE_COUNT__";
+
 // ── Build worker source ─────────────────────────────────────
 
 /**
  * Template constant segments（模块级 hoisting，IF5/TC8）——
- * 常量段在模块加载时构造一次，buildWorkerScript 每次调用只做三段 concat，
+ * 常量段在模块加载时构造一次，buildWorkerScript 每次调用只做两次占位符替换 + 三段 concat，
  * 消除每次 run 的 330+ 元素数组重建 + join 分配（#11 低优先形态）。
  *
  * 输出与 hoisting 前逐字节一致（join("\n") 拼装语义精确保留），由
@@ -69,9 +166,16 @@
  * （fixture 由改造前实现生成）。
  */
 
-/** PRE 段：use strict … User workflow script 注释行（不含 userScript）。 */
+/** PRE 段：use strict … User workflow script 注释行（不含 userScript）。
+ *
+ * 两处非字面量内容：① 「脚本帧捕获」节的 scriptLineOf / selectWorkerScriptFrames 经
+ * toString 原文注入（单源）；② _WORKER_PRE_LINE_COUNT / _WORKER_SCRIPT_LINE_COUNT 是
+ * 占位符，buildWorkerScript 按派生行数替换（占位行恒单行，PRE 行数替换前后同值）。 */
 const WORKER_TEMPLATE_PRE = [
   '"use strict";',
+  // 脚本帧捕获需要更深的栈：V8 默认 10 帧，PRE 自身 2 帧 + agent 1 帧 + 脚本帧 + require
+  // 内核帧 + node 内部帧即可能截掉链尾的脚本调用行；64 给 helper 链 / 内核派发留足余量。
+  'Error.stackTraceLimit = 64;',
   '// Module-scope helpers: accessible to BOTH the IIFE body AND the outer',
   '// .then()/.catch() handlers (which run outside the IIFE). _workerLogs/',
   '// _pushWorkerLog/_safePost + the parentPort/workerData handles must all live',
@@ -86,6 +190,32 @@ const WORKER_TEMPLATE_PRE = [
   '// IF6(#12): known agent() fields — hoisted to module scope, built once per worker',
   '// (was rebuilt inside agent() on every call; field set is call-invariant).',
   'const _KNOWN_FIELDS = new Set(["prompt", "description", "schema", "model", "scene", "label", "task", "agent", "phase", "skill", "timeoutMs", "maxTurns", "cwd", "fork", "worktree", "returnMeta", "thinkingLevel", "engine"]);',
+  // ── 脚本帧捕获：callSite / dispatchChain 供源（判定与归一规则见模块头「脚本帧捕获」节）──
+  // worker 整段源码（PRE/脚本/POST）同在一个 eval 文件名下：脚本体 = 帧行号落在
+  // (PRE 行数, PRE 行数 + 脚本行数]——下界排除 PRE 自身帧（agent()/捕获 helper），
+  // 上界排除 POST 顶层帧（脚本首个同步调用的栈尾 = POST 的 `})()` 调用行）。
+  // 两个行数由 buildWorkerScript 按 PRE 文本行数 / 脚本文本行数派生后替换占位符——
+  // 禁手抄：PRE 增删行即漂移（宿主侧 WORKER_PRE_LINE_OFFSET 同源派生，快照锁定）。
+  'const _WORKER_PRE_LINE_COUNT = __WORKER_PRE_LINE_COUNT__;',
+  'const _WORKER_SCRIPT_LINE_COUNT = __WORKER_SCRIPT_LINE_COUNT__;',
+  'const _WORKER_SCRIPT_FILE_NAMES = ' + JSON.stringify(WORKER_SCRIPT_FILE_NAMES) + ';',
+  'const _WORKER_SCRIPT_FIRST_LINE_INDENT = ' + WORKER_SCRIPT_FIRST_LINE_PREFIX.length + ';',
+  scriptLineOf.toString(),
+  selectWorkerScriptFrames.toString(),
+  // Error.prepareStackTrace 是进程级 V8 钩子：临时改为回传原始 CallSite 数组（err.stack
+  // 惰性格式化，首次访问经它求值），取完在 finally 恢复原值——不改写脚本 / 其他库对
+  // stack 的默认格式化。捕获失败不兜底：帧坐标是事实字段，环境不支持必须显式失败。
+  'function _captureCallSites() {',
+  '  const err = new Error();',
+  '  const original = Error.prepareStackTrace;',
+  '  Error.prepareStackTrace = function (_error, sites) { return sites; };',
+  '  try {',
+  '    const sites = err.stack;',
+  '    return Array.isArray(sites) ? sites : [];',
+  '  } finally {',
+  '    Error.prepareStackTrace = original;',
+  '  }',
+  '}',
   'function _pushWorkerLog(level, args) {',
   '  try { _workerLogs.push({ level, message: args.map((a) => typeof a === "string" ? a : JSON.stringify(a)).join(" ") }); } catch (e) { /* swallow */ }',
   '}',
@@ -332,7 +462,11 @@ const WORKER_TEMPLATE_PRE = [
   '    const _effectivePhase = opts.phase || _currentPhase;\n' +
       '    delete opts.phase;\n' +
       '\n' +
-      '    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase }, "agent-call")) {',
+      '    // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在\n' +
+      '    // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。\n' +
+      '    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT);\n' +
+      '\n' +
+      '    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {',
   '      return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));',
   '    }',
   '    return new Promise((resolve, reject) => {',
@@ -446,13 +580,24 @@ const WORKER_TEMPLATE_POST = [
 ].join("\n");
 
 /**
+ * 脚本体首行的 worker 帧行号偏移 = PRE 文本行数。
+ *
+ * 由 PRE 文本派生，禁手抄：PRE 增删行即漂移。宿主侧消费方（单测 / 诊断对拍）用它把
+ * worker 原始帧行号归一到脚本行；worker 侧同值经占位符注入（替换值单行，行数不变）。
+ */
+export const WORKER_PRE_LINE_OFFSET: number = countLines(WORKER_TEMPLATE_PRE);
+
+/**
  * Build the complete worker source text by wrapping the user's workflow script
  * with infrastructure code and injected global functions.
  *
- * AC-4：脚本格式不变（用户资产）。逐字保留旧 buildWorkerScript 的拼接逻辑——
- * 三段 concat 的换行语义 = 原单数组 join("\n")（userScript 段带 2 空格缩进，
- * 段后一个空行接 auto-invoke 段），byte-identical 快照锚定。
+ * AC-4：脚本格式不变（用户资产）。拼接逻辑逐字保留——三段 concat 的换行语义 =
+ * 原单数组 join("\n")（userScript 段带 2 空格缩进，段后一个空行接 auto-invoke 段），
+ * byte-identical 快照锚定。占位符替换只改 PRE 内两个数字字面量。
  */
 export function buildWorkerScript(userScript: string): string {
-  return WORKER_TEMPLATE_PRE + "\n  " + userScript + "\n\n" + WORKER_TEMPLATE_POST;
+  const pre = WORKER_TEMPLATE_PRE
+    .replace(PRE_LINE_COUNT_PLACEHOLDER, String(WORKER_PRE_LINE_OFFSET))
+    .replace(SCRIPT_LINE_COUNT_PLACEHOLDER, String(workerScriptLineCount(userScript)));
+  return pre + "\n" + WORKER_SCRIPT_FIRST_LINE_PREFIX + userScript + "\n\n" + WORKER_TEMPLATE_POST;
 }

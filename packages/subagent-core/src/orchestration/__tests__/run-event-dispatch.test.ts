@@ -222,6 +222,64 @@ describe("agent-started phase 承载（W1 D6 分组供源）", () => {
   });
 });
 
+// ── 1.6 agent-started 运行时事实字段（callSite / dispatchChain / agentRef，阶段 0）────
+
+describe("agent-started 运行时事实字段承载（调用点坐标 + agent 模板路径）", () => {
+  function agentStartedFrame(events: readonly WorkflowRunEvent[]): Extract<WorkflowRunEvent, { type: "agent-started" }> {
+    const frame = events.find((e): e is Extract<WorkflowRunEvent, { type: "agent-started" }> => e.type === "agent-started");
+    if (frame === undefined) throw new Error("agent-started frame missing");
+    return frame;
+  }
+
+  it("dispatchAgentStarted 透传 callSite / dispatchChain，agentRef 取自 opts.agent", async () => {
+    const run = makeRun("wf-callsite-1");
+    await dispatchRunCreated(run);
+    dispatchAgentStarted(
+      run,
+      0,
+      "reviewer",
+      "Dev-w0(W1)",
+      undefined,
+      { prompt: "p", agent: "/agents/reviewer.md" },
+      { line: 12, column: 9 },
+      [{ line: 12, column: 9 }, { line: 40, column: 3 }],
+    );
+    await dispatchRunTrigger(run, { type: "cancel-requested", reason: "test-drain" });
+
+    const frame = agentStartedFrame(await scanRunEvents(journalDir, run.runId));
+    expect(frame.phase).toBe("Dev-w0(W1)");
+    expect(frame.callSite).toEqual({ line: 12, column: 9 });
+    expect(frame.dispatchChain).toEqual([{ line: 12, column: 9 }, { line: 40, column: 3 }]);
+    expect(frame.agentRef).toBe("/agents/reviewer.md");
+  });
+
+  it("三字段缺省不造键（无脚本帧 + 纯 prompt 调用）——载荷紧凑，旧读侧零兼容成本", async () => {
+    const run = makeRun("wf-callsite-2");
+    await dispatchRunCreated(run);
+    dispatchAgentStarted(run, 0, "reviewer", undefined, undefined, { prompt: "p" });
+    await dispatchRunTrigger(run, { type: "cancel-requested", reason: "test-drain" });
+
+    const frame = agentStartedFrame(await scanRunEvents(journalDir, run.runId));
+    expect(frame.input).toBeDefined(); // opts 仍照常落 input（既有通道不变）
+    for (const key of ["callSite", "dispatchChain", "agentRef"] as const) {
+      expect(key in frame).toBe(false);
+    }
+  });
+
+  it("V0-2：agentRef 与 input（record 原文）解析出的 agent 键逐帧相等——agentRef 不另起数据源，= opts.agent", async () => {
+    const run = makeRun("wf-callsite-3");
+    await dispatchRunCreated(run);
+    dispatchAgentStarted(run, 0, "fixer", undefined, undefined, { prompt: "p", agent: "/agents/fixer.md" });
+    await dispatchRunTrigger(run, { type: "cancel-requested", reason: "test-drain" });
+
+    const frame = agentStartedFrame(await scanRunEvents(journalDir, run.runId));
+    // 测试内读 record 原文（scan 走 journal 原行，非 RPC 截断值）
+    const input = JSON.parse(frame.input!) as { agent?: unknown };
+    expect(input.agent).toBe(frame.agentRef);
+    expect(frame.agentRef).toBe("/agents/fixer.md");
+  });
+});
+
 
 describe("终态写读三形态（验收 b：journal 侧）", () => {
   it("成功 = completed", async () => {

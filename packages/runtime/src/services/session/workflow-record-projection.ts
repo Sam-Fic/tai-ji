@@ -106,6 +106,11 @@ function projectAskStepToAgentCall(ask: RunAskStepFold): WorkflowAgentCall {
     // [D6 绑定透传] 续写复用行的绑定 record id（fold 骨架行透传）——workflow-step-merge
     // 供复用行反查被复用 record 填 sessionId；首派行缺席不造键
     ...(ask.memberRecordId !== undefined ? { memberRecordId: ask.memberRecordId } : {}),
+    // [运行时事实字段] 调用点坐标 / 派发链 / agent 模板路径：fold 骨架行透传（键缺席语义——
+    // 旧 journal 帧与首派缺省不造键）
+    ...(ask.callSite !== undefined ? { callSite: ask.callSite } : {}),
+    ...(ask.dispatchChain !== undefined ? { dispatchChain: ask.dispatchChain } : {}),
+    ...(ask.agentRef !== undefined ? { agentRef: ask.agentRef } : {}),
     startedAt: toIso(ask.startedAt),
     ...(ask.settled !== undefined ? { completedAt: toIso(ask.settled.ts) } : {}),
     ...(ask.settled?.durationMs !== undefined ? { durationMs: ask.settled.durationMs } : {}),

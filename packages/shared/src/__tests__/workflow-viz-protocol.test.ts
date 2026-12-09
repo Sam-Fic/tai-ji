@@ -277,6 +277,42 @@ describe('fold 透出字段（U2 纯加法）与既有契约不回退', () => {
     expect(legacy.lastRetry).toBeUndefined()
   })
 
+  it('运行时事实字段（阶段 0）：callSite / dispatchChain / agentRef 在 WorkflowAgentCall 与 agent-started 条目上同形可选（类型签名锚 + 缺省不造键）', () => {
+    // 形态与 core agent-started 帧 1:1（成员复用 memberRecordId 同款跨包镜像——shared 不依赖 core）
+    expectTypeOf<WorkflowAgentCall['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
+    expectTypeOf<WorkflowAgentCall['dispatchChain']>().toEqualTypeOf<Array<{ line: number; column: number }> | undefined>()
+    expectTypeOf<WorkflowAgentCall['agentRef']>().toEqualTypeOf<string | undefined>()
+    expectTypeOf<WorkflowRunAgentStartedEntry['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
+    expectTypeOf<WorkflowRunAgentStartedEntry['dispatchChain']>().toEqualTypeOf<
+      Array<{ line: number; column: number }> | undefined
+    >()
+    expectTypeOf<WorkflowRunAgentStartedEntry['agentRef']>().toEqualTypeOf<string | undefined>()
+
+    const call: WorkflowAgentCall = {
+      id: 0,
+      agent: 'reviewer-security',
+      status: 'running',
+      callSite: { line: 9, column: 17 },
+      dispatchChain: [{ line: 9, column: 17 }],
+      agentRef: '/agents/reviewer-security.md',
+    }
+    expect(call.callSite).toEqual({ line: 9, column: 17 })
+    expect(call.dispatchChain).toHaveLength(1)
+    expect(call.agentRef).toBe('/agents/reviewer-security.md')
+    // 缺省不造键（旧 record / 无脚本帧 / 纯 prompt 调用）
+    const legacy: WorkflowAgentCall = { id: 1, agent: 'dev-W1', status: 'done' }
+    expect('callSite' in legacy).toBe(false)
+    expect('dispatchChain' in legacy).toBe(false)
+    expect('agentRef' in legacy).toBe(false)
+  })
+
+  it('运行时事实字段不进大字段截断白名单（短结构化数据原值可消费；白名单仍为五全文载荷字段）', () => {
+    const whitelist: readonly string[] = WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS
+    for (const field of ['callSite', 'dispatchChain', 'agentRef'] as const) {
+      expect(whitelist).not.toContain(field)
+    }
+  })
+
   it('WorkflowRunRecord.phases / argsSummary 可选字段形态（phases = last-wins 单行快照语义）', () => {
     const phaseFold: WorkflowRunPhaseFoldEntry = { phase: 'review', startedAt: 1700000000500, settledAt: 1700000009000 }
     const unsettledFold: WorkflowRunPhaseFoldEntry = { phase: 'fix', startedAt: 1700000010000 }
