@@ -33,6 +33,17 @@
  *   UDS-B1 旧 delivery-outbox/ 启动 rename；旧目录一版兼容读（旧记录可读）；新写入只
  *           落 delivery-records/（含新旧目录并存时的兼容读形态）
  *   UDS-B2 旧 {"t":"ack"} 行读为终局且带 legacy 标记；新写只写 {"t":"settled",...}
+ *   UDS-R1 message_manage pending 层撤回：排队承诺 revoke → api §2 回执 + 投递记录
+ *           终局 + 耐久 discard 行 + 会话记录从未出现该文本（重放/放行双触不复活）
+ *   UDS-R2 message_manage pending 层编辑耐久：未落会话记录时 edit → 磁盘记录同 id
+ *           覆盖（rev 生效）；重启（新 registry 同磁盘文件）回放出**新** payload，id 不变
+ *   UDS-R3 message_manage landed 层撤回（真 RevokeOrchestrator + pi 树内存仿真）：
+ *           api §2 回执同形（原文 raw 含标记）；leaf 移到目标父节点；目标及其后
+ *           离开活跃链；文件仍完整
+ *   UDS-R4 能力不足显式声明：无导航命令通道（getCommands 无 __taiji_nav__）→
+ *           {unsupported:"tree-navigation"}；零 nav 信令、零“追加忽略句”假装成功
+ *   UDS-R5 rewind 前置：目标在跑（occupancy dispatching）→ {revoked:false,
+ *           error:"busy"}；零 nav 信令零树操作（不杀在途执行）
  *
  * 运行：env -u TAIJI_PI_HOLDER_SOCKET pnpm --filter @taiji/runtime exec tsx src/__tests__/probes/p-uds-delivery.mjs UDS-T4
  * 退出码：0 = 该项 PASS；1 = 该项 FAIL 或编号未知
@@ -50,13 +61,15 @@ const WORK_ROOT = mkdtempSync(join(tmpdir(), 'uds-probe-work-'))
 let MOD = null
 async function load() {
   if (MOD) return MOD
-  const [regMod, claimsMod, sdMod, epMod, interpreterMod, coreMod] = await Promise.all([
+  const [regMod, claimsMod, sdMod, epMod, interpreterMod, coreMod, roMod, msMod] = await Promise.all([
     import('../../services/session/session-delivery-registry.js'),
     import('../../services/session/notify-claims.js'),
     import('@zhushanwen/session-delivery'),
     import('@zhushanwen/extension-protocol'),
     import('../../services/session/event-interpreter.js'),
     import('@zhushanwen/subagent-core'),
+    import('../../services/session/revoke-orchestrator.js'),
+    import('../../services/session/message-manage-service.js'),
   ])
   MOD = {
     createSessionDeliveryRegistry: regMod.createSessionDeliveryRegistry,
@@ -74,6 +87,9 @@ async function load() {
     assertStatusProjection: coreMod.assertStatusProjection,
     getFullText: coreMod.getFullText,
     rebuildResult: coreMod.rebuildResult,
+    // 波 6（E 档）：真撤回编排 + message_manage 统一编排入口
+    RevokeOrchestrator: roMod.RevokeOrchestrator,
+    createMessageManageService: msMod.createMessageManageService,
   }
   return MOD
 }
@@ -991,6 +1007,332 @@ async function udsD5() {
   console.log(`  UDS-D5 轮次=${rounds.length}，settled result 长度=${settledResult.length}，逐字相等`)
 }
 
+// ── [v13.1 E档 波6] R 组：message_manage 撤回/编辑（pending 层 + landed 层）──────
+
+/**
+ * pi 树内存替身（R 组 landed 链用）：entries 树（id/parentId 链）+ leafId + 两个内部
+ * 命令语义仿真——`/__taiji_nav__ <entryId>` = navigateTree（leaf 移到目标父节点，文件
+ * 不动）；普通 prompt = user 落会话记录（可注入 promptError 模拟出站首败）。
+ * getCommands 可配：缺省含 __taiji_nav__（host-internals 在场）；[] = 能力不足形态。
+ */
+function makeTreeClient(seedEntries, opts = {}) {
+  const entries = [...seedEntries]
+  let leafId = opts.leafId ?? (entries.at(-1)?.id ?? null)
+  const navCommands = opts.navCommands ?? [{ name: '__taiji_nav__', source: 'extension' }]
+  const navCalls = []
+  const deliveryPromptCalls = []
+  let promptError = opts.promptError
+  let seq = entries.length
+  const client = {
+    prompt: async (text) => {
+      if (typeof text === 'string' && text.startsWith('/__taiji_nav__ ')) {
+        navCalls.push(text)
+        const targetId = text.slice('/__taiji_nav__ '.length).trim().split(/\s+/)[0]
+        const target = entries.find((e) => e.id === targetId)
+        if (target) leafId = target.parentId // navigateTree 语义：leaf 移到目标父节点（文件不动）
+        return {}
+      }
+      if (promptError) throw promptError
+      deliveryPromptCalls.push(text)
+      seq += 1
+      const id = `t${seq.toString(16).padStart(8, '0')}`
+      entries.push({ id, parentId: leafId, type: 'message', message: { role: 'user', content: text } })
+      leafId = id
+      return {}
+    },
+    getEntries: async () => ({ data: { entries, leafId } }),
+    getCommands: async () => navCommands,
+    get_state: async () => ({ data: { isStreaming: false } }),
+    clearQueue: async () => ({ steering: [], followUp: [] }),
+    onEvent: () => () => {},
+    setPromptError: (err) => {
+      promptError = err
+    },
+  }
+  return {
+    client,
+    entries,
+    leafIdOf: () => leafId,
+    navCalls,
+    deliveryPromptCalls,
+    appendUser: (text) => {
+      seq += 1
+      const id = `t${seq.toString(16).padStart(8, '0')}`
+      entries.push({ id, parentId: leafId, type: 'message', message: { role: 'user', content: text } })
+      leafId = id
+      return id
+    },
+    activeChainIds: () => {
+      const ids = new Set()
+      let cur = leafId
+      while (cur !== null && !ids.has(cur)) {
+        const entry = entries.find((e) => e.id === cur)
+        if (!entry) break
+        ids.add(cur)
+        cur = entry.parentId
+      }
+      return ids
+    },
+  }
+}
+
+/**
+ * R 组装汇：真 registry + 真磁盘投递记录 + 真 RevokeOrchestrator + 真
+ * MessageManageService + pi 树内存替身（判据只读对外可观察结果：回执 / 磁盘 JSONL /
+ * 树活跃链 / transcript 条目，不 mock 内部实现当判据；pi 与树导航为内存替身，
+ * 真机 nav 链路在 uds-delivery-e2e 真机行覆盖）。
+ */
+function makeManageHarness(opts = {}) {
+  const store = opts.store ?? makeStore(opts.tag)
+  const tree = makeTreeClient(
+    opts.seedEntries ?? [{ id: 'root0000', parentId: null, type: 'message', message: { role: 'user', content: 'R 组种子' } }],
+    { navCommands: opts.navCommands, promptError: opts.promptError },
+  )
+  const view = makeView({ occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false } })
+  const settledCbs = []
+  const registry = MOD.createSessionDeliveryRegistry(
+    {
+      getSession: (sid) => (sid === view.id ? view : undefined),
+      ensureActive: async () => tree.client,
+      subscribeAgentSettled: (cb) => {
+        settledCbs.push(cb)
+        return () => {}
+      },
+      recordWorkspace: () => {},
+      getMessageBus: () => ({ publish: () => {} }),
+      createDeliveryStore: () => store,
+    },
+    { inject: async (_client, text) => ({ text, notices: [] }) },
+  )
+  const invalidated = []
+  // sendSystemCommand 仿真（与 MessageDispatcher.sendSystemCommand 同契约：命令探测
+  // fail-closed → extension-missing；prompt 传输失败 → error；成功 → sent）
+  const sendSystemCommand = async (_sessionId, commandLine, requireCommand) => {
+    if (requireCommand !== undefined) {
+      const commands = await tree.client.getCommands()
+      if (!commands.some((c) => c.name === requireCommand)) return { kind: 'extension-missing' }
+    }
+    try {
+      await tree.client.prompt(commandLine)
+    } catch (e) {
+      return { kind: 'error', message: String(e) }
+    }
+    return { kind: 'sent' }
+  }
+  const orchestrator = new MOD.RevokeOrchestrator({
+    getSession: (sid) => (sid === view.id ? view : undefined),
+    ensureActive: async () => tree.client,
+    hasRunningWorkflow: async () => false,
+    invalidateDerivedState: (sid) => invalidated.push(sid),
+    notifyEntryInvalidation: () => {},
+    registry: () => registry,
+    sendSystemCommand,
+  })
+  const manage = MOD.createMessageManageService({
+    registry: () => registry,
+    revokeMessage: (sid, targetId) => orchestrator.revokeMessage(sid, targetId),
+    editAndResend: async () => {
+      throw new Error('R 组探针不驱动 landed edit（真机链归 e2e）')
+    },
+  })
+  const attach = async (sid = view.id) => {
+    await registry.reconcile(sid, 'pi-restored')
+    await flush()
+  }
+  // 落定边沿仿真（真机 = agent_settled 事件：occupancy 回 idle + settled 多播）
+  const settle = (sid = view.id) => {
+    MOD.applySessionOccupancyTransition(view, null, 'idle')
+    for (const cb of [...settledCbs]) cb(sid)
+  }
+  return { store, tree, view, registry, orchestrator, manage, invalidated, attach, settle }
+}
+
+/** 读投递记录磁盘文件行（R 组耐久断言用；不经 store 实例，直接看 JSONL）。 */
+function readStoreLinesRaw(sessionTag) {
+  const file = recordsFile(sessionTag)
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .map((l) => JSON.parse(l))
+}
+
+/** UDS-R1：pending 层撤回——回执 + 投递记录终局 + 耐久 discard + 会话记录零出现。 */
+async function udsR1() {
+  const tag = 'r1'
+  const store = makeStore(tag)
+  const ID = uid(0x1a)
+  const TEXT = 'R1 待撤回的排队正文'
+  const h = makeManageHarness({ store })
+  const handle = h.registry.getOrCreateDelivery('s1')
+  await h.attach() // 附着（locateEntry 经 rt.client 读会话记录）
+
+  // 前提：压缩持有 → 排队（未落会话记录）
+  MOD.applySessionOccupancyTransition(h.view, null, 'compacting-start')
+  const heldSend = handle
+    .sendChecked({ payload: { kind: 'text', content: TEXT }, meta: {} }, { id: ID, receiptAnchor: 'marker' })
+    .catch(() => {}) // 撤销后 waiter 拒收（回收语义）——探针不消费
+  await flush()
+  assertEqual(h.tree.deliveryPromptCalls.length, 0, '排队前提：未出站')
+  const locate = await h.registry.locateEntry('s1', { deliveryId: ID })
+  assertEqual(locate?.layer, 'pending', `定位 = pending（实际 ${JSON.stringify(locate)}）`)
+
+  const reply = await h.manage.manageMessage('s1', { action: 'revoke', deliveryId: ID })
+  assertEqual(reply, { action: 'revoked', layer: 'pending', revoked: true, content: TEXT }, 'api §2 pending revoke 回执')
+
+  assert(store.hasTerminal(ID), '投递记录有终局行（内核撤销终局）')
+  const lines = readStoreLinesRaw(tag)
+  assert(
+    lines.some((l) => l.t === 'discard' && l.id === ID),
+    `耐久撤销意图（discard 行在盘）：${JSON.stringify(lines.map((l) => l.t))}`,
+  )
+  assertEqual(store.loadAll().records.length, 0, '折叠层移除（重放不复活）')
+  assertEqual(h.registry.entries('s1').active.length, 0, '内核条目离场')
+
+  // 会话记录中从未出现该文本：放行 + 重放双触不发
+  MOD.applySessionOccupancyTransition(h.view, null, 'compacting-end')
+  h.registry.notifyHoldRelease('s1')
+  await flush()
+  await h.registry.replayDeliveries('s1')
+  await flush()
+  await heldSend
+  assertEqual(h.tree.deliveryPromptCalls.length, 0, '已撤销消息不复活（放行/重放双触零投递）')
+  const transcriptJson = JSON.stringify(h.tree.entries)
+  assert(!transcriptJson.includes(TEXT), '会话记录从未出现该文本')
+}
+
+/** UDS-R2：pending 层编辑耐久——同 id 覆盖（rev 生效）；重启回放出新 payload。 */
+async function udsR2() {
+  const tag = 'r2'
+  const ID = uid(0x2a)
+  const OLD = 'R2 重启前旧正文'
+  const NEW = 'R2 重启后新正文'
+
+  // ① 受理后崩前态：磁盘承诺在盘（未终局）、会话记录无该文本（轻量形态直接落盘，
+  // 同 UDS-D1a fixture；内核路径 rev 累加由单测覆盖）。先附着再落盘——附着触发点的
+  // 重放不得看见 OLD 记录（否则旧文本先被补投）。
+  const store1 = makeStore(tag)
+  const h1 = makeManageHarness({ store: store1 })
+  h1.registry.getOrCreateDelivery('s1')
+  await h1.attach()
+  store1.persist(textRecord(ID, OLD))
+  const reply = await h1.manage.manageMessage('s1', { action: 'edit', deliveryId: ID, content: NEW })
+  assertEqual(reply, { action: 'edited', layer: 'pending', rev: 1 }, 'api §2 pending edit 回执（rev 生效）')
+
+  const record = store1.loadAll().records.find((r) => r.id === ID)
+  assert(record !== undefined, '编辑后记录仍在册（未终局）')
+  assertEqual(record.id, ID, 'id 不变（同 id 覆盖）')
+  assert(
+    record.payload.content.includes(NEW) && !record.payload.content.includes(OLD),
+    `磁盘记录 = 新 payload（实际 ${JSON.stringify(record.payload.content.slice(0, 40))}）`,
+  )
+  assertEqual(record.meta?.rev, 1, 'rev 代数递增（耐久）')
+  assert(!record.hasTerminal, '无终局行')
+
+  // ② kill -9 重启形态：新 registry + 同一磁盘文件的新 store 实例 + attach → 重放
+  const store2 = makeStore(tag)
+  const h2 = makeManageHarness({ store: store2 })
+  h2.registry.getOrCreateDelivery('s1')
+  await h2.attach()
+  assertEqual(h2.tree.deliveryPromptCalls.length, 1, '重启回放补投恰一次')
+  assert(
+    h2.tree.deliveryPromptCalls[0].includes(NEW),
+    `回放 = 新 payload（实际头部 ${String(h2.tree.deliveryPromptCalls[0]).slice(0, 40)}）`,
+  )
+  assert(!h2.tree.deliveryPromptCalls[0].includes(OLD), '回放不是旧文本')
+  const transcriptJson = JSON.stringify(h2.tree.entries)
+  assert(!transcriptJson.includes(OLD), '旧文本从未进会话记录')
+  const revived = store2.loadAll().records.filter((r) => r.id === ID)
+  assertEqual(revived.length, 1, '投递记录同 id 单调（未新增承诺行）')
+}
+
+/** UDS-R3：landed 层撤回（真编排 + pi 树仿真）——回执同形 + 树回退三断言。 */
+async function udsR3() {
+  const store = makeStore('r3')
+  const ID = uid(0x3a)
+  const TEXT = 'R3 已落会话记录的正文'
+  const h = makeManageHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+  h.registry.submit('s1', { content: TEXT, clientUuid: ID })
+  await flush()
+  h.settle() // 落定边沿（occupancy 回 idle）
+  await flush()
+  assertEqual(h.tree.deliveryPromptCalls.length, 1, '前提：已落会话记录')
+  const target = h.tree.entries[h.tree.entries.length - 1]
+  const child = h.tree.appendUser('R3 目标之后的条目') // 目标后有离开者
+  const beforeChain = h.tree.activeChainIds()
+  assert(beforeChain.has(target.id) && beforeChain.has(child), '前提：目标在活跃链')
+
+  const locate = await h.registry.locateEntry('s1', { deliveryId: ID })
+  assertEqual(locate?.layer, 'landed', `定位 = landed（实际 ${JSON.stringify(locate?.layer)}）`)
+
+  const reply = await h.manage.manageMessage('s1', { action: 'revoke', deliveryId: ID })
+  assertEqual(
+    reply,
+    { action: 'revoked', layer: 'landed', revoked: true, content: `${TEXT}\n${markerOf(ID)}` },
+    'api §2 landed 回执（与 revokeMessage 同形，原文 raw 含标记）',
+  )
+
+  // 树回退三断言：leaf 移到目标父节点；目标及其后离开活跃链；文件仍完整
+  assertEqual(h.tree.leafIdOf(), target.parentId, 'leaf 移到目标的父节点')
+  const chain = h.tree.activeChainIds()
+  assert(!chain.has(target.id), '目标离开活跃链')
+  assert(!chain.has(child), '目标之后条目离开活跃链')
+  assert(
+    h.tree.entries.some((e) => e.id === target.id) && h.tree.entries.some((e) => e.id === child),
+    '文件仍完整（被撤条目仍在文件）',
+  )
+  assertEqual(h.tree.navCalls.length, 1, 'nav 信令恰一次')
+  assert(h.invalidated.includes('s1'), '派生态失效已触发')
+}
+
+/** UDS-R4：能力不足显式声明——无导航通道 → unsupported，不假装成功。 */
+async function udsR4() {
+  const store = makeStore('r4')
+  const ID = uid(0x4a)
+  const TEXT = 'R4 子代理已落会话记录的正文'
+  const h = makeManageHarness({ store, navCommands: [] }) // 无 __taiji_nav__（无导航通道形态）
+  h.registry.getOrCreateDelivery('s1')
+  h.registry.submit('s1', { content: TEXT, clientUuid: ID })
+  await flush()
+  h.settle() // 落定边沿
+  await flush()
+  assertEqual(h.tree.deliveryPromptCalls.length, 1, '前提：已落会话记录')
+  const entriesBefore = h.tree.entries.length
+
+  const reply = await h.manage.manageMessage('s1', { action: 'revoke', deliveryId: ID })
+  assertEqual(reply, { unsupported: 'tree-navigation' }, '能力声明制回执')
+
+  assertEqual(h.tree.navCalls.length, 0, '零 nav 信令（未假装已撤）')
+  assertEqual(h.tree.entries.length, entriesBefore, '零“追加忽略句”（会话记录零新条目）')
+  assertEqual(h.tree.deliveryPromptCalls.length, 1, '零追加投递')
+}
+
+/** UDS-R5：rewind 前置——目标在跑 → busy；零树操作（不杀在途执行）。 */
+async function udsR5() {
+  const store = makeStore('r5')
+  const ID = uid(0x5a)
+  const TEXT = 'R5 在跑目标的已落正文'
+  const h = makeManageHarness({ store })
+  h.registry.getOrCreateDelivery('s1')
+  h.registry.submit('s1', { content: TEXT, clientUuid: ID })
+  await flush()
+  h.settle() // 落定边沿（回到 idle 后再置位在跑）
+  await flush()
+  assertEqual(h.tree.deliveryPromptCalls.length, 1, '前提：已落会话记录')
+
+  MOD.applySessionOccupancyTransition(h.view, null, 'dispatching') // 目标在跑
+  const entriesBefore = h.tree.entries.length
+  const linesBefore = readStoreLinesRaw('r5')
+
+  const reply = await h.manage.manageMessage('s1', { action: 'revoke', deliveryId: ID })
+  assertEqual(reply, { revoked: false, error: 'busy' }, 'api §2 busy 回执')
+
+  assertEqual(h.tree.navCalls.length, 0, '零树操作（不杀在途执行）')
+  assertEqual(h.tree.entries.length, entriesBefore, '会话记录零改动')
+  assertEqual(readStoreLinesRaw('r5').length, linesBefore.length, '投递记录零改动')
+}
+
 const CASES = {
   'UDS-T4': udsT4,
   'UDS-T6': udsT6,
@@ -1008,6 +1350,11 @@ const CASES = {
   'UDS-D5': udsD5,
   'UDS-B1': udsB1,
   'UDS-B2': udsB2,
+  'UDS-R1': udsR1,
+  'UDS-R2': udsR2,
+  'UDS-R3': udsR3,
+  'UDS-R4': udsR4,
+  'UDS-R5': udsR5,
 }
 
 async function main() {

@@ -7418,7 +7418,7 @@
     },
     {
       "id": "E2E-UDS-01",
-      "summary": "投递语义统一波 1 真机层（T1 正常投递 record/transcript/ok 三面对账、T2 受理后 kill -9 重启补投恰好一次、T3 已落记录后 kill -9 不补投 + ok、T5 未挂载跳过、T7 补投不打断在途执行、D7 子进程 env 截断与身份键核实）——真 pi + faux LLM + 真投递记录磁盘行",
+      "summary": "投递语义统一真机层（T1 正常投递 record/transcript/ok 三面对账、T2 受理后 kill -9 重启补投恰好一次、T3 已落记录后 kill -9 不补投 + ok、T5 未挂载跳过、T7 补投不打断在途执行、D7 子进程 env 截断与身份键核实；波 3：D1a-D1d close 四行分流；波 6：R1-R5 message_manage 撤回/编辑两层——pending 层回执与耐久（R1 撤回终局+discard、R2 同 id 覆盖重启回放新 payload）、landed 层真编排（R3 树回退 leaf 移目标父节点、R4 无导航通道 unsupported 显式声明、R5 在跑 busy 不杀执行））——真 pi + faux LLM + 真投递记录磁盘行",
       "scope": [
         "packages/runtime/src/services/session/session-delivery-registry.ts",
         "packages/runtime/src/services/session/notify-claims.ts",
@@ -7451,7 +7451,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime test -- src/__tests__/equivalence/uds-delivery-e2e'.test.ts'",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 RecordStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等），spec=真 pi 进程（T1/T2/T3/T5/T7/D7）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
+      "note": "R2 触发条件（可判定）：改投递内核（packages/session-delivery/src）、runtime 投递适配层（session-delivery-registry / notify-claims 注入锚 / session-manager-handler 受理回执 / 组合根 onDispatchAccepted 接线）、或 subagent-core record 状态投影/结果重建（record-status-projection / record-events / execution-record）任一时重跑。轻量探针 p-uds-delivery.mjs 与本 spec 同 rule：探针=进程内真内核 + 真磁盘行（T4/T6/T8/T9/T10/T11/D3/D4/D6/D8/D9/D10 + B1/B2 目录改名与行型兼容 + D2 真 RecordStore 写点逐点核对 status 投影/不一致报红 + D5 多轮执行后 rebuildResult 与父会话 settled entry result 逐字相等 + 波 6 R1-R5：R1/R2 pending 层真 registry 真磁盘行驱动、R3/R4/R5 真 RevokeOrchestrator + pi 树内存仿真），spec=真 pi 进程（T1/T2/T3/T5/T7/D7/D1a-D1d/R1-R5，R3 用 host-internals 扩展提供 __taiji_nav__ 真导航、R4 用无扩展裸 pi 验证能力声明制）。serial=true：spawn 真实 pi 进程（faux LLM，凭证无关、零 token），按 e2e 执行准则空载串行；门控 = TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts）+ faux 层 FAUX_PI_READY（只判 pi binary）。design 波 1 trunk 验收（unified-delivery-semantics，验收基准 docs/acceptance.md T1-T3/T5/T7/D7）。"
     },
     {
       "id": "E2E-UDS-02",

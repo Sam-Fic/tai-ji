@@ -253,6 +253,63 @@ export interface DeliveryEditInput {
 /** [v13.1 D1] close 忙时拒绝提示（与 subagent-core CLOSE_BUSY_HINT 同字面——api §2）。 */
 const CLOSE_BUSY_HINT = 'wait for execution to settle, or force:true'
 
+/**
+ * [v13.1 E档] message_manage 定位键（api §4 locateEntry）：三个 id 空间的入口键，解析
+ * 顺序 entryId → deliveryId → content（design §6 E 档「解析顺序」表；由哪个 id 命中
+ * 决定 layer）。content 只作 pending 层判定键（fact-check UR1 已关闭：内容匹配不复存
+ * 在于送达裁决，此处仅限排队承诺的模糊定位）。
+ */
+export interface DeliveryLocateKey {
+  /** 会话记录条目 id（pi jsonl entry.id，直接定位 landed 层）。 */
+  entryId?: string
+  /** 投递承诺 id（deliveryId；landed 判据 = transcript details.deliveryId / 裸标记精确匹配，F41）。 */
+  deliveryId?: string
+  /** 正文模糊键（仅 pending：投递记录 payload.content 子串匹配）。 */
+  content?: string
+}
+
+/**
+ * [v13.1 E档] locateEntry 结果。landed = 会话记录命中（entryId = transcript 条目 id，
+ * content = 条目原文 raw，role = message 条目的角色——custom_message 条目无 role）；
+ * pending = 投递记录命中且无终局行（deliveryId = 承诺 id，content = 承诺全文，含
+ * 出站裸标记——与磁盘记录同源）。null = 三键均未命中（或无运行时会话记录不可达——
+ * 判层不可达时拒绝猜测，调用方按 no-target 处理）。
+ */
+export type DeliveryLocateOutcome =
+  | { layer: 'landed'; entryId: string; content: string; role?: string }
+  | { layer: 'pending'; deliveryId: string; content: string }
+
+/**
+ * [v13.1 E档] 会话记录读取失败（locateEntry 的 fail-visible 分型）：判层依赖「会话记录
+ * 里有没有」，读失败时落 pending 会误撤已落定消息、落 null 会谎报 no-target——显式抛出
+ * 由调用方映射 nav-failed（可重试）。
+ */
+export class DeliveryTranscriptReadError extends Error {
+  constructor(
+    public readonly sessionId: string,
+    cause: unknown,
+  ) {
+    super(`transcript read failed for locate (sid=${sessionId}): ${cause instanceof Error ? cause.message : String(cause)}`)
+    this.name = 'DeliveryTranscriptReadError'
+  }
+}
+
+/** [v13.1 E档] pending 层撤销结果（revokeQueued；content = 剥出站裸标记的承诺原文）。 */
+export interface QueuedRevokeOutcome {
+  revoked: boolean
+  content?: string
+}
+
+/**
+ * [v13.1 E档] pending 层编辑结果（editQueued）：rev = 编辑后承诺代数（磁盘记录 meta.rev，
+ * 缺省 0 起算，每次编辑 +1——api §2 回执 `rev` 字段源）。
+ */
+export interface QueuedEditOutcome {
+  edited: boolean
+  rev?: number
+  reason?: string
+}
+
 /** [v13.1 D1] 目标关闭回执（closeTarget；语义见接口注释）。 */
 export interface CloseTargetResult {
   closed: boolean
@@ -362,6 +419,29 @@ export interface SessionDeliveryRegistry {
    * 归档后重放按 `isSessionArchived` 跳过该 target 并上报未结清数。
    */
   closeTarget(sessionId: string, opts?: { force?: boolean }): Promise<CloseTargetResult>
+  /**
+   * [v13.1 E档] message_manage 定位（api §4 locateEntry）：解析顺序 entryId →
+   * deliveryId → content；landed 判据 = 会话记录（entryId 直查 / deliveryId 按
+   * details.deliveryId + 裸标记双形精确匹配——F41 两通道裁决键，同重放口径）；pending
+   * 判据 = 投递记录命中且无终局行。会话记录读取失败抛 DeliveryTranscriptReadError
+   * （判层依赖会话记录，读失败不猜测）；无运行时（client 缺席）= 会话记录不可达，
+   * 返回 null 不判层。
+   */
+  locateEntry(sessionId: string, key: DeliveryLocateKey): Promise<DeliveryLocateOutcome | null>
+  /**
+   * [v13.1 E档] pending 层撤销（排队中投递承诺收回）：内核 cancel（含 delivering 两段
+   * 式收回）成功后补写磁盘 discard 行（耐久撤销意图——重启后重放不再复活该承诺，消除
+   * 「取消终局行与新承诺行磁盘同形」的重启复活窗）；内核条目缺席（重启形态：记录在盘、
+   * 内核未重建）退磁盘层 discard。content 返回剥出站裸标记的承诺原文。
+   */
+  revokeQueued(sessionId: string, deliveryId: string): Promise<QueuedRevokeOutcome>
+  /**
+   * [v13.1 E档] pending 层编辑（design §6 E 档硬约束 2）：保留原 deliveryId、同 id
+   * 重新受理耐久（磁盘记录同 id 后者覆盖 + meta.rev 递增）——重启回放出新 payload
+   * 而非旧文本（既有 delivery.edit 只改内核条目不动磁盘记录的缺陷在本入口与 edit 编排
+   * 内一并修复）。内核条目缺席时退磁盘层同 id 覆盖。
+   */
+  editQueued(sessionId: string, deliveryId: string, content: string): Promise<QueuedEditOutcome>
   /**
    * pi 断连事件输入（v13.1 D10：断连未知 → 回排队 + 上报「未知」，不标失败）：
    * pi 进程退出/断连时由 onSessionExit 链调用（removeSessionEntry 与 MessageBus 清理之前，
@@ -2446,13 +2526,337 @@ export function createSessionDeliveryRegistry(
     }
   }
 
+  /** close 的 abort 等待者（进程死亡边沿收敛；事件驱动，无定时器）。 */
+  const closeDisconnectHandlers = new Set<(sessionId: string) => void>()
+
   /** 在途执行判定（runtime 权威 occupancy 派生，C-data-19）：turn ∈ {dispatching, generating}。 */
   function hasInFlightExecution(sessionId: string): boolean {
     return isGeneratingTurn(viewOf(sessionId)?.occupancy?.turn)
   }
 
-  /** close 的 abort 等待者（进程死亡边沿收敛；事件驱动，无定时器）。 */
-  const closeDisconnectHandlers = new Set<(sessionId: string) => void>()
+  // ── [v13.1 E档] message_manage 定位与 pending 层操作（api §4 / design §6 E 档）───────
+
+  /** transcript 全量条目读取（locateEntry 专用；读失败返回 null 由调用方分型抛错）。 */
+  async function readTranscriptEntries(sessionId: string, rt: SessionRuntime): Promise<unknown[] | null> {
+    const client = rt.client
+    if (!client) return null
+    try {
+      const msg = (await client.getEntries()) as { data?: { entries?: unknown } }
+      const entries = msg.data?.entries
+      return Array.isArray(entries) ? entries : null
+    } catch (e) {
+      warn('transcript entries read failed (locate), sid=', sessionId, e)
+      return null
+    }
+  }
+
+  /** transcript 条目的消息形态收窄（entryId 直查 / role 判定共用；非 message 条目只出 id）。 */
+  function entryMessageOf(entry: unknown): { id: string; role?: string; text: string } | undefined {
+    const e = entry as { id?: unknown; type?: unknown; message?: { role?: unknown; content?: unknown } }
+    if (typeof e?.id !== 'string' || e.id === '') return undefined
+    if (e.type !== 'message' || typeof e.message !== 'object' || e.message === null) {
+      return { id: e.id, text: '' }
+    }
+    return {
+      id: e.id,
+      role: typeof e.message.role === 'string' ? e.message.role : undefined,
+      text: piContentText(e.message.content),
+    }
+  }
+
+  /**
+   * transcript 条目扫描形态（landed 命中扫描用）：message 条目带 role + 文本；
+   * custom_message 条目带 customType + details + content（跨会话通道 landed 命中源）。
+   */
+  function entryScanForm(entry: unknown): {
+    id: string
+    role?: string
+    text: string
+    customType?: unknown
+    details?: unknown
+  } | undefined {
+    const e = entry as {
+      id?: unknown
+      type?: unknown
+      customType?: unknown
+      details?: unknown
+      content?: unknown
+      message?: { role?: unknown; content?: unknown }
+    }
+    if (typeof e?.id !== 'string' || e.id === '') return undefined
+    if (e.type === 'custom_message') {
+      return {
+        id: e.id,
+        text: typeof e.content === 'string' ? e.content : '',
+        customType: e.customType,
+        details: e.details,
+      }
+    }
+    const msg = entryMessageOf(entry)
+    return msg === undefined ? undefined : { id: msg.id, role: msg.role, text: msg.text }
+  }
+
+  /**
+   * pending 层判定：投递记录命中且无终局行（settled/ack/ok 都不算 pending——早 ack 与
+   * 已证实形态不可再当排队承诺操作）；discard 行已由 store 折叠移出 records。
+   */
+  function queuedRecordOf(
+    store: DeliveryStore,
+    all: ReturnType<DeliveryStore['loadAll']>,
+    id: string,
+  ): DeliveryStoreRecord | undefined {
+    const record = all.records.find((r) => r.id === id)
+    if (!record) return undefined
+    if (store.hasTerminal(id) || all.okIds.includes(id)) return undefined
+    return record
+  }
+
+  /** runtime 对应 sessionId（warn 留痕用；SessionRuntime 无 id 字段，倒查注册表）。 */
+  function sessionIdOfRuntime(rt: SessionRuntime): string {
+    for (const [sid, candidate] of runtimes) if (candidate === rt) return sid
+    return '(detached)'
+  }
+
+  /** 磁盘层 pending 撤销（重启形态：内核条目缺席、记录在盘）：写 discard 行（耐久撤
+   * 销意图），返回剥标记原文。discarded=false = 记录不在册或已有终局（非 pending）。 */
+  function discardQueuedRecord(rt: SessionRuntime, id: string): { discarded: boolean; content?: string } {
+    const store = rt.store
+    if (!store) return { discarded: false }
+    try {
+      const all = store.loadAll()
+      const record = queuedRecordOf(store, all, id)
+      if (!record) return { discarded: false }
+      store.discard(id)
+      return { discarded: true, content: stripDeliveryMarkerTail(payloadText(record.payload), id) }
+    } catch (e) {
+      warn('revokeQueued: disk-level discard failed, sid=', sessionIdOfRuntime(rt), id, e)
+      return { discarded: false }
+    }
+  }
+
+  /** 编辑后的磁盘记录 payload 重建（出站标记形态与原记录保持一致——unmarked 记录不注
+   * 标，普通记录按原身份重新尾附；非 text 载荷只换 content 保形）。 */
+  function editedRecordPayload(record: DeliveryStoreRecord, id: string, content: string): DeliveryPayload {
+    if (record.payload.kind !== 'text') return { ...record.payload, content }
+    return { kind: 'text', content: record.unmarked === true ? content : withDeliveryMarker(content, id) }
+  }
+
+  /** 磁盘记录当前承诺代数（meta.rev；缺省 0——editQueued/回执 rev 的读回源）。 */
+  function queuedRecordRevOf(rt: SessionRuntime, id: string): number | undefined {
+    const store = rt.store
+    if (!store) return undefined
+    try {
+      const record = store.loadAll().records.find((r) => r.id === id)
+      return record && typeof record.meta?.rev === 'number' ? record.meta.rev : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 磁盘层同 id 覆盖（E 档硬约束 2 的耐久化写点）：同 id 新 record 行后者覆盖（store
+   * 折叠语义）+ meta.rev 递增。已终局 / 已证实记录拒绝覆盖（非 pending，防已送达承诺
+   * 被改写后重放复活）。返回新代数；null = 不可覆盖（记录缺席 / 非排队形态 / 写盘失败）。
+   */
+  function overwriteQueuedRecord(rt: SessionRuntime, id: string, content: string): number | null {
+    const store = rt.store
+    if (!store) return null
+    try {
+      const all = store.loadAll()
+      const record = queuedRecordOf(store, all, id)
+      if (!record) return null
+      const prevRev = typeof record.meta?.rev === 'number' ? record.meta.rev : 0
+      store.persist({
+        ...record,
+        payload: editedRecordPayload(record, id, content),
+        recordedAt: Date.now(),
+        meta: { ...record.meta, rev: prevRev + 1 },
+      })
+      return prevRev + 1
+    } catch (e) {
+      warn('editQueued: disk-level overwrite failed, sid=', sessionIdOfRuntime(rt), id, e)
+      return null
+    }
+  }
+
+  /**
+   * 编辑耐久化（E 档硬约束 2）：内核条目替换成功后把磁盘记录同 id 覆盖（新 payload +
+   * rev 递增）——否则重启回放旧文本（design §6 已核实的既有缺陷）。非排队形态（已
+   * 终局 / 已证实 / 记录缺席）静默跳过（pending 之外的形态没有可耐久化的承诺）；写盘
+   * 失败不阻断编辑（内核已换新，warn 留痕重启重放风险）。
+   */
+  function persistEditRecord(rt: SessionRuntime, id: string, content: string): void {
+    const store = rt.store
+    if (!store) return
+    try {
+      const all = store.loadAll()
+      const record = queuedRecordOf(store, all, id)
+      if (!record) return
+      const prevRev = typeof record.meta?.rev === 'number' ? record.meta.rev : 0
+      store.persist({
+        ...record,
+        payload: editedRecordPayload(record, id, content),
+        recordedAt: Date.now(),
+        meta: { ...record.meta, rev: prevRev + 1 },
+      })
+    } catch (e) {
+      warn('edit: durable record overwrite failed (restart replay risk), sid=', sessionIdOfRuntime(rt), id, e)
+    }
+  }
+
+  /** 出站裸标记尾附剥离（pending 撤销回执原文；标记不存在时原文返回）。 */
+  function stripDeliveryMarkerTail(text: string, id: string): string {
+    const lit = markerLiteral(bareMarkerId(id))
+    if (!text.endsWith(lit)) return text
+    return text.slice(0, text.length - lit.length).trimEnd()
+  }
+
+  async function locateEntryOf(sessionId: string, key: DeliveryLocateKey): Promise<DeliveryLocateOutcome | null> {
+    const rt = runtimes.get(sessionId)
+    // 无运行时 = 会话记录不可达（client 缺席）：判层依赖「会话记录里有没有」，不可达
+    // 时拒绝猜测（返回 null，调用方按 no-target 处理），防把已落定消息误判为 pending。
+    if (!rt) return null
+    const entries = await readTranscriptEntries(sessionId, rt)
+    if (entries === null) throw new DeliveryTranscriptReadError(sessionId, 'get_entries unavailable')
+
+    // 解析顺序 ①：entryId 直查（全形态条目；命中即 landed——已被前序撤回带走的条目仍在
+    // 文件中，幂等/复活性裁决归 landed 编排的 ④ 判定，不在定位层预判）。
+    if (key.entryId !== undefined) {
+      for (const entry of entries) {
+        const msg = entryMessageOf(entry)
+        if (msg !== undefined && msg.id === key.entryId) {
+          return {
+            layer: 'landed',
+            entryId: msg.id,
+            content: msg.text,
+            ...(msg.role !== undefined ? { role: msg.role } : {}),
+          }
+        }
+      }
+    }
+
+    // 解析顺序 ②：deliveryId——landed 判据 = transcript 精确匹配（custom_message 的
+    // details.deliveryId + user entry 裸标记尾锚，与重放裁决同键，F41 两通道）；miss
+    // 落投递记录 pending 判定。
+    if (key.deliveryId !== undefined) {
+      const needle = markerLiteral(bareMarkerId(key.deliveryId))
+      for (const entry of entries) {
+        const form = entryScanForm(entry)
+        if (form === undefined) continue
+        if (form.customType !== undefined) {
+          if (form.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE && customDeliveryIdOf(form.details) === key.deliveryId) {
+            return { layer: 'landed', entryId: form.id, content: form.text }
+          }
+          continue
+        }
+        if (form.role === 'user' && form.text !== '' && form.text.endsWith(needle)) {
+          return { layer: 'landed', entryId: form.id, content: form.text, role: form.role }
+        }
+      }
+      const store = rt.store
+      if (store) {
+        const record = queuedRecordOf(store, store.loadAll(), key.deliveryId)
+        if (record) return { layer: 'pending', deliveryId: record.id, content: payloadText(record.payload) }
+      }
+    }
+
+    // 解析顺序 ③：content 模糊键（仅 pending——UR1 已关闭：内容匹配不进送达/落定判定）；
+    // 多条命中取最早记录（recordedAt 序，确定性锚）。
+    if (key.content !== undefined && key.content !== '') {
+      const store = rt.store
+      if (store) {
+        const all = store.loadAll()
+        const needle = key.content
+        const hit = [...all.records]
+          .sort((a, b) => a.recordedAt - b.recordedAt)
+          .find((r) => payloadText(r.payload).includes(needle) && queuedRecordOf(store, all, r.id) !== undefined)
+        if (hit) return { layer: 'pending', deliveryId: hit.id, content: payloadText(hit.payload) }
+      }
+    }
+    return null
+  }
+
+  /**
+   * 单条撤销内核主体（原 registry.cancel 内联体提函数——revokeQueued 与 delivery.cancel
+   * RPC 共用同一管道，行为逐字节不变）。
+   */
+  async function cancelEntryOf(sessionId: string, clientUuid: string): Promise<DeliveryCancelOutcome> {
+    const rt = runtimes.get(sessionId)
+    if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
+    // 先 peek 快照（handle.cancel 的 onChange 剪枝会在终态时出表——引用先持）
+    const segmentsSnapshot = peekSegments(rt, clientUuid)
+    if (rt.pendingRevoke.has(clientUuid)) {
+      // 撤销待收回条目的再次撤销（dmg-r1-2）：不透传 kernel.cancel——内核对
+      // cancelRequested 条目的再次调用是短路终态（无收回无 transcript 校验，pi 槽位
+      // 文本随后被消费即成「假撤销成功」）。归宿单一化：重复完整「clear_queue 收回 +
+      // transcript 校验」流程，撤销意图由 pendingRevoke 持有直至兑现。
+      return await revokeInFlight(sessionId, rt, clientUuid, segmentsSnapshot)
+    }
+    const first = cancelKernelEntry(rt, clientUuid)
+    if (first.kind === 'persist-failed') return cancelPersistFailedOutcome()
+    if (first.kind === 'cancelled') {
+      rt.pendingRevoke.delete(clientUuid) // 终态兜底清集（正常路径已由流程点清除）
+      // 撤销即出册（R2-A2）：判定锚随条目终结清除，防同文本后续条目被反查到死记录
+      rt.submitted.delete(bareMarkerId(clientUuid))
+      return { cancelled: true, content: payloadText(first.entry.payload), ...(segmentsSnapshot !== undefined ? { segments: segmentsSnapshot } : {}) }
+    }
+    if (first.kind === 'not-found') return { cancelled: false, reason: 'not found' }
+    if (first.kind === 'already-final') {
+      if (first.tombstone.state === 'cancelled') {
+        // 他径已兑现为 cancelled（Q1 窄缝：RPC 到达与首次 handle.cancel 之间被对账
+        // 器/断连兑现）：查移交表命中即按撤销成功应答（消费移交全文）
+        const redeemed = redeemRevokeOutcome(rt, clientUuid, segmentsSnapshot)
+        if (redeemed) return redeemed
+      }
+      return { cancelled: false, reason: `already ${first.tombstone.state}` }
+    }
+    // 投递中（在 pi 槽位）：登记撤销待收回（意图 SSOT）后复用对账回收-重投路径——
+    // clear_queue 全收 → 目标条目回草稿，其余条目保持相对序自动重投（D3 / §3.1 场景 D）
+    rt.pendingRevoke.add(clientUuid)
+    return await revokeInFlight(sessionId, rt, clientUuid, segmentsSnapshot)
+  }
+
+  async function revokeQueuedOf(sessionId: string, deliveryId: string): Promise<QueuedRevokeOutcome> {
+    const rt = runtimes.get(sessionId)
+    if (!rt) return { revoked: false }
+    const outcome = await cancelEntryOf(sessionId, deliveryId)
+    if (outcome.cancelled) {
+      // 耐久撤销意图：内核终局行（settled）与早 ack 形态磁盘同形，重启后重放无法区分
+      // ——补写 discard 行使折叠层永久移除该承诺（重放不再复活已撤销消息）。
+      if (rt.store) {
+        try {
+          rt.store.discard(deliveryId)
+        } catch (e) {
+          warn('revokeQueued: durable discard failed (restart replay may re-deliver), sid=', sessionId, deliveryId, e)
+        }
+      }
+      return { revoked: true, content: stripDeliveryMarkerTail(outcome.content ?? '', deliveryId) }
+    }
+    if (outcome.reason === 'not found') {
+      // 重启形态：磁盘记录在场、内核条目缺席 → 磁盘层撤销
+      const disk = discardQueuedRecord(rt, deliveryId)
+      if (disk.discarded) return { revoked: true, content: disk.content }
+    }
+    // already delivered / persist-failed 等其余原因：不谎报撤销（调用方重定位落 landed 层）
+    return { revoked: false }
+  }
+
+  async function editQueuedOf(sessionId: string, deliveryId: string, content: string): Promise<QueuedEditOutcome> {
+    const rt = runtimes.get(sessionId)
+    if (!rt) return { edited: false, reason: 'no-runtime' }
+    const outcome = await editEntry(sessionId, rt, deliveryId, { content })
+    if (outcome.edited) {
+      // 耐久覆盖已由 edit 编排内 persistEditRecord 落盘（同 id 后者覆盖）；此处读回代数
+      const rev = queuedRecordRevOf(rt, deliveryId)
+      return { edited: true, ...(rev !== undefined ? { rev } : {}) }
+    }
+    if (outcome.reason === 'not-found') {
+      // 重启形态：磁盘记录在场、内核条目缺席 → 磁盘层同 id 覆盖
+      const rev = overwriteQueuedRecord(rt, deliveryId, content)
+      if (rev !== null) return { edited: true, rev }
+    }
+    return { edited: false, reason: outcome.reason }
+  }
 
   /**
    * 一次执行收敛边沿等待（事件驱动，无定时器）：settled（正常停轮）或 pi 断连（进程
@@ -2590,39 +2994,7 @@ export function createSessionDeliveryRegistry(
       return { clientUuid: id, state: entryStateOf(rt, id) ?? 'queued', lane, ...(unmarked ? { isCommand: true } : {}) }
     },
     async cancel(sessionId, clientUuid) {
-      const rt = runtimes.get(sessionId)
-      if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
-      // 先 peek 快照（handle.cancel 的 onChange 剪枝会在终态时出表——引用先持）
-      const segmentsSnapshot = peekSegments(rt, clientUuid)
-      if (rt.pendingRevoke.has(clientUuid)) {
-        // 撤销待收回条目的再次撤销（dmg-r1-2）：不透传 kernel.cancel——内核对
-        // cancelRequested 条目的再次调用是短路终态（无收回无 transcript 校验，pi 槽位
-        // 文本随后被消费即成「假撤销成功」）。归宿单一化：重复完整「clear_queue 收回 +
-        // transcript 校验」流程，撤销意图由 pendingRevoke 持有直至兑现。
-        return await revokeInFlight(sessionId, rt, clientUuid, segmentsSnapshot)
-      }
-      const first = cancelKernelEntry(rt, clientUuid)
-      if (first.kind === 'persist-failed') return cancelPersistFailedOutcome()
-      if (first.kind === 'cancelled') {
-        rt.pendingRevoke.delete(clientUuid) // 终态兜底清集（正常路径已由流程点清除）
-        // 撤销即出册（R2-A2）：判定锚随条目终结清除，防同文本后续条目被反查到死记录
-        rt.submitted.delete(bareMarkerId(clientUuid))
-        return { cancelled: true, content: payloadText(first.entry.payload), ...(segmentsSnapshot !== undefined ? { segments: segmentsSnapshot } : {}) }
-      }
-      if (first.kind === 'not-found') return { cancelled: false, reason: 'not found' }
-      if (first.kind === 'already-final') {
-        if (first.tombstone.state === 'cancelled') {
-          // 他径已兑现为 cancelled（Q1 窄缝：RPC 到达与首次 handle.cancel 之间被对账
-          // 器/断连兑现）：查移交表命中即按撤销成功应答（消费移交全文）
-          const redeemed = redeemRevokeOutcome(rt, clientUuid, segmentsSnapshot)
-          if (redeemed) return redeemed
-        }
-        return { cancelled: false, reason: `already ${first.tombstone.state}` }
-      }
-      // 投递中（在 pi 槽位）：登记撤销待收回（意图 SSOT）后复用对账回收-重投路径——
-      // clear_queue 全收 → 目标条目回草稿，其余条目保持相对序自动重投（D3 / §3.1 场景 D）
-      rt.pendingRevoke.add(clientUuid)
-      return await revokeInFlight(sessionId, rt, clientUuid, segmentsSnapshot)
+      return cancelEntryOf(sessionId, clientUuid)
     },
     peek(sessionId, clientUuid) {
       // 只读取回（chat-flow-consistency D6）：活跃条目全文 + segments 快照，条目本身不动。
@@ -2738,6 +3110,15 @@ export function createSessionDeliveryRegistry(
     },
     closeTarget(sessionId, opts) {
       return closeTargetOf(sessionId, opts)
+    },
+    locateEntry(sessionId, key) {
+      return locateEntryOf(sessionId, key)
+    },
+    revokeQueued(sessionId, deliveryId) {
+      return revokeQueuedOf(sessionId, deliveryId)
+    },
+    editQueued(sessionId, deliveryId, content) {
+      return editQueuedOf(sessionId, deliveryId, content)
     },
     onPiDisconnected(sessionId) {
       // [v13.1 D1] close 的 abort 等待在进程死亡边沿收敛（无 settled 可等）。
@@ -3058,6 +3439,8 @@ export function createSessionDeliveryRegistry(
     if (rt.handle.edit(clientUuid, payload)) {
       recordEditSubmission(rt, clientUuid, payload)
       updateEditSegments(rt, clientUuid, input.segments)
+      // [v13.1 E档硬约束2] 编辑耐久化：磁盘记录同 id 覆盖（否则重启回放旧文本）
+      persistEditRecord(rt, clientUuid, input.content)
       // D10 交叠：断连回排队的条目（queued + heldForVerdict）等的 transcript 裁决针对**旧正文**；
       // 用户改口后旧正文的送达事实与新正文无关——不解除持有会让编辑后的出站被
       // skipSuppressedOrRevoked 静默吞掉（用户改了内容却永远送不出去）。
@@ -3114,6 +3497,8 @@ export function createSessionDeliveryRegistry(
       if (rt.handle.edit(clientUuid, payload)) {
         recordEditSubmission(rt, clientUuid, payload)
         updateEditSegments(rt, clientUuid, input.segments)
+        // [v13.1 E档硬约束2] 编辑耐久化：磁盘记录同 id 覆盖（否则重启回放旧文本）
+        persistEditRecord(rt, clientUuid, input.content)
       } else {
         warn('edit: kernel rejected replacement after reclaim, sid=', sessionId, clientUuid)
       }
