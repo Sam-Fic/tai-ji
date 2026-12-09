@@ -320,10 +320,21 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
  * 就是全套 node 工具链所在；另补 pnpm 官方默认安装位。
  * 追加（不前置）到现有 PATH 尾部——调用方显式配置的工具链恒优先，自举只兜底缺漏。
  */
+/**
+ * 宿主专属通道变量（gate 子进程必剥）。TAIJI_PI_HOLDER_SOCKET 是 taiji 桌面宿主注入的
+ * pi holder 通道标记：单测的 holderMode() 判定读到它会走宿主路径，造成 29+ 条既有单测
+ * 假红（2026-12-08 dev-merge-gates 连续三轮 gates 假红的根因——workflow agent 继承宿主
+ * env，而手工会话一直靠 env -u 绕行）。gate 是仓库内封闭执行体，剥离后行为与无宿主
+ * 环境一致；新增宿主注入变量时同表补充。
+ */
+const HOST_ONLY_ENV_KEYS = ['TAIJI_PI_HOLDER_SOCKET']
+
 export function buildGateEnv(baseEnv = process.env) {
   const existing = splitPath(baseEnv.PATH)
   const extra = candidateToolBinDirs(baseEnv).filter((dir) => isDirectory(dir) && !existing.includes(dir))
-  return { ...baseEnv, PATH: [...existing, ...extra].join(delimiter) }
+  const env = { ...baseEnv, PATH: [...existing, ...extra].join(delimiter) }
+  for (const key of HOST_ONLY_ENV_KEYS) delete env[key]
+  return env
 }
 
 function splitPath(pathValue) {
