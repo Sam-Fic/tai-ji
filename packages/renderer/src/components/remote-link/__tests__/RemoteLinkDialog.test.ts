@@ -156,12 +156,13 @@ describe('表单面板', () => {
     expect(byTestId('remote-link-submit')).not.toBeNull()
   })
 
-  it('粘贴连接串一键填：合法串填入地址与令牌', async () => {
+  it('粘贴连接串一键填：地址变只读展示行（无地址框），令牌预填（M2 原型屏 4）', async () => {
     clipboardMock.readText.mockResolvedValue(`taiji-connect://${VALID_ADDR}/${VALID_TOKEN}`)
     await mountOpened()
     await byTestId('remote-link-paste')!.trigger('click')
     await flushPromises()
-    expect(inputValueOf('remote-link-addr-input')).toBe(VALID_ADDR)
+    expect(byTestId('remote-link-addr-input'), '粘贴成功后地址框不露').toBeNull()
+    expect(byTestId('remote-link-dlg-addr')?.text()).toBe(VALID_ADDR)
     expect(inputValueOf('remote-link-token-input')).toBe(VALID_TOKEN)
   })
 
@@ -316,12 +317,14 @@ describe('关闭即清空表单与连接态', () => {
     await expectReopenedFormEmpty(rl)
   })
 
-  it('粘贴预填后关闭对话框：再打开不残留预填的令牌', async () => {
+  it('粘贴预填后关闭对话框：再打开不残留预填的令牌，地址框恢复可编辑', async () => {
     const rl = await mountOpened({ parts: { host: '192.168.1.20', port: 8718, token: VALID_TOKEN } })
     expect(inputValueOf('remote-link-token-input')).toBe(VALID_TOKEN)
+    expect(byTestId('remote-link-addr-locked'), 'parts 预填走地址锁定形态').not.toBeNull()
     rl.closeConnectDialog()
     await flushPromises()
     await expectReopenedFormEmpty(rl)
+    expect(byTestId('remote-link-addr-input'), '重开后手动表单地址框在场').not.toBeNull()
   })
 })
 

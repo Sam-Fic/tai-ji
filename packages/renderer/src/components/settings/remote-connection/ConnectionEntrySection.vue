@@ -1,28 +1,28 @@
 <!--
-  远程访问 · 连接入口区（纯展示 + 本地交互态，不持 IPC 状态）。
-  展示完整连接链接（`http://<ip>:<port>/?token=<token>`）+ 二维码 + 复制按钮；
-  多地址（多网卡）时经 Select 切换，链接/二维码/复制跟随选中地址。
-  轮换按钮由父层（ServerSection）编排——token 变化经 props 流入，本组件自动重渲染。
+  远程访问 · 连接入口区（desktop-remote-connect M2 §2.1/§2.2，对照原型屏 2）：值是主角——
+  连接串与手机链接用等宽字体直显，不设「本机身份」「访问令牌」标签。行序 = 地址下拉
+  （候选 >1 才渲染，Tailscale 排前由 main 枚举保证）→ 连接串行（掩码/显示/复制连接串）
+  → 保留句「另一台电脑：设置 → 远程连接 → 粘贴」→ 手机访问行（链接 + 复制链接 + 二维码
+  按需展开 + 轮换令牌）。纯展示 + 本地交互态，不持 IPC 状态：轮换动作经 rotate 事件回
+  父层（ServerSection）编排，token 变化经 props 流入自动重渲染。
 -->
 <template>
-  <!--
-    [w3b] demo 对照：RemoteAccessSection.vue 连接入口卡体（.gcard-body 内 .srow 行节奏）——
-    警告行 = srow（warn 图标 16px + desc 13px fg-2，无软底）；地址行 = srow（label + Select w320）；
-    二维码行 = srow align-start（140px 方块 r-md border + 内衬 8px；右侧 mono 链接行 + 复制钮
-    .btn.secondary + desc）；提示/防火墙行 = srow desc。text-muted/text-fg 为 preset 无映射的
-    无效工具类（静默 inherit），本波顺手换确定形态。
-  -->
   <div class="flex flex-col">
-    <!-- 空态：无 LAN 候选（runtime 未运行/重启中）——不产死链接（demo 卡内空态行：desc p 8px 6px） -->
-    <p v-if="info.urls.length === 0" class="border-t border-hairline px-[6px] py-[8px] text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]" data-testid="remote-access-no-urls">
+    <!-- 空态：无 LAN 候选（runtime 未运行/重启中）——不产死链接 -->
+    <p
+      v-if="info.urls.length === 0"
+      class="px-[6px] py-[8px] text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]"
+      data-testid="remote-access-no-urls"
+    >
       {{ t('settings.remoteConnection.noUrls') }}
     </p>
 
     <template v-else>
-      <!-- 多地址切换（多网卡场景；单地址不渲染选择器）。
-           下拉项文本 = url + Tailscale 项标注后缀——SelectItemText 的 textContent 即
-           SelectValue 触发器显示文本，后缀形态让关闭态也能看出选中的是 Tailscale 地址 -->
-      <SettingRow v-if="info.urls.length > 1" :label="t('settings.remoteConnection.addressLabel')">
+      <!-- 地址行（候选 >1 才渲染下拉，§2.2；Tailscale 项带后缀标注）。
+           下拉项文本 = url + Tailscale 后缀——SelectItemText 的 textContent 即 SelectValue
+           触发器显示文本。选中 Tailscale 时行内提示使用前提（§2.2 保留句之二）。 -->
+      <div v-if="info.urls.length > 1" class="flex min-h-[44px] items-center gap-[16px] px-[6px] py-[10px]">
+        <span class="shrink-0 text-[length:var(--text-base)] font-semibold text-neutral-fg">{{ t('settings.remoteConnection.addressLabel') }}</span>
         <Select :model-value="selectedUrl" @update:model-value="(v) => (selectedUrl = String(v))">
           <SelectTrigger class="w-[320px] font-mono" data-testid="remote-access-url-select">
             <SelectValue />
@@ -33,21 +33,93 @@
             </SelectItem>
           </SelectContent>
         </Select>
-      </SettingRow>
-
-      <!-- 选中 Tailscale 地址的使用前提（选中态提示；单 tailscale 地址无下拉也渲染） -->
+        <span
+          v-if="selectedKind === 'tailscale'"
+          class="min-w-0 flex-1 truncate text-[length:var(--text-xs)] text-[color:var(--neutral-fg-2)]"
+          data-testid="remote-access-tailscale-hint"
+        >{{ t('settings.remoteConnection.tailscaleSelectedHint') }}</span>
+      </div>
+      <!-- 单 Tailscale 候选：无下拉，使用前提独占一行（信息不随下拉缺席而丢失） -->
       <p
-        v-if="selectedKind === 'tailscale'"
-        class="flex min-h-[44px] items-center border-t border-hairline px-[6px] py-[10px] text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]"
-        data-testid="remote-access-tailscale-selected-hint"
-      >
-        {{ t('settings.remoteConnection.tailscaleSelectedHint') }}
-      </p>
+        v-else-if="selectedKind === 'tailscale'"
+        class="px-[6px] py-[8px] text-[length:var(--text-xs)] text-[color:var(--neutral-fg-2)]"
+        data-testid="remote-access-tailscale-hint"
+      >{{ t('settings.remoteConnection.tailscaleSelectedHint') }}</p>
 
-      <!-- 二维码行（demo srow align-start gap 16px；qrcode toDataURL 自绘 img，不引 vue 包装依赖）；
+      <!-- 连接串行：等宽直显 taiji-connect://<选中地址>/<token>（formatConnectionString
+           SSOT 拼接），默认 token 掩码，「显示」展开全串，「复制连接串」恒复制全串 -->
+      <div class="flex min-h-[40px] items-center gap-[12px] border-t border-hairline px-[6px] py-[4px]">
+        <span
+          class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-sm)] text-neutral-fg"
+          data-testid="remote-access-conn-string"
+        >{{ connStringDisplay }}</span>
+        <Button
+          variant="ghost"
+          class="h-[28px] flex-none px-[8px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+          data-testid="remote-access-toggle-shown"
+          @click="shown = !shown"
+        >
+          {{ shown ? t('settings.remoteConnection.hideLabel') : t('settings.remoteConnection.showLabel') }}
+        </Button>
+        <Button
+          variant="secondary"
+          class="h-[28px] flex-none px-[10px] text-[length:var(--text-sm)] [&_svg]:size-[13px]"
+          :data-testid="copied === 'conn-string' ? 'remote-access-copied-string' : 'remote-access-copy-string'"
+          @click="onCopyString"
+        >
+          <component :is="copied === 'conn-string' ? Check : Copy" />
+          {{ copied === 'conn-string' ? t('settings.remoteConnection.copied') : t('settings.remoteConnection.copyString') }}
+        </Button>
+      </div>
+
+      <!-- §2.2 保留句之一：连接串下的粘贴指引 -->
+      <p
+        class="px-[6px] pb-[4px] pt-[6px] text-[length:var(--text-xs)] text-[color:var(--neutral-fg-2)]"
+        data-testid="remote-access-paste-hint"
+      >{{ t('settings.remoteConnection.entryHint') }}</p>
+
+      <!-- 手机访问行：链接（token 掩码显示，复制恒全串）+ 复制链接 + 二维码按需展开 + 轮换令牌 -->
+      <div class="flex min-h-[40px] items-center gap-[12px] border-t border-hairline px-[6px] py-[4px]">
+        <span class="shrink-0 text-[length:var(--text-base)] font-semibold text-neutral-fg">{{ t('settings.remoteConnection.mobileLabel') }}</span>
+        <span
+          class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]"
+          data-testid="remote-access-mobile-url"
+        >{{ mobileUrlDisplay }}</span>
+        <Button
+          variant="ghost"
+          class="h-[28px] flex-none px-[8px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg [&_svg]:size-[13px]"
+          :data-testid="copied === 'mobile-url' ? 'remote-access-copied' : 'remote-access-copy'"
+          @click="onCopyMobileUrl"
+        >
+          <component :is="copied === 'mobile-url' ? Check : Copy" />
+          {{ copied === 'mobile-url' ? t('settings.remoteConnection.copied') : t('settings.remoteConnection.copyLink') }}
+        </Button>
+        <Button
+          variant="ghost"
+          class="h-[28px] flex-none px-[8px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg [&_svg]:size-[13px]"
+          :data-testid="qrOpen ? 'remote-access-qr-open' : 'remote-access-qr-toggle'"
+          @click="qrOpen = !qrOpen"
+        >
+          <component :is="qrOpen ? ChevronUp : QrCode" />
+          {{ t('settings.remoteConnection.qrToggle') }}
+        </Button>
+        <Button
+          variant="ghost"
+          class="h-[28px] flex-none px-[8px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg [&_svg]:size-[13px]"
+          :disabled="rotating"
+          data-testid="remote-access-rotate"
+          @click="emit('rotate')"
+        >
+          <Loader2 v-if="rotating" class="animate-spin" />
+          <RefreshCw v-else />
+          {{ t('settings.remoteConnection.rotate') }}
+        </Button>
+      </div>
+
+      <!-- 二维码（按需展开，不默认展开 §2.2）：qrcode toDataURL 自绘 img，不引 vue 包装依赖；
            生成失败/在途渲染占位提示。二维码底白 = 内容语义色例外条款（点阵黑白是内容本身） -->
-      <div class="flex items-start gap-[16px] border-t border-hairline px-[6px] py-[10px]">
-        <div class="h-[140px] w-[140px] shrink-0 rounded-md border border-border bg-white p-[8px]" :aria-label="t('settings.remoteConnection.qrAlt')">
+      <div v-if="qrOpen" class="border-t border-hairline px-[6px] py-[10px]" data-testid="remote-access-qr-wrap">
+        <div class="h-[132px] w-[132px] rounded-sm bg-white p-[8px]" :aria-label="t('settings.remoteConnection.qrAlt')">
           <img
             v-if="qrDataUrl"
             :src="qrDataUrl"
@@ -55,54 +127,35 @@
             class="block size-full"
             data-testid="remote-access-qr"
           >
-          <div
-            v-else
-            class="flex size-full items-center justify-center"
-            data-testid="remote-access-qr-placeholder"
-          >
+          <div v-else class="flex size-full items-center justify-center" data-testid="remote-access-qr-placeholder">
             <p class="text-center text-[length:var(--text-2xs)] leading-[1.55] text-[color:var(--neutral-fg-2)]">
               {{ t('settings.remoteConnection.qrFailed') }}
             </p>
           </div>
         </div>
-
-        <!-- 链接 + 复制 -->
-        <div class="flex min-w-0 flex-1 flex-col gap-[8px]">
-          <p
-            class="break-all font-mono text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]"
-            data-testid="remote-access-url"
-          >{{ fullUrl }}</p>
-          <Button
-            variant="secondary"
-            class="h-[32px] self-start px-[12px] text-[length:var(--text-sm)] [&_svg]:size-[14px]"
-            :data-testid="copied ? 'remote-access-copied' : 'remote-access-copy'"
-            @click="onCopy"
-          >
-            <component :is="copied ? Check : Copy" />
-            {{ copied ? t('settings.remoteConnection.copied') : t('settings.remoteConnection.copyLink') }}
-          </Button>
-          <p class="text-[length:var(--text-sm)] text-[color:var(--neutral-fg-2)]">{{ t('settings.remoteConnection.entryHint') }}</p>
-        </div>
       </div>
     </template>
-
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Copy } from '@lucide/vue'
+import { Check, ChevronUp, Copy, Loader2, QrCode, RefreshCw } from '@lucide/vue'
 import QRCode from 'qrcode'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import SettingRow from '../SettingRow.vue'
 import { useCopy } from '@/composables/useCopy'
+import { formatConnectionString } from '@taiji/shared'
 import type { RemoteAccessInfo } from '@taiji/shared'
 
 const props = defineProps<{
   info: RemoteAccessInfo
+  /** 轮换 IPC 在途（父层编排态透传：按钮禁用 + spinner） */
+  rotating?: boolean
 }>()
+
+const emit = defineEmits<{ rotate: [] }>()
 
 const { t } = useI18n()
 const { copied, copy } = useCopy()
@@ -123,12 +176,56 @@ const selectedKind = computed(() =>
   props.info.urls.find((entry) => entry.url === selectedUrl.value)?.kind ?? 'lan',
 )
 
-/** 完整连接链接：地址候选（`http://<ip>:<port>`）拼 remote token（design §3.1 成功路径第 2 步形态） */
-const fullUrl = computed(() =>
-  selectedUrl.value && props.info.token ? `${selectedUrl.value}/?token=${props.info.token}` : '',
+/** url 候选（`http://<ip>:<port>`）→ 连接串部件（host/port 分离，供 formatConnectionString） */
+const selectedParts = computed(() => {
+  const m = /^http:\/\/([^/:]+):(\d+)$/.exec(selectedUrl.value)
+  return m ? { host: m[1], port: Number(m[2]) } : null
+})
+
+/** token 掩码档位（原型口径：前 4 + … + 后 4；长度 ≤ 头尾之和时全长掩码——掩码只在不全显场景渲染） */
+const MASK_HEAD_CHARS = 4
+const MASK_TAIL_CHARS = 4
+
+/** token 掩码（原型口径：前 4 + … + 后 4） */
+function maskToken(token: string): string {
+  return token.length > MASK_HEAD_CHARS + MASK_TAIL_CHARS
+    ? `${token.slice(0, MASK_HEAD_CHARS)}…${token.slice(-MASK_TAIL_CHARS)}`
+    : '…'
+}
+
+/** 连接串全串（SSOT 拼接；token 段在串尾唯一出现，掩码替换以它为锚） */
+const connString = computed(() => {
+  const parts = selectedParts.value
+  return parts && props.info.token
+    ? formatConnectionString({ host: parts.host, port: parts.port, token: props.info.token })
+    : ''
+})
+
+const shown = ref(false)
+const connStringDisplay = computed(() =>
+  connString.value === '' || shown.value
+    ? connString.value
+    : connString.value.replace(props.info.token, maskToken(props.info.token)),
 )
 
+/** 手机链接全串（`http://<地址>/?token=<token>`；显示恒掩码，复制恒全串——token 段唯一） */
+const mobileUrl = computed(() =>
+  selectedUrl.value && props.info.token ? `${selectedUrl.value}/?token=${props.info.token}` : '',
+)
+const mobileUrlDisplay = computed(() =>
+  mobileUrl.value === '' ? '' : mobileUrl.value.replace(props.info.token, maskToken(props.info.token)),
+)
+
+function onCopyString(): void {
+  if (connString.value) copy(connString.value, 'conn-string')
+}
+
+function onCopyMobileUrl(): void {
+  if (mobileUrl.value) copy(mobileUrl.value, 'mobile-url')
+}
+
 /** 二维码 data URL（生成失败/在途置空渲染占位提示块——文案引导复制链接兜底，不阻塞链接/复制通路） */
+const qrOpen = ref(false)
 const qrDataUrl = ref('')
 
 /**
@@ -137,7 +234,7 @@ const qrDataUrl = ref('')
  */
 let qrSeq = 0
 
-watch(fullUrl, async (url) => {
+watch(mobileUrl, async (url) => {
   const seq = ++qrSeq
   if (!url) {
     qrDataUrl.value = ''
@@ -154,9 +251,4 @@ watch(fullUrl, async (url) => {
     qrDataUrl.value = ''
   }
 }, { immediate: true })
-
-function onCopy(): void {
-  if (!fullUrl.value) return
-  copy(fullUrl.value, 'remote-access-url')
-}
 </script>

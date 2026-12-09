@@ -1,8 +1,8 @@
 <!--
   远程连接 · 卡 1「允许其他设备连接本机」（desktop-remote-connect M2 §2.1/§2.2）：
   开关在卡头、即时生效免重启（runtime.remoteAccess 换绑帧）；关态只有标题一行。
-  开态卡体 = E5 显形条（dist 缺失）+ 连接入口（地址下拉 / 链接 + 二维码 + 复制，
-  ConnectionEntrySection 纯展示）+ 轮换令牌。数据流单向：本组件持 info 单一状态。
+  开态卡体 = E5 显形条（dist 缺失）+ 连接入口（地址下拉 / 连接串 / 手机访问行 + 轮换令牌，
+  ConnectionEntrySection 纯展示）。数据流单向：本组件持 info 单一状态。
 -->
 <template>
   <GroupCard data-testid="server-card">
@@ -12,18 +12,6 @@
       </div>
     </template>
     <template #actions>
-      <Button
-        v-if="info.enabled"
-        variant="secondary"
-        class="mr-[8px] h-[30px] px-[12px] text-[length:var(--text-sm)] [&_svg]:size-[14px]"
-        :disabled="rotating"
-        data-testid="remote-access-rotate"
-        @click="onRotate"
-      >
-        <Loader2 v-if="rotating" class="animate-spin" />
-        <RefreshCw v-else />
-        {{ t('settings.remoteConnection.rotate') }}
-      </Button>
       <Switch
         data-testid="remote-access-switch"
         :model-value="info.enabled"
@@ -43,7 +31,7 @@
         <AlertTriangle class="mt-0.5 size-[14px] shrink-0 text-warn" />
         <p class="text-[length:var(--text-sm)] leading-[1.55] text-warn">{{ distMissingText }}</p>
       </div>
-      <ConnectionEntrySection :info="info" />
+      <ConnectionEntrySection :info="info" :rotating="rotating" @rotate="onRotate" />
     </div>
   </GroupCard>
 </template>
@@ -51,8 +39,7 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, Loader2, RefreshCw } from '@lucide/vue'
-import { Button } from '@/components/ui/button'
+import { AlertTriangle } from '@lucide/vue'
 import { Switch } from '@/components/ui/switch'
 import { GroupCard } from '@taiji/ui/features/settings'
 import ConnectionEntrySection from './ConnectionEntrySection.vue'
@@ -108,7 +95,7 @@ async function onToggle(next: unknown): Promise<void> {
   }
 }
 
-// ── 轮换 token（main 重写文件即生效不重启；旧链接即刻失效）──
+// ── 轮换 token（main 重写文件即生效不重启；旧链接即刻失效；按钮在连接入口区手机行）──
 const rotating = ref(false)
 
 async function onRotate(): Promise<void> {

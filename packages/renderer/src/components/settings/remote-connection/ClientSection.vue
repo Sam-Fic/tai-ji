@@ -70,30 +70,35 @@
                   : t('settings.remoteLink.page.neverConnected') }}
               </div>
             </div>
-            <div class="flex flex-none items-center gap-[6px]">
+            <div class="flex flex-none items-center gap-[4px]">
               <Button
                 variant="secondary"
-                class="h-[30px] px-[12px] text-[length:var(--text-sm)]"
+                class="h-[28px] px-[10px] text-[length:var(--text-sm)]"
                 :data-testid="`remote-link-connect-${host.id}`"
                 @click="onConnectHost(host)"
               >
                 {{ t('settings.remoteLink.page.connect') }}
               </Button>
+              <!-- 编辑/移除 = 灰色图标按钮（§2.2 原型 .btn.icon 形态：基态 dim，移除悬停变红） -->
               <Button
                 variant="ghost"
-                class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+                class="h-[28px] w-[28px] flex-none px-0 text-neutral-mid hover:text-neutral-fg [&_svg]:size-[14px]"
+                :aria-label="t('settings.remoteLink.page.edit')"
+                :title="t('settings.remoteLink.page.edit')"
                 :data-testid="`remote-link-edit-${host.id}`"
                 @click="onStartEdit(host)"
               >
-                {{ t('settings.remoteLink.page.edit') }}
+                <Pen />
               </Button>
               <Button
-                variant="danger"
-                class="h-[30px] px-[12px] text-[length:var(--text-sm)]"
+                variant="ghost"
+                class="h-[28px] w-[28px] flex-none px-0 text-neutral-mid hover:text-danger [&_svg]:size-[14px]"
+                :aria-label="t('settings.remoteLink.page.remove')"
+                :title="t('settings.remoteLink.page.remove')"
                 :data-testid="`remote-link-remove-${host.id}`"
                 @click="requestRemove(host)"
               >
-                {{ t('settings.remoteLink.page.remove') }}
+                <Trash2 />
               </Button>
             </div>
           </template>
@@ -183,6 +188,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Pen, Trash2 } from '@lucide/vue'
 import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString } from '@taiji/shared'
 import type { RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
