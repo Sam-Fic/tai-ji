@@ -63,12 +63,13 @@ import type {
 } from '../index'
 
 /**
- * §3.1-5 DAG 错误码四枚举（逐字）。改码 / 加码须先改设计表，再同步 protocol.ts
+ * §3.1-5 DAG 错误码五枚举（逐字）。改码 / 加码须先改设计表，再同步 protocol.ts
  * 与本锚定集（类型级双向穷举让漂移在编译期红，快照式 toEqual 让字面量变动在
  * 运行时红）。
  */
 const DAG_ERROR_CODES = [
   'parse_failed',
+  'unsupported',
   'no_script_source',
   'record_not_found',
   'path_rejected',
@@ -104,9 +105,10 @@ type EventsOkArm = Extract<WorkflowRunEventsReply, { events: WorkflowRunEventEnt
 type EventsErrArm = Extract<WorkflowRunEventsReply, { code: WorkflowRunEventsErrorCode }>
 
 describe('session.getWorkflowDag 协议契约（U2，设计 §3.1-5 SSOT）', () => {
-  it('错误码四枚举：与 §3.1-5 全枚举逐字一致（快照式锚定）', () => {
+  it('错误码五枚举：与 §3.1-5 全枚举逐字一致（快照式锚定）', () => {
     expect([...DAG_ERROR_CODES]).toEqual([
       'parse_failed',
+      'unsupported',
       'no_script_source',
       'record_not_found',
       'path_rejected',

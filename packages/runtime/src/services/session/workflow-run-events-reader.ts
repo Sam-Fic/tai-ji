@@ -23,7 +23,8 @@
  * - 结构化错误臂（reply 正常返回 { sessionId, runId, code, message }，不走 error envelope）：
  *   事件流闭集 = record_not_found（U2 冻结单码；路径白名单拒绝在该闭集下归并
  *   record_not_found + warn 留痕——「run 的 record 不可读」语义等价）；DAG 闭集 =
- *   parse_failed / no_script_source / record_not_found / path_rejected 四码全枚举。
+ *   parse_failed / unsupported / no_script_source / record_not_found / path_rejected 五码全枚举
+ *   （unsupported = 方言 lint error，reply 附 findings 摘要，不缓存）。
  * - RPC 通道错误（throw → server 中央 catch → sendError）：非 ENOENT 的 fs 错误等
  *   暂时性失败（renderer 据此给重试按钮）。
  */
@@ -38,6 +39,7 @@ import {
   type WorkflowDagNodeKind as CoreWorkflowDagNodeKind,
   type WorkflowDagParallelGroup as CoreWorkflowDagParallelGroup,
   type WorkflowDagPhase as CoreWorkflowDagPhase,
+  type WorkflowDagFindingSummary as CoreWorkflowDagFindingSummary,
   type WorkflowRunEvent,
 } from '@zhushanwen/subagent-core'
 import type { AssertMutuallyAssignable } from '@zhushanwen/subagent-engine-sdk'
@@ -53,6 +55,7 @@ import {
   type WorkflowDagNodeKind,
   type WorkflowDagParallelGroup,
   type WorkflowDagPhase,
+  type WorkflowDagFinding,
   type WorkflowDagReply,
   type WorkflowRunEventEntry,
   type WorkflowRunEventTruncatedField,
@@ -96,6 +99,11 @@ const _dagFamilyBidirectionalLock: _DagFamilyBidirectionalLock = [
   true, true, true, true, true, true, true,
   true, true, true, true, true, true, true,
 ]
+
+// findings 摘要双侧等值锁（core WorkflowDagFindingSummary ↔ shared WorkflowDagFinding，
+// 同 Dag 族互赋值先例——ruleId/message 双侧 string 字面量域一致）
+type _DagFindingLock = AssertMutuallyAssignable<CoreWorkflowDagFindingSummary, WorkflowDagFinding>
+const _dagFindingLock: _DagFindingLock = true
 
 /** record 文件读原语：全量读 + 逐行复用投影解析器（头行/坏行宽容跳过计 warn——对齐 tailer skippedLines 单通道语义：头行是合法存在，同样计入计数）。 */
 function readWorkflowRecordFile(recordPath: string): WorkflowRunEvent[] {
@@ -450,10 +458,12 @@ export class WorkflowRunEventsReader {
   }
 
   /**
-   * 单 run DAG 静态蓝图（core parseWorkflowDag）。错误臂四码全枚举：
+   * 单 run DAG 静态蓝图（core parseWorkflowDag）。错误臂五码全枚举：
    * path_rejected（白名单拒绝，防御性）/ record_not_found（文件不存在）/
    * no_script_source（无 run-created 帧或旧格式行缺 scriptSource）/
-   * parse_failed（解析器不支持语法——fail-fast 不产半个错误 DAG）。成功结果缓存。
+   * parse_failed（解析器不支持语法——fail-fast 不产半个错误 DAG）/
+   * unsupported（方言 lint error——findings 摘要随行，不产半个 DAG）。成功结果缓存；
+   * 错误结果一律不缓存（parse_failed 重试可再解析；unsupported 随脚本内容可变）。
    */
   readDag(sessionId: string, runId: string, recordPath: string): WorkflowDagReply {
     const cached = this.dagCache.get(runId)
@@ -477,6 +487,9 @@ export class WorkflowRunEventsReader {
     }
     const parsed = parseWorkflowDag(created.scriptSource)
     if (!parsed.ok) {
+      if (parsed.code === 'unsupported') {
+        return { sessionId, runId, code: 'unsupported', message: parsed.message, findings: parsed.findings }
+      }
       return { sessionId, runId, code: 'parse_failed', message: parsed.message }
     }
     this.setDagCache(runId, parsed.dag)

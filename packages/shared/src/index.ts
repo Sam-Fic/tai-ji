@@ -647,6 +647,7 @@ export type {
   WorkflowGanttPhaseCard,
   WorkflowGanttSegments,
   WorkflowDagNodeKind,
+  WorkflowDagPhaseCertainty,
   WorkflowDagNode,
   WorkflowDagEdgeKind,
   WorkflowDagEdge,
@@ -654,6 +655,7 @@ export type {
   WorkflowDagParallelGroup,
   WorkflowDagLoop,
   WorkflowDag,
+  WorkflowDagFinding,
 } from './workflow'
 // [W2 D8] 状态中文显示名词表运行时常量（ALL = 值域全集 / LABELS = outcome → 中文
 // 显示名（成功/失败/已取消/已超时/部分成功），通知渲染与 tray 文案消费它 / COVERAGE_LOCK =
