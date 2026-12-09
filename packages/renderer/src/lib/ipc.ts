@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -418,8 +418,9 @@ export async function chooseDirectory(): Promise<string | null> {
 }
 
 // ── 远程访问（设置面板连接信息：配置读取 / token 轮换 / 开关切换）─────────
-// 类型经 shared SSOT（RemoteAccessInfo / RemoteAccessToggleResult）——契约权威在
-// main bridge-handlers 的 handler 返回形态，类型声明三端共同 import。
+// 类型经 shared SSOT（RemoteAccessInfo）——契约权威在 main bridge-handlers 的 handler
+// 返回形态，类型声明三端共同 import。开关 IPC 返回同形（M2 E27：restarted 信封已删，
+// 换绑成败以 ack 为准，失败时 main 回写关态并 reject）。
 
 /** web/mock 降级空态：关态 + 空 token + 无候选地址（面板渲染关态说明，不产死链接） */
 const REMOTE_ACCESS_FALLBACK: RemoteAccessInfo = {
@@ -449,10 +450,11 @@ export function rotateRemoteAccessToken(): Promise<RemoteAccessInfo> {
 }
 
 /**
- * 切换远程访问开关（开/关态变化且 runtime 在跑时 main 侧重启 runtime）。
+ * 切换远程访问开关（M2 免重启：main 写文件后经回环控制连接发换绑帧等 ack；ack 失败
+ * 或帧不可达时 main 回写关态并 reject——面板跟事实走）。
  * 无 IPC（web/mock）拒绝——写操作不假成功；调用方（面板）catch 后 toast 显形。
  */
-export function setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessToggleResult> {
+export function setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo> {
   return api?.setRemoteAccessEnabled
     ? api.setRemoteAccessEnabled(enabled)
     : Promise.reject(new Error(REMOTE_ACCESS_WRITE_UNAVAILABLE))

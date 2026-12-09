@@ -1,6 +1,6 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
 import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
@@ -237,8 +237,8 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   getRemoteAccessInfo(): Promise<RemoteAccessInfo>
   /** 轮换 remote token（main 重写文件即生效，不触发重启），返回最新连接信息 */
   rotateRemoteAccessToken(): Promise<RemoteAccessInfo>
-  /** 切换远程访问开关（开/关态变化且 runtime 在跑时触发重启），返回最新连接信息 + 是否已重启 */
-  setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessToggleResult>
+  /** 切换远程访问开关（免重启换绑，M2：ack 失败时 main 回写关态并 reject），返回最新连接信息 */
+  setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo>
   // ── 远程互连 RuntimeLink（desktop-remote-connect M1，rl:* 通道族）──
   // renderer 不发起出站 WS、不接触裸 token（hostInfo/token 面经 RemoteHostView 收窄；
   // connect 直连部件里的 token 是「上行交给 main」方向，不回传）。

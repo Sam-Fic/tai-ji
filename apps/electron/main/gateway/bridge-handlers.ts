@@ -5,10 +5,11 @@
  * getRuntimeStartError / restartRuntime / getWindows / focusWindow / createWindow。
  * 只读 Main 内部状态或委托给 windowManager/runtime，无 OS 副作用。
  * remote-access 域（get-remote-access-info / rotate-remote-access-token /
- * set-remote-access-enabled）是本文件的受控例外：写配置文件 + 触发 runtime 重启，
- * 有输入校验（isValidRemoteAccessEnabled）——写侧委托 remote-access store，重启链
- * （stop → spawn → runtime-restarting/runtime-port 广播时序）整体委托
- * supervisor.restartForConfigChange，本文件不持配置状态、零重启编排。
+ * set-remote-access-enabled）是本文件的受控例外：写配置文件；开关联动（M2 A2 免重启）
+ * 经回环控制连接向 runtime 发换绑帧等 ack（sendRuntimeRemoteAccessFrame），有输入校验
+ *（isValidRemoteAccessEnabled）——写侧委托 remote-access store，帧链路委托
+ * remote-link/loopback-control，本文件不持配置状态、零监听拓扑编排；ack 失败/不可达时
+ * 回写关态并上抛（面板跟事实走，R3/R4）。
  *
  * [HISTORICAL] 不变量：
  * - 桥接 handler 不做输入校验（只读/委托，无安全风险；remote-access 域除外，见上）
@@ -16,6 +17,7 @@
  * - windowManager.setOnWindowListChanged 注册 broadcastWindowList 回调
  *
  * 依赖方向：bridge-handlers → electron(ipcMain) + interfaces + remote-access(store/lan)
+ * + remote-link(loopback-control)
  */
 import { ipcMain, BrowserWindow } from 'electron'
 import { statSync } from 'node:fs'
@@ -40,6 +42,7 @@ import type { IpcHandlerDeps } from '../interfaces.js'
 import { enumerateLanAddresses } from '../remote-access/lan-addresses.js'
 import { resolveMobileDistEnv, resolveMobileDistPath } from '../remote-access/mobile-dist.js'
 import { readRemoteAccessConfig, rotateRemoteAccessToken, setRemoteAccessEnabled } from '../remote-access/store.js'
+import { sendRuntimeRemoteAccessFrame } from '../remote-link/loopback-control.js'
 import { isValidRemoteAccessEnabled } from './input-validators.js'
 
 /**
@@ -88,22 +91,32 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
     return buildRemoteAccessInfo(deps, rotateRemoteAccessToken())
   })
 
-  // 开关切换：先落盘，开关状态实际变化且 runtime 在跑时重启 runtime（listen host 与
-  // argv 是启动期一次性决策）；runtime 未跑（mock/未启动）只落盘，下次启动自然生效。
-  // 重启编排（stop→spawn→广播时序）整体委托 supervisor.restartForConfigChange——
-  // 广播（runtime-restarting 先于 stop）归 supervisor 单点，本层零编排
+  // 开关切换（desktop-remote-connect M2 A2 免重启）：先落盘（开关权威态 = remote-access.json）；
+  // 开关状态实际变化且 runtime 在跑（目标快照在场）时经回环控制连接发换绑帧等 ack——
+  // 监听地址切换在 runtime 进程内完成（close→listen，存量连接存活），本层零重启编排。
+  // ack ok:false / 帧不可达：文件回写关态并上抛（面板跟事实走，R3/R4）；runtime 未跑
+  // 只落盘，下次启动自然生效。E27：返回直接复用 RemoteAccessInfo（restarted 信封已删）。
   ipcMain.handle(SET_REMOTE_ACCESS_ENABLED, async (_event, enabled: unknown) => {
     if (!isValidRemoteAccessEnabled(enabled)) {
       throw new Error('set-remote-access-enabled: enabled must be a boolean')
     }
     const before = readRemoteAccessConfig().enabled
     setRemoteAccessEnabled(enabled)
-    let restarted = false
-    if (enabled !== before && deps.runtime.port !== null) {
-      await deps.runtime.restartForConfigChange()
-      restarted = true
+    const snapshot = deps.runtime.targetSnapshot
+    if (enabled !== before && snapshot !== null) {
+      try {
+        const ack = await sendRuntimeRemoteAccessFrame(snapshot.port, snapshot.token, enabled)
+        if (!ack.ok) {
+          throw new Error(ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`)
+        }
+      } catch (error) {
+        // ack ok:false / 帧不可达（R3/R4）：文件回写关态——面板展示的开关态跟随文件事实，
+        // 不保留「实际未生效」的开启态；错误上抛 renderer 显形（错误可操作文案由链路层给出）。
+        setRemoteAccessEnabled(false)
+        throw error instanceof Error ? error : new Error(String(error))
+      }
     }
-    return { ...buildRemoteAccessInfo(deps), restarted }
+    return buildRemoteAccessInfo(deps)
   })
 
   // ── 窗口管理 ─────────────────────────────────────────────────────

@@ -4,24 +4,34 @@
  * 覆盖：
  * - get-remote-access-info：配置 + LAN 候选（端口来自 supervisor 既有端口发现；null → 空列表）
  * - rotate-remote-access-token：轮换重写文件，返回新 token
- * - set-remote-access-enabled：重启链纯委托 supervisor.restartForConfigChange
- *   （stop→spawn→广播时序归 supervisor 单点，本层断言只验证委托调用与前置检查）
- *   - 开关状态变化且 runtime 在跑 → 委托重启（restarted=true）
- *   - 开关状态不变 → 不重启（幂等）
- *   - runtime 未跑（port=null，mock 模式）→ 只落盘不重启，下次启动自然生效
+ * - set-remote-access-enabled（M2 A2 免重启换绑）：写文件后经回环控制连接发换绑帧等 ack
+ *   （帧链路 mock 在 loopback-control 模块，handler 侧断言委托调用、回写与返回形态）
+ *   - 开关状态变化且 runtime 在跑（目标快照在场）→ 发帧（port/token/enabled 透传），
+ *     不再触发 restartForConfigChange（E13：重启路径已删）
+ *   - ack ok:false → 文件回写关态 + 上抛（R4 面板跟事实走）
+ *   - 帧不可达（transport throw）→ 文件回写关态 + 上抛（R3 runtime 不可达形态）
+ *   - 开关状态不变 → 不发帧（幂等）
+ *   - runtime 未跑（目标快照 null，mock 模式）→ 只落盘不发帧，下次启动自然生效
  *   - 非 boolean 输入 → 拒绝（isValidRemoteAccessEnabled guard）
  *
  * Mock 策略：mock electron（ipcMain.handle 捕获 handler + BrowserWindow.getAllWindows
- * 广播断言）+ node:os.networkInterfaces（LAN 枚举确定性）；数据目录经
- * TAIJI_AGENT_DATA_DIR 注入 mkdtemp tmp 自建自删（红线：禁触真实数据目录）。
+ * 广播断言）+ node:os.networkInterfaces（LAN 枚举确定性）；loopback-control 模块 mock
+ * （sendRuntimeRemoteAccessFrame）；数据目录经 TAIJI_AGENT_DATA_DIR 注入 mkdtemp tmp
+ * 自建自删（红线：禁触真实数据目录）。
  *
- * 运行：cd apps/electron/main && npx vitest run test/remote-access-handlers.test.ts
+ * 运行：cd apps/electron && pnpm run test:main（fs-pool 门控集成池，TAIJI_TEST_INTEGRATION=1 真跑）
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_ACCESS_FILENAME } from '@taiji/shared'
+
+// loopback-control mock：帧链路归 E11 模块自身单测，此处只断言 handler 的委托与回写语义
+const sendFrameMock = vi.hoisted(() => vi.fn<(port: number, token: string, enabled: boolean) => Promise<{ ok: boolean; bound: 'lan' | 'loopback'; detail?: string }>>())
+vi.mock('../remote-link/loopback-control.js', () => ({
+  sendRuntimeRemoteAccessFrame: sendFrameMock,
+}))
 
 // electron mock：ipcMain.handle 捕获 handler 供直接调用；getAllWindows 可控；
 // app 三元组供 mobileDistReady 探测（AM1）——getAppPath 可控指向临时 dist 根
@@ -77,7 +87,8 @@ function readConfigRaw(): string {
 }
 
 /** 构造 IpcHandlerDeps（只实现 remote-access 域触达面；其余为 no-op 桩）。 */
-function makeDeps(overrides: { port?: number | null } = {}): IpcHandlerDeps {
+function makeDeps(overrides: { port?: number | null; snapshotToken?: string } = {}): IpcHandlerDeps {
+  const port = overrides.port ?? null
   return {
     getMainWindow: () => null,
     isDev: true,
@@ -97,7 +108,7 @@ function makeDeps(overrides: { port?: number | null } = {}): IpcHandlerDeps {
     },
     browserViewManager: {} as IpcHandlerDeps['browserViewManager'],
     runtime: {
-      port: overrides.port ?? null,
+      port,
       token: 'spawn-token',
       portOffset: 0,
       start: vi.fn(async () => 43111),
@@ -105,6 +116,8 @@ function makeDeps(overrides: { port?: number | null } = {}): IpcHandlerDeps {
       restartRuntime: vi.fn(async () => undefined),
       restartForConfigChange: vi.fn(async () => 43111),
       startAndNotify: vi.fn(async () => 43111),
+      // 目标快照（port/token 并置）：runtime 在跑判据（null = 未跑，handler 只落盘）
+      targetSnapshot: port === null ? null : { seq: 1, runtimeId: 'rid-test', port, token: overrides.snapshotToken ?? 'spawn-token' },
     } as unknown as IpcHandlerDeps['runtime'],
   }
 }
@@ -121,6 +134,9 @@ describe('remote-access 连接信息 IPC', () => {
     process.env.TAIJI_AGENT_DATA_DIR = TMP_DATA_DIR
     rmSync(CONFIG_PATH, { force: true })
     handlers.clear()
+    sendFrameMock.mockReset()
+    // 缺省成功应答：只关心「是否被调」的用例不必各自配置（个别用例自配 ok:false / reject）
+    sendFrameMock.mockResolvedValue({ ok: true, bound: 'lan' })
     getAllWindowsMock.mockReturnValue([])
   })
 
@@ -171,67 +187,96 @@ describe('remote-access 连接信息 IPC', () => {
     expect(JSON.parse(readConfigRaw()).token).toBe(info.token)
   })
 
-  it('set-remote-access-enabled：true 且 runtime 在跑 → 委托 restartForConfigChange 重启', async () => {
+  it('set-remote-access-enabled：开且 runtime 在跑 → 发换绑帧（port/token/enabled 透传），不再重启', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({ ok: true, bound: 'lan' })
 
     const result = (await handlers.get('set-remote-access-enabled')!(undefined, true)) as {
       enabled: boolean
-      restarted: boolean
+      urls: unknown[]
     }
 
     expect(result.enabled).toBe(true)
-    expect(result.restarted).toBe(true)
-    // 纯委托：重启编排（stop→spawn→广播时序）归 supervisor，本层只调一次入口
-    expect(deps.runtime.restartForConfigChange).toHaveBeenCalledTimes(1)
+    // 帧透传：回环端口 + spawn token + 目标态（E11 委托）
+    expect(sendFrameMock).toHaveBeenCalledTimes(1)
+    expect(sendFrameMock).toHaveBeenCalledWith(3310, 'spawn-token', true)
+    // E13：重启路径已删——开关切换不再触发 restartForConfigChange
+    expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
     expect(deps.runtime.stop).not.toHaveBeenCalled()
     expect(deps.runtime.start).not.toHaveBeenCalled()
-    // 落盘生效
+    // 落盘生效；返回无 restarted 字段（E27 信封删除）
     expect(JSON.parse(readConfigRaw()).enabled).toBe(true)
+    expect('restarted' in result).toBe(false)
   })
 
-  it('set-remote-access-enabled：关闭且 runtime 在跑 → 同样委托重启（回纯回环）', async () => {
+  it('set-remote-access-enabled：关且 runtime 在跑 → 同样发帧（换绑回纯回环）', async () => {
     seedConfig(true)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({ ok: true, bound: 'loopback' })
 
-    const result = (await handlers.get('set-remote-access-enabled')!(undefined, false)) as { restarted: boolean }
+    const result = (await handlers.get('set-remote-access-enabled')!(undefined, false)) as { enabled: boolean }
 
-    expect(result.restarted).toBe(true)
-    expect(deps.runtime.restartForConfigChange).toHaveBeenCalledTimes(1)
+    expect(result.enabled).toBe(false)
+    expect(sendFrameMock).toHaveBeenCalledWith(3310, 'spawn-token', false)
+    expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
   })
 
-  it('set-remote-access-enabled：状态不变（false→false）→ 不重启', async () => {
+  it('set-remote-access-enabled：ack ok:false → 文件回写关态 + 上抛携 detail（R4）', async () => {
+    seedConfig(false)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({ ok: false, bound: 'lan', detail: 'listen failed: boom' })
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('listen failed: boom')
+    // 面板跟事实走：文件回写关态（不保留「实际未生效」的开启态）
+    expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
+  })
+
+  it('set-remote-access-enabled：帧不可达（transport throw）→ 文件回写关态 + 上抛（R3）', async () => {
+    seedConfig(false)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    sendFrameMock.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('换绑回执超时')
+    expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
+  })
+
+  it('set-remote-access-enabled：状态不变（false→false）→ 不发帧', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
 
-    const result = (await handlers.get('set-remote-access-enabled')!(undefined, false)) as { restarted: boolean }
+    await handlers.get('set-remote-access-enabled')!(undefined, false)
 
-    expect(result.restarted).toBe(false)
+    expect(sendFrameMock).not.toHaveBeenCalled()
     expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
   })
 
-  it('set-remote-access-enabled：runtime 未跑（port=null）→ 只落盘不重启', async () => {
+  it('set-remote-access-enabled：runtime 未跑（目标快照 null）→ 只落盘不发帧', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: null })
     await loadHandlers(deps)
 
-    const result = (await handlers.get('set-remote-access-enabled')!(undefined, true)) as { restarted: boolean }
+    const result = (await handlers.get('set-remote-access-enabled')!(undefined, true)) as { enabled: boolean }
 
-    expect(result.restarted).toBe(false)
+    expect(result.enabled).toBe(true)
+    expect(sendFrameMock).not.toHaveBeenCalled()
     expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
     expect(JSON.parse(readConfigRaw()).enabled).toBe(true)
   })
 
-  it('set-remote-access-enabled：非 boolean 输入 → 抛错且不落盘', async () => {
+  it('set-remote-access-enabled：非 boolean 输入 → 抛错且不发帧不落盘', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
 
     await expect(handlers.get('set-remote-access-enabled')!(undefined, 'true')).rejects.toThrow('must be a boolean')
     await expect(handlers.get('set-remote-access-enabled')!(undefined, 1)).rejects.toThrow('must be a boolean')
+    expect(sendFrameMock).not.toHaveBeenCalled()
     expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
     // 缺文件场景未落盘（guard 在写之前拒绝）
     expect(existsSync(CONFIG_PATH)).toBe(true) // seed 过，未被改写

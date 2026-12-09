@@ -3,11 +3,11 @@
  * main（写入侧：生成/轮换 token、开关状态落盘）与 runtime（读取侧：每次
  * WS auth 握手热读 remote token 入鉴权集合）两端共用，禁止复制定义。
  *
- * 另承载 remote-access IPC 信封类型（RemoteAccessInfo /
- * RemoteAccessToggleResult）：main bridge（产出侧）/ preload / renderer
- * （消费侧）三端共同 import——信封扩展字段（urls / mobileDistReady /
- * restarted）的形状声明曾三处内联且一处异名，形状分叉会造成「main 产出、
- * renderer 读缺字段」的静默断裂，故上收至此，禁止本地重抄。
+ * 另承载 remote-access IPC 信封类型（RemoteAccessInfo）：main bridge（产出侧）/ preload /
+ * renderer（消费侧）三端共同 import——信封扩展字段（urls / mobileDistReady）的形状声明曾
+ * 三处内联且一处异名，形状分叉会造成「main 产出、renderer 读缺字段」的静默断裂，故上收至
+ * 此，禁止本地重抄。开关 IPC 返回直接复用 RemoteAccessInfo（desktop-remote-connect M2
+ * E27：免重启换绑后 restarted 重启信封语义死透，整体删除，ack 承载成败信号）。
  *
  * 职责边界：本模块只声明契约（类型 + 文件名 + 无策略 shape 谓词），不实现读写与
  * 严格度策略——落盘/热读逻辑归 main 配置面与 runtime 连接层各自实现，严格度差异
@@ -97,12 +97,4 @@ export interface RemoteAccessInfo extends RemoteAccessConfig {
   urls: RemoteAccessUrl[]
   /** 移动壳 dist 产物就绪（bridge 读时点测；false = E5 静态范围禁用，面板显形警告） */
   mobileDistReady: boolean
-}
-
-/**
- * set-remote-access-enabled IPC 返回形态：连接信息 + 本次切换是否触发了
- * runtime 重启（runtime 未跑时仅落盘，restarted=false）。
- */
-export interface RemoteAccessToggleResult extends RemoteAccessInfo {
-  restarted: boolean
 }
