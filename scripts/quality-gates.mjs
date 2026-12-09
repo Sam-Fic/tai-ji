@@ -321,13 +321,21 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
  * 追加（不前置）到现有 PATH 尾部——调用方显式配置的工具链恒优先，自举只兜底缺漏。
  */
 /**
- * 宿主专属通道变量（gate 子进程必剥）。TAIJI_PI_HOLDER_SOCKET 是 taiji 桌面宿主注入的
- * pi holder 通道标记：单测的 holderMode() 判定读到它会走宿主路径，造成 29+ 条既有单测
- * 假红（2026-12-08 dev-merge-gates 连续三轮 gates 假红的根因——workflow agent 继承宿主
- * env，而手工会话一直靠 env -u 绕行）。gate 是仓库内封闭执行体，剥离后行为与无宿主
- * 环境一致；新增宿主注入变量时同表补充。
+ * 宿主专属通道变量（gate 子进程必剥）。键集单一登记 = test-guard/host-strip-env-keys.json
+ * （与 test-guard/env-purity.ts 的 HOST_IDENTITY_ENV_KEYS 同表消费；两表曾只靠注释人工
+ * 同步且键集已分叉过一轮——TAIJI_AGENT_SUBAGENT 只在 env-purity 侧）。机器对账 =
+ * node scripts/check-host-strip-env-keys-sync.mjs（登记表 ↔ 本表 ↔ env-purity 三方
+ * 字面量 grep 对账，pre-commit 触发式 + CI scripts guards 覆盖）；新增宿主注入变量 =
+ * 登记表与本表同批补，漏改任一处必红。
+ *
+ * 键症状：TAIJI_PI_HOLDER_SOCKET 是 taiji 桌面宿主注入的 pi holder 通道标记，单测的
+ * holderMode() 判定读到它会走宿主路径（2026-12-08 dev-merge-gates 连续三轮 gates 假红
+ * 的根因——workflow agent 继承宿主 env，而手工会话一直靠 env -u 绕行）；
+ * TAIJI_AGENT_SUBAGENT 是统一嵌套标记，泄漏时 isSubagentProcess / SDK nesting-guard
+ * 把 gate 子进程误判为引擎子代理（装配断言整面假红）。gate 是仓库内封闭执行体，剥离后
+ * 行为与无宿主环境一致。
  */
-const HOST_ONLY_ENV_KEYS = ['TAIJI_PI_HOLDER_SOCKET']
+const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
 
 export function buildGateEnv(baseEnv = process.env) {
   const existing = splitPath(baseEnv.PATH)

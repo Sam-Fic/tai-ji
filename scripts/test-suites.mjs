@@ -91,6 +91,9 @@ const SCRIPTS_GUARD_FILES = [
   // 孤儿进程检测网判定矩阵单测（orphan-process-scan 纯函数注入 ps 文本，零真进程；
   // ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/orphan-process-scan.test.mjs',
+  // 宿主剥离键词表三方对账检查单测（branch-review G2：登记表 ↔ gate/env-purity 两消费字面量；
+  // tmpdir fixture × spawnSync 直测检查本体 + 真仓恒绿断言；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs',
 ]
 
 /**

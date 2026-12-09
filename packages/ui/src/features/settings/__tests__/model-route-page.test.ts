@@ -1117,3 +1117,83 @@ describe('修剪回归：保存中禁用 / 模型切换 levels 过滤', () => {
     expect(payload.routes[0]!.members[0]!.levels).toEqual({ off: 'off', low: null })
   })
 })
+
+// ── 渠道标签同名消歧（provider-instance-identity K4 ②–⑨ 路由页面）──
+
+describe('渠道标签同名消歧（provider-instance-identity K4：同名 → name (id)，唯一名 → name，聚合不参碰撞）', () => {
+  /** 同名双行 + 唯一名 + 同名聚合条目（聚合条目在列是排除语义的对照键）。 */
+  const sameNameProviders = [
+    prov({ id: 'zhipu', name: '智谱', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: 'zhipu-2', name: '智谱', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: 'solo', name: '唯一渠道', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: AGGREGATION_PROVIDER_ID, name: '智谱', kind: 'aggregation', models: [{ id: 'glm-5-3' }] }),
+  ]
+
+  function twoMemberSameName(): VueWrapper {
+    return mountPage([
+      cardOf(routeOf({
+        members: [
+          { id: 'a', providerId: 'zhipu', modelId: 'glm-5-3', type: 'window', window: weekdayBusinessWindow() },
+          { id: 'b', providerId: 'zhipu-2', modelId: 'glm-5-3', type: 'none' },
+        ],
+      })),
+    ], sameNameProviders)
+  }
+
+  it('收起 pill 同名行各带 id 后缀（K4 ⑤）', () => {
+    const w = twoMemberSameName()
+    const pills = w.findAll('[data-testid="route-card-pill"]')
+    expect(pills).toHaveLength(2)
+    expect(pills[0]!.text()).toContain('1. 智谱 (zhipu)')
+    expect(pills[1]!.text()).toContain('2. 智谱 (zhipu-2)')
+  })
+
+  it('唯一名裸名；同名聚合条目不参与碰撞计数（单渠道同名聚合在列仍显裸名，K4 ⑤ 排除语义）', () => {
+    // zhipu 与聚合条目同名为「智谱」：聚合排除后 zhipu 是唯一渠道行 → 裸名
+    //（若聚合参与碰撞计数会变成「智谱 (zhipu)」——本断言同时锁定排除与唯一名语义）
+    const providers = [
+      prov({ id: 'zhipu', name: '智谱', models: [{ id: 'glm-5-3' }] }),
+      prov({ id: AGGREGATION_PROVIDER_ID, name: '智谱', kind: 'aggregation', models: [{ id: 'glm-5-3' }] }),
+    ]
+    const w = mountPage([cardOf(routeOf({}))], providers)
+    const pill = w.find('[data-testid="route-card-pill"]')
+    expect(pill.text()).toContain('1. 智谱')
+    expect(pill.text()).not.toContain('(zhipu)')
+  })
+
+  it('端点渠道下拉选项：当前同名渠道保留带后缀、未占用同名/唯一名标签正确（K4 ②）', async () => {
+    // 单端点路由占 zhipu：选项 = 当前渠道（保留）+ 未占用的 zhipu-2（同名带后缀）+ solo（唯一名裸名）
+    const w = mountPage([cardOf(routeOf({
+      members: [{ id: 'a', providerId: 'zhipu', modelId: 'glm-5-3', type: 'window', window: weekdayBusinessWindow() }],
+    }))], sameNameProviders)
+    await w.find('[data-testid="route-card-toggle"]').trigger('click')
+    const trigger = w.find('[data-testid="endpoint-provider-select"]').element as HTMLElement
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    trigger.click()
+    await flushPromises()
+    const optionTexts = Array.from(document.body.querySelectorAll('[role="option"]'))
+      .map((el) => (el.textContent ?? '').trim())
+    expect(optionTexts).toContain('智谱 (zhipu)')
+    expect(optionTexts).toContain('智谱 (zhipu-2)')
+    expect(optionTexts).toContain('唯一渠道')
+  })
+
+  it('兜底条与「此刻」chip 同源消歧标签（K4 ⑥④）', async () => {
+    const w = twoMemberSameName()
+    await w.find('[data-testid="route-card-toggle"]').trigger('click')
+    // 兕底 = 首个无条件端点（zhipu-2）；此刻命中 = 首端点（zhipu，周三 14:30 在工作窗内）
+    expect(w.find('[data-testid="route-time-fallback-bar"]').text()).toContain('智谱 (zhipu-2)')
+    expect(w.find('[data-testid="route-card-now-chip"]').text()).toContain('智谱 (zhipu)')
+  })
+
+  it('直连卡名走 core 标签投影（K4 ⑨）与快速创建分组行消歧（K4 ⑧）', () => {
+    const w = mountPage([], sameNameProviders, undefined, ['zhipu/glm-5-3', 'solo/glm-5-3'])
+    const directNames = w.findAll('[data-testid="route-direct-name"]').map((c) => c.text())
+    expect(directNames[0]).toContain('智谱 (zhipu) /')
+    expect(directNames[1]).toContain('唯一渠道 /')
+    // 快速创建分组行（data-provider-id 在父行 div、testid 在 Button）同名行各带 id 后缀
+    const row = w.find('[data-provider-id="zhipu-2"] [data-testid="route-quick-provider-row"]')
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toContain('智谱 (zhipu-2)')
+  })
+})

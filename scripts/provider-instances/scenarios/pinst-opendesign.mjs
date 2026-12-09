@@ -123,7 +123,7 @@ async function probeInstanceBinding(ctx, { instanceId, modelId }) {
   })
 }
 
-/** 前置：非 pi catalog 路 + taiji 附加段成员 + 远程元数据无补丁 + 基线无 opendesign 行。 */
+/** 前置：非 pi catalog 路 + taiji 附加段成员 + 远程元数据无补丁 + 基线只有附加段定义行。 */
 async function assertPreconditions({ protocol, ev, dataDir }) {
   const inPiCatalog = getBuiltinProviders().includes(BASE)
   ev.assert('前置：opendesign 不在 pi 内置 catalog（非 getBuiltinModels 路的成立条件）', !inPiCatalog && getBuiltinModels(BASE).length === 0, {
@@ -143,11 +143,16 @@ async function assertPreconditions({ protocol, ev, dataDir }) {
     actual: remoteEntry ? JSON.stringify(remoteEntry).slice(0, 300) : '无',
   })
   const baseline = await getProviders(protocol)
-  ev.assert('基线：无 opendesign 行（模板无 opendesign 凭据 / models.json 条目）', !providerRow(baseline, BASE), {
-    channel: 'B',
-    expected: '无',
-    actual: `ids=${(baseline.providers ?? []).map((p) => p.id).join(',')}`,
-  })
+  // 基线 = taijiExtra 渠道定义行在场且未配置（provider-instance-identity K8/G7：内建行常驻，
+  // 不等用户首实例来建立）。没有它时本场景的「实例接管同 id 行」判据不成立（无效对照）。
+  const definitionRow = providerRow(baseline, BASE)
+  ev.assert('基线：opendesign 仅有定义行（kind=catalog、未配置、禁用）——内建渠道常驻，无实例',
+    definitionRow?.kind === 'catalog' && definitionRow?.apiKeySet === false && definitionRow?.enabled === false
+      && !(baseline.providers ?? []).some((p) => p.id === BASE && p.kind === 'instance'), {
+      channel: 'B',
+      expected: `kind='catalog' apiKeySet=false enabled=false，无 instance 行`,
+      actual: `kind=${String(definitionRow?.kind)} apiKeySet=${String(definitionRow?.apiKeySet)} enabled=${String(definitionRow?.enabled)}`,
+    })
 }
 
 /** 添加两实例（设置页写侧通道；实例只带 key，端点随 provider 定义）。 */
@@ -368,6 +373,30 @@ async function deleteSuffixChain(ctx) {
   await assertSuffixCleanupSurfaces(ctx)
 }
 
+/** 首实例删除后的收敛判据（条件轮询谓词）：两实例模型集清空、faux 演员仍在（无塌陷）。 */
+function instanceModelsClearedWithFauxIntact(m) {
+  const by = modelIdsByProvider(m)
+  return (by.get(BASE) ?? []).length === 0 && (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get('faux') ?? []).includes('faux-1')
+}
+
+/** 删除链 C 通道残留扫描：enabledModels pattern 与 models.json / auth.json 键均无两实例条目。 */
+function assertNoResidualEntries(ctx) {
+  const { ev, dataDir } = ctx
+  const enabled2 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
+  ev.assert('C: enabledModels 无 opendesign pattern', !enabled2.some((p) => p.startsWith(`${BASE}/`)), {
+    channel: 'C',
+    expected: `无 '${BASE}/…'`,
+    actual: `[${enabled2.join(',')}]`,
+  })
+  const modelKeys2 = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
+  const authKeys2 = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
+  ev.assert('C: 删除链全程 models.json / auth.json 无 opendesign 条目', ![BASE, SUFFIX_ID].some((id) => modelKeys2.includes(id) || authKeys2.includes(id)), {
+    channel: 'C',
+    expected: '两文件均无 opendesign 键',
+    actual: `models=[${modelKeys2.join(',')}] auth=[${authKeys2.join(',')}]`,
+  })
+}
+
 /** 删除链 ②：首实例（id = base id，与移除 catalog provider 同构）——用户侧状态清空。 */
 async function deleteFirstChain(ctx) {
   const { protocol, ev, dataDir } = ctx
@@ -385,33 +414,22 @@ async function deleteFirstChain(ctx) {
     actual: `[${afterFirst.map((i) => i.id).join(',')}]`,
   })
   const reply3 = await getProviders(protocol)
-  ev.assert('B: config.providers 无任何 opendesign 行（用户侧状态已清，聚合不再显示）', !providerRow(reply3, BASE) && !providerRow(reply3, SUFFIX_ID), {
-    channel: 'B',
-    expected: `无 '${BASE}' / '${SUFFIX_ID}'`,
-    actual: `ids=${(reply3.providers ?? []).map((p) => p.id).join(',')}`,
-  })
-  const ml3 = await pollModelList(protocol, (m) => {
-    const by = modelIdsByProvider(m)
-    return (by.get(BASE) ?? []).length === 0 && (by.get(SUFFIX_ID) ?? []).length === 0 && (by.get('faux') ?? []).includes('faux-1')
-  })
+  // 两实例删尽后只剩内建定义行（K8/G7：定义行不随首实例生死抖动——首实例删除后回归未配置态）
+  const definitionAfterDelete = providerRow(reply3, BASE)
+  ev.assert('B: config.providers 无实例行、opendesign 定义行回归（kind=catalog、未配置）——用户侧状态已清',
+    definitionAfterDelete?.kind === 'catalog' && definitionAfterDelete?.apiKeySet === false
+      && !(reply3.providers ?? []).some((p) => p.id === SUFFIX_ID || (p.id === BASE && p.kind === 'instance')), {
+      channel: 'B',
+      expected: `无 '${SUFFIX_ID}' 行与任何 instance 行；'${BASE}' kind='catalog' apiKeySet=false`,
+      actual: `ids=${(reply3.providers ?? []).map((p) => `${p.id}:${p.kind}`).join(',')}`,
+    })
+  const ml3 = await pollModelList(protocol, instanceModelsClearedWithFauxIntact)
   ev.assert('B: model.list 无 opendesign 模型，faux 演员仍在（无塌陷）', Boolean(ml3), {
     channel: 'B',
     expected: 'opendesign 两 id 均空 + faux-1 在',
     actual: ml3 ? '已收敛' : '轮询 20s 未收敛',
   })
-  const enabled2 = readJsonIfExists(settingsFilePath(dataDir))?.enabledModels ?? []
-  ev.assert('C: enabledModels 无 opendesign pattern', !enabled2.some((p) => p.startsWith(`${BASE}/`)), {
-    channel: 'C',
-    expected: `无 '${BASE}/…'`,
-    actual: `[${enabled2.join(',')}]`,
-  })
-  const modelKeys2 = Object.keys(readJsonIfExists(modelsFilePath(dataDir))?.providers ?? {})
-  const authKeys2 = Object.keys(readJsonIfExists(authFilePath(dataDir)) ?? {})
-  ev.assert('C: 删除链全程 models.json / auth.json 无 opendesign 条目', ![BASE, SUFFIX_ID].some((id) => modelKeys2.includes(id) || authKeys2.includes(id)), {
-    channel: 'C',
-    expected: '两文件均无 opendesign 键',
-    actual: `models=[${modelKeys2.join(',')}] auth=[${authKeys2.join(',')}]`,
-  })
+  assertNoResidualEntries(ctx)
 }
 
 /** 行为面：删除后默认模型不塌陷（session.create 仍成功，faux/faux-1 生效）。 */

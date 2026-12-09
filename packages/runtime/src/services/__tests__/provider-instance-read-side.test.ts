@@ -18,7 +18,10 @@
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { ProviderId, ProviderInstance } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import { ProviderCredentialResolver, type ProviderCredentialResolverDeps } from '../auth/provider-credential-resolver.js'
+import type { Credential } from '../auth/auth-storage.js'
+import { ModelService } from '../model-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
 import {
@@ -28,6 +31,8 @@ import {
   hasUsableInstanceApiKey,
   instanceCredentialEnvNames,
   isCommandCredentialValue,
+  isTaijiExtraProvider,
+  isUsableCredentialValue,
   readInstanceModelOverride,
 } from '../provider-catalog.js'
 import type { CatalogOverlayState } from '../provider-catalog-refresh.js'
@@ -81,7 +86,7 @@ function toProviderModelOf(m: { id: string; name?: string; api?: string; baseUrl
 function makeResolver(instances: ProviderInstance[]): ProviderCredentialResolver {
   const deps: ProviderCredentialResolverDeps = {
     authService: { getCredential: vi.fn(async () => undefined) },
-    authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+    authStorage: { getAllSync: vi.fn(() => ({})) },
     configStore: {
       readModels: vi.fn(() => ({ providers: {} })),
       getProviderConfig: vi.fn(() => undefined),
@@ -102,10 +107,11 @@ describe('实例凭据形态判据（provider-catalog 单点）', () => {
     expect(isCommandCredentialValue(undefined)).toBe(false)
   })
 
-  it('hasUsableInstanceApiKey：非空字符串且非 command 形态', () => {
+  it('hasUsableInstanceApiKey：非空字符串且非 command 形态；空白串与空串同判不算凭据（RX-01）', () => {
     expect(hasUsableInstanceApiKey('sk-plain')).toBe(true)
     expect(hasUsableInstanceApiKey('$TEAM_KEY')).toBe(true)
     expect(hasUsableInstanceApiKey('')).toBe(false)
+    expect(hasUsableInstanceApiKey('   ')).toBe(false)
     expect(hasUsableInstanceApiKey(COMMAND_KEY)).toBe(false)
     expect(hasUsableInstanceApiKey(123)).toBe(false)
     expect(hasUsableInstanceApiKey(undefined)).toBe(false)
@@ -157,7 +163,7 @@ describe('实例凭据引用名（pi 子进程出站 env 的按名放行名单�
   })
 })
 
-describe('凭据 resolver 实例源：command 形态读侧不算凭据', () => {
+describe('凭据 resolver：command 形态与空白串读侧都不算凭据', () => {
   it('同步存在性与批量清单不含 command 形态实例；常规解析返 unsupported，回显返回原值', async () => {
     const resolver = makeResolver([
       instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY }),
@@ -175,7 +181,7 @@ describe('凭据 resolver 实例源：command 形态读侧不算凭据', () => {
   it('command 形态命中即不降级低优先源（显式配置错误不被 models.json 残留静默接住）', async () => {
     const deps: ProviderCredentialResolverDeps = {
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: {
         readModels: vi.fn(() => ({ providers: { 'anthropic-2': { apiKey: 'models-json-key' } } })),
         getProviderConfig: vi.fn(() => ({ apiKey: 'models-json-key' })),
@@ -184,6 +190,60 @@ describe('凭据 resolver 实例源：command 形态读侧不算凭据', () => {
     }
     const resolver = new ProviderCredentialResolver(deps)
     await expect(resolver.resolveProviderCredential('anthropic-2')).resolves.toEqual({ unsupported: 'command' })
+  })
+
+  it('空白串实例 apiKey → 同步存在性与批量清单都不算凭据（RX-01：空白串与空串同判，三源同口径）', () => {
+    // 修复前 hasUsableInstanceApiKey 只拒 ''，'   ' 被判已配置（hasSync=true、进批量清单）
+    // → K8 未配置门控被绕过。收窄为 trim 判定后与 models.json 源同口径。
+    const resolver = makeResolver([
+      instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: '   ' }),
+      instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'sk-plain' }),
+    ])
+    expect(resolver.hasProviderCredential('anthropic-2')).toBe(false)
+    expect(resolver.hasProviderCredential('anthropic-3')).toBe(true)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set(['anthropic-3']))
+  })
+
+  it('auth.json 空白串凭据（api_key key / oauth access）→ 同步存在性、批量清单、常规解析与回显都不算凭据（RX2-01：同步/异步同判据）', async () => {
+    // 修复前同步形态走条目存在性（hasCredentialSync=true / listCredentialIds 含 id）——
+    // 设置页判已配置/已连接、K8 门控放行，而解析返回 undefined（同步/异步口径分叉）。
+    // 收口后同步判定读条目内容走 trim 门，四形态同结论：条目存在但 key 空白 = 无凭据。
+    const deps: ProviderCredentialResolverDeps = {
+      authService: { getCredential: vi.fn(async () => ({ type: 'api_key', key: '   ' }) as Credential) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'api_key', key: '   ' } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: vi.fn(() => ({ providers: {} })),
+        getProviderConfig: vi.fn(() => undefined),
+      } as unknown as IConfigStore,
+    }
+    const resolver = new ProviderCredentialResolver(deps)
+    expect(resolver.hasProviderCredential('anthropic')).toBe(false)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    await expect(resolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
+    await expect(resolver.resolveProviderApiKeyRaw('anthropic')).resolves.toBeUndefined()
+
+    // oauth access 同判：空白串 access 不当生效凭据（同步不算、readKey undefined；回显本就不出协议）
+    const oauthResolver = new ProviderCredentialResolver({
+      ...deps,
+      authService: { getCredential: vi.fn(async () => ({ type: 'oauth', access: '  ', refresh: 'r', expires: 0 }) as Credential) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'oauth', access: '  ', refresh: 'r', expires: 0 } }) as Record<string, Credential>) },
+    })
+    expect(oauthResolver.hasProviderCredential('anthropic')).toBe(false)
+    expect(oauthResolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    await expect(oauthResolver.resolveProviderCredential('anthropic')).resolves.toBeUndefined()
+  })
+
+  it('auth.json 条目 key 含前后空格但非全空白 → 仍算凭据（trim 只拒全空白，不误伤有效值）', () => {
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ anthropic: { type: 'api_key', key: ' sk-abc ' } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: vi.fn(() => ({ providers: {} })),
+        getProviderConfig: vi.fn(() => undefined),
+      } as unknown as IConfigStore,
+    })
+    expect(resolver.hasProviderCredential('anthropic')).toBe(true)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set(['anthropic']))
   })
 })
 
@@ -198,15 +258,23 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
   }
 
+  /**
+   * 按 id 取行（不用解构首行）：目录自 K8 起恒含附加段渠道定义行（opendesign），
+   * 零实例场景下它就是第一行——首行解构会把定义行当实例行断言。
+   */
+  function rowOf(instances: ProviderInstance[], id: string) {
+    return list(instances).find(row => row.id === id)!
+  }
+
   /** anthropic 快照的两个真实模型：选择条目必须解析到 base 当前定义。 */
   const ANTHROPIC_BASE = getBaseVisibleModels('anthropic')
   const SELECTED = ANTHROPIC_BASE[0]!
   const UNSELECTED = ANTHROPIC_BASE[1]!
 
   it('显式 models override 存在即整表覆盖：实例模型集 = override 清单（不再是 base 快照的全部）；条目为模型选择，端点随 base 定义不随条目携带', () => {
-    const [row] = list([
+    const row = rowOf([
       instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }] }),
-    ])
+    ], 'anthropic-2')
     expect(row.kind).toBe('instance')
     expect(row.models.map(m => m.id)).toEqual([SELECTED.id])
     // 2026-12-04 设计修订：override 条目不携带端点改写（store 读侧已剥除存量 baseUrl 键）
@@ -216,14 +284,14 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   it('选择条目以 base 完整定义为底折叠：只带 { id } 的选择也是完整模型（name / reasoning / input / context / maxTokens 等元数据不丢），同型字段条目值优先', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const [row] = list([
+      const row = rowOf([
         instance({
           id: 'anthropic-2',
           instanceOf: 'anthropic',
           apiKey: 'k',
           models: [{ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 }, { id: UNSELECTED.id, enabled: false }],
         }),
-      ])
+      ], 'anthropic-2')
       const [renamed, plain] = row.models
       // 条目覆盖的两个字段取条目值
       expect(renamed).toMatchObject({ id: SELECTED.id, name: 'Renamed by selection', contextWindow: 123456 })
@@ -233,9 +301,9 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
       // 只带 { id, enabled } 的选择 = base 完整定义 + 模型启停
       expect(plain).toEqual({ ...toProviderModelOf(UNSELECTED), enabled: false })
       // 类型错的选择值在 runtime 读侧忽略（字段保持 base 定义值；pi 侧由注册期结构校验裁决）
-      const [typed] = list([
+      const typed = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id, input: 'text', contextWindow: 'huge' }] }),
-      ])
+      ], 'anthropic-2')
       expect(typed.models[0]).toMatchObject({ input: SELECTED.input, contextWindow: SELECTED.contextWindow })
     } finally {
       consoleWarn.mockRestore()
@@ -245,13 +313,13 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   it('选择条目 id 不在 base 当前可见集 → 丢弃该条 + 告警；全部丢弃视同缺省（继承 base 当前可见集，与 pi 侧实例桥同一结论）', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const [ghostOnly] = list([
+      const ghostOnly = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }),
-      ])
+      ], 'anthropic-2')
       expect(ghostOnly.models.map(m => m.id)).toEqual(ANTHROPIC_BASE.map(m => m.id))
-      const [partial] = list([
+      const partial = rowOf([
         instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: SELECTED.id }, { id: 'ghost-model' }] }),
-      ])
+      ], 'anthropic-2')
       expect(partial.models.map(m => m.id)).toEqual([SELECTED.id])
       expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 2 个条目'))
     } finally {
@@ -270,8 +338,9 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
           healthy,
           base,
         ])
-        // 实例行按实例文件顺序追加（隔离行不出现在任何位置）：healthy 与同 id 首实例 base 行照常
-        expect(rows.map(row => row.id)).toEqual(['anthropic-3', 'anthropic'])
+        // 实例行按实例文件顺序追加（隔离行不出现在任何位置）：healthy 与同 id 首实例 base 行照常。
+        // 首项 opendesign = K8 常驻的附加段定义行（零实例时不参与同 id 剔除）
+        expect(rows.map(row => row.id)).toEqual(['opendesign', 'anthropic-3', 'anthropic'])
       }
       expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('含畸形条目'))
     } finally {
@@ -280,16 +349,46 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   })
 
   it('override 缺省 / 空数组：模型集 = base 模板快照', () => {
-    const baseCount = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' })])[0].models.length
+    const baseCount = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' })], 'anthropic-2').models.length
     expect(baseCount).toBeGreaterThan(1)
-    expect(list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [] })])[0].models.length).toBe(baseCount)
+    expect(rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [] })], 'anthropic-2').models.length).toBe(baseCount)
   })
 
   it('command 形态凭据的实例不显示已配置（与 pi 侧实例桥读侧拒绝不注册同一结论）', () => {
-    const [row] = list([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY })])
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: COMMAND_KEY })], 'anthropic-2')
     expect(row.apiKeySet).toBe(false)
     expect(row.authMethod).toBeUndefined()
     expect(row.status).toBe('not_configured')
+  })
+
+  it('custom 条目 apiKey 为空白串/非字符串 → 行不标已配置（RX2-02：!!config.apiKey 收窄为 trim 非空字符串判定，与 catalog 同判）', () => {
+    // 修复前宽松 truthy（!!config.apiKey）把空白串与对象形态误判已配置（apiKeySet=true /
+    // status=connected），而 resolver 判无凭据（显示 ≠ 生效：额度拉取 / 连接测试 / zcode
+    // 镜像都按无凭据处理）。收窄后与 catalog 路径（F-G2-3）同一表达式。enabled 不在此门控
+    // （custom 行 deriveEnabled 不看凭据），不断言。
+    const store = {
+      readModels: () => ({
+        providers: {
+          'my-blank': { apiKey: '   ', name: 'My Blank' },
+          'my-obj': { apiKey: { stolen: 1 }, name: 'My Obj' },
+          'my-valid': { apiKey: 'sk-real', name: 'My Valid' },
+        },
+      }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const rows = listProviders(store, undefined, undefined, makeResolver([]), { listSync: () => [] })
+    const blank = rows.find(r => r.id === 'my-blank')!
+    expect(blank.kind).toBe('custom')
+    expect(blank.apiKeySet).toBe(false)
+    expect(blank.status).toBe('not_configured')
+    const obj = rows.find(r => r.id === 'my-obj')!
+    expect(obj.apiKeySet).toBe(false)
+    expect(obj.status).toBe('not_configured')
+    // 对照：有效凭据仍判已配置（收窄不误伤）
+    const valid = rows.find(r => r.id === 'my-valid')!
+    expect(valid.apiKeySet).toBe(true)
+    expect(valid.status).toBe('connected')
   })
 })
 
@@ -345,7 +444,7 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
     expect(suffixRow?.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
 
     // 同 id 首实例接管 base 行（R3 同 id 撞名守卫）：模型集同样跟上
-    const [firstRow] = rows([first])
+    const firstRow = rows([first]).find(row => row.id === BASE)!
     expect(firstRow.kind).toBe('instance')
     expect(firstRow.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
   })
@@ -399,5 +498,325 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
       input: ['text'],
       contextWindow: 123456,
     })
+  })
+})
+
+describe('实例展示名解析四态（K2 存量兼容读：别名视同缺省的条件）', () => {
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getEnabledModels: () => [],
+    ensureProviderInWhitelist: () => {},
+  } as unknown as IConfigStore
+
+  function list(instances: ProviderInstance[]) {
+    return listProviders(configStore, undefined, undefined, makeResolver([]), { listSync: () => instances })
+  }
+
+  /** 按 id 取行（K8 起目录恒含 opendesign 定义行，首行解构不再对应被测实例）。 */
+  function rowOf(instances: ProviderInstance[], id: string) {
+    return list(instances).find(row => row.id === id)!
+  }
+
+  it('别名 = base 快照模板名（旧版 bug 产物）→ 视同缺省走编号派生（判等对象是模板名不是 instanceOf id）', () => {
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'Anthropic' })], 'anthropic-2')
+    expect(row.name).toBe('Anthropic-2')
+  })
+
+  it('别名空白（空串 / 全空白）→ 视同缺省走编号派生（?? 对空串不回落的旧行为新修）', () => {
+    expect(rowOf([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '' })], 'anthropic-3')?.name).toBe('Anthropic-3')
+    expect(rowOf([instance({ id: 'anthropic-3', instanceOf: 'anthropic', apiKey: 'k', name: '   ' })], 'anthropic-3')?.name).toBe('Anthropic-3')
+  })
+
+  it('别名正常自定义（非空白且 ≠ 模板名）→ 用别名（展示名不派生）', () => {
+    const row = rowOf([instance({ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', name: 'My Team Key' })], 'anthropic-2')
+    expect(row.name).toBe('My Team Key')
+  })
+
+  it('首实例（id = instanceOf）无别名 → base 模板名（派生规则本体不变：首实例无后缀）', () => {
+    const row = rowOf([instance({ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' })], 'anthropic')
+    expect(row.kind).toBe('instance')
+    expect(row.name).toBe('Anthropic')
+  })
+
+  it('别名前后空白（trim 后合法）→ 展示名 = trim 后别名，与真名行在标签层碰撞消歧（F-G2-2）', () => {
+    // 读侧派生 trim（修复前返回未 trim 原值 ' Anthropic '，前导空白参与标签碰撞判定失效）。
+    // 文件零改写：trim 只在返回值，instance.name 落盘不动。
+    // base 用 opendesign（模板名 'OpenDesign' ≠ 别名 'Anthropic'）：避开 K2「别名 = 模板名
+    // 视同缺省」分支——若用 anthropic，trim 后恰撞模板名会走编号派生，trim 语义被掩盖。
+    const configStoreWithRealNameRow = {
+      readModels: () => ({ providers: { 'my-key': { apiKey: 'k', name: 'Anthropic' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const rows = listProviders(configStoreWithRealNameRow, undefined, undefined, makeResolver([]), {
+      listSync: () => [instance({ id: 'opendesign-2', instanceOf: 'opendesign', apiKey: 'k', name: ' Anthropic ' })],
+    })
+    const instanceRow = rows.find(r => r.id === 'opendesign-2')!
+    expect(instanceRow.name).toBe('Anthropic')
+    // 标签层：trim 归一后两行同名（真名 custom 行 vs 空白变体实例行）→ 都带消歧后缀
+    const labels = buildProviderLabelIndex(rows)
+    expect(labels.get(instanceRow.id)).toBe('Anthropic (opendesign-2)')
+    expect(labels.get('my-key' as ProviderId)).toBe('Anthropic (my-key)')
+  })
+})
+
+describe('taijiExtra 附加段渠道定义行（K8/G7：内建常驻、首实例抑制、删除后回归）', () => {
+  const BASE = 'opendesign'
+  const configStore = {
+    readModels: () => ({ providers: {} }),
+    getEnabledModels: () => [],
+    ensureProviderInWhitelist: () => {},
+  } as unknown as IConfigStore
+
+  /** 凭据 resolver 桩：listProviders 的 apiKeySet 只消费批量清单一个成员。 */
+  function resolverWith(credentialIds: string[]) {
+    return {
+      hasProviderCredential: () => false,
+      listCredentialBackedProviderIds: () => new Set(credentialIds),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as Parameters<typeof listProviders>[3]
+  }
+
+  function rows(instances: ProviderInstance[], credentialIds: string[] = []) {
+    const authStorage = { listCredentialIds: () => credentialIds } as unknown as Parameters<typeof listProviders>[1]
+    return listProviders(configStore, authStorage, undefined, resolverWith(credentialIds), { listSync: () => instances })
+  }
+  const rowOf = (instances: ProviderInstance[], id: string, credentialIds: string[] = []) =>
+    rows(instances, credentialIds).find(row => row.id === id)
+
+  it('零实例：定义行常驻（kind=catalog、apiKeySet=false、enabled=false），不依赖用户首实例', () => {
+    const row = rowOf([], BASE)
+    expect(row).toBeDefined()
+    expect(row!.kind).toBe('catalog')
+    expect(row!.name).toBe('OpenDesign')
+    expect(row!.apiKeySet).toBe(false)
+    expect(row!.status).toBe('not_configured')
+    // 未配置门控：两条派生链（model-service 的 aggregateModels / 路由候选）都判
+    // enabled !== false，故模型不进 model.list、渠道不进路由候选（实测断言在 T6 scenario）
+    expect(row!.enabled).toBe(false)
+    // F2 标记：常驻定义行占位（renderer 据此隐藏启停/移除两个无效动作）
+    expect(row!.builtinDefinitionRow).toBe(true)
+    // 模型集仍是模板集（行内可预览，只是不参与选择；已接入计数不认它——F1 判据走 enabled）
+    expect(row!.models.length).toBe(getTaijiExtraTemplateModels(BASE).length)
+  })
+
+  it('配置凭据后同一 id 转为已配置启用（同一行无缝转换，不是另一行）', () => {
+    const row = rowOf([], BASE, [BASE])
+    expect(row!.kind).toBe('catalog')
+    expect(row!.apiKeySet).toBe(true)
+    expect(row!.status).toBe('connected')
+    expect(row!.enabled).toBe(true)
+    // F2：同一行无缝转正，占位标记消失
+    expect(row!.builtinDefinitionRow).toBeUndefined()
+  })
+
+  it('首实例（id = base id）在位：定义行被既有同 id 守卫抑制，只剩实例行（零新守卫）', () => {
+    const first = instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })
+    const all = rows([first])
+    const baseRows = all.filter(row => row.id === BASE)
+    expect(baseRows).toHaveLength(1)
+    expect(baseRows[0]!.kind).toBe('instance')
+    expect(baseRows[0]!.instanceOf).toBe(BASE)
+  })
+
+  it('首实例删除（后缀实例仍在）：定义行回归未配置禁用态，后缀实例行不受影响', () => {
+    const suffix = instance({ id: `${BASE}-2`, instanceOf: BASE, apiKey: 'k2' })
+    const before = rows([instance({ id: BASE, instanceOf: BASE, apiKey: 'k' }), suffix])
+    expect(before.filter(row => row.id === BASE)[0]!.kind).toBe('instance')
+
+    // 删除首实例 = 实例清单里不再有该条（runtime 读侧每次现读盘）
+    const after = rows([suffix])
+    const row = after.find(r => r.id === BASE)
+    expect(row!.kind).toBe('catalog')
+    expect(row!.apiKeySet).toBe(false)
+    expect(row!.enabled).toBe(false)
+    // 后缀实例行保留且 instanceOf 仍指向 base（徽章解析对象稳定）
+    const suffixRow = after.find(r => r.id === `${BASE}-2`)
+    expect(suffixRow!.kind).toBe('instance')
+    expect(suffixRow!.instanceOf).toBe(BASE)
+    expect(suffixRow!.name).toBe('OpenDesign-2')
+  })
+
+  it('快照 taijiExtra 判据单点消费：opendesign 经 isTaijiExtraProvider 认定为附加段，定义行随之常驻', () => {
+    expect(isTaijiExtraProvider(BASE)).toBe(true)
+    expect(rowOf([], BASE)?.kind).toBe('catalog')
+  })
+
+  it('taijiExtra 条目 apiKey 为非字符串（非空对象）→ 不算凭据，门控仍生效、模板模型不进 model.list（F-G2-3）', () => {
+    // models.json 手工编辑产物：宽松 truthy 判定（!!override?.apiKey）会把对象误判已配置，
+    // 未配置门控被绕过 → enabled=true、模板模型进 model.list、选中发请求必败。收窄为
+    // 「非空字符串才算凭据」后门控不受畸形 apiKey 影响。
+    const maliciousStore = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: { stolen: 'object' } } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const all = listProviders(maliciousStore, undefined, undefined, resolverWith([]), { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
+    // model.list 聚合链（两条派生链判 enabled !== false）：门控行的模板模型不进选择集
+    const modelService = new ModelService({} as ConstructorParameters<typeof ModelService>[0])
+    modelService.setServices(
+      {} as Parameters<ModelService['setServices']>[0],
+      { getScopedModels: (): string[] => [] } as Parameters<ModelService['setServices']>[1],
+      {} as Parameters<ModelService['setServices']>[2],
+    )
+    const modelList = modelService.aggregateModelsWithScoped(all, [])
+    expect(modelList.some(m => m.providerId === BASE)).toBe(false)
+  })
+
+  it('models.json override 的合法字符串 apiKey → 算凭据（正向对照，pin 住 hasUsableStoredApiKey 的放行半边）', () => {
+    // F-G2-3/RX2-02 锁的是畸形形态的拒绝半边；本条锁正向：合法字符串 apiKey 仍算凭据
+    // （apiKeySet=true/connected/enabled）——若收口误伤合法值（trim 后非空的字符串被拒），
+    // 或删掉收口行（回归宽松 truthy）导致本用例反向波动，都应在此变红。
+    const store = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: 'sk-normal-key' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const all = listProviders(store, undefined, undefined, resolverWith([]), { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(true)
+    expect(row.status).toBe('connected')
+    expect(row.enabled).toBe(true)
+  })
+
+  it('taijiExtra 条目 apiKey 为空白串（手改 models.json 产物）→ 生产 resolver 判不算凭据，门控仍生效（RX-01）', () => {
+    // F-G2-3 用例锁的是对象形态且用空集桩 resolver；本条用真实 ProviderCredentialResolver
+    // 锁生产路径：修复前 isUsableApiKey 只拒 ''，'   ' 进批量清单 → apiKeySet=true /
+    // status=connected / enabled=true，K8 未配置门控被绕过。空白串收窄为 trim 判定后
+    // 批量清单为空，门控与对象形态同结论。
+    const whitespaceStore = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: '   ' } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
+      configStore: {
+        readModels: () => ({ providers: { [BASE]: { apiKey: '   ' } } }),
+        getProviderConfig: () => ({ apiKey: '   ' }),
+      } as unknown as IConfigStore,
+    })
+    // 生产批量清单（apiKeySet 的数据源）：空白串不进有凭据集合
+    expect(resolver.hasProviderCredential(BASE)).toBe(false)
+    expect(resolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    const all = listProviders(whitespaceStore, undefined, undefined, resolver, { listSync: () => [] })
+    const row = all.find(r => r.id === BASE)!
+    expect(row.kind).toBe('catalog')
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
+  })
+
+  it('auth.json 空白 key 条目经同步判定 → 不进批量清单，K8 门控不放行（RX2-01：同步/异步同判据）', () => {
+    // 修复前同步形态走条目存在性：auth.json {opendesign:{type:'api_key',key:'   '}} →
+    // 批量清单含 id → apiKeySet=true / enabled=true，K8 未配置门控被绕过，而同一
+    // resolver 的解析返回 undefined。收口后同步判定读条目内容走 trim 门，与 RX-01
+    // 的 models.json 空白串用例同结论。
+    const blankAuthResolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ [BASE]: { type: 'api_key', key: '   ' } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: () => ({ providers: {} }),
+        getProviderConfig: () => undefined,
+      } as unknown as IConfigStore,
+    })
+    expect(blankAuthResolver.hasProviderCredential(BASE)).toBe(false)
+    expect(blankAuthResolver.listCredentialBackedProviderIds()).toEqual(new Set())
+    const row = listProviders(configStore, undefined, undefined, blankAuthResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    expect(row.apiKeySet).toBe(false)
+    expect(row.status).toBe('not_configured')
+    expect(row.enabled).toBe(false)
+
+    // oauth 空白 access 同判（oauth access 与 api key 都是 trim 非空才算凭据）
+    const blankOauthResolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({ [BASE]: { type: 'oauth', access: '  ', refresh: 'r', expires: 0 } }) as Record<string, Credential>) },
+      configStore: {
+        readModels: () => ({ providers: {} }),
+        getProviderConfig: () => undefined,
+      } as unknown as IConfigStore,
+    })
+    const oauthRow = listProviders(configStore, undefined, undefined, blankOauthResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    expect(oauthRow.apiKeySet).toBe(false)
+    expect(oauthRow.enabled).toBe(false)
+  })
+})
+
+describe('凭据可用性判据三源对拍（trim 门共享原语 isUsableCredentialValue）', () => {
+  const BASE = 'opendesign'
+  // 同一输入矩阵打三源公共面：resolver isUsableApiKey 与 helper hasUsableStoredApiKey 是
+  // 私有函数，经各自公共投影观察（auth.json / 实例源桩清空，投影值只由 models.json trim
+  // 门决定）；catalog hasUsableInstanceApiKey 导出直调。历史形态：trim 门曾三处各写一份、
+  // 「三源同判据」注释互引，一处收紧另两处忘改无红灯——收编共享原语后本组对拍防回归
+  // （对拍语义：resolver/helper 全矩阵同输出，catalog 唯 command 形态额外 false）。
+  const MATRIX: ReadonlyArray<{ label: string; value: unknown; usable: boolean }> = [
+    { label: '空串（schema 违规）', value: '', usable: false },
+    { label: '空白串（手改产物）', value: '   ', usable: false },
+    { label: '合法字符串 key', value: 'sk-normal-key', usable: true },
+    { label: 'command 形态（! 前缀）', value: COMMAND_KEY, usable: true },
+    { label: '数字（手改产物）', value: 42, usable: false },
+    { label: 'null', value: null, usable: false },
+    { label: 'undefined（缺失）', value: undefined, usable: false },
+    { label: '非空对象（手改产物）', value: { stolen: 'object' }, usable: false },
+  ]
+
+  /** resolver isUsableApiKey 投影：hasProviderCredential = auth.json(空) ∪ 实例(空) ∪ models.json trim 门。 */
+  function resolverModelsJsonUsable(value: unknown): boolean {
+    const resolver = new ProviderCredentialResolver({
+      authService: { getCredential: vi.fn(async () => undefined) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
+      configStore: {
+        readModels: () => ({ providers: { [BASE]: { apiKey: value } } }),
+        getProviderConfig: () => ({ apiKey: value }),
+      } as unknown as IConfigStore,
+    })
+    return resolver.hasProviderCredential(BASE)
+  }
+
+  /** helper hasUsableStoredApiKey 投影：catalog 行 apiKeySet = 凭据批量清单(空) ∪ 本判定。 */
+  function helperStoredApiKeyUsable(value: unknown): boolean {
+    const store = {
+      readModels: () => ({ providers: { [BASE]: { apiKey: value } } }),
+      getEnabledModels: () => [],
+      ensureProviderInWhitelist: () => {},
+    } as unknown as IConfigStore
+    const stubResolver = {
+      hasProviderCredential: () => false,
+      listCredentialBackedProviderIds: () => new Set<string>(),
+      resolveProviderCredential: async () => undefined,
+      resolveProviderApiKeyRaw: async () => undefined,
+      resolveProviderBaseUrl: () => undefined,
+    } as unknown as Parameters<typeof listProviders>[3]
+    const row = listProviders(store, undefined, undefined, stubResolver, { listSync: () => [] }).find(r => r.id === BASE)!
+    return row.apiKeySet
+  }
+
+  it('共享原语：纯 trim 门，全矩阵与 resolver / helper 投影同输出', () => {
+    for (const { value, usable } of MATRIX) {
+      expect(isUsableCredentialValue(value)).toBe(usable)
+      expect(resolverModelsJsonUsable(value)).toBe(usable)
+      expect(helperStoredApiKeyUsable(value)).toBe(usable)
+    }
+  })
+
+  it('catalog 版 = 原语 ∧ 非 command：全矩阵同输出，唯 command 形态额外 false（实例注册面语义，不并入原语）', () => {
+    for (const { value, usable } of MATRIX) {
+      const isCommand = typeof value === 'string' && value.startsWith('!')
+      expect(hasUsableInstanceApiKey(value)).toBe(isCommand ? false : usable)
+    }
+    // command 维度只属实例注册面（实例桥读侧拒绝不注册）；models.json / auth.json /
+    // catalog 源不存在该维度——本条把三源间唯一语义分歧点钉在 command 形态上。
+    expect(hasUsableInstanceApiKey(COMMAND_KEY)).toBe(false)
+    expect(resolverModelsJsonUsable(COMMAND_KEY)).toBe(true)
+    expect(helperStoredApiKeyUsable(COMMAND_KEY)).toBe(true)
   })
 })

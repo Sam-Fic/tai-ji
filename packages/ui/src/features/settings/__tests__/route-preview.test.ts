@@ -33,7 +33,7 @@ import {
   truncationInfo,
   weekdayBusinessWindow,
 } from '../provider/route-preview'
-import { AGGREGATION_PROVIDER_ID, TIME_WINDOW_DAYS, TIME_WINDOW_SLOTS_PER_DAY } from '@taiji/shared'
+import { AGGREGATION_PROVIDER_ID, TIME_WINDOW_DAYS, TIME_WINDOW_SLOTS_PER_DAY, buildProviderLabelIndex } from '@taiji/shared'
 
 function prov(overrides: Omit<Partial<ProviderInfo>, 'id'> & { id: string }): ProviderInfo {
   const id = overrides.id as ProviderId
@@ -482,5 +482,36 @@ describe('specialOverrideFor 特殊日期匹配（D13）', () => {
     ]
     expect(specialOverrideFor(specials, '2026-12-24')?.id).toBe('s1')
     expect(specialOverrideFor(specials, '2026-12-25')).toBeUndefined()
+  })
+})
+
+// ── 渠道标签同名消歧（provider-instance-identity K4：路由页标签面与候选/选项的对账）──
+
+describe('渠道标签投影 × 换渠道选项（K4 ②：同名 → name (id)，唯一名 → name，聚合不参碰撞）', () => {
+  const providers = [
+    prov({ id: 'zhipu', name: '智谱', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: 'zhipu-2', name: '智谱', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: 'solo', name: '唯一渠道', models: [{ id: 'glm-5-3' }] }),
+    prov({ id: AGGREGATION_PROVIDER_ID, name: '智谱', kind: 'aggregation', models: [{ id: 'glm-5-3' }] }),
+  ]
+
+  it('同名行各带 id 后缀，唯一名裸名，聚合条目不产出标签也不参与同名判定', () => {
+    // key 放宽为 string：断言用裸字符串 id 查表（与组件 lookup 同式，无需 branded 断言）
+    const labels = new Map<string, string>(buildProviderLabelIndex(providers))
+    expect(labels.get('zhipu')).toBe('智谱 (zhipu)')
+    expect(labels.get('zhipu-2')).toBe('智谱 (zhipu-2)')
+    expect(labels.get('solo')).toBe('唯一渠道')
+    expect(labels.has(AGGREGATION_PROVIDER_ID)).toBe(false)
+  })
+
+  it('endpointProviderOptions 输出 × 标签投影 = 端点下拉基串（RouteEndpointRow optionLabel 消费形态）', () => {
+    const r = routeOf({ members: [member({ id: 'a', providerId: 'zhipu' })] })
+    const opts = endpointProviderOptions(r, member({ id: 'a', providerId: 'zhipu' }), providers)
+    // 标签索引与组件同式：从全量 providers 现算（非选项子集）并放宽 key，再按选项 id 取基串
+    const labels = new Map<string, string>(buildProviderLabelIndex(providers))
+    const optionLabels = opts.map((o) => labels.get(o.provider.id) ?? o.provider.id)
+    // 当前渠道 zhipu 保留（同名带后缀）+ 未占用的 zhipu-2（同名带后缀）+ solo（唯一名裸名）；聚合排除
+    expect(opts.map((o) => o.provider.id)).toEqual(['zhipu', 'zhipu-2', 'solo'])
+    expect(optionLabels).toEqual(['智谱 (zhipu)', '智谱 (zhipu-2)', '唯一渠道'])
   })
 })

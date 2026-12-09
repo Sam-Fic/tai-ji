@@ -671,7 +671,11 @@ export function initExtensionHostBridge(app: App): void {
       log: console.warn,
     },
   })
-  notificationController.subscribe()
+  // dispose 接入 lastInitHandles 链：bus 是模块级单例，重复 init（测试文件内多用例各装配
+  // 一次）不回收旧订阅会跨用例累积 controller——同一事件每个 controller 各打一行日志
+  //（U12-E emit 一次 status-change 在第 5 个用例打出 5 行重复 debug，实测）。生产单次
+  // 装配不受影响；幂等（subscribe 侧 unsubscribe 数组清空语义）。
+  const stopNotifications = notificationController.subscribe()
 
   // ── u4b（AP-1/AP-2）渲染宿主接线 ────────────────────────────────
 
@@ -863,6 +867,7 @@ export function initExtensionHostBridge(app: App): void {
       stopHeaderActionsSync()
       stopPluginUiSnapshotSync()
       stopUnregisteredMountPointWarn()
+      stopNotifications()
       bridge.dispose()
     },
   }

@@ -252,6 +252,9 @@ export default {
     instanceIdOccupied: '"{name}" is currently connected as an instance: this channel id is occupied by an instance, and saving methods that write credentials into auth.json (OAuth login, etc.) would add an entry with the same id and shadow the instance API key (displayed and effective credentials would differ). Delete the instance first, or add another instance of the same channel with an API key.',
     // Instance edit body: instance credentials are API keys only (switch table R10: OAuth instances are not supported in this phase)
     instanceOAuthUnsupported: 'Instance credentials support API keys only: OAuth login for multiple instances is not supported yet.',
+    // D1-01 guard-hit notice (RX-06): re-triggering save while a QuickSetup save is in flight
+    // no longer drops silently — surface an info toast, then return
+    quickSetupSaveInProgress: 'Save in progress — wait for the current save to finish before retrying',
     emptyTitle: 'No providers yet',
     emptyDesc: 'Add a channel with models first, then orchestrate session models in Model Routing.',
     // Next-step guide card (provider-aggregation D10 two-page architecture + external spec §6.5: connect first, orchestrate later)

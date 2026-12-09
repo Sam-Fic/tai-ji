@@ -31,7 +31,7 @@ import type { WebSocket as WsType } from 'ws';
 // ← provider-config-helper.test.ts
 // ======================================================================
 
-type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds'>
+type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
 
 let dir: string
@@ -69,6 +69,8 @@ function makeAuth(): FullAuthPick {
   return {
     listCredentialIds: vi.fn(() => []),
     hasCredentialSync: vi.fn(() => false),
+    // resolver 同步判定读条目内容（RX2-01 收口）；具体条目在各用例按需 mockReturnValue
+    getAllSync: vi.fn(() => ({})),
     remove: vi.fn().mockResolvedValue(undefined),
     set: vi.fn().mockResolvedValue(undefined),
     hasOAuth: vi.fn(() => false),
@@ -596,8 +598,9 @@ describe('M2b: listProviders 凭据判定走 resolver 批量 sync 版（链 5）
       getProviderConfig: vi.fn((id: string) => (providers as Record<string, unknown>)[id]),
     } as unknown as IConfigStore
     const auth = makeAuth()
-    // 凭据只在 auth.json（models.json 的 my-custom 无 apiKey）
+    // 凭据只在 auth.json（models.json 的 my-custom 无 apiKey）；同步条目与 id 清单同源
     vi.mocked(auth.listCredentialIds).mockReturnValue(['anthropic'])
+    vi.mocked(auth.getAllSync).mockReturnValue({ anthropic: { type: 'api_key', key: 'k' } })
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
       authStorage: auth,
@@ -2313,7 +2316,7 @@ describe('configure Key 联动（D4）', () => {
     ]
     deps.resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) } as unknown as IConfigStore,
       instances: { listSync: () => instances },
     })

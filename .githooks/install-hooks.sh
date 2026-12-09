@@ -2326,6 +2326,29 @@ if echo "$GLOBAL_SLOT_STAGED" | grep -qE "^packages/subagent-(core|engine-sdk)/s
 fi
 
 # ============================================================================
+# 宿主剥离键词表三方对账检查（branch-review G2，2026-12-08 gates 假红同族防复发）
+#   登记表 / 两消费字面量 / 检查脚本自身变更时触发：scripts/check-host-strip-env-keys-sync.mjs
+#   ——「宿主注入、子进程必剥」键的单一登记（test-guard/host-strip-env-keys.json）与
+#   quality-gates.mjs HOST_ONLY_ENV_KEYS / env-purity.ts HOST_IDENTITY_ENV_KEYS 两表
+#   字面量对账；互指注释缺失同红。不设独立 SKIP_* 开关（R1 后惯例，总开关兜底）。
+# ============================================================================
+
+HOST_STRIP_KEYS_STAGED=$(git diff --cached --name-only -- scripts/quality-gates.mjs test-guard/env-purity.ts test-guard/host-strip-env-keys.json scripts/check-host-strip-env-keys-sync.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs)
+if echo "$HOST_STRIP_KEYS_STAGED" | grep -qE "^scripts/quality-gates\.mjs$|^test-guard/env-purity\.ts$|^test-guard/host-strip-env-keys\.json$|^scripts/check-host-strip-env-keys-sync\.mjs$|^scripts/__tests__/check-host-strip-env-keys-sync\.test\.mjs$"; then
+    print_section "[宿主剥离键词表三方对账检查]"
+    if [ ! -f "scripts/check-host-strip-env-keys-sync.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-host-strip-env-keys-sync.mjs（宿主剥离键对账检查缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-host-strip-env-keys-sync.mjs; then
+        echo -e "${RED}[ERROR] 宿主剥离键词表三方不一致——以 test-guard/host-strip-env-keys.json 登记为准，quality-gates/env-purity 两处消费字面量同批补齐${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 宿主剥离键词表三方对账通过${NC}"
+fi
+
+# ============================================================================
 # subagent-service 聚合边界检查（H3/R5，subagent-service-decomposition S3 依赖单向）
 #   staged 命中六聚合（packages/subagent-core/src/execution/service/）或壳
 #   （subagent-service.ts）或检查脚本自身时触发：

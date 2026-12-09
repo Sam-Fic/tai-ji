@@ -171,12 +171,19 @@ function onRowEnter(model: ModelPickerModel, group: ModelPickerGroup): void {
     <!-- 分组列表（demo 行语言 = .pop-item：min-h 28 / 5px 8px 内边距 / r-sm 圆角 /
          fs-md 字号 / mid 字 hover 提 fg；max-h 滚动列表 real 独有，模型池可超一屏） -->
     <div class="max-h-[280px] overflow-y-auto" data-testid="model-picker-list">
+      <!-- 分组 key 用 providerId（provider-instance-identity K6）：显示名作 key 时同名渠道
+           （实例 × 同名 custom）撞 key 吞组；providerId 可选（ScheduleForm 直挂可缺省）
+           故保留 || 回落语义（空串/缺省落 provider 名，再落无标题组）。 -->
       <div
         v-for="group in filteredGroups"
-        :key="group.provider || '__ungrouped__'"
+        :key="group.providerId || group.provider || '__ungrouped__'"
       >
+        <!-- 标题文本已是标签投影产出（model-picker-data K4 ⑩，同名 `name (id)` 消歧）；
+             testid + data-provider-id 供真机按 id 定位「这一组」（K7，同名组文本定位会撞）。 -->
         <div
           v-if="group.provider"
+          data-testid="model-picker-group-title"
+          :data-provider-id="group.providerId"
           class="px-2 pb-[4px] pt-[6px] font-mono text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim"
         >
           {{ group.aggregation ? t('panel.modelSelect.routeGroupTitle') : group.provider }}

@@ -144,6 +144,29 @@ describe('ProviderPage', () => {
     hasOverride: false,
   }
 
+  /** 首实例 fixture（id = instanceOf：首实例态无徽章；同名消歧用例的 instance 侧） */
+  const FIRST_INSTANCE_P: ProviderInfo = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }],
+    kind: 'instance',
+    instanceOf: 'anthropic',
+  }
+
+  /** 同名 custom fixture（provider-instance-identity T3 形态：手工 custom 与首实例撞名） */
+  const SAME_NAME_CUSTOM_P: ProviderInfo = {
+    id: 'pinst-id-custom',
+    name: 'Anthropic',
+    apiKeySet: true,
+    status: 'connected',
+    enabled: true,
+    models: [{ id: 'custom-model', name: 'Custom Model' }],
+    kind: 'custom',
+  }
+
   let wrapper: ReturnType<typeof mount> | null = null
 
   beforeEach(() => {
@@ -181,6 +204,7 @@ describe('ProviderPage', () => {
             emits: ['oauthLogin', 'oauthLogout', 'saved', 'cancel'],
             template: `<div data-testid="provider-edit-body-stub">
             <span data-testid="stub-kind">{{ provider?.kind ?? "new" }}</span>
+            <input data-testid="provider-edit-name" :value="provider?.name" readonly />
             <span data-testid="stub-oauth-supported">{{ oauthSupported ? 'supported' : 'unsupported' }}</span>
             <span data-testid="stub-oauth-present">{{ oauthPresent === undefined ? 'unknown' : oauthPresent ? 'present' : 'absent' }}</span>
             <button data-testid="stub-oauth-login-btn" @click="$emit('oauthLogin')">login</button>
@@ -202,7 +226,7 @@ describe('ProviderPage', () => {
             name: 'ProviderQuickSetup',
             props: ['open', 'template', 'oauthAuthorized'],
             emits: ['save', 'cancel', 'oauthLogin'],
-            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button><button data-testid="stub-quicksetup-save-instance-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain', authMethod: 'api_key' } })">qs-save-instance</button><button data-testid="stub-quicksetup-save-oauth-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', authMethod: 'oauth' } })">qs-save-oauth</button></div>`,
+            template: `<div><button data-testid="stub-quicksetup-save-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain' } })">qs-save</button><button data-testid="stub-quicksetup-save-instance-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', apiKey: 'sk-plain', authMethod: 'api_key' } })">qs-save-instance</button><button data-testid="stub-quicksetup-save-oauth-btn" @click="$emit('save', { providerId: 'zai-coding-cn', data: { name: 'Z.AI Coding CN', authMethod: 'oauth' } })">qs-save-oauth</button><button data-testid="stub-quicksetup-save-broken-btn" @click="$emit('save', { providerId: 'zai-coding-cn' })">qs-save-broken</button></div>`,
           },
           OAuthDialog: { template: '<div />' },
           ConfirmDialog: {
@@ -408,6 +432,34 @@ describe('ProviderPage', () => {
       expect(badge.text()).toContain('Anthropic')
     })
 
+    it('同名消歧：instance anthropic 行与同名 custom 行行名各带 id 后缀，唯一名行不加（K4①标签原语）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const cardTextOf = (id: string) =>
+        wrapper.find(`[data-testid="provider-card"][data-provider-id="${id}"]`).text()
+      // 同名两行：标签 = `name (id)`（shared 原语产出，行名 span 消费）
+      expect(cardTextOf('anthropic')).toContain('Anthropic (anthropic)')
+      expect(cardTextOf('pinst-id-custom')).toContain('Anthropic (pinst-id-custom)')
+      // 唯一名行：无消歧后缀（常态噪音防入）
+      const unique = cardTextOf('anthropic-2')
+      expect(unique).toContain('Anthropic-2')
+      expect(unique).not.toContain('(anthropic-2)')
+    })
+
+    it('原始别名不泄漏：展开同名 custom 行 → 编辑体名称 = 原始 name（消歧标签不进表单，K4 不消费位）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const card = wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"]')
+      await card.find('[role="button"]').trigger('click')
+      await flushPromises()
+
+      const nameInput = wrapper.find('[data-testid="provider-edit-name"]')
+      expect(nameInput.exists()).toBe(true)
+      expect((nameInput.element as HTMLInputElement).value).toBe('Anthropic')
+    })
+
     it('首实例（id = instanceOf）不渲染徽标（关系退化，零 DOM）；实例行本体照常渲染', async () => {
       wrapper = mountPage([{ ...INSTANCE_P, id: 'anthropic' }])
       await flushPromises()
@@ -525,16 +577,61 @@ describe('ProviderPage', () => {
     })
   })
 
+  // ══ P-c07-3: 身份展示面接标签（删除确认 / 开关 aria-label / 占用 toast，与行名同一标签单点） ═
+
+  describe('P-c07-3: 身份展示面接标签（删除确认 / 开关 aria-label / 占用 toast）', () => {
+    it('启用开关 aria-label 用消歧标签（读屏听到的名字与行名同一身份，原始 name 无后缀）', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      const ariaOf = (id: string) =>
+        wrapper.find(`[data-testid="provider-card"][data-provider-id="${id}"] button[aria-label]`).attributes('aria-label')
+      expect(ariaOf('anthropic')).toContain('Anthropic (anthropic)')
+      expect(ariaOf('pinst-id-custom')).toContain('Anthropic (pinst-id-custom)')
+    })
+
+    it('删除确认标题用消歧标签（同名行时对话框可辨删的是哪条）；换目标行标题各带自己的 id', async () => {
+      wrapper = mountPage([FIRST_INSTANCE_P, SAME_NAME_CUSTOM_P])
+      await flushPromises()
+
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="anthropic"] [data-testid="provider-delete-btn"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (anthropic)')
+
+      // 不经确认直接换目标行：标题随 deleteTarget 更新，各带自己的 id（非同一文案复用）
+      await wrapper.find('[data-testid="provider-card"][data-provider-id="pinst-id-custom"] [data-testid="provider-delete-btn"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="dialog-title"]').text()).toContain('Anthropic (pinst-id-custom)')
+    })
+
+    it('instanceIdOccupied toast 用消歧标签（占用行与同名行并存时可辨占用者是谁）', async () => {
+      const occupant: ProviderInfo = { ...INSTANCE_P, id: 'zai-coding-cn', instanceOf: 'zai-coding-cn', name: 'Z.AI Coding CN' }
+      const sameNameCustom: ProviderInfo = { ...CUSTOM_P, name: 'Z.AI Coding CN' }
+      wrapper = mountPage([occupant, sameNameCustom])
+      await flushPromises()
+
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-quicksetup-save-oauth-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(configMock.setProvider).not.toHaveBeenCalled()
+      // 修复前 toast 用 occupant.name 原值（无后缀）：两行视觉同名 'Z.AI Coding CN'，指认不出占用实例
+      expect(useToast().toasts.value.some(t => t.type === 'error' && t.message.includes('Z.AI Coding CN (zai-coding-cn)'))).toBe(true)
+    })
+  })
+
   describe('provider-instances: QuickSetup 创建流分流（无独立实例入口，runtime 判定 id）', () => {
-    it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf', async () => {
+    it('凭据承载形态（api_key）→ 调 createProviderInstance（不走 setProvider），入参带 instanceOf 且不转发 name（模板名原样作别名会短路 runtime 编号派生）', async () => {
       configMock.createProviderInstance.mockResolvedValueOnce({ providerId: 'zai-coding-cn' })
       wrapper = await runQuickSetupFlow('stub-quicksetup-save-instance-btn')
 
-      expect(configMock.createProviderInstance).toHaveBeenCalledWith({
-        instanceOf: 'zai-coding-cn',
-        apiKey: 'sk-plain',
-        name: 'Z.AI Coding CN',
-      })
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+      const payload = configMock.createProviderInstance.mock.calls[0]?.[0] as Record<string, unknown>
+      expect(payload.instanceOf).toBe('zai-coding-cn')
+      expect(payload.apiKey).toBe('sk-plain')
+      // 表单构造的 name（模板名）不进实例创建载荷：name 是可选别名，缺省才走编号派生展示名
+      expect(Object.keys(payload).sort()).toEqual(['apiKey', 'instanceOf'])
       expect(configMock.setProvider).not.toHaveBeenCalled()
     })
 
@@ -579,6 +676,53 @@ describe('ProviderPage', () => {
 
       expect(configMock.setProvider).toHaveBeenCalledWith('zai-coding-cn', expect.objectContaining({ name: 'Z.AI Coding CN' }))
       expect(configMock.createProviderInstance).not.toHaveBeenCalled()
+    })
+
+    it('onQuickSetupSave 进行中二次触发 → createProviderInstance 仅被调一次（D1-01 双建守卫）；失败收终后守卫复位可重试', async () => {
+      // 挂起 promise：把 await 窗口拉长到手动释放，模拟保存按钮 disabled 只绑输入校验时
+      // await 期间仍可点击的真实双击形态（守卫行为断言不碰内部标记位）。
+      let rejectFn!: (e: Error) => void
+      configMock.createProviderInstance.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => { rejectFn = reject }),
+      )
+      wrapper = mountPage([])
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+      const saveBtn = wrapper.find('[data-testid="stub-quicksetup-save-instance-btn"]')
+
+      await saveBtn.trigger('click') // ① 进入 await 窗口（pending）
+      await saveBtn.trigger('click') // ② in-flight 重复触发 → handler 层守卫阻断双建
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
+      // RX-06②：in-flight 命中不再静默丢弃——info toast 提示保存进行中
+      expect(useToast().toasts.value.some(t => t.type === 'info' && t.message.includes('正在保存中'))).toBe(true)
+
+      // ③ 失败收终（失败保留弹窗：模板保持选中）→ 守卫复位，合法重试可再次进入
+      rejectFn(new Error('boom'))
+      await flushPromises()
+      await saveBtn.trigger('click')
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(2)
+    })
+
+    it('emit 载荷违约（data 缺失）→ error toast 且守卫复位，后续合法保存仍可进入（RX-06①：置位不卡死守卫）', async () => {
+      // 修复前：置位在 try 外、instanceEligible 判定读 data.authMethod 同步抛在 finally 之外
+      // → quickSetupSubmitting 恒 true，其后所有 QuickSetup 保存被静默丢弃直到页面重挂载。
+      wrapper = mountPage([])
+      await flushPromises()
+      await wrapper.find('[data-testid="stub-template-select-btn"]').trigger('click')
+      await flushPromises()
+
+      // 违约载荷：save 不带 data → handler 读 data.authMethod 抛 TypeError（catch 接住）
+      await wrapper.find('[data-testid="stub-quicksetup-save-broken-btn"]').trigger('click')
+      await flushPromises()
+      expect(useToast().toasts.value.some(t => t.type === 'error')).toBe(true)
+
+      // 守卫已复位（finally 覆盖置位）：合法载荷保存可再次进入
+      await wrapper.find('[data-testid="stub-quicksetup-save-instance-btn"]').trigger('click')
+      await flushPromises()
+      expect(configMock.createProviderInstance).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -859,6 +1003,21 @@ describe('ProviderPage', () => {
 
       const toasts = useToast().toasts.value
       expect(toasts.some(t => t.type === 'info' && t.message.includes('Coding Plan') && t.message.includes('My Custom'))).toBe(true)
+    })
+
+    it('编辑体 @saved 带 quotaAutoEnabled 且同名行在列 → toast 对象名用消歧标签（RX-05：第四展示面与行名同源）', async () => {
+      // 修复前第二参 = 原始 name（无后缀）：两行视觉同名 'My Custom'，指认不出开启额度的是哪条
+      const sameNameCustom2: ProviderInfo = { ...CUSTOM_P, id: 'my-custom-2' }
+      wrapper = mountPage([CUSTOM_P, sameNameCustom2])
+      await flushPromises()
+      await wrapper.find('[data-provider-id="my-custom-2"] [role="button"][aria-expanded="false"]').trigger('click')
+      await flushPromises()
+
+      await wrapper.find('[data-testid="stub-saved-quota-on-btn"]').trigger('click')
+      await flushPromises()
+
+      const toasts = useToast().toasts.value
+      expect(toasts.some(t => t.type === 'info' && t.message.includes('Coding Plan') && t.message.includes('My Custom (my-custom-2)'))).toBe(true)
     })
 
     it('编辑体 @saved 无 quotaAutoEnabled（编辑既有条目）→ 不 toast 额度提示', async () => {

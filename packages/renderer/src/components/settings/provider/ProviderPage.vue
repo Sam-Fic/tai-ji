@@ -92,6 +92,7 @@
           :credential-status="pluginSource.statusOf(p.id)"
           :route-refs="routeRefsOf(p.id)"
           :instance-of-name="instanceBaseNameOf(p)"
+          :display-name="providerLabelOf(p)"
           @toggle="toggleExpand"
           @toggle-enabled="onToggleEnabled(p, $event)"
           @set-default="onSetDefaultModel"
@@ -112,7 +113,7 @@
     <!-- 下一步引导卡（外部 spec §6.5：至少一个渠道拥有模型时显示；文案收敛 taiji 形态——
          spec 的「M 个端点」是路由页数据，接入页只报已接入模型数。按钮跳「模型路由」设置分区，
          经 open-route-page 上抛 SettingsModal 直切 model-route 分区（分区已登记）。 -->
-    <GroupCard v-if="routeGuideVisible" data-testid="provider-route-guide" class="mt-[16px]">
+    <GroupCard v-if="connectedRows.length > 0" data-testid="provider-route-guide" class="mt-[16px]">
       <template #head>
         <div class="gc-head-text">
           <h3 class="gc-title">{{ t('settings.provider.routeGuide.title') }}</h3>
@@ -150,8 +151,8 @@
       v-model:open="deleteDialogOpen"
       :variant="deleteTarget?.kind === 'catalog' ? 'default' : 'danger'"
       :title="deleteTarget?.kind === 'catalog'
-        ? t('settings.provider.removeConfirmTitle', { name: deleteTarget?.name ?? '' })
-        : t('settings.provider.deleteConfirmTitle', { name: deleteTarget?.name ?? '' })"
+        ? t('settings.provider.removeConfirmTitle', { name: deleteTargetLabel })
+        : t('settings.provider.deleteConfirmTitle', { name: deleteTargetLabel })"
       :description="deleteTarget?.kind === 'catalog'
         ? t('settings.provider.removeConfirmDesc')
         : t('settings.provider.deleteConfirmDesc')"
@@ -220,7 +221,7 @@ import type {
   SetProviderData,
   ProviderId,
 } from '@taiji/shared'
-import { collectProviderRouteRefs } from '@taiji/shared'
+import { buildProviderLabelIndex, collectProviderRouteRefs } from '@taiji/shared'
 import { getSettingsTransport, getSettingsStore, useSettings } from '@taiji/core'
 import type { RoutePageFocus } from '@taiji/ui/features/settings'
 import { useQuotaStore } from '@/stores/quota'
@@ -285,6 +286,8 @@ const {
 const builtinProviders = ref<BuiltinProviderTemplate[]>([])
 const selectedTemplate = ref<BuiltinProviderTemplate | null>(null)
 const showQuickSetup = ref(false)
+/** QuickSetup 保存 in-flight 标记（D1-01 双建守卫，handler 层即阻断，不传播到子弹窗）。 */
+const quickSetupSubmitting = ref(false)
 
 // RD-4#10：远程模型目录陈旧标记（refreshProviderCatalogs failed[] / reject → 「目录可能过期」）
 const { catalogsStale, refreshCatalogs } = useProviderCatalogsStale()
@@ -348,22 +351,30 @@ const existingAuthMethod = computed(() => {
  * - remoteSource 模板（models.json 落盘域，附加段实例不在本批）与 oauth / ambient 形态
  *   （凭据落 auth.json 的单账号语义）→ 既有 setProvider（upsert）。
  */
-async function onQuickSetupSave({
-  providerId,
-  data,
-}: {
-  providerId: string
-  data: SetProviderData
-}): Promise<void> {
-  const template = selectedTemplate.value
-  const instanceEligible = template !== null && !template.remoteSource
-    && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
+async function onQuickSetupSave(body: { providerId: string; data: SetProviderData }): Promise<void> {
+  const { providerId, data } = body
+  // in-flight 守卫（D1-01）：保存按钮 disabled 只绑输入校验，await 窗口内仍可点击，双击会
+  // 双建实例。守卫落在本 handler 层即阻断——不向 ProviderQuickSetup 传播新 prop（入口单点）。
+  // 命中不再静默丢弃（RX-06②）：await 窗口内重开另存被静默吞是「点了没反应」，提示后 return。
+  if (quickSetupSubmitting.value) {
+    toast.info(t('settings.provider.quickSetupSaveInProgress'))
+    return
+  }
   try {
+    // 置位进 try 首行（RX-06①）：置位与 try 之间原隔 instanceEligible 判定（读 data.authMethod）
+    // ——子组件 emit 载荷违约（data 缺失）同步抛在置位之后、finally 之外，守卫永久卡死
+    // （其后所有 QuickSetup 保存被静默丢弃直到页面重挂载）。置位在 try 内即被 finally 覆盖。
+    quickSetupSubmitting.value = true
+    const template = selectedTemplate.value
+    const instanceEligible = template !== null && !template.remoteSource
+      && (data.authMethod === 'api_key' || data.authMethod === 'env_var')
     if (instanceEligible) {
+      // 实例 RPC 的 name 是可选别名，缺省才走 runtime 编号派生（Anthropic-2 形态）：
+      // 把模板名原样作别名会短路派生（设置页同名行即该 bug 产物）。name 转发保留给
+      // setProvider 分支（remoteSource 模板落 models.json 需要名）。
       const res = await transport.createProviderInstance({
         instanceOf: providerId as ProviderId,
         apiKey: data.apiKey,
-        name: data.name,
       })
       showQuickSetup.value = false
       selectedTemplate.value = null
@@ -378,7 +389,7 @@ async function onQuickSetupSave({
       // 密钥（显示 ≠ 生效）。runtime 的 config.setProvider 同样拒收（instance_id_occupied），
       // 这里前置拦截只为把原因说在动作之前；改用 API 密钥保存即走创建实例分支。
       const occupant = props.providers.find(p => p.id === providerId && p.kind === 'instance')
-      if (occupant) return toast.error(t('settings.provider.instanceIdOccupied', { name: occupant.name }))
+      if (occupant) return toast.error(t('settings.provider.instanceIdOccupied', { name: providerLabelOf(occupant) }))
       const res = await transport.setProvider(providerId, data)
       showQuickSetup.value = false
       selectedTemplate.value = null
@@ -391,6 +402,8 @@ async function onQuickSetupSave({
   } catch (e) {
     // 失败保留弹窗（可重试/可取消）；错误文案透传（runtime 结构化拒绝 reason 或 transport 错误）
     toast.error(e instanceof Error ? e.message : String(e))
+  } finally {
+    quickSetupSubmitting.value = false
   }
 }
 
@@ -522,9 +535,7 @@ const deleteTarget = ref<ProviderInfo | null>(null)
 const deleting = ref(false)
 const deleteDialogOpen = computed({
   get: () => deleteTarget.value !== null,
-  set: (open: boolean) => {
-    if (!open) deleteTarget.value = null
-  },
+  set: (open: boolean) => { if (!open) deleteTarget.value = null },
 })
 
 /** 动作错误（删除/启用失败时显示，非静默吞） */
@@ -570,22 +581,38 @@ function instanceBaseNameOf(p: ProviderInfo): string | undefined {
   return props.providers.find((b) => b.id === p.instanceOf)?.name ?? p.instanceOf
 }
 
+// ── 行名标签（provider-instance-identity K4①）──
+// 标签索引对全量 props.providers 现算（原语内部排除 aggregation）；同名消歧串由 shared 原语
+// 单点产出，本页不拼串。编辑体名称输入框仍绑原始 provider.name（标签不进表单，K4 不消费位）。
+const providerLabelIndex = computed(() => buildProviderLabelIndex(props.providers))
+
+/** 行名标签读取（索引未含该 id = 理论不可达，回退原始 name 防 undefined 渲染）。 */
+function providerLabelOf(p: ProviderInfo): string {
+  return providerLabelIndex.value.get(p.id) ?? p.name
+}
+
+/** 删除确认标题的对象名（P-c07-3）：与行名同一标签单点——同名行时对话框必须可辨删的是哪条。 */
+const deleteTargetLabel = computed(() => (deleteTarget.value ? providerLabelOf(deleteTarget.value) : ''))
+
 /** 列表里是否有实例行（有则常驻「下次会话生效」提示，K1 明示义务） */
 const hasInstanceRows = computed(() => channelProviders.value.some(p => p.kind === 'instance'))
-/** 下一步引导卡（外部 spec §6.5）：至少一个渠道拥有模型时显示；无渠道（空状态）时隐藏 */
-const routeGuideVisible = computed(() => channelProviders.value.some((p) => p.models.length > 0))
+// F1「已接入」判据：渠道行启用且至少一个模型启用——K8 未配置定义行（enabled=false 但模板
+// 模型集非空）与用户停用行都不算；模型级判据与 model.list 聚合过滤同构（aggregateModelsWithScoped
+// 两级 enabled：provider 级 + 模型级 m.enabled !== false）——渠道启用但其模型全部被 modelStates
+// 停用时 model.list 为空，本页同样不得报「N 个模型已接入」（scopedModels 白名单过滤不在此判据内）
+const connectedRows = computed(() =>
+  channelProviders.value.filter((p) => p.enabled !== false && p.models.some(m => m.enabled !== false)),
+)
 /** 已接入模型总数（引导卡文案的 {count}；spec 的「端点数」是路由页数据，接入页不可得） */
-const connectedModelCount = computed(() => channelProviders.value.reduce((sum, p) => sum + p.models.length, 0))
+const connectedModelCount = computed(() =>
+  connectedRows.value.reduce((sum, p) => sum + p.models.filter(m => m.enabled !== false).length, 0),
+)
 
 // ── 渲染列表：渠道列表（kind 过滤后）+ 新建态合成行 ──
 
-const NEW_PROVIDER_SENTINEL: ProviderInfo = {
-  id: NEW_ID,
-  name: '',
-  apiKeySet: false,
-  status: 'not_configured',
-  models: [],
-}
+// 新建态合成行哨兵：字段全零值，仅 expandedId===NEW_ID 时追加进 renderList（一行数据字面量，
+// 拆行是行数噪音——max-lines 500 收敛时就地合并，语义零变化）
+const NEW_PROVIDER_SENTINEL: ProviderInfo = { id: NEW_ID, name: '', apiKeySet: false, status: 'not_configured', models: [] }
 
 const renderList = computed<ProviderInfo[]>(() => {
   return expandedId.value === NEW_ID
@@ -608,7 +635,10 @@ async function onEditSaved(payload?: { wroteApiKey: boolean; quotaAutoEnabled?: 
   const savedId = expandedId.value
   onBodySaved()
   if (payload?.wroteApiKey && savedId) await afterApiKeySave(savedId, true)
-  notifyQuotaAutoEnabled(payload?.quotaAutoEnabled, savedId ? (props.providers.find(p => p.id === savedId)?.name ?? savedId) : undefined)
+  // 第四展示面同源（RX-05）：额度 toast 对象名读同一标签索引（同名行可辨；行未在索引
+  // ——broadcast 未回的新建行——回退 id，与 aria/删除确认/占用 toast 同一单点）。
+  // expandedId 是 string（手风琴守卫不持品牌类型），键查索引起 ProviderId 收窄。
+  notifyQuotaAutoEnabled(payload?.quotaAutoEnabled, savedId ? (providerLabelIndex.value.get(savedId as ProviderId) ?? savedId) : undefined)
 }
 
 // ── 删除/移除（wave4 IF3：按 ProviderInfo.kind 走 removeProviderByKind） ──

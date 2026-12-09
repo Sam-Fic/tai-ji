@@ -924,7 +924,9 @@ function makeService(opts: { models?: ConfigModelsConfig['providers']; authIds?:
   const auth = {
     listCredentialIds: vi.fn(() => opts.authIds ?? []),
     hasCredentialSync: vi.fn(() => true),
-  } as unknown as Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds'>
+    // resolver 同步判定读条目内容（RX2-01 收口）：与 listCredentialIds 同源生成可用条目
+    getAllSync: vi.fn(() => Object.fromEntries((opts.authIds ?? []).map(id => [id, { type: 'api_key', key: 'k' }]))),
+  } as unknown as Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
   // M2fg 恒注入形态：凭据判定经 resolver 批量 sync 版（同源于上方 auth/store mock）
   const resolver = new ProviderCredentialResolver({
     authService: { getCredential: async () => undefined },
@@ -1694,7 +1696,7 @@ describe('config-service-listproviders', () => {
    */
 
   /** ConfigService 构造函数期望的 authStorage Pick（全方法，mock 只实现被调用的）。 */
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface MakeOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */
@@ -1722,6 +1724,8 @@ describe('config-service-listproviders', () => {
     const auth = {
       listCredentialIds: vi.fn(() => authIds),
       hasCredentialSync: vi.fn((id: string) => hasCredential(id)),
+      // resolver 同步判定读条目内容（RX2-01 收口）：与 listCredentialIds 同源生成可用条目
+      getAllSync: vi.fn(() => Object.fromEntries(authIds.map(id => [id, { type: 'api_key', key: 'k' }]))),
     } as unknown as FullAuthPick
     // M2fg 恒注入形态：凭据判定经 resolver 批量 sync 版（auth.json ∪ models.json），
     // 与旧内联判定（auth.json 集合）同源于上方 auth/store mock。
@@ -2007,12 +2011,12 @@ describe('config-service-model-source', () => {
 
   function makeSvc(authIds: string[] = []): ConfigService {
     const auth = authIds.length > 0
-      ? { listCredentialIds: () => authIds, hasCredentialSync: () => true } as never
+      ? { listCredentialIds: () => authIds, hasCredentialSync: () => true, getAllSync: () => Object.fromEntries(authIds.map(id => [id, { type: 'api_key', key: 'k' }])) } as never
       : undefined
     // M2fg 恒注入形态：凭据判定经 resolver 批量 sync 版（真 PiConfigStore 读同一 models.json）
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: async () => undefined },
-      authStorage: auth ?? { listCredentialIds: () => [] as string[], hasCredentialSync: () => false },
+      authStorage: auth ?? { getAllSync: () => ({}) },
       configStore,
     })
     return new ConfigService('/tmp/project', configStore, auth, undefined, undefined, resolver)
@@ -2142,7 +2146,7 @@ describe('config-service-removebykind', () => {
    * 而非 read-after-write，故 store 用最小 mock（getEnabledModels 返固定白名单即可）。
    */
 
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface StoreOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */
@@ -2182,6 +2186,8 @@ describe('config-service-removebykind', () => {
     return {
       listCredentialIds: vi.fn(() => []),
       hasCredentialSync: vi.fn(() => false),
+      // resolver 同步判定读条目内容（RX2-01 收口，fd0b313d5 起）：本节 auth 表恒空
+      getAllSync: vi.fn(() => ({})),
       remove: vi.fn().mockResolvedValue(undefined),
       set: vi.fn().mockResolvedValue(undefined),
       hasOAuth: vi.fn(() => false),
@@ -2262,6 +2268,8 @@ describe('config-service-removebykind', () => {
       const auth = {
         listCredentialIds: vi.fn(() => [...credentialIds]),
         hasCredentialSync: vi.fn((id: string) => credentialIds.has(id)),
+        // resolver 同步判定读条目内容（RX2-01 收口）：每次调用现算，remove 后集合变化随之反映
+        getAllSync: vi.fn(() => Object.fromEntries([...credentialIds].map(id => [id, { type: 'api_key', key: 'k' }]))),
         remove: vi.fn(async (id: string) => {
           await new Promise(r => setTimeout(r, 5))
           credentialIds.delete(id)
@@ -2501,7 +2509,7 @@ describe('config-service-toggle', () => {
   // pi-provider-store.findValidDefaultModel 同源判定）。本文件不 mock provider-catalog。
   // 真实 pi-settings-store（边界3 持久化验证用）
 
-  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds'>
+  type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
   interface StoreOpts { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     /** models.json providers（默认空）。 */
@@ -2577,6 +2585,7 @@ describe('config-service-toggle', () => {
     return {
       listCredentialIds: vi.fn(() => authIds),
       hasCredentialSync: vi.fn(() => false),
+      getAllSync: vi.fn(() => Object.fromEntries(authIds.map(id => [id, { type: 'api_key', key: 'k' }]))),
       remove: vi.fn().mockResolvedValue(undefined),
       set: vi.fn().mockResolvedValue(undefined),
       hasOAuth: vi.fn(() => false),
@@ -2921,12 +2930,12 @@ describe('provider-read-source-switch', () => {
     // catalog 源候选 = (auth.json keys ∪ models.json catalog keys) ∩ builtinData——
     // builtin 副本路径测试需注入 authStorage 让凭据型 catalog provider 进入聚合
     const auth = authIds.length > 0
-      ? { listCredentialIds: () => authIds, hasCredentialSync: () => true } as never
+      ? { listCredentialIds: () => authIds, hasCredentialSync: () => true, getAllSync: () => Object.fromEntries(authIds.map(id => [id, { type: 'api_key', key: 'k' }])) } as never
       : undefined
     // M2fg 恒注入形态：凭据判定经 resolver 批量 sync 版（真 PiConfigStore 读同一 models.json）
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: async () => undefined },
-      authStorage: auth ?? { listCredentialIds: () => [] as string[], hasCredentialSync: () => false },
+      authStorage: auth ?? { getAllSync: () => ({}) },
       configStore,
     })
     return new ConfigService('/tmp/project', configStore, auth, extrasStore, undefined, resolver)
@@ -3179,10 +3188,11 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers).toHaveLength(1)
-      expect(providers[0]!.id).toBe('p1')
+      // 目录自 K8 起恒含附加段渠道定义行（opendesign，catalog），按 id 取行不首行解构
+      const p1 = providers.find(p => p.id === 'p1')
+      expect(p1).toBeDefined()
       // 关键断言：api 字段必须回填，否则前端编辑 provider 时 type 下拉丢失
-      expect(providers[0]!.api).toBe('anthropic-messages')
+      expect(p1!.api).toBe('anthropic-messages')
     })
 
     it('enabled=true 的 provider 返回 enabled === true', () => {
@@ -3199,7 +3209,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers[0]!.enabled).toBe(true)
+      expect(providers.find(p => p.id === 'p1')!.enabled).toBe(true)
     })
   })
 
@@ -3293,7 +3303,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      expect(providers[0]!.enabled).toBe(true)
+      expect(providers.find(p => p.id === 'legacy')!.enabled).toBe(true)
     })
   })
 
@@ -3314,7 +3324,7 @@ describe('config-service', () => {
       refreshModels()
 
       const providers = configService.listProviders()
-      const models = providers[0]!.models
+      const models = providers.find(p => p.id === 'p1')!.models
       // model 级 enabled 透传，供 aggregateModels 过滤判断
       expect(models.find(m => m.id === 'm1')?.enabled).toBe(false)
       expect(models.find(m => m.id === 'm2')?.enabled).toBe(true)
@@ -3355,7 +3365,7 @@ describe('config-service', () => {
 
       // 聚合层读 modelStates：enabled 语义保留（编辑保存不丢失）
       const providers = svc.listProviders()
-      const models = providers[0]!.models
+      const models = providers.find(p => p.id === 'p1')!.models
       expect(models.find(m => m.id === 'm1')?.enabled).toBe(false)
       expect(models.find(m => m.id === 'm2')?.enabled).toBe(true)
 
@@ -3387,7 +3397,7 @@ describe('config-service', () => {
       })
 
       const providers = configService.listProviders()
-      const m1 = providers[0]!.models.find(m => m.id === 'm1')
+      const m1 = providers.find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.api).toBe('openai-completions')
       expect(m1?.baseUrl).toBe('https://m1.example.com')
     })
@@ -3418,7 +3428,7 @@ describe('config-service', () => {
       })
 
       const providers = configService.listProviders()
-      const m1 = providers[0]!.models.find(m => m.id === 'm1')
+      const m1 = providers.find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.compat).toEqual({ supportsDeveloperRole: false, thinkingFormat: 'deepseek' })
     })
 
@@ -3441,7 +3451,7 @@ describe('config-service', () => {
         ],
       })
 
-      const m1 = configService.listProviders()[0]!.models.find(m => m.id === 'm1')
+      const m1 = configService.listProviders().find(p => p.id === 'p1')!.models.find(m => m.id === 'm1')
       expect(m1?.compat).toEqual({ supportsDeveloperRole: false })
     })
 

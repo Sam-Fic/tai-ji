@@ -13,6 +13,7 @@
   -->
   <div
     data-testid="provider-card"
+    :data-provider-id="provider.id"
     class="rounded-md bg-surface p-[12px_14px] hover:bg-surface-hover"
   >
     <!-- 行头（demo .prow：状态点/开关/名称/徽标/计数/删除/chevron，gap 12px） -->
@@ -23,13 +24,16 @@
         :class="statusDot(provider.status)"
       />
 
-      <!-- 启用开关（名称左侧）。新建态无开关 -->
+      <!-- 启用开关（名称左侧）。新建态无开关；K8 未配置定义行无开关（builtinDefinitionRow：
+           门控恒拉回 enabled=false，开关是点了回弹的无效动作；填 key 后同行转正即恢复）。
+           aria-label 用展示名（P-c07-3：与行名同一身份——同名行时读屏听到的名字必须可辨，
+           原始 name 无消歧后缀） -->
       <Switch
-        v-if="!isNew"
+        v-if="!isNew && !provider.builtinDefinitionRow"
         :model-value="provider.enabled"
         class="shrink-0"
         :disabled="toggling"
-        :aria-label="`${provider.name} ${t('settings.provider.colEnabled')}`"
+        :aria-label="`${displayName ?? provider.name} ${t('settings.provider.colEnabled')}`"
         @click.stop
         @update:model-value="emit('toggle-enabled', $event)"
       />
@@ -43,7 +47,7 @@
         :role="rowExpandable ? 'button' : undefined"
         :aria-expanded="rowExpandable ? expanded : undefined"
         @click="rowExpandable && emit('toggle', provider.id)"
-      >{{ isNew ? t('settings.provider.newProvider') : provider.name }}</span>
+      >{{ isNew ? t('settings.provider.newProvider') : (displayName ?? provider.name) }}</span>
 
       <!-- 实例标识徽章（provider-instances 设计：instanceOf 关系可见，与 base 行并存可辨）。
            首实例（id = instanceOf，base 行不存在、自身即该渠道唯一行）不展示——关系退化，
@@ -114,9 +118,11 @@
       <span class="flex-1" />
 
       <!-- 删除按钮（demo .btn.icon.danger-hover：28px 方钮 / neutral-mid / hover danger；
-           wave4 TC5：title 按差异收窄——catalog=移除/custom=删除） -->
+           wave4 TC5：title 按差异收窄——catalog=移除/custom=删除）。K8 未配置定义行无删除
+           （builtinDefinitionRow：定义行是目录占位非用户资产，未配置时无可清凭据、移除后
+           行仍在——点了没反应；填 key 后同行转正即恢复） -->
       <Button
-        v-if="!isNew"
+        v-if="!isNew && !provider.builtinDefinitionRow"
         variant="ghost"
         class="h-[28px] w-[28px] shrink-0 rounded-md p-0 text-neutral-mid hover:bg-surface-hover hover:text-danger [&_svg]:size-[14px]"
         :title="provider.kind === 'catalog' ? t('settings.provider.removeTitle') : t('settings.provider.deleteTitle')"
@@ -280,6 +286,13 @@ const props = defineProps<{
   routeRefs?: AggregationProviderRouteRefs
   /** 实例行 base 展示名（provider-instances 设计：instanceOf 徽标文案用；非实例行恒 undefined） */
   instanceOfName?: string
+  /**
+   * 行名标签（provider-instance-identity K4①/K3）：buildProviderLabelIndex 对全量列表现算
+   * 后按行下发（唯一名 = 原始 name、同名 = `name (id)`、空白名 = id）。undefined = 索引
+   * 未下发（回退 provider.name 原值）——仅组件独立复用态；父页正常链路恒有值。编辑体
+   * 名称输入框仍绑原始 provider.name，标签不进表单。
+   */
+  displayName?: string
 }>()
 
 const emit = defineEmits<{

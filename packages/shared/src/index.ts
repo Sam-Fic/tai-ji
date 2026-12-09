@@ -185,6 +185,10 @@ export {
   PI_CREDENTIAL_MISSING_PREFIX, PI_VIRTUAL_ROUTE_NO_CREDENTIALS_PATTERN,
   formatCredentialMissingPresentation, formatTurnErrorPresentation,
 } from './provider'
+// Provider 渠道标签原语（provider-instance-identity K3）：同名消歧标签单点产出——
+// 设置页行名 / 路由页标签位 / 选择器分组标题共用，禁各消费点自拼 `name (id)` 串防跨表面漂移；
+// 纯函数零 IO，barrel 安全
+export { buildProviderLabelIndex } from './provider-label'
 // 模型路由域（provider-aggregation U1 契约根：类型全集 + 校验/标记纯函数 SSOT；
 // runtime store 写侧、路由页编排 U9、设置页 U5、选择器 U6、pi 路由扩展 U2 共同 import，
 // 纯类型/常量/纯函数无 node 依赖，barrel 安全）
