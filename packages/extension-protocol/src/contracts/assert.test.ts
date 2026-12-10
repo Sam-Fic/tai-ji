@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { assertContractPayload, assertDetails, CompatContractViolation } from './assert'
+import {
+  assertCrossSessionSendDetails,
+  CrossSessionSendContract,
+  SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+} from './session-manager-cross-send.js'
 import { CONTRACTS } from './index'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import { SYSTEM_NOTICES } from '../system-notices/registry'
@@ -64,5 +69,45 @@ describe('customType contract assertions', () => {
       .filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify === true)
       .map((contract) => contract.customType)
     expect(new Set(fullDerived)).toEqual(COMPLETE_NOTIFY_CUSTOM_TYPES)
+  })
+})
+
+// ─── cross-session send 生产侧收口契约（assertCrossSessionSendDetails fail-closed + SSOT 值锁）───
+
+function validDetails(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: '01234567-89ab-cdef-0123-456789abcdef',
+    sourceKind: 'agent',
+    targetSessionId: 'fedcba98-7654-3210-fedc-ba9876543210',
+    deliveryId: 'dlv-1',
+    sentAt: '2026-12-10T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('assertCrossSessionSendDetails（生产侧唯一收口）', () => {
+  it('happy path：合法 details 原样返回（引用透传）', () => {
+    const details = validDetails()
+    expect(assertCrossSessionSendDetails(details)).toEqual(details)
+  })
+
+  it.each([
+    ['schemaVersion 词表外', validDetails({ schemaVersion: 999 })],
+    ['kind 字面违规', validDetails({ kind: 'other' })],
+    ['sourceKind 字面违规', validDetails({ sourceKind: 'human' })],
+    ['sourceSessionId 空', validDetails({ sourceSessionId: '' })],
+    ['deliveryId 缺失', (({ deliveryId: _drop, ...rest }) => rest)(validDetails())],
+    ['additionalProperties 违规', validDetails({ extra: true })],
+    ['非对象载荷', 'not-an-object'],
+  ])('畸形：%s → throw（fail-closed）', (_name, bad) => {
+    expect(() => assertCrossSessionSendDetails(bad)).toThrow()
+  })
+
+  it('SSOT 值锁：customType 与契约注册表同源', () => {
+    expect(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE).toBe('session-manager:cross-session-send')
+    expect(CrossSessionSendContract.customType).toBe(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE)
+    expect(CrossSessionSendContract.payload).toBe('details')
   })
 })
