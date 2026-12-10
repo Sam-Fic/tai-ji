@@ -28,6 +28,7 @@ import { continuationPrompt } from "../projection/prompts";
 import { toSingleLine, updateWidget } from "../projection/widget";
 import { resumeToActiveState } from "./command-adapter";
 import { buildPorts } from "./ports";
+import { maskSecrets } from "../secret-mask";
 import { createGoal, persistState, type ServicePorts } from "../service";
 import type { GoalSession } from "../session";
 
@@ -78,6 +79,7 @@ function handleNoAskOn(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionCon
 	}
 
 	// 分支 3：无 goal 或终态 → 新建（objective = 最近一条 user 消息）
+	// objective 是派生副本且每轮回灌——密钥遮蔽只在派生点生效，原 user 消息 entry 不动（ADR-0141 事实源）。
 	handleNoAskCreate(pi, session, ctx, ports);
 }
 
@@ -96,7 +98,7 @@ function handleNoAskCreate(
 		);
 		return;
 	}
-	if (!createGoal(session, objective, {}, ports)) {
+	if (!createGoal(session, maskSecrets(objective), {}, ports)) {
 		ctx.ui.notify("No-ask ON failed — could not create goal.", "warning");
 		return;
 	}
