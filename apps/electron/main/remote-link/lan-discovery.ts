@@ -6,10 +6,11 @@
  * app === 'taiji' + 本机命中标记）。执行方 = gateway 的 rl:discover 处理器（经
  * RemoteLinkController 编排），renderer 不出网硬约束下扫描只落 main 进程。
  *
- * 合规边界（ADR-0190）：用户触发一次性——模块零定时器、零周期轮询、零常驻状态，函数
- * 入口到出口一次完成；单次探针超时 300ms 属白名单①「远程网络调用超时」（对局域网任意
- * 主机的一次 HTTP GET），不是时间判死机制——探针无响应 = 该地址端口无 taiji 服务，
- * 「未命中」是确定性事实而非推测。
+ * 合规边界（ADR-0190）：用户触发一次性——模块零自持定时器（无 setInterval / 无
+ * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 AbortSignal.timeout
+ * 每探一个、到期自回收（ADR-0190 白名单①），函数入口到出口一次完成；单次探针超时
+ * 300ms 属白名单①「远程网络调用超时」（对局域网任意主机的一次 HTTP GET），不是
+ * 时间判死机制——探针无响应 = 该地址端口无 taiji 服务，「未命中」是确定性事实而非推测。
  *
  * 不可信输入边界：/health 响应来自局域网任意主机，判定只采信 app === 'taiji' + 字段
  * 形状校验（fail-visible：形状不符按非 taiji 处理不列结果）；伪造响应的后果 = 误标
@@ -33,8 +34,13 @@ export const PROBE_CONCURRENCY = 256
 /** KB → 字节换算基（载荷上界等字节量常量的构成因子，集中命名免魔数）。 */
 const KB_BYTES = 1024
 
+/** /health 响应体上界的 KB 对照值（对外可读形态，不是第二个事实源）。 */
+const MAX_HEALTH_BODY_KB = HEALTH_BODY_MAX_BYTES / KB_BYTES
+
 /**
- * /health 响应体上界（C2-F1/C6-3/C6-2 修复）：超界拒判、不进 JSON.parse。
+ * /health 响应体上界（字节，判定口径；C2-F1/C6-3/C6-2 修复）：超界拒判、不进 JSON.parse，
+ * 恒等于 shared 契约常量 HEALTH_BODY_MAX_BYTES（跨进程契约单源，与 main 的绑定面反查
+ * server-binding 同一口径）。
  *
  * 为什么需要上界：taiji /health 载荷是百字节量级定形 JSON（恰 2 或 6 字段），但响应
  * 来自局域网任意主机（不可信）——无上界时超大响应体会全文缓冲 + JSON.parse + 字符串
@@ -43,15 +49,9 @@ const KB_BYTES = 1024
  *
  * 实现口径 = 声明头上界 + 实际字节复核，**不是零缓冲**：Content-Length 声明超界直接
  * 拒（快路径，不读 body）；chunked / 无声明头时仍必须先把 body 读进缓冲，再按实际
- * 字节数复核（慢路径兑底）——声明头缺失或偏小时这一次缓冲已经发生，上界只保证其后的
+ * 字节数复核（慢路径兜底）——声明头缺失或偏小时这一次缓冲已经发生，上界只保证其后的
  * 判定与驻留规模可控，不能从根上消除它。
- *
- * 上界值派生自 shared 的 HEALTH_BODY_MAX_BYTES（跨进程契约单源，与 main 的绑定面反查
- * server-binding 同一口径）；下方 KB 形态只是对外可读对照，不是第二个事实源。
  */
-const MAX_HEALTH_BODY_KB = HEALTH_BODY_MAX_BYTES / KB_BYTES
-
-/** /health 响应体上界（字节，判定口径）：由 KB 对照值还原，恒等于 shared 契约常量。 */
 export const MAX_HEALTH_BODY_BYTES = MAX_HEALTH_BODY_KB * KB_BYTES
 /**
  * 自报字段截断长度（hostname/appVersion，C6-3）：展示用字段，128 字符远超真实主机名
@@ -77,7 +77,7 @@ const IPV4_OCTET_MAX = 255
 const IPV4_OCTET_BASE = 256
 
 /** 探针目标（一个待探测的 host:port 对）。 */
-export interface ProbeTarget { // oe-exempt:20261212:framework:目标集注入契约（单测 / 精确驱动注入面），单实现为契约先行常态
+export interface ProbeTarget { // oe-exempt:20261210:framework:目标集注入契约（单测 / 精确驱动注入面），单实现为契约先行常态
   ip: string
   port: number
 }
@@ -228,7 +228,7 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
 /** 探针通道（注入形态）：缺省 = 全局 fetch GET /health。单测以注入替代真出网。 */
 export type HealthProbe = (url: string, signal: AbortSignal) => Promise<Response>
 
-export interface ScanLanHostsOptions { // oe-exempt:20261212:framework:DI 注入端口契约（单测替身 / 精确驱动注入面，单实现为契约先行常态）
+export interface ScanLanHostsOptions { // oe-exempt:20261210:framework:DI 注入端口契约（单测替身 / 精确驱动注入面，单实现为契约先行常态）
   /** 端口窗口起点（含；getPortRange().start） */
   portStart: number
   /** 端口窗口终点（含；getPortRange().end） */
@@ -251,7 +251,7 @@ export interface ScanLanHostsOptions { // oe-exempt:20261212:framework:DI 注入
   concurrency?: number
 }
 
-export interface ScanLanHostsResult { // oe-exempt:20261212:framework:扫描终态 wire 契约（编排方消费面），单实现为契约先行常态
+export interface ScanLanHostsResult { // oe-exempt:20261210:framework:扫描终态 wire 契约（编排方消费面），单实现为契约先行常态
   /** 全部命中（发现顺序） */
   hosts: DiscoveredHost[]
   /** 扫描总耗时（ms；展示用，非判定依据） */
@@ -259,7 +259,9 @@ export interface ScanLanHostsResult { // oe-exempt:20261212:framework:扫描终�
 }
 
 /**
- * 一次性扫描执行器：函数入口到出口一次完成——零定时器、零常驻状态、零周期轮询。
+ * 一次性扫描执行器：函数入口到出口一次完成——零自持定时器（无 setInterval / 无
+ * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 AbortSignal.timeout
+ * 每探一个、到期自回收（ADR-0190 白名单①）。
  * worker 池调度：concurrency 个 worker 共享目标游标，探针完成即取下一个；外部 signal
  * abort 时在途探针立即被 abort（AbortSignal.any 贯通），后续目标不再领取，promise 以
  * abort 原因 reject（fail-visible，编排方决定如何呈现）。

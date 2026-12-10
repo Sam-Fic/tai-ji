@@ -37,7 +37,7 @@ function fakeHostInfo(): Record<string, unknown> {
   }
 }
 
-interface ServerBehavior { // oe-exempt:20261212:test:mock server 行为注入桩（逐用例变化的测试夹具，非抽象接口）
+interface ServerBehavior { // oe-exempt:20261210:test:mock server 行为注入桩（逐用例变化的测试夹具，非抽象接口）
   /** auth 成功后、收 rebind 帧前推送的杂帧（广播先行形态）。 */
   broadcastBeforeAck?: unknown
   /** rebind 帧的应答（ack 载荷或 null = 不回执直接断开）。 */

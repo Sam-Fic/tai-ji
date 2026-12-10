@@ -30,7 +30,7 @@ const AUTH_TIMEOUT_MS = 10_000
 const ACK_TIMEOUT_MS = 10_000
 
 /** runtime.remoteAccess.ack 载荷（shared ServerMessageMap 契约，本地形状锚）。 */
-export interface RemoteAccessRebindAck { // oe-exempt:20261212:framework:wire ack 载荷的消费侧形状锚（契约 SSOT 在 shared protocol.ts）
+export interface RemoteAccessRebindAck { // oe-exempt:20261210:framework:wire ack 载荷的消费侧形状锚（契约 SSOT 在 shared protocol.ts）
   ok: boolean
   bound: 'lan' | 'loopback'
   detail?: string

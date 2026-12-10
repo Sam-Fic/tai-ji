@@ -191,8 +191,9 @@ export class AttachmentStore {
     if (!sessionId) throw new Error('write-segments-metadata requires non-empty sessionId')
     try {
       // [prune B6-3] 写入侧上界（对齐 notice.append 预算形态）：sidecar 是渲染端可控输入，
-      // 单条序列化体积 / 累计条数 / 累计字节三道上界——超限显式拒绝（throw → handler
-      // sendError），不截断不静默丢弃；读侧（快照装配）因此解析体积有界。
+      // 单条超限显式拒绝（throw → handler sendError），不截断；累计条数 / 累计字节超限
+      // 由下方 enforceSegmentsSidecarCaps drop-oldest 淘汰（[prune RV-10]）；读侧
+      // （快照装配）因此解析体积有界。
       const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') // PRUNE2-B6-3-WRITE-BOUNDS
       if (entryBytes > SEGMENTS_WRITE_ENTRY_MAX_BYTES) {
         throw new Error(`write-segments-metadata entry exceeds ${SEGMENTS_WRITE_ENTRY_MAX_BYTES} bytes (got ${entryBytes})`)
@@ -264,9 +265,9 @@ function enforceSegmentsSidecarCaps(file: SegmentsMetadataFile, entryBytes: numb
   let dropCount = 0
   while (file.entries.length - dropCount >= SEGMENTS_SIDECAR_MAX_ENTRIES
     || totalBytes + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
-    // 空 sidecar 也容不下这条 entry（entryBytes 超累计上限）时无可淘汰，交给调用方
-    // 的写入上界处置——与旧实现「entries 为空即 break」同义。
-    if (dropCount >= file.entries.length) break
+    // 循环必终止：entryBytes 已过写入口单条 64KB 上界（单条超限在写入口 throw，
+    // 上界处置不在本函数），恒 < 4MB 累计上限——字节条件触发时 totalBytes >
+    // 4MB - 64KB，sidecar 必有可淘汰条目；条数条件触发时同理。
     totalBytes -= entryByteSizes[dropCount] ?? 0
     dropCount += 1
   }

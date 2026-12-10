@@ -176,6 +176,40 @@ export function resolveWorkerCap({ headDone, unstartedAfter, cores, concurrency 
   return Math.max(2, Math.floor(cores / concurrency))
 }
 
+/**
+ * 包脚本的静态 worker 数与运行期 cap 归一（纯函数面，NF-09）：
+ * - cap 非正整数 = 不设限（独占首包 / pnpm 回退档）：脚本参数原样透传，不注入；
+ * - 脚本钉了静态 --maxWorkers（`--maxWorkers=N` 内联或 `--maxWorkers N` 分离值）：
+ *   生效值 = 静态值 > 0 ? Math.min(静态值, cap) : cap，原地改写该参数的值——不删参数、
+ *   不追加第二份（vitest 的 cac 对重复单值选项直接抛错 rc=1）。只下调不上调：cap 只是
+ *   并发资源裁决，不得把包脚本刻意钉死的防线上限（renderer 的 --maxWorkers=4，防
+ *   线程池超订阅 crash）在尾段 cap=cores 时抬回满核；
+ * - 无静态值：追加 `--maxWorkers <cap>`。
+ *
+ * 返回 { args, value }：args = 最终透传给 vitest 的参数；value = 生效 worker 数
+ * （不设限时 undefined，供观测，不另起传参）。
+ */
+export function effectiveWorkerCap(scriptArgs, cap) {
+  if (!Number.isInteger(cap) || cap <= 0) return { args: scriptArgs, value: undefined }
+  const clampToCap = (n) => (Number.isFinite(n) && n > 0 ? Math.min(n, cap) : cap)
+  for (let i = scriptArgs.length - 1; i >= 0; i -= 1) {
+    const inline = scriptArgs[i].match(/^--maxWorkers=(.*)$/)
+    if (inline) {
+      const args = [...scriptArgs]
+      args[i] = `--maxWorkers=${clampToCap(Number(inline[1]))}`
+      return { args, value: Number(args[i].slice('--maxWorkers='.length)) }
+    }
+    // 分离值形态只在下一个 token 是数字时认作静态值；否则当未识别（不消费，继续扫）。
+    if (scriptArgs[i] === '--maxWorkers' && i + 1 < scriptArgs.length && /^-?\d+(\.\d+)?$/.test(scriptArgs[i + 1])) {
+      const value = clampToCap(Number(scriptArgs[i + 1]))
+      const args = [...scriptArgs]
+      args[i + 1] = String(value)
+      return { args, value }
+    }
+  }
+  return { args: [...scriptArgs, '--maxWorkers', String(cap)], value: cap }
+}
+
 /** 快照 wallSeconds → median（旧形态直数透传，对象形态取 median 字段）。 */
 function snapshotWallMedian(wall) {
   return typeof wall === 'object' && wall !== null ? wall.median : wall
@@ -240,20 +274,11 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     // 脚本本身是最后一个 token，不能再透传，否则脚本路径会被当成 vitest 文件过滤器
     // （→ No test files found 误红，教训见本行注释）。
     const scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
-    const capArgs = workerCap ? ['--maxWorkers', String(workerCap)] : []
-    // 包脚本自己已钉 worker 数时（如 renderer 的 --maxWorkers=4）不能再追加第二个：
-    // vitest 的 cac 对单值选项收到 [4, 2] 直接抛错（rc=1、0.0s 假红），且这条只在
-    // resolveWorkerCap 命中时才发作（负载相关 = 偶发假红）。cap 是运行期的资源裁决，
-    // 优先级高于包脚本的静态值，所以摘掉脚本里的旧值而不是放弃 cap。
-    if (capArgs.length > 0) {
-      for (let i = scriptArgs.length - 1; i >= 0; i -= 1) {
-        if (/^--maxWorkers(=|$)/.test(scriptArgs[i])) {
-          const hadInlineValue = scriptArgs[i].includes('=')
-          scriptArgs.splice(i, 1)
-          if (!hadInlineValue && i < scriptArgs.length) scriptArgs.splice(i, 1)
-        }
-      }
-    }
+    // cap 归一（NF-09）：包脚本钉了静态 worker 数时（如 renderer 的 --maxWorkers=4）
+    // 不再摘参数追加 cap——尾段 cap=cores 会把静态 4 上调回满核，回到防线程池超订阅
+    // crash 的旧难题。生效值 = min(静态值, cap)，参数原地改写、不删不重（cac 对重复
+    // 单值选项抛错）；无静态值才追加。归一规则见 effectiveWorkerCap。
+    const { args: scriptArgsWithCap } = effectiveWorkerCap(scriptArgs, workerCap)
     // 用例/钩子墙钟超时放宽（R-O）：性能判定已解耦为进程树 CPU（负载无关）， vitest 默认
     // 5s 用例墙钟在并发负载下会误杀慢启动用例（实测 load1≈20-30 时单测 3-5 倍墙钟膨胀，
     // 5s 阈值被 0.05s 级噪声击穿）——墙钟只兜真挂死，判死与告警都走 CPU 口径。
@@ -262,8 +287,8 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     return {
       command: process.execPath,
       args: runtimeWrapper
-        ? [join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'), ...scriptArgs, ...capArgs, ...timeoutArgs]
-        : [VITEST_ENTRY, ...scriptArgs, ...capArgs, ...timeoutArgs],
+        ? [join(REPO_ROOT, pkg.dir, 'scripts', 'vitest-run.mjs'), ...scriptArgsWithCap, ...timeoutArgs]
+        : [VITEST_ENTRY, ...scriptArgsWithCap, ...timeoutArgs],
       cwd: join(REPO_ROOT, pkg.dir),
     }
   }

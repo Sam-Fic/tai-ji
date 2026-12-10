@@ -333,7 +333,7 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
   })
 
   describe('runtime.remoteAccess 换绑受理（desktop-remote-connect M2）', () => {
-    interface AckPayload { // oe-exempt:20261212:test:wire 契约 ack 载荷的测试侧形状锚（生产源在 protocol.ts）
+    interface AckPayload { // oe-exempt:20261210:test:wire 契约 ack 载荷的测试侧形状锚（生产源在 protocol.ts）
       ok?: boolean
       bound?: 'lan' | 'loopback'
       detail?: string
@@ -714,7 +714,7 @@ describe('/health 探针形状（desktop-remote-connect M2 局域网扫描 B 期
     opened.length = 0
   })
 
-  interface HealthBody { // oe-exempt:20261212:test:wire 契约 /health 载荷的测试侧形状锚（生产源在 connection-manager）
+  interface HealthBody { // oe-exempt:20261210:test:wire 契约 /health 载荷的测试侧形状锚（生产源在 connection-manager）
     status?: string
     uptime?: number
     app?: string
