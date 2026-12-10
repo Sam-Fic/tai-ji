@@ -39,8 +39,13 @@ export const PROBE_CONCURRENCY = 256
  * Content-Length 声明超界直接拒（快路径，不读 body）；body 读入后实际字节数复核
  * （chunked / 无声明头时的慢路径兑底）。
  */
-export const MAX_HEALTH_BODY_BYTES = 64 * KB_BYTES
 
+/** KB → 字节换算基（载荷上界等字节量常量的构成因子，集中命名免魔数）。 */
+const KB_BYTES = 1024
+/** /health 响应体上界（KB，设计规格值 64）：超界拒判，构成因子见 MAX_HEALTH_BODY_BYTES。 */
+const MAX_HEALTH_BODY_KB = 64
+
+export const MAX_HEALTH_BODY_BYTES = MAX_HEALTH_BODY_KB * KB_BYTES
 /**
  * 自报字段截断长度（hostname/appVersion，C6-3）：展示用字段，128 字符远超真实主机名
  * 与版本号形态；判定后截断——超长字符串不进 DiscoveredHost，不经 RL_DISCOVER_RESULT
@@ -56,9 +61,6 @@ const MAX_HEALTH_FIELD_LENGTH = 128
 const FULL_SCAN_MAX_PREFIX = 22
 /** 收敛扫描的网段宽度：只扫本机地址所在 /24。 */
 const CAPPED_PREFIX = 24
-
-/** KB → 字节换算基（载荷上界等字节量常量的构成因子，集中命名免魔数）。 */
-const KB_BYTES = 1024
 
 /** IPv4 位宽与掩码常量（点分四段地址的位运算推导用；集中命名免魔数）。 */
 const IPV4_BIT_WIDTH = 32
