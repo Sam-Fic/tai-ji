@@ -728,6 +728,8 @@ export class ConnectionManager {
     try {
       ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, id, payload }))
     } catch (e) {
+      // best-effort 降级：ack 送达不是换绑的依赖（请求方断连时换绑已落地，客户端重连后
+      // 经开关态重新对齐），仅留痕不传播。
       console.warn(`[runtime] remoteAccess ack send failed (socket likely closed): ${e instanceof Error ? e.message : String(e)}`)
     }
   }
