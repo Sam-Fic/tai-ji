@@ -23,7 +23,8 @@ const VALID_NOTIFY_ID = 'sm-123e4567-e89b-12d3-a456-426614174000'
 describe('watch action 入站集合', () => {
   it('SESSION_MANAGER_ACTIONS 含 watch（event-adapter 收窄范围——缺席即折叠 __malformed__）', () => {
     expect(SESSION_MANAGER_ACTIONS).toContain('watch')
-    expect(SESSION_MANAGER_ACTIONS).toHaveLength(9)
+    // v13.1 W2（a048b7397）新增第 10 action manage（message_manage 工具面）
+    expect(SESSION_MANAGER_ACTIONS).toHaveLength(10)
   })
 
   it('SESSION_MANAGER_ACTIONS 含 delete/archive（archive-delete U2：终局操作双 action 入站集合）', () => {

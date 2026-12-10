@@ -1,13 +1,13 @@
 /**
  * session-manager extension 的类型定义。
  *
- * 9 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
+ * 10 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
  * marker 检测后按 action 分发到对应 handler 分支。
  */
 import type { SESSION_MANAGER_ACTIONS } from './marker.js'
 import type { ChannelErrorResult } from '../../core/select-rpc.js'
 
-/** session-manager 支持的 9 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
+/** session-manager 支持的 10 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
 export type SessionManagerAction = (typeof SESSION_MANAGER_ACTIONS)[number]
 
 /** 各 action 的请求参数映射 */

@@ -53,7 +53,7 @@ describe('U1-A2 marker 精确值 + 类型覆盖', () => {
     expect(SESSION_MANAGER_MARKER).not.toBe(GUI_WIDGET_MARKER)
   })
 
-  it('U1-A2 SessionManagerAction 包含全部 9 个 action（含 notify-once watch + delete/archive）', () => {
+  it('U1-A2 SessionManagerAction 包含全部 10 个 action（含 notify-once watch + delete/archive + v13.1 W2 manage）', () => {
     const actions: SessionManagerAction[] = [
       'create',
       'send',
@@ -64,8 +64,9 @@ describe('U1-A2 marker 精确值 + 类型覆盖', () => {
       'delete',
       'archive',
       'watch',
+      'manage',
     ]
-    expect(actions).toHaveLength(9)
+    expect(actions).toHaveLength(10)
   })
 
   it('U1-A2 请求为嵌套形状：{action, params}（params 不携带 action 字段）', () => {
