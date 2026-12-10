@@ -72,31 +72,6 @@
           <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('settings.remoteLink.dialog.tokenDesc') }}</p>
         </div>
 
-        <!-- 保存通道（设置页入口显示）：连接成功同时落主机列表 -->
-        <template v-if="savable">
-          <div class="mt-[14px] flex items-center gap-[8px]">
-            <Switch
-              id="remote-link-save"
-              :model-value="saveChecked"
-              @update:model-value="saveChecked = $event === true"
-            />
-            <Label class="text-[length:var(--text-sm)] text-neutral-fg-2" for="remote-link-save">{{ t('settings.remoteLink.dialog.saveLabel') }}</Label>
-          </div>
-          <div v-if="saveChecked" class="mt-[8px] flex flex-col gap-[2px]">
-            <Label class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2" for="remote-link-name">
-              {{ t('settings.remoteLink.dialog.nameLabel') }}
-            </Label>
-            <Input
-              id="remote-link-name"
-              v-model="hostName"
-              :error="nameError !== ''"
-              :placeholder="t('settings.remoteLink.dialog.namePlaceholder')"
-              data-testid="remote-link-name-input"
-            />
-            <p v-if="nameError !== ''" class="text-[length:var(--text-xs)] text-danger" role="alert">{{ nameError }}</p>
-          </div>
-        </template>
-
         <p v-if="pasteError !== ''" class="mt-[10px] text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-paste-error">{{ pasteError }}</p>
 
         <div class="mt-[18px] flex items-center gap-[8px]">
@@ -256,7 +231,6 @@ import type { RemoteLinkFailureKind, RemoteLinkPhase } from '@taiji/shared'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { useRemoteLink } from '@/composables/useRemoteLink'
 import { useToast } from '@/composables/useToast'
@@ -286,13 +260,10 @@ const panel = ref<Panel>('form')
  * 解构保响应性（全部 ref 对象），组件内读写与模板绑定不变。
  */
 const {
-  addr, token, hostName, addrError, tokenError, nameError, saveChecked,
-  validateAddr, validateToken, validateName, clearErrors,
+  addr, token, addrError, tokenError,
+  validateAddr, validateToken, clearErrors,
 } = useRemoteLinkFormValidation()
 const pasteError = ref('')
-
-/** 保存通道（savable 入口显示；checked 后出现名称字段，缺省 = host） */
-const savable = ref(false)
 
 /**
  * 地址锁定态（desktop-remote-connect M2 原型屏 4：粘贴连接串时预填、无地址框）：地址
@@ -328,14 +299,11 @@ function resetDialogState(): void {
   panel.value = 'form'
   addr.value = ''
   token.value = ''
-  hostName.value = ''
   connectingTarget.value = ''
   failureKind.value = null
   errorDetail.value = ''
   pasteError.value = ''
   clearErrors()
-  savable.value = false
-  saveChecked.value = false
   addrLocked.value = false
   connectAttempted = false
   connectSettled = false
@@ -348,8 +316,6 @@ watch(dialogOpen, (open) => {
     resetDialogState()
     return
   }
-  savable.value = dialogPreset.value?.savable ?? false
-  saveChecked.value = savable.value
   if (dialogPreset.value?.parts) {
     addr.value = `${dialogPreset.value.parts.host}:${dialogPreset.value.parts.port}`
     // token 缺省 = 留空（扫描结果行入口：只预填地址，令牌从对方机器复制后手填）
@@ -358,7 +324,6 @@ watch(dialogOpen, (open) => {
   }
   const record = dialogPreset.value?.record
   if (record) {
-    hostName.value = record.name
     connectingTarget.value = `${record.name} (${record.host}:${record.port})`
     void startConnect({ recordId: record.id })
   }
@@ -436,18 +401,15 @@ async function onSubmitForm(): Promise<void> {
   pasteError.value = ''
   const parsedAddr = validateAddr()
   const tokenOk = validateToken()
-  const nameOk = validateName()
-  if (parsedAddr === null || !tokenOk || !nameOk) return
+  if (parsedAddr === null || !tokenOk) return
   connectingTarget.value = addr.value.trim()
   const payload = {
     host: parsedAddr.host,
     port: parsedAddr.port,
     token: token.value.trim(),
-    // 名称留空不传 name 字段（main 校验拒空串；缺省语义 = 远端 hostname 回退 host，
-    // archive-connected.ts——§2.2 连接过自动进列表，不要求用户命名）
-    ...(saveChecked.value
-      ? { save: true, ...(hostName.value.trim() !== '' ? { name: hostName.value.trim() } : {}) }
-      : {}),
+    // F11：连接成功自动进列表，不设「保存到主机」开关；不传 name → main 回退远端
+    // hostname（archive-connected.ts 的缺省语义），用户要删就从列表移除。
+    save: true,
   }
   await startConnect(payload)
 }

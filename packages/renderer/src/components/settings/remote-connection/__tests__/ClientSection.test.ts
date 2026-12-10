@@ -2,7 +2,7 @@
  * ClientSection（远程连接 · 卡 2「连接其他主机」，M2 页面合并后原 RemoteLinkPage 降级）单测。
  *
  * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
- * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts + savable / 派发后粘贴框
+ * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts / 派发后粘贴框
  * 清空）、手动输入入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值）、移除确认
  * 透传 rlHostsRemove。
  * GroupCard/ConfirmDialog 的 portal/teleport 断言统一走 body 查询。
@@ -224,14 +224,13 @@ describe('添加主机卡', () => {
     expect(useRemoteLink().dialogOpen.value).toBe(false)
   })
 
-  it('合法连接串：开对话框并预填 parts + savable（保存到主机列表通道）', async () => {
+  it('合法连接串：开对话框并预填 parts（连接成功自动进列表，无保存开关）', async () => {
     await mountPage()
     await inputOf('remote-link-add-paste').setValue(`taiji-connect://192.168.1.20:8718/${VALID_TOKEN}`)
     await byTestId('remote-link-add-submit')!.trigger('click')
     const rl = useRemoteLink()
     expect(rl.dialogOpen.value).toBe(true)
     expect(rl.dialogPreset.value?.parts).toEqual({ host: '192.168.1.20', port: 8718, token: VALID_TOKEN })
-    expect(rl.dialogPreset.value?.savable).toBe(true)
   })
 
   it('派发对话框后粘贴框清空：含 token 的整串不留在设置页', async () => {
@@ -242,12 +241,11 @@ describe('添加主机卡', () => {
     expect((inputOf('remote-link-add-paste').element as HTMLInputElement).value).toBe('')
   })
 
-  it('手动输入入口：开空表单对话框（savable，无预填）', async () => {
+  it('手动输入入口：开空表单对话框（无预填）', async () => {
     await mountPage()
     await byTestId('remote-link-add-manual')!.trigger('click')
     const rl = useRemoteLink()
     expect(rl.dialogOpen.value).toBe(true)
-    expect(rl.dialogPreset.value).toEqual({ savable: true })
   })
 })
 
@@ -340,14 +338,14 @@ describe('局域网扫描（desktop-remote-connect M2 B 期）', () => {
     expect(byTestId('remote-link-scan-empty'), '零结果给显式空态文案').not.toBeNull()
   })
 
-  it('结果行点「连接」：预填地址进对话框、令牌留空（S5；store 派发 parts + savable）', async () => {
+  it('结果行点「连接」：预填地址进对话框、令牌留空（S5；store 派发 parts）', async () => {
     await scanThrough()
     const { useRemoteLinkStore } = await import('@/stores/remote-link')
     const store = useRemoteLinkStore()
     await byTestId(`remote-link-scan-connect-${PEER_DISC.host}:${PEER_DISC.port}`)!.trigger('click')
     await flushPromises()
     expect(store.dialogOpen).toBe(true)
-    expect(store.dialogPreset).toEqual({ parts: { host: PEER_DISC.host, port: PEER_DISC.port }, savable: true })
+    expect(store.dialogPreset).toEqual({ parts: { host: PEER_DISC.host, port: PEER_DISC.port } })
   })
 
   it('扫描通道异常：错误 toast 显形，UI 不留假进行中', async () => {

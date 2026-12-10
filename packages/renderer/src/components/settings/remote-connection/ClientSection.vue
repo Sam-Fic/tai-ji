@@ -1,7 +1,7 @@
 <!--
   远程连接 · 卡 2「连接其他主机」（desktop-remote-connect M2 §2.1：单卡——连接串粘贴框
   + 手动输入入口 + 已保存主机行内管理；连接动作复用全局 RemoteLinkDialog（store 派发，
-  savable 预填语义见对话框组件注释）；移除带确认。原 M1 三卡页头的说明文案与安全说明卡
+  连接成功自动进列表——F11 不设保存开关）；移除带确认。原 M1 三卡页头的说明文案与安全说明卡
   已按 §2.2 精简原则删除（安全警示归页尾一行）。
 -->
 <template>
@@ -378,7 +378,7 @@ async function onScan(): Promise<void> {
 
 /** 扫描结果行连接：只预填地址进对话框（令牌留空，提示从对方机器复制——原型屏 3/4 语义） */
 function onConnectDiscovered(d: DiscoveredHost): void {
-  openConnectDialog({ parts: { host: d.host, port: d.port }, savable: true })
+  openConnectDialog({ parts: { host: d.host, port: d.port } })
 }
 
 // ── 行内编辑 ──
@@ -475,13 +475,13 @@ function onAddFromPaste(): void {
     pasteError.value = t('settings.remoteLink.page.pasteErrorInvalid')
     return
   }
-  openConnectDialog({ parts, savable: true })
+  openConnectDialog({ parts })
   // 连接串（含 token 明文）已交给对话框预填：粘贴框随即清空，不让它在设置页常驻可见
   pasteString.value = ''
 }
 
 function onAddManual(): void {
   pasteError.value = ''
-  openConnectDialog({ savable: true })
+  openConnectDialog()
 }
 </script>

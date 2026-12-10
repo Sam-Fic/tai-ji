@@ -8,7 +8,7 @@
  */
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, REMOTE_TOKEN_HEX64 } from '@taiji/shared'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_TOKEN_HEX64 } from '@taiji/shared'
 
 export function useRemoteLinkFormValidation() {
   const { t } = useI18n()
@@ -16,12 +16,8 @@ export function useRemoteLinkFormValidation() {
   /** 表单字段（失败保留输入：error 面板「返回修改」回到 form 时值原样还在） */
   const addr = ref('')
   const token = ref('')
-  const hostName = ref('')
   const addrError = ref('')
   const tokenError = ref('')
-  const nameError = ref('')
-  /** 保存通道勾选态（validateName 依赖：checked 后名称必填） */
-  const saveChecked = ref(false)
 
   function validateAddr(): { host: string; port: number } | null {
     addrError.value = ''
@@ -55,37 +51,19 @@ export function useRemoteLinkFormValidation() {
     return true
   }
 
-  function validateName(): boolean {
-    nameError.value = ''
-    if (!saveChecked.value) return true
-    // 名称可留空（desktop-remote-connect M2 §2.2：连接过自动进列表，不要求用户命名）——
-    // main 侧缺省 = 远端 hostname 回退 host（archive-connected.ts）；只拦超长（shared 上界）
-    const name = hostName.value.trim()
-    if (name.length > REMOTE_LABEL_MAX_LENGTH) {
-      nameError.value = t('settings.remoteLink.dialog.nameError')
-      return false
-    }
-    return true
-  }
-
   /** 关闭/重开时清全部校验错误（resetDialogState 消费） */
   function clearErrors(): void {
     addrError.value = ''
     tokenError.value = ''
-    nameError.value = ''
   }
 
   return {
     addr,
     token,
-    hostName,
     addrError,
     tokenError,
-    nameError,
-    saveChecked,
     validateAddr,
     validateToken,
-    validateName,
     clearErrors,
   }
 }

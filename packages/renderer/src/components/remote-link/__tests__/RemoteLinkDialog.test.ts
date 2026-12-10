@@ -299,7 +299,7 @@ describe('存档直连（preset.record）', () => {
 describe('关闭即清空表单与连接态', () => {
   /** 关闭后重开空表单，断言地址 / 令牌输入均为空 */
   async function expectReopenedFormEmpty(rl: ReturnType<typeof useRemoteLink>): Promise<void> {
-    rl.openConnectDialog({ savable: true }) // 设置页「手动输入」入口：无预填的空表单
+    rl.openConnectDialog() // 设置页「手动输入」入口：无预填的空表单
     await flushPromises()
     await nextTick()
     expect(inputValueOf('remote-link-addr-input')).toBe('')

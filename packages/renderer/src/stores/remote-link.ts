@@ -26,8 +26,6 @@ export interface RemoteLinkDialogPreset { // oe-exempt:20261201:framework:跨组
   record?: RemoteHostView
   /** 手动预填（连接串解析 / 扫描结果行连接）：表单面板带值进入，可改可保存；token 缺省 = 留空（扫描只找到地址，令牌仍需从对方机器复制） */
   parts?: { host: string; port: number; token?: string }
-  /** 是否展示「保存到主机列表」通道（设置页入口 = true，侧栏入口 = false） */
-  savable?: boolean
 }
 
 export const useRemoteLinkStore = defineStore('remote-link', () => {
