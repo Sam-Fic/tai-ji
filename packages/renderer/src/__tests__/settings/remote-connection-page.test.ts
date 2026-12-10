@@ -29,6 +29,8 @@ const ipcMocks = vi.hoisted(() => ({
   // 合并页同时挂载 ClientSection（useRemoteLink 消费 rl:* 通道）——no-op 桩
   rlGetStatus: vi.fn(),
   rlOnStatusUpdated: vi.fn(),
+  rlDiscover: vi.fn(),
+  rlOnDiscoverResult: vi.fn(),
   rlConnect: vi.fn(),
   rlDisconnect: vi.fn(),
   rlRestartRuntime: vi.fn(),

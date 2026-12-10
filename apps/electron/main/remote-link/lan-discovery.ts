@@ -36,6 +36,13 @@ const FULL_SCAN_MAX_PREFIX = 22
 /** 收敛扫描的网段宽度：只扫本机地址所在 /24。 */
 const CAPPED_PREFIX = 24
 
+/** IPv4 位宽与掩码常量（点分四段地址的位运算推导用；集中命名免魔数）。 */
+const IPV4_BIT_WIDTH = 32
+const IPV4_ALL_ONES = 0xffffffff
+const IPV4_PART_COUNT = 4
+const IPV4_OCTET_MAX = 255
+const IPV4_OCTET_BASE = 256
+
 /** 探针目标（一个待探测的 host:port 对）。 */
 export interface ProbeTarget { // oe-exempt:20261212:framework:目标集注入契约（单测 / 精确驱动注入面），单实现为契约先行常态
   ip: string
@@ -98,34 +105,39 @@ function hostRange(address: string, netmask: string): string[] {
   const mask = ipv4ToInt(netmask)
   if (ip === null || mask === null) return [address]
   const prefix = popcount(mask)
-  const network = ip & mask
   // 大网段（前缀 < /22）不整扫：收敛到本机所在 /24（显式不做跨子网，见 FULL_SCAN_MAX_PREFIX）。
   const scanPrefix = prefix < FULL_SCAN_MAX_PREFIX ? CAPPED_PREFIX : prefix
-  const scanMask = scanPrefix === 0 ? 0 : (0xffffffff << (32 - scanPrefix)) >>> 0
+  const scanMask = scanPrefix === 0 ? 0 : (IPV4_ALL_ONES << (IPV4_BIT_WIDTH - scanPrefix)) >>> 0
   const scanNetwork = ip & scanMask
-  const size = 2 ** (32 - scanPrefix)
+  // 去网络地址（首）与广播地址（尾）：遍历上界 = broadcast（网络位 + 主机位全 1）
+  const broadcast = (scanNetwork | (~scanMask >>> 0)) >>> 0
   const hosts: string[] = []
-  // 去网络地址（首）与广播地址（尾）
-  for (let i = 1; i < size - 1; i++) hosts.push(intToIpv4(scanNetwork + i))
+  for (let hostIp = scanNetwork + 1; hostIp < broadcast; hostIp++) hosts.push(intToIpv4(hostIp))
   return hosts
 }
 
 /** 点分 IPv4 → 32 位无符号整数；形状不符返回 null（调用方按原地址单点处理）。 */
 function ipv4ToInt(s: string): number | null {
   const parts = s.split('.')
-  if (parts.length !== 4) return null
+  if (parts.length !== IPV4_PART_COUNT) return null
   let value = 0
   for (const part of parts) {
     const n = Number(part)
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null
-    value = value * 256 + n
+    if (!Number.isInteger(n) || n < 0 || n > IPV4_OCTET_MAX) return null
+    value = value * IPV4_OCTET_BASE + n
   }
   return value >>> 0
 }
 
-/** 32 位无符号整数 → 点分 IPv4。 */
+/** 32 位无符号整数 → 点分 IPv4（逐字节取模重组，无位移魔数）。 */
 function intToIpv4(value: number): string {
-  return [24, 16, 8, 0].map((shift) => (value >>> shift) & 0xff).join('.')
+  const parts: number[] = []
+  let rest = value >>> 0
+  for (let i = 0; i < IPV4_PART_COUNT; i++) {
+    parts.unshift(rest % IPV4_OCTET_BASE)
+    rest = Math.floor(rest / IPV4_OCTET_BASE)
+  }
+  return parts.join('.')
 }
 
 /** 32 位网络掩码的前缀长度（置位数）。 */
@@ -255,7 +267,12 @@ export async function scanLanHosts(options: ScanLanHostsOptions): Promise<ScanLa
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(targets.length, 1)) }, () => worker()))
+  // worker 间是同构分片（共享游标取目标）非独立数据源：probeOne 已兜尽全部错误分支，
+  // worker 只可能因编程错误 reject——allSettled 让全部 worker 收尾后统一 fail-visible，
+  // 不留半途孤儿 worker
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, Math.max(targets.length, 1)) }, () => worker()))
+  const failure = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected')
+  if (failure !== undefined) throw failure.reason
   if (signal?.aborted === true) {
     // 取消语义 fail-visible：半途结果不冒充完整快照（编排方决定呈现），不静默返回部分集
     throw new Error('lan scan aborted')

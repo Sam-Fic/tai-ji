@@ -352,7 +352,8 @@ watch(dialogOpen, (open) => {
   saveChecked.value = savable.value
   if (dialogPreset.value?.parts) {
     addr.value = `${dialogPreset.value.parts.host}:${dialogPreset.value.parts.port}`
-    token.value = dialogPreset.value.parts.token
+    // token 缺省 = 留空（扫描结果行入口：只预填地址，令牌从对方机器复制后手填）
+    token.value = dialogPreset.value.parts.token ?? ''
     addrLocked.value = true
   }
   const record = dialogPreset.value?.record

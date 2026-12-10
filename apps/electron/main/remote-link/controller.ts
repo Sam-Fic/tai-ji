@@ -463,10 +463,9 @@ export class RemoteLinkController {
   // ── rl:discover（局域网扫描，desktop-remote-connect M2 B 期）──────────────
 
   /**
-   * 用户触发一次性扫描（S3 单扫描语义）：进行中重复触发直接被拒（reason in-flight），
-   * 不并发第二扫描；完成后再次调用正常重新发起。命中主机经 RL_DISCOVER_RESULT 渐进
-   * 推送（性能提示），终态全量快照随返回值下发（拉为主对账，推送丢失由快照收敛）。
-   * 扫描本体在 lan-discovery（零定时器零常驻状态），本方法只做编排与广播。
+   * 用户触发一次性扫描（S3 单扫描语义）：进行中重复触发直接被拒；命中主机经
+   * RL_DISCOVER_RESULT 渐进推送，终态全量快照随返回值下发（拉为主对账）。扫描本体
+   * 在 lan-discovery（零定时器零常驻状态），本方法只做编排与广播。
    */
   async discover(): Promise<RemoteDiscoverResult> {
     if (this.discoverInFlight) return { ok: false, reason: 'in-flight' }
@@ -475,14 +474,10 @@ export class RemoteLinkController {
       const scan = this.deps.scanLanHosts ?? scanLanHostsDefault
       const { start, end } = this.deps.getPortRange?.() ?? getPortRange()
       const hosts: DiscoveredHost[] = []
-      const { durationMs } = await scan({
-        portStart: start,
-        portEnd: end,
-        onHost: (host) => {
-          hosts.push(host)
-          this.deps.broadcast(RL_DISCOVER_RESULT, host)
-        },
-      })
+      const { durationMs } = await scan({ portStart: start, portEnd: end, onHost: (host) => {
+        hosts.push(host)
+        this.deps.broadcast(RL_DISCOVER_RESULT, host)
+      } })
       return { ok: true, hosts, durationMs }
     } finally {
       this.discoverInFlight = false

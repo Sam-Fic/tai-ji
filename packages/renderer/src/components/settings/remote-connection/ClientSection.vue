@@ -33,19 +33,114 @@
         </Button>
       </div>
       <p v-if="pasteError !== ''" class="mt-[8px] text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-add-error">{{ pasteError }}</p>
+      <!-- 扫描状态行（B 期：灰字链 → 进度行 → 「发现 N 台 · 重新扫描」；原型屏 3 scanLine 三态） -->
       <div class="mt-[10px]">
-        <Button
-          variant="ghost"
-          class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
-          data-testid="remote-link-add-manual"
-          @click="onAddManual"
+        <div v-if="discovery.phase === 'idle'" class="flex items-center gap-[2px]">
+          <Button
+            variant="ghost"
+            class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+            data-testid="remote-link-add-manual"
+            @click="onAddManual"
+          >
+            {{ t('settings.remoteLink.page.addManual') }}
+          </Button>
+          <Button
+            variant="ghost"
+            class="h-[30px] px-[12px] text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+            data-testid="remote-link-scan-link"
+            @click="onScan"
+          >
+            {{ t('settings.remoteLink.page.scan') }}
+          </Button>
+        </div>
+        <div
+          v-else-if="discovery.phase === 'running'"
+          class="flex h-[30px] items-center gap-[10px] px-[12px] font-mono text-[length:var(--text-sm)] text-neutral-mid"
+          data-testid="remote-link-scan-progress"
         >
-          {{ t('settings.remoteLink.page.addManual') }}
-        </Button>
+          <Loader2 class="size-[13px] animate-spin" />
+          <span>{{ t('settings.remoteLink.page.scanRunning') }}</span>
+        </div>
+        <div
+          v-else
+          class="flex h-[30px] items-center gap-[12px] px-[12px] font-mono text-[length:var(--text-sm)] text-neutral-mid"
+          data-testid="remote-link-scan-done"
+        >
+          <Check class="size-[13px]" />
+          <span>{{ t('settings.remoteLink.page.scanDone', { count: discovery.hosts.length, seconds: scanSeconds }) }}</span>
+          <Button
+            variant="ghost"
+            class="h-[26px] px-[8px] font-sans text-[length:var(--text-sm)] text-neutral-mid hover:text-neutral-fg"
+            data-testid="remote-link-scan-rescan"
+            @click="onScan"
+          >
+            {{ t('settings.remoteLink.page.scanRescan') }}
+          </Button>
+        </div>
       </div>
 
-      <!-- 已保存主机（行内管理；编辑 token 留空 = 保留原值，不回显明文） -->
+      <!-- 扫描结果行（渐进追加；本机标「本机」不可连 / 协议不等标「需升级」禁用连接） -->
+      <div v-if="discovery.phase !== 'idle'" class="mt-[4px]">
+        <div
+          v-for="d in discovery.hosts"
+          :key="`${d.host}:${d.port}`"
+          class="flex min-h-[44px] items-center gap-[12px] border-t border-hairline py-[8px]"
+          data-testid="remote-link-scan-row"
+          :data-host="d.host"
+          :data-port="d.port"
+          :data-self="d.isSelf ? 'true' : undefined"
+          :data-upgrade="isUpgradeNeeded(d) ? 'true' : undefined"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="flex min-w-0 items-center gap-[6px]">
+              <span
+                class="min-w-0 truncate text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg"
+                :class="d.isSelf || isUpgradeNeeded(d) ? 'opacity-70' : ''"
+              >{{ d.hostname !== '' ? d.hostname : d.host }}</span>
+              <span
+                v-if="d.isSelf"
+                class="flex-none rounded-[4px] border border-hairline px-[5px] py-px text-[length:var(--text-3xs)] [font-weight:var(--fw-mid)] tracking-[0.02em] text-neutral-mid"
+                data-testid="remote-link-scan-self-tag"
+              >{{ t('settings.remoteLink.page.selfTag') }}</span>
+              <span
+                v-else-if="isUpgradeNeeded(d)"
+                class="flex-none rounded-[4px] bg-warn-soft px-[5px] py-px text-[length:var(--text-3xs)] [font-weight:var(--fw-mid)] tracking-[0.02em] text-warn"
+                data-testid="remote-link-scan-upgrade-tag"
+              >{{ t('settings.remoteLink.page.upgradeTag') }}</span>
+            </div>
+            <div class="mt-[2px] font-mono text-[length:var(--text-xs)] text-neutral-mid">{{ d.host }}:{{ d.port }} · taiji {{ d.appVersion }}</div>
+          </div>
+          <span v-if="d.isSelf" class="flex-none pr-[4px] text-[length:var(--text-xs)] text-neutral-mid">{{ t('settings.remoteLink.page.selfHint') }}</span>
+          <Button
+            v-else
+            variant="secondary"
+            class="h-[28px] flex-none px-[10px] text-[length:var(--text-sm)]"
+            :disabled="isUpgradeNeeded(d)"
+            :title="isUpgradeNeeded(d) ? t('settings.remoteLink.page.upgradeTitle') : undefined"
+            :data-testid="`remote-link-scan-connect-${d.host}:${d.port}`"
+            @click="onConnectDiscovered(d)"
+          >
+            {{ t('settings.remoteLink.page.connect') }}
+          </Button>
+        </div>
+        <p
+          v-if="discovery.phase === 'done' && discovery.hosts.length === 0"
+          class="py-[8px] text-[length:var(--text-sm)] text-neutral-mid"
+          data-testid="remote-link-scan-empty"
+        >
+          {{ t('settings.remoteLink.page.scanEmpty') }}
+        </p>
+      </div>
+
+      <!-- 已保存主机（行内管理；分组标签仅扫描结果在场时显示——原型屏 3 形态） -->
       <div class="mt-[4px]">
+        <p
+          v-if="discovery.hosts.length > 0"
+          class="py-[6px] text-[length:var(--text-sm)] text-neutral-mid"
+          data-testid="remote-link-saved-label"
+        >
+          {{ t('settings.remoteLink.page.savedLabel') }}
+        </p>
         <div
           v-for="host in hosts"
           :key="host.id"
@@ -186,11 +281,11 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Pen, Trash2 } from '@lucide/vue'
-import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString } from '@taiji/shared'
-import type { RemoteHostView } from '@taiji/shared'
+import { Check, Loader2, Pen, Trash2 } from '@lucide/vue'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, discoveredHostNeedsUpgrade, parseConnectionString } from '@taiji/shared'
+import type { DiscoveredHost, RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 import { GroupCard } from '@taiji/ui/features/settings'
 import { Button } from '@/components/ui/button'
@@ -201,7 +296,7 @@ import { useToast } from '@/composables/useToast'
 
 const { t, locale } = useI18n()
 const { info: toastInfo, error: toastError } = useToast()
-const { listHosts, saveHost, removeHost, openConnectDialog, ensureSubscribed, status } = useRemoteLink()
+const { listHosts, saveHost, removeHost, openConnectDialog, ensureSubscribed, status, discovery, discover } = useRemoteLink()
 
 // 订阅装配（幂等）：连接对话框与状态条经 store 共享相位；本页打开即确保在线
 onMounted(() => { ensureSubscribed() })
@@ -254,6 +349,29 @@ function formatTime(ts: number): string {
 // ── 连接（复用全局对话框，record 直连语义）──
 function onConnectHost(host: RemoteHostView): void {
   openConnectDialog({ record: host })
+}
+
+// ── 局域网扫描（B 期；用户触发一次性，进度/结果/重扫由 store.discovery 承载）──
+/** 协议版本是否不等（需升级，连接禁用）；判定 SSOT = shared discoveredHostNeedsUpgrade */
+function isUpgradeNeeded(d: DiscoveredHost): boolean {
+  return discoveredHostNeedsUpgrade(d)
+}
+
+/** 扫描耗时展示（秒，一位小数）；null = 未知（进行中/异常回退态） */
+const MS_PER_SECOND = 1000
+const scanSeconds = computed(() => (discovery.value.durationMs === null ? '—' : (discovery.value.durationMs / MS_PER_SECOND).toFixed(1)))
+
+async function onScan(): Promise<void> {
+  try {
+    await discover()
+  } catch (e) {
+    toastError(toErrorMessage(e))
+  }
+}
+
+/** 扫描结果行连接：只预填地址进对话框（令牌留空，提示从对方机器复制——原型屏 3/4 语义） */
+function onConnectDiscovered(d: DiscoveredHost): void {
+  openConnectDialog({ parts: { host: d.host, port: d.port }, savable: true })
 }
 
 // ── 行内编辑 ──

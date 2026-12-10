@@ -13,6 +13,8 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 const ipc = vi.hoisted(() => ({
   rlGetStatus: vi.fn(),
   rlOnStatusUpdated: vi.fn(),
+  rlDiscover: vi.fn(),
+  rlOnDiscoverResult: vi.fn(),
   rlConnect: vi.fn(),
   rlDisconnect: vi.fn(),
   rlRestartRuntime: vi.fn(),
