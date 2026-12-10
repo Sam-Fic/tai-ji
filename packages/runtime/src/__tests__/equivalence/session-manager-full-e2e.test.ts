@@ -235,9 +235,11 @@ function openMarkerChain(): MarkerChain {
     },
   } as unknown as ISessionService
 
-  // delivery：最小 stub——create 带 prompt（watch 三路径层）时 sendDirect 走置空 stub
-  // （即受理回执锚，claim 随即 markInjected）；send action 不被驱动；真实排队链路由
-  // session-manager-send-queue.test.ts 覆盖。
+  // delivery：最小 stub——create 带 prompt（watch 三路径层）时 sendDirect 模拟派发受理。
+  // v13.1 D3 注入锚：受理（stub resolve）≠ 注入——injected 锚 = 派发事实回执（registry
+  // deliverOne 的 prompt 受理点 → onDispatchAccepted → claims.markInjected，notify-claims
+  // 状态机 armed─markInjected─▶injected）。mock 层复刻该回执点：envelope 携债权 meta 即锚定。
+  // send action 不被驱动；真实排队链路由 session-manager-send-queue.test.ts 覆盖。
   const responds: RecordedRespond[] = []
   const handler = new SessionManagerHandler({
     sessionService,
@@ -246,7 +248,15 @@ function openMarkerChain(): MarkerChain {
       getOrCreateDelivery: () => {
         throw new Error('send not exercised in this e2e')
       },
-      sendDirect: async () => {},
+      sendDirect: async (_sessionId, _text, meta) => {
+        if (
+          meta && typeof meta === 'object' &&
+          typeof (meta as { notifyId?: unknown }).notifyId === 'string' &&
+          typeof (meta as { parentSid?: unknown }).parentSid === 'string'
+        ) {
+          claims.markInjected((meta as { parentSid: string }).parentSid, (meta as { notifyId: string }).notifyId)
+        }
+      },
       dispose: () => {},
       disposeAll: () => {},
     } as unknown as SessionManagerHandlerOptions['delivery'],

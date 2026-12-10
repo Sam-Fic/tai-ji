@@ -762,11 +762,11 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     r3.getOrCreateDelivery('s1')
     await r3.reconcile('s1', 'pi-restored')
     expect(r3.entries('s1')?.active.some((e) => e.id === UUID_C)).toBe(false)
-    // cancelled 终局行的重放语义（v13.1 §1.4 重放伪码）：终局行**不**蒙住裁决，裁决权归
-    // 会话记录（旧测试的「cancelled 终局挡复活」属 v13.1 前的 loadUndelivered 口径）。
-    // transcript 无该文本 → 按 at-least-once 重投一次；撤销意图本身不跨重启存活
-    // （本进程内由 pendingRevoke / redeemedRevokes 挡住）。设计接受的代价已在实施报告登记。
-    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(true)
+    // 撤销折叠跨重启承载（v13.1 现行语义）：cancel 落 discard 行 → disk-store 折叠移除
+    // 该 id 记录（records.delete + discardedIds），重放 pending 不含已撤销 id——不复活
+    // 已撤销承诺，撤销意图经磁盘行持久化（强于内存意图集，[C03-2] 同族语义）。
+    // [历史] 「终局行不蒙住裁决 → at-least-once 重投」是撤销折叠落地前的中间版设计。
+    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(false)
   })
 
   it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
@@ -796,11 +796,17 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     // 内核构造（loadTerminalIds 播种）不炸
     expect(() => r1.getOrCreateDelivery('s1')).not.toThrow()
-    // D4：投递记录文件自身损坏 → 本轮只上报不补投（损坏行的承诺不可信，补偿投可能双投）；
-    // 重放链遇坏行不抛（坏行由 store 计数跳过）
+    // D4 v2（[C02-1/C05-1] 隔离装配）：坏行归档 <file>.corrupt 后完好部分照常补投——
+    // UUID_D 合法承诺行重放接管（非终局 → 保真重报入队），不再整文件停摆；重放链遇坏行
+    // 不抛（坏行由 store 计数跳过）
     await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
-    expect(r1.entries('s1')?.active).toEqual([])
-    expect(client1.promptCalls.length).toBe(0)
+    await until(
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.state === 'delivering') ? true : undefined),
+      'D redelivered',
+    )
+    // 坏行承诺不可信不补投：prompt 只含完好承诺 UUID_D；坏行原文已归档取证
+    expect(client1.promptCalls.length).toBe(1)
+    expect(fsExists(join(h.dir, 's1.jsonl.corrupt'))).toBe(true)
   })
 })
 });

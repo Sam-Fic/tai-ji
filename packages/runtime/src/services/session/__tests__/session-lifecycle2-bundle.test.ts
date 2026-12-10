@@ -774,9 +774,12 @@ describe('session-manager send 通路受理清旧终态（session-manager-send-s
       throw new Error('target unreachable')
     })
     await handler.handle('req-sm-2', 'parent-1', 'send', { sessionId: 's12', prompt: 'continue' })
-    // 失败回包走 error + hint（hint 恢复指引），旧终态原样保留
+    // 失败回包走 error + hint（hint 恢复指引），旧终态原样保留。v13.1 D9 失败文案 =
+    // 受理留队 + 补投指引的长版（原文案以子串面锁：故障根因 target unreachable 仍在场）
     const payload = JSON.parse(respond.mock.calls[0][2] as string) as Record<string, unknown>
-    expect(payload['error']).toBe('target unreachable')
+    expect(payload['error']).toContain('target unreachable')
+    expect(payload['error']).toContain('受理并留队')
+    expect(payload['hint']).toContain('do not resend')
     expect(sessionStore.extractSessionOutcome(filePath)).toBe('stopped')
   })
 })

@@ -375,10 +375,11 @@ function makeSummary(overrides: Record<string, unknown> = {}): Record<string, un
 }
 
 
-/** fake pi client：delivery port.send 的终点（ensureActive 返回值） */
+/** fake pi client：delivery port.send 的终点（ensureActive 返回值）。sendCustomMessage = custom 直投受理桥（v13.1 fail-closed：缺桥时拒绝 text fallback，fake 必须提供以走通 send 全链路）。 */
 function makeFakeClient(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     prompt: vi.fn().mockResolvedValue({}),
+    sendCustomMessage: vi.fn().mockResolvedValue({}),
     ...overrides,
   }
 }
