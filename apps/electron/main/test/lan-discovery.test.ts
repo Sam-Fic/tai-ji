@@ -8,7 +8,8 @@
  * probe：命中回调与结果序、失败目标过滤、abort 中断 fail-visible、并发上限、耗时字段）。
  *
  * 网络面全部注入替身（probe 不出真网；loopback http server 不需要——judgeTaijiHealth
- * 直接喂字符串样本），mock 型逻辑归单测层。
+ * 直接喂字符串样本），mock 型逻辑归单测层。默认探针接线用例临时替换 globalThis.fetch
+ * （仍不出真网：stub 永不应答，靠 deadline abort 收束）。
  *
  * 运行：cd apps/electron/main && npx vitest run test/lan-discovery.test.ts
  */
@@ -309,5 +310,49 @@ describe('scanLanHosts（执行器：注入 targets + probe）', () => {
     const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: targetsOf(['192.168.1.1', 3210]), probe, selfAddresses: SELF })
     expect(result.hosts).toHaveLength(1)
     expect(result.hosts[0]?.hostname).toBe('host-a')
+  })
+
+  it('默认探针接线（A-01 回归锚）：deadline 经 RequestInit.signal 传入 fetch，到期真 abort', async () => {
+    // 捕获型 fetch 替身：记录 (url, init)，永不主动应答，仅在 init.signal abort 时 reject
+    // （fetch 真实语义）。若 signal 被传进参数位被静默丢弃（旧 bug：fetch(url, AbortSignal)），
+    // init.signal 为 undefined、stub 永不 reject，扫描由下方 2s 守卫判红。
+    const captured: Array<{ url: string; init: unknown }> = []
+    const stubFetch = ((url: string, init?: RequestInit) => {
+      captured.push({ url: String(url), init })
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+      })
+    }) as typeof fetch
+    vi.stubGlobal('fetch', stubFetch)
+    let guard: ReturnType<typeof setTimeout> | undefined
+    try {
+      const result = await Promise.race([
+        scanLanHosts({
+          portStart: 3210,
+          portEnd: 3210,
+          targets: targetsOf(['10.9.8.7', 3210]),
+          selfAddresses: new Set(),
+          probeTimeoutMs: 50,
+        }),
+        new Promise<never>((_, reject) => {
+          guard = setTimeout(() => reject(new Error('扫描未在 deadline 后收束：signal 未被传入 fetch 的 RequestInit（A-01 回归）')), 2000)
+        }),
+      ])
+      // deadline 到期 → stub 因 abort reject → probeOne 按阴性目标收束，不列结果
+      expect(result.hosts).toEqual([])
+      expect(captured).toHaveLength(1)
+      expect(captured[0]!.url).toBe('http://10.9.8.7:3210/health')
+      // signal 必须在 init.signal 上（RequestInit 形态），不是位置参数
+      const init = captured[0]!.init
+      expect(init).toBeTypeOf('object')
+      expect(init).not.toBeInstanceOf(AbortSignal)
+      const signal = (init as RequestInit).signal
+      expect(signal).toBeInstanceOf(AbortSignal)
+      // AbortSignal.timeout 已挂且到期兑现：扫描收束后该信号必然已 aborted
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      if (guard !== undefined) clearTimeout(guard)
+      vi.unstubAllGlobals()
+    }
   })
 })

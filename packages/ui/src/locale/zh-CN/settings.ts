@@ -1567,7 +1567,7 @@ export default {
   //    RemoteLinkStatusBar / RemoteHostGroup，desktop-remote-connect M1）──
   remoteLink: {
     page: {
-      hostsEmpty: '还没有保存的主机。在对方机器 设置 → 远程连接 里复制连接串，粘贴到下方添加。',
+      hostsEmpty: '还没有保存的主机。把对方机器 设置 → 远程连接 里复制的连接串粘贴到上方输入框，连接过的主机会自动出现在这里。',
       connect: '连接',
       edit: '编辑',
       save: '保存',

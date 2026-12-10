@@ -464,6 +464,26 @@ describe('AttachmentStore · removeAttachment（mobile 债务 W2）', () => {
     warnSpy.mockRestore()
   })
 
+  it('sidecar 是 FIFO 占位 → 守卫在 open 处拒绝不挂死，按 unverifiable 保守拒删（RV2-1 删除路径补口）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // Node fs 无 mkfifoSync，经系统 mkfifo 命令造占位（remote-access-read.test.ts 同先例；
+    // tmp 树内自建自删）。若读侧退回裸 readFileSync，open 会永久阻塞，vitest 超时即红。
+    const { spawnSync } = await import('node:child_process')
+    const sid = 'att-store-rm-fifo'
+    const created = await makeImage(sid, 'guarded.png')
+    const sidecar = join(getAttachmentsDir(sid), 'segments.json')
+    mkdirSync(getAttachmentsDir(sid), { recursive: true })
+    spawnSync('mkfifo', [sidecar])
+    writtenPaths.push(sidecar)
+    expect(existsSync(sidecar)).toBe(true)
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: false, reason: 'unverifiable' })
+    expect(existsSync(created.path)).toBe(true)
+    expect(trashState.calls).toHaveLength(0)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('segments.json'), created.fileName)
+    warnSpy.mockRestore()
+  })
+
   it('sidecar 空 entries 表 → unverifiable（与 quarantine 降级重写形态不可区分，保守拒删）', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const sid = 'att-store-rm-empty'

@@ -14,7 +14,7 @@
  * 日志前缀保留 `[session-service]`（G3 行为等价：错误诊断流也是可观察行为，
  * 迁出不改写日志归属——与 quarantineCorruptFile 的 tag 同理）。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -322,7 +322,11 @@ function readSidecarReferenceReason(dir: string, fileName: string): 'referenced'
   if (!existsSync(sidecarPath)) return null
   let entries: SegmentsMetadataEntry[] | null = null
   try {
-    const parsed = JSON.parse(readFileSync(sidecarPath, 'utf-8')) as SegmentsMetadataFile
+    // 与写路径 readSegmentsFileForWrite 同守卫族：segments.json 被 FIFO / 设备 / 目录
+    // 占位时，裸 readFileSync 的 open 会挂死整个 runtime 事件循环（removeAttachment 链）——
+    // readRegularFileSync 的 O_NONBLOCK 打开 + fstat 复核让占位在 open 处即被拒绝，
+    // 走下方 catch 按「读不了 → unverifiable」拒绝删除（防误删语义不变，不挂死）。
+    const parsed = JSON.parse(readRegularFileSync(sidecarPath)) as SegmentsMetadataFile
     if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) entries = parsed.entries
   } catch {
     entries = null

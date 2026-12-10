@@ -1562,7 +1562,7 @@ export default {
   //    RemoteLinkDialog / RemoteLinkStatusBar / RemoteHostGroup, desktop-remote-connect M1) ──
   remoteLink: {
     page: {
-      hostsEmpty: 'No saved hosts yet. Copy the connection string from Settings → Remote Connection on the other machine and paste it below.',
+      hostsEmpty: 'No saved hosts yet. Paste the connection string copied from Settings → Remote Connection on the other machine into the field above; hosts you connect to will appear here automatically.',
       connect: 'Connect',
       edit: 'Edit',
       save: 'Save',

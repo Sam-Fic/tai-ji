@@ -7,8 +7,9 @@
  * RemoteLinkController 编排），renderer 不出网硬约束下扫描只落 main 进程。
  *
  * 合规边界（ADR-0190）：用户触发一次性——模块零自持定时器（无 setInterval / 无
- * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 AbortSignal.timeout
- * 每探一个、到期自回收（ADR-0190 白名单①），函数入口到出口一次完成；单次探针超时
+ * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 RequestInit.signal 传入
+ * fetch（AbortSignal.timeout 构造，每探一个、到期自回收，ADR-0190 白名单①），函数入口
+ * 到出口一次完成；单次探针超时
  * 300ms 属白名单①「远程网络调用超时」（对局域网任意主机的一次 HTTP GET），不是
  * 时间判死机制——探针无响应 = 该地址端口无 taiji 服务，「未命中」是确定性事实而非推测。
  *
@@ -225,7 +226,10 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
   }
 }
 
-/** 探针通道（注入形态）：缺省 = 全局 fetch GET /health。单测以注入替代真出网。 */
+/** 探针通道（注入形态）：缺省 = 全局 fetch GET /health（signal 经 RequestInit 传入）。
+ * 单测以注入替代真出网；接线回归锚 = lan-discovery.test.ts 的默认探针用例
+ * （曾因把 AbortSignal 直接传进 fetch 的 RequestInit 参数位被静默丢弃，deadline 永不生效——
+ * A-01，此处缺省必须保持 `fetch(url, { signal })` 形态）。 */
 export type HealthProbe = (url: string, signal: AbortSignal) => Promise<Response>
 
 export interface ScanLanHostsOptions { // oe-exempt:20261210:framework:DI 注入端口契约（单测替身 / 精确驱动注入面，单实现为契约先行常态）
@@ -260,8 +264,8 @@ export interface ScanLanHostsResult { // oe-exempt:20261210:framework:扫描终�
 
 /**
  * 一次性扫描执行器：函数入口到出口一次完成——零自持定时器（无 setInterval / 无
- * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 AbortSignal.timeout
- * 每探一个、到期自回收（ADR-0190 白名单①）。
+ * setTimeout 直调）、零周期轮询、零常驻状态；探针 deadline 经 RequestInit.signal 传入
+ * fetch（AbortSignal.timeout 构造，每探一个、到期自回收，ADR-0190 白名单①）。
  * worker 池调度：concurrency 个 worker 共享目标游标，探针完成即取下一个；外部 signal
  * abort 时在途探针立即被 abort（AbortSignal.any 贯通），后续目标不再领取，promise 以
  * abort 原因 reject（fail-visible，编排方决定如何呈现）。
@@ -275,7 +279,9 @@ export async function scanLanHosts(options: ScanLanHostsOptions): Promise<ScanLa
     nics,
     targets = lanScanTargets(nics, portStart, portEnd),
     selfAddresses = lanSelfAddresses(nics),
-    probe = fetch,
+    // 缺省探针：signal 必须经 RequestInit 传入（fetch(url, AbortSignal) 两参形态会把
+    // 信号当 RequestInit 静默丢弃，deadline 永不生效——A-01 修复点，勿改回直接传引用）
+    probe = (url, signal) => fetch(url, { signal }),
     probeTimeoutMs = PROBE_TIMEOUT_MS,
     concurrency = PROBE_CONCURRENCY,
   } = options

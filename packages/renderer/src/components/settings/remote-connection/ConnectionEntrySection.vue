@@ -19,17 +19,19 @@
 
     <template v-else>
       <!-- 地址行（候选 >1 才渲染下拉，§2.2；Tailscale 项带后缀标注）。
-           下拉项文本 = url + Tailscale 后缀——SelectItemText 的 textContent 即 SelectValue
+           下拉项与触发器显示 host:port（去 scheme：原型值形态 100.101.3.7:3210（Tailscale），
+           scheme 占宽会截断 Tailscale 标注，且与连接串行的 host:port 两种写法并存）；
+           option value 仍是完整 url。SelectItemText 的 textContent 即 SelectValue
            触发器显示文本。选中 Tailscale 时行内提示使用前提（§2.2 保留句之二）。 -->
       <div v-if="info.urls.length > 1" class="flex min-h-[44px] items-center gap-[16px] px-[6px] py-[10px]">
         <span class="shrink-0 text-[length:var(--text-base)] font-semibold text-neutral-fg">{{ t('settings.remoteConnection.addressLabel') }}</span>
         <Select :model-value="selectedUrl" @update:model-value="(v) => (selectedUrl = String(v))">
-          <SelectTrigger class="w-[320px] font-mono" data-testid="remote-access-url-select">
+          <SelectTrigger class="w-[320px] font-mono" :aria-label="t('settings.remoteConnection.addressLabel')" data-testid="remote-access-url-select">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem v-for="entry in info.urls" :key="entry.url" :value="entry.url">
-              {{ entry.kind === 'tailscale' ? `${entry.url}${t('settings.remoteConnection.tailscaleSuffix')}` : entry.url }}
+              {{ entry.kind === 'tailscale' ? `${urlDisplay(entry.url)}${t('settings.remoteConnection.tailscaleSuffix')}` : urlDisplay(entry.url) }}
             </SelectItem>
           </SelectContent>
         </Select>
@@ -181,6 +183,11 @@ const selectedParts = computed(() => {
   const m = /^http:\/\/([^/:]+):(\d+)$/.exec(selectedUrl.value)
   return m ? { host: m[1], port: Number(m[2]) } : null
 })
+
+/** 下拉项与触发器显示文本 = host:port（去 scheme；value 仍完整 url，见地址行注释） */
+function urlDisplay(url: string): string {
+  return url.replace(/^http:\/\//, '')
+}
 
 /** token 掩码档位（原型口径：前 4 + … + 后 4；长度 ≤ 头尾之和时全长掩码——掩码只在不全显场景渲染） */
 const MASK_HEAD_CHARS = 4

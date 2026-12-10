@@ -72,8 +72,12 @@ describe('地址下拉（M1）', () => {
     await mountSection(makeInfo())
     const select = byTestId('remote-access-url-select')
     expect(select, '多候选应渲染下拉').not.toBeNull()
-    expect(select?.text()).toContain('http://100.64.1.2:3210')
+    // 触发器/下拉显示 host:port（去 scheme，原型值形态；scheme 占宽会截断 Tailscale 标注）
+    expect(select?.text()).toContain('100.64.1.2:3210')
+    expect(select?.text()).not.toContain('http://')
     expect(select?.text()).toContain(zhCN.settings.remoteConnection.tailscaleSuffix)
+    // 可访问名（地址行视觉标签是独立 span，程序名由 aria-label 承担）
+    expect(select?.attributes('aria-label')).toBe(zhCN.settings.remoteConnection.addressLabel)
     // 默认选中首项 = Tailscale（main 枚举既序）：连接串以首项地址拼接
     expect(byTestId('remote-access-conn-string')?.text()).toContain('100.64.1.2:3210')
   })

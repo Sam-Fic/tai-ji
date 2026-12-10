@@ -14,6 +14,7 @@
     <template #actions>
       <Switch
         data-testid="remote-access-switch"
+        :aria-label="t('settings.remoteConnection.enableLabel')"
         :model-value="info.enabled"
         :disabled="toggling"
         @update:model-value="onToggle"
