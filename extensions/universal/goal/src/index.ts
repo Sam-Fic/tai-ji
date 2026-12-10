@@ -102,8 +102,8 @@ export default function goalExtension(pi: ExtensionAPI) {
 		await handleMessageEnd(session, ctx, event);
 	});
 
-	pi.on("agent_end", async (_event, ctx: ExtensionContext) => {
-		await handleAgentEnd(pi, session, ctx);
+	pi.on("agent_end", async (event, ctx: ExtensionContext) => {
+		await handleAgentEnd(pi, session, ctx, event);
 	});
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {

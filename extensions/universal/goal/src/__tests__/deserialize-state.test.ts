@@ -171,6 +171,23 @@ describe("deserializeState — optional 字段向后兼容（GAP-4 旧数据）"
 		expect(state).not.toHaveProperty("continuationsSent");
 		expect(state).not.toHaveProperty("completedAtTurnIndex");
 	});
+
+	// noProgressTurns 可选解析（thresholds 枝，与 noAsk 同款惯例）：旧 entry 缺字段
+	// → undefined（按 0 处理，保守方向不误停）；脏值防御性丢弃不 throw
+	it("缺 noProgressTurns → undefined（按 0 处理）", () => {
+		expect(deserializeState(FULL_DATA).noProgressTurns).toBeUndefined();
+	});
+
+	it("noProgressTurns 为有限数字 → 原样保留", () => {
+		expect(deserializeState({ ...FULL_DATA, noProgressTurns: 2 }).noProgressTurns).toBe(2);
+		expect(deserializeState({ ...FULL_DATA, noProgressTurns: 0 }).noProgressTurns).toBe(0);
+	});
+
+	it.each(["2", null, true])('noProgressTurns 脏值（%p）→ undefined（防御性丢弃）', (dirty) => {
+		expect(
+			deserializeState({ ...FULL_DATA, noProgressTurns: dirty }).noProgressTurns,
+		).toBeUndefined();
+	});
 });
 
 describe("deserializeState — 旧数据迁移（time_limited → budget_limited，MF-1）", () => {

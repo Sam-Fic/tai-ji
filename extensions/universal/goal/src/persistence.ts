@@ -108,6 +108,13 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 		// noAsk 可选解析：旧持久化数据无此字段 → undefined（按未托管处理）；
 		// 非 boolean 脏值防御性丢弃（谓词 === true 判定，脏值即未托管）。
 		noAsk: typeof data.noAsk === "boolean" ? data.noAsk : undefined,
+		// noProgressTurns 可选解析：旧持久化数据无此字段 → undefined（按 0 处理，
+		// 保守方向不误停）；非有限数字脏值防御性丢弃（与 noAsk 同款可选解析惯例，
+		// 不 throw 丢整个 state，GAP-4）。
+		noProgressTurns:
+			typeof data.noProgressTurns === "number" && Number.isFinite(data.noProgressTurns)
+				? data.noProgressTurns
+				: undefined,
 	};
 }
 

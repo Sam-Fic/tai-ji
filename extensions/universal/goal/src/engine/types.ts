@@ -79,4 +79,16 @@ export interface GoalRuntimeState {
 	 * 自动熄灭，零清理代码（C3）；跨重启/fork/树回退随 entry 重建恢复。
 	 */
 	noAsk?: boolean;
+	/**
+	 * 连续无进展轮数（thresholds 枝，C4 双阈值）：无进展判据 = 本轮 assistant 消息零
+	 * toolCall 内容块（事实计数，非墙钟——ADR-0190 红线，这是计数触达后的显式停止，
+	 * 收终归人）。仅 no-ask 生效（status active 且 noAsk）时参与计数：有 toolCall 的轮
+	 * 重置为 0，零 toolCall 轮 +1；达 NO_PROGRESS_SOFT_LIMIT 后 continuation 换升级
+	 * 文案，达 NO_PROGRESS_HARD_LIMIT 自动转 blocked 停发 continuation（可 resume）。
+	 *
+	 * optional：新建 goal 不设置；旧持久化数据无此字段 → deserialize 可选解析为
+	 * undefined（按 0 处理，保守方向不误停）。跨重启/fork/树回退随 entry 重建恢复
+	 * （与现有 goal 字段同款语义）；resume / 进入托管时重置（新一轮计数 episode）。
+	 */
+	noProgressTurns?: number;
 }

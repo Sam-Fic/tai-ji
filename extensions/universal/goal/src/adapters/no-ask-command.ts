@@ -110,6 +110,9 @@ function handleNoAskCreate(
 /** 置托管位 + persist + widget 刷新（三分支共用收尾前置）。 */
 function enterManaged(session: GoalSession, ports: ServicePorts): void {
 	session.state!.noAsk = true;
+	// 计数归零：进入托管开启新一轮计数 episode——存量计数（非托管期残留或上次托管
+	// episode 遗留）不得让本轮无进展直接达硬阈值跳过升级文案。
+	session.state!.noProgressTurns = 0;
 	persistState(session, ports);
 	updateWidget(session, ports.ui);
 }

@@ -258,7 +258,7 @@ export type {
 export { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from './extensions/model-refresh'
 
 // ── ./extensions/no-ask：no-ask 全托管模式共享契约（单源：谓词 slot / 孙进程 env 快照键 /
-// 必停清单 / 拦截文案；消费方 = goal 装配 slot，拦截点扩展读谓词与文案，goal 注入段派生清单）──
+// 必停清单 / 拦截文案 / 无进展双阈值；消费方 = goal 装配 slot 与阈值判定，拦截点扩展读谓词与文案，goal 注入段派生清单）──
 export type { NoAskSlotFn, NoAskDenyRule } from './extensions/no-ask'
 export {
   NO_ASK_SLOT_KEY,
@@ -268,6 +268,8 @@ export {
   NO_ASK_DENY_RULES,
   NO_ASK_INTERCEPT_TEXT,
   NO_ASK_INTERCEPT_GUIDANCE,
+  NO_PROGRESS_SOFT_LIMIT,
+  NO_PROGRESS_HARD_LIMIT,
 } from './extensions/no-ask'
 
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──

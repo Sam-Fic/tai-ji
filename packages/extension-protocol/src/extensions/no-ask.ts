@@ -109,6 +109,25 @@ export const NO_ASK_DENY_RULES: readonly NoAskDenyRule[] = [
   { id: 'na-006', pattern: '\\bgit\\s+worktree\\s+remove\\b|\\bgit-rwt\\b', description: 'git worktree remove / git-rwt' },
 ]
 
+// ── 无进展双阈值（C4 裁决：软阈值升级文案，硬阈值自动停止）──
+
+/**
+ * 无进展软阈值：连续无进展轮数达到本值后，下一轮 continuation 换升级文案
+ * （指明 report_blocked 是唯一出口、列出可行动作）。
+ *
+ * 判据是事实计数（本轮 assistant 消息零 toolCall 内容块），不是墙钟——
+ * ADR-0190 禁时间判死，本机制是计数触达后的显式停止，收终归人（可 resume）。
+ * 包内常量不开放配置（design 显式不做「软阈值与硬阈值可配置」，无任何修改通道）。
+ */
+export const NO_PROGRESS_SOFT_LIMIT = 1
+
+/**
+ * 无进展硬阈值：连续无进展轮数达到本值即自动停止——goal 转 blocked
+ * （复用 report_blocked 同款状态转移）、停发 continuation（停所有轮），
+ * /goal resume 或 /no-ask on 可复活。与软阈值同为包内常量，不开放配置。
+ */
+export const NO_PROGRESS_HARD_LIMIT = 3
+
 // ── 拦截点文案（C5 裁决：中文原句 + 中文行动指引）────────
 
 /** ask_user 类拦截点的固定返回文案核心句（用户 S1 原句，逐字）。 */

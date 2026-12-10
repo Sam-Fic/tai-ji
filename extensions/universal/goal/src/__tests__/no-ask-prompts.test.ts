@@ -71,3 +71,34 @@ describe("continuationPrompt — no-ask 短提醒（E26）", () => {
 		);
 	});
 });
+
+describe("continuationPrompt — 无进展升级文案（thresholds 枝，C4 软阈值）", () => {
+	const ESCALATION_MARKERS = [
+		"No-ask mode escalation",
+		"consecutive turns produced no tool calls",
+		"The only exit from this loop",
+		"goal_control report_blocked",
+		"Act now with tools",
+	] as const;
+
+	it("counter 超软阈值（=2）→ 升级文案替换常规提醒，含 report_blocked 唯一出口与可行动作", () => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, noProgressTurns: 2 }));
+		for (const marker of ESCALATION_MARKERS) {
+			expect(prompt).toContain(marker);
+		}
+		expect(prompt).not.toContain("decide and continue on your own");
+	});
+
+	it.each([undefined, 0, 1])("counter=%s（未超软阈值）→ 常规提醒，零升级文案", (counter) => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, noProgressTurns: counter }));
+		expect(prompt).toContain("decide and continue on your own");
+		for (const marker of ESCALATION_MARKERS) {
+			expect(prompt).not.toContain(marker);
+		}
+	});
+
+	it("counter 超阈值但 status 非 active → 谓词熄灭，零提醒零升级", () => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, status: "blocked", noProgressTurns: 2 }));
+		expect(prompt).not.toContain("No-ask mode");
+	});
+});

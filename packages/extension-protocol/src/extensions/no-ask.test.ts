@@ -5,6 +5,7 @@
  * - isNoAskActive 三通道：slot 在 → slot 优先；slot 缺席 + SUBAGENT=1 → env 快照；
  *   slot 缺席且非 subagent 进程 → false（fail-open，ambient env 泄漏不误拦截）
  * - NO_ASK_DENY_RULES 六条形状（id/pattern/description 齐）+ 必停类别字面锚
+ * - 无进展双阈值常量（C4）：软 1 / 硬 3，硬 > 软（事实计数非墙钟，ADR-0190 边界）
  */
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -15,6 +16,8 @@ import {
   NO_ASK_INTERCEPT_GUIDANCE,
   NO_ASK_INTERCEPT_TEXT,
   NO_ASK_SLOT_KEY,
+  NO_PROGRESS_HARD_LIMIT,
+  NO_PROGRESS_SOFT_LIMIT,
   TAIJI_AGENT_NO_ASK,
   type NoAskSlotFn,
 } from '../index'
@@ -139,5 +142,19 @@ describe('NO_ASK_DENY_RULES（六条必停，permission 闸门 + 注入段清单
   it('拦截文案：核心句 = 用户 S1 原句（C5 逐字）', () => {
     expect(NO_ASK_INTERCEPT_TEXT).toBe('用户进入了全托管模式，由agent自主决策，不要提问')
     expect(NO_ASK_INTERCEPT_GUIDANCE.length).toBeGreaterThan(0)
+  })
+})
+
+describe('无进展双阈值常量（C4：G9 空转出口）', () => {
+  it('软阈值 = 1（首轮计满后下一轮换升级文案）', () => {
+    expect(NO_PROGRESS_SOFT_LIMIT).toBe(1)
+  })
+
+  it('硬阈值 = 3（连续三轮无进展自动停止）', () => {
+    expect(NO_PROGRESS_HARD_LIMIT).toBe(3)
+  })
+
+  it('硬阈值严格大于软阈值（升级文案窗口非空）', () => {
+    expect(NO_PROGRESS_HARD_LIMIT).toBeGreaterThan(NO_PROGRESS_SOFT_LIMIT)
   })
 })

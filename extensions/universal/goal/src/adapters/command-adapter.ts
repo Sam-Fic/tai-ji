@@ -151,6 +151,10 @@ export function resumeToActiveState(session: GoalSession, ports: ServicePorts): 
 	// resume = 新激活周期：defer 去重锚清零（每个等待 episode 的首次 defer 都通知一次）
 	state.timeStartedAt = Date.now();
 	state.lastDeferredPendingIds = [];
+	// 无进展计数归零（thresholds 枝）：resume 是用户显式的恢复意图，必须至少再给
+	// 一轮完整 continuation——硬阈值 blocked（计数=3）残留会让 resume 后首个零
+	// toolCall 轮立即重新 blocked（无升级文案直接停发），resume 失去「恢复」语义。
+	state.noProgressTurns = 0;
 
 	// FR-8.3 G-014: resume 时 budget 重检（仅 token 维度）
 	if (checkBudgetOnResume(state)) {

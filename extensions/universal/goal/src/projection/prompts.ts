@@ -13,7 +13,11 @@
  * todo 是否完成由 AI 自行判断，prompt 仅做软建议。
  */
 
-import { NO_ASK_DENY_RULES, deriveNoAskEffective } from "@zhushanwen/extension-protocol";
+import {
+	NO_ASK_DENY_RULES,
+	NO_PROGRESS_SOFT_LIMIT,
+	deriveNoAskEffective,
+} from "@zhushanwen/extension-protocol";
 
 import { PERCENT_FACTOR } from "../constants";
 import type { GoalRuntimeState } from "../engine/types";
@@ -87,9 +91,25 @@ function noAskContextBlock(state: GoalRuntimeState): string {
 	);
 }
 
-/** no-ask continuation 短提醒（E26；升级文案属 thresholds 枝，本层只出常规短提醒）。 */
+/**
+ * no-ask continuation 短提醒（E26）+ 无进展升级文案（thresholds 枝，C4 软阈值）。
+ *
+ * 常规短提醒：托管生效且连续无进展轮数 ≤ NO_PROGRESS_SOFT_LIMIT（首轮无进展仍走常规——
+ * 升级判据读本轮计数累计前的存量，构造时点 counter 已含本轮，故判据为
+ * noProgressTurns > SOFT_LIMIT）。
+ * 升级文案（英文稳定串，C5/R4）：连续无进展超软阈值时替换常规提醒——指明
+ * goal_control report_blocked 是本循环唯一出口、列出可行动作（C4 裁决）。
+ */
 function noAskContinuationReminder(state: GoalRuntimeState): string {
 	if (!deriveNoAskEffective(state.status, state.noAsk)) return "";
+	const noProgressTurns = state.noProgressTurns ?? 0;
+	if (noProgressTurns > NO_PROGRESS_SOFT_LIMIT) {
+		return (
+			`No-ask mode escalation: ${noProgressTurns} consecutive turns produced no tool calls — you are spinning without progress while the user is away.\n` +
+			`Waiting for the user cannot resolve this. The only exit from this loop is goal_control report_blocked (state the blocker and what you tried).\n` +
+			`Act now with tools: verify actual state (read files, run commands), change approach, or decompose the remaining work. If genuinely stuck, report blocked — do NOT produce another text-only turn.\n`
+		);
+	}
 	return (
 		`No-ask mode: the user is away — do not wait for user answers; decide and continue on your own (hard-stops still apply).\n`
 	);
