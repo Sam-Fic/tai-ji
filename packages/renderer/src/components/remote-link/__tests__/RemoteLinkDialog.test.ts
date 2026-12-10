@@ -412,12 +412,18 @@ describe('连接在途时收起对话框即断开', () => {
   it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
     const openSettingsSpy = vi.fn()
     provideOverrides.openSettings = openSettingsSpy
-    // manage 按钮的渲染条件 = presetRecord !== null（record 直连形态）；连接 IPC mock 挂起保持在途态
+    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（record 直连失败后
+    // 的错误面板 footer：retry + manage）。ipc.rlConnect mock 挂起后回失败回执驱动 error 态。
+    const handle = hangConnect()
     const record = {
       id: 'rec-dr7', name: 'dr7-host', host: '192.0.2.77', port: 3210,
       token: 'a'.repeat(64), createdAt: 1700000000000, lastConnectedAt: 1700000000000,
     }
     await mountOpened({ record: record as never })
+    await flushPromises()
+    handle.settle({ ok: false, failure: 'timeout', detail: 'handshake deadline' })
+    await flushPromises()
+    await nextTick()
     const btn = byTestId('remote-link-manage')
     expect(btn, '管理远程主机按钮应渲染').not.toBeNull()
     await btn!.trigger('click')
