@@ -12,9 +12,6 @@ const imageProcess = PI_DIST === null || PI_DIST === undefined ? '' : readFileSy
 const imageResize = PI_DIST === null || PI_DIST === undefined ? '' : readFileSync(join(PI_DIST, 'utils', 'image-resize.js'), 'utf8')
 const PI_AGENT_CORE_DIST = locatePiDist('pi-agent-core', 'agent.js')
 const agentLoop = PI_AGENT_CORE_DIST === null ? '' : readFileSync(join(PI_AGENT_CORE_DIST, 'agent-loop.js'), 'utf8')
-// 并入自 pi-semantics-image-hint.test.ts（test-growth files 棘轮并簇，同探针家族同宿主）
-const imageProcess = PI_DIST === null ? '' : readFileSync(join(PI_DIST, 'utils', 'image-process.js'), 'utf8')
-const imageResize = PI_DIST === null ? '' : readFileSync(join(PI_DIST, 'utils', 'image-resize.js'), 'utf8')
 
 describe.skipIf(PI_DIST === null || PI_DIST === undefined)('filelog pi semantics', () => {
   it('public event dispatch precedes session persistence', () => {
