@@ -379,8 +379,12 @@ export function createDiskDeliveryStore(deps: DiskDeliveryStoreDeps): DiskDelive
     },
     loadAll(): DiskStoreLoadAllResult {
       ensureLoaded()
+      // 折叠层语义：已撤销（discard 行在册）的记录不属折叠视图——重放以本方法为裁决源，
+      // 含 discarded 记录会让撤销承诺经重放直投复活出站（R1 违例；loadUndelivered 同谓词
+      // 已滤，两读口不同源是 C03-2 门失效根因）。settled 项保留（终局不蒙住裁决，T9）。
+      const folded = [...records.values()].filter((r) => !discardedIds.has(r.id))
       return {
-        records: [...records.values()],
+        records: folded,
         okIds: [...okIds],
         corruptLines,
       }

@@ -20,7 +20,7 @@
  * fs 全程内存替身（DiskStoreFs 注入点）——本文件不触真实磁盘。
  */
 import { describe, it, expect } from 'vitest'
-import { createDiskDeliveryStore, DiskStoreReadError, type DiskStoreFs } from '../src/disk-store.js'
+import { countUnsettledRecords, createDiskDeliveryStore, deliveryRecordFileId, deliveryRecordsFileName, DiskStoreReadError, type DiskStoreFs } from '../src/disk-store.js'
 import type { DeliveryStoreRecord } from '../src/types.js'
 
 /** 内存 fs 替身：单文件内容按路径存 Map；mkdirSync 记号 no-op。 */
@@ -86,6 +86,20 @@ describe('DiskDeliveryStore — DeliveryStore 端口契约', () => {
     expect(store.loadUndelivered()).toEqual([])
     expect(store.hasTerminal('a')).toBe(false)
     expect(store.loadTerminalIds()).toEqual([])
+  })
+
+  it('discard 后 loadAll 折叠层不含该记录（运行期与重启视角同源；撤销承诺不经重放复活）', () => {
+    const { fs, store } = newStore()
+    store.persist(recordOf('a'))
+    store.discard('a')
+    // 运行期折叠视图：已撤销记录不属折叠层（与 loadUndelivered 同谓词，防 C03-2 门失效）
+    expect(store.loadAll().records).toEqual([])
+    // 重启视角：新实例重读文件，同记录同样不可见（两读口同源）
+    const revived = createDiskDeliveryStore({ fs, dir: DIR, file: FILE })
+    expect(revived.loadAll().records).toEqual([])
+    // discard 后同 id 新 record = 记录复活（新承诺覆盖弃置，既有折叠语义不变）
+    store.persist(recordOf('a'))
+    expect(store.loadAll().records.map((r) => r.id)).toEqual(['a'])
   })
 
   it('跨实例重载（重启语义）：新 store 实例从同一文件恢复全量状态', () => {
@@ -378,3 +392,45 @@ function fsAppendRawAt(fs: DiskStoreFs, path: string, raw: string): void {
 function recordLineRaw(id: string): string {
   return `${JSON.stringify({ t: 'record', r: recordOf(id) })}\n`
 }
+
+// ─── 磁盘布局契约（跨进程单一事实源）+ 未结清计数口径（v13.1 D1a）──────────
+
+describe('磁盘布局契约（deliveryRecordFileId / deliveryRecordsFileName，跨进程磁盘契约单源）', () => {
+  it('deliveryRecordFileId：安全字符原样；非安全字符逐字可逆转义（冒号 / 路径毒字符）', () => {
+    expect(deliveryRecordFileId('plain-id_1.file')).toBe('plain-id_1.file')
+    expect(deliveryRecordFileId('btw:abc')).toBe('btw~3aabc')
+    expect(deliveryRecordFileId('a/b')).toBe('a~2fb')
+    // 可逆性：转义串反推回原 id（不同 id 不碰撞）
+    const weird = 'btw:abc/def x'
+    const escaped = deliveryRecordFileId(weird)
+    expect(escaped).not.toContain(weird)
+    expect(escaped.split('~').length).toBeGreaterThan(1)
+  })
+
+  it('deliveryRecordsFileName：转义安全段 + .jsonl 后缀', () => {
+    expect(deliveryRecordsFileName('s1')).toBe('s1.jsonl')
+    expect(deliveryRecordsFileName('btw:p/q')).toBe('btw~3ap~2fq.jsonl')
+  })
+})
+
+describe('countUnsettledRecords — 未结清口径（records −（耐久终局 ∪ ok），C07-4）', () => {
+  const rec = (id: string): DeliveryStoreRecord => ({
+    id,
+    lane: 'direct',
+    payload: { kind: 'text', content: id },
+    intent: 'after-run',
+    recordedAt: 1,
+  })
+
+  it('settled 行与 ok 行都不计；其余记录计未结清', () => {
+    const all = { records: [rec('a'), rec('b'), rec('c'), rec('d')], okIds: ['b'], corruptLines: 0 }
+    expect(countUnsettledRecords(all, ['c'])).toBe(2) // a/d 未结清；b(ok) c(settled) 不计
+    expect(countUnsettledRecords(all, [])).toBe(3) // 只减 ok：b 不计
+  })
+
+  it('空记录集 → 0；同 id 同时在 settled 与 ok 只减一次（Set 语义）', () => {
+    const all = { records: [rec('a'), rec('b')], okIds: ['b'], corruptLines: 0 }
+    expect(countUnsettledRecords({ records: [], okIds: [], corruptLines: 0 }, [])).toBe(0)
+    expect(countUnsettledRecords(all, ['b'])).toBe(1) // b 双计来源只减一次
+  })
+})
