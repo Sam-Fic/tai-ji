@@ -198,6 +198,19 @@ export class DiskStoreReadError extends Error {
   }
 }
 
+/** record 行专检（r 存在性 + r.id 非空字符串 + r.payload 对象——构造期 TypeError 的两类穿透源）。 */
+function recordRowShapeError(r: unknown): string | undefined {
+  if (typeof r !== 'object' || r === null) return 'record row missing r'
+  const rid = (r as { id?: unknown }).id
+  if (typeof rid !== 'string' || rid === '') return 'record row missing r.id'
+  const payload = (r as { payload?: unknown }).payload
+  if (typeof payload !== 'object' || payload === null) return 'record row missing r.payload'
+  return undefined
+}
+
+/** 已知行型词表（词表外未知行型 = 前向兼容静默跳过，不计损坏）。 */
+const KNOWN_OUTBOX_LINE_TYPES: ReadonlySet<string> = new Set(['record', 'settled', 'ack', 'discard', 'meta', 'ok'])
+
 /**
  * 行形校验（[C05-2] 已知行型的字段形状门；坏形行归入 corrupt 隔离通道，不再穿透折叠层）。
  * 返回 undefined = 形状合法（或词表外未知行型：前向兼容静默跳过——版本演进只加行型，
@@ -211,18 +224,10 @@ export function outboxLineShapeError(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return 'line is not an object'
   const t = (value as { t?: unknown }).t
   if (typeof t !== 'string') return 'line missing discriminator t'
-  if (t !== 'record' && t !== 'settled' && t !== 'ack' && t !== 'discard' && t !== 'meta' && t !== 'ok') {
+  if (!KNOWN_OUTBOX_LINE_TYPES.has(t)) {
     return undefined // 未知行型：前向兼容静默跳过（不计损坏）
   }
-  if (t === 'record') {
-    const r = (value as { r?: unknown }).r
-    if (typeof r !== 'object' || r === null) return 'record row missing r'
-    const rid = (r as { id?: unknown }).id
-    if (typeof rid !== 'string' || rid === '') return 'record row missing r.id'
-    const payload = (r as { payload?: unknown }).payload
-    if (typeof payload !== 'object' || payload === null) return 'record row missing r.payload'
-    return undefined
-  }
+  if (t === 'record') return recordRowShapeError((value as { r?: unknown }).r)
   const id = (value as { id?: unknown }).id
   if (typeof id !== 'string' || id === '') return `${t} row missing id`
   return undefined
