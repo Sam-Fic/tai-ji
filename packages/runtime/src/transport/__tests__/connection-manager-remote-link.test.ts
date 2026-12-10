@@ -13,6 +13,7 @@
  * 生产缺省恒 10s（HEARTBEAT_INTERVAL_MS）；restart 退出延迟为生产常量 100ms（唯一等待）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Server as HttpServerType } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { WebSocket } from 'ws'
 import {
@@ -464,6 +465,117 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       // 监听不变：同端口回环新连接照常进入（未发生任何换绑）
       const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
       expect(addr?.address).toBe('127.0.0.1')
+    })
+
+    it('同 tick 双帧：在途换绑期间第二帧被拒（ack ok:false detail in-flight），终态后恢复受理', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { port, conn } = opened[0]
+      const { ws } = await connectAndAuth(port, SPAWN_TOKEN)
+      const acks: Array<{ id?: string; payload: AckPayload }> = []
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+        if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE) acks.push({ id: msg.id, payload: msg.payload as AckPayload })
+      })
+      const waitAck = async (id: string): Promise<AckPayload> => {
+        await vi.waitFor(() => {
+          expect(acks.some((a) => a.id === id)).toBe(true)
+        })
+        return acks.find((a) => a.id === id)!.payload
+      }
+
+      // 同 tick 背靠背双帧：第二帧在第一帧换绑在途时到达（同步拒绝路径先回 ack）
+      sendRemoteAccess(ws, true, 'ra-serial-1')
+      sendRemoteAccess(ws, false, 'ra-serial-2')
+      const second = await waitAck('ra-serial-2')
+      expect(second.ok).toBe(false)
+      expect(second.detail).toContain('in-flight')
+      const first = await waitAck('ra-serial-1')
+      expect(first).toEqual({ ok: true, bound: 'lan' })
+      // 终态 = 先到帧的语义：绑定面 lan（第二帧未触碰监听态）
+      const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
+      expect(addr?.address).toBe('0.0.0.0')
+      // 终态后标志已清：第三帧正常受理（换绑回 loopback 成功）
+      sendRemoteAccess(ws, false, 'ra-serial-3')
+      expect(await waitAck('ra-serial-3')).toEqual({ ok: true, bound: 'loopback' })
+      await expectPong(ws)
+    })
+
+    it('listen 失败注入：立即回绑原绑定面（ack ok:false 携回滚 detail，监听拓扑不留残态）', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { port, conn } = opened[0]
+      const { ws } = await connectAndAuth(port, SPAWN_TOKEN)
+      const httpServer = (conn as unknown as { httpServer: HttpServerType }).httpServer
+      // 注入：目标绑定面（0.0.0.0）的 listen 原语直接失败（nextTick emit error），
+      // 回滚 listen（127.0.0.1）放行——验证 close→listen 两步失败分支的回滚路径
+      const origListen = httpServer.listen.bind(httpServer)
+      const listenSpy = vi.spyOn(httpServer, 'listen').mockImplementation(((portArg: number, host: string, cb?: () => void) => {
+        if (host === '0.0.0.0') {
+          const err = new Error('listen EADDRINUSE: address already in use') as NodeJS.ErrnoException
+          err.code = 'EADDRINUSE'
+          process.nextTick(() => httpServer.emit('error', err))
+          return httpServer
+        }
+        return origListen(portArg, host, cb)
+      }) as typeof httpServer.listen)
+      try {
+        sendRemoteAccess(ws, true, 'ra-rollback')
+        const ack = await new Promise<AckPayload>((resolve, reject) => {
+          ws.on('error', reject)
+          ws.on('message', (data) => {
+            const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+            if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-rollback') resolve(msg.payload as AckPayload)
+          })
+        })
+        expect(ack.ok).toBe(false)
+        expect(ack.detail).toContain('EADDRINUSE')
+        expect(ack.detail).toContain('rolled back')
+        // 监听拓扑恢复原态：绑定面仍回环，新连接照常进入（无监听残态已消除）
+        const addr = httpServer.address()
+        expect(addr !== null && typeof addr === 'object' && addr.address === '127.0.0.1').toBe(true)
+        const reentry = await connectAndAuth(port, SPAWN_TOKEN)
+        expect(reentry.authPayload.ok).toBe(true)
+        await expectPong(ws)
+      } finally {
+        listenSpy.mockRestore()
+      }
+    })
+
+    it('listen 失败且回滚也失败：不可恢复残态响亮显形（console.error + ack ok:false 不吞原始错误）', async () => {
+      opened.push(await startManager(SPAWN_TOKEN))
+      const { conn } = opened[0]
+      const { ws } = await connectAndAuth(opened[0].port, SPAWN_TOKEN)
+      const httpServer = (conn as unknown as { httpServer: HttpServerType }).httpServer
+      // 两次 listen（目标 + 回滚）都注入失败：不可恢复残态，验证响应面显形
+      const listenSpy = vi.spyOn(httpServer, 'listen').mockImplementation(((portArg: number, host: string, cb?: () => void) => {
+        void host
+        void portArg
+        void cb
+        const err = new Error('listen EADDRINUSE: address already in use') as NodeJS.ErrnoException
+        err.code = 'EADDRINUSE'
+        process.nextTick(() => httpServer.emit('error', err))
+        return httpServer
+      }) as typeof httpServer.listen)
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        sendRemoteAccess(ws, true, 'ra-both-fail')
+        const ack = await new Promise<AckPayload>((resolve, reject) => {
+          ws.on('error', reject)
+          ws.on('message', (data) => {
+            const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+            if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-both-fail') resolve(msg.payload as AckPayload)
+          })
+        })
+        expect(ack.ok).toBe(false)
+        expect(ack.detail).toContain('EADDRINUSE')
+        expect(ack.detail).toContain('restart')
+        // 响亮显形：不可恢复残态在 console.error 留痕（含 DOWN + 双侧错误信息）
+        const loud = errorSpy.mock.calls.map((c) => c.join(' ')).join('\n')
+        expect(loud).toContain('DOWN')
+        expect(loud).toContain('EADDRINUSE')
+      } finally {
+        listenSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
     })
   })
 })

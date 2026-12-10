@@ -23,7 +23,10 @@
  *   runtime.remoteAccess 帧在路由分发之前拦截（与 runtime.restart 同位）：关态先对已认证
  *   非回环连接 close(1008)，再 close 当前监听 socket → 重 listen（'0.0.0.0' / '127.0.0.1'）
  *   ——已升级 WS 连接全部存活（探针/单测锚定）；结果以 ack 回执（ok/bound/detail），换绑
- *   失败不猜不补（main 侧凭 ack 回写开关文件，ADR-0122）。鉴权、hostInfo、心跳零改动。
+ *   失败不猜不补（main 侧凭 ack 回写开关文件，ADR-0122）。换绑经模块级在途标志串行化
+ *   （C1-F1/C3-F1：close→listen 非原子，双帧交错会拆掉对方刚 bind 的 handle），在途期间
+ *   后续帧直接拒（ack ok:false detail=rebind in-flight），终态 = 先到帧的语义；listen
+ *   失败立即回绑原绑定面（C1-F3/C3-F2/C6-1：失败不留无监听残态）。鉴权、hostInfo、心跳零改动。
  * - WS 心跳保活（desktop-remote-connect M1）：server 侧协议层 ping（ws 库原生），固定
  *   间隔、连续 2 次无 pong 断开——僵尸连接终结通道（ADR-0190 白名单①：远程网络 ws 超时）。
  * - HTTP /health 端点（与 WS 同端口，简单存活探针；不要求 token——supervisor 探活用，
@@ -88,6 +91,17 @@ const MS_PER_SECOND = 1000
 const DEFAULT_LISTEN_HOST = '127.0.0.1'
 /** 远程访问开态监听绑定地址（desktop-remote-connect M2 开关换绑）：全部网卡接口。 */
 const LAN_LISTEN_HOST = '0.0.0.0'
+
+/**
+ * 换绑在途标志（C1-F1/C3-F1 修复）：runtime.remoteAccess 的 close→listen 换绑序列非
+ * 原子，同 tick 双帧交错时后帧 close() 会拆掉前帧刚 bind 的 handle——前帧 promise 永久
+ * pending，server 进入「半死监听」态（listening 标志 true 但内核层无 socket，新连接全拒）。
+ * 这是唯一允许一帧换绑进行的串行点：在途期间后续帧直接拒绝（监听态与连接池不动），
+ * 换绑终态（成功或失败回滚完成）后清标志——终态 = 先到帧的语义（design 开关与状态
+ * 转移表并发行）。单 runtime 进程单 ConnectionManager 实例，模块级即进程级串行点；
+ * finally 清理保证失败路径不卡死后续帧受理。
+ */
+let rebindInFlight = false
 
 /**
  * 回环远端地址判定（desktop-remote-connect M2 关态踢非回环）：覆盖 IPv4 回环、IPv6 回环
@@ -599,8 +613,16 @@ export class ConnectionManager {
    *（换绑成败以 ack 为准，ADR-0122：listen 成功才 ok=true；失败携 detail，main 侧凭它回写
    * 开关文件并上抛，面板跟事实走）。调用约束：仅 authed 连接到达（handleRawMessage 拦截位）。
    * 鉴权 / hostInfo / 心跳零改动；换绑不触碰 wss（upgrade 监听保留，已升级连接全部存活）。
+   * 串行化（C1-F1/C3-F1）：在途换绑期间后续帧直接拒绝（不排队不改监听态不踢连接），
+   * 终态 = 先到帧的语义；rebindInFlight 经 finally 清理，失败路径不卡死后续受理。
    */
   private handleRuntimeRemoteAccess(ws: WsType, msg: ClientMessage): void {
+    // 换绑串行点：在途换绑期间后续帧直接拒（ack ok:false 携 in-flight detail）——不排队
+    //（排队会把终态变成「后到帧覆盖」）、不改监听态、不踢连接。
+    if (rebindInFlight) {
+      this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: 'loopback', detail: 'rebind in-flight' })
+      return
+    }
     // wire 载荷不可信（JSON.parse 只判形不判型）：enabled 非 boolean 不换绑，ack ok:false
     // 携 detail（fail-visible，main 侧回写开关文件）——监听态不变。
     const enabled = (msg.payload as { enabled?: unknown } | undefined)?.enabled
@@ -611,6 +633,7 @@ export class ConnectionManager {
     const bound = enabled ? 'lan' : 'loopback'
     const targetHost = enabled ? LAN_LISTEN_HOST : DEFAULT_LISTEN_HOST
     if (!enabled) this.kickNonLoopbackClients()
+    rebindInFlight = true
     this.rebindListen(targetHost)
       .then(() => {
         console.log(`[runtime] remote access ${enabled ? 'enabled' : 'disabled'} — rebound to ${targetHost}:${this.port}`)
@@ -620,6 +643,9 @@ export class ConnectionManager {
         console.error(`[runtime] remote access rebind to ${targetHost} failed: ${toErrorMessage(err)}`)
         this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound, detail: toErrorMessage(err) })
       })
+      .finally(() => {
+        rebindInFlight = false
+      })
   }
 
   /**
@@ -627,13 +653,43 @@ export class ConnectionManager {
    * 已升级 WS 连接全部存活；刻意不 await close 回调——存量连接未断它不会触发，立即重
    * listen 即换绑语义本身（探针/单测锚定，Node v24 双口径）。换绑不触碰 wss：upgrade
    * 监听保留，新连接照常进入握手。
+   *
+   * 失败回滚（C1-F3/C3-F2/C6-1）：close 已执行而 listen 失败（EADDRINUSE 等）时，监听
+   * socket 已拆、新连接面全灭且无自恢复通道——立即重绑回原绑定面（换绑前快照）对冲，
+   * 监听拓扑恢复原态后原始失败才上抛（ack ok:false 携 detail 注明已回滚）；回滚也失败时
+   * console.error 响亮（不可恢复残态显形，detail 注明需重启恢复），不吞原始错误。
    */
   private rebindListen(targetHost: string): Promise<void> {
     // 换绑端口取当前实际绑定端口：port=0 配置（测试）下真值在 address().port，生产固定端口恒等于
-    // this.port；close() 会把 address() 打回 null，先取后关。
+    // this.port；close() 会把 address() 打回 null，先取后关。原绑定面同步快照（回滚目标）：
+    // close 之前判 isLanBound（address() 随 close 失效）。
     const addr = this.httpServer.address()
     const port = typeof addr === 'object' && addr !== null ? addr.port : this.port
-    if (this.httpServer.listening) this.httpServer.close()
+    const previousHost = this.httpServer.listening ? (this.isLanBound() ? LAN_LISTEN_HOST : DEFAULT_LISTEN_HOST) : null
+    if (previousHost !== null) this.httpServer.close()
+    return this.listenOn(port, targetHost).catch((err: NodeJS.ErrnoException) => {
+      if (previousHost === null) throw err
+      return this.listenOn(port, previousHost).then(
+        () => {
+          console.warn(`[runtime] rebind to ${targetHost} failed (${err.code ?? err.message}) — listener rolled back to ${previousHost}:${port}`)
+          err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port})`
+          throw err
+        },
+        (rollbackErr: NodeJS.ErrnoException) => {
+          console.error(`[runtime] rebind to ${targetHost} failed AND rollback to ${previousHost}:${port} also failed — runtime listener is DOWN, restart required (original: ${err.code ?? err.message}; rollback: ${rollbackErr.code ?? rollbackErr.message})`)
+          err.message = `${err.message} (rebind failed; rollback to ${previousHost} also failed — listener down, restart runtime to recover)`
+          throw err
+        },
+      )
+    })
+  }
+
+  /**
+   * 裸 listen 原语（rebindListen 主尝试与失败回滚共用）：bind port@host，listening 即
+   * resolve、error 即 reject；listener 触发后即清（once + 显式 removeListener），串行的
+   * 前后两次调用互不偷事件。
+   */
+  private listenOn(port: number, host: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const onListening = (): void => {
         cleanup()
@@ -649,7 +705,7 @@ export class ConnectionManager {
       }
       this.httpServer.once('listening', onListening)
       this.httpServer.once('error', onError)
-      this.httpServer.listen(port, targetHost)
+      this.httpServer.listen(port, host)
     })
   }
 
