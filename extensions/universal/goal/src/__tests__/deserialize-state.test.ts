@@ -40,6 +40,8 @@ const goalStateArb = fc.record({
 	currentTurnIndex: fc.nat(),
 	// defer 通知去重锚：round-trip 双向一致性覆盖
 	lastDeferredPendingIds: fc.array(fc.string()),
+	// noAsk 托管位：round-trip 双向一致性覆盖（true/false/undefined 三态）
+	noAsk: fc.option(fc.boolean(), { nil: undefined }),
 }) as unknown as fc.Arbitrary<GoalRuntimeState>;
 
 // 旧 entry 模拟（含已废弃 tasks 字段，验证向后兼容忽略）
@@ -90,7 +92,6 @@ describe("deserializeState — 严格解析（缺必填 throw）", () => {
 		expect(state.objective).toBe("test");
 		expect((state as unknown as { tasks?: unknown }).tasks).toBeUndefined();
 	});
-
 	it("顶层缺 budget → throw", () => {
 		expect(() => deserializeState({ goalId: "g1", objective: "test", status: "active" })).toThrow();
 	});
@@ -99,6 +100,19 @@ describe("deserializeState — 严格解析（缺必填 throw）", () => {
 		const data = { ...FULL_DATA };
 		delete data.tokenWarning70Sent;
 		expect(() => deserializeState(data)).toThrow();
+	});
+});
+
+describe("deserializeState — noAsk 可选解析（向后兼容）", () => {
+	it("旧 entry 无 noAsk → undefined（按未托管处理，不 throw）", () => {
+		const state = deserializeState(FULL_DATA);
+		expect(state.noAsk).toBeUndefined();
+	});
+
+	it("noAsk true/false 原样还原；非 boolean 脏值防御性丢弃为 undefined", () => {
+		expect(deserializeState({ ...FULL_DATA, noAsk: true }).noAsk).toBe(true);
+		expect(deserializeState({ ...FULL_DATA, noAsk: false }).noAsk).toBe(false);
+		expect(deserializeState({ ...FULL_DATA, noAsk: "yes" }).noAsk).toBeUndefined();
 	});
 });
 

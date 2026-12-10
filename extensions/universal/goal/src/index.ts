@@ -19,6 +19,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { deriveNoAskEffective, NO_ASK_SLOT_KEY, type NoAskSlotFn } from "@zhushanwen/extension-protocol";
 
 import { handleGoalCommand } from "./adapters/command-adapter";
 import { handleAgentEnd } from "./adapters/event-handlers/agent-end";
@@ -28,6 +29,7 @@ import { handleSessionStart } from "./adapters/event-handlers/session-start";
 import { handleTurnEnd } from "./adapters/event-handlers/turn-end";
 import { registerGoalControlTool } from "./adapters/goal-control-adapter";
 import { buildPorts } from "./adapters/ports";
+import { handleNoAskCommand } from "./adapters/no-ask-command";
 import { updateWidget } from "./projection/widget";
 import { createGoal } from "./service";
 import { createGoalSession, reconstructGoalState, type GoalSession } from "./session";
@@ -57,6 +59,26 @@ export default function goalExtension(pi: ExtensionAPI) {
 				{ label: "clear", value: "clear", description: "强制清除当前 goal" },
 				{ label: "history", value: "history", description: "查看历史 goal" },
 				{ label: "update", value: "update ", description: "重设目标（reshape）" },
+			];
+			return trimmed === "" ? opts : opts.filter((o) => o.label.startsWith(trimmed));
+		},
+	});
+
+	// ── Command: /no-ask（全托管模式入口，F1）──────────────
+
+	pi.registerCommand("no-ask", {
+		description:
+			"No-ask mode: /no-ask on (full autonomy, no user questions; attaches to current goal, resumes it, or creates one) | /no-ask off",
+		handler: async (args: string | undefined, ctx: ExtensionCommandContext) => {
+			await handleNoAskCommand(pi, session, args, ctx);
+		},
+		getArgumentCompletions(prefix: string) {
+			const parts = prefix.trimStart().split(/\s+/).filter(Boolean);
+			if (parts.length > 1) return null;
+			const trimmed = (parts[0] ?? "").toLowerCase();
+			const opts = [
+				{ label: "on", value: "on", description: "进入全托管模式（不向用户提问）" },
+				{ label: "off", value: "off", description: "退出全托管模式（goal 不变）" },
 			];
 			return trimmed === "" ? opts : opts.filter((o) => o.label.startsWith(trimmed));
 		},
@@ -152,6 +174,18 @@ export default function goalExtension(pi: ExtensionAPI) {
 		return createGoal(session, objective, budget ?? {}, buildPorts(pi, ctx), slug, successCriteria);
 	};
 	Reflect.set(globalThis, GOAL_INIT_SLOT_KEY, goalInitFn);
+
+	// ── No-ask 谓词 slot（E3 单点装配：闭包读 session 内存态）──
+
+	/**
+	 * 全部拦截点 / 提醒消费方经 extension-protocol isNoAskActive() 读本 slot。
+	 * 闭包直读 session 内存态——goal 的任何状态转移（含 /no-ask on|off、resume、
+	 * 终态转换、entry 重建）即时反映，无需逐转移点同步；session.state 为 null 时
+	 * deriveNoAskEffective(undefined, undefined) = false（fail-open）。
+	 */
+	const noAskSlotFn: NoAskSlotFn = () =>
+		deriveNoAskEffective(session.state?.status, session.state?.noAsk);
+	Reflect.set(globalThis, NO_ASK_SLOT_KEY, noAskSlotFn);
 }
 
 // ── Cross-extension API 类型（单一 source of truth，API-1）──────────

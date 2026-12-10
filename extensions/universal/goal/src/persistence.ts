@@ -105,6 +105,9 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 		// defer 通知去重锚：旧持久化数据无此字段 → 空集。slug 同款可选解析惯例
 		//（不 throw 丢整个 state，GAP-4）。
 		lastDeferredPendingIds: normalizeStringArray(data.lastDeferredPendingIds),
+		// noAsk 可选解析：旧持久化数据无此字段 → undefined（按未托管处理）；
+		// 非 boolean 脏值防御性丢弃（谓词 === true 判定，脏值即未托管）。
+		noAsk: typeof data.noAsk === "boolean" ? data.noAsk : undefined,
 	};
 }
 

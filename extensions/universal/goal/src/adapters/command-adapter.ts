@@ -15,6 +15,7 @@
  */
 
 import type { CustomEntry, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { deriveNoAskEffective } from "@zhushanwen/extension-protocol";
 
 import { parseGoalArgs } from "../commands";
 import {
@@ -28,7 +29,7 @@ import { isActiveStatus, isTerminalStatus, transitionStatus } from "../engine/go
 import type { BudgetConfig } from "../engine/types";
 import { objectiveUpdatedPrompt } from "../projection/prompts";
 import { updateWidget } from "../projection/widget";
-import { finalizeAndPersist, persistState, tickState } from "../service";
+import { finalizeAndPersist, persistState, tickState, type ServicePorts } from "../service";
 import type { GoalHistoryEntry } from "../ports";
 import type { GoalSession } from "../session";
 import { clearGoalSession } from "../session";
@@ -87,6 +88,9 @@ function handleStatus(session: GoalSession, ctx: ExtensionContext): void {
 			? ["Success criteria:", ...state.successCriteria.map((c, i) => `${i + 1}. ${c}`)]
 			: [null]),
 		`Status: ${state.status}`,
+		// no-ask 托管态行（F3）：on = 托管生效（active + noAsk）；paused/blocked/终态即 off
+		//（生效谓词 deriveNoAskEffective，与拦截点同口径）
+		`No-ask: ${deriveNoAskEffective(state.status, state.noAsk) ? "on" : "off"}`,
 		`Turn: ${state.currentTurnIndex}`,
 		`Time elapsed: ${formatDuration(state.timeUsedSeconds)}`,
 		state.budget.tokenBudget ? `Token: ${state.tokensUsed}/${state.budget.tokenBudget}` : null,
@@ -129,7 +133,34 @@ function handlePause(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionConte
 	ctx.ui.notify("Goal paused. Use /goal resume to continue.", "info");
 }
 
-// ── /goal resume ──────────────────────────────────────
+// ── resume 核心序列（/goal resume 与 /no-ask on 托管分支共用）
+
+/**
+ * resume 核心序列（单一实现）：paused/blocked → active 转移 + 新激活周期重置
+ * （计时重开、defer 去重锚清零）+ budget 重检。预算耗尽时走 finalizeAndPersist 转
+ * budget_limited 终态（FR-8.7 写 history）并返回 false，由调用方决定各自的 notify /
+ * 后续分支。
+ *
+ * 前置契约：session.state 存在且 status 为 paused/blocked（调用方检查）。
+ *
+ * @returns true 已激活；false 预算耗尽已转终态
+ */
+export function resumeToActiveState(session: GoalSession, ports: ServicePorts): boolean {
+	const state = session.state!;
+	state.status = transitionStatus(state.status, "active");
+	// resume = 新激活周期：defer 去重锚清零（每个等待 episode 的首次 defer 都通知一次）
+	state.timeStartedAt = Date.now();
+	state.lastDeferredPendingIds = [];
+
+	// FR-8.3 G-014: resume 时 budget 重检（仅 token 维度）
+	if (checkBudgetOnResume(state)) {
+		// FR-8.7: 走 finalizeAndPersist 写 history（含 tick + transition + history + appendState），
+		// 勿用 transitionStatus + persistState（不写 history，goal 会从 /goal history 凭空消失）
+		finalizeAndPersist(state, "budget_limited", ports);
+		return false;
+	}
+	return true;
+}
 
 function handleResume(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionContext): void {
 	if (!session.state) {
@@ -146,19 +177,8 @@ function handleResume(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionCont
 		ctx.ui.notify("Goal is not paused or blocked, no need to resume.", "info");
 		return;
 	}
-	state.status = transitionStatus(state.status, "active");
-	state.timeStartedAt = Date.now();
-	// resume = 新激活周期：defer 去重锚清零（每个等待 episode 的首次 defer 都通知一次）
-	state.lastDeferredPendingIds = [];
-
 	const ports = buildPorts(pi, ctx);
-
-	// FR-8.3 G-014: resume 时 budget 重检（仅 token 维度）
-	const resumeCheck = checkBudgetOnResume(state);
-	if (resumeCheck) {
-		// FR-8.7: 走 finalizeAndPersist 写 history（含 tick + transition + history + appendState），
-		// 勿用 transitionStatus + persistState（不写 history，goal 会从 /goal history 凭空消失）
-		finalizeAndPersist(state, "budget_limited", ports);
+	if (!resumeToActiveState(session, ports)) {
 		updateWidget(session, ports.ui);
 		ctx.ui.notify(
 			"Token budget exhausted, cannot resume. Use /goal clear to reset.",

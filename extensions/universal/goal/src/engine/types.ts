@@ -68,4 +68,15 @@ export interface GoalRuntimeState {
 	// ── defer 记账（随 state 持久化）──
 	/** defer 通知去重锚：最近一次 defer 时的活跃 pending id 集合（排序后快照）。 */
 	lastDeferredPendingIds: string[];
+	/**
+	 * no-ask 全托管标记（托管依附 goal——R4/C2/C3）。true = 用户经 /no-ask on 托管本 goal：
+	 * agent 不向用户提问（拦截点、提醒注入、审批全允许的统一开关，谓词单点
+	 * extension-protocol isNoAskActive()）。
+	 *
+	 * optional：新建 goal 不设置（缺省不托管，C3）；旧持久化数据无此字段 → deserialize
+	 * 解析为 undefined（按未托管处理，向后兼容）。生效谓词 =
+	 * deriveNoAskEffective(status, noAsk)——status 非 active（paused/blocked/终态）即
+	 * 自动熄灭，零清理代码（C3）；跨重启/fork/树回退随 entry 重建恢复。
+	 */
+	noAsk?: boolean;
 }
