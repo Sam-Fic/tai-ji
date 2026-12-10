@@ -112,6 +112,14 @@ export interface RunContext {
     mode?: string;
   };
   /**
+   * [no-ask 孙进程快照] 全托管模式的派发时刻快照——构造点现读（extension-protocol
+   * `isNoAskActive()`，构造即快照），引擎据此写任务子进程 env `TAIJI_AGENT_NO_ASK=1`，
+   * 孙进程扩展（goal 禁载 → slot 缺席）经同一谓词回落 env 读法。快照语义 = 派发
+   * 时刻：派发后主会话模式变化不回写本 run。additive：false/undefined 不上 wire，
+   * 旧引擎忽略未知字段。
+   */
+  noAsk?: boolean;
+  /**
    * [R4 §3.4 不变量 3] 运行中句柄回填通道：引擎在「session/create 应答到达后」
    * 立即回调（早于 run resolve——stream 引擎的 run 生命周期远长于会话建立）。
    * 编排层收到后立即回填 record.engineHandle 并落 entry——运行中的 GUI 经 entry

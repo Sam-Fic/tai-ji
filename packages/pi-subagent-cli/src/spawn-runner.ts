@@ -167,6 +167,12 @@ export interface SpawnRunParams {
     startedAt?: number;
     mode?: string;
   };
+  /**
+   * [no-ask] 全托管模式的派发时刻快照（协议 ctx.noAsk 还原）——buildChildEnv 在
+   * deny 剥除之后据此写 TAIJI_AGENT_NO_ASK=1；缺省不写（孙进程 env 缺失 = 谓词
+   * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
+   */
+  noAsk?: boolean;
   /** resume 目标 session 文件（冷续写：--session 续写原文件）。 */
   resumeSessionFile?: string;
 }

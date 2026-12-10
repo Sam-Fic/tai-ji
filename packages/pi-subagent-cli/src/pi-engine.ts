@@ -370,6 +370,9 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: RunContext): Partial<Sp
     ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
     // [D4] record 身份信封透传（spawn-runner 据此写子进程身份 env；undefined 不挂键）
     ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
+    // [no-ask 孙进程快照] 全托管派发时刻快照透传（spawn-runner 据此写子进程 env
+    // TAIJI_AGENT_NO_ASK=1；仅 true 挂键，false 不产生拦截面）。
+    ...(ctx.noAsk === true ? { noAsk: true } : {}),
   };
 }
 

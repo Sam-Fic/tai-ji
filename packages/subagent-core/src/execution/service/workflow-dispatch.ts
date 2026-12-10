@@ -29,6 +29,7 @@
 import { getLogger } from "../../core/logger.ts";
 
 import { SHARED_POOL_KEY } from "@zhushanwen/subagent-engine-sdk";
+import { isNoAskActive } from "@zhushanwen/extension-protocol";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
@@ -663,6 +664,9 @@ export class WorkflowDispatch {
       taskId: record.id,
       // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
       identity: identityEnvelopeOf(record),
+      // [no-ask 孙进程快照] 派发时刻现读（构造即快照；false 不上 wire，孙进程
+      // env 缺失 = 谓词 fail-open 不拦截）。
+      ...(isNoAskActive() ? { noAsk: true } : {}),
       signal,
       ctxModel: effectiveResolved.model,
       onEvent: observedEvent,

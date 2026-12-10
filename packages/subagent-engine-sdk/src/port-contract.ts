@@ -111,6 +111,12 @@ export interface RunContext {
     startedAt?: number;
     mode?: string;
   };
+  /**
+   * [no-ask 孙进程快照] 协议 `run.params.ctx.noAsk` 的进程内还原——引擎据此写
+   * 任务子进程 env `TAIJI_AGENT_NO_ASK=1`（派发时刻快照，宿主侧已现读）。additive
+   * 可选：宿主缺省不传时引擎不写该键，读者按 fail-open 语义工作。
+   */
+  noAsk?: boolean;
   onHandleReady?: (partial: Pick<EngineHandleData, "sessionRef">) => void;
   /** 一次性子进程 pid 上报（host/childSpawned 载荷形态；ChildProcess 句柄不跨协议范围）。 */
   onChildSpawned?: (child: { pid: number | undefined; killed: boolean }) => void;
