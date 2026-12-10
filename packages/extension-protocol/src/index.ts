@@ -257,6 +257,19 @@ export type {
 // 注册 handler，读侧 = runtime SessionModelControl 按需触发；名字错配会静默双向失效）──
 export { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from './extensions/model-refresh'
 
+// ── ./extensions/no-ask：no-ask 全托管模式共享契约（单源：谓词 slot / 孙进程 env 快照键 /
+// 必停清单 / 拦截文案；消费方 = goal 装配 slot，拦截点扩展读谓词与文案，goal 注入段派生清单）──
+export type { NoAskSlotFn, NoAskDenyRule } from './extensions/no-ask'
+export {
+  NO_ASK_SLOT_KEY,
+  TAIJI_AGENT_NO_ASK,
+  deriveNoAskEffective,
+  isNoAskActive,
+  NO_ASK_DENY_RULES,
+  NO_ASK_INTERCEPT_TEXT,
+  NO_ASK_INTERCEPT_GUIDANCE,
+} from './extensions/no-ask'
+
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──
 // 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用
 // 同一张表：新增一条系统消息先登记，未登记的 customType 由
