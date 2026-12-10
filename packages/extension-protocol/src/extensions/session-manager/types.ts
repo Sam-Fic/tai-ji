@@ -166,6 +166,11 @@ function isOptionalString(v: unknown): boolean {
   return v === undefined || typeof v === 'string'
 }
 
+/** 非空串（[F2/E1] edit 的 content：undefined 与 '' 均拒——空正文会静默抹掉目标消息）。 */
+function isNonEmptyString(v: unknown): boolean {
+  return typeof v === 'string' && v.length > 0
+}
+
 /** 可选数值字段（watch respond 检查用）：undefined 放行，present 须为 number */
 function isOptionalNumber(v: unknown): boolean {
   return v === undefined || typeof v === 'number'
@@ -280,8 +285,11 @@ export function isSessionManagerWatchParams(v: unknown): v is SessionManagerWatc
 
 /**
  * manage：target + action 必填（action 收窄到 revoke/edit 词表），三定位键可选
- * string。非封闭键集（额外键放行不拒绝，与 list 同式——handler 只读声明字段）。
- * 语义门槛（edit 的 id 键要求 / 定位顺序）归 runtime MessageManageService。
+ * string。[F2/E1] edit 分支 content 必填非空串（revoke 仍可选——模糊定位键）：空正文
+ * 编辑会静默抹掉目标消息（pending 覆盖空承诺 / landed 回退后重发空稿），协议层
+ * fail-closed 先于语义门（runtime MessageManageService 入口同门，双层防御）。
+ * 非封闭键集（额外键放行不拒绝，与 list 同式——handler 只读声明字段）。
+ * 其余语义门槛（edit 的 id 键要求 / 定位顺序）归 runtime MessageManageService。
  */
 export function isSessionManagerManageParams(v: unknown): v is SessionManagerManageParams {
   return (
@@ -290,7 +298,7 @@ export function isSessionManagerManageParams(v: unknown): v is SessionManagerMan
     (v.action === 'revoke' || v.action === 'edit') &&
     isOptionalString(v.entryId) &&
     isOptionalString(v.deliveryId) &&
-    isOptionalString(v.content)
+    (v.action === 'edit' ? isNonEmptyString(v.content) : isOptionalString(v.content))
   )
 }
 

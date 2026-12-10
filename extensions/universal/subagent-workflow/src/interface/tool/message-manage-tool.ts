@@ -169,6 +169,15 @@ Locate the message by ONE key: entryId (conversation entry, works after landing)
 			_onUpdate: unknown,
 			ctx: ExtensionToolContext,
 		): Promise<AgentToolResult<MessageManageToolResult>> => {
+			// [F2/E1] edit 空正文前置校验（先于通道往返，唯一对外入口最省一层）：schema 上
+			// content 可选合法（Type.Optional），edit 缺省/空串若照传，runtime 只能回结构化
+			// content-blocked——直接 throw（pi agent-loop catch 置 isError，错误纪律与通道
+			// 异常同族），模型立即补参重试。
+			if (params.action === "edit" && (params.content === undefined || params.content === "")) {
+				throw new Error(
+					`message_manage: edit requires non-empty "content" (the replacement text). Provide the full replacement text and retry with the same locate key.`,
+				);
+			}
 			const result = await callMessageManage(ctx, params);
 			if (!result.ok) {
 				// cancelled / channel-error / timeout / non-json 统一 throw（session-manager

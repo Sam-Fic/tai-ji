@@ -1123,7 +1123,11 @@ export class SessionManagerHandler {
       // [C02-3/C04-6/C07-16] 首败回执事实驱动语义：承诺已留队 + 补投归重放对账（进程重启 /
       // session_start 差集触发；空闲目标无 settled 边沿，「将自动补投」不成立），禁 retry
       // 话术（agent 照旧 hint 重发同正文 → 新 deliveryId 双投，同正文无内容级判重）。
-      return { error: `消息已受理并留队，本次出站未送达（${message}）；补投由重放对账接管（进程重启 / session_start 差集触发），请勿重发同一正文（会重复投递）`, hint: SEND_QUEUED_HINT }
+      // [E2] agent 面向文案全英文（工具面 schema/description/hint 同语言）：英文模型读
+      // 不到中文语义时会按「失败即重试」照旧逻辑重发同正文，触发双投（正是本回执要防
+      // 的形态）；扩展侧 send_to_session description 以英文指代本回执（accepted and
+      // queued），文案与指代同语言才可读。
+      return { error: `delivery accepted and queued, outbound send failed (${message}); redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content (it would be delivered twice)`, hint: SEND_QUEUED_HINT }
     }
   }
 

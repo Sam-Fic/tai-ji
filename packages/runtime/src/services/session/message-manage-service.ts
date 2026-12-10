@@ -16,7 +16,8 @@
  * 六码闭集（message_manage 侧新词表，与 shared RevokeMessageErrorCode 两词表映射：
  * busy 同形复用；no-target≠no-mapping；extension-missing 映射 unsupported 独立形态；
  * workflow-running 按 E 档硬约束 1「无在途执行、无后台 WorkflowRun…否则 busy」折叠进
- * busy；content-blocked 为 landed edit 独有）：
+ * busy；content-blocked = landed edit 的 BeforeSend 否决 + [F2/E1] edit 空正文前置拒绝
+ * 「编辑内容不可出站」同族两用）：
  *   busy / no-target / not-user-message / nav-failed / pi-reclaimed / content-blocked
  *
  * [C05-4/C01-3 追加码] persist-failed：pending 层撤销/编辑的耐久写盘失败（内核 ack 写
@@ -80,7 +81,9 @@ export interface MessageManageInput { // oe-exempt:20261209:framework:message_ma
   entryId?: string
   /** 定位键：投递承诺 id（精确匹配，F41）。 */
   deliveryId?: string
-  /** revoke：pending 模糊定位键；edit：替换后的新正文。 */
+  /** revoke：pending 模糊定位键；edit：替换后的新正文（[F2/E1] edit 必填非空——缺省/
+   * 空串在 manageMessage 入口前置拒绝 content-blocked，协议层
+   * isSessionManagerManageParams edit 分支同要求）。 */
   content?: string
 }
 
@@ -148,6 +151,13 @@ export class MessageManageService {
     if (!registry) {
       // 组合根未接线（生产不可达）：显式失败不静默降级（revoke-orchestrator 同款口径）
       throw new Error('delivery registry not wired (composition root) — message_manage unavailable')
+    }
+    // [F2/E1] edit 空正文前置拒绝（先于定位、零副作用）：schema 上 content 可选合法，
+    // 缺省/空串若放行，pending 层会把承诺覆盖成空文本（重启回放空消息）、landed 层会
+    // 先回退会话树再重发空稿（用户消息被抹掉且不可从 transcript 恢复）——模型一次漏参
+    // 即不可逆内容损失。content-blocked 同族语义「编辑内容不可出站」。
+    if (input.action === 'edit' && (input.content === undefined || input.content === '')) {
+      return { revoked: false, error: 'content-blocked' }
     }
     if (input.action === 'edit' && input.entryId === undefined && input.deliveryId === undefined) {
       // edit 的 content 是新正文不作定位键：无 id 键 = 目标不可寻址

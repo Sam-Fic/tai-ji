@@ -399,11 +399,12 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
       const response = respondAt(opts)
-      // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理并留队 +
-      // 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）与 retry 话术（同正文重发 = 双投）
+      // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理留队（[E2]
+      // 英文回执 accepted and queued）+ 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）
+      // 与 retry 话术（同正文重发 = 双投）
       expect(response.error).toContain('target session unreachable')
-      expect(response.error).toContain('已受理并留队')
-      expect(response.error).toContain('重放对账')
+      expect(response.error).toContain('accepted and queued')
+      expect(response.error).toContain('replay reconciliation')
       expect(response.error).not.toContain('将自动补投')
       expect(response.hint).toBe('delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice')
       expect(response.hint).not.toContain('retry')
@@ -1351,8 +1352,9 @@ describe('SessionManagerHandler', () => {
       // v13.1 D9 分型②：出站首败 = 承诺已 persist → armed 保留（重放接管），不静默删除
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
-      expect(respond.error).toContain('已受理')
-      expect(respond.error).toContain('请勿重发同一正文')
+      // [E2] 回执英文：accepted and queued（已受理留队）+ do not resend the same content
+      expect(respond.error).toContain('accepted and queued')
+      expect(respond.error).toContain('do not resend the same content')
       expect(respond.willNotify).toBeUndefined() // error 结果不携 willNotify
     })
 

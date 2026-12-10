@@ -391,6 +391,24 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
     vi.restoreAllMocks()
   })
 
+  // [F2/E1] edit 空正文前置拒绝（先于定位、零副作用）：缺省/空串若放行会静默抹掉
+  // 目标消息（pending 覆盖空承诺 / landed 回退后重发空稿）。
+  it('[F2/E1] edit 无 content → {revoked:false, error:"content-blocked"}，定位零副作用', async () => {
+    const h = makeServiceHarness()
+    const reply = await h.service.manageMessage('t1', { action: 'edit', entryId: 'aaaaaaaa' })
+    expect(reply).toEqual({ revoked: false, error: 'content-blocked' })
+    expect(h.locateEntry).not.toHaveBeenCalled()
+    expect(h.revokeMessage).not.toHaveBeenCalled()
+    expect(h.editAndResend).not.toHaveBeenCalled()
+  })
+
+  it('[F2/E1] edit content 空串 → {revoked:false, error:"content-blocked"}，定位零副作用', async () => {
+    const h = makeServiceHarness()
+    const reply = await h.service.manageMessage('t1', { action: 'edit', deliveryId: A, content: '' })
+    expect(reply).toEqual({ revoked: false, error: 'content-blocked' })
+    expect(h.locateEntry).not.toHaveBeenCalled()
+  })
+
   it('pending revoke 回执：{action:"revoked", layer:"pending", revoked:true, content}', async () => {
     const h = makeServiceHarness()
     h.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: '排队正文\n<--m-->' })

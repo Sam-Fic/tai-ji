@@ -255,11 +255,12 @@ describe('A2-error-hint-vitest: sendChecked 失败同步返回 error + hint', ()
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
 
     const respond = readRespond(h)
-    // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理并留队 +
-    // 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）与 retry 话术（同正文重发 = 双投）
+    // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理留队（[E2]
+    // 英文回执 accepted and queued）+ 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）
+    // 与 retry 话术（同正文重发 = 双投）
     expect(respond.error).toContain('pi process died')
-    expect(respond.error).toContain('已受理并留队')
-    expect(respond.error).toContain('重放对账')
+    expect(respond.error).toContain('accepted and queued')
+    expect(respond.error).toContain('replay reconciliation')
     expect(respond.error).not.toContain('将自动补投')
     expect(respond.hint).toBe(
       'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice',

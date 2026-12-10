@@ -92,6 +92,42 @@ describe("message_manage tool", () => {
 		expect(result.details?.summary).toContain("[pending]");
 	});
 
+	it("[F2/E1] execute 前置校验：edit 缺省/空串 content → throw，零通道往返（唯一对外入口最省一层）", async () => {
+		const tool = stubPi();
+		const { ctx, calls } = stubCtx(() => {
+			throw new Error("channel must not be reached");
+		});
+		const execute = tool.execute as (
+			id: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: never,
+		) => Promise<never>;
+		await expect(
+			execute("call-3", { target: "sess-x", action: "edit", entryId: "e-1" }, undefined, undefined, ctx),
+		).rejects.toThrow("requires non-empty");
+		await expect(
+			execute("call-4", { target: "sess-x", action: "edit", entryId: "e-1", content: "" }, undefined, undefined, ctx),
+		).rejects.toThrow("requires non-empty");
+		// 通道零调用（前置 throw 在 marker select 之前）
+		expect(calls).toHaveLength(0);
+		// revoke 不涉本门：无 content 也照常走通道
+		const tool2 = stubPi();
+		const { ctx: ctx2, calls: calls2 } = stubCtx(() =>
+			JSON.stringify({ action: "revoked", layer: "pending", revoked: true, content: "hello" }),
+		);
+		const execute2 = tool2.execute as (
+			id: string,
+			params: Record<string, unknown>,
+			signal: AbortSignal | undefined,
+			onUpdate: unknown,
+			ctx: never,
+		) => Promise<unknown>;
+		await execute2("call-5", { target: "sess-x", action: "revoke" }, undefined, undefined, ctx2);
+		expect(calls2).toHaveLength(1);
+	});
+
 	it("execute：error envelope（无 revoked:false 标记的 {error}）→ throw（不伪装成功）", async () => {
 		const tool = stubPi();
 		const { ctx } = stubCtx(() => JSON.stringify({ error: "message manage is not available in this runtime", hint: "wiring" }));

@@ -302,9 +302,9 @@ describe('error envelope（watch 检查拒绝时 handler 错误闭环的回包�
 })
 
 describe('manage action 入站自检（v13.1 W2 message_manage 工具面）', () => {
-  it('happy：target + action 词表（revoke/edit）+ 三定位键可选 string 通过', () => {
+  it('happy：target + action 词表（revoke/edit）+ 定位键可选 string（edit content 必填非空）通过', () => {
     expect(isSessionManagerManageParams({ target: 's1', action: 'revoke' })).toBe(true)
-    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', deliveryId: 'd1' })).toBe(true)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', deliveryId: 'd1', content: '新正文' })).toBe(true)
   })
 
   it('boundary：缺 target / action 词表外 / 定位键非 string / 非对象 → false', () => {
@@ -312,5 +312,12 @@ describe('manage action 入站自检（v13.1 W2 message_manage 工具面）', ()
     expect(isSessionManagerManageParams({ target: 's1', action: 'delete' })).toBe(false)
     expect(isSessionManagerManageParams({ target: 's1', action: 'revoke', entryId: 42 })).toBe(false)
     expect(isSessionManagerManageParams('manage')).toBe(false)
+  })
+
+  it('[F2/E1] edit 分支 content 必填非空：缺省与空串 → false（revoke 的 content 可选不涉）', () => {
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', content: '' })).toBe(false)
+    // revoke 的 content 仍是可选模糊定位键，不涉本门
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke', content: 'x' })).toBe(true)
   })
 })
