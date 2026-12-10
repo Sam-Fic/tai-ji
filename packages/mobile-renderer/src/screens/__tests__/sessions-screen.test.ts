@@ -11,7 +11,6 @@
 // app-runtime 组装与 store/分组谓词保持全真实——列表播种走真实 loadSessions（list RPC 替身
 // 返回 fixture），广播帧走 dispatchGlobal（core events 真实现）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { todayStart } from '../../shell/grouping'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { dispatchGlobal } from '@taiji/core/transport/api'
@@ -69,10 +68,9 @@ function memoryStorage(): KVStorage & { map: Map<string, string> } {
 
 let storage: ReturnType<typeof memoryStorage>
 
-// 日界锚：time 模式分桶按本地零点日界（grouping.ts todayStart 同源），Date.now() 回退
-// 偏移在零点窗口（如 00:00-02:00 的「2 小时前」）会跨天落昨天桶——凌晨跑全量必红的挂钟
-// 脆弱。凡喂日界分桶的 fixture 一律锚 NOON_TODAY，禁用挂钟回退偏移。
-const NOON_TODAY = todayStart.value + 12 * 3_600_000
+// 固定时刻基准（相对时间断言与 lastActiveAt 播种共用；fake timers 不用于相对时间——
+// 直接以 Date.now() 前后偏移构造，断言词面而非具体数值）
+const NOW = Date.now()
 
 function summary(overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' | 'status' | 'lastActiveAt'>): SessionSummary {
   return { label: `会话-${overrides.id}`, cwd: '/tmp/project', ...overrides }
@@ -81,13 +79,13 @@ function summary(overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' 
 const FIXTURE_GROUPS: SessionGroup[] = [
   {
     cwd: '/tmp/billing',
-    sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOON_TODAY - 30_000, label: '记账 API 重构', cwd: '/tmp/billing' })],
+    sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOW - 30_000, label: '记账 API 重构', cwd: '/tmp/billing' })],
   },
   {
     cwd: '/tmp/report',
     sessions: [
-      summary({ id: 's-done', status: 'done', lastActiveAt: NOON_TODAY - 2 * 3_600_000, label: '写周报', cwd: '/tmp/report' }),
-      summary({ id: 's-dead', status: 'dead', lastActiveAt: NOON_TODAY - 26 * 3_600_000, label: '挂掉的进程', cwd: '/tmp/dead' }),
+      summary({ id: 's-done', status: 'done', lastActiveAt: NOW - 2 * 3_600_000, label: '写周报', cwd: '/tmp/report' }),
+      summary({ id: 's-dead', status: 'dead', lastActiveAt: NOW - 26 * 3_600_000, label: '挂掉的进程', cwd: '/tmp/dead' }),
     ],
   },
 ]
@@ -341,7 +339,7 @@ describe('未读点亮与点入即清（§6.3，使用者可见）', () => {
     const advanced: SessionGroup[] = [
       {
         cwd: '/tmp/billing',
-        sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOON_TODAY + 1_000, label: '记账 API 重构' })],
+        sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOW + 1_000, label: '记账 API 重构' })],
       },
       FIXTURE_GROUPS[1]!,
     ]
