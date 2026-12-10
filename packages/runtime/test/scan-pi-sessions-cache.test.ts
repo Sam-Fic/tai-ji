@@ -76,6 +76,9 @@ describe('scanPiSessions 目录列举 TTL 缓存（W26 D9-1）', () => {
     _resetSessionMetaCacheForTest()
     // 计数探针实现委托真实 fs（vi.clearAllMocks 只清 calls 不清实现，此处显式设防）
     fsMock.readdirSync.mockImplementation(fsMock.realReaddirSync as typeof import('node:fs')['readdirSync'])
+    // lstatSync 同款设防：扫描链有第二 lstatSync 消费点 isRegularSessionFile（收录前常规
+    // 文件校验），裸 vi.fn 返回 undefined 会让全部文件走「stat failed, file skipped」降级
+    fsMock.lstatSync.mockImplementation(fsMock.realLstatSync as typeof import('node:fs')['lstatSync'])
   })
 
   afterEach(() => {
@@ -263,9 +266,11 @@ describe('scanSessionMeta agent sidecar 跨进程写方失效（DG-1）', () => 
     invalidateScanDirCache()
   })
 
-  /** lstatSync 累计调用数（miss 观察口径：readAgentBinding 是扫描链唯一 lstatSync 消费点且只在 miss 路径执行）。 */
+  /** lstatSync 累计调用数（miss 观察口径）：只计 `.agent.json` 路径的调用 = readBindingSidecar
+   * 消费点（meta 缓存 miss 才执行）。合并链上扫描链另有第二消费点 isRegularSessionFile
+   * （收录前对 `.jsonl` 本体的常规文件校验），不滤则会把它的每文件 1 次调用计进 miss 口径。 */
   function lstatCallCount(): number {
-    return fsMock.lstatSync.mock.calls.length
+    return fsMock.lstatSync.mock.calls.filter((args) => String(args[0]).includes('.agent.json')).length
   }
 
   /** 跨进程写方同款磁盘形态写 `.agent.json`（writeSubagentRoleBinding 同 payload + 尾换行）；mtime 显式钉死（fs mtime 粒度粗，显式控制使 stat 变化确定）。 */
