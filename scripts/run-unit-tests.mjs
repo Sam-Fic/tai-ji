@@ -239,8 +239,23 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     // vitest 分支：scriptArgs = 脚本名后的参数（run --pool=threads）；wrapper 分支：
     // 脚本本身是最后一个 token，不能再透传，否则脚本路径会被当成 vitest 文件过滤器
     // （→ No test files found 误红，教训见本行注释）。
-    const scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
+    let scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
     const capArgs = workerCap ? ['--maxWorkers', String(workerCap)] : []
+    // 脚本自带 --maxWorkers 时剥掉脚本侧副本（= 号与空格两形态都剥）：runner 的 cap 是全局
+    // 资源预算，应覆盖包脚本自钉值；两份并存 vitest CLI 收到重复选项即拒跑
+    // （Error: Expected a single value for option "--maxWorkers <workers>", received [4, 10]，
+    // 实证：renderer 脚本 --maxWorkers=4 × runner cap 10 → 整包 0.0s rc=1 假红）。无 cap 时
+    // 保留脚本自钉值不动。
+    if (workerCap && scriptArgs.some((a) => a === '--maxWorkers' || a.startsWith('--maxWorkers='))) {
+      const filtered = []
+      for (let i = 0; i < scriptArgs.length; i++) {
+        const a = scriptArgs[i]
+        if (a.startsWith('--maxWorkers=')) continue
+        if (a === '--maxWorkers' && i + 1 < scriptArgs.length && /^\d+$/.test(scriptArgs[i + 1])) { i++; continue }
+        filtered.push(a)
+      }
+      scriptArgs = filtered
+    }
     // 用例/钩子墙钟超时放宽（R-O）：性能判定已解耦为进程树 CPU（负载无关）， vitest 默认
     // 5s 用例墙钟在并发负载下会误杀慢启动用例（实测 load1≈20-30 时单测 3-5 倍墙钟膨胀，
     // 5s 阈值被 0.05s 级噪声击穿）——墙钟只兜真挂死，判死与告警都走 CPU 口径。
