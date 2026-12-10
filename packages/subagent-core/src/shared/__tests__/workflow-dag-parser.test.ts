@@ -127,18 +127,28 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，设计 §3.1-3）", 
           expect(result.dag.phases.map((p) => p.name)).toContain("终局门禁");
           expect(result.dag.phases.map((p) => p.name)).toContain("条件评审修复循环");
           // pr-lifecycle 并行编排是手工分批 Promise.all(batch.map) 循环批（非 parallel()
-          // 数组原语），parallelGroups 提取只认 parallel 数组形态、恒 0——并行性锚点由
-          // 「并行多维审查」phase 上的 reviewer 节点断言（下方）承载；脚本若回切
+          // 数组原语），parallelGroups 提取只认 parallel 数组形态、恒 0；并行性锚点由
+          // 「并行多维审查」phase 上的派发调用点断言（下方）承载；脚本若回切
           // parallel() 原语，此锚点同步调整
           expect(result.dag.parallelGroups.length).toBe(0);
           expect(result.dag.loops.length).toBeGreaterThanOrEqual(1);
-          const reviewer = result.dag.nodes.find((n) => n.templateName.startsWith("reviewer-"));
-          expect(reviewer).toBeDefined();
-          expect(reviewer?.matchPattern).toMatch(/^\^reviewer-/);
-          expect(reviewer?.phase).toBe("并行多维审查（4 个一批）");
-          // helper 派生视图锚点：askAgent 调用点的 callSpec.description 模板可寻且落对分区（pr-lifecycle 的 aggregator 经 askAgent 派发）
-          const aggregator = result.dag.nodes.find((n) => n.templateName.startsWith("aggregator-"));
-          expect(aggregator?.phase).toBe("聚合去重与修复分组");
+          // pr-lifecycle 锚点（2026-12-10 fixture 改版后语义）：cr-fix 代码审查维度默认不派、
+          // 显式 reviewers 参数（运行时 args）是唯一开启方式——reviewer 聚合维度模板名改为
+          // 运行时组装（维度文件名计算），静态 scriptSource 解析下该调用点记通配节点
+          // （templateName '*' / matchPattern ^.*$）。等价锚点：评审派发调用点在
+          // 「并行多维审查」phase 可寻（通配形态）+ 聚合调用点同理落「聚合去重与修复分组」
+          // + 条件评审修复循环的 round 回边仍在（循环结构不变量，label 区分于其他循环）。
+          // 脚本若回切字面 reviewer/aggregator 模板名，此锚点同步调整（对齐上方
+          // parallelGroups 锚点的既有约定）
+          const reviewDispatch = result.dag.nodes.find((n) => n.phase === "并行多维审查（4 个一批）");
+          expect(reviewDispatch).toBeDefined();
+          expect(reviewDispatch?.templateName).toBe("*");
+          expect(reviewDispatch?.matchPattern).toBe("^.*$");
+          const aggregateDispatch = result.dag.nodes.find((n) => n.phase === "聚合去重与修复分组");
+          expect(aggregateDispatch).toBeDefined();
+          const reviewFixLoop = result.dag.loops.find((l) => l.label === "round <= maxRounds");
+          expect(reviewFixLoop).toBeDefined();
+          expect(reviewFixLoop?.nodeIds.length).toBeGreaterThanOrEqual(3);
         }
       });
     }
