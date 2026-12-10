@@ -275,6 +275,41 @@ describe('DeliveryStore 契约：终局 ack', () => {
   })
 })
 
+describe('终局持久写失败与 disposed 收尾（[DR-5] 撤销终局持久序 / b31-D6 不扩面）', () => {
+  it('discard 写盘失败：cancel 上抛 DeliveryAckPersistError、条目不登记终态（撤销意图未完整落盘）', () => {
+    const { store, port } = makeStoreWithPort({ send: () => new Promise(() => {}) })
+    vi.spyOn(store, 'discard').mockImplementation(() => {
+      throw new Error('disk full')
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const handle = createDelivery(port, { store })
+    try {
+      handle.send(textMsg('m-1'), { id: 'sid-2' })
+      expect(() => handle.cancel('sid-2')).toThrow(DeliveryAckPersistError)
+      expect(handle.entriesFull().tombstones).toHaveLength(0) // 磁盘权威：无 discard 行不登记终态
+      expect(store.terminals.has('sid-2')).toBe(false)
+    } finally {
+      warnSpy.mockRestore()
+      handle.dispose()
+    }
+  })
+
+  it('disposed 后 confirmDeliveredByProof → false / cancel → not-found 同形收场（真经 warn 留痕）', () => {
+    const { store, port } = makeStoreWithPort({ send: () => new Promise(() => {}) })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const handle = createDelivery(port, { store })
+    try {
+      handle.send(textMsg('m'), { id: 'sid-3' })
+      handle.dispose()
+      expect(handle.confirmDeliveredByProof('sid-3')).toBe(false)
+      expect(handle.cancel('sid-3').kind).toBe('not-found')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('disposed'), expect.anything())
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})
+
 describe('DeliveryStore 契约：persist 失败拒收（承诺未落）', () => {
   it('send：persist 抛错 → rejected(persist-failed)，条目不入队、不投递', () => {
     const { store, port } = makeStoreWithPort()

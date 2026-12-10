@@ -176,3 +176,66 @@ describe('overwriteDurableRecord（DG-2 编辑耐久原语：payload 唯一写�
     expect(handle.overwriteDurableRecord('u-1', { kind: 'text', content: 'x' })).toBe('blocked')
   })
 })
+
+// ─── reviveDurableRecord（[DR2-2] persist-failed parked 重试/改口受理的持久复活写点）───
+
+describe('reviveDurableRecord（撤销语义改写的持久复活）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('无 store 装配 → true（无可耐久化承诺，受理照常）', () => {
+    const handle = createDelivery(makeHoldPort())
+    expect(handle.reviveDurableRecord('u-1')).toBe(true)
+    handle.dispose()
+  })
+
+  it('未知 id → true（条目缺席 = 无可耐久化承诺）', () => {
+    const handle = createDelivery(makeHoldPort(), { store: new MemoryDeliveryStore() })
+    expect(handle.reviveDurableRecord('u-none')).toBe(true)
+    handle.dispose()
+  })
+
+  it('终态条目（已离活跃集）→ true 与未知 id 同形（防复活由终局在盘判重 + 重放权威承担）', () => {
+    const handle = createDelivery(makeHoldPort(), { store: new MemoryDeliveryStore() })
+    handle.send(textMsg('m'), { id: 'u-t' })
+    handle.confirmDelivered('u-t')
+    expect(handle.entriesFull().active.some((e) => e.id === 'u-t')).toBe(false) // 终态出表
+    expect(handle.reviveDurableRecord('u-t')).toBe(true)
+    handle.dispose()
+  })
+
+  it('queued 条目复活成功 → true 且 store.persist 以当前 payload 写同 id 新行', () => {
+    const store = new MemoryDeliveryStore()
+    const handle = createDelivery(makeHoldPort(), { store })
+    handle.send(textMsg('原文'), { id: 'u-1' })
+    const persistBefore = store.calls.persist
+    expect(handle.reviveDurableRecord('u-1')).toBe(true)
+    expect(store.calls.persist).toBe(persistBefore + 1)
+    expect(store.undelivered.get('u-1')?.payload).toEqual({ kind: 'text', content: '原文' })
+    handle.dispose()
+  })
+
+  it('payloadOverride = 改口新正文随复活行落盘', () => {
+    const store = new MemoryDeliveryStore()
+    const handle = createDelivery(makeHoldPort(), { store })
+    handle.send(textMsg('原文'), { id: 'u-1' })
+    expect(handle.reviveDurableRecord('u-1', { kind: 'text', content: '新文' })).toBe(true)
+    expect(store.undelivered.get('u-1')?.payload).toEqual({ kind: 'text', content: '新文' })
+    handle.dispose()
+  })
+
+  it('persist 抛错 → false（D8：调用方不受理、回执 persist-failed）', () => {
+    const store = makeFaultyStore({ fail: false }) // 受理期不抛
+    const handle = createDelivery(makeHoldPort(), { store })
+    handle.send(textMsg('原文'), { id: 'u-1' })
+    store.__fail = true // 复活时点才注入写盘失败
+    expect(handle.reviveDurableRecord('u-1')).toBe(false)
+    handle.dispose()
+  })
+})

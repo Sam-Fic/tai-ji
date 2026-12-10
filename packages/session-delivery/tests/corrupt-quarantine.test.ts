@@ -16,6 +16,7 @@
 import { describe, it, expect } from 'vitest'
 import { createDiskDeliveryStore, outboxLineShapeError, type DiskStoreFs } from '../src/disk-store.js'
 import {
+  assessCorruptLines,
   corruptQuarantineInfoOf,
   corruptQuarantineTargetOf,
   quarantineCorruptLines,
@@ -221,5 +222,134 @@ describe('disk-store 联动（形状门 + markOk 容错）', () => {
     expect(outboxLineShapeError({ t: 'future-row' })).toBeUndefined()
     expect(typeof outboxLineShapeError({ t: 'ok' })).toBe('string')
     expect(outboxLineShapeError(JSON.parse(recordLineRaw('a')))).toBeUndefined()
+  })
+})
+
+// ─── [DG-3] 只读损坏评估 + 焊接候选行型守卫（增量覆盖批）────────────────────
+
+describe('assessCorruptLines — [DG-3] 只读损坏评估（计数读点专用，零写副作用）', () => {
+  it('文件不存在 → undefined（合法空态）', () => {
+    expect(assessCorruptLines(memFs(), FILE)).toBeUndefined()
+  })
+
+  it('全合法行 → undefined（corruptLines=0 不产评估结果）', () => {
+    const fs = memFs()
+    fs.files.set(FILE, `${recordLineRaw('a')}${recordLineRaw('b')}`)
+    expect(assessCorruptLines(fs, FILE)).toBeUndefined()
+  })
+
+  it('坏行焊接候选不在册 → corruptLines:1 + uncoveredLines:1（折叠视图可能漏计）', () => {
+    const fs = memFs()
+    const salvaged = JSON.stringify({ t: 'record', r: { id: 'b', lane: 'direct', intent: 'after-run', recordedAt: 2, payload: { kind: 'text', content: 'b' } } })
+    fs.files.set(FILE, `${recordLineRaw('a')}${JSON.stringify({ t: 'record', r: { id: 'half' } }).slice(0, 24)}${salvaged}\n`)
+    expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 1 })
+  })
+
+  it('焊接提取已落盘（候选已在册）→ uncoveredLines: 0（折叠视图完整）', () => {
+    const fs = memFs()
+    const salvaged = JSON.stringify({ t: 'record', r: { id: 'b', lane: 'direct', intent: 'after-run', recordedAt: 2, payload: { kind: 'text', content: 'b' } } })
+    fs.files.set(FILE, `${recordLineRaw('a')}${JSON.stringify({ t: 'record', r: { id: 'half' } }).slice(0, 24)}${salvaged}\n`)
+    quarantineCorruptLines(fs, FILE, () => {})
+    expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 0 })
+  })
+
+  it('完全残行（无可解析候选）→ uncovered（内容不可知，可能吞有 record 行）', () => {
+    const fs = memFs()
+    fs.files.set(FILE, `${recordLineRaw('a')}{"t":"rec\n`)
+    expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 1 })
+  })
+
+  it('读失败原样上抛（调用方按读失败同族口径归 undefined）', () => {
+    const fs = memFs()
+    fs.files.set(FILE, 'x')
+    fs.readFileSync = () => {
+      throw new Error('EACCES')
+    }
+    expect(() => assessCorruptLines(fs, FILE)).toThrow('EACCES')
+  })
+
+  it('覆盖判定跳过段解析失败候选（非法段不阻断合法段核对）', () => {
+    const fs = memFs()
+    const salvaged = JSON.stringify({ t: 'record', r: { id: 'b', lane: 'direct', intent: 'after-run', recordedAt: 2, payload: { kind: 'text', content: 'b' } } })
+    fs.files.set(FILE, `${recordLineRaw('a')}y{"t":"bad${salvaged}\n`)
+    quarantineCorruptLines(fs, FILE, () => {}) // 提取 b 回主文件（b 在册）
+    expect(assessCorruptLines(fs, FILE)).toEqual({ corruptLines: 1, uncoveredLines: 0 })
+  })
+})
+
+describe('焊接候选行型守卫（[DR-3] terminal/ok/other 同权提取 + 段解析失败跳过）', () => {
+  /** 坏行构造：half 半行前缀 + 焊接候选（既有用例同款前缀）。 */
+  function corruptLineWith(candidate: string): string {
+    return `${JSON.stringify({ t: 'record', r: { id: 'half' } }).slice(0, 24)}${candidate}\n`
+  }
+
+  it('焊接 discard 行 + 同 id record 在册 → 提取（terminal 仅同型在册才拒，record 在册是常态前置）', () => {
+    const fs = memFs()
+    const discardRow = JSON.stringify({ t: 'discard', id: 'a', at: 3 })
+    fs.files.set(FILE, `${recordLineRaw('a')}${corruptLineWith(discardRow)}`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${discardRow}\n`)).toBe(true)
+  })
+
+  it('焊接 ok 行候选 → 提取（ok 行型守卫分支）', () => {
+    const fs = memFs()
+    const okRow = JSON.stringify({ t: 'ok', id: 'b', at: 5 })
+    fs.files.set(FILE, `${recordLineRaw('a')}${corruptLineWith(okRow)}`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${okRow}\n`)).toBe(true)
+  })
+
+  it('焊接 meta 行候选（other 行型守卫分支）→ 提取', () => {
+    const fs = memFs()
+    const metaRow = JSON.stringify({ t: 'meta', id: 'a', segments: [1] })
+    fs.files.set(FILE, `${recordLineRaw('a')}${corruptLineWith(metaRow)}`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${metaRow}\n`)).toBe(true)
+  })
+
+  it('段解析失败（JSON 半截段）跳过、后续合法段照常提取', () => {
+    const fs = memFs()
+    const okRow = JSON.stringify({ t: 'ok', id: 'b', at: 5 })
+    fs.files.set(FILE, `${recordLineRaw('a')}x{"t":"bad${okRow}\n`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${okRow}\n`)).toBe(true)
+  })
+
+  it('段形状不符（JSON 合法但缺 id）跳过不提取', () => {
+    const fs = memFs()
+    const okRow = JSON.stringify({ t: 'ok', id: 'b', at: 5 })
+    const badShape = JSON.stringify({ t: 'settled' }) // 已知行型缺 id → 形状门拒
+    fs.files.set(FILE, `${recordLineRaw('a')}x${badShape}${okRow}\n`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${okRow}\n`)).toBe(true)
+  })
+
+  it('词表外未知行型段不算候选不提取（无判重语义，前向兼容）', () => {
+    const fs = memFs()
+    const okRow = JSON.stringify({ t: 'ok', id: 'b', at: 5 })
+    const future = JSON.stringify({ t: 'future-kind' }) // 无 id 且词表外
+    fs.files.set(FILE, `${recordLineRaw('a')}x${future}${okRow}\n`)
+    expect(quarantineCorruptLines(fs, FILE, () => {})).toBe(1)
+    expect(fs.files.get(FILE)?.endsWith(`${okRow}\n`)).toBe(true)
+  })
+})
+
+describe('withCorruptLineQuarantine — 包装方法全族透传（隔离后各方法委派）', () => {
+  it('persist/attachSegments/ack/hasTerminal/loadUndelivered/loadTerminalIds/markOk/loadAll 全族委派', () => {
+    const fs = memFs()
+    fs.files.set(FILE, recordLineRaw('a'))
+    const raw = createDiskDeliveryStore({ fs, dir: DIR, file: FILE, log: () => {} })
+    const wrapped = withCorruptLineQuarantine(raw, () => {})
+    wrapped.persist(recordOf('b'))
+    wrapped.attachSegments('b', [1, 2])
+    wrapped.ack('b')
+    expect(wrapped.hasTerminal('b')).toBe(true)
+    expect(wrapped.loadAll().records.find((r) => r.id === 'b')?.meta?.segments).toEqual([1, 2])
+    expect(wrapped.loadTerminalIds()).toContain('b')
+    wrapped.markOk('b')
+    expect(wrapped.loadAll().okIds).toContain('b')
+    expect(wrapped.loadUndelivered().map((r) => r.id)).toEqual(['a'])
+    wrapped.discard('a')
+    expect(wrapped.loadUndelivered().map((r) => r.id)).toEqual([])
   })
 })
