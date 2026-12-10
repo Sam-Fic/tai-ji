@@ -70,7 +70,7 @@
 
 ### 7. workflow-viz 两项交互/算法设计
 
-状态：已解决（两项均已实施）——穿卡避让在前批落地（`avoidObstructedChannelMid` 通道竖线整条平移至最近零穿卡走廊 + 车道铺开超容量的降级并线档 + `sameRowBypass` 同行直线边纵向绕行，实装 `workflow-viz/dag/layout.ts`，防回归测试 5+3 条白盒用例）；fit 不追打策略与「回到全景」入口随本条目收尾批落地（`viewMode: 'fit' | 'free'` 二态状态机，七条用户接管判定 + 程序化写视口结构性排除 + ResizeObserver 持续观察 fit 态追 fit、free 态不动 + 切 run 重置回 fit；free 态右下角「回到全景」按钮，与缩放提示角标两态互斥占位）。本条目终态。
+状态：已解决（两项均已实施）——穿卡避让在前批落地后已随 [ADR-0213](../adr/decisions.md) D-1 布局重设计整体退役（`avoidObstructedChannelMid` 通道平移 / 车道铺开降级并线 / `sameRowBypass` 同行绕行三个避让补丁删除，替代 = D-P 端点模型 + C3 走廊车道 + C2 汇流总线，几何不变量由仓内检测器 `__tests__/dag-geometry.ts` 断言）；fit 不追打策略与「回到全景」入口随本条目收尾批落地（`viewMode: 'fit' | 'free'` 二态状态机，七条用户接管判定 + 程序化写视口结构性排除 + ResizeObserver 持续观察 fit 态追 fit、free 态不动 + 切 run 重置回 fit；free 态右下角「回到全景」按钮，与缩放提示角标两态互斥占位）——fit/free 部分不受 D-1 重设计影响，现行有效。本条目终态。
 
 来源：workflow-viz-dag-minor-residuals.md（另 2 条小项已入 just-do-it 条目 59/60）。
 
