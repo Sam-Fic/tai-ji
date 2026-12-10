@@ -458,13 +458,21 @@ GitHub issue #24（Windows 10 窗口外壳四问题）复核结论：用户抱�
 
 **决策**：远程访问（手机浏览器经局域网直连 runtime，词条见 [CONTEXT.md](../CONTEXT.md)）三个通道裁决：
 
-1. **remote token 凭据通道 = `<dataDir>/remote-access.json`（0600）跨进程文件**：main 是唯一写者（`apps/electron/main/remote-access/store.ts`，原子写 = 同目录 tmp + fsync + renameSync，防读侧撕裂），runtime **每次 WS auth 握手时读文件取当前值**（`packages/runtime/src/infra/remote-access.ts` 的 `readRemoteAccessToken`，由组合根以 `remoteTokenProvider` 注入，关态不装配零 IO）——token 轮换 = main 重写文件即生效，不重启 runtime、不中断在途 turn；文件缺失/损坏 → remote 凭据成员为空、退化为仅 spawn token 可认证（fail-closed）+ 频控日志（同因首次响亮含恢复指引，读取成功即重置）。
-2. **开启信号 = argv flag `--remote-access`（配套 `--mobile-dist=<path>`），新增 env 键 = 0**：listen host（`127.0.0.1` / `0.0.0.0`）是启动期一次性决策，supervisor 按 `remote-access.json` 的 enabled 在 spawn 时现读拼参（非快照）；argv 不经环境变量继承链——scripts 直跑、验证脚本、vitest e2e 池等非 supervisor 启动路径不传 flag 即天然关态，构造性免疫、无需任何剥除机制。
+1. **remote token 凭据通道 = `<dataDir>/remote-access.json`（0600）跨进程文件**：main 是唯一写者（`apps/electron/main/remote-access/store.ts`，原子写 = 同目录 tmp + fsync + renameSync，防读侧撕裂），runtime **每次 WS auth 握手时读文件取当前值**（`packages/runtime/src/infra/remote-access.ts` 的 `readRemoteAccessToken`，由组合根以 `remoteTokenProvider` 注入，关态不装配零 IO）（已被下方 2026-12-10 增补取代）——token 轮换 = main 重写文件即生效，不重启 runtime、不中断在途 turn；文件缺失/损坏 → remote 凭据成员为空、退化为仅 spawn token 可认证（fail-closed）+ 频控日志（同因首次响亮含恢复指引，读取成功即重置）。
+2. **开启信号 = argv flag `--remote-access`（配套 `--mobile-dist=<path>`〔已被下方 2026-12-10 增补取代：恒传〕），新增 env 键 = 0**：listen host（`127.0.0.1` / `0.0.0.0`）是启动期一次性决策（已被下方 2026-12-10 增补取代：换绑走 `runtime.remoteAccess` 帧），supervisor 按 `remote-access.json` 的 enabled 在 spawn 时现读拼参（非快照）；argv 不经环境变量继承链——scripts 直跑、验证脚本、vitest e2e 池等非 supervisor 启动路径不传 flag 即天然关态，构造性免疫、无需任何剥除机制。
 3. **shape 判据单源 = shared**（`packages/shared/src/remote-access.ts` 的 `isRemoteAccessConfigShape` / `REMOTE_TOKEN_HEX64` / `REMOTE_ACCESS_FILENAME`）；main 写侧从严（hex + createdAt 全验）、runtime 读侧从宽（enabled=false 早退跳过 hex）的不对称是文档化刻意差异，不上收、不参数化。
 
-**依据**：① env 注入 remote token 不可行——env 在 spawn 时固化，「轮换即时生效」与「桌面无感（重启 runtime 会杀 pi 进程树、中断在途 turn）」不可兼得：轮换触发重启则杀在途 turn，不重启则 runtime 持有旧值永不刷新；文件热读使「轮换 = 写文件」由构造成立。② env 开启信号不可行——关态剥除只挂 supervisor spawn 一路，仓内存在多条直跑 runtime 的启动路径（`validate-runtime-bundle.sh`、verify-ws-auth 等验证脚本、e2e 池），任何一条漏剥即 fail-open（LAN 监听面）；argv 判据让该整族路径不传 flag 即关态，无需逐路径设防。③ main/runtime 共享 dataDir 是既有架构约定（`resolveRuntimeToken` 读 `<dataDir>/runtime-token` 同通道先例）；auth 是低频事件（每连接一次），每握手读 4KB 文件成本可忽略。④ 轮换不踢存量已认证连接（auth 只门禁握手是现状语义）——「怀疑泄漏」的完整处置 = 面板轮换（断新接入）+ 关开开关（重启 runtime 踢全部存量连接），登记于 CONTEXT.md「remote token」词条。
+**2026-12-10 desktop-remote-connect M2 增补**（推翻本条三处旧表述，其余裁决不变）：
 
-**登记**：契约 SSOT = `packages/shared/src/remote-access.ts`；配置侧 = `apps/electron/main/remote-access/`（写侧）与 `packages/runtime/src/transport/connection-manager.ts`（读侧鉴权消费）；无新约束族、无新增机器检查——fail-closed 语义由 connection-manager 单测锁定（E5 dist 探测 / E10 损坏重建处置单测在位）。设计过程产物 remote-use-mobile（已随 .tmp 清理，不入库、git 不可追溯），本条为通道裁决的权威登记处。
+① **凭据装配：关态不装配零 IO → `remoteTokenProvider` 双态恒装配**。开态、关态都装配，每次 WS auth 握手热读 `remote-access.json`；关态由文件 `enabled=false` 返回 null 承载 fail-closed，不再依赖「启动时关态就不装配」。理由 = 开关免重启后，关态启动的 runtime 被 UI 开启时必须立即接住 remote token 握手，等下次 spawn 补装即开关失效。
+② **监听面：argv 启动期一次性决定 → `runtime.remoteAccess` 帧热换绑，`--mobile-dist` 恒传**。`--remote-access` 只决定 spawn 时的初始绑定面；运行中开关由 main 落盘后经回环控制连接发换绑帧（类型常量 `REMOTE_REMOTE_ACCESS_FRAME_TYPE`），runtime 在进程内 close→listen 换绑（已升级 WS 连接全部存活），ack（`runtime.remoteAccess.ack`：ok/bound/detail）为结果权威，不重启 runtime。`--mobile-dist` 开态关态都传，移动壳静态 handler 装配条件改为「dist 在场即建」——开关态与 handler 装配解耦，关态启动的 runtime 开启后手机端立即可用。
+③ **关态踢连接：重启 runtime 踢全部存量连接 → 只踢非回环已认证连接**。关态对非回环已认证连接 `close(1008)`，回环连接保留（桌面 renderer 不受开关切换影响）；关开开关不再重启 runtime，回环侧无 LAN 暴露面故无需踢。
+
+换绑失败按事实分派（同批裁决）：ack 的 `detail` 含 in-flight（server 未受理、监听态未变）或 reverted-to（server 已回滚原绑定面）→ 恢复点击前开关值（该值即实际态）；其余（回滚也失败的 fatal / 帧不可达）→ 回查 `/health` 绑定面（开态才自报 `app:'taiji'`，`apps/electron/main/remote-link/server-binding.ts`）后按事实落盘；回查不可知（null）→ 按最严态（关）落盘并显式标注「不可知」，不把「不知道」写成确定值（[ADR-0122](decisions.md) ⑨）。
+
+**依据**：① env 注入 remote token 不可行——env 在 spawn 时固化，「轮换即时生效」与「桌面无感（重启 runtime 会杀 pi 进程树、中断在途 turn）」不可兼得：轮换触发重启则杀在途 turn，不重启则 runtime 持有旧值永不刷新；文件热读使「轮换 = 写文件」由构造成立。② env 开启信号不可行——关态剥除只挂 supervisor spawn 一路，仓内存在多条直跑 runtime 的启动路径（`validate-runtime-bundle.sh`、verify-ws-auth 等验证脚本、e2e 池），任何一条漏剥即 fail-open（LAN 监听面）；argv 判据让该整族路径不传 flag 即关态，无需逐路径设防。③ main/runtime 共享 dataDir 是既有架构约定（`resolveRuntimeToken` 读 `<dataDir>/runtime-token` 同通道先例）；auth 是低频事件（每连接一次），每握手读 4KB 文件成本可忽略。④ 轮换不踢存量已认证连接（auth 只门禁握手是现状语义）——「怀疑泄漏」的完整处置 = 面板轮换（断新接入）+ 关开开关（重启 runtime 踢全部存量连接）（已被下方 2026-12-10 增补取代），登记于 CONTEXT.md「remote token」词条。
+
+**登记**：契约 SSOT = `packages/shared/src/remote-access.ts`，M2 起扩为 `packages/shared/src/remote-link.ts`（换绑帧类型 / ack 形状 / detail 机器标记 / 连接串与局域网扫描契约）；配置侧 = `apps/electron/main/remote-access/`（写侧）与 `packages/runtime/src/transport/connection-manager.ts`（读侧鉴权消费 + 换绑受理）；无新约束族、无新增机器检查——fail-closed 语义由 connection-manager 单测锁定（E5 dist 探测 / E10 损坏重建处置单测在位）。设计过程产物 remote-use-mobile（已随 .tmp 清理，不入库、git 不可追溯），本条为通道裁决的权威登记处。
 
 ## 已否谱系（决策已过时/被推翻，一行注记防重新发现旧坑）
 
