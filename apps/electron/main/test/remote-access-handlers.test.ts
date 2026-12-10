@@ -12,7 +12,7 @@
  *     携 in-flight / reverted-to 标记 → 文件恢复点击前开关值（token 不动）+ 上抛原始
  *     detail；无标记 fatal 与帧不可达（transport throw）→ 回查 /health 绑定面再落盘
  *     （自报开态写开 / 仅 status 写关 / 不可读写最严态并标注不可知）+ 上抛原始 detail
- *   - ack 超时且 /health 自报开态 → 文件跟 server 事实写开启（C2-F2：未知不写成确定值）
+ *   - ack 超时且 /health 自报开态 → 文件跟 server 事实写开启（C2-F2：未知先回查事实再落盘）
  *   - 文件值与点击值相同但 /health 与文件不一致 → 发帧对齐；一致 → 不发帧（DR-9）
  *   - 同向点击但 /health 不可读（null）→ 显式抛「监听态不可知」，不发帧（NF-02）
  *   - 不可知态（/health null）→ 仍按最严态落盘，但错误文案不把超时说成「不可达」（NF-02）
@@ -467,7 +467,7 @@ describe('remote-access 连接信息 IPC', () => {
       expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
     })
 
-    it('点「关」但 ack 超时且 /health 自报开态 → 文件按事实回写开启（未知不写成关）', async () => {
+    it('点「关」但 ack 超时且 /health 自报开态 → 文件按事实回写开启（未知先回查事实，不直接写关）', async () => {
       // 与上一条的区别：请求值 = 关（先把文件写成 false），而 server 实际已换绑到 LAN。
       // 这一支才能钉住「纠偏写」本身——只断言「文件为 true」时，若请求值本来就是 true，
       // 首次写入就能让断言变绿，删掉纠偏写也照样通过。

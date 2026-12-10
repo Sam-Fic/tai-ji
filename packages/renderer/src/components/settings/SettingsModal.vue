@@ -251,7 +251,7 @@ import AppearancePage from './appearance/AppearancePage.vue'
 import NetworkPage from './network/NetworkPage.vue'
 
 /**
- * nav 分组数据源（容器扩展点统一 §6.1/U8）：容器位注册表派生（内置 18 项为注册表初始项，
+ * nav 分组数据源（容器扩展点统一 §6.1/U8）：容器位注册表派生（内置 19 项为注册表初始项，
  * lib/content-slots.ts 登记；插件声明的 settings.section 项按 group 字段归组、无组归
  * 「其他」），此处只做展示塑形（分组头文案 / 分区键 / label / icon 组件解析）。
  * [HISTORICAL] 曾为 navGroups as const 静态三分组 17 项（demo NAV_GROUPS 形态），分区

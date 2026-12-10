@@ -43,8 +43,8 @@ export function buildRemoteAccessListenOptions(remoteAccess: boolean, mobileDist
 }
 
 /**
- * desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口归 M2，M1 兜底 =
- * 启动时 stdout 输出可直连的连接串——headless / SSH 无图形界面时用户从终端复制即连。
+ * desktop-remote-connect A22（裁决 2026-12-02）：服务端「复制连接串」入口已在设置页落地（M2），
+ * stdout 输出保留为 headless / SSH 无图形界面兜底——用户从终端复制即连。
  * token 读取失败时 readRemoteAccessToken 自身已响亮告警（fail-closed），此处无提示可打；
  * 每网卡 IPv4 一条，无常规网卡回退 hostname 一条（formatConnectionHints 契约）。
  */

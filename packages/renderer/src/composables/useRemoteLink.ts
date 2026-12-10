@@ -1,8 +1,8 @@
 /**
  * useRemoteLink —— 远程互连（rl:* 族）renderer 消费面（desktop-remote-connect M1）。
  *
- * 职责：状态订阅装配（store.ensureSubscribed）+ rl 连接 / 断开 / 远端重启 / 主机 CRUD
- * 的调用封装。单例状态本体在 remote-link store（pinia），本 composable 是动作编排薄层；
+ * 职责：状态订阅装配（store.ensureSubscribed）+ rl 连接 / 断开 / 远端重启 / 主机 CRUD /
+ * 局域网扫描（discover）的调用封装。单例状态本体在 remote-link store（pinia），本 composable 是动作编排薄层；
  * 组件按需取用，不要直调 lib/ipc 的 rl* 函数（订阅装配与调用点收敛一条线）。
  *
  * 连接错误回执的语义：rlConnect 返回 { ok:false, failure } 是连接期的分类失败（超时 /

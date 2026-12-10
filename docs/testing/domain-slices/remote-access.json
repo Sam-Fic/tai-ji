@@ -1,6 +1,6 @@
 {
   "name": "remote-access",
-  "summary": "远程访问（runtime infra/remote-access token 读侧 + transport/connection-manager + electron main/remote-access 目录与四测试 + mobile 连接流 + shared remote-access 契约与 readiness 启动就绪契约（RemoteCapability/ReadinessSnapshot/sessionsRecoveryProgress，消费方为远程连接链路）+ shared remote-link 桌面互连契约（RuntimeHostInfo/RemoteLinkStatus/连接串 parse，M1）；renderer 远程访问页面 W2-B 冻结在 settings 域，mobile 其余装配测试归 host 池）",
+  "summary": "远程访问（runtime infra/remote-access token 读侧 + transport/connection-manager 换绑受理 + electron main/remote-access 目录与四测试 + gateway/bridge-handlers M2 开关失败回写分派 + remote-link 换绑帧链 loopback-control/server-binding 与局域网扫描 lan-discovery + mobile 连接流 + shared remote-access 契约与 readiness 启动就绪契约（RemoteCapability/ReadinessSnapshot/sessionsRecoveryProgress，消费方为远程连接链路）+ shared remote-link 桌面互连契约（RuntimeHostInfo/RemoteLinkStatus/连接串 parse，M1）；renderer 远程访问页面 W2-B 冻结在 settings 域，mobile 其余装配测试归 host 池）",
   "layers": [
     "runtime",
     "electron",
@@ -17,7 +17,10 @@
     ],
     "electron": [
       "apps/electron/main/remote-access/**",
-      "apps/electron/main/supervisor/process-control.ts"
+      "apps/electron/main/supervisor/process-control.ts",
+      "apps/electron/main/remote-link/**",
+      "apps/electron/main/gateway/remote-link-handlers.ts",
+      "apps/electron/main/gateway/bridge-handlers.ts"
     ],
     "mobile": [
       "packages/mobile-renderer/src/platform/connection-profile.ts"
@@ -30,9 +33,7 @@
     "renderer": [
       "packages/renderer/src/components/remote-link/**",
       "packages/renderer/src/stores/remote-link.ts",
-      "packages/renderer/src/composables/useRemoteLink.ts",
-      "apps/electron/main/remote-link/**",
-      "apps/electron/main/gateway/remote-link-handlers.ts"
+      "packages/renderer/src/composables/useRemoteLink.ts"
     ]
   },
   "tests": [

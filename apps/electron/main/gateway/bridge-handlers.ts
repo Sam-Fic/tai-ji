@@ -8,17 +8,19 @@
  * set-remote-access-enabled）是本文件的受控例外：写配置文件；开关联动（M2 A2 免重启）
  * 经回环控制连接向 runtime 发换绑帧等 ack（sendRuntimeRemoteAccessFrame），有输入校验
  *（isValidRemoteAccessEnabled）——写侧委托 remote-access store，帧链路委托
- * remote-link/loopback-control，本文件不持配置状态、零监听拓扑编排。ack 失败按四分派
- * 处置：in-flight/reverted-to 恢复点击前开关值；其余（未知/不可达）回查 /health 绑定面
- * 后再落盘（面板跟事实走，R3/R4/C2-F2）。
+ * remote-link/loopback-control，本文件不持配置状态、零监听拓扑编排。ack 结果按四支处置
+ *（(a) 成功落地；(b) in-flight / (c) reverted-to 恢复点击前开关值；(d) 其余未知/不可达
+ * 回查 /health 绑定面，仍不可知按最严态（关）落盘并显式标注不可知，面板跟事实走，
+ * R3/R4/C2-F2）。
  *
  * [HISTORICAL] 不变量：
  * - 桥接 handler 不做输入校验（只读/委托，无安全风险；remote-access 域除外，见上）
  * - createWindow 触发 broadcastWindowList（通知所有 renderer 窗口列表变化）
  * - windowManager.setOnWindowListChanged 注册 broadcastWindowList 回调
  *
- * 依赖方向：bridge-handlers → electron(ipcMain) + interfaces + remote-access(store/lan)
- * + remote-link(loopback-control / server-binding)
+ * 依赖方向：bridge-handlers → electron(ipcMain) + node:fs/os/path + interfaces
+ * + remote-access(store / lan-addresses / mobile-dist) + remote-link(loopback-control /
+ * server-binding)
  */
 import { ipcMain, BrowserWindow } from 'electron'
 import { statSync } from 'node:fs'
@@ -55,7 +57,8 @@ import { isValidRemoteAccessEnabled } from './input-validators.js'
  * 为什么不用整份快照写回：点击前快照里的 token 是点击瞬间读到的旧值，而 ack 等待窗内
  * 用户可能在设置页做了轮换——整份写回会把刚轮换的新 token 覆盖成旧值，让刚失效的凭据
  * 复活、安全操作被静默回滚。setRemoteAccessEnabled 读当前文件、只改 enabled，token 沿用
- * 既有值，回滚面被收窄到「本来就要恢复的那个字段」。
+ * 既有值（唯一例外：存量 token 不合 64-hex 判据时 store 顺带重新生成——回滚路径上等于
+ * 一次隐式轮换，见 store 的 token 合法性兜底），回滚面被收窄到「本来就要恢复的那个字段」。
  *
  * 回滚自身失败不吞原始错误（C5-4）：只追加响亮日志（含恢复动作），调用方照常上抛
  * 原始 failureDetail——回滚是附带修复，不是错误路径的替代品。
@@ -123,14 +126,16 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
   // 开关切换（desktop-remote-connect M2 A2 免重启）：先落盘（开关权威态 = remote-access.json）；
   // 开关状态实际变化且 runtime 在跑（目标快照在场）时经回环控制连接发换绑帧等 ack——
   // 监听地址切换在 runtime 进程内完成（close→listen，存量连接存活），本层零重启编排。
-  // 失败回写四分（DR-1/DR-2，与 runtime 侧串行化/回滚机制联动）：
+  // 失败回写分派（DR-1/DR-2，与 runtime 侧串行化/回滚机制联动；四支 = (a) 成功 + 三类
+  // 失败回写）：
   //   (a) ack ok → 保持返回（换绑已落地）；
   //   (b) ok:false 且 detail 含 in-flight 标记 → server 未受理本帧（监听态未变），文件恢复
   //       点击前值，上抛「操作冲突请重试」——不写关态（那会把先到帧的终态覆盖成漂移）；
   //   (c) ok:false 且 detail 含 reverted-to 标记 → server 已回滚到原绑定面，点击前文件值
   //       即实际态，恢复它并上抛原始 detail；
   //   (d) 其余失败（回滚也失败的 fatal / 帧不可达 R3）→ 结果未知或 server 已不可用，
-  //       先回查 /health 的绑定面再落盘（C2-F2）：未知不写成确定值，见该分支注释；
+  //       先回查 /health 的绑定面再落盘（C2-F2）：能确证就按事实写，仍不可知按最严态
+  //       （关）落盘并显式标注不可知，见该分支注释；
   //       回滚写内层保护（C5-4 可归因）。
   ipcMain.handle(SET_REMOTE_ACCESS_ENABLED, async (_event, enabled: unknown) => {
     if (!isValidRemoteAccessEnabled(enabled)) {
@@ -182,13 +187,17 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
           throw new Error(failureDetail)
         }
         // (d) fatal / 帧不可达：ack 缺席不等于换绑失败——server 可能已经完成换绑、ack
-        // 在回程丢失。把「未知」写成确定的关态就是造假事实（ADR-0122 ⑨），并制造
-        // 「文件=关、server 实际 LAN 开」的漂移（正是本设计非功能表要防的形态）。
-        // 所以不猜：/health 在开态才自报 app:'taiji'，直接读 server 的真实绑定面。
+        // 在回程丢失，结果未知。未知不直接写关（那会在 server 实际已开时制造「文件=关、
+        // server 实际 LAN 开」的漂移，正是本设计非功能表要防的形态）：先回查 /health，
+        // 开态才自报 app:'taiji'，能确证开启/关态就按事实落盘；仍不可知按最严态（关）
+        // 落盘并在错误消息显式标注不可知（ADR-0122 ⑨「未知显式标注」）。
         const lanBound = await readServerLanBound(snapshot.port)
         // 回滚写包内层 try-catch（C5-4）：回滚自身失败不吞原始错误，只追加响亮日志。
         let configWriteFailed = false
         try {
+          // lanBound === null（/health 也不可读）时写入 false = 最严态落盘（刻意语义）：
+          // 文件形态无未知位，「不可知」与「确认关」的事后区分只经错误消息的显式标注
+          // （下方 lanBound === null 分支），与 ADR-0122「未知显式标注」一致。
           setRemoteAccessEnabled(lanBound === true)
         } catch (rollbackError) {
           configWriteFailed = true

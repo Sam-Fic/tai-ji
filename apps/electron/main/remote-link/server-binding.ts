@@ -3,16 +3,19 @@
  * server 自报的实际绑定事实。
  *
  * 为什么需要它：换绑帧的 ack 超时不等于失败——server 可能已经完成换绑、ack 在回程
- * 丢失/对端在应答前断连。把「不知道」写成确定的关态就是造假事实（ADR-0122 ⑨ UI/配置
- * 跟事实走），并制造「文件=关、server 实际 LAN 开」的漂移。所以未知态不猜，回查事实。
+ * 丢失/对端在应答前断连。未知态不直接按关态落盘（那会在 server 实际已开时制造
+ * 「文件=关、server 实际 LAN 开」的漂移），先回查事实；回查仍不可知才按最严态
+ *（关）落盘并在错误消息显式标注不可知（ADR-0122 ⑨）。
  *
  * 事实源（runtime 侧 connection-manager 的 buildHealthPayload）：/health 在同一端口、
  * 不要求 token；**开态（监听 0.0.0.0）才**额外自报 {app:'taiji', hostname, appVersion,
- * protocolVersion}，关态（127.0.0.1 或未 listen）恰 {status, uptime}。即 `app === 'taiji'`
+ * protocolVersion, platform, osVersion}（共八字段），关态（127.0.0.1 或未 listen）恰
+ * {status, uptime}。即 `app === 'taiji'`
  * 是「server 当前处于 LAN 开态」的确定事实，不是启发式。
  *
- * 超时语义：3000ms 是远程网络调用超时（ADR-0190 白名单①），只界定这次回环 HTTP 读取
- * 的等待窗，不参与任何判死/判活决策——超时的结论是「不可知（null）」，不是「关」。
+ * 超时语义：3000ms 只是这次回环 HTTP 读取的等待窗上界——事件驱动等待（响应 / error
+ * 事件驱动，超界只把本次读取判为「不可知」交调用方分派），非时间判死，不在 ADR-0190
+ * 禁区；不参与任何判死/判活决策——超时的结论是「不可知（null）」，不是「关」。
  *
  * 依赖方向：本模块只依赖 node:http + @taiji/shared（契约常量：/health 载荷上界与开态
  * app 标识，与 runtime 生产侧同源；无 electron）——gateway 消费，不回指 gateway；与
@@ -21,7 +24,7 @@
 import { request, type ClientRequest } from 'node:http'
 import { HEALTH_BODY_MAX_BYTES, HEALTH_LAN_BOUND_APP_ID } from '@taiji/shared'
 
-/** /health 读取窗（远程网络调用超时，ADR-0190 白名单①；回环 GET 的毫秒级响应远低于此上界）。 */
+/** /health 读取窗（单次回环 GET 的等待上界，事件驱动等待非时间判死；回环 GET 的毫秒级响应远低于此上界）。 */
 const HEALTH_PROBE_TIMEOUT_MS = 3_000
 
 /** /health 正常应答状态码。 */
@@ -32,8 +35,9 @@ const HTTP_OK = 200
  *
  * @param port runtime 监听端口（supervisor 目标快照的 port，非 remote 代理端口）
  * @returns true = 已绑定 LAN；false = 明确处于关态；null = 不可知（连接失败 / 超时 /
- *          非 200 / 非法 JSON / 载荷形态不认识）——调用方须把 null 当「未知」处置，
- *          不得当作关态证据
+ *          非 200 / 非法 JSON / 载荷形态不认识）——调用方不得把 null 冒充确定事实：
+ *          失败回写路径按最严态（关）落盘并在错误消息显式标注「不可知」（ADR-0122 ⑨），
+ *          同向对齐路径（DR-9）显式失败不落盘不发展，让用户重试
  */
 export function readServerLanBound(port: number): Promise<boolean | null> {
   return new Promise<boolean | null>((resolve) => {

@@ -2080,7 +2080,8 @@ export type ServerMessageType =
   // runtime.remoteAccess.ack：runtime.remoteAccess RPC 的换绑结果回执（desktop-remote-connect
   // M2，connection-manager 传输层生产）。ok=true 时 bound = 换绑后的实际绑定面；ok=false 时
   // bound = 失败当时的实际绑定面（in-flight/回滚后为原绑定面，非法载荷为当前实际面）；
-  // detail 携人类可读原因（main 侧凭它的机器标记分派回写开关文件并上抛，面板跟事实走）。
+  // detail 携人类可读原因（main 侧凭它的机器标记分派回写：含 in-flight / reverted-to
+  // 标记恢复点击前开关值，无标记回查 /health 后按事实或最严态落盘并上抛，面板跟事实走）。
   | 'runtime.remoteAccess.ack'
   | 'pong' | 'error'
   // extension.dialog：对话框族帧（pi1-disposition-chat-flow D6——按 kind 分发的 WS 消息族之一；

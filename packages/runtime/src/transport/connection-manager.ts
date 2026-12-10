@@ -23,14 +23,17 @@
  *   runtime.remoteAccess 帧在路由分发之前拦截（与 runtime.restart 同位）：关态先对已认证
  *   非回环连接 close(1008)，再 close 当前监听 socket → 重 listen（'0.0.0.0' / '127.0.0.1'）
  *   ——已升级 WS 连接全部存活（探针/单测锚定）；结果以 ack 回执（ok/bound/detail），换绑
- *   失败不猜不补（main 侧凭 ack 回写开关文件，ADR-0122）。换绑经模块级在途标志串行化
+ *   失败不猜不补（main 侧凭 ack 的 detail 机器标记分派回写：in-flight/reverted-to 恢复
+ *   点击前值，其余回查 /health 后按事实或最严态落盘，ADR-0122）。换绑经模块级在途标志串行化
  *   （C1-F1/C3-F1：close→listen 非原子，双帧交错会拆掉对方刚 bind 的 handle），在途期间
  *   后续帧直接拒（ack ok:false detail=rebind in-flight），终态 = 先到帧的语义；listen
  *   失败立即回绑原绑定面（C1-F3/C3-F2/C6-1：失败不留无监听残态）。鉴权、hostInfo、心跳零改动。
  * - WS 心跳保活（desktop-remote-connect M1）：server 侧协议层 ping（ws 库原生），固定
  *   间隔、连续 2 次无 pong 断开——僵尸连接终结通道（ADR-0190 白名单①：远程网络 ws 超时）。
- * - HTTP /health 端点（与 WS 同端口，简单存活探针；不要求 token——supervisor 探活用，
- *   关态只有 status/uptime，开态额外自报 app/hostname/platform/osVersion/appVersion/
+ * - HTTP /health 端点（与 WS 同端口，简单存活探针；不要求 token——CI 冒烟消费（build.yml
+ *   curl 断言 ok）与局域网扫描绑定面反查用；supervisor 不读 /health——就绪信号走子进程
+ *   IPC runtime-ready，启动成败由 exit 事件上报，关态只有 status/uptime，开态额外自报
+ *   app/hostname/platform/osVersion/appVersion/
  *   protocolVersion，无敏感数据）。
  * - 移动壳静态托管分派（remote-access D3/E5，S3 拆分后）：静态实现与开态判定均在
  *   infra/mobile-static.ts + 组合根，本类只持一个可空 handler 引用——注入时非 /health 请求
@@ -522,7 +525,8 @@ export class ConnectionManager {
 
   /**
    * /health 载荷（desktop-remote-connect M2 局域网扫描 B 期）：关态恰 {status, uptime}
-   *（supervisor 探活等既有消费方只读 status，形状逐字节不变）；开态（监听绑定面 = LAN）
+   *（CI 冒烟消费方只读 status，形状逐字节不变；supervisor 不读 /health——就绪信号走
+   * 子进程 IPC runtime-ready）；开态（监听绑定面 = LAN）
    * 额外自报 {app, hostname, platform, osVersion, appVersion, protocolVersion} —— 局域网
    * 扫描探针识别 taiji 主机与版本协商的数据源。字段与 buildHostInfo 同源（组合根注入，
    * 无秘密：token / runtimeId 不进 /health——该端点不要求鉴权，任何内网主机可读）。
@@ -675,7 +679,8 @@ export class ConnectionManager {
       return
     }
     // wire 载荷不可信（JSON.parse 只判形不判型）：enabled 非 boolean 不换绑，ack ok:false
-    // 携 detail（fail-visible，main 侧回写开关文件）——监听态不变，bound 报当前实际面
+    // 携 detail（fail-visible，无机器标记 → main 侧按 (d) 回查 /health 后回写开关文件）
+    // ——监听态不变，bound 报当前实际面
     // （不写死 'loopback'：LAN 起始的 runtime 收到非法载荷时如实报 lan）。
     const enabled = (msg.payload as { enabled?: unknown } | undefined)?.enabled
     if (typeof enabled !== 'boolean') {

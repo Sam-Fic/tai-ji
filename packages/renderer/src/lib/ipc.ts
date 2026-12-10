@@ -422,7 +422,7 @@ export async function chooseDirectory(): Promise<string | null> {
 // 返回形态，类型声明三端共同 import。开关 IPC 返回同形（M2 E27：restarted 信封已删，
 // 换绑成败以 ack 为准，失败时 main 按四分派处置（恢复点击前值或回查 /health 落盘）后 reject）。
 
-/** web/mock 降级空态：关态 + 空 token + 无候选地址（面板渲染关态说明，不产死链接） */
+/** web/mock 降级空态：关态 + 空 token + 无候选地址（面板按关态渲染，无说明行，不产死链接） */
 const REMOTE_ACCESS_FALLBACK: RemoteAccessInfo = {
   enabled: false, token: '', createdAt: '', urls: [], mobileDistReady: false,
 }

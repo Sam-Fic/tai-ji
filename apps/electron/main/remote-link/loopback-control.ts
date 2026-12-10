@@ -9,11 +9,12 @@
  * id 关联回执、版本协商）与远端互连链路同源，不另造第二套帧解析。
  *
  * 一次性语义：握手 → 发帧 → 等 ack（按 id 过滤，auth 后 initial state 广播先行属
- * 常态，跳过非目标帧）→ 即关。不持重连、不持状态——开关处理器的失败语义（失败四分派
- * 处置 + 上抛）在调用方（bridge-handlers），本模块只把 wire 结果或失败原因带回去。
+ * 常态，跳过非目标帧）→ 即关。不持重连、不持状态——开关处理器的失败回写分派
+ *（(b)/(c)/(d) 处置 + 上抛）在调用方（bridge-handlers），本模块只把 wire 结果或失败原因带回去。
  *
- * 超时语义：connect / auth / ack 三个等待窗均为远程网络调用超时（ADR-0190 白名单①，
- * 回环 ws 是同一族网络等待），时长与 controller 既有常数同档。
+ * 超时语义：connect / auth / ack 三个等待窗是单次网络操作的等待上界——事件驱动等待
+ *（握手 / 帧事件驱动，超界只把本次操作判失败并上抛给调用方分派），非时间判死，
+ * 不在 ADR-0190 禁区；时长与 controller 既有常数同档。
  *
  * 依赖方向：本模块 → handshake.ts + frames.ts + @taiji/shared。gateway 消费，
  * 不回指 gateway（remote-link 家族单向依赖边界不变）。
@@ -23,10 +24,10 @@ import { REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, REMOTE_REMOTE_ACCESS_FRAME_TYPE } 
 import { awaitFirstFrame, InFlightHandshake, parseFrame, rawDataToText, RemoteLinkError, terminateQuietly } from './frames.js'
 import { handshakeOnce, type HandshakeDeps } from './handshake.js'
 
-/** connect / auth 握手等待窗（与 controller 同档；远程网络调用超时白名单①）。 */
+/** connect / auth 握手等待窗（与 controller 同档；单次网络等待上界，事件驱动等待非时间判死）。 */
 const CONNECT_TIMEOUT_MS = 10_000
 const AUTH_TIMEOUT_MS = 10_000
-/** ack 等待窗（与 controller RESTART_ACK_TIMEOUT_MS 同档；换绑在 server 侧是毫秒级 close→listen）。 */
+/** ack 等待窗（与 controller RESTART_ACK_TIMEOUT_MS 同档；单次网络等待上界，事件驱动等待非时间判死；换绑在 server 侧是毫秒级 close→listen）。 */
 const ACK_TIMEOUT_MS = 10_000
 
 /** runtime.remoteAccess.ack 载荷（shared ServerMessageMap 契约，本地形状锚）。 */
@@ -44,7 +45,8 @@ export interface RemoteAccessRebindAck { // oe-exempt:20261210:framework:wire ac
  * @param enabled 开关目标态（true 重绑 0.0.0.0 / false 重绑 127.0.0.1 并踢非回环）
  * @returns ack 载荷原样（ok:false 时 detail 携 server 侧失败原因）
  * @throws 传输链路任一环失败（连接 / auth / 发送 / ack 超时 / 对端先断）——调用方凭
- *         异常消息上抛并回写开关文件；ok 判定不猜不补（ack 是唯一成败信号，ADR-0122）
+ *         异常消息上抛并按四分派回写（(b)/(c) 恢复点击前值，(d) 回查 /health 后按
+ *         事实或最严态落盘）；ok 判定不猜不补（ack 是唯一成败信号，ADR-0122）
  */
 export async function sendRuntimeRemoteAccessFrame(port: number, token: string, enabled: boolean): Promise<RemoteAccessRebindAck> {
   // announce=false：本连接无相位推进消费方（回环控制通道不进 UI 相位机），握手三步

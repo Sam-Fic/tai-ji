@@ -88,7 +88,7 @@
 | `packages/runtime/src/transport/connection-manager.ts` | 新增 `handleRuntimeRemoteAccess`（与 `handleRuntimeRestart` 同位、同为已认证连接才受理）：`server.close()` → `listen(port, enabled ? '0.0.0.0' : '127.0.0.1')` → 回 ack。关闭时先对 `clients` 中非回环连接 `close(1008)`（今天的重启隐式做了这件事，免重启后显式做）。鉴权、hostInfo、心跳零改动 |
 | `packages/runtime/src/infra/remote-access-wiring.ts` | 手机壳静态 handler 的装配从「开态才有」改为「`--mobile-dist` 在场即建」，关态只是不绑 0.0.0.0 |
 | `apps/electron/main/supervisor/process-control.ts` | `buildRemoteAccessSpawnArgs` 始终传 `--mobile-dist`；`--remote-access` 仍按开关传（决定启动期绑定地址） |
-| `apps/electron/main/gateway/bridge-handlers.ts` | 开关处理器：写文件 → 经回环 WS 用 spawn token 发 `runtime.remoteAccess` → 等 ack；删 `restartForConfigChange` 调用。ack `ok:false` 时把文件回写为关态并抛错（面板跟事实走）。runtime 未运行时只写文件（不变） |
+| `apps/electron/main/gateway/bridge-handlers.ts` | 开关处理器：写文件 → 经回环 WS 用 spawn token 发 `runtime.remoteAccess` → 等 ack；删 `restartForConfigChange` 调用。ack `ok:false` 按失败回写分派处置：`in-flight` / `reverted-to:` 恢复点击前开关值并抛错；其余（fatal / 帧不可达）回查 `/health` 绑定面——开态写开、关态写关，仍不可知按最严态（关）落盘并在错误消息显式标注（面板跟事实走）。runtime 未运行时只写文件（不变） |
 | `apps/electron/main/remote-link/` 或 `gateway/` | 回环控制连接：复用 `handshake.ts` / `frames.ts` 的 WS 客户端与 auth 握手，一次性连接发帧等 ack 即关 |
 | `packages/runtime/src/transport/__tests__/connection-manager-remote-link.test.ts` | 新增：换绑后老连接存活、新连接进入、关闭时非回环被踢、未认证帧丢弃 |
 
@@ -124,5 +124,5 @@ ADR-0190 / ADR-0122 合规：无定时器；换绑结果以 ack 为准，不做�
 ## 6. 验收要点
 
 - A1：导航「连接」分组只剩「远程连接」；关态卡 1 一行；开态地址下拉切换时连接串与手机链接同步变化；「复制连接串」粘贴到另一台机器的对话框能直接连；locale 双侧 key 对齐。
-- A2：开 / 关远程访问，本机会话列表无「重连中」闪烁、在途 turn 不中断；关后 LAN 客户端被踢、手机重连被拒；ack 失败时面板显示关态并有错误提示；单测覆盖换绑三态。
+- A2：开 / 关远程访问，本机会话列表无「重连中」闪烁、在途 turn 不中断；关后 LAN 客户端被踢、手机重连被拒；ack 失败按失败回写分派处置（冲突/回滚恢复点击前值，其余回查 `/health` 后跟事实落盘、不可知按最严态并显式标注）并有错误提示；单测覆盖换绑三态。
 - B：扫描能列出同网段开着远程访问的 taiji（含本机标记与需升级标记）；未开启远程访问的机器不出现；扫描结束无残留定时器。

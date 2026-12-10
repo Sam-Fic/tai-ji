@@ -1,11 +1,12 @@
 /**
  * main 侧 JSON 落盘原子写单一助手（MF-1-9 收敛点）。
  *
- * 此前 main 进程三套写纪律并存：remote-access 手写 tmp+fsync+rename+0600、
- * window-state 持有 runtime fs-utils atomicWrite 的手抄副本、update 三文件
- * （update-settings / pending-update / preloaded-update）裸 writeFileSync——崩溃
- * 窗口半写会把用户偏好静默重置。本模块是这四处写方的唯一实现（[替换不叠层]，
- * 各调用方不再保留本地副本）。
+ * [HISTORICAL] 收敛前的背景：main 进程曾三套写纪律并存——remote-access 手写
+ * tmp+fsync+rename+0600、window-state 持有 runtime fs-utils atomicWrite 的手抄副本、
+ * update 三文件（update-settings / pending-update / preloaded-update）裸 writeFileSync，
+ * 崩溃窗口半写会把用户偏好静默重置。本模块是配置面 JSON 原子写的收敛助手（多处
+ * 写方共用同一实现）；update/ 家族与个别工具仍存在本地原子写副本（writeResultFileAtomic、
+ * pi-guidance 的 tmp+rename 等），未强制收编。
  *
  * 纪律（取三套中的最强段）：
  * - 原子性：先写同目录 tmp 再 rename——rename 在 POSIX/NTFS 上都是原子替换，
@@ -22,9 +23,9 @@
  *   rename 可能先于数据刷写落定，留下内容为空的「完整」新文件；rename 前对
  *   tmp 的 fd 做 fsyncSync 强制刷盘，失败（掉电前兆）即中止写入不 rename。
  *   fsync 段以只读 fd 打开（fsync 不要求写权限）。
- * - mode 档（opts.mode，缺省 0o666 同 writeFileSync 缺省）：writeFileSync 的 mode
- *   只在创建文件时生效且受 umask 影响，rename 后再 chmodSync 兜底归位（承载
- *   凭据类文件传 0o600，禁 group/other 读取）。
+ * - mode 档（opts.mode，缺省 0o666）：writeFileSync 的 mode 受 umask 影响且只作用于
+ *   tmp 创建，rename 后 chmodSync 按传入值精确归位（chmod 不受 umask 约束）——最终
+ *   文件权限恒等于传入 mode；凭据类调用方传 0o600，禁 group/other 读取。
  *
  * 序列化形态：JSON.stringify(data, null, 2) + 尾换行（人类可读落盘，与 dataDir
  * 内其他 JSON 配置一致；读取方全部 JSON.parse，对空白宽容）。
@@ -39,7 +40,7 @@ import path from 'node:path'
 /** JSON 缩进空格数（人类可读落盘） */
 const JSON_INDENT_SPACES = 2
 
-/** tmp / 目标文件缺省创建 mode（与 writeFileSync 缺省一致，实际生效受 umask 影响） */
+/** tmp / 目标文件缺省创建 mode（rename 后 chmodSync 按此值精确归位——chmod 不受 umask 约束，非凭据 JSON 落盘即全局可读；凭据类调用方显式传 0o600）。 */
 const DEFAULT_FILE_MODE = 0o666
 
 /** 进程内 tmp 序号：与 pid 组合保证同进程多次写、跨进程并发写的 tmp 名互不碰撞 */
@@ -55,14 +56,16 @@ const ATOMIC_WRITE_TMP_NAME = /\.[0-9]+-[0-9]+\.tmp$/
 
 /**
  * 原子写 JSON 文件：自动建父目录 → 写同目录 tmp（pid+序号后缀，`.tmp` 结尾）→
- * （可选）fsync → rename → （可选）chmod 归位；任一环节失败清 tmp 后原样上抛，
- * 目标文件保持旧内容。
+ * （可选）fsync → rename → chmod 归位。失败语义：rename 成功前的任一环节失败清
+ * tmp 后原样上抛，目标文件保持旧内容；rename 成功后 chmod 失败时目标文件已是新
+ * 内容（调用方收到异常但写入已生效）——tmp 清理扑空（tmp 已不存在），残留效果
+ * 是「文件已更新 + 调用方收到 chmod 失败异常」。
  *
  * @param filePath 目标文件绝对路径
  * @param data 可 JSON 序列化的数据（落盘形态 = 缩进 2 + 尾换行）
- * @param opts.mode 文件权限（仅创建时生效的 writeFileSync mode + rename 后 chmodSync
- *   兜底归位，缺省 0o666 同 writeFileSync 缺省）——承载凭据类内容（token 等）的
- *   调用方传 0o600，禁 group/other 读取
+ * @param opts.mode 文件权限——writeFileSync 阶段受 umask 影响只作用于 tmp，rename 后
+ *   chmodSync 按传入值精确归位（chmod 不受 umask 约束，最终文件权限 = 传入 mode），
+ *   缺省 0o666——承载凭据类内容（token 等）的调用方传 0o600，禁 group/other 读取
  * @param opts.fsync rename 前对 tmp 做 fsyncSync（掉电半写防护：保证 rename 落定
  *   时刻数据已在盘上，缺省关）——fsync 失败（掉电前兆）即中止写入裸抛，不 rename
  *   可能半写的文件

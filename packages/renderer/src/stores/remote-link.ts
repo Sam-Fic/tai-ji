@@ -24,7 +24,7 @@ import { rlDiscover, rlGetStatus, rlOnDiscoverResult, rlOnStatusUpdated } from '
 export interface RemoteLinkDialogPreset { // oe-exempt:20261201:framework:跨组件对话框装配契约（store→dialog 单一装配通道）
   /** 已保存主机：打开即按 recordId 直连（不走表单面板） */
   record?: RemoteHostView
-  /** 手动预填（连接串解析 / 扫描结果行连接）：表单面板带值进入，可改可保存；token 缺省 = 留空（扫描只找到地址，令牌仍需从对方机器复制） */
+  /** 手动预填（连接串解析 / 扫描结果行连接）：表单面板带值进入，地址锁定只读；保存无勾选恒自动（连接成功即存档）；token 缺省 = 留空（扫描只找到地址，令牌仍需从对方机器复制） */
   parts?: { host: string; port: number; token?: string }
 }
 
