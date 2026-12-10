@@ -99,6 +99,41 @@ export interface MessageManageServiceDeps { // oe-exempt:20261209:framework:装�
   ): Promise<EditResendOutcome>
 }
 
+/**
+ * message_manage 定位键构造（edit 的 content 是新正文不作定位键；revoke 的 content
+ * 是模糊定位键）。
+ */
+function manageLocateKeyOf(input: MessageManageInput): DeliveryLocateKey {
+  return {
+    ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
+    ...(input.deliveryId !== undefined ? { deliveryId: input.deliveryId } : {}),
+    ...(input.action === 'revoke' && input.content !== undefined ? { content: input.content } : {}),
+  }
+}
+
+/**
+ * 定位 + 错误码映射（manageMessage 的定位段）：会话记录读失败 = nav-failed（可重试）；
+ * [C09-1] content 模糊键多条命中 = 歧义拒绝（回执不含命中承诺全文，不默选最早）；
+ * miss = no-target。返回 { reply } = 已失败收场；返回 { locate } = 继续按层分流。
+ */
+async function locateForManage(
+  registry: SessionDeliveryRegistry,
+  target: string,
+  key: DeliveryLocateKey,
+): Promise<{ reply: MessageManageReply } | { locate: DeliveryLocateOutcome }> {
+  let locate: DeliveryLocateOutcome | null
+  try {
+    locate = await registry.locateEntry(target, key)
+  } catch (e) {
+    if (e instanceof DeliveryTranscriptReadError) return { reply: { revoked: false, error: 'nav-failed' } }
+    // [C09-1] content 模糊键多条命中：歧义拒绝（回执不含命中承诺全文，不默选最早）
+    if (e instanceof DeliveryLocateAmbiguousError) return { reply: { revoked: false, error: 'ambiguous' } }
+    throw e
+  }
+  if (locate === null) return { reply: { revoked: false, error: 'no-target' } }
+  return { locate }
+}
+
 export class MessageManageService {
   constructor(private readonly deps: MessageManageServiceDeps) {}
 
@@ -118,54 +153,14 @@ export class MessageManageService {
       // edit 的 content 是新正文不作定位键：无 id 键 = 目标不可寻址
       return { revoked: false, error: 'no-target' }
     }
-    const key: DeliveryLocateKey = {
-      ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
-      ...(input.deliveryId !== undefined ? { deliveryId: input.deliveryId } : {}),
-      ...(input.action === 'revoke' && input.content !== undefined ? { content: input.content } : {}),
-    }
-    let locate: DeliveryLocateOutcome | null
-    try {
-      locate = await registry.locateEntry(target, key)
-    } catch (e) {
-      if (e instanceof DeliveryTranscriptReadError) return { revoked: false, error: 'nav-failed' }
-      // [C09-1] content 模糊键多条命中：歧义拒绝（回执不含命中承诺全文，不默选最早）
-      if (e instanceof DeliveryLocateAmbiguousError) return { revoked: false, error: 'ambiguous' }
-      throw e
-    }
-    if (locate === null) return { revoked: false, error: 'no-target' }
-
+    const key = manageLocateKeyOf(input)
+    const located = await locateForManage(registry, target, key)
+    if ('reply' in located) return located.reply
+    const { locate } = located
     if (locate.layer === 'pending') {
-      if (input.action === 'revoke') {
-        const outcome = await registry.revokeQueued(target, locate.deliveryId)
-        if (outcome.revoked) {
-          // [C09-1] content 模糊键定位的撤销回执只回显调用方提供的定位子串，不回吐承诺
-          // 全文——调用方除定位子串外对目标会话排队正文零先验，全文回吐 = 跨会话探测
-          // 通道；id 键定位 = 调用方本就持有该承诺的发送侧先验，全文回显维持既有契约。
-          let contentEcho: string = outcome.content ?? locate.content
-          if (key.content !== undefined && key.deliveryId === undefined) contentEcho = key.content
-          return { action: 'revoked', layer: 'pending', revoked: true, content: contentEcho }
-        }
-        // [C01-2] 出站交接窗忙拒：文本已交接底层通道，撤销待出站完成后下一边沿重试
-        //（不重定位——busy 是本边沿的终态应答，非 no-target）。
-        if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
-        // [C05-4] 撤销终局/discard 写盘失败：目标在且意图未兑现，显式 persist-failed
-        //（不再重定位折叠成 no-target）；写盘恢复后重试即补落终局。
-        if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
-        // 撤销失败的典型竞态 = 定位后已投递（already delivered）：重定位一次落 landed
-        const reLocated = await registry.locateEntry(target, { deliveryId: locate.deliveryId })
-        if (reLocated?.layer === 'landed') {
-          return await this.manageLanded(target, input, reLocated)
-        }
-        return { revoked: false, error: 'no-target' }
-      }
-      const outcome: QueuedEditOutcome = await registry.editQueued(target, locate.deliveryId, input.content ?? '')
-      if (outcome.edited) return { action: 'edited', layer: 'pending', rev: outcome.rev ?? 1 }
-      // [C07-6] 出站批内已交接 edit 忙拒映射（闭集 busy）。
-      if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
-      // [C01-3/C07-11/C07-13] 耐久覆盖写失败：目标在且编辑未落盘，显式 persist-failed
-      //（不再折叠 no-target——「persist 抛错 → 回执 rejected」全称句成立）。
-      if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
-      return { revoked: false, error: 'no-target' }
+      return input.action === 'revoke'
+        ? await this.managePendingRevoke(registry, target, input, locate, key)
+        : await this.managePendingEdit(registry, target, input, locate)
     }
 
     // landed：edit 要求 user 条目（重发形态前提；custom_message / assistant 条目不可
@@ -175,6 +170,57 @@ export class MessageManageService {
       return { revoked: false, error: 'not-user-message' }
     }
     return await this.manageLanded(target, input, locate)
+  }
+
+  /**
+   * pending 层 revoke：排队承诺收回（内核 cancel + 磁盘 discard 行）。撤销失败
+   * （已投递竞态）重定位一次落 landed 层；busy / persist-failed 显式回执不重定位。
+   */
+  private async managePendingRevoke(
+    registry: SessionDeliveryRegistry,
+    target: string,
+    input: MessageManageInput,
+    locate: Extract<DeliveryLocateOutcome, { layer: 'pending' }>,
+    key: DeliveryLocateKey,
+  ): Promise<MessageManageReply> {
+    const outcome = await registry.revokeQueued(target, locate.deliveryId)
+    if (outcome.revoked) {
+      // [C09-1] content 模糊键定位的撤销回执只回显调用方提供的定位子串，不回吐承诺
+      // 全文——调用方除定位子串外对目标会话排队正文零先验，全文回吐 = 跨会话探测
+      // 通道；id 键定位 = 调用方本就持有该承诺的发送侧先验，全文回显维持既有契约。
+      let contentEcho: string = outcome.content ?? locate.content
+      if (key.content !== undefined && key.deliveryId === undefined) contentEcho = key.content
+      return { action: 'revoked', layer: 'pending', revoked: true, content: contentEcho }
+    }
+    // [C01-2] 出站交接窗忙拒：文本已交接底层通道，撤销待出站完成后下一边沿重试
+    //（不重定位——busy 是本边沿的终态应答，非 no-target）。
+    if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
+    // [C05-4] 撤销终局/discard 写盘失败：目标在且意图未兑现，显式 persist-failed
+    //（不再重定位折叠成 no-target）；写盘恢复后重试即补落终局。
+    if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
+    // 撤销失败的典型竞态 = 定位后已投递（already delivered）：重定位一次落 landed
+    const reLocated = await registry.locateEntry(target, { deliveryId: locate.deliveryId })
+    if (reLocated?.layer === 'landed') {
+      return await this.manageLanded(target, input, reLocated)
+    }
+    return { revoked: false, error: 'no-target' }
+  }
+
+  /** pending 层 edit：同 id 重新受理耐久（磁盘记录同 id 后者覆盖 + rev 递增）。 */
+  private async managePendingEdit(
+    registry: SessionDeliveryRegistry,
+    target: string,
+    input: MessageManageInput,
+    locate: Extract<DeliveryLocateOutcome, { layer: 'pending' }>,
+  ): Promise<MessageManageReply> {
+    const outcome: QueuedEditOutcome = await registry.editQueued(target, locate.deliveryId, input.content ?? '')
+    if (outcome.edited) return { action: 'edited', layer: 'pending', rev: outcome.rev ?? 1 }
+    // [C07-6] 出站批内已交接 edit 忙拒映射（闭集 busy）。
+    if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
+    // [C01-3/C07-11/C07-13] 耐久覆盖写失败：目标在且编辑未落盘，显式 persist-failed
+    //（不再折叠 no-target——「persist 抛错 → 回执 rejected」全称句成立）。
+    if (outcome.reason === 'persist-failed') return { revoked: false, error: 'persist-failed' }
+    return { revoked: false, error: 'no-target' }
   }
 
   /** landed 层：委托既有编排并映射回执（V-12 单向复用）。 */

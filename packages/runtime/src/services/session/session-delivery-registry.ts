@@ -3045,6 +3045,94 @@ export function createSessionDeliveryRegistry(
     return text.slice(0, text.length - lit.length).trimEnd()
   }
 
+  /** 解析顺序 ①：entryId 直查（全形态条目；命中即 landed——已被前序撤回带走的条目仍在
+   * 文件中，幂等/复活性裁决归 landed 编排的 ④ 判定，不在定位层预判）。 */
+  function locateEntryByEntryId(entries: readonly unknown[], entryId: string): DeliveryLocateOutcome | undefined {
+    for (const entry of entries) {
+      const msg = entryMessageOf(entry)
+      if (msg !== undefined && msg.id === entryId) {
+        return {
+          layer: 'landed',
+          entryId: msg.id,
+          content: msg.text,
+          ...(msg.role !== undefined ? { role: msg.role } : {}),
+        }
+      }
+    }
+    return undefined
+  }
+
+  /** 解析顺序 ② transcript 段：landed 判据 = transcript 精确匹配（custom_message 的
+   * details.deliveryId + user entry 裸标记尾锚，与重放裁决同键，F41 两通道）。 */
+  function locateEntryByDeliveryIdInTranscript(
+    entries: readonly unknown[],
+    deliveryId: string,
+  ): DeliveryLocateOutcome | undefined {
+    const needle = markerLiteral(bareMarkerId(deliveryId))
+    for (const entry of entries) {
+      const form = entryScanForm(entry)
+      if (form === undefined) continue
+      if (form.customType !== undefined) {
+        if (form.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE && customDeliveryIdOf(form.details) === deliveryId) {
+          return { layer: 'landed', entryId: form.id, content: form.text }
+        }
+        continue
+      }
+      if (form.role === 'user' && form.text !== '' && form.text.endsWith(needle)) {
+        return { layer: 'landed', entryId: form.id, content: form.text, role: form.role }
+      }
+    }
+    return undefined
+  }
+
+  /** 解析顺序 ② 整体：transcript landed 判定 miss 后落 pending 判定（[DR2-1] 活态优先：
+   * 内核 = 活态事实源，磁盘 = 持久事实源——persist-failed parked 形态磁盘已被 discard 行
+   * 折叠，承诺仍在内核活跃集留守；只查磁盘会让 message_manage revoke/edit{deliveryId}
+   * 对该活承诺回 no-target（GUI cancel/edit 入口可达，工具入口断裂））。 */
+  function locateEntryByDeliveryId(
+    rt: SessionRuntime,
+    entries: readonly unknown[],
+    deliveryId: string,
+  ): DeliveryLocateOutcome | undefined {
+    const landed = locateEntryByDeliveryIdInTranscript(entries, deliveryId)
+    if (landed !== undefined) return landed
+    const store = rt.store
+    // [DR2-1] 活态优先（顺序契约：内核 = 活态事实源，磁盘 = 持久事实源）：先查内核在册非终局条目
+    //（命中即 pending，正文取内核 payload），再落磁盘（重启形态）。
+    const liveEntry = rt.handle.entriesFull().active.find((e) => e.id === deliveryId)
+    if (liveEntry) return { layer: 'pending', deliveryId: liveEntry.id, content: payloadText(liveEntry.payload) }
+    if (store) {
+      const record = queuedRecordOf(store, store.loadAll(), deliveryId)
+      if (record) return { layer: 'pending', deliveryId: record.id, content: payloadText(record.payload) }
+    }
+    return undefined
+  }
+
+  /** 解析顺序 ③：content 模糊键（仅 pending——UR1 已关闭：内容匹配不进送达/落定判定）；
+   * 匹配域 = 该 target 自身的 pending 集合（rt.store 即 per-target 投递记录）；多条命中
+   * = 歧义拒绝（[C09-1] 不默选最早——默选把破坏性动作应用到调用方未指明的承诺上，且
+   * 回执 content 回吐全文构成跨会话探测通道），由调用方收窄键后重试。 */
+  function locateEntryByContent(rt: SessionRuntime, content: string): DeliveryLocateOutcome | undefined {
+    const store = rt.store
+    // [DR2-1] content 模糊键同契约活态优先：先在内核活跃集内模糊命中（排队承诺的活态
+    // 形态，含 parked failed），未命中再落磁盘；两域不合并计数（同 id 两域同形，合并
+    // 会双计制造伪歧义）。
+    const liveHits = rt.handle.entriesFull().active
+      .filter((e) => payloadText(e.payload).includes(content))
+      .sort((a, b) => a.createdAt - b.createdAt)
+    if (liveHits.length > 1) throw new DeliveryLocateAmbiguousError(rt.sessionId, liveHits.map((e) => e.id))
+    if (liveHits.length === 1) return { layer: 'pending', deliveryId: liveHits[0]!.id, content: payloadText(liveHits[0]!.payload) }
+    if (store) {
+      const all = store.loadAll()
+      const hits = all.records
+        .filter((r) => payloadText(r.payload).includes(content) && queuedRecordOf(store, all, r.id) !== undefined)
+        .sort((a, b) => a.recordedAt - b.recordedAt)
+      if (hits.length > 1) throw new DeliveryLocateAmbiguousError(rt.sessionId, hits.map((r) => r.id))
+      if (hits.length === 1) return { layer: 'pending', deliveryId: hits[0]!.id, content: payloadText(hits[0]!.payload) }
+    }
+    return undefined
+  }
+
   async function locateEntryOf(sessionId: string, key: DeliveryLocateKey): Promise<DeliveryLocateOutcome | null> {
     const rt = runtimes.get(sessionId)
     // 无运行时 = 会话记录不可达（client 缺席）：判层依赖「会话记录里有没有」，不可达
@@ -3053,77 +3141,18 @@ export function createSessionDeliveryRegistry(
     const entries = await readTranscriptEntries(sessionId, rt)
     if (entries === null) throw new DeliveryTranscriptReadError(sessionId, 'get_entries unavailable')
 
-    // 解析顺序 ①：entryId 直查（全形态条目；命中即 landed——已被前序撤回带走的条目仍在
-    // 文件中，幂等/复活性裁决归 landed 编排的 ④ 判定，不在定位层预判）。
     if (key.entryId !== undefined) {
-      for (const entry of entries) {
-        const msg = entryMessageOf(entry)
-        if (msg !== undefined && msg.id === key.entryId) {
-          return {
-            layer: 'landed',
-            entryId: msg.id,
-            content: msg.text,
-            ...(msg.role !== undefined ? { role: msg.role } : {}),
-          }
-        }
-      }
+      const byEntry = locateEntryByEntryId(entries, key.entryId)
+      if (byEntry !== undefined) return byEntry
     }
-
-    // 解析顺序 ②：deliveryId——landed 判据 = transcript 精确匹配（custom_message 的
-    // details.deliveryId + user entry 裸标记尾锚，与重放裁决同键，F41 两通道）；miss
-    // 落投递记录 pending 判定。
+    // 解析顺序 ②：deliveryId——miss 落投递记录 pending 判定（locateEntryByDeliveryId）。
     if (key.deliveryId !== undefined) {
-      const needle = markerLiteral(bareMarkerId(key.deliveryId))
-      for (const entry of entries) {
-        const form = entryScanForm(entry)
-        if (form === undefined) continue
-        if (form.customType !== undefined) {
-          if (form.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE && customDeliveryIdOf(form.details) === key.deliveryId) {
-            return { layer: 'landed', entryId: form.id, content: form.text }
-          }
-          continue
-        }
-        if (form.role === 'user' && form.text !== '' && form.text.endsWith(needle)) {
-          return { layer: 'landed', entryId: form.id, content: form.text, role: form.role }
-        }
-      }
-      const store = rt.store
-      // [DR2-1] 活态优先（顺序契约：内核 = 活态事实源，磁盘 = 持久事实源）：persist-failed
-      // parked 形态磁盘已被 discard 行折叠，承诺仍在内核活跃集留守（failed「结果未定」）——
-      // 先查内核在册非终局条目（命中即 pending，正文取内核 payload），再落磁盘（重启形态）。
-      // 只查磁盘会让 message_manage revoke/edit{deliveryId} 对该活承诺回 no-target
-      //（GUI cancel/edit 入口可达，工具入口断裂）。
-      const liveEntry = rt.handle.entriesFull().active.find((e) => e.id === key.deliveryId)
-      if (liveEntry) return { layer: 'pending', deliveryId: liveEntry.id, content: payloadText(liveEntry.payload) }
-      if (store) {
-        const record = queuedRecordOf(store, store.loadAll(), key.deliveryId)
-        if (record) return { layer: 'pending', deliveryId: record.id, content: payloadText(record.payload) }
-      }
+      const byDelivery = locateEntryByDeliveryId(rt, entries, key.deliveryId)
+      if (byDelivery !== undefined) return byDelivery
     }
-
-    // 解析顺序 ③：content 模糊键（仅 pending——UR1 已关闭：内容匹配不进送达/落定判定）；
-    // 匹配域 = 该 target 自身的 pending 集合（rt.store 即 per-target 投递记录）；多条命中
-    // = 歧义拒绝（[C09-1] 不默选最早——默选把破坏性动作应用到调用方未指明的承诺上，且
-    // 回执 content 回吐全文构成跨会话探测通道），由调用方收窄键后重试。
     if (key.content !== undefined && key.content !== '') {
-      const store = rt.store
-      // [DR2-1] content 模糊键同契约活态优先：先在内核活跃集内模糊命中（排队承诺的活态
-      // 形态，含 parked failed），未命中再落磁盘；两域不合并计数（同 id 两域同形，合并
-      // 会双计制造伪歧义）。
-      const liveHits = rt.handle.entriesFull().active
-        .filter((e) => payloadText(e.payload).includes(key.content as string))
-        .sort((a, b) => a.createdAt - b.createdAt)
-      if (liveHits.length > 1) throw new DeliveryLocateAmbiguousError(sessionId, liveHits.map((e) => e.id))
-      if (liveHits.length === 1) return { layer: 'pending', deliveryId: liveHits[0]!.id, content: payloadText(liveHits[0]!.payload) }
-      if (store) {
-        const all = store.loadAll()
-        const needle = key.content
-        const hits = all.records
-          .filter((r) => payloadText(r.payload).includes(needle) && queuedRecordOf(store, all, r.id) !== undefined)
-          .sort((a, b) => a.recordedAt - b.recordedAt)
-        if (hits.length > 1) throw new DeliveryLocateAmbiguousError(sessionId, hits.map((r) => r.id))
-        if (hits.length === 1) return { layer: 'pending', deliveryId: hits[0]!.id, content: payloadText(hits[0]!.payload) }
-      }
+      const byContent = locateEntryByContent(rt, key.content)
+      if (byContent !== undefined) return byContent
     }
     return null
   }

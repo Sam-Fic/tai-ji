@@ -56,41 +56,51 @@ export function corruptQuarantineInfoOf(
     : undefined
 }
 
+type QuarantineRowKind = 'record' | 'terminal' | 'ok' | 'other'
+
+interface QuarantineValidRow { lineIndex: number; id: string; kind: QuarantineRowKind }
+
+interface QuarantineCorruptLine {
+  text: string
+  salvageStart: number
+  salvage?: unknown
+  extraSalvages?: unknown[]
+}
+
+/** 行内 id 提取（顶层 id 优先，record 行嵌套 r.id 兼容——两种行形的身份键）。 */
+function quarantinedRowIdOf(row: unknown): string | undefined {
+  const r = row as { t?: unknown; id?: unknown; r?: { id?: unknown } }
+  if (typeof r?.id === 'string' && r.id !== '') return r.id
+  if (typeof r?.r?.id === 'string' && r.r.id !== '') return r.r.id
+  return undefined
+}
+
+/** kind 行型分类：record / terminal（settled·ack·discard）/ ok / other（meta 等无判重语义行型）。 */
+function quarantinedRowKindOf(row: unknown): QuarantineRowKind {
+  const t = (row as { t?: unknown }).t
+  if (t === 'record') return 'record'
+  if (t === 'settled' || t === 'ack' || t === 'discard') return 'terminal'
+  if (t === 'ok') return 'ok'
+  return 'other'
+}
+
 /**
- * 隔离主体（同步、幂等、append-only）：返回本文件发现的损坏行数。读失败原样上抛
- * （调用方装配点捕获后按「隔离不可用」降级，不阻断 store 消费）。
+ * 尾部半行终结（[C05-1] 1b 焊接防御）：非空且无终止符的尾行补写 `\n`——补写前
+ * persist 的 append 会与半行焊成一条坏行（新承诺重启后消失）。
  */
-export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: QuarantineLog): number {
-  if (!fs.existsSync(file)) return 0
-  const raw = fs.readFileSync(file, 'utf8')
-  // 尾部半行终结（[C05-1] 1b 焊接防御）：非空且无终止符的尾行补写 `\n`——补写前
-  // persist 的 append 会与半行焊成一条坏行（新承诺重启后消失）。
-  if (raw !== '' && !raw.endsWith('\n')) {
-    const tail = raw.slice(raw.lastIndexOf('\n') + 1)
-    if (tail.trim() !== '') {
-      fs.appendFileSync(file, '\n') // [C05-1] 尾部半行终结（删则下次 append 与半行焊接、新承诺重启后消失）
-      log(`[delivery-records] unterminated tail fragment terminated (crash/ENOSPC partial-write form), file=${file}`)
-    }
-  }
-  const idOf = (row: unknown): string | undefined => {
-    const r = row as { t?: unknown; id?: unknown; r?: { id?: unknown } }
-    if (typeof r?.id === 'string' && r.id !== '') return r.id
-    if (typeof r?.r?.id === 'string' && r.r.id !== '') return r.r.id
-    return undefined
-  }
-  const lines = raw.split('\n')
-  // 全文件合法行索引（分行型去重守卫 + 焊接行后序终局守卫的扫描面）。kind 行型分类：
-  // record / terminal（settled·ack·discard）/ ok / other（meta 等无判重语义行型）。
-  const validRows: Array<{ lineIndex: number; id: string; kind: 'record' | 'terminal' | 'ok' | 'other' }> = []
-  const kindOf = (row: unknown): 'record' | 'terminal' | 'ok' | 'other' => {
-    const t = (row as { t?: unknown }).t
-    if (t === 'record') return 'record'
-    if (t === 'settled' || t === 'ack' || t === 'discard') return 'terminal'
-    if (t === 'ok') return 'ok'
-    return 'other'
-  }
+function terminateUnterminatedTail(fs: DiskStoreFs, file: string, raw: string, log: QuarantineLog): void {
+  if (raw === '' || raw.endsWith('\n')) return
+  const tail = raw.slice(raw.lastIndexOf('\n') + 1)
+  if (tail.trim() === '') return
+  fs.appendFileSync(file, '\n') // [C05-1] 尾部半行终结（删则下次 append 与半行焊接、新承诺重启后消失）
+  log(`[delivery-records] unterminated tail fragment terminated (crash/ENOSPC partial-write form), file=${file}`)
+}
+
+/** 全文件合法行索引（分行型去重守卫 + 焊接行后序终局守卫的扫描面）。 */
+function collectQuarantineValidRows(lines: readonly string[]): QuarantineValidRow[] {
+  const validRows: QuarantineValidRow[] = []
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim()
+    const trimmed = lines[i]!.trim()
     if (trimmed === '') continue
     let parsed: unknown
     try {
@@ -99,88 +109,127 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
       continue
     }
     if (outboxLineShapeError(parsed) !== undefined) continue
-    const id = idOf(parsed)
+    const id = quarantinedRowIdOf(parsed)
     if (id === undefined) continue
-    validRows.push({ lineIndex: i, id, kind: kindOf(parsed) })
+    validRows.push({ lineIndex: i, id, kind: quarantinedRowKindOf(parsed) })
   }
-  const corrupt: Array<{ text: string; salvageStart: number; salvage?: unknown; extraSalvages?: unknown[] }> = []
+  return validRows
+}
+
+/** 焊接行续接提取的出现点收集：行内全部 `{"t":"` 位置，自右向左严格递减（终止性：段数有限）。 */
+function collectSalvageStarts(trimmed: string): number[] {
+  const starts: number[] = []
+  let searchFrom = trimmed.length
+  for (;;) {
+    const at = trimmed.lastIndexOf('{"t":"', searchFrom - 1)
+    // at <= 0 终止：无更早出现点（行首 0 处的候选不可提取——若 slice(0) 完整合法则
+    // 整行已 wellFormed，不会进入坏行分支；且 fromIndex<=0 时 lastIndexOf 钳到 0，
+    // 不终止会死循环）。
+    if (at <= 0) break
+    starts.push(at)
+    searchFrom = at
+  }
+  return starts
+}
+
+/** 单个出现点的段解析（段区间 = [at, 右邻出现点或行尾)：相邻出现点为界逐段独立解析）。 */
+function parseSalvageCandidate(trimmed: string, at: number, end: number): unknown | undefined {
+  let candidate: unknown
+  try {
+    candidate = JSON.parse(trimmed.slice(at, end))
+  } catch {
+    return undefined
+  }
+  if (outboxLineShapeError(candidate) !== undefined) return undefined
+  if (quarantinedRowIdOf(candidate) === undefined) return undefined
+  return candidate
+}
+
+/**
+ * [DR-3] 守卫分行型：record 候选维持原两守卫（同 id 任意合法行在册 = 重启重复提取
+ * 去重 / 防覆盖既有折叠态；本行之后同 id 终局/弃置行 = 序倒置翻转折叠态）；
+ * terminal/ok 候选仅拒「同型同行已在册」与「同 id record 行在本行之后」——焊接在
+ * 坏行尾部的终局/弃置行因同 id record 天然在册是常态前置（撤销/取消先写 record），
+ * 判「重复」不提取会让撤销意图丢失（重启重放把已撤销承诺补投复活，C02-1 修复目的
+ * 被守卫抵消）。settled 丢失由重放自愈/可丢不再单列（ok 丢失同理可丢索引）。
+ */
+function salvageRowAccepted(validRows: readonly QuarantineValidRow[], lineIndex: number, sid: string, candidateKind: QuarantineRowKind): boolean {
+  const duplicateElsewhere =
+    candidateKind === 'record'
+      ? validRows.some((v) => v.id === sid)
+      : validRows.some((v) => v.id === sid && v.kind === candidateKind) // [DR-3] terminal/ok 仅同型在册才拒（record 在册是常态前置不构成重复）
+  const recordAfter = validRows.some((v) => v.lineIndex > lineIndex && v.id === sid && v.kind === 'record')
+  const terminalAfter =
+    candidateKind === 'record'
+      ? validRows.some((v) => v.lineIndex > lineIndex && v.id === sid && v.kind === 'terminal')
+      : false // terminal/ok 候选无翻转面：后置 terminal 不被前置折叠序倒置（folded 语义与序无关）
+  return !duplicateElsewhere && !(recordAfter || terminalAfter)
+}
+
+/**
+ * 单坏行的焊接续接提取（[C02-3b] 掉电/ENOSPC 部分写后恢复空间的新承诺与半行同物理行；
+ * [DR-3] 终局/弃置行同权提取）：先收集行内全部 `{"t":"` 出现点，相邻两点为界逐段
+ * 解析——GUI cancel/drain 的 ack 行缺换行 + discard 行焊接同一物理行 = 两行都要提取
+ *（单点向行尾切片会把中间段连后随行一起解析而失败）；可提取段按行内原序回主文件
+ * 参与折叠（append-only 修复）；坏行前缀片段照常归档。
+ */
+function salvageCandidatesOf(trimmed: string, lineIndex: number, validRows: readonly QuarantineValidRow[]): Array<{ at: number; row: unknown }> {
+  const starts = collectSalvageStarts(trimmed)
+  const salvages: Array<{ at: number; row: unknown }> = []
+  for (let k = 0; k < starts.length; k++) {
+    const at = starts[k] as number
+    const end = k === 0 ? trimmed.length : (starts[k - 1] as number)
+    const candidate = parseSalvageCandidate(trimmed, at, end)
+    if (candidate === undefined) continue
+    const sid = quarantinedRowIdOf(candidate) as string
+    if (!salvageRowAccepted(validRows, lineIndex, sid, quarantinedRowKindOf(candidate))) continue
+    salvages.push({ at, row: candidate })
+  }
+  return salvages
+}
+
+/**
+ * 单坏行扫描（合法行返回 undefined 不归档不计损；坏行返回含焊接提取结果的归档条目）。
+ * 回填按行内原序（at 升序）：折叠序与原物理序一致（settled → discard 等多行焊接时
+ * 保持磁盘权威序），不按发现序倒装。
+ */
+function scanCorruptQuarantineLine(trimmed: string, lineIndex: number, validRows: readonly QuarantineValidRow[]): QuarantineCorruptLine | undefined {
+  let wellFormed = false
+  try {
+    wellFormed = outboxLineShapeError(JSON.parse(trimmed)) === undefined
+  } catch {
+    wellFormed = false
+  }
+  if (wellFormed) return undefined // 合法行（含词表外未知行型）：不归档不计损
+  const salvages = salvageCandidatesOf(trimmed, lineIndex, validRows)
+  salvages.sort((a, b) => a.at - b.at)
+  const salvage = salvages[0]?.row
+  const salvageStart = salvages.length > 0 ? (salvages[0] as { at: number }).at : trimmed.length
+  const extraSalvages = salvages.slice(1).map((s) => s.row)
+  return {
+    text: trimmed,
+    salvageStart,
+    ...(salvage !== undefined ? { salvage } : {}),
+    ...(extraSalvages.length > 0 ? { extraSalvages } : {}),
+  }
+}
+
+/** 损坏行扫描主体（合法行索引扫描 + 逐坏行焊接提取）。 */
+function scanCorruptQuarantineLines(raw: string): QuarantineCorruptLine[] {
+  const lines = raw.split('\n')
+  const validRows = collectQuarantineValidRows(lines)
+  const corrupt: QuarantineCorruptLine[] = []
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim()
+    const trimmed = lines[i]!.trim()
     if (trimmed === '') continue
-    let wellFormed = false
-    try {
-      wellFormed = outboxLineShapeError(JSON.parse(trimmed)) === undefined
-    } catch {
-      wellFormed = false
-    }
-    if (wellFormed) continue // 合法行（含词表外未知行型）：不归档不计损
-    // 焊接行续接提取（[C02-3b] 掉电/ENOSPC 部分写后恢复空间的新承诺与半行同物理行；
-    // [DR-3] 终局/弃置行同权提取）：先收集行内全部 `{"t":"` 出现点，相邻两点为界逐段
-    // 解析——GUI cancel/drain 的 ack 行缺换行 + discard 行焊接同一物理行 = 两行都要提取
-    //（单点向行尾切片会把中间段连后随行一起解析而失败）；可提取段按行内原序回主文件
-    // 参与折叠（append-only 修复）；坏行前缀片段照常归档。终止性：出现点收集自右向左
-    // 严格递减，段数有限。
-    const starts: number[] = []
-    let searchFrom = trimmed.length
-    for (;;) {
-      const at = trimmed.lastIndexOf('{"t":"', searchFrom - 1)
-      // at <= 0 终止：无更早出现点（行首 0 处的候选不可提取——若 slice(0) 完整合法则
-      // 整行已 wellFormed，不会进入坏行分支；且 fromIndex<=0 时 lastIndexOf 钳到 0，
-      // 不终止会死循环）。
-      if (at <= 0) break
-      starts.push(at)
-      searchFrom = at
-    }
-    const salvages: Array<{ at: number; row: unknown }> = []
-    for (let k = 0; k < starts.length; k++) {
-      const at = starts[k] as number
-      // 段区间 = [at, 右邻出现点或行尾)：相邻出现点为界，逐段独立解析。
-      const end = k === 0 ? trimmed.length : (starts[k - 1] as number)
-      let candidate: unknown
-      try {
-        candidate = JSON.parse(trimmed.slice(at, end))
-      } catch {
-        continue
-      }
-      if (outboxLineShapeError(candidate) !== undefined) continue
-      const sid = idOf(candidate)
-      if (sid === undefined) continue
-      // [DR-3] 守卫分行型：record 候选维持原两守卫（同 id 任意合法行在册 = 重启重复提取
-      // 去重 / 防覆盖既有折叠态；本行之后同 id 终局/弃置行 = 序倒置翻转折叠态）；
-      // terminal/ok 候选仅拒「同型同行已在册」与「同 id record 行在本行之后」——焊接在
-      // 坏行尾部的终局/弃置行因同 id record 天然在册是常态前置（撤销/取消先写 record），
-      // 判「重复」不提取会让撤销意图丢失（重启重放把已撤销承诺补投复活，C02-1 修复目的
-      // 被守卫抵消）。settled 丢失由重放自愈/可丢不再单列（ok 丢失同理可丢索引）。
-      const candidateKind = kindOf(candidate)
-      const duplicateElsewhere =
-        candidateKind === 'record'
-          ? validRows.some((v) => v.id === sid)
-          : validRows.some((v) => v.id === sid && v.kind === candidateKind) // [DR-3] terminal/ok 仅同型在册才拒（record 在册是常态前置不构成重复）
-      const recordAfter = validRows.some((v) => v.lineIndex > i && v.id === sid && v.kind === 'record')
-      const terminalAfter =
-        candidateKind === 'record'
-          ? validRows.some((v) => v.lineIndex > i && v.id === sid && v.kind === 'terminal')
-          : false // terminal/ok 候选无翻转面：后置 terminal 不被前置折叠序倒置（folded 语义与序无关）
-      if (!duplicateElsewhere && !(recordAfter || terminalAfter)) {
-        salvages.push({ at, row: candidate })
-      }
-    }
-    // 回填按行内原序（at 升序）：折叠序与原物理序一致（settled → discard 等多行焊接时
-    // 保持磁盘权威序），不按发现序倒装。
-    salvages.sort((a, b) => a.at - b.at)
-    const salvage = salvages[0]?.row
-    const salvageStart = salvages.length > 0 ? (salvages[0] as { at: number }).at : trimmed.length
-    const extraSalvages = salvages.slice(1).map((s) => s.row)
-    corrupt.push({
-      text: trimmed,
-      salvageStart,
-      ...(salvage !== undefined ? { salvage } : {}),
-      ...(extraSalvages.length > 0 ? { extraSalvages } : {}),
-    })
+    const entry = scanCorruptQuarantineLine(trimmed, i, validRows)
+    if (entry !== undefined) corrupt.push(entry)
   }
-  if (corrupt.length === 0) return 0
-  // 归档（移入侧文件，追加语义；同文本去重防重启重复归档）。提取成功的行为坏行前缀。
-  const sideFile = `${file}.corrupt`
+  return corrupt
+}
+
+/** 已归档片段集合（同文本去重防重启重复归档；侧文件不存在 = 空集）。 */
+function loadArchivedFragments(fs: DiskStoreFs, sideFile: string): Set<string> {
   const archived = new Set<string>()
   if (fs.existsSync(sideFile)) {
     for (const line of fs.readFileSync(sideFile, 'utf8').split('\n')) {
@@ -188,6 +237,16 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
       if (trimmed !== '') archived.add(trimmed)
     }
   }
+  return archived
+}
+
+/**
+ * 归档（移入侧文件，追加语义；同文本去重防重启重复归档）。提取成功的行为坏行前缀。
+ * 返回焊接提取回主文件的行数。
+ */
+function archiveCorruptQuarantineLines(fs: DiskStoreFs, file: string, corrupt: readonly QuarantineCorruptLine[], log: QuarantineLog): number {
+  const sideFile = `${file}.corrupt`
+  const archived = loadArchivedFragments(fs, sideFile)
   let salvagedCount = 0
   for (const entry of corrupt) {
     // [DR-3] 多候选按行内原序回填（首候选走 salvage 通道，余者随 extraSalvages 同批）。
@@ -197,7 +256,7 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
     for (const row of rowsToAppend) {
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`) // 焊接完控行回主文件（删行 = 焊接提取整体失效，撤销/终局意图随坏行归档丢失）
       salvagedCount += 1
-      log(`[delivery-records] welded complete row salvaged from corrupt line and re-appended, file=${file}, id=${idOf(row) ?? '?'}`)
+      log(`[delivery-records] welded complete row salvaged from corrupt line and re-appended, file=${file}, id=${quarantinedRowIdOf(row) ?? '?'}`)
     }
     const fragment = entry.text.slice(0, entry.salvageStart).trim()
     if (fragment !== '' && !archived.has(fragment)) {
@@ -205,6 +264,21 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
       archived.add(fragment)
     }
   }
+  return salvagedCount
+}
+
+/**
+ * 隔离主体（同步、幂等、append-only）：返回本文件发现的损坏行数。读失败原样上抛
+ * （调用方装配点捕获后按「隔离不可用」降级，不阻断 store 消费）。
+ */
+export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: QuarantineLog): number {
+  if (!fs.existsSync(file)) return 0
+  const raw = fs.readFileSync(file, 'utf8')
+  terminateUnterminatedTail(fs, file, raw, log)
+  const corrupt = scanCorruptQuarantineLines(raw)
+  if (corrupt.length === 0) return 0
+  const salvagedCount = archiveCorruptQuarantineLines(fs, file, corrupt, log)
+  const sideFile = `${file}.corrupt`
   log(
     `[delivery-records] ${corrupt.length} corrupt line(s) quarantined to ${sideFile}` +
       (salvagedCount > 0 ? `, ${salvagedCount} welded row(s) salvaged` : '') +
