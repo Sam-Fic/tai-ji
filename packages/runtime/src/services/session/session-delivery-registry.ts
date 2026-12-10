@@ -63,7 +63,7 @@ import type {
   TextPayload,
 } from '@zhushanwen/session-delivery'
 import type { Segment } from '@taiji/shared'
-import { markerLiteral, MSG_ID_TAG_RE, SKILL_MARKER_TAG } from '@taiji/shared'
+import { markerLiteral, MSG_ID_TAG_RE, SKILL_MARKER_TAG, isMessageClientUuid } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 // [chat-flow-consistency D1 采用 2] 「回合进行中」判定集合唯一函数读口（settling 纳入 steer）
 import { isActiveTurnPhase } from '@taiji/shared'
@@ -3678,6 +3678,18 @@ export function createSessionDeliveryRegistry(
       }
     },
     submit(sessionId, input) {
+      // [UDS-R1-resurrect] clientUuid 契约 fail-closed（内核受理门）：标记身份判定 = shared
+      // isMessageClientUuid 单点（`u-<hex uuid>`，与 wire 层 delivery.submit 签发入口同谓词）。
+      // 契约外串的尾附标记不被 DELIVERY_MARKER_ID_RE 解析 → splitComposed 定位退化为无 id
+      // 段 → deliverOnePreflight 全部条目锚撤销守卫（skipSuppressedOrRevoked / DR2-2 /
+      // stillActive）结构性旁路——持有窗内撤销终局后 payload 照常出站（R1 违例；第二条复活
+      // 路径根因），message_end 回执与 transcript 裁决同样失锚。缺省路径不受影响：genLocalId
+      // 收养形态 `m-<token>-<seq>` 构造性可解析。
+      if (input.clientUuid !== undefined && !isMessageClientUuid(input.clientUuid)) {
+        throw new Error(
+          `[session-delivery] submit rejected: clientUuid must be u-<8-4-4-4-12 hex> (isMessageClientUuid) — a malformed id makes the outbound delivery marker unparseable, which bypasses all entry-anchored revocation guards (UDS-R1 resurrection); got: "${input.clientUuid}"`,
+        )
+      }
       const rt = ensureRuntime(sessionId)
       const lane = laneOf(viewOf(sessionId))
       const id = input.clientUuid ?? genLocalId()

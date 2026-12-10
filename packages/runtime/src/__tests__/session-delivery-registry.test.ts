@@ -264,6 +264,34 @@ describe('u2 检重与 lane 判定', () => {
   })
 })
 
+describe('submit clientUuid 契约 fail-closed（UDS-R1 第二复活路径回归锚）', () => {
+  it('契约外 clientUuid 同步 throw（不建 runtime、零 prompt）：畸形 id 出站标记不可解析，条目锚撤销守卫全旁路', () => {
+    const h = makeHarness()
+    // 真实事故形态：UDS-R1 旧 id `u-1a0000r1-...` 含非 hex 字符 → DELIVERY_MARKER_ID_RE 不匹配
+    // → splitComposed 退化为无 id 段 → 撤销后持有释放边照投。fail-closed 在受理门前拦截。
+    expect(() =>
+      h.registry.submit('s1', { content: '撤销探针', clientUuid: 'u-1a0000r1-0000-4000-8000-000000000001' }),
+    ).toThrowError(/isMessageClientUuid/)
+    // 无运行时残留（零副作用）：无 prompt、无在册条目、后续合法提交不受影响
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0)
+    const ok = h.registry.submit('s1', { content: '合法提交', clientUuid: 'u-1a0000f1-0000-4000-8000-000000000001' })
+    expect(ok.clientUuid).toBe('u-1a0000f1-0000-4000-8000-000000000001')
+  })
+
+  it('缺省 id（genLocalId 收养形态 m-）与合法 uuid 不受门禁影响，出站标记可解析', async () => {
+    const h = makeHarness()
+    const adopted = h.registry.submit('s1', { content: '老协议无 uuid' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    // 收养形态 `m-<token>-<n>` 必被 DELIVERY_MARKER_ID_RE 解析（splitComposed/回执判据可用性）
+    expect(extractMarkerIds(h.promptCalls[0]![0] as string)).toEqual([adopted.clientUuid])
+    expect(h.registry.submit('s1', { content: '直发', clientUuid: 'u-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }).state).toBe('queued')
+    await h.flush()
+    expect(extractMarkerIds(h.promptCalls[1]![0] as string)).toEqual(['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'])
+  })
+})
+
 describe('u2 两阶段回执接线（D2）', () => {
   it('message_end(user) 标记命中 → 条目 delivered + onSettled 记账口径（受理不回调）', async () => {
     const h = makeHarness()
@@ -1598,7 +1626,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
     const { store } = revBrokenStore()
     const h = makeHarness({ outboxStore: store })
     applySessionOccupancyTransition(h.view, null, 'compacting-start')
-    const id = 'u-w3000001-0000-4000-8000-000000000001'
+    const id = 'u-b3000001-0000-4000-8000-000000000001'
     h.registry.submit('s1', { content: '旧正文', clientUuid: id })
     await h.flush()
 
@@ -1612,7 +1640,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
 
   it('C07-13：重启形态（记录在盘、内核无条目）edit 磁盘覆盖写失败 → 回执 persist-failed（不折叠 not-found）', async () => {
     const seed: DeliveryStoreRecord = {
-      id: 'u-w3000002-0000-4000-8000-000000000002',
+      id: 'u-b3000002-0000-4000-8000-000000000002',
       lane: 'direct',
       payload: { kind: 'text', content: '磁盘旧正文' },
       intent: 'after-run',
@@ -1630,7 +1658,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
   it('C05-4：pending 撤销遇写盘失败 → 回执 persist-failed；出站抑制登记，持有释放后撤销目标不照投', async () => {
     const h = makeHarness({ ackBroken: true })
     applySessionOccupancyTransition(h.view, null, 'compacting-start')
-    const id = 'u-w3000003-0000-4000-8000-000000000003'
+    const id = 'u-b3000003-0000-4000-8000-000000000003'
     h.registry.submit('s1', { content: '波3要撤销的正文', clientUuid: id })
     await h.flush()
 
@@ -1648,7 +1676,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
 
   it('C05-2：corruptLines>0 且隔离不可用（无文件元数据替身）→ 保守上报不重投（D4 降级门保留）', async () => {
     const record: DeliveryStoreRecord = {
-      id: 'u-w3000004-0000-4000-8000-000000000004',
+      id: 'u-b3000004-0000-4000-8000-000000000004',
       lane: 'direct',
       payload: { kind: 'text', content: '完好承诺' },
       intent: 'after-run',

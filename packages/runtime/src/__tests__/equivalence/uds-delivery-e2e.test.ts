@@ -923,7 +923,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       console.log('UDS-R1 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r1-'))
       const MARK = 'UDS-R1-PROBE'
-      const DELIVERY_ID = 'u-1a0000r1-0000-4000-8000-000000000001'
+      const DELIVERY_ID = 'u-1a0000f1-0000-4000-8000-000000000001'
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
@@ -983,7 +983,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r2-'))
       const OLD = 'UDS-R2-OLD-TEXT'
       const NEW = 'UDS-R2-NEW-TEXT'
-      const DELIVERY_ID = 'u-2a0000r2-0000-4000-8000-000000000002'
+      const DELIVERY_ID = 'u-2a0000f2-0000-4000-8000-000000000002'
       let fx: PiFixture | undefined
       let fx2: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
@@ -1061,7 +1061,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       console.log('UDS-R3 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r3-'))
       const MARK = 'UDS-R3-PROBE'
-      const DELIVERY_ID = 'u-3a0000r3-0000-4000-8000-000000000003'
+      const DELIVERY_ID = 'u-3a0000f3-0000-4000-8000-000000000003'
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
@@ -1127,7 +1127,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       console.log('UDS-R4 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r4-'))
       const MARK = 'UDS-R4-PROBE'
-      const DELIVERY_ID = 'u-4a0000r4-0000-4000-8000-000000000004'
+      const DELIVERY_ID = 'u-4a0000f4-0000-4000-8000-000000000004'
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
@@ -1163,7 +1163,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       console.log('UDS-R5 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r5-'))
       const MARK = 'UDS-R5-PROBE'
-      const DELIVERY_ID = 'u-5a0000r5-0000-4000-8000-000000000005'
+      const DELIVERY_ID = 'u-5a0000f5-0000-4000-8000-000000000005'
       const LONG_TASK = Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n')
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
