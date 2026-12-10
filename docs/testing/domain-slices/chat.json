@@ -94,7 +94,6 @@
   "tests": [
     "packages/core/src/domain/chat/**",
     "packages/core/src/domain/session/**",
-    "packages/extension-protocol/src/fs-guard.test.ts",
     "packages/renderer/src/__tests__/chat-panel-bundle.test.ts",
     "packages/renderer/src/__tests__/chat-store-reset.test.ts",
     "packages/renderer/src/__tests__/components/MessageStream-truncated-bar.test.ts",

@@ -150,7 +150,6 @@
     "packages/shared/src/__tests__/log-keep-days.test.ts",
     "packages/shared/src/__tests__/paths.test.ts",
     "packages/shared/src/__tests__/pi-default-prompt.test.ts",
-    "packages/shared/src/__tests__/pi-distribution.test.ts",
     "packages/shared/src/__tests__/platform-capabilities.test.ts",
     "packages/shared/src/__tests__/protocol-seq.test.ts",
     "packages/shared/src/__tests__/segments.test.ts",
