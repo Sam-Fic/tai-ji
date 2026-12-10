@@ -22,7 +22,7 @@
  * 运行：cd apps/electron && pnpm run test:main（fs-pool 门控集成池，TAIJI_TEST_INTEGRATION=1 真跑）
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_ACCESS_FILENAME } from '@taiji/shared'
@@ -243,6 +243,26 @@ describe('remote-access 连接信息 IPC', () => {
 
     await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('换绑回执超时')
     expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
+  })
+
+  it('set-remote-access-enabled：ack 失败且回滚写也失败（dataDir 只读）→ 原始错误照常上抛 + 回滚失败响亮日志（C5-4 可归因）', async () => {
+    seedConfig(false)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    // chmod 时序：sendFrame mock 被调即首写已完成——此刻才把 dataDir 变只读，让 catch
+    // 块内的回滚写必败（handler 首写仍在 try 外，先 chmod 会卡死首写而非回滚）
+    sendFrameMock.mockImplementation(async () => {
+      chmodSync(TMP_DATA_DIR, 0o500)
+      return { ok: false, bound: 'lan', detail: 'listen failed: boom' }
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('listen failed: boom')
+      expect(errorSpy.mock.calls.map(String).join('\n')).toContain('关态回写也失败')
+    } finally {
+      chmodSync(TMP_DATA_DIR, 0o700)
+      errorSpy.mockRestore()
+    }
   })
 
   it('set-remote-access-enabled：状态不变（false→false）→ 不发帧', async () => {

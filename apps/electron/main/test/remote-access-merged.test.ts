@@ -142,9 +142,10 @@ describe("remote-access-store", () => {
       expect(errorSpy).not.toHaveBeenCalled()
     })
 
-    it('非 ENOENT 读失败（路径被目录占位，EISDIR 形态）→ 响亮日志含恢复指引 + 关态空 token 降级（不写回）', () => {
+    it('非 ENOENT 读失败（路径被目录占位）→ lstat 前置拦下（不是常规文件）+ 恢复指引 + 关态空 token 降级（不写回）', () => {
       // 真实 fs 形态制造读失败（vi.spyOn 对 node:fs ESM namespace 不可 redefine）：
-      // 配置文件路径被目录占位 → readFileSync 抛 EISDIR（非 ENOENT）
+      // 配置文件路径被目录占位 → lstat isFile 不命中（C5-1 防线：目录与 FIFO 同归
+      // 「不是常规文件」拦下，不进 readFileSync，EISDIR 形态不再可达）
       mkdirSync(FILE_PATH)
       try {
         const config = readRemoteAccessConfig(TMP_DATA_DIR)
@@ -153,11 +154,11 @@ describe("remote-access-store", () => {
         expect(config.enabled).toBe(false)
         expect(config.token).toBe('')
         expect(config.createdAt).toBeTruthy()
-        // 降级 ≠ 吞错：响亮日志（读失败原因 + 恢复指引），对齐 E10 处理强度
+        // 降级 ≠ 吞错：响亮日志（拦截原因 + 恢复指引），对齐 E10 处理强度
         expect(errorSpy).toHaveBeenCalledTimes(1)
         const message = String(errorSpy.mock.calls[0]?.[0])
         expect(message).toContain(REMOTE_ACCESS_FILENAME)
-        expect(message).toContain('EISDIR')
+        expect(message).toContain('不是常规文件')
         expect(message).toContain('恢复')
         expect(message).toContain('远程访问面板')
         // 读失败降级不写回（目录占位原样留存；若误触写回，rename 落目录路径会失败）

@@ -25,7 +25,7 @@
  * dataDir 参数注入（测试用），缺省 getDataDir() 动态推导——禁硬编码数据目录。
  */
 import { randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isRemoteAccessConfigShape, REMOTE_ACCESS_FILENAME, REMOTE_TOKEN_HEX64, type RemoteAccessConfig } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
@@ -33,6 +33,14 @@ import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
 
 /** remote token 熵：32 字节 = 256 bit（hex 编码后 64 字符），对齐 runtime-token 量级。 */
 const REMOTE_TOKEN_BYTES = 32
+
+/** UTF-8 BOM 首字符（stripBom 判据）：JSON.parse 不接受这个首字符。 */
+const UTF8_BOM = 0xfeff
+
+/** 去 UTF-8 BOM：编辑器「UTF-8 with BOM」常态产物，不剥会把合法存档误判成非法 JSON。 */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === UTF8_BOM ? text.slice(1) : text
+}
 
 /**
  * remote-access.json 文件权限：owner 读写（0600）。文件承载 remote token（LAN 上
@@ -95,17 +103,35 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
 /**
  * 读取当前配置。
  *
+ * - 读前 lstat isFile 前置（对齐 remote-link host-store 防线）：路径不是常规文件
+ *   （FIFO / 设备 / 目录 / 指向它们的符号链接——lstat 不跟随）时不打开文件，fail-closed
+ *   告警 + 降级关态配置（开 FIFO 会阻塞到有写入方为止，本函数在 IPC handler 与每次
+ *   spawn 路径上被调用，阻塞即 main 事件循环冻结——宁可没有配置，不能冻结 main）；
  * - 缺文件（ENOENT）→ 默认关态配置（内存返回，不落盘——首次开启/轮换时才产生文件）；
  * - 其他读失败（EACCES/EISDIR 等路径异常）→ 响亮日志照记（降级 ≠ 吞错，对齐 E10 处理
  *   强度）+ 按缺文件同形态降级为默认关态（fail-closed 不变，文件未被改动，不写回）；
+ * - 内容读入后先 stripBom 再解析（BOM 形态的合法存档不触发 E10 静默轮换 token——
+ *   重建副作用是所有已配对客户端旧 token 失效，能避免的误判必须避免）；
  * - 文件损坏 → E10 重建：写回默认配置 + 响亮日志（ensureRemoteAccessIntegrity）。
  *
  * @param dataDir 可选数据根目录（测试注入）；缺省读 getDataDir()
  */
 export function readRemoteAccessConfig(dataDir?: string): RemoteAccessConfig {
+  const filePath = resolveRemoteAccessFilePath(dataDir)
   let raw: string
   try {
-    raw = readFileSync(resolveRemoteAccessFilePath(dataDir), 'utf-8')
+    // lstat 不跟随符号链接：指向 FIFO/设备的符号链接在这里同样按「不是常规文件」拦下。
+    // throwIfNoEntry=false 让「缺文件」（常态）返回 undefined 照常走 readFileSync 的既有
+    // ENOENT 分支（单一出口）；lstat 的其他失败（EACCES 等）由下方既有错误分支同型处置。
+    const st = lstatSync(filePath, { throwIfNoEntry: false })
+    if (st !== undefined && !st.isFile()) {
+      console.error(
+        `[remote-access] ${REMOTE_ACCESS_FILENAME} 不是常规文件 — 不读取，降级为关态配置（token 空 = 缺失形态，本进程内生效，原文件未被改动）。` +
+          '恢复：删除或移走该文件后重启应用；或回桌面端 设置 → 远程访问面板 重新开启（将重写文件并重启 runtime 生效）',
+      )
+      return createDegradedRemoteAccessConfig()
+    }
+    raw = readFileSync(filePath, 'utf-8')
   } catch (error) {
     // 缺文件是首次启动的正常形态：静默降级，不报错不落盘
     if (isErrnoException(error) && error.code === 'ENOENT') {
@@ -139,7 +165,7 @@ export function readRemoteAccessConfig(dataDir?: string): RemoteAccessConfig {
 function ensureRemoteAccessIntegrity(raw: string, dataDir?: string): RemoteAccessConfig {
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = JSON.parse(stripBom(raw))
   } catch {
     parsed = undefined // 非法 JSON 走统一重建分支
   }

@@ -115,11 +115,29 @@ export function parseRemoteAccessToken(raw: string): string | null {
  * 频控 error 日志（首次响亮含恢复指引，同因重复降 debug——语义见上方频控注释）。
  * 组合根仅在 `--remote-access` 开态把本函数装配为 remoteTokenProvider——关态不装配，
  * 本函数不被调用（关态零 IO）。
+ *
+ * 读前 lstat isFile 前置（C5-2，对齐 main store / host-store 防线形态）：路径不是常规
+ * 文件（FIFO / 设备 / 目录 / 指向它们的符号链接——lstat 不跟随）时不打开文件，走既有
+ * reportRemoteReadFailure 频控通道 fail-closed 返回 null。开 FIFO 会阻塞到有写入方为止，
+ * 而本函数在每次 WS auth 握手热读（双态恒装配）——阻塞即 runtime 事件循环冻结、全部
+ * 会话停摆；宁可该次握手无 remote 通道，不能冻结 runtime。throwIfNoEntry=false 让
+ * 「缺文件」（常态）返回 undefined 照常走 readFileSync 的既有 ENOENT 分支（cause
+ * read-ENOENT 不变），不另设频控因。
  */
 export function readRemoteAccessToken(): string | null {
   const filePath = join(getDataDir(), REMOTE_ACCESS_FILENAME)
   let raw: string
   try {
+    const st = fs.lstatSync(filePath, { throwIfNoEntry: false })
+    if (st !== undefined && !st.isFile()) {
+      reportRemoteReadFailure(
+        'not-regular-file',
+        `[runtime] remote access: ${filePath} 不是常规文件（FIFO/设备/目录）— 不读取，remote token 不可用` +
+          '（fail-closed：仅 spawn token 可认证，远程客户端将全部被拒）。' +
+          '恢复：删除或移走该文件，回桌面端 设置 → 远程访问面板 重新开启（将重写文件）',
+      )
+      return null
+    }
     raw = fs.readFileSync(filePath, 'utf-8')
   } catch (error) {
     // cause 含 fs error code（ENOENT/EACCES 等）——不含 error.message，其内嵌文件

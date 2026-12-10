@@ -112,7 +112,18 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
       } catch (error) {
         // ack ok:false / 帧不可达（R3/R4）：文件回写关态——面板展示的开关态跟随文件事实，
         // 不保留「实际未生效」的开启态；错误上抛 renderer 显形（错误可操作文案由链路层给出）。
-        setRemoteAccessEnabled(false)
+        // 回滚写包内层 try-catch（C5-4）：回滚自身失败（如 dataDir 只读）不吞原始帧错误——
+        // 回滚失败只追加响亮日志（可归因：磁盘错误是第二故障，不该覆盖换绑失败原因），
+        // 原始错误照常上抛。
+        try {
+          setRemoteAccessEnabled(false)
+        } catch (rollbackError) {
+          const rollbackDetail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          console.error(
+            `[remote-access] 开关失败后的关态回写也失败（${rollbackDetail}）— 文件仍可能停留在非关态，以 runtime 实际监听态为准。` +
+              '恢复：检查数据目录写权限后重试开关切换',
+          )
+        }
         throw error instanceof Error ? error : new Error(String(error))
       }
     }
