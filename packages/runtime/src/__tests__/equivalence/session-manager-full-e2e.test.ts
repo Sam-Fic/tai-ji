@@ -74,6 +74,7 @@ import {
   scanPiSessions,
 } from '../../infra/pi/session-file-utils.js'
 import { SESSION_MANAGER_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import type { DeliveryMeta } from '@zhushanwen/session-delivery'
 import { buildInternalCustomMessageParams } from '@zhushanwen/pi-rpc'
 import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import type { ISessionService } from '../../interfaces.js'
@@ -248,7 +249,7 @@ function openMarkerChain(): MarkerChain {
       getOrCreateDelivery: () => {
         throw new Error('send not exercised in this e2e')
       },
-      sendDirect: async (_sessionId, _text, meta) => {
+      sendDirect: async (_sessionId: string, _text: string, meta?: DeliveryMeta) => {
         if (
           meta && typeof meta === 'object' &&
           typeof (meta as { notifyId?: unknown }).notifyId === 'string' &&

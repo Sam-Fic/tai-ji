@@ -45,7 +45,7 @@ describe("AB-01 跨包键空间契约：runtime 写侧 sessionId 键 ↔ 扩展�
     const store = createDiskDeliveryStoreForSession(SESSION_ID);
     store.persist({
       id: "p-contract-1",
-      lane: "notify",
+      lane: "direct",
       payload: { kind: "text", content: "contract probe" },
       intent: "interrupt-at-turn-boundary",
       recordedAt: 1,
@@ -60,7 +60,7 @@ describe("AB-01 跨包键空间契约：runtime 写侧 sessionId 键 ↔ 扩展�
     const store = createDiskDeliveryStoreForSession(SESSION_ID);
     store.persist({
       id: "p-contract-2",
-      lane: "notify",
+      lane: "direct",
       payload: { kind: "text", content: "contract probe 2" },
       intent: "interrupt-at-turn-boundary",
       recordedAt: 1,
@@ -77,7 +77,7 @@ describe("AB-01 跨包键空间契约：runtime 写侧 sessionId 键 ↔ 扩展�
     const store = createDiskDeliveryStoreForSession(SESSION_ID);
     store.persist({
       id: "p-contract-3",
-      lane: "notify",
+      lane: "direct",
       payload: { kind: "text", content: "contract probe 3" },
       intent: "interrupt-at-turn-boundary",
       recordedAt: 1,
