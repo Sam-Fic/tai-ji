@@ -41,7 +41,7 @@ import type { RemoteAccessConfig, RemoteAccessInfo } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { enumerateLanAddresses } from '../remote-access/lan-addresses.js'
 import { resolveMobileDistEnv, resolveMobileDistPath } from '../remote-access/mobile-dist.js'
-import { readRemoteAccessConfig, rotateRemoteAccessToken, setRemoteAccessEnabled } from '../remote-access/store.js'
+import { readRemoteAccessConfig, rotateRemoteAccessToken, setRemoteAccessEnabled, writeRemoteAccessConfig } from '../remote-access/store.js'
 import { sendRuntimeRemoteAccessFrame } from '../remote-link/loopback-control.js'
 import { isValidRemoteAccessEnabled } from './input-validators.js'
 
@@ -94,27 +94,48 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
   // 开关切换（desktop-remote-connect M2 A2 免重启）：先落盘（开关权威态 = remote-access.json）；
   // 开关状态实际变化且 runtime 在跑（目标快照在场）时经回环控制连接发换绑帧等 ack——
   // 监听地址切换在 runtime 进程内完成（close→listen，存量连接存活），本层零重启编排。
-  // ack ok:false / 帧不可达：文件回写关态并上抛（面板跟事实走，R3/R4）；runtime 未跑
-  // 只落盘，下次启动自然生效。E27：返回直接复用 RemoteAccessInfo（restarted 信封已删）。
+  // 失败回写四分（DR-1/DR-2，与 runtime 侧串行化/回滚机制联动）：
+  //   (a) ack ok → 保持返回（换绑已落地）；
+  //   (b) ok:false 且 detail 含 'in-flight' → server 未受理本帧（监听态未变），文件恢复
+  //       点击前值，上抛「操作冲突请重试」——不写关态（那会把先到帧的终态覆盖成漂移）；
+  //   (c) ok:false 且 detail 含 'reverted-to:' → server 已回滚到原绑定面，点击前文件值
+  //       即实际态，恢复它并上抛原始 detail；
+  //   (d) 其余失败（回滚也失败的 fatal / 帧不可达 R3）→ 维持回写关态（fail-closed，
+  //       C2-F2 registered 裁决的读法），回滚写内层保护（C5-4 可归因）。
   ipcMain.handle(SET_REMOTE_ACCESS_ENABLED, async (_event, enabled: unknown) => {
     if (!isValidRemoteAccessEnabled(enabled)) {
       throw new Error('set-remote-access-enabled: enabled must be a boolean')
     }
-    const before = readRemoteAccessConfig().enabled
+    // 点击前全量快照（DR-1/DR-2 的恢复值）：失败分支 (b)/(c) 用它恢复文件 = 点击前事实
+    const beforeConfig = readRemoteAccessConfig()
     setRemoteAccessEnabled(enabled)
     const snapshot = deps.runtime.targetSnapshot
-    if (enabled !== before && snapshot !== null) {
+    if (enabled !== beforeConfig.enabled && snapshot !== null) {
+      let failureDetail: string | null = null
       try {
         const ack = await sendRuntimeRemoteAccessFrame(snapshot.port, snapshot.token, enabled)
         if (!ack.ok) {
-          throw new Error(ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`)
+          failureDetail = ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`
         }
       } catch (error) {
-        // ack ok:false / 帧不可达（R3/R4）：文件回写关态——面板展示的开关态跟随文件事实，
-        // 不保留「实际未生效」的开启态；错误上抛 renderer 显形（错误可操作文案由链路层给出）。
-        // 回滚写包内层 try-catch（C5-4）：回滚自身失败（如 dataDir 只读）不吞原始帧错误——
-        // 回滚失败只追加响亮日志（可归因：磁盘错误是第二故障，不该覆盖换绑失败原因），
-        // 原始错误照常上抛。
+        // 帧不可达（R3 runtime 不可达形态）：server 侧未受理本帧，按 fatal 分支 fail-closed
+        failureDetail = error instanceof Error ? error.message : String(error)
+      }
+      if (failureDetail !== null) {
+        if (failureDetail.includes('in-flight')) {
+          // (b) 并发冲突：先到帧正在换绑，本帧未受理且未改变 server 事实——恢复点击前
+          // 值（面板跟事实走），错误可重试（DR-1）。
+          writeRemoteAccessConfig(beforeConfig)
+          throw new Error(`操作冲突，请重试：另一处开关操作正在进行（${failureDetail}）`)
+        }
+        if (failureDetail.includes('reverted-to:')) {
+          // (c) server 已回滚到原绑定面：点击前文件值即实际态，恢复它（DR-2），
+          // 原始失败 detail 照常上抛显形。
+          writeRemoteAccessConfig(beforeConfig)
+          throw new Error(failureDetail)
+        }
+        // (d) fatal：回滚也失败 / 帧不可达——回写关态收敛到鉴权最严态（fail-closed）。
+        // 回滚写包内层 try-catch（C5-4）：回滚自身失败不吞原始错误，只追加响亮日志。
         try {
           setRemoteAccessEnabled(false)
         } catch (rollbackError) {
@@ -124,7 +145,7 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
               '恢复：检查数据目录写权限后重试开关切换',
           )
         }
-        throw error instanceof Error ? error : new Error(String(error))
+        throw new Error(failureDetail)
       }
     }
     return buildRemoteAccessInfo(deps)

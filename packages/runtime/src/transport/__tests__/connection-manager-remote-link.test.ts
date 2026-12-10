@@ -489,6 +489,8 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       const second = await waitAck('ra-serial-2')
       expect(second.ok).toBe(false)
       expect(second.detail).toContain('in-flight')
+      // DR-4：bound 填当前实际绑定面（enable 在途、旧绑定 loopback 尚未变更）非占位值
+      expect(second.bound).toBe('loopback')
       const first = await waitAck('ra-serial-1')
       expect(first).toEqual({ ok: true, bound: 'lan' })
       // 终态 = 先到帧的语义：绑定面 lan（第二帧未触碰监听态）
@@ -498,6 +500,37 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       sendRemoteAccess(ws, false, 'ra-serial-3')
       expect(await waitAck('ra-serial-3')).toEqual({ ok: true, bound: 'loopback' })
       await expectPong(ws)
+    })
+
+    it('DR-4：in-flight 拒绝的 ack bound 填当前实际绑定面（lan 起始 + disable 在途 → bound lan 非占位 loopback）', async () => {
+      // spawn 即 0.0.0.0（lan 起始）；disable 帧先到（lan→loopback 换绑在途），
+      // enable 帧后到被拒——此时监听态其实是 lan（旧绑定），占位值 'loopback' 会误导
+      opened.push(await startManager(SPAWN_TOKEN, {}, '0.0.0.0'))
+      const { conn } = opened[0]
+      const { ws } = await connectAndAuth(opened[0].port, SPAWN_TOKEN)
+      const acks: Array<{ id?: string; payload: AckPayload }> = []
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+        if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE) acks.push({ id: msg.id, payload: msg.payload as AckPayload })
+      })
+      const waitAck = async (id: string): Promise<AckPayload> => {
+        await vi.waitFor(() => {
+          expect(acks.some((a) => a.id === id)).toBe(true)
+        })
+        return acks.find((a) => a.id === id)!.payload
+      }
+
+      sendRemoteAccess(ws, false, 'ra-lan-dis-1')
+      sendRemoteAccess(ws, true, 'ra-lan-dis-2')
+      const rejected = await waitAck('ra-lan-dis-2')
+      expect(rejected.ok).toBe(false)
+      expect(rejected.detail).toContain('in-flight')
+      expect(rejected.bound).toBe('lan')
+      // 先到帧终态：绑定面回落 loopback
+      const first = await waitAck('ra-lan-dis-1')
+      expect(first).toEqual({ ok: true, bound: 'loopback' })
+      const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
+      expect(addr?.address).toBe('127.0.0.1')
     })
 
     it('listen 失败注入：立即回绑原绑定面（ack ok:false 携回滚 detail，监听拓扑不留残态）', async () => {
@@ -529,6 +562,8 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         expect(ack.ok).toBe(false)
         expect(ack.detail).toContain('EADDRINUSE')
         expect(ack.detail).toContain('rolled back')
+        // DR-2：reverted-to 标记在场（main 侧凭它恢复点击前文件值而非回写关态）
+        expect(ack.detail).toContain('reverted-to:127.0.0.1')
         // 监听拓扑恢复原态：绑定面仍回环，新连接照常进入（无监听残态已消除）
         const addr = httpServer.address()
         expect(addr !== null && typeof addr === 'object' && addr.address === '127.0.0.1').toBe(true)

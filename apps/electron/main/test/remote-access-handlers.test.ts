@@ -235,6 +235,48 @@ describe('remote-access 连接信息 IPC', () => {
     expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
   })
 
+  it('set-remote-access-enabled：in-flight 冲突 → 文件恢复点击前值 + 上抛可重试错误，不写关态（DR-1）', async () => {
+    // seed 开态 + 点关：点击前文件值 = enabled true——in-flight 被拒后必须恢复它
+    //（若误走回写关态分支，文件=关而 server=先到帧终态，正是 DR-1 的漂移形态）
+    seedConfig(true)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({ ok: false, bound: 'lan', detail: 'rebind in-flight' })
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('操作冲突')
+    const restored = JSON.parse(readConfigRaw()) as { enabled: boolean; token: string }
+    expect(restored.enabled).toBe(true)
+    expect(restored.token).toBe('a'.repeat(64))
+  })
+
+  it('set-remote-access-enabled：reverted-to 标记 → 文件恢复点击前值（server 已回滚原绑定面，该值即实际态）（DR-2）', async () => {
+    seedConfig(true)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({
+      ok: false,
+      bound: 'lan',
+      detail: 'listen EADDRINUSE (rebind failed; listener rolled back to 0.0.0.0:3310, reverted-to:0.0.0.0)',
+    })
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('reverted-to:0.0.0.0')
+    expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
+  })
+
+  it('set-remote-access-enabled：无标记 fatal（回滚也失败）→ 维持回写关态 fail-closed（DR-1/DR-2 分派面 d）', async () => {
+    seedConfig(true)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    sendFrameMock.mockResolvedValue({
+      ok: false,
+      bound: 'lan',
+      detail: 'listen EADDRINUSE (rebind failed; rollback to 0.0.0.0 also failed — listener down, restart runtime to recover)',
+    })
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('rollback to 0.0.0.0 also failed')
+    expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(false)
+  })
+
   it('set-remote-access-enabled：帧不可达（transport throw）→ 文件回写关态 + 上抛（R3）', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })

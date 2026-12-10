@@ -261,6 +261,13 @@ export class ConnectionManager {
   /** 远程受控重启的退出执行口（见 ConnectionManagerOptions.onRestartRequested）；null = 直接退出。 */
   private readonly onRestartRequested: (() => void) | null
   /**
+   * 最近一次成功 listen 的绑定面（DR-4）：in-flight 拒绝 ack bound 字段的事实源——
+   * 换绑在途窗口（close 已执行、listen 未落定）address() 为 null，无法从 server 读
+   * 「当前实际绑定面」；本成员在每次 listen 成功时更新（start / 主尝试 / 回滚共用），
+   * 语义 = 消费者要的「当前实际绑定面」（最近成功态），不再填占位值误导。
+   */
+  private lastBoundHost: string = DEFAULT_LISTEN_HOST
+  /**
    * 每连接心跳计时器的清理函数（连接池全生命周期管理）：连接关闭即清，stop() 全量清，
    * 防关停路径残留 setInterval 阻断进程退出。
    */
@@ -336,6 +343,7 @@ export class ConnectionManager {
         reject(err)
       })
       this.httpServer.listen(this.port, host, () => {
+        this.lastBoundHost = host
         console.log(`[runtime] listening on ${host}:${this.port}`)
         resolve()
       })
@@ -618,9 +626,11 @@ export class ConnectionManager {
    */
   private handleRuntimeRemoteAccess(ws: WsType, msg: ClientMessage): void {
     // 换绑串行点：在途换绑期间后续帧直接拒（ack ok:false 携 in-flight detail）——不排队
-    //（排队会把终态变成「后到帧覆盖」）、不改监听态、不踢连接。
+    //（排队会把终态变成「后到帧覆盖」）、不改监听态、不踢连接。bound 填当前实际绑定面
+    //（DR-4：lastBoundHost 事实源，非占位值）。
     if (rebindInFlight) {
-      this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: 'loopback', detail: 'rebind in-flight' })
+      const currentBound = this.lastBoundHost === LAN_LISTEN_HOST ? 'lan' : 'loopback'
+      this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: currentBound, detail: 'rebind in-flight' })
       return
     }
     // wire 载荷不可信（JSON.parse 只判形不判型）：enabled 非 boolean 不换绑，ack ok:false
@@ -672,7 +682,9 @@ export class ConnectionManager {
       return this.listenOn(port, previousHost).then(
         () => {
           console.warn(`[runtime] rebind to ${targetHost} failed (${err.code ?? err.message}) — listener rolled back to ${previousHost}:${port}`)
-          err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port})`
+          // reverted-to 标记（DR-2）：main 侧凭它区分「server 已回滚到原绑定面」与 fatal——
+          // 前者点击前文件值即实际态（不回写关态），后者 fail-closed 写关态。
+          err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port}, reverted-to:${previousHost})`
           throw err
         },
         (rollbackErr: NodeJS.ErrnoException) => {
@@ -693,6 +705,7 @@ export class ConnectionManager {
     return new Promise((resolve, reject) => {
       const onListening = (): void => {
         cleanup()
+        this.lastBoundHost = host
         resolve()
       }
       const onError = (err: NodeJS.ErrnoException): void => {
