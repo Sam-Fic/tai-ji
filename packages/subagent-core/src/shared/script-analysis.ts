@@ -23,6 +23,11 @@
  *    名字 = 作用域，无漏网）；
  * ③ phase 实参恒字面量（R-B），静态分区清单 sound。
  *
+ * 文件分工：本文件持有规则登记表、收集主遍历与入口；契约类型与底层 AST 判定工具
+ * （AcornNode / AnalysisCtx / finding / childNodes 等）在 script-analysis-ast.ts
+ * 共享词汇契约层（本文件 re-export，外部消费方 import 面不变），各规则的判据实现
+ * （check 函数族）在 script-analysis-rule-checks.ts，经入口统一消费。
+ *
  * 判定口径：名字级、不模拟执行。R-F（禁 shadow）使名字级分析精确到作用域。
  * 动态形态（opts 预构、函数数组、嵌套 parallel 等）不是「尽力识别」，而是 R-C/R-A
  * 显式拒绝——方言外写法在 lint 红 / parser `unsupported` 显式失败，不静默错图。
@@ -30,48 +35,49 @@
 
 import * as acorn from "acorn";
 import { parseResourceMeta } from "./meta-parser.ts";
+import {
+  ORCHESTRATION_NAMES,
+  type AcornNode,
+  type AnalysisCtx,
+  type ConstructionSite,
+  type DialectFinding,
+  type DialectRuleId,
+  type DispatchSite,
+  childNodes,
+  isAnyFunction,
+  isAskCall,
+  isCallOf,
+  isTwoStringAgentCall,
+  literalStringOf,
+} from "./script-analysis-ast.ts";
+import {
+  checkRABareCalleeOnly,
+  checkRBPhaseLiteral,
+  checkRCParallelArgs,
+  checkRDChainedAsk,
+  checkRFNoShadow,
+  checkRGHelperDisplayName,
+} from "./script-analysis-rule-checks.ts";
 
-/** 编排注入名（worker PRE 注入的全局；见 worker-script-builder 的 agent/parallel/pipeline/phase）。 */
-export const ORCHESTRATION_NAMES: readonly string[] = ["agent", "parallel", "pipeline", "phase"] as const;
-
-/** 方言规则 id（finding.ruleId 的闭集；parser 按它判 unsupported 归因）。 */
-export type DialectRuleId = "R-A" | "R-B" | "R-C" | "R-D" | "R-F" | "R-G";
-
-/** 方言 finding（lint 的 LintFinding 之上多 ruleId——机器归因与测试断言的键）。 */
-export interface DialectFinding { // oe-exempt:20261210:framework:workflow-dialect 分析器产物数据形状——lint 与 parser 消费的 finding 契约（非抽象接口），同 DialectRule 先例
-  ruleId: DialectRuleId;
-  severity: "error" | "warning";
-  line: number;
-  message: string;
-  suggestion: string;
-}
-
-/** 派发点（用户代码发起一次 agent 执行的语法位置；三类见 kind 注释）。 */
-export interface DispatchSite { // oe-exempt:20261210:framework:workflow-dialect 分析器产物数据形状——lint 与 parser 两个消费者共享的契约类型（非抽象接口），同 DialectRule 先例
-  /** direct = 裸 agent(...) 直呼；dispatch-helper-call = 派发 helper 的调用点；chained-ask = `.ask(` 派发点。 */
-  kind: "direct" | "dispatch-helper-call" | "chained-ask";
-  /** 调用点 CallExpression 节点（acorn AST 引用，parser 提取模板/实参用）。 */
-  callNode: AcornNode;
-  /** callee 起点行（1-based，与运行时帧坐标同文本同基）。 */
-  line: number;
-  /** callee 起点列（1-based，与 V8 CallSite.getColumnNumber() 同基——两宿主列号语义经阶段 0 V0-3 真机确认零偏移）。 */
-  column: number;
-}
-
-/**
- * 两字符串构造点（`agent("name", "persona")` 原生链式签名的身份对象创建位置）。
- * 构造点不是派发点（派发发生在 `.ask(`）；登记它只为两件事：
- * ① chained-ask 派发点的模板名解析（经绑定名或直接链回溯到构造点第一实参）；
- * ② R-D 判定（`.ask(` 的 object 必须能按名字解析到构造点）。
- */
-export interface ConstructionSite { // oe-exempt:20261210:framework:workflow-dialect 分析器产物数据形状——chained-ask 模板解析与 R-D 判定的回溯表条目（非抽象接口），同 DialectRule 先例
-  /** 绑定名（`const h = agent(...)` 时有；直接链形态无绑定名）。 */
-  bindingName?: string;
-  /** 构造点第一实参：纯字面量时 = 字符串值；模板字面量（含插值）时 = 源文本切片（含反引号与 ${...}，parser 显示层的原始形态）。 */
-  nameLiteral: string;
-  line: number;
-  column: number;
-}
+// 共享词汇契约层单点在 script-analysis-ast.ts；经本文件 re-export 保持外部消费方 import 面不变。
+export {
+  ORCHESTRATION_NAMES,
+  childNodes,
+  finding,
+  isAnyFunction,
+  isAskCall,
+  isCallOf,
+  isTwoStringAgentCall,
+  literalStringOf,
+} from "./script-analysis-ast.ts";
+export type {
+  AcornNode,
+  AnalysisCtx,
+  ConstructionSite,
+  DialectFinding,
+  DialectRuleId,
+  DispatchSite,
+} from "./script-analysis-ast.ts";
 
 export interface WorkflowScriptAnalysis { // oe-exempt:20261210:framework:workflow-dialect 分析器产物数据形状——lint 与 parser 两个消费者共享的契约类型（非抽象接口），同 DialectRule 先例
   dispatchSites: DispatchSite[];
@@ -91,83 +97,6 @@ export type WorkflowScriptAnalysisResult = // oe-exempt:20261210:framework:workf
   | { ok: true; analysis: WorkflowScriptAnalysis }
   | { ok: false; code: "parse_failed"; message: string };
 
-// ── 最小 AST 形态（宽松局部接口，同 workflow-dag-parser 的模式——不引入 @types/estree）──
-
-export interface AcornNode { // oe-exempt:20261210:framework:workflow-dialect 分析器内部数据形状（非抽象接口），同 DialectRule 先例
-  type: string;
-  start: number;
-  end: number;
-  loc?: { start: { line: number; column: number }; end: { line: number; column: number } };
-  [key: string]: unknown;
-}
-
-const isNode = (v: unknown): v is AcornNode =>
-  typeof v === "object" && v !== null && typeof (v as AcornNode).type === "string";
-
-/** 按源码序收集直接子节点（遍历序 = 词法序）。 */
-function childNodes(node: AcornNode): AcornNode[] {
-  const out: AcornNode[] = [];
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const item of value) if (isNode(item)) out.push(item);
-    } else if (isNode(value)) {
-      out.push(value);
-    }
-  }
-  return out.sort((a, b) => a.start - b.start);
-}
-
-/** 字面串提取：StringLiteral，或无表达式的 TemplateLiteral（cooked 值）。 */
-function literalStringOf(node: AcornNode | undefined): string | undefined {
-  if (node == null) return undefined;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && (node.expressions as unknown[]).length === 0) {
-    const quasi = (node.quasis as AcornNode[])[0];
-    const cooked = quasi?.value as { cooked?: unknown } | undefined;
-    return typeof cooked?.cooked === "string" ? cooked.cooked : undefined;
-  }
-  return undefined;
-}
-
-/**
- * 字符串形态实参：StringLiteral，或任意 TemplateLiteral（含插值）。
- * 原生链式签名 agent(name, persona) 的名字普遍带插值（实例名带轮次/序号，如
- * `dmg-reviewer-${dim}-r${round}`）——插值只影响名字的显示值，不影响「这是字符串实参」
- * 的形态事实；构造点判定（isTwoStringAgentCall）按形态，不要求静态求值（那是 R-B
- * 对 phase 分区名的更高要求——分区清单必须 sound）。显示值取源文本（见 constructions 登记）。
- */
-function isStringArg(node: AcornNode | undefined): boolean {
-  if (node == null) return false;
-  return (node.type === "Literal" && typeof node.value === "string") || node.type === "TemplateLiteral";
-}
-
-const calleeName = (node: AcornNode): string | undefined => {
-  if (node.type !== "CallExpression") return undefined;
-  const callee = node.callee as AcornNode;
-  return callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
-};
-
-const isCallOf = (node: AcornNode, name: string): boolean => calleeName(node) === name;
-
-/** 两字符串 agent 调用（原生链式签名的构造点形态；字符串形态含模板字面量，见 isStringArg）。 */
-function isTwoStringAgentCall(node: AcornNode): boolean {
-  if (!isCallOf(node, "agent")) return false;
-  const args = node.arguments as AcornNode[];
-  return args.length === 2 && isStringArg(args[0]) && isStringArg(args[1]);
-}
-
-/** `.ask(` 成员调用（含 optional chaining；computed 形态 `x["ask"](` 不认——方言不收）。 */
-function isAskCall(node: AcornNode): boolean {
-  if (node.type !== "CallExpression") return false;
-  const callee = node.callee as AcornNode;
-  if (callee.type !== "MemberExpression" || (callee.computed as boolean) === true) return false;
-  const prop = callee.property as AcornNode;
-  return prop.type === "Identifier" && prop.name === "ask";
-}
-
-const isAnyFunction = (node: AcornNode): boolean =>
-  node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression";
-
 // ── 方言规则表（唯一登记处；新增规则 = 在此追加条目 + 对应检测函数）──
 
 export interface DialectRule { // oe-exempt:20261210:framework:workflow-dialect 方言规则数据形状——规则表条目（summary 为文档派生源），非抽象接口
@@ -178,8 +107,8 @@ export interface DialectRule { // oe-exempt:20261210:framework:workflow-dialect 
 }
 
 /**
- * 规则清单（id ↔ 判据的机器落点在各 check 函数；本表是规则唯一登记处，
- * 机器门禁 .githooks/check-workflow-scripts.mjs 对拍）：
+ * 规则清单（id ↔ 判据的机器落点在各 check 函数，实现于 script-analysis-rule-checks.ts；
+ * 本表是规则唯一登记处，机器门禁 .githooks/check-workflow-scripts.mjs 对拍）：
  * - R-A：四个注入名只许作裸 callee（`execute` 形参解构除外）——作值传递 / 简写属性 /
  *   computed 成员即「派发对 DAG 不可见」，error。
  * - R-B：`phase()` 实参恒为字符串字面量（含零表达式模板）；零参 error——动态分区名
@@ -204,40 +133,6 @@ export const WORKFLOW_DIALECT_RULES: readonly DialectRule[] = [
   { id: "R-F", severity: "error", summary: "禁止声明名为 agent/parallel/pipeline/phase 的函数、参数或变量（防止遮蔽注入的编排指令）" },
   { id: "R-G", severity: "warning", summary: "派发 helper 的第一个参数建议用字符串字面量、模板串或变量名，否则图上节点将显示为匿名" },
 ];
-
-// ── 分析上下文 ──
-
-interface AnalysisCtx { // oe-exempt:20261210:framework:workflow-dialect 分析器内部数据形状（非抽象接口），同 DialectRule 先例
-  program: AcornNode;
-  /** 原始源文本（模板名构造点的 nameLiteral 源文本切片用）。 */
-  source: string;
-  findings: DialectFinding[];
-  dispatchSites: DispatchSite[];
-  constructions: ConstructionSite[];
-  phaseLiterals: string[];
-  /** 名字 → 构造点（R-D 的绑定回溯表；同名重复绑定后者胜——R-F 视角下名字应唯一，防御性取后者）。 */
-  constructionByName: Map<string, ConstructionSite>;
-  /** 派发 helper：名字 → 函数节点。 */
-  dispatchHelpers: Map<string, AcornNode>;
-  /** R-A/R-F 例外：`module.exports.execute`（或 exports.execute）函数的 ObjectPattern 形参中的注入名 Identifier 节点。 */
-  executeParamIdents: Set<AcornNode>;
-  /** R-F 已报名单（同名多命中去重）。 */
-  shadowReported: Set<string>;
-  /** Identifier → 父节点（R-A 的位置判定需要；入口构建一次）。 */
-  parents: Map<AcornNode, AcornNode>;
-  /** 登记为派发 helper 的函数节点集合（const 箭头形态无名字，栈压入按节点身份判定）。 */
-  helperFnNodes: Set<AcornNode>;
-}
-
-function finding(ctx: AnalysisCtx, ruleId: DialectRuleId, severity: "error" | "warning", node: AcornNode, message: string, suggestion: string): void {
-  ctx.findings.push({
-    ruleId,
-    severity,
-    line: node.loc?.start.line ?? 0,
-    message,
-    suggestion,
-  });
-}
 
 /**
  * 遍历函数「自身函数体」但跳过嵌套函数子树（helper 判定语义：askCommitter 嵌套在
@@ -329,14 +224,6 @@ function collectPatternInjectionIdents(fn: AcornNode, out: Set<AcornNode>): void
   for (const param of fn.params as AcornNode[]) visit(param);
 }
 
-/** Identifier 是否处于「非引用」位置：MemberExpression / Property 的非 computed key。 */
-function isNonReferenceIdent(node: AcornNode, parent: AcornNode | undefined): boolean {
-  if (parent == null) return false;
-  if (parent.type === "MemberExpression" && (parent.property as AcornNode) === node && !((parent.computed as boolean) === true)) return true;
-  if (parent.type === "Property" && (parent.key as AcornNode) === node && !((parent.computed as boolean) === true)) return true;
-  return false;
-}
-
 /** Identifier → 父节点表（构建一次；数组共享节点不存在，首父即唯一父）。 */
 function buildParentMap(program: AcornNode): Map<AcornNode, AcornNode> {
   const map = new Map<AcornNode, AcornNode>();
@@ -348,221 +235,6 @@ function buildParentMap(program: AcornNode): Map<AcornNode, AcornNode> {
   };
   visit(program);
   return map;
-}
-
-// ── 规则检测函数（规则表逐条的消费端）──
-
-/** R-A：注入名 Identifier 出现在非 callee、非 execute 形参解构、非属性名的位置 → error。 */
-function checkRABareCalleeOnly(ctx: AnalysisCtx): void {
-  const visit = (node: AcornNode): void => {
-    if (node.type === "Identifier" && typeof node.name === "string" && ORCHESTRATION_NAMES.includes(node.name)) {
-      const parent = ctx.parents.get(node);
-      const isCallee = parent != null && parent.type === "CallExpression" && (parent.callee as AcornNode) === node;
-      if (!isCallee && !ctx.executeParamIdents.has(node) && !isNonReferenceIdent(node, parent)) {
-        finding(ctx, "R-A", "error", node,
-          `\`${node.name}\` 被当作值使用（注入的编排指令只能直接调用）。`,
-          `\`${node.name}\` 只能写成立即执行的调用，如 \`${node.name}({...})\`；不要把它赋给变量、作为参数传递或放进对象。`);
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(ctx.program);
-}
-
-/** R-B：phase() 实参必须字符串字面量（重名分区天然去重，不报）。 */
-function checkRBPhaseLiteral(ctx: AnalysisCtx): void {
-  const visit = (node: AcornNode): void => {
-    if (isCallOf(node, "phase")) {
-      const args = node.arguments as AcornNode[];
-      if (args.length === 0) {
-        finding(ctx, "R-B", "error", node, "`phase()` 缺少分区名。", '写成 `phase("分区名")`，分区名用字符串字面量。');
-      } else if (literalStringOf(args[0]) === undefined) {
-        finding(ctx, "R-B", "error", node, "`phase()` 的分区名必须是字符串字面量（静态可见）。", "把变量/拼接改为写死的字符串，如 `phase(\"审查\")`。");
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(ctx.program);
-}
-
-/** parallel / pipeline 实参成员是否合法（非构造点直呼 agent，或体恰为单一直呼的箭头）。 */
-function isLegalParallelMember(member: AcornNode): boolean {
-  // 构造点（两字符串 agent 调用）不是派发——成员里组句柄等于不可见派发，拒。
-  if (isCallOf(member, "agent")) return !isTwoStringAgentCall(member);
-  if (member.type !== "ArrowFunctionExpression") return false;
-  let agentDirect = 0;
-  let bad = false;
-  const walk = (n: AcornNode): void => {
-    if (n !== member && isAnyFunction(n)) { bad = true; return; }
-    if (isCallOf(n, "agent")) {
-      // 成员体里出现构造点（两字符串）说明在组装句柄而非派发——不可见派发，拒。
-      if (isTwoStringAgentCall(n)) bad = true;
-      else agentDirect++;
-    } else if (isCallOf(n, "parallel") || isCallOf(n, "pipeline") || isCallOf(n, "phase")) {
-      bad = true;
-    }
-    for (const child of childNodes(n)) walk(child);
-  };
-  const body = member.body as AcornNode;
-  if (body.type === "BlockStatement") {
-    for (const stmt of body.body as AcornNode[]) {
-      if (stmt.type !== "ReturnStatement") { bad = true; continue; }
-      const arg = stmt.argument as AcornNode | undefined;
-      if (arg != null) walk(arg);
-    }
-  } else {
-    walk(body);
-  }
-  return !bad && agentDirect === 1;
-}
-
-/** R-C：parallel / pipeline 实参形态。 */
-function checkRCParallelArgs(ctx: AnalysisCtx): void {
-  const fail = (call: AcornNode, message: string, suggestion: string): void =>
-    finding(ctx, "R-C", "error", call, message, suggestion);
-  const visit = (node: AcornNode): void => {
-    if (isCallOf(node, "parallel")) {
-      const arg = (node.arguments as AcornNode[])[0];
-      if (arg == null) {
-        fail(node, "`parallel()` 缺少成员数组。", "写成 `parallel([agent({...}), agent({...})])` 或 `parallel(items.map((x) => agent({...})))`。");
-      } else if (arg.type === "ArrayExpression") {
-        for (const el of arg.elements as AcornNode[]) {
-          if (el === null) { fail(node, "`parallel()` 数组含空位。", "移除空位，每个成员都是 `agent({...})` 或返回它的箭头。"); break; }
-          if (el.type === "SpreadElement") { fail(node, "`parallel()` 数组不支持展开（`...`）。", "把成员直接写进数组字面量；动态长度请改用 `.map()` 链。"); break; }
-          if (!isLegalParallelMember(el)) {
-            fail(node, "`parallel()` 数组成员不是 `agent({...})` 调用（或返回它的箭头）。", "每个成员写成 `agent({...})`；预先构建的 opts 对象/函数引用请改为内联 `agent({...})`。");
-            break;
-          }
-        }
-      } else if (arg.type === "CallExpression") {
-        const callee = arg.callee as AcornNode;
-        const isMapChain =
-          callee.type === "MemberExpression" && !((callee.computed as boolean) === true) &&
-          (callee.property as AcornNode).type === "Identifier" && (callee.property as AcornNode).name === "map";
-        if (isMapChain) {
-          const mapper = (arg.arguments as AcornNode[])[0];
-          if (mapper == null || mapper.type !== "ArrowFunctionExpression") {
-            fail(node, "`.map()` 的回调必须是箭头函数且返回 `agent({...})`。", "写成 `items.map((x) => agent({...}))`。");
-          } else if (!isLegalParallelMember(mapper)) {
-            fail(node, "`.map()` 回调必须恰好返回一个 `agent({...})` 调用。", "回调体只写一个 `agent({...})`（可用回调参数构造字段），不要混杂其他编排调用。");
-          }
-        } else {
-          fail(node, "`parallel()` 的实参是运行时构造的值，图上看不到派发点。", "改为内联数组 `parallel([agent({...}), ...])`，或 `.map()` 链 `parallel(items.map((x) => agent({...})))`。");
-        }
-      } else {
-        fail(node, "`parallel()` 的实参是运行时构造的值，图上看不到派发点。", "改为内联数组 `parallel([agent({...}), ...])`，或 `.map()` 链 `parallel(items.map((x) => agent({...})))`。");
-      }
-    }
-    if (isCallOf(node, "pipeline")) {
-      const arg = (node.arguments as AcornNode[])[0];
-      if (arg == null || arg.type !== "ArrayExpression") {
-        fail(node, "`pipeline()` 的实参必须是内联数组。", "写成 `pipeline([(x) => agent({...}), ...])`，成员是返回 `agent({...})` 的箭头。");
-      } else {
-        for (const el of arg.elements as AcornNode[]) {
-          const legal = el !== null && el.type !== "SpreadElement" &&
-            el.type === "ArrowFunctionExpression" && (el.params as AcornNode[]).length <= 1 && isLegalParallelMember(el);
-          if (!legal) { fail(node, "`pipeline()` 成员必须是体为 `agent({...})` 直呼的箭头（参数 ≤1）。", "把成员改写成 `(x) => agent({...})` 形态。"); break; }
-        }
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(ctx.program);
-}
-
-/** R-D：`.ask(` 的 object 来源限定。 */
-function checkRDChainedAsk(ctx: AnalysisCtx): void {
-  const visit = (node: AcornNode): void => {
-    if (isAskCall(node)) {
-      const object = ((node.callee as AcornNode).object as AcornNode);
-      const ok = isTwoStringAgentCall(object) ||
-        (object.type === "Identifier" && typeof object.name === "string" && ctx.constructionByName.has(object.name));
-      if (!ok) {
-        finding(ctx, "R-D", "error", node,
-          "`.ask()` 的调用者来历静态不可见（必须是 `agent(\"名字\", \"人设\")` 的直接结果或其 const 绑定）。",
-          "写成 `agent(\"名字\", \"人设\").ask(\"提示词\")`，或先 `const h = agent(\"名字\", \"人设\")` 再 `h.ask(...)`。");
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(ctx.program);
-}
-
-/** R-F：注入名 shadow 声明（函数名 / 变量绑定 / 形参 / 解构形参；execute 形参解构例外）。 */
-function checkRFNoShadow(ctx: AnalysisCtx): void {
-  const report = (node: AcornNode, name: string, kind: string): void => {
-    if (ctx.shadowReported.has(name)) return;
-    ctx.shadowReported.add(name);
-    finding(ctx, "R-F", "error", node,
-      `\`${name}\` 被声明为${kind}，遮蔽了注入的编排指令。`,
-      `换一个名字（如 \`${name}Fn\`）；注入名只能直接调用。`);
-  };
-  const visit = (node: AcornNode): void => {
-    if (node.type === "FunctionDeclaration") {
-      const id = node.id as AcornNode | undefined;
-      if (id != null && id.type === "Identifier" && typeof id.name === "string" && ORCHESTRATION_NAMES.includes(id.name) && !ctx.executeParamIdents.has(id)) report(id, id.name, "函数");
-      for (const param of node.params as AcornNode[]) {
-        if (param.type === "Identifier" && typeof param.name === "string" && ORCHESTRATION_NAMES.includes(param.name) && !ctx.executeParamIdents.has(param)) report(param, param.name, "形参");
-      }
-      collectPatternInjectionIdentsShadow(node, ctx, report);
-    }
-    if (node.type === "VariableDeclarator") {
-      const id = node.id as AcornNode | undefined;
-      if (id != null && id.type === "Identifier" && typeof id.name === "string" && ORCHESTRATION_NAMES.includes(id.name)) report(id, id.name, "变量");
-      // 解构声明 `const { phase } = opts` 同样遮蔽（id = ObjectPattern）
-      if (id != null && id.type === "ObjectPattern") {
-        for (const prop of id.properties as AcornNode[]) {
-          if (prop.type !== "Property") continue;
-          const value = prop.value as AcornNode;
-          if (value.type === "Identifier" && typeof value.name === "string" && ORCHESTRATION_NAMES.includes(value.name)) report(value, value.name, "解构变量");
-        }
-      }
-    }
-    if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
-      for (const param of node.params as AcornNode[]) {
-        if (param.type === "Identifier" && typeof param.name === "string" && ORCHESTRATION_NAMES.includes(param.name) && !ctx.executeParamIdents.has(param)) report(param, param.name, "形参");
-      }
-      collectPatternInjectionIdentsShadow(node, ctx, report);
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(ctx.program);
-}
-
-/** 形参 ObjectPattern（非 execute 例外）中的注入名 → shadow。 */
-function collectPatternInjectionIdentsShadow(fn: AcornNode, ctx: AnalysisCtx, report: (n: AcornNode, name: string, kind: string) => void): void {
-  const visit = (node: AcornNode): void => {
-    if (node.type === "ObjectPattern") {
-      for (const prop of node.properties as AcornNode[]) {
-        if (prop.type !== "Property") continue;
-        const value = prop.value as AcornNode;
-        if (value.type === "Identifier" && typeof value.name === "string" && ORCHESTRATION_NAMES.includes(value.name) && !ctx.executeParamIdents.has(value)) {
-          report(value, value.name, "解构形参");
-        }
-      }
-      return;
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  for (const param of fn.params as AcornNode[]) visit(param);
-}
-
-/** R-G：派发 helper 调用点第一实参的显示名可取性（warning）。 */
-function checkRGHelperDisplayName(ctx: AnalysisCtx): void {
-  for (const site of ctx.dispatchSites) {
-    if (site.kind !== "dispatch-helper-call") continue;
-    const first = (site.callNode.arguments as AcornNode[])[0];
-    const staticish =
-      first != null &&
-      (literalStringOf(first) !== undefined ||
-        first.type === "TemplateLiteral" ||
-        first.type === "Identifier");
-    if (!staticish) {
-      finding(ctx, "R-G", "warning", site.callNode,
-        "派发 helper 的第一个实参不是字面量/模板/变量名，图上该节点将显示为匿名（`*`）。",
-        "把显示名作为第一实参传入，如 dispatchReviewer(模板串, 其余参数)，或接受匿名显示。");
-    }
-  }
 }
 
 /** 构造点登记（声明初始化与赋值两形态共用；nameLiteral 纯字面量取值、模板取源文本切片）。 */
@@ -580,6 +252,15 @@ function registerConstruction(ctx: AnalysisCtx, bindingName: string, call: Acorn
 
 // ── 主遍历：派发点 / 构造点 / phase 字面量收集 ──
 
+/** 具名直呼调用点的登记 handler（分发表条目；键 = callee.name）。 */
+type NamedCallSiteCheck = (ctx: AnalysisCtx, stack: AcornNode[], node: AcornNode, callee: AcornNode) => void;
+
+/** agent / phase 的固定名分发表（派发 helper 名是动态集合，由 recordCallSites 兜底判定）。 */
+const NAMED_CALL_SITE_CHECKS: Record<string, NamedCallSiteCheck> = {
+  agent: recordDirectAgentSite,
+  phase: recordPhaseLiteral,
+};
+
 /**
  * 词法栈式遍历。`helperBodyStack` 维护「当前正处于哪些派发 helper 的体内」——
  * 栈非空时遇到的非构造点直呼 = helper 实现点，由 helper 调用点承载，不按词法位置收尾。
@@ -588,70 +269,96 @@ function registerConstruction(ctx: AnalysisCtx, bindingName: string, call: Acorn
  */
 function mainWalk(ctx: AnalysisCtx, helperBodyStack: AcornNode[], node: AcornNode): void {
   if (isAnyFunction(node)) {
-    // 登记在册的 helper 函数（含 const 箭头形态——箭头自身无名字，按节点身份判定）进体前压栈：
-    // 体内的非构造点直呼 = 实现点，由 helper 调用点承载。嵌套函数体内的直呼同样被外层
-    // helper 的栈覆盖（实现点整个归调用点——与 parser 的 closeUnit 语义一致）。
-    const pushed = ctx.helperFnNodes.has(node);
-    if (pushed) helperBodyStack.push(node);
-    for (const child of childNodes(node)) mainWalk(ctx, helperBodyStack, child);
-    if (pushed) helperBodyStack.pop();
+    walkFunctionNode(ctx, helperBodyStack, node);
     return;
   }
+  recordConstructionDeclarator(ctx, node);
+  recordConstructionAssignment(ctx, node);
+  if (node.type === "CallExpression") recordCallSites(ctx, helperBodyStack, node);
+  for (const child of childNodes(node)) mainWalk(ctx, helperBodyStack, child);
+}
 
-  if (node.type === "VariableDeclarator") {
-    const id = node.id as AcornNode | undefined;
-    const init = node.init as AcornNode | undefined;
-    if (id != null && id.type === "Identifier" && typeof id.name === "string" && init != null && isTwoStringAgentCall(init)) {
-      registerConstruction(ctx, id.name, init);
-    }
+/** 函数节点分支：登记在册的 helper 进体前压栈 / 退出弹栈，子树继续经 mainWalk 遍历。 */
+function walkFunctionNode(ctx: AnalysisCtx, stack: AcornNode[], node: AcornNode): void {
+  // 登记在册的 helper 函数（含 const 箭头形态——箭头自身无名字，按节点身份判定）进体前压栈：
+  // 体内的非构造点直呼 = 实现点，由 helper 调用点承载。嵌套函数体内的直呼同样被外层
+  // helper 的栈覆盖（实现点整个归调用点——与 parser 的 closeUnit 语义一致）。
+  const pushed = ctx.helperFnNodes.has(node);
+  if (pushed) stack.push(node);
+  for (const child of childNodes(node)) mainWalk(ctx, stack, child);
+  if (pushed) stack.pop();
+}
+
+/** 声明初始化形态构造点（`const h = agent("n", "p")`）——绑定名 = 构造点。 */
+function recordConstructionDeclarator(ctx: AnalysisCtx, node: AcornNode): void {
+  if (node.type !== "VariableDeclarator") return;
+  const id = node.id as AcornNode | undefined;
+  const init = node.init as AcornNode | undefined;
+  if (id != null && id.type === "Identifier" && typeof id.name === "string" && init != null && isTwoStringAgentCall(init)) {
+    registerConstruction(ctx, id.name, init);
   }
+}
 
+/** 赋值形态构造点登记（绑定语义与 const 初始化同构；见注释）。 */
+function recordConstructionAssignment(ctx: AnalysisCtx, node: AcornNode): void {
+  if (node.type !== "AssignmentExpression" || (node.operator as string) !== "=") return;
   // 赋值形态（`let h; h = agent("n", "p")`——pr-lifecycle 的 aggAgent 写法）：绑定语义与
   // const 初始化同构（名字 = 构造点），R-D 的 const 绑定判定同样放行；同名重复赋值后者
   // 胜（与声明表同约定）。
-  if (node.type === "AssignmentExpression" && (node.operator as string) === "=") {
-    const left = node.left as AcornNode;
-    const right = node.right as AcornNode;
-    if (left.type === "Identifier" && typeof left.name === "string" && isTwoStringAgentCall(right)) {
-      registerConstruction(ctx, left.name, right);
-    }
+  const left = node.left as AcornNode;
+  const right = node.right as AcornNode;
+  if (left.type === "Identifier" && typeof left.name === "string" && isTwoStringAgentCall(right)) {
+    registerConstruction(ctx, left.name, right);
   }
+}
 
-  if (node.type === "CallExpression") {
-    const callee = node.callee as AcornNode;
-    if (callee.type === "Identifier" && typeof callee.name === "string") {
-      if (callee.name === "agent") {
-        if (!isTwoStringAgentCall(node) && helperBodyStack.length === 0) {
-          ctx.dispatchSites.push({
-            kind: "direct",
-            callNode: node,
-            line: node.loc?.start.line ?? 0,
-            column: (callee.loc?.start.column ?? -1) + 1,
-          });
-        }
-      } else if (callee.name === "phase") {
-        const lit = literalStringOf((node.arguments as AcornNode[])[0]);
-        if (lit !== undefined) ctx.phaseLiterals.push(lit);
-      } else if (ctx.dispatchHelpers.has(callee.name) && helperBodyStack.length === 0) {
-        ctx.dispatchSites.push({
-          kind: "dispatch-helper-call",
-          callNode: node,
-          line: node.loc?.start.line ?? 0,
-          column: (callee.loc?.start.column ?? -1) + 1,
-        });
-      }
-    }
-    if (isAskCall(node) && helperBodyStack.length === 0) {
-      ctx.dispatchSites.push({
-        kind: "chained-ask",
-        callNode: node,
-        line: node.loc?.start.line ?? 0,
-        column: (((node.callee as AcornNode).property as AcornNode).loc?.start.column ?? -1) + 1,
-      });
-    }
+/** CallExpression 分支：具名直呼查表分发 + 派发 helper 动态判定 + `.ask(` 链式点。 */
+function recordCallSites(ctx: AnalysisCtx, stack: AcornNode[], node: AcornNode): void {
+  const callee = node.callee as AcornNode;
+  const name = callee.type === "Identifier" && typeof callee.name === "string" ? callee.name : undefined;
+  if (name != null) {
+    const namedCheck = NAMED_CALL_SITE_CHECKS[name];
+    if (namedCheck != null) namedCheck(ctx, stack, node, callee);
+    else if (ctx.dispatchHelpers.has(name) && stack.length === 0) recordHelperCallSite(ctx, node, callee);
   }
+  if (isAskCall(node) && stack.length === 0) recordChainedAskSite(ctx, node);
+}
 
-  for (const child of childNodes(node)) mainWalk(ctx, helperBodyStack, child);
+/** agent 直呼派发点（构造点除外；helper 体内 = 实现点，由 helper 调用点承载）。 */
+function recordDirectAgentSite(ctx: AnalysisCtx, stack: AcornNode[], node: AcornNode, callee: AcornNode): void {
+  if (isTwoStringAgentCall(node) || stack.length !== 0) return;
+  ctx.dispatchSites.push({
+    kind: "direct",
+    callNode: node,
+    line: node.loc?.start.line ?? 0,
+    column: (callee.loc?.start.column ?? -1) + 1,
+  });
+}
+
+/** phase 字面量登记（R-B 放行的字面量首现序；helper 体内同样登记——原链位不判栈）。 */
+function recordPhaseLiteral(ctx: AnalysisCtx, _stack: AcornNode[], node: AcornNode): void {
+  const lit = literalStringOf((node.arguments as AcornNode[])[0]);
+  if (lit !== undefined) ctx.phaseLiterals.push(lit);
+}
+
+/** 派发 helper 调用点（栈判定在 recordCallSites——helper 体内的调用不登记）。 */
+function recordHelperCallSite(ctx: AnalysisCtx, node: AcornNode, callee: AcornNode): void {
+  ctx.dispatchSites.push({
+    kind: "dispatch-helper-call",
+    callNode: node,
+    line: node.loc?.start.line ?? 0,
+    column: (callee.loc?.start.column ?? -1) + 1,
+  });
+}
+
+/** `.ask(` 链式派发点（helper 体内不登记，与直呼同语义；列取 property 起点同基）。 */
+function recordChainedAskSite(ctx: AnalysisCtx, node: AcornNode): void {
+  ctx.dispatchSites.push({
+    kind: "chained-ask",
+    callNode: node,
+    line: node.loc?.start.line ?? 0,
+    column: (((node.callee as AcornNode).property as AcornNode).loc?.start.column ?? -1) + 1,
+  });
 }
 
 // ── 入口 ──

@@ -14,6 +14,9 @@
  * 带 mock 产物与零特征池语义冲突，独立保留）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RpcClient, RpcClientOptions } from '../src/infra/pi/rpc-client.js'
 
 // ── 统一 mock（三源骨架同构，合并为单工厂；状态由各节 beforeEach 重置）──

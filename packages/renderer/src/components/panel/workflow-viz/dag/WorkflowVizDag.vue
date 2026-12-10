@@ -423,38 +423,52 @@ const {
  * （pending 运行中 / skipped 终局后）= 'phase'（无对话可看，开所属 phase tab）；
  * phase 分区点击开 phase tab。占位卡（0 实例）无 data-wfvz-instance，落节点分支。
  */
+/** 点击路由分支 1：实例元素命中 → agent 选择。返回 true 表示已消费。 */
+function selectFromInstance(el: Element): boolean {
+  const instanceEl = el.closest('[data-wfvz-instance]')
+  if (!instanceEl) return false
+  const callId = Number(instanceEl.getAttribute('data-wfvz-instance'))
+  if (Number.isFinite(callId)) emit('select', { semantic: 'agent', callId })
+  return true
+}
+
+/** 点击路由分支 2：节点元素命中 → 末位实例（taskIndex 最大，「最近一次」语义；
+ * AgentStreamDrawer.openAgent 对已开 tab 仅激活，实现「再点切回」）；无实例回退 phase 选择。
+ * 展示键查找：复制节点取本分区副本的实例列表；点击落点副本经 data-wfvz-phase 定位。
+ * 返回 true 表示已消费。 */
+function selectFromNode(el: Element): boolean {
+  const nodeEl = el.closest('[data-wfvz-node]')
+  if (!nodeEl) return false
+  const dag = props.dag
+  if (dag == null) return true
+  const id = nodeEl.getAttribute('data-wfvz-node') ?? ''
+  const node = dag.nodes.find((n) => n.id === id)
+  if (node === undefined) return true
+  const phaseAttr = nodeEl.getAttribute('data-wfvz-phase') ?? node.phase
+  const replica = dag.nodes.find((n) => n.id === id && n.phase === phaseAttr) ?? node
+  const instances = props.instancesByNode?.get(displayKeyOf(replica, replicated.value))
+  if (instances !== undefined && instances.length > 0) {
+    emit('select', { semantic: 'agent', callId: instances[instances.length - 1].id })
+  } else {
+    emit('select', { semantic: 'phase', phase: replica.phase })
+  }
+  return true
+}
+
+/** 点击路由分支 3：分区簇命中 → phase 选择。返回 true 表示已消费。 */
+function selectFromCluster(el: Element): boolean {
+  const clusterEl = el.closest('[data-wfvz-cluster]')
+  if (!clusterEl) return false
+  emit('select', { semantic: 'phase', phase: clusterEl.getAttribute('data-wfvz-cluster') ?? '' })
+  return true
+}
+
 function routeClick(target: EventTarget | null): void {
   const el = target as Element | null
   if (!el || typeof (el as Element).closest !== 'function') return
-  const instanceEl = (el as Element).closest('[data-wfvz-instance]')
-  if (instanceEl) {
-    const callId = Number(instanceEl.getAttribute('data-wfvz-instance'))
-    if (Number.isFinite(callId)) emit('select', { semantic: 'agent', callId })
-    return
-  }
-  const nodeEl = (el as Element).closest('[data-wfvz-node]')
-  if (nodeEl) {
-    const id = nodeEl.getAttribute('data-wfvz-node') ?? ''
-    const dag = props.dag
-    const node = dag?.nodes.find((n) => n.id === id)
-    if (dag === undefined || dag === null || node === undefined) return
-    // 展示键查找（复制节点取本分区副本的实例列表；点击落点副本经 data-wfvz-phase 定位）
-    const phaseAttr = nodeEl.getAttribute('data-wfvz-phase') ?? node.phase
-    const replica = dag.nodes.find((n) => n.id === id && n.phase === phaseAttr) ?? node
-    const instances = props.instancesByNode?.get(displayKeyOf(replica, replicated.value))
-    if (instances !== undefined && instances.length > 0) {
-      // 末位实例（taskIndex 最大——「最近一次」语义；AgentStreamDrawer.openAgent
-      // 对已开 tab 仅激活，实现「再点切回」）
-      emit('select', { semantic: 'agent', callId: instances[instances.length - 1].id })
-      return
-    }
-    emit('select', { semantic: 'phase', phase: replica.phase })
-    return
-  }
-  const clusterEl = (el as Element).closest('[data-wfvz-cluster]')
-  if (clusterEl) {
-    emit('select', { semantic: 'phase', phase: clusterEl.getAttribute('data-wfvz-cluster') ?? '' })
-  }
+  if (selectFromInstance(el)) return
+  if (selectFromNode(el)) return
+  selectFromCluster(el)
 }
 
 function truncate(text: string, max: number): string {

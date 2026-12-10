@@ -3,7 +3,8 @@
  *
  * scriptSource（record `run-created` 携带的脚本全文）→ WorkflowDag 纯函数。
  * 入口经 analyzeWorkflowScript（封闭方言分析器，一次 acorn 解析）取事实，本文件只做
- * 消费与组装——不猜：词法猜 phase 与命运结算（collectAgentHelpers / settleByDependencyFate /
+ * 消费与组装（作用域树与 phase 事实判定器拆分在 workflow-dag-parser-scope.ts——共享
+ * AST 谓词随迁位）——不猜：词法猜 phase 与命运结算（collectAgentHelpers / settleByDependencyFate /
  * visitPhaseScopedFunction / workflow-dag-collapse）已整体退役，规则如下：
  *
  * - 节点 = 分析器 dispatchSites 逐一映射：direct → 'agent'、dispatch-helper-call →
@@ -58,6 +59,29 @@
 import * as acorn from "acorn";
 import { analyzeWorkflowScript, type AcornNode, type ConstructionSite, type DispatchSite, type WorkflowScriptAnalysis } from "./script-analysis.ts";
 import { WORKFLOW_DAG_DEFAULT_PHASE as WORKFLOW_DAG_DEFAULT_PHASE_SOURCE, WORKFLOW_DAG_VAR_MARKER } from "@taiji/shared/workflow-dag";
+import {
+  buildScopeTree,
+  childNodes,
+  collectCallSites,
+  inLoopContext,
+  isAnyFunction,
+  isGlobalCall,
+  literalStringOf,
+  phaseFacts,
+  scopeAt,
+  spanContains,
+  type DagBranchFrame,
+  type DagScope,
+  type DagSiteNode,
+} from "./workflow-dag-parser-scope.ts";
+
+// ── 解析期常量 ──────────────────────────────────────────────
+
+/** 模板插值开符 `${` 的字符宽度（templateFromNameLiteral 分段扫描跳过开符的步长）。 */
+const TEMPLATE_INTERP_OPENER_WIDTH = 2;
+
+/** 链式 ask 构造点形态的实参数（agent("<名>", "<提示>") 恰两字符串实参——与 script-analysis 同判据）。 */
+const TWO_STRING_AGENT_CALL_ARITY = 2;
 
 /** DAG 节点类型（跟随 shared WorkflowDagNodeKind）。 */
 export type WorkflowDagNodeKind = "agent" | "script-step" | "dispatch-helper" | "chained-ask" | "runtime"; // oe-exempt:20261002:framework:workflow-viz 协议类型双侧等值跟随（core 为定义源——解析器产物类型；shared 为 u2 协议冻结部分、跨包消费契约，core 包不依赖 shared——仓内 SUBAGENT_RECORD_CUSTOM_TYPE 同款先例；改字段须同 commit 双侧同步，等值锁定 = shared 侧扩必选字段而 core 未跟时 runtime 赋值点 typecheck 红（workflow-run-events-reader）+ core 侧构造点受本地接口约束）
@@ -158,34 +182,6 @@ export type WorkflowDagParseResult =
 
 // ── 最小 AST 形态（宽松局部接口——避免引入 @types/estree 依赖）──
 
-const isNode = (v: unknown): v is AcornNode =>
-  typeof v === "object" && v !== null && typeof (v as AcornNode).type === "string";
-
-/** 按源码序收集直接子节点（child node 按 start 排序——遍历序 = 词法序）。 */
-function childNodes(node: AcornNode): AcornNode[] {
-  const out: AcornNode[] = [];
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const item of value) if (isNode(item)) out.push(item);
-    } else if (isNode(value)) {
-      out.push(value);
-    }
-  }
-  return out.sort((a, b) => a.start - b.start);
-}
-
-/** 字面串提取：StringLiteral，或无表达式的 TemplateLiteral（cooked 值）。 */
-function literalStringOf(node: AcornNode | undefined): string | undefined {
-  if (node == null) return undefined;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
-  if (node.type === "TemplateLiteral" && (node.expressions as unknown[]).length === 0) {
-    const quasi = (node.quasis as AcornNode[])[0];
-    const cooked = quasi?.value as { cooked?: unknown } | undefined;
-    return typeof cooked?.cooked === "string" ? cooked.cooked : undefined;
-  }
-  return undefined;
-}
-
 /** ObjectExpression 中 key 为普通标识符/字符串字面量的属性值节点。 */
 function objectPropValue(obj: AcornNode, key: string): AcornNode | undefined {
   for (const prop of obj.properties as AcornNode[]) {
@@ -210,24 +206,6 @@ function sourceSlice(source: string, node: AcornNode, max = PREDICATE_SNIPPET_MA
   const text = source.slice(node.start, node.end);
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
-
-const isAnyFunction = (node: AcornNode): boolean =>
-  node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression";
-
-const isLoopNode = (node: AcornNode): boolean =>
-  node.type === "WhileStatement" ||
-  node.type === "DoWhileStatement" ||
-  node.type === "ForStatement" ||
-  node.type === "ForOfStatement" ||
-  node.type === "ForInStatement";
-
-const isBranchNode = (node: AcornNode): boolean => node.type === "IfStatement" || node.type === "ConditionalExpression";
-
-const isGlobalCall = (node: AcornNode, name: string): boolean => {
-  if (node.type !== "CallExpression") return false;
-  const callee = node.callee as AcornNode;
-  return callee.type === "Identifier" && (callee.name as string) === name;
-};
 
 /**
  * description 表达式 → 模板形态（templateName + 锚定 matchPattern）。
@@ -305,7 +283,7 @@ function templateFromNameLiteral(text: string): { templateName: string; matchPat
   while (i < inner.length) {
     if (inner[i] === "$" && inner[i + 1] === "{") {
       let depth = 1;
-      let j = i + 2;
+      let j = i + TEMPLATE_INTERP_OPENER_WIDTH;
       while (j < inner.length && depth > 0) {
         if (inner[j] === "{") depth++;
         else if (inner[j] === "}") depth--;
@@ -326,267 +304,6 @@ function templateFromNameLiteral(text: string): { templateName: string; matchPat
   }
   if (!hasLiteral) template = "*";
   return { templateName: template, matchPattern: `^${pattern}$` };
-}
-
-// ── 作用域树（phase 事实与边判定的结构底座）──────────────────────
-
-/** 分支帧（if / 三元）：span + 两臂 span + 谓词节点。 */
-interface DagBranchFrame {
-  start: number;
-  end: number;
-  testNode: AcornNode;
-  thenStart: number;
-  thenEnd: number;
-  elseStart: number | undefined;
-  elseEnd: number | undefined;
-}
-
-/** 单个函数（或脚本顶层）作用域的静态事实。 */
-interface DagScope {
-  /** 函数节点；undefined = 脚本顶层。 */
-  fn: AcornNode | undefined;
-  /** 具名函数绑定名（FunctionDeclaration id / const·let·var 绑定的函数值）。 */
-  name: string | undefined;
-  parent: DagScope | undefined;
-  children: DagScope[];
-  /** 词法 span（顶层 = program span）。 */
-  start: number;
-  end: number;
-  /** 本层（不含嵌套函数子树）的 phase("lit") 直呼，按源码序——词法归属用。 */
-  phaseCalls: Array<{ start: number; name: string }>;
-  /** 本层循环节点：span + 循环 body 全 span（含嵌套函数子树）的 phase 字面量集合。 */
-  loops: Array<{ start: number; end: number; bodyPhaseNames: string[] }>;
-  /** 本层 if / 三元分支帧——conditional 边判定用。 */
-  branches: DagBranchFrame[];
-  /** 本层派发点节点（节点产出后回填，按源码序）——边判定用。 */
-  sites: DagSiteNode[];
-  /** 本层变量绑定名 → 派发点节点 id 集（await 派发的绑定，dataflow 边用）。 */
-  bindings: Map<string, string[]>;
-}
-
-/** 派发点节点的解析期关联（节点 + AST + 作用域归属）。 */
-interface DagSiteNode {
-  node: WorkflowDagNode;
-  callNode: AcornNode;
-  scope: DagScope;
-  start: number;
-}
-
-/** 调用者链深度上限（防递归/互调环——超深按「上下文不可知」保守收口）。 */
-const MAX_CHAIN_DEPTH = 16;
-
-/** span 是否包含位置（闭区间）。 */
-const spanContains = (start: number, end: number, pos: number): boolean => pos >= start && pos <= end;
-
-/** span 内全部 phase("lit") 直呼（含嵌套函数子树——循环体保守收集用）。 */
-function collectPhaseCallsInSpan(node: AcornNode): Array<{ start: number; name: string }> {
-  const out: Array<{ start: number; name: string }> = [];
-  const walk = (n: AcornNode): void => {
-    if (isGlobalCall(n, "phase")) {
-      const lit = literalStringOf((n.arguments as AcornNode[])[0]);
-      if (lit !== undefined) out.push({ start: n.start, name: lit });
-    }
-    for (const child of childNodes(n)) walk(child);
-  };
-  walk(node);
-  return out.sort((a, b) => a.start - b.start);
-}
-
-/**
- * 具名函数绑定名提取（FunctionDeclaration 的 id，或 const/let/var 绑定的函数值）。
- * 与 script-analysis 的 namedFunctionOf 同判据（函数声明 + 变量初始化两形态）。
- */
-function namedFunctionName(node: AcornNode, parent: AcornNode | undefined): string | undefined {
-  if (node.type === "FunctionDeclaration") {
-    const id = node.id as AcornNode | undefined;
-    if (id != null && id.type === "Identifier" && typeof id.name === "string") return id.name;
-    return undefined;
-  }
-  if (
-    parent != null && parent.type === "VariableDeclarator" && (parent.init as AcornNode) === node &&
-    (parent.id as AcornNode | undefined)?.type === "Identifier"
-  ) {
-    return (parent.id as AcornNode).name as string;
-  }
-  return undefined;
-}
-
-/** collectOwn 的单层遍历（嵌套函数建子 scope 后不深入；循环/分支/phase 直呼登记本层）。 */
-function collectOwnLayer(node: AcornNode, parentAcorn: AcornNode | undefined, scope: DagScope): void {
-  if (node !== parentAcorn && isAnyFunction(node)) {
-    const child = buildScope(node, namedFunctionName(node, parentAcorn), scope, undefined);
-    scope.children.push(child);
-    return;
-  }
-  if (node !== parentAcorn && isLoopNode(node)) {
-    scope.loops.push({
-      start: node.start,
-      end: node.end,
-      bodyPhaseNames: collectPhaseCallsInSpan(node).map((c) => c.name),
-    });
-  }
-  if (isBranchNode(node)) {
-    const thenBody = node.consequent as AcornNode | undefined;
-    const elseBody = node.alternate as AcornNode | undefined;
-    const test = node.test as AcornNode;
-    scope.branches.push({
-      start: node.start,
-      end: node.end,
-      testNode: test,
-      thenStart: thenBody?.start ?? node.start,
-      thenEnd: thenBody?.end ?? node.end,
-      elseStart: elseBody?.start,
-      elseEnd: elseBody?.end,
-    });
-  }
-  if (isGlobalCall(node, "phase")) {
-    const lit = literalStringOf((node.arguments as AcornNode[])[0]);
-    if (lit !== undefined) scope.phaseCalls.push({ start: node.start, name: lit });
-  }
-  for (const child of childNodes(node)) collectOwnLayer(child, node, scope);
-}
-
-/** 函数（或顶层）作用域构建：自身层遍历 + 递归子 scope。 */
-function buildScope(fn: AcornNode | undefined, name: string | undefined, parent: DagScope, topLevelBody: AcornNode | undefined): DagScope {
-  const scope: DagScope = {
-    fn,
-    name,
-    parent,
-    children: [],
-    start: fn?.start ?? parent.start,
-    end: fn?.end ?? parent.end,
-    phaseCalls: [],
-    loops: [],
-    branches: [],
-    sites: [],
-    bindings: new Map(),
-  };
-  const body = fn?.body as AcornNode | undefined ?? topLevelBody;
-  if (body != null) collectOwnLayer(body, fn, scope);
-  scope.phaseCalls.sort((a, b) => a.start - b.start);
-  return scope;
-}
-
-/** 作用域树构建（顶层 = root，自身层遍历 program；具名/匿名函数各建子 scope）。 */
-function buildScopeTree(program: AcornNode): DagScope {
-  const root: DagScope = {
-    fn: undefined,
-    name: undefined,
-    parent: undefined,
-    children: [],
-    start: program.start,
-    end: program.end,
-    phaseCalls: [],
-    loops: [],
-    branches: [],
-    sites: [],
-    bindings: new Map(),
-  };
-  collectOwnLayer(program, undefined, root);
-  return root;
-}
-
-/** 位置所属的最内作用域（自 root 向下按 span 包含递归；顶层兜底）。 */
-function scopeAt(root: DagScope, pos: number): DagScope {
-  let scope = root;
-  for (;;) {
-    const child = scope.children.find((c) => spanContains(c.start, c.end, pos));
-    if (child === undefined) return scope;
-    scope = child;
-  }
-}
-
-/** 本层词法 phase：pos 之前最近的 phase("lit")（嵌套函数体内的不参与——延迟执行不发生）。 */
-function lexicalPhaseInScope(scope: DagScope, pos: number): string | undefined {
-  let own: string | undefined;
-  for (const call of scope.phaseCalls) {
-    if (call.start < pos) own = call.name;
-    else break;
-  }
-  return own;
-}
-
-/** 包含 pos 且循环 body 含 phase() 的最内循环（body 集合按全 span 保守收集）。 */
-function innermostLoopWithPhase(scope: DagScope, pos: number): { start: number; end: number; bodyPhaseNames: string[] } | undefined {
-  let hit: { start: number; end: number; bodyPhaseNames: string[] } | undefined;
-  for (const loop of scope.loops) {
-    if (!spanContains(loop.start, loop.end, pos) || loop.bodyPhaseNames.length === 0) continue;
-    if (hit === undefined || loop.end - loop.start < hit.end - hit.start) hit = loop;
-  }
-  return hit;
-}
-
-/** 具名函数的裸调用点表（全程序一次收集；callee 裸 Identifier，按名字分组）。 */
-function collectCallSites(program: AcornNode): Map<string, AcornNode[]> {
-  const byName = new Map<string, AcornNode[]>();
-  const visit = (node: AcornNode): void => {
-    if (node.type === "CallExpression") {
-      const callee = node.callee as AcornNode;
-      if (callee.type === "Identifier" && typeof callee.name === "string") {
-        const list = byName.get(callee.name);
-        if (list !== undefined) list.push(node);
-        else byName.set(callee.name, [node]);
-      }
-    }
-    for (const child of childNodes(node)) visit(child);
-  };
-  visit(program);
-  return byName;
-}
-
-/**
- * 派发点的 phase 事实（sound-or-multi 判定器，递归调用者链）。
- * 判定序：① 本层「体内含 phase()」的循环包含 pos → 词法归属不可靠（循环每轮可能切
- * phase），集合 = 循环体 phase 全集 ∪ 本层词法 phase，dynamic；② 本层 pos 前最近
- * phase("lit") → 单元素集合；③ 具名函数 → 并集全部裸调用点的递归事实（无调用点 →
- * 词法穿透父层——未调用函数不产生实例，保守取声明处上下文）；④ 匿名函数 / 顶层 →
- * 词法穿透父层（内联执行位置 = 声明位置）。深度超限按上下文不可知收口（空集、不标
- * dynamic——unphase 分量）。
- */
-function phaseFacts(root: DagScope, callSites: Map<string, AcornNode[]>, scope: DagScope, pos: number, depth: number): { phases: Set<string>; dynamic: boolean } {
-  const loop = innermostLoopWithPhase(scope, pos);
-  const own = lexicalPhaseInScope(scope, pos);
-  if (loop !== undefined) {
-    const phases = new Set(loop.bodyPhaseNames);
-    if (own !== undefined) phases.add(own);
-    return { phases, dynamic: true };
-  }
-  if (own !== undefined) return { phases: new Set([own]), dynamic: false };
-  if (scope.parent === undefined || depth >= MAX_CHAIN_DEPTH) return { phases: new Set(), dynamic: false };
-  if (scope.name !== undefined) {
-    const callers = callSites.get(scope.name);
-    if (callers === undefined || callers.length === 0) {
-      return phaseFacts(root, callSites, scope.parent, scope.start, depth + 1);
-    }
-    const merged = new Set<string>();
-    let dynamic = false;
-    for (const call of callers) {
-      const fact = phaseFacts(root, callSites, scopeAt(root, call.start), call.start, depth + 1);
-      for (const p of fact.phases) merged.add(p);
-      if (fact.dynamic) dynamic = true;
-    }
-    return { phases: merged, dynamic };
-  }
-  return phaseFacts(root, callSites, scope.parent, scope.start, depth + 1);
-}
-
-/**
- * 派发点是否处于「循环携带」上下文（边判定的保守过滤）：本层循环 span 包含 pos，或
- * 调用者链上任一层如此（具名函数 = 任一调用点处于循环内——函数在循环内被调时每轮
- * 语义不定；匿名/未调用具名 = 声明位置穿透）。与 phaseFacts 的 dynamic 判定独立——
- * 前者管 phase 集合，本函数管边可靠性。
- */
-function inLoopContext(root: DagScope, callSites: Map<string, AcornNode[]>, scope: DagScope, pos: number, depth: number): boolean {
-  if (scope.loops.some((loop) => spanContains(loop.start, loop.end, pos))) return true;
-  if (scope.parent === undefined || depth >= MAX_CHAIN_DEPTH) return false;
-  if (scope.name !== undefined) {
-    const callers = callSites.get(scope.name);
-    if (callers === undefined || callers.length === 0) {
-      return inLoopContext(root, callSites, scope.parent, scope.start, depth + 1);
-    }
-    return callers.some((call) => inLoopContext(root, callSites, scopeAt(root, call.start), call.start, depth + 1));
-  }
-  return inLoopContext(root, callSites, scope.parent, scope.start, depth + 1);
 }
 
 // ── 节点与名字解析 ────────────────────────────────────────────
@@ -629,7 +346,7 @@ function isTwoStringAgentCall(node: AcornNode): boolean {
   const args = node.arguments as AcornNode[];
   const isStringArg = (arg: AcornNode | undefined): boolean =>
     arg != null && ((arg.type === "Literal" && typeof arg.value === "string") || arg.type === "TemplateLiteral");
-  return args.length === 2 && isStringArg(args[0]) && isStringArg(args[1]);
+  return args.length === TWO_STRING_AGENT_CALL_ARITY && isStringArg(args[0]) && isStringArg(args[1]);
 }
 
 /** 行首偏移表（1-based line → 该行首字符 offset；构造点 line/column → offset 换算用）。 */
@@ -831,31 +548,44 @@ function allScopes(root: DagScope): DagScope[] {
 
 // ── DAG 组装 ────────────────────────────────────────────────
 
-function buildDag(source: string, analysis: WorkflowScriptAnalysis): WorkflowDag {
-  // 方言已过 lint（analysis.unsupported 为 false 的前提下才进入本函数），同配置 re-parse
-  // 必成功——作用域树需要 program AST（分析器产物不携带，纯函数 re-parse 零 IO 毫秒级）；
-  // 失败抛出由 parseWorkflowDag 的组装期错误边界归 parse_failed。
-  const ast = acorn.parse(source, {
-    ecmaVersion: "latest",
-    sourceType: "script",
-    allowReturnOutsideFunction: true,
-    allowAwaitOutsideFunction: true,
-    locations: true,
-  }) as unknown as AcornNode;
-
-  // 分区清单：metaPhases 声明序为骨架，phaseLiterals 首现序补尾（meta 缺席 → 全量字面量）
+/**
+ * 分区清单：metaPhases 声明序为骨架，phaseLiterals 首现序补尾（meta 缺席 → 全量字面量）。
+ * rank 是分区序查询（未登记名字排最后——排序稳定键）。
+ */
+function buildPhaseIndex(analysis: WorkflowScriptAnalysis): { phases: WorkflowDagPhase[]; rank: (name: string) => number } {
   const phaseOrder = new Map<string, number>();
   for (const name of analysis.metaPhases ?? []) if (!phaseOrder.has(name)) phaseOrder.set(name, phaseOrder.size);
   for (const name of analysis.phaseLiterals) if (!phaseOrder.has(name)) phaseOrder.set(name, phaseOrder.size);
   const phases: WorkflowDagPhase[] = [...phaseOrder.entries()].map(([name, order]) => ({ name, order }));
-  const phaseRank = (name: string): number => phaseOrder.get(name) ?? Number.MAX_SAFE_INTEGER;
+  return { phases, rank: (name: string): number => phaseOrder.get(name) ?? Number.MAX_SAFE_INTEGER };
+}
 
-  const root = buildScopeTree(ast);
-  const callSites = collectCallSites(ast);
-  const lineOffsets = lineStartOffsets(source);
+/** phase 归属确定性四级判定（空集 → unphase；循环携带 → dynamic；单元素 → single；多元素 → multi）。 */
+function phaseCertaintyOf(sortedPhases: string[], dynamic: boolean): WorkflowDagPhaseCertainty {
+  if (sortedPhases.length === 0) return "unphase";
+  if (dynamic) return "dynamic";
+  if (sortedPhases.length === 1) return "single";
+  return "multi";
+}
 
-  // 派发点登记按 span 键索引（分析器产物与本文件 re-parse AST 是两棵树，节点引用不
-  // 共享——同源文本同配置解析节点 span 一致，跨树匹配以 span 为键）
+/** legacy 展示桶：single 携带真名，其余落缺省分区（分区清单不含 default——sound-or-multi）。 */
+function legacyPhaseBucket(sortedPhases: string[], certainty: WorkflowDagPhaseCertainty): string {
+  return certainty === "single" ? (sortedPhases[0] as string) : WORKFLOW_DAG_DEFAULT_PHASE;
+}
+
+/**
+ * 派发点登记按 span 键索引（分析器产物与本文件 re-parse AST 是两棵树，节点引用不
+ * 共享——同源文本同配置解析节点 span 一致，跨树匹配以 span 为键）。
+ * 产出节点清单 + 所在 scope 的 sites 回填 + span 键索引；结尾按源码序排各 scope 的 sites。
+ */
+function registerDispatchNodes(
+  source: string,
+  analysis: WorkflowScriptAnalysis,
+  root: DagScope,
+  callSites: Map<string, AcornNode[]>,
+  lineOffsets: number[],
+  phaseRank: (name: string) => number,
+): { nodes: WorkflowDagNode[]; siteBySpan: Map<string, DagSiteNode> } {
   const siteBySpan = new Map<string, DagSiteNode>();
   const nodes: WorkflowDagNode[] = [];
   for (const site of analysis.dispatchSites) {
@@ -863,18 +593,13 @@ function buildDag(source: string, analysis: WorkflowScriptAnalysis): WorkflowDag
     const name = resolveSiteName(source, site, lineOffsets, analysis.constructions, root, scope);
     const facts = phaseFacts(root, callSites, scope, site.callNode.start, 0);
     const sortedPhases = [...facts.phases].sort((a, b) => phaseRank(a) - phaseRank(b));
-    let certainty: WorkflowDagPhaseCertainty;
-    if (sortedPhases.length === 0) certainty = "unphase";
-    else if (facts.dynamic) certainty = "dynamic";
-    else if (sortedPhases.length === 1) certainty = "single";
-    else certainty = "multi";
+    const certainty = phaseCertaintyOf(sortedPhases, facts.dynamic);
     const node: WorkflowDagNode = {
       id: `agent-L${site.line}-C${site.column}`,
       kind: nodeKindOf(site),
       templateName: name.templateName,
       matchPattern: name.matchPattern,
-      // legacy 展示桶：single 携带真名，其余落缺省分区（分区清单不含 default——sound-or-multi）
-      phase: certainty === "single" ? (sortedPhases[0] as string) : WORKFLOW_DAG_DEFAULT_PHASE,
+      phase: legacyPhaseBucket(sortedPhases, certainty),
       line: site.line,
       col: site.column,
       label: name.label,
@@ -887,50 +612,71 @@ function buildDag(source: string, analysis: WorkflowScriptAnalysis): WorkflowDag
     siteBySpan.set(spanKey(site.callNode), siteNode);
   }
   for (const scope of allScopes(root)) scope.sites.sort((a, b) => a.start - b.start);
+  return { nodes, siteBySpan };
+}
 
-  // 变量绑定登记（dataflow 边源）：await 派发点 / await parallel·pipeline 的绑定，
-  // 登记在绑定声明所在作用域（消费点只对同作用域绑定产 dataflow 边——跨函数保守不产）
-  const registerBindingsInScope = (scope: DagScope): void => {
-    const body = (scope.fn?.body as AcornNode | undefined) ?? ast;
-    const walk = (node: AcornNode): void => {
-      if (node !== body && isAnyFunction(node)) return;
-      if (node.type === "VariableDeclarator") {
-        const init = node.init as AcornNode | undefined;
-        const binding = declaratorNames(node.id as AcornNode | undefined);
-        if (init != null && binding !== undefined) {
-          let ids: string[] | undefined;
-          if (init.type === "AwaitExpression") {
-            const arg = init.argument as AcornNode;
-            const direct = siteBySpan.get(spanKey(arg));
-            if (direct !== undefined) {
-              ids = [direct.node.id];
-            } else if (isGlobalCall(arg, "parallel") || isGlobalCall(arg, "pipeline")) {
-              ids = siteCallNodesInSpan(arg, siteBySpan).map((call) => call.node.id);
-            }
-          } else {
-            const direct = siteBySpan.get(spanKey(init));
-            if (direct !== undefined) ids = [direct.node.id];
-          }
-          if (ids !== undefined) {
-            const cleaned = ids.filter((id) => id !== "");
-            if (cleaned.length > 0) {
-              if (binding.kind === "single") scope.bindings.set(binding.name, cleaned);
-              else binding.names.forEach((name, i) => { if (cleaned[i] !== undefined) scope.bindings.set(name, [cleaned[i] as string]); });
-            }
-          }
-        }
+/**
+ * 绑定声明 init → 承载的派发点节点 id 集：await 派发点 / await parallel·pipeline 展开 /
+ * 直呼派发点；无可追踪绑定 = undefined。
+ */
+function bindingTargetIds(init: AcornNode, siteBySpan: Map<string, DagSiteNode>): string[] | undefined {
+  if (init.type !== "AwaitExpression") {
+    const direct = siteBySpan.get(spanKey(init));
+    return direct !== undefined ? [direct.node.id] : undefined;
+  }
+  const arg = init.argument as AcornNode;
+  const direct = siteBySpan.get(spanKey(arg));
+  if (direct !== undefined) return [direct.node.id];
+  if (isGlobalCall(arg, "parallel") || isGlobalCall(arg, "pipeline")) {
+    return siteCallNodesInSpan(arg, siteBySpan).map((call) => call.node.id);
+  }
+  return undefined;
+}
+
+/** 绑定名 → 节点 id 集登记（单名整集；数组解构按位一一对应，缺位跳过；空集不登记）。 */
+function applyBindingIds(
+  scope: DagScope,
+  binding: { kind: "single"; name: string } | { kind: "array"; names: string[] },
+  ids: string[],
+): void {
+  const cleaned = ids.filter((id) => id !== "");
+  if (cleaned.length === 0) return;
+  if (binding.kind === "single") scope.bindings.set(binding.name, cleaned);
+  else binding.names.forEach((name, i) => { if (cleaned[i] !== undefined) scope.bindings.set(name, [cleaned[i] as string]); });
+}
+
+/**
+ * 变量绑定登记（dataflow 边源）：await 派发点 / await parallel·pipeline 的绑定，
+ * 登记在绑定声明所在作用域（消费点只对同作用域绑定产 dataflow 边——跨函数保守不产）。
+ */
+function registerBindingsInScope(scope: DagScope, topLevelBody: AcornNode, siteBySpan: Map<string, DagSiteNode>): void {
+  const body = (scope.fn?.body as AcornNode | undefined) ?? topLevelBody;
+  const walk = (node: AcornNode): void => {
+    if (node !== body && isAnyFunction(node)) return;
+    if (node.type === "VariableDeclarator") {
+      const init = node.init as AcornNode | undefined;
+      const binding = declaratorNames(node.id as AcornNode | undefined);
+      if (init != null && binding !== undefined) {
+        const ids = bindingTargetIds(init, siteBySpan);
+        if (ids !== undefined) applyBindingIds(scope, binding, ids);
       }
-      for (const child of childNodes(node)) walk(child);
-    };
-    walk(body);
+    }
+    for (const child of childNodes(node)) walk(child);
   };
-  for (const scope of allScopes(root)) registerBindingsInScope(scope);
+  walk(body);
+}
 
-  // 并行组：parallel() 直呼实参子树内的派发点（语法事实，与 phase 无关）；
-  // span 同时用于相邻对过滤——并行成员间无顺序语义，不产 sequence 边
+/**
+ * 并行组：parallel() 直呼实参子树内的派发点（语法事实，与 phase 无关）；
+ * span 同时用于相邻对过滤——并行成员间无顺序语义，不产 sequence 边。
+ */
+function collectParallelGroups(program: AcornNode, siteBySpan: Map<string, DagSiteNode>): {
+  parallelSpans: Array<{ start: number; end: number }>;
+  parallelGroups: WorkflowDagParallelGroup[];
+} {
   const parallelSpans: Array<{ start: number; end: number }> = [];
   const parallelGroups: WorkflowDagParallelGroup[] = [];
-  const collectParallelGroups = (node: AcornNode): void => {
+  const visit = (node: AcornNode): void => {
     if (isGlobalCall(node, "parallel")) {
       parallelSpans.push({ start: node.start, end: node.end });
       const arg = (node.arguments as AcornNode[])[0];
@@ -940,70 +686,174 @@ function buildDag(source: string, analysis: WorkflowScriptAnalysis): WorkflowDag
       }
       return;
     }
-    for (const child of childNodes(node)) collectParallelGroups(child);
+    for (const child of childNodes(node)) visit(child);
   };
-  collectParallelGroups(ast);
+  visit(program);
+  return { parallelSpans, parallelGroups };
+}
 
-  // 边候选：同作用域内源码序相邻对（sequence / conditional）+ dataflow。
-  // 可产边节点先过滤（single + 非循环携带）——被过滤点不挡住前后可见点的相邻配对
-  // （如 before → [循环体节点] → after：循环体零跨点边，但 before→after 顺序是事实）；
-  // 并行成员对在配对时判定（同一 parallel() 调用的成员互为并发，不产相邻边）
+/** 两派发点同落一个 parallel() span 内（并行成员对互为并发，不产相邻边）。 */
+function inSameParallelSpan(parallelSpans: Array<{ start: number; end: number }>, posA: number, posB: number): boolean {
+  return parallelSpans.some((s) => spanContains(s.start, s.end, posA) && spanContains(s.start, s.end, posB));
+}
+
+/**
+ * 互斥臂判定：a 与 b（chainB = b 的分支帧链，外 → 内）共享任一祖先分支帧且在该帧不同臂
+ * → 两臂互斥，不产边。
+ */
+function isMutuallyExclusivePair(scope: DagScope, aPos: number, chainB: BranchHit[]): boolean {
+  for (const hit of chainB) {
+    if (!spanContains(hit.frame.start, hit.frame.end, aPos)) continue;
+    const armA = branchChainAt(scope, aPos).find((h) => h.frame === hit.frame)?.arm;
+    if (armA !== undefined && armA !== hit.arm) return true;
+  }
+  return false;
+}
+
+/**
+ * 相邻对经 b 的分支帧链裁决。返回 true = 本对已收口（互斥无边 / conditional 已产），
+ * false = 落 sequence（含 b 无分支帧上下文的形态）。
+ */
+function pushBranchScopedEdge(
+  source: string,
+  scope: DagScope,
+  a: DagSiteNode,
+  b: DagSiteNode,
+  candidates: EdgeCandidate[],
+): boolean {
+  const chainB = branchChainAt(scope, b.start);
+  if (chainB.length === 0) return false;
+  if (isMutuallyExclusivePair(scope, a.start, chainB)) return true;
+  const innermost = chainB[chainB.length - 1] as BranchHit;
+  if (a.start < innermost.frame.start) {
+    // a 在 b 的最内分支帧之前 → 进入分支的 conditional 边（谓词随边）
+    candidates.push({ from: a.node.id, to: b.node.id, kind: "conditional", predicate: sourceSlice(source, innermost.frame.testNode) });
+    return true;
+  }
+  // a 在同臂内前序 → sequence（落到下方统一产出）
+  return false;
+}
+
+/** 相邻对 → 边：先经分支帧链裁决（conditional / 互斥收口），缺省产 sequence。 */
+function pushAdjacentPairEdge(source: string, scope: DagScope, a: DagSiteNode, b: DagSiteNode, candidates: EdgeCandidate[]): void {
+  if (pushBranchScopedEdge(source, scope, a, b, candidates)) return;
+  candidates.push({ from: a.node.id, to: b.node.id, kind: "sequence" });
+}
+
+/**
+ * 相邻对边（sequence / conditional）：可产边节点先过滤（single + 非循环携带）——被过滤点
+ * 不挡住前后可见点的相邻配对（如 before → [循环体节点] → after：循环体零跨点边，但
+ * before→after 顺序是事实）；并行成员对在配对时判定（同一 parallel() 调用的成员互为并发，
+ * 不产相邻边）。
+ */
+function collectAdjacentPairEdges(
+  source: string,
+  root: DagScope,
+  callSites: Map<string, AcornNode[]>,
+  scope: DagScope,
+  parallelSpans: Array<{ start: number; end: number }>,
+  candidates: EdgeCandidate[],
+): void {
+  const isVisible = (site: DagSiteNode): boolean =>
+    site.node.phaseCertainty === "single" && !inLoopContext(root, callSites, scope, site.start, 0);
+  const visible = scope.sites.filter(isVisible);
+  for (let i = 1; i < visible.length; i++) {
+    const a = visible[i - 1] as DagSiteNode;
+    const b = visible[i] as DagSiteNode;
+    if (inSameParallelSpan(parallelSpans, a.start, b.start)) continue;
+    pushAdjacentPairEdge(source, scope, a, b, candidates);
+  }
+}
+
+/** dataflow 端点资格：消费点 single 且非循环携带（绑定登记侧已保证另一端 single）。 */
+function isDataflowEligibleSite(
+  root: DagScope,
+  callSites: Map<string, AcornNode[]>,
+  scope: DagScope,
+  site: DagSiteNode,
+): boolean {
+  if (site.node.phaseCertainty !== "single") return false;
+  return !inLoopContext(root, callSites, scope, site.start, 0);
+}
+
+/** 绑定源 id 集 → dataflow 边（自引用不产——绑定自己吃自己的输出无图语义）。 */
+function pushBindingEdges(site: DagSiteNode, fromIds: string[], candidates: EdgeCandidate[]): void {
+  for (const from of fromIds) {
+    if (from !== site.node.id) candidates.push({ from, to: site.node.id, kind: "dataflow" });
+  }
+}
+
+/** 单个消费点的 dataflow 边产出：实参引用到的本层绑定逐名产边（未登记名跳过）。 */
+function pushDataflowEdgesForSite(scope: DagScope, site: DagSiteNode, candidates: EdgeCandidate[]): void {
+  const refs = new Set<string>();
+  for (const arg of site.callNode.arguments as AcornNode[]) collectIdentifierRefs(arg, refs);
+  for (const name of refs) {
+    const fromIds = scope.bindings.get(name);
+    if (fromIds === undefined) continue;
+    pushBindingEdges(site, fromIds, candidates);
+  }
+}
+
+/** dataflow：本层绑定的消费点（实参引用）→ 边（两端 single 且非循环携带）。 */
+function collectDataflowEdges(
+  root: DagScope,
+  callSites: Map<string, AcornNode[]>,
+  scope: DagScope,
+  candidates: EdgeCandidate[],
+): void {
+  for (const site of scope.sites) {
+    if (!isDataflowEligibleSite(root, callSites, scope, site)) continue;
+    pushDataflowEdgesForSite(scope, site, candidates);
+  }
+}
+
+/** 边候选：同作用域内源码序相邻对（sequence / conditional）+ dataflow，逐 scope 收集。 */
+function collectEdgeCandidates(
+  source: string,
+  root: DagScope,
+  callSites: Map<string, AcornNode[]>,
+  parallelSpans: Array<{ start: number; end: number }>,
+): EdgeCandidate[] {
   const candidates: EdgeCandidate[] = [];
   for (const scope of allScopes(root)) {
-    const isVisible = (site: DagSiteNode): boolean =>
-      site.node.phaseCertainty === "single" && !inLoopContext(root, callSites, scope, site.start, 0);
-    const visible = scope.sites.filter(isVisible);
-    for (let i = 1; i < visible.length; i++) {
-      const a = visible[i - 1] as DagSiteNode;
-      const b = visible[i] as DagSiteNode;
-      const sameParallel = parallelSpans.some((s) => spanContains(s.start, s.end, a.start) && spanContains(s.start, s.end, b.start));
-      if (sameParallel) continue;
-      const chainB = branchChainAt(scope, b.start);
-      if (chainB.length > 0) {
-        // 互斥臂判定：a 与 b 共享任一祖先分支帧且在该帧不同臂 → 两臂互斥，不产边
-        let mutuallyExclusive = false;
-        for (const hit of chainB) {
-          if (!spanContains(hit.frame.start, hit.frame.end, a.start)) continue;
-          const armA = branchChainAt(scope, a.start).find((h) => h.frame === hit.frame)?.arm;
-          if (armA !== undefined && armA !== hit.arm) {
-            mutuallyExclusive = true;
-            break;
-          }
-        }
-        if (mutuallyExclusive) continue;
-        const innermost = chainB[chainB.length - 1] as BranchHit;
-        if (a.start < innermost.frame.start) {
-          // a 在 b 的最内分支帧之前 → 进入分支的 conditional 边（谓词随边）
-          candidates.push({ from: a.node.id, to: b.node.id, kind: "conditional", predicate: sourceSlice(source, innermost.frame.testNode) });
-          continue;
-        }
-        // a 在同臂内前序 → sequence（落到下方统一产出）
-      }
-      candidates.push({ from: a.node.id, to: b.node.id, kind: "sequence" });
-    }
-    // dataflow：本层绑定的消费点（实参引用）→ 边（两端 single 且非循环携带）
-    for (const site of scope.sites) {
-      if (site.node.phaseCertainty !== "single") continue;
-      if (inLoopContext(root, callSites, scope, site.start, 0)) continue;
-      const refs = new Set<string>();
-      for (const arg of site.callNode.arguments as AcornNode[]) collectIdentifierRefs(arg, refs);
-      for (const name of refs) {
-        const fromIds = scope.bindings.get(name);
-        if (fromIds === undefined) continue;
-        for (const from of fromIds) {
-          if (from !== site.node.id) candidates.push({ from, to: site.node.id, kind: "dataflow" });
-        }
-      }
-    }
+    collectAdjacentPairEdges(source, root, callSites, scope, parallelSpans, candidates);
+    collectDataflowEdges(root, callSites, scope, candidates);
   }
+  return candidates;
+}
 
+function buildDag(source: string, analysis: WorkflowScriptAnalysis): WorkflowDag {
+  // 方言已过 lint（analysis.unsupported 为 false 的前提下才进入本函数），同配置 re-parse
+  // 必成功——作用域树需要 program AST（分析器产物不携带，纯函数 re-parse 零 IO 毫秒级）；
+  // 失败抛出由 parseWorkflowDag 的组装期错误边界归 parse_failed。
+  const ast = acorn.parse(source, {
+    ecmaVersion: "latest",
+    sourceType: "script",
+    allowReturnOutsideFunction: true,
+    allowAwaitOutsideFunction: true,
+    locations: true,
+  }) as unknown as AcornNode;
+
+  const phaseIndex = buildPhaseIndex(analysis);
+
+  const root = buildScopeTree(ast);
+  const callSites = collectCallSites(ast);
+  const lineOffsets = lineStartOffsets(source);
+
+  const { nodes, siteBySpan } = registerDispatchNodes(source, analysis, root, callSites, lineOffsets, phaseIndex.rank);
+
+  for (const scope of allScopes(root)) registerBindingsInScope(scope, ast, siteBySpan);
+
+  const { parallelSpans, parallelGroups } = collectParallelGroups(ast, siteBySpan);
+
+  const candidates = collectEdgeCandidates(source, root, callSites, parallelSpans);
 
   const deduped = dedupeEdges(candidates);
   const edges: WorkflowDagEdge[] = deduped.map((e, i) => ({ ...e, id: `edge-${i}` }));
   return {
     nodes,
     edges,
-    phases,
+    phases: phaseIndex.phases,
     parallelGroups,
     loops: [],
   };

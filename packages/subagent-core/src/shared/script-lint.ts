@@ -30,6 +30,7 @@
  * 9. meta.phases 声明与 phase() 调用不一致 → 运行时分组与声明脱节（warning，
  *    legacy-phase-consistency）
  * 10. 语法错脚本 → 单条 parse-failed error（parse_failed 即 lint 失败）
+ 11. lint 内部两次解析不一致（防御分支，理论不可达）→ warning（internal-parse-drift）
  *
  * 历史修正的语义保留（AST 判据下天然满足）：
  * - I-10（schema 块内嵌 description 不算 agent 选项 description）：只看第一实参
@@ -61,7 +62,8 @@ export interface LintFinding {
   suggestion: string;
   /**
    * 规则 id：R-* = 方言规则（script-analysis 规则表闭集，与 parser 共享）；
-   * legacy-* = 方言外旧规则（本文件 AST 遍历）；parse-failed = 语法错。
+   * legacy-* = 方言外旧规则（本文件 AST 遍历）；parse-failed = 语法错；
+   * internal-parse-drift = lint 内部两次解析不一致（防御分支，理论不可达）。
    */
   ruleId?: string;
 }
@@ -710,8 +712,14 @@ export function lintScript(source: string): LintResult {
   let program: AcornNode | undefined;
   try {
     program = parseWorkflowScriptSource(source);
-  } catch {
-    // analyzeWorkflowScript 已 ok → 此分支不可达；防御性跳过独立遍历检查
+  } catch (err) {
+    // analyzeWorkflowScript 已 ok → 此分支不可达；防御性跳过独立遍历检查。
+    // 跳过即 legacy-* 检查失明，不能静默——记 warning（不改 valid：脚本本身解析成功）
+    findings.push({
+      severity: "warning", line: 0, ruleId: "internal-parse-drift",
+      message: `lint 内部两次解析不一致（analyzeWorkflowScript 已 ok 但独立解析失败）：${err instanceof Error ? err.message : String(err)}——legacy-* 检查已跳过`,
+      suggestion: "检查 parseWorkflowScriptSource 的解析参数是否与 analyzeWorkflowScript 逐字一致（同源同参数必然同树）",
+    });
   }
 
   // 方言规则（R-A/R-B/R-C/R-D/R-F/R-G）——单源映射，不重复实现

@@ -732,6 +732,66 @@ export const INITIAL_RUN_EVENT_FOLD: RunEventFoldCheckpoint = {
  *   agent-retrying 出现未落定（或在途重试）的 call 行 → 推导值翻回 running。
  */
 /** [applyAskFoldEvent 拆分] agent-started 帧折叠（[D3] fold 自愈 + 对称自愈见各内联注释）。 */
+/** [D6 绑定透传] 续写帧绑定/事实字段「首个携带值建绑，后到不覆盖」的公共展开。
+ * 绑定不换绑（与 member-reuse-pool fold 同语义）：重派发是确定性重放，同 callId 的
+ * 坐标必然相同，无需换绑语义。 */
+/** [D6 绑定透传] 续写帧绑定/事实字段「首个携带值建绑，后到不覆盖」。
+ * 绑定不换绑（与 member-reuse-pool fold 同语义）：重派发是确定性重放，同 callId 的
+ * 坐标必然相同，无需换绑语义。 */
+function firstCarryBindOf(
+  existing: RunAskStepFold,
+  event: Extract<WorkflowRunEvent, { type: "agent-started" }>,
+): Pick<RunAskStepFold, "memberRecordId" | "callSite" | "dispatchChain" | "agentRef"> {
+  const out: Pick<RunAskStepFold, "memberRecordId" | "callSite" | "dispatchChain" | "agentRef"> = {};
+  if (existing.memberRecordId === undefined && event.memberRecordId !== undefined) out.memberRecordId = event.memberRecordId;
+  if (existing.callSite === undefined && event.callSite !== undefined) out.callSite = event.callSite;
+  if (existing.dispatchChain === undefined && event.dispatchChain !== undefined) out.dispatchChain = event.dispatchChain;
+  if (existing.agentRef === undefined && event.agentRef !== undefined) out.agentRef = event.agentRef;
+  return out;
+}
+
+/** agent-started 帧的续写分支：已有 ask 行 → 进度推进 + 绑定/事实字段首携建绑。 */
+function mergeAgentStartedExisting(
+  existing: RunAskStepFold,
+  event: Extract<WorkflowRunEvent, { type: "agent-started" }>,
+): RunAskStepFold {
+  return {
+    ...existing,
+    lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
+    ...firstCarryBindOf(existing, event),
+  };
+}
+
+/** agent-started 帧的建行分支：首派 → 新 ask 行（缺省字段不造键）。 */
+function createAgentStartedFold(event: Extract<WorkflowRunEvent, { type: "agent-started" }>): RunAskStepFold {
+  return {
+    taskIndex: event.taskIndex,
+    agentName: event.agentName,
+    // 剧本归属随帧落投影（W1 D6 / [D3] call 归属快照）；无 phase 帧不造键
+    ...(event.phase !== undefined ? { phase: event.phase } : {}),
+    // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
+    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    // [运行时事实字段] 调用点坐标 / agent 模板路径随帧落投影；帧缺省不造键
+    ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
+    ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
+    ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
+    startedAt: event.ts,
+    lastProgressAt: event.ts,
+  };
+}
+
+/** [D3] fold 自愈：phase 行缺席时建行（写时克隆，输入 phases Map 不被变异）。 */
+function healMissingPhaseRow(
+  phases: Map<string, RunPhaseFold>,
+  phase: string | undefined,
+  ts: number,
+): Map<string, RunPhaseFold> {
+  if (phase === undefined || phases.has(phase)) return phases;
+  const next = new Map(phases);
+  next.set(phase, { phase, startedAt: ts });
+  return next;
+}
+
 function foldAgentStartedEvent(
   asks: Map<number, RunAskStepFold>,
   phases: Map<string, RunPhaseFold>,
@@ -741,43 +801,9 @@ function foldAgentStartedEvent(
   const nextAsks = new Map(asks);
   nextAsks.set(
     event.taskIndex,
-    existing !== undefined
-      ? {
-        ...existing,
-        lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
-        // [D6 绑定透传] 绑定不换绑（与 member-reuse-pool fold 同语义）：首个携带
-        // 值建绑，后到帧（含重派发首派形态的 undefined）不覆盖
-        ...(existing.memberRecordId === undefined && event.memberRecordId !== undefined
-          ? { memberRecordId: event.memberRecordId }
-          : {}),
-        // [运行时事实字段] 调用点坐标 / agent 模板路径同为「首个携带值落定，后到不覆盖」——
-        // 重派发是确定性重放，同 callId 的坐标必然相同，无需换绑语义
-        ...(existing.callSite === undefined && event.callSite !== undefined ? { callSite: event.callSite } : {}),
-        ...(existing.dispatchChain === undefined && event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
-        ...(existing.agentRef === undefined && event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
-      }
-      : {
-        taskIndex: event.taskIndex,
-        agentName: event.agentName,
-        // 剧本归属随帧落投影（W1 D6 / [D3] call 归属快照）；无 phase 帧不造键
-        ...(event.phase !== undefined ? { phase: event.phase } : {}),
-        // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
-        ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
-        // [运行时事实字段] 调用点坐标 / agent 模板路径随帧落投影；帧缺省不造键
-        ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
-        ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
-        ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
-        startedAt: event.ts,
-        lastProgressAt: event.ts,
-      },
+    existing !== undefined ? mergeAgentStartedExisting(existing, event) : createAgentStartedFold(event),
   );
-  // [D3] fold 自愈：phase 行缺席时按 call 归属快照驱动 pending → running
-  // （写时克隆——自愈建行同守 copy-on-write 契约，输入 phases Map 不被变异）
-  let nextPhases = phases;
-  if (event.phase !== undefined && !nextPhases.has(event.phase)) {
-    nextPhases = new Map(phases);
-    nextPhases.set(event.phase, { phase: event.phase, startedAt: event.ts });
-  }
+  let nextPhases = healMissingPhaseRow(phases, event.phase, event.ts);
   // [D3 对称自愈] 新 call 行在场（重派/重入）→ 推导值翻回 running
   if (event.phase !== undefined) {
     nextPhases = derivePhaseSettlement(nextAsks, nextPhases, event.phase);
