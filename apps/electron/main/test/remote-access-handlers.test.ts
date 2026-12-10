@@ -10,19 +10,23 @@
  *     不再触发 restartForConfigChange（E13：重启路径已删）
  *   - ack ok:false → 文件回写关态 + 上抛（R4 面板跟事实走）
  *   - 帧不可达（transport throw）→ 文件回写关态 + 上抛（R3 runtime 不可达形态）
+ *   - ack 超时且 /health 自报开态 → 文件跟 server 事实写开启（C2-F2：未知不写成确定值）
+ *   - 文件值与点击值相同但 /health 与文件不一致 → 发帧对齐；一致 → 不发帧（DR-9）
  *   - 开关状态不变 → 不发帧（幂等）
  *   - runtime 未跑（目标快照 null，mock 模式）→ 只落盘不发帧，下次启动自然生效
  *   - 非 boolean 输入 → 拒绝（isValidRemoteAccessEnabled guard）
  *
  * Mock 策略：mock electron（ipcMain.handle 捕获 handler + BrowserWindow.getAllWindows
  * 广播断言）+ node:os.networkInterfaces（LAN 枚举确定性）；loopback-control 模块 mock
- * （sendRuntimeRemoteAccessFrame）；数据目录经 TAIJI_AGENT_DATA_DIR 注入 mkdtemp tmp
- * 自建自删（红线：禁触真实数据目录）。
+ * （sendRuntimeRemoteAccessFrame）；/health 反查用 node:http 起本地伪 server（随机端口，
+ * 真连接形态）；数据目录经 TAIJI_AGENT_DATA_DIR 注入 mkdtemp tmp 自建自删（红线：禁触
+ * 真实数据目录）。
  *
  * 运行：cd apps/electron && pnpm run test:main（fs-pool 门控集成池，TAIJI_TEST_INTEGRATION=1 真跑）
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_ACCESS_FILENAME } from '@taiji/shared'
@@ -86,6 +90,41 @@ function readConfigRaw(): string {
   return readFileSync(CONFIG_PATH, 'utf-8')
 }
 
+/**
+ * 本地 /health 伪 server（随机 127.0.0.1 端口）：真 http 形态回放 runtime 的自报载荷
+ *（开态含 app:'taiji'，关态恰 {status, uptime}），用来驱动 handler 的事实回查。
+ * 用真 server 而非 fetch 替身：探针走的是 node:http 真连接，替身测不到连接/超时/解析段。
+ */
+const healthServers: Server[] = []
+
+async function startHealthServer(payload: unknown): Promise<number> {
+  const server = createServer((_req, res) => {
+    // connection: close 让探针的一次性连接随响应结束，测试收尾不被 keep-alive 挂住
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+    res.end(JSON.stringify(payload))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  healthServers.push(server)
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('health 伪 server 未拿到端口')
+  return address.port
+}
+
+async function closeHealthServers(): Promise<void> {
+  await Promise.all(
+    healthServers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections()
+          server.close(() => resolve())
+        }),
+    ),
+  )
+}
+
 /** 构造 IpcHandlerDeps（只实现 remote-access 域触达面；其余为 no-op 桩）。 */
 function makeDeps(overrides: { port?: number | null; snapshotToken?: string } = {}): IpcHandlerDeps {
   const port = overrides.port ?? null
@@ -140,8 +179,9 @@ describe('remote-access 连接信息 IPC', () => {
     getAllWindowsMock.mockReturnValue([])
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.TAIJI_AGENT_DATA_DIR
+    await closeHealthServers()
   })
 
   afterAll(() => {
@@ -300,7 +340,7 @@ describe('remote-access 连接信息 IPC', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('listen failed: boom')
-      expect(errorSpy.mock.calls.map(String).join('\n')).toContain('关态回写也失败')
+      expect(errorSpy.mock.calls.map(String).join('\n')).toContain('状态回写也失败')
     } finally {
       chmodSync(TMP_DATA_DIR, 0o700)
       errorSpy.mockRestore()
@@ -343,6 +383,59 @@ describe('remote-access 连接信息 IPC', () => {
     // 缺文件场景未落盘（guard 在写之前拒绝）
     expect(existsSync(CONFIG_PATH)).toBe(true) // seed 过，未被改写
     expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
+  })
+
+  // ── C2-F2 未知态回查 / DR-9 同向对齐 ─────────────────────────────
+  // ack 超时不是「失败」，是「未知」（server 可能已换绑、ack 回程丢），所以错误路径
+  // 回查 /health 自报的绑定面（开态才含 app:'taiji'）后再落盘，不猜。
+  describe('C2-F2 / DR-9（/health 反查绑定面）', () => {
+    it('ack 超时且 /health 自报 app=taiji（server 已换绑）→ 文件同步为开启 + 错误说明按事实同步', async () => {
+      const port = await startHealthServer({ status: 'ok', uptime: 1, app: 'taiji', hostname: 'h', appVersion: '0.0.0', protocolVersion: 1 })
+      seedConfig(false)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+      sendFrameMock.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('已按 runtime 实际状态同步为开启')
+      // 文件跟 server 事实走：未知态不得写成确定关态（ADR-0122 ⑨）
+      expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
+    })
+
+    it('ack 超时且 /health 无关态（server 确实在回环）→ 文件落关态，错误标注已确认', async () => {
+      const port = await startHealthServer({ status: 'ok', uptime: 1 })
+      seedConfig(true)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+      sendFrameMock.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('已确认 runtime 处于关态')
+      expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(false)
+    })
+
+    it('文件值与点击值相同但 /health 与文件不一致 → 真的发帧对齐（DR-9）', async () => {
+      // 上一次超时残留：文件=关，server 实际 LAN 开。同向点「关」必须能把 server 拉回回环
+      const port = await startHealthServer({ status: 'ok', uptime: 1, app: 'taiji', hostname: 'h', appVersion: '0.0.0', protocolVersion: 1 })
+      seedConfig(false)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+
+      const result = (await handlers.get('set-remote-access-enabled')!(undefined, false)) as { enabled: boolean }
+
+      expect(sendFrameMock).toHaveBeenCalledTimes(1)
+      expect(sendFrameMock).toHaveBeenCalledWith(port, 'spawn-token', false)
+      expect(result.enabled).toBe(false)
+    })
+
+    it('文件值与点击值相同且 /health 一致 → 不发帧（幂等，无谓换绑会造成监听瞬断）', async () => {
+      const port = await startHealthServer({ status: 'ok', uptime: 1 })
+      seedConfig(false)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+
+      await handlers.get('set-remote-access-enabled')!(undefined, false)
+
+      expect(sendFrameMock).not.toHaveBeenCalled()
+    })
   })
 
   // ── mobileDistReady 探测（AM1：E5 显形，bridge 面板读时点测）──────────────

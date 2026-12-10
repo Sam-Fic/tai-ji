@@ -1,0 +1,107 @@
+/**
+ * runtime 监听绑定面的只读反查（C2-F2 / DR-9）：对回环 /health 发一次 GET，读
+ * server 自报的实际绑定事实。
+ *
+ * 为什么需要它：换绑帧的 ack 超时不等于失败——server 可能已经完成换绑、ack 在回程
+ * 丢失/对端在应答前断连。把「不知道」写成确定的关态就是造假事实（ADR-0122 ⑨ UI/配置
+ * 跟事实走），并制造「文件=关、server 实际 LAN 开」的漂移。所以未知态不猜，回查事实。
+ *
+ * 事实源（runtime 侧 connection-manager 的 buildHealthPayload）：/health 在同一端口、
+ * 不要求 token；**开态（监听 0.0.0.0）才**额外自报 {app:'taiji', hostname, appVersion,
+ * protocolVersion}，关态（127.0.0.1 或未 listen）恰 {status, uptime}。即 `app === 'taiji'`
+ * 是「server 当前处于 LAN 开态」的确定事实，不是启发式。
+ *
+ * 超时语义：3000ms 是远程网络调用超时（ADR-0190 白名单①），只界定这次回环 HTTP 读取
+ * 的等待窗，不参与任何判死/判活决策——超时的结论是「不可知（null）」，不是「关」。
+ *
+ * 依赖方向：本模块只依赖 node:http（无 electron / 无 shared）——gateway 消费，不回指
+ * gateway；与 loopback-control（同端口的 WS 控制连接）并列，同属「问本机 runtime 事实」
+ * 的一族。
+ */
+import { request, type ClientRequest } from 'node:http'
+
+/** /health 读取窗（远程网络调用超时，ADR-0190 白名单①；回环 GET 的毫秒级响应远低于此上界）。 */
+const HEALTH_PROBE_TIMEOUT_MS = 3_000
+
+/** /health 正常应答状态码。 */
+const HTTP_OK = 200
+
+/** 响应体上限：/health 载荷是常量级小 JSON（64 KiB），超限视为非法响应（不猜、不无限缓存）。 */
+const HEALTH_PROBE_MAX_BODY_BYTES = 65_536
+
+/**
+ * 读 server 是否处于 LAN 开态（0.0.0.0 绑定）。
+ *
+ * @param port runtime 监听端口（supervisor 目标快照的 port，非 remote 代理端口）
+ * @returns true = 已绑定 LAN；false = 明确处于关态；null = 不可知（连接失败 / 超时 /
+ *          非 200 / 非法 JSON / 载荷形态不认识）——调用方须把 null 当「未知」处置，
+ *          不得当作关态证据
+ */
+export function readServerLanBound(port: number): Promise<boolean | null> {
+  return new Promise<boolean | null>((resolve) => {
+    let settled = false
+    let timer: NodeJS.Timeout | null = null
+    const finish = (value: boolean | null): void => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimeout(timer)
+      resolve(value)
+    }
+    // agent: false + Connection: close：一次性读取，不复用 keep-alive 连接（探测不该在
+    // 进程里留下空闲 socket，也不让服务端因连接池挂住）
+    let req: ClientRequest
+    try {
+      req = request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/health',
+          method: 'GET',
+          agent: false,
+          headers: { connection: 'close' },
+        },
+        (res) => {
+          if (res.statusCode !== HTTP_OK) {
+            res.resume() // 排空响应体，让 socket 干净关闭
+            finish(null)
+            return
+          }
+          let body = ''
+          res.setEncoding('utf8')
+          res.on('data', (chunk: string) => {
+            body += chunk
+            if (body.length > HEALTH_PROBE_MAX_BODY_BYTES) {
+              res.destroy()
+              finish(null)
+            }
+          })
+          res.on('end', () => {
+            let parsed: unknown
+            try {
+              parsed = JSON.parse(body)
+            } catch {
+              finish(null) // 非法 JSON：读不到事实，不是关态证据
+              return
+            }
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+              finish(null)
+              return
+            }
+            finish((parsed as Record<string, unknown>).app === 'taiji')
+          })
+          res.on('error', () => finish(null))
+        },
+      )
+    } catch {
+      // 端口非法等同步抛错：结论仍是「不可知」（不把探针故障当成关态证据）
+      finish(null)
+      return
+    }
+    timer = setTimeout(() => {
+      req.destroy()
+      finish(null)
+    }, HEALTH_PROBE_TIMEOUT_MS)
+    req.on('error', () => finish(null))
+    req.end()
+  })
+}

@@ -9,7 +9,8 @@
  * 经回环控制连接向 runtime 发换绑帧等 ack（sendRuntimeRemoteAccessFrame），有输入校验
  *（isValidRemoteAccessEnabled）——写侧委托 remote-access store，帧链路委托
  * remote-link/loopback-control，本文件不持配置状态、零监听拓扑编排；ack 失败/不可达时
- * 回写关态并上抛（面板跟事实走，R3/R4）。
+ * 不猜结果——回查 runtime `/health` 自报的绑定面（remote-link/server-binding）再落盘
+ * （面板跟事实走，R3/R4/C2-F2）。
  *
  * [HISTORICAL] 不变量：
  * - 桥接 handler 不做输入校验（只读/委托，无安全风险；remote-access 域除外，见上）
@@ -17,7 +18,7 @@
  * - windowManager.setOnWindowListChanged 注册 broadcastWindowList 回调
  *
  * 依赖方向：bridge-handlers → electron(ipcMain) + interfaces + remote-access(store/lan)
- * + remote-link(loopback-control)
+ * + remote-link(loopback-control / server-binding)
  */
 import { ipcMain, BrowserWindow } from 'electron'
 import { statSync } from 'node:fs'
@@ -43,6 +44,7 @@ import { enumerateLanAddresses } from '../remote-access/lan-addresses.js'
 import { resolveMobileDistEnv, resolveMobileDistPath } from '../remote-access/mobile-dist.js'
 import { readRemoteAccessConfig, rotateRemoteAccessToken, setRemoteAccessEnabled, writeRemoteAccessConfig } from '../remote-access/store.js'
 import { sendRuntimeRemoteAccessFrame } from '../remote-link/loopback-control.js'
+import { readServerLanBound } from '../remote-link/server-binding.js'
 import { isValidRemoteAccessEnabled } from './input-validators.js'
 
 /**
@@ -100,8 +102,9 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
   //       点击前值，上抛「操作冲突请重试」——不写关态（那会把先到帧的终态覆盖成漂移）；
   //   (c) ok:false 且 detail 含 'reverted-to:' → server 已回滚到原绑定面，点击前文件值
   //       即实际态，恢复它并上抛原始 detail；
-  //   (d) 其余失败（回滚也失败的 fatal / 帧不可达 R3）→ 维持回写关态（fail-closed，
-  //       C2-F2 registered 裁决的读法），回滚写内层保护（C5-4 可归因）。
+  //   (d) 其余失败（回滚也失败的 fatal / 帧不可达 R3）→ 结果未知或 server 已不可用，
+  //       先回查 /health 的绑定面再落盘（C2-F2）：未知不写成确定值，见该分支注释；
+  //       回滚写内层保护（C5-4 可归因）。
   ipcMain.handle(SET_REMOTE_ACCESS_ENABLED, async (_event, enabled: unknown) => {
     if (!isValidRemoteAccessEnabled(enabled)) {
       throw new Error('set-remote-access-enabled: enabled must be a boolean')
@@ -110,7 +113,17 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
     const beforeConfig = readRemoteAccessConfig()
     setRemoteAccessEnabled(enabled)
     const snapshot = deps.runtime.targetSnapshot
-    if (enabled !== beforeConfig.enabled && snapshot !== null) {
+    let needsFrame = enabled !== beforeConfig.enabled && snapshot !== null
+    if (snapshot !== null && enabled === beforeConfig.enabled) {
+      // DR-9 同向对齐：文件值已等于点击值，正常是幂等 no-op（无谓换绑会让监听瞬断）。
+      // 但上一次 ack 超时可能留下「文件=关、server 实际 LAN 开」——此时同向点击是用户
+      // 唯一能重新对齐的操作，被守卫直接吞掉就永远对不齐。故先问 server 事实：
+      // 与文件不一致才发帧；一致或不可知（null）都不发帧（未知不是「不一致」的证据，
+      // 发帧只会制造无谓换绑，且失败路径会把未知错记成关态）。
+      const lanBound = await readServerLanBound(snapshot.port)
+      needsFrame = lanBound !== null && lanBound !== enabled
+    }
+    if (needsFrame && snapshot !== null) {
       let failureDetail: string | null = null
       try {
         const ack = await sendRuntimeRemoteAccessFrame(snapshot.port, snapshot.token, enabled)
@@ -118,7 +131,8 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
           failureDetail = ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`
         }
       } catch (error) {
-        // 帧不可达（R3 runtime 不可达形态）：server 侧未受理本帧，按 fatal 分支 fail-closed
+        // 帧不可达（R3 runtime 不可达形态）：server 侧可能未受理本帧，也可能已受理而 ack
+        // 丢失——结果未知，交给 (d) 分支回查 /health 事实后再落盘
         failureDetail = error instanceof Error ? error.message : String(error)
       }
       if (failureDetail !== null) {
@@ -134,18 +148,35 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
           writeRemoteAccessConfig(beforeConfig)
           throw new Error(failureDetail)
         }
-        // (d) fatal：回滚也失败 / 帧不可达——回写关态收敛到鉴权最严态（fail-closed）。
+        // (d) fatal / 帧不可达：ack 缺席不等于换绑失败——server 可能已经完成换绑、ack
+        // 在回程丢失。把「未知」写成确定的关态就是造假事实（ADR-0122 ⑨），并制造
+        // 「文件=关、server 实际 LAN 开」的漂移（正是本设计非功能表要防的形态）。
+        // 所以不猜：/health 在开态才自报 app:'taiji'，直接读 server 的真实绑定面。
+        const lanBound = await readServerLanBound(snapshot.port)
         // 回滚写包内层 try-catch（C5-4）：回滚自身失败不吞原始错误，只追加响亮日志。
+        let configWriteFailed = false
         try {
-          setRemoteAccessEnabled(false)
+          setRemoteAccessEnabled(lanBound === true)
         } catch (rollbackError) {
+          configWriteFailed = true
           const rollbackDetail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
           console.error(
-            `[remote-access] 开关失败后的关态回写也失败（${rollbackDetail}）— 文件仍可能停留在非关态，以 runtime 实际监听态为准。` +
+            `[remote-access] 开关失败后的状态回写也失败（${rollbackDetail}）— 文件仍可能停留在与 runtime 实际监听态不一致的值。` +
               '恢复：检查数据目录写权限后重试开关切换',
           )
         }
-        throw new Error(failureDetail)
+        // 写失败时不能声称“已同步”：消息显式标注文件与事实可能不一致，避免向用户报假事实
+        const writeNote = configWriteFailed ? '（开关文件回写失败，以 runtime 实际监听态为准）' : ''
+        if (lanBound === true) {
+          // server 确实已在 LAN 开态：文件跟事实走（写开启），错误只陈述「换绑结果未知」
+          throw new Error(`换绑结果未知，已按 runtime 实际状态同步为开启${writeNote}：${failureDetail}`)
+        }
+        if (lanBound === false) {
+          // server 明确处于关态：fail-closed 落盘语义正确
+          throw new Error(`已确认 runtime 处于关态${writeNote}：${failureDetail}`)
+        }
+        // runtime 不可达（回环 /health 也读不到）：最严态落盘，错误里显式标注不确定
+        throw new Error(`runtime 不可达，已按最严态落盘${writeNote}：${failureDetail}`)
       }
     }
     return buildRemoteAccessInfo(deps)
