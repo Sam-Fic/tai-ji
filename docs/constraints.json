@@ -3845,6 +3845,34 @@
           "agent": "review-arch-boundary"
         }
       ]
+    },
+    {
+      "id": "C-sw-02",
+      "summary": "workflow 脚本封闭方言约束：注入名（agent/parallel/pipeline 等）只许裸 callee 直呼、phase 实参只许字面量等（规则全集 = WORKFLOW_DIALECT_RULES R-A..R-G 代码单源）——LLM 生成与手工写入的越方言脚本在三处红灯（generate 拒绝写盘 / run 拒绝启动 / pre-commit+CI 扫产物），DAG 解析器对 lint 红 scriptSource 返回 unsupported 不产节点（渲染层显示 findings，不猜）",
+      "scope": [
+        "packages/subagent-core/workflows/**",
+        "packages/subagent-core/src/shared/script-analysis.ts",
+        "packages/subagent-core/src/shared/workflow-dag-parser.ts",
+        ".agents/workflows/**",
+        "packages/renderer/src/components/panel/workflow-viz/**"
+      ],
+      "authority": [
+        "../packages/subagent-core/src/shared/script-analysis.ts",
+        "adr/decisions.md#ADR-0213"
+      ],
+      "dimensions": [
+        "arch-boundary"
+      ],
+      "enforcement": [
+        {
+          "type": "machine",
+          "hook": "check-workflow-scripts.mjs"
+        },
+        {
+          "type": "review",
+          "agent": "review-arch-boundary"
+        }
+      ]
     }
   ]
 }

@@ -1551,3 +1551,21 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **关键取舍**：**字段演进不迁移**——旧文件无 `taijiMsgId` = 该消息未绑定（durableKey 缺省，消费方 warn 一次后按 live key 处理，不报错不猜），重启前的历史 assistant 无 durable key，fork / 撤回定位沿用现状 JSONL timestamp 匹配兜底，不做回填；字段只增不改。**live ≡ reload 对 durableKey 构造性成立**——两路经同一点派生（帧的 entry 载荷与文件 entry 同构），不各写一套。**「UI 用户气泡 key 同值」的判定口径**——DOM 不暴露消息 id，经 `session.history` 快照消息的 durableKey（快照即 UI 渲染源）+ clientUuid 形态两条协议级证据合取，不做 DOM id 注入。
 
 **依据**：design.md 契约要点 6 + 树形拆分 identity-bind 行 + 显式不做「pi 消息体新增字段格式演进不迁移」；api.md「协议帧」表 `message.bind` 行 + 「消息体字段」三行 + 「原子性语义」节 + 挂点两行；fact-check L41～L46（pi `message_end` 替换钩子 / `_replaceMessageInPlace` / `agent_end` 同一数组引用 / `getBranch` 对象身份查找 / msg-id-mapper clientUuid 提取 / entry-tree-builder 读者清单）；acceptance I1（真机）/ I2 / I3。约束登记 C-data-30，数据源登记 #102（bind 待缺索引 + warn 去重簿记）。I1 真机证据 `.run/tree-plant/chat-log/exec/identity-bind/`。
+
+### ADR-0213 workflow DAG 可视化事实化重设计：运行时事实字段 + 封闭方言门禁 + sound-or-multi 解析 + tier0 挂接 + D-1 拓扑列式布局（2026-12-10 用户七项裁决收敛，workflow-dag-redesign）
+
+**决策**：DAG 可视化的两类根因（蓝图/phase 契约靠词法猜运行时事实；连线路由与布局不从图结构推导）按四层事实化重构，版本骨架静态化。
+
+① **运行时事实字段（阶段 0）**：worker 帧捕获产 `callSite`/`dispatchChain`（脚本相对 (line,col)，帧过滤按宿主文件名集合 `[worker eval]`/`taiji-workflow-script` + Bun blob: 前缀——pi 二进制是 Bun 编译产物，worker eval 帧名 `blob:<uuid>`，行号脚本相对归一通用、列零偏移真机确认），`agentRef`（= opts.agent）进 `agent-started` 帧，全链 worker→record→runtime→renderer。解析器节点 id = `agent-L<line>-C<col>`（帧坐标即调用点身份）。
+
+② **封闭方言 + 四处门禁（阶段 1，D-L）**：`analyzeWorkflowScript`（acorn 单源 AST）产规则 R-A..R-G 与派发点/构造点/phaseLiterals；lint 与解析器消费同一份 analysis（不再各养一套词法）。门禁四处：generate 拒绝写盘、run 拒绝启动（`WorkflowScriptLintError`，chokepoint 在 `assertWorkflowScriptSyntax`）、pre-commit（`.githooks/check-workflow-scripts.mjs` 扫 11 产物全规则 + `_shared/*.cjs` 方言段）、CI invariants（ci-gate-parity 登记）。**D-A**：链式 `agent(name, persona).ask()` 升格 pi 引擎原生签名（agent 去 async、PRE 模块级 `registerAskSchemas` 注册表、失败回 `{__invalidAsk}` 不抛），三壳删 wfAgent 适配层；构建器 AST 化（`.ask<T>(` → `.ask("T",` 走 `ts.createSourceFile` typeArguments，嵌套模板字面量不再误伤——merge.js notes-draft 行漏改根因随词法分段器删除而消灭）。**内核反转（1c）**：batch/fan-out 内核降为纯数据（`buildMemberCalls` 调用规格 + `settleMembers` 结算，身份键内核单源），`parallel(calls.map((c)=>agent(c)))` 回脚本作用域（R-A 清零、派发点解析器可见）。
+
+③ **解析器 sound-or-multi（阶段 2）**：消费 analysis 事实，phase 判定 `single`/`multi`/`dynamic`/`unphase`（不产 default 猜测）；边只在同函数作用域 + 两端 single + 非循环携带的相邻派发点间；lint 红 → `{code:'unsupported', findings}`（渲染层显示 findings 列表，不产节点不猜）；删词法猜家族（`collectAgentHelpers`/`settleByDependencyFate`/`visitPhaseScopedFunction`/`lexPhase`/`workflow-dag-collapse.ts`）。同名绑定构造点沿 scope 链消歧，分析器/重解析跨树按 `start:end` span 键匹配。
+
+④ **渲染事实挂接（阶段 3，D-S）**：tier0 = `dispatchChain` 逐帧 (line,col) 精确命中静态节点（真机列零偏移，无容差）；未命中实例派生运行时节点 `rt-L<line>-C<col>`（kind runtime），未匹配计数结构性为零；无 dispatchChain 的旧 record 走 legacy 名称族回退（随记录保留期消亡）；**众数重归属退役**（`majorityInstancePhase`/`reattributeDagPhases` 删除——版面骨架由静态声明决定，运行时只挂实例永不重排）；multi/dynamic 节点按 possiblePhases 每分区一副本（布局键 `<nodeId>@<phase>`，节点身份 `data-wfvz-node` 不变）；agentRef 上节点 meta 行；unsupported 态独立组件（findings ruleId+行号+归因）。
+
+⑤ **D-1 拓扑列式布局（阶段 4）**：C1 列序 = phase 图拓扑序 + 最小反馈弧集（≤8 全排列精确，并列声明序决胜）；C2 列内执行序 = 前向边 + taskIndex 链硬约束的确定性 Kahn（templateName 决胜）；**D-P 端点模型** = 每边侧 3 端点（偏移 11/22/33，中点 22）+ 顶边第 4 端点（104），端点单向（in xor out），同向多线各占端点或提前汇干线，超容量走总线；**D-B 自环** = 布法 C 跨边环（右缘 11 出 → 绕卡顶 → 顶边 104 入，accent 虚线）；**D-C 并行组** = 全形态（3×3/N→1/1→N）C2 汇流总线 + ×N 徽章，不画组框；C3 边形态 = 前向走廊车道方向化 + 跳列虚节点行 + 回边底部总线；C4 几何不变量入仓检测器（零穿卡/端点合法唯一/零共线/徽章不叠，48 格形态矩阵 + 自环构造断言）；C5 空段 28px 窄条；C6 标题截断。**退役**：`routing-avoid.ts` 整删（sameRowBypass + avoidObstructedChannelMid ②③）、A7 纯脚本段改窄条。
+
+**关键取舍**：**事实与猜测的分界刚性**——能证单一（single）才产边与直挂；证不了单一（multi）如实多呈现；依赖运行时值（dynamic）如实标注；全无证据（unphase）不造 phase。三处「猜」的旧机制（词法 phase、命运结算、众数重归属）一律退役而非修补——猜错的表现（空态/串线/错分区）是契约层缺陷的症状。**版面骨架静态化（D-S）**：重归属退役后分区序/列序完全由静态声明与 phase 图推导，运行时事件只挂实例——run 中途新出现的 phase 补尾呈现，不触发重排。**旧 record 兼容降级**：无 dispatchChain 的旧帧走 legacy 名称族回退，随记录保留期自然消亡，不做迁移。
+
+**依据**：设计文档 `.tmp/plans/taiji-workflow-dag-packages-re/design.md`（七项裁决 D-A/D-B/D-C/D-P/D-S/D-L/D-N）+ 两份分析（problem1-blueprint-contract.md / problem2-edge-routing.md）；机器证据：11 产物方言零 error（基线 27）、解析快照（V2-1）、48 格检测器矩阵（V4）、workflow-viz 360 测试、真机 V0 三项（v0-evidence-rerun）与 V4 目视（v4-evidence）。约束登记 C-sw-02（方言门禁）。测试资产：`.githooks/check-workflow-scripts.mjs`、`__tests__/dag-geometry.ts`、fixtures product-dag-full/real-run-displays。
