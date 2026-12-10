@@ -14,7 +14,9 @@ vi.mock('node:fs', () => ({
 
 import { isRegularFileSync, specialFileKindOf } from './fs-guard.js'
 
-function statWith(predicates: Record<string, boolean>): import('node:fs').Stats {
+type Predicates = Partial<Record<'file' | 'fifo' | 'socket' | 'block' | 'char' | 'dir', boolean>>
+
+function statWith(predicates: Predicates): import('node:fs').Stats {
   return {
     isFile: () => predicates.file ?? false,
     isFIFO: () => predicates.fifo ?? false,
@@ -36,7 +38,7 @@ describe('isRegularFileSync（打开前防线）', () => {
   })
 
   it('目录 / FIFO / socket / 块设备 / 字符设备 → false（非常规一律不打开）', () => {
-    for (const p of [{ dir: true }, { fifo: true }, { socket: true }, { block: true }, { char: true }]) {
+    for (const p of [{ dir: true }, { fifo: true }, { socket: true }, { block: true }, { char: true }] as Predicates[]) {
       lstatStub.fn.mockReturnValue(statWith(p))
       expect(isRegularFileSync('/tmp/x')).toBe(false)
     }
@@ -56,13 +58,13 @@ describe('specialFileKindOf（非常规形态可读名词，全消费方同一�
   })
 
   it.each([
+    [{ dir: true }, 'directory'],
     [{ fifo: true }, 'FIFO'],
     [{ socket: true }, 'socket'],
     [{ block: true }, 'block device'],
     [{ char: true }, 'character device'],
-    [{ dir: true }, 'directory'],
     [{}, 'non-regular file'],
-  ])('形态 %j → %s', (predicates, expected) => {
+  ] as [Predicates, string][])('形态 %j → %s', (predicates, expected) => {
     lstatStub.fn.mockReturnValue(statWith(predicates))
     expect(specialFileKindOf('/tmp/x')).toBe(expected)
   })
