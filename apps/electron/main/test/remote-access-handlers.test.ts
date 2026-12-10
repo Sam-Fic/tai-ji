@@ -401,6 +401,21 @@ describe('remote-access 连接信息 IPC', () => {
       expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
     })
 
+    it('点「关」但 ack 超时且 /health 自报开态 → 文件按事实回写开启（未知不写成关）', async () => {
+      // 与上一条的区别：请求值 = 关（先把文件写成 false），而 server 实际已换绑到 LAN。
+      // 这一支才能钉住「纠偏写」本身——只断言「文件为 true」时，若请求值本来就是 true，
+      // 首次写入就能让断言变绿，删掉纠偏写也照样通过。
+      const port = await startHealthServer({ status: 'ok', uptime: 1, app: 'taiji', hostname: 'h', appVersion: '0.0.0', protocolVersion: 1 })
+      seedConfig(true)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+      sendFrameMock.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('已按 runtime 实际状态同步为开启')
+      // 请求值是 false，文件仍必须是 true —— 只有纠偏写能产生这个结果
+      expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
+    })
+
     it('ack 超时且 /health 无关态（server 确实在回环）→ 文件落关态，错误标注已确认', async () => {
       const port = await startHealthServer({ status: 'ok', uptime: 1 })
       seedConfig(true)
