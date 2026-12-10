@@ -115,8 +115,8 @@
             v-else
             variant="secondary"
             class="h-[28px] flex-none px-[10px] text-[length:var(--text-sm)]"
-            :disabled="isUpgradeNeeded(d)"
-            :title="isUpgradeNeeded(d) ? t('settings.remoteLink.page.upgradeTitle') : undefined"
+            :disabled="isConnectDisabled(d)"
+            :title="isConnectDisabled(d) ? t('settings.remoteLink.page.upgradeTitle') : undefined"
             :data-testid="`remote-link-scan-connect-${d.host}:${d.port}`"
             @click="onConnectDiscovered(d)"
           >
@@ -284,7 +284,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Loader2, Pen, Trash2 } from '@lucide/vue'
-import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, discoveredHostNeedsUpgrade, parseConnectionString } from '@taiji/shared'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, discoveredHostConnectable, discoveredHostNeedsUpgrade, parseConnectionString } from '@taiji/shared'
 import type { DiscoveredHost, RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 import { GroupCard } from '@taiji/ui/features/settings'
@@ -352,9 +352,16 @@ function onConnectHost(host: RemoteHostView): void {
 }
 
 // ── 局域网扫描（B 期；用户触发一次性，进度/结果/重扫由 store.discovery 承载）──
-/** 协议版本是否不等（需升级，连接禁用）；判定 SSOT = shared discoveredHostNeedsUpgrade */
+/** 协议版本是否不等（需升级标签/降透明展示）；判定 SSOT = shared discoveredHostNeedsUpgrade */
 function isUpgradeNeeded(d: DiscoveredHost): boolean {
   return discoveredHostNeedsUpgrade(d)
+}
+
+/** 结果行连接禁用判定（C-SSOT）：可连性判定单源 = shared discoveredHostConnectable——
+ * 需升级（含版本未知安全侧）与本机命中两类不可连；本机行不渲染按钮（v-else 分支），
+ * 按钮禁用面从 connectable 推导，撤 needsUpgrade 内联等价逻辑（判定漂移风险）。 */
+function isConnectDisabled(d: DiscoveredHost): boolean {
+  return !discoveredHostConnectable(d)
 }
 
 /** 扫描耗时展示（秒，一位小数）；null = 未知（进行中/异常回退态） */
