@@ -825,13 +825,17 @@ export class RuntimeServer implements IMessageBroker {
   /**
    * 摘除 session 的全部挂起 UI 请求并推送失效帧（P2-2 失效链单一出口）。
    *
-   * 非 respond 方式终结挂起（abort turn / 退出 plan / 回收 / session 销毁）时调用：
-   * 摘除 runtime pending 缓存 + 发布 extension:requestsInvalidated，renderer 移除本屏
-   * 对应审批条/表单。返回被摘清单（空清单不发布——常态 abort 无挂起，帧无意义）。
+   * 非 respond 方式终结挂起（abort turn / 退出 plan / session 销毁）时调用：
+   * 摘除 runtime pending 缓存 + 向发起方 pi 回投 cancelled 应答（deliverCancellationToHostPi，
+   * settle pi promise → 宿主 L2 队列 head 释放）+ 发布 extension:requestsInvalidated
+   * （renderer 移除本屏对应审批条/表单）。返回被摘清单（空清单两者均不发——常态 abort 无挂起）。
    */
   invalidatePendingUiRequests(sessionId: string, reason: string): PendingUIRequestResolved[] {
     const invalidated = this.extensionTimeoutMgr.invalidatePendingForSession(sessionId)
     if (invalidated.length > 0) {
+      // 失效信令闭环（askuser-float 根治）：非 respond 终结时向发起方 pi 回投 cancelled
+      // 应答，settle pi 侧 dialog promise。细节见 deliverCancellationToHostPi。
+      this.deliverCancellationToHostPi(sessionId, invalidated, reason)
       if (this.messageBus) {
         // wave:perf-w09 纪律收尾（changeSetInvalidated R-08 同族先例）：payload 带 sessionId
         // 的 session 级 push 型消息必须走 bus.publish——broker.broadcast 会触发哨兵误报
@@ -856,6 +860,40 @@ export class RuntimeServer implements IMessageBroker {
       }
     }
     return invalidated
+  }
+
+  /**
+   * 失效信令闭环：向发起方 pi 逐条回投 cancelled 应答，settle pi 侧 dialog promise。
+   *
+   * 根因（askuser-float 诊断环 3）：pi rpc-mode 的 dialog promise（createDialogPromise）
+   * 只有三个 settle 通道——stdin 应答 / opts.signal abort / opts.timeout。扩展侧 ask-user
+   * 与 ui_form 转发都不传 signal/timeout，turn abort 也不清 pi 的 pendingExtensionRequests，
+   * 因此「摘 runtime pending 表 + 广播 renderer」之后 pi 侧 promise 永挂。宿主 pi 内
+   * subagent-core L2 DialogGlobalQueue 的 head 正由该 promise 驱动（channel handler /
+   * defaultDialogForward await 它），promise 永挂 = L2 head 僵尸 = 后续全部 subagent
+   * dialog 排队不转发（帧不产生，弹框不出现）。
+   *
+   * 语义：sendExtensionUiResponse(requestId, null, method) → wire
+   * {type:'extension_ui_response', id, cancelled:true} → pi select/confirm/input/editor
+   * promise 以取消缺省值 resolve → 调用链自然释放（channel handler 折 {cancelled:true}
+   * → L2 settleItem → 队列推进）。事件驱动零时间机制（ADR-0190 红线内）。
+   *
+   * 幂等：用户并发应答先到时 pi 已摘 entry，cancel 帧落在未知 id 被 pi 静默忽略。
+   * pi 进程不在（client 缺席）→ 静默跳过（进程死亡已终结其全部 promise，非错误形态）；
+   * client 在场但 stdin 写失败 → 单行 warn 留痕（pi 垂死形态，promises 已随进程退出收敛）。
+   */
+  private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: string): void {
+    const client = this.sessionService.getRpcClient(sessionId)
+    if (!client) return
+    let undelivered = 0
+    for (const req of invalidated) {
+      if (!client.sendExtensionUiResponse(req.requestId, null, req.method)) undelivered++
+    }
+    if (undelivered > 0) {
+      console.warn(
+        `[server] invalidation cancel response partially undelivered: sessionId=${sessionId} reason=${reason} total=${invalidated.length} undelivered=${undelivered} (pi process gone or stdin write failed — promises already settled by process exit)`,
+      )
+    }
   }
 
   /**

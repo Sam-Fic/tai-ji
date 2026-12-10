@@ -81,10 +81,13 @@ export class ExtensionTimeoutManager {
   /**
    * 摘除指定 session 的全部挂起 UI 请求并返回清单（P2-2 失效链的唯一摘除口）。
    *
-   * 非 respond 方式终结挂起请求（abort turn / 退出 plan / 回收）时，select 已随
-   * controller.abort 解散、响应永不可达——保留缓存只会让 renderer 渲染「僵尸 ready
-   * 审批条/表单」（点击后响应发到死 id 被 pi 静默丢弃）。摘除后由调用方广播失效帧，
-   * renderer 据此移除本屏请求。与 clearForSession 的区别：本方法返回被摘清单供广播；
+   * 非 respond 方式终结挂起请求（abort turn / 退出 plan / session 销毁）时，pi 侧
+   * dialog promise 不会随 turn abort 自动解散（扩展侧不传 signal/timeout，pi
+   * pendingExtensionRequests 只由 stdin 应答清理）——保留缓存只会让 renderer 渲染
+   * 「僵尸 ready 审批条/表单」（点击后响应发到死 id 被 pi 静默丢弃）。摘除后由调用方
+   * 广播失效帧（renderer 移除本屏条目）+ 回投 cancelled 应答（server
+   * deliverCancellationToHostPi，settle pi promise → 宿主 L2 队列 head 释放），
+   * renderer 不再渲染僵尸条目。与 clearForSession 的区别：本方法返回被摘清单供广播；
    * 单表摘除即跟踪/缓存一体清空，失效清单不再残留死 id（旧双表形态下跟踪表残留到
    * session 销毁）。
    */

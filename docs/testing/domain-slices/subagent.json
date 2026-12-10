@@ -86,6 +86,7 @@
     "packages/runtime/src/services/session/__tests__/trace-sync.test.ts",
     "packages/runtime/src/services/session/__tests__/workflow-step-merge.test.ts",
     "packages/runtime/src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts",
+    "packages/runtime/src/transport/__tests__/server-ui-invalidation.test.ts",
     "packages/runtime/src/transport/__tests__/server-vid-guard.test.ts",
     "packages/runtime/test/subagent-extractor.test.ts",
     "packages/shared/src/__tests__/protocol-subagent-stream.test.ts",
