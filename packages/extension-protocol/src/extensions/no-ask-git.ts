@@ -1,0 +1,323 @@
+/**
+ * no-ask 必停判定的 git 命令归一化（纯函数，机器闸门单源）。
+ *
+ * 为什么不用原文相邻正则（设计依据，勿删）：
+ * `\bgit\s+<动词>` 相邻锚定的正则会被全局选项插族绕过——`git -C <p> reset --hard`、
+ * `git -c k=v reset --hard`、`git --no-pager reset --hard` 里 git 与子命令之间的
+ * token 使正则失配放行；同效变体（switch --discard-changes、update-ref -d 等）与
+ * 别名两步链（config alias.* 后调用别名）也不被单条正则完备覆盖。
+ * 因此 deny 判定基于归一化后的（生效子命令, 参数）：tokenize → 定位 git 命令 token →
+ * 跳过全局选项找到生效子命令 → 对（sub, args）跑谓词表。同义破坏在归一化后等价。
+ *
+ * 判定入口 matchNoAskGitDeny：deny 命中返回必停登记表条目，未命中返回 null。
+ * 复杂度防线：本模块只做 deny 判定（放行判定仍走 permission 既有 argv 规则通道），
+ * 过杀面收敛在必停类别内（如 git restore 全形态 deny，与既有语义一致）。
+ */
+
+import { NO_ASK_DENY_RULES } from './no-ask.js'
+import type { NoAskDenyRule } from './no-ask.js'
+
+// -- semantic constants (no-magic-numbers: every literal has a name) --
+
+/** escape pair (\x) occupies 2 chars in the input string. */
+const ESCAPE_SEQUENCE_CHARS = 2
+/** two-char control operator (&& / ||) length. */
+const TWO_CHAR_OPERATOR_LENGTH = 2
+/** value-taking option plus its standalone value occupy 2 tokens. */
+const OPTION_AND_VALUE_TOKENS = 2
+/** minimum short-flag cluster length ('-' + at least one cluster char). */
+const MIN_SHORT_FLAG_LENGTH = 2
+/** checkout tree+pathspec discard form positional threshold (<tree-ish> <path>). */
+const TREEISH_PATHSPEC_POSITIONALS = 2
+
+// ── shell 分词 ───────────────────────────────────────
+
+/**
+ * shell 引号感知分词（纯函数）：单引号内字面量、双引号内允许 \" 转义、反斜杠转义
+ * 下一字符；shell 元字符（( ) ` | ; &，含 && || 两字符形态）切分为独立 token——
+ * 子壳包裹（`echo $(git reset --hard)`）与无空格管道（`a|git reset --hard`）里的
+ * git 调用不因粘联而漏检；不展开变量/glob（deny 判定只需保守结构，不需要 shell
+ * 语义完整还原）。
+ */
+export function tokenizeCommand(command: string): string[] {
+  const tokens: string[] = []
+  let cur = ''
+  let hasCur = false
+  let i = 0
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === "'") {
+      i++
+      while (i < command.length && command[i] !== "'") {
+        cur += command[i]
+        i++
+      }
+      i++ // 闭引号
+      hasCur = true
+      continue
+    }
+    if (ch === '"') {
+      i++
+      while (i < command.length && command[i] !== '"') {
+        if (ch === '"' && command[i] === '\\' && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+          cur += command[i + 1]!
+          i += ESCAPE_SEQUENCE_CHARS
+          continue
+        }
+        cur += command[i]!
+        i++
+      }
+      i++ // 闭引号
+      hasCur = true
+      continue
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      cur += command[i + 1]!
+      i += ESCAPE_SEQUENCE_CHARS
+      hasCur = true
+      continue
+    }
+    if (ch === '(' || ch === ')' || ch === '`' || ch === '|' || ch === ';' || ch === '&') {
+      if (hasCur) {
+        tokens.push(cur)
+        cur = ''
+        hasCur = false
+      }
+      // 两字符控制算子（&& / ||）合为单 token；单字符（管道、分号、后台、子壳）独立
+      if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
+        tokens.push(ch + ch)
+        i += TWO_CHAR_OPERATOR_LENGTH
+        continue
+      }
+      tokens.push(ch)
+      i++
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (hasCur) {
+        tokens.push(cur)
+        cur = ''
+        hasCur = false
+      }
+      i++
+      continue
+    }
+    cur += ch
+    hasCur = true
+    i++
+  }
+  if (hasCur) tokens.push(cur)
+  return tokens
+}
+
+// ── git 命令定位与归一化 ────────────────────────────────
+
+/** 归一化后的 git 调用形态：deny 判定只看（sub, args, configValues）。 */
+export interface NormalizedGitCommand { // oe-exempt:20261210:framework:跨包契约数据形状——extension-protocol 单源产出、permission 闸门单消费（生产）+ 单测白盒断言（测试），离开本包即失效的契约形状
+	/** 生效子命令（小写；跳过全部全局选项后的首个 token） */
+	sub: string
+	/** 子命令参数（原样，未小写——pathspec/refspec 大小写敏感） */
+	args: string[]
+	/** git 配置通道的值：-c/--config-env 独立值、= 内联值、前置 GIT_CONFIG_* env 赋值（别名键检查用） */
+	configValues: string[]
+}
+
+/** 命令 token 是否为 git 本体（basename 形态 /usr/bin/git、子壳 $(git、`git 也识别）。 */
+function isGitCommandToken(token: string): boolean {
+  const t = token.toLowerCase()
+  return t === 'git' || t.endsWith('/git') || t.endsWith('\\git') || t === '$(git' || t === '`git'
+}
+
+/** 命令 token 是否为 git-rwt 包装命令（worktree 删除包装，basename 形态同上）。 */
+function isGitRwtToken(token: string): boolean {
+  const t = token.toLowerCase()
+  return t === 'git-rwt' || t.endsWith('/git-rwt') || t.endsWith('\\git-rwt')
+}
+
+/** 前置 env 赋值 token（git 之前的位置参数形态 env 键=值）。 */
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/**
+ * 归一化单个 git 调用：跳过全部全局选项（首个非选项 token 为生效子命令）。
+ * 全局选项一律跳过（未知新全局 flag 也安全——fail-safe：宁可当作全局选项也不当子命令）；
+ * 取值形态四类消费独立值：-C <path>、-c <name>=<value>、--config-env <name>=<value>、
+ * --git-dir/--work-tree/--namespace/--super-prefix <path>（本机 git 实测接受空格独立
+ * 参数形态，不消费则路径被误判为子命令绕过）；其余 = 内联值形态单 token 自含。
+ * configValues 收集配置通道值（-c/--config-env/GIT_CONFIG_*）供别名键检查。
+ */
+export function normalizeGitInvocation(tokens: string[], configValues: string[] = []): NormalizedGitCommand | null {
+  const values = [...configValues]
+  let i = 0
+  while (i < tokens.length) {
+    const t = tokens[i]!
+    if (!t.startsWith('-')) break
+    const low = t.toLowerCase()
+    if (t === '-c' || low === '--config-env') { // 短选项大小写敏感：-c 配置 ≠ -C 切目录
+      const value = tokens[i + 1]
+      if (value === undefined) return null // 悬空配置参数，无子命令可判
+      values.push(value)
+      i += OPTION_AND_VALUE_TOKENS
+      continue
+    }
+    if (low.startsWith('--config-env=')) {
+      values.push(t.slice('--config-env='.length))
+      i++
+      continue
+    }
+    if (t === '-C') {
+      i += OPTION_AND_VALUE_TOKENS // -C <path>
+      continue
+    }
+    if (longGlobalTakesSeparateValue(low)) {
+      i += OPTION_AND_VALUE_TOKENS
+      continue
+    }
+    i++ // 其余全局选项（含 = 内联值）单 token 跳过
+  }
+  const sub = tokens[i]
+  if (sub === undefined) return null
+  return { sub: sub.toLowerCase(), args: tokens.slice(i + 1), configValues: values }
+}
+
+/** 接受空格独立参数形态的取值型长全局选项（= 内联形态单 token 已在上游跳过）。 */
+function longGlobalTakesSeparateValue(low: string): boolean {
+  return low === '--git-dir' || low === '--work-tree' || low === '--namespace' || low === '--super-prefix'
+}
+
+// ── 参数形状谓词（表驱动的基础件）────────────────────────
+
+/** 精确长选项判定（小写比较——git 长选项大小写敏感，deny 侧过杀无害）。 */
+function hasLongOption(args: string[], name: string): boolean {
+  const target = name.toLowerCase()
+  return args.some((a) => a.toLowerCase() === target)
+}
+
+/**
+ * 短选项簇字符判定：`-xyz` 形态 token（单破折号、非 `--`）簇内出现任一目标字符即命中，
+ * 覆盖组合形态（clean -fd / -xdf、branch -dD）。大小写敏感（-d 与 -D 是不同选项）。
+ */
+function shortClusterHas(args: string[], chars: string): boolean {
+  return args.some((a) => {
+    if (!a.startsWith('-') || a.startsWith('--') || a.length < MIN_SHORT_FLAG_LENGTH) return false
+    return a
+      .slice(1)
+      .split('')
+      .some((ch) => chars.includes(ch))
+  })
+}
+
+/**
+ * 位置参数提取：跳过选项及消费的独立值后剩余的非选项 token。
+ * - shortWithValue：簇内任一字符 ∈ 集合 → 该簇消费下一个 token（checkout -b <name>）；
+ * - longWithValue：精确长选项名（小写）→ 消费下一个 token（checkout --orphan <name>）；
+ * - `--` 分隔符后全部是 pathspec，停止提取（调用方按需另行判定）；
+ * - = 内联值形态自含单 token。
+ */
+function positionals(args: string[], shortWithValue: string, longWithValue: readonly string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a === '--') break
+    if (a.startsWith('--')) {
+      if (a.includes('=')) continue
+      if (longWithValue.includes(a.toLowerCase())) i++
+      continue
+    }
+    if (a.startsWith('-') && a.length >= MIN_SHORT_FLAG_LENGTH) {
+      const cluster = a.slice(1)
+      if (cluster.split('').some((ch) => shortWithValue.includes(ch))) i++
+      continue
+    }
+    out.push(a)
+  }
+  return out
+}
+
+// ── 必停谓词表（id 对齐 no-ask.ts 必停登记表，首中即 deny）────────────────
+
+/** branch 删分支形态：-d / -D / --delete。 */
+function branchDeletes(args: string[]): boolean {
+  return shortClusterHas(args, 'dD') || hasLongOption(args, '--delete')
+}
+
+/** push 删远端形态：--delete、--mirror、空 src 冒号 refspec（:ref / +:ref）。
+ *  强推 refspec（+src:dst / +src）不在必停类（no-ask 构成 Git 授权，C1/bd-005 剔除语义）。 */
+function pushDeletesRefs(args: string[]): boolean {
+  if (hasLongOption(args, '--delete') || hasLongOption(args, '--mirror')) return true
+  return positionals(args, 'o', ['push-option']).some((s) => s.replace(/^\+/, '').startsWith(':'))
+}
+
+/** checkout 丢改动形态：`--` 路径丢弃、-f/--force 强制、树+pathspec 双位置参数（<branch> <path> 与 <branch> -- <path> 同效）。 */
+function checkoutDiscards(args: string[]): boolean {
+  if (args.includes('--')) return true
+  if (shortClusterHas(args, 'f') || hasLongOption(args, '--force')) return true
+  return positionals(args, 'bB', ['orphan']).length >= TREEISH_PATHSPEC_POSITIONALS
+}
+
+/** 别名定义通道：git config 的 args 含 alias. 键即拒；-c/--config-env/GIT_CONFIG_* env 值含 alias. 键即拒（两步别名链第一步）。 */
+function definesAlias(c: NormalizedGitCommand): boolean {
+  const mentionsAliasKey = (v: string) => v.toLowerCase().includes('alias.')
+  if (c.sub === 'config' && c.args.some(mentionsAliasKey)) return true
+  return c.configValues.some(mentionsAliasKey)
+}
+
+const GIT_DENY_PREDICATES: readonly { id: string; match: (c: NormalizedGitCommand) => boolean }[] = [
+  { id: 'na-001', match: (c) => c.sub === 'reset' && hasLongOption(c.args, '--hard') },
+  { id: 'na-002', match: (c) => c.sub === 'checkout' && checkoutDiscards(c.args) },
+  { id: 'na-003', match: (c) => c.sub === 'restore' },
+  { id: 'na-004', match: (c) => c.sub === 'clean' && (shortClusterHas(c.args, 'f') || hasLongOption(c.args, '--force')) },
+  {
+    id: 'na-005',
+    match: (c) => (c.sub === 'branch' && branchDeletes(c.args)) || (c.sub === 'push' && pushDeletesRefs(c.args)),
+  },
+  { id: 'na-006', match: (c) => c.sub === 'worktree' && c.args[0]?.toLowerCase() === 'remove' },
+  {
+    id: 'na-007',
+    match: (c) => c.sub === 'switch' && (shortClusterHas(c.args, 'f') || hasLongOption(c.args, '--discard-changes') || hasLongOption(c.args, '--force')),
+  },
+  {
+    id: 'na-008',
+    match: (c) => c.sub === 'update-ref' && (shortClusterHas(c.args, 'd') || hasLongOption(c.args, '--delete') || hasLongOption(c.args, '--stdin')),
+  },
+  { id: 'na-009', match: (c) => definesAlias(c) },
+]
+
+/** shell 边界 token：调用片段收集在此截断（子壳闭合、管道、控制算子）。 */
+const INVOCATION_BOUNDARY = new Set(['&&', '||', ';', '|', '&', ')', '`'])
+
+/**
+ * no-ask 必停判定（纯函数）：对命令串内每个 git 调用（含子壳与环境变量前缀形态）
+ * 归一化后跑谓词表，任一命中即返回登记表条目；无 git 本体 / 无命中 → null。
+ *
+ * 残余风险（宿主登记，不在本函数覆盖内）：既有用户 git 配置里已定义的危险别名
+ * 两步链第二步（别名裸调用语义不可静态枚举）。
+ */
+export function matchNoAskGitDeny(command: string): NoAskDenyRule | null {
+  if (command === '') return null
+  const tokens = tokenizeCommand(command)
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    if (isGitRwtToken(token)) return registeredRule('na-006')
+    if (!isGitCommandToken(token)) continue
+    // git 之前的前置 env 赋值里 GIT_CONFIG_* 通道（别名定义的环境变量形态）
+    const envConfigValues: string[] = []
+    for (let j = i - 1; j >= 0 && ENV_ASSIGN_RE.test(tokens[j]!); j--) {
+      if (/^GIT_CONFIG/i.test(tokens[j]!)) envConfigValues.push(tokens[j]!)
+    }
+    let end = i + 1
+    while (end < tokens.length && !INVOCATION_BOUNDARY.has(tokens[end]!)) end++
+    const cmd = normalizeGitInvocation(tokens.slice(i + 1, end), envConfigValues)
+    if (!cmd) continue
+    for (const predicate of GIT_DENY_PREDICATES) {
+      if (predicate.match(cmd)) return registeredRule(predicate.id)
+    }
+  }
+  return null
+}
+
+/** 登记表查回（id ↔ description 单源在 no-ask.ts；未登记 id 属编程错误，fail-closed 返回 null 前先兜底构造）。 */
+function registeredRule(id: string): NoAskDenyRule {
+  const rule = NO_ASK_DENY_RULES.find((r) => r.id === id)
+  if (rule !== undefined) return rule
+  return { id, description: `no-ask deny predicate ${id}` }
+}

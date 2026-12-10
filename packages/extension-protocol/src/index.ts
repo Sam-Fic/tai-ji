@@ -260,6 +260,7 @@ export { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from './extension
 // ── ./extensions/no-ask：no-ask 全托管模式共享契约（单源：谓词 slot / 孙进程 env 快照键 /
 // 必停清单 / 拦截文案 / 无进展双阈值；消费方 = goal 装配 slot 与阈值判定，拦截点扩展读谓词与文案，goal 注入段派生清单）──
 export type { NoAskSlotFn, NoAskDenyRule } from './extensions/no-ask'
+export type { NormalizedGitCommand } from './extensions/no-ask-git'
 export {
   NO_ASK_SLOT_KEY,
   TAIJI_AGENT_NO_ASK,
@@ -271,6 +272,10 @@ export {
   NO_PROGRESS_SOFT_LIMIT,
   NO_PROGRESS_HARD_LIMIT,
 } from './extensions/no-ask'
+
+// ── ./extensions/no-ask-git：必停判定的 git 命令归一化（纯函数；deny 基于（子命令, 参数）
+// 而非原文相邻正则——全局选项插族/同效变体/别名两步链在归一化后等价判定；消费方 = permission 顶部门控）──
+export { matchNoAskGitDeny, normalizeGitInvocation, tokenizeCommand } from './extensions/no-ask-git'
 
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──
 // 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用

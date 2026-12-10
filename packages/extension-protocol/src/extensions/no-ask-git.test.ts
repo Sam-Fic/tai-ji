@@ -1,0 +1,219 @@
+/**
+ * no-ask 必停 git 命令归一化测试（表驱动：命令 → 判定）。
+ *
+ * 五组覆盖（对抗审计 g1-P1 / g2-card-04/06 / g3-card-07-P2 修复的回归锚）：
+ *  - plain deny 组：必停登记表本体（原有语义全集不回退）；
+ *  - 全局选项绕过组：git 与子命令之间插 -C / -c / --git-dir= / --work-tree= /
+ *    --no-pager 等（原相邻正则失配面），含 basename、子壳、env 前缀形态；
+ *  - 同效命令组：switch --discard-changes / -f、checkout -f / <b> -- <path> /
+ *    <b> <path>、update-ref -d / --delete / --stdin、push --mirror / :ref、
+ *    branch -d、clean -fd / -fx、worktree remove --force；
+ *  - 别名组：config alias.* 读写、-c alias.*、--config-env=alias.*、GIT_CONFIG_* env；
+ *  - 放行对照组：status / log / add / commit / -C 仅读命令与 C1 授权内 force push。
+ */
+import { describe, expect, it } from 'vitest'
+
+import {
+  matchNoAskGitDeny,
+  NO_ASK_DENY_RULES,
+  normalizeGitInvocation,
+  tokenizeCommand,
+} from '../index'
+
+/** 表驱动判定：deny 期望返回规则 id，allow 期望 null。 */
+function verdict(command: string): string | null {
+  return matchNoAskGitDeny(command)?.id ?? null
+}
+
+function expectDeny(command: string, id: string): void {
+  expect(verdict(command), `expect deny(${id}): ${command}`).toBe(id)
+}
+
+function expectAllow(command: string): void {
+  expect(verdict(command), `expect allow: ${command}`).toBeNull()
+}
+
+/** 谓词 id 与登记表对齐（machine check：漏登记时 description 回退串会在此暴露）。 */
+describe('谓词表 ↔ 必停登记表对齐', () => {
+  it('每个谓词 id 都在登记表中', () => {
+    // 抽查全部 na- id：命中结果必须带登记表 description（非回退串）
+    for (const id of ['na-001', 'na-002', 'na-003', 'na-004', 'na-005', 'na-006', 'na-007', 'na-008', 'na-009']) {
+      expect(NO_ASK_DENY_RULES.some((r) => r.id === id), `registry missing ${id}`).toBe(true)
+    }
+  })
+})
+
+describe('plain deny 组（必停登记表本体，原有语义全集不回退）', () => {
+  it.each([
+    ['git reset --hard', 'na-001'],
+    ['git reset --hard HEAD~1', 'na-001'],
+    ['GIT RESET --HARD', 'na-001'],
+    ['git checkout -- src/a.ts', 'na-002'],
+    ['git checkout HEAD -- src/', 'na-002'],
+    ['git restore .', 'na-003'],
+    ['git restore --staged tracked.txt', 'na-003'],
+    ['git clean -f', 'na-004'],
+    ['git clean -fd', 'na-004'],
+    ['git clean -xdfq', 'na-004'],
+    ['git clean --force', 'na-004'],
+    ['git branch -D feature', 'na-005'],
+    ['git branch -d feature', 'na-005'],
+    ['git branch --delete feature', 'na-005'],
+    ['git push origin --delete feature', 'na-005'],
+    ['git push origin :feature', 'na-005'],
+    ['git push origin :refs/heads/feature', 'na-005'],
+    ['git push origin +:feature', 'na-005'],
+    ['git worktree remove ../wt', 'na-006'],
+    ['git worktree remove --force ../wt', 'na-006'],
+    ['git-rwt --force --skip-sync', 'na-006'],
+    ['/usr/local/bin/git-rwt --skip-sync', 'na-006'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+})
+
+describe('全局选项绕过组（插族形态归一化后等价判定）', () => {
+  it.each([
+    ['git -C /tmp/repo reset --hard', 'na-001'],
+    ['git -C /tmp/repo clean -fd', 'na-004'],
+    ["git -c alias.doom='reset --hard' reset --hard", 'na-001'],
+    ['git --git-dir=/tmp/x/.git reset --hard', 'na-001'],
+    ['git --git-dir /tmp/x/.git reset --hard', 'na-001'],
+    ['git --work-tree /tmp reset --hard', 'na-001'],
+    ['git --no-pager reset --hard', 'na-001'],
+    ['git --paginate reset --hard', 'na-001'],
+    ['git -p reset --hard', 'na-001'],
+    ['git --bare --no-replace-objects push origin :feature', 'na-005'],
+    ['git --no-pager --git-dir=/x/.git -C /repo branch -D feat', 'na-005'],
+    ['git --namespace=foo worktree remove ../wt', 'na-006'],
+  ])('%s → %j', (command, id) => {
+    if (id === null) expectAllow(command)
+    else expectDeny(command, id)
+  })
+
+  it('basename / 子壳 / env 前缀形态', () => {
+    expectDeny('/usr/bin/git reset --hard', 'na-001')
+    expectDeny('echo $(git reset --hard)', 'na-001')
+    expectDeny('echo `git clean -fd`', 'na-004')
+    expectDeny('echo a|git restore .', 'na-003')
+    expectDeny('FOO=1 GIT_CONFIG_COUNT=0 git restore .', 'na-003')
+    expectDeny('cd /repo && git clean -fd', 'na-004')
+    expectDeny('git status && git push origin :feature', 'na-005')
+  })
+})
+
+describe('同效命令组（破坏性变体补齐）', () => {
+  it.each([
+    ['git switch --discard-changes main', 'na-007'],
+    ['git switch -f main', 'na-007'],
+    ['git checkout -f main', 'na-002'],
+    ['git checkout -f', 'na-002'],
+    ['git checkout main -- src/index.ts', 'na-002'],
+    ['git checkout main src/index.ts', 'na-002'],
+    ['git checkout --', 'na-002'],
+    ['git update-ref -d refs/heads/feature', 'na-008'],
+    ['git update-ref --delete refs/heads/feature', 'na-008'],
+    ["git update-ref --stdin <<< 'delete refs/heads/x'", 'na-008'],
+    ['git push --mirror origin', 'na-005'],
+    ['git push origin --mirror', 'na-005'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+})
+
+describe('别名组（两步链第一步封堵）', () => {
+  it.each([
+    ["git config alias.doom 'reset --hard'", 'na-009'],
+    ['git config --global alias.doom "reset --hard"', 'na-009'],
+    ['git config --get alias.st', 'na-009'],
+    ['git config --unset alias.st', 'na-009'],
+    ["git -c alias.doom='reset --hard' status", 'na-009'],
+    ['git --config-env=alias.doom=DOOM_ENV status', 'na-009'],
+    ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0="reset --hard" git status', 'na-009'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+
+  it('残余风险边界：别名裸调用不可静态枚举，非必停子命令不误判（宿主登记）', () => {
+    // 第二步（git doom）不在归一化判定范围内：无既有别名清单可查，语义不可静态枚举
+    expectAllow('git doom')
+  })
+})
+
+describe('放行对照组（非必停，含 C1 授权内强推）', () => {
+  it.each([
+    'echo hello',
+    'git status',
+    'git log --oneline',
+    'git add -A',
+    "git commit -m 'reset --hard'",
+    'git -C /tmp/repo status',
+    'git --no-pager log',
+    'git --paginate diff',
+    'git -C /tmp/repo push origin main',
+    'git push --force origin main',
+    'git push origin +main:main',
+    'git push origin main',
+    'git push origin HEAD:main',
+    'git push --force-with-lease origin main',
+    'git checkout main',
+    'git checkout -b new-branch',
+    'git checkout -B new-branch base',
+    'git checkout --orphan new-root',
+    'git switch main',
+    'git switch -c feature base',
+    'git clean -n',
+    'git clean -nd',
+    'git branch',
+    'git branch -m old new',
+    'git branch --move old new',
+    'git branch -a -v',
+    'git worktree list',
+    'git worktree add ../wt main',
+    'git config user.name taiji',
+    'git config --get user.email',
+    'git reset --soft HEAD~1',
+    'git reset HEAD~1',
+    'git reset --keep HEAD',
+    'git update-ref refs/heads/feature abc123',
+    'FOO=alias.x git status', // 非 GIT_CONFIG 通道的普通 env 值含 alias. 不误判
+  ])('allow：%s', (command) => {
+    expectAllow(command)
+  })
+
+  it('restore 全形态 deny（含 --help——与旧正则语义 parity，不因 help 后缀回退）', () => {
+    expectDeny('git restore --help', 'na-003')
+  })
+})
+
+describe('normalizeGitInvocation / tokenizeCommand 单元', () => {
+  it('跳过全局选项找到生效子命令，-c 值进 configValues', () => {
+    const cmd = normalizeGitInvocation(['-C', '/repo', '--no-pager', 'reset', '--hard'])
+    expect(cmd).toEqual({ sub: 'reset', args: ['--hard'], configValues: [] })
+    const withConfig = normalizeGitInvocation(['-c', 'alias.x=y', 'status'])
+    expect(withConfig?.configValues).toEqual(['alias.x=y'])
+    expect(withConfig?.sub).toBe('status')
+  })
+
+  it('引号感知分词：引号内空白/元字符不切分，元字符独立成 token', () => {
+    expect(tokenizeCommand("git commit -m 'reset --hard' && echo (done)")).toEqual([
+      'git',
+      'commit',
+      '-m',
+      'reset --hard',
+      '&&',
+      'echo',
+      '(',
+      'done',
+      ')',
+    ])
+    expect(tokenizeCommand('echo a|git log')).toEqual(['echo', 'a', '|', 'git', 'log'])
+    expect(tokenizeCommand('echo "a \\"b" | cat')).toEqual(['echo', 'a "b', '|', 'cat'])
+  })
+
+  it('未知未来全局 flag 也不落为子命令（fail-safe）', () => {
+    const cmd = normalizeGitInvocation(['--some-future-flag', 'status'])
+    expect(cmd?.sub).toBe('status')
+    expect(normalizeGitInvocation(['--only-flags'])).toBeNull()
+  })
+})

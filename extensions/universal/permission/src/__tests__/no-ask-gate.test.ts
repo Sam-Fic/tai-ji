@@ -246,3 +246,45 @@ describe("no-ask E14: 审批出口包装（production.ts 装配单点）", () =>
 		expect(reason).toContain("请汇报并继续其余工作");
 	});
 });
+
+// ──────────────── E15+：必停判定 = git 命令归一化（对抗审计绕过面封堵） ────────────────
+
+// 原文相邻正则的三个绕过面（全局选项插族 / 同效命令缺位 / 别名两步链）在归一化判定下封堵。
+describe("no-ask E15+: 归一化判定（全局选项插族 / 同效变体 / 别名链）", () => {
+	it.each([
+		["git -C /tmp/repo reset --hard", "na-001"],
+		["git -c k=v reset --hard", "na-001"],
+		["git --no-pager reset --hard", "na-001"],
+		["git --work-tree=/tmp reset --hard", "na-001"],
+		["git switch --discard-changes main", "na-007"],
+		["git checkout -f main", "na-002"],
+		["git checkout main -- src/index.ts", "na-002"],
+		["git update-ref -d refs/heads/feature", "na-008"],
+		["git push --mirror origin", "na-005"],
+		["git config alias.doom 'reset --hard'", "na-009"],
+	])("激活：绕过形态 %s → deny(%s)", (command, id) => {
+		setNoAsk(true);
+		const decision = matchNoAskDenyDecision("bash", { command });
+		expect(decision?.action).toBe("deny");
+		expect(decision?.matchedRule?.id).toBe(id);
+		expect(decision?.reason).toContain("必停");
+	});
+
+	it.each([
+		"git -C /tmp/repo status",
+		"git --no-pager log",
+		"git add -A",
+		"git commit -m 'reset --hard'",
+		"git push --force origin main", // C1 授权内（bd-005 剔除语义），refspec +main:main 同理
+		"git push origin +main:main",
+	])("激活：非必停 %s → null（走档位逻辑，门控不扩权）", (command) => {
+		setNoAsk(true);
+		expect(matchNoAskDenyDecision("bash", { command })).toBeNull();
+	});
+
+	it("复合命令：管道/子壳内的必停 git 调用同样命中", () => {
+		setNoAsk(true);
+		expect(matchNoAskDenyDecision("bash", { command: "cd /repo && git reset --hard" })?.matchedRule?.id).toBe("na-001");
+		expect(matchNoAskDenyDecision("bash", { command: "echo $(git push origin :feature)" })?.matchedRule?.id).toBe("na-005");
+	});
+});

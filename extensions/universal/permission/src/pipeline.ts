@@ -21,7 +21,7 @@
  * 白盒直测锚定安全语义（runLayer2 聚合表 / matchNonBashTool 非 bash 语义），故保留。
  */
 
-import { isNoAskActive, NO_ASK_DENY_RULES } from "@zhushanwen/extension-protocol";
+import { isNoAskActive, matchNoAskGitDeny } from "@zhushanwen/extension-protocol";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { lastMatchWins, matchRules, resolvePattern } from "./rules/matcher.js";
@@ -52,22 +52,9 @@ const logger = getLogger("pi-permission");
 // ──────────────────────── no-ask 必停门控（E15/F12/G7） ────────────────────────
 
 /**
- * no-ask 必停规则 → permission Rule 适配（模块级快照：规则随扩展代码载入进程内存，
- * 不落配置文件，改磁盘源文件不影响运行中进程——design 方案 A 保护范围）。
- *
- * NO_ASK_DENY_RULES.pattern 是 RegExp 源串（shared 契约），走 source='builtin-danger'
- * 编译通道（resolvePattern 单源 + patternCache 复用）；动作恒 deny，匹配对象是 bash
- * 完整命令串（matchRules 语义，与 C1 完整串 deny 补充检查同形——含全局选项/管道的
- * 命令串绕不过 argv 级规则，此处按整串匹配）。
+ * no-ask 必停规则 → permission Rule 适配已由归一化判定取代：命中时按需合成 Rule
+ * （id/description 来自 extension-protocol 必停登记表，供决策回报与测试锚定）。
  */
-const NO_ASK_DENY_AS_PERMISSION_RULES: readonly Rule[] = NO_ASK_DENY_RULES.map((r) => ({
-	id: r.id,
-	tool: "bash",
-	pattern: r.pattern,
-	action: "deny" as const,
-	source: "builtin-danger" as const,
-	description: r.description,
-}));
 
 /**
  * no-ask 必停拒绝理由（中文必停文案，C5；规则描述为理由主体——api.md E15 行
@@ -78,8 +65,13 @@ export function noAskDenyReason(rule: Rule): string {
 }
 
 /**
- * no-ask 必停门控判定：托管生效且 bash 完整命令串命中必停清单时返回 deny 决策，
+ * no-ask 必停门控判定：托管生效且 bash 命令串归一化后命中必停清单时返回 deny 决策，
  * 否则 null（走原有档位逻辑，此时审批出口已被 E14 包装为 approve = 全允许）。
+ *
+ * 判定语义 = git 命令归一化（extension-protocol no-ask-git.ts 单源）：tokenize 后
+ * 跳过 git 全局选项找到生效子命令，对（子命令, 参数）跑必停谓词表——而非原文相邻
+ * 正则（`git -C <p> reset --hard` 等插族形态、同效变体、别名两步链在归一化后等价
+ * 判定，不再失配放行）。
  *
  * 两个生产消费点（共用本单源，缺一即档位缺口）：
  *  - checkPermission 顶部（先于档位分支——strict/approve/auto 与 pipeline 内 yolo 分支）；
@@ -93,13 +85,21 @@ export function matchNoAskDenyDecision(
 	if (!isNoAskActive()) return null;
 	const command = extractCommand(toolName, input);
 	if (command === undefined || command === "") return null;
-	const hit = matchRules(command, NO_ASK_DENY_AS_PERMISSION_RULES);
-	if (hit.action !== "deny" || hit.matchedRule === undefined) return null;
+	const hit = matchNoAskGitDeny(command);
+	if (hit === null) return null;
+	const rule: Rule = {
+		id: hit.id,
+		tool: "bash",
+		pattern: `no-ask:${hit.id}`,
+		action: "deny",
+		source: "builtin-danger",
+		description: hit.description,
+	};
 	return {
 		action: "deny",
-		reason: noAskDenyReason(hit.matchedRule),
+		reason: noAskDenyReason(rule),
 		source: "rule",
-		matchedRule: hit.matchedRule,
+		matchedRule: rule,
 	};
 }
 

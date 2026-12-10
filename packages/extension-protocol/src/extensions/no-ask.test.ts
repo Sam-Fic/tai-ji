@@ -103,40 +103,15 @@ describe('isNoAskActive（slot / env 双通道 + fail-open）', () => {
   })
 })
 
-describe('NO_ASK_DENY_RULES（六条必停，permission 闸门 + 注入段清单双消费）', () => {
-  it('恰好六条，id/pattern/description 三键齐备', () => {
-    expect(NO_ASK_DENY_RULES).toHaveLength(6)
+describe('NO_ASK_DENY_RULES（必停登记表，permission 闸门 + 注入段清单双消费）', () => {
+  it('id/description 两键齐备，id 形态规整且无重复', () => {
+    expect(NO_ASK_DENY_RULES.length).toBeGreaterThanOrEqual(9)
+    const ids = NO_ASK_DENY_RULES.map((r) => r.id)
+    expect(new Set(ids).size).toBe(ids.length)
     for (const rule of NO_ASK_DENY_RULES) {
       expect(rule.id).toMatch(/^na-\d{3}$/)
-      expect(rule.pattern.length).toBeGreaterThan(0)
       expect(rule.description.length).toBeGreaterThan(0)
     }
-  })
-
-  it.each([
-    ['git reset --hard', 0],
-    ['git checkout -- src/a.ts', 1],
-    ['git restore .', 2],
-    ['git clean -fd', 3],
-    ['git branch -D feat-x', 4],
-    ['git push origin --delete feat-x', 4],
-    ['git push origin :feat-x', 4],
-    ['git worktree remove ../feat-x', 5],
-    ['git-rwt --force', 5],
-  ])('命中：%s → 规则 #%i', (command, ruleIndex) => {
-    const re = new RegExp(NO_ASK_DENY_RULES[ruleIndex]!.pattern, 'i')
-    expect(re.test(command)).toBe(true)
-  })
-
-  it.each([
-    ['git status', 'na-001'],
-    ['git reset --soft HEAD~1', 'na-001'],
-    ['git push origin HEAD:main', 'na-005'],
-    ['git worktree list', 'na-006'],
-  ])('放行（非必停）：%s 不命中 %s', (command, ruleId) => {
-    const rule = NO_ASK_DENY_RULES.find((r) => r.id === ruleId)!
-    const re = new RegExp(rule.pattern, 'i')
-    expect(re.test(command)).toBe(false)
   })
 
   it('拦截文案：核心句 = 用户 S1 原句（C5 逐字）', () => {

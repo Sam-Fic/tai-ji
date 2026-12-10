@@ -74,12 +74,10 @@ export function isNoAskActive(): boolean {
 
 // ── 必停清单（机器闸门数据 + 注入段文案派生源）────────
 
-/** 必停规则条目（permission 顶部门控按 pattern 对完整命令串匹配；description 为拒绝理由与 goal 注入段清单派生源）。 */
+/** 必停规则条目（description 为拒绝理由与 goal 注入段清单派生源；deny 判定不经本表的 pattern 字段——归一化判定见 no-ask-git.ts）。 */
 export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约数据形状——消费方 permission 闸门与 goal 注入段分属 intercept/trunk 两枝，本枝先立接口单实现
   /** 规则 id（no-ask 前缀，与 permission 内置 bd-* 区分） */
   id: string
-  /** RegExp 源字符串，按 new RegExp(pattern, 'i') 编译后对 bash 完整命令串匹配 */
-  pattern: string
   /** 规则描述：permission deny 理由 + goal 注入段必停清单文案（单源派生） */
   description: string
 }
@@ -87,26 +85,28 @@ export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约
 /**
  * no-ask 必停清单（G7：全托管构成 Git 授权，但以下操作仍不允许）。
  *
- * 六条覆盖用户裁决的必停类别：硬重置丢弃未提交改动（reset --hard）、checkout --
- * 丢弃路径改动、restore 丢弃改动、clean -f 强制清未跟踪、删分支（本地 branch -d/-D
- * 与远端 push --delete / :branch 冒号 refspec）、删 worktree（git worktree remove
- * 与 git-rwt 包装命令）。数据只在本模块登记；拦截执行在 permission 扩展顶部门控
- * （先于档位分支，四档生效），文案派生在 goal 注入段——两端同源，无对账义务。
+ * 九条覆盖用户裁决的必停类别：硬重置丢弃未提交改动（reset --hard）、checkout 丢
+ * 改动全形态（-- <path> / -f / <branch> -- <path> / <branch> <path>）、restore 丢
+ * 弃改动、clean -f 强制清未跟踪、删分支（本地 branch -d/-D 与远端 push --delete /
+ * :branch 冒号 refspec / --mirror）、删 worktree（git worktree remove 与 git-rwt
+ * 包装命令）、switch 丢改动（--discard-changes / -f）、update-ref 删改 ref（-d /
+ * --delete / --stdin）、git 别名定义通道（config alias.* / -c alias.*）。
+ *
+ * 本表只登记 id ↔ description（deny 理由 + goal 注入段文案单源）；命中判定由
+ * no-ask-git.ts 的 git 命令归一化承载（(子命令, 参数) 谓词表，id 与本表对齐）——
+ * 不做原文相邻正则匹配：`git -C <p> reset --hard` 等全局选项插族会令 `\bgit\s+<动词>`
+ * 形态失配放行。两文件同包同 commit 演化，新增必停类别先加本表条目再加谓词行。
  */
 export const NO_ASK_DENY_RULES: readonly NoAskDenyRule[] = [
-  { id: 'na-001', pattern: '\\bgit\\s+reset\\s+--hard\\b', description: 'git reset --hard' },
-  { id: 'na-002', pattern: '\\bgit\\s+checkout\\s+--', description: 'git checkout -- <path> (discard changes)' },
-  { id: 'na-003', pattern: '\\bgit\\s+restore\\b', description: 'git restore' },
-  { id: 'na-004', pattern: '\\bgit\\s+clean\\b.*(\\s-(?:[a-zA-Z]*f)|--force)', description: 'git clean -f / --force' },
-  {
-    id: 'na-005',
-    // 注意：类别动词后用 \b 锚（不用 \s+）——\s+ 贪婪吃掉后面 flag 前的空白后，
-    // .* 回溯找不到 \s- 前缀（branch -D 紧随形态失配）；\b 零宽让 .* 含空白回溯。
-    pattern:
-      '\\bgit\\s+branch\\b.*(\\s-[dD]\\b|\\s--delete\\b)|\\bgit\\s+push\\b.*(\\s--delete\\b|\\s:\\S)',
-    description: 'delete branches (git branch -d/-D, git push --delete / :branch)',
-  },
-  { id: 'na-006', pattern: '\\bgit\\s+worktree\\s+remove\\b|\\bgit-rwt\\b', description: 'git worktree remove / git-rwt' },
+  { id: 'na-001', description: 'git reset --hard' },
+  { id: 'na-002', description: 'git checkout -- <path> / -f / <branch> -- <path> (discard changes)' },
+  { id: 'na-003', description: 'git restore' },
+  { id: 'na-004', description: 'git clean -f / --force' },
+  { id: 'na-005', description: 'delete branches (git branch -d/-D, git push --delete / :branch / --mirror)' },
+  { id: 'na-006', description: 'git worktree remove / git-rwt' },
+  { id: 'na-007', description: 'git switch --discard-changes / -f' },
+  { id: 'na-008', description: 'git update-ref -d / --delete / --stdin (delete or rewrite refs)' },
+  { id: 'na-009', description: 'git alias definition (git config alias.*, git -c alias.*, GIT_CONFIG_* env)' },
 ]
 
 // ── 无进展双阈值（C4 裁决：软阈值升级文案，硬阈值自动停止）──
