@@ -49,8 +49,8 @@ let wrapper: VueWrapper | null = null
 let statusListener: ((s: RemoteLinkStatus) => void) | null = null
 
 /** mount（组件 onMounted 自装订阅）+ 经推送置相位的工具链 */
-async function mountAt(status: RemoteLinkStatus, comp: typeof RemoteLinkStatusBar | typeof RemoteHostGroup) {
-  wrapper = mount(comp, { attachTo: document.body })
+async function mountAt(status: RemoteLinkStatus, comp: typeof RemoteLinkStatusBar | typeof RemoteHostGroup, provide?: Record<string, unknown>) {
+  wrapper = mount(comp, { attachTo: document.body, global: provide ? { provide } : undefined })
   await flushPromises()
   statusListener?.(status)
   await flushPromises()
@@ -170,5 +170,22 @@ describe('RemoteHostGroup（侧栏远程主机分组）', () => {
     expect(head?.text()).toContain('mac-mini')
     expect(head?.text()).toContain(zhCN.settings.remoteLink.group.badge)
     expect(byTestId('remote-host-connect-cta')).toBeNull()
+  })
+
+  it('管理主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-8 变异锚）', async () => {
+    const openSettingsSpy = vi.fn()
+    wrapper?.unmount()
+    wrapper = mount(RemoteLinkStatusBar, {
+      attachTo: document.body,
+      global: { provide: { openSettings: openSettingsSpy } },
+    })
+    await flushPromises()
+    statusListener?.(CONNECTED)
+    await flushPromises()
+    const btn = byTestId('remote-link-manage')
+    expect(btn, '管理主机按钮应渲染').not.toBeNull()
+    await btn!.trigger('click')
+    await flushPromises()
+    expect(openSettingsSpy).toHaveBeenCalledWith('remote-access')
   })
 })

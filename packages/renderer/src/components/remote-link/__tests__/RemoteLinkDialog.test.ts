@@ -403,4 +403,19 @@ describe('连接在途时收起对话框即断开', () => {
     expect(inputValueOf('remote-link-addr-input')).toBe('')
     expect(inputValueOf('remote-link-token-input')).toBe('')
   })
+
+  it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
+    const openSettingsSpy = vi.fn()
+    wrapper?.unmount()
+    wrapper = mount(RemoteLinkDialog, {
+      attachTo: document.body,
+      global: { provide: { openSettings: openSettingsSpy } },
+    })
+    await flushPromises()
+    const btn = byTestId('remote-link-manage')
+    expect(btn, '管理远程主机按钮应渲染').not.toBeNull()
+    await btn!.trigger('click')
+    await flushPromises()
+    expect(openSettingsSpy).toHaveBeenCalledWith('remote-access')
+  })
 })
