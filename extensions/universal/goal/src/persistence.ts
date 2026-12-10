@@ -6,6 +6,7 @@
  * tasks 及未知字段白名单忽略）见 deserializeState 各迁移点注释。零 Pi 依赖。
  */
 
+import { NO_PROGRESS_HARD_LIMIT } from "@zhushanwen/extension-protocol";
 import type { GoalRuntimeState, GoalStatus } from "./engine/types";
 import type { GoalHistoryEntry } from "./ports";
 
@@ -110,10 +111,15 @@ export function deserializeState(data: Record<string, unknown>): GoalRuntimeStat
 		noAsk: typeof data.noAsk === "boolean" ? data.noAsk : undefined,
 		// noProgressTurns 可选解析：旧持久化数据无此字段 → undefined（按 0 处理，
 		// 保守方向不误停）；非有限数字脏值防御性丢弃（与 noAsk 同款可选解析惯例，
-		// 不 throw 丢整个 state，GAP-4）。
+		// 不 throw 丢整个 state，GAP-4）。有限数字夹紧 [0, NO_PROGRESS_HARD_LIMIT]：
+		// 负值/超上限归界，非整数归 0——计数器不可能为负或超硬阈值，脏值只能来自
+		// 手改 session 文件；不夹紧则一次脏读即可跳过升级文案直触自动停（无进展
+		// 双阈值 C4 的判定基准被外部污染）。
 		noProgressTurns:
 			typeof data.noProgressTurns === "number" && Number.isFinite(data.noProgressTurns)
-				? data.noProgressTurns
+				? Number.isInteger(data.noProgressTurns)
+					? Math.min(Math.max(data.noProgressTurns, 0), NO_PROGRESS_HARD_LIMIT)
+					: 0
 				: undefined,
 	};
 }
