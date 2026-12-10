@@ -12,6 +12,9 @@
  *   - 帧不可达（transport throw）→ 文件回写关态 + 上抛（R3 runtime 不可达形态）
  *   - ack 超时且 /health 自报开态 → 文件跟 server 事实写开启（C2-F2：未知不写成确定值）
  *   - 文件值与点击值相同但 /health 与文件不一致 → 发帧对齐；一致 → 不发帧（DR-9）
+ *   - 同向点击但 /health 不可读（null）→ 显式抛「监听态不可知」，不发帧（NF-02）
+ *   - 不可知态（/health null）→ 仍按最严态落盘，但错误文案不把超时说成「不可达」（NF-02）
+ *   - 回滚只恢复开关值：等待窗内 token 被轮换时不覆盖新 token；回滚写失败仍上抛原始错误（NF-03）
  *   - 开关状态不变 → 不发帧（幂等）
  *   - runtime 未跑（目标快照 null，mock 模式）→ 只落盘不发帧，下次启动自然生效
  *   - 非 boolean 输入 → 拒绝（isValidRemoteAccessEnabled guard）
@@ -123,6 +126,23 @@ async function closeHealthServers(): Promise<void> {
         }),
     ),
   )
+}
+
+/**
+ * 取一个「当前无人监听」的端口：临时 server 起停一次后复用。
+ * 用于构造 /health 读不到事实的形态（连接被拒 → readServerLanBound 返回 null）。
+ */
+async function closedPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('临时 server 未拿到端口')
+  const port = address.port
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  return port
 }
 
 /** 构造 IpcHandlerDeps（只实现 remote-access 域触达面；其余为 no-op 桩）。 */
@@ -347,15 +367,59 @@ describe('remote-access 连接信息 IPC', () => {
     }
   })
 
-  it('set-remote-access-enabled：状态不变（false→false）→ 不发帧', async () => {
+  it('set-remote-access-enabled：状态不变（false→false）且 /health 与文件一致 → 不发帧（幂等无操作）', async () => {
+    // DR-9 同向分支先问 /health 事实：服务端必须可达且自报关态（/health 不可读时按不可知
+    // 显式失败，不再静默返回文件值）
+    const port = await startHealthServer({ status: 'ok', uptime: 1 })
     seedConfig(false)
-    const deps = makeDeps({ port: 3310 })
+    const deps = makeDeps({ port })
     await loadHandlers(deps)
 
     await handlers.get('set-remote-access-enabled')!(undefined, false)
 
     expect(sendFrameMock).not.toHaveBeenCalled()
     expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
+  })
+
+  // ── NF-03 回滚写保护（只恢复开关值，不碰 token）──────────────────────
+  it('set-remote-access-enabled：in-flight 回滚写失败 → 原始「操作冲突」错误照常上抛 + 回滚失败响亮日志（NF-03）', async () => {
+    seedConfig(true)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    // chmod 时序同 (d) 分支 C5-4 用例：sendFrame 被调即首写已完成，此刻才收回目录写权限，
+    // 让 catch 块内的回滚写必败（handler 首写仍在 try 外，先 chmod 会卡死首写）
+    sendFrameMock.mockImplementation(async () => {
+      chmodSync(TMP_DATA_DIR, 0o500)
+      return { ok: false, bound: 'lan', detail: 'rebind in-flight' }
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('操作冲突')
+      expect(errorSpy.mock.calls.map(String).join('\n')).toContain('状态回滚也失败')
+    } finally {
+      chmodSync(TMP_DATA_DIR, 0o700)
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('set-remote-access-enabled：等待窗内 token 被另一写方轮换 → 回滚只恢复开关值，不把 token 改回旧值（NF-03）', async () => {
+    const oldToken = 'a'.repeat(64)
+    const rotatedToken = 'b'.repeat(64)
+    seedConfig(true, oldToken)
+    const deps = makeDeps({ port: 3310 })
+    await loadHandlers(deps)
+    // 等待窗内另一写方改写文件（设置页轮换 token）：整份快照写回会把新 token 覆盖回旧值
+    sendFrameMock.mockImplementation(async () => {
+      seedConfig(false, rotatedToken)
+      return { ok: false, bound: 'lan', detail: 'rebind in-flight' }
+    })
+
+    await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow('操作冲突')
+    const restored = JSON.parse(readConfigRaw()) as { enabled: boolean; token: string }
+    // 开关值回到点击前事实
+    expect(restored.enabled).toBe(true)
+    // token 不被回滚触碰：仍是等待窗内轮换后的新值
+    expect(restored.token).toBe(rotatedToken)
   })
 
   it('set-remote-access-enabled：runtime 未跑（目标快照 null）→ 只落盘不发帧', async () => {
@@ -450,6 +514,41 @@ describe('remote-access 连接信息 IPC', () => {
       await handlers.get('set-remote-access-enabled')!(undefined, false)
 
       expect(sendFrameMock).not.toHaveBeenCalled()
+    })
+
+    it('同向点击但 /health 不可读（null）→ 显式抛「监听态不可知」、不发帧（NF-02/DR-9）', async () => {
+      const port = await closedPort()
+      seedConfig(false)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+
+      // 不可知不是「一致」的证据：不静默返回文件值（那会把漂移藏起来），也不发帧
+      await expect(handlers.get('set-remote-access-enabled')!(undefined, false)).rejects.toThrow(
+        'runtime 监听态不可知（/health 不可读），未发换绑帧，请稍后重试',
+      )
+      expect(sendFrameMock).not.toHaveBeenCalled()
+      expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(false)
+    })
+
+    it('ack 超时且 /health 不可读（null）→ 仍按最严态落盘，但错误标注「监听态不可知」而非「runtime 不可达」（NF-02）', async () => {
+      const port = await closedPort()
+      seedConfig(true)
+      const deps = makeDeps({ port })
+      await loadHandlers(deps)
+      sendFrameMock.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+
+      let message = ''
+      try {
+        await handlers.get('set-remote-access-enabled')!(undefined, false)
+        throw new Error('expected the handler to reject')
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error)
+      }
+      // 文案不得把「/health 读不到」断言成「runtime 不可达」这个事实
+      expect(message).toContain('runtime 监听态不可知（/health 不可读），已按最严态落盘')
+      expect(message).not.toContain('runtime 不可达，已按最严态落盘')
+      // fail-closed 不变：不可知仍写最严态（关）
+      expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(false)
     })
   })
 

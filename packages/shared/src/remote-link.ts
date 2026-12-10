@@ -61,9 +61,49 @@ export const REMOTE_REMOTE_ACCESS_FRAME_TYPE = 'runtime.remoteAccess' as const s
 /**
  * 远程访问开关换绑 RPC 的结果回执帧 type 字面量（协议登记见 protocol.ts
  * ServerMessageType / ServerMessageMapBase）。ack 携换绑终态（ok/bound/detail）：ok=true
- * 表示重 listen 已完成；ok=false 时 main 侧回写开关文件为关态并上抛错误（面板跟事实走）。
+ * 时 bound = 换绑后的实际绑定面；ok=false 时 bound = 失败当时的实际绑定面（in-flight /
+ * 回滚后为原绑定面，非法载荷为当前实际面），main 按 detail 的机器标记分派回写（面板跟
+ * 事实走，ADR-0122）。
  */
 export const REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE = 'runtime.remoteAccess.ack' as const satisfies ServerMessageType
+
+/**
+ * 远程访问换绑 ack 的 detail 机器标记：另一帧换绑在途（本帧未受理、监听态未变）。
+ *
+ * 跨进程契约串：runtime（connection-manager）生产 detail、main（gateway/bridge-handlers）
+ * 按它分派「恢复点击前开关值 + 可重试错误」分支——两侧 import 同一常量，不再各自手抄
+ * 字面量（拼错一个字符的后果是分支静默走错，不报错）。值登记在
+ * scripts/check-cross-process-literals.mjs（改值 = 契约变更，须与两侧消费同 commit）。
+ */
+export const REMOTE_ACCESS_DETAIL_IN_FLIGHT = 'in-flight'
+
+/**
+ * 远程访问换绑 ack 的 detail 机器标记前缀：listen 失败后已回滚到原绑定面（后缀 = 恢复
+ * 到的绑定地址）。main 凭它区分「server 已回滚」与 fatal——前者点击前文件值即实际态，
+ * 后者才按 fail-closed 落盘。跨进程契约串，登记同 REMOTE_ACCESS_DETAIL_IN_FLIGHT。
+ */
+export const REMOTE_ACCESS_DETAIL_REVERTED_TO = 'reverted-to:'
+
+/**
+ * /health 响应体字节数上界（防御性载荷预算，跨进程契约值）。
+ *
+ * 跨进程契约值：生产方是 runtime 的 /health（百字节量级定形 JSON），消费方是 main 的
+ * 两处读取——局域网扫描探针（remote-link/lan-discovery）与绑定面反查
+ *（remote-link/server-binding）。两侧 import 同一常量，不各写一份数字：上界是防御性
+ * 预算（超界即拒判，不进 JSON.parse / 字符串驻留），分叉会让一处放宽另一处收紧。
+ * 64 KiB 对定形载荷已是千倍冗余。
+ */
+export const HEALTH_BODY_MAX_BYTES = 65_536
+
+/**
+ * /health 开态自报的 app 标识（`app === 'taiji'` = 「当前监听面是 LAN」的确定事实）。
+ *
+ * 跨进程契约串，三处消费：runtime connection-manager（生产，开态才写该字段）+ main 的
+ * lan-discovery（局域网扫描判定是不是 taiji 主机）+ server-binding（换绑失败后反查
+ * server 实际绑定面）。固定成常量而非就地字面量：三侧任一处拼错都不报错，只会静默
+ * 判成「不是 taiji」——把契约值收成单源，值变更只剩一个定义点。
+ */
+export const HEALTH_LAN_BOUND_APP_ID = 'taiji'
 
 /**
  * 远程 runtime 主机信息（auth ack 扩展载荷，连接确认页与已连接 chip 的数据源）。

@@ -8,7 +8,7 @@
  * - auth 握手（S1-W1，spec §3.3 D4）：连接建立后首条消息必须是 {type:'auth', payload:{token}}，
  *   校验通过（unauthed → authed）前不受理任何其他消息（静默丢弃）、
  *   失败以 close 1008。token 校验是集合成员比较（remote-access D2）：{spawn token} ∪
- *   {remote token（仅开态、每次握手热读 provider）}；两个通道都缺失时 fail-closed
+ *   {remote token（双态恒装配、每次握手热读 provider）}；两个通道都缺失时 fail-closed
  *   （拒绝全部连接——组合根 env 与 token 文件都缺失且无 remote 通道的场景，见 index.ts
  *   resolveRuntimeToken 与 remoteTokenProvider 装配）。auth 成功应答回传实例标识
  *   runtimeId（connection-datasync-ssot §6.1，env 经组合根注入；缺失容忍置 null）+
@@ -30,7 +30,8 @@
  * - WS 心跳保活（desktop-remote-connect M1）：server 侧协议层 ping（ws 库原生），固定
  *   间隔、连续 2 次无 pong 断开——僵尸连接终结通道（ADR-0190 白名单①：远程网络 ws 超时）。
  * - HTTP /health 端点（与 WS 同端口，简单存活探针；不要求 token——supervisor 探活用，
- *   响应只有 status/uptime，无敏感数据）。
+ *   关态只有 status/uptime，开态额外自报 app/hostname/platform/osVersion/appVersion/
+ *   protocolVersion，无敏感数据）。
  * - 移动壳静态托管分派（remote-access D3/E5，S3 拆分后）：静态实现与开态判定均在
  *   infra/mobile-static.ts + 组合根，本类只持一个可空 handler 引用——注入时非 /health 请求
  *   委托 handler 服务，未注入（null）时 /health 之外一律 404，与无远程访问形态
@@ -44,7 +45,10 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import { timingSafeEqual } from 'node:crypto'
 import { WebSocketServer, WebSocket, type WebSocket as WsType } from 'ws'
 import {
+  HEALTH_LAN_BOUND_APP_ID,
   MAX_WS_PAYLOAD_BYTES,
+  REMOTE_ACCESS_DETAIL_IN_FLIGHT,
+  REMOTE_ACCESS_DETAIL_REVERTED_TO,
   REMOTE_PROTOCOL_VERSION,
   REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE,
   REMOTE_REMOTE_ACCESS_FRAME_TYPE,
@@ -173,17 +177,21 @@ export interface ConnectionCallbacks {
 export interface ConnectionManagerOptions {
   /**
    * 移动壳静态 handler（remote-access D3，S3 拆分后形态）：由 infra/mobile-static.ts 的
-   * createMobileStaticHandler 构造，组合根仅在 remote-access 开态且 dist 探测通过
-   * （resolveMobileStaticRoot 非空）时注入；本类不感知静态细节，只按「是否注入」
-   * 分派——未注入（关态/E5 禁用）时 /health 之外一律 404，与无远程访问形态逐字节
-   * 一致。所有分支都写完响应，分派即视为已服务。
+   * createMobileStaticHandler 构造，组合根在 --mobile-dist 在场且探测通过
+   *（resolveMobileStaticRoot 非空）时注入（M2 E14：与 --remote-access flag 解耦——开关
+   * 免重启后关态启动的 runtime 也持有 handler，开关切开即时可用）。本类不感知静态
+   * 细节，只按「是否注入」分派：读路径双态恒存（注入则非 /health 请求委托它），
+   * 是否对外可达由监听绑定面决定。
    */
   mobileStaticHandler?: MobileStaticHandler
   /**
    * remote token 热读 provider（remote-access D2）：**每次 auth 握手时调用**，
    * 返回值非 null 时作为集合第二成员参与校验（逐成员 tokenEquals）。
-   * 未注入 = 关态：不调用、remote 集合恒空、零文件 IO（D9 ambient 免疫的运行时半边）。
-   * 返回 null = E10（文件缺失/损坏，读侧已响亮日志），该次握手 remote 通道为空。
+   * 生产组合根**双态恒装配**（见 remote-access-wiring）：关态不是靠不装配，而是
+   * 文件里 enabled=false 让 provider 返回 null——关态启动的 runtime 被 UI 打开时第一次
+   * 握手即读得到 token，无需重启补装。未注入 = 裸跑/单测裸装配的非生产形态：不调用、
+   * remote 集合恒空、零文件 IO。返回 null = E10（文件缺失/损坏，读侧已响亮日志），
+   * 该次握手 remote 通道为空。
    */
   remoteTokenProvider?: () => string | null
   /**
@@ -242,9 +250,9 @@ export class ConnectionManager {
    */
   private preAuthWarned = new Set<WsType>()
   /**
-   * 移动壳静态 handler（remote-access D3/E5，S3 拆分后）：组合根开态判定 + dist 探测
-   * 通过时注入，实现与生命周期在 infra/mobile-static.ts。null = 关态或 E5 禁用，HTTP 分派
-   * 不进静态分支（与无远程访问形态逐字节一致）。
+   * 移动壳静态 handler（remote-access D3/E5，S3 拆分后）：组合根在 --mobile-dist 在场且
+   * dist 探测通过时注入（M2 E14：与开关解耦），实现与生命周期在 infra/mobile-static.ts。
+   * null = 未传 dist / 探测失败，HTTP 分派不进静态分支（此时只有 /health 与 404 两条路径）。
    */
   private readonly mobileStaticHandler: MobileStaticHandler | null
   /**
@@ -261,12 +269,12 @@ export class ConnectionManager {
   /** 远程受控重启的退出执行口（见 ConnectionManagerOptions.onRestartRequested）；null = 直接退出。 */
   private readonly onRestartRequested: (() => void) | null
   /**
-   * 最近一次成功 listen 的绑定面（DR-4）：in-flight 拒绝 ack bound 字段的事实源——
-   * 换绑在途窗口（close 已执行、listen 未落定）address() 为 null，无法从 server 读
-   * 「当前实际绑定面」；本成员在每次 listen 成功时更新（start / 主尝试 / 回滚共用），
-   * 语义 = 消费者要的「当前实际绑定面」（最近成功态），不再填占位值误导。
+   * 最近一次成功 listen 的绑定面（DR-4）：ack bound 字段的事实源——换绑在途窗口
+   *（close 已执行、listen 未落定）address() 为 null，无法从 server 读「当前实际绑定
+   * 面」；本成员在每次 listen 成功时更新（start / 主尝试 / 回滚共用）。null = 本实例
+   * 尚未 listen 过（此时由 currentBoundSurface 回退 address() 实测）。
    */
-  private lastBoundHost: string = DEFAULT_LISTEN_HOST
+  private lastBoundHost: string | null = null
   /**
    * 每连接心跳计时器的清理函数（连接池全生命周期管理）：连接关闭即清，stop() 全量清，
    * 防关停路径残留 setInterval 阻断进程退出。
@@ -277,7 +285,7 @@ export class ConnectionManager {
    * readyState=CLOSING 并发关闭帧，socket 的 message 监听不移除，直到 TCP 关闭握手
    * 往返结束。该窗口内到达的业务帧仍会进 handleRawMessage 全程处理（含写盘副作用），
    * 已被拒绝的连接不该享有这个残留处理权；故按已拒处理（丢弃帧，不解析不路由不写盘）。
-   * WeakSet：连接对象被回收即随条目消失，无需（也无法）在 cleanupConnection 里删除。
+   * WeakSet：标记随连接对象消亡，无需显式删（避免踢除簿记泄漏）。
    */
   private readonly kickingClients = new WeakSet<WsType>()
 
@@ -513,20 +521,11 @@ export class ConnectionManager {
   }
 
   /**
-   * 组装 auth ack 的 server 主机信息（desktop-remote-connect M1，RuntimeHostInfo）。
-   * 字段来源：hostname/platform/osVersion = 组合根注入 hostEnvironment（node:os 环境读
-   * 留组合根，transport 层零 node:os 直用）；protocolVersion = shared 契约常量（版本协商
-   * server 侧回答）；appVersion / runtimeId = 组合根注入（见 ConnectionManagerOptions）；
-   * startedAt = 进程启动时刻（Date.now() - process.uptime()，展示用，不做跨机时序判定）。
-   * 调用约束：仅 runtimeId 与 hostEnvironment 双双注入时调用（裸跑不造残缺 hostInfo，
-   * 见 auth 成功路径）。
-   */
-  /**
    * /health 载荷（desktop-remote-connect M2 局域网扫描 B 期）：关态恰 {status, uptime}
    *（supervisor 探活等既有消费方只读 status，形状逐字节不变）；开态（监听绑定面 = LAN）
-   * 额外自报 {app, hostname, appVersion, protocolVersion} —— 局域网扫描探针识别 taiji
-   * 主机与版本协商的数据源。字段与 buildHostInfo 同源（组合根注入，无秘密：token /
-   * runtimeId 不进 /health——该端点不要求鉴权，任何内网主机可读）。
+   * 额外自报 {app, hostname, platform, osVersion, appVersion, protocolVersion} —— 局域网
+   * 扫描探针识别 taiji 主机与版本协商的数据源。字段与 buildHostInfo 同源（组合根注入，
+   * 无秘密：token / runtimeId 不进 /health——该端点不要求鉴权，任何内网主机可读）。
    *
    * platform/osVersion（B-④「系统」列）：与 buildHostInfo 同源透传 hostEnvironment；
    * 裸跑未注入 hostEnvironment 时缺省（undefined），本地扫描侧按「无系统列」降级。
@@ -540,7 +539,7 @@ export class ConnectionManager {
     if (!this.isLanBound()) return base
     return {
       ...base,
-      app: 'taiji',
+      app: HEALTH_LAN_BOUND_APP_ID,
       hostname: this.hostEnvironment?.hostname,
       appVersion: this.appVersion,
       protocolVersion: REMOTE_PROTOCOL_VERSION,
@@ -555,6 +554,28 @@ export class ConnectionManager {
     return addr !== null && typeof addr === 'object' && addr.address === LAN_LISTEN_HOST
   }
 
+  /**
+   * 当前实际绑定面（ack bound 字段的唯一判定源）：优先「最近一次成功 listen 的绑定面」
+   *（DR-4——换绑在途窗口 address() 为 null，最近成功态才是消费者要的当前实际面）；
+   * 尚未 listen 过（lastBoundHost null）时回退 address() 实测；两者都不可得按关态
+   *（fail-closed：不虚报对外可达）。
+   */
+  private currentBoundSurface(): 'lan' | 'loopback' {
+    const addr = this.httpServer.address()
+    const liveHost = addr !== null && typeof addr === 'object' ? addr.address : null
+    const host = this.lastBoundHost ?? liveHost
+    return host === LAN_LISTEN_HOST ? 'lan' : 'loopback'
+  }
+
+  /**
+   * 组装 auth ack 的 server 主机信息（desktop-remote-connect M1，RuntimeHostInfo）。
+   * 字段来源：hostname/platform/osVersion = 组合根注入 hostEnvironment（node:os 环境读
+   * 留组合根，transport 层零 node:os 直用）；protocolVersion = shared 契约常量（版本协商
+   * server 侧回答）；appVersion / runtimeId = 组合根注入（见 ConnectionManagerOptions）；
+   * startedAt = 进程启动时刻（Date.now() - process.uptime()，展示用，不做跨机时序判定）。
+   * 调用约束：仅 runtimeId 与 hostEnvironment 双双注入时调用（裸跑不造残缺 hostInfo，
+   * 见 auth 成功路径）。
+   */
   private buildHostInfo(): RuntimeHostInfo {
     if (this.runtimeId === null || this.hostEnvironment === null) {
       throw new Error('[runtime] buildHostInfo called without runtimeId/hostEnvironment (bare form must omit hostInfo)')
@@ -643,18 +664,26 @@ export class ConnectionManager {
    */
   private handleRuntimeRemoteAccess(ws: WsType, msg: ClientMessage): void {
     // 换绑串行点：在途换绑期间后续帧直接拒（ack ok:false 携 in-flight detail）——不排队
-    //（排队会把终态变成「后到帧覆盖」）、不改监听态、不踢连接。bound 填当前实际绑定面
-    //（DR-4：lastBoundHost 事实源，非占位值）。
+    //（排队会把终态变成「后到帧覆盖」）、不改监听态、不踢连接。bound = 失败当时的实际
+    // 绑定面（此刻是原绑定面，DR-4：currentBoundSurface 非占位值）。
     if (rebindInFlight) {
-      const currentBound = this.lastBoundHost === LAN_LISTEN_HOST ? 'lan' : 'loopback'
-      this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: currentBound, detail: 'rebind in-flight' })
+      this.sendRemoteAccessAck(ws, msg.id, {
+        ok: false,
+        bound: this.currentBoundSurface(),
+        detail: `rebind ${REMOTE_ACCESS_DETAIL_IN_FLIGHT}`,
+      })
       return
     }
     // wire 载荷不可信（JSON.parse 只判形不判型）：enabled 非 boolean 不换绑，ack ok:false
-    // 携 detail（fail-visible，main 侧回写开关文件）——监听态不变。
+    // 携 detail（fail-visible，main 侧回写开关文件）——监听态不变，bound 报当前实际面
+    // （不写死 'loopback'：LAN 起始的 runtime 收到非法载荷时如实报 lan）。
     const enabled = (msg.payload as { enabled?: unknown } | undefined)?.enabled
     if (typeof enabled !== 'boolean') {
-      this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: 'loopback', detail: 'invalid payload: enabled must be a boolean' })
+      this.sendRemoteAccessAck(ws, msg.id, {
+        ok: false,
+        bound: this.currentBoundSurface(),
+        detail: 'invalid payload: enabled must be a boolean',
+      })
       return
     }
     const bound = enabled ? 'lan' : 'loopback'
@@ -668,7 +697,9 @@ export class ConnectionManager {
       })
       .catch((err: unknown) => {
         console.error(`[runtime] remote access rebind to ${targetHost} failed: ${toErrorMessage(err)}`)
-        this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound, detail: toErrorMessage(err) })
+        // bound = 失败当时的实际绑定面（回滚成功 = 原绑定面；回滚也失败 = 最近成功态），
+        // 与 ack 契约一致（ok=false 不报请求的目标面）。
+        this.sendRemoteAccessAck(ws, msg.id, { ok: false, bound: this.currentBoundSurface(), detail: toErrorMessage(err) })
       })
       .finally(() => {
         rebindInFlight = false
@@ -701,7 +732,7 @@ export class ConnectionManager {
           console.warn(`[runtime] rebind to ${targetHost} failed (${err.code ?? err.message}) — listener rolled back to ${previousHost}:${port}`)
           // reverted-to 标记（DR-2）：main 侧凭它区分「server 已回滚到原绑定面」与 fatal——
           // 前者点击前文件值即实际态（不回写关态），后者 fail-closed 写关态。
-          err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port}, reverted-to:${previousHost})`
+          err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port}, ${REMOTE_ACCESS_DETAIL_REVERTED_TO}${previousHost})`
           throw err
         },
         (rollbackErr: NodeJS.ErrnoException) => {
@@ -788,8 +819,8 @@ export class ConnectionManager {
   }
 
   private cleanupConnection(ws: WsType): void {
-    // kickingClients 不在这里删：WeakSet 无 delete 通道，且标记的语义随连接对象一起消亡
-    //（连接已不可达时无需再判拒）——这是选 WeakSet 而非 Set 的原因，避免踢除簿记泄漏。
+    // kickingClients 不在这里删：标记随连接对象消亡，无需显式删（连接已不可达时无需再
+    // 判拒）——这是选 WeakSet 而非 Set 的原因，避免踢除簿记泄漏。
     this.clients.delete(ws)
     this.authedConnections.delete(ws)
     this.preAuthWarned.delete(ws)

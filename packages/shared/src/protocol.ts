@@ -2078,9 +2078,9 @@ export type ServerMessageType =
   // REMOTE_RESTART_ACK_FRAME_TYPE 注释同源）。
   | 'runtime.restart.ack'
   // runtime.remoteAccess.ack：runtime.remoteAccess RPC 的换绑结果回执（desktop-remote-connect
-  // M2，connection-manager 传输层生产）。ok=true 表示重 listen 已完成；bound 回报实际绑定面
-  //（'lan' = 0.0.0.0 / 'loopback' = 127.0.0.1）；ok=false 表示换绑失败（listen 报错等），
-  // detail 携人类可读原因（main 侧凭它回写开关文件并上抛，面板跟事实走）。
+  // M2，connection-manager 传输层生产）。ok=true 时 bound = 换绑后的实际绑定面；ok=false 时
+  // bound = 失败当时的实际绑定面（in-flight/回滚后为原绑定面，非法载荷为当前实际面）；
+  // detail 携人类可读原因（main 侧凭它的机器标记分派回写开关文件并上抛，面板跟事实走）。
   | 'runtime.remoteAccess.ack'
   | 'pong' | 'error'
   // extension.dialog：对话框族帧（pi1-disposition-chat-flow D6——按 kind 分发的 WS 消息族之一；
@@ -3201,7 +3201,8 @@ export interface ServerMessageMapBase {
   // 感知 = 重连后 auth 握手的 hostInfo.runtimeId 变化）。
   'runtime.restart.ack': Record<string, never>
   // runtime.remoteAccess.ack：换绑结果回执（desktop-remote-connect M2，形状见
-  // ServerMessageType 条目注释）。ok=false 时 bound 表示失败前请求的目标绑定面。
+  // ServerMessageType 条目注释）。ok=true 时 bound = 换绑后的实际绑定面；ok=false 时
+  // bound = 失败当时的实际绑定面（in-flight/回滚后为原绑定面，非法载荷为当前实际面）。
   'runtime.remoteAccess.ack': { ok: boolean; bound: 'lan' | 'loopback'; detail?: string }
   'error': { code: string; message: string; sessionId?: string; details?: Record<string, unknown> }
   // 流式异步推送失败（server-push 通道，区别于请求级 error envelope；见错误契约文档）
@@ -4774,8 +4775,8 @@ export interface ReplyPayloadMap {
   // hostInfo.runtimeId 变化感知）。失败走统一 error envelope。
   'runtime.restart': void
   // runtime.remoteAccess（desktop-remote-connect M2）：ack 型（reply
-  // 'runtime.remoteAccess.ack' 携换绑结果，main 消费方读 ok/bound/detail——ok=false 时
-  // 回写开关文件并上抛错误，面板跟事实走）。
+  // 'runtime.remoteAccess.ack' 携换绑结果，main 消费方读 ok/bound/detail——每个 ok=false
+  // 分支按 detail 的机器标记分派回写（非法载荷/回滚/不可知各有处置），面板跟事实走）。
   'runtime.remoteAccess': ServerMessageMap['runtime.remoteAccess.ack']
 
   // terminal.* 都是 ack 型，统一 reply 'terminal.ack'（前端 command() 按 id 匹配 resolve；

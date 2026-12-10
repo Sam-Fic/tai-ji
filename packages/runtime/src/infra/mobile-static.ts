@@ -7,9 +7,8 @@
  * - 本 module 只管「给定 distRoot，把 HTTP 请求服务掉」：Content-Type 映射、白名单化
  *   路径判定防目录穿越（E4）、目录请求回退 index.html（D3）、404/405/500 兜底。
  * - **不感知开态**：不读 remoteTokenProvider、不读 env——handler 装配条件（M2 E14：
- *   --mobile-dist 在场即建，关态只是不绑 0.0.0.0）归组合根（index.ts，经
- *   resolveMobileStaticRoot 的 mobileDist 入参承载），关态零挂载零探测由组合根
- *   「不调用不注入」构造性保证。
+ *   --mobile-dist 在场即建；是否对外可达由监听绑定面决定）归组合根（index.ts，经
+ *   resolveMobileStaticRoot 的 mobileDist 入参承载）。
  *
  * 对外三件套：
  * - resolveMobileStaticRoot：启动期一次探测（E5），返回 dist 绝对路径或 null（禁用静态托管）；

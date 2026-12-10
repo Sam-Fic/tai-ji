@@ -160,7 +160,7 @@ describe("remote-access-store", () => {
         expect(message).toContain(REMOTE_ACCESS_FILENAME)
         expect(message).toContain('不是常规文件')
         expect(message).toContain('恢复')
-        expect(message).toContain('远程访问面板')
+        expect(message).toContain('远程连接')
         // 读失败降级不写回（目录占位原样留存；若误触写回，rename 落目录路径会失败）
         expect(existsSync(FILE_PATH)).toBe(true)
       } finally {
@@ -347,7 +347,7 @@ describe("remote-access-store", () => {
       expect(errorSpy).toHaveBeenCalledTimes(1)
       const message = String(errorSpy.mock.calls[0]?.[0])
       expect(message).toContain(REMOTE_ACCESS_FILENAME)
-      expect(message).toContain('远程访问面板')
+      expect(message).toContain('远程连接')
       // 重建结果已写回文件（下次 runtime 热读拿到合法配置）
       expect(JSON.parse(readFileRaw())).toEqual(config)
     })
@@ -385,7 +385,7 @@ describe("remote-access-store", () => {
         expect(writeFailMessage).toContain('写回失败')
         expect(writeFailMessage).toContain('EACCES')
         expect(writeFailMessage).toContain('chmod u+w')
-        expect(writeFailMessage).toContain('远程访问面板')
+        expect(writeFailMessage).toContain('远程连接')
       } finally {
         chmodSync(TMP_DATA_DIR, 0o700)
       }

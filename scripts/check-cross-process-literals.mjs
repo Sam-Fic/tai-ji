@@ -14,6 +14,9 @@
  *   - 'taiji:edited'：LabelEntry 编辑重发审计锚（edit-resend 表 3 N1），runtime 侧
  *     TAIJI_NAV_LABEL_EDITED 拼回退信令（edit-resend-orchestrator），host-internals 扩展
  *     （host-commands 模块）闭集校验消费
+ *   - 'taiji' / 'in-flight' / 'reverted-to:'：remote-access 的 /health 自报 app 标识与
+ *     换绑 ack detail 机器标记（NF-03/NF-04/NF-05）。值已收到 shared 常量（各消费侧
+ *     import 同一来源），登记共享定义点 = 钉住真 wire 值，改值即红灯。
  *
  * 检查逻辑（TypeScript 编译器 API 语法级 AST 解析，同 check-chat-ops-sync.mjs
  * 惯例）：对每个登记文件提取代码字符串字面量集合（模板串无插值形态同算；注释
@@ -72,6 +75,28 @@ const GROUPS = [
       'packages/shared/src/protocol.ts',
       'extensions/taiji/host-internals/src/host-commands.ts',
     ],
+  },
+  {
+    // remote-access NF-04：/health 开态自报的 app 标识（跨进程契约串）。值已收到
+    // @taiji/shared 的 HEALTH_LAN_BOUND_APP_ID——三处消费（runtime connection-manager
+    // 生产 + main 的 lan-discovery / server-binding 判定）全部 import 同一常量，
+    // 生产定义点只剩一处；登记它就是钉住真 wire 值（改值 = 契约变更，须与三处消费
+    // 同 commit，且值写错时此检查红灯）。
+    literal: 'taiji',
+    files: ['packages/shared/src/remote-link.ts'],
+  },
+  {
+    // remote-access NF-03/NF-05：换绑 ack 的 detail 机器标记（跨进程判读契约：runtime
+    // 生产 detail、main 按它分派回滚支）。值已收到 @taiji/shared 的
+    // REMOTE_ACCESS_DETAIL_IN_FLIGHT / REMOTE_ACCESS_DETAIL_REVERTED_TO，两侧 import
+    // 同一来源；登记定义点防契约值被静默改写（拼错会使分支静默走错）。
+    literal: 'in-flight',
+    files: ['packages/shared/src/remote-link.ts'],
+  },
+  {
+    // 同上：reverted-to: 是前缀形态（后接恢复到的绑定地址），登记值带冒号。
+    literal: 'reverted-to:',
+    files: ['packages/shared/src/remote-link.ts'],
   },
 ]
 

@@ -529,9 +529,29 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       })
       expect(ack.ok).toBe(false)
       expect(ack.detail).toContain('boolean')
+      // bound = 当前实际绑定面（本实例回环启动 → loopback），不是写死的字面量/目标面
+      expect(ack.bound).toBe('loopback')
       // 监听不变：同端口回环新连接照常进入（未发生任何换绑）
       const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
       expect(addr?.address).toBe('127.0.0.1')
+    })
+
+    it('畸形载荷的 ack bound = 当前实际绑定面（LAN 启动 → lan，不再写死 loopback）', async () => {
+      opened.push(await startManager(SPAWN_TOKEN, {}, '0.0.0.0'))
+      const { port } = opened[0]
+      const { ws } = await connectAndAuth(port, SPAWN_TOKEN)
+
+      ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_FRAME_TYPE, id: 'ra-bad-lan', payload: { enabled: 'yes' } }))
+      const ack = await new Promise<AckPayload>((resolve, reject) => {
+        ws.on('error', reject)
+        ws.on('message', (data) => {
+          const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+          if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-bad-lan') resolve(msg.payload as AckPayload)
+        })
+      })
+      expect(ack.ok).toBe(false)
+      // 非法载荷不改监听态：绑定面还是 LAN，ack 必须如实报 lan
+      expect(ack.bound).toBe('lan')
     })
 
     it('同 tick 双帧：在途换绑期间第二帧被拒（ack ok:false detail in-flight），终态后恢复受理', async () => {
@@ -629,6 +649,8 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         expect(ack.ok).toBe(false)
         expect(ack.detail).toContain('EADDRINUSE')
         expect(ack.detail).toContain('rolled back')
+        // bound = 失败当时的实际绑定面（回滚后 = 原绑定面 loopback，不是请求的目标面 lan）
+        expect(ack.bound).toBe('loopback')
         // DR-2：reverted-to 标记在场（main 侧凭它恢复点击前文件值而非回写关态）
         expect(ack.detail).toContain('reverted-to:127.0.0.1')
         // 监听拓扑恢复原态：绑定面仍回环，新连接照常进入（无监听残态已消除）
@@ -670,6 +692,8 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
         expect(ack.ok).toBe(false)
         expect(ack.detail).toContain('EADDRINUSE')
         expect(ack.detail).toContain('restart')
+        // 回滚也失败（listener down）：bound 报最近成功态（loopback）——无监听可报，不虚报目标面
+        expect(ack.bound).toBe('loopback')
         // 响亮显形：不可恢复残态在 console.error 留痕（含 DOWN + 双侧错误信息）
         const loud = errorSpy.mock.calls.map((c) => c.join(' ')).join('\n')
         expect(loud).toContain('DOWN')

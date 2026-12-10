@@ -13,8 +13,8 @@
  *
  * 不可信输入边界：/health 响应来自局域网任意主机，判定只采信 app === 'taiji' + 字段
  * 形状校验（fail-visible：形状不符按非 taiji 处理不列结果）；伪造响应的后果 = 误标
- * 「taiji 主机」，无权限提升（后续连接仍需 token 鉴权），取舍已在设计声明。载荷预算
- * （C2-F1/C6-3/C6-2）：响应体字节数上界 64KB（声明头快拒 + 实际字节数复核，超界拒判），
+ * 「taiji 主机」无权限提升（后续连接仍需 token 鉴权），取舍已在设计声明。载荷预算
+ * （C2-F1/C6-3/C6-2）：响应体字节数上界 64KB（声明头快拒 + 读入后实际字节复核，超界拒判），
  * hostname/appVersion 判定后截断 128 字符——形状校验不含长度预算，大 body / 超长字段
  * 不能经判定返回值进入结果行与渲染广播。
  *
@@ -22,7 +22,7 @@
  * main 单测可全量驱动（nics / targets / probe 全部可注入）。
  */
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import type { DiscoveredHost } from '@taiji/shared'
+import { HEALTH_BODY_MAX_BYTES, HEALTH_LAN_BOUND_APP_ID, type DiscoveredHost } from '@taiji/shared'
 
 /** 单次探针超时（ms）：远程网络调用超时，ADR-0190 白名单①（设计规格值 300）。 */
 export const PROBE_TIMEOUT_MS = 300
@@ -30,24 +30,28 @@ export const PROBE_TIMEOUT_MS = 300
 /** 并发探针上限（设计规格值 256）：同网段 /24×10 端口 ≈ 2540 目标，约 10 波收束（ceil(2540/256)）。 */
 export const PROBE_CONCURRENCY = 256
 
-/**
- * /health 响应体字节数上界（C2-F1/C6-3/C6-2 修复）：超界拒判不进判定。taiji /health
- * 载荷是百字节量级定形 JSON（恰 2 或 6 字段），64KB 已是千倍冗余；无上界时恶意/异常
- * 主机的超大响应体会全文缓冲 + JSON.parse + 字符串驻留（实测 16MB body 探针侧堆尖峰
- * 60MB、RSS 轮次累积），且大 body 解析占主事件循环会让慢探针的迟到响应越过 300ms
- * 截止混入结果集——上界从根上消除这个白名单①声明被旁路的形态。双通道检查：
- * Content-Length 声明超界直接拒（快路径，不读 body）；body 读入后实际字节数复核
- * （chunked / 无声明头时的慢路径兑底）。
- */
-
 /** KB → 字节换算基（载荷上界等字节量常量的构成因子，集中命名免魔数）。 */
 const KB_BYTES = 1024
-/**
- * /health 响应体上界（KB）：实现选定的防御上界（非设计声明——设计文档无此规格），
- * 超界拒判；62KB 合法样本不误杀（S8 边界用例锚定），构成因子见 MAX_HEALTH_BODY_BYTES。
- */
-const MAX_HEALTH_BODY_KB = 64
 
+/**
+ * /health 响应体上界（C2-F1/C6-3/C6-2 修复）：超界拒判、不进 JSON.parse。
+ *
+ * 为什么需要上界：taiji /health 载荷是百字节量级定形 JSON（恰 2 或 6 字段），但响应
+ * 来自局域网任意主机（不可信）——无上界时超大响应体会全文缓冲 + JSON.parse + 字符串
+ * 驻留（实测 16MB body 探针侧堆尖峰 60MB、RSS 轮次累积），且大 body 解析占主事件
+ * 循环会让慢探针的迟到响应越过 300ms 截止混入结果集。
+ *
+ * 实现口径 = 声明头上界 + 实际字节复核，**不是零缓冲**：Content-Length 声明超界直接
+ * 拒（快路径，不读 body）；chunked / 无声明头时仍必须先把 body 读进缓冲，再按实际
+ * 字节数复核（慢路径兑底）——声明头缺失或偏小时这一次缓冲已经发生，上界只保证其后的
+ * 判定与驻留规模可控，不能从根上消除它。
+ *
+ * 上界值派生自 shared 的 HEALTH_BODY_MAX_BYTES（跨进程契约单源，与 main 的绑定面反查
+ * server-binding 同一口径）；下方 KB 形态只是对外可读对照，不是第二个事实源。
+ */
+const MAX_HEALTH_BODY_KB = HEALTH_BODY_MAX_BYTES / KB_BYTES
+
+/** /health 响应体上界（字节，判定口径）：由 KB 对照值还原，恒等于 shared 契约常量。 */
 export const MAX_HEALTH_BODY_BYTES = MAX_HEALTH_BODY_KB * KB_BYTES
 /**
  * 自报字段截断长度（hostname/appVersion，C6-3）：展示用字段，128 字符远超真实主机名
@@ -202,7 +206,7 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
   }
   if (body === null || typeof body !== 'object') return null
   const record = body as Record<string, unknown>
-  if (record.app !== 'taiji') return null
+  if (record.app !== HEALTH_LAN_BOUND_APP_ID) return null
   // 自报字段判定后截断（C6-3 / DR-6）：hostname/appVersion 展示用，超长串不进结果行。
   // 按码点截断（Array.from 展开迭代）——String.slice 按 UTF-16 码元劈代理对，emoji
   // 主机名截断会产生无效串。

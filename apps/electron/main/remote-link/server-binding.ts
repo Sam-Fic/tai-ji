@@ -14,20 +14,18 @@
  * 超时语义：3000ms 是远程网络调用超时（ADR-0190 白名单①），只界定这次回环 HTTP 读取
  * 的等待窗，不参与任何判死/判活决策——超时的结论是「不可知（null）」，不是「关」。
  *
- * 依赖方向：本模块只依赖 node:http（无 electron / 无 shared）——gateway 消费，不回指
- * gateway；与 loopback-control（同端口的 WS 控制连接）并列，同属「问本机 runtime 事实」
- * 的一族。
+ * 依赖方向：本模块只依赖 node:http + @taiji/shared（契约常量：/health 载荷上界与开态
+ * app 标识，与 runtime 生产侧同源；无 electron）——gateway 消费，不回指 gateway；与
+ * loopback-control（同端口的 WS 控制连接）并列，同属「问本机 runtime 事实」的一族。
  */
 import { request, type ClientRequest } from 'node:http'
+import { HEALTH_BODY_MAX_BYTES, HEALTH_LAN_BOUND_APP_ID } from '@taiji/shared'
 
 /** /health 读取窗（远程网络调用超时，ADR-0190 白名单①；回环 GET 的毫秒级响应远低于此上界）。 */
 const HEALTH_PROBE_TIMEOUT_MS = 3_000
 
 /** /health 正常应答状态码。 */
 const HTTP_OK = 200
-
-/** 响应体上限：/health 载荷是常量级小 JSON（64 KiB），超限视为非法响应（不猜、不无限缓存）。 */
-const HEALTH_PROBE_MAX_BODY_BYTES = 65_536
 
 /**
  * 读 server 是否处于 LAN 开态（0.0.0.0 绑定）。
@@ -70,7 +68,9 @@ export function readServerLanBound(port: number): Promise<boolean | null> {
           res.setEncoding('utf8')
           res.on('data', (chunk: string) => {
             body += chunk
-            if (body.length > HEALTH_PROBE_MAX_BODY_BYTES) {
+            // 上界按字节而非 body.length（UTF-16 码元）判定：与生产方 / 扫描探针同一口径
+            // （shared HEALTH_BODY_MAX_BYTES）。超界视为非法响应（不猜、不无限缓存）。
+            if (Buffer.byteLength(body, 'utf8') > HEALTH_BODY_MAX_BYTES) {
               res.destroy()
               finish(null)
             }
@@ -87,7 +87,7 @@ export function readServerLanBound(port: number): Promise<boolean | null> {
               finish(null)
               return
             }
-            finish((parsed as Record<string, unknown>).app === 'taiji')
+            finish((parsed as Record<string, unknown>).app === HEALTH_LAN_BOUND_APP_ID)
           })
           res.on('error', () => finish(null))
         },

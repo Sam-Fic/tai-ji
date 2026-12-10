@@ -127,7 +127,7 @@ export function readRemoteAccessConfig(dataDir?: string): RemoteAccessConfig {
     if (st !== undefined && !st.isFile()) {
       console.error(
         `[remote-access] ${REMOTE_ACCESS_FILENAME} 不是常规文件 — 不读取，降级为关态配置（token 空 = 缺失形态，本进程内生效，原文件未被改动）。` +
-          '恢复：删除或移走该文件后重启应用；或回桌面端 设置 → 远程访问面板 重新开启（将重写文件并重启 runtime 生效）',
+          '恢复：删除或移走该文件后重启应用；或回桌面端 设置 → 远程连接 重新开启（重写文件即生效，runtime 每次握手热读）',
       )
       return createDegradedRemoteAccessConfig()
     }
@@ -140,7 +140,7 @@ export function readRemoteAccessConfig(dataDir?: string): RemoteAccessConfig {
     const detail = isErrnoException(error) ? `${error.code}: ${error.message}` : String(error)
     console.error(
       `[remote-access] ${REMOTE_ACCESS_FILENAME} 读取失败（${detail}）— 降级为关态配置（token 空 = 缺失形态，本进程内生效，原文件未被改动）。` +
-        '恢复：检查文件权限/占用（权限异常时 chmod 600 归位）后重启应用；或回桌面端 设置 → 远程访问面板 重新开启（将补发新 token 重写文件并重启 runtime 生效）',
+        '恢复：检查文件权限/占用（权限异常时 chmod 600 归位）后重启应用；或回桌面端 设置 → 远程连接 重新开启（补发新 token 重写文件即生效，runtime 每次握手热读）',
     )
     return createDegradedRemoteAccessConfig()
   }
@@ -172,7 +172,7 @@ function ensureRemoteAccessIntegrity(raw: string, dataDir?: string): RemoteAcces
   if (isValidRemoteAccessConfig(parsed)) return parsed
   console.error(
     `[remote-access] ${REMOTE_ACCESS_FILENAME} 内容损坏（非法 JSON 或字段不合法）— 已重建为默认关态配置（新 token）。` +
-      '恢复：回桌面端 设置 → 远程访问面板 重新开启（将按新 token 重写文件并重启 runtime 生效）',
+      '恢复：回桌面端 设置 → 远程连接 重新开启（按新 token 重写文件即生效，runtime 每次握手热读）',
   )
   const rebuilt = createDefaultRemoteAccessConfig()
   try {
@@ -182,7 +182,7 @@ function ensureRemoteAccessIntegrity(raw: string, dataDir?: string): RemoteAcces
     const dir = dataDir ?? getDataDir()
     console.error(
       `[remote-access] ${REMOTE_ACCESS_FILENAME} 损坏重建写回失败（${detail}）— 降级为内存关态配置（token 空 = 缺失形态）继续启动，损坏文件未被改动。` +
-        `恢复：检查数据目录写权限（chmod u+w 归位目录 ${dir} 或修正属主）后重启应用重试重建；或回桌面端 设置 → 远程访问面板 重新开启（将补发新 token 重写文件并重启 runtime 生效）`,
+        `恢复：检查数据目录写权限（chmod u+w 归位目录 ${dir} 或修正属主）后重启应用重试重建；或回桌面端 设置 → 远程连接 重新开启（补发新 token 重写文件即生效，runtime 每次握手热读）`,
     )
     return createDegradedRemoteAccessConfig()
   }
@@ -211,7 +211,7 @@ export function writeRemoteAccessConfig(config: RemoteAccessConfig, dataDir?: st
  *
  * 写文件即生效（D2）：runtime 每次握手热读，下一次新握手起旧 token 失效——
  * 不触发 runtime 重启、不中断在途 turn。存量已认证连接不随轮换踢除（D2 显式判定：
- * 完整处置 = 轮换 + 关开开关触发重启）。
+ * 轮换后旧 token 对新握手立即失效，已认证连接保留；需踢除存量连接时关开开关（不重启））。
  *
  * @param dataDir 可选数据根目录（测试注入）
  * @returns 轮换后的完整配置
@@ -226,9 +226,9 @@ export function rotateRemoteAccessToken(dataDir?: string): RemoteAccessConfig {
 /**
  * 切换开关状态：保留 token 与 createdAt，仅改 enabled 并重写文件。
  *
- * listen host（127.0.0.1 ↔ 0.0.0.0）是 runtime 启动期一次性决策（D9 argv 判据），
- * 本函数只落盘——重启 runtime 由调用方（IPC handler）触发。关态后文件留存（D2
- * 配套规格③），再开启复活原 token。
+ * listen host（127.0.0.1 ↔ 0.0.0.0）的切换归 runtime（换绑帧）：本函数只落盘——
+ * 调用方（IPC handler）写文件后向 runtime 发换绑帧等 ack，不重启 runtime。
+ * 关态后文件留存（D2 配套规格③），再开启复活原 token。
  *
  * 降级缺失形态自愈：读侧降级产出的配置 token 为空（磁盘态不可信），直接落盘会写出
  * 开态 + 空 token 的半合法文件（runtime 读侧 fail-closed 全拒，面板却显示已开启）。

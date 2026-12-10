@@ -2,9 +2,10 @@
  * remote token 读侧（remote-access D2/E10）——runtime 侧 remote-access.json 消费模块。
  *
  * 层位说明（分层 SSOT runtime-layering.md §2）：文件 IO 属 infra 领地，本模块居 infra；
- * 组合根（index.ts）仅在 --remote-access 开态把 readRemoteAccessToken 装配为
- * ConnectionManager 的 remoteTokenProvider——transport 只持注入的 provider 引用，
- * 每次握手回调进入本模块，transport 层自身零文件 IO。
+ * 组合根（index.ts 经 remote-access-wiring）把 readRemoteAccessToken **恒装配**为
+ * ConnectionManager 的 remoteTokenProvider——开关免重启后关态启动的 runtime 也必须能
+ * 立即接住 remote 握手（等下次 spawn 补装 = 开关失效）；transport 只持注入的 provider
+ * 引用，每次握手回调进入本模块，transport 层自身零文件 IO。
  *
  * 读取通道形态与 index.ts resolveRuntimeToken 同构（fs.readFileSync + getDataDir() 推导），
  * 但触发时机不同：runtime-token 是启动期一次解析，remote token 是每次 WS auth 握手热读——
@@ -85,7 +86,7 @@ export function parseRemoteAccessToken(raw: string): string | null {
       'bad-json',
       `[runtime] remote access: ${REMOTE_ACCESS_FILENAME} 不是合法 JSON — remote token 不可用` +
         '（fail-closed：仅 spawn token 可认证，远程客户端将全部被拒）。' +
-        '恢复：回桌面端 设置 → 远程访问面板 执行轮换（重写配置文件），或检查该文件内容',
+        '恢复：回桌面端 设置 → 远程连接 执行轮换（重写配置文件），或检查该文件内容',
     )
     return null
   }
@@ -98,7 +99,7 @@ export function parseRemoteAccessToken(raw: string): string | null {
       'bad-shape',
       `[runtime] remote access: ${REMOTE_ACCESS_FILENAME} 字段不合法（缺 enabled/token 或类型不符）— ` +
         'remote token 不可用（fail-closed：仅 spawn token 可认证）。' +
-        '恢复：回桌面端 设置 → 远程访问面板 执行轮换（重写配置文件），或删除该文件后在面板重新开启',
+        '恢复：回桌面端 设置 → 远程连接 执行轮换（重写配置文件），或删除该文件后在面板重新开启',
     )
     return null
   }
@@ -114,7 +115,7 @@ export function parseRemoteAccessToken(raw: string): string | null {
       'bad-token-format',
       `[runtime] remote access: ${REMOTE_ACCESS_FILENAME} token 字段不符合契约（须为 64 位 hex 小写）— ` +
         'remote token 不可用（fail-closed：仅 spawn token 可认证）。' +
-        '恢复：回桌面端 设置 → 远程访问面板 执行轮换（重新生成 token 并重写配置文件）',
+        '恢复：回桌面端 设置 → 远程连接 执行轮换（重新生成 token 并重写配置文件）',
     )
     return null
   }
@@ -126,8 +127,9 @@ export function parseRemoteAccessToken(raw: string): string | null {
  * 热读 `<getDataDir()>/<REMOTE_ACCESS_FILENAME>` 取 remote token（remote-access D2）。
  * 每次握手调用一次（auth 是低频事件），文件缺失/不可读按 E10 fail-closed 返回 null +
  * 频控 error 日志（首次响亮含恢复指引，同因重复降 debug——语义见上方频控注释）。
- * 组合根仅在 `--remote-access` 开态把本函数装配为 remoteTokenProvider——关态不装配，
- * 本函数不被调用（关态零 IO）。
+ * 生产组合根**双态恒装配**本函数为 remoteTokenProvider（M2 开关免重启）：关态不是靠
+ * 不装配，而是文件里 enabled=false 让本函数返回 null——关态启动的 runtime 被 UI 打开时
+ * 第一次握手就读得到 token，无需重启补装。
  *
  * 读前 lstat isFile 前置（C5-2，对齐 main store / host-store 防线形态）：路径不是常规
  * 文件（FIFO / 设备 / 目录 / 指向它们的符号链接——lstat 不跟随）时不打开文件，走既有
@@ -147,7 +149,7 @@ export function readRemoteAccessToken(): string | null {
         'not-regular-file',
         `[runtime] remote access: ${filePath} 不是常规文件（FIFO/设备/目录）— 不读取，remote token 不可用` +
           '（fail-closed：仅 spawn token 可认证，远程客户端将全部被拒）。' +
-          '恢复：删除或移走该文件，回桌面端 设置 → 远程访问面板 重新开启（将重写文件）',
+          '恢复：删除或移走该文件，回桌面端 设置 → 远程连接 重新开启（将重写文件）',
       )
       return null
     }
@@ -159,7 +161,7 @@ export function readRemoteAccessToken(): string | null {
       `read-${errorCodeOf(error) ?? 'unknown'}`,
       `[runtime] remote access: 读取 ${filePath} 失败（fs error code: ${errorCodeOf(error) ?? 'unknown'}）— ` +
         'remote token 不可用（fail-closed：仅 spawn token 可认证，远程客户端将全部被拒）。' +
-        '恢复：回桌面端 设置 → 远程访问面板 确认开关并执行轮换（重新生成 token 并写回文件），或检查文件权限',
+        '恢复：回桌面端 设置 → 远程连接 确认开关并执行轮换（重新生成 token 并写回文件），或检查文件权限',
     )
     return null
   }
