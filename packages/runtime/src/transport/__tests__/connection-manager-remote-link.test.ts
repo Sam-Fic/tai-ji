@@ -695,6 +695,8 @@ describe('/health 探针形状（desktop-remote-connect M2 局域网扫描 B 期
     uptime?: number
     app?: string
     hostname?: string
+    platform?: string
+    osVersion?: string
     appVersion?: string
     protocolVersion?: number
     runtimeId?: string
@@ -733,20 +735,22 @@ describe('/health 探针形状（desktop-remote-connect M2 局域网扫描 B 期
     expect(body.token).toBeUndefined()
   })
 
-  it('开态（spawn 即 0.0.0.0）恰六字段：status/uptime + app/hostname/appVersion/protocolVersion（与 buildHostInfo 同源、不含秘密）', async () => {
+  it('开态（spawn 即 0.0.0.0）恰八字段：status/uptime + app/hostname/platform/osVersion/appVersion/protocolVersion（与 buildHostInfo 同源、不含秘密）', async () => {
     opened.push(await startManager(SPAWN_TOKEN, { appVersion: TEST_APP_VERSION, hostEnvironment: TEST_HOST_ENVIRONMENT, runtimeId: 'rid-1' }, '0.0.0.0'))
     const { keys, body } = await getHealth(opened[0]!.port)
-    expect(keys).toEqual(['app', 'appVersion', 'hostname', 'protocolVersion', 'status', 'uptime'])
+    expect(keys).toEqual(['app', 'appVersion', 'hostname', 'osVersion', 'platform', 'protocolVersion', 'status', 'uptime'])
     expect(body.status).toBe('ok')
     expect(body.app).toBe('taiji')
     expect(body.hostname).toBe(TEST_HOST_ENVIRONMENT.hostname)
+    expect(body.platform).toBe(TEST_HOST_ENVIRONMENT.platform)
+    expect(body.osVersion).toBe(TEST_HOST_ENVIRONMENT.osVersion)
     expect(body.appVersion).toBe(TEST_APP_VERSION)
     expect(body.protocolVersion).toBe(REMOTE_PROTOCOL_VERSION)
     expect(body.runtimeId).toBeUndefined()
     expect(body.token).toBeUndefined()
   })
 
-  it('换绑链路形状跟随：回环 spawn → 帧开 → 六字段；帧关 → 回到恰两字段（开态判定锚在绑定面事实）', async () => {
+  it('换绑链路形状跟随：回环 spawn → 帧开 → 八字段；帧关 → 回到恰两字段（开态判定锚在绑定面事实）', async () => {
     opened.push(await startManager(SPAWN_TOKEN, { appVersion: TEST_APP_VERSION, hostEnvironment: TEST_HOST_ENVIRONMENT }))
     const { port } = opened[0]!
     const { keys: offKeys } = await getHealth(port)
@@ -756,9 +760,11 @@ describe('/health 探针形状（desktop-remote-connect M2 局域网扫描 B 期
     sendRemoteAccess(ws, true, 'health-on')
     await awaitRemoteAccessAck(ws, 'health-on')
     const { keys: onKeys, body } = await getHealth(port)
-    expect(onKeys).toEqual(['app', 'appVersion', 'hostname', 'protocolVersion', 'status', 'uptime'])
+    expect(onKeys).toEqual(['app', 'appVersion', 'hostname', 'osVersion', 'platform', 'protocolVersion', 'status', 'uptime'])
     expect(body.app).toBe('taiji')
     expect(body.protocolVersion).toBe(REMOTE_PROTOCOL_VERSION)
+    expect(body.platform).toBe(TEST_HOST_ENVIRONMENT.platform)
+    expect(body.osVersion).toBe(TEST_HOST_ENVIRONMENT.osVersion)
 
     sendRemoteAccess(ws, false, 'health-off')
     await awaitRemoteAccessAck(ws, 'health-off')

@@ -78,7 +78,7 @@ onMounted(async () => {
   }
 })
 
-// ── 开关（即时生效免重启，M2：无确认弹窗；失败时 main 回写关态，本处 catch 显形）──
+// ── 开关（即时生效免重启，M2：无确认弹窗；失败不回弹为点击前值——回拉 main 侧事实）──
 const toggling = ref(false)
 
 async function onToggle(next: unknown): Promise<void> {
@@ -86,10 +86,18 @@ async function onToggle(next: unknown): Promise<void> {
   if (enabled === info.value.enabled) return
   toggling.value = true
   try {
-    // 返回值 = 换绑后的最新连接信息（ack 成败由 main 裁决；失败 reject，info 不更新回弹）
+    // 返回值 = 换绑后的最新连接信息（ack 成败由 main 裁决；失败 reject）
     info.value = await setRemoteAccessEnabled(enabled)
   } catch (e) {
     toastError(toErrorMessage(e))
+    // main 已按 /health 事实改写文件（可能写成「开」）：面板必须跟着事实走，直接回到
+    // 点击前值会造「以为关了实际仍开」——失败后回拉，回拉自身失败才显式承认状态未知。
+    try {
+      info.value = await getRemoteAccessInfo()
+    } catch (refreshError) {
+      console.error('[remote-connection] getRemoteAccessInfo after toggle failure failed:', refreshError)
+      toastError(t('settings.remoteConnection.stateUnknown'))
+    }
   } finally {
     toggling.value = false
   }

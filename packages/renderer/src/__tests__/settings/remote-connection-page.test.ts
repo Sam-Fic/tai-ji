@@ -4,8 +4,9 @@
  * 覆盖（design remote-use-mobile §3.1 成功路径 1-2 步 + U1.5 验收）：
  *  - 关态渲染：开关 unchecked + 连接入口区不渲染
  *  - 开态渲染：完整链接含 `?token=`、二维码 img src 经 qrcode toDataURL 生成、复制按钮在
- *  - 开关切换确认流：点击开关先弹「重启 runtime 生效」确认（不直调 IPC），确认后调
- *    setRemoteAccessEnabled 并以返回值刷新连接信息
+ *  - 开关直切流：点击开关直调 setRemoteAccessEnabled（无确认弹窗），以返回值刷新连接信息；
+ *    失败不回弹为点击前值——重拉 getRemoteAccessInfo 对齐 main 侧事实（回拉也失败则显式
+ *    标「面板状态未知」）
  *  - 轮换流：点轮换按钮 → rotateRemoteAccessToken 被调 + 链接 token 刷新 + info toast
  *  - 复制按钮：clipboard.writeText 收到完整链接
  *  - 多地址：urls > 1 时渲染地址选择器且默认选中首个候选
@@ -256,20 +257,45 @@ describe('RemoteConnectionPage 开关直切流（M2：免重启免确认）', ()
     expect(document.body.textContent).not.toContain('重启 runtime 生效')
   })
 
-  it('开关失败（IPC reject，main 已回写关态）：错误 toast 显形，开关保持关态', async () => {
+  it('开关失败后回拉 main 事实（NF-01）：main 已按 /health 写成开态 → 开关显示开，不回弹为点击前值', async () => {
     ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo())
     ipcMocks.setRemoteAccessEnabled.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
     wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
+    // 失败前 main 已按 /health 事实改写文件（写成开）——回拉读到的是开态
+    ipcMocks.getRemoteAccessInfo.mockResolvedValue({ ...ENABLED_INFO })
     await wrapper.find('[data-testid="remote-access-switch"]').trigger('click')
     await flushPromises()
 
-    // info 未更新 → 开关回弹关态；错误经 toast 显形（useToast 真实单例）
-    expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('unchecked')
-    expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(false)
+    // ① 失败后重拉一次（初始拉取 + 失败回拉）
+    expect(ipcMocks.getRemoteAccessInfo).toHaveBeenCalledTimes(2)
+    // ② 面板跟事实走：开态渲染，入口区在场（不是「以为关了实际仍开」）
+    expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('checked')
+    expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(true)
+    // ③ 原始错误仍显形（回拉不以任何方式吞掉失败原因）
     const { toasts } = useToast()
     expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('换绑回执超时'))).toBe(true)
+  })
+
+  it('回拉也失败（NF-01）：显式提示面板状态未知，且原始错误 toast 不被吞', async () => {
+    ipcMocks.getRemoteAccessInfo.mockResolvedValue(makeInfo())
+    ipcMocks.setRemoteAccessEnabled.mockRejectedValue(new Error('换绑回执超时：本机 runtime 未回应 ack'))
+    wrapper = mount(RemoteConnectionPage)
+    await flushPromises()
+
+    ipcMocks.getRemoteAccessInfo.mockRejectedValue(new Error('ipc channel broken'))
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await wrapper.find('[data-testid="remote-access-switch"]').trigger('click')
+    await flushPromises()
+
+    expect(ipcMocks.getRemoteAccessInfo).toHaveBeenCalledTimes(2)
+    // 回拉失败不猜状态（开关停在点击前值），但面板必须显式承认未知而不是静默回弹
+    expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('unchecked')
+    const { toasts } = useToast()
+    expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('换绑回执超时'))).toBe(true)
+    expect(toasts.value.some((toast) => toast.type === 'error' && toast.message.includes('面板状态未知'))).toBe(true)
+    errorSpy.mockRestore()
   })
 })
 

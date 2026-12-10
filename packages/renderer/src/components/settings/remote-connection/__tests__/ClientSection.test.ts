@@ -3,8 +3,10 @@
  *
  * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
  * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts / 派发后粘贴框
- * 清空）、手动输入入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值）、移除确认
- * 透传 rlHostsRemove。
+ * 清空）、手动输入入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值，非空须
+ * 满足 REMOTE_TOKEN_HEX64 否则行内报错不送 IPC）、移除确认透传 rlHostsRemove。
+ * 局域网扫描（B 期）：渐进推送逐台追加 / done 终态快照对账 / 结果行三态（本机 · 需升级 ·
+ * 可连）/ 系统列（platform+osVersion 在场时渲染，老版本主机缺字段跳过该列）/ 结果行连接预填。
  * GroupCard/ConfirmDialog 的 portal/teleport 断言统一走 body 查询。
  *
  * 运行：cd packages/renderer && npx vitest run src/components/settings/remote-connection/__tests__/ClientSection.test.ts
@@ -161,7 +163,7 @@ describe('主机清单卡', () => {
     expect(rl.dialogPreset.value?.record?.id).toBe('host-1')
   })
 
-  it('编辑：行内展开表单；非法端口报错；合法保存透传 rlHostsSave（token 留空 = 保留原值）', async () => {
+  it('编辑：非法端口报错；合法保存透传 rlHostsSave（token 留空 = 保留原值）', async () => {
     await mountPage()
     await byTestId('remote-link-edit-host-1')!.trigger('click')
     expect(byTestId('remote-link-edit-form-host-1')).not.toBeNull()
@@ -194,6 +196,22 @@ describe('主机清单卡', () => {
     await byTestId('remote-link-edit-save')!.trigger('click')
     expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.page.editErrorFormat)
     expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+  })
+
+  it('编辑：非法 token（非 64 位 hex）行内报 tokenError，不发 IPC；合法 64 位 hex 才放行', async () => {
+    await mountPage()
+    await byTestId('remote-link-edit-host-1')!.trigger('click')
+    await inputOf('remote-link-edit-token').setValue('not-a-hex64-token')
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    // 校验在 renderer 侧拦下（main 的原始错误不经 invoke rejection 暴露）
+    expect(byTestId('remote-link-edit-error')?.text()).toBe(zhCN.settings.remoteLink.dialog.tokenError)
+    expect(ipc.rlHostsSave).not.toHaveBeenCalled()
+    await inputOf('remote-link-edit-token').setValue(VALID_TOKEN)
+    await byTestId('remote-link-edit-save')!.trigger('click')
+    await flushPromises()
+    expect(ipc.rlHostsSave).toHaveBeenCalledWith({
+      id: 'host-1', name: 'mac-mini', host: '192.168.1.20', port: 8718, token: VALID_TOKEN,
+    })
   })
 })
 
@@ -321,6 +339,29 @@ describe('局域网扫描（desktop-remote-connect M2 B 期）', () => {
     // 可连行：连接钮 enabled
     const peerBtn = byTestId(`remote-link-scan-connect-${PEER_DISC.host}:${PEER_DISC.port}`)
     expect(peerBtn?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('结果行系统列（B-④）：自报 platform/osVersion 时渲染，缺字段的老版本主机跳过该列', async () => {
+    await mountPage()
+    await byTestId('remote-link-scan-link')!.trigger('click')
+    await flushPromises()
+    const withOs: DiscoveredHost = { ...PEER_DISC, host: '192.168.1.30', platform: 'darwin', osVersion: '23.4.0' }
+    const legacy: DiscoveredHost = { ...PEER_DISC, host: '192.168.1.31', hostname: 'legacy-box' }
+    discoverListener?.(withOs)
+    discoverListener?.(legacy)
+    await flushPromises()
+    resolveScan?.({ ok: true, hosts: [withOs, legacy], durationMs: 10 })
+    await flushPromises()
+
+    const rows = scanRows()
+    expect(rows).toHaveLength(2)
+    const osCells = [...document.body.querySelectorAll('[data-testid="remote-link-scan-os"]')]
+    expect(osCells).toHaveLength(1)
+    expect(osCells[0]!.textContent).toContain('darwin 23.4.0')
+    // 缺字段行：系统列整段不出现（不留空分隔），地址与 taiji 版本照常
+    expect(rows[1]!.text()).toContain('192.168.1.31:3212')
+    expect(rows[1]!.text()).toContain('taiji 0.13.12')
+    expect(rows[1]!.find('[data-testid="remote-link-scan-os"]').exists()).toBe(false)
   })
 
   it('done 态：发现 N 台 + 重新扫描入口；已保存分组标签仅扫描结果在场时显示', async () => {

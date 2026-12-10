@@ -126,7 +126,7 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
         // 快照权威对账：整表替换推送累积集（推送丢失/乱序在此收敛）
         discovery.value = { phase: 'done', hosts: result.hosts, durationMs: result.durationMs }
       } else {
-        // in-flight 拒绝（main 侧有第二扫描在途）：本端回到 done 空态不误显进行中
+        // in-flight 拒绝（main 侧有第二扫描在途）：本端回到 idle 空态不误显进行中
         discovery.value = { phase: 'idle', hosts: [], durationMs: null }
       }
       return result

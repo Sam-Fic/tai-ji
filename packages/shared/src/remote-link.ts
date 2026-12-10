@@ -270,6 +270,16 @@ export interface DiscoveredHost {
   protocolVersion: number
   /** 本机命中标记（true = 就是这台机器，UI 标「本机」且不可连） */
   isSelf: boolean
+  /**
+   * 远端自报操作系统平台（/health 的 os.platform() 值，展示用）。可选：老版本主机
+   * 的 /health 没有该字段，缺失不是判定失败——渲染侧按「无系统列」降级。
+   */
+  platform?: string
+  /**
+   * 远端自报系统版本（/health 的 os.release() 值，展示用）。可选语义同 platform：
+   * 老版本主机缺字段即跳过该列，不拒判、不补造。
+   */
+  osVersion?: string
 }
 
 /**

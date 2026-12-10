@@ -108,7 +108,10 @@
                 data-testid="remote-link-scan-upgrade-tag"
               >{{ t('settings.remoteLink.page.upgradeTag') }}</span>
             </div>
-            <div class="mt-[2px] font-mono text-[length:var(--text-xs)] text-neutral-mid">{{ d.host }}:{{ d.port }} · taiji {{ d.appVersion }}</div>
+            <div class="mt-[2px] font-mono text-[length:var(--text-xs)] text-neutral-mid"><span>{{ d.host }}:{{ d.port }}</span><span
+                v-if="osLabel(d) !== ''"
+                data-testid="remote-link-scan-os"
+              > · {{ osLabel(d) }}</span><span> · taiji {{ d.appVersion }}</span></div>
           </div>
           <span v-if="d.isSelf" class="flex-none pr-[4px] text-[length:var(--text-xs)] text-neutral-mid">{{ t('settings.remoteLink.page.selfHint') }}</span>
           <Button
@@ -284,7 +287,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Loader2, Pen, Trash2 } from '@lucide/vue'
-import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, discoveredHostConnectable, discoveredHostNeedsUpgrade, parseConnectionString } from '@taiji/shared'
+import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, REMOTE_TOKEN_HEX64, discoveredHostConnectable, discoveredHostNeedsUpgrade, parseConnectionString } from '@taiji/shared'
 import type { DiscoveredHost, RemoteHostView } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 import { GroupCard } from '@taiji/ui/features/settings'
@@ -364,6 +367,14 @@ function isConnectDisabled(d: DiscoveredHost): boolean {
   return !discoveredHostConnectable(d)
 }
 
+/**
+ * 结果行的系统列文案（platform + osVersion，原型「名字 · 地址 · 系统 · 版本」的顺序）。
+ * 老版本主机的 /health 不自报这两个字段 → 空串 = 该列整体不渲染（列跳过，不留空分隔）。
+ */
+function osLabel(d: DiscoveredHost): string {
+  return [d.platform, d.osVersion].filter((v): v is string => typeof v === 'string' && v !== '').join(' ')
+}
+
 /** 扫描耗时展示（秒，一位小数）；null = 未知（进行中/异常回退态） */
 const MS_PER_SECOND = 1000
 const scanSeconds = computed(() => (discovery.value.durationMs === null ? '—' : (discovery.value.durationMs / MS_PER_SECOND).toFixed(1)))
@@ -425,10 +436,17 @@ async function onSaveEdit(): Promise<void> {
     editError.value = t('settings.remoteLink.page.editErrorFormat')
     return
   }
+  // token 留空 = 保留原值；非空必须满足 REMOTE_TOKEN_HEX64（与 server 侧生成判据、
+  // 连接串解析判据同源）——非法值在这里拦下，不送 IPC 等 main 回原始错误。
+  const token = editToken.value.trim()
+  if (token !== '' && !REMOTE_TOKEN_HEX64.test(token)) {
+    editError.value = t('settings.remoteLink.dialog.tokenError')
+    return
+  }
   savingEdit.value = true
   try {
     // token 留空 = 保留原值（RemoteHostView 不回传 token，明文不出 main）
-    await saveHost({ id: editingId.value, name, host, port, token: editToken.value.trim() || undefined })
+    await saveHost({ id: editingId.value, name, host, port, token: token !== '' ? token : undefined })
     editingId.value = null
     toastInfo(t('settings.remoteLink.page.saved'))
     await refreshHosts()

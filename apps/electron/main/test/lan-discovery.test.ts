@@ -120,6 +120,30 @@ describe('judgeTaijiHealth（响应判定，不可信输入）', () => {
     expect(judgeTaijiHealth(body, true)).toEqual({ hostname: '', appVersion: '', protocolVersion: -1, isSelf: true })
   })
 
+  it('系统列（B-④）：自报 platform/osVersion 时逐字透传', () => {
+    const body = JSON.stringify({ app: 'taiji', hostname: 'mac-mini', appVersion: '0.14.0', protocolVersion: 1, platform: 'darwin', osVersion: '23.4.0' })
+    expect(judgeTaijiHealth(body, false)).toEqual({
+      hostname: 'mac-mini', appVersion: '0.14.0', protocolVersion: 1, isSelf: false, platform: 'darwin', osVersion: '23.4.0',
+    })
+  })
+
+  it('系统列（B-④）：缺 platform/osVersion 的老版本主机不拒判，字段缺省（渲染侧跳过该列）', () => {
+    const body = JSON.stringify({ app: 'taiji', hostname: 'old-box', appVersion: '0.11.16', protocolVersion: 0 })
+    const judged = judgeTaijiHealth(body, false)
+    expect(judged).not.toBeNull()
+    expect(judged!.hostname).toBe('old-box')
+    expect(judged!.platform).toBeUndefined()
+    expect(judged!.osVersion).toBeUndefined()
+  })
+
+  it('系统列（B-④）：platform/osVersion 非 string 按缺失处理，不补造也不拒判', () => {
+    const body = JSON.stringify({ app: 'taiji', protocolVersion: 1, platform: 42, osVersion: null })
+    const judged = judgeTaijiHealth(body, false)
+    expect(judged).not.toBeNull()
+    expect(judged!.platform).toBeUndefined()
+    expect(judged!.osVersion).toBeUndefined()
+  })
+
   it('载荷预算（C6-3）：超长 hostname 判定后截断 128 字符，不进结果行全串', () => {
     const huge = 'h'.repeat(16 * 1024 * 1024)
     const body = JSON.stringify({ app: 'taiji', hostname: huge, appVersion: '0.13.12', protocolVersion: 1 })

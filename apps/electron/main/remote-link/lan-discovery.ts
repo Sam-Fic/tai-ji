@@ -187,10 +187,13 @@ function popcount(mask: number): number {
  * protocolVersion 非有限数归 -1——与 REMOTE_PROTOCOL_VERSION 恒不等，按「需升级」
  * 安全侧处理（无法确认兼容就不提供连接，不产假兼容）。
  *
+ * platform/osVersion（B-④「系统」列）：老版本主机的 /health 没有这两个字段，缺失
+ * 不构成拒判——按 undefined 透传，渲染侧跳过该列；非 string 同样按缺失处理（不补造）。
+ *
  * @param bodyText 响应体原文（任意长度任意内容，局域网不可信）
  * @param isSelfAddress 命中地址是否本机地址（lanSelfAddresses 成员判定，注入避免本模块持状态）
  */
-export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick<DiscoveredHost, 'hostname' | 'appVersion' | 'protocolVersion' | 'isSelf'> | null {
+export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick<DiscoveredHost, 'hostname' | 'appVersion' | 'protocolVersion' | 'isSelf' | 'platform' | 'osVersion'> | null {
   let body: unknown
   try {
     body = JSON.parse(bodyText)
@@ -204,11 +207,17 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
   // 按码点截断（Array.from 展开迭代）——String.slice 按 UTF-16 码元劈代理对，emoji
   // 主机名截断会产生无效串。
   const truncateField = (value: string): string => (value.length > MAX_HEALTH_FIELD_LENGTH ? Array.from(value).slice(0, MAX_HEALTH_FIELD_LENGTH).join('') : value)
+  // platform/osVersion 缺失（老版本主机）不拒判：undefined 不进结果对象（不补造），
+  // 渲染侧按「无系统列」降级；非 string 与缺失同语义。
+  const platform = typeof record.platform === 'string' ? truncateField(record.platform) : undefined
+  const osVersion = typeof record.osVersion === 'string' ? truncateField(record.osVersion) : undefined
   return {
     hostname: typeof record.hostname === 'string' ? truncateField(record.hostname) : '',
     appVersion: typeof record.appVersion === 'string' ? truncateField(record.appVersion) : '',
     protocolVersion: typeof record.protocolVersion === 'number' && Number.isFinite(record.protocolVersion) ? record.protocolVersion : -1,
     isSelf: isSelfAddress,
+    ...(platform !== undefined ? { platform } : {}),
+    ...(osVersion !== undefined ? { osVersion } : {}),
   }
 }
 

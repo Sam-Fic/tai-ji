@@ -528,6 +528,9 @@ export class ConnectionManager {
    * 主机与版本协商的数据源。字段与 buildHostInfo 同源（组合根注入，无秘密：token /
    * runtimeId 不进 /health——该端点不要求鉴权，任何内网主机可读）。
    *
+   * platform/osVersion（B-④「系统」列）：与 buildHostInfo 同源透传 hostEnvironment；
+   * 裸跑未注入 hostEnvironment 时缺省（undefined），本地扫描侧按「无系统列」降级。
+   *
    * 开态判定锚定确定性事实（ADR-0122）：httpServer 当前绑定地址 === LAN_LISTEN_HOST
    *（spawn 开态与 runtime.remoteAccess 换绑两条路径都落在同一事实源），不另设布尔镜像。
    * close→listen 换绑窗口内 address() 为 null，按关态响应（此刻新连接本就不被接受）。
@@ -541,6 +544,8 @@ export class ConnectionManager {
       hostname: this.hostEnvironment?.hostname,
       appVersion: this.appVersion,
       protocolVersion: REMOTE_PROTOCOL_VERSION,
+      platform: this.hostEnvironment?.platform,
+      osVersion: this.hostEnvironment?.osVersion,
     }
   }
 

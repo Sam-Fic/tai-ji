@@ -3,6 +3,8 @@
  *
  * 覆盖：订阅装配（初拉 + 推送写入）、isConnected 派生（connected / reconnecting /
  * 其他相位）、对话框开合与预填派发、connect / hosts CRUD 对 lib/ipc 的透传。
+ * 局域网扫描（B 期）：渐进推送逐台追加 / 终态快照整表对账（推送丢失与乱序的收敛点）/
+ * done 后迟到推送忽略 / 进行中重复触发本地拒绝 / 通道异常回 idle 不留假进行中。
  * lib/ipc 整体 mock（renderer 唯一 IPC 适配点，单测不进真 preload 链路）。
  *
  * 运行：cd packages/renderer && npx vitest run src/composables/__tests__/use-remote-link.test.ts
