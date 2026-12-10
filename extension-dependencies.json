@@ -6,6 +6,11 @@
       "directory": "extensions/universal/subagent-workflow",
       "dependsOn": [
         {
+          "package": "@taiji/shared",
+          "type": "package",
+          "reason": "代码层静态 import isPiSessionId（src/delivery-records-count.ts top-level import，[AB-01] 计数键同域校验：非 pi 会话 id 键返回 undefined 省略 pending）——pi 会话 id 判定唯一权威在 @taiji/shared/session-store-paths（与 runtime pi-paths 同源对拍），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
           "package": "@zhushanwen/pi-extension-logger",
           "type": "package",
           "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts、execution/*、orchestration/* 等 15 个文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"

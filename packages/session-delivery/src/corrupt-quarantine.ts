@@ -241,6 +241,37 @@ function loadArchivedFragments(fs: DiskStoreFs, sideFile: string): Set<string> {
 }
 
 /**
+ * 单坏行的覆盖判定（[DG-3] 只读评估的消费谓词）：行内全部可解析完控行候选逐一核对——
+ * 候选已作为合法行在册（同 id 同型；此前隔离焊接已落盘）= 覆盖；任一候选不在册 =
+ * 未覆盖（焊接守卫对它同样不救：守卫拒收的正是「已在册」与「序倒置」，前者覆盖、
+ * 后者隔离通道也无能为力）。无任何可解析候选（完全残行）= 未覆盖（内容不可知，
+ * 可能吞有 record 行）。与 archive 路径的提取面同一扫描器（scanCorruptQuarantineLines /
+ * collectSalvageStarts），判定口径不漂移。
+ */
+function corruptLineCoveredOf(trimmed: string, validRows: readonly QuarantineValidRow[]): boolean {
+  const starts = collectSalvageStarts(trimmed)
+  let candidateSeen = false
+  for (let k = 0; k < starts.length; k++) {
+    const at = starts[k] as number
+    const end = k === 0 ? trimmed.length : (starts[k - 1] as number)
+    let candidate: unknown
+    try {
+      candidate = JSON.parse(trimmed.slice(at, end))
+    } catch {
+      continue
+    }
+    if (outboxLineShapeError(candidate) !== undefined) continue
+    const sid = quarantinedRowIdOf(candidate)
+    if (sid === undefined) continue
+    candidateSeen = true
+    const kind = quarantinedRowKindOf(candidate)
+    const inRegistry = validRows.some((v) => v.id === sid && (kind === 'record' ? true : v.kind === kind))
+    if (!inRegistry) return false
+  }
+  return candidateSeen
+}
+
+/**
  * 归档（移入侧文件，追加语义；同文本去重防重启重复归档）。提取成功的行为坏行前缀。
  * 返回焊接提取回主文件的行数。
  */
@@ -287,6 +318,43 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
   return corrupt.length
 }
 
+/** [DG-3] 只读损坏评估结果（countUnsettledOf / 扩展宿主计数读点消费）。 */
+export interface CorruptAssessInfo {
+  /** 损坏行总数（含已被提取覆盖的——隔离过的文件坏行主体不物理截断，恒在扫描面）。 */
+  readonly corruptLines: number
+  /** 未被提取覆盖的损坏行数（折叠视图可能永久漏计这些行内的承诺）。 */
+  readonly uncoveredLines: number
+}
+
+/**
+ * [DG-3] 损坏行只读评估（assess 与 archive 分离；计数读点专用）：不补终止符、不写
+ * 侧文件、不焊接回主文件（零写副作用——close/归档回执路径不做隔离写），只回答
+ * 「损坏行是否已被提取覆盖」：覆盖 = 行内全部完控行候选已作为合法行在册（此前隔离
+ * 焊接落盘，折叠视图完整）；未覆盖 = 存在既不在册、隔离通道也救不回的候选（折叠视图
+ * 可能永久漏计该承诺——计数不可知）。文件无损坏行返回 undefined。读失败原样上抛
+ * （调用方按读失败同族口径归 undefined）。
+ */
+export function assessCorruptLines(
+  fs: Pick<DiskStoreFs, 'existsSync' | 'readFileSync'>,
+  file: string,
+): CorruptAssessInfo | undefined {
+  if (!fs.existsSync(file)) return undefined
+  const raw = fs.readFileSync(file, 'utf8')
+  const lines = raw.split('\n')
+  const validRows = collectQuarantineValidRows(lines)
+  let corruptLines = 0
+  let uncoveredLines = 0
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (trimmed === '') continue
+    if (scanCorruptQuarantineLine(trimmed, i, validRows) === undefined) continue
+    corruptLines += 1
+    if (!corruptLineCoveredOf(trimmed, validRows)) uncoveredLines += 1
+  }
+  if (corruptLines === 0) return undefined
+  return { corruptLines, uncoveredLines }
+}
+
 /**
  * 读侧消费方包装（装配点 = runtime registry buildRuntime；store 方法消费前完成一次
  * 隔离）。无元数据的 store（内存替身）原样返回（零行为变化）；隔离执行失败（读失败
@@ -295,7 +363,11 @@ export function quarantineCorruptLines(fs: DiskStoreFs, file: string, log: Quara
 export function withCorruptLineQuarantine(
   store: DeliveryStore | undefined,
   log: QuarantineLog,
-): (DeliveryStore & { corruptQuarantineInfo(): CorruptQuarantineInfo }) | undefined {
+): (DeliveryStore & {
+  corruptQuarantineInfo(): CorruptQuarantineInfo
+  /** [DG-3] 隔离装配元数据透传（原 store 携带时）：计数读点只读评估入口。 */
+  recordFileInfo?: { file: string; fs: DiskStoreFs }
+}) | undefined {
   if (store === undefined) return undefined // 无持久层装配（v2 形态）原样透传
   const target = corruptQuarantineTargetOf(store)
   let done = false
@@ -356,6 +428,10 @@ export function withCorruptLineQuarantine(
     corruptQuarantineInfo(): CorruptQuarantineInfo {
       return { quarantined }
     },
+    // [DG-3] recordFileInfo 透传：被包装 store 的隔离装配元数据（file/fs）对外可寻址——
+    // 计数读点（countUnsettledOf / 扩展宿主 readUnsettled）经 corruptQuarantineTargetOf
+    // 取 (file, fs) 跑只读评估，不再因包装丢元数据而把「损坏行漏计」判成确定数字。
+    ...(target !== undefined ? { recordFileInfo: (store as Partial<{ recordFileInfo: { file: string; fs: DiskStoreFs } }>).recordFileInfo } : {}),
   }
   return wrapped
 }

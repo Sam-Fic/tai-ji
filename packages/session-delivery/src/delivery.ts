@@ -128,6 +128,7 @@ import type {
   DeliveryPort,
   DeliveryReceiptAnchor,
   DeliveryStore,
+  DeliveryStoreRecord,
   DeliveryTerminalRecord,
   SendReceipt,
 } from './types.js'
@@ -323,6 +324,20 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
    */
   edit(id: string, payload: DeliveryPayload): boolean
   /**
+   * [DG-2] 编辑耐久原语（payload 唯一写方收口）：耐久覆盖（store.persist 同 id 新
+   * record 行）与内存替换（edit 原语语义）**同一调用**——替换前置门在落盘前裁决，
+   * persist 失败整体拒绝（内存不动）。适配层不再直写 store.persist 换 payload，
+   * 「磁盘 = 新文 / 内核 = 旧文」的分歧窗口结构上不可达（live 与 reload 恒等）。
+   *
+   * 结果三态（判别联合，见 DeliveryOverwriteOutcome）：
+   * - 'replaced'：落盘 + 内存替换均完成；
+   * - 'blocked'：替换前置门未过（条目缺席 / 已终态 / queued 已交接出站批）——磁盘与
+   *   内存双双不动（旧文一致 standing；调用方按忙拒/终态如实应答，禁止回执 edited）；
+   * - 'persist-failed'：门已过、store.persist 抛错——内存未动、磁盘未变（调用方回执
+   *   persist-failed）。
+   */
+  overwriteDurableRecord(id: string, payload: DeliveryPayload): DeliveryOverwriteOutcome
+  /**
    * 全量取回文本（forceQuit，D9③）：条目清空 + 全部记 cancelled tombstone（ack 写盘
    * 失败的条目除外——文本照常返回，条目转 failed 留守，见 drain 实现的磁盘权威序注释）。
    */
@@ -338,6 +353,11 @@ export type DeliveryCancelResult =
 
 /** drain() 返回：全部未终态条目的文本取回（Segment[] 快照切分归上层，ADR-0043）。 */
 export type DrainResult = ReadonlyArray<{ id: string; payload: DeliveryPayload }>
+
+/**
+ * [DG-2] overwriteDurableRecord 结果三态（判别联合词表）。
+ */
+export type DeliveryOverwriteOutcome = 'replaced' | 'blocked' | 'persist-failed'
 
 /** 默认配置（D4 策略默认值）。 */
 /** [C05-2] 播种容错的空集返回（模块级常量——恢复源不可读时终局索引播种为空）。 */
@@ -1495,6 +1515,76 @@ export function createDelivery(
   }
 
   /**
+   * [DG-2] 编辑耐久原语实现（接口注释见 DeliveryHandleV2.overwriteDurableRecord）。
+   * 参照 reviveDurableRecord 形态：persist 失败 warn 留痕返回 false；差异 = 替换前置门
+   * 先于落盘裁决（edit() 同序同判），且成功时同一调用内完成内存替换——持久层与内核
+   * 条目不存在中间态。
+   */
+  function overwriteDurableRecord(id: string, payload: DeliveryPayload): DeliveryOverwriteOutcome {
+    if (disposed) return 'blocked'
+    const e = activeIndex.get(id)
+    // 替换前置门与 edit() 同序同判（先裁决后落盘）：门不过 → 内存不动、磁盘不写——
+    // 「落盘成功 + 替换拒绝」的分歧在结构上不可达。
+    if (!e) return 'blocked'
+    if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return 'blocked'
+    if (e.state === 'queued' && inflightBatch.includes(e) && handoffStartedIds.has(e.id)) return 'blocked'
+    // 终局在盘拒绝覆盖（防已送达/已撤销承诺被改写后重放复活——与适配层 queuedRecordOf
+    // 同谓词；批A DG-2 收编后该守卫随写点单源进内核）。
+    if (safeHasTerminal(id)) return 'blocked'
+    try {
+      overwritePersistOf(e, payload)
+    } catch (err) {
+      warn(`store.persist failed on overwrite (edit); kernel entry NOT replaced (id=${id})`, err)
+      return 'persist-failed'
+    }
+    // 内存替换（edit() 写形同源）：msg 与条目 payload 单一真值同步替换。
+    e.payload = payload
+    e.msg.payload = payload
+    e.updatedAt = now()
+    notifyChange()
+    return 'replaced'
+  }
+
+  /**
+   * [DG-2] 覆盖写的磁盘形态（内核 = payload 唯一写方）：磁盘记录在盘 → 同 id 新 record
+   * 行后者覆盖 + meta.rev 递增 + recordedAt 刷新（rev = 承诺代数，editQueued 回执读回源，
+   * 与折叠层写形一致）；记录已折叠 / 缺席（discard 撤销形态 [DR2-2] 等）→ 按条目当前档
+   * 重建记录行复活承诺（persistRecord，reviveDurableRecord 同形）。终局在盘的拒绝已在
+   * overwriteDurableRecord 前置（safeHasTerminal）。读失败 / persist 失败上抛（调用方
+   * 包装为 persist-failed）。
+   */
+  function overwritePersistOf(e: KernelEntry, payload: DeliveryPayload): void {
+    if (!store) return
+    const existing = safeExistingRecordOf(e.id)
+    if (existing === undefined) {
+      persistRecord(e, payload)
+      return
+    }
+    const prevRev = typeof existing.meta?.rev === 'number' ? existing.meta.rev : 0
+    store.persist({
+      ...existing,
+      payload,
+      recordedAt: now(),
+      meta: { ...existing.meta, rev: prevRev + 1 },
+    })
+  }
+
+  /**
+   * [DG-2] 磁盘记录读回（覆盖写形态判定源）：同 id 记录在册 → 返回（读改写基底）；
+   * 记录缺席 / 读失败（保守按缺席——按条目档重建记录行，与 reviveDurableRecord 同形态，
+   * 不静默丢耐久保护）。终局在盘拒绝已由 overwriteDurableRecord 前置。
+   */
+  function safeExistingRecordOf(id: string): DeliveryStoreRecord | undefined {
+    if (!store) return undefined
+    try {
+      return store.loadAll().records.find((r) => r.id === id)
+    } catch (err) {
+      warn(`store.loadAll failed on overwrite (edit); record rebuilt from entry (id=${id})`, err)
+      return undefined
+    }
+  }
+
+  /**
    * 断连事件驱动的显式失败终局（failInFlight，ADR-0122）：delivering 条目批量转
    * failed（留守活跃集等用户处置：resync 重试 / cancel 移除），逐条 onSettled
    * ('rejected')。queued 条目不触碰；终态/未知条目跳过（幂等）。在途出站批次引用
@@ -1622,5 +1712,5 @@ export function createDelivery(
     dedupSet?.clear()
   }
 
-  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, markHandoffStarted, hasHandoffStarted, isInflightBatchMember, reviveDurableRecord, requeue, cancel, edit, failInFlight, drain, dispose }
+  return { send, sendChecked, flush, depth, entriesFull, projection, onChange, confirmDelivered, confirmDeliveredByProof, confirmAccepted, markHandoffStarted, hasHandoffStarted, isInflightBatchMember, reviveDurableRecord, overwriteDurableRecord, requeue, cancel, edit, failInFlight, drain, dispose }
 }

@@ -398,19 +398,49 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
   it("D1a：force:true → cancel 语义打断 + 归档 + 回执 pending 由宿主计数端口填充", async () => {
     const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
     const { deps } = makeLifecycleDeps();
+    // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生）：pi 会话文件名
+    // `<时间戳>_<sessionId>.jsonl` 形态；端口按键分型同时锁「无 sessionFile 不回落」。
+    const record = makeIntentRecord("sa-force-close", {
+      status: "running",
+      sessionFile: "/tmp/fake-sessions/2026-12-10T00-00-00-000Z_sess-force-1.jsonl",
+    });
+    const consultedKeys: string[] = [];
     const lifecycle = new RecordLifecycle({
       ...deps,
       hasActiveContinuationRound: () => true,
-      countUnsettledDeliveries: () => 1,
+      countUnsettledDeliveries: (sessionId) => {
+        consultedKeys.push(sessionId);
+        return sessionId === "sess-force-1" ? 1 : 0;
+      },
     });
-    const record = makeIntentRecord("sa-force-close", { status: "running" });
 
     const outcome = await lifecycle.closeSubagent(record, true);
 
     expect(outcome).toEqual({ closed: true, pending: 1 });
+    expect(consultedKeys).toEqual(["sess-force-1"]); // 键 = sessionId 派生，非 record.id
     // cancel 语义的领域信号（mock store 只翻 status；stopReason 写点由真实原语用例覆盖）
     expect(record.status).toBe("idle");
     expect(record.lastAbandonedRound).toEqual({ epoch: record.epoch ?? 0, round: record.round ?? 0 });
+  });
+
+  it("D1a 附（AB-01）：无 sessionFile 的 record 省略 pending（不回落 record.id 查询）", async () => {
+    const { RecordLifecycle } = await import("../service/record-lifecycle.ts");
+    const { deps } = makeLifecycleDeps();
+    const record = makeIntentRecord("sa-force-close-nokey", { status: "running" });
+    const consultedKeys: string[] = [];
+    const lifecycle = new RecordLifecycle({
+      ...deps,
+      hasActiveContinuationRound: () => true,
+      countUnsettledDeliveries: (sessionId) => {
+        consultedKeys.push(sessionId);
+        return 1;
+      },
+    });
+
+    const outcome = await lifecycle.closeSubagent(record, true);
+
+    expect(outcome).toEqual({ closed: true }); // pending 省略（未知不虚构 0）
+    expect(consultedKeys).toEqual([]); // 零查询：不回落 record.id（AB-01 键空间错位防回退）
   });
 });
 

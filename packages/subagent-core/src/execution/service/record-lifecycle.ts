@@ -51,6 +51,8 @@ import { bestEffort } from "../assembly/best-effort.ts";
 import { settleWorkflowRecord } from "../persistence/execution-record.ts";
 import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
 import { doFinalizeRecord } from "../persistence/finalize-record.ts";
+// [AB-01] 计数键派生单源（pi 会话文件名 → sessionId；与角色 sidecar 写点同源）。
+import { sessionIdOfPiSessionFile } from "../persistence/agent-binding-sidecar.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { NotifyHost, PiLike } from "../notify/notify-host.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
@@ -102,7 +104,14 @@ export interface RecordLifecycleDeps {
    * [v13.1 D1a] 目标未结清投递承诺计数（close 回执 `pending:N` 的数据源）。
    * 返回 undefined = 本宿主未接承诺集（未知，不虚构 0——未知与确认为 0 语义不同）。
    */
-  readonly countUnsettledDeliveries?: (recordId: string) => number | undefined;
+  /**
+   * [v13.1 D1a][AB-01] 目标未结清投递承诺计数（close 回执 `pending:N` 数据源）。参数 =
+   * **目标会话 id**——投递记录文件的键空间 = 目标 sessionId（runtime
+   * createDiskDeliveryStoreForSession 同键空间；docs/domain-model.md 收件箱聚合身份 =
+   * 目标 sessionId）；record.id（sa-/bg-/run- 族）不是合法键，承诺不挂在 record 名下。
+   * 缺席 = close 回执省略 pending（未知不虚构 0）。
+   */
+  readonly countUnsettledDeliveries?: (sessionId: string) => number | undefined;
 }
 
 /**
@@ -267,7 +276,12 @@ export class RecordLifecycle {
       return { closed: false, running: true, hint: CLOSE_BUSY_HINT };
     }
     await this.archiveIdleRecord(record);
-    const pending = this.deps.countUnsettledDeliveries?.(record.id);
+    // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生，sessionIdOfPiSessionFile
+    // 单源）：投递记录文件按目标 sessionId 命名，record.id 键永远读不到真实文件（把
+    // 「未知」谎报成 0）。无 sessionFile（zcode record / pi spawn 窗未回填）= pending
+    // 不可知 → 省略（不回落 record.id——回落即重犯键空间错位）。
+    const sessionId = record.sessionFile !== undefined ? sessionIdOfPiSessionFile(record.sessionFile) : undefined;
+    const pending = sessionId === undefined ? undefined : this.deps.countUnsettledDeliveries?.(sessionId);
     return pending === undefined ? { closed: true } : { closed: true, pending };
   }
 

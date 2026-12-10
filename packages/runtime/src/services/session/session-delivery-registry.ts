@@ -41,7 +41,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordsFileName, DiskStoreReadError, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
+import { countUnsettledRecords, createDelivery, createDiskDeliveryStore, corruptQuarantineInfoOf, corruptQuarantineTargetOf, DELIVERY_RECORDS_DIRNAME, DeliveryAckPersistError, DeliveryReclaimError, deliveryRecordsFileName, DiskStoreReadError, assessCorruptLines, withCorruptLineQuarantine } from '@zhushanwen/session-delivery'
 import { isRegularFileSync, specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
 import type { DiskStoreLoadAllResult, SendReceipt } from '@zhushanwen/session-delivery'
 import type {
@@ -54,6 +54,7 @@ import type {
   DeliveryIntent,
   DeliveryLane,
   DeliveryMessage,
+  DeliveryOverwriteOutcome,
   DeliveryMeta,
   DeliveryPayload,
   DeliveryReceiptAnchor,
@@ -1987,6 +1988,7 @@ export function createSessionDeliveryRegistry(
    * custom_message 判重扫描（card-09-2 §6 / §4）：JSONL 中以 type:'custom_message' 落盘的
    * 跨会话条目，凭据是 details.deliveryId（不是 content 里的裸标记）。命中即已送达 ——
    * 投递记录重放只落终态记账、不重投；读取失败保守判未送达（必达优先，同 text 口径）。
+   * [BL-F1] 重放裁决通路用三态版（transcriptCustomDetailsVerdict）：读失败 ≠ miss。
    */
   async function transcriptHasCustomDetailsId(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
     const client = rt.client
@@ -2006,6 +2008,45 @@ export function createSessionDeliveryRegistry(
     } catch (e) {
       warn('custom transcript read failed (treated as not delivered), sid=', sessionId, e)
       return false
+    }
+  }
+
+  /**
+   * [BL-F1] transcript 全文包含判定三态版（重放裁决专用）：'delivered' = 已送达；
+   * 'miss' = 可读且未命中；'read-failed' = transcript 不可读（无附着 client / entries
+   * 形状异常 / 读取抛错）——不可读时「未命中」不可知，调用方不得当 miss 补投
+   *（读失败窗内同文双投正是 T6 锁箱要防的形态）。其余调用点（resync/rebuild/撤销
+   * 检查）维持布尔保守口径不变。
+   */
+  async function transcriptTextVerdict(sessionId: string, rt: SessionRuntime, text: string): Promise<TranscriptVerdict> {
+    const texts = await readTranscriptUserTexts(sessionId, rt)
+    if (texts === null) return 'read-failed'
+    return texts.some((t) => t.includes(text)) ? 'delivered' : 'miss'
+  }
+
+  /**
+   * [BL-F1] custom_message 判重三态版（重放裁决专用，transcriptTextVerdict 同族）：
+   * 读取抛错 / entries 形状异常 / 无附着 client = 'read-failed'（不可知，不当 miss）。
+   */
+  async function transcriptCustomDetailsVerdict(sessionId: string, rt: SessionRuntime, id: string): Promise<TranscriptVerdict> {
+    const client = rt.client
+    if (!client) return 'read-failed'
+    try {
+      const msg = (await client.getEntries()) as { data?: { entries?: unknown } }
+      const entries = msg.data?.entries
+      if (!Array.isArray(entries)) return 'read-failed'
+      const hit = entries.some((entry) => {
+        const e = entry as { type?: unknown; customType?: unknown; details?: unknown }
+        return (
+          e.type === 'custom_message' &&
+          e.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+          customDeliveryIdOf(e.details) === id
+        )
+      })
+      return hit ? 'delivered' : 'miss'
+    } catch (e) {
+      warn('custom transcript read failed (replay verdict unknown), sid=', sessionId, e)
+      return 'read-failed'
     }
   }
 
@@ -2172,12 +2213,18 @@ export function createSessionDeliveryRegistry(
         warn(`replay: ${pending.length} delivery record(s) pending verdict, sid=`, sessionId)
       }
       for (const record of pending) {
-        const archived = await replayOneRecord(sessionId, rt, record)
-        if (archived === 'archived-blocked') {
+        const blocked = await replayOneRecord(sessionId, rt, record)
+        if (blocked === 'archived-blocked') {
           // [C01-1] 重放中段 close：后续记录不再照投——逐条受理前查归档态，归档即中止 +
           // 显式上报一次。
           warn(`replay: target archived mid-loop — remaining records blocked, sid=`, sessionId)
           reportArchivedUnsettled(sessionId, store, all)
+          break
+        }
+        if (blocked === 'transcript-blocked') {
+          // [BL-F1] 裁决读失败中段：后续记录不再照投（T6 锁箱已置位）——读失败 ≠ miss，
+          // 补投判据不可知即不补投；解锁 = 事实驱动（下一触发点重放读取成功即解锁）。
+          warn(`replay: transcript read failed mid-loop — remaining records blocked (locked), sid=`, sessionId)
           break
         }
       }
@@ -2277,17 +2324,22 @@ export function createSessionDeliveryRegistry(
     warn('replay: record requeued, sid=', sessionId, 'id=', id)
   }
 
+  /** [BL-F1] 重放裁决三态词表：hit / miss / 读失败（不可知）。 */
+  type TranscriptVerdict = 'delivered' | 'miss' | 'read-failed'
+
   /**
    * 单条磁盘记录的重放判定（replayDeliveries 循环体，注释见其头注 ①–③）。
    * 终局行不 skip（T9）：裁决权归会话记录——in-memory tombstone（本 handle 生命周期内
    * 终局）与磁盘 settled 行都只作 legacy 参照，命中与否由 transcript 判定。
    * 返回 'archived-blocked' = 受理前归档门拦截（调用方上报一次并中止后续记录，C01-1）。
+   * 返回 'transcript-blocked' = [BL-F1] 裁决读失败（调用方中止后续记录，不补投——与
+   * 循环前 T6 分支同一处置：锁箱 + 中止本轮，事实驱动解锁）。
    */
   async function replayOneRecord(
     sessionId: string,
     rt: SessionRuntime,
     record: DeliveryStoreRecord,
-  ): Promise<'archived-blocked' | undefined> {
+  ): Promise<'archived-blocked' | 'transcript-blocked' | undefined> {
     const id = record.id
     let text = payloadText(record.payload)
     const full = rt.handle.entriesFull()
@@ -2295,11 +2347,18 @@ export function createSessionDeliveryRegistry(
     if (skip.skipped) return
     const { inRegistryEntry } = skip
     // ② 会话记录裁决（id 精确匹配键，与既有重放同键三分；[C04-1] 带标记 text = 出站全文
-    // 归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）
-    const delivered = record.payload.kind === 'custom'
-      ? await transcriptHasCustomDetailsId(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
-      : await transcriptHasExactText(sessionId, rt, text)
-    if (delivered) {
+    // 归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）。
+    // [BL-F1] 裁决读三态：读失败 ≠ miss——锁箱 + 中止本轮循环（与循环前 T6 分支同一
+    // 处置），不补投（读失败窗内按 miss 补投 = 同文双投；解锁 = 事实驱动，任一后续
+    // 重放读取成功即解锁，T6 同款）。
+    const verdict = record.payload.kind === 'custom'
+      ? await transcriptCustomDetailsVerdict(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
+      : await transcriptTextVerdict(sessionId, rt, text)
+    if (verdict === 'read-failed') {
+      lockTarget(sessionId, 'session transcript read failed (IO/permission)')
+      return 'transcript-blocked'
+    }
+    if (verdict === 'delivered') {
       await settleReplayedDelivered(sessionId, rt, id, record, text, inRegistryEntry)
       return
     }
@@ -2943,6 +3002,20 @@ export function createSessionDeliveryRegistry(
       ?? deps.createDeliveryStore?.(sessionId)
     if (!store) return undefined
     try {
+      // [DG-3] 损坏行只读评估（assess 与 archive 分离，零写副作用）：存在未被提取覆盖
+      // 的损坏行 = 折叠视图可能永久漏计 record 行——计数未知，回执省略 pending（不谎报
+      // 0，与读失败同族 fail-visible）；已隔离文件（焊接行已在册）按覆盖放行。
+      const target = corruptQuarantineTargetOf(store)
+      if (target !== undefined) {
+        const assess = assessCorruptLines(target.fs, target.file)
+        if (assess !== undefined && assess.uncoveredLines > 0) {
+          warn(
+            `countUnsettled: ${assess.uncoveredLines}/${assess.corruptLines} corrupt delivery record line(s) not covered by salvage extraction — pending count unknown（恢复动作：排查磁盘故障后重启会话进程，由重放隔离装配焊接可提取行）, sid=`,
+            sessionId,
+          )
+          return undefined
+        }
+      }
       const all = store.loadAll()
       // 口径单源 = session-delivery countUnsettledRecords（[C07-4] records −（耐久终局 ∪ ok）；
       // 本地只保留 store 解析与读失败分型）
@@ -3120,47 +3193,28 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * 编辑耐久化（E 档硬约束 2 + [C01-3/C07-11] D8 顺序契约）：磁盘记录同 id 覆盖
-   * **先于内核条目替换**（先持久后受理）——耐久覆盖失败返回 false，调用方不替换内核
-   * 条目且回执显式失败（禁止「内核已换新文但回执成功」/「磁盘仍旧文重启回放旧文」）。
-   * 无持久 store（内存形态）返回 true（无可耐久化承诺，内核编辑照常）；非排队形态
-   * （已终局 / 已证实 / 记录缺席）返回 true 静默跳过（pending 之外的形态没有可耐久化的
-   * 承诺，内核编辑是本形态的唯一事实源）；写盘失败返回 false（warn 留痕）。
+   * 编辑耐久化 + 内核替换（E 档硬约束 2 + [C01-3/C07-11] D8 顺序契约 + [DG-2] 写主权
+   * 单一化）：payload 唯一写方 = 内核 overwriteDurableRecord（persist + 内存替换同一
+   * 调用）——persist 失败整体拒绝（内存不动）回执显式失败（禁止「内核已换新文但回执
+   * 成功」/「磁盘仍旧文重启回放旧文」）；替换前置门在落盘前裁决，门不过 = 磁盘内存
+   * 双双不动（旧文一致 standing）。「落盘成功 + 替换失败」的分歧窗口结构上不可达
+   * （适配层零 store.persist 直写，base 版本口径恢复）。
    */
-  function persistEditRecord(rt: SessionRuntime, id: string, content: string): boolean {
-    const store = rt.store
-    if (!store) return true
-    try {
-      const all = store.loadAll()
-      const record = queuedRecordOf(store, all, id)
-      if (!record) {
-        // [DR2-2] persist-failed parked 形态（撤销意图抑制在册、磁盘被 discard 折叠）：
-        // 改口受理 = 撤销语义改写——磁盘以同 id 复活行恢复承诺（D8 先持久后受理；写失败
-        // 回执 persist-failed，内核条目不替换）。非抑制形态的记录缺席照旧静默跳过
-        //（pending 之外无承诺可耐久化，内核编辑是本形态唯一事实源）。
-        return reviveSuppressedRecord(rt, id, editedLiveRecordPayload(rt, id, content))
-      }
-      const prevRev = typeof record.meta?.rev === 'number' ? record.meta.rev : 0
-      store.persist({
-        ...record,
-        payload: editedRecordPayload(record, id, content),
-        recordedAt: Date.now(),
-        meta: { ...record.meta, rev: prevRev + 1 },
-      })
-      return true
-    } catch (e) {
-      warn('edit: durable record overwrite failed (kernel entry NOT replaced, receipt fails), sid=', sessionIdOfRuntime(rt), id, e)
-      return false
-    }
+  function editEntryOverwriteOf(
+    rt: SessionRuntime,
+    id: string,
+    payload: DeliveryPayload,
+  ): DeliveryOverwriteOutcome {
+    return rt.handle.overwriteDurableRecord(id, payload)
   }
 
   /**
-   * [DR2-2] 撤销意图抑制条目的磁盘承诺复活（重试 / 改口受理 = 撤销语义改写）：被抑制
-   * 条目的磁盘形态 = record + discard（[DR-5] 写序下 discard 先于失败的 ack 落盘，折叠
-   * 层已把记录移除）——受理前经内核复活写点重写同 id record 行，保证「送达回执前退出
-   * → 重启重放补投」与 locateEntry 对该活承诺可定位。D8 先持久后受理：复活写失败返回
-   * false，抑制保留（意图未兑现），调用方不受理且回执 persist-failed；成功 = 清抑制
-   *（撤销语义已被投递意图覆盖）。
+   * [DR2-2] 撤销意图抑制条目的磁盘承诺复活（**resync 重试腿**——重试不换 payload，与
+   * edit 腿的 overwriteDurableRecord 分工）：被抑制条目的磁盘形态 = record + discard
+   * （[DR-5] 写序下 discard 先于失败的 ack 落盘，折叠层已把记录移除）——重试受理前经
+   * 内核复活写点重写同 id record 行，保证「送达回执前退出 → 重启重放补投」。复活写
+   * 失败返回 false，抑制保留（意图未兑现），该条不重排；成功 = 清抑制（撤销语义已被
+   * 重投意图覆盖）。
    */
   function reviveSuppressedRecord(rt: SessionRuntime, id: string, payload?: DeliveryPayload): boolean {
     if (!rt.revokeHoldSuppressed.has(id)) return true
@@ -3379,7 +3433,8 @@ export function createSessionDeliveryRegistry(
     if (!rt) return { edited: false, reason: 'no-runtime' }
     const outcome = await editEntry(sessionId, rt, deliveryId, { content })
     if (outcome.edited) {
-      // 耐久覆盖已由 edit 编排内 persistEditRecord 落盘（D8 先持久后受理，[C01-3]）；此处读回代数
+      // 耐久覆盖已随替换同一原语（overwriteDurableRecord，[DG-2]）落盘（D8 先持久后受理，
+      // [C01-3]）；此处读回代数
       const rev = queuedRecordRevOf(rt, deliveryId)
       return { edited: true, ...(rev !== undefined ? { rev } : {}) }
     }
@@ -3925,10 +3980,16 @@ export function createSessionDeliveryRegistry(
    * 编辑后的 payload 构造：出站标记形态与原条目保持一致——edit 不重判 isUnmarkedEntry
    *（条目身份锚随 id，改写文本不得翻转回执锚形态）：unmarked 在册条目（命令/技能，submit
    * 与重放两写点登记）替换后仍不尾附标记；普通条目按原身份重新附加（withDeliveryMarker
-   * 读写同形，收回-重投的 classifyClearedText/rebuild 判据继续命中）。
+   * 读写同形，收回-重投的 classifyClearedText/rebuild 判据继续命中）。[BL-04 同形] kind
+   * 跟随活条目（非 text 保形换 content——与磁盘记录写形（editedRecordPayload）单源，
+   * 避免「内存 text 通路 / 磁盘 custom 通路」分叉；pending custom edit 现不可达
+   *（BL-03），接线时本构造已保形）。活条目缺席（收回窗竞态终态化，替换前置门必拒）
+   * 退回 text+marker 旧形（该形态 payload 不再被消费）。
    */
   function editPayloadFor(rt: SessionRuntime, id: string, content: string): DeliveryPayload {
+    const live = rt.handle.entriesFull().active.find((e) => e.id === id)
     const unmarked = rt.unmarkedEntryIds.has(id)
+    if (live !== undefined && live.payload.kind !== 'text') return { ...live.payload, content }
     return { kind: 'text', content: unmarked ? content : withDeliveryMarker(content, id) }
   }
 
@@ -3984,45 +4045,50 @@ export function createSessionDeliveryRegistry(
     input: DeliveryEditInput,
     stateBefore: DeliveryEntryState,
   ): DeliveryEditOutcome | null {
+    // [C01-3/C07-11 D8 顺序契约 + DG-2 写主权单一化] 耐久覆盖与内核替换同一原语
+    //（overwriteDurableRecord：persist + 内存替换同一调用，persist 失败整体拒绝）。
     const payload = editPayloadFor(rt, clientUuid, input.content)
-    // [C01-3/C07-11 D8 顺序契约] 先持久后受理：耐久覆盖写失败 → 不替换内核条目且回执
-    // 显式失败（禁止「内核已换新文但回执成功」——磁盘与重启回放均为旧文）。无记录可
-    // 耐久化（内存形态/非排队记录）时 persistEditRecord 返回 true，内核编辑照常。
-    if (!persistEditRecord(rt, clientUuid, input.content)) return { edited: false, reason: 'persist-failed' } // [C01-3/C07-11] D8 先持久后受理（删则内核照换旧盘照旧文回执假成功）
-    if (rt.handle.edit(clientUuid, payload)) {
-      recordEditSubmission(rt, clientUuid, payload)
-      updateEditSegments(rt, clientUuid, input.segments)
-      // [v13.1 E档硬约束2] 编辑耐久化已前移至内核替换之前（[C01-3] D8 先持久后受理）
-      // D10 交叠：断连回排队的条目（queued + heldForVerdict）等的 transcript 裁决针对**旧正文**；
-      // 用户改口后旧正文的送达事实与新正文无关——不解除持有会让编辑后的出站被
-      // skipSuppressedOrRevoked 静默吞掉（用户改了内容却永远送不出去）。
-      rt.heldForVerdict.delete(clientUuid)
-      rt.suppressed.delete(clientUuid)
-      rt.revokeHoldSuppressed.delete(clientUuid) // [DR-6] 用户改口 = 撤销意图被编辑覆盖，抑制随替换清除
-      if (stateBefore === 'failed') {
-        // failed 行编辑即重发（E7）：requeue 进队首立即出站（compaction 持有由
-        // waitDeliverable 拦截，与 resync 重试同路径）
-        if (rt.handle.requeue([clientUuid]) > 0) rt.handle.flush()
-      } else {
-        // queued 留守编辑即驱动（含 D10 断连回排队形态）：替换成功 = 用户显式要求新
-        // 内容出站，触发义务在替换点就地兑现，不留等下一个 settled 边沿 / 外部 flush /
-        // 新 send（内核 retain 轮「不主动 pump」只豁免失败边沿自身）。flush 幂等。
-        rt.handle.flush()
-      }
-      // [C07-6] 未交接批内挂起 edit 即时生效（内核拒绝面已收窄到已交接）：原位替换成功
-      // 即回执 edited——不再跌落收回路径误报 unconfirmed/no-target。
-      return { edited: true }
+    const overwrite = editEntryOverwriteOf(rt, clientUuid, payload)
+    if (overwrite === 'persist-failed') return { edited: false, reason: 'persist-failed' } // [C01-3/C07-11] D8 先持久后受理（删则内核照换旧盘照旧文回执假成功）
+    if (overwrite === 'blocked') {
+      // 替换前置门拒绝（条目缺席/已终态化/出站批内已交接——磁盘内存双双不动，无分歧）：
+      // failed 形态按处置后实际状态应答（原独立应答分支）；queued 拒绝 = 出站批内挂起
+      // → 跌落收回路径（原 edit() false 分支同路）。
+      if (stateBefore === 'failed') return failedEditRejectionOutcome(rt, clientUuid)
+      return null
     }
-    if (stateBefore === 'failed') return failedEditRejectionOutcome(rt, clientUuid)
-    // queued 拒绝 = 出站批内挂起 → 落入收回路径（clear_queue 收不到挂起文本 →
-    // transcript miss → unconfirmed，见分支 3）
-    return null
+    // 'replaced'：内存已换新文，登记出站记录/segments/抑制清理（原 edit 成功分支照搬）。
+    recordEditSubmission(rt, clientUuid, payload)
+    updateEditSegments(rt, clientUuid, input.segments)
+    // [v13.1 E档硬约束2] 编辑耐久化已随替换同一原语完成（[C01-3] D8 先持久后受理）
+    // D10 交叠：断连回排队的条目（queued + heldForVerdict）等的 transcript 裁决针对**旧正文**；
+    // 用户改口后旧正文的送达事实与新正文无关——不解除持有会让编辑后的出站被
+    // skipSuppressedOrRevoked 静默吞掉（用户改了内容却永远送不出去）。
+    rt.heldForVerdict.delete(clientUuid)
+    rt.suppressed.delete(clientUuid)
+    rt.revokeHoldSuppressed.delete(clientUuid) // [DR-6/DR2-2] 用户改口 = 撤销意图被编辑覆盖，抑制随替换清除
+    if (stateBefore === 'failed') {
+      // failed 行编辑即重发（E7）：requeue 进队首立即出站（compaction 持有由
+      // waitDeliverable 拦截，与 resync 重试同路径）
+      if (rt.handle.requeue([clientUuid]) > 0) rt.handle.flush()
+    } else {
+      // queued 留守编辑即驱动（含 D10 断连回排队形态）：替换成功 = 用户显式要求新
+      // 内容出站，触发义务在替换点就地兑现，不留等下一个 settled 边沿 / 外部 flush /
+      // 新 send（内核 retain 轮「不主动 pump」只豁免失败边沿自身）。flush 幂等。
+      rt.handle.flush()
+    }
+    // [C07-6] 未交接批内挂起 edit 即时生效（内核拒绝面已收窄到已交接）：原位替换成功
+    // 即回执 edited——不再跌落收回路径误报 unconfirmed/no-target。
+    return { edited: true }
   }
 
   /**
-   * 收回集目标替换（[C01-3 D8 顺序契约] 先持久后受理）：耐久覆盖失败 → 不替换内核条目
-   *（旧文仍是standing 承诺，随收回处置原样重投），返回 'persist-failed'（调用方先处置
-   * 收回文本再收场）；成功 → 替换内核条目并登记，返回 undefined 继续处置流程。
+   * 收回集目标替换（[C01-3 D8 顺序契约 + DG-2 写主权单一化]）：耐久覆盖 + 内核替换
+   * 同一原语（overwriteDurableRecord）——persist 失败 → 旧文仍是 standing 承诺随收回
+   * 处置原样重投，返回 persist-failed 回执（调用方先处置收回文本再收场）；替换前置门
+   * 拒绝（blocked）→ 磁盘内存双双不动（旧文一致），按处置后实际状态应答（终态如实；
+   * 出站批内已交接 = busy 同族显式回执），禁止按条目态谎报 edited；成功 → 返回
+   * 'replaced'（抑制随替换清除）。
    */
   async function reclaimTargetAndReplace(
     sessionId: string,
@@ -4030,22 +4096,28 @@ export function createSessionDeliveryRegistry(
     clientUuid: string,
     input: DeliveryEditInput,
     clearedTexts: readonly string[],
-  ): Promise<'persist-failed' | undefined> {
-    // [C01-3 D8 顺序契约] 先持久后受理：耐久覆盖失败 → 不替换内核条目（旧文仍是standing
-    // 承诺，随收回处置原样重投），回执显式失败（不再「内核已换新且回执成功」）。
-    if (!persistEditRecord(rt, clientUuid, input.content)) {
-      if (clearedTexts.length > 0) await disposeCleared(sessionId, rt, clearedTexts)
-      return 'persist-failed'
-    }
-    // 替换先于处置：own 重投（requeue + flush 同步链）的出站文本必须是新 payload
+  ): Promise<DeliveryEditOutcome | 'replaced'> {
     const payload = editPayloadFor(rt, clientUuid, input.content)
-    if (rt.handle.edit(clientUuid, payload)) {
-      recordEditSubmission(rt, clientUuid, payload)
-      updateEditSegments(rt, clientUuid, input.segments)
-    } else {
-      warn('edit: kernel rejected replacement after reclaim, sid=', sessionId, clientUuid)
+    const overwrite = editEntryOverwriteOf(rt, clientUuid, payload)
+    if (overwrite === 'persist-failed') {
+      // [C01-3 D8 顺序契约] 耐久覆盖失败 → 不替换内核条目（旧文仍是 standing 承诺，
+      // 随收回处置原样重投），回执显式失败（不再「内核已换新且回执成功」）。
+      if (clearedTexts.length > 0) await disposeCleared(sessionId, rt, clearedTexts)
+      return { edited: false, reason: 'persist-failed' }
     }
-    return undefined
+    if (overwrite === 'blocked') {
+      // [DG-2] 门拒 = 替换未发生且磁盘未写（无分歧窗）：原「先 persist 后 edit 失败只
+      // warn」形态已随原语消除。出站批内已交接 = busy 同族显式忙拒（与 editEntry 的
+      // C07-6 直拒同口径）；其余（终态化/缺席竞态）按处置后实际状态应答。
+      if (entryStateOf(rt, clientUuid) === 'queued' && rt.handle.hasHandoffStarted(clientUuid)) {
+        return { edited: false, reason: 'busy' }
+      }
+      return postReclaimReplyOf(rt, clientUuid)
+    }
+    recordEditSubmission(rt, clientUuid, payload)
+    updateEditSegments(rt, clientUuid, input.segments)
+    rt.revokeHoldSuppressed.delete(clientUuid) // [DR2-2] 替换成功 = 撤销意图被编辑覆盖（原 reviveSuppressedRecord 清抑制同语义）
+    return 'replaced'
   }
 
   /** 收回后按处置实际状态应答（queued/in-flight/failed = 替换后条目存活）。 */
@@ -4085,8 +4157,8 @@ export function createSessionDeliveryRegistry(
     const clearedTexts = [...cleared.steering, ...cleared.followUp]
     const targetInCleared = hasMarkerFor(clearedTexts, clientUuid)
     if (targetInCleared) {
-      const failed = await reclaimTargetAndReplace(sessionId, rt, clientUuid, input, clearedTexts)
-      if (failed !== undefined) return { edited: false, reason: failed }
+      const replaced = await reclaimTargetAndReplace(sessionId, rt, clientUuid, input, clearedTexts)
+      if (replaced !== 'replaced') return replaced
     }
     // 收回文本全量三分处置（exclude 空：目标在收回集时随 own 通路重投；E2 竞态时目标由
     // settledRevokes 通路兑现撤销——两个用户操作的终局都准确）

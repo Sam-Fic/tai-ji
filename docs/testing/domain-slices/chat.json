@@ -94,6 +94,7 @@
   "tests": [
     "packages/core/src/domain/chat/**",
     "packages/core/src/domain/session/**",
+    "packages/extension-protocol/src/fs-guard.test.ts",
     "packages/renderer/src/__tests__/chat-panel-bundle.test.ts",
     "packages/renderer/src/__tests__/chat-store-reset.test.ts",
     "packages/renderer/src/__tests__/components/MessageStream-truncated-bar.test.ts",
@@ -120,6 +121,8 @@
     "packages/renderer/src/composables/effects/__tests__/useMessageEffects.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-message-stream-rail-freeze-reset.test.ts",
     "packages/renderer/src/composables/panel/__tests__/useChatViewDeps.test.ts",
+    "packages/runtime/src/__tests__/delivery-records-count-contract.test.ts",
+    "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
     "packages/runtime/src/__tests__/event-interpreter-compaction-signal.test.ts",
     "packages/runtime/src/__tests__/event-interpreter.test.ts",
     "packages/runtime/src/__tests__/message-dispatcher-send-rejection.test.ts",
@@ -129,7 +132,6 @@
     "packages/runtime/src/__tests__/replicated-state.test.ts",
     "packages/runtime/src/__tests__/services/reattach-delivery-trigger.test.ts",
     "packages/runtime/src/__tests__/session-delivery-registry.test.ts",
-    "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
     "packages/runtime/src/__tests__/session-history-engine-bundle.test.ts",
     "packages/runtime/src/__tests__/session-lifecycle-restore-seeding.test.ts",
     "packages/runtime/src/__tests__/session-record-entries.test.ts",
@@ -139,6 +141,7 @@
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-hold-waiters-lifecycle.test.ts",
+    "packages/runtime/src/services/session/__tests__/delivery-replay-verdict-fail.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
     "packages/runtime/src/services/session/__tests__/edit-resend-orchestrator.test.ts",
     "packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts",
@@ -147,7 +150,6 @@
     "packages/runtime/src/services/session/__tests__/message-manage-service.test.ts",
     "packages/runtime/src/services/session/__tests__/occupancy-checkpoint-edge.test.ts",
     "packages/runtime/src/services/session/__tests__/session-content-cascade.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-service-edit-resend.test.ts",
     "packages/runtime/src/services/session/__tests__/session-delivery-commands.test.ts",
     "packages/runtime/src/services/session/__tests__/session-delivery-edit.test.ts",
     "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts",
@@ -155,7 +157,9 @@
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-bundle.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records-reconcile.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-service-edit-resend.test.ts",
     "packages/runtime/src/services/session/__tests__/session-state-projection.test.ts",
     "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
     "packages/runtime/src/services/session/__tests__/session-turn-machine.test.ts",
@@ -191,9 +195,7 @@
     "packages/shared/src/__tests__/session-occupancy.test.ts",
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
-    "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
-    "packages/extension-protocol/src/fs-guard.test.ts"
+    "packages/ui/src/features/chat/**"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

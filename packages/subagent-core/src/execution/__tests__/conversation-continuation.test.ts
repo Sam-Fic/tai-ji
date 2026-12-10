@@ -1017,11 +1017,15 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 
   it("D1a 附：宿主注入承诺集计数时回执携带 pending:N（不自动取消承诺）", async () => {
     const record = makeChatRecord("sa-close-pending", agentDir);
+    // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生）：pi 会话文件名
+    // `<时间戳>_<sessionId>.jsonl` 形态（sessionIdOfPiSessionFile 解析锚）。
+    record.sessionFile = path.join(agentDir, "2026-12-10T00-00-00-000Z_sess-count-1.jsonl");
+    fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
     store.register(record);
     const counting = new SubagentService({
       cwd: agentDir,
       modelService: (service as unknown as { modelService: ModelConfigService }).modelService,
-      countUnsettledDeliveries: () => 1,
+      countUnsettledDeliveries: (sessionId) => (sessionId === "sess-count-1" ? 1 : 0),
     });
     counting.initSession({ pi, sessionId: "root-session" });
     const countingStore = (counting as unknown as ServiceInternals).store;
@@ -1029,6 +1033,33 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
     try {
       const outcome = await counting["closeSubagent"](record, false);
       expect(outcome).toEqual({ closed: true, pending: 1 });
+    } finally {
+      counting.dispose();
+    }
+  });
+
+  it("D1a 附（AB-01）：计数键 = 目标会话 id，无 sessionFile 省略 pending（不回落 record.id）", async () => {
+    const record = makeChatRecord("sa-close-nokey", agentDir);
+    record.sessionFile = undefined; // zcode record / pi spawn 窗形态：无会话文件锚
+    store.register(record);
+    const consulted: string[] = [];
+    const counting = new SubagentService({
+      cwd: agentDir,
+      modelService: (service as unknown as { modelService: ModelConfigService }).modelService,
+      countUnsettledDeliveries: (sessionId) => {
+        consulted.push(sessionId);
+        return 1;
+      },
+    });
+    counting.initSession({ pi, sessionId: "root-session" });
+    const countingStore = (counting as unknown as ServiceInternals).store;
+    countingStore.register(record);
+    try {
+      const outcome = await counting["closeSubagent"](record, false);
+      // 无 sessionFile = pending 不可知 → 回执省略 pending（未知不虚构 0），
+      // 且不得以 record.id 回落查询（回落即重犯键空间错位，AB-01 原缺陷形态）。
+      expect(outcome).toEqual({ closed: true });
+      expect(consulted).toEqual([]);
     } finally {
       counting.dispose();
     }

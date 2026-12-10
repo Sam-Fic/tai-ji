@@ -35,6 +35,8 @@ export {
   type DeliveryHandleV2,
   type DeliveryCancelResult,
   type DrainResult,
+  // [DG-2] 编辑耐久原语结果三态（payload 唯一写方收口）
+  type DeliveryOverwriteOutcome,
   type DeliveryWarnSink,
   type DeliveryConfigWithWarn,
 } from './delivery.js'
@@ -75,6 +77,10 @@ export {
   // 查询形态供重放 D4 分支消费（隔离已发生 → 完好部分重放；不可用 → 保守上报不重投）
   withCorruptLineQuarantine,
   quarantineCorruptLines,
+  // [DG-3] 只读损坏评估（assess 与 archive 分离）：计数读点消费，不写侧文件不焊接，
+  // 只报「损坏行是否已被提取覆盖」——未覆盖行存在 = 折叠视图可能漏计 = 计数未知。
+  assessCorruptLines,
+  type CorruptAssessInfo,
   corruptQuarantineTargetOf,
   corruptQuarantineInfoOf,
   type CorruptQuarantineInfo,

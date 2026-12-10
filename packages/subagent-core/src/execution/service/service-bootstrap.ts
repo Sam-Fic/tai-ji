@@ -71,10 +71,11 @@ export interface SubagentServiceInit {
   /** 缓存的主 session file 获取函数（fork source 解析用）。 */
   getMainSessionFile?: () => string | undefined;
   /**
-   * [v13.1 D1a] 目标未结清投递承诺计数（close 回执 `pending:N` 数据源）。宿主按自己的
-   * 承诺集实现；缺席 = close 回执省略 pending（未知不虚构 0）。
+   * [v13.1 D1a][AB-01] 目标未结清投递承诺计数（close 回执 `pending:N` 数据源）。宿主按
+   * 自己的承诺集实现；键 = 目标会话 id（投递记录文件键空间，非 record.id）；缺席 =
+   * close 回执省略 pending（未知不虚构 0）。
    */
-  countUnsettledDeliveries?: (recordId: string) => number | undefined;
+  countUnsettledDeliveries?: (sessionId: string) => number | undefined;
   /** W2: UI 请求处理回调（ask_user 扩展）。
    *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。 */
   uiRequestHandler?: UiRequestHandler;

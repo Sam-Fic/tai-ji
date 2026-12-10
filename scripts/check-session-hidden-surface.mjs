@@ -295,9 +295,9 @@ export const SURFACE_READ_POINTS = new Map([
   // 注释段 +1 行、handleSend persist 分型/comments +14 行；799→819 / 1149→1169 随 v13.1 E 档
   // manage 路由 + handleManage + 文档注释（+20 行）漂移；819→827 / 1169→1180 随修剪波 4
   // C02-3/C04-6 首败回执文案分型（SEND_REJECTED/QUEUED_HINT 常量块 +10、D9 catch 注释与
-  // 回包单行化 +1）漂移）
+  // 回包单行化 +1）漂移；1180→1184 随批A E2 首败回执英文化（回执行拆单行 + 注释 +5）漂移）
   ['packages/runtime/src/transport/session-manager-handler.ts:827', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:1180', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:1184', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],

@@ -7,9 +7,11 @@
 // 数据源 = 磁盘投递记录 `<dataDir>/delivery-records/<escaped target>.jsonl`（与
 // runtime 装配方共享的跨进程磁盘契约；目录段/文件名转义/计数口径三者的单一实现
 // 都在 @zhushanwen/session-delivery，本模块只做 dataDir 镜像推导 + fs 适配 + 只读
-// 组装，不复制行型折叠逻辑）。本通道（父 agent 进程内 subagent_message）的持久
-// 承诺集写侧已登记为 R10 后续波——写侧落地前本计数对空目录恒返回 0（真实空态，
-// 非虚构：磁盘无记录 = 无未结清承诺），写侧接线后同一读口自动生效。
+// 组装，不复制行型折叠逻辑）。[AB-01] 键 = 目标会话 id（record.sessionFile 经
+// sessionIdOfPiSessionFile 派生，调用侧单源；record.id 不是合法键）。本通道（父
+// agent 进程内 subagent_message）的持久承诺集写侧已登记为 R10 后续波——写侧落地前
+// 本计数对空目录恒返回 0（真实空态，非虚构：磁盘无记录 = 无未结清承诺），写侧接线
+// 后同一读口自动生效。
 //
 // 读失败口径（与 runtime countUnsettledOf 同族 fail-visible）：投递记录读失败返回
 // undefined（close 回执省略 pending 字段——未知与「确认为 0」语义不同，assembly/types
@@ -26,12 +28,14 @@ import { join, resolve } from "node:path";
 
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import {
+	assessCorruptLines,
 	countUnsettledRecords,
 	createDiskDeliveryStore,
 	DELIVERY_RECORDS_DIRNAME,
 	deliveryRecordsFileName,
 } from "@zhushanwen/session-delivery";
 import { isRegularFileSync, specialFileKindOf } from "@zhushanwen/extension-protocol/fs-guard";
+import { isPiSessionId } from "@taiji/shared/session-store-paths";
 
 /**
  * taiji dataDir 镜像推导（base-tool-enhance background/registry resolveTaijiDataDir
@@ -55,16 +59,27 @@ function resolveTaijiDataDir(): string | undefined {
 const logger = getLogger("subagents");
 
 /**
- * 目标未结清投递承诺数（SubagentServiceInit.countUnsettledDeliveries 宿主实现）。
+ * 目标会话未结清投递承诺数（SubagentServiceInit.countUnsettledDeliveries 宿主实现）。
  * 口径 = session-delivery countUnsettledRecords（records −（耐久终局 ∪ ok），C07-4
- * 修正口径单源）。返回 undefined = 本宿主不可知（dataDir 缺席 / 记录读失败），
- * close 回执省略 pending 字段，不虚构 0。
+ * 修正口径单源）。[AB-01] 键 = 目标会话 id（投递记录文件按目标 sessionId 命名，与
+ * runtime createDiskDeliveryStoreForSession 同键空间；record.id（sa-/bg-/run- 族）
+ * 不是合法键——record 键在磁盘上无文件，把「未知」谎报成 0）。返回 undefined =
+ * 本宿主不可知（dataDir 缺席 / 记录读失败 / 非 pi 会话 id 键），close 回执省略
+ * pending 字段，不虚构 0。
  */
-export function countUnsettledDeliveriesFor(recordId: string): number | undefined {
+export function countUnsettledDeliveriesFor(sessionId: string): number | undefined {
+	if (!isPiSessionId(sessionId)) {
+		// [AB-01] 非 pi 会话 id 键（record.id 回退形态等）= 键空间错位：计数不可知省略
+		// pending，不按错键读文件谎报 0（pi 会话 id 同域校验单源 = @taiji/shared）。
+		logger.warn(
+			`[subagent-workflow] unsettled delivery count key is not a pi session id: ${sessionId} — close pending count omitted（恢复动作：调用方改传目标会话 id，见 domain-model 收件箱聚合身份）`,
+		);
+		return undefined;
+	}
 	const dataDir = resolveTaijiDataDir();
 	if (dataDir === undefined) return undefined;
 	const dir = join(dataDir, DELIVERY_RECORDS_DIRNAME);
-	const fileName = deliveryRecordsFileName(recordId);
+	const fileName = deliveryRecordsFileName(sessionId);
 	// 旧布局只读兼容层（B 档目录改名）：runtime 侧 rename 失败（跨设备）时旧目录仍在，
 	// 读侧以 legacyFile 前置层参与折叠（与 runtime createDiskDeliveryStoreForSession
 	// 同款读形；本模块纯只读，不做 rename 迁移——迁移义务在写侧装配方）。
@@ -104,6 +119,26 @@ function readUnsettled(
 		...(legacyFile === undefined ? {} : { legacyFile }),
 	});
 	try {
+		// [DG-3] 损坏行只读评估（assess 与 archive 分离，零写副作用；本读点不跑隔离包装
+		//——隔离写归 runtime 装配点）：存在未被提取覆盖的损坏行 = 折叠视图可能永久漏计
+		// record 行——计数未知省略 pending（不谎报 0，与读失败同族 fail-visible）；
+		// 已隔离文件（焊接行已在册）按覆盖放行。主文件与 legacyFile 同判。
+		const assess = assessCorruptLines({ existsSync, readFileSync }, file);
+		if (assess !== undefined && assess.uncoveredLines > 0) {
+			logger.warn(
+				`[subagent-workflow] ${assess.uncoveredLines}/${assess.corruptLines} corrupt delivery record line(s) not covered by salvage extraction — close pending count unknown（恢复动作：排查磁盘故障，由 taiji runtime 会话进程重放隔离装配焊接可提取行）: ${file}`,
+			);
+			return undefined;
+		}
+		if (legacyFile !== undefined) {
+			const legacyAssess = assessCorruptLines({ existsSync, readFileSync }, legacyFile);
+			if (legacyAssess !== undefined && legacyAssess.uncoveredLines > 0) {
+				logger.warn(
+					`[subagent-workflow] ${legacyAssess.uncoveredLines}/${legacyAssess.corruptLines} corrupt legacy delivery record line(s) not covered by salvage extraction — close pending count unknown（恢复动作：同上，legacy 层只读不改写）: ${legacyFile}`,
+				);
+				return undefined;
+			}
+		}
 		return countUnsettledRecords(store.loadAll(), store.loadTerminalIds());
 	} catch {
 		// 读失败 = 计数不可知（DiskStoreReadError / 其它 fs 故障；不谎报 0）
