@@ -44,6 +44,9 @@ vi.mock('@/lib/ipc', () => ({
   rlHostsList: vi.fn(async () => []),
   rlHostsSave: vi.fn(async () => undefined),
   rlHostsRemove: vi.fn(async () => undefined),
+  // lan-scan（B 期）新增导出：扫描触发与结果订阅（深链用例不消费内容，mock 空形态即可）
+  rlDiscover: vi.fn(async () => ({ ok: true, hosts: [], durationMs: 0 })),
+  rlOnDiscoverResult: vi.fn(() => () => {}),
 }))
 
 // '@/api' mock 工厂 import 必须先于组件 import 求值（vi.hoisted 同族坑，见 settings-modal-smoke.test.ts）
