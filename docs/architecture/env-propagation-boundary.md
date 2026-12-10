@@ -127,6 +127,7 @@
 | `TAIJI_GLOBAL_AGENTS_DIR` | B3 白名单放行 | `extensions/taiji/system-prompt/src/index.ts:91`（全局 agents 目录 override） |
 | `TAIJI_SUBAGENT_CONTROL_SOCKET` / `TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID` | B3 经 `getControlSpawnEnv()` **显式注入**主 pi（`process-manager.ts`；键名 SSOT = SDK `control-env.ts`）；runtime spawn 引擎时由 `buildEngineLaunchEnv` 注入；嵌套 task pi 经引擎出站 env 继承同值 | transport 选择谓词（socket 非空 = 托管态）+ `engine_open` 归属；刻意不进任何 deny 清单（引擎/嵌套 extension 是合法读者） |
 | `TAIJI_ZCODE_CLI` | B3 白名单放行 | `packages/zcode-subagent-cli/src/registration.ts:40`（zcode CLI 路径 override，引擎孵化外部 CLI；[W11 终态] core 内建 engines/zcode 已删，core 侧等价通道 = d8-compat `createZcodeEngine` 的 `deps.cliPath`） |
+| `TAIJI_AGENT_NO_ASK` | 非 B3 通道（pi 子树内部传播，不经 runtime）：主会话 pi → 任务孙进程的**派发时刻快照**——宿主构造点现读 `isNoAskActive()` 上 wire（`run.params.ctx.noAsk`，additive 可选），pi 引擎 `buildChildEnv` 在 deny 终态后先剥 ambient 同名值再按快照写 `=1`（`packages/pi-subagent-cli/src/child-env.ts`；键名 SSOT = `packages/extension-protocol/src/extensions/no-ask.ts` 的 `TAIJI_AGENT_NO_ASK`；false/缺席不写） | 写侧 = pi 引擎 buildChildEnv 单点；读侧 = 仅 `isNoAskActive()`（`extension-protocol/src/extensions/no-ask.ts`），且仅当进程带 `TAIJI_AGENT_SUBAGENT=1`（goal 不在孙进程加载，slot 不跨进程，孙进程是唯一合法读者）；快照语义 = 派发时刻不回写（在途孙进程不覆盖），嵌套链合法传播不经 ambient（宿主构造点现读重上 wire）；入站走既有 `TAIJI_` 前缀白名单放行，出站 deny 名单不含本键（同身份 env 先例：deny 终态之后显式写回） |
 
 #### C 组：plugin 子进程域
 
