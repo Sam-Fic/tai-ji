@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendi
 import { Text } from "@earendil-works/pi-tui";
 import {
   firstContentText,
+  isNoAskActive,
   parsePlanReviewResponse,
   PLAN_REVIEW_MARKER,
   truncateSelfReview,
@@ -92,9 +93,10 @@ interface CompleteDetails {
   summary?: string;
   /**
    * 执行方式的选定来源（D7②）：'headless' = 无 UI 默认 execute；'no-exec-skills' =
-   * 无 plan-exec 技能直通（不挂执行方式表单）；'dialog' = 表单/选择器选定。
+   * 无 plan-exec 技能直通（不挂执行方式表单）；'no-ask' = no-ask 全托管直通（审批与
+   * 执行方式表单均未弹，结果文案明示自动批准事实）；'dialog' = 表单/选择器选定。
    */
-  execModeSource?: "headless" | "no-exec-skills" | "dialog";
+  execModeSource?: "headless" | "no-exec-skills" | "dialog" | "no-ask";
   /** D2：execute 档 goalInit 的同步结果；skill 档无 goalInit，不进 result */
   goalOutcome?: GoalBridgeOutcome;
 }
@@ -339,10 +341,12 @@ function renderPlanResult(
     case "complete": {
       const header = fg("success", `✓ Plan 已批准 → ${details.execMode}`) + NL;
       const body = fg("dim", `  ${details.planFilePath}`) + NL;
-      // D7② 直通明示（无 plan-exec 技能不挂表单）：渲染同样不静默——用户知道为何没弹表单
+      // D7② 直通明示（无 plan-exec 技能不挂表单 / no-ask 全托管直通）：渲染同样不静默——用户知道为何没弹表单
       const direct = details.execModeSource === "no-exec-skills"
         ? fg("dim", "  无 plan-exec 技能，直接执行（未弹执行方式表单）") + NL
-        : "";
+        : details.execModeSource === "no-ask"
+          ? fg("dim", "  no-ask 模式自动批准执行（未弹审批与执行方式表单）") + NL
+          : "";
       const info = fg("dim", "  工具集已恢复");
       return new Text(header + body + direct + info, 0, 0);
     }
@@ -853,6 +857,16 @@ async function executeSubmitReview(
   state.lastSubmitReviewDocsFingerprint = fingerprint;
   persistPlanState(pi, state);
 
+  // no-ask 全托管直通（E19/F16/R3 裁决）：落盘后不挂审批 select——无人值守下没有审批
+  // 主体，挂起即任务停摆；直接消费 approve 分支同款 executeComplete 调用（下方 case
+  // "approve" 先例），approve 边仍从 reviewing 出发（由 executeComplete 入口 transition
+  // 承载，FSM 不变）。自审门（D9① 存在性门 + ② 防照抄门）在本插点之前已全部执行完毕，
+  // 直通不绕过任何质量门；dismiss/revise 分支在直通态不可达（用户缺席），不处置。
+  // 激活谓词单源 = extension-protocol isNoAskActive（slot 缺席 fail-open，非托管态零变化）。
+  if (isNoAskActive()) {
+    return await executeComplete(pi, ctx, {}, state, planCtx, sessionId, projectDir, signal);
+  }
+
   // 双宿主挂起提问（D-B4-2 原语：宿主判定收进 askInteractively，此处零分流）——
   // taiji GUI 宿主：PLAN_REVIEW_MARKER marker 通道 select（payload 惰性构造，软门路不构造）；
   // 独立 pi / TUI 宿主：E8 文本软门（不发 marker select——env 信号只证明 taiji runtime
@@ -1096,10 +1110,11 @@ const LATER_MODE = "later";
  * ② choice 空 / ③ uiFormInteract cancel / ④ timeout / ⑤ channel-error、non-json 等非 ok
  * 其余 reason → 均 via 'dissolved'（无选择解散，收尾点执行 review_aborted 转移义务）。
  * mode 分支的 `pickedBy`（D7②）：'headless' = 无 UI 默认 execute；'no-exec-skills' =
- * 无 plan-exec 技能直通（不挂表单）；'dialog' = 表单/选择器选定。
+ * 无 plan-exec 技能直通（不挂表单）；'no-ask' = no-ask 全托管直通（不挂表单，结果文案
+ * 明示自动批准事实）；'dialog' = 表单/选择器选定。
  */
 type CompleteChoiceOutcome =
-  | { kind: "mode"; chosenMode: string; skillEntryPath?: string; pickedBy: "headless" | "no-exec-skills" | "dialog" }
+  | { kind: "mode"; chosenMode: string; skillEntryPath?: string; pickedBy: "headless" | "no-exec-skills" | "dialog" | "no-ask" }
   | { kind: "cancelled"; via: "later"; chosenLabel: string }
   | {
       kind: "cancelled";
@@ -1143,6 +1158,14 @@ async function resolveCompleteChoice(
 ): Promise<CompleteChoiceOutcome> {
   if (!ctx.hasUI) {
     return { kind: "mode", chosenMode: "execute", pickedBy: "headless" };
+  }
+
+  // no-ask 全托管直通（E20/F17）：执行方式选择不挂表单，直通 execute——形状与 headless
+  // 直通同款（宿主策略/业务直通，非交互形态分派）；pickedBy 取新枚举值 "no-ask"，
+  // 结果文案由 completeResultText 明示自动批准事实（先例：no-exec-skills 直通明示行——
+  // 工具结果文案不得静默吞掉没弹表单的事实）。激活谓词单源 isNoAskActive，fail-open。
+  if (isNoAskActive()) {
+    return { kind: "mode", chosenMode: "execute", pickedBy: "no-ask" };
   }
 
   // complete 时现扫 plan-exec skill（无缓存，技能热装可见；检测自带降级规格，
@@ -1231,13 +1254,15 @@ async function resolveCompleteChoice(
 function completeResultText(
   displayPath: string,
   goalOutcome: GoalBridgeOutcome | undefined,
-  execModeSource: "headless" | "no-exec-skills" | "dialog",
+  execModeSource: "headless" | "no-exec-skills" | "dialog" | "no-ask",
 ): string {
   const base = `Plan approved. File: ${displayPath}`;
   const directLine =
     execModeSource === "no-exec-skills"
       ? `\nNo plan-exec skill was detected — executed directly (no execution-method dialog).`
-      : "";
+      : execModeSource === "no-ask"
+        ? `\nno-ask 模式自动批准执行（未弹审批与执行方式表单）。`
+        : "";
   if (goalOutcome === undefined) return base + directLine;
   return goalOutcome.started
     ? `${base}${directLine}\nGoal tracking started via /goal.`

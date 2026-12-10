@@ -21,6 +21,9 @@ import {
   callMarkerRpc,
   formatChannelErrorText,
   isChannelErrorResult,
+  isNoAskActive,
+  NO_ASK_INTERCEPT_GUIDANCE,
+  NO_ASK_INTERCEPT_TEXT,
   type CanvasError,
   type CanvasMarkerAction,
   type CanvasMarkerParams,
@@ -66,6 +69,19 @@ export async function callCanvas<A extends CanvasMarkerAction>(
   action: A,
   params: CanvasMarkerParams[A],
 ): Promise<unknown> {
+  // no-ask 全托管拦截（E21/F18）：六工具单咽喉入口一处分支。无人值守下画布生长没有
+  // 裁决主体（用户缺席无法收敛），放行只会空耗轮次直到硬阈值——置位时直接正常返回
+  // 固定中文文案（C5 裁决：S1 原句 + 中文行动指引），不发 marker RPC（零等待帧）、
+  // 不 throw（软拦截不进工具报错审计，P2a 形状约束）、不改 canvas 契约（E22 错误码
+  // 已删）。返回值走各工具既有 JSON 序列化通道呈现给模型，summary 函数按形状漂移
+  // 降级为无后缀短文案（不反噬成功路径）。
+  if (isNoAskActive()) {
+    return {
+      ok: true,
+      noAskIntercepted: true,
+      message: `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}`,
+    };
+  }
   const payload = JSON.stringify({ action, params });
   const result: MarkerRpcResult = await callMarkerRpc(toGuiCtx(ctx), CANVAS_MARKER, payload, {
     // 不传 timeout（ADR-0122：无包内挂死兜底；无 timer 长挂，任意晚的 respond 按 id 精确 resolve）

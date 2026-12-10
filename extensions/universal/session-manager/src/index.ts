@@ -13,6 +13,9 @@ import {
 	callMarkerRpc,
 	formatChannelErrorText,
 	isChannelErrorResult,
+	isNoAskActive,
+	NO_ASK_INTERCEPT_GUIDANCE,
+	NO_ASK_INTERCEPT_TEXT,
 	type MarkerRpcResult,
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
@@ -318,6 +321,18 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 			// pi 1.0.0：ToolDefinition.execute 第 5 参 ctx 收窄为 ExtensionToolContext
 			ctx: ExtensionToolContext,
 		) {
+			// no-ask 全托管拦截（E23/F20）：仅 delete_session 单点——不可逆删除的
+			// USER-INITIATED ONLY 约束在无人值守下失去执行主体（description/promptSnippet
+			// 双锚词只是文案约束），代码级拦截补上机器执行主体；其余 7 工具不拦（机器
+			// marker 应答通道零触碰，T21）。正常返回（非 throw / 非 error）：软拦截不进
+			// 工具报错审计；文案按 C5 裁决中文（S1 原句单源 NO_ASK_INTERCEPT_TEXT + 本点
+			// 行动指引引导 archive_session 可恢复替代）。谓词单源 isNoAskActive，fail-open。
+			if (cfg.name === "delete_session" && isNoAskActive()) {
+				return {
+					content: [{ type: "text" as const, text: `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}\n不可逆删除须由用户显式执行，全托管下不执行；如需收尾整理，改用可恢复的 archive_session。` }],
+					details: { summary: NO_ASK_INTERCEPT_TEXT },
+				};
+			}
 			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
 			cfg.validate?.(params, ctx);
 			return executeTool(ctx, cfg.action, cfg.toParams(params), cfg.onResult, cfg.toSummary);
