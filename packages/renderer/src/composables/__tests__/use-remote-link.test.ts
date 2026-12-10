@@ -25,7 +25,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock('@/lib/ipc', () => ipc)
 
 import { useRemoteLink } from '@/composables/useRemoteLink'
-import type { RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
+import type { DiscoveredHost, RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
 
 const IDLE: RemoteLinkStatus = { phase: 'idle' }
 
@@ -138,5 +138,73 @@ describe('动作透传（lib/ipc 单点消费）', () => {
     expect(ipc.rlHostsSave).toHaveBeenCalledWith({ id: 'host-1', name: 'renamed', host: '192.168.1.20', port: 8718 })
     await removeHost('host-1')
     expect(ipc.rlHostsRemove).toHaveBeenCalledWith({ id: 'host-1' })
+  })
+})
+
+describe('局域网扫描 discover（desktop-remote-connect M2 B 期）', () => {
+  const HOST_A: DiscoveredHost = { host: '192.168.1.20', port: 3210, hostname: 'self', appVersion: '0.13.12', protocolVersion: 1, isSelf: true }
+  const HOST_B: DiscoveredHost = { host: '192.168.1.23', port: 3212, hostname: 'peer', appVersion: '0.13.12', protocolVersion: 1, isSelf: false }
+
+  let discoverListener: ((h: DiscoveredHost) => void) | null = null
+
+  beforeEach(() => {
+    discoverListener = null
+    ipc.rlOnDiscoverResult.mockImplementation((cb: (h: DiscoveredHost) => void) => {
+      discoverListener = cb
+      return () => {}
+    })
+  })
+
+  /** rlDiscover 悬挂桩（模拟扫描在途），返回终态放行句柄 */
+  function hangDiscover(): { settle: (r: unknown) => void } {
+    const handle = { settle: (_r: unknown): void => {} }
+    ipc.rlDiscover.mockImplementation(() => new Promise((resolve) => { handle.settle = resolve }))
+    return handle
+  }
+
+  it('一次性语义：进行中重复触发被本地拒绝（不并发第二扫描，S3）', async () => {
+    const handle = hangDiscover()
+    const { discover, discovery, ensureSubscribed } = useRemoteLink()
+    ensureSubscribed()
+    const first = discover()
+    expect(discovery.value.phase).toBe('running')
+    const second = await discover()
+    expect(second).toEqual({ ok: false, reason: 'in-flight' })
+    expect(ipc.rlDiscover).toHaveBeenCalledTimes(1)
+    handle.settle({ ok: true, hosts: [], durationMs: 0 })
+    await first
+    expect(discovery.value.phase).toBe('done')
+  })
+
+  it('终态快照对账：整表替换推送累积集；done 后迟到推送忽略（快照权威）', async () => {
+    const handle = hangDiscover()
+    const { discover, discovery, ensureSubscribed } = useRemoteLink()
+    ensureSubscribed()
+    const pending = discover()
+    expect(discovery.value.phase).toBe('running')
+    discoverListener?.(HOST_A)
+    expect(discovery.value.hosts).toEqual([HOST_A])
+    // 推送乱序重复（A 晚到）：快照对账后不残留
+    discoverListener?.(HOST_B)
+    handle.settle({ ok: true, hosts: [HOST_B, HOST_A], durationMs: 900 })
+    const result = await pending
+    expect(result).toEqual({ ok: true, hosts: [HOST_B, HOST_A], durationMs: 900 })
+    expect(discovery.value).toEqual({ phase: 'done', hosts: [HOST_B, HOST_A], durationMs: 900 })
+    // done 后迟到的推送帧不再追加（无扫描在途）
+    discoverListener?.(HOST_A)
+    expect(discovery.value.hosts).toEqual([HOST_B, HOST_A])
+  })
+
+  it('通道异常：phase 回 idle 不留假进行中，错误上抛由调用方显形', async () => {
+    ipc.rlDiscover.mockRejectedValue(new Error('channel broken'))
+    const { discover, discovery, ensureSubscribed } = useRemoteLink()
+    ensureSubscribed()
+    await expect(discover()).rejects.toThrow('channel broken')
+    expect(discovery.value.phase).toBe('idle')
+    expect(discovery.value.hosts).toEqual([])
+    // 恢复后可重新发起
+    ipc.rlDiscover.mockResolvedValue({ ok: true, hosts: [], durationMs: 1 })
+    await expect(discover()).resolves.toEqual({ ok: true, hosts: [], durationMs: 1 })
+    expect(discovery.value.phase).toBe('done')
   })
 })

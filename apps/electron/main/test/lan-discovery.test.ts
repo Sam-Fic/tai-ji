@@ -1,0 +1,230 @@
+/**
+ * lan-discovery 纯函数单测（desktop-remote-connect M2 B 期局域网扫描）。
+ *
+ * 覆盖：探测范围计算（/24 全段 254 主机 × 端口、/16 大网段收敛本机 /24、/22 整段、
+ * 回环排除、多网卡去重）、/health 响应判定（taiji 门 / 畸形 JSON / 字段形状降级 /
+ * 版本未知归 -1 安全侧）、扫描执行器（注入 targets + probe：命中回调与结果序、
+ * 失败目标过滤、abort 中断 fail-visible、并发上限、耗时字段）。
+ *
+ * 网络面全部注入替身（probe 不出真网；loopback http server 不需要——judgeTaijiHealth
+ * 直接喂字符串样本），mock 型逻辑归单测层。
+ *
+ * 运行：cd apps/electron/main && npx vitest run test/lan-discovery.test.ts
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { NetworkInterfaceInfo } from 'node:os'
+import {
+  lanScanTargets,
+  lanSelfAddresses,
+  judgeTaijiHealth,
+  scanLanHosts,
+  type HealthProbe,
+  type ProbeTarget,
+} from '../remote-link/lan-discovery.js'
+import type { DiscoveredHost } from '@taiji/shared'
+
+/** 构造一张假 IPv4 网卡条目（os.networkInterfaces 条目形状的同构替身）。 */
+function nic(address: string, netmask: string, internal = false): NetworkInterfaceInfo {
+  return { address, netmask, family: 'IPv4', mac: '00:00:00:00:00:00', internal, cidr: null }
+}
+
+/** 本机地址 192.168.1.20/24 的一张网卡。 */
+const HOME_NIC = { eth0: [nic('192.168.1.20', '255.255.255.0')] }
+
+describe('lanScanTargets（探测范围计算）', () => {
+  it('/24 网段：254 可用主机 × 端口窗口，不含网络/广播地址', () => {
+    const targets = lanScanTargets(HOME_NIC, 3210, 3219)
+    expect(targets).toHaveLength(254 * 10)
+    const ips = new Set(targets.map((t) => t.ip))
+    expect(ips.has('192.168.1.0')).toBe(false)
+    expect(ips.has('192.168.1.255')).toBe(false)
+    expect(ips.has('192.168.1.1')).toBe(true)
+    expect(ips.has('192.168.1.254')).toBe(true)
+    // 每主机 10 个端口
+    expect(targets.filter((t) => t.ip === '192.168.1.1')).toHaveLength(10)
+    expect(targets.every((t) => t.port >= 3210 && t.port <= 3219)).toBe(true)
+  })
+
+  it('/16 大网段：收敛到本机所在 /24（不整扫 65k 段）', () => {
+    const big = { eth0: [nic('10.1.2.3', '255.255.0.0')] }
+    const targets = lanScanTargets(big, 3210, 3210)
+    const ips = new Set(targets.map((t) => t.ip))
+    expect(ips.size).toBe(254)
+    expect(ips.has('10.1.2.1')).toBe(true)
+    expect(ips.has('10.1.2.254')).toBe(true)
+    expect(ips.has('10.1.3.1')).toBe(false)
+    expect(ips.has('10.1.1.254')).toBe(false)
+  })
+
+  it('/22 网段：整网段扫描（1022 主机，前缀阈值含 /22）', () => {
+    const seg = { eth0: [nic('192.168.4.77', '255.255.252.0')] }
+    const targets = lanScanTargets(seg, 3210, 3210)
+    expect(new Set(targets.map((t) => t.ip)).size).toBe(1022)
+    // 网段 192.168.4.0/22：范围 4.1-7.254
+    const ips = new Set(targets.map((t) => t.ip))
+    expect(ips.has('192.168.4.1')).toBe(true)
+    expect(ips.has('192.168.7.254')).toBe(true)
+    expect(ips.has('192.168.8.1')).toBe(false)
+    expect(ips.has('192.168.3.254')).toBe(false)
+  })
+
+  it('回环 / 内部接口排除；畸形地址按原样单点处理', () => {
+    const nics = {
+      lo0: [nic('127.0.0.1', '255.0.0.0', true)],
+      utun: [nic('100.64.0.5', '255.255.255.255')],
+    }
+    const targets = lanScanTargets(nics, 3210, 3210)
+    // /32（单地址掩码）：网络=本机、广播=本机，无主机位 → 0 目标
+    expect(targets).toHaveLength(0)
+  })
+
+  it('多网卡同网段：目标去重不重复探测', () => {
+    const two = {
+      en0: [nic('192.168.1.20', '255.255.255.0')],
+      en1: [nic('192.168.1.21', '255.255.255.0')],
+    }
+    const targets = lanScanTargets(two, 3210, 3219)
+    expect(new Set(targets.map((t) => `${t.ip}:${t.port}`)).size).toBe(targets.length)
+    expect(targets).toHaveLength(254 * 10)
+  })
+})
+
+describe('lanSelfAddresses（本机地址集）', () => {
+  it('只收非回环 IPv4；回环与 IPv6 排除', () => {
+    const self = lanSelfAddresses({
+      en0: [nic('192.168.1.20', '255.255.255.0'), nic('127.0.0.1', '255.0.0.0', true)],
+      utun: [{ address: '::1', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', family: 'IPv6', mac: '', internal: true, cidr: null }],
+    })
+    expect(self.has('192.168.1.20')).toBe(true)
+    expect(self.has('127.0.0.1')).toBe(false)
+    expect(self.size).toBe(1)
+  })
+})
+
+describe('judgeTaijiHealth（响应判定，不可信输入）', () => {
+  it('app=taiji + 字段齐全：按自报字段返回', () => {
+    const body = JSON.stringify({ status: 'ok', uptime: 1, app: 'taiji', hostname: 'mac-mini', appVersion: '0.13.12', protocolVersion: 1 })
+    expect(judgeTaijiHealth(body, false)).toEqual({ hostname: 'mac-mini', appVersion: '0.13.12', protocolVersion: 1, isSelf: false })
+  })
+
+  it('非 taiji / 非 JSON / 非对象响应：null（不列结果）', () => {
+    expect(judgeTaijiHealth(JSON.stringify({ status: 'ok' }), false)).toBeNull()
+    expect(judgeTaijiHealth('not json', false)).toBeNull()
+    expect(judgeTaijiHealth('42', false)).toBeNull()
+    expect(judgeTaijiHealth('null', false)).toBeNull()
+    expect(judgeTaijiHealth('<html>router</html>', false)).toBeNull()
+  })
+
+  it('字段形状降级：hostname/appVersion 非 string 归空串，protocolVersion 非有限数归 -1（安全侧需升级）', () => {
+    const body = JSON.stringify({ app: 'taiji', hostname: 42, appVersion: null, protocolVersion: 'x' })
+    expect(judgeTaijiHealth(body, true)).toEqual({ hostname: '', appVersion: '', protocolVersion: -1, isSelf: true })
+  })
+})
+
+describe('scanLanHosts（执行器：注入 targets + probe）', () => {
+  const SELF = new Set(['192.168.1.20'])
+
+  function okBody(hostname = 'host-a', protocolVersion = 1): string {
+    return JSON.stringify({ status: 'ok', app: 'taiji', hostname, appVersion: '0.13.12', protocolVersion })
+  }
+
+  function probeMap(responses: Map<string, { status?: number; body?: string }>): { probe: HealthProbe; seen: Set<string> } {
+    const seen = new Set<string>()
+    return {
+      seen,
+      probe: async (url) => {
+        seen.add(url)
+        const r = responses.get(url)
+        if (r === undefined) throw new Error('ECONNREFUSED')
+        return new Response(r.body ?? '', { status: r.status ?? 200 })
+      },
+    }
+  }
+
+  function targetsOf(...pairs: Array<[string, number]>): ProbeTarget[] {
+    return pairs.map(([ip, port]) => ({ ip, port }))
+  }
+
+  it('命中：onHost 回调 + 结果序一致；本机地址标 isSelf', async () => {
+    const { probe } = probeMap(new Map([
+      ['http://192.168.1.1:3210/health', { body: okBody('router-taiji') }],
+      ['http://192.168.1.20:3210/health', { body: okBody('self') }],
+    ]))
+    const pushed: DiscoveredHost[] = []
+    const result = await scanLanHosts({
+      portStart: 3210,
+      portEnd: 3210,
+      targets: targetsOf(['192.168.1.1', 3210], ['192.168.1.20', 3210], ['192.168.1.99', 3210]),
+      selfAddresses: SELF,
+      probe,
+      onHost: (h) => pushed.push(h),
+    })
+    expect(result.hosts).toEqual([
+      { host: '192.168.1.1', port: 3210, hostname: 'router-taiji', appVersion: '0.13.12', protocolVersion: 1, isSelf: false },
+      { host: '192.168.1.20', port: 3210, hostname: 'self', appVersion: '0.13.12', protocolVersion: 1, isSelf: true },
+    ])
+    expect(pushed).toEqual(result.hosts)
+    expect(result.durationMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('失败与阴性目标过滤：连接拒绝 / 非 200 / 非 taiji 响应都不列结果', async () => {
+    const { probe } = probeMap(new Map([
+      ['http://10.0.0.2:3210/health', { status: 404, body: 'nope' }],
+      ['http://10.0.0.3:3210/health', { body: JSON.stringify({ app: 'nginx' }) }],
+    ]))
+    const result = await scanLanHosts({
+      portStart: 3210,
+      portEnd: 3210,
+      targets: targetsOf(['10.0.0.1', 3210], ['10.0.0.2', 3210], ['10.0.0.3', 3210]),
+      selfAddresses: new Set(),
+      probe,
+    })
+    expect(result.hosts).toEqual([])
+  })
+
+  it('并发上限：同时不超过 concurrency 个在途探针', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const probe: HealthProbe = async (url) => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      return new Response(okBody(), { status: 200 })
+    }
+    const targets = Array.from({ length: 50 }, (_, i) => ({ ip: `10.0.0.${i + 1}`, port: 3210 }))
+    const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets, selfAddresses: new Set(), probe, concurrency: 8 })
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+    expect(result.hosts).toHaveLength(50)
+  })
+
+  it('外部 abort：在途探针被中断、未完成目标不领取、promise reject（fail-visible）', async () => {
+    const controller = new AbortController()
+    let probes = 0
+    const probe: HealthProbe = async (url) => {
+      probes++
+      controller.abort()
+      await new Promise((r) => setTimeout(r, 20))
+      return new Response(okBody(), { status: 200 })
+    }
+    const targets = targetsOf(['10.0.0.1', 3210], ['10.0.0.2', 3210], ['10.0.0.3', 3210])
+    await expect(scanLanHosts({
+      portStart: 3210,
+      portEnd: 3210,
+      targets,
+      selfAddresses: new Set(),
+      probe,
+      signal: controller.signal,
+      concurrency: 1,
+    })).rejects.toThrow('lan scan aborted')
+    // 并发 1：首个探针 abort 后不再领取后续目标（无并发第二扫描 pile-up）
+    expect(probes).toBe(1)
+  })
+
+  it('目标为空：直接完成零结果（空表单点扫描不报错）', async () => {
+    const probe = vi.fn()
+    const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: [], selfAddresses: new Set(), probe })
+    expect(result.hosts).toEqual([])
+    expect(probe).not.toHaveBeenCalled()
+  })
+})

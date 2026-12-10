@@ -108,7 +108,8 @@ function hostRange(address: string, netmask: string): string[] {
   // 大网段（前缀 < /22）不整扫：收敛到本机所在 /24（显式不做跨子网，见 FULL_SCAN_MAX_PREFIX）。
   const scanPrefix = prefix < FULL_SCAN_MAX_PREFIX ? CAPPED_PREFIX : prefix
   const scanMask = scanPrefix === 0 ? 0 : (IPV4_ALL_ONES << (IPV4_BIT_WIDTH - scanPrefix)) >>> 0
-  const scanNetwork = ip & scanMask
+  // 位运算结果是带符号 32 位（≥0x80000000 的网段为负）：必须归一成无符号再参与算术比较
+  const scanNetwork = (ip & scanMask) >>> 0
   // 去网络地址（首）与广播地址（尾）：遍历上界 = broadcast（网络位 + 主机位全 1）
   const broadcast = (scanNetwork | (~scanMask >>> 0)) >>> 0
   const hosts: string[] = []

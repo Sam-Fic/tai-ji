@@ -328,6 +328,18 @@ describe('关闭即清空表单与连接态', () => {
     await expectReopenedFormEmpty(rl)
     expect(byTestId('remote-link-addr-input'), '重开后手动表单地址框在场').not.toBeNull()
   })
+
+  it('扫描结果行入口（parts 无 token）：地址锁定预填、令牌字段留空（S5：令牌仍需从对方机器复制）', async () => {
+    await mountOpened({ parts: { host: '192.168.1.23', port: 3212 } })
+    expect(byTestId('remote-link-addr-locked'), '扫描入口同样走地址锁定形态').not.toBeNull()
+    expect(byTestId('remote-link-dlg-addr')?.text()).toBe('192.168.1.23:3212')
+    expect(inputValueOf('remote-link-token-input')).toBe('')
+    // 令牌留空提交：不发起连接，出校验错误（不产假进行中）
+    await byTestId('remote-link-submit')!.trigger('click')
+    await flushPromises()
+    expect(ipc.rlConnect).not.toHaveBeenCalled()
+    expect(byTestId('remote-link-token-error'), '空令牌提交出内联校验错误').not.toBeNull()
+  })
 })
 
 describe('连接在途时收起对话框即断开', () => {

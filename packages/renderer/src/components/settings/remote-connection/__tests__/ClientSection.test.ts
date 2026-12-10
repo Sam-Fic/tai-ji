@@ -12,7 +12,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
+import type { DiscoveredHost, RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
 
 const ipc = vi.hoisted(() => ({
   rlGetStatus: vi.fn(),
@@ -248,5 +248,114 @@ describe('添加主机卡', () => {
     const rl = useRemoteLink()
     expect(rl.dialogOpen.value).toBe(true)
     expect(rl.dialogPreset.value).toEqual({ savable: true })
+  })
+})
+
+describe('局域网扫描（desktop-remote-connect M2 B 期）', () => {
+  const SELF_DISC: DiscoveredHost = { host: '192.168.1.20', port: 3210, hostname: 'my-mac', appVersion: '0.13.12', protocolVersion: 1, isSelf: true }
+  const PEER_DISC: DiscoveredHost = { host: '192.168.1.23', port: 3212, hostname: 'mac-mini-lan', appVersion: '0.13.12', protocolVersion: 1, isSelf: false }
+  const OLD_DISC: DiscoveredHost = { host: '192.168.1.40', port: 3210, hostname: 'studio-imac', appVersion: '0.11.16', protocolVersion: 0, isSelf: false }
+  const SCAN_SNAPSHOT = { ok: true as const, hosts: [SELF_DISC, PEER_DISC, OLD_DISC], durationMs: 1234 }
+
+  let discoverListener: ((h: DiscoveredHost) => void) | null = null
+  /** invoke 悬挂（模拟扫描在途），返回终态放行句柄 */
+  let resolveScan: ((r: unknown) => void) | null = null
+
+  beforeEach(() => {
+    discoverListener = null
+    resolveScan = null
+    ipc.rlOnDiscoverResult.mockImplementation((cb: (h: DiscoveredHost) => void) => {
+      discoverListener = cb
+      return () => {}
+    })
+    ipc.rlDiscover.mockImplementation(() => new Promise((resolve) => { resolveScan = resolve }))
+  })
+
+  /** 挂载 → 点扫描链（进入 running）→ 渐进推送三行 → invoke 终态对账（done） */
+  async function scanThrough(): Promise<void> {
+    await mountPage()
+    await byTestId('remote-link-scan-link')!.trigger('click')
+    await flushPromises()
+    discoverListener?.(SELF_DISC)
+    discoverListener?.(PEER_DISC)
+    discoverListener?.(OLD_DISC)
+    await flushPromises()
+    resolveScan?.(SCAN_SNAPSHOT)
+    await flushPromises()
+  }
+
+  function scanRows(): DOMWrapper<Element>[] {
+    return [...document.body.querySelectorAll('[data-testid="remote-link-scan-row"]')].map((el) => new DOMWrapper(el))
+  }
+
+  it('idle 态：手动填写与扫描局域网两条灰字链在场', async () => {
+    await mountPage()
+    expect(byTestId('remote-link-add-manual')).not.toBeNull()
+    expect(byTestId('remote-link-scan-link')).not.toBeNull()
+  })
+
+  it('running 态：链接变进度行（无重新扫描入口）；推送行渐进出现（S1 链路）', async () => {
+    await mountPage()
+    await byTestId('remote-link-scan-link')!.trigger('click')
+    await flushPromises()
+    expect(byTestId('remote-link-scan-progress'), '进度行在场').not.toBeNull()
+    expect(byTestId('remote-link-scan-rescan'), '进行中无重扫入口').toBeNull()
+    discoverListener?.(SELF_DISC)
+    await flushPromises()
+    expect(scanRows()).toHaveLength(1)
+    expect(scanRows()[0]!.attributes('data-self')).toBe('true')
+  })
+
+  it('结果行三态（S4/S6）：本机标「本机」不可连；协议不等标「需升级」连接禁用；可连行连接钮在场', async () => {
+    await scanThrough()
+    const rows = scanRows()
+    expect(rows).toHaveLength(3)
+    // 本机行：self 标记 + 无连接钮 + 「就是这台机器」提示
+    expect(rows[0]!.attributes('data-self')).toBe('true')
+    expect(byTestId('remote-link-scan-self-tag')?.text()).toBe(zhCN.settings.remoteLink.page.selfTag)
+    expect(rows[0]!.text()).toContain(zhCN.settings.remoteLink.page.selfHint)
+    expect(rows[0]!.findAll('button')).toHaveLength(0)
+    // 需升级行：warn 标记 + 连接钮 disabled
+    expect(rows[2]!.attributes('data-upgrade')).toBe('true')
+    expect(byTestId('remote-link-scan-upgrade-tag')?.text()).toBe(zhCN.settings.remoteLink.page.upgradeTag)
+    const upgradeBtn = byTestId(`remote-link-scan-connect-${OLD_DISC.host}:${OLD_DISC.port}`)
+    expect(upgradeBtn?.attributes('disabled')).toBeDefined()
+    // 可连行：连接钮 enabled
+    const peerBtn = byTestId(`remote-link-scan-connect-${PEER_DISC.host}:${PEER_DISC.port}`)
+    expect(peerBtn?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('done 态：发现 N 台 + 重新扫描入口；已保存分组标签仅扫描结果在场时显示', async () => {
+    await scanThrough()
+    expect(byTestId('remote-link-scan-progress')).toBeNull()
+    expect(byTestId('remote-link-scan-done')?.text()).toContain('3')
+    expect(byTestId('remote-link-scan-rescan')).not.toBeNull()
+    expect(byTestId('remote-link-saved-label')?.text()).toBe(zhCN.settings.remoteLink.page.savedLabel)
+    // 无结果扫描：分组标签不出现
+    resolveScan = null
+    ipc.rlDiscover.mockResolvedValueOnce({ ok: true, hosts: [], durationMs: 50 })
+    await byTestId('remote-link-scan-rescan')!.trigger('click')
+    await flushPromises()
+    expect(byTestId('remote-link-saved-label')).toBeNull()
+    expect(byTestId('remote-link-scan-empty'), '零结果给显式空态文案').not.toBeNull()
+  })
+
+  it('结果行点「连接」：预填地址进对话框、令牌留空（S5；store 派发 parts + savable）', async () => {
+    await scanThrough()
+    const { useRemoteLinkStore } = await import('@/stores/remote-link')
+    const store = useRemoteLinkStore()
+    await byTestId(`remote-link-scan-connect-${PEER_DISC.host}:${PEER_DISC.port}`)!.trigger('click')
+    await flushPromises()
+    expect(store.dialogOpen).toBe(true)
+    expect(store.dialogPreset).toEqual({ parts: { host: PEER_DISC.host, port: PEER_DISC.port }, savable: true })
+  })
+
+  it('扫描通道异常：错误 toast 显形，UI 不留假进行中', async () => {
+    await mountPage()
+    ipc.rlDiscover.mockRejectedValueOnce(new Error('ipc channel broken'))
+    await byTestId('remote-link-scan-link')!.trigger('click')
+    await flushPromises()
+    expect(toastMocks.error).toHaveBeenCalled()
+    expect(byTestId('remote-link-scan-link'), '回到 idle 链形态').not.toBeNull()
   })
 })

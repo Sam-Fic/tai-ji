@@ -46,13 +46,13 @@ interface AuthResultPayload { // oe-exempt:20261201:test:wire 契约 auth.result
   hostInfo?: Record<string, unknown>
 }
 
-async function startManager(authToken: string | null, options: ConnectionManagerOptions = {}): Promise<Harness> {
+async function startManager(authToken: string | null, options: ConnectionManagerOptions = {}, startHost: string = '127.0.0.1'): Promise<Harness> {
   const conn = new ConnectionManager(0, {
     onConnect: () => {},
     onMessage: async () => {},
     sendError: () => {},
   }, authToken, options)
-  await conn.start()
+  await conn.start(startHost)
   const httpServer = (conn as unknown as { httpServer: { address: () => { port: number } } }).httpServer
   const addr = httpServer.address()
   if (!addr) throw new Error('httpServer has no address after start()')
@@ -465,5 +465,91 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       const addr = (conn as unknown as { httpServer: { address: () => { address: string } } }).httpServer.address()
       expect(addr?.address).toBe('127.0.0.1')
     })
+  })
+})
+
+describe('/health 探针形状（desktop-remote-connect M2 局域网扫描 B 期）', () => {
+  const opened: Harness[] = []
+
+  afterEach(async () => {
+    for (const harness of opened.reverse()) await harness.conn.stop()
+    opened.length = 0
+  })
+
+  interface HealthBody { // oe-exempt:20261212:test:wire 契约 /health 载荷的测试侧形状锚（生产源在 connection-manager）
+    status?: string
+    uptime?: number
+    app?: string
+    hostname?: string
+    appVersion?: string
+    protocolVersion?: number
+    runtimeId?: string
+    token?: string
+  }
+
+  async function getHealth(port: number): Promise<{ keys: string[]; body: HealthBody }> {
+    const res = await fetch(`http://127.0.0.1:${port}/health`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as HealthBody
+    return { keys: Object.keys(body).sort(), body }
+  }
+
+  function sendRemoteAccess(ws: WebSocket, enabled: boolean, id: string): void {
+    ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_FRAME_TYPE, id, payload: { enabled } }))
+  }
+
+  function awaitRemoteAccessAck(ws: WebSocket, id: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      ws.on('error', reject)
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { type: string; id?: string }
+        if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === id) resolve()
+      })
+    })
+  }
+
+  it('关态（回环绑定）恰 {status, uptime}：既有消费方形状逐字段不变（S2）', async () => {
+    opened.push(await startManager(SPAWN_TOKEN))
+    const { keys, body } = await getHealth(opened[0]!.port)
+    expect(keys).toEqual(['status', 'uptime'])
+    expect(body.status).toBe('ok')
+    expect(typeof body.uptime).toBe('number')
+    expect(body.app).toBeUndefined()
+    expect(body.runtimeId).toBeUndefined()
+    expect(body.token).toBeUndefined()
+  })
+
+  it('开态（spawn 即 0.0.0.0）恰六字段：status/uptime + app/hostname/appVersion/protocolVersion（与 buildHostInfo 同源、不含秘密）', async () => {
+    opened.push(await startManager(SPAWN_TOKEN, { appVersion: TEST_APP_VERSION, hostEnvironment: TEST_HOST_ENVIRONMENT, runtimeId: 'rid-1' }, '0.0.0.0'))
+    const { keys, body } = await getHealth(opened[0]!.port)
+    expect(keys).toEqual(['app', 'appVersion', 'hostname', 'protocolVersion', 'status', 'uptime'])
+    expect(body.status).toBe('ok')
+    expect(body.app).toBe('taiji')
+    expect(body.hostname).toBe(TEST_HOST_ENVIRONMENT.hostname)
+    expect(body.appVersion).toBe(TEST_APP_VERSION)
+    expect(body.protocolVersion).toBe(REMOTE_PROTOCOL_VERSION)
+    expect(body.runtimeId).toBeUndefined()
+    expect(body.token).toBeUndefined()
+  })
+
+  it('换绑链路形状跟随：回环 spawn → 帧开 → 六字段；帧关 → 回到恰两字段（开态判定锚在绑定面事实）', async () => {
+    opened.push(await startManager(SPAWN_TOKEN, { appVersion: TEST_APP_VERSION, hostEnvironment: TEST_HOST_ENVIRONMENT }))
+    const { port } = opened[0]!
+    const { keys: offKeys } = await getHealth(port)
+    expect(offKeys).toEqual(['status', 'uptime'])
+
+    const { ws } = await connectAndAuth(port, SPAWN_TOKEN)
+    sendRemoteAccess(ws, true, 'health-on')
+    await awaitRemoteAccessAck(ws, 'health-on')
+    const { keys: onKeys, body } = await getHealth(port)
+    expect(onKeys).toEqual(['app', 'appVersion', 'hostname', 'protocolVersion', 'status', 'uptime'])
+    expect(body.app).toBe('taiji')
+    expect(body.protocolVersion).toBe(REMOTE_PROTOCOL_VERSION)
+
+    sendRemoteAccess(ws, false, 'health-off')
+    await awaitRemoteAccessAck(ws, 'health-off')
+    const { keys: backKeys } = await getHealth(port)
+    expect(backKeys).toEqual(['status', 'uptime'])
+    ws.close()
   })
 })
