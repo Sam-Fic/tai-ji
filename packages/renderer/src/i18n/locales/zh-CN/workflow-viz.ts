@@ -41,6 +41,8 @@ export default {
     dagLoading: '解析 workflow 结构…',
     dagRetryParse: '重试解析',
     dagErrorParseFailed: 'DAG 解析失败，已切换为列表视图',
+    dagErrorUnsupported: '脚本不满足 workflow 封闭方言，无法解析结构图',
+    unsupportedFindingsTitle: '方言检查结果（按规则修改脚本后可解析）',
     dagErrorNoScriptSource: '该 run 由旧格式创建，无脚本蓝图可解析',
     dagErrorRecordNotFound: '该 run 无运行记录（可能已被清理）',
     dagErrorPathRejected: '运行记录路径不可访问',
@@ -55,6 +57,7 @@ export default {
     callPointInstances: '{n} 实例',
     callPointFailed: '{n} 失败',
     callPointPlaceholder: '未触发 · 0 实例',
+    callPointAgentRef: '模板',
     // 未匹配实例分组（D2⑥：零命中/歧义实例不静默丢弃，画布下方指定分组展示）
     unmatchedGroupTitle: '未匹配实例',
     unmatchedPhaseUnknown: '未归属 phase',

@@ -3,7 +3,8 @@
  * vi.mock（纯函数 + 组件 props 驱动 mount，无依赖 mock 面）。
  *
  * 并入来源（基名）：
- *  - blueprint-match（两级判据/多命中裁决/未匹配分组，13 例）
+ *  - blueprint-match（tier0 事实挂接/rt 派生/legacy 两级判据/未匹配分组，13+8 例）
+ *  - blueprint-attribution（deriveDisplayDag 分区复制/展示键/分区序事实化，8 例）
  *  - gantt-segments（分段派生纯函数 + u0 实采样本，29 例；fixtures 相对 __dirname
  *    读取，产物与原文件同目录，路径不变）
  *  - run-name（normalizeWorkflowScriptName 三形态，6 例）
@@ -22,7 +23,7 @@ import { mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { matchInstancesToNodes, templateLiteralLength } from '../blueprint-match'
-import { reattributeDagPhases } from '../blueprint-attribution'
+import { deriveDisplayDag, displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import {
   deriveWorkflowGanttSegments,
   deriveCallView,
@@ -55,7 +56,7 @@ function call(id: number, agent: string, phase: string): WorkflowAgentCall {
   return { id, agent, phase, status: 'done' }
 }
 
-describe('blueprint-match：D2 两级判据', () => {
+describe('blueprint-match：legacy 两级判据（旧 record 无 dispatchChain 回退，随记录保留期消亡）', () => {
   it('先 phase 后正则：同名调用点跨 phase 复用由 phase 判据天然分流', () => {
     const dag = {
       nodes: [
@@ -77,7 +78,7 @@ describe('blueprint-match：D2 两级判据', () => {
   })
 })
 
-describe('blueprint-match：tier 2 名称族回落（方案 C 归属修正）', () => {
+describe('blueprint-match：tier 2 名称族回落（legacy 旧 record 方案 C 归属修正）', () => {
   it('词法 default 调用点 × 运行时具名 phase 实例：跨 phase 按模板挂接（W2 实测形态）', () => {
     // wave-executor 形态：executeDevNode 在全部 phase() 之前声明 → 调用点词法归属
     // default；实例运行时 phase = 并行执行开发节点
@@ -148,7 +149,7 @@ describe('blueprint-match：tier 2 名称族回落（方案 C 归属修正）', 
   })
 })
 
-describe('blueprint-match：D2 多命中裁决', () => {
+describe('blueprint-match：D2 多命中裁决（legacy 旧 record）', () => {
   it('同词根双调用点：按字面段总长降序取更具体者（S3 场景）', () => {
     const dag = {
       nodes: [
@@ -214,7 +215,7 @@ describe('blueprint-match：D2 多命中裁决', () => {
   })
 })
 
-describe('blueprint-match：未匹配分组（不静默丢弃）', () => {
+describe('blueprint-match：未匹配分组（legacy 路径，不静默丢弃）', () => {
   it('零命中实例进未匹配分组（hitCount=0）', () => {
     const dag = { nodes: [node('n1', 'dev-${…}', '^dev-.*$', 'p')] }
     const result = matchInstancesToNodes(dag, [call(0, 'other-agent', 'p')])
@@ -266,9 +267,118 @@ describe('blueprint-match：挂接与防御机制', () => {
 })
 })
 
-describe('blueprint-attribution：方案 C 展示层重归属', () => {
-  function attrNode(id: string, templateName: string, matchPattern: string, phase: string): WorkflowDagNode {
-    return { id, kind: 'agent', templateName, matchPattern, phase, line: 1 }
+describe('blueprint-match：tier0 事实挂接（阶段 3 渲染事实化，dispatchChain 精确命中）', () => {
+  /** 带调用点坐标的静态节点（解析器产物形态：id 内嵌 L/C，col = callee 起始列 1-based）。 */
+  function coordNode(id: string, line: number, col: number, phase: string, templateName = 'dev-${…}'): WorkflowDagNode {
+    return { id, kind: 'agent', templateName, matchPattern: '^dev-.*$', phase, line, col }
+  }
+
+  /** 带派发链的运行时实例（阶段 0 事实字段：帧内 → 外，列与节点 col 同基零偏移）。 */
+  function chainCall(id: number, frames: Array<{ line: number; column: number }>, phase: string, agent = 'dev-a'): WorkflowAgentCall {
+    return { id, agent, phase, status: 'done', callSite: frames[0], dispatchChain: frames }
+  }
+
+  it('精确命中：帧 (line,column) 与节点 (line,col) 完全相等（V0-3 列零偏移锚）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(0, [{ line: 12, column: 5 }], 'p')])
+    expect(result.byNode.get('agent-L12-C5')?.map((c) => c.id)).toEqual([0])
+    expect(result.unmatched).toHaveLength(0)
+    expect(result.derivedNodes).toHaveLength(0)
+  })
+
+  it('列差一即未命中（零容差——列零偏移已由 V0-3 真机确认，无容差路径）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(0, [{ line: 12, column: 6 }], 'p')])
+    expect(result.byNode.has('agent-L12-C5')).toBe(false)
+    expect(result.derivedNodes.map((n) => n.id)).toEqual(['rt-L12-C6'])
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('派发链逐帧：实现点帧不登记节点，沿链向外命中派发调用点帧（helper 形态）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 20, column: 9 }, { line: 12, column: 5 }], 'p'),
+    ])
+    expect(result.byNode.get('agent-L12-C5')).toHaveLength(1)
+    expect(result.derivedNodes).toHaveLength(0)
+  })
+
+  it('多帧命中取链中最内层（帧序即优先序，非跨度裁决）', () => {
+    const dag = {
+      nodes: [coordNode('inner', 12, 5, 'p'), coordNode('outer', 30, 7, 'q')],
+    }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 12, column: 5 }, { line: 30, column: 7 }], 'p'),
+    ])
+    expect(result.byNode.get('inner')?.map((c) => c.id)).toEqual([0])
+    expect(result.byNode.has('outer')).toBe(false)
+  })
+
+  it('只认事实：帧命中与模板名/实例名无关（词法猜路径退役）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p', 'reviewer-${…}')] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 12, column: 5 }], 'p', 'totally-unrelated-name'),
+    ])
+    expect(result.byNode.get('agent-L12-C5')).toHaveLength(1)
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('未命中 → 运行时派生节点：id rt-L-C 帧坐标、kind runtime、phase/label 取实例事实', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(3, [{ line: 3, column: 7 }], '动态评审', 'ad-hoc-agent')])
+    expect(result.derivedNodes).toEqual([
+      {
+        id: 'rt-L3-C7',
+        kind: 'runtime',
+        templateName: '*',
+        matchPattern: '',
+        phase: '动态评审',
+        line: 3,
+        col: 7,
+        label: 'ad-hoc-agent',
+      },
+    ])
+    expect(result.byNode.get('rt-L3-C7')?.map((c) => c.id)).toEqual([3])
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('同帧坐标实例共享同一派生节点（并行扇出动态派发点形态）', () => {
+    const dag = { nodes: [] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 8, column: 2 }], 'batch', 'm-0'),
+      chainCall(1, [{ line: 8, column: 2 }], 'batch', 'm-1'),
+    ])
+    expect(result.derivedNodes).toHaveLength(1)
+    expect(result.byNode.get('rt-L8-C2')?.map((c) => c.agent)).toEqual(['m-0', 'm-1'])
+  })
+
+  it('dispatchChain 空/缺失 → legacy 路径（phase 等值 + 模板正则，不落派生节点）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const legacy: WorkflowAgentCall = { id: 0, agent: 'dev-a', phase: 'p', status: 'done' }
+    const emptyChain: WorkflowAgentCall = { id: 1, agent: 'dev-b', phase: 'p', status: 'done', dispatchChain: [] }
+    const result = matchInstancesToNodes(dag, [legacy, emptyChain])
+    expect(result.byNode.get('agent-L12-C5')?.map((c) => c.id)).toEqual([0, 1])
+    expect(result.derivedNodes).toHaveLength(0)
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('零调用点 run + dispatchChain 实例：全部落派生节点，零未匹配（对照 legacy 零命中形态）', () => {
+    const result = matchInstancesToNodes({ nodes: [] }, [chainCall(0, [{ line: 2, column: 3 }], 'p')])
+    expect(result.byNode.get('rt-L2-C3')).toHaveLength(1)
+    expect(result.unmatched).toHaveLength(0)
+  })
+})
+
+describe('blueprint-attribution：deriveDisplayDag（阶段 3 展示派生：静态骨架 + 分区复制）', () => {
+  function attrNode(partial: Partial<WorkflowDagNode> & { id: string }): WorkflowDagNode {
+    return {
+      kind: 'agent',
+      templateName: 'n-${…}',
+      matchPattern: '^n-.*$',
+      phase: 'default',
+      line: 1,
+      ...partial,
+    }
   }
 
   function attrCall(id: number, agent: string, phase: string): WorkflowAgentCall {
@@ -279,67 +389,218 @@ describe('blueprint-attribution：方案 C 展示层重归属', () => {
     return { nodes, edges: [], phases, parallelGroups: [], loops: [] }
   }
 
-  it('挂接实例的运行时 phase 改写节点显示 phase；零实例节点保持词法 phase', () => {
+  it('multi 节点在 possiblePhases 各分区各一副本；实例按分区过滤互不混淆（V3-2 形态）', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'committer', phase: 'default', phaseCertainty: 'multi', possiblePhases: ['gates', 'heal'] })],
+      [{ name: 'gates', order: 0 }, { name: 'heal', order: 1 }],
+    )
+    // 匹配产物手工构造（挂接行为归 blueprint-match 节；本节只验展示派生）
+    const match = {
+      byNode: new Map([
+        ['committer', [attrCall(0, 'c-1', 'gates'), attrCall(1, 'c-2', 'heal')]],
+      ]),
+      derivedNodes: [],
+      unmatched: [],
+    }
+    const display = deriveDisplayDag(dag, match)
+    expect(display.dag.nodes.map((n) => `${n.id}@${n.phase}`)).toEqual(['committer@gates', 'committer@heal'])
+    expect(display.instancesByNode.get('committer@gates')?.map((c) => c.agent)).toEqual(['c-1'])
+    expect(display.instancesByNode.get('committer@heal')?.map((c) => c.agent)).toEqual(['c-2'])
+    expect(replicatedNodeIds(display.dag)).toEqual(new Set(['committer']))
+  })
+
+  it('multi 零实例：静态骨架两分区各一副本（零实例列表不造键）；副本 phase 即分区名', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a', 'b'] })],
+      [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
+    )
+    const display = deriveDisplayDag(dag)
+    expect(display.dag.nodes.map((n) => n.phase)).toEqual(['a', 'b'])
+    expect(display.instancesByNode.size).toBe(0)
+    expect(display.dag.phases.map((p) => p.name)).toEqual(['a', 'b'])
+  })
+
+  it('single 节点单分区、展示键 = node.id（键空间零迁移）；实例全量挂接不过滤', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phase: 'a', phaseCertainty: 'single', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }],
+    )
+    const match = matchInstancesToNodes(dag, [attrCall(0, 'n-a', 'a')])
+    const display = deriveDisplayDag(dag, match)
+    expect(display.dag.nodes).toHaveLength(1)
+    expect(display.instancesByNode.get('n1')?.map((c) => c.agent)).toEqual(['n-a'])
+    expect(replicatedNodeIds(display.dag).size).toBe(0)
+    expect(displayKeyOf(display.dag.nodes[0] as WorkflowDagNode, replicatedNodeIds(display.dag))).toBe('n1')
+  })
+
+  it('分区序 = 静态声明序不重排；实例携带的运行时新增 phase 按节点首现补尾', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phase: 'a', phaseCertainty: 'single', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
+    )
+    const rtNode: WorkflowDagNode = {
+      id: 'rt-L9-C1', kind: 'runtime', templateName: '*', matchPattern: '',
+      phase: 'runtime-only', line: 9, col: 1, label: 'ad-hoc',
+    }
+    const display = deriveDisplayDag(dag, {
+      byNode: new Map([['rt-L9-C1', [attrCall(0, 'ad-hoc', 'runtime-only')]]]),
+      derivedNodes: [rtNode],
+      unmatched: [],
+    })
+    // 静态序保持（渲染不再重排）；runtime-only 补尾
+    expect(display.dag.phases.map((p) => p.name)).toEqual(['a', 'b', 'runtime-only'])
+    expect(display.dag.phases.map((p) => p.order)).toEqual([0, 1, 2])
+    expect(display.dag.nodes.find((n) => n.id === 'rt-L9-C1')?.phase).toBe('runtime-only')
+  })
+
+  it('unphase 节点落缺省桶分区；dynamic 节点按 possiblePhases 复制', () => {
     const dag = fullDag(
       [
-        attrNode('n1', 'node-${…}', '^node-.*$', 'default'),
-        attrNode('n2', '接替-${…}', '^接替-.*$', 'default'),
+        attrNode({ id: 'up', phase: 'default', phaseCertainty: 'unphase', possiblePhases: [] }),
+        attrNode({ id: 'dyn', phase: 'default', phaseCertainty: 'dynamic', possiblePhases: ['x', 'y'] }),
       ],
-      [{ name: '并行执行开发节点', order: 0 }],
+      [{ name: 'x', order: 0 }, { name: 'y', order: 1 }],
     )
-    const byNode = new Map([['n1', [attrCall(0, 'node-node-a', '并行执行开发节点')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(out.nodes.find((n) => n.id === 'n1')?.phase).toBe('并行执行开发节点')
-    // 零实例不被猜测改写（名称族→phase 显式映射表是 spec §9.4 登记的边界）
-    expect(out.nodes.find((n) => n.id === 'n2')?.phase).toBe('default')
+    const display = deriveDisplayDag(dag)
+    expect(display.dag.nodes.filter((n) => n.id === 'up').map((n) => n.phase)).toEqual(['default'])
+    expect(display.dag.nodes.filter((n) => n.id === 'dyn').map((n) => n.phase)).toEqual(['x', 'y'])
   })
 
-  it('实例 phase 分裂取众数（并列取 taskIndex 首现者）', () => {
-    const dag = fullDag([attrNode('n1', 'r-${…}', '^r-.*$', 'alpha')], [{ name: 'alpha', order: 0 }, { name: 'beta', order: 1 }])
-    const byNode = new Map([
-      ['n1', [attrCall(0, 'r-a', 'beta'), attrCall(1, 'r-b', 'beta'), attrCall(2, 'r-c', 'alpha')]],
-    ])
-    expect(reattributeDagPhases(dag, byNode).nodes[0].phase).toBe('beta')
-  })
-
-  it('分区清单序 = 运行时执行序优先，静态词法序补尾，运行时新增 phase 再补尾', () => {
-    // wave-executor 实测形态：失败聚合/修复组的 phase() 词法先于校验/开发段声明
+  it('实例 phase 事实在 possiblePhases 之外时如实并入分区集（事实优先于静态可能面）', () => {
     const dag = fullDag(
-      [attrNode('n1', 'node-${…}', '^node-.*$', '并行执行开发节点')],
-      [
-        { name: '失败聚合裁决', order: 0 },
-        { name: '校验执行计划', order: 1 },
-        { name: '并行执行开发节点', order: 2 },
-      ],
+      [attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }],
     )
-    const runOrder = ['校验执行计划', '并行执行开发节点', '失败聚合裁决']
-    const out = reattributeDagPhases(dag, undefined, runOrder)
-    expect(out.phases.map((p) => p.name)).toEqual(runOrder)
-    expect(out.phases.map((p) => p.order)).toEqual([0, 1, 2])
+    const display = deriveDisplayDag(dag, {
+      byNode: new Map([['n1', [attrCall(0, 'n-a', 'surprise')]]]),
+      derivedNodes: [],
+      unmatched: [],
+    })
+    expect(display.dag.nodes.map((n) => n.phase)).toEqual(['a', 'surprise'])
+    expect(display.instancesByNode.get('n1@surprise')?.map((c) => c.agent)).toEqual(['n-a'])
   })
 
-  it('实例携带的运行时新增 phase（两侧清单都没有）按节点序首现补尾', () => {
-    const dag = fullDag([attrNode('n1', 'r-${…}', '^r-.*$', 'default')], [{ name: 'dev', order: 0 }])
-    const byNode = new Map([['n1', [attrCall(0, 'r-a', 'runtime-only')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(out.phases.map((p) => p.name)).toEqual(['dev', 'runtime-only'])
-    expect(out.nodes[0].phase).toBe('runtime-only')
-  })
-
-  it('输入不 mutate；边/并行组/循环照抄（重归属只改 node.phase 与分区清单序）', () => {
+  it('输入不 mutate；边/并行组/循环照抄；复制副本是新对象且节点身份字段不变', () => {
+    const node = attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a', 'b'] })
     const dag: WorkflowDag = {
-      nodes: [attrNode('n1', 'r-${…}', '^r-.*$', 'default')],
+      nodes: [node],
       edges: [{ id: 'e1', from: 'n1', to: 'n1', kind: 'sequence' }],
-      phases: [{ name: 'default', order: 0 }],
+      phases: [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
       parallelGroups: [{ nodeIds: ['n1'] }],
       loops: [],
     }
-    const byNode = new Map([['n1', [attrCall(0, 'r-a', 'dev')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(dag.nodes[0].phase).toBe('default')
-    expect(out.edges).toBe(dag.edges)
-    expect(out.parallelGroups).toBe(dag.parallelGroups)
-    expect(out.nodes[0]).not.toBe(dag.nodes[0])
+    const display = deriveDisplayDag(dag)
+    expect(dag.nodes[0]?.phase).toBe('default')
+    expect(display.dag.edges).toBe(dag.edges)
+    expect(display.dag.parallelGroups).toBe(dag.parallelGroups)
+    expect(display.dag.loops).toBe(dag.loops)
+    expect(display.dag.nodes[0]).not.toBe(dag.nodes[0])
+    expect(display.dag.nodes[0]?.id).toBe('n1')
+    expect(display.dag.nodes[0]?.templateName).toBe(node.templateName)
+    expect(display.dag.nodes[0]?.line).toBe(node.line)
+  })
+})
+
+describe('blueprint-match × 11 产物 fixture：未匹配归零断言（V3-2 单测形态）', () => {
+  interface FixtureNode {
+    id: string
+    kind: string
+    templateName: string
+    phase: string
+    line: number
+    col: number
+    phaseCertainty?: string
+    possiblePhases?: string[]
+  }
+  interface FixtureScript {
+    name: string
+    nodes: FixtureNode[]
+  }
+
+  // 采集时点 fixture（u0 样本同先例）：11 产物节点坐标投影，权威源 = subagent-core 快照测试
+  const fixture = JSON.parse(
+    readFileSync(resolve(__dirname, 'fixtures', 'product-dag-nodes.json'), 'utf-8'),
+  ) as { scripts: FixtureScript[] }
+
+  const expectedNodeCounts: Record<string, number> = {
+    batch: 1,
+    'fan-out': 2,
+    chain: 3,
+    'map-reduce': 2,
+    parallel: 1,
+    'review-fix-loop': 7,
+    'scatter-gather': 3,
+    'dev-merge-gates': 8,
+    merge: 5,
+    'pr-lifecycle': 10,
+    'wait-until': 0,
+  }
+
+  it('fixture 锚定：11 产物齐备且节点数与解析器快照一致', () => {
+    expect(fixture.scripts).toHaveLength(11)
+    for (const script of fixture.scripts) {
+      expect(script.nodes).toHaveLength(expectedNodeCounts[script.name] as number)
+    }
+  })
+
+  it('11 产物 × 合成 dispatchChain（节点坐标构造）：全部命中，未匹配 = 0 且零派生', () => {
+    for (const script of fixture.scripts) {
+      const nodes: WorkflowDagNode[] = script.nodes.map((n) => ({
+        id: n.id,
+        kind: 'agent',
+        templateName: n.templateName,
+        matchPattern: '^.*$',
+        phase: n.phase,
+        line: n.line,
+        col: n.col,
+        phaseCertainty: 'single',
+        possiblePhases: [n.phase],
+      }))
+      // 合成实例：dispatchChain = 静态节点帧坐标（V0-1/V2-4 事实形态——帧落在调用点）
+      const calls: WorkflowAgentCall[] = nodes.map((n, i) => ({
+        id: i,
+        agent: `inst-${i}`,
+        phase: n.phase,
+        status: 'done',
+        callSite: { line: n.line, column: n.col ?? 1 },
+        dispatchChain: [{ line: n.line, column: n.col ?? 1 }],
+      }))
+      const result = matchInstancesToNodes({ nodes }, calls)
+      expect(result.unmatched).toHaveLength(0)
+      expect(result.derivedNodes).toHaveLength(0)
+      expect([...result.byNode.values()].reduce((sum, list) => sum + list.length, 0)).toBe(nodes.length)
+    }
+  })
+
+  it('dev-merge-gates：multi/dynamic 节点分区复制后 gates/修复相分区各有节点（V3-2 形态单测化）', () => {
+    const script = fixture.scripts.find((s) => s.name === 'dev-merge-gates')
+    expect(script).toBeDefined()
+    const nodes: WorkflowDagNode[] = (script?.nodes ?? []).map((n) => ({
+      id: n.id,
+      kind: 'agent',
+      templateName: n.templateName,
+      matchPattern: '^.*$',
+      phase: n.phase,
+      line: n.line,
+      col: n.col,
+      phaseCertainty: n.phaseCertainty as WorkflowDagNode['phaseCertainty'],
+      possiblePhases: n.possiblePhases,
+    }))
+    const phases = [...new Set(nodes.flatMap((n) => n.possiblePhases ?? [n.phase]))]
+      .map((name, order) => ({ name, order }))
+    const dag: WorkflowDag = { nodes, edges: [], phases, parallelGroups: [], loops: [] }
+    const display = deriveDisplayDag(dag)
+    const byPartition = new Map<string, number>()
+    for (const node of display.dag.nodes) byPartition.set(node.phase, (byPartition.get(node.phase) ?? 0) + 1)
+    // 三分区各有节点（审查修复循环/聚合裁决/修复执行——分析器事实分区名可能演化，断言「≥3 个非空分区」形态）
+    expect([...byPartition.values()].filter((count) => count > 0).length).toBeGreaterThanOrEqual(3)
+    // multi/dynamic 节点副本数 = possiblePhases 数（互不混淆的分区呈现）
+    for (const node of nodes) {
+      if (node.phaseCertainty !== 'multi' && node.phaseCertainty !== 'dynamic') continue
+      const copies = display.dag.nodes.filter((n) => n.id === node.id)
+      expect(copies).toHaveLength(node.possiblePhases?.length ?? 1)
+      expect(new Set(copies.map((n) => n.phase)).size).toBe(copies.length)
+    }
   })
 })
 
@@ -2633,6 +2894,95 @@ describe('WorkflowVizDag 画布视觉（workflow-overlay-refine D3）', () => {
   it('节点主体底色浮起：fill-surface-2 亮于分区 fill-surface（三层底色递进——demo §6 版式）', () => {
     const wrapper = mountDag()
     expect(wrapper.find('[data-testid="wfvz-dag-node-n-gate"] rect').classes()).toContain('fill-surface-2')
+  })
+})
+
+describe('阶段 3 渲染事实化画布（黑盒 DOM）：分区复制副本 + agentRef 列 + rt 派生节点', () => {
+  it('multi 节点在两分区各呈一副本（同 id、异分区），实例各归本分区不混淆', () => {
+    const node: WorkflowDagNode = {
+      id: 'committer', kind: 'agent', templateName: 'dmg-committer', matchPattern: '^dmg-committer$',
+      phase: 'default', line: 40, col: 3, phaseCertainty: 'multi', possiblePhases: ['gates', 'heal'],
+    }
+    const staticDag: WorkflowDag = {
+      nodes: [node],
+      edges: [],
+      phases: [{ name: 'gates', order: 0 }, { name: 'heal', order: 1 }],
+      parallelGroups: [],
+      loops: [],
+    }
+    const calls: WorkflowAgentCall[] = [
+      { id: 0, agent: 'c-gates', phase: 'gates', status: 'done' },
+      { id: 1, agent: 'c-heal', phase: 'heal', status: 'done' },
+    ]
+    const match = matchInstancesToNodes(staticDag, [
+      { ...calls[0]!, dispatchChain: [{ line: 40, column: 3 }] },
+      { ...calls[1]!, dispatchChain: [{ line: 40, column: 3 }] },
+    ])
+    const display = deriveDisplayDag(staticDag, match)
+    const wrapper = mountDag(display.dag, {
+      instancesByNode: display.instancesByNode,
+      nodeStates: {
+        'committer@gates': 'done',
+        'committer@heal': 'running',
+      },
+    })
+    // 同一节点 id 两副本，各归分区（data-wfvz-phase 区分；节点身份字段不变）
+    const groups = wrapper.findAll('[data-wfvz-node="committer"]')
+    expect(groups).toHaveLength(2)
+    expect(groups.map((g) => g.attributes('data-wfvz-phase')).sort()).toEqual(['gates', 'heal'])
+    // 实例互不混淆：gates 副本只带 c-gates，heal 副本只带 c-heal（DOM 序 = 分区序；
+    // chip text 含 <title> 悬停文本，用 contains 断言）
+    const agentNames = groups.map((g) => g.findAll('[data-wfvz-instance]').map((chip) => chip.text()))
+    expect(agentNames[0]).toHaveLength(1)
+    expect(agentNames[0]?.[0]).toContain('c-gates')
+    expect(agentNames[1]).toHaveLength(1)
+    expect(agentNames[1]?.[0]).toContain('c-heal')
+  })
+
+  it('agentRef 列可见：节点 meta 行含模板 basename（悬停全文），实例 chip 悬停含完整路径', () => {
+    const dagInput: WorkflowDag = {
+      phases: [{ name: 'p', order: 0 }],
+      nodes: [node({ id: 'n1', templateName: 'dmg-committer', phase: 'p' })],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(dagInput, {
+      instancesByNode: new Map([[
+        'n1',
+        [{ id: 7, agent: 'dmg-committer-1', phase: 'p', status: 'done', agentRef: '/repo/.agents/agents/dmg-committer.md' }],
+      ]]),
+    })
+    const meta = wrapper.find('[data-testid="wfvz-dag-node-n1"] text:nth-of-type(2)')
+    expect(meta.text()).toContain('模板')
+    expect(meta.text()).toContain('dmg-committer.md')
+    // meta 悬停全文 = 元信息行全文（basename 形态）；完整路径在实例 chip 悬停
+    expect(meta.find('title').text()).toContain('模板 dmg-committer.md')
+    const chip = wrapper.find('[data-testid="wfvz-dag-instance-7"] text')
+    expect(chip.find('title').text()).toBe('dmg-committer-1 — /repo/.agents/agents/dmg-committer.md')
+  })
+
+  it('rt 派生节点（tier0 未命中事实派生）：标题取首实例 agent 名，meta 带模板列', () => {
+    const dagInput: WorkflowDag = {
+      phases: [{ name: 'p', order: 0 }],
+      nodes: [{
+        id: 'rt-L3-C7', kind: 'runtime', templateName: '*', matchPattern: '',
+        phase: 'p', line: 3, col: 7, label: 'ad-hoc-reviewer',
+      }],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(dagInput, {
+      instancesByNode: new Map([[
+        'rt-L3-C7',
+        [{ id: 1, agent: 'ad-hoc-reviewer', phase: 'p', status: 'done', agentRef: '/agents/reviewer.md' }],
+      ]]),
+    })
+    const group = wrapper.find('[data-wfvz-node="rt-L3-C7"]')
+    expect(group.exists()).toBe(true)
+    expect(group.find('[data-kind]').attributes('data-kind')).toBe('runtime')
+    expect(group.find('text').text()).toContain('ad-hoc-reviewer')
   })
 })
 })

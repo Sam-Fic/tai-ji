@@ -679,6 +679,42 @@ describe('WorkflowVizOverlay DAG 不可得降级（黑盒 DOM）', () => {
     const wrapper = mountOverlay({ dagError: { code: 'channel', message: 'rpc failed' } })
     expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('获取 workflow 结构失败')
   })
+
+  it('unsupported 态（阶段 3 V3-5）：不渲染空图——方言 findings 摘要列表（ruleId/行号/归因）+ 降级实例列表仍在', () => {
+    const dagError: WorkflowVizDagLoadError = {
+      code: 'unsupported',
+      message: 'dialect violation',
+      findings: [
+        { ruleId: 'R-A', severity: 'error', line: 12, message: 'agent 只能作为调用指令使用' },
+        { ruleId: 'R-G', severity: 'warning', line: 30, message: '第一个实参不是字面量/模板/变量名' },
+      ],
+    }
+    const wrapper = mountOverlay({ dagError, run: run({ agentCalls: [
+      { id: 0, agent: 'reviewer-biz', phase: 'review', status: 'done' },
+    ] }) })
+    // 画布不渲染（不渲染空图）；unsupported 专属容器在场
+    expect(wrapper.find('[data-testid="wfvz-dag-svg"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="wfvz-overlay-unsupported"]').exists()).toBe(true)
+    // 主文案 = 封闭方言归因；无重试入口（unsupported 随脚本内容可变，重开即重拉）
+    expect(wrapper.find('[data-testid="wfvz-overlay-dag-error"]').text()).toContain('封闭方言')
+    expect(wrapper.find('[data-testid="wfvz-overlay-dag-retry"]').exists()).toBe(false)
+    // findings 逐条：ruleId + 行号 + 归因 + severity 分档（观察锚 data-severity）
+    const findings = wrapper.findAll('[data-testid="wfvz-overlay-unsupported-finding"]')
+    expect(findings).toHaveLength(2)
+    expect(findings[0]?.text()).toContain('R-A')
+    expect(findings[0]?.text()).toContain('L12')
+    expect(findings[0]?.text()).toContain('agent 只能作为调用指令使用')
+    expect(findings[0]?.attributes('data-severity')).toBe('error')
+    expect(findings[1]?.attributes('data-severity')).toBe('warning')
+    // 事实派生的实例列表仍降级展示（设计 §3.1-5：事实列表不随结构不可得丢失）
+    expect(wrapper.find('[data-testid="wfvz-overlay-dag-fallback-call"]').exists()).toBe(true)
+  })
+
+  it('unsupported 无 findings（防御形态）：容器在场、列表零渲染，不挂整壳', () => {
+    const wrapper = mountOverlay({ dagError: { code: 'unsupported', message: 'dialect violation' } })
+    expect(wrapper.find('[data-testid="wfvz-overlay-unsupported"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="wfvz-overlay-unsupported-finding"]')).toHaveLength(0)
+  })
 })
 
 describe('WorkflowVizOverlay 一级 tab（scheduler 整合 2026-10-06，黑盒 DOM）', () => {

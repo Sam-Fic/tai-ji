@@ -37,6 +37,7 @@
  *   细道折返；自环边（from===to）画不出合法的四中点正交环，不产出几何。
  * 折点处用小半径圆弧过渡（视觉圆角，路由仍严格轴对齐）。
  */
+import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import { WORKFLOW_DAG_DEFAULT_PHASE, type WorkflowDag, type WorkflowDagNode, type WorkflowDagPhase } from '@taiji/shared'
 
 /** 节点卡片尺寸（px，画布坐标系）。 */
@@ -129,6 +130,11 @@ export function computeFitTransform(
 /** 布局后的节点几何（x/y = 主体左上角，h = 主体高恒 DAG_NODE_H，zoneH = 主体下方实例卡区总高——方案 C 三层结构：实例是卡外独立小卡，节点总占位高 = h + zoneH）。 */
 export interface DagLayoutNode { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
   node: WorkflowDagNode
+  /**
+   * 渲染键（展示键）：单分区节点 = node.id；multi/dynamic 分区复制节点 =
+   * `<nodeId>@<phase>`（同一节点 id 多副本，v-for 键去重；单源 = blueprint-attribution）。
+   */
+  key: string
   x: number
   y: number
   h: number
@@ -190,6 +196,7 @@ function layoutCluster(
   members: WorkflowDagNode[],
   x: number,
   nodeZones: Map<string, number>,
+  replicated: ReadonlySet<string>,
 ): {
   cluster: DagLayoutCluster
   placed: DagLayoutNode[]
@@ -197,8 +204,10 @@ function layoutCluster(
   const placed: DagLayoutNode[] = []
   let cursorY = CLUSTER_PAD_TOP + CLUSTER_TITLE_H
   for (const node of members) {
-    const zoneH = nodeZones.get(node.id) ?? instanceZoneHeight(0)
-    placed.push({ node, x: x + CLUSTER_PAD_X, y: cursorY, h: DAG_NODE_H, zoneH })
+    // 展示键优先（复制节点按分区副本各自高度表），node.id 兼容直消费方（未复制节点两键同形）
+    const zoneKey = displayKeyOf(node, replicated)
+    const zoneH = nodeZones.get(zoneKey) ?? nodeZones.get(node.id) ?? instanceZoneHeight(0)
+    placed.push({ node, key: zoneKey, x: x + CLUSTER_PAD_X, y: cursorY, h: DAG_NODE_H, zoneH })
     cursorY += DAG_NODE_H + zoneH + NODE_GAP
   }
   const singleNodeMinHeight = CLUSTER_PAD_TOP + CLUSTER_TITLE_H + DAG_NODE_H + CLUSTER_PAD_BOTTOM
@@ -341,10 +350,13 @@ export function layoutDag(dag: WorkflowDag, nodeZones: DagNodeZoneMap = new Map(
   const orderedPhases = expandPhases(dag)
   const byPhase = groupNodesByPhase(dag)
   const visibleColOfPhase = computeVisibleColOfPhase(orderedPhases, byPhase)
+  // 复制节点 id 集（multi/dynamic 分区复制——展示键与分区副本判定单源 blueprint-attribution）
+  const replicated = replicatedNodeIds(dag)
   const colOfNode = new Map<string, number>()
   for (const node of dag.nodes) {
     const col = visibleColOfPhase.get(node.phase)
-    if (col !== undefined) colOfNode.set(node.id, col)
+    // 复制节点边锚列取首副本（副本 id 同键——精确边路由归阶段 4 D-1 拓扑列序）
+    if (col !== undefined && !colOfNode.has(node.id)) colOfNode.set(node.id, col)
   }
   const gapExtra = computeGapExtra(dag, colOfNode)
 
@@ -359,7 +371,7 @@ export function layoutDag(dag: WorkflowDag, nodeZones: DagNodeZoneMap = new Map(
     // 有节点（未触发零实例调用点）时如实保留，非 default 空分区保留为纯脚本段
     if (isHiddenEmptyPhase(phase.name, members)) continue
     if (visibleOrder > 0) cursorX += Math.max(CLUSTER_GAP_X, gapExtra.get(visibleOrder - 1) ?? 0)
-    const { cluster, placed } = layoutCluster(phase.name, visibleOrder + 1, members, cursorX, nodeZones)
+    const { cluster, placed } = layoutCluster(phase.name, visibleOrder + 1, members, cursorX, nodeZones, replicated)
     clusters.push(cluster)
     nodes.push(...placed)
     maxBottom = Math.max(maxBottom, cluster.height)

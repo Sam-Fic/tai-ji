@@ -27,9 +27,9 @@
   经 props.instancesByNode 接收已匹配映射（D2 产物含 tier 2 名称族回落，宿主单处
   派生），用于节点实例行渲染与布局高度表；run 停止叠加（D9）消费 run 级原始输入
   （runStatus/runOutcome）归一为 stopTone 传入节点卡片（作用于在途实例行 dot）；
-  当前 phase 分区高亮经 props.activePhase（已派生，由壳透传）。dag prop = 宿主的
-  重归属派生视图（blueprint-attribution：调用点按实例运行时 phase 落回语义分区，
-  分区按执行序）。
+  当前 phase 分区高亮经 props.activePhase（已派生，由壳透传）。dag prop = 宿主的展示
+  派生视图（blueprint-attribution deriveDisplayDag：静态声明定骨架、multi/dynamic 节点
+  按 possiblePhases 分区复制、实例按分区过滤，运行时永不重排）。
 -->
 <template>
   <div
@@ -156,20 +156,20 @@
              着色由节点卡片 tone computed 整组切换 Tailwind 类） -->
         <g
           v-for="ln in layout.nodes"
-          :key="ln.node.id"
+          :key="ln.key"
           :transform="`translate(${ln.x},${ln.y})`"
           :data-wfvz-node="ln.node.id"
           :data-wfvz-phase="ln.node.phase"
-          :data-state="nodeState(ln.node.id)"
+          :data-state="nodeState(ln.node)"
           :data-stop-tone="stopTone ?? undefined"
           :data-testid="`wfvz-dag-node-${ln.node.id}`"
         >
           <WorkflowVizDagNodeGuard>
             <WorkflowVizDagNode
               :node="ln.node"
-              :status="nodeState(ln.node.id)"
+              :status="nodeState(ln.node)"
               :stop-tone="stopTone"
-              :instances="instancesByNode?.get(ln.node.id)"
+              :instances="nodeInstances(ln.node)"
             />
           </WorkflowVizDagNodeGuard>
         </g>
@@ -207,11 +207,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WorkflowAgentCall, WorkflowDag, WorkflowDagEdgeKind, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowDag, WorkflowDagEdgeKind, WorkflowDagNode, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
 import { instanceZoneHeight, layoutDag, PREDICATE_MAX_CHARS, predicateBadgeWidth } from './layout'
 import { layoutEdges } from './layout-edges'
 import { useDagViewport } from './useDagViewport'
+import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import WorkflowVizDagNode from './WorkflowVizDagNode.vue'
 import WorkflowVizDagNodeGuard from './WorkflowVizDagNodeGuard.vue'
 import type { WorkflowVizDagClickPayload, WorkflowVizDagNodeStatus, WorkflowVizDagStopTone } from './types'
@@ -231,8 +232,9 @@ const props = defineProps<{
   /** 当前 phase 分区（已派生；命中分区 accent 描边高亮）。 */
   activePhase?: string | null
   /**
-   * 执行实例挂接映射（D2 匹配单源 matchInstancesToNodes().byNode，宿主单处派生；
-   * nodeId → 实例列表 taskIndex 升序）。画布消费两处：节点实例行渲染 + 增高节点
+   * 执行实例挂接映射（展示键 → 实例列表，deriveDisplayDag 产物，宿主单处派生；键 =
+   * displayKeyOf——multi/dynamic 分区复制节点 `<nodeId>@<phase>`，单分区节点 node.id；
+   * 列表已按分区过滤，taskIndex 升序）。画布消费两处：节点实例行渲染 + 增高节点
    * 的布局高度表。缺省（数据未就绪）= 全部节点零实例形态（模板名标题、基准高）。
    */
   instancesByNode?: Map<string, WorkflowAgentCall[]>
@@ -297,29 +299,36 @@ function formatStageOrder(order: number): string {
 const EMPTY_DAG: WorkflowDag = { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] }
 
 /**
- * 节点实例卡区高度表（方案 C demo §3.3 三层形态：实例 = 主体外独立小卡，全部节点
- * 的卡区按 instanceZoneHeight 派生——0 实例也含一行虚线占位卡；与节点卡片同一高度
- * 函数，布局几何与卡片渲染单源，不会出现小卡溢出分区矩形。挂接映射未就绪/零实例
- * 节点缺省键 = 0 实例占位卡高，由 layout 兜底）。
+ * 节点实例卡区高度表（展示键 → zoneH；缺省键按 0 实例占位卡高）。键与布局侧
+ * displayKeyOf 同源——复制节点按分区副本各自实例数增高。
  */
 const instanceZones = computed(() => {
   const zones = new Map<string, number>()
   const byNode = props.instancesByNode
   if (byNode === undefined) return zones
-  for (const [id, calls] of byNode) {
-    zones.set(id, instanceZoneHeight(calls.length))
+  for (const [key, calls] of byNode) {
+    zones.set(key, instanceZoneHeight(calls.length))
   }
   return zones
 })
+
+/** 复制节点 id 集（展示键判定单源 blueprint-attribution；副本集随 dag 派生一次）。 */
+const replicated = computed(() => replicatedNodeIds(props.dag ?? EMPTY_DAG))
+
+/** 展示键查找：节点状态（Host 已按展示键派生，复制节点分区副本各自七态）。 */
+function nodeState(node: WorkflowDagNode): WorkflowVizDagNodeStatus {
+  return props.nodeStates?.[displayKeyOf(node, replicated.value)] ?? 'pending'
+}
+
+/** 展示键查找：节点实例（复制节点取本分区过滤后的列表）。 */
+function nodeInstances(node: WorkflowDagNode): WorkflowAgentCall[] | undefined {
+  return props.instancesByNode?.get(displayKeyOf(node, replicated.value))
+}
 
 const layout = computed(() => layoutDag(props.dag ?? EMPTY_DAG, instanceZones.value))
 const edges = computed(() => layoutEdges(props.dag ?? EMPTY_DAG, layout.value.nodes))
 const conditionalEdges = computed(() => edges.value.filter((le) => le.edge.kind === 'conditional' && le.edge.predicate))
 const isEmptyDag = computed(() => (props.dag?.nodes.length ?? 0) === 0)
-
-function nodeState(nodeId: string): WorkflowVizDagNodeStatus {
-  return props.nodeStates?.[nodeId] ?? 'pending'
-}
 
 /**
  * D9 停止叠加归一（叠加两档只属于「被停止的 run」，正常完成不是停止）：
@@ -340,7 +349,7 @@ const stopTone = computed<WorkflowVizDagStopTone>(() => {
 
 // 视口（fit/free 状态机与 pan/zoom 手势）单源在 useDagViewport composable——
 // 2026-11 拆出（本组件 script setup 超 300 行门禁上限，拆分纯搬移零行为变更）；
-// 切 run 重置锚 = 节点 id 集签名（重归属派生视图引用不稳，签名判等防实例流式
+// 切 run 重置锚 = 节点 id 集签名（展示派生视图引用不稳，签名判等防实例流式
 // 到达误判切 run——机制注释见 composable）；画布点击路由（emit 依赖）留本组件，
 // 经 onCanvasClick 注入（function 声明提升使其可前向引用）。
 const {
@@ -372,16 +381,20 @@ function routeClick(target: EventTarget | null): void {
   const nodeEl = (el as Element).closest('[data-wfvz-node]')
   if (nodeEl) {
     const id = nodeEl.getAttribute('data-wfvz-node') ?? ''
-    const node = props.dag?.nodes.find((n) => n.id === id)
-    if (!node) return
-    const instances = props.instancesByNode?.get(id)
+    const dag = props.dag
+    const node = dag?.nodes.find((n) => n.id === id)
+    if (dag === undefined || dag === null || node === undefined) return
+    // 展示键查找（复制节点取本分区副本的实例列表；点击落点副本经 data-wfvz-phase 定位）
+    const phaseAttr = nodeEl.getAttribute('data-wfvz-phase') ?? node.phase
+    const replica = dag.nodes.find((n) => n.id === id && n.phase === phaseAttr) ?? node
+    const instances = props.instancesByNode?.get(displayKeyOf(replica, replicated.value))
     if (instances !== undefined && instances.length > 0) {
       // 末位实例（taskIndex 最大——「最近一次」语义；AgentStreamDrawer.openAgent
       // 对已开 tab 仅激活，实现「再点切回」）
       emit('select', { semantic: 'agent', callId: instances[instances.length - 1].id })
       return
     }
-    emit('select', { semantic: 'phase', phase: node.phase })
+    emit('select', { semantic: 'phase', phase: replica.phase })
     return
   }
   const clusterEl = (el as Element).closest('[data-wfvz-cluster]')
