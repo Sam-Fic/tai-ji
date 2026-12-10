@@ -13,7 +13,10 @@
  *
  * 不可信输入边界：/health 响应来自局域网任意主机，判定只采信 app === 'taiji' + 字段
  * 形状校验（fail-visible：形状不符按非 taiji 处理不列结果）；伪造响应的后果 = 误标
- * 「taiji 主机」，无权限提升（后续连接仍需 token 鉴权），取舍已在设计声明。
+ * 「taiji 主机」，无权限提升（后续连接仍需 token 鉴权），取舍已在设计声明。载荷预算
+ * （C2-F1/C6-3/C6-2）：响应体字节数上界 64KB（声明头快拒 + 实际字节数复核，超界拒判），
+ * hostname/appVersion 判定后截断 128 字符——形状校验不含长度预算，大 body / 超长字段
+ * 不能经判定返回值进入结果行与渲染广播。
  *
  * 依赖方向：node:os（网卡枚举）+ 全局 fetch（Node ≥18 内置）；不 import electron，
  * main 单测可全量驱动（nics / targets / probe 全部可注入）。
@@ -24,8 +27,26 @@ import type { DiscoveredHost } from '@taiji/shared'
 /** 单次探针超时（ms）：远程网络调用超时，ADR-0190 白名单①（设计规格值 300）。 */
 export const PROBE_TIMEOUT_MS = 300
 
-/** 并发探针上限（设计规格值 256）：同网段 /24×10 端口 ≈ 2540 目标，2 波内收束。 */
+/** 并发探针上限（设计规格值 256）：同网段 /24×10 端口 ≈ 2540 目标，约 10 波收束（ceil(2540/256)）。 */
 export const PROBE_CONCURRENCY = 256
+
+/**
+ * /health 响应体字节数上界（C2-F1/C6-3/C6-2 修复）：超界拒判不进判定。taiji /health
+ * 载荷是百字节量级定形 JSON（恰 2 或 6 字段），64KB 已是千倍冗余；无上界时恶意/异常
+ * 主机的超大响应体会全文缓冲 + JSON.parse + 字符串驻留（实测 16MB body 探针侧堆尖峰
+ * 60MB、RSS 轮次累积），且大 body 解析占主事件循环会让慢探针的迟到响应越过 300ms
+ * 截止混入结果集——上界从根上消除这个白名单①声明被旁路的形态。双通道检查：
+ * Content-Length 声明超界直接拒（快路径，不读 body）；body 读入后实际字节数复核
+ * （chunked / 无声明头时的慢路径兑底）。
+ */
+export const MAX_HEALTH_BODY_BYTES = 64 * 1024
+
+/**
+ * 自报字段截断长度（hostname/appVersion，C6-3）：展示用字段，128 字符远超真实主机名
+ * 与版本号形态；判定后截断——超长字符串不进 DiscoveredHost，不经 RL_DISCOVER_RESULT
+ * 渲染面广播给 renderer（渐进集无界累积的入口在判定返回值，收在这里即收在全链）。
+ */
+const MAX_HEALTH_FIELD_LENGTH = 128
 
 /**
  * 全网段扫描的网段规模上界（前缀长度阈值，设计规格「/22」）：接口网段前缀 ≥ /22
@@ -171,9 +192,11 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
   if (body === null || typeof body !== 'object') return null
   const record = body as Record<string, unknown>
   if (record.app !== 'taiji') return null
+  // 自报字段判定后截断（C6-3）：hostname/appVersion 展示用，超长串不进结果行
+  const truncateField = (value: string): string => (value.length > MAX_HEALTH_FIELD_LENGTH ? value.slice(0, MAX_HEALTH_FIELD_LENGTH) : value)
   return {
-    hostname: typeof record.hostname === 'string' ? record.hostname : '',
-    appVersion: typeof record.appVersion === 'string' ? record.appVersion : '',
+    hostname: typeof record.hostname === 'string' ? truncateField(record.hostname) : '',
+    appVersion: typeof record.appVersion === 'string' ? truncateField(record.appVersion) : '',
     protocolVersion: typeof record.protocolVersion === 'number' && Number.isFinite(record.protocolVersion) ? record.protocolVersion : -1,
     isSelf: isSelfAddress,
   }
@@ -247,9 +270,15 @@ export async function scanLanHosts(options: ScanLanHostsOptions): Promise<ScanLa
       return
     }
     if (!response.ok) return
+    // 响应体字节数上界（C2-F1/C6-3/C6-2）：声明头超界直接拒判（快路径不读 body）；
+    // 读入后实际字节数复核（chunked / 无声明头时兑底）。超界 = 判定不进行，该目标不列结果。
+    const declaredLength = Number(response.headers.get('content-length'))
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_HEALTH_BODY_BYTES) return
     let bodyText: string
     try {
-      bodyText = await response.text()
+      const bodyBuffer = await response.arrayBuffer()
+      if (bodyBuffer.byteLength > MAX_HEALTH_BODY_BYTES) return
+      bodyText = new TextDecoder().decode(bodyBuffer)
     } catch {
       return
     }

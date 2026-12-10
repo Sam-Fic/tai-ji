@@ -119,6 +119,15 @@ describe('judgeTaijiHealth（响应判定，不可信输入）', () => {
     const body = JSON.stringify({ app: 'taiji', hostname: 42, appVersion: null, protocolVersion: 'x' })
     expect(judgeTaijiHealth(body, true)).toEqual({ hostname: '', appVersion: '', protocolVersion: -1, isSelf: true })
   })
+
+  it('载荷预算（C6-3）：超长 hostname 判定后截断 128 字符，不进结果行全串', () => {
+    const huge = 'h'.repeat(16 * 1024 * 1024)
+    const body = JSON.stringify({ app: 'taiji', hostname: huge, appVersion: '0.13.12', protocolVersion: 1 })
+    const judged = judgeTaijiHealth(body, false)
+    expect(judged).not.toBeNull()
+    expect(judged!.hostname.length).toBe(128)
+    expect(judged!.appVersion).toBe('0.13.12')
+  })
 })
 
 describe('scanLanHosts（执行器：注入 targets + probe）', () => {
@@ -226,5 +235,39 @@ describe('scanLanHosts（执行器：注入 targets + probe）', () => {
     const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: [], selfAddresses: new Set(), probe })
     expect(result.hosts).toEqual([])
     expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('载荷预算（C2-F1）：响应体超 64KB 上界拒判不列结果（实际字节数复核路径）', async () => {
+    const bigJson = JSON.stringify({ app: 'taiji', hostname: 'bloated', appVersion: '0', protocolVersion: 1, pad: 'x'.repeat(64 * 1024) })
+    expect(bigJson.length).toBeGreaterThan(64 * 1024)
+    const { probe, seen } = probeMap(new Map([
+      ['http://192.168.1.1:3210/health', { body: bigJson }],
+    ]))
+    const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: targetsOf(['192.168.1.1', 3210]), probe, selfAddresses: SELF })
+    // 探针发生了（网络可达事实），但判定被上界拦截：不列结果、不触发 onHost
+    expect(seen.has('http://192.168.1.1:3210/health')).toBe(true)
+    expect(result.hosts).toEqual([])
+  })
+
+  it('载荷预算（C2-F1）：声明头超界快路径拒判（content-length > 64KB，不读 body 即拒）', async () => {
+    const seen = new Set<string>()
+    const probe: HealthProbe = async (url) => {
+      seen.add(url)
+      return new Response(okBody('tiny'), { status: 200, headers: { 'content-length': String(16 * 1024 * 1024) } })
+    }
+    const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: targetsOf(['192.168.1.1', 3210]), probe, selfAddresses: SELF })
+    expect(seen.size).toBe(1)
+    expect(result.hosts).toEqual([])
+  })
+
+  it('载荷预算边界：恰在上界内（< 64KB）的正常 taiji 响应照常列出（上界不误杀）', async () => {
+    const nearLimit = JSON.stringify({ app: 'taiji', hostname: 'host-a', appVersion: '0.13.12', protocolVersion: 1, pad: 'x'.repeat(60 * 1024) })
+    expect(nearLimit.length).toBeLessThan(64 * 1024)
+    const { probe } = probeMap(new Map([
+      ['http://192.168.1.1:3210/health', { body: nearLimit }],
+    ]))
+    const result = await scanLanHosts({ portStart: 3210, portEnd: 3210, targets: targetsOf(['192.168.1.1', 3210]), probe, selfAddresses: SELF })
+    expect(result.hosts).toHaveLength(1)
+    expect(result.hosts[0]?.hostname).toBe('host-a')
   })
 })
