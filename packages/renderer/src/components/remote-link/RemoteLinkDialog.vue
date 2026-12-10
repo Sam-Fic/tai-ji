@@ -492,7 +492,7 @@ function onBackToForm(): void {
 
 function onManageHosts(): void {
   dismissConnectDialog()
-  openSettings('remote-connection')
+  openSettings('remote-access')
 }
 
 /** 打开设置弹层指定分区（AppShell provide('openSettings')；侧栏入口的错误面板「管理远程主机」用。
