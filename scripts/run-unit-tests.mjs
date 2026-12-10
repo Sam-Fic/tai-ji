@@ -241,6 +241,19 @@ function resolveSpawnPlan(pkg, testScript, workerCap) {
     // （→ No test files found 误红，教训见本行注释）。
     const scriptArgs = runtimeWrapper ? [] : trimmed.split(/\s+/).slice(1)
     const capArgs = workerCap ? ['--maxWorkers', String(workerCap)] : []
+    // 包脚本自己已钉 worker 数时（如 renderer 的 --maxWorkers=4）不能再追加第二个：
+    // vitest 的 cac 对单值选项收到 [4, 2] 直接抛错（rc=1、0.0s 假红），且这条只在
+    // resolveWorkerCap 命中时才发作（负载相关 = 偶发假红）。cap 是运行期的资源裁决，
+    // 优先级高于包脚本的静态值，所以摘掉脚本里的旧值而不是放弃 cap。
+    if (capArgs.length > 0) {
+      for (let i = scriptArgs.length - 1; i >= 0; i -= 1) {
+        if (/^--maxWorkers(=|$)/.test(scriptArgs[i])) {
+          const hadInlineValue = scriptArgs[i].includes('=')
+          scriptArgs.splice(i, 1)
+          if (!hadInlineValue && i < scriptArgs.length) scriptArgs.splice(i, 1)
+        }
+      }
+    }
     // 用例/钩子墙钟超时放宽（R-O）：性能判定已解耦为进程树 CPU（负载无关）， vitest 默认
     // 5s 用例墙钟在并发负载下会误杀慢启动用例（实测 load1≈20-30 时单测 3-5 倍墙钟膨胀，
     // 5s 阈值被 0.05s 级噪声击穿）——墙钟只兜真挂死，判死与告警都走 CPU 口径。
