@@ -218,7 +218,7 @@
     "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-model-baseline.test.ts",
     "packages/runtime/src/services/session/__tests__/tail-reader-system-pairing.test.ts",
-    "packages/shared/src/__tests__/chat-notice.test.ts"
+    "packages/shared/src/__tests__/message.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [
@@ -238,6 +238,10 @@
     ],
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts": [
       "provider"
+    ],
+    "packages/shared/src/__tests__/message.test.ts": [
+      "chat",
+      "subagent"
     ]
   },
   "contracts": [
