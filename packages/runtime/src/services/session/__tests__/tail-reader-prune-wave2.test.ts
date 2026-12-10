@@ -610,19 +610,22 @@ describe('prune wave2 · B6-2 显式 history 超阈值解析按窗口收敛 + �
   })
 })
 
-describe('prune wave2 · B6-3 segments sidecar 写入上界 + 读缓存', () => {
-  it('writeSegmentsMetadata 拒绝超限条目（单条 / 累计条数）', async () => {
+describe('prune wave2 · B6-3 segments sidecar 写入 + 读缓存', () => {
+  it('writeSegmentsMetadata 写入恒成功（无上界拒绝语义）：单条超大 / 超量条目均照常在册', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const sid = '66666666-6666-4666-8666-666666666666'
     await store.writeSegmentsMetadata(sid, { clientUuid: 'u-1', timestamp: 1, segments: [{ type: 'text', text: 'ok' }] })
-    await expect(store.writeSegmentsMetadata(sid, { clientUuid: 'u-2', timestamp: 2, segments: [{ type: 'text', text: 'y'.repeat(80 * 1024) }] })).rejects.toThrow()
+    // 旧「单条超限拒绝」已退役：80KB 单条照常写入（写入路径无条数/字节上界裁决）
+    await store.writeSegmentsMetadata(sid, { clientUuid: 'u-2', timestamp: 2, segments: [{ type: 'text', text: 'y'.repeat(80 * 1024) }] })
     for (let index = 0; index < 600; index += 1) {
       await store.writeSegmentsMetadata(sid, { clientUuid: `u-bulk-${index}`, timestamp: index, segments: [{ type: 'text', text: 'x' }] })
-        .then(() => undefined)
-        .catch(() => undefined)
     }
-    expect(true).toBe(true)
+    // 副作用断言：1 + 1 + 600 = 602 条全部在册（无拒绝、无淘汰）
+    const sidecar = JSON.parse(readFileSync(join(root, 'ext-sessions', sid, 'attachments', 'segments.json'), 'utf-8')) as { entries: Array<{ clientUuid?: string }> }
+    expect(sidecar.entries.length).toBe(602)
+    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-1')
+    expect(sidecar.entries.at(-1)?.clientUuid).toBe('u-bulk-599')
   })
 
   it('readSegmentsSidecarSync 按 mtime+size 缓存：缓存命中不重复解析；损坏 warn 一次性', () => {

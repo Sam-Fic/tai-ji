@@ -126,10 +126,9 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
   })
 
   it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {
-    // 回执形状对齐现行契约（session-service.writeSegmentsMetadata → Promise<{ evicted }>，
-    // prune RV-10 淘汰回执）：旧替身返回 undefined 会在 handler 读 result.evicted 时抛
-    // TypeError 转 write_segments_failed，掩盖本用例的放行面断言。
-    const writeSegmentsMetadata = vi.fn(async () => ({ evicted: 0 }))
+    // 回执形状对齐现行契约（session-service.writeSegmentsMetadata → Promise<void>）：
+    // handler 恒回空 payload ack（无淘汰语义），不读返回值；替身返回 undefined 即可。
+    const writeSegmentsMetadata = vi.fn(async () => undefined)
     for (const bad of BAD_UUIDS) {
       const { handler, errors } = makeHandler({ writeSegmentsMetadata })
       await call(handler, { type: 'session.writeSegments', id: 'm1', payload: { sessionId: SID, entry: { clientUuid: bad, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
