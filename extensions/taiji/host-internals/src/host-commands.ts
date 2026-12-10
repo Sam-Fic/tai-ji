@@ -39,6 +39,36 @@ interface CrossSessionSendPayload {
   deliverAs?: CrossSessionSendDeliverAs;
 }
 
+/** base64(JSON) 单参解码；解码/解析失败抛带原因的显式错误。 */
+function decodePayloadJson(encoded: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+  } catch (error) {
+    throw new Error(
+      `${CROSS_SESSION_SEND_COMMAND} payload must be base64(JSON): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** payload 顶层形状 fail-closed：只收非数组普通对象（有运行时 guard，断言安全）。 */
+function assertPayloadObject(decoded: unknown): Record<string, unknown> {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
+    throw new Error(`${CROSS_SESSION_SEND_COMMAND} payload must be a JSON object`);
+  }
+  return decoded as Record<string, unknown>;
+}
+
+/** deliverAs 闭集解析：undefined 直通，闭集外抛显式错误。 */
+function parseDeliverAs(value: unknown): CrossSessionSendDeliverAs | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "steer" && value !== "followUp") {
+    throw new Error(
+      `${CROSS_SESSION_SEND_COMMAND} payload.deliverAs must be "steer" or "followUp" (got ${String(value)})`,
+    );
+  }
+  return value;
+}
+
 /**
  * base64(JSON(payload)) 单参解码 + fail-closed 形状校验。
  * base64 避免内容换行/空白破坏 pi 命令的 args 解析（参数原样余串不 trim、不折叠）。
@@ -50,27 +80,11 @@ function parseCrossSessionSendArgs(args: string): CrossSessionSendPayload {
   if (encoded === "") {
     throw new Error(`${CROSS_SESSION_SEND_COMMAND} requires a base64(JSON(payload)) argument`);
   }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
-  } catch (error) {
-    throw new Error(
-      `${CROSS_SESSION_SEND_COMMAND} payload must be base64(JSON): ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
-    throw new Error(`${CROSS_SESSION_SEND_COMMAND} payload must be a JSON object`);
-  }
-  const payload = decoded as Record<string, unknown>;
+  const payload = assertPayloadObject(decodePayloadJson(encoded));
   if (typeof payload.content !== "string") {
     throw new Error(`${CROSS_SESSION_SEND_COMMAND} payload.content must be a string`);
   }
-  const deliverAs = payload.deliverAs;
-  if (deliverAs !== undefined && deliverAs !== "steer" && deliverAs !== "followUp") {
-    throw new Error(
-      `${CROSS_SESSION_SEND_COMMAND} payload.deliverAs must be "steer" or "followUp" (got ${String(deliverAs)})`,
-    );
-  }
+  const deliverAs = parseDeliverAs(payload.deliverAs);
   return {
     content: payload.content,
     details: payload.details,

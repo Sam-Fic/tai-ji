@@ -1009,6 +1009,97 @@ export class SessionManagerHandler {
     }
   }
 
+  /** card-09-2 §3.2：来源只取路由上下文（parentSessionId），不信 params；label 从父会话
+   * summary 读（不可得即省略，UI 回退短 id），换行压平并截 200 字。 */
+  private resolveSourceLabel(parentSessionId: string): string | undefined {
+    try {
+      return crossSessionSourceLabel(this.opts.sessionService.getSummary(parentSessionId)?.label)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** card-09-2 §3.2：details 构造（sourceLabel 可选展开）。deliveryId = delivery 条目 id
+   *（显式 opts.id），同时是消息回执 / 投递记录判重的唯一凭据。 */
+  private buildCrossSendDetails(
+    parentSessionId: string,
+    sessionId: string,
+    deliveryId: string,
+    sourceLabel: string | undefined,
+  ): ReturnType<typeof assertCrossSessionSendDetails> {
+    return assertCrossSessionSendDetails({
+      schemaVersion: 1,
+      kind: 'agent-cross-session-send',
+      sourceSessionId: parentSessionId,
+      ...(sourceLabel !== undefined ? { sourceLabel } : {}),
+      sourceKind: 'agent',
+      targetSessionId: sessionId,
+      deliveryId,
+      sentAt: new Date().toISOString(),
+    })
+  }
+
+  /** notify-once D2 受理点 arm：notifyId 缺省/畸形 → 不 arm + once 日志；形态合法但同键
+   * 重复 → isError 回包（幂等不变量的执行点）。arm 在投递前——投递失败路径（catch 同步
+   * disarm）保证失败不留幽灵记录（E7：零通知零 undelivered 计数）。 */
+  private armNotifyClaim(
+    parentSessionId: string,
+    sessionId: string,
+    notifyId: string | undefined,
+  ): { armedNotifyId: string | undefined } | SessionManagerErrorResult {
+    const claims = this.opts.claims
+    if (!isSessionManagerNotifyId(notifyId)) {
+      logNotifyIdAbsence('send')
+    }
+    let armedNotifyId: string | undefined
+    if (isSessionManagerNotifyId(notifyId) && claims) {
+      const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
+      if (!armResult.ok) {
+        return { error: 'duplicate notifyId — claim already armed for this agent session' }
+      }
+      armedNotifyId = notifyId
+    }
+    return { armedNotifyId }
+  }
+
+  /** v13.1 D8/D9 失败分型（catch 体提取；锚行 [C02-3/C04-6/C07-16/DR2-3] 原文保留）：
+   * ① persist 抛错（DeliveryPersistFailedError，D8）= 承诺未落盘、条目已回滚——无
+   *    投递承诺产生 → armed 静默删除（E7）+ 错误回包（不存在「已受理」假象）。
+   * ② 其余 throw（出站首败等，D9）= 承诺已 persist——armed 保留（重放以会话记录
+   *    对账接管补投），回包语义 =「已受理并留队，补投归重放对账接管」（[C02-3/C04-6]
+   *    事实驱动：不谎报失败终局、不承诺「将自动补投」、不诱导重发同正文）。 */
+  private sendDispatchFailureResult(
+    parentSessionId: string,
+    sessionId: string,
+    armedNotifyId: string | undefined,
+    e: unknown,
+  ): SessionManagerErrorResult {
+    const message = toErrorMessage(e)
+    const claims = this.opts.claims
+    if (e instanceof DeliveryPersistFailedError) {
+      if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
+      return { error: message, hint: SEND_REJECTED_HINT }
+    }
+    // card-01-1：门后目标消失（gate 通过后 restore 抛点）→ 统一映射，不回退内核原文；
+    // hint 导向 re-list（目标已不在，重试同一 id 无意义）。原文进日志不进回包。
+    // DR-7：与 handle() 同一谓词（isTargetNotFoundForm），收窄为内核精确词形——非内核
+    // 形态（路径含 "not found" 子串、"Model not found:" 等无关文案）原样透传。
+    if (isTargetNotFoundForm(message)) {
+      console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)
+      if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
+      return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
+    }
+    console.warn(`[session-manager] send dispatch failed; promise kept for replay (D9), sid=`, sessionId, message)
+    // [C02-3/C04-6/C07-16] 首败回执事实驱动语义：承诺已留队 + 补投归重放对账（进程重启 /
+    // session_start 差集触发；空闲目标无 settled 边沿，「将自动补投」不成立），禁 retry
+    // 话术（agent 照旧 hint 重发同正文 → 新 deliveryId 双投，同正文无内容级判重）。
+    // [E2] agent 面向文案全英文（工具面 schema/description/hint 同语言）：英文模型读
+    // 不到中文语义时会按「失败即重试」照旧逻辑重发同正文，触发双投（正是本回执要防
+    // 的形态）；扩展侧 send_to_session description 以英文指代本回执（accepted and
+    // queued），文案与指代同语言才可读。
+    return { error: `delivery accepted and queued, outbound send failed (${message}); redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content (it would be delivered twice)`, hint: SEND_QUEUED_HINT }
+  }
+
   /**
    * send 分支（sd-u5：busy 直接拒绝 → 排队投递）。
    *
@@ -1022,47 +1113,17 @@ export class SessionManagerHandler {
     params: SessionManagerSendParams,
   ): Promise<SessionManagerSendResult | SessionManagerErrorResult> {
     const { sessionId, prompt, notifyId } = params
-    // card-09-2 §3.2：来源只取路由上下文（parentSessionId），不信 params；label 从父会话
-    // summary 读（不可得即省略，UI 回退短 id），换行压平并截 200 字。deliveryId = delivery
-    // 条目 id（显式 opts.id），同时是消息回执 / 投递记录判重的唯一凭据。
-    let sourceLabel: string | undefined
-    try {
-      sourceLabel = crossSessionSourceLabel(this.opts.sessionService.getSummary(parentSessionId)?.label)
-    } catch {
-      sourceLabel = undefined
-    }
+    const sourceLabel = this.resolveSourceLabel(parentSessionId)
     const deliveryId = randomUUID()
-    const details = assertCrossSessionSendDetails({
-      schemaVersion: 1,
-      kind: 'agent-cross-session-send',
-      sourceSessionId: parentSessionId,
-      ...(sourceLabel !== undefined ? { sourceLabel } : {}),
-      sourceKind: 'agent',
-      targetSessionId: sessionId,
-      deliveryId,
-      sentAt: new Date().toISOString(),
-    })
+    const details = this.buildCrossSendDetails(parentSessionId, sessionId, deliveryId, sourceLabel)
     // 存在性门（session-free-interconnect）：内存在册 ‖ 磁盘在册即放行（冷会话经 delivery
     // 的 ensureActive 惰性拉起）；不在册（未知/已删/已归档）统一文案 + re-list hint。
     if (!this.sessionExists(sessionId)) {
       return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
     }
-    // notify-once D2 受理点 arm：notifyId 缺省/畸形 → 不 arm + willNotify:false + once 日志；
-    // 形态合法但同键重复 → isError 回包（幂等不变量的执行点）。arm 在投递前——
-    // 投递失败路径（catch 同步 disarm）保证失败不留幽灵记录（E7：零通知零 undelivered 计数）。
-    const claims = this.opts.claims
-    const validNotifyId = isSessionManagerNotifyId(notifyId)
-    if (!validNotifyId) {
-      logNotifyIdAbsence('send')
-    }
-    let armedNotifyId: string | undefined
-    if (validNotifyId && claims) {
-      const armResult = claims.arm({ parentSid: parentSessionId, notifyId, kind: 'claim', sessionId })
-      if (!armResult.ok) {
-        return { error: 'duplicate notifyId — claim already armed for this agent session' }
-      }
-      armedNotifyId = notifyId
-    }
+    const armOutcome = this.armNotifyClaim(parentSessionId, sessionId, notifyId)
+    if ('error' in armOutcome) return armOutcome
+    const armedNotifyId = armOutcome.armedNotifyId
     const armed = armedNotifyId !== undefined
     try {
       // D1 申报制：agent 通路出站文本不附裸标记（无回执锚点），申报 'acceptance' = 受理
@@ -1099,35 +1160,7 @@ export class SessionManagerHandler {
       this.opts.sessionService.clearSessionOutcome(sessionId)
       return { queued: true, willNotify: armed }
     } catch (e) {
-      const message = toErrorMessage(e)
-      // v13.1 D8/D9 失败分型：
-      // ① persist 抛错（DeliveryPersistFailedError，D8）= 承诺未落盘、条目已回滚——无
-      //    投递承诺产生 → armed 静默删除（E7）+ 错误回包（不存在「已受理」假象）。
-      // ② 其余 throw（出站首败等，D9）= 承诺已 persist——armed 保留（重放以会话记录
-      //    对账接管补投），回包语义 =「已受理并留队，补投归重放对账接管」（[C02-3/C04-6]
-      //    事实驱动：不谎报失败终局、不承诺「将自动补投」、不诱导重发同正文）。
-      if (e instanceof DeliveryPersistFailedError) {
-        if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
-        return { error: message, hint: SEND_REJECTED_HINT }
-      }
-      // card-01-1：门后目标消失（gate 通过后 restore 抛点）→ 统一映射，不回退内核原文；
-      // hint 导向 re-list（目标已不在，重试同一 id 无意义）。原文进日志不进回包。
-      // DR-7：与 handle() 同一谓词（isTargetNotFoundForm），收窄为内核精确词形——非内核
-      // 形态（路径含 "not found" 子串、"Model not found:" 等无关文案）原样透传。
-      if (isTargetNotFoundForm(message)) {
-        console.warn(`[session-manager] send target vanished after gate (kernel form mapped): ${message}`)
-        if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
-        return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
-      }
-      console.warn(`[session-manager] send dispatch failed; promise kept for replay (D9), sid=`, sessionId, message)
-      // [C02-3/C04-6/C07-16] 首败回执事实驱动语义：承诺已留队 + 补投归重放对账（进程重启 /
-      // session_start 差集触发；空闲目标无 settled 边沿，「将自动补投」不成立），禁 retry
-      // 话术（agent 照旧 hint 重发同正文 → 新 deliveryId 双投，同正文无内容级判重）。
-      // [E2] agent 面向文案全英文（工具面 schema/description/hint 同语言）：英文模型读
-      // 不到中文语义时会按「失败即重试」照旧逻辑重发同正文，触发双投（正是本回执要防
-      // 的形态）；扩展侧 send_to_session description 以英文指代本回执（accepted and
-      // queued），文案与指代同语言才可读。
-      return { error: `delivery accepted and queued, outbound send failed (${message}); redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content (it would be delivered twice)`, hint: SEND_QUEUED_HINT }
+      return this.sendDispatchFailureResult(parentSessionId, sessionId, armedNotifyId, e)
     }
   }
 
@@ -1214,9 +1247,9 @@ export class SessionManagerHandler {
    * 身份判定不可被 params 伪造。undeliveredResults = 发起方名下全量未送达数
    * （undeliveredCountForParent，与分页/检索无关）。
    */
-  private async handleList(parentSessionId: string, params: SessionManagerListParams): Promise<SessionManagerListResult> {
-    // 数据源 1：侧栏扫描面（活跃 + 磁盘扫描合并；不分归属/来源——R1「全部会话」口径）
-    let entries: SessionManagerSessionSummary[] = this.opts.sessionService
+  /** 数据源 1：侧栏扫描面（活跃 + 磁盘扫描合并；不分归属/来源——R1「全部会话」口径）。 */
+  private listScanEntries(): SessionManagerSessionSummary[] {
+    return this.opts.sessionService
       .listPersistedSessions()
       .flatMap((g) => g.sessions)
       .map((s) => ({
@@ -1228,30 +1261,54 @@ export class SessionManagerHandler {
         spawnSource: s.spawnSource,
         parentAgentSessionId: s.parentAgentSessionId,
       }))
+  }
 
-    // 数据源 2（可选）：归档簿记并入（C1——归档域唯一入口 listArchiveEntries；归档条目无
-    // spawnSource/parentAgentSessionId（簿记不载），lastActiveAt 按 archivedAt 折算）。
-    // archiveService 缺席时整体报错（不静默降级成「无归档」假象）。
+  /** 数据源 2（可选）：归档簿记并入（C1——归档域唯一入口 listArchiveEntries；归档条目无
+   * spawnSource/parentAgentSessionId（簿记不载），lastActiveAt 按 archivedAt 折算）。
+   * archiveService 缺席时整体报错（不静默降级成「无归档」假象）。 */
+  private mergeArchiveEntries(entries: SessionManagerSessionSummary[]): void {
+    const archiveService = this.opts.archiveService
+    if (!archiveService) {
+      throw new Error(ARCHIVE_WIRING_MISSING_ERROR)
+    }
+    // card-05-4/07-3：归档根可读性前置（L6——不得静默降级成「无归档」假象）：根存在但
+    // 不可读/非目录 → 可操作错误；根不存在 = 从未归档的合法空态放行（archive-service 语义不变）。
+    assertArchiveRootReadable(archiveService.archiveRoot)
+    const scannedIds = new Set(entries.map((s) => s.id))
+    for (const ledger of archiveService.listArchiveEntries()) {
+      if (scannedIds.has(ledger.sessionId)) continue // 同 id 让位扫描面
+      entries.push({
+        id: ledger.sessionId,
+        label: ledger.name !== '' ? ledger.name : ledger.sessionId,
+        cwd: ledger.cwd,
+        status: 'archived',
+        lastActiveAt: Date.parse(ledger.archivedAt),
+        archived: true,
+      })
+    }
+  }
+
+  /** search 过滤（G9）：trim 空不过滤；否则大小写不敏感子串命中 label / sessionId / cwd 任一。
+   * card-06-2：search 串先截到 SEARCH_MAX_LENGTH（截断即语义，无报错——导航便利非安全边界）。 */
+  private filterBySearch(entries: SessionManagerSessionSummary[], search: string | undefined): SessionManagerSessionSummary[] {
+    const rawSearch = search ?? ''
+    const boundedSearch = rawSearch.length > SEARCH_MAX_LENGTH ? rawSearch.slice(0, SEARCH_MAX_LENGTH) : rawSearch
+    const needle = boundedSearch.trim().toLowerCase()
+    if (needle === '') return entries
+    return entries.filter(
+      (s) =>
+        s.label.toLowerCase().includes(needle) ||
+        s.id.toLowerCase().includes(needle) ||
+        s.cwd.toLowerCase().includes(needle),
+    )
+  }
+
+  private async handleList(parentSessionId: string, params: SessionManagerListParams): Promise<SessionManagerListResult> {
+    // 数据源 1：侧栏扫描面（活跃 + 磁盘扫描合并；不分归属/来源——R1「全部会话」口径）
+    let entries = this.listScanEntries()
+    // 数据源 2（可选）：归档簿记并入（原地 push，见 mergeArchiveEntries 注释）
     if (params.includeArchived === true) {
-      const archiveService = this.opts.archiveService
-      if (!archiveService) {
-        throw new Error(ARCHIVE_WIRING_MISSING_ERROR)
-      }
-      // card-05-4/07-3：归档根可读性前置（L6——不得静默降级成「无归档」假象）：根存在但
-      // 不可读/非目录 → 可操作错误；根不存在 = 从未归档的合法空态放行（archive-service 语义不变）。
-      assertArchiveRootReadable(archiveService.archiveRoot)
-      const scannedIds = new Set(entries.map((s) => s.id))
-      for (const ledger of archiveService.listArchiveEntries()) {
-        if (scannedIds.has(ledger.sessionId)) continue // 同 id 让位扫描面
-        entries.push({
-          id: ledger.sessionId,
-          label: ledger.name !== '' ? ledger.name : ledger.sessionId,
-          cwd: ledger.cwd,
-          status: 'archived',
-          lastActiveAt: Date.parse(ledger.archivedAt),
-          archived: true,
-        })
-      }
+      this.mergeArchiveEntries(entries)
     }
 
     // 全局重排：lastActiveAt 倒序（G6），并列按 id 码元序升序（分页确定性，G8）
@@ -1262,19 +1319,7 @@ export class SessionManagerHandler {
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })
 
-    // search 过滤（G9）：trim 空不过滤；否则大小写不敏感子串命中 label / sessionId / cwd 任一。
-    // card-06-2：search 串先截到 SEARCH_MAX_LENGTH（截断即语义，无报错——导航便利非安全边界）。
-    const rawSearch = params.search ?? ''
-    const boundedSearch = rawSearch.length > SEARCH_MAX_LENGTH ? rawSearch.slice(0, SEARCH_MAX_LENGTH) : rawSearch
-    const needle = boundedSearch.trim().toLowerCase()
-    if (needle !== '') {
-      entries = entries.filter(
-        (s) =>
-          s.label.toLowerCase().includes(needle) ||
-          s.id.toLowerCase().includes(needle) ||
-          s.cwd.toLowerCase().includes(needle),
-      )
-    }
+    entries = this.filterBySearch(entries, params.search)
 
     // 分页切片（G8）：越界收窄不报错（导航便利非安全边界）
     const total = entries.length

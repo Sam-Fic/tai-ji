@@ -574,29 +574,30 @@ function parseContractFlags(contractsAbs) {
   })
 }
 
-/**
- * R4：完成通知跨表对拍——登记表 result∧display:true 集合 ⟺ 契约面 isCompleteNotify:true 集合，
- * 两个方向各自报红并给出恢复动作（规则语义见文件头 R4 段）。
- */
-function checkCompleteNotifyParity(entries, contractsPath, violations) {
-  const contractsAbs = resolve(ROOT, contractsPath)
-  if (!existsSync(contractsAbs)) {
-    violations.push(`找不到契约目录 ${contractsPath}（isCompleteNotify 对拍无法进行——契约面缺失）`)
+/** 契约面单文件处置：无 customType 跳过 / 多 customType 报红 / 带 isCompleteNotify 标志则入 flagged 集。 */
+function flagContractTypes(item, flagged, violations) {
+  if (item.customTypes.length === 0) return
+  if (item.customTypes.length > 1) {
+    violations.push(
+      `契约面文件 ${relative(ROOT, item.file)} 声明多个 customType（${item.customTypes.join(' / ')}）` +
+        `——一文件一面约定下对拍无法定位，请拆分文件`,
+    )
     return
   }
+  if (item.flagged) flagged.set(item.customTypes[0], item.file)
+}
+
+/** 扫契约目录，收集 isCompleteNotify:true 的 customType → 文件映射（一文件一面）。 */
+function collectFlaggedContractTypes(contractsAbs, violations) {
   const flagged = new Map()
   for (const item of parseContractFlags(contractsAbs)) {
-    if (item.customTypes.length === 0) continue
-    if (item.customTypes.length > 1) {
-      violations.push(
-        `契约面文件 ${relative(ROOT, item.file)} 声明多个 customType（${item.customTypes.join(' / ')}）` +
-          `——一文件一面约定下对拍无法定位，请拆分文件`,
-      )
-      continue
-    }
-    if (item.flagged) flagged.set(item.customTypes[0], item.file)
+    flagContractTypes(item, flagged, violations)
   }
-  const resultNotices = new Set(entries.filter((e) => e.audience === 'result' && e.display).map((e) => e.customType))
+  return flagged
+}
+
+/** 方向一：登记表 result∧display:true 项在契约面缺 isCompleteNotify:true → 报红。 */
+function reportResultNoticesMissingFlags(resultNotices, flagged, violations) {
   for (const ct of resultNotices) {
     if (!flagged.has(ct)) {
       violations.push(
@@ -606,6 +607,10 @@ function checkCompleteNotifyParity(entries, contractsPath, violations) {
       )
     }
   }
+}
+
+/** 方向二：契约面带标志但登记表侧不成立（user 可见原文行 / 无 result 登记）→ 各自报红。 */
+function reportFlaggedTypesWithoutResult(flagged, entries, resultNotices, violations) {
   for (const [ct, file] of flagged) {
     // user+payload+steer（含跨会话 agent 文本）是用户可见原文行，display:true 属用户行合法形，
     // 不代表 result：契约面若误标 isCompleteNotify:true，读侧不会隐藏原始行，折叠判据却已
@@ -626,6 +631,22 @@ function checkCompleteNotifyParity(entries, contractsPath, violations) {
       )
     }
   }
+}
+
+/**
+ * R4：完成通知跨表对拍——登记表 result∧display:true 集合 ⟺ 契约面 isCompleteNotify:true 集合，
+ * 两个方向各自报红并给出恢复动作（规则语义见文件头 R4 段）。
+ */
+function checkCompleteNotifyParity(entries, contractsPath, violations) {
+  const contractsAbs = resolve(ROOT, contractsPath)
+  if (!existsSync(contractsAbs)) {
+    violations.push(`找不到契约目录 ${contractsPath}（isCompleteNotify 对拍无法进行——契约面缺失）`)
+    return
+  }
+  const flagged = collectFlaggedContractTypes(contractsAbs, violations)
+  const resultNotices = new Set(entries.filter((e) => e.audience === 'result' && e.display).map((e) => e.customType))
+  reportResultNoticesMissingFlags(resultNotices, flagged, violations)
+  reportFlaggedTypesWithoutResult(flagged, entries, resultNotices, violations)
 }
 
 export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY, contractsPath = CONTRACTS_DIR } = {}) {

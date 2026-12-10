@@ -1067,13 +1067,22 @@ export function createSessionDeliveryRegistry(
    * 中整段跳过不投（dmg-r1-1：撤销/已送达文本不随批次重发，撤销粒度不再放大为整批）；定位
    * 失败（结构不符）才放弃拆分整条投递（不猜测切分——宁合不裂），放弃即 warn 显形。
    */
+  /** [D2②] 无标记文本身份回查（匹配域/误配形态见 matchUnmarkedEntryId）。 */
+  function splitUnmarkedText(text: string, state: RuntimeState, handle: DeliveryHandleV2): ComposedPart[] {
+    const id = matchUnmarkedEntryId(text, state, handle)
+    return id !== undefined ? [{ text, id }] : [{ text }]
+  }
+
+  /** 尾 gap 校验：cursor 后仍有剩余文本时按 gap 分类裁决（已出册整段合法；结构不符
+   * 放弃拆分宁合不裂，返回整条降级段）。 */
+  function consumeTrailingGap(text: string, cursor: number, state: RuntimeState): ComposedPart[] | null {
+    if (cursor >= text.length) return null
+    return consumeGap(text.slice(cursor), state) ? null : [{ text }]
+  }
+
   function splitComposed(text: string, state: RuntimeState, handle: DeliveryHandleV2): ComposedPart[] {
     const markers = extractMarkerIds(text)
-    if (markers.length === 0) {
-      // [D2②] 无标记文本身份回查（匹配域/误配形态见 matchUnmarkedEntryId）
-      const id = matchUnmarkedEntryId(text, state, handle)
-      return id !== undefined ? [{ text, id }] : [{ text }]
-    }
+    if (markers.length === 0) return splitUnmarkedText(text, state, handle)
     const parts: ComposedPart[] = []
     let cursor = 0
     for (const record of state.submitted.values()) {
@@ -1088,8 +1097,8 @@ export function createSessionDeliveryRegistry(
       parts.push({ text: record.text, id: record.id })
       cursor = idx + record.text.length
     }
-    if (cursor < text.length && !consumeGap(text.slice(cursor), state)) return [{ text }]
-    return parts
+    const trailing = consumeTrailingGap(text, cursor, state)
+    return trailing ?? parts
   }
 
   /**
@@ -1355,6 +1364,51 @@ export function createSessionDeliveryRegistry(
    *（不变量：被撤销/旧轮/归档条目不得出站）；返回 { text } = 放行（text 可能已被
    * [C04-5] 活体 payload 原位替换）。
    */
+  /** 会话记录锁箱（T6）：读取失败未解锁前拒绝一切投递（补投裁决不可用，宁拒不盲投）。 */
+  function assertTranscriptUnlocked(sessionId: string): void {
+    const lockedReason = lockedTargets.get(sessionId)
+    if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
+  }
+
+  /** [C05-4] 持有窗内登记的撤销意图抑制消费（consume-once，persist-failed parked 留守形态）：
+   * 释放边沿出站前拦截——用户刚尝试撤销的正文不得在「结果未定」形态下照投。意图由用户重试
+   * cancel（写盘恢复后补落终局）或重启重放兑现。
+   * [DR-6] 消费独立集 revokeHoldSuppressed（撤销意图语义；suppressed 是 rebuild 已判
+   * 送达，两语义消费点不同——顶部检查不读本集，resync 重试不被当已送达吞掉）。 */
+  function consumeRevokeHoldSuppressed(state: RuntimeState, sessionId: string, entryId: string | undefined): boolean {
+    if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
+      state.revokeHoldSuppressed.delete(entryId)
+      warn('hold released: entry suppressed by in-window revoke intent (persist-failed parked form) — dispatch skipped, sid=', sessionId, 'id=', entryId)
+      return true
+    }
+    return false
+  }
+
+  /** [C04-5] 出站交接前以条目当前 payload 为准：持有窗内 pending edit 已原位替换内核条目
+   *（内核 edit 对未交接的批内条目放行），attemptSend 时的批载荷快照已陈旧——替换后出站
+   * 必须是新文本（改口丢失 = 撤回粒度之外的第二个不变量违例）。 */
+  function refreshStaleText(handle: DeliveryHandleV2, entryId: string | undefined, text: string): string {
+    if (entryId === undefined) return text
+    const live = handle.entriesFull().active.find((e) => e.id === entryId)
+    if (live && live.payload.kind === 'text') text = live.payload.content
+    return text
+  }
+
+  /** [C01-1] 出站归档门（文本通路）：归档事实 = deps.isSessionArchived（ArchiveService 权威）。
+   * 归档后任何出站（重放补投 / 持有释放续投 / 新投递）一律中止 + 显式上报，不照投（开关表
+   * 「目标已归档 → 跳过 + 上报」行；此前仅重放入口查一次，持有释放续投与直投靠
+   * ensureActive 对归档会话 restore 失败兜底成错误气泡）。抛错走 port.send 首败收尾
+   *（条目留守 failed + 失败上报），重试归用户恢复会话后 resync。 */
+  function assertNotArchived(sessionId: string): void {
+    if (deps.isSessionArchived?.(sessionId) === true) {
+      deps.getMessageBus()?.publish(sessionId, {
+        type: 'message.error',
+        payload: { sessionId, message: '目标会话已归档，已中止投递；消息保留在投递记录，恢复会话后由用户重发。' },
+      })
+      throw new Error('target archived: delivery aborted (C01-1 outbound archive gate)')
+    }
+  }
+
   async function deliverOnePreflight(
     sessionId: string,
     state: RuntimeState,
@@ -1362,9 +1416,7 @@ export function createSessionDeliveryRegistry(
     entryId: string | undefined,
     text: string,
   ): Promise<{ text: string } | undefined> {
-    // 会话记录锁箱（T6）：读取失败未解锁前拒绝一切投递（补投裁决不可用，宁拒不盲投）
-    const lockedReason = lockedTargets.get(sessionId)
-    if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
+    assertTranscriptUnlocked(sessionId)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return
     await waitDeliverable(sessionId, state)
     // [DR2-2] 旧轮协程失效（requeue = 新出站轮契约）：持有窗挂起期间条目被摘出原批
@@ -1374,37 +1426,11 @@ export function createSessionDeliveryRegistry(
     //（requeue 后 onSendOk → pump 组批）再投 = 同一承诺出站两次。直投 / 重放通路不传
     // entryId，不受本裁决。
     if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return // [DR2-2] 旧轮失效·文本通路
-    // [C05-4] 持有窗内登记的撤销意图抑制（persist-failed parked 留守形态）：释放边沿出站前
-    // 拦截——用户刚尝试撤销的正文不得在「结果未定」形态下照投。consume-once（与顶部同语义），
-    // 意图由用户重试 cancel（写盘恢复后补落终局）或重启重放兑现。
-    // [DR-6] 消费独立集 revokeHoldSuppressed（撤销意图语义；suppressed 是 rebuild 已判
-    // 送达，两语义消费点不同——顶部检查不读本集，resync 重试不被当已送达吞掉）。
-    if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
-      state.revokeHoldSuppressed.delete(entryId)
-      warn('hold released: entry suppressed by in-window revoke intent (persist-failed parked form) — dispatch skipped, sid=', sessionId, 'id=', entryId)
-      return
-    }
+    if (consumeRevokeHoldSuppressed(state, sessionId, entryId)) return
     if (entryId !== undefined && !stillActive(handle, entryId)) return // 持有期被撤销：撤销生效
-    // [C04-5] 出站交接前以条目当前 payload 为准：持有窗内 pending edit 已原位替换内核条目
-    //（内核 edit 对未交接的批内条目放行），attemptSend 时的批载荷快照已陈旧——替换后出站
-    // 必须是新文本（改口丢失 = 撤回粒度之外的第二个不变量违例）。
-    if (entryId !== undefined) {
-      const live = handle.entriesFull().active.find((e) => e.id === entryId)
-      if (live && live.payload.kind === 'text') text = live.payload.content
-    }
-    // [C01-1] 出站归档门：归档事实 = deps.isSessionArchived（ArchiveService 权威）。归档后
-    // 任何出站（重放补投 / 持有释放续投 / 新投递）一律中止 + 显式上报，不照投（开关表
-    // 「目标已归档 → 跳过 + 上报」行；此前仅重放入口查一次，持有释放续投与直投靠
-    // ensureActive 对归档会话 restore 失败兜底成错误气泡）。抛错走 port.send 首败收尾
-    //（条目留守 failed + 失败上报），重试归用户恢复会话后 resync。
-    if (deps.isSessionArchived?.(sessionId) === true) {
-      deps.getMessageBus()?.publish(sessionId, {
-        type: 'message.error',
-        payload: { sessionId, message: '目标会话已归档，已中止投递；消息保留在投递记录，恢复会话后由用户重发。' },
-      })
-      throw new Error('target archived: delivery aborted (C01-1 outbound archive gate)')
-    }
-    return { text }
+    const liveText = refreshStaleText(handle, entryId, text)
+    assertNotArchived(sessionId)
+    return { text: liveText }
   }
 
   /**
@@ -1421,6 +1447,49 @@ export function createSessionDeliveryRegistry(
    * 命令段经活跃集全文匹配回身份）——撤销/抑制判定的唯一锚是条目身份，同文本多条互不
    * 误伤（V 裁决 R2-A2）。
    */
+  /** 执行派发事实（v13.1 D3 注入锚）：prompt / sendCustomMessage 被 pi 受理 = 消息已进入
+   * 目标执行通道——envelope 携带的债权 meta 在此锚定 injected（受理/内核 accept 不再注入）。
+   * 回调失败非阻塞（warn 显形）。文本通路（deliverOne）与 custom 通路（settleCustomAccepted）
+   * 同一注入锚，单一实现。 */
+  function anchorDispatchAccepted(sessionId: string, envelope: DeliveryMessage | undefined): void {
+    if (envelope === undefined) return
+    try {
+      deps.onDispatchAccepted?.(sessionId, envelope)
+    } catch (e) {
+      warn('onDispatchAccepted callback failed (non-blocking), sid=', sessionId, e)
+    }
+  }
+
+  /** [remote-use-mobile-v2 §6.3 fallback] prompt 受理即整表广播（既有 config.sessions
+   * 通道补发，不加新事件类型）：未读信号的「新投递」触发源——客户端以 lastActiveAt
+   * 推进 diff 点亮非活跃会话未读。频度契约 = 每次投递受理恰好一帧（事件边界去重，
+   * 禁定时器合帧；护栏单测 broadcast-session-list-fanout.test.ts 钉住）。广播失败不
+   * 影响投递受理回执（推补充通道 best-effort，ADR-0097——丢失由重连快照/整表拉取收敛）。 */
+  function broadcastSessionListSafe(sessionId: string): void {
+    try {
+      deps.broadcastSessionList?.()
+    } catch (e) {
+      warn('broadcastSessionList failed (non-blocking), sid=', sessionId, e)
+    }
+  }
+
+  /** prompt 执行 + compaction 拒绝等待重提的包装：拒绝即 dispatching 位收尾（reject-other）
+   * 后原样上抛（投递失败收尾归调用方）。 */
+  async function promptOrReject(
+    sessionId: string,
+    state: RuntimeState,
+    client: IPiEngine,
+    injectionText: string,
+    opts: DeliverOptions,
+  ): Promise<InputDisposition | undefined> {
+    try {
+      return await promptAwaitingCompaction(sessionId, state, client, injectionText, opts)
+    } catch (e) {
+      settleDispatching(sessionId, 'reject-other')
+      throw e
+    }
+  }
+
   async function deliverOne(
     sessionId: string,
     state: RuntimeState,
@@ -1447,38 +1516,16 @@ export function createSessionDeliveryRegistry(
     // 后下一边沿重试（受理转 delivering 后走既有收回路径）。
     if (entryId !== undefined) handle.markHandoffStarted(entryId)
     markDispatchingIfIdle(sessionId)
-    let disposition: InputDisposition | undefined
-    try {
-      disposition = await promptAwaitingCompaction(sessionId, state, client, injection.text, opts)
-    } catch (e) {
-      settleDispatching(sessionId, 'reject-other')
-      throw e
-    }
-    // 执行派发事实（v13.1 D3 注入锚）：prompt 被 pi 受理 = 消息已进入目标执行通道——
-    // envelope 携带的债权 meta 在此锚定 injected（受理/内核 accept 不再注入）。
-    if (opts.envelope !== undefined) {
-      try {
-        deps.onDispatchAccepted?.(sessionId, opts.envelope)
-      } catch (e) {
-        warn('onDispatchAccepted callback failed (non-blocking), sid=', sessionId, e)
-      }
-    }
+    const disposition = await promptOrReject(sessionId, state, client, injection.text, opts)
+    // 执行派发事实（v13.1 D3 注入锚）：prompt 被 pi 受理 = 消息已进入目标执行通道。
+    anchorDispatchAccepted(sessionId, opts.envelope)
     settleAcceptedEntry(sessionId, state, handle, entryId, disposition)
     if (disposition === 'handled') settleDispatching(sessionId, 'idle')
     publishSkillNotices(deps.getMessageBus(), sessionId, text, injection.notices)
     // [occupancy 置位退役] 记账-only（dispatching 置位归 prompt 发起前的 markDispatchingIfIdle，
     // 竞态根因见 markSessionActive 注释——handled 终局回落语义由上方 settleDispatching 承担）
     markSessionActive(sessionId)
-    // [remote-use-mobile-v2 §6.3 fallback] prompt 受理即整表广播（既有 config.sessions
-    // 通道补发，不加新事件类型）：未读信号的「新投递」触发源——客户端以 lastActiveAt
-    // 推进 diff 点亮非活跃会话未读。频度契约 = 每次投递受理恰好一帧（事件边界去重，
-    // 禁定时器合帧；护栏单测 broadcast-session-list-fanout.test.ts 钉住）。广播失败不
-    // 影响投递受理回执（推补充通道 best-effort，ADR-0097——丢失由重连快照/整表拉取收敛）。
-    try {
-      deps.broadcastSessionList?.()
-    } catch (e) {
-      warn('broadcastSessionList failed (non-blocking), sid=', sessionId, e)
-    }
+    broadcastSessionListSafe(sessionId)
   }
 
   /**
@@ -1489,6 +1536,24 @@ export function createSessionDeliveryRegistry(
    * 事件驱动路径等待（applySessionOccupancyTransition('reject-other') + 置位 + 边沿重提），
    * 不做时间轮询。deliverAs 由 intent 映射（idle 显式 steer 亦合法，见设计 §3.4）。
    */
+  /** 持有期等待段：hold 在册则等释放边沿（事件驱动）；等待窗内 disposed 即显式失败。 */
+  async function waitCustomHoldReleased(sessionId: string, state: RuntimeState): Promise<void> {
+    if (currentHold(sessionId, state) === null) return
+    await waitDeliverable(sessionId, state)
+    if (state.disposed) throw new Error('[session-delivery] disposed while waiting for custom delivery hold')
+  }
+
+  /** compaction 拒绝分支（事件驱动路径，无时间轮询）：占用位 reject-other + 置位 + 等边沿
+   * 重提；等待窗内 disposed 把原拒绝上抛（受理未发生）。 */
+  async function retryAfterCompactionRejection(sessionId: string, state: RuntimeState, rejection: unknown): Promise<void> {
+    warn('custom send rejected (compaction in progress) — holding until compaction ends, sid=', sessionId)
+    const view = viewOf(sessionId)
+    if (view) applySessionOccupancyTransition(view, deps.getMessageBus(), 'reject-other')
+    state.piCompactingBlocked = true
+    await waitDeliverable(sessionId, state)
+    if (state.disposed) throw rejection
+  }
+
   async function sendCustomAwaitingCompaction(
     sessionId: string,
     state: RuntimeState,
@@ -1497,10 +1562,7 @@ export function createSessionDeliveryRegistry(
     behavior: 'steer' | 'followUp',
   ): Promise<void> {
     for (;;) {
-      if (currentHold(sessionId, state) !== null) {
-        await waitDeliverable(sessionId, state)
-        if (state.disposed) throw new Error('[session-delivery] disposed while waiting for custom delivery hold')
-      }
+      await waitCustomHoldReleased(sessionId, state)
       try {
         await client.sendCustomMessage({
           content: payload.content,
@@ -1510,12 +1572,7 @@ export function createSessionDeliveryRegistry(
         return
       } catch (e) {
         if (classifyBusyRejection(e) !== 'compacting') throw e
-        warn('custom send rejected (compaction in progress) — holding until compaction ends, sid=', sessionId)
-        const view = viewOf(sessionId)
-        if (view) applySessionOccupancyTransition(view, deps.getMessageBus(), 'reject-other')
-        state.piCompactingBlocked = true
-        await waitDeliverable(sessionId, state)
-        if (state.disposed) throw e
+        await retryAfterCompactionRejection(sessionId, state, e)
         markDispatchingIfIdle(sessionId)
       }
     }
@@ -1532,9 +1589,7 @@ export function createSessionDeliveryRegistry(
     handle: DeliveryHandleV2,
     entryId: string | undefined,
   ): Promise<'skip' | undefined> {
-    // 会话记录锁箱（T6）：读取失败未解锁前拒绝一切投递（补投裁决不可用，宁拒不盲投）
-    const lockedReason = lockedTargets.get(sessionId)
-    if (lockedReason !== undefined) throw new Error(`session transcript locked: ${lockedReason}`)
+    assertTranscriptUnlocked(sessionId)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return 'skip'
     await waitDeliverable(sessionId, state)
     // [DR2-2] 旧轮协程失效（与 deliverOne 同语义，custom 平行分支同裁决）：不在批 = 旧轮
@@ -1542,11 +1597,7 @@ export function createSessionDeliveryRegistry(
     if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return 'skip' // [DR2-2] 旧轮失效·custom 通路
     // [C05-4] 持有窗内登记的撤销意图抑制（与 deliverOne 同语义，consume-once；
     // [DR-6] 独立集 revokeHoldSuppressed，消费点与顶部 suppressed 检查分离）。
-    if (entryId !== undefined && state.revokeHoldSuppressed.has(entryId)) {
-      state.revokeHoldSuppressed.delete(entryId)
-      warn('hold released: entry suppressed by in-window revoke intent (persist-failed parked form) — dispatch skipped, sid=', sessionId, 'id=', entryId)
-      return 'skip'
-    }
+    if (consumeRevokeHoldSuppressed(state, sessionId, entryId)) return 'skip'
     if (entryId !== undefined && !stillActive(handle, entryId)) return 'skip'
     // [C01-1] 出站归档门（deliverCustomOne 与 deliverOne 同语义，见其注释）。
     if (deps.isSessionArchived?.(sessionId) === true) {
@@ -1559,23 +1610,12 @@ export function createSessionDeliveryRegistry(
     return undefined
   }
 
-  /** custom 出站尾段记账（受理事实锚定 + 活跃记账 + 未读广播）。 */
+  /** custom 出站尾段记账（受理事实锚定 + 活跃记账 + 未读广播；共享子函数见
+   * anchorDispatchAccepted / broadcastSessionListSafe）。 */
   function settleCustomAccepted(sessionId: string, envelope?: DeliveryMessage): void {
-    // 执行派发事实（v13.1 D3 注入锚）：sendCustomMessage 被 pi 受理 = 消息已进入目标
-    // 执行通道——envelope 携带的债权 meta 在此锚定 injected（受理/内核 accept 不再注入）。
-    if (envelope !== undefined) {
-      try {
-        deps.onDispatchAccepted?.(sessionId, envelope)
-      } catch (e) {
-        warn('onDispatchAccepted callback failed (non-blocking), sid=', sessionId, e)
-      }
-    }
+    anchorDispatchAccepted(sessionId, envelope)
     markSessionActive(sessionId)
-    try {
-      deps.broadcastSessionList?.()
-    } catch (e) {
-      warn('broadcastSessionList failed (non-blocking), sid=', sessionId, e)
-    }
+    broadcastSessionListSafe(sessionId)
   }
 
   /**
@@ -2173,18 +2213,68 @@ export function createSessionDeliveryRegistry(
     }
   }
 
+  /** 重放读失败上报（loadAll 抛错 = 磁盘读失败，本轮不补投——承诺仍在盘，下一触发点重扫）。 */
+  function loadReplayAll(sessionId: string, store: DeliveryStore): ReturnType<DeliveryStore['loadAll']> | null {
+    try {
+      return store.loadAll()
+    } catch (e) {
+      reportReplayReadFailure(sessionId, e)
+      return null
+    }
+  }
+
+  /** 重放首门（除 store 缺席外的可重放状态门）：已销毁 / 重放中（重入保护）。 */
+  function replayBlockedState(rt: SessionRuntime): boolean {
+    return rt.disposed || rt.replaying
+  }
+
+  /** 目标已归档（开关表「目标已归档」行）：跳过 + 上报未结清数，不往已结案会话投。 */
+  function replayArchivedSkip(sessionId: string, store: DeliveryStore, all: ReturnType<DeliveryStore['loadAll']>): boolean {
+    if (deps.isSessionArchived?.(sessionId) !== true) return false
+    const terminalIds = new Set(store.loadTerminalIds())
+    const unsettled = all.records.filter((r) => !all.okIds.includes(r.id) && !terminalIds.has(r.id)).length
+    warn(`replay: target archived — skipped with ${unsettled} unsettled delivery promise(s), sid=`, sessionId)
+    reportArchivedUnsettled(sessionId, store, all)
+    return true
+  }
+
+  /** 待裁决记录排空：逐条 replayOneRecord；中段归档 / 裁决读失败即中止后续记录（各自显式上报）。 */
+  async function drainPendingRecords(
+    sessionId: string,
+    rt: SessionRuntime,
+    store: DeliveryStore,
+    all: ReturnType<DeliveryStore['loadAll']>,
+  ): Promise<void> {
+    const okSet = new Set(all.okIds)
+    const pending = all.records.filter((r) => !okSet.has(r.id))
+    if (pending.length > 0) {
+      warn(`replay: ${pending.length} delivery record(s) pending verdict, sid=`, sessionId)
+    }
+    for (const record of pending) {
+      const blocked = await replayOneRecord(sessionId, rt, record)
+      if (blocked === 'archived-blocked') {
+        // [C01-1] 重放中段 close：后续记录不再照投——逐条受理前查归档态，归档即中止 +
+        // 显式上报一次。
+        warn(`replay: target archived mid-loop — remaining records blocked, sid=`, sessionId)
+        reportArchivedUnsettled(sessionId, store, all)
+        break
+      }
+      if (blocked === 'transcript-blocked') {
+        // [BL-F1] 裁决读失败中段：后续记录不再照投（T6 锁箱已置位）——读失败 ≠ miss，
+        // 补投判据不可知即不补投；解锁 = 事实驱动（下一触发点重放读取成功即解锁）。
+        warn(`replay: transcript read failed mid-loop — remaining records blocked (locked), sid=`, sessionId)
+        break
+      }
+    }
+  }
+
   async function replayDeliveries(sessionId: string, rt: SessionRuntime): Promise<void> {
     const store = rt.store
-    if (!store || rt.disposed || rt.replaying) return
+    if (store === undefined || replayBlockedState(rt)) return
     rt.replaying = true
     try {
-      let all: ReturnType<DeliveryStore['loadAll']>
-      try {
-        all = store.loadAll()
-      } catch (e) {
-        reportReplayReadFailure(sessionId, e)
-        return
-      }
+      const all = loadReplayAll(sessionId, store)
+      if (all === null) return
       if (!rt.client) {
         // 目标未挂载（T5）：return 不报错不改状态——defer 到下一触发点（磁盘记录持久）
         return
@@ -2199,35 +2289,8 @@ export function createSessionDeliveryRegistry(
       }
       unlockTargetIfLocked(sessionId)
       if (!corruptLineGateOrWarn(sessionId, store, all.corruptLines)) return
-      // 目标已归档（开关表「目标已归档」行）：跳过 + 上报未结清数，不往已结案会话投
-      if (deps.isSessionArchived?.(sessionId) === true) {
-        const terminalIds = new Set(store.loadTerminalIds())
-        const unsettled = all.records.filter((r) => !all.okIds.includes(r.id) && !terminalIds.has(r.id)).length
-        warn(`replay: target archived — skipped with ${unsettled} unsettled delivery promise(s), sid=`, sessionId)
-        reportArchivedUnsettled(sessionId, store, all)
-        return
-      }
-      const okSet = new Set(all.okIds)
-      const pending = all.records.filter((r) => !okSet.has(r.id))
-      if (pending.length > 0) {
-        warn(`replay: ${pending.length} delivery record(s) pending verdict, sid=`, sessionId)
-      }
-      for (const record of pending) {
-        const blocked = await replayOneRecord(sessionId, rt, record)
-        if (blocked === 'archived-blocked') {
-          // [C01-1] 重放中段 close：后续记录不再照投——逐条受理前查归档态，归档即中止 +
-          // 显式上报一次。
-          warn(`replay: target archived mid-loop — remaining records blocked, sid=`, sessionId)
-          reportArchivedUnsettled(sessionId, store, all)
-          break
-        }
-        if (blocked === 'transcript-blocked') {
-          // [BL-F1] 裁决读失败中段：后续记录不再照投（T6 锁箱已置位）——读失败 ≠ miss，
-          // 补投判据不可知即不补投；解锁 = 事实驱动（下一触发点重放读取成功即解锁）。
-          warn(`replay: transcript read failed mid-loop — remaining records blocked (locked), sid=`, sessionId)
-          break
-        }
-      }
+      if (replayArchivedSkip(sessionId, store, all)) return
+      await drainPendingRecords(sessionId, rt, store, all)
     } finally {
       rt.replaying = false
     }
@@ -2335,6 +2398,20 @@ export function createSessionDeliveryRegistry(
    * 返回 'transcript-blocked' = [BL-F1] 裁决读失败（调用方中止后续记录，不补投——与
    * 循环前 T6 分支同一处置：锁箱 + 中止本轮，事实驱动解锁）。
    */
+  /** ② 会话记录裁决通道分流（id 精确匹配键，与既有重放同键三分；[C04-1] 带标记 text =
+   * 出站全文归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）。 */
+  async function transcriptVerdictOf(
+    sessionId: string,
+    rt: SessionRuntime,
+    id: string,
+    record: DeliveryStoreRecord,
+    text: string,
+  ): Promise<TranscriptVerdict> {
+    return record.payload.kind === 'custom'
+      ? await transcriptCustomDetailsVerdict(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
+      : await transcriptTextVerdict(sessionId, rt, text)
+  }
+
   async function replayOneRecord(
     sessionId: string,
     rt: SessionRuntime,
@@ -2346,14 +2423,10 @@ export function createSessionDeliveryRegistry(
     const skip = replaySkipReasonOf(sessionId, rt, full, id, text, record.unmarked === true)
     if (skip.skipped) return
     const { inRegistryEntry } = skip
-    // ② 会话记录裁决（id 精确匹配键，与既有重放同键三分；[C04-1] 带标记 text = 出站全文
-    // 归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）。
-    // [BL-F1] 裁决读三态：读失败 ≠ miss——锁箱 + 中止本轮循环（与循环前 T6 分支同一
-    // 处置），不补投（读失败窗内按 miss 补投 = 同文双投；解锁 = 事实驱动，任一后续
-    // 重放读取成功即解锁，T6 同款）。
-    const verdict = record.payload.kind === 'custom'
-      ? await transcriptCustomDetailsVerdict(sessionId, rt, customDeliveryIdOf(record.payload.details) ?? id)
-      : await transcriptTextVerdict(sessionId, rt, text)
+    // ② 会话记录裁决（见 transcriptVerdictOf 注释）。[BL-F1] 裁决读三态：读失败 ≠ miss——
+    // 锁箱 + 中止本轮循环（与循环前 T6 分支同一处置），不补投（读失败窗内按 miss 补投 =
+    // 同文双投；解锁 = 事实驱动，任一后续重放读取成功即解锁，T6 同款）。
+    const verdict = await transcriptVerdictOf(sessionId, rt, id, record, text)
     if (verdict === 'read-failed') {
       lockTarget(sessionId, 'session transcript read failed (IO/permission)')
       return 'transcript-blocked'
@@ -2523,14 +2596,9 @@ export function createSessionDeliveryRegistry(
    * 附件、custom 判别与 additive meta 原样回填——persist 记录的完整还原）；其余调用点
    * 不传，行为零变化。
    */
-  async function submitToKernel(
-    sessionId: string,
-    rt: SessionRuntime,
-    args: KernelSubmitArgs,
-  ): Promise<void> {
-    // [DR-4] kind 随 payload 通道定型（payloadOverride = custom 磁盘记录保真重放）。
-    rt.submitted.set(bareMarkerId(args.id), { id: args.id, text: args.text, kind: args.payloadOverride?.kind === 'custom' ? 'custom' : 'text' })
-    const message: DeliveryMessage = {
+  /** 内核出站 message 构造（payloadOverride 保真优先；text 缺省形态 images additive 展开）。 */
+  function buildKernelMessage(args: KernelSubmitArgs): DeliveryMessage {
+    return {
       payload: args.payloadOverride ?? {
         kind: 'text',
         content: args.text,
@@ -2539,7 +2607,10 @@ export function createSessionDeliveryRegistry(
       ...(args.intent !== undefined && { intent: args.intent }),
       ...(args.meta !== undefined ? { meta: args.meta } : {}),
     }
-    if (args.unmarked === true) rt.unmarkedEntryIds.add(args.id)
+  }
+
+  /** handle.sendChecked 交接 + 受理失败上报（首败转 failed 留守由 onFailure: 'failed' 申报）。 */
+  async function sendCheckedToHandle(sessionId: string, rt: SessionRuntime, args: KernelSubmitArgs, message: DeliveryMessage): Promise<void> {
     try {
       await rt.handle.sendChecked(message, {
         id: args.id,
@@ -2554,6 +2625,18 @@ export function createSessionDeliveryRegistry(
     } catch (e) {
       onDeliveryFailure(sessionId, rt, args.id, e)
     }
+  }
+
+  async function submitToKernel(
+    sessionId: string,
+    rt: SessionRuntime,
+    args: KernelSubmitArgs,
+  ): Promise<void> {
+    // [DR-4] kind 随 payload 通道定型（payloadOverride = custom 磁盘记录保真重放）。
+    rt.submitted.set(bareMarkerId(args.id), { id: args.id, text: args.text, kind: args.payloadOverride?.kind === 'custom' ? 'custom' : 'text' })
+    const message = buildKernelMessage(args)
+    if (args.unmarked === true) rt.unmarkedEntryIds.add(args.id)
+    await sendCheckedToHandle(sessionId, rt, args, message)
   }
 
   /**
@@ -2909,12 +2992,13 @@ export function createSessionDeliveryRegistry(
    * 同口径）。未命中条目经内核 requeue 重投入队首并 flush 出站（on-accept 受理即出站；
    * compaction 持有由 waitDeliverable 拦截）。返回 preConfirmed（已确认送达的 id）。
    */
-  async function precheckFailedBeforeRequeue(
-    sessionId: string,
+  /** resync 主循环分类：transcript 标记命中 = 送达事实确认（confirmDelivered 销账）；miss 分流
+   * D10 回排队条目（解除抑制放行重投）与 failed 条目（走 requeue 状态机迁移）。 */
+  function classifyRetryIds(
     rt: SessionRuntime,
     retryIds: string[],
-  ): Promise<string[]> {
-    const texts = await readTranscriptUserTexts(sessionId, rt)
+    texts: string[] | null,
+  ): { preConfirmed: string[]; toRequeue: string[] } {
     const preConfirmed: string[] = []
     const toRequeue: string[] = []
     for (const id of retryIds) {
@@ -2934,6 +3018,11 @@ export function createSessionDeliveryRegistry(
         }
       }
     }
+    return { preConfirmed, toRequeue }
+  }
+
+  /** failed 条目重排（[DR-6] 注释见 requeueSuppressedFailures JSDoc 内联段）。 */
+  async function requeueSuppressedFailures(sessionId: string, rt: SessionRuntime, toRequeue: string[]): Promise<void> {
     // [DR-6] 用户显式重试覆盖在册撤销意图：resync 是用户对 failed 条目的主动重投动作，
     // 撤销意图抑制（C05-4 persist-failed parked 形态）随之清除——否则持有释放边沿复查
     // 会把重试出站当「撤销未兑现」拦下（独立集后顶部检查已不吞，但边沿复查仍消费本集；
@@ -2950,6 +3039,10 @@ export function createSessionDeliveryRegistry(
       rt.handle.flush()
       warn(`resync: retry ${requeued} failed entry(ies) as user-requested, sid=`, sessionId, toRequeue)
     }
+  }
+
+  /** 释放/已确认两路显式上报（resync 是用户动作，成果可见——静默 = 用户重试无回音）。 */
+  function reportPrecheckOutcome(rt: SessionRuntime, sessionId: string, retryIds: string[], toRequeue: string[], preConfirmed: string[]): void {
     const released = retryIds.filter((id) => toRequeue.includes(id) === false && !preConfirmed.includes(id))
     if (released.length > 0) {
       rt.handle.flush()
@@ -2958,6 +3051,17 @@ export function createSessionDeliveryRegistry(
     if (preConfirmed.length > 0) {
       warn(`resync: ${preConfirmed.length} entry(ies) already in transcript — delivered, not requeued, sid=`, sessionId, preConfirmed)
     }
+  }
+
+  async function precheckFailedBeforeRequeue(
+    sessionId: string,
+    rt: SessionRuntime,
+    retryIds: string[],
+  ): Promise<string[]> {
+    const texts = await readTranscriptUserTexts(sessionId, rt)
+    const { preConfirmed, toRequeue } = classifyRetryIds(rt, retryIds, texts)
+    await requeueSuppressedFailures(sessionId, rt, toRequeue)
+    reportPrecheckOutcome(rt, sessionId, retryIds, toRequeue, preConfirmed)
     return preConfirmed
   }
 
@@ -3326,14 +3430,12 @@ export function createSessionDeliveryRegistry(
     return undefined
   }
 
-  async function locateEntryOf(sessionId: string, key: DeliveryLocateKey): Promise<DeliveryLocateOutcome | null> {
-    const rt = runtimes.get(sessionId)
-    // 无运行时 = 会话记录不可达（client 缺席）：判层依赖「会话记录里有没有」，不可达
-    // 时拒绝猜测（返回 null，调用方按 no-target 处理），防把已落定消息误判为 pending。
-    if (!rt) return null
-    const entries = await readTranscriptEntries(sessionId, rt)
-    if (entries === null) throw new DeliveryTranscriptReadError(sessionId, 'get_entries unavailable')
-
+  /** 三定位键按解析顺序逐键尝试（entryId → deliveryId → content），命中即返回。 */
+  function locateByKeysInOrder(
+    rt: SessionRuntime,
+    entries: unknown[],
+    key: DeliveryLocateKey,
+  ): DeliveryLocateOutcome | undefined {
     if (key.entryId !== undefined) {
       const byEntry = locateEntryByEntryId(entries, key.entryId)
       if (byEntry !== undefined) return byEntry
@@ -3347,13 +3449,54 @@ export function createSessionDeliveryRegistry(
       const byContent = locateEntryByContent(rt, key.content)
       if (byContent !== undefined) return byContent
     }
-    return null
+    return undefined
+  }
+
+  async function locateEntryOf(sessionId: string, key: DeliveryLocateKey): Promise<DeliveryLocateOutcome | null> {
+    const rt = runtimes.get(sessionId)
+    // 无运行时 = 会话记录不可达（client 缺席）：判层依赖「会话记录里有没有」，不可达
+    // 时拒绝猜测（返回 null，调用方按 no-target 处理），防把已落定消息误判为 pending。
+    if (!rt) return null
+    const entries = await readTranscriptEntries(sessionId, rt)
+    if (entries === null) throw new DeliveryTranscriptReadError(sessionId, 'get_entries unavailable')
+    return locateByKeysInOrder(rt, entries, key) ?? null
   }
 
   /**
    * 单条撤销内核主体（原 registry.cancel 内联体提函数——revokeQueued 与 delivery.cancel
    * RPC 共用同一管道，行为逐字节不变）。
    */
+  /** cancelled 终态收尾：终态兜底清三集 + 撤销即出册（R2-A2）+ 成功回执组装（segments 快照随行）。 */
+  function cancelledOutcomeOf(
+    rt: SessionRuntime,
+    clientUuid: string,
+    first: Extract<ReturnType<typeof cancelKernelEntry>, { kind: 'cancelled' }>,
+    segmentsSnapshot: ReturnType<typeof peekSegments>,
+  ): DeliveryCancelOutcome {
+    rt.pendingRevoke.delete(clientUuid) // 终态兜底清集（正常路径已由流程点清除）
+    rt.revokeHoldSuppressed.delete(clientUuid) // 撤销意图兑现即清抑制（C05-4/DR-6 配对）
+    rt.suppressed.delete(clientUuid) // rebuild 已判送达残留清集（终态兜底同口径）
+    // 撤销即出册（R2-A2）：判定锚随条目终结清除，防同文本后续条目被反查到死记录
+    rt.submitted.delete(bareMarkerId(clientUuid))
+    return { cancelled: true, content: payloadText(first.entry.payload), ...(segmentsSnapshot !== undefined ? { segments: segmentsSnapshot } : {}) }
+  }
+
+  /** already-final 处置：tombstone=cancelled 的 Q1 窄缝查移交表按撤销成功应答；其余回执 already <state>。 */
+  function alreadyFinalOutcome(
+    rt: SessionRuntime,
+    clientUuid: string,
+    first: Extract<ReturnType<typeof cancelKernelEntry>, { kind: 'already-final' }>,
+    segmentsSnapshot: ReturnType<typeof peekSegments>,
+  ): DeliveryCancelOutcome {
+    if (first.tombstone.state === 'cancelled') {
+      // 他径已兑现为 cancelled（Q1 窄缝：RPC 到达与首次 handle.cancel 之间被对账
+      // 器/断连兑现）：查移交表命中即按撤销成功应答（消费移交全文）
+      const redeemed = redeemRevokeOutcome(rt, clientUuid, segmentsSnapshot)
+      if (redeemed) return redeemed
+    }
+    return { cancelled: false, reason: `already ${first.tombstone.state}` }
+  }
+
   async function cancelEntryOf(sessionId: string, clientUuid: string): Promise<DeliveryCancelOutcome> {
     const rt = runtimes.get(sessionId)
     if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
@@ -3379,24 +3522,9 @@ export function createSessionDeliveryRegistry(
       rt.revokeHoldSuppressed.add(clientUuid) // [C05-4/DR-6] 出站抑制入独立集（suppressed 是 rebuild 已判送达；复用会让 resync 重试被顶部检查当已送达吞掉）
       return cancelPersistFailedOutcome()
     }
-    if (first.kind === 'cancelled') {
-      rt.pendingRevoke.delete(clientUuid) // 终态兜底清集（正常路径已由流程点清除）
-      rt.revokeHoldSuppressed.delete(clientUuid) // 撤销意图兑现即清抑制（C05-4/DR-6 配对）
-      rt.suppressed.delete(clientUuid) // rebuild 已判送达残留清集（终态兜底同口径）
-      // 撤销即出册（R2-A2）：判定锚随条目终结清除，防同文本后续条目被反查到死记录
-      rt.submitted.delete(bareMarkerId(clientUuid))
-      return { cancelled: true, content: payloadText(first.entry.payload), ...(segmentsSnapshot !== undefined ? { segments: segmentsSnapshot } : {}) }
-    }
+    if (first.kind === 'cancelled') return cancelledOutcomeOf(rt, clientUuid, first, segmentsSnapshot)
     if (first.kind === 'not-found') return { cancelled: false, reason: 'not found' }
-    if (first.kind === 'already-final') {
-      if (first.tombstone.state === 'cancelled') {
-        // 他径已兑现为 cancelled（Q1 窄缝：RPC 到达与首次 handle.cancel 之间被对账
-        // 器/断连兑现）：查移交表命中即按撤销成功应答（消费移交全文）
-        const redeemed = redeemRevokeOutcome(rt, clientUuid, segmentsSnapshot)
-        if (redeemed) return redeemed
-      }
-      return { cancelled: false, reason: `already ${first.tombstone.state}` }
-    }
+    if (first.kind === 'already-final') return alreadyFinalOutcome(rt, clientUuid, first, segmentsSnapshot)
     // 投递中（在 pi 槽位）：登记撤销待收回（意图 SSOT）后复用对账回收-重投路径——
     // clear_queue 全收 → 目标条目回草稿，其余条目保持相对序自动重投（D3 / §3.1 场景 D）
     rt.pendingRevoke.add(clientUuid)
@@ -4137,6 +4265,39 @@ export function createSessionDeliveryRegistry(
    * 收回失败（pi 卡死）/ pi 未附着：无法确认原文本状态 → unconfirmed（不留守重试——
    * edit 的用户意图由降级新消息承载，原条目由对账器兜底，与 cancel 的留守重试语义分界）。
    */
+  /** clear_queue 全收文本（原语缺席 / 清队失败 = null，调用方按 unconfirmed 收场）。 */
+  async function clearedQueueTexts(sessionId: string, client: IPiEngine): Promise<string[] | null> {
+    const primitive = queuePrimitive(client)
+    if (!primitive) return null
+    const cleared = await primitive.clearQueue().catch((e: unknown) => {
+      warn('edit: clear_queue failed, sid=', sessionId, e)
+      return null
+    })
+    return cleared === null ? null : [...cleared.steering, ...cleared.followUp]
+  }
+
+  /** 目标在收回集时的原位替换尝试：'kept' = 未拦截（继续主流程收尾）；其余为收场应答。 */
+  async function reclaimTargetIfCleared(
+    sessionId: string,
+    rt: SessionRuntime,
+    clientUuid: string,
+    input: DeliveryEditInput,
+    clearedTexts: string[],
+    targetInCleared: boolean,
+  ): Promise<DeliveryEditOutcome | 'kept'> {
+    if (!targetInCleared) return 'kept'
+    const replaced = await reclaimTargetAndReplace(sessionId, rt, clientUuid, input, clearedTexts)
+    return replaced !== 'replaced' ? replaced : 'kept'
+  }
+
+  /** 目标不在收回集：transcript 权威判定（已注入 = delivered；miss = 悬空窗口）。 */
+  async function transcriptMissOutcome(sessionId: string, rt: SessionRuntime, clientUuid: string): Promise<DeliveryEditOutcome> {
+    if (await transcriptDeliveredOf(sessionId, rt, clientUuid)) {
+      return { edited: false, reason: 'delivered' }
+    }
+    return { edited: false, reason: 'unconfirmed' }
+  }
+
   async function reclaimEditOutcome(
     sessionId: string,
     rt: SessionRuntime,
@@ -4147,30 +4308,19 @@ export function createSessionDeliveryRegistry(
       return { edited: false, reason: 'unconfirmed' }
     }
     const client = rt.client
-    const primitive = client ? queuePrimitive(client) : null
-    if (!primitive) return { edited: false, reason: 'unconfirmed' }
-    const cleared = await primitive.clearQueue().catch((e: unknown) => {
-      warn('edit: clear_queue failed, sid=', sessionId, e)
-      return null
-    })
-    if (cleared === null) return { edited: false, reason: 'unconfirmed' }
-    const clearedTexts = [...cleared.steering, ...cleared.followUp]
+    if (!client) return { edited: false, reason: 'unconfirmed' }
+    const clearedTexts = await clearedQueueTexts(sessionId, client)
+    if (clearedTexts === null) return { edited: false, reason: 'unconfirmed' }
     const targetInCleared = hasMarkerFor(clearedTexts, clientUuid)
-    if (targetInCleared) {
-      const replaced = await reclaimTargetAndReplace(sessionId, rt, clientUuid, input, clearedTexts)
-      if (replaced !== 'replaced') return replaced
-    }
+    const reclaimOutcome = await reclaimTargetIfCleared(sessionId, rt, clientUuid, input, clearedTexts, targetInCleared)
+    if (reclaimOutcome !== 'kept') return reclaimOutcome
     // 收回文本全量三分处置（exclude 空：目标在收回集时随 own 通路重投；E2 竞态时目标由
     // settledRevokes 通路兑现撤销——两个用户操作的终局都准确）
     if (clearedTexts.length > 0) {
       await disposeCleared(sessionId, rt, clearedTexts)
     }
     if (!targetInCleared) {
-      // 目标不在收回集：transcript 权威判定（已注入 = delivered；miss = 悬空窗口）
-      if (await transcriptDeliveredOf(sessionId, rt, clientUuid)) {
-        return { edited: false, reason: 'delivered' }
-      }
-      return { edited: false, reason: 'unconfirmed' }
+      return await transcriptMissOutcome(sessionId, rt, clientUuid)
     }
     // 目标在收回集：按处置后的实际状态应答
     return postReclaimReplyOf(rt, clientUuid)

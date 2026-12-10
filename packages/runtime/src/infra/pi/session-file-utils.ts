@@ -1042,57 +1042,53 @@ export function invalidateSessionMetaCache(filePath: string): void {
  * parseHeaderFromFirstLine 的「id/cwd 均非空字符串才收录」同款清单（外部文件不修
  * 本体，删/修文件后自动恢复收录）。与「非 session 文件」同不缓存（下次仍尝试）。
  */
-function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): ScannedSessionMeta | null {
-  let fstat
-  try {
-    fstat = statSync(filePath)
-  } catch {
-    // 文件不存在/不可读：清 stale 缓存条目（INVAR-cache-4），返回 null
-    sessionMetaCache.delete(filePath)
-    return null
-  }
-
-  // [DG-1] agent sidecar stat 快照（先 stat 后读，保守序）：`.agent.json` 有跨进程写方
-  //（subagent-core spawn 链角色标记，见 CachedSessionMeta 注释），JSONL stat 不变时
-  // sidecar 写入/删除也必须 miss。取值在 miss 路径的 readAgentBinding 之前，保证记录的
-  // stat ≤ 实际读取时刻——若写入发生在 stat 与读之间，下次扫描 stat 不匹配仍会重读
-  //（反之则 stale meta 被新 stat 背书，跨进程变更永久不可见）。
-  let agentSidecarMtimeMs: number | undefined
-  let agentSidecarSize: number | undefined
+/** [DG-1] agent sidecar stat 快照（先 stat 后读，保守序）：`.agent.json` 有跨进程写方
+ *（subagent-core spawn 链角色标记，见 CachedSessionMeta 注释），JSONL stat 不变时
+ * sidecar 写入/删除也必须 miss。取值在 miss 路径的 readAgentBinding 之前，保证记录的
+ * stat ≤ 实际读取时刻——若写入发生在 stat 与读之间，下次扫描 stat 不匹配仍会重读
+ *（反之则 stale meta 被新 stat 背书，跨进程变更永久不可见）。sidecar 缺席（ENOENT，
+ * 正常态）或不可 stat → 记录 undefined = 「当时无 sidecar」。 */
+function readAgentSidecarStat(filePath: string): { agentSidecarMtimeMs?: number; agentSidecarSize?: number } {
   try {
     const sstat = statSync(agentSidecarPath(filePath))
     if (sstat.isFile()) {
-      agentSidecarMtimeMs = sstat.mtimeMs
-      agentSidecarSize = sstat.size
+      return { agentSidecarMtimeMs: sstat.mtimeMs, agentSidecarSize: sstat.size }
     }
   } catch {
     // sidecar 缺席（ENOENT，正常态）或不可 stat：记录 undefined = 「当时无 sidecar」
   }
+  return {}
+}
 
-  const cached = sessionMetaCache.get(filePath)
-  // INVAR-cache-2: 键含 (mtimeMs, size)，任一变 → miss；[DG-1] agent sidecar stat 变
-  //（含缺席↔在场翻转）→ miss（跨进程写方失效判定）
-  if (
-    cached && cached.mtimeMs === fstat.mtimeMs && cached.size === fstat.size &&
+/** INVAR-cache-2: 键含 (mtimeMs, size)，任一变 → miss；[DG-1] agent sidecar stat 变
+ *（含缺席↔在场翻转）→ miss（跨进程写方失效判定）。 */
+function isMetaCacheFresh(
+  cached: ReturnType<typeof sessionMetaCache.get>,
+  fstat: { mtimeMs: number; size: number },
+  agentSidecarMtimeMs: number | undefined,
+  agentSidecarSize: number | undefined,
+): boolean {
+  if (!cached) return false
+  return (
+    cached.mtimeMs === fstat.mtimeMs && cached.size === fstat.size &&
     cached.agentSidecarMtimeMs === agentSidecarMtimeMs &&
     cached.agentSidecarSize === agentSidecarSize
-  ) {
-    return cached.meta // INVAR-cache-3: 命中，逐字节一致
-  }
+  )
+}
 
-  // miss：三读合一提取全部元数据
-  const header = parseSessionHeader(filePath)
-  if (!header) {
-    // 非 session 文件（首行不是 session header：异质 .jsonl / 截断 / 读取失败）：不缓存
-    // （下次仍尝试，开销小），但计数显形（RT-3#2——静默跳过 = 列表少一条零痕迹）。
-    if (degraded) noteScanDegraded(degraded, 'noHeader', filePath)
-    return null
-  }
-  if (typeof header.id !== 'string' || header.id === '' || typeof header.cwd !== 'string' || header.cwd === '') {
-    if (degraded) noteScanDegraded(degraded, 'badHeader', filePath)
-    console.warn(`[session-file-utils] session header missing/empty id or cwd, file skipped: ${filePath}`)
-    return null
-  }
+/** RT-3#1 出口收口判定：header 缺 id/cwd（非空字符串）→ true（fail-fast 清单，与 import 侧
+ * parseHeaderFromFirstLine 同款清单）。id/cwd 是消费链硬依赖（scannedToSummary 的
+ * basename(cwd)、按 cwd 分组键、restore 按 id 定位）。 */
+function isHeaderMissingIds(header: { id?: unknown; cwd?: unknown }): boolean {
+  return typeof header.id !== 'string' || header.id === '' || typeof header.cwd !== 'string' || header.cwd === ''
+}
+
+/** miss 路径三读合一 + 第四至七读绑定提取：全部元数据一次提取进 meta（享受 sessionMetaCache 缓存）。 */
+function buildScannedMeta(
+  filePath: string,
+  header: NonNullable<ReturnType<typeof parseSessionHeader>>,
+  fstat: { mtimeMs: number; size: number },
+): ScannedSessionMeta {
   const name = extractSessionName(filePath)
   const outcome = extractSessionOutcome(filePath)
   const handedOffTo = extractHandedOff(filePath)
@@ -1103,7 +1099,7 @@ function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): Scanne
   const projectId = readProjectBinding(filePath)
   // 第六读：agent binding sidecar（agent-managed-session），同批次提取进 meta.spawnSource / parentAgentSessionId。
   const agentBinding = readAgentBinding(filePath)
-  const meta: ScannedSessionMeta = {
+  return {
     id: header.id,
     filePath,
     cwd: header.cwd,
@@ -1124,6 +1120,36 @@ function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): Scanne
     // 零字段，与逐字段 `?.` 赋 undefined 等价。
     ...extractLatestModelFromJsonl(filePath),
   }
+}
+
+function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): ScannedSessionMeta | null {
+  let fstat
+  try {
+    fstat = statSync(filePath)
+  } catch {
+    // 文件不存在/不可读：清 stale 缓存条目（INVAR-cache-4），返回 null
+    sessionMetaCache.delete(filePath)
+    return null
+  }
+  const { agentSidecarMtimeMs, agentSidecarSize } = readAgentSidecarStat(filePath)
+  const cached = sessionMetaCache.get(filePath)
+  if (cached && isMetaCacheFresh(cached, fstat, agentSidecarMtimeMs, agentSidecarSize)) {
+    return cached.meta // INVAR-cache-3: 命中，逐字节一致
+  }
+  // miss：三读合一提取全部元数据
+  const header = parseSessionHeader(filePath)
+  if (!header) {
+    // 非 session 文件（首行不是 session header：异质 .jsonl / 截断 / 读取失败）：不缓存
+    // （下次仍尝试，开销小），但计数显形（RT-3#2——静默跳过 = 列表少一条零痕迹）。
+    if (degraded) noteScanDegraded(degraded, 'noHeader', filePath)
+    return null
+  }
+  if (isHeaderMissingIds(header)) {
+    if (degraded) noteScanDegraded(degraded, 'badHeader', filePath)
+    console.warn(`[session-file-utils] session header missing/empty id or cwd, file skipped: ${filePath}`)
+    return null
+  }
+  const meta = buildScannedMeta(filePath, header, fstat)
   sessionMetaCache.set(filePath, { mtimeMs: fstat.mtimeMs, size: fstat.size, agentSidecarMtimeMs, agentSidecarSize, meta })
   return meta
 }

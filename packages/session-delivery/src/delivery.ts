@@ -1056,26 +1056,34 @@ export function createDelivery(
   }
 
   // ─── pump：在途结束后决定下一步（checked 优先，然后普通队列）──
+  /** checked 挂起批构建：仍 inRegistry 且 queued 的条目（终态/留守条目不参与直投）。 */
+  function collectCheckedBatch(): KernelEntry[] {
+    const batch: KernelEntry[] = []
+    for (const w of checkedPending) {
+      if (inRegistry(w.entry) && w.entry.state === 'queued') batch.push(w.entry)
+    }
+    return batch
+  }
+
+  /** checked 优先直投段：有可投条目 → 组批隔离出站并返回 true（pump 收尾）。 */
+  function dispatchCheckedBatch(): boolean {
+    const batch = collectCheckedBatch()
+    if (batch.length === 0) return false
+    // 无标记条目组批隔离（D2②）：在途窗口（上一条 prompt RPC 往返 / 压缩等待）内连发的
+    // 多条 checked 挂起经本处汇成一批——批内含无标记条目时只取队首一条单独出站，
+    // 防裸命令/技能文本与普通条目被分隔符拼接为一条 composed（pi 命令解析必然 miss）。
+    for (const w of batch) handoffStartedIds.delete(w.id) // 组批即重置交接申报
+    inflightBatch = isolateUnmarkedEntry(batch)
+    inFlight = true
+    attemptSend()
+    return true
+  }
+
   function pump(): void {
     if (disposed || inFlight) return
-    if (checkedPending.length > 0) {
-      // checked 优先直投：受理即出站（busy 不拦——经 streaming 受理入 pi 队列即回，
-      // 探针 P1：rtt≈1ms，以此确认可达（#8 resolve = 已受理语义））
-      const batch: KernelEntry[] = []
-      for (const w of checkedPending) {
-        if (inRegistry(w.entry) && w.entry.state === 'queued') batch.push(w.entry)
-      }
-      if (batch.length > 0) {
-        // 无标记条目组批隔离（D2②）：在途窗口（上一条 prompt RPC 往返 / 压缩等待）内连发的
-        // 多条 checked 挂起经本处汇成一批——批内含无标记条目时只取队首一条单独出站，
-        // 防裸命令/技能文本与普通条目被分隔符拼接为一条 composed（pi 命令解析必然 miss）。
-        for (const w of batch) handoffStartedIds.delete(w.id) // 组批即重置交接申报
-        inflightBatch = isolateUnmarkedEntry(batch)
-        inFlight = true
-        attemptSend()
-        return
-      }
-    }
+    // checked 优先直投：受理即出站（busy 不拦——经 streaming 受理入 pi 队列即回，
+    // 探针 P1：rtt≈1ms，以此确认可达（#8 resolve = 已受理语义））
+    if (dispatchCheckedBatch()) return
     if (hasQueuedEntries()) {
       scheduleFlush()
       return
@@ -1520,17 +1528,26 @@ export function createDelivery(
    * 先于落盘裁决（edit() 同序同判），且成功时同一调用内完成内存替换——持久层与内核
    * 条目不存在中间态。
    */
-  function overwriteDurableRecord(id: string, payload: DeliveryPayload): DeliveryOverwriteOutcome {
-    if (disposed) return 'blocked'
-    const e = activeIndex.get(id)
-    // 替换前置门与 edit() 同序同判（先裁决后落盘）：门不过 → 内存不动、磁盘不写——
-    // 「落盘成功 + 替换拒绝」的分歧在结构上不可达。
-    if (!e) return 'blocked'
-    if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return 'blocked'
-    if (e.state === 'queued' && inflightBatch.includes(e) && handoffStartedIds.has(e.id)) return 'blocked'
+  /** 替换前置门状态分量：条目状态须在可替换三态内，且 queued 条目出站批内已交接
+   * （handoffStartedIds 有申报）时拒绝——出站交接窗忙拒语义。 */
+  function overwriteStateBlocked(e: KernelEntry): boolean {
+    if (e.state !== 'queued' && e.state !== 'delivering' && e.state !== 'failed') return true
+    return e.state === 'queued' && inflightBatch.includes(e) && handoffStartedIds.has(e.id)
+  }
+
+  /** 替换前置门与 edit() 同序同判（先裁决后落盘）：门不过 → 内存不动、磁盘不写——
+   * 「落盘成功 + 替换拒绝」的分歧在结构上不可达。（e 已由调用方窄化非空。） */
+  function overwriteGateBlocked(id: string, e: KernelEntry): boolean {
+    if (disposed) return true
+    if (overwriteStateBlocked(e)) return true
     // 终局在盘拒绝覆盖（防已送达/已撤销承诺被改写后重放复活——与适配层 queuedRecordOf
     // 同谓词；批A DG-2 收编后该守卫随写点单源进内核）。
-    if (safeHasTerminal(id)) return 'blocked'
+    return safeHasTerminal(id)
+  }
+
+  function overwriteDurableRecord(id: string, payload: DeliveryPayload): DeliveryOverwriteOutcome {
+    const e = activeIndex.get(id)
+    if (e === undefined || overwriteGateBlocked(id, e)) return 'blocked'
     try {
       overwritePersistOf(e, payload)
     } catch (err) {

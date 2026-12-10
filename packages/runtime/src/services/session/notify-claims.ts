@@ -564,36 +564,39 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   // ─── respond 回执（D7 触发器①）─────────────────────────────────────────
 
+  /** DR-3：送达成功 → undelivered 事实回收——retainDeathCatchUp 的入账语义是「未被
+   * 领取也 status/list 可见」；迟到 watch 已成功领取（respond 成功回执）后事实从
+   * 「未送达」变为「已送达」，计数不回收会把已送达的通知永久计成未送达（与
+   * undeliveredResults「not yet delivered」声明相反）。此后 catchUpExists 豁免也不再
+   * 成立，clearSession(目标) 的桶遍历即可正常清残留键。 */
+  function reclaimUndeliveredFact(parentSid: string, sessionId: string): void {
+    const bySid = undeliveredByParent.get(parentSid)
+    if (!bySid) return
+    const n = (bySid.get(sessionId) ?? 0) - 1
+    if (n <= 0) {
+      bySid.delete(sessionId)
+      if (bySid.size === 0) undeliveredByParent.delete(parentSid)
+    } else {
+      bySid.set(sessionId, n)
+    }
+  }
+
+  /** card-03-1：死亡 catch-up 项的回执——成功即消费（保留表删除）；失败保留（发起方可重试
+   * watch；undelivered 已在死亡结算时入账，不双计）。 */
+  function consumeDeathCatchUp(key: string, parentSid: string, cu: DeathCatchUpEntry, ok: boolean): RespondDisposition {
+    if (!ok) return 'noop'
+    deathCatchUp.delete(key)
+    const keys = catchUpByTarget.get(cu.sessionId)
+    keys?.delete(key)
+    if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
+    reclaimUndeliveredFact(parentSid, cu.sessionId)
+    return 'deleted'
+  }
+
   function onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition {
     const key = keyOf(parentSid, notifyId)
-    // card-03-1：死亡 catch-up 项的回执——成功即消费（保留表删除）；失败保留（发起方可重试
-    // watch；undelivered 已在死亡结算时入账，不双计）。
     const cu = deathCatchUp.get(key)
-    if (cu) {
-      if (ok) {
-        deathCatchUp.delete(key)
-        const keys = catchUpByTarget.get(cu.sessionId)
-        keys?.delete(key)
-        if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
-        // DR-3：送达成功 → undelivered 事实回收——retainDeathCatchUp 的入账语义是「未被
-        // 领取也 status/list 可见」；迟到 watch 已成功领取（respond 成功回执）后事实从
-        // 「未送达」变为「已送达」，计数不回收会把已送达的通知永久计成未送达（与
-        // undeliveredResults「not yet delivered」声明相反）。此后 catchUpExists 豁免也不再
-        // 成立，clearSession(目标) 的桶遍历即可正常清残留键。
-        const bySid = undeliveredByParent.get(parentSid)
-        if (bySid) {
-          const n = (bySid.get(cu.sessionId) ?? 0) - 1
-          if (n <= 0) {
-            bySid.delete(cu.sessionId)
-            if (bySid.size === 0) undeliveredByParent.delete(parentSid)
-          } else {
-            bySid.set(cu.sessionId, n)
-          }
-        }
-        return 'deleted'
-      }
-      return 'noop'
-    }
+    if (cu) return consumeDeathCatchUp(key, parentSid, cu, ok)
     const r = getRecord(parentSid, notifyId)
     if (!r) return 'absent' // 死亡批量已删 / 已回收：无册可转（残留清理由收尾路径兜底，C-9）
     if (ok) {
@@ -616,6 +619,27 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     return false
   }
 
+  /** undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键。
+   * card-03-1：死亡 catch-up 支撑的桶条目跳过——保留事实供迟到 watch 期间 status/list 可见。 */
+  function reclaimUndeliveredBucketsForTarget(sessionId: string): void {
+    for (const [parentSid, bySid] of undeliveredByParent) {
+      if (!catchUpExists(parentSid, sessionId)) bySid.delete(sessionId)
+      if (bySid.size === 0) undeliveredByParent.delete(parentSid)
+    }
+  }
+
+  /** card-03-1：该 id 作为父的死亡 catch-up 项随父删除一并回收（发起方已不存在，记录不可达）。 */
+  function reclaimDeathCatchUpForParent(sessionId: string): void {
+    const parentPrefix = `${sessionId}\u0000`
+    for (const [key, cu] of [...deathCatchUp]) {
+      if (!key.startsWith(parentPrefix)) continue
+      deathCatchUp.delete(key)
+      const keys = catchUpByTarget.get(cu.sessionId)
+      keys?.delete(key)
+      if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
+    }
+  }
+
   function clearSession(sessionId: string, opts: { reclaimParentBuckets?: boolean } = {}): number {
     const removed = recordsOfSession(sessionId)
     for (const r of removed) unlink(r)
@@ -630,21 +654,8 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     if (opts.reclaimParentBuckets === true) {
       undeliveredByParent.delete(sessionId)
     }
-    // undelivered 桶遍历清理：删各父维度下的该 sessionId，内层空即删外层父键。
-    // card-03-1：死亡 catch-up 支撑的桶条目跳过——保留事实供迟到 watch 期间 status/list 可见。
-    for (const [parentSid, bySid] of undeliveredByParent) {
-      if (!catchUpExists(parentSid, sessionId)) bySid.delete(sessionId)
-      if (bySid.size === 0) undeliveredByParent.delete(parentSid)
-    }
-    // card-03-1：该 id 作为父的死亡 catch-up 项随父删除一并回收（发起方已不存在，记录不可达）。
-    const parentPrefix = `${sessionId}\u0000`
-    for (const [key, cu] of [...deathCatchUp]) {
-      if (!key.startsWith(parentPrefix)) continue
-      deathCatchUp.delete(key)
-      const keys = catchUpByTarget.get(cu.sessionId)
-      keys?.delete(key)
-      if (keys && keys.size === 0) catchUpByTarget.delete(cu.sessionId)
-    }
+    reclaimUndeliveredBucketsForTarget(sessionId)
+    reclaimDeathCatchUpForParent(sessionId)
     return removed.length
   }
 

@@ -115,6 +115,20 @@ function manageLocateKeyOf(input: MessageManageInput): DeliveryLocateKey {
 }
 
 /**
+ * edit 入口前置拒绝（先于定位、零副作用）[F2/E1]：缺省/空串若放行，pending 层会把
+ * 承诺覆盖成空文本（重启回放空消息）、landed 层会先回退会话树再重发空稿（用户消息被
+ * 抹掉且不可从 transcript 恢复）——模型一次漏参即不可逆内容损失。content-blocked 同
+ * 族语义「编辑内容不可出站」。edit 的 content 是新正文不作定位键：无 id 键 = 目标不可
+ * 寻址（no-target）。非 edit action 返回 null（不设门）。
+ */
+function editPreconditionReply(input: MessageManageInput): MessageManageReply | null {
+  if (input.action !== 'edit') return null
+  if (input.content === undefined || input.content === '') return { revoked: false, error: 'content-blocked' }
+  if (input.entryId === undefined && input.deliveryId === undefined) return { revoked: false, error: 'no-target' }
+  return null
+}
+
+/**
  * 定位 + 错误码映射（manageMessage 的定位段）：会话记录读失败 = nav-failed（可重试）；
  * [C09-1] content 模糊键多条命中 = 歧义拒绝（回执不含命中承诺全文，不默选最早）；
  * miss = no-target。返回 { reply } = 已失败收场；返回 { locate } = 继续按层分流。
@@ -152,30 +166,37 @@ export class MessageManageService {
       // 组合根未接线（生产不可达）：显式失败不静默降级（revoke-orchestrator 同款口径）
       throw new Error('delivery registry not wired (composition root) — message_manage unavailable')
     }
-    // [F2/E1] edit 空正文前置拒绝（先于定位、零副作用）：schema 上 content 可选合法，
-    // 缺省/空串若放行，pending 层会把承诺覆盖成空文本（重启回放空消息）、landed 层会
-    // 先回退会话树再重发空稿（用户消息被抹掉且不可从 transcript 恢复）——模型一次漏参
-    // 即不可逆内容损失。content-blocked 同族语义「编辑内容不可出站」。
-    if (input.action === 'edit' && (input.content === undefined || input.content === '')) {
-      return { revoked: false, error: 'content-blocked' }
-    }
-    if (input.action === 'edit' && input.entryId === undefined && input.deliveryId === undefined) {
-      // edit 的 content 是新正文不作定位键：无 id 键 = 目标不可寻址
-      return { revoked: false, error: 'no-target' }
-    }
+    const precondition = editPreconditionReply(input)
+    if (precondition) return precondition
     const key = manageLocateKeyOf(input)
     const located = await locateForManage(registry, target, key)
     if ('reply' in located) return located.reply
     const { locate } = located
-    if (locate.layer === 'pending') {
-      return input.action === 'revoke'
-        ? await this.managePendingRevoke(registry, target, input, locate, key)
-        : await this.managePendingEdit(registry, target, input, locate)
-    }
+    if (locate.layer === 'pending') return await this.managePending(registry, target, input, locate, key)
+    return await this.manageLandedChecked(target, input, locate)
+  }
 
-    // landed：edit 要求 user 条目（重发形态前提；custom_message / assistant 条目不可
-    // 作编辑重发目标）。revoke 不设 role 门——rewind 是结构性回退，目标资格由被委托
-    // 编排的定位与幂等判定承载。
+  /** pending 层分流：revoke = 排队承诺收回；edit = 同 id 重新受理耐久。 */
+  private async managePending(
+    registry: SessionDeliveryRegistry,
+    target: string,
+    input: MessageManageInput,
+    locate: Extract<DeliveryLocateOutcome, { layer: 'pending' }>,
+    key: DeliveryLocateKey,
+  ): Promise<MessageManageReply> {
+    return input.action === 'revoke'
+      ? await this.managePendingRevoke(registry, target, input, locate, key)
+      : await this.managePendingEdit(registry, target, input, locate)
+  }
+
+  /** landed 层入口：edit 要求 user 条目（重发形态前提；custom_message / assistant 条目不可
+   * 作编辑重发目标）。revoke 不设 role 门——rewind 是结构性回退，目标资格由被委托
+   * 编排的定位与幂等判定承载。 */
+  private async manageLandedChecked(
+    target: string,
+    input: MessageManageInput,
+    locate: Extract<DeliveryLocateOutcome, { layer: 'landed' }>,
+  ): Promise<MessageManageReply> {
     if (input.action === 'edit' && locate.role !== 'user') {
       return { revoked: false, error: 'not-user-message' }
     }
