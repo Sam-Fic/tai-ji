@@ -55,7 +55,7 @@ import { ModelConfigService } from "@zhushanwen/subagent-core";
 import { RecordStore } from "@zhushanwen/subagent-core";
 import { SubagentService, setSubagentService } from "@zhushanwen/subagent-core";
 import type { PiLike } from "@zhushanwen/subagent-core/execution/subagent-service.ts";
-import type { ExecutionRecord } from "@zhushanwen/subagent-core";
+import type { RecordExecutionState } from "@zhushanwen/subagent-core";
 import subagentsExtension from "../index.ts";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 
@@ -81,8 +81,8 @@ interface ServiceInternals {
   store: RecordStore;
 }
 
-/** 构造一个 running 状态的 ExecutionRecord（内存态，register 进真实 store）。 */
-function makeRunningRecord(id: string, overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造一个 running 状态的 RecordExecutionState（内存态，register 进真实 store）。 */
+function makeRunningRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
