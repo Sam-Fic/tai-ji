@@ -63,6 +63,20 @@
           "extensions/universal/base-tool-enhance",
           "packages/subagent-core"
         ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: shared cpuSeconds growth (transitive extension-protocol import growth + env drift, see merge agent analysis)",
+        "keys": [
+          "packages/shared"
+        ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: extension-protocol cpuSeconds growth (contracts surface grew with v13.1, same accepted family)",
+        "keys": [
+          "packages/extension-protocol"
+        ]
       }
     ]
   },
@@ -324,12 +338,12 @@
       "measuredAt": "2026-12-05T12:48:17.823Z"
     },
     "packages/extension-protocol": {
-      "files": 30,
+      "files": 31,
       "cpuSeconds": {
-        "median": 5.1,
-        "range": 0.61
+        "median": 6.78,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:48:46.043Z"
+      "measuredAt": "2026-12-10T16:37:46.434Z"
     },
     "packages/mobile-renderer": {
       "files": 41,
@@ -390,10 +404,10 @@
     "packages/shared": {
       "files": 75,
       "cpuSeconds": {
-        "median": 10.34,
-        "range": 0.54
+        "median": 12.8,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:58:32.854Z"
+      "measuredAt": "2026-12-10T16:35:31.437Z"
     },
     "packages/state-machine": {
       "files": 5,
