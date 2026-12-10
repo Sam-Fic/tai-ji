@@ -248,3 +248,48 @@ export function parseConnectionString(s: string): RemoteConnectParts | null {
 export function formatConnectionString(p: RemoteConnectParts): string {
   return `${CONNECT_SCHEME_PREFIX}${p.host}:${p.port}/${p.token}`
 }
+
+// ── 局域网扫描（desktop-remote-connect M2 B 期：用户触发一次性 /health 探针）───────
+
+/**
+ * 扫描发现的一台 taiji 主机（rl:discover IPC 结果行 / rl:discover-result 渐进推送载荷）。
+ * 字段全部来自远端 /health 自报（不可信输入：局域网任意主机可伪造 taiji 响应——误标
+ * 「taiji 主机」无权限提升，后续连接仍需 token 鉴权，取舍已在设计声明）。本机命中
+ *（host ∈ 本机非回环 IPv4 集合）标 isSelf，UI 不可连。
+ */
+export interface DiscoveredHost {
+  /** 主机 IPv4 地址（探针命中的目标地址，连接表单预填值） */
+  host: string
+  /** runtime WS 端口（命中端口，连接表单预填值） */
+  port: number
+  /** 远端自报主机名（展示用） */
+  hostname: string
+  /** 远端自报 taiji 版本（展示用） */
+  appVersion: string
+  /** 远端自报协议版本（与 REMOTE_PROTOCOL_VERSION 比对做版本协商） */
+  protocolVersion: number
+  /** 本机命中标记（true = 就是这台机器，UI 标「本机」且不可连） */
+  isSelf: boolean
+}
+
+/**
+ * rl:discover invoke 返回。完成 = 全量结果 + 耗时（权威快照，渲染侧以它对账渐进推送；
+ * ADR-0097 拉为主——推送只是渐进渲染的性能提示，丢失由终态快照收敛）；进行中重复触发
+ * 被拒（无并发第二扫描，S3 语义），reason 固定 in-flight。
+ */
+export type RemoteDiscoverResult =
+  | { ok: true; hosts: DiscoveredHost[]; durationMs: number }
+  | { ok: false; reason: 'in-flight' }
+
+/**
+ * 扫描结果行是否可发起连接。需升级（协议版本不等）与本机命中两类不可连：版本未知
+ *（非有限数，判定函数入参前已归一）按不可连安全侧处理——无法确认兼容就不提供连接。
+ */
+export function discoveredHostConnectable(h: DiscoveredHost): boolean {
+  return !h.isSelf && h.protocolVersion === REMOTE_PROTOCOL_VERSION
+}
+
+/** 扫描结果行是否标「需升级」（协议版本不等；本机行不标，另有「本机」标签） */
+export function discoveredHostNeedsUpgrade(h: DiscoveredHost): boolean {
+  return !h.isSelf && h.protocolVersion !== REMOTE_PROTOCOL_VERSION
+}

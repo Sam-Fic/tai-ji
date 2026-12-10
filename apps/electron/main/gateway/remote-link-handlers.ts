@@ -21,6 +21,7 @@ import {
   RL_CONNECT,
   RL_DISCONNECT,
   RL_RESTART_RUNTIME,
+  RL_DISCOVER,
   RL_HOSTS_LIST,
   RL_HOSTS_SAVE,
   RL_HOSTS_REMOVE,
@@ -50,6 +51,10 @@ export function registerRemoteLinkHandlers(deps: IpcHandlerDeps): void {
   ipcMain.handle(RL_DISCONNECT, () => controller.disconnect())
 
   ipcMain.handle(RL_RESTART_RUNTIME, () => controller.restartRuntime())
+
+  // 局域网扫描（desktop-remote-connect M2 B 期）：编排委托 controller.discover
+  //（单扫描在途拒绝 + 渐进推送 + 终态快照）；扫描本体在 lan-discovery 纯函数模块
+  ipcMain.handle(RL_DISCOVER, () => controller.discover())
 
   // hosts 存档面：list 恒返回 RemoteHostView[]（token 不离开 main 进程）+ connected
   // 装饰（当前远程会话所连记录，connectedRecordId 为 null 时全行 false）；save/remove

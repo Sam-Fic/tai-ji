@@ -283,7 +283,7 @@ export class ConnectionManager {
       // （关态/E5 禁用）只有 /health 与 404 两条路径，与远程访问引入前逐字节一致。
       if (req.url === '/health') {
         res.writeHead(HTTP_OK, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ status: 'ok', uptime: process.uptime() }))
+        res.end(JSON.stringify(this.buildHealthPayload()))
       } else if (this.mobileStaticHandler !== null) {
         // 静态实现委托注入的 handler（infra/mobile-static.ts）；handler 所有分支都写完响应。
         void this.mobileStaticHandler(req, res)
@@ -487,6 +487,35 @@ export class ConnectionManager {
    * 调用约束：仅 runtimeId 与 hostEnvironment 双双注入时调用（裸跑不造残缺 hostInfo，
    * 见 auth 成功路径）。
    */
+  /**
+   * /health 载荷（desktop-remote-connect M2 局域网扫描 B 期）：关态恰 {status, uptime}
+   *（supervisor 探活等既有消费方只读 status，形状逐字节不变）；开态（监听绑定面 = LAN）
+   * 额外自报 {app, hostname, appVersion, protocolVersion} —— 局域网扫描探针识别 taiji
+   * 主机与版本协商的数据源。字段与 buildHostInfo 同源（组合根注入，无秘密：token /
+   * runtimeId 不进 /health——该端点不要求鉴权，任何内网主机可读）。
+   *
+   * 开态判定锚定确定性事实（ADR-0122）：httpServer 当前绑定地址 === LAN_LISTEN_HOST
+   *（spawn 开态与 runtime.remoteAccess 换绑两条路径都落在同一事实源），不另设布尔镜像。
+   * close→listen 换绑窗口内 address() 为 null，按关态响应（此刻新连接本就不被接受）。
+   */
+  private buildHealthPayload(): Record<string, unknown> {
+    const base: Record<string, unknown> = { status: 'ok', uptime: process.uptime() }
+    if (!this.isLanBound()) return base
+    return {
+      ...base,
+      app: 'taiji',
+      hostname: this.hostEnvironment?.hostname,
+      appVersion: this.appVersion,
+      protocolVersion: REMOTE_PROTOCOL_VERSION,
+    }
+  }
+
+  /** 当前监听绑定面是否为 LAN（0.0.0.0）；未 listen（address() null）按关态。 */
+  private isLanBound(): boolean {
+    const addr = this.httpServer.address()
+    return addr !== null && typeof addr === 'object' && addr.address === LAN_LISTEN_HOST
+  }
+
   private buildHostInfo(): RuntimeHostInfo {
     if (this.runtimeId === null || this.hostEnvironment === null) {
       throw new Error('[runtime] buildHostInfo called without runtimeId/hostEnvironment (bare form must omit hostInfo)')

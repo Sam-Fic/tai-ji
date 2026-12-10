@@ -304,6 +304,14 @@ export const RL_CONNECT = 'rl:connect' as const
 export const RL_DISCONNECT = 'rl:disconnect' as const
 /** 请求重启远程 runtime（invoke；wire 侧 = runtime.restart 帧，见 remote-link.ts）。 */
 export const RL_RESTART_RUNTIME = 'rl:restart-runtime' as const
+/**
+ * 局域网扫描（invoke；desktop-remote-connect M2 B 期，用户触发一次性）：main 侧探针
+ * /health 端口窗口，完成返回全量结果 + 耗时；进行中重复触发被拒（reason in-flight，
+ * 无并发第二扫描）。结果行渐进渲染经 RL_DISCOVER_RESULT 推送（拉为主对账 ADR-0097）。
+ */
+export const RL_DISCOVER = 'rl:discover' as const
+/** 扫描发现的单台主机推送（main → renderer；payload = DiscoveredHost，渐进渲染提示）。 */
+export const RL_DISCOVER_RESULT = 'rl:discover-result' as const
 /** 列出已保存主机（invoke；返回 RemoteHostView[]，token 不离开 main 进程）。 */
 export const RL_HOSTS_LIST = 'rl:hosts:list' as const
 /** 保存主机记录（invoke；新建/编辑共用，入参含 token，返回 RemoteHostView）。 */

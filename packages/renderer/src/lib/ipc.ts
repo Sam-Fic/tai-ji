@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -700,6 +700,8 @@ interface RemoteLinkBridge {
   rlConnect(payload: RemoteLinkConnectPayload): Promise<RemoteLinkConnectResult>
   rlDisconnect(): Promise<void>
   rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }>
+  rlDiscover(): Promise<RemoteDiscoverResult>
+  rlOnDiscoverResult(cb: (h: DiscoveredHost) => void): () => void
   rlHostsList(): Promise<RemoteHostView[]>
   rlHostsSave(payload: RemoteHostSavePayload): Promise<RemoteHostView>
   rlHostsRemove(payload: { id: string }): Promise<void>
@@ -737,6 +739,16 @@ export function rlDisconnect(): Promise<void> {
 /** 请求远端 runtime 受控重启。无 IPC 拒绝 */
 export function rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }> {
   return rl?.rlRestartRuntime() ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 局域网扫描（用户触发一次性）。无 IPC 拒绝 */
+export function rlDiscover(): Promise<RemoteDiscoverResult> {
+  return rl?.rlDiscover() ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 订阅扫描发现主机推送（渐进渲染提示）。无 IPC 返回 no-op */
+export function rlOnDiscoverResult(cb: (h: DiscoveredHost) => void): () => void {
+  return rl?.rlOnDiscoverResult(cb) ?? (() => {})
 }
 
 /** 读取已保存的远程主机清单（token 已剥离的 RemoteHostView）。无 IPC 返回空清单 */

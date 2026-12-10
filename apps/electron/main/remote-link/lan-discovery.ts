@@ -1,0 +1,264 @@
+/**
+ * 局域网扫描探针纯函数模块（desktop-remote-connect M2 B 期）。
+ *
+ * 职责：/health 探针一次性扫描的三个纯环节——探测范围计算（本机网卡 IPv4 + netmask →
+ * 目标地址集）、并发调度（上限固定、单次探针超时、abort 信号贯通）、响应判定（JSON +
+ * app === 'taiji' + 本机命中标记）。执行方 = gateway 的 rl:discover 处理器（经
+ * RemoteLinkController 编排），renderer 不出网硬约束下扫描只落 main 进程。
+ *
+ * 合规边界（ADR-0190）：用户触发一次性——模块零定时器、零周期轮询、零常驻状态，函数
+ * 入口到出口一次完成；单次探针超时 300ms 属白名单①「远程网络调用超时」（对局域网任意
+ * 主机的一次 HTTP GET），不是时间判死机制——探针无响应 = 该地址端口无 taiji 服务，
+ * 「未命中」是确定性事实而非推测。
+ *
+ * 不可信输入边界：/health 响应来自局域网任意主机，判定只采信 app === 'taiji' + 字段
+ * 形状校验（fail-visible：形状不符按非 taiji 处理不列结果）；伪造响应的后果 = 误标
+ * 「taiji 主机」，无权限提升（后续连接仍需 token 鉴权），取舍已在设计声明。
+ *
+ * 依赖方向：node:os（网卡枚举）+ 全局 fetch（Node ≥18 内置）；不 import electron，
+ * main 单测可全量驱动（nics / targets / probe 全部可注入）。
+ */
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
+import type { DiscoveredHost } from '@taiji/shared'
+
+/** 单次探针超时（ms）：远程网络调用超时，ADR-0190 白名单①（设计规格值 300）。 */
+export const PROBE_TIMEOUT_MS = 300
+
+/** 并发探针上限（设计规格值 256）：同网段 /24×10 端口 ≈ 2540 目标，2 波内收束。 */
+export const PROBE_CONCURRENCY = 256
+
+/**
+ * 全网段扫描的网段规模上界（前缀长度阈值，设计规格「/22」）：接口网段前缀 ≥ /22
+ *（主机数 ≤ 1022）按整网段扫；更大的网段（企业 /16 等）整扫不可行（65k 探针 × 10 端口），
+ * 收敛到本机所在 /24——显式不做跨子网发现（题目 §5），代价已声明。
+ */
+const FULL_SCAN_MAX_PREFIX = 22
+/** 收敛扫描的网段宽度：只扫本机地址所在 /24。 */
+const CAPPED_PREFIX = 24
+
+/** 探针目标（一个待探测的 host:port 对）。 */
+export interface ProbeTarget { // oe-exempt:20261212:framework:目标集注入契约（单测 / 精确驱动注入面），单实现为契约先行常态
+  ip: string
+  port: number
+}
+
+/**
+ * 探测范围计算：本机所有非回环 IPv4（os.networkInterfaces() 形状）× 端口窗口 → 去重
+ * 目标集。网段由 netmask 推导（前缀 < /22 的大网段收敛到本机所在 /24）；同网段多网卡
+ * 的重叠目标经 Set 去重。纯函数：nics 注入（单测构造任意拓扑）。
+ *
+ * @param nics 网卡表（缺省 os.networkInterfaces() 实测）
+ * @param portStart 端口窗口起点（含）
+ * @param portEnd 端口窗口终点（含）
+ */
+export function lanScanTargets(
+  nics: Record<string, NetworkInterfaceInfo[] | undefined> = networkInterfaces(),
+  portStart: number,
+  portEnd: number,
+): ProbeTarget[] {
+  const ports: number[] = []
+  for (let p = portStart; p <= portEnd; p++) ports.push(p)
+
+  const targets = new Set<string>()
+  const result: ProbeTarget[] = []
+  for (const entries of Object.values(nics)) {
+    for (const entry of entries ?? []) {
+      if (entry.family !== 'IPv4' || entry.internal) continue
+      for (const { ip, port } of hostRange(entry.address, entry.netmask).flatMap((ip) => ports.map((port) => ({ ip, port })))) {
+        const key = `${ip}:${port}`
+        if (targets.has(key)) continue
+        targets.add(key)
+        result.push({ ip, port })
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * 本机非回环 IPv4 地址集（扫描结果 isSelf 标记的判定源）：探针命中地址 ∈ 本机地址
+ * 集即「就是这台机器」。纯函数：nics 注入。
+ */
+export function lanSelfAddresses(nics: Record<string, NetworkInterfaceInfo[] | undefined> = networkInterfaces()): Set<string> {
+  const self = new Set<string>()
+  for (const entries of Object.values(nics)) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) self.add(entry.address)
+    }
+  }
+  return self
+}
+
+/**
+ * 单接口的扫描地址序列：netmask → 网段前缀；前缀 ≥ /22 全网段主机位（去网络地址与
+ * 广播地址），更大网段收敛到本机地址所在 /24。
+ */
+function hostRange(address: string, netmask: string): string[] {
+  const ip = ipv4ToInt(address)
+  const mask = ipv4ToInt(netmask)
+  if (ip === null || mask === null) return [address]
+  const prefix = popcount(mask)
+  const network = ip & mask
+  // 大网段（前缀 < /22）不整扫：收敛到本机所在 /24（显式不做跨子网，见 FULL_SCAN_MAX_PREFIX）。
+  const scanPrefix = prefix < FULL_SCAN_MAX_PREFIX ? CAPPED_PREFIX : prefix
+  const scanMask = scanPrefix === 0 ? 0 : (0xffffffff << (32 - scanPrefix)) >>> 0
+  const scanNetwork = ip & scanMask
+  const size = 2 ** (32 - scanPrefix)
+  const hosts: string[] = []
+  // 去网络地址（首）与广播地址（尾）
+  for (let i = 1; i < size - 1; i++) hosts.push(intToIpv4(scanNetwork + i))
+  return hosts
+}
+
+/** 点分 IPv4 → 32 位无符号整数；形状不符返回 null（调用方按原地址单点处理）。 */
+function ipv4ToInt(s: string): number | null {
+  const parts = s.split('.')
+  if (parts.length !== 4) return null
+  let value = 0
+  for (const part of parts) {
+    const n = Number(part)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null
+    value = value * 256 + n
+  }
+  return value >>> 0
+}
+
+/** 32 位无符号整数 → 点分 IPv4。 */
+function intToIpv4(value: number): string {
+  return [24, 16, 8, 0].map((shift) => (value >>> shift) & 0xff).join('.')
+}
+
+/** 32 位网络掩码的前缀长度（置位数）。 */
+function popcount(mask: number): number {
+  let count = 0
+  let v = mask
+  while (v !== 0) {
+    v &= v - 1
+    count++
+  }
+  return count
+}
+
+/**
+ * /health 响应判定（不可信输入 → taiji 自报字段 | null）：JSON 解析 + app ===
+ * 'taiji' 门 + 字段形状校验。hostname/appVersion 非 string 归空串（展示降级）；
+ * protocolVersion 非有限数归 -1——与 REMOTE_PROTOCOL_VERSION 恒不等，按「需升级」
+ * 安全侧处理（无法确认兼容就不提供连接，不产假兼容）。
+ *
+ * @param bodyText 响应体原文（任意长度任意内容，局域网不可信）
+ * @param isSelfAddress 命中地址是否本机地址（lanSelfAddresses 成员判定，注入避免本模块持状态）
+ */
+export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick<DiscoveredHost, 'hostname' | 'appVersion' | 'protocolVersion' | 'isSelf'> | null {
+  let body: unknown
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return null
+  }
+  if (body === null || typeof body !== 'object') return null
+  const record = body as Record<string, unknown>
+  if (record.app !== 'taiji') return null
+  return {
+    hostname: typeof record.hostname === 'string' ? record.hostname : '',
+    appVersion: typeof record.appVersion === 'string' ? record.appVersion : '',
+    protocolVersion: typeof record.protocolVersion === 'number' && Number.isFinite(record.protocolVersion) ? record.protocolVersion : -1,
+    isSelf: isSelfAddress,
+  }
+}
+
+/** 探针通道（注入形态）：缺省 = 全局 fetch GET /health。单测以注入替代真出网。 */
+export type HealthProbe = (url: string, signal: AbortSignal) => Promise<Response>
+
+export interface ScanLanHostsOptions { // oe-exempt:20261212:framework:DI 注入端口契约（单测替身 / 精确驱动注入面，单实现为契约先行常态）
+  /** 端口窗口起点（含；getPortRange().start） */
+  portStart: number
+  /** 端口窗口终点（含；getPortRange().end） */
+  portEnd: number
+  /** 取消信号（进行中取消通道；当前无取消入口，通道先行贯通到每个探针） */
+  signal?: AbortSignal
+  /** 每发现一台 taiji 主机回调（渐进推送；顺序 = 命中顺序，非地址序） */
+  onHost?: (host: DiscoveredHost) => void
+  /** 网卡表注入（单测）；缺省 os.networkInterfaces() 实测 */
+  nics?: Record<string, NetworkInterfaceInfo[] | undefined>
+  /** 目标集注入（单测 / 精确驱动）；缺省 lanScanTargets 实测计算 */
+  targets?: ProbeTarget[]
+  /** 本机地址集注入（单测）；缺省 lanSelfAddresses 实测计算 */
+  selfAddresses?: Set<string>
+  /** 探针通道注入（单测）；缺省全局 fetch */
+  probe?: HealthProbe
+  /** 单次探针超时（ms，白名单①）；缺省 300 */
+  probeTimeoutMs?: number
+  /** 并发上限；缺省 256 */
+  concurrency?: number
+}
+
+export interface ScanLanHostsResult { // oe-exempt:20261212:framework:扫描终态 wire 契约（编排方消费面），单实现为契约先行常态
+  /** 全部命中（发现顺序） */
+  hosts: DiscoveredHost[]
+  /** 扫描总耗时（ms；展示用，非判定依据） */
+  durationMs: number
+}
+
+/**
+ * 一次性扫描执行器：函数入口到出口一次完成——零定时器、零常驻状态、零周期轮询。
+ * worker 池调度：concurrency 个 worker 共享目标游标，探针完成即取下一个；外部 signal
+ * abort 时在途探针立即被 abort（AbortSignal.any 贯通），后续目标不再领取，promise 以
+ * abort 原因 reject（fail-visible，编排方决定如何呈现）。
+ */
+export async function scanLanHosts(options: ScanLanHostsOptions): Promise<ScanLanHostsResult> {
+  const {
+    portStart,
+    portEnd,
+    signal,
+    onHost,
+    nics,
+    targets = lanScanTargets(nics, portStart, portEnd),
+    selfAddresses = lanSelfAddresses(nics),
+    probe = fetch,
+    probeTimeoutMs = PROBE_TIMEOUT_MS,
+    concurrency = PROBE_CONCURRENCY,
+  } = options
+
+  const startedAt = Date.now()
+  const hosts: DiscoveredHost[] = []
+  let cursor = 0
+
+  const probeOne = async (target: ProbeTarget): Promise<void> => {
+    // 每探针独立超时信号（白名单①远程网络调用超时），外部取消信号在场时合流贯通
+    const timeoutSignal = signal !== undefined ? AbortSignal.any([signal, AbortSignal.timeout(probeTimeoutMs)]) : AbortSignal.timeout(probeTimeoutMs)
+    let response: Response
+    try {
+      response = await probe(`http://${target.ip}:${target.port}/health`, timeoutSignal)
+    } catch {
+      // 超时 / 连接拒绝 / abort：该目标无 taiji 服务（确定性事实），不列结果
+      return
+    }
+    if (!response.ok) return
+    let bodyText: string
+    try {
+      bodyText = await response.text()
+    } catch {
+      return
+    }
+    const host = judgeTaijiHealth(bodyText, selfAddresses.has(target.ip))
+    if (host === null) return
+    const discovered: DiscoveredHost = { ...host, host: target.ip, port: target.port }
+    hosts.push(discovered)
+    onHost?.(discovered)
+  }
+
+  const worker = async (): Promise<void> => {
+    while (cursor < targets.length) {
+      if (signal?.aborted === true) return
+      const target = targets[cursor++]
+      await probeOne(target)
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(targets.length, 1)) }, () => worker()))
+  if (signal?.aborted === true) {
+    // 取消语义 fail-visible：半途结果不冒充完整快照（编排方决定呈现），不静默返回部分集
+    throw new Error('lan scan aborted')
+  }
+  return { hosts, durationMs: Date.now() - startedAt }
+}
