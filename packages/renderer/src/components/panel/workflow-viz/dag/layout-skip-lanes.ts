@@ -5,7 +5,7 @@
  * 构造性成立）见 layout.ts 头注 C3-② 条目。
  */
 import type { WorkflowDag } from '@taiji/shared'
-import { CLUSTER_PAD_BOTTOM, type DagLayoutCluster, type DagLayoutNode } from './layout'
+import { CLUSTER_PAD_BOTTOM, type DagLayoutCluster, type DagLayoutNode } from './layout-types'
 import type { BusEdgeFamily, EdgeLedger } from './layout-topology'
 
 /** 取半除数。 */

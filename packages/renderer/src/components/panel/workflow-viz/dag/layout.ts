@@ -29,6 +29,7 @@
  * - A7 调整：窄条保留虚线 + 序号 + 悬停全名；A13 组框不画保留（总线表达并行语义）。
  */
 import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
+import { CLUSTER_PAD_BOTTOM, type DagLayoutCluster, type DagLayoutNode } from './layout-types'
 import { estimateTextWidth } from './geometry'
 import { WORKFLOW_DAG_DEFAULT_PHASE, type WorkflowDag, type WorkflowDagEdge, type WorkflowDagNode, type WorkflowDagPhase } from '@taiji/shared'
 import { assignSkipLanes } from './layout-skip-lanes'
@@ -57,7 +58,6 @@ export const CLUSTER_PAD_X = 20
 /** 分区顶带高（单行徽章带基准）：标题 18 + 副标题 14 + 谓词徽章带 14（A4 专属带）。 */
 export const CLUSTER_PAD_TOP = 44
 /** 分区底内边距（列高 = 内容底 + 本值；layout-skip-lanes 列底扫描/扩行同消费）。 */
-export const CLUSTER_PAD_BOTTOM = 12
 /** 分区标题行高。 */
 export const CLUSTER_TITLE_H = 18
 /** 徽章带单行高（px；分区头专属带按需增行的步进）。 */
@@ -145,41 +145,10 @@ export function computeFitTransform(
   }
 }
 
-/** 布局后的节点几何（x/y = 主体左上角，h = 主体高恒 DAG_NODE_H）。 */
-export interface DagLayoutNode { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
-  node: WorkflowDagNode
-  /** 渲染键（展示键）：单分区节点 = node.id；复制节点 = `<nodeId>@<phase>`（单源 blueprint-attribution）。 */
-  key: string
-  x: number
-  y: number
-  h: number
-  /** 实例卡区总高（含与主体的上间隙；回边总线底锚与穿卡障碍盒消费）。 */
-  zoneH: number
-}
 
-/** 布局后的 phase 分区矩形（背景分区列）。 */
-export interface DagLayoutCluster { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
-  phase: string
-  x: number
-  y: number
-  width: number
-  height: number
-  /**
-   * 纯脚本段（C5 窄条）：无归属调用点的非 default 分区。渲染层出虚线边框 +
-   * 窄条竖排序号；空 default 分区（解析器缺省兜底名）整体消隐不占列。
-   */
-  scriptOnly: boolean
-  /** 分区展示序号（1 起，执行序）。渲染层副标题消费。 */
-  order: number
-  /** 分区归属调用点数（副标题「n 调用点」数据源）。 */
-  nodeCount: number
-  /** 谓词徽章带行数（≥1；列内条件边按需增行——A9 修复的槽位分配）。 */
-  badgeBandRows: number
-  /** 徽章带行 0 基线 y（行 k 基线 = 本值 − BADGE_BAND_ROW_H×k；渲染与路由徽章锚单源）。 */
-  badgeBandBaseY: number
-  /** C6 标题常显文本（截断到分区宽 − TITLE_TRUNCATE_INSET；窄条不截断，渲染层竖排）。 */
-  titleText: string
-}
+
+export { CLUSTER_PAD_BOTTOM } from './layout-types'
+export type { DagLayoutCluster, DagLayoutNode } from './layout-types'
 
 /** 布局产物：分区矩形 + 节点几何 + 边分类账 + 虚节点行表 + 汇流总线族。 */
 export interface DagLayout { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
