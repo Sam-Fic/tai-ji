@@ -1,70 +1,97 @@
 /**
- * DAG 列式布局纯函数（workflow-visualization 设计 §3.2「自绘 SVG，手写布局」：
- * 按 phase 列分区，调用点按词法序排列）。
+ * layout.ts —— D-1 拓扑列式布局主函数（设计 §2.5 C1-C6）：版面骨架由图结构推导
+ *（D-S：静态声明定骨架，运行时只挂实例、永不重排），渲染时一次算出、零时间平抑。
  *
- * 输入 = u2 冻结的 WorkflowDag（shared 协议类型）+ 可选的节点高度表，输出 = 画布
- * 几何（分区矩形 / 节点左上角坐标与高度 / 画布总尺寸 / 边路径）。纯函数零 IO、
- * 零 DOM——构建者白盒测试对象。
+ * 输入 = 展示 DAG（blueprint-attribution deriveDisplayDag 产物）+ 实例卡区高度表
+ * + 最早实例序表，输出 = 画布几何（分区矩形 / 节点坐标 / 边分类账 / 虚节点行表 /
+ * 汇流总线族 / 画布尺寸）。纯函数零 IO、零 DOM——构建者白盒测试对象。
  *
- * 布局规则：
- * - 分区列：WorkflowDagPhase.order 升序从左到右；分区内节点按 templateName
- *   词法序（codepoint）垂直排列——同列词法序是设计原型的排列口径。
- * - 节点几何（方案 C demo §3.3/§6 三层形态）：调用点主体框恒高 DAG_NODE_H（44），
- *   实例 = 主体下方的独立边框小卡（每实例一张 + 间距；0 实例一行虚线占位卡），
- *   卡区总高 = instanceZoneHeight(实例数)，经 nodeZones 表传入布局（高度派生单处
- *   在消费侧——画布按 instancesByNode 计算），布局只消费数值表（缺省键 = 0 实例
- *   占位卡高）；边锚点取主体四边中点（实例小卡不参与锚点几何）。
- * - 节点归属分区缺失（node.phase 不在 phases 清单，防御解析器缺省分区缺口）时
- *   动态补尾部分区，节点不丢弃。
- * - 分区可见性（方案 C）：空 default 分区（重归属后无归属节点的解析器缺省兜底名）
- *   整体消隐不占列；非 default 空分区保留为纯脚本段（cluster.scriptOnly=true，
- *   渲染层虚线边框 + 「纯脚本」标注）。
- * - 并行组（parallelGroups）v1 不画组框：同组节点天然同列相邻（同 phase 内词法
- *   序排列），并行语义由调用点行内的实例列表表达（设计 §3.1-3 最小形态）。
+ * 序（C1/C2 单源 layout-topology.ts）：
+ * - C1 列序 = phase 图拓扑序 + 最小反馈弧集（破环边 → 回边走底部总线）；并列按
+ *   静态声明序决胜；纯脚本空段按声明序插进活跃列之间。
+ * - C2 列内序 = 执行序：同列前向边 + 最早实例 taskIndex 链作硬约束的确定性拓扑
+ *   排序，无约束候选 templateName 词法决胜——「同列前向边的目标恒在源下方」构造
+ *   性成立；实例事实序与静态边矛盾时实例序优先、静态边改判回边形态。
  *
- * 边路由（正交，2026-11 拆出至同目录 layout-edges.ts 与 routing-avoid.ts——本文件
- * 只承载布局与 fit；拆分动因 = 本文件行数超 max-lines 上限）：全部边只走横竖两向，
- * 任何段不穿节点卡片；连线锚点只取节点四条边的中点（上/下/左/右共 4 个连线点，
- * 上边中点预留）——
- * - 顺序/数据流/条件边：源右中心 → 通道竖线 → 目标左中心的三段折线（同行退化直线）；
- *   跨列并行边（同源列且同目标列）竖线段默认重合，按纵向跨度重叠游程居中错开横向偏移
- *   （LANE_STEP_PX），fan-in/fan-out 不再叠成一根线；同列前向边（源与目标同列）
- *   走列右缘细道绕行——缺省通道中位竖线会落在节点列内穿卡片（绘制顺序遮住不可见）；
- * - loop-back（底边中点进出）：跨列回边在两端同列下方均无堆叠节点时四折点直连——
- *   源底边中点垂直下探 → 底部总线（全图最深节点下方）横行 → 目标底边中点垂直
- *   上升，进出垂直于底边、节点附近无横行段；任一端下方被同列堆叠节点挡住时回退
- *   侧向细道 + 底边下空隙带横行（LOOP_APPROACH_DROP，不压边框）；同列回边 = U 形
- *   细道折返；自环边（from===to）画不出合法的四中点正交环，不产出几何。
- * 折点处用小半径圆弧过渡（视觉圆角，路由仍严格轴对齐）。
+ * 形态（C3 路由在 layout-edges.ts，端点模型 D-P）：
+ * - 端点 PORT_OFFSETS = [11, 22, 33]（每边 3 端点，22 = 主体高中点）+ 顶边
+ *   TOP_PORT_OFFSET（自环入）；端点单向、每端点至多 1 线，由分配表构造保证。
+ * - 跨 ≥ 2 列前向边走虚节点行：中间列空行带取横行 y（skipLanes 表），无空行带
+ *   则列底扩虚行——「任何段不穿节点障碍盒」构造性成立，通道避让补丁退役。
+ * - 并行组全连接（D-C）收编为汇流总线（busFamilies，路由层画桩-总线-干线-×N）。
+ *
+ * 表层（C5/C6）：
+ * - C5 纯脚本段折叠 28px 窄条；0 节点 run 不渲染分区（clusters 空，D12 修复）。
+ * - C6 分区标题截断到分区宽 − 24（titleText 常显截短，悬停全文由渲染层 title）。
+ * - 条件谓词徽章带（A4 保留原则）：同列/跳列条件边的徽章走分区头徽章带，带行数
+ *   按列内条件边数按需增行（14px/行）——同列共顶、跳列同列对互叠结构性消失（A9）。
+ * - A7 调整：窄条保留虚线 + 序号 + 悬停全名；A13 组框不画保留（总线表达并行语义）。
  */
 import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
+import { estimateTextWidth } from './geometry'
 import { WORKFLOW_DAG_DEFAULT_PHASE, type WorkflowDag, type WorkflowDagNode, type WorkflowDagPhase } from '@taiji/shared'
+import {
+  classifyEdgeShapes, collectBusFamilies, emptyEdgeLedger, orderColumnNodes, topologicalColumnOrder,
+  type BusEdgeFamily, type EdgeLedger,
+} from './layout-topology'
 
 /** 节点卡片尺寸（px，画布坐标系）。 */
 export const DAG_NODE_W = 156
 export const DAG_NODE_H = 44
 
-/** 列内节点行距（节点间空隙，px；步进 = 节点高 + 行距）。 */
+/** 端点 y 偏移值（D-P 裁决数值）：上四分位 / 中点 / 下四分位。 */
+export const PORT_OFFSET_UPPER = 11
+export const PORT_OFFSET_MID = 22
+export const PORT_OFFSET_LOWER = 33
+/** 端点模型（D-P）：每边 3 端点（主体缘 y 偏移；中点档）+ 顶边第 4 端点（自环入）。 */
+export const PORT_OFFSETS = [PORT_OFFSET_UPPER, PORT_OFFSET_MID, PORT_OFFSET_LOWER] as const
+/** 顶边端点 x 偏移（自环入锚；与右缘上四分位出锚拉开环体横向跨度）。 */
+export const TOP_PORT_OFFSET = 104
+
+/** 列内节点行距（节点间空隙，px；步进 = 节点高 + 实例卡区高 + 行距）。 */
 const NODE_GAP = 18
-/** 分区内边距（节点区四周）。 */
-const CLUSTER_PAD_X = 12
-/** 分区顶带高：分区标题 + 副标题 + 谓词徽章带（条件边谓词徽章的专属平铺行，
- *  2026-11-08 视觉裁决：列间走廊 32px 与标题带空档均容不下 16 字符徽章，统一
- *  预留 14px 专属带使谓词徽章全场景无冲突平铺）。 */
+/** 分区内边距：左右各 20（左带容同列回边 U 细道 2 车道——设计 §6.3 关键机制 2）。 */
+export const CLUSTER_PAD_X = 20
+/** 分区顶带高（单行徽章带基准）：标题 18 + 副标题 14 + 谓词徽章带 14（A4 专属带）。 */
 export const CLUSTER_PAD_TOP = 44
 const CLUSTER_PAD_BOTTOM = 12
 /** 分区标题行高。 */
 export const CLUSTER_TITLE_H = 18
-/** 分区列间水平间距（基础值；相邻列间的条件边按谓词徽章宽自适应拉开——见 layoutDag）。 */
+/** 徽章带单行高（px；分区头专属带按需增行的步进）。 */
+export const BADGE_BAND_ROW_H = 14
+/** 徽章带基线与行底/首行卡顶的间隙（现行裁决口径：行 0 基线 = 首行卡顶 − 4）。 */
+export const BADGE_BAND_BASELINE_LIFT = 4
+/** 分区列间水平间距（基础值；相邻列条件边按谓词徽章宽自适应拉开）。 */
 const CLUSTER_GAP_X = 32
-/** 比较器返回值（排序比较器惯例语义，命名消 magic number）。 */
-const ORDER_BEFORE = -1
-const ORDER_AFTER = 1
+/** 纯脚本段窄条宽（C5，A7 调整：merge.js 空段 82% 死空间收口）。 */
+export const SCRIPT_ONLY_W = 28
 /** 零节点 run 的最小占位尺寸（渲染层居中摘要提示的底板）。 */
 const EMPTY_DAG_MIN_W = 240
 const EMPTY_DAG_MIN_H = 96
 /** 中点除数（矩形中心 = 左上 + 尺寸/2）。 */
 const HALF = 2
+/** 虚节点行空行带的最小带高（横行与上下障碍盒各留净距）。 */
+const SKIP_LANE_BAND_MIN = 8
+/** 虚节点行空行带 margin（横行到障碍盒净距，每侧）。 */
+const SKIP_LANE_MARGIN = 4
+/** 列底扩虚行的行距步进（多条跳列边共扩列底时逐行错开）。 */
+const SKIP_LANE_EXTEND_STEP = 24
+/** 列底扩虚行首行与既有内容底的间隙。 */
+const SKIP_LANE_EXTEND_GAP = 12
+/** 跨列（需虚节点行）的最小列跨度（tc − fc ≥ 2 = 存在中间列）。 */
+const SKIP_COLUMN_MIN_DELTA = 2
+/** 自环绕卡顶横段的头部预留（D-B：右 11 出 → 绕卡顶 → 顶 104 入；列首行自环节点
+ *  的头顶被徽章带占据，该列顶带增高本值给环体横段留净空）。 */
+export const SELF_LOOP_HEADROOM = 16
+/** 分区标题截断余量（C6：截断到分区宽 − 24）。 */
+const TITLE_TRUNCATE_INSET = 24
+/** 分区标题字号宽估算参数（text-2xs = 11px mono，tracking 0.03em ≈ 0.33px/字）。 */
+const TITLE_CJK_W = 11
+const TITLE_ASCII_W = 6.6
+const TITLE_TRACKING = 0.33
+/** 省略号（ASCII 半宽档）。 */
+const ELLIPSIS = '…'
+const ELLIPSIS_W = TITLE_ASCII_W
 
 // ── 实例小卡（节点主体下方的独立边框小卡，方案 C demo §3.3/§6 形态）几何 ──
 
@@ -78,9 +105,8 @@ export const INSTANCE_PLACEHOLDER_H = 18
 export const INSTANCE_ZONE_TOP_GAP = 4
 
 /**
- * 实例卡区总高（按挂接实例数，方案 C 三层结构：分区框 → 调用点主体框 → 独立实例小卡，
- * 实例区在主体 rect 之外）：≥1 实例每实例一张独立小卡（步进卡高 + 卡间距，末卡不带
- * 尾距）；0 实例一行虚线占位卡。主体高恒 DAG_NODE_H——边锚点用主体四边中点。
+ * 实例卡区总高（按挂接实例数，方案 C 三层结构）：≥1 实例每实例一张独立小卡；
+ * 0 实例一行虚线占位卡。主体高恒 DAG_NODE_H——端点锚用主体缘偏移。
  */
 export function instanceZoneHeight(instanceCount: number): number {
   if (instanceCount <= 0) return INSTANCE_ZONE_TOP_GAP + INSTANCE_PLACEHOLDER_H
@@ -106,8 +132,7 @@ export interface FitTransform { // oe-exempt:20261002:framework:workflow-viz 布
 /**
  * 计算 fit-to-view 变换：内容缩放到两侧各留 pad 空隙后居中。
  * 容器某轴无布局环境（jsdom clientWidth/Height 缺失 = 0）时该轴不参与缩放约束、
- * 偏移取 0（退化贴左上，与既有退化口径一致，不破坏渲染）；两轴均缺失 → k=1 平移 0。
- * 内容某轴尺寸 > 0 恒成立（零节点 run 也有最小占位）。
+ * 偏移取 0；两轴均缺失 → k=1 平移 0。
  */
 export function computeFitTransform(
   containerW: number,
@@ -127,18 +152,15 @@ export function computeFitTransform(
   }
 }
 
-/** 布局后的节点几何（x/y = 主体左上角，h = 主体高恒 DAG_NODE_H，zoneH = 主体下方实例卡区总高——方案 C 三层结构：实例是卡外独立小卡，节点总占位高 = h + zoneH）。 */
+/** 布局后的节点几何（x/y = 主体左上角，h = 主体高恒 DAG_NODE_H）。 */
 export interface DagLayoutNode { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
   node: WorkflowDagNode
-  /**
-   * 渲染键（展示键）：单分区节点 = node.id；multi/dynamic 分区复制节点 =
-   * `<nodeId>@<phase>`（同一节点 id 多副本，v-for 键去重；单源 = blueprint-attribution）。
-   */
+  /** 渲染键（展示键）：单分区节点 = node.id；复制节点 = `<nodeId>@<phase>`（单源 blueprint-attribution）。 */
   key: string
   x: number
   y: number
   h: number
-  /** 实例卡区总高（含与主体的上间隙；布局步进与回边总线底锚消费）。 */
+  /** 实例卡区总高（含与主体的上间隙；回边总线底锚与穿卡障碍盒消费）。 */
   zoneH: number
 }
 
@@ -150,86 +172,40 @@ export interface DagLayoutCluster { // oe-exempt:20261002:framework:workflow-viz
   width: number
   height: number
   /**
-   * 纯脚本段（方案 C）：无归属调用点的非 default 分区（phase() 作用域内只有脚本步骤）。
-   * 渲染层出虚线边框 + 「纯脚本」标注；与空 default 分区（整体消隐）区分——default
-   * 是解析器缺省兜底名，不是脚本作者声明的执行段。
+   * 纯脚本段（C5 窄条）：无归属调用点的非 default 分区。渲染层出虚线边框 +
+   * 窄条竖排序号；空 default 分区（解析器缺省兜底名）整体消隐不占列。
    */
   scriptOnly: boolean
-  /**
-   * 分区展示序号（1 起，执行序——布局列序即执行序，方案 C demo §3.1「执行段 0N」）。
-   * 渲染层分区副标题消费；与 WorkflowDagPhase.order 区分（order 是词法序号，展示序
-   * 号 = 消隐 default 后的可见列序）。
-   */
+  /** 分区展示序号（1 起，执行序）。渲染层副标题消费。 */
   order: number
   /** 分区归属调用点数（副标题「n 调用点」数据源）。 */
   nodeCount: number
+  /** 谓词徽章带行数（≥1；列内条件边按需增行——A9 修复的槽位分配）。 */
+  badgeBandRows: number
+  /** 徽章带行 0 基线 y（行 k 基线 = 本值 − BADGE_BAND_ROW_H×k；渲染与路由徽章锚单源）。 */
+  badgeBandBaseY: number
+  /** C6 标题常显文本（截断到分区宽 − TITLE_TRUNCATE_INSET；窄条不截断，渲染层竖排）。 */
+  titleText: string
 }
 
-/** 布局产物：分区矩形 + 节点几何 + 画布总尺寸。 */
+/** 布局产物：分区矩形 + 节点几何 + 边分类账 + 虚节点行表 + 汇流总线族。 */
 export interface DagLayout { // oe-exempt:20261002:framework:workflow-viz 布局产物数据形状类型——列式布局纯函数的输出契约（数据形状非抽象接口，layout 单源）
   clusters: DagLayoutCluster[]
   nodes: DagLayoutNode[]
   width: number
   height: number
+  /** 边分类账（C1/C2/D-C 单源构建；layoutEdges 与几何检测器消费）。 */
+  ledger: EdgeLedger
+  /** 汇流总线族（D-C 收编的并行组边；layoutEdges 画桩-总线-干线-×N）。 */
+  busFamilies: BusEdgeFamily[]
+  /** 虚节点行表：边 id（bus 族取首边 id 加前缀）→ 各中间列横行 y（列升序）。 */
+  skipLanes: Map<string, number[]>
 }
 
-/** 词法序比较（codepoint 序，环境无关——测试确定性优先于 locale 感知序）。 */
-function lexicalCompare(a: string, b: string): number {
-  if (a < b) return ORDER_BEFORE
-  if (a > b) return ORDER_AFTER
-  return 0
-}
-
-// 空 default 分区整体消隐：它是词法归属的兜底产物而非脚本声明的执行段，重归属后
-// 无节点即无展示价值（方案 C「分区层不再出现 default」；仍有未触发零实例节点时
-// 如实保留）。缺省分区名单源 = shared WORKFLOW_DAG_DEFAULT_PHASE（u2 协议冻结
-// 常量，与解析器产出侧同源 import——解析器侧改名经编译期传播到消隐判据，无手抄副本）。
-
-/**
- * 布局单列：给定分区名与归属节点（已按词法序排好），产出分区矩形与节点坐标。
- * 节点实例卡区高度查 nodeZones 表（缺省 = 0 实例占位卡高）——同列步进按主体高 +
- * 各自实例卡区高度累加（主体恒 44，实例小卡在主体之外向下展开）。
- */
-function layoutCluster(
-  phase: string,
-  order: number,
-  members: WorkflowDagNode[],
-  x: number,
-  nodeZones: Map<string, number>,
-  replicated: ReadonlySet<string>,
-): {
-  cluster: DagLayoutCluster
-  placed: DagLayoutNode[]
-} {
-  const placed: DagLayoutNode[] = []
-  let cursorY = CLUSTER_PAD_TOP + CLUSTER_TITLE_H
-  for (const node of members) {
-    // 展示键优先（复制节点按分区副本各自高度表），node.id 兼容直消费方（未复制节点两键同形）
-    const zoneKey = displayKeyOf(node, replicated)
-    const zoneH = nodeZones.get(zoneKey) ?? nodeZones.get(node.id) ?? instanceZoneHeight(0)
-    placed.push({ node, key: zoneKey, x: x + CLUSTER_PAD_X, y: cursorY, h: DAG_NODE_H, zoneH })
-    cursorY += DAG_NODE_H + zoneH + NODE_GAP
-  }
-  const singleNodeMinHeight = CLUSTER_PAD_TOP + CLUSTER_TITLE_H + DAG_NODE_H + CLUSTER_PAD_BOTTOM
-  const last = placed[placed.length - 1]
-  const contentBottom = last !== undefined
-    ? last.y + last.h + last.zoneH + CLUSTER_PAD_BOTTOM
-    : singleNodeMinHeight
-  const cluster: DagLayoutCluster = {
-    phase,
-    x,
-    y: 0,
-    width: DAG_NODE_W + CLUSTER_PAD_X * HALF,
-    height: Math.max(contentBottom, singleNodeMinHeight),
-    scriptOnly: members.length === 0 && phase !== WORKFLOW_DAG_DEFAULT_PHASE,
-    order,
-    nodeCount: members.length,
-  }
-  return { cluster, placed }
-}
-
-/** 节点实例卡区高度表（nodeId → zoneH；缺省键按 0 实例占位卡高）。 */
+/** 节点实例卡区高度表（展示键 → zoneH；缺省键按 0 实例占位卡高）。 */
 export type DagNodeZoneMap = Map<string, number>
+/** 最早实例序表（展示键 → 最早实例 taskIndex；C2 列内执行序约束源）。 */
+export type DagInstanceOrderMap = Map<string, number>
 
 // ── 条件谓词徽章宽度估算（布局列距自适应与渲染徽章同源——SSOT 单处）──
 
@@ -239,22 +215,17 @@ export const PREDICATE_MAX_CHARS = 40
 export const PREDICATE_BADGE_PAD_X = 8
 /** 徽章与两侧卡片的最小净距（px，每侧——列距自适应的余量口径）。 */
 export const PREDICATE_BADGE_CLEARANCE = 8
-/** 跨列徽章基线相对边线 y 的上移量（px = 徽章底与线的净距 4 + 基线到徽章底下伸 3）
- *  ——徽章悬浮在连线上方不遮盖连线（2026-11-08 用户裁决），连线完整可见。 */
+/** 跨列徽章基线相对边线 y 的上移量（px = 徽章底与线的净距 4 + 基线到徽章底下伸 3）。 */
 export const PREDICATE_BADGE_LINE_LIFT = 7
-/** 10px mono 单字符宽估算：CJK 全宽、ASCII 半宽（demo textWidth 同口径）。 */
+/** 10px mono 单字符宽估算：CJK 全宽、ASCII 半宽。 */
 const CJK_CHAR_W = 10
 const ASCII_CHAR_W = 6
-/** CJK 判定起点码点（CJK 区块 ≥ U+2E80）。 */
+/** CJK 判定起点码点。 */
 const CJK_START = 0x2e80
 
-/**
- * 谓词徽章宽估算（截短后文本逐字符宽累加 + 内边距）。布局侧用于相邻列条件边的
- * 列距自适应（badge 骑线平铺在列间隙内不跨卡片——2026-11-08 用户裁决），渲染侧
- * 画徽章 rect 同宽，两侧单源。
- */
+/** 谓词徽章宽估算（截短后文本逐字符宽累加 + 内边距；渲染画徽章 rect 同宽）。 */
 export function predicateBadgeWidth(predicate: string): number {
-  const text = predicate.length > PREDICATE_MAX_CHARS ? `${predicate.slice(0, PREDICATE_MAX_CHARS)}…` : predicate
+  const text = predicate.length > PREDICATE_MAX_CHARS ? `${predicate.slice(0, PREDICATE_MAX_CHARS)}${ELLIPSIS}` : predicate
   let w = 0
   for (let i = 0; i < text.length; i++) {
     w += text.charCodeAt(i) > CJK_START ? CJK_CHAR_W : ASCII_CHAR_W
@@ -262,19 +233,11 @@ export function predicateBadgeWidth(predicate: string): number {
   return w + PREDICATE_BADGE_PAD_X
 }
 
-/**
- * 计算 DAG 列式布局。零节点 run（纯门禁脚本）：nodes 空数组、clusters 空、
- * 画布取最小占位尺寸——渲染层出空画布 + 居中摘要提示（设计 §3.1-3，提示由画布组件
- * 渲染，不归布局）。
- */
-/**
- * 分区清单展开（order 升序）+ 缺失分区防御补全：节点归属分区不在 phases 清单时
- * 动态补尾部分区（词法序），节点不丢弃。返回补全后的有序分区清单。
- */
+/** 分区清单展开（声明序）+ 缺失分区防御补尾（节点不丢弃）。 */
 function expandPhases(dag: WorkflowDag): WorkflowDagPhase[] {
   const known = new Set(dag.phases.map((p) => p.name))
   const ordered = [...dag.phases].sort((a, b) => a.order - b.order)
-  const missing = [...new Set(dag.nodes.map((n) => n.phase).filter((p) => !known.has(p)))].sort(lexicalCompare)
+  const missing = [...new Set(dag.nodes.map((n) => n.phase).filter((p) => !known.has(p)))].sort()
   let nextOrder = ordered.length
   for (const phase of missing) {
     ordered.push({ name: phase, order: nextOrder })
@@ -283,106 +246,304 @@ function expandPhases(dag: WorkflowDag): WorkflowDagPhase[] {
   return ordered
 }
 
-/**
- * 分区内节点分组：phase 名 → 成员清单（组内按 templateName 词法序、同名词法 id 兜底）。
- */
-function groupNodesByPhase(dag: WorkflowDag): Map<string, WorkflowDagNode[]> {
-  const byPhase = new Map<string, WorkflowDagNode[]>()
-  for (const node of dag.nodes) {
-    const list = byPhase.get(node.phase) ?? []
-    list.push(node)
-    byPhase.set(node.phase, list)
+/** 分区标题截断（C6）：估算宽超分区宽 − TITLE_TRUNCATE_INSET 时截短 + 省略号。 */
+function truncateTitle(text: string, boxWidth: number): string {
+  const maxW = boxWidth - TITLE_TRUNCATE_INSET
+  if (maxW <= 0) return text
+  let w = 0
+  for (let i = 0; i < text.length; i++) {
+    const cw = text[i] === ELLIPSIS ? ELLIPSIS_W : estimateTextWidth(text[i], TITLE_CJK_W, TITLE_ASCII_W, TITLE_TRACKING)
+    if (w + cw > maxW) {
+      const TRUNCATE_BACKTRACK = 1 // 末字符换省略号（省略号自身占宽的回退位）
+      return `${text.slice(0, Math.max(0, i - TRUNCATE_BACKTRACK))}${ELLIPSIS}`
+    }
+    w += cw
   }
-  for (const list of byPhase.values()) {
-    list.sort((a, b) => lexicalCompare(a.templateName, b.templateName) || lexicalCompare(a.id, b.id))
-  }
-  return byPhase
+  return text
 }
 
-/** 空分区判据（空 default 消隐 = 方案 C；非 default 空分区保留为纯脚本段）。 */
-function isHiddenEmptyPhase(name: string, members: WorkflowDagNode[] | undefined): boolean {
-  return (members?.length ?? 0) === 0 && name === WORKFLOW_DAG_DEFAULT_PHASE
-}
-
-/**
- * 可见列序映射：phase → 列序（0 起，空 default 消隐后），供相邻列条件边的列距自适应查。
- */
-function computeVisibleColOfPhase(
-  orderedPhases: WorkflowDagPhase[],
-  byPhase: Map<string, WorkflowDagNode[]>,
-): Map<string, number> {
-  const visibleColOfPhase = new Map<string, number>()
-  let visibleCol = 0
-  for (const phase of orderedPhases) {
-    if (isHiddenEmptyPhase(phase.name, byPhase.get(phase.name))) continue
-    visibleColOfPhase.set(phase.name, visibleCol)
-    visibleCol += 1
-  }
-  return visibleColOfPhase
+/** 标题估算宽（C6 断言与渲染同口径——11px mono + 0.03em 字距）。 */
+export function titleWidthPx(text: string): number {
+  return estimateTextWidth(text, TITLE_CJK_W, TITLE_ASCII_W, TITLE_TRACKING)
 }
 
 /**
- * 相邻列间的条件边谓词徽章列距自适应：列序对（左列序 → 额外间距需求）。该列距 =
- * max(基础间距, 徽章宽 + 两侧净距)——徽章骑线平铺在列间隙内不跨任何卡片
- *（2026-11-08 用户裁决）。不参与列距自适应的其余形态（同裁决）：同列边徽章走
- * 两端主体顶上方徽章带（layout-edges badgeAnchorY）；跳列异行边（channeled 形态）
- * 徽章走分区头徽章带（首行卡片顶上方、全列卡片之上——layout-edges
- * SKIP_COLUMN_BADGE_BAND_Y，中间列为纯脚本空分区无卡片时例外保持骑线）；
- * 同行直线/绕行形态徽章骑线（线段本身已避卡）。
+ * 计算 D-1 拓扑列式布局。零节点 run（纯门禁脚本）：clusters 空 + 最小占位——
+ * C5「0 节点无分区」结构性成立（渲染层出空画布 + 居中摘要提示）。
  */
-function computeGapExtra(dag: WorkflowDag, colOfNode: Map<string, number>): Map<number, number> {
+export function layoutDag(
+  dag: WorkflowDag,
+  nodeZones: DagNodeZoneMap = new Map(),
+  instanceOrder: DagInstanceOrderMap = new Map(),
+): DagLayout {
+  if (dag.nodes.length === 0) {
+    return {
+      clusters: [], nodes: [], width: EMPTY_DAG_MIN_W, height: EMPTY_DAG_MIN_H,
+      ledger: emptyEdgeLedger(), busFamilies: [], skipLanes: new Map(),
+    }
+  }
+  // 缺失分区防御补尾（节点 phase 不在声明清单时不丢列）——补全后的 DAG 供拓扑与分组
+  const expanded: WorkflowDag = { ...dag, phases: expandPhases(dag) }
+  const replicated = replicatedNodeIds(expanded)
+  const displayKey = (node: WorkflowDagNode): string => displayKeyOf(node, replicated)
+
+  // C1：拓扑列序（含空段窄条位）+ 破环边集
+  const { columnOrder, brokenEdgeIds } = topologicalColumnOrder(expanded)
+
+  // 可见列（空 default 消隐；0 节点已提前返回）
+  const memberCount = new Map<string, number>()
+  for (const n of expanded.nodes) memberCount.set(n.phase, (memberCount.get(n.phase) ?? 0) + 1)
+  const visiblePhases = columnOrder.filter((name) => !isHiddenEmptyDefault(name, memberCount.get(name) ?? 0))
+  const colOfPhase = new Map(visiblePhases.map((name, i) => [name, i] as const))
+  const colOfNode = new Map<string, number>()
+  for (const n of dag.nodes) {
+    const col = colOfPhase.get(n.phase)
+    if (col !== undefined && !colOfNode.has(n.id)) colOfNode.set(n.id, col)
+  }
+
+  // D-C 汇流总线族（并行组边收编——这些边不再逐边路由）
+  const busFamilies = collectBusFamilies(dag)
+  const busEdgeIds = new Set<string>()
+  for (const f of busFamilies) for (const id of f.edgeIds) busEdgeIds.add(id)
+
+  // 自环节点集（D-B：每卡至多 1 自环——同 (from,to) 回边由路由层合并）
+  const selfLoopHeadIds = new Set<string>()
+  for (const e of dag.edges) {
+    if (e.kind === 'loop-back' && e.from === e.to) selfLoopHeadIds.add(e.from)
+  }
+
+  // C2：列内执行序（每分区独立约束求解；逆序边在此产出）
+  const membersByPhase = new Map<string, WorkflowDagNode[]>()
+  for (const n of dag.nodes) {
+    const list = membersByPhase.get(n.phase) ?? []
+    list.push(n)
+    membersByPhase.set(n.phase, list)
+  }
+  const orderedKeysByPhase = new Map<string, string[]>()
+  const invertedEdgeIds = new Set<string>()
+  for (const phase of visiblePhases) {
+    const members = membersByPhase.get(phase) ?? []
+    if (members.length === 0) continue
+    const phaseCol = colOfPhase.get(phase)
+    const sameColEdges = dag.edges.filter(
+      (e) => colOfNode.get(e.from) === phaseCol && colOfNode.get(e.to) === phaseCol,
+    )
+    const idInstanceOrder = new Map<string, number>()
+    for (const m of members) {
+      const io = instanceOrder.get(displayKey(m))
+      if (io !== undefined) idInstanceOrder.set(m.id, io)
+    }
+    const { orderedIds, invertedEdgeIds: inv } = orderColumnNodes(members, sameColEdges, idInstanceOrder)
+    for (const id of inv) invertedEdgeIds.add(id)
+    const keyOfId = new Map(members.map((m) => [m.id, displayKey(m)] as const))
+    orderedKeysByPhase.set(phase, orderedIds.map((id) => keyOfId.get(id) ?? id))
+  }
+
+  // 边形态分类（破环 / 逆序 / 总线 / 列关系初分类）
+  const shapeOf = classifyEdgeShapes(dag, colOfNode, brokenEdgeIds, invertedEdgeIds, busEdgeIds)
+  const ledger: EdgeLedger = { shapeOf, brokenEdgeIds, invertedEdgeIds }
+
+  // 徽章带行数（A9 槽位分配）：同列 + 跳列条件边走分区头带，按列计数增行；
+  // 逆序/破环条件边（回边形态，罕见）徽章同样走头带（源列）
+  const badgeRows = new Map<number, number>()
+  const countBadge = (col: number): void => {
+    badgeRows.set(col, (badgeRows.get(col) ?? 0) + 1)
+  }
+  for (const e of dag.edges) {
+    if (e.kind !== 'conditional' || e.predicate === undefined) continue
+    const shape = shapeOf.get(e.id)
+    const fc = colOfNode.get(e.from)
+    const tc = colOfNode.get(e.to)
+    if (fc === undefined || tc === undefined) continue
+    if (shape === 'forward' && Math.abs(fc - tc) === 1) continue // 相邻列骑线（列距自适应），不占头带
+    countBadge(shape === 'back-bus' || shape === 'back-u' ? fc : tc)
+  }
+  // 汇流总线 ×N 徽章同样挂目标列头带（每族一行）
+  for (const f of busFamilies) {
+    let tgtCol = -1
+    for (const id of f.targetIds) {
+      const c = colOfNode.get(id)
+      if (c !== undefined) tgtCol = Math.max(tgtCol, c)
+    }
+    if (tgtCol >= 0) badgeRows.set(tgtCol, (badgeRows.get(tgtCol) ?? 0) + 1)
+  }
+
+  // 相邻列条件边谓词徽章列距自适应（A4：徽章骑线平铺在列间隙内不跨卡片）
   const gapExtra = new Map<number, number>()
-  for (const edge of dag.edges) {
-    if (edge.kind !== 'conditional' || edge.predicate === undefined) continue
-    const fromCol = colOfNode.get(edge.from)
-    const toCol = colOfNode.get(edge.to)
-    if (fromCol === undefined || toCol === undefined || Math.abs(fromCol - toCol) !== 1) continue
-    const between = Math.min(fromCol, toCol)
-    // 卡间净空需求 = 徽章宽 + 两侧净距；分区缘间距 = 净空需求 − 两侧分区内边距
-    //（卡在分区内各缩进 CLUSTER_PAD_X），与基础间距取大
-    const needed = predicateBadgeWidth(edge.predicate) + PREDICATE_BADGE_CLEARANCE * HALF - CLUSTER_PAD_X * HALF
+  for (const e of dag.edges) {
+    if (e.kind !== 'conditional' || e.predicate === undefined) continue
+    const fc = colOfNode.get(e.from)
+    const tc = colOfNode.get(e.to)
+    if (fc === undefined || tc === undefined || Math.abs(fc - tc) !== 1) continue
+    const between = Math.min(fc, tc)
+    const needed = predicateBadgeWidth(e.predicate) + PREDICATE_BADGE_CLEARANCE * HALF - CLUSTER_PAD_X * HALF
     gapExtra.set(between, Math.max(gapExtra.get(between) ?? 0, needed))
   }
-  return gapExtra
-}
 
-export function layoutDag(dag: WorkflowDag, nodeZones: DagNodeZoneMap = new Map()): DagLayout {
-  const orderedPhases = expandPhases(dag)
-  const byPhase = groupNodesByPhase(dag)
-  const visibleColOfPhase = computeVisibleColOfPhase(orderedPhases, byPhase)
-  // 复制节点 id 集（multi/dynamic 分区复制——展示键与分区副本判定单源 blueprint-attribution）
-  const replicated = replicatedNodeIds(dag)
-  const colOfNode = new Map<string, number>()
-  for (const node of dag.nodes) {
-    const col = visibleColOfPhase.get(node.phase)
-    // 复制节点边锚列取首副本（副本 id 同键——精确边路由归阶段 4 D-1 拓扑列序）
-    if (col !== undefined && !colOfNode.has(node.id)) colOfNode.set(node.id, col)
-  }
-  const gapExtra = computeGapExtra(dag, colOfNode)
-
+  // 分区几何（窄条宽 / 徽章带行 / 标题截断）+ 节点坐标（C2 序定行）
   const clusters: DagLayoutCluster[] = []
   const nodes: DagLayoutNode[] = []
+  const colNodes = new Map<number, DagLayoutNode[]>()
   let cursorX = 0
   let maxBottom = 0
-  let visibleOrder = 0
-  for (const phase of orderedPhases) {
-    const members = byPhase.get(phase.name) ?? []
-    // 空 default 分区消隐（方案 C）：重归属后无归属节点的缺省兜底分区不占列——
-    // 有节点（未触发零实例调用点）时如实保留，非 default 空分区保留为纯脚本段
-    if (isHiddenEmptyPhase(phase.name, members)) continue
-    if (visibleOrder > 0) cursorX += Math.max(CLUSTER_GAP_X, gapExtra.get(visibleOrder - 1) ?? 0)
-    const { cluster, placed } = layoutCluster(phase.name, visibleOrder + 1, members, cursorX, nodeZones, replicated)
-    clusters.push(cluster)
+  for (let i = 0; i < visiblePhases.length; i++) {
+    const phase = visiblePhases[i]
+    const members = membersByPhase.get(phase) ?? []
+    const scriptOnly = members.length === 0
+    const width = scriptOnly ? SCRIPT_ONLY_W : DAG_NODE_W + CLUSTER_PAD_X * HALF
+    const byKey = new Map(members.map((m) => [displayKey(m), m] as const))
+    const byKeyGetNodeId = (key: string): string | undefined => byKey.get(key)?.id
+    const rows = Math.max(1, badgeRows.get(i) ?? 0)
+    // D-B 自环头部预留：列首行（C2 序首位）为自环端点时顶带增高，给绕卡顶横段留净空
+    const orderedKeys = orderedKeysByPhase.get(phase) ?? []
+    const firstNodeId = orderedKeys.length > 0 ? byKeyGetNodeId(orderedKeys[0]) : undefined
+    const headroom = firstNodeId !== undefined && selfLoopHeadIds.has(firstNodeId) ? SELF_LOOP_HEADROOM : 0
+    const padTop = CLUSTER_PAD_TOP + BADGE_BAND_ROW_H * (rows - 1) + headroom
+    const placed: DagLayoutNode[] = []
+    let cursorY = padTop + CLUSTER_TITLE_H
+    for (const key of orderedKeysByPhase.get(phase) ?? []) {
+      const node = byKey.get(key)
+      if (node === undefined) continue
+      const zoneH = nodeZones.get(key) ?? nodeZones.get(node.id) ?? instanceZoneHeight(0)
+      placed.push({ node, key, x: cursorX + CLUSTER_PAD_X, y: cursorY, h: DAG_NODE_H, zoneH })
+      cursorY += DAG_NODE_H + zoneH + NODE_GAP
+    }
+    const singleNodeMinHeight = padTop + CLUSTER_TITLE_H + DAG_NODE_H + CLUSTER_PAD_BOTTOM
+    const last = placed[placed.length - 1]
+    const contentBottom = last !== undefined
+      ? last.y + last.h + last.zoneH + CLUSTER_PAD_BOTTOM
+      : singleNodeMinHeight
+    clusters.push({
+      phase,
+      x: cursorX,
+      y: 0,
+      width,
+      height: Math.max(contentBottom, singleNodeMinHeight),
+      scriptOnly,
+      order: i + 1,
+      nodeCount: members.length,
+      badgeBandRows: rows,
+      badgeBandBaseY: padTop + CLUSTER_TITLE_H - BADGE_BAND_BASELINE_LIFT,
+      titleText: scriptOnly ? phase : truncateTitle(phase, width),
+    })
+    colNodes.set(i, placed)
     nodes.push(...placed)
-    maxBottom = Math.max(maxBottom, cluster.height)
-    cursorX += cluster.width
-    visibleOrder += 1
+    maxBottom = Math.max(maxBottom, contentBottom, singleNodeMinHeight)
+    cursorX += width
+    if (i < visiblePhases.length - 1) cursorX += Math.max(CLUSTER_GAP_X, gapExtra.get(i) ?? 0)
   }
 
-  // 零分区（零节点 run）：最小占位，渲染层出居中摘要提示（无独立卡片容器）。
-  // 列间 gap 在循环头加（首列前置空不加）——cursorX 即画布净宽，无尾部补偿
-  const width = clusters.length > 0 ? cursorX : EMPTY_DAG_MIN_W
-  const height = clusters.length > 0 ? maxBottom : EMPTY_DAG_MIN_H
-  return { clusters, nodes, width, height }
+  // 虚节点行分配（C3-②：forward-skip 与跨列 bus 的中介列横行 y；可能扩列高）
+  const skipLanes = assignSkipLanes(dag, colOfNode, colNodes, clusters, ledger, busFamilies)
+  for (const cluster of clusters) maxBottom = Math.max(maxBottom, cluster.height)
+
+  return { clusters, nodes, width: cursorX, height: maxBottom, ledger, busFamilies, skipLanes }
 }
 
+/** 空分区判据（空 default 消隐 = 方案 C；0 节点 run 的全消隐在 layoutDag 入口提前返回）。 */
+function isHiddenEmptyDefault(name: string, count: number): boolean {
+  return count === 0 && name === WORKFLOW_DAG_DEFAULT_PHASE
+}
+
+/**
+ * 虚节点行分配（C3-②）：forward-skip 边与跨列 bus 族在每个中间列取横行 y。
+ * 空行带 = 中间列相邻障碍盒之间 ≥ SKIP_LANE_BAND_MIN 的间隙（margin 各侧
+ * SKIP_LANE_MARGIN，取带中点）；无空行带 → 列底扩虚行（列高增长，其余列不动）
+ * ——「横段不穿障碍盒」构造性成立。确定性：边按 (源列, 源行, 目标列, 目标行, id)。
+ */
+function assignSkipLanes(
+  dag: WorkflowDag,
+  colOfNode: Map<string, number>,
+  colNodes: Map<number, DagLayoutNode[]>,
+  clusters: DagLayoutCluster[],
+  ledger: EdgeLedger,
+  busFamilies: BusEdgeFamily[],
+): Map<string, number[]> {
+  const skipLanes = new Map<string, number[]>()
+  const occupiedByCol = new Map<number, number[]>()
+  const LANE_STEP = 6
+
+  type SkipEdge = { laneId: string; fromId: string; toId: string; cols: number[] }
+  const skipEdges: SkipEdge[] = []
+  for (const e of dag.edges) {
+    if (ledger.shapeOf.get(e.id) !== 'forward-skip') continue
+    const fc = colOfNode.get(e.from)
+    const tc = colOfNode.get(e.to)
+    if (fc === undefined || tc === undefined) continue
+    const cols: number[] = []
+    for (let c = fc + 1; c < tc; c++) cols.push(c)
+    if (cols.length > 0) skipEdges.push({ laneId: e.id, fromId: e.from, toId: e.to, cols })
+  }
+  for (const family of busFamilies) {
+    let fc = Number.POSITIVE_INFINITY
+    let tc = Number.NEGATIVE_INFINITY
+    for (const id of family.sourceIds) { const c = colOfNode.get(id); if (c !== undefined) fc = Math.min(fc, c) }
+    for (const id of family.targetIds) { const c = colOfNode.get(id); if (c !== undefined) tc = Math.max(tc, c) }
+    if (!Number.isFinite(fc) || !Number.isFinite(tc) || tc - fc < SKIP_COLUMN_MIN_DELTA) continue
+    const cols: number[] = []
+    for (let c = fc + 1; c < tc; c++) cols.push(c)
+    skipEdges.push({ laneId: `bus:${family.edgeIds[0]}`, fromId: family.sourceIds[0], toId: family.targetIds[0], cols })
+  }
+  const rowOf = new Map<string, number>()
+  for (const [, list] of colNodes) {
+    ;[...list].sort((a, b) => a.y - b.y).forEach((ln, i) => rowOf.set(ln.node.id, i))
+  }
+  skipEdges.sort((a, b) => {
+    const fa = colOfNode.get(a.fromId) ?? 0
+    const fb = colOfNode.get(b.fromId) ?? 0
+    if (fa !== fb) return fa - fb
+    const ra = rowOf.get(a.fromId) ?? 0
+    const rb = rowOf.get(b.fromId) ?? 0
+    if (ra !== rb) return ra - rb
+    const ta = colOfNode.get(a.toId) ?? 0
+    const tb = colOfNode.get(b.toId) ?? 0
+    if (ta !== tb) return ta - tb
+    return a.laneId < b.laneId ? -1 : a.laneId > b.laneId ? 1 : 0
+  })
+
+  const fits = (col: number, y: number): boolean =>
+    (occupiedByCol.get(col) ?? []).every((t) => Math.abs(t - y) >= LANE_STEP)
+  const mark = (col: number, y: number): void => {
+    const list = occupiedByCol.get(col) ?? []
+    list.push(y)
+    occupiedByCol.set(col, list)
+  }
+
+  for (const se of skipEdges) {
+    const ys: number[] = []
+    for (const col of se.cols) {
+      const boxes = [...(colNodes.get(col) ?? [])]
+        .map((ln) => ({ y0: ln.y, y1: ln.y + ln.h + ln.zoneH }))
+        .sort((a, b) => a.y0 - b.y0)
+      const bands: Array<{ lo: number; hi: number }> = []
+      let prev = clusters[col].y
+      for (const b of boxes) {
+        const lo = prev + SKIP_LANE_MARGIN
+        const hi = b.y0 - SKIP_LANE_MARGIN
+        if (hi - lo >= SKIP_LANE_BAND_MIN) bands.push({ lo, hi })
+        prev = b.y1
+      }
+      const clusterBottom = clusters[col].height - CLUSTER_PAD_BOTTOM
+      const lo = prev + SKIP_LANE_MARGIN
+      if (clusterBottom - lo >= SKIP_LANE_BAND_MIN) bands.push({ lo, hi: clusterBottom })
+      let y: number | null = null
+      for (const band of bands) {
+        const mid = band.lo + (band.hi - band.lo) / HALF
+        if (fits(col, mid)) { y = mid; break }
+      }
+      if (y === null) {
+        // 列底扩虚行：首行 = 内容底 + GAP，撞已有车道时按 STEP 步进
+        y = Math.max(clusterBottom, prev) + SKIP_LANE_EXTEND_GAP
+        while (!fits(col, y)) y += SKIP_LANE_EXTEND_STEP
+        clusters[col].height = Math.max(clusters[col].height, y + CLUSTER_PAD_BOTTOM)
+      }
+      mark(col, y)
+      ys.push(y)
+    }
+    skipLanes.set(se.laneId, ys)
+  }
+  return skipLanes
+}
+
+// re-export：路由层与检测器消费的类型（对外契约单处）
+export type { BusEdgeFamily, DagEdgeShape, EdgeLedger } from './layout-topology'

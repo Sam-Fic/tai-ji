@@ -92,11 +92,15 @@
             :width="c.width"
             :height="c.height"
           />
+          <!-- C6 标题截断：常显 titleText（布局侧截到分区宽 − 24），title 悬停全文；
+               窄条分区（C5）竖排序号形态（transform 旋转，title 全文悬停） -->
           <text
             class="fill-neutral-mid text-[length:var(--text-2xs)] font-medium tracking-[0.03em]"
             :x="c.x + CLUSTER_TITLE_INSET"
             :y="c.y + CLUSTER_TITLE_H_BASE"
-          >{{ c.phase }}</text>
+            :transform="c.scriptOnly ? `rotate(90 ${c.x + 18} ${c.y + 10})` : undefined"
+            :data-testid="`wfvz-dag-cluster-title-${c.phase}`"
+          ><title>{{ c.phase }}</title>{{ c.titleText }}</text>
           <!-- 分区副标题（方案 C demo §3.1）：展示序号（消隐 default 后的可见列序，
                1 起补零两位）+ 调用点计数；纯脚本段以「纯脚本」替代计数（合一行，
                demo 同款「执行段 01 · 纯脚本」） -->
@@ -104,6 +108,7 @@
             class="fill-neutral-faint text-[length:var(--text-3xs)] font-mono"
             :x="c.x + CLUSTER_TITLE_INSET"
             :y="c.y + CLUSTER_TITLE_H_BASE + CLUSTER_SUB_BASELINE_DROP"
+            :transform="c.scriptOnly ? `rotate(90 ${c.x + 18} ${c.y + 10})` : undefined"
             :data-testid="`wfvz-dag-cluster-sub-${c.phase}`"
           >{{
             c.scriptOnly
@@ -125,7 +130,25 @@
           :d="le.d"
           marker-end="url(#wfvz-dag-arrow)"
           :data-testid="`wfvz-dag-edge-${le.edge.id}`"
+        ><!-- 合并回边的循环标注（D8：loops[].label 合并悬停全文） --><title v-if="mergedEdgeTitle(le)">{{ mergedEdgeTitle(le) }}</title></path>
+        <!-- 汇流总线桩段（D-C：主干外的源/目标桩，同 kind 着色） -->
+        <path
+          v-for="(stub, si) in stubsOf(edges)"
+          :key="`stub-${si}`"
+          class="fill-none stroke-neutral-faint [stroke-width:1.2]"
+          :d="stub"
+          :data-testid="`wfvz-dag-edge-stub-${si}`"
         />
+        <!-- 总线 ×N 徽章（D-C）：干线上 ×N 计数（title 列出被收编边） -->
+        <g v-for="le in busEdges" :key="`bus-${le.edge.id}`" :data-testid="`wfvz-dag-bus-badge-${le.edge.id}`">
+          <title>{{ busBadgeTitle(le) }}</title>
+          <text
+            class="fill-[var(--neutral-mid)] text-[length:var(--text-3xs)] font-mono"
+            :x="le.labelX ?? 0"
+            :y="le.labelY ?? 0"
+            text-anchor="middle"
+          >×{{ le.busCount ?? 0 }}</text>
+        </g>
         <!-- 条件边谓词徽章（2026-11-08 视觉裁决）：小圆角底徽章，跨列边悬浮在连线
              上方不遮盖连线（徽章底距线 4px，布局 PREDICATE_BADGE_LINE_LIFT 口径），
              同列边平铺分区头徽章带；截短文本常显 + title 悬停全文 -->
@@ -209,8 +232,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WorkflowAgentCall, WorkflowDag, WorkflowDagEdgeKind, WorkflowDagNode, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
-import { instanceZoneHeight, layoutDag, PREDICATE_MAX_CHARS, predicateBadgeWidth } from './layout'
-import { layoutEdges } from './layout-edges'
+import { instanceZoneHeight, layoutDag, PREDICATE_MAX_CHARS, predicateBadgeWidth, type DagLayout } from './layout'
+import { layoutEdges, type DagLayoutEdge } from './layout-edges'
 import { useDagViewport } from './useDagViewport'
 import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import WorkflowVizDagNode from './WorkflowVizDagNode.vue'
@@ -325,8 +348,39 @@ function nodeInstances(node: WorkflowDagNode): WorkflowAgentCall[] | undefined {
   return props.instancesByNode?.get(displayKeyOf(node, replicated.value))
 }
 
-const layout = computed(() => layoutDag(props.dag ?? EMPTY_DAG, instanceZones.value))
-const edges = computed(() => layoutEdges(props.dag ?? EMPTY_DAG, layout.value.nodes))
+/**
+ * 最早实例 taskIndex 序（展示键 → min id）——D-1 C2 列内执行序的约束源（事实驱动，
+ * ADR-0122：布局骨架由静态声明 + 事实序定，运行时只挂实例不重排）。
+ */
+const instanceOrder = computed(() => {
+  const m = new Map<string, number>()
+  for (const [key, calls] of props.instancesByNode ?? []) {
+    let min = Number.POSITIVE_INFINITY
+    for (const c of calls) min = Math.min(min, c.id)
+    if (Number.isFinite(min)) m.set(key, min)
+  }
+  return m
+})
+
+const layout = computed<DagLayout>(() => layoutDag(props.dag ?? EMPTY_DAG, instanceZones.value, instanceOrder.value))
+const edges = computed(() => layoutEdges(props.dag ?? EMPTY_DAG, layout.value))
+const busEdges = computed(() => edges.value.filter((le) => le.shape === 'bus'))
+
+/** bus 形态桩段 d 串集（渲染层逐段画；空数组 = 无桩）。 */
+function stubsOf(list: DagLayoutEdge[]): string[] {
+  return list.flatMap((le) => (le.stubs ?? []).map((pts: Array<{ x: number; y: number }>) => toPathD(pts)))
+}
+function toPathD(points: Array<{ x: number; y: number }>): string {
+  return points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')
+}
+/** 合并回边的循环标注（loops[].label 并集；无标注返回空 → 不渲染 title）。 */
+function mergedEdgeTitle(le: DagLayoutEdge): string {
+  return (le.mergedLabels ?? []).join('；')
+}
+/** 总线徽章悬停全文（被收编边 id 列表——检测与人工对账入口）。 */
+function busBadgeTitle(le: DagLayoutEdge): string {
+  return `×${le.busCount ?? 0}`
+}
 const conditionalEdges = computed(() => edges.value.filter((le) => le.edge.kind === 'conditional' && le.edge.predicate))
 const isEmptyDag = computed(() => (props.dag?.nodes.length ?? 0) === 0)
 
