@@ -46,6 +46,23 @@
         "keys": [
           "extensions/universal/provider-live-sync"
         ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved: runtime/ui cpuSeconds growth from branch deliveries",
+        "keys": [
+          "packages/runtime",
+          "packages/ui"
+        ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: cpuSeconds growth from branch deliveries (mustfix regression tests + code growth)",
+        "keys": [
+          "apps/electron",
+          "extensions/universal/base-tool-enhance",
+          "packages/subagent-core"
+        ]
       }
     ]
   },
@@ -53,10 +70,10 @@
     "apps/electron": {
       "files": 43,
       "cpuSeconds": {
-        "median": 14.18,
+        "median": 14.88,
         "range": 0
       },
-      "measuredAt": "2026-12-06T01:14:17.238Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "extensions/shared/delivery-port": {
       "files": 4,
@@ -149,10 +166,10 @@
     "extensions/universal/base-tool-enhance": {
       "files": 8,
       "cpuSeconds": {
-        "median": 3.775,
-        "range": 0.44
+        "median": 3.84,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T12:41:00.017Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "extensions/universal/cache-probe": {
       "files": 2,
@@ -347,12 +364,12 @@
       "measuredAt": "2026-12-06T01:55:23.585Z"
     },
     "packages/runtime": {
-      "files": 118,
+      "files": 119,
       "cpuSeconds": {
-        "median": 58.99,
+        "median": 65.17,
         "range": 0
       },
-      "measuredAt": "2026-12-06T00:42:15.666Z"
+      "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/session-core": {
       "files": 3,
@@ -389,10 +406,10 @@
     "packages/subagent-core": {
       "files": 96,
       "cpuSeconds": {
-        "median": 10.97,
+        "median": 14.28,
         "range": 0
       },
-      "measuredAt": "2026-12-06T00:42:15.666Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "packages/subagent-engine-sdk": {
       "files": 22,
@@ -403,12 +420,12 @@
       "measuredAt": "2026-12-05T12:59:30.755Z"
     },
     "packages/ui": {
-      "files": 45,
+      "files": 46,
       "cpuSeconds": {
-        "median": 36.425,
-        "range": 2.23
+        "median": 39.81,
+        "range": 0
       },
-      "measuredAt": "2026-12-05T13:00:51.526Z"
+      "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/zcode-session-source": {
       "files": 5,
