@@ -21,6 +21,7 @@ import SessionsScreen from '../SessionsScreen.vue'
 import { i18n } from '../../i18n'
 import { activeSessionId, sessionStore } from '../../shell/app-runtime'
 import { isSessionUnread, resetSessionsRuntimeForTesting } from '../../shell/sessions-runtime'
+import { armMidnightRollover, refreshTodayStart } from '../../shell/grouping'
 import { activeSheet, resetSheetManagerForTesting } from '../../shell/sheet-manager'
 import { resetRouteForTesting, shellRoute } from '../../shell/route'
 
@@ -68,9 +69,25 @@ function memoryStorage(): KVStorage & { map: Map<string, string> } {
 
 let storage: ReturnType<typeof memoryStorage>
 
-// 固定时刻基准（相对时间断言与 lastActiveAt 播种共用；fake timers 不用于相对时间——
-// 直接以 Date.now() 前后偏移构造，断言词面而非具体数值）
-const NOW = Date.now()
+// 钉死时钟（midnight 翻转防线）：fixture 的 lastActiveAt 全部由 NOW 偏移构造，time 模式
+// 按日历日分桶——NOW 取真实墙钟时，午夜后运行 NOW−2h 的行落昨日桶，「today 组含
+// s-done」随运行时刻翻转。全文件钉在固定日中时刻，偏移族（−30s/−2h/−26h/+1s）恒落
+// today/yesterday 桶，分桶只依赖常量。时间读取点全覆盖：① NOW 本身（钉后取值）；
+// ② grouping.todayStart 是模块级日界事实源、在 import 期捕获，fake timers 够不到——
+// 经其唯一写通道 refreshTodayStart() 重锚 + armMidnightRollover() 在 fake 时钟下重排
+// 零点闹钟（grouping.test.ts 同款手法）；③ SessionRow 行内时钟与 lastVisitedAt 落盘
+// 均为 mount/调用期读 Date.now()，全在 fake Date 下。长按 describe 自带的
+// useFakeTimers/useRealTimers 对不动：重复 install 以当前 mock 时钟重装（vitest 4），
+// 块内断言只消费推进量，不读绝对时刻。
+const FROZEN_NOW = new Date(2026, 5, 15, 12, 0, 0).getTime() // 2026-06-15 12:00 本地
+vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+vi.setSystemTime(FROZEN_NOW)
+refreshTodayStart()
+armMidnightRollover()
+
+// 固定时刻基准（相对时间断言与 lastActiveAt 播种共用；断言词面而非具体数值——
+// 以 FROZEN_NOW 偏移构造，恒不随墙钟漂移）
+const NOW = Date.now() // === FROZEN_NOW
 
 function summary(overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' | 'status' | 'lastActiveAt'>): SessionSummary {
   return { label: `会话-${overrides.id}`, cwd: '/tmp/project', ...overrides }
