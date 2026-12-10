@@ -54,8 +54,13 @@ let wrapper: VueWrapper | null = null
 let statusListener: ((s: RemoteLinkStatus) => void) | null = null
 
 /** mount + 打开对话框（手动表单路径），返回 composable 句柄 */
+const provideOverrides: Record<string, unknown> = {}
+
 async function mountOpened(preset?: RemoteLinkDialogPreset) {
-  wrapper = mount(RemoteLinkDialog, { attachTo: document.body })
+  wrapper = mount(RemoteLinkDialog, {
+    attachTo: document.body,
+    global: Object.keys(provideOverrides).length ? { provide: provideOverrides } : undefined,
+  })
   const rl = useRemoteLink()
   rl.openConnectDialog(preset)
   await flushPromises()
@@ -406,11 +411,8 @@ describe('连接在途时收起对话框即断开', () => {
 
   it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
     const openSettingsSpy = vi.fn()
-    wrapper?.unmount()
-    wrapper = mount(RemoteLinkDialog, {
-      attachTo: document.body,
-      global: { provide: { openSettings: openSettingsSpy } },
-    })
+    provideOverrides.openSettings = openSettingsSpy
+    await mountOpened()
     await flushPromises()
     const btn = byTestId('remote-link-manage')
     expect(btn, '管理远程主机按钮应渲染').not.toBeNull()
