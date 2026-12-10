@@ -62,7 +62,7 @@ export const REMOTE_REMOTE_ACCESS_FRAME_TYPE = 'runtime.remoteAccess' as const s
  * 远程访问开关换绑 RPC 的结果回执帧 type 字面量（协议登记见 protocol.ts
  * ServerMessageType / ServerMessageMapBase）。ack 携换绑终态（ok/bound/detail）：ok=true
  * 时 bound = 换绑后的实际绑定面；ok=false 时 bound = 失败当时的实际绑定面（in-flight /
- * 回滚后为原绑定面，非法载荷为当前实际面），main 按 detail 的机器标记分派回写（面板跟
+ * 回滚后为原绑定面，非法载荷为当前实际面），main 按 detail 的机器标记四分派处置（面板跟
  * 事实走，ADR-0122）。
  */
 export const REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE = 'runtime.remoteAccess.ack' as const satisfies ServerMessageType
@@ -80,7 +80,8 @@ export const REMOTE_ACCESS_DETAIL_IN_FLIGHT = 'in-flight'
 /**
  * 远程访问换绑 ack 的 detail 机器标记前缀：listen 失败后已回滚到原绑定面（后缀 = 恢复
  * 到的绑定地址）。main 凭它区分「server 已回滚」与 fatal——前者点击前文件值即实际态，
- * 后者才按 fail-closed 落盘。跨进程契约串，登记同 REMOTE_ACCESS_DETAIL_IN_FLIGHT。
+ * 后者回查 /health 绑定面后再落盘（不可知才按最严态）。跨进程契约串，登记同
+ * REMOTE_ACCESS_DETAIL_IN_FLIGHT。
  */
 export const REMOTE_ACCESS_DETAIL_REVERTED_TO = 'reverted-to:'
 

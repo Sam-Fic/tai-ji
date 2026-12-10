@@ -420,7 +420,7 @@ export async function chooseDirectory(): Promise<string | null> {
 // ── 远程访问（设置面板连接信息：配置读取 / token 轮换 / 开关切换）─────────
 // 类型经 shared SSOT（RemoteAccessInfo）——契约权威在 main bridge-handlers 的 handler
 // 返回形态，类型声明三端共同 import。开关 IPC 返回同形（M2 E27：restarted 信封已删，
-// 换绑成败以 ack 为准，失败时 main 回写关态并 reject）。
+// 换绑成败以 ack 为准，失败时 main 按四分派处置（恢复点击前值或回查 /health 落盘）后 reject）。
 
 /** web/mock 降级空态：关态 + 空 token + 无候选地址（面板渲染关态说明，不产死链接） */
 const REMOTE_ACCESS_FALLBACK: RemoteAccessInfo = {
@@ -451,7 +451,8 @@ export function rotateRemoteAccessToken(): Promise<RemoteAccessInfo> {
 
 /**
  * 切换远程访问开关（M2 免重启：main 写文件后经回环控制连接发换绑帧等 ack；ack 失败
- * 或帧不可达时 main 回写关态并 reject——面板跟事实走）。
+ * 或帧不可达时 main 按失败四分派处置——in-flight/reverted-to 恢复点击前开关值，其余
+ * 回查 /health 绑定面再落盘——并 reject，面板跟事实走）。
  * 无 IPC（web/mock）拒绝——写操作不假成功；调用方（面板）catch 后 toast 显形。
  */
 export function setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo> {

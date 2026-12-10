@@ -731,7 +731,8 @@ export class ConnectionManager {
         () => {
           console.warn(`[runtime] rebind to ${targetHost} failed (${err.code ?? err.message}) — listener rolled back to ${previousHost}:${port}`)
           // reverted-to 标记（DR-2）：main 侧凭它区分「server 已回滚到原绑定面」与 fatal——
-          // 前者点击前文件值即实际态（不回写关态），后者 fail-closed 写关态。
+          // 前者点击前文件值即实际态（恢复点击前值），后者回查 /health 绑定面后再落盘
+          //（不可知才按最严态）。
           err.message = `${err.message} (rebind failed; listener rolled back to ${previousHost}:${port}, ${REMOTE_ACCESS_DETAIL_REVERTED_TO}${previousHost})`
           throw err
         },

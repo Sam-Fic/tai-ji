@@ -237,7 +237,7 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   getRemoteAccessInfo(): Promise<RemoteAccessInfo>
   /** 轮换 remote token（main 重写文件即生效，不触发重启），返回最新连接信息 */
   rotateRemoteAccessToken(): Promise<RemoteAccessInfo>
-  /** 切换远程访问开关（免重启换绑，M2：ack 失败时 main 回写关态并 reject），返回最新连接信息 */
+  /** 切换远程访问开关（免重启换绑，M2：ack 失败时 main 按四分派处置后 reject——in-flight/reverted-to 恢复点击前值，其余回查 /health 绑定面再落盘），返回最新连接信息 */
   setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo>
   // ── 远程互连 RuntimeLink（desktop-remote-connect M1，rl:* 通道族）──
   // renderer 不发起出站 WS、不接触裸 token（hostInfo/token 面经 RemoteHostView 收窄；

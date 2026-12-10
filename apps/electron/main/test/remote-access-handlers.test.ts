@@ -8,14 +8,16 @@
  *   （帧链路 mock 在 loopback-control 模块，handler 侧断言委托调用、回写与返回形态）
  *   - 开关状态变化且 runtime 在跑（目标快照在场）→ 发帧（port/token/enabled 透传），
  *     不再触发 restartForConfigChange（E13：重启路径已删）
- *   - ack ok:false → 文件回写关态 + 上抛（R4 面板跟事实走）
- *   - 帧不可达（transport throw）→ 文件回写关态 + 上抛（R3 runtime 不可达形态）
+ *   - 失败四分派（R3/R4/DR-1/DR-2，面板跟事实走）：ack ok → 返回最新连接信息；ok:false
+ *     携 in-flight / reverted-to 标记 → 文件恢复点击前开关值（token 不动）+ 上抛原始
+ *     detail；无标记 fatal 与帧不可达（transport throw）→ 回查 /health 绑定面再落盘
+ *     （自报开态写开 / 仅 status 写关 / 不可读写最严态并标注不可知）+ 上抛原始 detail
  *   - ack 超时且 /health 自报开态 → 文件跟 server 事实写开启（C2-F2：未知不写成确定值）
  *   - 文件值与点击值相同但 /health 与文件不一致 → 发帧对齐；一致 → 不发帧（DR-9）
  *   - 同向点击但 /health 不可读（null）→ 显式抛「监听态不可知」，不发帧（NF-02）
  *   - 不可知态（/health null）→ 仍按最严态落盘，但错误文案不把超时说成「不可达」（NF-02）
  *   - 回滚只恢复开关值：等待窗内 token 被轮换时不覆盖新 token；回滚写失败仍上抛原始错误（NF-03）
- *   - 开关状态不变 → 不发帧（幂等）
+ *   - 开关状态不变且 /health 与文件一致 → 不发帧（幂等；不一致走 DR-9 同向对齐发帧）
  *   - runtime 未跑（目标快照 null，mock 模式）→ 只落盘不发帧，下次启动自然生效
  *   - 非 boolean 输入 → 拒绝（isValidRemoteAccessEnabled guard）
  *
@@ -284,14 +286,14 @@ describe('remote-access 连接信息 IPC', () => {
     expect(deps.runtime.restartForConfigChange).not.toHaveBeenCalled()
   })
 
-  it('set-remote-access-enabled：ack ok:false → 文件回写关态 + 上抛携 detail（R4）', async () => {
+  it('set-remote-access-enabled：ack ok:false 无标记 → 分派面 d 回查 /health（本用例不可读）→ 最严态落盘关 + 上抛携 detail（R4）', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
     sendFrameMock.mockResolvedValue({ ok: false, bound: 'lan', detail: 'listen failed: boom' })
 
     await expect(handlers.get('set-remote-access-enabled')!(undefined, true)).rejects.toThrow('listen failed: boom')
-    // 面板跟事实走：文件回写关态（不保留「实际未生效」的开启态）
+    // 面板跟事实走：/health 不可读 → 未知按最严态落盘为关（不保留「实际未生效」的开启态）
     expect(JSON.parse(readConfigRaw()).enabled).toBe(false)
   })
 
@@ -323,7 +325,7 @@ describe('remote-access 连接信息 IPC', () => {
     expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(true)
   })
 
-  it('set-remote-access-enabled：无标记 fatal（回滚也失败）→ 维持回写关态 fail-closed（DR-1/DR-2 分派面 d）', async () => {
+  it('set-remote-access-enabled：无标记 fatal（回滚也失败）→ 分派面 d 回查 /health，不可读 → 最严态落盘关（DR-1/DR-2 失败分派）', async () => {
     seedConfig(true)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
@@ -337,7 +339,7 @@ describe('remote-access 连接信息 IPC', () => {
     expect((JSON.parse(readConfigRaw()) as { enabled: boolean }).enabled).toBe(false)
   })
 
-  it('set-remote-access-enabled：帧不可达（transport throw）→ 文件回写关态 + 上抛（R3）', async () => {
+  it('set-remote-access-enabled：帧不可达（transport throw）→ 分派面 d 回查 /health，不可读 → 最严态落盘关 + 上抛（R3）', async () => {
     seedConfig(false)
     const deps = makeDeps({ port: 3310 })
     await loadHandlers(deps)
