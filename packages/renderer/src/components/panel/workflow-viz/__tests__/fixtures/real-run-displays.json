@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "note": "采集时点数据（脱敏）：真实 run record.jsonl 经生产链路（parseWorkflowDag → matchInstancesToNodes → deriveDisplayDag）的展示投影去重集（签名 = 分区序 + 节点分区集 + 边集 + 实例卡区表；runCount = 签名相同的 run 数）。不含 agent 名与脚本原文。权威源 = 本机数据目录 workflow/runs 记录（保留期内可重采集）。"
+  "note": "采集时点数据（脱敏）：真实 run record.jsonl 经生产链路（parseWorkflowDag → matchInstancesToNodes → deriveDisplayDag）的展示投影去重集（签名 = 分区序 + 节点分区集 + 边集 + 实例卡区表；runCount = 签名相同的 run 数）。不含 agent 名与脚本原文。采集输入 103 run；过滤判据 = 终态 done/failed，按展示签名去重 → 7 视图。权威源 = 本机数据目录 workflow/runs 记录（保留期内可重采集）。"
  },
  "runs": [
   {

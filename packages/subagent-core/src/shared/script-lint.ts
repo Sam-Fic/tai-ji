@@ -9,9 +9,9 @@
  *   产出，lint 只做映射——lint 与 workflow-dag-parser 是同一棵 AST 的两个消费者，
  *   规则判据各自实现必然漂移。
  * - **方言外旧规则（legacy-*）**：判据从正则/逐行括号配对迁移为 acorn AST 独立小
- *   遍历。analysis 契约只暴露产物清单（不含 program），故本文件以与
- *   analyzeWorkflowScript 逐字一致的解析参数再 parse 一次作遍历根——同源同参数
- *   必然同树，坐标可对拍；方言判据不在此重复实现。
+ *   遍历。analysis 契约只暴露产物清单（不含 program），故本文件经
+ *   parseWorkflowScriptSource（解析参数单源，analyzeWorkflowScript 同一函数）再
+ *   parse 一次作遍历根——同源同参数必然同树，坐标可对拍；方言判据不在此重复实现。
  * - LintFinding/LintResult 类型规范的 canonical 源在本文件。
  *
  * 检查项（ruleId：R-* = 方言规则映射；legacy-* = 本文件 AST 遍历）：
@@ -40,11 +40,10 @@
  * 层归属：Engine。
  */
 
-import * as acorn from "acorn";
 import type { AgentMeta } from "./resource-meta.ts";
 import { parseResourceMeta } from "./meta-parser.ts";
 import type { AcornNode, WorkflowScriptAnalysis } from "./script-analysis.ts";
-import { analyzeWorkflowScript } from "./script-analysis.ts";
+import { analyzeWorkflowScript, parseWorkflowScriptSource } from "./script-analysis.ts";
 
 /** m4 W2：meta 描述字段长度上限（§5.1 注入段预算约束）。 */
 const DESC_MAX_LENGTH = 200;
@@ -705,18 +704,12 @@ export function lintScript(source: string): LintResult {
   const analysis = r.analysis;
   const findings: LintFinding[] = [];
 
-  // 独立 AST（解析参数与 analyzeWorkflowScript 逐字一致，同源必然同树）：
+  // 独立 AST（经 parseWorkflowScriptSource 单源解析，与 analyzeWorkflowScript 同树）：
   // legacy-* 规则的小遍历根。analysis 契约只暴露产物清单（不含 program），
   // 方言规则仍单源消费 analysis.findings，不在此重复实现。
   let program: AcornNode | undefined;
   try {
-    program = acorn.parse(source, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-      locations: true,
-    }) as unknown as AcornNode;
+    program = parseWorkflowScriptSource(source);
   } catch {
     // analyzeWorkflowScript 已 ok → 此分支不可达；防御性跳过独立遍历检查
   }

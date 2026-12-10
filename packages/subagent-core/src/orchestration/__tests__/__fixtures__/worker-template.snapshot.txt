@@ -21,8 +21,9 @@ const _KNOWN_FIELDS = new Set(["prompt", "description", "schema", "model", "scen
 // 闭包对 IIFE 内的 agent 可见。
 const _ASK_SCHEMAS = {};
 function registerAskSchemas(obj) { Object.assign(_ASK_SCHEMAS, obj); }
-// 结构化返回解析（原 pi 壳 wfAgent().ask 的 parseResult 原样搬入；名字加引擎前缀 _ 避免
-// 与壳脚本侧同名工具的语义混滑——两者实现相同但归属不同）.
+// 结构化返回解析（名字加引擎前缀 _ 避免与壳脚本侧同名工具的语义混滑）。与壳侧
+// parseResult 不相同：本函数只做「对象直返 / JSON.parse 字符串」两级，无壳侧的
+// markdown fence / 花括号提取——worker 收到的已是宿主提取后的返回值，无需再剥壳。
 function _parseStructuredResult(value) {
   if (value && typeof value === "object") return value;
   if (typeof value === "string" && value.trim() !== "") {
@@ -264,7 +265,6 @@ function _safePost(msg, context) {
       };
     }
     if (typeof firstArg === "string") {
-
       opts = {
         prompt: firstArg,
         description: (secondArg && typeof secondArg === "object" && secondArg.label) || undefined,

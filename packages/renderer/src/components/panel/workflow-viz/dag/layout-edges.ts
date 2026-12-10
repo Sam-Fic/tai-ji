@@ -95,6 +95,8 @@ function badgeBandY(cluster: DagLayoutCluster, row: number): number {
  */
 export function layoutEdges(dag: WorkflowDag, layout: DagLayout): DagLayoutEdge[] {
   const nodes = layout.nodes
+  // byId 取末副本（对复制节点与下方 colOfNode 首副本基不一致）；不可达前提 = 解析器边只连
+  // single 节点（复制节点不作边端点）——放宽边规则时需同步此选择。
   const byId = new Map<string, DagLayoutNode>()
   for (const ln of nodes) byId.set(ln.node.id, ln)
   const clusters = layout.clusters

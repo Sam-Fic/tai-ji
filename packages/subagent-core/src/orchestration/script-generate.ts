@@ -103,7 +103,7 @@ function checkMetaRoundTrip(script: string, hasPiMeta: boolean): string | undefi
   return `Generated /* @pi-meta */ YAML cannot be parsed${loc}: ${detailed.error}. Common causes: YAML indent errors, patternProperties regex must use double backslash (\\d not \d), or a stray star-slash inside the YAML body. Fix the meta block and retry.`;
 }
 
-/** 闸 4c：方言 lint（gate D-L）——error 级 findings 即拒，摘要含 ruleId/行号/suggestion。 */
+/** 闸 4c：静态 lint（gate D-L）——error 级 findings 即拒（含方言与 meta 质量/legacy 族），摘要含 ruleId/行号/suggestion。 */
 function checkDialectLint(script: string): string | undefined {
   const { findings } = lintScript(script);
   const errors = findings.filter((f) => f.severity === "error");
@@ -112,7 +112,7 @@ function checkDialectLint(script: string): string | undefined {
     .map((f) => `  [${f.ruleId ?? "lint"}] L${f.line}: ${f.message}\n    Suggestion: ${f.suggestion}`)
     .join("\n");
   const plural = errors.length === 1 ? "error" : "errors";
-  return `Script violates workflow dialect rules (${errors.length} ${plural}) and was NOT written to disk:\n${lines}\nFix the violations above and retry.`;
+  return `Script lint errors (${errors.length} ${plural}) — NOT written to disk:\n${lines}\nFix the violations above and retry.`;
 }
 
 /**

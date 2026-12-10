@@ -11,8 +11,9 @@
  *
  * 为什么方言规则落在分析器里而不是 lint 里：lint 与 parser 是同一棵 AST 的两个消费者，
  * 规则判据若各自实现必然漂移（历史教训：lint 正则版与 parser 词法版对同一脚本给出
- * 互相矛盾的结论）。规则表是唯一登记处，新增规则 = 改一处；`skill workflow-script-format`
- * 的 API 节是它的派生视图。
+ * 互相矛盾的结论）。规则单源 = 本文件 `WORKFLOW_DIALECT_RULES` + 机器检查
+ * （.githooks/check-workflow-scripts.mjs pre-commit 门禁 + lint/parser 消费）；
+ * `skill workflow-script-format` 的 API 节是独立人读材料，不承诺与规则表自动同步。
  *
  * 方言的核心不变量（lint 全绿 ⇒ 的定理，T1 完整性）：
  * 每个运行时派发必经一个已登记的派发点。成立条件：
@@ -53,7 +54,7 @@ export interface DispatchSite { // oe-exempt:20261210:framework:workflow-dialect
   callNode: AcornNode;
   /** callee 起点行（1-based，与运行时帧坐标同文本同基）。 */
   line: number;
-  /** callee 起点列（1-based，与 V8 CallSite.getColumnNumber() 同基——探针 probe-v8-col.mjs 对拍）。 */
+  /** callee 起点列（1-based，与 V8 CallSite.getColumnNumber() 同基——两宿主列号语义经阶段 0 V0-3 真机确认零偏移）。 */
   column: number;
 }
 
@@ -172,12 +173,13 @@ const isAnyFunction = (node: AcornNode): boolean =>
 export interface DialectRule { // oe-exempt:20261210:framework:workflow-dialect 方言规则数据形状——规则表条目（summary 为文档派生源），非抽象接口
   id: DialectRuleId;
   severity: "error" | "warning";
-  /** 一句话说明（skill workflow-script-format API 节的派生源）。 */
+  /** 一句话说明（人读展示用；与 skill 文档各自维护，不互为派生）。 */
   summary: string;
 }
 
 /**
- * 规则清单（id ↔ 判据的机器落点在各 check 函数；本表是文档派生视图的单一来源）：
+ * 规则清单（id ↔ 判据的机器落点在各 check 函数；本表是规则唯一登记处，
+ * 机器门禁 .githooks/check-workflow-scripts.mjs 对拍）：
  * - R-A：四个注入名只许作裸 callee（`execute` 形参解构除外）——作值传递 / 简写属性 /
  *   computed 成员即「派发对 DAG 不可见」，error。
  * - R-B：`phase()` 实参恒为字符串字面量（含零表达式模板）；零参 error——动态分区名
@@ -655,19 +657,28 @@ function mainWalk(ctx: AnalysisCtx, helperBodyStack: AcornNode[], node: AcornNod
 // ── 入口 ──
 
 /**
+ * workflow 脚本源码的统一 acorn 解析（五参数对两消费者唯一：analyzeWorkflowScript 与
+ * script-lint 的 legacy-* 遍历同源同参数必然同树，坐标可对拍）。语法错误抛出（acorn
+ * 原生 SyntaxError 语义），由调用方决定 fail 形态。
+ */
+export function parseWorkflowScriptSource(source: string): AcornNode {
+  return acorn.parse(source, {
+    ecmaVersion: "latest",
+    sourceType: "script",
+    allowReturnOutsideFunction: true,
+    allowAwaitOutsideFunction: true,
+    locations: true,
+  }) as unknown as AcornNode;
+}
+
+/**
  * 解析并分析 workflow 脚本（纯函数、零 IO）。acorn 语法错误返回 parse_failed；
  * 方言违规不是解析失败——findings 里带 ruleId，unsupported=true。
  */
 export function analyzeWorkflowScript(source: string): WorkflowScriptAnalysisResult {
   let program: AcornNode;
   try {
-    program = acorn.parse(source, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      allowReturnOutsideFunction: true,
-      allowAwaitOutsideFunction: true,
-      locations: true,
-    }) as unknown as AcornNode;
+    program = parseWorkflowScriptSource(source);
   } catch (err) {
     return { ok: false, code: "parse_failed", message: err instanceof Error ? err.message : String(err) };
   }

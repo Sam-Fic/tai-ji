@@ -7,8 +7,9 @@
  *
  * - tier 0（运行时事实，新 record 主路径）：实例 `dispatchChain` 逐帧（内 → 外）按
  *   `(line, column)` 与静态节点调用点坐标**精确相等**判定。零容差的依据：阶段 0 V0-3
- *   真机确认 `callSite.column ≡ acorn callee 起始列 + 1`、节点 `col` 同基（探针
- *   probe-acorn-col.mjs / probe-v8-col.mjs 对拍）——帧列恒等于 callee 起始列，「跨度
+ *   真机确认两宿主（Node / Bun）列号语义零偏移——`callSite.column ≡ acorn callee
+ *   起始列 + 1`、节点 `col` 同基（证据存档 .tmp/plans/taiji-workflow-dag-packages-re/
+ *   v0-evidence-rerun/）——帧列恒等于 callee 起始列，「跨度
  *   包含取最小」退化为起点精确相等；且 (line, col) 二元组唯一索引节点，多候结构性
  *   不可能。链中任何一帧命中即挂接（取最内层命中帧——helper 实现点帧不登记节点，
  *   沿链向外找到派发调用点帧）。未命中 → **运行时派生节点**（kind 'runtime'，id

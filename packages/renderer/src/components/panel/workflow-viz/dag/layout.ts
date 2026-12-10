@@ -295,6 +295,8 @@ export function layoutDag(
   for (const n of expanded.nodes) memberCount.set(n.phase, (memberCount.get(n.phase) ?? 0) + 1)
   const visiblePhases = columnOrder.filter((name) => !isHiddenEmptyDefault(name, memberCount.get(name) ?? 0))
   const colOfPhase = new Map(visiblePhases.map((name, i) => [name, i] as const))
+  // colOfNode 取首副本（对复制节点与 layout-edges byId 末副本基不一致）；不可达前提 =
+  // 解析器边只连 single 节点——放宽边规则时需同步此选择。
   const colOfNode = new Map<string, number>()
   for (const n of dag.nodes) {
     const col = colOfPhase.get(n.phase)

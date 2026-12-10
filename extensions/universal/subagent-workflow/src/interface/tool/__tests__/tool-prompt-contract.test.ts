@@ -873,6 +873,23 @@ describe("tool-prompt-contract", () => {
       expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("NEVER generate");
     });
 
+    it("tool-workflow-script.ts generate/lint promptGuidelines 锁方言要点与 lint 范围（R-A..R-G）", () => {
+      // generate 条锁四个方言要点：注入名裸 callee 直呼 / phase 字面量 / parallel 形态 / 禁 shadow。
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
+        "agent/parallel/pipeline/phase are injected orchestration commands",
+      );
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("call them as bare callees only");
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("phase() takes a string literal only");
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain("items.map((x) => agent(...))");
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
+        "never declare a variable/param/function named agent/parallel/pipeline/phase",
+      );
+      // lint 条锁拦截范围表述：方言规则（R-A..R-G）+ @pi-meta 质量。
+      expect(TOOL_WORKFLOW_SCRIPT_SRC).toContain(
+        "lint: Statically check a script: dialect rules (R-A..R-G) + @pi-meta quality checks",
+      );
+    });
+
     it("跨工具预算/模型/勿等待纪律单源化：工具文案零残留，规则只在注入段说一次（D1）", () => {
       // tool-declaration-slimming D1 信息单源化：tokens「仅用户明确要求才设」、
       // model/thinkingLevel「缺省继承主 agent」与「勿 poll/bash sleep 等待」原在本工具
