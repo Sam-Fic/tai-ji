@@ -415,16 +415,16 @@ describe("mock-domains", () => {
     // 已删：mock 的 steer/followUp 镜像与其唯一职责（喂 queue_update 快照）整体退役——u3b 退役
     // queue_update 消费路径、u3c 队列区转 session.delivery 单源后该链零消费方（mock-domains 与
     // dbg-steer 是仅存的消费方，属测试对被测机制的自证，非回归防线）。
-    it('submitDelivery：提交 → session.delivery 快照帧（in-flight/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
+    it('submitDelivery：提交 → session.delivery 快照帧（delivering/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-queue', (m) => frames.push(m))
       const reply = await chat.submitDelivery('s-queue', 'queue-text', 'u-queue-1')
-      // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 in-flight 供演示
+      // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 delivering 供演示
       expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'queued', lane: 'direct' })
       const snapshot = frames.find((m) => m.type === 'session.delivery')
       expect(snapshot, 'submitDelivery 应广播 session.delivery 快照帧').toBeTruthy()
       const entries = (snapshot!.payload as { entries: Array<{ clientUuid: string; preview: string; state: string; lane: string }> }).entries
-      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'in-flight', lane: 'direct' }])
+      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'delivering', lane: 'direct' }])
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
     })

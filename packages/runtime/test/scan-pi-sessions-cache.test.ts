@@ -19,15 +19,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-// node:fs 部分 mock：readdirSync 计数探针（实现委托真实 fs，importOriginal 保留其余真实导出）
+// node:fs 部分 mock：readdirSync 计数探针（实现委托真实 fs，importOriginal 保留其余真实导出）；
+// lstatSync 计数探针（DG-1）：readAgentBinding（→ readBindingSidecar）是扫描链唯一 lstatSync
+// 消费点且只在缓存 miss 路径执行——计数增量 = miss，零增量 = 命中。
 const fsMock = vi.hoisted(() => ({
   readdirSync: vi.fn(),
   realReaddirSync: null as unknown,
+  lstatSync: vi.fn(),
+  realLstatSync: null as unknown,
 }))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   fsMock.realReaddirSync = actual.readdirSync
-  return { ...actual, readdirSync: fsMock.readdirSync }
+  fsMock.realLstatSync = actual.lstatSync
+  return { ...actual, readdirSync: fsMock.readdirSync, lstatSync: fsMock.lstatSync }
 })
 
 // getSessionsDir 指向测试临时目录（每个用例独立 mkdtemp，dir 键防串）
@@ -233,5 +238,85 @@ describe('scanPiSessions 目录列举 TTL 缓存（W26 D9-1）', () => {
     expect(first).toHaveLength(2)
     first.splice(0, 1) // 消费者裁剪
     expect(scanPiSessions()).toHaveLength(2)
+  })
+})
+
+// ── DG-1：agent sidecar 跨进程写方失效 ──
+// `.agent.json` 有跨进程生产写方（subagent-core agent-binding-sidecar.ts 的 spawn 链
+// 角色标记写点，pi 扩展宿主进程），无法调 runtime 进程内的写后失效——缓存键必须
+// 纳入 sidecar stat 维度，否则角色标记变更（含缺席↔在场翻转）对 runtime 侧栏不可见。
+// 下列用例模拟跨进程写方（直写文件，不经 runtime 任何失效调用点），JSONL stat 全程不变。
+describe('scanSessionMeta agent sidecar 跨进程写方失效（DG-1）', () => {
+  let sessionDir: string
+
+  beforeEach(() => {
+    sessionDir = mkdtempSync(join(tmpdir(), 'scan-cache-dg1-'))
+    pathsMock.getSessionsDir.mockReturnValue(sessionDir)
+    invalidateScanDirCache()
+    _resetSessionMetaCacheForTest()
+    fsMock.readdirSync.mockImplementation(fsMock.realReaddirSync as typeof import('node:fs')['readdirSync'])
+    fsMock.lstatSync.mockImplementation(fsMock.realLstatSync as typeof import('node:fs')['lstatSync'])
+  })
+
+  afterEach(() => {
+    rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    invalidateScanDirCache()
+  })
+
+  /** lstatSync 累计调用数（miss 观察口径：readAgentBinding 是扫描链唯一 lstatSync 消费点且只在 miss 路径执行）。 */
+  function lstatCallCount(): number {
+    return fsMock.lstatSync.mock.calls.length
+  }
+
+  /** 跨进程写方同款磁盘形态写 `.agent.json`（writeSubagentRoleBinding 同 payload + 尾换行）；mtime 显式钉死（fs mtime 粒度粗，显式控制使 stat 变化确定）。 */
+  function writeAgentSidecar(dir: string, id: string, parentSessionId: string, mtimeMs: number): void {
+    const sidecarPath = join(dir, `${id}.jsonl.agent.json`)
+    writeFileSync(sidecarPath, JSON.stringify({ spawnSource: 'agent', parentAgentSessionId: parentSessionId, version: 1 }) + '\n', 'utf-8')
+    utimesSync(sidecarPath, new Date(mtimeMs), new Date(mtimeMs))
+  }
+
+  it('跨进程新建 .agent.json（JSONL 未变）→ 下次扫描即读到角色标记；sidecar 不再变则回到命中', () => {
+    writeSessionFile(sessionDir, 's1')
+    // 首扫冷读建缓存：sidecar 缺席，spawnSource 未绑定
+    const first = scanPiSessions({ force: true })
+    expect(first[0]?.spawnSource).toBeUndefined()
+    const callsAfterCold = lstatCallCount()
+
+    // 跨进程写方（另一进程，无法触达本进程缓存）：新建 sidecar，JSONL stat 不变
+    writeAgentSidecar(sessionDir, 's1', 'parent-1', 1_700_000_200_000)
+
+    // force 重扫（路径解析消费方语义）：sidecar stat 纳入键维度 → miss 重读，角色标记立即可见
+    const second = scanPiSessions({ force: true })
+    expect(second[0]?.spawnSource).toBe('agent')
+    expect(second[0]?.parentAgentSessionId).toBe('parent-1')
+    expect(lstatCallCount()).toBeGreaterThan(callsAfterCold) // 确实 miss（非旧条目透传）
+
+    // sidecar 未再变：回到命中（新键维度不引入恒 miss）
+    const callsAfterMiss = lstatCallCount()
+    const third = scanPiSessions({ force: true })
+    expect(third[0]?.spawnSource).toBe('agent')
+    expect(lstatCallCount()).toBe(callsAfterMiss)
+  })
+
+  it('跨进程改写 .agent.json（parentAgentSessionId 变更）→ 读侧跟随新值', () => {
+    writeSessionFile(sessionDir, 's1')
+    writeAgentSidecar(sessionDir, 's1', 'parent-1', 1_700_000_200_000)
+    expect(scanPiSessions({ force: true })[0]?.parentAgentSessionId).toBe('parent-1')
+
+    // 改写（不同 mtime），JSONL stat 全程不变
+    writeAgentSidecar(sessionDir, 's1', 'parent-2', 1_700_000_300_000)
+    const after = scanPiSessions({ force: true })
+    expect(after[0]?.parentAgentSessionId).toBe('parent-2')
+  })
+
+  it('跨进程删除 .agent.json → 读侧回退未绑定（缺席↔在场翻转即 miss）', () => {
+    writeSessionFile(sessionDir, 's1')
+    writeAgentSidecar(sessionDir, 's1', 'parent-1', 1_700_000_200_000)
+    expect(scanPiSessions({ force: true })[0]?.spawnSource).toBe('agent')
+
+    rmSync(join(sessionDir, 's1.jsonl.agent.json'))
+    const after = scanPiSessions({ force: true })
+    expect(after[0]?.spawnSource).toBeUndefined()
+    expect(after[0]?.parentAgentSessionId).toBeUndefined()
   })
 })

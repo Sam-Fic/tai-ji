@@ -21,7 +21,7 @@ import {
   trySettleLegacyClosed,
   updateFromEvent,
 } from "../persistence/execution-record.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 import type { SubagentRecord, Turn } from "../assembly/types.ts";
 // [v1 兼容层删除] v1 全量快照写点（toSubagentRecordEntry）已整体删除——现行主 session
 // 条目契约 = 「注册 + 终态两条小条目」（record-entry.ts v2），终局域（engine/engineHandle）
@@ -36,7 +36,7 @@ function emptyTurn(): Turn {
   return { text: "", thinking: "", toolCalls: [], usageDelta: undefined, closed: false, closedTs: undefined };
 }
 
-function makeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "test-1",
     agent: "worker",
@@ -1130,10 +1130,10 @@ describe("computeElapsedSeconds", () => {
 // 索引弹尾必须与旧实现「倒序全扫找最后一个 running 同名」语义等价：
 // 同名并发 toolCall 的 tool_end 交错到达时按 LIFO 配对，配对结果写回正确槽位。
 describe("tool_end running index [perf]", () => {
-  const start = (record: ExecutionRecord, name: string, args: Record<string, unknown> = {}) =>
+  const start = (record: RecordExecutionState, name: string, args: Record<string, unknown> = {}) =>
     updateFromEvent(record, { type: "tool_start", toolName: name, args });
 
-  const end = (record: ExecutionRecord, name: string, result: string) =>
+  const end = (record: RecordExecutionState, name: string, result: string) =>
     updateFromEvent(record, { type: "tool_end", toolName: name, result: { content: [result] }, isError: false });
 
   it("同名并发两个 toolCall：tool_end LIFO 配对，结果写回各自槽位", () => {

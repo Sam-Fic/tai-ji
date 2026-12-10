@@ -141,8 +141,8 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
    * 投递日志判据的世代匹配输入。undefined/0 = 世代 0（裸 id 旧格式，磁盘零迁移）。
    *
-   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 ExecutionRecord.
-   * epoch 直读；磁盘重建源读 `.events` 事件流 fold（record-bound / record-round-started
+   * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 RecordExecutionState.
+   * epoch 直读；磁盘重建源读 `.events` 事件流 fold（record-bound / record-execution-started
    * / record-reopened 三类帧携带 epoch，事件流是唯一事实源）。主 session entry 源与
    * manifest 源不携带该字段——两源只补「扫描缺员的 zcode record」与「重建失败
    * orphan」，这些形态 epoch 缺省按世代 0 语义退化 = 旧格式裸 id 键，行为与透传前
@@ -466,9 +466,9 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
  * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——ReconcileNotifyRecord.
  * epoch 的唯一填充通道，F1-13 结论 A）。
  *
- * 提取序：内存源优先（store.getMutable 返回的 ExecutionRecord.epoch 直读——运行时
+ * 提取序：内存源优先（store.getMutable 返回的 RecordExecutionState.epoch 直读——运行时
  * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（record-bound /
- * record-round-started / record-reopened 三类帧携带 epoch，行解析与 fold 语义单源
+ * record-execution-started / record-reopened 三类帧携带 epoch，行解析与 fold 语义单源
  * 复用 record-events 导出原语——RecordEventsWriteFace.foldOf 的同义装载组合）。
  *
  * 缺席语义（恒返回 undefined = 世代 0）：内存未命中且 recordsDir 缺席（纯内存测试

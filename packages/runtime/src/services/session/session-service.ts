@@ -110,6 +110,9 @@ import { refreshModelSnapshotViaCommand } from './model-snapshot-refresh.js'
 // 见 LateBoundSkillSource 注释）。
 import { LateBoundSkillSource, SkillInjector, type SkillMappingSource } from './skill-injector.js'
 import { applySessionOccupancyTransition, userStoppedGate } from './event-interpreter.js'
+// DR-1（card-03-2 收口）：变更中守卫单例（与 lifecycle 聚合删除 / ArchiveService /
+// SessionManagerHandler 查询侧共用同一事实源）。
+import { sessionMutationGuard } from './session-mutation-guard.js'
 import { SessionScanner } from './session-scanner.js'
 import { SessionListQueryService } from './session-list-query.js'
 import { AttachmentStore } from './attachment-store.js'
@@ -1016,7 +1019,21 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // ── ISessionService:纯委托(lifecycle / dispatcher / scanner)─────
 
   async create(cwd?: string, label?: string, options?: SessionCreateOptions): Promise<SessionSummary> { return this.lifecycle.create(cwd, label, options) }
-  async delete(sessionId: string): Promise<void> { return this.lifecycle.delete(sessionId) }
+  /**
+   * DR-1（card-03-2 同构收口）：变更中守卫登记上移到服务门面——GUI session.delete 与 agent
+   * delete_session 两入口同经本委托，await 窗口（死亡收尾 fireDeathDisposition 先于「目标不可寻址」
+   * 落地）内 agent send/watch 在存在性门口被拒、claim 零入账（watch 长挂根因在两类入口同构关闭）。
+   * 聚合删除（deleteByCwd）的逐项窗口在 lifecycle 内部、不经本方法——由 lifecycle.deleteByCwd
+   * 循环内直接登记；同 id 与本方法并发 acquire 由守卫引用计数对称释放。
+   */
+  async delete(sessionId: string): Promise<void> {
+    sessionMutationGuard.acquire(sessionId)
+    try {
+      return await this.lifecycle.delete(sessionId)
+    } finally {
+      sessionMutationGuard.release(sessionId)
+    }
+  }
   async deleteByCwd(cwd: string): Promise<BatchDeleteResult> { return this.lifecycle.deleteByCwd(cwd) }
   /**
    * 系统信令入口公开委托（revoke-orchestrator 走 dispatcher deps 同一实现）。旁路契约

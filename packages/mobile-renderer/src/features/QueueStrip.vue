@@ -40,7 +40,7 @@ function timingOf(entry: DeliveryFrameEntry): string {
 
 const STATE_TEXT_KEY: Record<DeliveryFrameEntry['state'], string> = {
   queued: 'mobile.queueStrip.stateQueued',
-  'in-flight': 'mobile.queueStrip.stateInFlight',
+  delivering: 'mobile.queueStrip.stateDelivering',
   failed: 'mobile.queueStrip.stateFailed',
   delivered: '',
 }

@@ -2,7 +2,7 @@
  * 受理即出站出站行为（v3 唯一出站形态，设计 unified-delivery §3.5.6）：
  * - 忙闲门禁旁路：busy 下受理后立即 port.send（承重前提 = 底层唯一队列忙时不拒），
  *   无排队语义（busy park / 合批窗口 / settled 边沿忙闲复核均不存在）。
- * - in-flight 防重保留（内核自身并发保护，非忙闲门禁）：在途 promise 未 settle 时
+ * - delivering 防重保留（内核自身并发保护，非忙闲门禁）：在途 promise 未 settle 时
  *   后续 send 挂起，settle 后 pump 投出。
  * - retain 失败留守条目仍经 settled 边沿 / 外部 flush 重投（旁路忙闲门禁）。
  *
@@ -25,7 +25,7 @@ describe('受理即出站：忙闲门禁旁路（受理即出站）', () => {
       expect(result).toEqual({ kind: 'accepted', id: 'sid-1' })
       expect(port.sendCalls).toHaveLength(1) // 立即出站
       expect(handle.depth()).toBe(0) // 无排队语义
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight') // 受理转在途
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering') // 受理转在途
     } finally {
       handle.dispose()
     }
@@ -44,7 +44,7 @@ describe('受理即出站：忙闲门禁旁路（受理即出站）', () => {
     }
   })
 
-  it('in-flight 防重保留：在途 promise 未 settle 时后续 send 挂起，settle 后 pump 投出', async () => {
+  it('delivering 防重保留：在途 promise 未 settle 时后续 send 挂起，settle 后 pump 投出', async () => {
     let resolveSend: (() => void) | undefined
     const port = makeMockPort({
       send: () =>

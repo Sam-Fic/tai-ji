@@ -339,7 +339,7 @@ export default {
       askCollapsed: '有待回答请求',
       openSheet: '打开队列',
       stateQueued: '排队中',
-      stateInFlight: '投递中',
+      stateDelivering: '投递中',
       stateFailed: '发送未确认',
       cancel: '取消发送',
       retry: '重试',
@@ -355,11 +355,12 @@ export default {
       editConflict: '正在编辑另一条消息，请先放弃编辑',
       editGone: '原消息已不在队列',
       editPeekFailed: '取回原文失败：{msg}',
-      // edit 回执四值分型（Q3：失败形态的内容一律按新消息发出不丢，仅提示分型）
+      // edit 回执五值分型（Q3 + C07-6 busy：失败形态的内容一律按新消息发出不丢，仅提示分型）
       editDelivered: '原消息已投递，修改内容已作为新消息发送',
       editCancelled: '原消息已撤销，修改内容已作为新消息发送',
       editNotFound: '原消息已不在队列，修改内容已作为新消息发送',
       editUnconfirmed: '原消息投递状态未确认，修改内容已作为新消息发送',
+      editBusy: '原消息正在投递，请稍后重试；修改内容已作为新消息发送',
     },
     tokenInput: {
       title: '需要访问凭据',

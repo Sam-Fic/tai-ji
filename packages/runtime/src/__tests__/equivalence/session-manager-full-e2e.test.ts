@@ -52,7 +52,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,19 +63,26 @@ import { EventInterpreter } from '../../services/session/event-interpreter.js'
 import { createClaimLedger } from '../../services/session/notify-claims.js'
 import type { ClaimLedger, DeathBatch, DeathCause } from '../../services/session/notify-claims.js'
 import type { ArchiveService } from '../../services/archive/archive-service.js'
-import { SessionManagerHandler, deliverRespondTargets, settleClaimsOnDeath, collectStderrTail } from '../../transport/session-manager-handler.js'
+import { SessionManagerHandler, deliverRespondTargets, extractSettleOutcomeFor, settleClaimsOnDeath, collectStderrTail } from '../../transport/session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../../transport/session-manager-handler.js'
 import { fireDeathDisposition, subscribeSessionDeathDisposition } from '../../services/session/session-lifecycle.js'
 import {
   agentSidecarPath,
+  extractSessionOutcome,
   invalidateScanDirCache,
   persistAgentBinding,
   scanPiSessions,
 } from '../../infra/pi/session-file-utils.js'
-import { SESSION_MANAGER_MARKER } from '@zhushanwen/extension-protocol'
+import { SESSION_MANAGER_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import type { DeliveryMeta } from '@zhushanwen/session-delivery'
+import { buildInternalCustomMessageParams } from '@zhushanwen/pi-rpc'
 import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import type { ISessionService } from '../../interfaces.js'
-import { spawnPiFixture, type PiFixture, type PiStreamEvent } from './pi-fixture.js'
+import type { SessionSummary } from '@taiji/shared'
+import { spawnPiFixture, type PiFixture, type ScriptedStep, type PiStreamEvent } from './pi-fixture.js'
+import { createSessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
+import { applySessionOccupancyTransition } from '../../services/session/event-interpreter.js'
+import type { IManagedSessionView } from '../../services/session/types.js'
 import { REAL_PI_READY, REAL_PI_SKIP_REASON } from './real-pi-gate.js'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts'
 
@@ -83,6 +90,8 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 // import.meta.url 仅测试可用（vitest ESM 环境）；禁止复制进 runtime src——CJS bundle 下
 // import.meta.url 失效（架构约定 #12），check_runtime_meta_url.py 只扫 src 不拦测试。
 const EXTENSION_PATH = fileURLToPath(new URL('../../../../../extensions/universal/session-manager', import.meta.url))
+/** card-09-2 目标侧内部命令桥扩展（注册 /__taiji_cross_session_send__ + custom_message 落盘） */
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
 /** 单步等待上限（任务护栏：真 LLM 层每步最多 60s） */
 const STEP_TIMEOUT_MS = 60_000
 /** mock 层固定父 session id（无真 pi get_state；归属校验与断言以它为权威源） */
@@ -201,9 +210,8 @@ function openMarkerChain(): MarkerChain {
     // 用例覆盖，此处只需保证新调用不打断链路。
     getSummary: (id: string) => ({
       id,
-      // 归属材料（handleWatch respond 前二次归属校验 / isOwnedBy 的唯一读源）：子会话是
-      // spawnSource='agent' 且归属本父会话的 managed child——fake 同形物化否则 catch-up
-      // 路径会误判「归属失效 → cancelled」（U9-W2）。
+      // 存在性材料（respond 前二次存在性校验的唯一读源）：子会话内存在册——fake 物化
+      // spawnSource/parentAgentSessionId 供断言面，存在性门只判在册（U9-W2 catch-up 快照应答）。
       ...(id === childId ? { spawnSource: 'agent', parentAgentSessionId: PARENT_SESSION_ID } : {}),
     }),
     getSession: () => undefined, // resolveSessionFile 的内存态路径（sessionFile 缺席 → undefined，respond 不携该字段）
@@ -228,9 +236,11 @@ function openMarkerChain(): MarkerChain {
     },
   } as unknown as ISessionService
 
-  // delivery：最小 stub——create 带 prompt（watch 三路径层）时 sendDirect 走置空 stub
-  // （即受理回执锚，claim 随即 markInjected）；send action 不被驱动；真实排队链路由
-  // session-manager-send-queue.test.ts 覆盖。
+  // delivery：最小 stub——create 带 prompt（watch 三路径层）时 sendDirect 模拟派发受理。
+  // v13.1 D3 注入锚：受理（stub resolve）≠ 注入——injected 锚 = 派发事实回执（registry
+  // deliverOne 的 prompt 受理点 → onDispatchAccepted → claims.markInjected，notify-claims
+  // 状态机 armed─markInjected─▶injected）。mock 层复刻该回执点：envelope 携债权 meta 即锚定。
+  // send action 不被驱动；真实排队链路由 session-manager-send-queue.test.ts 覆盖。
   const responds: RecordedRespond[] = []
   const handler = new SessionManagerHandler({
     sessionService,
@@ -239,7 +249,15 @@ function openMarkerChain(): MarkerChain {
       getOrCreateDelivery: () => {
         throw new Error('send not exercised in this e2e')
       },
-      sendDirect: async () => {},
+      sendDirect: async (_sessionId: string, _text: string, meta?: DeliveryMeta) => {
+        if (
+          meta && typeof meta === 'object' &&
+          typeof (meta as { notifyId?: unknown }).notifyId === 'string' &&
+          typeof (meta as { parentSid?: unknown }).parentSid === 'string'
+        ) {
+          claims.markInjected((meta as { parentSid: string }).parentSid, (meta as { notifyId: string }).notifyId)
+        }
+      },
       dispose: () => {},
       disposeAll: () => {},
     } as unknown as SessionManagerHandlerOptions['delivery'],
@@ -726,8 +744,8 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
           ? undefined
           : {
               id,
-              // 归属材料（isOwnedByIncludingScanned 的内存源）：子会话是 spawnSource='agent'
-              // 且归属本父会话的 managed child——delete/archive 归属校验的放行条件
+              // 存在性材料（存在性门的内存源）：子会话内存在册即放行（spawnSource/
+              // parentAgentSessionId 供断言面，不参与门判定）
               ...(id === childId ? { spawnSource: 'agent', parentAgentSessionId: parentSessionId } : {}),
             },
       getSession: () => undefined,
@@ -1002,6 +1020,600 @@ describe.skipIf(!REAL_PI_READY)(`session-manager full e2e real LLM${REAL_PI_READ
     } finally {
       await fx.dispose().catch(() => {})
       cleanup()
+    }
+  })
+})
+
+// ═══ SFI 真机行（session-free-interconnect trunk）════════════════════════════════════
+// 形态（acceptance.md「case 命令形态说明」，先例 completion-backflow / send-queue-e2e）：
+// 真 `pi --mode rpc` 双 fixture（发起方 + 目标）+ 真 @zhushanwen/pi-session-manager 扩展
+// （jiti 加载）+ faux LLM 脚本化工具调用（零网络零 token）+ 真 runtime marker 链
+// （translate → EventInterpreter → SessionManagerHandler → sendExtensionUiResponse 写回
+// 发起方 pi stdin）+ 真 createSessionDeliveryRegistry + ensureActive 垫片。发起方 fixture
+// 传 agentDefaultTools 预激活 deferred 工具（scripted toolCall 否则被 pi 判 Tool not found）；
+// 目标 fixture 恒 idle（首条 user entry 在 pi message_end 同步落盘，读文件零 sleep）。
+// 门控 = TAIJI_TEST_INTEGRATION（本文件在 vitest INTEGRATION_SERIAL_TESTS 串行槽）；
+// 每条用例实际执行后打印 `SFI-T0x RAN`（防 `-t` 不命中 exit 0 零执行的唯一假绿源）。
+// SFI 编号只出现在各自 it 名内（防 -t 连带选中其他用例）。
+
+/** SFI 单步等待上限（任务护栏；用例整体 timeout 55s < 命令层 60s） */
+const SFI_STEP_TIMEOUT_MS = 30_000
+
+/** SFI 装配选项 */
+interface SfiChainOptions {
+  /** 发起方预激活的 deferred 工具（settings defaultTools '+name' 增量条目） */
+  initiatorTools: string[]
+  /** 发起方 faux 脚本（目标 sessionId 就绪后构造——脚本参数可引用之） */
+  buildFauxResponses: (targetSessionId: string) => ScriptedStep[]
+  /** 列表替身（SFI-T01 的 25 条非归档会话；其余用例缺省空） */
+  stubSessions?: SessionSummary[]
+  /** 归档簿记替身（SFI-L01；提供时装配 listArchiveEntries 只读替身，includeArchived 合并才有数据源） */
+  archiveEntries?: SfiArchiveLedgerStub[]
+  /** 目标 faux 脚本（SFI-T02 的 ACK 定局；其余用例不驱动目标 turn） */
+  targetFauxResponses?: ScriptedStep[]
+}
+
+/** 归档簿记替身条目（ArchiveSummary 消费面：handler list 只读 sessionId/name/cwd/archivedAt 四字段） */
+interface SfiArchiveLedgerStub {
+  sessionId: string
+  name: string
+  cwd: string
+  /** ISO 8601（handler 以 Date.parse 折算 lastActiveAt） */
+  archivedAt: string
+}
+
+/** SFI 装配产物 */
+interface SfiChain {
+  initiator: PiFixture
+  target: PiFixture
+  initiatorSessionId: string
+  targetSessionId: string
+  /** 目标 pi 的 session-dir（真 pi 延迟写入：首条 user entry 随 message_end 落盘） */
+  targetDir: string
+  /**
+   * 目标会话 JSONL 落盘路径：pi 主文件名 = `<ISO时间戳>_<uuid>.jsonl`，无法按 sessionId
+   * 直拼——用 completion-backflow 先例的 readdir 扫描（session-dir 内恰一个 .jsonl）。
+   */
+  findTargetJsonl: () => string
+  claims: ClaimLedger
+  responds: RecordedRespond[]
+  /** 目标会话替身摘要（组合根 getSummary 同构消费面；SFI-C01 的 settle outcome 提取输入） */
+  targetSummary: SessionSummary
+  /** 真 handler（settle 序列的 respond 通道 = handler.watchRespond；SFI-C01 消费） */
+  handler: SessionManagerHandler
+  /**
+   * 置位一次「watch respond 写失败」（SFI-C01 消费；注入点 = fact-check A18 的
+   * sendExtensionUiResponse boolean 传导）：置位后下一个 reason 词形（watch respond）
+   * 的 select value 不写发起方 stdin 行并返回 false——deliverRespondTargets 循环内
+   * 经 onRespond(false) 转 orphaned + undelivered 计数。恰一次自动清位，不影响
+   * 工具结果通道的常规 respond。
+   */
+  armRespondWriteFailure: () => void
+  /** handler respond 写回后的最终补喂（turn 期间由 pump 增量喂） */
+  drainMarkers: () => Promise<void>
+  cleanup: () => Promise<void>
+}
+
+/**
+ * 装配一条 SFI 全链：目标 pi 先行 spawn（其 sessionId 进发起方脚本参数与 SessionService
+ * 替身）→ 发起方 pi（真扩展 + faux LLM）→ SessionService 内存替身（目标 = 用户创建会话
+ * spawnSource 'user'；列表替身可注入）→ 真 delivery registry + ensureActive 垫片
+ * （prompt 转投目标 pi stdin）→ 真 handler + EventInterpreter，发起方 stdout 的 marker
+ * ui_request 经 50ms pump 增量喂入（工具调用阻塞等 select 响应，必须边 turn 边喂）。
+ */
+async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
+  const targetDir = mkdtempSync(join(tmpdir(), 'sfi-target-'))
+  const target = await spawnPiFixture({
+    extensions: [HOST_INTERNALS_PATH],
+    sessionDir: targetDir,
+    fauxResponses: options.targetFauxResponses ?? [],
+    commandTimeoutMs: SFI_STEP_TIMEOUT_MS,
+  })
+  let initiator: PiFixture | undefined
+  try {
+    const targetState = await target.sendCommand('get_state')
+    const targetSessionId = (targetState.data as { sessionId?: string }).sessionId
+    if (!targetSessionId) throw new Error(`目标 pi get_state 未返回 sessionId: ${JSON.stringify(targetState.data)}`)
+    const findTargetJsonl = (): string => {
+      const jsonlFiles = readdirSync(targetDir).filter((f) => f.endsWith('.jsonl'))
+      expect(jsonlFiles, `目标 session-dir 应恰有一个 session jsonl，实际：${jsonlFiles.join(', ') || '(none)'}`).toHaveLength(1)
+      return join(targetDir, jsonlFiles[0]!)
+    }
+
+    // 发起方：真 session-manager 扩展 + faux LLM（脚本此刻才可引用 targetSessionId）
+    const initiatorFx: PiFixture = await spawnPiFixture({
+      extensions: [EXTENSION_PATH],
+      fauxResponses: options.buildFauxResponses(targetSessionId),
+      agentDefaultTools: options.initiatorTools,
+      commandTimeoutMs: SFI_STEP_TIMEOUT_MS,
+    })
+    initiator = initiatorFx
+    const initiatorState = await initiatorFx.sendCommand('get_state')
+    const initiatorSessionId = (initiatorState.data as { sessionId?: string }).sessionId
+    if (!initiatorSessionId) throw new Error(`发起方 pi get_state 未返回 sessionId: ${JSON.stringify(initiatorState.data)}`)
+
+    // SessionService 内存替身：目标 = 用户创建的会话（spawnSource 'user'——旧归属门下 send
+    // 会被拒，存在性门下放行）；列表替身 = 注入的 stubSessions（侧栏扫描面同构分组形态）
+    const targetSummary: SessionSummary = {
+      id: targetSessionId,
+      label: 'sfi-target-user',
+      cwd: targetDir,
+      status: 'idle',
+      lastActiveAt: Date.now(),
+      spawnSource: 'user',
+    }
+    const stubSessions = options.stubSessions ?? []
+    const sessionService = {
+      getSummary: (id: string) => (id === targetSessionId ? targetSummary : undefined),
+      getSession: () => undefined,
+      listPersistedSessions: () => [{ cwd: '/sfi/stub', sessions: stubSessions }],
+      getHistory: async () => ({ messages: [], truncated: false }),
+      abort: async () => {},
+      clearSessionOutcome: () => {},
+      delete: async () => {},
+      create: async () => {
+        throw new Error('create not exercised in SFI cases')
+      },
+    } as unknown as ISessionService
+
+    // 归档簿记替身（可选）：handler includeArchived=true 时经唯一入口 listArchiveEntries
+    // 并入（C1）；不提供即不装配 archiveService——includeArchived 走 L6 同款显式报错形态
+    const archiveEntries = options.archiveEntries ?? []
+
+    // delivery：真 registry + ensureActive 垫片（prompt 转投目标 pi stdin，streamingBehavior 透传）
+    const targetView: IManagedSessionView = {
+      id: targetSessionId,
+      cwd: targetDir,
+      label: 'sfi-target-user',
+      modelId: 'faux/faux-1',
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+      tokenCount: 0,
+      inputTokens: 0,
+      bashRunToken: undefined,
+      sessionFilePath: undefined,
+      occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false },
+    }
+    const registry = createSessionDeliveryRegistry({
+      getSession: (sid: string) => (sid === targetSessionId ? targetView : undefined),
+      ensureActive: async (sid: string) => {
+        if (sid !== targetSessionId) throw new Error(`unexpected ensureActive target: ${sid}`)
+        return {
+          prompt: async (content: string, _sid?: unknown, streamingBehavior?: 'steer' | 'followUp') => {
+            const resp = await target.sendCommand(
+              'prompt',
+              { message: content, ...(streamingBehavior ? { streamingBehavior } : {}) },
+              SFI_STEP_TIMEOUT_MS,
+            )
+            expect(resp.success, `目标 pi prompt 应受理成功：${JSON.stringify(resp)}`).toBe(true)
+          },
+          // card-09-2：registry 的 custom 分流经内部命令桥落到目标 pi；getCommands 探测
+          // 声明桥已注册（真命令由 host-internals 扩展提供），帧组装复用 pi-rpc 单源。
+          getCommands: async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }],
+          sendCustomMessage: async (payload: { content: string; details: unknown; deliverAs?: 'steer' | 'followUp' }) => {
+            const resp = await target.sendCommand(
+              'prompt',
+              buildInternalCustomMessageParams(payload),
+              SFI_STEP_TIMEOUT_MS,
+            )
+            expect(resp.success, `目标 pi custom 桥命令应受理成功：${JSON.stringify(resp)}`).toBe(true)
+          },
+          onEvent: (_cb: unknown) => () => {},
+        } as unknown as never
+      },
+      subscribeAgentSettled: () => () => {},
+      recordWorkspace: () => {},
+      getMessageBus: () => null,
+      // notify-once D2 受理回执（组合根同款接线——send 受理即 markInjected）
+      onSettledMessage: (_sid, msg, outcome) => {
+        const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
+        const parentSid = typeof msg.meta?.parentSid === 'string' ? msg.meta.parentSid : undefined
+        if (notifyId === undefined || parentSid === undefined) return
+        if (outcome === 'delivered') claims.markInjected(parentSid, notifyId)
+        else claims.disarmDeliveryFailed(parentSid, notifyId)
+      },
+    })
+
+    const claims = createClaimLedger()
+    const responds: RecordedRespond[] = []
+    // SFI-C01 的写失败注入旗标（恰一次；由产物 armRespondWriteFailure 置位）
+    let failNextWatchRespond = false
+    const handler = new SessionManagerHandler({
+      sessionService,
+      delivery: registry,
+      claims,
+      ...(archiveEntries.length > 0
+        ? { archiveService: { archiveRoot: tmpdir(), listArchiveEntries: () => archiveEntries } as unknown as ArchiveService }
+        : {}),
+      sendExtensionUiResponse: (_sessionId, requestId, response) => {
+        const value = response === null ? null : String(response)
+        responds.push({ requestId, value })
+        if (failNextWatchRespond && value !== null) {
+          try {
+            const parsed: unknown = JSON.parse(value)
+            // watch respond 词形判据（payload 含 reason 键；工具结果通道无该键）
+            if (typeof parsed === 'object' && parsed !== null && 'reason' in parsed) {
+              failNextWatchRespond = false
+              return false
+            }
+          } catch {
+            // 非 JSON select value：工具结果通道，走正常写回
+          }
+        }
+        const payload = response === null
+          ? { type: 'extension_ui_response' as const, id: requestId, cancelled: true }
+          : { type: 'extension_ui_response' as const, id: requestId, value: String(response) }
+        initiatorFx.writeLine(JSON.stringify(payload))
+        return true
+      },
+      broadcastSessionList: () => {},
+    })
+
+    // 真 marker 链：发起方 stdout 的 extension_ui_request → translate → interpreter → handler
+    let handling: Promise<void> = Promise.resolve()
+    const interpreter = new EventInterpreter(initiatorSessionId, {
+      send: () => {},
+      onExtensionUIRequest: () => {},
+      onSessionManagerRequest: (requestId, _sid, action, params) => {
+        handling = handler.handle(requestId, initiatorSessionId, action, params)
+      },
+    })
+
+    const fedIds = new Set<string>()
+    let feeding = false
+    const drainMarkers = async (): Promise<void> => {
+      if (feeding) return
+      feeding = true
+      try {
+        for (;;) {
+          const pending = initiatorFx.collectEvents(
+            (e) =>
+              e.type === 'extension_ui_request' &&
+              e.title === SESSION_MANAGER_MARKER &&
+              typeof e.id === 'string' &&
+              !fedIds.has(e.id),
+          )
+          if (pending.length === 0) return
+          for (const ev of pending) {
+            fedIds.add(String(ev.id))
+            interpreter.interpret(translate(ev as unknown as PiEvent, initiatorSessionId))
+            await handling
+          }
+        }
+      } finally {
+        feeding = false
+      }
+    }
+    const pump = setInterval(() => {
+      void drainMarkers()
+    }, 50)
+
+    const cleanup = async (): Promise<void> => {
+      clearInterval(pump)
+      claims.dispose()
+      await initiatorFx.dispose().catch(() => {})
+      await target.dispose().catch(() => {})
+      rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+
+    return {
+      initiator: initiatorFx,
+      target,
+      initiatorSessionId,
+      targetSessionId,
+      targetDir,
+      findTargetJsonl,
+      claims,
+      responds,
+      targetSummary,
+      handler,
+      armRespondWriteFailure: () => {
+        failNextWatchRespond = true
+      },
+      drainMarkers,
+      cleanup,
+    }
+  } catch (e) {
+    await initiator?.dispose().catch(() => {})
+    await target.dispose().catch(() => {})
+    rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    throw e
+  }
+}
+
+/** SFI 驱动一 turn：prompt → marker 由 pump 增量喂入 → agent_end → 终补喂 → 返回全部 turn_end toolResults */
+async function runSfiTurn(chain: SfiChain, instruction: string): Promise<Array<{ toolName?: string; content?: Array<{ type: string; text?: string }>; isError?: boolean }>> {
+  const mark = chain.initiator.markEvents()
+  await chain.initiator.sendCommand('prompt', { message: instruction }, 10_000)
+  await chain.initiator.waitForEvent((e) => e.type === 'agent_end', { since: mark, timeoutMs: SFI_STEP_TIMEOUT_MS })
+  await chain.drainMarkers()
+  return chain.initiator
+    .collectEvents((e) => e.type === 'turn_end' && Array.isArray(e.toolResults))
+    .flatMap((e) => e.toolResults as Array<{ toolName?: string; content?: Array<{ type: string; text?: string }>; isError?: boolean }>)
+}
+
+/** pi message content 双形态（string / blocks 数组）→ 纯文本（send-queue-e2e 同款） */
+function sfiContentToText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((b) =>
+        typeof b === 'object' && b !== null && typeof (b as { text?: unknown }).text === 'string'
+          ? (b as { text: string }).text
+          : '',
+      )
+      .join('')
+  }
+  return ''
+}
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双真 pi fixture + 真 marker 链${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}）`, () => {
+  it('SFI-T01 真链路 list_sessions 默认页：sessions 恰 20 条按 lastActiveAt 倒序 / total 25 / hasMore true / 无 archived 条目 / 条目含 lastActiveAt（工具结果经 turn_end toolResults 可读）', { timeout: 55_000 }, async () => {
+    // 替身 25 条非归档会话：lastActiveAt 严格递减（倒序断言无并列歧义），来源混排（list 不分归属）
+    const stubSessions: SessionSummary[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `sfi-stub-${String(i + 1).padStart(2, '0')}`,
+      label: `sfi-stub-${i + 1}`,
+      cwd: '/sfi/stub',
+      status: 'idle',
+      lastActiveAt: 1_700_000_000_000 - i * 1000,
+      spawnSource: i % 2 === 0 ? ('user' as const) : ('agent' as const),
+      parentAgentSessionId: i % 2 === 0 ? undefined : 'some-other-agent',
+    }))
+    const chain = await openSfiChain({
+      initiatorTools: ['+list_sessions'],
+      buildFauxResponses: () => [
+        { toolCalls: [{ name: 'list_sessions', args: {} }] },
+        { text: 'SFI-T1-ACK' },
+      ],
+      stubSessions,
+    })
+    try {
+      const toolResults = await runSfiTurn(chain, 'Call the list_sessions tool now with no arguments and report its raw result. Do not explore the filesystem.')
+      const tr = toolResults.find((r) => r.toolName === 'list_sessions')
+      expect(tr, `turn_end.toolResults 应含 list_sessions：${JSON.stringify(toolResults)}`).toBeDefined()
+      expect(tr?.isError, `工具结果不应为 error：${JSON.stringify(tr?.content)}`).toBeFalsy()
+      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as {
+        sessions: Array<{ id: string; lastActiveAt?: number; archived?: boolean }>
+        total: number
+        hasMore: boolean
+        undeliveredResults: number
+      }
+      expect(payload.sessions, '默认页应恰 20 条').toHaveLength(20)
+      expect(payload.total, 'total 应为过滤后全量 25').toBe(25)
+      expect(payload.hasMore, '25 > 20 → hasMore true').toBe(true)
+      expect(payload.undeliveredResults).toBe(0)
+      expect(payload.sessions[0]?.id, '最新活跃在前').toBe('sfi-stub-01')
+      const lats = payload.sessions.map((s) => s.lastActiveAt)
+      expect(lats.every((v) => typeof v === 'number'), '条目应携带 lastActiveAt').toBe(true)
+      for (let i = 1; i < lats.length; i++) {
+        expect(lats[i - 1]!, '严格按 lastActiveAt 倒序').toBeGreaterThan(lats[i]!)
+      }
+      expect(payload.sessions.every((s) => s.archived === undefined), '默认不含归档条目').toBe(true)
+      console.log('SFI-T01 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-T02 真链路 send_to_session 到用户创建的会话：{queued:true, willNotify:true} 且目标真 pi 落盘 JSONL 出现该 prompt 的 custom_message（details 带来源 sessionId）', { timeout: 55_000 }, async () => {
+    const probe = `SFI-T2-PROBE-${randomUUID().slice(0, 8)}: please acknowledge with one short sentence`
+    const chain = await openSfiChain({
+      initiatorTools: ['+send_to_session'],
+      buildFauxResponses: (targetSessionId) => [
+        { toolCalls: [{ name: 'send_to_session', args: { sessionId: targetSessionId, prompt: probe } }] },
+        { text: 'SFI-T2-ACK' },
+      ],
+      targetFauxResponses: [{ text: 'SFI-T2-ACK-TARGET' }],
+    })
+    try {
+      const toolResults = await runSfiTurn(chain, `Call the send_to_session tool now with sessionId='${chain.targetSessionId}' and a short prompt. Report its raw result. Do not explore the filesystem.`)
+      const tr = toolResults.find((r) => r.toolName === 'send_to_session')
+      expect(tr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(toolResults)}`).toBeDefined()
+      expect(tr?.isError, `工具结果不应为 error（旧归属门下这里会 error 'not managed'）：${JSON.stringify(tr?.content)}`).toBeFalsy()
+      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as { queued?: boolean; willNotify?: boolean }
+      expect(payload, '应回 {queued:true, willNotify:true}').toEqual({ queued: true, willNotify: true })
+
+      // 目标真 pi 侧：注入消息作为 custom_message 到达（message_end 同步落盘 → agent_settled 后读文件零 sleep）
+      await chain.target.waitForEvent(
+        (e) =>
+          e.type === 'message_end' &&
+          e.message?.role === 'custom' &&
+          e.message?.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+          sfiContentToText(e.message?.content).includes(probe),
+        { timeoutMs: SFI_STEP_TIMEOUT_MS },
+      )
+      await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })
+      const raw = readFileSync(chain.findTargetJsonl(), 'utf-8')
+      const customEntry = raw
+        .split('\n')
+        .map((line) => {
+          try {
+            return JSON.parse(line) as {
+              type?: string
+              content?: unknown
+              customType?: string
+              details?: { sourceSessionId?: string; sourceKind?: string; deliveryId?: string }
+            }
+          } catch {
+            return undefined
+          }
+        })
+        .find(
+          (entry) =>
+            entry?.type === 'custom_message' &&
+            entry.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
+            sfiContentToText(entry.content).includes(probe),
+        )
+      expect(customEntry, `目标会话 JSONL 应出现该 prompt 的 custom_message：${chain.targetDir}`).toBeDefined()
+      expect(customEntry?.details?.sourceSessionId).toBe(chain.initiatorSessionId)
+      expect(customEntry?.details?.sourceKind).toBe('agent')
+      expect(typeof customEntry?.details?.deliveryId).toBe('string')
+      console.log('SFI-T02 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-T03 真链路未知 id：get_session_status 回 {status:not_found, undeliveredResults:0}；read_session_history 工具 isError 文本含 target session not found（错误文案经 select 通道到达模型）', { timeout: 55_000 }, async () => {
+    const UNKNOWN_ID = 'sfi-unknown-target'
+    const chain = await openSfiChain({
+      initiatorTools: ['+get_session_status', '+read_session_history'],
+      buildFauxResponses: () => [
+        { toolCalls: [{ name: 'get_session_status', args: { sessionId: UNKNOWN_ID } }] },
+        { toolCalls: [{ name: 'read_session_history', args: { sessionId: UNKNOWN_ID } }] },
+        { text: 'SFI-T3-ACK' },
+      ],
+    })
+    try {
+      const toolResults = await runSfiTurn(chain, `Call get_session_status then read_session_history for sessionId='${UNKNOWN_ID}' and report both raw results. Do not explore the filesystem.`)
+      const statusTr = toolResults.find((r) => r.toolName === 'get_session_status')
+      expect(statusTr, `turn_end.toolResults 应含 get_session_status：${JSON.stringify(toolResults)}`).toBeDefined()
+      expect(statusTr?.isError, 'status 对未知 id 不报错（not_found 是成功态）').toBeFalsy()
+      expect(JSON.parse(statusTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'not_found', undeliveredResults: 0 })
+
+      const historyTr = toolResults.find((r) => r.toolName === 'read_session_history')
+      expect(historyTr, 'turn_end.toolResults 应含 read_session_history').toBeDefined()
+      expect(historyTr?.isError, 'history 对未知 id 应 isError').toBe(true)
+      expect(
+        historyTr?.content?.map((c) => c.text ?? '').join(''),
+        '错误文案（target session not found）应经 select 通道到达模型',
+      ).toContain('target session not found')
+      console.log('SFI-T03 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-L01 真链路 list_sessions 导航参数：{search:auth, includeArchived:true, limit:2, offset:2} → 页大小 2 / total 为过滤后总数 / 页内归档条目带 archived true 与 status archived', { timeout: 55_000 }, async () => {
+    // 替身（自备）：扫描面 3 条（label / id / cwd 各一条命中 'auth'）+ 归档簿记 2 条
+    // （1 条 label 命中且按 archivedAt 折算混排进当页，1 条不命中）——原始面 3+2=5，
+    // 过滤后 total 4（total 为 search+includeArchived 过滤后总数而非原始总数）
+    const archMidAt = new Date(1_700_000_003_500).toISOString()
+    const stubSessions: SessionSummary[] = [
+      { id: 'sfi-l-auth-01', label: 'auth-module', cwd: '/proj/core', status: 'idle', lastActiveAt: 1_700_000_005_000, spawnSource: 'user' },
+      { id: 'sfi-l-auth-02', label: 'plain-two', cwd: '/proj/core', status: 'idle', lastActiveAt: 1_700_000_004_000, spawnSource: 'agent', parentAgentSessionId: 'some-agent' },
+      { id: 'sfi-l-plain-03', label: 'plain-three', cwd: '/proj/auth-service', status: 'idle', lastActiveAt: 1_700_000_003_000, spawnSource: 'user' },
+    ]
+    const archiveEntries: SfiArchiveLedgerStub[] = [
+      { sessionId: 'sfi-l-arch-05', name: 'auth-archive', cwd: '/proj/old', archivedAt: archMidAt },
+      { sessionId: 'sfi-l-arch-06', name: 'oldstuff', cwd: '/proj/old', archivedAt: new Date(1_700_000_001_000).toISOString() },
+    ]
+    const chain = await openSfiChain({
+      initiatorTools: ['+list_sessions'],
+      buildFauxResponses: () => [
+        { toolCalls: [{ name: 'list_sessions', args: { search: 'auth', includeArchived: true, limit: 2, offset: 2 } }] },
+        { text: 'SFI-L1-ACK' },
+      ],
+      stubSessions,
+      archiveEntries,
+    })
+    try {
+      const toolResults = await runSfiTurn(chain, 'Call the list_sessions tool now with search="auth", includeArchived=true, limit=2 and offset=2, and report its raw result. Do not explore the filesystem.')
+      const tr = toolResults.find((r) => r.toolName === 'list_sessions')
+      expect(tr, `turn_end.toolResults 应含 list_sessions：${JSON.stringify(toolResults)}`).toBeDefined()
+      expect(tr?.isError, `工具结果不应为 error：${JSON.stringify(tr?.content)}`).toBeFalsy()
+      const payload = JSON.parse(tr?.content?.[0]?.text ?? 'null') as {
+        sessions: Array<{ id: string; status?: string; lastActiveAt?: number; archived?: boolean }>
+        total: number
+        hasMore: boolean
+      }
+      // 过滤后序：auth-01(5s) > auth-02(4s) > arch-05(3.5s, archived) > plain-03(3s)；
+      // offset 2 恰落在归档条目上——页内直接可见归档形态
+      expect(payload.sessions, 'offset 2 + limit 2 应恰 2 条').toHaveLength(2)
+      expect(payload.total, 'total 应为 search+includeArchived 过滤后总数 4（原始面 5）').toBe(4)
+      expect(payload.hasMore, 'offset 2 + 页 2 条 = total 4 → hasMore false').toBe(false)
+      expect(payload.sessions[0]?.id, '当页首位应为归档条目（archivedAt 折算 3.5s 混排进扫描面）').toBe('sfi-l-arch-05')
+      expect(payload.sessions[0]?.archived, '归档条目应带 archived true').toBe(true)
+      expect(payload.sessions[0]?.status, '归档条目 status 应为 archived').toBe('archived')
+      expect(payload.sessions[0]?.lastActiveAt, '归档条目 lastActiveAt 应按 archivedAt 折算').toBe(Date.parse(archMidAt))
+      expect(payload.sessions[1]?.id, '当页次位应为 cwd 命中的扫描面条目').toBe('sfi-l-plain-03')
+      expect(payload.sessions[1]?.archived, '非归档条目不带 archived 位').toBeUndefined()
+      console.log('SFI-L01 RAN')
+    } finally {
+      await chain.cleanup()
+    }
+  })
+
+  it('SFI-C01 真链路 undeliveredResults 前后对比：send_to_session（带 notifyId）→ 目标 agent_settled → respond 写返回 false（模拟写失败）→ get_session_status(X) 的 undeliveredResults 由 0 变 1', { timeout: 55_000 }, async () => {
+    const chain = await openSfiChain({
+      initiatorTools: ['+send_to_session', '+get_session_status'],
+      // faux 脚本跨两 turn 顺序消费：turn1 send+status（前值）→ ACK；turn2 status（后值）→ ACK
+      buildFauxResponses: (targetSessionId) => [
+        {
+          toolCalls: [
+            { name: 'send_to_session', args: { sessionId: targetSessionId, prompt: 'C1 probe turn' } },
+            { name: 'get_session_status', args: { sessionId: targetSessionId } },
+          ],
+        },
+        { text: 'SFI-C1-ACK-1' },
+        { toolCalls: [{ name: 'get_session_status', args: { sessionId: targetSessionId } }] },
+        { text: 'SFI-C1-ACK-2' },
+      ],
+      targetFauxResponses: [{ text: 'SFI-C1-ACK-TARGET' }],
+    })
+    try {
+      // turn 1：send 受理（真链路 arm + 发起方扩展开 watch）→ status 前值 undeliveredResults 0
+      const turn1 = await runSfiTurn(chain, `Call send_to_session for sessionId='${chain.targetSessionId}' with a short prompt, then get_session_status for the same id. Report both raw results. Do not explore the filesystem.`)
+      const sendTr = turn1.find((r) => r.toolName === 'send_to_session')
+      expect(sendTr, `turn_end.toolResults 应含 send_to_session：${JSON.stringify(turn1)}`).toBeDefined()
+      expect(JSON.parse(sendTr?.content?.[0]?.text ?? 'null')).toEqual({ queued: true, willNotify: true })
+      const statusBeforeTr = turn1.find((r) => r.toolName === 'get_session_status')
+      expect(statusBeforeTr, 'turn_end.toolResults 应含 get_session_status（前值）').toBeDefined()
+      expect(JSON.parse(statusBeforeTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 0 })
+
+      // 发起方扩展收到 send 回执后 armSessionNotify 开 watch——等 watch select 请求到达并经
+      // marker 链喂入挂表（条件轮询至 claim 带watchId；判据事实源，非盲等）
+      const watchEvt = await chain.initiator.waitForEvent((e) => markerActionOf(e) === 'watch', { timeoutMs: SFI_STEP_TIMEOUT_MS })
+      const watchNotifyId = markerPayloadOf(watchEvt)?.params?.notifyId
+      expect(typeof watchNotifyId, 'watch 请求应携带 notifyId').toBe('string')
+      for (;;) {
+        await chain.drainMarkers()
+        if (chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId !== undefined) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+
+      // 目标回合真机终态事实
+      await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })
+
+      // respond 写返回 false（模拟写失败）：置位后下一个 reason 词形 select value 不写行返回 false
+      chain.armRespondWriteFailure()
+      // 组合根 subscribeAgentSettledIn 同款 settle 序列（index.ts：settle(sid, extractSettleOutcome(summary))
+      // → deliverRespondTargets(..., respondWatch)）；outcome 提取 = 本枝接线后的裁决助手：替身 summary
+      // 无 sessionFile → null 且不读文件（短路语义；与 faux 真机无 session_end entry 的事实一致）。
+      const settled = chain.claims.settle(
+        chain.targetSessionId,
+        extractSettleOutcomeFor(
+          chain.claims,
+          chain.targetSessionId,
+          chain.targetSummary,
+          (file) => extractSessionOutcome(file),
+        ),
+      )
+      expect(settled.targets.length, 'watch 已挂表 → settle 素材就绪').toBe(1)
+      deliverRespondTargets(chain.claims, settled.targets, chain.handler.watchRespond)
+      // 写失败注入确实命中 settle 的 respond（到达写回通道、reason 词形、未写行）
+      const watchRespondRecord = chain.responds.find((r) => {
+        if (r.value === null) return false
+        try {
+          const p: unknown = JSON.parse(r.value)
+          return typeof p === 'object' && p !== null && 'reason' in p
+        } catch {
+          return false
+        }
+      })
+      expect(watchRespondRecord, 'settle 的 watch respond 应到达写回通道').toBeDefined()
+      expect(JSON.parse(watchRespondRecord!.value ?? '{}')).toMatchObject({ reason: 'completed', sessionId: chain.targetSessionId })
+
+      // turn 2：status 后值——respond 写失败 → orphaned → undeliveredResults 0 → 1
+      // （runSfiTurn 返回全量历史 toolResults，turn1 的前值记录也在内 → filter 取尾即本轮）
+      const turn2 = await runSfiTurn(chain, `Call get_session_status for sessionId='${chain.targetSessionId}' again and report its raw result. Do not explore the filesystem.`)
+      const statusAfterCalls = turn2.filter((r) => r.toolName === 'get_session_status')
+      const statusAfterTr = statusAfterCalls[statusAfterCalls.length - 1]
+      expect(statusAfterTr, 'turn_end.toolResults 应含 get_session_status（后值）').toBeDefined()
+      expect(JSON.parse(statusAfterTr?.content?.[0]?.text ?? 'null')).toEqual({ status: 'idle', undeliveredResults: 1 })
+      console.log('SFI-C01 RAN')
+    } finally {
+      await chain.cleanup()
     }
   })
 })

@@ -71,7 +71,7 @@ import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../p
 import { readRecordBinding } from "../persistence/state-marker.ts";
 import { RecordStore } from "../persistence/record-store.ts";
 import { ResurrectDeniedError, type ClosedReason } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
@@ -116,7 +116,7 @@ function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetai
   } as SubagentToolDetails;
 }
 
-function makeExecRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeExecRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     id: "bg-1",
     agent: "/home/u/agents/reader.md",
@@ -141,7 +141,7 @@ function makeExecRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
     controller: undefined,
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as ExecutionRecord;
+  } as RecordExecutionState;
 }
 
 function makeRec(over: Partial<SubagentRecord> = {}): SubagentRecord {
@@ -753,7 +753,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
       kind: "message",
       subagentId: "bg-1",
       slug: "src-slug",
-      response: { delivered: true },
+      response: { accepted: true },
     });
     expect(deliverChatMessage).toHaveBeenCalledWith(chatRecord, "go on");
   });
@@ -894,7 +894,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
         }),
         { subagentId: "bg-1", text: "hi" },
       );
-      expect(r.response.delivered).toBe(true);
+      expect(r.response.accepted).toBe(true);
       expect(deliver).toHaveBeenCalled();
     }
   });
@@ -959,7 +959,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 // ============================================================
 // closeHandler
 // ============================================================
-describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", () => {
+describe("⛔4 closeHandler（v13.1 D1 close 四行回执：忙时拒绝 / 归档 / pending）", () => {
 
   beforeAll(() => {
     vi.useFakeTimers({ now: FROZEN_NOW });
@@ -976,13 +976,13 @@ describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", ()
 
   it("force:true / 缺省 false → closeSubagent(record, force) 透传 + closed:true", async () => {
     const record = makeExecRecord({ id: "bg-1" });
-    const closeForce = vi.fn(async () => {});
+    const closeForce = vi.fn(async () => ({ closed: true as const }));
     const r1 = await closeHandler(
       makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeForce }),
       { subagentId: "bg-1", force: true },
     );
     expect(r1).toEqual({ kind: "close", subagentId: "bg-1", response: { closed: true } });
-    const closeGrace = vi.fn(async () => {});
+    const closeGrace = vi.fn(async () => ({ closed: true as const }));
     const r2 = await closeHandler(
       makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeGrace }),
       { subagentId: "bg-1" },
@@ -990,6 +990,34 @@ describe("⛔4 closeHandler（force 语义透传，快照 = pi-sw 实测）", ()
     expect(r2).toEqual({ kind: "close", subagentId: "bg-1", response: { closed: true } });
     expect(closeForce).toHaveBeenCalledWith(record, true);
     expect(closeGrace).toHaveBeenCalledWith(record, false);
+  });
+
+  it("D1b 忙时拒绝臂：closeSubagent 回 closed:false → 回执 {closed:false, running:true, hint}", async () => {
+    const record = makeExecRecord({ id: "bg-busy" });
+    const closeBusy = vi.fn(async () => ({
+      closed: false as const,
+      running: true as const,
+      hint: "wait for execution to settle, or force:true",
+    }));
+    const r = await closeHandler(
+      makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closeBusy }),
+      { subagentId: "bg-busy" },
+    );
+    expect(r).toEqual({
+      kind: "close",
+      subagentId: "bg-busy",
+      response: { closed: false, running: true, hint: "wait for execution to settle, or force:true" },
+    });
+  });
+
+  it("D1a 回执：closed:true 携带 pending:N（未结清投递承诺数）", async () => {
+    const record = makeExecRecord({ id: "bg-pending" });
+    const closePending = vi.fn(async () => ({ closed: true as const, pending: 1 }));
+    const r = await closeHandler(
+      makeService({ getRecordForAction: vi.fn(() => record), closeSubagent: closePending }),
+      { subagentId: "bg-pending", force: true },
+    );
+    expect(r).toEqual({ kind: "close", subagentId: "bg-pending", response: { closed: true, pending: 1 } });
   });
 });
 
@@ -2554,7 +2582,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: reason });
 
     const result = await messageHandler(service, { subagentId: `sa-u4-${reason}`, text: "follow up" });
-    expect(result.response.delivered).toBe(true);
+    expect(result.response.accepted).toBe(true);
     expect(result.subagentId).toBe(`sa-u4-${reason}`); // 同 id，不开新 record
 
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
@@ -2608,10 +2636,10 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     fs.rmSync(file); // 锚失效：transcript 被 GC 回收
 
     const r = await service.chatActions.deliverChatMessage(record, "continue after gc").then(
-      () => ({ delivered: true as const }),
+      () => ({ accepted: true as const }),
       (e: unknown) => e,
     );
-    expect(r).toEqual({ delivered: true });
+    expect(r).toEqual({ accepted: true });
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
 
     // 世代推进：round 归零 + epoch+1 + stopReason=reopened（markReopened 原语副作用）

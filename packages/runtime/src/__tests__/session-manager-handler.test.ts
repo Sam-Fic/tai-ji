@@ -8,14 +8,17 @@
  *   （A9「handler 接线验证」已删——expect(promise) 无判别力，见文内 [2026-09 测试舰队
  *   审查 r2-20] 注释，真实行为验证由 A1~A6 各 action 用例承担）
  * - u8: 子会话 project 归属继承父会话
- * - notify-once watch 桥：单键寻址三分支 + respond 前二次归属校验；无 notifyId 降级 once 日志
- * - session-manager-archive-delete U3: delete/archive 终局双 action（扩展归属校验 /
+ * - 存在性门（session-free-interconnect trunk）：send/history/status/abort/delete/archive
+ *   按「内存在册 ‖ 磁盘扫描在册」放行、不在册拒绝；list 全量列会话（分页/检索/归档合并/发起方维度计数）
+ * - notify-once watch 桥：单键寻址三分支 + respond 前二次存在性校验；无 notifyId 降级 once 日志
+ * - session-manager-archive-delete U3: delete/archive 终局双 action（存在性门 /
  *   archiveService 停用象限 / 归档成功经 'archive' 处置登记到组合根汇聚点收尾）
  *
  * 运行：pnpm --filter @taiji/runtime exec vitest run session-manager-handler
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { SessionManagerHandler } from '../transport/session-manager-handler.js'
 import type { SessionManagerHandlerOptions } from '../transport/session-manager-handler.js'
@@ -28,6 +31,8 @@ import { createClaimLedger } from '../services/session/notify-claims.js'
 import type { ClaimLedger, SettleOutcome } from '../services/session/notify-claims.js'
 import type { ISessionService, SessionCreateOptions } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { DeliveryPersistFailedError } from '@zhushanwen/session-delivery'
 
 function makeMockSessionService(overrides: Partial<ISessionService> = {}): ISessionService {
   return {
@@ -38,7 +43,7 @@ function makeMockSessionService(overrides: Partial<ISessionService> = {}): ISess
     getSummary: vi.fn().mockImplementation(() =>
       makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' }),
     ),
-    listPersistedSessions: vi.fn(),
+    listPersistedSessions: vi.fn().mockReturnValue([]),
     abort: vi.fn(),
     // 受理成功后清旧终态 sidecar（session-manager-send-sidecar-stale）；send 失败路径不触
     clearSessionOutcome: vi.fn(),
@@ -107,20 +112,21 @@ function respondAt(opts: SessionManagerHandlerOptions, call = 0): Record<string,
   return JSON.parse(mock.mock.calls[call][2] as string) as Record<string, unknown>
 }
 
-/** list 场景装配单源：mock 持久化会话 → handle(list, params) → respond 会话数组（类型锚定） */
+/** list 场景装配单源：mock 持久化会话（可选归档服务）→ handle(list, params) → respond 解析 payload */
 async function runListScenario(
   sessions: SessionSummary[],
   params: Record<string, unknown>,
-): Promise<Array<{ id: string }>> {
+  extra: { archiveService?: ArchiveService } = {},
+): Promise<Record<string, unknown>> {
   const opts = makeMockOptions({
+    archiveService: extra.archiveService,
     sessionService: makeMockSessionService({
       listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/test', sessions }]),
     }),
   })
   const handler = new SessionManagerHandler(opts)
   await handler.handle('req-1', 'sid-parent', 'list', params)
-  const response = respondAt(opts)
-  return response.sessions as Array<{ id: string }>
+  return respondAt(opts)
 }
 
 /** status 场景装配单源：mock getSummary → handle(status) → opts（mock 调用断言用）+ respond payload */
@@ -144,8 +150,8 @@ async function runStatusScenario(
 /**
  * watch 路由族用例共用脚手架：mock options + getSummary 覆盖 + claim arm→injected（sendDirect
  * 受理回执锚形态）+ 可选 settle 预兑现。summaryOverrides 传 undefined → getSummary 返回
- * undefined（二次校验①「session 已不在」路径）；传 {} 即默认归属材料。返回 opts 与已接线的
- * handler，供用例续做 openWatch / handle 断言。
+ * undefined（二次校验「session 已不在」路径：磁盘扫描回退同样查无——listPersistedSessions 默认空）；
+ * 传 {} 即默认存在材料。返回 opts 与已接线的 handler，供用例续做 openWatch / handle 断言。
  */
 function makeWatchFixture(
   notifyId: string,
@@ -294,14 +300,36 @@ describe('SessionManagerHandler', () => {
 
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
-      // 走 sessionId 单例注册表取 handle，sendChecked 收到 text payload + D1 申报（agent
-      // 通路无标记出站，'acceptance' = 受理即落地）
+      // 走 sessionId 单例注册表取 handle，sendChecked 收到 custom payload（card-09-2）：
+      // 来源只在 details，content 原样；id = details.deliveryId；claim 锚仍 acceptance。
       expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
       const handle = (delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as { sendChecked: ReturnType<typeof vi.fn> }
       expect(handle.sendChecked).toHaveBeenCalledWith(
-        { payload: { kind: 'text', content: 'hello' } },
-        { receiptAnchor: 'acceptance' },
+        {
+          payload: {
+            kind: 'custom',
+            customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+            content: 'hello',
+            display: true,
+            details: expect.objectContaining({
+              schemaVersion: 1,
+              kind: 'agent-cross-session-send',
+              sourceSessionId: 'sid-parent',
+              sourceLabel: 'test-label',
+              sourceKind: 'agent',
+              targetSessionId: 's1',
+              deliveryId: expect.any(String),
+              sentAt: expect.any(String),
+            }),
+          },
+        },
+        { id: expect.any(String), receiptAnchor: 'acceptance' }, // v13.1 D9：onFailure 申报移除（首败留队重放接管）
       )
+      const [msg, submitOpts] = handle.sendChecked.mock.calls[0] as [
+        { payload: { details: { deliveryId: string } } },
+        { id: string },
+      ]
+      expect(submitOpts.id).toBe(msg.payload.details.deliveryId)
       // respond {queued: true, willNotify: false}（sd-u5 不再出现 {blocked, rejected}；notify-once：未带 notifyId 不 arm）
       expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith(
         'sid-parent',
@@ -309,6 +337,50 @@ describe('SessionManagerHandler', () => {
         JSON.stringify({ queued: true, willNotify: false }),
         'select',
       )
+    })
+
+    it('send 的 details 来源只取路由上下文：params 伪造 sourceSessionId/sourceLabel 不生效；label 压平换行且 ≤200 字', async () => {
+      const longLabel = `line1\nline2\r\n${'x'.repeat(300)}`
+      const delivery = makeMockDelivery()
+      const opts = makeMockOptions({
+        delivery,
+        sessionService: makeMockSessionService({
+          getSummary: vi.fn().mockImplementation((id: string) =>
+            makeSessionSummary({ id, label: id === 'sid-parent' ? longLabel : 'target-label' }),
+          ),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle(
+        'req-forge',
+        'sid-parent',
+        'send',
+        {
+          sessionId: 's1',
+          prompt: 'hello',
+          sourceSessionId: 'spoofed-parent',
+          sourceLabel: 'spoofed-label',
+          deliveryId: 'spoofed-id',
+        } as unknown as { sessionId: string; prompt: string },
+      )
+      const handle = (delivery.getOrCreateDelivery as ReturnType<typeof vi.fn>).mock.results[0].value as {
+        sendChecked: ReturnType<typeof vi.fn>
+      }
+      const [msg, submitOpts] = handle.sendChecked.mock.calls[0] as [
+        { payload: { content: string; details: Record<string, unknown> } },
+        { id: string },
+      ]
+      expect(msg.payload.content).toBe('hello') // 来源不拼进正文
+      expect(msg.payload.details).toMatchObject({
+        sourceSessionId: 'sid-parent',
+        sourceKind: 'agent',
+        targetSessionId: 's1',
+      })
+      expect(msg.payload.details.sourceLabel).not.toContain('spoofed-label')
+      expect(String(msg.payload.details.sourceLabel)).not.toMatch(/[\r\n]/)
+      expect(String(msg.payload.details.sourceLabel)).toHaveLength(200)
+      expect(msg.payload.details.deliveryId).toBe(submitOpts.id)
+      expect(msg.payload.details.deliveryId).not.toBe('spoofed-id')
     })
 
     it('send 失败 → respond({error, hint})，同步可见不走前端 banner', async () => {
@@ -327,21 +399,29 @@ describe('SessionManagerHandler', () => {
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello' })
 
       const response = respondAt(opts)
-      expect(response.error).toBe('target session unreachable')
-      expect(response.hint).toBe('target session unreachable; retry send_to_session after checking get_session_status')
+      // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理留队（[E2]
+      // 英文回执 accepted and queued）+ 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）
+      // 与 retry 话术（同正文重发 = 双投）
+      expect(response.error).toContain('target session unreachable')
+      expect(response.error).toContain('accepted and queued')
+      expect(response.error).toContain('replay reconciliation')
+      expect(response.error).not.toContain('将自动补投')
+      expect(response.hint).toBe('delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice')
+      expect(response.hint).not.toContain('retry')
     })
 
-    // 归属校验回归（review round 3 must-fix）：目标不属于发起方（用户自己的 session /
-    // 其他 agent 的 child）时拒绝，防 prompt injection 借 send/history/status/abort
-    // 接管非 managed session。逐 action 断言：不触碰 delivery / getHistory / abort。
-    describe('归属校验：send/history/status/abort 目标必须是发起方的 managed child', () => {
-      const FOREIGN_ERROR = 'target session is not managed by this agent'
+    // 存在性门（session-free-interconnect trunk）：按 id 寻址的 action 按「内存在册 ‖ 磁盘扫描在册」
+    // 放行——任意会话互操作（R1 全部会话，含用户创建的）；不在册（未知/已删/已归档）拒绝。
+    // 逐 action 断言：不在册不触碰执行体；冷会话（仅磁盘在册）send 放行、abort 显式 not running。
+    describe('存在性门：send/history/status/abort 按目标存在性放行或拒绝', () => {
+      const NOT_FOUND_ERROR = 'target session not found'
+      const NOT_RUNNING_ERROR = 'target session is not running — nothing to abort'
 
       function makeOwnedFactory(summary: SessionSummary) {
         return vi.fn().mockImplementation((sid: string) => (sid === summary.id ? summary : undefined))
       }
 
-      it('send 目标为用户 session（spawnSource=user）→ error，delivery 不被触碰', async () => {
+      it('send 目标为用户 session（spawnSource=user，内存在册）→ 放行（任意会话互操作），delivery 被触碰', async () => {
         const delivery = makeMockDelivery()
         const userSummary = makeSessionSummary({ id: 'user-s1', spawnSource: 'user', parentAgentSessionId: undefined })
         const opts = makeMockOptions({
@@ -350,14 +430,13 @@ describe('SessionManagerHandler', () => {
         })
         const handler = new SessionManagerHandler(opts)
 
-        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'user-s1', prompt: 'inject' })
+        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'user-s1', prompt: 'hello' })
 
-        const response = respondAt(opts)
-        expect(response.error).toBe(FOREIGN_ERROR)
-        expect(delivery.getOrCreateDelivery).not.toHaveBeenCalled()
+        expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('user-s1')
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
       })
 
-      it('send 目标为其他 agent 的 child（parentAgentSessionId 不匹配）→ error', async () => {
+      it('send 目标为其他 agent 的 child（归属材料不匹配）→ 放行（归属维度已退役）', async () => {
         const delivery = makeMockDelivery()
         const otherChild = makeSessionSummary({ id: 'other-child', parentAgentSessionId: 'another-agent' })
         const opts = makeMockOptions({
@@ -366,33 +445,85 @@ describe('SessionManagerHandler', () => {
         })
         const handler = new SessionManagerHandler(opts)
 
-        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'other-child', prompt: 'inject' })
+        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'other-child', prompt: 'hello' })
+
+        expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('other-child')
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      })
+
+      it('send 目标不存在（内存与磁盘皆无）→ error 统一文案 + re-list hint，delivery 不被触碰', async () => {
+        const delivery = makeMockDelivery()
+        const opts = makeMockOptions({
+          delivery,
+          sessionService: makeMockSessionService({
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([]),
+          }),
+        })
+        const handler = new SessionManagerHandler(opts)
+
+        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'ghost', prompt: 'inject' })
 
         const response = respondAt(opts)
-        expect(response.error).toBe(FOREIGN_ERROR)
+        expect(response.error).toBe(NOT_FOUND_ERROR)
+        expect(response.hint).toBe('the id is unknown, deleted, or archived — re-list with list_sessions instead of retrying the same id')
         expect(delivery.getOrCreateDelivery).not.toHaveBeenCalled()
       })
 
-      it('history 目标不属于发起方 → error，getHistory 不被调用', async () => {
-        const otherChild = makeSessionSummary({ id: 'other-child', parentAgentSessionId: 'another-agent' })
+      it('send 目标仅磁盘在册（冷会话）→ 放行（E1：ensureActive 拉起由 delivery 链承接）', async () => {
+        const delivery = makeMockDelivery()
+        const scanned = makeSessionSummary({ id: 'cold-1', parentAgentSessionId: 'another-agent' })
+        const opts = makeMockOptions({
+          delivery,
+          sessionService: makeMockSessionService({
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/w', sessions: [scanned] }]),
+          }),
+        })
+        const handler = new SessionManagerHandler(opts)
+
+        await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 'cold-1', prompt: 'hello' })
+
+        expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('cold-1')
+        expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
+      })
+
+      it('history 目标不存在 → error 统一文案，getHistory 不被调用', async () => {
         const getHistory = vi.fn()
         const opts = makeMockOptions({
           sessionService: makeMockSessionService({
-            getSummary: makeOwnedFactory(otherChild),
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([]),
             getHistory,
           }),
         })
         const handler = new SessionManagerHandler(opts)
 
-        await handler.handle('req-1', 'sid-parent', 'history', { sessionId: 'other-child' })
+        await handler.handle('req-1', 'sid-parent', 'history', { sessionId: 'ghost' })
 
-        const response = respondAt(opts)
-        expect(response.error).toBe(FOREIGN_ERROR)
+        expect(respondAt(opts).error).toBe(NOT_FOUND_ERROR)
         expect(getHistory).not.toHaveBeenCalled()
       })
 
-      it('status 目标存在但不归属 → not_found（探测侧折叠：不泄露存在性，与 list「不可见=不存在」对齐）', async () => {
-        const userSummary = makeSessionSummary({ id: 'user-s1', spawnSource: 'user' })
+      it('history 目标仅磁盘在册（冷会话）→ 放行走离线读（活跃/离线两路径共用语义）', async () => {
+        const messages = [{ role: 'user', content: 'hi' }]
+        const scanned = makeSessionSummary({ id: 'cold-2' })
+        const opts = makeMockOptions({
+          sessionService: makeMockSessionService({
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/w', sessions: [scanned] }]),
+            getHistory: vi.fn().mockResolvedValue({ messages, truncated: false }),
+          }),
+        })
+        const handler = new SessionManagerHandler(opts)
+
+        await handler.handle('req-1', 'sid-parent', 'history', { sessionId: 'cold-2' })
+
+        expect(respondAt(opts)).toEqual({ messages, truncated: false })
+      })
+
+      it('status 目标存在但不归属 → 正常回包（存在性门下不再有归属维度）', async () => {
+        const userSummary = makeSessionSummary({ id: 'user-s1', spawnSource: 'user', parentAgentSessionId: undefined })
         const opts = makeMockOptions({
           sessionService: makeMockSessionService({ getSummary: makeOwnedFactory(userSummary) }),
         })
@@ -401,25 +532,42 @@ describe('SessionManagerHandler', () => {
         await handler.handle('req-1', 'sid-parent', 'status', { sessionId: 'user-s1' })
 
         const response = respondAt(opts)
-        expect(response.status).toBe('not_found')
+        expect(response.status).toBe('active')
         expect(response.error).toBeUndefined()
       })
 
-      it('abort 目标不属于发起方 → error，abort 不被调用', async () => {
-        const otherChild = makeSessionSummary({ id: 'other-child', parentAgentSessionId: 'another-agent' })
+      it('abort 目标不存在 → error 统一文案，abort 不被调用', async () => {
         const abort = vi.fn()
         const opts = makeMockOptions({
           sessionService: makeMockSessionService({
-            getSummary: makeOwnedFactory(otherChild),
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([]),
             abort,
           }),
         })
         const handler = new SessionManagerHandler(opts)
 
-        await handler.handle('req-1', 'sid-parent', 'abort', { sessionId: 'other-child' })
+        await handler.handle('req-1', 'sid-parent', 'abort', { sessionId: 'ghost' })
 
-        const response = respondAt(opts)
-        expect(response.error).toBe(FOREIGN_ERROR)
+        expect(respondAt(opts).error).toBe(NOT_FOUND_ERROR)
+        expect(abort).not.toHaveBeenCalled()
+      })
+
+      it('abort 目标仅磁盘在册（冷会话）→ 显式 not running（不泄露内部文案 Session <id> not found）', async () => {
+        const abort = vi.fn()
+        const scanned = makeSessionSummary({ id: 'cold-3' })
+        const opts = makeMockOptions({
+          sessionService: makeMockSessionService({
+            getSummary: vi.fn().mockReturnValue(undefined),
+            listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/w', sessions: [scanned] }]),
+            abort,
+          }),
+        })
+        const handler = new SessionManagerHandler(opts)
+
+        await handler.handle('req-1', 'sid-parent', 'abort', { sessionId: 'cold-3' })
+
+        expect(respondAt(opts).error).toBe(NOT_RUNNING_ERROR)
         expect(abort).not.toHaveBeenCalled()
       })
 
@@ -457,7 +605,8 @@ describe('SessionManagerHandler', () => {
 
       await handler.handle('req-1', 'sid-parent', 'create', { cwd: '/test', prompt: 'init' })
 
-      expect(delivery.sendDirect).toHaveBeenCalledWith('created-1', 'init')
+      // v13.1 D3：无 notifyId 时 meta 缺省（undefined 第三参——envelope 不构造）
+      expect(delivery.sendDirect).toHaveBeenCalledWith('created-1', 'init', undefined)
       expect(opts.sessionService.sendMessage).not.toHaveBeenCalled()
     })
 
@@ -565,44 +714,167 @@ describe('SessionManagerHandler', () => {
       )
     })
 
-    it('list → {sessions} 过滤 spawnSource', async () => {
-      const respondSessions = await runListScenario(
+    it('list → 列出全部会话（不分归属/来源），携带分页字段与发起方维度计数', async () => {
+      const response = await runListScenario(
         [
-          makeSessionSummary({ id: 's1', spawnSource: 'user' }),
-          makeSessionSummary({ id: 's2', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' }),
-          makeSessionSummary({ id: 's3', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' }),
-        ],
-        { spawnSource: 'agent' },
-      )
-      expect(respondSessions).toHaveLength(2)
-      expect(respondSessions[0].id).toBe('s2')
-      expect(respondSessions[1].id).toBe('s3')
-    })
-
-    it('list → 缺省注入路由上下文：只返回本父的 agent 子 session（params 不得放宽）', async () => {
-      // 空 params（extension 端 list_my_sessions 实际发送的形状）
-      const respondSessions = await runListScenario(
-        [
-          makeSessionSummary({ id: 's1', spawnSource: 'user' }),
-          makeSessionSummary({ id: 's2', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' }),
-          makeSessionSummary({ id: 's3', spawnSource: 'agent', parentAgentSessionId: 'parent-b' }),
+          makeSessionSummary({ id: 's1', spawnSource: 'user', parentAgentSessionId: undefined, lastActiveAt: 3000 }),
+          makeSessionSummary({ id: 's2', spawnSource: 'agent', parentAgentSessionId: 'another-agent', lastActiveAt: 2000 }),
+          makeSessionSummary({ id: 's3', spawnSource: 'agent', parentAgentSessionId: 'sid-parent', lastActiveAt: 1000 }),
         ],
         {},
       )
-      expect(respondSessions).toHaveLength(1)
-      expect(respondSessions[0].id).toBe('s2')
+      expect(response.sessions).toHaveLength(3)
+      expect((response.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(['s1', 's2', 's3'])
+      expect(response.total).toBe(3)
+      expect(response.hasMore).toBe(false)
+      expect(response.undeliveredResults).toBe(0)
+      expect((response.sessions as Array<Record<string, unknown>>).every((s) => typeof s.lastActiveAt === 'number')).toBe(true)
     })
 
-    it('list → params 显式指定其他 parentAgentSessionId 不生效（防跨父枚举）', async () => {
-      const respondSessions = await runListScenario(
+    it('list → 按 lastActiveAt 倒序全局重排（扫描面分组扁平化后重排；并列按 id 升序）', async () => {
+      const response = await runListScenario(
         [
-          makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' }),
-          makeSessionSummary({ id: 's2', spawnSource: 'agent', parentAgentSessionId: 'parent-b' }),
+          // 交错插入：分组扁平化后顺序不确定，断言全局重排后的确定性序
+          makeSessionSummary({ id: 'b-1', lastActiveAt: 1000 }),
+          makeSessionSummary({ id: 'a-9', lastActiveAt: 5000 }),
+          makeSessionSummary({ id: 'a-1', lastActiveAt: 5000 }),
+          makeSessionSummary({ id: 'c-1', lastActiveAt: 3000 }),
         ],
-        { parentAgentSessionId: 'parent-b' },
+        {},
       )
-      expect(respondSessions).toHaveLength(1)
-      expect(respondSessions[0].id).toBe('s1')
+      expect((response.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(['a-1', 'a-9', 'c-1', 'b-1'])
+    })
+
+    it('list → params 夹带 parentSessionId 等额外字段被忽略（guard 非封闭键集，身份判定只读路由上下文）', async () => {
+      const response = await runListScenario(
+        [
+          makeSessionSummary({ id: 's1', lastActiveAt: 2000 }),
+          makeSessionSummary({ id: 's2', lastActiveAt: 1000 }),
+        ],
+        { parentSessionId: 'forged-parent', spawnSource: 'user', parentAgentSessionId: 'forged' },
+      )
+      // 不过滤：仍列全部会话
+      expect(response.sessions).toHaveLength(2)
+      expect(response.total).toBe(2)
+    })
+
+    it('list → limit/offset 收窄：缺省 20、>100 收 100、0 收 1、小数向下取整、offset 负数按 0、越界空页', async () => {
+      const many = Array.from({ length: 105 }, (_, i) => makeSessionSummary({ id: `m-${String(i).padStart(3, '0')}`, lastActiveAt: 100_000 - i }))
+      expect((await runListScenario(many, {})).sessions).toHaveLength(20) // 缺省 20
+      expect((await runListScenario(many, { limit: 500 })).sessions).toHaveLength(100) // 上限收窄
+      expect((await runListScenario(many, { limit: 0 })).sessions).toHaveLength(1) // 0 → 1
+      expect((await runListScenario(many, { limit: 2.9 })).sessions).toHaveLength(2) // 向下取整
+      expect((await runListScenario(many, { limit: 50 })).sessions).toHaveLength(50) // 界内原值
+
+      const response = await runListScenario(many, { limit: 100, offset: -5 })
+      expect(response.sessions).toHaveLength(100) // offset 负数按 0
+      expect(response.total).toBe(105)
+      expect(response.hasMore).toBe(true)
+
+      const tail = await runListScenario(many, { limit: 10, offset: 100 })
+      expect(tail.sessions).toHaveLength(5) // 尾页切片
+      expect(tail.hasMore).toBe(false)
+
+      const beyond = await runListScenario(many, { limit: 10, offset: 105 })
+      expect(beyond.sessions).toHaveLength(0) // offset ≥ total → 空页不报错
+      expect(beyond.hasMore).toBe(false)
+      expect(beyond.total).toBe(105)
+    })
+
+    it('list → search：大小写不敏感子串命中 label/sessionId/cwd 任一；空白串不过滤；无匹配 total 0', async () => {
+      const sessions = [
+        makeSessionSummary({ id: 'id-aaa', label: 'auth-module', cwd: '/w/one', lastActiveAt: 3000 }),
+        makeSessionSummary({ id: 'auth-x', label: 'unrelated', cwd: '/w/two', lastActiveAt: 2000 }),
+        makeSessionSummary({ id: 'id-bbb', label: 'misc', cwd: '/home/u/auth-service', lastActiveAt: 1000 }),
+      ]
+      const hit = await runListScenario(sessions, { search: 'AUTH' })
+      expect(hit.total).toBe(3)
+      expect(hit.sessions).toHaveLength(3)
+
+      const byId = await runListScenario(sessions, { search: 'auth-x' })
+      expect(byId.total).toBe(1)
+      expect((byId.sessions as Array<{ id: string }>)[0].id).toBe('auth-x')
+
+      const byCwd = await runListScenario(sessions, { search: '/home/u' })
+      expect(byCwd.total).toBe(1)
+
+      const blank = await runListScenario(sessions, { search: '   ' })
+      expect(blank.total).toBe(3) // 空白串不过滤
+
+      const none = await runListScenario(sessions, { search: 'no-such-keyword' })
+      expect(none.total).toBe(0)
+      expect(none.sessions).toHaveLength(0)
+      expect(none.hasMore).toBe(false)
+    })
+
+    it('list → includeArchived 合并归档条目（status archived / archived true / lastActiveAt=Date.parse / 同 id 让位扫描面）', async () => {
+      const archiveLedger = {
+        sessionId: 'arch-9',
+        name: 'archived-one',
+        originalFile: 'orig.jsonl',
+        cwd: '/w/arch',
+        archivedAt: '2026-01-02T03:04:05.000Z',
+        rawBytes: 123,
+        status: 'archived',
+      }
+      const archiveService = {
+        // DR2-4：list includeArchived 的可读性前置会 stat/lstat archiveRoot——替身补既有可读
+        // 目录（tmpdir 真实存在），否则 statSync(undefined) 非枚举错误会被归入错误腿
+        archiveRoot: tmpdir(),
+        listArchiveEntries: vi.fn().mockReturnValue([archiveLedger]),
+      } as unknown as ArchiveService
+      const response = await runListScenario(
+        [
+          makeSessionSummary({ id: 'live-1', lastActiveAt: Date.parse('2026-01-03T00:00:00.000Z') }),
+          // 同 id 让位：扫描面在册的 arch-1 以扫描态形态出现，归档簿记不重复入列
+          makeSessionSummary({ id: 'arch-1', lastActiveAt: Date.parse('2026-01-01T00:00:00.000Z') }),
+        ],
+        { includeArchived: true },
+        { archiveService },
+      )
+      const list = response.sessions as Array<Record<string, unknown>>
+      expect(response.total).toBe(3)
+      expect(list).toHaveLength(3)
+      const archived = list.filter((s) => s.archived === true)
+      expect(archived, '归档簿记条目应在列且恰一条').toHaveLength(1)
+      expect(archived[0]?.id).toBe('arch-9')
+      expect(archived[0]?.status).toBe('archived')
+      expect(archived[0]?.lastActiveAt).toBe(Date.parse('2026-01-02T03:04:05.000Z'))
+      expect(archived[0]?.label).toBe('archived-one')
+      // 同 id 让位：arch-1 恰出现一次且无 archived 标记（扫描面胜出）
+      const arch1 = list.filter((s) => s.id === 'arch-1')
+      expect(arch1).toHaveLength(1)
+      expect(arch1[0]?.archived).toBeUndefined()
+      // 混排：归档条目按折算 lastActiveAt 落位（live-1 更新在前，arch-1 最旧殿后）
+      expect(list.map((s) => s.id)).toEqual(['live-1', 'arch-9', 'arch-1'])
+    })
+
+    it('list → includeArchived true 而 archiveService 缺席 → 显式错误（不静默降级成无归档假象）', async () => {
+      const response = await runListScenario([], { includeArchived: true })
+      expect(response.error).toBe('archive service is not available in this runtime — includeArchived requires the taiji desktop runtime with archive wiring')
+      expect(response.sessions).toBeUndefined()
+    })
+
+    it('list → undeliveredResults = undeliveredCountForParent(发起方)，与分页/检索参数无关', async () => {
+      const opts = makeMockOptions({
+        sessionService: makeMockSessionService({
+          listPersistedSessions: vi.fn().mockReturnValue([
+            { cwd: '/w', sessions: [makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'sid-parent', lastActiveAt: 2000 })] },
+          ]),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      // 两笔孤儿化：一笔指向 s1（本发起方），一笔指向 s2
+      opts.claims!.arm({ parentSid: 'sid-parent', notifyId: 'sm-12345678-1234-4234-8234-123456789016', kind: 'claim', sessionId: 's1' })
+      opts.claims!.arm({ parentSid: 'sid-parent', notifyId: 'sm-12345678-1234-4234-8234-123456789017', kind: 'claim', sessionId: 's2' })
+      opts.claims!.arm({ parentSid: 'someone-else', notifyId: 'sm-12345678-1234-4234-8234-123456789018', kind: 'claim', sessionId: 's1' })
+      opts.claims!.onRespond('sid-parent', 'sm-12345678-1234-4234-8234-123456789016', false)
+      opts.claims!.onRespond('sid-parent', 'sm-12345678-1234-4234-8234-123456789017', false)
+      opts.claims!.onRespond('someone-else', 'sm-12345678-1234-4234-8234-123456789018', false)
+
+      await handler.handle('req-list', 'sid-parent', 'list', { limit: 1 }) // 分页/切片不影响计数
+      const response = respondAt(opts)
+      expect(response.undeliveredResults).toBe(2) // 发起方名下全量；他人名下的 s1 那笔不串数
     })
 
     it('abort → {success}', async () => {
@@ -893,7 +1165,7 @@ describe('SessionManagerHandler', () => {
 
   // ─── notify-once watch 桥（设计 D2/D6/U3；验收：params 检查两面 / 路由三分支 /
   //     respond 回写 / ownership / 二次校验两态）────────
-  describe('notify-once watch 路由：单键寻址三分支 + respond 前二次归属校验', () => {
+  describe('notify-once watch 路由：单键寻址三分支 + respond 前二次存在性校验', () => {
     const VALID_NID = 'sm-12345678-1234-4234-8234-123456789012'
     const VALID_NID2 = 'sm-12345678-1234-4234-8234-123456789013'
 
@@ -989,7 +1261,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
     })
 
-    it('二次校验两态①：应答时 session 已不在（getSummary 缺失）→ 按 exited 应答（死亡通知不凭空消失）', async () => {
+    it('二次校验两态①：应答时目标已不在（内存与磁盘皆无）→ 按 exited 应答（死亡通知不凭空消失）', async () => {
       const { opts, handler } = makeWatchFixture(VALID_NID, undefined, 'done')
 
       await handler.handle('req-watch', 'sid-parent', 'watch', { notifyId: VALID_NID })
@@ -997,17 +1269,21 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
     })
 
-    it('二次校验两态②：session 仍在但归属失效 → 按 cancelled 应答（静默，不伪造死亡通知）', async () => {
-      const { opts, handler } = makeWatchFixture(VALID_NID, { parentAgentSessionId: 'another-agent' }, 'done')
+    it('二次校验两态②（存在性口径）：目标仅磁盘在册（内存查无、扫描面在册）→ 快照应答（「归属失效→cancelled」分支已删除）', async () => {
+      const { opts, handler } = makeWatchFixture(VALID_NID, undefined, 'done')
+      // 目标仅磁盘在册：内存查无、磁盘扫描在册 → 存在性门放行，快照应答而非 cancelled
+      opts.sessionService.listPersistedSessions = vi.fn().mockReturnValue([
+        { cwd: '/w', sessions: [makeSessionSummary({ id: 's1', parentAgentSessionId: 'another-agent' })] },
+      ])
 
       await handler.handle('req-watch', 'sid-parent', 'watch', { notifyId: VALID_NID })
-      expect(respondAt(opts)).toEqual({ reason: 'cancelled', sessionId: 's1' })
+      expect(respondAt(opts)).toEqual({ reason: 'completed', sessionId: 's1', settleSeq: 1, fulfillsN: 1 })
     })
 
     it('已终结态 catch-up：aborted → cancelled / orphaned → orphaned（终态词形直达）', async () => {
       const { opts, handler } = makeWatchFixture(VALID_NID, {})
       opts.claims!.openWatch('sid-parent', VALID_NID, 'w-old')
-      const abortBatch = opts.claims!.abortClaims('s1')
+      const abortBatch = opts.claims!.abortClaims('s1', 'sid-parent')
       deliverRespondTargets(opts.claims!, abortBatch.targets, handler.watchRespond)
       expect(respondAt(opts)).toEqual({ reason: 'cancelled', sessionId: 's1' })
 
@@ -1033,10 +1309,20 @@ describe('SessionManagerHandler', () => {
       // 两参形态（融合：notifyId 穿 envelope meta（theirs D2）+ receiptAnchor 申报制第二参（ours D1））
       expect(handle.sendChecked).toHaveBeenCalledWith(
         {
-          payload: { kind: 'text', content: 'hello' },
+          payload: {
+            kind: 'custom',
+            customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+            content: 'hello',
+            display: true,
+            details: expect.objectContaining({
+              sourceSessionId: 'sid-parent',
+              sourceKind: 'agent',
+              targetSessionId: 's1',
+            }),
+          },
           meta: { notifyId: VALID_NID, parentSid: 'sid-parent' },
         },
-        { receiptAnchor: 'acceptance' },
+        { id: expect.any(String), receiptAnchor: 'acceptance' }, // v13.1 D9：onFailure 申报移除
       )
     })
 
@@ -1049,7 +1335,7 @@ describe('SessionManagerHandler', () => {
       expect(second.error).toMatch(/duplicate notifyId/)
     })
 
-    it('send 投递失败（sendChecked reject）→ catch 同步 disarm：记录删除，零 undelivered（E7）', async () => {
+    it('send 投递失败（sendChecked reject = 出站首败，D9）→ armed 保留 + 「已受理将补投」回包', async () => {
       const opts = makeMockOptions({
         delivery: makeMockDelivery({
           getOrCreateDelivery: vi.fn().mockReturnValue({
@@ -1063,14 +1349,41 @@ describe('SessionManagerHandler', () => {
       })
       const handler = new SessionManagerHandler(opts)
       await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
-      expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
-      expect(opts.claims!.undeliveredCount('s1')).toBe(0)
+      // v13.1 D9 分型②：出站首败 = 承诺已 persist → armed 保留（重放接管），不静默删除
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       const respond = respondAt(opts)
-      expect(respond.error).toBe('target session unreachable')
+      // [E2] 回执英文：accepted and queued（已受理留队）+ do not resend the same content
+      expect(respond.error).toContain('accepted and queued')
+      expect(respond.error).toContain('do not resend the same content')
       expect(respond.willNotify).toBeUndefined() // error 结果不携 willNotify
     })
 
-    it('create 带 prompt+notifyId → claim arm + lifetime 独立键 arm + willNotify:true + markInjected（sendDirect 受理回执）', async () => {
+    it('send persist 失败（DeliveryPersistFailedError，D8）→ catch 同步 disarm：记录删除，零 undelivered（E7）', async () => {
+      const opts = makeMockOptions({
+        delivery: makeMockDelivery({
+          getOrCreateDelivery: vi.fn().mockReturnValue({
+            sendChecked: vi.fn().mockRejectedValue(
+              new DeliveryPersistFailedError('p-1', new Error('disk full')),
+            ),
+            send: vi.fn(),
+            flush: vi.fn(),
+            depth: vi.fn().mockReturnValue(0),
+            dispose: vi.fn(),
+          }),
+        }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle('req-1', 'sid-parent', 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
+      // v13.1 D8 分型①：persist 抛错 = 承诺未落盘 → armed 静默删除（无「已受理」假象）
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
+      const respond = respondAt(opts)
+      expect(respond.error).toContain('disk full')
+      // [C02-3/C04-6] D8 拒收（无承诺产生）与 D9 首败（承诺留队）指引分型：重发安全 ≠ 禁重发
+      expect(respond.hint).toBe('delivery rejected — nothing was queued (no promise created); resolve the cause, then resending the same content is safe')
+    })
+
+    it('create 带 prompt+notifyId → claim arm + lifetime 独立键 arm + willNotify:true + meta 随 sendDirect 透传（v13.1 D3：注入锚移派发）', async () => {
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
           create: vi.fn().mockResolvedValue(makeSessionSummary({ id: 'created-1' })),
@@ -1082,9 +1395,14 @@ describe('SessionManagerHandler', () => {
       const lifetime = respond.lifetimeNotifyId as string
       expect(lifetime).toMatch(/^sm-/)
       expect(lifetime).not.toBe(VALID_NID) // 双键独立（杜绝撞幂等键）
-      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('injected')
+      // v13.1 D3：handler 不再直调 markInjected（受理 ≠ 注入）——claim 停留 armed，
+      // injected 锚 = registry onDispatchAccepted（prompt 被 pi 受理的派发事实，mock 层
+      // 不触发）；meta 已随 sendDirect 第三参透传。
+      expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('armed')
       expect(opts.claims!.getClaim('sid-parent', lifetime)?.kind).toBe('lifetime')
       expect(opts.claims!.getClaim('sid-parent', lifetime)?.state).toBe('armed')
+      const sendDirectMock = opts.delivery.sendDirect as ReturnType<typeof vi.fn>
+      expect(sendDirectMock).toHaveBeenCalledWith('created-1', 'init', { notifyId: VALID_NID, parentSid: 'sid-parent' })
     })
 
     it('create sendDirect throw → claim + lifetime 一并原子回滚 + 错误携 sessionId/hint（C-1 登记路径）', async () => {
@@ -1100,15 +1418,15 @@ describe('SessionManagerHandler', () => {
       expect(respond.sessionId).toBe('created-1')
       expect(respond.hint).toBe('use send_to_session to retry')
       expect(opts.claims!.count()).toBe(0) // claim 与 lifetime 均已 disarm
-      expect(opts.claims!.undeliveredCount('created-1')).toBe(0)
+      expect(opts.claims!.undeliveredCount('created-1', 'sid-parent')).toBe(0)
     })
 
-    it('handleAbort 入口同步抹除：先于 await abort 抹债并 respond cancelled（防 settled stopped 抢兑）', async () => {
+    it('handleAbort 副作用后置（card-01-2）：abort 动作成功后才抹债并 respond cancelled', async () => {
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
           abort: vi.fn().mockImplementation(async () => {
-            // abort 执行时点断言：此刻债权已抹除（入口同步抹除先于 await）
-            expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
+            // card-01-2：abort 执行时点断言——债权尚未抹除（动作先行，副作用后置：动作失败则债权零损伤）
+            expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('injected')
           }),
         }),
       })
@@ -1122,7 +1440,7 @@ describe('SessionManagerHandler', () => {
       expect(mock).toHaveBeenCalledTimes(2)
       expect(mock.mock.calls[0]).toEqual(['sid-parent', 'w-abort', JSON.stringify({ reason: 'cancelled', sessionId: 's1' }), 'select'])
       expect(mock.mock.calls[1]).toEqual(['sid-parent', 'req-abort', JSON.stringify({ success: true }), 'select'])
-      expect(opts.claims!.undeliveredCount('s1')).toBe(0) // aborted 不入 undelivered
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0) // aborted 不入 undelivered
     })
 
     it('status/list 透出 undeliveredResults 事实计数（orphaned 分桶求和）', async () => {
@@ -1139,7 +1457,7 @@ describe('SessionManagerHandler', () => {
       // 制造一笔 orphaned（respond 失败路径）→ 计数 +1
       opts.claims!.arm({ parentSid: 'sid-parent', notifyId: VALID_NID2, kind: 'claim', sessionId: 's1' })
       opts.claims!.onRespond('sid-parent', VALID_NID2, false)
-      expect(opts.claims!.undeliveredCount('s1')).toBe(1)
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(1)
 
       await handler.handle('req-status', 'sid-parent', 'status', { sessionId: 's1' })
       await handler.handle('req-list', 'sid-parent', 'list', {})
@@ -1184,13 +1502,13 @@ describe('SessionManagerHandler', () => {
   })
 
   // ─── session-manager-archive-delete U3：delete/archive 终局双 action ────────────
-  // 覆盖验收条款①-⑤：归档成功经 'archive' 处置登记到汇聚点收尾（watch 收 'exited' +
-  // 双债全消）/ 归档失败债权零损伤 / delete 成功回包与死亡发声共存 / 越权·已归档·扫描态·
-  // 统一文案四类归属判定 / ArchiveError code additive 透传。
+  // 覆盖验收条款①-⑤（存在性门语义，session-free-interconnect trunk 同步）：归档成功经 'archive'
+  // 处置登记到汇聚点收尾（watch 收 'exited' + 双债全消）/ 归档失败债权零损伤 / delete 成功回包与
+  // 死亡发声共存 / 已归档不在册统一文案四类存在性判定 / ArchiveError code additive 透传。
   describe('session-manager-archive-delete U3: delete/archive 终局双 action', () => {
     const VALID_NID = 'sm-12345678-1234-4234-8234-123456789014'
     const LIFETIME_NID = 'sm-12345678-1234-4234-8234-123456789015'
-    const TARGET_ERROR = 'target session not found or not managed by this agent'
+    const TARGET_ERROR = 'target session not found'
 
     /** mock ArchiveService：handler 只消费 archive() 一个方法 */
     function makeMockArchiveService(archive: ReturnType<typeof vi.fn>): ArchiveService {
@@ -1209,7 +1527,7 @@ describe('SessionManagerHandler', () => {
       return opts
     }
 
-    /** 归属拒绝通用断言：统一文案 + 执行体不被触碰（service 与 archiveService 双观测点） */
+    /** 不在册拒绝通用断言：统一文案 + 执行体不被触碰（service 与 archiveService 双观测点） */
     async function expectTargetRejected(
       action: 'delete' | 'archive',
       serviceOverrides: Partial<ISessionService>,
@@ -1338,7 +1656,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
       expect(opts.claims!.getClaim('sid-parent', LIFETIME_NID)).toBeUndefined()
       expect(opts.claims!.count()).toBe(0)
-      expect(opts.claims!.undeliveredCount('s1')).toBe(0)
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
     })
 
     it('archive 失败（archive_generating）：error envelope 附 code + 债权零损伤 + send 后仍可 arm/兑现（验收②⑤）', async () => {
@@ -1356,7 +1674,7 @@ describe('SessionManagerHandler', () => {
       expect(response.code).toBe('archive_generating')
       // 债权零损伤（验收②前半）：在途 claim 原样在册
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)?.state).toBe('injected')
-      expect(opts.claims!.undeliveredCount('s1')).toBe(0)
+      expect(opts.claims!.undeliveredCount('s1', 'sid-parent')).toBe(0)
       // 债权零损伤（验收②后半）：失败后 send 照常 arm、内核回执后照常兑现
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'retry', notifyId: LIFETIME_NID })
       expect(respondAt(opts, 1)).toEqual({ queued: true, willNotify: true })
@@ -1393,20 +1711,28 @@ describe('SessionManagerHandler', () => {
       expect(response.error).toMatch(/archive service is not available/)
     })
 
-    it('越权（内存态 user session）：delete/archive 统一文案 + 执行体不触碰（验收④）', async () => {
+    it('放行：内存态 user session（spawnSource=user）→ delete/archive 均按存在性放行（任意会话互操作）', async () => {
       const userSummary = makeSessionSummary({ id: 's1', spawnSource: 'user', parentAgentSessionId: undefined })
-      const sessionDelete = vi.fn<(sid: string) => Promise<void>>()
-      const archive = vi.fn<(sid: string) => Promise<{ sessionId: string }>>()
+      const sessionDelete = vi.fn<(sid: string) => Promise<void>>().mockResolvedValue(undefined)
+      const archive = vi.fn<(sid: string) => Promise<{ sessionId: string }>>().mockResolvedValue({ sessionId: 's1' })
       const overrides = {
         getSummary: vi.fn().mockReturnValue(userSummary),
-        // 磁盘回退腿同样查无（越权目标非本父 managed child，扫描不救）
         listPersistedSessions: vi.fn().mockReturnValue([]),
       }
-      await expectTargetRejected('delete', overrides, { sessionDelete, archive })
-      await expectTargetRejected('archive', overrides, { sessionDelete, archive })
+      const opts = makeMockOptions({
+        archiveService: makeMockArchiveService(archive),
+        sessionService: makeMockSessionService({ delete: sessionDelete, ...overrides }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle('req-del', 'sid-parent', 'delete', { sessionId: 's1' })
+      expect(sessionDelete).toHaveBeenCalledWith('s1')
+      expect(respondAt(opts)).toEqual({ sessionId: 's1', deleted: true })
+      await handler.handle('req-arch', 'sid-parent', 'archive', { sessionId: 's1' })
+      expect(archive).toHaveBeenCalledWith('s1')
+      expect(respondAt(opts, 1)).toEqual({ sessionId: 's1', archived: true })
     })
 
-    it('已归档（内存与 sessions 树均无记录）：统一文案（验收④）', async () => {
+    it('已归档（内存与 sessions 树均无记录）：统一文案 + 执行体不触碰（验收④）', async () => {
       const sessionDelete = vi.fn<(sid: string) => Promise<void>>()
       const archive = vi.fn<(sid: string) => Promise<{ sessionId: string }>>()
       const overrides = {
@@ -1417,19 +1743,26 @@ describe('SessionManagerHandler', () => {
       await expectTargetRejected('archive', overrides, { sessionDelete, archive })
     })
 
-    it('越权（磁盘扫描态但父不匹配）：统一文案（验收④——扩展校验条件与 isOwnedBy 同判）', async () => {
-      const otherChild = makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'another-agent' })
-      const sessionDelete = vi.fn<(sid: string) => Promise<void>>()
-      const archive = vi.fn<(sid: string) => Promise<{ sessionId: string }>>()
+    it('放行：磁盘扫描态目标（父不匹配也放行）→ 存在性门只判在册', async () => {
+      const scannedChild = makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'another-agent' })
+      const sessionDelete = vi.fn<(sid: string) => Promise<void>>().mockResolvedValue(undefined)
+      const archive = vi.fn<(sid: string) => Promise<{ sessionId: string }>>().mockResolvedValue({ sessionId: 's1' })
       const overrides = {
         getSummary: vi.fn().mockReturnValue(undefined),
-        listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/w', sessions: [otherChild] }]),
+        listPersistedSessions: vi.fn().mockReturnValue([{ cwd: '/w', sessions: [scannedChild] }]),
       }
-      await expectTargetRejected('delete', overrides, { sessionDelete, archive })
-      await expectTargetRejected('archive', overrides, { sessionDelete, archive })
+      const opts = makeMockOptions({
+        archiveService: makeMockArchiveService(archive),
+        sessionService: makeMockSessionService({ delete: sessionDelete, ...overrides }),
+      })
+      const handler = new SessionManagerHandler(opts)
+      await handler.handle('req-del', 'sid-parent', 'delete', { sessionId: 's1' })
+      expect(sessionDelete).toHaveBeenCalledWith('s1')
+      await handler.handle('req-arch', 'sid-parent', 'archive', { sessionId: 's1' })
+      expect(archive).toHaveBeenCalledWith('s1')
     })
 
-    it('扫描态磁盘回退：内存无记录、磁盘为本父 managed child → 放行（验收④）', async () => {
+    it('扫描态磁盘回退：内存无记录、磁盘在册 → 放行（存在性门的磁盘回退腿）', async () => {
       const scannedChild = makeSessionSummary({ id: 's1', spawnSource: 'agent', parentAgentSessionId: 'sid-parent' })
       const serviceOverrides = {
         getSummary: vi.fn().mockReturnValue(undefined),
@@ -1451,7 +1784,7 @@ describe('SessionManagerHandler', () => {
       expect(respondAt(opts, 1)).toEqual({ sessionId: 's1', deleted: true })
     })
 
-    it('既有 action 不受扩展校验影响：send 对扫描态目标仍按 isOwnedBy 拒绝（行为保持）', async () => {
+    it('send 对扫描态冷会话放行（存在性门磁盘回退腿；E1 冷会话 send 的单测形态）', async () => {
       const delivery = makeMockDelivery()
       const opts = makeMockOptions({
         delivery,
@@ -1466,8 +1799,8 @@ describe('SessionManagerHandler', () => {
 
       await handler.handle('req-send', 'sid-parent', 'send', { sessionId: 's1', prompt: 'x' })
 
-      expect(respondAt(opts).error).toBe('target session is not managed by this agent')
-      expect(delivery.getOrCreateDelivery).not.toHaveBeenCalled()
+      expect(delivery.getOrCreateDelivery).toHaveBeenCalledWith('s1')
+      expect(respondAt(opts)).toEqual({ queued: true, willNotify: false })
     })
   })
 

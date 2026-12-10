@@ -151,6 +151,35 @@ describe('SessionMessageHandler session.archive', () => {
     expect(ctx.sendError).not.toHaveBeenCalled()
   })
 
+  it('[v13.1 D1] registry 装配 → closeTarget 分流：pending 随 reply 携带；忙时拒绝映射 archive_generating', async () => {
+    const svc = fakeArchiveService()
+    const ctx = mockContext(fakeSessionService(), svc)
+    const ws = mockWs()
+    const closeCalls: Array<{ force?: boolean }> = []
+    let busy = false
+    ;(ctx as unknown as { deliveryRegistry: unknown }).deliveryRegistry = {
+      closeTarget: async (_sid: string, opts?: { force?: boolean }) => {
+        closeCalls.push(opts ?? {})
+        return busy
+          ? { closed: false, running: true, hint: 'wait for execution to settle, or force:true' }
+          : { closed: true, pending: 2 }
+      },
+    }
+    const handler = new SessionMessageHandler(ctx)
+
+    await handler.handleSessionMessage(msg('session.archive', { sessionId: SID }), ws)
+    // closeTarget 内部经组合根注入的 archiveTarget 归档——handler 不重复调 service
+    expect(svc.archive).not.toHaveBeenCalled()
+    expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.archive', { sessionId: SID, pending: 2 })
+
+    busy = true
+    await handler.handleSessionMessage(msg('session.archive', { sessionId: SID, force: true }, 'msg-2'), ws)
+    const errors = vi.mocked(ctx.sendError).mock.calls
+    expect(errors.map((c) => c[1])).toEqual(['archive_generating'])
+    expect(errors[0][2]).toContain('wait for execution to settle, or force:true')
+    expect(closeCalls).toEqual([{ force: false }, { force: true }])
+  })
+
   it('前置三门领域码（archive_generating / archive_already_archived）→ envelope code 透传 + sessionId 携带', async () => {
     const svc = fakeArchiveService()
     vi.mocked(svc.archive)

@@ -1,7 +1,7 @@
 /**
  * envelope additive meta 透传（notify-once 设计 D2：notifyId 穿 envelope）。
  *
- * 锁死契约（delivered 口径 = 送达回执驱动，D9⑤：受理只转 in-flight 不回调；本套件
+ * 锁死契约（delivered 口径 = 送达回执驱动，D9⑤：受理只转 delivering 不回调；本套件
  * 经 receiptAnchor 申报 / confirmDelivered 送达回执两形态驱动 delivered 终态）：
  * - sendChecked 申报 receiptAnchor:'acceptance'（agent 通路真实形态，见 runtime
  *   session-manager-handler notify send）→ 受理即 delivered，onSettled 收到**同一消息
@@ -70,7 +70,7 @@ describe('envelope additive meta（notifyId 穿 envelope）', () => {
 
     const lastCall = port.sendCalls[port.sendCalls.length - 1]!
     expect(lastCall.msg.payload.content).toBe('claim A\n\n---\n\nclaim B')
-    expect(onSettled).not.toHaveBeenCalled() // 受理只转 in-flight（D9⑤ 送达口径）
+    expect(onSettled).not.toHaveBeenCalled() // 受理只转 delivering（D9⑤ 送达口径）
     // 送达回执逐条驱动（marker 锚正规路径 = 外部 confirmDelivered）
     handle.confirmDelivered('a')
     handle.confirmDelivered('b')

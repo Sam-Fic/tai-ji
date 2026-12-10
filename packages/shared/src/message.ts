@@ -7,8 +7,8 @@ import type { WorkflowDoneReason } from './workflow'
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
 // CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
 // 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
-import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SESSION_MANAGER_CROSS_SEND_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
@@ -124,6 +124,9 @@ export function overrideSubagentDirectiveDisplay(message: Message): Message {
 // display:false（false 是 pi TUI 渲染语义；taiji 消费侧另行决定显隐，见
 // parseSubagentDirective 消费点）。留痕进主 agent 上下文但不 triggerTurn（留痕 ≠ 处理）。
 export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE }
+
+/** 跨会话 agent 文本 customType SSOT re-export（写侧 / UI / 测试共用同一身份）。 */
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE }
 
 /**
  * 定向消息数据——live 广播（subagent.directive payload 去掉 sessionId）与 reload 聊天流
@@ -958,6 +961,53 @@ export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinis
   return reason !== null
     ? { sessionId, providerId, outcome: QUOTA_WATCH_FINISH_REASON_OUTCOME[reason], reason }
     : { sessionId, providerId, outcome: 'neutral' }
+}
+
+// ── 跨会话 send_to_session details 解析（只进 UI 来源标注，不进 LLM）────────────
+
+/**
+ * 跨会话 agent 文本 details（extension-protocol §3.2 八字段）：
+ * 来源会话 id / label / agent 身份 / 目标会话 id / delivery 回执 id / 时间戳。
+ * 与 content 同源同 entry，但不拼进正文——目标 agent 的模型上下文仍只有原样文本。
+ */
+export interface CrossSessionSendDetails {
+  schemaVersion: 1
+  kind: 'agent-cross-session-send'
+  sourceSessionId: string
+  sourceLabel?: string
+  sourceKind: 'agent'
+  targetSessionId: string
+  deliveryId: string
+  sentAt: string
+}
+
+/**
+ * 防御性解析 customType:"session-manager:cross-session-send" 的 details。
+ *
+ * 消费方（UI SystemNotice 来源短语 / 测试）共用单点，避免各自读字段漂移；
+ * schema 违规交由契约 assertDetails 投影收口：必需字段异常 → null（降级兜底行，
+ * 不静默消失），可选 sourceLabel 非法 → 丢字段走短 id 回退。
+ */
+export function parseCrossSessionSendDetails(details: unknown): CrossSessionSendDetails | null {
+  const accepted = acceptContractRecord(SESSION_MANAGER_CROSS_SEND_CONTRACT.schema, details)
+  if (!accepted) return null
+  if (accepted.schemaVersion !== 1 || accepted.kind !== 'agent-cross-session-send' || accepted.sourceKind !== 'agent') return null
+  const sourceSessionId = asRecordString(accepted.sourceSessionId)
+  const targetSessionId = asRecordString(accepted.targetSessionId)
+  const deliveryId = asRecordString(accepted.deliveryId)
+  const sentAt = asRecordString(accepted.sentAt)
+  if (!sourceSessionId || !targetSessionId || !deliveryId || !sentAt) return null
+  const sourceLabel = asRecordString(accepted.sourceLabel)
+  return {
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId,
+    ...(sourceLabel !== null ? { sourceLabel } : {}),
+    sourceKind: 'agent',
+    targetSessionId,
+    deliveryId,
+    sentAt,
+  }
 }
 
 // ── Flow-2 代码变更审查数据契约（FileChanges 通道）──────────────────

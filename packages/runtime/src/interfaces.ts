@@ -150,8 +150,13 @@ export interface ISessionService {
   /** 手动归类（D14 语义修正 2026-08-04）：写 session 归属 project sidecar（空 = 归回默认项目）。 */
   setProject(sessionId: string, projectId: string): Promise<void>
   /**
-   * 发送用户消息（message.send / delivery.submit 两条 RPC 共用的受理组合点：
-   * 入口 touch + BeforeSend hook + 内核提交）。
+   * 发送 GUI / plugin 的 user message（message.send / delivery.submit 两条 RPC 共用的
+   * 受理组合点：入口 touch + BeforeSend hook + 内核提交）。
+   *
+   * 区分：agent 的 send_to_session 跨会话文本**不走本方法**——它由
+   * SessionManagerHandler.handleSend 直接提交 SessionDeliveryRegistry 的 custom payload
+   * （custom_message + details 来源标注），经 registry 的 port 出站；勿按「所有消息都走
+   * sessionService.sendMessage」的旧描述改造该通路（card-09-2 设计 V9）。
    *
    * images 透传给 pi prompt（message.send 的 images 字段，shared 形状 {data;base64;mimeType}）。
    * 类型组装（补 pi 私有 type:'image'）在 infra 层 RpcClient 内完成，本接口只暴露 shared 形状。

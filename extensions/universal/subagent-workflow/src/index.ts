@@ -2,9 +2,9 @@
  * subagent-workflow Extension — Factory（extension 装配点）
  *
  * 合并 @zhushanwen/pi-subagents + @zhushanwen/pi-workflow 为统一包。
- * 注册项：7 tool（subagent_start / subagent_manage / subagent_message + subagent_batch
- * + workflow_run / workflow_control + workflow-script）+ 3 command（subagents + workflows + subagent-model）
- * + messageRenderer（subagent-bg-notify）+ session 事件。
+ * 注册项：8 tool（subagent_start / subagent_manage / subagent_message + subagent_batch
+ * + workflow_run / workflow_control + workflow-script + message_manage）+ 3 command
+ * （subagents + workflows + subagent-model）+ messageRenderer（subagent-bg-notify）+ session 事件。
  *
  * 包内结构（执行运行时已迁 packages/subagent-core，本包只留注册点与宿主适配）：
  *   interface/           → 注册胶水（tools / commands / TUI 渲染 / GUI mappers）
@@ -49,6 +49,7 @@ import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
 import { registerWorkflowsCommand } from "./interface/command/commands.ts";
 import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
+import { registerMessageManageTool } from "./interface/tool/message-manage-tool.ts";
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // [subagent-model-switch U6] 模型切换 RPC 通道消费端（§7.1.1，runtime 出站点 prompt 触达）
@@ -115,6 +116,10 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   //  subagents 域：tool + command + messageRenderer
   // ════════════════════════════════════════════════════════════
   registerSubagentTool(pi);
+  // [v13.1 E 档] message_manage 工具面（design §6 唯一对外入口；落点 = subagent-workflow
+  // 因 session-manager 被孙进程剔除——d5 §2.1 波 6 终裁；marker 通道 manage action 转发
+  // runtime MessageManageService）。
+  registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
   registerSubagentModelCommand(pi);
   pi.registerMessageRenderer(SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, renderBgNotifyMessage);
@@ -160,11 +165,11 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // ════════════════════════════════════════════════════════════
   //  Tools（7 个）+ Commands（3 个）—— 注册点盘点
   //
-  //  全包 7 tool：本段注册 4（workflow_run + workflow_control 经 registerWorkflowTool、
+  //  全包 8 tool：本段注册 4（workflow_run + workflow_control 经 registerWorkflowTool、
   //  subagents 经 registerSubagentsTool、workflow-script 经 registerWorkflowScriptTool）；
-  //  其余 3（subagent_start / subagent_manage / subagent_message 经 registerSubagentTool）
-  //  在上方「subagents 域」段（factory 期）注册。3 command：subagents / subagent-model
-  //  同在 subagents 域段，workflows 在本段段尾。
+  //  其余 4（subagent_start / subagent_manage / subagent_message 经 registerSubagentTool、
+  //  message_manage 经 registerMessageManageTool）在上方「subagents 域」段（factory 期）
+  //  注册。3 command：subagents / subagent-model 同在 subagents 域段，workflows 在本段段尾。
   //
   //  lazyDeps / isScriptRunning / registry 由 workflow-events.ts 装配结果提供。
   //  guard：workflow tool 与 subagent_batch（批量派发入口）共用同一 guard——两者是同一条

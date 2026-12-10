@@ -37,7 +37,7 @@ import { getLogger } from "../../core/logger.ts";
 import { createRecord, trySettleLegacyClosed } from "../../execution/persistence/execution-record.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordEntryV2 } from "../../execution/persistence/record-entry.ts";
 import { RecordStore } from "../../execution/persistence/record-store.ts";
-import { type ExecutionRecord } from "../../execution/domain/record-model.ts";
+import { type RecordExecutionState } from "../../execution/domain/record-model.ts";
 import { createNotifyHost } from "../../execution/notify/notify-host.ts";
 import { SubagentService } from "../../execution/subagent-service.ts";
 import { clearMemberReusePool, foldMemberBindings, lookupMemberRecordId, peekMemberRecordId, registerMemberRecord, resetMemberReusePoolsForTest, type MemberReusePoolIo } from "../../execution/service/member-reuse-pool.ts";
@@ -342,7 +342,7 @@ describe("executeWorkflowAgent 成员复用分岔（决策 10：record 创建前
     return open;
   }
 
-  function runningRecord(store: RecordStore): ExecutionRecord {
+  function runningRecord(store: RecordStore): RecordExecutionState {
     const running = store.listRunning();
     expect(running).toHaveLength(1);
     return store.getMutable(running[0]!.id)!;
@@ -1247,7 +1247,7 @@ function soleRun(fake: FakePiEnginePort): FakeRun {
 }
 
 /** 从 store 取内存 running record（getMutable 公共部分）。 */
-function runningRecord(store: RecordStore): ExecutionRecord {
+function runningRecord(store: RecordStore): RecordExecutionState {
   const running = store.listRunning();
   expect(running).toHaveLength(1);
   return store.getMutable(running[0]!.id)!;

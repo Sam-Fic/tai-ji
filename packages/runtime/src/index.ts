@@ -32,16 +32,19 @@ import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.j
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
 // u4 追加项（A5/V5）：reattach restore 包装——先建投递运行时再触发对账（reconcile 无运行时即 no-op）。
 import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
-// D2 受理回执分派 = settleDeliveryReceipt（同模块导出的可测裁决体，组合根只透传）。
-import { createClaimLedger, settleDeliveryReceipt, type DeathCause } from './services/session/notify-claims.js'
+// 债权账本（v13.1 D3：markInjected 锚 = registry onDispatchAccepted 桥接，组合根只透传 meta；
+// 原 D2 受理回执裁决体 settleDeliveryReceipt 已随锚迁移退役）。
+import { createClaimLedger, type DeathCause } from './services/session/notify-claims.js'
 import {
   collectStderrTail,
   deliverRespondTargets,
+  extractSettleOutcomeFor,
   settleClaimsOnDeath,
   type WatchRespondExtra,
 } from './transport/session-manager-handler.js'
@@ -905,16 +908,18 @@ async function main(): Promise<void> {
   }
 
   // settle 兑现路径（D4 锚）：injected 的 kind=claim 兑现并 respond（armed/lifetime 不动）。
-  // 非 agent-managed session 无债权记录，短路文件 I/O；outcome = session_end 终态
-  //（无 entry/null → completed，与原回流口径一致）。
-  // managed 判定与 handler isOwnedBy 同源同判（SessionSummary 已映射 spawnSource/
-  // parentAgentSessionId）——session-internal 打标字段改名时此处随类型报错；原
-  // `view as {...}` 收窄读法在字段改名时静默全灭，已删。
-  const extractSettleOutcome = (summary: ReturnType<typeof sessionService.getSummary>) => {
-    const managed = summary?.spawnSource === 'agent' && summary?.parentAgentSessionId !== undefined
-    const outcomePath = managed ? summary?.sessionFile : undefined
-    return outcomePath ? sessionStore.extractSessionOutcome(outcomePath) : null
-  }
+  // outcome 提取 = handler 导出的 settle 提取裁决助手（extractSettleOutcomeFor，单点）：
+  // 有在册债权（hasClaimsOf）且 sessionFile 在位才读文件——判据从 spawnSource 改为在册
+  // 债权（session-free-interconnect G12：任意会话互操作后用户会话也是通知目标，其
+  // error/stopped 回合不得经「非 managed 一律不读」短路谎报 completed）；无债权短路
+  // 文件 I/O，outcome null → completed（与原回流口径一致）。
+  const extractSettleOutcome = (summary: ReturnType<typeof sessionService.getSummary>) =>
+    extractSettleOutcomeFor(
+      claimLedger,
+      summary?.id ?? '',
+      summary,
+      (sessionFile) => sessionStore.extractSessionOutcome(sessionFile),
+    )
   subscribeAgentSettledIn(agentSettledListeners)((sid) => {
     const summary = sessionService.getSummary(sid)
     const batch = claimLedger.settle(sid, extractSettleOutcome(summary))
@@ -1184,7 +1189,10 @@ async function main(): Promise<void> {
     } satisfies ITurnIndexScanner,
   )
 
-  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
+  // 归档服务晚绑定引用（delivery registry isSessionArchived 消费——构造序在 registry 之后）
+  const archiveServiceRef: { current?: ArchiveService } = { current: undefined }
+  // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。
+  // sessionId 单例注册表——session-manager 的 send 排队/create 直投与 landing 首发共用；
   // subscribeSettled 经上方 agentSettledListeners 多播（interpreter onAgentSettled 注入点的
   // 分发路径）；onSettledMessage = notify-once D2 受理回执锚（delivered → markInjected /
   // rejected → 投递失败路径 disarm，claimLedger 消费）；port.send 的 ensureActive →
@@ -1194,7 +1202,7 @@ async function main(): Promise<void> {
     ensureActive: (sid) => sessionService.ensureActive(sid),
     subscribeAgentSettled: subscribeAgentSettledIn(agentSettledListeners),
     recordWorkspace: (cwd) => workspaceService.record(cwd),
-    // 磁盘 outbox 装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
+    // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
     //（受理前 persist / 终局 ack / reattach 重放），路径经 getDataDir() 动态推导。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
@@ -1204,8 +1212,31 @@ async function main(): Promise<void> {
     // [remote-use-mobile-v2 §6.3 fallback] prompt 受理写点补发整表广播（未读「新投递」
     // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
     broadcastSessionList: () => server.broadcastSessionList(),
-    // notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
-    onSettledMessage: (_sid, msg, outcome) => settleDeliveryReceipt(claimLedger, msg, outcome),
+    // v13.1 D3 注入锚：执行派发事实（prompt / sendCustomMessage 被 pi 受理）→ 债权
+    // markInjected（meta.notifyId/parentSid 透传；受理不注入——受理与派发之间 settle
+    // 不兑现 armed，U5 误兑现根因消除）。create 路径经 sendDirect meta 同锚合一。
+    onDispatchAccepted: (_sid, msg) => {
+      const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
+      const parentSid = typeof msg.meta?.parentSid === 'string' ? msg.meta.parentSid : undefined
+      if (notifyId === undefined || parentSid === undefined) return
+      claimLedger.markInjected(parentSid, notifyId)
+    },
+    // v13.1 重放「目标已归档」跳过判定（开关表 D1a 行；晚绑定——archiveService 在下方
+    // 构造，经 ref 持有；缺席/查询失败 = 视为未归档）。
+    isSessionArchived: (sid) => {
+      try {
+        return archiveServiceRef.current?.listArchiveEntries().some((e) => e.sessionId === sid) ?? false
+      } catch {
+        return false
+      }
+    },
+    // [v13.1 D1a] close 的归档执行体（closeTarget → abort → 本闭包；与 GUI RPC /
+    // agent 工具两入口同链）。晚绑定同上：archiveService 构造在 registry 之后。
+    archiveTarget: async (sid) => {
+      const service = archiveServiceRef.current
+      if (!service) throw new Error('archive service is not available in this runtime (close archival wiring)')
+      await service.archive(sid)
+    },
   },
   // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource
   // 晚绑定占位——下方 SkillRegistry 构造后 bind，三个注入挂点一份映射源，D7 单权威）。
@@ -1222,6 +1253,19 @@ async function main(): Promise<void> {
     getPiEntries: (sessionId, since) => sessionService.getPiEntries(sessionId, since),
     publish: (sessionId, frame) => messageBus.publish(sessionId, frame),
     isActiveSession: (sessionId) => sessionService.hasActiveSession(sessionId),
+  })
+
+  // [v13.1 E 档接线] message_manage 能力层（design §6 / api §2；agent 工具面唯一对外
+  // 入口的 runtime 执行体）：组合根装配单点——registry getter 晚绑定（上方 sessionId
+  // 单例注册表）、既有撤回/编辑重发编排委托 sessionService 同名方法（V-12 单向：
+  // 编排不反向调用本服务）。消费链 = SessionManagerHandler manage action（marker 通道，
+  // subagent-workflow 扩展 message_manage 工具转发），装配经 server optional
+  // messageManage 注入（下方 new RuntimeServer opts）。
+  const messageManageService = createMessageManageService({
+    registry: () => sessionDelivery,
+    revokeMessage: (sessionId, targetId) => sessionService.revokeMessage(sessionId, targetId),
+    editAndResend: (sessionId, targetId, content, clientUuid) =>
+      sessionService.editAndResend(sessionId, targetId, content, clientUuid),
   })
 
   // [合并裁决] feature 线 u4（delivery-ownership-kernel D4②）的 resumeDecision 续跑判定装配
@@ -1647,6 +1691,7 @@ async function main(): Promise<void> {
   // 不影响后续同 session RPC 的正确性。staging 重压缩在大文件上可达秒级，仅崩溃残留场景
   // 出现，正常启动为纯归档根扫描。
   await archiveService.healOnStartup()
+  archiveServiceRef.current = archiveService // 晚绑定回填（delivery registry isSessionArchived 消费）
 
   /**
    * btw.create 主会话解析（handler ctx，BtwRoutingDeps.resolveMain）：活跃路径携带主 turn
@@ -1734,6 +1779,9 @@ async function main(): Promise<void> {
     // sd-u5：sessionId 单例注册表（上方 createSessionDeliveryRegistry 装配）。
     // 缺席时 server 构造退化实例并 warn（违反单例约束，仅测试装配遗漏场景）。
     delivery: sessionDelivery,
+    // v13.1 E 档：message_manage 能力层透传（上方 createMessageManageService 装配；
+    // SessionManagerHandler manage action 执行体）。
+    messageManage: messageManageService,
     // notify-once U3（偏差 D-1）：通知债权状态机透传 server → SessionManagerHandler
     //（settle/死亡路径在上方组合根直接消费同一实例）。
     claims: claimLedger,

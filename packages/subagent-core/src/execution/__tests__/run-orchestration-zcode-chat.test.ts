@@ -43,7 +43,7 @@ import type { ModelRegistryLike } from "../assembly/model-resolver.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 
 // ============================================================
 // zcode cold 引擎替身（conversation:'cold'——B-firstround 的 capability 判据；
@@ -216,7 +216,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     db.close();
   }
 
-  function recordOf(id: string): ExecutionRecord {
+  function recordOf(id: string): RecordExecutionState {
     const rec = store.getMutable(id);
     expect(rec).toBeDefined();
     return rec!;

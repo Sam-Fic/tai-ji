@@ -6,7 +6,7 @@
 // 「一条 entry 装下整个 record」的播种形态——主 session 条目的现行契约是
 // 「注册 + 终态两条小条目」（record-entry.ts v2 契约）。本文件把 SubagentRecord
 // 映射成该形态供测试播种，行为等价于生产写侧的 toRegisteredEntryData /
-// toSettledEntryData 组合，但只依赖 record 值本身（不需要 ExecutionRecord）。
+// toSettledEntryData 组合，但只依赖 record 值本身（不需要 RecordExecutionState）。
 
 import type { SubagentRecord } from "../../assembly/types.ts";
 import {

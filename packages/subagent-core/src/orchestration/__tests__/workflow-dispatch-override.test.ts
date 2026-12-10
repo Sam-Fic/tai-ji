@@ -49,7 +49,7 @@ import { ModelConfigService } from "../../execution/assembly/model-config-servic
 import type { ModelInfo, ModelRegistryLike } from "../../execution/assembly/model-resolver.ts";
 import { createRecord, trySettleLegacyClosed } from "../../execution/persistence/execution-record.ts";
 import type { RecordStore } from "../../execution/persistence/record-store.ts";
-import type { ExecutionRecord, ModelOverride } from "../../execution/domain/record-model.ts";
+import type { RecordExecutionState, ModelOverride } from "../../execution/domain/record-model.ts";
 import { SubagentService } from "../../execution/subagent-service.ts";
 import { clearEngines } from "../../execution/engine/registry.ts";
 import { registerFakePiEngine, type FakePiEnginePort, type FakeRun } from "../../execution/__tests__/helpers/fake-engine-port.ts";
@@ -150,7 +150,7 @@ function soleRun(fake: FakePiEnginePort): FakeRun {
   return fake.runs[0]!;
 }
 
-function runningRecord(store: RecordStore): ExecutionRecord {
+function runningRecord(store: RecordStore): RecordExecutionState {
   const running = store.listRunning();
   expect(running.length).toBeGreaterThanOrEqual(1);
   return store.getMutable(running[0]!.id)!;
@@ -178,7 +178,7 @@ async function seedMemberBinding(runId: string, agentName: string, memberRecordI
 
 /** 预置已结束（idle）的 workflow 成员 record 并注册进内存表（revive 通道的命中
  *  前提：内存 getMutable 命中 + resurrectClosed 可翻边）。 */
-function seedIdleMemberRecord(store: RecordStore, runId: string, id: string): ExecutionRecord {
+function seedIdleMemberRecord(store: RecordStore, runId: string, id: string): RecordExecutionState {
   const base = createRecord(id, {
     agent: "research-a",
     model: "p/m",
@@ -188,7 +188,7 @@ function seedIdleMemberRecord(store: RecordStore, runId: string, id: string): Ex
     startedAt: Date.now(),
   });
   expect(trySettleLegacyClosed(base, "gc")).toBe(true);
-  const record: ExecutionRecord = {
+  const record: RecordExecutionState = {
     ...base,
     origin: "workflow",
     parentRunId: runId,

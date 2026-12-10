@@ -447,7 +447,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
 
     await h.flush() // 内核 port.send 受理完成 → in-flight
     expect(h.promptFn).toHaveBeenCalledTimes(1)
-    expect(frameEntries(h)[0]?.state).toBe('in-flight')
+    expect(frameEntries(h)[0]?.state).toBe('delivering')
   })
 
   it('持有态（compacting 中）：lane=queued + state=queued（V9 队列态可撤的帧形态）', async () => {
@@ -846,6 +846,10 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
     // idle 受理即出站（条目 in-flight）；edit 命中收回路径的收回命中分支：
     // clear_queue 返回含目标槽位文本（mock pi client 可控注入）
     await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
+    // [C04-2] 排空出站微任务链后再 edit：标记内嵌正文与普通正文同走 id 携带段（不再经
+    // 双标记降级偶落交接前），先锚定「受理后（confirmAccepted → delivering）」窗口——
+    // prompt 往返窗（queued + handoffStarted）按 C07-6 契约忙拒，非本用例被测主体。
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
     h.piClient.clearQueue.mockImplementation(async () => ({ steering: [MARKED_CONTENT], followUp: [] }) as never)
     await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: UUID_A, content: 'after' }), WS)
 
@@ -1162,12 +1166,12 @@ describe('成功臂映射', () => {
   })
 
   it('isCommand 回执透传；segments 缺省零登记', async () => {
-    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true } })
+    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true } })
     await runEdit(h)
     expect(h.replies[0]?.payload).toEqual({
       sessionId: SID,
       edited: true,
-      submit: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true },
+      submit: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true },
     })
     expect(h.attachSegments).not.toHaveBeenCalled()
   })

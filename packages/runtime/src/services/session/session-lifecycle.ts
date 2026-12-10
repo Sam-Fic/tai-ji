@@ -47,6 +47,8 @@ import type { IConfigStore } from '../ports/config.js'
 import type { ISessionStore } from '../ports/session.js'
 import type { WorkspaceService } from '../workspace/workspace-service.js'
 import { toErrorMessage, errorCodeOf, errorWithCode, MODEL_NOT_CONFIGURED, SESSION_NOT_FOUND } from '../../utils/errors.js'
+// DR-1（card-03-2 收口）：deleteByCwd 聚合删除的逐项窗口守卫（同一单例事实源，见守卫模块文件头）。
+import { sessionMutationGuard } from './session-mutation-guard.js'
 import { createForkedSessionFile, resolveEntryIdByTimestamp } from './session-fork.js'
 // session-dead-structural-fixes D2/D4：occupancy 宣告原语 + userStopped 门面
 //（restore 标记检测 / delete 清理 / 收敛环）。event-interpreter 是唯一无环的兄弟依赖方向
@@ -1287,6 +1289,10 @@ export class SessionLifecycle implements ISessionRegistry {
     const deleted: string[] = []
     const failed: Array<{ sessionId: string; error: string; code?: string }> = []
     for (const id of cwdSessions) {
+      // DR-1：聚合删除的逐项窗口守卫——批内 this.delete(id) 在 lifecycle 内部、不经门面
+      // delete（门面守卫不触发），在循环内直接登记；同 id 与并发单删二次 acquire 由守卫
+      // 引用计数对称释放（SessionMutationGuard 文件头）。
+      sessionMutationGuard.acquire(id)
       try {
         await this.delete(id)
         deleted.push(id)
@@ -1310,6 +1316,8 @@ export class SessionLifecycle implements ISessionRegistry {
         // 拒绝（如 delete_generating）带码给 renderer 查本地化词条；意外错误无码，字段
         // undefined 经 JSON 序列化自然省略，wire 形态对存量消费方零变化。
         failed.push({ sessionId: id, error: toErrorMessage(e), code: errorCodeOf(e) })
+      } finally {
+        sessionMutationGuard.release(id)
       }
     }
     return { cwd, deleted, failed }

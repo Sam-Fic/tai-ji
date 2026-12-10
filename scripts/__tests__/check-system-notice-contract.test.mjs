@@ -60,6 +60,31 @@ const CONTRACTS_TREE = [
   ],
 ]
 
+/** user+payload+steer（跨会话 agent 文本）夹具：与 pi-scheduler 到期派发行共用合法形。 */
+const CROSS_SEND_REGISTRY = REGISTRY_SOURCE.replace(
+  '] as const',
+  `  {
+    customType: 'demo-user-payload',
+    audience: 'user',
+    channel: 'steer',
+    display: true,
+    body: 'payload',
+    dedupe: 'none',
+    owner: '@demo/pkg',
+    trigger: 'rpc-command:__demo_cross_session_send__',
+  },
+] as const`,
+)
+
+/** 同夹具的契约面：跨会话文本 isCompleteNotify:false，不是 result 折叠通知。 */
+const CROSS_SEND_CONTRACTS_TREE = [
+  ...CONTRACTS_TREE,
+  [
+    'demo-user-payload.ts',
+    "export const DemoUserPayloadContract = { customType: 'demo-user-payload', payload: 'details', isCompleteNotify: false } as const\n",
+  ],
+]
+
 /**
  * 在临时目录里铺一个最小「仓库」：registry + 一个源文件，然后跑检查。
  *
@@ -356,6 +381,15 @@ describe('R3 登记表自身完整性', () => {
     const { violations } = await runCheck({ registry: bad, sourceFile: `const x = { customType: 'demo-result' }` })
     expect(violations.some((v) => v.includes("audience='result'"))).toBe(true)
   })
+
+  it('user+payload+steer+display:true（跨会话 agent 文本）合法，不误红', async () => {
+    const { violations } = await runCheck({
+      registry: CROSS_SEND_REGISTRY,
+      contracts: CROSS_SEND_CONTRACTS_TREE,
+      sourceFile: `pi.sendMessage({ customType: 'demo-user-payload', content: 'x', display: true }, { triggerTurn: true, deliverAs: 'steer' })`,
+    })
+    expect(violations).toEqual([])
+  })
 })
 
 describe('R4 完成通知跨表对拍（登记表 result∧display:true ⟺ 契约面 isCompleteNotify:true）', () => {
@@ -393,6 +427,27 @@ describe('R4 完成通知跨表对拍（登记表 result∧display:true ⟺ 契�
     )
     const { violations } = await runCheck({ registry: reg, contracts, sourceFile: `const x = { customType: 'demo-result' }` })
     expect(violations.every((v) => !v.includes('完成通知劈叉'))).toBe(true)
+  })
+
+  it('user 行 isCompleteNotify:false 不进对拍（跨会话文本 display:true 也不是 result）', async () => {
+    const { violations } = await runCheck({
+      registry: CROSS_SEND_REGISTRY,
+      contracts: CROSS_SEND_CONTRACTS_TREE,
+      sourceFile: `const x = { customType: 'demo-user-payload' }`,
+    })
+    expect(violations).toEqual([])
+  })
+
+  it('user 行误标 isCompleteNotify:true → 红并点明不是 result', async () => {
+    const contracts = CROSS_SEND_CONTRACTS_TREE.map(([name, content]) =>
+      name === 'demo-user-payload.ts' ? [name, content.replace(', isCompleteNotify: false', ', isCompleteNotify: true')] : [name, content],
+    )
+    const { violations } = await runCheck({
+      registry: CROSS_SEND_REGISTRY,
+      contracts,
+      sourceFile: `const x = { customType: 'demo-user-payload' }`,
+    })
+    expect(violations.some((v) => v.includes('完成通知劈叉') && v.includes('user+payload+steer'))).toBe(true)
   })
 })
 

@@ -42,7 +42,7 @@ const rows = computed<DeliveryFrameEntry[]>(() =>
 
 const STATE_TEXT_KEY: Record<DeliveryFrameEntry['state'], string> = {
   queued: 'mobile.queueStrip.stateQueued',
-  'in-flight': 'mobile.queueStrip.stateInFlight',
+  delivering: 'mobile.queueStrip.stateDelivering',
   failed: 'mobile.queueStrip.stateFailed',
   delivered: '',
 }
@@ -303,7 +303,7 @@ function onAbandonEdit(): void {
           </div>
           <!-- 编辑（仅 queued 可入 §11.4：in-flight 不渲染；failed 禁用态在场不可入；与生产分支同形） -->
           <div
-            v-if="row.state !== 'in-flight'"
+            v-if="row.state !== 'delivering'"
             role="button"
             :tabindex="isEditableRow(row) ? 0 : -1"
             :class="isEditableRow(row) ? 'cursor-pointer text-neutral-mid active:text-neutral-fg' : 'cursor-not-allowed text-neutral-fg-3'"
@@ -413,7 +413,7 @@ function onAbandonEdit(): void {
           </div>
           <!-- 编辑（仅 queued 可入 §11.4：in-flight 不渲染 P2-3 生产分支 v-if；failed 禁用态在场不可入） -->
           <div
-            v-if="row.state !== 'in-flight'"
+            v-if="row.state !== 'delivering'"
             role="button"
             :tabindex="isEditableRow(row) ? 0 : -1"
             :class="isEditableRow(row) ? 'cursor-pointer text-neutral-mid active:text-neutral-fg' : 'cursor-not-allowed text-neutral-fg-3'"

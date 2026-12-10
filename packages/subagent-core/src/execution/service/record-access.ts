@@ -52,7 +52,7 @@ import type { RecordStore, StatusFilter } from "../persistence/record-store.ts";
 import { ENV_SELF_RECORD_ID } from "./service-constants.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 import type { ExecutionMode } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentRecord } from "../assembly/types.ts";
 
 const logger = getLogger("subagents");
@@ -284,7 +284,7 @@ export class RecordAccess {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ): ExecutionRecord {
+  ): RecordExecutionState {
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
@@ -332,7 +332,7 @@ export class RecordAccess {
     // [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性
     // 写入——与 createRecord 的 identity 语义同款「创建时确定，不可变」）。
     // [W0 / D1] stepIndex 同族落位（readonly 身份域；undefined 自然缺省）。
-    const record: ExecutionRecord =
+    const record: RecordExecutionState =
       originFields !== undefined
         ? {
           ...base,
@@ -348,7 +348,7 @@ export class RecordAccess {
 
   /** [MF#R4] worktree 前置失败的 early-return handle。
    *  record 已被 finalizeFailed 收尾为 failed、detached promise 从未启动。 */
-  buildEarlyFailedHandle(record: ExecutionRecord): ExecutionHandle {
+  buildEarlyFailedHandle(record: RecordExecutionState): ExecutionHandle {
     const details = project(record);
     return { mode: "background", subagentId: record.id, sessionFile: record.sessionFile, details };
   }
@@ -454,22 +454,22 @@ export class RecordAccess {
    * 同进程内 running + idle record 都在内存（getMutable）；终态 record 已 archive。
    * 跨重启（SP-2）内存空时，从磁盘 collectRecords 重建 idle record 并 register 进内存。
    * reconstructAll 已将跨重启 record（无 sidecar marker + pid 死）标记为 running（v4 B-1 跨重启可续聊语义，record-store buildRecord 分支 4），
-   * collectRecords 返回的 SubagentRecord 可直接转为可变 ExecutionRecord 供续操作。
+   * collectRecords 返回的 SubagentRecord 可直接转为可变 RecordExecutionState 供续操作。
    *
    * @param id subagent record id
    * @param opts.allowReconnect [U4 退役保留] 两态万物可续下 idle 全候选（冷查无把门
    *   语义，见 cold-lookup.coldLookupForAction 注）——参数只为调用方签名兼容保留，值
    *   不参与判定。
-   * @returns 可变 ExecutionRecord（message/close handler 直接操作）
+   * @returns 可变 RecordExecutionState（message/close handler 直接操作）
    * @throws Error record 不存在 / 非本 session 所有（含恢复指引）
    * @throws ResurrectDeniedError 命中可重连集但被 worktree/异进程活实例检查拦截（自带完整行动语言）
    */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): ExecutionRecord {
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState {
     this.deps.assertReady();
     let record = this.deps.getStore().getMutable(id);
     // SP-2 跨重启恢复：内存未命中时，从磁盘 collectRecords 重建 idle record。
     // reconstructAll 已将跨重启 record（无 sidecar + pid 死）标记为 running（v4 B-1 可续聊语义，非 crashed），
-    // 直接转为可变 ExecutionRecord register 进内存，供 message/close action 续操作。
+    // 直接转为可变 RecordExecutionState register 进内存，供 message/close action 续操作。
     if (!record) {
       // [D4-③] 冷查/复活链在 cold-lookup.ts（[H1 U6] 原 cold-resurrect.ts 改名落位）。
       record = coldLookupForAction(this.coldLookupDeps, id, opts?.allowReconnect === true);

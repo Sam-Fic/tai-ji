@@ -858,7 +858,7 @@ describe("apply-entry-equivalence", () => {
       clientUuid: string,
       lane: 'direct' | 'steer' | 'queued',
     ): void {
-      replaceDeliveryProjection(sid, [{ clientUuid, preview: 'p', state: 'in-flight', lane }])
+      replaceDeliveryProjection(sid, [{ clientUuid, preview: 'p', state: 'delivering', lane }])
     }
 
     /** 非 direct 投递路径 morph（handleSessionDelivery 第二步：气泡移出对话流 + 原 segments 捕获；

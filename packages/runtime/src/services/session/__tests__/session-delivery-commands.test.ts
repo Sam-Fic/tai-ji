@@ -37,6 +37,10 @@ interface HarnessOptions { // oe-exempt:20261004:test:测试 harness 参数包�
   entries?: unknown[]
   /** getCommands 拒绝（清单失败降级用例）。 */
   commandsError?: Error
+  /** [v13.1 D1] 持久投递记录替身（closeTarget 的 pending 计数源；缺省 = 无 store）。 */
+  store?: { loadAll(): { records: Array<{ id: string }>; okIds: string[]; corruptLines: number } }
+  /** [v13.1 D1] 归档执行体替身（生产 = ArchiveService.archive）。 */
+  archiveTarget?: (sessionId: string) => Promise<void>
 }
 
 function makeHarness(opts: HarnessOptions = {}) {
@@ -58,6 +62,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     getEntries: vi.fn(async () => ({ data: { entries: opts.entries ?? [] } }) as never),
     clearQueue: vi.fn(async () => ({ steering: [], followUp: [] }) as never),
     onEvent: vi.fn(() => () => {}),
+    abort: vi.fn(async () => ({}) as never),
   }
   const published: Array<{ type: string; payload: unknown }> = []
   const inject = vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] }))
@@ -73,6 +78,8 @@ function makeHarness(opts: HarnessOptions = {}) {
       },
       recordWorkspace: () => {},
       getMessageBus: () => ({ publish: vi.fn((_sid: string, msg: { type: string; payload: unknown }) => published.push(msg)) } as unknown as IMessageBus),
+      ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store as never } : {}),
+      ...(opts.archiveTarget !== undefined ? { archiveTarget: opts.archiveTarget } : {}),
     },
     injector,
   )
@@ -92,6 +99,50 @@ async function attachWithCommandList(h: ReturnType<typeof makeHarness>): Promise
   await h.registry.reconcile('s1', 'agent-settled')
   await h.flush()
 }
+
+describe('v13.1 D1 closeTarget：忙时拒绝 / force abort+归档 / 未结清计数', () => {
+  it('忙时拒绝（occupancy=generating）：{closed:false,running:true,hint}，零副作用', async () => {
+    const archived: string[] = []
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) } })
+    applySessionOccupancyTransition(h.view, null, 'dispatching')
+    const outcome = await h.registry.closeTarget('s1', { force: false })
+    expect(outcome).toEqual({ closed: false, running: true, hint: 'wait for execution to settle, or force:true' })
+    expect(archived).toEqual([])
+    expect(h.client.abort).not.toHaveBeenCalled()
+  })
+
+  it('force：abort → settled 边沿 → 归档 → {closed:true,pending:N}', async () => {
+    const archived: string[] = []
+    const store = {
+      loadAll: () => ({
+        records: [{ id: 'a' }, { id: 'b' }],
+        okIds: ['b'],
+        corruptLines: 0,
+      }),
+      loadTerminalIds: () => [] as readonly string[], // [C07-4] 口径消费点：耐久终局集（此替身无终局行）
+    }
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) }, store })
+    // 不建投递运行时（store 替身只承载 closeTarget 的只读计数；内核端口由既有用例覆盖）
+    applySessionOccupancyTransition(h.view, null, 'dispatching')
+    const pending = h.registry.closeTarget('s1', { force: true })
+    await h.flush()
+    // abort 已发；settled 边沿到达前不归档
+    expect(h.client.abort).toHaveBeenCalledTimes(1)
+    expect(archived).toEqual([])
+    h.emitSettled()
+    await expect(pending).resolves.toEqual({ closed: true, pending: 1 })
+    expect(archived).toEqual(['s1'])
+  })
+
+  it('idle：立即归档（不 abort）；无持久 store 时省略 pending（未知不虚构 0）', async () => {
+    const archived: string[] = []
+    const h = makeHarness({ archiveTarget: async (sid) => { archived.push(sid) } })
+    const outcome = await h.registry.closeTarget('s1', { force: false })
+    expect(outcome).toEqual({ closed: true })
+    expect(archived).toEqual(['s1'])
+    expect(h.client.abort).not.toHaveBeenCalled()
+  })
+})
 
 describe('D2①：命令识别与不注标出站', () => {
   beforeEach(() => {
@@ -210,7 +261,7 @@ describe('D1①②③：handled 终局 + 通知 + 判重防线继承', () => {
     await attachWithCommandList(h)
     h.registry.submit('s1', { content: '普通消息', clientUuid: CLIENT_UUID })
     await h.flush()
-    expect(h.registry.entries('s1')?.active.some((e) => e.id === CLIENT_UUID && e.state === 'in-flight')).toBe(true)
+    expect(h.registry.entries('s1')?.active.some((e) => e.id === CLIENT_UUID && e.state === 'delivering')).toBe(true)
     expect(h.published.filter((m) => m.type === 'session.deliveryHandled').length).toBe(0)
   })
 })
@@ -236,7 +287,7 @@ describe('芯片通路识别（skill-input-marker-pollution：统一切 started 
   })
 })
 
-describe('断连终局事件（ADR-0122：pi 进程死亡 → 挂起投递批量显式失败）', () => {
+describe('断连未确认（ADR-0122 事实驱动⑨ / v13.1 D10：未知显式标注 → 回排队等裁决）', () => {
   beforeEach(() => {
     vi.useFakeTimers()
   })
@@ -244,28 +295,30 @@ describe('断连终局事件（ADR-0122：pi 进程死亡 → 挂起投递批量
     vi.useRealTimers()
   })
 
-  it('断连 → in-flight 条目批量 failed + message.error 逐条上报（用户可见「执行结果未确认」）', async () => {
-    const h = makeHarness({ promptResult: {} }) // 无 disposition：条目受理后留守 in-flight
+  it('断连 → delivering 条目回排队（queued + 抑制直投）+ message.error 逐条上报「未知」', async () => {
+    const h = makeHarness({ promptResult: {} }) // 无 disposition：条目受理后留守 delivering
     await attachWithCommandList(h)
     h.registry.submit('s1', { content: '消息一', clientUuid: CLIENT_UUID })
     const SECOND = 'u-9c1e2b3a-1111-4222-8333-444455556667'
     h.registry.submit('s1', { content: '消息二', clientUuid: SECOND })
     await h.flush()
-    expect(h.registry.entries('s1')?.active.every((e) => e.state === 'in-flight')).toBe(true)
+    expect(h.registry.entries('s1')?.active.every((e) => e.state === 'delivering')).toBe(true)
 
     h.registry.onPiDisconnected('s1')
-    // 显式失败终局：条目转 failed（留守活跃集等用户处置），逐条用户可见上报
+    // D10：结果未知 → 回排队（不标失败——未知≠失败），逐条用户可见上报
     const errors = h.published.filter((m) => m.type === 'message.error')
     expect(errors.length).toBe(2)
     for (const e of errors) {
       const payload = e.payload as { sessionId: string; message: string }
       expect(payload.sessionId).toBe('s1')
-      expect(payload.message).toContain('执行结果未确认')
-      expect(payload.message).toContain('重发前请核对')
+      expect(payload.message).toContain('投递结果未知')
+      expect(payload.message).toContain('已回排队等待对账补投')
     }
     const states = h.registry.entries('s1')?.active.map((e) => e.state)
-    expect(states).toEqual(['failed', 'failed'])
-    // 失败条目经 resync 用户重试通路复活（failed → queued → 重投）
+    expect(states).toEqual(['queued', 'queued'])
+    // 抑制直投：回排队条目不会自行重发（重投裁决 = 会话记录）
+    expect(h.client.prompt.mock.calls.length).toBe(2)
+    // 用户显式重试（resync）：transcript miss → 解除抑制放行出站
     applySessionOccupancyTransition(h.view, null, 'idle')
     const retried = await h.registry.resync('s1', [CLIENT_UUID, SECOND])
     expect(retried).toEqual([])
@@ -278,11 +331,11 @@ describe('断连终局事件（ADR-0122：pi 进程死亡 → 挂起投递批量
     await attachWithCommandList(h)
     h.registry.submit('s1', { content: '要撤的消息', clientUuid: CLIENT_UUID })
     await h.flush()
-    expect(h.registry.entries('s1')?.active[0]!.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]!.state).toBe('delivering')
     // 用户撤销：in-flight → 待收回（意图登记，收回失败留守）
     const cancelOutcome = await h.registry.cancel('s1', CLIENT_UUID)
     expect(cancelOutcome.cancelled).toBe(false) // 收回未兑现（clearQueue mock 返回空集）
-    expect(h.registry.entries('s1')?.active[0]!.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]!.state).toBe('delivering')
 
     h.registry.onPiDisconnected('s1')
     // 进程死亡 = 文本已离场：撤销意图就地兑现，不报失败

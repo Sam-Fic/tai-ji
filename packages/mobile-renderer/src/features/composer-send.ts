@@ -192,8 +192,10 @@ export function useComposerSend(
     return true
   }
 
-  /** edit 回执 reason → 错误条文案 key（四值分型，Q3；undefined = 契约违规按 unconfirmed 口径兜底）。 */
-  function editReplyNoticeKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | undefined): string {
+  /** edit 回执 reason → 错误条文案 key（四值分型，Q3；undefined = 契约违规按 unconfirmed 口径兜底）。
+   *  v13.1 扩档：'busy'（C01-2 出站交接窗忙拒）/ 'persist-failed'（C05-4 写盘失败显式失败）——
+   *  persist-failed 与契约违规同落 unconfirmed 口径（与 feat 侧原实现一致）。 */
+  function editReplyNoticeKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' | undefined): string {
     switch (reason) {
       case 'delivered':
         return 'mobile.queueStrip.editDelivered'
@@ -201,6 +203,8 @@ export function useComposerSend(
         return 'mobile.queueStrip.editCancelled'
       case 'not-found':
         return 'mobile.queueStrip.editNotFound'
+      case 'busy':
+        return 'mobile.queueStrip.editBusy'
       default:
         return 'mobile.queueStrip.editUnconfirmed'
     }

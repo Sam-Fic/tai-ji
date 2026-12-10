@@ -56,14 +56,14 @@ import {
 } from "../persistence/record-store-rebuild.ts";
 import type { V2EntryPair } from "../persistence/record-store-rebuild.ts";
 import { foldRecordEvents } from "../persistence/record-events.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { SubagentRecord } from "../assembly/types.ts";
 import { writeLegacyCancelledSidecar, writeLegacyFinalizedSidecar } from "./helpers/legacy-sidecar.ts";
 // [登记 §3.3] v2 两条款条目播种辅助（v1 全量快照写点已随兼容层删除）。
 import { v2RegisteredEntry, v2SettledEntry } from "./helpers/v2-record-entry.ts";
 
-/** 构造 ExecutionRecord（base 默认 running，over 覆盖任意字段）。 */
-function makeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造 RecordExecutionState（base 默认 running，over 覆盖任意字段）。 */
+function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord("r1", {
     agent: "worker",
     model: "m",
@@ -652,9 +652,9 @@ describe("RecordStore", () => {
       const id = "bg-1";
       const frames = [
         JSON.stringify({ type: "record-created", seq: 1, ts: 5000, id, agent: "w", task: "t", slug: "s", origin: "tool", rootSessionId: "sess-A", depth: 0, mode: "background", startedAt: 5000 }),
-        JSON.stringify({ type: "record-round-started", seq: 2, ts: 5100, round: 1, epoch: 0 }),
-        JSON.stringify({ type: "record-round-idle", seq: 3, ts: 5200, round: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
-        JSON.stringify({ type: "record-round-started", seq: 4, ts: 5300, round: 2, epoch: 0 }),
+        JSON.stringify({ type: "record-execution-started", seq: 2, ts: 5100, round: 1, epoch: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 3, ts: 5200, round: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
+        JSON.stringify({ type: "record-execution-started", seq: 4, ts: 5300, round: 2, epoch: 0 }),
       ];
       fs.mkdirSync(path.join(tmpDir, "records"), { recursive: true });
       fs.writeFileSync(
@@ -1316,7 +1316,7 @@ describe("model 水合往返（record-store-rebuild 读侧归一）", () => {
 
 // ── [W1 / U2a] v2 写点断言段专属 helper（v2* 前缀防与上文重名）──────
 
-function v2MakeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function v2MakeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord("bg-v2", {
     agent: "worker",
     model: "m",
@@ -1433,7 +1433,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   });
 
   it("[复活登记] markRoundStarted → pending:register 补发（rounds ctx 注入位被调用；与轮终注销成对）", () => {
-    const revived: ExecutionRecord[] = [];
+    const revived: RecordExecutionState[] = [];
     const store = makeStore();
     store.setPendingReviveRegister((record) => revived.push(record));
     const rec = v2MakeRecord({ id: "sa-revive-round" });
@@ -1505,7 +1505,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(eventsAfter).toHaveLength(2);
   });
 
-  it("markRoundStarted → record-round-started 帧；markRoundIdle → record-round-idle 帧（轮统计快照）", async () => {
+  it("markRoundStarted → record-execution-started 帧；markRoundIdle → record-execution-idle 帧（轮统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
     store.register(rec);
@@ -1524,19 +1524,19 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-round-started",
-      "record-round-idle",
+      "record-execution-started",
+      "record-execution-idle",
     ]);
-    expect(events[2]).toMatchObject({ type: "record-round-started", round: 0, epoch: 0 });
+    expect(events[2]).toMatchObject({ type: "record-execution-started", round: 0, epoch: 0 });
     expect(events[3]).toMatchObject({
-      type: "record-round-idle",
+      type: "record-execution-idle",
       stopReason: "completed",
       turns: 3,
       totalTokens: 4200,
     });
 
-    // 轮终收条 = record-round-idle 帧（③：`.state` 已退场，收条不再落 sidecar）。
-    expect(events[3]).toMatchObject({ type: "record-round-idle", stopReason: "completed" });
+    // 轮终收条 = record-execution-idle 帧（③：`.state` 已退场，收条不再落 sidecar）。
+    expect(events[3]).toMatchObject({ type: "record-execution-idle", stopReason: "completed" });
   });
 
   it("markSettled → record-settled 帧 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
@@ -1652,7 +1652,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     // 重开后的新轮：round-started 帧（fold 侧清除 settled——可续实体回边）。
     store.markRoundStarted("sa-v2-reopen");
     events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
-    expect(events.at(-1)).toMatchObject({ type: "record-round-started", round: 0, epoch: 1 });
+    expect(events.at(-1)).toMatchObject({ type: "record-execution-started", round: 0, epoch: 1 });
   });
 
   it("seq 单调递增（record 侧对称断言）：全部事件行 seq 严格递增且自 1 起", async () => {
@@ -1677,9 +1677,9 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-round-started",
-      "record-round-idle",
-      "record-round-started",
+      "record-execution-started",
+      "record-execution-idle",
+      "record-execution-started",
       "record-settled",
     ]);
   });
@@ -1771,7 +1771,7 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
 
 describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
   const idleEvent = {
-    type: "record-round-idle" as const,
+    type: "record-execution-idle" as const,
     seq: 2,
     ts: 2000,
     round: 1,
@@ -1810,7 +1810,7 @@ describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
   it("轮终收条之后又有轮开始 → undefined（续轮记录不继承上一轮停因）", () => {
     const fold = foldRecordEvents([
       idleEvent,
-      { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
     ]);
     expect(stateMarkerFromFold(fold)).toBeUndefined();
   });
@@ -1837,7 +1837,7 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     startedAt: 1000,
   };
   const roundIdle = {
-    type: "record-round-idle" as const,
+    type: "record-execution-idle" as const,
     seq: 2,
     ts: 2000,
     round: 1,
@@ -1868,7 +1868,7 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
 
   it("收条形：轮终收条之后又有轮开始（在途续轮）→ 统计不投影、round 仍携带", () => {
     const stats = receiptStatisticsFromFold(
-      foldRecordEvents([created, roundIdle, { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 }]),
+      foldRecordEvents([created, roundIdle, { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 }]),
     );
     expect(stats).toEqual({ round: 2, turns: undefined, totalTokens: undefined, endedAt: undefined });
   });
@@ -1893,7 +1893,7 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     const inFlightCrash = foldRecordEvents([
       created,
       roundIdle,
-      { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
     ]);
     expect(baselineStatisticsFromFold(inFlightCrash)).toEqual({
       round: 2,
@@ -2024,7 +2024,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
 // （probeAndCache 两级判据），fold（record-created 帧，宿主 register 恒写 origin）
 // 不参与——workflow 成员收尾出内存后冷查重建 origin=undefined，D7 域边界检查
 // （messageHandler record.origin === "workflow"）不命中，成员被误续聊
-//（S3b 真机实证：subagent_message 返回 delivered:true 并成功 round 2）。
+//（S3b 真机实证：subagent_message 返回受理成功回执并成功 round 2）。
 // ============================================================
 describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () => {
   let rootDir: string;

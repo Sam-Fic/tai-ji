@@ -224,7 +224,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // 在途登记表（A8 功能等价·受理登记）：提交后条目在册，port 链 prompt 受理后转
       // in-flight（confirmAccepted，dmg-r1-4）——受理登记状态源断言
       await waitUntil(
-        () => handle.entriesFull().active.some((e) => e.id === PROBE_UUID && e.state === 'in-flight'),
+        () => handle.entriesFull().active.some((e) => e.id === PROBE_UUID && e.state === 'delivering'),
         STEP_TIMEOUT_MS,
         () => `内核 active = ${JSON.stringify(handle.entriesFull().active)}`,
       )

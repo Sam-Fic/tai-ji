@@ -11,7 +11,7 @@
 //   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
 //                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（ExecutionRecord ⊇ ReplayRecordView 可互换）；
+// ①② 逐字段等价锁「容器形状无关」（RecordExecutionState ⊇ ReplayRecordView 可互换）；
 // ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
@@ -29,9 +29,10 @@ import {
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
 
-import type { ExecutionRecord } from "../domain/record-model.ts";
-import type { AgentEvent, AgentUsage } from "../assembly/types.ts";
-import { createRecord, updateFromEvent } from "../persistence/execution-record.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { AgentEvent, AgentUsage, Turn } from "../assembly/types.ts";
+import { createRecord, getFullText, rebuildResult, updateFromEvent } from "../persistence/execution-record.ts";
+import { settledEntrySourceOf, toSettledEntryData } from "../persistence/record-entry-write.ts";
 
 // 两侧 reducer 都以 Date.now() 给 toolCall / ErrorFact 打墙钟戳（事件载荷不带 ts）——
 // 真实时钟下同一事件喂两侧跨毫秒边界时戳差 1ms，toEqual 断言假红（负载下偶发）。
@@ -45,7 +46,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeCore(): ExecutionRecord {
+function makeCore(): RecordExecutionState {
   return createRecord("sa-parity", {
     agent: "reviewer",
     mode: "background",
@@ -60,7 +61,7 @@ function makeFoldView(): ReplayRecordView {
 }
 
 /** 双跑同一事件序列（live 容器 × fold 容器），返回两侧实例供逐字段比对。 */
-function runBoth(events: readonly AgentEvent[]): { core: ExecutionRecord; fold: ReplayRecordView } {
+function runBoth(events: readonly AgentEvent[]): { core: RecordExecutionState; fold: ReplayRecordView } {
   const core = makeCore();
   const fold = makeFoldView();
   for (const event of events) {
@@ -71,7 +72,7 @@ function runBoth(events: readonly AgentEvent[]): { core: ExecutionRecord; fold: 
 }
 
 /** 断言 live 与 fold 的状态侧等价（turns 全文 + 计数 + usage + 失败事实族）。 */
-function expectSameState(core: ExecutionRecord, fold: ReplayRecordView): void {
+function expectSameState(core: RecordExecutionState, fold: ReplayRecordView): void {
   expect(fold.turns).toEqual(core.turns);
   expect(fold.turnCount).toBe(core.turnCount);
   expect(fold.totalTokens).toBe(core.totalTokens);
@@ -80,7 +81,7 @@ function expectSameState(core: ExecutionRecord, fold: ReplayRecordView): void {
 }
 
 /** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: ExecutionRecord): void {
+function expectFoldProjectionParity(events: readonly AgentEvent[], core: RecordExecutionState): void {
   const view = eventsToSessionView(events, "pi", "sess-parity");
   expect(view.source).toBe("journal");
   expect(view.turns).toEqual(core.turns.map(toReplayedTurn));
@@ -196,5 +197,76 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
     const { core, fold } = runBoth(events);
     expectSameState(core, fold);
     expect(fold.turnCount).toBe(2);
+  });
+});
+
+// [unified-delivery-semantics D5] 结果可重建（纯函数，无 FS）：
+//   - rebuildResult = 全部执行文本按序拼接（非末条），与 getFullText 同源；
+//   - 多轮 turns 累积后重建，settled entry 的 result（终态条目写侧构造器）与重建值
+//     逐字相等；
+//   - 反例对照：只保留末轮文本的缓存值与重建值不相等（断言有牙，不是同义反复）。
+//
+
+function turn(text: string): Turn {
+  return { text, thinking: "", toolCalls: [], usageDelta: undefined, closed: true, closedTs: 1 };
+}
+
+function makeRebuildRecord(turns: Turn[]) {
+  const record = createRecord("sa-d5", {
+    agent: "worker",
+    mode: "background",
+    task: "multi round result",
+    slug: "worker",
+    startedAt: 1_780_000_000_000,
+  });
+  record.turns = turns;
+  return record;
+}
+
+describe("rebuildResult：全部执行文本按序拼接", () => {
+  it("多轮 turns 全量拼接（含首轮正文，不是末条），空文本 turn 过滤", () => {
+    const record = makeRebuildRecord([
+      turn("round 1 answer"),
+      turn(""),
+      turn("round 2 first"),
+      turn("round 2 second"),
+      turn("round 3 answer"),
+    ]);
+    expect(rebuildResult(record)).toBe(
+      "round 1 answer\n\nround 2 first\n\nround 2 second\n\nround 3 answer",
+    );
+    expect(rebuildResult(record)).toContain("round 1 answer");
+  });
+
+  it("与 getFullText 同源（一个聚合规则，两个入口）", () => {
+    const record = makeRebuildRecord([turn("a"), turn("b")]);
+    expect(getFullText(record)).toBe(rebuildResult(record));
+  });
+
+  it("空 turns / 全空文本 → 空串", () => {
+    expect(rebuildResult(makeRebuildRecord([]))).toBe("");
+    expect(rebuildResult(makeRebuildRecord([turn(""), turn("")]))).toBe("");
+  });
+});
+
+describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
+  it("多轮执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
+    const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
+    // 轮终物化规则（markRoundIdle）：rec.result = outcome.content，其中
+    // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
+    record.result = getFullText(record);
+
+    const entry = toSettledEntryData(settledEntrySourceOf(record), 1_780_000_123_456);
+    expect(entry.kind).toBe("settled");
+    expect(entry.result).toBe(rebuildResult(record));
+    expect(entry.result).toBe("round 1 answer\n\nround 2 answer\n\nround 3 answer");
+  });
+
+  it("反例对照：缓存只留末轮文本时与重建值不等（断言可失败）", () => {
+    const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer")]);
+    record.result = "round 2 answer"; // 错误缓存形态（只留末条）
+    const entry = toSettledEntryData(settledEntrySourceOf(record), 1_780_000_123_456);
+    expect(entry.result).not.toBe(rebuildResult(record));
+    expect(rebuildResult(record)).toBe("round 1 answer\n\nround 2 answer");
   });
 });

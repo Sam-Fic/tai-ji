@@ -16,7 +16,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createClaimLedger,
-  settleDeliveryReceipt,
   type ClaimLedger,
   type ClaimLedgerDeps,
   type RespondTarget,
@@ -73,7 +72,7 @@ function deliveredCount(targets: RespondTarget[]): number {
 
 // ─── 场景脚本 helper ────────────────────────────────────────────────────────
 
-/** send 路径形态：arm → 受理回执（envelope meta → markInjected）→ extension 开表。 */
+/** send 路径形态：arm → 注入（v13.1 D3：执行派发 onDispatchAccepted → markInjected）→ extension 开表。 */
 function armSent(l: ClaimLedger, notifyId: string, opts?: { parent?: string; session?: string }): void {
   const parent = opts?.parent ?? P
   const session = opts?.session ?? S
@@ -86,7 +85,7 @@ function armSent(l: ClaimLedger, notifyId: string, opts?: { parent?: string; ses
 function armCreated(l: ClaimLedger, claimId: string, lifetimeId: string, withPrompt: boolean): void {
   if (withPrompt) {
     expect(l.arm({ parentSid: P, notifyId: claimId, kind: 'claim', sessionId: S })).toEqual({ ok: true })
-    expect(l.markInjected(P, claimId)).toBe(true) // sendDirect 受理回执
+    expect(l.markInjected(P, claimId)).toBe(true) // v13.1 D3：sendDirect 派发事实锚定
     l.openWatch(P, claimId, `w-${claimId}`)
   }
   expect(l.arm({ parentSid: P, notifyId: lifetimeId, kind: 'lifetime', sessionId: S })).toEqual({ ok: true })
@@ -311,7 +310,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     const l = makeLedger()
     armSent(l, 'sm-d3')
     expect(l.arm({ parentSid: P, notifyId: 'sm-d3-lt', kind: 'lifetime', sessionId: S })).toEqual({ ok: true })
-    const ab = l.abortClaims(S)
+    const ab = l.abortClaims(S, P)
     expect(ab.aborted.map((v) => v.notifyId)).toEqual(['sm-d3']) // 只清 claim，lifetime 不入批
     expect(ab.targets).toHaveLength(1)
     expect(ab.targets[0]!.payload).toEqual({ type: 'aborted' })
@@ -319,7 +318,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(l.onRespond(P, 'sm-d3', true)).toBe('deleted')
     // abort 后 await 间隙的 settled('stopped') 不得抢先兑现
     expectSilentSettle(l, 'stopped')
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
     expect(l.count()).toBe(1) // lifetime 不受 abort 影响
   })
 
@@ -358,7 +357,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(late.terminated).toHaveLength(0)
     expect(late.targets).toHaveLength(0)
     expect(l.clearSession(S)).toBe(0) // 全部已删，清剩余计数器
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
   })
 
   it('D7a 父 pi 死亡 → 批量 orphaned + warn 素材 + undeliveredResults 计数（触发器②）', () => {
@@ -371,7 +370,7 @@ describe('D10-D 生命周期（附D D1-D7b）', () => {
     expect(ob.orphaned.every((v) => v.state === 'orphaned')).toBe(true)
     // warn 素材（notifyId/sessionId）齐备；触发器② 不产 respond（父进程已死）
     expect(ob.orphaned.map((v) => v.notifyId).sort()).toEqual(['sm-d7a-1', 'sm-d7a-2', 'sm-d7a-lt'])
-    expect(l.undeliveredCount(S)).toBe(3)
+    expect(l.undeliveredCount(S, P)).toBe(3)
     // 父重启收尾路径：迟到 watch → 精确 orphaned 应答（记录在 TTL ≥10min 窗口内仍在）
     const routing = l.openWatch(P, 'sm-d7a-1', 'w-restart')
     expect(routing.action).toBe('respond')
@@ -471,7 +470,7 @@ describe('D10-E 结构性（附E E1-E8）', () => {
     expect(l.count()).toBe(0)
     expect(l.disarmDeliveryFailed(P, 'sm-e7')).toBe(false) // 已删：重复 disarm 幂等拒绝
     expectSilentSettle(l, 'done')
-    expect(l.undeliveredCount(S)).toBe(0)
+    expect(l.undeliveredCount(S, P)).toBe(0)
     expect(l.openWatch(P, 'sm-e7', 'w-e7')).toEqual({ action: 'fail-closed' }) // 迟到开表静默
   })
 
@@ -512,34 +511,21 @@ describe('D10-E 结构性（附E E1-E8）', () => {
     expect(b.targets).toHaveLength(0) // 未开表时零 respond
     expect(l.getClaim(P, 'sm-p9-c-lt')?.state).toBe('injected') // lifetime 未被兑现（仅死亡终结）
     const d = l.onSessionDeath(S, 'exit')
-    expect(d.targets).toHaveLength(0) // 均无 watch → 无应答对象（死亡批量仍即时删除）
+    expect(d.targets).toHaveLength(0) // 均无 watch → 无即时应答对象
     expect(d.terminated.map((v) => v.notifyId).sort()).toEqual(['sm-p9-c', 'sm-p9-c-lt'])
-    expect(l.count()).toBe(0) // 任意未终结（含 fulfilled）全批终结删除
+    // card-03-1：无 watch 者主账摘除但死亡 catch-up 保留（真实终态供迟到 watch 应答），
+    // count = 主账 0 + catch-up 保留 2。
+    expect(l.count()).toBe(2)
+    // 迟到 watch 走 catch-up 拿真实死亡原因（不再 fail-closed）
+    const late = l.openWatch(P, 'sm-p9-c', 'w-late')
+    expect(late.action).toBe('respond')
+    expect((late as { target: RespondTarget }).target.payload).toEqual({ type: 'death', cause: 'exit', deathSeq: 1, fulfills: 1 })
+    expect(l.undeliveredCount(S, P)).toBe(2) // claim + lifetime 各计一笔，从未被领取的事实可见（card-03-1）
+    expect(l.onRespond(P, 'sm-p9-c', true)).toBe('deleted') // catch-up 应答成功即消费
+    expect(l.count()).toBe(1) // lifetime catch-up 项仍在
   })
 })
 
-describe('D2 受理回执分派（settleDeliveryReceipt，组合根 onSettledMessage 裁决体）', () => {
-  const msgOf = (meta?: Record<string, unknown>) => ({ payload: {} as never, meta }) as never
-
-  it('delivered → markInjected（受领入账）', () => {
-    const ledger = makeLedger()
-    ledger.arm({ parentSid: P, notifyId: 'n-1', kind: 'claim', sessionId: S })
-    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-1', parentSid: P }), 'delivered')
-    expect(ledger.getClaim(P, 'n-1')?.state).toBe('injected')
-  })
-
-  it('rejected → disarmDeliveryFailed（投递失败路径解除）', () => {
-    const ledger = makeLedger()
-    ledger.arm({ parentSid: P, notifyId: 'n-2', kind: 'claim', sessionId: S })
-    settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-2', parentSid: P }), 'rejected')
-    expect(ledger.getClaim(P, 'n-2')).toBeUndefined()
-  })
-
-  it('meta 缺 notifyId / parentSid（非通知消息）零动作不抛', () => {
-    const ledger = makeLedger()
-    expect(() => settleDeliveryReceipt(ledger, msgOf(undefined), 'delivered')).not.toThrow()
-    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 42, parentSid: P }), 'delivered')).not.toThrow()
-    expect(() => settleDeliveryReceipt(ledger, msgOf({ notifyId: 'n-3' }), 'delivered')).not.toThrow()
-    expect(ledger.count()).toBe(0)
-  })
-})
+// [v13.1 D3/D9 退役同步] 原「D2 受理回执分派（settleDeliveryReceipt）」describe 块已随
+// 裁决体退役删除：markInjected 新锚 = 执行派发（registry onDispatchAccepted，D3）、rejected
+// 不再 disarm（D9 留队）。meta 守卫范式由组合根 onDispatchAccepted 桥接承载。

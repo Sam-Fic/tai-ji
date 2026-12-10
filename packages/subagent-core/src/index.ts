@@ -191,7 +191,7 @@ export { CLOSED_REASONS, NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, STOP_REA
 export { DEFAULT_AGENT_NAME } from "./execution/domain/record-model.ts";
 export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentRecord, SubagentToolResult } from "./execution/assembly/types.ts";
 export type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, ExternalState } from "./execution/domain/record-types.ts";
-export type { ExecutionRecord, ModelOverride } from "./execution/domain/record-model.ts";
+export type { RecordExecutionState, ModelOverride } from "./execution/domain/record-model.ts";
 // [subagent-model-switch U6] setModel 编排应答契约 type-only 导出：/subagent-model 命令
 // handler（extension 壳）消费——壳生产消费纪律禁止深路径 import；type-only 编译期擦除，
 // 零运行时情形。形状 SSOT 仍在 service/model-switch.ts。
@@ -214,11 +214,14 @@ export type {
 
 // execution-record 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
 // calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentRecord 派生视图族）。
+// rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {
   computeElapsedSeconds,
   deriveOutcome,
   getAllToolCalls,
+  getFullText,
   projectOutcome,
+  rebuildResult,
 } from "./execution/persistence/execution-record.ts";
 
 // SubagentService 聚合范围 + 进程单例访问器（post-convergence D8）：访问器经
@@ -320,13 +323,17 @@ export {
   readGlobalConfig,
   type GlobalConfigReadResult,
 } from "./execution/assembly/config.ts";
-export { isResumable } from "./execution/lifecycle/lifecycle-predicates.ts";
 export {
   cleanupExpiredEngineJournals,
   startEngineJournalGcTimer,
 } from "./execution/persistence/engine-journal-gc.ts";
 export { createUiRequestHandlerForMode } from "./execution/ui/ui-request-handler-factory.ts";
 export { WorktreeManager } from "./execution/worktree/worktree-manager.ts";
+export {
+  createWorktreeCapability,
+  type WorktreeCapability,
+  type WorktreeCapabilityDeps,
+} from "./execution/worktree/worktree-capability.ts";
 export { SubprocessAgentRunner } from "./execution/assembly/subprocess-agent-runner.ts";
 
 // record 存储侧：RecordStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
@@ -370,6 +377,22 @@ export {
   type RecordSettledEvent,
   applyRecordEvent,
 } from "./execution/persistence/record-events.ts";
+// [unified-delivery-semantics 波 7 前置] spawn 链角色标记 sidecar 写点（.agent.json，
+// spawnSource/parentAgentSessionId 推导视图的数据源）与 sessionId 解析纯函数。
+export {
+  parentAgentSessionIdOf,
+  sessionIdOfPiSessionFile,
+  writeSubagentRoleBinding,
+} from "./execution/persistence/agent-binding-sidecar.ts";
+// [unified-delivery-semantics D2] status 缓存投影的唯一读入口与一致性核对
+// （派生值本体 = RecordEventFoldState.status，applyRecordEvent 是唯一写者）。
+export {
+  assertStatusProjection,
+  checkStatusProjection,
+  deriveStatusFromEvents,
+  type RecordStatusProjectionVerdict,
+  type StatusProjectionTarget,
+} from "./execution/domain/record-status-projection.ts";
 // [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送
 // 通道，本模块只保留补读与恢复读原语。
 export {

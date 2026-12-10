@@ -1,9 +1,24 @@
 // src/execution/domain/record-model.ts
 //
-// [§2.4 类型归位 第二批] record 域的**聚合与单次调用结果**（原定义在
-// `execution/assembly/types.ts`）。
+// [unified-delivery-semantics v13.1 波 7 C 档拆解] 原领域聚合根接口
+// **解体退役**（不设别名——字段去向表即迁移指南，见 design.md「拆解去向表」与
+// run/impact/d2-orchestration-dismantle.md §2.1 逐字段表；拆解前名字面不落码，
+// C2 静态门禁：旧名只许出现在设计文档与登记表）：本文件现存类型 = 拆解后的
+// **内存执行控制器状态载体** `RecordExecutionState`，不再是领域聚合根。拆解语义：
+//   - 会话角色（列表/状态推导视图）→ `.agent.json`（spawnSource + parentAgentSessionId，
+//     runtime session-file-utils 维护；subagent spawn 链写点 = record 侧 sessionFile
+//     回填时补写）——无独立领域类型；
+//   - 执行历史/轮计数 → 事件流（`record-execution-*` 帧）+ 会话记录派生；
+//   - 结果全文 → rebuildResult 按需重建（波 5 已落）；status → fold 缓存投影 +
+//     一致性核对（波 5 已落）；
+//   - 队列/收尾挂起 → 已随波 1/波 3 删除（承诺集即队列；忙时拒绝）；
+//   - worktree → 能力面自持（挂点三口）；task/engine/sessionFile/transcriptRef
+//     pi 侧推导化（zcode 锚保留——判别联合不变）；
+//   - 剩余字段（身份域/legacy 兼容位/live 累积）→ 本接口登记保留，退役条件见
+//     run/impact/d2-orchestration-dismantle.md §2.1 逐字段表。
 //
-// 本批迁入：`ExecutionRecord`（record 聚合根）、`AgentResult`（record 内嵌的单次
+// [§2.4 类型归位 第二批] 本文件还承载 record 域的**单次调用结果**（原定义在
+// `execution/assembly/types.ts`）：`AgentResult`（record 内嵌的单次
 // agent 调用结果值对象）、判定谓词 `isValidStopReason`、两个判别联合检查
 // （`isPiTranscriptRef` / `isZcodeTranscriptRef`）、`DEFAULT_AGENT_NAME`。
 // [⑥ 清理] `isReconnectableFinalReason` 随 manifest 重物化族（rematerialize*）退场删除
@@ -104,7 +119,7 @@ export function isValidStopReason(value: string | undefined): value is StopReaso
  *   `thinkingLevel` 仅在用户切换时显式选择档位才记录，pi 联动重设的瞬态档位不进记账
  *   （跨轮档位以解析链现役候选链裁决为准）。
  * - **传播**：解析命中覆盖的那一轮，新建执行记录时把当前覆盖原值写入新记录的
- *   {@link ExecutionRecord.modelOverride}——覆盖随记录链传播。
+ *   {@link RecordExecutionState.modelOverride}——覆盖随记录链传播。
  * - **持久化只写意图**：切换操作永不改写 `record.model` 等历史事实类字段（不变量 5），
  *   本字段是 chat 域覆盖意图的持久化载体（workflow 域载体 = run 事件流覆盖事件，归 U4a）。
  */
@@ -235,7 +250,7 @@ export interface AgentResult { // oe-exempt:20260930:framework:领域值对象�
 
 /**
  * 轮收条事实快照（[subagent-observability §3.3.3] markRoundIdle 写点产出，附录在
- * {@link ExecutionRecord.lastRound}）——只承载「派生不出来的事实」：结果正文已在
+ * {@link RecordExecutionState.lastRound}）——只承载「派生不出来的事实」：结果正文已在
  * 聚合字段 result 上（正文摘要由读侧 summarize 派生），不重复存储；turns 收进
  * 快照——聚合字段 turnCount 是 live 计数器（下一轮轮始起继续累加），收条自身的
  * 「轮终时点累计轮数」只能随收条定格（markRoundIdle 写点快照）。
@@ -266,7 +281,8 @@ export interface RoundFacts { // oe-exempt:20260930:framework:领域值对象—
 }
 
 /**
- * 所有执行路径的唯一状态源。
+ * 内存执行控制器的 per-record 状态载体（v13.1 C 档拆解后的形态——原领域聚合根
+ * 已解体退役，不设别名，拆解去向见文件头注与 design.md 拆解去向表）。
  *
  * 汇总设计：一次执行的完整内容（text/thinking/toolCalls/usage）按 turn 汇总在
  * `turns: Turn[]` 里。eventLog / currentActivity / result 文本均从 turns[] 派生
@@ -277,7 +293,7 @@ export interface RoundFacts { // oe-exempt:20260930:framework:领域值对象—
  *
  * TUI 永远拿 RecordSnapshot（.slice() 快照），不直接持此可变对象。
  */
-export interface ExecutionRecord { // oe-exempt:20260930:framework:领域聚合根——record 聚合（§2.4 归位搬迁，非新增抽象）
+export interface RecordExecutionState { // oe-exempt:20260930:framework:内存执行控制器状态载体——C 档拆解后的现存形态（非新增抽象；原聚合根解体去向见文件头注）
   /** 唯一 ID（sync: "run-N"，bg: "bg-N-xxx"）。 */
   readonly id: string;
 
@@ -450,14 +466,9 @@ export interface ExecutionRecord { // oe-exempt:20260930:framework:领域聚合�
   // [ADR-0081 空闲回收机制退役] idleSince（GC 定时器 TTL 判据锚）已退役删除——机制删除
   // 后生产零读点（写点 markSettledImpl / markRoundIdle 随删）；磁盘存量字段的读取
   // 按宽容形状处理（多余 JSON 字段无害）。
-  /**
-   * close 优雅关闭标志（M2-B3）。record 运行中调 `close {force:false}` 时置 true；
-   * 收尾轮的轮次通知送达后收尾写入 journal 记录的消费（Continuation settle 分支 / one-shot 主干尾部，
-   * 顺序约束 [写死]——收尾写入 journal 记录必须在通知链之后，提前会丢收尾轮通知）。
-   * undefined/false = 正常 idle 分流（轮次完成进 idle 等续聊）。
-   * 仅 running 时有意义；force:true（立即终止）不走此标志。
-   */
-  closeAfterRound?: boolean;
+  // [v13.1 D1] closeAfterRound（close 优雅收尾挂起标志）已删除：close 在途执行时
+  // **忙时拒绝**（父重试或 force:true），「记住收尾意愿、轮终再归档」的挂起机制整体退役。
+  // 磁盘存量字段按宽容形状处理（多余 JSON 字段无害）。
 
   // ── 完成 ──
   endedAt: number | undefined;
@@ -469,14 +480,9 @@ export interface ExecutionRecord { // oe-exempt:20260930:framework:领域聚合�
   /** session jsonl 文件名。session 创建成功后由 session-runner.run() 回填（窗口期内 undefined）。 */
   sessionFile?: string;
 
-  /**
-   * [V2 决策 3] 子进程 pid（spawn 后回填到内存 record，并随 record 持久化落盘）。
-   *
-   * 诊断字段：排障时对照 record 文件与进程表核实 spawn 事实。原职责 4 孤儿扫描
-   * （按持久化 pid 扫收上次崩溃遗留孤儿）自落地起未接线，已随 L2 死代码清扫删除。
-   * undefined = 尚未 spawn / 已退出。向后兼容：旧 record 无此字段，按无 pid 处理。
-   */
-  pid?: number;
+  // [v13.1 波 7 C 档拆解] pid（[V2 决策 3] 子进程 pid）已删除：生产零读零写点（原孤儿
+  // 扫描职责随 L2 死代码清扫删除，进程活判据唯一权威 = .alive marker pid 探活）。
+  // 磁盘存量字段按宽容形状处理（多余 JSON 键无害）。
 
   /** [MF#3] worktree 模式下子 agent 改动的 patch 文件路径（worktree 外，供调用方应用）。 */
   patchFile?: string;

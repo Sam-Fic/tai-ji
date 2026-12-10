@@ -46,6 +46,7 @@ vi.mock('node:fs', () => ({
 }))
 
 import { atomicWriteRegistry, readRegistry, serializeRegistryFile, trimTerminalEntries } from './background-task-registry-file'
+import { isRegularFileSync, specialFileKindOf } from './fs-guard.js'
 import {
   PROVIDER_INSTANCES_FILENAME,
   PROVIDERS_EXTRAS_FILENAME,
@@ -326,5 +327,55 @@ describe("provider-store-paths：路径公式（唯一权威源字节形态）",
     expect(getProviderInstancesPath("/data/taiji/")).toBe("/data/taiji/provider-instances.json")
     expect(getProviderExtrasPath("C:\\agent\\")).toBe("C:\\agent\\config\\providers.json")
     expect(getQuotaWatchDir("/data/taiji/", "sess-abc")).toBe("/data/taiji/ext-sessions/sess-abc/quota-watch")
+  })
+})
+
+// ─── fs-guard：常规文件判别 + 非常规形态名词（[C05-3]/[DR-2]/[DR2-6]；lstat 替身复用上方 node:fs mock）───
+
+describe('isRegularFileSync（打开前防线）', () => {
+  it('常规文件 → true', () => {
+    fsMock.lstatSync.mockReturnValue(statShape({ isFile: true }))
+    expect(isRegularFileSync('/tmp/records.jsonl')).toBe(true)
+  })
+
+  it('目录 / FIFO / socket / 块设备 / 字符设备 → false（非常规一律不打开）', () => {
+    for (const p of [
+      { isFile: false, isDirectory: true },
+      { isFile: false, isFIFO: true },
+      { isFile: false, isSocket: true },
+      { isFile: false, isBlockDevice: true },
+      { isFile: false, isCharacterDevice: true },
+    ] as Partial<Record<keyof StatsShape, boolean>>[]) {
+      fsMock.lstatSync.mockReturnValue(statShape(p))
+      expect(isRegularFileSync('/tmp/x')).toBe(false)
+    }
+  })
+
+  it('lstat 抛错（不存在/权限）→ false——不存在由调用方经 existsSync 分流合法空态', () => {
+    fsMock.lstatSync.mockImplementation(() => {
+      throw new Error('ENOENT')
+    })
+    expect(isRegularFileSync('/tmp/missing')).toBe(false)
+  })
+})
+
+describe('specialFileKindOf（非常规形态可读名词，全消费方同一词表）', () => {
+  it.each([
+    [{ isFile: false, isDirectory: true }, 'directory'],
+    [{ isFile: false, isFIFO: true }, 'FIFO'],
+    [{ isFile: false, isSocket: true }, 'socket'],
+    [{ isFile: false, isBlockDevice: true }, 'block device'],
+    [{ isFile: false, isCharacterDevice: true }, 'character device'],
+    [{ isFile: false }, 'non-regular file'],
+  ] as [Partial<Record<keyof StatsShape, boolean>>, string][])('形态 %j → %s', (predicates, expected) => {
+    fsMock.lstatSync.mockReturnValue(statShape(predicates))
+    expect(specialFileKindOf('/tmp/x')).toBe(expected)
+  })
+
+  it('lstat 抛错 → non-regular file（防御兜底名词）', () => {
+    fsMock.lstatSync.mockImplementation(() => {
+      throw new Error('ENOENT')
+    })
+    expect(specialFileKindOf('/tmp/missing')).toBe('non-regular file')
   })
 })

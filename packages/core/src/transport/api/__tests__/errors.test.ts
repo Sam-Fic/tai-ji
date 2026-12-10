@@ -134,11 +134,11 @@ describe("domains", () => {
 
     // ── [投递所有权内核 u3b/D5] delivery 四面封装 ──
     it('delivery.submit：type/payload 透传（无 images 不带键）+ reply 解包', async () => {
-      mockCommand.mockImplementation(async () => ({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }))
+      mockCommand.mockImplementation(async () => ({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }))
       const r = await chat.submitDelivery('s1', 'hi', 'u-x')
       expect(mockCommand.mock.calls[0][0]).toBe('delivery.submit')
       expect(mockCommand.mock.calls[0][1]).toEqual({ sessionId: 's1', content: 'hi', clientUuid: 'u-x' })
-      expect(r).toEqual({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' })
+      expect(r).toEqual({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
       const images = [{ data: 'abc', mimeType: 'image/png' }]
       await chat.submitDelivery('s1', 'hi', 'u-x', images)
       expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', content: 'hi', images, clientUuid: 'u-x' })

@@ -425,14 +425,14 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       startedAt: Date.now() - 60_000,
     });
     await stream.append(id, {
-      type: "record-round-started",
+      type: "record-execution-started",
       ts: Date.now() - 10_000,
       round: 0,
       epoch: 0,
     });
     if (endWithReceipt) {
       await stream.append(id, {
-        type: "record-round-idle",
+        type: "record-execution-idle",
         ts: Date.now() - 5_000,
         round: 1,
         stopReason: "completed",
@@ -467,7 +467,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     expect(manifest.executionStatus).toBe("idle");
     expect(manifest.stopReason).toBe("interrupted-by-restart");
     // 失联轮收条：停因复用 interrupted-by-restart + 清点附注（swept 标记 + evidence）。
-    const idle = readEvents(recordsDir, id).find((e) => e.type === "record-round-idle");
+    const idle = readEvents(recordsDir, id).find((e) => e.type === "record-execution-idle");
     expect(idle?.stopReason).toBe("interrupted-by-restart");
     expect(idle?.swept).toMatchObject({ at: expect.any(Number) });
     expect(String((idle?.swept as { evidence?: string })?.evidence)).toContain("manifest=");
@@ -512,7 +512,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     await seedEvents(recordsDir, lateId, true);
     const third = await startupSweep(() => agentRoot, log);
     expect(third.recordsSwept).toBe(0);
-    const lateReceipts = readEvents(recordsDir, lateId).filter((e) => e.type === "record-round-idle");
+    const lateReceipts = readEvents(recordsDir, lateId).filter((e) => e.type === "record-execution-idle");
     expect(lateReceipts).toHaveLength(1);
     expect(lateReceipts[0]?.stopReason).toBe("completed");
   });
@@ -537,9 +537,9 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       mode: "background",
       startedAt: Date.now() - 60_000,
     });
-    await stream.append(id, { type: "record-round-started", ts: Date.now() - 50_000, round: 0, epoch: 0 });
+    await stream.append(id, { type: "record-execution-started", ts: Date.now() - 50_000, round: 0, epoch: 0 });
     await stream.append(id, {
-      type: "record-round-idle",
+      type: "record-execution-idle",
       ts: Date.now() - 40_000,
       round: 3,
       stopReason: "completed",
@@ -547,12 +547,12 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       totalTokens: 900,
     });
     await stream.append(id, { type: "record-reopened", ts: Date.now() - 30_000, epoch: 1, round: 0 });
-    await stream.append(id, { type: "record-round-started", ts: Date.now() - 20_000, round: 0, epoch: 1 });
+    await stream.append(id, { type: "record-execution-started", ts: Date.now() - 20_000, round: 0, epoch: 1 });
 
     const result = await startupSweep(() => agentRoot, log);
 
     expect(result.recordsSwept).toBe(1);
-    const idles = readEvents(recordsDir, id).filter((e) => e.type === "record-round-idle");
+    const idles = readEvents(recordsDir, id).filter((e) => e.type === "record-execution-idle");
     const swept = idles.at(-1);
     // 轮终语义值 = 轮始帧 round 0 + 1（对齐 markRoundIdle 递增后落帧）——旧世代
     // 轮终 round 3 不再泄漏进新世代收条。
@@ -619,6 +619,6 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     // 损坏快照 warn 留痕（不虚构在途判定），不放大为启动失败。
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("sa-broken.json"));
     // idle record 零写入（不在候选，事件流原样）。
-    expect(readEvents(recordsDir, "sa-idle-record").every((e) => e.type !== "record-round-idle")).toBe(true);
+    expect(readEvents(recordsDir, "sa-idle-record").every((e) => e.type !== "record-execution-idle")).toBe(true);
   });
 });

@@ -19,7 +19,7 @@ import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RecordStore } from "../execution/persistence/record-store";
-import type { ExecutionRecord } from "../execution/domain/record-model.ts";
+import type { RecordExecutionState } from "../execution/domain/record-model.ts";
 
 describe("RecordStore per-file cache + light scan [perf]", () => {
   let rootDir: string;
@@ -238,7 +238,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
       result: "live result",
       error: undefined,
       sessionFile: path.join(sessionsDir, "a.jsonl"),
-    } as unknown as ExecutionRecord;
+    } as unknown as RecordExecutionState;
     store.register(mem);
 
     const full = store.getFullRecord("sa-1");

@@ -34,7 +34,7 @@ describe("U5-A2 tool-execute", () => {
 		["create_managed_session", "create", { cwd: "/tmp" }],
 		["send_to_session", "send", { sessionId: "s1", prompt: "hello" }],
 		["read_session_history", "history", { sessionId: "s1" }],
-		["list_my_sessions", "list", {}],
+		["list_sessions", "list", {}],
 		["get_session_status", "status", { sessionId: "s1" }],
 		["abort_session", "abort", { sessionId: "s1" }],
 	])('tool "%s" calls select with action="%s"', async (toolName, expectedAction, params) => {
@@ -92,7 +92,7 @@ describe("U5-A2 tool-execute", () => {
 	});
 
 	it("select result is returned as text content", async () => {
-		const tool = harness.registered.find((t) => t.name === "list_my_sessions")!;
+		const tool = harness.registered.find((t) => t.name === "list_sessions")!;
 		harness.selectMock.mockResolvedValue('{"sessions":[]}');
 		const result = await tool.execute("call-1", {}, undefined, undefined, harness.ctx);
 		expect(result.content).toHaveLength(1);

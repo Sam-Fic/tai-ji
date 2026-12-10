@@ -635,7 +635,7 @@ describe("transparent-resume", () => {
         expect(service.queries.findRecord("sa-d-happy")).toBeUndefined(); // 前置：内存无
 
         const result = await messageHandler(service, { subagentId: "sa-d-happy", text: "continue the work" });
-        expect(result.response.delivered).toBe(true);
+        expect(result.response.accepted).toBe(true);
         // 不开新 JSONL：sessions 目录仍只有原文件一个
         expect(fs.readdirSync(sessionsDir).filter((f) => f.endsWith(".jsonl"))).toEqual([
           "sa-d-happy.jsonl",
@@ -660,7 +660,7 @@ describe("transparent-resume", () => {
         expect(fake.runs[0].ctx.ctxModel).toMatchObject({ provider: "p", id: "m-1" });
 
         // subagent-record v2 注册条目落盘（[W1 / D1] 停写 v1 快照后 entry 面 = 注册/
-        // 终态两条小条目；「状态翻 running」的事实写入 journal 记录 = record-round-started 帧；
+        // 终态两条小条目；「状态翻 running」的事实写入 journal 记录 = record-execution-started 帧（波 7 改名前旧名 record-round-started）；
         // 事件流缺席的遗留记录重生时补账 created 帧 + 注册条目）。
         const entries = pi.appendEntry.mock.calls.filter((c) => c[0] === "subagent-record");
         expect(entries.length).toBeGreaterThan(0);
@@ -668,7 +668,7 @@ describe("transparent-resume", () => {
         expect(lastEntry).toMatchObject({ v: 2, kind: "registered", id: "sa-d-happy" });
         const frames = readRecordEventFrames("sa-d-happy");
         expect(frames).toContain("record-created");
-        expect(frames).toContain("record-round-started:0");
+        expect(frames).toContain("record-execution-started:0");
 
         // 重生后的死因语义位已清（无 closed 态残留）
         expect(snap?.closedReason).toBeUndefined();
@@ -679,7 +679,7 @@ describe("transparent-resume", () => {
         // 结构性验证：notifier dedup key = `${id}:${round}`；重生记录 round 重建为 undefined →
         // 首轮应答 settle 时 round=(0)+1=1 —— 与旧实例在另一进程的通知互不可见。
         // [W1 / D1·D3] v1 快照 entry 停写后 round 快照位消亡：轮次推进的事实源 = 事件
-        // 文件（record-round-started → record-round-idle 帧序）+ 记录态收尾翻边（idle）。
+        // 文件（record-execution-started → record-execution-idle 帧序；波 7 改名前旧名 record-round-*）+ 记录态收尾翻边（idle）。
         const file = writeSessionJsonl(sessionsDir, { id: "sa-d-notify", rootSessionId: "root-session-cur" });
 
         await messageHandler(service, { subagentId: "sa-d-notify", text: "go" });
@@ -693,11 +693,11 @@ describe("transparent-resume", () => {
           // 轮次推进的事实写入 journal 记录：round-started(round 0) 在前、轮终收条 round-idle 在后
           // ——第二轮 dedup key 的 round 基数（=1）由该记录态派生。
           const frames = readRecordEventFrames("sa-d-notify");
-          expect(frames).toContain("record-round-started:0");
-          // 轮终收条帧自带累计轮数（[② 读侧换源] round 进帧）：轮终帧 = record-round-idle:1
+          expect(frames).toContain("record-execution-started:0");
+          // 轮终收条帧自带累计轮数（[② 读侧换源] round 进帧）：轮终帧 = record-execution-idle:1
           // ——第二轮 dedup key 的 round 基数（=1）直接在帧载荷可见。
-          expect(frames).toContain("record-round-idle:1");
-          expect(frames.indexOf("record-round-idle:1")).toBeGreaterThan(frames.indexOf("record-round-started:0"));
+          expect(frames).toContain("record-execution-idle:1");
+          expect(frames.indexOf("record-execution-idle:1")).toBeGreaterThan(frames.indexOf("record-execution-started:0"));
           // 收尾翻边：轮终后记录态 idle（第二轮起 key 正常递增的记录态前提）
           expect(service.queries.findRecord("sa-d-notify")?.status).toBe("idle");
           return all;
@@ -727,7 +727,7 @@ describe("transparent-resume", () => {
 
         // message 透明重生不受残留影响，续写原文件
         const res = await messageHandler(service, { subagentId: "sa-a2-legacy", text: "hi" });
-        expect(res.response.delivered).toBe(true);
+        expect(res.response.accepted).toBe(true);
         await vi.waitFor(() => expect(fake.runs.length).toBe(1));
         expect(fake.runs[0].ctx.resume?.resume?.sessionRef["sessionFile"]).toBe(file);
       });

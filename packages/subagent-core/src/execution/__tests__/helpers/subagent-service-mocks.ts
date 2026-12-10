@@ -115,7 +115,14 @@ export function manifestStoreModule() {
     listAllSync = vi.fn(() => []);
     sweepTmpFiles = vi.fn(async () => 0);
   }
-  return { ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }) };
+  return {
+    ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }),
+    // record-store 的模块级依赖（波 3 起该测试文件进入相关单测集；原 mock 只覆盖
+    // ManifestStore 类，缺导出会让 consumer 直接抛「No export defined on the mock」）。
+    MANIFEST_INDENT_SPACES: 2,
+    withEventsWatermark: (_manifestDir: string, manifest: unknown) => manifest,
+    materializeBoundRecordManifest: () => true,
+  };
 }
 
 /** temp-prompt mock 模块（固定路径，消除 fake-timers 下 flaky 竞态）。[W3] 被 mock 的 inproc temp-prompt 模块已删——本工厂仅余存量测试文件引用。 */

@@ -20,11 +20,13 @@ import {
   isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+  SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
   decodeNewlineEscapes,
   joinBlockChunks,
   overrideSubagentDirectiveDisplay,
   parseBgNotifyDetails,
+  parseCrossSessionSendDetails,
   parseManagedSessionNotify,
   parseQuotaWatchFinishedNotify,
   parseRespawnNoticeVariant,
@@ -610,5 +612,72 @@ describe('buildNoticeFrame', () => {
       details: { reason: 'reconnect', skills: ['a'] },
       afterOrdinal: 17,
     })
+  })
+})
+describe('parseCrossSessionSendDetails（跨会话 agent 文本 details 防御性解析）', () => {
+  // 八字段形态照 extension-protocol CrossSessionSendSchema（7 required literal/串 + 1 可选 sourceLabel）
+  const baseCrossSendDetails = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: 'src-s1',
+    sourceLabel: '来源会话标签',
+    sourceKind: 'agent',
+    targetSessionId: 'tgt-s2',
+    deliveryId: 'dv-1',
+    sentAt: '2026-12-10T00:00:00.000Z',
+    ...overrides,
+  })
+
+  it('customType SSOT re-export 值锁定（写侧 / UI / 测试共用同一身份）', () => {
+    expect(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE).toBe('session-manager:cross-session-send')
+  })
+
+  it('合法全字段：八字段原样投影（含 sourceLabel）', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails())).toEqual(baseCrossSendDetails())
+  })
+
+  it('缺可选 sourceLabel：投影不含该键（UI 走短 id 回退，不造空串）', () => {
+    const details = baseCrossSendDetails()
+    delete details.sourceLabel
+    const parsed = parseCrossSessionSendDetails(details)
+    expect(parsed).toEqual(details)
+    expect(parsed).not.toHaveProperty('sourceLabel')
+  })
+
+  it('可选 sourceLabel 非法（非 string）：丢该字段，其余字段照常投影', () => {
+    const parsed = parseCrossSessionSendDetails(baseCrossSendDetails({ sourceLabel: 42 }))
+    expect(parsed).not.toHaveProperty('sourceLabel')
+    const withoutLabel = baseCrossSendDetails()
+    delete withoutLabel.sourceLabel
+    expect(parsed).toEqual(withoutLabel)
+  })
+
+  it('未知键剥离：schema 外字段不进投影（消费方不读到漂移字段）', () => {
+    const parsed = parseCrossSessionSendDetails(baseCrossSendDetails({ extraField: 'drift' }))
+    expect(parsed).toEqual(baseCrossSendDetails())
+  })
+
+  it('非 object（null / 数组 / 字符串 / 数字）→ null', () => {
+    expect(parseCrossSessionSendDetails(null)).toBeNull()
+    expect(parseCrossSessionSendDetails([baseCrossSendDetails()])).toBeNull()
+    expect(parseCrossSessionSendDetails('cross-send')).toBeNull()
+    expect(parseCrossSessionSendDetails(42)).toBeNull()
+  })
+
+  it('必需字段缺失（无 deliveryId）→ null', () => {
+    const details = baseCrossSendDetails()
+    delete details.deliveryId
+    expect(parseCrossSessionSendDetails(details)).toBeNull()
+  })
+
+  it('literal 违规（schemaVersion ≠ 1 / kind 别值 / sourceKind 别值）→ null', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ schemaVersion: 2 }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ kind: 'other-kind' }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ sourceKind: 'user' }))).toBeNull()
+  })
+
+  it('必需 string 字段非法（空串 / 非串）→ null', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ targetSessionId: '' }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ sourceSessionId: 7 }))).toBeNull()
   })
 })

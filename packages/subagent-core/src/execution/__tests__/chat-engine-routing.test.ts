@@ -96,7 +96,7 @@ import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ModelInfo, ModelRegistryLike } from "../assembly/model-resolver.ts";
 import { getGlobalConfigPath } from "../assembly/config.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import { createRecord } from "../persistence/execution-record.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
@@ -676,7 +676,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     // 条目）；引擎锚经 record-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-round-idle").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "completed",
     });
     expect(events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle).toEqual({
@@ -709,7 +709,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     // [W1/D2·D3] 失败轮 modeless 收口 = markRoundIdle（round-idle 帧 stopReason:
     // failed，不终态化）——engineHandle 部分回填形态经 record-bound 帧承载。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-round-idle").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "failed",
     });
     const h = events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle as
@@ -1013,7 +1013,7 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
 }
 
 /** running record（chat 域 Continuation 轮次载体的最小形态）。 */
-function makeRunningRecord(id: string): ExecutionRecord {
+function makeRunningRecord(id: string): RecordExecutionState {
   const record = createRecord(id, {
     agent: "general-purpose",
     mode: "background",
@@ -1028,7 +1028,7 @@ function makeRunningRecord(id: string): ExecutionRecord {
 
 /** ChatRounds 直构（stdout-wedge 单测同款；本测试触达面补齐 store/pool/通知侧）。
  *  overrides = 逐成员覆盖注入点（[§1.4 (a)] 等待排序用例消费）。 */
-function makeChatRounds(record: ExecutionRecord, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
+function makeChatRounds(record: RecordExecutionState, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
   const store = {
     // 轮终簿记的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
     markRoundIdle: vi.fn((_id: string, _outcome: unknown) => {

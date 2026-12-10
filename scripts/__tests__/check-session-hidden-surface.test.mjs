@@ -195,9 +195,9 @@ describe('surface 检查：四形态 pattern + 清单判定', () => {
     expect(v).toEqual([])
   })
 
-  it('usage 词表三值齐全（nav-filter / workspace-history / suppression）', () => {
+  it('usage 词表四值齐全（nav-filter / workspace-history / suppression / btw-address-gate）', () => {
     const usages = new Set(SURFACE_READ_POINTS.values())
-    expect([...usages].sort()).toEqual(['nav-filter', 'suppression', 'workspace-history'])
+    expect([...usages].sort()).toEqual(['btw-address-gate', 'nav-filter', 'suppression', 'workspace-history'])
     expect(SURFACE_READ_POINTS.size).toBeGreaterThanOrEqual(7)
   })
 })

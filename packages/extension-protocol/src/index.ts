@@ -15,6 +15,8 @@
 // contracts 域（CONTRACTS 双 schema 索引 + 产出点断言 + 单契约常量）同样经独立
 // 子出口 `./contracts`（src/contracts-entry.ts）暴露，不进本桶——94 schema 模块
 // 全量索引，进桶会把冷载成本传染给每个裸名消费方（含 @taiji/shared 全部消费者）。
+// 例外：跨会话 custom_message 的 customType 常量从单契约文件直出（不经全索引），
+// 供 runtime / UI / 扩展共用同一身份，schema 与断言仍只走 ./contracts 子出口。
 //
 // core 只保留结构性、中性的通用原语（card/stats-line/progress-bar/list-tree/
 // columns/tab-bar/ansi-text）。特定 extension 的领域数据结构不进协议层——
@@ -184,6 +186,7 @@ export type {
   SessionManagerDeleteParams,
   SessionManagerArchiveParams,
   SessionManagerWatchParams,
+  SessionManagerManageParams,
   SessionManagerCreateResult,
   SessionManagerSendResult,
   SessionManagerHistoryResult,
@@ -208,9 +211,15 @@ export {
   isSessionManagerArchiveParams,
   isSessionManagerNotifyId,
   isSessionManagerWatchParams,
+  isSessionManagerManageParams,
   isSessionManagerWatchRespondPayload,
 } from './extensions/session-manager/types'
 export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/session-manager/marker'
+
+// ── ./contracts/session-manager-cross-send：跨会话 agent 文本 custom_message 通道词表
+// （SSOT 在契约文件；常量与 assertDetails 在根桶 re-export，schema 仍走 ./contracts 子出口）──
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, assertCrossSessionSendDetails } from './contracts/session-manager-cross-send'
+export type { CrossSessionSend, CrossSessionSendProducer } from './contracts/session-manager-cross-send'
 
 // ── ./extensions/subagent-journal：journal 事件推送协议（事件报告帧经 select 通道 + marker；
 // 写侧实现在 extensions/universal/subagent-workflow host/journal-reporter + subagent-core 落盘出口

@@ -9,8 +9,8 @@
 //   |                       | parentRunId?/stepIndex?/rootSessionId/     |              |
 //   |                       | parentRecordId?/depth/mode/startedAt)      |              |
 //   | record-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.record-binding 写点）|
-//   | record-round-started  | round 序号/epoch                           | resumeRound / reopen 后续轮 |
-//   | record-round-idle     | stopReason/轮统计(turns/tokens 快照)/      | 轮终 markRoundIdle（.state 写点）|
+//   | record-execution-started  | round 序号/epoch                           | resumeRound / reopen 后续轮 |
+//   | record-execution-idle     | stopReason/轮统计(turns/tokens 快照)/      | 轮终 markRoundIdle（.state 写点）|
 //   |                       | result 摘要锚?                            |              |
 //   | record-settled        | stopReason/outcome/error?/endedAt/         | archive / markSettled / legacy 终态 |
 //   |                       | 统计终值/result 摘要锚                     |              |
@@ -125,8 +125,8 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
     expect([...RECORD_EVENT_TYPES]).toEqual([
       "record-created",
       "record-bound",
-      "record-round-started",
-      "record-round-idle",
+      "record-execution-started",
+      "record-execution-idle",
       "record-settled",
       "record-reopened",
       "record-model-override",
@@ -186,7 +186,7 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
     const journal = createRecordEventStream(() => journalDir);
     const first = await journal.append("sa-1", createdInput());
     const second = await journal.append("sa-1", {
-      type: "record-round-started",
+      type: "record-execution-started",
       ts: 1780000001000,
       round: 1,
       epoch: 0,
@@ -262,6 +262,80 @@ describe("行解析（parseRecordEventLine / parseRecordEventFileLine）", () =>
   });
 });
 
+describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（存量磁盘零改写）", () => {
+  beforeEach(() => {
+    journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "record-events-unit-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("旧名帧解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
+    const raw = { type: "record-round-idle", seq: 3, ts: 42, round: 2, turns: 4, totalTokens: 9 };
+    const parsed = parseRecordEventLine(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.type).toBe("record-execution-idle");
+    // 入参对象不被突变（磁盘行字符串重解析恒等价，无隐藏状态）。
+    expect((raw as { type: string }).type).toBe("record-round-idle");
+    expect(parseRecordEventLine({ type: "record-round-started", seq: 2, ts: 41, round: 2, epoch: 0 })?.type).toBe(
+      "record-execution-started",
+    );
+  });
+
+  it("旧名帧过解析门（文件行解析器与信封校验同门）", () => {
+    expect(parseRecordEventFileLine('{"type":"record-round-started","seq":2,"ts":41,"round":1,"epoch":0}')).toMatchObject({
+      type: "record-execution-started",
+      seq: 2,
+    });
+    // 旧名 + 坏信封仍是坏行（归一不放宽校验）。
+    expect(parseRecordEventLine({ type: "record-round-idle", seq: 0, ts: 1 })).toBeNull();
+    // 旧名仅限映射表内两个键；其它 record-round-* 形态仍拒。
+    expect(parseRecordEventLine({ type: "record-round-unknown", seq: 1, ts: 1 })).toBeNull();
+  });
+
+  it("旧名帧 fold 出与同名帧一致的派生状态（status / round / roundIdle）", () => {
+    // 旧名帧以磁盘原始 JSONL 行形态构造（真实兼容面 = 行字符串 → 解析 → fold）。
+    const legacyLines = [
+      '{"type":"record-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","rootSessionId":"r","depth":0,"mode":"background","startedAt":1}',
+      '{"type":"record-round-started","seq":2,"ts":2,"round":1,"epoch":0}',
+      '{"type":"record-round-idle","seq":3,"ts":3,"round":1,"stopReason":"completed","turns":2,"totalTokens":5}',
+    ];
+    const legacy = legacyLines
+      .map((line) => parseRecordEventFileLine(line))
+      .filter((e): e is RecordEvent => e !== undefined);
+    expect(legacy.map((e) => e.type)).toEqual([
+      "record-created",
+      "record-execution-started",
+      "record-execution-idle",
+    ]);
+    const folded = foldRecordEvents(legacy);
+    expect(folded.status).toBe("idle");
+    expect(folded.round).toBe(1);
+    expect(folded.roundIdle?.type).toBe("record-execution-idle");
+    expect(folded.roundIdle?.stopReason).toBe("completed");
+    expect(folded.lastEvent?.type).toBe("record-execution-idle");
+  });
+
+  it("新旧名混序文件：归一后 fold 幂等且序语义保持（旧帧在前新帧在后）", () => {
+    const mixedLines = [
+      '{"type":"record-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","rootSessionId":"r","depth":0,"mode":"background","startedAt":1}',
+      '{"type":"record-round-started","seq":2,"ts":2,"round":1,"epoch":0}',
+      '{"type":"record-execution-idle","seq":3,"ts":3,"round":1,"stopReason":"completed","turns":1,"totalTokens":1}',
+      '{"type":"record-round-started","seq":4,"ts":4,"round":2,"epoch":0}',
+    ];
+    const mixed = mixedLines
+      .map((line) => parseRecordEventFileLine(line))
+      .filter((e): e is RecordEvent => e !== undefined);
+    const folded = foldRecordEvents(mixed);
+    expect(folded.status).toBe("running");
+    expect(folded.round).toBe(2);
+    expect(folded.settled).toBeUndefined();
+    // 同序列重复 fold 逐字段相等（幂等，归一不破坏）。
+    expect(foldRecordEvents(mixed)).toEqual(folded);
+  });
+});
+
 describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
 
   beforeEach(() => {
@@ -284,11 +358,11 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
         engineHandle: { sessionRef: {}, poolKey: "shared" },
         epoch: 0,
       },
-      { type: "record-round-started", seq: 3, ts: 1780000002000, round: 1, epoch: 0 },
-      { type: "record-round-idle", seq: 4, ts: 1780000050000, round: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
+      { type: "record-execution-started", seq: 3, ts: 1780000002000, round: 1, epoch: 0 },
+      { type: "record-execution-idle", seq: 4, ts: 1780000050000, round: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
       { ...settledInput(), seq: 5 },
       { type: "record-reopened", seq: 6, ts: 1780000200000, epoch: 1, round: 0 },
-      { type: "record-round-started", seq: 7, ts: 1780000201000, round: 1, epoch: 1 },
+      { type: "record-execution-started", seq: 7, ts: 1780000201000, round: 1, epoch: 1 },
     ];
   }
 
@@ -300,7 +374,7 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     expect(state.round).toBe(1);
     expect(state.roundIdle?.stopReason).toBe("completed");
     expect(state.lastSeq).toBe(7);
-    expect(state.lastEvent?.type).toBe("record-round-started");
+    expect(state.lastEvent?.type).toBe("record-execution-started");
   });
 
   it("settled 非吸收：record-settled 落终态，reopened/round-started 清除（可续实体回边）", () => {
@@ -362,7 +436,7 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
 
   it("空序列 / 残文件（无 created 帧）宽容：identity 缺席不炸", () => {
     expect(foldRecordEvents([])).toEqual(INITIAL_RECORD_EVENT_FOLD_STATE);
-    const orphan = foldRecordEvents([{ type: "record-round-idle", seq: 1, ts: 1, round: 1, stopReason: "completed", turns: 1, totalTokens: 1 }]);
+    const orphan = foldRecordEvents([{ type: "record-execution-idle", seq: 1, ts: 1, round: 1, stopReason: "completed", turns: 1, totalTokens: 1 }]);
     expect(orphan.identity).toBeUndefined();
     expect(orphan.roundIdle?.turns).toBe(1);
   });
@@ -383,7 +457,7 @@ describe("journal 写读闭环（append → scan → fold）", () => {
     appended.push(await journal.append("sa-1", createdInput()));
     appended.push(
       await journal.append("sa-1", {
-        type: "record-round-started",
+        type: "record-execution-started",
         ts: 1780000001000,
         round: 1,
         epoch: 0,
@@ -659,7 +733,7 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
 // 背景（event-sourcing 收敛）：`.state` 收条与 `.record-binding` 读侧均已退场，
 // 事件流是身份域与统计域的唯一事实源（身份域 + model/thinkingLevel/worktree 在
 // record-created；sessionFile/engine/engineHandle 在 record-bound；收条与统计在
-// record-settled / record-round-idle）。
+// record-settled / record-execution-idle）。
 //
 // 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要 record id，而子文件没有 identity
 // entry 时 id 无从由身份来。结构性入口 = 事件目录本身（文件名主名即 id，文件内
@@ -1203,7 +1277,7 @@ describe("buildRecord：lastError 透传（subagent-observability §3.3.5）", (
 
 describe("lastRoundFromFold：resultSummary 空串保真与旧帧缺席", () => {
   const idleBase = {
-    type: "record-round-idle",
+    type: "record-execution-idle",
     ts: 900,
     round: 1,
     turns: 1,

@@ -77,6 +77,7 @@ const modelShortName = computed(() => {
 const draftText = computed(() => segmentsToText(draftOf(props.sessionId)))
 const hasDraft = computed(() => draftText.value.trim() !== '')
 
+
 // ── Wave-C 视觉 parity（spec §9.2.5 split 发送位重排）───────────────────────────────
 // 占位文案提示浮层可供性（快捷符 / # @ 在场提示）：locales 归 Wave-A 批次，本批以组件内
 // 双语默认值承载（locale 前缀分流，zh 系唯一 zh-CN）；Wave-A 落 locale 后可切回 t()。

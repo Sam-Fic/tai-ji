@@ -369,7 +369,7 @@ function buildMemberIndexByRun(subagents: SubagentRecord[]): {
  * 生效值在场）——它是回执显示态的读取键，切换发生时面板数据源可能尚无任何覆盖载荷
  * （首次切换前两者恒缺席）。subagentId = record 创建事件 identity.id
  * （projectV2Subagent 身份域），与聚合应答成员标识
- * （listAcceptedMemberRunIdsForSwitch 的 ExecutionRecord.id）同源。
+ * （listAcceptedMemberRunIdsForSwitch 的 RecordExecutionState.id）同源。
  * 盖章模型：member.model 在场即透传（经注入的显示词汇翻译；未注入原样透传）——
  * member 缺席时 call.model 保持原值不触碰。
  */

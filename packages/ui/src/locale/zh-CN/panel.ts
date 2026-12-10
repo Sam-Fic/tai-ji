@@ -108,6 +108,7 @@ export default {
     queueEditCancelled: '原消息已撤销，修改内容已作为新消息发送',
     queueEditNotFound: '原消息已不在队列，修改内容已作为新消息发送',
     queueEditUnconfirmed: '原消息投递状态未确认，修改内容已作为新消息发送',
+    queueEditBusy: '原消息正在投递，请稍后重试；修改内容已作为新消息发送',
   },
   message: {
     copy: '复制',
@@ -280,6 +281,10 @@ export default {
     // [notice-family-phrase-detail] 悬停详情面板标题（SystemNotice 结构化行 + ActivityStrip 执行行共用）
     bashCommandLabel: '完整命令',
     noticeDetailLabel: '通知全文',
+    // [card-09-2] 跨会话 agent 文本（send_to_session）：来源短语只承载有界来源标注，
+    // 完整原文（message.content，与 LLM 上下文同文）进悬停详情，不挤进行内把横线压塌。
+    crossSessionSend: '来自会话 {source} 的 agent 消息',
+    crossSessionSendDetailLabel: '消息原文',
     // [system-notice-polish 2026-11-29] smart-context 用户行（结构化 details → ui 组装）：
     // 主体恒为有界短语，数字进 mono meta，细则进悬停详情。为什么在 ui 侧：扩展只交事实
     // （tokens/percent/档位/触发时刻/原因），短语需要 i18n，两条文案源会产生漂移。
@@ -695,7 +700,7 @@ export default {
     // 内核条目态文案（G3：每条未送达消息有明确形态与状态；failed 统一「发送未确认」——
     // 结果未确定（断连/受理失败两成因共用上界口径），行=状态、错误气泡=事件详情分层）
     stateQueued: '排队中',
-    stateInFlight: '投递中',
+    stateDelivering: '投递中',
     stateFailed: '发送未确认',
     cancelQueued: '撤销排队',
     cancelUnavailable: '消息已投递，无法撤销',

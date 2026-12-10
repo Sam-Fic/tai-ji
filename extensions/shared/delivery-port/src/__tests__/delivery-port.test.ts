@@ -19,6 +19,20 @@ import {
 	getDeliveryPort,
 } from "../delivery-port.ts";
 import type { DeliveryPortHost } from "../types.ts";
+import type { DeliveryStore } from "@zhushanwen/session-delivery";
+
+// 透传捕获：createDelivery 参数原样转发真实现，仅旁路记录 config.store 引用（store 装配面用例用）。
+const captured = vi.hoisted(() => ({ store: undefined as DeliveryStore | undefined }));
+vi.mock("@zhushanwen/session-delivery", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zhushanwen/session-delivery")>();
+  return {
+    ...actual,
+    createDelivery: (port, config) => {
+      captured.store = config.store;
+      return actual.createDelivery(port, config);
+    },
+  };
+});
 
 const T0 = 1_700_000_000_000;
 
@@ -416,29 +430,26 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		vi.useRealTimers();
 	});
 
-	it("显式 forget 首败即弃（真注入 throw）：discard 终局列落盘、settled 边沿不重投、重放不复活", () => {
+	it("显式 forget 已随 D9 收敛：首败留队 + 显式上报，不再 discard（承诺不无痕消失）", () => {
 		const h = makeHost();
 		h.sendThrows.value = true; // 注入通道全程 throw
 		const port = createDeliveryPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "fg-1" }), { onFailure: "forget" }).kind).toBe("accepted");
 		// 提交链两段：首投被 commitAsBatch 注入门禁 hold（设计内等待，不计首败、无终局落盘）
-		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）：forget → discard。
-		// settleRejected=1 锚定 discard 由真注入失败触发（hold 路径不计数）。
+		// → kernel.flush() 重提 → 真注入 throw（首败语义生效）。
 		expect(h.sent).toHaveLength(0);
 		expect(port.metrics().settleRejected).toBe(1);
-		// forget → 内核 store.discard → ack entry outcome:"discarded"（持久终局列）
-		const acks = h.ackEntries();
-		expect(acks).toHaveLength(1);
-		expect(acks[0]!["data"]).toMatchObject({ v: 2, id: "fg-1", outcome: "discarded" });
+		// v13.1 D9：失败政策统一——forget 的 discard 写点退役，承诺留册不无痕消失
+		expect(h.ackEntries()).toHaveLength(0);
+		// 显式上报：首败不静默（warn 落痕）
+		expect(h.warn.mock.calls.length).toBeGreaterThan(0);
 
 		h.sendThrows.value = false;
-		h.fireSettled(); // forget 条目已弃（retain 才留守重投）：无重投
-		expect(h.sent).toHaveLength(0);
-
-		// 重放差集同判：discard 条目不复活
+		// 承诺留册可重放：新实例 session_start 差集（outbox − delivered − ack）仍见该条目，
+		// 重放即重投（原 forget 语义为 discard 后「重放不复活」，现收敛为可重放）。
 		const second = createDeliveryPort(h.host);
-		expect(second.recover()).toBe(0);
-		expect(h.sent).toHaveLength(0);
+		expect(second.recover()).toBe(1);
+		expect(h.sent).toHaveLength(1);
 	});
 
 	it("提交窗 hold 拒不计首败：forget 条目不被 discard、留册，重提送达成功", () => {
@@ -1062,4 +1073,85 @@ describe("dispose", () => {
 		expect(h.ackEntries()).toHaveLength(0);
 		_resetDeliveryPortForTest();
 	});
+});
+
+// ─── store 装配面（v13.1 loadAll / markOk 端口半区适配；透传捕获 mock 复用文件头接线）───
+
+function makeCaptureHost() {
+  const entries: Array<Record<string, unknown>> = [];
+  const host: DeliveryPortHost = {
+    appendEntry: (customType, data) => {
+      entries.push({ type: "custom", customType, data });
+    },
+    readSessionEntries: () => entries,
+    isIdle: () => true,
+    sendMessage: vi.fn(),
+    onMessageEnd: vi.fn(() => () => {}),
+    onAgentSettled: vi.fn(() => () => {}),
+    onSessionBeforeCompact: vi.fn(() => () => {}),
+    onSessionCompact: vi.fn(() => () => {}),
+    onSessionCompactFailed: vi.fn(() => () => {}),
+    logger: { warn: vi.fn(), debug: vi.fn() },
+  };
+  return { host, entries };
+}
+
+describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
+  it("空账本 loadAll：records / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
+    const { host } = makeCaptureHost();
+    const port = createDeliveryPort(host);
+    const store = captured.store;
+    expect(store).toBeDefined();
+    expect(store!.loadAll()).toEqual({
+      records: [],
+      okIds: [],
+      corruptLines: 0,
+      legacySettledIds: [],
+    });
+    expect(port).toBeDefined(); // handle 面自检（本测试经构造期装配捕获 store）
+  });
+
+  it("受理后 loadAll：records 取 outbox 全量（含未终局项，重放不丢承诺）；ok 通道恒空", () => {
+    const { host } = makeCaptureHost();
+    const port = createDeliveryPort(host);
+    const store = captured.store!;
+    const receipt = port.deliver({
+      id: "store-facet-1",
+      timing: "steer",
+      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
+    });
+    expect(receipt.kind).toBe("accepted");
+    const snapshot = store.loadAll();
+    expect(snapshot.records).toHaveLength(1);
+    // DeliveryStoreRecord 形状（payload 保真 + 投递时间），非 journal 行型
+    expect(snapshot.records[0]).toMatchObject({
+      id: "store-facet-1",
+      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
+    });
+    expect(snapshot.okIds).toEqual([]);
+    expect(snapshot.corruptLines).toBe(0);
+    // session-entry 介质的 markOk 是可丢索引语义：ok 通道与终局列正交
+    expect(store.hasTerminal("store-facet-1")).toBe(false);
+  });
+
+  it("markOk 契约 no-op：不落 ack、不登记终局、重放差集不变", () => {
+    const { host } = makeCaptureHost();
+    const port = createDeliveryPort(host);
+    const store = captured.store!;
+    port.deliver({
+      id: "store-facet-2",
+      timing: "steer",
+      payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "hi", display: true },
+    });
+    expect(() => store.markOk("store-facet-2")).not.toThrow();
+    // 无 ack entry（no-op 不落盘）、hasTerminal 不翻（ok ≠ 终局）、快照不变
+    expect(store.hasTerminal("store-facet-2")).toBe(false);
+    expect(store.loadAll().records).toHaveLength(1);
+    // 差集重放仍视该条为未销账：同实例幂等（seenIds 挡重入）为 0，
+    // 跨实例（dispose 后重建）差集命中重投——markOk 未制造第二事实源
+    expect(port.recover()).toBe(0);
+    port.dispose();
+    const second = createDeliveryPort(host);
+    expect(second.recover()).toBe(1);
+  });
 });

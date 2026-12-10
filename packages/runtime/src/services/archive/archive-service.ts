@@ -22,6 +22,9 @@ import { basename, join } from 'node:path'
 import type { ArchiveErrorCode, ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { cascadeDeleteSessionContent } from '../session/session-content-cascade.js'
+// DR-1（card-03-2 收口）：归档窗口守卫（与 SessionService 门面 delete / lifecycle 聚合删除
+// 同一单例事实源，见守卫模块文件头）。
+import { sessionMutationGuard } from '../session/session-mutation-guard.js'
 // 段 ⑤ scheduler 任务库分片清点（purge 与 delete 同一删点，purge 走 ledger.cwd）
 import { purgeSchedulerShard } from '../session/scheduler-shard-purge.js'
 import { parseJsonl } from '../../utils/jsonl.js'
@@ -150,7 +153,12 @@ export interface CompressionOutcome {  // oe-exempt:20261020:wip:归档域内部
 const CODEC_ZSTD_3 = 'zstd-3'
 
 export class ArchiveService {
-  private readonly archiveRoot: string
+  /**
+   * 归档根（card-05-4/07-3 起对 handler 暴露只读：includeArchived 的可读性前置检查点；
+   * archive-service 自身语义不变——scanLedgers 对根不可读仍静默空列表，区分「不可读」与
+   * 「从未归档」的职责在 handler）。
+   */
+  readonly archiveRoot: string
   private readonly agentDir: string
   private readonly sessionsRoot: string
   private readonly sessionStoreRoot: string
@@ -202,20 +210,30 @@ export class ArchiveService {
    * 搬移 / writeStagingLedger 簿记骨架）——拆分只为单函数分支数受控，步骤顺序与
    * 错误映射逐条不变。
    */
+  /**
+   * 归档入口（DR-1/card-03-2 同构收口）：变更中守卫登记——GUI 侧栏归档（session-message-handler）
+   * 与 agent archive_session 两入口同经本方法，await 窗口（teardownForArchive 杀 pi / 搬移 /
+   * 压缩派发）内 agent send/watch 在存在性门口被拒、claim 零入账。与 delete 同一守卫单例
+   * （并发 archive∥delete 同 id 的门口互斥由 handler 查询守卫承担；同 id 二次 acquire 由
+   * 引用计数对称释放）。执行体见 archiveInner（原 archive 本体，行为不变）。
+   */
   async archive(sessionId: string): Promise<{ sessionId: string }> {
-    // 门 1：生成中拒绝（D13——杀 pi 会丢尾部未落盘 entry）。
-    if (this.deps.isGenerating(sessionId)) {
-      throw new ArchiveError('archive_generating', `会话正在生成中，无法归档 (sessionId=${sessionId})`)
+    sessionMutationGuard.acquire(sessionId)
+    try {
+      return await this.archiveInner(sessionId)
+    } finally {
+      sessionMutationGuard.release(sessionId)
     }
-    // 门 2：归档目录已存在该 sessionId 的簿记（两态与恢复中标记都算在档）。
-    const existing = findLedgerBySessionId(this.archiveRoot, sessionId, this.deps.warn)
-    if (existing !== null) {
-      throw new ArchiveError(
-        'archive_already_archived',
-        `该会话已有归档记录，请先在归档列表恢复或彻底删除该条 (sessionId=${sessionId})`,
-      )
-    }
-    // 定位：活跃（内存 Map）优先，其次扫描态（磁盘）。
+  }
+
+  /** 归档定位段：活跃（内存 Map）优先，其次扫描态（磁盘）；两侧均无 = 无归档对象 fail-fast。
+   * isActive = 活跃/扫描二选一判定，与定位同源（同一 snapshot，不二次查询）。 */
+  private locateArchiveSources(sessionId: string): {
+    cwd: string
+    locatedMainPath: string
+    originalFile: string
+    isActive: boolean
+  } {
     const active = this.deps.getActiveSession(sessionId)
     const scanned = this.deps.findScannedSession(sessionId)
     const rawCwd = active?.cwd ?? scanned?.cwd
@@ -231,28 +249,65 @@ export class ArchiveService {
     // cwd 已被删除（worktree 清理）时 realpath ENOENT——保持原样（无可对齐的分桶真值，
     // 编码维持调用方事实）。
     const cwd = realpathOrSelf(rawCwd)
-    const originalFile = basename(locatedMainPath)
-    // 主文件在场判定 + 未解析路径修正（条目 26/27）：
-    // - locatedMainPath 缺席磁盘且 realpath 分桶存在同名主文件 → 定位源携带的是未解析
-    //   cwd 派生路径，改用分桶真值为搬移源；
-    // - 两侧都缺席 = 零消息 session（pi 首次 flush 前主文件未落盘，规则 #6）→ 空归档
-    //   语义：成功返回，跳过主文件搬移与压缩任务（无内容可压），簿记 name 回退 sessionId。
-    let mainPath: string | undefined = locatedMainPath
-    if (!existsSync(mainPath)) {
-      const resolvedCandidate = sessionOriginalPath(this.sessionsRoot, cwd, originalFile)
-      mainPath = existsSync(resolvedCandidate) ? resolvedCandidate : undefined
-    }
-    const unitDir = archiveUnitDir(this.archiveRoot, cwd)
-    // 门 3：目标盘写失败（建桶目录失败即映射 archive_io_error——后续搬移/簿记写入同映射）。
+    return { cwd, locatedMainPath, originalFile: basename(locatedMainPath), isActive: active !== undefined }
+  }
+
+  /** 主文件在场判定 + 未解析路径修正（条目 26/27）：
+   * - locatedMainPath 缺席磁盘且 realpath 分桶存在同名主文件 → 定位源携带的是未解析
+   *   cwd 派生路径，改用分桶真值为搬移源；
+   * - 两侧都缺席 = 零消息 session（pi 首次 flush 前主文件未落盘，规则 #6）→ 空归档
+   *   语义：成功返回，跳过主文件搬移与压缩任务（无内容可压），簿记 name 回退 sessionId。 */
+  private resolveMainPath(locatedMainPath: string, cwd: string, originalFile: string): string | undefined {
+    if (existsSync(locatedMainPath)) return locatedMainPath
+    const resolvedCandidate = sessionOriginalPath(this.sessionsRoot, cwd, originalFile)
+    return existsSync(resolvedCandidate) ? resolvedCandidate : undefined
+  }
+
+  /** 门 3：目标盘写失败（建桶目录失败即映射 archive_io_error——后续搬移/簿记写入同映射）。 */
+  private createArchiveUnitDir(unitDir: string): void {
     try {
       mkdirSync(unitDir, { recursive: true })
     } catch (e: unknown) {
       throw new ArchiveError('archive_io_error', `归档目录创建失败: ${unitDir} (${toMessage(e)})`)
     }
+  }
+
+  /** 后台压缩任务排队（reply 后异步执行；经在途任务表串行化）。零消息空归档不派发——
+   * runCompression 对缺席明文的形态是幂等跳过，直接不排队省一次空转与误导性 warn，
+   * 条目保持 staging（空单元的稳定态；自愈行 1 对无明文无压缩体的条目不重排）。 */
+  private queueCompressionIfMain(
+    stagingLedger: ArchiveLedgerStaging,
+    unitDir: string,
+    sessionId: string,
+    mainPath: string | undefined,
+  ): void {
+    if (mainPath === undefined) return
+    void this.queueCompression(stagingLedger, unitDir).catch((e: unknown) => {
+      this.deps.warn(`[archive] 后台压缩任务失败（条目保持 staging 态，启动自愈重试）(sessionId=${sessionId}): ${toMessage(e)}`)
+    })
+  }
+
+  private async archiveInner(sessionId: string): Promise<{ sessionId: string }> {
+    // 门 1：生成中拒绝（D13——杀 pi 会丢尾部未落盘 entry）。
+    if (this.deps.isGenerating(sessionId)) {
+      throw new ArchiveError('archive_generating', `会话正在生成中，无法归档 (sessionId=${sessionId})`)
+    }
+    // 门 2：归档目录已存在该 sessionId 的簿记（两态与恢复中标记都算在档）。
+    const existing = findLedgerBySessionId(this.archiveRoot, sessionId, this.deps.warn)
+    if (existing !== null) {
+      throw new ArchiveError(
+        'archive_already_archived',
+        `该会话已有归档记录，请先在归档列表恢复或彻底删除该条 (sessionId=${sessionId})`,
+      )
+    }
+    const { cwd, locatedMainPath, originalFile, isActive } = this.locateArchiveSources(sessionId)
+    const mainPath = this.resolveMainPath(locatedMainPath, cwd, originalFile)
+    const unitDir = archiveUnitDir(this.archiveRoot, cwd)
+    this.createArchiveUnitDir(unitDir)
 
     // 活跃/非活跃共用：停止名下 btw 线（D8——不停止则线进程持有 mainSid 上下文继续写
     // 留置的 btw/ 域，与主 session 退场状态矛盾）。活跃分支五步复刻 delete（D5 步骤 2）。
-    await this.teardownForArchive(sessionId, cwd, active !== undefined)
+    await this.teardownForArchive(sessionId, cwd, isActive)
 
     // 搬移（顺序固定，D5 步骤 3）：旁挂六类 → 主文件（零消息形态跳过）→ 附件三目录
     //（源缺失跳过）。旁挂枚举锚定定位路径——sidecar 由 taiji 按 sessionFilePath 写入
@@ -266,14 +321,7 @@ export class ArchiveService {
     this.deps.invalidateScanCache()
     this.deps.broadcastSessionList()
 
-    // 后台压缩任务（reply 后异步执行；经在途任务表串行化）。零消息空归档不派发——
-    // runCompression 对缺席明文的形态是幂等跳过，直接不排队省一次空转与误导性 warn，
-    // 条目保持 staging（空单元的稳定态；自愈行 1 对无明文无压缩体的条目不重排）。
-    if (mainPath !== undefined) {
-      void this.queueCompression(stagingLedger, unitDir).catch((e: unknown) => {
-        this.deps.warn(`[archive] 后台压缩任务失败（条目保持 staging 态，启动自愈重试）(sessionId=${sessionId}): ${toMessage(e)}`)
-      })
-    }
+    this.queueCompressionIfMain(stagingLedger, unitDir, sessionId, mainPath)
     return { sessionId }
   }
 

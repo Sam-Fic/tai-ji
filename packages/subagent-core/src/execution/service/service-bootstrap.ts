@@ -19,8 +19,8 @@ import type { UiRequestHandler } from "../ui/dialog-queue.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { StatusFilter } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
-import type { RecordSnapshot, SubagentRecord } from "../assembly/types.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { CloseSubagentResult, RecordSnapshot, SubagentRecord } from "../assembly/types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
 /** [D4 查询范围聚合] 读模型轴（record 快照读取 + store 订阅）——Service 上的
@@ -50,12 +50,12 @@ export interface SubagentQueries {
    投递编排，只动 chatActions 组。 */
 export interface SubagentChatActions {
   /** 按 id 查 record 并做归属校验（message/close action 的统一入口）。 */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): ExecutionRecord;
-  /** close action 的统一行为分流（running 子态 × force）。 */
-  closeSubagent(record: ExecutionRecord, force: boolean): Promise<void>;
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState;
+  /** close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。 */
+  closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult>;
   /** message 统一投递入口（modeless：全 record → ConversationContinuation.onMessage，
    *  [H1 U6] interrupt 参数随 D2 打断统一语义退役）。 */
-  deliverChatMessage(record: ExecutionRecord, text: string): Promise<void>;
+  deliverChatMessage(record: RecordExecutionState, text: string): Promise<void>;
 }
 
 /**
@@ -70,6 +70,12 @@ export interface SubagentServiceInit {
   modelService: ModelConfigService;
   /** 缓存的主 session file 获取函数（fork source 解析用）。 */
   getMainSessionFile?: () => string | undefined;
+  /**
+   * [v13.1 D1a][AB-01] 目标未结清投递承诺计数（close 回执 `pending:N` 数据源）。宿主按
+   * 自己的承诺集实现；键 = 目标会话 id（投递记录文件键空间，非 record.id）；缺席 =
+   * close 回执省略 pending（未知不虚构 0）。
+   */
+  countUnsettledDeliveries?: (sessionId: string) => number | undefined;
   /** W2: UI 请求处理回调（ask_user 扩展）。
    *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。 */
   uiRequestHandler?: UiRequestHandler;

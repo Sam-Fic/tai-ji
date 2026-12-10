@@ -48,7 +48,7 @@ import {
   IDENTITY_HEAD_BYTES,
 } from "./session-reconstructor.ts";
 import type { ClosedReason, ExecutionMode, ExecutionStatus, RecordOrigin, ZcodeTranscriptRef } from "../domain/record-types.ts";
-import type { ExecutionRecord, RoundFacts } from "../domain/record-model.ts";
+import type { RecordExecutionState, RoundFacts } from "../domain/record-model.ts";
 import type { SubagentRecord, SubagentListLastRound } from "../assembly/types.ts";
 import { CLOSED_REASONS as CLOSED_REASON_LIST, ROUND_TERMINAL_STOP_REASONS } from "../domain/record-types.ts";
 import { isZcodeTranscriptRef, isValidStopReason } from "../domain/record-model.ts";
@@ -160,7 +160,14 @@ export function compareRecords(a: SubagentRecord, b: SubagentRecord): number {
 }
 
 /**
- * manifest status → ExecutionStatus 运行时检查映射。
+ * [v13.1 波 7 收编登记] manifest status → ExecutionStatus 读侧单点（兼容读，非派生）：
+ *
+ * 权威源链：活态/事件流域的 status 唯一派生点 = record-status-projection
+ * （deriveStatusFromEvents，波 5）；本函数是 **受限遗留双写的兼容读面**——输入是
+ * manifest 快照（session-reader 直读主路径数据源，停写需其先切，副本剃刀 #5），
+ * 不是事件流也不是 v2 条目，故不并入投影函数族；退役条件 = session-reader 切换
+ * 后 manifest.status 停写（design.md「受限遗留」条款）。与投影的一致性由写侧保证
+ * （manifest executionStatus 与 fold.status 同点物化）。
  *
  * manifest 写 running/closed/cancelled 三态（ManifestRecord.status union——
  * session-reader 兼容契约，保留），但磁盘文件可能陈旧（含历史 "completed"/"failed"/
@@ -339,6 +346,12 @@ export function v2PairToRecord(
     agent: registered.agent,
     task: registered.task,
     slug: registered.slug,
+    // [v13.1 波 7 收编登记] status = v2 条目定界派生（「有终态条目 → idle，无 →
+    // running」）：输入域 = v2 条目（无事件流的重建面——entry-only / zcode），事件流
+    // 在场时由 fold.status 投影定态（record-status-projection 唯一派生点），两域边界
+    // 语义等价性由 record-status-projection.test.ts 的跨域对拍测试机检（同数据上
+    // 「settled 在场」⟺「fold settled 在场」→ 同值 idle/running）。本函数是条目域
+    // 的投影表达，非第二套独立推导。
     status: settled !== undefined ? "idle" : "running",
     ...(settled?.stopReason !== undefined ? { stopReason: settled.stopReason } : {}),
     ...(settled?.outcome !== undefined ? { outcome: settled.outcome } : {}),
@@ -364,7 +377,7 @@ export function v2PairToRecord(
  * 筛选形态——显式 transcriptRef 优先 / engineHandle.sessionRef 单源）。pi record 恒
  * undefined（sessionFile 载体在，锚分派的 pi 路径优先）。
  */
-export function zcodeRefOf(record: ExecutionRecord): ZcodeTranscriptRef | undefined {
+export function zcodeRefOf(record: RecordExecutionState): ZcodeTranscriptRef | undefined {
   const anchor = transcriptAnchorOf(record);
   return anchor !== undefined && isZcodeTranscriptRef(anchor) ? anchor : undefined;
 }
@@ -487,7 +500,7 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
  *
  * 产出形态 = { status: "idle", reason, endedAt }（`StateMarker` 的现役 idle 形态）：
  *   - `record-settled` 在场 → 终局收条（endedAt 用事件自带时间）；
- *   - 否则 `record-round-idle` **且它是最后一条事件** → 轮终收条（endedAt 用该事件
+ *   - 否则 `record-execution-idle` **且它是最后一条事件** → 轮终收条（endedAt 用该事件
  *     时间；记录停在轮终未终局）；
  *   - 其余 → undefined（无收条 = 在途中断，与 sidecar 缺席同语义）。
  *
@@ -882,6 +895,10 @@ export function buildRecord(
   //（fold 折出的终局/轮终帧；无收条则 interrupted-by-restart）。崩溃恢复不再区分
   //「终态不可逆 / 纳管可保留 / 直断 gc」——不存在不可逆终态；崩溃后 running 只在
   // 轮次在途时有意义，必然空闲。
+  // [v13.1 波 7 收编登记] 本行是 SM-2「崩溃即空闲」恢复规则（进程生死二态），
+  // **有意覆盖**事件流投影（fold.status 在崩溃后的 record-execution-started 尾帧上
+  // 恒 running——进程已死则事实为 idle）：恢复规则不是第二套派生，是投影结果上的
+  // 生存态修正；登记处 = record-events.ts RecordEventFoldState.status 注释（波 5）。
   markReconstructedStatus(rec, "idle");
   if (m.state !== undefined) {
     // 收条（markSettled 写侧经 stateMarkerFromFold 折出，恒 status=idle）：stopReason =
@@ -915,7 +932,7 @@ export function buildRecord(
  *  终态化后的 executionStatus = idle（closedReason 遗留位区分死因）。
  *  [U8 / B-restart] engine/engineHandle 域随终态派生视图下行（zcode 终态 record 的
  *  manifest 兜底锚，与 derived/batch 派生视图同域）。 */
-export function terminalManifestRecord(record: ExecutionRecord): ManifestRecord {
+export function terminalManifestRecord(record: RecordExecutionState): ManifestRecord {
   return {
     id: record.id,
     rootSessionId: record.rootSessionId ?? "",
@@ -1065,8 +1082,8 @@ export function manifestToSubagent(m: ManifestRecord): SubagentRecord | null {
 // 内存源派生视图与孤儿 merge
 // ============================================================
 
-/** ExecutionRecord → SubagentRecord（内存源派生视图）。 */
-export function recordToSubagent(r: ExecutionRecord): SubagentRecord {
+/** RecordExecutionState → SubagentRecord（内存源派生视图）。 */
+export function recordToSubagent(r: RecordExecutionState): SubagentRecord {
   return {
     id: r.id,
     agent: r.agent,
@@ -1152,11 +1169,11 @@ export function recordToSubagent(r: ExecutionRecord): SubagentRecord {
  * 解析命中覆盖）。折叠缺席（从未覆盖）时保持 undefined 零影响。
  */
 function hydrateModelOverride(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   override: RecordModelOverrideEvent | undefined,
 ): void {
   if (record.modelOverride !== undefined || override === undefined) return;
-  type MutableOverrideRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRecord[K] };
+  type MutableOverrideRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
   (record as MutableOverrideRecord).modelOverride = copyModelOverride(override);
 }
 
@@ -1180,7 +1197,7 @@ function isRoundTerminalStopReason(v: string | undefined): v is (typeof ROUND_TE
   return v !== undefined && (ROUND_TERMINAL_STOP_REASONS as readonly string[]).includes(v);
 }
 
-function hydrateRoundFactsAndError(record: ExecutionRecord, fold: RecordEventFoldState): void {
+function hydrateRoundFactsAndError(record: RecordExecutionState, fold: RecordEventFoldState): void {
   const idle = fold.roundIdle;
   if (record.lastRound === undefined && idle !== undefined) {
     const facts = roundFactsFromIdle(idle);
@@ -1208,7 +1225,7 @@ function roundFactsFromIdle(
 
 /** lastError 水合（缺省回填，非空不覆盖）：最近帧带失败原文优先；最近帧无失败时回落另一收条槽（失败事实只追加不清空的内存语义——成功收条不抹掉更早的失败原文）。 */
 function hydrateLastError(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   fold: RecordEventFoldState,
   idle: RecordEventFoldState["roundIdle"],
 ): void {
@@ -1220,7 +1237,7 @@ function hydrateLastError(
   if (errorFact !== undefined) record.lastError = errorFact;
 }
 
-export function hydrateReviveBaseline(record: ExecutionRecord, fold: RecordEventFoldState | undefined): void {
+export function hydrateReviveBaseline(record: RecordExecutionState, fold: RecordEventFoldState | undefined): void {
   if (fold === undefined) return;
   const stats = baselineStatisticsFromFold(fold);
   if (stats.turns !== undefined) record.turnCount = Math.max(record.turnCount, stats.turns);

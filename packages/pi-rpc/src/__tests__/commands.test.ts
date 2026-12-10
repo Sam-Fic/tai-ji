@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   buildPromptParams,
+  buildInternalCustomMessageParams,
   buildSteerParams,
   buildFollowUpParams,
   buildSwitchSessionParams,
@@ -40,6 +41,54 @@ describe('buildPromptParams', () => {
     expect(buildPromptParams({ message: 'm', streamingBehavior: 'steer' }).streamingBehavior).toBe('steer')
     expect(buildPromptParams({ message: 'm', streamingBehavior: 'followUp' }).streamingBehavior).toBe('followUp')
     expect('streamingBehavior' in buildPromptParams({ message: 'm' })).toBe(false)
+  })
+})
+
+describe('buildInternalCustomMessageParams（card-09-2 跨会话 custom_message 桥）', () => {
+  const payload = {
+    content: '首行\nsecond line "quoted" 中文',
+    details: {
+      schemaVersion: 1,
+      kind: 'agent-cross-session-send',
+      sourceSessionId: 'src-session',
+      sourceLabel: 'label A',
+      sourceKind: 'agent',
+      targetSessionId: 'tgt-session',
+      deliveryId: 'delivery-1',
+      sentAt: '2026-12-08T00:00:00.000Z',
+    },
+    deliverAs: 'steer' as const,
+  }
+  const prefix = '/__taiji_cross_session_send__ '
+
+  it('帧形状：仅 {message:"/__taiji_cross_session_send__ <base64>"}，无 streamingBehavior/images', () => {
+    const params = buildInternalCustomMessageParams(payload)
+    expect(Object.keys(params)).toEqual(['message'])
+    const message = params.message as string
+    expect(message.startsWith(prefix)).toBe(true)
+    expect('streamingBehavior' in params).toBe(false)
+    expect('images' in params).toBe(false)
+    expect(message.includes('\n')).toBe(false)
+  })
+
+  it('base64 往返：换行 / 引号 / 中文 / details 原样还原，deliverAs 透传', () => {
+    const message = buildInternalCustomMessageParams(payload).message as string
+    const encoded = message.slice(prefix.length)
+    expect(encoded).not.toMatch(/[\r\n]/)
+    expect(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'))).toEqual(payload)
+  })
+
+  it('省略 deliverAs：载荷不带该键（idle 分支交给 pi sendCustomMessage）', () => {
+    const simple = { content: 'x', details: { kind: 'agent-cross-session-send' } }
+    const message = buildInternalCustomMessageParams(simple).message as string
+    expect(JSON.parse(Buffer.from(message.slice(prefix.length), 'base64').toString('utf8'))).toEqual(simple)
+  })
+
+  it('完整 prompt 帧：{id,type:"prompt",message}，仍是单行', () => {
+    const params = buildInternalCustomMessageParams(payload)
+    const frame = serializeCommandFrame('cs-1', 'prompt', params)
+    expect(JSON.parse(frame)).toEqual({ id: 'cs-1', type: 'prompt', message: params.message })
+    expect(frame.includes('\n')).toBe(false)
   })
 })
 

@@ -408,7 +408,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
     const eventsPath = join(recordsDir, 'sa-early.events')
     const created = { type: 'record-events', id: 'sa-early', ver: 1 }
     const createdFrame = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-early', agent: 'worker', task: 't', slug: 's', origin: 'tool', rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
-    const roundStarted = { type: 'record-round-started', seq: 2, ts: 1100, id: 'sa-early', round: 1 }
+    const roundStarted = { type: 'record-execution-started', seq: 2, ts: 1100, id: 'sa-early', round: 1 }
     writeFileSync(eventsPath, [created, createdFrame, roundStarted].map((l) => JSON.stringify(l)).join('\n') + '\n')
     try {
       piAgentDirRef.dir = dir
@@ -485,10 +485,10 @@ describe('refreshRecordEntries：拉取与发布', () => {
     const created = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-lr', agent: 'worker', task: 't', slug: 's', origin: 'tool', rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
     // 两轮收条事实字段刻意同值（stopReason/turns/totalTokens/resultSummary）——
     // 第二轮仅多 promptDisposition（lastRound 的键）。
-    const roundIdle1 = { type: 'record-round-idle', seq: 2, ts: 2000, round: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
+    const roundIdle1 = { type: 'record-execution-idle', seq: 2, ts: 2000, round: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
     const reopened = { type: 'record-reopened', seq: 3, ts: 3000, epoch: 2, round: 0 }
-    const roundStarted = { type: 'record-round-started', seq: 4, ts: 3100, round: 2, epoch: 2 }
-    const roundIdle2 = { type: 'record-round-idle', seq: 5, ts: 4000, round: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
+    const roundStarted = { type: 'record-execution-started', seq: 4, ts: 3100, round: 2, epoch: 2 }
+    const roundIdle2 = { type: 'record-execution-idle', seq: 5, ts: 4000, round: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
     writeFileSync(eventsPath, [header, created, roundIdle1].map((l) => JSON.stringify(l)).join('\n') + '\n')
     interface WireMember {
       subagentId: string

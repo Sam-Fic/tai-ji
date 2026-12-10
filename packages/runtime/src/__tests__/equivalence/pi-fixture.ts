@@ -124,6 +124,11 @@ export interface PiFixtureOptions {
    */
   sessionDir?: string
   /**
+   * 显式打开既有 session（`--session <path|id>`）：崩溃重启用例用它续写同一会话文件
+   * （缺省 = pi 按 session-dir 新建/挑选，重启语义不成立）。
+   */
+  session?: string
+  /**
    * 写入临时 agentDir 全局 settings.json 的 defaultTools 字段（pi settings 语义：
    * `+name` 增量条目 = 默认工具集之上追加激活）。驱动 exposure=deferred 的 extension
    * 工具时必需——deferred 工具不进模型声明侧，脚本化 toolCall 会被 pi 判
@@ -182,6 +187,10 @@ export interface PiFixture {
   recover(): Promise<void>
   /** kill 子进程（SIGTERM → 2s 上限 → SIGKILL）+ 删除临时目录；幂等 */
   dispose(): Promise<void>
+  /** 硬崩（SIGKILL，无收尾）：崩溃重启用例的「kill -9」形态；幂等 */
+  kill9(): void
+  /** 等进程退出（kill9 后；超时抛错） */
+  waitForExit(timeoutMs?: number): Promise<void>
 }
 
 // PI_PATH / detectPi 已下沉 ./pi-environment.ts（叶子模块，解与 real-pi-gate 的循环依赖；
@@ -316,6 +325,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultTools: options.agentDefaultTools }))
   }
   const args = ['--mode', 'rpc', '--session-dir', sessionDir]
+  if (options.session !== undefined) args.push('--session', options.session)
   if (model) args.push('--model', model)
   args.push('--approve')
   if (fauxMode) args.push('--extension', FAUX_LLM_EXT_PATH)
@@ -548,6 +558,22 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     })
   }
 
+  const kill9 = (): void => {
+    if (exited) return
+    proc.kill('SIGKILL')
+  }
+
+  const waitForExit = async (timeoutMs = KILL_TIMEOUT_MS): Promise<void> => {
+    if (exited) return
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`pi process did not exit within ${timeoutMs}ms`)), timeoutMs)
+      proc.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+
   let disposed = false
   const dispose = async (): Promise<void> => {
     if (disposed) return
@@ -596,5 +622,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     runTurn,
     recover,
     dispose,
+    kill9,
+    waitForExit,
   }
 }

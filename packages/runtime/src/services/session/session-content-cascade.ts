@@ -85,6 +85,10 @@ type SubagentRecordEntry = SubagentRecordRegisteredEntryData | SubagentRecordSet
  * 现役/退场锚定（防名单与 subagent-core 写点漂移）：
  * - `.record-binding` = 现役绑定 sidecar，写点单一入口 subagent-core
  *   `state-marker.ts` 的 `RECORD_BINDING_SIDECAR_EXT`（该侧注释反向锚定本名单）；
+ * - `.agent.json` = 现役角色标记 sidecar，写点单一入口 subagent-core
+ *   `agent-binding-sidecar.ts` 的 `writeSubagentRoleBinding`（spawn 链；该侧注释
+ *   反向锚定本名单）+ runtime `session-file-utils.persistAgentBinding`（managed
+ *   session 创建路径，格式 SSOT）；
  * - `.alive` = 现役操作租约，写点单一入口 subagent-core `alive-store.ts` 的
  *   `writeAliveMarker`；
  * - `.state` / `.finalized` / `.cancelled` = 写侧已退场的旧收条 sidecar（收条改由
@@ -93,6 +97,7 @@ type SubagentRecordEntry = SubagentRecordRegisteredEntryData | SubagentRecordSet
  */
 const SUBAGENT_SESSION_SIDECAR_EXTS: readonly string[] = [
   '.record-binding',
+  '.agent.json',
   '.alive',
   '.state',
   '.cancelled',

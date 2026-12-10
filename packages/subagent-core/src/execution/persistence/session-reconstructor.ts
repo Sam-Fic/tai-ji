@@ -7,7 +7,7 @@
 // collectRecords 读时用本模块从 session.jsonl 重建 turns[]，恢复 eventLog/result/error
 // 等富数据——session.jsonl 是唯一 source of truth（history.jsonl 已废弃）。
 //
-// 身份恢复：session.jsonl 的 header 不含 ExecutionRecord.id / agent / mode，故
+// 身份恢复：session.jsonl 的 header 不含 RecordExecutionState.id / agent / mode，故
 // subagent 扩展（subagent-workflow session-lifecycle，pi.appendEntry 唯一写入点）在
 // 创建 session 后立即写一条 custom entry（customType:"subagent-identity"）
 // 携带 {id, agent, mode, task, startedAt}。本模块读这条 entry 恢复身份。

@@ -26,7 +26,7 @@ function makeFixture(writeSegments: UseChatDeps['writeSegments']) {
   const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() }
   const deps: UseChatDeps = {
     chatApi: {
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
       send: vi.fn(),
       subagentAction: vi.fn(),
       abort: vi.fn(),

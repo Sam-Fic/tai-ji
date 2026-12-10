@@ -27,6 +27,7 @@ import { i18n } from '../../i18n'
 import { draftOf, resetSessionsRuntimeForTesting, setDraft } from '../../shell/sessions-runtime'
 import { __testing as compactTesting } from '../../shell/input-compactness'
 import { addUploadingAttachment } from '../../shell/attachments'
+import { __testing as errorBarTesting, errorBarMessage } from '../../shell/error-bar'
 import {
   beginQueueEdit,
   chatStore,
@@ -44,7 +45,7 @@ const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef
       clientUuid: string,
       content: string,
       segments?: unknown[],
-    ) => Promise<{ clientUuid: string; edited: boolean; reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' }>
+    ) => Promise<{ clientUuid: string; edited: boolean; reason?: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' }>
   >(),
   appendNoticeMock: vi.fn(),
   chatIsActiveRef: { value: false },
@@ -112,6 +113,7 @@ function tOf(key: string): string {
 beforeEach(() => {
   resetSessionsRuntimeForTesting()
   resetChatModuleStateForTest()
+  errorBarTesting.resetErrorBarForTest()
   // 真实 chat 分区清退（通知断言消费真实分区——跨用例残留会串行）
   chatStore.disposeSession(SID)
   sendMock.mockReset()
@@ -325,6 +327,24 @@ describe('锚定编辑降级路径（chat-flow-consistency D6：edited=false 按
     expect(sendMock).toHaveBeenCalledTimes(1)
     expect(readDraft(wrapper)).toContain('降级失败的内容')
     expect(draftOf(SID)).toEqual([{ type: 'text', text: '降级失败的内容' }])
+    wrapper.unmount()
+  })
+
+  it('edit 回执 reason=busy（v13.1 新增词值）→ 错误条分型文案（editBusy）；内容仍降级照发', async () => {
+    const wrapper = mountComposer()
+    beginQueueEdit(SID, 'anchor-entry')
+    editDeliveryMock.mockResolvedValue({ clientUuid: 'anchor-entry', edited: false, reason: 'busy' })
+
+    writeDraft(wrapper, 'busy 降级的内容')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+
+    // 分型文案进错误条（Q3 toast 单槽；文案经 i18n 取值不硬编码）
+    expect(errorBarMessage.value).toBe(i18n.global.t('mobile.queueStrip.editBusy'))
+    // 降级照发（错误条分型不拦截投递，内容不丢）
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(readDraft(wrapper)).toBe('')
     wrapper.unmount()
   })
 })

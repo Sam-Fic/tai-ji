@@ -47,6 +47,8 @@ vi.mock('vue-i18n', async () => {
     'panel.message.smartContextCompactionBusy': '压缩进行中',
     'panel.message.smartContextCompactionNotStarted': '压缩未启动',
     'panel.message.smartContextGeneric': '上下文通知',
+    'panel.message.crossSessionSend': '来自会话 {source} 的 agent 消息',
+    'panel.message.crossSessionSendDetailLabel': '消息原文',
     'panel.message.compactionSummaryLabel': '压缩摘要',
     'common.copy': '复制',
     'common.copied': '已复制',
@@ -60,6 +62,7 @@ vi.mock('vue-i18n', async () => {
 import { mount } from '@vue/test-utils'
 import { SystemNotice } from '@taiji/ui'
 import { PI_RESPAWN_NOTICE_CUSTOM_TYPE } from '@taiji/shared'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import type { Message } from '@taiji/shared'
 
 const NOW = Date.now()
@@ -859,5 +862,87 @@ describe('SystemNotice smart-context 用户行（system-notice-polish 2026-11-29
     const empty = mount(SystemNotice, { props: { message: scMessage({ source: 'threshold-reminder' }) } })
     expect(empty.find('[data-testid="system-notice-text"]').text()).toBe('')
     empty.unmount()
+  })
+})
+
+// ── 跨会话 agent 文本行（card-09-2）────────────────────────────────────────
+// details 只承载来源标注（不进 LLM），content 是送给目标 agent 的原文。UI 用有界来源短语
+// 占行内主体，完整原文挂悬停详情；details 畸形 → 降级兜底 system 行，不静默丢消息。
+
+function crossSendMessage(over: Omit<Partial<Message>, 'details'> & { details?: unknown } = {}): Message {
+  return {
+    id: 'cs-1',
+    role: 'system',
+    customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+    content: '请把这段需求按模块拆成任务：先做鉴权重构，再补端到端测试，最后更新文档。',
+    details: {
+      schemaVersion: 1,
+      kind: 'agent-cross-session-send',
+      sourceSessionId: 'abcd1234-5678-90ef-1234-567890abcdef',
+      sourceLabel: '需求梳理会话',
+      sourceKind: 'agent',
+      targetSessionId: 'target-session-1',
+      deliveryId: 'delivery-1',
+      sentAt: '2026-12-08T10:00:00.000Z',
+    },
+    display: true,
+    status: 'complete',
+    timestamp: NOW,
+    ...over,
+  } as unknown as Message
+}
+
+describe('SystemNotice 跨会话 agent 文本行（card-09-2）', () => {
+  afterEach(() => {
+    document.querySelector('[data-testid="system-notice-detail"]')?.remove()
+  })
+
+  it('details 合法 → 行内只有有界来源短语，完整原文进悬停详情（不挤塌横线）', async () => {
+    const wrapper = mount(SystemNotice, { props: { message: crossSendMessage() } })
+    const row = wrapper.find('.system-notice')
+    expect(row.exists()).toBe(true)
+    expect(row.find('[data-testid="system-notice-text"]').text()).toBe('来自会话 需求梳理会话 的 agent 消息')
+    // 长原文不内联（方案 A 纪律：行内 flex 不被无界载荷压塌）
+    expect(row.text()).not.toContain('请把这段需求')
+    // 两端渐隐横线完整保留（族规格不被本分支破坏）
+    expect(row.findAll('span.h-px')).toHaveLength(2)
+
+    const detail = await openDetailAndQuery(wrapper)
+    expect(detail).not.toBeNull()
+    expect(detail?.querySelector('[data-testid="system-notice-detail-body"]')?.textContent).toBe(
+      crossSendMessage().content,
+    )
+    expect(detail?.textContent).toContain('消息原文')
+    wrapper.unmount()
+  })
+
+  it('sourceLabel 缺失 → 短语回退 sourceSessionId 短 id（8 字符）', () => {
+    const details = { ...(crossSendMessage().details as Record<string, unknown>) }
+    delete details.sourceLabel
+    const wrapper = mount(SystemNotice, { props: { message: crossSendMessage({ details }) } })
+    expect(wrapper.find('[data-testid="system-notice-text"]').text()).toBe('来自会话 abcd1234 的 agent 消息')
+    wrapper.unmount()
+  })
+
+  it('details 畸形 → 降级兜底 system 行，原文仍可见（不静默消失）', () => {
+    const wrapper = mount(SystemNotice, {
+      props: { message: crossSendMessage({ details: { kind: 'agent-cross-session-send' } }) },
+    })
+    const row = wrapper.find('.system-notice')
+    expect(row.exists()).toBe(true)
+    expect(row.find('svg').classes()).toContain('lucide-info')
+    expect(row.find('[data-testid="system-notice-text"]').text()).toContain('请把这段需求')
+    wrapper.unmount()
+  })
+
+  it('来源与原文只用文本节点渲染：含 HTML 的原文不会变成真实元素', async () => {
+    const raw = '<img src=x onerror="window.__crossSendXss=1">'
+    const wrapper = mount(SystemNotice, { props: { message: crossSendMessage({ content: raw }) } })
+    expect(wrapper.find('img').exists()).toBe(false)
+    const detail = await openDetailAndQuery(wrapper)
+    expect(detail?.querySelector('[data-testid="system-notice-detail-body"]')?.textContent).toBe(raw)
+    expect(detail?.querySelector('img')).toBeNull()
+    expect((window as unknown as Record<string, unknown>).__crossSendXss).toBeUndefined()
+    wrapper.unmount()
   })
 })

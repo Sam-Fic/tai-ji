@@ -198,6 +198,7 @@ function createFakePi(): {
     },
     on: noop,
     sendMessage: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
   return { pi, entries, emits };
 }
@@ -281,6 +282,7 @@ async function mountWithLoadAll(loadAll: () => Promise<WorkflowRunType[]>): Prom
     },
     sendMessage: noop,
     registerMessageRenderer: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
 
   subagentsExtension(pi);
@@ -665,6 +667,7 @@ describe("deps 检查单一出口（lazyDeps 属性访问触发）", () => {
       on: noop,
       sendMessage: noop,
       registerMessageRenderer: noop,
+      registerTool: noop,
     } as unknown as ExtensionAPI;
     subagentsExtension(rawPi);
     const rawLazyDeps = mockRegisterWorkflowTool.mock.calls[mockRegisterWorkflowTool.mock.calls.length - 1]?.[1] as { store: unknown };
@@ -1118,6 +1121,7 @@ function makePi(): ExtensionAPI {
     events: { emit: noop },
     on: noop,
     sendMessage: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
 }
 

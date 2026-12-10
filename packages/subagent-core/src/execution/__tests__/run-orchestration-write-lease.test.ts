@@ -39,13 +39,13 @@ import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
-import type { AgentResult, ExecutionRecord } from "../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
 
 interface ServiceInternals {
   store: RecordStore;
   runOrchestration: {
-    settleOneShotOutcome: (record: ExecutionRecord, result: AgentResult, aborted: boolean) => Promise<void>;
-    finalizeEngineOutcome: (record: ExecutionRecord, outcome: AgentOutcome) => Promise<boolean>;
+    settleOneShotOutcome: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
+    finalizeEngineOutcome: (record: RecordExecutionState, outcome: AgentOutcome) => Promise<boolean>;
   };
 }
 

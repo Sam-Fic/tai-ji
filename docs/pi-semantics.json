@@ -2456,5 +2456,56 @@
       "note": "生产消费方已生效：provider-aggregation quota-watch hint 注入（src/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-113",
+    "claim": "convertToLlm 的 case \"custom\" 只取 content（string 包成 [{type:'text',text}]，否则原样数组）与 timestamp，映射为 {role:'user', content, timestamp}——details / display / customType 一概不进 LLM 上下文；跨会话来源标注写入 details 后目标 agent 读到的仍是原样文本，来源不污染模型上下文（C-ext-34 的语义基础）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/messages.js",
+        "symbol": "convertToLlm / case \"custom\"",
+        "note": ":83 export function convertToLlm(messages)；:97-104 —— :97 case \"custom\" {；:98 const content = typeof m.content === \"string\" ? [{ type: \"text\", text: m.content }] : m.content；:99-103 return { role: \"user\", content, timestamp: m.timestamp }；:104 闭括号——返回对象仅 role/content/timestamp 三字段，无 details（details 被丢弃）【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-114",
+    "claim": "sendCustomMessage 分支全集：nextTurn → _pendingNextTurnMessages；streaming + triggerTurn!==false → 按 deliverAs 走 followUp/steer；非 streaming + triggerTurn → _startRun({messageType:'custom'})；streaming 无 trigger → _pendingCustomMessages 延迟落盘；其余 → _appendCustomMessage。appMessage = {role:'custom', customType, content, display, details, timestamp}，details 经 appendCustomMessageEntry(customType, content, display, details) 逐字透传落盘为 custom_message entry，并发射 message_start/message_end——来源元数据可落盘但不进 LLM（与 PS-113 正交）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "sendCustomMessage / _appendCustomMessage / appendCustomMessageEntry",
+        "note": ":1985 方法头；:1986-1994 appMessage 构造（role:\"custom\" + customType/content/display/details/timestamp）；:1995-1997 deliverAs===\"nextTurn\" → _pendingNextTurnMessages；:1998-2005 streaming && triggerTurn!==false → followUp（:1999-2000）/ steer（:2002-2003）；:2006-2012 非流式 + triggerTurn → _startRun({messageType:\"custom\"})（_isEmittingAgentSettled 时延迟重入 :2007-2009）；:2013-2019 streaming 无 trigger → _pendingCustomMessages；:2020-2022 else → _appendCustomMessage；:2024-2029 appendCustomMessageEntry(customType, content, display, details) 逐字落盘 + message_start/message_end【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-115",
+    "claim": "prompt('/...') 扩展命令在 AgentSession.prompt() 内先于 streaming 入队、压缩检查、模型/凭据 preflight 执行：expandPromptTemplates（缺省 true）且 text.startsWith(\"/\") 时先 await _tryExecuteExtensionCommand(text)，handled 即 preflightResult?.(\"handled\") 并 return，不产生 user message、不二次起轮、命令文本不进 LLM。runtime 可借内部扩展命令（pi.registerCommand handler 内 pi.sendMessage）在 streaming/compacting 边界投递 custom_message，绕开 prompt() 的 streamingBehavior/压缩门而由调用方自行 waitDeliverable",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "prompt / _tryExecuteExtensionCommand 扩展命令前置分支",
+        "note": ":1718 方法头；:1723 expandPromptTemplates = options?.expandPromptTemplates ?? true；:1725-1726 注释自述 Handle extension commands first (execute immediately, even during streaming) / 命令经 pi.sendMessage 自行管理 LLM 交互；:1727-1734 if (expandPromptTemplates && text.startsWith(\"/\")) → await _tryExecuteExtensionCommand(text) → handled 时 preflightResult?.(\"handled\") 并 return；:1735-1736 compaction 检查在命令分支之后才执行【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

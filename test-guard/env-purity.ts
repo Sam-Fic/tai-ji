@@ -19,6 +19,10 @@
 //
 // 本文件不 import 源码模块（与 global-setup 同纪律）：前缀字面量与 SDK
 // SUBAGENT_IDENTITY_ENV 对应，SDK 侧加新键时本前缀天然覆盖。
+// TAIJI_PI_HOLDER_SOCKET：TaiJi 宿主 runtime 给 holder 模式 pi 用的 socket 路径，
+// 泄漏进测试进程会让 holderMode() 误判 holder 分支（runtime rpc-client 族 bundle
+// 无 sessionId 构造触发 holder tee 路径 fail-visible 抱错，宿主 shell 跑测才红）；
+// holder 分支语义由 holder-channel.test.ts 用例内显式 stubEnv 专项承载，不受净化影响。
 
 /** 宿主链路泄漏前缀（成员 = 子代理身份贯穿族）。 */
 const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const

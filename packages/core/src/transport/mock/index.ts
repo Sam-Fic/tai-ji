@@ -1304,7 +1304,7 @@ const chatImpl = {
       type: 'session.delivery',
       payload: {
         sessionId,
-        entries: [{ clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'in-flight', lane: 'direct' }],
+        entries: [{ clientUuid, preview: text.slice(0, DELIVERY_PREVIEW_MAX_CHARS), state: 'delivering', lane: 'direct' }],
       },
     })
     // 登记在途条目（abort 终态帧依据 + cancelDelivery 判定源）：流序列 settle（complete 或

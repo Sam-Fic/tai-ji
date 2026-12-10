@@ -35,9 +35,11 @@ export interface ManifestRecord {
   status: "running" | "closed" | "cancelled";
   /**
    * [U4c / D5 词汇双写过渡] 内部权威状态词汇（ExecutionStatus 二态）。
-   * 与上方旧 status 三态派生视图**永久双写**——无版本磁盘 schema 不做破坏性变更；
-   * session-reader（独立 npm 包独立进程）直读旧 status 做 identity 富字段派生
-   * 与孤儿判定，删字段 = 外部消费方富字段降级。旧 status 只降权威地位不删字段。
+   * 与上方旧 status 三态派生视图**永久双写**：双写的原因是外部 session-reader
+   * （独立 npm 包、独立进程）直读旧 status 做 identity 富字段派生与孤儿判定，
+   * 删字段 = 外部消费方富字段降级；无版本磁盘 schema 不做破坏性变更。
+   * **停写需其先切**——session-reader 切到新词汇并发布后，宿主写侧才能停写旧
+   * status；在此之前旧 status 只降权威地位不删字段。
    * 宿主内消费方不读本字段（终态判定走事件流折叠权威，D1）；本字段是词汇收敛
    * （全景① ExecutionStatus+ClosedReason）在 manifest 写侧的过渡锚。
    */
@@ -96,7 +98,7 @@ export interface ManifestRecord {
   createdAt: number;
   completedAt?: number;
   sessionFile?: string;
-  /** FR-7 补字段：manifest 写入时从 ExecutionRecord 抓取，供 manifestToSubagent 映射真实值。 */
+  /** FR-7 补字段：manifest 写入时从 RecordExecutionState 抓取，供 manifestToSubagent 映射真实值。 */
   task?: string;
   slug?: string;
   model?: string;

@@ -105,7 +105,7 @@ export interface SessionsIndexEntry {
   receipt?: { stopReason: string; endedAt: number };
   /**
    * 收条统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠收条
-   * （record-settled / record-round-idle 帧）——索引自承后快路径零内容读取即可回答
+   * （record-settled / record-execution-idle 帧）——索引自承后快路径零内容读取即可回答
    * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有收条才有统计）；缺席 =
    * 无收条（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下轮戳变化重探补齐）。
    * round 不入索引（既有缺口，见 record-store.buildEntryFromIndex 消费侧登记）。

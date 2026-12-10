@@ -352,26 +352,26 @@ onBeforeUnmount(() => {
 
 // ── 状态 → 视觉映射（沿用 v6 语义：等待=info / 进行中=accent / 失败=danger） ──
 function iconOf(state: QueueRow['state']) {
-  if (state === 'in-flight') return Zap
+  if (state === 'delivering') return Zap
   if (state === 'failed') return AlertCircle
   return Hourglass
 }
 
 function toneOf(state: QueueRow['state']): string {
-  if (state === 'in-flight') return 'text-accent'
+  if (state === 'delivering') return 'text-accent'
   if (state === 'failed') return 'text-danger'
   return 'text-info'
 }
 
 function chipClassOf(state: QueueRow['state']): string {
-  if (state === 'in-flight') return 'bg-[var(--accent-soft)] text-accent'
+  if (state === 'delivering') return 'bg-[var(--accent-soft)] text-accent'
   if (state === 'failed') return 'bg-[var(--danger-soft)] text-danger'
   return 'bg-info-soft text-info'
 }
 
 /** 状态 → 用户可见文案（G3：排队中 / 投递中；failed 统一「发送未确认」，Q6） */
 function stateLabelOf(state: QueueRow['state']): string {
-  if (state === 'in-flight') return t('panel.queueBubble.stateInFlight')
+  if (state === 'delivering') return t('panel.queueBubble.stateDelivering')
   if (state === 'failed') return t('panel.queueBubble.stateFailed')
   return t('panel.queueBubble.stateQueued')
 }

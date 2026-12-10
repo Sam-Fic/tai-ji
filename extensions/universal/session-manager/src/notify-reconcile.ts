@@ -113,7 +113,7 @@ import {
 } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
-import { MANAGED_SESSION_NOTIFY_CUSTOM_TYPE } from "./notify-content.ts";
+import { MANAGED_SESSION_NOTIFY_CUSTOM_TYPE, clampNotifyLabel } from "./notify-content.ts";
 
 const logger = getLogger("session-manager");
 
@@ -260,6 +260,9 @@ export interface ManagedReconcileNotifyDetails { // oe-exempt:20261101:framework
  * 主路径构造，其 sessionId 为必填且只能取父会话 id 即谎报）。文案只承载判据源
  * 可构造的两事实：label（register entry 的 name）与 status（unregister reason
  * 原词）；诊断字段按主路径缺席省略语义省略（判据源不存在的事实不虚构）。
+ * label 过 clampNotifyLabel（card-04-1/06-2）：补投正文同样进父 agent 上下文，
+ * 与主路径共用同一通知面压平/预算（独立构造文案 ≠ 独立钳位规则）；details.label
+ * 保持原样（忠实回显）。
  */
 export function buildManagedReconcileBriefing(
 	notifyId: string,
@@ -267,7 +270,7 @@ export function buildManagedReconcileBriefing(
 	reason: ManagedNotifyReason,
 ): { content: string; details: ManagedReconcileNotifyDetails } {
 	return {
-		content: `Managed session "${label}" finished with status "${reason}".`,
+		content: `Managed session "${clampNotifyLabel(label)}" finished with status "${reason}".`,
 		details: { notifyId, reason, fulfills: 0, label },
 	};
 }

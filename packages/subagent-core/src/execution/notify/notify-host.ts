@@ -22,7 +22,6 @@
 
 import { displayAgentName } from "../../shared/agent-ref.ts";
 import { isLegacyClosedSettled, snapshot } from "../persistence/execution-record.ts";
-import { isResumable } from "../lifecycle/lifecycle-predicates.ts";
 // [§1.4 (b)] pi 通知通道 best-effort 执行（stale 分诊 + 留痕不冒泡）。
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
 import {
@@ -33,7 +32,7 @@ import { getLogger } from "../../core/logger.ts";
 import { NOTIFY_CUSTOM_TYPE, createNotifier } from "./notifier.ts";
 import type { BgNotifier, BgNotifyRecord, NotifierHost } from "./notifier.ts";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -74,9 +73,9 @@ export interface NotifyHostDeps {
 /** 通知簇 host 面（Service 经此消费；notifier 实例封装在内部不外露）。 */
 export interface NotifyHost {
   /** background 完成回注（原 Service.notifyComplete）。 */
-  notifyComplete(record: ExecutionRecord): void;
+  notifyComplete(record: RecordExecutionState): void;
   /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全 record）。 */
-  notifyClosed(record: ExecutionRecord, emptyBody?: boolean): void;
+  notifyClosed(record: RecordExecutionState, emptyBody?: boolean): void;
   /**
    * pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。
    * 只覆盖「id 首次出生」的登记（新建 record / 新 run）。
@@ -95,12 +94,12 @@ export interface NotifyHost {
    * close / model-switch 对归档 record 的冷查（markResurrected）**不发**——不跑轮、
    * 无配对注销，发了就是永久活跃幻影（goal 永久 defer）。
    */
-  emitPendingReviveRegister(record: ExecutionRecord): void;
+  emitPendingReviveRegister(record: RecordExecutionState): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
   /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
    *  成功轮直发通道共用；检查放行逻辑单一权威在本文件）。 */
-  toNotifyRecord(record: ExecutionRecord): BgNotifyRecord | undefined;
+  toNotifyRecord(record: RecordExecutionState): BgNotifyRecord | undefined;
   /** 单条直发——已越过 toNotifyRecord 检查的成品通知（Continuation 失败轮直投）。 */
   notify(record: BgNotifyRecord): void;
   /** dispose 的逆操作（initSession 复活，原 notifier.revive 委托）。 */
@@ -144,7 +143,7 @@ function emitPendingRegister(
 /** 复活登记载荷装配单点（语义见接口 emitPendingReviveRegister）——单条事件承载
  *  reviveEpoch 申报（申报必须在登记事件自身上，差集世代判据按「该 id 第 n 条
  *  register」计数，拆两条会被 listener 的重复注册门吞掉）。 */
-function emitPendingReviveRegister(pi: PiLike | null, record: ExecutionRecord): void {
+function emitPendingReviveRegister(pi: PiLike | null, record: RecordExecutionState): void {
   bestEffortPiCall(pi, "pending:revive-register emit", (active) => {
     active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
       id: record.id,
@@ -243,7 +242,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
    *  idle 且无 closedReason（新 settle 语义），旧三判据全 false 会吞掉提示；archived
    *  → closed 载荷（completed 文案族）。 */
   const toNotifyRecord = (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
   ): BgNotifyRecord | undefined => {
     // [H2 W2 / D6] workflow origin 回注全静默（单漏斗 origin gate）：完成/关闭/失败
     // 回注经此全部拒绝——workflow agent 结果由脚本返回值承载（无 message 对端），
@@ -258,16 +257,11 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // 不携带 closedReason——gate 三元组（notifier.notifyGateAllowsDelivery）在消费点
     // 承担归档静默/放弃轮标记阻断，本映射只管载荷形态。
     const legacyClosed = isLegacyClosedSettled(record);
-    // [N1] isResumable 放行：SP-5 one-shot 成功完成后 markRoundIdle 收尾——失败轮
-    // settle 同形态（[U5] 万物可续），失败通知可达。在跑轮的 record 有活进程，不会被
-    // 误放行。
-    // [two-state-convergence U4/D3a → U5/D4] 轮终翻边 idle：收尾形态从
-    // running-resumable 翻为 idle，isResumable 判据随 [U5/D4] 改 idle 派生（idle 即
-    // resumable）——本子句被前置的 `record.status !== "idle"` 短路吸收（status=idle
-    // 时前三子句已放行），保留为谓词语义的显式对齐。载荷派生视图分支不受
-    // 影响：轮终收尾 idle 统一走 running 载荷（[modeless 波1·SP-5]）。拦截集不变：
-    // running + 活进程仍静默。
-    if (!legacyClosed && record.status !== "idle" && !isResumable(record)) {
+    // [N1] 放行谓词（[D1c] isResumable 退役后直读 status）：旧终态遗留形态放行；轮终
+    // 收尾 idle 放行（失败轮 settle 同形态——[U5] 万物可续，失败通知可达）；在跑轮
+    // （running）静默。载荷派生视图分支不受影响：轮终收尾 idle 统一走 running 载荷
+    //（[modeless 波1·SP-5]）。拦截集不变：running 仍静默。
+    if (!legacyClosed && record.status !== "idle") {
       return undefined;
     }
     // legacyClosed → BgNotifyRecord.closed（旧终态遗留文案族）；轮终收尾
@@ -328,7 +322,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
      *  （legacy 终态遗留）或轮终收尾 idle（[modeless 波1] 全 record：轮次完成 /
      *  失败轮回退）有意义。SP-1: closed 统一终态（done/failed/crashed 合并），
      *  closedReason 携带 L2 原因。 */
-    notifyComplete(record: ExecutionRecord): void {
+    notifyComplete(record: RecordExecutionState): void {
       const notify = toNotifyRecord(record);
       if (notify) notifier.notify(notify);
     },
@@ -352,7 +346,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
      *  close 终态的 doneResult.text 改用 record.result 保真（close 终态
      *  subagent-record entry 的 result 不抹空轮终真实值），「正文空」不再由合成空
      *  text 的副作用承载，改为显式参数——持久化 result 与通知正文两个关注点解耦。 */
-    notifyClosed(record: ExecutionRecord, emptyBody = false): void {
+    notifyClosed(record: RecordExecutionState, emptyBody = false): void {
       const notify = toNotifyRecord(record);
       if (!notify) return;
       notify.round = undefined;
@@ -366,7 +360,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       emitPendingRegister(deps.getPi(), id, name, collectRootId);
     },
 
-    emitPendingReviveRegister(record: ExecutionRecord): void {
+    emitPendingReviveRegister(record: RecordExecutionState): void {
       emitPendingReviveRegister(deps.getPi(), record);
     },
 
@@ -374,7 +368,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       emitPendingUnregister(deps.getPi(), id, reason);
     },
 
-    toNotifyRecord(record: ExecutionRecord): BgNotifyRecord | undefined {
+    toNotifyRecord(record: RecordExecutionState): BgNotifyRecord | undefined {
       return toNotifyRecord(record);
     },
 

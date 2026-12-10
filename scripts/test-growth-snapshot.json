@@ -67,6 +67,37 @@
         "keys": [
           "packages/quota-fetchers"
         ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved: runtime/ui cpuSeconds growth from branch deliveries",
+        "keys": [
+          "packages/runtime",
+          "packages/ui"
+        ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: cpuSeconds growth from branch deliveries (mustfix regression tests + code growth)",
+        "keys": [
+          "apps/electron",
+          "extensions/universal/base-tool-enhance",
+          "packages/subagent-core"
+        ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: shared cpuSeconds growth (transitive extension-protocol import growth + env drift, see merge agent analysis)",
+        "keys": [
+          "packages/shared"
+        ]
+      },
+      {
+        "date": "2026-12-10",
+        "reason": "user-approved mainline: extension-protocol cpuSeconds growth (contracts surface grew with v13.1, same accepted family)",
+        "keys": [
+          "packages/extension-protocol"
+        ]
       }
     ]
   },
@@ -74,10 +105,10 @@
     "apps/electron": {
       "files": 43,
       "cpuSeconds": {
-        "median": 13.49,
-        "range": 0.65
+        "median": 14.88,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:22:24.217Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "extensions/shared/delivery-port": {
       "files": 5,
@@ -170,10 +201,10 @@
     "extensions/universal/base-tool-enhance": {
       "files": 8,
       "cpuSeconds": {
-        "median": 3.95,
-        "range": 0.31
+        "median": 3.84,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:24:26.197Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "extensions/universal/cache-probe": {
       "files": 2,
@@ -330,10 +361,10 @@
     "packages/extension-protocol": {
       "files": 31,
       "cpuSeconds": {
-        "median": 5.125,
-        "range": 0.34
+        "median": 6.78,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:30:00.727Z"
+      "measuredAt": "2026-12-10T16:37:46.434Z"
     },
     "packages/mobile-renderer": {
       "files": 41,
@@ -368,12 +399,12 @@
       "measuredAt": "2026-12-08T01:35:03.531Z"
     },
     "packages/runtime": {
-      "files": 118,
+      "files": 119,
       "cpuSeconds": {
-        "median": 60.145,
-        "range": 3.16
+        "median": 65.17,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:36:38.918Z"
+      "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/session-core": {
       "files": 3,
@@ -392,12 +423,12 @@
       "measuredAt": "2026-12-08T01:36:55.842Z"
     },
     "packages/shared": {
-      "files": 76,
+      "files": 75,
       "cpuSeconds": {
-        "median": 11.275,
-        "range": 0.99
+        "median": 12.8,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:37:18.097Z"
+      "measuredAt": "2026-12-10T16:35:31.437Z"
     },
     "packages/state-machine": {
       "files": 5,
@@ -410,10 +441,10 @@
     "packages/subagent-core": {
       "files": 96,
       "cpuSeconds": {
-        "median": 11.7,
-        "range": 1.43
+        "median": 14.28,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:37:52.399Z"
+      "measuredAt": "2026-12-10T16:19:30.790Z"
     },
     "packages/subagent-engine-sdk": {
       "files": 22,
@@ -426,10 +457,10 @@
     "packages/ui": {
       "files": 46,
       "cpuSeconds": {
-        "median": 37.75,
-        "range": 1.93
+        "median": 39.81,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:39:00.907Z"
+      "measuredAt": "2026-12-10T16:17:09.558Z"
     },
     "packages/zcode-session-source": {
       "files": 5,

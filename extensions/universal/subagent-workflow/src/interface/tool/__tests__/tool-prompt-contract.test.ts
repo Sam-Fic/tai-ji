@@ -231,14 +231,14 @@ describe("subagent-actions", () => {
   // ============================================================
 
   describe("adapter message/close action", () => {
-  	it("message → content JSON 含 messageResponse.delivered:true", () => {
+  	it("message → content JSON 含 messageResponse.accepted:true", () => {
   		const result = adapter({
   			action: "message",
-  			domain: { kind: "message", subagentId: "sa-1", response: { delivered: true } },
+  			domain: { kind: "message", subagentId: "sa-1", response: { accepted: true } },
   		});
   		const text = (result.content[0] as { text: string }).text;
   		const parsed = JSON.parse(text);
-  		expect(parsed).toMatchObject({ action: "message", messageResponse: { delivered: true } });
+  		expect(parsed).toMatchObject({ action: "message", messageResponse: { accepted: true } });
   	});
 
   	it("close → content JSON 含 closeResponse.closed:true", () => {
@@ -541,9 +541,9 @@ describe("tool-prompt-contract", () => {
  *  B2  manage/message promptGuidelines 使用纪律锚：manage 含 "Never guess" + list 先行
  *      调用形状（subagent_start 侧 A6 的本工具落点）；message 含 session tree 归属
  *      纪律（nested 经其 parent——归属检查 record-access 直接父校验的模型可见范围）
- *  B3  schema subagentId 说明含打断/复活副作用（"interrupts its in-flight round" /
- *      "starts a new round"）——必填字段说明是模型填参必读内容，打断语义不依赖
- *      deprecated interrupt 字段（interrupt 只声明 no-op 本身）
+ *  B3  schema subagentId 说明含忙时拒绝/复活副作用（"rejected (nothing is queued or
+ *      interrupted)" / "starts a new round"）——必填字段说明是模型填参必读内容，
+ *      v13.1 D1 起在途执行 = 忙时拒绝（不再打断入队；interrupt 只声明 no-op 本身）
  */
   describe("subagent_start description — 锚词保留清单（D2/D3 契约）", () => {
     it("体量上界：description ≤ 2400 字符（D2 目标区间 subagent 组 ≤8500 的分维护栏）", () => {
@@ -677,21 +677,21 @@ describe("tool-prompt-contract", () => {
       expect(messageGuidelines).toContain("through its parent");
     });
 
-    it("message 打断/复活语义锚（B3）：subagentId 必填字段说明承载副作用，interrupt 只声明 no-op", () => {
+    it("message 忙时拒绝/复活语义锚（B3）：subagentId 必填字段说明承载副作用，interrupt 只声明 no-op", () => {
       const schemaSrc = readFileSync(join(__dirname, "../subagent-tool-schema.ts"), "utf-8");
       // 只切 messageParam 块（cancel/close 处有同名 subagentId 声明，不在断言范围）
       const start = schemaSrc.indexOf("messageParam:");
       const end = schemaSrc.indexOf("forkFromParam:");
       if (start < 0 || end < 0 || end <= start) throw new Error("messageParam block not found");
       const block = schemaSrc.slice(start, end);
-      expect(block).toContain("interrupts its in-flight round");
+      expect(block).toContain("rejected (nothing is queued or interrupted)");
       expect(block).toContain("starts a new round");
       expect(block).toContain("revives on the same id");
       // 单源负锚：语义句不残留在 deprecated interrupt 字段说明里（interrupt 是块内
       // 最后一个声明，切到块尾即其声明全体）
       const interruptDecl = block.slice(block.indexOf("interrupt:"));
       expect(interruptDecl).toContain("Deprecated, no effect");
-      expect(interruptDecl).not.toContain("interrupts its in-flight round");
+      expect(interruptDecl).not.toContain("rejected (nothing is queued or interrupted)");
     });
 
     it("manage/message description 零 poll 措辞（A17 单源化）", () => {

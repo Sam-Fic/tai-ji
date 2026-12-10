@@ -144,7 +144,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import { createRecord } from "../../execution/persistence/execution-record.ts";
 import { createNotifyHost, type PiLike } from "../../execution/notify/notify-host.ts";
-import type { ExecutionRecord } from "../../execution/domain/record-model.ts";
+import type { RecordExecutionState } from "../../execution/domain/record-model.ts";
 import {
   makeDispatchPendingHarness,
   makeWorkflowRecord,
@@ -197,7 +197,7 @@ function makePi(): { pi: PiLike; emitted: Array<{ channel: string; data: unknown
   return { pi, emitted };
 }
 
-function makeRecord(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return {
     ...createRecord("sa-payload", {
       agent: "general-purpose",

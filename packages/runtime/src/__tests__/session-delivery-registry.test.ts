@@ -31,6 +31,7 @@ import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { ServerMessage } from '@taiji/shared'
 import type { SkillInjectionResult, SkillInjector, SkillNotice } from '../services/session/skill-injector.js'
 import type { DeliveryStore, DeliveryStoreRecord } from '@zhushanwen/session-delivery'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 const PI_COMPACTING_MSG =
   'Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'
@@ -57,8 +58,18 @@ function makeView(overrides: Partial<IManagedSessionView> = {}): IManagedSession
 interface HarnessOptions {
   view?: Partial<IManagedSessionView>
   promptError?: Error
-  /** pi 侧 transcript（get_entries 响应 entries） */
-  transcript?: Array<{ type: string; message?: { role: string; content: unknown } }>
+  /** pi 侧 transcript（get_entries 响应 entries；custom_message entry 带 details） */
+  transcript?: Array<{
+    type: string
+    message?: { role: string; content: unknown; customType?: string; details?: unknown }
+    customType?: string
+    details?: unknown
+    content?: unknown
+  }>
+  /** 注入磁盘 outbox store（custom 重放判重用例） */
+  outboxStore?: DeliveryStore
+  /** 模拟旧 pi：不注册 custom 桥（fail-closed 用例） */
+  noCustomBridge?: boolean
   /** clear_queue 返回值（槽位滞留文本） */
   cleared?: { steering: string[]; followUp: string[] }
   /** 装配 ack 写盘故障的 outbox store（dmg-r1-4 回归：持久终局写盘失败路径）；缺省 = 无 store */
@@ -73,10 +84,12 @@ function makeHarness(opts: HarnessOptions = {}) {
   const settledCbs: Array<(sid: string) => void> = []
   const eventListeners: Array<(e: unknown) => void> = []
   const promptCalls: Array<[string, unknown, unknown]> = []
+  const customCalls: Array<{ content: string; details: unknown; deliverAs?: string }> = []
   const notices = vi.fn()
   let cleared = opts.cleared ?? { steering: [], followUp: [] }
   // ack 故障 outbox store（dmg-r1-4）：内存记录 + ack 抛错开关（持久终局写盘失败模拟）
   const outbox = new Map<string, DeliveryStoreRecord>()
+  const okIds = new Set<string>()
   let ackBroken = opts.ackBroken ?? false
   const failingStore: DeliveryStore = {
     persist: (record) => {
@@ -92,6 +105,10 @@ function makeHarness(opts: HarnessOptions = {}) {
     loadUndelivered: () => [...outbox.values()],
     loadTerminalIds: () => [],
     hasTerminal: () => false,
+    loadAll: () => ({ records: [...outbox.values()], okIds: [], corruptLines: 0 }),
+    markOk: (id) => {
+      okIds.add(id)
+    },
   }
 
   const client = {
@@ -101,6 +118,11 @@ function makeHarness(opts: HarnessOptions = {}) {
       return {}
     }),
     getEntries: vi.fn(async () => ({ data: { entries: opts.transcript ?? [] } })),
+    getCommands: vi.fn(async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }]),
+    sendCustomMessage: vi.fn(async (payload: { content: string; details: unknown; deliverAs?: string }) => {
+      customCalls.push(payload)
+      return { data: { disposition: 'handled' } }
+    }),
     clearQueue: vi.fn(async () => {
       const out = cleared
       cleared = { steering: [], followUp: [] }
@@ -118,6 +140,9 @@ function makeHarness(opts: HarnessOptions = {}) {
     // pi 未附着形态：摘除 clearQueue（queuePrimitive 判 function 缺席 → null）
     delete (client as { clearQueue?: unknown }).clearQueue
   }
+  if (opts.noCustomBridge === true) {
+    delete (client as { sendCustomMessage?: unknown }).sendCustomMessage
+  }
   const injector = {
     inject: vi.fn(async (_client: unknown, text: string): Promise<SkillInjectionResult> => ({
       text: text,
@@ -134,7 +159,11 @@ function makeHarness(opts: HarnessOptions = {}) {
     recordWorkspace: vi.fn(),
     getMessageBus: () =>
       ({ publish: (_sid: string, msg: ServerMessage) => published.push(msg) }) as unknown as IMessageBus,
-    ...(opts.ackBroken === true ? { createDeliveryStore: () => failingStore } : {}),
+    ...(opts.outboxStore !== undefined
+      ? { createDeliveryStore: () => opts.outboxStore! }
+      : opts.ackBroken === true
+        ? { createDeliveryStore: () => failingStore }
+        : {}),
   }
   const registry = createSessionDeliveryRegistry(deps, injector)
   /** 推进一帧 pi 事件（回执注入点） */
@@ -151,7 +180,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     for (let i = 0; i < 30; i += 1) await Promise.resolve()
   }
   return {
-    registry, deps, view, client, injector, published, promptCalls, notices,
+    registry, deps, view, client, injector, published, promptCalls, customCalls, notices,
     emitPiEvent, userMessageEnd, emitSettled, flush,
     setCleared: (next: { steering: string[]; followUp: string[] }) => { cleared = next },
     setAckBroken: (next: boolean) => { ackBroken = next },
@@ -236,6 +265,34 @@ describe('u2 检重与 lane 判定', () => {
   })
 })
 
+describe('submit clientUuid 契约 fail-closed（UDS-R1 第二复活路径回归锚）', () => {
+  it('契约外 clientUuid 同步 throw（不建 runtime、零 prompt）：畸形 id 出站标记不可解析，条目锚撤销守卫全旁路', () => {
+    const h = makeHarness()
+    // 真实事故形态：UDS-R1 旧 id `u-1a0000r1-...` 含非 hex 字符 → DELIVERY_MARKER_ID_RE 不匹配
+    // → splitComposed 退化为无 id 段 → 撤销后持有释放边照投。fail-closed 在受理门前拦截。
+    expect(() =>
+      h.registry.submit('s1', { content: '撤销探针', clientUuid: 'u-1a0000r1-0000-4000-8000-000000000001' }),
+    ).toThrowError(/isMessageClientUuid/)
+    // 无运行时残留（零副作用）：无 prompt、无在册条目、后续合法提交不受影响
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0)
+    const ok = h.registry.submit('s1', { content: '合法提交', clientUuid: 'u-1a0000f1-0000-4000-8000-000000000001' })
+    expect(ok.clientUuid).toBe('u-1a0000f1-0000-4000-8000-000000000001')
+  })
+
+  it('缺省 id（genLocalId 收养形态 m-）与合法 uuid 不受门禁影响，出站标记可解析', async () => {
+    const h = makeHarness()
+    const adopted = h.registry.submit('s1', { content: '老协议无 uuid' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    // 收养形态 `m-<token>-<n>` 必被 DELIVERY_MARKER_ID_RE 解析（splitComposed/回执判据可用性）
+    expect(extractMarkerIds(h.promptCalls[0]![0] as string)).toEqual([adopted.clientUuid])
+    expect(h.registry.submit('s1', { content: '直发', clientUuid: 'u-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }).state).toBe('queued')
+    await h.flush()
+    expect(extractMarkerIds(h.promptCalls[1]![0] as string)).toEqual(['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'])
+  })
+})
+
 describe('u2 两阶段回执接线（D2）', () => {
   it('message_end(user) 标记命中 → 条目 delivered + onSettled 记账口径（受理不回调）', async () => {
     const h = makeHarness()
@@ -243,7 +300,7 @@ describe('u2 两阶段回执接线（D2）', () => {
     h.registry.submit('s1', { content: '回执用例', clientUuid: id })
     await h.flush()
     // 受理阶段：条目 in-flight（两阶段第一阶段），未终态
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
 
     const text = h.promptCalls[0]![0] as string
@@ -272,7 +329,7 @@ describe('u2 对账器三分处置（D3）', () => {
     h.registry.submit('s1', { content: '滞留消息', clientUuid: id })
     await h.flush()
     const text = h.promptCalls[0]![0] as string
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
 
     // settled 边沿（run 结束，槽位无人 drain 的滞留形态）+ 槽位文本 = 该条目
     applySessionOccupancyTransition(h.view, null, 'idle')
@@ -481,7 +538,7 @@ describe('u2 错误分类迁移（D6）', () => {
     await vi.advanceTimersByTimeAsync(1200)
     await h.flush()
     expect(h.promptCalls.length).toBeGreaterThanOrEqual(2)
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
   })
 
   it('pi 报 already processing（runtime 不知情的 turn）→ 首败即停显式上报（v3 busy 分型重试退役）', async () => {
@@ -605,7 +662,7 @@ describe('u2 撤销（cancel）', () => {
     const full = h.registry.entries('s1')!
     expect(full.tombstones.some((t) => t.id === id1 && t.state === 'cancelled')).toBe(true)
     expect(full.active).toHaveLength(1)
-    expect(full.active[0]).toMatchObject({ id: id2, state: 'in-flight' })
+    expect(full.active[0]).toMatchObject({ id: id2, state: 'delivering' })
   })
 })
 
@@ -636,9 +693,10 @@ describe('回收语义（V9/V11）：cancel/drain 不广播 message.error', () =
     expect(h.registry.entries('s1')?.tombstones).toMatchObject([{ id, state: 'cancelled' }])
   })
 
-  it('投递中（出站批次在途、条目仍 queued）撤销：无 message.error + 挂起 waiter 收尾不留悬挂', async () => {
+  it('投递中（出站批次在途、文本已交接）撤销：显式忙拒不终结（C01-2），无 message.error', async () => {
     const h = makeHarness()
-    // 出站批次卡在 prompt（未受理窗口）：条目仍 queued，sendChecked 挂起（reject 面可达）
+    // 出站批次卡在 prompt（交接后往返窗）：条目仍 queued，撤销忙拒（文本已出本地之手，
+    // 本地终结会谎报撤销成功而文本照落）；sendChecked waiter 随出站收尾（无悬挂）
     h.client.prompt.mockImplementation(() => new Promise(() => {}))
     const id = 'u-10000002-0000-4000-8000-000000000002'
     h.registry.submit('s1', { content: '投递中撤的', clientUuid: id })
@@ -648,10 +706,10 @@ describe('回收语义（V9/V11）：cancel/drain 不广播 message.error', () =
     const outcome = await h.registry.cancel('s1', id)
     await h.flush()
 
-    expect(outcome.cancelled).toBe(true)
-    expect(outcome.content).toContain('投递中撤的')
+    expect(outcome).toEqual({ cancelled: false, reason: 'busy' })
     expect(errorsOf(h.published)).toHaveLength(0)
-    expect(h.registry.entries('s1')?.tombstones).toMatchObject([{ id, state: 'cancelled' }])
+    expect(h.registry.entries('s1')?.active.some((e) => e.id === id)).toBe(true) // 不本地终结
+    expect(h.registry.entries('s1')?.tombstones).toEqual([])
   })
 
   it('delivery.drain（forceQuit 全量回收）：无 message.error + 全文取回 + cancelled 判重锚', async () => {
@@ -699,20 +757,20 @@ describe('回收语义（V9/V11）：cancel/drain 不广播 message.error', () =
 // 唯一入口）+ flush；其余 active 条目（queued/in-flight）行为不变。
 
 describe('delivery.resync 用户重试（§3.4 重试钮）：failed → queued 并重投', () => {
-  it('failed 条目经 resync 单条重报 → 重投受理闭环 delivered（断连终局后用户重试，ADR-0122）', async () => {
+  it('断连回排队（v13.1 D10）后 resync 用户重试 → 重投受理闭环 delivered', async () => {
     const h = makeHarness()
     const id = 'u-20000001-0000-4000-8000-000000000001'
-    // failed 产生方 = 断连终局（failInFlight，ADR-0122）与受理失败留守（第 11 条）：
-    // 内核无自动重试，重试入口 = 用户 resync
+    // 断连处置 = v13.1 D10：未知回排队（requeue → queued，不标失败），重投裁决归重放 /
+    // 用户 resync（内核无自动重试不变）
     h.registry.submit('s1', { content: '重试我', clientUuid: id })
     await h.flush()
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
     h.registry.onPiDisconnected('s1')
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'failed' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'queued' })
     const attemptsBeforeRetry = h.promptCalls.length
     expect(attemptsBeforeRetry).toBe(1)
 
-    // 用户点重试钮 = delivery.resync 单条重报：failed → queued（requeue）+ 立即 flush
+    // 用户点重试钮 = delivery.resync 单条重报：queued 条目重报 + 立即 flush
     const deduped = await h.registry.resync('s1', [id])
     expect(deduped).toEqual([]) // 非终态：不进判重命中集（条目仍是队列行）
     // 首投经 deliverOne 已置 occupancy dispatching——对账器条件（空闲 + 槽位非空）
@@ -721,7 +779,7 @@ describe('delivery.resync 用户重试（§3.4 重试钮）：failed → queued 
     h.emitSettled()
     await h.flush()
     // pi 可达，重投受理 → in-flight；message_end 标记回执到达 → delivered 闭环
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
     h.userMessageEnd(h.promptCalls[h.promptCalls.length - 1]![0] as string)
     await h.flush()
     const full = h.registry.entries('s1')!
@@ -858,7 +916,7 @@ describe('in-flight 撤销二段式归宿（dmg-r1-2）：意图集持有至兑�
   const SUBMIT_AND_ACCEPT = async (h: ReturnType<typeof makeHarness>, id: string, content: string) => {
     h.registry.submit('s1', { content, clientUuid: id })
     await h.flush()
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
     return h.promptCalls[0]![0] as string
   }
 
@@ -872,7 +930,7 @@ describe('in-flight 撤销二段式归宿（dmg-r1-2）：意图集持有至兑�
     const first = await h.registry.cancel('s1', id)
     expect(first.cancelled).toBe(false)
     expect(first.reason).toContain('收回失败')
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
 
     // 第二次 cancel：不透传内核短路终态（修复前：cancelled=true 谎报撤销成功）——
     // 重复完整流程，clear_queue 仍失败 → 仍不谎报
@@ -880,7 +938,7 @@ describe('in-flight 撤销二段式归宿（dmg-r1-2）：意图集持有至兑�
     const second = await h.registry.cancel('s1', id)
     expect(second.cancelled).toBe(false)
     expect(second.reason).toContain('收回失败')
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
     expect(h.promptCalls).toHaveLength(1) // 全程无重投
   })
 
@@ -963,7 +1021,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
 
     const outcome = await h.registry.cancel('s1', id)
     // 分型错误不穿出 registry 边界：显式应答 + 重试指引（修复前：promise reject 穿到 RPC 入口）
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     // 条目由内核 parkAsFailed 留守活跃集（非终态、不参与重投），无 tombstone
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
@@ -987,7 +1045,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
     h.setCleared({ steering: [text], followUp: [] })
 
     const outcome = await h.registry.cancel('s1', id)
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
   })
@@ -1031,7 +1089,7 @@ describe('终局写盘失败适配（dmg-r1-4）：DeliveryAckPersistError 收�
     await h.flush()
 
     const outcome = await h.registry.cancel('s1', id)
-    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试' })
+    expect(outcome).toEqual({ cancelled: false, reason: '终态未持久化，请稍后重试', persistFailed: true })
     expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
     expect(h.registry.entries('s1')?.tombstones).toHaveLength(0)
 
@@ -1090,8 +1148,8 @@ describe('合批分段中途失败（dmg-r1-4）：已受理段留守，失败�
     //（第 11 条：受理失败转 failed 留守，队列区一行 + 重试入口，无 tombstone）
     const full = h.registry.entries('s1')!
     expect(full.active.map((e) => [e.id, e.state])).toEqual([
-      [idA, 'in-flight'],
-      [idB, 'in-flight'],
+      [idA, 'delivering'],
+      [idB, 'delivering'],
       [idC, 'failed'],
     ])
     expect(full.tombstones.some((t) => t.id === idC)).toBe(false)
@@ -1115,7 +1173,7 @@ describe('并发撤销兑现移交表（Q1）：他径兑现的 cancel 应答返
   const SUBMIT_AND_ACCEPT = async (h: ReturnType<typeof makeHarness>, id: string, content: string) => {
     h.registry.submit('s1', { content, clientUuid: id })
     await h.flush()
-    expect(h.registry.entries('s1')?.active.find((e) => e.id === id)).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active.find((e) => e.id === id)).toMatchObject({ id, state: 'delivering' })
     return h.promptCalls[h.promptCalls.length - 1]![0] as string
   }
 
@@ -1236,7 +1294,7 @@ describe('并发撤销兑现移交表（Q1）：他径兑现的 cancel 应答返
     const outcome = await h.registry.cancel('s1', id)
     expect(outcome.cancelled).toBe(false)
     expect(outcome.reason).toContain('未找到在途文本')
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
   })
 })
 
@@ -1272,7 +1330,7 @@ describe('受理失败留守（第 11 条）：failed 行可重试（E3 与断�
     applySessionOccupancyTransition(h.view, null, 'idle')
     h.emitSettled()
     await h.flush()
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'in-flight' })
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'delivering' })
     expect(h.promptCalls.length).toBe(2)
     h.userMessageEnd(h.promptCalls[1]![0] as string)
     await h.flush()
@@ -1286,10 +1344,11 @@ describe('受理失败留守（第 11 条）：failed 行可重试（E3 与断�
     await h.flush()
     const sentText = h.promptCalls[0]![0] as string
     h.registry.onPiDisconnected('s1')
-    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'failed' })
+    // v13.1 D10：断连未知回排队（queued，不标失败）
+    expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'queued' })
 
-    // 受理失败的歧义性：文本实际已进 transcript（getEntries 命中裸标记）→ 重试预检
-    // 命中 = 确定性送达事实：delivered 记账（failed 猜测终结）+ deduped 应答，不重投
+    // 结果未知的歧义性：文本实际已进 transcript（getEntries 命中裸标记）→ 重试预检
+    // 命中 = 确定性送达事实：delivered 记账（未知猜测终结）+ deduped 应答，不重投
     h.client.getEntries.mockResolvedValue({
       data: { entries: [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: sentText }] } }] },
     })
@@ -1447,5 +1506,436 @@ describe('publishSkillNotices clientUuid 标记提取', () => {
     expect(liveAndRecordClientUuids(published)).toEqual({ live: undefined, record: undefined })
     expect('clientUuid' in (published.find((frame) => frame.type === 'session.skillNotice')?.payload ?? {}))
       .toBe(false)
+  })
+})
+
+// ─── card-09-2：agent 跨会话 custom_message 投递分支 ───────────────────────
+describe('card-09-2 custom payload 投递与回执', () => {
+  const detailsOf = (deliveryId: string) => ({
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: 'parent-1',
+    sourceLabel: 'parent',
+    sourceKind: 'agent',
+    targetSessionId: 's1',
+    deliveryId,
+    sentAt: '2026-12-07T00:00:00.000Z',
+  })
+  const customPayload = (deliveryId: string, content = 'cross-session text') => ({
+    kind: 'custom' as const,
+    customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+    content,
+    display: true,
+    details: detailsOf(deliveryId),
+  })
+
+  it('custom 出站走 sendCustomMessage，不经 prompt / splitComposed / skill 注入；deliverAs 按 intent 映射', async () => {
+    const h = makeHarness()
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await handle.sendChecked(
+      { payload: customPayload('c-1'), intent: 'after-run' },
+      { id: 'c-1', receiptAnchor: 'details-id' },
+    )
+    await h.flush()
+    expect(h.customCalls).toEqual([{ content: 'cross-session text', details: detailsOf('c-1'), deliverAs: 'followUp' }])
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.injector.inject).not.toHaveBeenCalled()
+    expect(h.customCalls[0]!.content).not.toContain('c-1') // 回执凭据只进 details
+  })
+
+  it('message_end(role:custom) 按 details.deliveryId 确认送达（不看裸标记）', async () => {
+    const h = makeHarness()
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await handle.sendChecked({ payload: customPayload('c-2') }, { id: 'c-2', receiptAnchor: 'details-id' })
+    await h.flush()
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
+    h.emitPiEvent({
+      type: 'message_end',
+      message: {
+        role: 'custom',
+        customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+        content: 'cross-session text',
+        details: detailsOf('c-2'),
+      },
+    })
+    expect(h.registry.entries('s1')?.tombstones).toEqual([expect.objectContaining({ id: 'c-2', state: 'delivered' })])
+  })
+
+  it('桥缺失 fail-closed：没有 sendCustomMessage 时不降级成普通 prompt', async () => {
+    const h = makeHarness({ noCustomBridge: true })
+    const handle = h.registry.getOrCreateDelivery('s1')
+    await expect(
+      handle.sendChecked({ payload: customPayload('c-3') }, { id: 'c-3', receiptAnchor: 'details-id' }),
+    ).rejects.toThrow(/fail-closed/)
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.customCalls).toHaveLength(0)
+  })
+
+  it('compacting 持有期不投 custom；compaction_end 边沿后续投', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const handle = h.registry.getOrCreateDelivery('s1')
+    void handle.sendChecked({ payload: customPayload('c-4') }, { id: 'c-4', receiptAnchor: 'details-id' })
+    await h.flush()
+    expect(h.customCalls).toHaveLength(0)
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease('s1')
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    expect(h.customCalls).toHaveLength(1)
+  })
+
+  it('outbox 重放（v13.1 loadAll）：JSONL 已有 details.deliveryId 的 custom_message → markOk 销账只落终态不重投', async () => {
+    const ack = vi.fn()
+    const markOk = vi.fn()
+    const record: DeliveryStoreRecord = {
+      id: 'c-5',
+      lane: 'direct',
+      payload: customPayload('c-5'),
+      intent: 'interrupt-at-turn-boundary',
+      recordedAt: 1,
+      receiptAnchor: 'details-id',
+    }
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack,
+      discard: () => {},
+      loadUndelivered: () => [record],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0 }),
+      markOk,
+    }
+    const h = makeHarness({
+      outboxStore: store,
+      transcript: [{
+        type: 'custom_message',
+        customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+        content: 'cross-session text',
+        details: detailsOf('c-5'),
+      }],
+    })
+    h.registry.getOrCreateDelivery('s1') // 先建 runtime（reconcile 不创建性）
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.customCalls).toHaveLength(0) // 已落盘：不重投
+    expect(ack).toHaveBeenCalledWith('c-5')
+    expect(markOk).toHaveBeenCalledWith('c-5') // v13.1：裁决命中即写 ok 销账行
+    expect(h.registry.entries('s1')?.tombstones).toEqual([expect.objectContaining({ id: 'c-5', state: 'delivered' })])
+  })
+
+  it('outbox 重放（v13.1 loadAll）：JSONL 无对应 details id → 保真重投 custom payload（含 display/details）', async () => {
+    const record: DeliveryStoreRecord = {
+      id: 'c-6',
+      lane: 'direct',
+      payload: customPayload('c-6'),
+      intent: 'after-run',
+      recordedAt: 1,
+      receiptAnchor: 'details-id',
+    }
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [record],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 0 }),
+      markOk: () => {},
+    }
+    const h = makeHarness({ outboxStore: store, transcript: [] })
+    h.registry.getOrCreateDelivery('s1') // 先建 runtime（reconcile 不创建性）
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.customCalls).toEqual([{ content: 'cross-session text', details: detailsOf('c-6'), deliverAs: 'followUp' }])
+    expect(h.promptCalls).toHaveLength(0)
+  })
+})
+
+// ── 修复波 3 回归：耐久写失败回执族 + corruptLines 隔离（C01-3/C07-11/C07-13/C05-4）──
+// 语义：D8 先持久后受理——edit 的耐久覆盖写失败 → 不替换内核条目且回执显式失败
+// （persist-failed），禁止「内核已换新文但回执成功 / 磁盘仍旧文重启回放旧文」；重启形态
+// 的磁盘层覆盖/discard 写失败不再折叠成 not-found/no-target；撤销 persist-failed 登记出站
+// 抑制（parked failed「结果未定」形态不照投）。
+
+describe('修复波 3：耐久写失败回执族（persist-failed 显式失败面）', () => {
+  /** persist 对 meta.rev 覆盖行抛错的 outbox store（模拟 ENOSPC：只让编辑覆盖写失败）。 */
+  function revBrokenStore(seed?: DeliveryStoreRecord): {
+    store: DeliveryStore
+    records: Map<string, DeliveryStoreRecord>
+  } {
+    const records = new Map<string, DeliveryStoreRecord>()
+    if (seed) records.set(seed.id, seed)
+    const store: DeliveryStore = {
+      persist: (record) => {
+        if (record.meta?.rev !== undefined) throw new Error('ENOSPC: no space left on device')
+        records.set(record.id, { ...record })
+      },
+      ack: () => {},
+      discard: (id) => {
+        records.delete(id)
+      },
+      loadUndelivered: () => [...records.values()],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [...records.values()], okIds: [], corruptLines: 0 }),
+      markOk: () => {},
+    }
+    return { store, records }
+  }
+
+  it('C01-3/C07-11：活态 edit 耐久覆盖写失败 → 内核条目不替换 + 回执 persist-failed（不回成功）', async () => {
+    const { store } = revBrokenStore()
+    const h = makeHarness({ outboxStore: store })
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-b3000001-0000-4000-8000-000000000001'
+    h.registry.submit('s1', { content: '旧正文', clientUuid: id })
+    await h.flush()
+
+    const outcome = await h.registry.edit('s1', id, { content: '新正文' })
+    expect(outcome).toEqual({ edited: false, reason: 'persist-failed' })
+    // 内核条目未替换（D8 先持久后受理）：内存仍是旧文，持有释放后出站旧文（与新文无关）
+    expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'queued' }])
+    expect(h.registry.entries('s1')?.active[0]?.payload).toMatchObject({ kind: 'text', content: expect.stringContaining('旧正文') })
+    expect(h.registry.entries('s1')?.active[0]?.payload).toMatchObject({ kind: 'text', content: expect.not.stringContaining('新正文') })
+  })
+
+  it('C07-13：重启形态（记录在盘、内核无条目）edit 磁盘覆盖写失败 → 回执 persist-failed（不折叠 not-found）', async () => {
+    const seed: DeliveryStoreRecord = {
+      id: 'u-b3000002-0000-4000-8000-000000000002',
+      lane: 'direct',
+      payload: { kind: 'text', content: '磁盘旧正文' },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const { store } = revBrokenStore(seed)
+    // 不 reconcile（重放会把在盘记录重投入内核，破坏重启形态）：仅建 runtime，内核零条目
+    const h = makeHarness({ outboxStore: store })
+    h.registry.getOrCreateDelivery('s1')
+
+    const outcome = await h.registry.editQueued('s1', seed.id, '新正文')
+    expect(outcome).toEqual({ edited: false, reason: 'persist-failed' })
+  })
+
+  it('C05-4：pending 撤销遇写盘失败 → 回执 persist-failed；出站抑制登记，持有释放后撤销目标不照投', async () => {
+    const h = makeHarness({ ackBroken: true })
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-b3000003-0000-4000-8000-000000000003'
+    h.registry.submit('s1', { content: '波3要撤销的正文', clientUuid: id })
+    await h.flush()
+
+    const outcome = await h.registry.revokeQueued('s1', id)
+    expect(outcome).toEqual({ revoked: false, reason: 'persist-failed' })
+    expect(h.registry.entries('s1')?.active).toMatchObject([{ id, state: 'failed' }])
+    expect(h.published.filter((m) => m.type === 'message.error')).toHaveLength(0) // 撤销回执承载失败，无自相矛盾错误气泡
+
+    // 持有释放边沿：被 parked failed 的撤销目标不得照投（出站抑制 consume-once）
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await h.flush()
+    expect(h.promptCalls.filter(([text]) => text.includes('波3要撤销的正文'))).toHaveLength(0)
+  })
+
+  it('C05-2：corruptLines>0 且隔离不可用（无文件元数据替身）→ 保守上报不重投（D4 降级门保留）', async () => {
+    const record: DeliveryStoreRecord = {
+      id: 'u-b3000004-0000-4000-8000-000000000004',
+      lane: 'direct',
+      payload: { kind: 'text', content: '完好承诺' },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const corruptStore: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [],
+      loadTerminalIds: () => [],
+      hasTerminal: () => false,
+      loadAll: () => ({ records: [record], okIds: [], corruptLines: 1 }),
+      markOk: () => {},
+    }
+    const h = makeHarness({ outboxStore: corruptStore })
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored')
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+    const err = h.published.find((m) => m.type === 'message.error')
+    expect(err).toBeDefined()
+  })
+})
+
+// ── wave-4 修剪回归（prune-findings C04-1/C04-2/C04-3）：裸标记送达归属 + 合批拆分健壮性 ──
+
+/** 重放用磁盘记录替身（种子单条 record；hasTerminal=false → 命中走 markOk 记账 / miss 走重报） */
+function makeOkStore(seed: DeliveryStoreRecord): DeliveryStore & { okIds: Set<string> } {
+  const okIds = new Set<string>()
+  return {
+    persist: () => {},
+    ack: () => {},
+    discard: () => {},
+    loadUndelivered: () => [],
+    loadTerminalIds: () => [],
+    hasTerminal: () => false,
+    loadAll: () => ({ records: [seed], okIds: [...okIds], corruptLines: 0 }),
+    markOk: (id) => {
+      okIds.add(id)
+    },
+    okIds,
+  }
+}
+
+describe('C04-1 回归：裸标记判送达须伴随完整出站文本（归属校验，live + replay 同判据）', () => {
+  it('live：user 帧只含排队承诺的裸标记字面量 → 不判送达；持有释放后真实正文照常出站', async () => {
+    const h = makeHarness()
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored') // 先附着（事件流订阅就绪——与生产 attach 时序同构）
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const id = 'u-c0400001-0000-4000-8000-000000000001'
+    h.registry.submit('s1', { content: '真实正文（应被投递）', clientUuid: id })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+
+    // 攻击帧：进入会话记录的 user 文本只含裸标记字面量（无正文在场）
+    h.emitPiEvent({
+      type: 'message_end',
+      message: { role: 'user', content: [{ type: 'text', text: `（粘贴/注入的一段文本）\n<!--taiji:msg:c0400001-0000-4000-8000-000000000001-->` }] },
+    })
+    await h.flush()
+    expect(h.registry.entries('s1')?.active).toHaveLength(1) // 未被误确认
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    expect(h.promptCalls[0]![0]).toContain('真实正文（应被投递）')
+  })
+
+  it('live 正向对照：完整出站文本（正文+尾标记）回显 → 正常判送达（不重投）', async () => {
+    const h = makeHarness()
+    const id = 'u-c0400002-0000-4000-8000-000000000002'
+    h.registry.submit('s1', { content: '正常投递的正文', clientUuid: id })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(1)
+    const outbound = h.promptCalls[0]![0] as string
+    // 伪造帧不行、整段出站文本回显行：同键同判据的正向面
+    h.userMessageEnd(outbound)
+    await h.flush()
+    expect(h.registry.entries('s1')?.active).toHaveLength(0)
+  })
+
+  it('replay：磁盘记录 + 会话记录只有伪造标记帧 → 补投（不误销账）；全文在场 → markOk 零出站', async () => {
+    const id = 'u-c0400003-0000-4000-8000-000000000003'
+    const bareId = id.slice(2)
+    const stored: DeliveryStoreRecord = {
+      id,
+      lane: 'direct',
+      payload: { kind: 'text', content: `重放判据正文\n<!--taiji:msg:${bareId}-->` },
+      intent: 'after-run',
+      recordedAt: 1,
+    }
+    const forgedTranscript = [
+      { type: 'message', id: 'e-forged', message: { role: 'user', content: `伪造\n<!--taiji:msg:${bareId}-->` } },
+    ]
+    const forged = makeHarness({ transcript: forgedTranscript, outboxStore: makeOkStore(stored) })
+    forged.registry.getOrCreateDelivery('s1')
+    await forged.registry.reconcile('s1', 'pi-restored')
+    await forged.flush()
+    expect(forged.promptCalls).toHaveLength(1) // 伪造帧不构成送达事实 → 补投
+
+    const genuineTranscript = [
+      { type: 'message', id: 'e-genuine', message: { role: 'user', content: `重放判据正文\n<!--taiji:msg:${bareId}-->` } },
+    ]
+    const genuine = makeHarness({ transcript: genuineTranscript, outboxStore: makeOkStore(stored) })
+    genuine.registry.getOrCreateDelivery('s1')
+    await genuine.registry.reconcile('s1', 'pi-restored')
+    await genuine.flush()
+    expect(genuine.promptCalls).toHaveLength(0) // 全文在场 → 已送达销账
+  })
+})
+
+describe('C04-2/C04-3 回归：合批拆分按在途条目全文定位，外来标记不破坏拆分', () => {
+  it('C04-2：正文中部含不属于任何条目的标记 → 三条逐条出站（不整批降级）', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    h.registry.submit('s1', { content: '第一条', clientUuid: 'u-c0400011-0000-4000-8000-000000000011' })
+    h.registry.submit('s1', {
+      content: `第二条正文\n<!--taiji:msg:0000dead-0000-4000-8000-0000dead0000-->\n第二条尾部`,
+      clientUuid: 'u-c0400012-0000-4000-8000-000000000012',
+    })
+    h.registry.submit('s1', { content: '第三条', clientUuid: 'u-c0400013-0000-4000-8000-000000000013' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    const texts = h.promptCalls.map((c) => c[0] as string)
+    expect(texts.some((t) => t.includes('第一条') && t.includes('第三条'))).toBe(false) // 不合并
+    expect(texts.filter((t) => t.includes('第三条'))).toHaveLength(1)
+    expect(texts.some((t) => t.includes('第一条'))).toBe(true)
+    expect(texts.some((t) => t.includes('第二条正文') && t.includes('第二条尾部'))).toBe(true)
+  })
+
+  it('C04-3：pending edit 把兄弟承诺标记写进正文 → 两条仍逐条出站，各自尾附自身标记', async () => {
+    const h = makeHarness()
+    applySessionOccupancyTransition(h.view, null, 'compacting-start')
+    const idA = 'u-c0400021-0000-4000-8000-000000000021'
+    const idB = 'u-c0400022-0000-4000-8000-000000000022'
+    h.registry.submit('s1', { content: 'A 原文', clientUuid: idA })
+    h.registry.submit('s1', { content: 'B 的真实正文', clientUuid: idB })
+    await h.flush()
+
+    // edit A：新正文嵌入 B 的裸标记（兄弟承诺标记错位形态）
+    const edited = await h.registry.editQueued('s1', idA, `A 新正文\n<!--taiji:msg:c0400022-0000-4000-8000-000000000022-->`)
+    expect(edited).toEqual({ edited: true }) // 无 store 装配无 rev 字段（磁盘层覆盖才带）
+
+    applySessionOccupancyTransition(h.view, null, 'compacting-end')
+    h.registry.notifyHoldRelease(h.view.id)
+    await vi.advanceTimersByTimeAsync(1)
+    await h.flush()
+    await h.flush()
+    const texts = h.promptCalls.map((c) => c[0] as string)
+    expect(texts).toHaveLength(2) // 逐条（不整批降级）
+    expect(texts.some((t) => t.includes('A 新正文') && t.includes('B 的真实正文'))).toBe(false)
+    const promptA = texts.find((t) => t.includes('A 新正文'))!
+    expect(promptA.endsWith('<!--taiji:msg:c0400021-0000-4000-8000-000000000021-->')).toBe(true) // 尾附自身标记
+    const promptB = texts.find((t) => t.includes('B 的真实正文'))!
+    expect(promptB.endsWith('<!--taiji:msg:c0400022-0000-4000-8000-000000000022-->')).toBe(true)
+  })
+})
+
+describe('C02-2 回归：直投补投失败上报为事实驱动文案（无「下次对账自动重试」失真承诺）', () => {
+  it('早 ack 窗口直投补投首败 → message.error 上报含重放接管语义，无自动重试承诺', async () => {
+    const id = 'u-c0200001-0000-4000-8000-000000000001'
+    const store: DeliveryStore = {
+      persist: () => {},
+      ack: () => {},
+      discard: () => {},
+      loadUndelivered: () => [],
+      loadTerminalIds: () => [id],
+      hasTerminal: (x) => x === id,
+      loadAll: () => ({
+        records: [{ id, lane: 'direct', payload: { kind: 'text', content: '直投通道正文' }, intent: 'after-run', recordedAt: 1 }],
+        okIds: [],
+        corruptLines: 0,
+      }),
+      markOk: () => {},
+    }
+    const h = makeHarness({ outboxStore: store, promptError: new Error('EPIPE') })
+    h.registry.getOrCreateDelivery('s1')
+    await h.registry.reconcile('s1', 'pi-restored') // attach 尾接重放 → 直投补投首败
+    await h.flush()
+    const notices = h.published
+      .filter((m) => m.type === 'message.error')
+      .map((m) => (m.payload as { message?: string }).message ?? '')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('承诺保留')
+    expect(notices[0]).toContain('重放对账')
+    expect(notices[0]).not.toContain('下次对账自动重试') // [C02-2] D-09 同进程不再补，承诺不失真
+    expect(notices[0]).not.toContain('将自动补投')
   })
 })

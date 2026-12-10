@@ -13,7 +13,7 @@
  * 2. 文案断言段：挂 u-copy-rewrite 的 commit 门——COPY_READY = 六个现有工具
  *    description 均含 "## Example"；copy 落地前整段 skip，落地后自动生效。
  *    内容：8 工具 description 含 Example 段、含 sessionId 参数的 6 工具其
- *    sessionId 字段说明含 list_my_sessions 来源句式、description 零 "times out"
+ *    sessionId 字段说明含 list_sessions 来源句式、description 零 "times out"
  *    （P0 漂移词禁入）、环境行统一短语 "hangs forever" 在场。
  *
  * 框架：vitest（禁 node:test）。
@@ -76,7 +76,7 @@ const ALL_TOOL_NAMES = [
 	"create_managed_session",
 	"send_to_session",
 	"read_session_history",
-	"list_my_sessions",
+	"list_sessions",
 	"get_session_status",
 	"abort_session",
 	"delete_session",
@@ -98,7 +98,7 @@ const LEGACY_SIX = [
 	"create_managed_session",
 	"send_to_session",
 	"read_session_history",
-	"list_my_sessions",
+	"list_sessions",
 	"get_session_status",
 	"abort_session",
 ] as const;
@@ -138,6 +138,32 @@ describe("结构断言段：注册全集与 delete 人身约束双锚词", () =>
 		}
 	});
 
+	it("send_to_session：跨会话投递来源文案双锚（description + promptSnippet）", () => {
+		expect(description("send_to_session"), "send description 缺来源标注锚词").toContain(
+			"clearly labeled agent message from another session",
+		);
+		expect(description("send_to_session"), "send description 缺下一条输入锚词").toContain(
+			"the target agent still reads it as its next input",
+		);
+		expect(promptSnippet("send_to_session"), "send promptSnippet 缺来源标注锚词").toContain(
+			"labeled agent message",
+		);
+		expect(promptSnippet("send_to_session"), "send promptSnippet 缺下一条输入锚词").toContain(
+			"next input",
+		);
+	});
+
+	it("8 工具 description 与 promptSnippet 零 next user message 旧词残留", () => {
+		for (const name of ALL_TOOL_NAMES) {
+			expect(description(name), `${name} description 残留 next user message`).not.toContain(
+				"next user message",
+			);
+			expect(promptSnippet(name), `${name} promptSnippet 残留 next user message`).not.toContain(
+				"next user message",
+			);
+		}
+	});
+
 	it("两新工具 exposure 为 deferred（delete_session / archive_session）", () => {
 		expect(tool("delete_session").exposure, "delete_session exposure 应为 deferred").toBe(
 			"deferred",
@@ -161,14 +187,14 @@ describe.skipIf(!COPY_READY)("文案断言段：8 工具文案契约（u-copy-re
 		}
 	});
 
-	it("sessionId 参数 6 工具：sessionId 字段说明含 list_my_sessions 来源句式", () => {
+	it("sessionId 参数 6 工具：sessionId 字段说明含 list_sessions 来源句式", () => {
 		for (const name of SESSION_ID_TOOLS) {
 			const sessionId = schemaProperties(name).sessionId;
 			if (!isRecord(sessionId)) throw new Error(`${name} schema 缺 sessionId 参数`);
 			expect(
 				sessionId.description,
 				`${name} sessionId 字段说明缺 id 来源句式`,
-			).toContain("list_my_sessions");
+			).toContain("list_sessions");
 		}
 	});
 

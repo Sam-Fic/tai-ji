@@ -2,7 +2,7 @@
 //
 // 结果收集器（W7 迁 pi 包，core engines/pi/output-collector.ts 的协议化改写）。
 //
-// 差异（协议化裁决，deviations 登记）：core 版从 ExecutionRecord 派生
+// 差异（协议化裁决，deviations 登记）：core 版从 RecordExecutionState 派生
 // （getFullText/getAllToolCalls/getTotalUsage）；本包的累积器是 SDK
 // journal-replay 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
 // 派生逻辑在本文件内自持等价实现（turns 聚合），AgentResult 域类型改 SDK
@@ -533,7 +533,10 @@ function summarizeToolContent(content: unknown): string {
 
 // ── ReplayRecordView 派生（core execution-record 同名派生的等价实现） ──
 
-/** 全量 assistant 文本（turns[].text 以空行 join，与 core getFullText 语义一致）。 */
+/** 全量 assistant 文本（turns[].text 以空行 join，与 core getFullText 语义一致）。
+ *  [unified-delivery-semantics D5] core 侧结果重建单点 = `rebuildResult`（同规则：
+ *  全部轮次文本按序拼接，非末条）；本包无 core 依赖（CLI 独立发布），规则漂移由
+ *  两份实现的同形注释与各自用例守护。 */
 export function getFullText(record: ReplayRecordView): string {
   return record.turns
     .map((t: Turn) => t.text)

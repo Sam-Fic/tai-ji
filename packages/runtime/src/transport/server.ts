@@ -33,6 +33,7 @@ import type { SkillRegistry } from '../services/skill-registry.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import { createSessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
+import type { MessageManageService } from '../services/session/message-manage-service.js'
 // notify-once U3：通知债权状态机（组合根 index.ts 构造，经 optional 注入 SessionManagerHandler）
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
@@ -161,6 +162,12 @@ export interface RuntimeServerOptionalServices {
    * 可选：未注入时四 case 报 archive_unsupported（组合根恒注入；缺省服务存量测试装配）。
    */
   archive?: ArchiveService
+  /**
+   * message_manage 能力层（v13.1 E 档，组合根 createMessageManageService 构造后注入）：
+   * SessionManagerHandler manage action 的执行体。可选 = 停用象限（缺席时 manage
+   * action 报可操作错误，不静默降级——与 archiveService 同式）。
+   */
+  messageManage?: MessageManageService
   /**
    * reply 通路出站检查的 session 文件路径解析器（u8 与 push 通路对称接线：push 经
    * MessageBus 构造注入，reply 经 broker 构造注入，组合根两处共用同一 resolver 实例）。
@@ -601,7 +608,7 @@ export class RuntimeServer implements IMessageBroker {
 
   /** SessionManagerHandler：agent-managed session 请求处理（select 通道 + SESSION_MANAGER_MARKER）。 */
   private assembleSessionManagerHandler(optional: RuntimeServerOptionalServices): void {
-    const { delivery, workspace, claims, archive } = optional
+    const { delivery, workspace, claims, archive, messageManage } = optional
     // 不走 WS 路由表——由 EventInterpreter.onSessionManagerRequest fire-and-forget 调用。
     // sd-u5：delivery（send 排队投递 + create 直投）必注入——组合根装配 sessionId 单例注册表；
     // 缺省时现场构造无 settled 订阅的退化实例（内核自动退化为退避轮询，D8 兜底），仅兜测试装配遗漏。
@@ -639,6 +646,8 @@ export class RuntimeServer implements IMessageBroker {
       // session-manager-archive-delete U3：归档服务透传（archive action 执行体；缺席 =
       // 停用象限报可操作错误，见 SessionManagerHandlerOptions.archiveService）
       archiveService: archive,
+      // v13.1 E 档：message_manage 能力层透传（manage action 执行体；缺席 = 停用象限）
+      messageManage,
     })
   }
 

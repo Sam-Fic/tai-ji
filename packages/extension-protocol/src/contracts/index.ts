@@ -91,6 +91,7 @@ import { WorkflowStateLinkContract as Contract90 } from "./workflow-state-link"
 import { WorkflowLogContract as Contract91 } from "./workflow__log"
 import { ZcodeImportCompactionContract as Contract92 } from "./zcode-import__compaction"
 import { QuotaWatchHintContract as Contract94 } from "./quota-watch__hint"
+import { CrossSessionSendContract as Contract95 } from "./session-manager-cross-send"
 
 // Windows forbids these characters in filenames; customType identities keep their original spelling.
 export function toContractFileName(customType: string): string {
@@ -191,6 +192,7 @@ export const CONTRACTS = {
   'workflow-state-link': { ...Contract90, id: 'workflow-state-link' },
   'workflow:log': { ...Contract91, id: 'workflow:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
+  'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
 } as const
 
 export type ContractCustomType = keyof typeof CONTRACTS
@@ -205,4 +207,5 @@ import { CompatContractViolation, assertDetails } from './assert-core'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import type { CompleteNotifyContract } from './complete-notify'
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

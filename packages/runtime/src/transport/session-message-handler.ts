@@ -110,6 +110,9 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * - revokeMessage（message-revoke 设计 §3.3 D2，U4）：session.revokeMessage 七步编排
    *   （RevokeOrchestrator）的转发侧。可选成员形态对齐 getPlanState 先例——缺省仅出现
    *   在测试最小 mock 中，case 内判空走 revoke_unsupported 防御分支。
+   *   @deprecated 通道（v13.1 E 档 V-12 单向）：agent 侧撤回/编辑统一入口 =
+   *   message_manage 工具（marker 通道 manage action → MessageManageService）；本 RPC
+   *   保留一版供 renderer 调用，handler 不调 message_manage（不反向，避免环）。
    * - getWorkflowRunEvents / getWorkflowDag（workflow-visualization U3，设计 §3.1-4/§3.1-5）：
    *   事件流拉取与 DAG 解析两 RPC 的转发侧。可选成员形态对齐 revokeMessage 先例——
    *   缺省仅出现在测试最小 mock 中，case 内判空走 *_unsupported 防御分支。
@@ -907,6 +910,43 @@ export class SessionMessageHandler {
     return sessionId
   }
 
+  /** [v13.1 D1] close 分流统一入口路径（registry 在册时；与 subagent-core close 同一决策表）：
+   * registry 装配时经 closeTarget（忙时拒绝 / force abort+归档 / pending 上报）。忙时拒绝在
+   * wire 上仍按归档域既有错误码呈现（GUI 生成中本就禁用归档，该分支只覆盖 RPC 绕过/竞态
+   * 的防御面）。返回 true = 本路径已收尾（reply/error 已发）；false = registry 缺席，
+   * 调用方回落直接归档（退化装配）。 */
+  private async closeViaRegistry(
+    sessionId: string,
+    force: boolean,
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'session.archive' }>,
+  ): Promise<boolean> {
+    const registry = this.ctx.deliveryRegistry
+    if (!registry) return false
+    const outcome = await registry.closeTarget(sessionId, { force })
+    if (!outcome.closed) {
+      this.ctx.sendError(
+        ws,
+        'archive_generating',
+        `会话正在生成中，无法归档 (sessionId=${sessionId})。${outcome.hint ?? 'retry after the execution settles, or pass force:true.'}`,
+        msg.id,
+        { sessionId },
+      )
+      return true
+    }
+    if (outcome.pending !== undefined && outcome.pending > 0) {
+      // 设计「归档时仍有未结清投递」可见上报：承诺不自动取消，恢复会话后由用户重发。
+      console.warn(
+        `[runtime] session.archive: ${outcome.pending} unsettled delivery promise(s) kept as-is, sid=${sessionId}`,
+      )
+    }
+    this.ctx.reply(ws, msg.id, 'session.archive', {
+      sessionId,
+      ...(outcome.pending !== undefined ? { pending: outcome.pending } : {}),
+    })
+    return true
+  }
+
   private async handleSessionArchive(msg: Extract<ClientMessage, { type: 'session.archive' }>, ws: WsType): Promise<void> {
     const sessionId = this.requireArchiveSessionId(ws, msg.id, 'session.archive', msg.payload.sessionId)
     if (sessionId === undefined) return
@@ -918,6 +958,7 @@ export class SessionMessageHandler {
       // completion-watch 债权收尾不经本 handler：归档 teardown 发 'archive' 死亡处置登记，
       // 组合根对该值统一 speakSessionDeath(sid, 'exit')——与 agent 工具 archive_session
       // 入口同判（archive-watch-settlement-gap 条目 28）。
+      if (await this.closeViaRegistry(sessionId, msg.payload.force === true, ws, msg)) return
       const result = await archive.archive(sessionId)
       return this.ctx.reply(ws, msg.id, 'session.archive', { sessionId: result.sessionId })
     } catch (e) {

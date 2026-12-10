@@ -202,7 +202,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
 
       // 落盘追加 seq 2、3，报告只带 seq 3（seq 2 缺口）→ 缺口补读从字节偏移读到尾
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(settledRecordEvent(2))}\n`)
-      const ev3 = { type: 'record-round-idle', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
+      const ev3 = { type: 'record-execution-idle', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(ev3)}\n`)
       const applied = projection.applyJournalReport(journalReport('sa-c', [ev3]))
       expect(applied).toBe(true)
@@ -220,6 +220,30 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
       projection.attach()
       expect(onChange).not.toHaveBeenCalled()
       expect(projection.subagents.size).toBe(0)
+    } finally {
+      projection.dispose()
+    }
+  })
+
+  it('[v13.1 波 7 改名兼容] 旧名 record-round-* 帧磁盘文件投影正常（解析层归一，读侧只见新词）', () => {
+    // 磁盘存量文件直接写旧名帧（零改写）——投影经 core 行解析器归一后折叠。
+    const lines = [
+      JSON.stringify({ type: 'record-events', id: 'sa-legacy' }),
+      JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-legacy', agent: 'a', task: 't', slug: 's', origin: 'tool', rootSessionId: SID, depth: 0, mode: 'background', startedAt: 1000 }),
+      JSON.stringify({ type: 'record-round-started', seq: 2, ts: 2000, round: 1, epoch: 0 }),
+      JSON.stringify({ type: 'record-round-idle', seq: 3, ts: 3000, round: 1, stopReason: 'completed', turns: 1, totalTokens: 10 }),
+    ]
+    writeFileSync(join(recordsDir, 'sa-legacy.events'), lines.join('\n') + '\n')
+    const onChange = vi.fn()
+    const projection = makeProjection(onChange)
+    try {
+      projection.applyEntryBatch([])
+      projection.attach()
+      const projected = projection.subagents.get('sa-legacy')
+      expect(projected).toBeDefined()
+      // 旧名轮终帧归一为 record-execution-idle 后按 idle 判定（投影比较面只见新词）。
+      expect(projected?.status).toBe('idle')
+      expect(projected?.stopReason).toBe('completed')
     } finally {
       projection.dispose()
     }

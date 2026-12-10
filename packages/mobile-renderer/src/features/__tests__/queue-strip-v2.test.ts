@@ -2,7 +2,7 @@
 //
 // §6.22 状态机契约逐条锁定：
 //   queued    → 「排队中」+ 取消 × 可点（delivery.cancel）+ 编辑可入
-//   in-flight → 「投递中」，取消/编辑钮结构性不在 DOM（§11.4 表：不可取消/不可编辑——
+//   delivering → 「投递中」，取消/编辑钮结构性不在 DOM（§11.4 表：不可取消/不可编辑——
 //               显示与事实一致；P2-3 后生产分支 v-if 同守卫，本测锁生产分支防再度逃逸）
 //   failed    → 「发送未确认」+ 重试钮 → delivery.resync(sid, [clientUuid])（复审 F6 移入）
 //               + 编辑钮禁用态在场不可入（§11.4 表 failed 可编辑：否）
@@ -142,13 +142,13 @@ describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('in-flight：状态徽标「投递中」+ 取消/编辑/重试钮结构性全不在 DOM（§6.22 不可取消 + §11.4 不可编辑——生产分支 v-if，P2-3 防逃逸）', async () => {
-    setProjection(SID, [entry('f1', 'in-flight', 'steer', '投递中消息')])
+  it('delivering：状态徽标「投递中」+ 取消/编辑/重试钮结构性全不在 DOM（§6.22 不可取消 + §11.4 不可编辑——生产分支 v-if，P2-3 防逃逸）', async () => {
+    setProjection(SID, [entry('f1', 'delivering', 'steer', '投递中消息')])
     const wrapper = await mountSheet()
 
     const row = rowsOf()[0]!
-    expect(row.find('[data-testid="mobile-queue-state-in-flight"]').text()).toBe(
-      tOf('mobile.queueStrip.stateInFlight'),
+    expect(row.find('[data-testid="mobile-queue-state-delivering"]').text()).toBe(
+      tOf('mobile.queueStrip.stateDelivering'),
     )
     expect(row.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(false)
     expect(row.find('[data-testid="mobile-queue-edit"]').exists()).toBe(false)
@@ -227,10 +227,10 @@ describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×+编辑、in-flight=三钮全无、failed=重试+编辑禁用）', async () => {
+  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×+编辑、delivering=三钮全无、failed=重试+编辑禁用）', async () => {
     setProjection(SID, [
       entry('q1', 'queued', 'queued', '排队甲'),
-      entry('f1', 'in-flight', 'steer', '投递乙'),
+      entry('f1', 'delivering', 'steer', '投递乙'),
       entry('x1', 'failed', 'queued', '失败丙'),
     ])
     const wrapper = await mountSheet()
@@ -286,7 +286,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
   })
 
   it('不可撤（cancelled=false 带 reason）：reason 入条目级错误行', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already in-flight' })
+    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already delivering' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
     const wrapper = await mountSheet()
 
@@ -294,7 +294,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
     await flushPromises()
 
     expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
-      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already in-flight' }),
+      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already delivering' }),
     )
     wrapper.unmount()
   })
