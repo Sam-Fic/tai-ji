@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "note": "采集时点数据（u0 样本同先例）：仓内可解析产物经 parseWorkflowDag 的节点坐标投影。权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.snapshot.test.ts（节点 id 内嵌行号列号，产物脚本变动快照先红）。本 fixture 仅承载匹配器行为断言的现实坐标样本，随产物演化的新鲜度由该快照测试守护。再采集：node_modules/.bin/tsx 下对每脚本跑 parseWorkflowDag，投影 { id, kind, templateName, phase, line, col, phaseCertainty, possiblePhases }。"
+    "note": "采集时点数据（u0 样本同先例）：仓内可解析产物经 parseWorkflowDag 的节点坐标投影。权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.test.ts（节点 id 内嵌行号列号，产物脚本变动快照先红）。本 fixture 仅承载匹配器行为断言的现实坐标样本，随产物演化的新鲜度由该快照测试守护。再采集：node_modules/.bin/tsx 下对每脚本跑 parseWorkflowDag，投影 { id, kind, templateName, phase, line, col, phaseCertainty, possiblePhases }。"
   },
   "scripts": [
     {

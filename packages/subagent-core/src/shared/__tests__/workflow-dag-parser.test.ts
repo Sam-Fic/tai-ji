@@ -471,3 +471,100 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，消费方言分析�
     });
   });
 });
+
+// ── 快照锁定 + sound 性红线（V2-1/V2-2，自 workflow-dag-parser.snapshot.test.ts 并簇——同模块单文件）──
+
+/** 仓根（src/shared/__tests__ 上溯 5 层）。 */
+
+/** 快照锁定的产物清单（仓内 7 + .agents 4）。 */
+const REPO_PACKAGE_SCRIPTS = ["batch", "fan-out", "chain", "map-reduce", "parallel", "review-fix-loop", "scatter-gather"] as const;
+const AGENTS_SCRIPTS = ["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"] as const;
+
+/** 节点数预期（分析器事实，V2-1 样本矩阵的现行锚定值）。 */
+const EXPECTED_NODE_COUNTS: Record<string, number> = {
+  batch: 1,
+  "fan-out": 2,
+  chain: 3,
+  "map-reduce": 2,
+  parallel: 1,
+  "review-fix-loop": 7,
+  "scatter-gather": 3,
+  "dev-merge-gates": 8,
+  merge: 5,
+  "pr-lifecycle": 10,
+  "wait-until": 0,
+};
+
+/** 快照投影：节点数 / 节点 id 集 / 边集 (from,to,kind) / 分区清单——四项锁定。 */
+function snapshotOf(dag: WorkflowDag): Record<string, unknown> {
+  return {
+    nodeCount: dag.nodes.length,
+    nodeIds: dag.nodes.map((n) => n.id),
+    edges: dag.edges.map((e) => `${e.from}->${e.to}:${e.kind}`),
+    phases: dag.phases.map((p) => p.name),
+  };
+}
+
+function parseOrThrow(source: string): WorkflowDag {
+  const result = parseWorkflowDag(source);
+  if (!result.ok) throw new Error(`${result.code}: ${"message" in result ? result.message : ""}`);
+  return result.dag;
+}
+
+describe("workflow-dag 快照锁定（V2-1：11 可解析产物）", () => {
+  for (const name of REPO_PACKAGE_SCRIPTS) {
+    it(`${name}.js：${EXPECTED_NODE_COUNTS[name]} 节点`, () => {
+      const path = join(REPO_ROOT, "packages", "subagent-core", "workflows", `${name}.js`);
+      const dag = parseOrThrow(readFileSync(path, "utf8"));
+      expect(dag.nodes).toHaveLength(EXPECTED_NODE_COUNTS[name] as number);
+      expect(snapshotOf(dag)).toMatchSnapshot();
+    });
+  }
+
+  for (const name of AGENTS_SCRIPTS) {
+    const path = join(REPO_ROOT, ".agents", "workflows", `${name}.js`);
+    // fixture 仅存在于本地 workspace（.agents symlink 不入 git，CI 无此文件时跳过）
+    it.skipIf(!existsSync(path))(`${name}.js（.agents）：${EXPECTED_NODE_COUNTS[name]} 节点`, () => {
+      const dag = parseOrThrow(readFileSync(path, "utf8"));
+      expect(dag.nodes).toHaveLength(EXPECTED_NODE_COUNTS[name] as number);
+      expect(snapshotOf(dag)).toMatchSnapshot();
+    });
+  }
+
+  it("V2-1 锚定：batch 恒 single [batch]；dev-merge-gates 零 default 且 runUnifiedCommit 链 dynamic", () => {
+    const batch = parseOrThrow(readFileSync(join(REPO_ROOT, "packages", "subagent-core", "workflows", "batch.js"), "utf8"));
+    const batchNode = batch.nodes[0] as WorkflowDag["nodes"][number];
+    expect(batchNode.phaseCertainty).toBe("single");
+    expect(batchNode.possiblePhases).toEqual(["batch"]);
+
+    const gatesPath = join(REPO_ROOT, ".agents", "workflows", "dev-merge-gates.js");
+    if (!existsSync(gatesPath)) return; // CI 无 fixture（上方快照用例已 skip 同因）
+    const gates = parseOrThrow(readFileSync(gatesPath, "utf8"));
+    expect(gates.nodes.every((n) => n.phase !== "default" || n.phaseCertainty !== "single")).toBe(true);
+    const committer = gates.nodes.find((n) => n.templateName.startsWith("dmg-committer"));
+    expect(committer?.phaseCertainty).toBe("dynamic");
+    expect(committer?.possiblePhases?.some((p) => p.includes("gates"))).toBe(true);
+    expect(committer?.possiblePhases?.some((p) => p.includes("修复执行"))).toBe(true);
+  });
+
+  it("V2-1 锚定：merge rescueOnce 三节点 multi（rescue-* 模板互异）", () => {
+    const path = join(REPO_ROOT, ".agents", "workflows", "merge.js");
+    if (!existsSync(path)) return; // CI 无 fixture（上方快照用例已 skip 同因）
+    const dag = parseOrThrow(readFileSync(path, "utf8"));
+    const rescue = dag.nodes.filter((n) => n.templateName.startsWith("rescue-"));
+    expect(rescue).toHaveLength(3);
+    expect(rescue.every((n) => n.phaseCertainty === "multi")).toBe(true);
+    expect(new Set(rescue.map((n) => n.templateName)).size).toBe(3);
+  });
+});
+
+describe("V2-2 sound 性红线（unsupported 不产半个 DAG）", () => {
+  it("R-A 违规 → unsupported 且无节点字段泄漏", () => {
+    const result = parseWorkflowDag('const g = agent;\nawait g({ description: "a" });');
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected unsupported");
+    if (result.code !== "unsupported") throw new Error(`expected unsupported, got ${result.code}`);
+    expect("dag" in result).toBe(false);
+    expect(result.findings.every((f) => typeof f.ruleId === "string" && typeof f.message === "string")).toBe(true);
+  });
+});

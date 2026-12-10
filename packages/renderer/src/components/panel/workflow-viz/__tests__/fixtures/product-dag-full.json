@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "note": "采集时点数据（u0 样本同先例）：11 产物脚本经 parseWorkflowDag 的完整 DAG 投影（nodes/edges/phases/parallelGroups/loops）。权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.snapshot.test.ts（产物脚本变动快照先红）。再采集：无独立采集脚本——权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.snapshot.test.ts（解析器入口 parseWorkflowDag；产物脚本变动快照先红），重采 = 从该测试对每产物跑 parseWorkflowDag 全字段投影后更新本 fixture。"
+  "note": "采集时点数据（u0 样本同先例）：11 产物脚本经 parseWorkflowDag 的完整 DAG 投影（nodes/edges/phases/parallelGroups/loops）。权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.test.ts（产物脚本变动快照先红）。再采集：无独立采集脚本——权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.test.ts（解析器入口 parseWorkflowDag；产物脚本变动快照先红），重采 = 从该测试对每产物跑 parseWorkflowDag 全字段投影后更新本 fixture。"
  },
  "scripts": [
   {
