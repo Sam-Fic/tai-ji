@@ -2006,7 +2006,8 @@ describe('[M5] smart-context 落盘信号 → onCompactionContextEstimate', () =
       cwd: '/tmp/unused',
       send: () => {},
       onCompactionContextEstimate: (sessionId, estimatedTokens) => { estimates.push({ sessionId, tokens: estimatedTokens }) },
-      executeHooks: vi.fn(),
+      // ExecuteHookFn 契约要求返回 Promise——裸 vi.fn() 返回 undefined 会在 .catch 处抛 TypeError（被 interpreter 隔离吞掉，只留噪音日志）
+      executeHooks: vi.fn(async () => ({ blocked: false })),
     }
     const interpreter = new EventInterpreter('sess-m5', opts)
     interpreter.interpret([{ kind: 'message', message: smartContextEndFrame(12345) } as never])
@@ -2019,7 +2020,8 @@ describe('[M5] smart-context 落盘信号 → onCompactionContextEstimate', () =
       cwd: '/tmp/unused',
       send: () => {},
       onCompactionContextEstimate: (sessionId, estimatedTokens) => { estimates.push({ sessionId, tokens: estimatedTokens }) },
-      executeHooks: vi.fn(),
+      // 同上：mock 须履行 ExecuteHookFn 的 Promise 契约
+      executeHooks: vi.fn(async () => ({ blocked: false })),
     }
     const interpreter = new EventInterpreter('sess-m5', opts)
     for (const tokensAfter of [undefined, 0, Number.NaN]) {
