@@ -1019,7 +1019,8 @@ export function invalidateSessionMetaCache(filePath: string): void {
 /**
  * 单个 session 文件的元数据提取（三读合一 + 缓存）。
  *
- * 1. statSync 拿 mtimeMs + size，查缓存 (path, mtimeMs, size)
+ * 1. statSync 拿 mtimeMs + size，查缓存 (path, mtimeMs, size)；[DG-1] 另 statSync
+ *    `.agent.json` sidecar 比对跨进程写方维度（agentSidecarMtimeMs/Size）
  * 2. 命中（INVAR-cache-3）→ 返回缓存 meta（零文件读取）
  * 3. miss → parseSessionHeader + extractSessionName + extractSessionOutcome 一次提取全部 → 写缓存
  *
@@ -1051,9 +1052,31 @@ function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): Scanne
     return null
   }
 
+  // [DG-1] agent sidecar stat 快照（先 stat 后读，保守序）：`.agent.json` 有跨进程写方
+  //（subagent-core spawn 链角色标记，见 CachedSessionMeta 注释），JSONL stat 不变时
+  // sidecar 写入/删除也必须 miss。取值在 miss 路径的 readAgentBinding 之前，保证记录的
+  // stat ≤ 实际读取时刻——若写入发生在 stat 与读之间，下次扫描 stat 不匹配仍会重读
+  //（反之则 stale meta 被新 stat 背书，跨进程变更永久不可见）。
+  let agentSidecarMtimeMs: number | undefined
+  let agentSidecarSize: number | undefined
+  try {
+    const sstat = statSync(agentSidecarPath(filePath))
+    if (sstat.isFile()) {
+      agentSidecarMtimeMs = sstat.mtimeMs
+      agentSidecarSize = sstat.size
+    }
+  } catch {
+    // sidecar 缺席（ENOENT，正常态）或不可 stat：记录 undefined = 「当时无 sidecar」
+  }
+
   const cached = sessionMetaCache.get(filePath)
-  // INVAR-cache-2: 键含 (mtimeMs, size)，任一变 → miss
-  if (cached && cached.mtimeMs === fstat.mtimeMs && cached.size === fstat.size) {
+  // INVAR-cache-2: 键含 (mtimeMs, size)，任一变 → miss；[DG-1] agent sidecar stat 变
+  //（含缺席↔在场翻转）→ miss（跨进程写方失效判定）
+  if (
+    cached && cached.mtimeMs === fstat.mtimeMs && cached.size === fstat.size &&
+    cached.agentSidecarMtimeMs === agentSidecarMtimeMs &&
+    cached.agentSidecarSize === agentSidecarSize
+  ) {
     return cached.meta // INVAR-cache-3: 命中，逐字节一致
   }
 
@@ -1101,7 +1124,7 @@ function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): Scanne
     // 零字段，与逐字段 `?.` 赋 undefined 等价。
     ...extractLatestModelFromJsonl(filePath),
   }
-  sessionMetaCache.set(filePath, { mtimeMs: fstat.mtimeMs, size: fstat.size, meta })
+  sessionMetaCache.set(filePath, { mtimeMs: fstat.mtimeMs, size: fstat.size, agentSidecarMtimeMs, agentSidecarSize, meta })
   return meta
 }
 
@@ -1143,7 +1166,7 @@ export interface ScanSessionsOptions {
  * 返回扁平化的 session 列表。
  *
  * W3：scanSessionMeta 三读合一 + 缓存。每文件 miss 时 1 次提取 header+name+outcome，
- * hit 时零读取（仅 statSync）。
+ * hit 时零读取（仅 JSONL + agent sidecar 两次 statSync——后者为 DG-1 跨进程写方失效判定）。
  *
  * wave:perf-w26（D9-1）：目录列举层 1s TTL 缓存——默认（列表构建消费方）窗口内返回
  * 缓存快照；opts.force=true（路径解析消费方）绕过缓存强制刷新。
