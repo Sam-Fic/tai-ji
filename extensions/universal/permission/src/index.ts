@@ -28,7 +28,7 @@ const logger = getLogger("pi-permission");
 import { handlePermissionCommand, handlePermissionModelCommand, handlePermissionRuleCommand } from "./commands.js";
 import { loadAndWatchConfig, saveConfig } from "./config.js";
 import { makeNextIdCounter } from "./rule-templates.js";
-import { checkPermission, type CheckPermissionDeps } from "./pipeline.js";
+import { checkPermission, matchNoAskDenyDecision, type CheckPermissionDeps } from "./pipeline.js";
 import { createPipelineDeps } from "./production.js";
 import type { PermissionConfig } from "./types.js";
 import {
@@ -294,12 +294,8 @@ async function processToolCall(
 ): Promise<ToolCallResult | undefined> {
 	const cfg = getConfig();
 
-	// 快速路径：yolo 或 disabled → 完全放行（不跑管道，最小开销）
-	if (cfg.mode === "yolo" || !cfg.enabled) {
-		return undefined;
-	}
-
-	// 提取 event 字段（duck typing，防御非预期形状）
+	// 提取 event 字段（duck typing，防御非预期形状）——上移到快速路径之前：
+	// no-ask 必停门控需要 toolName/input（E15：先于 yolo/disabled 快速路径）。
 	const evt = event as ToolCallEventLike;
 	const toolName = typeof evt?.toolName === "string" ? evt.toolName : "";
 	const input = evt?.input !== null && typeof evt?.input === "object" && !Array.isArray(evt.input)
@@ -309,6 +305,22 @@ async function processToolCall(
 	if (toolName.length === 0) {
 		// 无法识别工具名 → fail-closed block
 		return { block: true, reason: "[pi-permission] tool_call event missing toolName" };
+	}
+
+	// no-ask 必停门控（E15/F12/G7）：先于 yolo/disabled 快速路径——该路径直接放行不进
+	// checkPermission（pipeline 顶部门控不可达），缺此点则 yolo 档必停清单失守，
+	// 四档生效不成立（T13/T17）。
+	const noAskDeny = matchNoAskDenyDecision(toolName, input);
+	if (noAskDeny !== null) {
+		return {
+			block: true,
+			reason: `[pi-permission] deny: ${noAskDeny.reason} (source=rule)`,
+		};
+	}
+
+	// 快速路径：yolo 或 disabled → 完全放行（不跑管道，最小开销）
+	if (cfg.mode === "yolo" || !cfg.enabled) {
+		return undefined;
 	}
 
 	// 装配 deps（每次 tool_call 重新装配，捕获当前 ctx.mode/ui；classifier 走 ctx.modelRegistry）
