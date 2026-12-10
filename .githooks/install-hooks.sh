@@ -3180,11 +3180,14 @@ fi
 # ============================================================================
 # 跨进程契约字面量多侧对账检查
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
-#   scripts/check-cross-process-literals.mjs —— 断言两组跨进程契约串的全部
+#   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
 #   生产定义点同串：'taiji.client-msg-id'（runtime entry-tree-builder /
-#   revoke-orchestrator × host-internals 扩展的 msg-id-mapper 模块三侧）与
-#   'taiji:revoked'（revoke-orchestrator × host-internals 扩展的 host-commands
-#   模块 × scheduler-manager 插件三侧）。定义点
+#   session-tree-snapshot / tail-reader-file × host-internals 扩展的
+#   msg-id-mapper 模块）与 'taiji:revoked' / 'taiji:edited'（revoke-orchestrator
+#   或 shared/protocol.ts × host-internals 扩展的 host-commands 模块）；
+#   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
+#   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
+#   绑定断言（export const 初始化式逐字比对，排除同文件类型字面量假绿）。定义点
 #   分属互相不可 import 的包，编译期拦截不可行，多侧手抄仅靠注释纪律——本
 #   检查以 AST 提取代码字符串字面量（注释不算），任一侧漂移即红并指明需
 #   同步的各侧文件。触发范围 = 登记定义文件 + 脚本自身：对账结果只由这些文件
@@ -3195,9 +3198,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/revoke-orchestrator.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts resources/plugins/scheduler-manager/index.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/session-tree-snapshot.ts packages/runtime/src/services/session/tail-reader-file.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^resources/plugins/scheduler-manager/index\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/session-tree-snapshot\.ts$|^packages/runtime/src/services/session/tail-reader-file\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"
