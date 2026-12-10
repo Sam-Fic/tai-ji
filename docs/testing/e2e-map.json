@@ -8100,6 +8100,33 @@
       "owner": "test-guard/",
       "authority": "scripts/check-host-strip-env-keys-sync.mjs",
       "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + scripts/quality-gates.mjs + test-guard/env-purity.ts + test-guard/host-strip-env-keys.json + 本脚本单测，见 .githooks/install-hooks.sh 同名段；看护对象是登记表与两消费字面量载体而非本脚本；退出码契约 0=三方一致 / 1=漂移并逐条打印恢复动作）；本表 run = 自含冒烟（与 pre-commit 同一命令，--root 缺省 = 仓库根）；检查非恒绿证明（gate 表缺登记键 / purity 表多未登记键 / 登记表非法·重复·键形态非法 / 互指注释丢失 / 消费侧声明改名各一例红）由 scripts/__tests__/check-host-strip-env-keys-sync.test.mjs 回归测试覆盖（fixture 全在 tmpdir，另含真仓只读恒绿断言防检查与登记表互相漂移）（同处登记 scope）。新增宿主剥离键在登记表登记并同步两消费字面量与 hook 触发 pathspec；无独立约束/ADR 登记，设计决策（为何字面量对拍而非 import：env-purity.ts 不 import 源码模块以保持 vitest setup 独立形态）记录在脚本头注释块，故 authority 自指"
+    },
+    {
+      "id": "E2E-WFDIALECT-01",
+      "summary": "workflow 脚本方言 lint 门禁（阶段 1 D-L）：pre-commit staged 检查（install-hooks 2g+ 段）+ CI invariants + checker 黑盒单测——acorn 封闭方言规则 R-A..R-G（注入名只许裸 callee / phase 实参字面量等）拦 LLM 生成与手工写入的越方言脚本，parseWorkflowDag 独立对拍 parse_failed；被看护对象 = subagent-core workflows 产物与 _shared 内核",
+      "scope": [
+        ".githooks/check-workflow-scripts.mjs",
+        ".githooks/install-hooks.sh",
+        "scripts/__tests__/check-workflow-scripts.test.mjs",
+        "packages/subagent-core/workflows/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check-workflow-scripts.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-workflow-scripts.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node .githooks/check-workflow-scripts.mjs",
+      "owner": "workflow-dag-redesign",
+      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（方言规则本体代码单源 = packages/subagent-core/src/shared/script-analysis.ts 的 WORKFLOW_DIALECT_RULES）",
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫描 11 个 pi 产物全规则 + _shared/*.cjs 方言段；parseWorkflowDag 独立对拍仅拦 parse_failed，unsupported 待阶段 2 后纳管）；generate/run 两处进程内门禁不经本对账（script-generate 闸 4c + lifecycle WorkflowScriptLintError，红灯用例在各自包测试）"
     }
   ]
 }

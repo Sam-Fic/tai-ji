@@ -759,6 +759,16 @@
         }
       ]
     },
+    "invariants::Workflow scripts dialect lint gate (D-L)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-workflow-scripts.mjs"
+        }
+      ],
+      "note": "workflow-dag-packages-re §2.6 四门禁位之一；pre-commit 2g+ 段按 staged 触发（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖），CI 全量等价拦截（D7 通则）；.agents 源经 skills snapshot 物化，物化失败仅跳过该源"
+    },
     "invariants::History read-model anti-regression guard (RL1)": {
       "kind": "local",
       "surfaces": [

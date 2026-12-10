@@ -188,7 +188,9 @@ async function loadDag(sessionId: string, runId: string): Promise<void> {
       overlayDag.value = reply.dag
       overlayDagError.value = null
     } else {
-      overlayDagError.value = { code: reply.code, message: reply.message }
+      // findings 仅 unsupported 臂携带（方言 lint 摘要），其余码不造键
+      const findings = 'findings' in reply ? reply.findings : undefined
+      overlayDagError.value = { code: reply.code, message: reply.message, findings }
     }
   } catch (e) {
     if (!isActive(sessionId, runId)) return

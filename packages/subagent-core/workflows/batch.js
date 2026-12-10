@@ -20,9 +20,8 @@
 //   经 `subagent_batch` tool 调用时工具层会自动把运行级 agent 填进未指定的成员（本模板
 //   自身不感知工具层，tasks 之外的运行级值经 workerData 的 $MODEL/$THINKING_LEVEL 继承）。
 //
-// ⚠️ lintScript 约束：本模板自身无 IIFE（派发/收集在 _shared 内核，worker 沙箱 eval 模式下
-// 经绝对路径 require 加载），bare-IIFE 规则天然不触发；fan-out.js 的同款注释保留——那里
-// 确有 parallel 入口。
+// ⚠️ lintScript 约束（本脚本已遵守）：含 parallel() 入口（R-A 方言：派发点在本脚本
+// phase 作用域内，agent/parallel 只作裸 callee），禁止 bare IIFE
 
 /* @pi-meta
 name: batch
@@ -104,7 +103,13 @@ const tasks = batchCore.parseTasks($ARGS, "batch");
 // ── 段 1：batch（并行派发 + 全量收集，无归约节点）────────────────
 phase("batch");
 
-const collected = await batchCore.collectMembers({ tasks, label: "batch", agent, parallel, log });
+// 派发点在脚本作用域（R-A）：内核出调用规格（buildMemberCalls，身份键单源）与结算
+// （settleMembers），agent/parallel 在此裸 callee 直呼；parallel() 引擎侧归一化
+// allSettled——任一成员死亡/失败不阻断其余成员、不阻断 run 收尾。
+log("batch 开始，tasks=" + tasks.length);
+const calls = batchCore.buildMemberCalls(tasks, "batch");
+const raw = await parallel(calls.map((c) => agent(c)));
+const collected = batchCore.settleMembers(raw, tasks, "batch", log);
 
 // 纯收集终态：results 全量带回（超预算按序截断 + truncated 标记，归因/恢复字段恒完整），
 // 归约由主 agent 自行完成——本模板不追加任何 agent 调用。

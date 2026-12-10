@@ -1346,7 +1346,8 @@ export class SessionMessageHandler {
 
   private async handleSessionWriteSegments(msg: Extract<ClientMessage, { type: 'session.writeSegments' }>, ws: WsType): Promise<void> {
     // segments.json sidecar atomic 写。sessionId 空拒绝。
-    // [prune RV-10] 触发上界淘汰（drop-oldest）时回执带 evicted 条数与原因字段（缺省无淘汰）。
+    // 回执恒空 payload（ack 语义）：sidecar 写无上界淘汰语义（旧 RV-10 drop-oldest 已退役），
+    // 失败走 sendError 显式失败；core 消费侧对 evicted 可选键防御式读取（恒 0 早退）。
     const { sessionId, entry } = msg.payload
     // entry.clientUuid 形态校验（P-06-03 wave-2.5，可选键——存在即过 shared
     // isMessageClientUuid 单点）：clientUuid 是 sidecar 主键，与消息身份同域；畸形键
@@ -1355,10 +1356,8 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'invalid_payload', 'session.writeSegments entry.clientUuid must be of form u-<uuid>', msg.id, { sessionId })
     }
     try {
-      const result = await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
-      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', result.evicted > 0
-        ? { evicted: result.evicted, reason: 'sidecar-cap-drop-oldest' }
-        : {})
+      await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
+      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', {})
     } catch (err) {
       return this.ctx.sendError(ws, 'write_segments_failed', toErrorMessage(err), msg.id, { sessionId })
     }

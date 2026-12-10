@@ -52,6 +52,7 @@ import type {
 import type { WorkflowRun } from "./models/workflow-run.ts";
 import type { WorkerHandle } from "./worker-handle.ts";
 import { toErrorMessage } from "../core/error-message.ts";
+import type { AgentStartedEvent } from "./run-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -78,6 +79,14 @@ interface AgentCallMsg {
     cwd?: string; // ADR-029 决策 1：per-call cwd（worktree 隔离）
   };
   phase?: string;
+  /**
+   * [运行时事实字段] 调用点坐标 / 派发链（worker 脚本帧捕获，worker-script-builder
+   * 「脚本帧捕获」节）。IPC 边界按 unknown 收：worker/main 模块错配或畸形状不得把
+   * 坏坐标写进 record——readScriptFrame 守卫过形后才透传，不过形丢弃字段不拒派发
+   * （归属元数据，非执行前提）。缺省 = 无脚本帧，不造键。
+   */
+  callSite?: unknown;
+  dispatchChain?: unknown;
 }
 
 interface ReturnMsg {
@@ -108,6 +117,38 @@ interface PhaseMsg {
 type WorkerMsg = AgentCallMsg | ReturnMsg | ErrorMsg | LogMsg | PhaseMsg;
 
 // ── 内部 helper ──────────────────────────────────────────────
+
+/**
+ * [运行时事实字段] agent-call 消息 callSite 的 IPC 形状守卫。
+ *
+ * 合法坐标 = 正安全整数的 line / column（1-based）。返回 undefined = 不过形 / 未携带，
+ * 调用方不造键。
+ */
+function readScriptFrame(value: unknown): AgentStartedEvent["callSite"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const rec = value as { line?: unknown; column?: unknown };
+  const { line, column } = rec;
+  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column)) return undefined;
+  if ((line as number) < 1 || (column as number) < 1) return undefined;
+  return { line: line as number, column: column as number };
+}
+
+/**
+ * [运行时事实字段] agent-call 消息 dispatchChain 的 IPC 形状守卫。
+ *
+ * 要求数组且元素全部合法坐标——任一元素畸形整链丢弃（宁缺勿错：半截链会把匹配引到
+ * 错误的调用点）。返回 undefined = 不过形 / 未携带，调用方不造键。
+ */
+function readScriptFrameChain(value: unknown): AgentStartedEvent["dispatchChain"] {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const chain: Array<{ line: number; column: number }> = [];
+  for (const item of value) {
+    const frame = readScriptFrame(item);
+    if (frame === undefined) return undefined;
+    chain.push(frame);
+  }
+  return chain;
+}
 
 /**
  * 孤儿 call 判定：dispatch 时捕获的 call 实例是否已不是 calls Map 中该 callId
@@ -494,7 +535,18 @@ function dispatchAgentCall(
   // 入参全文（设计 §3.1 载荷表 agent-started 行「入参」——canonical 序列化，
   // resume 重建回放集 call 的 opts 恢复源，detectReplayInputMismatch 比对由此可比）。
   const boundRecordId = lookupBoundRecordIdSync(run.runId, agentName);
-  dispatchAgentStarted(run, msg.callId, agentName, msg.phase, boundRecordId, resolved.opts);
+  // [运行时事实字段] 调用点坐标 / 派发链：IPC 形状守卫过形才透传（畸形丢弃不拒派发——
+  // 归属元数据，非执行前提）
+  dispatchAgentStarted(
+    run,
+    msg.callId,
+    agentName,
+    msg.phase,
+    boundRecordId,
+    resolved.opts,
+    readScriptFrame(msg.callSite),
+    readScriptFrameChain(msg.dispatchChain),
+  );
 
   // [GUI 步骤实时可见 2026-09-14] 启动即持久化（[D1] 后 save 为壳侧 no-op 契约，
   // 调用保留 = RunStore port 契约范围）。火后模式与下方 .catch 同款。

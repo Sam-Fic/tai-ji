@@ -494,8 +494,10 @@ export interface ISessionService {
   writeImage(sessionId: string, base64: string, mimeType: string, name: string): Promise<{ path: string; fileName: string; displayName: string; id: string; persisted: boolean }>
   /** 迁移 tmpdir 图片到 attachments 持久化目录。安全校验：fromPath 白名单（tmpdir/attachments） */
   migrateImage(fromPath: string, sessionId: string, fileName: string): Promise<{ path: string }>
-  /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖） */
-  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }>
+  /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖）。void：写入恒成功（无上界拒绝/淘汰语义），失败走异常 */
+  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void>
+  /** 移除会话附件（fileName 结构校验 + sidecar 引用裁决）；removed:false 是裁决不是错误 */
+  removeAttachment(sessionId: string, fileName: string): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }>
   /**
    * M3：标记源 session 已交接给新 session（内存写 handedOffTo + 磁盘写 handoff_marker）。
    * HandoffService 消费（绑具体类）。仅 active session 生效；非 active 源 session 按

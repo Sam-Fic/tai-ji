@@ -6,8 +6,8 @@
 //
 // 与 batch 的分工：batch 是 `subagent_batch` 批量 tool 的专用执行体（同一收集内核、
 // 无归约节点）；本模板是通用编排面，归约段按需开启。两模板共用 _shared/batch-collect.cjs
-// 收集内核（校验/派发/allSettled 降级/产物契约谓词/通知体积截断/partial 收尾），差异只在
-// 本文件末尾的 aggregate 段——复制两份收集逻辑必然漂移，故收敛为单实现。
+// 收集内核（校验/调用规格构造/allSettled 结算/产物契约谓词/通知体积截断/partial 收尾），
+// 差异只在本文件的 aggregate 段——复制两份收集逻辑必然漂移，故收敛为单实现。
 //
 // 与 parallel 的分工：parallel 是「多视角分析同一目标」（单一目标转译成视角 prompt）；
 // fan-out 是「N 条完整自包含任务直接派发」（tasks 每个成员 = 一条可直接派发的 task
@@ -19,6 +19,9 @@
 // description 由收集内核按 label（本模板传 "fan-out"）+ "-" + i 构造（buildMemberCall）
 // ——它是成员复用身份键（同 run 内同名在途会拒绝或续写为同一身份），不承载显示语义；
 // 改值会破坏 resume 回放与成员唯一性。两模板 label 不同 → 身份键不撞车。
+//
+// 派发点在脚本作用域（R-A 方言）：内核只出调用规格（buildMemberCalls）与结算
+// （settleMembers），agent/parallel 在本脚本 phase 分区内裸 callee 直呼。
 //
 // 结果归因权威：results[].taskIndex 由本模板按派发序（$ARGS.tasks 下标）赋值，
 // results[].task 文本同样以 $ARGS.tasks 为权威源——成员输出 schema 不含 taskIndex
@@ -112,7 +115,12 @@ const tasks = batchCore.parseTasks($ARGS, "fan-out");
 // ── 段 1：fan-out（并行派发 + 全量收集，内核与 batch 模板共用）────
 phase("fan-out");
 
-const collected = await batchCore.collectMembers({ tasks, label: "fan-out", agent, parallel, log });
+// 派发点在脚本作用域（R-A）；parallel() 引擎侧归一化 allSettled——任一成员死亡/失败
+// 不阻断其余成员、不阻断 run 收尾。
+log("fan-out 开始，tasks=" + tasks.length);
+const calls = batchCore.buildMemberCalls(tasks, "fan-out");
+const raw = await parallel(calls.map((c) => agent(c)));
+const collected = batchCore.settleMembers(raw, tasks, "fan-out", log);
 
 // ── 段 2：aggregate（可选归约 + 收尾定稿）────────────────────────
 phase("aggregate");

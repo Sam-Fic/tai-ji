@@ -5,23 +5,46 @@
  *
  * 设计：
  * - lint 是编排层关注（非技术资源），归属 Engine 层。
- * - **entry-point 检查**：脚本必须含 agent/parallel/pipeline 之一，否则视为 error。
- * WorkflowScript.validate 直接委托 lintScript，故 entry-point 检查必须在此。
+ * - **方言规则单源**：R-A/R-B/R-C/R-D/R-F/R-G 的 finding 由 analyzeWorkflowScript
+ *   产出，lint 只做映射——lint 与 workflow-dag-parser 是同一棵 AST 的两个消费者，
+ *   规则判据各自实现必然漂移。
+ * - **方言外旧规则（legacy-*）**：判据从正则/逐行括号配对迁移为 acorn AST 独立小
+ *   遍历。analysis 契约只暴露产物清单（不含 program），故本文件经
+ *   parseWorkflowScriptSource（解析参数单源，analyzeWorkflowScript 同一函数）再
+ *   parse 一次作遍历根——同源同参数必然同树，坐标可对拍；方言判据不在此重复实现。
  * - LintFinding/LintResult 类型规范的 canonical 源在本文件。
  *
- * 检查项：
- * 1. 必须含 agent/parallel/pipeline 入口（error）
- * 2. agent 选项中 outputSchema 当 key 用 → 应为 schema（error）
- * 3. result.output / result.parsedOutput / result.content → agent 返回未包装值（error）
- * 4. readFileSync/writeFileSync 传状态 → 脆弱（warning）
- * 5. unlinkSync 清理状态 → 与 subprocess 文件读竞态（warning）
- * 6. 顶层未 await 的异步 IIFE + 内部调 agent/parallel/pipeline → 子进程被提前 kill（error）
- * 7. agent() 缺 description/label → TUI /workflows 显示 '(unnamed)'（warning）
- * 8. meta.phases 非字符串数组（对象数组等）→ 引擎忽略（warning）
- * 9. meta.phases 声明与 phase() 调用不一致 → 运行时分组与声明脱节（warning）
+ * 检查项（ruleId：R-* = 方言规则映射；legacy-* = 本文件 AST 遍历）：
+ * 1. 必须含派发点（direct / dispatch-helper-call / chained-ask 之一）；无派发点且
+ *    无 NO_AGENT 显式登记 → error（legacy-entry-point；纯 phase 调用同样 error）
+ * 2. agent 选项中 outputSchema 当 key 用 → 应为 schema（legacy-outputSchema）
+ * 3. result.output / result.parsedOutput / result.content → agent 返回未包装值
+ *    （legacy-result-output）
+ * 4. readFileSync 读状态文件 → 脆弱（warning，legacy-sync-fs）
+ * 5. unlinkSync 清理状态 → 与 subprocess 文件读竞态（warning，legacy-unlink-sync）
+ * 6. 未 await 的 async IIFE + 内部调 agent/parallel/pipeline → 子进程被提前 kill
+ *    （legacy-bare-iife）
+ * 7. agent() 缺 description/label → TUI /workflows 显示 '(unnamed)'（warning，
+ *    legacy-agent-description）
+ * 8. meta.phases 非字符串数组（对象数组等）→ 引擎忽略（warning，legacy-meta-phases）
+ * 9. meta.phases 声明与 phase() 调用不一致 → 运行时分组与声明脱节（warning，
+ *    legacy-phase-consistency）
+ * 10. 语法错脚本 → 单条 parse-failed error（parse_failed 即 lint 失败）
+ 11. lint 内部两次解析不一致（防御分支，理论不可达）→ warning（internal-parse-drift）
+ *
+ * 历史修正的语义保留（AST 判据下天然满足）：
+ * - I-10（schema 块内嵌 description 不算 agent 选项 description）：只看第一实参
+ *   对象字面量的直接属性 key，schema 子树里的 description key 天然不可见。
+ * - MF-4（字符串/注释里的 "agent(s)" 不误触发）：AST 只登记真实 CallExpression，
+ *   字面量文本无节点。
  *
  * 层归属：Engine。
  */
+
+import type { AgentMeta } from "./resource-meta.ts";
+import { parseResourceMeta } from "./meta-parser.ts";
+import type { AcornNode, WorkflowScriptAnalysis } from "./script-analysis.ts";
+import { analyzeWorkflowScript, parseWorkflowScriptSource } from "./script-analysis.ts";
 
 /** m4 W2：meta 描述字段长度上限（§5.1 注入段预算约束）。 */
 const DESC_MAX_LENGTH = 200;
@@ -37,6 +60,12 @@ export interface LintFinding {
   line: number;
   message: string;
   suggestion: string;
+  /**
+   * 规则 id：R-* = 方言规则（script-analysis 规则表闭集，与 parser 共享）；
+   * legacy-* = 方言外旧规则（本文件 AST 遍历）；parse-failed = 语法错；
+   * internal-parse-drift = lint 内部两次解析不一致（防御分支，理论不可达）。
+   */
+  ruleId?: string;
 }
 
 /** Lint 检查结果。 */
@@ -45,530 +74,434 @@ export interface LintResult {
   findings: LintFinding[];
 }
 
-/** 必须命中其一——workflow 脚本不调用任何编排函数等于空跑。 */
-import type { AgentMeta } from "./resource-meta.ts";
-import { parseResourceMeta } from "./meta-parser.ts";
+// ── 本地 AST 遍历辅助（legacy-* 规则的独立小遍历）────────────────
+//
+// 解析参数与 script-analysis.analyzeWorkflowScript 逐字一致——同一源码两次解析
+// 产生相同的树，lint 与 analysis 的坐标因此可对拍。lintScript 只在 analysis ok
+// 之后才使用本解析（失败分支不可达，防御性跳过相关检查）。
 
-const ENTRY_POINT_PATTERNS = [/\bagent\s*\(/, /\bparallel\s*\(/, /\bpipeline\s*\(/] as const;
+const isAstNode = (v: unknown): v is AcornNode =>
+  typeof v === "object" && v !== null && typeof (v as AcornNode).type === "string";
+
+/** 先序遍历 AST 子树（Object.values 展开，无父引用无环）。 */
+function walkAst(node: AcornNode, visit: (n: AcornNode) => void): void {
+  visit(node);
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) {
+      for (const item of value) if (isAstNode(item)) walkAst(item, visit);
+    } else if (isAstNode(value)) {
+      walkAst(value, visit);
+    }
+  }
+}
+
+/** Identifier → 父节点表（bare async IIFE 的接住判定需要 parent；首父即唯一父）。 */
+function buildParentMap(program: AcornNode): Map<AcornNode, AcornNode> {
+  const map = new Map<AcornNode, AcornNode>();
+  const visit = (node: AcornNode): void => {
+    for (const value of Object.values(node)) {
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (isAstNode(child) && !map.has(child)) {
+          map.set(child, node);
+          visit(child);
+        }
+      }
+    }
+  };
+  visit(program);
+  return map;
+}
+
+/** 对象属性 key 的静态名（Identifier / 字符串字面量；computed key 静态不可见不认）。 */
+function propKeyName(prop: AcornNode): string | undefined {
+  if ((prop.computed as boolean) === true) return undefined;
+  const key = prop.key as AcornNode;
+  if (key.type === "Identifier" && typeof key.name === "string") return key.name;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  return undefined;
+}
+
+/** 调用点的第一实参，且为对象字面量（其余形态选项在运行时构造，调用点静态不可见）。 */
+function firstObjectArg(callNode: AcornNode): AcornNode | undefined {
+  const first = (callNode.arguments as AcornNode[])[0];
+  return first != null && first.type === "ObjectExpression" ? first : undefined;
+}
+
+// ── 入口检查 ──────────────────────────────────────────────────
 
 /**
- * 检查脚本是否含至少一个编排入口（agent/parallel/pipeline）。
- * 无入口视为 error——空跑脚本无意义。
+ * 入口检查：脚本必须含至少一个派发点（agent 直呼 / 派发 helper 调用 / .ask 链）。
+ * 纯 phase 调用（分区但零派发）同样 error——不派发的脚本等于空跑。
+ * 豁免：构建器对「无 agent 调用点」的脚本经源内 NO_AGENT 注释显式登记
+ * （wait-until 形态）。
  */
-function checkEntryPoint(source: string): LintFinding[] {
-  const hasEntryPoint = ENTRY_POINT_PATTERNS.some((p) => p.test(source));
-  if (hasEntryPoint) return [];
+function checkEntryPoint(source: string, analysis: WorkflowScriptAnalysis): LintFinding[] {
+  if (analysis.dispatchSites.length > 0 || source.includes("NO_AGENT")) return [];
   return [
     {
       severity: "error",
       line: 0,
+      ruleId: "legacy-entry-point",
       message: "Workflow script must call agent(), parallel(), or pipeline() at least once.",
       suggestion: "Add at least one agent(), parallel(), or pipeline() invocation.",
     },
   ];
 }
 
-/**
- * 检查单行 lint 问题，返回该行的发现项（可能为空）。
- */
-function checkLine(lineText: string, lineNum: number): LintFinding[] {
-  const results: LintFinding[] = [];
-
-  const trimmed = lineText.trim();
-  if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
-    return results;
-  }
-
-  const resultAccessPatterns: Array<{ regex: RegExp; field: string }> = [
-    { regex: /\bresult\s*\.\s*output\b/, field: "output" },
-    { regex: /\bresult\s*\.\s*parsedOutput\b/, field: "parsedOutput" },
-    { regex: /\bresult\s*\.\s*content\b/, field: "content" },
-  ];
-  for (const p of resultAccessPatterns) {
-    if (p.regex.test(lineText)) {
-      results.push({
-        severity: "error",
-        line: lineNum,
-        message: `\`result.${p.field}\` does not exist. agent() returns the unwrapped value directly.`,
-        suggestion: "Use `const value = await agent(...)` and access `value` directly.",
-      });
-    }
-  }
-
-  // 文件传状态（readFileSync of STATE）
-  if (/readFileSync\(.*STATE.*\)|readFileSync\(.*state.*\.json/i.test(lineText)) {
-    results.push({
-      severity: "warning",
-      line: lineNum,
-      message: "Reading a state file between agent calls is fragile (subprocess file access).",
-      suggestion: "Use agent() with `schema` to get structured output directly, avoiding file I/O for state passing.",
-    });
-  }
-
-  if (/unlinkSync.*state/i.test(lineText)) {
-    results.push({
-      severity: "warning",
-      line: lineNum,
-      message: "unlinkSync in finally may race with agent subprocess file reads.",
-      suggestion: "Avoid file-based state passing; use agent() `schema` for structured output.",
-    });
-  }
-
-  return results;
-}
+// ── agent 调用选项检查（outputSchema 当 key）─────────────────────
 
 /**
- * 剔除字符串字面量与注释内容（MF-4）。逐行处理，不跨行。
- * 用途：`\bagent\s*\(` 不命中字符串里的 "agent(s)"（review-fix-loop L281 误报根因）；
- * checkAgentDescription 的 `description\s*:` 不把 schema 内嵌 description 字符串当已提供。
+ * 检查派发点 opts 的错误选项 key：outputSchema 作为 KEY 使用 → error。
+ * 只标记作为 KEY（属性名 / 简写 / `{ ...outputSchema }` 展开——schema 对象整体误展
+ * 进 opts，与旧判据同报），作为 VALUE 合法（{ schema: outputSchema }）——直接属性
+ * key 判定天然成立。覆盖全部 direct 派发点（parallel 数组 / .map 成员 / pipeline
+ * 成员里的 agent 直呼同属 direct 派发点）。
  */
-function stripStringsAndComments(line: string): string {
-  return line
-    .replace(/"(?:\\.|[^"\\])*"/g, "")
-    .replace(/'(?:\\.|[^'\\])*'/g, "")
-    .replace(/`(?:\\.|[^`\\])*`/g, "")
-    .replace(/\/\/.*$/, "")
-    .replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-/** 注释行判定：行注释开头或块注释续行开头（* 与斜杠星号前缀）。 */
-function isCommentLine(trimmed: string): boolean {
-  return trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*");
-}
-
-/** 括号平衡增量：圆/花/方括号开符计 +1，闭符计 -1，其余 0。 */
-function bracketDepthDelta(text: string): number {
-  let delta = 0;
-  for (const ch of text) {
-    if (ch === "(" || ch === "{" || ch === "[") delta++;
-    if (ch === ")" || ch === "}" || ch === "]") delta--;
-  }
-  return delta;
-}
-
-// 检测行内「agent(」字面量对象调用起点；命中返回替换后的调用头圆括号及其后原文
-//（计括号用），未命中 / 非字面量实参返回 undefined。
-//
-// 非字面量实参（agent(callVar) / agent(expr)）返回 undefined：description 等选项在调用点
-// 静态不可见，checkAgentDescription 无法验证运行时构造的调用——继续报 warning 即误报
-// （review-fix-loop 的 agent(call) 三连误报根因）。
-// 形如 agent( 换行 { 的多行字面量调用（argTail 为空）保留原追踪行为。
-function matchAgentCallHead(codeLine: string): string | undefined {
-  if (!/\bagent\s*\(/.test(codeLine)) return undefined;
-  const afterAgent = codeLine.replace(/^.*?\bagent\s*\(/, "(");
-  const argTail = afterAgent.trimStart().slice(1).trimStart();
-  if (argTail.length > 0 && !argTail.startsWith("{")) return undefined;
-  return afterAgent;
-}
-
-/**
- * 遍历 source 中所有 agent 调用的行范围，对每个调用执行 callback。
- *
- * agent 调用可能跨多行，通过括号配对定位起止行：
- *   agent({
- *     prompt: ...,
- *   })
- *
- * 单行 agent 调用（如 `agent({ prompt: 'x' })`）的 startLine === endLine。
- * 与 checkAgentCalls / checkAgentDescription 共享同一套范围定义，确保
- * outputSchema 检查与 description 检查覆盖完全相同的调用集合（含 parallel/pipeline
- * 内嵌的 agent() 调用——它们同样被 `\bagent\s*\(` 匹配）。
- *
- * 匹配前逐行剔除字符串/注释内容（MF-4）：字符串字面量里的 "agent(s)" 不再误触发。
- *
- * @param callback (startLine, endLine) 0-based 行号
- */
-function forEachAgentCallRange(
-  source: string,
-  callback: (startLine: number, endLine: number) => void,
-): void {
-  const lines = source.split("\n");
-  let inAgentCall = false;
-  let depth = 0;
-  let agentStartLine = -1;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (isCommentLine(trimmed)) {
-      continue;
-    }
-
-    // 匹配/计括号都用剔除字符串与注释后的行，避免字面量内容干扰
-    const codeLine = stripStringsAndComments(line);
-
-    if (!inAgentCall) {
-      // 检测 agent 调用开始（非字面量实参 → undefined，跳过本行）
-      const afterAgent = matchAgentCallHead(codeLine);
-      if (afterAgent === undefined) continue;
-      inAgentCall = true;
-      depth = 0;
-      agentStartLine = i;
-      depth += bracketDepthDelta(afterAgent);
-      if (depth <= 0) {
-        // 单行 agent 调用
-        callback(agentStartLine, i);
-        inAgentCall = false;
-      }
-      continue;
-    }
-
-    depth += bracketDepthDelta(codeLine);
-    if (depth <= 0) {
-      callback(agentStartLine, i);
-      inAgentCall = false;
-    }
-  }
-}
-
-/**
- * 找出 source 中所有 agent 调用跨度，检查错误的选项 key（outputSchema）。
- * 范围遍历委托 forEachAgentCallRange。
- */
-function checkAgentCalls(source: string): LintFinding[] {
-  const lines = source.split("\n");
+function checkAgentCallOptions(analysis: WorkflowScriptAnalysis): LintFinding[] {
   const findings: LintFinding[] = [];
-  forEachAgentCallRange(source, (startLine, endLine) => {
-    checkAgentCallOptions(lines, startLine, endLine, findings);
+  for (const site of analysis.dispatchSites) {
+    const obj = firstObjectArg(site.callNode);
+    if (obj == null) continue;
+    for (const prop of obj.properties as AcornNode[]) {
+      let hit = false;
+      if (prop.type === "Property") {
+        hit = propKeyName(prop) === "outputSchema";
+      } else if (prop.type === "SpreadElement") {
+        const arg = prop.argument as AcornNode;
+        hit = arg.type === "Identifier" && arg.name === "outputSchema";
+      }
+      if (hit) {
+        findings.push({
+          severity: "error",
+          line: prop.loc?.start.line ?? site.line,
+          ruleId: "legacy-outputSchema",
+          message: "`outputSchema` is not a valid agent() option.",
+          suggestion: "Use `schema` instead of `outputSchema`.",
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+// ── result 字段访问检查 ───────────────────────────────────────
+
+/** agent 返回未包装值——result.output/parsedOutput/content 三个字段不存在。 */
+const RESULT_FIELDS = new Set(["output", "parsedOutput", "content"]);
+
+/**
+ * `result.<field>` 点号成员访问 → error。
+ * computed（result["output"]）与 optional chaining（result?.output）形态与旧行级
+ * 正则一致不匹配（旧判据只认 `result.output` 点号形态）。
+ */
+function checkResultFieldAccess(program: AcornNode): LintFinding[] {
+  const findings: LintFinding[] = [];
+  walkAst(program, (node) => {
+    if (node.type !== "MemberExpression") return;
+    if ((node.computed as boolean) === true || (node.optional as boolean) === true) return;
+    const prop = node.property as AcornNode;
+    if (!(prop.type === "Identifier" && typeof prop.name === "string" && RESULT_FIELDS.has(prop.name))) return;
+    const obj = node.object as AcornNode;
+    if (!(obj.type === "Identifier" && obj.name === "result")) return;
+    findings.push({
+      severity: "error",
+      line: node.loc?.start.line ?? 0,
+      ruleId: "legacy-result-output",
+      message: `\`result.${prop.name}\` does not exist. agent() returns the unwrapped value directly.`,
+      suggestion: "Use `const value = await agent(...)` and access `value` directly.",
+    });
   });
   return findings;
 }
 
-/**
- * 检查 agent 调用内的错误选项 key。
- * 只标记 outputSchema 作为 KEY（属性名）使用的情况，不标记作为 VALUE。
- *
- * Error: { outputSchema } ← 简写属性（outputSchema 是 key）
- * Error: { outputSchema: ... } ← 显式 key
- * OK: { schema: outputSchema } ← outputSchema 是 value，`schema` 是 key
- * OK: const outputSchema = {} ← 变量声明（在 agent 调用外）
- */
-function checkAgentCallOptions(
-  lines: string[],
-  startLine: number,
-  endLine: number,
-  findings: LintFinding[],
-): void {
-  for (let i = startLine; i <= endLine; i++) {
-    const line = lines[i];
-
-    // 跳过变量声明（const/let/var outputSchema = ...）
-    if (/\b(?:const|let|var)\s+outputSchema\b/.test(line)) {
-      continue;
-    }
-
-    // 匹配：outputSchema 作为对象 key（简写或显式）
-    if (/\boutputSchema\s*[,\}]/.test(line) || /\boutputSchema\s*:/.test(line)) {
-      // 排除：outputSchema 作为 value（在另一个 key 的冒号后）
-      // e.g. "schema: outputSchema," — outputSchema 前是冒号
-      const beforeOutput = line.substring(0, line.indexOf("outputSchema"));
-      if (/:\s*$/.test(beforeOutput)) {
-        continue; // outputSchema 是 value，不是 key
-      }
-
-      findings.push({
-        severity: "error",
-        line: i + 1,
-        message: "`outputSchema` is not a valid agent() option.",
-        suggestion: "Use `schema` instead of `outputSchema`.",
-      });
-    }
-  }
-}
+// ── 文件传状态检查 ────────────────────────────────────────────
 
 /**
- * 剔除 agent 选项对象里的 schema 块（`schema: {...}` 嵌套对象，括号配对）。
- * 用于 checkAgentDescription：JSON Schema 的 properties 里常见 `description:` 字段
- * （schema 文档字段，不是 agent 选项）——只剔字符串字面量时该 key 仍保留，会把
- * 内嵌 description 误判为「已提供」导致漏报（I-10 修正的剩余部分）。
- * 输入为已剔除字符串/注释的 range（无引号内容干扰，括号配对安全）。
- */
-function stripSchemaBlocks(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    const m = text.slice(i).match(/\bschema\s*:\s*\{/);
-    if (!m || m.index === undefined) {
-      out += text.slice(i);
-      break;
-    }
-    const start = i + m.index;
-    const braceIdx = start + m[0].lastIndexOf("{");
-    out += text.slice(i, start);
-    let depth = 0;
-    let j = braceIdx;
-    for (; j < text.length; j++) {
-      if (text[j] === "{") depth++;
-      else if (text[j] === "}") {
-        depth--;
-        if (depth === 0) {
-          j++;
-          break;
-        }
-      }
-    }
-    i = j;
-  }
-  return out;
-}
-
-/**
- * 检查 agent 调用是否提供 description（或其别名 label）。
+ * 文件传状态 / unlinkSync 清理（warning）。
  *
- * worker-script-builder 取 `firstArg.label || firstArg.description` 作 TUI 显示名，
- * 两者都缺 → node.agent 为空 → /workflows 视图显示 '(unnamed)'。
- *
- * 实现复用 forEachAgentCallRange 的范围定义，在范围内检测 `description:` 或 `label:`
- * 作为对象 key。两层剔除保证只认 agent 选项层的真正 key：① 字符串字面量（
- * stripStringsAndComments，MF-4）；② schema 块（stripSchemaBlocks——schema 内嵌的
- * `description:` 是 JSON Schema 字段说明不是 agent 选项，不剔除会漏报）。
+ * 判据与旧行级正则逐字一致（含「不检查 require("fs") 来源」——脚本多为注入全局
+ * 或裸调用形态），只是命中范围从「整行文本」收窄到「AST 定位的调用片段」：
+ * 注释/字符串里的形态不再误报（MF-4 同族）；跨行调用反而可检出（旧逐行正则的
+ * `.` 不跨行，多行实参漏报）。
  */
-function checkAgentDescription(source: string): LintFinding[] {
-  const lines = source.split("\n");
+function checkStateFileCalls(source: string, program: AcornNode): LintFinding[] {
   const findings: LintFinding[] = [];
-  forEachAgentCallRange(source, (startLine, endLine) => {
-    // range 逐行剔除字符串字面量（MF-4）后再剔除 schema 块：schema 内嵌的
-    // `description:` 对象 key（JSON Schema 字段说明）不再被误判为「已提供」——
-    // 只有 agent 选项层的真正 description/label key 才算数（修正 I-10 漏报方向）。
-    const range = stripSchemaBlocks(lines.slice(startLine, endLine + 1).map(stripStringsAndComments).join("\n"));
-    // 对象以展开开头（agent({ ...call, ... })）：description 来自运行时对象、调用点静态
-    // 不可见——无法验证即不报（review-fix-loop 的 agent({ ...call, agent: ... }) 即此形态）。
-    if (/\{\s*\.\.\./.test(range)) return;
-    // 匹配 description 或 label 作为对象 key（后跟冒号）
-    if (!/\b(description|label)\s*:/.test(range)) {
+  walkAst(program, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee as AcornNode;
+    let name: string | undefined;
+    if (callee.type === "Identifier") {
+      name = callee.name as string;
+    } else if (callee.type === "MemberExpression" && (callee.computed as boolean) !== true) {
+      const prop = callee.property as AcornNode;
+      if (prop.type === "Identifier") name = prop.name as string;
+    }
+    if (name !== "readFileSync" && name !== "unlinkSync") return;
+    const snippet = source.slice(node.start, node.end);
+    if (name === "readFileSync") {
+      if (!/readFileSync\(.*STATE.*\)|readFileSync\(.*state.*\.json/i.test(snippet)) return;
       findings.push({
         severity: "warning",
-        line: startLine + 1,
-        message:
-          "agent() call without `description` (or `label`) will show as '(unnamed)' in TUI.",
+        line: node.loc?.start.line ?? 0,
+        ruleId: "legacy-sync-fs",
+        message: "Reading a state file between agent calls is fragile (subprocess file access).",
         suggestion:
-          "Add `description: 'kebab-case-name'` to agent() opts for readable /workflows display.",
+          "Use agent() with `schema` to get structured output directly, avoiding file I/O for state passing.",
+      });
+    } else {
+      if (!/unlinkSync.*state/i.test(snippet)) return;
+      findings.push({
+        severity: "warning",
+        line: node.loc?.start.line ?? 0,
+        ruleId: "legacy-unlink-sync",
+        message: "unlinkSync in finally may race with agent subprocess file reads.",
+        suggestion: "Avoid file-based state passing; use agent() `schema` for structured output.",
       });
     }
   });
   return findings;
 }
 
-// ── 顶层未 await 的异步 IIFE 检测 ───────────────────────────
+// ── 未 await 的 async IIFE 检测 ───────────────────────────────
+
+/** IIFE 体内判定用的编排入口名（phase 是分区不是派发，与旧入口词表一致不含）。 */
+const IIFE_ENTRY_NAMES = new Set(["agent", "parallel", "pipeline"]);
 
 /**
- * 匹配未 await 的 async IIFE 起点（粗筛）。
+ * 未 await 的 async IIFE，且其内部调用了 agent/parallel/pipeline。
  *
- * 形式：`(async function`、`(async ()`、`(async (args)` 后跟 `=>`
- * 不匹配：`await (async ...`（lookbehind 排除）
+ * [HISTORICAL] 教训来源：daily-news-impact.js 用 (async function main(){...})();
+ * 包裹整个脚本，worker 外层 IIFE 不等内层 IIFE 就 postMessage("return")，主线程
+ * transition done → release runtime → controller.abort() → spawn 后 2ms SIGKILL
+ * 子进程。诊断耗时 4 轮：先后误判为 model 故障 / 工具缺失 / turn-signal abort /
+ * 并发门闩 gate 异常，最终靠 worker-host → handleReturn → release → abort 的
+ * 调用栈定位。
+ *
+ * severity 分派（旧 isIIFEAwaited 的文本扫描逐条对齐为 parent 节点判定）：
+ * - **error**：IIFE 调用是孤立语句表达式（parent = ExpressionStatement，
+ *   fire-and-forget）——旧「`;{}）` 前缀 / 行首」孤立判定。
+ * - **不报**：parent = AwaitExpression——旧 lookbehind `(?<!await\s)` 排除的
+ *   await 前缀。
+ * - **warning**：其余一切父位（= / return / 实参 / .then() 链 / 数组成员 /
+ *   条件表达式……）——旧「接住」判定把「赋值后稍后 await」「return 给外层
+ *   await」都视为可能合法，提醒作者确认 Promise 真的被 await，不阻断运行。
+ *
+ * 与旧实现的差异（方向均为检出增强，不产生新误报）：IIFE 体内「含编排调用」由
+ * 子树遍历判定（旧为文本正则，字符串里的 "agent(" 会误判）；gate 用
+ * dispatchSites 判空（旧为全文 agent( 文本命中——注释/字符串命中即放行）。
  */
-const BARE_ASYNC_IIFE_PATTERN = /(^|[;\n\s{}(])(?<!await\s)\(async\s+(?:function\b|\(\)|\([^)]*\)\s*=>)/g;
-
-/**
- * 判断 IIFE 调用表达式是否被某个上下文「接住」（return/赋值/await 链等）。
- *
- * 返回 true 表示 IIFE 的 Promise 被接住（合法或可能合法）；
- * false 表示 IIFE 是孤立语句表达式（fire-and-forget）。
- *
- * 判断方法：扫描 IIFE 起点 `(async` 前的非空白 token：
- *   - 遇到 `=` `return` `await` `(` `[` `,` → 接住
- *   - 遇到 `;` `{` `}` 或行首 → 孤立语句
- *
- * 例：
- *   `const x = (async ...` → '=' 接住
- *   `return (async ...` → 'return' 接住
- *   `(async ...` 行首 → 孤立
- *   `}; (async ...` → 孤立（前一个语句结束后新起一个）
- */
-function isIIFEAwaited(source: string, iifeStart: number): boolean {
-  let i = iifeStart - 1;
-  while (i >= 0) {
-    const ch = source[i];
-    if (/\s/.test(ch)) {
-      i--;
-      continue;
-    }
-    // 当前字符是标识符字符 → 向前扫完整标识符
-    if (/[A-Za-z0-9_$]/.test(ch)) {
-      // return / await / yield / 变量名（如 `foo(async ...`）→ 接住
-      return true;
-    }
-    // 单字符操作符
-    if (ch === "=" || ch === "(" || ch === "[" || ch === "," || ch === "?" || ch === ":") {
-      return true;
-    }
-    if (ch === ";" || ch === "{" || ch === "}" || ch === ")") {
-      return false;
-    }
-    // 其他字符（如 `.` `+`），保守视为接住（避免误报）
-    return true;
-  }
-  return false;
-}
-
-/**
- * 检测未 await 的 async IIFE，且其内部调用了 agent/parallel/pipeline。
- *
- * 严重度分级：
- * - **error**：IIFE 是孤立语句表达式（fire-and-forget）+ 内部调 agent。
- *   这是 daily-news-impact 的 bug 模式——worker 外层 IIFE 不等内层就 post return，
- *   主线程 transition done → releaseRuntime → controller.abort() → SIGKILL 子进程。
- * - **warning**：IIFE 被 `=`/`return`/`(` 等接住（可能后续 await），但内部调 agent。
- *   提醒作者确认 Promise 真的被 await，不阻断运行。
- *
- * 误报规避（不报）：
- * - await 前缀的 IIFE（lookbehind 排除）
- * - IIFE 内不含 agent/parallel/pipeline（stock-screening 这类纯 execSync 合法）
- *
- * 局限：纯正则 + 括号配对，无法做数据流分析。「赋值后稍后 await」「return 给外层 await」
- * 都识别为「接住」（warning 而非 error），避免阻断合法写法。
- */
-function checkBareAsyncIIFE(source: string): LintFinding[] {
-  if (!ENTRY_POINT_PATTERNS.some((p) => p.test(source))) return [];
-
-  // 用 matchAll 检查所有 IIFE（脚本可能有多个，每个都需独立判断）
+function checkBareAsyncIIFE(program: AcornNode, analysis: WorkflowScriptAnalysis): LintFinding[] {
+  if (analysis.dispatchSites.length === 0) return [];
+  const parents = buildParentMap(program);
   const findings: LintFinding[] = [];
-  for (const match of source.matchAll(BARE_ASYNC_IIFE_PATTERN)) {
-    const iifeStart = match.index ?? 0;
-    const finding = analyzeIIFE(source, iifeStart);
-    if (finding) findings.push(finding);
-  }
-  return findings;
-}
+  walkAst(program, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee as AcornNode;
+    if (!(callee.type === "FunctionExpression" || callee.type === "ArrowFunctionExpression")) return;
+    if ((callee.async as boolean) !== true) return;
 
-/**
- * 分析单个 IIFE 起点是否触发 finding。
- *
- * 返回 LintFinding（error 或 warning）或 undefined（IIFE 内无 agent/括号未收尾）。
- * 详见 checkBareAsyncIIFE 的 [HISTORICAL] 教训记录。
- */
-function analyzeIIFE(source: string, iifeStart: number): LintFinding | undefined {
-  const iifeLine = source.slice(0, iifeStart).split("\n").length;
+    let hasDispatchInside = false;
+    walkAst(callee.body as AcornNode, (n) => {
+      if (n.type !== "CallExpression") return;
+      const c = n.callee as AcornNode;
+      if (c.type === "Identifier" && IIFE_ENTRY_NAMES.has(c.name as string)) hasDispatchInside = true;
+    });
+    if (!hasDispatchInside) return;
 
-  const firstBrace = source.indexOf("{", iifeStart);
-  if (firstBrace === -1) return undefined;
-
-  let depth = 0;
-  let iifeEnd = -1;
-  for (let i = firstBrace; i < source.length; i++) {
-    const ch = source[i];
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        iifeEnd = i;
-        break;
-      }
+    const parent = parents.get(node);
+    if (parent?.type === "AwaitExpression") return;
+    const line = callee.loc?.start.line ?? 0;
+    if (parent?.type === "ExpressionStatement") {
+      findings.push({
+        severity: "error",
+        line,
+        ruleId: "legacy-bare-iife",
+        message:
+          "Top-level async IIFE is a fire-and-forget statement. The worker's outer IIFE will post `return` before agent() resolves, killing the subprocess via runtime abort.",
+        suggestion:
+          "Remove the IIFE wrapper and use top-level await directly (the worker already wraps your script in an async IIFE). Or `await` the IIFE: `await (async function main() { ... })();`.",
+      });
+      return;
     }
-  }
-  if (iifeEnd === -1) return undefined;
-
-  const iifeBody = source.slice(firstBrace, iifeEnd);
-  const hasAgentInside = ENTRY_POINT_PATTERNS.some((p) => p.test(iifeBody));
-  if (!hasAgentInside) return undefined;
-
-  const awaited = isIIFEAwaited(source, iifeStart);
-  if (awaited) {
-    return {
+    findings.push({
       severity: "warning",
-      line: iifeLine,
+      line,
+      ruleId: "legacy-bare-iife",
       message:
         "Async IIFE wrapping agent() is assigned/returned but must be awaited. If the surrounding context does not await this Promise, the worker will post `return` early and kill in-flight agent() subprocesses.",
       suggestion:
         "Verify the surrounding code awaits this IIFE's Promise. When unsure, prefer top-level await directly (the worker already wraps your script in an async IIFE).",
-    };
-  }
-
-  return {
-    severity: "error",
-    line: iifeLine,
-    message:
-      "Top-level async IIFE is a fire-and-forget statement. The worker's outer IIFE will post `return` before agent() resolves, killing the subprocess via runtime abort.",
-    suggestion:
-      "Remove the IIFE wrapper and use top-level await directly (the worker already wraps your script in an async IIFE). Or `await` the IIFE: `await (async function main() { ... })();`.",
-  };
+    });
+  });
+  return findings;
 }
 
-// ── 显示性检查（description / phase）───────────────────────────
+// ── 显示性检查（description / phases）─────────────────────────
 
 /**
- * 检查 meta.phases 是否字符串数组。
+ * agent() 缺 description/label（warning）——worker-script-builder 取
+ * `firstArg.label || firstArg.description` 作 TUI 显示名，两者都缺 → node.agent
+ * 为空 → /workflows 视图显示 '(unnamed)'。
  *
- * 引擎 buildPhaseGroups 只按运行时 node.phase 分组，不读 meta.phases 声明。但 meta.phases
- * 仍用于文档/一致性检查（见 checkPhaseConsistency），且 SSOT 约定为字符串数组。对象数组
- * （如 [{title,detail}]）是常见误写，提醒作者改为字符串数组。
+ * 只检查 direct 派发点：helper 调用点 / .ask 点的显示名分别由第一实参与模板名
+ * 承载。I-10 语义：只看第一实参对象字面量的**直接**属性 key——schema 子树内嵌
+ * 的 `description:`（JSON Schema 字段说明）不可见，不误判为已提供。非对象字面量
+ * 实参（agent(call) / agent(expr())）与展开形态（{ ...call, ... }）：选项在运行时
+ * 构造，调用点静态不可见——无法验证即不报（MF-4 三连误报修正）。
  */
-function checkMetaPhases(source: string): LintFinding[] {
+function checkAgentDescription(analysis: WorkflowScriptAnalysis): LintFinding[] {
   const findings: LintFinding[] = [];
-  // 跨行匹配（\s* 含换行）：`phases: [` 与 `{` 换行分离的多行对象数组同样命中。
-  // 原逐行匹配只命中「`[` 与 `{` 同行」，最常见的格式化写法（phases: [ 换行 { ... }）零检出（MF-5）。
-  // 行号从 match index 反推。字符串数组（phases: [\n "a"）不匹配 \s*\{，不会误报。
-  for (const m of source.matchAll(/phases\s*:\s*\[\s*\{/g)) {
-    if (m.index === undefined) continue;
-    const lineNum = source.slice(0, m.index).split("\n").length;
+  for (const site of analysis.dispatchSites) {
+    if (site.kind !== "direct") continue;
+    const obj = firstObjectArg(site.callNode);
+    if (obj == null) continue;
+    let hasSpread = false;
+    let hasName = false;
+    for (const prop of obj.properties as AcornNode[]) {
+      if (prop.type === "SpreadElement") { hasSpread = true; break; }
+      const key = propKeyName(prop);
+      if (key === "description" || key === "label") { hasName = true; break; }
+    }
+    if (hasSpread || hasName) continue;
     findings.push({
       severity: "warning",
-      line: lineNum,
+      line: site.line,
+      ruleId: "legacy-agent-description",
+      message: "agent() call without `description` (or `label`) will show as '(unnamed)' in TUI.",
+      suggestion:
+        "Add `description: 'kebab-case-name'` to agent() opts for readable /workflows display.",
+    });
+  }
+  return findings;
+}
+
+/** 数组字面量元素是否全部为字符串字面量（零表达式模板与旧判据一致不算）。 */
+const isStringLiteralNode = (node: AcornNode): boolean =>
+  node.type === "Literal" && typeof node.value === "string";
+
+/**
+ * meta.phases 类型检查（warning）：字符串数组之外的形态（对象数组等）被引擎忽略。
+ * 两条来源互斥：const meta 形态走 AST 腿（@pi-meta 是块注释，AST 不可见）；
+ * @pi-meta 形态走 parseResourceMeta 产物腿（AST 腿零命中）。空数组不报（与旧
+ * 正则 `\[s*\{` 对空数组不命中一致）。
+ */
+function checkMetaPhases(program: AcornNode, meta: unknown): LintFinding[] {
+  const findings: LintFinding[] = [];
+  const report = (line: number): void => {
+    findings.push({
+      severity: "warning",
+      line,
+      ruleId: "legacy-meta-phases",
       message:
         "`meta.phases` should be a string array like ['phase1','phase2']. Object arrays are ignored by the engine.",
       suggestion:
         "Use `phases: ['analyze','fix']`. Engine groups nodes by runtime `phase()` calls, not by `meta.phases` declarations.",
     });
+  };
+  walkAst(program, (node) => {
+    if (node.type !== "ObjectExpression") return;
+    for (const prop of node.properties as AcornNode[]) {
+      if (prop.type !== "Property" || propKeyName(prop) !== "phases") continue;
+      const value = prop.value as AcornNode;
+      if (value.type !== "ArrayExpression") continue;
+      const elements = (value.elements as AcornNode[]).filter((el): el is AcornNode => el != null);
+      if (elements.length > 0 && !elements.every(isStringLiteralNode)) {
+        report(prop.loc?.start.line ?? 0);
+      }
+    }
+  });
+  // @pi-meta 腿：phases 经 typecheckPhases 规范为 (string | {title})[]——存在对象
+  // 元素即非字符串数组。行号不可得（声明在块注释内），报 line 0。
+  const metaPhasesRaw = (meta as { phases?: unknown } | null | undefined)?.phases;
+  if (Array.isArray(metaPhasesRaw) && metaPhasesRaw.length > 0 &&
+      metaPhasesRaw.some((p) => typeof p !== "string")) {
+    report(0);
   }
   return findings;
 }
 
 /**
- * 检查 meta.phases 声明与 phase() 调用的一致性。
+ * phases 声明收集（consistency 的 declared 侧）：const meta 形态 AST 腿（全字符串
+ * 数组的元素，行号 = 数组起点行）∪ analysis.metaPhases（@pi-meta 声明序——注释内
+ * 形态 AST 不可见，行号 0）。对象数组跳过提取（类型问题归 checkMetaPhases，与旧
+ * 判据一致：不从对象字段误抽字符串作声明）。
+ */
+function collectDeclaredPhases(program: AcornNode, analysis: WorkflowScriptAnalysis): Map<string, number> {
+  const declared = new Map<string, number>();
+  walkAst(program, (node) => {
+    if (node.type !== "ObjectExpression") return;
+    for (const prop of node.properties as AcornNode[]) {
+      if (prop.type !== "Property" || propKeyName(prop) !== "phases") continue;
+      const value = prop.value as AcornNode;
+      if (value.type !== "ArrayExpression") continue;
+      const elements = (value.elements as AcornNode[]).filter((el): el is AcornNode => el != null);
+      if (!elements.every(isStringLiteralNode)) continue;
+      const line = value.loc?.start.line ?? 0;
+      for (const el of elements) {
+        const name = el.value as string;
+        if (!declared.has(name)) declared.set(name, line);
+      }
+    }
+  });
+  if (analysis.metaPhases !== undefined) {
+    for (const name of analysis.metaPhases) {
+      if (!declared.has(name)) declared.set(name, 0);
+    }
+  }
+  return declared;
+}
+
+/**
+ * meta.phases 声明与 phase() 调用的一致性（warning）。
  *
  * - 声明了但从未 phase() 调用 → warning（运行时分组用不上，声明形同虚设）
  * - phase() 调用了但未声明 → warning（声明遗漏，meta.phases 失去文档价值）
  *
- * 两者都为空时跳过（脚本不使用 phase 机制，不报）。
+ * called 消费 analysis.phaseLiterals（R-B 保证全部是字符串字面量直呼——不 sound
+ * 的名字不登记），行号由同一判据的 AST 遍历补齐。两者都为空时跳过（脚本不使用
+ * phase 机制，不报）。
  */
-function checkPhaseConsistency(source: string): LintFinding[] {
+function checkPhaseConsistency(program: AcornNode, analysis: WorkflowScriptAnalysis): LintFinding[] {
+  const declared = collectDeclaredPhases(program, analysis);
+
+  const callLines = new Map<string, number>();
+  walkAst(program, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee as AcornNode;
+    if (!(callee.type === "Identifier" && callee.name === "phase")) return;
+    const arg = (node.arguments as AcornNode[])[0];
+    if (!isStringLiteralNode(arg)) return;
+    if (!callLines.has(arg.value as string)) {
+      callLines.set(arg.value as string, node.loc?.start.line ?? 0);
+    }
+  });
+  const called = new Map<string, number>();
+  for (const name of analysis.phaseLiterals) {
+    if (!called.has(name)) called.set(name, callLines.get(name) ?? 0);
+  }
+
+  if (declared.size === 0 && called.size === 0) return [];
   const findings: LintFinding[] = [];
 
-  // 提取 meta.phases 声明的字符串 + 声明所在行号
-  const declared = new Map<string, number>();
-  const phasesArrayMatch = source.match(/phases\s*:\s*\[[^\]]*\]/);
-  if (phasesArrayMatch && phasesArrayMatch.index !== undefined) {
-    const inner = phasesArrayMatch[0];
-    // 对象数组（如 [{title,detail}]）由 checkMetaPhases 单独报，这里跳过提取，
-    // 避免从对象字段里误抽出字符串作 declared。
-    if (!/\[\s*\{/.test(inner)) {
-      const phasesLine = source.slice(0, phasesArrayMatch.index).split("\n").length;
-      for (const m of inner.matchAll(/['"]([^'"]+)['"]/g)) {
-        if (!declared.has(m[1])) declared.set(m[1], phasesLine);
-      }
-    }
-  }
-
-  // 提取所有 phase() 调用实参 + 首次出现的行号
-  const called = new Map<string, number>();
-  for (const m of source.matchAll(/\bphase\s*\(\s*['"]([^'"]+)['"]/g)) {
-    if (m.index === undefined) continue;
-    const lineNum = source.slice(0, m.index).split("\n").length;
-    if (!called.has(m[1])) called.set(m[1], lineNum);
-  }
-
-  // 两者都为空 → 跳过（脚本不使用 phase 机制）
-  if (declared.size === 0 && called.size === 0) return [];
-
-  // 声明了但从未 phase() 调用
   for (const [name, line] of declared) {
     if (!called.has(name)) {
       findings.push({
         severity: "warning",
         line,
+        ruleId: "legacy-phase-consistency",
         message: `declared phase '${name}' never set via phase().`,
         suggestion: `Add phase('${name}') before the agent() calls belonging to this phase, or remove it from meta.phases.`,
       });
     }
   }
 
-  // 调用了但未声明
   for (const [name, line] of called) {
     if (!declared.has(name)) {
       findings.push({
         severity: "warning",
         line,
+        ruleId: "legacy-phase-consistency",
         message: `phase('${name}') called but not in meta.phases.`,
         suggestion: `Add '${name}' to meta.phases array, e.g. phases: [..., '${name}'].`,
       });
@@ -578,12 +511,19 @@ function checkPhaseConsistency(source: string): LintFinding[] {
   return findings;
 }
 
-/**
- * 静态检查 workflow 脚本合法性。
- *
- * @param source 脚本源码（原始文件内容）
- * @returns LintResult（valid = 无 error 级 finding）
- */
+/** 方言 findings → LintFinding（ruleId 原样保留——lint 与 parser 共享规则表产出）。 */
+function dialectFindings(analysis: WorkflowScriptAnalysis): LintFinding[] {
+  return analysis.findings.map((f) => ({
+    severity: f.severity,
+    line: f.line,
+    ruleId: f.ruleId,
+    message: f.message,
+    suggestion: f.suggestion,
+  }));
+}
+
+// ── meta 质量检查（W1-W5，与 AST 无关）────────────────────────
+
 /**
  * W2/W3 共享 helper：meta 描述字段长度上限 + 单句判定（workflow lintScript 与
  * agent lintAgentMeta 共用同一规则——S-5 对称，避免 agent 长 description 常驻膨胀）。
@@ -747,40 +687,68 @@ export function lintAgentMeta(meta: AgentMeta): LintFinding[] {
 }
 
 export function lintScript(source: string): LintResult {
-  const lines = source.split("\n");
+  const r = analyzeWorkflowScript(source);
+  if (!r.ok) {
+    // 语法错脚本 lint 失败：单条 error（valid=false），不对残缺源跑后续检查
+    return {
+      valid: false,
+      findings: [
+        {
+          severity: "error",
+          line: 0,
+          ruleId: "parse-failed",
+          message: `Workflow script failed to parse: ${r.message}`,
+          suggestion: "Fix the syntax error before re-running lint.",
+        },
+      ],
+    };
+  }
+  const analysis = r.analysis;
   const findings: LintFinding[] = [];
 
-  // 入口检查（必须有 agent/parallel/pipeline 之一）
-  findings.push(...checkEntryPoint(source));
-
-  // 逐行检查（result.output、文件传状态等）
-  for (let i = 0; i < lines.length; i++) {
-    findings.push(...checkLine(lines[i], i + 1));
+  // 独立 AST（经 parseWorkflowScriptSource 单源解析，与 analyzeWorkflowScript 同树）：
+  // legacy-* 规则的小遍历根。analysis 契约只暴露产物清单（不含 program），
+  // 方言规则仍单源消费 analysis.findings，不在此重复实现。
+  let program: AcornNode | undefined;
+  try {
+    program = parseWorkflowScriptSource(source);
+  } catch (err) {
+    // analyzeWorkflowScript 已 ok → 此分支不可达；防御性跳过独立遍历检查。
+    // 跳过即 legacy-* 检查失明，不能静默——记 warning（不改 valid：脚本本身解析成功）
+    findings.push({
+      severity: "warning", line: 0, ruleId: "internal-parse-drift",
+      message: `lint 内部两次解析不一致（analyzeWorkflowScript 已 ok 但独立解析失败）：${err instanceof Error ? err.message : String(err)}——legacy-* 检查已跳过`,
+      suggestion: "检查 parseWorkflowScriptSource 的解析参数是否与 analyzeWorkflowScript 逐字一致（同源同参数必然同树）",
+    });
   }
 
-  // agent 调用上下文检查（outputSchema 作为 key）
-  findings.push(...checkAgentCalls(source));
+  // 方言规则（R-A/R-B/R-C/R-D/R-F/R-G）——单源映射，不重复实现
+  findings.push(...dialectFindings(analysis));
 
-  // [HISTORICAL] 顶层未 await 的异步 IIFE + 内部调 agent——子进程被提前 kill。
-  // 教训来源：daily-news-impact.js 用 (async function main(){...})();() 包裹整个脚本，
-  // worker 外层 IIFE 不等内层 IIFE 就 postMessage("return")，主线程 transition done
-  // → release runtime → controller.abort() → spawn 后 2ms SIGKILL 子进程。
-  // 诊断耗时 4 轮：先后误判为 model 故障 / 工具缺失 / turn-signal abort / 并发门闩 gate 异常，
-  // 最终靠 worker-host → handleReturn → release → abort 的调用栈定位。
-  findings.push(...checkBareAsyncIIFE(source));
+  // 入口检查（必须有派发点；NO_AGENT 显式登记豁免）
+  findings.push(...checkEntryPoint(source, analysis));
+
+  // meta 单次解析：checkMetaPhases 的 @pi-meta 腿与 checkMetaQuality 共用。
+  const meta = parseResourceMeta(source, "workflow");
+
+  if (program != null) {
+    // result.output / 文件传状态 / bare async IIFE / phases 声明（legacy-* AST 遍历）
+    findings.push(...checkResultFieldAccess(program));
+    findings.push(...checkStateFileCalls(source, program));
+    findings.push(...checkBareAsyncIIFE(program, analysis));
+    findings.push(...checkMetaPhases(program, meta));
+    findings.push(...checkPhaseConsistency(program, analysis));
+  }
+
+  // agent 调用上下文检查（outputSchema 作为 key）+ 显示性 description
+  findings.push(...checkAgentCallOptions(analysis));
+  findings.push(...checkAgentDescription(analysis));
 
   // m4 W1-W3：meta 质量（description/when/notFor 短单句 + 不含已声明参数名）。
   // 仅对 IF1 解析成功的 @pi-meta 执行——旧 const meta 格式（D1 无 adapter）不检查。
-  const meta = parseResourceMeta(source, "workflow");
   if (meta && meta.kind === "workflow") {
     findings.push(...checkMetaQuality(meta));
   }
-
-  // 显示性检查（warning）：agent 缺 description / meta.phases 形式 / phase 一致性。
-  // 目的：让 TUI /workflows 视图避免 unnamed agent 与 (unnamed) phase 分组。
-  findings.push(...checkAgentDescription(source));
-  findings.push(...checkMetaPhases(source));
-  findings.push(...checkPhaseConsistency(source));
 
   // 按行号排序，稳定输出
   findings.sort((a, b) => a.line - b.line);

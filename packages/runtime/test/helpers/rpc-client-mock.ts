@@ -126,7 +126,11 @@ export async function piPathsModule() {
   // tmpdir 工厂体内动态 import（本 helper 必须保持顶层零 mock 依赖：消费方测试可能 mock
   // node:os 且工厂定义在本文件——顶层静态 import node:os 会形成「helper 求值等 os mock
   // 工厂、os mock 工厂等 helper 求值」的死锁，实测挂死 vitest fork）
-  const { tmpdir } = await import('node:os')
+  // 2026-12-10 修：裸 `await import('node:os')` 在消费方文件同样 vi.mock 了 node:os 时
+  // 走 mock 工厂，与 piPaths 工厂的求值相互等待——同一死锁的第二个触发面（coverage-gate
+  // 全收集形态实测挂死 rpc-server-bundle）。改 vi.importActual 绕 mock 取真 os（同款模式
+  // 与 osModule 的 importActual 一致），只取 tmpdir，不依赖 mock 语义。
+  const { tmpdir } = await vi.importActual<typeof import('node:os')>('node:os')
   return {
     ...actual,
     getSessionsDir: () => '/mock/home/.taiji/sessions',

@@ -942,6 +942,35 @@ if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/workflows/review-fix
 fi
 
 # ============================================================================
+# 2g+. workflow 脚本方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L）
+#     .githooks/check-workflow-scripts.mjs：仓内 workflow 产物
+#     （packages/subagent-core/workflows/*.js + .agents/workflows/*.js）跑
+#     lintScript 全量规则，_shared/*.cjs 内核只查方言段（纯数据无派发点，构造点
+#     规则不适用），另以 parseWorkflowDag 独立对拍 parse_failed（unsupported
+#     弱结果不拦——阶段 2 解析器重构前查语义会假红）。lint 本体是 subagent-core
+#     TS 源（脚本内经 tsx/esm api 加载）。触发范围 = workflows 产物 / lint 本体
+#     源 / 检查脚本自身（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖）。
+#     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
+# ============================================================================
+
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts packages/subagent-core/src/shared/script-analysis.ts packages/subagent-core/src/shared/workflow-dag-parser.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/(script-lint|script-analysis|workflow-dag-parser)\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+    print_section "[workflow 脚本方言 lint 门禁]"
+    if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node .githooks/check-workflow-scripts.mjs --root .; then
+        echo -e "${RED}[ERROR] workflow 脚本方言 lint 未通过——按上方 ruleId + 行号修复后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] workflow 脚本方言 lint 通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 workflow 产物/lint 本体变更，跳过方言 lint 门禁${NC}"
+fi
+
+# ============================================================================
 # 2h. zcode-session-source bun 驱动双跑（D3 源级双跑，session-reader-shared-core U5）
 #     scripts/check-bun-driver.mjs：pi 扩展宿主是编译版 bun 二进制，bun:sqlite 是
 #     生产宿主唯一可用 sqlite 驱动（bun 下 import('node:sqlite') 失败，P-bun-host

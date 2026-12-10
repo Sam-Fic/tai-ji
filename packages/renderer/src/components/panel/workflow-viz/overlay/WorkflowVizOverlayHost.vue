@@ -45,7 +45,7 @@
       :active-phase="activePhase"
       :elapsed-ms="elapsedMs"
       :unmatched="unmatchedInstances"
-      :instances-by-node="matchResult?.byNode"
+      :instances-by-node="display?.instancesByNode"
       :model-display="runModelDisplay"
       :model-switching="modelSwitching"
       @close="closeWorkflowVizOverlay"
@@ -125,7 +125,7 @@ import AgentStreamDrawer from '../panel/AgentStreamDrawer.vue'
 import AgentStreamDrawerGuard from '../panel/AgentStreamDrawerGuard.vue'
 import WorkflowVizGantt from '../gantt/WorkflowVizGantt.vue'
 import { matchInstancesToNodes } from '../blueprint-match'
-import { reattributeDagPhases } from '../blueprint-attribution'
+import { deriveDisplayDag, displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import type { WorkflowInstanceMatchResult } from '../blueprint-match'
 import { deriveNodeStatus } from '../gantt-segments'
 import type { WorkflowVizDagNodeStatus } from '../dag/types'
@@ -225,8 +225,7 @@ const panelInput = computed<{ sessionId: string; runId: string; run: WorkflowRun
 
 // ── 派生输入（容器单处派生，壳/面板均消费已派生 props）────────────────────────
 
-/** D2 匹配单源（byNode + 未匹配列表一次派生；节点七态 / 未匹配分组 / 点击钻取共用，
- *  避免三处各自调 matchInstancesToNodes 重复计算；含方案 C tier 2 名称族回落）。 */
+/** D2 匹配单源（byNode + 派生节点 + 未匹配列表一次派生；节点七态 / 未匹配分组 / 点击钻取共用）。 */
 const matchResult = computed<WorkflowInstanceMatchResult | null>(() => {
   const dag = overlayDag.value
   const run = runRecord.value
@@ -235,34 +234,38 @@ const matchResult = computed<WorkflowInstanceMatchResult | null>(() => {
 })
 
 /**
- * 展示用重归属 DAG（方案 C 单处派生）：静态词法归属 + 匹配实例 → 调用点落回语义
- * phase（node.phase = 实例运行时 phase 众数）、分区清单按执行序（run.phases 优先）。
- * 画布/图例/点击语义消费本视图；DAG 未就绪时 null = 壳出解析中/降级形态。匹配数据
- * 未就绪（matchResult null）时仍产出——零实例重排（全部节点保持词法 phase、分区按
- * 执行序）不依赖实例流。
+ * 展示 DAG 派生单处（阶段 3 渲染事实化）：静态声明定骨架（分区序不重排）+ tier0 挂接
+ * 实例 + multi/dynamic 节点按 possiblePhases 分区复制。画布/图例/点击语义消费本视图；
+ * DAG 未就绪时 null = 壳出解析中/降级形态。匹配数据未就绪（matchResult null）时仍
+ * 产出——零实例静态落位不依赖实例流。
  */
-const displayDag = computed<WorkflowDag | null>(() => {
+const display = computed(() => {
   const dag = overlayDag.value
   if (dag === null) return null
-  const run = runRecord.value
-  const phaseOrder = run?.phases?.map((p) => p.phase)
-  return reattributeDagPhases(dag, matchResult.value?.byNode, phaseOrder)
+  return deriveDisplayDag(dag, matchResult.value ?? undefined)
 })
 
-/** 节点七态映射（D2 蓝图-实例匹配 → D9 节点级派生；DAG 未就绪时 undefined = 画布解析中）。 */
+const displayDag = computed<WorkflowDag | null>(() => display.value?.dag ?? null)
+
+/**
+ * 节点七态映射（展示键派生——复制节点按分区副本各自七态：分区零实例副本在终局后
+ * skipped、有实例副本按本分区实例派生；DAG 未就绪时 undefined = 画布解析中）。
+ */
 const nodeStates = computed<Record<string, WorkflowVizDagNodeStatus> | undefined>(() => {
-  const dag = overlayDag.value
+  const dag = display.value?.dag
   const run = runRecord.value
-  const result = matchResult.value
-  if (dag === null || run === null || result === null) return undefined
+  if (dag === null || dag === undefined || run === null) return undefined
+  const replicated = replicatedNodeIds(dag)
   const out: Record<string, WorkflowVizDagNodeStatus> = {}
   for (const node of dag.nodes) {
-    out[node.id] = deriveNodeStatus({ runStatus: run.status, calls: result.byNode.get(node.id) ?? [] })
+    const key = displayKeyOf(node, replicated)
+    if (key in out) continue
+    out[key] = deriveNodeStatus({ runStatus: run.status, calls: display.value?.instancesByNode.get(key) ?? [] })
   }
   return out
 })
 
-/** 未匹配实例（D2⑥：零命中/歧义不静默丢弃——透传壳渲染画布下方的 phase 分组）。 */
+/** 未匹配实例（D2⑥：仅 legacy record 可能非空——tier0 路径未命中一律落派生节点）。 */
 const unmatchedInstances = computed(() => matchResult.value?.unmatched ?? [])
 
 /** 当前 phase 分区（运行中最后一个未收束 phase——phases 折叠单行快照，§3.1-2④ 口径）。 */

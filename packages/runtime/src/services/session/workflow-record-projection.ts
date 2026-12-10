@@ -5,6 +5,7 @@
 import type {
   RunAskStepFold,
   RunEventFoldCheckpoint,
+  RunOutcome,
   RunJournalFold,
   WorkflowRecordRegisteredEntryData,
   WorkflowRecordSettledEntryData,
@@ -86,36 +87,66 @@ function projectAskStepsToAgentCalls(fold: RunEventFoldCheckpoint): WorkflowAgen
  *   AgentUsage = SDK AgentOutcomeUsage 别名，含 turns；contextTokens/cacheRead/
  *   cacheWrite/cost 无 shared 消费位不透出）；attempts/lastRetry 缺省 = 无重试记录不造键。
  */
-function projectAskStepToAgentCall(ask: RunAskStepFold): WorkflowAgentCall {
-  // outcome → status 映射：call 级 outcome 值域 = done/failed/cancelled（run-events
-  // RunAskStepFold.settled 契约）——cancelled 是「未交付且非失败」的中性档（run 终局
-  // 收尾成员），不得冒充 failed（§3.3.8 closeOutInFlightCalls call 枚举补 cancelled）。
-  const stepStatus: WorkflowAgentCall['status'] =
-    ask.settled === undefined
-      ? 'running'
-      : ask.settled.outcome === 'done'
-        ? 'done'
-        : ask.settled.outcome === 'cancelled'
-          ? 'cancelled'
-          : 'failed'
+/** outcome → status 查表：call 级 outcome 值域 = done/failed/cancelled（run-events
+ * RunAskStepFold.settled 契约）——cancelled 是「未交付且非失败」的中性档（run 终局
+ * 收尾成员），不得冒充 failed（§3.3.8 closeOutInFlightCalls call 枚举补 cancelled）。 */
+const OUTCOME_STATUS: Partial<Record<RunOutcome, WorkflowAgentCall['status']>> = {
+  done: 'done',
+  failed: 'failed',
+  cancelled: 'cancelled',
+}
+
+function statusOfAsk(ask: RunAskStepFold): WorkflowAgentCall['status'] {
+  if (ask.settled === undefined) return 'running'
+  // 未知 outcome（time_limited / partially_succeeded 等扩展档）回落 failed——原嵌套三元
+  // 语义（只认 done/cancelled 两显式分支）
+  return OUTCOME_STATUS[ask.settled.outcome] ?? 'failed'
+}
+
+/** [D6 绑定透传] 续写复用行的绑定 record id + 事实字段族：fold 骨架行透传（键缺席语义——
+ * 旧 journal 帧与首派缺省不造键）。 */
+function bindFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
   return {
-    id: ask.taskIndex,
-    agent: ask.agentName,
-    ...(ask.phase !== undefined ? { phase: ask.phase } : {}),
-    status: stepStatus,
-    // [D6 绑定透传] 续写复用行的绑定 record id（fold 骨架行透传）——workflow-step-merge
-    // 供复用行反查被复用 record 填 sessionId；首派行缺席不造键
     ...(ask.memberRecordId !== undefined ? { memberRecordId: ask.memberRecordId } : {}),
-    startedAt: toIso(ask.startedAt),
-    ...(ask.settled !== undefined ? { completedAt: toIso(ask.settled.ts) } : {}),
-    ...(ask.settled?.durationMs !== undefined ? { durationMs: ask.settled.durationMs } : {}),
-    ...(ask.settled?.errorCode !== undefined ? { error: ask.settled.errorCode } : {}),
-    lastProgressAt: ask.lastProgressAt,
+    ...(ask.callSite !== undefined ? { callSite: ask.callSite } : {}),
+    ...(ask.dispatchChain !== undefined ? { dispatchChain: ask.dispatchChain } : {}),
+    ...(ask.agentRef !== undefined ? { agentRef: ask.agentRef } : {}),
+  }
+}
+
+/** settled 派生字段族（completedAt/durationMs/error）。 */
+function settledFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
+  const settled = ask.settled
+  if (settled === undefined) return {}
+  return {
+    completedAt: toIso(settled.ts),
+    ...(settled.durationMs !== undefined ? { durationMs: settled.durationMs } : {}),
+    ...(settled.errorCode !== undefined ? { error: settled.errorCode } : {}),
+  }
+}
+
+/** attempts/lastRetry/usage 字段族。 */
+function attemptFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
+  return {
     ...(ask.attempts !== undefined ? { attempts: ask.attempts } : {}),
     ...(ask.lastRetry !== undefined ? { lastRetry: ask.lastRetry } : {}),
     ...(ask.usage !== undefined
       ? { inputTokens: ask.usage.input, outputTokens: ask.usage.output, turns: ask.usage.turns }
       : {}),
+  }
+}
+
+function projectAskStepToAgentCall(ask: RunAskStepFold): WorkflowAgentCall {
+  return {
+    id: ask.taskIndex,
+    agent: ask.agentName,
+    ...(ask.phase !== undefined ? { phase: ask.phase } : {}),
+    status: statusOfAsk(ask),
+    ...bindFieldsOf(ask),
+    startedAt: toIso(ask.startedAt),
+    ...settledFieldsOf(ask),
+    lastProgressAt: ask.lastProgressAt,
+    ...attemptFieldsOf(ask),
   }
 }
 

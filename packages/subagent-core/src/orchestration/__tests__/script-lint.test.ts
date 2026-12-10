@@ -43,14 +43,16 @@ describe("合法脚本通过", () => {
   });
 
   it("parallel() 也是合法入口", () => {
-    const src = `await parallel([\n  { prompt: "a" },\n  { prompt: "b" }\n]);\n`;
+    // 方言合法形态（R-C）：成员为 agent() 直呼
+    const src = `await parallel([\n  agent({ prompt: "a", description: "x" }),\n  agent({ prompt: "b", description: "y" })\n]);\n`;
     const result = lintScript(src);
 
     expect(result.valid).toBe(true);
   });
 
   it("pipeline() 也是合法入口", () => {
-    const src = `await pipeline({ prompt: "x" });\n`;
+    // 方言合法形态（R-C）：成员为体为 agent() 直呼的箭头
+    const src = `await pipeline([\n  (x) => agent({ prompt: "x", description: "p" })\n]);\n`;
     const result = lintScript(src);
 
     expect(result.valid).toBe(true);
@@ -684,6 +686,44 @@ describe("声明 phases 与 phase() 调用一致性 — warning", () => {
     const result = lintScript(src);
 
     expect(warnings(result.findings)).toHaveLength(0);
+  });
+});
+
+// ── 方言 findings 映射（analyzeWorkflowScript 单源消费）────────
+
+// lint 与 workflow-dag-parser 是同一棵 AST 的两个消费者：方言规则
+// （R-A/R-B/R-C/R-D/R-F/R-G）的 finding 由 analyzeWorkflowScript 产出，lint 只做
+// 映射（ruleId 原样保留）。本组锁定映射契约与两个边界分支。
+describe("方言 findings 映射", () => {
+  it("R-A 违规脚本（agent 作值传递）→ valid=false 且 findings 含 ruleId 'R-A'", () => {
+    const src = `const fn = agent;\nawait agent({ prompt: "x", description: "d" });\n`;
+    const result = lintScript(src);
+
+    expect(result.valid).toBe(false);
+    const ra = result.findings.find((f) => f.ruleId === "R-A");
+    expect(ra).toBeDefined();
+    expect(ra!.severity).toBe("error");
+  });
+
+  it("parse 失败脚本 → 单条 finding（ruleId 'parse-failed'，valid=false）", () => {
+    const src = `await agent({ prompt: "x" });\nconst = broken;\n`;
+    const result = lintScript(src);
+
+    expect(result.valid).toBe(false);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]!.ruleId).toBe("parse-failed");
+    expect(result.findings[0]!.severity).toBe("error");
+  });
+
+  it("NO_AGENT 显式登记脚本（wait-until 构建器形态）→ 入口检查不报", () => {
+    const src = [
+      "// 本 workflow 无 agent( 调用点（构建器 NO_AGENT 显式登记），故无 wfAgent/SCHEMA_BY_KEY。",
+      "const outcome = await runScript();",
+      "",
+    ].join("\n");
+    const result = lintScript(src);
+
+    expect(result.findings.some((f) => f.ruleId === "legacy-entry-point")).toBe(false);
   });
 });
 

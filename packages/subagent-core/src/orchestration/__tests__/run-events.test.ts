@@ -1465,6 +1465,54 @@ describe("foldRunEventCheckpoint（seq 检查，D6 域 fold 去重）", () => {
     expect(noRebind.asks.get(0)?.memberRecordId).toBe("sa-wf-member-1");
   });
 
+  it("[运行时事实字段] agent-started.callSite / dispatchChain / agentRef 落骨架行（原值透传，供 runtime 投影与调用点挂接）", () => {
+    const checkpoint = foldRunEventCheckpoint(
+      [
+        runCreated,
+        {
+          ...agentStarted,
+          seq: 4,
+          callSite: { line: 12, column: 9 },
+          dispatchChain: [{ line: 12, column: 9 }, { line: 40, column: 3 }],
+          agentRef: "/agents/reviewer-security.md",
+        },
+      ],
+      () => {},
+    );
+    const ask = checkpoint.asks.get(0);
+    expect(ask?.callSite).toEqual({ line: 12, column: 9 });
+    expect(ask?.dispatchChain).toEqual([{ line: 12, column: 9 }, { line: 40, column: 3 }]);
+    expect(ask?.agentRef).toBe("/agents/reviewer-security.md");
+  });
+
+  it("[运行时事实字段] 帧不带三字段（旧 journal / 无脚本帧 / 纯 prompt）→ 骨架行不造键", () => {
+    const checkpoint = foldRunEventCheckpoint([runCreated, agentStarted], () => {});
+    const ask = checkpoint.asks.get(0);
+    expect(ask).toBeDefined();
+    expect(ask).not.toHaveProperty("callSite");
+    expect(ask).not.toHaveProperty("dispatchChain");
+    expect(ask).not.toHaveProperty("agentRef");
+  });
+
+  it("[运行时事实字段] agentRef 缺省而坐标在场：三字段逐字段独立造键，不互相牵连", () => {
+    const checkpoint = foldRunEventCheckpoint(
+      [
+        runCreated,
+        {
+          ...agentStarted,
+          seq: 4,
+          callSite: { line: 3, column: 10 },
+          dispatchChain: [{ line: 3, column: 10 }, { line: 8, column: 7 }],
+        },
+      ],
+      () => {},
+    );
+    const ask = checkpoint.asks.get(0);
+    expect(ask?.callSite).toEqual({ line: 3, column: 10 });
+    expect(ask?.dispatchChain).toHaveLength(2);
+    expect(ask).not.toHaveProperty("agentRef");
+  });
+
   it("[可视化 U1] agent-retrying 帧累计 attempts + 记 lastRetry（单值快照，多轮起止走事件流各帧）", () => {
     const checkpoint = foldRunEventCheckpoint(
       [runCreated, agentStarted, agentRetrying],

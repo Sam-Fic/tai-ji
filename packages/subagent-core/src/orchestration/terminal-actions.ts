@@ -40,6 +40,7 @@ import {
   INITIAL_RUN_EVENT_FOLD,
   RUN_EVENT_TYPES,
   transition,
+  type AgentStartedEvent,
   type RunErrorCode,
   type RunOutcome,
   type RunEventFoldCheckpoint,
@@ -698,6 +699,8 @@ export function dispatchAgentStarted(
   phase?: string,
   memberRecordId?: string,
   opts?: AgentCallOpts,
+  callSite?: AgentStartedEvent["callSite"],
+  dispatchChain?: AgentStartedEvent["dispatchChain"],
 ): void {
   void dispatchRunTrigger(run, {
     type: "agent-started",
@@ -707,6 +710,12 @@ export function dispatchAgentStarted(
     ...(phase ? { phase } : {}),
     ...(memberRecordId !== undefined ? { memberRecordId } : {}),
     ...(opts !== undefined ? { input: canonicalJsonStringify(opts) } : {}),
+    // [运行时事实字段] 调用点坐标（worker 帧捕获，worker-message-pump 自 agent-call 消息
+    // 透传；无脚本帧不造键）+ agent 模板路径（= opts.agent，agent 模板唯一事实源；
+    // 纯 prompt 调用无此键）。
+    ...(callSite !== undefined ? { callSite } : {}),
+    ...(dispatchChain !== undefined ? { dispatchChain } : {}),
+    ...(opts?.agent !== undefined ? { agentRef: opts.agent } : {}),
     ts: Date.now(),
   }).catch((err: unknown) => reportDispatchFailure(run.runId, err));
 }

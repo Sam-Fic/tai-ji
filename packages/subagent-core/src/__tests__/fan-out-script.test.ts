@@ -295,13 +295,14 @@ describe("fan-out.js taskIndex 派发序赋值（D4 权威源契约）", () => {
       expect(call.schema?.required).toEqual(["summary"]);
       expect(Object.keys(call.schema?.properties ?? {}).sort()).toEqual(["fullReportPath", "summary"]);
     }
-    // 静态检查：收集内核的成员调用构造块（buildMemberCall）不得出现 taskIndex 字段声明
-    const dispatchBlock = BATCH_CORE_SOURCE.slice(
+    // 静态检查：收集内核的成员调用构造块（buildMemberCall → 下一个函数 settleFailedMember）
+    // 不得出现 taskIndex 字段声明（taskIndex 是结算段才赋的派发序权威源）
+    const callSpecBlock = BATCH_CORE_SOURCE.slice(
       BATCH_CORE_SOURCE.indexOf("function buildMemberCall"),
-      BATCH_CORE_SOURCE.indexOf("async function dispatchMembers"),
+      BATCH_CORE_SOURCE.indexOf("function settleFailedMember"),
     );
-    expect(dispatchBlock).toContain("prompt: member.task");
-    expect(dispatchBlock).not.toContain("taskIndex");
+    expect(callSpecBlock).toContain("prompt: member.task");
+    expect(callSpecBlock).not.toContain("taskIndex");
   });
 });
 

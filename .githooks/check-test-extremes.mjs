@@ -174,6 +174,7 @@ const EXEMPT = {
   // —— workspace 双布局定位（2026-11 普通仓库布局回退）：git 仅作 fixture 构建工具 ——
   'scripts/__tests__/merge-state.test.mjs': 'X1 豁免：git 仅作 fixture 构建工具（tmp 内 git init/worktree add 搭真实 .git 结构供 git-common-dir 回退解析，被测物 = findWorkspaceRoot/mainWorktreePath 纯函数逻辑，非进程语义）；确定性、整套 16 用例实测 1.4s；tmp 自建自删，手工伪造 .git 结构不可靠（git 内部结构有版本约束）且测的是假结构',
   'scripts/__tests__/check-global-slot-keys.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
+  'scripts/__tests__/check-workflow-scripts.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级；脚本内经 tsx/esm api 加载 TS 源是被测链路本身，tmp fixture 自建自删）',
   'scripts/__tests__/check-guide-contract-projection.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-infra-services-import.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',

@@ -569,11 +569,13 @@ export type {
   WorkflowDag,
   WorkflowDagEdge,
   WorkflowDagEdgeKind,
+  WorkflowDagFindingSummary,
   WorkflowDagLoop,
   WorkflowDagNode,
   WorkflowDagNodeKind,
   WorkflowDagParseResult,
   WorkflowDagPhase,
+  WorkflowDagPhaseCertainty,
   WorkflowDagParallelGroup,
 } from "./shared/workflow-dag-parser.ts";
 export { saveWorkflow, deleteWorkflow } from "./orchestration/workflow-files.ts";

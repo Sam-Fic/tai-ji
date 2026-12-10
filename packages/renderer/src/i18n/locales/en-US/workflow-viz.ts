@@ -32,6 +32,8 @@ export default {
     dagLoading: 'Parsing workflow structure…',
     dagRetryParse: 'Retry parse',
     dagErrorParseFailed: 'DAG parse failed, switched to list view',
+    dagErrorUnsupported: 'Script violates the closed workflow dialect; structure unavailable',
+    unsupportedFindingsTitle: 'Dialect findings (fix the script to restore the diagram)',
     dagErrorNoScriptSource: 'This run was created in a legacy format without a script blueprint',
     dagErrorRecordNotFound: 'No run record found (it may have been cleaned up)',
     dagErrorPathRejected: 'Run record path is not accessible',
@@ -46,6 +48,7 @@ export default {
     callPointInstances: '{n} instance(s)',
     callPointFailed: '{n} failed',
     callPointPlaceholder: 'Not triggered · 0 instances',
+    callPointAgentRef: 'template',
     // Unmatched instance groups (D2⑥: zero-hit/ambiguous instances are never dropped
     // silently; shown in a dedicated group below the canvas)
     unmatchedGroupTitle: 'Unmatched instances',

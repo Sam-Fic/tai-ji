@@ -127,7 +127,6 @@
     "packages/runtime/test/test-extra4.test.ts",
     "packages/shared/src/__tests__/discovery-migrate.test.ts",
     "packages/shared/src/__tests__/llm-retry.test.ts",
-    "packages/shared/src/__tests__/message.test.ts",
     "packages/shared/src/__tests__/network-proxy.test.ts",
     "packages/shared/src/__tests__/retry-rules.test.ts",
     "packages/ui/src/__tests__/wave3/happy-dom-52-composerinput-dialog-request-queue-form-permission.test.ts",
@@ -307,10 +306,6 @@
       "tray",
       "chat",
       "workspace"
-    ],
-    "packages/shared/src/__tests__/message.test.ts": [
-      "chat",
-      "subagent"
     ],
     "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts": [
       "canvas",

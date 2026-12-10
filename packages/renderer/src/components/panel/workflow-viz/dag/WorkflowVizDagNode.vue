@@ -3,8 +3,8 @@
 
   只承担调用点主体卡片与其实例小卡的形态渲染（方案 C demo §3.3/§6 形态）：主体框
   恒高 DAG_NODE_H（44，实边框 + surface-2 亮底浮在分区暗底上）承载中性状态点 +
-  调用点显示名标题（口径见下方命名规则）+ 元信息行（调用点 · n 实例[ · k 失败] /
-  未触发 · L<行号>）；实例小卡画在主体框之外下方（独立 rect 边框卡：≥1 实例每实例
+  调用点显示名标题（口径见下方命名规则）+ 元信息行（调用点 · n 实例[ · k 失败]
+  [ · 模板 <agentRef basename>] / 未触发 · L<行号>）；实例小卡画在主体框之外下方（独立 rect 边框卡：≥1 实例每实例
   一张，done/failed 状态染边框 + 状态点 + 真实 agent 名；0 实例一张虚线占位卡
   「未触发 · 0 实例」（同源未触发 dot，见 tone.ts），不伪造运行名）。小卡与主体
   同宽左右边框对齐，状态点与文字锚主体同一垂直线（DOT_CX/LABEL_X）——两卡点列、
@@ -16,11 +16,13 @@
   有实例态均为中性实线。run 级停止叠加（stopTone）作用于在途实例小卡点（dotTone），
   主体无状态可叠加。data-state 属性仍承载节点七态派生值（测试观察锚点，非着色源）。
 
-  命名规则（方案 C §4 + 2026-11-08 显示名裁决）：标题 = 调用点显示名（模板名剥
+  命名规则（方案 C §4 + 2026-11-08 显示名裁决；阶段 3 补 runtime 派生节点）：标题 = 调用点显示名（模板名剥
   `${…}` 占位符段后的全部静态段拼接，同族变体消歧）——单实例不再替换标题（保留
   「这是调用点」的结构信息，真实 agent 名在下方实例小卡）；多实例逐卡展开；0 实例
   不伪造运行名。全动态名（静态段拼空）兜底原样保留 `${…}`（warn 色标识「还不是
   运行名」）；全通配 `*`（description 非静态）原样展示；完整模板名悬停可见。
+  runtime 派生节点（tier0 未命中事实派生，templateName `*` 无静态模板）标题 =
+  label（首实例 agent 名）。
 
   实例小卡可点击（[2026-11-08 用户裁决] 图上钻取恢复，推翻 [2026-10-19] 收编）：
   data-wfvz-instance 承载点击路由（画布 routeClick 上抛 agent 语义，等同 trace 行
@@ -97,7 +99,7 @@
         :x="LABEL_X"
         :y="chipLabelBaselineY(i)"
       >
-        <title>{{ call.agent }}</title>
+        <title>{{ instanceTitle(call) }}</title>
         {{ truncate(call.agent, INSTANCE_NAME_MAX_CHARS) }}
       </text>
     </g>
@@ -219,8 +221,14 @@ const VAR_MARKER_LENGTH = VAR_MARKER.length
  * 调用点显示名（2026-11-08 用户裁决：卡片标题不渲染占位符段，只渲染名称）：模板名
  * 剥 `${…}` 段后全部静态段拼接（同族变体消歧——「诊断-f-r」vs「诊断-i」）；静态段
  * 拼空（全动态名）兜底原样保留 `${…}`；完整模板名悬停 <title> 可见、匹配层仍消费。
+ * runtime 派生节点（tier0 未命中，templateName `*` 无静态模板）标题 = label（首实例
+ * agent 名，阶段 3 派生节点约定），label 缺失兑底模板名。
  */
-const displayName = computed(() => callpointDisplayName(props.node.templateName))
+const displayName = computed(() =>
+  props.node.kind === 'runtime'
+    ? (props.node.label ?? props.node.templateName)
+    : callpointDisplayName(props.node.templateName),
+)
 
 /**
  * 标题分段（方案 C §4）：显示名按变量段标记 `${…}` 拆为字面/变量段序列，变量段
@@ -262,8 +270,18 @@ const titleParts = computed<Array<{ text: string; variable: boolean }>>(() => {
 const failedCount = computed(() => props.instances?.filter((c) => c.status === 'failed').length ?? 0)
 
 /**
- * 元信息行（方案 C §3.2）：调用点身份 + 实例计数（含失败计数文字化——状态归实例
- * 小卡后，主体层的失败信息以文字承载）+ 行号定位。
+ * agent 模板路径（阶段 3 事实字段 agentRef 列）：首实例携带者（同一调用点的实例共享
+ * 同一模板——事实口径只取已挂接实例，零实例节点无 agentRef 事实不渲染）。
+ */
+const agentRef = computed(() => props.instances?.find((c) => c.agentRef !== undefined)?.agentRef)
+
+/** agentRef 展示段（basename 短形态进 meta 行，完整路径悬停 <title> 全文）。 */
+const agentRefBase = computed(() => agentRef.value?.split(/[/\\]/).pop() ?? '')
+
+/**
+ * 元信息行（方案 C §3.2 + 阶段 3 agentRef 列）：调用点身份 + 实例计数（含失败计数
+ * 文字化）+ agent 模板（有事实才渲染）+ 行号定位。runtime 派生节点同样消费（模板
+ * 事实 = agentRef）。
  */
 const metaText = computed(() => {
   const count = props.instances?.length ?? 0
@@ -271,8 +289,16 @@ const metaText = computed(() => {
   if (count === 0) return `${kind} · ${t('panel.workflowViz.callPointUntriggered')} · L${props.node.line}`
   const instances = t('panel.workflowViz.callPointInstances', { n: count })
   const failed = failedCount.value > 0 ? ` · ${t('panel.workflowViz.callPointFailed', { n: failedCount.value })}` : ''
-  return `${kind} · ${instances}${failed} · L${props.node.line}`
+  const refSeg = agentRef.value !== undefined
+    ? ` · ${t('panel.workflowViz.callPointAgentRef')} ${agentRefBase.value}`
+    : ''
+  return `${kind} · ${instances}${failed}${refSeg} · L${props.node.line}`
 })
+
+/** 实例小卡悬停标题：agent 名 + agent 模板完整路径（有事实才追加）。 */
+function instanceTitle(call: WorkflowAgentCall): string {
+  return call.agentRef !== undefined ? `${call.agent} — ${call.agentRef}` : call.agent
+}
 
 /**
  * 主体描边（中性化两分支）：skipped（run 终局后零实例）虚线 + 底色淡化；其余

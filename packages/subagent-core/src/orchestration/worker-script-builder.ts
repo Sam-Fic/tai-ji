@@ -15,6 +15,9 @@
  * 兼容 Claude Code Workflow 脚本格式：
  * - agent(promptString) / agent(promptString, { label?, schema?, model?, scene? }) /
  * agent({ prompt, schema?, model?, scene?, description? })
+ * - agent(nameString, personaString) → 同步返回 { ask } 句柄（原生链式签名，阶段 1b）：
+ * ask(typeKeyOrPrompt, maybePrompt) 按 registerAskSchemas 注入的注册表判别 schema 形态，
+ * 失败不抛（返回 { __invalidAsk } 标记对象，公共体 invalidAskNote 校验器依赖）
  * - parallel([agent(...), ...]) 或 parallel([{ task, agent }, ...])
  * - pipeline([stageFn, ...])
  * - phase(name), log(msg)
@@ -25,7 +28,10 @@
  *
  * 通信协议（AC-4 契约；[D3] 新增 phase 消息）：
  * Worker → Main (postMessage):
- * { type: "agent-call", callId: number, opts: AgentCallOpts }
+ * { type: "agent-call", callId: number, opts: AgentCallOpts, phase?: string,
+ *   callSite?: { line: number; column: number }, dispatchChain?: Array<{ line: number; column: number }> }
+ *   —— callSite / dispatchChain = 脚本内调用帧坐标（1-based，归一到脚本文本；捕获与
+ *   区间判定见下方「脚本帧捕获」节）。无脚本帧时两字段都不造键。
  * { type: "return", result: unknown }
  * { type: "error", runId: string, error: string }
  * { type: "log", phase: string, message: string }
@@ -57,11 +63,116 @@
  * per-call timeout 语义一致。
  */
 
+// ── 脚本帧捕获：callSite / dispatchChain 的供源（运行时事实字段）──────────────
+//
+// 为什么在 worker 里捕获调用栈：实例 ↔ 脚本调用点的身份只有执行现场知道。静态解析器
+// 按名字猜（description / helper 名），helper 体内实现行、链式 .ask、require 进来的
+// 内核里的派发都对解析器不可见；V8 栈帧的 (line, column) 是事实坐标，随 agent-call
+// 消息到达壳侧落 agent-started 帧，成为静态节点与运行实例的共同键。
+//
+// 帧区间判定（selectWorkerScriptFrames）：文件名命中 worker 源码名集合，且帧行号落在
+// 脚本体区间 (preLineCount, preLineCount + scriptLineCount]。只按文件名过滤不够——worker
+// 整段源码（PRE / 脚本 / POST）同在一个 eval 文件名下：
+// - 下界排除 PRE 自身帧（agent() 与捕获 helper）；
+// - 上界排除 POST 顶层帧：脚本首个同步调用时，调用栈在 POST 的 `})()` 调用行收尾
+//   （实测：栈尾帧 = POST 末行），不卡上界就会在链尾混入一条脚本外坐标。
+
+/**
+ * worker eval 源码帧的文件名精确集合（V8 CallSite.getFileName() 命中其一 = worker 源码帧；
+ * 前缀命中另见 WORKER_SCRIPT_FILE_PREFIXES）。
+ * 首项 = Node 24 worker eval 实测名；次项 = sourceURL 备选名（两宿主实测均不理会该注释，
+ * 保留为未来运行时的自证通道）。
+ * 真机实证（阶段 0 V0-3，pi 二进制 = Bun 编译产物，内嵌 Bun v1.4.4）：Bun 的 worker eval
+ * 帧名 = `blob:<随机 uuid>`，不落精确集合 → 前缀表命中（行号仍脚本相对，归一逻辑通用）。
+ * 判定按集合 + 前缀过滤，成员增减只改这两处；worker 侧经 JSON 注入。
+ */
+export const WORKER_SCRIPT_FILE_NAMES: readonly string[] = ["[worker eval]", "taiji-workflow-script"];
+
+/**
+ * worker eval 源码帧的文件名前缀集合（startsWith 命中）。Bun 的 blob URL 全局唯一对应
+ * 本 worker 的 eval 源码，前缀判定无歧义；`blob:` 带冒号避免误命中同名前缀的普通路径。
+ */
+export const WORKER_SCRIPT_FILE_PREFIXES: readonly string[] = ["blob:"];
+
+/** 纯函数入参的最小帧面（V8 CallSite 的三个位置访问器）——按结构面入参，单测可喂伪帧。 */
+export interface WorkerStackFrameSource {
+  getFileName(): string | null;
+  getLineNumber(): number | null;
+  getColumnNumber(): number | null;
+}
+
+/**
+ * 脚本体首行前缀：buildWorkerScript 以 `"\n" + 本前缀 + 脚本` 拼接，首行因此比脚本文本多出前缀宽度的缩进。
+ * 帧列归一减掉的宽度必须与它同源（手抄数字会随拼接形态漂移）。
+ */
+const WORKER_SCRIPT_FIRST_LINE_PREFIX = "  ";
+
+/**
+ * worker 帧行号 → 脚本行号（1-based；脚本体首行 = preLineCount + 1）。
+ *
+ * 纯函数、零闭包依赖：与 selectWorkerScriptFrames 一起经 `Function.prototype.toString`
+ * 原文注入 worker 源码（下方 PRE），宿主侧单测直调——同一份源码，禁止在模板字符串里
+ * 手抄第二份；因此函数体只能引用自身形参。
+ */
+export function scriptLineOf(frameLine: number, preLineCount: number): number {
+  return frameLine - preLineCount;
+}
+
+/**
+ * V8 栈帧 → 脚本体坐标（callSite / dispatchChain 供源）。经 toString 注入 worker，约束同上。
+ *
+ * 坐标归一到脚本文本：行 = scriptLineOf(帧行号)；脚本首行列减 firstLineIndent（= 拼接
+ * 给首行注入的 WORKER_SCRIPT_FIRST_LINE_PREFIX 宽度，V8 列号含这段缩进，不减会让首行
+ * 调用点与 acorn 列（callee 起始列 0-based + 1）错位）。其余行原值。
+ *
+ * 返回 undefined = 无脚本体帧（调用方不造键）；否则 callSite = 最内层脚本帧，
+ * dispatchChain = 全部脚本帧（内 → 外，首元素即 callSite）。非脚本帧（require 进来的
+ * 内核帧、node 内部帧）不在链上，脚本里调用内核的那一行作为链尾脚本帧保留。
+ */
+export function selectWorkerScriptFrames(
+  sites: readonly WorkerStackFrameSource[],
+  fileNames: readonly string[],
+  preLineCount: number,
+  scriptLineCount: number,
+  firstLineIndent: number,
+  filePrefixes: readonly string[] = [],
+): { callSite: { line: number; column: number }; dispatchChain: Array<{ line: number; column: number }> } | undefined {
+  const chain: Array<{ line: number; column: number }> = [];
+  for (const site of sites) {
+    const fileName = site.getFileName();
+    const hit = fileName !== null &&
+      (fileNames.indexOf(fileName) >= 0 || filePrefixes.some((p) => fileName.startsWith(p)));
+    if (!hit) continue;
+    const frameLine = site.getLineNumber();
+    const column = site.getColumnNumber();
+    if (frameLine === null || column === null) continue;
+    if (frameLine <= preLineCount || frameLine > preLineCount + scriptLineCount) continue;
+    const line = scriptLineOf(frameLine, preLineCount);
+    chain.push({ line, column: line === 1 ? column - firstLineIndent : column });
+  }
+  if (chain.length === 0) return undefined;
+  return { callSite: chain[0], dispatchChain: chain };
+}
+
+/** 文本行数（按 "\n" 计——与 V8 对 eval 源码的行计数同口径；脚本含 \r 等其他行终止符时两侧行号一起漂移，不在本处补偿）。 */
+function countLines(text: string): number {
+  return text.split("\n").length;
+}
+
+/** 脚本文本行数（dispatchChain 上界判定用；口径见 countLines）。 */
+export function workerScriptLineCount(userScript: string): number {
+  return countLines(userScript);
+}
+
+/** PRE 占位符（buildWorkerScript 替换为派生行数；替换值恒单行数字，不改变 PRE 行数）。 */
+const PRE_LINE_COUNT_PLACEHOLDER = "__WORKER_PRE_LINE_COUNT__";
+const SCRIPT_LINE_COUNT_PLACEHOLDER = "__WORKER_SCRIPT_LINE_COUNT__";
+
 // ── Build worker source ─────────────────────────────────────
 
 /**
  * Template constant segments（模块级 hoisting，IF5/TC8）——
- * 常量段在模块加载时构造一次，buildWorkerScript 每次调用只做三段 concat，
+ * 常量段在模块加载时构造一次，buildWorkerScript 每次调用只做两次占位符替换 + 三段 concat，
  * 消除每次 run 的 330+ 元素数组重建 + join 分配（#11 低优先形态）。
  *
  * 输出与 hoisting 前逐字节一致（join("\n") 拼装语义精确保留），由
@@ -69,9 +180,16 @@
  * （fixture 由改造前实现生成）。
  */
 
-/** PRE 段：use strict … User workflow script 注释行（不含 userScript）。 */
+/** PRE 段：use strict … User workflow script 注释行（不含 userScript）。
+ *
+ * 两处非字面量内容：① 「脚本帧捕获」节的 scriptLineOf / selectWorkerScriptFrames 经
+ * toString 原文注入（单源）；② _WORKER_PRE_LINE_COUNT / _WORKER_SCRIPT_LINE_COUNT 是
+ * 占位符，buildWorkerScript 按派生行数替换（占位行恒单行，PRE 行数替换前后同值）。 */
 const WORKER_TEMPLATE_PRE = [
   '"use strict";',
+  // 脚本帧捕获需要更深的栈：V8 默认 10 帧，PRE 自身 2 帧 + agent 1 帧 + 脚本帧 + require
+  // 内核帧 + node 内部帧即可能截掉链尾的脚本调用行；64 给 helper 链 / 内核派发留足余量。
+  'Error.stackTraceLimit = 64;',
   '// Module-scope helpers: accessible to BOTH the IIFE body AND the outer',
   '// .then()/.catch() handlers (which run outside the IIFE). _workerLogs/',
   '// _pushWorkerLog/_safePost + the parentPort/workerData handles must all live',
@@ -86,6 +204,55 @@ const WORKER_TEMPLATE_PRE = [
   '// IF6(#12): known agent() fields — hoisted to module scope, built once per worker',
   '// (was rebuilt inside agent() on every call; field set is call-invariant).',
   'const _KNOWN_FIELDS = new Set(["prompt", "description", "schema", "model", "scene", "label", "task", "agent", "phase", "skill", "timeoutMs", "maxTurns", "cwd", "fork", "worktree", "returnMeta", "thinkingLevel", "engine"]);',
+  '// ── 原生链式签名 agent(name, persona).ask(...) 的 schema 注册表（阶段 1b）──',
+  '// 空表启动：typeKey → JSON Schema 由宿主壳（pi 产物模板顶层）调 registerAskSchemas 注入一次；',
+  '// 引擎不预置任何 typeKey。模块级声明（IIFE 外）：壳脚本顶层可自由声明/解构同名本地',
+  '//（如 review-fix-loop-utils 的 parseResult），不占宿主 IIFE 名单（script-syntax 对账）且经',
+  '// 闭包对 IIFE 内的 agent 可见。',
+  'const _ASK_SCHEMAS = {};',
+  'function registerAskSchemas(obj) { Object.assign(_ASK_SCHEMAS, obj); }',
+  '// 结构化返回解析（名字加引擎前缀 _ 避免与壳脚本侧同名工具的语义混滑）。与壳侧',
+  '// parseResult 不相同：本函数只做「对象直返 / JSON.parse 字符串」两级，无壳侧的',
+  '// markdown fence / 花括号提取——worker 收到的已是宿主提取后的返回值，无需再剥壳。',
+  'function _parseStructuredResult(value) {',
+  '  if (value && typeof value === "object") return value;',
+  '  if (typeof value === "string" && value.trim() !== "") {',
+  '    try {',
+  '      const parsed = JSON.parse(value);',
+  '      return parsed && typeof parsed === "object" ? parsed : null;',
+  '    } catch {',
+  '      return null;',
+  '    }',
+  '  }',
+  '  return null;',
+  '}',
+  // ── 脚本帧捕获：callSite / dispatchChain 供源（判定与归一规则见模块头「脚本帧捕获」节）──
+  // worker 整段源码（PRE/脚本/POST）同在一个 eval 文件名下：脚本体 = 帧行号落在
+  // (PRE 行数, PRE 行数 + 脚本行数]——下界排除 PRE 自身帧（agent()/捕获 helper），
+  // 上界排除 POST 顶层帧（脚本首个同步调用的栈尾 = POST 的 `})()` 调用行）。
+  // 两个行数由 buildWorkerScript 按 PRE 文本行数 / 脚本文本行数派生后替换占位符——
+  // 禁手抄：PRE 增删行即漂移（宿主侧 WORKER_PRE_LINE_OFFSET 同源派生，快照锁定）。
+  'const _WORKER_PRE_LINE_COUNT = __WORKER_PRE_LINE_COUNT__;',
+  'const _WORKER_SCRIPT_LINE_COUNT = __WORKER_SCRIPT_LINE_COUNT__;',
+  'const _WORKER_SCRIPT_FILE_NAMES = ' + JSON.stringify(WORKER_SCRIPT_FILE_NAMES) + ';',
+  'const _WORKER_SCRIPT_FILE_PREFIXES = ' + JSON.stringify(WORKER_SCRIPT_FILE_PREFIXES) + ';',
+  'const _WORKER_SCRIPT_FIRST_LINE_INDENT = ' + WORKER_SCRIPT_FIRST_LINE_PREFIX.length + ';',
+  scriptLineOf.toString(),
+  selectWorkerScriptFrames.toString(),
+  // Error.prepareStackTrace 是进程级 V8 钩子：临时改为回传原始 CallSite 数组（err.stack
+  // 惰性格式化，首次访问经它求值），取完在 finally 恢复原值——不改写脚本 / 其他库对
+  // stack 的默认格式化。捕获失败不兜底：帧坐标是事实字段，环境不支持必须显式失败。
+  'function _captureCallSites() {',
+  '  const err = new Error();',
+  '  const original = Error.prepareStackTrace;',
+  '  Error.prepareStackTrace = function (_error, sites) { return sites; };',
+  '  try {',
+  '    const sites = err.stack;',
+  '    return Array.isArray(sites) ? sites : [];',
+  '  } finally {',
+  '    Error.prepareStackTrace = original;',
+  '  }',
+  '}',
   'function _pushWorkerLog(level, args) {',
   '  try { _workerLogs.push({ level, message: args.map((a) => typeof a === "string" ? a : JSON.stringify(a)).join(" ") }); } catch (e) { /* swallow */ }',
   '}',
@@ -240,8 +407,55 @@ const WORKER_TEMPLATE_PRE = [
   '  }',
   '',
   // ── agent global — CC-compatible multi-signature ──
-  '  async function agent(firstArg, secondArg) {',
+  // 非 async 函数（阶段 1b）：两字符串形态 agent(name, persona) 必须**同步**返回 { ask }
+  // 句柄（方言/zcode 产物字面 agent("n","p").ask(...) 无 await 中间层）——async 函数恒返回
+  // Promise，句柄取不到 .ask。其余分支语义保真：派发/缓存/失败路径全部显式返回 Promise
+  //（缓存命中同步 return 裸值会破坏 parallel 的 thenable 鸭辨——成员被当 opts 二次派发；
+  // 非法参数 return Promise.reject 而非 throw——parallel 的 map 回调同步 throw 会炸掉整个
+  // allSettled 组装，async 时代是 rejected Promise 被 allSettled 捕获）。
+  '  function agent(firstArg, secondArg) {',
   '    let opts;',
+  '    if (typeof firstArg === "string" && typeof secondArg === "string") {',
+  '      // ── 原生链式签名：agent(name, persona) → { ask } 句柄（同步返回，非 Promise）──',
+  '      // 行为 = pi 壳 wfAgent().ask 原样搬入（阶段 1b，方言 D-A）：ask 判别第一实参是否命中',
+  '      // _ASK_SCHEMAS 注册表（typeKey 形态 → schema 结构化返回）；真 prompt 恒取 maybePrompt',
+  '      //（两参改写形态）/第一实参（散文 ask 单参形态）。失败不抛：调用层失败与结构化无效',
+  '      // 都返回 { __invalidAsk } 标记对象（公共体 invalidAskNote 校验器依赖的引擎契约），由',
+  '      // 脚本容错循环回喂重试。派发经下方对象分支 agent(callSpec)——帧捕获自动生效；ask',
+  '      // 实现体在本 PRE 内 → 调用栈最内层脚本帧 = 脚本里 .ask( 那一行（callSite 语义）。',
+  '      const _askName = firstArg;',
+  '      const _persona = secondArg;',
+  '      return {',
+  '        ask: async (typeKeyOrPrompt, maybePrompt) => {',
+  '          const hasSchema = typeof typeKeyOrPrompt === "string" && Object.prototype.hasOwnProperty.call(_ASK_SCHEMAS, typeKeyOrPrompt);',
+  '          // 两参调用（ask<T>(X) 改写形态）真 prompt 恒在第二参——hasSchema=false 时若取第一参',
+  '          // 会把 typeKey（如 "string"）当 prompt、丢弃真指令（2026-12-09 dev-merge-gates fixer',
+  '          // 只收到 persona+"string"、全量指令丢失的根因）；单参调用（散文 ask(prompt)）第一参才是 prompt。',
+  '          const prompt = maybePrompt !== undefined ? maybePrompt : typeKeyOrPrompt;',
+  '          const callSpec = { prompt: _persona + "\\n\\n" + prompt, description: _askName, model: $MODEL, returnMeta: true };',
+  '          if (hasSchema) callSpec.schema = _ASK_SCHEMAS[typeKeyOrPrompt];',
+  '          const raw = await agent(callSpec);',
+  '          if (raw && typeof raw === "object" && raw.error) {',
+  '            // 调用层失败同样不抛：传回 __invalidAsk 标记对象，由公共体校验器识别后回喂',
+  '            // 重试（与 zcode 侧「校验失败把错误清单发回同一 agent 重试」行为对齐）',
+  '            return { __invalidAsk: _askName + " 调用失败：" + raw.error };',
+  '          }',
+  '          if (!hasSchema) {',
+  '            // 散文返回（ask<string> / 未登记 typeKey）：原样回传文本，不做结构化硬校验——',
+  '            // 硬校验会让散文回复必然落「返回无效」分支（同日 fixer 两轮死因）。',
+  '            return typeof raw === "string"',
+  '              ? raw',
+  '              : raw && typeof raw === "object" && "value" in raw ? String(raw.value) : String(raw?.text ?? raw ?? "");',
+  '          }',
+  '          const parsed = _parseStructuredResult(raw && typeof raw === "object" && "value" in raw ? raw.value : raw);',
+  '          if (!parsed) {',
+  '            return { __invalidAsk: _askName + " 返回无效（无法解析为结构化对象）：" +',
+  '              String(typeof raw === "object" ? JSON.stringify(raw.value ?? raw) : raw).slice(0, 200) };',
+  '          }',
+  '          return parsed;',
+  '        },',
+  '      };',
+  '    }',
   '    if (typeof firstArg === "string") {',
   '      opts = {',
   '        prompt: firstArg,',
@@ -287,7 +501,8 @@ const WORKER_TEMPLATE_PRE = [
   '        opts = firstArg;',
   '      }',
   '    } else {',
-  '      throw new Error("agent() requires a prompt string or options object as first argument");',
+  '      // 非 async 化后保持 async 时代语义：rejected Promise 而非同步 throw（见函数头注释）。',
+  '      return Promise.reject(new Error("agent() requires a prompt string or options object as first argument"));',
   '    }',
   '',
   '    // Run-level fallback for object branches (opts = firstArg direct assign).',
@@ -309,14 +524,16 @@ const WORKER_TEMPLATE_PRE = [
   '      // 与 live handler 对齐：失败也 resolve（回退 content），不 throw。',
   '      // 见 agent-result 消息处理的注释：拒绝传播失败到 agent 外部。',
   '      // W2 改动 9(c)：returnMeta 分支（对称 handler 9b），opts 仍在闭包作用域。',
-  '      if (!cached) return undefined;',
+  '      // Promise.resolve 包装：非 async 函数下保持「恒返回 Promise」契约（parallel 成员',
+  '      // thenable 鸭辨依赖它——裸值会被当 opts 二次派发）。',
+  '      if (!cached) return Promise.resolve(undefined);',
   '      // [ADR-0092] schema 出口契约，与 agent-result 活体处理同判（见该处注释，两处同批修改）。',
   '      const _schemaGap = opts.schema !== undefined && cached.parsedOutput === undefined && cached.error === undefined;',
   '      const _cachedValue = _schemaGap',
   '        ? "[agent] schema call produced neither a parsed object nor an explicit error; text fallback is rejected (schema results must be object-shaped, ADR-0092). Recovery: rerun this agent call."',
   '        : (cached.parsedOutput ?? cached.content);',
   '      if (opts.returnMeta === true) {',
-  '        return {',
+  '        return Promise.resolve({',
   '          value: _cachedValue,',
   '          sessionFile: cached.sessionFile,',
   '          worktreePath: cached.worktreePath,',
@@ -324,15 +541,19 @@ const WORKER_TEMPLATE_PRE = [
   '          usage: cached.usage,',
   '          durationMs: cached.durationMs,',
   '          sessionId: cached.sessionId,',
-  '        };',
+  '        });',
   '      }',
-  '      return _cachedValue;',
+  '      return Promise.resolve(_cachedValue);',
   '    }',
   '',
   '    const _effectivePhase = opts.phase || _currentPhase;\n' +
       '    delete opts.phase;\n' +
       '\n' +
-      '    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase }, "agent-call")) {',
+      '    // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在\n' +
+      '    // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。\n' +
+      '    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT, _WORKER_SCRIPT_FILE_PREFIXES);\n' +
+      '\n' +
+      '    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {',
   '      return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));',
   '    }',
   '    return new Promise((resolve, reject) => {',
@@ -446,13 +667,24 @@ const WORKER_TEMPLATE_POST = [
 ].join("\n");
 
 /**
+ * 脚本体首行的 worker 帧行号偏移 = PRE 文本行数。
+ *
+ * 由 PRE 文本派生，禁手抄：PRE 增删行即漂移。宿主侧消费方（单测 / 诊断对拍）用它把
+ * worker 原始帧行号归一到脚本行；worker 侧同值经占位符注入（替换值单行，行数不变）。
+ */
+export const WORKER_PRE_LINE_OFFSET: number = countLines(WORKER_TEMPLATE_PRE);
+
+/**
  * Build the complete worker source text by wrapping the user's workflow script
  * with infrastructure code and injected global functions.
  *
- * AC-4：脚本格式不变（用户资产）。逐字保留旧 buildWorkerScript 的拼接逻辑——
- * 三段 concat 的换行语义 = 原单数组 join("\n")（userScript 段带 2 空格缩进，
- * 段后一个空行接 auto-invoke 段），byte-identical 快照锚定。
+ * AC-4：脚本格式不变（用户资产）。拼接逻辑逐字保留——三段 concat 的换行语义 =
+ * 原单数组 join("\n")（userScript 段带 2 空格缩进，段后一个空行接 auto-invoke 段），
+ * byte-identical 快照锚定。占位符替换只改 PRE 内两个数字字面量。
  */
 export function buildWorkerScript(userScript: string): string {
-  return WORKER_TEMPLATE_PRE + "\n  " + userScript + "\n\n" + WORKER_TEMPLATE_POST;
+  const pre = WORKER_TEMPLATE_PRE
+    .replace(PRE_LINE_COUNT_PLACEHOLDER, String(WORKER_PRE_LINE_OFFSET))
+    .replace(SCRIPT_LINE_COUNT_PLACEHOLDER, String(workerScriptLineCount(userScript)));
+  return pre + "\n" + WORKER_SCRIPT_FIRST_LINE_PREFIX + userScript + "\n\n" + WORKER_TEMPLATE_POST;
 }

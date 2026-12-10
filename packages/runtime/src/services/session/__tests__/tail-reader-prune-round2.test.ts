@@ -278,39 +278,39 @@ describe('prune round2 · RV-9 logDump 读失败回错误形态', () => {
   })
 })
 
-describe('prune round2 · RV-10 sidecar 上界 drop-oldest 淘汰', () => {
-  it('满 512 条后新条目淘汰最旧条目写入：warn 一次 + 返回 evicted + 上界保持', async () => {
+describe('prune round2 · RV-10 sidecar 写入无上界（drop-oldest 已退役）', () => {
+  it('超过登记上限（512 条）后新条目照常追加：写入恒成功，全部条目在册，无淘汰 warn', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666610'
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const entry = (index: number) => ({ clientUuid: `u-${String(index).padStart(12, '0')}`, timestamp: index, segments: [{ type: 'text' as const, text: `t${index}` }] })
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) {
-      const result = await store.writeSegmentsMetadata(sid, entry(index))
-      expect(result.evicted).toBe(0)
+      await store.writeSegmentsMetadata(sid, entry(index))
     }
-    const result = await store.writeSegmentsMetadata(sid, entry(SEGMENTS_SIDECAR_MAX_ENTRIES))
-    expect(result.evicted).toBe(1)
-    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('sidecar-cap-drop-oldest'))).toBe(true)
+    // 超过登记上限的第 513 条照常写入（无上界拒绝/淘汰语义）
+    await store.writeSegmentsMetadata(sid, entry(SEGMENTS_SIDECAR_MAX_ENTRIES))
+    // 旧 drop-oldest 的淘汰 warn 不再出现
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('sidecar-cap-drop-oldest'))).toBe(false)
     warnSpy.mockRestore()
     const sidecar = JSON.parse(readFileSync(join(root, 'ext-sessions', sid, 'attachments', 'segments.json'), 'utf-8')) as { entries: Array<{ clientUuid?: string }> }
-    expect(sidecar.entries.length).toBe(SEGMENTS_SIDECAR_MAX_ENTRIES)
-    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-000000000001')
+    expect(sidecar.entries.length).toBe(SEGMENTS_SIDECAR_MAX_ENTRIES + 1)
+    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-000000000000')
     expect(sidecar.entries.at(-1)?.clientUuid).toBe(`u-${String(SEGMENTS_SIDECAR_MAX_ENTRIES).padStart(12, '0')}`)
   })
 
-  it('handler 回执带 evicted 原因字段（触发淘汰时）', async () => {
+  it('handler 回执恒空 payload（ack 语义，无 evicted 原因字段）', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666611'
     const tailReaders = new TailReaderRegistry({ resolveFile: () => undefined, send: () => {}, instance: 'round2', isActive: () => true })
     const chatLog = new FileLogService({ tailReaders })
-    const store = new AttachmentStore()
+    const store = new AttachmentStore({ trashFile: async () => {} })
     const entry = (index: number) => ({ clientUuid: `u-${String(index).padStart(12, '0')}`, timestamp: index, segments: [{ type: 'text' as const, text: 'x' }] })
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) await store.writeSegmentsMetadata(sid, entry(index))
     const { handler, replies } = makeHandler({ writeSegmentsMetadata: (s: string, e: unknown) => store.writeSegmentsMetadata(s, e as never) }, chatLog)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // [修复] entry.clientUuid 须过 P-06-03 形态校验（u-<uuid> 小写 hex 五段）：原 12 位数字形态
-    // 落 invalid_payload（sendError，零回执）——触发淘汰的第 513 条改用合法 uuid 形态。
+    // entry.clientUuid 须过 P-06-03 形态校验（u-<uuid> 小写 hex 五段）：原 12 位数字形态
+    // 落 invalid_payload（sendError，零回执）。
     const validEntry = (index: number): { clientUuid: string; timestamp: number; segments: Array<{ type: 'text'; text: string }> } => ({
       clientUuid: `u-${index.toString(16).padStart(8, '0')}-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
       timestamp: index,
@@ -320,8 +320,8 @@ describe('prune round2 · RV-10 sidecar 上界 drop-oldest 淘汰', () => {
     await vi.waitFor(() => {
       const reply = replies.at(-1)
       expect(reply?.type).toBe('session.writeSegments:result')
-      expect(reply?.payload['evicted']).toBe(1)
-      expect(reply?.payload['reason']).toBe('sidecar-cap-drop-oldest')
+      // ack 恒空 payload：无 evicted / reason（旧 drop-oldest 回执字段已退役）
+      expect(reply?.payload).toEqual({})
     })
   })
 })

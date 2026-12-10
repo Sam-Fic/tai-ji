@@ -12,6 +12,9 @@
  * 经 hoisted holder 统一（缺省 false，crash-correlation 节 per-test 置 true）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { RpcClient } from '../rpc-client.js'
 
 // ── Mocks（三源同构骨架）─────────────────────────────────────────

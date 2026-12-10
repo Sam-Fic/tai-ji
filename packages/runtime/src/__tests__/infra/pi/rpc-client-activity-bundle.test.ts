@@ -9,6 +9,9 @@
  * stdin.write 记录写入行；fake timers 由各节 describe 自管（beforeEach 开 / afterEach 关）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RpcClient } from '../../../infra/pi/rpc-client.js'
 
 // ── Mocks（两源同构骨架，路径按本文件目录深度）──

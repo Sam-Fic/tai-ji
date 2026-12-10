@@ -52,7 +52,9 @@ import { flushMicrotasks } from "./helpers/flush-microtasks.ts";
 
 function makeSpec(): RunSpec {
   return {
-    scriptSource: "async function execute() {}",
+    // 方言合法脚本（gate D-L：runWorkflow 发起位 lint scriptSource，无派发点即拒；
+    // mock 测试不真执行文本，文本本身要过闸）
+    scriptSource: `await agent({ prompt: "do something", description: "step" });`,
     args: {},
     scriptName: "test-wf",
     scriptPath: "/fake/test.js",
