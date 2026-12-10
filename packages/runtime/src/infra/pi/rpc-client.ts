@@ -10,10 +10,6 @@ import type { ProviderId } from '@taiji/shared'
 // B3 出站契约唯一构建器（U3 收尾点；实现本体在 @taiji/shared，此处走 runtime 门面）
 import { buildOutboundChildEnv } from '../spawn-env.js'
 import type { IPiEngine, PiSessionStats, PiBashResult, PiCommandInfo, CrossSessionCustomMessagePayload } from '../../services/ports/pi-engine.js'
-// card-09-2 §3.5：内部命令帧组装单源在 @zhushanwen/pi-rpc。该函数尚未从包 barrel 导出
-//（pi-rpc/src/index.ts 仅导出其他 builders），此处按所有权边界走相对路径直引源模块，
-// 不在 runtime 重写第二份 base64 帧组装。
-import { buildInternalCustomMessageParams } from '../../../../pi-rpc/src/commands.js'
 import { createPiSessionLog, migratePiSessionLogTree, writePiCrashLog, captureMemorySnapshot, type PiSessionLog, type PiCrashContext } from '../logger.js'
 import { captureMachinePiSnapshotSection, collectUnifiedLogCorrelation } from '../crash-correlation.js'
 // pi 进程 RPC 公共层（@zhushanwen/pi-rpc；设计 docs/architecture/subagent-permanent-session-model.md
@@ -29,6 +25,7 @@ import { captureMachinePiSnapshotSection, collectUnifiedLogCorrelation } from '.
 // 业务 RPC（prompt/steer/bash/compact 等）永不携带墙钟超时（RL1 契约）。
 import {
   attachLfOnlyLineReader,
+  buildInternalCustomMessageParams,
   buildPiMainAgentArgs,
   buildPiOutboundEnv,
   buildPromptParams,

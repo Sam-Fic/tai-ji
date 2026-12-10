@@ -66,6 +66,8 @@ export interface InternalCustomMessagePayload {
 
 /**
  * 内部命令的 prompt 参数：{message:'/__taiji_cross_session_send__ <base64(JSON(payload))>'}。
+ * 属公开面（包 barrel 导出）：runtime 与 extensions 侧统一从 '@zhushanwen/pi-rpc' import，
+ * 禁止深相对路径直引本模块。
  * 不设 streamingBehavior / images——扩展命令在 pi AgentSession.prompt() 里先于
  * streaming / 模型 / 压缩检查执行（dist/core/agent-session.js:1718-1734），忙时投递
  * 由扩展进程内 pi.sendMessage 的 deliverAs 分支决定（同文件 :1985-2023）。

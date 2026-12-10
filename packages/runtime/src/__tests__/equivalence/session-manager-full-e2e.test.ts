@@ -74,7 +74,7 @@ import {
   scanPiSessions,
 } from '../../infra/pi/session-file-utils.js'
 import { SESSION_MANAGER_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
-import { buildInternalCustomMessageParams } from '../../../../pi-rpc/src/commands.js'
+import { buildInternalCustomMessageParams } from '@zhushanwen/pi-rpc'
 import type { PiEvent } from '../../infra/pi/pi-protocol.js'
 import type { ISessionService } from '../../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
