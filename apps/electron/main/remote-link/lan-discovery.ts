@@ -42,7 +42,10 @@ export const PROBE_CONCURRENCY = 256
 
 /** KB → 字节换算基（载荷上界等字节量常量的构成因子，集中命名免魔数）。 */
 const KB_BYTES = 1024
-/** /health 响应体上界（KB，设计规格值 64）：超界拒判，构成因子见 MAX_HEALTH_BODY_BYTES。 */
+/**
+ * /health 响应体上界（KB）：实现选定的防御上界（非设计声明——设计文档无此规格），
+ * 超界拒判；62KB 合法样本不误杀（S8 边界用例锚定），构成因子见 MAX_HEALTH_BODY_BYTES。
+ */
 const MAX_HEALTH_BODY_KB = 64
 
 export const MAX_HEALTH_BODY_BYTES = MAX_HEALTH_BODY_KB * KB_BYTES
@@ -197,8 +200,10 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
   if (body === null || typeof body !== 'object') return null
   const record = body as Record<string, unknown>
   if (record.app !== 'taiji') return null
-  // 自报字段判定后截断（C6-3）：hostname/appVersion 展示用，超长串不进结果行
-  const truncateField = (value: string): string => (value.length > MAX_HEALTH_FIELD_LENGTH ? value.slice(0, MAX_HEALTH_FIELD_LENGTH) : value)
+  // 自报字段判定后截断（C6-3 / DR-6）：hostname/appVersion 展示用，超长串不进结果行。
+  // 按码点截断（Array.from 展开迭代）——String.slice 按 UTF-16 码元劈代理对，emoji
+  // 主机名截断会产生无效串。
+  const truncateField = (value: string): string => (value.length > MAX_HEALTH_FIELD_LENGTH ? Array.from(value).slice(0, MAX_HEALTH_FIELD_LENGTH).join('') : value)
   return {
     hostname: typeof record.hostname === 'string' ? truncateField(record.hostname) : '',
     appVersion: typeof record.appVersion === 'string' ? truncateField(record.appVersion) : '',

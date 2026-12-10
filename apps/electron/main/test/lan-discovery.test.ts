@@ -128,6 +128,21 @@ describe('judgeTaijiHealth（响应判定，不可信输入）', () => {
     expect(judged!.hostname.length).toBe(128)
     expect(judged!.appVersion).toBe('0.13.12')
   })
+
+  it('载荷预算（DR-6）：emoji 长串按码点截断——不劈代理对，产出有效串', () => {
+    // 128 码点 emoji（每码点 = 2 个 UTF-16 码元）+ 尾部半对填充：slice 码元截断会把
+    // 最后一个 emoji 劈成孤立低代理（无效串），码点截断产出完整 emoji 序列
+    const emojiName = '🖥️'.repeat(200)
+    const body = JSON.stringify({ app: 'taiji', hostname: emojiName, appVersion: '0.13.12', protocolVersion: 1 })
+    const judged = judgeTaijiHealth(body, false)
+    expect(judged).not.toBeNull()
+    expect(Array.from(judged!.hostname).length).toBe(128)
+    // 截断点不落在代理对中间：无孤立代理（高代理后必跟低代理）
+    const chars = Array.from(judged!.hostname)
+    expect(chars.every((c) => !/[\uD800-\uDBFF]$/.test(c) || /[\uDC00-\uDFFF]/.test(c.slice(1)))).toBe(true)
+    // 有效性冒烟：无 lone surrogate（encodeURI 对无效串会抛 URIError）
+    expect(() => encodeURI(judged!.hostname)).not.toThrow()
+  })
 })
 
 describe('scanLanHosts（执行器：注入 targets + probe）', () => {
