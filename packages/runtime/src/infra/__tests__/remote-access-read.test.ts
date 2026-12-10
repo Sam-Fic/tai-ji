@@ -16,7 +16,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REMOTE_ACCESS_FILENAME } from '@taiji/shared'
-import { _resetRemoteReadGateForTest, readRemoteAccessToken } from '../remote-access.js'
+import { _resetRemoteReadGateForTest, parseRemoteAccessToken, readRemoteAccessToken } from '../remote-access.js'
 
 const VALID_TOKEN = 'a'.repeat(64)
 
@@ -76,6 +76,16 @@ describe('runtime remote token 读路径防线（C5-2 lstat 前置）', () => {
     )
     expect(readRemoteAccessToken()).toBe(VALID_TOKEN)
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('BOM+合法配置：runtime 读点 stripBom 后认得（与 main store 双读点语义一致，token 不变）', () => {
+    const config = { enabled: true, token: VALID_TOKEN, createdAt: '2026-12-10T00:00:00.000Z' }
+    // 读路径（readRemoteAccessToken）：BOM 文件不误判 bad-json，fail-closed 分叉消除
+    writeFileSync(join(dataDir, REMOTE_ACCESS_FILENAME), '\uFEFF' + JSON.stringify(config), 'utf-8')
+    expect(readRemoteAccessToken()).toBe(VALID_TOKEN)
+    expect(errorSpy).not.toHaveBeenCalled()
+    // 解析纯函数同源语义（main 侧对称断言在 remote-access-store-read.test.ts）
+    expect(parseRemoteAccessToken('\uFEFF' + JSON.stringify(config))).toBe(VALID_TOKEN)
   })
 
   it('缺文件常态不回归：undefined（throwIfNoEntry=false）走既有 read-ENOENT 频控分支', () => {
