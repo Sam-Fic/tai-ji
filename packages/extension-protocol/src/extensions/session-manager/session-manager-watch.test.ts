@@ -7,6 +7,7 @@ import {
   isSessionManagerWatchRespondPayload,
   isSessionManagerSendParams,
   isSessionManagerCreateParams,
+  isSessionManagerManageParams,
 } from './types'
 import type { SessionManagerWatchRespondPayload, SessionManagerWatchReason } from './types'
 
@@ -297,5 +298,19 @@ describe('error envelope（watch 检查拒绝时 handler 错误闭环的回包�
     expect(isChannelErrorResult({ error: 'archive failed', code: 42 })).toBe(false)
     expect(isChannelErrorResult({ error: 'archive failed', code: null })).toBe(false)
     expect(isChannelErrorResult({ error: 'archive failed', code: { id: 'x' } })).toBe(false)
+  })
+})
+
+describe('manage action 入站自检（v13.1 W2 message_manage 工具面）', () => {
+  it('happy：target + action 词表（revoke/edit）+ 三定位键可选 string 通过', () => {
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke' })).toBe(true)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', deliveryId: 'd1' })).toBe(true)
+  })
+
+  it('boundary：缺 target / action 词表外 / 定位键非 string / 非对象 → false', () => {
+    expect(isSessionManagerManageParams({ action: 'revoke' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'delete' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke', entryId: 42 })).toBe(false)
+    expect(isSessionManagerManageParams('manage')).toBe(false)
   })
 })

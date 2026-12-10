@@ -192,7 +192,8 @@
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts"
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
+    "packages/extension-protocol/src/fs-guard.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [
