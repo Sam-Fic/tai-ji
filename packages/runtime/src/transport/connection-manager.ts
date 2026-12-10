@@ -272,6 +272,14 @@ export class ConnectionManager {
    * 防关停路径残留 setInterval 阻断进程退出。
    */
   private readonly heartbeatCleanups = new Map<WsType, () => void>()
+  /**
+   * 已踢除的连接（C1-F2）：踢除是意图声明，不是立即生效——ws 的 close() 只置
+   * readyState=CLOSING 并发关闭帧，socket 的 message 监听不移除，直到 TCP 关闭握手
+   * 往返结束。该窗口内到达的业务帧仍会进 handleRawMessage 全程处理（含写盘副作用），
+   * 已被拒绝的连接不该享有这个残留处理权；故按已拒处理（丢弃帧，不解析不路由不写盘）。
+   * WeakSet：连接对象被回收即随条目消失，无需（也无法）在 cleanupConnection 里删除。
+   */
+  private readonly kickingClients = new WeakSet<WsType>()
 
   constructor(
     private port: number,
@@ -381,6 +389,10 @@ export class ConnectionManager {
   }
 
   private handleRawMessage(ws: WsType, data: unknown): void {
+    // C1-F2：关态踢除后的关闭握手窗口里，被踢连接的残留帧必须按已拒处理——门禁放在
+    // JSON.parse 之前，不进任何路由（含写盘副作用）。踢除的判定理由是「对端已失去访问权」，
+    // 该理由与 close 帧是否已送达无关。
+    if (this.kickingClients.has(ws)) return
     let msg: ClientMessage
     try {
       msg = JSON.parse(String(data)) as ClientMessage
@@ -732,6 +744,9 @@ export class ConnectionManager {
       const addr = this.remoteAddresses.get(client)
       if (addr === undefined || isLoopbackAddress(addr)) continue
       console.log(`[runtime] remote access disabled — kicking non-loopback client (${addr})`)
+      // 先记「已拒」再发关闭帧：close() 只把 readyState 推到 CLOSING，此后到 TCP 断开之间
+      // 的残留业务帧必须被丢弃（C1-F2），记在 close 之前才不会留下处理窗口。
+      this.kickingClients.add(client)
       client.close(WS_CLOSE_POLICY_VIOLATION, 'remote access disabled')
     }
   }
@@ -768,6 +783,8 @@ export class ConnectionManager {
   }
 
   private cleanupConnection(ws: WsType): void {
+    // kickingClients 不在这里删：WeakSet 无 delete 通道，且标记的语义随连接对象一起消亡
+    //（连接已不可达时无需再判拒）——这是选 WeakSet 而非 Set 的原因，避免踢除簿记泄漏。
     this.clients.delete(ws)
     this.authedConnections.delete(ws)
     this.preAuthWarned.delete(ws)

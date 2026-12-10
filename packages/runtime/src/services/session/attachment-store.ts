@@ -255,15 +255,24 @@ function findSegmentsEntryIndex(file: SegmentsMetadataFile, entry: SegmentsMetad
 }
 
 function enforceSegmentsSidecarCaps(file: SegmentsMetadataFile, entryBytes: number, sessionId: string): number {
-  let evicted = 0
-  const bytesOf = (e: SegmentsMetadataEntry): number => Buffer.byteLength(JSON.stringify(e), 'utf8')
-  while (file.entries.length >= SEGMENTS_SIDECAR_MAX_ENTRIES
-    || file.entries.reduce((sum, e) => sum + bytesOf(e), 0) + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
-    if (file.entries.length === 0) break
-    file.entries.shift()
-    evicted += 1
+  // 单遍计数 + 指针淘汰：本函数在每条结构化消息的写入口上（热路径），旧实现每轮 while
+  // 都 reduce 重算总量并重新 stringify 全部条目、且用 shift() 搬移数组——512 条上限下
+  // 是 O(n²) 次序列化与 O(n²) 次搬移。改为每条只序列化一次、总量随淘汰递减、最后一次性
+  // 切片，O(n)。
+  const entryByteSizes = file.entries.map((e) => Buffer.byteLength(JSON.stringify(e), 'utf8'))
+  let totalBytes = entryByteSizes.reduce((sum, size) => sum + size, 0)
+  let dropCount = 0
+  while (file.entries.length - dropCount >= SEGMENTS_SIDECAR_MAX_ENTRIES
+    || totalBytes + entryBytes > SEGMENTS_SIDECAR_MAX_BYTES) {
+    // 空 sidecar 也容不下这条 entry（entryBytes 超累计上限）时无可淘汰，交给调用方
+    // 的写入上界处置——与旧实现「entries 为空即 break」同义。
+    if (dropCount >= file.entries.length) break
+    totalBytes -= entryByteSizes[dropCount] ?? 0
+    dropCount += 1
   }
+  const evicted = dropCount
   if (evicted > 0) {
+    file.entries = file.entries.slice(dropCount)
     console.warn(`[session-service] segments sidecar cap reached; dropped ${evicted} oldest entr${evicted === 1 ? 'y' : 'ies'} (reason=sidecar-cap-drop-oldest, limits entries=${SEGMENTS_SIDECAR_MAX_ENTRIES}/bytes=${SEGMENTS_SIDECAR_MAX_BYTES}) sid=${sessionId}`)
   }
   return evicted

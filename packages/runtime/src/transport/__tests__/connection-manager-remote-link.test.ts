@@ -24,7 +24,7 @@ import {
   REMOTE_RESTART_EXIT_CODE,
   REMOTE_RESTART_FRAME_TYPE,
 } from '@taiji/shared'
-import { ConnectionManager, type ConnectionManagerOptions } from '../connection-manager.js'
+import { ConnectionManager, type ConnectionCallbacks, type ConnectionManagerOptions } from '../connection-manager.js'
 
 /** spawn 通道 token（判据无关，仅通道在场即可——64 位 hex 形态对齐真实凭据）。 */
 const SPAWN_TOKEN = 'f'.repeat(64)
@@ -84,6 +84,8 @@ async function connectAndAuth(
 
 /** WS OPEN 状态码（本文件用例内部判活用；与生产 broker 的 WS_OPEN 同语义）。 */
 const WS_OPEN_STATE = WebSocket.OPEN
+/** WS CLOSING = 2：close() 已发关闭帧、TCP 未断的握手窗口态（C1-F2 判定锚点）。 */
+const WS_CLOSING_STATE = WebSocket.CLOSING
 
 /** 本机非回环 IPv4（关态踢非回环用例的 LAN 对端来源；无则该用例 skip）。 */
 function findLanIpv4(): string | null {
@@ -422,6 +424,71 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
           })
         }),
       ).resolves.toBeUndefined()
+    })
+
+    it('C1-F2：踢除后关闭握手窗口内的残留帧被丢弃（不解析不路由不写盘）', async () => {
+      const lanIp = findLanIpv4()
+      if (lanIp === null) return expect(findLanIpv4).toBeDefined() // 无非回环网卡环境降级跳过（kick 语义无法真验证）
+      // 回调探针：判定对象 = 残留帧是否触达 onMessage（业务路由）/ sendError（解析失败回执）
+      const onMessage = vi.fn<ConnectionCallbacks['onMessage']>(async () => {})
+      const sendError = vi.fn<ConnectionCallbacks['sendError']>()
+      const conn = new ConnectionManager(0, { onConnect: () => {}, onMessage, sendError }, SPAWN_TOKEN, {})
+      await conn.start('127.0.0.1')
+      const httpServer = (conn as unknown as { httpServer: HttpServerType }).httpServer
+      const addr = httpServer.address()
+      if (addr === null || typeof addr !== 'object') throw new Error('httpServer has no address after start()')
+      const port = addr.port
+      opened.push({ port, conn })
+
+      const { ws: loopClient } = await connectAndAuth(port, SPAWN_TOKEN)
+      // 开态（0.0.0.0）后 LAN 客户端连入并认证：非回环已认证连接 = 踢除对象
+      sendRemoteAccess(loopClient, true, 'ra-on-c1f2')
+      await new Promise<AckPayload>((resolve, reject) => {
+        loopClient.on('error', reject)
+        loopClient.on('message', (data) => {
+          const msg = JSON.parse(String(data)) as { type: string; id?: string; payload?: AckPayload }
+          if (msg.type === REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE && msg.id === 'ra-on-c1f2') resolve(msg.payload as AckPayload)
+        })
+      })
+      const lan = await connectAndAuth(port, SPAWN_TOKEN, undefined, lanIp)
+      expect(lan.authPayload.ok).toBe(true)
+      const lanClosed = new Promise<number>((resolve) => {
+        lan.ws.once('close', (code) => resolve(code))
+      })
+
+      // 踢除与残留帧都作用于服务端 socket：按捕获的对端地址取回服务端侧实例
+      const remoteAddresses = (conn as unknown as { remoteAddresses: Map<WebSocket, string> }).remoteAddresses
+      const lanServerWs = [...remoteAddresses.entries()].find(([, address]) => address === lanIp)?.[0]
+      if (lanServerWs === undefined) throw new Error('server-side LAN socket not tracked by remoteAddresses')
+
+      // 对照：未踢前同一 ws 上的业务帧会被路由（下方静默才能归因于踢除门禁而非其它原因）
+      lanServerWs.emit('message', Buffer.from(JSON.stringify({ type: 'session.list', id: 'pre-kick' })))
+      expect(onMessage).toHaveBeenCalledTimes(1)
+      expect(onMessage.mock.calls[0]?.[0]).toMatchObject({ type: 'session.list', id: 'pre-kick' })
+
+      // 触发踢除：私有入口直调——经端口帧触发时「帧落在关闭握手窗口内」的时序不可控，
+      // 而窗口语义正是本用例的判定对象。调用后 readyState=CLOSING（关闭帧已发、TCP 未断）。
+      ;(conn as unknown as { kickNonLoopbackClients: () => void }).kickNonLoopbackClients()
+      expect(lanServerWs.readyState).toBe(WS_CLOSING_STATE)
+      // 连接仍在已认证池（清理要等 close 事件）——丢失只能归因于踢除门禁，不是认证墙
+      expect((conn as unknown as { authedConnections: Set<WebSocket> }).authedConnections.has(lanServerWs)).toBe(true)
+
+      // 关闭握手窗口内到达的残留帧：合法业务帧不路由，畸形帧不解析（门禁在 JSON.parse 之前）
+      lanServerWs.emit('message', Buffer.from(JSON.stringify({ type: 'session.list', id: 'after-kick' })))
+      lanServerWs.emit('message', Buffer.from('{'))
+      expect(onMessage).toHaveBeenCalledTimes(1)
+      expect(sendError).not.toHaveBeenCalled()
+
+      // 门禁按连接生效：同一时刻未被踢的回环连接帧照常路由（不是全局丢弃）
+      const loopServerWs = [...(conn as unknown as { authedConnections: Set<WebSocket> }).authedConnections]
+        .find((candidate) => candidate !== lanServerWs)
+      if (loopServerWs === undefined) throw new Error('server-side loopback socket not tracked by authedConnections')
+      loopServerWs.emit('message', Buffer.from(JSON.stringify({ type: 'session.list', id: 'loop-control' })))
+      expect(onMessage).toHaveBeenCalledTimes(2)
+
+      // 踢除本身照常生效：对端收到 1008，回环连接存活
+      expect(await lanClosed).toBe(1008)
+      await expectPong(loopClient)
     })
 
     it('pre-auth 连接不受理：无 ack、监听不变（对齐 pre-auth 丢弃策略）', async () => {
