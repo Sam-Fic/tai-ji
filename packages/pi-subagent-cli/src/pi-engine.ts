@@ -7,7 +7,7 @@
 // §3.3 D6/D7 后形态）：
 //   - spawn 执行链（runSpawn 本体 / sendPromptCommand / EPIPE 兜底 / stdin 驱动）
 //     → 本包 spawn-runner（迁移物）；
-//   - chat 轮次 → run 派发形态（每轮一进程：首轮无锚点新建，续聊 resume 锚点
+//   - chat 回合 → run 派发形态（每回合一进程：首回合无锚点新建，续聊 resume 锚点
 //     --session 续写原文件；agent_settled resolve + 收割——D7）。U5 起 registry 本体
 //     与 interact 控制范围已删除（续聊不经 interact——deliverChatMessage 面 = U2 建
 //     ConversationContinuation 后的 run 域派发）；
@@ -34,12 +34,14 @@ import {
   type SessionView,
   type SetModelParams,
   type SetModelResult,
+  type SteerParams,
+  type SteerResult,
   type UiRequest,
   type UiResponse,
 } from "@zhushanwen/subagent-engine-sdk";
 
 import { PI_ADAPTER_VERSION, PI_ENGINE_ID } from "./constants.ts";
-import { setModelOnActiveChild } from "./control-responses.ts";
+import { setModelOnActiveChild, steerActiveChild } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
 import type { AgentCallOpts, EngineHandle, EnginePort, EngineCtxModel, RunContext } from "./port-types.ts";
 import type { PiInvocation } from "./pi-invocation.ts";
@@ -93,9 +95,10 @@ export class PiEngine implements EnginePort {
     return {
       // PI_WORKFLOW_SCHEMA env 注入 + structured-output 扩展（方案 A 唯一校验权威）
       schemaEnforcement: "native",
-      // pi RPC 有 steer，但 spawn 链路未接通（turn-limiter steer no-op）
-      steer: "unsupported",
-      // chat 轮 = run 派发形态（每轮新 run + resume 锚点续写，D7）——conversation 位
+      // [subagent-message-steer] spawn 链路已接通：steerActiveChild 定位活跃子进程 →
+      // prompt + streamingBehavior:'steer' 写 stdin（busy 注入当前回合 / idle 开新回合）
+      steer: "native",
+      // chat 回合 = run 派发形态（每回合新 run + resume 锚点续写，D7）——conversation 位
       // 语义收窄为 resume 能力位（D5）
       conversation: "native",
       // persona 经 --skill / --append-system-prompt flag 通道注入
@@ -106,14 +109,14 @@ export class PiEngine implements EnginePort {
       sandbox: "emulated",
       // pi session JSONL 完整重建（session-reconstructor）
       sessionRead: "full",
-      // 每轮新 run + resume 锚点（--session 续写原文件，冷续链路经真机验收）
+      // 每回合新 run + resume 锚点（--session 续写原文件，冷续链路经真机验收）
       resume: "native",
       // 现链路 abort = SIGTERM（pi 子进程 trap 后 graceful shutdown）
       interrupt: "kill-only",
       // pi rpc 模式非交互（approval 不经 argv；--approve 是 project-local files
       // 信任语义，非工具批准），子代理工具执行无需批准回路
       permissionMode: "native",
-      // turn limiter 兑现轮数上限（maxTurns 缺省/0/负 = 不限）
+      // turn limiter 兑现回合数上限（maxTurns 缺省/0/负 = 不限）
       maxTurns: true,
       // [subagent-model-switch] pi 子进程 set_model 通道现成 + 引擎 setModel 正向方法
       // 实装（setModelOnActiveChild：stdin 写入 → 读应答 → get_state 回读，§7.3 全
@@ -160,7 +163,7 @@ export class PiEngine implements EnginePort {
     return report;
   }
 
-  /** run 的引擎侧实现：协议 RunParams → spawn-runner 单次执行（chat 轮 = run 派发
+  /** run 的引擎侧实现：协议 RunParams → spawn-runner 单次执行（chat 回合 = run 派发
    * 形态，[H1 U3] 不再经 ChatSessionRegistry——见 buildRunParams）。
    *
    * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经
@@ -202,7 +205,7 @@ export class PiEngine implements EnginePort {
    *
    * 错误全部经 EngineSdkError 结构化上浮（server 层 toProtocolError 原样转错误帧，
    * code 不被改写）——「无活进程」形态（SET_MODEL_NOT_ACTIVE_CODE）与回读失败形态
-   * （engine_state_readback_failed）严格分型，宿主按 §7.2 处置表分派记账与应答。
+   * （engine_state_readback_failed）严格分型，宿主按 §7.2 处置表分派记录与应答。
    */
   async setModel(params: SetModelParams): Promise<SetModelResult> {
     const model: ModelRef = params.model;
@@ -215,7 +218,7 @@ export class PiEngine implements EnginePort {
         };
       case "not-active":
         // 「无活进程」形态（§7.5 子进程已退出行——四竞态窗口同一处置）：宿主转纯
-        // 记账路径（chat 已记账型应答 / 聚合 not-active 成员态），非失败分型。
+        // 记录路径（chat 已记录型应答 / 聚合 not-active 成员态），非失败分型。
         throw new EngineSdkError(
           SET_MODEL_NOT_ACTIVE_CODE,
           `no active child process for run '${params.runId}' (already exited, or exited during ` +
@@ -251,10 +254,20 @@ export class PiEngine implements EnginePort {
     }
   }
 
-  /** dispose：全量收割活跃子进程（幂等）。await 三分类记账完成（杀链 promise 同步
+  /** dispose：全量收割活跃子进程（幂等）。await 三分类记录完成（杀链 promise 同步
    *  settle，微任务级返回——leaked 形态的取证日志在 dispose 返回前必达）。 */
   async dispose(): Promise<void> {
     await killAllActiveChildren();
+  }
+
+  /**
+   * [subagent-message-steer] steer：运行中消息插播（写入级事实，不等待 pi 消费回执）。
+   * 通路实装 = steerActiveChild（control-responses，与 setModelOnActiveChild 同
+   * active-children 定位键空间）；失败非错误分型——delivered:false 由宿主按
+   * 「承诺留守，回合边界送达」处置，不抛 EngineSdkError。
+   */
+  async steer(params: SteerParams): Promise<SteerResult> {
+    return steerActiveChild(params.runId, params.message);
   }
 
   // ── 反向通道注入点（server 构造后接线 host/askUser） ──
@@ -280,12 +293,12 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
   );
 }
 
-/** run 的 spawn 入参还原（协议 RunParams → SpawnRunParams；首轮与续聊轮
+/** run 的 spawn 入参还原（协议 RunParams → SpawnRunParams；首回合与续聊回合
  * 共用同一派发形态——[H1 U3/U6] chat-run 统一 + resume 键为唯一会话形态键，设计 §3.3 D6/D7）：
- *   - record 锚：续聊轮 = ctx.resume.recordId（childSpawned 帧的关联键），
- *     首轮 = runId；
+ *   - record 锚：续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+ *     首回合 = runId；
  *   - resume 锚点穿透：ctx.resume.resume.sessionRef.sessionFile → resumeSessionFile →
- *     spawn-args `--session` 续写原文件（首轮无锚点 = 新建）。 */
+ *     spawn-args `--session` 续写原文件（首回合无锚点 = 新建）。 */
 function buildRunParams(
   task: AgentCallOpts,
   ctx: RunContext,
@@ -324,16 +337,16 @@ function missingSessionDirError(): EngineSdkError {
 }
 
 /** resume 锚点提取：ctx.resume.resume.sessionRef.sessionFile → spawn-args `--session`
- * 续写原文件（首轮无锚点 = 新建）。string 之外的类型经 refString guard 丢弃。 */
+ * 续写原文件（首回合无锚点 = 新建）。string 之外的类型经 refString guard 丢弃。 */
 function resolveResumeSessionFile(resumeParams: RunContext["resume"]): string | undefined {
   return resumeParams === undefined
     ? undefined
     : refString(resumeParams.resume?.sessionRef ?? {}, "sessionFile");
 }
 
-/** 身份域：record 锚（续聊轮 = ctx.resume.recordId（childSpawned 帧的关联键），
- * 首轮 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
- * （续聊轮 chat-agent / 首轮 workflow-agent）。 */
+/** 身份域：record 锚（续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+ * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
+ * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: RunContext,
@@ -360,7 +373,7 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: RunContext): Partial<Sp
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     ...(task.skillPath !== undefined ? { skillPaths: [task.skillPath] } : {}),
     ...(task.appendSystemPrompt !== undefined ? { appendSystemPrompt: task.appendSystemPrompt } : {}),
-    // fork-from 显式分叉源（协议 task.forkSource → --fork）。fork-from 与会话形态轮
+    // fork-from 显式分叉源（协议 task.forkSource → --fork）。fork-from 与会话形态回合
     // 互不相交（fork-from 无 resume 键——宿主保证，续写走 resumeSessionFile）。
     ...(task.forkSource !== undefined ? { forkSource: task.forkSource } : {}),
     // [F6] 根 session id 透传（嵌套引擎 engine_open 归属键；undefined 不挂键）。
@@ -376,8 +389,8 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: RunContext): Partial<Sp
   };
 }
 
-/** resume 轮 flags（resume 键为唯一会话形态键，[H1 U3/U6] + [modeless 波2]）：
- * agent_end 轮收敛不 kill + agent_settled resolve 并收割是引擎内建唯一语义（无
+/** resume 回合 flags（resume 键为唯一会话形态键，[H1 U3/U6] + [modeless 波2]）：
+ * agent_end 回合收敛不 kill + agent_settled resolve 并收割是引擎内建唯一语义（无
  * per-run 形态参数）；此处仅携带 resume 锚点 resumeSessionFile 续写原文件。 */
 function buildRunResumeFlags(resumeFile: string | undefined): Partial<SpawnRunParams> {
   return {
@@ -408,7 +421,7 @@ function buildRunCallbacks(
   };
 }
 
-/** EngineHandle + AgentOutcome 应答装配（一次性 run 与 chat 轮共用应答形态）。 */
+/** EngineHandle + AgentOutcome 应答装配（一次性 run 与 chat 回合共用应答形态）。 */
 function buildEngineRunResult(
   recordId: string,
   result: SpawnRunResult,
@@ -449,17 +462,17 @@ function toOutcome(result: SpawnRunResult): AgentOutcome {
     // [D5 诊断引用写入 journal 记录] 失败伴随的 stderr tee 路径透传上协议（spawn-runner 装配，
     // 判据见 AgentOutcome.stderrTeePath 注释）。
     ...(result.stderrTeePath !== undefined ? { stderrTeePath: result.stderrTeePath } : {}),
-    // [subagent-observability §3.3.3] 轮终停因引擎原值透传上协议（CollectedOutcome
-    // 收尾边沿事实 → 宿主轮收条 lastRound.engineStopReason 数据源）。
+    // [subagent-observability §3.3.3] 回合结束停因引擎原值透传上协议（CollectedOutcome
+    // 收尾边沿事实 → 宿主回合落定 lastRound.engineStopReason 数据源）。
     ...(result.engineStopReason !== undefined ? { engineStopReason: result.engineStopReason } : {}),
     // [§3.3.3 P5] 重试失败尝试计数透传（>0 才上报——无重试不落键）。
     ...(result.retryAttempts !== undefined && result.retryAttempts > 0
       ? { retryAttempts: result.retryAttempts }
       : {}),
-    // [§3.3.1/§3.3.3 P6-A] 被接管轮标注透传上协议（宿主轮收条 lastRound.promptDisposition
-    // 数据源——被接管轮不产失败分类、结清走 no_result）。
+    // [§3.3.1/§3.3.3 P6-A] 被接管回合标注透传上协议（宿主回合落定 lastRound.promptDisposition
+    // 数据源——被接管回合不产失败分类、结清走 no_result）。
     ...(result.promptDisposition !== undefined ? { promptDisposition: result.promptDisposition } : {}),
-    // [§3.3.2/§3.3.10] 观察性事实透传上协议（宿主轮收条 lastRound.observations 数据源）。
+    // [§3.3.2/§3.3.10] 观察性事实透传上协议（宿主回合落定 lastRound.observations 数据源）。
     ...(result.observations !== undefined ? { observations: result.observations } : {}),
     toolCalls: result.toolCalls.map((tc) => ({
       name: tc.toolName,

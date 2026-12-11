@@ -172,13 +172,13 @@ describe('变更中守卫（card-03-2 / card-02-2 / card-03-3）', () => {
     expect(respondAt(opts, 3)).toEqual({ queued: true, willNotify: false })
   })
 
-  it('card-02-2: 变更中窗口内带 notifyId 的 send 被拒且零入账（watch 长挂根因关闭）', async () => {
+  it('card-02-2: 变更中窗口内带 notifyId 的 send 被拒且零写入记录（watch 长挂根因关闭）', async () => {
     const { opts, release } = makePendingDeleteOptions()
     const handler = new SessionManagerHandler(opts)
     const deleting = handler.handle('req-del', PARENT, 'delete', { sessionId: 's1' })
     await handler.handle('req-send', PARENT, 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
     expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
-    // 关键断言：claim 未入账——窗口内 arm 会被死亡收尾漏掉，watch 将永挂（card-02-2 根因）
+    // 关键断言：claim 未写入记录——窗口内 arm 会被死亡收尾漏掉，watch 将永挂（card-02-2 根因）
     expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined()
     // 迟到的 watch 也 fail-closed（查无 claim 即结束，不挂等）
     await handler.handle('req-watch', PARENT, 'watch', { notifyId: VALID_NID })
@@ -457,9 +457,9 @@ describe('归档根可读性前置（card-05-4 / card-07-3）', () => {
   })
 })
 
-// ─── card-07-5 / card-08-2 / card-06-2：账本短路谓词与桶回收、search 钳位 ─────────────
+// ─── card-07-5 / card-08-2 / card-06-2：记录集短路谓词与桶回收、search 钳位 ─────────────
 
-describe('账本谓词与输入上界（card-07-5 / card-08-2 / card-06-2）', () => {
+describe('记录集谓词与输入上界（card-07-5 / card-08-2 / card-06-2）', () => {
   it('card-07-5: 短路谓词只计在途可兑现 claim——已结算/吸收态不触发 outcome 重读', () => {
     const dir = makeTempDir('07-5')
     const sessionFile = join(dir, 'session.jsonl')
@@ -641,7 +641,7 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     return ledger
   }
 
-  it('DR-1: 守卫引用计数嵌套对称释放；GUI 删除窗口（同一事实源）内 agent send 零入账、status 判不存在、并发变更第二者门口互斥', async () => {
+  it('DR-1: 守卫引用计数嵌套对称释放；GUI 删除窗口（同一事实源）内 agent send 零写入记录、status 判不存在、并发变更第二者门口互斥', async () => {
     // 腿a：引用计数嵌套（deleteByCwd 批内与并发单删同 id 二次 acquire → 先完成者不提前解除）
     sessionMutationGuard.acquire('gx')
     sessionMutationGuard.acquire('gx')
@@ -651,7 +651,7 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
     sessionMutationGuard.release('gx')
     expect(sessionMutationGuard.isMutating('gx')).toBe(false)
     // 腿b：GUI 发起的删除窗口（守卫已登记 = GUI session.delete await 中）——handler 查询
-    // 同一守卫单例：send 零入账（DR-1 修复前 GUI 入口不经 handler，窗口内照常过门入账）
+    // 同一守卫单例：send 零写入记录（DR-1 修复前 GUI 入口不经 handler，窗口内照常过门写入记录）
     sessionMutationGuard.acquire('s1')
     try {
       const opts = makeMockOptions({
@@ -662,7 +662,7 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
       const handler = new SessionManagerHandler(opts)
       await handler.handle('r-send', PARENT, 'send', { sessionId: 's1', prompt: 'hello', notifyId: VALID_NID })
       expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
-      expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零入账（watch 永挂根因关闭）
+      expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零写入记录（watch 永挂根因关闭）
       await handler.handle('r-status', PARENT, 'status', { sessionId: 's1' })
       expect(respondAt(opts, 1)).toEqual({ status: 'not_found', undeliveredResults: 0 })
       // 并发变更型第二者（agent delete）在门口被拒，执行体不被触碰
@@ -706,10 +706,10 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
   it('DR-4: 父进程终局退出不回收父键外层桶（孤儿事实保留）；真删除才回收（card-08-2 收窄）', () => {
     const ledger = createClaimLedger()
     ledger.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })
-    // 组合根 exit 事件序：orphanByParent(P)（孤儿事实入账）→ 终局发声 → clearSession(P)
+    // 组合根 exit 事件序：orphanByParent(P)（孤儿事实写入记录）→ 终局发声 → clearSession(P)
     ledger.orphanByParent(PARENT)
     expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
-    // exit 形态（不传 reclaim）：修复前此处把刚入账的孤儿事实清零（记录在册计数归零）
+    // exit 形态（不传 reclaim）：修复前此处把刚写入记录的孤儿事实清零（记录在册计数归零）
     ledger.clearSession(PARENT)
     expect(ledger.undeliveredCount('t1', PARENT)).toBe(1)
     expect(ledger.undeliveredCountForParent(PARENT)).toBe(1)
@@ -849,9 +849,9 @@ describe('定向复审 DR 回归（DR-1..DR-8 / DR-11）', () => {
   })
 })
 
-// ─── 定向复审第 2 轮 DR2 回归（DR2-1 / DR2-2 / DR2-4；DR2-6 死分支删除无行为变化不设用例）──
+// ─── 定向复审第 2 回合 DR2 回归（DR2-1 / DR2-2 / DR2-4；DR2-6 死分支删除无行为变化不设用例）──
 
-describe('定向复审第 2 轮 DR2 回归', () => {
+describe('定向复审第 2 回合 DR2 回归', () => {
   /** 与真实 extractSessionOutcome 同构的吞错替身（同 DR describe 局部助手，describe 作用域不复用） */
   const swallowAndNull = (f: string): SettleOutcome => {
     try {
@@ -887,7 +887,7 @@ describe('定向复审第 2 轮 DR2 回归', () => {
     expect(extractSettleOutcomeFor(ledger, 's1', { sessionFile: broken }, swallowAndNull)).toBe('error')
   })
 
-  it('DR2-2a: 真 SessionService 门面 delete 挂点——窗口内 send 零入账/status 判不存在，finally 后恢复；reject 路径同释放（删 acquire 即红）', async () => {
+  it('DR2-2a: 真 SessionService 门面 delete 挂点——窗口内 send 零写入记录/status 判不存在，finally 后恢复；reject 路径同释放（删 acquire 即红）', async () => {
     let release!: () => void
     const gate = new Promise<void>((res) => {
       release = res
@@ -905,7 +905,7 @@ describe('定向复审第 2 轮 DR2 回归', () => {
     expect(sessionMutationGuard.isMutating('gx')).toBe(true)
     await handler.handle('r-send', PARENT, 'send', { sessionId: 'gx', prompt: 'x', notifyId: VALID_NID })
     expect(respondAt(opts, 0).error).toBe(TARGET_NOT_FOUND_ERROR)
-    expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零入账（watch 永挂根因）
+    expect(opts.claims!.getClaim(PARENT, VALID_NID)).toBeUndefined() // 零写入记录（watch 永挂根因）
     await handler.handle('r-status', PARENT, 'status', { sessionId: 'gx' })
     expect(respondAt(opts, 1)).toEqual({ status: 'not_found', undeliveredResults: 0 })
     release()
@@ -957,7 +957,7 @@ describe('定向复审第 2 轮 DR2 回归', () => {
     expect(sessionMutationGuard.isMutating('dg')).toBe(false) // 幂等腿 finally 释放
   })
 
-  it('DR2-2c: 真 ArchiveService.archive 包裹挂点——窗口内 send 零入账/status 判不存在，finally（含同步 reject 腿）后恢复（删 acquire 即红）', async () => {
+  it('DR2-2c: 真 ArchiveService.archive 包裹挂点——窗口内 send 零写入记录/status 判不存在，finally（含同步 reject 腿）后恢复（删 acquire 即红）', async () => {
     let releaseArchive!: () => void
     const gate = new Promise<{ sessionId: string }>((res) => {
       releaseArchive = () => res({ sessionId: 'az' })
@@ -992,7 +992,7 @@ describe('定向复审第 2 轮 DR2 回归', () => {
     expect(sessionMutationGuard.isMutating('aw')).toBe(false)
   })
 
-  it('DR2-2d: settleClaimsOnDeath 的 cause 接线——delete 回收父键外层桶、exit 不回收（:518 接线锚；直调账本参数不覆盖本接线）', () => {
+  it('DR2-2d: settleClaimsOnDeath 的 cause 接线——delete 回收父键外层桶、exit 不回收（:518 接线锚；直调记录集参数不覆盖本接线）', () => {
     // delete 腿：父桶回收（修复 :518 若改成恒 true/恒 false 本腿即红）
     const del = createClaimLedger()
     del.arm({ parentSid: PARENT, notifyId: 'n1', kind: 'claim', sessionId: 't1' })

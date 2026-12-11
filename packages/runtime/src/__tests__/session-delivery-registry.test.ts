@@ -5,7 +5,7 @@
  * - **检重**（D5② tombstone）+ lane 判定（D1）：同 id 重报不重投；idle/generating/compacting 三档判定
  * - **对账三分处置**（D3 + P-adopt）：自有条目回收重投 / 带标记无记录条目按 transcript 扫描重建 /
  *   无标记外来文本收养
- * - **回执接线**（D2 两阶段）：message_end(user) 裸标记命中 → 条目 delivered + onSettled 记账
+ * - **回执接线**（D2 两阶段）：message_end(user) 裸标记命中 → 条目 delivered + onSettled 记录
  * - **错误分类迁移**（D6）：pi 两条 busy 拒绝串 → compacting 持有重投 / processing 反转 occupancy
  * 另覆盖合批拆分（内核 doSend 合批 → 适配层按标记逐条还原，V1/V6/V9/V10 前提）。
  * 末尾两组为缺陷修复回归（u3a 核验发现）：① 用户回收（cancel/drain）不广播 message.error
@@ -239,7 +239,7 @@ describe('u2 检重与 lane 判定', () => {
 
   it('settling 窗口提交 → lane=steer（D1 判定集合：settling ∈ ACTIVE_TURN_PHASES，探针 P1 实测受理正确）', async () => {
     // chat-flow-consistency D1：settling 纳入「回合进行中」判定集合（shared
-    // ACTIVE_TURN_PHASES 单点）——settling 窗口消息 steer 排队（当前轮结束后注入），
+    // ACTIVE_TURN_PHASES 单点）——settling 窗口消息 steer 排队（当前回合结束后注入），
     // 不再 direct 直投（pi 忙时入队不拒，受理可达性由探针 P1 实测锁定）
     const h = makeHarness({ view: { occupancy: { turn: 'settling', compacting: false, bash: false, handingOff: false } } })
     const result = h.registry.submit('s1', { content: 'settling 窗口消息', clientUuid: 'u-33333333-3333-4333-8333-333333333333' })
@@ -294,7 +294,7 @@ describe('submit clientUuid 契约 fail-closed（UDS-R1 第二复活路径回归
 })
 
 describe('u2 两阶段回执接线（D2）', () => {
-  it('message_end(user) 标记命中 → 条目 delivered + onSettled 记账口径（受理不回调）', async () => {
+  it('message_end(user) 标记命中 → 条目 delivered + onSettled 记录口径（受理不回调）', async () => {
     const h = makeHarness()
     const id = 'u-55555555-5555-4555-8555-555555555555'
     h.registry.submit('s1', { content: '回执用例', clientUuid: id })
@@ -310,7 +310,7 @@ describe('u2 两阶段回执接线（D2）', () => {
     expect(full.tombstones[0]).toMatchObject({ id, state: 'delivered' })
   })
 
-  it('无标记消息（agent 通路 sendChecked，D1 申报 acceptance）受理即记账：不永挂 in-flight', async () => {
+  it('无标记消息（agent 通路 sendChecked，D1 申报 acceptance）受理即记录：不永挂 in-flight', async () => {
     const h = makeHarness()
     const handle = h.registry.getOrCreateDelivery('s1')
     // session-manager send 同形：无标记出站 + 'acceptance' 申报（受理即落地）
@@ -353,7 +353,7 @@ describe('u2 对账器三分处置（D3）', () => {
     expect(h.registry.entries('s1')?.active[0]?.id).toBe('77777777-7777-4777-8777-777777777777')
   })
 
-  it('rebuild-已送达：transcript 命中标记 → 不重投，只落 delivered 记账（判重锚）', async () => {
+  it('rebuild-已送达：transcript 命中标记 → 不重投，只落 delivered 记录（判重锚）', async () => {
     const text = '已落盘文本\n<!--taiji:msg:88888888-8888-4888-8888-888888888888-->'
     const h = makeHarness({
       transcript: [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } }],
@@ -405,7 +405,7 @@ describe('u2 对账器三分处置（D3）', () => {
 })
 
 // ── 假标记字面量身份判据（MF-1-1 B2 判据收敛 + MF-2-1 尾附锚收窄） ──────────────
-// 两轮判据收敛的回归测试：① MF-1-1 把宽松手写 BARE_MARKER_RE（`[^>]*` 任意内容）收敛为
+// 两回合判据收敛的回归测试：① MF-1-1 把宽松手写 BARE_MARKER_RE（`[^>]*` 任意内容）收敛为
 // SSOT 双形态（uuid / m-），非合法形态不再构成投递身份；② MF-2-1 把 rebuild 判定锚从
 // 「全文提取 id」收窄为「出站尾附锚」（原文文末精确 endsWith——msg-pipeline-debloat
 // D5-3/P5 口径统一后不再 trimEnd）——文本中部/前部的合法形态标记字面量（用户从
@@ -1195,7 +1195,7 @@ describe('并发撤销兑现移交表（Q1）：他径兑现的 cancel 应答返
     expect(outA.cancelled).toBe(true)
     expect(outA.content).toContain('第一条甲')
     // B 的应答（修复前：收空 + 不在 transcript → cancelled:false「未找到在途文本」，
-    // 而 B 行已被 A 轮 disposeCleared 兑现消失 = 全文无痕丢失）：命中移交表 → 成功回全文
+    // 而 B 行已被 A 回合 disposeCleared 兑现消失 = 全文无痕丢失）：命中移交表 → 成功回全文
     expect(outB.cancelled).toBe(true)
     expect(outB.content).toContain('第二条乙')
     expect(h.registry.entries('s1')?.active).toHaveLength(0)
@@ -1337,7 +1337,7 @@ describe('受理失败留守（第 11 条）：failed 行可重试（E3 与断�
     expect(h.registry.entries('s1')?.tombstones).toMatchObject([{ id, state: 'delivered' }])
   })
 
-  it('resync 重试前 transcript 预检：已进 transcript 的 failed 条目不重投，delivered 记账 + 计入 deduped', async () => {
+  it('resync 重试前 transcript 预检：已进 transcript 的 failed 条目不重投，delivered 记录 + 计入 deduped', async () => {
     const h = makeHarness()
     const id = 'u-f1000002-0000-4000-8000-000000000002'
     h.registry.submit('s1', { content: '可能已送达', clientUuid: id })
@@ -1348,7 +1348,7 @@ describe('受理失败留守（第 11 条）：failed 行可重试（E3 与断�
     expect(h.registry.entries('s1')?.active[0]).toMatchObject({ id, state: 'queued' })
 
     // 结果未知的歧义性：文本实际已进 transcript（getEntries 命中裸标记）→ 重试预检
-    // 命中 = 确定性送达事实：delivered 记账（未知猜测终结）+ deduped 应答，不重投
+    // 命中 = 确定性送达事实：delivered 记录（未知猜测终结）+ deduped 应答，不重投
     h.client.getEntries.mockResolvedValue({
       data: { entries: [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: sentText }] } }] },
     })
@@ -1585,7 +1585,7 @@ describe('card-09-2 custom payload 投递与回执', () => {
     expect(h.customCalls).toHaveLength(1)
   })
 
-  it('outbox 重放（v13.1 loadAll）：JSONL 已有 details.deliveryId 的 custom_message → markOk 销账只落终态不重投', async () => {
+  it('outbox 重放（v13.1 loadAll）：JSONL 已有 details.deliveryId 的 custom_message → markOk 标记完成只落终态不重投', async () => {
     const ack = vi.fn()
     const markOk = vi.fn()
     const record: DeliveryStoreRecord = {
@@ -1620,7 +1620,7 @@ describe('card-09-2 custom payload 投递与回执', () => {
     await h.flush()
     expect(h.customCalls).toHaveLength(0) // 已落盘：不重投
     expect(ack).toHaveBeenCalledWith('c-5')
-    expect(markOk).toHaveBeenCalledWith('c-5') // v13.1：裁决命中即写 ok 销账行
+    expect(markOk).toHaveBeenCalledWith('c-5') // v13.1：裁决命中即写 ok 标记完成行
     expect(h.registry.entries('s1')?.tombstones).toEqual([expect.objectContaining({ id: 'c-5', state: 'delivered' })])
   })
 
@@ -1766,7 +1766,7 @@ describe('修复波 3：耐久写失败回执族（persist-failed 显式失败�
 
 // ── wave-4 修剪回归（prune-findings C04-1/C04-2/C04-3）：裸标记送达归属 + 合批拆分健壮性 ──
 
-/** 重放用磁盘记录替身（种子单条 record；hasTerminal=false → 命中走 markOk 记账 / miss 走重报） */
+/** 重放用磁盘记录替身（种子单条 record；hasTerminal=false → 命中走 markOk 记录 / miss 走重报） */
 function makeOkStore(seed: DeliveryStoreRecord): DeliveryStore & { okIds: Set<string> } {
   const okIds = new Set<string>()
   return {
@@ -1825,7 +1825,7 @@ describe('C04-1 回归：裸标记判送达须伴随完整出站文本（归属�
     expect(h.registry.entries('s1')?.active).toHaveLength(0)
   })
 
-  it('replay：磁盘记录 + 会话记录只有伪造标记帧 → 补投（不误销账）；全文在场 → markOk 零出站', async () => {
+  it('replay：磁盘记录 + 会话记录只有伪造标记帧 → 补投（不误标记完成）；全文在场 → markOk 零出站', async () => {
     const id = 'u-c0400003-0000-4000-8000-000000000003'
     const bareId = id.slice(2)
     const stored: DeliveryStoreRecord = {
@@ -1851,7 +1851,7 @@ describe('C04-1 回归：裸标记判送达须伴随完整出站文本（归属�
     genuine.registry.getOrCreateDelivery('s1')
     await genuine.registry.reconcile('s1', 'pi-restored')
     await genuine.flush()
-    expect(genuine.promptCalls).toHaveLength(0) // 全文在场 → 已送达销账
+    expect(genuine.promptCalls).toHaveLength(0) // 全文在场 → 已送达标记完成
   })
 })
 

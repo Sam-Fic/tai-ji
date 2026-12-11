@@ -32,7 +32,7 @@ import type {
   ResumeAnchor,
   SessionView,
 } from "./protocol/contract-types.ts";
-import type { SetModelParams, SetModelResult } from "./protocol/methods.ts";
+import type { SetModelParams, SetModelResult, SteerParams, SteerResult } from "./protocol/methods.ts";
 
 /**
  * 引擎进程内全量任务声明 = SDK AgentCallOpts 引擎侧子集 + 协议 ctx 还原字段（model/
@@ -134,8 +134,8 @@ export interface RunContext {
   }) => void;
   /**
    * [H1 U6 终态] resume 续聊参数（协议 run.params.resume 的进程内还原；唯一会话形态
-   * 键——原 v1.x `chat` 字段已随键切换退役）。recordId = 轮次关联键与镜像帧锚定键；
-   * resume 锚点存在 = 冷续（--session 续写原文件），不存在 = 首轮新建。缺省 =
+   * 键——原 v1.x `chat` 字段已随键切换退役）。recordId = 回合关联键与镜像帧锚定键；
+   * resume 锚点存在 = 冷续（--session 续写原文件），不存在 = 首回合新建。缺省 =
    * 一次性任务形态。
    */
   resume?: { recordId: string; resume?: ResumeAnchor };
@@ -168,6 +168,16 @@ export interface EnginePort {
    * （SetModelResult），竞态窗口处置见设计 §7.3。
    */
   setModel?(params: SetModelParams): Promise<SetModelResult>;
+  /**
+   * [subagent-message-steer] 可选能力：运行中消息插播（协议 steer 正向方法的进程内
+   * 承载）。实现引擎须 capabilities.steer = 'native' 同批声明（位与方法成对进出
+
+   * ——capabilities 注释的消费点登记）；宿主发送前预检位非 native 不发调用（承诺
+   * 留守，回合边界送达）。实现语义 = 定位活跃子进程 → prompt 命令
+   * （streamingBehavior:'steer'）写入 stdin → 写入级事实应答；消费事实由宿主在
+   * 回合落定边沿以会话记录裁决，本方法不等待 pi 消费回执。
+   */
+  steer?(params: SteerParams): Promise<SteerResult>;
   dispose?(): Promise<void>;
 }
 

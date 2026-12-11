@@ -20,7 +20,7 @@
  *   （runtime 半区磁盘投递记录 / port 半区 session entries），本包零 fs 零 pi 知识。
  *   loadAll() 无参返回全量记录 + 已证实 id 集（ok 行）+ 损坏行计数（corruptLines，
  *   投递记录文件自身损坏的上报通道，design §1.5）；markOk(id) 写 ok 已证实行
- *   （重放以会话记录裁决后的销账索引，可丢可重扫——不删 record，承诺不丢）。
+ *   （重放以会话记录裁决后的已完成索引，可丢可重扫——不删 record，承诺不丢）。
  * - 送达凭据三档（DeliveryReceiptAnchor）：'marker' / 'acceptance' / 'details-id'
  *   （ADR-0074 词条扩展）；details-id 的判定逻辑以可注入的凭据检查函数
  *   （DeliveryProofCheck）形态承载在本内核。
@@ -110,7 +110,7 @@ export interface DeliveryMessage {
  * - 'compaction-wait'：port compaction 提交侧等待的第二道防线（覆盖提交同步链与
  *   compaction 边沿交叠的残余窗口；compaction 终态边沿复位唤醒重提）。
  * - 'verdict-pending'：条目结果未知（D10 断连回排队），送达裁决待会话记录对账——
- *   裁决落定（命中 = 销账 / miss = 放行）后由投递端 flush 重提；条目保持 queued，
+ *   裁决落定（命中 = 标记完成 / miss = 放行）后由投递端 flush 重提；条目保持 queued，
  *   不立失败、不盲投。
  */
 export type DeliveryDeferReason = 'merge-commit-hold' | 'compaction-wait' | 'verdict-pending'
@@ -163,7 +163,7 @@ export interface DeliveryPort {
  * 送达凭据三档（v3，ADR-0074 词条扩展；提交方申报制，缺省 'marker'）：
  * - 'marker'：出站文本尾附裸标记、送达以回执命中为准（文本投递路径主通路）。
  * - 'acceptance'：受理即送达——无回执锚点条目的「受理 = 送达」是唯一可判事实，
- *   port.send 受理成功即落 delivered 终态（v1 记账口径 / D9⑤ 显式例外）。
+ *   port.send 受理成功即落 delivered 终态（v1 记录口径 / D9⑤ 显式例外）。
  * - 'details-id'（v3 新增）：通知条目送达判定 = 对话记录中出现 details 携带本条目
  *   id 的通知条目（deliveryId 由注入端附加，业务字段保持原样）。判定逻辑不在内核
  *   ——内核以可注入的凭据检查函数（DeliveryProofCheck）承载函数位与调用点
@@ -233,7 +233,7 @@ export interface DeliveryStoreRecord {
  * （文本投递路径，波 4 接线）；port 半区 = session entry 读写（通知投递路径，波 2 接线）。
  *
  * 内核行为契约（设计 §3.5.1 + v13.1 重放扩展）：
- * - persist：send 受理前调用（耐久承诺先于投递尝试，与账本 record 先于 deliver 同
+ * - persist：send 受理前调用（耐久承诺先于投递尝试，与记录集 record 先于 deliver 同
  *   律）。persist 抛错 = 承诺未落 → 内核拒收该条目（send 返回 persist-failed /
  *   sendChecked 同步 throw），不进入投递流程。
  * - ack：终局 delivered / cancelled 时调用（写持久终局——已撤销消息的防复活凭据
@@ -256,7 +256,7 @@ export interface DeliveryStoreRecord {
  *   读失败沿实现方读错误分型上抛
  *  （磁盘实现 = DiskStoreReadError），不折叠空态。
  * - markOk（v13.1）：写已证实行 `{"t":"ok","id","at"}`——重放以会话记录裁决命中
- *   后的销账索引。ok 是可丢加速索引（非第二事实源）：折叠只填 okIds 不删 record。
+ *   后的已完成索引。ok 是可丢加速索引（非第二事实源）：折叠只填 okIds 不删 record。
  *
  * 同步签名纪律：persist / ack / discard / hasTerminal / markOk 在内核热路径上，同步
  * 语义使「承诺先于尝试」构造性成立（调用返回 = 动作已落）；loadUndelivered /
@@ -282,7 +282,7 @@ export interface DeliveryStore {
     okIds: readonly string[]
     corruptLines: number
   }
-  /** 写已证实行 ok（重放命中销账索引，可丢可重扫——折叠只填 okIds 不删 record）。 */
+  /** 写已证实行 ok（重放命中已完成索引，可丢可重扫——折叠只填 okIds 不删 record）。 */
   markOk(id: string): void
 }
 

@@ -11,7 +11,7 @@
 3. **prune 18/18 mutation**：数字虚高。`.run/tree-plant/chat-log/exec/prune-mutation-audit-final/` 的 red log 显示：C1、C9 被 esbuild `TransformError`（删 `case`/`if` 行造成语法错）杀死，探针根本没跑；C7 的变异对象是探针自身（`C7-review-fix.mts` 的 `const uiDeps = read(...)`，删后 `ReferenceError`）；A2/B4/B3 是 `ReferenceError` 崩溃杀死；C4 只保护 api.md 一行文案（正则匹配）。真正行为级击杀约 10/18（A1、B1、B2、B5、B7、C2、C3、C8 + B6/C6/B8 的「AST 检查确实执行了」）。coverage：51 条（HOST-NOTES 写 59），30 条 not-applicable，card-05/5、5a–5e 六条共用一句理由；B6 与 C6 文本、reproCmd、mutation 完全相同（同一发现记两条，「fixed 18」实为 17）。
 4. **delivery.md 的 undefined 行 / 人工验收点 / notProvable**：5 行 `undefined：✗ 越界或未核` 是 tree-plant 生成器 bug（`readBranchRecordsTolerant` 正则 `/^branch-.*\.json$/` 把 `*.problems.json` 当枝记录读，tree-plant.mjs:2879-2889、3006-3008），finish 自身的范围核对（extraChecks「改动 ⊆ 任务根」）是通过的；本次独立核对 `git diff --name-only 32cde783e..HEAD` 158 个文件全部落在 design.md 任务根内。人工验收点 3 项（流式视觉、渐隐视觉、mobile 动作通知）未执行且如实声明——其中 mobile 的 B5 修复（`appendActionNotice` → `notice.append` RPC + 回执）只有探针/单测，无真机。notProvable 里 R1 的 4 族通知与 acceptance 文本直接矛盾（见 P1-4）。
 5. **单测数量 / typecheck 被当行为证明**：finish 的 testCommand / typecheckCommand 只覆盖 shared/core/runtime(4 子目录)/ui；renderer、mobile-renderer、extensions/taiji/host-internals 三包有 9 个源码改动 + 5 个测试文件改动却不在终裁里（本次实跑：host-internals 25 passed、mobile-renderer 25 passed、两包 typecheck exit 0——是证明缺口，不是红灯）。7070 这类数字只是套件绿，不构成行为证明；行为证明来自探针与真机。
-6. **flake 被重跑掩盖**：存在。finish 第 2 轮（17:24:40）三项红：I1 侧栏超时、prune 输入陈旧、工作区不干净（`.run/tree-plant/chat-log/finish.problems.json`）；HOST-NOTES 把该轮记为「仅 K1 旧探针与任务根漏登记」，漏记 I1。I1 失败现场：`.session-item:has-text("chatlog-IB")` 20s 不可见，而侧栏已渲染（visibleTestIds 含 `session-list-header`、`default-project-*`）；dataDir 随后清理，根因不可追。另有 `instance.dispose` 45s 超时 9 次（switch-back ×4、offscreen-turns ×3、revoke-refresh ×1、thinking-on-demand ×1），HOST-NOTES 称「stash A/B 证实环境性」但无留痕。
+6. **flake 被重跑掩盖**：存在。finish 第 2 回合（17:24:40）三项红：I1 侧栏超时、prune 输入陈旧、工作区不干净（`.run/tree-plant/chat-log/finish.problems.json`）；HOST-NOTES 把该回合记为「仅 K1 旧探针与任务根漏登记」，漏记 I1。I1 失败现场：`.session-item:has-text("chatlog-IB")` 20s 不可见，而侧栏已渲染（visibleTestIds 含 `session-list-header`、`default-project-*`）；dataDir 随后清理，根因不可追。另有 `instance.dispose` 45s 超时 9 次（switch-back ×4、offscreen-turns ×3、revoke-refresh ×1、thinking-on-demand ×1），HOST-NOTES 称「stash A/B 证实环境性」但无留痕。
 
 ## 二、P0
 
@@ -51,7 +51,7 @@
 
 ### P1-5 I1 侧栏超时 flake 被重跑掩盖，且宿主笔记漏记
 
-- 证据：`.run/tree-plant/chat-log/finish.problems.json`（17:24:40，三条含「case I1（identity-bind）终态重跑未通过」）；`.run/chat-log-artifacts/identity-bind/20261201-172219/chat-log-identity-bind/summary.jsonl` scenario.run `waiting for locator('.session-item:has-text("chatlog-IB")')`，visibleTestIds 含 `session-list-header`、`default-project-current-chip`、`session-mode-groups`；随后 `dataDir.cleanup gone:true`。`HOST-NOTES.md`「finish 第 2 轮失败仅 K1 旧探针与任务根漏登记」漏记 I1。
+- 证据：`.run/tree-plant/chat-log/finish.problems.json`（17:24:40，三条含「case I1（identity-bind）终态重跑未通过」）；`.run/chat-log-artifacts/identity-bind/20261201-172219/chat-log-identity-bind/summary.jsonl` scenario.run `waiting for locator('.session-item:has-text("chatlog-IB")')`，visibleTestIds 含 `session-list-header`、`default-project-current-chip`、`session-mode-groups`；随后 `dataDir.cleanup gone:true`。`HOST-NOTES.md`「finish 第 2 回合失败仅 K1 旧探针与任务根漏登记」漏记 I1。
 - 缺口场景：`session.create` 回包后侧栏项已出现但文本不含 label（label 回写晚于列表渲染？groups 模式折叠？）；无日志无法归因。同类脆弱性已有先例（t1-rootcause.md:543 R3 的 `:has-text` 子串误中 fork 项）。
 - 建议：I1 激活改 testid/按 sid 激活（verify-taiji `ui.activate` 已有此能力，其他剧本在用）；scenario 失败时保留 dataDir 与 renderer 日志；连续跑 I1 ≥3 次登记结果；在 t1-rootcause 或 verify-taiji 已知问题里登记该 flake。
 
@@ -70,7 +70,7 @@
 - **P2-5 C4 性质测试不进 CI**：仅探针（e2e-map E2E-CHATLOG-03 `runnable:false`），vitest 无 property 测试；0.6s 的进程内资产应升 R1（TEST-STRATEGY「e2e 逐步单测化」）。
 - **P2-6 验收修订 8/12 无原因**：`acceptance-revisions.json` 4 条「未注明」+ 4 条「--run」（参数误传）；本次核对 acceptance.md 最后一次改动（4ed661c58）只加「编号对照」节、未改断言，但记录本身无法自证。
 - **P2-7 发现去重与覆盖表计数**：B6≡C6（文本/reproCmd/mutation 相同）、「fixed 18」实为 17；coverage 51 条非 59；card-05/5、5a–5e 六条同理由。
-- **P2-8 `instance.dispose` 45s 超时**：9 次失败全部「进程未停」且当轮产品断言全 PASS；A/B stash 证据无留痕。建议把 A/B 记录落 `exec/`，并在 verify-taiji 已知问题登记。
+- **P2-8 `instance.dispose` 45s 超时**：9 次失败全部「进程未停」且当回合产品断言全 PASS；A/B stash 证据无留痕。建议把 A/B 记录落 `exec/`，并在 verify-taiji 已知问题登记。
 - **P2-9 K1 探针在终裁前改语义**（4ed661c58）：case ③ 从「闭合块迟到 delta 放行一帧」改为「被权威体回收、零帧」——与 C8 per-client 语义一致、可接受，但 api.md `client.ack`/delta_batch 行与 ADR 未写明该语义。
 - **P2-10 skill 提示行 DOM 面不可证**：T1/T2/R3 的 notProvable 均指向 `skill-input-marker-pollution` 使含 `<taiji-skill/>` 的发送文本无 clientUuid 锚 → 内联行结构性不可达，只能断在 notice 记录侧；建议用不带标记的 prompt 走 `skill_missing` 分支补 DOM 断言。
 - **P2-11 tree-plant finish 不写结束报告**：`tree-plant.mjs` v5.1.1 无 `report.md` 写入路径（gates-cli.md:54 承诺的 `.run/report.md` 不存在），残余风险只剩 delivery.md 的人工验收点与 C5 registered 两处落点（技能问题，非本任务）。

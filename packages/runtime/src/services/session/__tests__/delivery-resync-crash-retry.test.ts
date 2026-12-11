@@ -16,7 +16,7 @@
  *    重投（原 id in-flight、prompt 收到原文）→ 回执 deduped=[]（条目未确认送达，权威状态
  *    以 session.delivery 快照为单源）；
  * 2. 崩溃后重试已送达条目（首败歧义：文本已进 transcript 未及回执）：不重投，补 delivered
- *    记账，回执 deduped 含该 id（renderer 据此隐去该行）；
+ *    记录，回执 deduped 含该 id（renderer 据此隐去该行）；
  * 3. 未命中不拉起：磁盘无未终局记录 → resync 零恢复动作（ensureActive 不被调用）；
  * 4. 恢复失败降级：ensureActive 拒绝 → 返回空不炸，条目留守 renderer 可再试。
  *
@@ -203,7 +203,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
     expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(true)
   })
 
-  it('场景 2 崩溃后重试已送达条目：不重投补 delivered 记账，回执 deduped 含该 id', async () => {
+  it('场景 2 崩溃后重试已送达条目：不重投补 delivered 记录，回执 deduped 含该 id', async () => {
     const h = harness()
     h.viewOf('s1')
     const r1 = createSessionDeliveryRegistry(h.deps)
@@ -216,7 +216,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
 
     const deduped = await r1.resync('s1', [UUID_A])
 
-    // 已送达：不重投（prompt 零调用）+ delivered 终态记账 + deduped 应答（renderer 隐去该行）
+    // 已送达：不重投（prompt 零调用）+ delivered 终态记录 + deduped 应答（renderer 隐去该行）
     expect(deduped).toContain(UUID_A)
     const full = r1.entries('s1')
     expect(full?.active.some((e) => e.id === UUID_A)).toBe(false)

@@ -83,7 +83,7 @@ export function setupFakeTimersSilencedWarn(): void {
   })
 }
 
-// ─── v3 DeliveryStore 内存假实现（store 契约 / 判重三级 / onFailure 留账测试用）───
+// ─── v3 DeliveryStore 内存假实现（store 契约 / 判重三级 / onFailure 保留记录测试用）───
 
 /**
  * DeliveryStore 内存假实现：undelivered（Map，待投差集）+ terminals（Set，终局
@@ -99,7 +99,7 @@ export class MemoryDeliveryStore implements DeliveryStore {
   readonly calls = { persist: 0, ack: 0, discard: 0, loadUndelivered: 0, loadTerminalIds: 0, hasTerminal: 0, loadAll: 0, markOk: 0 }
   /** persist 到达序（persist 先于投递尝试的时序断言用）。 */
   readonly persistOrder: string[] = []
-  /** markOk 到达序（重放命中销账时序断言用）。 */
+  /** markOk 到达序（重放命中标记完成时序断言用）。 */
   readonly markOkOrder: string[] = []
 
   persist(record: DeliveryStoreRecord): void {

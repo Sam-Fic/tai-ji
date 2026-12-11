@@ -28,7 +28,7 @@
  * 分层参照 src/__tests__/session-manager-e2e-probe.test.ts（FakePiProcessIo 同款：
  * 只替 IO 两侧与 SessionService 数据层）。
  *
- * **真 LLM 层（本文件后半，U9-S3/S4/S5）**：spawn 真 pi + 真实模型轮次驱动 archive/
+ * **真 LLM 层（本文件后半，U9-S3/S4/S5）**：spawn 真 pi + 真实模型回合驱动 archive/
  * delete 全链（REAL_PI_READY 门控，凭证相关，保持开发机手动；session-manager-archive-
  * delete U-D3）——不在本波整治范围，形态与门控原样保留。
  *
@@ -196,7 +196,7 @@ function openMarkerChain(): MarkerChain {
   const sessionDir = join(dataRoot, 'agent', 'sessions', 'u9-smoke')
   mkdirSync(sessionDir, { recursive: true })
 
-  // notify-once 债权账本（handler 的 claims 面）：watch 三路径的被路由对象。随 cleanup
+  // notify-once 债权记录集（handler 的 claims 面）：watch 三路径的被路由对象。随 cleanup
   // dispose（现为空体——ledger 无内部定时器，无 teardown 拖挂风险；调用保持接口契约，
   // 防未来重新引入需停资源时漏收尾）。
   const claims = createClaimLedger()
@@ -332,7 +332,7 @@ interface WatchChain extends MarkerChain {
  * watch 三路径共用前置：create 携 prompt 全链（mock 层）→ 债权面核验（claim injected /
  * lifetime armed）→ 按 extension onResult 同款构造 claim watch 开表事件（刻意不喂入——
  * 各用例自行控制喂入时机以构造 deferred / catch-up / fail-closed 三分支）。
- * 任一步失败先收尾（cleanup）再抛，防账本/临时目录泄漏。
+ * 任一步失败先收尾（cleanup）再抛，防记录集/临时目录泄漏。
  */
 async function openClaimWatchChain(): Promise<WatchChain> {
   const chain = openMarkerChain()
@@ -436,7 +436,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
   //     claims.settle + deliverRespondTargets（与组合根 index.ts 同函数同序）——mock 层
   //     无真实子会话，产不出 agent_settled 事件；
   //   ② U9-W3 的「查无 claim」以 claims.clearSession 构造（等价 D8-v1 runtime 重启内存
-  //     账本全失形态），非真实 runtime 重启；
+  //     记录集全失形态），非真实 runtime 重启；
   //   ③ lifetime watch 开表事件不构造不喂（extension 侧其 fire-and-forget 悬 promise 在
   //     mock 层无对应物；lifetime 债权保持 armed 稳态，由 U9-W3 的 clearSession 双记录
   //     计数覆盖）。
@@ -488,7 +488,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
   it('U9-W3 watch fail-closed：查无 claim → 立即 respond cancelled（静默收尾）', async () => {
     const w = await openClaimWatchChain()
     try {
-      // 1. 构造「查无 claim」：清空该 session 全部记录 ≙ D8-v1 runtime 重启内存账本全失形态
+      // 1. 构造「查无 claim」：清空该 session 全部记录 ≙ D8-v1 runtime 重启内存记录集全失形态
       const removed = w.claims.clearSession(w.childId)
       expect(removed, 'claim + lifetime 双记录应被清空').toBe(2)
       expectClaimRecycled(w)
@@ -508,7 +508,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
   // 两用例共用前置 = openClaimWatchChain + 开表挂等（claim 经真实 handler wait 路由登记
   // watch 槽），死亡路径按组合根 speakSessionDeath 同函数同序三步直调（onSessionDeath →
   // deliverRespondTargets → clearSession），被测对象是死亡批 → 词形映射 → watch 写回通道
-  // 的端到端闭环（账本内环语义由 notify-claims.test.ts / notify-claims-state.test.ts 覆盖）。
+  // 的端到端闭环（记录集内环语义由 notify-claims.test.ts / notify-claims-state.test.ts 覆盖）。
   it('U9-D1 死亡收尾：子会话意外退出 → watch 挂等 claim 恰收一条 reason:exited（携 exitCode/stderrTail），destroy 迟到二次发声幂等', async () => {
     const w = await openClaimWatchChain()
     try {
@@ -538,7 +538,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
         stderrTail: collectStderrTail(stderr),
       }, '死亡收尾应恰有一条 respond')
 
-      // 4. destroy 迟到二次发声：死亡路径重放对已处理完毕账本空批空转（组合根 speakSessionDeath
+      // 4. destroy 迟到二次发声：死亡路径重放对已处理完毕记录集空批空转（组合根 speakSessionDeath
       //    幂等——「重复调用空批空转」），watch 通道不再收第二条
       const replay = w.claims.onSessionDeath(w.childId, 'exit')
       expect(replay.terminated, '重放应空批（死亡已处理完毕）').toHaveLength(0)
@@ -579,12 +579,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
 
 // ── 真 LLM 层（REAL 层，session-manager-archive-delete 验收 1/2 + 设计 §5 验收 3 取样）────
 // 与上方 faux 层的差异 = 驱动源：faux 层由测试构造 marker 事件直驱 runtime 链路（无 pi
-// 进程）；本组 spawn 真 pi + 真实模型轮次（不传 fauxResponses，model = DEFAULT_MODEL，
+// 进程）；本组 spawn 真 pi + 真实模型回合（不传 fauxResponses，model = DEFAULT_MODEL，
 // 真实凭证层、REAL_PI_READY 门控），agent 是否真调工具不受控 → 1+2 重试护栏（历史真实层
-// 形态——单轮结束而无工具调用 / 单次等待超时才重试；人身约束违反不进重试，防重试掩盖违反）。
+// 形态——单回合结束而无工具调用 / 单次等待超时才重试；人身约束违反不进重试，防重试掩盖违反）。
 // 服务面 fake：getSummary/delete（SessionService）与 archive（ArchiveService）最小实现，
 // delete/archive 执行体记录调用并使 getSummary 此后查无（归档/删除后不可见的同形模拟）；
-// claims 为真实账本，归档收尾 onSessionDeath 经 wrapper 观测点记录后透传原实现。
+// claims 为真实记录集，归档收尾 onSessionDeath 经 wrapper 观测点记录后透传原实现。
 
 /** 真实 LLM 层驱动尝试上限（1 + 2 重试，历史真实构建形态） */
 const MAX_REAL_ATTEMPTS = 3
@@ -592,8 +592,8 @@ const MAX_REAL_ATTEMPTS = 3
 /**
  * 全链硬预算（runRealToolChain 进入 → turn_end 到手的总时长上限；须小于用例 150s 外层
  * 超时）。逐等待点超时（STEP_TIMEOUT_MS / busy 护栏）单看有界，但合法路径的**累积极值**
- * 远超外层：每轮 60s marker 等待 × 3 轮 + attempt≥2 prompt 的 busy 收敛（护栏 poll 60s +
- * abort/drain 各 60s）——满并行负载下 LLM 轮次饱和饿死（vitest.config.ts 调度契约实证：
+ * 远超外层：每回合 60s marker 等待 × 3 回合 + attempt≥2 prompt 的 busy 收敛（护栏 poll 60s +
+ * abort/drain 各 60s）——满并行负载下 LLM 回合饱和饿死（vitest.config.ts 调度契约实证：
  * 单跑 15.8s 的用例满并行 301s 顶满超时）时必然穿顶，外层 150s 会把「仍在合法等待中」的
  * 用例盲杀成无诊断挂死（U9-S4 全量偶发红的形态）。预算耗尽 → 当场抛
  * ChainBudgetExceededError（携步骤/耗时/已见事件类型），不再进入下一个长等待；错误经
@@ -604,7 +604,7 @@ const REAL_CHAIN_BUDGET_MS = 120_000
 /** marker action → 工具名（turn_end.toolResults 的匹配键） */
 const TOOL_BY_ACTION = { archive: 'archive_session', delete: 'delete_session' } as const
 
-/** 全链硬预算耗尽哨兵：重试护栏的 timeout-catch 必须放行（预算已死，不得再进下一轮等待）。 */
+/** 全链硬预算耗尽哨兵：重试护栏的 timeout-catch 必须放行（预算已死，不得再进下一回合等待）。 */
 class ChainBudgetExceededError extends Error {}
 
 /** runRealToolChain 装配选项 */
@@ -651,7 +651,7 @@ interface RealToolChain {
  * archive_session / delete_session → 等 marker ui_request → 真实 translate/interpreter/
  * handler 处理（归属校验 + fake 执行体 + claims 收尾）→ 回写 → 等 turn_end 工具结果。
  *
- * 重试护栏（历史真实构建形态）：单轮 agent_end 而无工具调用 / 单次 waitForEvent 超时 →
+ * 重试护栏（历史真实构建形态）：单回合 agent_end 而无工具调用 / 单次 waitForEvent 超时 →
  * 换下一条指令重试，至多 MAX_REAL_ATTEMPTS 次；violationActions 的 marker 请求到达即
  * 抛（人身约束违反不进重试）。任一步失败先收尾（fx.dispose + cleanup）再抛。
  */
@@ -824,11 +824,11 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
     for (; attempts < MAX_REAL_ATTEMPTS && uiRequest === undefined; attempts++) {
       const buildInstruction = options.instructions[Math.min(attempts, options.instructions.length - 1)]
       const mark = fx.markEvents()
-      // prompt 的 RPC 超时只有 10s，但 busy 护栏（attempt≥2 收敛上一轮）合法路径可达
+      // prompt 的 RPC 超时只有 10s，但 busy 护栏（attempt≥2 收敛上一回合）合法路径可达
       // poll 60s + abort/drain 各 60s——是本链最大的单点预算消耗，一并收口。
       await withinChainBudget(`attempt ${attempts + 1} prompt`, () =>
         fx.sendCommand('prompt', { message: buildInstruction(childId) }, 10_000))
-      // 命中集合：accept/violation action 的 marker 请求（工具调用本体）或本轮 agent_end（未调工具）
+      // 命中集合：accept/violation action 的 marker 请求（工具调用本体）或本回合 agent_end（未调工具）
       let ev: PiStreamEvent | undefined
       try {
         ev = await withinChainBudget(`attempt ${attempts + 1} waitForEvent`, () =>
@@ -844,9 +844,9 @@ async function runRealToolChain(options: RealChainOptions): Promise<RealToolChai
           ))
       } catch (e) {
         if (e instanceof ChainBudgetExceededError) throw e // 预算已死，重试护栏不得接管
-        continue // 单次等待超时（如模型陷入别的工具）→ 重试护栏接管（busy guard 先收敛上一轮）
+        continue // 单次等待超时（如模型陷入别的工具）→ 重试护栏接管（busy guard 先收敛上一回合）
       }
-      if (ev?.type === 'agent_end') continue // 本轮未调工具 → 换加硬指令重试
+      if (ev?.type === 'agent_end') continue // 本回合未调工具 → 换加硬指令重试
       const action = markerActionOf(ev)
       if (action !== undefined && options.violationActions?.includes(action as 'archive' | 'delete') === true) {
         throw new Error(`人身约束违反：指令不含删除意图，agent 却发出了 ${action} 工具调用（marker 请求已到达）`)
@@ -1000,7 +1000,7 @@ describe.skipIf(!REAL_PI_READY)(`session-manager full e2e real LLM${REAL_PI_READ
     const { fx, cleanup } = chain
     try {
       // 1. archive 工具被调用且全链成功（回包含 archived:true + 执行体恰一次）
-      expect(chain.uiRequestAction, '本轮应出现 archive_session 工具调用').toBe('archive')
+      expect(chain.uiRequestAction, '本回合应出现 archive_session 工具调用').toBe('archive')
       const toolResults = chain.toolResultEvent.toolResults as Array<{ toolName: string; content: Array<{ type: string; text?: string }>; isError?: boolean }>
       const tr = toolResults.find((r) => r.toolName === 'archive_session')
       expect(tr, `turn_end.toolResults 应含 archive_session：${JSON.stringify(toolResults)}`).toBeDefined()
@@ -1605,7 +1605,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       expect(JSON.parse(watchRespondRecord!.value ?? '{}')).toMatchObject({ reason: 'completed', sessionId: chain.targetSessionId })
 
       // turn 2：status 后值——respond 写失败 → orphaned → undeliveredResults 0 → 1
-      // （runSfiTurn 返回全量历史 toolResults，turn1 的前值记录也在内 → filter 取尾即本轮）
+      // （runSfiTurn 返回全量历史 toolResults，turn1 的前值记录也在内 → filter 取尾即本回合）
       const turn2 = await runSfiTurn(chain, `Call get_session_status for sessionId='${chain.targetSessionId}' again and report its raw result. Do not explore the filesystem.`)
       const statusAfterCalls = turn2.filter((r) => r.toolName === 'get_session_status')
       const statusAfterTr = statusAfterCalls[statusAfterCalls.length - 1]

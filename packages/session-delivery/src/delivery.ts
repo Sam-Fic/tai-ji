@@ -42,7 +42,7 @@
  * 提交窗 hold）不计首败，条目留守等投递端下一边沿重提（onSendDeferred）。重试决策归
  * 消费方与重放（人看页面通知、agent 收失败回执），内核只做忠实投递与事实上报。
  *
- * onSettled 记账口径（D9⑤ 升级）：
+ * onSettled 记录口径（D9⑤ 升级）：
  * - 'delivered' = 送达口径：仅 confirmDelivered 驱动回调（受理只转 delivering，
  *   不回调——受理 ≠ 送达的机制化落地）；per-message 契约（ext-simplify-08）在
  *   confirmDelivered 路径同样成立——对每条消息各回调一次，msg 为该条原始消息
@@ -91,7 +91,7 @@
  * - 失败保留策略（opts.onFailure：'forget' | 'retain' | 'failed'，缺省 custom=retain /
  *   text=forget；v13.1 D9 失败政策统一：三值语义收敛为「首败留队 + 显式上报，
  *   重放接管」——差异只剩内存态呈现）：retain 条目首败后内存态转回 queued 留守
- *  （下一 settled 边沿 / 外部 flush 重入队，事件驱动无定时器；失败轮不主动重投——
+ *  （下一 settled 边沿 / 外部 flush 重入队，事件驱动无定时器；失败回合不主动重投——
  *   防 idle 同步失败循环）；forget 与 failed 条目转 failed 终态留守（无自动重投，
  *   等用户 resync 重试 / cancel 撤销，或重放接管——chat-flow-consistency 第 11 条；
  *   forget 的 discard/移除退役）。sendChecked 挂起条目的 retain 归一改写随 D9 退役
@@ -166,7 +166,7 @@ export interface DeliverySubmitOptions {
    *   （用户消息主通路语义）；受理后维持 delivering 等回执。
    * - 'acceptance' = 无回执锚点条目（agent 通路：完成回流 / session_manager send /
    *   notifier 通知——出站文本原样不改），port.send 受理成功即落 delivered 终态
-   *   （「受理 = 送达」是唯一可判事实，v1 记账口径 / D9⑤ 显式例外）。
+   *   （「受理 = 送达」是唯一可判事实，v1 记录口径 / D9⑤ 显式例外）。
    * - 'details-id'（v3）= 通知条目凭据（deliveryId 由注入端写入 details，业务字段
    *   保持原样）：送达判定 = 对话记录中出现 details 携带本条目 id 的通知条目；受理
    *   后维持 delivering 等回执（同 'marker'），终局由装配方调 handle.confirmDeliveredByProof
@@ -276,10 +276,10 @@ export interface DeliveryHandleV2 extends DeliveryHandle {
   /** 交接申报查询（忙拒裁决源）：条目当前 queued 且已申报交接底层通道。 */
   hasHandoffStarted(id: string): boolean
   /**
-   * 出站批成员查询（[DR2-2] 旧轮协程失效裁决源）：id 当前在出站批次内。port 侧出站
-   * 协程在持有窗挂起期间条目可能已被摘出原批又被 requeue（requeue = 新出站轮）——
-   * 释放边沿不在批 = 旧轮协程无出站权，跳过派发（重排条目由新轮唯一出站，防同一
-   * 承诺旧轮新轮各投一次）。
+   * 出站批成员查询（[DR2-2] 旧回合协程失效裁决源）：id 当前在出站批次内。port 侧出站
+   * 协程在持有窗挂起期间条目可能已被摘出原批又被 requeue（requeue = 新出站回合）——
+   * 释放边沿不在批 = 旧回合协程无出站权，跳过派发（重排条目由新回合唯一出站，防同一
+   * 承诺旧回合新回合各投一次）。
    */
   isInflightBatchMember(id: string): boolean
   /**
@@ -449,7 +449,7 @@ function buildBatchPayload(messages: DeliveryMessage[]): DeliveryMessage {
  * 文本必然 miss，命令退化为普通文本开 LLM 回合（★2 同构缺陷复发，D2② 效果主张落空）；
  * 两条命令互拼同样 miss；适配器对无标记段的全文身份匹配同理失效。故批内含无标记条目
  * 时只取队首一条单独成批（单条 composed = 原文，适配器全文匹配回条目身份，disposition
- * 终局可达）；其余条目留守，随下一轮 pump/doSend 出站。代价：无标记条目插队到其前方
+ * 终局可达）；其余条目留守，随下一回合 pump/doSend 出站。代价：无标记条目插队到其前方
  * 普通条目之前出站（即与其前方的普通条目出站顺序倒置；两类条目不可共用一次
  * port.send，结构必然）；同类条目内 FIFO 保持。
  */
@@ -931,7 +931,7 @@ export function createDelivery(
     for (const e of batch) {
       if (disposed) break
       if (!inRegistry(e) || e.state !== 'queued') continue
-      handoffStartedIds.delete(e.id) // 组批即重置交接申报（上一轮残留不清会让重投批内条目永久忙拒）
+      handoffStartedIds.delete(e.id) // 组批即重置交接申报（上一回合残留不清会让重投批内条目永久忙拒）
       e.state = 'delivering'
       e.updatedAt = now()
       changed = true
@@ -960,7 +960,7 @@ export function createDelivery(
    *   回执）；非 checked 条目 onSettled('rejected') 逐条显式上报（失败通知面）。
    * - retain（缺省 custom）：条目转回 queued 留守（下一 settled 边沿 / 外部 flush
    *   事件驱动重入队），store 记录保留；不发失败终局通知（留守非终局；失败可见性走
-   *   warn 留痕）。失败轮不主动重投（见尾部 pump 抑制）。
+   *   warn 留痕）。失败回合不主动重投（见尾部 pump 抑制）。
    */
   // [C-P22] 失败 err 进日志前按批内条目正文遮蔽（D6 同族口径：失败日志不回吐正文全文）。
   // 底层错误文本可能拼接被拒 prompt 原文（如 pi engine_prompt_rejected 把 failure.detail
@@ -1017,7 +1017,7 @@ export function createDelivery(
       // 消失」与「说话要算数」不变量冲突，出站首败后承诺必须保持可被 loadAll() 重放
       // （重放以会话记录裁决防双投）。条目转 failed 终态（queued → failed 迁移），
       // 活跃集留守等用户处置（resync 重试 / cancel 撤销）；store 记录保留——重放带
-      // transcript 判重（已进 transcript 的条目只销账不重投）。失败上报：checked 已随
+      // transcript 判重（已进 transcript 的条目只标记完成不重投）。失败上报：checked 已随
       // reject 交付；非 checked 走上方 onSettled('rejected') 逐条显式上报。
       e.state = 'failed'
       e.updatedAt = ts
@@ -1026,7 +1026,7 @@ export function createDelivery(
       warn(`entry kept as failed after rejection (id=${e.id}); promise kept for replay, awaiting user retry (resync) or cancel`)
     }
     if (changed) notifyChange()
-    // 本轮含 retain 留守条目时不主动 pump：idle 下立即重投会形成「失败 → 重投 →
+    // 本回合含 retain 留守条目时不主动 pump：idle 下立即重投会形成「失败 → 重投 →
     // 失败」同步循环（首败即停红线的对偶面）。「下一边沿」语义 = 等 settled 边沿 /
     // 外部 flush / 新 send 触发（事件驱动）。failed 留守条目不参与 pump（无自动
     // 重投——requeue 只接受 delivering/failed，重试入口 = 用户 resync 驱动或重放接管）。
@@ -1040,8 +1040,8 @@ export function createDelivery(
    * 未调用），拒绝不是失败：不计首败——不 store.discard、不 removeActive、不
    * onSettled('rejected')、checked waiter 不 reject（受理未发生亦无首败），条目保持
    * active 在册（queued）等投递端下一边沿重新提交（port 合批窗提交 / 缓冲重放会
-   * 重提）。本轮不主动 pump：提交窗未结束时重投必再次被 hold（同步循环，与 retain
-   * 分支「失败轮不主动重投」同理）——重投触发由投递端的窗口结束 flush 承诺。
+   * 重提）。本回合不主动 pump：提交窗未结束时重投必再次被 hold（同步循环，与 retain
+   * 分支「失败回合不主动重投」同理）——重投触发由投递端的窗口结束 flush 承诺。
    */
   function onSendDeferred(reason: DeliveryDeferReason): void {
     if (disposed) return
@@ -1049,7 +1049,7 @@ export function createDelivery(
     inFlight = false
     inflightBatch = []
     // [DR-1] 设计内等待收尾即清交接申报（防御对称）：deferred 语义 = 文本从未注入底层
-    // 通道，条目留守 queued 等下一边沿重提——申报残留会让下一轮出站前的撤销被误忙拒。
+    // 通道，条目留守 queued 等下一边沿重提——申报残留会让下一回合出站前的撤销被误忙拒。
     for (const e of batch) handoffStartedIds.delete(e.id)
     warn(
       `port.send deferred (designed-in wait, reason=${reason}); ${batch.length} entry(ies) stay queued for next dispatch edge`,
@@ -1099,7 +1099,7 @@ export function createDelivery(
     // 候选批 = 全部 queued 条目（port.send 失败按首败即停收尾，受理成功才转移）；
     // 无标记条目组批隔离（D2②）：在途防重 / deferred / retain 积累的队列中无标记
     // 条目与普通条目同批时只取队首一条单独出站（同 pump，防拼接文本使命令解析/
-    // 身份匹配 miss），普通条目留守待下一轮。
+    // 身份匹配 miss），普通条目留守待下一回合。
     const batch = isolateUnmarkedEntry(active.filter((e) => e.state === 'queued'))
     if (batch.length === 0) return
     inFlight = true
@@ -1126,7 +1126,7 @@ export function createDelivery(
     warnSink(msg, err)
   }
 
-  // 终局索引播种（启动 / 重放语义：把持久终局记录构建为内存索引，对齐账本 ackedIds
+  // 终局索引播种（启动 / 重放语义：把持久终局记录构建为内存索引，对齐记录集 ackedIds
   // 播种；置于 warn 定义之后——播种失败留痕走 warn 出口）。[C05-2/C05-3] 播种失败不再
   // fail-fast：恢复源（投递记录）不可读/非常规时内核装配不被打断（「宁可没有记忆，
   // 不能打断对话」——新消息受理不被恢复源可读性绑架）；终局索引播种为空，判重第三级
@@ -1451,7 +1451,7 @@ export function createDelivery(
     for (const e of found) {
       const idx = active.indexOf(e)
       if (idx !== -1) active.splice(idx, 1)
-      handoffStartedIds.delete(e.id) // [DR-1] 重排 = 新出站轮未交接（清旧申报，queued 忙拒裁决以申报集为准确）
+      handoffStartedIds.delete(e.id) // [DR-1] 重排 = 新出站回合未交接（清旧申报，queued 忙拒裁决以申报集为准确）
       e.state = 'queued'
       e.updatedAt = now()
       e.settledAt = undefined
@@ -1693,10 +1693,10 @@ export function createDelivery(
   }
 
   /**
-   * 出站批成员查询（[DR2-2] 旧轮协程失效裁决源）：id 当前在出站批次内。port 侧出站
+   * 出站批成员查询（[DR2-2] 旧回合协程失效裁决源）：id 当前在出站批次内。port 侧出站
    * 协程在持有窗（waitDeliverable）挂起期间，条目可能被摘出原批（parkAsFailed 撤销
-   * 留守同步摘批）又被 requeue——requeue 语义 = 新出站轮，旧轮协程对本条目不再有
-   * 出站权，释放边沿以本查询裁决（不在批 = 跳过派发，重排条目由新轮唯一出站）。
+   * 留守同步摘批）又被 requeue——requeue 语义 = 新出站回合，旧回合协程对本条目不再有
+   * 出站权，释放边沿以本查询裁决（不在批 = 跳过派发，重排条目由新回合唯一出站）。
    */
   function isInflightBatchMember(id: string): boolean {
     return inflightBatch.some((e) => e.id === id)
@@ -1705,7 +1705,7 @@ export function createDelivery(
   /**
    * 终态回调契约：dispose 丢弃 active/出站条目但**不**触发 onSettled(_, 'rejected')
    * （sendChecked 挂起除外——显式 reject 兜底）。依赖 onSettled 做清理/对账的调用方须
-   * 自行在 dispose 路径补记账（scheduler 场景由 resume 重放兜底）。
+   * 自行在 dispose 路径补记录（scheduler 场景由 resume 重放兜底）。
    */
   function dispose(): void {
     disposed = true

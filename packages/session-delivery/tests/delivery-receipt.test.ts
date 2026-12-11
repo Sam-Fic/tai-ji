@@ -127,7 +127,7 @@ describe('拒绝分支判别联合分流（MF-1-4：deferred 与 reason 互斥�
     vi.useRealTimers()
   })
 
-  it('deferred 形态（设计内等待）→ 不计首败：条目留守 queued、无 onSettled、本轮不重投', () => {
+  it('deferred 形态（设计内等待）→ 不计首败：条目留守 queued、无 onSettled、本回合不重投', () => {
     const onSettled = vi.fn()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const send = vi.fn((): SendReceipt => ({ accepted: false, deferred: 'merge-commit-hold' }))
@@ -135,7 +135,7 @@ describe('拒绝分支判别联合分流（MF-1-4：deferred 与 reason 互斥�
     const handle = createDelivery(port, { onSettled })
     try {
       handle.send(textMsg('d1'), { id: 'did-1', onFailure: 'forget' })
-      // B1 不变量：deferred 不计首败——条目留守 queued、无 onSettled('rejected')、本轮不 pump
+      // B1 不变量：deferred 不计首败——条目留守 queued、无 onSettled('rejected')、本回合不 pump
       expect(handle.entriesFull().active[0]).toMatchObject({ id: 'did-1', state: 'queued' })
       expect(onSettled).not.toHaveBeenCalled()
       expect(send).toHaveBeenCalledTimes(1)

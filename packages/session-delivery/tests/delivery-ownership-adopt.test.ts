@@ -59,7 +59,7 @@ describe('u1-adopt P-adopt 变体 1：内核有在途共存（自有回收条目
     expect(handle.entriesFull().tombstones.map((t) => t.id)).toEqual(['u-own-1', 'u-adopt-1'])
     expect(handle.depth()).toBe(0)
 
-    // ── 重放步骤 5：无重复——同 id 收养重放（对账器下轮再看到同文本）被吞 ──
+    // ── 重放步骤 5：无重复——同 id 收养重放（对账器下回合再看到同文本）被吞 ──
     handle.send(textMsg('notify: subagent task done'), { id: 'u-adopt-1' })
     handle.send(textMsg('own user msg'), { id: 'u-own-1' })
     expect(port.sendCalls).toHaveLength(3) // 零新增投递

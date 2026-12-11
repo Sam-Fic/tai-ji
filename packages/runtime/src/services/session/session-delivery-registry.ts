@@ -11,7 +11,7 @@
  *    状态，等 compaction_end 边沿重提。
  * 2. **port 适配**（内核对外的唯一接口 DeliveryPort）：send = 真正的 pi 交接点——ensureActive
  *    → skill 注入 → occupancy 'dispatching' 前置换位（prompt 发起前，仅空闲时）→
- *    prompt(streamingBehavior) → 记账置位（lastActiveAt + workspace.record best-effort）。
+ *    prompt(streamingBehavior) → 记录置位（lastActiveAt + workspace.record best-effort）。
  *    **pi 词汇（streamingBehavior / clear_queue / queue_update）封闭在本文件**，内核包保持零依赖。
  * 3. **在途登记 + 两阶段回执**（§3.6 升级行 / D2）：受理登记（prompt 受理即 confirmAccepted
  *    转 in-flight）→ 送达 = pi `message_end(user)` 文本命中裸标记 → `confirmDelivered(id)`
@@ -27,7 +27,7 @@
  *    实现）→ 终局 delivered/cancelled 后 ack（写 settled 行，单调累积；读侧旧 ack 行兼容）
  *    → reattach / pi 重生后 `'pi-restored'` 对账尾部重放（replayDeliveries，v13.1）：
  *    `loadAll` 读磁盘全量记录 → 会话记录裁决（id 精确匹配，终局行不蒙住裁决 T9）→
- *    命中 markOk 销账 / 未命中补投（每承诺每进程至多一次，直投通道入队不 abort）。
+ *    命中 markOk 标记完成 / 未命中补投（每承诺每进程至多一次，直投通道入队不 abort）。
  *    segments 快照经磁盘 meta 行补记跨重启存活（撤销编排的全文 segments 返回在重启后成立）。
  *
  * 单例约束（§3.4）：同 sessionId 必须复用同一 handle——多 handle 并发投递竞态无保护。
@@ -91,7 +91,7 @@ export interface SessionDeliveryDeps {
   ensureActive(sessionId: string): Promise<IPiEngine>
   /** agent_settled 多播订阅（组合根 agentSettledListeners；返回退订函数） */
   subscribeAgentSettled(cb: (sessionId: string) => void): () => void
-  /** 最近工作区记账（D7 保留：best-effort，调用方不感知失败） */
+  /** 最近工作区记录（D7 保留：best-effort，调用方不感知失败） */
   recordWorkspace(cwd: string): void
   /** MessageBus 当前值（skillNotice 广播 + 投递失败 message.error 用） */
   getMessageBus(): IMessageBus | null
@@ -481,7 +481,7 @@ export interface SessionDeliveryRegistry {
    * 重放入口（v13.1 §1.4，api §4 `replayDeliveries(target)`）：按 target 单飞；数据源 =
    * store.loadAll() 全量记录（终局行不蒙住裁决，T9）；裁决只认会话记录（id 精确匹配
    * = transcriptCustomDetailsVerdict / 裸标记 / 全文包含三分，与既有重放同键）；命中 →
-   * markOk 销账；未命中 → 补投（每承诺每进程至多一次，重启 = 新生命周期）；会话记录
+   * markOk 标记完成；未命中 → 补投（每承诺每进程至多一次，重启 = 新生命周期）；会话记录
    * 读取失败 → 锁箱上报（T6）；corruptLines > 0 → 上报不重投（D4）。
    */
   replayDeliveries(sessionId: string): Promise<void>
@@ -499,7 +499,7 @@ export interface SessionDeliveryRegistry {
    *     不 abort、不归档、不动投递记录）；
    *   - 有在途执行 + force → abort 当前执行（事件驱动等 settle 边沿）→ 归档 →
    *     `{closed:true, pending:N}`；
-   *   - 无在途执行（idle / running 轮间）→ 归档 → `{closed:true, pending:N}`。
+   *   - 无在途执行（idle / running 回合之间）→ 归档 → `{closed:true, pending:N}`。
    *
    * **不自动取消**未结清投递：承诺保持原状（磁盘记录零改动），回执只是计数上报；
    * 归档后重放按 `isSessionArchived` 跳过该 target 并上报未结清数。
@@ -534,7 +534,7 @@ export interface SessionDeliveryRegistry {
    * 通知必须仍可达订阅者）。撤销待收回条目按撤销意图兑现（文本随进程死亡离场）；其余
    * in-flight 条目回排队（requeue → queued，不终态化）+ message.error 逐条上报「结果
    * 未知」（事实驱动⑨：未知显式标注）——重投裁决归重放（replayDeliveries 以会话记录
-   * 对账，已进 transcript 的条目销账不双投）。queued 条目不触碰（未触达底层通道）。
+   * 对账，已进 transcript 的条目标记完成不双投）。queued 条目不触碰（未触达底层通道）。
    */
   onPiDisconnected(sessionId: string): void
   /**
@@ -769,12 +769,12 @@ interface RuntimeState {
    * 条目离场（终态/清场）时经 onChange 剪除（防泄漏）。rebuild/adopt 条目无快照。
    */
   segmentsByEntry: Map<string, Segment[]>
-  /** rebuild 判定「已送达」的条目 id：重建条目抑制真实投递，只做记账（tombstone 判重锚）。 */
+  /** rebuild 判定「已送达」的条目 id：重建条目抑制真实投递，只做记录（tombstone 判重锚）。 */
   suppressed: Set<string>
   /**
    * [DR-6] C05-4 撤销意图抑制（与 suppressed 分集，语义不可复用）：撤销遇 ack 写失败 →
    * 条目 parked failed + 本集登记——持有释放边沿不得照投用户刚尝试撤销的正文。
-   * 与 suppressed（rebuild 已判送达 → 出站顶部 skipSuppressedOrRevoked 只记账不碰 pi）
+   * 与 suppressed（rebuild 已判送达 → 出站顶部 skipSuppressedOrRevoked 只记录不碰 pi）
    * 的消费点刻意不同：本集只在两处消费——① 释放边沿复查（有挂起出站协程的条目，
    * deliverOne/deliverCustomOne 的 waitDeliverable 返回后）；② 撤销意图兑现/覆盖时的
    * 配对清除。不进出站顶部检查：无协程的 parked 条目（在途防重排队 / retain 留守）经
@@ -784,7 +784,7 @@ interface RuntimeState {
   revokeHoldSuppressed: Set<string>
   /**
    * D10 断连回排队条目的「等待会话记录裁决」集合：抑制直投直到裁决落定（命中 =
-   * 送达销账 / miss = 放行重投）。与 suppressed 分集：suppressed 是「已判送达」的
+   * 送达标记完成 / miss = 放行重投）。与 suppressed 分集：suppressed 是「已判送达」的
    * 一次性跳过（skip 即消），本集是「结果未知」的持续持有（skip 不消，只有裁决
    * 事实能解除）——混用会让 requeue 的同步 flush 把抑制一口气吞掉，断连即重发。
    */
@@ -874,7 +874,7 @@ interface RuntimeState {
   /**
    * 重放单飞标志（v13.1 §1.4 D-06）：同一 target 至多一次重放在跑。进程级一次性闸
    * （旧的一进程一次重放标记）退役——重放幂等性由 per-record 补投标记（redeliveredIds，
-   * D-09/V-08：每承诺每进程至多补投一次，重启 = 新生命周期）与 ok 销账索引承载。
+   * D-09/V-08：每承诺每进程至多补投一次，重启 = 新生命周期）与 ok 已完成索引承载。
    */
   replaying: boolean
   /**
@@ -1066,7 +1066,7 @@ export function createSessionDeliveryRegistry(
    * marker 身份，不再按文本反查）。[C04-2/C04-3] 标记归属校验：拆分不由标记出现序驱动（正文
    * 里的标记可能错位——不属于任何在途条目的外来标记随外层条目全文作为正文内容带走，不产生
    * 幽灵拆分；pending edit 写入的兄弟承诺标记同理，条目定位靠自身全文不靠标记序）。已出册
-   * 条目（撤销 cancel 即出册 R2-A2 / 已送达确认 confirmByMessageEnd 删账）的段落在 gap 分类
+   * 条目（撤销 cancel 即出册 R2-A2 / 已送达确认 confirmByMessageEnd 删除记录）的段落在 gap 分类
    * 中整段跳过不投（dmg-r1-1：撤销/已送达文本不随批次重发，撤销粒度不再放大为整批）；定位
    * 失败（结构不符）才放弃拆分整条投递（不猜测切分——宁合不裂），放弃即 warn 显形。
    */
@@ -1128,7 +1128,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * 记账置位（prompt 受理成功后，D-18 契约）：lastActiveAt + workspace.record best-effort。
+   * 记录置位（prompt 受理成功后，D-18 契约）：lastActiveAt + workspace.record best-effort。
    *
    * [occupancy 置位退役（error-turn-dispatch-stall 根因修复）] 原第二参数 occupancy=true 时
    * 的「空闲即置 dispatching」分支已删除——该写点在 prompt **响应后**执行，与 pi 事件链
@@ -1282,12 +1282,12 @@ export function createSessionDeliveryRegistry(
 
   /**
    * 投递前置检查（抑制/撤销）：entryId 缺席（agent 通路段）恒放行；抑制 = rebuild 判定
-   * 已送达（只记账不碰 pi）；撤销 = 持有期条目离册（撤销只终结未受理条目）。
+   * 已送达（只记录不碰 pi）；撤销 = 持有期条目离册（撤销只终结未受理条目）。
    */
   function skipSuppressedOrRevoked(state: RuntimeState, handle: DeliveryHandleV2, entryId?: string): boolean {
     if (entryId === undefined) return false
     if (state.suppressed.has(entryId)) {
-      state.suppressed.delete(entryId) // rebuild 判定已送达：只记账，不碰 pi
+      state.suppressed.delete(entryId) // rebuild 判定已送达：只记录，不碰 pi
       return true
     }
     return !stillActive(handle, entryId)
@@ -1380,9 +1380,9 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * deliverOne 出站资格前置检查（锁箱 → 抑制/撤销 → 持有等待 → 旧轮失效/撤销抑制/
+   * deliverOne 出站资格前置检查（锁箱 → 抑制/撤销 → 持有等待 → 旧回合失效/撤销抑制/
    * 持有期撤销复查 → 活体 payload 同步 → 归档门）。返回 undefined = 本协程静默退出
-   *（不变量：被撤销/旧轮/归档条目不得出站）；返回 { text } = 放行（text 可能已被
+   *（不变量：被撤销/旧回合/归档条目不得出站）；返回 { text } = 放行（text 可能已被
    * [C04-5] 活体 payload 原位替换）。
    */
   /** 会话记录锁箱（T6）：读取失败未解锁前拒绝一切投递（补投裁决不可用，宁拒不盲投）。 */
@@ -1440,13 +1440,13 @@ export function createSessionDeliveryRegistry(
     assertTranscriptUnlocked(sessionId)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return
     await waitDeliverable(sessionId, state)
-    // [DR2-2] 旧轮协程失效（requeue = 新出站轮契约）：持有窗挂起期间条目被摘出原批
+    // [DR2-2] 旧回合协程失效（requeue = 新出站回合契约）：持有窗挂起期间条目被摘出原批
     //（persist-failed 撤销留守 parkAsFailed 同步摘批）又被 resync / failed 编辑 requeue
-    // 时，本协程所属旧出站轮对该条目已无出站权——释放边沿直接跳过（抑制消费与派发
-    // 都不属于旧轮；confirmAccepted 对非批成员结构性落空）。不跳过则旧轮照投 + 新轮
+    // 时，本协程所属旧出站回合对该条目已无出站权——释放边沿直接跳过（抑制消费与派发
+    // 都不属于旧回合；confirmAccepted 对非批成员结构性落空）。不跳过则旧回合照投 + 新回合
     //（requeue 后 onSendOk → pump 组批）再投 = 同一承诺出站两次。直投 / 重放通路不传
     // entryId，不受本裁决。
-    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return // [DR2-2] 旧轮失效·文本通路
+    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return // [DR2-2] 旧回合失效·文本通路
     if (consumeRevokeHoldSuppressed(state, sessionId, entryId)) return
     if (entryId !== undefined && !stillActive(handle, entryId)) return // 持有期被撤销：撤销生效
     const liveText = refreshStaleText(handle, entryId, text)
@@ -1458,11 +1458,11 @@ export function createSessionDeliveryRegistry(
    * 单条出站交接（port.send 的逐条实现 + sendDirect 共用）：
    * 抑制/撤销检查 → 持有等待（v3 仅 compaction/revoking——受理即出站无忙闲等待）→
    * 显式投递放行 → ensureActive → skill 注入 → prompt（compaction 拒绝等待重提）→
-   * 受理终局 → skillNotice → 记账置位。occupancy 'dispatching' 置位 = prompt 发起前的
+   * 受理终局 → skillNotice → 记录置位。occupancy 'dispatching' 置位 = prompt 发起前的
    * markDispatchingIfIdle 前置换位（仅空闲时；RT-4#10 RPC 往返窗不呈 idle）——prompt
    * 响应后的写点已退役（error-turn-dispatch-stall：响应帧晚于终局事件帧时会把已收尾
    * 回合打回 dispatching 且无事件复位，根因见 markSessionActive 注释）；
-   * lastActiveAt/workspace 记账晚于 prompt 受理（markSessionActive）。终局分派细则见
+   * lastActiveAt/workspace 记录晚于 prompt 受理（markSessionActive）。终局分派细则见
    * settleAcceptedEntry / settleDispatching 的 JSDoc。
    * entryId = 本段对应的内核条目 id（resolveOutboundEntryId 按 marker 定位直传；无标记
    * 命令段经活跃集全文匹配回身份）——撤销/抑制判定的唯一锚是条目身份，同文本多条互不
@@ -1559,7 +1559,7 @@ export function createSessionDeliveryRegistry(
       releasePromptHead(sessionId, entryId, 'idle')
     }
     publishSkillNotices(deps.getMessageBus(), sessionId, text, injection.notices, deps.getWatermark?.(sessionId), entryId)
-    // [occupancy 置位退役] 记账-only（dispatching 置位归 prompt 发起前的 markDispatchingIfIdle，
+    // [occupancy 置位退役] 记录-only（dispatching 置位归 prompt 发起前的 markDispatchingIfIdle，
     // 竞态根因见 markSessionActive 注释——handled 终局回落语义由上方 settleDispatching 承担）
     markSessionActive(sessionId)
     broadcastSessionListSafe(sessionId)
@@ -1617,7 +1617,7 @@ export function createSessionDeliveryRegistry(
 
   /**
    * deliverCustomOne 出站资格前置检查（与 deliverOnePreflight 同型，custom 平行分支）：
-   * 锁箱 → 抑制/撤销 → 持有等待 → 旧轮失效/撤销抑制/持有期撤销复查 → 归档门。
+   * 锁箱 → 抑制/撤销 → 持有等待 → 旧回合失效/撤销抑制/持有期撤销复查 → 归档门。
    * 返回 'skip' = 本协程静默退出。
    */
   async function deliverCustomOnePreflight(
@@ -1629,9 +1629,9 @@ export function createSessionDeliveryRegistry(
     assertTranscriptUnlocked(sessionId)
     if (skipSuppressedOrRevoked(state, handle, entryId)) return 'skip'
     await waitDeliverable(sessionId, state)
-    // [DR2-2] 旧轮协程失效（与 deliverOne 同语义，custom 平行分支同裁决）：不在批 = 旧轮
-    // 无出站权，重排条目由新轮唯一出站。
-    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return 'skip' // [DR2-2] 旧轮失效·custom 通路
+    // [DR2-2] 旧回合协程失效（与 deliverOne 同语义，custom 平行分支同裁决）：不在批 = 旧回合
+    // 无出站权，重排条目由新回合唯一出站。
+    if (entryId !== undefined && !handle.isInflightBatchMember(entryId)) return 'skip' // [DR2-2] 旧回合失效·custom 通路
     // [C05-4] 持有窗内登记的撤销意图抑制（与 deliverOne 同语义，consume-once；
     // [DR-6] 独立集 revokeHoldSuppressed，消费点与顶部 suppressed 检查分离）。
     if (consumeRevokeHoldSuppressed(state, sessionId, entryId)) return 'skip'
@@ -1647,7 +1647,7 @@ export function createSessionDeliveryRegistry(
     return undefined
   }
 
-  /** custom 出站尾段记账（受理事实锚定 + 活跃记账 + 未读广播；共享子函数见
+  /** custom 出站尾段记录（受理事实锚定 + 活跃记录 + 未读广播；共享子函数见
    * anchorDispatchAccepted / broadcastSessionListSafe）。 */
   function settleCustomAccepted(sessionId: string, envelope?: DeliveryMessage): void {
     anchorDispatchAccepted(sessionId, envelope)
@@ -1657,7 +1657,7 @@ export function createSessionDeliveryRegistry(
 
   /**
    * custom_message 单条出站交接（agent 跨会话投递专用平行分支）：保留 waitDeliverable /
-   * ensureActive / markDispatchingIfIdle / 记账，刻意**不经** splitComposed（裸标记拆段）、
+   * ensureActive / markDispatchingIfIdle / 记录，刻意**不经** splitComposed（裸标记拆段）、
    * skill 注入（来源标注与内容都不得被注入改写）与 withDeliveryMarker。送达事实不在
    * prompt 受理处宣称：由 message_end / get_entries 的 details.deliveryId 复核（见
    * confirmByMessageEnd / transcriptCustomDetailsVerdict）。
@@ -1900,13 +1900,13 @@ export function createSessionDeliveryRegistry(
       // 磁盘投递记录重放（§3.8 波 4，'pi-restored' 触发点尾接，一次性）：reattach / pi 重生
       // 的对账（clear_queue 收回 → rebuild transcript 判重）先行——rebuild 以原 id 重建的
       // 条目被重放的在册 skip 吸收，两段共享幂等闸；重放自身判重细则见 replayDeliveries。
-      // 放 client 解析成功之后：clientForAttachedTrigger 失败（pi 拉不起）时跳过本轮（含
+      // 放 client 解析成功之后：clientForAttachedTrigger 失败（pi 拉不起）时跳过本回合（含
       // 重放），defer 到下一触发点（磁盘记录持久）。
       if (trigger === 'pi-restored' && client !== undefined) {
         await replayDeliveries(sessionId, rt)
       }
     } catch (e) {
-      // §3.4 clear_queue 自身失败（pi 卡死）：本轮放弃，下轮触发点重试
+      // §3.4 clear_queue 自身失败（pi 卡死）：本回合放弃，下回合触发点重试
       warn(`reconcile(${trigger}) failed (retry at next trigger), sid=`, sessionId, e)
     } finally {
       rt.reconciling = false
@@ -2001,7 +2001,7 @@ export function createSessionDeliveryRegistry(
         continue
       }
       if (record && rt.pendingRevoke.has(record.id)) {
-        // 撤销待收回条目的文本被本轮 clear_queue 收回 = 收回兑现（dmg-r1-2）：终结
+        // 撤销待收回条目的文本被本回合 clear_queue 收回 = 收回兑现（dmg-r1-2）：终结
         // cancelled（回草稿由已发起的 cancel 调用闭环）并出意图集——该文本不再 own
         // 重投（重投会清撤销标记复活消息），所在文本整体沉默
         buckets.settledRevokes.push(record.id)
@@ -2027,7 +2027,7 @@ export function createSessionDeliveryRegistry(
 
   /**
    * rebuild 处置：transcript 全量标记扫描（D5② 判重锚，仅 reattach/pi 重生低频事件）判 delivered
-   * ——已送达 → 抑制真实投递只重建记账（tombstone 供 resync 判重）；未送达 → 正常重投。
+   * ——已送达 → 抑制真实投递只重建记录（tombstone 供 resync 判重）；未送达 → 正常重投。
    */
   async function rebuildEntry(sessionId: string, rt: SessionRuntime, id: string, text: string): Promise<void> {
     if (rt.pendingRevoke.has(id)) {
@@ -2042,7 +2042,7 @@ export function createSessionDeliveryRegistry(
     if (delivered) rt.suppressed.add(id)
     await submitToKernel(sessionId, rt, { id, text, lane: 'direct' })
     if (delivered) {
-      // 已进 transcript：只落终态记账（tombstone 供 resync 判重 / reattach 收养去重），不重投
+      // 已进 transcript：只落终态记录（tombstone 供 resync 判重 / reattach 收养去重），不重投
       rt.handle.confirmDelivered(id)
       rt.submitted.delete(bareMarkerId(id))
     }
@@ -2135,8 +2135,8 @@ export function createSessionDeliveryRegistry(
    * `loadAll()` 读磁盘全量记录，逐条以会话记录裁决——
    * - **裁决只认会话记录**（不变量 5）：终局行（settled/ack）不蒙住裁决——「有终局、
    *   会话记录无该 deliveryId」的记录（受理回执先行、append 丢失的早 ack 窗口，失败点
-   *   #10 / T9）照常补投；已 ok（markOk 销账索引）跳过（可丢索引，重扫无害）；
-   * - ① 在册 skip：同 id 条目已在内核（对账 clear_queue 收回的 rebuild 重建 / 本轮已重放）
+   *   #10 / T9）照常补投；已 ok（markOk 已完成索引）跳过（可丢索引，重扫无害）；
+   * - ① 在册 skip：同 id 条目已在内核（对账 clear_queue 收回的 rebuild 重建 / 本回合已重放）
    *   ——rebuild 与重放共享原 id（裸标记身份），在册判定即幂等闸；
    * - ①' 收养双胞胎 skip：无标记条目已由对账收养（新 id 同文本）——不 skip 会与收养条目
    *   双投（命令重复执行）；
@@ -2147,7 +2147,7 @@ export function createSessionDeliveryRegistry(
    * - ② transcript 判重（id 精确匹配，v13.1 F41 裁决键）：custom = JSONL custom_message
    *   的 details.deliveryId（transcriptCustomDetailsVerdict 三态裁决）；带标记 text =
    *   出站全文包含（transcriptHasExactText，[C04-1] 归属判据）；无标记 text 同函数同口径。
-   *   命中 = 已送达：markOk 销账（ok 行）+ 既有终态记账链（submitToKernel + confirmDelivered，
+   *   命中 = 已送达：markOk 标记完成（ok 行）+ 既有终态记录链（submitToKernel + confirmDelivered，
    *   磁盘终局行单调累积闭环；内核判重吞掉的终局重报只补 ok，无副作用）；
    * - ③ 未命中 → 补投（deliverChatMessage 语义：入队不 abort——目标在跑时并入下一批，
    *   禁止中止在途执行）。非终局记录走既有保真重报入队（submitToKernel，幂等键不丢）；
@@ -2161,10 +2161,10 @@ export function createSessionDeliveryRegistry(
    * 受理——受理侧 persist 自己会 fail-visible 拒收）。corruptLines > 0（投递记录文件
    * 自身损坏，D4）→ 上报不重投。
    */
-  /** 重放读失败上报（两型「读不到」分型文案，不静默；本轮不补投）。 */
+  /** 重放读失败上报（两型「读不到」分型文案，不静默；本回合不补投）。 */
   function reportReplayReadFailure(sessionId: string, e: unknown): void {
     // 两种「读不到」各有处置、都不静默：投递记录读失败（显式分型 DiskStoreReadError
-    // 或其它 fs 故障）→ 本轮不补投 + 用户可见上报；恢复 = 下一触发点重读（事实驱动）。
+    // 或其它 fs 故障）→ 本回合不补投 + 用户可见上报；恢复 = 下一触发点重读（事实驱动）。
     const detail =
       e instanceof DiskStoreReadError
         ? `delivery records unreadable: ${e.file}`
@@ -2176,7 +2176,7 @@ export function createSessionDeliveryRegistry(
       type: 'message.error',
       payload: {
         sessionId,
-        message: `投递记录读取失败（${detail}），本轮跳过补投。恢复动作：检查文件权限/磁盘后重试对账。`,
+        message: `投递记录读取失败（${detail}），本回合跳过补投。恢复动作：检查文件权限/磁盘后重试对账。`,
       },
     })
   }
@@ -2184,7 +2184,7 @@ export function createSessionDeliveryRegistry(
   /**
    * D4 v2 损坏行门（[C02-1/C05-1]）：损坏行已由装配点隔离（归档 <file>.corrupt + 完好
    * 部分可重放）→ 不再永久停摆该 target；隔离不可用（无文件元数据的替身 / 隔离执行
-   * 失败）→ 维持保守上报不重投（损坏行的承诺不可信，补投可能双投）。返回 false = 本轮
+   * 失败）→ 维持保守上报不重投（损坏行的承诺不可信，补投可能双投）。返回 false = 本回合
    * 不补投（隔离不可用）。
    */
   function corruptLineGateOrWarn(sessionId: string, store: DeliveryStore, corruptLines: number): boolean {
@@ -2197,7 +2197,7 @@ export function createSessionDeliveryRegistry(
         type: 'message.error',
         payload: {
           sessionId,
-          message: `投递记录文件损坏（${corruptLines} 行无法解析），本轮跳过补投。恢复动作：排查磁盘故障后重启会话进程。`,
+          message: `投递记录文件损坏（${corruptLines} 行无法解析），本回合跳过补投。恢复动作：排查磁盘故障后重启会话进程。`,
         },
       })
       return false
@@ -2223,7 +2223,7 @@ export function createSessionDeliveryRegistry(
     }
   }
 
-  /** 重放读失败上报（loadAll 抛错 = 磁盘读失败，本轮不补投——承诺仍在盘，下一触发点重扫）。 */
+  /** 重放读失败上报（loadAll 抛错 = 磁盘读失败，本回合不补投——承诺仍在盘，下一触发点重扫）。 */
   function loadReplayAll(sessionId: string, store: DeliveryStore): ReturnType<DeliveryStore['loadAll']> | null {
     try {
       return store.loadAll()
@@ -2289,7 +2289,7 @@ export function createSessionDeliveryRegistry(
         // 目标未挂载（T5）：return 不报错不改状态——defer 到下一触发点（磁盘记录持久）
         return
       }
-      // transcript 可读性前置（T6 锁箱）：读取失败（IO/权限）→ 锁箱 + 上报 + 本轮不补投。
+      // transcript 可读性前置（T6 锁箱）：读取失败（IO/权限）→ 锁箱 + 上报 + 本回合不补投。
       // 解锁 = 事实驱动（任一后续重放读取成功即解锁）；内容乱码构造上不可检测（F39），
       // 不做逐行损坏判断。
       const texts = await readTranscriptUserTexts(sessionId, rt)
@@ -2319,9 +2319,9 @@ export function createSessionDeliveryRegistry(
     unmarked: boolean,
   ): { skipped: true } | { skipped: false; inRegistryEntry: DeliveryEntry | undefined } {
     const inRegistryEntry = full.active.find((e) => e.id === id)
-    // ① 在册 skip（对账 rebuild / 本轮已重放共享幂等闸）。例外：D10 断连回排队条目
+    // ① 在册 skip（对账 rebuild / 本回合已重放共享幂等闸）。例外：D10 断连回排队条目
     // （queued + heldForVerdict 抑制直投）不 skip——它们的重投裁决正等待 transcript 判定，
-    // 命中 → 终态销账；miss → 解除抑制放行出站。
+    // 命中 → 终态标记完成；miss → 解除抑制放行出站。
     if (inRegistryEntry !== undefined && !rt.heldForVerdict.has(id)) return { skipped: true }
     // ①' 收养双胞胎 skip（不 skip 会与收养条目双投——命令重复执行）
     if (
@@ -2343,7 +2343,7 @@ export function createSessionDeliveryRegistry(
     return { skipped: false, inRegistryEntry }
   }
 
-  /** ② 已送达分支：markOk 销账（ok 行 = 可丢加速索引）+ 既有终态记账链。 */
+  /** ② 已送达分支：markOk 标记完成（ok 行 = 可丢加速索引）+ 既有终态记录链。 */
   async function settleReplayedDelivered(
     sessionId: string,
     rt: SessionRuntime,
@@ -2352,8 +2352,8 @@ export function createSessionDeliveryRegistry(
     text: string,
     inRegistryEntry: DeliveryEntry | undefined,
   ): Promise<void> {
-    // 已进 transcript = 已送达：markOk 销账（ok 行 = 可丢加速索引）+ 既有终态记账链。
-    // 在册条目（D10 回排队）不经 submitToKernel（已在内核）——直接终态销账。
+    // 已进 transcript = 已送达：markOk 标记完成（ok 行 = 可丢加速索引）+ 既有终态记录链。
+    // 在册条目（D10 回排队）不经 submitToKernel（已在内核）——直接终态标记完成。
     rt.heldForVerdict.delete(id)
     rt.suppressed.delete(id)
     if (inRegistryEntry === undefined) {
@@ -2366,7 +2366,7 @@ export function createSessionDeliveryRegistry(
     try {
       rt.store?.markOk(id)
     } catch (e) {
-      // ok 行写失败非致命（可丢索引——下一轮重放重扫，裁决权威在会话记录）
+      // ok 行写失败非致命（可丢索引——下一回合重放重扫，裁决权威在会话记录）
       warn('replay: markOk failed (non-fatal, rescannable), sid=', sessionId, 'id=', id, e)
     }
     warn('replay: record already delivered — markOk + accounting only, sid=', sessionId, 'id=', id)
@@ -2406,7 +2406,7 @@ export function createSessionDeliveryRegistry(
    * 终局）与磁盘 settled 行都只作 legacy 参照，命中与否由 transcript 判定。
    * 返回 'archived-blocked' = 受理前归档门拦截（调用方上报一次并中止后续记录，C01-1）。
    * 返回 'transcript-blocked' = [BL-F1] 裁决读失败（调用方中止后续记录，不补投——与
-   * 循环前 T6 分支同一处置：锁箱 + 中止本轮，事实驱动解锁）。
+   * 循环前 T6 分支同一处置：锁箱 + 中止本回合，事实驱动解锁）。
    */
   /** ② 会话记录裁决通道分流（id 精确匹配键，与既有重放同键三分；[C04-1] 带标记 text =
    * 出站全文归属判据——同 transcriptHasExactText：标记字面量单独在场不构成送达事实）。 */
@@ -2434,7 +2434,7 @@ export function createSessionDeliveryRegistry(
     if (skip.skipped) return
     const { inRegistryEntry } = skip
     // ② 会话记录裁决（见 transcriptVerdictOf 注释）。[BL-F1] 裁决读三态：读失败 ≠ miss——
-    // 锁箱 + 中止本轮循环（与循环前 T6 分支同一处置），不补投（读失败窗内按 miss 补投 =
+    // 锁箱 + 中止本回合循环（与循环前 T6 分支同一处置），不补投（读失败窗内按 miss 补投 =
     // 同文双投；解锁 = 事实驱动，任一后续重放读取成功即解锁，T6 同款）。
     const verdict = await transcriptVerdictOf(sessionId, rt, id, record, text)
     if (verdict === 'read-failed') {
@@ -2456,7 +2456,7 @@ export function createSessionDeliveryRegistry(
       record = latest
       text = payloadText(latest.payload) // [C03-1] 窗内 edit 覆盖行落盘：以磁盘最新 payload 受理（旧快照重报会把折叠行序覆盖回旧文）
     }
-    // ②' 在册且被抑制（D10 回排队）：命中 → 终态销账 + 解除抑制；miss → 解除抑制放行
+    // ②' 在册且被抑制（D10 回排队）：命中 → 终态标记完成 + 解除抑制；miss → 解除抑制放行
     // 出站（flush 驱动；waitDeliverable/锁箱守卫在 port 级照常生效）
     if (inRegistryEntry !== undefined) {
       rt.heldForVerdict.delete(id)
@@ -2470,7 +2470,7 @@ export function createSessionDeliveryRegistry(
   /**
    * [C03-1/C03-2] 重放受理前的磁盘最新记录重读（裁决 RPC 往返窗内并发的 pending
    * edit/revoke 以事实源为准）：null = 记录已被折叠移除（revoke discard）或读失败
-   * （保守跳过本轮——承诺仍在盘，下一触发点重放重扫；用旧快照受理会在折叠层覆盖回
+   * （保守跳过本回合——承诺仍在盘，下一触发点重放重扫；用旧快照受理会在折叠层覆盖回
    * 旧文/复活已撤销承诺，两害取其轻）。
    */
   function latestRecordSnapshotOf(rt: SessionRuntime, id: string): DeliveryStoreRecord | null {
@@ -2873,8 +2873,8 @@ export function createSessionDeliveryRegistry(
       // 磁盘投递记录（§3.8 波 4）：内核行为契约 = 受理前 persist / 终局 ack / forget 失败
       // discard；store 缺席时字段不带（v2 逐字节等价）。
       ...(store !== undefined ? { store } : {}),
-      // D9⑤ 记账口径：'delivered' 由确认路径驱动；'rejected' 为失败终局通知（受理失败
-      // / 断连未确认，仅记账）。
+      // D9⑤ 记录口径：'delivered' 由确认路径驱动；'rejected' 为失败终局通知（受理失败
+      // / 断连未确认，仅记录）。
       // notify-once D2 桥接（P9 帧序：内核同栈触发，先于 settled 帧）：meta 原样透传给
       // 债权侧（ClaimLedger），缺席（未注入）零行为变化。
       onSettled: (msg, outcome) => {
@@ -2898,7 +2898,7 @@ export function createSessionDeliveryRegistry(
     // port 闭包持有 state，任何拷贝都会让后续写入不可见）
     const rt: SessionRuntime = Object.assign(state, { handle })
     // segments 快照剪枝（MF-1-2 防泄漏：条目离场 = 终态 delivered/cancelled 或重建清场，
-    // requeue 不离场故快照跨回收轮保留）。在途镜像半边不设（在途判定内核自持 active 表）。
+    // requeue 不离场故快照跨回收回合保留）。在途镜像半边不设（在途判定内核自持 active 表）。
     handle.onChange(() => {
       const active = handle.entriesFull().active
       if (state.segmentsByEntry.size > 0) {
@@ -2967,7 +2967,7 @@ export function createSessionDeliveryRegistry(
    * idle 回收场景的只读判重，本函数只在磁盘记录证实确有未送达条目待处置时才恢复。恢复
    * 通道 = deps.ensureActive（respawn.ensureRestored 单源 join）→ ensureRuntime 重建 →
    * 'pi-restored' 对账尾部 replayDeliveries 以原 id 重投（transcript 判重防双发，已送达只
-   * 补记账）。恢复失败保持现状（条目留 renderer 侧 failed 行，可再试或经发消息惰性恢复）。
+   * 补记录）。恢复失败保持现状（条目留 renderer 侧 failed 行，可再试或经发消息惰性恢复）。
    * 返回 undefined = 无待恢复条目或恢复失败（resync 直接返回空）；成功 = 重建后的运行时。
    */
   async function restoreRuntimeForRetry(
@@ -2996,13 +2996,13 @@ export function createSessionDeliveryRegistry(
   /**
    * [resync 拆分] failed 条目重试前 transcript 预检（第 11 条穷举 1）：受理失败的歧义性——
    * 首败时文本可能已进 transcript 未及回执。预检命中 = 确定性送达事实（getEntries 回执，
-   * 非时间逻辑）：confirmDelivered 记账（failed → delivered，事实终结失败猜测）+ 计入
+   * 非时间逻辑）：confirmDelivered 记录（failed → delivered，事实终结失败猜测）+ 计入
    * deduped 应答（renderer 据此隐去该行）而非重投——顺带覆盖断连 failed 重试的同类残余
    * 双发风险。读取失败（texts null）保守判未送达 = 全部重投（必达优先于去重，与 rebuild
    * 同口径）。未命中条目经内核 requeue 重投入队首并 flush 出站（on-accept 受理即出站；
    * compaction 持有由 waitDeliverable 拦截）。返回 preConfirmed（已确认送达的 id）。
    */
-  /** resync 主循环分类：transcript 标记命中 = 送达事实确认（confirmDelivered 销账）；miss 分流
+  /** resync 主循环分类：transcript 标记命中 = 送达事实确认（confirmDelivered 标记完成）；miss 分流
    * D10 回排队条目（解除抑制放行重投）与 failed 条目（走 requeue 状态机迁移）。 */
   function classifyRetryIds(
     rt: SessionRuntime,
@@ -3106,7 +3106,7 @@ export function createSessionDeliveryRegistry(
   /**
    * [v13.1 D1a] 目标未结清投递承诺数。[C07-4 口径修正] records −（耐久终局 ∪ ok）：
    * 送达/撤销终局由内核 ack 在终局化时写 settled 行（finalizeEntry / drain），ok 行由
-   * 重放裁决命中销账写（正常送达路径不写 ok）——只减 ok 会把已送达承诺恒计入未结清
+   * 重放裁决命中标记完成写（正常送达路径不写 ok）——只减 ok 会把已送达承诺恒计入未结清
    * （close 回执 pending:N 与归档上报对任何有历史的会话恒误报）。settled-but-未落地
    * （早 ack 窗，T9）不计入：恢复会话后由重放自动补投（at-least-once），无需用户重发。
    * undefined = 本装配无持久 store（未知，不虚构 0）。
@@ -3580,7 +3580,7 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * 一次执行收敛边沿等待（事件驱动，无定时器）：settled（正常停轮）或 pi 断连（进程
+   * 一次执行收敛边沿等待（事件驱动，无定时器）：settled（正常停回合）或 pi 断连（进程
    * 死亡 - 不可能再有 settled）任一到达即收敛。订阅先于 abort 建立，防漏边沿。
    */
   function waitForSettleEdge(sessionId: string): { promise: Promise<void>; cancel: () => void } {
@@ -3793,7 +3793,7 @@ export function createSessionDeliveryRegistry(
       // 用户重试（§3.4 错误规格表：队列区 failed 行的重试钮 = delivery.resync 单条重报）：
       // failed → queued 的唯一入口是内核 requeue（types.ts 状态机迁移表）。v13.1 D10：
       // 断连回排队条目（queued + heldForVerdict 抑制直投）同样进重试预检——transcript 命中
-      // = delivered 记账（不重投），miss = 解除抑制放行出站。其余活跃条目（queued 无
+      // = delivered 记录（不重投），miss = 解除抑制放行出站。其余活跃条目（queued 无
       // 抑制 / delivering）行为不变（它们在队列里，重报不改变状态）。
       const retryIds = clientUuids.filter(
         (id) => activeStateById.get(id) === 'failed' || (activeStateById.get(id) === 'queued' && rt.heldForVerdict.has(id)),
@@ -3883,7 +3883,7 @@ export function createSessionDeliveryRegistry(
       // 其余在途条目：结果未知（文本可能已进 transcript 未及回执、也可能随进程蒸发）
       // ——v13.1 D10（事实驱动⑨：未知显式标注，不标失败）：回排队（requeue → queued，
       // 不终态化）+ 逐条用户可见上报「未知」，不静默悬挂。重投裁决 = 重放以会话记录
-      // 对账（replayDeliveries：已进 transcript 的条目销账 markOk 不双投）。
+      // 对账（replayDeliveries：已进 transcript 的条目标记完成 markOk 不双投）。
       if (unconfirmed.length > 0) {
         // 抑制先于 requeue 置位：requeue 内部同步 scheduleFlush → doSend → port.send
         // 会立刻发起出站（受理即出站无忙闲门禁）——用等待裁决集（heldForVerdict）而
@@ -4027,7 +4027,7 @@ export function createSessionDeliveryRegistry(
       return null
     })
     if (cleared === null) {
-      // §3.4 收回失败（pi 卡死无响应）：本轮放弃，目标条目留守原态 + 意图留守
+      // §3.4 收回失败（pi 卡死无响应）：本回合放弃，目标条目留守原态 + 意图留守
       //（pendingRevoke 不清——再次 cancel 重走本流程，对账不重投不丢意图；进程死亡由
       // onPiDisconnected 就地兑现撤销意图）
       return { cancelled: false, reason: '已投递不可撤（收回失败，稍后可再试）' }
@@ -4046,7 +4046,7 @@ export function createSessionDeliveryRegistry(
     }
     if (!hasMarkerFor([...cleared.steering, ...cleared.followUp], clientUuid)) {
       // 目标文本不在收回集（既不在槽位、也不在 transcript）：留守原态 + 意图留守，
-      // 不谎报撤销（对账器下轮兜底兑现——disposeCleared 消费点；进程死亡由
+      // 不谎报撤销（对账器下回合兜底兑现——disposeCleared 消费点；进程死亡由
       // onPiDisconnected 兑现）
       warn('cancel: target not in reclaimed set nor transcript, sid=', sessionId, clientUuid)
       return { cancelled: false, reason: '已投递不可撤（未找到在途文本）' }
@@ -4220,7 +4220,7 @@ export function createSessionDeliveryRegistry(
     } else {
       // queued 留守编辑即驱动（含 D10 断连回排队形态）：替换成功 = 用户显式要求新
       // 内容出站，触发义务在替换点就地兑现，不留等下一个 settled 边沿 / 外部 flush /
-      // 新 send（内核 retain 轮「不主动 pump」只豁免失败边沿自身）。flush 幂等。
+      // 新 send（内核 retain 回合「不主动 pump」只豁免失败边沿自身）。flush 幂等。
       rt.handle.flush()
     }
     // [C07-6] 未交接批内挂起 edit 即时生效（内核拒绝面已收窄到已交接）：原位替换成功

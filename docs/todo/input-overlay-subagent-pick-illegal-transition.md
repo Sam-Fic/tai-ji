@@ -15,7 +15,7 @@
 实际后果：`@` 候选点击后 candidate 停在 closed（面板消失，用户可见行为碰巧接近预期），但每次点击产生一个 Vue errorHandler 捕获的 unhandled error；候选 `committed` 收口语义（query/trigger 清理）未达成。
 
 修复方向选项（需状态机语义裁决，不单测侧绕过）：
-- A：`closed→committed` 入 TRANSITIONS 表（closed=触发符消失时，本轮已选定的收口仍成立；需论证 closed 语义边界）；
+- A：`closed→committed` 入 TRANSITIONS 表（closed=触发符消失时，本回合已选定的收口仍成立；需论证 closed 语义边界）；
 - B：`pickCandidate` 调整 commit 时序（先收口再插 chip），并配套处理 committed 态 onInputChanged 同符号重开（现表允许 committed→open，先收口会让面板弹回——需同时收窄该转移或引入抑制窗，触及「时间平抑类逻辑红线」需事件顺序契约论证）；
 - C：dom-core `insertSubagentChip` 的 onChanged 回声改为可区分「程序化写」的通道（候选状态机不消费程序化回声），改动面在 dom-core 契约层。
 

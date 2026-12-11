@@ -15,7 +15,7 @@
  * - `{"t":"meta","id":...,"segments":...}`：segments 快照补记（runtime 侧撤销编排的
  *   回填通道——重启重放后撤销仍返回原始 segments）；
  * - `{"t":"ok","id":...,"at":...}`：已证实行（v13.1 新增）——重放以会话记录裁决命中
- *   后的销账索引（省扫描用）。可丢加速索引（非第二事实源）：折叠只填 okIds、
+ *   后的已完成索引（省扫描用）。可丢加速索引（非第二事实源）：折叠只填 okIds、
  *   **不删 record**（否则重放无法重扫），索引丢失可重扫重建。
  *
  * 读取 = 全量行序重放（后行覆盖前行）：record 建记录 / settled·ack 进终局集 / discard
@@ -74,8 +74,8 @@ interface MetaLine { // oe-exempt:20261017:framework:投递记录 JSONL meta 行
   id: string
   segments: unknown[]
 }
-/** 已证实行（v13.1）：重放裁决命中的销账索引——可丢加速索引，折叠不删 record。 */
-interface OkLine { // oe-exempt:20261017:framework:投递记录 JSONL ok 行形态（会话记录裁决命中的销账索引）
+/** 已证实行（v13.1）：重放裁决命中的已完成索引——可丢加速索引，折叠不删 record。 */
+interface OkLine { // oe-exempt:20261017:framework:投递记录 JSONL ok 行形态（会话记录裁决命中的已完成索引）
   t: 'ok'
   id: string
   at: number
@@ -166,7 +166,7 @@ export function deliveryRecordsFileName(target: string): string {
 /**
  * 未结清投递承诺计数（v13.1 D1a close 回执 `pending:N` 口径的单一实现）：
  * records −（耐久终局 ∪ ok）。[C07-4 口径修正] 送达/撤销终局由内核 ack 在终局化时写
- * settled 行（finalizeEntry / drain），ok 行由重放裁决命中销账写（正常送达路径不写 ok）
+ * settled 行（finalizeEntry / drain），ok 行由重放裁决命中标记完成写（正常送达路径不写 ok）
  * ——只减 ok 会把已送达承诺恒计入未结清（close 回执与归档上报对任何有历史的会话恒误
  * 报）。settled-but-未落地（早 ack 窗，T9）不计入：恢复会话后由重放自动补投
  * （at-least-once），无需用户重发。旧 ack 行折叠在终局集内（isSettledLine 两型同义），

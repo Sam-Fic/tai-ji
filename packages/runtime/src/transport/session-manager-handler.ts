@@ -252,7 +252,7 @@ function logNotifyIdAbsence(action: 'send' | 'create'): void {
  * 分支按 id resolve pendingExtensionRequests，1.0.0 实读；既有锚
  * rpc-client.ts:1129-1133）。watch 长挂 select 无 timeout，pi 侧不超时清项（PS-59）；
  * 写成功未消费的残余无定时回收（TTL 清扫已随 ADR-0122 退役）——runtime 债权侧经
- * onRespond 即时清账，pi 侧迟到行无 pending 项即静默丢弃（rpc-mode.js handleInputLine，
+ * onRespond 即时清理记录，pi 侧迟到行无 pending 项即静默丢弃（rpc-mode.js handleInputLine，
  * 1.0.0 实读）。
  */
 export type WatchRespondFn = (
@@ -297,7 +297,7 @@ export function collectStderrTail(stderr: string): string | undefined {
  *   按链接目标真实形态判定、照常验证）；主文件 stat 失败（ENOENT/EACCES/ELOOP 等）一律
  *   显式失败（DR2-1：依据在册——hasClaimsOf 为真——却读不到 = 失败，不冒充 completed。
  *   删除/断链放行成 completed 与 chmod 000 → failed 不对称，「更不可读」反谎报完成。
- *   「未落盘」豁免不成立：claim 入账意味着回合已派发，pi 追加首条 user entry 即建文件
+ *   「未落盘」豁免不成立：claim 写入记录意味着回合已派发，pi 追加首条 user entry 即建文件
  *   （1.0.0 实装口径），agent_settled 时点文件必在，ENOENT 只能是外部删除/断链；infra
  *   提取器 INVAR-tail-7 的 ENOENT 吞错口径面向列表/提取的降级读，不是 settle 裁决的
  *   fail-visible 口径）；sidecar ENOENT = 缺席合法（infra 回退 JSONL）。
@@ -531,7 +531,7 @@ export function deliverRespondTargets(
  * forceQuit / 非 respawn 链 exit / 熔断 / 'archive' 处置登记五点全部经它收尾，新死亡
  * 发声点一律经此、禁手抄）：
  * onSessionDeath 同 deathSeq 批终结全部种类债权（有 watch 者即时删除并携素材；无 watch 者
- * 主账摘除 + 死亡 catch-up 保留真实终态供迟到 watch catch-up，card-03-1）→ terminated
+ * 主记录摘除 + 死亡 catch-up 保留真实终态供迟到 watch catch-up，card-03-1）→ terminated
  * 非空则逐 target respond（携 sessionFilePath / exitCode / stderrTail）→ clearSession 清
  * 残留记录 + seq/undelivered 计数器（死亡 catch-up 支撑的桶条目豁免，保留事实可见；父键
  * 外层桶回收与 cause 绑定——仅 'delete' 回收，'exit' 不回收，DR-4）。
@@ -560,7 +560,7 @@ export function settleClaimsOnDeath(
   }
   // DR-4：父键外层桶回收与死亡 cause 绑定——'delete'（父被真删除）回收父桶（card-08-2
   // 本意：无消费方的死父桶，身份键滞留面关闭）；'exit'（进程终局退出，含归档退场）不回收：
-  // 同一退出事件里组合根先 orphanByParent(P) 刚把孤儿事实入账，无条件删桶会抵消它（记录
+  // 同一退出事件里组合根先 orphanByParent(P) 刚把孤儿事实写入记录，无条件删桶会抵消它（记录
   // 仍在册 orphaned、计数归零 = status/list 看不到「有结果未送达」，DR-4）。
   claims.clearSession(sessionId, { reclaimParentBuckets: cause === 'delete' })
 }
@@ -816,7 +816,7 @@ export class SessionManagerHandler {
    * 另两道否决腿（均在内存腿判定处）：
    * - card-03-2 变更中目标（delete/archive await 窗口；DR-1 起守卫登记在服务层挂点：
    *   SessionService 门面 delete / lifecycle.deleteByCwd 聚合逐项 / ArchiveService.archive，
-   *   GUI 与 agent 两类入口同源）→ false：新 claim 无法入账、并发变更型 action 第二者
+   *   GUI 与 agent 两类入口同源）→ false：新 claim 无法写入记录、并发变更型 action 第二者
    *   在门口被拒；handler 只读查询守卫单例，不再自维护登记集合；
    * - card-06-1（R5 裁决）btw 旁路线：活跃线 surface==='btw' 一律判不存在——旁路线只能
    *   操作别的 session、不能被操作。磁盘扫描面已由 scanner 只列 sidebar 过滤，此处只挡内存腿。
@@ -1207,7 +1207,7 @@ export class SessionManagerHandler {
   private async handleStatus(parentSessionId: string, params: SessionManagerStatusParams): Promise<SessionManagerStatusResult> {
     const { sessionId } = params
     // card-03-2/card-06-1：变更中目标（delete/archive await 窗口，DR-1 起查询服务层守卫
-    // 单例）与 btw 旁路线 → 与不在册同形（not_found），不给窗口内新查询/入账任何存在性表象。
+    // 单例）与 btw 旁路线 → 与不在册同形（not_found），不给窗口内新查询/写入记录任何存在性表象。
     if (sessionMutationGuard.isMutating(sessionId)) {
       return { status: 'not_found', undeliveredResults: 0 }
     }

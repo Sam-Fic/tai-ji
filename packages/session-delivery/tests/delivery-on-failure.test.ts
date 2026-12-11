@@ -2,7 +2,7 @@
  * v13.1 D9 失败保留策略 onFailure: 'forget' | 'retain' | 'failed'（语义统一：首败留队
  * + 显式上报，重放接管；词表保留仅作兼容——差异只剩内存态呈现）：
  * - 缺省按载荷类型：custom = retain / text = forget。
- * - retain：失败条目留守 queued，失败轮不主动重投（idle 下立即重投会形成「失败 →
+ * - retain：失败条目留守 queued，失败回合不主动重投（idle 下立即重投会形成「失败 →
  *   重投 → 失败」同步循环——首败即停红线的对偶面），等下一 settled 边沿 / 外部
  *   flush（事件驱动，无定时器）；不发 onSettled('rejected')（留守非终局）。
  * - forget：与 failed 同形留守（v13.1 D9：原「首败移除 + store.discard」写点退役）
@@ -58,7 +58,7 @@ describe('onFailure 缺省按载荷类型', () => {
 })
 
 describe('retain：留守与下一边沿重投（事件驱动，无定时器）', () => {
-  it('失败轮不主动重投：idle 下 port.send 调用数不增（防同步失败循环）', () => {
+  it('失败回合不主动重投：idle 下 port.send 调用数不增（防同步失败循环）', () => {
     const port = makeMockPort({ send: () => transientReject })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const handle = createDelivery(port)
@@ -66,7 +66,7 @@ describe('retain：留守与下一边沿重投（事件驱动，无定时器）'
       handle.send(customMsg('subagents:notify', 'n-1'), { id: 'sid-1' })
       const callsAfterFirstFailure = port.sendCalls.length
       expect(callsAfterFirstFailure).toBeGreaterThan(0)
-      // 失败已发生（留守），idle 恒真——若主动重投会同步无限循环；断言本轮收尾
+      // 失败已发生（留守），idle 恒真——若主动重投会同步无限循环；断言本回合收尾
       expect(port.sendCalls.length).toBe(callsAfterFirstFailure)
       expect(handle.depth()).toBe(1) // 留守条目回到待投队列
     } finally {
@@ -75,7 +75,7 @@ describe('retain：留守与下一边沿重投（事件驱动，无定时器）'
     }
   })
 
-  it('失败轮不发 onSettled(rejected)（留守非终局）；重投成功后发 delivered', () => {
+  it('失败回合不发 onSettled(rejected)（留守非终局）；重投成功后发 delivered', () => {
     const port = makeMockPort({ send: () => transientReject })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const onSettled = vi.fn()
@@ -359,7 +359,7 @@ describe('设计内等待拒不计首败（F1-13，onSendDeferred）', () => {
       expect(handle.entriesFull().active[0]).toMatchObject({ id: 'sid-1', state: 'queued' })
       expect(handle.entriesFull().tombstones).toHaveLength(0)
       expect(onSettled).not.toHaveBeenCalled()
-      expect(port.sendCalls.length).toBe(1) // 等待轮不主动重投（防同步 hold 循环）
+      expect(port.sendCalls.length).toBe(1) // 等待回合不主动重投（防同步 hold 循环）
     } finally {
       warnSpy.mockRestore()
       handle.dispose()
@@ -396,7 +396,7 @@ describe('设计内等待拒不计首败（F1-13，onSendDeferred）', () => {
       expect(handle.entriesFull().active[0]).toMatchObject({ id: 'sid-1', state: 'queued' })
       expect(handle.entriesFull().tombstones).toHaveLength(0)
       expect(onSettled).not.toHaveBeenCalled()
-      expect(port.sendCalls.length).toBe(1) // 等待轮不主动重投（等 compaction 边沿唤醒）
+      expect(port.sendCalls.length).toBe(1) // 等待回合不主动重投（等 compaction 边沿唤醒）
       ;(port.send as ReturnType<typeof vi.fn>).mockImplementation(() => undefined)
       handle.flush() // compaction 边沿唤醒重提（port onCompactionEdge → kernel.flush 同型）
       expect(handle.entriesFull().active[0]).toMatchObject({ id: 'sid-1', state: 'delivering' })
@@ -407,7 +407,7 @@ describe('设计内等待拒不计首败（F1-13，onSendDeferred）', () => {
     }
   })
 
-  it('投递端下一边沿重提：受理成功转 delivering，等待轮的失败策略不再影响后续投递', () => {
+  it('投递端下一边沿重提：受理成功转 delivering，等待回合的失败策略不再影响后续投递', () => {
     const port = makeMockPort({ send: () => holdReject })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const handle = createDelivery(port)

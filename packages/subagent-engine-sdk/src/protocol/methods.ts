@@ -47,11 +47,14 @@ import type {
 } from "./contract-types.ts";
 
 /**
- * 正向方法名联合（恰好 10 个；PROTOCOL_METHODS 常量数组与之同源互证）。
+ * 正向方法名联合（恰好 11 个；PROTOCOL_METHODS 常量数组与之同源互证）。
  * [H1] `interact` 成员已随 chat-run 统一退役（docs/architecture/subagent-chat-run-unification.md
- * §3.3 D5：续聊轮统一为「新 run + resume 锚点」，U5 删除）。
+ * §3.3 D5：续聊回合统一为「新 run + resume 锚点」，U5 删除）。
  * [subagent-model-switch] `setModel` 为执行中模型热切换方法（capabilities.setModel
  * 位门控；消费点 = 宿主发送前预检，位不支持不发调用）。
+ * [subagent-message-steer] `steer` 为运行中消息插播方法（busy 目标的 subagent_message
+ * 通道，R10 改裁决：忙时受理入队 + steer 送达；capabilities.steer 位门控，消费点 =
+ * 宿主发送前预检，位非 native 的引擎宿主不调用本方法——承诺留守，回合边界送达）。
  */
 export type ProtocolMethod =
   | "initialize"
@@ -63,7 +66,8 @@ export type ProtocolMethod =
   | "validateModel"
   | "dispose"
   | "ping"
-  | "setModel";
+  | "setModel"
+  | "steer";
 
 /** 方法名全集（运行时顺序化枚举；与 ProtocolMethod 的同源关系由测试断言）。 */
 export const PROTOCOL_METHODS = [
@@ -77,6 +81,7 @@ export const PROTOCOL_METHODS = [
   "dispose",
   "ping",
   "setModel",
+  "steer",
 ] as const satisfies readonly ProtocolMethod[];
 
 // ============================================================
@@ -223,7 +228,7 @@ export interface CancelParams {
 
 /**
  * cancel 应答（受理确认）。终态本体由该 run 的 run 终态应答承载（abort 合成终态经
- * event/终态应答到达）；收敛由引擎停轮自然返回或进程死亡退出链承载（原 3s 收敛窗
+ * event/终态应答到达）；收敛由引擎停回合自然返回或进程死亡退出链承载（原 3s 收敛窗
  * 已随时间机制删除）。
  */
 export interface CancelResult {
@@ -286,11 +291,11 @@ export interface PingResult {
  * （engine_model_not_in_snapshot / engine_credential_missing / engine_state_readback_failed）；
  * 目标 run 无活跃子进程（定位时 / 命令写入 / 读应答 / 回读四个竞态窗口内退出——
  * 同一处置）按「无活进程」形态应答 = error 帧 `SET_MODEL_NOT_ACTIVE_CODE`
- * （engine_run_not_active，宿主转纯记账路径，§7.5 子进程已退出行）。
+ * （engine_run_not_active，宿主转纯记录路径，§7.5 子进程已退出行）。
  *
  * 无 thinkingLevel 参数（D5 裁决 M1-1）：热切档位由 pi set_model 按新模型档位表
  * 联动重设管辖（生效值以应答 effectiveThinkingLevel 为准）；用户显式档位经覆盖
- * 记账在下一轮 spawn 由解析链裁决（§6.2 跨轮档位以解析链为准）。未来引擎真支持
+ * 记录在下一回合 spawn 由解析链裁决（§6.2 跨回合档位以解析链为准）。未来引擎真支持
  * 档位热切时走 additive 演进（新增可选参数）。
  *
  * 消费链：U2 宿主编排经 EnginePort 调用（capabilities.setModel='native' 预检通过后）；
@@ -314,6 +319,32 @@ export interface SetModelResult {
   effectiveThinkingLevel: string;
 }
 
+/**
+ * [subagent-message-steer] steer 参数——RunParams 同级的 run 定向方法（params 以
+ * runId 寻址，对照 cancel/setModel）：向目标 run 的活跃子进程插播一条消息，
+ * 送达形态 = pi `prompt` + `streamingBehavior:'steer'`（busy → 注入当前回合下一
+ * 个 LLM 调用；idle → 开新回合——与 composer 对在跑会话发送同义）。
+ * 写入级事实应答（不等待 pi 消费回执）：delivered = 命令帧已写入子进程 stdin；
+ * 消费事实（transcript 是否出现该消息）由宿主在回合落定边沿以会话记录裁决
+ * （「裁决只认会话记录」同律），不在本方法承诺范围内。
+ */
+export interface SteerParams {
+  /** 目标 run 的 id（RunParams.runId 同源——引擎以它定位活跃子进程）。 */
+  runId: string;
+  /** 插播消息正文（原样透传，不加工）。 */
+  message: string;
+}
+
+/** steer 应答（写入级事实；非消费承诺）。 */
+export interface SteerResult {
+  /** true = 命令帧已写入子进程 stdin；false = 无活跃子进程 / stdin 不可用（宿主按「留守队列」处置，非失败分型）。 */
+  delivered: boolean;
+  /** 命令请求 id（诊断范围）。 */
+  requestId: string;
+  /** delivered:false 时的形态文案（诊断范围）。 */
+  reason?: string;
+}
+
 /** 方法 → params 类型映射。 */
 export interface ProtocolParamsMap {
   initialize: InitializeParams;
@@ -326,6 +357,7 @@ export interface ProtocolParamsMap {
   dispose: DisposeParams;
   ping: PingParams;
   setModel: SetModelParams;
+  steer: SteerParams;
 }
 
 /** 方法 → result 类型映射。 */
@@ -340,4 +372,5 @@ export interface ProtocolResultMap {
   dispose: DisposeResult;
   ping: PingResult;
   setModel: SetModelResult;
+  steer: SteerResult;
 }

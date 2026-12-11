@@ -366,9 +366,9 @@ describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成
     expect(h.calls.indexOf('prompt')).toBeLessThan(h.calls.indexOf('record:/test/workspace'))
   })
 
-  it('busy 投递（受理即出站路径）成功后记账照常、occupancy 不被覆盖', async () => {
+  it('busy 投递（受理即出站路径）成功后记录照常、occupancy 不被覆盖', async () => {
     const h = makeHarness({ view: { occupancy: occ('generating') } })
-    // v3 受理即出站：send() 直投（generating 非 hold 维度）——出站链完成时记账置位
+    // v3 受理即出站：send() 直投（generating 非 hold 维度）——出站链完成时记录置位
     const handle = h.registry.getOrCreateDelivery('s1')
     handle.send({ payload: { kind: 'text', content: 'q' } })
     expect(h.view.occupancy.turn).toBe('generating') // busy 本态

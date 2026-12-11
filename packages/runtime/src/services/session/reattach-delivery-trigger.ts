@@ -48,7 +48,7 @@ export interface ReattachDeliveryTriggerDeps {
  * 对账刻意 fire-and-forget：restore 的契约是「恢复该 session」（编排按并发 2 分批、逐
  * session 容错），对账是恢复后的收尾（槽位收养/重建）——其失败不得记为 restore 失败
  * （否则编排会按 restore-failed 跳过该 session，把「有滞留可收养」误判成「恢复失败」）。
- * registry.reconcile 内部自兜错（clear_queue 失败本轮放弃、下轮触发点重试），本包装的
+ * registry.reconcile 内部自兜错（clear_queue 失败本回合放弃、下回合触发点重试），本包装的
  * catch 只兜「调用本身抛错」的防御性形态。
  */
 export function createReattachRestore(

@@ -3,7 +3,7 @@
 // 缺陷形态：replayOneRecord 的裁决读（全文包含 / custom details 判重的布尔旧版）
 // 在 transcript 读失败时返回 false = miss → 补投——读失败窗内同文双投（与循环前 T6
 // 锁箱要防的形态同族）。修复后裁决读三态：'delivered' / 'miss' / 'read-failed'；
-// read-failed → lockTarget + 中止本轮循环（不补投），与循环前 T6 分支同一处置。
+// read-failed → lockTarget + 中止本回合循环（不补投），与循环前 T6 分支同一处置。
 //
 // 判据构造（D10 断连回排队形态——重放裁决的可达通路）：submit 受理 → onPiDisconnected
 // 回排队（heldForVerdict，重放不 skip）→ reconcile('pi-restored') 尾部重放。getEntries
@@ -172,7 +172,7 @@ describe('replayDeliveries 裁决读三态（[BL-F1]：读失败 ≠ miss，不�
     expect(client1Ref.promptCalls.length).toBeGreaterThanOrEqual(2)
   })
 
-  it('对照组：裁决读命中（已进 transcript）→ markOk 销账不补投（delivered 语义不变）', async () => {
+  it('对照组：裁决读命中（已进 transcript）→ markOk 标记完成不补投（delivered 语义不变）', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const h = makeHarness()
     dirs.push(h.dir)
@@ -180,7 +180,7 @@ describe('replayDeliveries 裁决读三态（[BL-F1]：读失败 ≠ miss，不�
     const r1 = createSessionDeliveryRegistry(h.deps)
     const client1 = await disconnectedWithPendingEntry(h, r1)
 
-    // transcript 含出站全文（正文 + 尾附裸标记）→ delivered → 终态记账不重投
+    // transcript 含出站全文（正文 + 尾附裸标记）→ delivered → 终态记录不重投
     client1.getEntries = async () => ({
       data: { entries: [{ type: 'message', message: { role: 'user', content: [{ type: 'text', text: `${TEXT_A}\n${markerLiteral(BARE_A)}` }] } }] },
     })

@@ -52,7 +52,7 @@ import { fileURLToPath } from 'node:url'
 /** 真 host-internals 扩展源码路径（R3 的 managed 目标：__taiji_nav__ 命令注册方）。 */
 const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
 
-/** 单步等待上限（faux 轮次 + 进程重启余量；与 send-queue-e2e 同量级） */
+/** 单步等待上限（faux 回合 + 进程重启余量；与 send-queue-e2e 同量级） */
 const STEP_TIMEOUT_MS = 120_000
 
 /** 会话 view（registry 的 holdReason / lane 判定读它） */
@@ -337,7 +337,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
         )
 
-        // 重放（重启后同一入口）：会话记录命中 → 只销账写 ok，不重投。
+        // 重放（重启后同一入口）：会话记录命中 → 只标记完成写 ok，不重投。
         // 直达 replayDeliveries：rt.client 已由首投 watchClient 附着（reconcile 形态有
         // 200ms 多触发点合并窗，且 agent_settled 边沿已消费过一次 reconcile）。
         await h.registry.replayDeliveries(sessionId)
@@ -374,7 +374,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           fauxResponses: [{ text: 'ACK-T2-SEED' }, { text: 'ACK-T2' }],
         })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        // 先落一条 seed 轮：pi 的 session 文件首个 user 消息才落盘，文件不存在时
+        // 先落一条 seed 回合：pi 的 session 文件首个 user 消息才落盘，文件不存在时
         // `--session <path>` 会新建会话（重启语义不成立）
         await fx.sendCommand('prompt', { message: 'UDS-T2-SEED' })
         await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
@@ -455,7 +455,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         await fx.waitForExit()
         fx = undefined
 
-        // 重启 → 重放：会话记录命中 → 只销账写 ok，不重投
+        // 重启 → 重放：会话记录命中 → 只标记完成写 ok，不重投
         fx2 = await spawnPiFixture({
           sessionDir: piDirOf(dataRoot),
           session: sessionFile,
@@ -991,7 +991,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       try {
         fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-R2-SEED' }] })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        // 先落 seed 轮：pi 的 session 文件首个 user 消息才落盘，--session 重启语义才成立
+        // 先落 seed 回合：pi 的 session 文件首个 user 消息才落盘，--session 重启语义才成立
         await fx.sendCommand('prompt', { message: 'UDS-R2-SEED' })
         await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
         const sessionFile = await sessionFileOf(fx)
@@ -1075,7 +1075,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
         await h.registry.reconcile(sessionId, 'pi-restored')
 
-        // 目标落会话记录 + 一条“目标之后”的后续轮（活跃链：root → target → after）
+        // 目标落会话记录 + 一条“目标之后”的后续回合（活跃链：root → target → after）
         h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
         await waitUntil(
           async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
@@ -1175,7 +1175,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
         await h.registry.reconcile(sessionId, 'pi-restored')
 
-        // 目标已落会话记录（idle 投递）+ 等 MARK 轮落定（否则长任务 prompt 被拒）
+        // 目标已落会话记录（idle 投递）+ 等 MARK 回合落定（否则长任务 prompt 被拒）
         h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
         await waitUntil(
           async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),

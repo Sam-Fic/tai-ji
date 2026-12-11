@@ -195,7 +195,7 @@ export interface FailureCauseInput {
   /**
    * [subagent-observability §3.3.9/UC-10] limiter 耗尽事实（{used, limit}，abort 边沿
    * 一次产出）：随 turnBudgetExhausted 事实位/turn-budget 停因支进入 cause.budget
-   * 结构化承载。undefined = 事实缺席（极端竞窗，轮失败事实不受影响）。
+   * 结构化承载。undefined = 事实缺席（极端竞窗，回合失败事实不受影响）。
    */
   turnBudget?: TurnBudgetExhaustion;
   /**
@@ -410,7 +410,7 @@ export interface CollectResultArgs {
    */
   schemaExpected?: boolean;
   /**
-   * [subagent-observability §3.3.1] 收尾边沿结构化轮终事实（spawn-runner 经 runEnd
+   * [subagent-observability §3.3.1] 收尾边沿结构化回合结束事实（spawn-runner 经 runEnd
    * 透传）——FailureCause 分类的权威输入；undefined = 无错误停因形态。
    */
   terminalError?: EngineRoundErrorFact;
@@ -418,22 +418,22 @@ export interface CollectResultArgs {
   turnBudgetExhausted?: boolean;
   /**
    * [§3.3.9/UC-10] limiter 耗尽事实（{used, limit}）——随 turnBudgetExhausted 事实位
-   * 传入，cause.budget 结构化承载。undefined = 事实缺席（轮失败事实不受影响）。
+   * 传入，cause.budget 结构化承载。undefined = 事实缺席（回合失败事实不受影响）。
    */
   turnBudget?: TurnBudgetExhaustion;
   /**
    * [§3.3.1 P6-A] prompt disposition=handled 且执行从未启动（isStreaming=false 确定性
-   * 立即轮终）：回执层成功 + engineStopReason 无值 + promptDisposition 字段定稿 +
+   * 立即回合结束）：回执层成功 + engineStopReason 无值 + promptDisposition 字段定稿 +
    * 无 FailureCause（无失败发生——构造性不满足「正常收尾」派生，也不产失败分型）。
    */
   promptHandledNoRun?: boolean;
   /**
-   * [P5 计账] 最终尝试的 turns 切片基（auto_retry_start 边界处的 turns 数）：
-   * usage 聚合只取切片之后的 turns——轮收条 usage 记最终尝试值，失败尝试 usage
+   * [P5 统计] 最终尝试的 turns 切片基（auto_retry_start 边界处的 turns 数）：
+   * usage 聚合只取切片之后的 turns——回合落定 usage 记最终尝试值，失败尝试 usage
    * 不再静默计入（可经 record 事件流查询）。undefined = 无重试，全量聚合。
    */
   finalAttemptTurnBase?: number;
-  /** [P5 计账] auto_retry_start 帧计数（重试波次，随 outcome 上报可见）。 */
+  /** [P5 统计] auto_retry_start 帧计数（重试波次，随 outcome 上报可见）。 */
   retryAttempts?: number;
 }
 
@@ -535,7 +535,7 @@ function summarizeToolContent(content: unknown): string {
 
 /** 全量 assistant 文本（turns[].text 以空行 join，与 core getFullText 语义一致）。
  *  [unified-delivery-semantics D5] core 侧结果重建单点 = `rebuildResult`（同规则：
- *  全部轮次文本按序拼接，非末条）；本包无 core 依赖（CLI 独立发布），规则漂移由
+ *  全部回合文本按序拼接，非末条）；本包无 core 依赖（CLI 独立发布），规则漂移由
  *  两份实现的同形注释与各自用例守护。 */
 export function getFullText(record: ReplayRecordView): string {
   return record.turns
@@ -570,8 +570,8 @@ export interface CollectedOutcome {
   usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost?: number } | undefined;
   /**
    * [subagent-observability §3.3.1/§3.3.3] 引擎停因原值（stop/error/aborted）：
-   * 收尾边沿事实一次写死——错误轮 = terminalError.stopReason；正常收尾轮 =
-   * "stop"（非 error/aborted 停因统一记 stop）；被接管轮（promptHandledNoRun）=
+   * 收尾边沿事实一次写死——错误回合 = terminalError.stopReason；正常收尾回合 =
+   * "stop"（非 error/aborted 停因统一记 stop）；被接管回合（promptHandledNoRun）=
    * undefined（引擎未执行，无停因可言）。
    */
   engineStopReason?: "stop" | "error" | "aborted";
@@ -580,16 +580,16 @@ export interface CollectedOutcome {
    * undefined = 未分类形态（落引擎停因原值，不产假分类）。
    */
   failure?: FailureCause;
-  /** [§3.3.1 P6-A] prompt disposition 定稿字段——被接管轮 = "handled"。 */
+  /** [§3.3.1 P6-A] prompt disposition 定稿字段——被接管回合 = "handled"。 */
   promptDisposition?: "handled";
   /** [§3.3.10] 观察性事实（F-1 兜底退役承载位——「SO 未调用」等不再伪造死因）。 */
   observations?: string[];
-  /** [P5 计账] 重试波次计数（auto_retry_start 帧数；0/undefined = 无重试）。 */
+  /** [P5 统计] 重试波次计数（auto_retry_start 帧数；0/undefined = 无重试）。 */
   retryAttempts?: number;
 }
 
 /** usage 聚合（turns[].usageDelta 求和，全零则 undefined——与 core getTotalUsage 语义一致）。
- * fromIndex 供 [P5 计账] 最终尝试切片（undefined = 全量聚合）。 */
+ * fromIndex 供 [P5 统计] 最终尝试切片（undefined = 全量聚合）。 */
 function aggregateUsageDelta(record: ReplayRecordView, fromIndex?: number): CollectedOutcome["usage"] {
   let input = 0;
   let output = 0;
@@ -619,16 +619,16 @@ function aggregateUsageDelta(record: ReplayRecordView, fromIndex?: number): Coll
 /**
  * 从 ReplayRecordView + args 组装引擎侧结果。
  *
- * [subagent-observability §3.3.1 第 0 波③ + 聚合不变量 2] 轮成败判定只产自引擎收尾
- * 边沿：真实失败事实（收尾边沿结构化事实 / 退出码 / 送达失败）最先裁决，错误轮的
+ * [subagent-observability §3.3.1 第 0 波③ + 聚合不变量 2] 回合成败判定只产自引擎收尾
+ * 边沿：真实失败事实（收尾边沿结构化事实 / 退出码 / 送达失败）最先裁决，错误回合的
  * FailureCause 从结构化事实一次分类，真实死因不再被任何兜底替换。
  *   ① F-1（schema 声明 + 成功收尾 + 无 parsedOutput）：按 §3.3.2 硬规则①归
  *      agent.no_deliverable（诚实失败——「结构化输出未调用」只能是它），三态归因
  *      摘要降级为 observations 观察事实；不再产出 schema_deterministic 假死因。
  *   ② record.lastError 兜底**退役**：判定链事实化后它是死代码（设计 §2.4）；且
- *      §3.3.5（u2）起 lastError 是「最后一个非空轮失败」的持久派生视图（errors
- *      只追加、不随轮终清空）——它描述历史轮事实，不再充当本轮成败判定输入
- *      （重试恢复轮的旧失败事实不得翻掉收尾边沿的成功判定）。
+ *      §3.3.5（u2）起 lastError 是「最后一个非空回合失败」的持久派生视图（errors
+ *      只追加、不随回合结束清空）——它描述历史回合事实，不再充当本回合成败判定输入
+ *      （重试恢复回合的旧失败事实不得翻掉收尾边沿的成功判定）。
  *
  * success 双来源判定（调用方传入）：
  *   ① 子进程 spawn/执行失败 → args.success=false
@@ -656,8 +656,8 @@ export function collectOutcome(
     // 结构化码事实非文案启发）；子串分诊退役，失败分类由 failure 承载。
     failureKind:
       verdict.error !== undefined && isEngineSpawnDeliveryErrorMsg(verdict.error) ? "unknown" : undefined,
-    // [§3.3.1/§3.3.3] 引擎停因原值：有收尾边沿事实用事实；被接管轮无停因（缺省）；
-    // 成功收尾轮 = stop；其余失败形态无停因事实不产推断（缺省）。
+    // [§3.3.1/§3.3.3] 引擎停因原值：有收尾边沿事实用事实；被接管回合无停因（缺省）；
+    // 成功收尾回合 = stop；其余失败形态无停因事实不产推断（缺省）。
     ...deriveEngineStopReason(args, verdict.success),
     ...(verdict.failure !== undefined ? { failure: verdict.failure } : {}),
     ...(args.promptHandledNoRun === true ? { promptDisposition: "handled" as const } : {}),
@@ -668,7 +668,7 @@ export function collectOutcome(
   };
 }
 
-/** collectOutcome 的轮成败判定产物（判定链只在此处写这四个值，装配层只读）。 */
+/** collectOutcome 的回合成败判定产物（判定链只在此处写这四个值，装配层只读）。 */
 interface OutcomeVerdict {
   success: boolean;
   error: string | undefined;
@@ -677,9 +677,9 @@ interface OutcomeVerdict {
 }
 
 /**
- * 轮成败判定链（collectOutcome 判定段单点）：
+ * 回合成败判定链（collectOutcome 判定段单点）：
  *   ① 真实失败事实（预算事实位 / 收尾边沿停因分类）最先裁决；
- *   ②-A 被接管轮：回执层成功，无执行、无失败、无停因——不写 FailureCause；
+ *   ②-A 被接管回合：回执层成功，无执行、无失败、无停因——不写 FailureCause；
  *   ②-B [F-1 退役为 observations] 宣称成功但无结构化产出 → agent.no_deliverable
  *      （诚实失败），归因摘要进 observations（不再产出 schema_deterministic 假死因）。
  */
@@ -694,13 +694,13 @@ function resolveOutcomeVerdict(
   let failure: FailureCause | undefined;
   // [subagent-observability §3.3.9 事实位收口] 预算耗尽事实在场即失败事实——事实位
   // 优先于调用方 success 声明（limiter abort 与迟到终态赛跑的收集侧配套：abort 权威
-  // 产点的事实位在场时，轮不得以 success 落账）。
+  // 产点的事实位在场时，回合不得以 success 写入记录）。
   if (args.turnBudgetExhausted === true) success = false;
   if (!success) {
     // 真实失败事实：分类只从收尾边沿结构化事实产出（一次产出，下游只读）。
     failure = classifyFailureCause(buildFailureClassificationInput(args));
   } else if (args.promptHandledNoRun === true) {
-    // 被接管轮（见 ②-A 注）
+    // 被接管回合（见 ②-A 注）
   } else if (args.schemaExpected === true && parsedOutput === undefined) {
     success = false;
     const detail = describeMissingParsedOutput(toolCalls) ?? "structured output expected but absent";

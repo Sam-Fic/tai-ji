@@ -1502,7 +1502,7 @@ describe('SessionManagerHandler', () => {
   })
 
   // ─── session-manager-archive-delete U3：delete/archive 终局双 action ────────────
-  // 覆盖验收条款①-⑤（存在性门语义，session-free-interconnect trunk 同步）：归档成功经 'archive'
+  // 覆盖验落定款①-⑤（存在性门语义，session-free-interconnect trunk 同步）：归档成功经 'archive'
   // 处置登记到汇聚点收尾（watch 收 'exited' + 双债全消）/ 归档失败债权零损伤 / delete 成功回包与
   // 死亡发声共存 / 已归档不在册统一文案四类存在性判定 / ArchiveError code additive 透传。
   describe('session-manager-archive-delete U3: delete/archive 终局双 action', () => {
@@ -1603,7 +1603,7 @@ describe('SessionManagerHandler', () => {
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
     })
 
-    it('archive 成功：处置登记经汇聚点收尾——双 watch 收 exited + claims 清账 + 回包（验收①，条目 28 单一汇聚点）', async () => {
+    it('archive 成功：处置登记经汇聚点收尾——双 watch 收 exited + claims 清理记录 + 回包（验收①，条目 28 单一汇聚点）', async () => {
       // 收尾不经 handler（条目 28：归档 teardown 发 'archive' 处置登记 → 组合根统一
       // speakSessionDeath('exit')）。mock archive 复刻真实 ArchiveService 的登记动作
       // （真实登记器 fire），本测试以组合根同款订阅消费——watch 收 'exited' 证明
@@ -1652,7 +1652,7 @@ describe('SessionManagerHandler', () => {
         JSON.stringify({ sessionId: 's1', archived: true }),
         'select',
       ])
-      // claims 清账：claim + lifetime 双记录全消、undelivered 计数器清零（clearSession 第三步）
+      // claims 清理记录：claim + lifetime 双记录全消、undelivered 计数器清零（clearSession 第三步）
       expect(opts.claims!.getClaim('sid-parent', VALID_NID)).toBeUndefined()
       expect(opts.claims!.getClaim('sid-parent', LIFETIME_NID)).toBeUndefined()
       expect(opts.claims!.count()).toBe(0)

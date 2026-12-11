@@ -222,7 +222,7 @@ type ConnState = {
   awaitingDrain: boolean
 }
 
-/** 通道运行期机制（台账本体在 ControlChannelRegistry；本结构只承载队列/定时器/终局标记）。 */
+/** 通道运行期机制（台记录集体在 ControlChannelRegistry；本结构只承载队列/定时器/终局标记）。 */
 type ChannelCtx = {
   rec: EngineChannelRecord
   conn: ConnState
@@ -343,7 +343,7 @@ export class SubagentControlServer {
     return this.socketPath
   }
 
-  /** 测试钩子：通道台账只读（生产无调用方）。 */
+  /** 测试钩子：通道内部条目清单只读（生产无调用方）。 */
   getChannelForTest(channelId: string): EngineChannelRecord | undefined {
     return this.registry.get(channelId)
   }
@@ -1244,7 +1244,7 @@ export class SubagentControlServer {
   }
 
   /**
-   * 通道终局单点：engine_closed 恰发一次 + 递归树杀 + 台账清理。pid 文件删除只发生在
+   * 通道终局单点：engine_closed 恰发一次 + 递归树杀 + 内部条目清单清理。pid 文件删除只发生在
    * exit 确认后（exitSeen）——杀链失败（进程未死）时文件保留给启动 sweep。
    */
   private finalizeClosed(ctx: ChannelCtx, code: number | null, signal: string | null, reason: SubagentControlClosedReason): void {
@@ -1321,7 +1321,7 @@ export class SubagentControlServer {
       const ctx = this.ctxs.get(rec.channelId)
       if (ctx === undefined) continue
       this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl, `connection_closed:${why}`)
-      // 镜像读取侧立即释放（record 仍在台账 = exit 未达，finalizeClosed 延后——本通道
+      // 镜像读取侧立即释放（record 仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
       // 的 fd3 已随 socket 死亡失去消费方，不得残留；disposeChannel 幂等）。
       this.mirror.disposeChannel(rec.channelId)
     }
