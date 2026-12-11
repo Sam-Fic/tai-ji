@@ -3,7 +3,8 @@
  *
  * 覆盖（design remote-use-mobile §3.1 成功路径 1-2 步 + U1.5 验收）：
  *  - 关态渲染：开关 unchecked + 连接入口区不渲染
- *  - 开态渲染：完整链接含 `?token=`、二维码 img src 经 qrcode toDataURL 生成、复制按钮在
+ *  - 开态渲染：手机链接 token 掩码显示（全串只经复制/二维码出境）、二维码按需展开、
+ *    img src 经 qrcode toDataURL 生成、复制按钮在
  *  - 开关直切流：点击开关直调 setRemoteAccessEnabled（无确认弹窗），以返回值刷新连接信息；
  *    失败不回弹为点击前值——重拉 getRemoteAccessInfo 对齐 main 侧事实（回拉也失败则显式
  *    标「面板状态未知」）
@@ -103,7 +104,7 @@ describe('RemoteConnectionPage 关态渲染（T2 页面壳）', () => {
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('unchecked')
     // T2：关态卡 1 只有标题一行——入口区（地址下拉 / 链接 / 二维码）整体不渲染
     expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="remote-access-url"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="remote-access-qr"]').exists()).toBe(false)
     // 页面壳：两卡标题 + 页尾警示行（T1 结构断言面）
@@ -120,11 +121,14 @@ describe('RemoteConnectionPage 开态渲染', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('checked')
-    const urlEl = wrapper.find('[data-testid="remote-access-url"]')
+    const urlEl = wrapper.find('[data-testid="remote-access-mobile-url"]')
     expect(urlEl.exists()).toBe(true)
-    // 完整链接 = 地址候选 + remote token（design §3.1 第 2 步形态）
-    expect(urlEl.text()).toBe(`http://192.168.1.5:3210/?token=${'a'.repeat(64)}`)
-    // 二维码经 qrcode toDataURL 生成，img src 转发其产物，入参为完整链接
+    // 完整链接 = 地址候选 + remote token（design §3.1 第 2 步形态）；显示恒 token 掩码（前 4 + … + 后 4，原型口径）
+    expect(urlEl.text()).toBe('http://192.168.1.5:3210/?token=aaaa…aaaa')
+    // 二维码按需展开（默认收起）：展开后 img src 转发 toDataURL 产物；生成入参 = 完整链接（mount 即触发，与展开态无关）
+    expect(wrapper.find('[data-testid="remote-access-qr"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="remote-access-qr-toggle"]').trigger('click')
+    await flushPromises()
     const qr = wrapper.find('[data-testid="remote-access-qr"]')
     expect(qr.exists()).toBe(true)
     expect(qr.attributes('src')).toBe(FAKE_QR)
@@ -144,7 +148,7 @@ describe('RemoteConnectionPage 开态渲染', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-no-urls"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="remote-access-url"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').exists()).toBe(false)
   })
 
   it('E5 显形（AM1）：enabled 但 mobileDistReady=false → 渲染 role=alert 警告条（dev 文案指向恢复命令）', async () => {
@@ -175,10 +179,10 @@ describe('RemoteConnectionPage 开态渲染', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(true)
-    // 默认选中数组首项（Tailscale 优先排序后的第一条）
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(`http://100.82.44.102:3210/?token=${'b'.repeat(64)}`)
+    // 默认选中数组首项（Tailscale 优先排序后的第一条）；链接显示恒 token 掩码
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe('http://100.82.44.102:3210/?token=bbbb…bbbb')
     // 选中 Tailscale 候选 → 使用前提提示渲染（下拉项切换交互归 reka Select 自身，此处验条件渲染分支）
-    const hint = wrapper.find('[data-testid="remote-access-tailscale-selected-hint"]')
+    const hint = wrapper.find('[data-testid="remote-access-tailscale-hint"]')
     expect(hint.exists()).toBe(true)
     expect(hint.text()).toContain('Tailscale')
   })
@@ -198,18 +202,19 @@ describe('RemoteConnectionPage 开态渲染', () => {
     wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
-    // 起点：默认选中数组首项（Tailscale）
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(
-      `http://100.82.44.102:3210/?token=${'b'.repeat(64)}`,
+    // 起点：默认选中数组首项（Tailscale）；链接显示恒 token 掩码
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe(
+      'http://100.82.44.102:3210/?token=bbbb…bbbb',
     )
 
     // 用户经下拉点选第二个候选（LAN 地址）——reka Select 真实交互链
-    //（pointerdown 开下拉 + option 点选，单源在 helpers/reka-select-harness）
-    await pickRekaOption(wrapper.find('[data-testid="remote-access-url-select"]').element, 'http://192.168.1.5:3210')
+    //（pointerdown 开下拉 + option 点选，单源在 helpers/reka-select-harness）；
+    // option 显示文本 = host:port（去 scheme，现行契约）
+    await pickRekaOption(wrapper.find('[data-testid="remote-access-url-select"]').element, '192.168.1.5:3210')
 
-    // ① 链接文本跟随新选中地址（含 token）
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(
-      `http://192.168.1.5:3210/?token=${'b'.repeat(64)}`,
+    // ① 链接文本跟随新选中地址（显示掩码，token 段不变）
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe(
+      'http://192.168.1.5:3210/?token=bbbb…bbbb',
     )
     // ② QR 生成入参跟随：最新一代 toDataURL 调用参数 = 新地址完整链接
     expect(qrMocks.toDataURL).toHaveBeenLastCalledWith(
@@ -220,7 +225,7 @@ describe('RemoteConnectionPage 开态渲染', () => {
     await wrapper.find('[data-testid="remote-access-copy"]').trigger('click')
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`http://192.168.1.5:3210/?token=${'b'.repeat(64)}`)
     // 选中 LAN 候选 → Tailscale 使用前提提示随之消失（selectedKind 跟随）
-    expect(wrapper.find('[data-testid="remote-access-tailscale-selected-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="remote-access-tailscale-hint"]').exists()).toBe(false)
   })
 
   it('单条 Tailscale 地址（无下拉）：链接正常展示且使用前提提示仍渲染', async () => {
@@ -231,8 +236,8 @@ describe('RemoteConnectionPage 开态渲染', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="remote-access-url-select"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(`http://100.82.44.102:3210/?token=${'b'.repeat(64)}`)
-    expect(wrapper.find('[data-testid="remote-access-tailscale-selected-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe('http://100.82.44.102:3210/?token=bbbb…bbbb')
+    expect(wrapper.find('[data-testid="remote-access-tailscale-hint"]').exists()).toBe(true)
   })
 })
 
@@ -250,7 +255,7 @@ describe('RemoteConnectionPage 开关直切流（M2：免重启免确认）', ()
     expect(ipcMocks.setRemoteAccessEnabled).toHaveBeenCalledWith(true)
     // 返回值刷新连接信息：入口区以开态渲染，链接含 token
     expect(wrapper.find('[data-testid="remote-access-entry"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(`http://192.168.1.5:3210/?token=${'a'.repeat(64)}`)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe('http://192.168.1.5:3210/?token=aaaa…aaaa')
     // 开关态随返回值更新
     expect(wrapper.find('[data-testid="remote-access-switch"]').attributes('data-state')).toBe('checked')
     // 关态独有占位消失
@@ -311,7 +316,7 @@ describe('RemoteConnectionPage 轮换流', () => {
     await flushPromises()
 
     expect(ipcMocks.rotateRemoteAccessToken).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="remote-access-url"]').text()).toBe(`http://192.168.1.5:3210/?token=${'c'.repeat(64)}`)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').text()).toBe('http://192.168.1.5:3210/?token=cccc…cccc')
     const { toasts } = useToast()
     expect(toasts.value.some((toast) => toast.type === 'info' && toast.message.includes('已轮换'))).toBe(true)
   })
@@ -330,6 +335,10 @@ describe('RemoteConnectionPage 轮换流', () => {
     const rotated: RemoteAccessInfo = { ...ENABLED_INFO, token: 'c'.repeat(64) }
     ipcMocks.rotateRemoteAccessToken.mockResolvedValue(rotated)
     wrapper = mount(RemoteConnectionPage)
+    await flushPromises()
+
+    // 二维码按需展开（契约：生成在 mount 即触发，展开只控制渲染）——第一代在途时展开渲染占位块
+    await wrapper.find('[data-testid="remote-access-qr-toggle"]').trigger('click')
     await flushPromises()
 
     // 第一代仍在途时轮换 → fullUrl 变化触发第二代生成并落 QR-NEW
@@ -355,13 +364,17 @@ describe('RemoteConnectionPage QR 失败降级', () => {
     wrapper = mount(RemoteConnectionPage)
     await flushPromises()
 
+    // 二维码按需展开；失败降级在展开态显形（收起态整块不渲染）
+    await wrapper.find('[data-testid="remote-access-qr-toggle"]').trigger('click')
+    await flushPromises()
+
     expect(wrapper.find('[data-testid="remote-access-qr"]').exists()).toBe(false)
     const placeholder = wrapper.find('[data-testid="remote-access-qr-placeholder"]')
     expect(placeholder.exists()).toBe(true)
     expect(placeholder.text()).toContain('二维码生成失败')
     expect(placeholder.text()).toContain('链接')
     // 降级不吞主通路：链接与复制按钮照常渲染
-    expect(wrapper.find('[data-testid="remote-access-url"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="remote-access-mobile-url"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="remote-access-copy"]').exists()).toBe(true)
     warn.mockRestore()
   })

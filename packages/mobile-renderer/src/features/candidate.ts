@@ -105,28 +105,30 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
     }
   }
 
-  /** 键盘导航（浮层 keydown 调用）：返回 true = 已消费（调用方 preventDefault） */
-  function onKeydown(e: KeyboardEvent): boolean {
-    if (state.value !== 'open') return false
+  /** 键盘导航（浮层 keydown 调用）：consumed = 已消费（调用方 preventDefault）；
+   *  picked 非空 = 选中发生——宿主必须走 pickCandidate 完成「剥触发符 + chip 插入 + commit
+   *  单点」（本函数不代 commit：先 commit 会丢 query，剥符 needle 算不全；且 commit 后
+   *  再剥符的顺序由宿主统一维护，与点击路径同一条） */
+  function onKeydown(e: KeyboardEvent): { consumed: boolean; picked?: CandidateItem } {
+    if (state.value !== 'open') return { consumed: false }
     if (e.key === 'ArrowDown') {
       highlighted.value = Math.min(highlighted.value + 1, filtered.value.length - 1)
-      return true
+      return { consumed: true }
     }
     if (e.key === 'ArrowUp') {
       highlighted.value = Math.max(highlighted.value - 1, 0)
-      return true
+      return { consumed: true }
     }
     if (e.key === 'Enter') {
       const picked = filtered.value[highlighted.value]
-      if (picked) commit(picked)
-      return true
+      return picked ? { consumed: true, picked } : { consumed: true }
     }
     if (e.key === 'Escape') {
       state.value = 'dismissed'
       trigger.value = null
-      return true
+      return { consumed: true }
     }
-    return false
+    return { consumed: false }
   }
 
   /** 选中（点击与 Enter 同路径）：状态收口；token 替换由宿主（InputOverlay）经 chip 通路执行 */

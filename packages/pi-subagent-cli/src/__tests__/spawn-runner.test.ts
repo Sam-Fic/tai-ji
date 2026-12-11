@@ -2294,6 +2294,56 @@ describe("getPiInvocation", () => {
     expect(result.command).toBe("pi");
     expect(result.args).toEqual([]);
   });
+
+  // ── 分支 0：env 锚定（TAIJI_AGENT_PI_EXECUTABLE，runtime L0 注入）──
+  // 2026-12-07 undici 事故治本：打包态分支 3 走 PATH 按名 "pi" 兑底，用户 PATH 上
+  // 全局同名 pi 会静默劫持——env 锚定最高优先，资格 = basename 白名单 + 磁盘存在
+
+  it("env 锚定命中（白名单 basename + 磁盘存在）→ 锚定 binary <userArgs>，压过其余分支", () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-anchored-"));
+    tmpScript = path.join(tmpDir, "pi-darwin-arm64");
+    fs.writeFileSync(tmpScript, "#!/bin/sh");
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = tmpScript;
+    try {
+      // argv[1] 也命中 pi 入口白名单：锚定优先级高于分支 1 复现
+      tmpDir && fs.writeFileSync(path.join(tmpDir, "cli.js"), "// entry");
+      const result = invocationOf(
+        ["node", path.join(tmpDir, "cli.js")],
+        "/usr/bin/node",
+        ["--mode", "rpc"],
+      );
+      expect(result.command).toBe(tmpScript);
+      expect(result.args).toEqual(["--mode", "rpc"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
+  });
+
+  it("env 残留失效（磁盘不存在）→ 不劫持，回退既有分支链（PATH 兑底）", () => {
+    tmpScript = "";
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = "/nonexistent/pi-darwin-arm64";
+    try {
+      const result = invocationOf(["node"], "/usr/bin/node", ["--mode", "json"]);
+      expect(result.command).toBe("pi");
+      expect(result.args).toEqual(["--mode", "json"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
+  });
+
+  it("env basename 不在 pi 二进制白名单（任意同名义件）→ 不劫持，回退兑底", () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-anchor-invalid-"));
+    tmpScript = path.join(tmpDir, "my-tool.sh");
+    fs.writeFileSync(tmpScript, "#!/bin/sh");
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = tmpScript;
+    try {
+      const result = invocationOf(["node"], "/usr/bin/node", ["--mode", "json"]);
+      expect(result.command).toBe("pi");
+      expect(result.args).toEqual(["--mode", "json"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
+  });
 });
 
 // ======== 来源：stderr-rotation.test.ts ========

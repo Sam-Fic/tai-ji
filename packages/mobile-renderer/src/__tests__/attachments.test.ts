@@ -20,6 +20,7 @@ import {
 import { IMAGE_RAW_SAFE_MAX_BYTES } from '@taiji/shared'
 import { removeAttachment as removeAttachmentRpc, writeImage as writeImageRpc } from '@taiji/core/transport/api/domains/session'
 import { ATTACHMENT_UPLOAD_CONCURRENCY, enqueueUpload, retryAttachmentUpload } from '../features/attachment-upload'
+import { openAttachPicker } from '../features/attach-picker'
 import AttachmentTray from '../features/AttachmentTray.vue'
 import AttachmentBadge from '../features/AttachmentBadge.vue'
 import { i18n } from '../i18n'
@@ -591,4 +592,89 @@ afterEach(() => {
   writeRpc.mockReset()
   removeRpc.mockReset()
   removeRpc.mockImplementation(async () => ({ removed: true as boolean }))
+})
+
+describe('attach-picker 三退出路径节点摘除（S3-C15/F8）', () => {
+  /** 取 body 上挂着的隐藏 file input（openAttachPicker 唯一落点）。 */
+  function mountedInput(): HTMLInputElement {
+    const el = document.body.querySelector('input[type="file"]')
+    expect(el, 'attach-picker 应在 body 挂载隐藏 input').not.toBeNull()
+    return el as HTMLInputElement
+  }
+
+  afterEach(() => {
+    document.body.querySelectorAll('input[type="file"]').forEach((el) => el.remove())
+  })
+
+  it('change：files 原样交 onFiles，节点摘除（选中路径）', async () => {
+    const onFiles = vi.fn(async () => {})
+    openAttachPicker({ onFiles })
+    const input = mountedInput()
+    const file = new File(['x'], 'a.png', { type: 'image/png' })
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+
+    expect(onFiles).toHaveBeenCalledTimes(1)
+    expect(onFiles).toHaveBeenCalledWith([file])
+    expect(document.body.contains(input)).toBe(false)
+  })
+
+  it('cancel：节点摘除且 onFiles 不调（取消路径——filechooser 不派发 change）', () => {
+    const onFiles = vi.fn()
+    openAttachPicker({ onFiles })
+    const input = mountedInput()
+
+    input.dispatchEvent(new Event('cancel'))
+
+    expect(onFiles).not.toHaveBeenCalled()
+    expect(document.body.contains(input)).toBe(false)
+  })
+
+  it('onFiles 抛错：dispose 仍执行（finally 兜底——读图失败不残留隐藏 input）', async () => {
+    const seen: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      seen.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    const onFiles = vi.fn(async () => {
+      throw new Error('read boom')
+    })
+    openAttachPicker({ onFiles })
+    const input = mountedInput()
+
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+
+    expect(document.body.contains(input)).toBe(false)
+    // rejection 未被 picker 吞（fail-visible：宿主声明抛错由宿主处理），节点摘除已达成
+    expect(seen.length).toBeGreaterThanOrEqual(1)
+    process.off('unhandledRejection', onUnhandled)
+  })
+
+  it('cancel 后迟到 change：files 空数组 onFiles 仍调 + settled 幂等（老 Safari 双派发形态）', async () => {
+    const onFiles = vi.fn(async () => {})
+    openAttachPicker({ onFiles })
+    const input = mountedInput()
+
+    input.dispatchEvent(new Event('cancel'))
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+
+    // 迟到 change 走幂等摘除（cancel 后 input.value 已清，files 为空）
+    expect(onFiles).toHaveBeenCalledTimes(1)
+    expect(onFiles).toHaveBeenCalledWith([])
+    expect(document.body.contains(input)).toBe(false)
+  })
+
+  it('change 后迟到 cancel：settled guard 不重复动作（无异常即契约）', () => {
+    const onFiles = vi.fn(async () => {})
+    openAttachPicker({ onFiles })
+    const input = mountedInput()
+
+    input.dispatchEvent(new Event('change'))
+    expect(() => input.dispatchEvent(new Event('cancel'))).not.toThrow()
+    expect(document.body.contains(input)).toBe(false)
+  })
 })

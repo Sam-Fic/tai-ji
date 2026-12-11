@@ -165,9 +165,12 @@ function onInputChange(_text: string): void {
 // 浮层——点击（非滚动手势）经对话流 click 关闭由 ChatScreen 装配层 wire（本组件只管
 // Esc 与把手，职责单点）。
 function onKeydown(e: KeyboardEvent): void {
-  // 候选键盘导航优先（↑↓/Enter/Esc 同一路径；open 态 Esc = 关候选不关浮层）
-  if (candidate.onKeydown(e)) {
+  // 候选键盘导航优先（↑↓/Enter/Esc 同一路径；open 态 Esc = 关候选不关浮层）；
+  // Enter 选中回传 picked → 与点击同一 pickCandidate 单点（剥符 + chip 插入 + commit）
+  const candidateResult = candidate.onKeydown(e)
+  if (candidateResult.consumed) {
     e.preventDefault()
+    if (candidateResult.picked) pickCandidate(candidateResult.picked)
     return
   }
   if (e.key === 'Escape') {
@@ -198,7 +201,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true
 /**
  * 候选选中（点击与 Enter 同一选中路径）：既有 chip 通路插入 badge（命令 insertSlashChip /
  * 技能 insertSkillChip——getSegments 序列化 taiji-skill 标记、回显、随光标移动删除全由
- * dom-core chip 机制承载）。触发 query 的清除 = 先删触发 token 再插 chip。
+ * dom-core chip 机制承载）。触发 query 的清除 = 先删触发 token 再插 chip；
+ * 状态先收口（commit）再动 DOM——剥符的 setText 会触发 reportInput('')，open 态会被
+ * 判 closed，随后的 commit 就成表外转移（closed→committed fail-fast throw，点击选中必炸）；
+ * committed 态 reportInput 不再转移（closed 分支只对 open），chip 插入照常。
  */
 function pickCandidate(item: CandidateItem): void {
   const comp = input.value
@@ -207,6 +213,7 @@ function pickCandidate(item: CandidateItem): void {
   const trig = candidate.trigger.value ?? '/'
   const q = candidate.query.value ?? ''
   const needle = trig + q
+  candidate.commit(item)
   const start = text.lastIndexOf(needle)
   if (start >= 0) {
     const next = text.slice(0, start) + text.slice(start + needle.length)
