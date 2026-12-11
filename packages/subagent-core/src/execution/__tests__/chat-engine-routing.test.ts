@@ -2307,32 +2307,43 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     const steerCalls: Array<{ runId: string; message: string }> = [];
     const chatRounds = makeChatRounds(record, { getChatDeliveryQueue: () => queue });
 
-    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "steer-wire" });
-    await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
-
-    // 让回合保持 busy：首个 run 挂起（释放柄在测试手里）；翻位 steer 能力 + 插播成员。
+    // 让回合保持 busy：原型级先行 spy（首个 run 即挂起——释放柄在测试手里）+ steer
+    // 能力/成员翻位。替身实例由网关在首个派发时创建，实例级 patch 来不及（先派发
+    // 即落定），故挂 prototype。
     let releaseRun!: (v: EngineRunResult) => void;
-    const port = ports[0]!;
-    port.run = async (task: AgentCallOpts, ctx: RunContext) => {
-      port.runCalls.push({ task, ctx });
-      return new Promise<EngineRunResult>((resolve) => {
-        releaseRun = resolve;
+    const runSpy = vi
+      .spyOn(FakeWindowEnginePort.prototype, "run")
+      .mockImplementation(async function (this: FakeWindowEnginePort, task: AgentCallOpts, ctx: RunContext) {
+        this.runCalls.push({ task, ctx });
+        return new Promise<EngineRunResult>((resolve) => {
+          releaseRun = resolve;
+        });
       });
-    };
-    port.capabilities = () => ({ ...fakeCapabilities(), steer: "native" });
-    (port as EnginePort & { steer?: unknown }).steer = async (params: { runId: string; message: string }) => {
-      steerCalls.push(params);
-      return { delivered: true, requestId: "steer-req-1" };
-    };
+    const capsSpy = vi
+      .spyOn(FakeWindowEnginePort.prototype, "capabilities")
+      .mockReturnValue({ ...fakeCapabilities(), steer: "native" });
+    (FakeWindowEnginePort.prototype as EnginePort & { steer?: unknown }).steer =
+      async (params: { runId: string; message: string }) => {
+        steerCalls.push(params);
+        return { delivered: true, requestId: "steer-req-1" };
+      };
+    try {
+      chatRounds.startFirstChatRound(record, { task: "round-1", slug: "steer-wire" });
+      await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
 
-    const receipt = await chatRounds.deliverChatMessage(record, "change angle", "tc-1");
-    expect(receipt).toEqual({ delivery: "steer", deduped: false });
-    expect(steerCalls).toEqual([{ runId: record.id, message: "change angle" }]);
-    expect(store.lines).toHaveLength(1); // 受理即持久
-    releaseRun({
-      handle: { data: { v: 1, engineId: port.id, sessionRef: {}, adapterVersion: "fake-1" } },
-      outcome: { content: "done", engineId: port.id },
-    });
+      const receipt = await chatRounds.deliverChatMessage(record, "change angle", "tc-1");
+      expect(receipt).toEqual({ delivery: "steer", deduped: false });
+      expect(steerCalls).toEqual([{ runId: record.id, message: "change angle" }]);
+      expect(store.lines).toHaveLength(1); // 受理即持久
+      releaseRun({
+        handle: { data: { v: 1, engineId: ports[0]!.id, sessionRef: {}, adapterVersion: "fake-1" } },
+        outcome: { content: "done", engineId: ports[0]!.id },
+      });
+    } finally {
+      delete (FakeWindowEnginePort.prototype as { steer?: unknown }).steer;
+      runSpy.mockRestore();
+      capsSpy.mockRestore();
+    }
   });
 
   it("replayQueuedChatDeliveries：持有承诺的 idle record → 补投派发 + 兑现", async () => {
