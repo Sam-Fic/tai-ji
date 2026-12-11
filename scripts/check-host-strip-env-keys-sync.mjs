@@ -54,6 +54,30 @@ function diffVsRegistry(registryKeys, tableKeys) {
 }
 
 /**
+ * 单表对账（gate / purity 两张表共用，降 reconcile 圈复杂度的拆分件）：表声明缺失（null）
+ * 报声明丢失；在则报缺登记 / 多出未登记键。
+ */
+function diffTableVsRegistry(failures, rel, decl, registryKeys, tableKeys) {
+  if (tableKeys === null) {
+    failures.push(`${rel} 未找到 const ${decl} = [...] 声明（被改名/删除？）`);
+    return;
+  }
+  const { missing, extra } = diffVsRegistry(registryKeys, tableKeys);
+  if (missing.length > 0) failures.push(`${rel} ${decl} 缺登记键：${missing.join(", ")}`);
+  if (extra.length > 0) failures.push(`${rel} ${decl} 多出未登记键：${extra.join(", ")}`);
+}
+
+/** 互指注释对账（gate / purity 两处共用）：宿主源在盘（hasPointers 非 undefined）才检查，
+ * 防一次性调用面误报。 */
+function checkPointerComments(failures, rel, decl, hasPointers) {
+  for (const needle of POINTER_NEEDLES) {
+    if (hasPointers !== undefined && !hasPointers.includes(needle)) {
+      failures.push(`${rel} 丢失互指注释「${needle}」——${decl} 处必须注明指向登记表与本检查`);
+    }
+  }
+}
+
+/**
  * 对账核心（纯函数，全注入）。返回 failures: string[]；空数组 = 三方一致。
  */
 export function reconcile({ registryKeys, gateKeys, purityKeys, gateHasPointers, purityHasPointers }) {
@@ -67,29 +91,10 @@ export function reconcile({ registryKeys, gateKeys, purityKeys, gateHasPointers,
   const dup = registryKeys.filter((k, i) => registryKeys.indexOf(k) !== i);
   if (dup.length > 0) failures.push(`${REGISTRY_REL} 的 keys 重复登记：${[...new Set(dup)].join(", ")}`);
 
-  if (gateKeys === null) {
-    failures.push(`${GATE_REL} 未找到 const ${GATE_DECL} = [...] 声明（被改名/删除？）`);
-  } else {
-    const { missing, extra } = diffVsRegistry(registryKeys, gateKeys);
-    if (missing.length > 0) failures.push(`${GATE_REL} ${GATE_DECL} 缺登记键：${missing.join(", ")}`);
-    if (extra.length > 0) failures.push(`${GATE_REL} ${GATE_DECL} 多出未登记键：${extra.join(", ")}`);
-  }
-  if (purityKeys === null) {
-    failures.push(`${PURITY_REL} 未找到 const ${PURITY_DECL} = [...] 声明（被改名/删除？）`);
-  } else {
-    const { missing, extra } = diffVsRegistry(registryKeys, purityKeys);
-    if (missing.length > 0) failures.push(`${PURITY_REL} ${PURITY_DECL} 缺登记键：${missing.join(", ")}`);
-    if (extra.length > 0) failures.push(`${PURITY_REL} ${PURITY_DECL} 多出未登记键：${extra.join(", ")}`);
-  }
-
-  for (const needle of POINTER_NEEDLES) {
-    if (gateHasPointers !== undefined && !gateHasPointers.includes(needle)) {
-      failures.push(`${GATE_REL} 丢失互指注释「${needle}」——${GATE_DECL} 处必须注明指向登记表与本检查`);
-    }
-    if (purityHasPointers !== undefined && !purityHasPointers.includes(needle)) {
-      failures.push(`${PURITY_REL} 丢失互指注释「${needle}」——${PURITY_DECL} 处必须注明指向登记表与本检查`);
-    }
-  }
+  diffTableVsRegistry(failures, GATE_REL, GATE_DECL, registryKeys, gateKeys);
+  diffTableVsRegistry(failures, PURITY_REL, PURITY_DECL, registryKeys, purityKeys);
+  checkPointerComments(failures, GATE_REL, GATE_DECL, gateHasPointers);
+  checkPointerComments(failures, PURITY_REL, PURITY_DECL, purityHasPointers);
   return failures;
 }
 

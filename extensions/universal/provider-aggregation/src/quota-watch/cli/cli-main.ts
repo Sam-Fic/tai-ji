@@ -449,31 +449,48 @@ async function runPollStep(
     log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
     return { baseline: cur, lastQuery: cur, failures: 0 }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    const classified = isFailureFetchReason(message)
-    const reason: WatchFetchFailureReason = classified ? message : 'network'
-    const nextFailures = failures + 1
-    log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
-    // 不可归类异常的原始消息落 watch.log 一行，并在放弃时并入 failure.hint——
-    // 引擎内部异常不穿 FAILURE_HINTS.network 的网络排障指引误导排障
-    if (!classified) log(`round ${rounds} threw: ${flattenSingleLine(message)}`)
-    if (nextFailures >= ctx.maxConsecutiveFailures) {
-      // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
-      // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
-      if (ctx.isTerminated()) finishTerminatedNow(lastQuery ?? ctx.firstSnapshot)
-      log(`consecutive ${ctx.maxConsecutiveFailures} failures — giving up (exit 4)`)
-      finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
-        exitCode: CLI_EXIT_POLL_FAILED,
-        reason: 'poll-failed',
-        expectedResetAt: ctx.expectedResetAt,
-        firstQuery: ctx.firstSnapshot,
-        lastQuery,
-        polledRounds: rounds,
-        failure: { reason, hint: classified ? FAILURE_HINTS[reason] : internalExceptionHint(message) },
-      }))
-    }
-    return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
+    return pollStepFailure(ctx, baseline, lastQuery, rounds, failures, err)
   }
+}
+
+/** 失败轮收口（runPollStep 的 catch 体，恒以终态退出或返回累计态）：分类失败原因、
+ * 累计失败数；达放弃上限按终止优先改判（card-01-1：SIGTERM 落在本轮失败查询在途，
+ * 达到放弃阈值也不得改判 poll-failed——终止语义先于失败语义，与其余终态出口同一复查）
+ * 或 poll-failed 终态退出。 */
+function pollStepFailure(
+  ctx: PollLoopContext,
+  baseline: FiveHourSnapshot,
+  lastQuery: FiveHourSnapshot | null,
+  rounds: number,
+  failures: number,
+  err: unknown,
+): { baseline: FiveHourSnapshot; lastQuery: FiveHourSnapshot; failures: number } {
+  const message = err instanceof Error ? err.message : String(err)
+  const classified = isFailureFetchReason(message)
+  const reason: WatchFetchFailureReason = classified ? message : 'network'
+  const nextFailures = failures + 1
+  log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
+  // 不可归类异常的原始消息落 watch.log 一行，并在放弃时并入 failure.hint——
+  // 引擎内部异常不穿 FAILURE_HINTS.network 的网络排障指引误导排障
+  if (!classified) log(`round ${rounds} threw: ${flattenSingleLine(message)}`)
+  if (nextFailures >= ctx.maxConsecutiveFailures) {
+    // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
+    // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
+    if (ctx.isTerminated()) {
+      finishTerminated(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, lastQuery ?? ctx.firstSnapshot, rounds)
+    }
+    log(`consecutive ${ctx.maxConsecutiveFailures} failures — giving up (exit 4)`)
+    finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
+      exitCode: CLI_EXIT_POLL_FAILED,
+      reason: 'poll-failed',
+      expectedResetAt: ctx.expectedResetAt,
+      firstQuery: ctx.firstSnapshot,
+      lastQuery,
+      polledRounds: rounds,
+      failure: { reason, hint: classified ? FAILURE_HINTS[reason] : internalExceptionHint(message) },
+    }))
+  }
+  return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
 }
 
 /** 轮询主循环（恢复信号 / 到点 / 终止 / 放弃四出口全在本段，恒以终态退出不返回）。 */
