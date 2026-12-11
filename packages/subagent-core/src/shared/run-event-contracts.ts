@@ -60,7 +60,7 @@ export interface EventEnvelope { // oe-exempt:20261023:framework:载荷契约接
   ts: number;
 }
 
-/** `run-created`——run 创建落账（journal 首帧）。 */
+/** `run-created`——run 创建写入记录（journal 首帧）。 */
 export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "run-created";
   /**
@@ -159,7 +159,7 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
   type: "agent-started";
   /**
    * 剧本 phase 归属（`phase()` 包裹 / `opts.phase` 显式声明——派发时刻由 worker
-   * 脚本按 `opts.phase || _currentPhase` 算出，随 agent-call 消息到达壳侧落账）。
+   * 脚本按 `opts.phase || _currentPhase` 算出，随 agent-call 消息到达壳侧写入记录）。
    * [D3] 双通道关系：本字段 = call 归属快照（fold 推导 call 归属无需回溯最近
    * 转移事件），`phase-started` 独立事件 = phase 状态机转移记录——两通道语义
    * 不同，均保留，不是同一信息双写。
@@ -186,7 +186,7 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
   input?: string;
   /**
    * 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；列与 acorn
-   * callee 起始列 0-based + 1 同基）。为什么落账：运行实例 ↔ 静态调用点的身份挂接键
+   * callee 起始列 0-based + 1 同基）。为什么写入记录：运行实例 ↔ 静态调用点的身份挂接键
    * （解析器节点 id = agent-L<line>-C<col>）+ 诊断直指脚本行；不从 input 解析、不靠
    * 名字匹配（description 是脚本作者起的名字，不是身份）。可选 = 未捕获到脚本帧
    * （worker 环境不支持栈帧捕获）或旧格式行——缺省不造键。
@@ -194,13 +194,13 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
   callSite?: { line: number; column: number };
   /**
    * 派发链：脚本内全部帧，内 → 外（直呼 1 帧；helper / 链式 .ask / require 内核派发
-   * 多帧；内核自身帧不在链上，脚本里调用内核的那一行是链尾）。为什么落账：最内层帧
+   * 多帧；内核自身帧不在链上，脚本里调用内核的那一行是链尾）。为什么写入记录：最内层帧
    * 落在 helper 体内实现点（解析器不登记）时，沿链向外逐帧匹配静态节点。与 callSite
    * 同生同灭（首元素即 callSite）。
    */
   dispatchChain?: Array<{ line: number; column: number }>;
   /**
-   * agent 模板绝对路径（= AgentCallOpts.agent，agent `.md` 文件）。为什么落账：它是
+   * agent 模板绝对路径（= AgentCallOpts.agent，agent `.md` 文件）。为什么写入记录：它是
    * 「agent 模板」的唯一事实源——input 是 canonical JSON 全文（RPC 侧 2KB 截断、契约
    * 禁止 parse 消费），从 input 捞 agent 键等于把事实源藏在展示禁区内。可选 = 未指定
    * agent 模板的调用（纯 prompt 调用）或旧格式行——缺省不造键。
@@ -238,7 +238,7 @@ export interface AgentSettledEvent extends EventEnvelope { // oe-exempt:20260929
   durationMs: number;
   /**
    * 诊断引用（D5-3）：失败时子进程 stderr tee 文件路径（W11 已有落盘）——
-   * errorCode 与取证文件指针一起落账，排障不用翻全量日志。
+   * errorCode 与取证文件指针一起写入记录，排障不用翻全量日志。
    */
   stderrTeePath?: string;
   /**
@@ -273,7 +273,7 @@ export interface PhaseStartedEvent extends EventEnvelope { // oe-exempt:20260929
 
 /**
  * `phase-settled`——phase 内全部 call 落定的转移事件（[D3]）：壳侧在 agent-settled
- * 链内判定「该 phase 已派发的 call 全部落定」后落账。与展示分组（format.ts
+ * 链内判定「该 phase 已派发的 call 全部落定」后写入记录。与展示分组（format.ts
  * phase group）同源——「续聊时算不算完成」的唯一答案：phase 看 call，agent 会话
  * 续聊是另一层。
  */
@@ -336,7 +336,7 @@ export interface RunResumedEvent extends EventEnvelope { // oe-exempt:20260929:f
   /**
    * 本次复活实际生效的模型 canonical ref（`provider/modelId`，与 run-created.model
    * 同构；subagent-model-switch 决策七：resume 生效模型三档回落的落定值随帧落盘，
-   * 观测面 + 跨崩溃存续）。条件式落字段（缺省/空串不落——未指定且无覆盖记账的
+   * 观测面 + 跨崩溃存续）。条件式落字段（缺省/空串不落——未指定且无覆盖记录的
    * 复活与现状同形）；写入点 = resume-run.resumeRunLocked 的 run-resumed 派发。
    * 消费边界：观测面为主——派发侧的模型消费走宿主覆盖通道（决策六②，U4b 接线），
    * 本字段不改重建 spec 的 run 级模型（决策七不采用①：改 spec 会击穿回放比对）。
@@ -345,12 +345,12 @@ export interface RunResumedEvent extends EventEnvelope { // oe-exempt:20260929:f
 }
 
 /**
- * 模型覆盖记账值（subagent-model-switch §6.2 记账形状 + §7.4 持久化 bullet）。
+ * 模型覆盖记录值（subagent-model-switch §6.2 记录形态 + §7.4 持久化 bullet）。
  *
  * model 形状 = SDK ModelRef（`{ provider, modelId }`，u-foundation 定形的结构化
  * 契约——「拆装只发生在宿主编排层单点」；wire 语义：宿主组帧时拼 canonical ref
  * `provider/modelId`，读取面按同语法拆回）。thinkingLevel 仅在用户切换时显式选择
- * 档位才记账（§6.2：缺席时下一轮档位按现役候选链对新模型完整裁决）。
+ * 档位才记录（§6.2：缺席时下一回合档位按现役候选链对新模型完整裁决）。
  *
  * 折叠语义（消费面单点 latestModelOverride）：生效覆盖值 = 最新一条，覆盖旧覆盖
  * 值不叠加（设计不变量 2：至多一个用户覆盖值）。
@@ -358,25 +358,25 @@ export interface RunResumedEvent extends EventEnvelope { // oe-exempt:20260929:f
 export interface WorkflowModelOverride { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
   /** 目标模型 ref（provider + modelId；SDK ModelRef 同形）。 */
   model: { provider: string; modelId: string };
-  /** 显式选择的 thinking 档位（仅用户显式选择时记账；缺席 = 解析链完整裁决）。 */
+  /** 显式选择的 thinking 档位（仅用户显式选择时记录；缺席 = 解析链完整裁决）。 */
   thinkingLevel?: string;
   /** 覆盖下达时刻（epoch ms；信封 ts 的载荷侧镜像——挂载值脱离事件信封单独存续）。 */
   ts: number;
 }
 
 /**
- * `model-override`——workflow run 级模型覆盖记账事件（subagent-model-switch §6.6
+ * `model-override`——workflow run 级模型覆盖记录事件（subagent-model-switch §6.6
  * 决策六①：run 的事件流追加覆盖记录，事件流是追加式单源、唯一合法持久化形态）。
  *
- * **不参与生命周期状态机**（worker-log 同款——记账面与状态面正交）：fold 显式
+ * **不参与生命周期状态机**（worker-log 同款——记录面与状态面正交）：fold 显式
  * 跳过（foldRunEventCheckpoint），不占 RUN_MACHINE 表行，水位照常推进。
- * 硬约束（调研 S3）：覆盖记录只做记账持久化与 resume 生效值缺省，不进 worker
+ * 硬约束（调研 S3）：覆盖记录只做记录持久化与 resume 生效值缺省，不进 worker
  * 的 `$MODEL`、不改重建 spec 的 run 级模型、不碰回放一致性比对——覆盖走宿主
  * 派发侧覆写（决策六②），三者在场时回放哈希不受扰动。
  *
  * 写入面 = 宿主切换编排（U4b）经 journal append 单点直写（seq 由 journal 实装
  * 分配，W1 seq 契约：新写行信封必填正整数 seq）；不经 dispatchRunTrigger——
- * model-override 是非转移记账事件（不占 RUN_MACHINE 表行），
+ * model-override 是非转移记录事件（不占 RUN_MACHINE 表行），
  * appendTransition 首行 transition() 对无转移表行事件必抛 IllegalTransitionError，
  * 结构上进不了转移裁决链（RunDispatchSource = { runId, journalDir? } 对
  * interrupted 态 run 本可达，见 §8 验收场景 3 中断后补切；不可达的是转移通道而非
@@ -444,7 +444,7 @@ export interface RunSettledEvent extends EventEnvelope { // oe-exempt:20260929:f
   partialMembers?: PartialMemberReport[];
 }
 
-/** run 事件判别联合（D5 词表全集，[D4] 对齐 9 个 + model-override 记账 + worker-log 诊断；判别键 = type）。 */
+/** run 事件判别联合（D5 词表全集，[D4] 对齐 9 个 + model-override 记录 + worker-log 诊断；判别键 = type）。 */
 export type WorkflowRunEvent =
   | RunCreatedEvent
   | PhaseStartedEvent
@@ -480,14 +480,14 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
  * 单写者约束（D5；[F1-17] 裁决后按多写点现实登记）：append 的合法写点共三处，
  * 除此之外引擎/读侧一律不写——
  *   1. terminal-actions：dispatchRunTrigger 唯一投递入口（转移事件经
- *      appendTransition 的 journal.append 落账）+ 同模块 appendRunDiagnosticEvent
+ *      appendTransition 的 journal.append 写入记录）+ 同模块 appendRunDiagnosticEvent
  *      的 worker-log 诊断直写（best-effort 非转移诊断事件）；
  *   2. execution 层 subagent-service.ts persistRunOverride 的 model-override
- *      记账直写（非转移事件进不了转移裁决链，登记理由见 append 方法级注释）；
+ *      记录直写（非转移事件进不了转移裁决链，登记理由见 append 方法级注释）；
  *   3. orchestration 层 resume-run.ts appendResumeModelOverride 的 model-override
- *      记账直写（resume 显式 model 参数的统一覆盖记账——F1-26 后续项；同款非转移
+ *      记录直写（resume 显式 model 参数的统一覆盖记录——F1-26 后续项；同款非转移
  *      直写理由，写序 = run-resumed 转移之后、接管之前，失败走接管回滚围栏）。
- * 引擎侧事件经既有 run 事件通道上报后由写点落账，引擎不直接写 journal。类型层
+ * 引擎侧事件经既有 run 事件通道上报后由写点写入记录，引擎不直接写 journal。类型层
  * 无法约束调用方，该约束由实装与守卫共同保证。写点登记三处保持一致：本接口
  * append 方法级注释 + run-event-journal.ts scanRunEvents 读面注释。
  */
@@ -504,12 +504,12 @@ export interface RunEventJournal { // oe-exempt:20261023:framework:载荷契约�
  * dispatchRunTrigger（唯一投递入口——活体链与经 interruptRun /
  * settleRunAccounting 的收编冷路径都经它；resume 的复活转移由 resume-run 在锁
  * 段内经同一入口投递）+ terminal-actions.appendTransition 的 journal.append
- * 单写点 + execution 层 model-override 记账直写（subagent-service.ts
+ * 单写点 + execution 层 model-override 记录直写（subagent-service.ts
  * persistRunOverride，第二合法写点）+ orchestration 层 resume 显式 model 参数的
- * model-override 记账直写（resume-run.ts appendResumeModelOverride，第三合法写点
- * ——F1-26 后续项「补切 + 无参 resume 合一步」的统一记账通道）。直写登记理由：
+ * model-override 记录直写（resume-run.ts appendResumeModelOverride，第三合法写点
+ * ——F1-26 后续项「补切 + 无参 resume 合一步」的统一记录通道）。直写登记理由：
  * model-override 是非转移
-   * 记账事件（不占 RUN_MACHINE 表行），appendTransition 首行 transition()
+   * 记录事件（不占 RUN_MACHINE 表行），appendTransition 首行 transition()
    * 对无转移表行事件必抛 IllegalTransitionError——结构上进不了转移裁决链
    * （RunDispatchSource = { runId, journalDir? } 对 interrupted 态 run 本可达，
    * 不可达的是转移通道而非 run 本身）；同款直写先例 = appendRunDiagnosticEvent

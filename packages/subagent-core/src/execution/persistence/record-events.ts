@@ -24,7 +24,7 @@
 // 注册条目 id 直接定址，无需扫描）。无 .jsonl 后缀的结构性收益：session-reader
 // 的 .jsonl 扫描与 runtime legacy 目录扫描全部结构性忽略该文件族（「被忽略或被
 // 误读」两类风险一次排空）。清理归删主会话级联（runtime session-content-cascade，
-// 2026-10-12 裁决；统一保留维护轮不再是其回收通道）。
+// 2026-10-12 裁决；统一保留维护回合不再是其回收通道）。
 //
 // tail 增量读取（offset 续读 / 完整行边界 / 坏行宽容）不在本模块——event-tail.ts
 // 是域无关的 tail 原语层，本模块只提供 parseRecordEventFileLine 行解析器与
@@ -36,7 +36,7 @@ import { getLogger } from "../../core/logger.ts";
 // [§3.1.3 基座单源] append/scan 实现在 shared/jsonl-event-stream.ts（与 run journal
 // 共用同一实现体，差异经策略注入——本文件只提供 record 域策略）。
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
-// [subagent-observability u3] 轮收条事实字段类型（FailureCause/AgentUsageTotal 权威
+// [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import type { Epoch, ExecutionMode, ExecutionOutcome, ExecutionStatus, RecordOrigin, StopReason } from "../domain/record-types.ts";
@@ -128,7 +128,7 @@ export function isRecordEventHeaderLine(line: string): boolean {
 // ── 事件词表（D3 映射表，恰好 6 类）────────────────────────────
 
 /** 事件类型全集（判别键）。恰好 7 个——[subagent-model-switch §6.2] 增补第 7 类
- *  `record-model-override`（chat 域用户覆盖记账的持久化帧，见事件接口注释）。
+ *  `record-model-override`（chat 域用户覆盖记录的持久化帧，见事件接口注释）。
  *  原 6 类的增删须先改设计 D3 映射表再动此词表；本类由 subagent-model-switch
  *  设计 §6.2 裁决的载体语义（执行记录新增字段）按 record 域现行事实源架构落位
  *  （运行态写入的唯一合法落点 = 事件文件，登记实施单元 runlog）。 */
@@ -146,7 +146,7 @@ export type RecordEventType = (typeof RECORD_EVENT_TYPES)[number];
 
 /**
  * 旧名兼容映射表（[unified-delivery-semantics v13.1 波 7] 事件改名 `record-round-*`
- * → `record-execution-*`：轮（round）词随领域术语表退役为执行（agent run））。模块
+ * → `record-execution-*`：回合（round）词随领域术语表退役为执行（agent run））。模块
  * 私有——读侧唯一入口是下方同名归一函数（存量磁盘 events 文件的归一点在
  * **行解析层**（parseRecordEventLine）：旧名帧读入时归一为新名词表（磁盘旧帧零改写，
  * fold/比较面只见新词）。写侧只写新名（record-store-rounds 两帧 + record-restart-sweep
@@ -246,19 +246,19 @@ export interface RecordBoundEvent extends RecordEventEnvelope { // oe-exempt:202
  * [v13.1 波 7 改名] 旧名 `record-round-started`（解析层归一兼容，存量旧名帧读入
  * 即映射到本类型——磁盘零改写）。
  *
- * 对应现状写点（D3 表行 3）：resumeRound / reopen 后续轮（首轮经 created→bound
- * 隐含，续轮显式写入——record 轮次粒度事件进事件文件 是 D5 增量裁决：不进则
+ * 对应现状写点（D3 表行 3）：resumeRound / reopen 后续回合（首回合经 created→bound
+ * 隐含，续回合显式写入——record 回合粒度事件进事件文件 是 D5 增量裁决：不进则
  * .state 仍是事实源，事实源介质数降不到 1）。
  */
 export interface RecordExecutionStartedEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-execution-started";
-  /** 轮序号（递增，写侧计数链）。 */
+  /** 回合序号（递增，写侧计数链）。 */
   round: number;
   epoch: Epoch;
 }
 
 /**
- * `record-execution-idle`——执行（agent run）轮终收条（为什么停 + 轮统计快照）。
+ * `record-execution-idle`——执行（agent run）回合落定（为什么停 + 回合统计快照）。
  *
  * [v13.1 波 7 改名] 旧名 `record-round-idle`（解析层归一兼容，存量旧名帧读入
  * 即映射到本类型——磁盘零改写）。
@@ -269,30 +269,30 @@ export interface RecordExecutionStartedEvent extends RecordEventEnvelope { // oe
  * [subagent-observability §3.3.3] 帧停因事实链：`engineStopReason`/`failure`/
  * `promptDisposition` 承载引擎原值 + 失败分类 + 接管三态；`stopReason` 与内存
  * rec.stopReason 同源（写点 = roundStopReasonOf——引擎原值优先，旧引擎无事实时
- * 回落 kind 派生展示词，被接管轮不写）。消费方先读事实字段、缺省回落本值；历史帧
+ * 回落 kind 派生展示词，被接管回合不写）。消费方先读事实字段、缺省回落本值；历史帧
  * 解析按解析词表纪律放行（旧帧只有 stopReason，事实字段缺席）。
  */
 export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-execution-idle";
-  /** 轮终时点的累计轮数（[② 读侧换源] ——轮计数进轮终收条帧：revive 水合的折叠源，
-   *  原 `.record-binding` round 快照的承载接替；首轮轮终（无 round-started 帧）也在此
-   *  落盘轮计数）。 */
+  /** 回合结束时点的累计回合数（[② 读侧换源] ——回合计数进回合落定帧：revive 水合的折叠源，
+   *  原 `.record-binding` round 快照的承载接替；首回合结束（无 round-started 帧）也在此
+   *  落盘回合计数）。 */
   round: number;
   /**
-   * 轮终停因（与 rec.stopReason 同源——引擎原值 stop/error/aborted 优先，旧引擎
+   * 回合结束停因（与 rec.stopReason 同源——引擎原值 stop/error/aborted 优先，旧引擎
    * 无事实回落派生展示词；详见本帧头注）。
-   * undefined = 无停因可言的轮终（被接管轮——引擎未执行，§3.3.1 P6 第三形态）。
+   * undefined = 无停因可言的回合结束（被接管回合——引擎未执行，§3.3.1 P6 第三形态）。
    */
   stopReason?: StopReason;
   /**
    * [u3 事实字段] 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS 三态 stop/error/
    * aborted；产出方 = u1 判定链接线）。undefined = 引擎停因不可得（迁移期回落帧 /
-   * 被接管轮——引擎未执行无停因）。
+   * 被接管回合——引擎未执行无停因）。
    */
   engineStopReason?: StopReason;
   /**
    * [u3 事实字段] 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则；
-   * 结构 = SDK FailureCause 判别联合）。undefined = 无失败发生（成功轮 / 被接管轮）。
+   * 结构 = SDK FailureCause 判别联合）。undefined = 无失败发生（成功回合 / 被接管回合）。
    */
   failure?: FailureCause;
   /**
@@ -308,8 +308,8 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
    */
   observations?: string[];
   /**
-   * [u3 事实字段] 轮收条 usage 快照（最终尝试值——失败尝试 usage 经 journal
-   * auto_retry 帧可查，§3.3.1 P5 计账）。undefined = 引擎未上报结构化 usage。
+   * [u3 事实字段] 回合落定 usage 快照（最终尝试值——失败尝试 usage 经 journal
+   * auto_retry 帧可查，§3.3.1 P5 统计）。undefined = 引擎未上报结构化 usage。
    */
   usage?: AgentUsageTotal;
   /** [u3 事实字段] 重试尝试计数（auto_retry_start 帧数；无重试 = 缺省不落键）。 */
@@ -317,35 +317,35 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
   /**
    * [u3 §3.3.3/§3.3.4 失联清点附注] 清点事实标记（swept 标记 + evidence）——
    * 仅失联清点写点（startup sweep record 侧）落键，不进停因枚举（§3.3.3 走查补：
-   * 清点事实落轮收条附注）。undefined = 正常轮终帧。
+   * 清点事实落回合落定附注）。undefined = 正常回合结束帧。
    */
   swept?: { at: number; evidence: string };
   /**
-   * 轮被弃置的标记（与 .record-binding 的 lastAbandonedRound 同源；undefined = 无此
-   * 记录，null = 显式清空）。轮终是它的天然写点。
+   * 回合被弃置的标记（与 .record-binding 的 lastAbandonedRound 同源；undefined = 无此
+   * 记录，null = 显式清空）。回合结束是它的天然写点。
    */
   lastAbandonedRound?: AbandonedRoundMark | null;
-  /** 轮终时点的累计轮数快照（统计终值以 record-settled 为准，本值是过程快照）。 */
+  /** 回合结束时点的累计回合数快照（统计终值以 record-settled 为准，本值是过程快照）。 */
   turns: number;
-  /** 轮终时点的累计 token 快照（同上）。 */
+  /** 回合结束时点的累计 token 快照（同上）。 */
   totalTokens: number;
   /**
-   * 轮终 result 摘要锚（record-settled.resultSummary 同款截断摘要；可选——旧
-   * 事件行与空结果轮缺席）。承接 v1 轮终 result 显示信号（U8b：轮终迁移
-   * 恰翻 result，是「轮终等待续聊」的展示侧）——W1 停写 v1 entry 后轮终粒度的
+   * 回合结束 result 摘要锚（record-settled.resultSummary 同款截断摘要；可选——旧
+   * 事件行与空结果回合缺席）。承接 v1 回合结束 result 显示信号（U8b：回合结束迁移
+   * 恰翻 result，是「回合结束等待续聊」的展示侧）——W1 停写 v1 entry 后回合结束粒度的
    * result 断供由本锚补齐（终局全文仍只在 v2 终态条目一次性写，D1）。
    * [u3 空正文语义] 空串 = 无文本输出（纯工具调用收尾），非异常不告警。
    */
   resultSummary?: string;
   /**
-   * 轮终失败原因原文（可选——成功轮与旧 事件行缺席）。失败轮 outcome.reason
-   * 的轮粒度结构化承载（派生视图 error 供源；v1 rec.error 显示信号的 事件文件承接，
+   * 回合结束失败原因原文（可选——成功回合与旧 事件行缺席）。失败回合 outcome.reason
+   * 的回合粒度结构化承载（派生视图 error 供源；v1 rec.error 显示信号的 事件文件承接，
    * W1 终态同步 F2-2 裁决）。resultSummary 的失败摘要句是兼容形态，本字段是权威。
    */
   error?: string;
   /**
-   * [§3.3.6 evidence 取证指针] 失败轮的引擎子进程 stderr tee 文件绝对路径（可选——
-   * 成功轮引擎不上报；仅诊断引用，文件受引擎侧轮转与过期清理管辖，读侧不假设
+   * [§3.3.6 evidence 取证指针] 失败回合的引擎子进程 stderr tee 文件绝对路径（可选——
+   * 成功回合引擎不上报；仅诊断引用，文件受引擎侧轮转与过期清理管辖，读侧不假设
    * 其永存）。additive 可选字段，旧帧缺席零迁移。
    */
   stderrTeePath?: string;
@@ -385,7 +385,7 @@ export interface RecordReopenedEvent extends RecordEventEnvelope { // oe-exempt:
   type: "record-reopened";
   /** 递增后的新 epoch。 */
   epoch: Epoch;
-  /** 归零后的轮计数（恒 0——字段显式承载 D3「round 归零」载荷）。 */
+  /** 归零后的回合计数（恒 0——字段显式承载 D3「round 归零」载荷）。 */
   round: number;
   /**
    * 谱系引用（与 .record-binding 的 transcriptRef 同源——markReopened 是它的写点；
@@ -395,11 +395,11 @@ export interface RecordReopenedEvent extends RecordEventEnvelope { // oe-exempt:
 }
 
 /**
- * `record-model-override`——chat 域用户覆盖记账写入（模型切换意图帧）。
+ * `record-model-override`——chat 域用户覆盖记录写入（模型切换意图帧）。
  *
  * [subagent-model-switch §6.2] 用户覆盖的持久化载体 = 执行记录（事件流）新增字段：
  * 载荷即 {@link ModelOverride} 的意图形状——`ref` 恒为用户目标 ref（非引擎回读
- * 生效值，§6.4 生效值不进记账）；`thinkingLevel` 仅用户显式选择档位时携带。
+ * 生效值，§6.4 生效值不进记录）；`thinkingLevel` 仅用户显式选择档位时携带。
  * 不变量约束由形状构造性承载：帧后写覆盖 fold 槽位 → 至多一个生效覆盖（不变量 2）；
  * 切换操作不触碰 record-created 帧（`model` 盖章值不改写——不变量 5）。
  * 折叠消费：fold.modelOverride → revive 水合（hydrateReviveBaseline 缺省回填）+
@@ -409,7 +409,7 @@ export interface RecordModelOverrideEvent extends RecordEventEnvelope { // oe-ex
   type: "record-model-override";
   /** 用户目标模型 ref（结构单源 = SDK ModelRef 的结构等价形状；provider/modelId）。 */
   ref: { provider: string; modelId: string };
-  /** 用户显式选择的 thinking 档位（缺省 = 未选择，下一轮按解析链候选链裁决）。 */
+  /** 用户显式选择的 thinking 档位（缺省 = 未选择，下一回合按解析链候选链裁决）。 */
   thinkingLevel?: string;
   /** 覆盖下达时刻（epoch ms）——审计与「最近一次切换」判据。 */
   setAt: number;
@@ -492,11 +492,11 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
   identity: RecordCreatedEvent | undefined;
   /** 引擎绑定（record-bound 写入；zcode 运行窗口锚定的数据源）。 */
   bound: RecordBoundEvent | undefined;
-  /** 当前轮计数（round-started 携带 / reopened 归零；undefined = 无轮事件）。 */
+  /** 当前回合计数（round-started 携带 / reopened 归零；undefined = 无回合事件）。 */
   round: number | undefined;
   /** 当前 epoch（bound / round-started / reopened 携带；undefined = 恒 0 语义）。 */
   epoch: Epoch | undefined;
-  /** 最近一次轮终收条（stopReason + 轮统计快照）。 */
+  /** 最近一次回合落定（stopReason + 回合统计快照）。 */
   roundIdle: RecordExecutionIdleEvent | undefined;
   /** 当前终态（record-settled 写入、reopened/round-started 清除；undefined = 未终态）。 */
   settled: RecordSettledEvent | undefined;
@@ -508,11 +508,11 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
    * 既有 state 为初值时天然续接）。
    *
    * 语义：最后一条「状态承载帧」决定值——record-created / record-execution-started =
-   * running；record-execution-idle / record-settled / record-reopened = idle；记账帧
+   * running；record-execution-idle / record-settled / record-reopened = idle；记录帧
    *（record-bound / record-model-override）不改状态；空流 = 出生 running
    *（createRecord 的 status:"running" 字面量同源）。
    *
-   * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已落账的
+   * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已写入记录的
    * 写点」保证相等。tryEnterRunning / resurrectClosed 是尚未落帧的占用声明——
    * 该窗口内内存 running 与派生 idle 的差异是合法 claim window，不是漂移；
    * 核对调用点（record-status-projection.checkStatusProjection）必须避开该窗口。
@@ -521,7 +521,7 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
    */
   status: ExecutionStatus;
   /**
-   * 当前用户覆盖记账（record-model-override 写入；undefined = 从未被覆盖）。
+   * 当前用户覆盖记录（record-model-override 写入；undefined = 从未被覆盖）。
    * [subagent-model-switch] 后写覆盖语义（新帧整替旧值）——构造性满足「至多一个
    * 用户覆盖值」（不变量 2）；跨重启经 revive 水合 / 扫描派生视图恢复（解析第 0 层）。
    */
@@ -564,7 +564,7 @@ export function applyRecordEvent(
     case "record-bound":
       return { ...state, bound: event, epoch: event.epoch, lastSeq: event.seq, lastEvent: event };
     case "record-execution-started":
-      // 轮始 = 离开终态（可续实体从终态回边续跑的时序锚）
+      // 回合开始 = 离开终态（可续实体从终态回边续跑的时序锚）
       return {
         ...state,
         round: event.round,
@@ -575,7 +575,7 @@ export function applyRecordEvent(
         lastEvent: event,
       };
     case "record-execution-idle":
-      // 轮终 = 轮计数推进（帧载荷自带累计轮数——[② 读侧换源] revive 水合的折叠源）。
+      // 回合结束 = 回合计数推进（帧载荷自带累计回合数——[② 读侧换源] revive 水合的折叠源）。
       return {
         ...state,
         roundIdle: event,
@@ -599,7 +599,7 @@ export function applyRecordEvent(
       };
     case "record-model-override":
       // [subagent-model-switch] 后写覆盖（新帧整替旧值——覆盖替换幂等，不叠加）；
-      // 不清除 settled / 不动轮次（记账帧与生命周期正交——终态 record 的续聊复活
+      // 不清除 settled / 不动回合（记录帧与生命周期正交——终态 record 的续聊复活
       // 前下达的切换意图同样要随链恢复）。
       return { ...state, modelOverride: event, lastSeq: event.seq, lastEvent: event };
   }

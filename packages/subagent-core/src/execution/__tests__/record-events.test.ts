@@ -9,8 +9,8 @@
 //   |                       | parentRunId?/stepIndex?/rootSessionId/     |              |
 //   |                       | parentRecordId?/depth/mode/startedAt)      |              |
 //   | record-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.record-binding 写点）|
-//   | record-execution-started  | round 序号/epoch                           | resumeRound / reopen 后续轮 |
-//   | record-execution-idle     | stopReason/轮统计(turns/tokens 快照)/      | 轮终 markRoundIdle（.state 写点）|
+//   | record-execution-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
+//   | record-execution-idle     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 markRoundIdle（.state 写点）|
 //   |                       | result 摘要锚?                            |              |
 //   | record-settled        | stopReason/outcome/error?/endedAt/         | archive / markSettled / legacy 终态 |
 //   |                       | 统计终值/result 摘要锚                     |              |
@@ -121,7 +121,7 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
   afterEach(() => {
     fs.rmSync(journalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("事件类型全集恰为 7 类且互异（前 6 类增删须先改设计 D3 表；第 7 类 = subagent-model-switch §6.2 覆盖记账帧）", () => {
+  it("事件类型全集恰为 7 类且互异（前 6 类增删须先改设计 D3 表；第 7 类 = subagent-model-switch §6.2 覆盖记录帧）", () => {
     expect([...RECORD_EVENT_TYPES]).toEqual([
       "record-created",
       "record-bound",
@@ -210,7 +210,7 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
     expect(events.map((e) => e.type)).toEqual(["record-created", "record-settled"]);
   });
 
-  it("scan 对不存在文件返回空流（record 未落账 / 已清理）", async () => {
+  it("scan 对不存在文件返回空流（record 未写入记录 / 已清理）", async () => {
     expect(await createRecordEventStream(() => journalDir).scan("sa-none")).toEqual([]);
   });
 
@@ -366,7 +366,7 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     ];
   }
 
-  it("全量 fold：身份/绑定/轮/epoch/水位逐字段落位", () => {
+  it("全量 fold：身份/绑定/回合/epoch/水位逐字段落位", () => {
     const state = foldRecordEvents(lifecycleEvents());
     expect(state.identity?.id).toBe("sa-test-1");
     expect(state.bound?.engine).toBe("pi");
@@ -730,9 +730,9 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
 // （record-store.scanFile：identity entry → **事件流折叠**；[身份换源第二步] 后
 // binding 兜底路径已退场，折叠是 identity entry 之外的唯一身份源，统计域同源）。
 //
-// 背景（event-sourcing 收敛）：`.state` 收条与 `.record-binding` 读侧均已退场，
+// 背景（event-sourcing 收敛）：`.state` 落定与 `.record-binding` 读侧均已退场，
 // 事件流是身份域与统计域的唯一事实源（身份域 + model/thinkingLevel/worktree 在
-// record-created；sessionFile/engine/engineHandle 在 record-bound；收条与统计在
+// record-created；sessionFile/engine/engineHandle 在 record-bound；落定与统计在
 // record-settled / record-execution-idle）。
 //
 // 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要 record id，而子文件没有 identity
@@ -848,7 +848,7 @@ async function seedBoundFrame(recordsDir: string, sessionFile: string): Promise<
   });
 }
 
-/** 终局帧（收条换源面：终态收条 = 折叠结果，非 .state sidecar）。 */
+/** 终局帧（落定换源面：终态落定 = 折叠结果，非 .state sidecar）。 */
 async function seedSettledFrame(recordsDir: string): Promise<void> {
   const journal = createRecordEventStream(() => recordsDir);
   await journal.append(RECORD_ID, {
@@ -879,7 +879,7 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("created + bound + settled 事件在（无 .record-binding）→ collectRecords 重建，身份字段与收条全部来自折叠", async () => {
+  it("created + bound + settled 事件在（无 .record-binding）→ collectRecords 重建，身份字段与落定全部来自折叠", async () => {
     const file = writeIdentityLessChildSession(sessionsDir);
     await seedCreatedFrame(recordsDir);
     await seedBoundFrame(recordsDir, file);
@@ -910,10 +910,10 @@ describe("[身份换源] 无 identity entry 子文件的身份域 = 事件流折
     expect(rec.worktree).toBe(true);
     // 子文件锚（折叠路径必须把扫描到的文件路径带回 base）
     expect(rec.sessionFile).toBe(file);
-    // 终态收条（折叠的 record-settled 帧，非 .state sidecar）
+    // 终态落定（折叠的 record-settled 帧，非 .state sidecar）
     expect(rec.status).toBe("idle");
     expect(rec.stopReason).toBe("completed");
-    // [② 读侧换源] 统计域已换源折叠收条：endedAt/turns/totalTokens 取 settled 帧
+    // [② 读侧换源] 统计域已换源折叠落定：endedAt/turns/totalTokens 取 settled 帧
     //（原 binding 快照派生视图随读侧换源退场——登记项的落地翻转）。
     expect(rec.endedAt).toBe(STARTED_AT + 2000);
     expect(rec.turns).toBe(1);
@@ -1284,14 +1284,14 @@ describe("lastRoundFromFold：resultSummary 空串保真与旧帧缺席", () => 
     totalTokens: 10,
   } as const;
 
-  it("收条帧 resultSummary 空串 → lastRound.result 空串（键在场，非异常不告警语义）", () => {
+  it("落定帧 resultSummary 空串 → lastRound.result 空串（键在场，非异常不告警语义）", () => {
     const fold = foldRecordEvents([{ ...idleBase, seq: 1, resultSummary: "" }]);
     const lastRound = lastRoundFromFold(fold);
     expect(lastRound).toBeDefined();
     expect(lastRound).toHaveProperty("result", "");
   });
 
-  it("收条帧无 resultSummary（旧帧形态）→ lastRound 无 result 键（缺席 = 未记录，不伪造空串）", () => {
+  it("落定帧无 resultSummary（旧帧形态）→ lastRound 无 result 键（缺席 = 未记录，不伪造空串）", () => {
     const fold = foldRecordEvents([{ ...idleBase, seq: 1 }]);
     const lastRound = lastRoundFromFold(fold);
     expect(lastRound).toBeDefined();

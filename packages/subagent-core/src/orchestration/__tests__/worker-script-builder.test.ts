@@ -1317,7 +1317,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`buildWorkerScript runtime — [B-3]
     expect(res.exitCode).not.toBe(1);
   });
 
-  it("log() 内容不再随 return 消息的 workerLogs 带回（双份入账已退役）", async () => {
+  it("log() 内容不再随 return 消息的 workerLogs 带回（双份写入记录已退役）", async () => {
     const script = `
       phase("build");
       log("hello from script");
@@ -1325,7 +1325,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`buildWorkerScript runtime — [B-3]
     `;
     const res = await runWorker(script);
     expect(res.workerError).toBeUndefined();
-    // workerLogs 中不得出现 log() 的条目（否则主线程 log case + workerLogs 双份入账）
+    // workerLogs 中不得出现 log() 的条目（否则主线程 log case + workerLogs 双份写入记录）
     expect(someLogMessageContains(res.returnWorkerLogs, "hello from script")).toBe(false);
   });
 

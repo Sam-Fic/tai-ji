@@ -170,7 +170,7 @@ export function isAnchorResolvable(record: AnchorProbeShape): boolean {
 
 /** [U4 / §3.2.3] 冷查候选谓词（findColdLookupCandidate 的候选形态判定，判据单点）。
  *
- *  两态状态机下任何 record 都是候选：running（内存接管形态）与 idle（轮收尾 /
+ *  两态状态机下任何 record 都是候选：running（内存接管形态）与 idle（回合收尾 /
  *  磁盘重建单规则产出——旧终态遗留位 closedReason 只是读侧兼容展示位，不参与
  *  资格判定）。形态枚举 gate（closedReason ∈ 可重连集）随「万物可续」消亡。
  *  准入检查（探针 / worktree / 归属）在候选定位之后统一执行。 */
@@ -293,13 +293,13 @@ function resurrectColdRecord(
   if (anchor !== undefined) record.transcriptRef = anchor;
   // [review round2] 跨重启 worktree 绑定丢失防护：原 record 创建时启用了 worktree 隔离
   //（session entry 的 worktree 标志），但 WorktreeHandle 不可序列化、重建后恒缺失。
-  // 标记 hadWorktree，冷路径续轮检查据此拒绝续聊（防 spawn cwd 静默回落主 repo 破坏
+  // 标记 hadWorktree，冷路径续回合检查据此拒绝续聊（防 spawn cwd 静默回落主 repo 破坏
   // 隔离——正是 worktree 要防的并发写冲突场景）。close 不受影响（close 收尾写入 journal 记录
   // markSettledOut 不触本检查；旧 closeChatIdle 语义已改优雅收尾，泄漏的 worktree
   // 由 reaper 兜底回收）。
   // [U5 接管] 拒绝动作将改为自动重建 + patch 恢复（§3.2.5），检查语义届时重写。
   record.hadWorktree = found.worktree === true;
-  // [subagent-model-switch §6.2/P7] 用户覆盖记账水合：磁盘候选（fold 派生视图 / 内存源
+  // [subagent-model-switch §6.2/P7] 用户覆盖记录水合：磁盘候选（fold 派生视图 / 内存源
   // 派生视图）携带的 modelOverride 随冷复活进内存 record——主 agent 重启后解析第 0 层
   // 的恢复源（新 record 产物恒无覆盖，直接赋值即缺省回填语义）。
   type MutableOverrideRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };

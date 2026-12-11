@@ -442,7 +442,7 @@ const WORKER_TEMPLATE_PRE = [
   '          }',
   '          if (!hasSchema) {',
   '            // 散文返回（ask<string> / 未登记 typeKey）：原样回传文本，不做结构化硬校验——',
-  '            // 硬校验会让散文回复必然落「返回无效」分支（同日 fixer 两轮死因）。',
+  '            // 硬校验会让散文回复必然落「返回无效」分支（同日 fixer 两回合死因）。',
   '            return typeof raw === "string"',
   '              ? raw',
   '              : raw && typeof raw === "object" && "value" in raw ? String(raw.value) : String(raw?.text ?? raw ?? "");',

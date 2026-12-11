@@ -110,7 +110,7 @@ export interface FileCacheEntry {
   binding: Stamp | null;
   /**
    * 事件文件（`<recordsDir>/<id>.events`）戳（null = 无事件文件/无 id）。
-   * 缓存键的第四维：轮终收条写在 jsonl 末次写入**之后**，只比 jsonl 会漏掉收条变化
+   * 缓存键的第四维：回合落定写在 jsonl 末次写入**之后**，只比 jsonl 会漏掉落定变化
    * ——索引/缓存命中会端出过期的终态。
    */
   events: Stamp | null;
@@ -119,7 +119,7 @@ export interface FileCacheEntry {
 }
 
 /** 负缓存条目：确认无 identity 的文件（损坏/异构）。缓存「没有」这一事实，
- *  避免每轮扫描都全文 fallback 重读（全文读是 fallback 的成本主体）。 */
+ *  避免每回合扫描都全文 fallback 重读（全文读是 fallback 的成本主体）。 */
 export interface NegativeFileEntry {
   negative: true;
   jsonl: Stamp;
@@ -131,7 +131,7 @@ export interface NegativeFileEntry {
 /** fileCache 值类型：正常条目或负缓存条目。 */
 export type FileCacheValue = FileCacheEntry | NegativeFileEntry;
 
-/** scanFile 单文件本轮 stat 戳集合（jsonl + record 绑定写侧戳；[U4a / D3b (a)] alive
+/** scanFile 单文件本回合 stat 戳集合（jsonl + record 绑定写侧戳；[U4a / D3b (a)] alive
  *  戳退役——light 态不依赖 .alive，省去每文件一次 statSync）。binding 戳在统计/身份
  *  读侧换源事件流后只剩缓存键职责（绑定写点仍在——写点退场是后续批次），写侧每次
  *  覆盖写都会变 mtime，仍能正确击穿缓存。 */
@@ -208,8 +208,8 @@ function manifestStatusToExecution(m: ManifestRecord): ExecutionStatus | null {
  * 唯一通道——禁止全量事件流重放 fold 判定在途态，P0-25 红线）：快照两态权威词
  * executionStatus 优先、越界/缺席回落 legacy status 映射（与 manifestStatusToExecution
  * 同一套读侧判据——本函数是其谓词形态，同文件同源防漂移）。
- * true = 快照停在轮在途形态（轮始写点随 u3 落 manifest 派生视图——running 快照与
- * 在途轮一一对应；轮终写点刷 idle）。候选仍须经收条未写确认（markRoundIdle 的
+ * true = 快照停在回合在途形态（回合开始写点随 u3 落 manifest 派生视图——running 快照与
+ * 在途回合一一对应；回合结束写点刷 idle）。候选仍须经落定未写确认（markRoundIdle 的
  * 事件先落、manifest 后刷的崩溃半更新窗），确认通道在 sweep 编排侧。
  */
 export function manifestSnapshotInFlight(m: ManifestRecord): boolean {
@@ -434,13 +434,13 @@ export function isValidClosedReason(value: string | undefined): value is ClosedR
   return value !== undefined && CLOSED_REASONS.has(value);
 }
 
-/** 覆盖记账 ref 字段的形状检查（provider/modelId 全 string 才收）。 */
+/** 覆盖记录 ref 字段的形状检查（provider/modelId 全 string 才收）。 */
 function isValidModelOverrideRefShape(v: unknown): v is { provider: string; modelId: string } {
   return isPlainObjectShape(v) && typeof v.provider === "string" && typeof v.modelId === "string";
 }
 
 /**
- * manifest 覆盖记账字段的读侧形状检查（isEngineHandleShape 同款口径——未知 JSON 不裸收，
+ * manifest 覆盖记录字段的读侧形状检查（isEngineHandleShape 同款口径——未知 JSON 不裸收，
  * 外部写入垃圾归一 undefined）。
  */
 function isValidModelOverrideShape(
@@ -474,7 +474,7 @@ export function sameNullableStamp(a: Stamp | null, b: Stamp | null): boolean {
   return sameStamp(a, b);
 }
 
-/** 缓存条目与本轮 stat 戳全同（jsonl + 终态 sidecar + record 绑定，null 语义对齐）→ 零读取复用。 */
+/** 缓存条目与本回合 stat 戳全同（jsonl + 终态 sidecar + record 绑定，null 语义对齐）→ 零读取复用。 */
 export function isFreshCache(cached: FileCacheValue, stamps: FileStamps, events: Stamp | null): boolean {
   if (!sameStamp(cached.jsonl, stamps.jsonl) || !sameNullableStamp(cached.binding, stamps.binding)) {
     return false;
@@ -484,7 +484,7 @@ export function isFreshCache(cached: FileCacheValue, stamps: FileStamps, events:
 }
 
 /**
- * identity 三级定位——头部 64KB（首轮会话，~34%）→ 尾部 64KB（续聊场景最后一轮
+ * identity 三级定位——头部 64KB（首回合会话，~34%）→ 尾部 64KB（续聊场景最后一回合
  * session_start 追加，~65%）→ 全文 fallback（~0.2%）。均不解析 message entries。
  * size ≤ 头部读取上限时 head 读到的即全文，tail/anywhere 只会重复读同一份内容——
  * 直接判负（head miss = 全文无 identity），省去同内容两连读。
@@ -496,17 +496,17 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
 }
 
 /**
- * 折叠状态 → 终态收条（`.state` sidecar 退场的桥，① 读侧换源的落点）。
+ * 折叠状态 → 终态落定（`.state` sidecar 退场的桥，① 读侧换源的落点）。
  *
  * 产出形态 = { status: "idle", reason, endedAt }（`StateMarker` 的现役 idle 形态）：
- *   - `record-settled` 在场 → 终局收条（endedAt 用事件自带时间）；
- *   - 否则 `record-execution-idle` **且它是最后一条事件** → 轮终收条（endedAt 用该事件
- *     时间；记录停在轮终未终局）；
- *   - 其余 → undefined（无收条 = 在途中断，与 sidecar 缺席同语义）。
+ *   - `record-settled` 在场 → 终局落定（endedAt 用事件自带时间）；
+ *   - 否则 `record-execution-idle` **且它是最后一条事件** → 回合落定（endedAt 用该事件
+ *     时间；记录停在回合结束未终局）；
+ *   - 其余 → undefined（无落定 = 在途中断，与 sidecar 缺席同语义）。
  *
- * 「轮终收条须是最后一条事件」不是细节而是必需：续轮记录（round-idle 之后又
- * round-started）若仍按上一条 round-idle 映射，会把上一轮的停因当成当前停因写进
- * 运行中的记录——与 journal 派生视图侧「轮始清残留死因」同一条语义（`lastEvent` 判定）。
+ * 「回合落定须是最后一条事件」不是细节而是必需：续回合记录（round-idle 之后又
+ * round-started）若仍按上一条 round-idle 映射，会把上一回合的停因当成当前停因写进
+ * 运行中的记录——与 journal 派生视图侧「回合开始清残留死因」同一条语义（`lastEvent` 判定）。
  *
  * 纯函数：不做旧格式上行映射（那是 sidecar 存量兼容范围，随 sidecar 一起退场）。
  */
@@ -527,12 +527,12 @@ export function stateMarkerFromFold(fold: RecordEventFoldState | undefined): Sta
 
 /** fold 统计域派生视图（undefined = 该维无事件可派生，调用方保持缺省）。 */
 export type FoldStatistics = {
-  /** 当前轮计数（round-started / reopened 携带）。 */
+  /** 当前回合计数（round-started / reopened 携带）。 */
   round: number | undefined;
-  /** 轮统计快照（settled 终值或轮终过程快照）。 */
+  /** 回合统计快照（settled 终值或回合结束过程快照）。 */
   turns: number | undefined;
   totalTokens: number | undefined;
-  /** 收条时间（settled.endedAt / 轮终收条 ts）。 */
+  /** 落定时间（settled.endedAt / 回合落定 ts）。 */
   endedAt: number | undefined;
 };
 
@@ -547,12 +547,12 @@ const emptyStatsWithRound = (round: number | undefined): FoldStatistics =>
   round === undefined ? { ...EMPTY_FOLD_STATISTICS } : { ...EMPTY_FOLD_STATISTICS, round };
 
 /**
- * [② 读侧换源] 收条形统计（light 重建派生视图用）：`record-settled` 在场取终值
- * （turns/totalTokens/endedAt 均为终局定稿）；未终局且轮终收条是**最后一条事件**
- * 时取轮终快照（endedAt 用该事件 ts）；其余（在途 / 轮中续跑）不派生。
+ * [② 读侧换源] 落定形统计（light 重建派生视图用）：`record-settled` 在场取终值
+ * （turns/totalTokens/endedAt 均为终局定稿）；未终局且回合落定是**最后一条事件**
+ * 时取回合结束快照（endedAt 用该事件 ts）；其余（在途 / 回合中续跑）不派生。
  *
- * 「轮终收条须是最后一条事件」与 {@link stateMarkerFromFold} 同一条 lastEvent
- * 语义：续轮记录若按上一条 round-idle 映射，会把上一轮的统计当成当前态写进
+ * 「回合落定须是最后一条事件」与 {@link stateMarkerFromFold} 同一条 lastEvent
+ * 语义：续回合记录若按上一条 round-idle 映射，会把上一回合的统计当成当前态写进
  * 运行中的记录。
  */
 export function receiptStatisticsFromFold(fold: RecordEventFoldState | undefined): FoldStatistics {
@@ -578,7 +578,7 @@ export function receiptStatisticsFromFold(fold: RecordEventFoldState | undefined
 /**
  * [U7 / §3.2.7 统计口径单基准 + subagent-model-switch §6.2] fold → light 补派生视图
  * （store 扫描探测路径装配后调用）：统计域换源折叠（round/totalTokens/turns/endedAt
- * 在场即派生）+ 覆盖记账补派生视图（fold 有覆盖帧时 light 补带 modelOverride，冷复活
+ * 在场即派生）+ 覆盖记录补派生视图（fold 有覆盖帧时 light 补带 modelOverride，冷复活
  * 水合与内存表重建据此恢复）。索引命中路径不派生——覆盖帧追加必改 events 戳（缓存键
  * 第四维）→ 索引条目过期 → 落回探测分支，构造性无丢失窗口。
  */
@@ -594,19 +594,19 @@ export function projectFoldToLight(
   if (fold?.modelOverride !== undefined) {
     light.modelOverride = copyModelOverride(fold.modelOverride);
   }
-  // [subagent-observability §3.3.3/§3.3.6] 轮收条事实快照派生视图（fold 的轮终收条
+  // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照派生视图（fold 的回合落定
   // 帧 → lastRound）——重启后 fold 重建路径的内存读侧恢复源（与内存写点 rec.lastRound
-  // 同形）。result/turns 事实在收条帧上（resultSummary 摘要锚 + turns 快照），随
+  // 同形）。result/turns 事实在落定帧上（resultSummary 摘要锚 + turns 快照），随
   // lastRound 事实字段一并派生（list 消费方零二次查询）。
   const lastRound = lastRoundFromFold(fold);
   if (lastRound !== undefined) light.lastRound = lastRound;
 }
 
 /**
- * [subagent-observability §3.3.6] 轮终收条帧 → lastRound 读模型（fold 重建路径与
- * fold 直查通道共用的纯派生单点）。result 取收条帧 resultSummary 摘要锚（空串 =
- * 无文本输出——§3.3.3 空正文语义）；turns 取帧累计轮数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
- * undefined = fold 缺席或无轮终收条（从未收尾 / 存量旧帧）。
+ * [subagent-observability §3.3.6] 回合落定帧 → lastRound 读模型（fold 重建路径与
+ * fold 直查通道共用的纯派生单点）。result 取落定帧 resultSummary 摘要锚（空串 =
+ * 无文本输出——§3.3.3 空正文语义）；turns 取帧累计回合数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
+ * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧帧）。
  */
 export function lastRoundFromFold(
   fold: RecordEventFoldState | undefined,
@@ -628,9 +628,9 @@ export function lastRoundFromFold(
 }
 
 /**
- * [② 读侧换源] 基线形统计（revive 水合用）：settled ?? 最近轮终快照——**无**
- * last-event 检查。对齐 binding settle 快照的原语义（settle 写点落终值，轮中崩溃
- * 时上一轮快照仍是有效基线）：max 合并语义下取最近快照比取空更接近真值。
+ * [② 读侧换源] 基线形统计（revive 水合用）：settled ?? 最近回合结束快照——**无**
+ * last-event 检查。对齐 binding settle 快照的原语义（settle 写点落终值，回合中崩溃
+ * 时上一回合快照仍是有效基线）：max 合并语义下取最近快照比取空更接近真值。
  */
 export function baselineStatisticsFromFold(fold: RecordEventFoldState | undefined): FoldStatistics {
   if (fold === undefined) return { ...EMPTY_FOLD_STATISTICS };
@@ -767,9 +767,9 @@ export function identityFromFold(
 // 身份基底 → light/full 缓存条目 → 重建单规则
 // ============================================================
 
-/** identity 基底 + 收条矩阵 → 缓存条目（索引命中与探测重建两分支的公共装配点）。
+/** identity 基底 + 落定矩阵 → 缓存条目（索引命中与探测重建两分支的公共装配点）。
  *  统计域（round/turns/totalTokens/endedAt）不入本装配点——两分支各自的统计源不同
- *  （探测 = fold 统计派生视图，索引 = 索引自承收条），调用方装配后自行补映射到 light。 */
+ *  （探测 = fold 统计派生视图，索引 = 索引自承落定），调用方装配后自行补映射到 light。 */
 export function buildFileCacheEntry(
   base: IdentityHeaderRecon,
   file: string,
@@ -841,7 +841,7 @@ export function buildRecord(
       result: base.result,
       error: base.error,
       // [subagent-observability §3.3.5] lastError 随全量重建透传（session jsonl 的
-      // 错误事实扫描产物——错误事实只追加语义，跨轮可见）。
+      // 错误事实扫描产物——错误事实只追加语义，跨回合可见）。
       lastError: base.lastError,
       sessionFile: base.sessionFile,
       worktree: base.worktree,
@@ -891,22 +891,22 @@ export function buildRecord(
     };
   }
 
-  // ── [U3 / §3.2.4] 重建单规则：重建一律得 idle，stopReason 取自事件流收条
-  //（fold 折出的终局/轮终帧；无收条则 interrupted-by-restart）。崩溃恢复不再区分
+  // ── [U3 / §3.2.4] 重建单规则：重建一律得 idle，stopReason 取自事件流落定
+  //（fold 折出的终局/回合结束帧；无落定则 interrupted-by-restart）。崩溃恢复不再区分
   //「终态不可逆 / 纳管可保留 / 直断 gc」——不存在不可逆终态；崩溃后 running 只在
-  // 轮次在途时有意义，必然空闲。
+  // 回合在途时有意义，必然空闲。
   // [v13.1 波 7 收编登记] 本行是 SM-2「崩溃即空闲」恢复规则（进程生死二态），
   // **有意覆盖**事件流投影（fold.status 在崩溃后的 record-execution-started 尾帧上
   // 恒 running——进程已死则事实为 idle）：恢复规则不是第二套派生，是投影结果上的
   // 生存态修正；登记处 = record-events.ts RecordEventFoldState.status 注释（波 5）。
   markReconstructedStatus(rec, "idle");
   if (m.state !== undefined) {
-    // 收条（markSettled 写侧经 stateMarkerFromFold 折出，恒 status=idle）：stopReason =
+    // 落定（markSettled 写侧经 stateMarkerFromFold 折出，恒 status=idle）：stopReason =
     // 收尾 reason（值域 StopReason；非法/缺失 → interrupted-by-restart——「死因不可考
     // = 被打断」同族兜底）。closedReason 不写（settle 产出的 idle 无旧终态遗留位，
     // live ≡ reload 与内存 markSettled 形态构造性一致）；endedAt 不派生（内存 settle
-    // 非终态不写 endedAt——收条时间留给 binding 快照侧，U7 统计口径消费）。
-    // 旧 sidecar 收条的上行映射（cancelled/finalized → interrupted/disconnected）已随
+    // 非终态不写 endedAt——落定时间留给 binding 快照侧，U7 统计口径消费）。
+    // 旧 sidecar 落定的上行映射（cancelled/finalized → interrupted/disconnected）已随
     // `.state` 读侧退场删除：m.state 唯一来源 = stateMarkerFromFold，不产旧格式 status。
     const reason = m.state.reason?.trim();
     rec.stopReason = isValidStopReason(reason) ? reason : "interrupted-by-restart";
@@ -949,7 +949,7 @@ export function terminalManifestRecord(record: RecordExecutionState): ManifestRe
     model: record.model,
     engine: record.engine,
     engineHandle: record.engineHandle,
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记账随终态派生视图下行（与 derived 派生视图同域）。
+    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随终态派生视图下行（与 derived 派生视图同域）。
     ...(record.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
     ...(record.stepIndex !== undefined ? { stepIndex: record.stepIndex } : {}),
@@ -965,10 +965,10 @@ export function terminalManifestRecord(record: RecordExecutionState): ManifestRe
  *   1. idle ∧ closedReason 有值（桥接不变量「旧 closed 终态」读形态——现役生产者仅
  *      workflow D7 例外族（旧监督器放弃支已随 924ace33f 清退））→
  *      cancelled（reason='cancelled'）/ closed 二分；
- *   2. 其余（running / 轮间 idle（markSettled 无 closedReason）/ close 收尾
+ *   2. 其余（running / 回合之间 idle（markSettled 无 closedReason）/ close 收尾
  *      record）→ running
  *      （session-reader 视角的活跃成员，§3.2.8 行为变化声明：可续聊 record =
- *      活跃会话——settle/轮终后 stopReason=interrupted/completed/failed 的 record
+ *      活跃会话——settle/回合结束后 stopReason=interrupted/completed/failed 的 record
  *      也映射 running，
  *      「为什么停」经 executionStatus + 下游 stopReason 通道表达，不翻旧终态：
  *      settle 的 record 仍可 message 续聊，映射 closed 会让旧版把它当已完成分区成员，
@@ -996,7 +996,7 @@ function legacyManifestStatusFields(
  * 数据源 = SubagentRecord 派生视图（identity entry/binding + `.state` sidecar 矩阵，
  * D1「.state 权威 + entry 尽力」）——词汇双写同终态写侧。
  * [U2 两态桥接] 旧 status 三态派生收尾 legacyManifestStatusFields 单点：
- * markSettled 的轮间 idle（无 closedReason）与 markSettledOut 的收尾 record
+ * markSettled 的回合之间 idle（无 closedReason）与 markSettledOut 的收尾 record
  * 如实映射 legacy "running"（session-reader 视角的活跃成员，§3.2.8 下行映射）。
  * [U8 / B-restart] engine/engineHandle 域下行（zcode record 重启可见性兜底——
  * manifest 源派生视图据此恢复引擎身份与锚）。
@@ -1018,7 +1018,7 @@ export function derivedManifestRecord(rec: SubagentRecord): ManifestRecord {
     model: rec.model,
     engine: rec.engine,
     engineHandle: rec.engineHandle,
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记账随派生视图下行（manifest 源反查 parentRunId
+    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随派生视图下行（manifest 源反查 parentRunId
     // 是 run 级全切成员清单的可见性键；zcode 成员的 manifest 兜底载体缺它即漏成员）。
     ...(rec.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(rec.parentRunId !== undefined ? { parentRunId: rec.parentRunId } : {}),
@@ -1135,14 +1135,14 @@ export function recordToSubagent(r: RecordExecutionState): SubagentRecord {
     origin: r.origin,
     parentRunId: r.parentRunId,
     stepIndex: r.stepIndex,
-    // [subagent-model-switch §6.2] 用户覆盖记账随内存源派生视图（读模型可见部分——冷复活
+    // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷复活
     // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = record-model-override 事件
     // 帧（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。
     modelOverride: r.modelOverride,
-    // [subagent-observability §3.3.3/§3.3.6] 轮收条事实快照（markRoundIdle 写点产出，
-    // 直读透传——「上一轮怎么收尾」的内存读侧权威源）+ §3.3.5 派生 lastError（最后
-    // 一个非空轮失败——u2 只追加语义后跨轮可见）。undefined 自然缺省（本进程内尚无
-    // 轮终 / 旧数据）。
+    // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照（markRoundIdle 写点产出，
+    // 直读透传——「上一回合怎么收尾」的内存读侧权威源）+ §3.3.5 派生 lastError（最后
+    // 一个非空回合失败——u2 只追加语义后跨回合可见）。undefined 自然缺省（本进程内尚无
+    // 回合结束 / 旧数据）。
     lastRound: r.lastRound,
     lastError: r.lastError,
   };
@@ -1163,9 +1163,9 @@ export function recordToSubagent(r: RecordExecutionState): SubagentRecord {
  * 形态返回 undefined，本函数整体 no-op）。
  */
 /**
- * [subagent-model-switch §6.2/P7] 用户覆盖记账水合（缺省回填，非空不覆盖——与
+ * [subagent-model-switch §6.2/P7] 用户覆盖记录水合（缺省回填，非空不覆盖——与
  * transcriptRef 同构）：事件流 record-model-override 帧的折叠产物是跨重启后解析
- * 第 0 层的恢复源（主 agent 重启 → 冷复活 → record.modelOverride 在场 → 续聊轮
+ * 第 0 层的恢复源（主 agent 重启 → 冷复活 → record.modelOverride 在场 → 续聊回合
  * 解析命中覆盖）。折叠缺席（从未覆盖）时保持 undefined 零影响。
  */
 function hydrateModelOverride(
@@ -1178,17 +1178,17 @@ function hydrateModelOverride(
 }
 
 /**
- * [subagent-observability §3.3.6/§3.3.5] 轮收条事实与 lastError 水合（缺省回填，
+ * [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 水合（缺省回填，
  * 非空不覆盖——与 transcriptRef 同构）：
- *   - lastRound ← 最近轮终收条帧（fold.roundIdle）的事实字段。组装独立于
+ *   - lastRound ← 最近回合落定帧（fold.roundIdle）的事实字段。组装独立于
  *     {@link lastRoundFromFold}：读模型字段集不同——record 内的 RoundFacts 只收
  *     「派生不出来的事实」（result 正文经读侧 summarize 从聚合字段派生，不重复
- *     存储；turns 收进快照——聚合字段 turnCount 是 live 计数器，收条值随收条定格）。
- *   - lastError ← 最新带失败原文的收条帧（新旧以 lastEvent 判定，另一帧作回落）
- *     ——「最后一个非空轮失败」在 fold 单槽收条上的等价形。
+ *     存储；turns 收进快照——聚合字段 turnCount 是 live 计数器，落定值随落定定格）。
+ *   - lastError ← 最新带失败原文的落定帧（新旧以 lastEvent 判定，另一帧作回落）
+ *     ——「最后一个非空回合失败」在 fold 单槽落定上的等价形。
  *
- * 数据源 = 既有事件帧，零数据格式变更。已知边界：跨「失败轮 → 成功轮」后更早
- * 轮的失败原文 fold 不保留（单槽收条），此形态 lastError 以最近收条为准——完整
+ * 数据源 = 既有事件帧，零数据格式变更。已知边界：跨「失败回合 → 成功回合」后更早
+ * 回合的失败原文 fold 不保留（单槽落定），此形态 lastError 以最近落定为准——完整
  * 等价需事件流逐帧扫描或 fold 扩展失败事实槽。
  */
 /** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 RoundFacts——值域检查归一，
@@ -1206,7 +1206,7 @@ function hydrateRoundFactsAndError(record: RecordExecutionState, fold: RecordEve
   hydrateLastError(record, fold, idle);
 }
 
-/** fold.roundIdle 收条帧 → record 内 RoundFacts（只收「派生不出来的事实」字段集，见 hydrateRoundFactsAndError 头注）。 */
+/** fold.roundIdle 落定帧 → record 内 RoundFacts（只收「派生不出来的事实」字段集，见 hydrateRoundFactsAndError 头注）。 */
 function roundFactsFromIdle(
   idle: NonNullable<RecordEventFoldState["roundIdle"]>,
 ): RoundFacts {
@@ -1214,7 +1214,7 @@ function roundFactsFromIdle(
     ...(isRoundTerminalStopReason(idle.engineStopReason) ? { engineStopReason: idle.engineStopReason } : {}),
     ...(idle.failure !== undefined ? { failure: idle.failure } : {}),
     ...(idle.promptDisposition !== undefined ? { promptDisposition: idle.promptDisposition } : {}),
-    // [F1-46] 收条轮终轮数随水合恢复（live 值下一轮会推进，回落会漂移上一轮收条）。
+    // [F1-46] 落定回合结束回合数随水合恢复（live 值下一回合会推进，回落会漂移上一回合落定）。
     ...(idle.turns !== undefined ? { turns: idle.turns } : {}),
     ...(idle.stderrTeePath !== undefined ? { stderrTeePath: idle.stderrTeePath } : {}),
     ...(idle.usage !== undefined ? { usage: idle.usage } : {}),
@@ -1223,7 +1223,7 @@ function roundFactsFromIdle(
   };
 }
 
-/** lastError 水合（缺省回填，非空不覆盖）：最近帧带失败原文优先；最近帧无失败时回落另一收条槽（失败事实只追加不清空的内存语义——成功收条不抹掉更早的失败原文）。 */
+/** lastError 水合（缺省回填，非空不覆盖）：最近帧带失败原文优先；最近帧无失败时回落另一落定槽（失败事实只追加不清空的内存语义——成功落定不抹掉更早的失败原文）。 */
 function hydrateLastError(
   record: RecordExecutionState,
   fold: RecordEventFoldState,
@@ -1253,7 +1253,7 @@ export function hydrateReviveBaseline(record: RecordExecutionState, fold: Record
     record.transcriptRef = reopenedRef;
   }
   hydrateModelOverride(record, fold.modelOverride);
-  // [subagent-observability §3.3.6/§3.3.5] 轮收条事实与 lastError 随冷复活恢复
+  // [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 随冷复活恢复
   // （fold 是唯一事实源——重启后 record.lastRound/lastError 不再停在新进程缺省）。
   hydrateRoundFactsAndError(record, fold);
 }

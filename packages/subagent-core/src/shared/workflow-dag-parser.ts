@@ -17,7 +17,7 @@
  * - phase 归属 sound-or-multi（不产 default 分区）：节点 phase 事实 = 静态可达 phase
  *   字面量集合（沿调用者链保守近似，判定器 phaseFacts）——能证单一 → single+[p]；证不了
  *   单一但集合非空 → multi+集合；调用点位于体内含 phase() 的循环内（或调用者链上任一
- *   层如此）→ dynamic+集合（循环每轮可能切 phase，词法归属不可靠）；全链无 phase 上下文
+ *   层如此）→ dynamic+集合（循环每回合可能切 phase，词法归属不可靠）；全链无 phase 上下文
  *   → unphase+空集。节点的必选 phase 字段仅 single 携带真名，其余落
  *   WORKFLOW_DAG_DEFAULT_PHASE 作 legacy 展示桶（旧渲染层按 phase 归组的无损兜底——
  *   多 phase 节点本就不该落任何单一分区）；phases 分区清单恒不含 default。

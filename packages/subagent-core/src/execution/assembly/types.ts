@@ -232,10 +232,10 @@ export interface RunModelSwitchAggregateInput {
  * 聚合应答的成员态条目（三态语义权威 = 设计 §7.4）：
  * - `switched`：热切成功，携带该成员生效模型 ref + 生效 thinking 档位（引擎回读值，
  *   非请求值——同族替换时 ≠ 目标意图）；
- * - `not-active`：引擎定位不到该成员活跃子进程（已退出成员），覆盖走记账路径、
+ * - `not-active`：引擎定位不到该成员活跃子进程（已退出成员），覆盖走记录路径、
  *   重派时生效；
  * - `not-applicable`：该成员引擎 capability 不支持热切（发送前预检不支持），覆盖走
- *   记账路径；不算失败、不虚构生效值（过渡期混合引擎 run 的显式状态）。
+ *   记录路径；不算失败、不虚构生效值（过渡期混合引擎 run 的显式状态）。
  *
  * 生效值字段仅 switched 成员携带；非 switched 成员两字段缺省（无回读源不虚构）。
  */
@@ -435,25 +435,25 @@ export interface SubagentListItem {
    */
   outcome?: ProjectedOutcome;
   /**
-   * [subagent-observability §3.3.6 查询入口补全] 最近一轮的轮收条事实（引擎停因
-   * 原值 / 失败分类 / 接管三态 / 结果正文摘要 / turns / usage——「上一轮怎么收尾」
-   * 的查询侧真相通道）。undefined = 尚无已完成的轮（首轮在途 / 存量 record）。
+   * [subagent-observability §3.3.6 查询入口补全] 最近一回合的回合落定事实（引擎停因
+   * 原值 / 失败分类 / 接管三态 / 结果正文摘要 / turns / usage——「上一回合怎么收尾」
+   * 的查询侧真相通道）。undefined = 尚无已完成的回合（首回合在途 / 存量 record）。
    */
   lastRound?: SubagentListLastRound;
   /**
-   * [§3.3.6] 取证指针（轮收条附注载体）：事件文件定位 + fold 水位（journal seq 区间
+   * [§3.3.6] 取证指针（回合落定附注载体）：事件文件定位 + fold 水位（journal seq 区间
    * 上界）+ 失联清点标注。undefined = 事件流未接线 / 存量形态。
    */
   evidence?: SubagentListEvidence;
   /**
-   * [§3.3.5 派生 lastError] 最后一个非空轮失败（errors 只追加数组尾项——失败事实
-   * 跨轮可见，复活/续聊后仍可查）。undefined = 无失败事实（成功轮 / 存量）。
+   * [§3.3.5 派生 lastError] 最后一个非空回合失败（errors 只追加数组尾项——失败事实
+   * 跨回合可见，复活/续聊后仍可查）。undefined = 无失败事实（成功回合 / 存量）。
    */
   lastError?: string;
   /**
-   * [§3.3.3/§3.3.4 失联标注（清点结果）] 宿主重启失联清点命中的轮收条附注（swept
+   * [§3.3.3/§3.3.4 失联标注（清点结果）] 宿主重启失联清点命中的回合落定附注（swept
    * 标记 + evidence 摘要——恢复动作 = 查 evidence 指针；续聊即重建，或重新派发）。
-   * undefined = 非清点命中轮。
+   * undefined = 非清点命中回合。
    */
   swept?: { at: number; evidence: string };
   /**
@@ -477,7 +477,7 @@ export interface SubagentListItem {
  * 侧（renderer lastRound 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
  */
 export interface SubagentListLastRound {
-  /** 引擎停因原值（string 跨进程契约；undefined = 无停因——被接管轮）。 */
+  /** 引擎停因原值（string 跨进程契约；undefined = 无停因——被接管回合）。 */
   engineStopReason?: string;
   /** 失败分类（收尾边沿一次产出）。undefined = 无失败发生。 */
   failure?: FailureCause;
@@ -485,9 +485,9 @@ export interface SubagentListLastRound {
   promptDisposition?: "started" | "queued" | "handled";
   /** 结果正文摘要（journal 摘要锚同源截断；空串 = 无文本输出）。 */
   result?: string;
-  /** 本轮结束时的累计轮数。 */
+  /** 本回合结束时的累计回合数。 */
   turns?: number;
-  /** 轮收条 usage 快照（最终尝试值）。 */
+  /** 回合落定 usage 快照（最终尝试值）。 */
   usage?: AgentUsageTotal;
   /** 重试尝试计数（auto_retry_start 帧数）。 */
   retryAttempts?: number;
@@ -499,12 +499,12 @@ export interface SubagentListLastRound {
    */
   observations?: string[];
   /**
-   * 引擎子进程 stderr tee 文件绝对路径（失败轮诊断引用——AgentOutcome.stderrTeePath
+   * 引擎子进程 stderr tee 文件绝对路径（失败回合诊断引用——AgentOutcome.stderrTeePath
    * 事实透传）。仅诊断引用：文件受引擎侧轮转与过期清理管辖，读侧不得假设其永存。
-   * undefined = 成功轮 / 引擎未上报。
+   * undefined = 成功回合 / 引擎未上报。
    */
   stderrTeePath?: string;
-  /** 失联清点附注（清点写点落键）。undefined = 非清点命中轮。 */
+  /** 失联清点附注（清点写点落键）。undefined = 非清点命中回合。 */
   swept?: { at: number; evidence: string };
 }
 
@@ -518,9 +518,9 @@ export interface SubagentListEvidence {
    */
   lastSeq?: number;
   /**
-   * 引擎子进程 stderr tee 文件绝对路径（最近轮收条携带的失败诊断引用——仅诊断
+   * 引擎子进程 stderr tee 文件绝对路径（最近回合落定携带的失败诊断引用——仅诊断
    * 引用：文件受引擎侧轮转与过期清理管辖，读侧不得假设其永存）。
-   * undefined = 无失败轮 / 引擎未上报。
+   * undefined = 无失败回合 / 引擎未上报。
    */
   stderrTeePath?: string;
 }
@@ -565,22 +565,28 @@ export interface CancelResponse {
  * message 的内层响应（挂在 SubagentToolResult.messageResponse，决策 10 瘦身）。
  *
  * 受理词 v13.1（design「用户可见结果清单」/ api §2）：`delivered` 措辞退役，更名
- * `accepted`——本通道受理即派发（idle 翻边 / 轮间直派；在途轮忙拒 throw），不承诺
- * 送达，「delivered」是失败点 #4 措辞根源（攻击 #18）。
+ * `accepted`——本通道受理不承诺即时送达，「delivered」是失败点 #4 措辞根源（攻击 #18）。
  *
- * api §2 完整形态 `{accepted:true, deliveryId}` 中的 deliveryId = 投递记录行寻址键，
- * 语义载体是本通道的持久承诺集（delivery-records/<target>.jsonl + session_start
- * 重放）——该承诺集接线已登记为 R10 后续波（design §10；忙拒转「入队等下一批」
- * 同批落地），本字段随接线同批补齐；先行返回不可寻址的 id 会诱导 message_manage
- * no-target 循环（ADR-0122 ⑨：回执不虚设 affordance）。
+ * [subagent-message-steer / R10 改裁决] busy（在途回合）目标从忙拒 throw 改为受理
+ * 入队 + steer 送达（用户裁决：与 composer 对在跑会话输入后发送等价）。回执新增
+ * `delivery` 形态字段（受理事实的即时形态，消费事实由落定边沿 verdict / 重放兑底）：
+ *   - `dispatched`：目标回合之间空闲 → 已直派新回合（承诺随派发兑现）；
+ *   - `steer`：目标在途回合 → 已走引擎插播通道（prompt + streamingBehavior:'steer'，
+ *     与 composer 对在跑会话发送同义）；写入落空由落定边沿降级留守（回执不回改）；
+ *   - `queued`：目标在途回合且插播不可用（引擎位非 native / 无语义锚）→ 持久承诺
+ *     留守，下一回合边界或启动重放补投。
+ * `deduped` = 同 clientUuid 历史承诺命中（重复发送未产生第二次投递）。
  *
- * [R1 删除记录] 旧 PendingMessage（在途消息缓存条目，消费确认制，设计决策 6 状态×
- * interrupt 映射）已随 deliverToRunning 一并删除——SP-5 upgrade 后无生产调用方，
- * 配套三段消费链（push / message_start shift / redeliverPending 补投）全部不可达。
- * 详见 subagent-service.ts 的删除记录注释。
+ * **勿重发纪律**：受理即持久承诺（崩溃/断连由启动重放补投），父 agent 收到
+ * accepted 后不得重发同文（重发将产生第二次投递——同 clientUuid 幂等键仅在
+ * 工具重试形态（同 toolCallId）生效）。
  */
 export interface MessageResponse {
   accepted: true;
+  /** 受理回执的送达形态（见类注三分支）。 */
+  delivery?: "dispatched" | "steer" | "queued";
+  /** 同 clientUuid 历史承诺命中（重复受理幂等）。 */
+  deduped?: boolean;
 }
 
 /**
@@ -662,7 +668,7 @@ export interface SubagentRecord {
    */
   closedReason?: ClosedReason;
   /**
-   * 展示维度（永久会话模型 §3.2.1，U2 additive 派生视图）：上一轮为什么停。内存源经
+   * 展示维度（永久会话模型 §3.2.1，U2 additive 派生视图）：上一回合为什么停。内存源经
    * recordToSubagent 派生视图；磁盘重建走 v2 条目链（record-store-rebuild.ts
    * v2PairToRecord / projectFoldToLight——v2 条目契约不承载 closedReason，停因随
    * journal fold 事实恢复）；legacy closed（存量 entry）的展示归一由 runtime 侧
@@ -671,21 +677,21 @@ export interface SubagentRecord {
    */
   stopReason?: StopReason;
   /**
-   * [subagent-observability §3.3.3] 最近一轮的轮收条事实快照（markRoundIdle 写点
-   * 产出 → recordToSubagent 直读 / fold 重建经 projectFoldToLight 恢复——「上一轮
-   * 怎么收尾」的读模型权威源）。undefined = 尚无已完成的轮（首轮在途 / 存量）。
+   * [subagent-observability §3.3.3] 最近一回合的回合落定事实快照（markRoundIdle 写点
+   * 产出 → recordToSubagent 直读 / fold 重建经 projectFoldToLight 恢复——「上一回合
+   * 怎么收尾」的读模型权威源）。undefined = 尚无已完成的回合（首回合在途 / 存量）。
    */
   lastRound?: SubagentListLastRound;
   /**
    * [subagent-observability §3.3.6] 取证指针（查询漏斗 mergedRecords 单点附加，
    * 见 record-store.attachListEvidence）：eventsFile（`<recordsDir>/<id>.events`，
    * D3 落点推导）+ lastSeq（fold 水位 = 已接受事件最高 seq）+ stderrTeePath（最近
-   * 轮收条的引擎诊断 tee 路径，仅诊断引用不假设文件永存）。undefined = 事件流
+   * 回合落定的引擎诊断 tee 路径，仅诊断引用不假设文件永存）。undefined = 事件流
    * 未接线（纯内存形态）/ 无事件流事实（entry-only / manifest-only 存量）。
    */
   evidence?: SubagentListEvidence;
   /**
-   * [§3.3.5 派生 lastError] 最后一个非空轮失败（内存源 = record.lastError；磁盘
+   * [§3.3.5 派生 lastError] 最后一个非空回合失败（内存源 = record.lastError；磁盘
    * 重建路径事实不可得时缺省——errors 数组的持久化权威 = agent 事件流，见
    * RecordExecutionState.errors）。
    */
@@ -724,7 +730,7 @@ export interface SubagentRecord {
   model: string | undefined;
   thinkingLevel: string | undefined;
   /**
-   * 用户覆盖记账（[subagent-model-switch §6.2]，与 {@link RecordExecutionState.modelOverride}
+   * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link RecordExecutionState.modelOverride}
    * 同源派生视图：内存源 recordToSubagent / 事件流折叠 scanFile 补充派生视图）。additive：
    * undefined（存量 / 从未覆盖）零迁移。持久化权威 = record-model-override 事件帧
    * （写点 = store.markModelOverride），本字段是读模型可见部分（冷复活水合 + 覆盖
@@ -747,10 +753,10 @@ export interface SubagentRecord {
    */
   worktree?: boolean;
   /**
-   * 对话轮次计数（modeless 波1 起全 record 语义）。随轮次事件帧持久化
+   * 对话回合计数（modeless 波1 起全 record 语义）。随回合事件帧持久化
    * （round-started 携带 / round-idle 推进 / reopened 归零），跨重启由
    * projectFoldToLight（磁盘重建）/ hydrateReviveBaseline（冷复活水合）从事件流
-   * 折叠恢复。undefined = 尚无轮次事件（新 record 首轮运行前）。内存源由
+   * 折叠恢复。undefined = 尚无回合事件（新 record 首回合运行前）。内存源由
    * recordToSubagent 从 RecordExecutionState.round 派生视图。
    */
   round?: number;

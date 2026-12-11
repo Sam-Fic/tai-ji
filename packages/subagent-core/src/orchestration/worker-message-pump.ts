@@ -169,9 +169,9 @@ function isOrphanedCall(run: WorkflowRun, callId: number, call: AgentCall): bool
 }
 
 // ── [D3] phase 收束判定（phase-settled 的壳侧裁决面）─────────────
-// 账本状态与记账原语（notePhaseDispatched / settlePhaseLedger / forgetPhaseSettlement
+// 记录集状态与记录原语（notePhaseDispatched / settlePhaseLedger / forgetPhaseSettlement
 // / resetPhaseSettlementTrackerForTest）在 terminal-actions 投递域宿主侧——本侧
-// 只保留消息路由消费（派发记账 + 收束判定落帧），见下方消费点。
+// 只保留消息路由消费（派发记录 + 收束判定落帧），见下方消费点。
 
 // ── [U2] canonical JSON 工具（场景 13：schema 哈希稳定）─────────
 
@@ -481,8 +481,8 @@ function dispatchAgentCall(
   };
   run.state.trace.append(node);
 
-  // [D3] phase 收束账本记账（phase-settled 判定的派发半边；无 phase 归属的 call
-  // 不入账——phase-settled 只对显式 phase 写入 journal 记录，空值检查在 notePhaseDispatched 内）。
+  // [D3] phase 收束记录集记录（phase-settled 判定的派发半边；无 phase 归属的 call
+  // 不写入记录——phase-settled 只对显式 phase 写入 journal 记录，空值检查在 notePhaseDispatched 内）。
   notePhaseDispatched(run.runId, msg.phase);
 
   // 构建 AgentCall（opts 形状对齐 AgentCallOpts；schema: unknown → Record）
@@ -594,7 +594,7 @@ function dispatchAgentCall(
       if (call.result) postAgentResult(run, msg.callId, call.result, false);
       // [P1b-1] agent-settled 写入 journal 记录（引擎终态应答，D5 载荷表；置于 budget 终局检查
       // 之前——record 序 = agent-settled 先、budget 的 run-settled 后）。signal abort
-      // = agent 粒度 cancelled。写入 journal 记录后进行 [D3] phase 收束判定（账本 settled 计数
+      // = agent 粒度 cancelled。写入 journal 记录后进行 [D3] phase 收束判定（记录集 settled 计数
       // 追平 dispatched 即落 phase-settled——先于 run-settled 帧，phase 收束语义
       // 先于 run 终局）。
       dispatchAgentSettled(run, call, signal.aborted);
@@ -668,10 +668,10 @@ function lookupBoundRecordIdSync(runId: string, name: string): string | undefine
 }
 
 /**
- * [D3] phase 收束判定与写入 journal 记录：该 phase 账本 settled 计数追平 dispatched 时落
- * phase-settled 帧并标记登记项完成（账本与记账原语在 terminal-actions——settlePhaseLedger
+ * [D3] phase 收束判定与写入 journal 记录：该 phase 记录集 settled 计数追平 dispatched 时落
+ * phase-settled 帧并标记登记项完成（记录集与记录原语在 terminal-actions——settlePhaseLedger
  * 含空串检查与无条目 false，语义同前：仅显式 phase 参与、无 phase 归属的 call
- * 落定不影响任何账本）。竞态说明：账本是过程内派发/落定序的镜像（同 runId 内
+ * 落定不影响任何记录集）。竞态说明：记录集是过程内派发/落定序的镜像（同 runId 内
  * dispatchAgentCall 与其完成链天然按事件循环序推进），终局/中断路径不经此判定
  * （phase-settled 只在 running/settling 自环行合法——写入 journal 记录于 run-settled 之前的
  * 调用序构造性满足表内转移；让位形态（IllegalTransitionError）由 reportDispatchFailure

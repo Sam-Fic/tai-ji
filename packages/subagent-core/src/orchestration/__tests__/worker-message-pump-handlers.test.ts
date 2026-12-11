@@ -1126,13 +1126,13 @@ describe("dispatchAgentCall 写入 journal 记录（失败单次终态，零假�
 
 // ── 6. 回放不受扰动（subagent-model-switch §6.6 决策六 / 验收场景 3 通过标准）──
 //
-// 覆盖记账走宿主派发侧覆写（决策六②），不进 worker 的 $MODEL、不改重建 spec 的
+// 覆盖记录走宿主派发侧覆写（决策六②），不进 worker 的 $MODEL、不改重建 spec 的
 // run 级模型、不碰回放一致性比对——三者在场时 resume 重放的历史 call 回话不受
 // 扰动。mock 表驱动：journal 覆盖帧在场（model-override B）+ 历史 opts 含旧
 // model → 同 opts 重放命中 cached 回话（零 mismatch、零终局）；对照行 = 无覆盖
 // 的现状行为。反向断言（表外负样本）：漂移照旧检出——覆盖帧不构成比对豁免。
 
-describe("回放不受扰动（覆盖记账在场，历史旧 model 不触发 replay input mismatch）", () => {
+describe("回放不受扰动（覆盖记录在场，历史旧 model 不触发 replay input mismatch）", () => {
 
   beforeEach(() => {
     journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "pump-run-events-"));

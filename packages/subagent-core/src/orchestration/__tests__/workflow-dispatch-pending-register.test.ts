@@ -1,6 +1,6 @@
 // src/orchestration/__tests__/workflow-dispatch-pending-register.test.ts
 //
-// 复活/出生登记（ADR-0202）默认档守护合并产物（test-growth cpu/files 棘轮并簇）：
+// 复活/出生登记（ADR-0202）默认档守护合并产物（test-growth cpu/files 棘回合并簇）：
 // workflow 派发出生登记 + 复活登记三个发射缝，两文件同产物（原 execution/__tests__/
 // workflow-dispatch-pending-register.test.ts 出生侧并入；mock 相对路径已改写到本目录
 // 视角，模块解析目标不变）。harness 单点在

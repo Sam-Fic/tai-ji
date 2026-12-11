@@ -7,34 +7,34 @@
 //
 // 判定谓词（全部事实，两步）：
 //   ① 候选枚举 = manifest 快照在途形态（executionStatus=running——manifest 快照通道，
-//      禁全量事件流重放 fold 判定在途态，P0-25 红线）。轮始写点（markRoundStarted
-//      的 manifest 派生视图刷新，u3 同批落地）保证 running 快照与在途轮一一对应。
-//   ② 命中确认 = 事件流停在「轮在途」形态（轮收条未写）——逐候选读该 record 的
-//      事件文件判末帧（有轮终/终局收条即让位：markRoundIdle 事件先落、manifest 后刷
-//      的崩溃半更新窗内孤儿已自收尾，不重复补写、不覆写真实轮收条）。逐候选一次
+//      禁全量事件流重放 fold 判定在途态，P0-25 红线）。回合开始写点（markRoundStarted
+//      的 manifest 派生视图刷新，u3 同批落地）保证 running 快照与在途回合一一对应。
+//   ② 命中确认 = 事件流停在「回合在途」形态（回合落定未写）——逐候选读该 record 的
+//      事件文件判末帧（有回合结束/终局落定即让位：markRoundIdle 事件先落、manifest 后刷
+//      的崩溃半更新窗内孤儿已自收尾，不重复补写、不覆写真实回合落定）。逐候选一次
 //      有界读与 run 侧判定核逐 run 读 journal 同款比例（候选 = 崩溃残留，常态近零）。
 //
 // 活体判定 = 宿主代际归属：本清点只在启动扫描时点运行（先于任何 pi spawn + 单实例
 // 锁，同 run 侧创建顺序契约）——此刻判读在途的 record 其执行者只可能是上一生命周期的
 // 孤儿；孤儿引擎进程即使仍存活（.alive 探针核入 evidence 留证），宿主重启后已失去
-// 轮终簿记的归属代际，判失联。进程清理归既有 sweep，清点不承担杀进程职责。
+// 回合结束记录的归属代际，判失联。进程清理归既有 sweep，清点不承担杀进程职责。
 //
-// 命中处置（§3.3.4）：轮收条补写「失联」（停因复用 interrupted-by-restart + 清点
-// 附注 swept——清点事实落轮收条附注，不进停因枚举，§3.3.3）+ manifest 快照刷新
+// 命中处置（§3.3.4）：回合落定补写「失联」（停因复用 interrupted-by-restart + 清点
+// 附注 swept——清点事实落回合落定附注，不进停因枚举，§3.3.3）+ manifest 快照刷新
 // （executionStatus=idle + 收编停因上派生视图，镜像 buildAdoptedManifestProjection
 // 字段形——占用判据与计数自此摘除，manifest 直读主路径同步收敛）+ 统计快照取上一
-// 收条值（缺帧诚实 0，同 run 侧收编）。record 会话本体保留——续聊即重建（resume
+// 落定值（缺帧诚实 0，同 run 侧收编）。record 会话本体保留——续聊即重建（resume
 // 锚点），归档照常走 gc。
 //
 // pending 债结清（结清值 = lost，§3.3.6 结清枚举）：本清点运行在 runtime 进程启动
 // 段——主 session 文件属 pi 进程序列（appendEntry 通道不存在，pi-owned 文件禁触碰），
 // 结清发射归 session reattach 侧的对账 sweep（registry-reconcile：lookupRecordState
-// 读失联收条事实 → lost，同批接线）。本模块只落事实，不做跨进程代写。
+// 读失联落定事实 → lost，同批接线）。本模块只落事实，不做跨进程代写。
 //
 // 失败语义：单 record 处置失败 = warn 留痕 + 继续其余；目录级枚举失败逐目录折进
 // errors 摘要。结构性不 reject——清点是旁路维护，绝不放大为启动失败（同 startup-sweep
 // 纪律）。幂等：命中处置后 manifest executionStatus=idle（二次扫描不再命中）；
-// 收条未写确认对半更新窗同样让位，重复启动不重复追加。
+// 落定未写确认对半更新窗同样让位，重复启动不重复追加。
 
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,14 +59,14 @@ import type { SweepLogChannel } from "./startup-sweep.ts";
 /** 结果行前缀（startup-sweep 同通道同前缀，结果行随主扫描行之后落位）。 */
 const LOG_PREFIX = "[subagents] startup sweep (records):";
 
-/** 失联清点轮收条附注的停因值（§3.3.3：复用宿主中断族事实词，不新增停因枚举成员）。 */
+/** 失联清点回合落定附注的停因值（§3.3.3：复用宿主中断族事实词，不新增停因枚举成员）。 */
 export const SWEPT_STOP_REASON = "interrupted-by-restart" as const;
 
 /** record-restart-sweep 的结果（计数 + 错误摘要，供 startup-sweep 合流与单测断言）。 */
 export interface RecordRestartSweepResult { // oe-exempt:20261024:framework:startupSweep 合流结果契约——主扫描行与单测断言消费的跨包结构类型
-  /** 补写失联轮收条 + 摘除占用的 record 数。 */
+  /** 补写失联回合落定 + 摘除占用的 record 数。 */
   swept: number;
-  /** 候选中未清点的数（收条已在——半更新窗让位；manifest 损坏跳过）。 */
+  /** 候选中未清点的数（落定已在——半更新窗让位；manifest 损坏跳过）。 */
   skipped: number;
   /** 错误摘要（目录级/单 record 处置失败逐条；空数组 = 全程无失败）。 */
   errors: string[];
@@ -94,9 +94,9 @@ async function listSubagentRecordsDirs(dataDir: string): Promise<string[]> {
     .map((ent) => getSessionSubagentRecordsDir(String(ent.name), base));
 }
 
-/** 收条统计与轮计数的 carry-forward 载体（上一收条值——缺帧诚实 0；round 维在
- *  轮始帧处翻转为轮始轮数，见 {@link judgeEventTail} 头注）。 */
-interface LastReceiptStats { // oe-exempt:20261024:framework:清点收条内部汇总结构，仅 record-restart-sweep 单消费点（Rule of Three 未满，非 ports/SDK 契约）
+/** 落定统计与回合计数的 carry-forward 载体（上一落定值——缺帧诚实 0；round 维在
+ *  回合开始帧处翻转为回合开始回合数，见 {@link judgeEventTail} 头注）。 */
+interface LastReceiptStats { // oe-exempt:20261024:framework:清点落定内部汇总结构，仅 record-restart-sweep 单消费点（Rule of Three 未满，非 ports/SDK 契约）
   round: number;
   turns: number;
   totalTokens: number;
@@ -104,15 +104,15 @@ interface LastReceiptStats { // oe-exempt:20261024:framework:清点收条内部�
 
 /**
  * 事件流末帧判读（命中确认 + 统计 carry-forward 单点）：
- *   - "in-flight"  = 轮收条未写（末帧 ∈ 轮始前族 created/bound/round-started/reopened/
+ *   - "in-flight"  = 回合落定未写（末帧 ∈ 回合开始前族 created/bound/round-started/reopened/
  *                    model-override）——在途形态成立；
- *   - "settled"    = 末帧是轮终/终局收条（round-idle / settled）——孤儿已自收尾，
+ *   - "settled"    = 末帧是回合结束/终局落定（round-idle / settled）——孤儿已自收尾，
  *                    manifest 快照只是半更新窗滞后，让位不补写。
- * 附带上一收条统计（swept 收条的 turns/totalTokens carry-forward——收条缺帧时
- * 诚实 0，与 run 侧收编统计口径一致）。round 维在轮终/终局收条处取收条值，在
- * 轮始帧处翻转为轮始轮数（markRoundStarted 写「已收尾轮数」）——补写轮终语义值 =
- * 轮始轮数 + 1（对齐 markRoundIdle 递增后落帧），reopen（round 归零帧）后的首个
- * 在途轮因此不再携带旧世代轮数。轮始帧是唯一的 round 翻转点：reopen 后尚未轮始的
+ * 附带上一落定统计（swept 落定的 turns/totalTokens carry-forward——落定缺帧时
+ * 诚实 0，与 run 侧收编统计口径一致）。round 维在回合结束/终局落定处取落定值，在
+ * 回合开始帧处翻转为回合开始回合数（markRoundStarted 写「已收尾回合数」）——补写回合结束语义值 =
+ * 回合开始回合数 + 1（对齐 markRoundIdle 递增后落帧），reopen（round 归零帧）后的首个
+ * 在途回合因此不再携带旧世代回合数。回合开始帧是唯一的 round 翻转点：reopen 后尚未回合开始的
  * record 不刷 running 快照（markReopened 不写 manifest 派生视图），不进清点候选，
  * 本判读不会被消费。
  */
@@ -138,8 +138,8 @@ function judgeEventTail(events: readonly RecordEvent[]): {
         totalTokens: event.totalTokens,
       };
     } else if (event.type === "record-execution-started") {
-      // 轮始帧 = 回到在途（续轮形态——轮终收条让位语义被轮始翻转覆盖）+ 在途轮
-      // 计数翻转为轮始轮数（补写轮终语义值的基准，见方法头注）。
+      // 回合开始帧 = 回到在途（续回合形态——回合落定让位语义被回合开始翻转覆盖）+ 在途回合
+      // 计数翻转为回合开始回合数（补写回合结束语义值的基准，见方法头注）。
       verdict = "in-flight";
       lastReceipt.round = event.round;
     }
@@ -167,8 +167,8 @@ function sweptEvidence(manifest: ManifestRecord): string {
  * tmp 名走 core 统一约定 `<目标>.tmp.<pid>.<seq>-<rand>`，崩溃残留可被
  * listStaleTmpFiles 反查）+ 事件文件水位嵌入（withEventsWatermark——manifest
  * 全部 record 侧写点统一嵌事件文件（`<id>.events`）stat 戳的纪律在本写点不缺席；
- * 清点写序是 manifest 先刷、收条后落，嵌的是收条追加前的事件文件戳——收条
- * append 失败的崩溃窗内读侧校验恰好通过，正常路径收条落盘后水位过期由读侧
+ * 清点写序是 manifest 先刷、落定后落，嵌的是落定追加前的事件文件戳——落定
+ * append 失败的崩溃窗内读侧校验恰好通过，正常路径落定落盘后水位过期由读侧
  * 按设计回落事件流重建）。
  */
 function writeManifestAtomic(recordsDir: string, id: string, manifest: ManifestRecord): void {
@@ -181,9 +181,9 @@ function writeManifestAtomic(recordsDir: string, id: string, manifest: ManifestR
 }
 
 /**
- * 失联清点单 record 处置（判定两步 + 命中三写：manifest 快照刷新 → 失联轮收条）。
- * manifest 先刷（幂等门——二次启动不再命中）；收条后落（崩溃窗 = 快照已 idle 而
- * 收条缺，读侧 buildRecord 无收条回落 interrupted-by-restart，显示一致）。
+ * 失联清点单 record 处置（判定两步 + 命中三写：manifest 快照刷新 → 失联回合落定）。
+ * manifest 先刷（幂等门——二次启动不再命中）；落定后落（崩溃窗 = 快照已 idle 而
+ * 落定缺，读侧 buildRecord 无落定回落 interrupted-by-restart，显示一致）。
  */
 async function sweepSingleRecord(
   stream: ReturnType<typeof createRecordEventStream>,
@@ -192,7 +192,7 @@ async function sweepSingleRecord(
   manifest: ManifestRecord,
   now: number,
 ): Promise<"swept" | "skipped"> {
-  // ② 命中确认：轮收条未写（半更新窗让位）。
+  // ② 命中确认：回合落定未写（半更新窗让位）。
   const events = await stream.scan(id);
   const { verdict, lastReceipt } = judgeEventTail(events);
   if (verdict === "settled") return "skipped";
@@ -208,9 +208,9 @@ async function sweepSingleRecord(
     completedAt: manifest.completedAt ?? now,
   });
 
-  // 命中处置二：失联轮收条补写（停因复用 interrupted-by-restart + swept 附注；
-  // 轮计数 = 在途轮的轮终语义值（轮始帧轮数 + 1，对齐 markRoundIdle 递增后落帧）；
-  // 统计快照 = 上一收条 carry-forward，缺帧诚实 0）。
+  // 命中处置二：失联回合落定补写（停因复用 interrupted-by-restart + swept 附注；
+  // 回合计数 = 在途回合的回合结束语义值（回合开始帧回合数 + 1，对齐 markRoundIdle 递增后落帧）；
+  // 统计快照 = 上一落定 carry-forward，缺帧诚实 0）。
   await stream.append(id, {
     type: "record-execution-idle",
     ts: now,
@@ -225,7 +225,7 @@ async function sweepSingleRecord(
 
 /**
  * record 侧失联清点（startup-sweep 的 record 半边）：全树 records 目录枚举 →
- * manifest 快照在途候选 → 收条未写确认 → 命中三写。结构性不 reject——任何失败都
+ * manifest 快照在途候选 → 落定未写确认 → 命中三写。结构性不 reject——任何失败都
  * 折进返回对象的 errors 摘要，调用方（startup-sweep 合流）await 后照常继续。
  */
 export async function sweepInterruptedRecords(

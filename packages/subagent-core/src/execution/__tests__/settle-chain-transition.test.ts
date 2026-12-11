@@ -2,7 +2,7 @@
 //
 // [P1b-1] settle 链收尾测试（run 显式状态机 D5 的 settle 接线批次）。
 //
-// 锁四面（验收条款 c：settle 链改调 transition 后直写通道删除）：
+// 锁四面（验落定款 c：settle 链改调 transition 后直写通道删除）：
 // 1. settleWorkflowRecord 收尾单点：CAS 通过 → exec.finalizeRecord 调用（closedReason
 //    透传）；CAS 拒绝（竞态抢先收尾）→ 静默跳过（现状检查语义）。
 // 2. settleOneShotOutcome（RunOrchestration）workflow origin 分支：成功/aborted →
@@ -219,7 +219,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     expect(record.closedReason).toBe("cancelled");
   });
 
-  it("非 workflow origin 不终态化（既有 U5 语义：失败轮落 idle 等续聊，D7 零外溢）", async () => {
+  it("非 workflow origin 不终态化（既有 U5 语义：失败回合落 idle 等续聊，D7 零外溢）", async () => {
     const lifecycle = makeLifecycle();
     const record = createRecord("sa-ff-2", {
       agent: "a",
@@ -434,7 +434,7 @@ describe("mapToWorkflowAgentResult (D-A10)", () => {
 // 来源段：notify-host-ended-at.test.ts
 //
 // [U8 / 设计 §3.3 D5 耗时来源] toNotifyRecord 的 endedAt 物化域单测：
-//   1. running 轮终（生产 markRoundIdle 收尾形态：status="idle" ∧ 无 closedReason）→
+//   1. running 回合结束（生产 markRoundIdle 收尾形态：status="idle" ∧ 无 closedReason）→
 //      载荷含 number 型 endedAt（物化前恒 undefined——bg-notify 边界行的耗时恒不显）；
 //   2. ~~批成员（batchMember=true，closed 载荷形态）~~ [collect 退役 merge] 用例随
 //      批机制删除（toNotifyRecord 收窄单参）；
@@ -478,7 +478,7 @@ function makeHost(pi: PiLike | null = null): NotifyHost {
   });
 }
 
-describe("[U8] 物化域 = running 轮终 + 批成员", () => {
+describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -488,7 +488,7 @@ describe("[U8] 物化域 = running 轮终 + 批成员", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
-  it("running 轮终载荷物化 endedAt = 派生时刻", () => {
+  it("running 回合结束载荷物化 endedAt = 派生时刻", () => {
     const host = makeHost();
     const record = makeEndedAtRecord("sa-round-idle", { status: "idle" });
     // 生产形态前提：markRoundIdle 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
@@ -1021,7 +1021,7 @@ function makeOrchestration(result: AgentResult) {
     getSessionRootId: vi.fn(() => null),
     // origin=tool 的 settleOneShotOutcome 簿记（record.status=running 时走 markRoundIdle）
     getStore: vi.fn(() => ({ markRoundIdle: vi.fn(), markSettled: vi.fn() })),
-    // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 轮应答通知经
+    // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 回合应答通知经
     // getNotifyHost().notifyComplete——本文件断言面是窗口收尾配对，替身 no-op 即可。
     getNotifyHost: vi.fn(() => ({ notifyComplete: vi.fn() })),
     // pooled（modeless 后恒 background）的池槽路径：acquire 恒成功 / release no-op
@@ -1156,7 +1156,7 @@ function modelOverride(seq: number): RecordEvent {
   };
 }
 
-/** 一轮完整生命周期的帧序列（带 seq 单调）。 */
+/** 一回合完整生命周期的帧序列（带 seq 单调）。 */
 function lifecycle(): RecordEvent[] {
   return [
     created(1),
@@ -1178,7 +1178,7 @@ describe("deriveStatusFromEvents：状态承载帧决定投影", () => {
     }
   });
 
-  it("记账帧（record-bound / record-model-override）不改投影", () => {
+  it("记录帧（record-bound / record-model-override）不改投影", () => {
     const base = [created(1), roundStarted(2, 1)];
     const withAccounting: RecordEvent[] = [
       ...base,
@@ -1200,7 +1200,7 @@ describe("deriveStatusFromEvents：状态承载帧决定投影", () => {
     expect(deriveStatusFromEvents([])).toBe("running");
   });
 
-  it("增量 fold 续接投影：以既有 state 为初值，续读记账帧后仍保持 idle", () => {
+  it("增量 fold 续接投影：以既有 state 为初值，续读记录帧后仍保持 idle", () => {
     const throughIdle = lifecycle().slice(0, 3);
     const initial = foldRecordEvents(throughIdle);
     expect(initial.status).toBe("idle");

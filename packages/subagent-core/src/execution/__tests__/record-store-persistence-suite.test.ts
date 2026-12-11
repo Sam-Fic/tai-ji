@@ -508,7 +508,7 @@ describe("manifest-store", () => {
       expect(fs.existsSync(manifest.sessionFile)).toBe(true);
     });
 
-    it("断言二（跳过自愈）：锚定未就绪时本轮不写 manifest、下一物化点（轮终）自愈补写", () => {
+    it("断言二（跳过自愈）：锚定未就绪时本回合不写 manifest、下一物化点（回合结束）自愈补写", () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-heal" });
       store.register(rec);
@@ -522,7 +522,7 @@ describe("manifest-store", () => {
       const events = v2ReadEventLines(recordsDir, "sa-guard-heal");
       expect(events.some((e) => e.type === "record-bound")).toBe(true);
 
-      // 下一物化点（轮终 markRoundIdle 的 writeDerivedManifest）自愈补写。
+      // 下一物化点（回合结束 markRoundIdle 的 writeDerivedManifest）自愈补写。
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       store.markRoundIdle("sa-guard-heal", { kind: "success", content: "ok" });
       const manifest = JSON.parse(
@@ -812,7 +812,7 @@ describe("record-store-round-manifest", () => {
     return new RecordStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
   }
 
-  describe("markRoundIdle 轮终派生 manifest 派生视图（B2 簿记⑫）", () => {
+  describe("markRoundIdle 回合结束派生 manifest 派生视图（B2 簿记⑫）", () => {
     let tmpDir: string;
     let sessionsDir: string;
     let manifestDir: string;
@@ -859,7 +859,7 @@ describe("record-store-round-manifest", () => {
       expect(handle.sessionRef["dbPath"]).toBe(dbPath);
       expect(raw["id"]).toBe("bg-zcode");
       expect(raw["rootSessionId"]).toBe("sess-current");
-      // 两态词汇双写：权威词 idle + legacy 派生 running（轮终 idle 无 closedReason）。
+      // 两态词汇双写：权威词 idle + legacy 派生 running（回合结束 idle 无 closedReason）。
       expect(raw["executionStatus"]).toBe("idle");
       expect(raw["status"]).toBe("running");
       // [F21] zcode record 无 sessionFile：键被 JSON.stringify 丢弃（zcode 直读路径
@@ -878,7 +878,7 @@ describe("record-store-round-manifest", () => {
       expect(typeof raw["id"]).toBe("string");
       expect(typeof raw["rootSessionId"]).toBe("string");
       expect(raw["sessionFile"]).toBe(sessionFile);
-      // 派生视图单点（legacyManifestStatusFields）：轮终 idle 无 closedReason →
+      // 派生视图单点（legacyManifestStatusFields）：回合结束 idle 无 closedReason →
       // legacy "running"（session-reader 视角活跃成员）+ executionStatus "idle"（权威词）。
       expect(raw["status"]).toBe("running");
       expect(raw["executionStatus"]).toBe("idle");
@@ -900,11 +900,11 @@ describe("record-store-round-manifest", () => {
       expect(raw["executionStatus"]).toBe("idle");
     });
 
-    it("跨轮幂等：多轮轮终重复写派生视图（缓存性质），manifest 恒为最新合法 idle 形态", () => {
+    it("跨回合幂等：多回合结束重复写派生视图（缓存性质），manifest 恒为最新合法 idle 形态", () => {
       const record = makeRecord("bg-multi", { sessionFile });
       store.register(record);
       expect(store.markRoundIdle("bg-multi", { kind: "success", content: "r1" })).toBe(true);
-      // 第二轮（[§4] 轮终原语的同状态在途门：须先过轮始门）——派生视图重写幂等，
+      // 第二回合（[§4] 回合结束原语的同状态在途门：须先过回合开始门）——派生视图重写幂等，
       // manifest 恒为最新合法 idle 形态。
       expect(store.markRoundStarted("bg-multi")).toBe(true);
       expect(store.markRoundIdle("bg-multi", { kind: "success", content: "r2" })).toBe(true);
@@ -916,7 +916,7 @@ describe("record-store-round-manifest", () => {
     });
   });
 
-  // [D3 缺陷五 + 顺带发现 4] 来源身份与覆盖记账随 manifest 派生视图下行 + markModelOverride
+  // [D3 缺陷五 + 顺带发现 4] 来源身份与覆盖记录随 manifest 派生视图下行 + markModelOverride
   // 写点同步刷新派生视图——manifest 源反查（collectRecordsByParentRunId 的可见性键）与
   // 磁盘快照新鲜度（zcode 成员 spawn 后唯一磁盘兜底载体）的回归锚。
   describe("manifest 来源身份派生视图与 markModelOverride 派生刷新（D3 缺陷五/顺带发现 4）", () => {
@@ -945,7 +945,7 @@ describe("record-store-round-manifest", () => {
     const readManifest = (id: string): Record<string, unknown> =>
       JSON.parse(fs.readFileSync(path.join(manifestDir, `${id}.json`), "utf-8")) as Record<string, unknown>;
 
-    it("workflow 成员的轮终派生视图携带 origin/parentRunId/stepIndex（run 级查询可见性键）", () => {
+    it("workflow 成员的回合结束派生视图携带 origin/parentRunId/stepIndex（run 级查询可见性键）", () => {
       const record = makeRecord("wf-member", {
         sessionFile,
         origin: "workflow",
@@ -986,7 +986,7 @@ describe("record-store-round-manifest", () => {
       ).toBe(true);
 
       const raw = readManifest("ovr-member");
-      // 覆盖记账快照 = 写点时值（顺带发现 4：磁盘快照不再 null 滞留）。
+      // 覆盖记录快照 = 写点时值（顺带发现 4：磁盘快照不再 null 滞留）。
       expect(raw["modelOverride"]).toEqual({
         ref: { provider: "p1", modelId: "m9" },
         thinkingLevel: "high",
@@ -1000,7 +1000,7 @@ describe("record-store-round-manifest", () => {
       const watermarked = raw["eventsStamp"] as { mtimeMs: number; size: number };
       expect(watermarked.mtimeMs).toBe(stamp.mtimeMs);
       expect(watermarked.size).toBe(stamp.size);
-      // manifest 源反查：覆盖记账值随派生视图可达（session-reader / 查询范围的读侧半边）。
+      // manifest 源反查：覆盖记录值随派生视图可达（session-reader / 查询范围的读侧半边）。
       const members = store.collectRecordsByParentRunId("wf-run-2", 50);
       const found = members.find((r) => r.id === "ovr-member");
       expect(found?.modelOverride?.ref).toEqual({ provider: "p1", modelId: "m9" });
@@ -1212,7 +1212,7 @@ describe("record-store-orphan-revive", () => {
       const sessionFile = path.join(sessionsDir, `${id}.jsonl`);
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
-      seedStore.reportRecordTransition(rec); // record-bound 帧（sessionFile 锚入账）
+      seedStore.reportRecordTransition(rec); // record-bound 帧（sessionFile 锚写入记录）
       // 主 session 只落注册条目（崩溃前无终态条目）。
       v2AppendMainSessionLine(mainFile, SUBAGENT_RECORD_CUSTOM_TYPE, captured[0]?.data);
       return { sessionsDir, recordsDir, mainFile, sessionFile };
@@ -1249,7 +1249,7 @@ describe("record-store-orphan-revive", () => {
       expect(appended[0]?.data.kind).toBe("settled");
       expect(appended[0]?.data.status).toBe("idle");
       expect(appended[0]?.data.stopReason).toBe("interrupted-by-restart");
-      // journal 唯一事实源：收编帧落账（幂等语义归第三段收编入口用例）
+      // journal 唯一事实源：收编帧写入记录（幂等语义归第三段收编入口用例）
       expect(
         v2ReadEventLines(recordsDir, "sa-probe-2").filter((e) => e.type === "record-settled"),
       ).toHaveLength(1);
@@ -1450,7 +1450,7 @@ describe("record-store-orphan-revive", () => {
       expect(capturedB).toHaveLength(0);
     });
 
-    it("夹具C 收编→复活续轮（round-started 清 fold settled）→轮完成前再崩溃→二次收编追加新帧（D4 非 interrupted 谓词复合回归）", () => {
+    it("夹具C 收编→复活续回合（round-started 清 fold settled）→回合完成前再崩溃→二次收编追加新帧（D4 非 interrupted 谓词复合回归）", () => {
       const id = "sa-adopt-relock";
       const rec = seedCrashedRecord(id);
 
@@ -1459,7 +1459,7 @@ describe("record-store-orphan-revive", () => {
       rebootStore(first);
       expect(v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-settled")).toHaveLength(1);
 
-      // 用户复活续跑：markResurrected 翻回活态 + markRoundStarted 落轮始帧——fold
+      // 用户复活续跑：markResurrected 翻回活态 + markRoundStarted 落回合开始帧——fold
       // settled 被 round-started 清除（record-events.ts fold 转移），旧 interrupted
       // 终态条目在（stopReason=interrupted-by-restart，中断族不构成跳过证据）。
       const liveStore = new RecordStore(() => sessionsDir, undefined, v2CapturePi([]), () => recordsDir);
@@ -1469,7 +1469,7 @@ describe("record-store-orphan-revive", () => {
         v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-execution-started"),
       ).toHaveLength(1);
 
-      // 轮完成前再崩溃 → 重启二次收编：旧 any-settled 判定会被首次收编的 interrupted
+      // 回合完成前再崩溃 → 重启二次收编：旧 any-settled 判定会被首次收编的 interrupted
       // 条目误拦（实体永停 running 假活态）；非 interrupted 谓词放行 → 追加新
       // record-settled + settled 条目补写 + manifest 物化。
       const second: unknown[] = [];
@@ -1533,7 +1533,7 @@ describe("record-store-orphan-revive", () => {
 
     it("空 journal / journal 未接线 / 坏链：skippedMissing / skippedNoIdentity 分类", async () => {
       const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
-      // 空 journal（从未落账）。
+      // 空 journal（从未写入记录）。
       expect(store.adoptInterruptedRecord("sa-never-existed")).toBe("skippedMissing");
 
       // 坏链：事件文件只有 bound 帧（created 帧损坏/缺失的残文件形态）。
@@ -1710,7 +1710,7 @@ describe("sync-collect-recovery", () => {
       return childFile;
     }
 
-    /** 种下「崩溃前主文件末条序列」：注册（running）→ 轮终（idle + stopReason/result
+    /** 种下「崩溃前主文件末条序列」：注册（running）→ 回合结束（idle + stopReason/result
      *  全文 + sessionFile）——v2 条目族（终态载荷只活在 settled 条目）。 */
     function seedRoundTerminalEntries(id: string, childFile: string, result: string, model: string): void {
       seedRecord(memberRecord({ id, sessionFile: childFile, model }));
@@ -1770,8 +1770,8 @@ describe("sync-collect-recovery", () => {
     // （[collect 退役] 原批协调不恢复断言随批机制删除——无恢复侧即无补发路径）
     // ============================================================
 
-    it("kill -9 同构主用例：轮终 idle 末条自洽 → 重启 orphan 判定自洽 + 收编幂等", async () => {
-      // ── 崩溃前形态：注册（running）→ 轮终（idle + stopReason/result 全文）──
+    it("kill -9 同构主用例：回合结束 idle 末条自洽 → 重启 orphan 判定自洽 + 收编幂等", async () => {
+      // ── 崩溃前形态：注册（running）→ 回合结束（idle + stopReason/result 全文）──
       const childFile = writeChildSessionFile("sa-kill9", "kill -9 crash task");
       seedRoundTerminalEntries("sa-kill9", childFile, "kill-9 full result body", "prov/round-m");
 
@@ -1780,15 +1780,15 @@ describe("sync-collect-recovery", () => {
       const recoveryPi = makeWritingPi(mainFile);
       const recovery = makeRecoveryService(recoveryPi);
 
-      // 末条轮终 idle 自洽（纠偏对象 = 残留 running，轮终形态不触发 orphan 收编）——
-      // 末条 settled 条目直接携带轮终正文/模型（真实轮终 entry 全集）。
+      // 末条回合结束 idle 自洽（纠偏对象 = 残留 running，回合结束形态不触发 orphan 收编）——
+      // 末条 settled 条目直接携带回合结束正文/模型（真实回合结束 entry 全集）。
       // stopReason 对齐 markRoundIdle 簿记⑩。
       const overwritten = readMainFileLastEntries().get("sa-kill9")!;
       expect(overwritten.status).toBe("idle");
       expect(overwritten.stopReason).toBe("completed");
       expect(overwritten.result).toBe("kill-9 full result body");
       expect(overwritten.model).toBe("prov/round-m");
-      // 不写 .state 防重锚（`.state` 收条已整体退场；幂等由「纠偏 entry 落盘后末条
+      // 不写 .state 防重锚（`.state` 落定已整体退场；幂等由「纠偏 entry 落盘后末条
       // 变 idle，判据不再命中」构造性承接）
       expect(fs.existsSync(`${childFile}.state`)).toBe(false);
       void recovery; // [collect 退役] 原批恢复调用已随批机制删除，实例仅供下方自检链复用
@@ -1833,7 +1833,7 @@ describe("sync-collect-recovery", () => {
 
     it("P-manifest 不变量：子文件锚 + manifest 并存 → 重启重建 list 派生视图与删 manifest 后逐字段一致", () => {
       const childFile = writeChildSessionFile("sa-pm", "p-manifest task");
-      // 种子：v2 注册 + 终态条目（轮终 idle + 锚在子文件）；manifest 以
+      // 种子：v2 注册 + 终态条目（回合结束 idle + 锚在子文件）；manifest 以
       // derivedManifestRecord 派生视图手写（批时代 barrier 的磁盘遗留形态）。
       const pmFull = memberRecord({ id: "sa-pm", sessionFile: childFile, status: "idle", stopReason: "completed", result: "p-manifest full result" });
       seedRecord(pmFull);
@@ -1956,7 +1956,7 @@ describe("dispose-manifest-recovery", () => {
    * 事实源，离线播种须与 entry 族同批造出。
    */
   /**
-   * dispose 后的收条读取——收条由事件流承载（③：`.state` 退场）：读最后一条
+   * dispose 后的落定读取——落定由事件流承载（③：`.state` 退场）：读最后一条
    * record-settled 帧，映射成与旧 sidecar 同形的 {status, reason, endedAt}。
    */
   function readDisposedState(
@@ -1993,7 +1993,7 @@ describe("dispose-manifest-recovery", () => {
   }
 
   async function flushAsyncWrites(): Promise<void> {
-    // fire-and-forget manifest 写 = fs.promises 微任务/宏任务链；数轮 tick 留足 flush 窗。
+    // fire-and-forget manifest 写 = fs.promises 微任务/宏任务链；数回合 tick 留足 flush 窗。
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => { setTimeout(r, 5); });
     }
@@ -2085,7 +2085,7 @@ describe("dispose-manifest-recovery", () => {
 
       // record 本体提升（archive entry 派生视图随之携带）
       expect(record.sessionFile).toBe(promoted);
-      // [U5] 终态收条（③ 后由事件流承载）：parent-shutdown → interrupted-by-restart
+      // [U5] 终态落定（③ 后由事件流承载）：parent-shutdown → interrupted-by-restart
       //（§3.2.2 host shutdown 行）；不再是旧 {status:"finalized", reason} 死亡证明。
       const marker = readDisposedState(agentDir, "sa-promote");
       expect(marker.status).toBe("idle");
@@ -2212,8 +2212,8 @@ describe("dispose-manifest-recovery", () => {
       expect(service.cancel("sa-cx")).toBe(true);
 
       await vi.waitFor(() => expect(fs.existsSync(manifestPath(agentDir, "sa-cx"))).toBe(true), { interval: 1 });
-      // [U5] cancel = 中断轮 settle（不终态化）：markSettled 派生视图 legacy "running"
-      //（idle 无 closedReason）、closedReason undefined；`.state` 新格式收条
+      // [U5] cancel = 中断回合 settle（不终态化）：markSettled 派生视图 legacy "running"
+      //（idle 无 closedReason）、closedReason undefined；`.state` 新格式落定
       // {status:"idle", stopReason:"interrupted"}。
       const manifest = JSON.parse(fs.readFileSync(manifestPath(agentDir, "sa-cx"), "utf-8")) as Record<string, unknown>;
       expect(manifest.status).toBe("running");
@@ -2268,9 +2268,9 @@ describe("dispose-manifest-recovery", () => {
 
     // ── [U5] disposeAllRecords 自动收起——编排性关闭语义矩阵 ──
     //
-    // [U5 / §3.2.5 编排性关闭行] 终态化退役：dispose = settle（.state 新格式收条
+    // [U5 / §3.2.5 编排性关闭行] 终态化退役：dispose = settle（.state 新格式落定
     // {status:"idle", stopReason: interrupted-by-parent/restart}）+ 收尾写入 journal 记录
-    //（markSettledOut：worktreeHandle 清句 + `.alive` release）+ 放弃轮标记。万物可续
+    //（markSettledOut：worktreeHandle 清句 + `.alive` release）+ 放弃回合标记。万物可续
     // 下任何 dispose 后 record 均可 message 寻回续聊（U4 锚判据），「可重连集」枚举
     // gate 消亡——矩阵断言改为 .state 磁盘产物 + 收尾资源侧 + 放弃标记（gate ②判据）。
     describe("[U5] disposeAllRecords 编排性关闭——语义矩阵", () => {
@@ -2296,7 +2296,7 @@ describe("dispose-manifest-recovery", () => {
         return { record, sessionFile };
       }
 
-      it("行 1 [chat × parent-shutdown]：.state 收条 status=idle + stopReason=interrupted-by-restart + .alive release", () => {
+      it("行 1 [chat × parent-shutdown]：.state 落定 status=idle + stopReason=interrupted-by-restart + .alive release", () => {
         const { record, sessionFile } = registerActiveRecord({ id: "sa-d8-chat-shutdown" });
         expect(service.disposeAllRecords("parent-shutdown")).toBe(1);
 
@@ -2304,7 +2304,7 @@ describe("dispose-manifest-recovery", () => {
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-restart");
         expect(typeof marker.endedAt).toBe("number");
-        // 编排性关闭 = settle idle + 收尾写入 journal 记录（无意愿字段）+ 在途轮置放弃标记
+        // 编排性关闭 = settle idle + 收尾写入 journal 记录（无意愿字段）+ 在途回合置放弃标记
         expect(record.status).toBe("idle");
         expect(record.lastAbandonedRound).toEqual({ epoch: 0, round: 0 });
         // release 出口①：.alive 删除（markSettledOut——收尾即放弃写权）
@@ -2362,7 +2362,7 @@ describe("dispose-manifest-recovery", () => {
         expect(marker.reason).toBe("interrupted-by-restart");
 
         // boot 重认领意愿消亡：[U5/D4 MF-1] 磁盘重建单规则恒 idle + 孤儿恢复恒 idle
-        //（无在途轮即无接管需求）——isBootReadoptable 谓词已随死代码清理删除，
+        //（无在途回合即无接管需求）——isBootReadoptable 谓词已随死代码清理删除，
         // dispose 产物 idle 形态即「等 revive」终态，无重认领路径。
         expect(record.status).toBe("idle");
       });
@@ -2518,7 +2518,7 @@ describe("model-switch", () => {
   // ============================================================
 
   describe("model-switch — 聚合不变量（§3.4）", () => {
-    it("不变量 1：切换操作永不改写 record.model（该轮启动模型 = 历史事实）", async () => {
+    it("不变量 1：切换操作永不改写 record.model（该回合启动模型 = 历史事实）", async () => {
       const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       live.value = true;
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
@@ -2554,7 +2554,7 @@ describe("model-switch", () => {
       await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
       const override = h.record.modelOverride;
       expect(override).toBeDefined();
-      // 第 0 层消费记账的解析产物 = 覆盖值（与 resolveModel 直解覆盖值同形）。
+      // 第 0 层消费记录的解析产物 = 覆盖值（与 resolveModel 直解覆盖值同形）。
       const viaTable = h.service.resolveModel(h.record.agent, undefined, undefined, undefined, {
         model: `${override!.ref.provider}/${override!.ref.modelId}`,
         thinkingLevel: override!.thinkingLevel,
@@ -2569,7 +2569,7 @@ describe("model-switch", () => {
       const events = await createRecordEventStream(() => h.recordsDir).scan(h.record.id);
       const created = events.find((e) => e.type === "record-created");
       const overrideFrames = events.filter((e) => e.type === "record-model-override");
-      // created 帧 model 保持原盖章值；新增的只有覆盖记账帧（意图载体）。
+      // created 帧 model 保持原盖章值；新增的只有覆盖记录帧（意图载体）。
       expect(created?.model).toBe("zai-coding-cn/glm-5.3");
       expect(overrideFrames).toHaveLength(1);
       expect(h.record.model).toBe("zai-coding-cn/glm-5.3");
@@ -2623,12 +2623,12 @@ describe("model-switch", () => {
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       expect(reply).toMatchObject({ scope: "chat", reply: { kind: "error", errorCode: "engine_model_not_in_snapshot" } });
       expect(h.record.modelOverride?.ref).toEqual(TARGET_MODEL); // 已写
-      // 持久化帧已落（下一轮 spawn 现取目录即可用的机制依据）。
+      // 持久化帧已落（下一回合 spawn 现取目录即可用的机制依据）。
       const events = await createRecordEventStream(() => h.recordsDir).scan(h.record.id);
       expect(events.filter((e) => e.type === "record-model-override")).toHaveLength(1);
     });
 
-    it("写入返回值门（dmg-r1-10）：record 非内存实例（写入 false）→ 内存记账表同步跳过（无双介质劈叉），应答形态不变", async () => {
+    it("写入返回值门（dmg-r1-10）：record 非内存实例（写入 false）→ 内存记录表同步跳过（无双介质劈叉），应答形态不变", async () => {
       const h = makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
@@ -2640,7 +2640,7 @@ describe("model-switch", () => {
       const reply = await setModel(h.deps, { domain: "chat", record: ghost }, TARGET_MODEL);
       // 应答形态不变（错误应答照常——生效状态未知如实报，不因写入跳过虚构校验失败）
       expect(reply).toMatchObject({ scope: "chat", reply: { kind: "error", errorCode: "engine_state_readback_failed" } });
-      // 双介质劈叉消除：内存记账表未写（持久化两面 store 原语内跳过——重建对象 record 字段本就不落内存表）
+      // 双介质劈叉消除：内存记录表未写（持久化两面 store 原语内跳过——重建对象 record 字段本就不落内存表）
       expect(h.service.getModelOverride(ghost.id)).toBeUndefined();
       expect(ghost.modelOverride).toBeUndefined();
       // 事件帧同样未写（store 原语 false 两面都跳过）
@@ -2728,7 +2728,7 @@ describe("model-switch", () => {
   // ============================================================
 
   describe("model-switch — 应答两型 / run 非终局 fail-fast / 档位预检", () => {
-    it("已记账型应答不含档位（无回读源——档位由下次解析推导，不预告猜测值）", async () => {
+    it("已记录型应答不含档位（无回读源——档位由下次解析推导，不预告猜测值）", async () => {
       const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
       expect(reply.scope).toBe("chat");
@@ -2736,7 +2736,7 @@ describe("model-switch", () => {
         expect("effectiveThinkingLevel" in reply.reply).toBe(false);
         expect("effectiveModel" in reply.reply).toBe(false);
       } else {
-        expect.unreachable("无活进程路径应答必须是已记账型");
+        expect.unreachable("无活进程路径应答必须是已记录型");
       }
     });
 
@@ -2768,7 +2768,7 @@ describe("model-switch", () => {
       const unauthed = makeRegistry([makeModel({ id: "glm-5.3-flash" })], []);
       const h = makeHarness({ registry: unauthed });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
-      // 无活进程路径直接走记账分支，但凭据预检已在前置校验段拦截——未到记账写侧。
+      // 无活进程路径直接走记录分支，但凭据预检已在前置校验段拦截——未到记录写侧。
       expect(reply).toMatchObject({ scope: "error" });
       expect(h.record.modelOverride).toBeUndefined();
     });

@@ -1,21 +1,21 @@
 // src/execution/__tests__/helpers/seed-terminal-record.ts
 //
-// 终态/在途 record 的事件流播种 fixture（`.state` 收条退场后的替代物）。
+// 终态/在途 record 的事件流播种 fixture（`.state` 落定退场后的替代物）。
 //
-// 背景：终态收条（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到 record
+// 背景：终态落定（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到 record
 // 事件流的 `record-settled` 帧（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
 // 终态的 record」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
 // 细节单源，避免各测试散落 fs.writeFileSync 手写帧）。三种形态：
-//   - 终局收条：created → [bound →] settled（缺省）；
-//   - 轮终收条：created → [bound →] round-started → round-idle（idleRound 入参）；
-//   - 在途无收条：created → [bound]（inFlight 入参——统计/收条不派生的负向用例）。
+//   - 终局落定：created → [bound →] settled（缺省）；
+//   - 回合落定：created → [bound →] round-started → round-idle（idleRound 入参）；
+//   - 在途无落定：created → [bound]（inFlight 入参——统计/落定不派生的负向用例）。
 //
 // 关键约束（踩过的坑）：
 //   - 头行 type 是 `record-events`（不是 `record-journal`）；
 //   - `stopReason` 取 StopReason 值域（`completed` / `interrupted` / `disconnected`
 //     等）——写 ClosedReason 与 StopReason 重名的值虽然类型上合法，但语义上「已收尾
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
-//   - 无 `record-settled` / 轮终收条帧 = 记录仍在途（running），别只写 created 帧
+//   - 无 `record-settled` / 回合落定帧 = 记录仍在途（running），别只写 created 帧
 //     就断言终态；
 //   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `boundSessionFile` 帧
 //     （磁盘身份反查路径 identityFromFoldByFile 依赖 bound.sessionFile）。
@@ -35,7 +35,7 @@ type SeedTerminalRecordInput = {
   id: string;
   startedAt: number;
   /**
-   * 停因（StopReason 值域）。settled / 轮终收条形态的停因；缺省 "completed"。
+   * 停因（StopReason 值域）。settled / 回合落定形态的停因；缺省 "completed"。
    * in-flight 形态（见 {@link inFlight}）不消费本字段。
    */
   stopReason?: StopReason;
@@ -63,25 +63,25 @@ type SeedTerminalRecordInput = {
    */
   boundSessionFile?: string;
   /**
-   * 轮终收条形态（记录停在轮终未终局——`record-settled` 的替代）：帧序 = created →
+   * 回合落定形态（记录停在回合结束未终局——`record-settled` 的替代）：帧序 = created →
    * [bound →] round-started → round-idle。stopReason/endedAt 入参被本形态征用为
-   * 轮终收条的停因与时间（receiptStatisticsFromFold 的轮终收条语义：round-idle 是
-   * 最后一条事件时 its ts 即收条时间）。
+   * 回合落定的停因与时间（receiptStatisticsFromFold 的回合落定语义：round-idle 是
+   * 最后一条事件时 its ts 即落定时间）。
    */
   idleRound?: {
-    /** 轮序号（round-started 携带）。 */
+    /** 回合序号（round-started 携带）。 */
     round: number;
-    /** 轮终收条时间（round-idle ts）。缺省 = startedAt + 1000。 */
+    /** 回合落定时间（round-idle ts）。缺省 = startedAt + 1000。 */
     ts?: number;
-    /** 轮统计快照（round-idle 载荷；缺省 0）。 */
+    /** 回合统计快照（round-idle 载荷；缺省 0）。 */
     turns?: number;
     totalTokens?: number;
-    /** 轮被弃置的标记（round-idle 可选载荷）。 */
+    /** 回合被弃置的标记（round-idle 可选载荷）。 */
     lastAbandonedRound?: AbandonedRoundMark | null;
   };
   /**
-   * 在途形态（无收条帧）：帧序 = created → [bound]，记录停在轮中/未收尾——
-   * 「无收条 → 统计不派生」负向用例的播种形态。与 idleRound 互斥（idleRound 优先）。
+   * 在途形态（无落定帧）：帧序 = created → [bound]，记录停在回合中/未收尾——
+   * 「无落定 → 统计不派生」负向用例的播种形态。与 idleRound 互斥（idleRound 优先）。
    */
   inFlight?: boolean;
   /** bound / round-started 帧携带的写权世代（缺省 0）。 */
@@ -127,7 +127,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
     const idleRound: RecordEventInput = {
       type: "record-execution-idle",
       ts: input.idleRound.ts ?? input.startedAt + 1000,
-      // 轮终累计轮数（[② 读侧换源] ——fold.round 的轮终推进帧）。
+      // 回合结束累计回合数（[② 读侧换源] ——fold.round 的回合结束推进帧）。
       round: input.idleRound.round,
       stopReason,
       turns: input.idleRound.turns ?? 0,
@@ -142,7 +142,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
       {
         type: "record-execution-started",
         ts: input.startedAt,
-        // 轮始轮数 = 轮终累计 - 1（markRoundStarted 写「已收尾轮数」的生产行为对齐）。
+        // 回合开始回合数 = 回合结束累计 - 1（markRoundStarted 写「已收尾回合数」的生产行为对齐）。
         round: Math.max(input.idleRound.round - 1, 0),
         epoch,
       },
@@ -164,7 +164,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
 }
 
 /**
- * 播种「created + settled」两帧（可选 bound / 轮终收条形态）到 `<recordsDir>/<id>.events`，
+ * 播种「created + settled」两帧（可选 bound / 回合落定形态）到 `<recordsDir>/<id>.events`，
  * 返回事件文件路径。写的是冻结形态（非 process.cwd 依赖）——所有字段来自入参，seq 自动 1..n。
  */
 export function seedTerminalRecord(recordsDir: string, input: SeedTerminalRecordInput): string {

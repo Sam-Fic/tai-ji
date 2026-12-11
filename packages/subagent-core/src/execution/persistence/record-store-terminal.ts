@@ -73,12 +73,12 @@ export interface TerminalCtx {
 }
 
 /**
- * legacy 终态族的共用写序编排（D8 v7；`.state` 收条随 ③ 退场后的现行形态）：
+ * legacy 终态族的共用写序编排（D8 v7；`.state` 落定随 ③ 退场后的现行形态）：
  * binding usage 快照 → archive → 终态 manifest → `.alive` 删除（release 出口①）。
  * markFinalized / markCancelled 差异仅 warn 标签，编排规则单源于此。
  *
  * 失败语义（§3.4）：binding 快照 best-effort 不阻断主流程；磁盘终态由事件流的
- * record-settled 帧判定（收条 sidecar 已退场），本编排不再有「先写收条失败即
+ * record-settled 帧判定（落定 sidecar 已退场），本编排不再有「先写落定失败即
  * 整体放弃」的前置失败路径，恒返回 true。
  */
 function legacyTerminalWrite(
@@ -113,33 +113,33 @@ function legacyTerminalWrite(
  *
  * [U2 桥接期] 永久会话模型下终态概念删除，本原语保留旧持久化编排直至 U5 收尾动作
  * 接线退役（正常收尾归 markSettled、close 终态写点归 markSettledOut、编排性关闭归新编排）；
- * 磁盘终态读侧 = 事件流折叠单规则（重建一律 idle，stopReason 取折叠收条）。
+ * 磁盘终态读侧 = 事件流折叠单规则（重建一律 idle，stopReason 取折叠落定）。
  *
  * [state-machine-infrastructure M2 机器管辖外登记] 本原语纯持久化收尾、无 status
  * 写点（内存翻边由调用方 trySettleLegacyClosed 先行完成，机器事件
  * settle-legacy-closed 承载）——显式排除，D6-M2 边界声明。
  *
- * @returns true = 持久化写侧完成（收条 sidecar 退场后本编排无前置失败路径）。
+ * @returns true = 持久化写侧完成（落定 sidecar 退场后本编排无前置失败路径）。
  * @deprecated U5 退役（归 markSettled / markSettledOut / 编排性关闭新编排承接）。
  */
 export function markFinalizedImpl(record: RecordExecutionState, _closedReason: ClosedReason | undefined, ctx: TerminalCtx): boolean {
-  // closedReason 已随收条 sidecar 退场无处落盘（legacyTerminalWrite 不消费）——参数
+  // closedReason 已随落定 sidecar 退场无处落盘（legacyTerminalWrite 不消费）——参数
   // 保留（调用方签名兼容），U5 退役时随本原语一并删除。
   return legacyTerminalWrite(record, "markFinalized", ctx);
 }
 
 /**
  * 意图原语：取消终态（tombstone）。写序与失败语义同 markFinalized（D8 v7）；差异
- * 仅 warn 标签与语义定位（收条 sidecar 退场后两者持久化编排完全同形）。
+ * 仅 warn 标签与语义定位（落定 sidecar 退场后两者持久化编排完全同形）。
  * 统一写点：cancelBackground 终态写侧（record-lifecycle，U2a 迁移）。
  *
  * [state-machine-infrastructure M2 机器管辖外登记] 同 markFinalized——纯持久化
  * 收尾、无 status 写点（内存翻边归调用方 trySettleLegacyClosed），显式排除。
  *
- * [U2 桥接期] 新模型下 cancel = 中断当前轮回 idle（不终态化，stopReason=interrupted）
+ * [U2 桥接期] 新模型下 cancel = 中断当前回合回 idle（不终态化，stopReason=interrupted）
  * ——U5 意愿动作接线后本原语退役为 markSettled("interrupted") 路径。
  *
- * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃轮标记）。
+ * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃回合标记）。
  */
 export function markCancelledImpl(record: RecordExecutionState, ctx: TerminalCtx): boolean {
   return legacyTerminalWrite(
@@ -156,7 +156,7 @@ export function markCancelledImpl(record: RecordExecutionState, ctx: TerminalCtx
  *
  * acquire-first 顺序（单 try 域原子收敛）：写 `.alive` 写权声明（acquire）→
  * resurrectClosed 内存翻回 + register——acquire 失败**响亮抛错**（禁止 best-effort
- * 吞错续跑：acquire 失败 = 双写风险敞口）。磁盘终态位已随收条 sidecar 退场（③）：
+ * 吞错续跑：acquire 失败 = 双写风险敞口）。磁盘终态位已随落定 sidecar 退场（③）：
  * 磁盘终态由事件流折叠判定，重开不再需要清理磁盘终态位，`wasClosed` 的翻回由
  * record-reopened 帧表达。reportTransition（entry 上报）留编排层（纯投递副作用，
  * 失败不破坏状态一致性）。
@@ -168,15 +168,15 @@ export function markCancelledImpl(record: RecordExecutionState, ctx: TerminalCtx
  * [U7 / §3.2.6 锚分派] zcode 锚不再被「no sessionFile anchor」硬拒：写权声明的
  * 物理对象 = 会话库条目（dbPath 单库共享，双宿主开同一 dataDir 时互斥语义与 pi
  * 同构），声明键 = transcriptRef 派生锚基底（zcodeAnchorBasePath）。zcode 无
- * 文件锚（settle 不写收条 sidecar——无文件锚），legacy 删位动作只对 pi 路径。
+ * 文件锚（settle 不写落定 sidecar——无文件锚），legacy 删位动作只对 pi 路径。
  * zcode 的异进程占用探针收编到 acquire 点（cold-lookup 探针侧只覆盖 sessionFile
  * 形态——findColdLookupCandidate 对无 sessionFile 候选不探）。
  *
  * [U7 / §3.2.7] revive 统计基线水合先于 acquire/register：冷复活链的 createRecord
  * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportRecordTransition
  * 的 entry 派生视图以归零值 last-writer-wins 覆盖磁盘原值（GUI 快修批次⑤根因）——
- * 事件流折叠（settle/轮终收条帧，[② 读侧换源] 后的权威终值）恢复基线，新轮增量
- * 在其上累加（跨轮连续）。
+ * 事件流折叠（settle/回合落定帧，[② 读侧换源] 后的权威终值）恢复基线，新回合增量
+ * 在其上累加（跨回合连续）。
  *
  * @param record 调用方重建的可变 record（createRecord 产物）
  * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定）
@@ -213,14 +213,14 @@ export function markResurrectedImpl(record: RecordExecutionState, wasClosed: boo
       );
     }
   }
-  // [U7 / §3.2.7] 统计基线水合（纯读 + 内存赋值，无副作用——折叠缺失/无收条时
+  // [U7 / §3.2.7] 统计基线水合（纯读 + 内存赋值，无副作用——折叠缺失/无落定时
   // 静默保持归零基线）：[② 读侧换源] 读源 = 事件流折叠（ctx.foldOf），原 binding
   // 快照读侧已退场（事件流是唯一事实源）。
   hydrateReviveBaseline(record, ctx.foldOf(record.id));
   try {
     // acquire-first：先声明写权——失败即中止，终态位未删（D3c (i)/(ii) 形态锚）。
     ctx.acquireLease(leaseBase, { pid: process.pid, id, startedAt: Date.now() });
-    // 终态收条（`.state` 与旧名 sidecar）已退场（③）：磁盘终态由事件流折叠决定，
+    // 终态落定（`.state` 与旧名 sidecar）已退场（③）：磁盘终态由事件流折叠决定，
     // 重开不再需要清理磁盘终态位——`wasClosed` 的翻回由 record-reopened 帧表达。
     void wasClosed;
   } catch (err) {
@@ -240,9 +240,9 @@ export function markResurrectedImpl(record: RecordExecutionState, wasClosed: boo
   ctx.register(record);
   // [复活登记 · 设计注] markResurrected 是一切冷查动作（message / close / setModel）
   // 共用的原语，**不在**这里发复活登记——close 与 model switch 对归档 record 的冷查
-  // 不跑任何轮，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
-  // 镜像卡死）。复活登记的发射缝 = 「确定会跑轮」的写点：chat 域 markRoundStarted
-  // （轮终注销配对）/ workflow 成员复用（tryReviveWorkflowMember，成员终局注销配对）
+  // 不跑任何回合，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
+  // 镜像卡死）。复活登记的发射缝 = 「确定会跑回合」的写点：chat 域 markRoundStarted
+  // （回合结束注销配对）/ workflow 成员复用（tryReviveWorkflowMember，成员终局注销配对）
   // / run resume（resume-run，run 终局注销配对）。
 }
 
@@ -277,26 +277,26 @@ export function releaseWriteLeaseImpl(record: RecordExecutionState, ctx: Termina
 }
 
 /**
- * 意图原语：轮收尾（settle）。§3.2.2 事件表 settle 行——「轮完成 / 失败 / 中断
+ * 意图原语：回合收尾（settle）。§3.2.2 事件表 settle 行——「回合完成 / 失败 / 中断
  * 收尾」统一落 idle + stopReason 展示值写入；承接 markFinalized / markCancelled
- * 的轮收尾角色（两旧原语 U5 退役）。**不终态化**：record 留内存 idle（随时可接
+ * 的回合收尾角色（两旧原语 U5 退役）。**不终态化**：record 留内存 idle（随时可接
  * 下一条 message），closedReason 不写（桥接不变量的新侧——settle 产出的 idle 不
  * 携带旧终态遗留位）。
  *
  * CAS：仅 running 可收尾（对 idle record 重复 settle = 非法迁移，拒绝返回 false
  * + warn 留痕——与 trySettleLegacyClosed 抢锁语义同族）。
  *
- * 写序（D8；`.state` 收条随 ③ 退场后的现行形态）：
+ * 写序（D8；`.state` 落定随 ③ 退场后的现行形态）：
  *   ① 终态停因/时间由 record-settled 事件帧承载（下方 ④，幂等检查在被调侧）；
  *   ② usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进）；
  *   ③ manifest 派生视图（settle 非终态 → legacy "running"——session-reader 视角
  *      的活跃成员，§3.2.8 下行映射）。
  *
- * **`.alive` 跨轮保留**（§3.2.4——settle 不释放写权声明，idle record 随时可能
+ * **`.alive` 跨回合保留**（§3.2.4——settle 不释放写权声明，idle record 随时可能
  * 续写同一 transcript）；副作用编排（进程按 idle timer 回收等）留调用方。
  * record.endedAt 不写（非终态，duration 语义保持 running 起算）。
  *
- * @param stopReason 展示值（成功/失败轮用旧值族、中断轮用 interrupted 族——
+ * @param stopReason 展示值（成功/失败回合用旧值族、中断回合用 interrupted 族——
  *        值域见 types.ts StopReason；展示 + 排障，U6 起参与 isOccupied 判定）。
  * @returns true = 收尾完成；false = CAS 拒绝（record 非 running）。
  */
@@ -313,15 +313,15 @@ export function markSettledImpl(record: RecordExecutionState, stopReason: StopRe
   record.stopReason = stopReason;
   const settledAt = Date.now();
   // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
-  //   - pi：子 session 文件锚（现行——binding 快照；收条由 record-settled 帧承载）；
+  //   - pi：子 session 文件锚（现行——binding 快照；落定由 record-settled 帧承载）；
   //   - zcode：transcriptRef 派生锚键承载 binding 快照（zcode 无 pi 文件锚是常态
   //     形态非异常，不 warn）；
   //   - 双锚皆缺（spawn 窗口期 / 从未开跑）：warn 留痕（现行）。
   const zcodeAnchor = record.sessionFile === undefined ? zcodeRefOf(record) : undefined;
   if (record.sessionFile !== undefined) {
-    // binding 快照。[U5 / §3.2.7] epoch 与放弃轮标记同批落盘（cancel/编排性
-    // 关闭的中断轮 settle 是标记的置位点——gate ②判据跨重启有效是硬要求，丢标记
-    // = 中断轮迟到回注防双发失效）。[U7] 写点统一为 merge-or-create：binding
+    // binding 快照。[U5 / §3.2.7] epoch 与放弃回合标记同批落盘（cancel/编排性
+    // 关闭的中断回合 settle 是标记的置位点——gate ②判据跨重启有效是硬要求，丢标记
+    // = 中断回合迟到回注防双发失效）。[U7] 写点统一为 merge-or-create：binding
     // 缺失（spawn 回填点 best-effort 写失败的窗口）时以 settle 时点的完整身份域
     // 造全载荷（对齐 markReopened 创建先例）——统计基准不因回填点失败而永久丢失。
     persistSettleSnapshot(record.sessionFile, record);
@@ -350,10 +350,10 @@ export function markSettledImpl(record: RecordExecutionState, stopReason: StopRe
 /**
  * 意图原语：带历史重开（reopen，锚失效降级路径 §3.2.3）。同 id 不换——新
  * transcriptRef（pi 新 sessionFile / zcode 新 sessionId）+ round 归零 + epoch+1 +
- * stopReason=reopened；首轮 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
+ * stopReason=reopened；首回合 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
  * 路径接线）。触发方式：仅用户显式 message（不自动重开）。
  *
- * CAS：仅 idle 可重开（running = 一轮在途，非法迁移拒绝）。
+ * CAS：仅 idle 可重开（running = 一回合在途，非法迁移拒绝）。
  *
  * epoch 持久化（跨重启单调是硬要求，丢 epoch 会被二次 reopen 击穿）：pi 锚经
  * writeRecordBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
@@ -427,7 +427,7 @@ export function markReopenedImpl(record: RecordExecutionState, transcriptRef: Tr
 }
 
 /**
- * [U7 / §3.2.7] settle 快照的统计域 patch（turns/tokens 终值 + round/epoch/放弃轮
+ * [U7 / §3.2.7] settle 快照的统计域 patch（turns/tokens 终值 + round/epoch/放弃回合
  * 标记——binding 为统计单基准的写侧载荷）。endedAt 取 record 终值（非终态 settle
  * 恒 undefined，与 markSettled「不写 endedAt」语义一致——快照槽位保留供
  * markFinalized/markCancelled 终态路径 merge 复用）。
@@ -489,7 +489,7 @@ export function identityBindingPayload(record: RecordExecutionState): BindingIde
     slug: record.slug,
     mode: record.mode,
     startedAt: record.startedAt,
-    // 回填点早于轮终 +1（恢复值可滞后一拍，RecordBinding.round 注释）；全载荷路径的
+    // 回填点早于回合结束 +1（恢复值可滞后一拍，RecordBinding.round 注释）；全载荷路径的
     // settle 快照段会用 `record.round ?? 0` 覆盖本值（两路径语义各自保持原样）。
     round: record.round,
     model: record.model,
@@ -541,8 +541,8 @@ export function persistSettleSnapshot(basePath: string, record: RecordExecutionS
  * `.alive` release（§3.2.4 release 出口①——收尾即放弃写权）+ worktreeHandle 清句
  * + manifest 派生视图 + entry 上报。
  *
- * 顺序约束 [写死]：收尾轮 settle → 轮次通知送达 → 终态写点 + 注销补发（终态写点
- * 必须在通知链之后，提前调用会丢收尾轮通知）。worktree 回收（patch 落盘前移到
+ * 顺序约束 [写死]：收尾回合 settle → 回合通知送达 → 终态写点 + 注销补发（终态写点
+ * 必须在通知链之后，提前调用会丢收尾回合通知）。worktree 回收（patch 落盘前移到
  * 收尾点）与 pending 注销补发的编排留调用方；本原语只吸收写权声明 + worktreeHandle
  * 清句（S5 修复——收尾即绑定消亡，重建检查据 hadWorktree 触发）两写侧。
  *

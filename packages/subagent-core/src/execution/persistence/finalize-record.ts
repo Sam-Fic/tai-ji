@@ -6,7 +6,7 @@
 // 归属 store.markFinalized / markCancelled——本文件降级为**副作用编排层**
 // （collectPatch / completeLegacyClosed / worktree cleanup / pending 注销① / onFinalized 钩子，
 // §3.1 副作用归属边界）。文件布局知识（写哪个文件、什么顺序）不再散落此处：D8 v7 写序
-//（binding 快照 → archive/manifest → .alive 删；磁盘收条由 record-settled 帧承载）由
+//（binding 快照 → archive/manifest → .alive 删；磁盘落定由 record-settled 帧承载）由
 // store 内部单点保证。
 //
 // [Critical #1 / PR #85 精神保持] manifest 写失败响亮上报不阻断（logger.error +
@@ -22,8 +22,8 @@ import * as path from "node:path";
 import { getLogger } from "../../core/logger.ts";
 
 import { bestEffort, bestEffortPiCall } from "../assembly/best-effort.ts";
-// [subagent-observability u3] 轮终事实字段类型（FailureCause 权威 = SDK 协议词表家址；
-// ROUND_TERMINAL_STOP_REASONS = 轮终停因写入值域锚）。
+// [subagent-observability u3] 回合结束事实字段类型（FailureCause 权威 = SDK 协议词表家址；
+// ROUND_TERMINAL_STOP_REASONS = 回合结束停因写入值域锚）。
 import { ROUND_TERMINAL_STOP_REASONS } from "../domain/record-types.ts";
 import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
@@ -52,13 +52,13 @@ export interface FinalizeDeps {
    * 在闭包内自行兜底）。[永久会话模型] 现行调用点（recordLifecycle.finalizeRecord →
    * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotOutcome
    * 成功/失败/abort 终态化 + finalizeFailed / finalizeAborted 的 workflow 分支）——
-   * 旧「监督器放弃（finalizeClosed）」支已随轮次活性监督器整机清退删除。旧
+   * 旧「监督器放弃（finalizeClosed）」支已随回合活性监督器整机清退删除。旧
    * finalizeEngineOutcome 兜底（引擎死亡不可接管
    * 形态的终态化）已删——引擎死亡现走 Continuation 失败分支收尾（settleRoundFailed，
-   * idle 可恢复不终态化），不经本钩子。旧「全部 closed 终态必经路径」口径已失效：tool-origin 轮终走
+   * idle 可恢复不终态化），不经本钩子。旧「全部 closed 终态必经路径」口径已失效：tool-origin 回合结束走
    * settle/markRoundIdle 不终态化（万物可续 G1），close = 收尾落定（consumePendingArchive）、
    * dispose = settle + 自动收尾，均不经本钩子。收尾面现 = Continuation 实例清理
-   *（onRecordFinalizedCleanup 汇聚点；[H1 U6] 旧 chat 轮路由注销侧已随 interact 面退役）。
+   *（onRecordFinalizedCleanup 汇聚点；[H1 U6] 旧 chat 回合路由注销侧已随 interact 面退役）。
    * finalizeRoundToIdle 不经本钩子（回 idle 非终态，续聊仍需容器）。
    */
   onFinalized?: (recordId: string) => void;
@@ -186,7 +186,7 @@ export async function doFinalizeRecord(
 
   // ── Step 2: 终态持久化原语归属（B1 迁移点）──
   // cancelled 走 markCancelled，其余 markFinalized。两原语内部写序 = binding 快照 →
-  // archive/manifest → .alive 删（release 出口①，D8 v7；磁盘收条由 record-settled
+  // archive/manifest → .alive 删（release 出口①，D8 v7；磁盘落定由 record-settled
   // 帧承载）。生产路径恒 manifestDir 接线（subagent-service 构造点）；缺省异步分支
   // 仅纯内存测试形态。
   let persisted = false;
@@ -232,7 +232,7 @@ export async function doFinalizeRecord(
   // completeLegacyClosed+archive 终态化）。
   deps.emitUnregister(record.id, record.outcome ?? "unknown");
 
-  // [F-5 修复] 宿主侧终态收尾钩子（chat 轮路由注销的单一汇聚点，见 FinalizeDeps
+  // [F-5 修复] 宿主侧终态收尾钩子（chat 回合路由注销的单一汇聚点，见 FinalizeDeps
   // .onFinalized 注释）。fire-and-forget：钩子失败不阻断收尾（闭包内自查）。
   try {
     deps.onFinalized?.(record.id);
@@ -242,27 +242,27 @@ export async function doFinalizeRecord(
 }
 
 /**
- * [H1 U2 / D7] 轮终处置的 outcome 入参（判别联合）。
+ * [H1 U2 / D7] 回合结束处置的 outcome 入参（判别联合）。
  *
  * 命名与协议 AgentOutcome 同名不同物（设计 D7 v6：kind 判别联合消歧）——
- * kind 判别轮终分流：成功轮正文来源 = Continuation 成功分支的 content（协议
- * AgentOutcome.content 映射产物）；失败轮 reason = 失败原因原文。
+ * kind 判别回合结束分流：成功回合正文来源 = Continuation 成功分支的 content（协议
+ * AgentOutcome.content 映射产物）；失败回合 reason = 失败原因原文。
  *
- * [subagent-observability u3 §3.3.3 轮收条事实化] 轮终事实字段（全可选，additive）：
+ * [subagent-observability u3 §3.3.3 回合落定事实化] 回合结束事实字段（全可选，additive）：
  *   - engineStopReason — 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS 三态）。
  *     产出方 = u1 判定链接线（收尾边沿三汇合）；缺省 = 迁移期回落旧推断值
  *     completed/failed（双写，§3.4——退役条件 = 迁移完删旧值）。
  *   - failure — 失败分类（FailureCause，收尾边沿一次产出；本层只透传不改写）。
  *   - promptDisposition — pi 接管三态（handled = 本条 prompt 未启动任何 run——
- *     被接管轮：engineStopReason 无值 + result 空正文 + 不写 FailureCause，§3.3.1 P6）。
- *   - usage / retryAttempts — 轮收条 usage 快照（最终尝试值）与重试计数（P5 计账）。
+ *     被接管回合：engineStopReason 无值 + result 空正文 + 不写 FailureCause，§3.3.1 P6）。
+ *   - usage / retryAttempts — 回合落定 usage 快照（最终尝试值）与重试计数（P5 统计）。
  *   - observations — 观察性事实（引擎侧摘要——§3.3.10 分源表述：观察降级落
  *     此处，不改写 failure；交付谓词缺项在 worker 脚本侧执行不经本字段——落
  *     脚本结果 / run 终局帧 partialMembers / workflow_control missingDeliverables 三面）。
- *   - stderrTeePath — 失败轮的引擎诊断 tee 路径（AgentOutcome.stderrTeePath 透传，
- *     随轮收条事实落盘 → list evidence 装配；仅诊断引用，读侧不假设文件永存）。
- * fact 字段缺席 = 旧引擎形态——停因展示词回落轮成败判据派生（failed 轮 = failed /
- * 其余 = completed），轮终簿记与结清照常（结清按轮终事实产 completed/failed/no_result）。
+ *   - stderrTeePath — 失败回合的引擎诊断 tee 路径（AgentOutcome.stderrTeePath 透传，
+ *     随回合落定事实落盘 → list evidence 装配；仅诊断引用，读侧不假设文件永存）。
+ * fact 字段缺席 = 旧引擎形态——停因展示词回落回合成败判据派生（failed 回合 = failed /
+ * 其余 = completed），回合结束记录与结清照常（结清按回合结束事实产 completed/failed/no_result）。
  */
 export type RoundSettlementOutcome =
   | {
@@ -288,16 +288,16 @@ export type RoundSettlementOutcome =
     };
 
 /**
- * 对话模式轮次完成收尾：record 进 idle 态（非终态化，等待续聊）。
+ * 对话模式回合完成收尾：record 进 idle 态（非终态化，等待续聊）。
  *
-   * [U2a/B5] 轮终簿记全集（①-⑫）归属 store.markRoundIdle——本方法瘦身为编排薄壳。
+   * [U2a/B5] 回合结束记录全集（①-⑫）归属 store.markRoundIdle——本方法瘦身为编排薄壳。
  * 簿记语义（细节与 result 写入规则见 record-store.markRoundIdle 方法头）：
  *   - 不调 completeLegacyClosed（record 不冻结，保留 turns[] 等运行时状态供续聊累积）
  *   - 不调 store.archive（record 留内存，getMutable 可查、list 可见）
  *   - 不 cleanup worktree（保留对话模式工作目录）
- *   - **[B5/D3a] `.alive` 不再删除**——写权声明跨轮延续（release = 终态原语
- *     markSettledOut 单出口；轮终 record 保持 idle 可续聊态、随时续聊 spawn 写同一
- *     sessionFile，删则轮后跨进程防御空窗）
+ *   - **[B5/D3a] `.alive` 不再删除**——写权声明跨回合延续（release = 终态原语
+ *     markSettledOut 单出口；回合结束 record 保持 idle 可续聊态、随时续聊 spawn 写同一
+ *     sessionFile，删则回合后跨进程防御空窗）
  *   - [A3] 终态簿记已冻结（endedAt 已设）的调用由 store 内硬断言 fail-fast
  *     （复活终态的调用即 bug——S7 防御），throw 先于 store 簿记⑧的注销发射
  *
@@ -310,10 +310,10 @@ export async function doFinalizeRoundToIdle(
   outcome: RoundSettlementOutcome,
 ): Promise<void> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportRecordTransition entry 上报；⑩ stopReason
-  // 展示位 / ⑪ 轮终磁盘写点为 A-lite 增补 / ⑫ 轮终 manifest 派生视图（B2 修复，
+  // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
   // session-reader manifest 直读主路径数据源），见 record-store.markRoundIdle 方法头）。
   // 返回 false = record 不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 轮末分流 / settleOneShotOutcome SP-5）的 record 均在内存，false 即
+  //（Continuation 回合末分流 / settleOneShotOutcome SP-5）的 record 均在内存，false 即
   // 调用方 bug，留痕足够。
   deps.store.markRoundIdle(record.id, outcome);
 

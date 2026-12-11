@@ -8,7 +8,7 @@
 // 索引/孤儿恢复）；三轴实现拆至同级文件（D7 写面约束：`.state`/`.alive`/manifest
 // 写函数的调用与 import 只留在本文件，轴文件经 ctx 注入，守卫零改动）：
 //   - record-store-terminal.ts —— 终态原语轴（终态/settle/意愿动作原语实现）
-//   - record-store-rounds.ts —— 轮次簿记轴（轮始/轮末收口 + binding settle 快照）
+//   - record-store-rounds.ts —— 回合簿记轴（回合开始/回合末收口 + binding settle 快照）
 //   - record-store-rebuild.ts —— 重建与投影轴（buildRecord 单规则/entry 重建/
 //     manifest 投影/缓存戳类型——纯读纯投影，无写面）
 //
@@ -35,31 +35,31 @@
 // |---------|------|---------|
 // | register(record) | 创建入册（既有方法，意图语义补齐） | entry（best-effort）+ 缓存一致性（stat 戳自校验承接） |
 // | appendEvent(id, event) | 事件追加（过程；turns 归约） | entry 变迁（best-effort） |
-// | markRoundStarted(id) | 轮始重置（status=running + result 清除） | entry（best-effort） |
-// | markRoundIdle(id, outcome) | 轮末收口（[two-state-convergence U4/D3] 轮终翻边写 idle；簿记全集①-⑫见方法注释；簿记⑦ `.alive` 保留——写权声明跨轮延续，D3a；⑩⑪ [subagent-observability §3.3.3] 轮终停因事实化（引擎原值经派生展示词进旧展示位，迁移期双写）+ rec.lastRound 事实快照 + binding 快照（轮终停因由 record-execution-idle 事件帧承载）；⑫ [B2] 轮终派生 manifest 投影） | binding 快照（A-lite）+ 派生 manifest 投影（[B2]，session-reader 直读主路径数据源）+ entry + 结清发射点②（[§3.3.6] completed/failed/no_result 按轮终事实） |
+// | markRoundStarted(id) | 回合开始重置（status=running + result 清除） | entry（best-effort） |
+// | markRoundIdle(id, outcome) | 回合末收口（[two-state-convergence U4/D3] 回合结束翻边写 idle；簿记全集①-⑫见方法注释；簿记⑦ `.alive` 保留——写权声明跨回合延续，D3a；⑩⑪ [subagent-observability §3.3.3] 回合结束停因事实化（引擎原值经派生展示词进旧展示位，迁移期双写）+ rec.lastRound 事实快照 + binding 快照（回合结束停因由 record-execution-idle 事件帧承载）；⑫ [B2] 回合结束派生 manifest 投影） | binding 快照（A-lite）+ 派生 manifest 投影（[B2]，session-reader 直读主路径数据源）+ entry + 结清发射点②（[§3.3.6] completed/failed/no_result 按回合结束事实） |
 // | [collect 退役] markBatchFinalized 原语行已随 sync 批机制删除 |
-// | [subagent-observability u3 退役] adoptEngineDeath 原语行已随判定事实化删除（引擎死亡走正常轮终 error 停因，W4 死亡纳管态退役） |
+// | [subagent-observability u3 退役] adoptEngineDeath 原语行已随判定事实化删除（引擎死亡走正常回合结束 error 停因，W4 死亡纳管态退役） |
 // | markResurrected(record, wasClosed) | 磁盘终态位翻回活态（acquire-first + 内存翻回 + register，单 try 域原子收敛，任一步失败响亮抛错，D3c） | `.alive` 写（writeSync）先 → 内存翻回 + register（无磁盘终态位清理——磁盘终态由事件流折叠判定，翻回由 record-reopened 帧表达） |
 // | acquireWriteLease(sessionFile, id) | store 内部 acquire 动作（writeAliveMarker 唯一包装；spawn 侧 sessionFile 回填挂钩用，D3a 时机①，U2b 消费） | `.alive` 写（失败响亮抛错） |
 //
 // ── legacy 例外原语（workflow D7 例外族专用；新调用面禁用）──
-// | markFinalized(record, reason) | closed 终态化（仅 workflow D7 例外族消费——引擎死亡走正常轮终 error 停因，无独立死亡写点；副作用编排 abort/kill/disarm/CAS/promote 留调用方） | binding 快照（updateRecordBinding，best-effort）→ entry/archive → 终态 manifest writeSync → `.alive` 删（`.state` 收条已退场——磁盘终态由事件流 record-settled 帧判定） |
+// | markFinalized(record, reason) | closed 终态化（仅 workflow D7 例外族消费——引擎死亡走正常回合结束 error 停因，无独立死亡写点；副作用编排 abort/kill/disarm/CAS/promote 留调用方） | binding 快照（updateRecordBinding，best-effort）→ entry/archive → 终态 manifest writeSync → `.alive` 删（`.state` 落定已退场——磁盘终态由事件流 record-settled 帧判定） |
 // | markCancelled(record) | cancelled 终态化（仅 workflow D7 例外族 abort 路径；tombstone endedAt） | 同 markFinalized 写序（legacyTerminalWrite 共用编排，恒返回 true） |
 //
 // ── [永久会话模型 / u-foundation 骨架] 新意图原语（设计 subagent-permanent-session-model.md
 //    §3.2.2 事件表 / §3.2.3 reopen / §3.2.5 收口动作表；签名已定，实现 U2 填肉）──
-// | markSettled(record, stopReason) | 轮收口（settle：成功/失败/中断统一落 idle + stopReason；替代 markFinalized/markCancelled 的轮收口角色） | U2 定（usage 快照落 binding + manifest 投影；`.alive` 跨轮保留） |
+// | markSettled(record, stopReason) | 回合收口（settle：成功/失败/中断统一落 idle + stopReason；替代 markFinalized/markCancelled 的回合收口角色） | U2 定（usage 快照落 binding + manifest 投影；`.alive` 跨回合保留） |
 // | markReopened(record, transcriptRef) | 带历史重开（新 transcriptRef + round 归零 + epoch+1 + stopReason=reopened，§3.2.3） | U2 定（binding 持久化 epoch/锚） |
-// | markSettledOut(record) | close 收口落账（worktreeHandle 清句 + `.alive` release，§3.2.4 release 出口①） | U2 定（worktree/patch/注销编排留调用方） |
+// | markSettledOut(record) | close 收口写入记录（worktreeHandle 清句 + `.alive` release，§3.2.4 release 出口①） | U2 定（worktree/patch/注销编排留调用方） |
 //
 // ── 字段级写点全集 → 操作映射（设计 §3.1 v4 十字段逐一归口）──
-//   ① status      —— 轮始重置→markRoundStarted；轮终翻边 idle（U4/D3）→markRoundIdle；
+//   ① status      —— 回合开始重置→markRoundStarted；回合结束翻边 idle（U4/D3）→markRoundIdle；
 //                    终态→markFinalized/markCancelled（内存冻结由调用方 completeLegacyClosed/
 //                    trySettleLegacyClosed 先行，store 收口持久化面）
-//   ② result      —— 轮始清→markRoundStarted；轮终写→markRoundIdle(outcome)；终态→
+//   ② result      —— 回合开始清→markRoundStarted；回合结束写→markRoundIdle(outcome)；终态→
 //                    markFinalized 序言（completeLegacyClosed 冻结后随 entry/manifest 投影）
-//   ③ round       —— 轮终 +1→markRoundIdle
-//   ④ closedReason—— 终态→markFinalized/markCancelled；轮终清除→markRoundIdle（[S10]）
+//   ③ round       —— 回合结束 +1→markRoundIdle
+//   ④ closedReason—— 终态→markFinalized/markCancelled；回合结束清除→markRoundIdle（[S10]）
 //   ⑤ resumable   —— 字段已退役（[U5/D4] idle 即 resumable，字段从 record/entry
 //                    契约删除，无写点）
 //   ⑥ idleSince   —— 已退役（30 天空闲回收判据锚，ADR-0081；字段与写点删除）
@@ -67,10 +67,10 @@
 //                    markFinalized 序言随投影持久化；acquireWriteLease 在锚点确立时
 //                    声明写权（D3a 时机①）
 //   ⑧ turns       —— 事件累积族→appendEvent（execution-record.updateFromEvent 归约）
-//   ⑨ lastError   —— 轮终失败→markRoundIdle failed 载荷（[u3] 经 appendErrorFact 单点——errors 只追加 + lastError 派生）
-//   ⑩ error       —— 轮终失败→markRoundIdle（[u3 退役] adoptEngineDeath 写点已删）
-//   ⑪ stopReason  —— 轮终写（[subagent-observability §3.3.3] 事实优先——引擎原值派生
-//                    展示词 completed/failed 迁移期双写；被接管轮不写——status
+//   ⑨ lastError   —— 回合结束失败→markRoundIdle failed 载荷（[u3] 经 appendErrorFact 单点——errors 只追加 + lastError 派生）
+//   ⑩ error       —— 回合结束失败→markRoundIdle（[u3 退役] adoptEngineDeath 写点已删）
+//   ⑪ stopReason  —— 回合结束写（[subagent-observability §3.3.3] 事实优先——引擎原值派生
+//                    展示词 completed/failed 迁移期双写；被接管回合不写——status
 //                    已翻 idle，U4/D3）→markRoundIdle；settle 写（中断族）→markSettled
 //
 // [perf] 两级读写设计（修复 /subagents 打开慢）：
@@ -87,10 +87,10 @@
 //      （fileCache 投影，fire-and-forget）；运行期 L0/L1 语义不变，损坏/低版本
 //      静默回退全扫，高版本忽略不重写。见 sessions-index.ts。
 //   5. [U4c / D5 缓存降级] manifest 与 sessions-index 均为可丢缓存（权威 = 事件流
-//      折叠的 record-settled 收条）：
+//      折叠的 record-settled 落定）：
 //      重建双通道 = boot revive 完成后全量（rebuildIndexes，宿主 boot 钩子接线）+
 //      查询面惰性（mergedRecords 对 manifest 缺员的磁盘重建 record 单点补建，每 id
-//      每进程一次）；重建失败静默降级（子 session 已 GC/损坏 → 该条跳过，整轮不抛）。
+//      每进程一次）；重建失败静默降级（子 session 已 GC/损坏 → 该条跳过，整回合不抛）。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -124,11 +124,11 @@ import {
   type V2EntryState,
 } from "./record-entry-write.ts";
 // [W1 / U2a] record 事件文件写面接线层（fold 缓存 + 写点幂等判定 + 物化编排）——
-// 轮次簿记轴承载（事件落账调用面主体 = RoundsCtx/TerminalCtx 注入位）。RecordStore
+// 回合簿记轴承载（事件写入记录调用面主体 = RoundsCtx/TerminalCtx 注入位）。RecordStore
 // 是 record 域事件的唯一合法写者（单写者纪律，face 是容器的单点封装）。
 import { RecordEventsWriteFace } from "./record-store-rounds.ts";
 import { parentAgentSessionIdOf, writeSubagentRoleBinding } from "./agent-binding-sidecar.ts";
-// [W1 / U7·D5] 统一保留维护轮入口（record 域触发点）：同域 run-state-evidence
+// [W1 / U7·D5] 统一保留维护回合入口（record 域触发点）：同域 run-state-evidence
 // 直取（barrel 面只约束壳生产消费）。
 import { runRetentionMaintenanceRound } from "./run-state-evidence.ts";
 import { MANIFEST_INDENT_SPACES, materializeBoundRecordManifest, withEventsWatermark } from "./manifest-store.ts";
@@ -174,12 +174,12 @@ import {
   markSettledOutImpl,
 } from "./record-store-terminal.ts";
 import type { TerminalCtx } from "./record-store-terminal.ts";
-// [H4 三轴拆分] 轮次簿记轴（record-store-rounds.ts）：appendEvent/markRoundStarted/
-// markRoundIdle 实现——轮次过程簿记（轮始重置/轮末收口/事件归约）。经 RoundsCtx
+// [H4 三轴拆分] 回合簿记轴（record-store-rounds.ts）：appendEvent/markRoundStarted/
+// markRoundIdle 实现——回合过程簿记（回合开始重置/回合末收口/事件归约）。经 RoundsCtx
 // 注入（records 共享 Map + manifest/事件写面注入；binding settle 快照由 rounds 轴
 // 直接 import persistSettleSnapshot——定义在 terminal 轴，H4 依赖方向允许）。
 // [subagent-observability u3] adoptEngineDeath 意图原语已退役删除（写点随判定
-// 事实化退役——引擎死亡走正常轮终，见 record-store-rounds.ts 退役注释）。
+// 事实化退役——引擎死亡走正常回合结束，见 record-store-rounds.ts 退役注释）。
 // 依赖方向单向：store → rounds → {terminal, rebuild}（不回 import store，无环）。
 import {
   appendEventImpl,
@@ -219,7 +219,7 @@ export type AdoptInterruptedRecordOutcome =
   | "skippedActive"
   /** 坏链（fold 停在无 created 帧——事件文件损坏/残文件形态）。 */
   | "skippedNoIdentity"
-  /** 空 journal（无事件证据——从未落账 / 已过保留期清理 / journal 未接线）。 */
+  /** 空 journal（无事件证据——从未写入记录 / 已过保留期清理 / journal 未接线）。 */
   | "skippedMissing";
 
 /** status 过滤模式（collectRecords 的核心能力参数）。 */
@@ -260,7 +260,7 @@ export class RecordStore {
   private pi: RecordStorePi = null;
 
   /** [perf] per-file 缓存（key = sessionFile 绝对路径）。不再整体失效——stat 戳精准校验。
-   *  值含负缓存（确认无 identity 的文件），防每轮全文 fallback 重读。 */
+   *  值含负缓存（确认无 identity 的文件），防每回合全文 fallback 重读。 */
   private readonly fileCache = new Map<string, FileCacheValue>();
   /** record id → sessionFile 索引（getFullRecord 按 id 定位文件）。随 fileCache 同步维护。 */
   private readonly idToFile = new Map<string, string>();
@@ -273,7 +273,7 @@ export class RecordStore {
    * 退场后本索引是身份腿的唯一 id 入口）。装载 = readdir + 折叠缓存查询（每个 id
    * 至多一次全量读，重复折叠零 IO——与 scanFile 的 stateMarkerFromFold 共用同一
    * fold 缓存），按 recordsDir mtime 惰性重建（目录项增删才变 mtime；事件追加落在
-   * 文件内不触发重建，对应 mapping 由 record-bound 落账点增量维护）。
+   * 文件内不触发重建，对应 mapping 由 record-bound 记录写入点增量维护）。
    *
    * null = 未装载；recordsDir 未接线（纯内存测试形态）时恒 null → 折叠腿空转，
    * 调用方退 binding。
@@ -286,11 +286,11 @@ export class RecordStore {
   /** [perf L-1] 首扫惰性装载的磁盘索引只读映像（key = jsonl basename）。
    *  扫描尾（flushIndexAfterScan）与 readdir 失败路径释放——运行期索引不再被读（L1 接管）。 */
   private indexEntries: Map<string, SessionsIndexEntry | SessionsIndexNegativeEntry> | null = null;
-  /** [perf L-1] 本轮起未落盘的探测标志：scanFile 走过探测分支即置位。发起写时消费
-   *  （置 false）、写失败恢复；未写路径不清位——未落盘的探测成果跨轮携带直至真正写入。 */
+  /** [perf L-1] 本回合起未落盘的探测标志：scanFile 走过探测分支即置位。发起写时消费
+   *  （置 false）、写失败恢复；未写路径不清位——未落盘的探测成果跨回合携带直至真正写入。 */
   private indexDirty = false;
   /** [perf L-1] 上次成功落盘墙钟（节流基准）。0 = 从未写过 → 首扫 dirty 必写；
-   *  仅成功分支推进（写失败不推进节流窗，下轮过窗重试）。 */
+   *  仅成功分支推进（写失败不推进节流窗，下回合过窗重试）。 */
   private lastIndexWriteAt = 0;
   /** [perf L-1] loadIndex 高版本标志的进程级持久态：true 时本进程所有后续扫描均不
    *  落盘（防 v1/v2 last-writer-wins 覆盖振荡），直至下次 loadIndex 重新评估。 */
@@ -327,7 +327,7 @@ export class RecordStore {
   private readonly eventStreamFace: RecordEventsWriteFace | undefined;
 
   /**
-   * [§3.1 markRoundIdle 簿记⑧] pending-notifications 轮终注销（发射点②）的注入面。
+   * [§3.1 markRoundIdle 簿记⑧] pending-notifications 回合结束注销（发射点②）的注入面。
    * store 不直接依赖 pending 注册表（「零副作用编排」边界——文件布局收口 ≠ 通知
    * 注册表依赖）；由 SubagentService 构造点注入 emitPendingUnregister 闭包（U5 收口
    * 接线），缺省 no-op（纯内存测试形态不发射）。
@@ -335,10 +335,10 @@ export class RecordStore {
   private pendingUnregister: ((id: string, status: string) => void) | undefined;
 
   /**
-   * [复活登记] 轮始（markRoundStarted）的 pending:register 补发（reviveEpoch 申报）。
+   * [复活登记] 回合开始（markRoundStarted）的 pending:register 补发（reviveEpoch 申报）。
    * 装配点 = SubagentService 构造器（setPendingReviveRegister），缺省 no-op（纯内存
    * 测试形态不发射）。发射缝选择依据见 TerminalCtx 的「复活登记 · 设计注」——
-   * 轮始与轮终注销同点成对，close / model-switch 冷查（不跑轮）不产生幻影登记。
+   * 回合开始与回合结束注销同点成对，close / model-switch 冷查（不跑回合）不产生幻影登记。
    */
   private pendingReviveRegister: ((record: RecordExecutionState) => void) | undefined;
 
@@ -358,8 +358,8 @@ export class RecordStore {
   private readonly terminalCtx: TerminalCtx;
 
   /**
-   * [H4 三轴拆分] 轮次簿记轴（record-store-rounds.ts）的通道：records 传共享 Map
-   * 引用（零拷贝）；轮终派生 manifest 投影经 writeDerivedManifest 注入（[B2/簿记⑫]，
+   * [H4 三轴拆分] 回合簿记轴（record-store-rounds.ts）的通道：records 传共享 Map
+   * 引用（零拷贝）；回合结束派生 manifest 投影经 writeDerivedManifest 注入（[B2/簿记⑫]，
    * D7 写面约束——manifest 写函数调用字面只留本文件）；binding settle 快照由
    * rounds 轴直接 import persistSettleSnapshot（定义在 terminal 轴）；pending
    * 注销经 emitPendingUnregister 闭包（调用时读 this.pendingUnregister——
@@ -412,7 +412,7 @@ export class RecordStore {
           });
         }, (rec) => {
           // [D2 决策 9] bound 物化写面（锚定就绪守卫与写失败降级在被调函数内）——
-          // 与轮终派生投影同款「manifest 是物化投影不是条目」语义。调用字面只留本
+          // 与回合结束派生投影同款「manifest 是物化投影不是条目」语义。调用字面只留本
           // 文件（R1 豁免面），轴文件经构造参数注入消费。
           materializeBoundRecordManifest(getManifestDir(), derivedManifestRecord(recordToSubagent(rec)));
         })
@@ -445,21 +445,21 @@ export class RecordStore {
       foldOf: (id) => this.eventStreamFace?.foldOf(id),
       notifyChange: () => this.notifyChange(),
     };
-    // 轮次轴通道绑定：records 共享引用；写函数调用时解引用（同上——懒访问形态）。
+    // 回合轴通道绑定：records 共享引用；写函数调用时解引用（同上——懒访问形态）。
     this.roundsCtx = {
       records: this.records,
-      // [B2 / 簿记⑫] 轮终派生 manifest 投影——session-reader manifest 直读主路径的
-      // 数据源（轮终留内存 idle 的 record 不经任何终态/回收写点）。D7 写面约束：
+      // [B2 / 簿记⑫] 回合结束派生 manifest 投影——session-reader manifest 直读主路径的
+      // 数据源（回合结束留内存 idle 的 record 不经任何终态/回收写点）。D7 写面约束：
       // manifest 写函数调用字面只留本文件，轴文件经 ctx 注入。
       writeDerivedManifest: (rec) => this.writeManifestPersisted(rec.id, derivedManifestRecord(recordToSubagent(rec))),
       emitPendingUnregister: (id, status) => this.pendingUnregister?.(id, status),
-      // [复活登记] 轮始 = 该 id 重新进入运行态（revive 轮 / 续轮 / reopen 后首轮）——
-      // 此处补发复活登记与簿记⑧的轮终注销**同点成对**（轮始在册、轮终注销，差集
-      // 「轮在飞」期间恒计入该 record）。闭包调用时读 this.pendingReviveRegister。
+      // [复活登记] 回合开始 = 该 id 重新进入运行态（revive 回合 / 续回合 / reopen 后首回合）——
+      // 此处补发复活登记与簿记⑧的回合结束注销**同点成对**（回合开始在册、回合结束注销，差集
+      // 「回合在飞」期间恒计入该 record）。闭包调用时读 this.pendingReviveRegister。
       emitPendingReviveRegister: (r) => this.pendingReviveRegister?.(r),
       reportRecordTransition: (r) => this.reportRecordTransition(r),
-      // [W1 / D3] 事件追加注入位（markRoundStarted/markRoundIdle 的轮次粒度帧——
-      // record 轮次事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
+      // [W1 / D3] 事件追加注入位（markRoundStarted/markRoundIdle 的回合粒度帧——
+      // record 回合事件进 journal 是 D5 增量裁决：不进则 .state 仍是事实源）。
       appendJournalEvent: (r, input) => {
         this.eventStreamFace?.appendJournal(r.id, input);
         this.verifyStatusProjectionAtJournalWrite(r);
@@ -469,7 +469,7 @@ export class RecordStore {
   }
 
   /**
-   * [unified-delivery-semantics D2] 写入即派生核对：生命周期帧落账点（round-started /
+   * [unified-delivery-semantics D2] 写入即派生核对：生命周期帧记录写入点（round-started /
    * round-idle / settled / reopened）校验内存 status 与事件流派生值一致（派生值 =
    * fold.status，唯一派生点在 record-events 的 applyRecordEvent）。
    *
@@ -514,7 +514,7 @@ export class RecordStore {
    *  经 pi appendEntry 通道；custom entry 不进 LLM context）。幂等：事件文件已有
    *  创建帧（revive / 重启后重注册）时跳过两面。事件面未接线（无 recordsDir 的
    *  纯内存测试形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
-   *  [W1 / D5] record 事件文件首写 = 统一保留维护轮的 record 域触发点
+   *  [W1 / D5] record 事件文件首写 = 统一保留维护回合的 record 域触发点
    *  （record-only 会话的清理入口——run 域触发点在 pi 壳，本点只传 recordsDir）。 */
   register(record: RecordExecutionState): void {
     this.records.set(record.id, record);
@@ -523,7 +523,7 @@ export class RecordStore {
     // （纯内存形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
     if (this.eventStreamFace !== undefined) {
       // 首写判定先于 syncCreation（其内部幂等判定同源 = fold identity——语义
-      // 单源，判定时机由本点承接以驱动维护轮触发）。
+      // 单源，判定时机由本点承接以驱动维护回合触发）。
       const isFirstEventWrite = this.eventStreamFace.foldOf(record.id).identity === undefined;
       this.eventStreamFace.syncCreation(record);
       if (isFirstEventWrite) this.triggerRecordRetentionRound();
@@ -537,8 +537,8 @@ export class RecordStore {
   }
 
   /**
-   * [W1 / D5] record 域保留维护轮触发（record 事件文件首写时）：fire-and-forget
-   * ——register 是同步写点（pi 工具 handler 同步链直调），无 await 通道；维护轮
+   * [W1 / D5] record 域保留维护回合触发（record 事件文件首写时）：fire-and-forget
+   * ——register 是同步写点（pi 工具 handler 同步链直调），无 await 通道；维护回合
    * 内部全降级不抛，此处 catch 兜底防接线面意外。只传 recordsDir（record 域精确
    * 锚 = manifestDir）；run 域目录锚在 pi 壳触发点（新 run 首写 / session_start
    * 兜底），core 侧无从精确推导 pi sessionDir 布局（见 RetentionMaintenanceInput
@@ -588,14 +588,14 @@ export class RecordStore {
    *
    * [W1 / D2 停写写点] 本方法原承载的 v1 全量快照 entry（engineHandle / turns
    * 过程投影——D2 明文停写面）退役：可观测面改走事件文件——引擎域（sessionFile/
-   * engine/engineHandle/epoch）相对已落账 bound 帧变化时落 record-bound 帧（D3
+   * engine/engineHandle/epoch）相对已写入记录 bound 帧变化时落 record-bound 帧（D3
    * 映射表行 2：spawn 回填）+ bound manifest 物化（zcode 运行窗口锚定，D2 决策 9）。
    * 引擎域未变（高频 turns 归约后的过渡调用）时零写入。pi 未注入（session_start
    * 前）语义不变——不阻断主流程。
    */
   reportRecordTransition(record: RecordExecutionState): void {
     this.eventStreamFace?.syncBoundEvent(record);
-    // [身份换源第一步] record-bound 落账点增量维护反查索引：同进程追加落在既有事件
+    // [身份换源第一步] record-bound 记录写入点增量维护反查索引：同进程追加落在既有事件
     // 文件内（不改 recordsDir mtime），惰性重装载的 mtime 判据看不见这次变化——
     // 「本进程刚绑定 secret 的 record」必须立刻可被折叠身份腿反查到。
     this.noteFileToRecordId(record.id, record.sessionFile);
@@ -623,7 +623,7 @@ export class RecordStore {
   // ════════════════════════════════════════════════════════════
 
   /**
-   * 注入 pending-notifications 轮终注销闭包（markRoundIdle 簿记⑧发射点②，见字段
+   * 注入 pending-notifications 回合结束注销闭包（markRoundIdle 簿记⑧发射点②，见字段
    * pendingUnregister 注释）。装配点 = SubagentService 构造器（U5 收口接线）。
    */
   setPendingUnregister(fn: ((id: string, status: string) => void) | undefined): void {
@@ -631,7 +631,7 @@ export class RecordStore {
   }
 
   /**
-   * 注入复活登记闭包（markRoundStarted 轮始的 pending:register 补发，reviveEpoch
+   * 注入复活登记闭包（markRoundStarted 回合开始的 pending:register 补发，reviveEpoch
    * 申报——发射缝选择依据见字段注释）。
    * 装配点 = SubagentService 构造器（与 setPendingUnregister 同点、同一宿主通道）。
    */
@@ -652,9 +652,9 @@ export class RecordStore {
   }
 
   /**
-   * 意图原语：轮始重置（字段①②⑤）。status=running + result 清除——
+   * 意图原语：回合开始重置（字段①②⑤）。status=running + result 清除——
    * §5.4 isStreaming 公式要求 result undefined 才显示 streaming，不清则续轮流仍显示
-   * waiting。归口写点：热路径轮始与冷启动 resume 续轮（subagent-service，U3 迁移）。
+   * waiting。归口写点：热路径回合开始与冷启动 resume 续回合（subagent-service，U3 迁移）。
    *
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    */
@@ -663,34 +663,34 @@ export class RecordStore {
   }
 
   /**
-   * 意图原语：轮末收口——**写 idle**（[two-state-convergence U4/D3] A-lite 桥接退役：
+   * 意图原语：回合末收口——**写 idle**（[two-state-convergence U4/D3] A-lite 桥接退役：
    * 收口权威词对齐 §3.2.2 事件表；SP-5 升级链兼容性依据见 record-store-rounds
    * 方法头）。簿记全集（①-⑫）：
    *   ① status 写 idle；② result 按 outcome 写入（成功=content / 失败=前值??
    *      失败摘要 + lastError）；③ round+1；④ closedReason 清除（[S10]）；⑤ resumable
    *      字段已退役（[U5/D4] idle 即 resumable，无簿记动作）；⑥
    *      idleSince 已退役（30 天空闲回收判据锚，ADR-0081，无簿记动作）；⑦ **`.alive` 保留**
-   *      （D3a 跨轮延续——写权声明至 release 单出口[终态原语 markSettledOut]，轮终
-   *      record 随时续聊 spawn 写同一 sessionFile，删则轮后跨进程防御
+   *      （D3a 跨回合延续——写权声明至 release 单出口[终态原语 markSettledOut]，回合结束
+   *      record 随时续聊 spawn 写同一 sessionFile，删则回合后跨进程防御
    *      空窗）；⑧ pending 注销发射点②（进程已死，从活跃后代差集移除——经
    *      setPendingUnregister 注入，未注入时跳过）；⑨ reportRecordTransition（entry
-   *      携带新 round 与本轮 result）；
+   *      携带新 round 与本回合 result）；
    *      ⑩ [subagent-observability §3.3.3 停因事实化] stopReason 写引擎原值（stop/
    *      error/aborted 优先；旧引擎无停因上报回落推断值 failed/completed——迁移期
-   *      回落，被接管轮不写——status 已 idle，endedAt 不写）+ rec.lastRound 轮收条
-   *      事实快照（RoundFacts：停因/失败分类/接管三态/收条轮数 turns/usage/重试计数/
-   *      观察项/诊断 tee 路径——下轮轮始不清）；结清发射按轮终事实产 SettlementReason
+   *      回落，被接管回合不写——status 已 idle，endedAt 不写）+ rec.lastRound 回合落定
+   *      事实快照（RoundFacts：停因/失败分类/接管三态/落定回合数 turns/usage/重试计数/
+   *      观察项/诊断 tee 路径——下回合开始不清）；结清发射按回合结束事实产 SettlementReason
    *      （completed/failed/cancelled/no_result，roundSettlementReasonOf——簿记⑧同点）；
-   *      ⑪ [A-lite / U7] 轮终磁盘面（锚分派对齐 markSettled：
-   *      pi 腿 binding 快照 / zcode 腿锚键 binding 快照——轮终停因由 record-execution-idle
-   *      事件帧承载，正常轮终后
-   *      宿主崩溃 revive 水合 turns/tokens 不归零）；⑫ [B2] 轮终派生 manifest 投影
+   *      ⑪ [A-lite / U7] 回合结束磁盘面（锚分派对齐 markSettled：
+   *      pi 腿 binding 快照 / zcode 腿锚键 binding 快照——回合结束停因由 record-execution-idle
+   *      事件帧承载，正常回合结束后
+   *      宿主崩溃 revive 水合 turns/tokens 不归零）；⑫ [B2] 回合结束派生 manifest 投影
    *      （writeDerivedManifest——session-reader manifest 直读主路径的数据源，
    *      idle 派生投影 = legacy "running" + executionStatus "idle"；缓存性质重复写
    *      幂等无害）。
    * worktree/通知等副作用编排留调用方。
    *
-   * @param outcome 轮终结果（kind 判别：success=content / failed=reason）
+   * @param outcome 回合结束结果（kind 判别：success=content / failed=reason）
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
    *         fail-fast，对齐 doFinalizeRoundToIdle A3 断言）。
@@ -705,11 +705,11 @@ export class RecordStore {
    * 钩子留调用方编排（§3.1 副作用边界）。内存终态冻结（completeLegacyClosed/
    * trySettleLegacyClosed：置 idle + closedReason/stopReason 双写）亦留调用方——状态机操作非文件布局。
    *
-   * 内部写序（legacyTerminalWrite 现行形态；`.state` 收条已退场）：binding usage
+   * 内部写序（legacyTerminalWrite 现行形态；`.state` 落定已退场）：binding usage
    * 快照（best-effort）→ entry/archive → 终态 manifest writeSync → `.alive` 删除
    * （release 出口①）。
    *
-   * 失败语义（§3.4）：收条 sidecar 退场后本编排无「先写收条失败即整体放弃」的前置
+   * 失败语义（§3.4）：落定 sidecar 退场后本编排无「先写落定失败即整体放弃」的前置
    * 失败路径，恒返回 true——binding 快照 best-effort 不阻断主流程；磁盘终态由事件流
    * record-settled 帧判定（错误已在 state-marker 层 error 级响亮暴露）。
    *
@@ -717,7 +717,7 @@ export class RecordStore {
  * 接线退役（正常收口归 markSettled、close 收口归 markSettledOut、编排性关闭归新编排）；
  * `.state` 旧格式由 U3 读侧单规则上行映射（finalized → idle + stopReason=reason）。
    *
-   * @returns true = 持久化面完成（恒 true——收条 sidecar 退场后无前置失败路径）。
+   * @returns true = 持久化面完成（恒 true——落定 sidecar 退场后无前置失败路径）。
    * @deprecated U5 退役（归 markSettled / markSettledOut / 编排性关闭新编排承接）。
    */
   markFinalized(record: RecordExecutionState, closedReason?: ClosedReason): boolean {
@@ -726,14 +726,14 @@ export class RecordStore {
 
   /**
    * 意图原语：取消终态（tombstone）。写序与失败语义同 markFinalized
-   * （legacyTerminalWrite 共用编排——收条 sidecar 退场后两者持久化编排完全同形，
+   * （legacyTerminalWrite 共用编排——落定 sidecar 退场后两者持久化编排完全同形，
    * 差异仅 warn 标签；endedAt 精确结束时间随 binding 快照载荷）。
    * 归口写点：cancelBackground 终态写面（record-lifecycle，U2a 迁移）。
    *
-   * [U2 桥接期] 新模型下 cancel = 中断当前轮回 idle（不终态化，stopReason=interrupted）
+   * [U2 桥接期] 新模型下 cancel = 中断当前回合回 idle（不终态化，stopReason=interrupted）
    * ——U5 意愿动作接线后本原语退役为 markSettled("interrupted") 路径。
    *
-   * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃轮标记）。
+   * @deprecated U5 退役（cancel 语义归 markSettled("interrupted") + 放弃回合标记）。
    */
   markCancelled(record: RecordExecutionState): boolean {
     return markCancelledImpl(record, this.terminalCtx);
@@ -742,7 +742,7 @@ export class RecordStore {
   // [collect 退役] 原 markBatchFinalized（sync 批终态统一写点——manifest 屏障 +
   // batchFinalized 落标 entry）已随批机制整体删除。
   // [subagent-observability u3] 原 adoptEngineDeath 意图原语已退役删除（W4 死亡
-  // 纳管态写点随判定事实化退役——引擎死亡走正常轮终 error 停因，纳管语义被吸收）。
+  // 纳管态写点随判定事实化退役——引擎死亡走正常回合结束 error 停因，纳管语义被吸收）。
 
   /**
    * 意图原语：磁盘终态位翻回活态（透明重生回边整体收编，D3c 规格）。
@@ -756,7 +756,7 @@ export class RecordStore {
    * （纯投递副作用，失败不破坏状态一致性）。
    *
    * 两种接管形态统一（wasClosed 判别）：closed / running 候选接管同形（终态位清理
-   * 已随收条 sidecar 退场消亡，wasClosed 不驱动磁盘动作——翻回语义由 record-reopened
+   * 已随落定 sidecar 退场消亡，wasClosed 不驱动磁盘动作——翻回语义由 record-reopened
    * 帧承载），一律 **acquire marker**（「接管即声明」——此路径不写 marker 的双写窗
    * 随归口消灭）。中间形态推演（G3 单点论证）见设计 D3c (i)(ii)(iii)：三形态无卡死态、
    * 无双写窗。
@@ -771,7 +771,7 @@ export class RecordStore {
    * [U7 / §3.2.7] revive 统计基线水合先于 acquire/register：冷复活链的 createRecord
    * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportRecordTransition
    * 的 entry 投影以归零值 last-writer-wins 覆盖磁盘原值（GUI 快修批次⑤根因）——
-   * binding 快照（settle 权威终值）恢复基线，新轮增量在其上累加（跨轮连续）。
+   * binding 快照（settle 权威终值）恢复基线，新回合增量在其上累加（跨回合连续）。
    *
    * @param record 调用方重建的可变 record（createRecord 产物）
    * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定；
@@ -786,7 +786,7 @@ export class RecordStore {
   /**
    * [A6 / D3a 时机①] store 内部 acquire 动作——writeAliveMarker 的唯一包装（G1 口径
    * = store 内部写面；非新意图原语）。spawn 侧 sessionFile 锚点确立（run 应答回填 /
-   * 冷启动 resume 续轮）时由调用方挂钩（U2b），宿主开始往 session 文件写即声明写权。
+   * 冷启动 resume 续回合）时由调用方挂钩（U2b），宿主开始往 session 文件写即声明写权。
    *
    * @throws Error 写失败原样上抛（acquire 失败 = 双写风险敞口，调用方响亮处理——
    *         禁止 best-effort 吞错续跑，D3c 失败语义）。
@@ -802,16 +802,16 @@ export class RecordStore {
   // ════════════════════════════════════════════════════════════
 
   /**
-   * 意图原语：轮收口（settle）。§3.2.2 事件表 settle 行——「轮完成 / 失败 / 中断
+   * 意图原语：回合收口（settle）。§3.2.2 事件表 settle 行——「回合完成 / 失败 / 中断
    * 收口」统一落 idle + stopReason 展示值写入；承接 markFinalized / markCancelled
-   * 的轮收口角色（两旧原语 U5 退役）。**不终态化**：record 留内存 idle（随时可接
+   * 的回合收口角色（两旧原语 U5 退役）。**不终态化**：record 留内存 idle（随时可接
    * 下一条 message），closedReason 不写（桥接不变量的新侧——settle 产出的 idle 不
    * 携带旧终态遗留位）。
    *
    * CAS：仅 running 可收口（对 idle record 重复 settle = 非法迁移，拒绝返回 false
    * + warn 留痕——与 trySettleLegacyClosed 抢锁语义同族）。
    *
-   * 写序（事件流形态；`.state` 收条已退场，终局收条由事件帧承载）：
+   * 写序（事件流形态；`.state` 落定已退场，终局落定由事件帧承载）：
    *   ① usage 快照落 binding（§3.2.7 统计口径——binding 快照为基准；含 round 推进；
    *      锚分派 pi sessionFile / zcode 派生锚键）；
    *   ② record-settled 事件帧（settleViaJournal——**先事件后派生**：manifest 物化嵌
@@ -819,11 +819,11 @@ export class RecordStore {
    *   ③ manifest 派生投影（settle 非终态 → legacy "running"——session-reader 视角
    *      的活跃成员，§3.2.8 下行映射）。
    *
-   * **`.alive` 跨轮保留**（§3.2.4——settle 不释放写权声明，idle record 随时可能
+   * **`.alive` 跨回合保留**（§3.2.4——settle 不释放写权声明，idle record 随时可能
    * 续写同一 transcript）；副作用编排（进程按 idle timer 回收等）留调用方。
    * record.endedAt 不写（非终态，duration 语义保持 running 起算）。
    *
-   * @param stopReason 展示值（成功/失败轮用旧值族、中断轮用 interrupted 族——
+   * @param stopReason 展示值（成功/失败回合用旧值族、中断回合用 interrupted 族——
    *        值域见 types.ts StopReason；展示 + 排障，U6 起参与 isOccupied 判定）。
    * @returns true = 收口完成；false = CAS 拒绝（record 非 running）。
    */
@@ -834,10 +834,10 @@ export class RecordStore {
   /**
    * 意图原语：带历史重开（reopen，锚失效降级路径 §3.2.3）。同 id 不换——新
    * transcriptRef（pi 新 sessionFile / zcode 新 sessionId）+ round 归零 + epoch+1 +
-   * stopReason=reopened；首轮 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
+   * stopReason=reopened；首回合 prompt 的历史摘要注入编排留调用方（U4 reopen 降级
    * 路径接线）。触发方式：仅用户显式 message（不自动重开）。
    *
-   * CAS：仅 idle 可重开（running = 一轮在飞，非法迁移拒绝）。
+   * CAS：仅 idle 可重开（running = 一回合在飞，非法迁移拒绝）。
    *
    * epoch 持久化（跨重启单调是硬要求，丢 epoch 会被二次 reopen 击穿）：pi 锚经
    * writeRecordBinding 在新 sessionFile 旁落盘完整 binding（新锚旁无存量 binding 可
@@ -856,7 +856,7 @@ export class RecordStore {
   }
 
   /**
-   * 意图原语：用户覆盖记账落账（[subagent-model-switch §6.2]，setModel 编排步骤③
+   * 意图原语：用户覆盖记录写入记录（[subagent-model-switch §6.2]，setModel 编排步骤③
    * 的 chat 域持久化写点）。两面写：
    *   ① 内存 record 的 `modelOverride` 字段（readonly 身份域之外的可变意图域——经
    *      MutableRecord 映射写，先例 = conversation-continuation worktreeHandle 回填）；
@@ -866,9 +866,9 @@ export class RecordStore {
    *      面单独生效（与 register/archive 缺省分支同款取舍）。
    *
    * 历史事实零触碰：本原语不改写 `record.model` 盖章值、不追加任何回写历史的事件
-   * （不变量 5——覆盖是「未来意图」，model 是「该轮启动事实」，两字段并存）。
+   * （不变量 5——覆盖是「未来意图」，model 是「该回合启动事实」，两字段并存）。
    *
-   * @returns true = 记账完成；false = id 不在内存表（未注册/已回收）——调用方校验
+   * @returns true = 记录完成；false = id 不在内存表（未注册/已回收）——调用方校验
    *          型失败路径不会到达此处（record 由调用方从 store 取出），防御留痕。
    */
   markModelOverride(record: RecordExecutionState, override: ModelOverride): boolean {
@@ -891,7 +891,7 @@ export class RecordStore {
     // [顺带发现 4 / D3 缺陷五] 派生 manifest 投影随覆盖写点同步刷新（写序 = 事件帧先、
     // manifest 后——水位构造性新鲜）：磁盘快照在该写点不再停留陈旧值；zcode 成员的
     // manifest 兜底载体对 run 级查询（parentRunId 反查）保持新鲜可见（缺陷六可见性
-    // 窗口的收窄面）。与轮终 writeDerivedManifest 同款写面（D7：manifest 写函数调用
+    // 窗口的收窄面）。与回合结束 writeDerivedManifest 同款写面（D7：manifest 写函数调用
     // 字面只留本文件）。
     this.writeManifestPersisted(record.id, derivedManifestRecord(recordToSubagent(record)));
     this.notifyChange();
@@ -903,12 +903,12 @@ export class RecordStore {
   // record-store-terminal.ts——markRoundIdle 经 persistSettleSnapshot import 消费。
 
   /**
-   * 意图原语：close 收口落账（收口动作 §3.2.5 close 行）——会话收口的账面落定：
+   * 意图原语：close 收口写入记录（收口动作 §3.2.5 close 行）——会话收口的记录落定：
    * worktreeHandle 清句 + `.alive` release（§3.2.4 release 出口①——收口即放弃
    * 写权）+ manifest 投影 + entry 上报。
    *
-   * 顺序约束 [写死]：收口轮 settle → 轮次通知送达 → 收口落账 + 注销补发（收口
-   * 落账必须在通知链之后，提前调用会丢收口轮通知）。worktree 回收（patch 落盘
+   * 顺序约束 [写死]：收口回合 settle → 回合通知送达 → 收口写入记录 + 注销补发（收口
+   * 写入记录必须在通知链之后，提前调用会丢收口回合通知）。worktree 回收（patch 落盘
    * 前移到收口点）与 pending 注销补发的编排留调用方；本原语只吸收写权声明 +
    * worktreeHandle 清句（S5 修复——收口即绑定消亡，重建守卫据 hadWorktree 触发）
    * 两写面。
@@ -917,13 +917,13 @@ export class RecordStore {
    * dispose 重复调用无害）。record 留内存 idle（收口 ≠ 内存回收——占用位不动，
    * message 随时可续聊复活）。
    *
-   * session-reader 下行投影（§3.2.8）：收口落账 record（idle、无 closedReason）经
+   * session-reader 下行投影（§3.2.8）：收口写入记录 record（idle、无 closedReason）经
    * derivedManifestRecord 投影 legacy status="running" + executionStatus="idle"
    * （两态权威词）双写。对外契约只有 running/ended 两态，旧版 session-reader 视其
    * 为活跃成员（行为变化登记：原「归入已完成分区」的 archived→closed 下行随
    * intent 概念删除退役）。
    *
-   * @returns true = 收口落账写面完成（幂等，恒 true）。
+   * @returns true = 收口记录写面完成（幂等，恒 true）。
    */
   markSettledOut(record: RecordExecutionState): boolean {
     return markSettledOutImpl(record, this.terminalCtx);
@@ -969,7 +969,7 @@ export class RecordStore {
    * 读收编 manifest 物化（manifestDir/<id>.json——收编写面是同步原子写，读侧
    * 恒一致）：executionStatus==="idle" 且 stopReason 在场 = 收编终局，返回停因
    * （interrupted 族——注销条目经 mapReasonToStatus 落 aborted）；其余形态
-   * （轮终/终态原语投影无 stopReason、文件缺失、解析失败）返回 undefined，判据
+   * （回合结束/终态原语投影无 stopReason、文件缺失、解析失败）返回 undefined，判据
    * 保守维持现状分支。manifestStore 异步写形态（纯内存测试）读不到 = undefined，
    * 与保守侧一致。v2 收编产物不在 findLightById 读取面——本方法是 sweep 对账
    * 不把收编 record 误注销为 expired 的唯一判据源。
@@ -1007,7 +1007,7 @@ export class RecordStore {
   /**
    * [U4c / G1] 全量重建可丢缓存（boot 通道：boot revive 完成后由宿主调用）。
    *
-   * manifest 与 sessions-index 均为可丢缓存（D5）：权威 = 事件流折叠的收条，
+   * manifest 与 sessions-index 均为可丢缓存（D5）：权威 = 事件流折叠的落定，
    * 重建源 = 事件流 + entry 尽力。本方法：
    *   1. 触发全量扫描（reconstructAll）——sessions-index 的重建隐式完成于既有机制
    *      （loadIndex 空/损坏 → 探测 → dirty → saveIndex，「损坏静默回退全扫」同款
@@ -1016,7 +1016,7 @@ export class RecordStore {
    *      manifest——幸存者可能比重建源新鲜，覆写 = 用尽力数据降级权威快照）。
    *
    * 失败降级（D5 三要素）：单 record 重建源不可用（子 session 已 GC/损坏 → 不在
-   * 扫描集）或 manifest 写失败 → debug 留痕跳过该条，整轮不抛（S5「重建照常无错
+   * 扫描集）或 manifest 写失败 → debug 留痕跳过该条，整回合不抛（S5「重建照常无错
    * 误静默吞」）——缓存补缺失败不构成宿主错误。
    *
    * @returns 补写的 manifest 数（诊断/日志用）。
@@ -1031,10 +1031,10 @@ export class RecordStore {
   }
 
   /**
-   * [U4c / G1] 单 record 的 manifest 惰性补建（rebuildIndexes 全量轮 + mergedRecords
+   * [U4c / G1] 单 record 的 manifest 惰性补建（rebuildIndexes 全量回合 + mergedRecords
    * 惰性通道共用）。manifest 已存在 → 跳过；无 manifest 落点（manifestDir/manifestStore
    * 均缺省，纯内存测试形态）→ 跳过；每 id 每进程至多尝试一次（manifestRebuildTried
-   * 守卫——boot 全量轮与惰性通道共享，防重复磁盘写）。写失败 debug 留痕不抛
+   * 守卫——boot 全量回合与惰性通道共享，防重复磁盘写）。写失败 debug 留痕不抛
    * （缓存面，§3.4「缓存损坏」行——无需动作）。
    *
    * @returns true = 本次实际补写。
@@ -1234,7 +1234,7 @@ export class RecordStore {
    * 查询漏斗单点）：eventsFile = `<recordsDir>/<id>.events`（D3 落点推导——recordsDir
    * 与 manifest 同目录接线，record-events.recordEventsPath）；lastSeq = fold 水位
    * （eventStreamFace.foldOf——已接受事件最高 seq；journal seq 区间 = [1, lastSeq]，
-   * append-only 单流下界恒 1）；stderrTeePath = 最近轮收条携带的引擎诊断 tee 路径
+   * append-only 单流下界恒 1）；stderrTeePath = 最近回合落定携带的引擎诊断 tee 路径
    * （rec.lastRound 事实透传——仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设
    * 其永存）。附加在浅拷贝上（磁盘源 light 是 scanFile 缓存条目，原地写会污染缓存
    * 复用对象）。
@@ -1334,7 +1334,7 @@ export class RecordStore {
 
   /** mergedRecords 源 3（[U4c / G1 惰性通道] manifest 反查 miss 的惰性重建，D5 双通道
    *  的惰性腿）。行为保持：自 mergedRecords 原样提取。磁盘源已重建的 record 若在
-   *  manifest 索引缺员（缓存被删/boot 全量轮漏扫），此处补建——manifest 是外部
+   *  manifest 索引缺员（缓存被删/boot 全量回合漏扫），此处补建——manifest 是外部
    *  session-reader 的 identity 富字段主路径与指针行反查索引，缺员窗口不应等到下次
    *  boot。在途 record（内存持有，本 host 的终态写点会落 manifest——「创建时不写」
    *  契约保持）不在补建集；每 id 每进程只尝试一次（rebuildManifestIfMissing 内
@@ -1378,7 +1378,7 @@ export class RecordStore {
    * 1. 追加前查双面证据（D4 章程双规则的写侧先行形态）——事件文件 fold 已
    *    settled / 主 session **非 interrupted** 终态条目已存在（hasSettledEntry 注入
    *    面，isNonInterruptedSettledEvidence 判别），任一命中即跳过（宁保留不重复：
-   *    record 侧 manifest 非终局专用——轮终/回收/bound 均写 running 投影，manifest
+   *    record 侧 manifest 非终局专用——回合结束/回收/bound 均写 running 投影，manifest
    *    在场不构成终态证据，与 run 侧三面证据的差异点）。interrupted 族条目不构成
    *    跳过证据——它是「条目面先行写、journal 帧缺失」不对称窗口的残留，放行收编
    *    以追加 settled 帧修复 journal（journal 唯一事实源承诺的自愈通道）。
@@ -1386,7 +1386,7 @@ export class RecordStore {
    *    帧，下次重入被第 1 条拦截，事件文件重放不随重启追加增长。
    *
    * 收编动作链（adopted 返回值的完整面）：append record-settled 帧（stopReason
-   * 缺省 interrupted-by-restart；统计终值取 fold 的轮终快照，缺帧诚实 0）→ 幂等补写
+   * 缺省 interrupted-by-restart；统计终值取 fold 的回合结束快照，缺帧诚实 0）→ 幂等补写
    * v2 终态条目（engine/engineHandle/sessionFile 取 fold 的 bound 帧——「journal
    * 整文件损坏但终态条目完好」的反向组合，条目缺则补）→ 物化 manifest（投影：
    * session-reader 与查询面的重启可见性恢复通道——验收⑤的 v2 新路径）。
@@ -1451,18 +1451,18 @@ export class RecordStore {
 
   /**
    * 孤儿恢复（§3.2.4 降权后的残职责：entry 面纠偏）。重建单规则下磁盘重建恒 idle
-   * （§3.2.4：两态下 running 只在轮次在飞时有意义，崩溃后必然空闲），磁盘面已无
+   * （§3.2.4：两态下 running 只在回合在飞时有意义，崩溃后必然空闲），磁盘面已无
    * 「终态化」职责；本方法只纠一处残留——**主 session 末条 entry 仍停在 running**
-   * （父扩展死在轮中，再无人写收口 entry → runtime 侧栏 spinner 永久）时，落一条
+   * （父扩展死在回合中，再无人写收口 entry → runtime 侧栏 spinner 永久）时，落一条
    * idle entry 纠偏（一律保留 idle——锚在，等 revive 续聊，不直断不终态化）。
    *
    * 判据链：entry 末条 running（磁盘重建 idle 的 entry 面投影滞后）→ 无异宿主在持
    * （[U4a / D3b (a″)] findForeignLiveInstance 现查探针：pid 活 = record 可能在真跑，
-   * 持有宿主的轮终链会写 entry，本宿主不代写）→ 未判过（orphanJudged 防重，appendEntry
+   * 持有宿主的回合结束链会写 entry，本宿主不代写）→ 未判过（orphanJudged 防重，appendEntry
    * 失败时的次级防线——纠正 entry 落盘后末条变 idle，判据自然不再命中）。
    *
    * [v2 D3] mainSessionFile = merge 数据源（主 session 每 id 末条 entry）：崩溃前的批域
-   * 标记（batchFinalized）与轮终 result/model 只活在主文件 entry，覆写前
+   * 标记（batchFinalized）与回合结束 result/model 只活在主文件 entry，覆写前
    * 不 merge 就会被抹掉。缺省（undefined）时扫描空集，方法空转（与既有 best-effort
    * 语义一致）。调用方：record-access initSession 恢复段（一次）。
    */
@@ -1662,17 +1662,17 @@ export class RecordStore {
   // ── 内部 ──────────────────────────────────────────────────
 
   /**
-   * 状态矩阵重建（终态收条 / 兜底；[perf] light 版）。
+   * 状态矩阵重建（终态落定 / 兜底；[perf] light 版）。
    *
-   * 判定规则（收条自事件流折叠派生——scanFile 内 stateMarkerFromFold；
+   * 判定规则（落定自事件流折叠派生——scanFile 内 stateMarkerFromFold；
    * `.state` sidecar 读已退场，写面族随事件流改造不再产出）：
-   *   1. 收条在场（record-settled，或末位 record-execution-idle）→ idle +
-   *      stopReason=收条 reason（record-store-rebuild.stateMarkerFromFold）
-   *   2. 无收条 → 兜底 idle + interrupted-by-restart（v4 B-1 可续聊语义）
+   *   1. 落定在场（record-settled，或末位 record-execution-idle）→ idle +
+   *      stopReason=落定 reason（record-store-rebuild.stateMarkerFromFold）
+   *   2. 无落定 → 兜底 idle + interrupted-by-restart（v4 B-1 可续聊语义）
    *
    * [U4a / D3b (a)] 原探活分支（.alive + pid 活 → externalInstance 投影）已
    * 移除：探活缓存的读面角色由 (a′)(a″) 的 findForeignLiveInstance 现查探针替代，
-   * status 判定与 .alive 解耦（终态判定由收条分支承接）。
+   * status 判定与 .alive 解耦（终态判定由落定分支承接）。
    *
    * [perf]：逐文件 scanFile（stat 戳校验 + 头部 identity 轻量重建）。命中缓存的
    * 文件零文件读取；变化的文件只重建自身，其余 N-1 个复用缓存。
@@ -1724,7 +1724,7 @@ export class RecordStore {
     if (files === null) return [];
 
     // 修剪：磁盘上已消失的文件（GC/手动删）同步移出缓存与索引。删了条目必须置
-    // indexDirty——否则纯修剪轮（无其他探测）flush 第一道门 !dirty return，磁盘索引的
+    // indexDirty——否则纯修剪回合（无其他探测）flush 第一道门 !dirty return，磁盘索引的
     // 陈旧条目永不清除（fileCache 已删仅影响内存投影，落盘快照不会自发跟随）。
     const disk = new Set(files);
     for (const [file, entry] of this.fileCache) {
@@ -1792,10 +1792,10 @@ export class RecordStore {
   /**
    * 扫描单文件：stat 戳（jsonl + record 绑定写面戳）校验，全同 →
    * 复用缓存（零文件读取，含负缓存直接返回 null）；否则重建 light。
-   * identity 定位两级：头部 64KB（首轮会话）→ 全文 fallback（续聊场景 identity
+   * identity 定位两级：头部 64KB（首回合会话）→ 全文 fallback（续聊场景 identity
    * append 在尾部）；两级都找不到 → [身份换源] 事件流折叠（`foldOf(id)`，
    * id 经事件目录反查——见 fileToRecordId 字段注释）→ 两级皆空 → 写负缓存
-   * （防每轮全文重读）。[身份换源第二步] 旧 binding 兜底腿已退场（事件流是唯一
+   * （防每回合全文重读）。[身份换源第二步] 旧 binding 兜底腿已退场（事件流是唯一
    * 身份权威，无存量数据不留兼容读）。
    * 返回 null：文件消失/读失败/无 identity → 跳过。
    */
@@ -1817,7 +1817,7 @@ export class RecordStore {
     // 条目戳匹配 jsonl 当前 stat → 零内容读取构造缓存条目。undefined = 未命中
     // （落到下方探测），null = 负条目命中（零探测跳过）。
     // [UF-1] 绑定 sidecar 存在的文件跳过索引投影：SessionsIndexEntry 不含
-    // round（身份域子集），索引命中会把绑定承载的轮次域抹成 undefined。本 guard
+    // round（身份域子集），索引命中会把绑定承载的回合域抹成 undefined。本 guard
     // 随绑定写点退场自然消失（写点仍在——run 应答回填 / settle 快照），读侧不消费
     // 载荷、只剩戳职责。
     if (stamps.binding === null) {
@@ -1849,9 +1849,9 @@ export class RecordStore {
 
   /**
    * 两级探测重建（scanFile 拆出）：[perf L-1] 索引 miss/戳不匹配落到原两级探测——
-   * 本轮探测结果必须进索引（含负探测）。覆盖两种形态：首扫（映像已装载但 miss/不匹配）
-   * 与后续轮次（映像已释放，凡进重建分支必是戳变化）。
-   * 返回 null：无 identity → 写负缓存（防每轮全文重读；后续扫描 stat 命中直接跳过，
+   * 本回合探测结果必须进索引（含负探测）。覆盖两种形态：首扫（映像已装载但 miss/不匹配）
+   * 与后续回合（映像已释放，凡进重建分支必是戳变化）。
+   * 返回 null：无 identity → 写负缓存（防每回合全文重读；后续扫描 stat 命中直接跳过，
    * 戳变化——文件补写 / 绑定后到落盘——自动重试）。
    */
   private probeAndCache(file: string, stamps: FileStamps, jsonlSize: number): FileCacheEntry | null {
@@ -1866,8 +1866,8 @@ export class RecordStore {
       this.fileCache.set(file, { negative: true, ...stamps });
       return null;
     }
-    // 终态收条与统计域 = 折叠结果（事件流是唯一事实源；`.state` / binding 读侧
-    // 均已退场）。fold 取一次，收条（stopReason/endedAt）与统计（round/turns/
+    // 终态落定与统计域 = 折叠结果（事件流是唯一事实源；`.state` / binding 读侧
+    // 均已退场）。fold 取一次，落定（stopReason/endedAt）与统计（round/turns/
     // totalTokens/endedAt）共用同一折叠态。
     const fold = this.eventStreamFace?.foldOf(base.id);
     // [S3b origin 补齐] identity entry 命中时 origin/parentRunId 两域从 fold 补齐：
@@ -1890,8 +1890,8 @@ export class RecordStore {
     const state = stateMarkerFromFold(fold);
     const entry = buildFileCacheEntry(base, file, stamps, state, this.eventsStampOfId(base.id));
     // [U7 / §3.2.7 统计口径单基准] 统计域换源折叠 + [subagent-model-switch §6.2]
-    // 覆盖记账补投影——投影单规则收拢在 projectFoldToLight（rebuild 轴），快照可滞后
-    // 于在飞轮时 record 在内存由 mergedRecords 内存源覆盖（内存增量覆盖磁盘终值），
+    // 覆盖记录补投影——投影单规则收拢在 projectFoldToLight（rebuild 轴），快照可滞后
+    // 于在飞回合时 record 在内存由 mergedRecords 内存源覆盖（内存增量覆盖磁盘终值），
     // 详情走 getFullRecord 从 jsonl 全量重放——三面优先级衔接无跳变。
     projectFoldToLight(entry.light, fold);
     this.fileCache.set(file, entry);
@@ -1901,7 +1901,7 @@ export class RecordStore {
 
   /**
    * [perf L-1] 磁盘索引查询（首扫惰性装载，miss/空索引时 get 恒 undefined = 无索引）。
-   * 条目戳匹配 jsonl 当前 stat → 零内容读取构造缓存条目。终态收条是活态数据的快照
+   * 条目戳匹配 jsonl 当前 stat → 零内容读取构造缓存条目。终态落定是活态数据的快照
    * （stopReason/endedAt/turns/totalTokens 随事件戳第四维校验——戳不匹配即过期重探）。
    *
    * 返回 undefined = 索引未命中/戳不匹配（调用方落到探测分支）；null = 负条目命中
@@ -1925,16 +1925,16 @@ export class RecordStore {
       return undefined;
     }
     // 事件戳校验（缓存键第四维）：索引里的事件文件戳与当前不符 → 该条目过期（终态
-    // 收条可能已变），落回探测重建；负条目无此维度。
+    // 落定可能已变），落回探测重建；负条目无此维度。
     const events = this.eventsStampOfId(hit.id);
     const hitEvents: Stamp | null =
       hit.eventsMtimeMs !== undefined && hit.eventsSize !== undefined
         ? { mtimeMs: hit.eventsMtimeMs, size: hit.eventsSize }
         : null;
     if (!sameNullableStamp(hitEvents, events)) return undefined;
-    // 终态收条自索引读出（快路径换源：不再读 `.state` sidecar，也不读 binding）；
-    // 统计域同源（v3：turns/totalTokens 随收条入索引——快路径零内容读取即可回答
-    // 「为什么停/何时停/停时多少量」）。无收条条目（无收条事件 = 在途中断）不投影。
+    // 终态落定自索引读出（快路径换源：不再读 `.state` sidecar，也不读 binding）；
+    // 统计域同源（v3：turns/totalTokens 随落定入索引——快路径零内容读取即可回答
+    // 「为什么停/何时停/停时多少量」）。无落定条目（无落定事件 = 在途中断）不投影。
     const state: StateMarker | undefined =
       hit.receipt !== undefined
         ? { status: "idle", reason: hit.receipt.stopReason, endedAt: hit.receipt.endedAt }
@@ -1946,9 +1946,9 @@ export class RecordStore {
       state,
       events,
     );
-    // 统计域补投影（与探测分支 receiptStatisticsFromFold 同形）：收条在场的条目
+    // 统计域补投影（与探测分支 receiptStatisticsFromFold 同形）：落定在场的条目
     // turns/totalTokens 取索引自承值；round 索引不承载（既有缺口——round 只在
-    // round-started/reopened 帧与 binding，索引命中路径 round 缺席，下轮戳变化
+    // round-started/reopened 帧与 binding，索引命中路径 round 缺席，下回合戳变化
     // 重探补齐），登记于此。
     if (hit.receipt !== undefined) {
       if (hit.totalTokens !== undefined) entry.light.totalTokens = hit.totalTokens;
@@ -1963,17 +1963,17 @@ export class RecordStore {
   /**
    * [perf L-1] 扫描尾索引落盘（节流）：释放映像 → dirty/高版本/60s 节流窗三重门 →
    * fire-and-forget saveIndex（fileCache 全量投影）。写决策与发起在同步栈（collectRecords
-   * 返回后不会再有本轮写）；仅写完成的回调（推进节流窗）是异步的。所有 return 路径均
-   * 不清 dirty——未落盘的探测成果跨轮携带，直至真正写入。
+   * 返回后不会再有本回合写）；仅写完成的回调（推进节流窗）是异步的。所有 return 路径均
+   * 不清 dirty——未落盘的探测成果跨回合携带，直至真正写入。
    *
-   * 并发安全：节流基准只在写成功后推进，W1 在途时新一轮过窗扫描可再 dispatch W2（不做
+   * 并发安全：节流基准只在写成功后推进，W1 在途时新一回合过窗扫描可再 dispatch W2（不做
    * 进程内排队——fire-and-forget 语义保持）。安全性由 saveIndex 的 tmp 唯一性
    * （pid+单调序号）保证：交错 rename 的终态必为某一次的完整快照（last-writer-wins，
-   * 陈旧快照胜出时下轮戳不匹配自愈），不依赖本方法串行化。
+   * 陈旧快照胜出时下回合戳不匹配自愈），不依赖本方法串行化。
    */
   private flushIndexAfterScan(): void {
     this.indexEntries = null; // 释放映像：运行期索引不再被读（L1 接管）
-    if (!this.indexDirty) return; // 纯命中轮零探测，不写
+    if (!this.indexDirty) return; // 纯命中回合零探测，不写
     if (this.indexHigherVersion) return; // 磁盘是更高版本：只忽略不重写（防 v1/v2 互相覆盖）
     if (Date.now() - this.lastIndexWriteAt < INDEX_WRITE_MIN_INTERVAL_MS) return; // 60s 节流窗内
     const entries = this.projectIndexEntries();
@@ -1984,9 +1984,9 @@ export class RecordStore {
         this.lastIndexWriteAt = Date.now(); // 仅成功分支推进节流窗
       })
       .catch((err: unknown) => {
-        this.indexDirty = true; // 失败恢复 dirty，下轮过窗重试
+        this.indexDirty = true; // 失败恢复 dirty，下回合过窗重试
         // [PS-14/T7③] 升 warn：索引反复写失败（权限/磁盘满）曾仅 debug 级，排障时
-        // 无线索。失败会跨轮重试（dirty 恢复），warn 每次过窗写失败都会出现——
+        // 无线索。失败会跨回合重试（dirty 恢复），warn 每次过窗写失败都会出现——
         // 正是「反复写失败需要可见」的信号面。
         logger.warn("[subagents] sessions-index write failed", {
           detail: { dir: subagentsTreeDir, error: err instanceof Error ? err.message : String(err) },
@@ -2010,10 +2010,10 @@ export class RecordStore {
    * [身份换源第一步] 事件目录反查索引惰性装载（record-bound 帧的 sessionFile → id）。
    *
    * 重建时机 = 未装载 / recordsDir mtime 变化。事件追加落在既有文件内不改目录 mtime，
-   * 这一形态由落账点增量维护覆盖（reportRecordTransition → noteFileToRecordId），
+   * 这一形态由记录写入点增量维护覆盖（reportRecordTransition → noteFileToRecordId），
    * mtime 判据只兜「目录项增删 / 冷启动 / 跨进程写入」。
    * best-effort：目录不可读 / 文件名非法（非 record id 形态）一律跳过该条，不得让
-   * 一个坏名把整轮扫描炸掉（与重建链其余容错同向）。
+   * 一个坏名把整回合扫描炸掉（与重建链其余容错同向）。
    */
   private ensureFileToRecordId(): void {
     const dir = this.getManifestDir?.();
@@ -2026,7 +2026,7 @@ export class RecordStore {
     try {
       names = fs.readdirSync(dir);
     } catch {
-      return; // 目录不可读：保留上一次装载（或空），本轮折叠腿空转 → 退 binding
+      return; // 目录不可读：保留上一次装载（或空），本回合折叠腿空转 → 退 binding
     }
     for (const name of names) {
       if (!name.endsWith(RECORD_EVENTS_SUFFIX)) continue;
@@ -2042,7 +2042,7 @@ export class RecordStore {
     this.fileToRecordId = { dirMtimeMs, byFile };
   }
 
-  /** 事件面落账点增量维护（同进程 record-bound 追加不触发目录 mtime 变化，见字段注释）。 */
+  /** 事件面记录写入点增量维护（同进程 record-bound 追加不触发目录 mtime 变化，见字段注释）。 */
   private noteFileToRecordId(id: string, sessionFile: string | undefined): void {
     if (sessionFile === undefined || sessionFile === "" || this.fileToRecordId === null) return;
     this.fileToRecordId.byFile.set(sessionFile, id);
@@ -2090,13 +2090,13 @@ export class RecordStore {
           // binding 缺失面互补，索引命中路径不再静默抹掉 workflow 身份）。
           origin: cached.light.origin,
           parentRunId: cached.light.parentRunId,
-          // v2：事件文件戳（缓存键第四维）与终态收条（索引自承终态域——快路径零内容
+          // v2：事件文件戳（缓存键第四维）与终态落定（索引自承终态域——快路径零内容
           // 读取即可回答「为什么停/何时停」）。
           ...(cached.events !== null
             ? { eventsMtimeMs: cached.events.mtimeMs, eventsSize: cached.events.size }
             : {}),
-          // v3：收条统计域随收条入索引（turns/totalTokens——[② 读侧换源] 后 light
-          // 统计来自折叠收条，索引自承后快路径不必读事件文件）。round 不入索引
+          // v3：落定统计域随落定入索引（turns/totalTokens——[② 读侧换源] 后 light
+          // 统计来自折叠落定，索引自承后快路径不必读事件文件）。round 不入索引
           //（既有缺口，见 buildEntryFromIndex 消费侧登记）。
           ...(cached.stateMarker !== undefined &&
           cached.stateMarker.status === "idle" &&

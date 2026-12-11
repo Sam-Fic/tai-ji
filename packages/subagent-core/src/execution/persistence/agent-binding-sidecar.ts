@@ -6,7 +6,7 @@
 // `.agent.json`（spawnSource + parentAgentSessionId）此前唯一生产写点在 runtime
 // managed session 创建路径（packages/runtime session-file-utils.persistAgentBinding），
 // subagent spawn 链产出的子会话零写点——「角色推导视图」对子代理会话不成立。
-// 本模块补齐：pi record 在事件流 record-bound 落账点（sessionFile 已知）同步补写
+// 本模块补齐：pi record 在事件流 record-bound 记录写入点（sessionFile 已知）同步补写
 // 角色标记，磁盘形态与 runtime 读侧（readAgentBinding）契约一致。
 //
 // 格式 SSOT = runtime session-file-utils 的 persistAgentBinding
@@ -15,7 +15,7 @@
 //
 // 守则（与 runtime persistBindingSidecar 同款）：
 //   - [规则 #6] session JSONL 不存在时绝不创建 sidecar（pi 延迟写入窗口内
-//     existsSync=false → 静默跳过；轮终 outcome 回填会再次触发 bound 签名变化
+//     existsSync=false → 静默跳过；回合结束 outcome 回填会再次触发 bound 签名变化
 //     时的同点重试——写侧幂等，重复调用无害）。
 //   - 幂等：sidecar 已在且内容一致 → 零写入；已在不一致 → 不覆盖（写点只服务
 //     本 record 的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。

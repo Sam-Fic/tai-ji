@@ -248,9 +248,9 @@ describe("updateFromEvent", () => {
 
     it("turn_end no longer clears lastError (§3.3.5——error → turn_end 后仍可读)", () => {
       // 旧语义「正常结束清 lastError」的补偿假设与真实事件序（error → turn_end：
-      // 失败发生在轮内、轮终时到达）相反，结构上几乎永远读不到值（故障 B 掩盖层）。
+      // 失败发生在回合内、回合结束时到达）相反，结构上几乎永远读不到值（故障 B 掩盖层）。
       // 新语义：失败事实进 errors 只追加，lastError 派生保留——成功判定不再依赖
-      // 轮终清洗（collectOutcome 读真实分支，transient 恢复由后续成功轮的新事实表达）。
+      // 回合结束清洗（collectOutcome 读真实分支，transient 恢复由后续成功回合的新事实表达）。
       const r = makeRecord();
       updateFromEvent(r, { type: "error", message: "transient" });
       expect(r.lastError).toBe("transient");
@@ -375,7 +375,7 @@ describe("updateFromEvent", () => {
 
     it("appends ErrorFact per failure and derives lastError from the last non-empty (makeRecord 无 errors 字段 → ??= 兜底)", () => {
       // makeRecord 手写形状不带 errors（旧 record / 旧构造兼容形态）——
-      // reducer ??= 兜底初始化后照常入账。
+      // reducer ??= 兜底初始化后照常写入记录。
       const r = makeRecord();
       updateFromEvent(r, { type: "error", message: "first" });
       updateFromEvent(r, { type: "turn_end" });
@@ -385,7 +385,7 @@ describe("updateFromEvent", () => {
         { message: "first", at: expect.any(Number) },
         { message: "second", at: expect.any(Number) },
       ]);
-      // lastError = 最后一个非空轮失败（续聊后旧失败轮仍可见）
+      // lastError = 最后一个非空回合失败（续聊后旧失败回合仍可见）
       expect(r.lastError).toBe("second");
     });
 
@@ -619,7 +619,7 @@ describe("getFullText", () => {
 });
 
 // ============================================================
-// [H1 U6 / D7 ③] getFullTextFrom / nextRoundBaseTurnIndex 用例族随 base 死记账退役删除
+// [H1 U6 / D7 ③] getFullTextFrom / nextRoundBaseTurnIndex 用例族随 base 死记录退役删除
 //（生产消费方 onRoundSettled / settleChatRoundFromResponse 已删除，字段 roundBaseTurnIndex
 // 一并清理——退役不迁移，防丢文本语义由 record.result 恒写承接）。
 
@@ -864,7 +864,7 @@ describe("isLegacyClosedSettled（桥接判据单一谓词）", () => {
     expect(isLegacyClosedSettled({ status: "idle", closedReason: "cancelled" })).toBe(true);
   });
 
-  it("不命中：running（活跃）/ 轮间 idle 无 closedReason（markSettled 新侧语义——非终态）", () => {
+  it("不命中：running（活跃）/ 回合之间 idle 无 closedReason（markSettled 新侧语义——非终态）", () => {
     expect(isLegacyClosedSettled(makeRecord())).toBe(false);
     const roundIdle = makeRecord();
     roundIdle.status = "idle";

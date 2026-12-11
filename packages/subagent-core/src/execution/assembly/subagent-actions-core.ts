@@ -20,7 +20,7 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 import { isAnchorResolvable } from "./cold-lookup.ts";
 import { computeElapsedSeconds, projectOutcome } from "../persistence/execution-record.ts";
 // [subagent-observability §3.3.6] list lastRound.result 的摘要锚（journal 摘要同源
-// 截断——与轮收条帧 resultSummary 同一单源）。
+// 截断——与回合落定帧 resultSummary 同一单源）。
 import { summarizeResultForJournal } from "../persistence/record-entry-write.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 import type { ModelInfo } from "./model-resolver.ts";
@@ -153,6 +153,11 @@ export interface MessageHandlerInput {
   subagentId?: string;
   text?: string;
   interrupt?: boolean;
+  /**
+   * [subagent-message-steer] 幂等键（同键重复受理只投一次）。工具层透传 toolCallId
+   * （同一次调用的重试形态幂等）；缺省无幂等（每次受理新承诺）。
+   */
+  clientUuid?: string;
 }
 
 /** message 领域对象（宿主 adapter 包成 message 工具结果）。
@@ -243,6 +248,8 @@ export function endedMessageGuard(service: SubagentService, id: string, original
   // 抛「not found or not owned」（归属校验拒绝的唯一文案形态）。历史 jsonl 只读安全
   // ——跨树场景保留 fork-from 分叉指引（fork-from = 历史在分叉新 id，与 reopen 的
   // 「历史亡同 id 重启」语义分野）。
+  // [用户裁决 2026-12-11] 跨会话树的子代理不可寻址：会话间自由对话限于父会话（顶层
+  // 会话）之间；子代理会话属其父会话的内部执行体，不对外开放。保留 rootSessionId 归属门。
   const originalMsg = original instanceof Error ? original.message : String(original);
   if (originalMsg.includes("not found or not owned")) {
     return new Error(
@@ -279,7 +286,7 @@ function assertNever(value: never): string {
  * 内部 ExecutionStatus → 对外 state 映射（永久会话模型两态，U2 迁移）。
  * 真实映射只有两条：
  *   running → active / idle → idle（永久会话无 ended 形态——空闲即可续聊；旧
- *   closed→ended 映射随终态概念删除，「上一轮为什么停」经 stopReason 披露，U8 派生视图侧）。
+ *   closed→ended 映射随终态概念删除，「上一回合为什么停」经 stopReason 披露，U8 派生视图侧）。
  * ExternalState 即两态联合。
  * 未来内部加态必须扩展此处，漏加会在 default 分支编译报错（而非静默返回 undefined
  * 让 state 字段以无主值进入 listResponse JSON）。
@@ -299,10 +306,10 @@ export function mapExternalState(status: ExecutionStatus): ExternalState {
 /**
  * [subagent-observability §3.3.6 查询入口补全] list 条目的 lastRound 载荷组装：
  * 事实快照（RoundFacts——markRoundIdle 写点产出）直读透传 + 正文摘要从聚合字段
- * 派生（快照不重复存储——RoundFacts 语义）。turns 取收条自身快照（lastRound.turns
- * = markRoundIdle 时点定格的累计轮数；live r.turns 是计数器、下一轮轮始起继续
- * 累加，会覆盖出「上一轮收条读到新轮轮数」的漂移——快照优先，live 值仅作旧快照
- * 无 turns 字段的兼容回落）。undefined = 尚无已完成的轮（首轮在途/存量）。
+ * 派生（快照不重复存储——RoundFacts 语义）。turns 取落定自身快照（lastRound.turns
+ * = markRoundIdle 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
+ * 累加，会覆盖出「上一回合落定读到新回合数」的漂移——快照优先，live 值仅作旧快照
+ * 无 turns 字段的兼容回落）。undefined = 尚无已完成的回合（首回合在途/存量）。
  */
 function listLastRoundOf(r: SubagentRecord): SubagentListLastRound | undefined {
   const lastRound = r.lastRound;
@@ -310,7 +317,7 @@ function listLastRoundOf(r: SubagentRecord): SubagentListLastRound | undefined {
   return {
     ...lastRound,
     ...(r.result !== undefined ? { result: summarizeResultForJournal(r.result) } : {}),
-    // 收条自身轮终值优先；live r.turns 仅作旧快照（无 turns 字段）的兼容回落。
+    // 落定自身回合终值优先；live r.turns 仅作旧快照（无 turns 字段）的兼容回落。
     ...(lastRound.turns === undefined && r.turns !== undefined ? { turns: r.turns } : {}),
   };
 }
@@ -324,12 +331,12 @@ function listLastRoundOf(r: SubagentRecord): SubagentListLastRound | undefined {
  *  agent 是 GUI/TUI list 共用的显示名——取 basename 短名（displayAgentName），
  *  完整路径保留在 record.agent（数据层）。
  *
- *  [subagent-observability §3.3.6 查询入口补全] 轮收条事实字段：lastRound（引擎停因
+ *  [subagent-observability §3.3.6 查询入口补全] 回合落定事实字段：lastRound（引擎停因
  *  原值/失败分类/接管三态/正文摘要/turns/usage——消费方先读事实，outcome 展示词保留
- *  为兼容读侧）+ lastError（§3.3.5 派生——最后一个非空轮失败）+ swept 失联标注
+ *  为兼容读侧）+ lastError（§3.3.5 派生——最后一个非空回合失败）+ swept 失联标注
  *  （§3.3.4 清点附注随 lastRound 走）。list 条目不落 budget 键（record 层为事实库、
  *  不存派发配置——键缺席 = 本读取侧不承载预算信息，不等于无界；预算触顶事实看
- *  轮收条停因 harness.turn_budget_exhausted，§3.3.6 读取侧分源）；evidence 取证指针
+ *  回合落定停因 harness.turn_budget_exhausted，§3.3.6 读取侧分源）；evidence 取证指针
  *  随查询漏斗附加（record-store attachListEvidence：eventsFile + lastSeq + stderrTeePath
  *  ——引擎诊断 tee 路径仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设其永存）。
  */
@@ -457,7 +464,7 @@ export function listHandler(
   // 全量解析；显式 tool 调用非渲染热路径，成本可接受）。
   // [F1-39 证据链] 富化替换不得丢查询漏斗产物：evidence 只附加在 collectRecords 的
   // mergedRecords 浅拷贝上（attachListEvidence 单点），getFullRecord（内存 recordToSubagent
-  // / 磁盘 buildRecord 全量重建）不产 evidence；磁盘全量重建也不恢复轮收条快照
+  // / 磁盘 buildRecord 全量重建）不产 evidence；磁盘全量重建也不恢复回合落定快照
   // lastRound（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
   const items: SubagentListItem[] = all.map((r) => {
     const full = service.queries.getFullRecord(r.id) ?? r;
@@ -505,7 +512,7 @@ export async function cancelHandler(
   if (rec.mode !== "background") {
     throw new Error(`Cannot cancel subagent ${id} (unsupported mode: ${rec.mode})`);
   }
-  // [modeless 波1] cancel 语义统一：cancel = 打断在途轮 + settle interrupted（record
+  // [modeless 波1] cancel 语义统一：cancel = 打断在途回合 + settle interrupted（record
   // 留 idle 可续聊，不收尾——旧 chatMode record 的 close(force:true) 别名分支随
   // chatMode 消亡删除：cancel 不是收尾动作，收尾写入 journal 记录归 close action）。
   // step 3: service.cancel boolean（list-view 契约不变）；false = 已终态（CAS 抢锁失败）。
@@ -533,8 +540,8 @@ export async function cancelHandler(
  * message action handler：向对话模式 subagent 续聊/插入消息。
  *
  * [U4 / §3.2.3 万物可续] 状态分流面收敛：任何非 workflow-origin record 的 message
- * 都放行——idle → Continuation 派发新轮（锚失效自动 markReopened 降级，同 id 带
- * 历史重开）；在途轮存在 → D2 打断（abort + 入队）。真实拒绝情形（三类）：异进程占用
+ * 都放行——idle → Continuation 派发新回合（锚失效自动 markReopened 降级，同 id 带
+ * 历史重开）；在途回合存在 → D2 打断（abort + 入队）。真实拒绝情形（三类）：异进程占用
  *（ResurrectDeniedError 含 pid）/ 归属不匹配 / workflow 域边界（results are collected
  * by the workflow run——一次性成员不可续聊，重派走 `subagent_batch` tool）。interrupt 输入字段
  * 保留（[A4] 工具 schema 兼容范围——extensions subagent-tool-schema 仍声明该字段）但
@@ -593,13 +600,24 @@ export async function messageHandler(
     throw engineConversationMessageUnsupportedError(resolveEngineRouteId(record, record.id));
   }
 
-  // 统一投递：Continuation 编排（§3.4——两态分流 / D2 打断语义）。
-  // [H1 U6] 旧「进程死活分流热/冷路径」消亡（每轮 = 新 run + resume 锚点），
-  // interrupt 参数随 D2 打断统一语义退役（在途轮存在即打断入队，不区分抢占/排队）。
-  // 受理回执词 v13.1（design 用户可见结果清单 / api §2）：delivered → accepted
-  //（受理即派发不承诺送达；deliveryId 随本通道持久承诺集接线（R10 登记）同批补齐）。
-  await service.chatActions.deliverChatMessage(record, text);
-  return { kind: "message", subagentId: id, slug: record.slug, response: { accepted: true } };
+  // 统一投递：Continuation 编排（§3.4——两态分流 / [subagent-message-steer] busy
+  // 受理入队 + steer 送达）。
+  // [H1 U6] 旧「进程死活分流热/冷路径」消亡（每回合 = 新 run + resume 锚点），
+  // interrupt 参数随 D2 打断统一语义退役（在途回合存在即受理入队，不区分抢占/排队）。
+  // 受理回执词 v13.1（design 用户可见结果清单 / api §2）：delivered → accepted；
+  // [subagent-message-steer] R10 改裁决落地：回执新增 delivery 形态字段
+  //（dispatched / steer / queued），busy 不再 throw。
+  const outcome = await service.chatActions.deliverChatMessage(record, text, input?.clientUuid);
+  return {
+    kind: "message",
+    subagentId: id,
+    slug: record.slug,
+    response: {
+      accepted: true,
+      delivery: outcome.delivery,
+      ...(outcome.deduped ? { deduped: true } : {}),
+    },
+  };
 }
 
 // ============================================================
@@ -612,7 +630,7 @@ export async function messageHandler(
  * v13.1 D1 四行分流（设计 §6 D1 / api §2；忙时拒绝 + 父重试取代「记住意愿自动收」）：
  *   force:false（缺省）+ 在途执行 → **忙时拒绝** `{closed:false, running:true, hint}`
  *     ——零副作用（不置收尾意愿、不清队列、不 abort），父重试或改 force:true；
- *   force:false + 无在途执行（running 轮间 / idle） → 立即归档 `{closed:true}`；
+ *   force:false + 无在途执行（running 回合之间 / idle） → 立即归档 `{closed:true}`；
  *   force:true → abort 当前执行 → 归档 → `{closed:true, pending:N}`（N = 未结清
  *     投递承诺数；**不自动取消**这些承诺，重放对已归档 target 跳过并上报）。
  *

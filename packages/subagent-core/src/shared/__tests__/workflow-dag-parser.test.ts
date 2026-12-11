@@ -212,7 +212,7 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，消费方言分析�
       }
     });
 
-    it("dynamic：派发点位于体内含 phase() 的循环内（词法归属随轮次不可靠）", () => {
+    it("dynamic：派发点位于体内含 phase() 的循环内（词法归属随回合不可靠）", () => {
       const dag = parseValidatedDag([
         'phase("a");',
         "for (const it of [1, 2]) {",

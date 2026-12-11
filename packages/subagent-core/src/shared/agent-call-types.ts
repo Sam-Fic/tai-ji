@@ -152,8 +152,8 @@ export interface AgentCallOpts { // oe-exempt:20261023:framework:调用契约接
   */
   maxTurns?: number;
  /**
-  * Turn limiter 的宽限轮数（原 AgentTaskSpec.graceTurns 并入）：超 maxTurns 后
-  * 允许继续的轮数（等待在途工具收尾）。pi 引擎消费；workflow agent() 无写入方，
+  * Turn limiter 的宽限回合数（原 AgentTaskSpec.graceTurns 并入）：超 maxTurns 后
+  * 允许继续的回合数（等待在途工具收尾）。pi 引擎消费；workflow agent() 无写入方，
   * chat 域（ExecuteOptions.graceTurns 同名透传）经 host-task-spec 填充。
   */
   graceTurns?: number;
@@ -293,9 +293,9 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
   */
   stderrTeePath?: string;
  /**
- * [subagent-observability §3.3.3] 轮终停因引擎原值（AgentOutcome.engineStopReason
+ * [subagent-observability §3.3.3] 回合结束停因引擎原值（AgentOutcome.engineStopReason
  * 协议透传，经 outcomeToWorkflowResult / outcomeToAgentResult 到本形态）。成员/one-shot
- * 轮收条 lastRound.engineStopReason 的数据源；缺省 = 事实缺席（旧格式放行）。
+ * 回合落定 lastRound.engineStopReason 的数据源；缺省 = 事实缺席（旧格式放行）。
  */
   engineStopReason?: EngineStopReason;
  /** [subagent-observability §3.3.3 P5] 本 run 内重试失败尝试计数（同 record-model 字段）。 */

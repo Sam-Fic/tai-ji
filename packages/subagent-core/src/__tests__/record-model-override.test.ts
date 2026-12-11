@@ -1,6 +1,6 @@
 // src/__tests__/record-model-override.test.ts
 //
-// [subagent-model-switch u-foundation] modelOverride 用户覆盖记账字段的轻量契约测试：
+// [subagent-model-switch u-foundation] modelOverride 用户覆盖记录字段的轻量契约测试：
 // ① 序列化/反序列化往返保形（record 持久化经 JSON 条目派生视图，ref 对象 + setAt 数值
 //    必须无损往返）；② 旧记录（无字段）兼容读取（可选字段向后兼容——undefined 即
 //    「从未被用户覆盖」，旧 session 文件反序列化不破）。
@@ -45,7 +45,7 @@ function minimalRecord(): RecordExecutionState {
   };
 }
 
-describe("modelOverride 用户覆盖记账字段契约", () => {
+describe("modelOverride 用户覆盖记录字段契约", () => {
   it("带覆盖值的 record 经 JSON 往返后逐字段保形", () => {
     const override: ModelOverride = {
       ref: { provider: "zai-coding-cn", modelId: "glm-5.3-flash" },

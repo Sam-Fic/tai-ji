@@ -243,7 +243,7 @@ export function buildEntryOnlyOrphanSettledEntry(
   };
 }
 
-/** 收编产物的 record-settled 帧（统计终值取 fold 轮终快照、缺帧诚实 0——判定半边在容器）。 */
+/** 收编产物的 record-settled 帧（统计终值取 fold 回合结束快照、缺帧诚实 0——判定半边在容器）。 */
 export function buildAdoptedSettledEvent(
   fold: RecordEventFoldState,
   id: string,
@@ -287,7 +287,7 @@ export function buildAdoptedManifestProjection(
     slug: identity.slug,
     ...(bound !== undefined ? { engine: bound.engine } : {}),
     ...(bound !== undefined ? { engineHandle: bound.engineHandle } : {}),
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记账随收编派生视图下行（identity created 帧承载
+    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 帧承载
     // 身份、fold 承载覆盖——收编的 workflow 成员对 run 级查询保持可见）。
     ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),

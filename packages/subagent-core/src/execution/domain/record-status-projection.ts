@@ -14,10 +14,10 @@
 //
 // 投影契约（journal-aligned）：
 //   - 「状态承载帧」= record-created / record-execution-started（running）与
-//     record-execution-idle / record-settled / record-reopened（idle）；记账帧
+//     record-execution-idle / record-settled / record-reopened（idle）；记录帧
 //     （record-bound / record-model-override）不改变状态。
 //   - 最后一条状态承载帧决定派生值；空流 = 出生 running（createRecord 同源）。
-//   - 一致性核对只在「事件已落账的写点」成立：tryEnterRunning / resurrectClosed 是
+//   - 一致性核对只在「事件已写入记录的写点」成立：tryEnterRunning / resurrectClosed 是
 //     尚未落帧的占用声明（claim window）——该窗口内内存 running 与派生 idle 的差异
 //     是合法窗口而非漂移，核对调用点必须避开它（验收探针在真实写点逐点核对）。
 //   - 磁盘重建（markReconstructedStatus 的「崩溃即空闲」）不读本投影：那是恢复规则
@@ -69,7 +69,7 @@ export interface RecordStatusProjectionVerdict { // oe-exempt:20261209:framework
 /**
  * 核对 record.status 与事件流投影是否一致。
  *
- * 先决条件（见模块头）：只在事件已落账的写点调用；claim window
+ * 先决条件（见模块头）：只在事件已写入记录的写点调用；claim window
  * （tryEnterRunning / resurrectClosed 尚未落帧）不适用。
  */
 export function checkStatusProjection(

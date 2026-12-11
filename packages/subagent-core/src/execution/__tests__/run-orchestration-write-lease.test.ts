@@ -1,11 +1,11 @@
 // src/execution/__tests__/run-orchestration-write-lease.test.ts
 //
 // [U2b / C3] spawn 侧写权声明挂钩（D3a v8 时机①——fresh spawn 全程声明，缺口 1
-// 封住）+ one-shot 成功分支 markRoundIdle 接线（SP-5 与 chat 轮末共享轮终语义）的
+// 封住）+ one-shot 成功分支 markRoundIdle 接线（SP-5 与 chat 回合末共享回合结束语义）的
 // 单元级断言：
-//   1. one-shot pi 轮（kickOffChatRound 回填点）：run 应答 sessionFile 回填后
-//      `.alive` 存在且 pid=本进程；轮终（settleOneShotOutcome SP-5 → markRoundIdle）
-//      后 marker 跨轮保留（D3a/B5）；
+//   1. one-shot pi 回合（kickOffChatRound 回填点）：run 应答 sessionFile 回填后
+//      `.alive` 存在且 pid=本进程；回合结束（settleOneShotOutcome SP-5 → markRoundIdle）
+//      后 marker 跨回合保留（D3a/B5）；
 //   2. 非 pi 引擎死亡（run reject → Continuation 失败分支收尾 settleRoundFailed：
 //      idle 可恢复 + 失败通知，无监督器 adopt 接管；旧 adopt 形态回填点
 //      finalizeEngineOutcome 已删——adopt 链随 one-shot engine-run 编排退役；
@@ -16,7 +16,7 @@
 //   4. workflow 域（executeAndAwait → runAndFinalize → outcomeToAgentResult 主回填
 //      点）：sessionFile 回填后 `.alive` 存在且 pid=本进程。
 //
-// 轮始 markRoundStarted 接线的真实链用例在 conversation-continuation.test.ts 集成
+// 回合开始 markRoundStarted 接线的真实链用例在 conversation-continuation.test.ts 集成
 // 测试侧（续聊派发即清 result 清除 + round 累加链不断）。
 //
 // 测试纪律：registerFakePiEngine 协议替身（conversation-continuation.test.ts 同源
@@ -98,7 +98,7 @@ afterEach(() => {
 });
 
 describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => {
-  it("one-shot pi 轮：run 应答 sessionFile 回填 → `.alive` 存在且 pid=本进程；SP-5 轮终后跨轮保留", async () => {
+  it("one-shot pi 回合：run 应答 sessionFile 回填 → `.alive` 存在且 pid=本进程；SP-5 回合结束后跨回合保留", async () => {
     const h = makeService();
     try {
       const sessionFile = path.join(h.agentDir, "oneshot-session.jsonl");
@@ -108,14 +108,14 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 
       const record = h.store.getMutable(handle.subagentId);
       await vi.waitFor(() => expect(record?.status).toBe("idle"), { interval: 1 });
-      // SP-5：成功轮落 idle 可续聊（markRoundIdle 簿记；[two-state-convergence
+      // SP-5：成功回合落 idle 可续聊（markRoundIdle 簿记；[two-state-convergence
       // U4/D3] 翻边后 idle 即 resumable）
       expect(record?.closedReason).toBeUndefined();
       expect(record?.result).toBe("done text");
       expect(record?.sessionFile).toBe(sessionFile);
       // [D3a 时机①] 锚点确立即声明写权（kickOffChatRound 回填点）
       expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: handle.subagentId });
-      // [D3a/B5] 轮终跨轮保留——release 出口只有终态原语（markSettledOut）
+      // [D3a/B5] 回合结束跨回合保留——release 出口只有终态原语（markSettledOut）
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
       // [UF-1] 绑定 sidecar 同步落盘（既有行为不回归）
       expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
@@ -173,8 +173,8 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 
       // 成功应答映射（workflow 域 AgentResult.content 承载正文）
       expect(result.content).toBe("wf done");
-      // [two-state-convergence U4] 轮终翻边 idle——record 经 getMutable 断言
-      //（listRunningMutable 是 running 过滤视图，不再含轮终收尾 record）。
+      // [two-state-convergence U4] 回合结束翻边 idle——record 经 getMutable 断言
+      //（listRunningMutable 是 running 过滤视图，不再含回合结束收尾 record）。
       const rec = h.store.getMutable(result.sessionId ?? "");
       expect(rec).toBeDefined();
       expect(rec!.sessionFile).toBe(sessionFile);
@@ -189,7 +189,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 
 
 describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线（U2b/C3）", () => {
-  it("markRoundIdle 簿记 + `.alive` 不删（D3a 跨轮保留）+ pending:unregister 发射点② store 簿记⑧单点发射恰好一次", async () => {
+  it("markRoundIdle 簿记 + `.alive` 不删（D3a 跨回合保留）+ pending:unregister 发射点② store 簿记⑧单点发射恰好一次", async () => {
     const h = makeService();
     try {
       const sessionFile = path.join(h.agentDir, "sp5-session.jsonl");
@@ -207,7 +207,7 @@ describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线�
       record.round = 1;
       record.sessionFile = sessionFile;
       h.store.register(record);
-      // 在途轮的写权声明（模拟本轮回填点已 acquire 的形态）
+      // 在途回合的写权声明（模拟本回合回填点已 acquire 的形态）
       h.store.acquireWriteLease(sessionFile, record.id);
 
       await h.runOrchestration.settleOneShotOutcome(
@@ -228,8 +228,8 @@ describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线�
       // setPendingUnregister 注入 notifyHost.emitPendingUnregister），本用例期间
       // pi.events.emit 仅此一笔——调用方直发回归（双轨重复注销）会使计数 >1 而红
       expect(h.pi.events.emit).toHaveBeenCalledTimes(1);
-      // [subagent-observability §3.3.6 结清枚举新写入方] 按轮终事实产 SettlementReason
-      //（成功轮 → completed）——旧恒发字面量 "running"（词表外，历史直落 completed 的
+      // [subagent-observability §3.3.6 结清枚举新写入方] 按回合结束事实产 SettlementReason
+      //（成功回合 → completed）——旧恒发字面量 "running"（词表外，历史直落 completed 的
       // fail-open 形态）随写入方退役。
       expect(h.pi.events.emit).toHaveBeenCalledWith("pending:unregister", {
         id: "bg-sp5",

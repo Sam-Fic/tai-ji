@@ -1,24 +1,24 @@
 // src/execution/__tests__/permanent-session-intent-actions.test.ts
 //
-// [U5 / §3.2.5 收尾动作] 验收单测族（实施单元 U5 验收条款逐项）：
-//   1. cancel 新语义：abort 当前轮 → settle idle + interrupted + 放弃轮标记（无
+// [U5 / §3.2.5 收尾动作] 验收单测族（实施单元 U5 验落定款逐项）：
+//   1. cancel 新语义：abort 当前回合 → settle idle + interrupted + 放弃回合标记（无
 //      closedReason、不终态化）——设计表格 cancel 行 / S1 取消后续聊前置。
 //   2. close 收尾写入 journal 记录编排：worktreeHandle 清句 + worktree 回收（patch 前移落盘）+
 //      `.alive` release + pending 注销补发（completed reason）——设计表格 close 行
 //      资源处置列。
-//   3. 顺序约束 [写死]：收尾轮 settle → 轮次通知送达 → 收尾写入 journal 记录（Continuation
-//      settle 分支 order 账本断言——route 先于 archive，防丢收尾轮通知）。
+//   3. 顺序约束 [写死]：收尾回合 settle → 回合通知送达 → 收尾写入 journal 记录（Continuation
+//      settle 分支 order 记录集断言——route 先于 archive，防丢收尾回合通知）。
 //   4. worktree 续聊重建三失败形态（worktree-manager.reconstruct：①patch 丢失/分支
 //      不存在 → degrade-reopen；②apply 冲突 → 干净基线 conflict；③IO 错 → 响亮 throw）
 //      ——设计 §3.2.5 worktree 续聊重建段。
 //   5. message 复活：已收尾会话（idle）message 到达 → reviveOrThrow 翻 running
 //      （收尾写入 journal 记录不动占用位，复活由既有 revive 格构造性承接）。
-//   6. notifyId epoch 防撞：epoch>0 轮次通知 key = `id:epoch:round`（§3.2.3，reopen
-//      后 round 归零不与历史轮撞键；epoch=0 恒旧格式——磁盘账本零迁移）。
+//   6. notifyId epoch 防撞：epoch>0 回合通知 key = `id:epoch:round`（§3.2.3，reopen
+//      后 round 归零不与历史回合撞键；epoch=0 恒旧格式——磁盘记录集零迁移）。
 //
 // mock 形态：worktree 重建族 = mock execFile/registry/fs（对齐 worktree-manager.test.ts
 // 同源范式）；close 收尾编排 = mock deps 注入（RecordLifecycle 构造注入，无 fs 依赖）；
-// Continuation 顺序约束 = mock host + order 账本（对齐 conversation-continuation.test.ts）。
+// Continuation 顺序约束 = mock host + order 记录集（对齐 conversation-continuation.test.ts）。
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -47,7 +47,7 @@ vi.mock("../persistence/alive-store.ts", () => ({
   isProcessAlive: vi.fn(),
 }));
 
-// kill 链记账 spy（archiveIdleRecord 断言消费——hoisted 形态对齐 conversation-continuation.test.ts）
+// kill 链记录 spy（archiveIdleRecord 断言消费——hoisted 形态对齐 conversation-continuation.test.ts）
 const { killChildSpy } = vi.hoisted(() => ({ killChildSpy: vi.fn() }));
 vi.mock("../engine/host/spawned-children.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../engine/host/spawned-children.ts")>();
@@ -349,7 +349,7 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
     expect(calls.unregistered).toEqual([{ id: "sa-archive-1", reason: "completed" }]);
   });
 
-  it("archiveIdleRecord（idle record close）：kill 链记账 + markSettledOut（不终态化——status 保持）", async () => {
+  it("archiveIdleRecord（idle record close）：kill 链记录 + markSettledOut（不终态化——status 保持）", async () => {
     killChildSpy.mockClear();
     const { deps } = makeLifecycleDeps();
     const lifecycle = new RecordLifecycle(deps);
@@ -365,7 +365,7 @@ describe("[U5 / §3.2.5 close 行] 收尾写入 journal 记录编排：worktree 
 });
 
 // ============================================================
-// [U5 / §3.2.5 顺序约束 [写死]] 收尾轮 settle → 通知送达 → 收尾写入 journal 记录
+// [U5 / §3.2.5 顺序约束 [写死]] 收尾回合 settle → 通知送达 → 收尾写入 journal 记录
 // ============================================================
 
 describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制）", () => {
@@ -451,7 +451,7 @@ describe("v13.1 D1 close 分流：忙时拒绝 / 立即归档（无挂起机制�
 // ============================================================
 
 describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 running（复活路径不回归）", () => {
-  it("markSettledOut 收尾后 message 到达 → status 翻 running + 新轮派发（reviveOrThrow 承接）", async () => {
+  it("markSettledOut 收尾后 message 到达 → status 翻 running + 新回合派发（reviveOrThrow 承接）", async () => {
     const { RecordStore } = await import("../persistence/record-store.ts");
     const store = new RecordStore(() => "/tmp/u5-reactivate", undefined, {});
     const record = makeIntentRecord("sa-reactivate", { status: "idle" });
@@ -476,6 +476,9 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
       markRoundStarted: vi.fn(),
       rebuildWorktree: async () => ({ kind: "rebuilt", handle }),
       notifyWorktreeConflict: vi.fn(),
+      // [subagent-message-steer] 插播通道 mock（本文件用例不走 busy 受理路径）。
+      chatSteerAvailable: () => false,
+      issueChatSteer: (_rec, _text, onOutcome) => onOutcome(false),
     };
     const { ConversationContinuation } = await import("../assembly/conversation-continuation.ts");
     const cont = new ConversationContinuation(record, host);
@@ -517,7 +520,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
 
 describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分支", () => {
   /**
-   * mock host + order 账本（对齐 conversation-continuation.test.ts makeHost 形态）。
+   * mock host + order 记录集（对齐 conversation-continuation.test.ts makeHost 形态）。
    * typed ContinuationHost：缺成员/多成员/退役字段均编译红；gateAllows 缺省 true，
    * gate=false 用例经第三参注入。
    */
@@ -547,11 +550,14 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
       notifyWorktreeConflict: (recordId: string, patchFile: string) => {
         calls.conflicts.push({ recordId, patchFile });
       },
+      // [subagent-message-steer] 插播通道 mock（本文件用例不走 busy 受理路径）。
+      chatSteerAvailable: () => false,
+      issueChatSteer: (_rec, _text, onOutcome) => onOutcome(false),
     };
     return { host, calls };
   }
 
-  it("rebuilt：handle 回填 record（后续轮/收尾回收复用）+ 正常 resume 续轮派发", async () => {
+  it("rebuilt：handle 回填 record（后续回合/收尾回收复用）+ 正常 resume 续回合派发", async () => {
     const handle = Object.freeze({ path: "/tmp/wt-rb", branch: `pi-sub-sa-wt-rb`, baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-wt-rb", { hadWorktree: true, worktreeHandle: undefined });
     const { host, calls } = makeTestRig(record, async () => ({ kind: "rebuilt", handle }));
@@ -576,7 +582,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
 
     await vi.waitFor(() => expect(calls.dispatched).toHaveLength(1), { interval: 1 });
     expect(record.worktreeHandle).toBe(handle);
-    // 形态②不降级 reopen：续轮 resume 锚照常携带（sessionFile 原样续写）
+    // 形态②不降级 reopen：续回合 resume 锚照常携带（sessionFile 原样续写）
     expect(calls.dispatched[0]!.resume).not.toBeNull();
     // 提示前缀进 prompt（子 agent 可见）+ 用户可见通知通道（appendEntry 面）
     expect(calls.dispatched[0]!.task).toContain("clean baseline");
@@ -596,7 +602,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     cont.onMessage("continue after loss");
 
     await vi.waitFor(() => expect(calls.dispatched).toHaveLength(1), { interval: 1 });
-    // fresh session（resume:undefined）+ 摘要前缀（历史轮数反映重开前形态）
+    // fresh session（resume:undefined）+ 摘要前缀（历史回合数反映重开前形态）
     expect(calls.dispatched[0]!.resume).toBeUndefined();
     expect(calls.dispatched[0]!.task).toContain("Session reopened");
     expect(calls.dispatched[0]!.task).toContain("u5 intent task");
@@ -605,7 +611,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     expect(record.round ?? 0).toBe(roundBefore);
   });
 
-  it("形态③ IO 错：rebuild throw → 失败轮末分流（响亮——onRoundRejected 独立载荷）", async () => {
+  it("形态③ IO 错：rebuild throw → 失败回合末分流（响亮——onRoundRejected 独立载荷）", async () => {
     const record = makeIntentRecord("sa-wt-io", { hadWorktree: true });
     const { host, calls } = makeTestRig(record, async () => {
       throw new Error("git worktree failed: disk full");
@@ -615,7 +621,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
 
     cont.onMessage("continue after io error");
 
-    // 失败通知（独立载荷——error = 失败原因原文；恢复指引由轮应答五分支尾部单点
+    // 失败通知（独立载荷——error = 失败原因原文；恢复指引由回合应答五分支尾部单点
     // 承载一次，不在 error 字段重复嵌入——notifier-round-facts.test.ts 锁定）
     await vi.waitFor(() => expect(calls.notified).toHaveLength(1), { interval: 1 });
     expect(calls.notified[0]!.error).toContain("git worktree failed: disk full");
@@ -623,7 +629,7 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
   });
 
   it("gate=false 时 running 直派路径跳过 gate（engineSupportsConversation 只驻 reviveOrThrow——本 describe 族用例可达性的行为锚）", async () => {
-    // [modeless 波1] fixture 行为锁定：makeTestRig 族的 record 恒 running（轮间直派），
+    // [modeless 波1] fixture 行为锁定：makeTestRig 族的 record 恒 running（回合之间直派），
     // message 资格 gate（conversation 位）不在该路径——gate=false 也照常派发，
     // 防将来 gate 被挪进 dispatch 路径时本族 mock 形态静默变语义。
     const record = makeIntentRecord("sa-gate-skip", { status: "running" });
@@ -639,12 +645,12 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     expect(record.status).toBe("running");
   });
 
-  it("[§4 在途门] 重建 await 窗口内 cancel 抢先收尾 → 本轮作废，不走轮始簿记（不把已收尾 record 翻回 running）", async () => {
+  it("[§4 在途门] 重建 await 窗口内 cancel 抢先收尾 → 本回合作废，不走回合开始簿记（不把已收尾 record 翻回 running）", async () => {
     const handle = Object.freeze({ path: "/tmp/wt-race", branch: "pi-sub-sa-wt-race", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-wt-race", { hadWorktree: true, worktreeHandle: undefined });
     const { host, calls } = makeTestRig(record, async () => {
       // 窗口内 cancel 抢先收尾（markSettledOut 语义：status → idle，有意不写 endedAt
-      // ——正是轮终原语 endedAt 门与轮始原语 status 判据都拦不住的形态）。
+      // ——正是回合结束原语 endedAt 门与回合开始原语 status 判据都拦不住的形态）。
       record.status = "idle";
       record.stopReason = "interrupted";
       return { kind: "rebuilt", handle };
@@ -661,20 +667,20 @@ describe("[U5] dispatchRoundAsync worktree 绑定丢失 → 自动重建三分�
     await new Promise((r) => {
       setTimeout(r, 10);
     });
-    expect(roundStarts).toEqual([]); // 轮始簿记不发生
-    expect(calls.dispatched).toEqual([]); // 本轮作废（不派发）
+    expect(roundStarts).toEqual([]); // 回合开始簿记不发生
+    expect(calls.dispatched).toEqual([]); // 本回合作废（不派发）
     expect(record.status).toBe("idle"); // 内存态与磁盘收尾一致——不被翻回 running
-    // handle 回填发生在 await 之内（真实重建产物，留用无害）——本轮废弃不回滚句柄。
+    // handle 回填发生在 await 之内（真实重建产物，留用无害）——本回合废弃不回滚句柄。
     expect(record.worktreeHandle).toBe(handle);
   });
 });
 
 // ============================================================
-// [U5 / §3.2.3] notifyId epoch 防撞（reopen 后 round 归零不与历史轮撞键）
+// [U5 / §3.2.3] notifyId epoch 防撞（reopen 后 round 归零不与历史回合撞键）
 // ============================================================
 
 describe("[U5] notifyId epoch 防撞：epoch>0 → `id:epoch:round`（epoch=0 恒旧格式）", () => {
-  it("轮次通知幂等键按 epoch 分段（`id:round` / `id:epoch:round`）", async () => {
+  it("回合通知幂等键按 epoch 分段（`id:round` / `id:epoch:round`）", async () => {
     // port.deliver 受理断言（unified-delivery 波 2 生产装配形态——notifyId 在 notify
     // 派生边界物化为 port.deliver 的幂等键 id）
     const notifyPorts = await import("../../core/notify-ports.ts");
@@ -702,7 +708,7 @@ describe("[U5] notifyId epoch 防撞：epoch>0 → `id:epoch:round`（epoch=0 �
       endedAt: undefined,
       round: 2,
     });
-    // epoch=3（reopen 后）→ `id:epoch:round`（round 归零不与历史轮撞键）
+    // epoch=3（reopen 后）→ `id:epoch:round`（round 归零不与历史回合撞键）
     notifier2.notify({
       id: "sa-epoch",
       status: "running",

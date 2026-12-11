@@ -364,7 +364,7 @@ describe("executeWorkflowAgent 成员复用分岔（决策 10：record 创建前
     const h = await harness();
     const sessionFile = path.join(h.tmpRoot, "member.jsonl");
 
-    // 第一轮：新建成员并跑完（D7 收尾 = 立即终态化，record 归档出内存）
+    // 第一回合：新建成员并跑完（D7 收尾 = 立即终态化，record 归档出内存）
     const r1 = h.service.executeWorkflowAgent(baseOpts(), "run-A");
     await flush();
     const run1 = h.fake.runs[0]!;
@@ -380,11 +380,11 @@ describe("executeWorkflowAgent 成员复用分岔（决策 10：record 创建前
       (events: WorkflowRunEvent[]) => events.every((e) => (e.type as string) !== "member-pool"),
     );
 
-    // 第二轮同名：不建新 record，revive 拉起回 running + resume 锚点
+    // 第二回合同名：不建新 record，revive 拉起回 running + resume 锚点
     const r2 = h.service.executeWorkflowAgent(baseOpts({ prompt: "调研 A 续" }), "run-A");
     await flush();
     const run2 = h.fake.runs[1]!;
-    expect(run2).not.toBe(run1); // 新 run（每轮 = 新 run + resume 锚点）
+    expect(run2).not.toBe(run1); // 新 run（每回合 = 新 run + resume 锚点）
     expect(run2.ctx.taskId).toBe(record.id); // 同一子代理身份（record id 不变）
     expect(run2.ctx.resume).toEqual({
       recordId: record.id,
@@ -448,7 +448,7 @@ describe("executeWorkflowAgent 成员复用分岔（决策 10：record 创建前
     await flush();
     const run1 = h.fake.runs[0]!;
 
-    // 第一轮在途期间同名调用：绑定命中但 record running → fail-fast（防同 session 双写者）
+    // 第一回合在途期间同名调用：绑定命中但 record running → fail-fast（防同 session 双写者）
     await expect(
       h.service.executeWorkflowAgent(baseOpts({ prompt: "并发同名" }), "run-A"),
     ).rejects.toThrow(/still running/);
@@ -790,7 +790,7 @@ afterEach(() => {
     await finalizeRun(run, deps, "completed", { context: "race" });
     const appended = appendedUnregister(deps);
     expect(appended).toBeDefined();
-    // 直落 entry 追加进权威 entries（pi.appendEntry 同步入账的生产语义）
+    // 直落 entry 追加进权威 entries（pi.appendEntry 同步写入记录的生产语义）
     entries.push({ customType: appended!.customType, data: appended!.data });
 
     // 消费方（goal 检查 / pending_notifications 工具 / sweep 差集输入）现算：
@@ -838,9 +838,9 @@ afterEach(() => {
       deps,
       handlers,
     );
-    // [Q2] flush 40 轮（原 20）：P1b-1 created 引导删除后 run-settled 投递链的
+    // [Q2] flush 40 回合（原 20）：P1b-1 created 引导删除后 run-settled 投递链的
     // await 边沿数变化，把 finalizeRun coda 尾链（save → 直落 → onRunDone）推出
-    // 20 轮窗口（探针实证：20 轮停在末次 save、40 轮全链走完）——P1b-2 同族先例
+    // 20 回合窗口（探针实证：20 回合停在末次 save、40 回合全链走完）——P1b-2 同族先例
     //（async await 边沿会推出存量 flushMicrotasks 窗口）。
     await flushMicrotasks(40);
 
@@ -1642,11 +1642,11 @@ afterEach(() => {
 });
 
 // ============================================================
-// 4.2 [subagent-observability §3.3.1/§3.3.3] one-shot 轮收条事实透传
-// （settle 调用点 → markRoundIdle 收条 → 派生视图——F1-33/40/34/41 生产写入方锁定）
+// 4.2 [subagent-observability §3.3.1/§3.3.3] one-shot 回合落定事实透传
+// （settle 调用点 → markRoundIdle 落定 → 派生视图——F1-33/40/34/41 生产写入方锁定）
 // ============================================================
 
-describe("one-shot 轮收条事实透传（settle 调用点 → markRoundIdle）", () => {
+describe("one-shot 回合落定事实透传（settle 调用点 → markRoundIdle）", () => {
 beforeEach(() => {
   prevDataDirEnv = process.env["TAIJI_AGENT_DATA_DIR"];
 });
@@ -1661,7 +1661,7 @@ afterEach(() => {
   if (prevDataDirEnv === undefined) delete process.env["TAIJI_AGENT_DATA_DIR"];
   else process.env["TAIJI_AGENT_DATA_DIR"] = prevDataDirEnv;
 });
-  it("被接管轮（promptDisposition=handled）到达宿主后不再是 success+空正文+completed 形态：结清 no_result + 通知走接管分支 + lastRound 事实在场", async () => {
+  it("被接管回合（promptDisposition=handled）到达宿主后不再是 success+空正文+completed 形态：结清 no_result + 通知走接管分支 + lastRound 事实在场", async () => {
     const { service, store, fake, pi } = makeHarness();
     // 覆盖生产注入（subagent-service 构造点）——捕获 markRoundIdle ⑧ 的结清枚举。
     const settlements: Array<{ id: string; reason: string }> = [];
@@ -1680,13 +1680,13 @@ afterEach(() => {
     const record = store.getMutable(result.sessionId ?? "");
     expect(record).toBeDefined();
 
-    // 被接管轮形态（§3.3.3 第三形态）：空正文 + stopReason 不写（修复前 = completed）。
+    // 被接管回合形态（§3.3.3 第三形态）：空正文 + stopReason 不写（修复前 = completed）。
     expect(record!.status).toBe("idle");
     expect(record!.result).toBe("");
     expect(record!.stopReason).toBeUndefined();
-    // 轮收条事实快照：接管三态 + usage 快照（AgentUsageTotal 词形——total 派生四项和）
-    // + 观察性事实（协议侧 contextTokens 不进快照）+ 收条轮数定格（F1-46：turns 随
-    // 收条快照恒在场——被接管轮零 turn）。
+    // 回合落定事实快照：接管三态 + usage 快照（AgentUsageTotal 词形——total 派生四项和）
+    // + 观察性事实（协议侧 contextTokens 不进快照）+ 落定回合数定格（F1-46：turns 随
+    // 落定快照恒在场——被接管回合零 turn）。
     expect(record!.lastRound).toEqual({
       promptDisposition: "handled",
       usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, total: 4 },
@@ -1702,7 +1702,7 @@ afterEach(() => {
     expect(content).toContain("prompt disposition: handled");
   });
 
-  it("失败轮：failure 分类 + usage 快照 + 观察性事实同点落轮收条（lastRound 双承载）", async () => {
+  it("失败回合：failure 分类 + usage 快照 + 观察性事实同点落回合落定（lastRound 双承载）", async () => {
     const { service, store, fake } = makeHarness();
     const pending = service.executeAndAwait({ task: "failed one-shot", slug: "failed-shot", ctxModel });
     await flush();
@@ -1727,7 +1727,7 @@ afterEach(() => {
 });
 
 // ============================================================
-// 4.3 [subagent-observability §3.3.9/§3.3.6] 宿主超时轮失败分类
+// 4.3 [subagent-observability §3.3.9/§3.3.6] 宿主超时回合失败分类
 // （harness.timeout——F1-37：timeoutMs 到期的事实只有宿主持有，结算点改判）
 // ============================================================
 

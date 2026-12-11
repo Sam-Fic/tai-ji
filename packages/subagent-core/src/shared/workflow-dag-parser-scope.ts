@@ -274,7 +274,7 @@ export function collectCallSites(program: AcornNode): Map<string, AcornNode[]> {
 
 /**
  * 派发点的 phase 事实（sound-or-multi 判定器，递归调用者链）。
- * 判定序：① 本层「体内含 phase()」的循环包含 pos → 词法归属不可靠（循环每轮可能切
+ * 判定序：① 本层「体内含 phase()」的循环包含 pos → 词法归属不可靠（循环每回合可能切
  * phase），集合 = 循环体 phase 全集 ∪ 本层词法 phase，dynamic；② 本层 pos 前最近
  * phase("lit") → 单元素集合；③ 具名函数 → 并集全部裸调用点的递归事实（无调用点 →
  * 词法穿透父层——未调用函数不产生实例，保守取声明处上下文）；④ 匿名函数 / 顶层 →
@@ -310,7 +310,7 @@ export function phaseFacts(root: DagScope, callSites: Map<string, AcornNode[]>, 
 
 /**
  * 派发点是否处于「循环携带」上下文（边判定的保守过滤）：本层循环 span 包含 pos，或
- * 调用者链上任一层如此（具名函数 = 任一调用点处于循环内——函数在循环内被调时每轮
+ * 调用者链上任一层如此（具名函数 = 任一调用点处于循环内——函数在循环内被调时每回合
  * 语义不定；匿名/未调用具名 = 声明位置穿透）。与 phaseFacts 的 dynamic 判定独立——
  * 前者管 phase 集合，本函数管边可靠性。
  */

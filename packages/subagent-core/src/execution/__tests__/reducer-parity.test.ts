@@ -16,7 +16,7 @@
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
 // 状态位、turn_end 结束与计数、message_end 的 usage 归一与 totalTokens、error 只追加
-// 入账与 lastError 派生（§3.3.5 新语义：turn_end 不再清除）、no-op 事件
+// 写入记录与 lastError 派生（§3.3.5 新语义：turn_end 不再清除）、no-op 事件
 // （compaction/activity/armed）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -123,13 +123,13 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
     expect(fold.turns[0]?.text).toBe("ab");
   });
 
-  it("分段断言：toolCall 配对与幽灵兜底等价（tool_end 无 start / 跨轮滞后 tool_end）", () => {
+  it("分段断言：toolCall 配对与幽灵兜底等价（tool_end 无 start / 跨回合滞后 tool_end）", () => {
     const events: AgentEvent[] = [
       { type: "tool_start", toolName: "grep", args: { pattern: "x" } },
       // 无配对的 tool_end（外部注入工具 / 丢帧）→ 两侧都应 push 已完成项
       { type: "tool_end", toolName: "orphan", args: { q: 1 }, result: { details: "r" } },
       { type: "turn_end" },
-      // turn_end 之后的滞后 tool_end → 跨轮倒序配对兜底
+      // turn_end 之后的滞后 tool_end → 跨回合倒序配对兜底
       { type: "tool_end", toolName: "grep", args: { pattern: "x" }, result: { details: "hit" } },
     ];
     const { core, fold } = runBoth(events);
@@ -149,10 +149,10 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
     expect(fold.totalTokens).toBe(core.totalTokens);
   });
 
-  it("分段断言：error → turn_end 后 lastError 仍可读（§3.3.5 第 0 波②——不再被轮终清洗）", () => {
+  it("分段断言：error → turn_end 后 lastError 仍可读（§3.3.5 第 0 波②——不再被回合结束清洗）", () => {
     const { core, fold } = runBoth([{ type: "error", message: "boom" }, { type: "turn_end" }]);
     expectSameState(core, fold);
-    // 验收条款②：error → turn_end 序后 lastError 仍可读
+    // 验落定款②：error → turn_end 序后 lastError 仍可读
     expect(core.lastError).toBe("boom");
     expect(fold.lastError).toBe("boom");
     // 失败事实只追加：单条 ErrorFact、时间戳为 fake 时钟值
@@ -160,7 +160,7 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
     expect(fold.errors).toEqual([{ message: "boom", at: 1000 }]);
   });
 
-  it("分段断言：error 跨轮只追加（复活/续聊后旧失败轮仍可见），lastError = 最后一个非空", () => {
+  it("分段断言：error 跨回合只追加（复活/续聊后旧失败回合仍可见），lastError = 最后一个非空", () => {
     const events: AgentEvent[] = [
       { type: "error", message: "round-1 failure" },
       { type: "turn_end" },
@@ -177,7 +177,7 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
     expect(core.lastError).toBe("round-2 failure");
   });
 
-  it("分段断言：空串 error 不入账（无信息失败事实不占位，也不构成派生值）", () => {
+  it("分段断言：空串 error 不写入记录（无信息失败事实不占位，也不构成派生值）", () => {
     const { core, fold } = runBoth([
       { type: "error", message: "" },
       { type: "message_end", error: "" },
@@ -202,9 +202,9 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
 
 // [unified-delivery-semantics D5] 结果可重建（纯函数，无 FS）：
 //   - rebuildResult = 全部执行文本按序拼接（非末条），与 getFullText 同源；
-//   - 多轮 turns 累积后重建，settled entry 的 result（终态条目写侧构造器）与重建值
+//   - 多回合 turns 累积后重建，settled entry 的 result（终态条目写侧构造器）与重建值
 //     逐字相等；
-//   - 反例对照：只保留末轮文本的缓存值与重建值不相等（断言有牙，不是同义反复）。
+//   - 反例对照：只保留末回合文本的缓存值与重建值不相等（断言有牙，不是同义反复）。
 //
 
 function turn(text: string): Turn {
@@ -224,7 +224,7 @@ function makeRebuildRecord(turns: Turn[]) {
 }
 
 describe("rebuildResult：全部执行文本按序拼接", () => {
-  it("多轮 turns 全量拼接（含首轮正文，不是末条），空文本 turn 过滤", () => {
+  it("多回合 turns 全量拼接（含首回合正文，不是末条），空文本 turn 过滤", () => {
     const record = makeRebuildRecord([
       turn("round 1 answer"),
       turn(""),
@@ -250,9 +250,9 @@ describe("rebuildResult：全部执行文本按序拼接", () => {
 });
 
 describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
-  it("多轮执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
+  it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
-    // 轮终物化规则（markRoundIdle）：rec.result = outcome.content，其中
+    // 回合结束物化规则（markRoundIdle）：rec.result = outcome.content，其中
     // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
     record.result = getFullText(record);
 
@@ -262,7 +262,7 @@ describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相�
     expect(entry.result).toBe("round 1 answer\n\nround 2 answer\n\nround 3 answer");
   });
 
-  it("反例对照：缓存只留末轮文本时与重建值不等（断言可失败）", () => {
+  it("反例对照：缓存只留末回合文本时与重建值不等（断言可失败）", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer")]);
     record.result = "round 2 answer"; // 错误缓存形态（只留末条）
     const entry = toSettledEntryData(settledEntrySourceOf(record), 1_780_000_123_456);

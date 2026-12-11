@@ -10,23 +10,23 @@
 // 候选状态位（isReconcileCandidateRecord，域侧单一落点）覆盖两形态：
 //   - legacy closed 终态存量：idle ∧ closedReason 有值（isLegacyClosedSettled 命中
 //     形态——close 归档提示的补投对象）；
-//   - 轮终收尾 idle（永久会话两态模型的现行收尾位，canvas reviewer 等 one-shot 成员
+//   - 回合结束收尾 idle（永久会话两态模型的现行收尾位，canvas reviewer 等 one-shot 成员
 //     的完成形态）：idle ∧ closedReason 无值 ∧ 停因非宿主中断/重开族（NEW_STOP_
-//     REASONS 排除——取消轮不产生完成通知，重启打断/编排性关闭/reopen 同理，主路径
-//     不发者排除与 V10 成因位同原理）。markRoundIdle 是该形态唯一写点（成功/失败轮
-//     统一落 idle + 引擎停因），补投补的是该轮完成信号（payload 按终态形态构造、
-//     outcome 经 deriveOutcome 单一权威派生——失败轮如实落 failed 文案，不谎报）。
+//     REASONS 排除——取消回合不产生完成通知，重启打断/编排性关闭/reopen 同理，主路径
+//     不发者排除与 V10 成因位同原理）。markRoundIdle 是该形态唯一写点（成功/失败回合
+//     统一落 idle + 引擎停因），补投补的是该回合完成信号（payload 按终态形态构造、
+//     outcome 经 deriveOutcome 单一权威派生——失败回合如实落 failed 文案，不谎报）。
 //   送达痕迹判定分形态 + 世代匹配（F1-13 结论 A：epoch 透传后三通道全按世代判定，
 //   旧世代在册条目不阻断新世代查询）：
-//     - legacy closed 形态查裸键（notifyId/deliveryId——同 record 的轮次条目不得
+//     - legacy closed 形态查裸键（notifyId/deliveryId——同 record 的回合条目不得
 //       阻断 close 归档提示补投；可达集内该形态恒世代 0，跨世代不适用）；
-//     - 轮终收尾形态扩位到 record 级（details.id + details.epoch 世代匹配——主路径
-//       轮次应答已送达 = 完成信号已在会话；按裸 id 无世代查询会命中旧世代条目，
+//     - 回合结束收尾形态扩位到 record 级（details.id + details.epoch 世代匹配——主路径
+//       回合应答已送达 = 完成信号已在会话；按裸 id 无世代查询会命中旧世代条目，
 //       reopen 后误阻断新世代完成信号）。键通道（notifyId/deliveryId）同样世代
-//       匹配：世代 0 轮次键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形
+//       匹配：世代 0 回合键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形
 //       （`x:1` 双义），只有条目侧世代字段（payload.epoch 透传）能消歧。
 //   主路径 rejected 时条目未落盘、痕迹未命中，补投可达。跨边沿防重由投递日志幂等
-//   键判重承担（补投键 = `id[:epoch]` 终态键，首轮补投受理后 outbox 条目使后续
+//   键判重承担（补投键 = `id[:epoch]` 终态键，首回合补投受理后 outbox 条目使后续
 //   边沿 journaled 按世代命中）。
 //
 // 两个排除位（D5 裁决，「主路径不发者排除」原理）：
@@ -42,8 +42,8 @@
 //   排除位二（origin 位）：origin="workflow" 的终态 record 整体排除（cancelled 与 gc
 //   皆然）——成员结果由脚本返回值承载、对父回合隐藏是 origin gate 的既有裁决；run
 //   收尾通知由 subagent-workflow 域 wf-done 承载；无主路径同构 payload 可构造。
-//   轮级停因（lastRound stopReason aborted）是轮应答文案输入、非判据输入——判据只
-//   消费 record 终态；轮次通知（round 键）有下一轮边沿自然重发，不属补投对象
+//   回合级停因（lastRound stopReason aborted）是回合应答文案输入、非判据输入——判据只
+//   消费 record 终态；回合通知（round 键）有下一回合边沿自然重发，不属补投对象
 //   （设计范围外②）。
 //
 // 与 bash 域共享判据语义的载体关系：三重事实骨架与幂等键提取在
@@ -103,7 +103,7 @@ export const NOTIFY_RECONCILE_SCAN_LIMIT = 10_000;
  * 磁盘重建源读 record 事件流 fold）——SubagentRecord 公开面不携带该字段（notify 域
  * 自有投影类型承载，不扩散到 list 读模型）。前版「无 epoch 字段、键恒裸 id」的边界
  * 论证（「epoch>0 的 legacy closed 被 workflow origin 排除位封住」）只覆盖 legacy
- * closed 形态；A4 扩位新增的轮终收尾 idle 形态在 reopen 过的 record（epoch>0）上
+ * closed 形态；A4 扩位新增的回合结束收尾 idle 形态在 reopen 过的 record（epoch>0）上
  * 可达——补投键裸 id 与主路径 notifyClosed 对同 record 的 `id:epoch` 构造漂移
  * （RL8），且旧世代裸 id 条目在册会经送达痕迹通道误阻断新世代完成信号（F1-13）。
  */
@@ -122,20 +122,20 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   readonly status: ExecutionStatus;
   readonly closedReason?: ClosedReason;
   /**
-   * 轮收尾停因（isReconcileCandidateRecord 的中断/重开族排除位输入；queries.
+   * 回合收尾停因（isReconcileCandidateRecord 的中断/重开族排除位输入；queries.
    * collectRecords 快照直读——内存源 recordToSubagent / 磁盘重建 projectFoldToLight
-   * 均投影）。undefined = 被接管轮（promptDisposition=handled，无停因事实）或旧数据
+   * 均投影）。undefined = 被接管回合（promptDisposition=handled，无停因事实）或旧数据
    * ——非中断族，不排除。
    */
   readonly stopReason?: StopReason;
   /**
-   * 轮终收条事实快照（结构子集 = SubagentListLastRound 的 result 位）。磁盘重建源
-   * （重启后对账的主形态）不恢复顶层 result（fold 投影把轮终 result 放在收条帧
+   * 回合落定事实快照（结构子集 = SubagentListLastRound 的 result 位）。磁盘重建源
+   * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
    * lastRound.result——record-store-rebuild lastRoundFromFold），本位是其读侧通道。
    */
   readonly lastRound?: { result?: string };
   readonly origin?: RecordOrigin;
-  /** 收尾通知的轮次统计文案输入（notifyClosed 同款——round 置 undefined 后轮数改经此进文案）。 */
+  /** 收尾通知的回合统计文案输入（notifyClosed 同款——round 置 undefined 后回合数改经此进文案）。 */
   readonly round?: number;
   /**
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
@@ -219,15 +219,15 @@ export function isExcludedReconcileRecord(record: {
  * 候选状态位（三重判据事实一的域侧单一落点，两形态合取）：
  *   - legacy closed 终态存量：isLegacyClosedSettled（唯一权威谓词，idle ∧ closedReason
  *     有值）——close 归档提示的补投对象，语义不变；
- *   - 轮终收尾 idle：status="idle"（两态模型非活跃位直读——running 轮在途结构性非
+ *   - 回合结束收尾 idle：status="idle"（两态模型非活跃位直读——running 回合在途结构性非
  *     idle，即「回合已收尾且无活跃运行迹象」）∧ closedReason 无值 ∧ 停因非
  *     NEW_STOP_REASONS（宿主中断/重开族：interrupted / interrupted-by-restart /
- *     interrupted-by-parent / reopened——取消轮不产生完成通知（record-lifecycle
+ *     interrupted-by-parent / reopened——取消回合不产生完成通知（record-lifecycle
  *     cancelBackground 单点裁决），重启打断/编排性关闭/reopen 同不发完成通知，按
  *     「主路径不发者排除」原理排除，与成因位（V10）同原理不同落位）。
  *
- * stopReason 非中断/重开族（含 undefined：被接管轮无停因事实 / 旧数据）= 主路径有
- * 该轮应答形态（§3.3.7① 轮应答五分支覆盖），完成信号可经补投恢复。
+ * stopReason 非中断/重开族（含 undefined：被接管回合无停因事实 / 旧数据）= 主路径有
+ * 该回合应答形态（§3.3.7① 回合应答五分支覆盖），完成信号可经补投恢复。
  *
  * bash 域同构性：两域事实一都是「本域权威状态机的非活跃位直读」（bash = registry
  * 终态枚举；本域 = record 两态 idle 位 + 收尾停因排除位），排除位语义随域参数化
@@ -285,7 +285,7 @@ function indexGenerationKey(index: NotifyGenerationIndex, key: unknown, gen: num
  * 物化）/ details.deliveryId（port 受理时统一写入 details 的送达凭据键——与
  * envelope.id 同值）。世代 = details.epoch（payload 透传）。刻意不用 content 文本
  * 兜底、不收 details.id（record id）：
- * content 内的 record id 文本会让轮次条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
+ * content 内的 record id 文本会让回合条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
  * （多收集 → 该键漏补投，方向保守——反向误判才产生双投）。
  *
  * 容错对齐 bash 域同款纪律：null/非对象元素跳过；只扫本域 customType 条目
@@ -311,17 +311,17 @@ export function collectDeliveredNotifyGenerations(
 }
 
 /**
- * 从会话 entries 提取「已有完成通知条目在册」的 record id 世代索引（轮终收尾形态的
+ * 从会话 entries 提取「已有完成通知条目在册」的 record id 世代索引（回合结束收尾形态的
  * 送达痕迹通道，见文件头「送达痕迹判定分形态」段）。
  *
- * 背景：主路径对轮终收尾形态发的是轮次应答（幂等键 `id[:epoch]:round`），补投键是
+ * 背景：主路径对回合结束收尾形态发的是回合应答（幂等键 `id[:epoch]:round`），补投键是
  * `id[:epoch]` 终态键——裸键痕迹/投递日志对「主路径已送达」结构性不命中，无本通道时
- * 每个已完成成员会在对账边沿被重复补投。轮次应答条目的 details 携带一等 record id
+ * 每个已完成成员会在对账边沿被重复补投。回合应答条目的 details 携带一等 record id
  * （payload 展开，notifier notify 物化）+ 世代（payload.epoch 透传），按 (details.id,
  * details.epoch) 收集即按世代完整的痕迹——旧世代条目不阻断新世代查询（F1-13：reopen
  * 过的 record 世代 0 旧条目在册时，按裸 id 无世代查询会误阻断新世代完成信号）。
  *
- * 只对轮终收尾形态消费（legacy closed 候选维持裸键判定——同 record 的历史轮次条目
+ * 只对回合结束收尾形态消费（legacy closed 候选维持裸键判定——同 record 的历史回合条目
  * 不得阻断 close 归档提示补投，现行语义不变）。收集宁滥勿缺（多收集 → 漏补投，
  * 方向保守；反向误判才产生双投）。容错纪律与 collectDeliveredNotifyGenerations 同款。
  */
@@ -426,10 +426,10 @@ export function collectJournaledDeliveryGenerations(entries: readonly unknown[])
 /**
  * 从主 session 文件读取会话 entries（宽容口径：逐行 JSON.parse、坏行跳过、ENOENT
  * 静默空、其他读错误 warn + 空——对齐 registry-reconcile collectActiveRegisterEntries
- * 的读侧纪律；落盘延迟窗口（首条对话消息前未 flush）内文件可能不存在，空读 = 本轮
+ * 的读侧纪律；落盘延迟窗口（首条对话消息前未 flush）内文件可能不存在，空读 = 本回合
  * 空跑，下一对账边沿重查）。
  *
- * 读错误 warn 口径（收编轮口径对齐）：extensions 域同构读原语
+ * 读错误 warn 口径（收编回合口径对齐）：extensions 域同构读原语
  * readSessionFileEntries（@zhushanwen/pi-delivery-port session-journal-read.ts
  * 单源）对读错误 warn + []（warn 即修复信号——静默空跑会把磁盘事实不可得伪装成
  * 「无条目」，沿幽灵态吞补投且无留痕）；本域受 core ← extensions 依赖方向红线
@@ -516,9 +516,9 @@ export function resolveReconcileRecordEpoch(
  * 单 record 的三事实装配（复杂度拆出——终判循环体的 facts 构造）：
  *  - isTerminal / excludedByOrigin：预检判定的复判（内存过滤已保证为真，判据函数
  *    真值表逐行可测）；
- *  - delivered 分形态（见文件头）：legacy closed 形态查裸键；轮终收尾形态扩位到
- *    record 级（details.id + 世代匹配——主路径轮次应答已送达即完成信号在册，阻断
- *    重复补投）。三通道全按世代命中：旧世代在册条目不阻断新世代查询（世代 0 轮次
+ *  - delivered 分形态（见文件头）：legacy closed 形态查裸键；回合结束收尾形态扩位到
+ *    record 级（details.id + 世代匹配——主路径回合应答已送达即完成信号在册，阻断
+ *    重复补投）。三通道全按世代命中：旧世代在册条目不阻断新世代查询（世代 0 回合
  *    键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形，只有条目侧世代字段
  *    能消歧）。
  */
@@ -544,11 +544,11 @@ function buildReconcileFacts(
 /**
  * 补投 payload 构造（复杂度拆出——终判循环体的 payload 组装）= notifyClosed 同款
  * closed 终态形态（D6①：补投的是该 record 的完成信号——legacy closed 形态即主路径
- * 本要发的那条通知；轮终收尾形态为该轮完成信号的终态载体，outcome 经 deriveOutcome
- * 单一权威派生，失败轮如实落 failed 文案）：round 置 undefined（与轮次通知键区分，
- * 终态不被判重吞）、轮数改经 totalRounds 进文案、epoch 透传（payload.epoch 经
+ * 本要发的那条通知；回合结束收尾形态为该回合完成信号的终态载体，outcome 经 deriveOutcome
+ * 单一权威派生，失败回合如实落 failed 文案）：round 置 undefined（与回合通知键区分，
+ * 终态不被判重吞）、回合数改经 totalRounds 进文案、epoch 透传（payload.epoch 经
  * notifier notify 再次构造 notifyId——与判据键同源，且送达条目 details 携带世代供
- * 后续对账边沿按世代判定；缺失会使本轮补投条目退化为裸 id 旧格式，下一边沿判据查
+ * 后续对账边沿按世代判定；缺失会使本回合补投条目退化为裸 id 旧格式，下一边沿判据查
  * `id:epoch` 不命中 → 重复补投）；content 构造由主路径 notify() 内部完成
  *（deriveOutcome 单一权威兜底——补投不自行派生第二套文案）。
  */
@@ -559,8 +559,8 @@ function buildReconcileRedeliverPayload(record: ReconcileNotifyRecord): BgNotify
     closedReason: record.closedReason,
     agent: record.agent,
     model: record.model,
-    // 轮终 result：内存源顶层直读；磁盘重建源顶层不恢复（fold 投影在收条帧）——
-    // lastRound.result 摘要锚回落（截断语义随收条帧，全文走 transcript 指针行）。
+    // 回合结束 result：内存源顶层直读；磁盘重建源顶层不恢复（fold 投影在落定帧）——
+    // lastRound.result 摘要锚回落（截断语义随落定帧，全文走 transcript 指针行）。
     result: record.result ?? record.lastRound?.result,
     error: record.error,
     startedAt: record.startedAt,
@@ -608,10 +608,10 @@ export async function runNotifyReconcileMaintenance(deps: {
     const journaled = collectJournaledDeliveryGenerations(entries);
 
     for (const record of candidates) {
-      // 补投幂等键 = 主路径同构造的终态键（round 置 undefined——轮次 id 不混入；
+      // 补投幂等键 = 主路径同构造的终态键（round 置 undefined——回合 id 不混入；
       // epoch 透传 = record 当前世代，`id[:epoch]` 形态与主路径 notifyClosed 对同
       // record 的构造一致（RL8——F1-13 结论 A：裸 id 恒定构造在 reopen record 的
-      // 轮终收尾形态上与主路径漂移）。buildNotifyId 单一导出。
+      // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
       const recordEpoch = record.epoch ?? 0;
       const notifyId = buildNotifyId({ id: record.id, epoch: record.epoch, round: undefined });
       const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled);

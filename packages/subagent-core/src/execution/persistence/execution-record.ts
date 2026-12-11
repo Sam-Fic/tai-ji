@@ -188,10 +188,10 @@ export function createRecord(
     turnCount: 0,
     totalTokens: 0,
     lastError: undefined,
-    // 轮失败事实只追加数组（§3.3.5；lastError 由 appendErrorFact 派生刷新，
+    // 回合失败事实只追加数组（§3.3.5；lastError 由 appendErrorFact 派生刷新，
     // 不再被 turn_end 清空）。reducer 侧对缺省 undefined 另有 ??= 兜底。
     errors: [],
-    // 对话轮次计数（首轮 = 0，每完成一轮 finalizeRoundToIdle +1）。modeless 波1 起
+    // 对话回合计数（首回合 = 0，每完成一回合 finalizeRoundToIdle +1）。modeless 波1 起
     // 全 record 自增（万物可续）。
     round: 0,
 
@@ -216,7 +216,7 @@ export function createRecord(
  * 从 AgentEvent 更新 record。唯一事件更新入口——实现体在 SDK journal-replay.ts
  * （§3.3.5 双 reducer 合一：core RecordExecutionState 结构满足 ReplayRecordView，
  * 直接作为 fold 容器传入；新语义 = turn_end 不再清 lastError、error 经
- * appendErrorFact 入账 errors 只追加数组）。
+ * appendErrorFact 写入记录 errors 只追加数组）。
  *
  * 穷尽性：switch 覆盖 AgentEvent 全部 variant 的检查随实现体在 SDK 侧
  * （default 的 `never` 断言——新增 variant 时 SDK 编译期报错，本模块委托链随之覆盖）。
@@ -400,7 +400,7 @@ export function joinTurnText(turns: readonly Turn[]): string {
     .join("\n\n");
 }
 
-// [H1 U6 / D7 ③] getFullTextFrom / nextRoundBaseTurnIndex（增量通知 base 死记账族）
+// [H1 U6 / D7 ③] getFullTextFrom / nextRoundBaseTurnIndex（增量通知 base 死记录族）
 // 已退役删除：唯一调用点 onRoundSettled（inproc 时代）消亡后生产零调用，写点
 // settleChatRoundFromResponse 随载体删除；「notify 失败 base 不推进」防丢文本语义由
 // record.result 恒写承接（D7 ③ 退役不迁移）。getFullText 本体与既有调用方零改动。
@@ -471,8 +471,8 @@ export function getTotalUsage(record: RecordExecutionState): AgentUsageTotal | u
  *
  * 写侧生产者唯一：workflow D7 例外族的 settleWorkflowRecord 收尾单点（本文件
  * settleWorkflowRecord 内 CAS 抢锁）；旧第二生产者「监督器放弃产出（giveUp）」已随
- * 轮次活性监督器整机清退删除（commit 924ace33f，service-binding → sweep-binding
- * 改名同批）。读侧对偶 = isLegacyClosedSettled 单一谓词。轮收尾（非终态）走
+ * 回合活性监督器整机清退删除（commit 924ace33f，service-binding → sweep-binding
+ * 改名同批）。读侧对偶 = isLegacyClosedSettled 单一谓词。回合收尾（非终态）走
  * store.markSettled（不写 closedReason），与本原语语义分界清晰。
  *
  * @param closedReason 旧终态 L2 原因（同时镜像进 stopReason 展示位）。
@@ -491,7 +491,7 @@ export function trySettleLegacyClosed(
 
 /**
  * status 状态机的 CAS 互斥锁（wake 方向：idle → running，U2 新增）。仅当
- * `record.status === "idle"` 时翻回 running 并返回 true；running（一轮已在途）/
+ * `record.status === "idle"` 时翻回 running 并返回 true；running（一回合已在途）/
  * 其他形态一律拒绝。与 trySettleLegacyClosed（settle 方向）共同构成两态状态机的
  * running↔idle 迁移侧，非法迁移（对 running 重复 settle / 对 running 重复 wake）
  * 由 CAS 前置判据拒绝。
@@ -637,7 +637,7 @@ export async function settleWorkflowRecord(
  *      不构成失败）→ "failed"
  *   3. 其余 → "completed"
  *
- * [D6 待核项保真] 「failed 优先于 patchFile 提示」：失败轮也会写 patchFile
+ * [D6 待核项保真] 「failed 优先于 patchFile 提示」：失败回合也会写 patchFile
  * （doFinalizeRecord Step 0 对 worktreeHandle 无条件 collectPatch），消费方必须先按
  * outcome 分流再渲染 patch 提示——failed 分支不展示 patch/result。历史 bug：notifier
  * 的 patchFile 分支曾遮蔽 gc+error 判定，失败终态被 LLM 告知 completed（M1 修复存档）。
@@ -665,7 +665,7 @@ export function deriveOutcome(
  * 一字不变；新增读点禁止手抄，一律 import 本函数）。
  *
  * 桥接不变量（两态迁移，U2 起）：旧 closed 终态读形态 ⟺ idle ∧ closedReason 有值。
- * markSettled/markRoundIdle 产出的轮间 idle 不携带 closedReason（新侧语义——settle
+ * markSettled/markRoundIdle 产出的回合之间 idle 不携带 closedReason（新侧语义——settle
  * 不是终态），不命中本谓词；旧终态遗留（D7 例外族终态、v1 数据、manifest
  * 读侧）命中。
  *
@@ -683,7 +683,7 @@ export function isLegacyClosedSettled(record: {
 }
 
 /**
- * 派生视图层 outcome 唯一出口：running / 轮间 idle → undefined（outcome 语义只适用
+ * 派生视图层 outcome 唯一出口：running / 回合之间 idle → undefined（outcome 语义只适用
  * 旧终态遗留形态）；旧终态（isLegacyClosedSettled 命中）→ 一等 outcome
  * 字段直读优先，字段缺失（存量/磁盘重建 record——outcome 持久化不在 U3 领地内）
  * 时回退 deriveOutcome(closedReason, error) 兜底——单一权威函数，消费方零手写推导。
@@ -696,7 +696,7 @@ export function projectOutcome(record: {
   error?: string;
 }): ProjectedOutcome | undefined {
   // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（markSettled
-  // 的轮间 idle 无 closedReason，不派生 outcome——非终态语义）。
+  // 的回合之间 idle 无 closedReason，不派生 outcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;
   return record.outcome ?? deriveOutcome(record.closedReason, record.error);
 }

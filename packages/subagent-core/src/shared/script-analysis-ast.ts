@@ -95,7 +95,7 @@ export function literalStringOf(node: AcornNode | undefined): string | undefined
 
 /**
  * 字符串形态实参：StringLiteral，或任意 TemplateLiteral（含插值）。
- * 原生链式签名 agent(name, persona) 的名字普遍带插值（实例名带轮次/序号，如
+ * 原生链式签名 agent(name, persona) 的名字普遍带插值（实例名带回合/序号，如
  * `dmg-reviewer-${dim}-r${round}`）——插值只影响名字的显示值，不影响「这是字符串实参」
  * 的形态事实；构造点判定（isTwoStringAgentCall）按形态，不要求静态求值（那是 R-B
  * 对 phase 分区名的更高要求——分区清单必须 sound）。显示值取源文本（见 constructions 登记）。

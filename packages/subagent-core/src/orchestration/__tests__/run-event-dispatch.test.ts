@@ -467,7 +467,7 @@ describe("fold 重放（活体态 miss → journal fold 恢复）", () => {
 // ── 5. run 启动竞态回归（L4 A4 附带发现：8 跑 1 丢 6 帧的回归锁） ──────────
 
 describe("run 启动竞态回归（created 写入 journal 记录前到达的 ask 帧零丢失）", () => {
-  it("run-created 入队（不 await）后同步并发投递首 ask 链 ×20 轮 → 帧序 created 先行、零丢帧", async () => {
+  it("run-created 入队（不 await）后同步并发投递首 ask 链 ×20 回合 → 帧序 created 先行、零丢帧", async () => {
     // 生产时序（lifecycle.runWorkflow 修复后形态）：created 入队先于 worker 启动，
   // worker 首个 agent() 的 ask 事件在 created 写入 journal 记录完成前同步入队——per-run 队列
   // 执行序 = 入队序，ask 帧必须全部写入 journal 记录。修复前形态（ask 先入队）在 created 态

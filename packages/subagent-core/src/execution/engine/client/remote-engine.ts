@@ -38,6 +38,8 @@ import type {
   SessionView,
   SetModelParams,
   SetModelResult,
+  SteerParams,
+  SteerResult,
 } from "../types.ts";
 import { staticModelListOf, type EngineModelSelectorInput, type EnginePort, type EngineRunResult, type RunContext } from "../port.ts";
 import type { EngineClient, RunRoute } from "./engine-client.ts";
@@ -109,9 +111,16 @@ export class RemoteEngine implements EnginePort {
       // [subagent-model-switch §7.3] setModel 成员同款形态映射：manifest setModel 位
       // 非 'native'（含缺省 undefined = unsupported）→ 成员**不实现**——消费方
       // （U2 编排发送前预检）以 `typeof engine.setModel === "function"` 统一探测，
-      // 位不支持即转覆盖记账路径，不经协议把 engine_protocol_unknown_method 原样
+      // 位不支持即转覆盖记录路径，不经协议把 engine_protocol_unknown_method 原样
       // 抛给用户（capabilities 注释的消费点登记）。
       (this as { setModel?: unknown }).setModel = undefined;
+    }
+    if (opts.manifest.capabilities.steer !== "native") {
+      // [subagent-message-steer] steer 成员同款形态映射：manifest steer 位非
+      // 'native'（含缺省 undefined = unsupported）→ 成员**不实现**——消费方
+      // （chat 域 steerBusyRound 发送前预检）以 capabilities().steer 位 + 成员探测，
+      // 位不支持即承诺留守（回合边界送达），不经协议把未知方法错误抛进受理链。
+      (this as { steer?: unknown }).steer = undefined;
     }
     if (opts.manifest.modelTranslation === undefined || opts.manifest.modelTranslation === null) {
       // [engine-ref-translation D5] translateModelRef 成员同款形态映射：manifest 无
@@ -241,6 +250,19 @@ export class RemoteEngine implements EnginePort {
   }
 
   /**
+   * [subagent-message-steer] steer 协议映射（EngineClient.steer 类型化面，setModel
+   * 同族控制范围单请求）。非 native 引擎的本成员已在构造器摘除（见构造器注释）；
+   * 位 native 的调用若引擎侧漂移未实装，由引擎 server 的 steer 分发行结构化拒。
+   *
+   * 无参 ensureConnected：steer 作用于活 run（连接已按 run 锚定的权威根打开），
+   * 与 setModel/read 同理不受 DC-12 双连接窗口影响。
+   */
+  async steer(params: SteerParams): Promise<SteerResult> {
+    await this.opts.client.ensureConnected();
+    return this.opts.client.steer(params);
+  }
+
+  /**
    * 协议 run 映射。task 收窄为引擎侧子集（model/cwd 改挂 run.params.ctx，协议层
    * 单列——SDK AgentCallOpts 注释的字段裁决；schema 本体经
    * wire task.schema 单字段承载，PI_WORKFLOW_SCHEMA env 由引擎侧派生——H1 schema
@@ -257,7 +279,7 @@ export class RemoteEngine implements EnginePort {
     // [B-U-1] 根会话权威 = per-run ctx（RunContext.sessionRootId）→ engine_open
     // 归属键；不能依赖 control env 的 spawn 期 temp id（create 路径 rekey 不更新
     // 已 spawn 的 pi env，会致 live 流/流状态拉取双失效，且遮蔽嵌套身份根）。
-    // [S-10] recordId = record 锚（续聊轮沿用原 record）→ launch.recordId（channel
+    // [S-10] recordId = record 锚（续聊回合沿用原 record）→ launch.recordId（channel
     // 树父链挂点），与引擎侧 buildRunIdentityParams 同源。
     await this.opts.client.ensureConnected({
       ...(ctx.sessionRootId !== undefined && ctx.sessionRootId.length > 0
@@ -286,7 +308,7 @@ export class RemoteEngine implements EnginePort {
     const unregister = this.opts.client.registerRunRoute(runId, route);
 
     // abort 分级：cancel 帧发出即返回受理结果；run 终态收敛由 run 应答本身承载
-    //（引擎正常停轮返回 / 引擎死亡经退出链以 engine_crashed reject——由下方 catch
+    //（引擎正常停回合返回 / 引擎死亡经退出链以 engine_crashed reject——由下方 catch
     // 合成 abort 终态）。进程回收归资源归属链——per-window 引擎随窗口收尾 dispose
     //（薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不杀
     //（dispose 对其是宿主停机/引擎退役语义，ADR-0047 静默 ≠ 卡死）。
@@ -306,12 +328,12 @@ export class RemoteEngine implements EnginePort {
         //（exitCode null = 被信号杀死，回收链判据）。
         //
         // [时序窗登记（S1 验收实测修订）] 本合成 outcome 携 error + exitCode null，且
-        // 其到达消费方的时间由 pi 停轮收敛链决定：SIGTERM → trap-flush → 退出实测
+        // 其到达消费方的时间由 pi 停回合收敛链决定：SIGTERM → trap-flush → 退出实测
         // 可达 15s（收敛 30s 兜底窗内为**常态路径**，非窄窗）。原「CAS 恒先行、窗极窄」
         // 断言在 cancel → 用户 message revive 场景不成立：cancelBackground 的 settle
         // 不再终态化 record（idle + interrupted，可随时 revive），15s 窗口内 message
         // 即把 status 翻回 running——本 outcome 到达时 status 检查失守，须由
-        // Continuation 侧轮身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
+        // Continuation 侧回合身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
         // conversation-continuation.ts dispatchRoundAsync handlers）。
         return {
           handle: { data: this.synthesizeHandle() },
@@ -335,7 +357,7 @@ export class RemoteEngine implements EnginePort {
   /**
    * 协议 read（dataDir 必填——引擎数据根，构造注入）。无参 ensureConnected：连接
    * 归属键沿用 run 锚定的权威值（requestedRootSessionId——run 后调用恒安全；DC-12
-   * 的双连接只发生在「probe 以 env temp 根先建连」的首轮窗口）。
+   * 的双连接只发生在「probe 以 env temp 根先建连」的首回合窗口）。
    */
   async read(handle: EngineHandle): Promise<SessionView> {
     await this.opts.client.ensureConnected();
@@ -458,7 +480,7 @@ function hostExtensionPaths(): { extensionPaths: string[] } | undefined {
  * taskSpecWithModel 合流后必有值）；ctxModel 映射 canonical 词形（provider/id，
  * ModelInfo 字段裁决）。
  * [H1 U6] 会话形态参数直传（RunContext.resume → run.params.resume；结构由
- * RunContext.resume 注释与 SDK RunResumeParams 的 implements 互证承载）。一次性轮
+ * RunContext.resume 注释与 SDK RunResumeParams 的 implements 互证承载）。一次性回合
  * ctx.resume === undefined → wire 上不出现该键（协议 additive 语义）。
  */
 function buildRunParams(task: AgentCallOpts, ctx: RunContext, runId: string): WireRunParams {
@@ -517,7 +539,7 @@ function buildRunRouteHandlers(ctx: RunContext): RunRoute {
  *
  * | # | 触发范围 | 行为 |
  * |---|--------|------|
- * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停轮应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（record 必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 轮 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
+ * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停回合应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（record 必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 回合 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
  * | — | dispose 通道（宿主停机 / 引擎退役语义） | engine-client.ts dispose（dispose 帧 → 按进程组终止兜底）——窗口收尾与引擎退役的共用回收通道，按进程组终止语义保留（停机时引擎本就该全灭） |
  *
  * shared-service 降级出口（①的 zcode 分支）：不杀任何进程、不触发任何 dispose
@@ -528,7 +550,7 @@ function buildRunRouteHandlers(ctx: RunContext): RunRoute {
 /**
  * abort 接线的运行态句柄（isCancelSent 供 run catch 分支分诊；dispose 归 finally）。
  * 原「cancel 帧 → 收敛窗超时本地合成终态」的时间收敛面已删：收敛事实源 = run 应答
- *（引擎停轮正常返回）或引擎死亡（退出链 reject with engine_crashed）。
+ *（引擎停回合正常返回）或引擎死亡（退出链 reject with engine_crashed）。
  */
 interface AbortWiring {
   isCancelSent(): boolean;
@@ -602,7 +624,7 @@ function toSdkTaskSubset(task: AgentCallOpts): SdkAgentCallOpts {
     agent: task.agent,
     appendSystemPrompt: task.appendSystemPrompt,
     fork: task.fork,
-    // fork-from 源（fork-from 轮次 --fork 的协议载体，W3 断链修复）：host-task-spec
+    // fork-from 源（fork-from 回合 --fork 的协议载体，W3 断链修复）：host-task-spec
     // 已把 ExecuteOptions.forkFromSessionFile 改名为 task.forkSource，此处同名透传。
     // 缺省 undefined 不落 wire（JSON 序列化丢弃，与相邻可选字段同语义）。
     forkSource: task.forkSource,
