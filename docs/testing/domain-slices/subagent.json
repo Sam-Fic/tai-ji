@@ -65,6 +65,7 @@
     "packages/extension-protocol/src/extensions/subagent-journal/**",
     "packages/extension-protocol/src/extensions/subagent-projection/predicates.test.ts",
     "packages/pi-subagent-cli/src/**",
+    "packages/pi-subagent-cli/src/__tests__/pi-invocation.test.ts",
     "packages/renderer/src/__tests__/composables/use-extension-host-bridge-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/useSubagentTabData.test.ts",
     "packages/renderer/src/__tests__/panel/session-trace/trace-i18n.test.ts",

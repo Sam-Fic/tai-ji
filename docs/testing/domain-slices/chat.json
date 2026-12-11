@@ -189,6 +189,7 @@
     "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
     "packages/runtime/src/services/session/__tests__/session-turn-machine.test.ts",
     "packages/runtime/src/services/session/__tests__/turn-index-store.test.ts",
+    "packages/runtime/src/services/session/event-interpreter-block-tracker.test.ts",
     "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
     "packages/runtime/test/rpc-client-timeout-contract.test.ts",
     "packages/runtime/test/scan-cache-merge.test.ts",
