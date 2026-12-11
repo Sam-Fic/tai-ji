@@ -27,7 +27,7 @@ import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 import { mapLegacyWorkspaceParams } from '@taiji/shared/quota-types'
 
 import type { RouteQuotaSnapshot } from '../router.ts'
-import { resolveQuotaWatchCliPath } from './cli-path.ts'
+import { quotaWatchCliEnvironmentForm, resolveQuotaWatchCliPath } from './cli-path.ts'
 import { dedupeDisplayLabels, displayProviderId, redactSecrets, safeEcho, SAFE_ECHO_MAX_CHARS } from './display-text.ts'
 import { resolveWatchCredential, type CredentialLookupDeps, type ResolvedWatchCredentialFailure } from './credential-chain.ts'
 import { probeReadableFile } from './fs-read-guard.ts'
@@ -583,7 +583,18 @@ export class QuotaWatchService {
     // 执行器可用性先于 spawn 校验（card-07-5）：坏路径在这里回执 error，零进程启动。
     const cliPath = resolveQuotaWatchCliPath(import.meta.url)
     if (cliPath === null) {
-      return { ok: false as const, receipt: receipt('error', '守望 CLI 未构建。恢复动作：在仓库根执行 node scripts/bundle-extensions.mjs 后重试') }
+      // 恢复指引按环境分流（npm 独立安装形态仓库根不存在，构建指引不可执行）：
+      // repo 形态指构建动作；standalone 形态直陈特性宿主要求，不误导用户找不存在的仓库根。
+      const standalone = quotaWatchCliEnvironmentForm(import.meta.url) === 'standalone'
+      return {
+        ok: false as const,
+        receipt: receipt(
+          'error',
+          standalone
+            ? '守望 CLI 未随本包分发：quota-watch 需 taiji 打包版 / 宿主内建环境，standalone npm 安装形态不提供该特性。'
+            : '守望 CLI 未构建。恢复动作：在仓库根执行 node scripts/bundle-extensions.mjs 后重试',
+        ),
+      }
     }
     try {
       const launch = await resolveEngineNodeLaunch({ entryPath: cliPath, hostKind: hostKindOf('pi', process.env) })

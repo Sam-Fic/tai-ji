@@ -147,7 +147,9 @@ CLI 退出码与 watch.log 内机器可辨标记：
 | `5` | 无 5 小时窗口数据（no-window，无从守起即收尾，不允许无界等待） |
 
 常见回执恢复动作速查：无额度查询配置 / 凭据格式非法 → taiji 设置页为该 provider 配置额度查询；
-守望 CLI 未构建 → 仓库根执行 `node scripts/bundle-extensions.mjs` 后重试；名额占位失败 → 移走回执给出的
+守望 CLI 未构建 → 按环境分流：仓库形态（dev / taiji 打包内置）在仓库根执行 `node scripts/bundle-extensions.mjs`
+后重试；standalone npm 安装形态 → 该特性需 taiji 打包版 / 宿主内建环境，standalone 包不提供 quota-watch，
+不执行构建指引（无仓库根可寻）；名额占位失败 → 移走回执给出的
 `arm.lock` 路径后重试。轮询运行参数可经 `TAIJI_QUOTA_WATCH_*` 环境变量注入（轮询间隔下限 1000 毫秒；
 探针 / 调试用，生产取缺省值）。
 

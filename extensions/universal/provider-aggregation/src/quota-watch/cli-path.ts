@@ -31,6 +31,18 @@ function findRepoRootFrom(startDir: string): string | null {
 }
 
 /**
+ * 守望 CLI 缺席时的环境形态：'repo' = 运行在仓库内（dev 源码 / staged bundle），
+ * 仓库根构建指引可执行；'standalone' = npm 独立安装形态，仓库根不存在，恢复指引
+ * 「node scripts/bundle-extensions.mjs」对该形态不可执行（需 taiji 打包版 / 宿主内建环境）。
+ *
+ * @param moduleUrl 调用方模块自身 URL（import.meta.url）
+ */
+export function quotaWatchCliEnvironmentForm(moduleUrl: string): 'repo' | 'standalone' {
+  const sourceDir = dirname(fileURLToPath(moduleUrl))
+  return findRepoRootFrom(sourceDir) === null ? 'standalone' : 'repo'
+}
+
+/**
  * 解析守望 CLI 产物绝对路径；缺失返回 null（调用方回执恢复指引）。
  *
  * @param moduleUrl 调用方模块自身 URL（import.meta.url——bundle 与源码两形态的定位锚）

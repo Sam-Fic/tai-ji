@@ -114,6 +114,7 @@ vi.mock('@zhushanwen/pi-delivery-port', () => ({
 }))
 vi.mock('../quota-watch/cli-path.ts', () => ({
   resolveQuotaWatchCliPath: vi.fn(() => '/fake/staged/quota-watch-cli.js'),
+  quotaWatchCliEnvironmentForm: vi.fn(() => 'repo'),
 }))
 /** pid 探测覆写（默认委托 actual 真值；身份核验用例按 pid 注入活跃/启动时刻——真信号零发出）。 */
 const pidProbe = vi.hoisted(() => ({
@@ -285,6 +286,19 @@ describe('QuotaWatchService.arm：全链成功（编排 mock 半边）', () => {
     const receipt = await service.arm(armInput())
     expect(receipt.level).toBe('error')
     expect(receipt.text).toContain('守望 CLI 未构建')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('CLI 产物缺失且 standalone 形态（npm 安装态）→ 回执分流为宿主要求文案，不出现仓库根构建指引', async () => {
+    seedWatchSurface()
+    const cliPathModule = await import('../quota-watch/cli-path.ts')
+    vi.mocked(cliPathModule.resolveQuotaWatchCliPath).mockReturnValueOnce(null)
+    vi.mocked(cliPathModule.quotaWatchCliEnvironmentForm).mockReturnValueOnce('standalone')
+    const { service } = makeService()
+    const receipt = await service.arm(armInput())
+    expect(receipt.level).toBe('error')
+    expect(receipt.text).toContain('taiji 打包版')
+    expect(receipt.text).not.toContain('bundle-extensions.mjs')
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
