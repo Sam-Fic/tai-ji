@@ -54,12 +54,13 @@ export function filterCandidates(items: CandidateItem[], trigger: string, query:
 /**
  * 候选状态机转移表（S2-F13：design「表外转移 throw」承诺兑现）。
  * 状态：closed（无候选）/ open（有触发符会话）。
- * 转移：closed→open（触发符检出）/ open→closed（触发符消失或显式关闭）/ open→open（同触发符刷新或换触发符）。
+ * 转移：closed→open（触发符检出）/ open→closed（触发符消失或显式关闭）/ open→open（同触发符刷新或换触发符）/
+ * open→dismissed（Esc 收起）/ open→committed（选中）。
  * 表外组合（如 closed 态带触发符关闭）= 调用方 bug，fail-fast。
  */
 const TRANSITIONS: Record<CandidateState, ReadonlySet<CandidateState>> = {
   closed: new Set<CandidateState>(['open', 'closed']),
-  open: new Set<CandidateState>(['open', 'closed', 'committed']),
+  open: new Set<CandidateState>(['open', 'closed', 'committed', 'dismissed']),
   committed: new Set<CandidateState>(['open', 'closed', 'committed']),
   dismissed: new Set<CandidateState>(['open', 'closed']),
 }
@@ -124,7 +125,7 @@ export function useCandidate(itemsRef: { value: CandidateItem[] }) {
       return picked ? { consumed: true, picked } : { consumed: true }
     }
     if (e.key === 'Escape') {
-      state.value = 'dismissed'
+      transitionTo('dismissed')
       trigger.value = null
       return { consumed: true }
     }
