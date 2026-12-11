@@ -139,6 +139,15 @@ export interface RunContextParams {
     startedAt?: number;
     mode?: string;
   };
+  /**
+   * [no-ask 孙进程快照] 全托管模式的派发时刻快照（宿主构造点现读 isNoAskActive）——
+   * pi 引擎据此写任务子进程 env `TAIJI_AGENT_NO_ASK=1`，孙进程扩展经同一谓词回落
+   * env 读法（goal 禁载孙进程，slot 不跨进程）。快照语义 = 派发时刻：派发后主会话
+   * 模式变化不回写本 run。additive 可选：旧引擎忽略未知字段，false/undefined 不上 wire。
+   * 降级语义登记：zcode 引擎不消费该键 = 声明的 fail-safe 缺省档
+   * （docs/extensions/subagents/engine-development-guide.md §5 noAsk 行）。
+   */
+  noAsk?: boolean;
 }
 
 // ============================================================

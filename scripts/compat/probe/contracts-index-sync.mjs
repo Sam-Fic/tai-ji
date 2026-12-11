@@ -55,37 +55,60 @@ async function walk(dir) {
   }
   return out
 }
+// 常量表全局收集：写点与常量声明常分居两文件（const X = 'id' 在 A 文件、appendEntry(X)
+// 在 B 文件经 import 引用），per-file 收集会把 import 绑定漏成 production-missing 假阳。
+const globalConstants = new Map()
+const productionSources = []
 for (const tree of ['extensions', 'packages', 'apps']) {
   for (const file of await walk(join(root, tree))) {
     if (file.startsWith(contractDir)) continue
     const source = ts.createSourceFile(file, await readFile(file, 'utf8'), ts.ScriptTarget.Latest, true)
-    const constants = collectStringConstants(source)
-    visit(source, source, constants)
+    productionSources.push(source)
+    collectStringConstants(source, globalConstants)
   }
 }
+for (const source of productionSources) visit(source, source, globalConstants)
+// 命名常量值即契约 id：const X = 'pending:register'（值形态覆盖 emit 事件名 / 读侧比较
+// 标识等非 appendEntry/customType 形态——字面量存在于生产码即视为生产面）
+for (const value of globalConstants.values()) if (ids.has(value)) productionIds.add(value)
 
 // 字符串字面量常量表（customType 标识符引用处的解析源）：`const X = 'id'` → appendEntry(X)。
-function collectStringConstants(source) {
-  const constants = new Map()
+function collectStringConstants(source, constants) {
   function collect(node) {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isStringLiteralLike(node.initializer)) constants.set(node.name.text, node.initializer.text)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && !constants.has(node.name.text)) {
+      // 剥 `as const` / 括号包装（'id' as const 是常态声明形态）
+      let init = node.initializer
+      while (ts.isAsExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression
+      if (ts.isStringLiteralLike(init)) constants.set(node.name.text, init.text)
+    }
     ts.forEachChild(node, collect)
   }
   collect(source)
-  return constants
 }
 
-// 属性赋值形态：`{ customType: 'literal' }`。
-function visitCustomTypeAssignment(node, source) {
-  if (!(ts.isPropertyAssignment(node) && node.name.getText(source) === 'customType' && ts.isStringLiteralLike(node.initializer))) return
-  const id = node.initializer.text
+// 属性赋值形态：`{ customType: 'literal' }` 与 `{ customType: CONST }`（标识符经全局
+// 常量表解析——写点与常量声明跨文件 import 是常态）。
+function visitCustomTypeAssignment(node, source, constants) {
+  if (!(ts.isPropertyAssignment(node) && node.name.getText(source) === 'customType' && node.initializer)) return
+  let init = node.initializer
+  while (ts.isAsExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression
+  const id = ts.isStringLiteralLike(init)
+    ? init.text
+    : ts.isIdentifier(init)
+      ? constants.get(init.text)
+      : undefined
+  if (!id) return
   productionIds.add(id)
   if (!ids.has(id)) unsynced.push('production-unindexed:' + id)
 }
 
-// 调用形态：appendEntry('literal' | IDENT)（IDENT 经常量表解析）。
+// 调用形态：appendEntry('literal' | IDENT)（IDENT 经常量表解析）。裸调用与成员调用
+// （pi.appendEntry / host.appendEntry 等）同义——只认裸调用会把经端口转发的写点全漏检
+// （production-missing 假阳，18 条存量红灯的根因）。
 function visitAppendEntryCall(node, source, constants) {
-  if (!(ts.isCallExpression(node) && node.expression.getText(source) === 'appendEntry' && node.arguments[0])) return
+  if (!ts.isCallExpression(node) || !node.arguments[0]) return
+  const calleeText = node.expression.getText(source)
+  if (!(calleeText === 'appendEntry' || calleeText.endsWith('.appendEntry'))) return
   const arg = node.arguments[0]
   const id = ts.isStringLiteralLike(arg) ? arg.text : ts.isIdentifier(arg) ? constants.get(arg.text) : undefined
   if (!id) return
@@ -102,7 +125,7 @@ function visitLoggerCall(node, source) {
 }
 
 function visit(node, source, constants) {
-  visitCustomTypeAssignment(node, source)
+  visitCustomTypeAssignment(node, source, constants)
   visitAppendEntryCall(node, source, constants)
   visitLoggerCall(node, source)
   ts.forEachChild(node, (child) => visit(child, source, constants))

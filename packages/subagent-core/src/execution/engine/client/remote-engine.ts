@@ -477,6 +477,9 @@ function buildRunParams(task: AgentCallOpts, ctx: RunContext, runId: string): Wi
       // [F6] 根 session id（engine_open 归属键权威源）——undefined 不上 wire
       //（additive 语义，与顶层 chat 参数同写法）。
       ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+      // [no-ask 孙进程快照] 全托管派发时刻快照上行（引擎写任务子进程 env
+      // TAIJI_AGENT_NO_ASK=1；undefined/false 不上 wire，协议 additive）。
+      ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
       // [Option C 协议化] 权威 subagent session 目录（Gate B S6）：宿主注入值优先，
       // 缺省同源 env 推导（deriveHostSubagentSessionDir）——恒有值恒上 wire，引擎
       // 据此组装 --session-dir 不自推导（引擎本地推导降级 [LEGACY] fallback）。

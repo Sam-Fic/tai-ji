@@ -15,6 +15,13 @@
  * 无连发封顶（时间/计数判死机制已删）。空 turn（tokenDelta≤0）与 pending defer
  * 轮不发，循环由此自然停止。
  *
+ * 无进展双阈值（thresholds 枝，F29/E27/E28，C4 用户裁决）：no-ask 生效时按事实
+ * 计数（本轮 assistant 消息零 toolCall 内容块，非墙钟）维护连续无进展轮数——
+ * 超 NO_PROGRESS_SOFT_LIMIT 后 continuation 换升级文案（prompts 层），达
+ * NO_PROGRESS_HARD_LIMIT 复用 report_blocked 同款序列转 blocked 停发 continuation
+ * （stopOnNoProgressHardLimit；可 resume，收终归人）。这是计数触达后的显式停止，
+ * 与已删的时间判死机制不同族：判据是本轮工具调用事实，不是等待时长。
+ *
  * 全解耦：不再做 allTasksDone followUp（原依赖 pi.__todoGetList，跨 ext 失效）。
  * todo 是否全完成由 AI 自行判断（prompt 软建议）。
  *
@@ -22,25 +29,41 @@
  * 检查之后——终态 goal 仍走终态 notify（不被 ESC 影响），非 active 状态直接返回。
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+	AgentEndEvent,
+	ExtensionAPI,
+	ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import {
+	NO_PROGRESS_HARD_LIMIT,
+	deriveNoAskEffective,
+} from "@zhushanwen/extension-protocol";
+import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
 
 import { checkBudgetOnTurnEnd } from "../../engine/budget";
-import { isActiveStatus, isTerminalStatus } from "../../engine/goal";
+import { isActiveStatus, isTerminalStatus, transitionStatus } from "../../engine/goal";
 import { pendingSetChanged } from "../../engine/liveness";
 import {
 	budgetLimitPrompt,
 	continuationPrompt,
 } from "../../projection/prompts";
-import { persistAndUpdate, tickState } from "../../service";
+import { persistState, persistAndUpdate, tickState } from "../../service";
 import type { ServicePorts } from "../../service";
+import { updateWidget } from "../../projection/widget";
 import { buildPorts } from "../ports";
 import type { GoalSession } from "../../session";
+
+/** 硬阈值自动停止写入 lastBlockerReason 的稳定英文串（notify 同源，回执走既有 notify 通道）。 */
+const NO_PROGRESS_STOP_REASON = `auto-stopped: no tool calls in ${NO_PROGRESS_HARD_LIMIT} consecutive turns (no-progress hard limit)`;
+
+const logger = getLogger("goal");
 
 export async function handleAgentEnd(
 	pi: ExtensionAPI,
 	session: GoalSession,
 	ctx: ExtensionContext,
+	event?: AgentEndEvent,
 ): Promise<void> {
 	if (!session.state || session.isProcessing) return;
 	session.isProcessing = true;
@@ -69,7 +92,7 @@ export async function handleAgentEnd(
 		if (budgetAction !== "continue") return;
 
 		// continuation（budget 预警未拦截时）
-		await handleContinuation(pi, ports, session, ctx, checkStale);
+		await handleContinuation(pi, ports, session, ctx, checkStale, event?.messages);
 	} finally {
 		session.isProcessing = false;
 	}
@@ -159,6 +182,7 @@ async function handleContinuation(
 	session: GoalSession,
 	ctx: ExtensionContext,
 	checkStale: () => boolean,
+	turnMessages: AgentEndEvent["messages"] | undefined,
 ): Promise<void> {
 	const state = session.state!;
 	if (checkStale()) return;
@@ -202,8 +226,25 @@ async function handleContinuation(
 		state.lastDeferredPendingIds = [];
 	}
 
-	// 单次 persist（H2 合并）：defer 去重锚（lastDeferredPendingIds）随同一快照落盘。
-	// budget 终态检查点在 persistAndUpdate 内部（#5 单一检查点），与调用位置无关。
+	// 无进展计数（thresholds 枝，F29/E27/C4）：判据 = 本轮 assistant 消息零 toolCall
+	// 内容块（事实计数，非墙钟——ADR-0190 红线；这是计数触达后的显式停止，收终归人）。
+	// 仅 no-ask 生效时参与计数（普通会话零影响）；defer 轮与空 turn 不计（后者已被
+	// 既有去抖停发——两套停发判据独立，不互相代偿）。
+	if (deriveNoAskEffective(state.status, state.noAsk) && !deferred && tokenDelta > 0) {
+		state.noProgressTurns = turnHadToolCall(turnMessages) ? 0 : (state.noProgressTurns ?? 0) + 1;
+		if (state.noProgressTurns >= NO_PROGRESS_HARD_LIMIT) {
+			// 硬阈值（C4）：达 NO_PROGRESS_HARD_LIMIT → 复用 report_blocked 同款序列转
+			// blocked，停发 continuation（停所有轮）；/goal resume 或 /no-ask on 可复活
+			//（resume 重置计数，新一轮计数 episode）。
+			if (checkStale()) return;
+			stopOnNoProgressHardLimit(session, ports);
+			return;
+		}
+	}
+
+	// 单次 persist（H2 合并）：defer 去重锚（lastDeferredPendingIds）与无进展计数
+	//（noProgressTurns）随同一快照落盘。budget 终态检查点在 persistAndUpdate 内部
+	//（#5 单一检查点），与调用位置无关。
 	persistAndUpdate(session, ports);
 	if (deferred) {
 		// defer 轮：已 persist + 已去重通知，不发 continuation
@@ -220,6 +261,56 @@ async function handleContinuation(
 	// 立即发出 continuation（无退避、无封顶——发送决策只看本轮事实：
 	// 非 defer、非空 turn、非终态）
 	ports.messaging.sendContextMessage(continuationPrompt(state), "followUp");
+}
+
+/**
+ * 硬阈值自动停止（thresholds 枝，E28/C4）：复用 report_blocked 同款状态转移序列
+ *（goal-control-adapter.handleReportBlocked：lastBlockerReason → tickState →
+ * transitionStatus("blocked") → persistState → widget + notify），差异仅在来源——
+ * reason 写自动停止稳定串，notify 明示自动停止与恢复入口（非功能设计「硬阈值停止
+ * 原因写入 lastBlockerReason 并 notify」行）。widget/notify/stats 呈现与手动
+ * blocked 一致。
+ */
+function stopOnNoProgressHardLimit(session: GoalSession, ports: ServicePorts): void {
+	const state = session.state!;
+	state.lastBlockerReason = NO_PROGRESS_STOP_REASON;
+	// 先 tickState 累加当前运行段（此时 status 仍为 active），与 handleReportBlocked 同序
+	tickState(state);
+	state.status = transitionStatus(state.status, "blocked");
+
+	persistState(session, ports);
+	// UI 通道故障不翻转已落盘状态（goal-control-adapter runUiChannelSafe 同款降级，
+	// 不为一个调用点引入跨 adapter 依赖）
+	try {
+		updateWidget(session, ports.ui);
+		ports.ui.notify(
+			`Goal auto-stopped: no tool calls in ${NO_PROGRESS_HARD_LIMIT} consecutive turns (no-progress hard limit). Use /goal resume to continue.`,
+			"warning",
+		);
+	} catch (err) {
+		logger.warn("agent_end no-progress hard limit: ui channel failed; persisted state unaffected", {
+			detail: { goalId: state.goalId, err: err instanceof Error ? err.message : String(err) },
+		});
+	}
+}
+
+/**
+ * 本轮是否有工具调用（防御式读取 agent_end event.messages——畸形形态按零 toolCall
+ * 处理，计入无进展；真实 pi 恒给数组，此分支仅为不崩 handler）。
+ */
+function turnHadToolCall(messages: AgentEndEvent["messages"] | undefined): boolean {
+	if (!Array.isArray(messages)) return false;
+	for (const message of messages) {
+		if (typeof message !== "object" || message === null) continue;
+		if (!("role" in message) || message.role !== "assistant") continue;
+		if (!("content" in message) || !Array.isArray(message.content)) continue;
+		for (const block of message.content) {
+			if (typeof block === "object" && block !== null && "type" in block && block.type === "toolCall") {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 /**

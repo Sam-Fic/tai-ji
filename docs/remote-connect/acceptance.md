@@ -26,13 +26,26 @@
 
 ## 实测记录
 
-D1 出卷时（HEAD 401af9346）B1、B2、B3、B5 为红，根因是两处实现缺陷（F1 hostInfo 契约漂移、F2 握手清理未捕获异步 error）与一处探针竞态；D2 核实期间修复（提交 0349b1924），D2 乙路核实另发现 renderer 一腿恢复缺口（上游断开关下游致 core ws-client 停在 failed 终态），修复为「下游跨上游重启保持连接」（提交 96d1ce482）。当前 HEAD 全部 13 条 case 绿（T1-T5、B1-B8）。
+D1 出卷时（HEAD 401af9346）B1、B2、B3、B5 为红，根因是两处实现缺陷（F1 hostInfo 契约漂移、F2 握手清理未捕获异步 error）与一处探针竞态；D2 核实期间修复（提交 0349b1924），D2 乙路核实另发现 renderer 一腿恢复缺口（上游断开关下游致 core ws-client 停在 failed 终态），修复为「下游跨上游重启保持连接」（提交 96d1ce482）。13 条 case 全绿（T1-T5、B1-B8）的结论出自 M1 交付基线（dev-0.13.x 时代）；M2（设置页远程连接单页合并）落地后 B6/B8 曾失修必红（B6 读已删的 settings/remote-link/RemoteLinkPage.vue、B8 断言 preload 恰 8 个 rl 方法而 M2 后为 10 个、基线 ref dev-0.13.8 本地不存在、出站 WS 扫描清单不含 M2 新组件），已在 M2 收尾批次修复到 M2 现实并实跑绿（B6 设置页锚改指 ui locale footerWarning；B8 方法面 8→10、扫描清单补 settings/remote-connection/ 四组件、基线 ref 改 github/dev-0.13.8）；逐探针归宿见下节。
 
 修剪（prune）波次 1 落地（提交 1e748f24e 起三个提交；处置表随 tree-plant 运行记录落盘：fixed 40 / registered 27，完成证明携带发现摘要）后复测：13 条 case 全绿 + 官方门禁全绿（pre-merge 类型与 lint）；34 条 fixed 的复现探针全部转绿（NOT-REPRODUCED / PASS，退出码 0），26 条 registered 为登记裁决项、不要求转绿。
 
 定向复审（D4）发现 5 条（R-复审-1..5，波次 2 修复）：备份位 FIFO 挂起、空 hostname 落档降级整表、api.md 父目录权限声明过期、detachUpstream 对哑端残留 CLOSING、p2-2b 判定界不可判别——全部修复（记账挂起面收窄到唯一副本位、空值回退 host、文档改为「新建时 0700」、作废 socket 一律 terminate、p2-2b 收敛界取注入超时使超时/断开形态可判别），单测 +3 条（副本位 FIFO、archive 记账语义、detach terminate）。
 
 对抗式审查（D4 后置波次）20 条发现（P0×1 P1×1 P2×3 P3×15），关键发现逐条核实后全部修复：P0-1 连接串落盘掩码（runtime 启动时 stdout 直出完整串、桌面形态 main 日志转写前掩码 token 段、诊断包不含完整 token）、P3-13 连接串格式化单源（runtime formatConnectionHints 复用 shared formatConnectionString）、P2-1/P2-3 双时长本地推算（「服务端已运行」= uptime + 到达后流逝秒，两行均语言中性 h:mm:ss）、P2-2/P3-3 已连接徽标随连接相位自动重拉 + 直连落档成功回写当前连接记录、P3-7 断开 / 改连取消在途握手立即生效、P3-9 failed 终态清 target/hostInfo（远端重启终局路径同清 rttMs）、P3-11 失败分类闭集新增 record-not-found、探针 T1 断言扩展（uptime 秒级 / stdout 完整串 / 日志无完整 token）。单测 +15 条（stdout 掩码 3、archive 落档 id 回写 1、controller 取消 / 改连 / record-not-found 6、徽标刷新与 uptime 推算 3、连接串单源与视图类型 2），存档单测归属 = remote-link-host-store 21 条 + remote-link-archive-connected 4 条。P3 文档类发现由本波次（文档同步）收口。修复后复测：13 条 case 全绿（T1 三项新断言实际生效：uptime 秒级、连接串 stdout 直出、持久化日志无完整 token）；全量单测 runtime 9030 / renderer 3542 / electron main 1510 / shared 27 全绿；pre-merge 类型与 lint 绿。
+
+## M1 探针归宿登记（M2 合并后）
+
+M1 六探针（docs/remote-connect/probes/，13 case）在 M2（单页合并）后的归宿登记（消除「既不跑也不归档」的第四态；TEST-STRATEGY 三态纪律）：
+
+| 探针 | case | M2 后归宿 | 说明 |
+|---|---|---|---|
+| runtime-upstream.mjs | T1-T5 | 仍有效（按改动范围触发） | 真 runtime 产物握手 / 重启 / 心跳 / bare 形态，机制面未被 M2 推翻；runtime 传输层改动时重跑 |
+| controller-e2e.mjs | B1-B5 | 仍有效（按改动范围触发） | main 网关链（相位推送 / 首连分类 / 退避 / RTT），controller 域改动时重跑 |
+| appearance-static-scan.mjs | B6 | 仍有效（已修复到 M2 现实） | 原「第 6 屏设置页」锚读已删 RemoteLinkPage.vue 必红；已改指 ui locale footerWarning（文案在场锚）；设置页外观逐值对照由 M2 探针 M7 / M10 替代承载 |
+| parse-connection-string.mjs | B7 | 仍有效 | 纯函数编解码，连接串契约 M2 未变 |
+| static-boundary.mjs | B8 | 仍有效（已修复到 M2 现实；安全边界机器锚） | 桥方法面 8→10（+rlDiscover / rlOnDiscoverResult）；出站 WS 扫描清单补 settings/remote-connection/ 四组件；基线 ref 改 github/dev-0.13.8 |
+| lib.mjs | — | 共享件 | 随上述探针加载，无独立 case |
 
 ## 覆盖缺口（登记，未入表）
 

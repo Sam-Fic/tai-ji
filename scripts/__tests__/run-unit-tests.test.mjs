@@ -1,7 +1,7 @@
 /**
  * run-unit-tests.mjs 单测（CPU 预算判定改造 2026-12-05）：纯函数层——CPU 时长词法解析 /
  * time 报告双格式（BSD + GNU）解析 / ps 全表采样解析与 ppid 子树求和 / 预算判定与
- * 基线棘轮。不 spawn 子进程、不写真文件（mock 型逻辑，单测层判据）。
+ * 基线棘轮 / worker cap 归一（NF-09）。不 spawn 子进程、不写真文件（mock 型逻辑，单测层判据）。
  */
 import { describe, it, expect } from 'vitest'
 import {
@@ -15,6 +15,7 @@ import {
   subtreeCpuSeconds,
   judgeCpuBudget,
   resolveWorkerCap,
+  effectiveWorkerCap,
   parseSnapshotWalls,
 } from '../run-unit-tests.mjs'
 
@@ -151,6 +152,39 @@ describe('resolveWorkerCap（第二阶段限流档位）', () => {
 
   it('真尾巴包（全部已起跑）→ 满核档', () => {
     expect(resolveWorkerCap({ headDone: true, unstartedAfter: 0, cores, concurrency })).toBe(cores)
+  })
+})
+
+describe('effectiveWorkerCap（脚本静态值与运行期 cap 归一，NF-09）', () => {
+  it('静态值 4 + cap 10 → 4：只下调不上调，参数原样保留（尾段不得抬回满核）', () => {
+    const { args, value } = effectiveWorkerCap(['run', '--pool=threads', '--maxWorkers=4'], 10)
+    expect(value).toBe(4)
+    expect(args).toEqual(['run', '--pool=threads', '--maxWorkers=4'])
+  })
+
+  it('静态值 4 + cap 2 → 2：cap 更紧时原地改写值，不删参数不追加第二份', () => {
+    const { args, value } = effectiveWorkerCap(['run', '--pool=threads', '--maxWorkers=4'], 2)
+    expect(value).toBe(2)
+    expect(args).toEqual(['run', '--pool=threads', '--maxWorkers=2'])
+    expect(args.filter((a) => a.startsWith('--maxWorkers'))).toHaveLength(1)
+  })
+
+  it('无静态值 + cap 3 → 3：追加 cap 参数', () => {
+    const { args, value } = effectiveWorkerCap(['run', '--pool=threads'], 3)
+    expect(value).toBe(3)
+    expect(args).toEqual(['run', '--pool=threads', '--maxWorkers', '3'])
+  })
+
+  it('cap 不设限（0 = 独占首包档）→ 参数原样透传不注入', () => {
+    const { args, value } = effectiveWorkerCap(['run', '--maxWorkers=4'], 0)
+    expect(value).toBeUndefined()
+    expect(args).toEqual(['run', '--maxWorkers=4'])
+  })
+
+  it('分离值形态 --maxWorkers 4 同样归一（原地改写值 token）', () => {
+    const { args, value } = effectiveWorkerCap(['run', '--maxWorkers', '4'], 2)
+    expect(value).toBe(2)
+    expect(args).toEqual(['run', '--maxWorkers', '2'])
   })
 })
 

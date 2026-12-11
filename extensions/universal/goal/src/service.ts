@@ -128,6 +128,8 @@ export function persistAndUpdate(
  *
  * @param slug AI 生成的短标识（optional，仅 widget 标题 + history 用）
  * @param successCriteria 成功标准（optional，由 AI 推导或外部传入；注入 prompt 指导完成验证）
+ * @param initialNoAsk 托管创建（optional）：首个落盘快照直接含 noAsk=true（P5 单写——
+ *   半写回退不再落回无 noAsk 的中间快照；noProgressTurns 归零同 /no-ask on 托管口径）
  * @returns true 如果创建成功，false 如果已有 active goal（拒绝创建）
  */
 export function createGoal(
@@ -137,6 +139,7 @@ export function createGoal(
 	ports: ServicePorts,
 	slug?: string,
 	successCriteria?: string[],
+	initialNoAsk?: boolean,
 ): boolean {
 	// 已有 active goal → 拒绝
 	if (session.state && isActiveStatus(session.state.status)) {
@@ -144,6 +147,10 @@ export function createGoal(
 	}
 
 	session.state = createGoalState(objective, budget, slug, successCriteria);
+	if (initialNoAsk === true) {
+		session.state.noAsk = true;
+		session.state.noProgressTurns = 0;
+	}
 
 	persistState(session, ports);
 	return true;

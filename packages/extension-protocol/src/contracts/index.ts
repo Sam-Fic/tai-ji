@@ -92,6 +92,7 @@ import { WorkflowLogContract as Contract91 } from "./workflow__log"
 import { ZcodeImportCompactionContract as Contract92 } from "./zcode-import__compaction"
 import { QuotaWatchHintContract as Contract94 } from "./quota-watch__hint"
 import { CrossSessionSendContract as Contract95 } from "./session-manager-cross-send"
+import { SkillNoticeContract as Contract96 } from "./skill-notice"
 
 // Windows forbids these characters in filenames; customType identities keep their original spelling.
 export function toContractFileName(customType: string): string {
@@ -146,6 +147,7 @@ export const CONTRACTS = {
   'provider-aggregation:log': { ...Contract45, id: 'provider-aggregation:log' },
   'provider-live-sync:log': { ...Contract46, id: 'provider-live-sync:log' },
   'quota-watch:finished': { ...Contract93, id: 'quota-watch:finished' },
+  'skill-notice': { ...Contract96, id: 'skill-notice' },
   'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
   'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },

@@ -1909,7 +1909,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.attachmentStore.migrateImage(fromPath, sessionId, fileName)
   }
 
-  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void> {
+  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
     return this.attachmentStore.writeSegmentsMetadata(sessionId, entry)
   }
 

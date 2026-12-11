@@ -6,9 +6,9 @@
  * 职责边界：
  * - 本 module 只管「给定 distRoot，把 HTTP 请求服务掉」：Content-Type 映射、白名单化
  *   路径判定防目录穿越（E4）、目录请求回退 index.html（D3）、404/405/500 兜底。
- * - **不感知开态**：不读 remoteTokenProvider、不读 env——开态判定（remote-access
- *   flag → 是否探测 dist / 构造 handler）归组合根（index.ts，resolveMobileStaticRoot
- *   的 remoteAccess 入参），关态零挂载零探测由组合根「不调用不注入」构造性保证。
+ * - **不感知开态**：不读 remoteTokenProvider、不读 env——handler 装配条件（M2 E14：
+ *   --mobile-dist 在场即建；是否对外可达由监听绑定面决定）归组合根（index.ts，经
+ *   resolveMobileStaticRoot 的 mobileDist 入参承载）。
  *
  * 对外三件套：
  * - resolveMobileStaticRoot：启动期一次探测（E5），返回 dist 绝对路径或 null（禁用静态托管）；
@@ -83,29 +83,33 @@ export function resolveMobileStaticPath(distRoot: string, pathname: string): str
  * 解析移动壳静态托管根（启动期一次探测，remote-access D3/E5；组合根构造
  * ConnectionManager 前调用）。输入（开态判据 + dist 目录）均来自组合根 argv 解析（D9），
  * 仅此一处消费——参数类型内联，不设具名接口。
- * - 关态（remoteAccess=false）→ null 且零 IO 零日志：静态 handler 不构造，HTTP 分派
- *   与无远程访问形态逐字节一致。
+ * - dist 在场（M2 E14 装配条件）→ 探测目录并返回 resolve 后的绝对路径；flag 不再门
+ *   装配（关态启动的 runtime 也持手机壳 handler，开关切开即时可用）。
  * - 开态但未传 --mobile-dist / 目录不存在 / 指向普通文件 → 响亮 error（含 pnpm build
- *   与打包配置指引）+ null：静态托管禁用，WS 与桌面面不受影响、不拒启（E5）。
+ *   与打包配置指引）+ null：静态托管禁用，WS 与桌面面不受影响、不拒启（E5）；关态
+ *   未传 dist 静默 null（裸跑缺省形态，零日志零探测）。
  * 返回 resolve 后的绝对路径（argv 值可能相对 cwd，统一规范化后作白名单判定基准）。
  */
 export function resolveMobileStaticRoot(options: {
   /**
-   * 远程访问开态（--remote-access flag 解析值）。false 时 mobileDist 单独出现（手工只传
-   * --mobile-dist 不开 flag）不构成开态：不探测、不日志，直接 null——开态检查在此，
-   * 组合根直传 argv 布尔，不经 remoteTokenProvider 装配痕迹推断。
+   * 远程访问开态（--remote-access flag 解析值）。desktop-remote-connect M2 E14 起 flag
+   * 不再门静态托管装配——handler 装配条件 = mobileDist 在场（下字段）；flag 仅保留
+   * E5 显形告警条件（开态却未传 dist 是手动误用形态，响亮告警）。关态零告警不变。
    */
   remoteAccess: boolean
-  /** 移动壳 dist 目录（D3）：argv `--mobile-dist=<path>` 解析值；开态未传走 E5 禁用。 */
+  /** 移动壳 dist 目录（D3）：argv `--mobile-dist=<path>` 解析值；未传走 E5 禁用（开态响亮告警）。 */
   mobileDist?: string
 }): string | null {
-  if (!options.remoteAccess) return null
   if (!options.mobileDist) {
-    console.error(
-      '[runtime] remote access: 已开启远程访问但未提供移动壳 dist（--mobile-dist），静态托管面已禁用（WS 与桌面面不受影响）。' +
-        '恢复：pnpm --filter @taiji/mobile-renderer build 产出移动壳产物，再经桌面端以 --mobile-dist=<绝对路径> 启动 runtime' +
-        '（正常由 supervisor 自动拼参；打包形态检查 electron-builder.yml 的 mobile-dist extraResources 条目）',
-    )
+    // E5 显形条件收窄到「开态却未传 dist」（M2 E15 后 supervisor 恒传，触发点 = 手动误用）；
+    // 关态 + 未传 = 裸跑缺省形态，静默返回（零探测副作用零日志）。
+    if (options.remoteAccess) {
+      console.error(
+        '[runtime] remote access: 已开启远程访问但未提供移动壳 dist（--mobile-dist），静态托管面已禁用（WS 与桌面面不受影响）。' +
+          '恢复：pnpm --filter @taiji/mobile-renderer build 产出移动壳产物，再经桌面端以 --mobile-dist=<绝对路径> 启动 runtime' +
+          '（正常由 supervisor 自动拼参；打包形态检查 electron-builder.yml 的 mobile-dist extraResources 条目）',
+      )
+    }
     return null
   }
   const distRoot = resolve(options.mobileDist)

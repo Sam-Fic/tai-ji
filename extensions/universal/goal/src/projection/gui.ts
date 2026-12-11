@@ -18,6 +18,7 @@ import {
 	guiComponent,
 	type GuiRenderResult,
 	guiResult,
+	deriveNoAskEffective,
 	type TreeItem,
 	type WidgetMeta,
 } from "@zhushanwen/extension-protocol";
@@ -85,15 +86,19 @@ export function buildGoalGui(state: GoalRuntimeState): GuiRenderResult {
 	// hasBudget 与进度判定统一口径：用 > 0 而非 truthy（I#1：tokenBudget=0 不应触发预算展示）
 	const tokenBudget = state.budget.tokenBudget;
 	const hasBudget = (tokenBudget ?? 0) > 0;
+	// no-ask 托管生效态（F3 呈现）：active + noAsk 才展示徽标/统计项；谓词与拦截点同源
+	const noAskActive = deriveNoAskEffective(state.status, state.noAsk);
 
 	const children: GuiComponent[] = [];
 
-	// 状态 + turn 统计行；无预算时补 token 绝对值（有预算时 head 进度已表达，不重复）。
-	// token 走 formatTokens（12000 → "12k"），避免浮点原样泄漏到 UI
+	// 状态 + turn 统计行；no-ask 生效时补 no-ask 项；无预算时补 token 绝对值
+	//（有预算时 head 进度已表达，不重复）。token 走 formatTokens（12000 → "12k"），
+	// 避免浮点原样泄漏到 UI
 	children.push(
 		guiComponent("stats-line", {
 			items: [
 				{ label: "status", value: state.status, severity: statusSeverity },
+				...(noAskActive ? [{ label: "no-ask", value: "on" }] : []),
 				{ label: "turn", value: String(state.currentTurnIndex) },
 				...(hasBudget ? [] : [{ label: "tokens", value: formatTokens(state.tokensUsed) }]),
 			],
@@ -117,8 +122,9 @@ export function buildGoalGui(state: GoalRuntimeState): GuiRenderResult {
 	const meta: WidgetMeta = {
 		// 点名 lucide key "target"（与宿主内置 widgetKey 映射 "goal"→Target 同图标）：
 		// 宿主映射只是兜底，extension 显式声明后，宿主调整自己的映射表也不会换掉 goal 的图标。
-		// 不推 badge：托盘 badge 缺省由 progress.label 派生（"42%"），推一份同值字符串会把
-		// 百分比格式变成两个真相源。
+		// badge：缺省不推（托盘 badge 缺省由 progress.label 派生 "42%"，同值字符串成双真相源）；
+		// no-ask 生效时推 "no-ask" 短徽标（模式态可见，F3——badge 为本次新增推送）。
+		...(noAskActive ? { badge: "no-ask" } : {}),
 		icon: "target",
 		title: slug,
 		status: metaStatus(state.status),

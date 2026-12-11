@@ -1241,14 +1241,20 @@ describe('mobile-static module (S3)', () => {
 
   // ── 开态判定 + E5 探测（挂载裁决迁入组合根判据的 module 半边）────────────────
 
-  describe('resolveMobileStaticRoot（开态判定 + E5 探测）', () => {
-    it('关态检查（自 ConnectionManager 迁入）：remoteAccess=false 时 mobileDist 单独出现不构成开态——null + 零日志 + 零探测 IO', () => {
+  describe('resolveMobileStaticRoot（装配判定 + E5 探测；M2 E14 后装配条件 = dist 在场）', () => {
+    it('关态（flag=false）+ dist 在场 → 即探测并返回路径（装配条件不再门 flag；零日志）', () => {
+      const errorSpy = spyConsole('error')
+      const result = resolveMobileStaticRoot({ remoteAccess: false, mobileDist: distDir })
+      expect(result).toBe(join(distDir))
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+
+    it('关态 + 未传 dist → null + 零日志 + 零探测（裸跑缺省形态静默不变）', () => {
       const statSpy = vi.spyOn(fs, 'statSync')
       const errorSpy = spyConsole('error')
       const warnSpy = spyConsole('warn')
-      const result = resolveMobileStaticRoot({ remoteAccess: false, mobileDist: distDir })
+      const result = resolveMobileStaticRoot({ remoteAccess: false })
       expect(result).toBeNull()
-      // 关态零探测副作用：不 statSync（E5 探测不发生）、无任何日志。
       expect(statSpy).not.toHaveBeenCalled()
       expect(errorSpy).not.toHaveBeenCalled()
       expect(warnSpy).not.toHaveBeenCalled()

@@ -37,7 +37,9 @@
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
       "packages/extension-protocol/src/pending-entries.ts",
-      "packages/extension-protocol/src/system-notices/**"
+      "packages/extension-protocol/src/system-notices/**",
+      "packages/extension-protocol/src/extensions/no-ask.ts",
+      "packages/extension-protocol/src/extensions/no-ask-git.ts"
     ],
     "core": [
       "packages/core/src/foundation/**",
@@ -168,13 +170,10 @@
     "packages/ui/src/primitives/__tests__/status-dot.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
     "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/ui/src/primitives/__tests__/Tooltip.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
-    "packages/shared/src/__tests__/platform-capabilities.test.ts",
     "packages/shared/src/__tests__/ipc-endpoint.test.ts",
-    "apps/electron/main/test/sound-handlers.test.ts",
-    "packages/extension-protocol/src/system-notices/**"
+    "packages/extension-protocol/src/extensions/no-ask.test.ts",
+    "packages/extension-protocol/src/extensions/no-ask-git.test.ts",
+    "packages/shared/src/__tests__/pi-distribution.test.ts"
   ],
   "sharedBy": {
     "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [

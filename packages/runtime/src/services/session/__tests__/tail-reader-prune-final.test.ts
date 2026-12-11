@@ -58,26 +58,27 @@ function makeReader(file: string, overrides: Partial<TailReaderDeps> = {}): { re
 }
 
 describe('prune final · RV2-1 segments.json 写路径占位处置', () => {
-  it('segments.json 被字符设备占位（symlink → /dev/null）：读空内容落损坏隔离（.corrupt 现场物 + error 留痕），写入收复路径', () => {
+  it('segments.json 被字符设备占位（symlink → /dev/null）：写路径 O_NONBLOCK 守卫在 open 处拒绝（warn 留痕、不隔离），写入收复路径', () => {
     // 占位放 getAttachmentsDir 单点推导的路径（dataDir 由 globalSetup 钉在 tmp，天然隔离）。
-    // 当前写入路径无非常规文件前置守卫（旧 RV2-1 守卫已随写路径拆分退役）：裸 readFileSync
-    // 读空设备内容，JSON.parse 抛错落入损坏隔离分支（.corrupt 现场物 + error 留痕），随后
-    // atomic 写以 tmp+rename 收复占位路径（rename 不跟随 symlink）——本用例锁定该现状行为链。
+    // 写路径前置常规文件守卫（PRUNE5-RV2-1-WRITE-RF-GUARD）：readRegularFileSync 的
+    // O_NONBLOCK 打开 + fstat 复核让占位在 open 处即被拒绝，降级为空（占位不是「半截文件」，
+    // 不进隔离——quarantine 会把 FIFO/设备改名保留成 .corrupt 现场物），随后 atomic 写以
+    // tmp+rename 收复占位路径（rename 不跟随 symlink）——本用例锁定该现状行为链。
     const attachments = getAttachmentsDir(SID)
     mkdirSync(attachments, { recursive: true })
     symlinkSync('/dev/null', join(attachments, 'segments.json'))
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const store = new AttachmentStore({ trashFile: async () => {} })
     const result = store.writeSegmentsMetadata(SID, { clientUuid: 'u-55555555-5555-4555-8555-555555555555', segments: [{ type: 'text', text: 'x' }], timestamp: 1 })
     return result.then(() => {
-      // void 契约：无回执值，断言副作用。损坏隔离留痕（console.error 非 warn——quarantine 用 error 通道）
-      expect(errorSpy.mock.calls.some((call) => String(call[0]).includes('segments.json malformed'))).toBe(true)
-      // 损坏隔离现场物在册（.corrupt-<ts> 副本保留取证）
-      expect(readdirSync(attachments).filter((name) => name.startsWith('segments.json.corrupt'))).toHaveLength(1)
+      // 占位拒绝 warn 留痕（write 侧守卫用 warn 通道；error 通道专属 quarantine，占位不隔离）
+      expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('segments sidecar is not a regular file'))).toBe(true)
+      // 占位不隔离：无 .corrupt-<ts> 现场物
+      expect(readdirSync(attachments).filter((name) => name.startsWith('segments.json.corrupt'))).toHaveLength(0)
       // atomic 写以 tmp+rename 收复占位路径（占位物被常规文件替换），新条目在册
       const written = JSON.parse(readFileSync(join(attachments, 'segments.json'), 'utf-8')) as { entries: unknown[] }
       expect(written.entries).toHaveLength(1)
-      errorSpy.mockRestore()
+      warnSpy.mockRestore()
     })
   })
 })

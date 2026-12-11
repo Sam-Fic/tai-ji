@@ -499,6 +499,14 @@ export type ClientMessageType =
   // ServerMessageType 'runtime.restart.ack'。帧字面量常量 SSOT = ./remote-link
   // REMOTE_RESTART_FRAME_TYPE / REMOTE_RESTART_ACK_FRAME_TYPE。
   | 'runtime.restart'
+  // runtime.remoteAccess（desktop-remote-connect M2，开关免重启示换绑 RPC）：客户端 main
+  // 发起，server 端 connection-manager 在路由分发之前拦截处理（与 runtime.restart 同位——
+  // 监听 socket 的换绑是传输层职责，业务 handler 层不感知监听拓扑）：close 当前监听 socket
+  // 后按 payload.enabled 重 listen（'0.0.0.0' / '127.0.0.1'），关闭时对已连接非回环客户端
+  // close(1008)。payload { enabled }；reply 'runtime.remoteAccess.ack'（换绑成败以 ack 为
+  // 准，ADR-0122）。帧字面量常量 SSOT = ./remote-link
+  // REMOTE_REMOTE_ACCESS_FRAME_TYPE / REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE。
+  | 'runtime.remoteAccess'
 
 // ── ClientMessageType 运行时清单（类型 ↔ 清单双向锁死）──────────────────────
 // 对账消费方：runtime 路由对账测试（全部 handler 认领面 vs 本清单，漏登记差集即红灯）。
@@ -572,7 +580,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── quota 域 ──
   'quota.configure', 'quota.fetch', 'quota.getCached', 'quota.refresh',
   // ── runtime 域 ──
-  'runtime.readiness', 'runtime.restart',
+  'runtime.readiness', 'runtime.restart', 'runtime.remoteAccess',
   // ── session 域 ──
   'session.abortHandoff', 'session.abortPlan', 'session.archive', 'session.compactBackground', 'session.create',
   'session.delete', 'session.deleteByCwd', 'session.editAndResend', 'session.fetchCurrentSystemPrompt', 'session.forceQuit',
@@ -1867,6 +1875,10 @@ export interface ClientMessageMap {
   // runtime.restart：无参（desktop-remote-connect M1 远程受控重启 RPC，登记位置见
   // ClientMessageType 条目注释）。reply 'runtime.restart.ack'（ack 型，ReplyPayloadMap 登记）。
   'runtime.restart': Record<string, never>
+  // runtime.remoteAccess：开关免重启示换绑（desktop-remote-connect M2，登记位置见
+  // ClientMessageType 条目注释）。enabled = 目标开态（true 重绑 0.0.0.0 / false 重绑
+  // 127.0.0.1 并踢非回环）；开关权威态仍在 remote-access.json（main 先写文件后发帧）。
+  'runtime.remoteAccess': { enabled: boolean }
 }
 
 // ClientMessage 由 ClientMessageMap 直接派生：每个 type 字面量映射到
@@ -2073,6 +2085,12 @@ export type ServerMessageType =
   // 完成——重启完成经重连后的 auth 握手 + hostInfo.runtimeId 变化感知（remote-link.ts
   // REMOTE_RESTART_ACK_FRAME_TYPE 注释同源）。
   | 'runtime.restart.ack'
+  // runtime.remoteAccess.ack：runtime.remoteAccess RPC 的换绑结果回执（desktop-remote-connect
+  // M2，connection-manager 传输层生产）。ok=true 时 bound = 换绑后的实际绑定面；ok=false 时
+  // bound = 失败当时的实际绑定面（in-flight/回滚后为原绑定面，非法载荷为当前实际面）；
+  // detail 携人类可读原因（main 侧凭它的机器标记分派回写：含 in-flight / reverted-to
+  // 标记恢复点击前开关值，无标记回查 /health 后按事实或最严态落盘并上抛，面板跟事实走）。
+  | 'runtime.remoteAccess.ack'
   | 'pong' | 'error'
   // extension.dialog：对话框族帧（pi1-disposition-chat-flow D6——按 kind 分发的 WS 消息族之一；
   // 取代原 extension.ui_request，pi 词汇止点于 event-adapter，帧判别字段 dialogKind 为 taiji 自有词表）
@@ -3199,6 +3217,10 @@ export interface ServerMessageMapBase {
   // connection-manager 传输层生产）。空载荷——ack 只表示受理，不表示重启完成（完成
   // 感知 = 重连后 auth 握手的 hostInfo.runtimeId 变化）。
   'runtime.restart.ack': Record<string, never>
+  // runtime.remoteAccess.ack：换绑结果回执（desktop-remote-connect M2，形状见
+  // ServerMessageType 条目注释）。ok=true 时 bound = 换绑后的实际绑定面；ok=false 时
+  // bound = 失败当时的实际绑定面（in-flight/回滚后为原绑定面，非法载荷为当前实际面）。
+  'runtime.remoteAccess.ack': { ok: boolean; bound: 'lan' | 'loopback'; detail?: string }
   'error': { code: string; message: string; sessionId?: string; details?: Record<string, unknown> }
   // 流式异步推送失败（server-push 通道，区别于请求级 error envelope；见错误契约文档）
   'message.error': { sessionId: string; message: string }
@@ -4769,6 +4791,10 @@ export interface ReplyPayloadMap {
   // 空载荷，消费方只等受理回执到达、不读 payload；重启完成经重连 auth 握手的
   // hostInfo.runtimeId 变化感知）。失败走统一 error envelope。
   'runtime.restart': void
+  // runtime.remoteAccess（desktop-remote-connect M2）：ack 型（reply
+  // 'runtime.remoteAccess.ack' 携换绑结果，main 消费方读 ok/bound/detail——每个 ok=false
+  // 分支按 detail 的机器标记分派回写（非法载荷/回滚/不可知各有处置），面板跟事实走）。
+  'runtime.remoteAccess': ServerMessageMap['runtime.remoteAccess.ack']
 
   // terminal.* 都是 ack 型，统一 reply 'terminal.ack'（前端 command() 按 id 匹配 resolve；
   // spawn 回包携 terminalId、list 回包携 instances，见 ServerMessageMap['terminal.ack']）

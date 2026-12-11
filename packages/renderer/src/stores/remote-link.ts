@@ -17,17 +17,15 @@
  */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { RemoteHostView, RemoteLinkStatus, RuntimeHostInfo } from '@taiji/shared'
-import { rlGetStatus, rlOnStatusUpdated } from '@/lib/ipc'
+import type { DiscoveredHost, RemoteDiscoverResult, RemoteHostView, RemoteLinkStatus, RuntimeHostInfo } from '@taiji/shared'
+import { rlDiscover, rlGetStatus, rlOnDiscoverResult, rlOnStatusUpdated } from '@/lib/ipc'
 
 /** 对话框预填：主机存档直连（列表「连接」钮）或手动/粘贴预填（设置页添加主机） */
 export interface RemoteLinkDialogPreset { // oe-exempt:20261201:framework:跨组件对话框装配契约（store→dialog 单一装配通道）
   /** 已保存主机：打开即按 recordId 直连（不走表单面板） */
   record?: RemoteHostView
-  /** 手动预填（连接串解析结果）：表单面板带值进入，可改可保存 */
-  parts?: { host: string; port: number; token: string }
-  /** 是否展示「保存到主机列表」通道（设置页入口 = true，侧栏入口 = false） */
-  savable?: boolean
+  /** 手动预填（连接串解析 / 扫描结果行连接）：表单面板带值进入，地址锁定只读；保存无勾选恒自动（连接成功即存档）；token 缺省 = 留空（扫描只找到地址，令牌仍需从对方机器复制） */
+  parts?: { host: string; port: number; token?: string }
 }
 
 export const useRemoteLinkStore = defineStore('remote-link', () => {
@@ -66,6 +64,17 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
       && a.uptime === b.uptime
   }
 
+  /**
+   * 局域网扫描相位（desktop-remote-connect M2 B 期）：idle 无扫描；running 一次在途
+   *（重复触发被 main 拒绝）；done 完成态（结果行与「重新扫描」入口的数据源）。
+   * 内存态不落盘（拉取即真值：重新扫描成本秒级，缓存是补偿性猜测，显式不做）。
+   */
+  const discovery = ref<{ phase: 'idle' | 'running' | 'done'; hosts: DiscoveredHost[]; durationMs: number | null }>({
+    phase: 'idle',
+    hosts: [],
+    durationMs: null,
+  })
+
   /** 状态快照统一落点：写 status + 维护 hostInfo 推算基准（与 status 同步更新，不同步即失准） */
   function applyStatus(s: RemoteLinkStatus): void {
     status.value = s
@@ -93,6 +102,38 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
       .then((s) => { applyStatus(s) })
       .catch((e: unknown) => { console.warn('[remote-link] rlGetStatus failed:', e) })
     rlOnStatusUpdated((s) => { applyStatus(s) })
+    // 扫描发现推送（渐进渲染提示）：running 期逐台追加；done 后到达的迟到帧忽略
+    //（扫描已结束，终态快照是权威，不接收快照后的杂散推送）
+    rlOnDiscoverResult((host) => {
+      if (discovery.value.phase !== 'running') return
+      discovery.value.hosts.push(host)
+    })
+  }
+
+  /**
+   * 发起局域网扫描（用户触发一次性）：清空上次结果 → running（推送逐台渲染）→
+   * invoke 终态快照对账（done；快照是权威，替换推送累积集）。返回 invoke 终态；
+   * 通道异常（无 IPC 等）上抛由调用方显形，phase 回 idle 不留假进行中。
+   */
+  async function discover(): Promise<RemoteDiscoverResult> {
+    if (discovery.value.phase === 'running') {
+      return { ok: false, reason: 'in-flight' }
+    }
+    discovery.value = { phase: 'running', hosts: [], durationMs: null }
+    try {
+      const result = await rlDiscover()
+      if (result.ok) {
+        // 快照权威对账：整表替换推送累积集（推送丢失/乱序在此收敛）
+        discovery.value = { phase: 'done', hosts: result.hosts, durationMs: result.durationMs }
+      } else {
+        // in-flight 拒绝（main 侧有第二扫描在途）：本端回到 idle 空态不误显进行中
+        discovery.value = { phase: 'idle', hosts: [], durationMs: null }
+      }
+      return result
+    } catch (e: unknown) {
+      discovery.value = { phase: 'idle', hosts: [], durationMs: null }
+      throw e
+    }
   }
 
   /** 打开连接对话框（预填缺省 = 空表单、无保存通道） */
@@ -107,5 +148,5 @@ export const useRemoteLinkStore = defineStore('remote-link', () => {
     dialogPreset.value = null
   }
 
-  return { status, isConnected, hostInfoReceivedAt, dialogOpen, dialogPreset, ensureSubscribed, openDialog, closeDialog }
+  return { status, isConnected, hostInfoReceivedAt, dialogOpen, dialogPreset, discovery, ensureSubscribed, discover, openDialog, closeDialog }
 })

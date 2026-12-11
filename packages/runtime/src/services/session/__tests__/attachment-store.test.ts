@@ -20,6 +20,10 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join, relative } from 'node:path'
 import { AttachmentStore } from '../attachment-store.js'
+import {
+  SEGMENTS_SIDECAR_MAX_BYTES,
+  SEGMENTS_SIDECAR_MAX_ENTRIES,
+} from '../chat-log-budgets.js'
 import { getAttachmentsDir, SESSION_STORE_DIR_SEGMENT } from '@taiji/shared/paths'
 import { IMAGE_LIMITS } from '@taiji/shared'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile } from '@taiji/shared'
@@ -224,6 +228,66 @@ describe('AttachmentStore · writeSegmentsMetadata', () => {
     )
   })
 
+  // ── [prune RV-10 drop-oldest] sidecar 上界淘汰（C1 性能优化后行为等价锁定）──
+
+  /** 直写 sidecar（种子条目绕过写入口上界，上界只对本次追加生效） */
+  function seedSidecar(sessionId: string, entries: SegmentsMetadataEntry[]): string {
+    const dir = getAttachmentsDir(sessionId)
+    mkdirSync(dir, { recursive: true })
+    const sidecar = join(dir, 'segments.json')
+    writeFileSync(sidecar, JSON.stringify({ version: 1, entries }), 'utf-8')
+    writtenPaths.push(sidecar)
+    return sidecar
+  }
+
+  it('条数上界：满 512 条后追加 → 淘汰最旧 1 条（evicted=1），保留最新 512 条', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const sid = 'att-store-cap-entries-1'
+    const seeded = Array.from({ length: SEGMENTS_SIDECAR_MAX_ENTRIES }, (_, i) => makeEntry(`u-seed-${i}`, i))
+    seedSidecar(sid, seeded)
+
+    const result = await store.writeSegmentsMetadata(sid, makeEntry('u-new', 9999))
+
+    expect(result.evicted).toBe(1)
+    const file = readSidecar(sid)
+    expect(file.entries).toHaveLength(SEGMENTS_SIDECAR_MAX_ENTRIES)
+    // 最旧一条被淘汰，其余顺序不变，新条目在尾部
+    expect(file.entries[0]?.clientUuid).toBe('u-seed-1')
+    expect(file.entries.some((e) => e.clientUuid === 'u-seed-0')).toBe(false)
+    expect(file.entries[file.entries.length - 1]?.clientUuid).toBe('u-new')
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped 1 oldest entry'))
+  })
+
+  it('字节上界：累计超 4MB → 按最旧淘汰到新条目可容纳（evicted>0 且淘汰量最小）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const sid = 'att-store-cap-bytes-1'
+    // 单条 ~60KB（合法的已写入形态：低于 64KB 单条上限），80 条 ≈ 4.8MB 已超累计上限
+    const bigText = 'x'.repeat(60_000)
+    const seeded = Array.from({ length: 80 }, (_, i): SegmentsMetadataEntry => ({
+      clientUuid: `u-big-${i}`,
+      segments: [{ type: 'text', text: bigText }],
+      timestamp: i,
+    }))
+    const bigEntryBytes = Buffer.byteLength(JSON.stringify(seeded[0]), 'utf8')
+    seedSidecar(sid, seeded)
+
+    const result = await store.writeSegmentsMetadata(sid, makeEntry('u-new', 9999))
+
+    // 未触条数上界（80 < 512）：淘汰由字节上界驱动
+    expect(result.evicted).toBeGreaterThan(0)
+    expect(result.evicted).toBeLessThan(SEGMENTS_SIDECAR_MAX_ENTRIES)
+    const file = readSidecar(sid)
+    expect(file.entries).toHaveLength(seeded.length - result.evicted + 1)
+    // 淘汰的是最旧的一段（前缀整体丢弃，顺序不外溢）
+    expect(file.entries[0]?.clientUuid).toBe(`u-big-${result.evicted}`)
+    expect(file.entries[file.entries.length - 1]?.clientUuid).toBe('u-new')
+    const totalBytes = file.entries.reduce((sum, e) => sum + Buffer.byteLength(JSON.stringify(e), 'utf8'), 0)
+    expect(totalBytes).toBeLessThanOrEqual(SEGMENTS_SIDECAR_MAX_BYTES)
+    // 淘汰量最小：少淘一条就重新超界
+    expect(totalBytes + bigEntryBytes).toBeGreaterThan(SEGMENTS_SIDECAR_MAX_BYTES)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`dropped ${result.evicted} oldest entries`))
+  })
+
   // ── [defer segments 化 / D-A1-2] deferEntryId 去重（裸 uuid key 与 clientUuid 空间互斥）──
 
   function makeDeferEntry(deferEntryId: string, timestamp = 1000): SegmentsMetadataEntry {
@@ -392,6 +456,26 @@ describe('AttachmentStore · removeAttachment（mobile 债务 W2）', () => {
     mkdirSync(getAttachmentsDir(sid), { recursive: true })
     writeFileSync(sidecar, '{ half-written json', 'utf-8')
     writtenPaths.push(sidecar)
+    const receipt = await store.removeAttachment(sid, created.fileName)
+    expect(receipt).toEqual({ removed: false, reason: 'unverifiable' })
+    expect(existsSync(created.path)).toBe(true)
+    expect(trashState.calls).toHaveLength(0)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('segments.json'), created.fileName)
+    warnSpy.mockRestore()
+  })
+
+  it('sidecar 是 FIFO 占位 → 守卫在 open 处拒绝不挂死，按 unverifiable 保守拒删（RV2-1 删除路径补口）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // Node fs 无 mkfifoSync，经系统 mkfifo 命令造占位（remote-access-read.test.ts 同先例；
+    // tmp 树内自建自删）。若读侧退回裸 readFileSync，open 会永久阻塞，vitest 超时即红。
+    const { spawnSync } = await import('node:child_process')
+    const sid = 'att-store-rm-fifo'
+    const created = await makeImage(sid, 'guarded.png')
+    const sidecar = join(getAttachmentsDir(sid), 'segments.json')
+    mkdirSync(getAttachmentsDir(sid), { recursive: true })
+    spawnSync('mkfifo', [sidecar])
+    writtenPaths.push(sidecar)
+    expect(existsSync(sidecar)).toBe(true)
     const receipt = await store.removeAttachment(sid, created.fileName)
     expect(receipt).toEqual({ removed: false, reason: 'unverifiable' })
     expect(existsSync(created.path)).toBe(true)

@@ -3,7 +3,9 @@
 - 终态：delivered
 - root 基线 commit：f0c7317fedac5cf31007ff3442eaa816e1fba80d
 
-## 实机 case 终态重跑（13 条，13 绿）
+## 实机 case 终态重跑（13 条，13 绿；M1 交付基线时点）
+
+> 时点限定：本节结论出自 M1 交付基线（dev-0.13.x 时代）。M2（设置页远程连接单页合并）落地后，B6/B8 曾因读已删组件 / 断言旧方法面 / 基线 ref 缺失而必红，已在 M2 收尾批次修复到 M2 现实并实跑绿；逐探针归宿与说明见 acceptance.md「M1 探针归宿登记（M2 合并后）」节。
 
 - ✓ T1（trunk）exit=0
 - ✓ T2（server-protocol）exit=0

@@ -235,7 +235,7 @@ function runQuotaWatchHintDetection(
 		assertDetails(QuotaWatchHintContract.producerSchema, QuotaWatchHintContract.customType, message.details)
 		// pi.sendMessage（ExtensionAPI 出口）为同步 void：空闲时同帧 append 进会话态、
 		// 进下一轮模型上下文，不触发回合（docs/extensions/extension-conventions.md:178；
-		// pi 侧实装语义登记 [PS-104]，docs/pi-semantics.json）。
+		// pi 侧实装语义登记 [PS-112]，docs/pi-semantics.json）。
 		pi.sendMessage(message, { triggerTurn: false })
 	} catch (err) {
 		logger.warn(`quota-watch hint injection failed: ${err instanceof Error ? err.message : String(err)}`)

@@ -40,6 +40,8 @@ const goalStateArb = fc.record({
 	currentTurnIndex: fc.nat(),
 	// defer 通知去重锚：round-trip 双向一致性覆盖
 	lastDeferredPendingIds: fc.array(fc.string()),
+	// noAsk 托管位：round-trip 双向一致性覆盖（true/false/undefined 三态）
+	noAsk: fc.option(fc.boolean(), { nil: undefined }),
 }) as unknown as fc.Arbitrary<GoalRuntimeState>;
 
 // 旧 entry 模拟（含已废弃 tasks 字段，验证向后兼容忽略）
@@ -90,7 +92,6 @@ describe("deserializeState — 严格解析（缺必填 throw）", () => {
 		expect(state.objective).toBe("test");
 		expect((state as unknown as { tasks?: unknown }).tasks).toBeUndefined();
 	});
-
 	it("顶层缺 budget → throw", () => {
 		expect(() => deserializeState({ goalId: "g1", objective: "test", status: "active" })).toThrow();
 	});
@@ -99,6 +100,19 @@ describe("deserializeState — 严格解析（缺必填 throw）", () => {
 		const data = { ...FULL_DATA };
 		delete data.tokenWarning70Sent;
 		expect(() => deserializeState(data)).toThrow();
+	});
+});
+
+describe("deserializeState — noAsk 可选解析（向后兼容）", () => {
+	it("旧 entry 无 noAsk → undefined（按未托管处理，不 throw）", () => {
+		const state = deserializeState(FULL_DATA);
+		expect(state.noAsk).toBeUndefined();
+	});
+
+	it("noAsk true/false 原样还原；非 boolean 脏值防御性丢弃为 undefined", () => {
+		expect(deserializeState({ ...FULL_DATA, noAsk: true }).noAsk).toBe(true);
+		expect(deserializeState({ ...FULL_DATA, noAsk: false }).noAsk).toBe(false);
+		expect(deserializeState({ ...FULL_DATA, noAsk: "yes" }).noAsk).toBeUndefined();
 	});
 });
 
@@ -156,6 +170,23 @@ describe("deserializeState — optional 字段向后兼容（GAP-4 旧数据）"
 		});
 		expect(state).not.toHaveProperty("continuationsSent");
 		expect(state).not.toHaveProperty("completedAtTurnIndex");
+	});
+
+	// noProgressTurns 可选解析（thresholds 枝，与 noAsk 同款惯例）：旧 entry 缺字段
+	// → undefined（按 0 处理，保守方向不误停）；脏值防御性丢弃不 throw
+	it("缺 noProgressTurns → undefined（按 0 处理）", () => {
+		expect(deserializeState(FULL_DATA).noProgressTurns).toBeUndefined();
+	});
+
+	it("noProgressTurns 为有限数字 → 原样保留", () => {
+		expect(deserializeState({ ...FULL_DATA, noProgressTurns: 2 }).noProgressTurns).toBe(2);
+		expect(deserializeState({ ...FULL_DATA, noProgressTurns: 0 }).noProgressTurns).toBe(0);
+	});
+
+	it.each(["2", null, true])('noProgressTurns 脏值（%p）→ undefined（防御性丢弃）', (dirty) => {
+		expect(
+			deserializeState({ ...FULL_DATA, noProgressTurns: dirty }).noProgressTurns,
+		).toBeUndefined();
 	});
 });
 

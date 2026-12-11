@@ -820,6 +820,7 @@ export class QuotaWatchService {
     // 退出边沿（G4：子进程退出 → 状态机 CHILD_EXIT → 投递唤醒）。catch 兜住链内
     // 异常（投递/写盘/契约断言）：exit 回调 void 化后异常没有接收面，fail-open 成
     // unhandled rejection；记 warn 后状态留 running，交给后续对账收口。
+    // 跨 session 存活异步回调登记（C-pi-17）：detached 子进程运行时长小时级，session 替换/关闭后退出边沿仍会开跑；链上投递唯一出口 port.deliver，stale 静默 = retain 留 outbox + session_start/agent_settled/input 三边沿对账补送（幂等键 quota-watch:<sessionId>:<startedAtMs> 判重，无消息丢失）——普查判定与静默语义判例登记 extensions/shared/ext-guards/docs/stale-ctx-audit.md §3/§4 provider-aggregation 行
     const onExit = (code: number | null): void => {
       this.running.delete(sessionId)
       this.handleChildExit(sessionId, pid, startedAtMs, code).catch((err) => {

@@ -17,7 +17,7 @@
  *    wrapper unmount + toast 清空，均幂等重置）合并为一份公共 hook，共享一个
  *    wrapper 变量（两节用例互不重叠使用，语义等价）
  *
- * 簇注：同簇的 llm-retry-section / default-prompt-reference / remote-access-page
+ * 簇注：同簇的 llm-retry-section / default-prompt-reference / remote-connection-page
  * 不并入——llm-retry 的 useToast mock 与 remote-access 的真实 useToast 单例断言
  * 实质冲突；remote-access 的 @/lib/ipc 三方法窄 mock 会泄漏进 default-prompt 的
  * SettingsModal 全树。三文件保持原样。

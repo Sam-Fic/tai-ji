@@ -216,7 +216,7 @@ export function registerCanvasEditTool(
       const reply = await callCanvas(ctx, markerRequest.action, markerRequest.params);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(reply) }],
-        details: { summary: canvasEditSummary(params) },
+        details: { summary: canvasEditSummary(params, reply) },
       };
     },
   });

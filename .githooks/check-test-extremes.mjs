@@ -150,6 +150,12 @@ const EXEMPT = {
   // 同上形态：remote-hosts 存档路径被换成 FIFO（含符号链接指向 FIFO）时 RemoteHostStore
   // 构造不得阻塞（main.ts 模块顶层构造，阻塞即应用启动卡死），被测物 = 读前 lstat 降级路径。
   'apps/electron/main/test/remote-link-host-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（存档路径为 FIFO 时启动不得阻塞的降级回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
+  // 同上形态：attachment-store 的 sidecar FIFO 占位用例（RV2-1 删除路径补口回归）：
+  // segments.json 被换成 FIFO 时 removeAttachment 不挂死、按 unverifiable 保守拒删，
+  // 被测物 = 读侧 readRegularFileSync 守卫对 FIFO 的降级路径（裸 readFileSync 会永久阻塞，
+  // 目录占位无法区分新旧实现，只有 FIFO 能复现挂起缺陷形态）；同步建一个 FIFO 即返回，
+  // 确定性零外部依赖；挂集成门控会让默认档失去该防御回归。
+  'packages/runtime/src/services/session/__tests__/attachment-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造 sidecar 占位本身是被测物（删除路径 FIFO 挂死防线回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
   // —— ④ performance.now 非断言性消费：轮询时钟（fake Date 用例下 Date.now 冻结的替代），非性能断言 ——
   // —— 检查器黑盒自测（spawn 检查脚本本体，亚秒级） ——
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',
