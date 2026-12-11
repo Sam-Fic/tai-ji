@@ -153,12 +153,11 @@ function classifySetModelFailure(error: string | undefined): SetModelForwardOutc
 }
 
 /**
- * 单阶段等待结局（等待窗三分诊后的收敛形态：无活进程 / 回读失败 / 应答在手——
- * 前两支即 SetModelForwardOutcome 的同形成员，调用方原样上浮）。
+ * 单阶段等待结局（等待窗退出二分后的收敛形态：无活进程 / 应答在手——
+ * 无活进程分支与 SetModelForwardOutcome 同形，调用方原样上浮）。
  */
 type StageAckOutcome =
   | { kind: "not-active" }
-  | { kind: "readback-failed"; stage: "set-model-response" | "state-readback"; detail: string }
   | { kind: "response"; success: boolean; data: unknown; error: string | undefined };
 
 /**
@@ -236,7 +235,7 @@ function stateReadbackOutcome(ack: Extract<StageAckOutcome, { kind: "response" }
 
 /**
  * ⑤ get_state 回读生效状态（回读前复检 + 回读窗 + 快照完整性检查；set_model 成功后
- * 的回读段独立成段——与读应答窗共用 awaitStageAck 三分诊）。
+ * 的回读段独立成段——与读应答窗共用 awaitStageAck 退出二分）。
  */
 async function readbackEffectiveState(child: ChildProcess): Promise<SetModelForwardOutcome> {
   // ④ 回读前复检（set_model 成功后、get_state 写入前的间隙退出 = 回读期间退出窗口）

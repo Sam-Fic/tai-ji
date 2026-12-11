@@ -337,11 +337,9 @@ export class ConversationContinuation {
         // deduped 标记（原承诺若已 steer，形态由其自身 verdict 兑现，与本调用无关）。
         return { delivery: "queued", deduped: true };
       }
-      const anchor = transcriptAnchorOf(record);
+      const sessionFile = piAnchorSessionFile(record);
       const steerBaseline =
-        anchor !== undefined && anchor.engine === "pi"
-          ? this.queue.steerOffsetBaseline(anchor.sessionFile)
-          : undefined;
+        sessionFile !== undefined ? this.queue.steerOffsetBaseline(sessionFile) : undefined;
       if (steerBaseline !== undefined && this.host.chatSteerAvailable(record)) {
         // 偏移量基座 = steer 写入点的 transcript 字节数：消费事实只可能追加在其后
         //（基座 undefined = 锚文件不在 → 保守排队，不进本分支）。
@@ -638,11 +636,6 @@ export class ConversationContinuation {
     };
     try {
       this.host.dispatchChatRound(record, {
-        // 多条聚合为一回合输入（§3.1：cancel 宽限窗内多条消息按序聚合）。
-        // [U4] reopen 降级回合：摘要前缀在前 + 用户消息在后（buildReopenSummaryPrompt
-        // 契约——「接续旧工作」框架先行，指令随后）。
-        // [U5] worktree 重建形态②：干净基线提示前缀（patch 备份路径——子 agent 与
-        // 用户双通道可见）。
         // 多条聚合为一回合输入（§3.1：cancel 宽限窗内多条消息按序聚合）。
         // [U4] reopen 降级回合：摘要前缀在前 + 用户消息在后（buildReopenSummaryPrompt
         // 契约——「接续旧工作」框架先行，指令随后）。

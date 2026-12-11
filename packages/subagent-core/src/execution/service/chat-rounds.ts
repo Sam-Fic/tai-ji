@@ -726,6 +726,7 @@ export class ChatRounds {
     // auth + 档位候选链对新模型完整裁决，§6.2 记录形态）——覆盖值后来失效（模型
     // 下架 / 凭据撤销 / frontmatter 档位不可用）在此抛错 → onRoundRejected 失败回合末
     // 分流（fail-fast 不降级，与显式指定不可用即抛错的现役语义同构）。
+    let identity: ResolvedIdentity;
     if (record.modelOverride !== undefined) {
       const resolvedOverride = this.deps.getModelService().resolveModel(
         record.agent,
@@ -742,39 +743,25 @@ export class ChatRounds {
       type MutableStampRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
       (record as MutableStampRecord).model = joinEngineModelRef(resolvedOverride.model);
       (record as MutableStampRecord).thinkingLevel = resolvedOverride.thinkingLevel;
-      this.kickOffChatRound(
-        record,
-        spec !== undefined
-          ? { ...spec.opts, task: input.task, worktree: record.worktreeHandle }
-          : { task: input.task, slug: record.slug, worktree: record.worktreeHandle },
-        { agent: record.agent, agentConfig: undefined, resolved: resolvedOverride },
-        input.signal,
-        PRIORITY_BACKGROUND,
-        input.resume,
-        {
-          onSettled: input.handlers.onSettled,
-          onRejected: input.handlers.onRejected,
-          onAbandoned: input.handlers.onAbandoned,
+      identity = { agent: record.agent, agentConfig: undefined, resolved: resolvedOverride };
+    } else {
+      // [R4/D6-④] 续聊 identity 重建对 record.model 判空：undefined = 用户未指定模型
+      //（引擎自身缺省解析）——跳过 splitEngineModelRef 重建、resolved.model 留空，
+      // 与首回合「缺席不盖章」同语义（禁空串哨兵：读侧水合归一后 "" 不再产生）。
+      const splitModel =
+        record.model !== undefined && record.model !== "" ? splitEngineModelRef(record.model) : undefined;
+      identity = {
+        agent: record.agent,
+        agentConfig: undefined,
+        resolved: {
+          model:
+            splitModel === undefined
+              ? undefined
+              : { id: splitModel.id, name: splitModel.name, provider: splitModel.provider, reasoning: false },
+          thinkingLevel: record.thinkingLevel,
         },
-      );
-      return;
+      };
     }
-    // [R4/D6-④] 续聊 identity 重建对 record.model 判空：undefined = 用户未指定模型
-    //（引擎自身缺省解析）——跳过 splitEngineModelRef 重建、resolved.model 留空，
-    // 与首回合「缺席不盖章」同语义（禁空串哨兵：读侧水合归一后 "" 不再产生）。
-    const splitModel =
-      record.model !== undefined && record.model !== "" ? splitEngineModelRef(record.model) : undefined;
-    const identity: ResolvedIdentity = {
-      agent: record.agent,
-      agentConfig: undefined,
-      resolved: {
-        model:
-          splitModel === undefined
-            ? undefined
-            : { id: splitModel.id, name: splitModel.name, provider: splitModel.provider, reasoning: false },
-        thinkingLevel: record.thinkingLevel,
-      },
-    };
     const opts: ExecuteOptions =
       spec !== undefined
         ? { ...spec.opts, task: input.task, worktree: record.worktreeHandle }

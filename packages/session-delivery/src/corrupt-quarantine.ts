@@ -133,16 +133,26 @@ function collectSalvageStarts(trimmed: string): number[] {
 }
 
 /** 单个出现点的段解析（段区间 = [at, 右邻出现点或行尾)：相邻出现点为界逐段独立解析）。 */
-function parseSalvageCandidate(trimmed: string, at: number, end: number): unknown | undefined {
-  let candidate: unknown
+function parseSalvageCandidate(trimmed: string, at: number, end: number): { row: unknown; id: string } | undefined {
+  let row: unknown
   try {
-    candidate = JSON.parse(trimmed.slice(at, end))
+    row = JSON.parse(trimmed.slice(at, end))
   } catch {
     return undefined
   }
-  if (outboxLineShapeError(candidate) !== undefined) return undefined
-  if (quarantinedRowIdOf(candidate) === undefined) return undefined
-  return candidate
+  if (outboxLineShapeError(row) !== undefined) return undefined
+  const id = quarantinedRowIdOf(row)
+  if (id === undefined) return undefined
+  return { row, id }
+}
+
+/** 整行是否为合法 outbox 行（含词表外未知行型）：合法行不归档不计损。 */
+function isWellFormedOutboxLine(trimmed: string): boolean {
+  try {
+    return outboxLineShapeError(JSON.parse(trimmed)) === undefined
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -179,11 +189,10 @@ function salvageCandidatesOf(trimmed: string, lineIndex: number, validRows: read
   for (let k = 0; k < starts.length; k++) {
     const at = starts[k] as number
     const end = k === 0 ? trimmed.length : (starts[k - 1] as number)
-    const candidate = parseSalvageCandidate(trimmed, at, end)
-    if (candidate === undefined) continue
-    const sid = quarantinedRowIdOf(candidate) as string
-    if (!salvageRowAccepted(validRows, lineIndex, sid, quarantinedRowKindOf(candidate))) continue
-    salvages.push({ at, row: candidate })
+    const parsed = parseSalvageCandidate(trimmed, at, end)
+    if (parsed === undefined) continue
+    if (!salvageRowAccepted(validRows, lineIndex, parsed.id, quarantinedRowKindOf(parsed.row))) continue
+    salvages.push({ at, row: parsed.row })
   }
   return salvages
 }
@@ -194,13 +203,7 @@ function salvageCandidatesOf(trimmed: string, lineIndex: number, validRows: read
  * 保持磁盘权威序），不按发现序倒装。
  */
 function scanCorruptQuarantineLine(trimmed: string, lineIndex: number, validRows: readonly QuarantineValidRow[]): QuarantineCorruptLine | undefined {
-  let wellFormed = false
-  try {
-    wellFormed = outboxLineShapeError(JSON.parse(trimmed)) === undefined
-  } catch {
-    wellFormed = false
-  }
-  if (wellFormed) return undefined // 合法行（含词表外未知行型）：不归档不计损
+  if (isWellFormedOutboxLine(trimmed)) return undefined // 合法行（含词表外未知行型）：不归档不计损
   const salvages = salvageCandidatesOf(trimmed, lineIndex, validRows)
   salvages.sort((a, b) => a.at - b.at)
   const salvage = salvages[0]?.row
@@ -254,18 +257,11 @@ function corruptLineCoveredOf(trimmed: string, validRows: readonly QuarantineVal
   for (let k = 0; k < starts.length; k++) {
     const at = starts[k] as number
     const end = k === 0 ? trimmed.length : (starts[k - 1] as number)
-    let candidate: unknown
-    try {
-      candidate = JSON.parse(trimmed.slice(at, end))
-    } catch {
-      continue
-    }
-    if (outboxLineShapeError(candidate) !== undefined) continue
-    const sid = quarantinedRowIdOf(candidate)
-    if (sid === undefined) continue
+    const parsed = parseSalvageCandidate(trimmed, at, end)
+    if (parsed === undefined) continue
     candidateSeen = true
-    const kind = quarantinedRowKindOf(candidate)
-    const inRegistry = validRows.some((v) => v.id === sid && (kind === 'record' ? true : v.kind === kind))
+    const kind = quarantinedRowKindOf(parsed.row)
+    const inRegistry = validRows.some((v) => v.id === parsed.id && (kind === 'record' ? true : v.kind === kind))
     if (!inRegistry) return false
   }
   return candidateSeen
@@ -347,7 +343,7 @@ export function assessCorruptLines(
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i]!.trim()
     if (trimmed === '') continue
-    if (scanCorruptQuarantineLine(trimmed, i, validRows) === undefined) continue
+    if (isWellFormedOutboxLine(trimmed)) continue
     corruptLines += 1
     if (!corruptLineCoveredOf(trimmed, validRows)) uncoveredLines += 1
   }

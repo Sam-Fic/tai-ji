@@ -128,7 +128,6 @@ async function sendBindingFrameCollectFailure(snapshot: RuntimeTargetSnapshot, e
  */
 async function handleBindingFrameFailure(
   snapshot: RuntimeTargetSnapshot,
-  enabled: boolean,
   beforeEnabled: boolean,
   failureDetail: string,
 ): Promise<never> {
@@ -258,7 +257,7 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
     const needsFrame = await resolveNeedsFrame(enabled, beforeConfig.enabled, snapshot)
     if (needsFrame && snapshot !== null) {
       const failureDetail = await sendBindingFrameCollectFailure(snapshot, enabled)
-      if (failureDetail !== null) await handleBindingFrameFailure(snapshot, enabled, beforeConfig.enabled, failureDetail)
+      if (failureDetail !== null) await handleBindingFrameFailure(snapshot, beforeConfig.enabled, failureDetail)
     }
     return buildRemoteAccessInfo(deps)
   })

@@ -40,13 +40,17 @@ export function detectTrigger(textUpToCursor: string): '/' | '#' | '@' | null {
   return null
 }
 
+function matchesTrigger(kind: CandidateKind, trigger: string): boolean {
+  if (trigger === '/') return kind === 'command' || kind === 'skill'
+  if (trigger === '#') return kind === 'session'
+  return kind === 'subagent'
+}
+
 /** 按触发符与输入过滤候选（前缀匹配；空 query = 全量） */
 export function filterCandidates(items: CandidateItem[], trigger: string, query: string): CandidateItem[] {
   const q = query.toLowerCase()
   return items.filter((it) => {
-    const triggerMatch =
-      trigger === '/' ? it.kind === 'command' || it.kind === 'skill' : trigger === '#' ? it.kind === 'session' : it.kind === 'subagent'
-    if (!triggerMatch) return false
+    if (!matchesTrigger(it.kind, trigger)) return false
     return q === '' || it.name.toLowerCase().startsWith(q)
   })
 }

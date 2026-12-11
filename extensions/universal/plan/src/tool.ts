@@ -319,15 +319,17 @@ function renderSelectTemplateResult(details: SelectTemplateDetails, theme: Theme
   return new Text(header + hint, 0, 0);
 }
 
+/** D7② 直通明示渲染行（无 plan-exec 技能不挂表单 / no-ask 全托管直通）。 */
+const COMPLETE_DIRECT_RENDER_NOTE: Partial<Record<NonNullable<CompleteDetails["execModeSource"]>, string>> = {
+  "no-exec-skills": "  无 plan-exec 技能，直接执行（未弹执行方式表单）",
+  "no-ask": "  no-ask 模式自动批准执行（未弹审批与执行方式表单）",
+};
+
 function renderCompleteResult(details: CompleteDetails, theme: Theme): Text {
   const header = theme.fg("success", `✓ Plan 已批准 → ${details.execMode}`) + "\n";
   const body = theme.fg("dim", `  ${details.planFilePath}`) + "\n";
-  // D7② 直通明示（无 plan-exec 技能不挂表单 / no-ask 全托管直通）：渲染同样不静默——用户知道为何没弹表单
-  const direct = details.execModeSource === "no-exec-skills"
-    ? theme.fg("dim", "  无 plan-exec 技能，直接执行（未弹执行方式表单）") + "\n"
-    : details.execModeSource === "no-ask"
-      ? theme.fg("dim", "  no-ask 模式自动批准执行（未弹审批与执行方式表单）") + "\n"
-      : "";
+  const directNote = details.execModeSource ? COMPLETE_DIRECT_RENDER_NOTE[details.execModeSource] : undefined;
+  const direct = directNote !== undefined ? theme.fg("dim", directNote) + "\n" : "";
   const info = theme.fg("dim", "  工具集已恢复");
   return new Text(header + body + direct + info, 0, 0);
 }
@@ -1278,6 +1280,12 @@ async function resolveCompleteChoice(
   return { kind: "mode", chosenMode: option.mode, skillEntryPath: option.skillEntryPath, pickedBy: "dialog" };
 }
 
+/** D7② 直通明示 result 正文追加行（无 plan-exec 技能 / no-ask 全托管直通）。 */
+const COMPLETE_DIRECT_RESULT_LINE: Partial<Record<NonNullable<CompleteDetails["execModeSource"]>, string>> = {
+  "no-exec-skills": "\nNo plan-exec skill was detected — executed directly (no execution-method dialog).",
+  "no-ask": "\nno-ask 模式自动批准执行（未弹审批与执行方式表单）。",
+};
+
 /**
  * complete 的 result 正文：goalInit 同步完成，追加 goal 结果行（D2）。
  * D7② 直通（no-exec-skills）明示一行——工具结果文案不得静默吞掉「没弹表单」的事实。
@@ -1288,12 +1296,7 @@ function completeResultText(
   execModeSource: "headless" | "no-exec-skills" | "dialog" | "no-ask",
 ): string {
   const base = `Plan approved. File: ${displayPath}`;
-  const directLine =
-    execModeSource === "no-exec-skills"
-      ? `\nNo plan-exec skill was detected — executed directly (no execution-method dialog).`
-      : execModeSource === "no-ask"
-        ? `\nno-ask 模式自动批准执行（未弹审批与执行方式表单）。`
-        : "";
+  const directLine = COMPLETE_DIRECT_RESULT_LINE[execModeSource] ?? "";
   if (goalOutcome === undefined) return base + directLine;
   return goalOutcome.started
     ? `${base}${directLine}\nGoal tracking started via /goal.`

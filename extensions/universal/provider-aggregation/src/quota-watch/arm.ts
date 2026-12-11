@@ -253,11 +253,14 @@ export function buildArmSuccessReceipt(
  * 单源 watch-store.ts（'not a regular file' / 'unreadable' 是不留证两类的全部取值）。
  */
 export function buildCorruptStateReceipt(reason: string, quarantined: boolean, statePath: string, impact: string): QuotaWatchReceipt {
-  const recovery = quarantined
-    ? '确认没有旧守望进程在运行后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试'
-    : reason === 'not a regular file'
-      ? '确认没有旧守望进程在运行后，移走或删除该文件再重试'
-      : '确认没有旧守望进程在运行后，修正该文件与所在目录的读取权限再重试'
+  let recovery: string
+  if (quarantined) {
+    recovery = '确认没有旧守望进程在运行后，删除状态目录下的 watch.json.corrupt-marker 与 .corrupt-* 备份再重试'
+  } else if (reason === 'not a regular file') {
+    recovery = '确认没有旧守望进程在运行后，移走或删除该文件再重试'
+  } else {
+    recovery = '确认没有旧守望进程在运行后，修正该文件与所在目录的读取权限再重试'
+  }
   return receipt('error', `守望状态文件损坏（${reason}），${impact}。状态文件：${statePath}。恢复动作：${recovery}`)
 }
 
@@ -400,6 +403,21 @@ interface RunningWatch { // oe-exempt:20261207:framework:进程内存档契约�
 export interface QuotaWatchServiceDeps { // oe-exempt:20261207:framework:服务装配面契约，单实现为设计终态
   getRouteView(routeId: string): RouteView | undefined
   readFreshQuotaSnapshots(nowMs: number): ReadonlyMap<string, RouteQuotaSnapshot>
+}
+
+/** overlay 非缺席降级分因 → 诊断与恢复文案表（与 OverlayDegradeKind 静态穷尽对齐）。 */
+const OVERLAY_FAULT_COPY: Record<Exclude<OverlayDegradeKind, 'absent'>, { cause: string; recovery: string }> = {
+  irregular: { cause: '路径被非常规文件占用', recovery: '移走该路径后重试' },
+  unreadable: { cause: '读取失败', recovery: '修正该文件的读取权限后重试' },
+  'invalid-json': { cause: '不是合法 JSON', recovery: '等下一次运行时刷新重写该文件，或移走该文件后重试' },
+  shape: { cause: '内容形状被域校验拒绝', recovery: '等下一次运行时刷新重写该文件，或移走该文件后重试' },
+}
+
+/** providers.json / models.json 读故障分因 → 恢复动作文案表。 */
+const CONFIG_FILE_FAULT_RECOVERY: Record<QuotaConfigFileReadFault['kind'], string> = {
+  irregular: '移走该路径后重试',
+  unreadable: '修正该文件的读取权限后重试',
+  'invalid-json': '修正该文件的 JSON 内容，或在 taiji 设置页为该 provider 重新配置额度查询后重试',
 }
 
 export class QuotaWatchService {
@@ -634,21 +652,10 @@ export class QuotaWatchService {
    * overlay 文件在场读不了/不合法时，坏的是缓存文件——回执指向 overlay 文件本身，
    * 不再回「无额度查询配置」把用户引去重配 provider。
    */
-  private overlayFaultReceipt(kind: OverlayDegradeKind, providerId: string, dataDir: string): QuotaWatchReceipt {
+  private overlayFaultReceipt(kind: Exclude<OverlayDegradeKind, 'absent'>, providerId: string, dataDir: string): QuotaWatchReceipt {
     const label = redactSecrets(displayProviderId(providerId))
     const overlayPath = getRemoteConfigCachePath(dataDir, 'quota-fetchers')
-    const cause = kind === 'irregular'
-      ? '路径被非常规文件占用'
-      : kind === 'unreadable'
-        ? '读取失败'
-        : kind === 'invalid-json'
-          ? '不是合法 JSON'
-          : '内容形状被域校验拒绝'
-    const recovery = kind === 'irregular'
-      ? '移走该路径后重试'
-      : kind === 'unreadable'
-        ? '修正该文件的读取权限后重试'
-        : '等下一次运行时刷新重写该文件，或移走该文件后重试'
+    const { cause, recovery } = OVERLAY_FAULT_COPY[kind]
     return receipt('error', `${label} 的远程额度配置文件无法使用（${cause}）：${overlayPath}。恢复动作：${recovery}`)
   }
 
@@ -661,11 +668,7 @@ export class QuotaWatchService {
    */
   private configFileFaultReceipt(providerId: string, path: string, fault: QuotaConfigFileReadFault): QuotaWatchReceipt {
     const label = redactSecrets(displayProviderId(providerId))
-    const recovery = fault.kind === 'irregular'
-      ? '移走该路径后重试'
-      : fault.kind === 'unreadable'
-        ? '修正该文件的读取权限后重试'
-        : '修正该文件的 JSON 内容，或在 taiji 设置页为该 provider 重新配置额度查询后重试'
+    const recovery = CONFIG_FILE_FAULT_RECOVERY[fault.kind]
     return receipt('error', `${label} 的配置文件读取失败（${quotaConfigFileReadFaultText(fault)}）：${path}。恢复动作：${recovery}`)
   }
 
