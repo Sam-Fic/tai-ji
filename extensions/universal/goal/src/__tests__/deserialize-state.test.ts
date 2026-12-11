@@ -3,10 +3,14 @@
  *
  * round-trip property 覆盖全字段 serialize→deserialize 双向一致性，替代手写还原用例。
  * 保留：throw 路径（缺必填）+ 向后兼容（缺 optional）+ 旧 tasks 字段忽略。
+ *
+ * persistence-no-progress-turns.test.ts 已并入本文件（test-growth files 并簇，2026-12-11）；
+ * 其 it 用例经本文件 @fast-check/vitest 的 it 透传（普通用例行为与 vitest it 等价）。
  */
 import { describe, expect } from "vitest";
 import { it, fc } from "@fast-check/vitest";
 
+import { NO_PROGRESS_HARD_LIMIT } from "@zhushanwen/extension-protocol";
 import { deserializeState, serializeState } from "../persistence";
 import { isTerminalStatus } from "../engine/goal";
 import type { GoalRuntimeState, GoalStatus } from "../engine/types";
@@ -217,5 +221,74 @@ describe("deserializeState — 旧数据迁移（time_limited → budget_limited
 		for (const status of STATUS_VALUES) {
 			expect(deserializeState({ ...FULL_DATA, status }).status).toBe(status);
 		}
+	});
+});
+
+// ═══════════════════════════════════════════════════════
+// 以下并入自 persistence-no-progress-turns.test.ts（test-growth files 并簇，2026-12-11）
+// fixture 与上方 FULL_DATA 形态不同（successCriteria 参数化、无 tasks 废弃字段），
+// 签名与语义不一致故加后缀共存；it 经上方 @fast-check/vitest 的 it 透传
+// ═══════════════════════════════════════════════════════
+
+/**
+ * noProgressTurns 反序列化范围夹紧测试（g2-card-05-P3 修复回归锚）。
+ *
+ * noProgressTurns 是无进展双阈值（C4）的判定基准：软阈值换升级文案、硬阈值自动
+ * 停止。手改 session 文件可写入越界值——不夹紧则一次脏读即跳过升级文案直触自动停。
+ * 有限整数夹紧 [0, NO_PROGRESS_HARD_LIMIT]；负值归 0、超上限归硬阈值、非整数归 0、
+ * 非有限数字（NaN/Infinity/非 number）维持既有防御性丢弃 → undefined（按 0 处理）。
+ */
+
+/** 构造必填字段齐全的持久化数据（fixture 与 criteria-array-migration.test.ts 同形，独立不跨 Wave 共享）。 */
+function makeNoProgressLegacyData(successCriteria: unknown): Record<string, unknown> {
+	return {
+		goalId: "g1",
+		objective: "test",
+		status: "active",
+		successCriteria,
+		tokensUsed: 0,
+		timeStartedAt: 1000,
+		timeUsedSeconds: 0,
+		budget: {},
+		budgetLimitSteeringSent: false,
+		lastBlockerReason: null,
+		tokenWarning70Sent: false,
+		tokenWarning90Sent: false,
+		lastTurnTokensUsed: 0,
+		currentTurnIndex: 0,
+	};
+}
+
+function deserializeWithNoProgressTurns(value: unknown): number | undefined {
+	return deserializeState({ ...makeNoProgressLegacyData(["c1"]), noProgressTurns: value }).noProgressTurns;
+}
+
+describe("deserializeState — noProgressTurns 夹紧 [0, NO_PROGRESS_HARD_LIMIT]", () => {
+	it("合法计数（0 / 硬阈值内）原样保留", () => {
+		expect(deserializeWithNoProgressTurns(0)).toBe(0);
+		expect(deserializeWithNoProgressTurns(2)).toBe(2);
+		expect(deserializeWithNoProgressTurns(NO_PROGRESS_HARD_LIMIT)).toBe(NO_PROGRESS_HARD_LIMIT);
+	});
+
+	it("负值归 0", () => {
+		expect(deserializeWithNoProgressTurns(-1)).toBe(0);
+	});
+
+	it("超上限夹紧到硬阈值", () => {
+		expect(deserializeWithNoProgressTurns(1e9)).toBe(NO_PROGRESS_HARD_LIMIT);
+	});
+
+	it("非整数归 0", () => {
+		expect(deserializeWithNoProgressTurns(2.5)).toBe(0);
+	});
+
+	it("非有限数字 / 非 number 维持防御性丢弃 → undefined（按 0 处理）", () => {
+		expect(deserializeWithNoProgressTurns(Number.NaN)).toBeUndefined();
+		expect(deserializeWithNoProgressTurns(Number.POSITIVE_INFINITY)).toBeUndefined();
+		expect(deserializeWithNoProgressTurns("3")).toBeUndefined();
+	});
+
+	it("字段缺席 → undefined（旧持久化数据按 0 处理）", () => {
+		expect(deserializeState(makeNoProgressLegacyData(["c1"])).noProgressTurns).toBeUndefined();
 	});
 });
