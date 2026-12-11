@@ -84,7 +84,7 @@ describe("subagent-actions", () => {
   	});
   });
 
-  // ── list reminder 全文锚定（LLM 直接消费文本锁，第四轮架构审查 Strong 项）──
+  // ── list reminder 全文锚定（LLM 直接消费文本锁，第四回合架构审查 Strong 项）──
 
   describe("list reminder 全文锚定", () => {
   	// 上方 reminder describe 只断言关键词——重构/顺手清理改写全文不会红。本 describe
@@ -455,13 +455,13 @@ describe("tool-prompt-contract", () => {
   }
 
   // ══════════════════════════════════════════════════════════════
-  // 旧名残留负锚（U-B1 验收条款③）：全部声明侧源文件零旧工具名指引
+  // 旧名残留负锚（U-B1 验落定款③）：全部声明侧源文件零旧工具名指引
   // ══════════════════════════════════════════════════════════════
 
   describe("旧名残留负锚（U-B1）：声明侧源文件零旧工具名指引", () => {
     // 负锚形态界定：backtick 精确包裹旧名（`subagent` / `workflow`）= 模型可见的
     // 工具名指引；代码标识符（registerSubagentTool）、两键控集合保留的旧名、历史注释
-    // 不在声明侧（验收条款③除外项）。旧调用形态 action:"start" 同属拆分前结构指引。
+    // 不在声明侧（验落定款③除外项）。旧调用形态 action:"start" 同属拆分前结构指引。
     const DECLARATION_SOURCES: Array<[string, string]> = [
       ["subagent-tool.ts", SUBAGENT_TOOL_SRC],
       ["tool-workflow.ts", TOOL_WORKFLOW_SRC],
@@ -541,9 +541,10 @@ describe("tool-prompt-contract", () => {
  *  B2  manage/message promptGuidelines 使用纪律锚：manage 含 "Never guess" + list 先行
  *      调用形状（subagent_start 侧 A6 的本工具落点）；message 含 session tree 归属
  *      纪律（nested 经其 parent——归属检查 record-access 直接父校验的模型可见范围）
- *  B3  schema subagentId 说明含忙时拒绝/复活副作用（"rejected (nothing is queued or
- *      interrupted)" / "starts a new round"）——必填字段说明是模型填参必读内容，
- *      v13.1 D1 起在途执行 = 忙时拒绝（不再打断入队；interrupt 只声明 no-op 本身）
+ *  B3  schema subagentId 说明含忙时受理/复活副作用（"accepted and queued" /
+ *      "delivered as a steer" / "starts a new round"）——必填字段说明是模型填参必读
+ *      内容，[subagent-message-steer] R10 改裁决起在途执行 = 受理入队 + steer 送达
+ *     （受理即持久勿重发；interrupt 只声明 no-op 本身）
  */
   describe("subagent_start description — 锚词保留清单（D2/D3 契约）", () => {
     it("体量上界：description ≤ 2400 字符（D2 目标区间 subagent 组 ≤8500 的分维护栏）", () => {
@@ -677,21 +678,26 @@ describe("tool-prompt-contract", () => {
       expect(messageGuidelines).toContain("through its parent");
     });
 
-    it("message 忙时拒绝/复活语义锚（B3）：subagentId 必填字段说明承载副作用，interrupt 只声明 no-op", () => {
+    it("message 忙时受理+steer/复活语义锚（B3）：subagentId 必填字段说明承载副作用，interrupt 只声明 no-op", () => {
       const schemaSrc = readFileSync(join(__dirname, "../subagent-tool-schema.ts"), "utf-8");
       // 只切 messageParam 块（cancel/close 处有同名 subagentId 声明，不在断言范围）
       const start = schemaSrc.indexOf("messageParam:");
       const end = schemaSrc.indexOf("forkFromParam:");
       if (start < 0 || end < 0 || end <= start) throw new Error("messageParam block not found");
       const block = schemaSrc.slice(start, end);
-      expect(block).toContain("rejected (nothing is queued or interrupted)");
+      // [subagent-message-steer] R10 改裁决：忙时不再拒绝——受理入队 + steer 送达，
+      // 受理即持久（勿重发纪律）。
+      expect(block).toContain("accepted and queued");
+      expect(block).toContain("delivered as a steer");
+      expect(block).toContain("do NOT resend");
       expect(block).toContain("starts a new round");
       expect(block).toContain("revives on the same id");
+      expect(block).not.toContain("rejected (nothing is queued or interrupted)");
       // 单源负锚：语义句不残留在 deprecated interrupt 字段说明里（interrupt 是块内
       // 最后一个声明，切到块尾即其声明全体）
       const interruptDecl = block.slice(block.indexOf("interrupt:"));
       expect(interruptDecl).toContain("Deprecated, no effect");
-      expect(interruptDecl).not.toContain("rejected (nothing is queued or interrupted)");
+      expect(interruptDecl).not.toContain("accepted and queued");
     });
 
     it("manage/message description 零 poll 措辞（A17 单源化）", () => {

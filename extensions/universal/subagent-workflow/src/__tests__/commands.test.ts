@@ -589,7 +589,8 @@ describe("rpc-command-handling", () => {
 
     it("message 正常（非 streaming）→ messageHandler 接线 + 留痕 entry 立即落盘", async () => {
       const record = makeRecord();
-      const deliverChatMessage = vi.fn();
+      // [subagent-message-steer] messageHandler 消费受理回执形态 {delivery, deduped}。
+      const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
       const getRecordForAction = vi.fn(() => record);
       const engineSupportsConversation = vi.fn(() => true);
       // [D4 聚合跟随] message/close 生产消费方 = service.chatActions
@@ -608,7 +609,7 @@ describe("rpc-command-handling", () => {
       // → 真实 messageHandler 跑通：deliverChatMessage(record, 还原后文本)
       expect(getRecordForAction).toHaveBeenCalledWith("sa-1", { allowReconnect: true });
       expect(engineSupportsConversation).toHaveBeenCalledWith(record);
-      expect(deliverChatMessage).toHaveBeenCalledWith(record, "第一条消息\n带换行");
+      expect(deliverChatMessage).toHaveBeenCalledWith(record, "第一条消息\n带换行", undefined);
       // 留痕：subagent-directive custom_message（§3.3.3——customType/content/details 契约）
       expect(sendMessageMock).toHaveBeenCalledTimes(1);
       const [msg, options] = sendMessageMock.mock.calls[0] as [
@@ -925,7 +926,7 @@ describe("rpc-command-handling", () => {
       }
     });
 
-    it("RPC + resume + model 目录查无 → 同步拒单 warning（tool 通道同款 D8 语义，不落覆盖记账）", async () => {
+    it("RPC + resume + model 目录查无 → 同步拒单 warning（tool 通道同款 D8 语义，不落覆盖记录）", async () => {
       injectModelServiceWith([{ provider: "p1", id: "m1" }]);
       try {
         const mockedResumeRun = vi.mocked(resumeRun);
@@ -1113,7 +1114,7 @@ describe("commands-resume", () => {
       expect(notifies[0]!.level).toBe("info");
     });
 
-    it("resume 显式 model 目录查无 → 同步拒单 warning（tool 通道同款 D8 语义，不落覆盖记账）", async () => {
+    it("resume 显式 model 目录查无 → 同步拒单 warning（tool 通道同款 D8 语义，不落覆盖记录）", async () => {
       injectModelServiceWith([{ provider: "p1", id: "m1" }]);
       const cmd = captureCommand();
       const { ctx, notifies } = makeCtx("tui");

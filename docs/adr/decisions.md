@@ -1365,6 +1365,15 @@ SIGTERM→SIGKILL 升级窗（pi-fixture.ts KILL_TIMEOUT_MS = 2s，dispose 与 a
 仅作用于测试自身 spawn 的账本内进程（pi-fixture-ledger.ts：spawn 入账 pid+pgid → 文件结束按账本
 事件驱动收割 → worker 被强杀后的残留按 ppid 事实收割）；测试进程非运行时机制（同第⑤项 e2e 断言
 语义超时的归属口径），退出收终归人不变；新增收割路径一律事件驱动，本升级窗只登记不扩大。
+
+**待裁决（2026-12-14 登记，dev-merge review 残留 dmg-r1-7）⑧候选：dev 基建父死自清**——
+`apps/electron/scripts/dev-instance.mjs` 的 installOrphanWatchdog（setInterval 5s 轮询
+`process.ppid !== initialPpid`，命中即自发 SIGTERM 走既有优雅退出链清整棵 dev 子树）。判定谓词是
+OS 确定性事实（父死后内核收养改 ppid，本机 Node v24 实证 process.ppid 为动态 getter），5s 仅
+检测延迟不参与判定，但形态为丁类「看门狗轮询」且不在白名单①-⑦内（出名单即违规）。实证：
+2026-12-08 三棵发起方异常死亡的 dev 树挂夜 23 小时无人认领。二选一待用户裁决：① 凭实证登记进
+白名单（作用域限定：仅 dev 装配器自身 spawn 树、仅父死事实触发、退出收终归人不变）；② 退役改
+人工路径（发起方退出收尸，父异常死亡场景重现挂夜孤儿）。裁决前运行时代码不动。
 ### ADR-0191 字体成为可配置维度：两层结构（核心只认家族名 / 来源层可插拔）+ 槽位变量回落链（2026-11-04 设计裁决，font-system；合并时自 ADR-0182 重编号）
 
 **决策**：把「用哪个字体」从构建期常量变成用户可配置项。四条核心拍板：**D1**——`--font-mono` 的权威从 Tailwind preset 硬编码收回 CSS 变量（preset `mono` 键改 `['var(--font-mono)']`），使 493 处 `class="font-mono"` 与 11 处 `var(--font-mono)` 同源；**D4**——定义 `FontSource` 接口（`list(): Promise<FontEntry[]>`），v1 实现两个真实变体（`SystemFontSource` 走 `queryLocalFonts`、`FileFontSource` 走 `pickFile → font:read-bytes → FontFace`），**不预留 `RemoteFontSource` 占位**（为零实现方的来源预留枚举值会让每处 switch 拖着不可达分支；远程源的「列表」是可下载目录≠已可用字体，`list()` 承载不了下载→落盘→注册→降级这条链）；**D8**——终值变量改「用户槽位 + 构建期栈」两层形态，槽位**必须不声明**（`--font-ui: ;` 是「已声明但值为空 token 流」，不触发 `var()` 缺省参数，会代入空 token——mono 侧前导逗号让整条声明非法，默认态就击穿全站字体栈，真机实测），只写槽位绝不写终值（写终值会以内联样式击穿回落链），清除走 `removeProperty`；**D12**——v1 不做远程下载（探查实测：npm 上不存在「中文 + 四档字重 + 体积可控」的包；英文字体即便只有一个 130KB 文件，配套的仍是多源降级、落域白名单校验、sha256、断点续传、进度与重试一整套机制，与「核心层只认字体名」这条主线无关）。
@@ -1602,3 +1611,19 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **关键取舍**：入口取 slash 命令而非可点击 chip（整条 runtime 与 renderer 派生链省去，S5 奥卡姆）；noAsk 字段显式不迁移（旧读剥离、新读缺省 false——跨版本重启重开 `/no-ask on`，开关态无可迁移数据）；软硬阈值包内常量不开放配置；受管会话不自动继承（runtime 侧无状态源，靠注入段声明由主 agent 在初始 prompt 交代）；进入时已挂起请求保留待用户作答（逐条终结的回包文案与 no-ask 相反）。
 
 **依据**：树形拆分 no-ask-mode 设计 docs/design.md（目标 G1-G11、功能 F 表、实体 E 表、开关与状态转移表）；实装锚点 = `extensions/universal/goal/src/`（契约/命令/注入段/双阈值）、`extensions/universal/{ask-user,permission,plan,scheduler,session-manager}/src/`、`extensions/taiji/canvas/src/marker-channel.ts`、`packages/extension-protocol/src/extensions/no-ask.ts`（单源）、`packages/pi-subagent-cli/src/child-env.ts`（孙进程快照）；约束不新增登记（单一事实源与无定时器已由 ADR-0122/ADR-0190 覆盖，字面量单源即机器检查面）。
+### ADR-0216 subagent_message 忙时受理：受理入队 + steer 送达 + 持久承诺（2026-12-12 用户裁决，subagent-message-steer）
+
+**裁决原文**：「实装改成排队，和现在直接在 composer 输入后发送等价，我没记错应该是 steer」。起点是一次真实故障：用户在 subagent 界面向在跑子代理发「卡住了」，消息被静默丢失并被标为取消（旧实现为打断 + 记用户取消）。v13.1 D1 曾把该通道改为显式忙拒（`subagent ... is busy with an in-flight execution — the message was not queued`），本裁决以「受理 + 排队」替换忙拒，并把送达形态定为 steer（与 composer 对在跑会话输入后发送同义）。
+
+**决策**：
+1. **忙时受理不拒**：`subagent_message` 对在途回合目标先落投递记录（`delivery-records/<recordId>.jsonl`，键 = record.id，先承诺后受理——persist 失败即受理拒绝，不产生「受理了但丢了」），回执 `{accepted:true, delivery:'steer'|'queued', deduped?}`；空闲行为不变（回合之间直派，回执 `delivery:'dispatched'`）。
+2. **送达形态 = 引擎插播**：新增协议正向方法 `steer`（additive，第 11 方法；`capabilities.steer` 位与执行通道成对进出）——pi 引擎 `steerActiveChild` 定位活跃子进程（runId = record.id）后写 prompt 命令（`streamingBehavior:'steer'`），busy 注入当前回合下一 LLM 调用、idle 开新回合（pi 权威裁决，与 composer 同一路径）；写入级事实应答（delivered:false = 承诺留守，非错误分型）。
+3. **裁决只认会话记录**：steer 写入成功 ≠ 送达——消费事实（transcript 出现该消息的 user entry）由回合落定边沿按锚点偏移量（steer 写入点的 transcript 字节数，写入前采样）裁 tail 裁决；未消费/无锚/读失败保守降级留守（宁可重投不可吞）。偏移量基座封堵历史同文误判。
+4. **补投边沿**（零定时器零轮询，ADR-0190 纪律）：① 下一回合边界（busy 留守承诺先于新消息 FIFO 聚合派发）；② 宿主 session_start 启动重放（`SubagentService.replayQueuedChatDeliveries`——archived/workflow-origin/在途回合收窄闸内补投）。幂等键 = 工具层 toolCallId（`clientUuid` 透传），同键重复受理只投一次（含已终局承诺的同键重发）。
+5. **失败路径不自动重试**（ADR-0122 ⑦）：回合失败后留守承诺等父 agent 下一动作或启动重放补投，不自动重派失败回合（防失败循环）；close force 回执 `pending:N` 计入本通道分量，归档 record 的承诺死信不上报复活。
+
+**不采用**：内存队列（无持久性——崩溃即丢，v13.1 D1 已删不回潮）；import `@zhushanwen/session-delivery` 进 core（D9 依赖闭包红线——改用结构镜像端口，宿主以 `createDiskDeliveryStore` 装配）；zcode 引擎补插播通道（无热注入通道，如实声明 unsupported，busy 消息回合边界送达）；送达回执等 pi 消费回执（挂死面——写入级事实 + 落定边沿裁决已闭环）；自动补投失败回合（失败循环 + 违反失败显式上报）。
+
+**关键取舍**：键 = record.id 而非 pi sessionId（record.id 是跨 reopen/revive 的稳定会话身份；pi sessionId 键族属主会话投递通道，同目录不同键族不碰撞）；首回合在途不 steer（无 sessionFile 锚 = verdict 无裁据基座，保守排队）；受理回执 `delivery:'steer'` 声明的是写入意图（协议应答落空由落定边沿降级，回执不回改——受理链不因插播失败中断）。
+
+**依据**：实装 = `packages/subagent-engine-sdk/src/protocol/methods.ts`（steer 方法）+ `packages/pi-subagent-cli/src/control-responses.ts`（steerActiveChild）+ `packages/pi-subagent-cli/src/pi-engine.ts`（steer:'native'）+ `packages/subagent-core/src/execution/service/chat-delivery-queue.ts`（承诺队列 + verdict）+ `conversation-continuation.ts`（onMessage 受理分支 + drainQueuedForReplay）+ `extensions/universal/subagent-workflow/src/chat-delivery-store.ts`（宿主装配）；约束不新增登记（零定时器由 ADR-0190 覆盖、core 依赖卫生由 D9 闭包检查覆盖）；镜像文档 = docs/domain-model.md（subagent 域 + 消息投递域不变量 3）+ docs/extensions/subagents/engine-development-guide.md §2.1/§3。

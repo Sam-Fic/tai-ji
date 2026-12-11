@@ -262,15 +262,16 @@ A subagent MAY call \`subagent_start\` itself (environment shows "Depth: N/10"; 
     // deferred（2026-10-23 裁决，ADR-0136 补记）：同 subagent_manage
     exposure: "deferred",
     promptSnippet: "Send a follow-up to a subagent, or fork-from an older one's history",
-    // D1 单源化终态：同 manage——schema 承载字段语义（message 的打断/复活语义在
+    // D1 单源化终态：同 manage——schema 承载字段语义（message 的受理/复活语义在
     // subagentId 字段说明），description 只留调用形状正例（B1），promptGuidelines
-    // 只留归属纪律。
-    description: `Continue a subagent: send a follow-up message, or restart from an older one's inherited history.
+    // 只留归属纪律与勿重发纪律。
+    description: `Continue a subagent: send a follow-up message, or restart from an older one's inherited history. Messages to a RUNNING subagent are accepted and queued — delivered as a steer into its current execution; do not resend after an accepted receipt.
 
 - {"action":"message","messageParam":{"subagentId":"sa-...","text":"continue with X"}}
 - {"action":"fork-from","forkFromParam":{"sourceSubagentId":"sa-...","prompt":"continue"}}`,
     promptGuidelines: [
       "Only message subagents you started in this session tree — a nested one (started by another subagent) answers through its parent, not you.",
+      "An accepted message to a running subagent is queued durably (steer) — never resend the same text after an accepted receipt; it would be delivered twice.",
     ],
     executionMode: "sequential",
     parameters: SubagentMessageParams,
@@ -396,7 +397,7 @@ const executeSubagentManage: SubagentManageExecuteCb = async (
 
 /** subagent_message 的 execute 实现（message / fork-from 两通道）。 */
 const executeSubagentMessage: SubagentMessageExecuteCb = async (
-  _toolCallId,
+  toolCallId,
   params,
   _signal,
   _onUpdate,
@@ -409,7 +410,15 @@ const executeSubagentMessage: SubagentMessageExecuteCb = async (
   }
   switch (params.action) {
     case "message":
-      return adapter({ action: "message", domain: await messageHandler(service, params.messageParam) }, toGuiCtx(ctx));
+      // [subagent-message-steer] toolCallId 作幂等键透传（messageHandler.clientUuid）：
+      // 同一次工具调用的重试形态（同 toolCallId）重复受理只投一次；不同调用各自新承诺。
+      return adapter(
+        {
+          action: "message",
+          domain: await messageHandler(service, { ...params.messageParam, clientUuid: toolCallId }),
+        },
+        toGuiCtx(ctx),
+      );
     case "fork-from":
       return adapter({ action: "fork-from", domain: await forkFromHandler(service, params.forkFromParam) }, toGuiCtx(ctx));
     default:

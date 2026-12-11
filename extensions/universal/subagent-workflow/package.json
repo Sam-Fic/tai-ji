@@ -29,7 +29,7 @@
     "src/subagents-events.ts",
     "src/workflow-events.ts",
     "src/workflow-notify.ts",
-    "src/delivery-records-count.ts",
+    "src/delivery-records-count.ts", "src/chat-delivery-store.ts",
     "src/host/",
     "src/injectors/",
     "src/interface/",

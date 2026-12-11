@@ -54,8 +54,13 @@ export interface SubagentChatActions {
   /** close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。 */
   closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult>;
   /** message 统一投递入口（modeless：全 record → ConversationContinuation.onMessage，
-   *  [H1 U6] interrupt 参数随 D2 打断统一语义退役）。 */
-  deliverChatMessage(record: RecordExecutionState, text: string): Promise<void>;
+   *  [H1 U6] interrupt 参数随 D2 打断统一语义退役；[subagent-message-steer] busy
+   *  受理入队 + steer 送达，返回受理回执形态）。 */
+  deliverChatMessage(
+    record: RecordExecutionState,
+    text: string,
+    clientUuid?: string,
+  ): Promise<{ delivery: import("./chat-delivery-queue.ts").ChatMessageDeliveryForm; deduped: boolean }>;
 }
 
 /**
@@ -76,6 +81,16 @@ export interface SubagentServiceInit {
    * close 回执省略 pending（未知不虚构 0）。
    */
   countUnsettledDeliveries?: (sessionId: string) => number | undefined;
+  /**
+   * [subagent-message-steer] chat 域投递承诺存储端口工厂（busy 目标的 subagent_message
+   * 受理入队承载；键 = record.id）。实现 = 宿主以 @zhushanwen/session-delivery
+   * createDiskDeliveryStore 装配（dir = <dataDir>/delivery-records，file =
+   * deliveryRecordsFileName(recordId)）。缺席 = busy 回落 v13.1 D1 忙时拒绝（npm
+   * 裸消费方语义不变；taiji 宿主恒注入）。
+   */
+  createChatDeliveryStore?: (
+    recordId: string,
+  ) => import("./chat-delivery-queue.ts").ChatDeliveryStorePort | undefined;
   /** W2: UI 请求处理回调（ask_user 扩展）。
    *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。 */
   uiRequestHandler?: UiRequestHandler;

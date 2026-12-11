@@ -32,7 +32,7 @@
 //      转发方法——天然兼容聚合化，壳装配零改动（清单①预判兑现）。
 //    - C-4（壳 dispose 直调 continuations.clear）：#14 Continuation 状态清理，壳 dispose
 //      编排消费——R4 领地，本单元留置不动（壳直调壳字段，非跨聚合写）。
-//    - close/cancel/dispose 对 Continuation 在途轮的打断（deps.abortContinuationRound
+//    - close/cancel/dispose 对 Continuation 在途回合的打断（deps.abortContinuationRound
 //      回调，同 C-5 邻接面；v13.1 D1 后队列清空语义随内存队列删除退场）。
 //    - [collect 退役] 原 cancelBackground 的 collectCoordinator.route 协作（#5
 //      SyncCollect 显式 getter 派生视图）随批机制退役删除。
@@ -71,7 +71,7 @@ const logger = getLogger("subagents");
  * 窄结构类型只声明聚合真实消费的通道（不整实例注入）。跨域边两类：
  * - 断言范围（assertReady）：close/cancel 入口的就绪门（本体在 SessionBaselines，壳转发）。
  * - 跨域汇聚回调（onRecordFinalizedCleanup / abortContinuationRound）：#14 Continuation
- *   协作范围的终态清理与在途轮打断（C-5），壳装配指向壳方法；R4 抽取后改指聚合显式接口。
+ *   协作范围的终态清理与在途回合打断（C-5），壳装配指向壳方法；R4 抽取后改指聚合显式接口。
  *   [collect 退役] 原显式接口协作 getCollectCoordinator（#5 SyncCollect route 投递）
  *   随批机制退役删除。
  */
@@ -95,10 +95,10 @@ export interface RecordLifecycleDeps {
    *  本体在壳）。disposeAllRecords/cancelBackground 直调点 + doFinalizeRecord
    *  deps.onFinalized 钩子统一经此回调。 */
   readonly onRecordFinalizedCleanup: (recordId: string) => void;
-  /** [C-5 邻接回调] Continuation 在途轮打断（#14 continuations Map 消费——cancel/
-   *  disposeAllRecords 的立即打断路径：中止轮级 signal + 废弃轮身份）。 */
+  /** [C-5 邻接回调] Continuation 在途回合打断（#14 continuations Map 消费——cancel/
+   *  disposeAllRecords 的立即打断路径：中止回合级 signal + 废弃回合身份）。 */
   readonly abortContinuationRound: (recordId: string) => void;
-  /** [U5] 在途轮查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。 */
+  /** [U5] 在途回合查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。 */
   readonly hasActiveContinuationRound: (recordId: string) => boolean;
   /**
    * [v13.1 D1a] 目标未结清投递承诺计数（close 回执 `pending:N` 的数据源）。
@@ -112,6 +112,12 @@ export interface RecordLifecycleDeps {
    * 缺席 = close 回执省略 pending（未知不虚构 0）。
    */
   readonly countUnsettledDeliveries?: (sessionId: string) => number | undefined;
+  /**
+   * [subagent-message-steer] chat 域投递承诺计数（close 回执 `pending:N` 的本通道分量）。
+   * 键 = record.id（承诺队列文件键族）；缺席/undefined = 本分量省略，与主通道分量
+   * 各自未知不虚构 0——两分量都在场时求和（同一 close 回执的两类未结清承诺）。
+   */
+  readonly countQueuedChatMessages?: (recordId: string) => number | undefined;
 }
 
 /**
@@ -130,12 +136,12 @@ export class RecordLifecycle {
    * SP-4: 关闭所有活跃 record——[U5 / §3.2.5 编排性关闭] 改**自动收起**（设计事件表
    * running+active --编排性关闭--> idle+archived 行 / K10 决策）：
    *
-   *   - **立即打断**在途轮（不挂起、不等收尾——主 session 已 fork/new，进程随宿主
-   *     回收）：record.controller.abort（级联轮级 signal）+ kill 链记账 + disarm +
-   *     Continuation 在途轮打断（deps.abortContinuationRound）；
+   *   - **立即打断**在途回合（不挂起、不等收尾——主 session 已 fork/new，进程随宿主
+   *     回收）：record.controller.abort（级联回合级 signal）+ kill 链记录 + disarm +
+   *     Continuation 在途回合打断（deps.abortContinuationRound）；
    *   - settle 回 idle：stopReason=interrupted-by-parent（parent-shutdown 走
    *     interrupted-by-restart——§3.2.2 host shutdown 行），**不终态化**（旧 CAS
-   *     closed+parent-* 退役）；在途轮置放弃轮标记（gate ②判据——迟到回注按标记
+   *     closed+parent-* 退役）；在途回合置放弃回合标记（gate ②判据——迟到回注按标记
    *     丢弃，v4 A-6 僵尸回执防御承接；归档静默 gate ①双重兜底）；
    *   - intent=archived（自动收起：旧 session 树内仍可 message 寻回——终态化会剥夺
    *     寻回，K10 不采用理由）；
@@ -156,8 +162,8 @@ export class RecordLifecycle {
     const runningRecords = this.deps.getStore().listRunningMutable();
     let count = 0;
     for (const record of runningRecords) {
-      // [嵌套连带关闭留痕] 活跃的嵌套子（depth>0）随父轮末回收被连带关闭 = 其在跑
-      // 工作丢失且宿主注册表无独立接管（U6「每轮=新进程」的结构性限制，2026-09-14
+      // [嵌套连带关闭留痕] 活跃的嵌套子（depth>0）随父回合末回收被连带关闭 = 其在跑
+      // 工作丢失且宿主注册表无独立接管（U6「每回合=新进程」的结构性限制，2026-09-14
       // 嵌套载体实测：子 workflow 尚未跑完即被 parent-shutdown 关闭，父方对失败无感
       // ——sa-6619371b/sa-d0885b60 现场）。顶层 record 的连带关闭是编排常态不另作声
       // 张；嵌套子的连带关闭值得显式留痕供编排方排查。
@@ -173,15 +179,15 @@ export class RecordLifecycle {
       // 回收侧 i：abort 在途 controller（排队的 acquire / 在途 signal listener 立即
       // 感知打断）。幂等：已 aborted 的 controller.abort() 是 no-op。
       record.controller?.abort();
-      // 回收侧 ii：杀链记账（SIGTERM + 立即 SIGKILL，收敛 T2④同款）。
+      // 回收侧 ii：杀链记录（SIGTERM + 立即 SIGKILL，收敛 T2④同款）。
       killRecordChildWithEscalation(record.id, `disposeAllRecords (${reason})`);
-      // 在途轮打断（Continuation 打断编排的 dispose 侧触发——立即打断不挂起，
+      // 在途回合打断（Continuation 打断编排的 dispose 侧触发——立即打断不挂起，
       // 在途执行随主 session 分叉作废）。
       this.deps.abortContinuationRound(record.id);
       // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点。
       this.promoteSessionFileFromEngineHandle(record);
       if (record.status === "running") {
-        // 放弃轮标记（通知 gate ②）：在途轮 {epoch, round}——迟到回注按两步判定
+        // 放弃回合标记（通知 gate ②）：在途回合 {epoch, round}——迟到回注按两步判定
         // 丢弃；标记随 settle 的 binding 快照持久化（跨重启有效）。
         record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
         const settled = this.deps.getStore().markSettled(record, stopReason);
@@ -253,7 +259,7 @@ export class RecordLifecycle {
    *   running + !force 且有在途执行
    *                         → **忙时拒绝** `{closed:false, running:true, hint}`（**零副作用**：
    *                           不置收尾意愿、不清队列、不 abort；父重试或改 force:true）
-   *   running + force:true  → cancel 语义立即打断（abort + settle interrupted + 放弃轮标记）
+   *   running + force:true  → cancel 语义立即打断（abort + settle interrupted + 放弃回合标记）
    *                           + 随即归档
    *   running + !force 且无在途执行
    *                         → 立即归档收尾（archiveIdleRecord）
@@ -280,8 +286,15 @@ export class RecordLifecycle {
     // 单源）：投递记录文件按目标 sessionId 命名，record.id 键永远读不到真实文件（把
     // 「未知」谎报成 0）。无 sessionFile（zcode record / pi spawn 窗未回填）= pending
     // 不可知 → 省略（不回落 record.id——回落即重犯键空间错位）。
+    // [subagent-message-steer] 本通道分量（record.id 键承诺队列）与主通道分量各自
+    // 未知不虚构 0，都在场时求和（两类未结清承诺同报）。
     const sessionId = record.sessionFile !== undefined ? sessionIdOfPiSessionFile(record.sessionFile) : undefined;
-    const pending = sessionId === undefined ? undefined : this.deps.countUnsettledDeliveries?.(sessionId);
+    const mainChannel = sessionId === undefined ? undefined : this.deps.countUnsettledDeliveries?.(sessionId);
+    const chatChannel = this.deps.countQueuedChatMessages?.(record.id);
+    const parts: number[] = [];
+    if (mainChannel !== undefined) parts.push(mainChannel);
+    if (chatChannel !== undefined) parts.push(chatChannel);
+    const pending = parts.length === 0 ? undefined : parts.reduce((sum, n) => sum + n, 0);
     return pending === undefined ? { closed: true } : { closed: true, pending };
   }
 
@@ -294,7 +307,7 @@ export class RecordLifecycle {
    *   （归档提示载体，载荷判据经 toNotifyRecord
    *   的 archived 分支落 closed+completed）。
    *
-   * 顺序约束 [v13.1 D1]：close 忙时拒绝后不存在「收尾轮归档」路径——本方法只由
+   * 顺序约束 [v13.1 D1]：close 忙时拒绝后不存在「收尾回合归档」路径——本方法只由
    * 立即路径调用（idle / 无在途执行 / force abort 收敛后）。归档即 gate ①静默，故
    * 调用时必须已在途执行落定（force 路径由 cancelBackground 的 settle 先行保证）。
    */
@@ -303,7 +316,7 @@ export class RecordLifecycle {
       await this.archiveWorktreeResources(record, source);
     }
     this.deps.getStore().markSettledOut(record);
-    // 归档点补发注销（pending-notifications registry 记账——通知由通知链自有路径）。
+    // 归档点补发注销（pending-notifications registry 记录——通知由通知链自有路径）。
     this.deps.getNotifyHost().emitPendingUnregister(record.id, "completed");
     // 「已收起」提示（[modeless 波1] 全 record——万物可续下归档提示对任何 record
     // 都有信息：record 仍在、可寻回复活）。归档后调用：toNotifyRecord 的 archived
@@ -340,13 +353,13 @@ export class RecordLifecycle {
   }
 
   /**
-   * 无在跑轮 record 的手动收起（close action 的 idle / 无活进程分支）。
+   * 无在跑回合 record 的手动收起（close action 的 idle / 无活进程分支）。
    *
    * 显式回收保活进程（归档后无人再杀它）。随后走 {@link archiveRecord} 归档编排
    * （不终态化——record 留内存 idle + archived，message 寻回可续聊）。
    */
   async archiveIdleRecord(record: RecordExecutionState): Promise<void> {
-    // [W3] 实际终止在引擎进程内（kill 链记账 + abort 驱动）。
+    // [W3] 实际终止在引擎进程内（kill 链记录 + abort 驱动）。
     killRecordChildWithEscalation(record.id, "archiveIdleRecord");
     await this.archiveRecord(record, "close(idle)");
   }
@@ -358,12 +371,12 @@ export class RecordLifecycle {
   // 机制删除：保活进程无超时回收，归档（close）与 dispose 是仅存的进程回收入口。
 
   // [v13.1 D1] closeAfterRound 挂起机制已整体退役：close 在途执行 = 忙时拒绝
-  // （父重试 / force:true），无「轮终再归档」消费点（chat 域与 one-shot 域同删）。
+  // （父重试 / force:true），无「回合结束再归档」消费点（chat 域与 one-shot 域同删）。
 
   // ── 域 #17 取消 ──
 
-  /** 取消 background record（[U5] cancel = 暂停这一轮：中断 + settle + 放弃轮标记，
-   *  不终态化）。false = record 非 running（无在途轮可中断——idle/已收尾态）。 */
+  /** 取消 background record（[U5] cancel = 暂停这一回合：中断 + settle + 放弃回合标记，
+   *  不终态化）。false = record 非 running（无在途回合可中断——idle/已收尾态）。 */
   cancel(id: string): boolean {
     this.deps.assertReady();
     const record = this.deps.getStore().getMutable(id);
@@ -372,49 +385,49 @@ export class RecordLifecycle {
   }
 
   /**
-   * 取消 background record——[U5 / §3.2.5 cancel 行] 新语义：abort 当前轮（Continuation
-   * D2 打断编排）→ settle 为 idle + stopReason=interrupted → **置放弃轮标记**
+   * 取消 background record——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
+   * D2 打断编排）→ settle 为 idle + stopReason=interrupted → **置放弃回合标记**
    * lastAbandonedRound={epoch, round}（通知 gate ②判据，随 settle 的 binding 快照
    * 持久化）。**不再终态化**（旧 CAS closed+cancelled + `.state` cancelled tombstone +
    * worktree cleanup + manifest cancelled 全部退役）——record 留内存 idle 随时可续聊
-   * （G4：cancel 不是处决）；取消轮不产生完成通知（settle 簿记既有承接——旧
-   * route(record) 完成回注删除，中断轮的迟到引擎帧由 gate ②标记判定丢弃）。
+   * （G4：cancel 不是处决）；取消回合不产生完成通知（settle 簿记既有承接——旧
+   * route(record) 完成回注删除，中断回合的迟到引擎帧由 gate ②标记判定丢弃）。
    *
-   * stop 手段（abort/kill/disarm/在途轮打断）无条件先执行：对 idle record 幂等无害，
-   * 且保证 cancel 语义 = 进程必死（[M6/T2④] kill 链 + escalation 保留——abort 轮级
-   * signal 驱动引擎停轮，kill 链对已退出子进程是幂等记账）。
+   * stop 手段（abort/kill/disarm/在途回合打断）无条件先执行：对 idle record 幂等无害，
+   * 且保证 cancel 语义 = 进程必死（[M6/T2④] kill 链 + escalation 保留——abort 回合级
+   * signal 驱动引擎停回合，kill 链对已退出子进程是幂等记录）。
    *
    * CAS：仅 running 放行（markSettled 内部判定）。没抢到（竞态已 settle）返回 false，
    * 不重复置标记（竞态赢家的 settle 语义优先——[A2-1] 防双收尾精神保留）。
    *
-   * @returns true = 中断完成；false = record 非 running（无在途轮，cancel 无对象）。
+   * @returns true = 中断完成；false = record 非 running（无在途回合，cancel 无对象）。
    */
   private cancelBackground(record: RecordExecutionState): boolean {
     record.controller?.abort();
-    // [M6/T2④] 显式 kill：abort 轮级 signal 驱动引擎停轮（cancel 帧 → 收敛），
+    // [M6/T2④] 显式 kill：abort 回合级 signal 驱动引擎停回合（cancel 帧 → 收敛），
     // killRecordChildWithEscalation 保证镜像/残留进程必死。
     killRecordChildWithEscalation(record.id, "cancelBackground");
-    // 在途轮打断（cancel 语义 = 停下这一轮；Continuation 实例保留：record 未消亡，
+    // 在途回合打断（cancel 语义 = 停下这一回合；Continuation 实例保留：record 未消亡，
     // 续聊经 continuationFor 复用）。
     this.deps.abortContinuationRound(record.id);
     // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
     // cancel 的 record 经 engineHandle 提升后落真实子文件）。
     this.promoteSessionFileFromEngineHandle(record);
     if (record.status !== "running") {
-      return false; // 无在途轮可中断（idle / 竞态已 settle）
+      return false; // 无在途回合可中断（idle / 竞态已 settle）
     }
-    // 置放弃轮标记（通知 gate ②判据）：在途轮 {epoch, round}。随 markSettled 的
-    // binding 快照持久化（跨重启有效——丢标记 = 中断轮迟到回注防双发失效）。
+    // 置放弃回合标记（通知 gate ②判据）：在途回合 {epoch, round}。随 markSettled 的
+    // binding 快照持久化（跨重启有效——丢标记 = 中断回合迟到回注防双发失效）。
     record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
     const persisted = this.deps.getStore().markSettled(record, "interrupted");
     if (!persisted) {
       // markSettled CAS 拒绝 = 竞态抢先收尾（同 [A2-1]——对方收尾语义优先，闭嘴
-      // 返回 false）。markSettled 对 .state 写失败 warn 后仍返回 true（轮收尾非终态，
+      // 返回 false）。markSettled 对 .state 写失败 warn 后仍返回 true（回合收尾非终态，
       // 内存态已收尾，磁盘侧滞后由下次收尾/接管补写）。
       return false;
     }
-    // pending-notifications：取消轮注销（进程已死从活跃差集移除；reason=interrupted——
-    // 词表映射 aborted）。取消轮不产生完成通知（设计 cancel 行——无需额外注销）。
+    // pending-notifications：取消回合注销（进程已死从活跃差集移除；reason=interrupted——
+    // 词表映射 aborted）。取消回合不产生完成通知（设计 cancel 行——无需额外注销）。
     this.deps.getNotifyHost().emitPendingUnregister(record.id, "interrupted");
     return true;
   }
@@ -438,7 +451,7 @@ export class RecordLifecycle {
         modelService: this.deps.getModelService(),
         pi: this.deps.getPi(),
         emitUnregister: (id, st) => this.deps.getNotifyHost().emitPendingUnregister(id, st),
-        // [F-5 修复] 同 closeChatIdle——chat 轮路由注销单一汇聚点钩子
+        // [F-5 修复] 同 closeChatIdle——chat 回合路由注销单一汇聚点钩子
         //（[H1 U2] 汇聚点扩为 onRecordFinalizedCleanup：路由注销 + Continuation 清理）。
         onFinalized: (id) => this.deps.onRecordFinalizedCleanup(id),
         sessionDir: this.deps.getSessionsDir(),
@@ -455,13 +468,13 @@ export class RecordLifecycle {
    * failed AgentResult。返回合成 result 供 runAndFinalize 继续返回（不 re-throw，
    * swallow 策略）。
    *
-   * [U5 / §3.2.2 事件表 settle 行] 失败轮**不终态化**（旧 closed+gc 一次性销毁退役）：
+   * [U5 / §3.2.2 事件表 settle 行] 失败回合**不终态化**（旧 closed+gc 一次性销毁退役）：
    * markRoundIdle failed（落 idle——与成功 SP-5 同形态 [two-state-convergence U4/D3]，
-   * 失败轮同样万物可续 G1；stopReason/批次派生视图归轮终簿记）。CAS 前置检查防
+   * 失败回合同样万物可续 G1；stopReason/批次派生视图归回合结束记录）。CAS 前置检查防
    * cancel/dispose 抢先 settle 后 double bookkeeping（与簿记之间无 await——单线程
    * 同步段原子）。
    *
-   * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败轮 record 留内存，
+   * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败回合 record 留内存，
    * worktree 随续聊保留 / 随归档（close）回收。
    */
   async finalizeFailed(record: RecordExecutionState, err: unknown): Promise<AgentResult> {
@@ -490,7 +503,7 @@ export class RecordLifecycle {
 
   /**
    * S1: 排队中被 abort（[U5] 非 workflow 对齐 cancelBackground 新语义：settle
-   * interrupted + 放弃轮标记，不终态化——排队窗 abort 与在途 abort 同为「用户取消」
+   * interrupted + 放弃回合标记，不终态化——排队窗 abort 与在途 abort 同为「用户取消」
    * 语义；workflow origin 维持 cancelled 终态化，D7 例外族）。
    */
   async finalizeAborted(record: RecordExecutionState): Promise<AgentResult> {
