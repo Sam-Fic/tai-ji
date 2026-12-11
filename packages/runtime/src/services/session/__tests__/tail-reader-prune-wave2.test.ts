@@ -15,7 +15,7 @@ import { initializeTailFile, scanTailLine, TAIL_READ_INLINE_MAX_BYTES } from '..
 import { scanTailFileChunk } from '../tail-reader-scan.js'
 import { buildFileLogSnapshotView } from '../file-log-service.js'
 import { readSegmentsSidecarSync } from '../tail-reader-snapshot.js'
-import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES } from '../chat-log-budgets.js'
+import { CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES } from '../chat-log-budgets.js'
 import { verifySessionLeafAfterReply } from '../session-leaf-verify.js'
 import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js'
 import { MessageBus } from '../../message-bus/message-bus.js'
@@ -611,20 +611,24 @@ describe('prune wave2 · B6-2 显式 history 超阈值解析按窗口收敛 + �
 })
 
 describe('prune wave2 · B6-3 segments sidecar 写入 + 读缓存', () => {
-  it('writeSegmentsMetadata 写入恒成功（无上界拒绝语义）：单条超大 / 超量条目均照常在册', async () => {
+  it('writeSegmentsMetadata 写入上界：单条超限显式拒绝；累计触顶 drop-oldest 淘汰并在回执带 evicted', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const store = new AttachmentStore({ trashFile: async () => {} })
     const sid = '66666666-6666-4666-8666-666666666666'
     await store.writeSegmentsMetadata(sid, { clientUuid: 'u-1', timestamp: 1, segments: [{ type: 'text', text: 'ok' }] })
-    // 旧「单条超限拒绝」已退役：80KB 单条照常写入（写入路径无条数/字节上界裁决）
-    await store.writeSegmentsMetadata(sid, { clientUuid: 'u-2', timestamp: 2, segments: [{ type: 'text', text: 'y'.repeat(80 * 1024) }] })
+    // [prune B6-3] 单条超限显式拒绝（throw → handler sendError，不截断不静默降级）：80KB > 64KB
+    await expect(store.writeSegmentsMetadata(sid, { clientUuid: 'u-2', timestamp: 2, segments: [{ type: 'text', text: 'y'.repeat(80 * 1024) }] })).rejects.toThrow()
+    // [prune RV-10] 累计触顶（512 条）后新条目从最旧起淘汰写入（不拒绝），回执带 evicted
+    let evictedTotal = 0
     for (let index = 0; index < 600; index += 1) {
-      await store.writeSegmentsMetadata(sid, { clientUuid: `u-bulk-${index}`, timestamp: index, segments: [{ type: 'text', text: 'x' }] })
+      const { evicted } = await store.writeSegmentsMetadata(sid, { clientUuid: `u-bulk-${index}`, timestamp: index, segments: [{ type: 'text', text: 'x' }] })
+      evictedTotal += evicted
     }
-    // 副作用断言：1 + 1 + 600 = 602 条全部在册（无拒绝、无淘汰）
+    // 副作用断言：u-1 + 600 条增量 → 淘汰至登记上限；最旧 89 条（u-1 + bulk-0..87）离场
     const sidecar = JSON.parse(readFileSync(join(root, 'ext-sessions', sid, 'attachments', 'segments.json'), 'utf-8')) as { entries: Array<{ clientUuid?: string }> }
-    expect(sidecar.entries.length).toBe(602)
-    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-1')
+    expect(sidecar.entries.length).toBe(SEGMENTS_SIDECAR_MAX_ENTRIES)
+    expect(evictedTotal).toBe(600 + 1 - SEGMENTS_SIDECAR_MAX_ENTRIES)
+    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-bulk-88')
     expect(sidecar.entries.at(-1)?.clientUuid).toBe('u-bulk-599')
   })
 

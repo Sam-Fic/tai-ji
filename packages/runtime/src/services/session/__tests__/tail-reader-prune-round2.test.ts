@@ -278,8 +278,8 @@ describe('prune round2 · RV-9 logDump 读失败回错误形态', () => {
   })
 })
 
-describe('prune round2 · RV-10 sidecar 写入无上界（drop-oldest 已退役）', () => {
-  it('超过登记上限（512 条）后新条目照常追加：写入恒成功，全部条目在册，无淘汰 warn', async () => {
+describe('prune round2 · RV-10 sidecar 累计触顶 drop-oldest', () => {
+  it('超过登记上限（512 条）后新条目淘汰最旧写入：写入恒成功，条数守恒，淘汰 warn 落日志且回执带 evicted', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666610'
     const store = new AttachmentStore({ trashFile: async () => {} })
@@ -288,18 +288,19 @@ describe('prune round2 · RV-10 sidecar 写入无上界（drop-oldest 已退役�
     for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) {
       await store.writeSegmentsMetadata(sid, entry(index))
     }
-    // 超过登记上限的第 513 条照常写入（无上界拒绝/淘汰语义）
-    await store.writeSegmentsMetadata(sid, entry(SEGMENTS_SIDECAR_MAX_ENTRIES))
-    // 旧 drop-oldest 的淘汰 warn 不再出现
-    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('sidecar-cap-drop-oldest'))).toBe(false)
+    // 超过登记上限的第 513 条照常写入（[prune RV-10] drop-oldest：不拒绝，淘汰最旧 1 条）
+    const { evicted } = await store.writeSegmentsMetadata(sid, entry(SEGMENTS_SIDECAR_MAX_ENTRIES))
+    expect(evicted).toBe(1)
+    // 淘汰 warn 落日志（含原因与条数）
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('sidecar-cap-drop-oldest'))).toBe(true)
     warnSpy.mockRestore()
     const sidecar = JSON.parse(readFileSync(join(root, 'ext-sessions', sid, 'attachments', 'segments.json'), 'utf-8')) as { entries: Array<{ clientUuid?: string }> }
-    expect(sidecar.entries.length).toBe(SEGMENTS_SIDECAR_MAX_ENTRIES + 1)
-    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-000000000000')
+    expect(sidecar.entries.length).toBe(SEGMENTS_SIDECAR_MAX_ENTRIES)
+    expect(sidecar.entries.at(0)?.clientUuid).toBe('u-000000000001')
     expect(sidecar.entries.at(-1)?.clientUuid).toBe(`u-${String(SEGMENTS_SIDECAR_MAX_ENTRIES).padStart(12, '0')}`)
   })
 
-  it('handler 回执恒空 payload（ack 语义，无 evicted 原因字段）', async () => {
+  it('handler 回执透传淘汰凭据（触顶写入回 evicted/reason，无淘汰空 payload）', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666611'
     const tailReaders = new TailReaderRegistry({ resolveFile: () => undefined, send: () => {}, instance: 'round2', isActive: () => true })
@@ -320,8 +321,8 @@ describe('prune round2 · RV-10 sidecar 写入无上界（drop-oldest 已退役�
     await vi.waitFor(() => {
       const reply = replies.at(-1)
       expect(reply?.type).toBe('session.writeSegments:result')
-      // ack 恒空 payload：无 evicted / reason（旧 drop-oldest 回执字段已退役）
-      expect(reply?.payload).toEqual({})
+      // [prune RV-10] 触顶写入（第 513 条）淘汰最旧 1 条：回执带 evicted/reason（RV2-12 消费端凭据）
+      expect(reply?.payload).toEqual({ evicted: 1, reason: 'sidecar-cap-drop-oldest' })
     })
   })
 })

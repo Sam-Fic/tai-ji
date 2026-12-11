@@ -52,6 +52,7 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/changeset-versionable.test.mjs',
   'scripts/__tests__/changeset-check.test.mjs',
   'scripts/__tests__/check-test-blind-wait.test.mjs',
+  'scripts/__tests__/check-mock-cycle.test.mjs',
   'scripts/__tests__/check-prompt-outposts.test.mjs',
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs',
   'scripts/__tests__/probe-registry.test.mjs',
