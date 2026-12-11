@@ -480,7 +480,7 @@ export interface SessionDeliveryRegistry {
   /**
    * 重放入口（v13.1 §1.4，api §4 `replayDeliveries(target)`）：按 target 单飞；数据源 =
    * store.loadAll() 全量记录（终局行不蒙住裁决，T9）；裁决只认会话记录（id 精确匹配
-   * = transcriptHasCustomDetailsId / 裸标记 / 全文包含三分，与既有重放同键）；命中 →
+   * = transcriptCustomDetailsVerdict / 裸标记 / 全文包含三分，与既有重放同键）；命中 →
    * markOk 销账；未命中 → 补投（每承诺每进程至多一次，重启 = 新生命周期）；会话记录
    * 读取失败 → 锁箱上报（T6）；corruptLines > 0 → 上报不重投（D4）。
    */
@@ -1660,7 +1660,7 @@ export function createSessionDeliveryRegistry(
    * ensureActive / markDispatchingIfIdle / 记账，刻意**不经** splitComposed（裸标记拆段）、
    * skill 注入（来源标注与内容都不得被注入改写）与 withDeliveryMarker。送达事实不在
    * prompt 受理处宣称：由 message_end / get_entries 的 details.deliveryId 复核（见
-   * confirmByMessageEnd / transcriptHasCustomDetailsId）。
+   * confirmByMessageEnd / transcriptCustomDetailsVerdict）。
    */
   async function deliverCustomOne(
     sessionId: string,
@@ -2062,33 +2062,6 @@ export function createSessionDeliveryRegistry(
   }
 
   /**
-   * custom_message 判重扫描（card-09-2 §6 / §4）：JSONL 中以 type:'custom_message' 落盘的
-   * 跨会话条目，凭据是 details.deliveryId（不是 content 里的裸标记）。命中即已送达 ——
-   * 投递记录重放只落终态记账、不重投；读取失败保守判未送达（必达优先，同 text 口径）。
-   * [BL-F1] 重放裁决通路用三态版（transcriptCustomDetailsVerdict）：读失败 ≠ miss。
-   */
-  async function transcriptHasCustomDetailsId(sessionId: string, rt: SessionRuntime, id: string): Promise<boolean> {
-    const client = rt.client
-    if (!client) return false
-    try {
-      const msg = (await client.getEntries()) as { data?: { entries?: unknown } }
-      const entries = msg.data?.entries
-      if (!Array.isArray(entries)) return false
-      return entries.some((entry) => {
-        const e = entry as { type?: unknown; customType?: unknown; details?: unknown }
-        return (
-          e.type === 'custom_message' &&
-          e.customType === SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE &&
-          customDeliveryIdOf(e.details) === id
-        )
-      })
-    } catch (e) {
-      warn('custom transcript read failed (treated as not delivered), sid=', sessionId, e)
-      return false
-    }
-  }
-
-  /**
    * [BL-F1] transcript 全文包含判定三态版（重放裁决专用）：'delivered' = 已送达；
    * 'miss' = 可读且未命中；'read-failed' = transcript 不可读（无附着 client / entries
    * 形状异常 / 读取抛错）——不可读时「未命中」不可知，调用方不得当 miss 补投
@@ -2172,7 +2145,7 @@ export function createSessionDeliveryRegistry(
    * - ①''' per-record 补投标记 skip（D-09/V-08）：本进程已补投过的承诺不再补——重放
    *   可重复触发不无限重投；重启 = 新生命周期可再补一次（at-least-once 准确定义）；
    * - ② transcript 判重（id 精确匹配，v13.1 F41 裁决键）：custom = JSONL custom_message
-   *   的 details.deliveryId（transcriptHasCustomDetailsId 零改造复用）；带标记 text =
+   *   的 details.deliveryId（transcriptCustomDetailsVerdict 三态裁决）；带标记 text =
    *   出站全文包含（transcriptHasExactText，[C04-1] 归属判据）；无标记 text 同函数同口径。
    *   命中 = 已送达：markOk 销账（ok 行）+ 既有终态记账链（submitToKernel + confirmDelivered，
    *   磁盘终局行单调累积闭环；内核判重吞掉的终局重报只补 ok，无副作用）；
@@ -3362,14 +3335,6 @@ export function createSessionDeliveryRegistry(
     if (!rt.handle.reviveDurableRecord(id, payload)) return false
     rt.revokeHoldSuppressed.delete(id)
     return true
-  }
-
-  /** [DR2-2] 改口复活行的 payload 重建（形态以内核活条目为准——记录已折叠无盘形态可循；非 text 保形换 content）。 */
-  function editedLiveRecordPayload(rt: SessionRuntime, id: string, content: string): DeliveryPayload | undefined {
-    const live = rt.handle.entriesFull().active.find((e) => e.id === id)
-    if (!live) return undefined
-    if (live.payload.kind !== 'text') return { ...live.payload, content }
-    return { kind: 'text', content: rt.unmarkedEntryIds.has(id) ? content : withDeliveryMarker(content, id) }
   }
 
   /** 出站裸标记尾附剥离（pending 撤销回执原文；标记不存在时原文返回）。 */

@@ -1,6 +1,6 @@
 // delivery-replay-verdict-fail.test.ts — [BL-F1] 重放裁决读三态行为锁（must-fix 批 A）。
 //
-// 缺陷形态：replayOneRecord 的裁决读（transcriptHasExactText / transcriptHasCustomDetailsId）
+// 缺陷形态：replayOneRecord 的裁决读（全文包含 / custom details 判重的布尔旧版）
 // 在 transcript 读失败时返回 false = miss → 补投——读失败窗内同文双投（与循环前 T6
 // 锁箱要防的形态同族）。修复后裁决读三态：'delivered' / 'miss' / 'read-failed'；
 // read-failed → lockTarget + 中止本轮循环（不补投），与循环前 T6 分支同一处置。
