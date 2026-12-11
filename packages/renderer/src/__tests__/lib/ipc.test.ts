@@ -269,7 +269,7 @@ describe('lib/ipc remote-access 封装（remote-use-mobile U1.5）', () => {
     const info = { enabled: true, token: 'a'.repeat(64), createdAt: '2026-09-19T00:00:00Z', urls: ['http://192.168.1.5:3210'] }
     const getImpl = vi.fn().mockResolvedValue(info)
     const rotateImpl = vi.fn().mockResolvedValue({ ...info, token: 'b'.repeat(64) })
-    const setImpl = vi.fn().mockResolvedValue({ ...info, restarted: true })
+    const setImpl = vi.fn().mockResolvedValue({ ...info, enabled: false })
     ;(window as { electronAPI?: unknown }).electronAPI = {
       getRemoteAccessInfo: getImpl,
       rotateRemoteAccessToken: rotateImpl,
@@ -278,7 +278,7 @@ describe('lib/ipc remote-access 封装（remote-use-mobile U1.5）', () => {
     const { getRemoteAccessInfo, rotateRemoteAccessToken, setRemoteAccessEnabled } = await import('@/lib/ipc')
     await expect(getRemoteAccessInfo()).resolves.toEqual(info)
     await expect(rotateRemoteAccessToken()).resolves.toEqual({ ...info, token: 'b'.repeat(64) })
-    await expect(setRemoteAccessEnabled(true)).resolves.toEqual({ ...info, restarted: true })
+    await expect(setRemoteAccessEnabled(true)).resolves.toEqual({ ...info, enabled: false })
     expect(setImpl).toHaveBeenCalledWith(true)
   })
 })

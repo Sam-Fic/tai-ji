@@ -6,8 +6,8 @@
  * 双 spawn 抢端口。修复 = promise 链串行队列（join 会让 toggle 拿到旧配置的
  * 启动结果，故串行而非共享）。
  *
- * 第二组 describe 覆盖 restartForConfigChange 本体（toggle 重启编排收敛进
- * supervisor）：广播时序（restarting 先于 stop）、队列并发不双 spawn、
+ * 第二组 describe 覆盖 restartForConfigChange 本体（配置变更重启编排收敛进
+ * supervisor；开关 toggle 重启路径已随 M2 免重启删除，现役生产调用方 = update 安装链）：广播时序（restarting 先于 stop）、队列并发不双 spawn、
  * 失败补 runtime-failed 终态广播后 reject 上抛。
  *
  * Mock 策略：stub 全链（spawn/stop/port/port-file/main-logger），spawnRuntimeProcess
@@ -99,7 +99,7 @@ describe('RuntimeSupervisor start() 并发串行化（AM2）', () => {
   })
 })
 
-describe('RuntimeSupervisor restartForConfigChange（toggle 重启编排收敛）', () => {
+describe('RuntimeSupervisor restartForConfigChange（配置变更重启编排；现役生产调用方 = update 安装链，开关 toggle 重启路径已随 M2 免重启删除）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })

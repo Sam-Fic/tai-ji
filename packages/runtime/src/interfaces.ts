@@ -496,6 +496,8 @@ export interface ISessionService {
   migrateImage(fromPath: string, sessionId: string, fileName: string): Promise<{ path: string }>
   /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖） */
   writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }>
+  /** 删除 attachments 附件文件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在 attachment-store；removed=false 是裁决不抛错，抛错仅校验失败/trash 失败 */
+  removeAttachment(sessionId: string, fileName: string): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }>
   /**
    * M3：标记源 session 已交接给新 session（内存写 handedOffTo + 磁盘写 handoff_marker）。
    * HandoffService 消费（绑具体类）。仅 active session 生效；非 active 源 session 按

@@ -39,6 +39,7 @@ import { WorktreeMessageHandler } from '../src/transport/worktree-message-handle
 const ROUTE_COVERAGE_EXEMPT: ReadonlyMap<ClientMessageType, string> = new Map([
   ['auth', '连接层鉴权握手首帧：connection-manager 在路由分发之前拦截处理（非 buildRoutes 认领形态）'],
   ['runtime.restart', '远程受控重启 RPC（desktop-remote-connect M1）：connection-manager 在路由分发之前拦截处理——受理后按约定退出码受控退出是传输层职责（进程生死语义，非业务 handler），与 auth 同位'],
+  ['runtime.remoteAccess', '远程访问开关免重启示换绑 RPC（desktop-remote-connect M2）：connection-manager 在路由分发之前拦截处理——监听 socket 换绑（close→listen）与关态踢非回环是传输层职责（监听拓扑语义，非业务 handler），与 runtime.restart 同位'],
   ['runtime.readiness', 'startup-readiness-and-current-state 设计 M0 契约期预留，实装随 M2/U6（见 protocol.ts 条目注释）'],
   ['tool.approve', '已删除的 no-op 占位：工具审批走 extension_ui_request 通道，renderer 从不发送（settings-message-handler 注释在案）'],
   ['tool.deny', '同 tool.approve：已删除的 no-op 占位'],

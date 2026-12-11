@@ -194,8 +194,7 @@
               <TtsPage v-else-if="view === 'tts'" />
               <WorktreePage v-else-if="view === 'worktree'" />
               <UpdatePage v-else-if="view === 'update'" />
-              <RemoteAccessPage v-else-if="view === 'remote-access'" />
-              <RemoteLinkPage v-else-if="view === 'remote-link'" />
+              <RemoteConnectionPage v-else-if="view === 'remote-access'" />
               <AppearancePage v-else-if="view === 'appearance'" :system="system" :is-active="activeView === 'appearance'" @update="onSystemUpdate" />
               <UsagePage v-else-if="view === 'usage'" />
             </div>
@@ -246,8 +245,7 @@ import WorktreePage from './worktree/WorktreePage.vue'
 import PiPresetsPage from './preset/PiPresetsPage.vue'
 import TtsPage from './tts/TtsPage.vue'
 import UpdatePage from './update/UpdatePage.vue'
-import RemoteAccessPage from './remote-access/RemoteAccessPage.vue'
-import RemoteLinkPage from './remote-link/RemoteLinkPage.vue'
+import RemoteConnectionPage from './remote-connection/RemoteConnectionPage.vue'
 import UsagePage from './usage/UsagePage.vue'
 import AppearancePage from './appearance/AppearancePage.vue'
 import NetworkPage from './network/NetworkPage.vue'
@@ -286,9 +284,10 @@ const DEFAULT_MENU_SECTION = 'provider'
 
 /**
  * 带「新增」小标的分区键集合（nav 徽标展示用；新分区上线短期保留，后续清退缩减为空）。
- * 当前 = 远程主机（desktop-remote-connect M1）。
+ * 当前为空（remote-link 新分区徽标随 M2 页面合并清退；机制保留——集合缩减为空即自动
+ * 不渲染徽标，后续新分区上线时在此登记分区键）。
  */
-const NEW_SECTION_KEYS: ReadonlySet<string> = new Set(['remote-link'])
+const NEW_SECTION_KEYS: ReadonlySet<string> = new Set<string>()
 
 type MenuId = string
 

@@ -194,7 +194,8 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
    * 时序：if child 活着 → 复用 → stop（清旧）→ findAvailablePort → spawn → writePortFile。
    * 复位主动停止标志（从任何路径进入时，清掉上次的 stopping）。
    *
-   * 并发串行化（AM2，TOCTOU 双 spawn 从根源修复）：toggle 入口（restartForConfigChange）
+   * 并发串行化（AM2，TOCTOU 双 spawn 从根源修复）：配置变更重启入口（restartForConfigChange；
+   * 现役生产调用方只剩 update 安装链 pi-prefetch——开关切换已改走换绑帧不经此）
    * 与启动链并发时，双方都可能通过幂等检查（检查在 await stop 之前完成）
    * → 双 spawn 抢端口。修复 = promise 链串行队列：
    * - 串行而非 join（共享同一 promise）：join 会让后到的 toggle 复用先到的启动结果——

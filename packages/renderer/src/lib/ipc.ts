@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -418,10 +418,11 @@ export async function chooseDirectory(): Promise<string | null> {
 }
 
 // ── 远程访问（设置面板连接信息：配置读取 / token 轮换 / 开关切换）─────────
-// 类型经 shared SSOT（RemoteAccessInfo / RemoteAccessToggleResult）——契约权威在
-// main bridge-handlers 的 handler 返回形态，类型声明三端共同 import。
+// 类型经 shared SSOT（RemoteAccessInfo）——契约权威在 main bridge-handlers 的 handler
+// 返回形态，类型声明三端共同 import。开关 IPC 返回同形（M2 E27：restarted 信封已删，
+// 换绑成败以 ack 为准，失败时 main 按四分派处置（恢复点击前值或回查 /health 落盘）后 reject）。
 
-/** web/mock 降级空态：关态 + 空 token + 无候选地址（面板渲染关态说明，不产死链接） */
+/** web/mock 降级空态：关态 + 空 token + 无候选地址（面板按关态渲染，无说明行，不产死链接） */
 const REMOTE_ACCESS_FALLBACK: RemoteAccessInfo = {
   enabled: false, token: '', createdAt: '', urls: [], mobileDistReady: false,
 }
@@ -449,10 +450,12 @@ export function rotateRemoteAccessToken(): Promise<RemoteAccessInfo> {
 }
 
 /**
- * 切换远程访问开关（开/关态变化且 runtime 在跑时 main 侧重启 runtime）。
+ * 切换远程访问开关（M2 免重启：main 写文件后经回环控制连接发换绑帧等 ack；ack 失败
+ * 或帧不可达时 main 按失败四分派处置——in-flight/reverted-to 恢复点击前开关值，其余
+ * 回查 /health 绑定面再落盘——并 reject，面板跟事实走）。
  * 无 IPC（web/mock）拒绝——写操作不假成功；调用方（面板）catch 后 toast 显形。
  */
-export function setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessToggleResult> {
+export function setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo> {
   return api?.setRemoteAccessEnabled
     ? api.setRemoteAccessEnabled(enabled)
     : Promise.reject(new Error(REMOTE_ACCESS_WRITE_UNAVAILABLE))
@@ -698,6 +701,8 @@ interface RemoteLinkBridge {
   rlConnect(payload: RemoteLinkConnectPayload): Promise<RemoteLinkConnectResult>
   rlDisconnect(): Promise<void>
   rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }>
+  rlDiscover(): Promise<RemoteDiscoverResult>
+  rlOnDiscoverResult(cb: (h: DiscoveredHost) => void): () => void
   rlHostsList(): Promise<RemoteHostView[]>
   rlHostsSave(payload: RemoteHostSavePayload): Promise<RemoteHostView>
   rlHostsRemove(payload: { id: string }): Promise<void>
@@ -735,6 +740,16 @@ export function rlDisconnect(): Promise<void> {
 /** 请求远端 runtime 受控重启。无 IPC 拒绝 */
 export function rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }> {
   return rl?.rlRestartRuntime() ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 局域网扫描（用户触发一次性）。无 IPC 拒绝 */
+export function rlDiscover(): Promise<RemoteDiscoverResult> {
+  return rl?.rlDiscover() ?? Promise.reject(new Error(RL_WRITE_UNAVAILABLE))
+}
+
+/** 订阅扫描发现主机推送（渐进渲染提示）。无 IPC 返回 no-op */
+export function rlOnDiscoverResult(cb: (h: DiscoveredHost) => void): () => void {
+  return rl?.rlOnDiscoverResult(cb) ?? (() => {})
 }
 
 /** 读取已保存的远程主机清单（token 已剥离的 RemoteHostView）。无 IPC 返回空清单 */

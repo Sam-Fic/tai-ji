@@ -1126,14 +1126,22 @@
     },
     {
       "id": "E2E-REMOTE-01",
-      "summary": "远程访问真机/仿真验收 S2-S8：手机连接全链 / 鉴权负面 / 关闭即消失 / token 生命周期 / 断连恢复 / 新建任务 / ask-user 双端（真机 + 同 WiFi，CDP 移动仿真先行）",
+      "summary": "远程访问真机/仿真验收 S2-S8：手机连接全链 / 鉴权负面 / 关闭即消失 / token 生命周期 / 断连恢复 / 新建任务 / ask-user 双端（真机 + 同 WiFi，CDP 移动仿真先行）；设置页远程连接（客户端卡 / 局域网扫描行与结果行）与运行期换绑（runtime.remoteAccess 帧 / 绑定面反查）",
       "scope": [
         "packages/runtime/src/transport/**",
+        "packages/runtime/src/infra/remote-access.ts",
+        "packages/runtime/src/infra/remote-access-wiring.ts",
         "packages/core/src/transport/**",
         "packages/mobile-renderer/src/**",
         "apps/electron/main/remote-access/**",
         "apps/electron/main/supervisor/process-control.ts",
-        "packages/renderer/src/components/settings/remote-access/**"
+        "apps/electron/main/remote-link/**",
+        "apps/electron/main/gateway/bridge-handlers.ts",
+        "packages/renderer/src/components/settings/remote-connection/**",
+        "packages/renderer/src/components/remote-link/**",
+        "packages/renderer/src/stores/remote-link.ts",
+        "packages/renderer/src/composables/useRemoteLink.ts",
+        "packages/shared/src/remote-link.ts"
       ],
       "layer": "L3",
       "assets": [
@@ -1151,7 +1159,7 @@
       "run": "（开发阶段手测链，已执行 2026-09-19 仿真验收——S2/S3/S4/S5/S7/S8 主链 PASS，两 blocker 见下）dev 实例（TAIJI_DEV_BACKGROUND=1）桌面面板开远程访问 → 取 LAN URL + token → 浏览器移动仿真（iPhone UA + 375x812 视口 + CDP 驱动）按设计 §4.2 场景逐条验：负面探针（curl 静态范围/路径穿越 400/WS 无·错 token close 1008/pre-auth 静默 10s）可脚本化复跑",
       "owner": "packages/mobile-renderer",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（来源设计 remote-use-mobile.md §4.3，档案已随 .tmp 清理：触发条件 = 触碰 connection-manager / use-connection / ws-client / 移动壳 / 远程访问配置侧）。asset 锚 = 被验能力本体（token 集合+静态托管 / D4 三分支连接装配），非验证剧本。S2-S8 含真实 LLM 轮次（streaming / 新建任务 / ask-user 闭环）故 L3；S3/S4/S5 负面与生命周期子项可脚本化（curl + WS 探针 + CDP）。2026-09-19 仿真验收结论：S2 连接全链（列表/streaming/发送/中断/桌面同屏/图片粘贴降级占位）PASS、S3 鉴权负面全 PASS、S4 关闭即消失（回环复位 + LAN 拒绝 + ambient env 伪造免疫）PASS、S5 token 生命周期四子链（坏链接不毁 storage / 重启免重扫 / 轮换热读落 token 视图 / 重扫覆盖）PASS、S7 新建任务链（含桌面侧栏同步）PASS、S8 ask-user 双端闭环（任一端作答即闭环）PASS；S6 断网恢复以 runtime 重启断连 + visibility 切前台重连等价覆盖（CDP offline 模拟无法切断已建立 WS——工具限制，真机开关 WiFi 留用户补验）。验收时点两 blocker（不阻塞链路断言、阻塞视觉形态断言；均已修复——① fix 8773e4f38：tokens.css 置顶 @tailwind 三指令补 Tailwind 入口，产物 CSS 工具类亲验恢复；② fix 280aa32bc：core utils/random-uuid 单一入口 + 19 处调用点全迁，非 secure context 走 RFC 4122 v4 fallback）。iOS Safari / Android Chrome 真机子项（CSP ws: 残差 / ITP / 触控体感）待用户补验"
+      "note": "R2 态（来源设计 remote-use-mobile.md §4.3，档案已随 .tmp 清理：触发条件 = 触碰 connection-manager / use-connection / ws-client / 移动壳 / 远程访问配置侧；M2 后扩到 remote-link（客户端卡 / 局域网扫描 / 绑定面反查 / 换绑编排落点：gateway bridge-handlers 失败回写分派、runtime infra remote-access 读侧、renderer remote-link store/dialog/useRemoteLink）与 shared remote-link 契约）。asset 锚 = 被验能力本体（token 集合+静态托管 / D4 三分支连接装配），非验证剧本。S2-S8 含真实 LLM 轮次（streaming / 新建任务 / ask-user 闭环）故 L3；S3/S4/S5 负面与生命周期子项可脚本化（curl + WS 探针 + CDP）。2026-09-19 仿真验收结论：S2 连接全链（列表/streaming/发送/中断/桌面同屏/图片粘贴降级占位）PASS、S3 鉴权负面全 PASS、S4 关闭即消失（回环复位 + LAN 拒绝 + ambient env 伪造免疫）PASS、S5 token 生命周期四子链（坏链接不毁 storage / 重启免重扫 / 轮换热读落 token 视图 / 重扫覆盖）PASS、S7 新建任务链（含桌面侧栏同步）PASS、S8 ask-user 双端闭环（任一端作答即闭环）PASS；S6 断网恢复以 runtime 重启断连 + visibility 切前台重连等价覆盖（CDP offline 模拟无法切断已建立 WS——工具限制，真机开关 WiFi 留用户补验）。验收时点两 blocker（不阻塞链路断言、阻塞视觉形态断言；均已修复——① fix 8773e4f38：tokens.css 置顶 @tailwind 三指令补 Tailwind 入口，产物 CSS 工具类亲验恢复；② fix 280aa32bc：core utils/random-uuid 单一入口 + 19 处调用点全迁，非 secure context 走 RFC 4122 v4 fallback）。iOS Safari / Android Chrome 真机子项（CSP ws: 残差 / ITP / 触控体感）待用户补验"
     },
     {
       "id": "E2E-REMOTE-02",
