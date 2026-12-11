@@ -1,5 +1,15 @@
 # @zhushanwen/pi-host-internals
 
+## 1.7.0
+
+### Minor Changes
+
+- ff2ac33ae: Prevent forged prompt markers from controlling durable user message identities.
+
+  **BREAKING（0.x 版本线按 pre-1.0 惯例以 minor 记录）**：`@zhushanwen/extension-protocol` 删除公共导出 `MODEL_SELECT_CUSTOM_TYPE` 及其 `src/extensions/model-select.ts` 模块；`@zhushanwen/pi-host-internals` 的 `model_select` 转发通道（`taiji:model-select` custom message）一并退役。迁移：模型切换改由 pi 落盘的 `model_change` entry 承载，runtime 经尾读确认（`buildSnapshotMessages`）与历史窗口（`liftHistoryToEntries`）两路喂 core `dispatchModelChangeEntry`，不再有 `taiji:model-select` custom message。
+
+- ff2ac33ae: 跨会话 agent 文本改走 pi custom_message：新增 session-manager-cross-send 契约（customType + details 来源 schema + assertCrossSessionSendDetails），extension-protocol 导出 SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE；pi-rpc 新增内部命令帧构造 buildInternalCustomMessageParams（对接 host-internals 的 `__taiji_cross_session_send__` 命令，桥接 pi RPC 命令面缺失的 custom message 能力）。
+
 ## 1.6.3
 
 ### Patch Changes

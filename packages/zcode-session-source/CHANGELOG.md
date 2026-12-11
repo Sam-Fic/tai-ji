@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-session-source
 
+## 0.2.13
+
+### Patch Changes
+
+- ff2ac33ae: chore: refresh dependency range (triggered by @zhushanwen/subagent-engine-sdk@0.14.1 → @zhushanwen/subagent-engine-sdk@0.15.0)
+
 ## 0.2.12
 
 ### Patch Changes
