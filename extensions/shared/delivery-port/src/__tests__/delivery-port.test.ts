@@ -298,7 +298,7 @@ describe("边沿即投与批组隔离（攒批窗已删）", () => {
 	it("同组多成员近同时到达 → 分组放行合成一条批消息（保留边界：pumpDirect/commitAsBatch 批形态）", () => {
 		const h = makeHost();
 		const port = createDeliveryPort(h.host);
-		// 同步段连续提交：首条触发的 pump 已取走首条，第二条在新一轮 pump 与首条
+		// 同步段连续提交：首条触发的 pump 已取走首条，第二条在新一回合 pump 与首条
 		// 内核注入的 merge-commit hold 窗内聚合——同通道批形态仍合法（保留边界断言）
 		port.deliver(defaultEnvelope({ id: "g-1", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "one", display: true, details: { id: "g-1", status: "closed", agent: "a", startedAt: T0 } } }));
 		port.deliver(defaultEnvelope({ id: "g-2", payload: { kind: "custom", customType: DEFAULT_NOTIFY_CUSTOM_TYPE, content: "two", display: true, details: { id: "g-2", status: "closed", agent: "a", startedAt: T0 } } }));
@@ -362,7 +362,7 @@ describe("compaction 等待降级与事件唤醒", () => {
 		const receipt = port.deliver(defaultEnvelope({ id: "c-1" }));
 		expect(receipt).toEqual({ kind: "accepted", id: "c-1" }); // 受理成功（落盘已完成）
 		expect(h.sent).toHaveLength(0); // 注入被 compaction 等待挂起
-		expect(h.outboxEntries()).toHaveLength(1); // 留账
+		expect(h.outboxEntries()).toHaveLength(1); // 保留记录
 
 		h.fireCompact(); // 终态边沿：标记复位 + 唤醒（idle 仍 false——唤醒不依赖 idle 翻转）
 		expect(h.sent).toHaveLength(1);
@@ -402,7 +402,7 @@ describe("compaction 等待降级与事件唤醒", () => {
 		expect(h.sent).toHaveLength(1); // 恰好一次（无双重注入）
 	});
 
-	it("注入 throw → 内核 retain 留账 + settleRejected 计数；恢复后 settled 边沿重投", () => {
+	it("注入 throw → 内核 retain 保留记录 + settleRejected 计数；恢复后 settled 边沿重投", () => {
 		const h = makeHost({ idle: true });
 		h.sendThrows.value = true;
 		const port = createDeliveryPort(h.host);
@@ -481,13 +481,13 @@ describe("失败保留策略（onFailure 覆写）", () => {
 		expect(h.ackEntries()[0]!["data"]).toEqual({ v: 2, id: "hd-r" }); // ack（无 outcome = 非 discard）
 	});
 
-	it("缺省（不传 onFailure）：首投经提交窗 hold 留守（设计内等待）；重投遇真注入 throw → retain 留账，恢复后边沿重投", () => {
+	it("缺省（不传 onFailure）：首投经提交窗 hold 留守（设计内等待）；重投遇真注入 throw → retain 保留记录，恢复后边沿重投", () => {
 		const h = makeHost({ idle: true });
 		h.sendThrows.value = true;
 		const port = createDeliveryPort(h.host);
 		expect(port.deliver(defaultEnvelope({ id: "rt-1" })).kind).toBe("accepted");
 		expect(h.ackEntries()).toHaveLength(0); // hold 非失败 + retain 留守：均无终局落盘
-		expect(port.metrics().settleRejected).toBe(1); // 真注入 throw（重投轮）已计数
+		expect(port.metrics().settleRejected).toBe(1); // 真注入 throw（重投回合）已计数
 		h.sendThrows.value = false;
 		h.fireSettled();
 		expect(h.sent).toHaveLength(1); // settled 边沿重投
@@ -535,7 +535,7 @@ describe("session_start 差集重放", () => {
 		expect(h.sent).toHaveLength(0);
 	});
 
-	it("v1 账本存量重放：notifyId 映射 id、通道映射、record→details；分组放行外部通道逐条", () => {
+	it("v1 记录集存量重放：notifyId 映射 id、通道映射、record→details；分组放行外部通道逐条", () => {
 		const h = makeHost({
 			entries: [
 				{ type: "custom", customType: V1_OUTBOX_CUSTOM_TYPE, data: { v: 1, notifyId: "leg-1", content: "legacy body", record: { notifyId: "leg-1" } } },
@@ -552,14 +552,14 @@ describe("session_start 差集重放", () => {
 		expect((byId.get("leg-1") as { details: Record<string, unknown> }).details["batch"]).toBeUndefined();
 	});
 
-	it("重放幂等：recover 二次调用零动作（在途条目不重复入账）", () => {
+	it("重放幂等：recover 二次调用零动作（在途条目不重复写入记录）", () => {
 		const h = makeHost();
 		const first = createDeliveryPort(h.host);
 		first.deliver(defaultEnvelope({ id: "ri-1" }));
 		first.dispose();
 		const second = createDeliveryPort(h.host);
 		expect(second.recover()).toBe(1);
-		expect(second.recover()).toBe(0); // 二次 recover：条目已入账（in-flight 等回执），不再重放
+		expect(second.recover()).toBe(0); // 二次 recover：条目已写入记录（in-flight 等回执），不再重放
 		// sent 2 条 = first 实例注入 1（投出未送达——无回执无 ack，差集合法重投）+ 重放 1
 		expect(h.sent).toHaveLength(2);
 	});
@@ -1097,7 +1097,7 @@ function makeCaptureHost() {
 }
 
 describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
-  it("空账本 loadAll：records / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
+  it("空记录集 loadAll：records / okIds / corruptLines 恒空（session-entry 介质无磁盘行型）", () => {
     const { host } = makeCaptureHost();
     const port = createDeliveryPort(host);
     const store = captured.store;
@@ -1147,7 +1147,7 @@ describe("store 装配面（v13.1 loadAll / markOk 适配契约）", () => {
     // 无 ack entry（no-op 不落盘）、hasTerminal 不翻（ok ≠ 终局）、快照不变
     expect(store.hasTerminal("store-facet-2")).toBe(false);
     expect(store.loadAll().records).toHaveLength(1);
-    // 差集重放仍视该条为未销账：同实例幂等（seenIds 挡重入）为 0，
+    // 差集重放仍视该条为未标记完成：同实例幂等（seenIds 挡重入）为 0，
     // 跨实例（dispose 后重建）差集命中重投——markOk 未制造第二事实源
     expect(port.recover()).toBe(0);
     port.dispose();

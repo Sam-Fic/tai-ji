@@ -5,11 +5,11 @@
 //  1. 注入参数逐字一致：port 内部对 steer 档条目的 host.sendMessage 调用与直发兜底
 //     完全同形（customType / content / display / {deliverAs:'steer', triggerTurn:true}），
 //     仅 details 追加端口送达凭据 deliveryId；
-//  2. 幂等键跨轮唯一：同 taskId 两轮 dispatch（不同键）各自注入不被判重吞掉；同键
+//  2. 幂等键跨回合唯一：同 taskId 两回合 dispatch（不同键）各自注入不被判重吞掉；同键
 //     重提被吞（恒定 taskId 会被端口按终局条目永久判重的对照锁）；
 //  3. 失败语义 forget（v13.1 D9 统一）：注入失败不写 discard（写点已退役）、首败留队
 //     + 注入失败计数显式上报、不自动重投（同实例 recover 幂等为 0）；
-//  4. 端口拒收（persist-failed）→ deliverDispatch throw → runtime 既有 failed 记账
+//  4. 端口拒收（persist-failed）→ deliverDispatch throw → runtime 既有 failed 记录
 //     路径在新返回值形态下仍工作，下个 tick 重试（新幂等键）照常注入；
 //  5. port 缺席 → 直发兜底：pi.sendMessage 参数与迁移前逐字一致 + warn 留痕。
 import { describe, expect, it, afterEach, vi } from 'vitest'
@@ -123,19 +123,19 @@ describe('PiSchedulerBackend.deliverDispatch（unified-delivery 迁移）', () =
     expect(outbox![1]).toMatchObject({ id: 'task-1:1000', timing: 'steer' })
   })
 
-  it('幂等键跨轮唯一：两轮 dispatch 各自注入不被判重吞掉；同键重提被吞（对照锁）', async () => {
+  it('幂等键跨回合唯一：两回合 dispatch 各自注入不被判重吞掉；同键重提被吞（对照锁）', async () => {
     const host = createPortHost()
     bindDeliveryPort(host)
     const backend = new PiSchedulerBackend(createCtx(), createFakePi().pi)
 
-    // 第一轮：键 task-1:1000 → 注入
+    // 第一回合：键 task-1:1000 → 注入
     await backend.deliverDispatch(DISPATCH_MSG, DISPATCH_OPTS, 'task-1:1000')
-    // 第二轮：新键 task-1:1030（每轮唯一）→ 不被第一轮终局/在途条目判重，照常注入
+    // 第二回合：新键 task-1:1030（每回合唯一）→ 不被第一回合终局/在途条目判重，照常注入
     await backend.deliverDispatch(DISPATCH_MSG, DISPATCH_OPTS, 'task-1:1030')
     expect(host.sendMessage).toHaveBeenCalledTimes(2)
 
     // 对照锁：同键重提（= 迁移前恒定 taskId 的形态）→ 端口判重吞掉，不第三次注入。
-    // 这正是幂等键必须含轮次维度的原因——恒定 taskId 从第二轮起任务永不再提醒。
+    // 这正是幂等键必须含回合维度的原因——恒定 taskId 从第二回合起任务永不再提醒。
     await backend.deliverDispatch(DISPATCH_MSG, DISPATCH_OPTS, 'task-1:1000')
     expect(host.sendMessage).toHaveBeenCalledTimes(2)
   })
@@ -145,7 +145,7 @@ describe('PiSchedulerBackend.deliverDispatch（unified-delivery 迁移）', () =
     bindDeliveryPort(host)
     const backend = new PiSchedulerBackend(createCtx(), createFakePi().pi)
 
-    // 受理即记账：注入失败不上抛（该轮提醒丢失交由显式上报呈现，调用方 failed 记账通道不感知首败）
+    // 受理即记录：注入失败不上抛（该回合提醒丢失交由显式上报呈现，调用方 failed 记录通道不感知首败）
     await expect(backend.deliverDispatch(DISPATCH_MSG, DISPATCH_OPTS, 'task-1:1000')).resolves.toBeUndefined()
 
     // v13.1 D9 失败政策统一：forget 的 discard 写点退役（失败不再无痕消失），
@@ -163,7 +163,7 @@ describe('PiSchedulerBackend.deliverDispatch（unified-delivery 迁移）', () =
     expect(host.sendMessage).toHaveBeenCalledTimes(1)
   })
 
-  it('端口拒收（persist-failed）→ throw → runtime failed 记账仍工作，下 tick 重试（新键）照常注入', async () => {
+  it('端口拒收（persist-failed）→ throw → runtime failed 记录仍工作，下 tick 重试（新键）照常注入', async () => {
     // 受理前落盘失败：outbox appendEntry 抛错 → deliver 返回 rejected → deliverDispatch throw
     const host = createPortHost({
       appendEntry: vi.fn((customType: string) => {
@@ -176,14 +176,14 @@ describe('PiSchedulerBackend.deliverDispatch（unified-delivery 迁移）', () =
     const runtime = new SchedulerRuntime(backend)
     const task = await runtime.addTask('retry-me', { mode: 'interval', intervalMs: 60000 })
 
-    // 第一轮：拒收 → failed 记账（lastStatus/pending/history），不 rethrow
+    // 第一回合：拒收 → failed 记录（lastStatus/pending/history），不 rethrow
     expect(await runtime.dispatchTask(task)).toBe(false)
     expect(task.lastStatus).toBe('failed')
     expect(task.pending).toBe(false)
     expect(task.history[task.history.length - 1]!.status).toBe('failed')
     expect(task.nextRunAt).toBeGreaterThan(0) // 未推进（failed 不 advance）→ 造到期后下 tick 重试
 
-    // 第二轮：恢复落盘（拒收是受理前瞬时故障），到期重派 → 新幂等键注入成功
+    // 第二回合：恢复落盘（拒收是受理前瞬时故障），到期重派 → 新幂等键注入成功
     host.appendEntry.mockImplementation(() => {})
     task.nextRunAt = 0
     await runtime.tickScheduler()
@@ -195,12 +195,12 @@ describe('PiSchedulerBackend.deliverDispatch（unified-delivery 迁移）', () =
       unknown,
     ]
     expect(message.content).toBe('retry-me')
-    // 重试轮新键 ≠ 第一轮键（rejected 键未登记、重试合法；nextDispatchEpoch 天然给新键）
+    // 重试回合新键 ≠ 第一回合键（rejected 键未登记、重试合法；nextDispatchEpoch 天然给新键）
     expect(message.details.deliveryId).toMatch(new RegExp(`^${task.id}:\\d+`))
     const outboxIds = host.appendEntry.mock.calls
       .filter(c => c[0] === OUTBOX_CUSTOM_TYPE)
       .map(c => (c[1] as { id: string }).id)
-    // 两次 outbox 写：第一轮（落盘抛错仍记录调用）+ 重试轮；两键不同
+    // 两次 outbox 写：第一回合（落盘抛错仍记录调用）+ 重试回合；两键不同
     expect(outboxIds).toHaveLength(2)
     expect(outboxIds[0]).not.toBe(outboxIds[1])
     expect(outboxIds[1]).toBe(message.details.deliveryId)

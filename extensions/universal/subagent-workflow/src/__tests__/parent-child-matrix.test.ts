@@ -140,7 +140,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("[U5] onParentFork：running record 编排性收尾（settle idle + interrupted-by-parent + 放弃轮标记，不终态化留内存可续聊）", () => {
+  it("[U5] onParentFork：running record 编排性收尾（settle idle + interrupted-by-parent + 放弃回合标记，不终态化留内存可续聊）", () => {
     const record = makeRunningRecord("sa-fork-1");
     store.register(record);
 

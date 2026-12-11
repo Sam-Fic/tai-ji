@@ -34,9 +34,9 @@ description: "使用或排查 @zhushanwen/pi-session-manager（agent-managed ses
    archive_session / delete_session 工具成功后的收尾即产出这两种应答）、
    `cancelled` / `orphaned`（静默注销，不产出通知）。应答经 50ms trailing debounce 攒批：
    分拣键 (sessionId, reason)，批身份 settleSeq/deathSeq——同一批合并为一条通知。
-4. **入账投递**：攒批结果经 `recordManagedNotify` → delivery-port 的 `port.deliver`
+4. **写入记录投递**：攒批结果经 `recordManagedNotify` → delivery-port 的 `port.deliver`
    提交（见下节），注入直达 pi 唯一队列（steer 档 + `triggerTurn: true`，pi 忙时入队
-   不拒、轮边界注入），送达回执按 notifyId 的 details-id 凭据匹配逐条处理完毕（ack entry）。
+   不拒、回合边界注入），送达回执按 notifyId 的 details-id 凭据匹配逐条处理完毕（ack entry）。
 
 通知文案形态：`Managed session "<label>" (<sessionId>) finished with status "<status>"
 (exit code: N). (fulfills N request(s))`；stderr 非空时附 Stderr tail（400 字截尾）；
@@ -44,7 +44,7 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 
 **合并与数量语义**：
 
-- 多条 queued 消息在同一轮消费合并为一次通知（fulfills N = 本批兑现笔数）；
+- 多条 queued 消息在同一回合消费合并为一次通知（fulfills N = 本批兑现笔数）；
 - `create_managed_session` 还返回 `lifetimeNotifyId`：session 终局死亡（exited/deleted）
   恒产出一次死亡通知，与结果通知相互独立；
 - 每 notifyId 至多一条通知（投递日志按 id 幂等判重），重放不重复发声。
