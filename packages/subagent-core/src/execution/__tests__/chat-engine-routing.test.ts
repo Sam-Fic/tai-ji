@@ -99,6 +99,12 @@ import { getGlobalConfigPath } from "../assembly/config.ts";
 import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import { createRecord } from "../persistence/execution-record.ts";
+// [subagent-message-steer] ChatRounds 层 steer 接线测试（承诺队列经 deps 注入）。
+import {
+  ChatDeliveryQueue,
+  type ChatDeliveryStorePort,
+  type ChatDeliveryStoreRecord,
+} from "../service/chat-delivery-queue.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
 // [v1 兼容层删除] 主 session 条目现行为「注册 + 终态两条小条目」（record-entry.ts v2）：
 // engine/engineHandle 的持久载体 = 终态条目，故断言改经 v2 投影辅助（与生产写侧
@@ -2245,5 +2251,122 @@ describe("D8 派发期对称校验（isPiRoute 分流点）", () => {
     // / 引擎缺省裁决；本替身不实现 validateModel = 原样透传语义）
     expect(zcodeLike.runs).toHaveLength(1);
     pending.catch(() => undefined); // 替身 run 永挂，防 unhandled rejection 噪音
+  });
+});
+
+// ============================================================
+// [subagent-message-steer] ChatRounds 层 steer 接线（getChatDeliveryQueue 注入 +
+// chatSteerAvailable/issueChatSteer 宿主闭包 + replayQueuedChatDeliveries 扫描）
+// ============================================================
+
+function makeMemoryChatStore(): ChatDeliveryStorePort & {
+  lines: ChatDeliveryStoreRecord[];
+  acked: Set<string>;
+} {
+  const store: ChatDeliveryStorePort & { lines: ChatDeliveryStoreRecord[]; acked: Set<string> } = {
+    lines: [],
+    acked: new Set<string>(),
+    persist(record) {
+      store.lines.push(record);
+    },
+    ack(id) {
+      store.acked.add(id);
+    },
+    hasTerminal(id) {
+      return store.acked.has(id);
+    },
+    loadUndelivered() {
+      return store.lines.filter((r) => !store.acked.has(r.id));
+    },
+    loadAll() {
+      return { records: [...store.lines], okIds: [], corruptLines: 0 };
+    },
+  };
+  return store;
+}
+
+describe("ChatRounds steer 接线（subagent-message-steer）", () => {
+  beforeEach(() => {
+    resetWorkflowWindowEngineStatesForTest();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "chat-steer-wiring-"));
+  });
+
+  afterEach(() => {
+    resetWorkflowWindowEngineStatesForTest();
+    clearEngines();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("busy deliverChatMessage → 引擎插播闭包达点（ChatRounds resolveRoundEnginePort 路由）+ 回执 steer", async () => {
+    registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
+    const ports: FakeWindowEnginePort[] = [];
+    usePerWindowGateway(ports);
+    const record = makeRunningRecord("steer-wire-1");
+    const store = makeMemoryChatStore();
+    const queue = new ChatDeliveryQueue(record.id, store);
+    const steerCalls: Array<{ runId: string; message: string }> = [];
+    const chatRounds = makeChatRounds(record, { getChatDeliveryQueue: () => queue });
+
+    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "steer-wire" });
+    await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
+
+    // 让回合保持 busy：首个 run 挂起（释放柄在测试手里）；翻位 steer 能力 + 插播成员。
+    let releaseRun!: (v: EngineRunResult) => void;
+    const port = ports[0]!;
+    port.run = async (task: AgentCallOpts, ctx: RunContext) => {
+      port.runCalls.push({ task, ctx });
+      return new Promise<EngineRunResult>((resolve) => {
+        releaseRun = resolve;
+      });
+    };
+    port.capabilities = () => ({ ...fakeCapabilities(), steer: "native" });
+    (port as EnginePort & { steer?: unknown }).steer = async (params: { runId: string; message: string }) => {
+      steerCalls.push(params);
+      return { delivered: true, requestId: "steer-req-1" };
+    };
+
+    const receipt = await chatRounds.deliverChatMessage(record, "change angle", "tc-1");
+    expect(receipt).toEqual({ delivery: "steer", deduped: false });
+    expect(steerCalls).toEqual([{ runId: record.id, message: "change angle" }]);
+    expect(store.lines).toHaveLength(1); // 受理即持久
+    releaseRun({
+      handle: { data: { v: 1, engineId: port.id, sessionRef: {}, adapterVersion: "fake-1" } },
+      outcome: { content: "done", engineId: port.id },
+    });
+  });
+
+  it("replayQueuedChatDeliveries：持有承诺的 idle record → 补投派发 + 兑现", async () => {
+    registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
+    const ports: FakeWindowEnginePort[] = [];
+    usePerWindowGateway(ports);
+    const record = makeRunningRecord("steer-wire-replay");
+    record.status = "idle";
+    const store = makeMemoryChatStore();
+    const queue = new ChatDeliveryQueue(record.id, store);
+    queue.enqueue("missed msg", "tc-9");
+    const mutable = record;
+    const chatRounds = makeChatRounds(record, {
+      getChatDeliveryQueue: () => queue,
+      getStore: () => ({
+        markRoundIdle: vi.fn((_id: string) => {
+          record.status = "idle";
+        }),
+        markRoundStarted: vi.fn(),
+        register: vi.fn(),
+        reportRecordTransition: vi.fn(),
+        listRunningMutable: vi.fn(() => [] as RecordExecutionState[]),
+        collectRecords: vi.fn(() => [
+          { id: record.id, status: record.status } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
+        ]),
+        getMutable: vi.fn(() => mutable),
+      } as unknown as ChatRoundsDeps["getStore"] extends () => infer R ? R : never),
+    });
+
+    chatRounds.replayQueuedChatDeliveries();
+    await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
+    expect(ports[0]!.runCalls[0]!.task.prompt).toBe("missed msg"); // 补投载荷 = 承诺文本
+    // revive 翻边断言刻意省略：替身 run 即时 resolve → 回合落定即回 idle，状态断言
+    // 与落定时序竞态（非本用例关注点）；补投与兑现两点已足证 drain 链路。
+    expect(queue.pendingCount()).toBe(0); // 补投即兑现
   });
 });
