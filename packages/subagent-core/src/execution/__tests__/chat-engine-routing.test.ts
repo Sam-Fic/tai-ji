@@ -2302,6 +2302,9 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     const ports: FakeWindowEnginePort[] = [];
     usePerWindowGateway(ports);
     const record = makeRunningRecord("steer-wire-1");
+    // steer 受理的锚基座 = sessionFile 在盘（verdict 裁据偏移量；无锚 → 保守排队）。
+    record.sessionFile = path.join(dataDir, "steer-wire-anchor.jsonl");
+    fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
     const store = makeMemoryChatStore();
     const queue = new ChatDeliveryQueue(record.id, store);
     const steerCalls: Array<{ runId: string; message: string }> = [];
