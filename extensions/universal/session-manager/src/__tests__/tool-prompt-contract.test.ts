@@ -352,7 +352,7 @@ describe("card-07-4: 工具描述与 includeArchived 语义一致（归档条目
 	it("card-07-4: send_to_session 目标语义改为未归档在册会话，旧『可见即可发』表述移除", () => {
 		const d = description("send_to_session");
 		expect(d).not.toContain("any session you can see in list_sessions");
-		expect(d).toContain("unarchived session from list_sessions");
+		expect(d).toContain("unarchived top-level (sidebar) session from list_sessions");
 		expect(d).toContain("archived:true");
 		expect(d).toContain("cannot be addressed by id");
 		expect(d).toContain("target session not found");
