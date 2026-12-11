@@ -631,7 +631,8 @@ describe("rpc-command-handling", () => {
 
     it("message 正常（streaming）→ 留痕走 deliverAs:nextTurn，不 steer 主 agent 当前 turn", async () => {
       const record = makeRecord();
-      const deliverChatMessage = vi.fn();
+      // [subagent-message-steer] messageHandler 消费受理回执形态 {delivery, deduped}。
+      const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
       // [D4 聚合跟随] message/close 生产消费方 = service.chatActions
       injectFakeService({
         chatActions: {
