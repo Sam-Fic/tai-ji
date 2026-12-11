@@ -77,7 +77,7 @@ describe("no-ask 激活：其余 7 工具不拦（marker 应答通道零触碰�
 		["create_managed_session", { cwd: "/tmp" }],
 		["send_to_session", { sessionId: "s1", prompt: "hello" }],
 		["read_session_history", { sessionId: "s1" }],
-		["list_my_sessions", {}],
+		["list_sessions", {}],
 		["get_session_status", { sessionId: "s1" }],
 		["abort_session", { sessionId: "s1" }],
 		["archive_session", { sessionId: "s1" }],

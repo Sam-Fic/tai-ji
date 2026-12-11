@@ -1415,6 +1415,133 @@ describe("registerPlanTool", () => {
   });
 
   // --- 收起态一行摘要（details.summary 约定，见 extension-conventions.md）---
+  // --- per-action 全量渲染器（PLAN_FULL_RENDERERS 查表逐格）---
+  describe("per-action renderers（renderFullByAction 查表逐格）", () => {
+    /** mock theme：renderPlanResult 只消费 fg，直通便于断言纯文本 */
+    const renderTheme = {
+      fg: (_token: string, text: string) => text,
+    } as unknown as Theme;
+
+    function renderFn(pi: { registerTool: unknown }): (
+      result: { content: Array<{ type: string; text?: string }>; details?: unknown },
+      options: unknown,
+      theme: Theme,
+    ) => { render: (width: number) => string[] } {
+      const tool = (pi.registerTool as ReturnType<typeof vi.fn>).mock.calls[0][0] as {
+        renderResult: (
+          result: { content: Array<{ type: string; text?: string }>; details?: unknown },
+          options: unknown,
+          theme: Theme,
+        ) => { render: (width: number) => string[] };
+      };
+      return tool.renderResult;
+    }
+
+    function renderText(pi: { registerTool: unknown }, details: unknown, options: unknown = { expanded: true }): string {
+      const component = renderFn(pi)(
+        { content: [{ type: "text", text: "content-fallback" }], details },
+        options,
+        renderTheme,
+      );
+      return component.render(400).join("\n");
+    }
+
+    it.each([
+      {
+        name: "enter：标题 + 技能行（有技能）",
+        details: { action: "enter", requirement: "plan the thing", skills: ["planning"] },
+        markers: ["✓ 已进入计划模式", "技能: planning", "只读规划"],
+      },
+      {
+        name: "enter：无技能时技能行省略",
+        details: { action: "enter", requirement: "plan the thing", skills: [] },
+        markers: ["✓ 已进入计划模式"],
+        absent: ["技能:"],
+      },
+      {
+        name: "select-template：模板名标题 + 章节顺序提示",
+        details: { action: "select-template", templateName: "feature-plan" },
+        markers: ["✓ feature-plan", "按模板章节顺序写 plan.md"],
+      },
+      {
+        name: "complete：execModeSource=no-exec-skills 直通明示",
+        details: { action: "complete", execMode: "execute", planFilePath: "docs/plan.md", execModeSource: "no-exec-skills" },
+        markers: ["✓ Plan 已批准 → execute", "docs/plan.md", "无 plan-exec 技能，直接执行", "工具集已恢复"],
+      },
+      {
+        name: "complete：execModeSource=no-ask 自动批准明示",
+        details: { action: "complete", execMode: "execute", planFilePath: "docs/plan.md", execModeSource: "no-ask" },
+        markers: ["no-ask 模式自动批准执行"],
+        absent: ["无 plan-exec 技能"],
+      },
+      {
+        name: "complete：常规来源无直通行",
+        details: { action: "complete", execMode: "execute", planFilePath: "docs/plan.md" },
+        markers: ["✓ Plan 已批准 → execute", "工具集已恢复"],
+        absent: ["直接执行", "自动批准"],
+      },
+      {
+        name: "complete-cancelled：入口解散（self）",
+        details: { action: "complete-cancelled", source: "self", reason: "" },
+        markers: ["✗ Plan mode 已退出", "工具集已恢复"],
+        absent: ["执行方式选择已中断"],
+      },
+      {
+        name: "complete-cancelled：外部解散（批准事实保留）",
+        details: { action: "complete-cancelled", source: "external", reason: "用户切走" },
+        markers: ["✗ 执行方式选择已中断", "用户切走 · 计划保持已批准态，可再调 plan(complete)"],
+        absent: ["工具集已恢复"],
+      },
+      {
+        name: "complete-later：批准未派发（不是解散）",
+        details: { action: "complete-later", choice: "稍后执行" },
+        markers: ["✓ 计划已批准 · 未派发执行", "稍后执行 · 需要时说『执行』或再调 plan(complete)"],
+      },
+      {
+        name: "abort：退出 + 工具集恢复",
+        details: { action: "abort" },
+        markers: ["✗ Plan mode 已退出", "工具集已恢复"],
+      },
+      {
+        name: "register-doc：文件名 + 版本 + 登记 hint",
+        details: { action: "register-doc", fileName: "design.md", version: 2 },
+        markers: ["✓ design.md (v2)", "产物已登记 · 全部完成后 plan(submit-review)"],
+      },
+      {
+        name: "submit-review：gui 通道等待审批条",
+        details: { action: "submit-review", channel: "gui", docsCount: 2 },
+        markers: ["✓ 审阅请求已提交（2 份文档）", "等待用户在 GUI 审批条操作"],
+        absent: ["文档已就绪"],
+      },
+      {
+        name: "submit-review：text 通道文档就绪",
+        details: { action: "submit-review", channel: "text", docsCount: 1 },
+        markers: ["文档已就绪，等待用户在对话中反馈"],
+        absent: ["GUI 审批条"],
+      },
+      {
+        name: "review-dismissed：搁置非失败（plan 模式保持）",
+        details: { action: "review-dismissed", docsCount: 3 },
+        markers: ["✓ 审阅已搁置（3 份文档保留）", "plan 模式保持，进度不变 · 等用户指示"],
+      },
+      {
+        name: "review-error：未提交 + 原因",
+        details: { action: "review-error", reason: "docs missing" },
+        markers: ["✗ 审阅请求未提交", "docs missing"],
+      },
+    ])("$name", ({ details, markers, absent }) => {
+      const { pi } = setup();
+      const text = renderText(pi, details);
+      for (const marker of markers) expect(text).toContain(marker);
+      for (const marker of absent ?? []) expect(text).not.toContain(marker);
+    });
+
+    it("无 details（非本工具形态结果）→ content 文本直通", () => {
+      const { pi } = setup();
+      expect(renderText(pi, undefined)).toBe("content-fallback");
+    });
+  });
+
   describe("details.summary（buildPlanSummary + renderResult 折叠分支）", () => {
     const renderTheme = {
       fg: (_token: string, text: string) => text,
