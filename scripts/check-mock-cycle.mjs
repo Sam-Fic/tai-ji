@@ -501,7 +501,7 @@ function collectViMockRegistrations(sf, abs, result) {
 }
 
 /** 环②：工厂导入的本地模块的顶层副作用（每 helper 至多报一处，豁免表优先）。 */
-function reportRule2HelperSideEffects({ factoryImports, abs, fileRel, result }) {
+function reportRule2HelperSideEffects({ factoryImports, fileRel, result }) {
   const rule2ReportedHelpers = new Set()
   for (const fi of factoryImports) {
     const helperRel = rel(fi.helperAbs)
@@ -561,7 +561,7 @@ function analyzeTestFile(abs) {
   const result = { hits: [], skippedNonLiteral: 0 }
   if (!sf) return result
   const { mockedMap, factoryImports } = collectViMockRegistrations(sf, abs, result)
-  reportRule2HelperSideEffects({ factoryImports, abs, fileRel, result })
+  reportRule2HelperSideEffects({ factoryImports, fileRel, result })
   reportRule1EvaluationCycles({ abs, mockedMap, fileRel, result })
   return result
 }

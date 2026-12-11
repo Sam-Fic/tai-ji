@@ -134,11 +134,7 @@ export class MemoryDeliveryStore implements DeliveryStore {
     return this.terminals.has(id)
   }
 
-  loadAll(): {
-    records: readonly DeliveryStoreRecord[]
-    okIds: readonly string[]
-    corruptLines: number
-  } {
+  loadAll(): ReturnType<DeliveryStore['loadAll']> {
     this.calls.loadAll++
     return {
       records: [...this.undelivered.values()],

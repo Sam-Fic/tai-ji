@@ -1,0 +1,236 @@
+/**
+ * RuntimeServer 可选 handler 装配与中央路由表构建。
+ *
+ * 从 server.ts 拆出以控制文件行数；装配顺序、条件判断、重复路由 fail-fast 语义
+ * 与原 RuntimeServer 内部方法保持严格等价。
+ */
+import type { WebSocket as WsType } from 'ws'
+import type { ClientMessage, ClientMessageType, ServerMessage } from '@taiji/shared'
+import type { ISessionService, IExtensionService, IPluginService } from '../interfaces.js'
+import type { GitService } from '../services/git-service.js'
+import type { FileService } from '../services/file-service.js'
+import type { IMessageBus } from '../services/message-bus/message-bus.js'
+import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
+import { UsageStatsService } from '../services/usage/usage-stats-service.js'
+import type { MessageHandlerContext } from './message-context.js'
+import type { RuntimeServerOptionalServices } from './server.js'
+import type { SessionMessageHandler } from './session-message-handler.js'
+import type { CanvasMessageHandler } from './canvas-message-handler.js'
+import { ExtensionMessageHandler } from './extension-message-handler.js'
+import { PluginMessageHandler } from './plugin-message-handler.js'
+import { SubagentMessageHandler } from './subagent-message-handler.js'
+import { GitMessageHandler } from './git-message-handler.js'
+import { FileMessageHandler } from './file-message-handler.js'
+import { WorkspaceMessageHandler } from './workspace-message-handler.js'
+import { ProjectMessageHandler } from './project-message-handler.js'
+import { WorktreeMessageHandler } from './worktree-message-handler.js'
+import { TerminalMessageHandler } from './terminal-message-handler.js'
+import { QuotaMessageHandler } from './quota-message-handler.js'
+import { TtsMessageHandler } from './tts-message-handler.js'
+import { UsageMessageHandler } from './usage-message-handler.js'
+import { PresetMessageHandler } from './preset-message-handler.js'
+import { BtwMessageHandler } from './btw-message-handler.js'
+
+export type RouteHandler = (msg: ClientMessage, ws: WsType) => Promise<unknown> | unknown
+
+type RouteEntry = readonly [ClientMessageType, RouteHandler]
+
+export type RoutableHandlers = {
+  extensionHandler: ExtensionMessageHandler
+  pluginMessageHandler: PluginMessageHandler
+  subagentMessageHandler: SubagentMessageHandler
+  gitMessageHandler?: GitMessageHandler
+  fileMessageHandler?: FileMessageHandler
+  workspaceMessageHandler?: WorkspaceMessageHandler
+  projectMessageHandler?: ProjectMessageHandler
+  worktreeMessageHandler?: WorktreeMessageHandler
+  terminalMessageHandler?: TerminalMessageHandler
+  quotaMessageHandler?: QuotaMessageHandler
+  ttsMessageHandler?: TtsMessageHandler
+  usageMessageHandler: UsageMessageHandler
+  presetMessageHandler?: PresetMessageHandler
+  btwMessageHandler?: BtwMessageHandler
+}
+
+export type AssembleRoutableHandlersDeps = {
+  messaging: MessageHandlerContext
+  optional: RuntimeServerOptionalServices
+  sessionService: ISessionService
+  extensionService?: IExtensionService
+  pluginService?: IPluginService
+  gitService?: GitService
+  fileService?: FileService
+  messageBus?: IMessageBus
+  extensionTimeoutMgr: ExtensionTimeoutManager
+  nextPushId: () => string
+  broadcast: (msg: ServerMessage) => void
+  broadcastProviderList: () => void
+}
+
+function assembleWorkspaceHandlers(deps: AssembleRoutableHandlersDeps) {
+  const { messaging, optional, sessionService, gitService, fileService, messageBus } = deps
+  const { workspace, project, worktree, terminal } = optional
+  return {
+    gitMessageHandler: gitService
+      ? new GitMessageHandler({
+        ...messaging,
+        sessionService,
+        gitService,
+        broadcastChangeSetInvalidated: (sessionId, reason) => {
+          messageBus?.publish(sessionId, {
+            type: 'message.changeSetInvalidated',
+            id: deps.nextPushId(),
+            payload: { sessionId, reason },
+          })
+        },
+      })
+      : undefined,
+    fileMessageHandler: fileService
+      ? new FileMessageHandler({ ...messaging, fileService })
+      : undefined,
+    workspaceMessageHandler: workspace
+      ? new WorkspaceMessageHandler({
+        ...messaging,
+        workspaceService: workspace,
+        worktreeService: worktree ?? null,
+      })
+      : undefined,
+    projectMessageHandler: project
+      ? new ProjectMessageHandler({
+        ...messaging,
+        projectStore: project,
+        broadcastProjectChanged: () => {
+          deps.broadcast({
+            type: 'project.changed',
+            id: deps.nextPushId(),
+            payload: {},
+          })
+        },
+      })
+      : undefined,
+    worktreeMessageHandler: worktree
+      ? new WorktreeMessageHandler({
+        ...messaging,
+        worktreeService: worktree,
+        gitService: gitService ?? null,
+      })
+      : undefined,
+    terminalMessageHandler: terminal
+      ? new TerminalMessageHandler({ ...messaging, terminalService: terminal })
+      : undefined,
+  }
+}
+
+function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
+  const { messaging, optional } = deps
+  const { quota, preset, btw, tts } = optional
+  return {
+    quotaMessageHandler: quota
+      ? new QuotaMessageHandler({
+        ...messaging,
+        quotaService: quota,
+        broadcastProviderList: deps.broadcastProviderList,
+      })
+      : undefined,
+    ttsMessageHandler: tts
+      ? new TtsMessageHandler({ ...messaging, ttsService: tts })
+      : undefined,
+    usageMessageHandler: new UsageMessageHandler({
+      ...messaging,
+      usageStatsService: new UsageStatsService(),
+    }),
+    presetMessageHandler: preset
+      ? new PresetMessageHandler({ ...messaging, presetService: preset })
+      : undefined,
+    btwMessageHandler: btw
+      ? new BtwMessageHandler({
+        ...messaging,
+        btwService: btw.service,
+        resolveMain: btw.resolveMain,
+      })
+      : undefined,
+  }
+}
+
+/** 装配全部除 settings / session / canvas / sessionManager 外的路由型 handler。 */
+export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): RoutableHandlers {
+  const { messaging, optional, sessionService } = deps
+  return {
+    extensionHandler: new ExtensionMessageHandler({
+      ...messaging,
+      sessionService,
+      extensionService: deps.extensionService,
+      extensionTimeoutMgr: deps.extensionTimeoutMgr,
+    }),
+    pluginMessageHandler: new PluginMessageHandler({
+      ...messaging,
+      pluginService: deps.pluginService ?? null,
+    }),
+    subagentMessageHandler: new SubagentMessageHandler({
+      ...messaging,
+      modelSwitchGateway: optional.subagentModelSwitchGateway,
+    }),
+    ...assembleWorkspaceHandlers(deps),
+    ...assembleFeatureHandlers(deps),
+  }
+}
+
+function entriesFrom<H extends { readonly handles: readonly ClientMessageType[] }>(
+  handler: H | undefined,
+  dispatch: (h: H, msg: ClientMessage, ws: WsType) => Promise<unknown> | unknown,
+): RouteEntry[] {
+  if (!handler) return []
+  return handler.handles.map((type) => [type, (msg: ClientMessage, ws: WsType) => dispatch(handler, msg, ws)] as const)
+}
+
+/** 构建 D1 中央分发表，并执行装配期重复路由键 fail-fast 检查。 */
+export function buildServerRoutes(params: {
+  replyPong: RouteHandler
+  sessionHandler: SessionMessageHandler
+  canvasHandler: CanvasMessageHandler
+  routable: RoutableHandlers
+}): Map<ClientMessageType, RouteHandler> {
+  const { replyPong, sessionHandler, canvasHandler, routable } = params
+  const entries: RouteEntry[] = [
+    ['ping', replyPong],
+    [
+      'session.compactBackground',
+      (msg, ws) =>
+        sessionHandler.handleSessionCompactBackground(
+          msg as Extract<ClientMessage, { type: 'session.compactBackground' }>,
+          ws,
+        ),
+    ],
+    ...entriesFrom(sessionHandler, (h, msg, ws) => h.handleSessionMessage(msg, ws)),
+    ...entriesFrom(routable.extensionHandler, (h, msg, ws) => h.handleExtensionMessage(msg, ws)),
+    ...entriesFrom(canvasHandler, (h, msg, ws) => h.handleCanvasMessage(msg, ws)),
+    ...entriesFrom(routable.pluginMessageHandler, (h, msg, ws) => h.handlePluginMessage(msg, ws)),
+    ...entriesFrom(routable.subagentMessageHandler, (h, msg, ws) => h.handleSubagentMessage(msg, ws)),
+    ...entriesFrom(routable.gitMessageHandler, (h, msg, ws) => h.handleGitMessage(msg, ws)),
+    ...entriesFrom(routable.fileMessageHandler, (h, msg, ws) => h.handleFileMessage(msg, ws)),
+    ...entriesFrom(routable.workspaceMessageHandler, (h, msg, ws) => h.handleWorkspaceMessage(msg, ws)),
+    ...entriesFrom(routable.projectMessageHandler, (h, msg, ws) => h.handleProjectMessage(msg, ws)),
+    ...entriesFrom(routable.worktreeMessageHandler, (h, msg, ws) => h.handleWorktreeMessage(msg, ws)),
+    ...entriesFrom(routable.terminalMessageHandler, (h, msg, ws) => h.handleTerminalMessage(msg, ws)),
+    ...entriesFrom(routable.quotaMessageHandler, (h, msg, ws) => h.handleQuotaMessage(msg, ws)),
+    ...entriesFrom(routable.ttsMessageHandler, (h, msg, ws) => h.handleTtsMessage(msg, ws)),
+    ...entriesFrom(routable.usageMessageHandler, (h, msg, ws) => h.handleUsageMessage(msg, ws)),
+    ...entriesFrom(routable.presetMessageHandler, (h, msg, ws) => h.handlePresetMessage(msg, ws)),
+    ...entriesFrom(routable.btwMessageHandler, (h, msg, ws) => h.handleBtwMessage(msg, ws)),
+  ]
+
+  const seen = new Set<ClientMessageType>()
+  const duplicates = entries
+    .map(([type]) => type)
+    .filter((type) => {
+      if (seen.has(type)) return true
+      seen.add(type)
+      return false
+    })
+  if (duplicates.length > 0) {
+    throw new Error(
+      `[server] duplicate route registration: ${duplicates.join(', ')} — handler handles lists must be disjoint (check the handles arrays of all message handlers)`,
+    )
+  }
+  return new Map(entries)
+}

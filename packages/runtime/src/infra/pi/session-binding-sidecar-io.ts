@@ -218,8 +218,12 @@ export function readBindingSidecar<T>(sidecarPath: string, decode: (binding: unk
       )
       return undefined
     }
-  } catch {
-    // lstat ENOENT = 从未绑定的正常态：继续走 readFileSync 的 ENOENT 安静分流。
+  } catch (e) {
+    // lstat ENOENT = 从未绑定的正常态，安静返回 undefined；非 ENOENT 与读失败同族 warn 一次并降级。
+    if (!isEnoent(e)) {
+      warnSidecarDegradedOnce(sidecarPath, `sidecar read failed (${toErrorMessage(e)})`)
+    }
+    return undefined
   }
   let raw: string
   try {

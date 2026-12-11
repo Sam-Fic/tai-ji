@@ -12,11 +12,17 @@
  * goal-state entry 是本包自有衍生数据（ADR-0141 树内域），遮蔽在派生点生效。
  */
 
+/** 遮蔽替换占位符。 */
+const MASK_PLACEHOLDER = "***"
+
 /** 保留首尾字符数（遮蔽形 head4***tail4）。 */
 const KEEP_EDGE_CHARS = 4
 
+/** 首尾两端数（head + tail）。 */
+const EDGE_SIDES = 2
+
 /** 首尾保留形态的最短命中长度（低于此整体 ***，避免 head/tail 重叠或放大）。 */
-const MIN_KEEP_EDGE_LENGTH = KEEP_EDGE_CHARS * 2 + 3
+const MIN_KEEP_EDGE_LENGTH = KEEP_EDGE_CHARS * EDGE_SIDES + MASK_PLACEHOLDER.length
 
 /**
  * 高置信密钥词形表（顺序即执行序：PEM 块最先——整块吞掉后块内 token 不再二次命中）。
@@ -39,8 +45,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 
 /** 单个命中 → 遮蔽形：首尾各 4 字符保留，中间 ***；过短命中整体 ***。 */
 function maskMatch(match: string): string {
-	if (match.length < MIN_KEEP_EDGE_LENGTH) return "***"
-	return `${match.slice(0, KEEP_EDGE_CHARS)}***${match.slice(-KEEP_EDGE_CHARS)}`
+	if (match.length < MIN_KEEP_EDGE_LENGTH) return MASK_PLACEHOLDER
+	return `${match.slice(0, KEEP_EDGE_CHARS)}${MASK_PLACEHOLDER}${match.slice(-KEEP_EDGE_CHARS)}`
 }
 
 /**

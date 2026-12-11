@@ -419,11 +419,11 @@ export function withCorruptLineQuarantine(
     },
     ...(typeof segments === 'function'
       ? {
-          attachSegments(id: string, segmentsValue: readonly unknown[]): void {
-            ensure()
-            segments.call(store, id, segmentsValue)
-          },
-        }
+        attachSegments(id: string, segmentsValue: readonly unknown[]): void {
+          ensure()
+          segments.call(store, id, segmentsValue)
+        },
+      }
       : {}),
     corruptQuarantineInfo(): CorruptQuarantineInfo {
       return { quarantined }

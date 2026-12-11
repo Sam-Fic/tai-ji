@@ -84,6 +84,7 @@
       "packages/runtime/src/services/message-bus/**",
       "packages/runtime/src/services/skill-registry.ts",
       "packages/runtime/src/services/scanners/**",
+      "packages/runtime/src/transport/server-routes.ts",
       "packages/runtime/src/utils/json-store.ts"
     ]
   },

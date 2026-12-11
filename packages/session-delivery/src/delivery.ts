@@ -370,6 +370,9 @@ const DEFAULT_CONFIG: Required<Omit<DeliveryConfig, 'dedupe' | 'onSettled' | 'st
 /** 派生视图默认窗口（D5③）；同时是 delivered 完整条目留存上限（环形）。 */
 const DEFAULT_DELIVERED_WINDOW = 50
 
+/** 失败日志正文遮蔽的最短正文长度阈值（超短正文易误伤错误文本中的无关片段）。 */
+const MIN_REDACT_PAYLOAD_CHARS = 8
+
 /** sendChecked 的挂起：resolve/reject 挂钩所属条目的 port.send 受理结果。 */
 interface CheckedWaiter {
   entry: KernelEntry
@@ -973,7 +976,7 @@ export function createDelivery(
     let out = raw
     for (const e of batch) {
       const content = e.msg.payload.content
-      if (content.length >= 8 && out.includes(content)) out = out.split(content).join('[redacted]')
+      if (content.length >= MIN_REDACT_PAYLOAD_CHARS && out.includes(content)) out = out.split(content).join('[redacted]')
     }
     return out
   }

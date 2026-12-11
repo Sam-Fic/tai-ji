@@ -545,7 +545,6 @@ async function udsD4() {
   }
   // 降级形态：无文件元数据的替身 store（隔离不可用）→ 维持保守上报不重投
   {
-    const promiseId = uid(0xd41)
     const corruptStore = {
       persist() {},
       ack() {},

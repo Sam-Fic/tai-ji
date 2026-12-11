@@ -92,13 +92,19 @@ function parseCrossSessionSendArgs(args: string): CrossSessionSendPayload {
   };
 }
 
+/** 来源 session id 缺失 sourceLabel 时的短 id 截断长度。 */
+const SOURCE_SESSION_ID_PREFIX_LEN = 8;
+
+/** 来源显示串最大长度（压平空白后截断，防 TUI 标题行过长）。 */
+const SOURCE_LABEL_MAX_CHARS = 200;
+
 /** 来源显示串：details.sourceLabel 优先，缺失/空白回退短 id；压平换行防 TUI 行注入。 */
 function crossSessionSourceLabel(details: CrossSessionSendProducer): string {
   const raw =
     typeof details.sourceLabel === "string" && details.sourceLabel.trim() !== ""
       ? details.sourceLabel
-      : details.sourceSessionId.slice(0, 8);
-  return raw.replace(/\s+/g, " ").slice(0, 200);
+      : details.sourceSessionId.slice(0, SOURCE_SESSION_ID_PREFIX_LEN);
+  return raw.replace(/\s+/g, " ").slice(0, SOURCE_LABEL_MAX_CHARS);
 }
 
 /** custom message content 防御性转文本（写侧恒 string；数组形态按 text 块拼回）。 */

@@ -96,6 +96,9 @@ import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 
+/** 启动重放扫描 record 列表的上限（与收尾/对账扫描同口径）。 */
+const REPLAY_DELIVERY_RECORD_SCAN_LIMIT = 500;
+
 /**
  * [H1 U2 / 红线②] stale-child 兜底的退出等待窗（ms）：镜像在途子进程活项时，协议
  * cancel（引擎侧 SIGTERM → pi trap flush → 退出）后的派发前兜底。pi 对裸 SIGTERM 做
@@ -596,87 +599,87 @@ export class ChatRounds {
     const created = new ConversationContinuation(
       record,
       {
-      dispatchChatRound: (rec, input) => this.dispatchChatRoundForContinuation(rec, input),
-      finalizeRoundOutcome: (rec, outcome) => this.finalizeRoundToIdle(rec, outcome),
-      notifyComplete: (rec) => this.deps.getNotifyHost().notifyComplete(rec),
-      notifyRecord: (n) => this.deps.getNotifyHost().notify(n),
-      killStaleChild: (id) => this.killStaleChildBeforeDispatch(id),
-      engineSupportsConversation: (rec) => this.engineSupportsConversation(rec),
-      reviveClosedRecord: (rec) => {
-        // D4 revive 宿主侧：register（跨重启重建后不在内存的形态）+ 迁移上报
-        //（W16 类外状态写点同构——entry 落盘，live/reload 视图同步）。
-        // [复活登记] 不在此发射——续跑回合的复活登记由回合开始写点（markRoundStarted 的
-        // emitPendingReviveRegister 注入位）统一承接：与回合结束注销同点成对，且覆盖
-        // onMessage / drain / reopen 三入口；此处发射会对「消息打断在途回合（D2，
-        // 无翻边发生）」的续聊误发幻影登记。
-        this.deps.getStore().register(rec);
-        this.deps.getStore().reportRecordTransition(rec);
-      },
-      // [U4 / §3.2.3] reopen 降级原语接线：锚失效 → store.markReopened（同 id 带
-      // 历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘）。
-      // [W1/R1 方案 A] 锚入参经 transcriptAnchorOf 单点派生（引擎中立判别联合——
-      // pi = sessionFile、zcode = engineHandle.sessionRef {sessionId,dbPath}，与
-      // 判活 isAnchorResolvable / fork 检查共享同一派生逻辑，无双源）。pi 锚取
-      // rec.sessionFile 派生键（每回合回填更新，绕开 transcriptRef 过渡死锚——D1b
-      // 清空后 transcriptRef 只在「重开已发生、新回合未确立」窗口内有值）；zcode 锚
-      // 派生自 engineHandle.sessionRef。undefined = 无锚（从未开跑）——无世代可
-      // 推进，返回 false 由调用方降级（派发检查按全新 session 直派，不在此路径：
-      // reviveOrThrow 仅在锚在且不可解析时调用本闭包）。
-      reopenRecord: (rec) => {
-        const anchor = transcriptAnchorOf(rec);
-        if (anchor === undefined) return false;
-        return this.deps.getStore().markReopened(rec, anchor);
-      },
-      // [U2b 修复回合/D2] 回合开始簿记（store.markRoundStarted）——Continuation 的唯一回合开始写点。
-      markRoundStarted: (rec) => {
-        this.deps.getStore().markRoundStarted(rec.id);
-      },
-      // [U5 / §3.2.5] worktree 绑定丢失自动重建（三失败形态在 outcome 判别联合内）。
-      // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（record/session/
-      // binding 全按 encodeCwd(cwd) 物理分区，扫得到 record 的进程 cwd 必与创建时
-      // 一致）；reconstruct 不再依赖注册表反查（收尾 cleanup 已删条目）。
-      rebuildWorktree: (rec) =>
-        this.deps.getWorktreeManager().reconstruct(this.deps.getCwd(), rec.id, rec.patchFile),
-      // [U5 / §3.2.5 形态②] apply 冲突用户可见提示（entry 落主 session，含 patch
-      // 备份路径——prompt 前缀通道由 Continuation worktreeNotice 承担，双通道互补）。
-      // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
-      notifyWorktreeConflict: (recordId, patchFile) => {
-        bestEffortPiCall(this.deps.getPi(), `worktree-rebuild-conflict entry (${recordId})`, (active) => {
-          active.appendEntry?.("subagent:worktree-rebuild-conflict", {
-            id: recordId,
-            patchFile,
-          });
-        });
-      },
-      // [subagent-message-steer] 引擎插播预检：capabilities.steer 位 native + 成员
-      // 在场 + 路由解析成功（fail-closed = false，回落排队形态）。
-      chatSteerAvailable: (rec) => this.chatSteerAvailable(rec),
-      // [subagent-message-steer] 引擎插播投递（fire-and-forget）：写入级事实经
-      // onOutcome 回流；协议错误/落空吞错降级（onOutcome(false)）+ best-effort 留痕
-      //——verdict（落定边沿）与重放（启动边沿）兑底，受理链不因插播失败中断。
-      issueChatSteer: (rec, text, onOutcome) => {
-        try {
-          const engine = this.resolveRoundEnginePort(rec);
-          const pending = engine.steer?.({ runId: rec.id, message: text });
-          if (pending === undefined) {
-            onOutcome(false);
-            return;
-          }
-          void pending
-            .then((res) => onOutcome(res.delivered === true))
-            .catch((err) => {
-              bestEffort(err, `chat steer protocol (${rec.id})`, "error");
-              onOutcome(false);
+        dispatchChatRound: (rec, input) => this.dispatchChatRoundForContinuation(rec, input),
+        finalizeRoundOutcome: (rec, outcome) => this.finalizeRoundToIdle(rec, outcome),
+        notifyComplete: (rec) => this.deps.getNotifyHost().notifyComplete(rec),
+        notifyRecord: (n) => this.deps.getNotifyHost().notify(n),
+        killStaleChild: (id) => this.killStaleChildBeforeDispatch(id),
+        engineSupportsConversation: (rec) => this.engineSupportsConversation(rec),
+        reviveClosedRecord: (rec) => {
+          // D4 revive 宿主侧：register（跨重启重建后不在内存的形态）+ 迁移上报
+          //（W16 类外状态写点同构——entry 落盘，live/reload 视图同步）。
+          // [复活登记] 不在此发射——续跑回合的复活登记由回合开始写点（markRoundStarted 的
+          // emitPendingReviveRegister 注入位）统一承接：与回合结束注销同点成对，且覆盖
+          // onMessage / drain / reopen 三入口；此处发射会对「消息打断在途回合（D2，
+          // 无翻边发生）」的续聊误发幻影登记。
+          this.deps.getStore().register(rec);
+          this.deps.getStore().reportRecordTransition(rec);
+        },
+        // [U4 / §3.2.3] reopen 降级原语接线：锚失效 → store.markReopened（同 id 带
+        // 历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘）。
+        // [W1/R1 方案 A] 锚入参经 transcriptAnchorOf 单点派生（引擎中立判别联合——
+        // pi = sessionFile、zcode = engineHandle.sessionRef {sessionId,dbPath}，与
+        // 判活 isAnchorResolvable / fork 检查共享同一派生逻辑，无双源）。pi 锚取
+        // rec.sessionFile 派生键（每回合回填更新，绕开 transcriptRef 过渡死锚——D1b
+        // 清空后 transcriptRef 只在「重开已发生、新回合未确立」窗口内有值）；zcode 锚
+        // 派生自 engineHandle.sessionRef。undefined = 无锚（从未开跑）——无世代可
+        // 推进，返回 false 由调用方降级（派发检查按全新 session 直派，不在此路径：
+        // reviveOrThrow 仅在锚在且不可解析时调用本闭包）。
+        reopenRecord: (rec) => {
+          const anchor = transcriptAnchorOf(rec);
+          if (anchor === undefined) return false;
+          return this.deps.getStore().markReopened(rec, anchor);
+        },
+        // [U2b 修复回合/D2] 回合开始簿记（store.markRoundStarted）——Continuation 的唯一回合开始写点。
+        markRoundStarted: (rec) => {
+          this.deps.getStore().markRoundStarted(rec.id);
+        },
+        // [U5 / §3.2.5] worktree 绑定丢失自动重建（三失败形态在 outcome 判别联合内）。
+        // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（record/session/
+        // binding 全按 encodeCwd(cwd) 物理分区，扫得到 record 的进程 cwd 必与创建时
+        // 一致）；reconstruct 不再依赖注册表反查（收尾 cleanup 已删条目）。
+        rebuildWorktree: (rec) =>
+          this.deps.getWorktreeManager().reconstruct(this.deps.getCwd(), rec.id, rec.patchFile),
+        // [U5 / §3.2.5 形态②] apply 冲突用户可见提示（entry 落主 session，含 patch
+        // 备份路径——prompt 前缀通道由 Continuation worktreeNotice 承担，双通道互补）。
+        // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
+        notifyWorktreeConflict: (recordId, patchFile) => {
+          bestEffortPiCall(this.deps.getPi(), `worktree-rebuild-conflict entry (${recordId})`, (active) => {
+            active.appendEntry?.("subagent:worktree-rebuild-conflict", {
+              id: recordId,
+              patchFile,
             });
-        } catch (err) {
-          bestEffort(err, `chat steer dispatch (${rec.id})`, "error");
-          onOutcome(false);
-        }
+          });
+        },
+        // [subagent-message-steer] 引擎插播预检：capabilities.steer 位 native + 成员
+        // 在场 + 路由解析成功（fail-closed = false，回落排队形态）。
+        chatSteerAvailable: (rec) => this.chatSteerAvailable(rec),
+        // [subagent-message-steer] 引擎插播投递（fire-and-forget）：写入级事实经
+        // onOutcome 回流；协议错误/落空吞错降级（onOutcome(false)）+ best-effort 留痕
+        //——verdict（落定边沿）与重放（启动边沿）兑底，受理链不因插播失败中断。
+        issueChatSteer: (rec, text, onOutcome) => {
+          try {
+            const engine = this.resolveRoundEnginePort(rec);
+            const pending = engine.steer?.({ runId: rec.id, message: text });
+            if (pending === undefined) {
+              onOutcome(false);
+              return;
+            }
+            void pending
+              .then((res) => onOutcome(res.delivered === true))
+              .catch((err) => {
+                bestEffort(err, `chat steer protocol (${rec.id})`, "error");
+                onOutcome(false);
+              });
+          } catch (err) {
+            bestEffort(err, `chat steer dispatch (${rec.id})`, "error");
+            onOutcome(false);
+          }
+        },
       },
-    },
-    // [subagent-message-steer] 承诺队列（宿主注入端口缺席 = undefined → busy 回落
-    // 忙时拒绝）；每 Continuation 一个实例（偏移表随回合存活期保持）。
-    this.deps.getChatDeliveryQueue?.(record.id),
+      // [subagent-message-steer] 承诺队列（宿主注入端口缺席 = undefined → busy 回落
+      // 忙时拒绝）；每 Continuation 一个实例（偏移表随回合存活期保持）。
+      this.deps.getChatDeliveryQueue?.(record.id),
     );
     this.continuations.set(record.id, created);
     return created;
@@ -857,7 +860,7 @@ export class ChatRounds {
       seen.add(mutable.id);
       candidates.push(mutable);
     }
-    for (const snapshot of store.collectRecords(500, "all", undefined, false)) {
+    for (const snapshot of store.collectRecords(REPLAY_DELIVERY_RECORD_SCAN_LIMIT, "all", undefined, false)) {
       if (seen.has(snapshot.id)) continue;
       const mutable = store.getMutable(snapshot.id);
       if (mutable === undefined) continue; // manifest-only：无承诺写入面，跳过

@@ -90,8 +90,7 @@ import { ENV_SELF_RECORD_ID } from "./service/service-constants.ts";
 // [H3/R1] 域 #2 聚合（session 注入 + ALS/嵌套身份基线）——壳经转发 getter/方法透传，
 // 对外签名零变化。
 // [subagent-message-steer] 忙时受理承诺队列（init 端口 → 队列装配单点）。
-import { ChatDeliveryQueue } from "./service/chat-delivery-queue.ts";
-import type { ChatMessageDeliveryForm } from "./service/chat-delivery-queue.ts";
+import { ChatDeliveryQueue, type ChatDeliveryStorePort, type ChatMessageDeliveryForm } from "./service/chat-delivery-queue.ts";
 import {
   disposedUiRequestStub,
   SessionBaselines,
@@ -198,9 +197,7 @@ export class SubagentService {
    * [subagent-message-steer] 忙时受理承诺存储端口工厂（init 透传；缺席 = busy 回落
    * v13.1 D1 忙时拒绝）。仅 createChatDeliveryQueue 装配点消费。
    */
-  private readonly createChatDeliveryStore:
-    | ((recordId: string) => import("./service/chat-delivery-queue.ts").ChatDeliveryStorePort | undefined)
-    | undefined;
+  private readonly createChatDeliveryStore: ((recordId: string) => ChatDeliveryStorePort | undefined) | undefined;
 
   /** [D4-①] 通知簇 host 面（notifyComplete/notifyClosed/pending 注册注销 + notifier
    *  实例封装，原私有通知簇四方法与模块函数的搬移落点——notify-host.ts）。
@@ -585,10 +582,8 @@ export class SubagentService {
    * 持有，偏移表生命周期归属持有方（队列本体无共享内存态，重建安全）。
    */
   private createChatDeliveryQueue(recordId: string): ChatDeliveryQueue | undefined {
-    if (this.createChatDeliveryStore === undefined) return undefined;
-    const store = this.createChatDeliveryStore(recordId);
-    if (store === undefined) return undefined;
-    return new ChatDeliveryQueue(recordId, store);
+    const store = this.createChatDeliveryStore?.(recordId);
+    return store === undefined ? undefined : new ChatDeliveryQueue(recordId, store);
   }
 
   // ── 域 #2 SessionBaselines 聚合转发（R1 抽取；本体 execution/service/session-baselines.ts）──
