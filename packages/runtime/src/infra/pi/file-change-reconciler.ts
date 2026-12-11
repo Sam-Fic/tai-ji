@@ -158,8 +158,9 @@ export function computeLineCounts(
           const content = readFileSync(abs, 'utf-8')
           change.addLines = content.split('\n').length
         }
-      } catch {
-        // 读失败（竞争删除/权限/二进制非 UTF-8）：保持无行数降级（卡显示文件名不显示 +N）
+      } catch (error) {
+        // 读失败（竞争删除/权限/二进制非 UTF-8）：保持无行数降级（卡显示文件名不显示 +N），留日志可追
+        console.warn(`[file-change-reconciler] untracked line-count read failed（降级无行数）: ${change.filePath}`, error)
       }
     }
   }

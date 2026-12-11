@@ -231,7 +231,10 @@ export default [
       // [gate static-gate] dev-0.13.9 ADR-0200 平台能力契约域（platform-kind /
       // platform-capabilities / fs-semantics）+ pi-distribution 出口追加后折算 579 > 565
       // 微超——同型提额 585，软上限保留，超限即再暴露。
-      'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
+      // [gate lint 2026-12-11] remote-link 契约域（runtime.remoteAccess 帧注册 / lan 扫描
+      // wire 面 / rollback 写强化）出口并入后折算 593 > 585 微超——同型提额 600，
+      // 软上限保留，超限即再暴露。
+      'max-lines': ['warn', { max: 600, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
@@ -1093,8 +1096,21 @@ export default [
     // [mobile 债务 W2 2026-12-07] removeAttachment 一行委托入列（壳层移除附件 → runtime 删
     // attachments 文件，防孤儿），折算 704 > 690 微超——同型提额 710，软上限保留，
     // 超限即再暴露，勿再增行。
+    // [gate lint 2026-12-11] dev-0.13.12 集成线（delivery intent 传递 / mobile 附件 W2 等）
+    // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 730, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
+  // /别名/在途状态的 tick 泵与确认对账单点）。同族已拆出 tail-reader-file / -scan / -records
+  // / -frame / -snapshot / -file-index / -types 七个兄弟模块，本文件是泵循环本体，职责内聚；
+  // 再拆属独立重构任务。折算 750 行 > 500 默认软上限，按 control-server 提额先例设 760，
+  // 软上限保留，超限即再暴露，勿再增行。
+  {
+    files: ['packages/runtime/src/services/session/tail-reader.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 760, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点

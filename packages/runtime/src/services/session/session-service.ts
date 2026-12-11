@@ -202,7 +202,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   private revocationSignalNotifier?: (sessionId: string) => void
   /** 附件存储域（S1 迁出，零耦合子模块——无 Facade 状态依赖，故不注入 this） */
   // trash 经 ISessionStore.trash 委托（session-lifecycle :1017 同款通道；C-comm-03 禁 value
-// import infra/trash，组合根装配链 = index.ts → sessionStore → 这里）。
+  // import infra/trash，组合根装配链 = index.ts → sessionStore → 这里）。
   private readonly attachmentStore = new AttachmentStore({ trashFile: (path: string) => this.sessionStore.trash(path) })
   /**
    * 状态派生视图域（S5 迁出至 session-state-projection.ts）：replicated states 快照派生视图族 +
