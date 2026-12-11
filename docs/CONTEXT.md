@@ -41,6 +41,12 @@ Session 的视口。每个 Panel 最多绑定一个 Session，每个 Session 同
 ### 调度模式（Session Dispatch Mode）
 内置模式 `builtin:session-dispatch`（显示序第 4）：主 agent 只做拆解与派发、执行由独立会话完成。工具范围 = `allowlist`（`read/grep/find/ls` + 六个 session 管理工具 + `ask_user/todo`），扩展范围 = `denylist` 屏蔽 `@zhushanwen/pi-subagent-workflow`（派发不经 subagent，直接开会话），提示词配置 = 预置可编辑 `append` 纪律文案。子会话经 `create_managed_session` 创建，**服务端继承父会话 projectId**（不新增工具参数），在侧栏命名 project 视图与父会话同屏。
 
+### no-ask／全托管模式
+
+用户经 `/no-ask on|off` 进入/退出的托管形态（[ADR-0213](adr/decisions.md)）：进入后 agent 不向人提问——ask-user 类拦截点返回固定文案（单源 `NO_ASK_INTERCEPT_TEXT`）由 agent 自决推进，permission 审批出口自动 approve（四档），plan 评审自动批准，canvas / `delete_session` / `schedule` 入口拦截。**生效谓词**单源 = `deriveNoAskEffective`（goal status `active` 且 noAsk 显式 true；goal 转 paused/blocked/终态托管自动熄灭，字段缺席按未托管）。**激活态两源**（slot 与 env 不共存于同一进程，统一入口 `isNoAskActive()`，禁自读 slot/env）：主进程 = goal 扩展安装的 slot（闭包读内存态）；孙进程 = goal 不加载（slot 恒缺席），spawn 时刻 env 快照 `TAIJI_AGENT_NO_ASK` 携带派发时刻激活值（仅 `TAIJI_AGENT_SUBAGENT=1` 进程读，快照不回写）。**必停清单**：全托管构成 Git 授权但九条 git 破坏类仍不允许（`NO_ASK_DENY_RULES`：reset --hard / checkout·restore·switch 丢改动 / clean -f / 删分支 / 删 worktree / update-ref 删改 ref / 别名定义通道，permission 闸门与 goal 注入段单源派生），确需用户输入或触清单时说明后停止。_Avoid_：绕过 `isNoAskActive()` 直读 slot/env；「免打扰模式」混称。
+
+**代码映射**: `packages/extension-protocol/src/extensions/no-ask.ts`（谓词 + 拦截文案 + 必停登记表）+ `no-ask-git.ts`（git 命令归一化判定）；孙进程快照经 subagent 协议 `ctx.noAsk` 上 wire（pi 引擎 buildChildEnv 写键，zcode 引擎不消费该键 = 声明的 fail-safe 缺省档）。
+
 ### 通知债权（claim / lifetime / notifyId）
 
 managed session 完成通知的判据模型（[ADR-0087](adr/decisions.md)）：一笔债权 = 主 session 一次「等待子会话结果」的请求，携带唯一 `notifyId`（幂等键，`sm-` 前缀形态）；请求被消费的轮次结束时关闭债权并经 B-ledger 通知一次，无债权的完成一律静默。两种记录：**claim**（随单笔请求生灭——create+prompt / send 成功产生，settle 兑现 / exit·deleted 终结 / 主 abort 抹除）与 **lifetime**（随 session 生灭——create 时 runtime 自动 arm，非 respawn 链终局死亡时发声，携带 runtime 生成的 `lifetimeNotifyId`，与 claim 键独立杜绝撞幂等键）。claim 状态机 = `armed → injected → fulfilled → 删除`，吸收/终态 `orphaned` / `aborted`；唯一键 `(parentSessionId, notifyId)`，重复 arm 拒绝。**不变量**：债权只在 session-manager 通道产生与消灭，UI 续聊/插话、scheduler、孙会话回流一律不触碰（「插话仍通知」「只通知第一次」均由不变量推导，无需特判 flag）。

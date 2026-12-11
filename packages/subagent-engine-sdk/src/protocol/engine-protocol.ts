@@ -38,8 +38,12 @@
 //    降级：缺省最弱档 + 判据 5 回指 + 预检豁免（先例 streamMode↔eventGranularity）；
 //    behavior——忽略会静默改变任务语义：必须绑定能力位、宿主派发前预检
 //    （先例 resume↔conversation gate、forkSource 注释）。判别式：「旧引擎静默忽略此键，
-//    宿主会发现吗？该降级是设计内吗？」（三案例归档唯一：resume→behavior、
-//    streamMode→degradable、description→advisory）。
+//    宿主会发现吗？该降级是设计内吗？」（四案例归档唯一：resume→behavior、
+//    streamMode→degradable、description→advisory、
+//    noAsk→advisory-with-documented-fail-open——降级方向安全可见：旧引擎忽略该键
+//    则孙进程无快照，isNoAskActive() false → ask-user/permission 审批恢复交互弹窗
+//    在用户屏幕，非静默危险化；fail-open 已在 extension-protocol 契约头注声明为
+//    设计内。备选说明：如团队后续裁决为 degradable 档则按判据 5 补能力位回指）。
 // 7. （能力位消费点登记）每个能力位登记其消费点与 wire 载体（方法参数/通道/字段/
 //    gate 判据），执行通道缺失也如实登记；未登记位 = 违宪（首个登记条目 = steer）。
 //
