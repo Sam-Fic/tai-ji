@@ -73,7 +73,7 @@ export async function callCanvas<A extends CanvasMarkerAction>(
   // 裁决主体（用户缺席无法收敛），放行只会空耗轮次直到硬阈值——置位时直接正常返回
   // 固定中文文案（C5 裁决：S1 原句 + 中文行动指引），不发 marker RPC（零等待帧）、
   // 不 throw（软拦截不进工具报错审计，P2a 形状约束）、不改 canvas 契约（E22 错误码
-  // 已删）。返回值经 summary 短路为拦截摘要呈现给模型（P22 后语义）。
+  // 已删）。返回值经 summary 短路为拦截摘要呈现给模型（对抗审计 g3-card-07-P7 后语义）。
   if (isNoAskActive()) {
     return {
       ok: true,
