@@ -78,7 +78,7 @@ function restoreEnabledOnly(enabled: boolean): void {
 }
 
 /** 换绑帧需求判定（desktop-remote-connect M2 A2）：无 runtime 快照（未在跑）恒不发帧；
- *  差异点击恒发帧；同向点击走 DR-9 对齐（resolveSameDirectionFrame）。返回值 = 非空快照
+ *  差异点击恒发帧；同向点击走 DR-9 对齐（本函数内 readServerLanBound 分支）。返回值 = 非空快照
  *  （需要发帧，后续帧链路用）或 null（无需发帧）。 */
 async function resolveFrameTarget(
   snapshot: RuntimeTargetSnapshot | null,
