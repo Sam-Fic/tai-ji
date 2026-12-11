@@ -4,7 +4,7 @@
  * - deriveNoAskEffective 真值表（C3 零代码：status 非 active 即熄灭、noAsk 缺席即未托管）
  * - isNoAskActive 三通道：slot 在 → slot 优先；slot 缺席 + SUBAGENT=1 → env 快照；
  *   slot 缺席且非 subagent 进程 → false（fail-open，ambient env 泄漏不误拦截）
- * - NO_ASK_DENY_RULES 六条形状（id/pattern/description 齐）+ 必停类别字面锚
+ * - NO_ASK_DENY_RULES 九条形状（id/pattern/description 齐）+ 必停类别字面锚
  * - 无进展双阈值常量（C4）：软 1 / 硬 3，硬 > 软（事实计数非墙钟，ADR-0190 边界）
  */
 import { afterEach, describe, expect, it } from 'vitest'
