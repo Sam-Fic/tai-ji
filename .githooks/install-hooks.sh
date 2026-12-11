@@ -299,6 +299,28 @@ if [ -n "$EDGE_FADE_STAGED" ]; then
 fi
 
 # ============================================================================
+# 0.9 mock 工厂求值环检查（coverage 饿死根治防再发，2026-12-11 通道 2 批次）
+#     vi.mock 工厂回调体内经 registry import 的本地模块，其（传递）模块顶层 import 命中
+#     本文件 vi.mock 的模块 id → 工厂求值与模块求值互等，vitest fork runner 级确定性挂死
+#     （2026-12-10 实测 rpc-server-bundle 在 coverage-gate 全收集形态挂死，修复 5acfa83f5；
+#     判定语义 = 按 vitest 实际求值次序模拟：工厂体内重入 mid-eval 本地模块即红，工厂
+#     callstack 自导入旁路形态（rpc-client-bundle 现行形态）与 importActual/importOriginal
+#     spread 修复形态零误报）。另拦环②：被工厂导入 helper 的模块顶层副作用。
+#     判定唯一源 = scripts/check-mock-cycle.mjs（RULE1_EXEMPT / RULE2_EXEMPT 白名单同文件）。
+#     staged 清单全量传给检查器（测试文件直扫；staged helper 反查引用它的测试文件——
+#     37516c62e 只改 helper 的回归路径由反向链覆盖）。按 R1 惯例不设独立 SKIP 开关，
+#     走 SKIP_ALL_CHECKS。
+# ============================================================================
+if [ -n "$STAGED_FILES" ]; then
+    echo -e "${BLUE}[INFO] 运行 mock 工厂求值环检查...${NC}"
+    # shellcheck disable=SC2086 —— 仓内路径无空格，词切分即文件列表
+    if ! node scripts/check-mock-cycle.mjs $STAGED_FILES; then
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+fi
+
+# ============================================================================
 # ui-slim shim 符号对账（renderer 测试侧裸 '@taiji/ui' 瘦入口的缺口拦截）
 #   vite ssr 转译下「import 了 shim 未导出的符号」是静默 undefined（非 import 期报错），
 #   缺口只能靠本检查拦。触发面 = renderer/ui 的 src（消费方可能新增裸入口 import）、

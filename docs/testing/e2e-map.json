@@ -8237,6 +8237,31 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "mock 型单测（自建 mkdtemp 自删，真 fs 门控池登记 test-guard/integration-fs-pool.json——gen-integration-fs-pool 产出）。登记动因 = 新文件落在 e2e-map 看护目录（execution/__tests__/，防漏登记门禁按目录看守）。写点契约：JSONL 不存在绝不建 sidecar（[规则 #6] 延迟写入窗口返回 false 由调用方 transition 重试）；落盘形态与 runtime readAgentBinding 读侧契约一致（format SSOT = persistAgentBinding，探针 UDS-C1 跨包往返对拍）；幂等一致零改写；异内容不覆盖（另一写者越权保护）；zcode 形态（无 sessionFile）跳过；嵌套供源 = 父 record sessionFile 解析 sessionId，顶层回落 rootSessionId。（ref 原指向 agent-binding-sidecar.test.ts——0c41e3023 测试折叠已并入 record-store-intent-api.test.ts，悬空引用修正）"
+    },
+    {
+      "id": "E2E-SCRIPTS-02",
+      "summary": "mock 工厂求值环机器检查（check-mock-cycle）：① vi.mock 工厂体内重入 mid-eval 本地模块的求值次序模拟（vitest 4.1.9 runner callstack 自导入旁路语义——工厂闭包携带测试文件 callstack，重入即 await 互等死锁，37516c62e coverage 饿死根因的防复发门）+ ② 工厂导入 helper 的模块顶层副作用扫描；白名单豁免逐条带理由；判定矩阵由内嵌 fixture 字符串单测锁定（零真环文件落仓）",
+      "scope": [
+        "scripts/check-mock-cycle.mjs",
+        "scripts/__tests__/check-mock-cycle.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-mock-cycle.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-mock-cycle.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-mock-cycle.mjs --all >/dev/null && echo MOCK_CYCLE_ALL_OK",
+      "owner": "scripts/",
+      "authority": "docs/adr/decisions.md",
+      "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
     }
   ]
 }

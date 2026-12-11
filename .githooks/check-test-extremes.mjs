@@ -160,6 +160,14 @@ const EXEMPT = {
   // —— 检查器黑盒自测（spawn 检查脚本本体，亚秒级） ——
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',
   'scripts/__tests__/check-test-blind-wait.test.mjs': '盲等检查器黑盒自测（每处 spawn <300ms，裁决保留）',
+  'scripts/__tests__/check-mock-cycle.test.mjs': 'mock 求值环检查器黑盒自测（spawn 检查器本体，亚秒级）',
+  // mock 求值环检查器本体（helper 名含 mock 词被 helper 语境命中）：execFileSync 仅 git 只读调用
+  // （ls-files/grep 取扫描范围），确定性无进程等待窗口（static-scan-base 同款豁免取向）
+  'scripts/check-mock-cycle.mjs': 'X1 豁免：检查器本体的 git 只读调用（ls-files/grep 反查），确定性无等待窗口',
+  // pi-fixture 本体 = 真 pi 进程 fixture（消费方 equivalence 测试族挂 TAIJI_TEST_INTEGRATION/
+  // FAUX 门控）；execFileSync(ps) 为账本收割的 ppid 事实查询（一次性同步查询，非进程等待面）
+  'packages/runtime/src/__tests__/equivalence/pi-fixture.ts': 'X1 豁免：fixture 本体合法真进程面（消费方挂集成门控），execFileSync(ps) 为账本收割 ppid 事实查询',
+
   'scripts/__tests__/check-prompt-outposts.test.mjs': '出站调用点检查黑盒自测（fixture 由被测脚本常量生成，spawn 亚秒级）',
   'scripts/__tests__/check-domain-type-path.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs': '宿主剥离键三方对账检查器黑盒自测（spawn 检查脚本本体，fixture 全在 tmpdir 自建自删，亚秒级确定性零外部依赖）',

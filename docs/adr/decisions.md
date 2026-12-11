@@ -1358,6 +1358,13 @@ visibilitychange 7.5min 补查）属产品功能轮询（提示用户新版本�
 （dev-0.12.10）。形态 = 浮层展开挂载期间每 10min bump provide tick、全部套餐一起重查，收起态
 跳过（不可见期间的查询无人消费）；并发/节流保护沿用 useQuotaQuery pending 标记与 runtime
 QuotaService 10s 节流，间隔常量 SSOT = plan-quota-float.ts QUOTA_FLOAT_REFRESH_INTERVAL_MS。
+
+**例外登记（2026-12-11 用户裁决，随 mock 求值环防护 + 真进程收割批次登记）⑦：测试基建进程收割**（编号对齐
+AGENTS.md「时间阈值判死/等待机制禁令」保留白名单 ①-⑥ 序列）：pi-fixture 等 fixture teardown 的
+SIGTERM→SIGKILL 升级窗（pi-fixture.ts KILL_TIMEOUT_MS = 2s，dispose 与 afterAll 兑底收割两处消费）——
+仅作用于测试自身 spawn 的账本内进程（pi-fixture-ledger.ts：spawn 入账 pid+pgid → 文件结束按账本
+事件驱动收割 → worker 被强杀后的残留按 ppid 事实收割）；测试进程非运行时机制（同第⑤项 e2e 断言
+语义超时的归属口径），退出收终归人不变；新增收割路径一律事件驱动，本升级窗只登记不扩大。
 ### ADR-0191 字体成为可配置维度：两层结构（核心只认家族名 / 来源层可插拔）+ 槽位变量回落链（2026-11-04 设计裁决，font-system；合并时自 ADR-0182 重编号）
 
 **决策**：把「用哪个字体」从构建期常量变成用户可配置项。四条核心拍板：**D1**——`--font-mono` 的权威从 Tailwind preset 硬编码收回 CSS 变量（preset `mono` 键改 `['var(--font-mono)']`），使 493 处 `class="font-mono"` 与 11 处 `var(--font-mono)` 同源；**D4**——定义 `FontSource` 接口（`list(): Promise<FontEntry[]>`），v1 实现两个真实变体（`SystemFontSource` 走 `queryLocalFonts`、`FileFontSource` 走 `pickFile → font:read-bytes → FontFace`），**不预留 `RemoteFontSource` 占位**（为零实现方的来源预留枚举值会让每处 switch 拖着不可达分支；远程源的「列表」是可下载目录≠已可用字体，`list()` 承载不了下载→落盘→注册→降级这条链）；**D8**——终值变量改「用户槽位 + 构建期栈」两层形态，槽位**必须不声明**（`--font-ui: ;` 是「已声明但值为空 token 流」，不触发 `var()` 缺省参数，会代入空 token——mono 侧前导逗号让整条声明非法，默认态就击穿全站字体栈，真机实测），只写槽位绝不写终值（写终值会以内联样式击穿回落链），清除走 `removeProperty`；**D12**——v1 不做远程下载（探查实测：npm 上不存在「中文 + 四档字重 + 体积可控」的包；英文字体即便只有一个 130KB 文件，配套的仍是多源降级、落域白名单校验、sha256、断点续传、进度与重试一整套机制，与「核心层只认字体名」这条主线无关）。
