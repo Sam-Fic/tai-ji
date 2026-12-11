@@ -359,7 +359,6 @@
       "main/test/release-checker-upgrade-fetch.test.ts",
       "main/test/remote-access-handlers.test.ts",
       "main/test/remote-access-merged.test.ts",
-      "main/test/remote-access-store-read.test.ts",
       "main/test/remote-access.test.ts",
       "main/test/remote-link-archive-connected.test.ts",
       "main/test/remote-link-controller.test.ts",

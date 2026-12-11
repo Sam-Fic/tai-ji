@@ -227,7 +227,7 @@ export function judgeTaijiHealth(bodyText: string, isSelfAddress: boolean): Pick
 }
 
 /** 探针通道（注入形态）：缺省 = 全局 fetch GET /health（signal 经 RequestInit 传入）。
- * 单测以注入替代真出网；接线回归锚 = remote-link-lan-merged.test.ts 的默认探针用例
+ * 单测以注入替代真出网；接线回归锚 = remote-access-lan-addresses.test.ts 的默认探针用例
  * （曾因把 AbortSignal 直接传进 fetch 的 RequestInit 参数位被静默丢弃，deadline 永不生效——
  * A-01，此处缺省必须保持 `fetch(url, { signal })` 形态）。 */
 export type HealthProbe = (url: string, signal: AbortSignal) => Promise<Response>
