@@ -64,6 +64,7 @@ import { dirname } from 'node:path'
 import { withFileLockSync } from '../../utils/file-lock.js'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent } from '../../utils/errors.js'
+import { isPlainRecord } from '@taiji/shared/record-guards'
 import { getMcpConfigPath } from './pi-paths.js'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -175,10 +176,6 @@ export function mcpServerNamespace(name: string): string {
   return `mcp__${name.replace(/-/g, '_')}`
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 /**
  * 读侧单条目标注（三不变量，不含 type 校验与互斥收紧——取舍见模块头「校验边界」）。
  * 返回 null = 合法；返回字符串 = 面向清单「配置有误」标注的中文错误摘要。
@@ -187,7 +184,7 @@ export function validateMcpEntryForRead(name: string, config: unknown): string |
   if (!MCP_SERVER_NAME_PATTERN.test(name)) {
     return `服务器名 "${name}" 含非法字符：只能包含字母、数字、下划线、连字符`
   }
-  if (!isRecord(config)) {
+  if (!isPlainRecord(config)) {
     return `服务器 "${name}" 的配置必须是对象`
   }
   // 不变量 2：command（stdio）或 url（http）至少其一（pi 报错跳过的同款条件：
@@ -260,7 +257,7 @@ export function validateMcpEntryForSave(name: string, config: unknown): void {
       `服务器名 "${name}" 含非法字符：只能包含字母、数字、下划线、连字符，请修正名称`,
     )
   }
-  if (!isRecord(config)) {
+  if (!isPlainRecord(config)) {
     throw new McpStoreError('entry_not_object', `服务器 "${name}" 的配置必须是 JSON 对象`)
   }
   validateMcpEntryType(config)
@@ -304,17 +301,17 @@ function readRawState(filePath: string): McpRawState {
     return { corrupted: true, corruptedReason: `JSON 语法错误：${reason}`, topLevel: null, servers: {}, text }
   }
   // 对齐 pi readConfigFile/editMcpServers 的顶层判定（顶层须为对象；mcpServers 缺失合法、存在则须为对象）
-  if (!isRecord(parsed)) {
+  if (!isPlainRecord(parsed)) {
     return { corrupted: true, corruptedReason: '顶层必须是 JSON 对象', topLevel: null, servers: {}, text }
   }
-  if (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers)) {
+  if (parsed.mcpServers !== undefined && !isPlainRecord(parsed.mcpServers)) {
     return { corrupted: true, corruptedReason: '"mcpServers" 必须是对象', topLevel: null, servers: {}, text }
   }
   return {
     corrupted: false,
     corruptedReason: null,
     topLevel: parsed,
-    servers: isRecord(parsed.mcpServers) ? parsed.mcpServers : {},
+    servers: isPlainRecord(parsed.mcpServers) ? parsed.mcpServers : {},
     text,
   }
 }
@@ -384,7 +381,7 @@ function setOrDelete(target: Record<string, unknown>, key: string, value: unknow
  */
 function buildFormConfig(existing: unknown, fields: McpFormFields): Record<string, unknown> {
   // 底：既有条目对象（非 record 坏条目编辑 = 以空为底重建，是修复坏条目的正当通道）
-  const next: Record<string, unknown> = isRecord(existing) ? { ...existing } : {}
+  const next: Record<string, unknown> = isPlainRecord(existing) ? { ...existing } : {}
   for (const key of FORM_TRANSPORT_KEYS) delete next[key]
   delete next.type
   if (fields.transport === 'stdio') {
@@ -406,11 +403,11 @@ function buildFormConfig(existing: unknown, fields: McpFormFields): Record<strin
 
 /** 单键包装形态判定：{ [key]: record } 且恰一个键。 */
 function unwrapSingleEntry(parsed: unknown): { name: string; config: unknown } | null {
-  if (!isRecord(parsed)) return null
+  if (!isPlainRecord(parsed)) return null
   const keys = Object.keys(parsed)
   if (keys.length !== 1) return null
   const value = parsed[keys[0]!]
-  return isRecord(value) ? { name: keys[0]!, config: value } : null
+  return isPlainRecord(value) ? { name: keys[0]!, config: value } : null
 }
 
 /**
@@ -424,8 +421,8 @@ function unwrapSingleEntry(parsed: unknown): { name: string; config: unknown } |
 function addEntryFromCode(parsed: unknown): { name: string; config: unknown } {
   const unwrapped = unwrapSingleEntry(parsed)
   if (unwrapped !== null) return unwrapped
-  if (isRecord(parsed) && Object.keys(parsed).length > 1
-    && Object.values(parsed).every((value) => isRecord(value))) {
+  if (isPlainRecord(parsed) && Object.keys(parsed).length > 1
+    && Object.values(parsed).every((value) => isPlainRecord(value))) {
     throw new McpStoreError(
       'code_single_entry',
       '代码模式一次只能保存一个服务器：请只保留一个条目（单条目形态）',
@@ -592,7 +589,7 @@ export function setMcpServerEnabled(name: string, enabled: boolean): void {
       throw new McpStoreError('not_found', `服务器 "${name}" 不存在：可能已被删除，请刷新清单后重试`)
     }
     const current = state.servers[name]
-    if (!isRecord(current)) {
+    if (!isPlainRecord(current)) {
       throw new McpStoreError(
         'entry_not_object',
         `服务器 "${name}" 的配置必须是对象，无法切换启停：请先在编辑弹层或文件中修复该条目`,

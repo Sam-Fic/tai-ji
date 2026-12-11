@@ -26,6 +26,10 @@
       "types": "./src/quota-refresh-targets.ts",
       "import": "./src/quota-refresh-targets.ts"
     },
+    "./record-guards": {
+      "types": "./src/record-guards.ts",
+      "import": "./src/record-guards.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"

@@ -47,7 +47,8 @@
       "packages/shared/src/provider-store-paths.ts",
       "packages/shared/src/network-proxy.ts",
       "packages/shared/src/provider.ts",
-      "packages/shared/src/retry-rules.ts"
+      "packages/shared/src/retry-rules.ts",
+      "packages/shared/src/record-guards.ts"
     ]
   },
   "tests": [

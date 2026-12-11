@@ -65,17 +65,10 @@ export function isFailReason(v: unknown): v is QuotaFetchFailureReason {
   return typeof v === 'string' && (FAIL_REASONS as readonly string[]).includes(v)
 }
 
-/** shape guard 公共前置：v 是非 null 对象（各平台 guard 首行统一用）。 */
-export function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null
-}
-
-/** shape guard 公共前置：v 是 plain object（非 null 且非数组）。「id→条目」映射段专用——
- *  isRecord 对数组也放行，映射段若收数组，Object.entries 会以数组下标（"0"、"1"）为 id
- *  把条目静默送进下游（card-04-1：fetchers 段为数组整体放行的漏口）。 */
-export function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
+// 通用 shape guard 单源 = @taiji/shared（纯 unknown 形状校验、零配额域语义，跨域共用；
+// 曾驻留本包导致 runtime remote-config 域反向依赖配额域并各留本地副本——dmg-r1-3）。
+// 本文件只转发，包内各模块按既有 './types.js' 引法不变。
+export { isOptionalField, isPlainRecord, isRecord } from '@taiji/shared/record-guards'
 
 const MS_PER_SEC = 1000
 
@@ -83,13 +76,6 @@ const MS_PER_SEC = 1000
 export function isoResetRemaining(iso: string): number {
   const ms = new Date(iso).getTime() - Date.now()
   return Math.max(0, Math.floor(ms / MS_PER_SEC))
-}
-
-/** shape guard 共享谓词：可选字段缺失（undefined）合法放行，存在则必须匹配 kind
- * （RT-7#5 字段级 guard 语义——防 `"500"` 等字符串数值被静默接受产错数据）。
- * 仅用于 wire 形态已实测稳定的字段；数值字段用 isOptionalNumericField（见下）。 */
-export function isOptionalField(v: unknown, kind: 'number' | 'string' | 'boolean'): boolean {
-  return v === undefined || typeof v === kind
 }
 
 /**

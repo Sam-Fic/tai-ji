@@ -190,6 +190,10 @@
       "purpose": "Coding Plan 额度查询 — Provider 预设配置。"
     },
     {
+      "file": "record-guards.ts",
+      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard 与 subagent-control 帧解析、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
+    },
+    {
       "file": "quota-refresh-targets.ts",
       "purpose": "cookie 类 provider 的额度查询登录态刷新目标（隐藏窗口刷新器导航信息 SSOT）。"
     },

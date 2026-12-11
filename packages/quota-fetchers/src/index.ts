@@ -35,7 +35,7 @@ export type { DeclarativeFetcherConfig, DeclarativeWindow, DeclarativeHeaderFrom
 export type { HeaderFrom } from './header-froms.js'
 export { setQuotaEngineWarnSink } from './types.js'
 export type { QuotaEngineWarnSink } from './types.js'
-export { isRecord, isOptionalField } from './types.js'
+export { isRecord, isOptionalField } from '@taiji/shared/record-guards'
 export type { ProviderQuotaFetcher } from './types.js'
 
 /** 基线 fetcher 配置（编译期 import，guard 校验一次；损坏 = 构建期错误随 CI 暴露）。 */

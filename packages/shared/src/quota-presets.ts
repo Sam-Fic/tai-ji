@@ -6,6 +6,7 @@
  */
 
 import type { QuotaAuthKind, QuotaParamNormalize } from './quota-types'
+import { isPlainRecord } from './record-guards'
 
 /**
  * 用户维度隔离参数规格（2026-10 泛化，原 requiresWorkspace 单布尔）：不同账号/工作区
@@ -166,13 +167,8 @@ export const QUOTA_PRESETS: QuotaPreset[] = [
   },
 ]
 
-/** 非数组、非 null 的对象（wire 形状守卫共用）。 */
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 /** 可选字段校验：缺省放行（远程向后兼容），提供则必须是指定基元类型。 */
-function isOptionalField(record: Record<string, unknown>, key: string, type: 'string' | 'boolean'): boolean {
+function isOptionalPrimitiveField(record: Record<string, unknown>, key: string, type: 'string' | 'boolean'): boolean {
   const value = record[key]
   return value === undefined || typeof value === type
 }
@@ -184,10 +180,10 @@ function isQuotaParamSpec(v: unknown): boolean {
   if (!isPlainRecord(v)) return false
   if (typeof v['key'] !== 'string' || v['key'] === '') return false
   // 可选字段统一走 isOptionalField（缺省放行 / 提供即校验，与 match/顶层同口径）
-  if (!isOptionalField(v, 'label', 'string')) return false
-  if (!isOptionalField(v, 'placeholder', 'string')) return false
-  if (!isOptionalField(v, 'helpText', 'string')) return false
-  if (!isOptionalField(v, 'required', 'boolean')) return false
+  if (!isOptionalPrimitiveField(v, 'label', 'string')) return false
+  if (!isOptionalPrimitiveField(v, 'placeholder', 'string')) return false
+  if (!isOptionalPrimitiveField(v, 'helpText', 'string')) return false
+  if (!isOptionalPrimitiveField(v, 'required', 'boolean')) return false
   return v['normalize'] === undefined || (typeof v['normalize'] === 'string' && PARAM_NORMALIZE_KINDS.includes(v['normalize']))
 }
 
@@ -219,10 +215,10 @@ export function isQuotaPreset(v: unknown): v is QuotaPreset {
   const match = v['match']
   if (!isPlainRecord(match)) return false
   return (
-    isOptionalField(match, 'baseUrlPattern', 'string') &&
-    isOptionalField(match, 'namePattern', 'string') &&
-    isOptionalField(v, 'helpUrl', 'string') &&
-    isOptionalField(v, 'helpText', 'string') &&
+    isOptionalPrimitiveField(match, 'baseUrlPattern', 'string') &&
+    isOptionalPrimitiveField(match, 'namePattern', 'string') &&
+    isOptionalPrimitiveField(v, 'helpUrl', 'string') &&
+    isOptionalPrimitiveField(v, 'helpText', 'string') &&
     isParamsValid(v['params'])
   )
 }
