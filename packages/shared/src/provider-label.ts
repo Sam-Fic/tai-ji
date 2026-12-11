@@ -25,6 +25,35 @@ import type { ProviderId, ProviderInfo } from './provider'
 
 export type ProviderLabelRow = Pick<ProviderInfo, 'id' | 'name'> & Partial<Pick<ProviderInfo, 'kind'>>
 
+/** 复合模型串两段（`provider/modelId` 拆段产出）。 */
+export interface CompositeModelIdParts { // oe-exempt:20261208:framework:纯函数返回形状，单实现为设计终态
+  /** provider 段；输入是裸 modelId（无分隔符或首字符即分隔符）时缺席 */
+  providerId?: string
+  /** modelId 段（provider 段之后的全部内容，可含 `/`） */
+  modelId: string
+}
+
+/**
+ * `provider/modelId` 复合串拆段单点。
+ *
+ * 语义（钉死，勿各消费点自拼）：**provider 段不含 `/`，modelId 段可含 `/`**——复合串
+ * 恒为「provider + 第一个 `/` + modelId」，因此拆段点在**第一个**分隔符（`indexOf`），
+ * 不是最后一个。反例：「openrouter/anthropic/claude-x」必须拆成 provider=openrouter、
+ * modelId=anthropic/claude-x（pi 目录里 modelId 带厂商前缀是常态）；按最后一个 `/` 拆会
+ * 把 provider 段污染成 `openrouter/anthropic`、modelId 截成 `claude-x`，下游 providers / models
+ * 精确匹配全 miss。
+ *
+ * 无分隔符（裸 modelId）或首字符即 `/`（provider 段为空，非法复合串）→ 整串视为
+ * modelId、providerId 缺席。调用方按 `providerId === undefined` 决定「全局按裸 id 匹配」
+ * 还是「provider + id 双匹配」。
+ *
+ * 纯函数零 IO。写入侧拼串单源是 `@taiji/core` 的 buildModelRef，读取侧拆段统一走本函数。
+ */
+export function splitCompositeModelId(value: string): CompositeModelIdParts {
+  const slash = value.indexOf('/')
+  return slash <= 0 ? { modelId: value } : { providerId: value.slice(0, slash), modelId: value.slice(slash + 1) }
+}
+
 // 同名消歧触发线：同列表内 trim 归一全等的行达到 2 行即视为视觉同名不可辨（HTML 折叠
 // 空白后用户无法区分），须附 id 后缀；1 行唯一时直接展示原值。
 const DUPLICATE_NAME_THRESHOLD = 2

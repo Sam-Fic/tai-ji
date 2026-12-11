@@ -17,7 +17,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check } from '@lucide/vue'
-import type { ProviderId } from '@taiji/shared'
+import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -134,8 +134,8 @@ function isRowSelected(model: ModelPickerModel, group: ModelPickerGroup): boolea
 const defaultModelParts = computed<{ id: string; providerId?: string } | null>(() => {
   const v = props.defaultModel
   if (!v) return null
-  const i = v.lastIndexOf('/')
-  return i > 0 ? { providerId: v.slice(0, i), id: v.slice(i + 1) } : { id: v }
+  const { providerId, modelId } = splitCompositeModelId(v)
+  return { providerId, id: modelId }
 })
 
 /** 行默认判定：与 isRowSelected 同构的双匹配（同 short-id 多 provider 不双行标默认）。 */

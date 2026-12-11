@@ -35,6 +35,7 @@ import {
   QUOTA_CALL_REFRESH_THRESHOLD_MAX,
   QUOTA_CALL_REFRESH_THRESHOLD_MIN,
   isAggregationModelRef,
+  splitCompositeModelId,
 } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import { useSessionLiveStateStore } from '@/stores/session-live-state'
@@ -93,9 +94,7 @@ function markSeenCallKey(sessionId: string, messageId: string): boolean {
 
 /** 从 live state 复合 modelId（"provider/modelId"）取 provider 段；非法形态返回 undefined。 */
 function providerSegmentOf(modelId: string): string | undefined {
-  const slash = modelId.indexOf('/')
-  if (slash <= 0) return undefined
-  return modelId.slice(0, slash)
+  return splitCompositeModelId(modelId).providerId
 }
 
 /**

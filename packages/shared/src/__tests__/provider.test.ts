@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { PI_CREDENTIAL_MISSING_PREFIX, PI_VIRTUAL_ROUTE_NO_CREDENTIALS_PATTERN, formatCredentialMissingPresentation } from '../index.js'
-import { buildProviderLabelIndex } from '../provider-label.js'
+import { buildProviderLabelIndex, splitCompositeModelId } from '../provider-label.js'
 import type { ProviderLabelRow } from '../provider-label.js'
 import type { ProviderId, ProviderInfo } from '../provider.js'
 
@@ -163,5 +163,36 @@ describe('buildProviderLabelIndex（同名消歧标签单点）', () => {
 
   it('空列表 → 空 Map', () => {
     expect(buildProviderLabelIndex([]).size).toBe(0)
+  })
+})
+
+/**
+ * 拆段单点语义锚：provider 段不含 `/`、modelId 段可含 `/`——拆点在**第一个**分隔符。
+ * 语义反例由下方「modelId 段含 /」用例钉死（按最后一个分隔符拆会把 provider 段污染成
+ * `openrouter/anthropic`，下游 providers / models 精确匹配全 miss）。
+ */
+describe('splitCompositeModelId（provider/modelId 复合串拆段单点）', () => {
+  it('两段常规形态：provider + 裸 modelId', () => {
+    expect(splitCompositeModelId('zhipu/glm-5.3')).toEqual({ providerId: 'zhipu', modelId: 'glm-5.3' })
+  })
+
+  it('modelId 段含 `/`：provider 取第一段，余段整体作 modelId（不是最后一段）', () => {
+    expect(splitCompositeModelId('openrouter/anthropic/claude-x')).toEqual({
+      providerId: 'openrouter',
+      modelId: 'anthropic/claude-x',
+    })
+  })
+
+  it('裸 modelId（无分隔符）：providerId 缺席', () => {
+    expect(splitCompositeModelId('glm-5.3')).toEqual({ modelId: 'glm-5.3' })
+    expect(splitCompositeModelId('glm-5.3').providerId).toBeUndefined()
+  })
+
+  it('首字符即 `/`（provider 段为空，非法复合串）：整串作 modelId，providerId 缺席', () => {
+    expect(splitCompositeModelId('/glm-5.3')).toEqual({ modelId: '/glm-5.3' })
+  })
+
+  it('尾随 `/`（modelId 段为空）：拆出空 modelId，由调用方判非法', () => {
+    expect(splitCompositeModelId('zhipu/')).toEqual({ providerId: 'zhipu', modelId: '' })
   })
 })

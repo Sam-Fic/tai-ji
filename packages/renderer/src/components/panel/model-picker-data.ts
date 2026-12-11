@@ -17,7 +17,7 @@
 import { computed, ref, toValue } from 'vue'
 import type { ComputedRef, MaybeRefOrGetter } from 'vue'
 import { getSettingsStore } from '@taiji/core'
-import { buildProviderLabelIndex } from '@taiji/shared'
+import { buildProviderLabelIndex, splitCompositeModelId } from '@taiji/shared'
 import type { AggregationRouteCard, ModelInfo, ProviderId } from '@taiji/shared'
 import { evaluateRouteAt, nowFromClock } from '@taiji/ui/features/settings'
 import { config } from '@/api'
@@ -72,16 +72,6 @@ function ensureRouteCards(): void {
   refresh()
   // 保存/删除后的失效广播 → 重拉（last-value 全量下发同协议；订阅随 renderer 生命周期持有）
   config.onRouteView(refresh)
-}
-
-/**
- * 拆出裸 modelId：selected 可能是 "provider/modelId" 复合串
- * （live-state 状态层 / config.defaults.defaultModel / composer 暂存值均可能为此格式），
- * 但 ModelInfo.id 是裸 modelId。匹配列表项时取 `/` 后段。
- */
-export function bareModelId(v: string): string {
-  const i = v.lastIndexOf('/')
-  return i >= 0 ? v.slice(i + 1) : v
 }
 
 /**
@@ -198,10 +188,8 @@ export function resolveProviderIdFromGroups(
  * 消费方统一套用无副作用。
  */
 export function canonicalizeModelRef(ref: string, models: readonly ModelInfo[]): string {
-  const i = ref.lastIndexOf('/')
-  if (i <= 0) return ref
-  const providerId = ref.slice(0, i)
-  const modelId = ref.slice(i + 1)
+  const { providerId, modelId } = splitCompositeModelId(ref)
+  if (providerId === undefined) return ref
   const row = models.find(
     (m) => m.providerId === providerId && m.id.toLowerCase() === modelId.toLowerCase(),
   )

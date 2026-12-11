@@ -19,7 +19,7 @@ import { Clock, Send, Square } from '@lucide/vue'
 import { Button } from '@taiji/ui'
 import { composerInjectionStore, liveStateOf } from '../shell/app-runtime'
 import { openSheet } from '../shell/sheet-manager'
-import { segmentsToText, type Segment } from '@taiji/shared'
+import { segmentsToText, splitCompositeModelId, type Segment } from '@taiji/shared'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
 import AttachmentBadge from './AttachmentBadge.vue'
@@ -65,9 +65,7 @@ function openAttachPicker(): void {
 // 拆段口径）；undefined = 显式未知，chip 显示「—」。完整名与思考档在模型菜单（model Sheet）。
 const modelShortName = computed(() => {
   const v = liveStateOf(props.sessionId)?.modelId
-  if (!v) return null
-  const i = v.lastIndexOf('/')
-  return i > 0 ? v.slice(i + 1) : v
+  return v ? splitCompositeModelId(v).modelId : null
 })
 
 // ── 内联预览（G4）───────────────────────────────────────────────────────────

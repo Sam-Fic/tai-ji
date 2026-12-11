@@ -12,6 +12,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, Square } from '@lucide/vue'
 import { Button, Sheet } from '@taiji/ui'
+import { splitCompositeModelId } from '@taiji/shared'
 import { closeSheet, openSheet, type RunSettingsSheetPayload } from '../shell/sheet-manager'
 import { runningSubagentRecordsOf } from '../shell/subagent-records'
 import { turnObservationOf } from '../features/turn-observation'
@@ -22,6 +23,12 @@ const props = defineProps<{ sessionId: string; payload: RunSettingsSheetPayload 
 const { t } = useI18n()
 
 const live = computed(() => liveStateOf(props.sessionId))
+/** 模型短名：liveState 复合串 "provider/modelId" 的 modelId 段（拆段单点 = shared
+ *  splitCompositeModelId；undefined = 显式未知，显示占位文案）。 */
+const modelShortName = computed(() => {
+  const v = live.value?.modelId
+  return v ? splitCompositeModelId(v).modelId : null
+})
 /** 回合活跃（S3-A4/B06：停止钮渲染条件——此前注释宣称「已停止态不渲染」但无 v-if，
  *  已结束 turn 仍可点 abort，且 core abort 恒 resolve → 追加假的「已中止」通知）。 */
 const turnActive = computed(() => chatStore.isActive(props.sessionId))
@@ -113,7 +120,7 @@ async function onStop(): Promise<void> {
     >
       <span class="text-neutral-mid">{{ t('mobile.runSettings.model') }}</span>
       <span class="flex items-center gap-1 text-neutral-fg">
-        {{ live?.modelId?.split('/').pop() ?? t('mobile.runSettings.modelNone') }}
+        {{ modelShortName ?? t('mobile.runSettings.modelNone') }}
         <template v-if="live?.thinkingLevel">· {{ live.thinkingLevel }}</template>
         <ChevronRight class="size-3.5 text-neutral-mid" />
       </span>
