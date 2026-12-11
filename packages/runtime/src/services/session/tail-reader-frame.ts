@@ -26,14 +26,18 @@ export interface PendingConfirm { // oe-exempt:20261201:framework:尾读器内�
   forwarded: boolean
 }
 
+/** FNV-1a 32 位质数（算法标准常数）；hex 基数 = 十六进制串输出。 */
+const FNV_1A_PRIME = 0x01000193
+const HEX_RADIX = 16
+
 /** FNV-1a 32 位短哈希（十六进制串）：仅作缓存键/签名，不作身份判定。 */
 export function shortDigest(value: string): string {
   let hash = 0x811c9dc5
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
+    hash = Math.imul(hash, FNV_1A_PRIME)
   }
-  return (hash >>> 0).toString(16)
+  return (hash >>> 0).toString(HEX_RADIX)
 }
 
 export function messageRole(entry: Record<string, unknown>): PendingRole | undefined {

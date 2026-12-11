@@ -156,6 +156,8 @@ describe('extractQuotaWorkspaceId · 读侧 id 提取', () => {
 })
 
 // ── mapLegacyWorkspaceParams 读侧映射（自 quota-legacy-workspace-params.test.ts 并簇——runtime quota-params 下沉 shared 的单源语义锁定）──
+// runtime fetch 侧 params 解析与扩展侧守望帧装配共用同一映射——providers.json 只带旧版
+// 单 workspace 字段时折入 params.workspaceUrl，params 在场优先（原样返回，不合并）。
 
 describe('mapLegacyWorkspaceParams · 读侧映射语义（单源 SSOT）', () => {
   it('undefined 条目 → undefined（无配置语义）', () => {

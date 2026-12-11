@@ -3,25 +3,14 @@
  * 输出契约与 s1/s2 同：命中 `[PASS] <id>` exit 0；失败 `[FAIL] <id> <原因>` exit 1。
  * （CLI 入口必须在场——s2 教训：模块加载 exit 0 不算执行。）
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = join(fileURLToPath(import.meta.url), '../../..')
 const srcRoot = join(repoRoot, 'packages/mobile-renderer/src')
 
 export const meta = { id: 's3-render-static', title: 's3 静态断言：runSettings 词表 + 能力边界文案 + 附件入口 + 禁止项零出现' }
-
-function walk(dir, out = []) {
-  if (!existsSync(dir)) return out
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name)
-    const st = statSync(p)
-    if (st.isDirectory()) walk(p, out)
-    else if (/\.(vue|ts)$/.test(name)) out.push(p)
-  }
-  return out
-}
 
 /** ① 词表封闭（F7）：SheetName 联合声明与 design 声明的 11 槽双向对照 */
 function checkSheetVocabulary(read) {

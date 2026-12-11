@@ -49,6 +49,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { showToast, TOAST_DISPLAY_MS, toastMessage, __testing as toastTesting } from '../shell/toast';
 
 const SID = 'sid-ui-test'
 
@@ -595,3 +596,40 @@ describe('空态门槛（P3-5：hydrated ∧ 空列表才显「暂无消息」�
   })
 })
 
+
+describe('壳级 Toast 单槽通道（mobile-v3 §17.4 / AC-33）', () => {
+  beforeEach(() => {
+    toastTesting.resetToastForTest()
+  })
+
+  afterEach(() => {
+    toastTesting.resetToastForTest()
+    vi.useRealTimers()
+  })
+
+  it('showToast 显示文本（shell 持状态、views/ShellToast 纯展示消费同一 ref）', () => {
+    showToast('已复制')
+    expect(toastMessage.value).toBe('已复制')
+  })
+
+  it('窗期满自动撤展（显示语义淘汰——ADR-0190 口径：呈现窗期，非任务超时）', () => {
+    vi.useFakeTimers()
+    showToast('x')
+    expect(toastMessage.value).toBe('x')
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS)
+    expect(toastMessage.value).toBeNull()
+  })
+
+  it('覆盖式单槽：后发覆盖先发，先发 timer 被 clearTimeout 不撤后发条目', () => {
+    vi.useFakeTimers()
+    showToast('a')
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS - 500)
+    showToast('b')
+    // t=a+1500：若先发 timer 未被清，此刻会撤展成 null——仍在场证明覆盖语义成立
+    vi.advanceTimersByTime(500)
+    expect(toastMessage.value).toBe('b')
+    // t=b+2000：后发窗期满自然撤展
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS - 500)
+    expect(toastMessage.value).toBeNull()
+  })
+})

@@ -11,7 +11,7 @@
  * 任一剧本 failed > 0 或 blockers 非空 → FAIL（并打印该剧本的失败断言）。
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 

@@ -21,7 +21,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, REMOTE_REMOTE_ACCESS_FRAME_TYPE } from '@taiji/shared'
-import { awaitFirstFrame, InFlightHandshake, parseFrame, rawDataToText, RemoteLinkError, terminateQuietly } from './frames.js'
+import { InFlightHandshake, parseFrame, rawDataToText, RemoteLinkError, terminateQuietly } from './frames.js'
 import { handshakeOnce, type HandshakeDeps } from './handshake.js'
 
 /** connect / auth 握手等待窗（与 controller 同档；单次网络等待上界，事件驱动等待非时间判死）。 */
