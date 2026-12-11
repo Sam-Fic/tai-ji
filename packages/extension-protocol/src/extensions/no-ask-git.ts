@@ -34,6 +34,8 @@ const OPTION_AND_VALUE_TOKENS = 2
 const MIN_SHORT_FLAG_LENGTH = 2
 /** checkout tree+pathspec discard form positional threshold (<tree-ish> <path>). */
 const TREEISH_PATHSPEC_POSITIONALS = 2
+/** pathspec-form first positional: `.` / `..` / contains a path separator (discard that path's working-tree changes). */
+const PATHSPEC_FORM_RE = /^\.\.?$|[/\\]/
 /** interpreter-wrap unwrap budget: exactly one layer (deeper nesting falls to string-token scan). */
 const MAX_INTERPRETER_UNWRAP_DEPTH = 1
 /** scan budget for quoted-string tokens that contain whitespace (inner command strings). */
@@ -260,11 +262,16 @@ function pushDeletesRefs(args: string[]): boolean {
   return positionals(args, 'o', ['push-option']).some((s) => s.replace(/^\+/, '').startsWith(':'))
 }
 
-/** checkout 丢改动形态：`--` 路径丢弃、-f/--force 强制、树+pathspec 双位置参数（<branch> <path> 与 <branch> -- <path> 同效）。 */
+/** checkout 丢改动形态：`--` 路径丢弃、-f/--force 强制、树+pathspec 双位置参数（<branch> <path> 与 <branch> -- <path> 同效）、
+ *  pathspec 形态单位置参数（checkout . / ./src / src/a.ts 丢对应路径工作区改动，C2）；
+ *  裸词单位置参数（checkout <branch> 纯切换）不拦——静态无法区分 branch/pathspec，
+ *  纯切换属 G7 Git 授权（语义保持），创建类 -b/-B/--branch/--orphan 同样放行。 */
 function checkoutDiscards(args: string[]): boolean {
   if (args.includes('--')) return true
   if (shortClusterHas(args, 'f') || hasLongOption(args, '--force')) return true
-  return positionals(args, 'bB', ['orphan']).length >= TREEISH_PATHSPEC_POSITIONALS
+  const positionalList = positionals(args, 'bB', ['orphan', 'branch'])
+  if (positionalList.length >= TREEISH_PATHSPEC_POSITIONALS) return true
+  return positionalList.length > 0 && PATHSPEC_FORM_RE.test(positionalList[0]!)
 }
 
 /** 别名定义通道：git config 的 args 含 alias. 键即拒；-c/--config-env/GIT_CONFIG_* env 值含 alias. 键即拒（两步别名链第一步）。 */

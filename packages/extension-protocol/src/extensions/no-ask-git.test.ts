@@ -181,6 +181,29 @@ describe('解释器包裹组（C1：bash -c / sh -c / eval / node -e 引号串�
   })
 })
 
+describe('checkout 路径形态组（C2：丢改动全形态）', () => {
+  it.each([
+    ['git checkout .', 'na-002'],
+    ['git checkout ./src', 'na-002'],
+    ['git checkout ..', 'na-002'],
+    ['git checkout src/a.ts', 'na-002'],
+    ['git checkout src/', 'na-002'],
+    ['git checkout -q .', 'na-002'],
+    ['bash -c "git checkout ."', 'na-002'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+
+  it.each([
+    'git checkout main',
+    'git checkout v1.2.3',
+    'git checkout --detach main',
+    'git checkout -q main',
+  ])('allow：纯切换形态 %s（G7 Git 授权，语义保持）', (command) => {
+    expectAllow(command)
+  })
+})
+
 describe('放行对照组（非必停，含 C1 授权内强推）', () => {
   it.each([
     'echo hello',

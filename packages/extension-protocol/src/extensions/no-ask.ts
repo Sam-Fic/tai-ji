@@ -86,11 +86,12 @@ export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约
  * no-ask 必停清单（G7：全托管构成 Git 授权，但以下操作仍不允许）。
  *
  * 九条覆盖用户裁决的必停类别：硬重置丢弃未提交改动（reset --hard）、checkout 丢
- * 改动全形态（-- <path> / -f / <branch> -- <path> / <branch> <path>）、restore 丢
+ * 改动全形态（-- <path> / . / <pathspec> / -f / <branch> -- <path> / <branch> <path>）、restore 丢
  * 弃改动、clean -f 强制清未跟踪、删分支（本地 branch -d/-D 与远端 push --delete /
  * :branch 冒号 refspec / --mirror）、删 worktree（git worktree remove 与 git-rwt
  * 包装命令）、switch 丢改动（--discard-changes / -f）、update-ref 删改 ref（-d /
- * --delete / --stdin）、git 别名定义通道（config alias.* / -c alias.*）。
+ * --delete / --stdin）、git 别名定义通道（config alias.* / -c alias.* / GIT_CONFIG_* env）。
+ * 纯切换类形态（checkout <branch> / switch <branch>）不拦——属 G7 Git 授权。
  *
  * 本表只登记 id ↔ description（deny 理由 + goal 注入段文案单源）；命中判定由
  * no-ask-git.ts 的 git 命令归一化承载（(子命令, 参数) 谓词表，id 与本表对齐）——
@@ -99,7 +100,7 @@ export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约
  */
 export const NO_ASK_DENY_RULES: readonly NoAskDenyRule[] = [
   { id: 'na-001', description: 'git reset --hard' },
-  { id: 'na-002', description: 'git checkout -- <path> / -f / <branch> -- <path> (discard changes)' },
+  { id: 'na-002', description: 'git checkout -- <path> / . / <pathspec> / -f / <branch> <path> (discard changes)' },
   { id: 'na-003', description: 'git restore' },
   { id: 'na-004', description: 'git clean -f / --force' },
   { id: 'na-005', description: 'delete branches (git branch -d/-D, git push --delete / :branch / --mirror)' },
