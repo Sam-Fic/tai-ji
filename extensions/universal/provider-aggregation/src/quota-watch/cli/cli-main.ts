@@ -416,6 +416,44 @@ function pollDeadline(ctx: PollLoopContext): number {
   return ctx.defaultDeadlineMs
 }
 
+/** 轮询查询失败段：失败归类（不可归类归 network）、连续失败累计；达上限按终止复查
+ * 与 poll-failed 收口（finish 恒不返回）。返回沿用 baseline、lastQuery 回退与累计 failures。 */
+function handlePollStepFailure(
+  ctx: PollLoopContext,
+  baseline: FiveHourSnapshot,
+  lastQuery: FiveHourSnapshot | null,
+  rounds: number,
+  failures: number,
+  err: unknown,
+): { baseline: FiveHourSnapshot; lastQuery: FiveHourSnapshot; failures: number } {
+  const finishTerminatedNow = (snapshot: FiveHourSnapshot): never =>
+    finishTerminated(ctx.frame, ctx.pid, ctx.startedAtMs, ctx.expectedResetAt, ctx.firstSnapshot, snapshot, rounds)
+  const message = err instanceof Error ? err.message : String(err)
+  const classified = isFailureFetchReason(message)
+  const reason: WatchFetchFailureReason = classified ? message : 'network'
+  const nextFailures = failures + 1
+  log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
+  // 不可归类异常的原始消息落 watch.log 一行，并在放弃时并入 failure.hint——
+  // 引擎内部异常不穿 FAILURE_HINTS.network 的网络排障指引误导排障
+  if (!classified) log(`round ${rounds} threw: ${flattenSingleLine(message)}`)
+  if (nextFailures >= ctx.maxConsecutiveFailures) {
+    // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
+    // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
+    if (ctx.isTerminated()) finishTerminatedNow(lastQuery ?? ctx.firstSnapshot)
+    log(`consecutive ${ctx.maxConsecutiveFailures} failures — giving up (exit 4)`)
+    finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
+      exitCode: CLI_EXIT_POLL_FAILED,
+      reason: 'poll-failed',
+      expectedResetAt: ctx.expectedResetAt,
+      firstQuery: ctx.firstSnapshot,
+      lastQuery,
+      polledRounds: rounds,
+      failure: { reason, hint: classified ? FAILURE_HINTS[reason] : internalExceptionHint(message) },
+    }))
+  }
+  return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
+}
+
 /** 轮询查询段：查询成功走恢复判定（recovered 出口），失败累计并按上限收口。 */
 async function runPollStep(
   ctx: PollLoopContext,
@@ -449,30 +487,7 @@ async function runPollStep(
     log(`round ${rounds}: 5h used ${cur.pct ?? '--'}%, reset in ${cur.resetSec ?? '--'}s — keep waiting`)
     return { baseline: cur, lastQuery: cur, failures: 0 }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    const classified = isFailureFetchReason(message)
-    const reason: WatchFetchFailureReason = classified ? message : 'network'
-    const nextFailures = failures + 1
-    log(`round ${rounds} query failed (${reason}), consecutive ${nextFailures}/${ctx.maxConsecutiveFailures}`)
-    // 不可归类异常的原始消息落 watch.log 一行，并在放弃时并入 failure.hint——
-    // 引擎内部异常不穿 FAILURE_HINTS.network 的网络排障指引误导排障
-    if (!classified) log(`round ${rounds} threw: ${flattenSingleLine(message)}`)
-    if (nextFailures >= ctx.maxConsecutiveFailures) {
-      // SIGTERM 落在本轮失败查询在途（card-01-1 同款）：达到放弃阈值也不得改判
-      // poll-failed——终止语义先于失败语义，与其余终态出口同一复查。
-      if (ctx.isTerminated()) finishTerminatedNow(lastQuery ?? ctx.firstSnapshot)
-      log(`consecutive ${ctx.maxConsecutiveFailures} failures — giving up (exit 4)`)
-      finish(ctx.frame.stateDir, buildResult(ctx.frame, ctx.pid, ctx.startedAtMs, {
-        exitCode: CLI_EXIT_POLL_FAILED,
-        reason: 'poll-failed',
-        expectedResetAt: ctx.expectedResetAt,
-        firstQuery: ctx.firstSnapshot,
-        lastQuery,
-        polledRounds: rounds,
-        failure: { reason, hint: classified ? FAILURE_HINTS[reason] : internalExceptionHint(message) },
-      }))
-    }
-    return { baseline, lastQuery: lastQuery ?? ctx.firstSnapshot, failures: nextFailures }
+    return handlePollStepFailure(ctx, baseline, lastQuery, rounds, failures, err)
   }
 }
 

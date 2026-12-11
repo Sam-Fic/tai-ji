@@ -42,7 +42,7 @@ import {
   REMOTE_ACCESS_DETAIL_IN_FLIGHT,
   REMOTE_ACCESS_DETAIL_REVERTED_TO,
 } from '@taiji/shared'
-import type { RemoteAccessConfig, RemoteAccessInfo } from '@taiji/shared'
+import type { RemoteAccessConfig, RemoteAccessInfo, RuntimeTargetSnapshot } from '@taiji/shared'
 import type { IpcHandlerDeps } from '../interfaces.js'
 import { enumerateLanAddresses } from '../remote-access/lan-addresses.js'
 import { resolveMobileDistEnv, resolveMobileDistPath } from '../remote-access/mobile-dist.js'
@@ -75,6 +75,115 @@ function restoreEnabledOnly(enabled: boolean): void {
         '恢复：检查数据目录写权限后重试开关切换',
     )
   }
+}
+
+/**
+ * DR-9 同向对齐判定：文件值已等于点击值时先问 server 事实（/health），与文件不一致才
+ * 需要发帧；监听态不可知显式失败。返回是否需要发换绑帧。
+ */
+async function resolveNeedsFrame(
+  enabled: boolean,
+  beforeEnabled: boolean,
+  snapshot: RuntimeTargetSnapshot | null,
+): Promise<boolean> {
+  let needsFrame = enabled !== beforeEnabled && snapshot !== null
+  if (snapshot !== null && enabled === beforeEnabled) {
+    // DR-9 同向对齐：文件值已等于点击值，正常是幂等 no-op（无谓换绑会让监听瞬断）。
+    // 但上一次 ack 超时可能留下「文件=关、server 实际 LAN 开」——此时同向点击是用户
+    // 唯一能重新对齐的操作，被守卫直接吞掉就永远对不齐。故先问 server 事实：
+    // 与文件不一致才发帧；一致则不发帧。
+    const lanBound = await readServerLanBound(snapshot.port)
+    // 不可知（null）不是「一致」的证据：既不静默返回文件值（那会把「不知道」冒充成
+    // 「已对齐」，残留漂移永远暴露不了），也不发帧（换绑失败路径会把未知错记成关态）
+    // ——显式失败，让用户稍后重试。
+    if (lanBound === null) {
+      throw new Error('runtime 监听态不可知（/health 不可读），未发换绑帧，请稍后重试')
+    }
+    needsFrame = lanBound !== enabled
+  }
+  return needsFrame
+}
+
+/**
+ * 发换绑帧并收集失败 detail（成功返回 null）。帧不可达（R3）不在此定案——错误消息
+ * 原样返回，交 (d) 分支回查 /health 事实后再落盘。
+ */
+async function sendBindingFrameCollectFailure(snapshot: RuntimeTargetSnapshot, enabled: boolean): Promise<string | null> {
+  try {
+    const ack = await sendRuntimeRemoteAccessFrame(snapshot.port, snapshot.token, enabled)
+    if (!ack.ok) {
+      return ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`
+    }
+    return null
+  } catch (error) {
+    // 帧不可达（R3 runtime 不可达形态）：server 侧可能未受理本帧，也可能已受理而 ack
+    // 丢失——结果未知，交给 (d) 分支回查 /health 事实后再落盘
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+
+/**
+ * 换绑帧失败回写分派（DR-1/DR-2）：(b) in-flight 并发冲突与 (c) reverted-to server 回滚
+ * 恢复点击前开关值；(d) 其余未知/不可达委托 settleUnknownOutcome。全部以 throw 终止。
+ */
+async function handleBindingFrameFailure(
+  snapshot: RuntimeTargetSnapshot,
+  enabled: boolean,
+  beforeEnabled: boolean,
+  failureDetail: string,
+): Promise<never> {
+  if (failureDetail.includes(REMOTE_ACCESS_DETAIL_IN_FLIGHT)) {
+    // (b) 并发冲突：先到帧正在换绑，本帧未受理且未改变 server 事实——恢复点击前
+    // 值（面板跟事实走），错误可重试（DR-1）。只回复开关值，不碰 token（NF-03）。
+    restoreEnabledOnly(beforeEnabled)
+    throw new Error(`操作冲突，请重试：另一处开关操作正在进行（${failureDetail}）`)
+  }
+  if (failureDetail.includes(REMOTE_ACCESS_DETAIL_REVERTED_TO)) {
+    // (c) server 已回滚到原绑定面：点击前文件值即实际态，恢复它（DR-2），
+    // 原始失败 detail 照常上抛显形。只回复开关值，不碰 token（NF-03）。
+    restoreEnabledOnly(beforeEnabled)
+    throw new Error(failureDetail)
+  }
+  return settleUnknownOutcome(snapshot.port, failureDetail)
+}
+
+/**
+ * (d) fatal / 帧不可达：ack 缺席不等于换绑失败——server 可能已经完成换绑、ack
+ * 在回程丢失，结果未知。未知不直接写关（那会在 server 实际已开时制造「文件=关、
+ * server 实际 LAN 开」的漂移，正是本设计非功能表要防的形态）：先回查 /health，
+ * 开态才自报 app:'taiji'，能确证开启/关态就按事实落盘；仍不可知按最严态（关）
+ * 落盘并在错误消息显式标注不可知（ADR-0122 ⑨「未知显式标注」）。
+ */
+async function settleUnknownOutcome(port: number, failureDetail: string): Promise<never> {
+  const lanBound = await readServerLanBound(port)
+  // 回滚写包内层 try-catch（C5-4）：回滚自身失败不吞原始错误，只追加响亮日志。
+  let configWriteFailed = false
+  try {
+    // lanBound === null（/health 也不可读）时写入 false = 最严态落盘（刻意语义）：
+    // 文件形态无未知位，「不可知」与「确认关」的事后区分只经错误消息的显式标注
+    // （下方 lanBound === null 分支），与 ADR-0122「未知显式标注」一致。
+    setRemoteAccessEnabled(lanBound === true)
+  } catch (rollbackError) {
+    configWriteFailed = true
+    const rollbackDetail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+    console.error(
+      `[remote-access] 开关失败后的状态回写也失败（${rollbackDetail}）— 文件仍可能停留在与 runtime 实际监听态不一致的值。` +
+        '恢复：检查数据目录写权限后重试开关切换',
+    )
+  }
+  // 写失败时不能声称“已同步”：消息显式标注文件与事实可能不一致，避免向用户报假事实
+  const writeNote = configWriteFailed ? '（开关文件回写失败，以 runtime 实际监听态为准）' : ''
+  if (lanBound === true) {
+    // server 确实已在 LAN 开态：文件跟事实走（写开启），错误只陈述「换绑结果未知」
+    throw new Error(`换绑结果未知，已按 runtime 实际状态同步为开启${writeNote}：${failureDetail}`)
+  }
+  if (lanBound === false) {
+    // server 明确处于关态：fail-closed 落盘语义正确
+    throw new Error(`已确认 runtime 处于关态${writeNote}：${failureDetail}`)
+  }
+  // runtime 监听态不可知（回环 /health 也读不到）：最严态落盘（fail-closed 保留），
+  // 但不得把超时说成「runtime 不可达」这个事实——不知道就是不知道，错误里显式标注。
+  throw new Error(`runtime 监听态不可知（/health 不可读），已按最严态落盘${writeNote}：${failureDetail}`)
 }
 
 /**
@@ -146,81 +255,10 @@ export function registerBridgeHandlers(deps: IpcHandlerDeps): void {
     const beforeConfig = readRemoteAccessConfig()
     setRemoteAccessEnabled(enabled)
     const snapshot = deps.runtime.targetSnapshot
-    let needsFrame = enabled !== beforeConfig.enabled && snapshot !== null
-    if (snapshot !== null && enabled === beforeConfig.enabled) {
-      // DR-9 同向对齐：文件值已等于点击值，正常是幂等 no-op（无谓换绑会让监听瞬断）。
-      // 但上一次 ack 超时可能留下「文件=关、server 实际 LAN 开」——此时同向点击是用户
-      // 唯一能重新对齐的操作，被守卫直接吞掉就永远对不齐。故先问 server 事实：
-      // 与文件不一致才发帧；一致则不发帧。
-      const lanBound = await readServerLanBound(snapshot.port)
-      // 不可知（null）不是「一致」的证据：既不静默返回文件值（那会把「不知道」冒充成
-      // 「已对齐」，残留漂移永远暴露不了），也不发帧（换绑失败路径会把未知错记成关态）
-      // ——显式失败，让用户稍后重试。
-      if (lanBound === null) {
-        throw new Error('runtime 监听态不可知（/health 不可读），未发换绑帧，请稍后重试')
-      }
-      needsFrame = lanBound !== enabled
-    }
+    const needsFrame = await resolveNeedsFrame(enabled, beforeConfig.enabled, snapshot)
     if (needsFrame && snapshot !== null) {
-      let failureDetail: string | null = null
-      try {
-        const ack = await sendRuntimeRemoteAccessFrame(snapshot.port, snapshot.token, enabled)
-        if (!ack.ok) {
-          failureDetail = ack.detail ?? `本机 runtime 换绑失败（目标绑定 ${ack.bound === 'lan' ? '0.0.0.0' : '127.0.0.1'}）`
-        }
-      } catch (error) {
-        // 帧不可达（R3 runtime 不可达形态）：server 侧可能未受理本帧，也可能已受理而 ack
-        // 丢失——结果未知，交给 (d) 分支回查 /health 事实后再落盘
-        failureDetail = error instanceof Error ? error.message : String(error)
-      }
-      if (failureDetail !== null) {
-        if (failureDetail.includes(REMOTE_ACCESS_DETAIL_IN_FLIGHT)) {
-          // (b) 并发冲突：先到帧正在换绑，本帧未受理且未改变 server 事实——恢复点击前
-          // 值（面板跟事实走），错误可重试（DR-1）。只回复开关值，不碰 token（NF-03）。
-          restoreEnabledOnly(beforeConfig.enabled)
-          throw new Error(`操作冲突，请重试：另一处开关操作正在进行（${failureDetail}）`)
-        }
-        if (failureDetail.includes(REMOTE_ACCESS_DETAIL_REVERTED_TO)) {
-          // (c) server 已回滚到原绑定面：点击前文件值即实际态，恢复它（DR-2），
-          // 原始失败 detail 照常上抛显形。只回复开关值，不碰 token（NF-03）。
-          restoreEnabledOnly(beforeConfig.enabled)
-          throw new Error(failureDetail)
-        }
-        // (d) fatal / 帧不可达：ack 缺席不等于换绑失败——server 可能已经完成换绑、ack
-        // 在回程丢失，结果未知。未知不直接写关（那会在 server 实际已开时制造「文件=关、
-        // server 实际 LAN 开」的漂移，正是本设计非功能表要防的形态）：先回查 /health，
-        // 开态才自报 app:'taiji'，能确证开启/关态就按事实落盘；仍不可知按最严态（关）
-        // 落盘并在错误消息显式标注不可知（ADR-0122 ⑨「未知显式标注」）。
-        const lanBound = await readServerLanBound(snapshot.port)
-        // 回滚写包内层 try-catch（C5-4）：回滚自身失败不吞原始错误，只追加响亮日志。
-        let configWriteFailed = false
-        try {
-          // lanBound === null（/health 也不可读）时写入 false = 最严态落盘（刻意语义）：
-          // 文件形态无未知位，「不可知」与「确认关」的事后区分只经错误消息的显式标注
-          // （下方 lanBound === null 分支），与 ADR-0122「未知显式标注」一致。
-          setRemoteAccessEnabled(lanBound === true)
-        } catch (rollbackError) {
-          configWriteFailed = true
-          const rollbackDetail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-          console.error(
-            `[remote-access] 开关失败后的状态回写也失败（${rollbackDetail}）— 文件仍可能停留在与 runtime 实际监听态不一致的值。` +
-              '恢复：检查数据目录写权限后重试开关切换',
-          )
-        }
-        // 写失败时不能声称“已同步”：消息显式标注文件与事实可能不一致，避免向用户报假事实
-        const writeNote = configWriteFailed ? '（开关文件回写失败，以 runtime 实际监听态为准）' : ''
-        if (lanBound === true) {
-          // server 确实已在 LAN 开态：文件跟事实走（写开启），错误只陈述「换绑结果未知」
-          throw new Error(`换绑结果未知，已按 runtime 实际状态同步为开启${writeNote}：${failureDetail}`)
-        }
-        if (lanBound === false) {
-          // server 明确处于关态：fail-closed 落盘语义正确
-          throw new Error(`已确认 runtime 处于关态${writeNote}：${failureDetail}`)
-        }
-        // runtime 监听态不可知（回环 /health 也读不到）：最严态落盘（fail-closed 保留），
-        // 但不得把超时说成「runtime 不可达」这个事实——不知道就是不知道，错误里显式标注。
-        throw new Error(`runtime 监听态不可知（/health 不可读），已按最严态落盘${writeNote}：${failureDetail}`)
-      }
+      const failureDetail = await sendBindingFrameCollectFailure(snapshot, enabled)
+      if (failureDetail !== null) await handleBindingFrameFailure(snapshot, enabled, beforeConfig.enabled, failureDetail)
     }
     return buildRemoteAccessInfo(deps)
   })

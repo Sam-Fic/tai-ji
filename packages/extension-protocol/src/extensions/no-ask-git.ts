@@ -76,90 +76,121 @@ const XARGS_COMMAND = 'xargs'
  * 内容为字面量不重切分）；不展开变量/glob（deny 判定只需保守结构，不需要 shell
  * 语义完整还原；变量展开族属登记残余，见 matchNoAskGitDeny）。
  */
+/** 分词扫描的游标状态：已产出 token 序列 + 未冲刷的当前 token + 扫描下标。 */
+interface TokenizerCursor {
+  tokens: string[]
+  cur: string
+  hasCur: boolean
+  i: number
+}
+
+/** 冲刷当前 token（cur 非空才落表），供调用边界（空白 / 元字符 / 引号替换重切分）复用。 */
+function flushCursor(cursor: TokenizerCursor): void {
+  if (cursor.hasCur) {
+    cursor.tokens.push(cursor.cur)
+    cursor.cur = ''
+    cursor.hasCur = false
+  }
+}
+
+/** 扫描单引号字面量段：闭引号前逐字拼接（无转义语义），返回段内容与闭引号后的下标。 */
+function scanSingleQuoted(command: string, start: number): { content: string; next: number } {
+  let content = ''
+  let i = start + 1
+  while (i < command.length && command[i] !== "'") {
+    content += command[i]
+    i++
+  }
+  return { content, next: i + 1 } // 跳过闭引号
+}
+
+/** 扫描双引号内容段：\" 与 \\ 转义还原，其余逐字拼接；返回段内容与闭引号后的下标。 */
+function scanDoubleQuoted(command: string, start: number): { content: string; next: number } {
+  let content = ''
+  let i = start + 1
+  while (i < command.length && command[i] !== '"') {
+    if (command[i] === '\\' && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+      content += command[i + 1]!
+      i += ESCAPE_SEQUENCE_CHARS
+      continue
+    }
+    content += command[i]!
+    i++
+  }
+  return { content, next: i + 1 } // 跳过闭引号
+}
+
+/** 消费双引号段：含替换标记（$( `）的内容按调用边界重切分拼回主流，否则拼为当前 token 内容。 */
+function consumeDoubleQuoted(command: string, cursor: TokenizerCursor): void {
+  const step = scanDoubleQuoted(command, cursor.i)
+  cursor.i = step.next
+  if (QUOTED_SUBSTITUTION_MARKERS.some((m) => step.content.includes(m))) {
+    // 命令替换在双引号内照常执行：内容按调用边界重切分拼回主流，引号内的 git
+    // 调用不因引号粘联而漏检；重切分前冲刷 cur（前缀文本独立成 token，只增加
+    // 可见性不减少）。无标记内容（echo 文案 / commit message）保持单 token
+    // 不展开，过杀面收敛。
+    flushCursor(cursor)
+    cursor.tokens.push(...tokenizeCommand(step.content))
+    return
+  }
+  cursor.cur += step.content
+  cursor.hasCur = true
+}
+
+/** shell 元字符判定（子壳、替换、管道、序列、后台控制）。 */
+function isMetaChar(ch: string): boolean {
+  return ch === '(' || ch === ')' || ch === '`' || ch === '|' || ch === ';' || ch === '&'
+}
+
+/** 消费元字符：先冲刷当前 token，两字符算子（&& / ||）合为单 token，单字符独立落表。 */
+function consumeMetaChar(command: string, cursor: TokenizerCursor, ch: string): void {
+  flushCursor(cursor)
+  // 两字符控制算子（&& / ||）合为单 token；单字符（管道、分号、后台、子壳）独立
+  if ((ch === '&' || ch === '|') && command[cursor.i + 1] === ch) {
+    cursor.tokens.push(ch + ch)
+    cursor.i += TWO_CHAR_OPERATOR_LENGTH
+    return
+  }
+  cursor.tokens.push(ch)
+  cursor.i++
+}
+
 export function tokenizeCommand(command: string): string[] {
-  const tokens: string[] = []
-  let cur = ''
-  let hasCur = false
-  let i = 0
-  while (i < command.length) {
-    const ch = command[i]!
+  const cursor: TokenizerCursor = { tokens: [], cur: '', hasCur: false, i: 0 }
+  while (cursor.i < command.length) {
+    const ch = command[cursor.i]!
     if (ch === "'") {
-      i++
-      while (i < command.length && command[i] !== "'") {
-        cur += command[i]
-        i++
-      }
-      i++ // 闭引号
-      hasCur = true
+      const step = scanSingleQuoted(command, cursor.i)
+      cursor.cur += step.content
+      cursor.i = step.next
+      cursor.hasCur = true
       continue
     }
     if (ch === '"') {
-      i++
-      let content = ''
-      while (i < command.length && command[i] !== '"') {
-        if (command[i] === '\\' && (command[i + 1] === '"' || command[i + 1] === '\\')) {
-          content += command[i + 1]!
-          i += ESCAPE_SEQUENCE_CHARS
-          continue
-        }
-        content += command[i]!
-        i++
-      }
-      i++ // 闭引号
-      if (QUOTED_SUBSTITUTION_MARKERS.some((m) => content.includes(m))) {
-        // 命令替换在双引号内照常执行：内容按调用边界重切分拼回主流，引号内的 git
-        // 调用不因引号粘联而漏检；重切分前冲刷 cur（前缀文本独立成 token，只增加
-        // 可见性不减少）。无标记内容（echo 文案 / commit message）保持单 token
-        // 不展开，过杀面收敛。
-        if (hasCur) {
-          tokens.push(cur)
-          cur = ''
-          hasCur = false
-        }
-        tokens.push(...tokenizeCommand(content))
-        continue
-      }
-      cur += content
-      hasCur = true
+      consumeDoubleQuoted(command, cursor)
       continue
     }
-    if (ch === '\\' && i + 1 < command.length) {
-      cur += command[i + 1]!
-      i += ESCAPE_SEQUENCE_CHARS
-      hasCur = true
+    if (ch === '\\' && cursor.i + 1 < command.length) {
+      cursor.cur += command[cursor.i + 1]!
+      cursor.i += ESCAPE_SEQUENCE_CHARS
+      cursor.hasCur = true
       continue
     }
-    if (ch === '(' || ch === ')' || ch === '`' || ch === '|' || ch === ';' || ch === '&') {
-      if (hasCur) {
-        tokens.push(cur)
-        cur = ''
-        hasCur = false
-      }
-      // 两字符控制算子（&& / ||）合为单 token；单字符（管道、分号、后台、子壳）独立
-      if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
-        tokens.push(ch + ch)
-        i += TWO_CHAR_OPERATOR_LENGTH
-        continue
-      }
-      tokens.push(ch)
-      i++
+    if (isMetaChar(ch)) {
+      consumeMetaChar(command, cursor, ch)
       continue
     }
     if (/\s/.test(ch)) {
-      if (hasCur) {
-        tokens.push(cur)
-        cur = ''
-        hasCur = false
-      }
-      i++
+      flushCursor(cursor)
+      cursor.i++
       continue
     }
-    cur += ch
-    hasCur = true
-    i++
+    cursor.cur += ch
+    cursor.hasCur = true
+    cursor.i++
   }
-  if (hasCur) tokens.push(cur)
-  return tokens
+  flushCursor(cursor)
+  return cursor.tokens
 }
 
 // ── git 命令定位与归一化 ────────────────────────────────
@@ -426,48 +457,74 @@ function matchGitInvocations(command: string, unwrapBudget: number, stringBudget
  *  env 赋值前缀不失位）的含空白 token——整串引号命令形态（`"git reset --hard"`，
  *  典型 ENOENT，deny 为必停类别内过杀）；② find -exec 族后段的含空白 token——
  *  `find . -exec "git reset --hard" {} +` / `-exec sh -c "…"`（后段提升到串扫描预算）。 */
+/** token 流扫描的游标状态：命令字位置（流首/边界或子壳开启后）与 find -exec 后段标记。 */
+interface InvocationScanCursor {
+  atCommandWord: boolean
+  inFindExecTail: boolean
+}
+
+/** 非 git token 的扫描处置：含空白 token 在包装执行位（find -exec 后段 / 命令字位置，
+ *  不占串预算）或串扫描预算内展开重扫；env 赋值前缀不失命令字位置。
+ *  返回命中即短路给调用方。 */
+function scanNonGitToken(
+  token: string,
+  cursor: InvocationScanCursor,
+  stringBudget: number,
+  gitConfigEnvSealed: boolean,
+): NoAskDenyRule | null {
+  const hasWhitespace = /\s/.test(token)
+  if (hasWhitespace && (cursor.inFindExecTail || cursor.atCommandWord)) {
+    // 包装执行位：内容按命令串扫描（find -exec 后段提升到串扫描预算）
+    const hit = scanInvocationTokens(
+      tokenizeCommand(token),
+      cursor.inFindExecTail ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget,
+      gitConfigEnvSealed,
+    )
+    if (hit !== null) return hit
+  } else if (hasWhitespace && stringBudget > 0) {
+    const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1, gitConfigEnvSealed)
+    if (hit !== null) return hit
+  }
+  if (!ENV_ASSIGNMENT_RE.test(token)) cursor.atCommandWord = false
+  return null
+}
+
+/** git 调用段判定：截取到 shell 边界的参数段归一化后跑谓词表，首中即返回登记条目。
+ *  C4：命令串内存在 GIT_CONFIG_* 赋值（export / 前缀形态）→ 别名注入通道封堵，
+ *  值内容不解析（不可静态枚举），git 调用即 na-009。 */
+function matchGitCallAt(tokens: string[], gitIdx: number, gitConfigEnvSealed: boolean): NoAskDenyRule | null {
+  if (gitConfigEnvSealed) return registeredRule('na-009')
+  let end = gitIdx + 1
+  while (end < tokens.length && !INVOCATION_BOUNDARY.has(tokens[end]!)) end++
+  const cmd = normalizeGitInvocation(tokens.slice(gitIdx + 1, end))
+  if (!cmd) return null
+  for (const predicate of GIT_DENY_PREDICATES) {
+    if (predicate.match(cmd)) return registeredRule(predicate.id)
+  }
+  return null
+}
+
 function scanInvocationTokens(tokens: string[], stringBudget: number, gitConfigEnvSealed: boolean): NoAskDenyRule | null {
-  let atCommandWord = true
-  let inFindExecTail = false
+  const cursor: InvocationScanCursor = { atCommandWord: true, inFindExecTail: false }
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     if (token === '(' || INVOCATION_BOUNDARY.has(token)) {
-      atCommandWord = true
-      inFindExecTail = false
+      cursor.atCommandWord = true
+      cursor.inFindExecTail = false
       continue
     }
     if (FIND_EXEC_PREDICATES.has(token)) {
-      inFindExecTail = true
+      cursor.inFindExecTail = true
       continue
     }
     if (isGitRwtToken(token)) return registeredRule('na-006')
     if (!isGitCommandToken(token)) {
-      const hasWhitespace = /\s/.test(token)
-      if (hasWhitespace && (inFindExecTail || atCommandWord)) {
-        // 包装执行位：内容按命令串扫描（find -exec 后段提升到串扫描预算）
-        const hit = scanInvocationTokens(
-          tokenizeCommand(token),
-          inFindExecTail ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget,
-          gitConfigEnvSealed,
-        )
-        if (hit !== null) return hit
-      } else if (hasWhitespace && stringBudget > 0) {
-        const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1, gitConfigEnvSealed)
-        if (hit !== null) return hit
-      }
-      if (!ENV_ASSIGNMENT_RE.test(token)) atCommandWord = false
+      const hit = scanNonGitToken(token, cursor, stringBudget, gitConfigEnvSealed)
+      if (hit !== null) return hit
       continue
     }
-    // C4：命令串内存在 GIT_CONFIG_* 赋值（export / 前缀形态）→ 别名注入通道封堵，
-    // 值内容不解析（不可静态枚举），git 调用即 na-009
-    if (gitConfigEnvSealed) return registeredRule('na-009')
-    let end = i + 1
-    while (end < tokens.length && !INVOCATION_BOUNDARY.has(tokens[end]!)) end++
-    const cmd = normalizeGitInvocation(tokens.slice(i + 1, end))
-    if (!cmd) continue
-    for (const predicate of GIT_DENY_PREDICATES) {
-      if (predicate.match(cmd)) return registeredRule(predicate.id)
-    }
+    const hit = matchGitCallAt(tokens, i, gitConfigEnvSealed)
+    if (hit !== null) return hit
   }
   return null
 }

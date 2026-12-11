@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import {
   firstContentText,
@@ -304,111 +304,142 @@ function renderOptionsCollapsed(options: unknown): boolean {
   return (options as Record<string, unknown>).expanded === false;
 }
 
+// ── renderResult：各 action 的分段渲染器（折叠摘要落空时的全量渲染）──────────
+
+function renderEnterResult(details: EnterDetails, theme: Theme): Text {
+  const header = theme.fg("success", `✓ 已进入计划模式`) + "\n";
+  const skillsLine = details.skills.length > 0 ? theme.fg("dim", `  技能: ${details.skills.join(" · ")}`) + "\n" : "";
+  const hint = theme.fg("dim", "  只读规划：读代码、产文档，不改源码");
+  return new Text(header + skillsLine + hint, 0, 0);
+}
+
+function renderSelectTemplateResult(details: SelectTemplateDetails, theme: Theme): Text {
+  const header = theme.fg("success", `✓ ${details.templateName}`) + "\n";
+  const hint = theme.fg("dim", "→ 按模板章节顺序写 plan.md");
+  return new Text(header + hint, 0, 0);
+}
+
+function renderCompleteResult(details: CompleteDetails, theme: Theme): Text {
+  const header = theme.fg("success", `✓ Plan 已批准 → ${details.execMode}`) + "\n";
+  const body = theme.fg("dim", `  ${details.planFilePath}`) + "\n";
+  // D7② 直通明示（无 plan-exec 技能不挂表单 / no-ask 全托管直通）：渲染同样不静默——用户知道为何没弹表单
+  const direct = details.execModeSource === "no-exec-skills"
+    ? theme.fg("dim", "  无 plan-exec 技能，直接执行（未弹执行方式表单）") + "\n"
+    : details.execModeSource === "no-ask"
+      ? theme.fg("dim", "  no-ask 模式自动批准执行（未弹审批与执行方式表单）") + "\n"
+      : "";
+  const info = theme.fg("dim", "  工具集已恢复");
+  return new Text(header + body + direct + info, 0, 0);
+}
+
+function renderCompleteCancelledResult(details: CompleteCancelledDetails, theme: Theme): Text {
+  // D3 连带段收尾判别分源渲染：入口解散（reset 已介入）vs 外部解散（批准事实保留）
+  const header = details.source === "self"
+    ? theme.fg("error", "✗ Plan mode 已退出") + "\n"
+    : theme.fg("warning", "✗ 执行方式选择已中断") + "\n";
+  const body = details.source === "self"
+    ? theme.fg("dim", "  工具集已恢复")
+    : theme.fg("dim", `  ${details.reason} · 计划保持已批准态，可再调 plan(complete)`);
+  return new Text(header + body, 0, 0);
+}
+
+function renderCompleteLaterResult(details: CompleteLaterDetails, theme: Theme): Text {
+  // later 档（D1 later 边）：用户显式「暂不执行」——不是解散，不进解散文案桶（A9 反向）
+  const header = theme.fg("success", `✓ 计划已批准 · 未派发执行`) + "\n";
+  const body = theme.fg("dim", `  ${details.choice} · 需要时说『执行』或再调 plan(complete)`);
+  return new Text(header + body, 0, 0);
+}
+
+function renderAbortResult(_details: AbortDetails, theme: Theme): Text {
+  const header = theme.fg("error", "✗ Plan mode 已退出") + "\n";
+  const body = theme.fg("dim", "  工具集已恢复");
+  return new Text(header + body, 0, 0);
+}
+
+function renderRegisterDocResult(details: RegisterDocDetails, theme: Theme): Text {
+  const header = theme.fg("success", `✓ ${details.fileName} (v${details.version})`) + "\n";
+  const hint = theme.fg("dim", "→ 产物已登记 · 全部完成后 plan(submit-review)");
+  return new Text(header + hint, 0, 0);
+}
+
+function renderSubmitReviewResult(details: SubmitReviewDetails, theme: Theme): Text {
+  const header = theme.fg("success", `✓ 审阅请求已提交（${details.docsCount} 份文档）`) + "\n";
+  const body = details.channel === "gui"
+    ? theme.fg("dim", "  → 等待用户在 GUI 审批条操作")
+    : theme.fg("dim", "  → 文档已就绪，等待用户在对话中反馈");
+  return new Text(header + body, 0, 0);
+}
+
+function renderReviewDismissedResult(details: ReviewDismissedDetails, theme: Theme): Text {
+  // dismiss（D3）：审阅已搁置，plan 模式保持——渲染区别于失败出口（不是 error）
+  const header = theme.fg("success", `✓ 审阅已搁置（${details.docsCount} 份文档保留）`) + "\n";
+  const body = theme.fg("dim", "  plan 模式保持，进度不变 · 等用户指示");
+  return new Text(header + body, 0, 0);
+}
+
+function renderReviewErrorResult(details: ReviewErrorDetails, theme: Theme): Text {
+  const header = theme.fg("warning", "✗ 审阅请求未提交") + "\n";
+  const body = theme.fg("dim", `  ${details.reason}`);
+  return new Text(header + body, 0, 0);
+}
+
+/**
+ * 各 action 的全量渲染器表（key 与 PlanDetails 的 action 判别字段一一对应；映射类型
+ * 把每格签名收窄到对应 details 形态，查表分派不需要不安全断言）。Partial 是运行时事实：
+ * 旧版本持久化 entry 的 action（如已删除的 list-template）不在表内，索引产出 undefined。
+ */
+const PLAN_FULL_RENDERERS: Partial<{
+  [K in PlanDetails["action"]]: (details: Extract<PlanDetails, { action: K }>, theme: Theme) => Text;
+}> = {
+  enter: renderEnterResult,
+  "select-template": renderSelectTemplateResult,
+  complete: renderCompleteResult,
+  "complete-cancelled": renderCompleteCancelledResult,
+  "complete-later": renderCompleteLaterResult,
+  abort: renderAbortResult,
+  "register-doc": renderRegisterDocResult,
+  "submit-review": renderSubmitReviewResult,
+  "review-dismissed": renderReviewDismissedResult,
+  "review-error": renderReviewErrorResult,
+};
+
+/** 查表分派：按 action 取对应形态的渲染器并以收窄后的 details 调用（泛型保持判别关联）；
+ *  表 miss 返回 null 交调用方兜底。 */
+function renderFullByAction<K extends PlanDetails["action"]>(
+  action: K,
+  details: Extract<PlanDetails, { action: K }>,
+  theme: Theme,
+): Text | null {
+  const renderer = PLAN_FULL_RENDERERS[action];
+  return renderer ? renderer(details, theme) : null;
+}
+
 function renderPlanResult(
   result: { content: Array<{ type: string; text?: string }>; details?: PlanDetails },
   options: unknown,
   theme: Theme,
 ): Text {
-	const details = result.details;
-	if (!details) {
-		return new Text(firstContentText(result), 0, 0);
-	}
-
-	// 折叠态 + 有 summary → 一行摘要（details.summary 约定，见 extension-conventions.md）；
-	// 旧 entry（历史 session）details 无 summary → 落回原全量渲染（读写向后兼容）
-	const summary = typeof details.summary === "string" ? details.summary : "";
-	if (summary && renderOptionsCollapsed(options)) {
-		return new Text(theme.fg("dim", summary), 0, 0);
-	}
-
-  const fg = (token: ThemeColor, text: string) => theme.fg(token, text);
-  const NL = "\n";
-
-  switch (details.action) {
-    case "enter": {
-      const header = fg("success", `✓ 已进入计划模式`) + NL;
-      const skillsLine = details.skills.length > 0 ? fg("dim", `  技能: ${details.skills.join(" · ")}`) + NL : "";
-      const hint = fg("dim", "  只读规划：读代码、产文档，不改源码");
-      return new Text(header + skillsLine + hint, 0, 0);
-    }
-
-    case "select-template": {
-      const header = fg("success", `✓ ${details.templateName}`) + NL;
-      const hint = fg("dim", "→ 按模板章节顺序写 plan.md");
-      return new Text(header + hint, 0, 0);
-    }
-
-    case "complete": {
-      const header = fg("success", `✓ Plan 已批准 → ${details.execMode}`) + NL;
-      const body = fg("dim", `  ${details.planFilePath}`) + NL;
-      // D7② 直通明示（无 plan-exec 技能不挂表单 / no-ask 全托管直通）：渲染同样不静默——用户知道为何没弹表单
-      const direct = details.execModeSource === "no-exec-skills"
-        ? fg("dim", "  无 plan-exec 技能，直接执行（未弹执行方式表单）") + NL
-        : details.execModeSource === "no-ask"
-          ? fg("dim", "  no-ask 模式自动批准执行（未弹审批与执行方式表单）") + NL
-          : "";
-      const info = fg("dim", "  工具集已恢复");
-      return new Text(header + body + direct + info, 0, 0);
-    }
-
-    case "complete-cancelled": {
-      // D3 连带段收尾判别分源渲染：入口解散（reset 已介入）vs 外部解散（批准事实保留）
-      const header = details.source === "self"
-        ? fg("error", "✗ Plan mode 已退出") + NL
-        : fg("warning", "✗ 执行方式选择已中断") + NL;
-      const body = details.source === "self"
-        ? fg("dim", "  工具集已恢复")
-        : fg("dim", `  ${details.reason} · 计划保持已批准态，可再调 plan(complete)`);
-      return new Text(header + body, 0, 0);
-    }
-
-    case "complete-later": {
-      // later 档（D1 later 边）：用户显式「暂不执行」——不是解散，不进解散文案桶（A9 反向）
-      const header = fg("success", `✓ 计划已批准 · 未派发执行`) + NL;
-      const body = fg("dim", `  ${details.choice} · 需要时说『执行』或再调 plan(complete)`);
-      return new Text(header + body, 0, 0);
-    }
-
-    case "abort": {
-      const header = fg("error", "✗ Plan mode 已退出") + NL;
-      const body = fg("dim", "  工具集已恢复");
-      return new Text(header + body, 0, 0);
-    }
-
-    case "register-doc": {
-      const header = fg("success", `✓ ${details.fileName} (v${details.version})`) + NL;
-      const hint = fg("dim", "→ 产物已登记 · 全部完成后 plan(submit-review)");
-      return new Text(header + hint, 0, 0);
-    }
-
-    case "submit-review": {
-      const header = fg("success", `✓ 审阅请求已提交（${details.docsCount} 份文档）`) + NL;
-      const body = details.channel === "gui"
-        ? fg("dim", "  → 等待用户在 GUI 审批条操作")
-        : fg("dim", "  → 文档已就绪，等待用户在对话中反馈");
-      return new Text(header + body, 0, 0);
-    }
-
-    case "review-dismissed": {
-      // dismiss（D3）：审阅已搁置，plan 模式保持——渲染区别于失败出口（不是 error）
-      const header = fg("success", `✓ 审阅已搁置（${details.docsCount} 份文档保留）`) + NL;
-      const body = fg("dim", "  plan 模式保持，进度不变 · 等用户指示");
-      return new Text(header + body, 0, 0);
-    }
-
-    case "review-error": {
-      const header = fg("warning", "✗ 审阅请求未提交") + NL;
-      const body = fg("dim", `  ${details.reason}`);
-      return new Text(header + body, 0, 0);
-    }
-
-    // 兜底：旧版本持久化 entry 的 details 形态（如已删除的 list-template）不在
-    // 现版 PlanDetails 联合内——switch 落空返回 undefined 会让 pi TUI 渲染循环
-    // 对 undefined 调 .render() 直接 TypeError（pi-tui box.js render 无检查）。
-    // 历史会话重开同样要渲染旧 entry，任意历史形态都必须产出组件。
-    default:
-      return new Text(firstContentText(result), 0, 0);
+  const details = result.details;
+  if (!details) {
+    return new Text(firstContentText(result), 0, 0);
   }
+
+  // 折叠态 + 有 summary → 一行摘要（details.summary 约定，见 extension-conventions.md）；
+  // 旧 entry（历史 session）details 无 summary → 落回原全量渲染（读写向后兼容）
+  const summary = typeof details.summary === "string" ? details.summary : "";
+  if (summary && renderOptionsCollapsed(options)) {
+    return new Text(theme.fg("dim", summary), 0, 0);
+  }
+
+  // 未知 action（旧版本持久化 entry，如已删除的 list-template）查表 miss 时兜底：
+  // 渲染落空返回 undefined 会让 pi TUI 渲染循环对 undefined 调 .render() 直接
+  // TypeError（pi-tui box.js render 无检查）。历史会话重开同样要渲染旧 entry，
+  // 任意历史形态都必须产出组件。
+  const rendered = renderFullByAction(details.action, details, theme);
+  if (rendered === null) {
+    return new Text(firstContentText(result), 0, 0);
+  }
+  return rendered;
 }
 
 // ── Action executors (one per switch case) ─────────────────────────
