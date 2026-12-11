@@ -182,6 +182,40 @@ describe('解释器包裹组（C1：bash -c / sh -c / eval / node -e 引号串�
   })
 })
 
+describe('引号族绕过组（双引号替换 / 整串引号命令字 / 包装执行位，branch-review MF-1 回归锚）', () => {
+  it.each([
+    ['echo "$(git reset --hard)"', 'na-001'],
+    ['echo "$(git clean -fd) $(git restore .)"', 'na-004'],
+    ['echo "`git clean -fd`"', 'na-004'],
+    ['bash -c "echo $(git reset --hard)"', 'na-001'],
+    ['bash -c "git reset --hard"', 'na-001'],
+    ["sh -c 'git reset --hard'", 'na-001'],
+    ['bash -lc "cd /x && git reset --hard"', 'na-001'],
+    ['"git reset --hard"', 'na-001'],
+    ['FOO=1 "git reset --hard"', 'na-001'],
+    ['find . -name "*.ts" -exec "git reset --hard" {} +', 'na-001'],
+    ['find . -exec sh -c "git reset --hard" {} \\;', 'na-001'],
+    ['echo "git reset --hard" | xargs', 'na-001'],
+    ['xargs "git reset --hard"', 'na-001'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+
+  it.each([
+    'echo "git reset --hard"',
+    "echo '$(git reset --hard)'",
+    'echo "x && git reset --hard"',
+    'git commit -m "see $(git status) output"',
+  ])('allow：%s（良性参数位 / 单引号字面量 / 非必停替换——过杀面收敛不回退）', (command) => {
+    expectAllow(command)
+  })
+
+  it('残余风险边界：变量展开族不展开（tokenize 不做变量求值，matchNoAskGitDeny 头注登记）', () => {
+    expectAllow('git $G --hard')
+    expectAllow('git reset $H')
+  })
+})
+
 describe('checkout 路径形态组（C2：丢改动全形态）', () => {
   it.each([
     ['git checkout .', 'na-002'],

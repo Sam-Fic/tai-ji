@@ -15,6 +15,12 @@
  * （首 token 为 bash|sh|zsh 且带 -c、或 eval、或 node -e 时提取内层命令串递归判定；
  * 解包后的内层里引号串 token 含空白即展开扫描，覆盖 node -e 内嵌字符串与嵌套包裹），
  * 嵌套两层以上由内层串扫描兜住，更深的拼接形态属登记残余。
+ * 双引号替换与包装执行位：$(: 命令替换、` 在双引号内照常执行——分词时含替换标记的
+ * 双引号内容按调用边界重切分拼回主流（`echo "$(git reset --hard)"` 不因引号粘联
+ * 漏检）；命令字位置的整串引号形态（`"git reset --hard"`）按命令串扫描；find
+ * -exec 族后段与 xargs（管道前段引号串 / 自身参数）是包装执行位，内容按可执行
+ * 材料扫描。单引号内容为字面量、良性参数位（echo 文案 / commit message）不扫描，
+ * 过杀面收敛在必停类别内。
  * GIT_CONFIG_* env 两步链（C4）：export / 前缀形态的 GIT_CONFIG_* 赋值可定义别名供
  * 后续 git 调用执行（`;` 边界后别名对归一化不可见），且值内容不可静态枚举——同一
  * 命令串内出现 GIT_CONFIG_* 赋值即封堵别名注入通道：任一 git 调用（含包裹内层）
@@ -50,6 +56,14 @@ const NODE_EVAL_LONG_PREFIX = '--eval='
 const INTERPRETER_WRAP_COMMANDS = new Set(['bash', 'sh', 'zsh'])
 /** GIT_CONFIG_* env assignment token (alias-injection channel marker; key only, value not parsed). */
 const GIT_CONFIG_ENV_ASSIGN_RE = /^GIT_CONFIG[A-Za-z0-9_]*=/i
+/** 双引号内仍会执行的替换标记：$(: 命令替换、`: 反引号替换——内容出现即重切分。 */
+const QUOTED_SUBSTITUTION_MARKERS = ['$(', '`']
+/** env 赋值前缀 token（FOO=1 形态）：命令字位置不被赋值前缀消费。 */
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
+/** find 包装执行谓词：其后段 token 是被执行的命令材料（utility + args）。 */
+const FIND_EXEC_PREDICATES = new Set(['-exec', '-execdir', '-ok', '-okdir'])
+/** xargs（basename 判定）：管道前段引号串与自身参数都会被组装执行。 */
+const XARGS_COMMAND = 'xargs'
 
 // ── shell 分词 ───────────────────────────────────────
 
@@ -57,8 +71,10 @@ const GIT_CONFIG_ENV_ASSIGN_RE = /^GIT_CONFIG[A-Za-z0-9_]*=/i
  * shell 引号感知分词（纯函数）：单引号内字面量、双引号内允许 \" 转义、反斜杠转义
  * 下一字符；shell 元字符（( ) ` | ; &，含 && || 两字符形态）切分为独立 token——
  * 子壳包裹（`echo $(git reset --hard)`）与无空格管道（`a|git reset --hard`）里的
- * git 调用不因粘联而漏检；不展开变量/glob（deny 判定只需保守结构，不需要 shell
- * 语义完整还原）。
+ * git 调用不因粘联而漏检；双引号内容含替换标记（$(` ）时按调用边界重切分拼回主流
+ * （命令替换在双引号内照常执行，`echo "$(git reset --hard)"` 同样不漏检；单引号
+ * 内容为字面量不重切分）；不展开变量/glob（deny 判定只需保守结构，不需要 shell
+ * 语义完整还原；变量展开族属登记残余，见 matchNoAskGitDeny）。
  */
 export function tokenizeCommand(command: string): string[] {
   const tokens: string[] = []
@@ -79,16 +95,31 @@ export function tokenizeCommand(command: string): string[] {
     }
     if (ch === '"') {
       i++
+      let content = ''
       while (i < command.length && command[i] !== '"') {
-        if (ch === '"' && command[i] === '\\' && (command[i + 1] === '"' || command[i + 1] === '\\')) {
-          cur += command[i + 1]!
+        if (command[i] === '\\' && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+          content += command[i + 1]!
           i += ESCAPE_SEQUENCE_CHARS
           continue
         }
-        cur += command[i]!
+        content += command[i]!
         i++
       }
       i++ // 闭引号
+      if (QUOTED_SUBSTITUTION_MARKERS.some((m) => content.includes(m))) {
+        // 命令替换在双引号内照常执行：内容按调用边界重切分拼回主流，引号内的 git
+        // 调用不因引号粘联而漏检；重切分前冲刷 cur（前缀文本独立成 token，只增加
+        // 可见性不减少）。无标记内容（echo 文案 / commit message）保持单 token
+        // 不展开，过杀面收敛。
+        if (hasCur) {
+          tokens.push(cur)
+          cur = ''
+          hasCur = false
+        }
+        tokens.push(...tokenizeCommand(content))
+        continue
+      }
+      cur += content
       hasCur = true
       continue
     }
@@ -358,8 +389,11 @@ function interpreterWrapInner(tokens: string[]): string | null {
  * no-ask 必停判定（纯函数）：对命令串内每个 git 调用（含子壳、解释器包裹与环境变量
  * 前缀形态）归一化后跑谓词表，任一命中即返回登记表条目；无 git 本体 / 无命中 → null。
  *
- * 残余风险（宿主登记，不在本函数覆盖内）：既有用户 git 配置里已定义的危险别名
- * 两步链第二步（别名裸调用语义不可静态枚举）。
+ * 残余风险（宿主登记，不在本函数覆盖内）：① 既有用户 git 配置里已定义的危险别名
+ * 两步链第二步（别名裸调用语义不可静态枚举）；② 变量展开族——`git $G --hard` /
+ * `git reset $H`，tokenize 不展开变量，取值不可静态枚举，展开后命中必停形态仍放行；
+ * ③ 命令替换输出作参数族——`git reset $(cat f)`，替换命令本身可见（串内 deny 命中
+ * 照判），但其输出值不可静态枚举，展开为 --hard 等参数时放行。
  */
 export function matchNoAskGitDeny(command: string): NoAskDenyRule | null {
   if (command === '') return null
@@ -369,11 +403,14 @@ export function matchNoAskGitDeny(command: string): NoAskDenyRule | null {
 }
 
 /** 递归判定体：解包预算 + 串扫描预算逐层递减；封堵态（本层 token 含 GIT_CONFIG_* 赋值）
- *  打开串扫描预算（内层命令串也纳入封堵视野）并在首个 git 调用处 na-009。 */
+ *  或 xargs 在场（管道前段引号串与自身参数都会被组装执行）打开串扫描预算（内层命令串
+ *  也纳入封堵/执行视野），封堵态在首个 git 调用处 na-009。 */
 function matchGitInvocations(command: string, unwrapBudget: number, stringBudget: number): NoAskDenyRule | null {
   const tokens = tokenizeCommand(command)
   const gitConfigEnvSealed = tokens.some((t) => GIT_CONFIG_ENV_ASSIGN_RE.test(t))
-  const effectiveStringBudget = gitConfigEnvSealed ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget
+  const xargsExecutes = tokens.some((t) => commandBasename(t) === XARGS_COMMAND)
+  const effectiveStringBudget =
+    gitConfigEnvSealed || xargsExecutes ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget
   if (unwrapBudget > 0) {
     const inner = interpreterWrapInner(tokens)
     if (inner !== null && inner !== command) {
@@ -384,17 +421,41 @@ function matchGitInvocations(command: string, unwrapBudget: number, stringBudget
   return scanInvocationTokens(tokens, effectiveStringBudget, gitConfigEnvSealed)
 }
 
-/** token 流扫描：git 调用归一化 + 谓词表；含空白的引号串 token 在预算内展开扫描。 */
+/** token 流扫描：git 调用归一化 + 谓词表；含空白的引号串 token 在预算内展开扫描。
+ *  包装执行位（内容必被执行，不占串预算）：① 命令字位置（流首/边界或子壳开启后，
+ *  env 赋值前缀不失位）的含空白 token——整串引号命令形态（`"git reset --hard"`，
+ *  典型 ENOENT，deny 为必停类别内过杀）；② find -exec 族后段的含空白 token——
+ *  `find . -exec "git reset --hard" {} +` / `-exec sh -c "…"`（后段提升到串扫描预算）。 */
 function scanInvocationTokens(tokens: string[], stringBudget: number, gitConfigEnvSealed: boolean): NoAskDenyRule | null {
+  let atCommandWord = true
+  let inFindExecTail = false
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
+    if (token === '(' || INVOCATION_BOUNDARY.has(token)) {
+      atCommandWord = true
+      inFindExecTail = false
+      continue
+    }
+    if (FIND_EXEC_PREDICATES.has(token)) {
+      inFindExecTail = true
+      continue
+    }
     if (isGitRwtToken(token)) return registeredRule('na-006')
     if (!isGitCommandToken(token)) {
-      // 引号串 token（包裹内层的内嵌字符串 / 嵌套包裹）含空白 → 内容可能是完整命令串
-      if (stringBudget > 0 && /\s/.test(token)) {
+      const hasWhitespace = /\s/.test(token)
+      if (hasWhitespace && (inFindExecTail || atCommandWord)) {
+        // 包装执行位：内容按命令串扫描（find -exec 后段提升到串扫描预算）
+        const hit = scanInvocationTokens(
+          tokenizeCommand(token),
+          inFindExecTail ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget,
+          gitConfigEnvSealed,
+        )
+        if (hit !== null) return hit
+      } else if (hasWhitespace && stringBudget > 0) {
         const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1, gitConfigEnvSealed)
         if (hit !== null) return hit
       }
+      if (!ENV_ASSIGNMENT_RE.test(token)) atCommandWord = false
       continue
     }
     // C4：命令串内存在 GIT_CONFIG_* 赋值（export / 前缀形态）→ 别名注入通道封堵，
