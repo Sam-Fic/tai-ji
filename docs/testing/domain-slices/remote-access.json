@@ -38,11 +38,6 @@
   },
   "tests": [
     "apps/electron/main/test/remote-access-handlers.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/attach-picker.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/candidate-panel.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/input-overlay.test.ts",
-    "packages/mobile-renderer/src/features/__tests__/timing-menu.test.ts",
-    "packages/mobile-renderer/src/shell/__tests__/toast.test.ts",
     "packages/runtime/src/transport/__tests__/connection-manager-remote-link.test.ts",
     "apps/electron/main/test/remote-access-lan-addresses.test.ts",
     "apps/electron/main/test/remote-access-merged.test.ts",

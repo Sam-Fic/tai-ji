@@ -42,7 +42,6 @@
     "apps/electron/main/test/error-log.test.ts",
     "apps/electron/main/test/health-checker.test.ts",
     "apps/electron/main/test/input-validators.test.ts",
-    "apps/electron/main/test/launch-result-handler.test.ts",
     "apps/electron/main/test/local-file-response.test.ts",
     "apps/electron/main/test/local-file.test.ts",
     "apps/electron/main/test/main-dev-datadir-pin.test.ts",

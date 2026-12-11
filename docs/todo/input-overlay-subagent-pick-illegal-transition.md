@@ -1,6 +1,6 @@
 # InputOverlay subagent 候选点击 pick：commit 在 chip onChanged 回声后对空串序列化段表外转移 throw
 
-状态：未修复（2026-12-11 coverage 存量债补测试会话发现并登记；单测层已按判据移除该路径用例，见 `packages/mobile-renderer/src/features/__tests__/input-overlay.test.ts` 头注披露）。
+状态：未修复（2026-12-11 coverage 存量债补测试会话发现并登记；单测层已按判据移除该路径用例，见 `packages/mobile-renderer/src/features/__tests__/composer.test.ts` 尾部「并簇自 input-overlay.test.ts」段头注披露——input-overlay.test.ts 已并簇入该文件）。
 
 复现：移动壳 InputOverlay 候选面板 `@` 通道（子代理候选）**点击**任一候选行（happy-dom 与真实浏览器行为一致，纯逻辑序列化问题，非环境敏感）。
 
@@ -19,4 +19,4 @@
 - B：`pickCandidate` 调整 commit 时序（先收口再插 chip），并配套处理 committed 态 onInputChanged 同符号重开（现表允许 committed→open，先收口会让面板弹回——需同时收窄该转移或引入抑制窗，触及「时间平抑类逻辑红线」需事件顺序契约论证）；
 - C：dom-core `insertSubagentChip` 的 onChanged 回声改为可区分「程序化写」的通道（候选状态机不消费程序化回声），改动面在 dom-core 契约层。
 
-验证锚：修复后可恢复 `input-overlay.test.ts` 中被移除的「子代理候选 pick」用例（断言面板收起 + chip dataset.chipSubagentId 在编辑器 DOM）。
+验证锚：修复后可恢复 `packages/mobile-renderer/src/features/__tests__/composer.test.ts`（并簇段）中被移除的「子代理候选 pick」用例（断言面板收起 + chip dataset.chipSubagentId 在编辑器 DOM）。
