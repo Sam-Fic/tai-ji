@@ -96,9 +96,15 @@ import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ModelInfo, ModelRegistryLike } from "../assembly/model-resolver.ts";
 import { getGlobalConfigPath } from "../assembly/config.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
 import { createRecord } from "../persistence/execution-record.ts";
+// [subagent-message-steer] ChatRounds 层 steer 接线测试（承诺队列经 deps 注入）。
+import {
+  ChatDeliveryQueue,
+  type ChatDeliveryStorePort,
+  type ChatDeliveryStoreRecord,
+} from "../service/chat-delivery-queue.ts";
 import type { RecordStore } from "../persistence/record-store.ts";
 // [v1 兼容层删除] 主 session 条目现行为「注册 + 终态两条小条目」（record-entry.ts v2）：
 // engine/engineHandle 的持久载体 = 终态条目，故断言改经 v2 投影辅助（与生产写侧
@@ -352,7 +358,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     service.initSession({ pi: makePi(), sessionId: "test-session" });
 
     const handle = await service.execute(baseOpts(agentDir));
-    // 不可用 stub：轮次派发在首次 engine.run 拒绝（engine_not_found）→ [U5] 失败轮
+    // 不可用 stub：回合派发在首次 engine.run 拒绝（engine_not_found）→ [U5] 失败回合
     // settle（markRoundIdle 落 idle 可续聊——MF-6 回退可恢复，不终态化销毁；
     // 拒绝点唯一化在 run；[two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     await vi.waitFor(() => {
@@ -450,7 +456,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
 
   it("[V4⑤ 反向] pi + maxTurns/fork/worktree → 零拦截（pi 既有合法能力无回归）", async () => {
     const { service, piEngine, zcode } = setup(agentDir);
-    // maxTurns=3（V4⑤ 场景原样）：正常进入 pi 轮次（engine.run 被调），无同步拒绝
+    // maxTurns=3（V4⑤ 场景原样）：正常进入 pi 回合（engine.run 被调），无同步拒绝
     const handle = await service.execute(baseOpts(agentDir, { maxTurns: 3 }));
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
     expect(zcode.runs.length).toBe(0);
@@ -504,32 +510,32 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     expect(task.appendSystemPrompt).toEqual(["extra"]);
   });
 
-  it("[骨架] run resolve 成功 → 轮终收口 idle + result=content（[modeless 波1] 万物可续——不终态化销毁）", async () => {
+  it("[骨架] run resolve 成功 → 回合结束收口 idle + result=content（[modeless 波1] 万物可续——不终态化销毁）", async () => {
     const { service, zcode, pi } = setup(agentDir);
     zcode.runImpl = () => Promise.resolve({ handle: fakeHandle(), outcome: doneOutcome("hello result") });
     const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
 
-    // 轮终 settle（markRoundIdle——落 idle 留守可续聊，round 1）
+    // 回合结束 settle（markRoundIdle——落 idle 留守可续聊，round 1）
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
       expect(rec?.status).toBe("idle");
       expect(rec?.result).toBe("hello result");
       expect(rec?.round).toBe(1);
     }, { interval: 1 });
-    // 轮终通知（chat 域宿主职责）：notifier 立即 flush（无其他 running）→ result 进 sendMessage 正文
+    // 回合结束通知（chat 域宿主职责）：notifier 立即 flush（无其他 running）→ result 进 sendMessage 正文
     await vi.waitFor(() => {
       const sent = pi.sendMessage.mock.calls.some((c) => String(c[0]?.content).includes("hello result"));
       expect(sent).toBe(true);
     }, { interval: 1 });
   });
 
-  it("[骨架] outcome.error → 失败轮 settle（idle 可恢复 + 失败通知）", async () => {
+  it("[骨架] outcome.error → 失败回合 settle（idle 可恢复 + 失败通知）", async () => {
     const { service, zcode, pi } = setup(agentDir);
     zcode.runImpl = () =>
       Promise.resolve({ handle: fakeHandle(), outcome: { ...doneOutcome(""), error: "engine_run_failed: boom", engineId: "zcode" } });
     const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
 
-    // [modeless 波1 / MF-6] 失败轮不销毁——落 idle 可恢复（stopReason=failed +
+    // [modeless 波1 / MF-6] 失败回合不销毁——落 idle 可恢复（stopReason=failed +
     // result 失败摘要；lastError 不进列表投影，经失败通知可达）
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
@@ -635,7 +641,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     expect(service.queries.collectRecords(10, "all")).toHaveLength(0);
   });
 
-  it("[journal→modeless] chat 域 zcode 轮不接 event journal（原生会话库即数据源）+ engineHandle 经 onHandleReady 回填（无 eventsPath）", async () => {
+  it("[journal→modeless] chat 域 zcode 回合不接 event journal（原生会话库即数据源）+ engineHandle 经 onHandleReady 回填（无 eventsPath）", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     // [hygiene] dbPath 必须绝对（tmp 域内）：binding sidecar 落 zcodeAnchorBasePath
@@ -645,8 +651,8 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     zcode.runImpl = (task, ctx) => {
       ctx.onEvent?.({ type: "message_end" } as AgentEvent);
       // 真实 zcode 引擎在 session/create 应答后触发 onHandleReady（B-routing：
-      // 每轮新会话，新 sessionRef 经此回传——[modeless 波1] 全 record 经 Continuation
-      // 轮路径，resolved handle 不再终态回填，onHandleReady 是唯一锚点通道）。
+      // 每回合新会话，新 sessionRef 经此回传——[modeless 波1] 全 record 经 Continuation
+      // 回合路径，resolved handle 不再终态回填，onHandleReady 是唯一锚点通道）。
       ctx.onHandleReady?.({ sessionRef: { dbPath, sessionId: "sess-1" } });
       return Promise.resolve({
         handle: {
@@ -671,12 +677,12 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     const eventsPath = resolveJournalPath(agentDir, "zcode", "shared", handle.subagentId);
     expect(fs.existsSync(eventsPath)).toBe(false);
 
-    // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功轮 modeless
+    // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
     // 收口 = markRoundIdle（round-idle 帧 stopReason: completed，不终态化无 settled
     // 条目）；引擎锚经 record-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-round-idle").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "completed",
     });
     expect(events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle).toEqual({
@@ -685,7 +691,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     });
   });
 
-  it("[engineHandle→modeless] 失败轮 sessionId 缺失 → onHandleReady 部分回填仍保 dbPath（①级降②级防御形态经统一轮次面承接）", async () => {
+  it("[engineHandle→modeless] 失败回合 sessionId 缺失 → onHandleReady 部分回填仍保 dbPath（①级降②级防御形态经统一回合面承接）", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     zcode.runImpl = (task, ctx) => {
@@ -706,10 +712,10 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       expect(rec?.stopReason).toBe("failed");
     }, { interval: 1 });
 
-    // [W1/D2·D3] 失败轮 modeless 收口 = markRoundIdle（round-idle 帧 stopReason:
+    // [W1/D2·D3] 失败回合 modeless 收口 = markRoundIdle（round-idle 帧 stopReason:
     // failed，不终态化）——engineHandle 部分回填形态经 record-bound 帧承载。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
-    expect(events.filter((e) => e.type === "record-round-idle").at(-1)).toMatchObject({
+    expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
       stopReason: "failed",
     });
     const h = events.filter((e) => e.type === "record-bound").at(-1)?.engineHandle as
@@ -758,7 +764,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       poolKey: "shared",
     });
 
-    // 轮终收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
+    // 回合结束收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
     releaseRun({ handle: fakeHandle(), outcome: doneOutcome("ok") });
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
@@ -804,7 +810,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       },
       poolKey: "shared",
     });
-    // [W1/D2 停写点→事件面] 补缺经 record-bound 帧落账（引擎域签名变化才追加），
+    // [W1/D2 停写点→事件面] 补缺经 record-bound 帧写入记录（引擎域签名变化才追加），
     // 且 ③ 的「无新字段」重复回调不产生第二条写噪（同 sessionFile 恰好一条 bound）。
     const boundEvents = scanRecordEventsFor(agentDir, handle.subagentId).filter(
       (e) => e.type === "record-bound",
@@ -814,7 +820,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     );
     expect(withLateSessionFile).toHaveLength(1);
 
-    // 轮终收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
+    // 回合结束收口（防 dangling）：release → settle idle（record 留内存 idle 可续聊）
     releaseRun({ handle: fakeHandle(), outcome: doneOutcome("ok") });
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
@@ -874,7 +880,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
 
     for (let i = 0; i < 7; i++) {
       const h = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
-      // 等本条轮终收口（idle 留守）再发下一条——泄漏形态下第 7 条 acquire 永久
+      // 等本条回合结束收口（idle 留守）再发下一条——泄漏形态下第 7 条 acquire 永久
       // 排队、record 永卡 running，本 waitFor 即超时失败
       await vi.waitFor(() => {
         const rec = service.queries.collectRecords(10, "all").find((r) => r.id === h.subagentId);
@@ -919,11 +925,11 @@ function fakeHandle(): EngineHandle {
 //
 // [U3 pi-workflow-run-resource-model] chat 域窗口实例接线单测（impl-plan u3 验收；
 // fake client，不拉真实进程）：
-//   1. 轮 idle 后 pi 窗口实例 dispose（finalizeRoundToIdle 收尾追加——chat 域轮终
+//   1. 回合 idle 后 pi 窗口实例 dispose（finalizeRoundToIdle 收尾追加——chat 域回合结束
 //      唯一编排汇总点，成功/失败两分支同经此处）；
 //   2. revive 后 respawn 新实例 + resume 续写（断言新实例登记 + 续写 run 请求携带
 //      resume 锚点——session 文件冷续写锚；实例层 respawn 与锚层续写并存不互斥）；
-//   3. shared-service 引擎（缺省网关判定）解析透传 registry 单例、轮 idle 不误杀
+//   3. shared-service 引擎（缺省网关判定）解析透传 registry 单例、回合 idle 不误杀
 //      （chat 域透传保形，与 u2 验收④同判据）。
 // 权威源：技术设计 §3.3 决策 1/2、§5 U3 + ADR-0079；接线点 = ChatRounds.
 // finalizeRoundToIdle / resolveRoundEnginePort / pi-host-binding.resolveHostPiEnginePort。
@@ -976,8 +982,8 @@ class FakeWindowEnginePort implements EnginePort {
       content: `ok (${this.id})`,
       engineId: this.id,
       sessionId: `session-${this.id}`,
-      // pi 会话锚回填载体：轮终经 outcome.sessionFile 写 record.sessionFile，
-      // 下一轮 resume 锚点即派生自它（session 文件冷续写的锚源）。
+      // pi 会话锚回填载体：回合结束经 outcome.sessionFile 写 record.sessionFile，
+      // 下一回合 resume 锚点即派生自它（session 文件冷续写的锚源）。
       sessionFile: this.sessionFile,
     };
     return Promise.resolve({ handle, outcome });
@@ -996,7 +1002,7 @@ class FakeWindowEnginePort implements EnginePort {
 
 let dataDir: string;
 
-/** 轮窗口网关（per-window 全放行）：每次 createPort 产出独立实例并计创建数。 */
+/** 回合窗口网关（per-window 全放行）：每次 createPort 产出独立实例并计创建数。 */
 function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => number } {
   let created = 0;
   setWorkflowWindowEngineGateway({
@@ -1012,8 +1018,8 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
   return { created: () => created };
 }
 
-/** running record（chat 域 Continuation 轮次载体的最小形态）。 */
-function makeRunningRecord(id: string): ExecutionRecord {
+/** running record（chat 域 Continuation 回合载体的最小形态）。 */
+function makeRunningRecord(id: string): RecordExecutionState {
   const record = createRecord(id, {
     agent: "general-purpose",
     mode: "background",
@@ -1028,9 +1034,9 @@ function makeRunningRecord(id: string): ExecutionRecord {
 
 /** ChatRounds 直构（stdout-wedge 单测同款；本测试触达面补齐 store/pool/通知侧）。
  *  overrides = 逐成员覆盖注入点（[§1.4 (a)] 等待排序用例消费）。 */
-function makeChatRounds(record: ExecutionRecord, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
+function makeChatRounds(record: RecordExecutionState, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
   const store = {
-    // 轮终簿记的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
+    // 回合结束记录的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
     markRoundIdle: vi.fn((_id: string, _outcome: unknown) => {
       record.status = "idle";
       record.round = (record.round ?? 0) + 1;
@@ -1052,7 +1058,7 @@ function makeChatRounds(record: ExecutionRecord, overrides: Partial<ChatRoundsDe
     })),
     getPool: vi.fn(() => ({ acquire: vi.fn(async () => {}), release: vi.fn() })),
     getPi: vi.fn(() => null),
-    // [§1.4 (a)] 轮终「句柄就绪」等待：本测试 pi 恒 null（从未注入形态）——直通 null
+    // [§1.4 (a)] 回合结束「句柄就绪」等待：本测试 pi 恒 null（从未注入形态）——直通 null
     //（waitForUsablePi 对从未注入立即返回，语义等价）。
     waitForPiReady: vi.fn(async () => null),
     getSessionRootId: vi.fn(() => null),
@@ -1076,7 +1082,7 @@ function makeChatRounds(record: ExecutionRecord, overrides: Partial<ChatRoundsDe
 
 // ── 用例 ─────────────────────────────────────────────────────
 
-describe("chat 轮窗口实例接线（U3）", () => {
+describe("chat 回合窗口实例接线（U3）", () => {
 
   beforeEach(() => {
     resetWorkflowWindowEngineStatesForTest();
@@ -1088,7 +1094,7 @@ describe("chat 轮窗口实例接线（U3）", () => {
     clearEngines();
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("验收①：轮 idle 后 pi 窗口实例 dispose（经窗口解析创建登记，轮终收尾释放）", async () => {
+  it("验收①：回合 idle 后 pi 窗口实例 dispose（经窗口解析创建登记，回合结束收尾释放）", async () => {
     registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
     const ports: FakeWindowEnginePort[] = [];
     const gateway = usePerWindowGateway(ports);
@@ -1097,12 +1103,12 @@ describe("chat 轮窗口实例接线（U3）", () => {
 
     chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
 
-    // 轮终簿记 + 窗口释放都到达（detached 派发链经 waitFor 收敛）
+    // 回合结束记录 + 窗口释放都到达（detached 派发链经 waitFor 收敛）
     await vi.waitFor(() => {
       expect(record.sessionFile).toBeDefined();
       expect(ports[0]!.disposed).toBe(1);
     }, { interval: 1 });
-    expect(gateway.created()).toBe(1); // 轮内恰一次创建（轮内复用窗口实例）
+    expect(gateway.created()).toBe(1); // 回合内恰一次创建（回合内复用窗口实例）
     expect(ports[0]!.runCalls).toHaveLength(1);
     expect(record.sessionFile).toBe(ports[0]!.sessionFile); // pi 锚经 run 应答回填
   });
@@ -1114,7 +1120,7 @@ describe("chat 轮窗口实例接线（U3）", () => {
     const record = makeRunningRecord("u3-win-revive-1");
     const chatRounds = makeChatRounds(record);
 
-    // 轮 1：跑完落 idle，实例随轮 idle 释放
+    // 回合 1：跑完落 idle，实例随回合 idle 释放
     chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
     await vi.waitFor(() => expect(ports[0]!.disposed).toBe(1), { interval: 1 });
 
@@ -1125,14 +1131,14 @@ describe("chat 轮窗口实例接线（U3）", () => {
 
     chatRounds.deliverChatMessage(record, "revive message");
 
-    // 轮 2 在全新实例上跑（respawn）：创建计数 +1、run 落新实例
+    // 回合 2 在全新实例上跑（respawn）：创建计数 +1、run 落新实例
     await vi.waitFor(() => {
       expect(ports[1]).toBeDefined();
       expect(ports[1]!.runCalls).toHaveLength(1);
     }, { interval: 1 });
     expect(ports[1]!).not.toBe(ports[0]!); // respawn：新实例 ≠ 旧实例
     expect(ports[0]!.disposed).toBe(1); // 旧实例保持已释放
-    expect(gateway.created()).toBe(2); // 恰一次新创建（登记后轮内复用，零多余创建）
+    expect(gateway.created()).toBe(2); // 恰一次新创建（登记后回合内复用，零多余创建）
 
     // 续写 run 请求携带 resume 锚点（recordId 关联键 + session 文件冷续写锚）
     const ctx = ports[1]!.runCalls[0]!.ctx;
@@ -1142,11 +1148,11 @@ describe("chat 轮窗口实例接线（U3）", () => {
     });
 
     // 新实例登记的构造性证明：dispose 只经窗口表 disposeAll 触达——未登记实例
-    // 不可能被收尾释放；轮 2 idle 后新实例被释放 = 登记发生过的唯一通路。
+    // 不可能被收尾释放；回合 2 idle 后新实例被释放 = 登记发生过的唯一通路。
     await vi.waitFor(() => expect(ports[1]!.disposed).toBe(1), { interval: 1 });
   });
 
-  it("验收③：shared-service 引擎（缺省网关）解析透传 registry 单例，轮 idle 不误杀", async () => {
+  it("验收③：shared-service 引擎（缺省网关）解析透传 registry 单例，回合 idle 不误杀", async () => {
     const sharedPort = new FakeWindowEnginePort("zcode-like");
     sharedPort.sessionFile = path.join(dataDir, "shared-session.jsonl");
     registerEngine("zcode-like", () => sharedPort);
@@ -1161,7 +1167,7 @@ describe("chat 轮窗口实例接线（U3）", () => {
       expect(sharedPort.runCalls).toHaveLength(1);
     }, { interval: 1 });
     // 非 pi 分支经窗口解析单点透传 registry：run 走注册表单例本体（缺省网关零创建）
-    // 轮 idle 收尾不误杀 shared-service 单例（dispose 通道归 registry/停机链，现状保形）
+    // 回合 idle 收尾不误杀 shared-service 单例（dispose 通道归 registry/停机链，现状保形）
     expect(sharedPort.disposed).toBe(0);
   });
 
@@ -1193,10 +1199,10 @@ describe("chat 轮窗口实例接线（U3）", () => {
   });
 });
 
-// ── [§1.4 (a)] 轮终收尾的「句柄就绪」现读判定（原等待窗已随时间机制删除）：
+// ── [§1.4 (a)] 回合结束收尾的「句柄就绪」现读判定（原等待窗已随时间机制删除）：
 // 绑定可用 → FinalizeDeps.pi 携当前句柄；作废 → null（pi 写跳过）。
 
-describe("[§1.4 (a)] 轮终收尾句柄就绪判定（finalizeRoundToIdle × waitForPiReady）", () => {
+describe("[§1.4 (a)] 回合结束收尾句柄就绪判定（finalizeRoundToIdle × waitForPiReady）", () => {
 
   beforeEach(() => {
     resetWorkflowWindowEngineStatesForTest();
@@ -1208,7 +1214,7 @@ describe("[§1.4 (a)] 轮终收尾句柄就绪判定（finalizeRoundToIdle × wa
     clearEngines();
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("waitForPiReady 现读返回当前句柄——轮终条目写携带该句柄", async () => {
+  it("waitForPiReady 现读返回当前句柄——回合结束条目写携带该句柄", async () => {
     const record = makeRunningRecord("sa-wait-pi");
     const newPi = makePi();
     const waitForPiReady = vi.fn(() => newPi as never as PiLike | null);
@@ -1222,14 +1228,14 @@ describe("[§1.4 (a)] 轮终收尾句柄就绪判定（finalizeRoundToIdle × wa
   });
 });
 
-// ── [fire-and-forget 收割] 轮终收尾不 await 窗口引擎收割（通知时延契约）：
-// dispose 挂起时失败轮 settle 链照常走完（簿记落 idle + 失败通知发出）——收割是
+// ── [fire-and-forget 收割] 回合结束收尾不 await 窗口引擎收割（通知时延契约）：
+// dispose 挂起时失败回合 settle 链照常走完（簿记落 idle + 失败通知发出）——收割是
 // 资源回收面，通知是用户可见时延面，两者无数据依赖不得互相阻塞（2026-10-25 实测
-// 根因：await 收割把失败轮通知钉在 runtime transport 的 engine_close 3s 宽限上，
+// 根因：await 收割把失败回合通知钉在 runtime transport 的 engine_close 3s 宽限上，
 // 排查与修复记录见 git 提交 2ed6f5133）。
 
 /** dispose 可挂起的窗口实例替身：dispose 进入后停在门上（测试手动放行）；
- *  可注入失败轮应答（error outcome → settleRoundFailed 分支）。 */
+ *  可注入失败回合应答（error outcome → settleRoundFailed 分支）。 */
 class HangingDisposePort extends FakeWindowEnginePort {
   /** dispose 是否已进入（挂起链真实启动的证明——回归场景被实际执行的判据）。 */
   disposeEntered = false;
@@ -1238,7 +1244,7 @@ class HangingDisposePort extends FakeWindowEnginePort {
   private readonly disposeGate = new Promise<void>((resolve) => {
     this.releaseDispose = resolve;
   });
-  /** 非 undefined 时 run 应答带 error（走失败轮 settle 分支）。 */
+  /** 非 undefined 时 run 应答带 error（走失败回合 settle 分支）。 */
   failWith: string | undefined;
 
   override async dispose(): Promise<void> {
@@ -1271,7 +1277,7 @@ class HangingDisposePort extends FakeWindowEnginePort {
   }
 }
 
-describe("[fire-and-forget 收割] 轮终通知不被窗口引擎 dispose 时延阻塞", () => {
+describe("[fire-and-forget 收割] 回合结束通知不被窗口引擎 dispose 时延阻塞", () => {
 
   beforeEach(() => {
     resetWorkflowWindowEngineStatesForTest();
@@ -1283,7 +1289,7 @@ describe("[fire-and-forget 收割] 轮终通知不被窗口引擎 dispose 时延
     clearEngines();
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-  it("dispose 挂起期间失败轮 settle 链照常完成（簿记落 idle + 失败通知发出）", async () => {
+  it("dispose 挂起期间失败回合 settle 链照常完成（簿记落 idle + 失败通知发出）", async () => {
     const ports: HangingDisposePort[] = [];
     setWorkflowWindowEngineGateway({
       processModelOf: () => "per-window",
@@ -1299,7 +1305,7 @@ describe("[fire-and-forget 收割] 轮终通知不被窗口引擎 dispose 时延
     const record = makeRunningRecord("sa-notify-not-gated");
     const notifySpy = vi.fn();
     const chatRounds = makeChatRounds(record, {
-      // 通知面窄替身（本用例只观察失败轮直投通道 notifyRecord → notify）。
+      // 通知面窄替身（本用例只观察失败回合直投通道 notifyRecord → notify）。
       getNotifyHost: (() => ({
         notifyComplete: vi.fn(),
         notify: notifySpy,
@@ -1315,7 +1321,7 @@ describe("[fire-and-forget 收割] 轮终通知不被窗口引擎 dispose 时延
       expect(ports[0]).toBeDefined();
       expect(ports[0]!.disposeEntered).toBe(true);
     }, { interval: 1 });
-    // dispose 仍挂起（门未放行）的同时，失败轮 settle 链已走完：
+    // dispose 仍挂起（门未放行）的同时，失败回合 settle 链已走完：
     // 簿记落 idle + 失败通知发出（通知不被资源回收时延阻塞的核心断言）。
     expect(record.status).toBe("idle");
     expect(record.round).toBe(1);
@@ -1487,7 +1493,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
 // fixture = 真实写盘 <agentDir>/subagents/config.json（readEngineDefaults 直读链全真）。
 
 // ============================================================
-// 非 pi 引擎替身（可结算——chat 域轮终收尾与 workflow 域 await 都需要 run 应答）
+// 非 pi 引擎替身（可结算——chat 域回合结束收尾与 workflow 域 await 都需要 run 应答）
 // ============================================================
 
 /** 一次 run 捕获（task + 手动结算面）。 */
@@ -2245,5 +2251,136 @@ describe("D8 派发期对称校验（isPiRoute 分流点）", () => {
     // / 引擎缺省裁决；本替身不实现 validateModel = 原样透传语义）
     expect(zcodeLike.runs).toHaveLength(1);
     pending.catch(() => undefined); // 替身 run 永挂，防 unhandled rejection 噪音
+  });
+});
+
+// ============================================================
+// [subagent-message-steer] ChatRounds 层 steer 接线（getChatDeliveryQueue 注入 +
+// chatSteerAvailable/issueChatSteer 宿主闭包 + replayQueuedChatDeliveries 扫描）
+// ============================================================
+
+function makeMemoryChatStore(): ChatDeliveryStorePort & {
+  lines: ChatDeliveryStoreRecord[];
+  acked: Set<string>;
+} {
+  const store: ChatDeliveryStorePort & { lines: ChatDeliveryStoreRecord[]; acked: Set<string> } = {
+    lines: [],
+    acked: new Set<string>(),
+    persist(record) {
+      store.lines.push(record);
+    },
+    ack(id) {
+      store.acked.add(id);
+    },
+    hasTerminal(id) {
+      return store.acked.has(id);
+    },
+    loadUndelivered() {
+      return store.lines.filter((r) => !store.acked.has(r.id));
+    },
+    loadAll() {
+      return { records: [...store.lines], okIds: [], corruptLines: 0 };
+    },
+  };
+  return store;
+}
+
+describe("ChatRounds steer 接线（subagent-message-steer）", () => {
+  beforeEach(() => {
+    resetWorkflowWindowEngineStatesForTest();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "chat-steer-wiring-"));
+  });
+
+  afterEach(() => {
+    resetWorkflowWindowEngineStatesForTest();
+    clearEngines();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("busy deliverChatMessage → 引擎插播闭包达点（ChatRounds resolveRoundEnginePort 路由）+ 回执 steer", async () => {
+    registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
+    const ports: FakeWindowEnginePort[] = [];
+    usePerWindowGateway(ports);
+    const record = makeRunningRecord("steer-wire-1");
+    // steer 受理的锚基座 = sessionFile 在盘（verdict 裁据偏移量；无锚 → 保守排队）。
+    record.sessionFile = path.join(dataDir, "steer-wire-anchor.jsonl");
+    fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
+    const store = makeMemoryChatStore();
+    const queue = new ChatDeliveryQueue(record.id, store);
+    const steerCalls: Array<{ runId: string; message: string }> = [];
+    const chatRounds = makeChatRounds(record, { getChatDeliveryQueue: () => queue });
+
+    // 让回合保持 busy：原型级先行 spy（首个 run 即挂起——释放柄在测试手里）+ steer
+    // 能力/成员翻位。替身实例由网关在首个派发时创建，实例级 patch 来不及（先派发
+    // 即落定），故挂 prototype。
+    let releaseRun!: (v: EngineRunResult) => void;
+    const runSpy = vi
+      .spyOn(FakeWindowEnginePort.prototype, "run")
+      .mockImplementation(async function (this: FakeWindowEnginePort, task: AgentCallOpts, ctx: RunContext) {
+        this.runCalls.push({ task, ctx });
+        return new Promise<EngineRunResult>((resolve) => {
+          releaseRun = resolve;
+        });
+      });
+    const capsSpy = vi
+      .spyOn(FakeWindowEnginePort.prototype, "capabilities")
+      .mockReturnValue({ ...fakeCapabilities(), steer: "native" });
+    (FakeWindowEnginePort.prototype as EnginePort & { steer?: unknown }).steer =
+      async (params: { runId: string; message: string }) => {
+        steerCalls.push(params);
+        return { delivered: true, requestId: "steer-req-1" };
+      };
+    try {
+      chatRounds.startFirstChatRound(record, { task: "round-1", slug: "steer-wire" });
+      await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
+
+      const receipt = await chatRounds.deliverChatMessage(record, "change angle", "tc-1");
+      expect(receipt).toEqual({ delivery: "steer", deduped: false });
+      expect(steerCalls).toEqual([{ runId: record.id, message: "change angle" }]);
+      expect(store.lines).toHaveLength(1); // 受理即持久
+      releaseRun({
+        handle: { data: { v: 1, engineId: ports[0]!.id, sessionRef: {}, adapterVersion: "fake-1" } },
+        outcome: { content: "done", engineId: ports[0]!.id },
+      });
+    } finally {
+      delete (FakeWindowEnginePort.prototype as { steer?: unknown }).steer;
+      runSpy.mockRestore();
+      capsSpy.mockRestore();
+    }
+  });
+
+  it("replayQueuedChatDeliveries：持有承诺的 idle record → 补投派发 + 兑现", async () => {
+    registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
+    const ports: FakeWindowEnginePort[] = [];
+    usePerWindowGateway(ports);
+    const record = makeRunningRecord("steer-wire-replay");
+    record.status = "idle";
+    const store = makeMemoryChatStore();
+    const queue = new ChatDeliveryQueue(record.id, store);
+    queue.enqueue("missed msg", "tc-9");
+    const mutable = record;
+    const chatRounds = makeChatRounds(record, {
+      getChatDeliveryQueue: () => queue,
+      getStore: () => ({
+        markRoundIdle: vi.fn((_id: string) => {
+          record.status = "idle";
+        }),
+        markRoundStarted: vi.fn(),
+        register: vi.fn(),
+        reportRecordTransition: vi.fn(),
+        listRunningMutable: vi.fn(() => [] as RecordExecutionState[]),
+        collectRecords: vi.fn(() => [
+          { id: record.id, status: record.status } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
+        ]),
+        getMutable: vi.fn(() => mutable),
+      } as unknown as ChatRoundsDeps["getStore"] extends () => infer R ? R : never),
+    });
+
+    chatRounds.replayQueuedChatDeliveries();
+    await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
+    expect(ports[0]!.runCalls[0]!.task.prompt).toBe("missed msg"); // 补投载荷 = 承诺文本
+    // revive 翻边断言刻意省略：替身 run 即时 resolve → 回合落定即回 idle，状态断言
+    // 与落定时序竞态（非本用例关注点）；补投与兑现两点已足证 drain 链路。
+    expect(queue.pendingCount()).toBe(0); // 补投即兑现
   });
 });

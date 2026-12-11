@@ -36,6 +36,9 @@ import type { RouteQuotaSnapshot } from "./router.ts";
 
 const logger = getLogger("provider-aggregation");
 
+/** 毫秒换算秒的乘数（quota-cache 条目的 resetSec → 预计重置时刻换算）。 */
+const MS_PER_SEC = 1000;
+
 /** quota-cache.json 绝对路径（延迟调用 getAgentDir——模块加载期 pi 环境未必就绪；
  * 公式本体 = shared provider-store-paths 纯模块，与 runtime 写侧同源）。 */
 export function getQuotaCachePath(): string {
@@ -93,6 +96,25 @@ function quotaResetSecsOf(entry: unknown): AggregationQuotaFreshnessProbe["reset
 }
 
 /**
+ * 首窗口重置时刻投影（card-07-2：arm 启动回执「预计 <时刻>，以首查为准」的数据源）。
+ * resetSec 是缓存写入时点的相对秒数，绝对时刻 = lastFetchAt + resetSec × 1000；
+ * 任一缺失/非有限数 = 未知（不猜）。
+ */
+function quotaResetProjectionOf(entry: unknown): { resetSec: number | null, resetAtMs: number | null } {
+	const wins = (entry as { data?: { wins?: unknown } } | undefined)?.data?.wins
+	const first = Array.isArray(wins) ? wins[0] : undefined
+	const resetSec = isPlainObject(first) && typeof (first as QuotaWindowProjection).resetSec === "number"
+		&& Number.isFinite((first as QuotaWindowProjection).resetSec)
+		? (first as QuotaWindowProjection).resetSec as number
+		: null
+	const lastFetchAt = (entry as { lastFetchAt?: unknown } | null | undefined)?.lastFetchAt
+	const resetAtMs = resetSec !== null && typeof lastFetchAt === "number" && Number.isFinite(lastFetchAt)
+		? lastFetchAt + resetSec * MS_PER_SEC
+		: null
+	return { resetSec, resetAtMs }
+}
+
+/**
  * mtime 门 + 新鲜度过滤的额度快照读取器（每扩展工厂实例一个，闭包持有；不可进程级
  * 共享——多 pi 实例各自有自己的 agentDir 视角）。
  */
@@ -124,7 +146,7 @@ export class QuotaCacheReader {
 				resetSecs: quotaResetSecsOf(entry),
 			}
 			if (!isAggregationQuotaDataFresh(probe, nowMs)) continue
-			snapshots.set(providerId, { percent })
+			snapshots.set(providerId, { percent, ...quotaResetProjectionOf(entry) })
 		}
 		return snapshots
 	}

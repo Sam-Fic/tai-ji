@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { SUBAGENT_IDENTITY_ENV, buildEngineChildEnv, buildOutboundChildEnv, CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk'
 import { applyIdentityEnvToChildEnv, buildChildEnv, type SpawnRunParams } from '../child-env.ts'
 import { isRawMirrorActive, RAW_MIRROR_ENV_VAR } from '../raw-mirror.ts'
+import { NO_ASK_ENV_VAR } from '../constants.ts'
 
 // ======== 来源：identity-env.test.ts ========
 describe("identity-env", () => {
@@ -187,6 +188,28 @@ describe("task-pi-env-shape", () => {
       // 改写注入方式，本用例翻转会提示同批核对设计 D4/D6 与这里的三方契约。
       const inherited = buildOutboundChildEnv({ parentEnv: engineLaunchEnvShape() });
       expect(inherited[RAW_MIRROR_ENV_VAR]).toBe("1");
+    });
+  });
+
+  describe("[no-ask] 全托管快照写回（deny 终态之后）", () => {
+    it("noAsk=true → 写 TAIJI_AGENT_NO_ASK=1；false/undefined → 不写（fail-open）", () => {
+      expect(buildChildEnv(baseParams({ noAsk: true }), engineLaunchEnvShape())[NO_ASK_ENV_VAR]).toBe("1");
+      expect(buildChildEnv(baseParams({ noAsk: false }), engineLaunchEnvShape())[NO_ASK_ENV_VAR]).toBeUndefined();
+      expect(buildChildEnv(baseParams(), engineLaunchEnvShape())[NO_ASK_ENV_VAR]).toBeUndefined();
+    });
+
+    it("ambient 泄漏不回填：parentEnv 同名值在场但快照未声明 → 不写（宿主快照唯一权威）", () => {
+      const leaked = { ...engineLaunchEnvShape(), [NO_ASK_ENV_VAR]: "1" };
+      expect(buildChildEnv(baseParams(), leaked)[NO_ASK_ENV_VAR]).toBeUndefined();
+    });
+
+    it("deny 剥除与快照写回并存：deny 名单键被剥、no-ask 键在场（写回在 deny 终态之后）", () => {
+      const withPackaged = { ...engineLaunchEnvShape(), TAIJI_AGENT_PACKAGED: "1" };
+      const taskEnv = buildChildEnv(baseParams({ noAsk: true }), withPackaged);
+      // C-proc-09 deny 语义照常生效（出站剥除）
+      expect(taskEnv["TAIJI_AGENT_PACKAGED"]).toBeUndefined();
+      // 快照键写回不受 deny 影响（先例形态 = 身份 env 同位写回）
+      expect(taskEnv[NO_ASK_ENV_VAR]).toBe("1");
     });
   });
 });

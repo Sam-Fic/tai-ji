@@ -112,10 +112,11 @@ async function runCommand(
 }
 
 describe("index.ts wiring SDK 契约", () => {
-  it("注册恰好两个命令（__taiji_get_system_prompt__ / __taiji_nav__），各带非空 description", () => {
+  it("注册恰好三个命令（__taiji_get_system_prompt__ / __taiji_nav__ / __taiji_cross_session_send__），各带非空 description", () => {
     const h = createWiringHarness();
     extensionFactory(h.pi);
     expect([...h.commands.keys()].sort()).toEqual([
+      "__taiji_cross_session_send__",
       "__taiji_get_system_prompt__",
       "__taiji_nav__",
     ]);

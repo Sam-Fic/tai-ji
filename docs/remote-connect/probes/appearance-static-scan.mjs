@@ -26,7 +26,7 @@ const checks = [
   ['第 3 屏 进度步骤结构（每相位一行）', 'class="step"', 'packages/renderer/src/components/remote-link/RemoteLinkDialog.vue', ['remote-link-steps', 'remote-link-step-']],
   ['第 3 屏 主机身份确认（协议兼容 chip）', '协议', 'packages/renderer/src/components/remote-link/RemoteLinkDialog.vue', ['hostInfo']],
   ['第 4 屏 错误态（分类文案 + 保留输入）', '.errcard', 'packages/renderer/src/components/remote-link/RemoteLinkDialog.vue', ['addrError', 'tokenError', 'failure']],
-  ['第 6 屏 设置页主机卡与安全警示', '.gcard', 'packages/renderer/src/components/settings/remote-link/RemoteLinkPage.vue', ['完全控制权']],
+  ['第 6 屏 设置页安全警示（持令牌警示；M2 后页尾警示由 RemoteConnectionPage/footerWarning 承载，文案键在 ui locale）', '完全控制权', 'packages/ui/src/locale/zh-CN/settings.ts', ['footerWarning', '持令牌等于完全控制']],
   ['设置导航「新增」小标', '新增', 'packages/renderer/src/components/settings/SettingsModal.vue', ['NEW_SECTION_KEYS']],
 ]
 

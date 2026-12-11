@@ -518,9 +518,17 @@ function main() {
     failures.push(`覆盖不完备：watched roots 内 ${uncovered.length} 个测试文件未被任何域/池覆盖（coverageEnforced 已启用，未覆盖 = 红；清单 --uncovered）`)
   }
 
+  // --uncovered 清单在违规分支也打印（否则违规 exit 1 抢在清单之前，登记新文件拿不到工作清单）
+  const printUncovered = () => {
+    if (!wantUncovered) return
+    console.log('\n[domain-slices] --uncovered 完整清单（批 D 登记 uncategorized 的工作清单）')
+    for (const f of uncovered) console.log(`  ${f}`)
+  }
+
   if (failures.length > 0) {
     console.error(`[domain-slices] 检查拦截：${failures.length} 项违规\n`)
     for (const f of failures) console.error(`  ✗ ${f}`)
+    printUncovered()
     console.error('')
     console.error('[FIX] 注册表 = docs/testing/domain-slices/（每域一个 JSON，字段说明见 _meta.json.fields）；')
     console.error('    域触发 = node scripts/run-domain-tests.mjs <domain>... [--list]；选择器 = node scripts/select-affected-domain.mjs')
@@ -529,10 +537,7 @@ function main() {
 
   printSummary(slices, ownerOf, uncovered, meta)
   if (wantStats) printStats(slices, expansion, uncovered)
-  if (wantUncovered) {
-    console.log('\n[domain-slices] --uncovered 完整清单（批 D 登记 uncategorized 的工作清单）')
-    for (const f of uncovered) console.log(`  ${f}`)
-  }
+  printUncovered()
 }
 
 // walkTests 为模块内共享函数（watchedRoots 展开复用）；pkgOf / readRegistry / expandTestGlobs 为外部导出

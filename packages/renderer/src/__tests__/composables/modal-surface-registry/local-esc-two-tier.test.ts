@@ -128,6 +128,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // 设置懒加载错误占位态的自关兜底（宿主 AppShell 装配）：占位表面
         // async-error-fallback-overlay 让位后的消费通道，与 SettingsModal window 兜底同档
         'packages/renderer/src/composables/shell/useSettingsErrorEsc.ts': '未收编模态族（错误占位态自关兜底 + 聚合让位）',
+        // 移动壳浮层（独立壳无 key-orchestrator 聚合；Esc 浮层自关语义，不参与桌面编排器聚合）：
+        // sheet 收起（含候选 open 态优先关候选的分支）
+        'packages/mobile-renderer/src/features/InputOverlay.vue': '移动壳浮层自消费（Esc 收起 sheet，无桌面聚合）',
+        'packages/mobile-renderer/src/features/TimingMenu.vue': '移动壳浮层自消费（Esc 关定时菜单）',
+        // 输入候选面板 dismissed（第 2 层输入编辑态同族——Esc 取消候选不关浮层）
+        'packages/mobile-renderer/src/features/candidate.ts': '移动壳输入候选浮层（Esc dismissed，第 2 层输入编辑态同族）',
+        // 第 2 层输入编辑态：模型路由卡片的内联改名输入，Esc 取消本次编辑（不关任何浮层，
+        // 无 preventDefault 聚合语义）——与 UserBubbleEditComposer 同档
+        'packages/ui/src/features/settings/provider/RouteCard.vue': '第 2 层输入编辑态（内联改名 Esc 取消编辑）',
+        // 独立壳（mobile 壳 packages/mobile-renderer）：不挂桌面 Esc 编排器（key-orchestrator
+        // 仅桌面 AppShell 装配）——壳内表面 Esc 语义自足（sheet/菜单/候选各自关闭），
+        // 不参与桌面编排器聚合，不入两档登记
+        'packages/mobile-renderer/src/features/InputOverlay.vue': '独立壳（mobile）：浮层输入 sheet Esc 收起（候选 open 态优先关候选），无桌面编排器',
+        'packages/mobile-renderer/src/features/TimingMenu.vue': '独立壳（mobile）：timing 菜单 Esc 关闭，无桌面编排器',
+        'packages/mobile-renderer/src/features/candidate.ts': '独立壳（mobile）：候选列表状态机 Esc 关闭（经 InputOverlay sheet keydown 通路消费），无桌面编排器',
       }
       const hits = scanEscConsumers(root)
       const unaccounted = hits.filter(

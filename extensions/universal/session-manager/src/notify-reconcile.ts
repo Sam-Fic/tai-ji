@@ -5,23 +5,23 @@
 // 三重事实判据（域事实映射进共享骨架——判据逻辑零新增，真值组合单源锚定
 // @zhushanwen/pi-delivery-port reconcile-judgement.ts 的 isReconcileNotifyCandidate
 // （判据链收编单源，真值表测试随迁该包锁定）；本域曾按 subagent-core 先例同构
-// 落位，收编轮起改直依共享包）：
+// 落位，收编回合起改直依共享包）：
 //   候选 = 应投递而未送达（isTerminal）∧ 域排除位未命中 ∧ 送达痕迹未命中 ∧
 //          投递日志无该幂等键承载
 //
 // 判据事实源磁盘化（completion-signal-delivery A1 修复的域侧同构落位，范本 =
 // base-tool-enhance pending-reconcile.ts「判据事实源磁盘化」段）：判据全部事实
 // 源——pending 表派生视图（设计 SC10）+ 送达痕迹 / 投递日志 / 死亡新闻对三个辅助
-// 源——读 session JSONL 落盘条目（readSessionFileEntries），不读 pi 内存账。pi
+// 源——读 session JSONL 落盘条目（readSessionFileEntries），不读 pi 内存记录。pi
 // SessionManager._appendEntry 先 fileEntries.push 后 _persist、persist 失败
-// （EACCES 等）无回滚，留下「幽灵内存 entry」（内存账在册、JSONL 无行；pi 侧
+// （EACCES 等）无回滚，留下「幽灵内存 entry」（内存记录在册、JSONL 无行；pi 侧
 // 机制实锚登记 pi-semantics PS-97：dist/core/session-manager.js :815-820
-// _appendEntry / :794-814 _persist）；内存账
+// _appendEntry / :794-814 _persist）；内存记录
 // 口径曾把幽灵的送达痕迹/投递日志条目当真 → 「拒收未受理」的键被误判已受理 →
 // 补投结构性静默失效。磁盘事实使 delivered/journaled 语义 = 「JSONL 实际含该键
 // 条目」，与受理落盘契约一物一名；sessionFile 缺席（no-persist 形态——_persist
-// no-op 恒成功、无幽灵态）退化内存 entries（该形态内存账即完整事实）+ warn 留痕。
-// 成本口径：内存账 ⊇ 盘上条目（幽灵态只会多不会少），内存预检「无 register 条目
+// no-op 恒成功、无幽灵态）退化内存 entries（该形态内存记录即完整事实）+ warn 留痕。
+// 成本口径：内存记录 ⊇ 盘上条目（幽灵态只会多不会少），内存预检「无 register 条目
 // 早退」= 盘上亦无——高频边沿（agent_settled）常态（无 managed session 债权）零
 // 文件读，候选在册才读盘（bash 域范本同款「候选在册才读盘」形态）。
 // 幽灵候选源（register/unregister 条目自身落盘失败）的残余 = 磁盘口径下候选不可
@@ -113,7 +113,7 @@ import {
 } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
-import { MANAGED_SESSION_NOTIFY_CUSTOM_TYPE } from "./notify-content.ts";
+import { MANAGED_SESSION_NOTIFY_CUSTOM_TYPE, clampNotifyLabel } from "./notify-content.ts";
 
 const logger = getLogger("session-manager");
 
@@ -260,6 +260,9 @@ export interface ManagedReconcileNotifyDetails { // oe-exempt:20261101:framework
  * 主路径构造，其 sessionId 为必填且只能取父会话 id 即谎报）。文案只承载判据源
  * 可构造的两事实：label（register entry 的 name）与 status（unregister reason
  * 原词）；诊断字段按主路径缺席省略语义省略（判据源不存在的事实不虚构）。
+ * label 过 clampNotifyLabel（card-04-1/06-2）：补投正文同样进父 agent 上下文，
+ * 与主路径共用同一通知面压平/预算（独立构造文案 ≠ 独立钳位规则）；details.label
+ * 保持原样（忠实回显）。
  */
 export function buildManagedReconcileBriefing(
 	notifyId: string,
@@ -267,7 +270,7 @@ export function buildManagedReconcileBriefing(
 	reason: ManagedNotifyReason,
 ): { content: string; details: ManagedReconcileNotifyDetails } {
 	return {
-		content: `Managed session "${label}" finished with status "${reason}".`,
+		content: `Managed session "${clampNotifyLabel(label)}" finished with status "${reason}".`,
 		details: { notifyId, reason, fulfills: 0, label },
 	};
 }
@@ -300,7 +303,7 @@ export interface NotifyReconcileResult { // oe-exempt:20261101:framework:跨包�
  * undefined（no-persist 形态）退化内存 entries（现状行为）+ warn。
  */
 // resolveFactEntries 已收编 @zhushanwen/pi-delivery-port 单源（session-journal-read.ts
-// resolveReconcileFactEntries，barrel import）——no-persist 退化内存账 + warn 的域侧
+// resolveReconcileFactEntries，barrel import）——no-persist 退化内存记录 + warn 的域侧
 // 形态两域一致，随判据链收编退役本地副本；domain 标签 = "managed notify reconcile"。
 
 /**
@@ -376,11 +379,11 @@ function reconcileOneManagedCandidate(deps: {
 export function runNotifyReconcileMaintenance(deps: {
 	/** 入口来源（session_start / agent_settled / resume 切回）——入口来源日志可辨。 */
 	reason: string;
-	/** 当前 session entries（内存账——预检短路源 + no-persist 退化事实源）。 */
+	/** 当前 session entries（内存记录——预检短路源 + no-persist 退化事实源）。 */
 	entries: readonly unknown[];
 	/**
 	 * 当前 session JSONL 路径（装配 = ctx.sessionManager.getSessionFile() 直通）——
-	 * 判据事实源磁盘读侧；undefined = no-persist 形态退化内存账 + warn。
+	 * 判据事实源磁盘读侧；undefined = no-persist 形态退化内存记录 + warn。
 	 */
 	sessionFile?: string;
 	/** 补投出口（装配注入 = recordManagedNotify 直通——补投与主路径共用投递管道）。 */
@@ -394,7 +397,7 @@ export function runNotifyReconcileMaintenance(deps: {
 		skippedJournaled: [],
 	};
 	try {
-		// 内存预检短路（bash 域「候选在册才读盘」同款成本下界）：内存账 ⊇ 盘上条目
+		// 内存预检短路（bash 域「候选在册才读盘」同款成本下界）：内存记录 ⊇ 盘上条目
 		// （幽灵态只会多不会少），无 register 条目早退 = 盘上亦无，零文件读。
 		const memScan = scanPendingEntries(deps.entries);
 		if (memScan.registerEntries.length === 0) return result;

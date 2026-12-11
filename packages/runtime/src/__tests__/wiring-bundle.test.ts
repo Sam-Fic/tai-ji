@@ -220,6 +220,16 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['level'],
   },
   {
+    // session.removeAttachment（mobile 债务 W2）：壳层移除附件 → runtime 删 attachments 文件。
+    // 裁决语义非状态 mutation：removed:false 是裁决不是错误（sidecar 引用/不存在/unverifiable
+    // 三种拒删原因照常 reply 'session.removeAttachment:result'；抛错仅校验/trash 失败走
+    // sendError）。无 store 写入模式（删除是文件系统事实），排除于 mutation 生效值契约族。
+    type: 'session.removeAttachment',
+    branch: 'non-mutation',
+    contract: 'excluded',
+    rationale: '文件删除裁决（removed:false 为合法答复），无前端 store 生效值写入模式',
+  },
+  {
     // 后端变换点 = 去重保序（Set 插入序，model-message-handler handleConfigSetScopedModels），
     // 请求数组 ≠ 生效数组；reply 携带去重后生效值。wire reply 'config.scopedModels' 无具名
     // ServerMessageMap 条目，ReplyPayloadMap 登记为内联形状（extractReplyShape 内联回退分支）。

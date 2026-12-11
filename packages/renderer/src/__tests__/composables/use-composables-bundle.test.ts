@@ -48,14 +48,14 @@ const apiMock = vi.hoisted(() => {
     send: vi.fn(() => Promise.resolve()),
     // [u3c/D1] 统一提交入口（core submitSegments → delivery.submit）
     submitDelivery: vi.fn(() =>
-      Promise.resolve({ clientUuid: 'u-mock', state: 'in-flight' as const, lane: 'direct' as const }),
+      Promise.resolve({ clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const }),
     ),
     // [edit-resend] 树回退路径 RPC（core editAndResend 已送达/无条目目标通路）
     editAndResend: vi.fn(() =>
       Promise.resolve({
         sessionId: 'ss-edit',
         edited: true as const,
-        submit: { clientUuid: 'u-mock', state: 'in-flight' as const, lane: 'direct' as const },
+        submit: { clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const },
       }),
     ),
     getHistory: vi.fn(() => Promise.resolve([])),

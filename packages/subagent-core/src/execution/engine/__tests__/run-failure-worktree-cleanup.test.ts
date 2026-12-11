@@ -20,11 +20,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { doFinalizeRecord, type FinalizeDeps } from "../../persistence/finalize-record.ts";
-import type { AgentResult, ExecutionRecord } from "../../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../../domain/record-model.ts";
 import type { WorktreeHandle } from "../../assembly/types.ts";
 
 /** 最小 record（worktree 绑定可注入；status running 供终态迁移）。 */
-function makeRecord(worktreeHandle?: WorktreeHandle): ExecutionRecord {
+function makeRecord(worktreeHandle?: WorktreeHandle): RecordExecutionState {
   return {
     id: "sa-w3-cleanup",
     agent: "tester",
@@ -35,7 +35,7 @@ function makeRecord(worktreeHandle?: WorktreeHandle): ExecutionRecord {
     startedAt: Date.now(),
     turnCount: 0,
     ...(worktreeHandle !== undefined ? { worktreeHandle } : {}),
-  } as unknown as ExecutionRecord;
+  } as unknown as RecordExecutionState;
 }
 
 function makeDeps(cleanup: ReturnType<typeof vi.fn>): FinalizeDeps {

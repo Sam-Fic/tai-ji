@@ -46,6 +46,8 @@ vi.mock('node:fs', async () => {
       fsState.statCount++
       return real.statSync(...args)
     }),
+    // 候选过滤的 symlink 判定走 lstatSync（W20 后扫描新增路径）——透传真实实现，不计数
+    lstatSync: real.lstatSync,
     existsSync: real.existsSync,
     readdirSync: real.readdirSync,
     writeSync: real.writeSync,

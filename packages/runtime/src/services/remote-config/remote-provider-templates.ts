@@ -6,7 +6,7 @@
  * （sync 的合并写盘仍经 setProvider 回指 helper，读侧必须与写侧分文件）。
  */
 import type { BuiltinProviderTemplate } from '@taiji/shared'
-import { isRecord, isOptionalField } from '../quota-providers/types.js'
+import { isOptionalField, isRecord } from '@taiji/shared/record-guards'
 import { loadRemoteConfig } from './remote-config-fetch.js'
 
 /** BuiltinModelSummary 同形（shared 未从 index 导出该名，沿用 provider-config-helper 惯用法）。 */

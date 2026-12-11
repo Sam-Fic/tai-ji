@@ -33,7 +33,7 @@
       ],
       "capabilities": {
         "schemaEnforcement": "native",
-        "steer": "unsupported",
+        "steer": "native",
         "conversation": "native",
         "personaInjection": "flag",
         "eventGranularity": "stream",

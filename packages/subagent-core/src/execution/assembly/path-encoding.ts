@@ -2,7 +2,7 @@
 //
 // subagent 文件族（sessions / records / model-switch / message）的目录推导。
 //
-// [session-store-layout-inversion D2/D3] 分区键 = rootSessionId（ExecutionRecord 自带
+// [session-store-layout-inversion D2/D3] 分区键 = rootSessionId（RecordExecutionState 自带
 // 字段，record-model.ts；嵌套派发全层同值——子进程经 PI_SUBAGENT_ROOT_SESSION_ID env
 // 贯穿拿到真 ROOT sid）。落点 = session 存储树内 `<root>/<rootSessionId>/subagents/`
 // （<root> = shared getSessionStoreDir，即 `<dataDir>/ext-sessions/`）——目录绑定

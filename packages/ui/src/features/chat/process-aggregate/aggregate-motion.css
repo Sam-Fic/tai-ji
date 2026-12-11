@@ -30,6 +30,16 @@
   }
 }
 
+/* 屏外回合由 IntersectionObserver 标记：跳过子树渲染并暂停后代动画。
+   auto 保留浏览器实测尺寸，320px 仅作首次屏外占位，避免零高度误判交叉；回到视口类移除即恢复。 */
+.turn-offscreen {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+.turn-offscreen * {
+  animation-play-state: paused !important;
+}
+
 /*
  * 过程卡行尾光标（流式中的思考行 / 执行中的命令行共用）：强调色竖条闪烁 = 输出仍在进行。
  * 放本文件而不是组件 scoped 的原因同上（keyframes 哈希改名）；消费方各自 import 一次

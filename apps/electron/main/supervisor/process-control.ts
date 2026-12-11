@@ -272,26 +272,26 @@ function issueRuntimeToken(): string {
 }
 
 /**
- * 组装 remote-access 相关 runtime argv（remote-access D3/D9）。
+ * 组装 remote-access 相关 runtime argv（remote-access D3/D9；M2 E15 收口）。
  *
- * 开态（enabled=true）追加 `--remote-access` 与 `--mobile-dist=<main 按运行环境
- * 解析的绝对路径>`；关态返回空数组（不拼任何 flag，argv 数组形态与既有完全一致）
- * ——argv 是开启的唯一判据，不经 env 白名单继承链，ambient 免疫；非 supervisor
- * 直跑路径不传 flag 即天然关态。
+ * `--mobile-dist=<main 按运行环境解析的绝对路径>` **始终传**（desktop-remote-connect M2
+ * E14/E15）：手机壳静态 handler 的装配条件改为「--mobile-dist 在场即建」，关态启动的
+ * runtime 也持有 handler——开关切开即时可用，不再需要重启补装。`--remote-access` 仍按
+ * 开关传（决定启动期监听绑定地址；开关切换的后续变化走 runtime.remoteAccess 换绑帧，
+ * 不经 argv）。argv 是 flag 的唯一判据，不经 env 白名单继承链，ambient 免疫；
+ * 非 supervisor 直跑路径不传 flag 即天然关态（监听纯回环）。
  *
  * enabled 是窄参数（只消费开关位，不传整个 config）：配置读取归调用方——
- * spawnRuntimeProcess 在每次 spawn 时刻现读 readRemoteAccessConfig().enabled 传入
- * （toggle 落盘 → 重启生效正依赖每次 spawn 现读语义，禁止改为快照传入）。
+ * spawnRuntimeProcess 在每次 spawn 时刻现读 readRemoteAccessConfig().enabled 传入。
  * 本函数因此是纯字符串拼参，无隐藏全局读。
  *
  * @param env 运行环境（isPackaged / resourcesPath / appPath），供 dist 路径 dev/prod 分支
  * @param enabled remote-access 开关状态（调用方 spawn 时刻现读配置）
- * @returns 追加到基础 argv 之后的参数数组（关态恒为空数组）
+ * @returns 追加到基础 argv 之后的参数数组（--mobile-dist 恒在场）
  */
 export function buildRemoteAccessSpawnArgs(env: MobileDistEnv, enabled: boolean): string[] {
-  if (!enabled) return []
   const mobileDist = resolveMobileDistPath(env)
-  return ['--remote-access', `--mobile-dist=${mobileDist}`]
+  return enabled ? ['--remote-access', `--mobile-dist=${mobileDist}`] : [`--mobile-dist=${mobileDist}`]
 }
 
 /**
@@ -353,8 +353,9 @@ export function spawnRuntimeProcess(
 
   // 根据打包状态选择 runtime 启动方式
   const projectRoot = app.getAppPath()
-  // remote-access（D3/D9）：开态追加 --remote-access + --mobile-dist=<绝对路径>，关态空数组不拼。
-  // enabled 在 spawn 时刻现读配置（非快照）：toggle 落盘 → 重启 runtime 生效正依赖此语义
+  // remote-access（D3/D9；M2 E15）：--mobile-dist 恒传（手机壳 handler 装配条件 = dist 在场），
+  // --remote-access 按开关传（启动期绑定地址；开关切换后续变化走 runtime.remoteAccess 换绑帧）。
+  // enabled 在 spawn 时刻现读配置（非快照）：重启后的初始开态跟随文件最新值
   const remoteAccessArgs = buildRemoteAccessSpawnArgs(
     resolveMobileDistEnv(),
     readRemoteAccessConfig().enabled,

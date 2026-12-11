@@ -13,6 +13,12 @@
  * todo 是否完成由 AI 自行判断，prompt 仅做软建议。
  */
 
+import {
+	NO_ASK_DENY_RULES,
+	NO_PROGRESS_SOFT_LIMIT,
+	deriveNoAskEffective,
+} from "@zhushanwen/extension-protocol";
+
 import { PERCENT_FACTOR } from "../constants";
 import type { GoalRuntimeState } from "../engine/types";
 
@@ -62,12 +68,60 @@ export function formatBudgetLine(state: GoalRuntimeState): string {
 	return "";
 }
 
+// ── no-ask 托管提醒段（E25/E26，R4 裁决 goal 同路）──────
+
+/**
+ * no-ask 注入小节（英文稳定串，R4）。仅在托管生效时返回非空（谓词 deriveNoAskEffective
+ * 与拦截点同源——paused/blocked/终态零注入，G4）。
+ *
+ * 六件：总则（不等待用户）+ 必停清单（由 NO_ASK_DENY_RULES description 单源派生——
+ * 与 permission 机器闸门同源，无对账义务）+ user-only 工具点名 + 技能判据 +
+ * 「问用户不是替代方案」 + 受管会话不自动继承声明（F26 合并落点）。
+ */
+function noAskContextBlock(state: GoalRuntimeState): string {
+	if (!deriveNoAskEffective(state.status, state.noAsk)) return "";
+	const denyList = NO_ASK_DENY_RULES.map((rule) => `- ${rule.description}`).join("\n");
+	return (
+		`No-ask mode: the user is away — you have full autonomy. Do NOT wait for user answers; decide and proceed on your own.\n` +
+		`Hard-stops (machine-enforced, never attempt):\n${denyList}\n` +
+		`User-only tools are unavailable in this mode: delete_session and schedule cannot be called — report what you would do and stop instead.\n` +
+		`Skills that require asking the user as a prerequisite cannot run: report and stop.\n` +
+		`Asking the user is not a fallback: when you would have asked, decide yourself and state the assumption; stop only when a hard-stop applies or input is genuinely required.\n` +
+		`Managed sessions you spawn do not inherit no-ask automatically — state it in their initial prompt.\n`
+	);
+}
+
+/**
+ * no-ask continuation 短提醒（E26）+ 无进展升级文案（thresholds 枝，C4 软阈值）。
+ *
+ * 常规短提醒：托管生效且连续无进展轮数 ≤ NO_PROGRESS_SOFT_LIMIT（首轮无进展仍走常规——
+ * 升级判据读本轮计数累计前的存量，构造时点 counter 已含本轮，故判据为
+ * noProgressTurns > SOFT_LIMIT）。
+ * 升级文案（英文稳定串，C5/R4）：连续无进展超软阈值时替换常规提醒——指明
+ * goal_control report_blocked 是本循环唯一出口、列出可行动作（C4 裁决）。
+ */
+function noAskContinuationReminder(state: GoalRuntimeState): string {
+	if (!deriveNoAskEffective(state.status, state.noAsk)) return "";
+	const noProgressTurns = state.noProgressTurns ?? 0;
+	if (noProgressTurns > NO_PROGRESS_SOFT_LIMIT) {
+		return (
+			`No-ask mode escalation: ${noProgressTurns} consecutive turns produced no tool calls — you are spinning without progress while the user is away.\n` +
+			`Waiting for the user cannot resolve this. The only exit from this loop is goal_control report_blocked (state the blocker and what you tried).\n` +
+			`Act now with tools: verify actual state (read files, run commands), change approach, or decompose the remaining work. If genuinely stuck, report blocked — do NOT produce another text-only turn.\n`
+		);
+	}
+	return (
+		`No-ask mode: the user is away — do not wait for user answers; decide and continue on your own (hard-stops still apply).\n`
+	);
+}
+
 // ── Continuation Prompt ───────────────────────────────
 
 export function continuationPrompt(state: GoalRuntimeState): string {
 	const objective = escapeXmlText(state.objective);
 	const budgetLine = formatBudgetLine(state);
 	const criteria = successCriteriaBlock(state);
+	const noAskReminder = noAskContinuationReminder(state);
 
 	return (
 		`<goal_context>\n` +
@@ -96,6 +150,7 @@ export function continuationPrompt(state: GoalRuntimeState): string {
 		`Blocked:\n` +
 		`- Do not report blocked the first time a blocker appears — try alternative approaches first\n` +
 		`- Only report blocked when genuinely at an impasse without user input, not because work is hard, slow, or uncertain\n` +
+		noAskReminder +
 		`</goal_context>`
 	);
 }
@@ -172,6 +227,7 @@ export function contextInjectionPrompt(state: GoalRuntimeState): string {
 	const objective = escapeXmlText(state.objective);
 	const budgetInfo = formatBudgetPercent(state);
 	const criteria = successCriteriaBlock(state);
+	const noAskBlock = noAskContextBlock(state);
 
 	return (
 		`<goal_context>\n` +
@@ -184,6 +240,7 @@ export function contextInjectionPrompt(state: GoalRuntimeState): string {
 		`2. Track remaining work; claim completion only with concrete evidence` +
 			(criteria ? " meeting every successCriteria above.\n" : ".\n") +
 		`3. If blocked after trying alternatives, report blocked with what you tried.\n` +
+		(noAskBlock ? `\n${noAskBlock}` : "") +
 		`</goal_context>`
 	);
 }

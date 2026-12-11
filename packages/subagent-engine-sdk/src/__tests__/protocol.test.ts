@@ -99,9 +99,9 @@ describe("量级常量（impl-plan §2.1 逐项写死）", () => {
   });
 });
 
-describe("10 正向方法全集", () => {
-  it("恰好 10 个方法，无多无少（v1 方法集；[H1] interact 已随 chat-run 统一退役；[subagent-model-switch] setModel 经 capabilities.setModel 位 additive 进集）", () => {
-    expect(PROTOCOL_METHODS).toHaveLength(10);
+describe("11 正向方法全集", () => {
+  it("恰好 11 个方法，无多无少（v1 方法集；[H1] interact 已随 chat-run 统一退役；[subagent-model-switch] setModel 与 [subagent-message-steer] steer 经各自 capabilities 位 additive 进集）", () => {
+    expect(PROTOCOL_METHODS).toHaveLength(11);
     expect([...PROTOCOL_METHODS]).toEqual([
       "initialize",
       "probe",
@@ -113,6 +113,7 @@ describe("10 正向方法全集", () => {
       "dispose",
       "ping",
       "setModel",
+      "steer",
     ]);
   });
 

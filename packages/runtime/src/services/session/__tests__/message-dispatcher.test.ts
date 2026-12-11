@@ -21,6 +21,12 @@
  * - revoke-probe（U7 探针：A6 信令不污染 + A9 workflow 拦截）
  * - model-snapshot-refresh（命令投递四态 → 三态结果映射边界，6 例；test-growth cpu 棘轮
  *   并簇并入。零 vi.mock，无互斥冲突）
+ * - session-pi-entries（readActivePiEntries RPC 数据包络归一，3 例；test-growth files 棘轮
+ *   并簇并入。零 vi.mock，无互斥冲突）
+ * - skill-notice-publisher（clientUuid 标记提取口径，3 例；test-growth files 棘轮并簇并入。
+ *   零 vi.mock，无互斥冲突）
+ * - user-key-registry（摘要 FIFO / 前缀兜底 / [M4] 顺序捕获，8 例；test-growth files 棘轮
+ *   并簇并入。零 vi.mock，无互斥冲突；用例自建 UserKeyRegistry 实例，不触 userKeyRegistry 单例）
  *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/message-dispatcher.test.ts
  */
@@ -46,6 +52,9 @@ import {
   refreshModelSnapshotViaCommand,
   type SystemCommandSender,
 } from '../model-snapshot-refresh.js'
+import { userKeyRegistry, UserKeyRegistry } from '../user-key-registry.js'
+import { readActivePiEntries } from '../session-pi-entries.js'
+import { publishSkillNotices } from '../skill-notice-publisher.js'
 
 const CLIENT_UUID = 'u-12345678-1234-1234-1234-1234567890ab'
 
@@ -167,6 +176,19 @@ afterEach(() => {
 const notice = (reason: SkillNotice['reason'], skills: string[]): SkillNotice => ({ reason, skills })
 
 describe('MessageDispatcher × 内核出站交接（u2）', () => {
+  it('skill chip 的无投递标记形态仍登记 u- live user key', async () => {
+    userKeyRegistry.clear('s1')
+    const h = makeHarness()
+    const text = 'chip prompt <taiji-skill name="missing"/>'
+    try {
+      await h.dispatcher.sendMessage('s1', text, undefined, CLIENT_UUID)
+      await h.flush()
+      expect(userKeyRegistry.take('s1', `INJECTED::${text}`)).toBe(CLIENT_UUID)
+    } finally {
+      userKeyRegistry.clear('s1')
+    }
+  })
+
   it('sendMessage：hook 审核原文 → 内核通道 ensureActive → inject → prompt（顺序与迁移前一致）', async () => {
     const h = makeHarness()
     const result = await h.dispatcher.sendMessage('s1', '原始 <taiji-skill name="a"/> 文本')
@@ -353,7 +375,7 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // 直接经 pi streamingBehavior 入队（D1/D3：单一所有者，消息不丢且不失序）
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
     expect(h.promptArgs()[2]).toBe('steer')
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
   })
 
   it('turn=settling（pi post-run 窗口）：零 send.rejected + 受理即出站（v3 settling 持有退役）', async () => {
@@ -368,7 +390,7 @@ describe('MessageDispatcher busy 维度退役（排队取代拒绝，D5）', () 
     // v3 受理即出站：settling 非 hold 维度（唯一提交侧等待 = compaction）——pi post-run
     // 窗口提交经 prompt(streamingBehavior) 直接入 pi 队列（忙时入队不拒），消息不丢
     expect(h.client.prompt).toHaveBeenCalledTimes(1)
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('in-flight')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('delivering')
   })
 
   it('compacting 命中：零拒绝广播 + 持有；compaction 结束后自动投递', async () => {
@@ -454,7 +476,7 @@ describe('handled 终局与 occupancy 事实驱动（D1/D3，CP6 退役后）', 
     // D1② tombstone 终局（delivered——对账器不重投，resync 判重防线继承）
     const entries = h.registry.entries('s1')
     expect(entries?.tombstones.some((t) => t.state === 'delivered')).toBe(true)
-    expect(entries?.active.some((e) => e.state === 'in-flight' || e.state === 'queued')).toBe(false)
+    expect(entries?.active.some((e) => e.state === 'delivering' || e.state === 'queued')).toBe(false)
   })
 
   it('幂等门：handled 回落不覆盖 generating（turn 事件已推进时不覆盖真实状态）', async () => {
@@ -1587,5 +1609,228 @@ describe('refreshModelSnapshotViaCommand', () => {
     const result = await refreshModelSnapshotViaCommand(undefined, 's1')
     expect(result.kind).toBe('failed')
     expect(result).toHaveProperty('message')
+  })
+})
+
+// ── session-pi-entries（并入自 session-pi-entries.test.ts）──────────────────
+//
+// readActivePiEntries：活跃 pi client 的 entries 读取入口（叶子核对 getPiEntries 的数据源）。
+// 契约：只读活跃 client；RPC 返回按 { data: { entries, leafId } } 包络归一；非活跃 / 已退出
+// client 一律 undefined（不触发 getEntries）。
+
+function processManager(client: { exited: boolean; getEntries: ReturnType<typeof vi.fn> }): IProcessManager {
+  return { getClient: () => client } as unknown as IProcessManager
+}
+
+describe('readActivePiEntries', () => {
+  it('reads only the active client and normalizes the RPC data envelope', async () => {
+    const getEntries = vi.fn(async () => ({ data: { entries: [{ id: 'e1' }], leafId: 'e1' } }))
+    const result = await readActivePiEntries(processManager({ exited: false, getEntries }), 's1', 'e0')
+    expect(getEntries).toHaveBeenCalledWith('e0')
+    expect(result).toEqual({ entries: [{ id: 'e1' }], leafId: 'e1' })
+  })
+
+  it('does not activate an inactive session', async () => {
+    const getEntries = vi.fn()
+    const pm = { getClient: () => undefined } as unknown as IProcessManager
+    expect(await readActivePiEntries(pm, 's1')).toBeUndefined()
+    expect(getEntries).not.toHaveBeenCalled()
+  })
+
+  it('ignores an exited client', async () => {
+    const getEntries = vi.fn()
+    expect(await readActivePiEntries(processManager({ exited: true, getEntries }), 's1')).toBeUndefined()
+    expect(getEntries).not.toHaveBeenCalled()
+  })
+})
+
+// ── skill-notice-publisher（并入自 skill-notice-publisher.test.ts）──────────
+//
+// skill-notice-publisher 的 clientUuid 标记提取口径（dmg-r1-16 回归）：
+// 发送侧把权威标记尾附在文本末尾（core useChat 经 shared markerLiteral），正文里的
+// 粘贴字面标记在前——提取取**末个**匹配，与 host-internals msg-id-mapper 的
+// extractClientUuid 同口径；取首个会把内联提示行锚到粘贴 uuid。
+const PASTED_UUID = '11111111-1111-4111-8111-111111111111'
+const AUTH_UUID = '22222222-2222-4222-8222-222222222222'
+
+const SKILL_NOTICES: SkillNotice[] = [{ reason: 'skill_missing', skills: ['ghost'] }]
+
+interface PublishedFrame { // oe-exempt:20261208:test:测试内 mock bus 发布帧捕获夹具形状（makeBus 与断言辅助函数共用）
+  type: string
+  payload?: { clientUuid?: string; details?: { clientUuid?: string } }
+}
+
+function makeBus(): { published: PublishedFrame[]; bus: IMessageBus } {
+  const published: PublishedFrame[] = []
+  const bus = {
+    publish: (_sessionId: string, frame: PublishedFrame) => {
+      published.push(frame)
+    },
+  } as unknown as IMessageBus
+  return { published, bus }
+}
+
+function liveAndRecordClientUuids(published: PublishedFrame[]): { live?: string; record?: string } {
+  return {
+    live: published.find((frame) => frame.type === 'session.skillNotice')?.payload?.clientUuid,
+    record: published.find((frame) => frame.type === 'message.notice')?.payload?.details?.clientUuid,
+  }
+}
+
+describe('publishSkillNotices clientUuid 标记提取', () => {
+  it('正文粘贴 u- 形态字面标记时，两条发布腿都锚定末个（权威尾附）标记', () => {
+    const { published, bus } = makeBus()
+    const sentText = `正文 <!--taiji:msg:u-${PASTED_UUID}-->\n<!--taiji:msg:${AUTH_UUID}-->`
+    publishSkillNotices(bus, 's1', sentText, SKILL_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({
+      live: `u-${AUTH_UUID}`,
+      record: `u-${AUTH_UUID}`,
+    })
+  })
+
+  it('仅权威标记时与原口径一致（裸 uuid 归一为 u-<uuid>）', () => {
+    const { published, bus } = makeBus()
+    publishSkillNotices(bus, 's1', `正文\n<!--taiji:msg:${AUTH_UUID}-->`, SKILL_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({
+      live: `u-${AUTH_UUID}`,
+      record: `u-${AUTH_UUID}`,
+    })
+  })
+
+  it('无 uuid 标记时 clientUuid 缺省（无气泡可锚定）', () => {
+    const { published, bus } = makeBus()
+    publishSkillNotices(bus, 's1', '纯文本', SKILL_NOTICES)
+    expect(liveAndRecordClientUuids(published)).toEqual({ live: undefined, record: undefined })
+    expect('clientUuid' in (published.find((frame) => frame.type === 'session.skillNotice')?.payload ?? {}))
+      .toBe(false)
+  })
+})
+
+// ── user-key-registry（并入自 user-key-registry.test.ts）───────────────────
+//
+// UserKeyRegistry：投递标记 → 用户消息键登记表（摘要 FIFO 消费 + pi 图片归一化追加的
+// 前缀兜底命中）。用例自建实例，不触 userKeyRegistry 单例；REG_SID 是本节会话 id
+//（dispatcher 顶层已有 SID，按 _mN 后缀惯例改名）。
+const REG_SID = 'session-a'
+const REG_KEY_A = 'u-11111111-1111-4111-8111-111111111111'
+const REG_KEY_B = 'u-22222222-2222-4222-8222-222222222222'
+
+describe('UserKeyRegistry', () => {
+  it('重复文本按摘要 FIFO 消费，不跨会话串号', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, 'same', REG_KEY_A)
+    keys.register(REG_SID, 'same', REG_KEY_B)
+    keys.register('session-b', 'same', REG_KEY_B)
+    expect(keys.take(REG_SID, 'same')).toBe(REG_KEY_A)
+    expect(keys.take(REG_SID, 'same')).toBe(REG_KEY_B)
+    expect(keys.take(REG_SID, 'same')).toBeUndefined()
+    expect(keys.take('session-b', 'same')).toBe(REG_KEY_B)
+  })
+
+  it('提交侧与 pi input 同样剥离投递标记并忽略尾部空白', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, `hello\n<!--taiji:msg:${REG_KEY_A}-->`, REG_KEY_A)
+    expect(keys.take(REG_SID, 'hello')).toBe(REG_KEY_A)
+    keys.register(REG_SID, `hello  \n<!--taiji:msg:${REG_KEY_B}-->`, REG_KEY_B)
+    expect(keys.take(REG_SID, 'hello')).toBe(REG_KEY_B)
+  })
+
+  it('取消只移除目标条目，编辑替换摘要，销毁清空本会话', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, 'same', REG_KEY_A)
+    keys.register(REG_SID, 'same', REG_KEY_B)
+    keys.remove(REG_SID, REG_KEY_A)
+    expect(keys.take(REG_SID, 'same')).toBe(REG_KEY_B)
+    keys.update(REG_SID, REG_KEY_B, 'edited')
+    expect(keys.take(REG_SID, 'same')).toBeUndefined()
+    expect(keys.take(REG_SID, 'edited')).toBe(REG_KEY_B)
+    keys.register(REG_SID, 'other', REG_KEY_A)
+    keys.clear(REG_SID)
+    expect(keys.take(REG_SID, 'other')).toBeUndefined()
+  })
+
+  it('摘要失配但登记文本是落盘文本前缀时按前缀兜底命中（pi 图片提示追加形态，PS-109）', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, `describe this screenshot <!--taiji:msg:${REG_KEY_A}-->`, REG_KEY_A)
+    // pi 对大图归一化后把提示文本追加到用户文本尾部（不经 taiji；PS-109 `_normalizePromptImages`）→ 摘要精确匹配必失配
+    const persisted = [{ type: 'text', text: 'describe this screenshot\n[Image: original 2400x2400, displayed at 2000x2000.]' }]
+    expect(keys.take(REG_SID, persisted)).toBe(REG_KEY_A)
+    // 命中后弹队：同一登记不可再次消费
+    expect(keys.take(REG_SID, persisted)).toBeUndefined()
+  })
+
+  it('前缀兜底按队列序取首个命中，不命中时保持队列原样', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, 'first question', REG_KEY_A)
+    keys.register(REG_SID, 'second question', REG_KEY_B)
+    // 同一图片归一化提示追加形态（PS-109）
+    const appended = [{ type: 'text', text: 'second question\n[Image: original 4000x3000, displayed at 2000x1500.]' }]
+    expect(keys.take(REG_SID, appended)).toBe(REG_KEY_B)
+    // 未命中（无前缀关系）不动队列
+    expect(keys.take(REG_SID, [{ type: 'text', text: 'unrelated text with suffix' }])).toBeUndefined()
+    expect(keys.take(REG_SID, 'first question')).toBe(REG_KEY_A)
+  })
+
+  it('队列含前缀包含对 + steer 乱序落盘 + 改写归一化：取最长前缀命中弹 B，不误弹短项 A', () => {
+    const keys = new UserKeyRegistry()
+    // 前缀包含对：B 以 A 为前缀；steer 乱序使 B 后登记却先落盘
+    keys.register(REG_SID, '帮我写个脚本', REG_KEY_A)
+    keys.register(REG_SID, '帮我写个脚本的测试', REG_KEY_B)
+    // B 落盘文本经归一化改写（PS-109 图片提示追加形态）→ 摘要必失配；此时 A、B 都是
+    // 落盘文本的前缀，按队列序取首个命中会误弹 A，最长前缀命中才归 B
+    const bNormalized = [{ type: 'text', text: '帮我写个脚本的测试\n[Image: original 4000x3000, displayed at 2000x1500.]' }]
+    expect(keys.take(REG_SID, bNormalized)).toBe(REG_KEY_B)
+    // 短项 A 未被误弹，仍被其精确文本消费
+    expect(keys.take(REG_SID, '帮我写个脚本')).toBe(REG_KEY_A)
+    expect(keys.take(REG_SID, '帮我写个脚本')).toBeUndefined()
+  })
+})
+
+// ── [M4] 顺序捕获（并入自 user-key-registry.test.ts 的 M4 段）───────────────
+//
+// /skill: 展开改写的顺序解（UserKeyRegistry.beginPrompt/endPrompt 第三级按序捕获）。
+// test-growth files 棘轮并簇并入；SID/A 按本文件 REG_ 前缀惯例改名。
+describe('[M4] 顺序捕获（/skill: 展开改写的顺序解）', () => {
+  const C = 'u-33333333-3333-4333-8333-333333333333'
+  const REGISTERED = '/skill:1 整理这个目录'
+  const EXPANDED = [{ type: 'text', text: '<skill name="1" location="/abs/SKILL.md">\n整理这个目录\n</skill>' }]
+
+  it('顺序捕获命中：两级摘要未命中且队头已置位 → 弹出队头；同 clientUuid 队列登记一并移除', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, REGISTERED, C)
+    keys.beginPrompt(REG_SID, C)
+    // pi 落盘展开文本：摘要与前缀两级必失配（PS-24/PS-27）→ 第三级按序捕获
+    expect(keys.take(REG_SID, EXPANDED)).toBe(C)
+    // 队列登记同步弹出：同摘要的后续 message_end 不再误命中（另一条真重复消息按现状走）
+    keys.register(REG_SID, REGISTERED, REG_KEY_A)
+    expect(keys.take(REG_SID, REGISTERED)).toBe(REG_KEY_A)
+    expect(keys.take(REG_SID, REGISTERED)).toBeUndefined()
+  })
+
+  it('队头未置位（busy/steer 退回现状）：不捕获，返回 undefined', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, REGISTERED, C)
+    // 未 beginPrompt 直接消费展开文本 → 摘要两级未命中且无队头
+    expect(keys.take(REG_SID, EXPANDED)).toBeUndefined()
+    // beginPrompt 后被别的会话消费不串号
+    keys.beginPrompt(REG_SID, C)
+    expect(keys.take('session-b', EXPANDED)).toBeUndefined()
+    expect(keys.take(REG_SID, EXPANDED)).toBe(C)
+  })
+
+  it('endPrompt（受理抛错 / handled 终局）后不捕获；clear 同点回收', () => {
+    const keys = new UserKeyRegistry()
+    keys.register(REG_SID, REGISTERED, C)
+    keys.beginPrompt(REG_SID, C)
+    keys.endPrompt(REG_SID, C)
+    expect(keys.take(REG_SID, EXPANDED)).toBeUndefined()
+    // 非 当前队头的 endPrompt no-op
+    keys.beginPrompt(REG_SID, C)
+    keys.endPrompt(REG_SID, REG_KEY_A)
+    expect(keys.take(REG_SID, EXPANDED)).toBe(C)
+    // clear 清空队头
+    keys.beginPrompt(REG_SID, C)
+    keys.clear(REG_SID)
+    expect(keys.take(REG_SID, EXPANDED)).toBeUndefined()
   })
 })

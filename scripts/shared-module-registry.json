@@ -6,6 +6,10 @@
       "purpose": "session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，实施计划 u-foundation：类型 + 词表 + 解析校验的单一权威源）。"
     },
     {
+      "file": "chat-notice.ts",
+      "purpose": "对话流提示行契约（chat-log T-b2）：runtime 是 stopReason 唯一权威源、产 notice 记录，core 只按记录投影——stopReason 白名单 / 帧构造单点 / key 词表两侧共用，防「runtime 产得出、core 映射不到」漂移。"
+    },
+    {
       "file": "codemode.ts",
       "purpose": "codemode 域 WS 协议契约（runtime ↔ renderer 共享，接口先行）。"
     },
@@ -170,6 +174,10 @@
       "purpose": "provider 域跨进程落盘文件（providers.json / quota-cache.json）路径纯公式：runtime 写侧（pi-paths / provider-extras-store / quota-cache）与 pi 子树读侧（subagent-core scoped-models、provider-aggregation 扩展）同源消费的单一权威公式——「同一函数」即一致性本体，零 node 内置 import（拼接为 joinPath 纯计算，session-store-paths 先例同域）。"
     },
     {
+      "file": "provider-label.ts",
+      "purpose": "Provider 渠道标签纯投影（provider-instance-identity K3）：同名消歧标签单点产出，设置页行名 / 路由页标签位 / 选择器分组标题共用，禁各消费点自拼 `name (id)` 串防跨表面漂移。"
+    },
+    {
       "file": "provider.ts",
       "purpose": "Provider 机器标识品牌类型（design provider-arch-hardening §3.3 D2 / Phase 2）。"
     },
@@ -180,6 +188,10 @@
     {
       "file": "quota-presets.ts",
       "purpose": "Coding Plan 额度查询 — Provider 预设配置。"
+    },
+    {
+      "file": "record-guards.ts",
+      "purpose": "通用 record 形状守卫单点（isRecord / isPlainRecord / isOptionalField 纯 unknown 收窄，零领域语义）：quota-fetchers wire 解析、runtime remote-config guard 与 subagent-control 帧解析、MCP 配置读侧跨层共用——曾驻留配额域包致无关域反向依赖并各自复制本地副本（dmg-r1-3），收编 shared 后经 @taiji/shared/record-guards 子路径发布。"
     },
     {
       "file": "quota-refresh-targets.ts",

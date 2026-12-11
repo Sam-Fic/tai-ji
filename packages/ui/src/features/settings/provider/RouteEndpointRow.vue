@@ -230,7 +230,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronUp, ChevronDown, Trash2 } from '@lucide/vue'
 import { Button, Input, Label, Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@taiji/ui'
 import type { AggregationMember, AggregationRoute, AggregationMemberConditionType, ProviderInfo } from '@taiji/shared'
-import { AGGREGATION_QUOTA_THRESHOLD_MAX } from '@taiji/shared'
+import { AGGREGATION_QUOTA_THRESHOLD_MAX, buildProviderLabelIndex } from '@taiji/shared'
 import {
   endpointIssueKey,
   endpointIssueKinds,
@@ -272,6 +272,13 @@ const CONDITION_TYPES: readonly AggregationMemberConditionType[] = ['none', 'win
 const issueMap = computed(() => endpointIssueKinds(props.route, props.providers))
 const issueKinds = computed(() => issueMap.value.get(props.index) ?? [])
 const providerOptions = computed(() => endpointProviderOptions(props.route, props.member, props.providers))
+
+// ── 渠道标签（共享原语现算，K4 ②：同名行 `name (id)`，唯一名 name，聚合条目不参碰撞）──
+// key 放宽为 string：lookup 侧有裸 string 入参（候选 id 列表），Map 构造点统一放宽。
+const labelIndex = computed(() => new Map<string, string>(buildProviderLabelIndex(props.providers)))
+function providerLabelOf(providerId: string): string {
+  return labelIndex.value.get(providerId) ?? providerId
+}
 
 const truncates = computed(() => truncatesAfter(props.route, props.index))
 const neverHit = computed(() => suppressedByEarlierUnconditional(props.route, props.index))
@@ -327,7 +334,8 @@ const windowCellCount = computed(() =>
 )
 
 function optionLabel(opt: { provider: ProviderInfo; issues: EndpointIssueKind[] }): string {
-  let label = opt.provider.name
+  // 基串走共享标签原语（同名行 `name (id)` 消歧，K4 ②）；异常后缀逻辑保留。
+  let label = providerLabelOf(opt.provider.id)
   if (opt.issues.includes('provider-deleted')) label += t('settings.modelRoute.deletedProviderLabel')
   else if (opt.issues.includes('provider-disabled')) label += t('settings.modelRoute.disabledProviderLabel')
   if (opt.issues.includes('model-removed')) label += t('settings.modelRoute.modelRemovedLabel')

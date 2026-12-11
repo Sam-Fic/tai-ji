@@ -199,13 +199,17 @@ export const SubagentManageParams = Type.Object({
     }),
   })),
   // action:"close" → closeParam.subagentId REQUIRED. 归档（archived）：列表隐藏、可寻回、
-  // 非终态化（[U5 §3.2.5]）。idle 立即归档；running 默认等当前轮收尾后归档（closeHandler 分流）。
+  // 非终态化（v13.1 D1）。idle / running 无在途执行 → 立即归档；running 有在途执行 →
+  // 忙时拒绝 `{closed:false, running:true, hint}`（父重试或改 force:true），force:true
+  // 才 abort 当前执行后归档（未结清投递不自动取消，回执附 pending:N）。
   closeParam: Type.Optional(Type.Object({
     subagentId: Type.String({
       description: "REQUIRED for action:'close'. The subagentId to close (running or idle). Archives the record: hidden from list, recoverable, not terminal.",
     }),
     force: Type.Optional(Type.Boolean({
-      description: "true = terminate immediately even mid-round (work lost). false (default) = let the round finish; idle closes immediately regardless.",
+      description:
+        "true = abort the in-flight execution, then archive (work lost; unsettled deliveries are NOT cancelled — the reply carries pending:N). " +
+        "false (default) = archive only when idle; if an execution is in flight the call is rejected with {closed:false, running:true, hint} and nothing changes (retry after it settles, or pass force:true).",
     })),
   })),
 });
@@ -217,25 +221,31 @@ export const SubagentMessageParams = Type.Object({
     description: "Operation: 'message' sends a follow-up to a subagent, 'fork-from' spawns a new subagent from older history (restart recovery).",
   }),
   // action:"message" → messageParam.subagentId + text REQUIRED. Any reachable subagent works —
-  // running joins the in-flight round（D2 打断入队）；idle transparently revives on the same
-  // session file（[U4 §3.2.3] 万物可续）。engine 能力轴 gate 保留（core messageHandler 入口）。
+  // idle transparently revives on the same session file（[U4 §3.2.3] 万物可续）；running 有
+  // 在途执行 → **受理入队 + steer 送达**（[subagent-message-steer] R10 改裁决：与
+  // composer 对在跑会话输入后发送等价——忙时自动排队以 steer 形态注入当前执行，
+  // 受理即持久，勿重发；插播不可用时承诺留守，下一回合边界补投）。
+  // engine 能力轴 gate 保留（core messageHandler 入口）。
   // 拒绝条件与恢复动作（unknown id / 异进程占用 / 跨 session 树 / workflow-origin / 引擎
   // 不支持续聊）由 core messageHandler 的运行时错误文案承载（tool-declaration-slimming D1：
   // 拒绝清单不进 schema 说明——运行时错误本就带恢复动作），此处不重复。
   messageParam: Type.Optional(Type.Object({
     subagentId: Type.String({
-      // message 的打断/复活副作用在此承载：必填字段的说明是模型填参的必读内容，
+      // message 的复活副作用在此承载：必填字段的说明是模型填参的必读内容，
       // 不依赖模型去翻 deprecated interrupt 字段（D1 单源化——interrupt 只声明 no-op）。
       description:
         "REQUIRED for action:'message'. The subagentId to message — any subagent in this session tree, running or idle. " +
-        "A message to a running subagent interrupts its in-flight round; an idle one revives on the same id and starts a new round.",
+        "An idle subagent revives on the same id and starts a new round; if it is running an execution, the message is " +
+        "accepted and queued — delivered as a steer into the running execution (same as typing into the composer and " +
+        "sending). Delivery is durable: do NOT resend the same message after an accepted receipt.",
     }),
     text: Type.String({
       description: "REQUIRED for action:'message'. The message to send. Whitespace-only throws.",
     }),
     interrupt: Type.Optional(Type.Boolean({
-      // [H1 U6 / D2] 参数已退役（messageHandler 零消费）：在途轮存在即打断入队，
-      // 不区分抢占/排队——字段保留防存量调用 schema 报错，description 据实声明 no-op。
+      // [H1 U6 / D2] 参数已退役（messageHandler 零消费）：v13.1 D1 起在途执行不
+      // 打断——[subagent-message-steer] 后忙时 = 受理入队 + steer 送达——字段保留防
+      // 存量调用 schema 报错，description 声明 no-op。
       description:
         "Deprecated, no effect — kept only so legacy calls pass schema validation. " +
         "Interrupt/revive semantics live on subagentId above.",

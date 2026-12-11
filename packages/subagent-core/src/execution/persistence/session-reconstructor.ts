@@ -7,7 +7,7 @@
 // collectRecords 读时用本模块从 session.jsonl 重建 turns[]，恢复 eventLog/result/error
 // 等富数据——session.jsonl 是唯一 source of truth（history.jsonl 已废弃）。
 //
-// 身份恢复：session.jsonl 的 header 不含 ExecutionRecord.id / agent / mode，故
+// 身份恢复：session.jsonl 的 header 不含 RecordExecutionState.id / agent / mode，故
 // subagent 扩展（subagent-workflow session-lifecycle，pi.appendEntry 唯一写入点）在
 // 创建 session 后立即写一条 custom entry（customType:"subagent-identity"）
 // 携带 {id, agent, mode, task, startedAt}。本模块读这条 entry 恢复身份。
@@ -180,7 +180,7 @@ interface RecordIdentityFields {
 /** 重建产出的完整 SubagentRecord 数据（身份 + 可变状态 + 派生 eventLog）。 */
 export interface ReconstructedRecord extends RecordIdentityFields {
   /**
-   * 对话轮次计数（非 identity entry 字段，reconstructFromFile 不填）。
+   * 对话回合计数（非 identity entry 字段，reconstructFromFile 不填）。
    * V2 idle record 的 round 只在内存维护（doFinalizeRoundToIdle 递增），磁盘重建不恢复。
    */
   round?: number;
@@ -359,8 +359,8 @@ interface RebuiltTurns {
  *
  * stopReason 语义（与 updateFromEvent 一致）：error/aborted → 设 lastError；
  * stop → **不清 lastError**（[subagent-observability §3.3.5] u3 收编 u2 移交的语义
- * 分叉——镜像 SDK reducer 新语义「错误事实只追加，lastError = 最后一个非空轮失败，
- * 跨轮可见」；原「正常结束清 lastError」镜像的是旧 turn_end 清除补偿假设，与真实
+ * 分叉——镜像 SDK reducer 新语义「错误事实只追加，lastError = 最后一个非空回合失败，
+ * 跨回合可见」；原「正常结束清 lastError」镜像的是旧 turn_end 清除补偿假设，与真实
  * 事件序 error → turn_end 相反）；其余 stopReason → 保持 prevLastError 原值。
  * [v4 B-1] status 恒 closed 后 lastStopReason 不再参与推导，死变量已删。
  *
@@ -578,7 +578,7 @@ export function reconstructFromFile(sessionFile: string): ReconstructedRecord | 
 // 轻量头部读取（列表扫描用）
 // ============================================================
 
-/** 头部读取字节数。首轮会话 identity 在第 2-3 行；但续聊（resume）场景 session_start
+/** 头部读取字节数。首回合会话 identity 在第 2-3 行；但续聊（resume）场景 session_start
  *  再次触发，identity append 到文件尾部附近（实测真实目录 1186/1744 文件的 identity
  *  不在头 64KB）。头部 miss 时由 RecordStore.scanFile 调 readIdentityAnywhere 全文 fallback。 */
 export const IDENTITY_HEAD_BYTES = 65536;
@@ -633,7 +633,7 @@ export function readIdentityHeader(sessionFile: string): IdentityHeaderRecon | u
  * 全文件找 identity：头部/尾部都 miss 后的最后 fallback（真实数据仅 ~0.2% 走到）。
  *
  * 全量 readFileSync + indexOf 预筛（只有含特征串的行才 JSON.parse），从后往前找
- * （续聊轮次的 identity 靠尾部，最后一次的 identity 最新鲜）。读全文是成本主体
+ * （续聊回合的 identity 靠尾部，最后一次的 identity 最新鲜）。读全文是成本主体
  * （预筛/parse 可忽略）——调用方（RecordStore）应缓存结果避免重复读。
  */
 export function readIdentityAnywhere(sessionFile: string): IdentityHeaderRecon | undefined {
@@ -654,7 +654,7 @@ export function readIdentityAnywhere(sessionFile: string): IdentityHeaderRecon |
 }
 
 /**
- * 只读文件尾部找 identity（续聊场景主力命中点：最后一轮 session_start 追加的
+ * 只读文件尾部找 identity（续聊场景主力命中点：最后一回合 session_start 追加的
  * identity 离文件尾近，实测真实目录 65% 文件 identity 在尾 64KB）。
  *
  * 尾部块首行可能残缺（从行中间开始）——JSON.parse 失败自然跳过，不影响后续行。

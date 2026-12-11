@@ -14,7 +14,7 @@
  * 运行：cd packages/runtime && npx vitest run test/services/quota-service.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, existsSync, statSync, readFileSync, mkdirSync, chmodSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, statSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QuotaService } from '../../src/services/quota-service.js'
@@ -1688,5 +1688,50 @@ describe('QuotaService — Set-Cookie 续期回写', () => {
 
     expect(result.data?.label).toBe('MiMo Coding') // 主结果不受回写失败影响
     expect(readFileSync(cookiePath, 'utf-8')).toBe('sid=old') // 写失败 → 旧值保留
+  })
+})
+
+// ── 旧版 workspace 单字段读映射（shared mapLegacyWorkspaceParams 单源的 runtime 半边
+// 回归）：providers.json 只带 legacy workspace 时 fetch 侧折入 params.workspaceUrl——
+// 与扩展侧守望帧装配（provider-aggregation buildWatchFrame）同一函数同一语义，两侧对
+// 同一 providers.json 行为一致。──
+
+describe('QuotaService — 旧版 workspace 单字段读映射（shared 单源）', () => {
+  it('providers.json 只带 legacy workspace → fetch 收到 quotaParams.workspaceUrl（不丢 legacy 值）', async () => {
+    mkdirSync(join(tmpDir, 'agent', 'config'), { recursive: true })
+    writeFileSync(extrasPath, JSON.stringify({
+      version: 1,
+      providers: { 'legacy-prov': { quota: { enabled: true, fetcher: 'zhipu', workspace: 'https://legacy.example/ws' } } },
+    }), 'utf8')
+    const svc = new QuotaService({
+      providerCredentialResolver: makeResolver(),
+      dataDir: tmpDir,
+      providerExtrasStore: extrasStore,
+      getProviderInfo: () => ({ quota: { fetcher: 'zhipu' } }),
+    })
+    mockFetchQuota.mockResolvedValue({ ok: true, data: { label: 'zhipu', wins: [] as never } })
+
+    await svc.fetch('legacy-prov')
+
+    expect(mockFetchQuota).toHaveBeenCalledWith('key-for-legacy-prov', 'api-key', { quotaParams: { workspaceUrl: 'https://legacy.example/ws' } })
+  })
+
+  it('params 在场优先：legacy workspace 不覆盖 params（同一 providers.json 两侧一致）', async () => {
+    mkdirSync(join(tmpDir, 'agent', 'config'), { recursive: true })
+    writeFileSync(extrasPath, JSON.stringify({
+      version: 1,
+      providers: { 'mixed-prov': { quota: { enabled: true, fetcher: 'zhipu', params: { workspaceUrl: 'https://canonical.example/ws' }, workspace: 'https://legacy.example/ws' } } },
+    }), 'utf8')
+    const svc = new QuotaService({
+      providerCredentialResolver: makeResolver(),
+      dataDir: tmpDir,
+      providerExtrasStore: extrasStore,
+      getProviderInfo: () => ({ quota: { fetcher: 'zhipu' } }),
+    })
+    mockFetchQuota.mockResolvedValue({ ok: true, data: { label: 'zhipu', wins: [] as never } })
+
+    await svc.fetch('mixed-prov')
+
+    expect(mockFetchQuota).toHaveBeenCalledWith('key-for-mixed-prov', 'api-key', { quotaParams: { workspaceUrl: 'https://canonical.example/ws' } })
   })
 })

@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest'
-import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import path from 'node:path'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
 import { PiConfigStore } from '../src/infra/pi/pi-config-store.js'
 import { PiSessionStore } from '../src/infra/pi/session-store.js'
 import type { IGitInfoReader } from '../src/services/ports/git-info.js'
@@ -136,9 +139,18 @@ vi.mock('@taiji/shared', async (importOriginal) => ({
 // Mock @taiji/shared/paths — getDataDir 被 pi-paths 子路径 import（Node-only，隔离于 barrel）
 vi.mock('@taiji/shared/paths', () => ({
   getDataDir: () => '/mock/home/.taiji',
+  // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
+  getSessionLogsDir: () => mkdtempSync(path.join(tmpdir(), 'skill-paths-mock-')),
 }))
 
-// Mock node:os — keep all real exports, override homedir
+// 本文件只测 direct spawn 形态的 --skill args 构造：宿主注入的 holder socket env 会把
+  // spawn 引到 holder 形态（spawnViaHolder 不经 node:child_process mock 拦截面）——强制 direct。
+  vi.mock('../src/infra/pi/holder-process.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../src/infra/pi/holder-process.js')>()),
+    holderMode: () => 'direct' as const,
+  }))
+
+  // Mock node:os — keep all real exports, override homedir
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return {
@@ -211,6 +223,7 @@ describe('skillPaths passing chain', () => {
 
     const client = new RpcClient({
       cwd: '/project',
+      sessionId: 's-skills-1',
       skillPaths: ['/skills/skill-a', '/skills/skill-b'],
     })
 
@@ -224,7 +237,7 @@ describe('skillPaths passing chain', () => {
   it('RpcClient omits --skill when skillPaths is empty', async () => {
     const { RpcClient } = await import('../src/infra/pi/rpc-client.js')
 
-    const client = new RpcClient({ cwd: '/project', skillPaths: [] })
+    const client = new RpcClient({ cwd: '/project', sessionId: 's-skills-2', skillPaths: [] })
 
     try { await client.start() } catch { /* expected */ }
 
@@ -236,7 +249,7 @@ describe('skillPaths passing chain', () => {
   it('RpcClient omits --skill when skillPaths is undefined', async () => {
     const { RpcClient } = await import('../src/infra/pi/rpc-client.js')
 
-    const client = new RpcClient({ cwd: '/project' })
+    const client = new RpcClient({ cwd: '/project', sessionId: 's-skills-3' })
 
     try { await client.start() } catch { /* expected */ }
 

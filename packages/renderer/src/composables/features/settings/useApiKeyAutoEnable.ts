@@ -23,6 +23,7 @@ import { runOptimisticUpdate } from '@taiji/core/foundation/optimistic-update'
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n'
 import type { ProviderInfo } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 
 const t = i18n.global.t
 
@@ -88,7 +89,11 @@ export function useApiKeyAutoEnable(opts: {
     const p = opts.providers().find(x => x.id === providerId)
     if (!p || p.enabled) return
     const ok = await onToggleEnabled(p, true)
-    if (ok) toast.info(t('settings.provider.autoEnabledToast', { name: p.name }))
+    if (!ok) return
+    // toast 对象名用标签原语（F6 同族收口）：同名 custom 与首实例时裸 name 不可辨，
+    // 与行名/删除确认同一单点（同名 = `name (id)`）。
+    const label = buildProviderLabelIndex(opts.providers()).get(p.id) ?? p.name
+    toast.info(t('settings.provider.autoEnabledToast', { name: label }))
   }
 
   return { toggling, onToggleEnabled, afterApiKeySave }

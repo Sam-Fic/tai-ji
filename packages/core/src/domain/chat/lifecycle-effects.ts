@@ -20,21 +20,22 @@
  *   restoreFailed live 送达的唯一通路：pi 死亡时 runtime 清掉订阅，恢复路径 publish 时
  *   无订阅者则 live 不达。归 factory 单一归属（壳不得绕行直调 subscribeSession）；
  *   是否进入恢复窗口（如桌面强杀分流）由壳决定调不调本原语。
- * - onSessionRestored：revive（dead → idle 复位）+ 恢复提示条（restored 形态）+ 重订阅
- *   （既恢复 live 订阅，也让后续重开/切换拿到完整回放）。
+ * - onSessionRestored：revive（dead → idle 复位）+ 重订阅（既恢复 live 订阅，也让后续
+ *   重开/切换拿到完整回放）。恢复横幅（restored 形态）由 runtime notice 记录承载
+ *   （chat-log T-b2），本原语不再直插。
  * - onSessionRestoreFailed：willRetry=true 中间失败仅 log（重试由 runtime 自动续排，过渡态
  *   保持，不渲染提示条防闪烁）；willRetry=false 熔断写恢复提示条（restoreFailed 形态——
- *   「恢复失败可重新打开」重开出口由壳的 dead 分流承接）。
+ *   「恢复失败可重新打开」重开出口由壳的 dead 分流承接；该形态无 runtime notice 生产点，
+ *   A#4，暂留壳侧直插）。
  *
- * 恢复提示条写入走 chat store appendRespawnNotice（liveOnly system 提示条，customType
- * 分支渲染），两形态文案经 notices 参数注入——core 不持有 i18n。
+ * restored 横幅的文案与重试按钮在 ui locale（RespawnNoticeBar 按 details.variant 分支），
+ * core 不持 i18n；restoreFailed 横幅文案经 notices 参数注入。
  *
  * 依赖方向：纯 core（chat store 动作侧 + session store 动作侧 + 订阅编排），零壳面
  * （无 toast / subagent / extensionUI）。deps 为结构类型，renderer 的 Pinia 包装 store
  * 与移动壳 store 实例均满足（方法闭包持原始 ref，pinia unwrap 不影响方法调用）。
  */
 import type { ChatStoreInstance } from './store'
-import type { PiRespawnNoticeVariant } from '@taiji/shared'
 import { invalidateStreamSubscription } from './useChat'
 import { clearExecutingBash } from './bash-effects'
 import { subscribeSession } from '../../coordination/subscription-state'
@@ -46,7 +47,7 @@ export interface LifecycleSessionActions { // oe-exempt:20261003:framework:D5 �
 }
 
 export interface LifecycleEffectsDeps { // oe-exempt:20261003:framework:D5 设计裁决的 core factory 契约范围——factory 即唯一实现点是设计形态，非待扩展口
-  /** chat store 动作侧：markSessionError（session 级错误统一入口，含流式终结）+ appendRespawnNotice（恢复提示条写入点）。 */
+  /** chat store 动作侧：markSessionError（session 级错误统一入口，含流式终结）+ appendRespawnNotice（restoreFailed 横幅写入点；restored 横幅已改 runtime notice 记录，T-b2）。 */
   chat: Pick<ChatStoreInstance, 'markSessionError' | 'appendRespawnNotice'>
   session: LifecycleSessionActions
   /**
@@ -98,15 +99,6 @@ function resubscribe(sessionId: string, why: string): void {
   })
 }
 
-function appendNotice(
-  deps: LifecycleEffectsDeps,
-  sessionId: string,
-  variant: PiRespawnNoticeVariant,
-  text: string,
-): void {
-  deps.chat.appendRespawnNotice(sessionId, variant, text)
-}
-
 export function createLifecycleEffects(deps: LifecycleEffectsDeps, notices: LifecycleNoticeTexts): LifecycleEffects {
   return {
     markSessionDead(sessionId, reason) {
@@ -130,18 +122,25 @@ export function createLifecycleEffects(deps: LifecycleEffectsDeps, notices: Life
       resubscribe(sessionId, 'restore-window subscribe')
     },
 
+    // [chat-log T-b2] 恢复提示条的 liveOnly 直插已删除：runtime 在恢复成功出口（pi-respawn
+    // onRestoreSuccess）同时发布 session.restored 帧与 message.notice{kind:'pi-respawn',
+    // variant:'restored'} 记录帧，投影归 effects/notice-record.ts——随 records 回放可达，
+    // 切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内两帧同发，本处不再直插
+    // （防同一横幅两行）。
     onSessionRestored(sessionId, _payload) {
       deps.session.revive(sessionId)
-      appendNotice(deps, sessionId, 'restored', notices.restored)
       resubscribe(sessionId, 're-subscribe after restore')
     },
 
+    // restoreFailed 形态无 runtime 生产点（A#4：session.restoreFailed 帧不产 notice 记录），
+    // 其提示条暂由壳侧 liveOnly 直插承担（notices.restoreFailed）；待 runtime 补该生产点后
+    // 同迁记录化。willRetry=true 中间失败仅 log（不渲染，防闪烁）。
     onSessionRestoreFailed(sessionId, payload) {
       if (payload.willRetry) {
         console.warn(`${LOG_PREFIX} auto restore failed (will retry) for session ${sessionId}:`, payload.reason)
         return
       }
-      appendNotice(deps, sessionId, 'restoreFailed', notices.restoreFailed)
+      deps.chat.appendRespawnNotice(sessionId, 'restoreFailed', notices.restoreFailed)
     },
   }
 }

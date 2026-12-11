@@ -621,13 +621,31 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
+      '@zhushanwen/pi-delivery-port':
+        specifier: workspace:*
+        version: link:../../shared/delivery-port
+      '@zhushanwen/pi-ext-guards':
+        specifier: workspace:*
+        version: link:../../shared/ext-guards
       '@zhushanwen/pi-extension-logger':
         specifier: workspace:*
         version: link:../../shared/extension-logger
+      '@zhushanwen/state-machine':
+        specifier: workspace:*
+        version: link:../../../packages/state-machine
+      '@zhushanwen/subagent-engine-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/subagent-engine-sdk
+      typebox:
+        specifier: 1.3.27
+        version: 1.3.27
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.21.0)(zod@3.25.76)
+      '@taiji/quota-fetchers':
+        specifier: workspace:*
+        version: link:../../../packages/quota-fetchers
       '@taiji/shared':
         specifier: workspace:*
         version: link:../../../packages/shared
@@ -921,6 +939,9 @@ importers:
       '@earendil-works/pi-tui':
         specifier: 1.8.0
         version: 1.8.0
+      '@taiji/shared':
+        specifier: workspace:*
+        version: link:../../../packages/shared
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
@@ -945,6 +966,9 @@ importers:
       '@zhushanwen/pi-subagent-cli':
         specifier: workspace:*
         version: link:../../../packages/pi-subagent-cli
+      '@zhushanwen/session-delivery':
+        specifier: workspace:*
+        version: link:../../../packages/session-delivery
       '@zhushanwen/subagent-core':
         specifier: workspace:*
         version: link:../../../packages/subagent-core
@@ -1093,6 +1117,9 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../extension-protocol
+      virtua:
+        specifier: ^0.54.2
+        version: 0.54.2(vue@3.5.39(typescript@5.9.3))
       vue:
         specifier: ^3.5
         version: 3.5.39(typescript@5.9.3)
@@ -1188,6 +1215,19 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../extension-protocol
+
+  packages/quota-fetchers:
+    dependencies:
+      '@taiji/shared':
+        specifier: workspace:*
+        version: link:../shared
+    devDependencies:
+      typescript:
+        specifier: ^5.8
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.6
+        version: 4.1.9(patch_hash=16be816248ed71e79219e3c54e541926a1b66ba17de669fcbf4d2a9816367dcf)(@opentelemetry/api@1.9.0)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.9)(happy-dom@20.10.6)(jsdom@29.1.1(@noble/hashes@2.2.0))(vite@8.1.3(@types/node@24.13.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0))
 
   packages/renderer:
     dependencies:
@@ -1327,6 +1367,9 @@ importers:
       '@taiji/core':
         specifier: workspace:*
         version: link:../core
+      '@taiji/quota-fetchers':
+        specifier: workspace:*
+        version: link:../quota-fetchers
       '@taiji/shared':
         specifier: workspace:*
         version: link:../shared

@@ -59,13 +59,15 @@ describe("live-state-write-paths", () => {
     const streamHandlers = new Map<string, (m: ServerMessage) => void>()
     const chatStore = scope.run(() => createChatStore())!
     const chatApi = {
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
       send: vi.fn(),
       subagentAction: vi.fn(),
       abort: vi.fn(),
       compactBackground: vi.fn(),
       bash: vi.fn(),
       abortBash: vi.fn(),
+      // [chat-log perf-batch P4] body.subscribe（本套件不触达思考链按需拉取）
+      subscribeBody: vi.fn(),
       getHistory: vi.fn(),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
@@ -77,7 +79,7 @@ describe("live-state-write-paths", () => {
       editAndResend: vi.fn().mockResolvedValue({
         sessionId: 's1',
         edited: true,
-        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
       }),
     }
     const sessionStore = { applySnapshot: vi.fn(), revive: vi.fn() }
@@ -220,12 +222,13 @@ describe("truncated-window", () => {
     // mock 不留残留键（变量传参绕过 excess check，死键恒绿误导）
     const chatApi = {
       send: vi.fn().mockResolvedValue(undefined),
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
       subagentAction: vi.fn().mockResolvedValue(undefined),
       abort: vi.fn().mockResolvedValue(undefined),
       compactBackground: vi.fn().mockResolvedValue(undefined),
       bash: vi.fn().mockResolvedValue(undefined),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn(() => vi.fn()),
       // [U5 消息撤回] ChatApiPort 新增必选成员（revokeMessage/cancelDelivery）——本套件不触达
@@ -238,7 +241,7 @@ describe("truncated-window", () => {
       editAndResend: vi.fn().mockResolvedValue({
         sessionId: 's1',
         edited: true,
-        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
       }),
     }
     const deps: UseChatDepsTypes = {
@@ -327,7 +330,7 @@ describe("truncated-window", () => {
       // 「加载更早」→ session.history 带 cursor（游标 = 分区最旧消息 m1 的 id）
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [makeMsg('m0')], truncated: false, loadedTurns: 10, totalTurnsEstimate: 30 })
       await f.useChat.loadMoreHistory('s1')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s1', { cursor: 'm1', reason: 'load-more' })
       // 翻页到头 → truncated=false → 顶部条消失（需求③收敛态）
       expect(f.useChat.hasMoreHistory('s1')).toBe(false)
       expect(f.chatStore.getHistoryWindow('s1')!.truncated).toBe(false)
@@ -403,7 +406,7 @@ describe("use-chat-disposition", () => {
     const chatStore = scope.run(() => createChatStore())!
     // 受理回执默认形态在用例内覆写（isCommand 是本族用例的自变量）
     const chatApi = {
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
         return () => {
@@ -414,7 +417,7 @@ describe("use-chat-disposition", () => {
       editAndResend: vi.fn().mockResolvedValue({
         sessionId: 's1',
         edited: true,
-        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
       }),
     }
     const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() }
@@ -471,7 +474,7 @@ describe("use-chat-disposition", () => {
     } as unknown as ServerMessage
   }
 
-  const COMMAND_REPLY = { clientUuid: 'u-x', state: 'in-flight' as const, lane: 'direct' as const, isCommand: true }
+  const COMMAND_REPLY = { clientUuid: 'u-x', state: 'delivering' as const, lane: 'direct' as const, isCommand: true }
 
   describe('pi1-disposition-chat-flow U2：handled 终局通知静默回滚三件套（U2① / D1③④）', () => {
     beforeEach(() => {
@@ -536,7 +539,7 @@ describe("use-chat-disposition", () => {
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       // 帧1：条目受理进派生视图（in-flight）——「曾经在场」证据置位
-      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'direct' }]))
+      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       // 帧2：tombstone delivered 终态仍在派生视图（handled 通知已丢失）
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivered', lane: 'direct' }]))
@@ -552,7 +555,7 @@ describe("use-chat-disposition", () => {
       f.chatApi.submitDelivery.mockResolvedValue({ ...COMMAND_REPLY })
       await f.useChat.send('s1', textToSegments('/todos'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
-      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'direct' }]))
+      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       // runtime 重启后派生视图为空（tombstone 内存态丢失）→ 分支 A 命中
       f.emit('s1', deliveryFrame('s1', []))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(false)
@@ -572,7 +575,7 @@ describe("use-chat-disposition", () => {
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       expect(f.chatStore.getInflight('s1')).toBe(1)
       // 后续帧条目进派生视图（in-flight）→ 仍不清（在途非终态）
-      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'direct' }]))
+      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
       f.dispose()
     })
@@ -581,7 +584,7 @@ describe("use-chat-disposition", () => {
       const f = makeFixture()
       await f.useChat.send('s1', textToSegments('普通消息'))
       const bubbleId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
-      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'direct' }]))
+      f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
       f.emit('s1', deliveryFrame('s1', [{ clientUuid: bubbleId, state: 'delivered', lane: 'direct' }]))
       // 快照先于 message_end 回执到达的窗口下，普通条目气泡被清 = 文本丢失风险——对账不碰
       expect(f.chatStore.getMessages('s1').some((m) => m.id === bubbleId)).toBe(true)
@@ -594,7 +597,7 @@ describe("use-chat-disposition", () => {
       await f.useChat.send('s1', textToSegments('/todos'))
       const cmdId = f.chatStore.getMessages('s1').find((m) => m.role === 'user')!.id
       // 帧1：steer 投递路径 → 既有 morph 分支把气泡移出（与孤儿对账相邻分支，操作域互斥）
-      f.emit('s1', deliveryFrame('s1', [{ clientUuid: cmdId, state: 'in-flight', lane: 'steer' }]))
+      f.emit('s1', deliveryFrame('s1', [{ clientUuid: cmdId, state: 'delivering', lane: 'steer' }]))
       expect(f.chatStore.getMessages('s1').some((m) => m.id === cmdId)).toBe(false)
       // morph 后用户继续发消息（其后内容不能被对账误删）
       await f.useChat.send('s1', textToSegments('后续消息'))
@@ -704,7 +707,7 @@ describe("use-chat-disposition", () => {
       expect(f.chatStore.isPendingSend('s1')).toBe(false)
       expect(f.chatStore.getInflight('s1')).toBe(0)
       // 受理回执到达 → 气泡上屏 + 占位记账（等待态自此有事实依据）
-      releaseReply({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' })
+      releaseReply({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
       await sendPromise
       const userMsg = f.chatStore.getMessages('s1').find((m) => m.role === 'user')
       expect(userMsg).toBeDefined()
@@ -826,7 +829,7 @@ describe("useChat", () => {
     const chatStore = scope.run(() => createChatStore())!
     const chatApi = {
       // [投递所有权内核 u3b] 统一提交通道（默认 reply = direct/in-flight 受理确认）
-      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+      submitDelivery: vi.fn().mockResolvedValue({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }),
       // [u5a 注记] send 为 ChatApiPort 存量成员（协议 message.send 是设计显式保留项），core
       // 发送链已不再调用——mock 保留供「零调用」断言；steer/followUp 成员随 u5a 删除。
       send: vi.fn().mockResolvedValue(undefined),
@@ -836,6 +839,7 @@ describe("useChat", () => {
       // bash 回执契约（dmg-r1-2）：默认 = 已执行并收尾（BashDispatchReceipt settled）
       bash: vi.fn().mockResolvedValue({ status: 'settled' }),
       abortBash: vi.fn().mockResolvedValue(undefined),
+      subscribeBody: vi.fn().mockResolvedValue({ from: 0, text: '', closed: true, type: 'thinking' }),
       getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
       streamSubscribe: vi.fn((sid: string, h: (m: ServerMessage) => void) => {
         streamHandlers.set(sid, h)
@@ -850,7 +854,7 @@ describe("useChat", () => {
       editAndResend: vi.fn().mockResolvedValue({
         sessionId: 's1',
         edited: true,
-        submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' },
+        submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' },
       }),
     }
     const sessionStore = { applySnapshot: vi.fn(), revive: vi.fn() }
@@ -1112,7 +1116,7 @@ describe("useChat", () => {
       // 游标翻页走 getHistory（带 cursor = 分区最旧消息 m1 的 id）；空页（翻页到头）收敛
       f.chatApi.getHistory.mockResolvedValueOnce({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
       await f.useChat.loadMoreHistory('s11')
-      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1' })
+      expect(f.chatApi.getHistory).toHaveBeenLastCalledWith('s11', { cursor: 'm1', reason: 'load-more' })
       expect(f.useChat.hasMoreHistory('s11')).toBe(false)
       f.dispose()
     })
@@ -1368,7 +1372,7 @@ describe("useChat", () => {
       f.chatApi.editAndResend.mockImplementationOnce(async (sid: string, targetId: string) => {
         partitionAtCall = f.chatStore.getMessages(sid) as unknown[]
         expect(targetId).toBe(userMsgId)
-        return { sessionId: sid, edited: true, submit: { clientUuid: 'u-x', state: 'in-flight', lane: 'direct' } }
+        return { sessionId: sid, edited: true, submit: { clientUuid: 'u-x', state: 'delivering', lane: 'direct' } }
       })
       await expect(f.useChat.editAndResend('s34', userMsgId, textToSegments('EDITED-MSG'))).resolves.toBe(true)
 
@@ -1422,13 +1426,13 @@ describe("useChat", () => {
       const bubbleId = f.chatStore.getMessages('m1').find((m) => m.role === 'user')!.id
       expect(f.chatStore.getMessages('m1').some((m) => m.id === bubbleId)).toBe(true)
 
-      f.emit('m1', deliveryFrame('m1', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'steer' }]))
+      f.emit('m1', deliveryFrame('m1', [{ clientUuid: bubbleId, state: 'delivering', lane: 'steer' }]))
 
       // 气泡 morph：移出对话流（气泡 → 队列条目）
       expect(f.chatStore.getMessages('m1').some((m) => m.id === bubbleId)).toBe(false)
       // 派生视图落位（单一数据源，u3c QueueBubble 消费）
       expect(getDeliveryProjection('m1')).toHaveLength(1)
-      expect(getDeliveryProjection('m1')[0]).toMatchObject({ clientUuid: bubbleId, state: 'in-flight', lane: 'steer' })
+      expect(getDeliveryProjection('m1')[0]).toMatchObject({ clientUuid: bubbleId, state: 'delivering', lane: 'steer' })
       // 非直发投递路径：dispatching 空窗占位回收（无「本条即将触发 message_start」语义）
       expect(f.chatStore.isPendingSend('m1')).toBe(false)
       f.dispose()
@@ -1439,7 +1443,7 @@ describe("useChat", () => {
       await f.useChat.send('m2', textToSegments('直达消息'))
       const bubbleId = f.chatStore.getMessages('m2').find((m) => m.role === 'user')!.id
 
-      f.emit('m2', deliveryFrame('m2', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'direct' }]))
+      f.emit('m2', deliveryFrame('m2', [{ clientUuid: bubbleId, state: 'delivering', lane: 'direct' }]))
 
       // direct → 待确认气泡保持（既有 inflightCounts 抵消机制服务 direct）
       expect(f.chatStore.getMessages('m2').some((m) => m.id === bubbleId)).toBe(true)
@@ -1470,7 +1474,7 @@ describe("useChat", () => {
       const bubbleId = bubble.id
 
       // 1) steer 投递路径帧 → morph（气泡移除 + 原段暂存）
-      f.emit('m4', deliveryFrame('m4', [{ clientUuid: bubbleId, state: 'in-flight', lane: 'steer' }]))
+      f.emit('m4', deliveryFrame('m4', [{ clientUuid: bubbleId, state: 'delivering', lane: 'steer' }]))
       expect(f.chatStore.getMessages('m4').some((m) => m.id === bubbleId)).toBe(false)
 
       // 2) 内核投递完成：message_end(user) 携带裸标记（bare = clientUuid 去 u- 前缀）
@@ -1795,15 +1799,17 @@ describe("useChat", () => {
 
       f.emit('s-join', msg('s-join', 'message.message_start', { messageId: 'a-join' }))
 
-      // 过渡态收尾（同步于 enqueue 前——流式帧处理前 T4 条已在流内，先于 assistant 气泡）
+      // 过渡态收尾（同步于 enqueue 前——流式帧处理前恢复横幅已在流内，先于 assistant 气泡）
       expect(f.chatStore.isRespawnPending('s-join')).toBe(false)
       expect(f.sessionStore.revive).toHaveBeenCalledWith('s-join')
-      const notice = f.chatStore
-        .getMessages('s-join')
-        .find((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored')
-      expect(notice).toBeDefined()
-      // fallbackText 经 deps.t（fixture 返回 key 本身）
-      expect(notice!.content).toBe('panel.message.respawnRestored')
+      // [chat-log T-b2] 恢复横幅由 runtime notice 记录承载（pi-respawn 发布点随
+      // session.restored 同发 message.notice{kind:'pi-respawn'}），本地 liveOnly 直插已删。
+      // 投影语义（customType + variant + display）见 chat-log-notice-record.test.ts。
+      expect(
+        f.chatStore
+          .getMessages('s-join')
+          .some((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored'),
+      ).toBe(false)
       f.dispose()
     })
 
@@ -1964,7 +1970,7 @@ describe("useChat", () => {
     }
 
     /** 预置派生视图条目（在途路由判定数据源） */
-    function seedProjection(sid: string, entries: Array<{ clientUuid: string; state: 'queued' | 'in-flight' | 'delivered' | 'failed'; lane?: 'direct' | 'steer' | 'queued' }>): void {
+    function seedProjection(sid: string, entries: Array<{ clientUuid: string; state: 'queued' | 'delivering' | 'delivered' | 'failed'; lane?: 'direct' | 'steer' | 'queued' }>): void {
       replaceDeliveryProjection(sid, entries.map((e) => ({ clientUuid: e.clientUuid, preview: 'p', state: e.state, lane: e.lane ?? 'steer' })))
     }
 
@@ -1985,9 +1991,27 @@ describe("useChat", () => {
       f.dispose()
     })
 
+    // [filelog M1 取消臂] cancelled:true 且契约校验通过后执行 finalizeHandledEntry 同款三步
+    it('取消臂（cancelled:true）→ 气泡移除 + 在途计数归零 + 占位清，草稿照常回填', async () => {
+      const f = makeFixture()
+      const sid = 'sr-cancel'
+      seedProjection(sid, [{ clientUuid: 'u-9', state: 'queued' }])
+      // 受理态：乐观气泡 + 在途记账 + dispatching 占位
+      f.chatStore.appendUser(sid, textToSegments('收回我'), 'u-9')
+      f.chatStore.incrementInflight(sid, 1)
+      f.chatStore.addPendingSend(sid)
+      f.chatApi.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-9', cancelled: true, content: '收回我' })
+      await f.useChat.revokeMessage(sid, 'u-9')
+      expect(f.chatStore.getMessages(sid).some((m) => m.id === 'u-9')).toBe(false) // 气泡移除
+      expect(f.chatStore.getInflight(sid)).toBe(0) // 在途计数归零
+      expect(f.chatStore.isPendingSend(sid)).toBe(false) // 占位清
+      expect(f.restoreDraft).toHaveBeenCalledWith(sid, { text: '收回我' }) // 草稿回填照旧
+      f.dispose()
+    })
+
     it('在途竞态落败（cancelled=false）→ toast 指引转已送达层，不回填', async () => {
       const f = makeFixture()
-      seedProjection('sr2', [{ clientUuid: 'u-2', state: 'in-flight' }])
+      seedProjection('sr2', [{ clientUuid: 'u-2', state: 'delivering' }])
       f.chatApi.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-2', cancelled: false })
       await f.useChat.revokeMessage('sr2', 'u-2')
       expect(f.toast.error).toHaveBeenCalledWith('composable.revokeDeliveredRace')
@@ -2004,7 +2028,8 @@ describe("useChat", () => {
       expect(f.chatApi.revokeMessage).toHaveBeenCalledWith('sr3', 'entry-1')
       expect(f.chatApi.cancelDelivery).not.toHaveBeenCalled()
       // 重新拉取经 reconcileHistory 写入分区（live ≡ reload 汇合点）
-      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3')
+      // [chat-log T-c] reason=revoke（撤回后刷新的触发路径标注，供 runtime 诊断日志区分）
+      expect(f.chatApi.getHistory).toHaveBeenCalledWith('sr3', { reason: 'revoke' })
       expect(f.chatStore.getMessages('sr3').map((m) => m.id)).toEqual(['m1'])
       // 草稿回填：content 剥标记后送 composer（D7）
       expect(f.restoreDraft).toHaveBeenCalledWith('sr3', { text: '原文内容' })

@@ -95,7 +95,7 @@ describe("U5-A4 tool-error-handling", () => {
 					? { sessionId: "s1", prompt: "hi" }
 					: tool.name === "read_session_history"
 						? { sessionId: "s1" }
-						: tool.name === "list_my_sessions"
+						: tool.name === "list_sessions"
 							? {}
 							: { sessionId: "s1" };
 			await expect(tool.execute("call-1", params, undefined, undefined, ctx)).rejects.toThrow(

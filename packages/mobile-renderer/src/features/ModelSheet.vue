@@ -16,7 +16,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, Sheet, SegmentedControl } from '@taiji/ui'
-import type { ModelInfo } from '@taiji/shared'
+import { splitCompositeModelId, type ModelInfo } from '@taiji/shared'
 import {
   fetchModels,
   liveStateOf,
@@ -76,8 +76,8 @@ const current = computed(() => liveStateOf(props.sessionId))
 const currentModelParts = computed<{ id: string; providerId?: string } | null>(() => {
   const v = current.value?.modelId
   if (!v) return null
-  const i = v.lastIndexOf('/')
-  return i > 0 ? { providerId: v.slice(0, i), id: v.slice(i + 1) } : { id: v }
+  const { providerId, modelId } = splitCompositeModelId(v)
+  return { providerId, id: modelId }
 })
 
 /** 行是否当前模型：id + provider 归属双匹配（同 short-id 多 provider 不双行命中） */

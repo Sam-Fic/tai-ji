@@ -15,7 +15,6 @@
  * topic 分类后分子分母语义分裂——seqCounter 计 state+stream、ring 只存 stream——任何 state
  * 消息都会使该 gauge 恒真）。gap 只由 session-message-handler 的 `fromSeq < ring 最旧 seq`
  * 判定（基于 ring 拓扑，语义自洽）。
- *
  * 双向不变量（由 sessions 与 wsSubscriptions 两 Map 显式维护，测试覆盖）：
  *   ws ∈ sessions[sid].subscribers  ⟺  sid ∈ wsSubscriptions[ws]
  *
@@ -37,12 +36,13 @@
  * - ES5：forgetSession 对无高水位登记的 sid no-op（幂等，Map.delete 语义）。
  */
 import type { ServerMessage } from '@taiji/shared'
+export type { IMessageBus } from './message-bus-interface.js'
+import type { IMessageBus } from './message-bus-interface.js'
+import { ChatLogBusSink } from './chat-log-record-sink.js'
+// [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（合并器 + 出站分化 + 订阅簿记）
+import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
-import {
-  type OutboundFrameGuardOptions,
-  DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS,
-  guardOutboundPushFrame,
-} from './outbound-frame-registry.js'
+import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, guardOutboundPushFrame, type OutboundFrameGuardOptions } from './outbound-frame-registry.js'
 import { getCrashJournal } from '../../infra/crash-journal.js'
 import { warnIfBacklogged } from '../../utils/backpressure-warn.js'
 // pull-push W0 观测范围：订阅生命周期 + state 类投递失败的结构化日志（R11/6c3 零日志从根源修复）。
@@ -171,13 +171,11 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'message.complete': 'stream',
   'message.tool_call_start': 'stream',
   'message.tool_call_end': 'stream',
-  'message.tool_call_update': 'stream',
   'message.error': 'stream',
   'message.status': 'stream',
   'send.rejected': 'stream',
   'message.bashStart': 'stream',
   'message.bashResult': 'stream',
-  'message.compactionSummary': 'stream',
   'message.branchSummary': 'stream',
   'message.customStart': 'stream',
   'message.changeSetInvalidated': 'stream',
@@ -216,9 +214,11 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'extension:requestsInvalidated': 'stream',
   // ── transient 类：不分配 seq、不入 ring、不写快照、直传 ──
   'message.text_delta': 'transient',
+  'message.message_end': 'transient', 'message.entry_appended': 'transient', 'session.snapshot': 'transient',
   'message.thinking_delta': 'transient',
   'message.thinking_start': 'transient',
   'message.thinking_end': 'transient',
+  'message.tool_call_update': 'transient',
   'subagent.stream_delta': 'transient',
   // B2 subagent-stream-chunk §4.1：R 路径增量内容 chunk（delta 原样转发 + msgSeq/deltaSeq
   // 双序号）。transient 直传订阅者（不分配 seq、不入 ring、不写快照，断连即丢）——收敛
@@ -251,7 +251,6 @@ export function topicOf(type: string): TopicKind {
  *   回流（ADR-0055 4a 现状，不在本设计范围改变）。
  * - 补 `session.state_changed → 'state_changed'`（修 ADR-0055 3b）：重连后 Composer 工具条
  *   从 stateSnapshot 恢复，而非回退 fallback 默认值。
- * - compactionSummary 保持不进快照（3d：靠 JSONL 持久化兜底，符合 AGENTS.md 关键规则 9）。
  *
  * 例外登记（state-no-key 混合形态）：`session.subagentEntriesAppended` 在 TOPIC_TABLE
  * 登记为 state 类，但刻意不在本表——无 typeKey、不入快照、不入 ring。理由：
@@ -382,36 +381,6 @@ function stateTypeKey(message: ServerMessage): string | null {
   return null
 }
 
-/**
- * IMessageBus —— session 级发布抽象（wave:perf-w09，02 文档 D1-2 / ADR-0055 7d 接口收敛）。
- *
- * 与 IMessageBroker 构成两个正交的发布通道（「同一发布抽象」的对偶面）：
- * - IMessageBus.publish(sessionId, msg)：**定向**通道——seq/ring/snapshot + 只推订阅该 sid 的连接。
- *   所有 session 级 push 型消息（payload 带 sessionId）的唯一出口。
- * - IMessageBroker.broadcast(msg)：**全局**通道——盲推所有连接，只服务无 sessionId 的全局消息
- *   （config.*、app.info、plugin:crashed 等，见 02 文档 D5-1 排除清单）。
- *
- * 消费方（SessionService / MessageDispatcher / PluginService / handlers）依赖本接口而非
- * MessageBus 具体类，与 IMessageBroker 的注入模式对齐。
- */
-export interface IMessageBus {
-  /** 发布 session 级消息（topic 三分类分流，见实现注释）。 */
-  publish(sessionId: string, message: ServerMessage): void
-  /** 订阅 session（返回 ring/state 快照 + lastSeq，gap 判定在 handler）。 */
-  subscribe(sessionId: string, ws: BusClient): { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }
-  /** 取消单个 session 订阅（幂等）。 */
-  unsubscribe(sessionId: string, ws: BusClient): void
-  /** 取消该 ws 的所有 session 订阅（连接断开时调用，幂等）。 */
-  unsubscribeAll(ws: BusClient): void
-  /** 清除整个 session 状态（session 销毁时调用，幂等）。 */
-  clearSession(sessionId: string): void
-  /**
-   * 永久删除回收（幂等）：丢弃该 session 的 seq 高水位登记——session id 不再复用
-   * （真删除）时调用；同 id 会重建的销毁（pi 崩溃 / forceQuit / restore 清场 / 归档）
-   * 必须走 clearSession 保留高水位（两种销毁语义的区分见实现注释）。
-   */
-  forgetSession(sessionId: string): void
-}
 
 /**
  * per-session 消息广播核心。
@@ -425,6 +394,8 @@ export interface IMessageBus {
 export class MessageBus implements IMessageBus {
   /** sessionId → SessionBusState。 */
   private readonly sessions = new Map<string, SessionBusState>()
+  /** [chat-log] 记录追加 / 公告广播 + 已入账记录帧广播段的 bus 侧装配（恒建）。 */
+  private readonly chatLog: ChatLogBusSink
   /**
    * 已清除 entry 的 seq 高水位（sessionId → 该 session 历史最高 seqCounter）。
    *
@@ -449,6 +420,8 @@ export class MessageBus implements IMessageBus {
   private readonly ringCapacity: number
   /** ring 字节预算（B7，构造时固定；超预算从最旧加速淘汰）。 */
   private readonly ringBudgetBytes: number
+  /** [chat-log perf-batch] delta 同拍合并器的 bus 侧装配（模式 / 合并 / 出站分化 / 订阅簿记）。 */
+  private readonly deltaBatch: DeltaBatchBusAdapter
 
   /**
    * @param ringCapacity streamRing 容量上限，默认 1000。满时 publish 覆盖写最旧槽位（O(1)）。
@@ -466,7 +439,61 @@ export class MessageBus implements IMessageBus {
   ) {
     this.ringCapacity = ringCapacity
     this.ringBudgetBytes = ringBudgetBytes
+    // chat-log 出站口（sink：尾读器出站帧观察 + afterOrdinal 富化 + 广播段）实体在
+    // chat-log-record-sink.ts。本类恒建（它的广播段是 delta_batch 的出站通道）。
+    this.chatLog = new ChatLogBusSink(
+      {
+        sessionStateOf: (sid) => this.sessions.get(sid),
+        broadcastLoggedRecord: (sid, frame) => this.chatLog!.broadcastLoggedRecord(sid, frame),
+        broadcastText: (sid, type, topic, at, subs, payload) =>
+          this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
+      },
+      this.guardOptions,
+    )
+    this.deltaBatch = new DeltaBatchBusAdapter(
+      {
+        sessions: this.sessions,
+        broadcastLoggedRecord: (sid, frame) => this.chatLog?.broadcastLoggedRecord(sid, frame),
+        broadcastText: (sid, type, topic, at, subs, payload) =>
+          this.broadcastText(sid, type, topic, at, subs as Set<BusClient>, payload),
+        recordize: (sid, frame) => this.chatLog.recordize(sid, frame),
+      },
+      this.guardOptions,
+    )
   }
+
+  /** 装配尾读器的出站帧观察口；recordize 同步段调用，覆盖不经 interpreter 的提示/变更帧。 */
+  setChatLogFrameObserver(observer: (sessionId: string, frame: ServerMessage) => void): void { this.chatLog.setFrameObserver(observer) }
+
+  /** [chat-log filelog R15] 序列化前的载荷富化口（仅 message.notice 的 afterOrdinal 注入；file_changes 用自持 tailOrdinal、changeSetInvalidated 不注入）。 */
+  setChatLogFrameEnricher(enricher: (sessionId: string, frame: ServerMessage) => void): void { this.chatLog.setFrameEnricher(enricher) }
+
+  /** [chat-log perf-batch] body.subscribe：登记该连接的思考正文订阅（此后批帧携带该块 delta）。幂等。 */
+  subscribeBody(sessionId: string, ws: BusClient, key: string, contentIndex: number): void {
+    this.deltaBatch.subscribeBody(sessionId, ws, key, contentIndex)
+  }
+
+  /**
+   * [chat-log conflation-ack] 消费方回水位（`client.ack`，api.md「命令」节）：transport 层
+   * 路由到出站合并层——只更新该连接的已 ack 水位并释放其扣留批。无 reply。
+   *
+   * [prune A2-2] 会话在场判定：ack 的连接必须已订阅该会话（legacy 无连接调用 = 会话在册）。
+   * 未知 / 已销毁会话的 ack 不建立任何背压簿记（合并器的 conflation / sessionAcks 条目只在
+   * 会话清场时回收——给不存在的会话建簿记 = 永不清理的泄漏），warn + 忽略。
+   */
+  acknowledge(sessionId: string, watermark: number, client?: BusClient): void {
+    const present = client !== undefined
+      ? this.wsSubscriptions.get(client)?.has(sessionId) === true
+      : this.sessions.has(sessionId)
+    if (!present) {
+      console.warn('[message-bus] client.ack ignored: no subscription for the session', { sessionId, watermark }) // PRUNE2-A2-2-ACK-GATE
+      return
+    }
+    this.deltaBatch.acknowledge(sessionId, watermark, client)
+  }
+
+  /** 订阅建立：以 subscribe reply 的记录边界初始化该连接的背压基线。 */
+  registerSubscriber(sessionId: string, client: BusClient, watermark: number): void { this.deltaBatch.registerSubscriber(sessionId, client, watermark) }
 
   /**
    * 发布消息到 session：按 topicOf(type) 三分类分流（D5-1），三类都序列化一次并推给订阅者。
@@ -481,6 +508,8 @@ export class MessageBus implements IMessageBus {
    * 额外序列化）：seq 写入 → 序列化（唯一一次）→ 检查按 wire 字节数判定——小消息零额外
    * 开销直接广播；超限才进入检查决策（其内部序列化仅罕见路径发生），drop 时 seq 回滚，
    * 外部可观察语义与「seq 分配前整条丢弃」等价（同步单线程内无观察窗口）。
+   * delta 预览帧（text_delta / thinking_delta）不适用本段——它们不是 wire 帧（折算进
+   * message.delta_batch 才出站），等价双档判定在合并出站单点（guardSerializedOutboundFrame）。
    *
    * 分流语义：
    * - state：++seq 写 message.seq → 写 stateSnapshot（同 typeKey 覆盖）→ 不入 ring。
@@ -500,6 +529,20 @@ export class MessageBus implements IMessageBus {
   publish(sessionId: string, message: ServerMessage): void {
     // W0 观测口径：publish 全程耗时（投递失败事件携带——pull-push S5「域键+原因+耗时」）。
     const startedAt = Date.now()
+    // ── chat-log perf-batch：delta 同拍合并（batch / both 模式）────────────────
+    // 逐条 delta 帧折算进待发批、延迟到拍尾；任何其他帧先把待发批冲刷掉再走原路径，
+    // 保证「delta 不晚于其后同拍发布的 record / hint」跨过消费方。
+    // 逐条 delta 不在此单独过 C-comm-14 检查（折算后不是 wire 帧）：合并后的
+    // message.delta_batch 在出站单点（DeltaBatchBusAdapter.sendTo / broadcastSelective、
+    // ChatLogBusSink.broadcastLoggedRecord）由 guardSerializedOutboundFrame 做等价双档判定。
+    if (this.deltaBatch.isCoalescedDelta(message.type)) {
+      this.deltaBatch.offer(sessionId, message)
+      return
+    }
+    // ── chat-log perf-batch / conflation-ack：delta 出站决策先于本帧 ────────────
+    // 待发批先冲刷（或折入 ack 扣留批），再按本帧类型作废被权威体取代的扣留批——delta 的
+    // 出站决策不晚于其后同拍发布的 record / hint。
+    this.deltaBatch.beforeFrame(sessionId, message)
     const state = this.getOrCreateSession(sessionId)
     const topic = topicOf(message.type)
     const isTransient = topic === 'transient'
@@ -509,6 +552,10 @@ export class MessageBus implements IMessageBus {
       state.seqCounter += 1
       message.seq = state.seqCounter
     }
+    // filelog R15：message.notice 的 afterOrdinal 由尾读器水位注入（file_changes 用尾读器
+    // 自持 tailOrdinal，changeSetInvalidated 为 live-only 不注入）。落点与契约见
+    // ChatLogRecordSink.enrichRecordFrame。
+    this.chatLog.enrichRecordFrame(sessionId, message)
     let payload: string
     try {
       payload = JSON.stringify(message)
@@ -561,6 +608,8 @@ export class MessageBus implements IMessageBus {
         // 截断版替代原消息占位：stream 入 ring、state 写快照——回放/重订阅拿到同一份截断版。
         this.persistFrame(state, topic, truncated, truncatedBytes, sessionId)
       }
+      this.chatLog.recordize(sessionId, truncated)
+      this.deltaBatch.afterFrame(sessionId, truncated)
       this.broadcastText(sessionId, truncated.type, topic, startedAt, state.subscribers, truncatedJson)
       return
     }
@@ -578,11 +627,25 @@ export class MessageBus implements IMessageBus {
     if (isTransient) {
       // transient：不占 seq、不进 ring、不写快照——高频流直传，丢失可接受
       // （routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）。
+      this.chatLog.recordize(sessionId, message)
+      this.deltaBatch.afterFrame(sessionId, message)
       this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
       return
     }
+    this.chatLog.recordize(sessionId, message)
+    this.deltaBatch.afterFrame(sessionId, message)
     this.persistFrame(state, topic, message, bytes, sessionId)
     this.broadcastText(sessionId, message.type, topic, startedAt, state.subscribers, payload)
+  }
+
+  /**
+   * chat-log 在飞观测（recordize：尾读器出站帧观察口；guard 非丢弃双路径与 transient 直传
+   * 路径共用。finalFrame = 实际入 ring / 广播那份——观察的是 wire 同一份帧）。
+   */
+
+  /** 已分配最高 seq（订阅 gap 判定的观测源；无 bus 状态 = 0）。 */
+  lastSeq(sessionId: string): number {
+    return this.sessions.get(sessionId)?.seqCounter ?? 0
   }
 
   /**
@@ -667,7 +730,10 @@ export class MessageBus implements IMessageBus {
       }
     }
     // W0 观测：仅真实移除落事件（幂等重入不产生噪声）。
-    if (wasSubscribed) observeUnsubscribe(sessionId, state.subscribers.size)
+    if (wasSubscribed) {
+      observeUnsubscribe(sessionId, state.subscribers.size)
+      this.deltaBatch.subscribersChanged(sessionId, ws)
+    }
     this.pruneEmptySession(sessionId)
   }
 
@@ -684,6 +750,7 @@ export class MessageBus implements IMessageBus {
     if (!subs) return
     for (const sid of subs) {
       this.sessions.get(sid)?.subscribers.delete(ws)
+      this.deltaBatch.subscribersChanged(sid, ws)
       this.pruneEmptySession(sid)
     }
     this.wsSubscriptions.delete(ws)
@@ -703,6 +770,8 @@ export class MessageBus implements IMessageBus {
   clearSession(sessionId: string): void {
     const state = this.sessions.get(sessionId)
     if (!state) return
+    // [chat-log perf-batch] 待发批随 session 状态一并清场（提示可丢，事实记录不受影响）
+    this.deltaBatch.dispose(sessionId)
     this.seqHighWater.set(sessionId, Math.max(this.seqHighWater.get(sessionId) ?? 0, state.seqCounter))
     for (const ws of state.subscribers) {
       const subs = this.wsSubscriptions.get(ws)
@@ -888,13 +957,16 @@ export class MessageBus implements IMessageBus {
     topic: TopicKind,
     startedAt: number,
     subscribers: Set<BusClient>,
-    payload: string,
+    payload: string | ((ws: BusClient) => string),
   ): void {
     let delivered = 0
     for (const ws of subscribers) {
       if (ws.readyState !== 1) continue
+      // payload 为函数 = 按连接挑帧（chat-log perf-batch 的 body.subscribe 出站过滤）；
+      // 每种帧由调用方 memo 序列化，本方法不额外 stringify（w09 TC-V1 契约不变）。
+      const text = typeof payload === 'function' ? payload(ws) : payload
       try {
-        ws.send(payload)
+        ws.send(text)
         delivered += 1
         // RT-1#7：发送侧背压观测（ws.send 后 bufferedAmount 已计入本帧；bufferedAmount
         // 是 BusClient 的可选成员，mock 实现缺省时 helper 内部 no-op）。

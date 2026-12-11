@@ -17,6 +17,8 @@
  * occupancies/compactingReasons 的不可变写范式）。
  */
 import { ref, type Ref } from 'vue'
+import type { FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion } from '@taiji/shared'
+import type { SnapshotMeta } from './store-types'
 
 /**
  * session.history 响应的窗口契约字段（[u6] 三字段必填——与 shared protocol SSOT 对齐）。
@@ -28,6 +30,22 @@ export interface HistoryWindowReply {
   loadedTurns: number
   /** session 的 turn 总数估计（读到头为精确值，窗口截断时为下界） */
   totalTurnsEstimate: number
+}
+
+/**
+ * session.history reply 的完整入参面（窗口三字段 + chat-log 快照元数据段，shared
+ * protocol `session.history` 契约的消费侧视图）。`snapshotMetaFromReply` 的输入载体。
+ */
+export interface HistorySnapshotReply extends HistoryWindowReply {
+  watermark?: number
+  pathVersion?: PathVersion
+  leafEntryId?: string | null
+  windowStartOrdinal?: number
+  pending?: Message[]
+  inflight?: InflightSnapshot
+  notices?: NoticeRecord[]
+  fileChanges?: FileChangeRecord[]
+  prepend?: boolean
 }
 
 /** 历史加载窗口状态（u4b session.history 双预算截断契约的 store 侧派生视图） */
@@ -49,6 +67,26 @@ export function historyWindowFromReply(reply: HistoryWindowReply): HistoryWindow
     truncated: reply.truncated,
     loadedTurns: reply.loadedTurns,
     totalTurnsEstimate: reply.totalTurnsEstimate,
+  }
+}
+
+/**
+ * session.history reply → 快照元数据归一（filelog M2 单源化：getHistory 消费方共用一份，
+ * 替换各手抄点逐字段展开——新增 meta 字段只改本函数，防散点缺字段漂移）。
+ * 缺省字段不产生 key（与既有手抄展开逐字段等价）；全缺省（mock 传输 plain 回复）= 空对象，
+ * reconcileHistory/applySnapshotTo 按「无元数据 plain 快照」消费，行为不变。
+ */
+export function snapshotMetaFromReply(reply: HistorySnapshotReply): SnapshotMeta {
+  return {
+    ...(reply.watermark !== undefined && { watermark: reply.watermark }),
+    ...(reply.pathVersion !== undefined && { pathVersion: reply.pathVersion }),
+    ...(reply.leafEntryId !== undefined && { leafEntryId: reply.leafEntryId }),
+    ...(reply.windowStartOrdinal !== undefined && { windowStartOrdinal: reply.windowStartOrdinal }),
+    ...(reply.pending !== undefined && { pending: reply.pending }),
+    ...(reply.inflight !== undefined && { inflight: reply.inflight }),
+    ...(reply.notices !== undefined && { notices: reply.notices }),
+    ...(reply.fileChanges !== undefined && { fileChanges: reply.fileChanges }),
+    ...(reply.prepend !== undefined && { prepend: reply.prepend }),
   }
 }
 

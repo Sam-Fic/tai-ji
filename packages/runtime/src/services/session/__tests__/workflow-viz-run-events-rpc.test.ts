@@ -208,6 +208,55 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     expect(created!.argsSummary).toBe('') // ?? '' 回退：键恒在、值为空串
   })
 
+  it('agent-started 运行时事实字段（callSite / dispatchChain / agentRef）原值透传：不截断、不进 truncatedFields；旧格式行不造键', async () => {
+    const callSite = { line: 9, column: 17 }
+    const dispatchChain = [{ line: 9, column: 17 }, { line: 40, column: 3 }, { line: 3, column: 10 }]
+    writeJournal([
+      { type: 'run-created', seq: 1, ts: 1000, runId: RUN_ID, workflowName: 'flow', argsSummary: 'task=demo' },
+      {
+        type: 'agent-started', seq: 2, ts: 1100, taskIndex: 0, agentName: 'reviewer', attempt: 1, phase: 'review',
+        callSite, dispatchChain, agentRef: '/agents/reviewer.md',
+        input: overThresholdText('i'), // 同帧带超长 input：截断只落在 input，坐标不受牵连
+      },
+      // 旧格式行（阶段 0 前落盘的 record）：三字段缺席，原样透传不造键
+      { type: 'agent-started', seq: 3, ts: 1200, taskIndex: 1, agentName: 'fixer', attempt: 1 },
+      // 纯 prompt 调用：有坐标、无 agent 模板 → agentRef 不造键
+      { type: 'agent-started', seq: 4, ts: 1300, taskIndex: 2, agentName: 'dev', attempt: 1, callSite, dispatchChain },
+    ])
+    const records = makeRecords()
+    const reply: WorkflowRunEventsReply = await records.getWorkflowRunEvents(SID, RUN_ID)
+    if (!('events' in reply)) throw new Error('expected success arm')
+    const started = reply.events.filter(
+      (e): e is Extract<WorkflowRunEventEntry, { type: 'agent-started' }> => e.type === 'agent-started',
+    )
+    expect(started).toHaveLength(3)
+    expect(started[0]).toMatchObject({ taskIndex: 0, callSite, dispatchChain, agentRef: '/agents/reviewer.md' })
+    // 三字段是短结构化数据，不在截断白名单：本行被截断的大字段只有 input
+    expect(started[0]!.truncatedFields).toEqual(['input'])
+    expect(started[1]).toEqual({ type: 'agent-started', ts: 1200, seq: 3, taskIndex: 1, agentName: 'fixer', attempt: 1 })
+    expect(started[2]).toMatchObject({ taskIndex: 2, callSite, dispatchChain })
+    expect(started[2]).not.toHaveProperty('agentRef')
+    // 无截断的坐标行不造 truncatedFields 键
+    expect(started[2]).not.toHaveProperty('truncatedFields')
+  })
+
+  it('agent-started 坐标经 RPC JSON 往返无损（renderer 侧拿到的与 record 原文逐字段相等）', async () => {
+    const frame = {
+      type: 'agent-started', seq: 2, ts: 1100, taskIndex: 0, agentName: 'reviewer', attempt: 1,
+      callSite: { line: 1, column: 7 }, dispatchChain: [{ line: 1, column: 7 }], agentRef: '/agents/reviewer.md',
+    }
+    writeJournal([
+      { type: 'run-created', seq: 1, ts: 1000, runId: RUN_ID, workflowName: 'flow', argsSummary: 'task=demo' },
+      frame,
+    ])
+    const records = makeRecords()
+    const reply: WorkflowRunEventsReply = await records.getWorkflowRunEvents(SID, RUN_ID)
+    if (!('events' in reply)) throw new Error('expected success arm')
+    // WS 通道序列化形态（JSON 往返）与 record 原行逐字段相等
+    const roundTrip = JSON.parse(JSON.stringify(reply.events[1]))
+    expect(roundTrip).toEqual(frame)
+  })
+
   it('record_not_found：无注册条目（run 非本会话实体）与 record 文件已清理（ENOENT）', async () => {
     const noRegistration = makeRecords()
     const reply1 = await noRegistration.getWorkflowRunEvents(SID, 'run-unknown')

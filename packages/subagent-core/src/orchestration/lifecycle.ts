@@ -43,6 +43,7 @@ import { dirname } from "node:path";
 
 import { validateRunArgs } from "./args-validator.ts";
 // [第 4 道检查扩展] 派发前语法闸原语（与生成期同源；见 assertWorkflowScriptSyntax 头注）。
+import { lintScript } from "../shared/script-lint.ts";
 import { assertWorkflowScriptSyntax } from "./script-syntax.ts";
 // [D11] 引擎窗口实例 dispose（中断分叉的执行资源释放；execution/engine 叶子
 // 方向——terminal-actions 同款 import 先例，orchestration → execution/service
@@ -241,6 +242,44 @@ function assertSignalNotAborted(signal: AbortSignal | undefined): void {
   }
 }
 
+/**
+ * 派发期静态 lint 闸失败（runWorkflow 在 createRunningRun 之前抛出）。
+ *
+ * 拦截范围 = 全部 error 级 finding（方言 R-* + meta 质量 / legacy 族），不只方言族——
+ * 摘要行因此中性（不笼统归因方言）；finding 行自带 ruleId，归因到具体规则。
+ * 文案带 ruleId + 行号摘要（V1-3 契约）：主 agent / 通知侧需要可归因到规则与位置
+ * 才能自纠正；恢复指引与 WorkflowScriptSyntaxError 同构（发起期无 AI 生成回路时
+ * 用户/agent 需知道怎么改）。
+ */
+export class WorkflowScriptLintError extends Error {
+  readonly workflowName: string;
+
+  constructor(workflowName: string, errorCount: number, summary: string) {
+    const plural = errorCount === 1 ? "error" : "errors";
+    super(
+      `Workflow '${workflowName}' cannot run: script lint errors (${errorCount} ${plural}).\n${summary}\n` +
+        `Recovery: fix the violations above (ruleId + line) in the script source before re-running.`,
+    );
+    this.name = "WorkflowScriptLintError";
+    this.workflowName = workflowName;
+  }
+}
+
+/**
+ * 派发前静态 lint 闸（gate D-L 发起位；createRunningRun 之前、validateRunArgs 同
+ * chokepoint——失败先于任何副作用）。空脚本文本跳过（旧格式 record 无 scriptSource
+ * 字段，无文本可查——与 assertWorkflowScriptSyntax 同款边界）。
+ */
+function assertWorkflowScriptLint(scriptName: string, scriptSource: string): void {
+  if (scriptSource.trim() === "") return;
+  const errors = lintScript(scriptSource).findings.filter((f) => f.severity === "error");
+  if (errors.length === 0) return;
+  const summary = errors
+    .map((f) => `  [${f.ruleId ?? "lint"}] L${f.line}: ${f.message}`)
+    .join("\n");
+  throw new WorkflowScriptLintError(scriptName, errors.length, summary);
+}
+
 /** 创建新 run 的 WorkflowRun（按 spec 上限新建 Budget）。 */
 function createRunningRun(runId: string, spec: RunSpec): WorkflowRun {
   return new WorkflowRun(
@@ -348,6 +387,11 @@ export async function runWorkflow(
   // WorkflowScriptSyntaxError（生成期同款诊断 + 恢复指引）。空脚本源跳过（旧格式
   // record 无文本可查，见 assertWorkflowScriptSyntax 头注）。
   assertWorkflowScriptSyntax(spec.scriptName, spec.scriptSource);
+
+  // [gate D-L 发起位] 方言 lint 闸：生成期闸（generateWorkflowScript 4c）只服务 AI
+  // 生成路径，手工编写或从别处拷进的脚本不经它。语法闸同 chokepoint，失败零副作用
+  // （createRunningRun 之前）。空脚本源跳过语义同 assertWorkflowScriptSyntax。
+  assertWorkflowScriptLint(spec.scriptName, spec.scriptSource);
 
   const runId = generateRunId();
   injectRunId(spec, runId);

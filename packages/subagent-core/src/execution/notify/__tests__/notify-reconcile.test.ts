@@ -8,14 +8,14 @@
 //   - RL10 rejected 立即单次重提（deliver 计数恰 2 + fake timers 零句柄——与 bash
 //          域同款单次形态）；
 //   - RL9  warn 文案含 recovered by reconcile fallback（弱断言防文案回退）+ 按载荷
-//          形态分流（轮次载荷不承诺补投——reconcileRecoveryHint）；
+//          形态分流（回合载荷不承诺补投——reconcileRecoveryHint）；
 //   - RL14 三入口必触发（session_start / agent_settled / 切回 resume——mock 三边沿
 //          各自触发、编排各被调用恰一次、入口来源可辨；漏挂任一入口即红）；
 //   - D5   两排除位真值表（cancelled 全 origin 非候选 / workflow origin 终态整体
 //          排除）+ 三重判据逐行（V10 的单测面承载）；
-//   - D6① 补投 payload 与主路径同构造（closed 终态形态、round 置 undefined——轮次
-//          id 不混入、totalRounds 文案轮次、collectKey 申报）；
-//   - A4   轮终收尾 idle 候选（canvas reviewer one-shot 形态的完成信号补投——A4
+//   - D6① 补投 payload 与主路径同构造（closed 终态形态、round 置 undefined——回合
+//          id 不混入、totalRounds 文案回合、collectKey 申报）；
+//   - A4   回合结束收尾 idle 候选（canvas reviewer one-shot 形态的完成信号补投——A4
 //          熔断修复回归）：markRoundIdle 落盘形态（idle 无 closedReason）候选命中、
 //          宿主中断/重开族排除、record 级送达痕迹防双投、跨边沿幂等。
 //
@@ -102,7 +102,7 @@ const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {})
   ...extra,
 });
 
-/** 轮终收尾替身（markRoundIdle 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
+/** 回合结束收尾替身（markRoundIdle 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
 const roundSettledRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord =>
   reconcileRecord(id, { status: "idle", closedReason: undefined, stopReason: "stop", ...extra });
 
@@ -183,12 +183,12 @@ describe("RL8 notifyId 构造一致（补投路径与主路径共用 buildNotify
     expect(buildNotifyId({ id: "bg-x", round: 1, dedupKey: "bg-x:1:drain-drop" })).toBe("bg-x:1:drain-drop");
   });
 
-  it("补投键构造无轮次段（round 置 undefined——轮次 id 不混入，判据天然只构造终态键）", async () => {
+  it("补投键构造无回合段（round 置 undefined——回合 id 不混入，判据天然只构造终态键）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({ sendMessage: () => {} });
     const submitted: BgNotifyRecord[] = [];
-    // record 带 round（历史轮次计数）——补投键仍为裸 id（notifyClosed 同款）。
+    // record 带 round（历史回合计数）——补投键仍为裸 id（notifyClosed 同款）。
     await reconcile(makeSource([reconcileRecord("bg-rounds", { round: 4 })]), "resume", submitted);
     notifier.notify(submitted[0]!);
     expect(fake.deliverCalls[0]?.envelope.id).toBe("bg-rounds");
@@ -228,11 +228,11 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     notifier.dispose();
   });
 
-  it("跨 epoch 旧条目不误阻断（F1-13 叠加场景复现）：世代 0 归档/补投裸 id 条目 + 世代 0 轮次条目在册 → 新世代完成信号补投仍触发", async () => {
+  it("跨 epoch 旧条目不误阻断（F1-13 叠加场景复现）：世代 0 归档/补投裸 id 条目 + 世代 0 回合条目在册 → 新世代完成信号补投仍触发", async () => {
     const submitted: BgNotifyRecord[] = [];
-    // reopen 过的 record（epoch=2）轮终收尾 idle；会话在册的全是世代 0 旧条目：
+    // reopen 过的 record（epoch=2）回合结束收尾 idle；会话在册的全是世代 0 旧条目：
     //   - 世代 0 归档提示/补投条目（键与 details.id 均裸 id，epoch 字段缺席）；
-    //   - 世代 0 轮次应答（键 id:1——与世代 1 终态键 `bg-gen:1` 字符串同形的形态歧义
+    //   - 世代 0 回合应答（键 id:1——与世代 1 终态键 `bg-gen:1` 字符串同形的形态歧义
     //     撞键源，只有条目侧世代字段能消歧）；
     //   - 投递日志同名条目（outbox 裸 id / outbox `bg-gen:1` 携带世代 0 payload）。
     const result = await reconcile(
@@ -255,13 +255,13 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     expect(submitted).toHaveLength(1);
   });
 
-  it("世代 0 轮次键与世代 1 终态键字符串同形（x:1 双义）不互相阻断——世代匹配消歧的最小用例", async () => {
+  it("世代 0 回合键与世代 1 终态键字符串同形（x:1 双义）不互相阻断——世代匹配消歧的最小用例", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource(
         [roundSettledRecord("bg-amb", { epoch: 1 })],
         [
-          // 世代 0 轮次应答键 `bg-amb:1`（epoch 字段缺席 → 世代 0）——字符串上等于
+          // 世代 0 回合应答键 `bg-amb:1`（epoch 字段缺席 → 世代 0）——字符串上等于
           // 世代 1 补投终态键 `bg-amb:1`。无世代判定时 delivered 精确查询会误阻断。
           { customType: "subagent-bg-notify", content: "old round", details: { id: "bg-amb", notifyId: "bg-amb:1", deliveryId: "bg-amb:1" } },
         ],
@@ -273,13 +273,13 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     expect(submitted).toHaveLength(1);
   });
 
-  it("本世代完成信号在册仍阻断：世代 2 轮次应答已送达（details.epoch=2）→ skippedDelivered", async () => {
+  it("本世代完成信号在册仍阻断：世代 2 回合应答已送达（details.epoch=2）→ skippedDelivered", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource(
         [roundSettledRecord("bg-cur", { epoch: 2 })],
         [
-          // 本世代轮次应答：details 携带 record id + 世代 2（payload.epoch 透传形态）。
+          // 本世代回合应答：details 携带 record id + 世代 2（payload.epoch 透传形态）。
           { customType: "subagent-bg-notify", content: "round reply", details: { id: "bg-cur", notifyId: "bg-cur:2:3", deliveryId: "bg-cur:2:3", epoch: 2 } },
         ],
       ),
@@ -297,7 +297,7 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
       makeSource(
         [roundSettledRecord("bg-jr", { epoch: 2 })],
         [
-          // 首轮补投受理条目（补投键 `bg-jr:2`，payload 携带 epoch=2）。
+          // 首回合补投受理条目（补投键 `bg-jr:2`，payload 携带 epoch=2）。
           { customType: "delivery-port-outbox", data: { id: "bg-jr:2", payload: { details: { id: "bg-jr", epoch: 2 } } } },
         ],
       ),
@@ -312,13 +312,13 @@ describe("RL8 epoch>0（F1-13：补投键 id[:epoch] 与主路径同构 + 跨世
     const dir = fs.mkdtempSync(join(tmpdir(), "taiji-notify-epoch-"));
     try {
       const id = "sa-epoch-file";
-      // 事件文件：头行 + created + round-idle（世代 0 段）+ reopened（epoch=2）+ 新轮 idle。
+      // 事件文件：头行 + created + round-idle（世代 0 段）+ reopened（epoch=2）+ 新回合 idle。
       const lines = [
         JSON.stringify({ type: "record-events", id }),
         JSON.stringify({ type: "record-created", seq: 1, ts: 1, id, agent: "a", task: "t", slug: "s", origin: "tool", rootSessionId: "r", depth: 0, mode: "chat", startedAt: 1 }),
-        JSON.stringify({ type: "record-round-idle", seq: 2, ts: 2, round: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2, round: 1, turns: 1, totalTokens: 0 }),
         JSON.stringify({ type: "record-reopened", seq: 3, ts: 3, epoch: 2, round: 0 }),
-        JSON.stringify({ type: "record-round-idle", seq: 4, ts: 4, round: 1, turns: 1, totalTokens: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 4, ts: 4, round: 1, turns: 1, totalTokens: 0 }),
       ];
       fs.writeFileSync(join(dir, `${id}.events`), `${lines.join("\n")}\n`, "utf-8");
 
@@ -424,7 +424,7 @@ describe("RL10/RL9 rejected 处置阶梯①——立即单次重提", () => {
     notifier.dispose();
   });
 
-  it("warn 文案按载荷形态分流：轮次载荷 rejected 不承诺 reconcile fallback（对账不补轮次键——恢复通道 = 下一轮边沿自然重发）", async () => {
+  it("warn 文案按载荷形态分流：回合载荷 rejected 不承诺 reconcile fallback（对账不补回合键——恢复通道 = 下一回合边沿自然重发）", async () => {
     const { notifier, fake, rejectAll } = setup();
     rejectAll();
     notifier.notify({ id: "bg-warn-round", status: "running", round: 2, agent: "a", startedAt: 1, endedAt: 2 });
@@ -632,7 +632,7 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
     expect(result.redelivered).toEqual(["bg-ps", "bg-uc", "bg-dc"]);
   });
 
-  it("running 非候选（轮在途——两态模型活跃位结构性排除）", async () => {
+  it("running 非候选（回合在途——两态模型活跃位结构性排除）", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource([
@@ -678,9 +678,9 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
   });
 });
 
-// ─── 轮终收尾 idle 候选（A4 熔断修复回归：canvas reviewer one-shot 完成信号补投） ──
+// ─── 回合结束收尾 idle 候选（A4 熔断修复回归：canvas reviewer one-shot 完成信号补投） ──
 
-describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归锁）", () => {
+describe("回合结束收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归锁）", () => {
   it("候选命中：canvas reviewer one-shot 形态（idle 无 closedReason + 引擎停因 stop）→ 补投恰 1 条（裸 id 终态键 + collectKey 申报 + details 带 result）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
@@ -694,7 +694,7 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     expect(result.candidates).toBe(1);
     expect(result.redelivered).toEqual(["sa-one-shot"]);
     // 补投经主路径管道：幂等键 = 裸 id（id[:epoch] 形态，round 不混入）、collectKey
-    // 申报 [record.id]（collect_results 可收取）、details 携带 notifyId 与轮终 result。
+    // 申报 [record.id]（collect_results 可收取）、details 携带 notifyId 与回合结束 result。
     notifier.notify(submitted[0]!);
     expect(fake.deliverCalls).toHaveLength(1);
     expect(fake.deliverCalls[0]?.envelope.id).toBe("sa-one-shot");
@@ -706,7 +706,7 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     notifier.dispose();
   });
 
-  it("失败轮形态如实派生：stopReason=error + error 有值 → 补投 outcome=failed（deriveOutcome 单一权威，不谎报 completed）", async () => {
+  it("失败回合形态如实派生：stopReason=error + error 有值 → 补投 outcome=failed（deriveOutcome 单一权威，不谎报 completed）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({ sendMessage: () => {} });
@@ -724,7 +724,7 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     notifier.dispose();
   });
 
-  it("宿主中断/重开族排除（V10 同族——取消轮不产生完成通知，主路径不发者不补投）：interrupted / interrupted-by-restart / interrupted-by-parent / reopened 全部非候选", async () => {
+  it("宿主中断/重开族排除（V10 同族——取消回合不产生完成通知，主路径不发者不补投）：interrupted / interrupted-by-restart / interrupted-by-parent / reopened 全部非候选", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource([
@@ -742,12 +742,12 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     expect(isReconcileCandidateRecord({ status: "running" })).toBe(false);
     expect(isReconcileCandidateRecord({ status: "idle", closedReason: "gc" })).toBe(true);
     expect(isReconcileCandidateRecord({ status: "idle", stopReason: "stop" })).toBe(true);
-    expect(isReconcileCandidateRecord({ status: "idle" })).toBe(true); // 被接管轮无停因事实
+    expect(isReconcileCandidateRecord({ status: "idle" })).toBe(true); // 被接管回合无停因事实
     expect(isReconcileCandidateRecord({ status: "idle", stopReason: "interrupted" })).toBe(false);
     expect(isReconcileCandidateRecord({ status: "idle", stopReason: "reopened" })).toBe(false);
   });
 
-  it("origin 位对轮终收尾形态同样生效：workflow origin 的轮终 idle 整体排除", async () => {
+  it("origin 位对回合结束收尾形态同样生效：workflow origin 的回合结束 idle 整体排除", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource([roundSettledRecord("bg-wf-round", { origin: "workflow" })]),
@@ -758,13 +758,13 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     expect(submitted).toHaveLength(0);
   });
 
-  it("防双投：主路径轮次应答已送达（details.id 记录级痕迹）→ 补投被阻断（裸键查询对轮次键不可见，record 级通道承接）", async () => {
+  it("防双投：主路径回合应答已送达（details.id 记录级痕迹）→ 补投被阻断（裸键查询对回合键不可见，record 级通道承接）", async () => {
     const submitted: BgNotifyRecord[] = [];
     const result = await reconcile(
       makeSource(
         [roundSettledRecord("sa-delivered")],
         [
-          // 主路径轮次应答条目形态：notifyId/deliveryId 均为轮次键（id:round），
+          // 主路径回合应答条目形态：notifyId/deliveryId 均为回合键（id:round），
           // details.id 携带一等 record id。
           {
             customType: "subagent-bg-notify",
@@ -781,7 +781,7 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
     expect(submitted).toHaveLength(0);
   });
 
-  it("跨边沿幂等：首轮补投受理后（投递日志裸 id 条目在册）→ 二次对账零第二条", async () => {
+  it("跨边沿幂等：首回合补投受理后（投递日志裸 id 条目在册）→ 二次对账零第二条", async () => {
     const submitted: BgNotifyRecord[] = [];
     const source = makeSource(
       [roundSettledRecord("sa-idem")],
@@ -798,7 +798,7 @@ describe("轮终收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归�
 // ─── 补投 payload / 受理形态（D6①） ─────────────────────────────────────────
 
 describe("补投 payload 与受理形态（D6①：补投的是主路径本要发的那条通知）", () => {
-  it("payload = notifyClosed 同款 closed 终态形态（round 置 undefined、totalRounds 文案轮次、诊断字段透传）", async () => {
+  it("payload = notifyClosed 同款 closed 终态形态（round 置 undefined、totalRounds 文案回合、诊断字段透传）", async () => {
     const submitted: BgNotifyRecord[] = [];
     await reconcile(
       makeSource([
@@ -817,8 +817,8 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
     expect(submitted).toHaveLength(1);
     const payload = submitted[0]!;
     expect(payload.status).toBe("closed");
-    expect(payload.round).toBeUndefined(); // 终态键（与轮次通知键区分）
-    expect(payload.totalRounds).toBe(4); // 轮数改经文案字段
+    expect(payload.round).toBeUndefined(); // 终态键（与回合通知键区分）
+    expect(payload.totalRounds).toBe(4); // 回合数改经文案字段
     expect(payload.closedReason).toBe("gc");
     expect(payload.sessionFile).toBe("/tmp/bg-payload.jsonl");
     expect(payload.patchFile).toBe("/tmp/bg-payload.patch");
@@ -847,7 +847,7 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
     const submitted: BgNotifyRecord[] = [];
     await reconcile(makeSource([reconcileRecord("bg-swallowed")]), "resume", submitted);
     notifier.notify(submitted[0]!);
-    // swallowed = 该键已被更早通道受理——编排侧本轮视为已补投受理（port 判重承接跨边沿）。
+    // swallowed = 该键已被更早通道受理——编排侧本回合视为已补投受理（port 判重承接跨边沿）。
     expect(submitted).toHaveLength(1);
     notifier.dispose();
   });

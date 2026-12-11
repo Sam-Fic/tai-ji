@@ -100,6 +100,7 @@ import { RemoteLinkController } from './remote-link/controller.js'
 import { RemoteHostStore } from './remote-link/host-store.js'
 import { attachRuntimePortSnapshotDecorator } from './remote-link/send-decorator.js'
 import { buildLocalFileFetchUrl, probeLocalFileUrlPathname } from './utils/local-file-prefixes.js'
+import { sweepStaleAtomicWriteTmp } from './utils/atomic-write-json.js'
 import { resolveDevDataDir } from './utils/dev-data-dir.js'
 import { resolvePackagedDataDir } from './utils/packaged-data-dir.js'
 
@@ -445,6 +446,20 @@ async function bootstrapMainWindow(): Promise<void> {
   if (!process.env.TAIJI_MOCK) await ctx.runtime.startAndNotify(win)
 }
 
+/** 时间换算单位（按龄清理窗口用：命名常量避免魔法数字）。 */
+const MS_PER_SECOND = 1_000
+const SECONDS_PER_DAY = 86_400
+const DAYS_PER_WEEK = 7
+
+/**
+ * 原子写孤儿 tmp 的保留龄（C2-F3：`dataDir` 根下 `<file>.<pid>-<seq>.tmp` 的按龄清理）。
+ *
+ * 7 天：覆盖跨时区与长假期的排查窗口（用户报告异常后回看现场时，残留 tmp 仍有诊断价值）；
+ * 这只影响磁盘占用。按龄清理属 ADR-0190 白名单③的存量维护，**不参与任何判死/判活决策**，
+ * 也只在启动时一次性扫描（禁定时器）。
+ */
+const ATOMIC_WRITE_TMP_MAX_AGE_MS = DAYS_PER_WEEK * SECONDS_PER_DAY * MS_PER_SECOND
+
 app.whenReady().then(async () => {
   // D2d 第二实例退出路径：app.quit() 已在模块加载期触发，不再初始化任何子系统
   if (!gotSingleInstanceLock) return
@@ -520,6 +535,12 @@ app.whenReady().then(async () => {
   // 返回值缓存供 renderer 启动时通过 update:getLaunchResult 一次性读取（D5 决策：
   // invoke 有构造性送达保证，consumed 标志由 main 单点保证去重）。
   launchResultCache = await cleanupCompletedUpdate()
+
+  // C2-F3：原子写（atomicWriteJsonFile）中途被杀留下的孤儿 tmp（`<file>.<pid>-<seq>.tmp`）
+  // 落在 dataDir 根（window-state.json / remote-access.json 等写方），不扫就只增不减。
+  // 失败静默返回 0（目录不存 / 单个条目不可删不阻断启动）；返回值只用于归因，
+  // 不参与任何启动流程判定。
+  sweepStaleAtomicWriteTmp(getDataDir(), ATOMIC_WRITE_TMP_MAX_AGE_MS)
 
   await bootstrapMainWindow()
 })

@@ -1,0 +1,1044 @@
+{
+ "_meta": {
+  "note": "采集时点数据（u0 样本同先例）：11 产物脚本经 parseWorkflowDag 的完整 DAG 投影（nodes/edges/phases/parallelGroups/loops）。权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.test.ts（产物脚本变动快照先红）。再采集：无独立采集脚本——权威源 = packages/subagent-core/src/shared/__tests__/workflow-dag-parser.test.ts（解析器入口 parseWorkflowDag；产物脚本变动快照先红），重采 = 从该测试对每产物跑 parseWorkflowDag 全字段投影后更新本 fixture。"
+ },
+ "scripts": [
+  {
+   "name": "batch",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L111-C45",
+      "kind": "agent",
+      "templateName": "*",
+      "matchPattern": "^.*$",
+      "phase": "batch",
+      "line": 111,
+      "col": 45,
+      "label": "*",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "batch"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "batch",
+      "order": 0
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L111-C45"
+      ]
+     }
+    ],
+    "loops": []
+   }
+  },
+  {
+   "name": "fan-out",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L122-C45",
+      "kind": "agent",
+      "templateName": "*",
+      "matchPattern": "^.*$",
+      "phase": "fan-out",
+      "line": 122,
+      "col": 45,
+      "label": "*",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L133-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 133,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L122-C45"
+      ]
+     }
+    ],
+    "loops": []
+   }
+  },
+  {
+   "name": "chain",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L69-C26",
+      "kind": "agent",
+      "templateName": "chain-analyze",
+      "matchPattern": "^chain-analyze$",
+      "phase": "analyze",
+      "line": 69,
+      "col": 26,
+      "label": "chain-analyze",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "analyze"
+      ]
+     },
+     {
+      "id": "agent-L90-C22",
+      "kind": "agent",
+      "templateName": "chain-transform",
+      "matchPattern": "^chain-transform$",
+      "phase": "transform",
+      "line": 90,
+      "col": 22,
+      "label": "chain-transform",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "transform"
+      ]
+     },
+     {
+      "id": "agent-L113-C23",
+      "kind": "agent",
+      "templateName": "chain-synthesize",
+      "matchPattern": "^chain-synthesize$",
+      "phase": "synthesize",
+      "line": 113,
+      "col": 23,
+      "label": "chain-synthesize",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "synthesize"
+      ]
+     }
+    ],
+    "edges": [
+     {
+      "from": "agent-L69-C26",
+      "to": "agent-L90-C22",
+      "kind": "dataflow",
+      "id": "edge-0"
+     },
+     {
+      "from": "agent-L90-C22",
+      "to": "agent-L113-C23",
+      "kind": "dataflow",
+      "id": "edge-1"
+     }
+    ],
+    "phases": [
+     {
+      "name": "analyze",
+      "order": 0
+     },
+     {
+      "name": "transform",
+      "order": 1
+     },
+     {
+      "name": "synthesize",
+      "order": 2
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  },
+  {
+   "name": "map-reduce",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L103-C7",
+      "kind": "agent",
+      "templateName": "map-reduce-map-${…}",
+      "matchPattern": "^map-reduce-map-.*$",
+      "phase": "map",
+      "line": 103,
+      "col": 7,
+      "label": "\"map-reduce-map-\" + idx",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "map"
+      ]
+     },
+     {
+      "id": "agent-L151-C31",
+      "kind": "agent",
+      "templateName": "map-reduce-reduce",
+      "matchPattern": "^map-reduce-reduce$",
+      "phase": "reduce",
+      "line": 151,
+      "col": 31,
+      "label": "map-reduce-reduce",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "reduce"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "map",
+      "order": 0
+     },
+     {
+      "name": "reduce",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L103-C7"
+      ]
+     }
+    ],
+    "loops": []
+   }
+  },
+  {
+   "name": "parallel",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L87-C7",
+      "kind": "agent",
+      "templateName": "parallel-${…}",
+      "matchPattern": "^parallel-.*$",
+      "phase": "parallel-analyze",
+      "line": 87,
+      "col": 7,
+      "label": "\"parallel-\" + p",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "parallel-analyze"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "parallel-analyze",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L87-C7"
+      ]
+     }
+    ],
+    "loops": []
+   }
+  },
+  {
+   "name": "review-fix-loop",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L1245-C63",
+      "kind": "dispatch-helper",
+      "templateName": "*",
+      "matchPattern": "^.*$",
+      "phase": "default",
+      "line": 1245,
+      "col": 63,
+      "label": "call",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L1296-C34",
+      "kind": "dispatch-helper",
+      "templateName": "*",
+      "matchPattern": "^.*$",
+      "phase": "default",
+      "line": 1296,
+      "col": 34,
+      "label": "retryCall",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L1448-C24",
+      "kind": "agent",
+      "templateName": "aggregate",
+      "matchPattern": "^aggregate$",
+      "phase": "default",
+      "line": 1448,
+      "col": 24,
+      "label": "aggregate",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L1492-C22",
+      "kind": "agent",
+      "templateName": "aggregate",
+      "matchPattern": "^aggregate$",
+      "phase": "default",
+      "line": 1492,
+      "col": 22,
+      "label": "aggregate",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L2015-C60",
+      "kind": "dispatch-helper",
+      "templateName": "*",
+      "matchPattern": "^.*$",
+      "phase": "default",
+      "line": 2015,
+      "col": 60,
+      "label": "call",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L2149-C34",
+      "kind": "agent",
+      "templateName": "commit-env-fix-b${…}-r${…}",
+      "matchPattern": "^commit-env-fix-b.*-r.*$",
+      "phase": "default",
+      "line": 2149,
+      "col": 34,
+      "label": "\"commit-env-fix-b\" + batchIndex + \"-r\" + round",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     },
+     {
+      "id": "agent-L2222-C17",
+      "kind": "agent",
+      "templateName": "commit-content-fix-b${…}-r${…}-a${…}",
+      "matchPattern": "^commit-content-fix-b.*-r.*-a.*$",
+      "phase": "default",
+      "line": 2222,
+      "col": 17,
+      "label": "\"commit-content-fix-b\" + batchIndex + \"-r\" + round + \"-a\" + attemptNo",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "Review",
+       "Aggregate",
+       "Fix"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "Review",
+      "order": 0
+     },
+     {
+      "name": "Aggregate",
+      "order": 1
+     },
+     {
+      "name": "Fix",
+      "order": 2
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  },
+  {
+   "name": "scatter-gather",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L70-C23",
+      "kind": "agent",
+      "templateName": "scatter-split",
+      "matchPattern": "^scatter-split$",
+      "phase": "scatter",
+      "line": 70,
+      "col": 23,
+      "label": "scatter-split",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "scatter"
+      ]
+     },
+     {
+      "id": "agent-L110-C7",
+      "kind": "agent",
+      "templateName": "scatter-process-${…}",
+      "matchPattern": "^scatter-process-.*$",
+      "phase": "process",
+      "line": 110,
+      "col": 7,
+      "label": "\"scatter-process-\" + s.name",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "process"
+      ]
+     },
+     {
+      "id": "agent-L155-C32",
+      "kind": "agent",
+      "templateName": "scatter-gather-merge",
+      "matchPattern": "^scatter-gather-merge$",
+      "phase": "gather",
+      "line": 155,
+      "col": 32,
+      "label": "scatter-gather-merge",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "gather"
+      ]
+     }
+    ],
+    "edges": [
+     {
+      "from": "agent-L70-C23",
+      "to": "agent-L155-C32",
+      "kind": "sequence",
+      "id": "edge-0"
+     }
+    ],
+    "phases": [
+     {
+      "name": "scatter",
+      "order": 0
+     },
+     {
+      "name": "process",
+      "order": 1
+     },
+     {
+      "name": "gather",
+      "order": 2
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L110-C7"
+      ]
+     }
+    ],
+    "loops": []
+   }
+  },
+  {
+   "name": "dev-merge-gates",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L1053-C50",
+      "kind": "chained-ask",
+      "templateName": "dmg-committer-${…}-r${…}",
+      "matchPattern": "^dmg-committer-.*-r.*$",
+      "phase": "default",
+      "line": 1053,
+      "col": 50,
+      "label": "`dmg-committer-${opts.tag ?? \"br\"}-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "branch-review 审查修复循环（每轮重审活跃维度）",
+       "聚合裁决（跨维度合并与修复分组）",
+       "修复执行（分组修复 + 组级提交）",
+       "gates（质量门聚合 + changeset 前置）"
+      ]
+     },
+     {
+      "id": "agent-L1154-C46",
+      "kind": "chained-ask",
+      "templateName": "dmg-commit-fix-r${…}-${…}-a${…}",
+      "matchPattern": "^dmg-commit-fix-r.*-.*-a.*$",
+      "phase": "default",
+      "line": 1154,
+      "col": 46,
+      "label": "`dmg-commit-fix-r${round}-${gid}-a${repairActorSeq}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "branch-review 审查修复循环（每轮重审活跃维度）",
+       "聚合裁决（跨维度合并与修复分组）",
+       "修复执行（分组修复 + 组级提交）",
+       "gates（质量门聚合 + changeset 前置）"
+      ]
+     },
+     {
+      "id": "agent-L1450-C39",
+      "kind": "chained-ask",
+      "templateName": "dmg-gate-fix-r${…}",
+      "matchPattern": "^dmg-gate-fix-r.*$",
+      "phase": "gates（质量门聚合 + changeset 前置）",
+      "line": 1450,
+      "col": 39,
+      "label": "`dmg-gate-fix-r${round}`",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "gates（质量门聚合 + changeset 前置）"
+      ]
+     },
+     {
+      "id": "agent-L1532-C39",
+      "kind": "chained-ask",
+      "templateName": "dmg-smoke-fix-r${…}",
+      "matchPattern": "^dmg-smoke-fix-r.*$",
+      "phase": "gates（质量门聚合 + changeset 前置）",
+      "line": 1532,
+      "col": 39,
+      "label": "`dmg-smoke-fix-r${round}`",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "gates（质量门聚合 + changeset 前置）"
+      ]
+     },
+     {
+      "id": "agent-L1620-C37",
+      "kind": "chained-ask",
+      "templateName": "dmg-changeset-draft",
+      "matchPattern": "^dmg-changeset-draft$",
+      "phase": "gates（质量门聚合 + changeset 前置）",
+      "line": 1620,
+      "col": 37,
+      "label": "dmg-changeset-draft",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "gates（质量门聚合 + changeset 前置）"
+      ]
+     },
+     {
+      "id": "agent-L2009-C54",
+      "kind": "chained-ask",
+      "templateName": "dmg-reviewer-${…}-r${…}",
+      "matchPattern": "^dmg-reviewer-.*-r.*$",
+      "phase": "default",
+      "line": 2009,
+      "col": 54,
+      "label": "`dmg-reviewer-${dim}-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "branch-review 审查修复循环（每轮重审活跃维度）",
+       "聚合裁决（跨维度合并与修复分组）",
+       "修复执行（分组修复 + 组级提交）"
+      ]
+     },
+     {
+      "id": "agent-L2062-C54",
+      "kind": "chained-ask",
+      "templateName": "dmg-aggregator-r${…}",
+      "matchPattern": "^dmg-aggregator-r.*$",
+      "phase": "default",
+      "line": 2062,
+      "col": 54,
+      "label": "`dmg-aggregator-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "branch-review 审查修复循环（每轮重审活跃维度）",
+       "聚合裁决（跨维度合并与修复分组）",
+       "修复执行（分组修复 + 组级提交）"
+      ]
+     },
+     {
+      "id": "agent-L2348-C36",
+      "kind": "chained-ask",
+      "templateName": "dmg-fixer-r${…}-${…}",
+      "matchPattern": "^dmg-fixer-r.*-.*$",
+      "phase": "default",
+      "line": 2348,
+      "col": 36,
+      "label": "`dmg-fixer-r${round}-${g.id}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "branch-review 审查修复循环（每轮重审活跃维度）",
+       "聚合裁决（跨维度合并与修复分组）",
+       "修复执行（分组修复 + 组级提交）"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "质量门与 changeset 前置（gates，恒跑）",
+      "order": 0
+     },
+     {
+      "name": "branch-review 审查修复循环（每轮重审活跃维度）",
+      "order": 1
+     },
+     {
+      "name": "聚合裁决（跨维度合并与修复分组）",
+      "order": 2
+     },
+     {
+      "name": "修复执行（分组修复 + 组级提交）",
+      "order": 3
+     },
+     {
+      "name": "gates（质量门聚合 + changeset 前置）",
+      "order": 4
+     },
+     {
+      "name": "branch-review（分支横切审查）",
+      "order": 5
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  },
+  {
+   "name": "merge",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L864-C31",
+      "kind": "chained-ask",
+      "templateName": "rescue-premerge-r${…}",
+      "matchPattern": "^rescue-premerge-r.*$",
+      "phase": "default",
+      "line": 864,
+      "col": 31,
+      "label": "`rescue-premerge-r${round}`",
+      "phaseCertainty": "multi",
+      "possiblePhases": [
+       "初始化与 PR 发现",
+       "本地验证",
+       "PR CI 与合并",
+       "Post-merge CI",
+       "版本校验",
+       "版本 bump 与发布",
+       "交付物复核",
+       "GitCode 镜像同步"
+      ]
+     },
+     {
+      "id": "agent-L874-C31",
+      "kind": "chained-ask",
+      "templateName": "rescue-version-r${…}",
+      "matchPattern": "^rescue-version-r.*$",
+      "phase": "default",
+      "line": 874,
+      "col": 31,
+      "label": "`rescue-version-r${round}`",
+      "phaseCertainty": "multi",
+      "possiblePhases": [
+       "初始化与 PR 发现",
+       "本地验证",
+       "PR CI 与合并",
+       "Post-merge CI",
+       "版本校验",
+       "版本 bump 与发布",
+       "交付物复核",
+       "GitCode 镜像同步"
+      ]
+     },
+     {
+      "id": "agent-L884-C31",
+      "kind": "chained-ask",
+      "templateName": "rescue-bump-r${…}",
+      "matchPattern": "^rescue-bump-r.*$",
+      "phase": "default",
+      "line": 884,
+      "col": 31,
+      "label": "`rescue-bump-r${round}`",
+      "phaseCertainty": "multi",
+      "possiblePhases": [
+       "初始化与 PR 发现",
+       "本地验证",
+       "PR CI 与合并",
+       "Post-merge CI",
+       "版本校验",
+       "版本 bump 与发布",
+       "交付物复核",
+       "GitCode 镜像同步"
+      ]
+     },
+     {
+      "id": "agent-L1037-C27",
+      "kind": "chained-ask",
+      "templateName": "squash-plan",
+      "matchPattern": "^squash-plan$",
+      "phase": "commit 整理判定",
+      "line": 1037,
+      "col": 27,
+      "label": "squash-plan",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "commit 整理判定"
+      ]
+     },
+     {
+      "id": "agent-L1309-C31",
+      "kind": "chained-ask",
+      "templateName": "notes-draft",
+      "matchPattern": "^notes-draft$",
+      "phase": "Release Notes 撰写",
+      "line": 1309,
+      "col": 31,
+      "label": "notes-draft",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "Release Notes 撰写"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "环境预检",
+      "order": 0
+     },
+     {
+      "name": "发起前检查",
+      "order": 1
+     },
+     {
+      "name": "初始化与 PR 发现",
+      "order": 2
+     },
+     {
+      "name": "commit 整理判定",
+      "order": 3
+     },
+     {
+      "name": "本地验证",
+      "order": 4
+     },
+     {
+      "name": "Dev-Link 清理",
+      "order": 5
+     },
+     {
+      "name": "PR CI 与合并",
+      "order": 6
+     },
+     {
+      "name": "Post-merge CI",
+      "order": 7
+     },
+     {
+      "name": "版本校验",
+      "order": 8
+     },
+     {
+      "name": "e2e 圈定",
+      "order": 9
+     },
+     {
+      "name": "版本 bump 与发布",
+      "order": 10
+     },
+     {
+      "name": "npm 发布检测",
+      "order": 11
+     },
+     {
+      "name": "Release Notes 撰写",
+      "order": 12
+     },
+     {
+      "name": "交付物复核",
+      "order": 13
+     },
+     {
+      "name": "GitCode 镜像同步",
+      "order": 14
+     },
+     {
+      "name": "清理 worktree",
+      "order": 15
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  },
+  {
+   "name": "pr-lifecycle",
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L1017-C129",
+      "kind": "chained-ask",
+      "templateName": "gate-fix-${…}-r${…}",
+      "matchPattern": "^gate-fix-.*-r.*$",
+      "phase": "default",
+      "line": 1017,
+      "col": 129,
+      "label": "`gate-fix-${stepId}-r${round}`",
+      "phaseCertainty": "multi",
+      "possiblePhases": [
+       "静态门禁",
+       "终局门禁"
+      ]
+     },
+     {
+      "id": "agent-L1387-C51",
+      "kind": "chained-ask",
+      "templateName": "reviewer-${…}-a${…}-r${…}",
+      "matchPattern": "^reviewer-.*-a.*-r.*$",
+      "phase": "default",
+      "line": 1387,
+      "col": 51,
+      "label": "`reviewer-${d.name}-a${attempt}-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L1507-C50",
+      "kind": "chained-ask",
+      "templateName": "aggregator-a${…}-r${…}",
+      "matchPattern": "^aggregator-a.*-r.*$",
+      "phase": "default",
+      "line": 1507,
+      "col": 50,
+      "label": "`aggregator-a${attempt}-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L1739-C156",
+      "kind": "chained-ask",
+      "templateName": "review-fix-a${…}-r${…}-${…}",
+      "matchPattern": "^review-fix-a.*-r.*-.*$",
+      "phase": "default",
+      "line": 1739,
+      "col": 156,
+      "label": "`review-fix-a${attempt}-r${round}-${g.id}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L1850-C57",
+      "kind": "chained-ask",
+      "templateName": "commit-env-fix-r${…}",
+      "matchPattern": "^commit-env-fix-r.*$",
+      "phase": "default",
+      "line": 1850,
+      "col": 57,
+      "label": "`commit-env-fix-r${round}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L1898-C68",
+      "kind": "chained-ask",
+      "templateName": "commit-content-fix-r${…}-a${…}",
+      "matchPattern": "^commit-content-fix-r.*-a.*$",
+      "phase": "default",
+      "line": 1898,
+      "col": 68,
+      "label": "`commit-content-fix-r${round}-a${repairTries + 1}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L1906-C72",
+      "kind": "chained-ask",
+      "templateName": "commit-content-fix-r${…}-a${…}",
+      "matchPattern": "^commit-content-fix-r.*-a.*$",
+      "phase": "default",
+      "line": 1906,
+      "col": 72,
+      "label": "`commit-content-fix-r${round}-a${repairTries + 1}`",
+      "phaseCertainty": "dynamic",
+      "possiblePhases": [
+       "并行多维审查（4 个一批）",
+       "聚合去重与修复分组",
+       "分组并行修复（3 个一批）"
+      ]
+     },
+     {
+      "id": "agent-L2211-C147",
+      "kind": "chained-ask",
+      "templateName": "pr-meta",
+      "matchPattern": "^pr-meta$",
+      "phase": "PR 元数据起草与 changeset 复核",
+      "line": 2211,
+      "col": 147,
+      "label": "pr-meta",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "PR 元数据起草与 changeset 复核"
+      ]
+     },
+     {
+      "id": "agent-L2704-C148",
+      "kind": "chained-ask",
+      "templateName": "suite-fix-r${…}",
+      "matchPattern": "^suite-fix-r.*$",
+      "phase": "约束加载与覆盖率/度量门禁",
+      "line": 2704,
+      "col": 148,
+      "label": "`suite-fix-r${round}`",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "约束加载与覆盖率/度量门禁"
+      ]
+     },
+     {
+      "id": "agent-L2829-C102",
+      "kind": "chained-ask",
+      "templateName": "simplify-apply",
+      "matchPattern": "^simplify-apply$",
+      "phase": "代码简化",
+      "line": 2829,
+      "col": 102,
+      "label": "simplify-apply",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "代码简化"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "发起前检查",
+      "order": 0
+     },
+     {
+      "name": "静态门禁",
+      "order": 1
+     },
+     {
+      "name": "PR 元数据起草与 changeset 复核",
+      "order": 2
+     },
+     {
+      "name": "约束加载与覆盖率/度量门禁",
+      "order": 3
+     },
+     {
+      "name": "条件评审修复循环",
+      "order": 4
+     },
+     {
+      "name": "并行多维审查（4 个一批）",
+      "order": 5
+     },
+     {
+      "name": "聚合去重与修复分组",
+      "order": 6
+     },
+     {
+      "name": "分组并行修复（3 个一批）",
+      "order": 7
+     },
+     {
+      "name": "代码简化",
+      "order": 8
+     },
+     {
+      "name": "终局门禁",
+      "order": 9
+     },
+     {
+      "name": "环境预检",
+      "order": 10
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  },
+  {
+   "name": "wait-until",
+   "dag": {
+    "nodes": [],
+    "edges": [],
+    "phases": [
+     {
+      "name": "确认起点状态",
+      "order": 0
+     },
+     {
+      "name": "按间隔轮询，等待条件全部满足",
+      "order": 1
+     },
+     {
+      "name": "终态复核并汇总结果",
+      "order": 2
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   }
+  }
+ ]
+}

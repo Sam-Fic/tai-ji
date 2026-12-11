@@ -1,0 +1,380 @@
+{
+ "_meta": {
+  "note": "采集时点数据（脱敏）：真实 run record.jsonl 经生产链路（parseWorkflowDag → matchInstancesToNodes → deriveDisplayDag）的展示投影去重集（签名 = 分区序 + 节点分区集 + 边集 + 实例卡区表；runCount = 签名相同的 run 数）。不含 agent 名与脚本原文。采集输入 103 run；过滤判据 = 终态 done/failed，按展示签名去重 → 7 视图。权威源 = 本机数据目录 workflow/runs 记录（保留期内可重采集）。"
+ },
+ "runs": [
+  {
+   "workflow": "fan-out",
+   "runCount": 1,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L106-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 106,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L159-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 159,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L106-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L106-C5": 56
+   }
+  },
+  {
+   "workflow": "fan-out",
+   "runCount": 1,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L134-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 134,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L189-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 189,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L134-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L134-C5": 56
+   }
+  },
+  {
+   "workflow": "fan-out",
+   "runCount": 1,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L184-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 184,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L331-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 331,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L184-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L184-C5": 112
+   }
+  },
+  {
+   "workflow": "fan-out",
+   "runCount": 2,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L184-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 184,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L331-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 331,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L184-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L184-C5": 56
+   }
+  },
+  {
+   "workflow": "fan-out",
+   "runCount": 4,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L184-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 184,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L331-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 331,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L184-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L184-C5": 28
+   }
+  },
+  {
+   "workflow": "fan-out",
+   "runCount": 1,
+   "dag": {
+    "nodes": [
+     {
+      "id": "agent-L184-C5",
+      "kind": "agent",
+      "templateName": "fan-out-${…}",
+      "matchPattern": "^fan-out-.*$",
+      "phase": "fan-out",
+      "line": 184,
+      "col": 5,
+      "label": "\"fan-out-\" + i",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "fan-out"
+      ]
+     },
+     {
+      "id": "agent-L331-C23",
+      "kind": "agent",
+      "templateName": "fan-out-aggregate",
+      "matchPattern": "^fan-out-aggregate$",
+      "phase": "aggregate",
+      "line": 331,
+      "col": 23,
+      "label": "fan-out-aggregate",
+      "phaseCertainty": "single",
+      "possiblePhases": [
+       "aggregate"
+      ]
+     }
+    ],
+    "edges": [],
+    "phases": [
+     {
+      "name": "fan-out",
+      "order": 0
+     },
+     {
+      "name": "aggregate",
+      "order": 1
+     }
+    ],
+    "parallelGroups": [
+     {
+      "nodeIds": [
+       "agent-L184-C5"
+      ]
+     }
+    ],
+    "loops": []
+   },
+   "zones": {
+    "agent-L184-C5": 84
+   }
+  },
+  {
+   "workflow": "wait-until",
+   "runCount": 2,
+   "dag": {
+    "nodes": [],
+    "edges": [],
+    "phases": [
+     {
+      "name": "确认起点状态",
+      "order": 0
+     },
+     {
+      "name": "按间隔轮询，等待条件全部满足",
+      "order": 1
+     },
+     {
+      "name": "终态复核并汇总结果",
+      "order": 2
+     }
+    ],
+    "parallelGroups": [],
+    "loops": []
+   },
+   "zones": {}
+  }
+ ]
+}

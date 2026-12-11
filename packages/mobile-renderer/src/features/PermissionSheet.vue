@@ -4,8 +4,8 @@
 // 编排状态机复用 @taiji/ui createPermissionRequestController（companion-bridge 模块级
 // 单例，本组件纯呈现）；呈现语义（spec F8 / 设计 §5.1 样例 5）：
 // - 权限作用域逐条列出（permissions 每项一行）；
-// - **拒绝在左**（安全侧在左，spec §5.1「拒绝（安全侧在左）」；destructive 中权重档，
-//   spec §6.1 危险动作纪律）+ 允许在右；
+// - **拒绝在左**（安全侧在左，spec §5.1「拒绝（安全侧在左）」；中性 ghost 档——
+//   §10.16 形态反转：不用 destructive/实心权重，不做视觉劝导）+ 允许在右（次级强调档）；
 // - **无归属一等分支（§6.18 降级分支）**：V-6 两问不成立（u-runtime-adapt 结论：组装点
 //   触发链不携带会话上下文）→ protocol `sessionId` 恒 undefined → 权限请求恒为进程级
 //   全局请求——本组件恒全局呈现，不渲染任何会话归属锚点（无会话名/会话行），归属信息
@@ -102,16 +102,21 @@ watch(() => props.error, (e) => {
       {{ t('mobile.sheet.permissionSubmitFailed') }}
     </p>
 
-    <!-- 拒绝在左（安全侧，destructive 档）+ 允许在右；提交在途两按钮禁用（连点防护） -->
+    <!-- P2-17 形态反转（§10.16「拒绝在左中性 ghost，允许一次在右次级强调，不用实心
+         主按钮」——不做视觉劝导，两侧同等权重中性/次级档）+ AC-15；左右序 = 拒绝在左
+         （安全侧）+ 允许在右；提交在途两按钮禁用（连点防护）；min-h-11 = 44px 触控
+         热区（NFR-06，--m-tap 档） -->
     <template #footer>
       <Button
-        variant="destructive"
+        variant="ghost"
+        class="min-h-11"
         data-testid="permission-sheet-deny"
         :disabled="submitting"
         @click="onDeny"
       >{{ t('mobile.sheet.permissionDeny') }}</Button>
       <Button
-        variant="default"
+        variant="secondary"
+        class="min-h-11"
         data-testid="permission-sheet-approve"
         :disabled="submitting"
         @click="onApprove"

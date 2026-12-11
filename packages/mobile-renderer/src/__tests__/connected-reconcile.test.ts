@@ -66,8 +66,8 @@ describe('connected 边沿当前会话对账（U9/A6 接线）', () => {
 
     expect(mockRefreshHistory).toHaveBeenCalledTimes(1)
     expect(mockRefreshHistory).toHaveBeenCalledWith('u9-rc-sid')
-    // 列表拉取同边沿照常（既有行为不回归）
-    expect(mockLoadSessions).toHaveBeenCalledTimes(1)
+    // 列表拉取两个来源（B9 后语义）：connected 边沿 1 次 + 列表屏挂载重拉 1 次
+    expect(mockLoadSessions).toHaveBeenCalledTimes(2)
   })
 
   it('断连再重连（reconnecting → connected 边沿）：对账再次执行（V9 重连对账时序）', async () => {
@@ -95,7 +95,8 @@ describe('connected 边沿当前会话对账（U9/A6 接线）', () => {
     shellConnectionState.value = 'connected'
     await nextTick()
 
-    expect(mockLoadSessions).toHaveBeenCalledTimes(1)
+    // B9：connected 边沿 + 列表屏挂载重拉各 1 次
+    expect(mockLoadSessions).toHaveBeenCalledTimes(2)
     expect(mockRefreshHistory).not.toHaveBeenCalled()
   })
 

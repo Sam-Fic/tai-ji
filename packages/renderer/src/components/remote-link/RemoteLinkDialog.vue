@@ -22,9 +22,20 @@
         </DialogDescription>
       </DialogHeader>
 
-      <!-- 表单面板（host:port + token；校验失败即时提示且保留输入） -->
       <form v-if="panel === 'form'" class="flex flex-col" novalidate @submit.prevent="onSubmitForm">
+        <!-- 表单面板（host:port + token；校验失败即时提示且保留输入）。
+             粘贴连接串来源（parts 预填 / 对话框内粘贴成功）：地址已由串解析决定，渲染只读
+             展示行不露地址框（原型屏 4 dlg-addr 形态）；手动填写保留两字段表单 -->
         <div class="flex flex-col gap-[2px]">
+        <template v-if="addrLocked">
+          <div
+            class="flex min-h-[36px] items-center rounded-md border border-hairline bg-neutral-bg px-[12px] py-[6px]"
+            data-testid="remote-link-addr-locked"
+          >
+            <span class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-sm)] text-neutral-fg" data-testid="remote-link-dlg-addr">{{ addr }}</span>
+          </div>
+        </template>
+        <template v-else>
           <Label class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2" for="remote-link-addr">
             {{ t('settings.remoteLink.dialog.addrLabel') }}
           </Label>
@@ -40,7 +51,8 @@
           />
           <p v-if="addrError !== ''" class="text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-addr-error">{{ addrError }}</p>
           <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('settings.remoteLink.dialog.addrDesc') }}</p>
-        </div>
+        </template>
+      </div>
 
         <div class="mt-[14px] flex flex-col gap-[2px]">
           <Label class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2" for="remote-link-token">
@@ -59,31 +71,6 @@
           <p v-if="tokenError !== ''" class="text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-token-error">{{ tokenError }}</p>
           <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('settings.remoteLink.dialog.tokenDesc') }}</p>
         </div>
-
-        <!-- 保存通道（设置页入口显示）：连接成功同时落主机列表 -->
-        <template v-if="savable">
-          <div class="mt-[14px] flex items-center gap-[8px]">
-            <Switch
-              id="remote-link-save"
-              :model-value="saveChecked"
-              @update:model-value="saveChecked = $event === true"
-            />
-            <Label class="text-[length:var(--text-sm)] text-neutral-fg-2" for="remote-link-save">{{ t('settings.remoteLink.dialog.saveLabel') }}</Label>
-          </div>
-          <div v-if="saveChecked" class="mt-[8px] flex flex-col gap-[2px]">
-            <Label class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2" for="remote-link-name">
-              {{ t('settings.remoteLink.dialog.nameLabel') }}
-            </Label>
-            <Input
-              id="remote-link-name"
-              v-model="hostName"
-              :error="nameError !== ''"
-              :placeholder="t('settings.remoteLink.dialog.namePlaceholder')"
-              data-testid="remote-link-name-input"
-            />
-            <p v-if="nameError !== ''" class="text-[length:var(--text-xs)] text-danger" role="alert">{{ nameError }}</p>
-          </div>
-        </template>
 
         <p v-if="pasteError !== ''" class="mt-[10px] text-[length:var(--text-xs)] text-danger" role="alert" data-testid="remote-link-paste-error">{{ pasteError }}</p>
 
@@ -238,16 +225,16 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, CircleCheck, Link2, Loader2, Monitor } from '@lucide/vue'
-import { MAX_PORT, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, REMOTE_TOKEN_HEX64, parseConnectionString } from '@taiji/shared'
+import { parseConnectionString } from '@taiji/shared'
 import { toErrorMessage } from '@taiji/core'
 import type { RemoteLinkFailureKind, RemoteLinkPhase } from '@taiji/shared'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { useRemoteLink } from '@/composables/useRemoteLink'
 import { useToast } from '@/composables/useToast'
+import { useRemoteLinkFormValidation } from './useRemoteLinkFormValidation'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
@@ -268,18 +255,21 @@ onMounted(() => { ensureSubscribed() })
 type Panel = 'form' | 'progress' | 'error'
 const panel = ref<Panel>('form')
 
-/** 表单字段（失败保留输入：error 面板「返回修改」回到 form 时值原样还在） */
-const addr = ref('')
-const token = ref('')
-const addrError = ref('')
-const tokenError = ref('')
-const nameError = ref('')
+/**
+ * 表单字段与校验（useRemoteLinkFormValidation 拆出：字段 refs + 三字段校验内聚单元）。
+ * 解构保响应性（全部 ref 对象），组件内读写与模板绑定不变。
+ */
+const {
+  addr, token, addrError, tokenError,
+  validateAddr, validateToken, clearErrors,
+} = useRemoteLinkFormValidation()
 const pasteError = ref('')
 
-/** 保存通道（savable 入口显示；checked 后出现名称字段，缺省 = host） */
-const savable = ref(false)
-const saveChecked = ref(false)
-const hostName = ref('')
+/**
+ * 地址锁定态（desktop-remote-connect M2 原型屏 4：粘贴连接串时预填、无地址框）：地址
+ * 已由连接串解析决定，表单渲染只读展示行不露地址框；手动填写（无 parts 来源）为 false。
+ */
+const addrLocked = ref(false)
 
 /** 已保存主机直连预填（面板隐藏，打开即连） */
 const presetRecord = computed(() => dialogPreset.value?.record ?? null)
@@ -309,16 +299,12 @@ function resetDialogState(): void {
   panel.value = 'form'
   addr.value = ''
   token.value = ''
-  hostName.value = ''
   connectingTarget.value = ''
   failureKind.value = null
   errorDetail.value = ''
-  addrError.value = ''
-  tokenError.value = ''
-  nameError.value = ''
   pasteError.value = ''
-  savable.value = false
-  saveChecked.value = false
+  clearErrors()
+  addrLocked.value = false
   connectAttempted = false
   connectSettled = false
 }
@@ -330,15 +316,14 @@ watch(dialogOpen, (open) => {
     resetDialogState()
     return
   }
-  savable.value = dialogPreset.value?.savable ?? false
-  saveChecked.value = savable.value
   if (dialogPreset.value?.parts) {
     addr.value = `${dialogPreset.value.parts.host}:${dialogPreset.value.parts.port}`
-    token.value = dialogPreset.value.parts.token
+    // token 缺省 = 留空（扫描结果行入口：只预填地址，令牌从对方机器复制后手填）
+    token.value = dialogPreset.value.parts.token ?? ''
+    addrLocked.value = true
   }
   const record = dialogPreset.value?.record
   if (record) {
-    hostName.value = record.name
     connectingTarget.value = `${record.name} (${record.host}:${record.port})`
     void startConnect({ recordId: record.id })
   }
@@ -386,52 +371,7 @@ const errorBody = computed(() =>
   t(`settings.remoteLink.dialog.failure.${failureKind.value ?? 'closed'}.body`),
 )
 
-// ── 表单校验（判据与 shared parseConnectionString / REMOTE_TOKEN_HEX64 同源；长度上界
-// REMOTE_HOST_MAX_LENGTH / REMOTE_LABEL_MAX_LENGTH 是 shared 单源常量，与 main 侧
-// validators 同值——超长输入给内联格式错误，不放行到 IPC 层吃 invoke rejection）──
-
-function validateAddr(): { host: string; port: number } | null {
-  addrError.value = ''
-  const raw = addr.value.trim()
-  const colonIdx = raw.lastIndexOf(':')
-  const host = colonIdx === -1 ? '' : raw.slice(0, colonIdx)
-  const portRaw = colonIdx === -1 ? '' : raw.slice(colonIdx + 1)
-  if (host === '' || /[\s/:]/.test(host) || host.length > REMOTE_HOST_MAX_LENGTH) {
-    addrError.value = t('settings.remoteLink.dialog.addrErrorFormat')
-    return null
-  }
-  if (!/^\d+$/.test(portRaw)) {
-    addrError.value = t('settings.remoteLink.dialog.addrErrorPort')
-    return null
-  }
-  const port = Number(portRaw)
-  if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) {
-    addrError.value = t('settings.remoteLink.dialog.addrErrorPort')
-    return null
-  }
-  return { host, port }
-}
-
-function validateToken(): boolean {
-  tokenError.value = ''
-  const value = token.value.trim()
-  if (!REMOTE_TOKEN_HEX64.test(value)) {
-    tokenError.value = t('settings.remoteLink.dialog.tokenError')
-    return false
-  }
-  return true
-}
-
-function validateName(): boolean {
-  nameError.value = ''
-  if (!saveChecked.value) return true
-  const name = hostName.value.trim()
-  if (name === '' || name.length > REMOTE_LABEL_MAX_LENGTH) {
-    nameError.value = t('settings.remoteLink.dialog.nameError')
-    return false
-  }
-  return true
-}
+// ── 表单校验已拆至 useRemoteLinkFormValidation（判据与 shared 同源，见该文件头注释）──
 
 /** 粘贴连接串一键填：parse 失败整串拒绝（不部分放行，判据与 shared 同源） */
 async function onPasteConnectionString(): Promise<void> {
@@ -454,20 +394,22 @@ async function onPasteConnectionString(): Promise<void> {
   }
   addr.value = `${parts.host}:${parts.port}`
   token.value = parts.token
+  addrLocked.value = true
 }
 
 async function onSubmitForm(): Promise<void> {
   pasteError.value = ''
   const parsedAddr = validateAddr()
   const tokenOk = validateToken()
-  const nameOk = validateName()
-  if (parsedAddr === null || !tokenOk || !nameOk) return
+  if (parsedAddr === null || !tokenOk) return
   connectingTarget.value = addr.value.trim()
   const payload = {
     host: parsedAddr.host,
     port: parsedAddr.port,
     token: token.value.trim(),
-    ...(saveChecked.value ? { name: hostName.value.trim(), save: true } : {}),
+    // F11：连接成功自动进列表，不设「保存到主机」开关；不传 name → main 回退远端
+    // hostname（archive-connected.ts 的缺省语义），用户要删就从列表移除。
+    save: true,
   }
   await startConnect(payload)
 }
@@ -512,7 +454,7 @@ function onBackToForm(): void {
 
 function onManageHosts(): void {
   dismissConnectDialog()
-  openSettings('remote-link')
+  openSettings('remote-access')
 }
 
 /** 打开设置弹层指定分区（AppShell provide('openSettings')；侧栏入口的错误面板「管理远程主机」用。

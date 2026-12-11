@@ -261,3 +261,23 @@ export function piStageVersionMismatch(declared, stageVersion, archTag = `darwin
     `  b) 其他形态：bash scripts/prepare-pi-resources.sh ${declared}`,
   ].join('\n')
 }
+
+/**
+ * 父死探针脚本源（孤儿 shell 加固③，dmg-r1-7 裁决：5s ppid 轮询 watchdog 退役的
+ * 正面解）。用法：`node -e <本源> <dev 子树 pgid>`，探针阻塞读 stdin（写端只由
+ * dev-instance 装配器持有）；装配器任何形态死亡（SIGKILL/崩溃/正常 exit）内核关闭
+ * 写端 fd，探针收到 stdin EOF 内核事件 → 向 dev 子树进程组发 SIGTERM，走既有优雅
+ * 退出链。零轮询零定时器（事件 = EOF，ADR-0122 事实驱动 / ADR-0190 事件驱动保留
+ * 形态）；pgid 非法（非正整数 / ≤1 即 launchd）直接退出不误杀。
+ *
+ * 放 lib 层原因：探针源是可测单元（EOF → 组信号语义由 __tests__/dev-instance.test.mjs
+ * 真进程用例锁定），装配器只做 spawn 编排（MF-8 分层：编排在本体，判定在 lib）。
+ */
+export const PARENT_DEATH_PROBE_SOURCE = `
+  const pgid = Number(process.argv[1])
+  if (!Number.isInteger(pgid) || pgid <= 1) process.exit(0)
+  process.stdin.resume()
+  process.stdin.once('end', () => {
+    try { process.kill(-pgid, 'SIGTERM') } catch {}
+  })
+`

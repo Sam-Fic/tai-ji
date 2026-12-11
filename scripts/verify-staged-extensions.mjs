@@ -25,7 +25,7 @@
  *   node scripts/verify-staged-extensions.mjs --engines-dir <path> # C-ext-31 门禁追加引擎 staged 根（postbuild Resources/engines）
  */
 import { readdir } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // staged 特殊资产目录单一登记表（MF-1-17）：与 bundle-extensions.mjs 共读同一登记处，
@@ -112,6 +112,16 @@ function checkManifest(pkgDir) {
 	}
 	return failures;
 }
+
+/** 扩展自带 CLI 产物（provider-aggregation 守望 CLI）——目录资产登记表之外的文件级
+ * 资产，专项校验缺失/空文件。产物文件名字面量三处登记（TS 常量 QUOTA_WATCH_CLI_FILENAME
+ * 与 bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE 同值）；本表只拦「staged 产物按登记
+ * 文件名存在」，TS 侧改值在此不红——三处一致性由 quota-watch-protocol-parity.test.ts ④
+ * 源文本对拍拦截。缺失后果：打包版 /quota-wait 恒回执「守望 CLI 未构建」，守望通道整体
+ * 不可用（api.md 回执表的预期降级，但 builtin 形态必须是可用的）。 */
+const EXTENSION_CLI_PRODUCTS = {
+	"pi-provider-aggregation": "quota-watch-cli.js",
+};
 
 /**
  * per-package 特殊资产目录校验（MF-1-6）：PACKAGE_ASSET_DIRS（共享登记表，键为包
@@ -256,6 +266,19 @@ async function verifyPackage(pkgDirName, pkgDir) {
 	const assetFailures = await checkPackageAssetDirs(pkgDirName, pkgDir);
 	if (assetFailures.length > 0) {
 		return { status: "failed", reason: assetFailures.join("; ") };
+	}
+
+	// 扩展自带 CLI 产物（provider-aggregation 守望 CLI）：文件级资产专项校验（缺 index.js
+	// 的同罪——运行时 /quota-wait 回执「守望 CLI 未构建」，builtin 形态不可用）
+	const cliProduct = EXTENSION_CLI_PRODUCTS[pkgDirName];
+	if (cliProduct !== undefined) {
+		const cliPath = join(pkgDir, cliProduct);
+		if (!existsSync(cliPath)) {
+			return { status: "failed", reason: `扩展自带 CLI 产物缺失: ${cliProduct}（bundle 专项构建回归，/quota-wait 不可用）` };
+		}
+		if (statSync(cliPath).size === 0) {
+			return { status: "failed", reason: `扩展自带 CLI 产物为空: ${cliProduct}（构建产物损坏）` };
+		}
 	}
 
 	// dry-run import：加载 index.js，捕获依赖缺失 / 语法错误

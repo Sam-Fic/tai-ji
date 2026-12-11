@@ -369,7 +369,7 @@ export function getSessionSubagentSessionsDir(sessionId: string, dataDir?: strin
   return pureGetSessionSubagentSessionsDir(sessionId, dataDir ?? getDataDir())
 }
 
-/** ExecutionRecord 目录（`<root>/<sessionId>/subagents/records/`）。 */
+/** 子代理 record 执行状态文件目录（`<root>/<sessionId>/subagents/records/`）。 */
 export function getSessionSubagentRecordsDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionSubagentRecordsDir(sessionId, dataDir ?? getDataDir())
 }

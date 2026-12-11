@@ -29,6 +29,7 @@
     "src/subagents-events.ts",
     "src/workflow-events.ts",
     "src/workflow-notify.ts",
+    "src/delivery-records-count.ts", "src/chat-delivery-store.ts",
     "src/host/",
     "src/injectors/",
     "src/interface/",
@@ -64,12 +65,14 @@
     "test:isolated": "env $(env | grep -o '^PI_SUBAGENT_[A-Z_]*' | sed 's/^/-u /' | tr '\n' ' ') vitest run"
   },
   "dependencies": {
+    "@taiji/shared": "workspace:*",
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-delivery-port": "workspace:*",
     "@zhushanwen/pi-ext-guards": "workspace:*",
     "@zhushanwen/pi-extension-logger": "workspace:*",
     "@zhushanwen/pi-llm-shared": "workspace:*",
     "@zhushanwen/pi-subagent-cli": "workspace:*",
+    "@zhushanwen/session-delivery": "workspace:*",
     "@zhushanwen/subagent-core": "workspace:*",
     "@zhushanwen/zcode-subagent-cli": "workspace:*"
   },

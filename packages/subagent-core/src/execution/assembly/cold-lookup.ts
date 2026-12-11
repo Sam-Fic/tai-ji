@@ -25,7 +25,7 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 import { createRecord } from "../persistence/execution-record.ts";
 import type { StatusFilter } from "../persistence/record-store.ts";
 import type { TranscriptRef } from "../domain/record-types.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { SubagentRecord } from "./types.ts";
 import { ResurrectDeniedError } from "../domain/record-types.ts";
 import { isZcodeTranscriptRef } from "../domain/record-model.ts";
@@ -47,13 +47,13 @@ export interface ColdLookupDeps {
   /** 重建 record 注册进内存 store。（[U2a/B4] register 已收编进 markResurrected
    *  ——生产链不调用（resurrect 回边经 markResurrected 幂等再注册）；保留供编排层
    *  显式性与测试断言。） */
-  register: (record: ExecutionRecord) => void;
+  register: (record: RecordExecutionState) => void;
   /** 重建后的 transition entry 上报（live ≡ reload 等价性——纯投递副作用，留编排层）。 */
-  reportRecordTransition: (record: ExecutionRecord) => void;
+  reportRecordTransition: (record: RecordExecutionState) => void;
   /** [U2a/B4] 透明重生回边原语（store.markResurrected，D3c 规格）：acquire-first
    *  三件套（写 .alive 写权声明 → 删 .state → 删 .finalized legacy）+ resurrectClosed
    *  内存翻回 + register，单 try 域原子收敛；任一步失败响亮抛错中止主流程。 */
-  markResurrected: (record: ExecutionRecord, wasClosed: boolean) => void;
+  markResurrected: (record: RecordExecutionState, wasClosed: boolean) => void;
   /** 当前所属根 session id（归属校验用，运行时可变——initSession 建立）。 */
   getSessionRootId: () => string | null;
   /** 本进程嵌套基线 recordId（直接父校验用；根进程 undefined）。 */
@@ -62,7 +62,7 @@ export interface ColdLookupDeps {
 
 /**
  * [U6 / §3.2.6] 锚派生的消费方形状（transcriptAnchorOf / isAnchorResolvable 入参）：
- * ExecutionRecord 与 SubagentRecord（entry 重建）均结构满足。sessionFile = pi 锚的
+ * RecordExecutionState 与 SubagentRecord（entry 重建）均结构满足。sessionFile = pi 锚的
  * 迁移期载体（写侧未收编前 pi 锚的现行形态）；engineHandle.sessionRef = zcode 锚的
  * 单源（引擎 onHandleReady 回传 {sessionId, dbPath}，经主 session entry 持久化——
  * record.transcriptRef 显式字段优先）。
@@ -170,7 +170,7 @@ export function isAnchorResolvable(record: AnchorProbeShape): boolean {
 
 /** [U4 / §3.2.3] 冷查候选谓词（findColdLookupCandidate 的候选形态判定，判据单点）。
  *
- *  两态状态机下任何 record 都是候选：running（内存接管形态）与 idle（轮收尾 /
+ *  两态状态机下任何 record 都是候选：running（内存接管形态）与 idle（回合收尾 /
  *  磁盘重建单规则产出——旧终态遗留位 closedReason 只是读侧兼容展示位，不参与
  *  资格判定）。形态枚举 gate（closedReason ∈ 可重连集）随「万物可续」消亡。
  *  准入检查（探针 / worktree / 归属）在候选定位之后统一执行。 */
@@ -250,7 +250,7 @@ function resurrectColdRecord(
   deps: ColdLookupDeps,
   found: SubagentRecord,
   id: string,
-): ExecutionRecord {
+): RecordExecutionState {
   const record = createRecord(id, {
     agent: found.agent,
     model: found.model,
@@ -285,7 +285,7 @@ function resurrectColdRecord(
   record.engineHandle = found.engineHandle;
   record.round = found.round;
   // [U6 / §3.2.6] transcript 锚水合：SubagentRecord（entry engineHandle.sessionRef）
-  // → ExecutionRecord.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与
+  // → RecordExecutionState.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与
   // isAnchorResolvable / Continuation resumeAnchor 同源，防三处判据漂移）。pi 锚
   // 同批水合（显式字段与 sessionFile 载体并存，消费方经 transcriptAnchorOf 单点
   // 读——先到先得无冲突）。
@@ -293,16 +293,16 @@ function resurrectColdRecord(
   if (anchor !== undefined) record.transcriptRef = anchor;
   // [review round2] 跨重启 worktree 绑定丢失防护：原 record 创建时启用了 worktree 隔离
   //（session entry 的 worktree 标志），但 WorktreeHandle 不可序列化、重建后恒缺失。
-  // 标记 hadWorktree，冷路径续轮检查据此拒绝续聊（防 spawn cwd 静默回落主 repo 破坏
+  // 标记 hadWorktree，冷路径续回合检查据此拒绝续聊（防 spawn cwd 静默回落主 repo 破坏
   // 隔离——正是 worktree 要防的并发写冲突场景）。close 不受影响（close 收尾写入 journal 记录
   // markSettledOut 不触本检查；旧 closeChatIdle 语义已改优雅收尾，泄漏的 worktree
   // 由 reaper 兜底回收）。
   // [U5 接管] 拒绝动作将改为自动重建 + patch 恢复（§3.2.5），检查语义届时重写。
   record.hadWorktree = found.worktree === true;
-  // [subagent-model-switch §6.2/P7] 用户覆盖记账水合：磁盘候选（fold 派生视图 / 内存源
+  // [subagent-model-switch §6.2/P7] 用户覆盖记录水合：磁盘候选（fold 派生视图 / 内存源
   // 派生视图）携带的 modelOverride 随冷复活进内存 record——主 agent 重启后解析第 0 层
   // 的恢复源（新 record 产物恒无覆盖，直接赋值即缺省回填语义）。
-  type MutableOverrideRecord = { -readonly [K in keyof ExecutionRecord]: ExecutionRecord[K] };
+  type MutableOverrideRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
   if (found.modelOverride !== undefined) {
     (record as MutableOverrideRecord).modelOverride = found.modelOverride;
   }
@@ -343,7 +343,7 @@ export function coldLookupForAction(
   id: string,
   // 参数退役保留（_ 前缀 = TS/eslint 未用惯例豁免）：两态下 idle 全候选，见 docstring。
   _allowReconnect: boolean,
-): ExecutionRecord | undefined {
+): RecordExecutionState | undefined {
   const found = findColdLookupCandidate(deps, id);
   if (!found) return undefined;
   // [v8.5 D] 准入检查先于任何状态突变与注册（细节见 assertAdmissionAllowed）

@@ -3,12 +3,12 @@
  *
  * 覆盖设计 §3.3 D1 的判定语义与边界形态：
  * - 单条 acceptance：受理即 delivered + onSettled 送达口径回调（confirmDelivered 驱动）
- * - 全 marker：受理后维持 in-flight 等回执（现状保守语义不变）
+ * - 全 marker：受理后维持 delivering 等回执（现状保守语义不变）
  * - 混合提交（per-entry 粒度关键锁）：acceptance 直落 delivered，marker 维持
- *   in-flight——envelope 挂载形态（取首条值）会丢此粒度，本用例即否决形态的回归锁
+ *   delivering——envelope 挂载形态（取首条值）会丢此粒度，本用例即否决形态的回归锁
  * - 全 acceptance（死锁反例重演）：≥2 条无标记受理后全部落地，在途清零
  *   （§2.3 七环第 5 环构造性消失）
- * - 首败语义锁（P0-20）：port.send 失败首败即停逐条 rejected（ADR-0122）
+ * - 首败语义锁（P0-20）：port.send 失败首败显式上报逐条 rejected（ADR-0122；v13.1 D9 承诺留队可重放）
  * - 空批：无条目 flush no-op
  *
  * [已不可达用例删除登记] 原用例的「busy park 同批出站」构造（idle 翻转 + flush 成批）
@@ -45,7 +45,7 @@ describe('D1 申报制：单条 acceptance', () => {
     expect(r.kind).toBe('accepted')
     expect(port.sendCalls).toHaveLength(1)
 
-    // 受理即终态：active 清零（无 in-flight 滞留）+ tombstone delivered
+    // 受理即终态：active 清零（无 delivering 滞留）+ tombstone delivered
     expect(handle.entriesFull().active).toHaveLength(0)
     expect(handle.entriesFull().tombstones).toMatchObject([{ state: 'delivered' }])
     // D9⑤ 送达口径：'delivered' 由受理即落地的 confirmDelivered 驱动
@@ -66,13 +66,13 @@ describe('D1 申报制：单条 acceptance', () => {
     handle.dispose()
   })
 
-  it('缺省（不申报）维持 marker 语义：受理后 in-flight 等回执，确认才终态', () => {
+  it('缺省（不申报）维持 marker 语义：受理后 delivering 等回执，确认才终态', () => {
     const port = makePort()
     const handle = createDelivery(port)
 
     const r = handle.send(textMsg('用户消息'))
     expect(r.kind).toBe('accepted')
-    expect(handle.entriesFull().active[0]).toMatchObject({ state: 'in-flight' }) // 等回执
+    expect(handle.entriesFull().active[0]).toMatchObject({ state: 'delivering' }) // 等回执
     expect(handle.entriesFull().tombstones).toHaveLength(0)
 
     handle.confirmDelivered(r.kind === 'accepted' ? r.id : '')
@@ -84,7 +84,7 @@ describe('D1 申报制：单条 acceptance', () => {
 })
 
 describe('D1 申报制：per-entry 申报粒度', () => {
-  it('混合提交：acceptance 条目受理即 delivered，marker 条目维持 in-flight（粒度保留锁）', () => {
+  it('混合提交：acceptance 条目受理即 delivered，marker 条目维持 delivering（粒度保留锁）', () => {
     const port = makePort()
     const handle = createDelivery(port)
 
@@ -93,7 +93,7 @@ describe('D1 申报制：per-entry 申报粒度', () => {
     const rMarker = handle.send(textMsg('用户消息')) // 缺省 marker
 
     expect(port.sendCalls).toHaveLength(2)
-    // acceptance 落地，marker 留 in-flight
+    // acceptance 落地，marker 留 delivering
     expect(handle.entriesFull().active.map((e) => e.id)).toEqual([rMarker.kind === 'accepted' ? rMarker.id : ''])
     expect(handle.entriesFull().tombstones).toMatchObject([{ id: rAccept.kind === 'accepted' ? rAccept.id : '', state: 'delivered' }])
 
@@ -105,7 +105,7 @@ describe('D1 申报制：per-entry 申报粒度', () => {
     handle.dispose()
   })
 
-  it('全 marker：受理后维持 in-flight 等回执（现状语义不变）', () => {
+  it('全 marker：受理后维持 delivering 等回执（现状语义不变）', () => {
     const port = makePort()
     const handle = createDelivery(port)
 
@@ -113,7 +113,7 @@ describe('D1 申报制：per-entry 申报粒度', () => {
     const r2 = handle.send(textMsg('第二条'), { id: 'u-2' })
 
     expect(port.sendCalls).toHaveLength(2) // 逐条出站
-    expect(handle.entriesFull().active.map((e) => e.state)).toEqual(['in-flight', 'in-flight'])
+    expect(handle.entriesFull().active.map((e) => e.state)).toEqual(['delivering', 'delivering'])
     expect(handle.entriesFull().tombstones).toHaveLength(0)
 
     handle.confirmDelivered(r1.kind === 'accepted' ? r1.id : '')
@@ -142,8 +142,8 @@ describe('D1 申报制：per-entry 申报粒度', () => {
   })
 })
 
-describe('D1 申报制：首败即停语义（P0-20 锁，ADR-0122）', () => {
-  it('首拍受理失败首败即停：条目 rejected 逐条回调（acceptance 与 marker 对齐），无重试', () => {
+describe('D1 申报制：首败显式上报语义（P0-20 锁，ADR-0122；v13.1 D9 承诺留队）', () => {
+  it('首拍受理失败首败上报：条目 rejected 逐条回调（acceptance 与 marker 对齐），无重试，failed 留守', () => {
     const port = makePort()
     // 覆写 send：恒显式拒绝（accepted:false）
     vi.mocked(port.send).mockImplementation((msg, intent) => {
@@ -159,8 +159,9 @@ describe('D1 申报制：首败即停语义（P0-20 锁，ADR-0122）', () => {
     })
 
     // 受理即出站：逐条出站各自首败。v3 缺省按载荷：custom = retain（失败留守，不发
-    // 失败终局通知）——本用例锁定的是 forget 语义的首败即停（P0-20 / ADR-0122 锁：
-    // 首败即停 + 显式上报 + 无内核重试窗口），显式申报 onFailure:'forget'。
+    // 失败终局通知）——本用例锁定的是 forget 语义的首败显式上报（P0-20 / ADR-0122 锁：
+    // 首败上报 + 无内核重试窗口；v13.1 D9：不再移除，failed 留守承诺可重放），
+    // 显式申报 onFailure:'forget'。
     handle.send(customMsg('subagents:notify', 'notify: A done'), {
       receiptAnchor: 'acceptance',
       onFailure: 'forget',
@@ -170,13 +171,15 @@ describe('D1 申报制：首败即停语义（P0-20 锁，ADR-0122）', () => {
       onFailure: 'forget',
     })
 
-    // 首败即停：条目 rejected 逐条回调（per-message 契约保持），无重试窗口
+    // 首败上报：条目 rejected 逐条回调（per-message 契约保持），无重试窗口
     expect(settled).toEqual([
       { content: 'notify: A done', outcome: 'rejected' },
       { content: 'notify: B done', outcome: 'rejected' },
     ])
-    expect(handle.entriesFull().active).toHaveLength(0)
-    expect(handle.entriesFull().tombstones).toHaveLength(0) // 未受理无判重语义
+    // v13.1 D9：条目 failed 留守（承诺可重放），非移除
+    const states = handle.entriesFull().active.map((e) => e.state)
+    expect(states).toEqual(['failed', 'failed'])
+    expect(handle.entriesFull().tombstones).toHaveLength(0) // 留守非终局
 
     handle.dispose()
   })

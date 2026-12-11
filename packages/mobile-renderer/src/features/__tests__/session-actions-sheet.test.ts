@@ -55,6 +55,8 @@ beforeEach(() => {
   deleteCascadeMock.mockReset().mockResolvedValue(undefined)
   resetSheetManagerForTesting()
   openSheet('sessionActions')
+  // 文案断言（B3 失败显因）定死 zh-CN（默认跟随 navigator.language，测试环境不定）
+  i18n.global.locale.value = 'zh-CN'
 })
 
 afterEach(() => {
@@ -89,7 +91,7 @@ describe('SessionActionsSheet 重新打开（F14，仅 dead）', () => {
     wrapper.unmount()
   })
 
-  it('restore 失败：Sheet 保持在场可重试（不关槽位，console 留痕）', async () => {
+  it('restore 失败：Sheet 保持在场 + 错误行显因可重试（B3；不关槽位，console 留痕）', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     restoreSessionMock.mockRejectedValue(new Error('attach failed'))
     const wrapper = await mountSheet(session('dead'))
@@ -98,7 +100,11 @@ describe('SessionActionsSheet 重新打开（F14，仅 dead）', () => {
     await flushPromises()
 
     expect(activeSheet.value).toBe('sessionActions')
-    expect(err).toHaveBeenCalled()
+    // 失败显因（B3）：错误行在场 + 文案可读；重开按钮重新启用可重试
+    const errorEl = bodyEl('session-actions-error')
+    expect(errorEl).not.toBeNull()
+    expect(errorEl!.textContent).toContain('重新打开失败')
+    expect((bodyEl('session-action-restore') as HTMLButtonElement).disabled).toBe(false)
     err.mockRestore()
     wrapper.unmount()
   })
@@ -141,7 +147,7 @@ describe('SessionActionsSheet 重命名（Sheet 内二级态）', () => {
     wrapper.unmount()
   })
 
-  it('rename 失败：表单保持打开可重试（乐观更新只在 RPC 成功后）', async () => {
+  it('rename 失败：表单保持打开 + 表单内错误行显因可重试（B3；乐观更新只在 RPC 成功后）', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     renameSessionMock.mockRejectedValue(new Error('rpc failed'))
     const wrapper = await mountSheet(session('idle'))
@@ -157,6 +163,10 @@ describe('SessionActionsSheet 重命名（Sheet 内二级态）', () => {
 
     expect(activeSheet.value).toBe('sessionActions')
     expect(bodyEl('session-rename-form')).not.toBeNull()
+    // 失败显因（B3）：错误行在表单内，文案可读
+    const errorEl = bodyEl('session-rename-error')
+    expect(errorEl).not.toBeNull()
+    expect(errorEl!.textContent).toContain('重命名失败')
     err.mockRestore()
     wrapper.unmount()
   })
@@ -193,7 +203,7 @@ describe('SessionActionsSheet 删除（A9/A10 二次确认态）', () => {
     wrapper.unmount()
   })
 
-  it('删除失败：回动作列表可重试（不产生本地半删态）', async () => {
+  it('删除失败：回动作列表 + 错误行显因可重试（B3；不产生本地半删态）', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     deleteCascadeMock.mockRejectedValue(new Error('remove failed'))
     const wrapper = await mountSheet(session('idle'))
@@ -204,6 +214,10 @@ describe('SessionActionsSheet 删除（A9/A10 二次确认态）', () => {
     await flushPromises()
 
     expect(bodyEl('session-actions-list')).not.toBeNull()
+    // 失败显因（B3）：回动作列表 + 错误行在场，文案可读
+    const errorEl = bodyEl('session-actions-error')
+    expect(errorEl).not.toBeNull()
+    expect(errorEl!.textContent).toContain('删除失败')
     err.mockRestore()
     wrapper.unmount()
   })

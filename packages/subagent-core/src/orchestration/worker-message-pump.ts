@@ -52,6 +52,7 @@ import type {
 import type { WorkflowRun } from "./models/workflow-run.ts";
 import type { WorkerHandle } from "./worker-handle.ts";
 import { toErrorMessage } from "../core/error-message.ts";
+import type { AgentStartedEvent } from "./run-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -78,6 +79,14 @@ interface AgentCallMsg {
     cwd?: string; // ADR-029 决策 1：per-call cwd（worktree 隔离）
   };
   phase?: string;
+  /**
+   * [运行时事实字段] 调用点坐标 / 派发链（worker 脚本帧捕获，worker-script-builder
+   * 「脚本帧捕获」节）。IPC 边界按 unknown 收：worker/main 模块错配或畸形状不得把
+   * 坏坐标写进 record——readScriptFrame 守卫过形后才透传，不过形丢弃字段不拒派发
+   * （归属元数据，非执行前提）。缺省 = 无脚本帧，不造键。
+   */
+  callSite?: unknown;
+  dispatchChain?: unknown;
 }
 
 interface ReturnMsg {
@@ -110,6 +119,38 @@ type WorkerMsg = AgentCallMsg | ReturnMsg | ErrorMsg | LogMsg | PhaseMsg;
 // ── 内部 helper ──────────────────────────────────────────────
 
 /**
+ * [运行时事实字段] agent-call 消息 callSite 的 IPC 形状守卫。
+ *
+ * 合法坐标 = 正安全整数的 line / column（1-based）。返回 undefined = 不过形 / 未携带，
+ * 调用方不造键。
+ */
+function readScriptFrame(value: unknown): AgentStartedEvent["callSite"] {
+  if (typeof value !== "object" || value === null) return undefined;
+  const rec = value as { line?: unknown; column?: unknown };
+  const { line, column } = rec;
+  if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column)) return undefined;
+  if ((line as number) < 1 || (column as number) < 1) return undefined;
+  return { line: line as number, column: column as number };
+}
+
+/**
+ * [运行时事实字段] agent-call 消息 dispatchChain 的 IPC 形状守卫。
+ *
+ * 要求数组且元素全部合法坐标——任一元素畸形整链丢弃（宁缺勿错：半截链会把匹配引到
+ * 错误的调用点）。返回 undefined = 不过形 / 未携带，调用方不造键。
+ */
+function readScriptFrameChain(value: unknown): AgentStartedEvent["dispatchChain"] {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const chain: Array<{ line: number; column: number }> = [];
+  for (const item of value) {
+    const frame = readScriptFrame(item);
+    if (frame === undefined) return undefined;
+    chain.push(frame);
+  }
+  return chain;
+}
+
+/**
  * 孤儿 call 判定：dispatch 时捕获的 call 实例是否已不是 calls Map 中该 callId
  * 的当前条目。
  *
@@ -128,9 +169,9 @@ function isOrphanedCall(run: WorkflowRun, callId: number, call: AgentCall): bool
 }
 
 // ── [D3] phase 收束判定（phase-settled 的壳侧裁决面）─────────────
-// 账本状态与记账原语（notePhaseDispatched / settlePhaseLedger / forgetPhaseSettlement
+// 记录集状态与记录原语（notePhaseDispatched / settlePhaseLedger / forgetPhaseSettlement
 // / resetPhaseSettlementTrackerForTest）在 terminal-actions 投递域宿主侧——本侧
-// 只保留消息路由消费（派发记账 + 收束判定落帧），见下方消费点。
+// 只保留消息路由消费（派发记录 + 收束判定落帧），见下方消费点。
 
 // ── [U2] canonical JSON 工具（场景 13：schema 哈希稳定）─────────
 
@@ -440,8 +481,8 @@ function dispatchAgentCall(
   };
   run.state.trace.append(node);
 
-  // [D3] phase 收束账本记账（phase-settled 判定的派发半边；无 phase 归属的 call
-  // 不入账——phase-settled 只对显式 phase 写入 journal 记录，空值检查在 notePhaseDispatched 内）。
+  // [D3] phase 收束记录集记录（phase-settled 判定的派发半边；无 phase 归属的 call
+  // 不写入记录——phase-settled 只对显式 phase 写入 journal 记录，空值检查在 notePhaseDispatched 内）。
   notePhaseDispatched(run.runId, msg.phase);
 
   // 构建 AgentCall（opts 形状对齐 AgentCallOpts；schema: unknown → Record）
@@ -494,7 +535,18 @@ function dispatchAgentCall(
   // 入参全文（设计 §3.1 载荷表 agent-started 行「入参」——canonical 序列化，
   // resume 重建回放集 call 的 opts 恢复源，detectReplayInputMismatch 比对由此可比）。
   const boundRecordId = lookupBoundRecordIdSync(run.runId, agentName);
-  dispatchAgentStarted(run, msg.callId, agentName, msg.phase, boundRecordId, resolved.opts);
+  // [运行时事实字段] 调用点坐标 / 派发链：IPC 形状守卫过形才透传（畸形丢弃不拒派发——
+  // 归属元数据，非执行前提）
+  dispatchAgentStarted(
+    run,
+    msg.callId,
+    agentName,
+    msg.phase,
+    boundRecordId,
+    resolved.opts,
+    readScriptFrame(msg.callSite),
+    readScriptFrameChain(msg.dispatchChain),
+  );
 
   // [GUI 步骤实时可见 2026-09-14] 启动即持久化（[D1] 后 save 为壳侧 no-op 契约，
   // 调用保留 = RunStore port 契约范围）。火后模式与下方 .catch 同款。
@@ -542,7 +594,7 @@ function dispatchAgentCall(
       if (call.result) postAgentResult(run, msg.callId, call.result, false);
       // [P1b-1] agent-settled 写入 journal 记录（引擎终态应答，D5 载荷表；置于 budget 终局检查
       // 之前——record 序 = agent-settled 先、budget 的 run-settled 后）。signal abort
-      // = agent 粒度 cancelled。写入 journal 记录后进行 [D3] phase 收束判定（账本 settled 计数
+      // = agent 粒度 cancelled。写入 journal 记录后进行 [D3] phase 收束判定（记录集 settled 计数
       // 追平 dispatched 即落 phase-settled——先于 run-settled 帧，phase 收束语义
       // 先于 run 终局）。
       dispatchAgentSettled(run, call, signal.aborted);
@@ -616,10 +668,10 @@ function lookupBoundRecordIdSync(runId: string, name: string): string | undefine
 }
 
 /**
- * [D3] phase 收束判定与写入 journal 记录：该 phase 账本 settled 计数追平 dispatched 时落
- * phase-settled 帧并标记登记项完成（账本与记账原语在 terminal-actions——settlePhaseLedger
+ * [D3] phase 收束判定与写入 journal 记录：该 phase 记录集 settled 计数追平 dispatched 时落
+ * phase-settled 帧并标记登记项完成（记录集与记录原语在 terminal-actions——settlePhaseLedger
  * 含空串检查与无条目 false，语义同前：仅显式 phase 参与、无 phase 归属的 call
- * 落定不影响任何账本）。竞态说明：账本是过程内派发/落定序的镜像（同 runId 内
+ * 落定不影响任何记录集）。竞态说明：记录集是过程内派发/落定序的镜像（同 runId 内
  * dispatchAgentCall 与其完成链天然按事件循环序推进），终局/中断路径不经此判定
  * （phase-settled 只在 running/settling 自环行合法——写入 journal 记录于 run-settled 之前的
  * 调用序构造性满足表内转移；让位形态（IllegalTransitionError）由 reportDispatchFailure

@@ -222,8 +222,8 @@ export function registerWorkflowScriptTool(
       "covers the use case.",
     promptSnippet: "Generate, lint, save, delete, or list workflow scripts",
     promptGuidelines: [
-      "generate: AI writes a tmp workflow script to .pi/workflows/.tmp/. Declare metadata as a /* @pi-meta */ YAML block comment (name/description/phases required; parameters JSON Schema + usage markdown optional). NOT a const meta variable. Generate round-trip-validates the YAML and reports line/col on error (common pitfall: patternProperties regex must use double backslash \\d, not \d).",
-      "lint: Statically check a script for common API misuse (outputSchema, result.output, file state).",
+      "generate: AI writes a tmp workflow script to .pi/workflows/.tmp/. Declare metadata as a /* @pi-meta */ YAML block comment (name/description/phases required; parameters JSON Schema + usage markdown optional). NOT a const meta variable. Generate round-trip-validates the YAML and reports line/col on error (common pitfall: patternProperties regex must use double backslash \\d, not \d). Dialect essentials: agent/parallel/pipeline/phase are injected orchestration commands — call them as bare callees only (never pass them as values); phase() takes a string literal only; parallel() takes an inline array literal of agent(...) calls or an `items.map((x) => agent(...))` chain; never declare a variable/param/function named agent/parallel/pipeline/phase (shadowing is rejected).",
+      "lint: Statically check a script: dialect rules (R-A..R-G) + @pi-meta quality checks (outputSchema misuse, result.output, file state).",
       "save: Promote a tmp script to permanent (.pi/workflows/).",
       "delete: Remove a script (blocked if a run is active).",
       "list: Show all available workflow scripts with source tags. " +
@@ -375,7 +375,7 @@ async function actionLint(
 
   const lines = result.findings.map((f) => {
     const icon = f.severity === "error" ? "❌" : "⚠️";
-    return `${icon} L${f.line}: ${f.message}\n   Suggestion: ${f.suggestion}`;
+    return `${icon} [${f.ruleId ?? "lint"}] L${f.line}: ${f.message}\n   Suggestion: ${f.suggestion}`;
   });
   return {
     content: [

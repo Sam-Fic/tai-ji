@@ -112,6 +112,7 @@ export default {
     queueEditCancelled: 'Original message was cancelled; your edit was sent as a new message',
     queueEditNotFound: 'Original message is gone; your edit was sent as a new message',
     queueEditUnconfirmed: 'Delivery status of the original message unconfirmed; your edit was sent as a new message',
+    queueEditBusy: 'Original message is being delivered — retry later; your edit was sent as a new message',
   },
   message: {
     copy: 'Copy',
@@ -227,8 +228,14 @@ export default {
     // reuses thinkingBlock (same semantic domains, no second key set) — no retry-tag key:
     // terminal-state ③ ruled retry tags unrendered (no structural signal), zero key demand.
     aggProcessLabel: 'Process',
+    // Mobile-density aggregate head label (mobile-ui-next §9.2.3 / prototype .process-head
+    // "this round · N steps"): desktop keeps 'Process' untouched — desktop DOM bytes are a
+    // frozen red line (chat-density snapshot), so the mobile variant gets its own key.
+    aggProcessLabelMobile: 'Process this round',
     aggGroupRunning: 'running',
     aggRowFailed: 'failed',
+    // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
+    thinkingProgressChars: 'chars',
     // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
     // the process-card member row is in its explicit disabled state
     aggToolRowNoDetail: 'No details on mobile',
@@ -282,6 +289,11 @@ export default {
     // [notice-family-phrase-detail] hover-detail panel titles (shared by SystemNotice rows + ActivityStrip bash row)
     bashCommandLabel: 'Command',
     noticeDetailLabel: 'Full notice',
+    // [card-09-2] Cross-session agent text (send_to_session): the phrase carries only a
+    // bounded source label; the full original text (message.content, same as the LLM
+    // context) goes into the hover detail instead of collapsing the divider lines.
+    crossSessionSend: 'Agent message from session {source}',
+    crossSessionSendDetailLabel: 'Message text',
     // [system-notice-polish 2026-11-29] smart-context user rows (structured details → ui assembly):
     // bounded phrase body, mono meta for numbers, details in the hover card. Why in ui: the
     // extension only ships facts (tokens/percent/tier/firedAt/reason) and phrases need i18n —
@@ -318,6 +330,7 @@ export default {
     noticeFoldedSubagent: 'Handled Subagent',
     noticeFoldedWorkflow: 'Handled Workflow',
     noticeFoldedManagedSession: 'Handled managed sessions',
+    noticeFoldedQuotaWatch: 'Handled quota watches',
     // Folded-row failure tag (warn pill, scannable without expanding)
     noticeFoldFailedTag: '{count} failed',
     // Type words (explanation-card header / expanded detail-row type column)
@@ -325,11 +338,13 @@ export default {
     noticeTypeSubagent: 'Subagent',
     noticeTypeWorkflow: 'Workflow',
     noticeTypeManagedSession: 'Managed session',
+    noticeTypeQuotaWatch: 'Quota watch',
     // Explanation-card description (§3.5: one-line meaning + per-type tally)
     noticeTypeDescBash: 'Background command: a shell command started in the background before your confirmation; it arrives as a notification when done and folds into this summary when the round settles.',
     noticeTypeDescSubagent: 'Background subagent: an independently running subagent task that reports its result when finished.',
     noticeTypeDescWorkflow: 'Background workflow: a multi-step orchestrated run that reports its overall result when finished.',
     noticeTypeDescManagedSession: 'Managed sub-session: a sub-session supervised by the main session whose terminal state arrives as a notification.',
+    noticeTypeDescQuotaWatch: 'Quota watch: a background watch waiting for a provider quota window to renew; it arrives as a notification when the wait ends or fails.',
     // Explanation-card per-type tally (failure K appended only when K > 0)
     noticeTypeSummaryOk: '{total} total · {ok} succeeded',
     noticeTypeSummaryFail: '{failed} failed',
@@ -705,7 +720,7 @@ export default {
     // Kernel entry state labels (G3: every undelivered message has an explicit shape + state;
     // failed = unified "unconfirmed" — outcome unknown, row shows state while the error bubble carries details)
     stateQueued: 'Queued',
-    stateInFlight: 'Sending',
+    stateDelivering: 'Sending',
     stateFailed: 'Unconfirmed',
     cancelQueued: 'Cancel queued message',
     cancelUnavailable: 'Already delivered — cannot be cancelled',

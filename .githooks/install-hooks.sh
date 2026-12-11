@@ -299,6 +299,28 @@ if [ -n "$EDGE_FADE_STAGED" ]; then
 fi
 
 # ============================================================================
+# 0.9 mock 工厂求值环检查（coverage 饿死根治防再发，2026-12-11 通道 2 批次）
+#     vi.mock 工厂回调体内经 registry import 的本地模块，其（传递）模块顶层 import 命中
+#     本文件 vi.mock 的模块 id → 工厂求值与模块求值互等，vitest fork runner 级确定性挂死
+#     （2026-12-10 实测 rpc-server-bundle 在 coverage-gate 全收集形态挂死，修复 5acfa83f5；
+#     判定语义 = 按 vitest 实际求值次序模拟：工厂体内重入 mid-eval 本地模块即红，工厂
+#     callstack 自导入旁路形态（rpc-client-bundle 现行形态）与 importActual/importOriginal
+#     spread 修复形态零误报）。另拦环②：被工厂导入 helper 的模块顶层副作用。
+#     判定唯一源 = scripts/check-mock-cycle.mjs（RULE1_EXEMPT / RULE2_EXEMPT 白名单同文件）。
+#     staged 清单全量传给检查器（测试文件直扫；staged helper 反查引用它的测试文件——
+#     37516c62e 只改 helper 的回归路径由反向链覆盖）。按 R1 惯例不设独立 SKIP 开关，
+#     走 SKIP_ALL_CHECKS。
+# ============================================================================
+if [ -n "$STAGED_FILES" ]; then
+    echo -e "${BLUE}[INFO] 运行 mock 工厂求值环检查...${NC}"
+    # shellcheck disable=SC2086 —— 仓内路径无空格，词切分即文件列表
+    if ! node scripts/check-mock-cycle.mjs $STAGED_FILES; then
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+fi
+
+# ============================================================================
 # ui-slim shim 符号对账（renderer 测试侧裸 '@taiji/ui' 瘦入口的缺口拦截）
 #   vite ssr 转译下「import 了 shim 未导出的符号」是静默 undefined（非 import 期报错），
 #   缺口只能靠本检查拦。触发面 = renderer/ui 的 src（消费方可能新增裸入口 import）、
@@ -939,6 +961,35 @@ if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/workflows/review-fix
     else
         echo -e "${YELLOW}[SKIP] review-fix-loop 双实现锁步检查已跳过${NC}"
     fi
+fi
+
+# ============================================================================
+# 2g+. workflow 脚本方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L）
+#     .githooks/check-workflow-scripts.mjs：仓内 workflow 产物
+#     （packages/subagent-core/workflows/*.js + .agents/workflows/*.js）跑
+#     lintScript 全量规则，_shared/*.cjs 内核只查方言段（纯数据无派发点，构造点
+#     规则不适用），另以 parseWorkflowDag 独立对拍 parse_failed（unsupported
+#     弱结果不拦——阶段 2 解析器重构前查语义会假红）。lint 本体是 subagent-core
+#     TS 源（脚本内经 tsx/esm api 加载）。触发范围 = workflows 产物 / lint 本体
+#     源 / 检查脚本自身（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖）。
+#     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
+# ============================================================================
+
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts packages/subagent-core/src/shared/script-analysis.ts packages/subagent-core/src/shared/workflow-dag-parser.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/(script-lint|script-analysis|workflow-dag-parser)\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+    print_section "[workflow 脚本方言 lint 门禁]"
+    if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node .githooks/check-workflow-scripts.mjs --root .; then
+        echo -e "${RED}[ERROR] workflow 脚本方言 lint 未通过——按上方 ruleId + 行号修复后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] workflow 脚本方言 lint 通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无 workflow 产物/lint 本体变更，跳过方言 lint 门禁${NC}"
 fi
 
 # ============================================================================
@@ -2326,6 +2377,29 @@ if echo "$GLOBAL_SLOT_STAGED" | grep -qE "^packages/subagent-(core|engine-sdk)/s
 fi
 
 # ============================================================================
+# 宿主剥离键词表三方对账检查（branch-review G2，2026-12-08 gates 假红同族防复发）
+#   登记表 / 两消费字面量 / 检查脚本自身变更时触发：scripts/check-host-strip-env-keys-sync.mjs
+#   ——「宿主注入、子进程必剥」键的单一登记（test-guard/host-strip-env-keys.json）与
+#   quality-gates.mjs HOST_ONLY_ENV_KEYS / env-purity.ts HOST_IDENTITY_ENV_KEYS 两表
+#   字面量对账；互指注释缺失同红。不设独立 SKIP_* 开关（R1 后惯例，总开关兜底）。
+# ============================================================================
+
+HOST_STRIP_KEYS_STAGED=$(git diff --cached --name-only -- scripts/quality-gates.mjs test-guard/env-purity.ts test-guard/host-strip-env-keys.json scripts/check-host-strip-env-keys-sync.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs)
+if echo "$HOST_STRIP_KEYS_STAGED" | grep -qE "^scripts/quality-gates\.mjs$|^test-guard/env-purity\.ts$|^test-guard/host-strip-env-keys\.json$|^scripts/check-host-strip-env-keys-sync\.mjs$|^scripts/__tests__/check-host-strip-env-keys-sync\.test\.mjs$"; then
+    print_section "[宿主剥离键词表三方对账检查]"
+    if [ ! -f "scripts/check-host-strip-env-keys-sync.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-host-strip-env-keys-sync.mjs（宿主剥离键对账检查缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-host-strip-env-keys-sync.mjs; then
+        echo -e "${RED}[ERROR] 宿主剥离键词表三方不一致——以 test-guard/host-strip-env-keys.json 登记为准，quality-gates/env-purity 两处消费字面量同批补齐${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 宿主剥离键词表三方对账通过${NC}"
+fi
+
+# ============================================================================
 # subagent-service 聚合边界检查（H3/R5，subagent-service-decomposition S3 依赖单向）
 #   staged 命中六聚合（packages/subagent-core/src/execution/service/）或壳
 #   （subagent-service.ts）或检查脚本自身时触发：
@@ -3157,11 +3231,14 @@ fi
 # ============================================================================
 # 跨进程契约字面量多侧对账检查
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
-#   scripts/check-cross-process-literals.mjs —— 断言两组跨进程契约串的全部
+#   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
 #   生产定义点同串：'taiji.client-msg-id'（runtime entry-tree-builder /
-#   revoke-orchestrator × host-internals 扩展的 msg-id-mapper 模块三侧）与
-#   'taiji:revoked'（revoke-orchestrator × host-internals 扩展的 host-commands
-#   模块 × scheduler-manager 插件三侧）。定义点
+#   session-tree-snapshot / tail-reader-file × host-internals 扩展的
+#   msg-id-mapper 模块）与 'taiji:revoked' / 'taiji:edited'（revoke-orchestrator
+#   或 shared/protocol.ts × host-internals 扩展的 host-commands 模块）；
+#   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
+#   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
+#   绑定断言（export const 初始化式逐字比对，排除同文件类型字面量假绿）。定义点
 #   分属互相不可 import 的包，编译期拦截不可行，多侧手抄仅靠注释纪律——本
 #   检查以 AST 提取代码字符串字面量（注释不算），任一侧漂移即红并指明需
 #   同步的各侧文件。触发范围 = 登记定义文件 + 脚本自身：对账结果只由这些文件
@@ -3172,9 +3249,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/revoke-orchestrator.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts resources/plugins/scheduler-manager/index.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/session-tree-snapshot.ts packages/runtime/src/services/session/tail-reader-file.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^resources/plugins/scheduler-manager/index\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/session-tree-snapshot\.ts$|^packages/runtime/src/services/session/tail-reader-file\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"

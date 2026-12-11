@@ -150,8 +150,13 @@ export interface ISessionService {
   /** 手动归类（D14 语义修正 2026-08-04）：写 session 归属 project sidecar（空 = 归回默认项目）。 */
   setProject(sessionId: string, projectId: string): Promise<void>
   /**
-   * 发送用户消息（message.send / delivery.submit 两条 RPC 共用的受理组合点：
-   * 入口 touch + BeforeSend hook + 内核提交）。
+   * 发送 GUI / plugin 的 user message（message.send / delivery.submit 两条 RPC 共用的
+   * 受理组合点：入口 touch + BeforeSend hook + 内核提交）。
+   *
+   * 区分：agent 的 send_to_session 跨会话文本**不走本方法**——它由
+   * SessionManagerHandler.handleSend 直接提交 SessionDeliveryRegistry 的 custom payload
+   * （custom_message + details 来源标注），经 registry 的 port 出站；勿按「所有消息都走
+   * sessionService.sendMessage」的旧描述改造该通路（card-09-2 设计 V9）。
    *
    * images 透传给 pi prompt（message.send 的 images 字段，shared 形状 {data;base64;mimeType}）。
    * 类型组装（补 pi 私有 type:'image'）在 infra 层 RpcClient 内完成，本接口只暴露 shared 形状。
@@ -179,6 +184,8 @@ export interface ISessionService {
     images?: Array<{ data: string; mimeType: string }>,
     clientUuid?: string,
     requireCommand?: string,
+    /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省 steer 语义） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<{
     blocked: boolean
     rejected?: boolean
@@ -378,6 +385,8 @@ export interface ISessionService {
     },
   ): Promise<SessionSummary>
   hasActiveSession(sessionId: string): boolean
+  /** 会话在场判定（[prune A1-3]）：lifecycle 在册 ∨ 磁盘扫描可发现；未知 / 已销毁 id = false。 */
+  sessionExists?(sessionId: string): boolean
   getSummary(sessionId: string): SessionSummary | undefined
   /**
    * 取活跃 session 的运行时状态视图（occupancy 四维 / lastActiveAt 等可写字段；
@@ -491,8 +500,9 @@ export interface ISessionService {
   /** 迁移 tmpdir 图片到 attachments 持久化目录。安全校验：fromPath 白名单（tmpdir/attachments） */
   migrateImage(fromPath: string, sessionId: string, fileName: string): Promise<{ path: string }>
   /** 追加/覆盖 segments.json sidecar（atomic 写，同 clientUuid 覆盖） */
-  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void>
-
+  writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }>
+  /** 删除 attachments 附件文件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在 attachment-store；removed=false 是裁决不抛错，抛错仅校验失败/trash 失败 */
+  removeAttachment(sessionId: string, fileName: string): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }>
   /**
    * M3：标记源 session 已交接给新 session（内存写 handedOffTo + 磁盘写 handoff_marker）。
    * HandoffService 消费（绑具体类）。仅 active session 生效；非 active 源 session 按

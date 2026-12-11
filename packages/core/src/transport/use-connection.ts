@@ -53,6 +53,7 @@ import {
   type InboundEffects,
 } from '../coordination/route-inbound'
 import { resubscribeAll } from '../coordination/subscription-state'
+import { lastUnavailableReason, noteConnectionUnavailable } from '../coordination/resync-trigger'
 import * as pendingApi from './api/pending'
 import { transportUnavailableError, notDeliveredError } from './errors'
 
@@ -558,6 +559,10 @@ export function useConnection() {
             ports.t(newState === 'restarting' ? 'connection.runtimeRestarting' : 'connection.runtimeUnavailable'),
           ),
         )
+        // [chat-log T-c] 记录掉线原因（重同步诊断 reason 的事实源）：restarting = runtime
+        // 换代（主进程正在拉起新实例，重连后 epoch 翻转）；failed = 连接关闭 / 重启用尽
+        // （同进程链路断开）。读点 = connected 边沿的 resubscribeAll / refreshHistory。
+        noteConnectionUnavailable(newState === 'restarting' ? 'runtime-restart' : 'reconnect')
         ports.onRuntimeUnavailable(newState === 'restarting' ? 'restart' : 'disconnect')
         return
       }
@@ -566,11 +571,16 @@ export function useConnection() {
         // runtime 已换代，旧连接的在途流不可能恢复，直接收尾。code='disconnected' 供调用方
         // （useFileTree catch 等）识别传输断开类失败——构造统一走 transport/errors 工厂单点
         // （与 request.ts send-fail reject 同源，D10①）。
+        // [chat-log T-c] 同进程拆连（旧 runtime 已被新实例取代但链路未经历 restarting）——
+        // 重同步 reason 记 'reconnect'。
+        noteConnectionUnavailable('reconnect')
         pendingApi.rejectAll(transportUnavailableError(ports.t('connection.disconnectedError')))
         ports.onRuntimeUnavailable('disconnect')
       }
       if (newState === 'connected' && oldState !== 'connected') {
-        resubscribeAll()
+        // [chat-log T-c] reason = 本次掉线原因（runtime 重启 / 同进程重连），透传给
+        // session.subscribe 请求体供 runtime 写重同步诊断日志。
+        resubscribeAll(lastUnavailableReason())
       }
     })
     removeStateWatch = stopStateWatch
@@ -630,8 +640,19 @@ export function useConnection() {
 
     // 监听 runtime 重启用尽（主进程放弃 → 进 failed 态，等用户手动重试）。
     // 同上：只置态，清理经 stateWatch 的 failed 迁移分支汇合触发。
+    //
+    // [chat-log T-c / T-f F8] 掉线原因补写（排在状态迁移簿记之后）：runtime-failed 广播 =
+    // supervisor 上报 runtime **进程**意外退出（换代形态）——比 ws onclose 的「链路断开」
+    // 归因（'reconnect'）更权威。ADR-0190 后自动重启退役，该形态的恢复 = 用户点连接屏重试
+    // （restartRuntime → 新进程 + 新 epoch），connected 边沿的 resubscribeAll /
+    // refreshHistory 据此记 reason='runtime-restart'（与 restarting 迁移分支同值），重同步
+    // 诊断才能区分「新纪元快照整体替换」与「同进程增量回放」两条触发路径。
+    // 写序 = queueMicrotask：stateWatch 的 failed 分支（Vue flush 微任务，IPC 先到时在
+    // setFailed 内已排队）会把原因记成 'reconnect'，本写点排在其后覆盖——IPC 先到 / ws
+    // 先到两种到达序都收敛到 'runtime-restart'。
     removeRuntimeFailedListener = ipc.onRuntimeFailed(() => {
       setFailed()
+      queueMicrotask(() => noteConnectionUnavailable('runtime-restart'))
     })
 
     // RD-3#2：runtime 启动失败（boot 的 startAndNotify 失败——binary 缺失/端口占用等）。

@@ -15,11 +15,18 @@
  * 单例语义：sessionMetaCache / scanDirCache 全仓唯一实例（ESM 模块只加载一次），
  * 迁移不是复制；file-utils 经 re-export 维持原导出路径，消费方 import 无感。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
+import { specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 import type { ScannedSessionMeta } from './session-file-utils.js'
+
+// [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）：词表 = extension-protocol fs-guard
+// 单源（[DR-9] 同构 helper 收敛；[DR2-6] 迁出投递内核包后落跨层契约包 ./fs-guard 子出口，
+// runtime 消费面与投递记录门同词表，不再本地维护）。
+// readBindingSidecar 的 lstat 判别门保留内联形态：其 ENOENT 分支 = 「从未绑定」继续走
+// 读路径安静分流，与 fs-guard isRegularFileSync 的「失败归 false」语义不同，不可同门。
 
 // ── W3 文件级 mtime+size 缓存（随骨架迁入：persistBindingSidecar 写后失效依赖它）──
 
@@ -31,6 +38,15 @@ import type { ScannedSessionMeta } from './session-file-utils.js'
  * size 变 → miss，消除竞态。无上限（INVAR-cache-6，每条~几百字节，10k session≈数 MB）。
  * 不跨进程（runtime 重启清空，首次 scan 冷读）。
  *
+ * [DG-1 跨进程写方维度] `.agent.json` sidecar 存在跨进程生产写方（subagent-core
+ * agent-binding-sidecar.ts 的 spawn 链角色标记写点，pi 扩展宿主进程），无法调用本进程
+ * 的写后失效（persistSessionEnd / persistBindingSidecar 的 sessionMetaCache.delete 只
+ * 覆盖 runtime 同进程写点）——故条目额外记录提取时刻的 agent sidecar stat 快照
+ * （agentSidecarMtimeMs / agentSidecarSize，sidecar 缺席 = undefined），命中判定追加
+ * 「sidecar stat 未变」比对：跨进程写入/删除 `.agent.json` 后首次扫描即 miss 重读。
+ * preset/project/meta 等其余 sidecar 无跨进程写方（写点全在 runtime 进程内且写后已
+ * 显式失效），不纳入键维度（最小修复，避免扫描热路径多路 stat）。
+ *
  * [KNOWN-LIMIT 无界增长] 缓存以 filePath 为键，删除 session 不会主动清条目（deleteSession
  * 走 trash 不回调此模块）。长时间运行的 runtime + 频繁创建/删除 session 时条目累积，
  * 但单条 ~几百字节、且 filePath 含 sessionId 不会重复，实测量级可控（数千条 ≈ 1MB）。
@@ -41,6 +57,9 @@ import type { ScannedSessionMeta } from './session-file-utils.js'
 interface CachedSessionMeta {
   mtimeMs: number
   size: number
+  /** 提取时刻 `.agent.json` 的 stat 快照（跨进程写方失效判定；undefined = sidecar 当时缺席）。 */
+  agentSidecarMtimeMs?: number
+  agentSidecarSize?: number
   meta: ScannedSessionMeta
 }
 // 导出供 file-utils 侧缓存治理调用点使用（persistSessionEnd / persistProjectBinding /
@@ -188,6 +207,24 @@ export function _resetSidecarWarnDedupForTest(): void {
 }
 
 export function readBindingSidecar<T>(sidecarPath: string, decode: (binding: unknown) => T | undefined): T | undefined {
+  // [C05-3 2c] 非常规文件（FIFO/socket/device）前置 lstat：不打开不挂起（readFileSync
+  // 打开 FIFO 会永久阻塞且角色推导读点在同步链上，无墙钟可依，ADR-0190）——按「绑定
+  // 缺失」降级（warn-once 含形态与恢复动作），与读失败同族 fail-visible。
+  try {
+    if (!lstatSync(sidecarPath).isFile()) {
+      warnSidecarDegradedOnce(
+        sidecarPath,
+        `sidecar path is not a regular file (${specialFileKindOf(sidecarPath)}) — binding treated as absent（恢复动作：移除或替换该非常规文件）`,
+      )
+      return undefined
+    }
+  } catch (e) {
+    // lstat ENOENT = 从未绑定的正常态，安静返回 undefined；非 ENOENT 与读失败同族 warn 一次并降级。
+    if (!isEnoent(e)) {
+      warnSidecarDegradedOnce(sidecarPath, `sidecar read failed (${toErrorMessage(e)})`)
+    }
+    return undefined
+  }
   let raw: string
   try {
     raw = readFileSync(sidecarPath, 'utf-8')

@@ -169,7 +169,7 @@ const workerLogSample: WorkflowRunEvent = {
   entry: { level: "error", message: "worker blew up" },
 };
 
-/** [subagent-model-switch §6.6] 覆盖记账帧样本（不进状态机；latestModelOverride 折叠消费）。 */
+/** [subagent-model-switch §6.6] 覆盖记录帧样本（不进状态机；latestModelOverride 折叠消费）。 */
 const modelOverrideSample: WorkflowRunEvent = {
   type: "model-override",
   seq: 13,
@@ -250,7 +250,7 @@ function labelOf(event: WorkflowRunEvent): string {
 // ── 词表 ─────────────────────────────────────────────────────
 
 describe("事件词表（D5 → [D4] 对齐 pi）", () => {
-  it("RUN_EVENT_TYPES 恰好 11 个成员（[D4] agent-* 对齐 + phase-*/run-interrupted/run-resumed 新增；armed 随 [D5] 删、member-pool 随 [D6] 绑定消解删；无 world-run 族——脚本 API 面无子进程调用通道；model-override 随 subagent-model-switch 覆盖记账新增、worker-log 随 [ADR-0094] 诊断日志持久化新增，两者均**不进状态机**故不占转移表行）", () => {
+  it("RUN_EVENT_TYPES 恰好 11 个成员（[D4] agent-* 对齐 + phase-*/run-interrupted/run-resumed 新增；armed 随 [D5] 删、member-pool 随 [D6] 绑定消解删；无 world-run 族——脚本 API 面无子进程调用通道；model-override 随 subagent-model-switch 覆盖记录新增、worker-log 随 [ADR-0094] 诊断日志持久化新增，两者均**不进状态机**故不占转移表行）", () => {
     expect(RUN_EVENT_TYPES).toEqual([
       "run-created",
       "phase-started",
@@ -667,7 +667,7 @@ describe("机器声明完整性", () => {
     expect(RUN_MACHINE.definition.errorPolicy).toBe("throw");
   });
 
-  it("机器事件词表 = 既有词表 SSOT（RUN_EVENT_TYPES ∪ CONTROL_TRIGGER_TYPES）去掉两个非转移事件（worker-log 诊断 / model-override 记账——与生命周期正交，不进转移裁决链）", () => {
+  it("机器事件词表 = 既有词表 SSOT（RUN_EVENT_TYPES ∪ CONTROL_TRIGGER_TYPES）去掉两个非转移事件（worker-log 诊断 / model-override 记录——与生命周期正交，不进转移裁决链）", () => {
     const ssot = new Set<string>([...RUN_EVENT_TYPES, ...CONTROL_TRIGGER_TYPES]);
     for (const event of RUN_MACHINE.events) {
       expect(ssot.has(event)).toBe(true);
@@ -1353,7 +1353,7 @@ describe("foldRunEventCheckpoint（seq 检查，D6 域 fold 去重）", () => {
       phaseStarted,
       { ...agentStarted, phase: "review" },
       { ...agentSettledCompleted, taskIndex: 0, ts: TS + 120_000 },
-      // 同名义新一轮 phase-started：先瞬态推导为收束（与 resume 重放不可区分）
+      // 同名义新一回合 phase-started：先瞬态推导为收束（与 resume 重放不可区分）
       { ...phaseStarted, seq: 10, ts: TS + 200_000 },
     ];
     const mid = foldRunEventCheckpoint(round1, () => {});
@@ -1465,7 +1465,55 @@ describe("foldRunEventCheckpoint（seq 检查，D6 域 fold 去重）", () => {
     expect(noRebind.asks.get(0)?.memberRecordId).toBe("sa-wf-member-1");
   });
 
-  it("[可视化 U1] agent-retrying 帧累计 attempts + 记 lastRetry（单值快照，多轮起止走事件流各帧）", () => {
+  it("[运行时事实字段] agent-started.callSite / dispatchChain / agentRef 落骨架行（原值透传，供 runtime 投影与调用点挂接）", () => {
+    const checkpoint = foldRunEventCheckpoint(
+      [
+        runCreated,
+        {
+          ...agentStarted,
+          seq: 4,
+          callSite: { line: 12, column: 9 },
+          dispatchChain: [{ line: 12, column: 9 }, { line: 40, column: 3 }],
+          agentRef: "/agents/reviewer-security.md",
+        },
+      ],
+      () => {},
+    );
+    const ask = checkpoint.asks.get(0);
+    expect(ask?.callSite).toEqual({ line: 12, column: 9 });
+    expect(ask?.dispatchChain).toEqual([{ line: 12, column: 9 }, { line: 40, column: 3 }]);
+    expect(ask?.agentRef).toBe("/agents/reviewer-security.md");
+  });
+
+  it("[运行时事实字段] 帧不带三字段（旧 journal / 无脚本帧 / 纯 prompt）→ 骨架行不造键", () => {
+    const checkpoint = foldRunEventCheckpoint([runCreated, agentStarted], () => {});
+    const ask = checkpoint.asks.get(0);
+    expect(ask).toBeDefined();
+    expect(ask).not.toHaveProperty("callSite");
+    expect(ask).not.toHaveProperty("dispatchChain");
+    expect(ask).not.toHaveProperty("agentRef");
+  });
+
+  it("[运行时事实字段] agentRef 缺省而坐标在场：三字段逐字段独立造键，不互相牵连", () => {
+    const checkpoint = foldRunEventCheckpoint(
+      [
+        runCreated,
+        {
+          ...agentStarted,
+          seq: 4,
+          callSite: { line: 3, column: 10 },
+          dispatchChain: [{ line: 3, column: 10 }, { line: 8, column: 7 }],
+        },
+      ],
+      () => {},
+    );
+    const ask = checkpoint.asks.get(0);
+    expect(ask?.callSite).toEqual({ line: 3, column: 10 });
+    expect(ask?.dispatchChain).toHaveLength(2);
+    expect(ask).not.toHaveProperty("agentRef");
+  });
+
+  it("[可视化 U1] agent-retrying 帧累计 attempts + 记 lastRetry（单值快照，多回合起止走事件流各帧）", () => {
     const checkpoint = foldRunEventCheckpoint(
       [runCreated, agentStarted, agentRetrying],
       () => {

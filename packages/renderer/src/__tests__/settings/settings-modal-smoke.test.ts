@@ -269,7 +269,7 @@ describe('SettingsModal 路径保存失败回弹（RD-4#1：失败强制回弹 U
 })
 
 
-/** 注入一个含模型的渠道 provider（引导卡 routeGuideVisible 判据 = 渠道有模型）。
+/** 注入一个含模型的渠道 provider（引导卡判据 = 渠道启用且至少一个模型启用，模型未设 enabled 键视为启用）。
  *  调用时点须在 mount+flush 之后：open watch immediate 的 refreshProviders 会以
  *  mock 空列表覆盖预置 providers。模型路由分区的两个 describe 共用。 */
 function seedProvider(): ProviderInfo {

@@ -9,6 +9,34 @@
   outline-offset: 2px;
 }
 
+/* ── 文档级 color 链（Wave-A P0-1）───────────────────────────
+   桌面 style.css「html, body, #app」段的 mobile 镜像缺位：桌面壳该段带
+   color: var(--neutral-fg)，mobile 壳此前只有 tokens 变量（tokens.css 镜像范围
+   = 变量段）无 base 段——任何未带 text-* 类的元素（ui Button ghost 图标钮、
+   lucide stroke=currentColor）沿继承链落到 UA 默认 #000，#242428 底对比
+   1.2:1 不可见（真机截图设置/新建/返回/更多/关闭钮与占位文案全黑的根因）。 */
+html,
+body,
+#app {
+  color: var(--neutral-fg);
+}
+
+/* 表单占位色单点定义（Wave-A P0-1「找到缺的定义点补上而非散点硬编码」）：ui
+   Input/Textarea 原语已自带 placeholder:text-neutral-mid（同值档），此规则兜住
+   未走原语 placeholder 类的输入面；值 = --neutral-mid 档（真机实测正确的
+   (148,148,148) 档）。 */
+::placeholder {
+  color: var(--neutral-mid);
+}
+
+/* 图标按钮缺省色（Wave-A P0-1）：ghost 变体不设字色（桌面靠 body 链），此前落
+   UA 黑。:where() 零特异性缺省——按钮上任何显式 text-* 类（quiet/destructive/
+   default 变体、svg 上的 text-accent chevron）结构性恒赢，只有「无字色类」的
+   ghost 图标钮落到 --neutral-ico 图标缺省档（§13.4 图标 token，mid 档校准）。 */
+:where(button) {
+  color: var(--neutral-ico);
+}
+
 /* reduced-motion 降级（§6.16：动效偏好下高度切换等动效瞬时完成）——用户系统级
    「减弱动态效果」开启时，全壳过渡/动画压到最短（不删 transition 属性本身，保住
    状态切换的正常完成信号，只去掉可感知运动）。 */

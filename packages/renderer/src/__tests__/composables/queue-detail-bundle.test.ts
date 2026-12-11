@@ -675,15 +675,15 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
   describe('useQueueRows · 单源派生视图过滤（D7）', () => {
     it('只收「非 direct 且未 delivered」条目，帧序保持（内核 FIFO 发送序）', () => {
       setProjection('s1', [
-        entry('d1', 'in-flight', 'direct'), // direct 投递路径：乐观气泡原位保留 → 不进队列区
+        entry('d1', 'delivering', 'direct'), // direct 投递路径：乐观气泡原位保留 → 不进队列区
         entry('q1', 'queued', 'queued', '排队消息'),
-        entry('f1', 'in-flight', 'steer', '投递中消息'),
+        entry('f1', 'delivering', 'steer', '投递中消息'),
         entry('x1', 'delivered', 'steer'), // 已送达：transcript 已入流 → 隐去
         entry('q2', 'failed', 'queued', '失败消息'),
       ])
       const { rows } = setup('s1')
       expect(rows.value.map((r) => r.clientUuid)).toEqual(['q1', 'f1', 'q2'])
-      expect(rows.value.map((r) => r.state)).toEqual(['queued', 'in-flight', 'failed'])
+      expect(rows.value.map((r) => r.state)).toEqual(['queued', 'delivering', 'failed'])
       expect(rows.value[0]!.preview).toBe('排队消息')
     })
 
@@ -697,7 +697,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
 
     it('deliveryQueueEntries 是过滤口径唯一定义点（core 下沉导出——QueueBubble 行渲染、ActivityStrip 计数与移动壳共用）', () => {
       const entries = [
-        entry('d1', 'in-flight', 'direct'),
+        entry('d1', 'delivering', 'direct'),
         entry('q1', 'queued', 'queued'),
         entry('x1', 'delivered', 'queued'),
       ]
@@ -731,7 +731,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
       const rows = [
         { clientUuid: 'q1', preview: 'm1', state: 'queued' as const },
         { clientUuid: 'f1', preview: 'm2', state: 'failed' as const },
-        { clientUuid: 'i1', preview: 'm3', state: 'in-flight' as const },
+        { clientUuid: 'i1', preview: 'm3', state: 'delivering' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
       expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'q1', 'i1'])
@@ -744,7 +744,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
         { clientUuid: 'q1', preview: 'm2', state: 'queued' as const },
         { clientUuid: 'q2', preview: 'm3', state: 'queued' as const },
         { clientUuid: 'q3', preview: 'm4', state: 'queued' as const },
-        { clientUuid: 'i1', preview: 'm5', state: 'in-flight' as const },
+        { clientUuid: 'i1', preview: 'm5', state: 'delivering' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
       expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'q1', 'q2', 'q3', 'i1'])

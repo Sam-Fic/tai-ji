@@ -375,6 +375,13 @@
 - **判定**：待验证（验收矩阵项）。
 - **退役条件**：验证完成。
 
+### 8.5 skill watcher darwin 恒走轮询（os-capability）
+
+- **差异**：`packages/runtime/src/services/skill-registry.ts` 的 chokidar watcher（全局 + 项目级共用 `WATCH_OPTIONS`）在 darwin 恒走轮询（`usePolling: true`，`interval` 1500ms）；非 darwin（inotify / ReadDirectoryChangesW）无此缺陷，保持原生事件。
+- **根因**：chokidar v4 无 native fsevents 绑定，macOS 的 fs.watch 底层是 libuv FSEvents，对「新建子目录」事件在 CPU 高负载下静默丢失（2026-12-08 dev-merge 质量门实测：coverage 插桩 + 3 worker 满并行跑 runtime 全套件时 W5a/W5b 双双 12s 零事件、其余 9787 用例全绿；同用例隔离跑亚秒级全绿——排除逻辑回归，确认为负载相关的 OS 级丢事件）。
+- **判定**：接受。轮询的 stat 扫描只可能迟到、不可能丢失：watch 范围 = scan 范围（少量 skill 小目录），单轮 readdir+stat 开销可忽略；检测延迟上界 = interval + DEBOUNCE_MS ≈ 1.8s，远小于真实 skill 变更的感知粒度；stat 不占 fd，不重蹈 2026-07-22 EMFILE 事故。平台判定收敛在 `WATCH_OPTIONS` 单点（全局 + 项目级 watcher 的唯一配置出口），挂载方不判断平台。契约回归检查 = `packages/runtime/test/skill-registry-watcher-real.test.ts`（W5a/W5b「新建子目录必触发 rescan」）。
+- **退役条件**：chokidar 恢复 native fsevents 绑定或 libuv fs.watch 修复负载下「新建子目录」事件丢失，届时 darwin 恢复原生事件，删除本条与对应白名单条目。
+
 ---
 
 ## 九、产品范围边界（非缺陷）

@@ -136,9 +136,12 @@ export async function waitForRenderSettled(page, { timeout = 15000, settleMs = 6
  * DOM 形态采样：rootSelector 作用域内的元素序列（tag / class / 尺寸 / 文本摘要），
  * 输出与基线同构的 JSON——基线与终态直接结构化 diff，替代人工截图判读。
  * 计算样式抽查面（display/overflow 等）按 selectorIncludes 追加，供表格 CSS 化类改动核对。
+ *
+ * styleProbeProps（L47）：可配置的计算样式属性集——GPU 枝的 content-visibility /
+ * animation-play-state / mask-image 判读按属性名声明，不在库里写死属性清单。
  */
-export async function sampleDomShape(page, { rootSelector = 'body', textLimit = 60, styleProbeSelectors = [] } = {}) {
-  return page.evaluate(({ rootSelector, textLimit, styleProbeSelectors }) => {
+export async function sampleDomShape(page, { rootSelector = 'body', textLimit = 60, styleProbeSelectors = [], styleProbeProps = [] } = {}) {
+  return page.evaluate(({ rootSelector, textLimit, styleProbeSelectors, styleProbeProps }) => {
     const root = document.querySelector(rootSelector)
     if (!root) return null
     const nodes = [...root.querySelectorAll('*')].map((el) => {
@@ -158,14 +161,145 @@ export async function sampleDomShape(page, { rootSelector = 'body', textLimit = 
       const el = document.querySelector(sel)
       if (!el) return { sel, found: false }
       const cs = getComputedStyle(el)
-      return { sel, found: true, display: cs.display, overflowX: cs.overflowX, maxWidth: cs.maxWidth, width: cs.width }
+      const probe = { sel, found: true, display: cs.display, overflowX: cs.overflowX, maxWidth: cs.maxWidth, width: cs.width }
+      for (const prop of styleProbeProps) probe[prop] = cs.getPropertyValue(prop)
+      return probe
     })
     return { rootSelector, count: nodes.length, nodes, styleProbes }
-  }, { rootSelector, textLimit, styleProbeSelectors })
+  }, { rootSelector, textLimit, styleProbeSelectors, styleProbeProps })
 }
 
-/** 统一落盘：JSON 与截图同目录同前缀（与验收产物命名约定一致，供结构化 diff）。 */
-export async function saveArtifacts(outDir, name, { page, domShape, consoleLines }) {
+/**
+ * CDP 长任务观测（chat-log P1 指标①，design.md 未决点 U6 / 论据 L47）。
+ *
+ * 两条互补通道：
+ * - `PerformanceObserver('longtask')`（页内）：>50ms 的主线程任务逐条计数，是「renderer
+ *   每秒长任务数」的直接事实源；longtask 在 Electron 42 的 renderer 里可用（实测通道）。
+ * - CDP `Performance.getMetrics`（域级）：TaskDuration / LayoutDuration / RecalcStyleDuration /
+ *   ScriptDuration 的进程累计值，作交叉校验（观测窗口内取差分）。
+ *
+ * 形态：`begin()` 在任何触发渲染的操作之前调用（PerformanceObserver 只能看到挂载后的事件），
+ * `end()` 返回两通道读数。页内 observer 的函数体必须自包含（page.evaluate 序列化无闭包）。
+ */
+export async function beginLongTaskWatch(page) {
+  await page.evaluate(() => {
+    const w = window
+    w.__longTasks = { count: 0, totalMs: 0, maxMs: 0 }
+    try {
+      const po = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration <= 0) continue
+          w.__longTasks.count += 1
+          w.__longTasks.totalMs += entry.duration
+          if (entry.duration > w.__longTasks.maxMs) w.__longTasks.maxMs = entry.duration
+        }
+      })
+      po.observe({ entryTypes: ['longtask'] })
+      w.__longTaskObserver = po
+    } catch {
+      /* 通道不可用：读数恒 0，由调用方按 degraded 处置 */
+    }
+  })
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const metricsBefore = await readPerformanceMetrics(cdp)
+  return { cdp, metricsBefore }
+}
+
+export async function endLongTaskWatch(page, watch) {
+  const inPage = await page.evaluate(() => {
+    const w = window
+    w.__longTaskObserver?.disconnect?.()
+    return { ...(w.__longTasks ?? { count: 0, totalMs: 0, maxMs: 0 }) }
+  })
+  const metricsAfter = await readPerformanceMetrics(watch.cdp)
+  return {
+    longTasks: inPage,
+    metricsDelta: diffPerformanceMetrics(watch.metricsBefore, metricsAfter),
+    metrics: metricsAfter,
+  }
+}
+
+async function readPerformanceMetrics(cdp) {
+  const { metrics } = await cdp.send('Performance.getMetrics')
+  const out = {}
+  for (const m of metrics) out[m.name] = m.value
+  return out
+}
+
+/** CDP Performance 指标差分（观测窗口内的累计增量；Timestamp/Timestamp 类不差分）。 */
+function diffPerformanceMetrics(before, after) {
+  const out = {}
+  for (const [k, v] of Object.entries(after)) {
+    const b = before[k]
+    if (typeof b !== 'number') continue
+    out[k] = Number((v - b).toFixed(4))
+  }
+  return out
+}
+
+/**
+ * CDP 合成层观测（chat-log P1 指标③ / GPU 枝 G1，论据 L47）。
+ *
+ * `LayerTree.enable` 后每帧的 `layerTreeDidChange` 就是一次合成器提交；本函数统计窗口内的
+ * 提交次数，并取携带 `layers` 列表的事件里的层数峰值 / 末值。
+ *
+ * **通道特性（实测，Electron 42）**：① 事件只在真实合成提交时出现——静态页面零事件，故采样
+ * 末端必须做一次确定性提交（`forceCompositingCommit`）才能稳定拿到全量层清单；② 并非每个
+ * 事件都携带 `layers` 数组（流式期的事件 params 恒空），携带的是末端那次提交。合成层常驻是
+ * GPU 成本的事实源——`mask-image` / `filter` / 动画中的 `transform` 都会把元素提成独立层
+ * （streaming-perf-design §6.1），GPU 枝改造前后的层数对照走同一通道。
+ */
+export async function beginLayerTreeWatch(page) {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('LayerTree.enable')
+  const seen = { commits: 0, peak: 0, last: 0, peakCommit: 0, peakLayers: [] }
+  const onEvent = (params) => {
+    seen.commits += 1
+    const layers = params?.layers
+    if (Array.isArray(layers)) {
+      seen.last = layers.length
+      if (layers.length > seen.peak) {
+        seen.peak = layers.length
+        seen.peakCommit = seen.commits
+        // 峰值层摘要（不存 CDP 原始对象、不做额外 CDP 往返）：层数回归时用于区分「多出的
+        // 是动画/滚动提层」还是「正文块被整体提层」，不改变 peak 口径，也不污染采样时序。
+        seen.peakLayers = layers.map((layer) => ({
+          backendNodeId: layer?.backendNodeId ?? 0,
+          width: layer?.width ?? 0,
+          height: layer?.height ?? 0,
+          drawsContent: layer?.drawsContent ?? false,
+          invisible: layer?.invisible ?? false,
+          paintCount: layer?.paintCount ?? 0,
+        }))
+      }
+    }
+  }
+  cdp.on('LayerTree.layerTreeDidChange', onEvent)
+  return {
+    cdp,
+    async end() {
+      cdp.off('LayerTree.layerTreeDidChange', onEvent)
+      await cdp.send('LayerTree.disable').catch(() => {})
+      return { ...seen }
+    },
+  }
+}
+
+/**
+ * 确定性合成提交（LayerTree 观测的末端锚点）：取一张视口裁图——截图强制走一遍合成器，
+ * 既保证静态窗口也有观测点，又让「携带 layers 列表的那次提交」稳定出现在采样末端
+ * （流式期的事件不携带层清单）。裁图而非全页：只付一次小图的代价。
+ */
+export async function forceCompositingCommit(page) {
+  try {
+    await page.screenshot({ clip: { x: 0, y: 0, width: 240, height: 240 } })
+  } catch {
+    /* 截图失败不影响其余指标 */
+  }
+}
+
+/** 统一落盘：JSON 与截图同目录同前缀（与验收产物命名约定一致，供结构化 diff）。 */export async function saveArtifacts(outDir, name, { page, domShape, consoleLines }) {
   mkdirSync(outDir, { recursive: true })
   if (domShape) writeFileSync(join(outDir, `${name}-dom.json`), JSON.stringify(domShape, null, 2))
   if (consoleLines) writeFileSync(join(outDir, `${name}-console.log`), consoleLines.join('\n') + '\n')

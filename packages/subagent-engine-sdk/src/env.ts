@@ -53,6 +53,14 @@ export const ENGINE_ENV_L0_INFRA_KEYS: readonly string[] = [
   // 引擎/嵌套 extension 是合法读者（transport 选择谓词 + engine_open 归属键）。
   'TAIJI_SUBAGENT_CONTROL_SOCKET',
   'TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID',
+  // [pi-invocation 锚定] runtime 注入的锚定 pi 可执行文件完整路径（findPiExecutable
+  // 产物——runtime-cache/<PI_VERSION>/pi-darwin-arm64）。引擎 pi-invocation 分支 3
+  // 优先消费，杜绝 PATH 兜底解析到用户全局 pi（任意版本/任意宿主形态）——2026-12-07
+  // 事故：nvm 全局 pi 1.1.0（Node 宿主）加载 staged network-proxy 的 undici 顶层
+  // import 解析失败，subagent 全量 2 秒即死。键名 SSOT = 本处；消费方 = pi-subagent-cli
+  // src/pi-invocation.ts。刻意不进 ENGINE_ENV_DENY_LIST：嵌套 task pi 继承同锚定
+  // （嵌套孙 pi 也必须锚定同一 binary，杜绝二级 PATH 兜底）。
+  'TAIJI_AGENT_PI_EXECUTABLE',
 ];
 
 /** buildEngineChildEnv 入参。 */
@@ -63,6 +71,8 @@ export interface EngineChildEnvOptions {
   engineNode?: string;
   /** L0：执行器为 Electron 二进制 → 注入 ELECTRON_RUN_AS_NODE=1 */
   electronRunAsNode?: boolean;
+  /** L0：锚定 pi 可执行文件完整路径（findPiExecutable 产物；缺省 = 引擎侧落 PATH 兜底分支） */
+  piExecutable?: string;
   /**
    * L0：引擎宿主（engine-host）进程的 env 透传通道。**注意它不是子代理身份通道**：
    * 引擎宿主是长驻进程（每窗口一个），而子代理身份（recordId / depth 等）是 per-run 的
@@ -158,6 +168,7 @@ function injectL0InfraKeys(
   if (opts.engineNode !== undefined) env.TAIJI_AGENT_ENGINE_NODE = opts.engineNode;
   if (opts.electronRunAsNode === true) env.ELECTRON_RUN_AS_NODE = "1";
   env.TAIJI_AGENT_SUBAGENT = "1";
+  if (opts.piExecutable !== undefined) env.TAIJI_AGENT_PI_EXECUTABLE = opts.piExecutable;
   if (opts.identityEnv !== undefined) {
     for (const [key, value] of Object.entries(opts.identityEnv)) {
       if (value !== undefined) env[key] = value;
@@ -199,7 +210,7 @@ export function buildEngineChildEnv(
   applyManifestAllowlist(env, opts);
 
   // L1 兜底复检：deny/剥除恒高于 manifest 放行——宽前缀（如声明 TAIJI_ 形态的
-  // 宽松清单）也不允许经 L2 把 deny 键带回来。L0 未注入，此轮只清 L2 写侧。
+  // 宽松清单）也不允许经 L2 把 deny 键带回来。L0 未注入，此回合只清 L2 写侧。
   deleteEnvKeysCaseInsensitive(env, ENGINE_ENV_DENY_LIST);
 
   // L0：基础设施键显式注入（最后写入 = 最高优先级）

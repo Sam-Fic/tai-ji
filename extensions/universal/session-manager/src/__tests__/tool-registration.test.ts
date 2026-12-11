@@ -22,7 +22,7 @@ const EXPECTED_TOOL_NAMES = [
 	"create_managed_session",
 	"send_to_session",
 	"read_session_history",
-	"list_my_sessions",
+	"list_sessions",
 	"get_session_status",
 	"abort_session",
 	"delete_session",

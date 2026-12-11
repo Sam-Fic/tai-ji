@@ -125,6 +125,16 @@
       ],
       "note": "2026-12-05 缺口候选收编：基础设施包（四消费方），小包 tsc 秒级"
     },
+    "typecheck::TypeCheck - quota-fetchers": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"typecheck:quota-fetchers\""
+        }
+      ],
+      "note": "2026-12-08 quota-fetchers-layer 拆包接线：能力层包（runtime 与守望 CLI 两消费方），独立包 tsconfig 不被任何包 include，小包 tsc 秒级"
+    },
     "typecheck::TypeCheck - extension-protocol": {
       "kind": "local",
       "surfaces": [
@@ -272,6 +282,29 @@
       "note": "2026-12-05 缺口候选收编：秒级套件，premerge 默认模式恒跑（与 mobile-renderer 同型）"
     },
     "test-state-machine::Slow-case gate (default track)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-slow-tests.mjs --if-fresh"
+        }
+      ]
+    },
+    "test-quota-fetchers::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装"
+    },
+    "test-quota-fetchers::Test": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "premerge",
+          "anchor": "run_step \"test:quota-fetchers\""
+        }
+      ],
+      "note": "2026-12-08 quota-fetchers-layer 拆包接线：秒级套件，premerge 默认模式恒跑（与 state-machine 同型）"
+    },
+    "test-quota-fetchers::Slow-case gate (default track)": {
       "kind": "local",
       "surfaces": [
         {
@@ -725,6 +758,16 @@
           "anchor": "check-rfl-parity.mjs"
         }
       ]
+    },
+    "invariants::Workflow scripts dialect lint gate (D-L)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-workflow-scripts.mjs"
+        }
+      ],
+      "note": "workflow-dag-packages-re §2.6 四门禁位之一；pre-commit 2g+ 段按 staged 触发（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖），CI 全量等价拦截（D7 通则）；.agents 源经 skills snapshot 物化，物化失败仅跳过该源"
     },
     "invariants::History read-model anti-regression guard (RL1)": {
       "kind": "local",

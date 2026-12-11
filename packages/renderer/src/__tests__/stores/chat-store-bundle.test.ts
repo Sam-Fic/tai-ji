@@ -497,7 +497,7 @@ describe('finalizeSession reason→终态映射', () => {
 describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('message.complete 后迟到 text_delta 被丢弃（content 不变）', () => {
+  it('message_end 定稿（textFinalized）后迟到 text_delta 被丢弃（content 不变；[chat-log T-a2] 块级门控换源）', () => {
     const store = useChatStore()
     const sid = 's1'
     store.applyMessageEvent(sid, {
@@ -508,7 +508,16 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
       type: 'message.text_delta',
       payload: { sessionId: sid, delta: '正常内容' },
     })
-    // 收尾
+    // 权威体定稿（块闭合 = message_end 应用，textFinalized 置位）
+    store.applyMessageEvent(sid, {
+      type: 'message.message_end',
+      payload: {
+        sessionId: sid,
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '正常内容' }], timestamp: 1 } },
+      },
+    })
     store.applyMessageEvent(sid, {
       type: 'message.complete',
       payload: { sessionId: sid, stopReason: 'end_turn' },
@@ -522,7 +531,7 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     expect(store.getMessages(sid)[0].content).toBe(contentBefore)
   })
 
-  it('message.complete 后迟到 thinking_delta 被丢弃', () => {
+  it('message_end 定稿后迟到 thinking_delta 被丢弃（[chat-log T-a2] 块级门控换源）', () => {
     const store = useChatStore()
     const sid = 's2'
     store.applyMessageEvent(sid, {
@@ -537,6 +546,16 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
       type: 'message.thinking_delta',
       payload: { sessionId: sid, delta: '正常思考' },
     })
+    // 权威体定稿（块闭合 = message_end 应用；载荷携带完整 thinking part，live ≡ reload）
+    store.applyMessageEvent(sid, {
+      type: 'message.message_end',
+      payload: {
+        sessionId: sid,
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e2', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'thinking', thinking: '正常思考' }], timestamp: 1 } },
+      },
+    })
     store.applyMessageEvent(sid, {
       type: 'message.complete',
       payload: { sessionId: sid, stopReason: 'end_turn' },
@@ -550,7 +569,7 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     expect(store.getMessages(sid)[0].thinking![0].content).toBe(thinkingBefore)
   })
 
-  it('message.complete 后迟到 tool_call_start 被丢弃（不新增 toolCall）', () => {
+  it('已终态 toolCall 不被迟到 tool_call_start 复活（[chat-log T-a2] C#9：start 不受块闭合门控，防复活幂等保留）', () => {
     const store = useChatStore()
     const sid = 's3'
     store.applyMessageEvent(sid, {
@@ -567,12 +586,15 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     })
     const tcCount = store.getMessages(sid)[0].toolCalls!.length
     expect(tcCount).toBe(1)
-    // 晚到 tool_call_start
+    // 晚到同 callId start：已终态（end_not_received）不倒退、不重插
     store.applyMessageEvent(sid, {
       type: 'message.tool_call_start',
-      payload: { sessionId: sid, entry: { type: 'toolCall', toolCallId: 'tc-late', toolName: 'read', arguments: {}, timestamp: new Date(0).toISOString() } },
+      payload: { sessionId: sid, entry: { type: 'toolCall', toolCallId: 'tc1', toolName: 'bash', arguments: {}, timestamp: new Date(0).toISOString() } },
     })
-    expect(store.getMessages(sid)[0].toolCalls!.length).toBe(1) // 不新增
+    expect(store.getMessages(sid)[0].toolCalls!.length).toBe(1) // 不新增（幂等校正）
+    // 帧校正语义：tool_end 未闭合（end_not_received 是 finalize 收尾值，非 end 记录）→
+    // 晚到 start 按 C#9 不受块闭合门控，按帧校正为 running
+    expect(store.getMessages(sid)[0].toolCalls![0].status).toBe('running')
   })
 
   it('message.complete 后迟到 tool_call_update 被丢弃', () => {
@@ -595,11 +617,11 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
       type: 'message.tool_call_update',
       payload: { sessionId: sid, toolCallId: 'tc1', detail: '进度' },
     })
-    // end_not_received 收尾态不被 update 覆盖（update handler sealed）
+    // end_not_received 收尾态不被 update 覆盖（[chat-log T-a2] 工具尾窗门控：状态非 running → 丢弃）
     expect(store.getMessages(sid)[0].toolCalls![0].status).toBe('end_not_received')
   })
 
-  it('message.error 后迟到 text_delta 被丢弃', () => {
+  it('message_end 定稿 + message.error 后迟到 text_delta 被丢弃（[chat-log T-a2] 块级门控换源）', () => {
     const store = useChatStore()
     const sid = 's5'
     store.applyMessageEvent(sid, {
@@ -609,6 +631,16 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     store.applyMessageEvent(sid, {
       type: 'message.text_delta',
       payload: { sessionId: sid, delta: '部分' },
+    })
+    // 权威体定稿（块闭合），失败回合 payload 随后到达
+    store.applyMessageEvent(sid, {
+      type: 'message.message_end',
+      payload: {
+        sessionId: sid,
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e5', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '部分' }], timestamp: 1, stopReason: 'error' } },
+      },
     })
     store.applyMessageEvent(sid, {
       type: 'message.error',
@@ -623,7 +655,7 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     expect(store.getMessages(sid)[0].content).toBe(contentBefore)
   })
 
-  it('message.stream_error 后迟到 text_delta 被丢弃', () => {
+  it('message_end 定稿 + message.stream_error 后迟到 text_delta 被丢弃（[chat-log T-a2] 块级门控换源）', () => {
     const store = useChatStore()
     const sid = 's6'
     store.applyMessageEvent(sid, {
@@ -633,6 +665,16 @@ describe('sealed guard（D-010：finalizeSession 后晚到事件幂等丢弃）'
     store.applyMessageEvent(sid, {
       type: 'message.text_delta',
       payload: { sessionId: sid, delta: '部分' },
+    })
+    // 权威体定稿（块闭合），流中断帧随后到达
+    store.applyMessageEvent(sid, {
+      type: 'message.message_end',
+      payload: {
+        sessionId: sid,
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e6', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '部分' }], timestamp: 1 } },
+      },
     })
     store.applyMessageEvent(sid, {
       type: 'message.stream_error',

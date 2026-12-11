@@ -80,6 +80,7 @@ import { computed, onScopeDispose, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronsLeft, ChevronsRight, Zap } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { splitCompositeModelId } from '@taiji/shared'
 import PlanQuotaItem from './PlanQuotaItem.vue'
 import {
   QUOTA_FLOAT_INSET_LEFT,
@@ -118,8 +119,7 @@ const currentProviderId = computed<string | null>(() => {
   const sid = props.sessionId
   if (!sid) return null
   const modelId = currentModelId.value ?? ''
-  const slash = modelId.indexOf('/')
-  return slash > 0 ? modelId.slice(0, slash) : null
+  return splitCompositeModelId(modelId).providerId ?? null
 })
 
 /** 刷新 tick（子项 watch 此值重查；不清缓存，旧数据保留到新数据到达） */

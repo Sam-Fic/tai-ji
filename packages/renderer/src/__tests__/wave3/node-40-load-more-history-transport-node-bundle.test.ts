@@ -525,7 +525,7 @@ describe('「加载更早」游标翻页（[u6] D4 中期）', () => {
     await loadMoreHistory(sid)
 
     // session.history 带 cursor（分区最旧消息的 piEntryId）
-    expect(chat.getHistory).toHaveBeenCalledWith(sid, { cursor: 'entry-8' })
+    expect(chat.getHistory).toHaveBeenCalledWith(sid, { cursor: 'entry-8', reason: 'load-more' })
 
     // P-paging：页前插在头部，分区顺序正确（页 + 原窗口），无重复
     const messages = store.getMessages(sid)
@@ -545,7 +545,7 @@ describe('「加载更早」游标翻页（[u6] D4 中期）', () => {
     vi.mocked(chat.getHistory).mockResolvedValue(windowReply([]))
     await loadMoreHistory(sid)
 
-    expect(chat.getHistory).toHaveBeenCalledWith(sid, { cursor: 'm1' })
+    expect(chat.getHistory).toHaveBeenCalledWith(sid, { cursor: 'm1', reason: 'load-more' })
   })
 
   it('空页（cursor 未命中 / 翻页到头）：分区不变 + 窗口收敛，不报错', async () => {

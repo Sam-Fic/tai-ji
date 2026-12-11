@@ -2128,6 +2128,51 @@ describe("model-switch-control", () => {
       expect(frame.error?.code).toBe("engine_run_failed");
     });
 
+    // [subagent-message-steer] server steer 分发三形态（能力位防御 / 实装漂移 / 正常路由）
+    it("引擎 steer 位非 native → steer 请求回 engine_capability_unsupported 结构化错误", async () => {
+      const engine = new PiEngine();
+      vi.spyOn(engine, "capabilities").mockReturnValue({
+        ...engine.capabilities(),
+        steer: "unsupported",
+      });
+      const sink = makeSink();
+      const server = new EngineProtocolServer({ write: sink.write, engine });
+      server.handleFrame({ id: 11, method: "steer", params: { runId: "rec-1", message: "m" } });
+      const frame = await sink.waitFor((f) => f.id === 11 && f.error !== undefined);
+      expect(frame.error?.code).toBe("engine_capability_unsupported");
+      expect(frame.error?.message).toContain("steer");
+    });
+
+    it("声明 native 但未实装 steer 成员（实装漂移）→ engine_run_failed 结构化错误，不崩", async () => {
+      const engine = new PiEngine();
+      (engine as { steer?: unknown }).steer = undefined;
+      const sink = makeSink();
+      const server = new EngineProtocolServer({ write: sink.write, engine });
+      server.handleFrame({ id: 12, method: "steer", params: { runId: "rec-1", message: "m" } });
+      const frame = await sink.waitFor((f) => f.id === 12 && f.error !== undefined);
+      expect(frame.error?.code).toBe("engine_run_failed");
+    });
+
+    it("正常路由：steer 请求 → PiEngine.steer → steerActiveChild（活跃子进程无登记 → delivered:false 应答）", async () => {
+      const engine = new PiEngine();
+      const sink = makeSink();
+      const server = new EngineProtocolServer({ write: sink.write, engine });
+      server.handleFrame({ id: 13, method: "steer", params: { runId: "rec-never-registered", message: "m" } });
+      const frame = await sink.waitFor((f) => f.id === 13 && f.result !== undefined);
+      const result = frame.result as { delivered: boolean; reason?: string };
+      expect(result.delivered).toBe(false);
+      expect(result.reason ?? "").toContain("no active child");
+    });
+
+    it("声明点镜像：PiEngine.capabilities().steer ↔ package.json manifest（位与通道成对进出）", () => {
+      const manifestPath = join(dirname(dirname(import.meta.dirname)), "package.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        taiji: { subagentEngine: { capabilities: { steer: string } } };
+      };
+      expect(manifest.taiji.subagentEngine.capabilities.steer).toBe("native");
+      expect(new PiEngine().capabilities().steer).toBe(manifest.taiji.subagentEngine.capabilities.steer);
+    });
+
     it("声明点两处镜像同批核对：PiEngine.capabilities().setModel ↔ package.json manifest（guide §3 纪律）", () => {
       // 本文件位于 <pkg>/src/__tests__；manifest 在 <pkg>/package.json
       const manifestPath = join(dirname(dirname(import.meta.dirname)), "package.json");

@@ -107,7 +107,7 @@ describe("raw-mirror", () => {
       other.tap(Buffer.from("x\n", "utf8"));
       other.dispose();
 
-      // 第二轮 run：writer 新建，但同一 recordId 的计数器已推进到 2
+      // 第二回合 run：writer 新建，但同一 recordId 的计数器已推进到 2
       const run2 = createRawMirrorWriter({
         recordId: "rec-reuse",
         sink,
@@ -208,7 +208,7 @@ describe("raw-mirror", () => {
       run1.tap(Buffer.from("b\n", "utf8"));
       run1.dispose();
 
-      // 第二轮 run：writer 重建，同一 recordId 的 stamp 接续
+      // 第二回合 run：writer 重建，同一 recordId 的 stamp 接续
       const run2 = createRawMirrorWriter({ recordId: "rec-reuse-model", sink, getModel: read });
       run2.tap(Buffer.from("c\n", "utf8"));
       run2.dispose();
@@ -389,7 +389,7 @@ describe("raw-mirror", () => {
   // ── 进程级共享 sink：per-run 回调不跨 run 滞留（C-U4） ──────────────────────
 
   describe("进程级共享 sink（C-U4：长驻引擎不累积监听器）", () => {
-    it("连续 15 个 run（create → dispose 循环）：listenerCount 恒为 1/1，注册表每轮归零", () => {
+    it("连续 15 个 run（create → dispose 循环）：listenerCount 恒为 1/1，注册表每回合归零", () => {
       const stream = new PassThrough();
       const sink = createSharedFd3Sink(stream);
       for (let i = 0; i < 15; i += 1) {
@@ -964,7 +964,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
     return () => {};
   }
 
-  /** 让出一轮 libuv 事件循环（真实 setImmediate——不受 vi 测试时钟接管）。 */
+  /** 让出一回合 libuv 事件循环（真实 setImmediate——不受 vi 测试时钟接管）。 */
   function nextImmediate(): Promise<void> {
     return new Promise((resolve) => setImmediate(resolve));
   }
@@ -1831,10 +1831,10 @@ describe("spawn-event-translator", () => {
   //
   // 判据（设计定稿）：最后一条 assistant 消息停因 ∈ {error, aborted} 或存在未消费的
   // 引擎 error 事件 → onErroredEnd（失败收口）→ endedCleanly=false → 退出码非 0 →
-  // 轮失败；settled 只是 run 结束事实，不再是任何置 0 依据。aborted 三源判别在同一
+  // 回合失败；settled 只是 run 结束事实，不再是任何置 0 依据。aborted 三源判别在同一
   // 收尾边沿裁决：宿主取消 > turn-limiter 耗尽（didAbort 事实位）> 引擎异常兜底；
   // 禁止把 aborted 一律记失败。结构化输入（rawStopReason/diagnostics）随事实携带
-  //（§3.3.2 停止丢弃）。P5 计账：失败尝试识别锚 = auto_retry_start 边界，turns 排除
+  //（§3.3.2 停止丢弃）。P5 统计：失败尝试识别锚 = auto_retry_start 边界，turns 排除
   // 失败尝试、usage 切片基与 retryAttempts 计数随 settled 快照传出。
   describe("[subagent-observability §3.3.1] 收尾边沿停因事实优先（表驱动）", () => {
     /** 标准错误 message_end 行（openai 兼容层 "<status>: <body>" 机读主通道形态）。 */
@@ -1910,7 +1910,7 @@ describe("spawn-event-translator", () => {
       h.feed(errorLine());
       h.feed(JSON.stringify({ type: "turn_end" }));
       h.feed(JSON.stringify({ type: "agent_end", willRetry: true, reason: "retryable" }));
-      expect(errored).toBeUndefined(); // 重试在途——非轮终
+      expect(errored).toBeUndefined(); // 重试在途——非回合结束
       h.feed(JSON.stringify({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 10, errorMessage: "429" }));
       // 最终尝试成功（非 error 停因到达 = 未消费 error 事实清除）
       h.feed(JSON.stringify({ type: "message_end", message: { usage: { input: 1 }, stopReason: "stop" } }));
@@ -1930,7 +1930,7 @@ describe("spawn-event-translator", () => {
       }> = [
         { name: "宿主取消信号置位 → host-cancel（中止非失败）", hostAborted: true, limiterAbort: false, expected: "host-cancel" },
         { name: "宿主取消 + limiter 同时置位 → 宿主取消优先", hostAborted: true, limiterAbort: true, expected: "host-cancel" },
-        { name: "limiter didAbort（宽限轮耗尽）→ turn-budget", hostAborted: false, limiterAbort: true, expected: "turn-budget" },
+        { name: "limiter didAbort（宽限回合耗尽）→ turn-budget", hostAborted: false, limiterAbort: true, expected: "turn-budget" },
         { name: "无前两者的 aborted → 引擎异常兜底", hostAborted: false, limiterAbort: false, expected: "engine" },
       ];
       for (const row of rows) {
@@ -1975,7 +1975,7 @@ describe("spawn-event-translator", () => {
       expect(snapshot).toMatchObject({ turnsAtSettle: 0, finalAttemptTurnBase: 0, retryAttempts: 0, stopReason: "stop" });
     });
 
-    it("P5 计账：auto_retry_start 边界后的 turns 才计入（失败尝试排除）+ retryAttempts 计数", () => {
+    it("P5 统计：auto_retry_start 边界后的 turns 才计入（失败尝试排除）+ retryAttempts 计数", () => {
       let snapshot: import("../spawn-event-translator.ts").SettledRoundSnapshot | undefined;
       const h = makeHarness({
         onAgentSettled: (s) => { snapshot = s; },
@@ -1992,7 +1992,7 @@ describe("spawn-event-translator", () => {
       h.feed(JSON.stringify({ type: "agent_settled" }));
 
       // record.turnCount 原始累计 2（reducer 语义不动）；快照排除失败尝试 → 1
-      expect(h.record.turnCount).toBe(0); // settled 后按轮清零（SP-9）
+      expect(h.record.turnCount).toBe(0); // settled 后按回合清零（SP-9）
       expect(snapshot?.turnsAtSettle).toBe(1);
       expect(snapshot?.finalAttemptTurnBase).toBe(1);
       expect(snapshot?.retryAttempts).toBe(1);
@@ -2005,15 +2005,15 @@ describe("spawn-event-translator", () => {
     const abortedLine = (): string =>
       JSON.stringify({ type: "message_end", message: { stopReason: "aborted", errorMessage: "aborted by user" } });
 
-    it("maxTurns 显式传参：宽限轮耗尽 → opts.abort 收到 {used, limit}（UC-9 缺省不传 = 管道禁用零 abort）", () => {
+    it("maxTurns 显式传参：宽限回合耗尽 → opts.abort 收到 {used, limit}（UC-9 缺省不传 = 管道禁用零 abort）", () => {
       const abortCalls: TurnBudgetExhaustion[] = [];
       const h = makeHarness({ maxTurns: 1, abort: (info) => abortCalls.push(info) });
       h.feed(JSON.stringify({ type: "turn_end" })); // steer（到达 maxTurns）
       h.feed(JSON.stringify({ type: "turn_end" })); // grace 0（显式缺省 2 未到）——不 abort
-      expect(abortCalls).toEqual([]); // 缺省宽限轮 2：steer 后两轮内不杀
-      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限第 2 轮耗尽 → abort
+      expect(abortCalls).toEqual([]); // 缺省宽限回合 2：steer 后两回合内不杀
+      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限第 2 回合耗尽 → abort
       expect(abortCalls).toEqual([{ used: 3, limit: 1 }]);
-      // unbounded 对照：maxTurns 缺省（不传）下同规模轮数零 abort（UC-9 默认行为不变）
+      // unbounded 对照：maxTurns 缺省（不传）下同规模回合数零 abort（UC-9 默认行为不变）
       const abortUnbounded: TurnBudgetExhaustion[] = [];
       const hu = makeHarness({ abort: (info) => abortUnbounded.push(info) });
       for (let i = 0; i < 10; i++) hu.feed(JSON.stringify({ type: "turn_end" }));
@@ -2029,9 +2029,9 @@ describe("spawn-event-translator", () => {
         onErroredEnd: (fact) => { errored = fact; },
       });
       h.feed(JSON.stringify({ type: "turn_end" })); // steer
-      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限轮 1 —— 不 abort
+      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限回合 1 —— 不 abort
       expect(abortCalls).toEqual([]);
-      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限轮 2 耗尽 → abort({used:3,limit:1})
+      h.feed(JSON.stringify({ type: "turn_end" })); // 缺省宽限回合 2 耗尽 → abort({used:3,limit:1})
       expect(abortCalls).toEqual([{ used: 3, limit: 1 }]);
       h.feed(abortedLine());
       h.feed(JSON.stringify({ type: "agent_end", willRetry: false, reason: "aborted" }));
@@ -2065,7 +2065,7 @@ describe("spawn-event-translator", () => {
   // P3：pi 1.0.0 _runAgentPrompt 循环（agent-session.js:1354-1368）——follow-up/steer
   // 队列非空时 agent_end 后 run 继续（agent.continue()），此刻 agent_end 是中间边沿；
   // 队列事实取自 queue_update 事件（_emitQueueUpdate 入队/出队逐帧刷新）。中间边沿不
-  // 判终（onAgentEnd/onErroredEnd 都不发），轮终判定留给队列排空后的末边沿。
+  // 判终（onAgentEnd/onErroredEnd 都不发），回合结束判定留给队列排空后的末边沿。
   // F1-32：auto_retry_start/end 边界帧翻译进 journal（{type:"auto_retry", phase, ...}），
   // 失败尝试轨迹不静默；帧为观测面，record 派生视图零写入（reducer no-op）。
   describe("[subagent-observability §3.3.1] P3 队列事实边沿门控 + auto_retry journal 帧", () => {
@@ -2166,7 +2166,7 @@ describe("spawn-event-translator", () => {
       h.feed(JSON.stringify({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 5, errorMessage: "boom" }));
       h.feed(JSON.stringify({ type: "auto_retry_end", success: false, attempt: 1, finalError: "boom" }));
 
-      // 帧本身不产生 turn / usage / toolCall（P5 计账锚在引擎收尾快照，不依赖宿主消费）
+      // 帧本身不产生 turn / usage / toolCall（P5 统计锚在引擎收尾快照，不依赖宿主消费）
       expect(h.events.filter((e) => e.type === "auto_retry")).toHaveLength(2);
       expect(h.record.turns).toHaveLength(1); // 仅失败尝试的 message_end 产出的 turn
       expect(JSON.stringify(h.record)).not.toContain("auto_retry");
@@ -2293,6 +2293,56 @@ describe("getPiInvocation", () => {
     const result = invocationOf(["node"], "/usr/bin/node", []);
     expect(result.command).toBe("pi");
     expect(result.args).toEqual([]);
+  });
+
+  // ── 分支 0：env 锚定（TAIJI_AGENT_PI_EXECUTABLE，runtime L0 注入）──
+  // 2026-12-07 undici 事故治本：打包态分支 3 走 PATH 按名 "pi" 兑底，用户 PATH 上
+  // 全局同名 pi 会静默劫持——env 锚定最高优先，资格 = basename 白名单 + 磁盘存在
+
+  it("env 锚定命中（白名单 basename + 磁盘存在）→ 锚定 binary <userArgs>，压过其余分支", () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-anchored-"));
+    tmpScript = path.join(tmpDir, "pi-darwin-arm64");
+    fs.writeFileSync(tmpScript, "#!/bin/sh");
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = tmpScript;
+    try {
+      // argv[1] 也命中 pi 入口白名单：锚定优先级高于分支 1 复现
+      tmpDir && fs.writeFileSync(path.join(tmpDir, "cli.js"), "// entry");
+      const result = invocationOf(
+        ["node", path.join(tmpDir, "cli.js")],
+        "/usr/bin/node",
+        ["--mode", "rpc"],
+      );
+      expect(result.command).toBe(tmpScript);
+      expect(result.args).toEqual(["--mode", "rpc"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
+  });
+
+  it("env 残留失效（磁盘不存在）→ 不劫持，回退既有分支链（PATH 兑底）", () => {
+    tmpScript = "";
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = "/nonexistent/pi-darwin-arm64";
+    try {
+      const result = invocationOf(["node"], "/usr/bin/node", ["--mode", "json"]);
+      expect(result.command).toBe("pi");
+      expect(result.args).toEqual(["--mode", "json"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
+  });
+
+  it("env basename 不在 pi 二进制白名单（任意同名义件）→ 不劫持，回退兑底", () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-anchor-invalid-"));
+    tmpScript = path.join(tmpDir, "my-tool.sh");
+    fs.writeFileSync(tmpScript, "#!/bin/sh");
+    process.env.TAIJI_AGENT_PI_EXECUTABLE = tmpScript;
+    try {
+      const result = invocationOf(["node"], "/usr/bin/node", ["--mode", "json"]);
+      expect(result.command).toBe("pi");
+      expect(result.args).toEqual(["--mode", "json"]);
+    } finally {
+      delete process.env.TAIJI_AGENT_PI_EXECUTABLE;
+    }
   });
 });
 

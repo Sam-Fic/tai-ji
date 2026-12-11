@@ -31,9 +31,15 @@ function makeStore(): { store: ChatStoreInstance; dispose: () => void } {
   return { store, dispose: () => scope.stop() }
 }
 
-/** 构造 complete user 消息（content: string） */
+/** 文件序号分配器（每测试重置；持久层消息必须带 ordinal，filelog 快照按它折叠） */
+let ordinalSeq = 0
+
+/** 测试共用的路径版本（filelog 快照基线；合并语义按同 instance 同 n 判「同路径」） */
+const PV = { instance: 'test', n: 0 }
+
+/** 构造 complete user 消息（content: string）；ordinal 自动分配 */
 function userMsg(id: string, content: string = 'hi'): Message {
-  return { id, role: 'user', content, status: 'complete', timestamp: 1 }
+  return { id, role: 'user', content, status: 'complete', timestamp: 1, ordinal: ordinalSeq++ }
 }
 
 /** 构造 streaming assistant 消息（可选 toolCalls / bashExecution overrides） */
@@ -41,9 +47,24 @@ function streamingAssistant(id: string, overrides: Partial<Message> = {}): Messa
   return { id, role: 'assistant', content: '', status: 'streaming', timestamp: 1, ...overrides }
 }
 
-/** 构造 complete assistant 消息（基线 / 分区共用形态） */
+/** 构造 complete assistant 消息（基线 / 分区共用形态）；ordinal 自动分配 */
 function completeAssistant(id: string, content = '回复'): Message {
-  return { id, role: 'assistant', content, status: 'complete', timestamp: 1 }
+  return { id, role: 'assistant', content, status: 'complete', timestamp: 1, ordinal: ordinalSeq++ }
+}
+
+/** 构造指定 ordinal 的 user 消息（窗口合并语义测试用：显式控制文件序） */
+function userMsgAt(id: string, ordinal: number, content: string = 'hi'): Message {
+  return { id, role: 'user', content, status: 'complete', timestamp: 1, ordinal }
+}
+
+/** 构造指定 ordinal 的 complete assistant 消息（窗口合并语义测试用） */
+function completeAssistantAt(id: string, ordinal: number, content = '回复'): Message {
+  return { id, role: 'assistant', content, status: 'complete', timestamp: 1, ordinal }
+}
+
+/** 构造指定 ordinal 的基线 user 消息（窗口合并语义测试用） */
+function baselineUserAt(entryId: string, ordinal: number, content = 'hi'): Message {
+  return { id: entryId, piEntryId: entryId, role: 'user', content, status: 'complete', timestamp: 1, ordinal }
 }
 
 /**
@@ -51,17 +72,9 @@ function completeAssistant(id: string, content = '回复'): Message {
  * 携带真实 pi entry id（piEntryId + entry 派生 id，uuidv7 空间）。
  */
 function baselineUser(entryId: string, content = 'hi'): Message {
-  return { id: entryId, piEntryId: entryId, role: 'user', content, status: 'complete', timestamp: 1 }
+  return { id: entryId, piEntryId: entryId, role: 'user', content, status: 'complete', timestamp: 1, ordinal: ordinalSeq++ }
 }
 
-/**
- * [steer-bubble u3/D3] 构造 live overlay user 消息（appendUser 投递形态）：
- * 客户端 `u-<uuid>` id，piEntryId 被剥除（store.ts appendUser 剥除点）——
- * 与基线 uuidv7 是两个永不相等的 id 空间，mergeBaselineWithLive 的未确认判据。
- */
-function overlayUser(id: string, content = 'hi'): Message {
-  return { id, role: 'user', content, status: 'complete', timestamp: 2 }
-}
 
 describe('createChatStore factory', () => {
   let sut: { store: ChatStoreInstance; dispose: () => void }
@@ -69,6 +82,7 @@ describe('createChatStore factory', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     setActivePinia(createPinia())
+    ordinalSeq = 0
     sut = makeStore()
   })
   afterEach(() => {
@@ -79,16 +93,16 @@ describe('createChatStore factory', () => {
   describe('messages 分区（hydrate / setMessages / appendUser）', () => {
     it('hydrate 注入历史 + isHydrated=true', () => {
       const sid = 's1'
-      sut.store.hydrate(sid, [userMsg('m1')])
+      sut.store.hydrate(sid, [userMsg('m1')], undefined, { pathVersion: PV, watermark: 1_000_000 })
       expect(sut.store.isHydrated(sid)).toBe(true)
       expect(sut.store.getMessages(sid)).toHaveLength(1)
     })
 
     it('hydrate 幂等检查（重复调用不二次注入）', () => {
       const sid = 's1'
-      const history = [userMsg('m1')]
-      sut.store.hydrate(sid, history)
-      sut.store.hydrate(sid, history)
+      const history = [userMsgAt('m1', 3)]
+      sut.store.hydrate(sid, history, undefined, { pathVersion: PV, watermark: 1_000_000 })
+      sut.store.hydrate(sid, history, undefined, { pathVersion: PV, watermark: 1_000_000 })
       expect(sut.store.getMessages(sid)).toHaveLength(1)
     })
 
@@ -102,45 +116,47 @@ describe('createChatStore factory', () => {
     })
 
     describe('reconcileHistory（后台 session 切入 reconcile，2026-08-22）', () => {
-      it('未 hydrate → 等价 hydrate（全量替换 + isHydrated 标记）', () => {
+      it('未 hydrate → 等价 hydrate（快照整体替换 + isHydrated 标记）', () => {
         const sid = 's1'
-        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')])
+        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], undefined, { pathVersion: PV, watermark: 1_000_000 })
         expect(sut.store.isHydrated(sid)).toBe(true)
         expect(sut.store.getMessages(sid)).toHaveLength(2)
       })
 
       it('已 hydrate + 无 streaming → 纯刷新到最新 entries（后台完成的 turn 可见）', () => {
         const sid = 's1'
-        sut.store.hydrate(sid, [userMsg('m1', '旧')])
+        // 同 ordinal（文件序不变）：刷新只覆盖内容，不产生前缀页保留
+        sut.store.hydrate(sid, [userMsgAt('m1', 3, '旧')], undefined, { pathVersion: PV, watermark: 1_000_000 })
         // 后台 turn 完成后 pi entries 新增 m2（getHistory 全量返回）
-        sut.store.reconcileHistory(sid, [userMsg('m1', '旧'), userMsg('m2', 'ls 输出')])
+        sut.store.reconcileHistory(sid, [userMsgAt('m1', 3, '旧'), userMsgAt('m2', 4, 'ls 输出')], undefined, { pathVersion: PV, watermark: 1_000_000 })
         const msgs = sut.store.getMessages(sid)
         expect(msgs).toHaveLength(2)
         expect(msgs[1].content).toBe('ls 输出')
       })
 
-      it('已 hydrate + 尾部 streaming 实体 → entry 基线 + streaming 追加其后（delta 不断链）', () => {
+      it('[chat-log T-a1] 已 hydrate + 尾部 streaming 实体 → 快照整体替换（合并启发式已删；在飞实体由快照 inflight 承载，T1）', () => {
         const sid = 's1'
         // 分区：完成 user + live streaming assistant（进行中，pi 无对应 entry）
-        sut.store.hydrate(sid, [userMsg('m1', 'q')])
-        sut.store.setMessages(sid, [userMsg('m1', 'q'), streamingAssistant('a-live', { content: '部分' })])
-        // getHistory 全量（pi entries 只到 m1，不含进行中消息）
-        sut.store.reconcileHistory(sid, [userMsg('m1', 'q')])
+        sut.store.hydrate(sid, [userMsgAt('m1', 3, 'q')], undefined, { pathVersion: PV, watermark: 1_000_000 })
+        sut.store.setMessages(sid, [userMsgAt('m1', 3, 'q'), streamingAssistant('a-live', { content: '部分' })])
+        // 快照（pi entries 只到 m1）：整体替换，无第二条合并路径——在飞消息不丢的保证 =
+        // 快照携带 inflight（chat-log T1 case）
+        sut.store.reconcileHistory(sid, [userMsgAt('m1', 3, 'q')], undefined, { pathVersion: PV, watermark: 1_000_000 })
         const msgs = sut.store.getMessages(sid)
-        expect(msgs).toHaveLength(2)
-        expect(msgs[1]).toMatchObject({ id: 'a-live', status: 'streaming', content: '部分' })
-        // isGenerating 保持 true（后续 text_delta 检查不丢流）
-        expect(sut.store.isGenerating(sid)).toBe(true)
+        expect(msgs).toHaveLength(1)
+        expect(msgs[0]!.id).toBe('m1')
+        expect(msgs.some((m) => m.id === 'a-live')).toBe(false)
+        expect(sut.store.isGenerating(sid)).toBe(false)
       })
 
       it('已 hydrate + streaming 实体不在尾部（后面有完成消息）→ 不保留', () => {
         const sid = 's1'
-        sut.store.hydrate(sid, [userMsg('m1')])
+        sut.store.hydrate(sid, [userMsgAt('m1', 3)], undefined, { pathVersion: PV, watermark: 1_000_000 })
         sut.store.setMessages(sid, [
           streamingAssistant('a-stale'),
-          userMsg('m2', '后到的完成消息'),
+          userMsgAt('m2', 4, '后到的完成消息'),
         ])
-        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2', '后到的完成消息')])
+        sut.store.reconcileHistory(sid, [userMsgAt('m1', 3), userMsgAt('m2', 4, '后到的完成消息')], undefined, { pathVersion: PV, watermark: 1_000_000 })
         // 非尾部 streaming（历史中间态）不保留——entry 基线为准确相
         expect(sut.store.getMessages(sid)).toHaveLength(2)
         expect(sut.store.getMessages(sid)[0].id).toBe('m1')
@@ -148,15 +164,16 @@ describe('createChatStore factory', () => {
 
       it('[u6/A5b 核心回归] 翻页前插更早历史后，窗口 reconcile（truncated=true）不清历史', () => {
         const sid = 's1'
-        // 1. hydrate 最近窗口（getHistory 双预算窗口响应）
-        sut.store.hydrate(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
-        // 2. 「加载更早」游标翻页前插更早历史（runtime 游标页 = 锚点之前的窗口）
-        sut.store.prependHistory(sid, [userMsg('m0', '更早')])
+        // 显式文件序：m0@0 < m1@1 < m2@2（窗口合并按 ordinal 判前缀页）
+        // 1. hydrate 最近窗口（getHistory 双预算窗口响应；windowStart = 1）
+        sut.store.hydrate(sid, [userMsgAt('m1', 1), userMsgAt('m2', 2)], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { pathVersion: PV, watermark: 1_000_000 })
+        // 2. 「加载更早」游标翻页前插更早历史（runtime 游标页 = 锚点之前的窗口；filelog
+        // 前缀页带 ordinal 与 pathVersion，applyFileLogPrepend 收进持久层）
+        sut.store.prependHistory(sid, [userMsgAt('m0', 0, '更早')], { pathVersion: PV, watermark: 1_000_000, prepend: true })
         expect(sut.store.getMessages(sid)).toHaveLength(3)
-        // 3. 切走切回：reconcile 窗口响应（truncated=true）→ [u6] 仅合并覆盖最近窗口，
-        //    已加载的更早历史保留（设计 A5b：翻页 → 切出 → 切回更早历史仍在——
-        //    [HISTORICAL] 旧行为「整量替换抹掉 m0」已随 u6 合并语义改造废除）
-        sut.store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
+        // 3. 切走切回：reconcile 窗口响应（truncated=true）→ 同 pathVersion 的窗口折叠，
+        //    窗口起点之前的已加载前缀页保留（翻页 → 切出 → 切回更早历史仍在）
+        sut.store.reconcileHistory(sid, [userMsgAt('m1', 1), userMsgAt('m2', 2)], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { pathVersion: PV, watermark: 1_000_000 })
         expect(sut.store.getMessages(sid)).toHaveLength(3)
         expect(sut.store.getMessages(sid).map((m) => m.id)).toEqual(['m0', 'm1', 'm2'])
         expect(sut.store.getMessages(sid)[0]!.content).toBe('更早')
@@ -170,10 +187,11 @@ describe('createChatStore factory', () => {
       describe('基线前置替换信号（getBaselinePrependTick）', () => {
         it('全量基线替换头部插入更早历史 → tick 递增', () => {
           const sid = 's1'
-          // 基线替换形态：hydrate 尾读窗口（最近 2 条）→ reconcile 基线替换（基线多出更早 e0）
-          sut.store.hydrate(sid, [baselineUser('e1'), baselineUser('e2')])
+          // 基线替换形态：hydrate 窗口（e1@1/e2@2）→ reconcile 基线多出更早 e0@0（窗口
+          // 起点 1 之前的前缀页由持久层保留，投影头部插入更早历史）
+          sut.store.hydrate(sid, [baselineUserAt('e1', 1), baselineUserAt('e2', 2)], undefined, { pathVersion: PV, watermark: 1_000_000, windowStartOrdinal: 1 })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
-          sut.store.reconcileHistory(sid, [baselineUser('e0'), baselineUser('e1'), baselineUser('e2')])
+          sut.store.reconcileHistory(sid, [baselineUserAt('e0', 0), baselineUserAt('e1', 1), baselineUserAt('e2', 2)], undefined, { pathVersion: PV, watermark: 1_000_000, windowStartOrdinal: 0 })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(1)
           // 分区头部确为插入的更早历史（形态自证：不是等长刷新）
           expect(sut.store.getMessages(sid)[0]!.id).toBe('e0')
@@ -182,302 +200,18 @@ describe('createChatStore factory', () => {
         it('hydrate 首次填充 / keptEarlier 窗口合并 / 等长刷新均不触发', () => {
           const sid = 's2'
           // ① 首次 hydrate（分区空 → 非空）：无前置插入语义（列表初次填充，virtua :key=session 重建）
-          sut.store.hydrate(sid, [baselineUser('e1'), baselineUser('e2')])
+          sut.store.hydrate(sid, [baselineUserAt('e1', 1), baselineUserAt('e2', 2)], undefined, { pathVersion: PV, watermark: 1_000_000 })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
           // ② 翻页前插后窗口 reconcile（truncated=true，keptEarlier 保留路径）：头部原样保留
-          sut.store.prependHistory(sid, [baselineUser('e0')])
-          sut.store.reconcileHistory(sid, [baselineUser('e1'), baselineUser('e2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
+          sut.store.prependHistory(sid, [baselineUserAt('e0', 0)], { pathVersion: PV, watermark: 1_000_000, prepend: true })
+          sut.store.reconcileHistory(sid, [baselineUserAt('e1', 1), baselineUserAt('e2', 2)], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { pathVersion: PV, watermark: 1_000_000 })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
           // ③ 等长刷新（重连对账形态：同基线整体合并，长度不变）
-          sut.store.reconcileHistory(sid, [baselineUser('e0'), baselineUser('e1'), baselineUser('e2')])
+          sut.store.reconcileHistory(sid, [baselineUserAt('e0', 0), baselineUserAt('e1', 1), baselineUserAt('e2', 2)], undefined, { pathVersion: PV, watermark: 1_000_000 })
           expect(sut.store.getBaselinePrependTick(sid)).toBe(0)
         })
       })
 
-      // ── [steer-bubble u3 / D3]
-      //    两步合并快照序列：①尾部保护段收集（streaming assistant ∨ 未确认 user）
-      //    ②user 正序-尾窗对齐去重（a=min(n,k)，保护段正数 1..a ↔ 基线尾部 k−a+1..k
-      //    逐位剔除）。四类快照序列 + 已知边界逐一覆盖（F2：切入刷新不抹已投递气泡、
-      //    不双计）。分区构造：已确认头部（带 piEntryId）+ live overlay 尾部（u- id）。──
-      describe('两步合并快照序列（u3/D3：尾部保护 + user 正序-尾窗对齐去重）', () => {
-        it('全对齐 n=k：快照含全部新投递 → overlay 全剔，基线版本显示（无双计）', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          // live 分区：两条 steer 相继投递（appendUser overlay，客户端 id + 无 piEntryId）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-ov1', '注意用中文'),
-            overlayUser('u-ov2', '顺便看下配置'),
-          ])
-          // 快照已含全部两条投递（n=k=2）
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-r1', '注意用中文'),
-            baselineUser('ent-r2', '顺便看下配置'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs).toHaveLength(4)
-          // 每条文本恰一次（无双计）。overlay 全剔语义 = 消费其基线副本（内容随基线权威）；
-          // [turn-key 身份保留] 后副本沿用分区已建立的客户端 id（id 不再换空间）
-          expect(msgs.filter((m) => m.content === '注意用中文')).toHaveLength(1)
-          expect(msgs.filter((m) => m.content === '顺便看下配置')).toHaveLength(1)
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m1', 'ent-a1', 'u-ov1', 'u-ov2'])
-        })
-
-        it('部分滞后 n>k>0：快照在两次落盘之间取得 → s1_ov 剔、s2_ov 留（方向不能倒）', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-s1', '第一条'),
-            overlayUser('u-s2', '第二条'),
-          ])
-          // 快照含 s1 不含 s2（k=1 < n=2）
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-s1', '第一条'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          // 正序-尾窗对齐：s1_ov ↔ s1_real 剔除、s2_ov 保留（快照全缺它）。
-          // [turn-key 身份保留] 被剔除的 s1_ov 以其已建立 id 显示基线副本
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m1', 'ent-a1', 'u-s1', 'u-s2'])
-          expect(msgs.filter((m) => m.content === '第一条')).toHaveLength(1) // 无双计
-          expect(msgs.filter((m) => m.content === '第二条')).toHaveLength(1) // 不丢
-          // 方向断言：倒序对齐（D3 不采用项）会把 s2_ov 错配 s1_real——上面两条恰捕获
-        })
-
-        it('基线多含 n<k：快照尾部比保护段多 → overlay 剔除，纯基线刷新（无双计）', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          // 分区只余 s1 的 overlay（s2 的 overlay 尚未插入，n=1）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-s1', '第一条'),
-          ])
-          // 快照已含 s1 + s2 两条落盘（k=2 > n=1）
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-s1', '第一条'),
-            baselineUser('ent-s2', '第二条'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs).toHaveLength(4)
-          // overlay 被基线版本覆盖（内容权威）；[turn-key 身份保留] id 沿用分区已建立 id
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m1', 'ent-a1', 'u-s1', 'ent-s2'])
-          expect(msgs.filter((m) => m.content === '第一条')).toHaveLength(1)
-          expect(msgs.filter((m) => m.content === '第二条')).toHaveLength(1)
-        })
-
-        it('全缺 k=0：快照全缺（尾部非 user）→ 保护段全保留（G4 不抹已投递气泡）', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-s1', '第一条'),
-            overlayUser('u-s2', '第二条'),
-          ])
-          // 快照尾部是 assistant（两次投递均未落盘，k=0）
-          sut.store.reconcileHistory(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m1', 'ent-a1', 'u-s1', 'u-s2'])
-        })
-
-        it('已知边界：跨 turn 重发相同文本 → 数量对齐误剔新 overlay，不丢消息不重复（以基线旧版本显示）', () => {
-          const sid = 's1'
-          // 旧 turn 已落盘同文本 user
-          sut.store.hydrate(sid, [
-            baselineUser('ent-m0', 'q1'),
-            completeAssistant('ent-a0', '旧回复'),
-            baselineUser('ent-old', '重发这句'),
-          ])
-          // 跨 turn 重发相同文本（新 overlay 进保护段；新 entry 尚未落盘）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m0', 'q1'),
-            completeAssistant('ent-a0', '旧回复'),
-            baselineUser('ent-old', '重发这句'),
-            overlayUser('u-new', '重发这句'),
-          ])
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m0', 'q1'),
-            completeAssistant('ent-a0', '旧回复'),
-            baselineUser('ent-old', '重发这句'),
-          ])
-          // D3 已知边界：n=k=1 但基线那条属旧 turn——新 overlay 被误剔，消息暂以基线
-          // 旧版本显示（位置在历史区）；断言硬约束 = 不丢消息不重复（恰显示一次）
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs).toHaveLength(3)
-          expect(msgs.filter((m) => m.content === '重发这句')).toHaveLength(1)
-        })
-
-        it('F2 组合形态：streaming assistant + 未确认 user 同保护段 → overlay 剔、streaming 保留不断链', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          // F2 窗口：turn 进行中（a-live streaming）+ steer 投递 overlay 追加其后
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            streamingAssistant('a-live', { content: '生成中' }),
-            overlayUser('u-s1', '注意用中文'),
-          ])
-          // 快照已含 s1 落盘（pi 投递即 append）；a-live entry 未完成不在快照
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-s1', '注意用中文'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs).toHaveLength(4)
-          // s1 双通道收敛为基线版本一条（overlay 剔除，无双计）
-          expect(msgs.filter((m) => m.content === '注意用中文')).toHaveLength(1)
-          // streaming 实体保留（后续 text_delta 检查不丢流）
-          expect(msgs[3]).toMatchObject({ id: 'a-live', status: 'streaming', content: '生成中' })
-          expect(sut.store.isGenerating(sid)).toBe(true)
-        })
-
-        // ── [steer-bubble Gate B 修复 2026-08-30] 文本多重集第三判据回归（AC-2 实跑
-        //    R3 双计：pi 文件领先 live 帧流 + overlay 身份判据结构性永假）──
-
-        it('基线领先且尾部为 assistant（k=0）：overlay 文本命中基线副本 → 剔除无双计（AC-2 R3 场景）', () => {
-          const sid = 's1'
-          // 上一轮已合并的基线派生视图头部
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          // 本轮：send 乐观 overlay + turn 进行中（多消息 turn 首个 assistant 已在 live 流式）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-p', 'AC2-R3-PROMPT'),
-            streamingAssistant('a-tool', { content: '工具调用中' }),
-          ])
-          // 快照取得时 message_end(user) 已落盘、turn 首个 assistant 定稿也已落盘——
-          // 基线领先 live 帧流，且基线尾部是 assistant（k=0，数量对齐失效窗口）
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-p', 'AC2-R3-PROMPT'),
-            completeAssistant('ent-a-tool', '工具调用结果'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          // 修复前：k=0 → a=0 → overlay 保留 → 'AC2-R3-PROMPT' 双计（前端 2 条 / pi 1 条）
-          expect(msgs.filter((m) => m.content === 'AC2-R3-PROMPT')).toHaveLength(1)
-          // [turn-key 身份保留] 文本命中的 overlay 被基线副本替换（无双计），但分区已建立的
-  // 消息 id（live clientUuid）带到合并结果——piEntryId 仍随基线副本（后续 reconcile 身份命中）
-          const merged = msgs.find((m) => m.content === 'AC2-R3-PROMPT')
-          expect(merged).toMatchObject({ id: 'u-p', piEntryId: 'ent-p' })
-          // streaming 实体保留（live-only，基线没有进行中副本）
-          expect(msgs.some((m) => m.id === 'a-tool' && m.status === 'streaming')).toBe(true)
-        })
-
-        it('同文本双投递中窗切换（AC-2b）：[T,T] overlay、基线只含 1×T → 两条各显一次', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1'), completeAssistant('ent-a1', '先答复')])
-          // 两条同文本 steer 相继投递显示（appendUser overlay ×2）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            overlayUser('u-t1', '同文本'),
-            overlayUser('u-t2', '同文本'),
-          ])
-          // 切换窗口快照：首条已落盘、次条未落盘（基线 1×T）
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            completeAssistant('ent-a1', '先答复'),
-            baselineUser('ent-t1', '同文本'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          // 文本判据消费 1×T（u-t1 确认）+ 步骤② k 排除已消费副本 → u-t2 保留：
-          // 基线 1 条 + overlay 1 条 = 恰两条（次条落盘后下一轮 reconcile 收敛为基线版）
-          expect(msgs.filter((m) => m.content === '同文本')).toHaveLength(2)
-          expect(msgs.some((m) => m.id === 'u-t2')).toBe(true)
-          // [turn-key 身份保留] u-t1 的文本命中副本以分区已建立 id 显示（不再换成基线 id），
-          // piEntryId 仍随基线副本
-          const t1 = msgs.find((m) => m.id === 'u-t1')
-          expect(t1).toMatchObject({ piEntryId: 'ent-t1' })
-        })
-
-        it('[turn-key 身份保留] hydrated reconcile 不换 live 消息 id（turn-expansion key 稳定性）', () => {
-          const sid = 's1'
-          // 首轮切入：基线注入（entry id 空间）
-          sut.store.hydrate(sid, [baselineUser('ent-m0', '早问'), completeAssistant('ent-a0', '早答')])
-          // live 期新增 turn（live id 空间：user = 投递标记 clientUuid、assistant = a-<uuid>）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m0', '早问'),
-            completeAssistant('ent-a0', '早答'),
-            overlayUser('u-live-1', '新问'),
-            completeAssistant('a-live-1', '新答'),
-          ])
-          // hydrated reconcile（重连对账 / 终态恢复 / 驻留切回共用通路）：基线已含 live turn 落盘副本
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m0', '早问'),
-            completeAssistant('ent-a0', '早答'),
-            baselineUser('ent-live-1', '新问'),
-            completeAssistant('ent-live-a1', '新答'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          // 内容随基线权威（4 条、无重复）。user 命中（文本配对）保留分区已建立 id——
-          // turnStableId = user.id（M5 stable-key）稳定，turn-expansion 展开态跨 reconcile 不挂空；
-          // assistant 无配对键，维持基线副本 id（turn key 不依赖它）
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m0', 'ent-a0', 'u-live-1', 'ent-live-a1'])
-          // 身份随基线补全：命中副本带 piEntryId，下一轮 reconcile 走 identity 命中同 id 不变
-          expect(msgs[2]).toMatchObject({ piEntryId: 'ent-live-1' })
-          // 二次 reconcile（幂等）：user id 仍稳定
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m0', '早问'),
-            completeAssistant('ent-a0', '早答'),
-            baselineUser('ent-live-1', '新问'),
-            completeAssistant('ent-live-a1', '新答'),
-          ])
-          expect(sut.store.getMessages(sid).map((m) => m.id)).toEqual(['ent-m0', 'ent-a0', 'u-live-1', 'ent-live-a1'])
-        })
-
-        it('dup overlay 透明跳过：文本确认副本位于 streaming assistant 之前 → streaming 仍受保护', () => {
-          const sid = 's1'
-          sut.store.hydrate(sid, [baselineUser('ent-m1', 'q1')])
-          // 形态：send 乐观 overlay（基线已含）→ streaming 追加其后（F2 组合的 dup 变体）
-          sut.store.setMessages(sid, [
-            baselineUser('ent-m1', 'q1'),
-            overlayUser('u-p', 'AC2-R3-PROMPT'),
-            streamingAssistant('a-live', { content: '生成中' }),
-          ])
-          sut.store.reconcileHistory(sid, [
-            baselineUser('ent-m1', 'q1'),
-            baselineUser('ent-p', 'AC2-R3-PROMPT'),
-            completeAssistant('ent-a-half', '定稿'),
-          ])
-          const msgs = sut.store.getMessages(sid)
-          // dup overlay 剔除且不中断 walk——streaming 实体保留（在 dup 之前也受保护）
-          expect(msgs.filter((m) => m.content === 'AC2-R3-PROMPT')).toHaveLength(1)
-          expect(msgs.some((m) => m.id === 'a-live' && m.status === 'streaming')).toBe(true)
-          expect(sut.store.isGenerating(sid)).toBe(true)
-        })
-
-        it('hydrate 复用同规则：未 hydrate 分区持 live 实体 + 快照全缺 → 不抹（G4 首入窗口）', () => {
-          const sid = 's1'
-          // 新 session：send 乐观 overlay + streaming 先于 hydrate 到达
-          sut.store.setMessages(sid, [overlayUser('u-s1', '注意用中文'), streamingAssistant('a-live', { content: '生成中' })])
-          // 首入快照全缺（pi 文件延迟写入：首条 assistant 消息前文件可能不存在）
-          sut.store.hydrate(sid, [baselineUser('ent-m1', '旧问'), completeAssistant('ent-a1', '旧答')])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs.map((m) => m.id)).toEqual(['ent-m1', 'ent-a1', 'u-s1', 'a-live'])
-          expect(sut.store.isHydrated(sid)).toBe(true)
-          expect(sut.store.isGenerating(sid)).toBe(true)
-        })
-
-        it('hydrate 复用去重：快照已含投递 user 时 overlay 剔除（不双计）', () => {
-          const sid = 's2'
-          sut.store.setMessages(sid, [overlayUser('u-s1', '注意用中文')])
-          sut.store.hydrate(sid, [baselineUser('ent-m1', '旧问'), baselineUser('ent-s1', '注意用中文')])
-          const msgs = sut.store.getMessages(sid)
-          expect(msgs).toHaveLength(2)
-          expect(msgs.filter((m) => m.content === '注意用中文')).toHaveLength(1)
-        })
-      })
     })
 
     it('appendUser 返回 id（u- 前缀）+ 注入 complete user 消息（segments 保留）', () => {
@@ -602,36 +336,35 @@ describe('createChatStore factory', () => {
   // [u6 退役] hydrate 尾窗锚 describe（W5 D5）已随游标翻页改造删除（锚无消费方，
   // hydrateAnchors/getHydrateAnchor 全链退役）——窗口合并语义用例见下方 describe。
 
-  describe('reconcileHistory 窗口合并语义（[u6] crash-resilience §3.3 D4：truncated=true 仅合并覆盖最近窗口）', () => {
-    it('切分锚 = 窗口首条消息身份：锚之前的更早历史原样保留，窗口段被响应刷新', () => {
+  describe('reconcileHistory 窗口合并语义（filelog：同 pathVersion 保留窗口起点前的前缀页）', () => {
+    it('同 pathVersion 窗口响应：窗口起点之前的更早历史保留，窗口段被响应刷新', () => {
       const sid = 's1'
-      // 已 hydrate + 翻页加载了更早历史（m-early）；分区含更早段 + 旧窗口段
-      sut.store.hydrate(sid, [userMsg('m1', '窗口一'), userMsg('m2', '窗口二')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
-      sut.store.prependHistory(sid, [userMsg('m-early', '更早')])
-      // 窗口响应：新窗口 m1'（内容刷新）/m2，首条身份 = m1
-      sut.store.reconcileHistory(sid, [userMsg('m1', '窗口一刷新'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
+      // 已 hydrate（windowStart = m1 的 ordinal）+ 翻页加载了更早历史（m-early）
+      sut.store.hydrate(sid, [userMsgAt('m1', 1, '窗口一'), userMsgAt('m2', 2, '窗口二')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 }, { pathVersion: PV, watermark: 1_000_000 })
+      sut.store.prependHistory(sid, [userMsgAt('m-early', 0, '更早')], { pathVersion: PV, watermark: 1_000_000, prepend: true })
+      // 窗口响应：同 pathVersion、窗口起点 1 → ordinal 0 的前缀页保留，窗口段刷新
+      sut.store.reconcileHistory(sid, [userMsgAt('m1', 1, '窗口一刷新'), userMsgAt('m2', 2)], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 }, { pathVersion: PV, watermark: 1_000_000 })
       const msgs = sut.store.getMessages(sid)
-      // 更早历史保留 + 窗口段刷新（禁止整体替换）
+      // 更早历史保留 + 窗口段刷新
       expect(msgs.map((m) => m.id)).toEqual(['m-early', 'm1', 'm2'])
       expect(msgs[0]!.content).toBe('更早')
       expect(msgs[1]!.content).toBe('窗口一刷新')
     })
 
-    it('切分锚未命中（窗口首条不在分区）→ 退化为整体合并（窗口覆盖全部分区）', () => {
+    it('pathVersion 变化（路径变更）→ 前缀页丢弃、整体替换', () => {
       const sid = 's1'
-      // 分区以 assistant 结尾（无尾部 user 保护段——mergeBaselineWithLive 现状语义）
-      sut.store.hydrate(sid, [userMsg('m1'), completeAssistant('a1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      // 响应窗口全新（如 session 文件被外部改写）：无锚可切 → 整体替换语义
-      sut.store.reconcileHistory(sid, [userMsg('m9', '全新窗口'), completeAssistant('a9')], { truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+      sut.store.hydrate(sid, [userMsgAt('m1', 1), completeAssistantAt('a1', 2)], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 }, { pathVersion: PV, watermark: 1_000_000 })
+      // 响应窗口全新（如 session 文件被外部改写）：pathVersion.n 递增 → 整体替换
+      sut.store.reconcileHistory(sid, [userMsgAt('m9', 0, '全新窗口'), completeAssistantAt('a9', 1)], { truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }, { pathVersion: { instance: 'test', n: 1 }, watermark: 1_000_000 })
       expect(sut.store.getMessages(sid).map((m) => m.id)).toEqual(['m9', 'a9'])
     })
 
-    it('truncated=false（全量响应）维持整体覆盖现状语义', () => {
+    it('全量响应含更早历史：分区被响应整体接管', () => {
       const sid = 's1'
-      sut.store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      sut.store.prependHistory(sid, [userMsg('m-early', '更早')])
+      sut.store.hydrate(sid, [userMsgAt('m1', 1)], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 }, { pathVersion: PV, watermark: 1_000_000 })
+      sut.store.prependHistory(sid, [userMsgAt('m-early', 0, '更早')], { pathVersion: PV, watermark: 1_000_000, prepend: true })
       // 全量响应：分区被响应整体接管（更早历史已在响应内，无需保留旧分区段）
-      sut.store.reconcileHistory(sid, [userMsg('m-early', '更早'), userMsg('m1')], { truncated: false, loadedTurns: 2, totalTurnsEstimate: 2 })
+      sut.store.reconcileHistory(sid, [userMsgAt('m-early', 0, '更早'), userMsgAt('m1', 1)], { truncated: false, loadedTurns: 2, totalTurnsEstimate: 2 }, { pathVersion: PV, watermark: 1_000_000, windowStartOrdinal: 0 })
       const msgs = sut.store.getMessages(sid)
       expect(msgs.map((m) => m.id)).toEqual(['m-early', 'm1'])
       expect(msgs[0]!.content).toBe('更早')
@@ -640,8 +373,8 @@ describe('createChatStore factory', () => {
     })
 
     it('disposeSession 清窗口状态 + 分区隔离（A/B session 互不干扰，重建型随 hydrated 同生共死）', () => {
-      sut.store.hydrate('sa', [userMsg('a1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      sut.store.hydrate('sb', [userMsg('b1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
+      sut.store.hydrate('sa', [userMsg('a1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 }, { pathVersion: PV, watermark: 1_000_000 })
+      sut.store.hydrate('sb', [userMsg('b1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 }, { pathVersion: PV, watermark: 1_000_000 })
       expect(sut.store.getHistoryWindow('sa')?.truncated).toBe(true)
       sut.store.disposeSession('sa')
       expect(sut.store.getHistoryWindow('sa')).toBeUndefined()
@@ -781,7 +514,7 @@ describe('createChatStore factory', () => {
     })
   })
 
-  describe('isGenerating 派生（D-3 per-session 惰性派生，判定与旧全 Map scan 等价）', () => {
+  describe('isGenerating 派生（[chat-log T-a2] 回合级在途改源：turnInFlight SSOT）', () => {
     it('空 session isGenerating=false', () => {
       expect(sut.store.isGenerating('empty')).toBe(false)
     })
@@ -793,6 +526,18 @@ describe('createChatStore factory', () => {
       const m = sut.store.getMessages(sid)[0]
       expect(m.role).toBe('assistant')
       expect(m.status).toBe('streaming')
+    })
+
+    it('消息级定稿（message_end 权威体）后 isGenerating 仍 true——工具执行窗口回合在途', () => {
+      const sid = 's1'
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_start', { messageId: 'a1' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
+        key: 'a1',
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'AB' }], timestamp: 1 } },
+      }))
+      expect(sut.store.getMessages(sid)[0].status).toBe('complete')
+      expect(sut.store.isGenerating(sid)).toBe(true)
     })
 
     it('message.complete → isGenerating=false + status=complete', () => {
@@ -811,72 +556,76 @@ describe('createChatStore factory', () => {
       expect(sut.store.isGenerating(sid)).toBe(false)
     })
 
-    it('P3: A session 同 sid commit 不重算 B 的 isGenerating 派生（失效收敛）', () => {
-      sut.store.setMessages('A', [streamingAssistant('a1')])
-      sut.store.setMessages('B', [userMsg('b1')])
+    it('P3: A session 置位/复位 turnInFlight 不触发 B 的 isGenerating 派生重算（失效收敛）', () => {
+      sut.store.applyMessageEvent('A', msg('A', 'message.message_start', { messageId: 'a1' }))
       expect(sut.store.isGenerating('A')).toBe(true)
       expect(sut.store.isGenerating('B')).toBe(false)
 
-      // effect 订阅 isGenerating('B')：其依赖只有 B 分区内层 ref + 外层 Map
+      // effect 订阅 isGenerating('B')：其依赖只有 B 的 turnInFlight Set 分区值
       const spy = vi.fn(() => { sut.store.isGenerating('B') })
       const scope = effectScope(true)
       scope.run(() => { effect(spy) })
       expect(spy).toHaveBeenCalledTimes(1)
 
-      // A 的 token commit（同 sid：内层 ref 替换新数组，外层 Map 恒等）→ B 派生不重算
-      sut.store.setMessages('A', [streamingAssistant('a1'), streamingAssistant('a2')])
+      // A 的回合置位/收尾（Set 不可变替换）→ B 派生不重算
+      sut.store.applyMessageEvent('A', msg('A', 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent('A', msg('A', 'message.message_start', { messageId: 'a2' }))
       expect(spy).toHaveBeenCalledTimes(1)
 
-      // B 自己更新（B 分区内层 ref 替换为含 streaming）→ B 派生重算翻 true
-      sut.store.setMessages('B', [userMsg('b1'), streamingAssistant('b2')])
+      // B 自己的回合置位 → B 派生重算翻 true
+      sut.store.applyMessageEvent('B', msg('B', 'message.message_start', { messageId: 'b1' }))
       expect(spy).toHaveBeenCalledTimes(2)
       expect(sut.store.isGenerating('B')).toBe(true)
       scope.stop()
     })
   })
 
-  describe('D-3 生命周期：sessionStreamingFlags 与 messages 分区同生共死', () => {
-    it('LRU 显式驱逐（evictSessionWithVirtual）后 flags 同步清理，其他 session 不受影响', () => {
+  describe('[chat-log T-a2] turnInFlight 分区生命周期（与 pendingSend 同范式：dispose/LRU 同点清理）', () => {
+    it('LRU 显式驱逐（evictSessionWithVirtual）后在途标记同步清理，其他 session 不受影响', () => {
       sut.store.setMessages('s1', [userMsg('m1')])
       sut.store.setMessages('s2', [userMsg('m2')])
-      sut.store.isGenerating('s1') // 惰性建 flag（false，非豁免）
-      sut.store.isGenerating('s2')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s2')).toBe(true)
+      sut.store.applyMessageEvent('s1', msg('s1', 'message.message_start', { messageId: 'a1' }))
+      sut.store.applyMessageEvent('s2', msg('s2', 'message.message_start', { messageId: 'a2' }))
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s2')).toBe(true)
 
-      sut.store.evictSessionWithVirtual('s1') // 非豁免（无 streaming）→ 驱逐
+      // s1 finalize 收尾（复位）→ 不再豁免 → 可驱逐；s2 保持
+      sut.store.finalizeSession('s1', 'normal')
+      sut.store.evictSessionWithVirtual('s1')
       expect(sut.store.getMessages('s1')).toHaveLength(0)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(false)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s2')).toBe(true)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s2')).toBe(true)
+
+      // s2 在途 → LRU 豁免（isLruExempt 改源生效）；消息 = user + message_start 气泡
+      sut.store.touchLru('s2')
+      sut.store.evictIfNeeded()
+      expect(sut.store.getMessages('s2')).toHaveLength(2)
     })
 
-    it('evictVirtualKey 清虚拟 key 的 flags（subagent 分区驱逐泄漏防护）', () => {
-      const virtualId = 'subagent:s1:c1'
-      sut.store.setMessages(virtualId, [userMsg('m1')])
-      sut.store.isGenerating(virtualId)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has(virtualId)).toBe(true)
-
-      sut.store.evictVirtualKey(virtualId)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has(virtualId)).toBe(false)
-    })
-
-    it('disposeSession 清 flags', () => {
+    it('disposeSession 清在途标记', () => {
       sut.store.setMessages('s1', [userMsg('m1')])
-      sut.store.isGenerating('s1')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
+      sut.store.applyMessageEvent('s1', msg('s1', 'message.message_start', { messageId: 'a1' }))
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
 
       sut.store.disposeSession('s1')
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(false)
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
     })
 
-    it('驱逐后再次 isGenerating 重建 flag 且行为正确（复访兜底）', () => {
-      sut.store.setMessages('s1', [userMsg('m1')])
-      sut.store.isGenerating('s1')
-      sut.store.evictSessionWithVirtual('s1')
-      // 驱逐后 flag 已清；重新写入消息后再问 → 重建 flag，派生值正确
-      sut.store.setMessages('s1', [streamingAssistant('a1')])
-      expect(sut.store.isGenerating('s1')).toBe(true)
-      expect(sut.store.testInternals._sessionStreamingFlagsForTest.has('s1')).toBe(true)
+    it('快照 inflight 非空恢复在途标记；known-empty 快照复位（重算源 = 快照在途段）', () => {
+      sut.store.applySnapshot('s1', {
+        messages: [],
+        pathVersion: { instance: 'test', n: 0 },
+        watermark: 0,
+        inflight: { state: 'known-present', openMessages: [], blocks: [{ key: 'a1', contentIndex: 0, type: 'text', text: '在飞' }], tools: [] },
+      })
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(true)
+      sut.store.applySnapshot('s1', {
+        messages: [],
+        pathVersion: { instance: 'test', n: 0 },
+        watermark: 3,
+        inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      })
+      expect(sut.store.testInternals._turnInFlightForTest.value.has('s1')).toBe(false)
     })
   })
 
@@ -1046,8 +795,10 @@ describe('createChatStore factory', () => {
     it('disconnect → 全部候选 session 的 streaming 复位（isGenerating false）+ 消息 error 收尾 + 独立瞬态清空', () => {
       const s1 = 's1'
       const s2 = 's2'
-      // s1：streaming assistant（messages 分区来源的候选）
-      sut.store.setMessages(s1, [userMsg('u1'), streamingAssistant('a1', { content: '生成中' })])
+      // s1：回合在途（[chat-log T-a2] isGenerating 改源后候选/守卫同源 turnInFlight；
+      // message_start 置位 + streaming 气泡在流）
+      sut.store.applyMessageEvent(s1, msg(s1, 'message.message_start', { messageId: 'a1' }))
+      sut.store.setMessages(s1, [userMsg('u1'), ...sut.store.getMessages(s1)])
       // s2：无消息实体、仅 retry/compacting 瞬态（瞬态 Map 来源的候选——只遍历 messages 会漏）
       sut.store.applyMessageEvent(s2, msg(s2, 'message.auto_retry_start', { attempt: 1 }))
       // [u3b/D7] 原 queue_update 写 queueStates 的候选来源已退役（handler 删除，无生产写方）——
@@ -1070,7 +821,7 @@ describe('createChatStore factory', () => {
 
     it('幂等：已收尾 session 二次调用 no-op（重连成功后 ring 回放已收尾的场景）', () => {
       const sid = 's1'
-      sut.store.setMessages(sid, [streamingAssistant('a1', { content: '生成中' })])
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.message_start', { messageId: 'a1' }))
       sut.store.finalizeAllStreaming('disconnect')
       expect(sut.store.getMessages(sid)[0].status).toBe('error')
       // 二次调用（如 grace 到期与 IPC 崩溃路径竞态双触发）：sealed 不再改状态
@@ -1115,71 +866,77 @@ describe('createChatStore factory', () => {
     })
   })
 
-  describe('[fix-chat-flow-stuck C-3] complete{aborted} 提示行的自然终态竞态守卫', () => {
+  // [chat-log T-b2] 停止提示行的本地插入点已删除：runtime 在 agent_end 翻译点产
+  // `message.notice{kind:'turn-stopped'}` 记录帧，投影（含实体守卫与自然终态竞态守卫）归
+  // effects/notice-record.ts。本 describe 断言守卫语义在记录投影侧的等价行为。
+  describe('[fix-chat-flow-stuck C-3] notice{turn-stopped} 的自然终态竞态守卫', () => {
     // 标记宿主是 effects/registry 模块级 Set（跨 store 实例存活），逐用例复位防先导用例
     // 置位泄漏进后续用例（sut = makeStore() 重建实例不清模块态）
     beforeEach(() => {
       resetNaturalTurnEndSeenForTest()
     })
 
-    /** 分区中 stoppedBeforeStart 提示行的条数（未注入 translator 时文案回退键名原文）。 */
+    /** 分区中 turn-stopped 提示行的条数（未注入 translator 时文案回退键名原文）。 */
     function stoppedNoticeCount(sid: string): number {
       return sut.store.getMessages(sid).filter(
-        (m) => m.role === 'system' && m.liveOnly === true && typeof m.content === 'string' && m.content.includes('stoppedBeforeStart'),
+        (m) => m.role === 'system' && typeof m.content === 'string' && m.content.includes('stoppedBeforeStart'),
       ).length
     }
 
-    it('自然完成后迟到的 complete{aborted} 帧不追加提示行（回复已完整生成，提示与事实相反）', () => {
+    /** runtime 产的停止提示记录帧（key = n-<uuid>，投影按 key 幂等）。 */
+    const stoppedNotice = (sid: string, key = 'n-stop-1') => msg(sid, 'message.notice', { key, kind: 'turn-stopped' })
+
+    it('自然完成后迟到的 turn-stopped 记录不投影（回复已完整生成，提示与事实相反）', () => {
       const sid = 's1'
-      // complete{stop} 先到：无 streaming 实体（changed=false）——自然终态置位标记
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
-      // 迟到的 complete{aborted}：中止与自然完成竞态，跳过「已停止：回复尚未开始」提示行
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      // turn_complete{stop} 先到：自然终态置位标记（记录顺序派生，非本地帧）
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
+      // 迟到的 turn-stopped：中止与自然完成竞态，跳过「已停止：回复尚未开始」提示行
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(0)
     })
 
-    it('无先导自然终态的 dispatching 窗口停止照常追加提示行（正当场景回归保护）', () => {
+    it('无先导自然终态的 dispatching 窗口停止照常投影提示行（正当场景回归保护）', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('error 终态同样置位：error 完成后迟到的 aborted 帧不追加提示行', () => {
+    it('error 终态同样置位：error 完成后迟到的 turn-stopped 不投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'error', errorMessage: 'boom' }))
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'error', stopReason: 'error' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(0)
     })
 
-    it('willRetry 中间失败不置位（attempt 级终态非回合终态）：其后的 aborted 仍追加提示行', () => {
+    it('willRetry 中间失败不置位（attempt 级终态非回合终态）：其后的 turn-stopped 仍投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'error', willRetry: true }))
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'error', stopReason: 'error', willRetry: true }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('新回合帧复位标记：complete{stop} 后 message_end(user)（新回合最早帧）到达，随后的 aborted 恢复追加提示行', () => {
+    it('新回合帧复位标记：turn_complete{stop} 后 message_end(user)（新回合最早帧）到达，随后的 turn-stopped 恢复投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
       // 新回合 user 送达回执（无 inflight 记账、无内核标记 → ③ 外来直发入流）——复位标记
       sut.store.applyMessageEvent(sid, msg(sid, 'message.message_end', {
         entry: { type: 'message', id: 'e-user-1', parentId: null, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'next question', timestamp: 1 } },
       }))
-      // 新回合的 aborted（dispatching 窗口停止形态）：正当提示不得被残留标记吞掉
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      // 新回合的 turn-stopped（dispatching 窗口停止形态）：正当提示不得被残留标记吞掉
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
 
-    it('disposeSession 清理标记：清除后再来 aborted（changed=false）恢复追加提示行', () => {
+    it('disposeSession 清理标记：清除后再来 turn-stopped 恢复投影', () => {
       const sid = 's1'
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'end_turn' }))
+      sut.store.applyMessageEvent(sid, msg(sid, 'message.turn_complete', { key: 'a-1', reason: 'stop', stopReason: 'end_turn' }))
       sut.store.disposeSession(sid)
-      sut.store.applyMessageEvent(sid, msg(sid, 'message.complete', { stopReason: 'aborted' }))
+      sut.store.applyMessageEvent(sid, stoppedNotice(sid))
 
       expect(stoppedNoticeCount(sid)).toBe(1)
     })
@@ -1208,7 +965,7 @@ describe('createChatStore factory', () => {
   describe('disposeSession（清理全部 per-session ref）', () => {
     it('清 messages / hydrated / pendingSend / occupancy 分区', () => {
       const sid = 's1'
-      sut.store.hydrate(sid, [userMsg('m1')])
+      sut.store.hydrate(sid, [userMsg('m1')], undefined, { pathVersion: PV, watermark: 1_000_000 })
       sut.store.addPendingSend(sid)
       sut.store.setOccupancy(sid, { turn: 'idle', compacting: true, bash: false })
       expect(sut.store.getMessages(sid)).toHaveLength(1)
@@ -1299,7 +1056,7 @@ describe('createChatStore factory', () => {
   describe('appendSystemNotice（追加 system 提示行）', () => {
     it('追加 role=system 消息到会话消息流（sys- 前缀 id + complete 状态）', () => {
       const sid = 's1'
-      sut.store.hydrate(sid, [userMsg('u1', 'hello')])
+      sut.store.hydrate(sid, [userMsg('u1', 'hello')], undefined, { pathVersion: PV, watermark: 1_000_000 })
 
       sut.store.appendSystemNotice(sid, 'compaction summary')
 
@@ -1379,13 +1136,15 @@ describe('createChatStore factory', () => {
     })
 
     it('LRU 驱逐同步清基线前置 tick 分区（[session-cold-switch-perf §3.3-3] 与 messages 分区同生共死）', () => {
-      // 9 个 session 全部 hydrate（时间戳递增 touch），s0 最旧被驱逐；s0 已产生基线前置 tick
+      // 9 个 session 全部 hydrate（时间戳递增 touch），s0 最旧被驱逐；s0 已产生基线前置 tick。
+      // 文件序固定：s0 的响应多出更早 e0-0@0（hydrate 窗口起点 1），同 pathVersion 折叠保留。
+      const PVLRU = { instance: 'test', n: 0 }
       for (let i = 0; i < 9; i++) {
         const sid = `s${i}`
-        sut.store.hydrate(sid, [baselineUser(`e1-${i}`), baselineUser(`e2-${i}`)])
+        sut.store.hydrate(sid, [baselineUser(`e1-${i}`), baselineUser(`e2-${i}`)], undefined, { pathVersion: PVLRU, watermark: 1_000_000 })
         sut.store.touchLru(sid)
       }
-      sut.store.reconcileHistory('s0', [baselineUser('e0-0'), baselineUser('e1-0'), baselineUser('e2-0')])
+      sut.store.reconcileHistory('s0', [baselineUserAt('e0-0', 0), baselineUserAt('e1-0', 1), baselineUserAt('e2-0', 2)], undefined, { pathVersion: PVLRU, watermark: 1_000_000, windowStartOrdinal: 0 })
       expect(sut.store.getBaselinePrependTick('s0')).toBe(1) // 前置：tick 已写入（头部插入更早 e0-0）
 
       sut.store.evictIfNeeded()
@@ -1396,9 +1155,10 @@ describe('createChatStore factory', () => {
       expect(sut.store.getBaselinePrependTick('s8')).toBe(0)
     })
 
-    it('streaming session 豁免驱逐（isLruExempt）', () => {
+    it('streaming session 豁免驱逐（isLruExempt；[chat-log T-a2] 改源后豁免源 = turnInFlight）', () => {
       const streaming = 's-streaming'
       sut.store.setMessages(streaming, [streamingAssistant('a1')])
+      sut.store.applyMessageEvent(streaming, msg(streaming, 'message.message_start', { messageId: 'a1' }))
       sut.store.touchLru(streaming)
       // 再填 8 个 complete session（均比 streaming 更新）
       for (let i = 0; i < 8; i++) {

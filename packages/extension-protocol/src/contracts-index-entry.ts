@@ -12,3 +12,8 @@
 export { CONTRACTS } from './contracts/index'
 export type { ContractCustomType, ExtensionLogCustomType, ExtensionLogName } from './contracts/index'
 export { assertContractPayload } from './contracts/assert'
+export {
+  SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+  CrossSessionSendContract as SESSION_MANAGER_CROSS_SEND_CONTRACT,
+  assertCrossSessionSendDetails,
+} from './contracts/session-manager-cross-send'

@@ -8,7 +8,7 @@
  *
  * 修复语义：resync `!rt` 时查磁盘 outbox 未终局记录（受理前 persist 的耐久承诺），命中 =
  * 未送达事实在案 → deps.ensureActive 惰性恢复（respawn.ensureRestored 单源 join）→
- * ensureRuntime 重建 → 'pi-restored' 对账尾部 replayUndelivered 以原 id 重投（transcript
+ * ensureRuntime 重建 → 'pi-restored' 对账尾部 replayDeliveries 以原 id 重投（transcript
  * 判重防双发）。未命中保持只读（不复活被 idle 回收的 session，既有裁决边界）。
  *
  * 场景矩阵：
@@ -16,12 +16,12 @@
  *    重投（原 id in-flight、prompt 收到原文）→ 回执 deduped=[]（条目未确认送达，权威状态
  *    以 session.delivery 快照为单源）；
  * 2. 崩溃后重试已送达条目（首败歧义：文本已进 transcript 未及回执）：不重投，补 delivered
- *    记账，回执 deduped 含该 id（renderer 据此隐去该行）；
+ *    记录，回执 deduped 含该 id（renderer 据此隐去该行）；
  * 3. 未命中不拉起：磁盘无未终局记录 → resync 零恢复动作（ensureActive 不被调用）；
  * 4. 恢复失败降级：ensureActive 拒绝 → 返回空不炸，条目留守 renderer 可再试。
  *
  * 装配 = 真 SessionDeliveryRegistry + 真磁盘 store（mkdtemp 自建自删）+ MockPiClient，
- * 与 delivery-outbox-crash-recovery.test.ts 同款形态。
+ * 与 session-projection-bundle.test.ts 的投递记录崩溃恢复段同款形态。
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -167,7 +167,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
     h.clients.set('s1', client1)
     registry.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
     await until(
-      () => (registry.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (registry.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A in-flight before crash',
     )
     // 销毁收敛链等价（onSessionExit → removeSessionEntry → delivery.dispose）：failed 留守
@@ -197,13 +197,13 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
     expect(h.ensureActiveCalls).toContain('s1')
     // 重投证据：原 id 条目恢复在册（in-flight）+ prompt 收到原文
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A requeued in-flight after resync recovery',
     )
     expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(true)
   })
 
-  it('场景 2 崩溃后重试已送达条目：不重投补 delivered 记账，回执 deduped 含该 id', async () => {
+  it('场景 2 崩溃后重试已送达条目：不重投补 delivered 记录，回执 deduped 含该 id', async () => {
     const h = harness()
     h.viewOf('s1')
     const r1 = createSessionDeliveryRegistry(h.deps)
@@ -216,7 +216,7 @@ describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5
 
     const deduped = await r1.resync('s1', [UUID_A])
 
-    // 已送达：不重投（prompt 零调用）+ delivered 终态记账 + deduped 应答（renderer 隐去该行）
+    // 已送达：不重投（prompt 零调用）+ delivered 终态记录 + deduped 应答（renderer 隐去该行）
     expect(deduped).toContain(UUID_A)
     const full = r1.entries('s1')
     expect(full?.active.some((e) => e.id === UUID_A)).toBe(false)

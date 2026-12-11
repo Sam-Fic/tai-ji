@@ -149,12 +149,12 @@ describe("remote-access-spawn-args", () => {
     return await import('../supervisor/process-control.js')
   }
 
-  describe('buildRemoteAccessSpawnArgs（纯函数：dev/prod 分支路径）', () => {
-    it('关态（enabled=false）→ 空数组，不拼任何 flag', async () => {
+  describe('buildRemoteAccessSpawnArgs（纯函数：dev/prod 分支路径；M2 E15 后 --mobile-dist 恒传）', () => {
+    it('关态（enabled=false）→ 仅 --mobile-dist（手机壳 handler 装配条件 = dist 在场，M2 E14/E15）', async () => {
       const { buildRemoteAccessSpawnArgs } = await loadModule()
       expect(
         buildRemoteAccessSpawnArgs({ isPackaged: false, resourcesPath: '/res', appPath: '/fake/app-path' }, false),
-      ).toEqual([])
+      ).toEqual([`--mobile-dist=${join('/', 'packages', 'mobile-renderer', 'dist')}`])
     })
 
     it('开态 dev：--mobile-dist = <仓库根>/packages/mobile-renderer/dist', async () => {
@@ -214,7 +214,7 @@ describe("remote-access-spawn-args", () => {
       errorSpy.mockRestore()
     })
 
-    it('关态：argv 与既有形态一致（runtimeDist / --port / --builtin-plugins-dir，无 remote flag）', async () => {
+    it('关态：argv = 基础三参 + --mobile-dist（M2 E15：手机壳 handler 恒装配；无 --remote-access）', async () => {
       rmSync(join(tmpDataDir, REMOTE_ACCESS_FILENAME), { force: true })
       const { spawnRuntimeProcess } = await loadModule()
 
@@ -226,6 +226,7 @@ describe("remote-access-spawn-args", () => {
         join('/res', 'app.asar.unpacked', 'dist', 'runtime', 'index.cjs'),
         '--port=45678',
         `--builtin-plugins-dir=${join('/res', 'resources', 'plugins')}`,
+        `--mobile-dist=${join('/res', 'mobile-dist')}`,
       ])
     })
 

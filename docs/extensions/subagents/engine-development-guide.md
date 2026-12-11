@@ -4,14 +4,14 @@
 > **定位**：面向**引擎作者与引擎改造评估者**的契约义务清单——「对接/开发/改造一个 subagent 引擎要实现什么、声明什么、验收什么」。回答「是什么 + 怎么评」；「这套体系由什么组成、机制落在哪」由 [architecture.md](architecture.md)（现状 SSOT 导航页）承载，本指南不重复。
 > **读者/读取时机**：新引擎接入或既有引擎改造的 tech-design 设计期（评估 checklist 输入）、dev-flow 实施期（义务对照）、CR（契约范围核对）。
 > **断言分级**：反引号内符号 = 现行代码引用（doc-symbol-drift 检查已登记本指南，登记事实见 §12）；「已裁决未实施」= 设计已经审查收敛、随对应设计实施落地，不得当现状引用。本指南涉及两项已裁决未实施的 zcode 改造：**设计 3（zcode 续聊 native resume）**——同 session 续写、锚稳定、两级降级链；**设计 4（zcode schemaEnforcement 升级 + MCP 提交工具自纠门禁）**。易混淆点：zcode 现状已落地的 resume 读失败单级朴素降级（§7 读失败分支，[U3] 2026-09-19）不属设计 3 的两级降级链，勿据其认定设计 3 已部分实施。两项裁决正文暂在仓外工作流产物（不入库），本指南 §7/§10 的登记即唯一仓内权威，勿按编号外部检索；实施落地时设计文档归宿另行裁决。可靠性模式记录在案于 §10。
-> **更新触发（同 commit 义务）**：engine-protocol 版本、capability 枚举值、错误码词表、引擎生命周期语义（轮终/abort/timer/接管点）、引擎子进程 spawn/env 契约（§9，约束 C-proc-12）、SessionView 契约任一变更 → 本指南对应节必须同批更新（登记于根 AGENTS.md 主题索引；机器检查见 §12）。
+> **更新触发（同 commit 义务）**：engine-protocol 版本、capability 枚举值、错误码词表、引擎生命周期语义（回合结束/abort/timer/接管点）、引擎子进程 spawn/env 契约（§9，约束 C-proc-12）、SessionView 契约任一变更 → 本指南对应节必须同批更新（登记于根 AGENTS.md 主题索引；机器检查见 §12）。
 
 **实施期定型项**（登记，变更管理用；本指南登记其契约义务，行为细节随对应设计实施落地后回写——首次通读可跳过本表，术语见对应节）：
 
 | 项 | 所属节 | 状态 |
 |---|---|---|
-| zcode 续聊 native resume 主路径（同 session 续写、锚稳定）与两级降级链 | §7 resume 轮 / §10 | 设计 3 已裁决未实施；现状 resume 轮 = cold 注入形态 + 读失败锚失效声明段继续形态（[U3] 2026-09-19，§7 如实描述）——设计 3 两级降级链仍未实施 |
-| zcode MCP 提交工具 + 自纠重试门禁（门禁续轮形态） | §7 门禁续轮 / §9 mcp 目录 / §10 | 设计 4 已裁决未实施 |
+| zcode 续聊 native resume 主路径（同 session 续写、锚稳定）与两级降级链 | §7 resume 回合 / §10 | 设计 3 已裁决未实施；现状 resume 回合 = cold 注入形态 + 读失败锚失效声明段继续形态（[U3] 2026-09-19，§7 如实描述）——设计 3 两级降级链仍未实施 |
+| zcode MCP 提交工具 + 自纠重试门禁（门禁续回合形态） | §7 门禁续回合 / §9 mcp 目录 / §10 | 设计 4 已裁决未实施 |
 | `schema_gate_exhausted`（设计 4 拟新增）错误码登记（进宿主词表） | §4 | 设计 4 已裁决未实施；登记义务先例已成立 |
 | capabilities `conversation`/`resume` 升 `native`（两镜像 + 四处注释清扫） | §3 | 设计 3 已裁决未实施 |
 
@@ -31,7 +31,7 @@
 | 锚换钉 | §10——record 的 sessionRef 被替换为新会话锚（历史连续性就此切断的最差降级形态） |
 | 锚（`ResumeAnchor`） | §5——跨 run 续写的会话定位载体（`sessionRef` + `eventsPath?`），经 `run.params.resume` 携带 |
 | 杀链 / 收割 | §2.1/§7——宿主杀进程组终结在途任务的兜底路径；cancel 超窗或 abort 超窗触发，共享进程被收割时在途任务走崩溃路径（连坐） |
-| 门禁续轮 | §7——同一 session 内的自纠重试续轮形态（设计 4，已裁决未实施） |
+| 门禁续回合 | §7——同一 session 内的自纠重试续回合形态（设计 4，已裁决未实施） |
 | live≡reload | §6/§8——事件 live 流与 journal 重放构造性等价（同 reducer），重开 session 对话流一致 |
 
 ## 1. 引擎准入形态
@@ -56,7 +56,7 @@
 
 包级义务：`package.json` `version` 盖章进 descriptor（registry 稳定标识比较字段——包升级触发 dispose 换新实例，:254-256）。检查产物三态：ok（装载）/ skip（必需字段缺失，warn 跳过）/ unusable（protocol 不兼容、bin 不可执行，标记不可用）（:31-34）。依赖红线：引擎包只依赖 SDK（`@zhushanwen/subagent-engine-sdk`），不依赖 core（[architecture.md](architecture.md) §2.3）；SDK 消费入口仅限其 exports 三入口——`.`（契约根）、`./protocol`（协议范围）与 `./server`（[§2.11] 引擎协议服务器共享零件：帧写侧类型 / 反向等待与在途登记类型 / 超时常量 / 错误帧构造纯函数 / **入站帧循环**——`classifyInboundFrame` + `handleInboundFrame` 承载「反向应答优先 / 引擎侧反向请求即坏帧 / 正向分发与错误帧回转 / 无法归类静默忽略」这套两引擎共用的协议纪律，引擎只注入 write / settleReverse / dispatch / toError；**反向请求发送侧** `sendReverseRequest`（计时兜底 + 写失败就地收尾 + id/附加字段钩子）、**运行事件通知** `writeRunEvent`（seq 单调）、**初始化握手** `initializeEngine`（版本协商 + 能力与模型应答）+ **run 前门纯逻辑** `notInitializedError` / `assembleFullTask`（task 子集还原的「有值才写」纪律）——应答侧 `settleReverse` 与 `run` 的顺序骨架因两引擎语义不同（两阶段 ack vs ack 即结算；pi 的 resume 断言与 askUser 绑定 vs zcode 内联 ctx）留在各引擎），深路径 import 不在支持面。包命名与 `taiji.role` 分组约束见 [extension-conventions.md](../extension-conventions.md)。
 
-**进程形态声明（`processModel`）**：该字段服务宿主的实例管理——`per-window` = 薄壳进程随派发窗口（workflow run / chat record 轮次）创建、窗口内复用、窗口收尾释放；`shared-service` = 进程级懒加载单例，随宿主存活、跨一切窗口共享（现役声明：pi = `per-window`，zcode = `shared-service`——其薄壳所辖 app-server 是重服务单例）。缺省 `per-window`：轻壳是引擎适配包的常态，重服务是显式特例——第三方轻壳引擎零声明即获正确行为。该字段**不是任务能力**：能力位（§3）服务 run 前资格判定，进程形态服务实例归属（挂窗口作用域还是挂 registry 单例），混放会让能力协商面（握手应答对照、gate 位）误消费，故独立声明、刻意不进 `capabilities` 12 位。
+**进程形态声明（`processModel`）**：该字段服务宿主的实例管理——`per-window` = 薄壳进程随派发窗口（workflow run / chat record 回合）创建、窗口内复用、窗口收尾释放；`shared-service` = 进程级懒加载单例，随宿主存活、跨一切窗口共享（现役声明：pi = `per-window`，zcode = `shared-service`——其薄壳所辖 app-server 是重服务单例）。缺省 `per-window`：轻壳是引擎适配包的常态，重服务是显式特例——第三方轻壳引擎零声明即获正确行为。该字段**不是任务能力**：能力位（§3）服务 run 前资格判定，进程形态服务实例归属（挂窗口作用域还是挂 registry 单例），混放会让能力协商面（握手应答对照、gate 位）误消费，故独立声明、刻意不进 `capabilities` 12 位。
 
 现役 manifest 完整示例（zcode，与包内 package.json 逐键核对一致）：
 
@@ -83,7 +83,7 @@
 
 传输 = stdio NDJSON（`engine-protocol.ts:6-11`）：stdout 独占协议帧（应用日志走 `host/log` + stderr 兜底，禁写 stdout——SDK `cli-entry.ts:49`）；stderr 常驻排空，内存环形缓冲尾 400 字符（`STDERR_TAIL_CHARS`，`engine-protocol.ts:79`）供崩溃现场。帧型四类与 id 形态（正向 number / 反向 string）：`protocol/frames.ts:1-13`。
 
-### 2.1 正向 10 方法逐方法语义（`protocol/methods.ts` `PROTOCOL_METHODS` 方法集；params/result 映射同文件 `ProtocolParamsMap`/`ProtocolResultMap`）
+### 2.1 正向 11 方法逐方法语义（`protocol/methods.ts` `PROTOCOL_METHODS` 方法集；params/result 映射同文件 `ProtocolParamsMap`/`ProtocolResultMap`）
 
 | 方法 | 调用时机 | 时序约束 | 等待约束 | 幂等 | 失败形态 |
 |---|---|---|---|---|---|
@@ -94,9 +94,10 @@
 | `read` | SessionView 读取（降级链①级，§8） | handle 有效即可；`dataDir` 必填（存量定位依赖，`methods.ts:172-176`） | 任务级无墙钟（大会话慢读不设限，`remote-engine.ts:272-279`） | 是（纯读） | 引擎抛错 → 宿主降级链②③级承接（§8） |
 | `listModels` | 模型目录诊断 + engineDefaults 偏好层成员校验（`model-ref-translation.ts` await 消费） | **宿主 union 门面**：manifest 静态快照可枚举 → 同步返回快照**不发帧**（`remote-engine.ts` `listModelsFromManifest` 四态映射）；无静态枚举（省略 / null / `dynamic:true, models:[]`——zcode/pi manifest 均此占位形态）→ 发协议帧拿引擎活清单（`remote-engine.ts` `listModels`/`requestLiveModels`；连接复用路由 probe 已锚定的连接，无参 ensureConnected 走 ready 快路径） | 快照侧同步内存判定；RPC 侧无墙钟（派发同步路径 await——引擎实现须快速返回活清单） | 是（纯读） | RPC 失败原样上浮；偏好层消费方**放行 + per-engine 一次性 warn**（引擎侧 validateModel/run prepare 兜底）。应答 `models: null` = 无枚举形态（三态：null / [] / 数组） |
 | `validateModel` | 模型 ref 校验 | manifest 同源判定（`remote-engine.ts:155-182`）；`dynamic:false` 且未命中（含 undefined 查缺省）→ 同步拒 **record 不创建** | 同步内存判定 | 是 | `engine_model_unknown`（同步拒）；`dynamic:true` 放行原样 ref，运行期引擎拒绝 → `engine_model_mismatch`（run 失败 + record 标 failed，`error-codes.ts:15`） |
-| `dispose` | **per-window 引擎随窗口收尾释放**（主触发：workflow finalizeRun 五步序列末尾 / chat 轮 idle 收尾链；cancel 不收敛合成终态兜底同链）/ 引擎停机 / 包升级换实例 / 杀链清理 | 收尾阶段；应答 `ok:true` | 无墙钟——受理即返回；杀链清理随 dispose 调用执行 | **是**（协议明文「dispose 幂等」，`methods.ts:14`） | 超时不重试（杀链兜底）；幂等重入无害 |
+| `dispose` | **per-window 引擎随窗口收尾释放**（主触发：workflow finalizeRun 五步序列末尾 / chat 回合 idle 收尾链；cancel 不收敛合成终态兜底同链）/ 引擎停机 / 包升级换实例 / 杀链清理 | 收尾阶段；应答 `ok:true` | 无墙钟——受理即返回；杀链清理随 dispose 调用执行 | **是**（协议明文「dispose 幂等」，`methods.ts:14`） | 超时不重试（杀链兜底）；幂等重入无害 |
 | `ping` | 健康检查 | 连接就绪后任意时点（`engine-client.ts:593-597`） | 任务级（不设墙钟） | 是（`pong:true` 恒定） | **ADR-0047：静默 ≠ 卡死，不据此杀任务**（`methods.ts:14`）——ping 失败仅作诊断信号 |
-| `setModel` | 执行中模型热切换（chat 域单成员 / run 级全切逐成员转发）——宿主编排发送前预检 `capabilities.setModel = 'native'` 通过后才调用（位非 native 不发调用，转覆盖记账路径） | runId 寻址**活跃子进程**（不要求协议 run 在途）；引擎侧语义 = 命令写入 → 读应答 → `get_state` 回读生效值 → 应答（**不信命令应答即真**——请求值是目标意图，生效值以回读为准）；命令与回读全程带存活检查，四个竞态窗口（定位时 / 命令写入 / 读应答 / 回读）内发现退出按同一「无活进程」形态应答 `engine_run_not_active` | 无宿主墙钟——命令写入与生效值回读由引擎快速完成 | 是（覆盖替换幂等——重试切换无副作用） | 三型失败 error 帧：`engine_model_not_in_snapshot`（快照冻结，模型本身有效）/ `engine_credential_missing`（checkAuth 权威兜底）/ `engine_state_readback_failed`（生效值未知如实报）；无活进程 = `engine_run_not_active`（记账型应答，非失败分型）；实装 setModel 分发的引擎位漂移自拒 → `engine_capability_unsupported`（引擎侧自拒，A6 方向防御——pi server 先例，拦 manifest 声明/实装漂移）；未实装 setModel 方法的引擎被调 → 未知方法落空分支结构化错误 `engine_protocol_unknown_method`（zcode 先例；宿主位预检正常不发调用，避免把该码原样抛给用户） |
+| `setModel` | 执行中模型热切换（chat 域单成员 / run 级全切逐成员转发）——宿主编排发送前预检 `capabilities.setModel = 'native'` 通过后才调用（位非 native 不发调用，转覆盖记录路径） | runId 寻址**活跃子进程**（不要求协议 run 在途）；引擎侧语义 = 命令写入 → 读应答 → `get_state` 回读生效值 → 应答（**不信命令应答即真**——请求值是目标意图，生效值以回读为准）；命令与回读全程带存活检查，四个竞态窗口（定位时 / 命令写入 / 读应答 / 回读）内发现退出按同一「无活进程」形态应答 `engine_run_not_active` | 无宿主墙钟——命令写入与生效值回读由引擎快速完成 | 是（覆盖替换幂等——重试切换无副作用） | 三型失败 error 帧：`engine_model_not_in_snapshot`（快照冻结，模型本身有效）/ `engine_credential_missing`（checkAuth 权威兜底）/ `engine_state_readback_failed`（生效值未知如实报）；无活进程 = `engine_run_not_active`（记录型应答，非失败分型）；实装 setModel 分发的引擎位漂移自拒 → `engine_capability_unsupported`（引擎侧自拒，A6 方向防御——pi server 先例，拦 manifest 声明/实装漂移）；未实装 setModel 方法的引擎被调 → 未知方法落空分支结构化错误 `engine_protocol_unknown_method`（zcode 先例；宿主位预检正常不发调用，避免把该码原样抛给用户） |
+| `steer` | 运行中消息插播（busy 目标的 subagent_message 受理通道，[subagent-message-steer] R10 改裁决）——宿主编排发送前预检 `capabilities.steer = 'native'` 通过后才调用（位非 native 不发调用，承诺留守回合边界送达） | runId 寻址**活跃子进程**（不要求协议 run 在途）；引擎侧语义 = prompt 命令（`streamingBehavior:'steer'`）写入 stdin → **写入级事实应答**（delivered = 命令帧已写入）；**不等待 pi 消费回执**——消费事实（transcript 是否出现该消息）由宿主在回合落定边沿以会话记录裁决（「裁决只认会话记录」同律） | 无宿主墙钟——命令写入同步完成；应答即返回 | 否（每次插播独立投递；宿主侧幂等由承诺记录 clientUuid 键承接，非协议义务） | **失败非错误分型**：无活跃子进程 / stdin 已毁 / EPIPE 均 `delivered:false`（宿主按承诺留守处置，不抛）；实装 steer 分发的引擎位漂移自拒 → `engine_capability_unsupported`（setModel 同款自拒先例）；未实装 steer 方法的引擎被调 → 未知方法落空分支结构化错误（宿主位预检正常不发调用） |
 
 等待约束的依据：协议方法一律无宿主墙钟（控制范围与任务级同）——宿主不判定「多久算失败」（ADR-0190 时间阈值禁令），挂起诊断归 stderr 取证链与用户手动停止；引擎内部的子进程等待可自设上限（引擎内部原语，不经宿主、不判任务死）。
 
@@ -131,7 +132,7 @@
 | `engine_crashed` | 进程意外退出 / 引擎起不来 | 在途 run 失败（附 stderr 尾 400 字）；引擎初建失败一次即标记不可用至宿主重启（ADR-0122：失败显式上报，无自动重建） |
 | `engine_probe_failed` | probe 失败 | 结构化失败（逐项 check 摘要 + 恢复指引），**不自动切换引擎**；要换引擎只能由调用方显式传 `engine:'<id>'` |
 
-**conformance 锁定侧**：协议一致性由 `packages/subagent-core/src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts` 套件锁定（引擎 manifest、run 帧映射）；SDK 侧封闭断言在 `subagent-engine-sdk/src/__tests__/protocol.test.ts`（方法集/通道集同源互证）与 `contract-closure.test.ts`（core↔SDK 双向可赋值）；两引擎各有 bin 级协议 e2e（如 `zcode-subagent-cli/src/__tests__/protocol-e2e.test.ts`：握手/反向请求/event seq 单调/终态/dispose 幂等 + 进程随 stdin 关闭退出，五断言）。chat 域独立协议范围已退役：续聊轮 = 新 run + `RunParams.resume` 锚点（约束 C-proc-13；`engine-protocol.ts:14-17`）。
+**conformance 锁定侧**：协议一致性由 `packages/subagent-core/src/execution/engine/__tests__/conformance/engine-conformance.live.test.ts` 套件锁定（引擎 manifest、run 帧映射）；SDK 侧封闭断言在 `subagent-engine-sdk/src/__tests__/protocol.test.ts`（方法集/通道集同源互证）与 `contract-closure.test.ts`（core↔SDK 双向可赋值）；两引擎各有 bin 级协议 e2e（如 `zcode-subagent-cli/src/__tests__/protocol-e2e.test.ts`：握手/反向请求/event seq 单调/终态/dispose 幂等 + 进程随 stdin 关闭退出，五断言）。chat 域独立协议范围已退役：续聊回合 = 新 run + `RunParams.resume` 锚点（约束 C-proc-13；`engine-protocol.ts:14-17`）。
 
 ## 3. capabilities 声明契约
 
@@ -140,7 +141,7 @@
 | 位 | 值域 | 语义与消费方 |
 |---|---|---|
 | `schemaEnforcement` | native/emulated | 结构化输出约束（§5 `task.schema` 分流依据） |
-| `steer` | native/emulated/unsupported | 运行中注入；与 fork 通道族判定联动（`capability-gate.ts:85-94`） |
+| `steer` | native/emulated/unsupported | 运行中消息插播（[subagent-message-steer] R10 改裁决）。位与执行通道成对进出：配套正向方法 `steer`（§2.1）；消费点 = 宿主 busy 受理发送前预检（位非 native 不发调用，承诺留守回合边界送达）；与 fork 通道族判定联动（`capability-gate.ts:85-94`）。现役：pi = native（spawn 链路接通，steerActiveChild），zcode = unsupported（如实声明——无插播通道，busy 消息回合边界送达） |
 | `conversation` | **native/cold/unsupported** | 「怎么续」形态轴兼 message 资格轴：非 unsupported = 可续聊（`chat-rounds.ts:774`）；cold = 冷恢复重建 + 新 run + resume 锚点（`engine-manifest.ts:50-55`） |
 | `personaInjection` | file/flag/prompt | persona 路由通道 |
 | `eventGranularity` | stream/coarse | 粗粒度引擎 GUI 降级为阶段态 |
@@ -149,8 +150,8 @@
 | `resume` | native/cold/unsupported | 冷续锚点兑现能力（§5 `resume` 键） |
 | `interrupt` | native/kill-only | 优雅中断 or 只能杀进程（公共杀链兜底） |
 | `permissionMode` | native/fixed/ignored | 权限档位映射 |
-| `maxTurns` | boolean | 轮数上限执行能力（false → `maxTurns` 参数同步拒，`capability-gate.ts:95-102`） |
-| `setModel` | **native/unsupported**（可选键，缺省 undefined 与 unsupported 同义——旧 manifest additive 安全） | 执行中模型热切换（[subagent-model-switch] §7.3）。位与执行通道成对进出：配套正向方法 `setModel`（§2.1）；消费点 = 宿主编排发送前预检（位非 native 不发调用、转覆盖记账路径，ADR-0071 判据 7 登记）；值域无 emulated（热切换无宿主仿真形态）。现役：pi = native（引擎实装接通），zcode = unsupported（过渡期如实声明） |
+| `maxTurns` | boolean | 回合数上限执行能力（false → `maxTurns` 参数同步拒，`capability-gate.ts:95-102`） |
+| `setModel` | **native/unsupported**（可选键，缺省 undefined 与 unsupported 同义——旧 manifest additive 安全） | 执行中模型热切换（[subagent-model-switch] §7.3）。位与执行通道成对进出：配套正向方法 `setModel`（§2.1）；消费点 = 宿主编排发送前预检（位非 native 不发调用、转覆盖记录路径，ADR-0071 判据 7 登记）；值域无 emulated（热切换无宿主仿真形态）。现役：pi = native（引擎实装接通），zcode = unsupported（过渡期如实声明） |
 
 **声明点两处镜像必须同批改**：引擎类 `capabilities()`（`zcode-engine.ts` `capabilities()` 方法体）与引擎包 package.json `taiji.subagentEngine.capabilities` 块（zcode 两处现行同为 `conversation: "cold"` / `resume: "cold"` 等 12 键，两侧逐键核对一致）。capability 头注必须与声明同批改写。设计 3（native resume，已裁决未实施）的清扫清单：`zcode-engine.ts:186-190` 头注、:322-327 续聊注释、`session-channel.ts` resumeSession 头注、`conversation-continuation.ts` resumeAnchor 注释——升位时若不与声明同批改写，声明旁会残留与新版声明自相矛盾的旧依据。
 
@@ -171,7 +172,7 @@
 2a. **M3 传输/送达码**（同文件，relay-spawn-transport D10）：
    - **engine 侧送达 3 码**（`ENGINE_SPAWN_DELIVERY_ERROR_CODES` + `ENGINE_SPAWN_DELIVERY_ERROR_RECOVERY`）：`engine_prompt_not_delivered`（prompt 写入后零 stdout / stdin 不可用 / EPIPE）、`engine_prompt_rejected`（pi `success:false`，带 pi error 文本）、`engine_spawn_handshake_timeout`（spawn 握手窗口超时）。消费方 = pi 引擎的 prompt-ack tracker（`pi-subagent-cli/src/prompt-ack.ts`，30s 零输出判定 + stdout 活性取消计时）——**引擎实现必须满足：prompt response 是唯一成功回执，stdout 活性只作零输出判定，不加重试**（pi 语义锚点 = PS-81，`docs/pi-semantics.json`；探针 `pi-semantics-prompt-response.test.ts`）。
    - **runtime 侧传输 5 码**（`ENGINE_TRANSPORT_ERROR_CODES` + `ENGINE_TRANSPORT_ERROR_RECOVERY`）：`engine_transport_unavailable`（connect/hello 失败）、`engine_transport_lost`（control 连接中途丢失）、`engine_open_timeout`、`engine_frame_too_large`、`engine_backpressure_overflow`。消费方 = `EngineClient.connectOnce` 白名单原样保留（不包装成 `engine_crashed`）。
-2. **SDK 协议码**（`packages/subagent-engine-sdk/src/protocol/error-codes.ts`）：`ENGINE_PROTOCOL_ERROR_CODES` 13 条固定词表（9 基座 + `setModel` 域 4 条——成员单源 = `SET_MODEL_ERROR_CODES` 三型子词表 spread + `SET_MODEL_NOT_ACTIVE_CODE`；全文以 error-codes.ts 为准）+ 透传前缀判定（`ENGINE_ERROR_CODE_PREFIX = "engine_"`）——非固定词表但带 `engine_` 前缀的引擎自报码由 core **原样透传，不解释文案**。`setModel` 域 4 条的宿主处置（[subagent-model-switch] §7.5）：`engine_model_not_in_snapshot`（快照冻结——写覆盖意图，模型本身有效）/ `engine_credential_missing`（checkAuth 权威兜底——chat 单成员按校验型失败不写意图，run 级聚合列失败名单、run 级意图照写）/ `engine_state_readback_failed`（生效值未知如实报——写覆盖意图 + 错误应答）；`engine_run_not_active` 是**无活进程形态码而非失败分型**（四竞态窗口内退出同一处置——宿主转纯记账路径 / 聚合 not-active 成员态），刻意不进 `SET_MODEL_ERROR_CODES`（聚合失败名单的 reason 值域只收三型，两值域语义正交）。透传侧已登记码 `engine_method_unsupported`（宽容语义②：未知正向 method 的引擎应答码——**登记未实装**，刻意不进消费词表，见 error-codes.ts 头注与 §2.1 应答义务）。
+2. **SDK 协议码**（`packages/subagent-engine-sdk/src/protocol/error-codes.ts`）：`ENGINE_PROTOCOL_ERROR_CODES` 13 条固定词表（9 基座 + `setModel` 域 4 条——成员单源 = `SET_MODEL_ERROR_CODES` 三型子词表 spread + `SET_MODEL_NOT_ACTIVE_CODE`；全文以 error-codes.ts 为准）+ 透传前缀判定（`ENGINE_ERROR_CODE_PREFIX = "engine_"`）——非固定词表但带 `engine_` 前缀的引擎自报码由 core **原样透传，不解释文案**。`setModel` 域 4 条的宿主处置（[subagent-model-switch] §7.5）：`engine_model_not_in_snapshot`（快照冻结——写覆盖意图，模型本身有效）/ `engine_credential_missing`（checkAuth 权威兜底——chat 单成员按校验型失败不写意图，run 级聚合列失败名单、run 级意图照写）/ `engine_state_readback_failed`（生效值未知如实报——写覆盖意图 + 错误应答）；`engine_run_not_active` 是**无活进程形态码而非失败分型**（四竞态窗口内退出同一处置——宿主转纯记录路径 / 聚合 not-active 成员态），刻意不进 `SET_MODEL_ERROR_CODES`（聚合失败名单的 reason 值域只收三型，两值域语义正交）。透传侧已登记码 `engine_method_unsupported`（宽容语义②：未知正向 method 的引擎应答码——**登记未实装**，刻意不进消费词表，见 error-codes.ts 头注与 §2.1 应答义务）。
 
 **引擎新增错误码的登记义务**：引擎侧合成码不进 SDK 词表（透传侧自管），但**必须登记进宿主 `ENGINE_ERROR_CODES` 枚举 + `DEFAULT_RECOVERY_HINTS`**——否则 GUI 无法按 code 分流、宿主词表出现未收录码。先例：zcode `schema_emulation_failed`（`zcode-engine.ts:893` 形态——SDK 词表无此码，宿主词表有）；待登记先例：`schema_gate_exhausted`（设计 4 拟新增，已裁决未实施；实施期定型项）。
 
@@ -194,8 +195,9 @@
 | | `sessionRootId?` | 可选 | **归属键权威源**——runtime transport 的 `engine_open.rootSessionId` 与嵌套链归属由此取值（嵌套经引擎出站 env 的 `PI_SUBAGENT_ROOT_SESSION_ID` 贯穿）；local transport/standalone 形态不消费（[architecture.md](architecture.md) §3） |
 | | `sessionDir?` | 可选 | 权威 subagent session 目录（宿主以 `getSubagentSessionDir` 推导，引擎不自推导；缺省走引擎内 legacy fallback） |
 | | `extensionPaths?` | 可选 | 孙进程显式加载的扩展路径集——宿主经 HostServices 端口现取上 wire，pi 引擎逐项拼 `--extension` argv（随 `--no-extensions` 禁 settings 清单 discovery）；undefined/空 = 不拼任何 `--extension`；per-host 常量故落 ctx 而非 task |
+| | `noAsk?` | 可选 | [no-ask 孙进程快照]（ADR-0215）——全托管模式的派发时刻快照：宿主构造点现读 `isNoAskActive()` 上 wire，pi 引擎 `buildChildEnv` 在 deny 终态后先剥 ambient 同名值再写任务子进程 env `TAIJI_AGENT_NO_ASK=1`（键名 SSOT = `packages/extension-protocol/src/extensions/no-ask.ts`）；快照不回写（派发后主会话模式变化不覆盖在途 run），false/undefined 不上 wire、引擎不写键，读者按 fail-open 语义工作；嵌套链合法传播不经 ambient（孙进程内派发时宿主现读自身 env 快照重新上 wire）。键三分类（engine-protocol.ts 判据 6）归档第四案例 `noAsk→advisory-with-documented-fail-open`——降级方向安全可见：引擎不消费该键则孙进程无快照，`isNoAskActive()` false → ask-user/permission 审批恢复交互弹窗在用户屏幕，非静默危险化，fail-open 为设计内声明 |
 
-`AgentCallOpts` 引擎侧子集 17 字段（1 必填 + 16 可选，`contract-types.ts:336-378`；core 全量 20 字段，其中 model/cwd 改挂 ctx 不双写，engine/timeoutMs/returnMeta 宿主自持不透传，字段裁决注 :323-331）：任务语义（`prompt` 必填、`schema?`、`thinkingLevel?`、`skill?`/`skillPath?`、`agent?`、`appendSystemPrompt?`、`description?`、`scene?`）、轮次预算（`maxTurns?`/`graceTurns?`/`idleTimeoutMs?`——显式 0/负 = 禁用 idle GC）、隔离与权限（`worktree?`/`fork?`/`forkSource?`/`denyTools?`/`permissionMode?`——denyTools/permissionMode 为 SDK 侧可选字段，宿主 AgentCallOpts 不携带、恒未传）。`forkSource`：无此概念的引擎按未知可选字段忽略、行为与不传一致——fork/fork-from 的同步拒发生在宿主能力门 `assertTaskShapeSupported`（steer/conversation 双 unsupported 时拒并附引导 message，`capability-gate.ts:85-94`），不到引擎侧。
+`AgentCallOpts` 引擎侧子集 17 字段（1 必填 + 16 可选，`contract-types.ts:336-378`；core 全量 20 字段，其中 model/cwd 改挂 ctx 不双写，engine/timeoutMs/returnMeta 宿主自持不透传，字段裁决注 :323-331）：任务语义（`prompt` 必填、`schema?`、`thinkingLevel?`、`skill?`/`skillPath?`、`agent?`、`appendSystemPrompt?`、`description?`、`scene?`）、回合预算（`maxTurns?`/`graceTurns?`/`idleTimeoutMs?`——显式 0/负 = 禁用 idle GC）、隔离与权限（`worktree?`/`fork?`/`forkSource?`/`denyTools?`/`permissionMode?`——denyTools/permissionMode 为 SDK 侧可选字段，宿主 AgentCallOpts 不携带、恒未传）。`forkSource`：无此概念的引擎按未知可选字段忽略、行为与不传一致——fork/fork-from 的同步拒发生在宿主能力门 `assertTaskShapeSupported`（steer/conversation 双 unsupported 时拒并附引导 message，`capability-gate.ts:85-94`），不到引擎侧。
 
 **resume 锚形态**：`ResumeAnchor = { sessionRef: Record<string,string>, eventsPath? }`（`contract-types.ts:154-159`）；zcode 锚 = `sessionRef {sessionId, dbPath}`，pi 锚 = `{recordId?, sessionFile?}`（`EngineHandleData` 注释 :132）。引擎按锚分派 create/resume（`zcode-engine.ts:297-338` 形态）。锚只在协议层经 `run.params.resume` 携带，形状 = `{ recordId, resume?: ResumeAnchor }`（锚本体在 `params.resume.resume.sessionRef`；`RunContextParams` 无 resume 键）。zcode 判别函数（:1098-1110）读该键做形状收窄 + dbPath 白名单校验；其源码形参名叫 ctx 是引擎内部命名，勿与协议层 `RunContextParams` 混同。
 
@@ -225,31 +227,31 @@
 
 ## 7. 生命周期与接管点义务
 
-**轮终语义**（create 轮时序。下序以 zcode 为参照：带〔契约〕的步骤/标注是协议义务，任何引擎必须满足等价行为；带〔zcode〕的是该引擎实装形态，只须满足其中标注的〔契约〕义务，不必照抄内部结构；带〔宿主〕的是宿主侧行为，引擎作者对照面）：
+**回合结束语义**（create 回合时序。下序以 zcode 为参照：带〔契约〕的步骤/标注是协议义务，任何引擎必须满足等价行为；带〔zcode〕的是该引擎实装形态，只须满足其中标注的〔契约〕义务，不必照抄内部结构；带〔宿主〕的是宿主侧行为，引擎作者对照面）：
 
-0.〔宿主〕编排前置：journal 接线点 = workflow 域两处——`workflow-dispatch.ts:333` 与 `runAndFinalize`（`run-orchestration.ts:650`，函数头自述 workflow 域专用）各自 `wireEventJournal`（taskId = record.id，journal 是事件唯一出口或转发 workflow liveRecord）；chat 域 Continuation 轮不接 event journal（`chat-rounds.ts:273-274` 明文，pi 子代理 session JSONL 即原生数据源），其 §8 降级链②级结构性不可达——降级链实际覆盖 = ①级 read + ③级 outcome-only → 派 run 帧。
-1.〔契约〕宿主派 run 帧 →〔zcode〕引擎 `runViaAppServer`（`zcode-engine.ts:297-338`）：pre-aborted 短路（:299-303，取消先于启动不建会话）→ 模型解析 → resume 前缀构造（:328）→ 首轮执行 + schema 仿真重试（:334）。
-2.〔zcode〕引擎 → `SessionChannel.runTurn`（`session-channel.ts:749-796`）：`createSession`（:756）→〔契约〕**create 应答即接管点回调**（下文）→ `openTurn` 登记 turn 终局落定（终态事件 + 收割错误两事实源）→ `subscribe`（:762，〔契约〕deliveryKind 必填否则终态事件不达）→ send → 事件流（text/thinking/activity 三回调 → `ctx.onEvent`，journal 落盘仅随 workflow 域接线点——步骤 0）→ 终态 → `readBestEffort`（:774）→〔契约〕**finally 无条件 `closeSession`**（:791-795——终态后循环/续发类机制必须在 close 前发生，见门禁续轮）。
+0.〔宿主〕编排前置：journal 接线点 = workflow 域两处——`workflow-dispatch.ts:333` 与 `runAndFinalize`（`run-orchestration.ts:650`，函数头自述 workflow 域专用）各自 `wireEventJournal`（taskId = record.id，journal 是事件唯一出口或转发 workflow liveRecord）；chat 域 Continuation 回合不接 event journal（`chat-rounds.ts:273-274` 明文，pi 子代理 session JSONL 即原生数据源），其 §8 降级链②级结构性不可达——降级链实际覆盖 = ①级 read + ③级 outcome-only → 派 run 帧。
+1.〔契约〕宿主派 run 帧 →〔zcode〕引擎 `runViaAppServer`（`zcode-engine.ts:297-338`）：pre-aborted 短路（:299-303，取消先于启动不建会话）→ 模型解析 → resume 前缀构造（:328）→ 首回合执行 + schema 仿真重试（:334）。
+2.〔zcode〕引擎 → `SessionChannel.runTurn`（`session-channel.ts:749-796`）：`createSession`（:756）→〔契约〕**create 应答即接管点回调**（下文）→ `openTurn` 登记 turn 终局落定（终态事件 + 收割错误两事实源）→ `subscribe`（:762，〔契约〕deliveryKind 必填否则终态事件不达）→ send → 事件流（text/thinking/activity 三回调 → `ctx.onEvent`，journal 落盘仅随 workflow 域接线点——步骤 0）→ 终态 → `readBestEffort`（:774）→〔契约〕**finally 无条件 `closeSession`**（:791-795——终态后循环/续发类机制必须在 close 前发生，见门禁续回合）。
 3.〔zcode〕回引擎层：`parsedAppServerAttempt`（`zcode-engine.ts:1446-1459`，`interrupted` 不在 `isFailedTerminalStatus`、不误判失败——:1440-1445 注释）→〔契约〕schema 校验 → outcome + handle → run 应答。
 4.〔契约〕宿主：run 应答到达即终态（`methods.ts:153`）→ handle 回填（`backfillRoundHandle` 整替语义 + 同值幂等；journal 终态路径 `backfillHandle` 补 eventsPath，`event-journal-wiring.ts:84-86`）。
 
-**resume 轮（现状 cold 形态）**：宿主带 `run.params.resume` 锚 → 引擎读锚（`zcode-engine.ts:322-328`）→ `buildResumeHistoryPrefix`：`channel.resumeSession(anchor.sessionId)`（读通道）取结构化历史 → 24k token 预算裁剪（保尾丢旧，至少保 1 条）→ 拼注入前缀 → **执行仍 create 新 session**（原地 resume 续写会命中上游 -32031 卡死——设计期 bundle 探针结论）→ 新 sessionRef 经 `onHandleReady` 回传 → 宿主同值幂等整替锚。**读通道失败分支（[U3] 2026-09-19）**：读失败即判定锚真失效——resume 走 app-server resident 内存态，resume 结果就是锚活性权威信号（宿主侧 zcode 锚库派生视图预检查已退役收窄 pi 锚专属——库派生视图滞后于 create 应答致预检查系统性误判，`conversation-continuation.ts` reviveOrThrow 注），引擎经 `buildResumeUnavailableNoticeSegment`（`zcode-engine.ts:1163`）注入 `[会话延续提示]` 锚失效声明段继续执行——run 不失败、零世代推进（锚失效不走 reopen 降级，round/epoch 不动），模型知情后基于最新消息独立续推。native resume 主路径（同 session 续写、锚稳定、24k 语义收敛）= 设计 3（native resume，已裁决未实施），实施期定型项。
+**resume 回合（现状 cold 形态）**：宿主带 `run.params.resume` 锚 → 引擎读锚（`zcode-engine.ts:322-328`）→ `buildResumeHistoryPrefix`：`channel.resumeSession(anchor.sessionId)`（读通道）取结构化历史 → 24k token 预算裁剪（保尾丢旧，至少保 1 条）→ 拼注入前缀 → **执行仍 create 新 session**（原地 resume 续写会命中上游 -32031 卡死——设计期 bundle 探针结论）→ 新 sessionRef 经 `onHandleReady` 回传 → 宿主同值幂等整替锚。**读通道失败分支（[U3] 2026-09-19）**：读失败即判定锚真失效——resume 走 app-server resident 内存态，resume 结果就是锚活性权威信号（宿主侧 zcode 锚库派生视图预检查已退役收窄 pi 锚专属——库派生视图滞后于 create 应答致预检查系统性误判，`conversation-continuation.ts` reviveOrThrow 注），引擎经 `buildResumeUnavailableNoticeSegment`（`zcode-engine.ts:1163`）注入 `[会话延续提示]` 锚失效声明段继续执行——run 不失败、零世代推进（锚失效不走 reopen 降级，round/epoch 不动），模型知情后基于最新消息独立续推。native resume 主路径（同 session 续写、锚稳定、24k 语义收敛）= 设计 3（native resume，已裁决未实施），实施期定型项。
 
-**门禁续轮形态**（设计 4 已裁决未实施，实施期定型项）：自纠重试循环落在 `runTurn` **内部**（turn 终态 → 缺 parsedOutput 且未耗尽 → 同 session 再 send → 新 turn，≤3 次）→ 终态 → read 兜底 → finally close——**循环必须在 close 之前**（finally 无条件 `closeSession` 是硬约束，`session-channel.ts:791-795`）；每轮 steer 决策前检查 `ctx.signal.aborted`——`interrupted` 终态直接出口，不进门禁、不因新轮拖延 settle 触发 killChain 连坐。
+**门禁续回合形态**（设计 4 已裁决未实施，实施期定型项）：自纠重试循环落在 `runTurn` **内部**（turn 终态 → 缺 parsedOutput 且未耗尽 → 同 session 再 send → 新 turn，≤3 次）→ 终态 → read 兜底 → finally close——**循环必须在 close 之前**（finally 无条件 `closeSession` 是硬约束，`session-channel.ts:791-795`）；每回合 steer 决策前检查 `ctx.signal.aborted`——`interrupted` 终态直接出口，不进门禁、不因新回合拖延 settle 触发 killChain 连坐。
 
 **abort/取消链**（zcode 实装锚）：`ctx.signal` abort → `onAbort` → `appServerAbortChain`（`zcode-engine.ts:506-512`）；链体（:595-667）：stop 帧（`ZCODE_APPSERVER_STOP_TIMEOUT_MS` = 3s）→ grace 窗（`ZCODE_APPSERVER_ABORT_GRACE_MS` = 3s，`constants.ts:160`）内 turn 落定即止（共享进程不杀）→ 超窗 `killChain` 收割共享进程（**接受连坐**——协议已不可信，在途其他任务走崩溃路径，:611-616）；abort 与 create 竞态（signal 先到、session 未建）→ 等会话建立（带上限）再发 stop。引擎义务：cancel 受理 3s 内收敛（§2.1）；用户取消不得被任何续跑机制强制续烧 token。
 
 **timer 语义**：引擎侧无 turn 级 timer（原 idle/总上界双 timer 已按 ADR-0122 删除——任务级正常路径无墙钟，§2.1；turn 终局 = 终态事件或连接死亡收割两确定性事实，无终态且连接存活 = 挂起显式暴露，用户 abort 链或重启处置）。保留的 timer 仅控制范围单请求超时（`ZCODE_APPSERVER_REQUEST_TIMEOUT_MS` / stop / read / close，秒级粒度）与 abort 链 grace（回收层，见上行）。
 
-**接管点副作用复刻义务**：`onSessionCreated`（`zcode-engine.ts:486-495`）承载两个宿主侧副作用——`rt.activeSessions.add(sessionId)`（TTL sweep 豁免集 + dispose close-fire 目标集；`rt.activeSessions` 全仓唯一调用点即此，:720-729 sweep 消费）与 `ctx.onHandleReady` 回传（sessionRef 同源 `zcodeSessionDbPath`）。**任何「会话确立」的新形态（resume 装载确认等）必须在装载确认时点复刻两者**——漏登记的竞态后果（设计 3（native resume，已裁决未实施）实装推演）：超 30 天高龄会话整轮在途期间不在豁免集，TTL sweep（运行时建立 +50ms defer 触发，`ZCODE_SESSION_SWEEP_DEFER_MS`，`constants.ts:241`）可删其库条目，`persistence:"immediate"` 下对已删行续写行为上游未定义。
+**接管点副作用复刻义务**：`onSessionCreated`（`zcode-engine.ts:486-495`）承载两个宿主侧副作用——`rt.activeSessions.add(sessionId)`（TTL sweep 豁免集 + dispose close-fire 目标集；`rt.activeSessions` 全仓唯一调用点即此，:720-729 sweep 消费）与 `ctx.onHandleReady` 回传（sessionRef 同源 `zcodeSessionDbPath`）。**任何「会话确立」的新形态（resume 装载确认等）必须在装载确认时点复刻两者**——漏登记的竞态后果（设计 3（native resume，已裁决未实施）实装推演）：超 30 天高龄会话整回合在途期间不在豁免集，TTL sweep（运行时建立 +50ms defer 触发，`ZCODE_SESSION_SWEEP_DEFER_MS`，`constants.ts:241`）可删其库条目，`persistence:"immediate"` 下对已删行续写行为上游未定义。
 
-**轮终应答可达（引擎的配合义务）**：宿主对轮等待链**无计时守护**（2026-09-26 用户裁决删除无进展自动回收的两段式守护：引擎活着但事件不达的未知场景，chat 轮与 workflow run 均不再自动回收，可能挂起需人工停止；剩余保护 = 用户显式任务预算 watchdog env 通道。进程死亡的正面感知仍事件驱动：exit 事件毫秒级通知宿主、未答请求当场失败，宿主不计时猜死）。引擎义务由此保留：**终态应答必须可达**（subscribe deliveryKind 缺失则终态事件不达、会话假死——`session-channel.ts:70`）；活跃产出期事件流断流不再触发宿主回收，但事件照发对 GUI 实时渲染与 journal 完整性仍是输入。
+**回合结束应答可达（引擎的配合义务）**：宿主对回合等待链**无计时守护**（2026-09-26 用户裁决删除无进展自动回收的两段式守护：引擎活着但事件不达的未知场景，chat 回合与 workflow run 均不再自动回收，可能挂起需人工停止；剩余保护 = 用户显式任务预算 watchdog env 通道。进程死亡的正面感知仍事件驱动：exit 事件毫秒级通知宿主、未答请求当场失败，宿主不计时猜死）。引擎义务由此保留：**终态应答必须可达**（subscribe deliveryKind 缺失则终态事件不达、会话假死——`session-channel.ts:70`）；活跃产出期事件流断流不再触发宿主回收，但事件照发对 GUI 实时渲染与 journal 完整性仍是输入。
 
-**轮终事实与失败分类上报义务（[ADR-0158](../../adr/decisions.md)，subagent-observability）**：轮成败判定的唯一产点 = 引擎收尾边沿（看见停因与退出事实的层）——判定锚定事实三汇合（最后一条 assistant 消息停因 + 进程退出事实 + 引擎 error 事件），`agent_settled` 类「run 结束」信号不是成功证据；aborted 三源判别（用户取消 → `user.cancelled` / turn 预算耗尽 → `harness.turn_budget_exhausted` / 其余引擎异常 → `engine.*`），禁止把中止一律记失败。失败分类经协议 `AgentOutcome.failure`（`FailureCause` 判别联合，contract-types.ts；additive 可选字段——读取面对旧格式引擎应答放行，缺省 = 未分类）随 run 终态应答上报，宿主点拼 `"<class>.<kind>"` 进 run 终局 `failedMembers[].cause`；重试波次数经 `retryAttempts` 计数上报（auto_retry 边界计数，失败尝试不计入 turns/usage 最终值）——协议 `AgentOutcome.retryAttempts?`（contract-types.ts，[§3.3.3 P5] additive 可选字段：引擎 >0 时上报，旧引擎/无重试缺省不落键，读取面对旧格式应答放行），引擎适配层随 run 终态应答透传（pi 引擎 = `CollectedOutcome` → `AgentOutcome`），宿主经收尾边沿事实收集（core settlementFactsOf）随轮收条（`record-round-idle` 帧）落盘。pi 引擎专属形态：派发 prompt 被扩展接管（disposition=handled，引擎从未执行）→ 经 `prompt-ack.ts` onHandled 接线立即轮终，轮收条记 `promptDisposition=handled` 事实、无停因无失败分类，不进成功/失败二元。宿主侧消费词表（债权结清 `SettlementReason` 五值 / 轮收条停因词表 / 轮应答通知契约）不属引擎协议词表，引擎作者无需实现——登记于此仅为划界。
+**回合结束事实与失败分类上报义务（[ADR-0158](../../adr/decisions.md)，subagent-observability）**：回合成败判定的唯一产点 = 引擎收尾边沿（看见停因与退出事实的层）——判定锚定事实三汇合（最后一条 assistant 消息停因 + 进程退出事实 + 引擎 error 事件），`agent_settled` 类「run 结束」信号不是成功证据；aborted 三源判别（用户取消 → `user.cancelled` / turn 预算耗尽 → `harness.turn_budget_exhausted` / 其余引擎异常 → `engine.*`），禁止把中止一律记失败。失败分类经协议 `AgentOutcome.failure`（`FailureCause` 判别联合，contract-types.ts；additive 可选字段——读取面对旧格式引擎应答放行，缺省 = 未分类）随 run 终态应答上报，宿主点拼 `"<class>.<kind>"` 进 run 终局 `failedMembers[].cause`；重试波次数经 `retryAttempts` 计数上报（auto_retry 边界计数，失败尝试不计入 turns/usage 最终值）——协议 `AgentOutcome.retryAttempts?`（contract-types.ts，[§3.3.3 P5] additive 可选字段：引擎 >0 时上报，旧引擎/无重试缺省不落键，读取面对旧格式应答放行），引擎适配层随 run 终态应答透传（pi 引擎 = `CollectedOutcome` → `AgentOutcome`），宿主经收尾边沿事实收集（core settlementFactsOf）随回合落定（`record-round-idle` 帧）落盘。pi 引擎专属形态：派发 prompt 被扩展接管（disposition=handled，引擎从未执行）→ 经 `prompt-ack.ts` onHandled 接线立即回合结束，回合落定记 `promptDisposition=handled` 事实、无停因无失败分类，不进成功/失败二元。宿主侧消费词表（债权结清 `SettlementReason` 五值 / 回合落定停因词表 / 回合应答通知契约）不属引擎协议词表，引擎作者无需实现——登记于此仅为划界。
 
 **托管态 spawn 权与生命周期（M3，relay-spawn-transport §3.3 D4/D7）**：runtime 存活时（主 pi 进程带 `TAIJI_SUBAGENT_CONTROL_SOCKET`）**引擎进程由 runtime spawn**，extension 侧不再持有子进程句柄——extension 经 control socket 发 `hello`/`engine_open`（携带 `rootSessionId`/`parentRecordId`/`depth`），runtime 回 `engine_opened {channelId,pid}`；此后 engine-protocol 帧在 `engine_frame` 信封内双向搬运；`engine_close`（先发 dispose 帧）→ runtime 有界等待后按进程组终止，经 `engine_closed {code,signal,reason,stderrTail?}` 通知 extension。连接断开 = kill-on-disconnect（该连接全部引擎按进程组终止）；runtime 退出 = 引擎 stdin EOF → SDK `armEngineSelfDestruct` 自灭链（按进程组终止）。standalone（无 control env）走 local spawn，pidfile/reaper 仅 local 模式注册。**引擎义务不变**：协议语义（initialize 握手、事件、反向通道、终态应答）与上述本地 spawn 形态逐字一致——transport 只是帧搬运通道，不改变引擎协议范围。
 
-**嵌套派发拒绝义务**：引擎内不得再派发 subagent（无界递归检查）——SDK `nesting-guard.ts` 引擎侧原语（双层：跨进程 `TAIJI_AGENT_SUBAGENT=1` env 统一标记，宿主 spawn 必达；引擎 adapter 检测到即拒 `nested_spawn_rejected` + 剥离各引擎原生嵌套标记防继承泄漏；进程内 ALS 深度计数单点同一文件）——恢复指引 = 当前任务内直接做，不委派。深层原因：嵌套子 record 挂在父进程内存，父轮末回收经 `disposeAllRecords` 连带收起、父 control 通道断开触发 kill-on-disconnect（[architecture.md](architecture.md) §4 嵌套生命周期行）——嵌套子**结构性不能活过父的当前轮**，引擎放行嵌套只会制造必失败任务。
+**嵌套派发拒绝义务**：引擎内不得再派发 subagent（无界递归检查）——SDK `nesting-guard.ts` 引擎侧原语（双层：跨进程 `TAIJI_AGENT_SUBAGENT=1` env 统一标记，宿主 spawn 必达；引擎 adapter 检测到即拒 `nested_spawn_rejected` + 剥离各引擎原生嵌套标记防继承泄漏；进程内 ALS 深度计数单点同一文件）——恢复指引 = 当前任务内直接做，不委派。深层原因：嵌套子 record 挂在父进程内存，父回合末回收经 `disposeAllRecords` 连带收起、父 control 通道断开触发 kill-on-disconnect（[architecture.md](architecture.md) §4 嵌套生命周期行）——嵌套子**结构性不能活过父的当前回合**，引擎放行嵌套只会制造必失败任务。
 
 ## 8. 读取与 SessionView 派生视图义务
 
@@ -264,7 +266,7 @@
 
 **读取安全义务（dbPath 白名单）**：dbPath 白名单判定**内聚引擎包**（zcode 先例：`zcode-engine.ts` read 方法内单点判定——`zcodeDbPathAllowlist(dataDir)` 封闭集合成员判定，集合 = 隔离库路径 + 宿主库存量兼容锚点，非集合内路径拒绝①级降 journal）；宿主两条读取链（`session-view-service` ①级派生视图 + `EnginePort.read` 协议 read）经协议 read 复用同一判定，不自行校验。新引擎若在 sessionRef 携带文件路径类定位键，必须在**引擎 read 内**同型加封闭白名单判定，防路径注入范围。
 
-**已知派生视图形态（必须写进验收防误报**，设计 3（native resume，已裁决未实施）两点）：① 中间轮 user 消息不进 `turns`（reader 只取 assistant 视角，`turnsToMessages` 只前置 record.task 一条 user）——多轮续聊详情页呈「task + 全部 assistant turns、无中间提问」，问答对应关系不可见，属已知形态非 bug；② usage 聚合挂最后一个 turn（`session-view-service.ts:305-310`）——全量累计值展示在末条 assistant 上，与单轮语义有别。引擎新增派生视图形态同样入此清单。
+**已知派生视图形态（必须写进验收防误报**，设计 3（native resume，已裁决未实施）两点）：① 中间回合 user 消息不进 `turns`（reader 只取 assistant 视角，`turnsToMessages` 只前置 record.task 一条 user）——多回合续聊详情页呈「task + 全部 assistant turns、无中间提问」，问答对应关系不可见，属已知形态非 bug；② usage 聚合挂最后一个 turn（`session-view-service.ts:305-310`）——全量累计值展示在末条 assistant 上，与单回合语义有别。引擎新增派生视图形态同样入此清单。
 
 ## 9. env 与数据目录契约
 
@@ -294,7 +296,7 @@
 
 | 模式 | 完整表述 | 状态与实例锚 |
 |---|---|---|
-| **降级链族分层**（本指南定义：按失败通道给降级形态分层的裁决模式） | 降级通道与主路径共享同一物理 RPC/子通道时，主路径失败则降级的输入前缀/数据必同样缺席——**不得假设「降级后仍可用全量」**。按失败通道逐族定义「降级后还剩什么」；每族给标记值：`degradedReason` 标量字段（设计 3 拟新增）标注最新一次降级的族别，随轮覆写，允许冷重建丢（诊断态非账务数据，丢 = 回无标记态，下轮降级重写） | 已裁决未实施（设计 3 D6：send 门族 → 带历史降级 `cold-resume-with-history`（拟新增）；RPC 族 → 无历史降级 + 锚换钉 `cold-resume-no-history`（拟新增）——历史连续性永久断的最差形态显式暴露）。[U3 2026-09-19] 边界注记：zcode resume 读失败已落地的单级朴素降级（无标记值——`degradedReason` 标注与 `cold-resume-*` 标记值机制均未实施，形态见 §7 读失败分支）不是本模式已实施例；zcode cold 形态每轮新 session 锚整替（§7）是设计内常态，与 D6「降级致锚换钉」的拟新增语义在 zcode 侧已消解。已实现参照：journal `activity` 豁免的「同通道同失败」判别（`event-journal-wiring.ts:71-79`） |
+| **降级链族分层**（本指南定义：按失败通道给降级形态分层的裁决模式） | 降级通道与主路径共享同一物理 RPC/子通道时，主路径失败则降级的输入前缀/数据必同样缺席——**不得假设「降级后仍可用全量」**。按失败通道逐族定义「降级后还剩什么」；每族给标记值：`degradedReason` 标量字段（设计 3 拟新增）标注最新一次降级的族别，随回合覆写，允许冷重建丢（诊断态非业务数据，丢 = 回无标记态，下回合降级重写） | 已裁决未实施（设计 3 D6：send 门族 → 带历史降级 `cold-resume-with-history`（拟新增）；RPC 族 → 无历史降级 + 锚换钉 `cold-resume-no-history`（拟新增）——历史连续性永久断的最差形态显式暴露）。[U3 2026-09-19] 边界注记：zcode resume 读失败已落地的单级朴素降级（无标记值——`degradedReason` 标注与 `cold-resume-*` 标记值机制均未实施，形态见 §7 读失败分支）不是本模式已实施例；zcode cold 形态每回合新 session 锚整替（§7）是设计内常态，与 D6「降级致锚换钉」的拟新增语义在 zcode 侧已消解。已实现参照：journal `activity` 豁免的「同通道同失败」判别（`event-journal-wiring.ts:71-79`） |
 | **族差分级告警 + 不设连续性计数器**（本指南定义） | 最差形态单次即 error、较轻形态 warn；**不做「连续 N 次升级」计数器**。两段论证：① Worker Thread 多实例下「同进程连续」无全序语义；② 「夹成功即清零」语义空洞（失败-成功-失败与连续失败不可区分）。常态化信号 = 标记/日志持续出现（日志检索判）——感知线已由族差分级 + 标记持续出现承载 | 已裁决未实施（两设计审查各自独立裁决后收敛同型：设计 3 D6 / 设计 4 D8） |
 | **瞬态防护**（本指南定义：幂等 RPC 失败的快速重试前置） | 幂等 RPC 失败先**一次快速重试**再落最差形态；重试限同进程代内（进程代际重建由连接层自动处理，不计入重试预算）——防一次瞬时超时直接触发不可逆降级（如锚换钉永久断历史）。前提 = 操作幂等已核实 | 已裁决未实施（设计 3 D6，前提 resume 幂等已经 bundle 探针核实） |
 | **宽限窗**（本指南定义：异步就绪观察的显式窗口） | 异步注册/就绪观察给显式窗口防竞态误降级：窗口内到达即正常，超窗未到才降级；窗长挂实施期探针定型（量级预期亚秒），禁拍脑袋写死 | 已裁决未实施（设计 4 D8：MCP 工具注册观察窗——subscribe 后至首 send 前） |
@@ -305,7 +307,7 @@
 
 ## 11. 验收基线
 
-**测试分层**（细则 SSOT：[TEST-STRATEGY.md](../../TEST-STRATEGY.md)）：单测/协议级用 fake fixture（fake app-server / 合成 config，禁碰真实凭据与真实数据目录）；真实 LLM 轮次真机场景**按改动范围空载串行**执行、禁全量扫跑（跨包并发会饱和 CPU，真实 LLM 延迟会越过事件预算）；PR/merge/CI 门禁不跑真实 LLM e2e。可记录在案为 fake fixture 的真机项随改动单测化（先例：跨代恢复 → 「connection 代际重置 + resume 回源」单测化路径）。
+**测试分层**（细则 SSOT：[TEST-STRATEGY.md](../../TEST-STRATEGY.md)）：单测/协议级用 fake fixture（fake app-server / 合成 config，禁碰真实凭据与真实数据目录）；真实 LLM 回合真机场景**按改动范围空载串行**执行、禁全量扫跑（跨包并发会饱和 CPU，真实 LLM 延迟会越过事件预算）；PR/merge/CI 门禁不跑真实 LLM e2e。可记录在案为 fake fixture 的真机项随改动单测化（先例：跨代恢复 → 「connection 代际重置 + resume 回源」单测化路径）。
 
 **go/no-go 探针先行的强制形态**：外部系统对接（上游 RPC 通道、新协议范围）先写独立探针脚本验证行为范围再编码，用完归档移除；探针是方案成立性门，先于生产代码，失败触发设计回退点而非原地硬修（先例：两设计（均已裁决未实施）的 go/no-go 探针同款形态；键侧可设计期逐键核实的，探针火力收敛到行为范围）。
 
@@ -336,7 +338,7 @@
 
 1. 读 [architecture.md](architecture.md) §1-§3（拓扑 + 协议范围）。
 2. 按 §1 准入形态建包：manifest 必填三字段 + capabilities 必需（缺键即保守值降级）+ `processModel`（缺省 `per-window`；重服务单例引擎显式声明 `shared-service`）、依赖红线（只依赖 SDK，消费入口仅 `.` / `./protocol` / `./server`）；落点按 §1 发现根选择——入仓引擎放 `packages/`（staging 按 manifest 动态发现、`extraResources` 目录映射，均不写死清单，打包布局改动时同批核对两文件）；GUI icon 经 **ENGINE_ICON_REGISTRY** 单点登记（新引擎加一行，未登记 id 防御回中性圆点，C-ext-18）。
-3. 按 §2 实现 10 方法 + 6 反向通道（控制范围超时上限记牢；run 无墙钟；conformance 过 + bin 级协议 e2e 五断言）；**未知正向 method 必回 error 帧 `engine_method_unsupported`**（§2.1 应答义务）——该码引擎侧实装与对应 conformance 用例随各引擎适配层立项同批带上。`setModel` 方法按引擎真实热切能力决定实现与否：实现须与 `capabilities.setModel = 'native'` 同批声明（位与方法成对进出，§3）；不实现的引擎保持位缺省（= unsupported），被误调时按 §2.1 回结构化错误而非崩。
+3. 按 §2 实现 11 方法 + 6 反向通道（控制范围超时上限记牢；run 无墙钟；conformance 过 + bin 级协议 e2e 五断言）；**未知正向 method 必回 error 帧 `engine_method_unsupported`**（§2.1 应答义务）——该码引擎侧实装与对应 conformance 用例随各引擎适配层立项同批带上。`setModel` / `steer` 方法按引擎真实能力决定实现与否：实现须与对应 capabilities 位 = 'native' 同批声明（位与方法成对进出，§3）；不实现的引擎保持位缺省（= unsupported），被误调时按 §2.1 回结构化错误而非崩。
 4. 按 §3 声明 capabilities（引擎类 + package.json 两镜像同批；头注同批写依据）。
 5. 按 §4 登记错误码（引擎合成码进宿主枚举 + 恢复模板，漏登记编译失败）。
 6. 按 §5-§9 落 params/事件/生命周期/读取/env 义务（接管点复刻、journal 义务、写侧登记逐条过）。
@@ -366,8 +368,10 @@
 | 2026-09-19 | 漂移修复：§1 modelCatalog 归一条件精确化——「声明了对象却无有效 models 时归一 null」有歧义（实装：models 键缺失/非数组才归一 null + warn；数组存在但条目全无效保留 models: []），对齐解析器实装改写 | §1 | 补登——文档单侧漂移，对齐审查发现 |
 | 2026-09-21 | D3 schemaEnforcement 武装回执实施（设计 4 该部分落地）：`armed` 事件变体入 AgentEvent 词表（第 10 种），§6 表新增行 + native 引擎武装确认义务（启动期自查断言 + 孙进程 spawn 成功后上报一次，emulated 恒不上报；宿主等待窗 fail-fast）；§5 schemaEnv 行状态标注同步 | §5 / §6 | workflow-architecture-redesign 交付 |
 | 2026-09-22 | engine-protocol 可扩展性 U6 宽容语义成文：§2.1 增未知正向 method 应答义务（`engine_method_unsupported` 登记未实装，实装 + conformance 用例随下一引擎适配层立项随批带上）、§4 透传侧登记码注记、§13 checklist 义务条目；§2 conformance 锁定侧 `engine-protocol.ts` 行号引用修正（:24-32 → :14-17，U1 头注重写后漂移）；约束 C-proc-24 触发形态双登记同步 | §2 / §2.1 / §4 / §13 | 约束 C-proc-24 |
-| 2026-09-27 | per-window 进程形态落地随动（pi-workflow-run-resource-model）：§2.1 dispose 行调用时机补窗口收尾释放主触发、进程自灭段「宿主不承诺显式 dispose」绝对式条文按形态分形改写（per-window 窗口收尾必显式 dispose / shared-service 保留原语义）；§6 activity 行消费方描述改写实义（宿主现行无判活消费方）；§7 轮活性守护段改写——无进展自动回收的两段式守护（settled-watchdog）已删，保留终态应答可达义务并登记删除后行为（事件不达不再自动回收）；§12 §7 行门禁列删 settled-watchdog 项 | §2.1 / §6 / §7 / §12 | 补登——实现落地当时漏同步指南 |
+| 2026-09-27 | per-window 进程形态落地随动（pi-workflow-run-resource-model）：§2.1 dispose 行调用时机补窗口收尾释放主触发、进程自灭段「宿主不承诺显式 dispose」绝对式条文按形态分形改写（per-window 窗口收尾必显式 dispose / shared-service 保留原语义）；§6 activity 行消费方描述改写实义（宿主现行无判活消费方）；§7 回合活性守护段改写——无进展自动回收的两段式守护（settled-watchdog）已删，保留终态应答可达义务并登记删除后行为（事件不达不再自动回收）；§12 §7 行门禁列删 settled-watchdog 项 | §2.1 / §6 / §7 / §12 | 补登——实现落地当时漏同步指南 |
 | 2026-10-06 | setModel 正向方法落地（subagent-model-switch，u-foundation 契约 + U3 实装）：§2.1 表新增 `setModel` 行（第 10 正向方法；回读生效值语义 + 四竞态窗口无活进程处置 + 控制范围双超时常量）；§3 能力位全集 11 → 12 位（`setModel` 可选键，pi = native / zcode = unsupported，§1 manifest 示例同步）；§4 SDK 词表 9 → 13 条（`SET_MODEL_ERROR_CODES` 三型失败分型 + `engine_run_not_active` 无活进程形态码——两值域语义正交） | §1 / §2.1 / §3 / §4 / §13 | 本笔随实装同 commit |
-| 2026-10-24 | 轮终事实与失败分类上报义务成文（subagent-observability，[ADR-0158](../../adr/decisions.md)）：§7 新增「轮终事实与失败分类上报义务」段（收尾边沿三事实汇合判定 / aborted 三源判别 / `AgentOutcome.failure` additive 字段与 `retryAttempts` 计数 / pi 被接管 handled 立即轮终形态 / 宿主侧消费词表划界——SettlementReason 与轮停因词表不属引擎协议词表）；协议范围 additive：`AgentOutcome.failure?: FailureCause`（contract-types.ts，`AgentFailureKind` 转 `@deprecated` 兼容位） | §7 | 本笔随实装同 commit |
-| 2026-10-24 | 补登：§7 `retryAttempts` 通道表述修正——协议 `AgentOutcome.retryAttempts?` 已落地（subagent-observability G1，commit 44f514c3f；additive 可选字段，pi 引擎 `CollectedOutcome` → `AgentOutcome` 透传、宿主经收尾边沿事实收集随轮收条承载） | §7 | 补登——字段落地当时漏同步指南 |
-| 2026-10-24 | 补登：协议 `AgentOutcome` additive 可选字段全集追记——`engineStopReason?`（contract-types.ts:650，引擎原值停因）/ `promptDisposition?: "handled"`（:665，pi 被接管轮标注）/ `observations?: string[]`（:674，引擎产出侧观察性事实，承载分源见该字段注释——交付谓词缺项不经此字段）；`retryAttempts?`（:657）见上行。四字段行号为登记时点锚，引擎按 §7 义务随 run 终态应答上报（`engineStopReason`/`retryAttempts`/`observations` 引擎 >0/有值时上报，旧引擎缺省不落键） | §7 | 补登——三字段落地当时漏同步指南（subagent-observability 终态同步） |
+| 2026-12-10 | no-ask 全托管模式协议字段（feat-no-ask-mode）：§5 RunContextParams 表新增 `noAsk` 可选字段（additive——宿主派发时刻快照 → pi 引擎写 `TAIJI_AGENT_NO_ASK` 孙进程 env，键名单源 extension-protocol `no-ask.ts`；快照不回写、fail-open；宿主进程内还原形态见 SDK `port-contract.ts` RunContext `noAsk`） | §5 | 本笔随实装同 commit（ADR-0215） |
+| 2026-10-24 | 回合结束事实与失败分类上报义务成文（subagent-observability，[ADR-0158](../../adr/decisions.md)）：§7 新增「回合结束事实与失败分类上报义务」段（收尾边沿三事实汇合判定 / aborted 三源判别 / `AgentOutcome.failure` additive 字段与 `retryAttempts` 计数 / pi 被接管 handled 立即回合结束形态 / 宿主侧消费词表划界——SettlementReason 与回合停因词表不属引擎协议词表）；协议范围 additive：`AgentOutcome.failure?: FailureCause`（contract-types.ts，`AgentFailureKind` 转 `@deprecated` 兼容位） | §7 | 本笔随实装同 commit |
+| 2026-12-11 | steer 正向方法落地（[subagent-message-steer] R10 改裁决：busy 目标的 subagent_message 从忙拒改受理入队 + steer 送达）：§2.1 表新增 `steer` 行（第 11 正向方法；写入级事实应答——delivered = 命令帧已写入，消费事实由宿主回合落定边沿以会话记录裁决；失败非错误分型 delivered:false = 承诺留守）；§3 `steer` 位语义改写（现役 pi = native / zcode = unsupported） | §2.1 / §3 | 本笔随实装同 commit |
+| 2026-10-24 | 补登：§7 `retryAttempts` 通道表述修正——协议 `AgentOutcome.retryAttempts?` 已落地（subagent-observability G1，commit 44f514c3f；additive 可选字段，pi 引擎 `CollectedOutcome` → `AgentOutcome` 透传、宿主经收尾边沿事实收集随回合落定承载） | §7 | 补登——字段落地当时漏同步指南 |
+| 2026-10-24 | 补登：协议 `AgentOutcome` additive 可选字段全集追记——`engineStopReason?`（contract-types.ts:650，引擎原值停因）/ `promptDisposition?: "handled"`（:665，pi 被接管回合标注）/ `observations?: string[]`（:674，引擎产出侧观察性事实，承载分源见该字段注释——交付谓词缺项不经此字段）；`retryAttempts?`（:657）见上行。四字段行号为登记时点锚，引擎按 §7 义务随 run 终态应答上报（`engineStopReason`/`retryAttempts`/`observations` 引擎 >0/有值时上报，旧引擎缺省不落键） | §7 | 补登——三字段落地当时漏同步指南（subagent-observability 终态同步） |

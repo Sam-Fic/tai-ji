@@ -25,6 +25,8 @@ import type {
 import {
   aggregationRouteIdFromRef,
   buildAggregationModelRef,
+  buildProviderLabelIndex,
+  splitCompositeModelId,
 } from '@taiji/shared'
 
 // ── join 视图（wire 载荷组装：aggregation.getRouteView 的 reply 与 routeView 广播共用） ──
@@ -126,19 +128,22 @@ export function buildModelRef(providerId: string, modelId: string): string {
  * 快速创建「加直连」（草稿新卡派生）——同一派生逻辑两处消费，禁在 UI 侧重放。
  */
 export function buildDirectCard(ref: string, providers: RoutePageProviderIndex): RouteDirectCard {
-  const slashIdx = ref.indexOf('/')
-  const providerId = slashIdx === -1 ? ref : ref.substring(0, slashIdx)
-  const modelId = slashIdx === -1 ? '' : ref.substring(slashIdx + 1)
+  const { providerId: refProviderId, modelId: refModelId } = splitCompositeModelId(ref)
+  const providerId = refProviderId ?? ref
+  const modelId = refProviderId === undefined ? '' : refModelId
   // key 放宽为 string：ref 拆出的 provider 段是裸 string，而 ProviderInfo.id 是
   // ProviderId branded string——Map key 用宽类型，构造侧 branded 值直接放入。
   const provider = new Map<string, RoutePageProviderIndex[number]>(providers.map(p => [p.id, p])).get(providerId)
   const model = provider?.models.find(m => m.id === modelId)
+  // 渠道名走共享标签原语（同名行 `name (id)` 消歧，K4 ⑨）：与路由页各下拉/分组同一产出；
+  // provider 已删时索引无条目，降级回 id（missing=true 同语义）。
+  const labels = buildProviderLabelIndex(providers)
   return {
     kind: 'direct',
     ref,
     providerId,
     modelId,
-    providerName: provider?.name ?? providerId,
+    providerName: (provider !== undefined ? labels.get(provider.id) : undefined) ?? providerId,
     modelName: model?.name ?? modelId,
     apiKeySet: provider?.apiKeySet ?? true,
     missing: !provider || !model,
@@ -148,8 +153,10 @@ export function buildDirectCard(ref: string, providers: RoutePageProviderIndex):
 /** 路由页卡片（直连形态 ∪ 路由形态，scopedModels 序交错）。 */
 export type RoutePageCard = RouteDirectCard | RouteDefinitionCard
 
-/** buildRoutePageCards 的目录元数据输入（ProviderInfo 的消费子集）。 */
-export type RoutePageProviderIndex = ReadonlyArray<Pick<ProviderInfo, 'id' | 'name' | 'models' | 'apiKeySet'>>
+/** buildRoutePageCards 的目录元数据输入（ProviderInfo 的消费子集；kind 供标签原语排除 aggregation）。 */
+export type RoutePageProviderIndex = ReadonlyArray<
+  Pick<ProviderInfo, 'id' | 'name' | 'models' | 'apiKeySet' | 'kind'>
+>
 
 /**
  * 路由页完整卡片列表（D10「卡片集合 = scopedModels 条目 ∪ routes 定义的模型」的视图半边）：
@@ -342,10 +349,8 @@ export function resolveDefaultSyncAfterScopedWrite(
 ): DefaultSyncTarget | null {
   if (scopedModels.length === 0) return null
   const ref = scopedModels[0]!
-  const slashIdx = ref.indexOf('/')
-  if (slashIdx <= 0) return null
-  const provider = ref.substring(0, slashIdx)
-  const modelId = ref.substring(slashIdx + 1)
+  const { providerId: provider, modelId } = splitCompositeModelId(ref)
+  if (provider === undefined) return null
   const info = providers.find(p => p.id === provider)
   if (!info || info.enabled === false) return null
   const routeId = aggregationRouteIdFromRef(ref)

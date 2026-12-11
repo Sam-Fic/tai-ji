@@ -73,7 +73,7 @@ export function registerCanvasExportTool(
       const reply = await callCanvas(ctx, "export", request.params);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(reply) }],
-        details: { summary: canvasExportSummary(params) },
+        details: { summary: canvasExportSummary(params, reply) },
       };
     },
   });

@@ -24,7 +24,7 @@ export type ChatNoticeKey =
   | 'truncatedContentFilter'
 
 /** 截断提示的 stopReason 白名单（缺陷 7：正常业务终止 end_turn/tool_use 不含，零行为变化）。 */
-export const TRUNCATED_STOP_REASONS: ReadonlySet<string> = new Set(['max_tokens', 'content_filter'])
+export { TRUNCATED_STOP_REASONS } from '@taiji/shared'
 
 type Translator = (key: ChatNoticeKey) => string
 

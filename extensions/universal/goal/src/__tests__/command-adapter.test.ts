@@ -8,20 +8,31 @@
  *
  * 用 fake pi + fake ctx（不 import Pi SDK 真实实现）。
  * handleGoalCommand(pi, session, args, ctx) → Promise<void>。
+ *
+ * no-ask-command.test.ts / secret-mask.test.ts / no-ask-prompts.test.ts 已并入本文件（test-growth files 并簇，2026-12-11）。
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
+import {
+	NO_ASK_DENY_RULES,
+	NO_ASK_SLOT_KEY,
+	type NoAskSlotFn,
+} from "@zhushanwen/extension-protocol";
 import { handleGoalCommand } from "../adapters/command-adapter";
+import { handleNoAskCommand } from "../adapters/no-ask-command";
 import {
 	MAX_HISTORY_ENTRIES,
 	OBJECTIVE_DISPLAY_LIMIT,
 	OBJECTIVE_TRUNCATE_KEEP,
 } from "../constants";
 import { parseGoalArgs } from "../commands";
+import { checkBudgetOnTurnEnd } from "../engine/budget";
 import { createGoalState } from "../engine/goal";
 import type { GoalRuntimeState } from "../engine/types";
 import type { GoalHistoryEntry, SessionEntryLike } from "../ports";
+import { contextInjectionPrompt, continuationPrompt } from "../projection/prompts";
+import { maskSecrets } from "../secret-mask";
 import { createGoalSession } from "../session";
 
 // ── Fake pi / ctx ────────────────────────────────────
@@ -657,5 +668,529 @@ describe("handleGoalCommand — history", () => {
 		// 最旧 5 条（slug-0..slug-4）被截断
 		expect(text).not.toContain("slug-0");
 		expect(text).not.toContain("slug-4");
+	});
+});
+
+// ═══════════════════════════════════════════════════════
+// 以下并入自 no-ask-command.test.ts（test-growth files 并簇，2026-12-11）
+// harness 独立保留（NoAsk 前缀）——单一 calls 数组形态，与上方 piCalls/ctxCalls 分离形态并存
+// ═══════════════════════════════════════════════════════
+
+// ── Fake pi / ctx ────────────────────────────────
+
+interface NoAskRecordedCall { // oe-exempt:20261210:test:测试夹具单实现接口（fake harness 形态，Rule of Three 不适用）
+	kind: "appendState" | "appendHistory" | "notify" | "sendContext";
+	text?: string;
+	level?: string;
+	content?: string;
+	deliverAs?: string;
+	triggerTurn?: boolean;
+	payload?: unknown;
+}
+
+interface NoAskFakeHarness { // oe-exempt:20261210:test:测试夹具单实现接口（fake harness 形态，Rule of Three 不适用）
+	pi: ExtensionAPI;
+	ctx: ExtensionContext;
+	states: unknown[];
+	calls: NoAskRecordedCall[];
+}
+
+function makeNoAskHarness(entries: SessionEntryLike[] = []): NoAskFakeHarness {
+	const calls: NoAskRecordedCall[] = [];
+	const states: unknown[] = [];
+
+	const pi = {
+		appendEntry(customType: string, data?: unknown): void {
+			if (customType === "goal-history") calls.push({ kind: "appendHistory", payload: data });
+			else {
+				states.push(data);
+				calls.push({ kind: "appendState", payload: data });
+			}
+		},
+		sendMessage(message: unknown, options?: unknown): void {
+			const msg = message as { content?: string };
+			const opts = (options ?? {}) as { deliverAs?: string; triggerTurn?: boolean };
+			calls.push({
+				kind: "sendContext",
+				content: msg.content,
+				deliverAs: opts.deliverAs,
+				triggerTurn: opts.triggerTurn,
+			});
+		},
+	} as unknown as ExtensionAPI;
+
+	const ctx = {
+		hasUI: true,
+		signal: { aborted: false } as AbortSignal,
+		getContextUsage: () => null,
+		ui: {
+			notify: (text: string, level: string) => calls.push({ kind: "notify", text, level }),
+			setStatus: () => {},
+			setWidget: () => {},
+			theme: { fg: (_c: string, t: string) => t, bold: (t: string) => t },
+		},
+		sessionManager: { getEntries: () => entries, getBranch: () => undefined },
+	} as unknown as ExtensionContext;
+
+	return { pi, ctx, states, calls };
+}
+
+function makeNoAskState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
+	return {
+		...createGoalState("test objective"),
+		status: "active",
+		timeStartedAt: 0, // 默认关闭时间累计
+		...overrides,
+	};
+}
+
+function makeMessageEntry(role: string, content: unknown): SessionEntryLike {
+	return { type: "message", data: undefined, message: { role, content } } as unknown as SessionEntryLike;
+}
+
+function notifyCalls(h: NoAskFakeHarness): NoAskRecordedCall[] {
+	return h.calls.filter((c) => c.kind === "notify");
+}
+
+function sendNoAskContextCalls(h: NoAskFakeHarness): NoAskRecordedCall[] {
+	return h.calls.filter((c) => c.kind === "sendContext");
+}
+
+afterEach(() => {
+	Reflect.set(globalThis, NO_ASK_SLOT_KEY, undefined);
+});
+
+// ── bare / 未知参数 ──────────────────────────────
+
+describe("handleNoAskCommand — bare / 未知参数", () => {
+	it("bare 调用（args 空串）→ 用法提示 warning，零状态变更", async () => {
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, createGoalSession(), "", h.ctx);
+		expect(notifyCalls(h)).toHaveLength(1);
+		expect(notifyCalls(h)[0]!.level).toBe("warning");
+		expect(notifyCalls(h)[0]!.text).toContain("Usage: /no-ask on | /no-ask off");
+		expect(h.states).toHaveLength(0);
+		expect(sendNoAskContextCalls(h)).toHaveLength(0);
+	});
+
+	it("未知参数 → 用法提示 warning，零状态变更", async () => {
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, createGoalSession(), "maybe", h.ctx);
+		expect(notifyCalls(h)[0]!.level).toBe("warning");
+		expect(h.states).toHaveLength(0);
+	});
+});
+
+// ── on 分支 1：active 托管现有 ─────────────────────
+
+describe("handleNoAskCommand — on（active 托管现有）", () => {
+	it("active goal → noAsk 置 true + persist + followUp continuation + 回执", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState();
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state.noAsk).toBe(true);
+		// createGoal 分支外：一次 persist（置位快照）
+		expect(h.states).toHaveLength(1);
+		expect((h.states[0] as { noAsk?: boolean }).noAsk).toBe(true);
+		// 回执 info + goal 摘要
+		const receipt = notifyCalls(h)[0]!;
+		expect(receipt.level).toBe("info");
+		expect(receipt.text).toContain("No-ask ON");
+		expect(receipt.text).toContain("test objective");
+		// followUp continuation（continuationPrompt 通道）
+		const sent = sendNoAskContextCalls(h)[0]!;
+		expect(sent.deliverAs).toBe("followUp");
+		expect(sent.triggerTurn).toBe(true);
+		expect(sent.content).toContain("[GOAL]");
+	});
+
+	it("已开态重复 on → 幂等（仍 true，persist + continuation 照发）", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ noAsk: true });
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+		expect(session.state.noAsk).toBe(true);
+		expect(h.states).toHaveLength(1);
+		expect(sendNoAskContextCalls(h)).toHaveLength(1);
+	});
+});
+
+// ── on 分支 2：paused/blocked resume + 托管 ─────────
+
+describe("handleNoAskCommand — on（paused/blocked resume）", () => {
+	it("paused goal → resume 回 active + noAsk 置 true + continuation", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ status: "paused" });
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state!.status).toBe("active");
+		expect(session.state!.noAsk).toBe(true);
+		expect(sendNoAskContextCalls(h)).toHaveLength(1);
+		expect(sendNoAskContextCalls(h)[0]!.deliverAs).toBe("followUp");
+		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
+	});
+
+	it("blocked goal → 同样 resume 回 active + 托管", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ status: "blocked", lastBlockerReason: "stuck" });
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state!.status).toBe("active");
+		expect(session.state!.noAsk).toBe(true);
+		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
+	});
+
+	it("resume 撞预算终态 → 落入新建分支（新 goal 托管，旧 goal 留终态 history）", async () => {
+		const session = createGoalSession();
+		// 构造耗尽预算：tokenBudget=100、已用 100、steering 已发 → resume 重检触发 budget_limited
+		const exhausted = makeNoAskState({ status: "paused", budgetLimitSteeringSent: true });
+		exhausted.budget = { tokenBudget: 100 };
+		exhausted.tokensUsed = 100;
+		session.state = exhausted;
+		const entries = [makeMessageEntry("user", "build the thing")];
+		const h = makeNoAskHarness(entries);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		// 新建 goal：新 goalId、objective 取最近 user 消息、托管生效；预算继承被撞 goal（C5）
+		expect(session.state!.goalId).not.toBe(exhausted.goalId);
+		expect(session.state!.objective).toBe("build the thing");
+		expect(session.state!.noAsk).toBe(true);
+		expect(session.state!.budget.tokenBudget).toBe(100);
+		expect(session.state!.tokensUsed).toBe(0); // tokensUsed 从零重计，预算字段保留
+		// P5 单写：新 goal 的落盘序列 = 含 noAsk 的单条首快照（无 noAsk 缺席中间快照）
+		const newGoalStates = h.states.filter((s) => (s as { goalId: string }).goalId === session.state!.goalId);
+		expect(newGoalStates).toHaveLength(1);
+		expect((newGoalStates[0] as { noAsk?: boolean }).noAsk).toBe(true);
+		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
+	});
+
+	it("paused 无预算 goal → 正常 resume 托管（不撞预算不经新建，缺省仍不设预算）", async () => {
+		const session = createGoalSession();
+		const paused = makeNoAskState({ status: "paused" });
+		session.state = paused;
+		const h = makeNoAskHarness([makeMessageEntry("user", "keep going")]);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+		expect(session.state!.goalId).toBe(paused.goalId);
+		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
+		expect(session.state!.budget.tokenBudget).toBeUndefined();
+	});
+});
+
+// ── on 分支 3：无 goal / 终态新建 ───────────────────
+
+describe("handleNoAskCommand — on（新建分支）", () => {
+	it("无 goal + 最近 user 消息存在 → createGoal（objective = 消息文本）+ 托管 + continuation", async () => {
+		const session = createGoalSession();
+		const entries = [
+			makeMessageEntry("user", "fix the login bug"),
+			makeMessageEntry("assistant", [{ type: "text", text: "ok" }]),
+			makeMessageEntry("user", [{ type: "text", text: "then write\ndocs" }]),
+		];
+		const h = makeNoAskHarness(entries);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state).not.toBeNull();
+		expect(session.state!.objective).toBe("then write docs"); // 最近一条 + 单行归一
+		expect(session.state!.status).toBe("active");
+		expect(session.state!.noAsk).toBe(true);
+		// P5 单写：分支 3 落盘 = 含 noAsk 的单条首快照（双写已合并，半写回退无中间快照可落）
+		expect(h.states).toHaveLength(1);
+		expect((h.states[0] as { noAsk?: boolean }).noAsk).toBe(true);
+		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
+		expect(sendNoAskContextCalls(h)).toHaveLength(1);
+	});
+
+	it("终态 goal + user 消息存在 → 新建（不复活旧 goal，预算继承旧 goal 字段）", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ status: "complete" });
+		session.state.budget = { tokenBudget: 5000 };
+		const oldGoalId = session.state.goalId;
+		const h = makeNoAskHarness([makeMessageEntry("user", "next task")]);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state!.goalId).not.toBe(oldGoalId);
+		expect(session.state!.objective).toBe("next task");
+		expect(session.state!.noAsk).toBe(true);
+		expect(session.state!.budget.tokenBudget).toBe(5000);
+	});
+
+	it("无 goal 且无 user 消息 → 失败 warning，零状态变更", async () => {
+		const session = createGoalSession();
+		const h = makeNoAskHarness([]);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		expect(session.state).toBeNull();
+		expect(notifyCalls(h)[0]!.level).toBe("warning");
+		expect(sendNoAskContextCalls(h)).toHaveLength(0);
+	});
+});
+
+// ── off ─────────────────────────────────────────
+
+describe("handleNoAskCommand — off", () => {
+	it("开态 off → 只清 noAsk（objective/goalId 不动），无 followUp", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ noAsk: true });
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "off", h.ctx);
+
+		expect(session.state!.noAsk).toBe(false);
+		expect(session.state!.objective).toBe("test objective");
+		expect(h.states).toHaveLength(1);
+		expect(sendNoAskContextCalls(h)).toHaveLength(0);
+		expect(notifyCalls(h)[0]!.text).toContain("No-ask OFF");
+	});
+
+	it("无 goal off → info 提示，零状态变更", async () => {
+		const session = createGoalSession();
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "off", h.ctx);
+		expect(notifyCalls(h)[0]!.level).toBe("info");
+		expect(h.states).toHaveLength(0);
+	});
+});
+
+// ── /goal status No-ask 行（F3）──────────────────
+
+describe("handleGoalCommand status — No-ask 行", () => {
+	it("托管生效 → 回执含 No-ask: on；未托管 → No-ask: off", async () => {
+		const onSession = createGoalSession();
+		onSession.state = makeNoAskState({ noAsk: true });
+		const onH = makeNoAskHarness();
+		await handleGoalCommand(onH.pi, onSession, "status", onH.ctx);
+		expect(notifyCalls(onH)[0]!.text).toContain("No-ask: on");
+
+		const offSession = createGoalSession();
+		offSession.state = makeNoAskState();
+		const offH = makeNoAskHarness();
+		await handleGoalCommand(offH.pi, offSession, "status", offH.ctx);
+		expect(notifyCalls(offH)[0]!.text).toContain("No-ask: off");
+	});
+
+	it("paused + noAsk=true → No-ask: off（生效谓词口径，非字段值）", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ status: "paused", noAsk: true });
+		const h = makeNoAskHarness();
+		await handleGoalCommand(h.pi, session, "status", h.ctx);
+		expect(notifyCalls(h)[0]!.text).toContain("No-ask: off");
+	});
+});
+
+// ── slot 联动（闭包读内存态等价验证）────────────────
+
+describe("noAsk slot（command 侧联动验证）", () => {
+	it("托管态经谓词式推导为 true；off 后 false（与 index.ts slot 闭包同构）", async () => {
+		const session = createGoalSession();
+		session.state = makeNoAskState({ status: "paused" });
+		const h = makeNoAskHarness();
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+
+		// index.ts 的 slot 函数即此形状（闭包读 session 内存态）；此处以同构函数验证
+		// 状态转移后无需显式同步即可读到最新值
+		const noAskSlotFn: NoAskSlotFn = () =>
+			session.state?.status === "active" && session.state?.noAsk === true;
+		Reflect.set(globalThis, NO_ASK_SLOT_KEY, noAskSlotFn);
+		expect(noAskSlotFn()).toBe(true);
+
+		await handleNoAskCommand(h.pi, session, "off", h.ctx);
+		expect(noAskSlotFn()).toBe(false);
+	});
+});
+
+// checkBudgetOnTurnEnd import 防漂移（resume 撞预算用例的同一预算口径，间接锚定
+// exhausted 构造确实会触发终态——若 budget 判定语义变化，此处显式红）
+describe("budget 口径锚", () => {
+	it("exhausted 构造（100/100 + steering 已发）经 checkBudgetOnTurnEnd 判终态", () => {
+		const exhausted = makeNoAskState({ budgetLimitSteeringSent: true });
+		exhausted.budget = { tokenBudget: 100 };
+		exhausted.tokensUsed = 100;
+		expect(checkBudgetOnTurnEnd(exhausted).terminal).not.toBeNull();
+	});
+});
+
+// ═══════════════════════════════════════════════════════
+// 以下并入自 secret-mask.test.ts（test-growth files 并簇，2026-12-11）
+// ═══════════════════════════════════════════════════════
+
+/**
+ * 高置信密钥遮蔽纯函数测试（表驱动；g3-card-09-P1 修复回归锚）。
+ *
+ * 验收基准：遮蔽后文本不含完整密钥形态（原文任何命中都不得整体出现），
+ * 含遮蔽形（首尾各 4 字符 + ***）；非密钥文本零改动（低置信误遮蔽 = 篡改语义）。
+ */
+describe("maskSecrets — 高置信密钥词形（表驱动）", () => {
+	it.each([
+		[
+			"openai sk- 形态",
+			"use this key sk-abc123XYZdef-456ghi to call the api",
+			"sk-a***6ghi",
+		],
+		[
+			"github ghp_ 形态",
+			"ghp_0123456789abcdefghijklmnopqrstuvwxyzAB",
+			"ghp_***yzAB",
+		],
+		[
+			"github fine-grained github_pat_ 形态",
+			"github_pat_11AAAAA0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"gith***bbbb",
+		],
+		[
+			"aws AKIA 形态",
+			"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE and the secret",
+			"AKIA***MPLE",
+		],
+		[
+			"slack xox 形态",
+			// 拼接构造：整串字面量形似真实 Slack token，会触发 GitHub push protection 拦截推送
+			["xoxb", "123456789012", "abcdefghijklmn"].join("-"),
+			"xoxb***klmn",
+		],
+		[
+			"PEM 私钥块（含 END）",
+			"paste:\n-----BEGIN RSA PRIVATE KEY-----\nMIICdWIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----\ndone",
+			"----***----",
+		],
+		[
+			"PEM 私钥块 END 缺失（粘贴截断，吞到串尾）",
+			"-----BEGIN PRIVATE KEY-----MIICdWIBADANBgkqhkiG9w0BAQEFAASC",
+			"----***AASC",
+		],
+		[
+			"单行化 PEM（换行已变空格仍整块命中）",
+			"-----BEGIN PRIVATE KEY----- MIICdWIBADANBgkq ----END PRIVATE KEY-----",
+			"----***----",
+		],
+		[
+			"同串多密钥逐个遮蔽",
+			"sk-aaaaaaaaaaaaaaaaaaaa then xoxp-aaaaaaaaaaaaaaaaaaaa",
+			"sk-a***aaaa then xoxp***aaaa",
+		],
+	])("%s → 含遮蔽形、不含完整原文", (_name, input, masked) => {
+		const out = maskSecrets(input);
+		expect(out).toContain(masked);
+		expect(out).not.toContain(input);
+	});
+
+	it("原文中任何密钥命中都不得整体出现（验收基准：无原文有遮蔽形）", () => {
+		const secret = "sk-prod-abcdef0123456789abcdef";
+		const out = maskSecrets(`deploy with ${secret} tonight`);
+		expect(out).not.toContain(secret);
+		expect(out).toBe("deploy with sk-p***cdef tonight");
+	});
+});
+
+describe("maskSecrets — 低置信形态零误伤（遮蔽是止损不是内容审查）", () => {
+	it.each([
+		["sk- 前缀过短（<10 尾段）", "short key sk-abc123 kept", "short key sk-abc123 kept"],
+		["AKIA 长度不足 16", "AKIA12345 kept", "AKIA12345 kept"],
+		["AKIA 小写不命中", "akiaIOSFODNN7EXAMPLE kept", "akiaIOSFODNN7EXAMPLE kept"],
+		["xox 缺家族字母", "xoxz-123456789012 kept", "xoxz-123456789012 kept"],
+		["普通文本", "fix the login bug in module A", "fix the login bug in module A"],
+		["sk- 出现在普通词形中（no- 前缀不满足 sk-）", "task sk- repair", "task sk- repair"],
+	])("%s → 原样返回", (_name, input, expected) => {
+		expect(maskSecrets(input)).toBe(expected);
+	});
+});
+
+// ═══════════════════════════════════════════════════════
+// 以下并入自 no-ask-prompts.test.ts（test-growth files 并簇，2026-12-11）
+// ── no-ask 提醒注入（E25/E26，R4 goal 同路）：
+// - contextInjectionPrompt：托管生效时含 no-ask 小节（总则 / 必停清单派生自
+//   NO_ASK_DENY_RULES description / user-only 工具 / 技能判据 / 问用户不是替代方案 /
+//   受管会话声明）；未托管（noAsk 缺席、paused/blocked/终态）零小节
+// - continuationPrompt：托管生效时含 no-ask 短提醒；未托管零提醒
+// ═══════════════════════════════════════════════════════
+
+function makeState(overrides?: Partial<GoalRuntimeState>): GoalRuntimeState {
+	return {
+		...createGoalState("ship the feature"),
+		timeStartedAt: 0,
+		...overrides,
+	};
+}
+
+describe("contextInjectionPrompt — no-ask 小节（E25）", () => {
+	it("托管生效（active + noAsk）→ 注入含六件文案", () => {
+		const prompt = contextInjectionPrompt(makeState({ noAsk: true }));
+		// 总则（不等待用户）
+		expect(prompt).toContain("the user is away");
+		expect(prompt).toContain("Do NOT wait for user answers");
+		// 必停清单（description 单源派生：逐条 description 都在注入中）
+		for (const rule of NO_ASK_DENY_RULES) {
+			expect(prompt).toContain(rule.description);
+		}
+		// user-only 工具点名
+		expect(prompt).toContain("delete_session");
+		expect(prompt).toContain("schedule");
+		// 技能判据
+		expect(prompt).toContain("Skills that require asking the user");
+		// 问用户不是替代方案
+		expect(prompt).toContain("Asking the user is not a fallback");
+		// 受管会话不自动继承声明
+		expect(prompt).toContain("do not inherit no-ask automatically");
+	});
+
+	it("未托管（noAsk 缺席）→ 注入不含 no-ask 小节", () => {
+		expect(contextInjectionPrompt(makeState())).not.toContain("No-ask mode");
+	});
+
+	it.each(["paused", "blocked", "complete", "cancelled", "budget_limited"] as const)(
+		"%s + noAsk → 零小节（谓词熄灭，G4）",
+		(status) => {
+			expect(contextInjectionPrompt(makeState({ status, noAsk: true }))).not.toContain(
+				"No-ask mode",
+			);
+		},
+	);
+});
+
+describe("continuationPrompt — no-ask 短提醒（E26）", () => {
+	it("托管生效 → 提醒段在场", () => {
+		const prompt = continuationPrompt(makeState({ noAsk: true }));
+		expect(prompt).toContain("No-ask mode");
+		expect(prompt).toContain("decide and continue on your own");
+	});
+
+	it("未托管 → 零提醒", () => {
+		expect(continuationPrompt(makeState())).not.toContain("No-ask mode");
+		expect(continuationPrompt(makeState({ noAsk: true, status: "paused" }))).not.toContain(
+			"No-ask mode",
+		);
+	});
+});
+
+describe("continuationPrompt — 无进展升级文案（thresholds 枝，C4 软阈值）", () => {
+	const ESCALATION_MARKERS = [
+		"No-ask mode escalation",
+		"consecutive turns produced no tool calls",
+		"The only exit from this loop",
+		"goal_control report_blocked",
+		"Act now with tools",
+	] as const;
+
+	it("counter 超软阈值（=2）→ 升级文案替换常规提醒，含 report_blocked 唯一出口与可行动作", () => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, noProgressTurns: 2 }));
+		for (const marker of ESCALATION_MARKERS) {
+			expect(prompt).toContain(marker);
+		}
+		expect(prompt).not.toContain("decide and continue on your own");
+	});
+
+	it.each([undefined, 0, 1])("counter=%s（未超软阈值）→ 常规提醒，零升级文案", (counter) => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, noProgressTurns: counter }));
+		expect(prompt).toContain("decide and continue on your own");
+		for (const marker of ESCALATION_MARKERS) {
+			expect(prompt).not.toContain(marker);
+		}
+	});
+
+	it("counter 超阈值但 status 非 active → 谓词熄灭，零提醒零升级", () => {
+		const prompt = continuationPrompt(makeState({ noAsk: true, status: "blocked", noProgressTurns: 2 }));
+		expect(prompt).not.toContain("No-ask mode");
 	});
 });

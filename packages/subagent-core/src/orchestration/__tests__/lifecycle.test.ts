@@ -27,6 +27,7 @@ import {
 } from "../lifecycle.ts";
 import { ArgsValidationError } from "../args-validator.ts";
 import { WorkflowScriptSyntaxError } from "../script-syntax.ts";
+import { WorkflowScriptLintError } from "../lifecycle.ts";
 import { createRunEventJournal } from "../run-events.ts";
 import { getLogger } from "../../core/logger.ts";
 import { AgentCall } from "../models/agent-call.ts";
@@ -55,14 +56,18 @@ import { WorkflowRun } from "../models/workflow-run.ts";
 
 // ── helpers ──────────────────────────────────────────────────
 
-/** 构造一个最小 RunSpec（满足 WorkflowRun 构造的字段需求）。 */
+/** 构造一个最小 RunSpec（满足 WorkflowRun 构造的字段需求）。
+ *
+ * 默认 scriptSource 必须是方言合法脚本（gate D-L：runWorkflow 发起位对 scriptSource
+ * lint，无派发点会触发 legacy-entry-point error）——mock 测试不真执行脚本文本，
+ * 但文本本身要过发起闸。 */
 function makeSpec(opts: {
   budgetTokens?: number;
   parameters?: Record<string, unknown>;
   args?: Record<string, unknown>;
 } = {}): RunSpec {
   return {
-    scriptSource: "async function execute() {}",
+    scriptSource: `await agent({ prompt: "do something", description: "step" });`,
     args: opts.args ?? {},
     parameters: opts.parameters,
     scriptName: "test-wf",
@@ -227,6 +232,41 @@ describe("runWorkflow", () => {
     );
     expect(deps.runs.size).toBe(0);
     expect(deps.workerHost.start).not.toHaveBeenCalled();
+  });
+
+  it("gate D-L 发起位：R-A 违规 scriptSource → WorkflowScriptLintError 含 ruleId 与行号，不触 spawn（V1-3）", async () => {
+    const deps = makeDeps();
+    const spec = makeSpec({
+      args: {},
+    });
+    const badSpec = {
+      ...spec,
+      scriptSource: 'const fn = agent;\nawait agent({ prompt: "x", description: "d" });\n',
+    };
+
+    await expect(runWorkflow(badSpec, deps)).rejects.toThrow(WorkflowScriptLintError);
+
+    // zero side effects：不触 spawn、不落 store、不注册 run（validateRunArgs 同
+    // chokepoint 契约——createRunningRun 之前拒绝）
+    expect(deps.workerHost.start).not.toHaveBeenCalled();
+    expect(deps.store.save).not.toHaveBeenCalled();
+    expect(deps.runs.size).toBe(0);
+
+    // 错误文案含 ruleId 与行号（V1-3 契约：主 agent 可归因自纠正）
+    const err = await runWorkflow(badSpec, deps).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WorkflowScriptLintError);
+    expect((err as WorkflowScriptLintError).message).toContain("R-A");
+    expect((err as WorkflowScriptLintError).message).toMatch(/L\d+/);
+  });
+
+  it("gate D-L 发起位：空 scriptSource 跳过 lint（旧格式 record 无文本，同语法闸边界）", async () => {
+    const deps = makeDeps();
+    const emptySpec = { ...makeSpec(), scriptSource: "" };
+
+    // 空 payload 不触发 entry-point error（无文本可查边界与 assertWorkflowScriptSyntax 一致）
+    const runId = await runWorkflow(emptySpec, deps);
+    expect(runId).toMatch(/^wf-/);
+    expect(deps.workerHost.start).toHaveBeenCalledTimes(1);
   });
 
   it("TC8: 参数校验失败 → throw ArgsValidationError + zero side effects（E9）", async () => {

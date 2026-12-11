@@ -273,6 +273,7 @@ const BASE_OPTS = {
   envPrefixes: ['MYENGINE_'],
   processEnv: { MYENGINE_FEATURE: 'on', LEAK_ME: 'no' },
   piAgentDir: '/tmp/dd/agent',
+  piExecutable: '/opt/pi/bin/pi-darwin-arm64',
   piDir: '/opt/pi/bin',
   controlSocket: '/tmp/dd/run/subagent-1.sock',
   rootSessionId: 'sess-root-1',
@@ -292,6 +293,16 @@ describe('buildEngineLaunchEnv 键集合（锚定 u-foundation 冻结清单）',
     for (const key of REQUIRED_L0_KEYS) {
       expect(env[key], `L0 key ${key} must be present`).toBeTruthy()
     }
+  })
+
+  it('piExecutable 缺省 → 锚定键不注入（引擎侧落 PATH 兜底分支，行为不变）', () => {
+    const { piExecutable: _omitted, ...without } = BASE_OPTS
+    const env = buildEngineLaunchEnv(without)
+    expect(env.TAIJI_AGENT_PI_EXECUTABLE).toBeUndefined()
+  })
+
+  it('piExecutable 注入 → 锚定键透传完整路径（findPiExecutable 产物原样）', () => {
+    expect(env.TAIJI_AGENT_PI_EXECUTABLE).toBe('/opt/pi/bin/pi-darwin-arm64')
   })
 
   it('deny 清单键全不在场（runtime env 注入的 TOKEN/PACKAGED 被剥）', () => {
@@ -387,10 +398,10 @@ describe('local vs runtime launch env 等价（D4 env 形状测试，验收 ⑤�
     }
   })
 
-  it('键集合差集有界：runtime 侧相对 local 的新增键 = raw mirror（runtime 宿主向引擎进程宣告 fd3 通道；task pi 侧的剥除归引擎出站构建器，不在本函数职责内）', () => {
+  it('键集合差集有界：runtime 侧相对 local 的新增键 = raw mirror + pi 锚定路径（raw mirror = runtime 宿主向引擎进程宣告 fd3 通道；pi 锚定 = runtime 分支 3 的 PATH 兜底被用户全局同名 pi 劫持的治本锚——2026-12-07 undici 事故。local 形态天然锚定：主 pi 进程 execPath 即 pi binary，pi-invocation 分支 ② 自引用命中，不依赖该键。task pi 侧的剥除归引擎出站构建器，不在本函数职责内）', () => {
     const localKeys = new Set(Object.keys(localTaskEnv))
     const runtimeOnly = Object.keys(runtimeTaskEnv).filter((k) => !localKeys.has(k))
-    expect(new Set(runtimeOnly)).toEqual(new Set(['TAIJI_ENGINE_RAW_MIRROR']))
+    expect(new Set(runtimeOnly)).toEqual(new Set(['TAIJI_ENGINE_RAW_MIRROR', 'TAIJI_AGENT_PI_EXECUTABLE']))
   })
 })
 });

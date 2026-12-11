@@ -11,6 +11,7 @@
 // app-runtime 组装与 store/分组谓词保持全真实——列表播种走真实 loadSessions（list RPC 替身
 // 返回 fixture），广播帧走 dispatchGlobal（core events 真实现）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { todayStart } from '../../shell/grouping'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { dispatchGlobal } from '@taiji/core/transport/api'
@@ -68,9 +69,13 @@ function memoryStorage(): KVStorage & { map: Map<string, string> } {
 
 let storage: ReturnType<typeof memoryStorage>
 
-// 固定时刻基准（相对时间断言与 lastActiveAt 播种共用；fake timers 不用于相对时间——
-// 直接以 Date.now() 前后偏移构造，断言词面而非具体数值）
-const NOW = Date.now()
+// 日界锚：time 模式分桶按本地零点日界（grouping.ts todayStart 同源），Date.now() 回退
+// 偏移在零点窗口（如 00:00-02:00 的「2 小时前」）会跨天落昨天桶——凌晨跑全量必红的挂钟
+// 脆弱。凡喂日界分桶的 fixture 一律锚 NOON_TODAY，禁用挂钟回退偏移。互并裁决：
+// 取日界锚终态（remote 侧 revert+reapply 后形态），覆盖 no-ask 侧同题早期解（钉死整钟
+// fake timers + FROZEN_NOW + 手动重排零点闹钟）——锚定方案无 fake Date 与长按 describe
+// 自带 fake timers 的耦合，fixture 分桶直接同源日界事实源。
+const NOON_TODAY = todayStart.value + 12 * 3_600_000
 
 function summary(overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' | 'status' | 'lastActiveAt'>): SessionSummary {
   return { label: `会话-${overrides.id}`, cwd: '/tmp/project', ...overrides }
@@ -79,13 +84,13 @@ function summary(overrides: Partial<SessionSummary> & Pick<SessionSummary, 'id' 
 const FIXTURE_GROUPS: SessionGroup[] = [
   {
     cwd: '/tmp/billing',
-    sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOW - 30_000, label: '记账 API 重构', cwd: '/tmp/billing' })],
+    sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOON_TODAY - 30_000, label: '记账 API 重构', cwd: '/tmp/billing' })],
   },
   {
     cwd: '/tmp/report',
     sessions: [
-      summary({ id: 's-done', status: 'done', lastActiveAt: NOW - 2 * 3_600_000, label: '写周报', cwd: '/tmp/report' }),
-      summary({ id: 's-dead', status: 'dead', lastActiveAt: NOW - 26 * 3_600_000, label: '挂掉的进程', cwd: '/tmp/dead' }),
+      summary({ id: 's-done', status: 'done', lastActiveAt: NOON_TODAY - 2 * 3_600_000, label: '写周报', cwd: '/tmp/report' }),
+      summary({ id: 's-dead', status: 'dead', lastActiveAt: NOON_TODAY - 26 * 3_600_000, label: '挂掉的进程', cwd: '/tmp/dead' }),
     ],
   },
 ]
@@ -137,46 +142,148 @@ afterEach(() => {
 })
 
 describe('SessionsScreen（使用者视角 DOM 断言）', () => {
-  it('首屏冒烟：屏头/搜索/分组结构元素在场，未订阅 active 行归「进行中」组', async () => {
+  it('首屏冒烟：屏头/搜索/分组结构元素在场，未订阅 active 行归「进行中」组；Wave-B 屏头形态（标题 22px/700、文字标签分组、容器钮设置、44px 搜索框）', async () => {
     const wrapper = await mountScreen()
     expect(wrapper.find('[data-testid="sessions-screen"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-search"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="sessions-new-task"]').exists()).toBe(true)
-    // 双源分组：未订阅 active（fixture 无 chat 分区）→ 「进行中」组（验收条款 1 前半）
-    expect(wrapper.find('[data-testid="sessions-group-active"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="sessions-group-recent"]').exists()).toBe(true)
-    const activeGroup = wrapper.find('[data-testid="sessions-group-active"]')
-    expect(activeGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
-    expect(activeGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(false)
-    // 状态词「进行中」（§6.19 摘要态状态词）
-    expect(row(wrapper, 's-active').find('[data-testid="session-row-status"]').text()).toBe('进行中')
+    // 屏级标题形态（spec §13.2 L979：--m-text-display 22px / 700——Wave-B 形态断言）
+    const title = wrapper.find('h1')
+    expect(title.classes()).toContain('font-bold')
+    expect(title.classes().join(' ')).toContain('m-text-display')
+    // 设置入口容器钮形态（原型 10px 圆角 + --surface 底 + 1px --border；图标 16px ≥16px）
+    const settingsBtn = wrapper.find('[data-testid="sessions-settings"]')
+    expect(settingsBtn.classes().join(' ')).toContain('rounded-[10px]')
+    expect(settingsBtn.classes()).toContain('bg-surface')
+    expect(settingsBtn.classes()).toContain('border')
+    expect(settingsBtn.find('svg').classes()).toContain('size-4')
+    // 搜索框形态（高 44px / radius 12px / 左侧 --dim 18px 放大镜；占位字号 --m-text-callout）
+    const searchInput = wrapper.find('[data-testid="sessions-search"]')
+    expect(searchInput.classes().join(' ')).toContain('h-[44px]')
+    expect(searchInput.classes().join(' ')).toContain('rounded-lg')
+    expect(searchInput.classes().join(' ')).toContain('m-text-callout')
+    const searchIcon = wrapper.find('[data-testid="sessions-search-icon"]')
+    expect(searchIcon.exists()).toBe(true)
+    expect(searchIcon.classes()).toContain('text-neutral-dim')
+    // 分组三段切换默认在场（r2-s3 G1；默认 time 模式）+ 文字标签形态（spec §9.1.2-3 L303/L350）
+    expect(wrapper.find('[data-testid="sessions-group-switch"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sessions-group-time"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="sessions-group-time"]').text()).toBe('按时间')
+    expect(wrapper.find('[data-testid="sessions-group-project"]').text()).toBe('按项目')
+    expect(wrapper.find('[data-testid="sessions-group-status"]').text()).toBe('按状态')
+    // 双源分组语义保持：未订阅 active 行与 done 行同落「today」组（time 模式日界桶），active 置顶
+    const todayGroup = wrapper.find('[data-testid="sessions-group-today"]')
+    expect(todayGroup.exists()).toBe(true)
+    expect(todayGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
+    expect(todayGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
+    // 文字 pill「运行中」（spec §9.1.3：运行族文字 pill 编码，active 摘要态入运行族）
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-status"]').text()).toBe('运行中')
     wrapper.unmount()
   })
 
-  it('done/dead 行归「最近」组；dead 行状态词「已退出」（§6.19 dead 优先最近）', async () => {
+  it('status 模式切换：运行行归「运行中」组、dead 行归「已停止」组；组头用词与聊天页头统一；dead 行无 pill（D7 边界）', async () => {
     const wrapper = await mountScreen()
-    const recentGroup = wrapper.find('[data-testid="sessions-group-recent"]')
-    expect(recentGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
-    expect(recentGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
-    expect(recentGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(false)
-    expect(row(wrapper, 's-dead').find('[data-testid="session-row-status"]').text()).toBe('已退出')
+    await wrapper.find('[data-testid="sessions-group-status"]').trigger('click')
+    const runningGroup = wrapper.find('[data-testid="sessions-group-running"]')
+    const settledGroup = wrapper.find('[data-testid="sessions-group-settled"]')
+    expect(runningGroup.exists()).toBe(true)
+    expect(settledGroup.exists()).toBe(true)
+    // 组头用词（spec §9.1.2-4 L312：按状态 = 运行中 / 待回答 / 已停止——与聊天页头同词表）
+    expect(settledGroup.find('h2').text()).toBe('已停止 · 2')
+    expect(runningGroup.find('h2').text()).toBe('运行中 · 1')
+    expect(runningGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-done"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-dead"]').exists()).toBe(true)
+    expect(settledGroup.find('[data-testid="session-row-s-active"]').exists()).toBe(false)
+    // dead 行无 pill（spec §9.1.3：仅运行/待回答两类编码——dead 普通行，StatusDot 已删）
+    expect(row(wrapper, 's-dead').find('[data-testid="session-row-status"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('相对时间与摘要行呈现（未订阅行摘要 = cwd 尾段）', async () => {
+  it('时间列双态与摘要行呈现（运行族走表 / 非运行挂钟；未订阅行摘要 = cwd 尾段）', async () => {
     const wrapper = await mountScreen()
-    // s-active lastActiveAt = NOW - 30s（< 1min）→ 「刚刚」；摘要 = /tmp/billing 尾段
-    expect(row(wrapper, 's-active').find('[data-testid="session-row-time"]').text()).toBe('刚刚')
+    // s-active 运行族 → 「运行 MM:SS」走表（spec §9.1.3）；摘要 = /tmp/billing 尾段
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-time"]').text()).toMatch(/^运行 \d{2}:\d{2}$/)
     expect(row(wrapper, 's-active').find('[data-testid="session-row-excerpt"]').text()).toBe('billing')
+    // s-done 非运行 → 挂钟时间（今天 HH:MM 形态，spec §11.2 冻结语义）
+    // fixture lastActiveAt 可能跨天（M/D 形态）——断言挂钟族形态（HH:MM 或 M/D）
+    expect(row(wrapper, 's-done').find('[data-testid="session-row-time"]').text()).toMatch(/^(\d{2}:\d{2}|\d{1,2}\/\d{1,2})$/)
+    // 项目 / 分支行（spec §9.1.3 12px）
+    expect(row(wrapper, 's-active').find('[data-testid="session-row-project"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('空列表：三要素空态（图标/说明/新建行动）', async () => {
+    // 进列表重拉（B9）会以 mocks.list 结果替换快照——本用例钉定拉取返回空，确保空态可达
+    mocks.list.mockResolvedValue([])
     sessionStore.applySnapshot({ groups: [] })
     const wrapper = await mountScreen()
     expect(wrapper.find('[data-testid="empty-state"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="empty-state-title"]').text()).not.toBe('')
     expect(wrapper.find('[data-testid="sessions-empty-new-task"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('首拉进行中且列表空 → 骨架行在场（§9.1.4/AC-20：不显示假数据）', async () => {
+    // 挂起的 list RPC（永不 resolve）+ 清空快照：首拉未完成且列表空 → 骨架停留
+    mocks.list.mockReturnValue(new Promise(() => {}))
+    sessionStore.applySnapshot({ groups: [] })
+    const pending = await mountScreen()
+    expect(pending.find('[data-testid="sessions-skeleton"]').exists()).toBe(true)
+    expect(pending.findAll('[data-testid="sessions-skeleton-row"]').length).toBeGreaterThan(0)
+    pending.unmount()
+  })
+
+  it('列表已播种（App 边沿先到）→ 不出骨架直接渲染列表（§9.1.4）', async () => {
+    const seeded = await mountScreen()
+    expect(seeded.find('[data-testid="sessions-skeleton"]').exists()).toBe(false)
+    expect(row(seeded, 's-done').exists()).toBe(true)
+    seeded.unmount()
+  })
+
+  it('进列表挂载即主动重拉（B9：loadSessions 列表页入口，挂载恰一次）', async () => {
+    const wrapper = await mountScreen()
+    // beforeEach 只走 applySnapshot 播种（不调 list）；屏挂载 onMounted 重拉恰一次
+    expect(mocks.list).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('列表滚到顶触摸下拉超阈值 → 触发一次重拉 + 刷新指示行（B9；纯事件驱动）', async () => {
+    // 可控 deferred：拉取 pending 期间指示行稳定在场（mockResolvedValue 微任务级完成
+    // 会让 isRefreshing 窗口在渲染前关阀——真实网络延迟 ≥数十 ms，指示行可见）
+    let releaseRefresh!: (v: SessionGroup[]) => void
+    const wrapper = await mountScreen()
+    const callsBefore = mocks.list.mock.calls.length
+    const listBody = wrapper.find('.overflow-y-auto')
+    await listBody.trigger('touchstart', { touches: [{ clientY: 100 }] })
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 20 }] })
+    // 未达阈值（72px）：不触发
+    expect(mocks.list.mock.calls.length).toBe(callsBefore)
+    mocks.list.mockReturnValueOnce(new Promise<SessionGroup[]>((resolve) => { releaseRefresh = resolve }))
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 80 }] })
+    await nextTick()
+    // 超阈值：重拉 + 刷新指示行随拉取在场
+    expect(mocks.list.mock.calls.length).toBe(callsBefore + 1)
+    expect(wrapper.find('[data-testid="sessions-refreshing"]').exists()).toBe(true)
+    releaseRefresh(FIXTURE_GROUPS)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sessions-refreshing"]').exists()).toBe(false)
+    // 同一触摸序列内不再重复触发
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 160 }] })
+    await flushPromises()
+    expect(mocks.list.mock.calls.length).toBe(callsBefore + 1)
+    wrapper.unmount()
+  })
+
+  it('列表未滚到顶时下拉不触发刷新（防滚动冲突）', async () => {
+    const wrapper = await mountScreen()
+    const callsBefore = mocks.list.mock.calls.length
+    const listBody = wrapper.find('.overflow-y-auto')
+    ;(listBody.element as HTMLElement).scrollTop = 200
+    await listBody.trigger('touchstart', { touches: [{ clientY: 100 }] })
+    await listBody.trigger('touchmove', { touches: [{ clientY: 100 + 200 }] })
+    await flushPromises()
+    expect(mocks.list.mock.calls.length).toBe(callsBefore)
     wrapper.unmount()
   })
 
@@ -237,7 +344,7 @@ describe('未读点亮与点入即清（§6.3，使用者可见）', () => {
     const advanced: SessionGroup[] = [
       {
         cwd: '/tmp/billing',
-        sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOW + 1_000, label: '记账 API 重构' })],
+        sessions: [summary({ id: 's-active', status: 'active', lastActiveAt: NOON_TODAY + 1_000, label: '记账 API 重构' })],
       },
       FIXTURE_GROUPS[1]!,
     ]
@@ -281,6 +388,21 @@ describe('长按手势与动作 Sheet（使用者可见；fake timers 确定性�
     await nextTick()
     expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
     expect(activeSheet.value).toBe('sessionActions')
+    wrapper.unmount()
+  })
+
+  it('contextmenu / Shift+F10 打开同一动作 Sheet（§9.1.5/AC-31 长按替代路径）', async () => {
+    const wrapper = await mountAndSeed()
+    // 右键路径：同一槽位（sessionActions）同一目标行
+    await row(wrapper, 's-done').trigger('contextmenu')
+    await nextTick()
+    expect(activeSheet.value).toBe('sessionActions')
+    expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
+    // 键盘路径：Shift+F10 同入口（openSheet 同槽位幂等，Sheet 保持）
+    await row(wrapper, 's-done').trigger('keydown.shift.f10')
+    await nextTick()
+    expect(activeSheet.value).toBe('sessionActions')
+    expect(document.querySelector('[data-testid="session-actions-list"]')).not.toBeNull()
     wrapper.unmount()
   })
 

@@ -378,6 +378,48 @@ describe("宿主声明对账检查（worker-script-builder ↔ WORKER_IIFE_HOST_
 });
 
 // ============================================================
+// 方言 lint 闸（gate D-L 生成位：闸 4c，写盘前拒绝）
+// ============================================================
+
+describe("方言 lint 闸（写盘前拒绝）", () => {
+  it("R-A 违规脚本（agent 作值传递）→ ok=false，error 含 ruleId 与行号，不落盘", () => {
+    const script = `/* @pi-meta
+name: ra-bad
+description: dialect violation sample
+phases: [a]
+*/
+const fn = agent;
+await agent({ prompt: "x", description: "d" });
+`;
+    const tmpDir = mkdtempSync(join(tmpdir(), "wf-generate-lint-"));
+    try {
+      const r = generateWorkflowScript("ra-bad", script, { tmpDir });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toContain("R-A");
+        expect(r.error).toMatch(/L\d+/);
+        expect(r.error).toContain("Suggestion:");
+        expect(r.error).toContain("NOT written to disk");
+      }
+      // 拒绝写入（红灯 = 不落盘，V1-2 契约）
+      expect(existsSync(join(tmpDir, "ra-bad.js"))).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  });
+
+  it("合法脚本过 lint 闸正常落盘（闸不误伤）", () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "wf-generate-lint-"));
+    try {
+      const r = generateWorkflowScript("lint-ok", PI_META_VALID, { tmpDir });
+      expect(r.ok).toBe(true);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  });
+});
+
+// ============================================================
 // barrel 逐名探针（红线 9：新增导出必须进 barrel，逐名列出）
 // ============================================================
 

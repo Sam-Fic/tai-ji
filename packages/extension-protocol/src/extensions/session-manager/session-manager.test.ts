@@ -53,7 +53,7 @@ describe('U1-A2 marker 精确值 + 类型覆盖', () => {
     expect(SESSION_MANAGER_MARKER).not.toBe(GUI_WIDGET_MARKER)
   })
 
-  it('U1-A2 SessionManagerAction 包含全部 9 个 action（含 notify-once watch + delete/archive）', () => {
+  it('U1-A2 SessionManagerAction 包含全部 10 个 action（含 notify-once watch + delete/archive + v13.1 W2 manage）', () => {
     const actions: SessionManagerAction[] = [
       'create',
       'send',
@@ -64,8 +64,9 @@ describe('U1-A2 marker 精确值 + 类型覆盖', () => {
       'delete',
       'archive',
       'watch',
+      'manage',
     ]
-    expect(actions).toHaveLength(9)
+    expect(actions).toHaveLength(10)
   })
 
   it('U1-A2 请求为嵌套形状：{action, params}（params 不携带 action 字段）', () => {
@@ -120,9 +121,15 @@ describe('U1-A2 各 action 请求 params 类型结构（嵌套契约）', () => 
     expect(req.sessionId).toBe('abc')
   })
 
-  it('U1-A2 SessionManagerListParams：空参数（过滤由 handler 固化）', () => {
+  it('U1-A2 SessionManagerListParams：全字段可选（分页 + 检索 + 归档可见性）', () => {
     const empty: SessionManagerListParams = {}
     expect(empty).toEqual({})
+    // 全量可见性裁决：不再有任何强制过滤字段，但四个导航维度均可声明
+    const full: SessionManagerListParams = { search: 'auth', includeArchived: true, limit: 20, offset: 40 }
+    expect(full.search).toBe('auth')
+    expect(full.includeArchived).toBe(true)
+    expect(full.limit).toBe(20)
+    expect(full.offset).toBe(40)
   })
 
   it('U1-A2 SessionManagerAbortParams 必含 sessionId', () => {
@@ -198,7 +205,7 @@ describe('U1-A2 各 action 结果类型结构', () => {
     expect(idle.undeliveredResults).toBe(2)
   })
 
-  it('U1-A2 SessionManagerListResult sessions 摘要 + undeliveredResults', () => {
+  it('U1-A2 SessionManagerListResult：分页形状（sessions + total/hasMore）+ undeliveredResults + summary 的 lastActiveAt/archived', () => {
     const res: SessionManagerListResult = {
       sessions: [
         {
@@ -206,14 +213,31 @@ describe('U1-A2 各 action 结果类型结构', () => {
           label: 'l',
           cwd: '/tmp',
           status: 'idle',
+          // 定稿字段（session-free-interconnect）：lastActiveAt 供默认时间倒序；archived 仅归档条目携带
+          lastActiveAt: 1_700_000_000_000,
           spawnSource: 'agent',
           parentAgentSessionId: 'parent',
         } satisfies SessionManagerSessionSummary,
+        {
+          id: 'arch-1',
+          label: 'archived-one',
+          cwd: '/tmp',
+          status: 'archived',
+          lastActiveAt: 1_699_999_999_000,
+          archived: true,
+        } satisfies SessionManagerSessionSummary,
       ],
+      total: 2,
+      hasMore: false,
       undeliveredResults: 1,
     }
     expect(res.sessions[0].spawnSource).toBe('agent')
+    expect(res.sessions[1].archived).toBe(true)
+    expect(res.total).toBe(2)
+    expect(res.hasMore).toBe(false)
     expect(res.undeliveredResults).toBe(1)
+    // wire 往返（handler respond 经 select 通道）
+    expect(JSON.parse(JSON.stringify(res))).toEqual(res)
   })
 
   it('U1-A2 SessionManagerAbortResult 必含 success', () => {

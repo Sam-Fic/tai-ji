@@ -62,6 +62,7 @@ function fireAndForgetReq(id: string): UiRequest {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  loggerMock.debug.mockClear();
   loggerMock.warn.mockClear();
   loggerMock.error.mockClear();
 });
@@ -379,5 +380,104 @@ describe("DialogGlobalQueue — 活跃队列登记 + 子进程退出通知（SR-
     expect(_getActiveDialogQueueForTest()).toBe(queue);
     registerActiveDialogQueue(undefined);
     expect(_getActiveDialogQueueForTest()).toBeUndefined();
+  });
+});
+
+// ============================================================
+// 失效信令闭环 — head 僵尸形态锚 + 释放链锚（askuser-float 根治）
+//
+// 跨层背景：宿主 pi 的 dialog promise（ctx.ui.select 等）在「渲染层失效但 pi 侧未
+// 收到应答」时永挂（pi createDialogPromise 仅 stdin 应答 / opts.signal / opts.timeout
+// 三路可 settle；turn abort 不清 pi 的 pendingExtensionRequests）。该 promise 是 L2
+// head 的 handler 完成条件——永挂 = head 僵尸 = 后续全部 subagent dialog 排队不转发。
+// 根修在 runtime 单一出口（invalidatePendingUiRequests 回投 cancelled 应答 → pi
+// resolve(undefined)）；本组测试锚定 L2 链路的释放语义（行为级回归锚）。
+// ============================================================
+
+describe("DialogGlobalQueue — 失效信令闭环（head 僵尸锚 + 释放链锚）", () => {
+  /** 模拟宿主 pi select 通道 + ask-user channel handler 语义的最小链：
+   *  - selectPromise 由 stdin 应答驱动（runtime cancel 帧 → pi parseResponse → undefined）
+   *  - channel handler await 它；undefined 折 {cancelled:true}（callMarkerRpc →
+   *    uiFormInteract → channel-handler 的真实折叠语义） */
+  function makeFakeHostSelectChain() {
+    let resolveSelect!: (v: string | undefined) => void;
+    const selectPromise = new Promise<string | undefined>((resolve) => {
+      resolveSelect = resolve;
+    });
+    const channelHandler = async (): Promise<UiResponse> => {
+      const v = await selectPromise;
+      return v === undefined ? { cancelled: true } : { value: v };
+    };
+    return {
+      channelHandler,
+      /** runtime {type:'extension_ui_response', id, cancelled:true} 在 pi 侧的净效果 */
+      deliverCancelledResponse: () => resolveSelect(undefined),
+    };
+  }
+
+  it("head 的 pi select promise 收到 cancelled 应答（resolve undefined）后 L2 head 释放，后续 dialog 恢复转发", async () => {
+    const queue = new DialogGlobalQueue();
+    const chain = makeFakeHostSelectChain();
+    const handler = vi.fn((req: UiRequest): Promise<UiResponse> => (req.id === "r-head" ? chain.channelHandler() : Promise.resolve({ value: "b" })));
+
+    const headPromise = queue.enqueue(dialogReq("r-head"), handler);
+    const nextPromise = queue.enqueue(dialogReq("r-next"), handler);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 僵尸形态：head 的 handler 挂在 pi select promise 上，后续项不启动
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // 失效信令到达：runtime 回投 cancelled → pi resolve(undefined) → 链路自然释放
+    chain.deliverCancelledResponse();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(headPromise).resolves.toEqual({ cancelled: true });
+    // head 释放后下一个 item 立即被推进处理（队列不卡死）
+    expect(handler).toHaveBeenCalledTimes(2);
+    await expect(nextPromise).resolves.toEqual({ value: "b" });
+    expect(loggerMock.debug.mock.calls.some(([msg]) => msg === "dialog queue head start")).toBe(true);
+  });
+
+  it("无失效信令时 head 永占（僵尸形态本体锚定——pi promise 不 settle 则队列不推进）", async () => {
+    const queue = new DialogGlobalQueue();
+    const chain = makeFakeHostSelectChain();
+    const handler = vi.fn((req: UiRequest): Promise<UiResponse> => (req.id === "r-head" ? chain.channelHandler() : Promise.resolve({ value: "b" })));
+
+    void queue.enqueue(dialogReq("r-head"), handler);
+    void queue.enqueue(dialogReq("r-next"), handler);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // 时间流逝不产生任何推进（无时间判死，ADR-0190）——只有信令能解
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(queue.size).toBe(1);
+  });
+
+  it("dialog 全族同构：confirm/input/editor 的 forwarder 对 cancel resolve(undefined) 同折 cancelled，head 同样释放", async () => {
+    // forwarder 折叠语义（ui-request-handler-factory defaultDialogForward）：
+    // select/input/editor → undefined 折 {cancelled:true}；confirm → boolean（false 即取消语义）
+    const queue = new DialogGlobalQueue();
+    const cases: Array<{ id: string; method: "select" | "confirm" | "input" | "editor"; resolveValue: string | undefined; expected: UiResponse }> = [
+      { id: "r-confirm", method: "confirm", resolveValue: undefined, expected: { confirmed: false } },
+      { id: "r-input", method: "input", resolveValue: undefined, expected: { cancelled: true } },
+      { id: "r-editor", method: "editor", resolveValue: undefined, expected: { cancelled: true } },
+    ];
+    for (const c of cases) {
+      let resolveFn!: (v: string | undefined) => void;
+      const p = new Promise<string | undefined>((r) => {
+        resolveFn = r;
+      });
+      const handler = vi.fn((req: UiRequest): Promise<UiResponse> =>
+        p.then((v): UiResponse => (v === undefined ? (c.method === "confirm" ? { confirmed: false } : { cancelled: true }) : { value: v })),
+      );
+      const reqPromise = queue.enqueue(dialogReq(c.id, c.method), handler);
+      await vi.advanceTimersByTimeAsync(0);
+      resolveFn(c.resolveValue);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(reqPromise).resolves.toEqual(c.expected);
+    }
+    // 三例逐个 settle 后队列清空（每例 head 都被 cancel resolve 释放，无残留）
+    expect(queue.size).toBe(0);
   });
 });

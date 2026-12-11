@@ -29,7 +29,8 @@
  * 文件头**;本文件保留公开 wrapper（调用点与测试锁定侧不变）。
  */
 import { existsSync, unlinkSync } from 'node:fs'
-import type { SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, SubagentRecord, WorkflowRunRecord, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface } from '@taiji/shared'
+import type {
+  SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, SubagentRecord, WorkflowRunRecord, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 // subagent 流状态只读快照形状（B2 subagent-stream-chunk §4.1）：type-only import——
 // services 层不 value import 有状态 IO infra（control server 句柄归组合根 index.ts，
@@ -51,6 +52,9 @@ import { SessionModelControl } from './session-model-control.js'
 import { isModelInRegistry, isProviderInstance, providerHasCredential } from './session-model-guards.js'
 import { SessionHistoryReader } from './history-reader.js'
 import type { HistoryFileReadResult, HistoryWindowResult } from '../session-history.js'
+// chat-log 会话日志绑定（T-b1）：service 生命周期 + 端口暴露 + 种子/销毁转发的协作者。
+import { SessionChatLogBinding, readActivePiEntries, type ChatLogBindingDeps } from './chat-log-binding.js'
+import type { SessionChatLogPort } from '../ports/session-chat-log.js'
 import { resolveSkillPaths, resolveExtensionPaths, resolveReplaceSystemPrompt, resolveLaunchPresetOptions } from './launch-params.js'
 // 行为保持抽取的实现体外移（max-lines 门禁）：summary 派生视图 / projection bus 视图构建，
 // Facade 保留一行委托，语义注释见各新模块。
@@ -106,6 +110,9 @@ import { refreshModelSnapshotViaCommand } from './model-snapshot-refresh.js'
 // 见 LateBoundSkillSource 注释）。
 import { LateBoundSkillSource, SkillInjector, type SkillMappingSource } from './skill-injector.js'
 import { applySessionOccupancyTransition, userStoppedGate } from './event-interpreter.js'
+// DR-1（card-03-2 收口）：变更中守卫单例（与 lifecycle 聚合删除 / ArchiveService /
+// SessionManagerHandler 查询侧共用同一事实源）。
+import { sessionMutationGuard } from './session-mutation-guard.js'
 import { SessionScanner } from './session-scanner.js'
 import { SessionListQueryService } from './session-list-query.js'
 import { AttachmentStore } from './attachment-store.js'
@@ -197,7 +204,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   private deliveryRegistry?: SessionDeliveryRegistry
   private revocationSignalNotifier?: (sessionId: string) => void
   /** 附件存储域（S1 迁出，零耦合子模块——无 Facade 状态依赖，故不注入 this） */
-  private readonly attachmentStore = new AttachmentStore()
+  // trash 经 ISessionStore.trash 委托（session-lifecycle :1017 同款通道；C-comm-03 禁 value
+  // import infra/trash，组合根装配链 = index.ts → sessionStore → 这里）。
+  private readonly attachmentStore = new AttachmentStore({ trashFile: (path: string) => this.sessionStore.trash(path) })
   /**
    * 状态派生视图域（S5 迁出至 session-state-projection.ts）：replicated states 快照派生视图族 +
    * context/usage 副作用域。onSessionRegistered 订阅者 = projection 自身（构造器组装期
@@ -259,6 +268,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 汇聚触发，同步销毁该 session 绑定的 PTY。
    */
   private onSessionDelete: ((sessionId: string) => void) | null = null
+  /** chat-log 会话日志绑定（T-b1，setChatLog 晚绑定注入；未注入 = 全部能力按「无日志」降级）。 */
+  private readonly chatLogBinding = new SessionChatLogBinding()
+
+  /** chat-log 端口（transport handler 经 ctx.sessionService.chatLog 消费；未注入 = 文件直读降级）。 */
+  get chatLog(): SessionChatLogPort | undefined { return this.chatLogBinding.port }
   /**
    * S3-W2：session 创建回调（PluginService 注入——session 事件注册表定向投递）。
    * 全部创建入口（lifecycle create/restoreSession/forkSession）经
@@ -555,6 +569,10 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     // session.restore RPC / startup-reattach）经 facade.restoreSession（ensureRestored join
     // 包装）收敛到本内核 [switch-race-window 修复]：原 reattach 与手动 RPC 直连 facade 绕过
     // 注册表，恢复窗口内并发的 ensureActive 快路径拿到半成品 client 误报切换失败。
+    //
+    // [chat-log filelog] 无种子步骤：文件即日志，恢复不搬移日志——尾读器游标从文件长度
+    // 重新得到，消费方重连后取快照（instance 必变，规则 1 自然接受并整体替换）。
+    // 崩溃恢复横幅等提示记录照常经 message-bus 发布，随快照在途段与提示段可得。
     this.respawn = new RespawnOrchestrator({
       // isActive 检查走可选调用：挂点在崩溃收敛链（onSessionExit）内，任何异常都会打断
       // exitCallbacks 多播——检查是 best-effort 优化（attemptRespawn 触发时还有复查 +
@@ -676,6 +694,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       disposeProjection: (sessionId) => this.projection.onSessionDisposed(sessionId),
       disposeRecords: (sessionId) => this.records.onSessionDisposed(sessionId),
       clearMessageBusSession: (sessionId) => this.messageBus?.clearSession(sessionId),
+      disposeFileLogState: (sessionId) => this.chatLogBinding.dispose(sessionId),
     })
 
   }
@@ -850,6 +869,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.onSessionDelete = handler
   }
 
+  /** 注入 chat-log 绑定（文件即日志）：尾读器注册表所有权在组合根，本 Facade 只转发。 */
+  setChatLog(deps: ChatLogBindingDeps): void {
+    this.chatLogBinding.bind(deps)
+  }
+
   /** S3-W2：注入 session 创建回调（PluginService 绑 session 事件注册表投递）。 */
   setOnSessionCreated(handler: (summary: SessionSummary) => void): void {
     this.onSessionCreated = handler
@@ -995,7 +1019,21 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // ── ISessionService:纯委托(lifecycle / dispatcher / scanner)─────
 
   async create(cwd?: string, label?: string, options?: SessionCreateOptions): Promise<SessionSummary> { return this.lifecycle.create(cwd, label, options) }
-  async delete(sessionId: string): Promise<void> { return this.lifecycle.delete(sessionId) }
+  /**
+   * DR-1（card-03-2 同构收口）：变更中守卫登记上移到服务门面——GUI session.delete 与 agent
+   * delete_session 两入口同经本委托，await 窗口（死亡收尾 fireDeathDisposition 先于「目标不可寻址」
+   * 落地）内 agent send/watch 在存在性门口被拒、claim 零入账（watch 长挂根因在两类入口同构关闭）。
+   * 聚合删除（deleteByCwd）的逐项窗口在 lifecycle 内部、不经本方法——由 lifecycle.deleteByCwd
+   * 循环内直接登记；同 id 与本方法并发 acquire 由守卫引用计数对称释放。
+   */
+  async delete(sessionId: string): Promise<void> {
+    sessionMutationGuard.acquire(sessionId)
+    try {
+      return await this.lifecycle.delete(sessionId)
+    } finally {
+      sessionMutationGuard.release(sessionId)
+    }
+  }
   async deleteByCwd(cwd: string): Promise<BatchDeleteResult> { return this.lifecycle.deleteByCwd(cwd) }
   /**
    * 系统信令入口公开委托（revoke-orchestrator 走 dispatcher deps 同一实现）。旁路契约
@@ -1053,7 +1091,16 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.lifecycle.forkSession(srcSessionId, fromPiEntryId, includeFrom, label, opts)
   }
 
-  async sendMessage(sessionId: string, content: string, images?: Array<{ data: string; mimeType: string }>, clientUuid?: string, requireCommand?: string): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> { return this.dispatcher.sendMessage(sessionId, content, images, clientUuid, requireCommand) }
+  async sendMessage(
+    sessionId: string,
+    content: string,
+    images?: Array<{ data: string; mimeType: string }>,
+    clientUuid?: string,
+    requireCommand?: string,
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
+  ): Promise<{ blocked: boolean; rejected?: boolean; receipt?: DeliverySubmitResult; reason?: SendPromptReason }> {
+    return this.dispatcher.sendMessage(sessionId, content, images, clientUuid, requireCommand, intent)
+  }
   // [HISTORICAL] sendSubagentMessage（marker 半成品通道）已删除（composer 四符号设计 D2）：
   // base64 隐藏注释前缀在 extension 侧零消费方，且经主 agent 转发违背
   // 「直达 subagent」目标——定向消息改走 subagentAction(message/start)。
@@ -1132,6 +1179,23 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   hasActiveSession(sessionId: string): boolean { return this.pm.hasClient(sessionId) }
 
+  /**
+   * 会话在场判定（[prune A1-3][RV2-7]）：内存 lifecycle 注册表在册 ∨ 磁盘扫描可发现（离线
+   * 主会话）∨ btw 域登记在案。session.history / session.subscribe / session.logDump 入口
+   * 据此拦截未知 / 已销毁 id——不 ensure 尾读器，注册表不留下永不 dispose 的 reader。
+   * btw 线在 runtime 重启后只由 BtwService.rebuildFromDisk() 进注册表（不 registerSession、
+   * 不在 sessions/ 扫描范围），用户续问重新附着之前 lifecycle 与 scanSessions 都查不到——
+   * 旧判定对持久化过的 btw 线恒 false，选中线时的 session.subscribe / session.history 被
+   * 存在性门误拦（session_not_found），线的历史与 live 流都拿不到。btw 注册表条目由磁盘
+   * 扫描建立（线文件在盘即登记），登记在案 ≡ 磁盘上有该会话文件；尾读器对未知路径有安全
+   * 语义（读失败降级），放行 ensure 不会为占位 id 建立持久状态。
+   */
+  sessionExists(sessionId: string): boolean {
+    return this.lifecycle.has(sessionId)
+      || this.findScannedSession(sessionId) !== undefined
+      || this.btwService?.getLine?.(sessionId) !== undefined // PRUNE5-RV2-7-BTW-EXISTS
+  }
+
   /** 活跃 session id 列表（含公共 session，供 SkillRegistry 计算 skill 变更广播范围）。 */
   getActiveSessionIds(): string[] {
     return Array.from(this.lifecycle.keys())
@@ -1148,6 +1212,8 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * （handoff-service 等依赖裸 client 观察 exited，故本方法不改语义只标注契约）。
    */
   getRpcClient(sessionId: string): IPiEngine | undefined { return this.pm.getClient(sessionId) }
+
+  getPiEntries(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined> { return readActivePiEntries(this.pm, sessionId, since) }
 
   /**
    * W7/W8：per-session 实例组访问器。消费方：
@@ -1222,6 +1288,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * （T4：恢复进行中用户发消息 → 等待恢复完成后继续，不报错不双跑）。现改为 join：
    * 并发调用等待同一 in-flight Promise（只 spawn 一个 pi）；实现随 in-flight 注册表
    * 迁入 pi-respawn 编排器（ensureRestored，join 状态单一所有者）。
+   *
+   * [chat-log T-f F6] 慢路径经 facade.restoreSession 而非直连 ensureRestored：facade 是恢复
+   * 入口的收敛点（本 docstring 既定契约），chat-log 种子挂在恢复内核成功尾部、翻转原因经
+   * facade 透传——直连 ensureRestored 会绕过翻转原因传参，惰性恢复路径因此永不种子
+   * （T2 段 3.5「notice{skill} 0 条」的根因）。
    */
   async ensureActive(sessionId: string): Promise<IPiEngine> {
     // [btw-question B3 裁决] btw 线的 ensure 链走自建附着编排：alive → ensureProcess 直返；
@@ -1243,10 +1314,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     //
     // 快路径前提 = 完整注册态（client 存活 + sessions Map 条目在）[switch-race-window 修复]：
     // 只看进程存活会在恢复窗口内直返半成品 client——「切换失败但实际能进」竞态的根因。
-    // 条目缺失 → 下方 ensureRestored join 在途恢复（restoreSession 全入口已收进注册表）；
-    // 无在途（异常残留半成品）→ 全量恢复自愈（restore 内核清场重开）。
+    // 条目缺失 → 下方经 facade.restoreSession 收敛（ensureRestored join 在途恢复，
+    // restoreSession 全入口已收进注册表）；无在途（异常残留半成品）→ 全量恢复自愈
+    // （restore 内核清场重开）。
     if (existing && !existing.exited && this.lifecycle.get(sessionId)) return existing
-    await this.respawn.ensureRestored(sessionId)
+    await this.restoreSession(sessionId)
     const client = this.pm.getClient(sessionId)
     if (!client) throw new Error('Restore succeeded but client not available')
     return client
@@ -1259,7 +1331,12 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * [u6] query 透传游标翻页参数（cursor/limitTurns/maxBytes，crash-resilience §3.3 D4 中期）。
    * [u6] getFullHistory 全量通路已退役（「加载更早」改走本方法的游标翻页，游标翻页完全替代）。
    */
-  async getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<HistoryWindowResult> { return this.historyReader.getHistory(sessionId, query) }
+  async getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<HistoryWindowResult> {
+    // chat-log 尾读状态兜底建立：create / fork 等不经 restoreSession 的激活形态，尾读器在
+    // 首次 history 时建立（快照随本请求立即走文件装配，无半态窗口）。
+    if (this.lifecycle.get(sessionId) !== undefined) this.chatLogBinding.ensure(sessionId)
+    return this.historyReader.getHistory(sessionId, query)
+  }
 
   /**
    * 真删除专属挂点（turn-boundary-index D5）：转发 historyReader.onSessionDeleted 到
@@ -1277,8 +1354,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 形状见 shared SessionRevokeMessageReply（D8 错误规格表 SSOT）。领域回执（六码）不走
    * error envelope；编排 throw（装配缺失类）由 transport handler 收尾。
    */
-  revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
-    return this.revokeOrchestrator.revokeMessage(sessionId, targetId)
+  async revokeMessage(sessionId: string, targetId: string): Promise<SessionRevokeMessageReply> {
+    const reply = await this.revokeOrchestrator.revokeMessage(sessionId, targetId)
+    // 撤回成功 = 活跃路径改变 + label entry 落文件尾；pathVersion 由尾读检测 parentId 断链
+    // 时递增，随后的 label 行确认经文件序号回放可得，无需额外编排。
+    return reply
   }
 
   /**
@@ -1829,8 +1909,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.attachmentStore.migrateImage(fromPath, sessionId, fileName)
   }
 
-  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<void> {
+  async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
     return this.attachmentStore.writeSegmentsMetadata(sessionId, entry)
+  }
+
+  async removeAttachment(
+    sessionId: string,
+    fileName: string,
+  ): Promise<{ removed: boolean; reason?: 'referenced' | 'not_found' | 'unverifiable' }> {
+    return this.attachmentStore.removeAttachment(sessionId, fileName)
   }
 }
 

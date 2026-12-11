@@ -408,7 +408,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
     const eventsPath = join(recordsDir, 'sa-early.events')
     const created = { type: 'record-events', id: 'sa-early', ver: 1 }
     const createdFrame = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-early', agent: 'worker', task: 't', slug: 's', origin: 'tool', rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
-    const roundStarted = { type: 'record-round-started', seq: 2, ts: 1100, id: 'sa-early', round: 1 }
+    const roundStarted = { type: 'record-execution-started', seq: 2, ts: 1100, id: 'sa-early', round: 1 }
     writeFileSync(eventsPath, [created, createdFrame, roundStarted].map((l) => JSON.stringify(l)).join('\n') + '\n')
     try {
       piAgentDirRef.dir = dir
@@ -485,10 +485,10 @@ describe('refreshRecordEntries：拉取与发布', () => {
     const created = { type: 'record-created', seq: 1, ts: 1000, id: 'sa-lr', agent: 'worker', task: 't', slug: 's', origin: 'tool', rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 }
     // 两轮收条事实字段刻意同值（stopReason/turns/totalTokens/resultSummary）——
     // 第二轮仅多 promptDisposition（lastRound 的键）。
-    const roundIdle1 = { type: 'record-round-idle', seq: 2, ts: 2000, round: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
+    const roundIdle1 = { type: 'record-execution-idle', seq: 2, ts: 2000, round: 1, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply' }
     const reopened = { type: 'record-reopened', seq: 3, ts: 3000, epoch: 2, round: 0 }
-    const roundStarted = { type: 'record-round-started', seq: 4, ts: 3100, round: 2, epoch: 2 }
-    const roundIdle2 = { type: 'record-round-idle', seq: 5, ts: 4000, round: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
+    const roundStarted = { type: 'record-execution-started', seq: 4, ts: 3100, round: 2, epoch: 2 }
+    const roundIdle2 = { type: 'record-execution-idle', seq: 5, ts: 4000, round: 2, stopReason: 'stop', turns: 2, totalTokens: 500, resultSummary: 'round reply', promptDisposition: 'queued' }
     writeFileSync(eventsPath, [header, created, roundIdle1].map((l) => JSON.stringify(l)).join('\n') + '\n')
     interface WireMember {
       subagentId: string
@@ -1247,14 +1247,21 @@ describe('subagentAction：skill 注入挂载（A2 MF-B）', () => {
       expect(parsed![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
       expect(parsed![2]).toBe(encodeDirectiveText('<<injected:原始文本>>'))
       // ③ 顺序：prompt 先于 notice（发送成功后才发布）
-      expect(calls).toHaveLength(2)
+      // [chat-log T-b2] 双发：session.skillNotice 帧 + message.notice{kind:'skill'} 记录帧
+      expect(calls).toHaveLength(3)
       expect(calls[0]).toBe(`prompt:/subagents message sa-1 --req=${parsed![1]} ${encodeDirectiveText('<<injected:原始文本>>')}`)
       expect(calls[1]).toBe('publish:session.skillNotice')
+      expect(calls[2]).toBe('publish:message.notice')
       const noticeMsg = publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'session.skillNotice')
       expect(noticeMsg).toBeDefined()
       expect(noticeMsg![0]).toBe('s1')
       expect((noticeMsg![1] as { payload: { reason: string; skills: string[] } }).payload)
         .toEqual({ sessionId: 's1', reason: 'skill_missing', skills: ['ghost'] })
+      const recordMsg = publish.mock.calls.find(([, msg]) => (msg as { type: string }).type === 'message.notice')
+      expect(recordMsg![0]).toBe('s1')
+      expect((recordMsg![1] as { payload: Record<string, unknown> }).payload).toMatchObject({
+        sessionId: 's1', kind: 'skill', details: { reason: 'skill_missing', skills: ['ghost'] },
+      })
     } finally {
       channel.dispose()
     }

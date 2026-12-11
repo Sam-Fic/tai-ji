@@ -13,7 +13,7 @@ import * as path from "node:path";
 
 import { bestEffort } from "../assembly/best-effort.ts";
 import { getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { WorktreeManager } from "./worktree-manager.ts";
 
 /**
@@ -28,7 +28,7 @@ import type { WorktreeManager } from "./worktree-manager.ts";
 export async function collectWorktreePatch(opts: {
   /** 目标 record（读 worktreeHandle；`patch.written` 时回填 patchFile；分区键 =
    *  record.rootSessionId——嵌套派发全层同值，.patch 与 sessions/records 同树）。 */
-  record: ExecutionRecord;
+  record: RecordExecutionState;
   /** WorktreeManager 取值（调用时点解引用——与各聚合 deps 的晚绑定口径一致）。 */
   getWorktreeManager: () => WorktreeManager;
   /** best-effort 失败标签（调用方语境，如 "collectPatch (finalizeRecord Step0)"）。 */

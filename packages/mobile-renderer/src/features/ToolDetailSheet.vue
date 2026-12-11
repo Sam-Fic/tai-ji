@@ -24,6 +24,7 @@ import type { ToolCall } from '@taiji/shared'
 import { buildToolCallTarget, JSON_PRINT_INDENT, PARAM_TEXT_MAX } from '@taiji/ui/features/chat/tool-call-detail-target'
 import { useCopy } from '@taiji/ui/features/chat/useCopy'
 import { chatStore } from '../shell/app-runtime'
+import { showToast } from '../shell/toast'
 import { findToolCall } from './tool-call-lookup'
 import { OUTPUT_FOLD_CHARS, foldOutputText } from './tool-detail-sheet-constants'
 
@@ -184,6 +185,14 @@ const paramsJson = computed(() => {
 const hasClipboard = computed(() => typeof navigator !== 'undefined' && navigator.clipboard !== undefined)
 const COPY_KEY = 'tool-detail'
 const { copied, copy } = useCopy()
+
+// 复制成功 Toast（§17.4 低风险成功反馈）：useCopy 的 copied 仅写入成功才置位（R-①-2），
+// 以置位沿为事实信号发 Toast，不假成功；按住内联「已复制」标签互换保留（按钮自反馈），
+// Toast 承担视线不在按钮上时的壳级确认。1.2s 反馈窗内重复复制无置位沿（copied 已是同
+// key）不重发 Toast——内联标签持续在场，反馈不缺席。
+watch(copied, (key) => {
+  if (key === COPY_KEY) showToast(t('mobile.toast.copied'))
+})
 
 function onCopyParams(): void {
   copy(paramsJson.value, COPY_KEY)

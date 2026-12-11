@@ -1,9 +1,10 @@
 import { SubagentBgNotifyContract } from './subagent-bg-notify'
 import { ManagedSessionNotifyContract } from './managed-session-notify'
+import { QuotaWatchFinishedContract } from './quota-watch__finished'
 import { WorkflowResultContract } from './workflow-result'
 
 /**
- * 完成通知契约轻量清单：只装载 3 个 isCompleteNotify 契约模块，不经 contracts/index
+ * 完成通知契约轻量清单：只装载 4 个 isCompleteNotify 契约模块，不经 contracts/index
  * 全量索引（94 模块）。派生谓词与 CONTRACTS 全索引侧逐字一致；轻量清单与全索引的
  * 一致性由 assert.test.ts 的 parity 用例双向锁定（多员/少员都红）——新增完成通知
  * 契约（contract 登记 isCompleteNotify: true）时必须把模块加进本清单。
@@ -12,6 +13,7 @@ export const COMPLETE_NOTIFY_CONTRACTS = [
   SubagentBgNotifyContract,
   ManagedSessionNotifyContract,
   WorkflowResultContract,
+  QuotaWatchFinishedContract,
 ].filter((contract) => 'isCompleteNotify' in contract && contract.isCompleteNotify === true)
 
 export type CompleteNotifyContract = (typeof COMPLETE_NOTIFY_CONTRACTS)[number]

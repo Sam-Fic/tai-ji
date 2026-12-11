@@ -16,10 +16,7 @@
 <template>
   <div
     ref="rowRef"
-    class="agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]"
-    :class="[
-      detailAvailable ? 'cursor-pointer' : 'cursor-default agg-tool-row--no-detail',
-    ]"
+    :class="rowClass"
     role="button"
     tabindex="0"
     :aria-disabled="detailAvailable ? undefined : 'true'"
@@ -39,15 +36,41 @@
       v-else
       :class="BLOCK_ICON_CLASS + ' shrink-0'"
     />
-    <span v-if="!isCommandLine" class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
-    <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走右抽屉 toolCall tab） -->
-    <span
-      v-if="paramText"
-      class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
-      :class="isRunning ? 'text-neutral-fg' : 'text-neutral-fg-2'"
-      data-testid="agg-tool-param"
-    >{{ paramText }}</span>
-    <span v-else class="flex-1" />
+    <!-- 主体：mobile 密度两行（原型 .tool-main = tool-name + tool-result）；desktop 维持
+         现行单行结构（字节不变红线）。命令类工具（RUN_GROUP_TOOLS.exec 类型表内，如 bash）
+         只显示命令正文，不带工具名；其余工具显示工具名 + 参数摘要 -->
+    <template v-if="isMobile">
+      <span class="flex min-w-0 flex-1 flex-col" data-testid="agg-tool-main-md">
+        <span class="flex min-w-0 items-center gap-2">
+          <span v-if="!isCommandLine" class="shrink-0 text-[length:var(--text-sub)] text-neutral-fg-2">{{ tool.toolName }}</span>
+          <span
+            v-if="paramText"
+            class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
+            :class="isRunning ? 'text-neutral-fg' : 'text-neutral-fg-2'"
+            data-testid="agg-tool-param"
+          >{{ paramText }}</span>
+          <span v-else class="flex-1" />
+        </span>
+        <!-- 结果摘要行（Wave-D）：completed 态取 output 首个非空行；error/running 不显示——
+             失败/进行中信号已有专门承载（失败标记 / 输出尾行 + 光标） -->
+        <span
+          v-if="resultText"
+          class="truncate text-[length:var(--text-cap)] text-neutral-mid"
+          data-testid="agg-tool-result"
+        >{{ resultText }}</span>
+      </span>
+    </template>
+    <template v-else>
+      <span v-if="!isCommandLine" class="shrink-0 text-neutral-mid">{{ tool.toolName }}</span>
+      <!-- 主体：命令正文或参数摘要，占满剩余宽度后省略（完整内容走右抽屉 toolCall tab） -->
+      <span
+        v-if="paramText"
+        class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
+        :class="isRunning ? 'text-neutral-fg' : 'text-neutral-fg-2'"
+        data-testid="agg-tool-param"
+      >{{ paramText }}</span>
+      <span v-else class="flex-1" />
+    </template>
     <!-- diff 摘要（edit 工具增删行数，core diffStat 口径；write/历史会话缺省不渲染） -->
     <span
       v-if="tool.diffStat"
@@ -97,7 +120,7 @@ import './aggregate-motion.css'
 import { BLOCK_ICON_CLASS, BLOCK_ICON_LUCIDE, getBlockIcon } from '../block-icon'
 import { formatDuration } from '../format-utils'
 import { toolArgFieldText } from './tool-arg-summary'
-import { useChatViewDeps } from '../chat-view-deps'
+import { useChatViewDeps, useChatDensity } from '../chat-view-deps'
 
 const props = defineProps<{
   /** 工具调用（段成员 FlatBlock.block.ref 的 ToolCall 形态；agentgraph 同构） */
@@ -116,6 +139,36 @@ const detailAvailable = useChatViewDeps().supportsToolDetail !== false
 
 const isRunning = computed(() => props.tool.status === 'running')
 const isFailed = computed(() => props.tool.status === 'error')
+
+/**
+ * 密度门控（mobile-ui-next Wave-D，G17）：成员行两处分流——46px 热区行高（原型
+ * .tool-row min-height 46px，spec §10.8 成员行可点需热区 / §13.3）与两行主体（上行
+ * 名称/命令 + 下行结果摘要，原型 .tool-main 两行形态）。desktop 分支类串与 DOM 结构
+ * 与既有形态逐字一致。
+ */
+const isMobile = useChatDensity() === 'mobile'
+
+/** 行类串：desktop 分支 = 原静态串逐字（快照字节红线）；mobile 固定行高 → 46px 热区
+ *  min-height + 原型同款 5px 上下 padding；尾段拼接 detailAvailable 光标类（与原动态
+ *  :class 合并输出同字节） */
+const rowClass = computed(() => {
+  const base = isMobile
+    ? 'agg-tool-row group/aggrow relative -mx-2 flex min-h-[46px] min-w-0 select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 py-[5px] text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]'
+    : 'agg-tool-row group/aggrow relative -mx-2 flex h-[length:var(--proc-tape-row-h)] min-w-0 select-none items-center gap-2 rounded-[var(--radius-xs)] px-2 text-[length:var(--text-sm)] hover:bg-[color:var(--hover-tint)]'
+  return `${base} ${detailAvailable ? 'cursor-pointer' : 'cursor-default agg-tool-row--no-detail'}`
+})
+
+/** 结果摘要（mobile 密度，原型 .tool-result）：completed 取 output 首个非空行（CSS truncate）；
+ *  error/running 不产摘要——失败/进行中信号已有专门承载 */
+const resultText = computed(() => {
+  if (props.tool.status !== 'completed') return ''
+  const out = props.tool.output ?? ''
+  for (const line of out.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed) return trimmed
+  }
+  return ''
+})
 
 /** 命令类工具（类型表 RUN_GROUP_TOOLS.exec 内）：行内只显示命令正文，不带工具名 */
 const isCommandLine = computed(() => RUN_GROUP_TOOLS.exec.includes(props.tool.toolName))

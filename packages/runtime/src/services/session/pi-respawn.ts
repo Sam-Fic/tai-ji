@@ -20,6 +20,7 @@
  * （stream topic 入 ring，断连重连回放可见）。
  */
 import type { ServerMessage } from '@taiji/shared'
+import { buildNoticeFrame } from '@taiji/shared'
 
 /** 恢复编排依赖（窄接口注入，SessionService 组装——与 traceSync/records 的 deps 形态一致）。 */
 export interface RespawnDeps {
@@ -126,6 +127,12 @@ export class RespawnOrchestrator {
         type: 'session.restored',
         payload: { sessionId, attempts: 1 },
       })
+      // [chat-log T-b2] pi 崩溃恢复横幅记录化（api.md 登记表 notice 行 / 对账表
+      // RespawnNoticeBar 行）：原 liveOnly system 直插（core appendRespawnNotice）改为
+      // runtime 产 notice 记录——随快照与 records 回放，切回 / 重连可得。
+      // session.restored 帧本身保留在 ring（承担 revive / 重订阅，C#7），本帧是它的
+      // 对话流投影载体。variant:'restored' = 恢复成功（失败态无 runtime 生产点，A#4）。
+      this.deps.publish(sessionId, buildNoticeFrame(sessionId, { kind: 'pi-respawn', variant: 'restored' }))
     }
   }
 

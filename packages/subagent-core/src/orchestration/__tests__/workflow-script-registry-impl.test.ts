@@ -80,14 +80,12 @@ describe("loadWorkflowScriptByPath / WorkflowScript 导出形态（U1）", () =>
     expect(script!.meta.description).toBe("factory test");
   });
 
-  it("re-export 的 WorkflowScript 类与实例同源：validate/toExecutable 实体操作可用", async () => {
+  it("re-export 的 WorkflowScript 类与实例同源：toExecutable 实体操作可用", async () => {
     const p = await trackedWrite(SCRIPT_SOURCE);
     const script = await loadWorkflowScriptByPath(p);
     expect(script).toBeInstanceOf(WorkflowScript);
-    // 实体操作（validate 委托 lintScript / toExecutable 返回可执行源）经导出类实例可用
-    const lint = script!.validate();
-    expect(lint.valid).toBe(true);
-    expect(Array.isArray(lint.findings)).toBe(true);
+    // 实体操作（toExecutable 返回可执行源）经导出类实例可用；lint 门禁由消费方
+    // 直接调 lintScript（validate 实体方法已删）
     expect(script!.toExecutable()).toBe(SCRIPT_SOURCE);
   });
 

@@ -166,6 +166,18 @@ export const IMAGE_LIMITS = {
 export const MAX_WS_PAYLOAD_BYTES: number = 16 * 1024 * 1024
 
 /**
+ * 单图**原图**安全上限（base64 化后仍不撞传输上限）。
+ * = MAX_WS_PAYLOAD_BYTES / 4/3。壳层选图时用它做前置预检（超限直接显式失败，
+ * 免得走完整个上传把连接撑到 close 1009，用户只看到断连）。
+ */
+// eslint-disable-next-line no-magic-numbers -- 4/3 = base64 编码膨胀率（协议事实，非可调参数）
+export const IMAGE_RAW_SAFE_MAX_BYTES: number = (MAX_WS_PAYLOAD_BYTES * 3) / 4
+
+/** 上一个常量的 MB 表述（错误文案与预检同源，避免两处各自换算） */
+// eslint-disable-next-line no-magic-numbers -- 1024² = MiB 定义（展示单位换算，非可调参数）
+export const IMAGE_RAW_SAFE_MAX_MB: number = IMAGE_RAW_SAFE_MAX_BYTES / 1024 / 1024
+
+/**
  * ADR-0021 §2/§3 预设可选 skill/agent/extension 目录候选（UI 「可选目录」的固定来源）。
  *
  * SSOT：services/skill-dir-config.ts（buildDirConfigs 读取端）与 infra/pi/discovery-store.ts
@@ -428,6 +440,26 @@ export const RING_BUDGET_BYTES: number = 16 * 1024 * 1024
  */
 // eslint-disable-next-line no-magic-numbers -- 设计标定阈值非魔法数，校准依据见上方 JSDoc
 export const OUTBOUND_FRAME_TRUNCATE_BYTES: number = 32 * 1024 * 1024
+
+/** notice.append 单条正文上限（64KB）：移动动作通知为短文案，超限显式拒绝而非截断。 */
+// eslint-disable-next-line no-magic-numbers -- 通知入口容量上限，校准依据见上方 JSDoc
+export const NOTICE_APPEND_TEXT_MAX_BYTES: number = 64 * 1024
+
+/** notice.append details 序列化上限（16KB）：结构化动作补充不得挤占历史快照预算。 */
+// eslint-disable-next-line no-magic-numbers -- 通知入口容量上限，校准依据见上方 JSDoc
+export const NOTICE_APPEND_DETAILS_MAX_BYTES: number = 16 * 1024
+
+/** notice.append 超限错误码（shared 登记；入口显式拒绝，不静默截断）。 */
+export const NOTICE_APPEND_TOO_LARGE = 'notice_append_too_large' as const
+
+/** notice.append 目标 session 尚未种子化：无权威日志可承载，禁止发布或回复成功。 */
+export const NOTICE_APPEND_LOG_UNAVAILABLE = 'notice_append_log_unavailable' as const
+
+/**
+ * chat-log 快照 notice 段累计预算。复用出站告警档：为消息正文、inflight、fileChanges 与
+ * reply envelope 留出到 32MB 截断档的余量；notice 独立裁剪，不改变消息事实。
+ */
+export const CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES: number = OUTBOUND_FRAME_WARN_BYTES
 
 /**
  * runtime 全量读预检阈值（默认 32MB）[D5]。

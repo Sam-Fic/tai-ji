@@ -13,6 +13,7 @@
  * rootSessionId/parentRecordId/depth 列在顶层、§3.4.3 launch spec 接口将其收在 launch
  * 内——解析取「launch 权威 + 顶层同名字段存在即覆盖」的并集读法，两种写法均可解析。
  */
+import { isRecord } from '@taiji/shared/record-guards'
 import {
   SUBAGENT_CONTROL_PROTOCOL_VERSION,
   SUBAGENT_CONTROL_FRAME_KINDS,
@@ -112,10 +113,6 @@ export type ControlInboundFrame =
   | ControlEngineCloseFrame
 
 // ── 形状守卫（外部输入解析的单点判据；畸形 → null，处置按连接阶段分流）────────
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
 
 function isFrameId(value: unknown): value is string | number {
   return typeof value === 'string' || typeof value === 'number'

@@ -55,7 +55,7 @@ import { ModelConfigService } from "@zhushanwen/subagent-core";
 import { RecordStore } from "@zhushanwen/subagent-core";
 import { SubagentService, setSubagentService } from "@zhushanwen/subagent-core";
 import type { PiLike } from "@zhushanwen/subagent-core/execution/subagent-service.ts";
-import type { ExecutionRecord } from "@zhushanwen/subagent-core";
+import type { RecordExecutionState } from "@zhushanwen/subagent-core";
 import subagentsExtension from "../index.ts";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 
@@ -81,8 +81,8 @@ interface ServiceInternals {
   store: RecordStore;
 }
 
-/** 构造一个 running 状态的 ExecutionRecord（内存态，register 进真实 store）。 */
-function makeRunningRecord(id: string, overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造一个 running 状态的 RecordExecutionState（内存态，register 进真实 store）。 */
+function makeRunningRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
   return createRecord(id, {
     agent: "general-purpose",
     model: "test/model",
@@ -140,7 +140,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("[U5] onParentFork：running record 编排性收尾（settle idle + interrupted-by-parent + 放弃轮标记，不终态化留内存可续聊）", () => {
+  it("[U5] onParentFork：running record 编排性收尾（settle idle + interrupted-by-parent + 放弃回合标记，不终态化留内存可续聊）", () => {
     const record = makeRunningRecord("sa-fork-1");
     store.register(record);
 

@@ -57,7 +57,10 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
+import { afterAll } from 'vitest'
+
 import { DEFAULT_MODEL, PI_PATH } from './pi-environment.js'
+import { clearOwnLedger, harvestAdoptedResidue, registerEntry, unregisterEntry } from './pi-fixture-ledger.js'
 
 export { DEFAULT_MODEL, PI_PATH }
 /** 冷启动就绪等待上限（探针结论中位数 ~500ms，取 10 倍余量） */
@@ -66,7 +69,12 @@ const DEFAULT_COLD_START_TIMEOUT_MS = 5_000
 const FAUX_COLD_START_TIMEOUT_MS = 15_000
 /** 单条 RPC 命令默认超时 */
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
-/** dispose 时 SIGTERM 后等优雅退出的上限，超时升级 SIGKILL */
+/**
+ * dispose 时 SIGTERM 后等优雅退出的上限，超时升级 SIGKILL。
+ * [测试基建例外] 存量时间升级窗（只登记不扩大）：ADR-0190 白名单第⑦项（docs/adr/decisions.md
+ * ADR-0190 例外登记段）——仅作用于测试自身 spawn 的账本内进程；新收割路径一律事件驱动
+ * （收到 exit 事件即返回），本窗是全机制唯一的存量墙钟窗（双锚之二，另一锦在 ADR 登记段）。
+ */
 const KILL_TIMEOUT_MS = 2_000
 const STDERR_BUFFER_MAX_LINES = 50
 const STDERR_TAIL_LINES = 10
@@ -123,6 +131,11 @@ export interface PiFixtureOptions {
    * dispose 仍会删除该目录（含自定义路径）。
    */
   sessionDir?: string
+  /**
+   * 显式打开既有 session（`--session <path|id>`）：崩溃重启用例用它续写同一会话文件
+   * （缺省 = pi 按 session-dir 新建/挑选，重启语义不成立）。
+   */
+  session?: string
   /**
    * 写入临时 agentDir 全局 settings.json 的 defaultTools 字段（pi settings 语义：
    * `+name` 增量条目 = 默认工具集之上追加激活）。驱动 exposure=deferred 的 extension
@@ -182,6 +195,10 @@ export interface PiFixture {
   recover(): Promise<void>
   /** kill 子进程（SIGTERM → 2s 上限 → SIGKILL）+ 删除临时目录；幂等 */
   dispose(): Promise<void>
+  /** 硬崩（SIGKILL，无收尾）：崩溃重启用例的「kill -9」形态；幂等 */
+  kill9(): void
+  /** 等进程退出（kill9 后；超时抛错） */
+  waitForExit(timeoutMs?: number): Promise<void>
 }
 
 // PI_PATH / detectPi 已下沉 ./pi-environment.ts（叶子模块，解与 real-pi-gate 的循环依赖；
@@ -254,6 +271,37 @@ function asStreamEvent(msg: unknown): PiStreamEvent | null {
   return msg as PiStreamEvent
 }
 
+/** 本 worker 在册存活 fixture 句柄（spawn 入册 / dispose 销册 / afterAll 兜底收割） */
+const liveFixtures = new Map<number, ChildProcess>()
+
+// 文件结束收割（通道 2 账本加固，设计源 = gates-concurrency-three-channels-analysis §2.3 B）：
+// ① 本 worker 在册仍存活的 fixture（测试忘记 dispose 的兜底，补上旧态「靠约定调用、没有强制」
+//    缺口）SIGTERM → await exit 事件 → 2s 升级 SIGKILL（存量时间升级窗，测试基建例外
+//    ADR-0190 白名单⑦，双锚见 KILL_TIMEOUT_MS 注释与 ADR 登记段）；SIGKILL 后 exit 事件
+//    必然到达（内核保证），事件驱动等待不设窗。
+// ② 被过继残留（拉起 worker 被强杀）按 ppid 事实 + sessionDir 身份凭据收割（pi-fixture-ledger）。
+// ③ 收割完成 clear 本 worker 账本。
+afterAll(async () => {
+  for (const [pid, proc] of liveFixtures) {
+    liveFixtures.delete(pid)
+    unregisterEntry(process.pid, pid)
+    if (proc.exitCode !== null || proc.signalCode !== null) continue
+    await new Promise<void>((resolve) => {
+      const upgrade = setTimeout(() => {
+        proc.kill('SIGKILL')
+        proc.once('exit', () => resolve())
+      }, KILL_TIMEOUT_MS)
+      proc.once('exit', () => {
+        clearTimeout(upgrade)
+        resolve()
+      })
+      proc.kill('SIGTERM')
+    })
+  }
+  harvestAdoptedResidue()
+  clearOwnLedger()
+})
+
 /**
  * spawn 一个真实 pi rpc 子进程，等冷启动就绪后返回操作句柄。
  *
@@ -316,6 +364,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultTools: options.agentDefaultTools }))
   }
   const args = ['--mode', 'rpc', '--session-dir', sessionDir]
+  if (options.session !== undefined) args.push('--session', options.session)
   if (model) args.push('--model', model)
   args.push('--approve')
   if (fauxMode) args.push('--extension', FAUX_LLM_EXT_PATH)
@@ -326,7 +375,20 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     cwd: sessionDir,
     env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, ...fauxScriptEnv },
     stdio: ['pipe', 'pipe', 'pipe'],
+    // posix 下 pi 自成进程组（detached → pgid = pid）：账本收割可按登记 pgid 组杀，连带 pi
+    // 自拉起的子进程；win32 无此语义，不设 detached（会另开控制台组改变行为）。
+    detached: process.platform !== 'win32',
   })
+  // spawn 事实即入账（不轮询）：pid+pgid+ownerPid+sessionDir（身份凭据，见 pi-fixture-ledger）。
+  if (proc.pid !== undefined) {
+    registerEntry({
+      pid: proc.pid,
+      pgid: process.platform !== 'win32' ? proc.pid : 0,
+      ownerPid: process.pid,
+      sessionDir,
+    })
+    liveFixtures.set(proc.pid, proc)
+  }
 
   const pending = new Map<string, PendingEntry>()
   const events: PiStreamEvent[] = []
@@ -548,12 +610,30 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     })
   }
 
+  const kill9 = (): void => {
+    if (exited) return
+    proc.kill('SIGKILL')
+  }
+
+  const waitForExit = async (timeoutMs = KILL_TIMEOUT_MS): Promise<void> => {
+    if (exited) return
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`pi process did not exit within ${timeoutMs}ms`)), timeoutMs)
+      proc.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+
   let disposed = false
   const dispose = async (): Promise<void> => {
     if (disposed) return
     disposed = true
     if (!exited) {
-      // pi rpc-mode 注册了 SIGTERM 优雅退出（flush 后 exit）
+      // pi rpc-mode 注册了 SIGTERM 优雅退出（flush 后 exit）。事件驱动：收到 exit 即返回；
+      // 2s 上限升级 SIGKILL 是存量时间升级窗（测试基建例外，ADR-0190 白名单⑦，双锚见
+      // KILL_TIMEOUT_MS 注释与 ADR 登记段），只登记不扩大。
       await new Promise<void>((resolve) => {
         const killTimer = setTimeout(() => resolve(), KILL_TIMEOUT_MS)
         proc.once('exit', () => {
@@ -570,6 +650,10 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     rl.close()
     rmSync(sessionDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    if (proc.pid !== undefined) {
+      liveFixtures.delete(proc.pid)
+      unregisterEntry(process.pid, proc.pid)
+    }
   }
 
   // 冷启动就绪探针：get_state 是毫秒级只读 RPC；stdin 是管道，早写的数据缓冲到 pi
@@ -596,5 +680,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     runTurn,
     recover,
     dispose,
+    kill9,
+    waitForExit,
   }
 }

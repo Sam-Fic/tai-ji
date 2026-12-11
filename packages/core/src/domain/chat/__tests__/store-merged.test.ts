@@ -520,7 +520,7 @@ describe("lifecycle-effects", () => {
       f.effects.openRestoreWindow('s1')
 
       expect(f.subscribeRpc).toHaveBeenCalledTimes(1)
-      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined)
+      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined, undefined)
       await flushSubscribes(f.subscribeRpc)
       expect(getSubscriptionState('s1')?.subscribed).toBe(true)
     })
@@ -576,17 +576,26 @@ describe("lifecycle-effects", () => {
       f.dispose()
     })
 
-    it('revive 复位 dead 态 + 写入 restored 形态恢复提示条（注入文案）', () => {
+    // [chat-log T-b2] restored 横幅的本地 liveOnly 直插已删除：runtime 在恢复成功出口
+    // （pi-respawn onRestoreSuccess）同时发 session.restored 帧与
+    // message.notice{kind:'pi-respawn', variant:'restored'} 记录帧，投影归
+    // effects/notice-record.ts（随 records 回放可达，切回 / 重连后仍在）。
+    it('revive 复位 dead 态 + 重订阅（恢复横幅由 runtime notice 记录承载）', () => {
       f.session.markDead('s1')
       expect(f.session.getList().find((s) => s.id === 's1')?.status).toBe('dead')
 
       f.effects.onSessionRestored('s1', { attempts: 2 })
 
       expect(f.session.getList().find((s) => s.id === 's1')?.status).toBe('idle')
+      expect(f.chat.getMessages('s1')).toHaveLength(0)
+    })
+
+    it('restoreFailed 横幅仍由壳侧直插（该形态无 runtime notice 生产点，A#4）', () => {
+      f.effects.onSessionRestoreFailed('s1', { attempts: 2, willRetry: false, reason: 'again' })
       const notice = f.chat.getMessages('s1').at(-1)
       expect(notice?.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
-      expect(notice?.details).toEqual({ variant: 'restored' })
-      expect(notice?.content).toBe(NOTICES.restored)
+      expect(notice?.details).toEqual({ variant: 'restoreFailed' })
+      expect(notice?.content).toBe(NOTICES.restoreFailed)
       expect(notice?.liveOnly).toBe(true)
     })
 
@@ -594,7 +603,7 @@ describe("lifecycle-effects", () => {
       f.effects.onSessionRestored('s1', { attempts: 1 })
 
       expect(f.subscribeRpc).toHaveBeenCalledTimes(1)
-      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined)
+      expect(f.subscribeRpc).toHaveBeenCalledWith('s1', undefined, undefined)
       await flushSubscribes(f.subscribeRpc)
       expect(getSubscriptionState('s1')?.subscribed).toBe(true)
     })
@@ -647,16 +656,17 @@ describe("lifecycle-effects", () => {
       expect(notice?.content).toBe(NOTICES.restoreFailed)
     })
 
-    it('恢复提示条两形态齐备：restored 与 restoreFailed 先后写入各一条（连续提示条语义）', () => {
+    // [chat-log T-b2] restored 形态改由 runtime notice 记录承载（本地直插已删），此处只余
+    // restoreFailed 一条（无 runtime 生产点，A#4）。
+    it('restored 不产本地提示条；restoreFailed 仍产一条（壳侧直插）', () => {
       f.effects.onSessionRestored('s1', { attempts: 1 })
+      expect(f.chat.getMessages('s1')).toHaveLength(0)
       f.effects.onSessionRestoreFailed('s1', { attempts: 2, willRetry: false, reason: 'again' })
 
       const messages = f.chat.getMessages('s1')
-      expect(messages).toHaveLength(2)
-      expect(messages[0]!.details).toEqual({ variant: 'restored' })
-      expect(messages[0]!.content).toBe(NOTICES.restored)
-      expect(messages[1]!.details).toEqual({ variant: 'restoreFailed' })
-      expect(messages[1]!.content).toBe(NOTICES.restoreFailed)
+      expect(messages).toHaveLength(1)
+      expect(messages[0]!.details).toEqual({ variant: 'restoreFailed' })
+      expect(messages[0]!.content).toBe(NOTICES.restoreFailed)
     })
   })
 });

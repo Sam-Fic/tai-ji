@@ -46,7 +46,7 @@
            defaultModel 透传驱动行尾「默认」标签（demo 聚合页弹层 .pt 同构，M4b 形态波） -->
       <ModelPickerPanel
         :groups="pickerGroups"
-        :model-value="bareModelId(props.selected)"
+        :model-value="selectedBare"
         :model-value-provider-id="selectedProviderId"
         :default-model="defaultModel"
         :has-candidates="hasAnyModel"
@@ -85,9 +85,9 @@ import { useI18n } from 'vue-i18n'
 import { Boxes, Check } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import type { ProviderId } from '@taiji/shared'
+import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import ModelPickerPanel from './ModelPickerPanel.vue'
-import { bareModelId, useModelPickerData } from './model-picker-data'
+import { useModelPickerData } from './model-picker-data'
 import {
   currentThinkingLevelKey,
   availableThinkingLevelOptions,
@@ -105,7 +105,7 @@ const emit = defineEmits<{
 }>()
 
 const props = defineProps<{
-  /** 当前选中模型 id（可能带 provider 前缀，bareModelId 拆裸 id 比对/高亮） */
+  /** 当前选中模型 id（可能带 provider 前缀，拆段单点 = shared splitCompositeModelId） */
   selected: string
   /** 当前思考档位（runtime 返回的 value，经 resolveThinkingKey 反查 UI key 高亮） */
   level?: string
@@ -124,13 +124,10 @@ const open = ref(false)
 const { pickerGroups, hasAnyModel, defaultModel, resolveProviderId } = useModelPickerData()
 
 /** 当前选中裸 id（hover 去重与高亮同用此值，复合串先拆段） */
-const selectedBare = computed(() => bareModelId(props.selected))
+const selectedBare = computed(() => splitCompositeModelId(props.selected).modelId)
 
 /** 当前选中的 provider 归属（复合串拆段——高亮双匹配依据，同 short-id 多 provider 不双行同亮） */
-const selectedProviderId = computed(() => {
-  const i = props.selected.lastIndexOf('/')
-  return i > 0 ? props.selected.slice(0, i) : undefined
-})
+const selectedProviderId = computed(() => splitCompositeModelId(props.selected).providerId)
 
 // ── U4 单飞锁 + 本地 pending 去重（hover 触发范围并发收敛）──
 // 去重基准 = 「runtime 已确认值 ∪ 本地已 emit 未回流目标」：hover 已启动切换后，

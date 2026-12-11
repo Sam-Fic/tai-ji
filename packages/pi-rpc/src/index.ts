@@ -54,6 +54,7 @@ export {
   buildFollowUpParams,
   buildSwitchSessionParams,
   buildPromptCommandFrame,
+  buildInternalCustomMessageParams,
   buildGetStateCommandFrame,
   buildSetModelCommandFrame,
   buildUiResponseFrame,

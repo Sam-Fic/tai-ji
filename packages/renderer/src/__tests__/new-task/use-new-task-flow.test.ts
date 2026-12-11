@@ -41,7 +41,7 @@ const apiMock = vi.hoisted(() => ({
   chatSend: vi.fn((): Promise<void> => Promise.resolve()),
   chatSubmitDelivery: vi.fn(async (sessionId: string, _content: string, clientUuid: string) => ({
     clientUuid,
-    state: 'in-flight' as const,
+    state: 'delivering' as const,
     lane: 'direct' as const,
     sessionId,
   })),

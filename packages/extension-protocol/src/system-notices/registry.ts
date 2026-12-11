@@ -11,10 +11,11 @@
  *  `user`   给人看的状态播报。必须 **立即送达**（`{triggerTurn:false}` 无 deliverAs：
  *           pi 空闲时同帧 append + emit，消息立刻出现在对话流），文案必须 **有界短语**
  *           （主体一句话 + mono meta），细则进 HoverCard 详情。
- *           唯一例外 = `channel:'steer'` + `body:'payload'` 的**到期派发行**：定时任务必须
- *           唤醒 agent 执行，载荷就是用户自己写的 task prompt（读者要的是原文，不是状态
- *           摘要），`{deliverAs:'steer', triggerTurn:true}` 是唯一正确形态。除该形外 user 行
- *           恒为 immediate + phrase。
+ *           合法例外 = `channel:'steer'` + `body:'payload'` 的**原文派发行**：到期定时任务
+ *           （载荷 = 用户自己写的 task prompt）与跨会话 send_to_session（载荷 = 另一会话
+ *           agent 的文本），两者都必须唤醒目标 agent，读者要的是原文而非状态摘要；
+ *           `{deliverAs:'steer', triggerTurn:true}` 是唯一正确形态。除该形外 user 行恒为
+ *           immediate + phrase。
  *           禁止把会过期的判断
  *           （「到阈值了」「建议压缩」）挂进 `nextTurn` 队列——队列要等用户下一条消息才
  *           drain，届时事实已变，读者看到的是过去的判断。禁止把操作指引（给 agent 的
@@ -84,8 +85,8 @@ export type SystemNoticeChannel = 'immediate' | 'nextTurn' | 'beforeAgentStart' 
 /**
  * 主体形态：
  * - `phrase`：有界短语。user 行的标准值（机器检查拦其余形态）。
- * - `payload`：原文/长文。agent 行恒此值；user 行仅限 `channel:'steer'` 的到期派发行
- *   （载荷 = 用户自己写的 task prompt，读原文就是目的）。
+ * - `payload`：原文/长文。agent 行恒此值；user 行仅限 `channel:'steer'` 的原文派发行
+ *   （到期 task prompt / 跨会话 send_to_session 文本，读原文就是目的）。
  */
 export type SystemNoticeBody = 'phrase' | 'payload'
 
@@ -143,8 +144,9 @@ export interface SystemNoticeRegistration { // oe-exempt:20261231:framework:跨�
    * - `phrase`：用户看到一句有界短语（user 行由 content/details 组装；result 行的短语由
    *   core 从 details 折叠派生，其 content 本体可以很长——那是给模型的报告正文，
    *   `display:false` 之后用户看不到它）。
-   * - `payload`：用户会看到原文。agent 行恒此值；user 行仅 `channel:'steer'` 的到期派
-   *   行列（载荷 = 用户自己写的 task prompt，见 SYSTEM_NOTICES 的 pi-scheduler:dispatched）。
+   * - `payload`：用户会看到原文。agent 行恒此值；user 行仅 `channel:'steer'` 的原文派
+   *   发行列（到期 task prompt 见 pi-scheduler:dispatched；跨会话 agent 文本见
+   *   session-manager:cross-session-send）。
    *
    * 所以 result 类登记项填 `phrase` 是准确的：长 content 不违背它，因为可见形态不是它。
    */
@@ -249,6 +251,19 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-scheduler',
     trigger: '定时任务到期 tick（port.deliver，幂等键 ${taskId}:${epoch}；SKILL.md 成文契约）',
   },
+  // 跨会话 agent 文本：send_to_session 的载荷就是要被目标 agent 处理的原文，与到期派
+  // 行同属 user+payload+steer 合法形；display:true 让 pi TUI 与 taiji 两链路同显。
+  // 来源标注只进 details（不进 content/LLM），去重由 claim 的 notifyId 承担，故 dedupe:none。
+  {
+    customType: 'session-manager:cross-session-send',
+    audience: 'user',
+    channel: 'steer',
+    display: true,
+    body: 'payload',
+    dedupe: 'none',
+    owner: 'pi-session-manager',
+    trigger: 'rpc-command:__taiji_cross_session_send__',
+  },
   // ── result：结果语义（用户可见 + 模型可见）──────────────────────────────
   {
     customType: 'subagent-bg-notify',
@@ -279,6 +294,21 @@ export const SYSTEM_NOTICES = [
     dedupe: 'port-ledger',
     owner: '@zhushanwen/pi-session-manager',
     trigger: 'watch 应答 settle / 死亡',
+  },
+  // quota-watch 完成通知（provider-aggregation 守望）：结果语义走投递端口确认式送达
+  // （幂等键 quota-watch:<sessionId>:<startedAtMs>——startedAtMs 防 pid 复用判重吞消息），
+  // steer 档唤醒会话（结果要触发一个回合让模型继续原任务）。失败收尾（first-query-failed
+  // / poll-failed / no-result）同 customType 同通道。契约面 = contracts/quota-watch__finished.ts
+  // （isCompleteNotify: true，完成通知对拍两向登记）。
+  {
+    customType: 'quota-watch:finished',
+    audience: 'result',
+    channel: 'immediate',
+    display: true,
+    body: 'phrase',
+    dedupe: 'port-ledger',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: '守望子进程 exit 边沿 / 重启对账补送（port.deliver，steer 档）',
   },
   // 压缩完成回执：分界行（compactionSummary entry → ui 的行）已经是用户侧的唯一呈现，
   // 本条只留模型侧事实回执（display:false）。同一事实两份可见文案同屏 = 2026-11-29 用户
@@ -365,6 +395,21 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-goal',
     trigger: 'before_agent_start 返回值（目标状态摘要；/goal 命令与 agent_end 另走 sendMessage deliverAs:steer|followUp，同 customType）',
   },
+  // quota-watch 可守望提醒（provider-aggregation 守望）：一次性事实（正文只陈述已发生的
+  // 路由判定，不写用量数字——agent 受众既有要求），走 immediate + triggerTurn:false 静默
+  // 注入（进模型上下文、不触发回合、不进对话流）。去重 = 写侧按（会话 × 路由 × provider）
+  // 边沿触发（端点从「未被额度挡下」变「被挡下」只提醒一次），非通道机制，故 dedupe:none。
+  // 契约面 = contracts/quota-watch__hint.ts。
+  {
+    customType: 'quota-watch:hint',
+    audience: 'agent',
+    channel: 'immediate',
+    display: false,
+    body: 'payload',
+    dedupe: 'none',
+    owner: '@zhushanwen/pi-provider-aggregation',
+    trigger: 'route 求值（部分回落的额度边沿；sendMessage display:false + triggerTurn:false）',
+  },
   {
     customType: 'goal-context-exceeded',
     audience: 'agent',
@@ -404,16 +449,6 @@ export const SYSTEM_NOTICES = [
     dedupe: 'none',
     owner: '@zhushanwen/pi-structured-output',
     trigger: 'turn_end（校验失败）',
-  },
-  {
-    customType: 'taiji:model-select',
-    audience: 'agent',
-    channel: 'immediate',
-    display: false,
-    body: 'payload',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-host-internals',
-    trigger: 'model_select（转发给 runtime 合成行）',
   },
   // ── entry：纯状态留痕（appendEntry，不进 LLM 上下文也不进对话流）────────
   {

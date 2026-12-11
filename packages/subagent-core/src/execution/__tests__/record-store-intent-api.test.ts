@@ -2,7 +2,7 @@
 //
 // [U1 / record 持久化收敛 §3.1] RecordStore 意图级操作 API 对外接口专属测试。
 //
-// 覆盖（验收条款 A1/A5/A6）：
+// 覆盖（验落定款 A1/A5/A6）：
 //   - A1 八意图原语齐备（register/appendEvent/markRoundStarted/markRoundIdle/
 //     markFinalized/markCancelled/markResurrected/markSettledOut，
 //     [collect 退役] 原 markBatchFinalized 已删；[u-arch] 原 markArchived 更名
@@ -83,11 +83,16 @@ import { writeAliveMarker, readAliveMarker } from "../persistence/alive-store.ts
 import { createRecord, resurrectClosed, trySettleLegacyClosed } from "../persistence/execution-record.ts";
 import { readRecordBinding, zcodeAnchorBasePath } from "../persistence/state-marker.ts";
 import { RecordStore } from "../persistence/record-store.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { SubagentRecord } from "../assembly/types.ts";
+import {
+  parentAgentSessionIdOf,
+  sessionIdOfPiSessionFile,
+  writeSubagentRoleBinding,
+} from "../persistence/agent-binding-sidecar.ts";
 
-/** 构造 ExecutionRecord（running 基线，over 覆盖）。 */
-function makeRecord(id: string, over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造 RecordExecutionState（running 基线，over 覆盖）。 */
+function makeRecord(id: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord(id, {
     agent: "worker",
     model: "m",
@@ -133,7 +138,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   let appendEntryMock: ReturnType<typeof vi.fn<(customType: string, data: unknown) => void>>;
   let store: RecordStore;
 
-  /** 终态收条读取（③：`.state` 退场，收条 = 事件流最后一条 record-settled 帧）。 */
+  /** 终态落定读取（③：`.state` 退场，落定 = 事件流最后一条 record-settled 帧）。 */
   function lastSettledEvent(
     recordsDir: string,
     id: string,
@@ -206,7 +211,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         "markFinalized",
         "markCancelled",
         // [subagent-observability u3 退役] adoptEngineDeath 已随判定事实化删除——
-        // 引擎死亡走正常轮终（退出码非 0 → error 停因），W4 死亡纳管态写点退役。
+        // 引擎死亡走正常回合结束（退出码非 0 → error 停因），W4 死亡纳管态写点退役。
         "markResurrected",
         "markSettledOut",
         "acquireWriteLease", // A6
@@ -237,7 +242,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(order).toEqual(["alive-acquire", "alive-release"]);
       // release 时点 manifest 已落盘（.state 先 → manifest 后 → .alive 删）。
       expect(probe.manifestExistedAtRelease).toBe(true);
-      // 写后即刻可见（同步写，无 fire-and-forget）：终态收条 = record-settled 帧。
+      // 写后即刻可见（同步写，无 fire-and-forget）：终态落定 = record-settled 帧。
       expect(lastSettledEvent(manifestDir, "bg-1")?.stopReason).toBe("user-close");
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
       // manifest 派生视图（同步落盘）。
@@ -296,7 +301,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   // ============================================================
   // A2 markRoundStarted / markRoundIdle 簿记
   // ============================================================
-  describe("markRoundStarted（轮始重置：字段①②⑤ + [U6/D4] stopReason 清点）", () => {
+  describe("markRoundStarted（回合开始重置：字段①②⑤ + [U6/D4] stopReason 清点）", () => {
     it("status=running + result 清除 + entry 上报", () => {
       const record = makeRecord("chat-1");
       record.result = "prev round";
@@ -306,15 +311,15 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(store.markRoundStarted("chat-1")).toBe(true);
       expect(record.status).toBe("running");
       expect(record.result).toBeUndefined();
-      // [W1/D3 表行 3] 轮始迁移落 record-round-started 帧（v1 entry 过程面上报停写）
+      // [W1/D3 表行 3] 回合开始迁移落 record-execution-started 帧（v1 entry 过程面上报停写）
       expect(appendEntryMock).not.toHaveBeenCalled();
-      expect(lastJournalEvent(manifestDir, "chat-1")).toMatchObject({ type: "record-round-started" });
+      expect(lastJournalEvent(manifestDir, "chat-1")).toMatchObject({ type: "record-execution-started" });
     });
 
-    it("[U6/D4 轮始清点族扩字段] 上轮 stopReason 随轮始清除（第 2+ 轮在途 record 不携带 stale 停因——renderer isOccupied 终态判据 `running && stopReason===undefined` 的直接检查）", () => {
+    it("[U6/D4 回合开始清点族扩字段] 上回合 stopReason 随回合开始清除（第 2+ 回合在途 record 不携带 stale 停因——renderer isOccupied 终态判据 `running && stopReason===undefined` 的直接检查）", () => {
       const record = makeRecord("chat-1b");
       record.result = "prev round";
-      record.stopReason = "completed"; // 上轮轮终写入的展示位（markRoundIdleImpl 簿记⑩）
+      record.stopReason = "completed"; // 上回合结束写入的展示位（markRoundIdleImpl 簿记⑩）
       store.register(record);
       appendEntryMock.mockClear();
 
@@ -328,13 +333,13 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(store.markRoundStarted("nope")).toBe(false);
     });
 
-    // ── [轮次轴 CAS] 终态冻结门（与 markRoundIdle A3 断言同族；判定依据见
+    // ── [回合轴 CAS] 终态冻结门（与 markRoundIdle A3 断言同族；判定依据见
     //    markRoundStartedImpl 方法头）────────────────────────────────
 
-    it("[轮次轴 CAS] 终态簿记已冻结（endedAt 已设）→ fail-fast 抛错，零副作用", () => {
+    it("[回合轴 CAS] 终态簿记已冻结（endedAt 已设）→ fail-fast 抛错，零副作用", () => {
       // 形态来源：真终态族写点（markFinalized / markCancelled / completeLegacyClosed）
-      // 之后误派轮始 = 复活终态（调用方 bug）。markRoundIdle 刻意不写 endedAt
-      //（轮终留内存 idle 可续聊），本门只拦真终态复活。
+      // 之后误派回合开始 = 复活终态（调用方 bug）。markRoundIdle 刻意不写 endedAt
+      //（回合结束留内存 idle 可续聊），本门只拦真终态复活。
       const record = makeRecord("chat-rs-frozen", { status: "idle", endedAt: 123, result: "final output" });
       store.register(record);
       const eventsPath = path.join(manifestDir, "chat-rs-frozen.events");
@@ -348,16 +353,16 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         /terminal bookkeeping already frozen/,
       );
       // 零副作用：内存态不动（status/result 保持终态冻结值）、事件文件不追加
-      //（fail-fast 先于一切簿记——轮始帧不写入 journal 记录）。
+      //（fail-fast 先于一切簿记——回合开始帧不写入 journal 记录）。
       expect(record.status).toBe("idle");
       expect(record.result).toBe("final output");
       expect(countEventLines()).toBe(linesBefore);
     });
 
-    it("[轮次轴 CAS] 终态 record 经 resurrectClosed 解冻后轮始放行（revive 链不误伤）", () => {
-      // 合法解冻序列全部在轮始前清 endedAt：markResurrected → resurrectClosed
+    it("[回合轴 CAS] 终态 record 经 resurrectClosed 解冻后回合开始放行（revive 链不误伤）", () => {
+      // 合法解冻序列全部在回合开始前清 endedAt：markResurrected → resurrectClosed
       //（idle→running 翻边并清终态位）/ reviveOrThrow（tryEnterRunning 后手动清）
-      //——「先轮始后解冻」的序列不存在，本门不拦 revive 链。
+      //——「先回合开始后解冻」的序列不存在，本门不拦 revive 链。
       const record = makeRecord("chat-rs-revived", { status: "idle", endedAt: 123 });
       store.register(record);
 
@@ -369,8 +374,8 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.status).toBe("running");
     });
 
-    it("idle 续轮放行：轮终（idle）后轮始 → 翻 running + result/stopReason 清点 + 落帧", () => {
-      // 形态来源：轮终后直接续轮（markReopened 保持 idle 的 reopen 后轮始同形态）。
+    it("idle 续回合放行：回合结束（idle）后回合开始 → 翻 running + result/stopReason 清点 + 落帧", () => {
+      // 形态来源：回合结束后直接续回合（markReopened 保持 idle 的 reopen 后回合开始同形态）。
       const record = makeRecord("chat-rs-idle", { round: 0 });
       record.result = "round 1 output";
       record.stopReason = "completed";
@@ -379,35 +384,35 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(record.status).toBe("idle");
 
       expect(store.markRoundStarted("chat-rs-idle")).toBe(true);
-      expect(record.status).toBe("running"); // idle→running 翻边（续轮在途）
-      expect(record.result).toBeUndefined(); // 上轮结果随轮始清点（isStreaming 公式）
+      expect(record.status).toBe("running"); // idle→running 翻边（续回合在途）
+      expect(record.result).toBeUndefined(); // 上回合结果随回合开始清点（isStreaming 公式）
       expect(record.stopReason).toBeUndefined();
       expect(lastJournalEvent(manifestDir, "chat-rs-idle")).toMatchObject({
-        type: "record-round-started",
+        type: "record-execution-started",
         round: 1,
       });
     });
 
-    it("running 连续轮始放行（onAbandoned→drain 合法路径语义锚）——无 running 在途门的判定依据", () => {
+    it("running 连续回合开始放行（onAbandoned→drain 合法路径语义锚）——无 running 在途门的判定依据", () => {
       // 形态来源：acquire 被打断（无 run 产生、不终态化）→ drain 重派 = running 中
-      // 第二次轮始，是合法生产路径。与假想「双轮始竞态」的内存形态完全同形
-      //（running + stopReason/result/endedAt 全 undefined），首轮出生 / 续轮翻边 /
-      // revive 清位三种合法前提也同形——原语层无法构造「只拒双轮始」的 running 门，
-      // 双轮始的生产防护在 Continuation 编排层（activeRunId 单飞窗 + 终态门）。
+      // 第二次回合开始，是合法生产路径。与假想「双回合开始竞态」的内存形态完全同形
+      //（running + stopReason/result/endedAt 全 undefined），首回合出生 / 续回合翻边 /
+      // revive 清位三种合法前提也同形——原语层无法构造「只拒双回合开始」的 running 门，
+      // 双回合开始的生产防护在 Continuation 编排层（activeRunId 单飞窗 + 终态门）。
       // 本用例锚定原语层不拒绝的现状语义（详见 markRoundStartedImpl 方法头）。
       const record = makeRecord("chat-rs-again");
       store.register(record);
       expect(store.markRoundStarted("chat-rs-again")).toBe(true);
       loggerMock.warn.mockClear();
 
-      expect(store.markRoundStarted("chat-rs-again")).toBe(true); // 连续轮始不拒绝
+      expect(store.markRoundStarted("chat-rs-again")).toBe(true); // 连续回合开始不拒绝
       expect(record.status).toBe("running");
       expect(loggerMock.warn).not.toHaveBeenCalled(); // 无 CAS 拒绝留痕
     });
   });
 
   describe("markRoundIdle（簿记全集①-⑨；簿记⑦ .alive 保留）", () => {
-    it("成功轮：result=content、round+1、closedReason 清、翻 idle、注销②、entry 携带新 round", () => {
+    it("成功回合：result=content、round+1、closedReason 清、翻 idle、注销②、entry 携带新 round", () => {
       const record = makeRecord("chat-2", { round: 1 });
       record.closedReason = "gc"; // [S10]：前置残留不清则泄漏进 list 派生视图
       record.sessionFile = sessionFile;
@@ -420,33 +425,33 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
 
       expect(store.markRoundIdle("chat-2", { kind: "success", content: "round done" })).toBe(true);
 
-      expect(record.status).toBe("idle"); // ① 轮终翻边 idle（[two-state-convergence U4/D3]）
+      expect(record.status).toBe("idle"); // ① 回合结束翻边 idle（[two-state-convergence U4/D3]）
       expect(record.result).toBe("round done"); // ②
       expect(record.round).toBe(2); // ③
       expect(record.closedReason).toBeUndefined(); // ④
       // ⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081）——无簿记动作。
       expect(order).toEqual([]); // ⑦ `.alive` 保留——无 release 动作
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true); // ⑦ 落盘文件仍持声明
-      // ⑧ 发射点②：[subagent-observability §3.3.6 结清枚举新写入方] 按轮终事实产
-      // SettlementReason（成功轮 → completed）——旧恒发字面量 "running"（词表外）
+      // ⑧ 发射点②：[subagent-observability §3.3.6 结清枚举新写入方] 按回合结束事实产
+      // SettlementReason（成功回合 → completed）——旧恒发字面量 "running"（词表外）
       // 随写入方退役。
       expect(unregister).toHaveBeenCalledWith("chat-2", "completed");
-      // [W1/D3 表行 4] ⑨ 过程面改走事件文件——record-round-idle 帧携带轮统计快照
-      //（result 全文不进事件行，轮结果留在内存/条目；stopReason=completed）。
+      // [W1/D3 表行 4] ⑨ 过程面改走事件文件——record-execution-idle 帧携带回合统计快照
+      //（result 全文不进事件行，回合结果留在内存/条目；stopReason=completed）。
       expect(appendEntryMock).not.toHaveBeenCalled();
       expect(lastJournalEvent(manifestDir, "chat-2")).toMatchObject({
-        type: "record-round-idle",
+        type: "record-execution-idle",
         stopReason: "completed",
       });
     });
 
-    it("失败轮：lastError 写原因、result=前值??失败摘要", () => {
+    it("失败回合：lastError 写原因、result=前值??失败摘要", () => {
       const record = makeRecord("chat-3", { round: 0 });
       store.register(record);
 
       expect(store.markRoundIdle("chat-3", { kind: "failed", reason: "engine boom" })).toBe(true);
       expect(record.lastError).toBe("engine boom"); // ⑨ lastError 收敛
-      expect(record.result).toBe("round did not complete: engine boom"); // ② 首轮失败无前值
+      expect(record.result).toBe("round did not complete: engine boom"); // ② 首回合失败无前值
     });
 
     it("终态簿记已冻结（endedAt 已设）→ fail-fast 抛错", () => {
@@ -459,7 +464,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       );
     });
 
-    it("[§4 在途门 CAS] 已轮终（idle）的 record 再次轮终 → warn 留痕 + false，零副作用", () => {
+    it("[§4 在途门 CAS] 已回合结束（idle）的 record 再次回合结束 → warn 留痕 + false，零副作用", () => {
       // 形态来源：cancel 的 markSettledOut 有意不写 endedAt（endedAt 门拦不住），
       // 或迟到应答越过上层 status 门——原语级兜底即本用例。
       const record = makeRecord("chat-cas", { round: 0 });
@@ -470,21 +475,21 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
         fs
           .readFileSync(eventsPath, "utf-8")
           .split("\n")
-          .filter((line) => line.includes('"type":"record-round-idle"')).length;
+          .filter((line) => line.includes('"type":"record-execution-idle"')).length;
 
       expect(store.markRoundIdle("chat-cas", { kind: "success", content: "r1" })).toBe(true);
       const roundAfterFirst = record.round;
       const idleEventsAfterFirst = countRoundIdleEvents();
       loggerMock.warn.mockClear();
 
-      // 第二次轮终（未过轮始门）：拒绝且零副作用。
+      // 第二次回合结束（未过回合开始门）：拒绝且零副作用。
       expect(store.markRoundIdle("chat-cas", { kind: "failed", reason: "late settle" })).toBe(false);
 
-      expect(record.round).toBe(roundAfterFirst); // ③ 轮次不二次递增
+      expect(record.round).toBe(roundAfterFirst); // ③ 回合不二次递增
       expect(record.stopReason).toBe("completed"); // ⑩ 展示位不被覆写
       expect(record.lastError).toBeUndefined(); // ⑨ 失败原因不入内存
       expect(record.result).toBe("r1"); // ② 结果不被覆写
-      expect(countRoundIdleEvents()).toBe(idleEventsAfterFirst); // ⑪ 收条不覆写（收条即轮终帧）
+      expect(countRoundIdleEvents()).toBe(idleEventsAfterFirst); // ⑪ 落定不覆写（落定即回合结束帧）
       expect(loggerMock.warn).toHaveBeenCalledWith(
         "[subagents] markRoundIdle: CAS rejected (record not running)",
         expect.objectContaining({ detail: expect.objectContaining({ id: "chat-cas", status: "idle" }) }),
@@ -500,7 +505,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   // appendEvent（过程原语）
   // [subagent-observability u3 退役] adoptEngineDeath 用例已随写点退役删除——
   // 退役与归属语义锚（run-orchestration-write-lease.test.ts 用例 2/5）同批清理；
-  // 引擎死亡收尾的现行语义锚 = 轮终失败事实（markRoundIdle failed 载荷 + 轮收条
+  // 引擎死亡收尾的现行语义锚 = 回合结束失败事实（markRoundIdle failed 载荷 + 回合落定
   // 事实字段，见 record-store-round-idle-settle.test.ts）。
   // ============================================================
   describe("appendEvent", () => {
@@ -512,7 +517,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
       expect(store.appendEvent("ev-1", { type: "text_delta", delta: "hi" })).toBe(true);
       expect(record.turns[0]?.text).toBe("hi"); // ⑧ turns 归约
       // [W1/D2 停写写点] 事件归约后的过渡 entry 上报停写——turn 粒度不进事件文件
-      //（轮统计在轮终 round-idle 帧快照），引擎域未变零追加。
+      //（回合统计在回合结束 round-idle 帧快照），引擎域未变零追加。
       expect(appendEntryMock).not.toHaveBeenCalled();
       expect(store.appendEvent("nope", { type: "text_delta", delta: "x" })).toBe(false);
     });
@@ -522,7 +527,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
   // A5 markResurrected（D3c：acquire-first + 单 try 域 + 三中间形态）
   // ============================================================
   describe("markResurrected（A5 D3c）", () => {
-    const makeClosedCandidate = (id: string): ExecutionRecord => {
+    const makeClosedCandidate = (id: string): RecordExecutionState => {
       const record = makeRecord(id);
       record.sessionFile = sessionFile;
       trySettleLegacyClosed(record, "parent-shutdown");
@@ -624,7 +629,7 @@ describe("RecordStore 意图 API 对外接口（U1 A1/A2/A5/A6）", () => {
 
 
 
-/** 构造 ExecutionRecord（running 基线，over 覆盖）。 */
+/** 构造 RecordExecutionState（running 基线，over 覆盖）。 */
 describe("findByIdManifestFallback（D3 缺陷五 manifest 兜底单 id 读取）", () => {
   let tmpDir: string;
   let sessionsDir: string;
@@ -750,7 +755,7 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
     expect(store.markModelOverride(stranger, override)).toBe(false);
 
     expect(stranger.modelOverride).toBeUndefined();
-    // 注册实例与磁盘投影均保持无覆盖记账（写面零触碰）。
+    // 注册实例与磁盘投影均保持无覆盖记录（写面零触碰）。
     expect(registered.modelOverride).toBeUndefined();
     expect(fs.existsSync(path.join(manifestDir, "real-ovr.json"))).toBe(false);
   });
@@ -760,17 +765,17 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
 
 // src/execution/__tests__/record-store-round-idle-settle.test.ts
 //
-// [A-lite / 区1-U1 + 区3-U1] markRoundIdle 正常轮终磁盘侧增补（簿记⑩⑪）的
-// 单元级断言——真实轮终路径（store.markRoundIdle 直驱，= finalizeRoundOutcome
+// [A-lite / 区1-U1 + 区3-U1] markRoundIdle 正常回合结束磁盘侧增补（簿记⑩⑪）的
+// 单元级断言——真实回合结束路径（store.markRoundIdle 直驱，= finalizeRoundOutcome
 // 编排薄壳的最终写点，非 markSettled("gc") 构造）：
-//   1. 成功/失败轮后 `.state` 收条在场（{status:"idle", reason: completed|failed,
-//      endedAt}——轮收尾 idle 形态，重建单规则一律 idle）；
+//   1. 成功/失败回合后 `.state` 落定在场（{status:"idle", reason: completed|failed,
+//      endedAt}——回合收尾 idle 形态，重建单规则一律 idle）；
 //   2. binding 快照 turns/totalTokens 在场（U7 统计口径）；
 //   3. rec.stopReason 内存展示位（completed/failed）且 status 翻 idle（
 //      [two-state-convergence U4/D3] 写侧翻边）、endedAt 不写（A3 终态冻结判据不击穿
-//      ——跨轮轮终不抛）；
+//      ——跨回合结束不抛）；
 //   4. 新 store 实例 markResurrected revive 水合不归零（turns/tokens/round 从
-//      binding 快照恢复——正常轮终后宿主崩溃的最常见形态）；
+//      binding 快照恢复——正常回合结束后宿主崩溃的最常见形态）；
 //   5. zcode 路径锚分派：无 sessionFile 时快照写 transcriptRef 派生锚键、`.state`
 //      不写（对齐 markSettled），revive 水合同样不归零；
 //   6. 双锚皆缺（spawn 窗口期）：warn 留痕不抛，内存簿记照常。
@@ -785,14 +790,14 @@ describe("markModelOverride 身份守卫臂（非 in-memory 实例拒绝）", ()
 // 文件结束的 teardown 窗口，与 worker rpc 关闭竞态 → vitest EnvironmentTeardownError
 // （onUserConsoleLog pending）→ run 退出码 1。本文件对 logger 零断言依赖，mock 静默
 // （rebuild-indexes.test.ts 同款先例）。
-/** 构造 ExecutionRecord（running 基线，over 覆盖）。 */
+/** 构造 RecordExecutionState（running 基线，over 覆盖）。 */
 function makeStore(sessionsDir: string, manifestDir: string): RecordStore {
   fs.mkdirSync(sessionsDir, { recursive: true });
   fs.mkdirSync(manifestDir, { recursive: true });
   return new RecordStore(() => sessionsDir, undefined, { appendEntry: vi.fn() }, () => manifestDir);
 }
 
-describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
+describe("markRoundIdle 正常回合结束磁盘侧（A-lite 簿记⑩⑪）", () => {
   let tmpDir: string;
   let sessionsDir: string;
   let manifestDir: string;
@@ -812,7 +817,7 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 轮终收条改由事件流承载（③：`.state` 退场）：读最后一条 record-round-idle 帧。 */
+  /** 回合落定改由事件流承载（③：`.state` 退场）：读最后一条 record-execution-idle 帧。 */
   const lastRoundIdle = (id: string): { stopReason?: string; ts?: number } | undefined => {
     const file = path.join(manifestDir, `${id}.events`);
     if (!fs.existsSync(file)) return undefined;
@@ -821,11 +826,11 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { type?: string; stopReason?: string; ts?: number })
-      .filter((e) => e.type === "record-round-idle");
+      .filter((e) => e.type === "record-execution-idle");
     return idles.at(-1);
   };
 
-  it("成功轮（pi 锚）：收条 reason=completed + binding 快照在场 + 内存翻 idle/stopReason + revive 水合不归零", () => {
+  it("成功回合（pi 锚）：落定 reason=completed + binding 快照在场 + 内存翻 idle/stopReason + revive 水合不归零", () => {
     const record = makeRecord("bg-ok", { sessionFile });
     record.turnCount = 3;
     record.totalTokens = 1200;
@@ -835,14 +840,14 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
 
     // ⑩ 内存展示位：status 翻 idle（[two-state-convergence U4/D3] 写侧翻边——idle 即
     // resumable，resumable 不再写）、endedAt 不写（终态冻结信号——写了会击穿方法头
-    // A3 断言的跨轮轮终）。
+    // A3 断言的跨回合结束）。
     expect(record.status).toBe("idle");
     expect(record.stopReason).toBe("completed");
     expect(record.round).toBe(1);
     expect(record.endedAt).toBeUndefined();
     expect(record.result).toBe("round output");
-    // ⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081）——轮终不再写 idle 锚。
-    // ⑪ `.state` 收条：轮收尾 idle 形态（重建单规则一律 idle）。
+    // ⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081）——回合结束不再写 idle 锚。
+    // ⑪ `.state` 落定：回合收尾 idle 形态（重建单规则一律 idle）。
     const idle = lastRoundIdle("bg-ok");
     expect(idle?.stopReason).toBe("completed");
     expect(typeof idle?.ts).toBe("number");
@@ -852,7 +857,7 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
     expect(binding?.totalTokens).toBe(1200);
     expect(binding?.round).toBe(1);
 
-    // [U7] 正常轮终后宿主崩溃的最常见形态：新 store 实例（模拟重启）+ createRecord
+    // [U7] 正常回合结束后宿主崩溃的最常见形态：新 store 实例（模拟重启）+ createRecord
     // 产物（统计归零）→ markResurrected revive 水合不归零。wasClosed=true 对齐生产
     // 形态（round-terminal 崩溃后 cold-lookup 重建恒 idle 以 wasClosed=true 进入，
     // 顺带覆盖 .state 终态位删除分支）。
@@ -866,27 +871,27 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
     expect(revived.round).toBe(1);
   });
 
-  it("[W1 / D3 表行 4] 轮终帧携带 result 摘要锚（record-settled 同款截断——承接 v1 轮终 result 显示信号）", () => {
+  it("[W1 / D3 表行 4] 回合结束帧携带 result 摘要锚（record-settled 同款截断——承接 v1 回合结束 result 显示信号）", () => {
     const record = makeRecord("bg-round-result", { sessionFile });
     store.register(record);
 
     const longResult = "x".repeat(260);
     expect(store.markRoundIdle("bg-round-result", { kind: "success", content: longResult })).toBe(true);
 
-    // record-round-idle 帧的 resultSummary = 截断摘要（200 字 + 省略号，全文不进事件行）
+    // record-execution-idle 帧的 resultSummary = 截断摘要（200 字 + 省略号，全文不进事件行）
     const lines = fs
       .readFileSync(path.join(manifestDir, "bg-round-result.events"), "utf-8")
       .trim()
       .split("\n");
     const idle = lines
       .map((l) => JSON.parse(l) as { type?: string; resultSummary?: string; error?: string })
-      .find((e) => e.type === "record-round-idle");
+      .find((e) => e.type === "record-execution-idle");
     expect(idle?.resultSummary).toBe(`${"x".repeat(200)}…`);
-    // 成功轮失败原因原文缺席（W1 终态同步 F2-2——error 仅失败轮承载）
+    // 成功回合失败原因原文缺席（W1 终态同步 F2-2——error 仅失败回合承载）
     expect(idle?.error).toBeUndefined();
   });
 
-  it("[§3.3.3 空正文语义] 空正文成功轮：resultSummary 键在场值空串（读侧可区分空串与缺席）", () => {
+  it("[§3.3.3 空正文语义] 空正文成功回合：resultSummary 键在场值空串（读侧可区分空串与缺席）", () => {
     const record = makeRecord("bg-empty-body", { sessionFile });
     store.register(record);
 
@@ -901,12 +906,12 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
       .split("\n");
     const idle = lines
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .find((e) => e.type === "record-round-idle");
+      .find((e) => e.type === "record-execution-idle");
     expect(Object.keys(idle ?? {})).toContain("resultSummary");
     expect(idle?.resultSummary).toBe("");
   });
 
-  it("失败轮（pi 锚）：收条 reason=failed + lastError + 内存 stopReason=failed + binding 快照在场", () => {
+  it("失败回合（pi 锚）：落定 reason=failed + lastError + 内存 stopReason=failed + binding 快照在场", () => {
     const record = makeRecord("bg-fail", { sessionFile });
     record.turnCount = 1;
     record.totalTokens = 300;
@@ -923,7 +928,7 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
     expect(typeof idle?.ts).toBe("number");
     expect(readRecordBinding(sessionFile)?.turns).toBe(1);
     expect(readRecordBinding(sessionFile)?.totalTokens).toBe(300);
-    // 帧面：record-round-idle 携带失败原因原文（W1 终态同步 F2-2——v1 rec.error
+    // 帧面：record-execution-idle 携带失败原因原文（W1 终态同步 F2-2——v1 rec.error
     // 显示信号的 journal 承接，派生视图 error 供源）
     const failLines = fs
       .readFileSync(path.join(manifestDir, "bg-fail.events"), "utf-8")
@@ -931,22 +936,22 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
       .split("\n");
     const failIdle = failLines
       .map((l) => JSON.parse(l) as { type?: string; error?: string })
-      .find((e) => e.type === "record-round-idle");
+      .find((e) => e.type === "record-execution-idle");
     expect(failIdle?.error).toBe("engine crashed");
   });
 
-  it("跨轮轮终不击穿 A3 断言（endedAt 不写）+ `.state` 轮终收条随最新轮覆写（每轮先过轮始门）", () => {
+  it("跨回合结束不击穿 A3 断言（endedAt 不写）+ `.state` 回合落定随最新回合覆写（每回合先过回合开始门）", () => {
     const record = makeRecord("bg-multi", { sessionFile });
     store.register(record);
     expect(store.markRoundIdle("bg-multi", { kind: "success", content: "r1" })).toBe(true);
-    // 第二轮：先过轮始门（[§4] 轮终原语的同状态在途门——连续两次轮终会被拒绝），
-    // 再失败轮终——断言收条 reason 跟随最新轮（单槽收尾位覆写）。
+    // 第二回合：先过回合开始门（[§4] 回合结束原语的同状态在途门——连续两次回合结束会被拒绝），
+    // 再失败回合结束——断言落定 reason 跟随最新回合（单槽收尾位覆写）。
     expect(store.markRoundStarted("bg-multi")).toBe(true);
     expect(() => store.markRoundIdle("bg-multi", { kind: "failed", reason: "r2 boom" })).not.toThrow();
     expect(record.round).toBe(2);
     expect(record.stopReason).toBe("failed");
     expect(lastRoundIdle("bg-multi")?.stopReason).toBe("failed");
-    // 第三轮同款：轮始门 → 成功轮终；A3 断言（endedAt）始终不被击穿。
+    // 第三回合同款：回合开始门 → 成功回合结束；A3 断言（endedAt）始终不被击穿。
     expect(store.markRoundStarted("bg-multi")).toBe(true);
     expect(() => store.markRoundIdle("bg-multi", { kind: "success", content: "r3" })).not.toThrow();
     expect(record.round).toBe(3);
@@ -1004,16 +1009,16 @@ describe("markRoundIdle 正常轮终磁盘侧（A-lite 簿记⑩⑪）", () => {
 });
 
 // ============================================================
-// [subagent-observability §3.3.3/§3.3.6] markRoundIdle 轮收条事实化：
+// [subagent-observability §3.3.3/§3.3.6] markRoundIdle 回合落定事实化：
 //   - 停因只存事实（引擎原值 engineStopReason 在场 → 展示位写引擎原值；旧引擎无
 //     事实回落派生展示词，迁移期回落）；
 //   - 失败分类/接管三态/usage 事实快照（帧 + rec.lastRound 内存读侧双承载）；
-//   - 被接管轮（promptDisposition=handled）：无停因、无失败分类、空正文、结清 no_result；
-//   - pending 结清枚举新写入方（completed/failed/cancelled/no_result 按轮终事实，
+//   - 被接管回合（promptDisposition=handled）：无停因、无失败分类、空正文、结清 no_result；
+//   - pending 结清枚举新写入方（completed/failed/cancelled/no_result 按回合结束事实，
 //     旧 "running" 退役）；
-//   - 失败事实入账走 SDK appendErrorFact 单点（errors 只追加 + lastError 派生——u2 移交收编）。
+//   - 失败事实写入记录走 SDK appendErrorFact 单点（errors 只追加 + lastError 派生——u2 移交收编）。
 // ============================================================
-describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () => {
+describe("markRoundIdle 回合落定事实化（subagent-observability u3）", () => {
   let tmpDir: string;
   let sessionsDir: string;
   let manifestDir: string;
@@ -1044,7 +1049,7 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as Record<string, unknown>)
-      .filter((e) => e.type === "record-round-idle");
+      .filter((e) => e.type === "record-execution-idle");
     return idles.at(-1);
   };
 
@@ -1080,14 +1085,14 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
       engineStopReason: "error",
       failure: { class: "provider", kind: "rate_limited" },
     });
-    // 结清枚举：轮失败结清 = failed。
+    // 结清枚举：回合失败结清 = failed。
     expect(settlements).toEqual([{ id: "bg-fact-error", reason: "failed" }]);
-    // 失败事实入账（appendErrorFact 单点——errors 只追加 + lastError 派生）。
+    // 失败事实写入记录（appendErrorFact 单点——errors 只追加 + lastError 派生）。
     expect(record.lastError).toContain("tier_limit_exceeded");
     expect(record.errors?.at(-1)?.message).toContain("tier_limit_exceeded");
   });
 
-  it("被接管轮（promptDisposition=handled）：无停因、无失败分类、空正文、结清 no_result（§3.3.1 P6 第三形态）", () => {
+  it("被接管回合（promptDisposition=handled）：无停因、无失败分类、空正文、结清 no_result（§3.3.1 P6 第三形态）", () => {
     const record = makeRecord("bg-handled", { sessionFile });
     store.register(record);
 
@@ -1099,19 +1104,19 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
       }),
     ).toBe(true);
 
-    // 轮终层记事实：engineStopReason 无值（引擎未执行）+ promptDisposition=handled +
+    // 回合结束层记事实：engineStopReason 无值（引擎未执行）+ promptDisposition=handled +
     // 空正文 + 不写 FailureCause；「正常收尾」派生判据要求停因 stop——本形态无停因
     // 构造性不满足，stopReason 不写。
     expect(record.stopReason).toBeUndefined();
     expect(record.result).toBe("");
-    // 收条快照恒带轮数事实（F1-46：turns 随收条定格——本用例 record 零 turn）。
+    // 落定快照恒带回合数事实（F1-46：turns 随落定定格——本用例 record 零 turn）。
     expect(record.lastRound).toEqual({ promptDisposition: "handled", turns: 0 });
     const frame = readIdleFrame("bg-handled");
     expect(frame?.stopReason).toBeUndefined();
     expect(frame?.engineStopReason).toBeUndefined();
     expect(frame?.failure).toBeUndefined();
     expect(frame?.promptDisposition).toBe("handled");
-    // 结清：被接管 = 无果（细因经轮收条 promptDisposition 披露，§3.3.6）。
+    // 结清：被接管 = 无果（细因经回合落定 promptDisposition 披露，§3.3.6）。
     expect(settlements).toEqual([{ id: "bg-handled", reason: "no_result" }]);
   });
 
@@ -1154,12 +1159,12 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
       }),
     ).toBe(true);
 
-    // 展示位与结清同源（引擎停因事实 error = 失败轮，两处一致落 failed 语义）。
+    // 展示位与结清同源（引擎停因事实 error = 失败回合，两处一致落 failed 语义）。
     expect(record.stopReason).toBe("error");
     expect(settlements).toEqual([{ id: "bg-split-error", reason: "failed" }]);
   });
 
-  it("[§3.3.6 结清不分裂] 用户中止轮（failure=user.cancelled + 停因 aborted）→ 停因 aborted + 结清 cancelled（中止非失败）", () => {
+  it("[§3.3.6 结清不分裂] 用户中止回合（failure=user.cancelled + 停因 aborted）→ 停因 aborted + 结清 cancelled（中止非失败）", () => {
     const record = makeRecord("bg-user-cancel", { sessionFile });
     store.register(record);
 
@@ -1176,7 +1181,7 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
     expect(settlements).toEqual([{ id: "bg-user-cancel", reason: "cancelled" }]);
   });
 
-  it("旧引擎回落（无引擎停因事实）：kind 派生展示词（failed 轮=failed / 成功轮=completed）+ 结清随 kind", () => {
+  it("旧引擎回落（无引擎停因事实）：kind 派生展示词（failed 回合=failed / 成功回合=completed）+ 结清随 kind", () => {
     const failedRecord = makeRecord("bg-legacy-failed", { sessionFile });
     store.register(failedRecord);
     expect(store.markRoundIdle("bg-legacy-failed", { kind: "failed", reason: "legacy boom" })).toBe(true);
@@ -1186,7 +1191,7 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
     expect(store.markRoundStarted("bg-legacy-failed")).toBe(true);
     expect(store.markRoundIdle("bg-legacy-failed", { kind: "success", content: "legacy ok" })).toBe(true);
     expect(failedRecord.stopReason).toBe("completed");
-    // settlements 跨轮累积（beforeEach 清空，两轮结清都在场）。
+    // settlements 跨回合累积（beforeEach 清空，两回合结清都在场）。
     expect(settlements).toEqual([
       { id: "bg-legacy-failed", reason: "failed" },
       { id: "bg-legacy-failed", reason: "completed" },
@@ -1197,7 +1202,7 @@ describe("markRoundIdle 轮收条事实化（subagent-observability u3）", () =
 // ============================================================
 // [subagent-observability §3.3.6 F1-39/F1-42/F1-46] list 证据链组合（store 层两路）：
 //   - 内存写点路：collectRecords 漏斗条目 evidence（eventsFile/lastSeq/stderrTeePath）
-//     + lastRound.turns 收条定格；
+//     + lastRound.turns 落定定格；
 //   - 磁盘重建路（新 store 实例 = 模拟重启）：fold 恢复 evidence/lastRound（含
 //     stderrTeePath 诊断引用）；
 //   - getFullRecord 富化源不产 evidence（全量重建也不恢复 lastRound）——listHandler
@@ -1240,20 +1245,20 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     ).toBe(true);
   }
 
-  it("内存写点路：漏斗条目 evidence 三字段在场 + lastRound.turns 收条定格；getFullRecord 不产 evidence", () => {
+  it("内存写点路：漏斗条目 evidence 三字段在场 + lastRound.turns 落定定格；getFullRecord 不产 evidence", () => {
     settleFailedRound("bg-ev-mem", 6);
 
     const items = store.collectRecords(20, "all", undefined, false);
     const mem = items.find((r) => r.id === "bg-ev-mem");
     expect(mem).toBeDefined();
-    // evidence：journal 物理定位 + fold 水位 + 引擎诊断 tee 路径（最近轮收条透传）。
+    // evidence：journal 物理定位 + fold 水位 + 引擎诊断 tee 路径（最近回合落定透传）。
     expect(mem?.evidence).toEqual({
       eventsFile: EVENTS_FILE("bg-ev-mem"),
       lastSeq: expect.any(Number),
       stderrTeePath: TEE_PATH,
     });
     expect(mem?.evidence?.lastSeq).toBeGreaterThan(0);
-    // 收条自身轮终值（F1-46：markRoundIdle 时点定格，非 live 计数器）。
+    // 落定自身回合终值（F1-46：markRoundIdle 时点定格，非 live 计数器）。
     expect(mem?.lastRound).toMatchObject({ engineStopReason: "error", turns: 6, stderrTeePath: TEE_PATH });
 
     // getFullRecord（内存 recordToSubagent 投影）：lastRound 直读在场、evidence 不产
@@ -1275,16 +1280,16 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
       lastSeq: expect.any(Number),
       stderrTeePath: TEE_PATH,
     });
-    // 轮收条事实随 fold 重建恢复（收条帧 turns 快照 + 诊断引用透传）。
+    // 回合落定事实随 fold 重建恢复（落定帧 turns 快照 + 诊断引用透传）。
     expect(disk?.lastRound).toMatchObject({ engineStopReason: "error", turns: 15, stderrTeePath: TEE_PATH });
 
-    // 磁盘全量重建（buildRecord）不恢复轮收条快照/证据——listHandler 富化时从漏斗
+    // 磁盘全量重建（buildRecord）不恢复回合落定快照/证据——listHandler 富化时从漏斗
     // 条目补缺（F1-39 合并职责的另一半输入侧事实）。
     const diskFull = revivedStore.getFullRecord("bg-ev-disk");
     expect(diskFull?.evidence).toBeUndefined();
   });
 
-  it("无失败轮诊断指针的形态：evidence 不落 stderrTeePath 键（成功轮引擎不上报）", () => {
+  it("无失败回合诊断指针的形态：evidence 不落 stderrTeePath 键（成功回合引擎不上报）", () => {
     const record = makeRecord("bg-ev-ok", { sessionFile });
     record.turnCount = 2;
     store.register(record);
@@ -1300,5 +1305,135 @@ describe("list 证据链组合（F1-39/F1-42/F1-46 store 层）", () => {
     });
     expect("stderrTeePath" in (ok?.evidence ?? {})).toBe(false);
     expect(ok?.lastRound).toMatchObject({ engineStopReason: "stop", turns: 2 });
+  });
+});
+
+// [unified-delivery-semantics v13.1 波 7 前置] spawn 链角色标记 sidecar 写点单测
+//（mock 型：真实临时目录 + 真实 fs，无进程/无网络）。守则逐条断言：
+//   - JSONL 不存在绝不建 sidecar（[规则 #6]，延迟写入窗口）→ false（调用方重试）；
+//   - 落盘内容与 runtime readAgentBinding 契约一致（spawnSource/parentAgentSessionId/version）；
+//   - 幂等：一致重复调用零重写、settled=true；异内容不覆盖；
+//   - zcode 形态（无 sessionFile）/ 父 id 缺失 → false；
+//   - sessionIdOfPiSessionFile：pi 命名 `<ts>_<sessionId>.jsonl` 解析 + 非匹配形态 undefined。
+//
+// fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
+
+
+describe("agent-binding-sidecar（spawn 链角色标记 sidecar 写点）", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-binding-sidecar-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  function makeBindingRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
+    return {
+      id: "sa-test",
+      agent: "general-purpose",
+      model: undefined,
+      thinkingLevel: undefined,
+      task: "t",
+      slug: "s",
+      startedAt: 1,
+      rootSessionId: "root-1",
+      parentRecordId: undefined,
+      depth: 0,
+      status: "running",
+      turns: [],
+      turnCount: 0,
+      totalTokens: 0,
+      lastError: undefined,
+      round: 0,
+      endedAt: undefined,
+      result: undefined,
+      error: undefined,
+      agentResult: undefined,
+      controller: undefined,
+      ...over,
+    } as RecordExecutionState;
+  }
+
+  describe("writeSubagentRoleBinding（spawn 链角色标记写点）", () => {
+    it("JSONL 不存在绝不建 sidecar（[规则 #6]）→ false", () => {
+      const sessionFile = path.join(dir, "sa-child.jsonl");
+      const record = makeBindingRecord({ sessionFile });
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(false);
+      expect(fs.existsSync(`${sessionFile}.agent.json`)).toBe(false);
+    });
+
+    it("落盘内容与 runtime readAgentBinding 契约一致 + 返回 true", () => {
+      const sessionFile = path.join(dir, "2026-12-09T10-00-00-000Z_sa-child.jsonl");
+      fs.writeFileSync(sessionFile, "");
+      const record = makeBindingRecord({ sessionFile });
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(true);
+      const raw = JSON.parse(fs.readFileSync(`${sessionFile}.agent.json`, "utf8"));
+      expect(raw).toEqual({ spawnSource: "agent", parentAgentSessionId: "root-1", version: 1 });
+    });
+
+    it("幂等：同内容重复调用 settled=true 零改写（mtime 不变）", () => {
+      const sessionFile = path.join(dir, "x_sa-child.jsonl");
+      fs.writeFileSync(sessionFile, "");
+      const record = makeBindingRecord({ sessionFile });
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(true);
+      const before = fs.statSync(`${sessionFile}.agent.json`).mtimeMs;
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(true);
+      expect(fs.statSync(`${sessionFile}.agent.json`).mtimeMs).toBe(before);
+    });
+
+    it("异内容不覆盖（另一写者已介入，越权覆盖禁止）且 settled=true", () => {
+      const sessionFile = path.join(dir, "x_sa-child.jsonl");
+      fs.writeFileSync(sessionFile, "");
+      fs.writeFileSync(`${sessionFile}.agent.json`, JSON.stringify({ spawnSource: "user", version: 1 }));
+      const record = makeBindingRecord({ sessionFile });
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(true);
+      expect(JSON.parse(fs.readFileSync(`${sessionFile}.agent.json`, "utf8"))).toEqual({
+        spawnSource: "user",
+        version: 1,
+      });
+    });
+
+    it("zcode 形态（sessionFile 缺失）与父 id 缺失 → false 零写入", () => {
+      const record = makeBindingRecord({ engineHandle: { sessionRef: { sessionId: "z", dbPath: "/d" }, poolKey: "shared" } });
+      expect(writeSubagentRoleBinding(record, "root-1")).toBe(false);
+      expect(writeSubagentRoleBinding(makeBindingRecord({ sessionFile: path.join(dir, "y.jsonl") }), undefined)).toBe(false);
+      expect(fs.readdirSync(dir)).toHaveLength(0);
+    });
+  });
+
+  describe("parentAgentSessionIdOf（父会话供源）", () => {
+    it("顶层（无父 record）→ rootSessionId", () => {
+      const record = makeBindingRecord({});
+      expect(parentAgentSessionIdOf(record, () => undefined)).toBe("root-1");
+    });
+
+    it("嵌套（父 record 已回填 pi sessionFile）→ 父 record 的 session id", () => {
+      const record = makeBindingRecord({ parentRecordId: "sa-parent", rootSessionId: "root-1" });
+      expect(
+        parentAgentSessionIdOf(record, (id) =>
+          id === "sa-parent" ? "/d/2026-12-09T10-00-00-000Z_parent-sid.jsonl" : undefined,
+        ),
+      ).toBe("parent-sid");
+    });
+
+    it("嵌套但父 sessionFile 未回填 → 回落 rootSessionId（后续 transition 重试面）", () => {
+      const record = makeBindingRecord({ parentRecordId: "sa-parent", rootSessionId: "root-1" });
+      expect(parentAgentSessionIdOf(record, () => undefined)).toBe("root-1");
+    });
+  });
+
+  describe("sessionIdOfPiSessionFile（pi 会话文件名解析）", () => {
+    it("标准命名 `<ts>_<sessionId>.jsonl` → sessionId", () => {
+      expect(sessionIdOfPiSessionFile("/d/2026-12-09T10-00-00-000Z_abc-123.jsonl")).toBe("abc-123");
+    });
+
+    it("非匹配形态 → undefined（诚实未知）", () => {
+      expect(sessionIdOfPiSessionFile("/d/no-suffix")).toBeUndefined();
+      expect(sessionIdOfPiSessionFile("/d/nounderscore.jsonl")).toBeUndefined();
+      expect(sessionIdOfPiSessionFile("/d/_tail.jsonl")).toBeUndefined();
+    });
   });
 });

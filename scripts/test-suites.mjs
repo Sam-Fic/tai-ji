@@ -35,6 +35,7 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-doc-symbol-drift.test.mjs',
   'scripts/__tests__/check-guide-contract-projection.test.mjs',
   'scripts/__tests__/check-infra-services-import.test.mjs',
+  'scripts/__tests__/check-workflow-scripts.test.mjs',
   'scripts/__tests__/verify-scheduler-e2e.test.mjs',
   'scripts/__tests__/render-sampling-decisions.test.mjs',
   'scripts/__tests__/check-domain-type-path.test.mjs',
@@ -51,6 +52,7 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/changeset-versionable.test.mjs',
   'scripts/__tests__/changeset-check.test.mjs',
   'scripts/__tests__/check-test-blind-wait.test.mjs',
+  'scripts/__tests__/check-mock-cycle.test.mjs',
   'scripts/__tests__/check-prompt-outposts.test.mjs',
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs',
   'scripts/__tests__/probe-registry.test.mjs',
@@ -88,6 +90,12 @@ const SCRIPTS_GUARD_FILES = [
   // 一行安装脚本单测（install.sh / install.ps1 的离线工具模式：清单解析、最新版解析、sha256 校验；
   // PowerShell 用例按本机是否有 pwsh 决定跑或跳过；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/install-scripts.test.mjs',
+  // 孤儿进程检测网判定矩阵单测（orphan-process-scan 纯函数注入 ps 文本，零真进程；
+  // ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/orphan-process-scan.test.mjs',
+  // 宿主剥离键词表三方对账检查单测（branch-review G2：登记表 ↔ gate/env-purity 两消费字面量；
+  // tmpdir fixture × spawnSync 直测检查本体 + 真仓恒绿断言；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs',
 ]
 
 /**

@@ -21,6 +21,10 @@
 //   fire-and-forget（万一调用方未判）：直接调 handler 返回，不入队串行。调用方不应依赖此防御。
 
 import { isDialogMethod } from "./ui-interaction-model.ts";
+import { getLogger } from "../../core/logger.ts";
+
+/** L2 队列可观测日志（与 ui-request-handler-factory 同 component 惯例）。 */
+const logger = getLogger("subagents");
 
 /**
  * dialog req.timeout 合法域判定（单一权威源，A2-3）：合法正数（finite 且 > 0）才参与
@@ -30,6 +34,15 @@ import { isDialogMethod } from "./ui-interaction-model.ts";
  */
 export function isValidDialogTimeout(timeout: number | undefined): timeout is number {
   return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0;
+}
+
+/** settle 结果一词描述（日志用；四成员判别联合的键序收敛）。 */
+function describeUiResponseOutcome(resp: UiResponse): string {
+  if ("cancelled" in resp) return "cancelled";
+  if ("value" in resp) return "value";
+  if ("confirmed" in resp) return "confirmed";
+  if ("ack" in resp) return "ack";
+  return "unknown";
 }
 
 // ── 类型再导出（W7 / R3 S-A + R4-S③：SSOT 迁 @zhushanwen/subagent-engine-sdk
@@ -141,6 +154,9 @@ export class DialogGlobalQueue {
         childPid: opts?.child?.pid,
         settled: false,
       });
+      logger.debug("dialog queue enqueue", {
+        detail: { id: req.id, channel: req.channel, method: req.method, depth: this.queue.length },
+      });
       void this.processNext();
     });
   }
@@ -159,6 +175,15 @@ export class DialogGlobalQueue {
     if (item.settled) return;
     item.settled = true;
     item.resolve(resp);
+    logger.debug("dialog queue settle", {
+      detail: {
+        id: item.req.id,
+        channel: item.req.channel,
+        outcome: describeUiResponseOutcome(resp),
+        wasCurrent: this.current === item,
+        remaining: this.queue.length,
+      },
+    });
     // 若是正在处理的项，清空 current/processing 并推进队列（唯一推进点）。
     // 非当前项（队列中被 reject）只 settle Promise，不影响 current/推进。
     if (this.current === item) {
@@ -198,12 +223,19 @@ export class DialogGlobalQueue {
       this.queue = remaining;
     }
     // 正在处理的项（可能永不 settle，必须由这里解阻塞并推进下一个）
+    let currentMatched = false;
     if (this.current && this.current.childPid === child.pid) {
+      currentMatched = true;
       this.settleItem(this.current, { cancelled: true });
     }
     // 已摘除的排队项：settle Promise（非 current，不触发推进）
     for (const item of matched) {
       this.settleItem(item, { cancelled: true });
+    }
+    if (currentMatched || matched.length > 0) {
+      logger.debug("dialog queue reject child dialogs", {
+        detail: { pid: child.pid, cancelledCount: (currentMatched ? 1 : 0) + matched.length },
+      });
     }
   }
 
@@ -226,6 +258,9 @@ export class DialogGlobalQueue {
     this.processing = true;
     const item = this.queue.shift()!;
     this.current = item;
+    logger.debug("dialog queue head start", {
+      detail: { id: item.req.id, channel: item.req.channel, method: item.req.method, waitingBehind: this.queue.length },
+    });
     try {
       const resp = await item.handler(item.req);
       // handler 完成：settle（若已被 rejectChildDialogs 抢先 settle 则 noop）。
@@ -258,12 +293,19 @@ export class DialogGlobalQueue {
     const items = this.queue;
     this.queue = [];
     // 再 settle current（processNext 此时看到空队列，不会抢占）
+    let currentMatched = false;
     if (this.current) {
+      currentMatched = true;
       this.settleItem(this.current, { cancelled: true });
     }
     // settle 所有原队列项（Promise 必须 resolve，不能挂）
     for (const item of items) {
       this.settleItem(item, { cancelled: true });
+    }
+    if (currentMatched || items.length > 0) {
+      logger.debug("dialog queue reject all", {
+        detail: { cancelledCount: (currentMatched ? 1 : 0) + items.length },
+      });
     }
     // 状态清理（幂等：settleItem(current) 可能已清）
     this.current = undefined;

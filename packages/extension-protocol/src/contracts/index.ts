@@ -44,6 +44,7 @@ import { PlanContextContract as Contract43 } from "./plan-context"
 import { PlanStateContract as Contract44 } from "./plan-state"
 import { ExtensionLogProviderAggregationContract as Contract45 } from "./provider-aggregation__log"
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
+import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
 import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
 import { ExtensionLogRecordEventJournalContract as Contract48 } from "./record-event-journal__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
@@ -79,7 +80,6 @@ import { ExtensionLogTaijiClientMsgIdMapperContract as Contract78 } from "./taij
 import { ExtensionLogTaijiSystemPromptExtensionContract as Contract79 } from "./taiji-system-prompt-extension__log"
 import { TaijiClientMsgIdContract as Contract80 } from "./taiji.client-msg-id"
 import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current-system-prompt"
-import { TaijiModelSelectContract as Contract82 } from "./taiji__model-select"
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
 import { ExtensionLogTodoContract as Contract85 } from "./todo__log"
@@ -90,6 +90,9 @@ import { WorkflowResultContract as Contract89 } from "./workflow-result"
 import { WorkflowStateLinkContract as Contract90 } from "./workflow-state-link"
 import { WorkflowLogContract as Contract91 } from "./workflow__log"
 import { ZcodeImportCompactionContract as Contract92 } from "./zcode-import__compaction"
+import { QuotaWatchHintContract as Contract94 } from "./quota-watch__hint"
+import { CrossSessionSendContract as Contract95 } from "./session-manager-cross-send"
+import { SkillNoticeContract as Contract96 } from "./skill-notice"
 
 // Windows forbids these characters in filenames; customType identities keep their original spelling.
 export function toContractFileName(customType: string): string {
@@ -143,6 +146,9 @@ export const CONTRACTS = {
   'plan-state': { ...Contract44, id: 'plan-state' },
   'provider-aggregation:log': { ...Contract45, id: 'provider-aggregation:log' },
   'provider-live-sync:log': { ...Contract46, id: 'provider-live-sync:log' },
+  'quota-watch:finished': { ...Contract93, id: 'quota-watch:finished' },
+  'skill-notice': { ...Contract96, id: 'skill-notice' },
+  'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
   'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },
@@ -178,7 +184,6 @@ export const CONTRACTS = {
   'taiji-system-prompt-extension:log': { ...Contract79, id: 'taiji-system-prompt-extension:log' },
   'taiji.client-msg-id': { ...Contract80, id: 'taiji.client-msg-id' },
   'taiji:current-system-prompt': { ...Contract81, id: 'taiji:current-system-prompt' },
-  'taiji:model-select': { ...Contract82, id: 'taiji:model-select' },
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },
   'todo:log': { ...Contract85, id: 'todo:log' },
@@ -189,6 +194,7 @@ export const CONTRACTS = {
   'workflow-state-link': { ...Contract90, id: 'workflow-state-link' },
   'workflow:log': { ...Contract91, id: 'workflow:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
+  'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
 } as const
 
 export type ContractCustomType = keyof typeof CONTRACTS
@@ -203,4 +209,5 @@ import { CompatContractViolation, assertDetails } from './assert-core'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import type { CompleteNotifyContract } from './complete-notify'
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

@@ -41,6 +41,10 @@
     {
       "file": "packages/core/src/transport/api/domains/usage.ts",
       "reason": "usage 域 transport API 装配点（接口→transport 委托一行式，无决策逻辑）——决策在 core domain/usage（usage-analysis-math 全测）与 runtime handler（探针组覆盖）；同 runtime/src/index.ts 组合根装配先例"
+    },
+    {
+      "file": "extensions/universal/provider-aggregation/src/quota-watch/cli/cli-main.ts",
+      "reason": "守望 CLI 进程入口（esbuild 单文件构建产物的源码形态；模块顶层自执行 main()——vitest 加载即进入 stdin 帧读取与 process.exit，结构性不可单测）。轮询判定/协议 guard 等决策逻辑单源 protocol.ts/until-parse.ts（quota-watch-arm.test.ts 全测），进程行为由 e2e 探针族 run-cli.mjs / run-arm.mjs / run-detect.mjs 真进程承载"
     }
   ]
 }

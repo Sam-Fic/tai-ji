@@ -27,12 +27,13 @@
 
 import type { ChildProcess } from "node:child_process";
 
-import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
+import type { ModelRef, SteerResult } from "@zhushanwen/subagent-engine-sdk";
 
 import { getActiveChild } from "./active-children.ts";
+import { toErrorMessage } from "./error-message.ts";
 import { extractPiStateSnapshot, type PiStateSnapshot } from "./get-state-snapshot.ts";
 import { setRecordModel } from "./raw-mirror.ts";
-import { sendGetStateCommand, sendSetModelCommand } from "./stdin-writer.ts";
+import { sendGetStateCommand, sendPromptCommand, sendSetModelCommand } from "./stdin-writer.ts";
 
 // ============================================================
 // ① 控制命令应答等待表
@@ -152,12 +153,11 @@ function classifySetModelFailure(error: string | undefined): SetModelForwardOutc
 }
 
 /**
- * 单阶段等待结局（等待窗三分诊后的收敛形态：无活进程 / 回读失败 / 应答在手——
- * 前两支即 SetModelForwardOutcome 的同形成员，调用方原样上浮）。
+ * 单阶段等待结局（等待窗退出二分后的收敛形态：无活进程 / 应答在手——
+ * 无活进程分支与 SetModelForwardOutcome 同形，调用方原样上浮）。
  */
 type StageAckOutcome =
   | { kind: "not-active" }
-  | { kind: "readback-failed"; stage: "set-model-response" | "state-readback"; detail: string }
   | { kind: "response"; success: boolean; data: unknown; error: string | undefined };
 
 /**
@@ -235,7 +235,7 @@ function stateReadbackOutcome(ack: Extract<StageAckOutcome, { kind: "response" }
 
 /**
  * ⑤ get_state 回读生效状态（回读前复检 + 回读窗 + 快照完整性检查；set_model 成功后
- * 的回读段独立成段——与读应答窗共用 awaitStageAck 三分诊）。
+ * 的回读段独立成段——与读应答窗共用 awaitStageAck 退出二分）。
  */
 async function readbackEffectiveState(child: ChildProcess): Promise<SetModelForwardOutcome> {
   // ④ 回读前复检（set_model 成功后、get_state 写入前的间隙退出 = 回读期间退出窗口）
@@ -277,4 +277,42 @@ export async function setModelOnActiveChild(
     setRecordModel(runId, `${outcome.effectiveModel.provider}/${outcome.effectiveModel.modelId}`);
   }
   return outcome;
+}
+
+// ============================================================
+// ③ steer 转发（[subagent-message-steer] 运行中消息插播）
+// ============================================================
+
+/**
+ * [subagent-message-steer] steer 引擎侧通路：定位活跃子进程（runId =
+ * registerActiveChild 的 recordId 锚，与 setModel 同键空间——chat 回合的 wire
+ * runId = record.id）→ stdin 写一条 prompt 命令（streamingBehavior:'steer'——pi
+ * 权威裁决 busy/idle：busy 注入当前回合下一个 LLM 调用，idle 开新回合；与
+ * composer 对在跑会话输入后发送同义）→ **写入级事实应答**。
+ *
+ * 与 setModel 通路的两点刻意差异：
+ * - 不等待应答帧：steer 的消费事实（transcript 是否出现该消息）由宿主在回合
+ *   落定边沿以会话记录裁决（「裁决只认会话记录」同律），命令应答（disposition）
+ *   对该裁决无贡献；pump response 分支对未登记 id 自弃（control 等待表与
+ *   per-run 表均无本请求的登记）——零消费、零干扰。
+ * - 失败非错误分型：无活跃子进程 / stdin 不可用 / EPIPE 均返回 delivered:false
+ *   （宿主按「承诺留守，回合边界送达」处置）——插播失败是排队通道的常态分支，
+ *   不是协议错误（不抛 EngineSdkError，对照 setModel 的错误分型设计）。
+ */
+export function steerActiveChild(runId: string, message: string): SteerResult {
+  const child = getActiveChild(runId);
+  if (child === undefined || !isChildAlive(child)) {
+    return { delivered: false, requestId: "", reason: "no active child process for this run (already settled or exited)" };
+  }
+  // 写入窗口退出（stdin 缺失/已毁）→ delivered:false；EPIPE 由 sendPromptCommand
+  // throw——本通路捕获后同样按写入失败留守，不向上炸（宿主 onMessage 链路不中断）。
+  try {
+    const sent = sendPromptCommand(child, message, { streamingBehavior: "steer" });
+    if (!sent.delivered) {
+      return { delivered: false, requestId: sent.requestId, reason: sent.reason ?? "stdin unavailable" };
+    }
+    return { delivered: true, requestId: sent.requestId };
+  } catch (err) {
+    return { delivered: false, requestId: "", reason: `stdin write failed: ${toErrorMessage(err)}` };
+  }
 }

@@ -580,7 +580,9 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
       instances: [{ id: AGGREGATION_PROVIDER_ID, instanceOf: 'anthropic', apiKey: 'k' }],
     }))
     const { ids, warnLines } = listWithAggregationRoute()
-    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    // K8 起目录恒含附加段渠道定义行（opendesign，catalog 行不随实例文件生死抖动）；
+    // 本用例判据 = 保留字实例行不出现 + 聚合行保留
+    expect(ids).toEqual(['opendesign(catalog)', `${AGGREGATION_PROVIDER_ID}(aggregation)`])
     expect(warnLines.join('\n')).toContain('is reserved for model routing')
     expect(warnLines.join('\n')).not.toContain('"apiKey"')
   })
@@ -591,7 +593,8 @@ describe('listProviders 实例源（簇 1 消费点 #1）', () => {
       instances: [{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 123, enabled: 'false' }],
     }))
     const { ids } = listWithAggregationRoute()
-    expect(ids).toEqual([`${AGGREGATION_PROVIDER_ID}(aggregation)`])
+    // K8 常驻定义行在场（同上）；本用例判据 = 损坏文件不抛错且 store 判损坏
+    expect(ids).toEqual(['opendesign(catalog)', `${AGGREGATION_PROVIDER_ID}(aggregation)`])
     expect(store.isCorruptedSync()).toBe(true)
   })
 
@@ -639,8 +642,7 @@ describe('resolver 第三源位次（api.md 定稿：auth.json → instances →
     return {
       authService: { getCredential: vi.fn(async (id: string) => authIds.includes(id) ? { type: 'api_key' as const, key: `auth-key-${id}` } : undefined) },
       authStorage: {
-        hasCredentialSync: vi.fn((id: string) => authIds.includes(id)),
-        listCredentialIds: vi.fn(() => authIds),
+        getAllSync: vi.fn(() => Object.fromEntries(authIds.map(id => [id, { type: 'api_key' as const, key: `auth-key-${id}` }]))),
       },
       configStore: {
         readModels: vi.fn(() => ({ providers: modelProviders })),
@@ -686,7 +688,7 @@ describe('resolver 第三源位次（api.md 定稿：auth.json → instances →
   it('未注入 instances → 无实例源（向后兼容降级）；实例源读不到非实例 id', async () => {
     const noInstances = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) },
     })
     await expect(noInstances.resolveProviderApiKeyRaw('anthropic-2')).resolves.toBeUndefined()
@@ -851,7 +853,7 @@ describe('zcode 镜像纳入实例（G10 / zcode-mirror 枝：按 id 1:1，实�
   function makeSyncDeps(over: Partial<ZcodeProviderSyncDeps> = {}): ZcodeProviderSyncDeps {
     const resolver = new ProviderCredentialResolver({
       authService: { getCredential: vi.fn(async () => undefined) },
-      authStorage: { hasCredentialSync: vi.fn(() => false), listCredentialIds: vi.fn(() => []) },
+      authStorage: { getAllSync: vi.fn(() => ({})) },
       configStore: { readModels: vi.fn(() => ({ providers: {} })), getProviderConfig: vi.fn(() => undefined) },
       instances: store,
     } as unknown as ProviderCredentialResolverDeps)

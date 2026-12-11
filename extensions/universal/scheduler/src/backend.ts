@@ -59,8 +59,9 @@ export interface SchedulerBackend {
    *   形态与直发兜底完全相同（同 customType / content / display，
    *   deliverAs steer 档 + triggerTurn 直唤参数），仅 details 追加端口送达凭据
    *   deliveryId。
-   * - 失败语义 forget（2026-10-25 裁决）：受理后注入失败端口首败即弃（落 discard
-   *   终局，不重投）——重试由 scheduler 既有「failed 记账 + 下个 tick 重试」单通道
+   * - 失败语义 forget（v13.1 D9 失败政策统一：首败留队 + 显式上报）：受理后注入失败
+   *   不上抛、不写 discard 终局（写点已退役），条目 failed 留守（同实例 recover 幂等
+   *   不自动重投）——重试由 scheduler 既有「failed 记账 + 下个 tick 重试」单通道
    *   承载，避免双通道重投造成用户重复提醒。
    * - 幂等键（idempotencyKey，必填）：调用方构造的每轮唯一键
    *   `${taskId}:${dispatchEpoch}`——taskId 恒定，裸 taskId 会被端口按终局条目

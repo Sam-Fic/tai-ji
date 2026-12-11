@@ -56,9 +56,18 @@ function makeHarness(overrides: {
   wireReceipt?: boolean
 } = {}) {
   const calls: CallLog = []
+  const customCalls: Array<{ content: string; details: unknown; deliverAs?: string }> = []
   const client = {
     prompt: vi.fn(async (..._args: unknown[]) => {
       calls.push('prompt')
+      return {}
+    }),
+    // card-09-2：handler.send 走 custom 分流，旧 pi client 无桥即 fail-closed——测试
+    // 替身须声明桥已注册并捕获 custom 帧，text 路径（GUI/create）仍用上方 prompt。
+    getCommands: vi.fn(async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }]),
+    sendCustomMessage: vi.fn(async (payload: { content: string; details: unknown; deliverAs?: string }) => {
+      calls.push('prompt')
+      customCalls.push(payload)
       return {}
     }),
   }
@@ -116,8 +125,9 @@ function makeHarness(overrides: {
     getSession: vi.fn().mockReturnValue({ id: 'child-1', modelId: 'm/x' }),
     sendMessage: vi.fn(),
     getHistory: vi.fn(),
-    // 归属校验材料：s1 是发起方 parent-1 的 managed child（真实路径 getSummary 返回
-    // toSummary 透传的 spawnSource/parentAgentSessionId）
+    // 存在性门材料：s1 在内存 Map 在册即放行（session-free-interconnect：send 按「内存在册 ‖
+    // 磁盘扫描在册」判存在，不再校验 spawnSource/parentAgentSessionId；getSummary 返回的
+    // spawnSource/parentAgentSessionId 仅作数据保真，不参与门判定）
     getSummary: vi.fn().mockImplementation((sid: string) =>
       sid === 's1'
         ? { id: 's1', status: 'active', spawnSource: 'agent', parentAgentSessionId: 'parent-1' }
@@ -139,7 +149,7 @@ function makeHarness(overrides: {
   const emitSettled = (sid = view.id): void => {
     for (const cb of settledCbs) cb(sid)
   }
-  return { handler, registry, client, view, sendExtensionUiResponse, sessionService, calls, emitSettled, claims }
+  return { handler, registry, client, view, sendExtensionUiResponse, sessionService, calls, customCalls, emitSettled, claims }
 }
 
 /** 解析 handler 回写 pi 的 respond JSON（唯一一条） */
@@ -184,9 +194,12 @@ describe('A1-busy-queue-vitest: handleSend busy 时入队而非拒绝', () => {
     // 不再出现旧拒绝形状
     expect(respond.blocked).toBeUndefined()
     expect(respond.rejected).toBeUndefined()
-    // busy 分支也触达 port.send（内核 #8：受理即可达性确认，pi streaming 受理即回），
-    // intent 默认 interrupt-at-turn-boundary → streamingBehavior='steer'，消息入 pi 队列
-    expect(h.client.prompt).toHaveBeenCalledWith('hello', undefined, 'steer')
+    // busy 分支也触达 port.send（内核 #8：受理即可达性确认）：agent 通路走 custom 桥，
+    // intent 默认 interrupt-at-turn-boundary → deliverAs='steer'（不传 streamingBehavior）。
+    expect(h.customCalls).toHaveLength(1)
+    expect(h.customCalls[0]!.content).toBe('hello')
+    expect(h.customCalls[0]!.deliverAs).toBe('steer')
+    expect(h.client.prompt).not.toHaveBeenCalled()
     expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(0)
     // 不再走 dispatcher 的 busy 预检拒绝路径
     expect(h.sessionService.sendMessage).not.toHaveBeenCalled()
@@ -242,16 +255,26 @@ describe('A2-error-hint-vitest: sendChecked 失败同步返回 error + hint', ()
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
 
     const respond = readRespond(h)
-    expect(respond.error).toBe('pi process died')
+    // v13.1 D9：出站首败 = 承诺已 persist；[C02-3/C04-6] 回执事实驱动——已受理留队（[E2]
+    // 英文回执 accepted and queued）+ 补投归重放对账接管，禁「将自动补投」（空闲目标不成立）
+    // 与 retry 话术（同正文重发 = 双投）
+    expect(respond.error).toContain('pi process died')
+    expect(respond.error).toContain('accepted and queued')
+    expect(respond.error).toContain('replay reconciliation')
+    expect(respond.error).not.toContain('将自动补投')
     expect(respond.hint).toBe(
-      'target session unreachable; retry send_to_session after checking get_session_status',
+      'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice',
     )
+    expect(respond.hint).not.toContain('retry')
   })
 
-  it('失败消息不留在队列（同步确认语义：reject 即出队）', async () => {
+  it('失败消息留队（v13.1 D9：首败承诺留队 + 显式上报，重放接管；不再 reject 即出队）', async () => {
     const h = makeHarness({ ensureActiveError: new Error('boom') })
     await h.handler.handle('req-1', 'parent-1', 'send', { sessionId: 's1', prompt: 'hello' })
-    expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(0)
+    // custom 缺省 retain：首败转回 queued 留守（depth 计 queued），等下一 settled 边沿 /
+    // 重放对账接管——承诺不再无痕消失
+    expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(1)
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('queued')
   })
 })
 
@@ -343,9 +366,9 @@ describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成
     expect(h.calls.indexOf('prompt')).toBeLessThan(h.calls.indexOf('record:/test/workspace'))
   })
 
-  it('busy 投递（受理即出站路径）成功后记账照常、occupancy 不被覆盖', async () => {
+  it('busy 投递（受理即出站路径）成功后记录照常、occupancy 不被覆盖', async () => {
     const h = makeHarness({ view: { occupancy: occ('generating') } })
-    // v3 受理即出站：send() 直投（generating 非 hold 维度）——出站链完成时记账置位
+    // v3 受理即出站：send() 直投（generating 非 hold 维度）——出站链完成时记录置位
     const handle = h.registry.getOrCreateDelivery('s1')
     handle.send({ payload: { kind: 'text', content: 'q' } })
     expect(h.view.occupancy.turn).toBe('generating') // busy 本态

@@ -63,12 +63,13 @@ import type {
 } from '../index'
 
 /**
- * §3.1-5 DAG 错误码四枚举（逐字）。改码 / 加码须先改设计表，再同步 protocol.ts
+ * §3.1-5 DAG 错误码五枚举（逐字）。改码 / 加码须先改设计表，再同步 protocol.ts
  * 与本锚定集（类型级双向穷举让漂移在编译期红，快照式 toEqual 让字面量变动在
  * 运行时红）。
  */
 const DAG_ERROR_CODES = [
   'parse_failed',
+  'unsupported',
   'no_script_source',
   'record_not_found',
   'path_rejected',
@@ -104,9 +105,10 @@ type EventsOkArm = Extract<WorkflowRunEventsReply, { events: WorkflowRunEventEnt
 type EventsErrArm = Extract<WorkflowRunEventsReply, { code: WorkflowRunEventsErrorCode }>
 
 describe('session.getWorkflowDag 协议契约（U2，设计 §3.1-5 SSOT）', () => {
-  it('错误码四枚举：与 §3.1-5 全枚举逐字一致（快照式锚定）', () => {
+  it('错误码五枚举：与 §3.1-5 全枚举逐字一致（快照式锚定）', () => {
     expect([...DAG_ERROR_CODES]).toEqual([
       'parse_failed',
+      'unsupported',
       'no_script_source',
       'record_not_found',
       'path_rejected',
@@ -275,6 +277,42 @@ describe('fold 透出字段（U2 纯加法）与既有契约不回退', () => {
     const legacy: WorkflowAgentCall = { id: 1, agent: 'dev-W1', status: 'done' }
     expect(legacy.attempts).toBeUndefined()
     expect(legacy.lastRetry).toBeUndefined()
+  })
+
+  it('运行时事实字段（阶段 0）：callSite / dispatchChain / agentRef 在 WorkflowAgentCall 与 agent-started 条目上同形可选（类型签名锚 + 缺省不造键）', () => {
+    // 形态与 core agent-started 帧 1:1（成员复用 memberRecordId 同款跨包镜像——shared 不依赖 core）
+    expectTypeOf<WorkflowAgentCall['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
+    expectTypeOf<WorkflowAgentCall['dispatchChain']>().toEqualTypeOf<Array<{ line: number; column: number }> | undefined>()
+    expectTypeOf<WorkflowAgentCall['agentRef']>().toEqualTypeOf<string | undefined>()
+    expectTypeOf<WorkflowRunAgentStartedEntry['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
+    expectTypeOf<WorkflowRunAgentStartedEntry['dispatchChain']>().toEqualTypeOf<
+      Array<{ line: number; column: number }> | undefined
+    >()
+    expectTypeOf<WorkflowRunAgentStartedEntry['agentRef']>().toEqualTypeOf<string | undefined>()
+
+    const call: WorkflowAgentCall = {
+      id: 0,
+      agent: 'reviewer-security',
+      status: 'running',
+      callSite: { line: 9, column: 17 },
+      dispatchChain: [{ line: 9, column: 17 }],
+      agentRef: '/agents/reviewer-security.md',
+    }
+    expect(call.callSite).toEqual({ line: 9, column: 17 })
+    expect(call.dispatchChain).toHaveLength(1)
+    expect(call.agentRef).toBe('/agents/reviewer-security.md')
+    // 缺省不造键（旧 record / 无脚本帧 / 纯 prompt 调用）
+    const legacy: WorkflowAgentCall = { id: 1, agent: 'dev-W1', status: 'done' }
+    expect('callSite' in legacy).toBe(false)
+    expect('dispatchChain' in legacy).toBe(false)
+    expect('agentRef' in legacy).toBe(false)
+  })
+
+  it('运行时事实字段不进大字段截断白名单（短结构化数据原值可消费；白名单仍为五全文载荷字段）', () => {
+    const whitelist: readonly string[] = WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS
+    for (const field of ['callSite', 'dispatchChain', 'agentRef'] as const) {
+      expect(whitelist).not.toContain(field)
+    }
   })
 
   it('WorkflowRunRecord.phases / argsSummary 可选字段形态（phases = last-wins 单行快照语义）', () => {

@@ -54,6 +54,8 @@ vi.mock('../../shell/app-runtime', async () => {
       getMessages: () => messagesRef.value,
       getHistoryWindow: () => undefined,
       getChangeSetStatus: () => undefined,
+      // P3-5 空态门槛信号：本 fake 未 hydrate（hydrate 语义不在本文件用例射程）
+      isHydrated: () => false,
     },
     sessionList: sessionsRef,
     createTurnExpansion: () => ({ isExpanded: () => false, toggle: () => {} }),

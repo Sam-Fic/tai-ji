@@ -53,6 +53,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   DEV_DATA_PARENT,
+  PARENT_DEATH_PROBE_SOURCE,
   TEMPLATE_DIR,
   TEMPLATE_TOP_DIRS,
   TEMPLATE_TOP_FILES,
@@ -213,6 +214,45 @@ function relayChildExit(child) {
   })
 }
 
+/**
+ * 父死探针（孤儿 shell 加固③，dmg-r1-7 裁决重写：5s ppid 轮询 watchdog 退役，正面解决）。
+ *
+ * 根因链（为什么发起方异常死亡会让 dev 树挂夜，2026-12-08 三棵树挂 23h 实证）：
+ *  1. Unix 父进程死亡默认不给子进程发任何信号——只发生过继（收养给 launchd），不通知；
+ *     macOS 无 Linux 的 PDEATHSIG，内核不提供父死事件；
+ *  2. 本装配器刻意把 dev 子树 detached 成独立进程组（上方加固②的优雅退出链需要信号
+ *     编排的独立组）——生命周期与发起方解耦是设计使然，不回退；
+ *  3. 于是「发起方异常死亡（SIGKILL/崩溃，无任何信号）」时 detached 组无人认领。
+ * 旧 watchdog 用 5s 轮询 ppid 模拟「父死事件」，是 ADR-0190 丁类禁令的轮询形态；
+ * 正面解 = 用内核既有事件通道（parent-death pipe）重建生命周期绑定，见下方探针。
+ */
+/**
+ * Unix 形态装配父死探针：spawn 探针子进程（阻塞读 stdin），写端只由装配器持有。
+ * 装配器**任何形式的死亡**（SIGKILL / 崩溃 / 正常退出链收尾）内核都会关闭其 fd，探针
+ * 随即收到 stdin EOF 事件（零轮询、零定时器，ADR-0122 事实驱动 + ADR-0190 事件驱动
+ * 保留形态）→ 向 dev 子树进程组发 SIGTERM，走既有优雅退出链（与信号转发器第一跳
+ * 同语义）。非 Unix（无进程组 kill 语义）不装配。
+ * 覆盖面说明：装配器才是树的管理者——管理者死亡才是需要接管的准确事件；装配器存活
+ * 但失去上级（pnpm 死）时信号转发链仍在位，树有人管，无需接管。
+ * 正常退出语义：优雅链收尾装配器 process.exit → fd 关闭 → 探针收 EOF → kill(-pgid)
+ * 组已不存在（ESRCH 被 catch 吞掉）→ 探针自行退出，无常驻残留。
+ */
+function installParentDeathProbe(childPid) {
+  try {
+    const probe = spawn(process.execPath, ['-e', PARENT_DEATH_PROBE_SOURCE, String(childPid)], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+      detached: true,
+    })
+    probe.unref()
+    // 装配器持有写端（probe.stdin）即完成全部装配：存活 = 通道开；死亡（含正常 exit）
+    // = 内核关 fd = 探针收 EOF。不 end 不写、不挂事件回流。
+    return probe
+  } catch (e) {
+    console.error(`[dev-instance] 父死探针装配失败（孤儿树兜底降级为人工清理）: ${e?.message ?? e}`)
+    return null
+  }
+}
+
 function launch(env) {
   runPreSteps(env)
   // Ctrl+C → SIGTERM 转译（孤儿 shell 加固②）：concurrently 子树 detached 成独立进程组，
@@ -230,8 +270,12 @@ function launch(env) {
     env,
     detached: isUnix,
   })
-  if (isUnix && child.pid) installUnixSignalForwarding(child)
-  else relayChildExit(child)
+  if (isUnix && child.pid) {
+    installUnixSignalForwarding(child)
+    installParentDeathProbe(child.pid)
+  } else {
+    relayChildExit(child)
+  }
 }
 
 // ── CLI ───────────────────────────────────────────────────────────

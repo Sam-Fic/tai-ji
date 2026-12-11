@@ -1,10 +1,11 @@
 import { EventInterpreter } from '../../../services/session/event-interpreter.js';
 import type { PiTranslatedEvent } from '../../../services/session/types.js';
 import { rebuildHistoryFromEntries } from '../entry-tree-builder.js';
+import { applyEntry, createInitialChatViewState } from '../../../../../core/src/domain/chat/apply-entry.js';
 import { EventAdapter, translate } from '../event-adapter.js';
 import { PiExtensionUiRequestEvent, PiMessageEndEvent, PiMessageStartEvent, PiSessionCustomMessageEntry, PiSessionEntry, PiToolExecutionUpdateEvent, type PiEvent } from '../pi-protocol.js';
-import { CrashJournalWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashJournalEvent, type ServerMessage } from '@taiji/shared';
-import { ASK_USER_MARKER, GUI_WIDGET_MARKER, PERMISSION_APPROVAL_TITLE, PLAN_REVIEW_MARKER, PLAN_SELF_REVIEW_MAX_BYTES, SCHEDULE_CREATE_MARKER, UI_FORM_MARKER, type ScheduleDraft } from '@zhushanwen/extension-protocol';
+import { CrashJournalWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashJournalEvent, type PiEntry, type ServerMessage } from '@taiji/shared';
+import { ASK_USER_MARKER, GUI_WIDGET_MARKER, PERMISSION_APPROVAL_TITLE, PLAN_REVIEW_MARKER, PLAN_SELF_REVIEW_MAX_BYTES, SCHEDULE_CREATE_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, UI_FORM_MARKER, type ScheduleDraft } from '@zhushanwen/extension-protocol';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -515,13 +516,20 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
     }
 
     expect(interpret).toHaveBeenCalledTimes(1)
-    const msg = soleMessage(interpret.mock.calls[0][0] as PiTranslatedEvent[])
     // MF-1-13 锁定：非终结 stream_warn（不是 stream_error——registry 对后者无条件
-    // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段
+    // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段。
+    // [chat-log T-b2] 双发：stream_warn 帧 + notice{stream-warn} 记录帧（投影归 core
+    // notice-record；同原因去重语义不变——两帧同批产出/同批静默）。
+    const batch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
+    expect(batch).toHaveLength(2)
+    const msg = soleMessage([batch[0]!])
     expect(msg.type).toBe('message.stream_warn')
     expect(msg.payload.sessionId).toBe('s1')
     expect('kind' in msg.payload).toBe(false)
     expect(String(msg.payload.content)).toContain('事件翻译失败')
+    const notice = soleMessage([batch[1]!])
+    expect(notice.type).toBe('message.notice')
+    expect(notice.payload.kind).toBe('stream-warn')
     expect(adapterFailLogged).toBe(true)
   })
 
@@ -567,10 +575,16 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
       errSpy.mockRestore()
     }
 
-    // 两帧同因 → 第二帧静默（日志仍每帧照记）；第三帧异因 → 新 stream_warn
-    expect(interpret).toHaveBeenCalledTimes(2)
-    const first = soleMessage(interpret.mock.calls[0][0] as PiTranslatedEvent[])
-    const second = soleMessage(interpret.mock.calls[1][0] as PiTranslatedEvent[])
+    // 两帧同因 → 第二帧以空批次进入 interpret（不重复显形）；第三帧异因 → 新 stream_warn + notice 双帧
+    expect(interpret).toHaveBeenCalledTimes(3)
+    const firstBatch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
+    const duplicateBatch = interpret.mock.calls[1][0] as PiTranslatedEvent[]
+    const secondBatch = interpret.mock.calls[2][0] as PiTranslatedEvent[]
+    expect(firstBatch).toHaveLength(2)
+    expect(duplicateBatch).toHaveLength(0)
+    expect(secondBatch).toHaveLength(2)
+    const first = soleMessage([firstBatch[0]!])
+    const second = soleMessage([secondBatch[0]!])
     expect(first.type).toBe('message.stream_warn')
     expect(second.type).toBe('message.stream_warn')
     expect(String(first.payload.content)).not.toBe(String(second.payload.content))
@@ -1522,3 +1536,54 @@ describe('event-adapter: schedule-create SCHEDULE_CREATE_MARKER 检测（第 4 m
   })
 })
 });
+
+// ── card-09-2 §5：cross-session-send 的 live ≡ reload 构造性等价 ───────────
+// 同一条 custom_message entry：live 经 core applyEntry（channel='live'），reload 经
+// mapSessionEntries（channel='reload'）→ lift → 同一 reducer。resolveNoticeDisplay 对本
+// customType 不读 channel（非 result / 非 dualReader），两链逐字段同值。
+
+describe('cross-session-send live ≡ reload 字段一致性（card-09-2 §5）', () => {
+  const CROSS_DETAILS = {
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: 'source-session-1',
+    sourceLabel: '需求梳理会话',
+    sourceKind: 'agent',
+    targetSessionId: 'target-session-1',
+    deliveryId: 'delivery-1',
+    sentAt: '2026-12-08T10:00:00.000Z',
+  }
+
+  function crossSendEntry(): PiSessionCustomMessageEntry {
+    return {
+      type: 'custom_message',
+      id: 'cm-cross-equiv-1',
+      parentId: null,
+      timestamp: '2026-12-08T10:00:00.000Z',
+      customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+      content: '请把这段需求展开讲讲',
+      display: false, // pi 持久化值；登记表覆写为 true（两链路同值）
+      details: CROSS_DETAILS,
+    }
+  }
+
+  it('同一 entry：reload 派生与 live 全字段相等（role/customType/details/display/content）', () => {
+    const entry = crossSendEntry()
+    // live：单条喂 core reducer（message.customStart / message_end 回声同入口）
+    const live = applyEntry(createInitialChatViewState(), entry as unknown as PiEntry).messages[0]!
+    // reload：JSONL → mapSessionEntries → convertPiHistory(lift + replayEntries)
+    const reloaded = rebuildHistoryFromEntries([entry], null).messages[0]!
+
+    for (const key of ['role', 'customType', 'details', 'display', 'content'] as const) {
+      expect(reloaded[key], key).toEqual(live[key])
+    }
+    // 防「两边同归于空 / 同归于隐藏」的假等价：显式断言可见性与载荷非空原样
+    expect(reloaded.role).toBe('system')
+    expect(reloaded.customType).toBe(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE)
+    expect(reloaded.display).toBe(true)
+    expect(reloaded.details).toEqual(CROSS_DETAILS)
+    expect(reloaded.content).toBe('请把这段需求展开讲讲')
+    // 完整 Message 亦同构（id/timestamp/status 均从同一 entry 派生）
+    expect(reloaded).toEqual(live)
+  })
+})

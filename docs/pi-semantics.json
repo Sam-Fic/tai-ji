@@ -2279,5 +2279,233 @@
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-104",
+    "claim": "pi 公开事件先于会话文件持久化：_handleAgentEvent 先派发扩展事件与公开监听者，再进入 session persistence；因此同一条 message_end 的 stdout/扩展观察先于对应文件行追加，尾读必须以消息结束帧与文件行配对，不能假定帧到达时文件已含该行",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_handleAgentEvent 的 dispatch → persistence 顺序",
+        "note": "pi@1.8.0：await _emitExtensionEvent(event) :828 → _emit(event) :829 → // Handle session persistence :830 → message_end 分支 :831 appendCustomMessageEntry :836 / appendMessage :843"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-105",
+    "claim": "pi message_end 帧不携带 entry id：公开事件透传原始 agent event，entryId 只在随后持久化分支内生成并写入 _entryIdsByMessage；配对身份必须由 runtime 从文件行取得",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_handleAgentEvent 的 message_end 分支",
+        "note": "pi@1.8.0：_emit(event) :829 位于 let entryId :832 之前；appendMessage :843 返回后才 this._entryIdsByMessage.set(event.message, entryId) :846"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-106",
+    "claim": "pi 自有 entry_appended 事件只承载非普通消息 entry 的追加（custom/custom_message/context_edit 等）；普通 message 行经 appendMessage 持久化并发 message_end，不发 entry_appended。尾读确认因此必须自行覆盖普通消息、bashExecution 与静默 entry，不能把 pi 的 entry_appended 当完整日志",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_emit({ type: \"entry_appended\", entry }) 六处发出点",
+        "note": "pi@1.8.0：cache warmer :230、virtual model state :548、boundary drafts :711、appendContextEdit :944、扩展 appendEntry :2923、appendUsage :2928；六处均不在 appendMessage 调用分支，session-manager（appendMessage/_appendEntry 所在）零 entry_appended 发出点（1.0.0 为五处，1.8.0 新增 appendUsage 发出点）"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-107",
+    "claim": "pi 普通消息持久化同步追加：appendMessage 构造 entry 后立即调用 _appendEntry，_persist 经 appendFileSync 写盘并在方法返回前完成；agent_end 观察时文件已含对应 entry id",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "appendMessage / _appendEntry / _persist",
+        "note": "pi@1.8.0：appendMessage :868-876 → _appendEntry(entry) → return entry.id；_persist :823 已 flushed 分支 appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\\n`) :842"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-110",
+    "claim": "pi assistant 流式收敛：流未产出 partial（addedPartial=false，含 abort 早于流 start）时，streamAssistantResponse 在 message_end 之前补发 message_start{...finalMessage}——占位 assistant 消息恒被创建。taiji 消费：chat-log turn-stopped 投影守卫（core notice-record.ts 的 shouldProjectTurnStopped）按「本回合无 assistant 产出」判定，不能按「有无 assistant 气泡」判定（早 abort 下占位气泡恒有）",
+    "piAnchor": [
+      {
+        "pkg": "pi-agent-core",
+        "distPath": "dist/agent-loop.js",
+        "symbol": "streamAssistantResponse 的 done/error 分支",
+        "note": "pi@1.8.0（node_modules 实装亲读）：:313-327 —— case \"done\"/\"error\" :313-314 / const finalMessage = await result() :315 / addedPartial 时替换上下文末条、否则 push :316-321 / 形态 if (!addedPartial) await emit({ type: \"message_start\", message: { ...finalMessage } }) :322-324 / await emit({ type: \"message_end\", message: finalMessage }) :325 / return finalMessage :326；流结束兜底路径 :330-339 同款（if (addedPartial) 的 else 分支内补发 message_start :335-336，随后 message_end :338）——两个收敛点均在 addedPartial=false 时补发 message_start，故早 abort 的占位气泡恒建"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-108",
+    "claim": "pi 树导航只经扩展命令上下文：RPC dispatch 没有 navigate 命令，但 rpc-mode 为扩展命令构造的上下文暴露 navigateTree；无标签导航只改内存 leafId，不保证追加文件行，快照装配必须用 get_entries.leafId 核对活跃路径",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/modes/rpc/rpc-mode.js",
+        "symbol": "扩展命令上下文 navigateTree / RPC case 表",
+        "note": "pi@1.8.0：上下文含 navigateTree: async :259-260；RPC switch/case 无 navigate 命令（case 表零命中）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/extensions/types.d.ts",
+        "symbol": "ExtensionContextActions.navigateTree",
+        "note": "pi@1.8.0：navigateTree(targetId: string, options?: ...) 声明 :332"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-109",
+    "claim": "pi 1.8.0 图片归一化提示的两条追加路径：① 非流式 prompt 的起始 user 消息——prompt() 经 _preparePrompt（_runInputHandlers 输入钩子 + skill/模板展开）→ _startRun → _prepareRun 在 before_agent_start 之后调用 _normalizePromptImages(trigger.images)，hints 以空行分隔尾附 trigger.prompt 再构造 user message（1.0.0 时归一化在 prompt() 内联，1.8.0 移入 _prepareRun，次序不变：input 钩子 → before_agent_start → 归一化尾附）；② 排队（steer/followUp）带图消息在投递点原地归一化：_handleAgentEvent 在扩展事件分发与持久化之前对 _queuedMessagesWithImages 命中的 message 调 _normalizeQueuedMessageImages，hints 尾附首文本块并替换 content 图块（#11738）——1.0.0 的「排队路径不调用归一化」在 1.8.0 不再成立，排队消息正文同样可能被追加提示。taiji 消费：msg-id-mapper 的顺序捕获兜底（摘要只作幽灵证据）与 user-key-registry 的前缀兜底都把该提示追加视为提交摘要失配的合法来源，两条路径的追加形态一致（空行 + [Image: …] 行）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_prepareRun 的 hints 尾附 + _handleAgentEvent 投递点排队归一化",
+        "note": "pi@1.8.0（node_modules 实装亲读）：_prepareRun 内 emitBeforeAgentStart :1574 → 注释「Normalize images after before_agent_start …」:1588 → _normalizePromptImages(trigger.images) :1589 → 尾附 `${trigger.prompt}\\n\\n${normalized.hints.join(\"\\n\")}` :1590；排队投递点 :822-824（_handleAgentEvent 内、_emitExtensionEvent :828 之前）：_queuedMessagesWithImages 命中即 await _normalizeQueuedMessageImages(event.message)；_normalizeQueuedMessageImages :1946-1960（hints 尾附 first.text :1953-1954）；_runInputHandlers 定义 :1676、_preparePrompt 调用 :1774；_normalizePromptImages 定义 :1689（hints.push(processed.message) :1700 / hints.push(...processed.hints) :1704）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/utils/image-process.js",
+        "symbol": "processImage / conversionHint",
+        "note": "pi@1.8.0：conversionHint :36-40（`[Image converted from ${from} to ${to}.]`）；processImage :41 起，convertedHint push :59-61、formatDimensionNote 收集 :62-64；不可转换/不可缩小的 message 经 agent-session 同一 hints 通道进入 user 文本"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/utils/image-resize.js",
+        "symbol": "formatDimensionNote（缩放提示文案）",
+        "note": "pi@1.8.0：:91-96 —— wasResized 时返回 `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`；user-key-registry 前缀兜底用例按该文案的前缀形态构造"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-111",
+    "claim": "setModel 落盘零事件广播且无同模型去重（PS-76「恒落条目」的补充面）：setModel（agent-session.js:2150-2156）在 appendModelChange 前后均不产生任何 agent/message 事件（agent-loop 无对应翻译点，stdout 零帧）——消费方对切换的实时感知只能靠文件尾读确认（model_change 行）或快照重放，不能依赖 live 事件帧；且 append 无同模型去重门（同模型重复 setModel 也落记录，:2150 体内无值比较）。承重：taiji 模型切换行的 lastModel 快照基线（[chat-flow-v2 M3]，确认路径出行判据）与「同模型重复落记录不出行」的 reducer 承接（apply-entry dispatchModelChangeEntry 同值早退）都以此为准——若 pi 未来补发事件帧，实时侧将出现双重感知通道，须重审本基线透传的必要性",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "setModel",
+        "note": ":2150-2156（checkAuth → agent.state.model 赋值 → appendModelChange，体内无事件 emit、无同模型值比较）；对照 _recordModelSelection :350-361（分支导航补记录路径，同样零广播）【行号锚基于 pi@1.8.0 实测】"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "appendModelChange",
+        "note": ":892（append 单点，无去重、无事件）【行号锚基于 pi@1.8.0 实测】"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "消费方：runtime 尾读器经文件行确认 model_change（tail-reader-model-baseline.test.ts 锁基线透传），实时侧无任何 model_change 事件帧通道。pi 升级时重验：agent-session.js setModel 体内是否新增事件 emit（grep 'emit' 于 :2150 附近函数体）；出现即触发 claim 失效复核"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-112",
+    "claim": "扩展 sendMessage（ExtensionAPI 出口，bindCore 绑定）同步 void 即返——绑定侧 fire-and-forget：内部 Promise 不 await、.catch 走 emitError 不上抛；`{ triggerTurn: false }` 调用（无论空闲或 streaming，isStreaming 条件被 triggerTurn:false 短路）恒走 else 同帧分支，副作用三件套同帧完成：① `agent.state.messages.push(appMessage)` 进会话态（下一轮模型上下文的内存消息数组）；② `sessionManager.appendCustomMessageEntry` 落 custom_message 条目（经 _appendEntry → _persist 同步链，见 PS-14——custom_message 类型条目不过首写门控，非 user/assistant 消息不触发 jsonl 创建）；③ 同步 emit message_start/message_end。不触发回合（triggerTurn:false 短路 _runAgentPrompt）、无异步投递窗口——调用返回后消费方读 getEntries 即见该条目",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "sendCustomMessage 的 triggerTurn:false else 分支 + bindCore sendMessage 绑定",
+        "note": "sendCustomMessage :1448-1482 —— nextTurn 入 _pendingNextTurnMessages :1461-1462；isStreaming && triggerTurn!==false 走 steer/followUp :1463-1468；triggerTurn 走 await _runAgentPrompt :1469-1470；else（triggerTurn:false，同帧分支）:1471-1481：push agent.state.messages :1472 + appendCustomMessageEntry :1473-1478 + 同步 emit message_start/message_end :1479-1480。扩展侧绑定 runner.bindCore sendMessage :2495-2502（同步 void，promise .catch → emitError）。appendCustomMessageEntry 本体 = session-manager :1171-1188（entry type:\"custom_message\"，_appendEntry :1186）【行号锚按 pi-mono main 分支 src 核实（pi@1.8.0，2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-2）；dist 形态按符号名定位】"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "生产消费方已生效：provider-aggregation quota-watch hint 注入（src/index.ts pi.sendMessage(message, { triggerTurn: false })）依赖同帧 append 语义（hint 条目与同帧 route 求值有序）；单测探针不可达（需起真 pi 进程），e2e 探针族已在该真机链路消费同语义（run-arm / run-reconcile 断言唤醒 custom_message 条目落盘计数，pi bump 门禁 = docs/testing/e2e-map.json E2E-QWATCH-01）"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-113",
+    "claim": "convertToLlm 的 case \"custom\" 只取 content（string 包成 [{type:'text',text}]，否则原样数组）与 timestamp，映射为 {role:'user', content, timestamp}——details / display / customType 一概不进 LLM 上下文；跨会话来源标注写入 details 后目标 agent 读到的仍是原样文本，来源不污染模型上下文（C-ext-34 的语义基础）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/messages.js",
+        "symbol": "convertToLlm / case \"custom\"",
+        "note": ":83 export function convertToLlm(messages)；:97-104 —— :97 case \"custom\" {；:98 const content = typeof m.content === \"string\" ? [{ type: \"text\", text: m.content }] : m.content；:99-103 return { role: \"user\", content, timestamp: m.timestamp }；:104 闭括号——返回对象仅 role/content/timestamp 三字段，无 details（details 被丢弃）【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-114",
+    "claim": "sendCustomMessage 分支全集：nextTurn → _pendingNextTurnMessages；streaming + triggerTurn!==false → 按 deliverAs 走 followUp/steer；非 streaming + triggerTurn → _startRun({messageType:'custom'})；streaming 无 trigger → _pendingCustomMessages 延迟落盘；其余 → _appendCustomMessage。appMessage = {role:'custom', customType, content, display, details, timestamp}，details 经 appendCustomMessageEntry(customType, content, display, details) 逐字透传落盘为 custom_message entry，并发射 message_start/message_end——来源元数据可落盘但不进 LLM（与 PS-113 正交）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "sendCustomMessage / _appendCustomMessage / appendCustomMessageEntry",
+        "note": ":1985 方法头；:1986-1994 appMessage 构造（role:\"custom\" + customType/content/display/details/timestamp）；:1995-1997 deliverAs===\"nextTurn\" → _pendingNextTurnMessages；:1998-2005 streaming && triggerTurn!==false → followUp（:1999-2000）/ steer（:2002-2003）；:2006-2012 非流式 + triggerTurn → _startRun({messageType:\"custom\"})（_isEmittingAgentSettled 时延迟重入 :2007-2009）；:2013-2019 streaming 无 trigger → _pendingCustomMessages；:2020-2022 else → _appendCustomMessage；:2024-2029 appendCustomMessageEntry(customType, content, display, details) 逐字落盘 + message_start/message_end【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-115",
+    "claim": "prompt('/...') 扩展命令在 AgentSession.prompt() 内先于 streaming 入队、压缩检查、模型/凭据 preflight 执行：expandPromptTemplates（缺省 true）且 text.startsWith(\"/\") 时先 await _tryExecuteExtensionCommand(text)，handled 即 preflightResult?.(\"handled\") 并 return，不产生 user message、不二次起轮、命令文本不进 LLM。runtime 可借内部扩展命令（pi.registerCommand handler 内 pi.sendMessage）在 streaming/compacting 边界投递 custom_message，绕开 prompt() 的 streamingBehavior/压缩门而由调用方自行 waitDeliverable",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "prompt / _tryExecuteExtensionCommand 扩展命令前置分支",
+        "note": ":1718 方法头；:1723 expandPromptTemplates = options?.expandPromptTemplates ?? true；:1725-1726 注释自述 Handle extension commands first (execute immediately, even during streaming) / 命令经 pi.sendMessage 自行管理 LLM 交互；:1727-1734 if (expandPromptTemplates && text.startsWith(\"/\")) → await _tryExecuteExtensionCommand(text) → handled 时 preflightResult?.(\"handled\") 并 return；:1735-1736 compaction 检查在命令分支之后才执行【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

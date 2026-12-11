@@ -40,6 +40,7 @@ import {
   INITIAL_RUN_EVENT_FOLD,
   RUN_EVENT_TYPES,
   transition,
+  type AgentStartedEvent,
   type RunErrorCode,
   type RunOutcome,
   type RunEventFoldCheckpoint,
@@ -216,7 +217,7 @@ export function foldRunEventsToLifecycleState(
  *
  * 为什么放本模块：journal append 的单写者纪律规定「合法写点共三处 = terminal-actions
  * 域 + execution 层 subagent-service.ts persistRunOverride + orchestration 层
- * resume-run.ts appendResumeModelOverride 的 model-override 记账直写」（见
+ * resume-run.ts appendResumeModelOverride 的 model-override 记录直写」（见
  * run-events.ts 的 RunEventJournal 注释）——pump 经本函数写入 journal 记录而不是自己 append，
  * 纪律的物理边界不被撑破。
  *
@@ -614,12 +615,12 @@ export function dispatchPhaseSettled(run: WorkflowRun, phase: string): void {
   }).catch((err: unknown) => reportDispatchFailure(run.runId, err));
 }
 
-// ── [D3] phase 收束账本（phase-settled 判定的过程内状态）─────────
+// ── [D3] phase 收束记录集（phase-settled 判定的过程内状态）─────────
 
 /**
- * phase 归属 → 已派发/已落定 call 计数的过程内账本（[D3] phase-settled 写入 journal 记录判定）：
- * notePhaseDispatched 记账派发（pump dispatchAgentCall 消费）、settlePhaseLedger
- * 记账落定（pump settlePhaseIfComplete 消费）；某 phase 的全部已派发 call 落定即
+ * phase 归属 → 已派发/已落定 call 计数的过程内记录集（[D3] phase-settled 写入 journal 记录判定）：
+ * notePhaseDispatched 记录派发（pump dispatchAgentCall 消费）、settlePhaseLedger
+ * 记录落定（pump settlePhaseIfComplete 消费）；某 phase 的全部已派发 call 落定即
  * 标记登记项完成（消费方据此落 phase-settled 帧）。按 runId 分区（Map<runId, Map<phase,
  * {dispatched, settled}>>），run 级条目在 finalizeRun / interruptRun 经
  * forgetPhaseSettlement 回收——未收束 phase 的条目无人标记登记项完成（run 终局后不再有
@@ -643,8 +644,8 @@ function phaseEntryOf(runId: string, phase: string): { dispatched: number; settl
 }
 
 /**
- * [D3] 派发记账半边：显式 phase（非 undefined/空串）才入账——phase-settled 只对
- * 显式 phase 写入 journal 记录，无 phase 归属的 call 不影响任何账本。
+ * [D3] 派发记录半边：显式 phase（非 undefined/空串）才写入记录——phase-settled 只对
+ * 显式 phase 写入 journal 记录，无 phase 归属的 call 不影响任何记录集。
  */
 export function notePhaseDispatched(runId: string, phase: string | undefined): void {
   if (phase === undefined || phase === "") return;
@@ -652,9 +653,9 @@ export function notePhaseDispatched(runId: string, phase: string | undefined): v
 }
 
 /**
- * [D3] 落定记账半边：settled 计数 +1，追平 dispatched 即标记登记项完成（phase 条目删除；
+ * [D3] 落定记录半边：settled 计数 +1，追平 dispatched 即标记登记项完成（phase 条目删除；
  * run 级 Map 空则连 runId 键删除）并返回 true——消费方据此落 phase-settled 帧
- * （同 phase 重启新一轮由后续派发重建条目）。无条目（未入账的 phase）返回 false。
+ * （同 phase 重启新一回合由后续派发重建条目）。无条目（未写入记录的 phase）返回 false。
  */
 export function settlePhaseLedger(runId: string, phase: string | undefined): boolean {
   if (phase === undefined || phase === "") return false;
@@ -668,14 +669,14 @@ export function settlePhaseLedger(runId: string, phase: string | undefined): boo
   return true;
 }
 
-/** [D3] 测试清理钩子：清空 phase 收束账本（与 resetMemberReusePoolsForTest 同域）。 */
+/** [D3] 测试清理钩子：清空 phase 收束记录集（与 resetMemberReusePoolsForTest 同域）。 */
 export function resetPhaseSettlementTrackerForTest(): void {
   phaseSettlementTracker.clear();
 }
 
 /**
  * run 级回收（finalizeRun 终局路径 / interruptRun 中断完成路径接线——与
- * clearMemberReusePool 同域终局清理）：删除该 run 的全部 phase 记账条目。条目
+ * clearMemberReusePool 同域终局清理）：删除该 run 的全部 phase 记录条目。条目
  * lazily 重建——interrupted run resume 后的新派发经 notePhaseDispatched 自建，
  * 回收只防 runId 键泄漏、无正确性影响。
  */
@@ -698,6 +699,8 @@ export function dispatchAgentStarted(
   phase?: string,
   memberRecordId?: string,
   opts?: AgentCallOpts,
+  callSite?: AgentStartedEvent["callSite"],
+  dispatchChain?: AgentStartedEvent["dispatchChain"],
 ): void {
   void dispatchRunTrigger(run, {
     type: "agent-started",
@@ -707,6 +710,12 @@ export function dispatchAgentStarted(
     ...(phase ? { phase } : {}),
     ...(memberRecordId !== undefined ? { memberRecordId } : {}),
     ...(opts !== undefined ? { input: canonicalJsonStringify(opts) } : {}),
+    // [运行时事实字段] 调用点坐标（worker 帧捕获，worker-message-pump 自 agent-call 消息
+    // 透传；无脚本帧不造键）+ agent 模板路径（= opts.agent，agent 模板唯一事实源；
+    // 纯 prompt 调用无此键）。
+    ...(callSite !== undefined ? { callSite } : {}),
+    ...(dispatchChain !== undefined ? { dispatchChain } : {}),
+    ...(opts?.agent !== undefined ? { agentRef: opts.agent } : {}),
     ts: Date.now(),
   }).catch((err: unknown) => reportDispatchFailure(run.runId, err));
 }
@@ -715,7 +724,7 @@ export function dispatchAgentStarted(
  *  序号；signal abort = agent 粒度 cancelled——run 中止连带在途 agent 终止）。
  *  [D5 诊断引用写入 journal 记录] 失败时从 result.stderrTeePath 填充取证文件指针（成功/cancelled
  *  不带）。
- *  [subagent-observability §3.3.8 P6 定稿] 被接管轮（promptDisposition=handled——回执层成功
+ *  [subagent-observability §3.3.8 P6 定稿] 被接管回合（promptDisposition=handled——回执层成功
  *  但引擎未执行）跳写本帧：resume 恢复计划按帧有无划分回放/重派集，无帧 = 重派集续聊重派
  *  （任务从未执行，无双跑风险）；帧照写会被误当已提交结果回放（永不重派）。 */
 export function dispatchAgentSettled(run: WorkflowRun, call: AgentCall, aborted: boolean): void {
@@ -729,7 +738,7 @@ export function dispatchAgentSettled(run: WorkflowRun, call: AgentCall, aborted:
     );
     return;
   }
-  // 被接管轮跳帧（P6 定稿）：debug 留痕（fail-visible——帧缺席是设计内形态，防误诊丢帧缺陷）。
+  // 被接管回合跳帧（P6 定稿）：debug 留痕（fail-visible——帧缺席是设计内形态，防误诊丢帧缺陷）。
   if (result.promptDisposition === "handled") {
     runEventLogger.debug(`agent-settled skipped: adopted round (runId=${run.runId}, callId=${call.id})`);
     return;
@@ -943,7 +952,7 @@ export interface FinalizeRunOptions { // oe-exempt:20260929:framework:finalize o
  *
  * [W2/V1 D1 执行路径裁决] 通知（onRunDone 链）仅本活体路径执行——收编冷路径经
  * interruptRun 写入 journal 记录、零通知副作用且冷路径入口 options 侧无通知通道，构造性排除
- * 「通知收条冷路径误发」。
+ * 「通知落定冷路径误发」。
  *
  * @returns 是否本路径完成终局（false = 已被并发终局化让位，后续步骤未执行）
  */
@@ -969,7 +978,7 @@ export async function finalizeRun(
       );
     }
   }
-  // [D3] phase 收束账本回收（与 MemberReusePool 清理同域终局清理）：未收束 phase
+  // [D3] phase 收束记录集回收（与 MemberReusePool 清理同域终局清理）：未收束 phase
   // 的条目在本路径后无人标记登记项完成，delete 防 runId 键泄漏；幂等（让位路径由并发终局方
   // 的同款调用回收），条目 lazily 重建无正确性影响（见 forgetPhaseSettlement）。
   forgetPhaseSettlement(run.runId);
@@ -1095,7 +1104,7 @@ export async function interruptRun(
     }
     throw err;
   }
-  // [D3] phase 收束账本回收（中断完成路径——中断无终局 coda，此处是该路径的
+  // [D3] phase 收束记录集回收（中断完成路径——中断无终局 coda，此处是该路径的
   // 唯一回收点；resume 后新派发经 notePhaseDispatched lazily 重建，回收只防泄漏）。
   forgetPhaseSettlement(runId);
   // 中断条目补写（收编场景无内存聚合——callCount 与 usedTokens 均从 record 帧推导：

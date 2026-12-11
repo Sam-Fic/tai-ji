@@ -593,3 +593,40 @@ describe('runGuard（rootDir 注入全链路）', () => {
     }
   })
 })
+
+describe('scanExtensionTsSourcePackages（检查项 4 姊妹面：TS 源直发包运行时 import private 包告警）', () => {
+  it('src 运行时 import @taiji/* 产出告警；import type / export type 不告警；测试文件命中让位于生产码文件', () => {
+    const root = makeRepo({
+      'packages/shared/package.json': JSON.stringify({ name: '@taiji/shared', private: true }),
+      'packages/quota-fetchers/package.json': JSON.stringify({ name: '@taiji/quota-fetchers', private: true }),
+      // 告警包：生产码 + 测试文件双命中（示例取生产码）+ type-only 引用不命中
+      'extensions/universal/ext-a/package.json': JSON.stringify({ name: '@zhushanwen/pi-a', files: ['src/'] }),
+      'extensions/universal/ext-a/src/quota-watch/arm.ts': "import { build } from '@taiji/quota-fetchers'\nimport type { T } from '@taiji/shared'\n",
+      'extensions/universal/ext-a/src/__tests__/parity.test.ts': "import { build } from '@taiji/shared'\n",
+      // 静默包：只有 type-only 引用
+      'extensions/universal/ext-b/package.json': JSON.stringify({ name: '@zhushanwen/pi-b', files: ['src/'] }),
+      'extensions/universal/ext-b/src/index.ts': "import type { T } from '@taiji/shared'\nexport type { T } from '@taiji/shared'\n",
+      // private 扩展包不扫
+      'extensions/universal/ext-priv/package.json': JSON.stringify({ name: '@zhushanwen/pi-priv', private: true, files: ['src/'] }),
+      'extensions/universal/ext-priv/src/index.ts': "import { x } from '@taiji/shared'\n",
+      // taiji 分组之外的目录不扫
+      'extensions/other/ext-c/package.json': JSON.stringify({ name: '@zhushanwen/pi-c', files: ['src/'] }),
+      'extensions/other/ext-c/src/index.ts': "import { x } from '@taiji/shared'\n",
+    })
+    try {
+      const { warnings, failures } = runGuard(root)
+      expect(failures).toEqual([])
+      const extA = warnings.filter((w) => w.includes('@zhushanwen/pi-a'))
+      expect(extA).toHaveLength(2) // 两个 private 包各一条
+      // quota-fetchers：生产码 + 测试双命中 → 示例取生产码；shared：仅测试文件命中
+      // （arm.ts 的 shared 是 type-only，已剥）→ 示例回退测试文件（同为真实缺口：src/ 整目录进 tarball）
+      expect(extA.some((w) => w.includes('@taiji/shared') && w.includes('src/__tests__/parity.test.ts'))).toBe(true)
+      expect(extA.some((w) => w.includes('@taiji/quota-fetchers') && w.includes('src/quota-watch/arm.ts'))).toBe(true)
+      expect(warnings.filter((w) => w.includes('@zhushanwen/pi-b'))).toEqual([])
+      expect(warnings.filter((w) => w.includes('@zhushanwen/pi-priv'))).toEqual([])
+      expect(warnings.filter((w) => w.includes('@zhushanwen/pi-c'))).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})

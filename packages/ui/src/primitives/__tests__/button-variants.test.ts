@@ -27,6 +27,10 @@ describe('Button 变体扩展（spec §6.1，additive）', () => {
     expect(w.find('button').classes()).toContain('bg-danger-soft')
   })
 
+  it('icon-36：低强调小档 36px（mobile v3 设置入口），存量档不变', () => {
+    expect(buttonVariants({ size: 'icon-36' })).toContain('size-9')
+  })
+
   it('icon-44：--m-tap 触控档（44px），存量 icon（40px）不变', () => {
     expect(buttonVariants({ size: 'icon-44' })).toContain('h-[var(--m-tap)]')
     expect(buttonVariants({ size: 'icon-44' })).toContain('w-[var(--m-tap)]')

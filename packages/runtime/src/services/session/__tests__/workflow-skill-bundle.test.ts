@@ -201,6 +201,40 @@ describe('WorkflowRunEventsReader 路径白名单双域', () => {
     expect(dag.code).toBe('path_rejected')
   })
 })
+
+describe('WorkflowRunEventsReader.readDag 错误臂（五码闭集）', () => {
+  it('方言 lint error（R-A）→ unsupported + findings 摘要，不产节点不缓存', () => {
+    const recordPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-unsupported.record.jsonl')
+    mkdirSync(join(recordPath, '..'), { recursive: true })
+    const scriptSource = 'const g = agent;\nawait g({ description: "a" });'
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1000, runId: 'run-dag-unsupported', workflowName: 'flow', argsSummary: '{}', scriptSource })}\n`,
+      'utf8',
+    )
+    const reader = new WorkflowRunEventsReader()
+    const reply = reader.readDag(SID, 'run-dag-unsupported', recordPath)
+    if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
+    expect(reply.code).toBe('unsupported')
+    expect(reply.findings?.some((f) => f.ruleId === 'R-A' && f.severity === 'error')).toBe(true)
+    expect(reply.message).toContain('R-A')
+  })
+
+  it('语法错 → parse_failed 回归（无 findings）', () => {
+    const recordPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-broken.record.jsonl')
+    mkdirSync(join(recordPath, '..'), { recursive: true })
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1000, runId: 'run-dag-broken', workflowName: 'flow', argsSummary: '{}', scriptSource: 'function { broken' })}\n`,
+      'utf8',
+    )
+    const reader = new WorkflowRunEventsReader()
+    const reply = reader.readDag(SID, 'run-dag-broken', recordPath)
+    if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
+    expect(reply.code).toBe('parse_failed')
+    expect(reply.findings).toBeUndefined()
+  })
+})
 });
 
 // ======================================================================

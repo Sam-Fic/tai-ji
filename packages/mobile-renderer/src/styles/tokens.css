@@ -99,15 +99,29 @@
   --font-sans: system-ui, 'PingFang SC', 'Helvetica Neue', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Menlo, monospace;
 
-  /* 字号 scale：--text-* = 基准px × 用户档位（demo 固定 px，无视口档）
-   *   --font-scale-u：用户档位（data-font-size 映射，见下方选择器） */
-  --font-scale-u: 1;
-  --text-3xs: calc(10px * var(--font-scale-u));
-  --text-2xs: calc(11px * var(--font-scale-u));
-  --text-xs: calc(12px * var(--font-scale-u));
-  --text-sm: calc(13px * var(--font-scale-u));
-  --text-base: calc(14px * var(--font-scale-u));
-  --text-md: calc(15px * var(--font-scale-u));
+  /* ── 字号（C8 收敛：单一值源 = @taiji/ui mobile-tokens.css --m-text-*，随 --m-font-scale
+     缩放；本文件不再定义第二套字号——NFR-09「无第二套字号」）──────────────
+     已删除：旧本地通用族 --text-3xs..md 六档 + 旧语义六档 --text-display..cap
+     （全仓零消费点）+ --font-scale-u 第二缩放槽（含文末 :root[data-font-size] 驱动块；
+     data-font-size 缩放单源 = ui --m-font-scale，已核实 mobile-tokens.css 三档选择器
+     随根节点槽位联动）。
+
+     残留别名（迁移桥，退役条件 = ui chat 族组件迁移 --m-text-* 后整块删）：ui 共享
+     chat 组件（BashOutputBlock/SystemNotice/MarkdownRenderer/ChangeSetCard/UserBubble/
+     BlockScrollBox 等）仍以桌面词表 var(--text-xs) 等消费字号（密度无关基样式，移动壳
+     直接渲染），别名承接解析避免字号回归；值源全部指向 --m-text-* 视觉等价最接近档。
+     映射表（旧值 → 档）——
+       --text-3xs 10px → cap 12px（最接近档 +2px）   --text-2xs 11px → cap 12px（+1px）
+       --text-xs  12px → cap 12px（等值）            --text-sm  13px → sub 13px（等值）
+       --text-base 14px → callout 15px（13/15 等距，取正文阅读档方向）
+       --text-md  15px → callout 15px（等值）
+     壳层自有消费点已全部迁移（DiffReviewSheet 3 处 → --m-text-cap），禁新增旧名消费。 */
+  --text-3xs: var(--m-text-cap);
+  --text-2xs: var(--m-text-cap);
+  --text-xs: var(--m-text-cap);
+  --text-sm: var(--m-text-sub);
+  --text-base: var(--m-text-callout);
+  --text-md: var(--m-text-callout);
 
   /* 字重三档（与 renderer style.css 同值；@taiji/ui 类串经 [font-weight:var(--fw-*)]
      消费，缺失会回退浏览器默认 400） */
@@ -275,20 +289,6 @@
 }
 
 
-/* ============================================================
-   字体大小槽位（data-font-size → --font-scale-u，D17 + v6 calc 自适应）
-   移动壳写入方 = app-runtime applyMobilePrefs 直接写 dataset（SettingsScreen
-   切换经 saveMobilePrefs 触达）；映射到 --font-scale-u，驱动 --text-* calc 链路
-   （base 14px × 档位）。桌面侧的 store.setSystem({fontSize}) 通道移动壳不存在。
-   ============================================================ */
-:root[data-font-size="small"] {
-  --font-scale-u: 0.929;
-}
-
-:root[data-font-size="medium"] {
-  --font-scale-u: 1;
-}
-
-:root[data-font-size="large"] {
-  --font-scale-u: 1.143;
-}
+/* 字号缩放槽位：已收敛到 @taiji/ui mobile-tokens.css 的 --m-font-scale（data-font-size
+   三档选择器随包载体，单一缩放源）——本文件的 --font-scale-u 第二缩放槽随旧字号族
+   删除（C8 收敛 / NFR-09），下方 :root[data-font-size] 驱动块不再存在。 */

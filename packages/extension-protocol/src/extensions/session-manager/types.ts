@@ -1,13 +1,13 @@
 /**
  * session-manager extension 的类型定义。
  *
- * 9 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
+ * 10 个 action 的请求 params 和结果类型，供 handler 和 extension 共用。
  * marker 检测后按 action 分发到对应 handler 分支。
  */
 import type { SESSION_MANAGER_ACTIONS } from './marker.js'
 import type { ChannelErrorResult } from '../../core/select-rpc.js'
 
-/** session-manager 支持的 9 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
+/** session-manager 支持的 10 个 action（从 SESSION_MANAGER_ACTIONS 集合派生，值与类型同源） */
 export type SessionManagerAction = (typeof SESSION_MANAGER_ACTIONS)[number]
 
 /** 各 action 的请求参数映射 */
@@ -21,6 +21,7 @@ export interface SessionManagerParams {
   delete: SessionManagerDeleteParams
   archive: SessionManagerArchiveParams
   watch: SessionManagerWatchParams
+  manage: SessionManagerManageParams
 }
 
 /** create action 参数 */
@@ -75,8 +76,24 @@ export interface SessionManagerStatusParams {
   sessionId: string
 }
 
-/** list action 参数（无字段：过滤由 handler 固化——spawnSource='agent' + 路由上下文父 id；Record<string, never> 结构性拒绝任何请求字段） */
-export type SessionManagerListParams = Record<string, never>
+/**
+ * list action 参数（分页 + 检索 + 归档可见性）。
+ *
+ * 全量可见性裁决：任意 session 都可列出任意会话（不再按发起方父 id 过滤——权限门已
+ * 从「归属」改为「存在」，见 handler 的 sessionExists）。默认口径 = 未归档会话按
+ * 最近活跃倒序分页；归档条目不在 sessions 扫描面内，需显式 includeArchived 才合并
+ * （由 ArchiveService.listArchiveEntries 提供，归档域唯一入口）。
+ */
+export interface SessionManagerListParams {
+  /** 检索子串（大小写不敏感）：匹配 label / sessionId / cwd 三者任一 */
+  search?: string
+  /** 是否合并归档条目（默认 false——归档会话体积大、列表用途低，需显式打开） */
+  includeArchived?: boolean
+  /** 单页条数（默认 20，上限 100；越界值被收窄而非报错——分页参数是导航便利非安全边界） */
+  limit?: number
+  /** 页偏移（默认 0，负数按 0 处理） */
+  offset?: number
+}
 
 /** abort action 参数 */
 export interface SessionManagerAbortParams {
@@ -86,8 +103,9 @@ export interface SessionManagerAbortParams {
 /**
  * delete action 参数（session-manager-archive-delete U2）：彻底删除目标会话
  * （进程 + 历史 + 衍生数据整树废纸篓，不可恢复）。人身约束（USER-INITIATED ONLY）
- * 承载在 extension 工具文案层，协议层只定契约。归属校验用扩展归属校验
- * （含磁盘回退）在 runtime handler 侧执行。
+ * 承载在 extension 工具文案层，协议层只定契约。目标校验 = 存在性校验（内存在册 ‖
+ * 磁盘扫描在册即放行，任意会话可操作；不在册统一 'target session not found'），
+ * 在 runtime handler 侧执行。
  */
 export interface SessionManagerDeleteParams {
   sessionId: string
@@ -113,6 +131,27 @@ export interface SessionManagerWatchParams {
   notifyId: string
 }
 
+/**
+ * manage action 参数（unified-delivery-semantics v13.1 E 档：message_manage 工具面
+ * 的转发载荷，design §6 / api §2）。嵌套 {action, params} 契约 SSOT 在本模块
+ * （watch action 先例）；工具注册落点 = subagent-workflow 扩展（d5 §2.1 波 6 终裁）。
+ *
+ * 语义门在 runtime MessageManageService（定位顺序 entryId → deliveryId → content、
+ * edit 无 id 键拒收、landed edit 要求 user 条目）——协议层只做类型范围检查。
+ */
+export interface SessionManagerManageParams {
+  /** 目标会话 id（managed session；子代理目标由 runtime 判层收窄语义回 no-target，registered） */
+  target: string
+  /** 操作：revoke（撤回）| edit（改口） */
+  action: 'revoke' | 'edit'
+  /** 定位键：会话记录条目 id（landed 直查） */
+  entryId?: string
+  /** 定位键：投递承诺 id（精确匹配） */
+  deliveryId?: string
+  /** revoke：pending 模糊定位键；edit：替换后的新正文 */
+  content?: string
+}
+
 // ── params 运行时检查（信任边界：params 来自 extension_ui_request，LLM 可控 JSON）──
 // handler 侧 dispatch 前校验；非法 params 不再经 `as unknown as` 断言静默流入
 // sessionService（曾以 undefined 流入 create 的 cwd/label/prompt）。
@@ -125,6 +164,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function isOptionalString(v: unknown): boolean {
   return v === undefined || typeof v === 'string'
+}
+
+/** 非空串（[F2/E1] edit 的 content：undefined 与 '' 均拒——空正文会静默抹掉目标消息）。 */
+function isNonEmptyString(v: unknown): boolean {
+  return typeof v === 'string' && v.length > 0
 }
 
 /** 可选数值字段（watch respond 检查用）：undefined 放行，present 须为 number */
@@ -211,9 +255,19 @@ export function isSessionManagerArchiveParams(v: unknown): v is SessionManagerAr
   return isSessionIdParams(v)
 }
 
-/** list：无参数（过滤由 handler 固化，params 不携带任何过滤字段） */
+/**
+ * list：四可选字段（search/includeArchived/limit/offset）的类型范围检查——**非封闭键集**，
+ * 额外键放行不拒绝（handler 不读即忽略；封闭单键仅 watch）。过滤语义不在协议层固化：
+ * 列表全量列会话，导航维度由 params 声明（分页越界收窄归 handler，畸形类型仍走 error envelope）。
+ */
 export function isSessionManagerListParams(v: unknown): v is SessionManagerListParams {
-  return isRecord(v)
+  return (
+    isRecord(v) &&
+    isOptionalString(v.search) &&
+    (v.includeArchived === undefined || typeof v.includeArchived === 'boolean') &&
+    (v.limit === undefined || typeof v.limit === 'number') &&
+    (v.offset === undefined || typeof v.offset === 'number')
+  )
 }
 
 /**
@@ -227,6 +281,25 @@ export function isSessionManagerWatchParams(v: unknown): v is SessionManagerWatc
   if (!isRecord(v)) return false
   const keys = Object.keys(v)
   return keys.length === 1 && keys[0] === 'notifyId' && isSessionManagerNotifyId(v.notifyId)
+}
+
+/**
+ * manage：target + action 必填（action 收窄到 revoke/edit 词表），三定位键可选
+ * string。[F2/E1] edit 分支 content 必填非空串（revoke 仍可选——模糊定位键）：空正文
+ * 编辑会静默抹掉目标消息（pending 覆盖空承诺 / landed 回退后重发空稿），协议层
+ * fail-closed 先于语义门（runtime MessageManageService 入口同门，双层防御）。
+ * 非封闭键集（额外键放行不拒绝，与 list 同式——handler 只读声明字段）。
+ * 其余语义门槛（edit 的 id 键要求 / 定位顺序）归 runtime MessageManageService。
+ */
+export function isSessionManagerManageParams(v: unknown): v is SessionManagerManageParams {
+  return (
+    isRecord(v) &&
+    typeof v.target === 'string' &&
+    (v.action === 'revoke' || v.action === 'edit') &&
+    isOptionalString(v.entryId) &&
+    isOptionalString(v.deliveryId) &&
+    (v.action === 'edit' ? isNonEmptyString(v.content) : isOptionalString(v.content))
+  )
 }
 
 /** create 结果 */
@@ -269,17 +342,23 @@ export interface SessionManagerStatusResult {
   status: string
   modelId?: string
   /**
-   * 「未送达结果」事实计数（notify-once D6/D7，非警示布尔）：orphaned 与
-   * fulfilled-no-watch（TTL 清扫转入）两态的在册总数。天然无清除语义问题、无
-   * cry-wolf；持久化二期补投时递减自洽。ownership 校验同其余按 sessionId 寻址的 action。
+   * 「未送达结果」事实计数（notify-once D6/D7，非警示布尔）：该目标会话名下、
+   * **发起方自己**（路由上下文 parentSid）的孤儿化计数（父级维度——多父共管同一
+   * 目标时按发起方分桶，不跨父串数）。不在册目标（not_found）恒 0。
+   * 天然无清除语义问题、无 cry-wolf；持久化二期补投时递减自洽。
    */
   undeliveredResults: number
 }
 
-/** list 结果 */
+/** list 结果（分页形状） */
 export interface SessionManagerListResult {
+  /** 本页条目（按 lastActiveAt 倒序；归档条目混排，按 archivedAt 折算成 lastActiveAt） */
   sessions: SessionManagerSessionSummary[]
-  /** 「未送达结果」事实计数（语义同 status：发起方名下全量在册数） */
+  /** 过滤后（含 search / includeArchived）的总条数——hasMore 的判据来源 */
+  total: number
+  /** 是否还有下一页（offset + sessions.length < total） */
+  hasMore: boolean
+  /** 「未送达结果」事实计数（语义同 status：发起方名下全量，与分页/检索参数无关） */
   undeliveredResults: number
 }
 
@@ -289,6 +368,13 @@ export interface SessionManagerSessionSummary {
   label: string
   cwd: string
   status: string
+  /**
+   * 最近活跃时刻（epoch ms）：活跃会话 = 内存态值，扫描态 = 文件 mtime，归档条目 =
+   * archivedAt 折算。列表默认按此字段倒序——调用方据它判断「哪条是刚聊过的」。
+   */
+  lastActiveAt?: number
+  /** 是否来自归档区（true 时 status 恒 'archived'、cwd 为归档前原 cwd；恢复归用户） */
+  archived?: boolean
   spawnSource?: 'user' | 'agent'
   parentAgentSessionId?: string
 }
@@ -333,7 +419,7 @@ export type SessionManagerWatchReason =
   /** 终局死亡（delete/forceQuit/不可恢复 crash；respawn 链静默不发声） */
   | 'exited'
   | 'deleted'
-  /** 静默折叠（主 abort / 二次校验归属失效 / fail-closed 查无 claim / 旧 runtime 兼容象限） */
+  /** 静默折叠（主 abort / fail-closed 查无 claim / 旧 runtime 兼容象限） */
   | 'cancelled'
   /** orphan 吸收态（父 pi 死亡批量转移 / TTL 清扫 / respond 失败） */
   | 'orphaned'

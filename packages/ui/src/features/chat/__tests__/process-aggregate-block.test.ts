@@ -403,24 +403,33 @@ describe('process-aggregate-block thinking row: section head (2026-11-28 方案 
 
   it('进行中的思考：头行仍在（「进行中」替代耗时，无耗时），预览 = 最新一行 + 光标，不渲染全文；点头行展开全文', async () => {
     const long = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 行推理。`).join('\n');
-    const wrapper = mountAgg(makeSegment([makeThinkingFlat(long, { endTime: undefined })], { followedByText: false }), true);
+    const wrapper = mountAgg(
+      makeSegment([makeThinkingFlat(long, { endTime: undefined, progress: { bytes: 320, chars: 320 } })], { followedByText: false }),
+      true,
+    );
     const row = wrapper.find('[data-testid="agg-thinking-row"]');
     const toggle = row.find('[data-testid="agg-thinking-toggle"]');
     expect(toggle.exists()).toBe(true);
     expect(row.find('[data-testid="agg-thinking-running"]').text()).toBe('进行中');
     expect(row.find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
+    // [chat-log perf-batch P4] 进度 chip：字符数是这段时间里思考块唯一的可见反馈
+    const progress = row.find('[data-testid="agg-thinking-progress"]');
+    expect(progress.exists()).toBe(true);
+    expect(progress.text()).toContain('320');
     const preview = row.find('[data-testid="agg-thinking-preview"]');
     expect(preview.find('.agg-cursor').exists()).toBe(true);
     expect(preview.text()).toContain('第 40 行推理');
     expect(preview.text()).not.toContain('第 1 行推理');
+    // 全文块不在 DOM（未点开 = 不渲染全文；按需拉取，DOM 无正文 = 不进 markdown 管线）
     expect(row.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
 
     await toggle.trigger('click');
-    // 展开全文：流式期间为纯文本 + 末尾光标（不走 markdown 渲染），预览让位
+    // 展开全文：流式期间为纯文本 + 末尾光标（不走 markdown 渲染），预览让位；点开即拉全文
     const text = row.find('[data-testid="agg-thinking-text"]');
     expect(text.exists()).toBe(true);
     expect(text.find('.stub-md').exists()).toBe(false);
     expect(text.text()).toContain('第 1 行推理');
+    expect(text.text()).toContain('第 40 行推理');
     expect(text.find('.agg-cursor').exists()).toBe(true);
     expect(row.find('[data-testid="agg-thinking-preview"]').exists()).toBe(false);
   });
@@ -453,6 +462,8 @@ describe('process-aggregate-block live activity chip', () => {
     // 卡内没有第二个实时计时：流式中的思考行不带耗时（头行仍在，「进行中」替代耗时）
     expect(wrapper.find('[data-testid="agg-expanded"]').find('[data-testid="agg-thinking-duration"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);
+    // [chat-log perf-batch P4] 流式期未点开：思考行只有 header + 进度 chip，无正文；
+    // 点卡头活动 chip 点开同一段思考（展开态由卡持有，两个入口同一份状态）。
     expect(wrapper.find('[data-testid="agg-thinking-text"]').exists()).toBe(false);
     await chip.trigger('click');
     expect(wrapper.find('[data-testid="agg-thinking-toggle"]').exists()).toBe(true);

@@ -392,3 +392,21 @@ export function extractQuotaWorkspaceId(workspaceUrl: string): string | null {
   if (WORKSPACE_ID_RE.test(trimmed)) return trimmed
   return trimmed.match(/wrk_[A-Za-z0-9]+/)?.[0] ?? null
 }
+
+/**
+ * 旧版 workspace 单字段（2026-10 泛化前持久化）→ params.workspaceUrl 读映射。
+ * opencode/opendesign 的 param key 恒为 workspaceUrl，映射无损。
+ *
+ * SSOT（单源共用面）：runtime fetch 侧 params 解析（QuotaService.resolveParamsForFetch /
+ * resolveParamsValue 继承基座）与扩展侧守望入参帧装配（provider-aggregation
+ * buildWatchFrame）对同一 providers.json quota 条目走同一映射——params 在场优先（原样
+ * 返回，不与 workspace 合并）；params 缺席且 legacy workspace 在场时折入
+ * `{ workspaceUrl }`；两者都缺 = undefined。runtime 侧原实现自 quota-params.ts 迁入。
+ */
+export function mapLegacyWorkspaceParams(
+  quota: { params?: Record<string, string>; workspace?: string } | undefined,
+): Record<string, string> | undefined {
+  if (!quota) return undefined
+  if (quota.params) return quota.params
+  return quota.workspace ? { workspaceUrl: quota.workspace } : undefined
+}

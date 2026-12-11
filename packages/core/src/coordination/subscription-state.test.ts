@@ -12,9 +12,10 @@
 
 import { describe, it, expect, vi, beforeEach, type Mock, afterEach, beforeAll } from 'vitest'
 import { configureRouteInbound, ROUTE_TABLE, type TransportPorts, type InboundEffects } from './route-inbound'
-import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, type SubscriptionState } from './subscription-state'
+import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, setWatermarkAckPort, reportAppliedWatermark, subscribeSessionFromOrdinal, setGapHistoryRefreshPort, type SubscriptionState } from './subscription-state'
+import { noteConnectionUnavailable, resetResyncTrigger } from './resync-trigger'
 import { type ServerMessage, PI_RESPAWN_NOTICE_CUSTOM_TYPE, type Message } from '@taiji/shared'
-import { effectScope, ref, type Ref } from 'vue'
+import { effectScope, ref, nextTick, type Ref } from 'vue'
 import { createChatStore, type ChatStoreInstance } from '../domain/chat/store'
 import { type ConnectionState } from '../transport/ws-client'
 import { useConnection, setConnectionPorts, type ConnectionPorts } from '../transport/use-connection'
@@ -74,6 +75,8 @@ const eventsMock = vi.hoisted(() => ({
 // ── subscribe mock（subscribeSession reconcile 用）──────────────────
 const subscribeMock = vi.hoisted(() => ({
   subscribe: vi.fn().mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 }),
+  // [chat-log conflation-ack] client.ack 的模块 mock（route-inbound 动态 import 装配的落点）
+  ackWatermark: vi.fn().mockReturnValue(true),
 }))
 // 来源节原在 src/transport/__tests__/，spec '../ws-client' 搬入本目录后悬空
 // （解析到不存在的 src/ws-client），mock 失效令 init 走真 connect 触发 getPlatform
@@ -82,6 +85,8 @@ vi.mock('../transport/ws-client', () => ({
   connect: (...args: unknown[]) => mockConnect(...args),
   disconnect: (...args: unknown[]) => mockDisconnect(...args),
   getState: () => mockStateRef,
+  // [chat-log conflation-ack] client.ack 的发送原语（session 域 ackWatermark 消费）
+  send: vi.fn(() => true),
   setRestarting: vi.fn(),
   setFailed: vi.fn(),
   onMessage: (cb: (msg: ServerMessage) => void) => {
@@ -96,7 +101,7 @@ vi.mock('../transport/ws-client', () => ({
 // 被测链消费的是 src/transport/api/*）——按产物位置重写
 vi.mock('../transport/api/pending', () => pendingMock)
 vi.mock('../transport/api/events', () => eventsMock)
-vi.mock('../transport/api/domains/session', () => ({ subscribe: subscribeMock.subscribe }))
+vi.mock('../transport/api/domains/session', () => ({ subscribe: subscribeMock.subscribe, ackWatermark: subscribeMock.ackWatermark }))
 
 // ======== 来源：route-inbound.test.ts ========
 describe("route-inbound", () => {
@@ -272,7 +277,7 @@ describe("route-inbound", () => {
       dispatcher(sessionMsg('session.ping', {}, { seq: 13 }))
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1) // 当前消息仍 dispatch
       expect(ports.subscribe).toHaveBeenCalledTimes(2) // 第二次 = reconcile 回拉
-      expect(ports.subscribe).toHaveBeenLastCalledWith('s1', 10) // fromSeq = lastSeenSeq（排他下界，非 seq-1；MF-1）
+      expect(ports.subscribe).toHaveBeenLastCalledWith('s1', 10, undefined) // fromSeq = lastSeenSeq（排他下界，非 seq-1；MF-1）；reason 缺省 = 内部 seq 回拉无触发路径
       // MF-3：reconcile 未 resolve 前基线不推进到 13（gap 路径不 updateLastSeenSeq）
       expect(getSubscriptionState('s1')?.lastSeenSeq).toBe(10)
       // reconcile resolve 后 subscribeImpl 的 max() 收敛推进基线到 reply.lastSeq
@@ -1113,8 +1118,57 @@ describe("subscription-state-seq-gate", () => {
   async function seedBaseline10(subscribe: Mock<TransportPorts['subscribe']>): Promise<void> {
     subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 10 })
     await subscribeSession('s1')
-    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 10, subscribed: true })
+    expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 10, subscribed: true, ackedWatermark: 10 })
   }
+
+  describe('resubscribeAll — 重同步 reason 透传（chat-log T-c）', () => {
+    beforeEach(() => {
+      resetSubscriptionStates()
+      resetResyncTrigger()
+      vi.restoreAllMocks()
+    })
+
+    afterEach(() => {
+      resetResyncTrigger()
+    })
+
+    it('缺省读连接状态机：runtime-restart / reconnect 分别透传进 subscribe 请求体', async () => {
+      const { subscribe } = setup()
+      await seedBaseline10(subscribe)
+
+      noteConnectionUnavailable('runtime-restart')
+      // 重启形态：新 bus 的 seqCounter 归零，reply.lastSeq=1 → 基线收敛到 1
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll()
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 10, 'runtime-restart')
+
+      noteConnectionUnavailable('reconnect')
+      // 同进程重连：基线已收敛到 1，本次捕获 fromSeq=1
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll()
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 1, 'reconnect')
+    })
+
+    it('显式 reason 优先于连接状态机值', async () => {
+      const { subscribe } = setup()
+      await seedBaseline10(subscribe)
+      noteConnectionUnavailable('reconnect')
+
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
+      resubscribeAll('runtime-restart')
+      await vi.waitFor(() => expect(getSubscriptionState('s1')?.subscribed).toBe(true))
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 10, 'runtime-restart')
+    })
+
+    it('首次订阅（无 fromSeq）不标 reason——内部回拉无触发路径信息', async () => {
+      const { subscribe } = setup()
+      subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+      await subscribeSession('s1')
+      expect(subscribe).toHaveBeenCalledWith('s1', undefined, undefined)
+    })
+  })
 
   describe('seqGate — MF-3 接口级钉住（判定 + 簿记 + 基线配对）', () => {
     beforeEach(() => {
@@ -1226,7 +1280,7 @@ describe("subscription-state", () => {
       await subscribeSession('s1')
       await subscribeSession('s1')
       expect(subscribe).toHaveBeenCalledTimes(1)
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true })
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true, ackedWatermark: 5 })
     })
 
     it('①b 并发 initial subscribe 去重（MF-2）：in-flight 期间重复调用复用同一 Promise（subscribe 只调一次）', async () => {
@@ -1241,7 +1295,7 @@ describe("subscription-state", () => {
       expect(subscribe).toHaveBeenCalledTimes(1) // 第二个复用 in-flight，不发重复 RPC
       resolveFirst({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
       await Promise.all([p1, p2])
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true })
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 5, subscribed: true, ackedWatermark: 5 })
       // resolve 后再调 → subscribed 检查拦截，仍不重复 RPC
       await subscribeSession('s1')
       expect(subscribe).toHaveBeenCalledTimes(1)
@@ -1257,7 +1311,7 @@ describe("subscription-state", () => {
       resolvers[0]({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
       resolvers[1]({ snapshot: [], stateSnapshot: [], lastSeq: 10 })
       await Promise.all([p1, p2])
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 10, subscribed: true }) // max(5, 10)
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 10, subscribed: true, ackedWatermark: 10 }) // max(5, 10)
     })
 
     it('② fromSeq 显式传入 → 跳过幂等检查发 RPC（reconcile backfill，即使已 subscribed）', async () => {
@@ -1266,7 +1320,7 @@ describe("subscription-state", () => {
       await subscribeSession('s1') // 首次订阅
       await subscribeSession('s1', 7) // gap reconcile：即使已 subscribed 也发 RPC
       expect(subscribe).toHaveBeenCalledTimes(2)
-      expect(subscribe).toHaveBeenLastCalledWith('s1', 7)
+      expect(subscribe).toHaveBeenLastCalledWith('s1', 7, undefined)
     })
 
     it('③ snapshot/stateSnapshot 依次回放 replay 端口', async () => {
@@ -1330,7 +1384,7 @@ describe("subscription-state", () => {
       // 重试成功
       subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 8 })
       await subscribeSession('s1')
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 8, subscribed: true })
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 8, subscribed: true, ackedWatermark: 8 })
       warnSpy.mockRestore()
     })
 
@@ -1357,7 +1411,7 @@ describe("subscription-state", () => {
       expect(getSubscriptionState('s1')).toBeUndefined()
       subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
       await subscribeSession('s1')
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 1, subscribed: true })
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 1, subscribed: true, ackedWatermark: 1 })
     })
 
     it('clearSubscription：删除后 getSubscriptionState 返回 undefined', async () => {
@@ -1373,7 +1427,9 @@ describe("subscription-state", () => {
       subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 1 })
       await subscribeSession('s1')
       updateLastSeenSeq('s1', 42)
-      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 42, subscribed: true })
+      // ackedWatermark 停在订阅收敛时回报的值（1）——updateLastSeenSeq 只动 lastSeenSeq，
+      // 回报水位是 reportAppliedWatermark 的职责（chat-log conflation-ack 两字段分工）
+      expect(getSubscriptionState('s1')).toEqual({ lastSeenSeq: 42, subscribed: true, ackedWatermark: 1 })
       // state 不存在 → no-op 不崩
       expect(() => updateLastSeenSeq('ghost', 1)).not.toThrow()
     })
@@ -1604,7 +1660,11 @@ describe("respawn-notice", () => {
     })
   })
 
-  describe('chat store respawn 提示条 reconcile 保留（crash-resilience D7 修复：mergeBaselineWithLive 拣回重插）', () => {
+  // [chat-log T-b2] 原「整体替换保留 liveOnly system」过渡期规则（preserveLiveOnlyNotices）已
+  // 删除：taiji 自产提示行改为 runtime `message.notice` 记录，随 records 回放承载——快照整体
+  // 替换后由记录重放收敛（见 domain/chat/__tests__/chat-log-notice-record.test.ts）。本 describe
+  // 保留 respawnPending 生命周期断言（过渡态分区与 notice 记录正交）。
+  describe('chat store respawnPending 生命周期（notice 记录化后与提示条投影正交）', () => {
     /** store 实例（effectScope 包裹，上方 describe 同款） */
     let store: ChatStoreInstance
     let dispose: () => void
@@ -1619,91 +1679,50 @@ describe("respawn-notice", () => {
       dispose()
     })
 
-    /** 构造 complete user / assistant 消息（store.test.ts 同款形态，无 piEntryId） */
     const userMsg = (id: string, content = 'hi'): Message => ({ id, role: 'user', content, status: 'complete', timestamp: 1 })
     const completeAssistant = (id: string, content = '回复'): Message => ({ id, role: 'assistant', content, status: 'complete', timestamp: 1 })
 
-    it('插入提示条 → 模拟切入 reconcile（truncated=true 窗口合并）→ 提示条仍在（锚定前驱消息之后）', () => {
+    it('notice{pi-respawn} 记录经 applyRecord 投影为恢复横幅；快照整体替换后由记录重放收敛', () => {
       const sid = 's1'
       store.hydrate(sid, [userMsg('m1'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      store.appendRespawnNotice(sid, 'restored', '会话引擎已从崩溃中恢复')
-      expect(store.getMessages(sid)).toHaveLength(3)
-
-      // 切入 reconcile：窗口响应覆盖全部分区（windowFirstId=m1 命中分区首位 → 整体合并路径）
-      store.reconcileHistory(sid, [userMsg('m1', 'q'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
+      store.applyMessageEvent(sid, {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-respawn', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage)
       const msgs = store.getMessages(sid)
       expect(msgs).toHaveLength(3)
-      expect(msgs[2]!.id.startsWith('sys-')).toBe(true)
-      expect(msgs[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
-      expect(msgs[2]!.liveOnly).toBe(true)
-      expect(msgs[2]!.content).toBe('会话引擎已从崩溃中恢复')
+      expect(msgs[2]).toMatchObject({
+        id: 'n-respawn',
+        role: 'system',
+        customType: PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+        details: { variant: 'restored' },
+      })
 
-      // 再次切入 reconcile：仍恰好一条（拣回幂等，不产生副本）
+      // 快照整体替换（锚未命中 → 全量替换）：liveOnly 保留规则已删，横幅由记录重放收敛
       store.reconcileHistory(sid, [userMsg('m1', 'q'), completeAssistant('a1')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      expect(store.getMessages(sid).map((m) => m.id)).toEqual(msgs.map((m) => m.id))
+      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1', 'a1'])
+      store.applyMessageEvent(sid, {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-respawn', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage)
+      const after = store.getMessages(sid)
+      expect(after).toHaveLength(3)
+      expect(after[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
     })
 
-    it('truncated=true 且分区有更早历史（keptEarlier 分支）：提示条在窗口段被拣回，更早历史保留不动', () => {
+    it('notice 记录 key 幂等：重复投影不产生第二条横幅', () => {
       const sid = 's2'
-      store.hydrate(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
-      store.prependHistory(sid, [userMsg('m-early', '更早')])
-      store.appendRespawnNotice(sid, 'restoreFailed', '引擎恢复失败')
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('m2')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 4 })
-      const msgs = store.getMessages(sid)
-      expect(msgs).toHaveLength(4)
-      expect(msgs[0]!.id).toBe('m-early')
-      expect(msgs[0]!.content).toBe('更早')
-      expect(msgs[3]!.content).toBe('引擎恢复失败')
-    })
-
-    it('提示条插入后有新消息（切走再切回、新消息已落盘进基线）：提示条仍锚在原时序位（前驱之后、新消息之前）', () => {
-      const sid = 's3'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
-      store.appendRespawnNotice(sid, 'restored', '恢复横幅')
-      // 提示条之后用户继续对话（live overlay），随后落盘、切入 reconcile 时已在基线内
-      store.setMessages(sid, [...store.getMessages(sid), userMsg('u-1', '继续')])
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      const msgs = store.getMessages(sid)
-      // u-1 overlay 与基线 pi-u1 文本同源被去重（内容随基线权威）；[turn-key 身份保留]
-      // 分区已建立 id（u-1）带到合并结果；横幅锚定 m1 之后、该消息之前（真实时序）
-      expect(msgs.map((m) => m.id)).toEqual(['m1', msgs[1]!.id, 'u-1'])
-      expect(msgs[1]!.content).toBe('恢复横幅')
-    })
-
-    it('前驱为 live-only overlay（reconcile 后被基线去重，id 保留）：锚命中 → 原时序位锚定，仍恰好一条', () => {
-      const sid = 's6'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 2 })
-      // 崩溃前用户已发消息（live overlay，尚未落盘），恢复横幅在其后追加（真实时序：overlay → notice）
-      store.setMessages(sid, [userMsg('m1'), userMsg('u-1', '继续')])
-      store.appendRespawnNotice(sid, 'restored', '恢复横幅')
-      // reconcile：u-1 已落盘进基线（pi-u1 同文本）→ overlay 被文本判据去重（内容随基线权威）；
-      // [turn-key 身份保留] 合并结果沿用分区已建立 id（u-1）→ 提示条前驱锚命中 → 原时序位锚定
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
-      const msgs = store.getMessages(sid)
-      expect(msgs).toHaveLength(3)
-      // id 序列锚定：u-1 的 id 在结果中保留（去重只换内容不换身份），提示条锚其之后
-      expect(msgs.map((m) => m.id)).toEqual(['m1', 'u-1', msgs[2]!.id])
-      expect(msgs[2]!.id.startsWith('sys-')).toBe(true)
-      expect(msgs[2]!.customType).toBe(PI_RESPAWN_NOTICE_CUSTOM_TYPE)
-      expect(msgs[2]!.liveOnly).toBe(true)
-      expect(msgs[2]!.content).toBe('恢复横幅')
-      // 再次 reconcile：仍恰好一条（拣回幂等，不产生副本）
-      store.reconcileHistory(sid, [userMsg('m1'), userMsg('pi-u1', '继续')], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 2 })
+      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
+      const frame = {
+        type: 'message.notice',
+        payload: { sessionId: sid, key: 'n-dup', kind: 'pi-respawn', variant: 'restored' },
+      } as unknown as ServerMessage
+      store.applyMessageEvent(sid, frame)
+      store.applyMessageEvent(sid, frame)
       expect(store.getMessages(sid).filter((m) => m.customType === PI_RESPAWN_NOTICE_CUSTOM_TYPE)).toHaveLength(1)
     })
-
-    it('保留范围收窄：非 respawn 的 liveOnly system 消息（stream_warn 形态）切入 reconcile 后仍消失', () => {
-      const sid = 's5'
-      store.hydrate(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      store.setMessages(sid, [
-        userMsg('m1'),
-        { id: 'sys-warn', role: 'system', content: 'stream 超时', status: 'complete', timestamp: Date.now(), liveOnly: true },
-      ])
-      store.reconcileHistory(sid, [userMsg('m1')], { truncated: true, loadedTurns: 1, totalTurnsEstimate: 1 })
-      expect(store.getMessages(sid).map((m) => m.id)).toEqual(['m1'])
-    })
   })
-});
+})
 
 // ======== 来源：use-connection-seq-gap.test.ts ========
 describe("use-connection-seq-gap", () => {
@@ -1749,7 +1768,7 @@ describe("use-connection-seq-gap", () => {
     vi.clearAllMocks()
     mockStateRef = ref('disconnected')
     subscribeMock.subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
-  })
+});
 
   /** 构造带 seq 的 server-push 消息（无 id，live 通道） */
   function liveMsg(seq: number, type = 'message.chunk', sid = 's1'): ServerMessage {
@@ -1812,7 +1831,7 @@ describe("use-connection-seq-gap", () => {
       // defaultPorts.subscribe 经动态 import 解析（route-inbound 顶部注释），fire-and-forget 的
       // reconcile RPC 晚 1 个微任务到达——waitFor 等待而非同步断言（断言语义不变）
       await vi.waitFor(() => {
-        expect(subscribeMock.subscribe).toHaveBeenCalledWith('s1', 5)
+        expect(subscribeMock.subscribe).toHaveBeenCalledWith('s1', 5, undefined)
       })
     })
   })
@@ -1904,3 +1923,232 @@ describe("use-connection-seq-gap", () => {
     })
   })
 });
+
+// ======== 来源：conflation-ack 枝 K1（client.ack 回水位协议）=======
+// runtime 出站层按 ack 事实合并同块 delta（判据 = 已回水位 < 该批产生时的 record seq），
+// 故消费侧必须真的回水位：水位前进才发、回放 burst 不逐帧发、纯文本流式期零额外帧。
+describe('client.ack 回水位（chat-log conflation-ack）', () => {
+  /** 动态 import 结算（route-inbound 的回水位端口经动态 import 装配，等它就绪） */
+  const drainDynamicImports = async (): Promise<void> => { await vi.dynamicImportSettled() }
+
+  beforeEach(() => {
+    resetSubscriptionStates()
+    subscribeMock.ackWatermark.mockClear()
+    eventsMock.dispatchSession.mockClear()
+  })
+
+  it('reportAppliedWatermark：水位前进才发送，重复回报同一水位不再发', async () => {
+    subscribeMock.subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+    await subscribeSession('s1') // lastSeenSeq = 0（mock reply）→ 无水位可报
+    expect(subscribeMock.ackWatermark).not.toHaveBeenCalled()
+
+    updateLastSeenSeq('s1', 7)
+    reportAppliedWatermark('s1')
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledTimes(1)
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 7)
+
+    reportAppliedWatermark('s1') // 同一水位 → 无新信息，纯增帧
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledTimes(1)
+
+    updateLastSeenSeq('s1', 9)
+    reportAppliedWatermark('s1')
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledTimes(2)
+    expect(subscribeMock.ackWatermark).toHaveBeenLastCalledWith('s1', 9)
+  })
+
+  it('无订阅条目的 session 回报 no-op（无入站流即无水位）', () => {
+    const ack = vi.fn()
+    setWatermarkAckPort(ack)
+    expect(() => reportAppliedWatermark('never-subscribed')).not.toThrow()
+    expect(ack).not.toHaveBeenCalled()
+  })
+
+  it('live 路径逐帧回报水位（route-inbound 装配的动态 import 端口）', async () => {
+    subscribeMock.subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    const dispatcher = configureRouteInbound()
+    // 回水位端口经 defaultPorts.subscribe 的同一次动态 import 装配（route-inbound 注释）
+    await subscribeSession('s1') // 首订收敛点报一次基线水位
+    await drainDynamicImports()
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 5)
+    subscribeMock.ackWatermark.mockClear()
+
+    dispatcher({ type: 'message.message_start', seq: 6, payload: { sessionId: 's1' } } as ServerMessage)
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 6)
+    subscribeMock.ackWatermark.mockClear()
+
+    // 无 seq 帧（transient / delta 批）不推进水位 → 不回报
+    dispatcher({ type: 'message.delta_batch', payload: { sessionId: 's1', deltas: [] } } as ServerMessage)
+    expect(subscribeMock.ackWatermark).not.toHaveBeenCalled()
+    subscribeMock.ackWatermark.mockClear()
+
+    // 重复 seq（seqGate drop）不推进水位 → 不回报
+    dispatcher({ type: 'message.message_start', seq: 6, payload: { sessionId: 's1' } } as ServerMessage)
+    expect(subscribeMock.ackWatermark).not.toHaveBeenCalled()
+  })
+
+  it('回放路径不逐帧回报：subscribeSession 收敛点只报一次（快照 burst 不成帧风暴）', async () => {
+    subscribeMock.subscribe.mockResolvedValue({
+      snapshot: [
+        { type: 'message.message_start', seq: 1, payload: { sessionId: 's1' } },
+        { type: 'message.message_start', seq: 2, payload: { sessionId: 's1' } },
+        { type: 'message.message_start', seq: 3, payload: { sessionId: 's1' } },
+      ] as ServerMessage[],
+      stateSnapshot: [],
+      lastSeq: 3,
+    })
+    const dispatcher = configureRouteInbound()
+    await subscribeSession('s1')
+    await drainDynamicImports()
+    // 三条回放帧 + 一次收敛回报（不是三条）
+    expect(eventsMock.dispatchSession).toHaveBeenCalledTimes(3)
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledTimes(1)
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 3)
+    expect(dispatcher).toBeTypeOf('function')
+  })
+
+  it('resubscribeAll 重置水位：旧空间的水位不带到新 bus', async () => {
+    subscribeMock.subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await subscribeSession('s1')
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 5)
+    subscribeMock.ackWatermark.mockClear()
+
+    resubscribeAll('reconnect')
+    expect(getSubscriptionState('s1')!.ackedWatermark).toBe(0)
+    await drainDynamicImports()
+    // 重订收敛后按新 seq 空间重新报（旧空间的水位已被重置清零）
+    expect(subscribeMock.ackWatermark).toHaveBeenCalledWith('s1', 5)
+  })
+})
+
+// ======== [chat-log T-c/F05] subscribeSessionFromOrdinal（ordinal 订阅路径） ========
+// 覆盖 ordinal 订阅的整张快照段消费、gap 基线保守语义、失败消化与水位回报。
+// 端口注入经 setSubscriptionPorts（模块级单例，afterEach 还原，避免污染其他节）。
+describe('subscribeSessionFromOrdinal（ordinal 订阅）', () => {
+  const SID = 's-ord'
+  let replay: Mock
+  let subscribeByOrdinal: Mock
+  let ack: Mock
+  let gapPort: Mock
+
+  beforeEach(() => {
+    resetSubscriptionStates()
+    replay = vi.fn()
+    subscribeByOrdinal = vi.fn()
+    ack = vi.fn()
+    gapPort = vi.fn()
+    setWatermarkAckPort(ack)
+    setGapHistoryRefreshPort(gapPort)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    setGapHistoryRefreshPort(() => {})
+  })
+
+  function fullReply(): Record<string, unknown> {
+    return {
+      snapshot: [msg(5)],
+      stateSnapshot: [msg(5), msg(6)],
+      lastSeq: 6,
+      entries: [{ ordinal: 3, entryId: 'e-3' }],
+      watermark: 7,
+      pathVersion: { instance: 'ord', n: 1 },
+      messages: [],
+      truncated: true,
+      loadedTurns: 2,
+      totalTurnsEstimate: 9,
+      leafEntryId: 'leaf-1',
+      windowStartOrdinal: 0,
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
+  }
+
+  it('ordinal 端口未注入：warn 并直接返回（不抛不挂起）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setSubscriptionPorts({ subscribe: vi.fn(), replay })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('ordinal subscribe port not injected'))).toBe(true)
+  })
+
+  it('成功路径：回放 snapshot / session.snapshot 整段 / entries / stateSnapshot（seq 去重），基线推进 + 回报水位', async () => {
+    subscribeByOrdinal.mockResolvedValue(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+
+    expect(subscribeByOrdinal).toHaveBeenCalledWith(SID, 2, 'reconnect')
+    expect(replay.mock.calls.map(([, m]) => m.type)).toEqual([
+      'session.ping',
+      'session.snapshot',
+      'message.entry_appended',
+      'session.ping',
+    ])
+    const snapshotFrame = replay.mock.calls[1]![1]
+    expect(snapshotFrame.payload).toMatchObject({
+      sessionId: SID,
+      messages: [],
+      truncated: true,
+      loadedTurns: 2,
+      totalTurnsEstimate: 9,
+      watermark: 7,
+      pathVersion: { instance: 'ord', n: 1 },
+      leafEntryId: 'leaf-1',
+      windowStartOrdinal: 0,
+    })
+    // stateSnapshot 的 msg(5) 与 snapshot 已回放 seq 重复 → 跳过；msg(6) 正常回放
+    expect(replay.mock.calls[3]![1].seq).toBe(6)
+    expect(getSubscriptionState(SID)).toEqual({ lastSeenSeq: 6, lastOrdinal: 7, subscribed: true, ackedWatermark: 6 })
+    expect(ack).toHaveBeenCalledWith(SID, 6)
+  })
+
+  it('gap 且无快照段：lastOrdinal 保持原值（不把基线推到 watermark），onGap 由壳层刷新兜底', async () => {
+    subscribeByOrdinal.mockResolvedValueOnce(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+    expect(getSubscriptionState(SID)?.lastOrdinal).toBe(7)
+
+    const onGap = vi.fn()
+    subscribeByOrdinal.mockResolvedValueOnce({
+      snapshot: [],
+      stateSnapshot: [],
+      lastSeq: 20,
+      gap: true,
+      watermark: 99,
+    })
+    await subscribeSessionFromOrdinal(SID, 7, 'reconnect', onGap)
+    expect(onGap).toHaveBeenCalledTimes(1)
+    // 缺口段未被交付：lastOrdinal 停在 7，下一次重订阅仍能拉到缺口
+    expect(getSubscriptionState(SID)?.lastOrdinal).toBe(7)
+  })
+
+  it('订阅 RPC 失败：warn 消化，状态保留未订阅（可重试）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    subscribeByOrdinal.mockRejectedValueOnce(new Error('ws down'))
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(getSubscriptionState(SID)).toEqual({ lastSeenSeq: 0, lastOrdinal: -1, subscribed: false })
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('ordinal subscribe failed'))).toBe(true)
+  })
+
+  it('client.ack 抛错：warn 留痕（best-effort，不影响主链）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setWatermarkAckPort(() => {
+      throw new Error('ack boom')
+    })
+    subscribeByOrdinal.mockResolvedValue(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await expect(subscribeSessionFromOrdinal(SID)).resolves.toBeUndefined()
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('client.ack failed'))).toBe(true)
+  })
+
+  it('resubscribeAll：ordinal 状态重订遇 gap → 壳层 gap 端口兜底刷新', async () => {
+    subscribeByOrdinal.mockResolvedValueOnce(fullReply())
+    setSubscriptionPorts({ subscribe: vi.fn(), replay, subscribeByOrdinal })
+    await subscribeSessionFromOrdinal(SID, 2, 'reconnect')
+
+    subscribeByOrdinal.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 8, gap: true })
+    resubscribeAll('reconnect')
+    await vi.waitFor(() => expect(gapPort).toHaveBeenCalledWith(SID))
+  })
+})

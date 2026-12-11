@@ -248,7 +248,7 @@ const errorLine = computed(() => {
         >
           <span
             v-if="owningChangeset"
-            class="shrink-0 rounded-sm px-1 py-0.5 font-mono text-[length:var(--text-2xs)] font-semibold"
+            class="shrink-0 rounded-sm px-1 py-0.5 font-mono text-[length:var(--m-text-cap)] font-semibold"
             :class="c.status === 'added' ? 'bg-success-soft text-success' : c.status === 'deleted' ? 'bg-danger-soft text-danger' : c.status === 'unmerged' ? 'bg-warn-soft text-warn' : 'bg-info-soft text-info'"
             :aria-label="badgeLabel(c.status)"
             data-testid="diff-review-badge"
@@ -290,8 +290,8 @@ const errorLine = computed(() => {
            文案 + 错因摘要小字，只读无动作）+ 文件内容 -->
       <template v-else-if="state.kind === 'preview'">
         <p class="mb-2 text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="diff-review-state">{{ stateLine }}</p>
-        <p v-if="state.gitError" class="mb-2 font-mono text-[length:var(--text-xs)] break-all text-neutral-dim" data-testid="diff-review-git-error">{{ state.gitError }}</p>
-        <pre class="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-sm bg-bg-input p-2 font-mono text-[length:var(--text-xs)] leading-[1.5] text-neutral-fg" data-testid="diff-review-preview">{{ state.content }}</pre>
+        <p v-if="state.gitError" class="mb-2 font-mono text-[length:var(--m-text-cap)] break-all text-neutral-dim" data-testid="diff-review-git-error">{{ state.gitError }}</p>
+        <pre class="max-h-[50vh] overflow-auto whitespace-pre-wrap break-all rounded-sm bg-bg-input p-2 font-mono text-[length:var(--m-text-cap)] leading-[1.5] text-neutral-fg" data-testid="diff-review-preview">{{ state.content }}</pre>
         <p v-if="state.truncated" class="mt-1 text-[length:var(--m-text-sub)] text-neutral-dim" data-testid="diff-review-truncated">{{ t('mobile.diffReview.previewTruncated') }}</p>
       </template>
 

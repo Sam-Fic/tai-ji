@@ -45,9 +45,11 @@ import {
   RETRY_RULES_CONFIG_REL_CONST,
   RETRY_RULES_EXT_PKG_NAME,
   RETRY_RULES_STARTUP_CONFIG_PATH,
+  PSP_STORE_SEGMENT_CONST,
   extractConfigRelJoinSegments,
   extractConfigPathTemplateSegments,
   extractStartupConfigPath,
+  pspUsesStoreSegmentConst,
 } from '../check-artifact-dir-formula-sync.mjs'
 import { expectGuardDirectRunPasses, makeGuardMirror } from './helpers/guard-mirror.mjs'
 
@@ -165,6 +167,19 @@ ${decl}`, RUNTIME_PATTERN_CONST).value).toBe(DEFAULT_REGEX)
     expect(extractViewTreeRootSegment(`const outDir = join(dataRoot(), 'ext-sessions', resolved.sessionId)`).error).toBeDefined()
     expect(extractViewFileSegment(`const outPath = join(target, 'session-view.txt')`).error).toBeDefined()
     expect(extractViewSessionIdRegex(`if (!${DEFAULT_REGEX}.test(sessionId)) {`).error).toBeDefined()
+  })
+
+  it('域 11 提取器：守望公式经树根段常量拼路径判定（重写死字面量判 false）', () => {
+    const src = [
+      `export function getQuotaWatchDir(dataDir: string, sessionId: string): string {`,
+      `  assertPiSessionId(sessionId)`,
+      `  return joinPath(dataDir, ${PSP_STORE_SEGMENT_CONST}, sessionId, QUOTA_WATCH_DIRNAME)`,
+      `}`,
+    ].join('\n')
+    const block = extractFunctionBlock(src, 'export function getQuotaWatchDir')
+    expect(pspUsesStoreSegmentConst(block.text)).toBe(true)
+    expect(pspUsesStoreSegmentConst(`  return joinPath(dataDir, 'ext-sessions', sessionId, QUOTA_WATCH_DIRNAME)`)).toBe(false)
+    expect(pspUsesStoreSegmentConst(`  return join(dataDir, ${PSP_STORE_SEGMENT_CONST}, sessionId, QUOTA_WATCH_DIRNAME)`)).toBe(false)
   })
 
   it('第九组提取器：双形态 join 常量 / getConfigPath 泛化模板 / startupConfig path（形态不符报 error）', () => {
@@ -469,6 +484,30 @@ const llmSharedConfigSrc = ({ configSeg = 'config', fileSuffix = '-ext-config.js
 const retryRulesExtPkgJson = ({ path = 'config/retry-rules-ext-config.json' } = {}) =>
   JSON.stringify({ taiji: { startupConfig: [{ path }] } })
 
+// 第十组（域 11，dmg-r1-6）fixture：provider-store-paths 守望目录公式（树根段常量 /
+// assertPiSessionId 内联正则 / joinPath 三段拼路径；drift 注入任一字面量观察域 11 各轴红）
+const providerStorePathsSrc = ({ storeSegment = 'ext-sessions', regex = DEFAULT_REGEX, useConst = true } = {}) =>
+  [
+    `export const ${PSP_STORE_SEGMENT_CONST} = '${storeSegment}'`,
+    ``,
+    `/** 守望状态/结果/日志所在域名目录。 */`,
+    `export const QUOTA_WATCH_DIRNAME = 'quota-watch'`,
+    ``,
+    `function assertPiSessionId(sessionId: string): void {`,
+    `  if (!${regex}.test(sessionId)) {`,
+    `    throw new Error('invalid sessionId (path traversal blocked): ' + sessionId)`,
+    `  }`,
+    `}`,
+    ``,
+    `export function getQuotaWatchDir(dataDir: string, sessionId: string): string {`,
+    `  assertPiSessionId(sessionId)`,
+    useConst
+      ? `  return joinPath(dataDir, ${PSP_STORE_SEGMENT_CONST}, sessionId, QUOTA_WATCH_DIRNAME)`
+      : `  return joinPath(dataDir, 'ext-sessions', sessionId, QUOTA_WATCH_DIRNAME)`,
+    `}`,
+    ``,
+  ].join('\n')
+
 /**
  * tmp mirror 工厂：目录布局对齐守卫 ROOT 相对路径（packages/shared/src、extensions/taiji/
  * system-prompt/src、packages/runtime/src/infra/pi、extensions/universal/base-tool-enhance/
@@ -476,7 +515,7 @@ const retryRulesExtPkgJson = ({ path = 'config/retry-rules-ext-config.json' } = 
  * overrides 覆盖任一侧公式（漂移注入点），missing 指定不落盘的文件。root/落盘/清理/
  * 守卫副本装置见 guard-mirror.mjs。
  */
-function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, missing = [] } = {}) {
+function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, missing = [] } = {}) {
   return makeGuardMirror({
     prefix: 'artifact-formula-fx-',
     files: {
@@ -495,6 +534,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'packages/pi-subagent-cli/src/retry-rules-classification.ts': engineRetryRulesSrc(retryRulesEngine),
       'extensions/shared/llm-shared/src/config.ts': llmSharedConfigSrc(llmShared),
       'extensions/universal/retry-rules/package.json': retryRulesExtPkgJson(retryRulesPkg),
+      'packages/extension-protocol/src/provider-store-paths.ts': providerStorePathsSrc(psp),
     },
     missing,
     script: SCRIPT,
@@ -538,6 +578,10 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       expect(r.stdout).toContain(`retry-rules 路径公式 config 段三方一致（'config'，runtime 写侧 ↔ 引擎读侧 ↔ extension 读侧泛化公式）`)
       expect(r.stdout).toContain(`retry-rules 路径公式文件段三方一致（'retry-rules-ext-config.json'，写侧 ↔ 引擎读侧 ↔ 泛化模板 pkg='${RETRY_RULES_EXT_PKG_NAME}' 实例化）`)
       expect(r.stdout).toContain(`retry-rules startupConfig path 一致（'config/retry-rules-ext-config.json'，package.json ${RETRY_RULES_STARTUP_CONFIG_PATH} ↔ 运行时读写公式）`)
+      // 第十组（域 11，dmg-r1-6）：provider-store-paths 守望目录公式镜像
+      expect(r.stdout).toContain(`域 11 存储树根段一致（'ext-sessions'，shared ↔ extension-protocol 守望公式镜像）`)
+      expect(r.stdout).toContain(`域 11 sessionId 校验正则一致（${DEFAULT_REGEX}，shared 正则第四对拍方）`)
+      expect(r.stdout).toContain(`域 11 镜像 getQuotaWatchDir 经 ${PSP_STORE_SEGMENT_CONST} 拼路径（无旁路字面量）`)
     } finally {
       fx.cleanup()
     }
@@ -765,6 +809,53 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       expect(r.status).toBe(1)
       expect(r.stderr).toContain(`域 10 簿记 sessionId 正则漂移: shared paths='/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/' vs shared archive='/^[A-Za-z0-9_-]+$/'`)
       expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（域 11 守望公式镜像树根段与 shared 常量不一致）→ exit 1，报双侧值（dmg-r1-6 轴非恒绿）', () => {
+    const fx = makeMirror({ psp: { storeSegment: 'ext-session' } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain(`域 11 存储树根段漂移: shared='ext-sessions' vs 镜像='ext-session'`)
+      expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（域 11 守望公式镜像 sessionId 正则与 shared 不一致）→ exit 1，报双侧值', () => {
+    const fx = makeMirror({ psp: { regex: '/^[A-Za-z0-9_-]+$/' } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain(`域 11 sessionId 校验正则漂移: shared=${DEFAULT_REGEX} vs 镜像=/^[A-Za-z0-9_-]+$/`)
+      expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（域 11 镜像旁路常量重写死字面量）→ exit 1（证明域 11 常量使用轴非恒绿）', () => {
+    const fx = makeMirror({ psp: { useConst: false } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain(`镜像 getQuotaWatchDir 未经 ${PSP_STORE_SEGMENT_CONST} 拼路径`)
+      expect(r.stderr).toContain('重写死字面量会被本守卫漏掉漂移')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('域 11 镜像源文件缺失 → exit 1，报 provider-store-paths 缺失路径', () => {
+    const fx = makeMirror({ missing: ['packages/extension-protocol/src/provider-store-paths.ts'] })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('extension-protocol provider-store-paths 源文件 缺失')
     } finally {
       fx.cleanup()
     }

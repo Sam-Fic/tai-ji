@@ -2,11 +2,11 @@
 //
 // pi 半区投递端口主体（设计 .tmp/tech-design/unified-delivery.md §3.7 组件表）：
 // 把 pi 扩展运行时端口接线成 @zhushanwen/session-delivery v3 内核的 port 半区
-// 装配——custom 投递路径唯一执行者。与账本（notify-ledger）的四步生命周期逐条对位：
+// 装配——custom 投递路径唯一执行者。与记录集（notify-ledger）的四步生命周期逐条对位：
 //   ① record（受理前落盘）→ deliver 入口 appendEntry（outbox，plain entry）；
 //   ② deliver（投递）→ 内核 on-accept 受理即出站 → pi.sendMessage 直达唯一队列
 //     （两档出队由 pi 原生 steer/followUp 队列承载，本端口零注入时机代码——提交
-//     侧缓冲只决定「何时把账交给内核」，不持注入队列、零自建出队机制）；
+//     侧缓冲只决定「何时把记录交给内核」，不持注入队列、零自建出队机制）；
 //   ③ ack（处理完毕）→ message_end 事件命中 details.deliveryId → 内核
 //     confirmDeliveredByProof → 内核终局 store.ack → appendEntry(ack)；
 //   ④ replay（重启恢复）→ session_start 差集重放（outbox − delivered − ack）。
@@ -22,7 +22,7 @@
 //     一次 sendMessage 入队（同组多成员近同时到达时仍是合法批形态——分组放行
 //     语义保留，窗口等待已删）；
 //   - 外部通道组（workflow-result / managed-session-notify 等）：逐条提交、逐条
-//     消息（账本 [u9] 分组规则——batch 合并形态对外部通道无消费契约）。
+//     消息（记录集 [u9] 分组规则——batch 合并形态对外部通道无消费契约）。
 // [subagent-observability §3.3.7③] 攒批窗（60s 滑动窗口 + mergeBuffer +
 // wantMerge 判定 + MERGE_WINDOW_MS 定时器）整机制退役删除——所有通知边沿即投；
 // 省 token 价值由 collect_results 批量收取能力取代。保留边界（防误删）：内核
@@ -31,7 +31,7 @@
 // collect 挂起子系统、journal 差集重放——全部保留。
 // 分组放行的不变量：内核 queued 集恒来自单次单组放行 → 内核 doSend 的合批产物恒
 // 单通道——批组隔离不依赖时序巧合（混批窗口结构性消除；残余边界见 pumpDirect
-// 注释）。账目/幂等/回执/ack 全程逐条（成员各自独立内核条目，
+// 注释）。记录/幂等/回执/ack 全程逐条（成员各自独立内核条目，
 // items[].deliveryId 逐项对位），合批只发生在注入形态。
 //
 // ── compaction 防御（§3.8 提交侧等待）────────────────────────
@@ -133,11 +133,11 @@ function getSlot(): DeliveryPortSlot {
  * ——内核态按 session 重建，防跨 session 重投）。
  * 调用方随后应调 handle.recover() 完成差集重放（装配点接线）。
  *
- * 出站交接（重绑双投窗口封住）：dispose 前取走前驱「in-flight（已交递 pi，注入由
+ * 出站交接（重绑双投窗口封住）：dispose 前取走前驱「delivering（已交递 pi，注入由
  * pi 侧异步完成）」的已受理 id 集合交接给后继预占——session_start 对同会话连发两次
  * （真机实证，10ms 级间隔）时，前驱在两次 bind 间隙受理并出站的条目（如 subagent
  * 域对账补投）尚未产生送达凭据，后继构造期扫描只见「outbox 无凭据」→ recover 重放
- * = 同一条通知双投（A4 真机实证 recoveryReplays=1 + notify=2）。in-flight 条目由
+ * = 同一条通知双投（A4 真机实证 recoveryReplays=1 + notify=2）。delivering 条目由
  * pi 侧必达注入，重放对它们是纯重复；预占后后继 recover 跳过、条目留 state.outbox，
  * 凭据若最终未落地由后续 rebind 的重放兜底（跨进程重启无前驱可交接，崩溃恢复通道
  * 不变）。queued / failed（未出站——dispose 丢弃）不在交接集合，后继重放恢复语义
@@ -225,6 +225,27 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
     hasTerminal(id: string): boolean {
       return state.ackedIds.has(id) || state.deliveredIds.has(id);
     },
+    loadAll(): {
+      records: readonly DeliveryStoreRecord[];
+      okIds: readonly string[];
+      corruptLines: number;
+      legacySettledIds: readonly string[];
+    } {
+      // 本端口介质 = session entry（outbox − delivered − ack 差集重放），无磁盘
+      // JSONL 行型：records 取 outbox 全量（含终局项，供重扫不丢承诺）；okIds 恒空
+      // （本通道重放不依赖已证实索引，送达事实由 message_end 回执即 ack 承载）；
+      // corruptLines 恒 0（无行解析面）；legacySettledIds 恒空（无历史 ack 行迁移面）。
+      return {
+        records: [...state.outbox.values()].map(toStoreRecord),
+        okIds: [],
+        corruptLines: 0,
+        legacySettledIds: [],
+      };
+    },
+    markOk(_id: string): void {
+      // 有意 no-op：ok 是可丢加速索引，只服务磁盘 JSONL 重放的标记完成；本端口重放
+      // 以 session_start 差集裁决（outbox − delivered − ack），写入 ok 反而制造第二事实源。
+    },
   };
 
   /**
@@ -247,7 +268,7 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
       }
       // 提交侧 compaction 等待（§3.8）的第二道防线：pump 的缓冲挂起是常态路径
       // （提交前统一预检），本检查覆盖「提交同步链与 compaction 边沿交叠」的
-      // 残余窗口。标记 true 即留账（内核 retain）等唤醒边沿重投。
+      // 残余窗口。标记 true 即保留记录（内核 retain）等唤醒边沿重投。
       if (deps.isCompacting()) {
         return { accepted: false as const, deferred: "compaction-wait" as const };
       }
@@ -267,7 +288,7 @@ function createKernelAssembly(deps: KernelAssemblyDeps): { kernel: ReturnType<ty
           { deliverAs, triggerTurn: true },
         );
       } catch (err) {
-        // 注入类失败不吞咽（§3.7 失败行）：计数 + 上抛 → 内核首败 → retain 留账
+        // 注入类失败不吞咽（§3.7 失败行）：计数 + 上抛 → 内核首败 → retain 保留记录
         buckets.settleRejected += 1;
         emitBucketLog(host, "settleRejected", buckets.settleRejected);
         throw err;
@@ -550,9 +571,9 @@ export function createDeliveryPort(
    * 显式覆写的失败保留策略（deliver opts.onFailure → submitToKernel 的单次传递）：
    * 条目在提交缓冲期（compaction 挂起等提交期悬置；攒批窗已删 §3.3.7③）暂存 id → policy，提交内核时
    * 消费并摘除。不进 JournalRecord / outbox schema（§3.7 耐久职责行 schema 定形，
-   * 策略是提交时选项非账目字段）。重放重建的条目不在册（缺省 retain）：forget
+   * 策略是提交时选项非记录字段）。重放重建的条目不在册（缺省 retain）：forget
    * 条目首败即 discard 落终局列、不在重放差集；「首败前崩溃」的残留条目重放按
-   * retain 重投（通知域安全侧，多留账不丢不重）。
+   * retain 重投（通知域安全侧，多保留记录不丢不重）。
    */
   const failurePolicies = new Map<string, DeliveryFailurePolicy>();
 
@@ -725,7 +746,7 @@ export function createDeliveryPort(
     // 等待集 ≠ ∅ → 挂起缓冲（不进内核，push 管线零感知）+ 唤醒等待器；否则 push
     // 现状零变化。分流命中 debug 留痕：挂起条目对 push 读面（对话流/事件流）完全
     // 不可见，无留痕时「受理成功但消息未出站」无从与下游断裂区分（A15 排障
-    // 9 轮迷路于此）。
+    // 9 回合迷路于此）。
     if (collectKeys !== undefined && collectKeys.length > 0 && collectFace.hasWaiterFor(collectKeys)) {
       host.logger.debug("delivery-port accepted entry suspended by collect waiter (redelivery deferred until consume/collectRelease)", {
         detail: { id, collectKey: [...collectKeys] },
@@ -833,7 +854,7 @@ export function createDeliveryPort(
 
   /**
    * 重绑交接面（bindDeliveryPort 专用，dispose 前调用）：内核 entriesFull 快照中
-   * state=in-flight 的已受理 id 集。in-flight = 已交递 pi（sendMessage 完成，注入
+   * state=delivering 的已受理 id 集。delivering = 已交递 pi（sendMessage 完成，注入
    * 由 pi 侧异步完成）——pi 持有必达，后继重放对它们构成同条通知双投（A4 真机实证
    * recoveryReplays=1 + notify=2），交接预占封住；queued（merge-commit-hold 残留）
    * 与 failed（retain 留守）未出站——dispose 丢弃后由后继重放恢复，不在交接集合。
@@ -841,7 +862,7 @@ export function createDeliveryPort(
   function takeInFlightHandoff(): ReadonlySet<string> {
     const handoff = new Set<string>();
     for (const entry of kernel.entriesFull().active) {
-      if (entry.state === "in-flight") handoff.add(entry.id);
+      if (entry.state === "delivering") handoff.add(entry.id);
     }
     return handoff;
   }
@@ -850,9 +871,9 @@ export function createDeliveryPort(
     if (disposed) return 0;
     let replayed = 0;
     for (const rec of state.outbox.values()) {
-      // 幂等（账本 recover 的 items.has 同判）：本实例已受理（缓冲中 / 已交内核）
-      // 的 id 不重建——重放后条目处于 in-flight 等回执（未终局、仍在差集）时，
-      // 二次 recover 不得重复入账重投。
+      // 幂等（记录集 recover 的 items.has 同判）：本实例已受理（缓冲中 / 已交内核）
+      // 的 id 不重建——重放后条目处于 delivering 等回执（未终局、仍在差集）时，
+      // 二次 recover 不得重复写入记录重投。
       if (seenIds.has(rec.id)) continue;
       if (state.ackedIds.has(rec.id) || state.deliveredIds.has(rec.id)) continue;
       seenIds.add(rec.id);

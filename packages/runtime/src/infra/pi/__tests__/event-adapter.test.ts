@@ -406,6 +406,14 @@ describe('translate 检查分支（marker 帧恒零产出）', () => {
     expect(events).toHaveLength(0)
   })
 })
+describe('零翻译事件仍触发 interpret', () => {
+  it('bash_execution_update 零产出也调用 interpret([])，保证尾读 tick 执行', () => {
+    const { interpret, emit } = makeAdapter()
+    emit({ type: 'bash_execution_update', toolCallId: 'bash-1', output: 'partial' })
+    expect(interpret).toHaveBeenCalledTimes(1)
+    expect(interpret).toHaveBeenCalledWith([])
+  })
+})
 describe('attach 旁路（路由 + 生效回执）', () => {
   it('合法报告 → sink 以连接 sessionId 路由 → 回 JOURNAL_REPORT_ACK（D7 生效回执）', () => {
     const calls = makeSink(true)
@@ -764,7 +772,8 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { kind: 'record-reconcile-trigger' },
     ])
 
-    // entry_appended：main = W18 派生缓存失效（record-entry-appended）
+    // entry_appended：main = W18 派生缓存失效（record-entry-appended）；entry 本体由尾读
+    // 确认承载（文件行直通），适配层只产失效信号（filelog-retire 退役 chat-log-entry 记录事件）
     const appended = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'subagent-record' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
@@ -803,7 +812,12 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
       { type: 'entry_appended', entry: { type: 'custom', customType: 42 } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,
     )
-    expect(events).toEqual([{ kind: 'noop' }, { kind: 'trace-trigger', trigger: 'entry_appended' }])
+    // customType 非 string = 第三方脏数据：不产失效信号（W18 收窄保留）；
+    // entry 本体经尾读确认进投影（文件行直通），适配层不再产记录事件（noop 占位保留）
+    expect(events).toEqual([
+      { kind: 'noop' },
+      { kind: 'trace-trigger', trigger: 'entry_appended' },
+    ])
   })
 
   it('非触发事件不追加 trace-trigger（组合点只注册三事件，检查不扩大）', () => {
@@ -908,10 +922,18 @@ describe('EventAdapter TTFT 锚点翻译（composer-genstats-ttft U2）', () => 
   it('E3: error 子类型产 message.stream_error 不产 llm-first-output（错误流非输出信号）', () => {
     // wire 真实字段 = {reason, error:{errorMessage}}（PiErrorSubEvent，dev RT-2#2 修复后的读取路径）
     const events = translate(messageUpdate({ type: 'error', reason: 'error', error: { errorMessage: 'boom' } }), 's1')
-    expect(events).toEqual([{
+    // [chat-log T-b2] stream-error 提示行记录化双发：message.stream_error 帧（错误气泡呈现）
+    // + message.notice{kind:'stream-error'} 记录帧（该事实的日志载体，重同步可达）
+    expect(events).toHaveLength(2)
+    expect(events[0]).toEqual({
       kind: 'message',
       message: { type: 'message.stream_error', payload: { sessionId: 's1', content: 'boom', kind: 'error' } },
-    }])
+    })
+    expect(events[1]!.kind).toBe('message')
+    expect((events[1] as { message: { type: string; payload: Record<string, unknown> } }).message.type).toBe('message.notice')
+    expect((events[1] as { message: { payload: Record<string, unknown> } }).message.payload).toMatchObject({
+      sessionId: 's1', kind: 'stream-error', text: 'boom',
+    })
   })
 
   it('E4 回归：message_update 子事件缺 assistantMessageEvent 仍 noop（防御分支不变）', () => {

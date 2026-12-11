@@ -1125,3 +1125,52 @@ describe('chat-flow-v2 G9 长叶: 切换行序锚边界', () => {
     expect(blocks[3].text()).toContain('已切换模型')
   })
 })
+
+// ── turn-changeset（并入自 turn-changeset.test.ts）────────────────────────
+//
+// Turn 变更集卡（ChangeSetCard）归属：工具轮 assistant 带 fileChanges 渲染卡片，末轮
+// assistant 无字段时卡片不缺席。test-growth files 棘轮并簇并入（宿主 = Turn 组件单测
+// 主文件，同挂 Turn + 同 vue-i18n mock 字典）。零新增 vi.mock——复用本文件顶部既有
+// mock 与 NOW；CS_SID 是本节会话 id（本文件已有 SID，按 _mN 后缀惯例改名）。
+const CS_SID = 'turn-changeset-session'
+
+describe('Turn 变更集卡归属', () => {
+  it('工具轮 assistant 带 fileChanges、末轮 assistant 无字段时仍渲染卡片', () => {
+    const turn: MessageTurn = {
+      index: 1,
+      user: { id: 'u1', role: 'user', content: 'hi', status: 'complete', timestamp: NOW },
+      assistants: [
+        {
+          id: 'a-tool',
+          role: 'assistant',
+          content: '工具轮',
+          status: 'complete',
+          timestamp: NOW,
+          fileChanges: [{ filePath: 'a.ts', status: 'modified', addLines: 2, delLines: 1 }],
+        },
+        { id: 'a-final', role: 'assistant', content: '最终回复', status: 'complete', timestamp: NOW + 1 },
+      ],
+      isStreaming: false,
+      hasFoldable: false,
+    }
+    const wrapper = mount(Turn, {
+      props: { turn, sessionId: CS_SID, isLastTurn: false },
+      global: {
+        provide: mockChatProvide({ isExpanded: () => false }),
+        stubs: {
+          UserBubble: true,
+          TurnMeta: true,
+          TurnSummary: true,
+          ChangeSetCard: {
+            props: ['fileChanges', 'status', 'sessionId'],
+            template: '<div data-testid="change-set-card">{{ fileChanges.length }}:{{ sessionId }}</div>',
+          },
+          MarkdownRenderer: { props: ['content'], template: '<div>{{ content }}</div>' },
+        },
+      },
+    })
+    const card = wrapper.find('[data-testid="change-set-card"]')
+    expect(card.exists()).toBe(true)
+    expect(card.text()).toBe(`1:${CS_SID}`)
+  })
+})

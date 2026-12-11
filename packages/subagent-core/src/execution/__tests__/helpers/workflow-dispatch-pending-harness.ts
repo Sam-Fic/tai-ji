@@ -2,7 +2,7 @@
 //
 // workflow 派发登记用例（出生侧 + 复活侧，均住
 // orchestration/__tests__/workflow-dispatch-pending-register.test.ts〔原两文件分立，
-// test-growth 棘轮并簇后出生节随迁编排域〕）共享的 mock 型 harness。抽出的动因是
+// test-growth 棘回合并簇后出生节随迁编排域〕）共享的 mock 型 harness。抽出的动因是
 // 去重：两文件的 makeDeps/夹具原为逐字复制（metrics 门 duplication warn 29×2 /
 // 24×2 的来源），单点后各自只保留 vi.mock 注册与用例本体。
 //
@@ -16,7 +16,7 @@ import { DEFAULT_ENGINE_ID } from "../../engine/registry.ts";
 import type { EnginePort, EngineRunResult } from "../../engine/port.ts";
 import type { AgentOutcome } from "../../engine/types.ts";
 import { createRecord } from "../../persistence/execution-record.ts";
-import type { AgentResult, ExecutionRecord } from "../../domain/record-model.ts";
+import type { AgentResult, RecordExecutionState } from "../../domain/record-model.ts";
 import type { ExecutionNestingContext } from "../../engine/common/nesting-guard.ts";
 import type { NotifyHost } from "../../notify/notify-host.ts";
 import type { ResolvedIdentity } from "../../service/record-access.ts";
@@ -31,7 +31,7 @@ import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 export const PARENT_RUN_ID = "run-pending-reg";
 
 /** workflow 形态 record（origin + parentRunId 注入；id 前缀由调用方给）。 */
-export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): ExecutionRecord {
+export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): RecordExecutionState {
   return {
     ...createRecord(id, {
       agent: "general-purpose",

@@ -23,6 +23,19 @@ import type { ProviderId } from '@taiji/shared'
  */
 export type PiMessage = unknown
 
+/**
+ * agent 跨会话文本的内部 custom_message 载荷（card-09-2 §3.5）。
+ *
+ * content 是原样正文（来源标注只进 details，不进 content/LLM）；details 由契约层
+ * assertCrossSessionSendDetails 产出；deliverAs 由投递意图映射（不传 = 目标 idle 分支持续
+ * 由扩展侧决定）。pi 私有词只停留在本 port 与 infra 实现层。
+ */
+export interface CrossSessionCustomMessagePayload {
+  content: string
+  details: unknown
+  deliverAs?: 'steer' | 'followUp'
+}
+
 /** pi 事件监听器：接收原始 pi 事件（动态 JSON），由 EventAdapter 翻译成 ServerMessage。 */
 export type PiEventListener = (event: PiMessage) => void
 
@@ -146,6 +159,15 @@ export interface IPiEngine {
    * - 'followUp'：streaming 时入队，run 结束后注入（等价于 pi followUp）
    */
   prompt(content: string, images?: Array<{ data: string; mimeType: string }>, streamingBehavior?: 'steer' | 'followUp'): Promise<PiMessage>
+  /**
+   * 发送 agent 跨会话 custom_message（send_to_session 专用）。
+   *
+   * 经 pi RPC 内部命令桥落到 target session 的 custom_message entry（details 落盘但不进
+   * LLM）。实现必须先用 getCommands() 确认内部命令已注册，缺失即 fail-closed 抛错——
+   * 绝不把 base64 帧当普通用户文本发给模型。送出不传 streamingBehavior，忙时投递语义
+   * 由 payload.deliverAs 在扩展进程内按 pi sendCustomMessage 分支决定。
+   */
+  sendCustomMessage(payload: CrossSessionCustomMessagePayload): Promise<PiMessage>
   abort(): Promise<PiMessage>
   steer(content: string): Promise<PiMessage>
   followUp(content: string): Promise<PiMessage>

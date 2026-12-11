@@ -87,6 +87,11 @@ for (const k of Object.keys(STOCK)) STOCK[k] = '存量：二波清单外文件�
 
 const EXEMPT = {
   ...STOCK,
+  // chat-log static-scan-base helper（filelog 完备性机检的增量扫描底座）：diffFromBase =
+  // execFileSync('git', ['diff', '--name-only']) 只读基线判定（tree-plant root 记录优先），
+  // 毫秒级确定性返回、无进程等待窗口、无网络——非「真进程面」用例形态（C05-F1 mkfifo
+  // 同款豁免取向）。测试文件按分支原形态 import 门控符号；helper 路径在此登记豁免。
+  'packages/core/probes/chat-log/static-scan-base.mjs': 'X1 豁免（只读 git diff 基线扫描，确定性非真进程面）',
   // resume-retry 用户取消用例（0.13.9 CI 归因改造：固定 80ms 盲等在慢 CI 上早于
   // create/send 落账 → create×0 假失败）：取消前等 fake app-server 子进程把 create/send
   // 写进流水文件——journal 是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；
@@ -145,12 +150,27 @@ const EXEMPT = {
   // 同上形态：remote-hosts 存档路径被换成 FIFO（含符号链接指向 FIFO）时 RemoteHostStore
   // 构造不得阻塞（main.ts 模块顶层构造，阻塞即应用启动卡死），被测物 = 读前 lstat 降级路径。
   'apps/electron/main/test/remote-link-host-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（存档路径为 FIFO 时启动不得阻塞的降级回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
+  // 同上形态：attachment-store 的 sidecar FIFO 占位用例（RV2-1 删除路径补口回归）：
+  // segments.json 被换成 FIFO 时 removeAttachment 不挂死、按 unverifiable 保守拒删，
+  // 被测物 = 读侧 readRegularFileSync 守卫对 FIFO 的降级路径（裸 readFileSync 会永久阻塞，
+  // 目录占位无法区分新旧实现，只有 FIFO 能复现挂起缺陷形态）；同步建一个 FIFO 即返回，
+  // 确定性零外部依赖；挂集成门控会让默认档失去该防御回归。
+  'packages/runtime/src/services/session/__tests__/attachment-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造 sidecar 占位本身是被测物（删除路径 FIFO 挂死防线回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
   // —— ④ performance.now 非断言性消费：轮询时钟（fake Date 用例下 Date.now 冻结的替代），非性能断言 ——
   // —— 检查器黑盒自测（spawn 检查脚本本体，亚秒级） ——
   'scripts/__tests__/check-test-extremes.test.mjs': '本检查器黑盒自测（spawn 检查器本体，单处 <300ms）',
   'scripts/__tests__/check-test-blind-wait.test.mjs': '盲等检查器黑盒自测（每处 spawn <300ms，裁决保留）',
+  'scripts/__tests__/check-mock-cycle.test.mjs': 'mock 求值环检查器黑盒自测（spawn 检查器本体，亚秒级）',
+  // mock 求值环检查器本体（helper 名含 mock 词被 helper 语境命中）：execFileSync 仅 git 只读调用
+  // （ls-files/grep 取扫描范围），确定性无进程等待窗口（static-scan-base 同款豁免取向）
+  'scripts/check-mock-cycle.mjs': 'X1 豁免：检查器本体的 git 只读调用（ls-files/grep 反查），确定性无等待窗口',
+  // pi-fixture 本体 = 真 pi 进程 fixture（消费方 equivalence 测试族挂 TAIJI_TEST_INTEGRATION/
+  // FAUX 门控）；execFileSync(ps) 为账本收割的 ppid 事实查询（一次性同步查询，非进程等待面）
+  'packages/runtime/src/__tests__/equivalence/pi-fixture.ts': 'X1 豁免：fixture 本体合法真进程面（消费方挂集成门控），execFileSync(ps) 为账本收割 ppid 事实查询',
+
   'scripts/__tests__/check-prompt-outposts.test.mjs': '出站调用点检查黑盒自测（fixture 由被测脚本常量生成，spawn 亚秒级）',
   'scripts/__tests__/check-domain-type-path.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
+  'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs': '宿主剥离键三方对账检查器黑盒自测（spawn 检查脚本本体，fixture 全在 tmpdir 自建自删，亚秒级确定性零外部依赖）',
   // —— X4 量级特征断言（非敏感性性能水位）：V1 批加载冷读计时看守 ——
   'packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts': '量级特征断言（X4 误报类）：拦批加载抑制失效的秒级回潮（设计锚点 11-12s 形态 vs 实测 3ms），阈值取毫秒级上界×两个数量级余量——机制坏了才红、负载波动不红；系启动设计 V1 验收的 CI 看守用例，挂门控会失去看守意义',
   // —— 重写 u-foundation 新增检查器黑盒自测（同款 spawn 本体形态，2026-10-31） ——
@@ -168,6 +188,7 @@ const EXEMPT = {
   // —— workspace 双布局定位（2026-11 普通仓库布局回退）：git 仅作 fixture 构建工具 ——
   'scripts/__tests__/merge-state.test.mjs': 'X1 豁免：git 仅作 fixture 构建工具（tmp 内 git init/worktree add 搭真实 .git 结构供 git-common-dir 回退解析，被测物 = findWorkspaceRoot/mainWorktreePath 纯函数逻辑，非进程语义）；确定性、整套 16 用例实测 1.4s；tmp 自建自删，手工伪造 .git 结构不可靠（git 内部结构有版本约束）且测的是假结构',
   'scripts/__tests__/check-global-slot-keys.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
+  'scripts/__tests__/check-workflow-scripts.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级；脚本内经 tsx/esm api 加载 TS 源是被测链路本身，tmp fixture 自建自删）',
   'scripts/__tests__/check-guide-contract-projection.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-infra-services-import.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-pi-subtree-shared-imports.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',

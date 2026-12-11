@@ -177,6 +177,13 @@ function injectRestored(sessionId = 's-respawn', attempts = 1): void {
     type: 'session.restored',
     payload: { sessionId, attempts },
   })
+  // [chat-log T-b2] 恢复横幅记录化：runtime 在恢复成功出口同发 session.restored 帧与
+  // message.notice{kind:'pi-respawn', variant:'restored'} 记录帧——投影归 core
+  // notice-record handler（本处模拟 runtime 的双发，与生产同构）
+  mockHolder.routeHandler!({
+    type: 'message.notice',
+    payload: { sessionId, key: 'n-respawn-test', kind: 'pi-respawn', variant: 'restored' },
+  })
 }
 
 function injectRestoreFailed(sessionId: string, willRetry: boolean): void {
@@ -344,17 +351,23 @@ describe('respawn 过渡态（T4 回流修复）', () => {
     const { useChat } = await import('@/composables/features/chat/useChat')
     await useChat().send('s-respawn', [{ type: 'text', text: 'hello during recovery' }])
 
-    // 恢复完成（无 session.restored 帧）后新 pi 开始处理：message_start 经恢复窗口订阅到达
+    // 恢复完成（无 session.restored 帧）后新 pi 开始处理：message_start 经恢复窗口订阅到达。
+    // [chat-log T-b2] 恢复横幅由 runtime notice 记录承载——join 路径下 runtime 同样在恢复
+    // 成功出口双发（session.restored 可能不入 ring，notice 记录帧照发），此处按生产同构补发。
     events.dispatchSession('s-respawn', {
       type: 'message.message_start',
       payload: { sessionId: 's-respawn', messageId: 'm-join' },
+    })
+    events.dispatchSession('s-respawn', {
+      type: 'message.notice',
+      payload: { sessionId: 's-respawn', key: 'n-join-respawn', kind: 'pi-respawn', variant: 'restored' },
     })
     await nextTick()
 
     // 过渡态收尾 + dead 复位（用户不再见 dead 终态屏，无需手动「重新打开」）
     expect(chatStore.isRespawnPending('s-respawn')).toBe(false)
     expect(sessionStore.list.find((s) => s.id === 's-respawn')?.status).toBe('idle')
-    // T4 恢复提示条入流（与 restored 帧路径同文案）
+    // T4 恢复提示条入流（notice{pi-respawn} 记录投影，与 restored 帧路径同文案）
     const msgs = chatStore.getMessages('s-respawn')
     const notice = msgs.find((m) => m.role === 'system' && (m.details as { variant?: string } | undefined)?.variant === 'restored')
     expect(notice).toBeDefined()

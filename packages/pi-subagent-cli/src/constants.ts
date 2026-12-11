@@ -14,6 +14,12 @@ export const PI_ADAPTER_VERSION = "1.0.0";
  *  tests/cross-package-contract.test.ts 检查）。 */
 export const SCHEMA_ENV_VAR = "PI_WORKFLOW_SCHEMA";
 
+/** [no-ask] 全托管派发时刻快照 env 键（写侧本地单源——本包依赖面不含
+ *  extension-protocol，读侧规范键名在该包 no-ask.ts 的 TAIJI_AGENT_NO_ASK，等值
+ *  由 subagent-core 的跨包对拍测试检查：subagent-core 双依赖齐全）。消费点 =
+ *  buildChildEnv（deny 剥除之后、noAsk=true 时写 "1"，同身份 env 写回先例形态）。 */
+export const NO_ASK_ENV_VAR = "TAIJI_AGENT_NO_ASK";
+
 /** schema env 上限的 KiB 数与每 KiB 字节数（E2BIG 防护）。 */
 const SCHEMA_ENV_MAX_KIB = 256;
 const BYTES_PER_KIB = 1024;

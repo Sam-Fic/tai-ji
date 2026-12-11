@@ -6,6 +6,9 @@ import {
 	type AskUserAnswers,
 	getAskUserAnswer,
 	getAskUserOther,
+	isNoAskActive,
+	NO_ASK_INTERCEPT_GUIDANCE,
+	NO_ASK_INTERCEPT_TEXT,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
@@ -278,6 +281,22 @@ Don't:
 				// 错误路径 throw（W4）：pi 只对 execute throw 置 isError:true，
 				// return {isError:true} 会被 agent-loop 丢弃（错误轮被标成功）。
 				throw new Error(`Error: ${validationError}`);
+			}
+
+			// 1.5 no-ask 全托管拦截（F7/E13）：置位时在校验后、headless 前固定文案正常返回。
+			// 形状约束（P2a）：非 throw、非 error 结果——软拦截不进工具报错审计；
+			// 不新增 intercepted 字段（E12 删除：折叠态 summary 已承载固定文案）。
+			// 激活谓词单源 = extension-protocol isNoAskActive（主进程 slot / 孙进程 env 快照同函数）。
+			if (isNoAskActive()) {
+				return {
+					content: [{ type: "text" as const, text: `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}` }],
+					details: {
+						questions: [],
+						answers: {},
+						cancelled: false,
+						summary: NO_ASK_INTERCEPT_TEXT,
+					} satisfies Result,
+				};
 			}
 
 			// 2. Headless 检查（spec FR-8）：mode 非 tui 非 rpc = 无交互通道。

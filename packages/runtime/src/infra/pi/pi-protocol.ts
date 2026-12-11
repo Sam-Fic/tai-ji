@@ -836,7 +836,6 @@ export const PI_EVENT_NAMES = [
   'agent_end',
   'turn_start',
   'turn_end',
-  'message_start',
   'message_update',
   'tool_execution_start',
   'tool_execution_update',
@@ -859,15 +858,18 @@ export const PI_EVENT_NAMES = [
 export type PiEventName = (typeof PI_EVENT_NAMES)[number]
 
 /**
- * 同形剔除集（事件名词表界定规则②，D5⑤）：与 taiji 内部词表同形的 6 词不进扫描词表
+ * 同形剔除集（事件名词表界定规则②，D5⑤）：与 taiji 内部词表同形的 7 词不进扫描词表
  * 防误报。构成（源码锚点逐项核实见设计 D5⑤②）：
  * - trace-trigger 联合判别值 3 词：message_end / agent_settled / entry_appended
  *  （services/session/types.ts PiTranslatedEvent 的 trigger 联合——pi 原始事件名作 taiji
  *   侧触发标签，已属 taiji 自有词表成员）；
  * - compaction_end 1 词（taiji 侧第四类触发信号 onTraceSync 传值；注意 taiji 侧判别值是
  *   连字符 'compaction-end'，pi 原词不是任何 taiji 类型的判别值）；
+ * - message_start 1 词（taiji filelog 记录 kind——TailReader 把 wire 帧
+ *   'message.message_start' 记成同尾段 kind 喂 InflightTracker，services 层按 kind 字面量
+ *   持有；语义是 taiji 自有记录词表成员，非直听 pi 事件流）；
  * - 通用词 2 词：status / error（taiji 通用词汇大面积同形）。
- * 剔除代价：这 6 词上的 L2 型泄漏（services 层直听 pi 原始事件流）检不住——残余防线分档
+ * 剔除代价：这 7 词上的 L2 型泄漏（services 层直听 pi 原始事件流）检不住——残余防线分档
  * 登记见设计 D5⑤②（trace-trigger 3 词有类型约束防线；compaction_end 无类型约束，防线
  * 强度最低，靠评审承接）。扩联合新增同形词时的归宿裁决入口 = 上方穷尽断言编译红。
  */
@@ -876,6 +878,7 @@ type PiEventNameHomoglyphExempt =
   | 'agent_settled'
   | 'entry_appended'
   | 'compaction_end'
+  | 'message_start'
   | 'status'
   | 'error'
 
@@ -891,8 +894,10 @@ export type PiEventNameDriftGuard = [
 
 /**
  * 消费侧具名出口（services 层引用 pi 事件名经此导入，字面量直写即违规——U3⑦
- * event-interpreter 5 处字面量改导入常量的载体）。值恒为词表成员（`satisfies` 写错词即
- * 编译红）；键 = taiji 侧语义名。仅登记现存消费词，新消费点按需补行。
+ * event-interpreter 5 处字面量改导入常量的载体）。值恒为 pi 事件判别值（`satisfies`
+ * 写错词即编译红）；口径取 PiEvent['type'] 而非 PiEventName——同形剔除词不在
+ * PI_EVENT_NAMES 值域内（如 message_start），仍是合法 pi 事件名。键 = taiji 侧语义名。
+ * 仅登记现存消费词，新消费点按需补行。
  */
 export const PI_EVENT = {
   agentStart: 'agent_start',
@@ -914,7 +919,7 @@ export const PI_EVENT = {
   turnEnd: 'turn_end',
   toolExecutionStart: 'tool_execution_start',
   toolExecutionEnd: 'tool_execution_end',
-} satisfies Record<string, PiEventName>
+} satisfies Record<string, PiEvent['type']>
 
 /** Any message that can arrive from pi (response or event). */
 export type PiAnyIncomingMessage =

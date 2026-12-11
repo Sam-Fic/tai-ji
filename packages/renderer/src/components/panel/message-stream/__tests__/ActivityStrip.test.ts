@@ -258,9 +258,9 @@ describe('ActivityStrip · 横线分隔行族形态（compacting 降级回归 + 
   it('count 口径：只计内核派生视图里「非 direct 且未 delivered」条目（direct 待确认气泡与已送达不计数）', async () => {
     setProjection(SID, [
       entry('u1', 'queued', 'queued'),
-      entry('u2', 'in-flight', 'steer'),
+      entry('u2', 'delivering', 'steer'),
       // direct（直发路径）的乐观气泡原位保留（不进队列区，D7），不计入
-      entry('d1', 'in-flight', 'direct'),
+      entry('d1', 'delivering', 'direct'),
       // 已送达：transcript 权威已入流，不计入
       entry('d2', 'delivered', 'steer'),
     ])
@@ -280,7 +280,7 @@ describe('ActivityStrip · 横线分隔行族形态（compacting 降级回归 + 
   })
 
   it('count=0：chip 不渲染，行仍在（压缩状态本身独立成立，A4）', async () => {
-    setProjection(SID, [entry('d1', 'in-flight', 'direct')])
+    setProjection(SID, [entry('d1', 'delivering', 'direct')])
     const { wrapper, row } = await mountCompactingStrip()
     expect(wrapper.find('[data-testid="activity-strip-flush-hint-compacting"]').exists()).toBe(false)
     expect(row.text()).not.toContain('·')

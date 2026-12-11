@@ -6,7 +6,7 @@
  * loadWorkflowsFromDir / makeRegistry / makeDeps / runWorkflowToSettled。
  *
  * runsDir 与 store 登记册由测试文件自持生命周期（beforeEach mkdtemp / afterEach
- * rmSync），仅经 bindRunStore 把本轮值借给 makeDeps——helpers 不拥有临时目录。
+ * rmSync），仅经 bindRunStore 把本回合值借给 makeDeps——helpers 不拥有临时目录。
  * registry 绕过说明（原两文件同款注释）：WorkflowScriptRegistryImpl 的扫描源是固定
  * 约定目录，无法指向任意路径；这里直接读 .js 文件 + 手动构造 WorkflowScript 包装为
  * 满足 WorkflowScriptRegistry 接口的自定义 registry。
@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { JsonlRunStore } from "../jsonl-run-store.ts";
 import {
+  lintScript,
   parseResourceMeta,
   runWorkflow,
   runSummary,
@@ -64,11 +65,11 @@ export type JsonSchema = {
   required?: string[];
 };
 
-// ── 本轮 session 目录 / store 登记册（bindRunStore 借入，测试文件自持生命周期） ──
+// ── 本回合 session 目录 / store 登记册（bindRunStore 借入，测试文件自持生命周期） ──
 let storeSessionDir = "";
 let stores: JsonlRunStore[] = [];
 
-/** 绑定本轮 session 目录与 store 登记册（测试文件 beforeEach 调用，afterEach 自清）。 */
+/** 绑定本回合 session 目录与 store 登记册（测试文件 beforeEach 调用，afterEach 自清）。 */
 export function bindRunStore(runsDir: string, createdStores: JsonlRunStore[]): void {
   storeSessionDir = runsDir;
   stores = createdStores;
@@ -219,7 +220,7 @@ export async function runWorkflowToSettled(
   if (!script || !script.available) {
     throw new Error(`workflow script not found or unavailable: ${name}`);
   }
-  const lintResult = script.validate();
+  const lintResult = lintScript(script.sourceCode);
   if (!lintResult.valid) {
     const errors = lintResult.findings
       .filter((f) => f.severity === "error")

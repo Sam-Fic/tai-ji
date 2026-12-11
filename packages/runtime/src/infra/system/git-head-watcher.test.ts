@@ -124,9 +124,12 @@ function repoObs(fx: Fixture): RepoObservation {
 }
 
 describe('GitHeadWatcher watch 事件链（HEAD 目录 + 500ms debounce）', () => {
-  // 事件注入确定性驱动（真实 fs.watch 事件到达链在下方集成门控组覆盖）：经
-  // watcherForTests 拿真实 FSWatcher 后 emit('change', ...)，与生产回调同一入口。
-  it('debounce 窗口内连发合并为一次放行（事件注入确定性驱动：过滤 / 排窗 / 合并 / 到点放行）', () => {
+  // 默认组三条用例都经 observe 真实挂载 fs.watch、经 forget/dispose 真实 close：macOS FSEvents
+  // 的 FSWatcher.close() 同步等待流拆卸，实测每 watcher 0.7~6s（darwin 25.6 纯 node 探针；
+  // coverage 插桩 + 多 worker 满载下更高）——断言本身同步零等待，但同步体墙钟可越过 vitest
+  // 默认 5s 预算被 withTimeout 的 microtask 墙钟检查判假超时。只放宽预算（与下方集成组 30s
+  // 同款），不改任何判据。
+  it('debounce 窗口内连发合并为一次放行（事件注入确定性驱动：过滤 / 排窗 / 合并 / 到点放行）', { timeout: 30_000 }, () => {
     const fx = makeRepo()
     const onGitEvent = vi.fn()
     const watcher = new GitHeadWatcher({ onGitEvent })
@@ -151,7 +154,7 @@ describe('GitHeadWatcher watch 事件链（HEAD 目录 + 500ms debounce）', () 
     watcher.dispose()
   })
 
-  it('observe 幂等：同一 cwd 重复登记不叠加 watcher', () => {
+  it('observe 幂等：同一 cwd 重复登记不叠加 watcher', { timeout: 30_000 }, () => {
     const fx = makeRepo()
     const watcher = new GitHeadWatcher({ onGitEvent: vi.fn() })
     watcher.observe(fx.repoCwd, repoObs(fx))
@@ -160,7 +163,7 @@ describe('GitHeadWatcher watch 事件链（HEAD 目录 + 500ms debounce）', () 
     watcher.dispose()
   })
 
-  it('非 repo 观测（headPath/gitDir undefined）不挂载；forget 收缩孤儿 dir 的 watcher', () => {
+  it('非 repo 观测（headPath/gitDir undefined）不挂载；forget 收缩孤儿 dir 的 watcher', { timeout: 30_000 }, () => {
     const fx = makeRepo()
     const watcher = new GitHeadWatcher({ onGitEvent: vi.fn() })
 

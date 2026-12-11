@@ -1,9 +1,9 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, RemoteAccessToggleResult, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
 import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
-  RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
+  RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_DISCOVER, RL_DISCOVER_RESULT, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
   PICK_DIRECTORY, PICK_FILE, OPEN_EXTERNAL, REVEAL_IN_FOLDER, GET_DATA_DIR,
   SHORTCUT, SHORTCUT_FORWARD,
@@ -237,8 +237,8 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   getRemoteAccessInfo(): Promise<RemoteAccessInfo>
   /** 轮换 remote token（main 重写文件即生效，不触发重启），返回最新连接信息 */
   rotateRemoteAccessToken(): Promise<RemoteAccessInfo>
-  /** 切换远程访问开关（开/关态变化且 runtime 在跑时触发重启），返回最新连接信息 + 是否已重启 */
-  setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessToggleResult>
+  /** 切换远程访问开关（免重启换绑，M2：ack 失败时 main 按四分派处置后 reject——in-flight/reverted-to 恢复点击前值，其余回查 /health 绑定面再落盘），返回最新连接信息 */
+  setRemoteAccessEnabled(enabled: boolean): Promise<RemoteAccessInfo>
   // ── 远程互连 RuntimeLink（desktop-remote-connect M1，rl:* 通道族）──
   // renderer 不发起出站 WS、不接触裸 token（hostInfo/token 面经 RemoteHostView 收窄；
   // connect 直连部件里的 token 是「上行交给 main」方向，不回传）。
@@ -255,6 +255,13 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   rlDisconnect(): Promise<void>
   /** 请求重启 runtime（remote 态 = runtime.restart 帧远端执行；local 态 = 委托本机重启）。 */
   rlRestartRuntime(): Promise<{ ok: true } | { ok: false; detail: string }>
+  /**
+   * 局域网扫描（用户触发一次性；desktop-remote-connect M2 B 期）：完成返回全量结果
+   * + 耗时；进行中重复触发被拒（reason in-flight，无并发第二扫描）。
+   */
+  rlDiscover(): Promise<import('@taiji/shared').RemoteDiscoverResult>
+  /** 订阅扫描发现的单台主机推送（渐进渲染提示；终态以 rlDiscover 快照对账）。 */
+  rlOnDiscoverResult(callback: (host: import('@taiji/shared').DiscoveredHost) => void): () => void
   /** 列出已保存主机（RemoteHostView[]，token 不离开 main 进程）。 */
   rlHostsList(): Promise<RemoteHostView[]>
   /** 保存主机记录（新建/编辑共用；编辑态 token 缺省 = 保留原值）。 */
@@ -499,6 +506,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke(RL_CONNECT, payload),
   rlDisconnect: () => ipcRenderer.invoke(RL_DISCONNECT),
   rlRestartRuntime: () => ipcRenderer.invoke(RL_RESTART_RUNTIME),
+  rlDiscover: () => ipcRenderer.invoke(RL_DISCOVER),
+  rlOnDiscoverResult: (callback: (host: import('@taiji/shared').DiscoveredHost) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, host: import('@taiji/shared').DiscoveredHost) => callback(host)
+    ipcRenderer.on(RL_DISCOVER_RESULT, handler)
+    return () => ipcRenderer.removeListener(RL_DISCOVER_RESULT, handler)
+  },
   rlHostsList: () => ipcRenderer.invoke(RL_HOSTS_LIST),
   rlHostsSave: (payload: { id?: string; name: string; host: string; port: number; token?: string }) =>
     ipcRenderer.invoke(RL_HOSTS_SAVE, payload),

@@ -17,6 +17,8 @@ import type { RemoteHostView, RemoteLinkStatus } from '@taiji/shared'
 const ipc = vi.hoisted(() => ({
   rlGetStatus: vi.fn(),
   rlOnStatusUpdated: vi.fn(),
+  rlDiscover: vi.fn(),
+  rlOnDiscoverResult: vi.fn(),
   rlConnect: vi.fn(),
   rlDisconnect: vi.fn(),
   rlRestartRuntime: vi.fn(),
@@ -52,8 +54,13 @@ let wrapper: VueWrapper | null = null
 let statusListener: ((s: RemoteLinkStatus) => void) | null = null
 
 /** mount + 打开对话框（手动表单路径），返回 composable 句柄 */
+const provideOverrides: Record<string, unknown> = {}
+
 async function mountOpened(preset?: RemoteLinkDialogPreset) {
-  wrapper = mount(RemoteLinkDialog, { attachTo: document.body })
+  wrapper = mount(RemoteLinkDialog, {
+    attachTo: document.body,
+    global: Object.keys(provideOverrides).length ? { provide: provideOverrides } : undefined,
+  })
   const rl = useRemoteLink()
   rl.openConnectDialog(preset)
   await flushPromises()
@@ -156,12 +163,13 @@ describe('表单面板', () => {
     expect(byTestId('remote-link-submit')).not.toBeNull()
   })
 
-  it('粘贴连接串一键填：合法串填入地址与令牌', async () => {
+  it('粘贴连接串一键填：地址变只读展示行（无地址框），令牌预填（M2 原型屏 4）', async () => {
     clipboardMock.readText.mockResolvedValue(`taiji-connect://${VALID_ADDR}/${VALID_TOKEN}`)
     await mountOpened()
     await byTestId('remote-link-paste')!.trigger('click')
     await flushPromises()
-    expect(inputValueOf('remote-link-addr-input')).toBe(VALID_ADDR)
+    expect(byTestId('remote-link-addr-input'), '粘贴成功后地址框不露').toBeNull()
+    expect(byTestId('remote-link-dlg-addr')?.text()).toBe(VALID_ADDR)
     expect(inputValueOf('remote-link-token-input')).toBe(VALID_TOKEN)
   })
 
@@ -291,7 +299,7 @@ describe('存档直连（preset.record）', () => {
 describe('关闭即清空表单与连接态', () => {
   /** 关闭后重开空表单，断言地址 / 令牌输入均为空 */
   async function expectReopenedFormEmpty(rl: ReturnType<typeof useRemoteLink>): Promise<void> {
-    rl.openConnectDialog({ savable: true }) // 设置页「手动输入」入口：无预填的空表单
+    rl.openConnectDialog() // 设置页「手动输入」入口：无预填的空表单
     await flushPromises()
     await nextTick()
     expect(inputValueOf('remote-link-addr-input')).toBe('')
@@ -316,12 +324,26 @@ describe('关闭即清空表单与连接态', () => {
     await expectReopenedFormEmpty(rl)
   })
 
-  it('粘贴预填后关闭对话框：再打开不残留预填的令牌', async () => {
+  it('粘贴预填后关闭对话框：再打开不残留预填的令牌，地址框恢复可编辑', async () => {
     const rl = await mountOpened({ parts: { host: '192.168.1.20', port: 8718, token: VALID_TOKEN } })
     expect(inputValueOf('remote-link-token-input')).toBe(VALID_TOKEN)
+    expect(byTestId('remote-link-addr-locked'), 'parts 预填走地址锁定形态').not.toBeNull()
     rl.closeConnectDialog()
     await flushPromises()
     await expectReopenedFormEmpty(rl)
+    expect(byTestId('remote-link-addr-input'), '重开后手动表单地址框在场').not.toBeNull()
+  })
+
+  it('扫描结果行入口（parts 无 token）：地址锁定预填、令牌字段留空（S5：令牌仍需从对方机器复制）', async () => {
+    await mountOpened({ parts: { host: '192.168.1.23', port: 3212 } })
+    expect(byTestId('remote-link-addr-locked'), '扫描入口同样走地址锁定形态').not.toBeNull()
+    expect(byTestId('remote-link-dlg-addr')?.text()).toBe('192.168.1.23:3212')
+    expect(inputValueOf('remote-link-token-input')).toBe('')
+    // 令牌留空提交：不发起连接，出校验错误（不产假进行中）
+    await byTestId('remote-link-submit')!.trigger('click')
+    await flushPromises()
+    expect(ipc.rlConnect).not.toHaveBeenCalled()
+    expect(byTestId('remote-link-token-error'), '空令牌提交出内联校验错误').not.toBeNull()
   })
 })
 
@@ -385,5 +407,27 @@ describe('连接在途时收起对话框即断开', () => {
     expect(byTestId('remote-link-error-card')).toBeNull()
     expect(inputValueOf('remote-link-addr-input')).toBe('')
     expect(inputValueOf('remote-link-token-input')).toBe('')
+  })
+
+  it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
+    const openSettingsSpy = vi.fn()
+    provideOverrides.openSettings = openSettingsSpy
+    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（record 直连失败后
+    // 的错误面板 footer：retry + manage）。ipc.rlConnect mock 挂起后回失败回执驱动 error 态。
+    const handle = hangConnect()
+    const record = {
+      id: 'rec-dr7', name: 'dr7-host', host: '192.0.2.77', port: 3210,
+      token: 'a'.repeat(64), createdAt: 1700000000000, lastConnectedAt: 1700000000000,
+    }
+    await mountOpened({ record: record as never })
+    await flushPromises()
+    handle.settle({ ok: false, failure: 'timeout', detail: 'handshake deadline' })
+    await flushPromises()
+    await nextTick()
+    const btn = byTestId('remote-link-manage')
+    expect(btn, '管理远程主机按钮应渲染').not.toBeNull()
+    await btn!.trigger('click')
+    await flushPromises()
+    expect(openSettingsSpy).toHaveBeenCalledWith('remote-access')
   })
 })

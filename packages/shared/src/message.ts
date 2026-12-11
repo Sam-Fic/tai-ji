@@ -7,8 +7,8 @@ import type { WorkflowDoneReason } from './workflow'
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
 // CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
 // 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
-import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
-import { SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SESSION_MANAGER_CROSS_SEND_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
@@ -87,9 +87,31 @@ export function resolveNoticeDisplay(
   // 该判定需要 details，故本函数是 details 敏感的单一判别点。
   if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
     if (channel === 'live') return persisted
-    return parseSubagentDirective('', details) !== null
+    return subagentDirectiveRowVisible(details)
   }
   return entry.display
+}
+
+/**
+ * [m1] 定向子代理气泡可见性判别单点：details 可解析出定向载荷才可见（畸形降级隐藏）。
+ * 两处调用（m1「reload 通道判别收敛单点」）：resolveNoticeDisplay 的 reload 分支与
+ * overrideSubagentDirectiveDisplay——filelog 确认路径的 live 派生不再依赖广播 overlay
+ * （overlay 只写投影，折叠重建即抹掉），按同一判别就地放行，确认 ≡ 快照两链路深度一致。
+ */
+export function subagentDirectiveRowVisible(details: unknown): boolean {
+  return parseSubagentDirective('', details) !== null
+}
+
+/**
+ * [m1] 定向子代理气泡的通道覆写单点（Message 级）：customType 命中且载荷可解析 → display
+ * 置 true，其余字段原样透传。消费方 = runtime 快照装配（applyReloadTransforms）与 core
+ * filelog 确认路径（applyConfirmedEntry）；legacy/mock 分区的 live 通道不经本函数
+ * （resolveNoticeDisplay 'live' 保持持久化值隐藏——可见载体仍是广播 overlay，U2c 契约不动）。
+ */
+export function overrideSubagentDirectiveDisplay(message: Message): Message {
+  if (message.customType !== SUBAGENT_DIRECTIVE_CUSTOM_TYPE) return message
+  if (!subagentDirectiveRowVisible(message.details)) return message
+  return { ...message, display: true }
 }
 
 // subagent-directive customType SSOT：经 extension-protocol 单源 re-export（生产侧
@@ -102,6 +124,9 @@ export function resolveNoticeDisplay(
 // display:false（false 是 pi TUI 渲染语义；taiji 消费侧另行决定显隐，见
 // parseSubagentDirective 消费点）。留痕进主 agent 上下文但不 triggerTurn（留痕 ≠ 处理）。
 export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE }
+
+/** 跨会话 agent 文本 customType SSOT re-export（写侧 / UI / 测试共用同一身份）。 */
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE }
 
 /**
  * 定向消息数据——live 广播（subagent.directive payload 去掉 sessionId）与 reload 聊天流
@@ -174,6 +199,33 @@ export function parseSubagentDirective(content: unknown, details: unknown): Suba
  * appendRespawnNotice）与渲染方（ui SystemNotice 分支）共用本常量，禁字面量漂移。
  */
 export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
+
+/**
+ * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
+ * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
+ * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
+ * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
+ */
+export const SKILL_NOTICE_CUSTOM_TYPE = 'skill-notice'
+
+/** skill 注入提示的失效/降级 reason 词表（runtime skill-injector 产出，details.reason）。 */
+export type SkillNoticeReasonKind =
+  | 'skill_missing'
+  | 'skill_read_failed'
+  | 'marker_malformed'
+  | 'mapping_unavailable'
+  | 'budget_exceeded'
+  | 'context_window_unavailable'
+
+/** reason 词表的运行时值（core 投影门禁与 renderer 派生守卫共用，禁各写一份字面量）。 */
+export const SKILL_NOTICE_REASONS: readonly SkillNoticeReasonKind[] = [
+  'skill_missing',
+  'skill_read_failed',
+  'marker_malformed',
+  'mapping_unavailable',
+  'budget_exceeded',
+  'context_window_unavailable',
+]
 
 /** 恢复提示条形态：restored = 恢复成功（T4 文案）；restoreFailed = 熔断终态（含重试按钮）。 */
 export type PiRespawnNoticeVariant = 'restored' | 'restoreFailed'
@@ -369,6 +421,50 @@ export interface ThinkingBlock {
   startTime?: number
   /** Thinking 结束的毫秒时间戳（由后端 thinking_end 事件提供） */
   endTime?: number
+  /**
+   * pi content array 中的产出顺序索引（chat-log perf-batch 枝）。
+   *
+   * 存在的理由：`message.delta_batch` 的偏移门控按 `(key, contentIndex)` 定位块，而 thinking
+   * 块在投影侧的锚点是 `contentBlocks` 里 `type==='thinking'` 且 `contentIndex` 相等的条目。
+   * 建块时点把索引写进块本体，UI 侧才能用同一个三元组发 `body.subscribe`（点开思考卡才拉正文），
+   * 不必反查 contentBlocks。
+   */
+  contentIndex?: number
+  /**
+   * 分块链表（chat-log perf-batch 枝，design.md 契约要点 5）：流式期 delta 按偏移推入，
+   * 每批只 join 一次（`joinBlockChunks` 单点）。`block_end{thinking}` / `message_end` 权威体
+   * 落位后清除（闭合块无分块链表，正文住 content）。
+   */
+  chunks?: BlockChunks
+  /**
+   * 流式进度提示（`message.delta_batch` 的 progress 段）：只喂进度 chip，不参与正文。
+   * 按需订阅思考正文时（用户未点开）它是唯一可见反馈——正文不进 DOM。
+   */
+  progress?: { bytes: number; chars: number }
+}
+
+/**
+ * 内容块分块链表（chat-log perf-batch 枝，design.md 契约要点 5 / streaming-perf-design §3.2）。
+ *
+ * 形态：`chunks` 是增量段数组，`len` 是块内绝对长度（各段长度之和）。delta 的 `from` 必须
+ * 等于 `len` 才推入，否则丢弃并等 `block_end` / `message_end` 权威全量体（偏移幂等）。
+ *
+ * 为什么不是「每 delta 一次字符串拼接」：批处理下一帧含 N 条 delta，拼 N 次 cons string 再被
+ * 每帧读取反复 flatten 是 O(n²) 风险；推入数组 + 每批 join 一次是 O(n)/批。
+ */
+export interface BlockChunks {
+  chunks: string[]
+  len: number
+}
+
+/**
+ * 分块链表 → 全文（唯一 join 出口；禁散落 `.join('')`）。
+ *
+ * `undefined` = 无分块链表（闭合块 / 权威体直写形态）→ 空串：调用方在那些形态下读
+ * `Message.content` / `ThinkingBlock.content`，不走本函数。
+ */
+export function joinBlockChunks(block: BlockChunks | undefined): string {
+  return block === undefined ? '' : block.chunks.join('')
 }
 
 /** 有序内容块类型，保证流式消息各 block 按到达顺序渲染 */
@@ -796,6 +892,124 @@ export function parseManagedSessionNotify(details: unknown): ManagedSessionNotif
   return { notifyId: accepted.notifyId as string, outcome: raw === 'completed' ? 'success' : raw === 'failed' ? 'failed' : 'neutral' }
 }
 
+// quota-watch:finished reason 七值词表镜像（shared 不引 extension 源码、无 typebox 依赖，
+// 按 WORKFLOW_DONE_REASON 同款本地镜像：契约面 = extension-protocol
+// contracts/quota-watch__finished QuotaWatchFinishReason——result.json 六值 + 投递侧合成
+// no-result，值漂移由消费测试与契约文件对拍锁定）。
+export type QuotaWatchFinishedOutcome = 'success' | 'failed' | 'neutral'
+
+type QuotaWatchFinishReasonValue =
+  | 'recovered'
+  | 'deadline'
+  | 'terminated'
+  | 'first-query-failed'
+  | 'poll-failed'
+  | 'no-window'
+  | 'no-result'
+
+/**
+ * reason → 三态判定镜像表（Record 穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
+ * 与 deadline（等到截止时刻窗口翻新后退出）= 等待成功结束；terminated = 用户主动取消
+ * （中性，不冒充成败）；其余四值为失败收尾 → failed。
+ */
+const QUOTA_WATCH_FINISH_REASON_OUTCOME: Record<QuotaWatchFinishReasonValue, QuotaWatchFinishedOutcome> = {
+  recovered: 'success',
+  deadline: 'success',
+  terminated: 'neutral',
+  'first-query-failed': 'failed',
+  'poll-failed': 'failed',
+  'no-window': 'failed',
+  'no-result': 'failed',
+}
+
+/** quota-watch:finished 完成通知的解析结果（身份 + 守望对象 + 三态判定）。 */
+export interface QuotaWatchFinishedNotify {
+  /** 守望归属会话（details.sessionId）——收纳明细行 id（聚合去重键 = 终态消息 msg.id，
+   *  同 session 多次守望终态各自计数，见 core notify-summary dmg-r1-4） */
+  sessionId: string
+  /** 守望对象 provider id（details.providerId）——收纳明细行摘要文本 */
+  providerId: string
+  /** 三态判定（消费侧映射：failed → failedCount；neutral → neutralCount；success → 成功计数） */
+  outcome: QuotaWatchFinishedOutcome
+  /** 词表内的 reason 原值；缺失/词表外时不写入（保持 undefined，消费侧只看 outcome） */
+  reason?: QuotaWatchFinishReasonValue
+}
+
+/**
+ * 防御性解析 customType:"quota-watch:finished" 的 details → 完成通知三态。
+ *
+ * 生产端：extensions/universal/provider-aggregation/src/quota-watch/deliver.ts
+ * buildWatchDetails（details = {sessionId, providerId, reason, untilMs, expectedResetAt,
+ * fiveHour}，契约 = contracts/quota-watch__finished）。
+ *
+ * 失败分级（workflow-result 同口径）：
+ * - sessionId / providerId 任一缺失 / 非串 / 空串 → null：身份不可得，消费侧落
+ *   「消息级」中性（不产出 record、只增 neutralCount）
+ * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性（不静默当成功）
+ */
+export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinishedNotify | null {
+  const accepted = acceptContractRecord(QuotaWatchFinishedContract.schema, details)
+  if (!accepted) return null
+  const sessionId = asRecordString(accepted.sessionId)
+  const providerId = asRecordString(accepted.providerId)
+  if (!sessionId || !providerId) return null
+  const raw = accepted.reason
+  const reason =
+    typeof raw === 'string' && Object.prototype.hasOwnProperty.call(QUOTA_WATCH_FINISH_REASON_OUTCOME, raw)
+      ? (raw as QuotaWatchFinishReasonValue)
+      : null
+  return reason !== null
+    ? { sessionId, providerId, outcome: QUOTA_WATCH_FINISH_REASON_OUTCOME[reason], reason }
+    : { sessionId, providerId, outcome: 'neutral' }
+}
+
+// ── 跨会话 send_to_session details 解析（只进 UI 来源标注，不进 LLM）────────────
+
+/**
+ * 跨会话 agent 文本 details（extension-protocol §3.2 八字段）：
+ * 来源会话 id / label / agent 身份 / 目标会话 id / delivery 回执 id / 时间戳。
+ * 与 content 同源同 entry，但不拼进正文——目标 agent 的模型上下文仍只有原样文本。
+ */
+export interface CrossSessionSendDetails {
+  schemaVersion: 1
+  kind: 'agent-cross-session-send'
+  sourceSessionId: string
+  sourceLabel?: string
+  sourceKind: 'agent'
+  targetSessionId: string
+  deliveryId: string
+  sentAt: string
+}
+
+/**
+ * 防御性解析 customType:"session-manager:cross-session-send" 的 details。
+ *
+ * 消费方（UI SystemNotice 来源短语 / 测试）共用单点，避免各自读字段漂移；
+ * schema 违规交由契约 assertDetails 投影收口：必需字段异常 → null（降级兜底行，
+ * 不静默消失），可选 sourceLabel 非法 → 丢字段走短 id 回退。
+ */
+export function parseCrossSessionSendDetails(details: unknown): CrossSessionSendDetails | null {
+  const accepted = acceptContractRecord(SESSION_MANAGER_CROSS_SEND_CONTRACT.schema, details)
+  if (!accepted) return null
+  if (accepted.schemaVersion !== 1 || accepted.kind !== 'agent-cross-session-send' || accepted.sourceKind !== 'agent') return null
+  const sourceSessionId = asRecordString(accepted.sourceSessionId)
+  const targetSessionId = asRecordString(accepted.targetSessionId)
+  const deliveryId = asRecordString(accepted.deliveryId)
+  const sentAt = asRecordString(accepted.sentAt)
+  if (!sourceSessionId || !targetSessionId || !deliveryId || !sentAt) return null
+  const sourceLabel = asRecordString(accepted.sourceLabel)
+  return {
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId,
+    ...(sourceLabel !== null ? { sourceLabel } : {}),
+    sourceKind: 'agent',
+    targetSessionId,
+    deliveryId,
+    sentAt,
+  }
+}
+
 // ── Flow-2 代码变更审查数据契约（FileChanges 通道）──────────────────
 // 依据：docs/architecture/v3-specs/flow-2-code-review/spec.md（§S3 变更集聚合 + §状态机·变更集卡）
 //      （v3 重建审计档案 wave-W11/W14 已随 .v3-audit/ 清理，需求追溯见 git 历史）
@@ -863,6 +1077,12 @@ export interface Message {
   thinking?: ThinkingBlock[]
   /** 有序内容块，记录 thinking/toolCall/text 的实际到达顺序 */
   contentBlocks?: ContentBlock[]
+  /**
+   * 正文块分块链表（chat-log perf-batch 枝）：单消息单正文块（正文住 `content`），流式期
+   * delta 按偏移推入本链表、每批经 `joinBlockChunks` 单点 join 回写 `content`；`block_end` /
+   * `message_end` 权威体落位后清除（正文直写，无链表）。
+   */
+  textChunks?: BlockChunks
   usage?: Usage
   timestamp: number
   /**
@@ -965,6 +1185,8 @@ export interface Message {
    * 缺失时（在线重开的 session 走 RPC）fork 需 fallback 读 JSONL 按 timestamp 匹配。
    */
   piEntryId?: string
+  /** 文件行序号（从 0 起）；仅文件确认或快照持久层消息携带，用于消费方按序号唯一接纳。 */
+  ordinal?: number
   /**
    * live-only 消息标记（conversation-turn-attribution D4）：该消息在 pi session 文件中
    * 无对应 entry（如 stream_warn 非终结提示——pi 静默卡死健康警告 / busy 拒绝等，见

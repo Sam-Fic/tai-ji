@@ -3,7 +3,7 @@
  * 外来无标记文本（notifyDone 形态）经适配器收养（以新 id 走 handle.send）后正常
  * 投递且无重复。
  *
- * - 变体 1「内核有在途共存」：自有条目已受理滞留（in-flight），对账回收经
+ * - 变体 1「内核有在途共存」：自有条目已受理滞留（delivering），对账回收经
  *   requeue 至队首先行重投；收养条目随后入站投递——自有先行、相对序保持（D3 own）。
  * - 变体 2「无内核在途的纯外来滞留」：内核空闲无在途时收养条目直接成为唯一
  *   在途并正常投递（「空闲 + 槽位非空」两条件触发口径的 Reconciler 侧判定归
@@ -33,13 +33,13 @@ describe('u1-adopt P-adopt 变体 1：内核有在途共存（自有回收条目
 
     // ── 重放步骤 1：自有条目 steer 入槽受理（滞留形态：run 结束无人 drain）──
     handle.send(textMsg('own user msg'), { id: 'u-own-1', lane: 'steer' })
-    expect(handle.entriesFull().active[0]).toMatchObject({ id: 'u-own-1', state: 'in-flight' })
+    expect(handle.entriesFull().active[0]).toMatchObject({ id: 'u-own-1', state: 'delivering' })
     expect(port.sendCalls).toHaveLength(1)
 
     // ── 重放步骤 2：settled 边沿对账 → clear_queue 收回 → 三分处置 own ──
     // （clear_queue 返回文本含裸标记 → Reconciler 识别 own → requeue 至队首）
     expect(handle.requeue(['u-own-1'])).toBe(1)
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight') // idle 下已重投受理
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering') // idle 下已重投受理
     expect(port.sendCalls).toHaveLength(2) // 回收重投发生
     expect(port.sendCalls[1]!.msg.payload.content).toBe('own user msg')
 
@@ -59,7 +59,7 @@ describe('u1-adopt P-adopt 变体 1：内核有在途共存（自有回收条目
     expect(handle.entriesFull().tombstones.map((t) => t.id)).toEqual(['u-own-1', 'u-adopt-1'])
     expect(handle.depth()).toBe(0)
 
-    // ── 重放步骤 5：无重复——同 id 收养重放（对账器下轮再看到同文本）被吞 ──
+    // ── 重放步骤 5：无重复——同 id 收养重放（对账器下回合再看到同文本）被吞 ──
     handle.send(textMsg('notify: subagent task done'), { id: 'u-adopt-1' })
     handle.send(textMsg('own user msg'), { id: 'u-own-1' })
     expect(port.sendCalls).toHaveLength(3) // 零新增投递
@@ -93,7 +93,7 @@ describe('u1-adopt P-adopt 变体 2：无内核在途的纯外来收养', () => 
     expect(port.sendCalls).toHaveLength(1)
     expect(port.sendCalls[0]!.msg.payload.content).toBe('notify: subagent task done')
     expect(port.sendCalls[0]!.intent).toBe('interrupt-at-turn-boundary')
-    expect(handle.entriesFull().active[0]).toMatchObject({ id: 'u-adopt-1', state: 'in-flight' })
+    expect(handle.entriesFull().active[0]).toMatchObject({ id: 'u-adopt-1', state: 'delivering' })
 
     // ── 重放步骤 2：送达回执落定 ──
     expect(handle.confirmDelivered('u-adopt-1')).toBe(true)

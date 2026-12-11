@@ -7,6 +7,7 @@ import {
   isSessionManagerWatchRespondPayload,
   isSessionManagerSendParams,
   isSessionManagerCreateParams,
+  isSessionManagerManageParams,
 } from './types'
 import type { SessionManagerWatchRespondPayload, SessionManagerWatchReason } from './types'
 
@@ -23,7 +24,8 @@ const VALID_NOTIFY_ID = 'sm-123e4567-e89b-12d3-a456-426614174000'
 describe('watch action 入站集合', () => {
   it('SESSION_MANAGER_ACTIONS 含 watch（event-adapter 收窄范围——缺席即折叠 __malformed__）', () => {
     expect(SESSION_MANAGER_ACTIONS).toContain('watch')
-    expect(SESSION_MANAGER_ACTIONS).toHaveLength(9)
+    // v13.1 W2（a048b7397）新增第 10 action manage（message_manage 工具面）
+    expect(SESSION_MANAGER_ACTIONS).toHaveLength(10)
   })
 
   it('SESSION_MANAGER_ACTIONS 含 delete/archive（archive-delete U2：终局操作双 action 入站集合）', () => {
@@ -296,5 +298,26 @@ describe('error envelope（watch 检查拒绝时 handler 错误闭环的回包�
     expect(isChannelErrorResult({ error: 'archive failed', code: 42 })).toBe(false)
     expect(isChannelErrorResult({ error: 'archive failed', code: null })).toBe(false)
     expect(isChannelErrorResult({ error: 'archive failed', code: { id: 'x' } })).toBe(false)
+  })
+})
+
+describe('manage action 入站自检（v13.1 W2 message_manage 工具面）', () => {
+  it('happy：target + action 词表（revoke/edit）+ 定位键可选 string（edit content 必填非空）通过', () => {
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke' })).toBe(true)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', deliveryId: 'd1', content: '新正文' })).toBe(true)
+  })
+
+  it('boundary：缺 target / action 词表外 / 定位键非 string / 非对象 → false', () => {
+    expect(isSessionManagerManageParams({ action: 'revoke' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'delete' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke', entryId: 42 })).toBe(false)
+    expect(isSessionManagerManageParams('manage')).toBe(false)
+  })
+
+  it('[F2/E1] edit 分支 content 必填非空：缺省与空串 → false（revoke 的 content 可选不涉）', () => {
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1' })).toBe(false)
+    expect(isSessionManagerManageParams({ target: 's1', action: 'edit', entryId: 'e1', content: '' })).toBe(false)
+    // revoke 的 content 仍是可选模糊定位键，不涉本门
+    expect(isSessionManagerManageParams({ target: 's1', action: 'revoke', content: 'x' })).toBe(true)
   })
 })

@@ -276,7 +276,7 @@ describe("arm（send/create → pending:register + watch 开表）", () => {
 		h.actionResults.list = () =>
 			JSON.stringify({ sessions: [{ id: "c1", label: "restored-label" }], undeliveredResults: 0 });
 		h.actionResults.send = () => SEND_OK;
-		await runToolCall(h, "list_my_sessions", {});
+		await runToolCall(h, "list_sessions", {});
 		await runToolCall(h, "send_to_session", { sessionId: "c1", prompt: "x" });
 		await flushMicrotasks();
 		const regs = registersOf(h);
@@ -340,7 +340,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 		).toEqual(["completed", "completed"]);
 	});
 
-	it("不同 settleSeq → 两条 record（A7：每轮一次，seq 边界排除跨轮合流）", async () => {
+	it("不同 settleSeq → 两条 record（A7：每回合一次，seq 边界排除跨回合合流）", async () => {
 		const delivered = deliverSpy();
 		const h = createHarness();
 		const { id1, id2 } = await armTwoSends(h);
@@ -579,6 +579,6 @@ describe("兼容与防御", () => {
 		expect(delivered).toHaveLength(0);
 	});
 
-	// [session_compact → compactionCheck 接线随波 2 账本退役删除]：pi session
+	// [session_compact → compactionCheck 接线随波 2 记录集退役删除]：pi session
 	// append-only 契约排除 entry 被清事件（unified-delivery §3.7②），无补写接线可锁。
 });

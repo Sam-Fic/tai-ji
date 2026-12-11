@@ -133,6 +133,105 @@ const SUBPATH_EXEMPTIONS = [
 /** require 说明符提取（兼容单/双引号；共享 g 正则，重入前须重置 lastIndex） */
 const REQUIRE_RE = /require\s*\(\s*["']([^"']+)["']\s*\)/g
 
+// ---------- TS 源直发包的 private 包运行时 import 告警（检查项 4 的姊妹面）----------
+
+/**
+ * 扩展组目录名（extensions/ 下的分组层；与 extension-conventions「目录分组」一致）。
+ * 本检查的主扫描面（discoverGuardedPackages）只覆盖 packages/ 的 dist 发布包；
+ * @zhushanwen/pi-* 扩展走「TS 源直发、无构建」形态，运行时依赖闭包由本函数补位
+ * （dmg-r1-1：检查项 4 只查 dependencies/peerDependencies 清单，对「src 顶层 import
+ * 私有包」结构性失明——devDependencies 不进 tarball 依赖树）。
+ */
+const EXTENSION_GROUP_DIRS = ['taiji', 'universal', 'shared']
+
+/** private workspace 包名集合（@taiji/*：packages/ 下 private:true 的包，永不进 tarball 依赖树）。 */
+function indexPrivatePackageNames(packagesDir) {
+  const names = new Set()
+  if (!existsSync(packagesDir)) return names
+  for (const e of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!e.isDirectory()) continue
+    const pkgFile = join(packagesDir, e.name, 'package.json')
+    if (!existsSync(pkgFile)) continue
+    const pkg = JSON.parse(readFileSync(pkgFile, 'utf-8'))
+    if (pkg.private === true && typeof pkg.name === 'string') names.add(pkg.name)
+  }
+  return names
+}
+
+/**
+ * 从 TS 源文本剥掉 type-only 引用语句（import type / export type，编译后消失，
+ * 不构成运行时依赖），返回余文。
+ */
+function stripTypeOnlyImportClauses(text) {
+  return text
+    .replace(/^import\s+type\s[\s\S]*?from\s*["'][^"']+["'];?$/gm, '')
+    .replace(/^export\s+type\s[\s\S]*?from\s*["'][^"']+['"];?$/gm, '')
+}
+
+/**
+ * TS 源直发包运行时 import private 包检测：扫描包内全部 .ts 文件的
+ * import/export-from/动态 import 说明符，命中 private workspace 包名（@taiji/*）
+ * 即产出告警行（不红——属发布面缺口登记而非可机判硬错，修复方向随 dmg-r1-1
+ * 裁决：能力下沉已发布契约包 / 惰性加载 / 包改 taiji 集成分组）。
+ *
+ * @param {string} pkgDir 扩展包目录
+ * @param {string} pkgName 包名（告警定位用）
+ * @param {Set<string>} privateNames indexPrivatePackageNames 结果
+ */
+function checkTsSourcePrivateImports(pkgDir, pkgName, privateNames) {
+  const problems = []
+  const srcDir = join(pkgDir, 'src')
+  if (!existsSync(srcDir)) return problems
+  // 逐包名收集全部命中文件：告警示例优先取生产码文件（__tests__/e2e 命中同为真实
+  // 缺口——src/ 整目录进 tarball——但生产码更能定位修复面）。
+  const hits = new Map()
+  for (const file of listDirFiles(srcDir)) {
+    if (!file.endsWith('.ts')) continue
+    const text = stripTypeOnlyImportClauses(readFileSync(file, 'utf-8'))
+    for (const m of text.matchAll(/from\s*["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+      const spec = m[1] ?? m[2]
+      const base = spec.split('/').slice(0, 2).join('/')
+      if (!privateNames.has(base)) continue
+      if (!hits.has(base)) hits.set(base, [])
+      hits.get(base).push(relative(pkgDir, file))
+    }
+  }
+  const exemplarOf = (files) => files.find((f) => !f.includes('__tests__') && !f.includes('/e2e/')) ?? files[0]
+  for (const [name, files] of hits) {
+    const firstFile = exemplarOf(files)
+    problems.push(
+      [
+        `TS 源直发包 ${pkgName} 的 src/ 运行时 import 了 private workspace 包 "${name}"（首发于 ${firstFile}）`,
+        `  ——本包 TS 源直发、无构建产物，devDependencies 不进 tarball 依赖树，npm 安装态模块加载即 Cannot find module`,
+        `  修复方向（dmg-r1-1 裁决①）：能力下沉已发布的 @zhushanwen/* 契约包，或改惰性加载降级；若能力本质 taiji 专属则包改 taiji 集成分组`,
+      ].join('\n'),
+    )
+  }
+  return problems
+}
+
+/**
+ * 扩展组 TS 源直发包扫描（runGuard 的姊妹通道）：逐包调 checkTsSourcePrivateImports，
+ * 产出告警（warnings，不红）。extensions/ 目录缺失（fixture）静默跳过。
+ */
+function scanExtensionTsSourcePackages(rootDir, privateNames, warnings) {
+  const extRoot = join(rootDir, 'extensions')
+  if (!existsSync(extRoot)) return
+  for (const group of readdirSync(extRoot, { withFileTypes: true })) {
+    if (!group.isDirectory() || !EXTENSION_GROUP_DIRS.includes(group.name)) continue
+    for (const pkgDir of readdirSync(join(extRoot, group.name), { withFileTypes: true })) {
+      if (!pkgDir.isDirectory()) continue
+      const pkgFile = join(extRoot, group.name, pkgDir.name, 'package.json')
+      if (!existsSync(pkgFile)) continue
+      const pkg = JSON.parse(readFileSync(pkgFile, 'utf-8'))
+      if (pkg.private === true || typeof pkg.name !== 'string') continue
+      for (const p of checkTsSourcePrivateImports(dirname(pkgFile), pkg.name, privateNames)) {
+        warnings.push(`${pkg.name}: ${p}`)
+      }
+    }
+  }
+}
+
 // ---------- 磁盘工具 ----------
 
 /** 递归收集目录下全部文件路径（照 check-extension-files.mjs 惯例） */
@@ -475,6 +574,7 @@ function runGuard(rootDir) {
   const guarded = discoverGuardedPackages(join(rootDir, 'packages'))
   const workspaceByName = indexWorkspacePackages(join(rootDir, 'packages'))
   const pendingPkgs = scanPendingChangesetPackages(join(rootDir, '.changeset'))
+  scanExtensionTsSourcePackages(rootDir, indexPrivatePackageNames(join(rootDir, 'packages')), warnings)
   for (const pkg of guarded) {
     const label = `✗ ${pkg.name}: `
     const pkgRel = relative(rootDir, pkg.dir)

@@ -38,7 +38,7 @@
     >
       <ModelPickerPanel
         :groups="pickerGroups"
-        :model-value="bareModelId(selectedValue)"
+        :model-value="selectedBare"
         :model-value-provider-id="selectedProviderId"
         :default-model="defaultModel"
         :has-candidates="hasAnyModel"
@@ -53,11 +53,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoaderCircle } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTriggerButton } from '@/components/ui/popover'
-import type { ProviderId } from '@taiji/shared'
+import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import { getSettingsStore } from '@taiji/core'
 import ModelPickerPanel from './ModelPickerPanel.vue'
 import { useSwitchingGatedPopoverOpen } from './popover-open-gate'
-import { bareModelId, resolveProviderIdFromGroups, useModelPickerData } from './model-picker-data'
+import { resolveProviderIdFromGroups, useModelPickerData } from './model-picker-data'
 
 const emit = defineEmits<{
   select: [payload: { modelId: string; provider: ProviderId }]
@@ -94,19 +94,18 @@ const { groups, hasAnyModel, pickerGroups, defaultModel } = useModelPickerData((
 /** 当前选中值（纯受控：直接用 props，不存本地副本，避免 watch 拉回导致 UI 闪退） */
 const selectedValue = computed(() => props.selected ?? '')
 
+/** 当前选中的裸 id（复合串拆段——透传给选择器面板做行匹配） */
+const selectedBare = computed(() => splitCompositeModelId(selectedValue.value).modelId)
+
 /** 当前选中的 provider 归属（复合串拆段——高亮双匹配与展示名精确匹配的依据） */
-const selectedProviderId = computed(() => {
-  const v = selectedValue.value
-  const i = v.lastIndexOf('/')
-  return i > 0 ? v.slice(0, i) : undefined
-})
+const selectedProviderId = computed(() => splitCompositeModelId(selectedValue.value).providerId)
 
 const currentName = computed(() => {
   if (!selectedValue.value) return t('panel.modelSelect.placeholder')
   // 复合串精确匹配优先（同 short-id 多 provider 时展示被选中的那个），回落裸 id
   const exact = settingsStore.models.value.find((m) => `${m.providerId}/${m.id}` === selectedValue.value)
   if (exact) return exact.name ?? exact.id
-  const id = bareModelId(selectedValue.value)
+  const id = splitCompositeModelId(selectedValue.value).modelId
   return settingsStore.models.value.find((m) => m.id === id)?.name ?? id
 })
 

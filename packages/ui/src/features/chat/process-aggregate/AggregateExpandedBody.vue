@@ -32,6 +32,7 @@
         :expanded="openThinkingIds.has((row.block.block.ref as ThinkingBlock).id)"
         :session-id="sessionId"
         :live="live"
+        :message-key="row.block.assistantId"
         @toggle="emit('toggle-thinking', (row.block.block.ref as ThinkingBlock).id)"
       />
       <SegmentToolRow

@@ -60,7 +60,7 @@ import { ConnectionManager } from '../src/transport/connection-manager.js';
 import { BrokerServices, ServerMessageBroker as BrokerType, type ClientPool } from '../src/transport/message-broker.js';
 import { RuntimeServer } from '../src/transport/server.js';
 import { SettingsMessageHandler, type SettingsHandlerContext } from '../src/transport/settings-message-handler.js';
-import { RpcTimeoutError, errorWithCode, isEnoent, isNotFound, toErrorMessage } from '../src/utils/errors.js';
+import { RpcTimeoutError, errorWithCode, isEnoent, toErrorMessage } from '../src/utils/errors.js';
 import { extractDescription, extractFrontmatter } from '../src/utils/frontmatter.js';
 import { atomicWrite } from '../src/utils/fs-utils.js';
 import { canonicalizePath, isStrictlyUnder, isUnderOrEqual } from '../src/utils/path-utils.js';
@@ -3303,34 +3303,6 @@ describe('isEnoent', () => {
   it('returns true for a plain object with code ENOENT (duck-typed)', () => {
     // NodeJS.ErrnoException is structural — a plain object with code works
     expect(isEnoent({ code: 'ENOENT' })).toBe(true)
-  })
-})
-describe('isNotFound', () => {
-  it('returns true when Error message contains "not found" (lowercase)', () => {
-    expect(isNotFound(new Error('session not found'))).toBe(true)
-    expect(isNotFound(new Error('the resource was not found in tree'))).toBe(true)
-  })
-
-  it('is case-sensitive: capitalized "Not Found" does NOT match', () => {
-    // 生产代码用 `.includes('not found')`（区分大小写）；此处钉住该行为。
-    expect(isNotFound(new Error('Session Not Found'))).toBe(false)
-  })
-
-  it('returns false when Error message does not contain "not found"', () => {
-    expect(isNotFound(new Error('permission denied'))).toBe(false)
-    expect(isNotFound(new Error('boom'))).toBe(false)
-  })
-
-  it('returns false for non-Error values', () => {
-    expect(isNotFound('not found')).toBe(false)
-    expect(isNotFound(42)).toBe(false)
-    expect(isNotFound(null)).toBe(false)
-    expect(isNotFound(undefined)).toBe(false)
-    expect(isNotFound({ message: 'not found' })).toBe(false)
-  })
-
-  it('returns false for an Error with empty message', () => {
-    expect(isNotFound(new Error(''))).toBe(false)
   })
 })
 describe('errorWithCode', () => {
@@ -9710,7 +9682,9 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect(sent[0].payload).toMatchObject({
         stopReason: 'end_turn',
@@ -9744,7 +9718,9 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect(sent[0].payload).toMatchObject({
         stopReason: 'error',
@@ -9762,9 +9738,35 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] agent_end 双发：message.complete + message.turn_complete 记录帧
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.type).toBe('message.turn_complete')
       expect(sent[0].type).toBe('message.complete')
       expect((sent[0].payload as Record<string, unknown>).errorMessage).toBeUndefined()
+    })
+
+    it('stopReason=aborted → 追加 notice{turn-stopped} 记录帧（记录序在双发之后）', async () => {
+      dispatchOne_m3_m3(adapter, {
+        type: 'agent_end',
+        messages: [{ stopReason: 'aborted' }],
+      })
+      await flushAsync_m4_m4()
+
+      expect(sent).toHaveLength(3)
+      expect(sent[2]!.type).toBe('message.notice')
+      expect(sent[2]!.payload).toMatchObject({ kind: 'turn-stopped' })
+    })
+
+    it('stopReason=max_tokens → 追加 notice{turn-truncated} 且 details.stopReason 透传', async () => {
+      dispatchOne_m3_m3(adapter, {
+        type: 'agent_end',
+        messages: [{ stopReason: 'max_tokens' }],
+      })
+      await flushAsync_m4_m4()
+
+      expect(sent).toHaveLength(3)
+      expect(sent[2]!.type).toBe('message.notice')
+      expect(sent[2]!.payload).toMatchObject({ kind: 'turn-truncated', details: { stopReason: 'max_tokens' } })
     })
 
     // W1 空消息防御（自 handle-agent-end-empty-messages.test.ts 并入）：
@@ -9892,13 +9894,16 @@ describe('EventAdapter: new event translations (FR-1~FR-6)', () => {
       })
       await flushAsync_m4_m4()
 
-      expect(sent).toHaveLength(1)
+      // [chat-log T-b2] stream_error 双发：错误气泡 + notice{stream-error} 记录帧
+      expect(sent).toHaveLength(2)
       expect(sent[0].type).toBe('message.stream_error')
       // payload 形状与 shared/protocol 契约对齐：kind（分类）+ content（人类可读）
       expect(sent[0].payload).toMatchObject({
         kind: 'error',
         content: '401 Unauthorized: invalid api key',
       })
+      expect(sent[1]!.type).toBe('message.notice')
+      expect(sent[1]!.payload).toMatchObject({ kind: 'stream-error', text: '401 Unauthorized: invalid api key' })
     })
 
     it('aborted 分支：降级 noop 不产 stream_error 帧（中止由 agent_end stopReason 通路收尾）', async () => {
@@ -10548,7 +10553,7 @@ describe('message_end role 白名单（handleMessageEnd）', () => {
     expect(sent).toHaveLength(1)
     const end = sent[0] as Extract<ServerMessageUnion, { type: 'message.message_end' }>
     expect(sent[0].type).toBe('message.message_end')
-    expect(end.payload.entry.message).toEqual(message)
+    expect(end.payload.entry?.message).toEqual(message)
     expect(warnSpy).not.toHaveBeenCalled() // custom 放行不是告警路径
   })
 

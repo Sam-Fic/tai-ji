@@ -13,7 +13,7 @@ import {
   SUBAGENT_IDENTITY_ENV,
 } from "@zhushanwen/subagent-engine-sdk";
 
-import { SCHEMA_ENV_VAR } from "./constants.ts";
+import { NO_ASK_ENV_VAR, SCHEMA_ENV_VAR } from "./constants.ts";
 import { RAW_MIRROR_ENV_VAR } from "./raw-mirror.ts";
 import { applySchemaEnvToChildEnv } from "./spawn-args.ts";
 import type { SpawnRunParams } from "./spawn-runner.ts";
@@ -125,7 +125,7 @@ export function applyIdentityEnvToChildEnv(
   if (worktree) childEnv[SUBAGENT_IDENTITY_ENV.worktree] = "true";
 }
 
-/** 子进程 env 组装（deny 剥除 + PI_WORKFLOW_SCHEMA 派生注入 + 身份 env 写回）。
+/** 子进程 env 组装（deny 剥除 + PI_WORKFLOW_SCHEMA 派生注入 + 身份 env 写回 + no-ask 快照写回）。
  *
  * `parentEnv` 缺省 = 进程自身 env（生产路径）；显式传入供 P-15 env 矩阵形状测试
  * 做纯函数断言（不触碰 process.env，避免测试误建 fd3 镜像写入器）。
@@ -158,5 +158,15 @@ export function buildChildEnv(
   delete childEnv[RAW_MIRROR_ENV_VAR];
   // [§2.7] 身份 env 写回（deny 终态之后——见函数头分层说明）
   applyIdentityEnvToChildEnv(childEnv, params, parentEnv);
+  // [no-ask] 全托管快照写回（deny 终态之后——同身份 env 先例形态，防将来 deny
+  // 扩展剥掉本键）。先剥引擎 env 可能继承的同名 ambient 值（宿主快照是唯一
+  // 权威来源：用户 shell 导出同名变量会漏进主进程 → 引擎一跳继承，若不剥则
+  // 孙进程 SUBAGENT=1 环境下 isNoAskActive() 会读到泄漏值误拦截——读侧
+  // fail-open 只防「无 SUBAGENT 标记的进程」，防不了带标记的孙进程自身）。
+  // 再按本 run 快照写：快照 false/缺席不写（孙进程 env 缺失 = 不拦截）。
+  // 嵌套链合法传播不经 ambient：孙进程内派发时宿主构造点现读自身 env 快照
+  // 重新上 wire，与继承无关。
+  delete childEnv[NO_ASK_ENV_VAR];
+  if (params.noAsk === true) childEnv[NO_ASK_ENV_VAR] = "1";
   return childEnv;
 }

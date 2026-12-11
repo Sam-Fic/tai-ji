@@ -51,6 +51,10 @@ type Payload = Record<string, unknown>
 // 不进 messages、不持久化（live 瞬时态）。
 // 唯一写方（成对保证）：bashStartEffect 置 / bashResultEffect 清 / bashAbortedEffect 清
 // （abortBash 兜底终态）/ markBashError 清（abortBash RPC 失败的前端兜底错误路径）。
+// [dmg-r1-1] filelog 分区的清除点不在本文件：该分区 bashResult 帧不派发 legacy effects
+// （bashResultEffect 会构造 bashExecution entry，与文件确认双计），终态清点改挂
+// store.applyFileLogConfirmation 收到 bashExecution entry 确认时（同一「bashStart 置 /
+// 终态 entry 确认清」成对语义）。
 
 /** 执行中 bash 的最小瞬时态（渲染「命令 + 转圈」行用）。 */
 export interface ExecutingBash {
@@ -77,8 +81,8 @@ function setExecutingBash(sessionId: string, state: ExecutingBash): void {
   executingBashMap.value = new Map(executingBashMap.value).set(sessionId, state)
 }
 
-/** 清指定 session 执行态（幂等）。写方三路径 + store.disposeSession / markSessionDead
- *  cleanup 编排共五处调用（markSessionDead = session.exited 死亡清理，fix-chat-flow-stuck C-1）。 */
+/** 清指定 session 执行态（幂等）。清除写方四路径 + store.disposeSession / markSessionDead
+ *  cleanup 编排共六处调用（markSessionDead = session.exited 死亡清理，fix-chat-flow-stuck C-1）。 */
 export function clearExecutingBash(sessionId: string): void {
   if (!executingBashMap.value.has(sessionId)) return
   const next = new Map(executingBashMap.value)
@@ -112,7 +116,9 @@ export function findLastStreamingBashIndex(messages: Message[], sessionId?: stri
  *
  * [W1 fix-chat-flow-order D2] 执行中反馈 ephemeral 化——bashStart 帧保留（dispatcher 照发），
  * 但不再直插消息数组（原直插是「重开前后 bash 位置分叉」的 live 侧根源之一）；执行态由
- * bashResult 到达（或错误路径 markBashError）清除，成对保证无残留 spinner。
+ * bashResult 到达（或错误路径 markBashError）清除，成对保证无残留 spinner。filelog 分区
+ * 例外：bashResult 帧不派发本 effect，清除锚 = 文件 bashExecution entry 确认
+ *（store.applyFileLogConfirmation，dmg-r1-1）。
  */
 export const bashStartEffect: MessageEffectHandler = (_ctx: MessageEffectContext, sid: string, payload: Payload) => {
   const command = readString(payload, 'command') ?? ''

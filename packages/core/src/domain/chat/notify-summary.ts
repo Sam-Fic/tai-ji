@@ -16,11 +16,12 @@ import {
   parseBackgroundBashDetails,
   parseBgNotifyDetails,
   parseManagedSessionNotify,
+  parseQuotaWatchFinishedNotify,
   parseWorkflowResultNotify,
 } from '@taiji/shared'
 import type { BgNotifyRecord, Message } from '@taiji/shared'
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）
-import { MANAGED_SESSION_NOTIFY_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { MANAGED_SESSION_NOTIFY_CONTRACT, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
 import { WORKFLOW_RESULT_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 /** bg-notify 单条记录的成败三态（D5 判据输出）：成功 / 失败 / 中性（取消、判据不可得）。 */
@@ -46,7 +47,8 @@ export interface NotifySummary {
 
 /** 聚合中间记录：bg-notify 单条/批成员与 workflow-result 归一形态（去重 + 判据 + 耗时共用） */
 interface NotifyRecordEntry {
-  /** 去重键：BgNotifyRecord.id（轮终 key `id:round` 的 id 部）/ workflow details.runId */
+  /** 去重键：BgNotifyRecord.id（轮终 key `id:round` 的 id 部）/ workflow details.runId /
+   *  quota-watch 终态消息 msg.id（dmg-r1-4） */
   key: string
   /** 轮次排序键（round ?? -1；归档/提示类无 round 让位于轮终；workflow 无轮次概念恒 -1） */
   round: number
@@ -92,7 +94,10 @@ function judgeBgNotifyRecord(record: BgNotifyRecord): NotifyOutcome {
 
 /** 隐藏通知消息 → record 列表（D5 record 口径）：subagent-bg-notify single→1 /
  *  batch→items.length；workflow-result→1（去重键 details.runId）；managed-session-notify→1
- *  （去重键 details.notifyId，D9）。message 级 parse null
+ *  （去重键 details.notifyId，D9）；quota-watch:finished→1（去重键 msg.id——投递侧一次守望
+ *  终态 = 一条消息（arm.ts 每终态一次 deliverWatchFinished），session 不作去重键，否则同窗
+ *  同 session 第二次守望终态被吞计致 count/failedCount 失真，dmg-r1-4）。
+ *  message 级 parse null
  *  → 零 record + unparsed 1。 */
 function extractNotifyRecords(msg: Message): NotifyExtraction {
   if (msg.customType === WORKFLOW_RESULT_CUSTOM_TYPE) {
@@ -114,6 +119,17 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
     if (!parsed) return { records: [], unparsed: 1 }
     return {
       records: [{ key: parsed.notifyId, round: -1, outcome: parsed.outcome }],
+      unparsed: 0,
+    }
+  }
+  if (msg.customType === QuotaWatchFinishedContract.customType) {
+    const parsed = parseQuotaWatchFinishedNotify(msg.details)
+    if (!parsed) return { records: [], unparsed: 1 }
+    return {
+      // 去重键 = msg.id（dmg-r1-4）：details 无 per-watch 唯一位（startedAtMs 只进投递
+      // 幂等键、deliveryId 契约可选但生产端不写入），而投递侧一次终态 = 一条消息，
+      // msg.id 即 per-watch 唯一位；session 作键会把同窗第二次守望终态吞计。
+      records: [{ key: msg.id, round: -1, outcome: parsed.outcome }],
       unparsed: 0,
     }
   }
@@ -191,27 +207,29 @@ export function deriveNotifySummary(hiddenNotifies: Message[]): NotifySummary | 
 
 // ── 完成通知收纳明细行
 // settle 收纳后 TurnMeta 展开区的逐条明细行数据。与 NotifySummary 同属「载荷解析聚合轴」：
-// 判据/字段读取全部收敛在解析单点（shared 三 parser + 上方 managed 解析），渲染层零解析。
+// 判据/字段读取全部收敛在解析单点（shared 四 parser），渲染层零解析。
 
-/** 收纳明细行的通知类型（三通道 + 托管会话第四成员） */
-export type FoldedNoticeType = 'bash' | 'subagent' | 'workflow' | 'managed'
+/** 收纳明细行的通知类型（三通道 + 托管会话 + 额度守望第五成员） */
+export type FoldedNoticeType = 'bash' | 'subagent' | 'workflow' | 'managed' | 'quota-watch'
 
 /** 一条被收纳完成通知的明细行视图（展开区一行 = 图标 → 类型词 → 摘要 → 状态 → 耗时 → id） */
 export interface FoldedNoticeRow {
   type: FoldedNoticeType
-  /** 一行摘要（bash = 命令原文 / subagent = agent 名 / workflow = run 名 / managed = notifyId）；
-   *  解析不出语义字段的兜底 = 空串（行内摘要列留白，不冒充内容） */
+  /** 一行摘要（bash = 命令原文 / subagent = agent 名 / workflow = run 名 / managed = notifyId /
+   *  quota-watch = providerId）；解析不出语义字段的兜底 = 空串（行内摘要列留白，不冒充内容） */
   summary: string
-  /** 悬停全文（subagent = result/error 全文；bash = 命令原文；其余回退 summary） */
+  /** 悬停全文（subagent = result/error 全文；bash = 命令原文；quota-watch = 通知原文 content；
+   *  其余回退 summary） */
   fullText: string
   /** 三态判定：成功 / 失败 / 中性（timeout、cancelled、判据不可得——不冒充成功） */
   outcome: NotifyOutcome
   /** bash 专有：exitCode（timeout 语义为 null）与 endReason——状态列显 `exit N` / 超时词 */
   exitCode?: number | null
   endReason?: 'natural' | 'timeout'
-  /** 耗时 ms（bash / subagent 有；workflow / managed 无时间字段 → undefined 不显） */
+  /** 耗时 ms（bash / subagent 有；workflow / managed / quota-watch 无时间字段 → undefined 不显） */
   durationMs?: number
-  /** 任务身份（bash taskId / subagent record id / workflow runId / managed notifyId） */
+  /** 任务身份（bash taskId / subagent record id / workflow runId / managed notifyId /
+   *  quota-watch sessionId） */
   id: string
 }
 
@@ -287,6 +305,23 @@ function managedNoticeRow(msg: Message): FoldedNoticeRow | null {
   }
 }
 
+/** 单条 quota-watch:finished 通知消息 → 明细行（解析 null 返回 null）。summary 取守望
+ *  providerId，id 取归属 sessionId；悬停全文 = 通知原文 content（唤醒/失败正文即悬停要读的
+ *  全文，同 bash「命令原文」口径），缺/非串回退 providerId。无时长字段（守望等待时长未进
+ *  details）→ durationMs 缺席不显。 */
+function quotaWatchNoticeRow(msg: Message): FoldedNoticeRow | null {
+  const parsed = parseQuotaWatchFinishedNotify(msg.details)
+  if (!parsed) return null
+  const content = typeof msg.content === 'string' ? msg.content : ''
+  return {
+    type: 'quota-watch',
+    summary: parsed.providerId,
+    fullText: content !== '' ? content : parsed.providerId,
+    outcome: parsed.outcome,
+    id: parsed.sessionId,
+  }
+}
+
 /**
  * 被收纳完成通知消息列表 → 展开明细行
  * 输入 = MessageTurn.foldedNotices（分组层按到达序附着，消息原地搬家不复制不转换）；
@@ -306,6 +341,14 @@ export function deriveFoldedNoticeRows(messages: Message[]): FoldedNoticeRow[] {
     }
     if (custom === MANAGED_SESSION_NOTIFY_CONTRACT.customType) {
       const row = managedNoticeRow(msg)
+      if (row) rows.push(row)
+      continue
+    }
+    // 额度守望（quota-watch:finished ∈ COMPLETE_NOTIFY 泛化集合）须先于泛化分支分派：
+    // 其 details 无 bg-notify 必需键（id/status/agent/startedAt），走泛化 subagentNoticeRows
+    // 解析必 null → 明细行恒空（round-2 dmg-r2-1）。
+    if (custom === QuotaWatchFinishedContract.customType) {
+      const row = quotaWatchNoticeRow(msg)
       if (row) rows.push(row)
       continue
     }

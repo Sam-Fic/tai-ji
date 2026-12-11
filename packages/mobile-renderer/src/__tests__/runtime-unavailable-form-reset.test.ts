@@ -61,7 +61,8 @@ describe('onRuntimeUnavailable reason 分流（§6.23）', () => {
     wrapper = await mountChatView('sid-unavailable')
     emitFormRequest(__testing.mobileExtensionBus, singleChoiceRequest(), 'sid-unavailable')
     await nextTick()
-    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(false)
+    // P1-2（§9.2.4-2）：composer 常驻可起草，发送经 askLock 禁用（互斥隐藏已退役）
+    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(true)
 
     const finalizeSpy = vi.spyOn(chatStore, 'finalizeAllStreaming')
     bootstrapTesting.handleRuntimeUnavailable('disconnect')
@@ -80,7 +81,8 @@ describe('onRuntimeUnavailable reason 分流（§6.23）', () => {
     wrapper = await mountChatView('sid-unavailable')
     emitFormRequest(__testing.mobileExtensionBus, singleChoiceRequest(), 'sid-unavailable')
     await nextTick()
-    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(false)
+    // P1-2：composer 常驻（askLock 禁发送）
+    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(true)
 
     bootstrapTesting.handleRuntimeUnavailable('restart')
     await nextTick()

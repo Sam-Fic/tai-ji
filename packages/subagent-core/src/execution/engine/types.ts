@@ -40,6 +40,8 @@ export type {
   SessionView,
   SetModelParams,
   SetModelResult,
+  SteerParams,
+  SteerResult,
 } from "@zhushanwen/subagent-engine-sdk";
 
 // ============================================================

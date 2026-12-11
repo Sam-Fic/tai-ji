@@ -34,7 +34,7 @@ import type { AuthService } from './auth-service.js'
 import type { AuthStorage, Credential } from './auth-storage.js'
 import type { ProviderInstance } from '@taiji/shared'
 import { parseConfigValueTemplate, resolveConfigValueTemplate } from '@zhushanwen/pi-rpc'
-import { isCommandCredentialValue, hasUsableInstanceApiKey } from '../provider-catalog.js'
+import { isCommandCredentialValue, hasUsableInstanceApiKey, isUsableCredentialValue } from '../provider-catalog.js'
 import builtinData from '../../generated/builtin-providers.json'
 
 /** 凭据源标识（与接口返回的 source 同域）。 */
@@ -72,8 +72,9 @@ interface CredentialSource {
 export interface ProviderCredentialResolverDeps {
   /** auth.json 异步读（AuthService 收敛通道，OAuth 刷新写回后能立即读到新值） */
   authService: Pick<AuthService, 'getCredential'>
-  /** auth.json 同步原语（hasCredentialSync / listCredentialIds，auth-storage.ts:166/:178） */
-  authStorage: Pick<AuthStorage, 'hasCredentialSync' | 'listCredentialIds'>
+  /** auth.json 同步原语（getAllSync：条目内容级同步读——同步存在性判定经条目内容走
+   * isUsableAuthCredential trim 门，与异步读取同判据，RX2-01 收口） */
+  authStorage: Pick<AuthStorage, 'getAllSync'>
   /** models.json 读（readModels 批量单次读 / getProviderConfig 单点） */
   configStore: Pick<IConfigStore, 'readModels' | 'getProviderConfig'>
   /**
@@ -127,20 +128,48 @@ function resolveCredentialValue(config: string, env?: Record<string, string>): s
  * 同步）必须据此拒绝把 token 当静态 api-key 复制到外部通道。
  */
 function readAuthCredentialKey(credential: Credential): { key: string; kind: ProviderCredentialKind } | { unsupported: UnsupportedCredentialForm } | undefined {
+  // 空白串不算凭据（trim 判定，与 apiKeySet 收窄同语义）：手改 auth.json 落出 '   ' 形态
+  // 的 key/access 与缺失同判——存在性判定（hasSync / 批量清单，isUsableAuthCredential）
+  // 与读取同走此门，不下发外部请求。taiji 侧判据比 pi 的「key 非空」严一档（pi 只拒
+  // ''），空白串作 Bearer 同样是畸形凭据。pi 断言实装锚点（ADR-0063 I4）：
+  // @earendil-works/pi-coding-agent@1.8.0 dist/core/provider-composer.js:265（check 内
+  // `if (input.credential.key)` truthy 判定只拒 falsy，空白串通过）——升级 pi 时随实装版重验。
   if (credential.type === 'api_key') {
-    if (typeof credential.key !== 'string' || credential.key === '') return undefined
+    if (!isUsableApiKey(credential.key)) return undefined
     return toReadKeyOutcome(resolveCredentialValue(credential.key, credential.env))
   }
   const access = credential.access
   // 非 api_key 条目（oauth；auth.json 被外部改写时也可能是未知 type）一律按 'oauth' 处置。
   // 本分支是 taiji 侧独立的 fail-closed 保守判定（非 pi 语义——pi 的 read 对未知 type
   // 条目同样原样返回、交消费方处置；taiji 不把未知形态的 access 当静态 key 下发外部通道）。
-  return typeof access === 'string' && access !== '' ? { key: access, kind: 'oauth' } : undefined
+  // pi 断言实装锚点（ADR-0063 I4）：@earendil-works/pi-coding-agent@1.8.0
+  // dist/core/auth-storage.js:431-439（readStoredCredential 对 data[providerId] 无 type
+  // 判别原样返回，catch 归 undefined）——升级 pi 时随实装版重验。
+  // trim 门与 isUsableAuthCredential 的 oauth 分支同一表达式（该函数返回 boolean 无法
+  // 收窄 access 类型，此处保留内联形态，两处由测试锁定同判）。
+  return typeof access === 'string' && access.trim() !== '' ? { key: access, kind: 'oauth' } : undefined
 }
 
-/** models.json apiKey 是否是可用的非空串（'' 是 schema 违规值，等同无凭据）。 */
+/**
+ * models.json / 实例 apiKey 是否是可用凭据（trim 后非空白的字符串）。'' 是 schema 违规值；
+ * 空白串（'   '，手改文件产物）与 '' 同判——空白串不算凭据（与 F-G2-3 的 apiKeySet 收窄、
+ * hasUsableInstanceApiKey 实例侧判定同一口径，三源同判据）。实现委托共享原语
+ * isUsableCredentialValue（provider-catalog 单源），三源对拍测试锁定同一输入矩阵。
+ */
 function isUsableApiKey(apiKey: unknown): apiKey is string {
-  return typeof apiKey === 'string' && apiKey !== ''
+  return isUsableCredentialValue(apiKey)
+}
+
+/**
+ * auth.json 条目是否有可用凭据（api_key key / oauth access 同走 trim 非空门）。
+ * RX2-01 收口：此前同步存在性判定（hasSync / listIdsSync）只看条目存在
+ * （hasCredentialSync / listCredentialIds），「条目存在但 key/access 空白」的手改产物
+ * 在设置页判已配置/已连接、K8 门控放行，而异步解析返回 undefined（同步/异步口径分叉）。
+ * 现在四种读取形态同走本判定，与 models.json / 实例源的 trim 门同一口径。
+ */
+function isUsableAuthCredential(credential: Credential): boolean {
+  if (credential.type === 'api_key') return isUsableApiKey(credential.key)
+  return typeof credential.access === 'string' && credential.access.trim() !== ''
 }
 
 /**
@@ -172,8 +201,20 @@ function readCatalogProviderBaseUrl(providerId: string): string | undefined {
 function createAuthJsonSource(deps: ProviderCredentialResolverDeps): CredentialSource {
   return {
     id: 'auth.json',
-    hasSync: (providerId) => deps.authStorage.hasCredentialSync(providerId),
-    listIdsSync: () => new Set(deps.authStorage.listCredentialIds()),
+    // 同步形态与异步 readKey / readRawApiKey 同走 isUsableAuthCredential（RX2-01 收口）：
+    // 条目存在但 key/access 空白 = 无凭据，与「条目不存在」同判；批量清单只列凭据
+    // 可用的 id（设置页行 apiKeySet / status / K8 门控与解析语义一致）。
+    hasSync: (providerId) => {
+      const credential = deps.authStorage.getAllSync()[providerId]
+      return credential !== undefined && isUsableAuthCredential(credential)
+    },
+    listIdsSync: () => {
+      const ids = new Set<string>()
+      for (const [providerId, credential] of Object.entries(deps.authStorage.getAllSync())) {
+        if (isUsableAuthCredential(credential)) ids.add(providerId)
+      }
+      return ids
+    },
     readKey: async (providerId) => {
       const credential = await deps.authService.getCredential(providerId)
       return credential ? readAuthCredentialKey(credential) : undefined
@@ -184,7 +225,7 @@ function createAuthJsonSource(deps: ProviderCredentialResolverDeps): CredentialS
       // oauth 条目 = 高优先源存在但不可回显：返回判别结构阻止向低优先源回落（models.json
       // 的 apiKey 可能是历史残留，回显它会让用户把非生效值当成自己的 key）。
       if (credential.type !== 'api_key') return { notRevealable: true as const }
-      return typeof credential.key === 'string' && credential.key !== '' ? { key: credential.key } : undefined
+      return isUsableApiKey(credential.key) ? { key: credential.key } : undefined
     },
   }
 }

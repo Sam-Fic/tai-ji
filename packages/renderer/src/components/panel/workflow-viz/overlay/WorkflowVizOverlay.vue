@@ -32,20 +32,17 @@
   只有两路（点遮罩 / 右上关闭按钮，均走 OverlayShell 的 close 事件 → 本层 close() 上抛）。
 
   单例语义：壳自身无实例状态残留——「开新 run 切内容」由挂载方保持单实例并切换
-  props（run/dag），切换 run 时 DAG 视口重置在画布组件内处理（D11③）。
-
-  D10 回落：本壳**不内置** Guard——Guard（WorkflowVizOverlayGuard）由挂载方包在
-  壳外（errorCaptured 只捕获后代错误，壳自身 render 帧的错误只有父层能捕）；
-  壳经 emits 暴露回落链所需语义（close / select / retry-dag），fallback 动作序列
-  （关 overlay；重开即重试，Guard :key 重挂复位）的接线归 U6（WorkflowVizOverlayHost）。
+  props（run/dag），切换 run 时 DAG 视口重置在画布组件内处理（D11③）。D10 回落：
+  本壳**不内置** Guard——Guard（WorkflowVizOverlayGuard）由挂载方包在壳外（errorCaptured
+  只捕获后代错误，壳自身 render 帧的错误只有父层能捕）；壳经 emits 暴露回落链所需语义
+  （close / select / retry-dag），fallback 动作序列的接线归 U6（WorkflowVizOverlayHost）。
 
   数据边界（u4 与 u5 的派生单处分工）：节点七态映射（nodeStates）与已用时长
   （elapsedMs，含 D9 中断停走口径）为已派生输入——单点实现在 renderer 侧
   gantt-segments 派生（deriveNodeStatus）与 workflowStore（deriveWorkflowRunElapsedMs），
-  由容器 Host 统一派生后经 props 透传（单 header 终态 D2：时长仅壳 header 呈现，
-  面板层不再重复），
   本壳纯展示不自行判定；DAG 不可得的降级形态（原因码 + parse_failed 重试入口 +
-  按 phase 分组只读列表）在本壳实现（上区行为，数据 = run.agentCalls）。
+  按 phase 分组只读列表）在本壳实现（上区行为，数据 = run.agentCalls；unsupported
+  附方言 findings 摘要列表，独立组件 WorkflowVizUnsupported，不渲染空图）。
 
   纵向份额（D1 常量口径）：上区 flex-[1.6] / 下区 flex-1 = 61.5% / 38.5%（分母 =
   面板内容高）；下 dock 低于最小可用高度时 dock 内部滚动（overflow-y-auto 既有链），
@@ -245,7 +242,7 @@
             </div>
           </div>
           </template>
-          <!-- DAG 不可得：降级列表 + 原因码（parse_failed 附重试解析入口） -->
+          <!-- DAG 不可得：降级列表 + 原因码（parse_failed 附重试入口；unsupported 附 findings 摘要，不渲染空图） -->
           <div
             v-else-if="dagError"
             class="flex flex-col gap-2 overflow-y-auto p-3"
@@ -260,6 +257,11 @@
             >
               {{ dagError.code }}
             </div>
+            <!-- unsupported 态：方言 findings 摘要列表（独立组件 WorkflowVizUnsupported） -->
+            <WorkflowVizUnsupported
+              v-if="dagError.code === 'unsupported'"
+              :findings="dagError.findings"
+            />
             <Button
               v-if="dagError.code === 'parse_failed'"
               variant="ghost"
@@ -359,6 +361,7 @@ import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { useOverlayControl } from '@taiji/core/domain/overlay'
 import { deriveOverlayTabSegments, type OverlayTabSegment } from '@taiji/core/domain/overlay'
 import OverlayShell from './OverlayShell.vue'
+import WorkflowVizUnsupported from './WorkflowVizUnsupported.vue'
 import WorkflowVizDag from '../dag/WorkflowVizDag.vue'
 import { dotTone, UNTRIGGERED_DOT_TONE } from '../dag/tone'
 import { SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
@@ -389,14 +392,12 @@ const props = withDefaults(
     /** 当前 phase 分区（已派生输入，透传画布）。 */
     activePhase?: string | null
     /**
-     * 执行实例挂接映射（已派生输入，透传画布——匹配单处在容器 Host，D2 产物
-     * byNode：节点实例行渲染 + 增高节点布局高度表的数据源）。
+     * 执行实例挂接映射（已派生输入，透传画布——匹配+展示派生单处在容器 Host，
+     * deriveDisplayDag 产物 instancesByNode：键 = 展示键（复制节点 `<nodeId>@<phase>`，
+     * 单分区节点 node.id）；节点实例行渲染 + 增高节点布局高度表的数据源）。
      */
     instancesByNode?: Map<string, WorkflowAgentCall[]>
-    /**
-     * 未匹配实例（已派生输入——匹配单处在容器 Host，D2⑥ 零命中/歧义不静默丢弃；
-     * 壳按 phase 分组渲染画布下方的指定分组，命中数/歧义标注随行）。
-     */
+    /** 未匹配实例（已派生输入——匹配单处在容器 Host；仅 legacy record 可能非空，零命中/歧义不静默丢弃；壳按 phase 分组渲染画布下方的指定分组，命中数/歧义标注随行）。 */
     unmatched?: WorkflowUnmatchedInstance[]
     /**
      * 已用时长 ms（已派生输入——D9「中断停走」口径由上层单处派生函数产出；
@@ -564,8 +565,7 @@ const pillClass = computed(() => {
   return 'border-hairline text-neutral-mid'
 })
 
-// ── DAG 不可得降级列表（按 phase 分组只读形态）+ 未匹配实例分组（D2⑥ 展示侧：
-// 零命中/歧义实例按 phase 分组，不静默丢弃）——分组派生单点在 overlay-fallback-groups.ts ──
+// ── DAG 不可得降级列表 + 未匹配实例分组（分组派生单点在 overlay-fallback-groups.ts）──
 
 const fallbackGroups = computed<FallbackGroup[]>(() => buildFallbackGroups(props.run))
 
@@ -586,6 +586,7 @@ const dagErrorLabel = computed(() => {
   if (!err) return ''
   switch (err.code) {
     case 'parse_failed': return t('panel.workflowViz.dagErrorParseFailed')
+    case 'unsupported': return t('panel.workflowViz.dagErrorUnsupported')
     case 'no_script_source': return t('panel.workflowViz.dagErrorNoScriptSource')
     case 'record_not_found': return t('panel.workflowViz.dagErrorRecordNotFound')
     case 'path_rejected': return t('panel.workflowViz.dagErrorPathRejected')

@@ -3,7 +3,8 @@
  * vi.mock（纯函数 + 组件 props 驱动 mount，无依赖 mock 面）。
  *
  * 并入来源（基名）：
- *  - blueprint-match（两级判据/多命中裁决/未匹配分组，13 例）
+ *  - blueprint-match（tier0 事实挂接/rt 派生/legacy 两级判据/未匹配分组，13+8 例）
+ *  - blueprint-attribution（deriveDisplayDag 分区复制/展示键/分区序事实化，8 例）
  *  - gantt-segments（分段派生纯函数 + u0 实采样本，29 例；fixtures 相对 __dirname
  *    读取，产物与原文件同目录，路径不变）
  *  - run-name（normalizeWorkflowScriptName 三形态，6 例）
@@ -22,7 +23,7 @@ import { mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { matchInstancesToNodes, templateLiteralLength } from '../blueprint-match'
-import { reattributeDagPhases } from '../blueprint-attribution'
+import { deriveDisplayDag, displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import {
   deriveWorkflowGanttSegments,
   deriveCallView,
@@ -30,9 +31,8 @@ import {
 } from '../gantt-segments'
 import { normalizeWorkflowScriptName } from '../run-name'
 import { layoutDag, computeFitTransform, instanceZoneHeight, predicateBadgeWidth, PREDICATE_BADGE_CLEARANCE, PREDICATE_BADGE_LINE_LIFT, DAG_NODE_W, DAG_NODE_H, INSTANCE_CHIP_H, INSTANCE_CHIP_GAP, INSTANCE_PLACEHOLDER_H, INSTANCE_ZONE_TOP_GAP, FIT_PAD_PX, ZOOM_MIN } from '../dag/layout'
-import { layoutEdges } from '../dag/layout-edges'
+import { layoutEdges, type DagLayoutEdge } from '../dag/layout-edges'
 import { callpointDisplayName } from '../dag/callpoint-name'
-import { avoidObstructedChannelMid, LANE_STEP_PX } from '../dag/routing-avoid'
 import WorkflowVizDag from '../dag/WorkflowVizDag.vue'
 import { dotTone } from '../dag/tone'
 import WorkflowVizOverlay from '../overlay/WorkflowVizOverlay.vue'
@@ -40,8 +40,6 @@ import WorkflowVizGantt from '../gantt/WorkflowVizGantt.vue'
 import { buildGanttRows, computeGanttDomain, toPercent } from '../gantt/gantt-view'
 import type { WorkflowAgentCall, WorkflowDag, WorkflowDagNode, WorkflowRunRecord, WorkflowRunEventEntry, WorkflowGanttSegments } from '@taiji/shared'
 import type { DagLayout, DagLayoutNode } from '../dag/layout'
-import type { DagLayoutEdge } from '../dag/layout-edges'
-import type { ChannelMember } from '../dag/routing-avoid'
 import type { WorkflowVizDagNodeStatus } from '../dag/types'
 
 // ═══════════ 来源节：blueprint-match ═══════════
@@ -55,7 +53,7 @@ function call(id: number, agent: string, phase: string): WorkflowAgentCall {
   return { id, agent, phase, status: 'done' }
 }
 
-describe('blueprint-match：D2 两级判据', () => {
+describe('blueprint-match：legacy 两级判据（旧 record 无 dispatchChain 回退，随记录保留期消亡）', () => {
   it('先 phase 后正则：同名调用点跨 phase 复用由 phase 判据天然分流', () => {
     const dag = {
       nodes: [
@@ -77,7 +75,7 @@ describe('blueprint-match：D2 两级判据', () => {
   })
 })
 
-describe('blueprint-match：tier 2 名称族回落（方案 C 归属修正）', () => {
+describe('blueprint-match：tier 2 名称族回落（legacy 旧 record 方案 C 归属修正）', () => {
   it('词法 default 调用点 × 运行时具名 phase 实例：跨 phase 按模板挂接（W2 实测形态）', () => {
     // wave-executor 形态：executeDevNode 在全部 phase() 之前声明 → 调用点词法归属
     // default；实例运行时 phase = 并行执行开发节点
@@ -148,7 +146,7 @@ describe('blueprint-match：tier 2 名称族回落（方案 C 归属修正）', 
   })
 })
 
-describe('blueprint-match：D2 多命中裁决', () => {
+describe('blueprint-match：D2 多命中裁决（legacy 旧 record）', () => {
   it('同词根双调用点：按字面段总长降序取更具体者（S3 场景）', () => {
     const dag = {
       nodes: [
@@ -214,7 +212,7 @@ describe('blueprint-match：D2 多命中裁决', () => {
   })
 })
 
-describe('blueprint-match：未匹配分组（不静默丢弃）', () => {
+describe('blueprint-match：未匹配分组（legacy 路径，不静默丢弃）', () => {
   it('零命中实例进未匹配分组（hitCount=0）', () => {
     const dag = { nodes: [node('n1', 'dev-${…}', '^dev-.*$', 'p')] }
     const result = matchInstancesToNodes(dag, [call(0, 'other-agent', 'p')])
@@ -266,9 +264,118 @@ describe('blueprint-match：挂接与防御机制', () => {
 })
 })
 
-describe('blueprint-attribution：方案 C 展示层重归属', () => {
-  function attrNode(id: string, templateName: string, matchPattern: string, phase: string): WorkflowDagNode {
-    return { id, kind: 'agent', templateName, matchPattern, phase, line: 1 }
+describe('blueprint-match：tier0 事实挂接（阶段 3 渲染事实化，dispatchChain 精确命中）', () => {
+  /** 带调用点坐标的静态节点（解析器产物形态：id 内嵌 L/C，col = callee 起始列 1-based）。 */
+  function coordNode(id: string, line: number, col: number, phase: string, templateName = 'dev-${…}'): WorkflowDagNode {
+    return { id, kind: 'agent', templateName, matchPattern: '^dev-.*$', phase, line, col }
+  }
+
+  /** 带派发链的运行时实例（阶段 0 事实字段：帧内 → 外，列与节点 col 同基零偏移）。 */
+  function chainCall(id: number, frames: Array<{ line: number; column: number }>, phase: string, agent = 'dev-a'): WorkflowAgentCall {
+    return { id, agent, phase, status: 'done', callSite: frames[0], dispatchChain: frames }
+  }
+
+  it('精确命中：帧 (line,column) 与节点 (line,col) 完全相等（V0-3 列零偏移锚）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(0, [{ line: 12, column: 5 }], 'p')])
+    expect(result.byNode.get('agent-L12-C5')?.map((c) => c.id)).toEqual([0])
+    expect(result.unmatched).toHaveLength(0)
+    expect(result.derivedNodes).toHaveLength(0)
+  })
+
+  it('列差一即未命中（零容差——列零偏移已由 V0-3 真机确认，无容差路径）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(0, [{ line: 12, column: 6 }], 'p')])
+    expect(result.byNode.has('agent-L12-C5')).toBe(false)
+    expect(result.derivedNodes.map((n) => n.id)).toEqual(['rt-L12-C6'])
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('派发链逐帧：实现点帧不登记节点，沿链向外命中派发调用点帧（helper 形态）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 20, column: 9 }, { line: 12, column: 5 }], 'p'),
+    ])
+    expect(result.byNode.get('agent-L12-C5')).toHaveLength(1)
+    expect(result.derivedNodes).toHaveLength(0)
+  })
+
+  it('多帧命中取链中最内层（帧序即优先序，非跨度裁决）', () => {
+    const dag = {
+      nodes: [coordNode('inner', 12, 5, 'p'), coordNode('outer', 30, 7, 'q')],
+    }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 12, column: 5 }, { line: 30, column: 7 }], 'p'),
+    ])
+    expect(result.byNode.get('inner')?.map((c) => c.id)).toEqual([0])
+    expect(result.byNode.has('outer')).toBe(false)
+  })
+
+  it('只认事实：帧命中与模板名/实例名无关（词法猜路径退役）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p', 'reviewer-${…}')] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 12, column: 5 }], 'p', 'totally-unrelated-name'),
+    ])
+    expect(result.byNode.get('agent-L12-C5')).toHaveLength(1)
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('未命中 → 运行时派生节点：id rt-L-C 帧坐标、kind runtime、phase/label 取实例事实', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const result = matchInstancesToNodes(dag, [chainCall(3, [{ line: 3, column: 7 }], '动态评审', 'ad-hoc-agent')])
+    expect(result.derivedNodes).toEqual([
+      {
+        id: 'rt-L3-C7',
+        kind: 'runtime',
+        templateName: '*',
+        matchPattern: '',
+        phase: '动态评审',
+        line: 3,
+        col: 7,
+        label: 'ad-hoc-agent',
+      },
+    ])
+    expect(result.byNode.get('rt-L3-C7')?.map((c) => c.id)).toEqual([3])
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('同帧坐标实例共享同一派生节点（并行扇出动态派发点形态）', () => {
+    const dag = { nodes: [] }
+    const result = matchInstancesToNodes(dag, [
+      chainCall(0, [{ line: 8, column: 2 }], 'batch', 'm-0'),
+      chainCall(1, [{ line: 8, column: 2 }], 'batch', 'm-1'),
+    ])
+    expect(result.derivedNodes).toHaveLength(1)
+    expect(result.byNode.get('rt-L8-C2')?.map((c) => c.agent)).toEqual(['m-0', 'm-1'])
+  })
+
+  it('dispatchChain 空/缺失 → legacy 路径（phase 等值 + 模板正则，不落派生节点）', () => {
+    const dag = { nodes: [coordNode('agent-L12-C5', 12, 5, 'p')] }
+    const legacy: WorkflowAgentCall = { id: 0, agent: 'dev-a', phase: 'p', status: 'done' }
+    const emptyChain: WorkflowAgentCall = { id: 1, agent: 'dev-b', phase: 'p', status: 'done', dispatchChain: [] }
+    const result = matchInstancesToNodes(dag, [legacy, emptyChain])
+    expect(result.byNode.get('agent-L12-C5')?.map((c) => c.id)).toEqual([0, 1])
+    expect(result.derivedNodes).toHaveLength(0)
+    expect(result.unmatched).toHaveLength(0)
+  })
+
+  it('零调用点 run + dispatchChain 实例：全部落派生节点，零未匹配（对照 legacy 零命中形态）', () => {
+    const result = matchInstancesToNodes({ nodes: [] }, [chainCall(0, [{ line: 2, column: 3 }], 'p')])
+    expect(result.byNode.get('rt-L2-C3')).toHaveLength(1)
+    expect(result.unmatched).toHaveLength(0)
+  })
+})
+
+describe('blueprint-attribution：deriveDisplayDag（阶段 3 展示派生：静态骨架 + 分区复制）', () => {
+  function attrNode(partial: Partial<WorkflowDagNode> & { id: string }): WorkflowDagNode {
+    return {
+      kind: 'agent',
+      templateName: 'n-${…}',
+      matchPattern: '^n-.*$',
+      phase: 'default',
+      line: 1,
+      ...partial,
+    }
   }
 
   function attrCall(id: number, agent: string, phase: string): WorkflowAgentCall {
@@ -279,67 +386,218 @@ describe('blueprint-attribution：方案 C 展示层重归属', () => {
     return { nodes, edges: [], phases, parallelGroups: [], loops: [] }
   }
 
-  it('挂接实例的运行时 phase 改写节点显示 phase；零实例节点保持词法 phase', () => {
+  it('multi 节点在 possiblePhases 各分区各一副本；实例按分区过滤互不混淆（V3-2 形态）', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'committer', phase: 'default', phaseCertainty: 'multi', possiblePhases: ['gates', 'heal'] })],
+      [{ name: 'gates', order: 0 }, { name: 'heal', order: 1 }],
+    )
+    // 匹配产物手工构造（挂接行为归 blueprint-match 节；本节只验展示派生）
+    const match = {
+      byNode: new Map([
+        ['committer', [attrCall(0, 'c-1', 'gates'), attrCall(1, 'c-2', 'heal')]],
+      ]),
+      derivedNodes: [],
+      unmatched: [],
+    }
+    const display = deriveDisplayDag(dag, match)
+    expect(display.dag.nodes.map((n) => `${n.id}@${n.phase}`)).toEqual(['committer@gates', 'committer@heal'])
+    expect(display.instancesByNode.get('committer@gates')?.map((c) => c.agent)).toEqual(['c-1'])
+    expect(display.instancesByNode.get('committer@heal')?.map((c) => c.agent)).toEqual(['c-2'])
+    expect(replicatedNodeIds(display.dag)).toEqual(new Set(['committer']))
+  })
+
+  it('multi 零实例：静态骨架两分区各一副本（零实例列表不造键）；副本 phase 即分区名', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a', 'b'] })],
+      [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
+    )
+    const display = deriveDisplayDag(dag)
+    expect(display.dag.nodes.map((n) => n.phase)).toEqual(['a', 'b'])
+    expect(display.instancesByNode.size).toBe(0)
+    expect(display.dag.phases.map((p) => p.name)).toEqual(['a', 'b'])
+  })
+
+  it('single 节点单分区、展示键 = node.id（键空间零迁移）；实例全量挂接不过滤', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phase: 'a', phaseCertainty: 'single', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }],
+    )
+    const match = matchInstancesToNodes(dag, [attrCall(0, 'n-a', 'a')])
+    const display = deriveDisplayDag(dag, match)
+    expect(display.dag.nodes).toHaveLength(1)
+    expect(display.instancesByNode.get('n1')?.map((c) => c.agent)).toEqual(['n-a'])
+    expect(replicatedNodeIds(display.dag).size).toBe(0)
+    expect(displayKeyOf(display.dag.nodes[0] as WorkflowDagNode, replicatedNodeIds(display.dag))).toBe('n1')
+  })
+
+  it('分区序 = 静态声明序不重排；实例携带的运行时新增 phase 按节点首现补尾', () => {
+    const dag = fullDag(
+      [attrNode({ id: 'n1', phase: 'a', phaseCertainty: 'single', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
+    )
+    const rtNode: WorkflowDagNode = {
+      id: 'rt-L9-C1', kind: 'runtime', templateName: '*', matchPattern: '',
+      phase: 'runtime-only', line: 9, col: 1, label: 'ad-hoc',
+    }
+    const display = deriveDisplayDag(dag, {
+      byNode: new Map([['rt-L9-C1', [attrCall(0, 'ad-hoc', 'runtime-only')]]]),
+      derivedNodes: [rtNode],
+      unmatched: [],
+    })
+    // 静态序保持（渲染不再重排）；runtime-only 补尾
+    expect(display.dag.phases.map((p) => p.name)).toEqual(['a', 'b', 'runtime-only'])
+    expect(display.dag.phases.map((p) => p.order)).toEqual([0, 1, 2])
+    expect(display.dag.nodes.find((n) => n.id === 'rt-L9-C1')?.phase).toBe('runtime-only')
+  })
+
+  it('unphase 节点落缺省桶分区；dynamic 节点按 possiblePhases 复制', () => {
     const dag = fullDag(
       [
-        attrNode('n1', 'node-${…}', '^node-.*$', 'default'),
-        attrNode('n2', '接替-${…}', '^接替-.*$', 'default'),
+        attrNode({ id: 'up', phase: 'default', phaseCertainty: 'unphase', possiblePhases: [] }),
+        attrNode({ id: 'dyn', phase: 'default', phaseCertainty: 'dynamic', possiblePhases: ['x', 'y'] }),
       ],
-      [{ name: '并行执行开发节点', order: 0 }],
+      [{ name: 'x', order: 0 }, { name: 'y', order: 1 }],
     )
-    const byNode = new Map([['n1', [attrCall(0, 'node-node-a', '并行执行开发节点')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(out.nodes.find((n) => n.id === 'n1')?.phase).toBe('并行执行开发节点')
-    // 零实例不被猜测改写（名称族→phase 显式映射表是 spec §9.4 登记的边界）
-    expect(out.nodes.find((n) => n.id === 'n2')?.phase).toBe('default')
+    const display = deriveDisplayDag(dag)
+    expect(display.dag.nodes.filter((n) => n.id === 'up').map((n) => n.phase)).toEqual(['default'])
+    expect(display.dag.nodes.filter((n) => n.id === 'dyn').map((n) => n.phase)).toEqual(['x', 'y'])
   })
 
-  it('实例 phase 分裂取众数（并列取 taskIndex 首现者）', () => {
-    const dag = fullDag([attrNode('n1', 'r-${…}', '^r-.*$', 'alpha')], [{ name: 'alpha', order: 0 }, { name: 'beta', order: 1 }])
-    const byNode = new Map([
-      ['n1', [attrCall(0, 'r-a', 'beta'), attrCall(1, 'r-b', 'beta'), attrCall(2, 'r-c', 'alpha')]],
-    ])
-    expect(reattributeDagPhases(dag, byNode).nodes[0].phase).toBe('beta')
-  })
-
-  it('分区清单序 = 运行时执行序优先，静态词法序补尾，运行时新增 phase 再补尾', () => {
-    // wave-executor 实测形态：失败聚合/修复组的 phase() 词法先于校验/开发段声明
+  it('实例 phase 事实在 possiblePhases 之外时如实并入分区集（事实优先于静态可能面）', () => {
     const dag = fullDag(
-      [attrNode('n1', 'node-${…}', '^node-.*$', '并行执行开发节点')],
-      [
-        { name: '失败聚合裁决', order: 0 },
-        { name: '校验执行计划', order: 1 },
-        { name: '并行执行开发节点', order: 2 },
-      ],
+      [attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a'] })],
+      [{ name: 'a', order: 0 }],
     )
-    const runOrder = ['校验执行计划', '并行执行开发节点', '失败聚合裁决']
-    const out = reattributeDagPhases(dag, undefined, runOrder)
-    expect(out.phases.map((p) => p.name)).toEqual(runOrder)
-    expect(out.phases.map((p) => p.order)).toEqual([0, 1, 2])
+    const display = deriveDisplayDag(dag, {
+      byNode: new Map([['n1', [attrCall(0, 'n-a', 'surprise')]]]),
+      derivedNodes: [],
+      unmatched: [],
+    })
+    expect(display.dag.nodes.map((n) => n.phase)).toEqual(['a', 'surprise'])
+    expect(display.instancesByNode.get('n1@surprise')?.map((c) => c.agent)).toEqual(['n-a'])
   })
 
-  it('实例携带的运行时新增 phase（两侧清单都没有）按节点序首现补尾', () => {
-    const dag = fullDag([attrNode('n1', 'r-${…}', '^r-.*$', 'default')], [{ name: 'dev', order: 0 }])
-    const byNode = new Map([['n1', [attrCall(0, 'r-a', 'runtime-only')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(out.phases.map((p) => p.name)).toEqual(['dev', 'runtime-only'])
-    expect(out.nodes[0].phase).toBe('runtime-only')
-  })
-
-  it('输入不 mutate；边/并行组/循环照抄（重归属只改 node.phase 与分区清单序）', () => {
+  it('输入不 mutate；边/并行组/循环照抄；复制副本是新对象且节点身份字段不变', () => {
+    const node = attrNode({ id: 'n1', phaseCertainty: 'multi', possiblePhases: ['a', 'b'] })
     const dag: WorkflowDag = {
-      nodes: [attrNode('n1', 'r-${…}', '^r-.*$', 'default')],
+      nodes: [node],
       edges: [{ id: 'e1', from: 'n1', to: 'n1', kind: 'sequence' }],
-      phases: [{ name: 'default', order: 0 }],
+      phases: [{ name: 'a', order: 0 }, { name: 'b', order: 1 }],
       parallelGroups: [{ nodeIds: ['n1'] }],
       loops: [],
     }
-    const byNode = new Map([['n1', [attrCall(0, 'r-a', 'dev')]]])
-    const out = reattributeDagPhases(dag, byNode)
-    expect(dag.nodes[0].phase).toBe('default')
-    expect(out.edges).toBe(dag.edges)
-    expect(out.parallelGroups).toBe(dag.parallelGroups)
-    expect(out.nodes[0]).not.toBe(dag.nodes[0])
+    const display = deriveDisplayDag(dag)
+    expect(dag.nodes[0]?.phase).toBe('default')
+    expect(display.dag.edges).toBe(dag.edges)
+    expect(display.dag.parallelGroups).toBe(dag.parallelGroups)
+    expect(display.dag.loops).toBe(dag.loops)
+    expect(display.dag.nodes[0]).not.toBe(dag.nodes[0])
+    expect(display.dag.nodes[0]?.id).toBe('n1')
+    expect(display.dag.nodes[0]?.templateName).toBe(node.templateName)
+    expect(display.dag.nodes[0]?.line).toBe(node.line)
+  })
+})
+
+describe('blueprint-match × 11 产物 fixture：未匹配归零断言（V3-2 单测形态）', () => {
+  interface FixtureNode {
+    id: string
+    kind: string
+    templateName: string
+    phase: string
+    line: number
+    col: number
+    phaseCertainty?: string
+    possiblePhases?: string[]
+  }
+  interface FixtureScript {
+    name: string
+    nodes: FixtureNode[]
+  }
+
+  // 采集时点 fixture（u0 样本同先例）：11 产物节点坐标投影，权威源 = subagent-core 快照测试
+  const fixture = JSON.parse(
+    readFileSync(resolve(__dirname, 'fixtures', 'product-dag-nodes.json'), 'utf-8'),
+  ) as { scripts: FixtureScript[] }
+
+  const expectedNodeCounts: Record<string, number> = {
+    batch: 1,
+    'fan-out': 2,
+    chain: 3,
+    'map-reduce': 2,
+    parallel: 1,
+    'review-fix-loop': 7,
+    'scatter-gather': 3,
+    'dev-merge-gates': 8,
+    merge: 5,
+    'pr-lifecycle': 10,
+    'wait-until': 0,
+  }
+
+  it('fixture 锚定：11 产物齐备且节点数与解析器快照一致', () => {
+    expect(fixture.scripts).toHaveLength(11)
+    for (const script of fixture.scripts) {
+      expect(script.nodes).toHaveLength(expectedNodeCounts[script.name] as number)
+    }
+  })
+
+  it('11 产物 × 合成 dispatchChain（节点坐标构造）：全部命中，未匹配 = 0 且零派生', () => {
+    for (const script of fixture.scripts) {
+      const nodes: WorkflowDagNode[] = script.nodes.map((n) => ({
+        id: n.id,
+        kind: 'agent',
+        templateName: n.templateName,
+        matchPattern: '^.*$',
+        phase: n.phase,
+        line: n.line,
+        col: n.col,
+        phaseCertainty: 'single',
+        possiblePhases: [n.phase],
+      }))
+      // 合成实例：dispatchChain = 静态节点帧坐标（V0-1/V2-4 事实形态——帧落在调用点）
+      const calls: WorkflowAgentCall[] = nodes.map((n, i) => ({
+        id: i,
+        agent: `inst-${i}`,
+        phase: n.phase,
+        status: 'done',
+        callSite: { line: n.line, column: n.col ?? 1 },
+        dispatchChain: [{ line: n.line, column: n.col ?? 1 }],
+      }))
+      const result = matchInstancesToNodes({ nodes }, calls)
+      expect(result.unmatched).toHaveLength(0)
+      expect(result.derivedNodes).toHaveLength(0)
+      expect([...result.byNode.values()].reduce((sum, list) => sum + list.length, 0)).toBe(nodes.length)
+    }
+  })
+
+  it('dev-merge-gates：multi/dynamic 节点分区复制后 gates/修复相分区各有节点（V3-2 形态单测化）', () => {
+    const script = fixture.scripts.find((s) => s.name === 'dev-merge-gates')
+    expect(script).toBeDefined()
+    const nodes: WorkflowDagNode[] = (script?.nodes ?? []).map((n) => ({
+      id: n.id,
+      kind: 'agent',
+      templateName: n.templateName,
+      matchPattern: '^.*$',
+      phase: n.phase,
+      line: n.line,
+      col: n.col,
+      phaseCertainty: n.phaseCertainty as WorkflowDagNode['phaseCertainty'],
+      possiblePhases: n.possiblePhases,
+    }))
+    const phases = [...new Set(nodes.flatMap((n) => n.possiblePhases ?? [n.phase]))]
+      .map((name, order) => ({ name, order }))
+    const dag: WorkflowDag = { nodes, edges: [], phases, parallelGroups: [], loops: [] }
+    const display = deriveDisplayDag(dag)
+    const byPartition = new Map<string, number>()
+    for (const node of display.dag.nodes) byPartition.set(node.phase, (byPartition.get(node.phase) ?? 0) + 1)
+    // 三分区各有节点（审查修复循环/聚合裁决/修复执行——分析器事实分区名可能演化，断言「≥3 个非空分区」形态）
+    expect([...byPartition.values()].filter((count) => count > 0).length).toBeGreaterThanOrEqual(3)
+    // multi/dynamic 节点副本数 = possiblePhases 数（互不混淆的分区呈现）
+    for (const node of nodes) {
+      if (node.phaseCertainty !== 'multi' && node.phaseCertainty !== 'dynamic') continue
+      const copies = display.dag.nodes.filter((n) => n.id === node.id)
+      expect(copies).toHaveLength(node.possiblePhases?.length ?? 1)
+      expect(new Set(copies.map((n) => n.phase)).size).toBe(copies.length)
+    }
   })
 })
 
@@ -868,12 +1126,15 @@ function dag(partial: Partial<WorkflowDag> = {}): WorkflowDag {
 }
 
 describe('layoutDag 列式布局（白盒）', () => {
-  it('分区列按 order 升序从左到右排列，列间留水平间距', () => {
+  it('分区列按拓扑序排列（无环退化 = 声明序），列间留水平间距', () => {
     const result = layoutDag(dag({
       phases: [
         { name: 'review', order: 1 },
         { name: 'gate', order: 0 },
       ],
+      // 0 节点 run 无分区（C5）——列序断言需有节点
+      nodes: [node({ id: 'g', phase: 'gate' }), node({ id: 'r', templateName: 'zr', phase: 'review' })],
+      edges: [{ id: 'e-g-r', from: 'g', to: 'r', kind: 'sequence' }],
     }))
     expect(result.clusters.map((c) => c.phase)).toEqual(['gate', 'review'])
     const [first, second] = result.clusters
@@ -1000,7 +1261,7 @@ function buildRoutedCanvas(partial: Partial<WorkflowDag> = {}): {
     d,
     layout,
     geo: new Map(layout.nodes.map((ln) => [ln.node.id, ln])),
-    edges: layoutEdges(d, layout.nodes),
+    edges: layoutEdges(d, layout),
   }
 }
 
@@ -1030,8 +1291,8 @@ function crossColumnCanvas(edges: WorkflowDag['edges']): Partial<WorkflowDag> {
   }
 }
 
-describe('layoutEdges 正交路由（白盒）', () => {
-  it('顺序边：锚点 = 源右边缘中心 → 目标左边缘中心，d 无三次贝塞尔（C 指令）', () => {
+describe('layoutEdges 正交路由（白盒，D-1 端点模型）', () => {
+  it('顺序边锚点 = 端点模型首选端点：源右缘 11 出 → 目标左缘 11 入，d 无三次贝塞尔（C 指令）', () => {
     const nodes = [node({ id: 'a' }), node({ id: 'b' })]
     const d = dag({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
@@ -1041,18 +1302,17 @@ describe('layoutEdges 正交路由（白盒）', () => {
       ],
       edges: [{ id: 'e1', from: 'a', to: 'b', kind: 'sequence' }],
     })
-    // 节点高钉基准高（锚点断言用 DAG_NODE_H/2 算中点；占位行增高由 nodeHeights 组覆盖）
     const layout = layoutDag(d, new Map(d.nodes.map((n) => [n.id, DAG_NODE_H])))
     const [la, lb] = layout.nodes
-    const [edge] = layoutEdges(d, layout.nodes)
-    expect(edge.points[0]).toEqual({ x: la.x + DAG_NODE_W, y: la.y + DAG_NODE_H / 2 })
-    expect(edge.points[edge.points.length - 1]).toEqual({ x: lb.x, y: lb.y + DAG_NODE_H / 2 })
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.points[0]).toEqual({ x: la.x + DAG_NODE_W, y: la.y + 11 })
+    expect(edge.points[edge.points.length - 1]).toEqual({ x: lb.x, y: lb.y + 11 })
+    expect(edge.fromPort).toEqual({ side: 'right', offset: 11 })
+    expect(edge.toPort).toEqual({ side: 'left', offset: 11 })
     expect(edge.d).not.toContain('C ')
-    expect(edge.labelX).toBeDefined()
-    expect(edge.labelY).toBeDefined()
   })
 
-  it('不同行顺序边：经中位竖线的三段折线，全部折点轴对齐（横竖不变量）', () => {
+  it('不同行顺序边：经走廊车道竖线的三段折线（向下边车道靠右 = 走廊中心 + 3），全部折点轴对齐', () => {
     const d = dag({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
       nodes: [
@@ -1060,17 +1320,18 @@ describe('layoutEdges 正交路由（白盒）', () => {
         node({ id: 'b', templateName: 'zb', phase: 'p1' }),
         node({ id: 'c', templateName: 'zc', phase: 'p1' }),
       ],
-      // c 在 p1 列第二行（与 a 不同行）→ 走中位竖线折线
+      // c 在 p1 列第二行（与 a 不同行）→ 走走廊车道折线
       edges: [{ id: 'e1', from: 'a', to: 'c', kind: 'dataflow' }],
     })
     const layout = layoutDag(d)
     const [la] = layout.nodes.filter((ln) => ln.node.id === 'a')
     const [lc] = layout.nodes.filter((ln) => ln.node.id === 'c')
-    const [edge] = layoutEdges(d, layout.nodes)
+    const [edge] = layoutEdges(d, layout)
     expect(edge.points).toHaveLength(4)
     expectAxisAligned(edge.points)
-    // 独占通道的边错开位 = 默认中位（两锚点中位，竖线落在列间距带内）
-    expect(edge.points[1].x).toBe((la.x + DAG_NODE_W + lc.x) / 2)
+    // 向下边车道 = 走廊中心 + LANE_STEP/2（D6：向下靠右）
+    const corridorCenter = (la.x + DAG_NODE_W + lc.x) / 2
+    expect(edge.points[1].x).toBe(corridorCenter + 3)
     expect(edge.points[1].x).toBe(edge.points[2].x)
   })
 
@@ -1085,14 +1346,14 @@ describe('layoutEdges 正交路由（白盒）', () => {
       edges: [{ id: 'e1', from: 'a', to: 'b', kind: 'sequence' }],
     })
     const layout = layoutDag(d)
-    const [edge] = layoutEdges(d, layout.nodes)
+    const [edge] = layoutEdges(d, layout)
     // 两分区各 1 节点，同列高 → y 相等 → 直线
     expect(edge.points).toHaveLength(2)
     expect(edge.points[0].y).toBe(edge.points[1].y)
     expectAxisAligned(edge.points)
   })
 
-  it('loop-back 边：横行走全图最深节点下方总线（不穿任何节点），起终锚在两节点底边', () => {
+  it('loop-back 边：横行走全图最深节点下方总线（不穿任何节点），端点 = 两节点底中点（bottom 22）', () => {
     const { layout, geo, edges } = buildRoutedCanvas({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
       nodes: [
@@ -1107,6 +1368,7 @@ describe('layoutEdges 正交路由（白盒）', () => {
     const [edge] = edges
     // 底锚 = 节点总占位底（主体 + 实例卡区——方案 C 后实例小卡在场，回边从最底元素下方走）
     expect(edge.points[0].y).toBe(lb.y + lb.h + lb.zoneH)
+    expect(edge.fromPort).toEqual({ side: 'bottom', offset: DAG_NODE_H / 2 })
     // 横行总线 y 压在全图最深节点底之下（busY = deepest + LOOP_DROP）
     const busY = edge.points[3].y
     expect(busY).toBeGreaterThan(deepest)
@@ -1125,19 +1387,17 @@ describe('layoutEdges 正交路由（白盒）', () => {
     const [edge] = edges
     expect(edge.points).toHaveLength(8)
     expectAxisAligned(edge.points)
-    // 上升段 x 在目标列右缘细道（节点右缘之外、分区内边距带 CLUSTER_PAD_X=12 内）
-    // ——不再沿目标底中心上升、穿过同列上方堆叠的节点卡片
+    // 上升段 x 在目标列右缘细道（节点右缘之外、分区内边距带 CLUSTER_PAD_X=20 内）
     const riseX = edge.points[4].x
     expect(riseX).toBeGreaterThan(lr1.x + DAG_NODE_W)
-    expect(riseX).toBeLessThan(lr1.x + DAG_NODE_W + 12)
+    expect(riseX).toBeLessThan(lr1.x + DAG_NODE_W + 20)
     // 下降段 x 在源列左缘细道
     const dropX = edge.points[2].x
-    expect(dropX).toBeGreaterThan(lf.x - 12)
+    expect(dropX).toBeGreaterThan(lf.x - 20)
     expect(dropX).toBeLessThan(lf.x)
     // 总线仍压在全图最深节点底之下
     expect(edge.points[3].y).toBeGreaterThan(deepest)
-    // 贴边横行段下移进底边下方空隙带（回归锚定：旧实现横行段 y=节点底边，压边框；
-    // 底 = 主体 + 实例卡区）
+    // 贴边横行段下移进底边下方空隙带
     const fromLaneY = edge.points[1].y
     expect(fromLaneY).toBeGreaterThan(lf.y + lf.h + lf.zoneH)
     expect(fromLaneY).toBeLessThan(lf.y + lf.h + lf.zoneH + 12)
@@ -1166,17 +1426,7 @@ describe('layoutEdges 正交路由（白盒）', () => {
     expectAxisAligned(edge.points)
   })
 
-  it('自环回边（from===to）：不产出几何（无合法四中点正交环，循环语义由重试状态呈现）', () => {
-    const d = dag({
-      phases: [{ name: 'p0', order: 0 }],
-      nodes: [node({ id: 'a' })],
-      edges: [{ id: 'self', from: 'a', to: 'a', kind: 'loop-back' }],
-    })
-    const layout = layoutDag(d)
-    expect(layoutEdges(d, layout.nodes)).toHaveLength(0)
-  })
-
-  it('同列前向边：列右缘细道绕行（右中点出 → 右中点入），任何段不穿卡片', () => {
+  it('同列前向边：列右缘细道（右缘 33 出 → 右缘 22 入——D-P 中继卡两端点），任何段不穿卡片', () => {
     const d = dag({
       phases: [{ name: 'p0', order: 0 }],
       nodes: [node({ id: 'a' }), node({ id: 'b', templateName: 'zb' })],
@@ -1184,35 +1434,33 @@ describe('layoutEdges 正交路由（白盒）', () => {
     })
     const layout = layoutDag(d)
     const [la, lb] = layout.nodes
-    const [edge] = layoutEdges(d, layout.nodes)
+    const [edge] = layoutEdges(d, layout)
     expect(edge.points).toHaveLength(4)
     expectAxisAligned(edge.points)
-    // 出锚 = 源右中点，入锚 = 目标右中点（朝向细道一侧——入左中点会让末段横线
-    // 从右侧细道横穿整张目标卡片，箭头被绘制顺序遮住，回归锚定 dmg-r1-2）
-    expect(edge.points[0]).toEqual({ x: la.x + DAG_NODE_W, y: la.y + la.h / 2 })
-    expect(edge.points[3]).toEqual({ x: lb.x + DAG_NODE_W, y: lb.y + lb.h / 2 })
+    // 出锚 = 源右缘 33（下四分位）、入锚 = 目标右缘 22（中点）——D-P 端点单向分配
+    expect(edge.fromPort).toEqual({ side: 'right', offset: 33 })
+    expect(edge.toPort).toEqual({ side: 'right', offset: 22 })
+    expect(edge.points[0]).toEqual({ x: la.x + DAG_NODE_W, y: la.y + 33 })
+    expect(edge.points[3]).toEqual({ x: lb.x + DAG_NODE_W, y: lb.y + 22 })
     // 末段从细道到入锚的短横线在节点右缘之外（不进入卡片 x 区间）
     expect(edge.points[2].x).toBeGreaterThan(lb.x + DAG_NODE_W)
-    // 细道 x 在节点右缘之外、分区内边距带内（CLUSTER_PAD_X=12）——竖线段不穿卡片
+    // 细道 x 在节点右缘之外、分区内边距带内（CLUSTER_PAD_X=20）——竖线段不穿卡片
     const gutterX = edge.points[1].x
     expect(gutterX).toBe(edge.points[2].x)
     expect(gutterX).toBeGreaterThan(la.x + DAG_NODE_W)
-    expect(gutterX).toBeLessThan(la.x + DAG_NODE_W + 12)
-    // 谓词徽章锚（统一规则）：同列边 labelX = 本列卡水平中心；labelY = 徽章带
-    //（min(两端主体顶) − 4，分区头预留带——贴边位置容不下徽章）
-    expect(edge.labelX).toBe(la.x + DAG_NODE_W / 2)
-    expect(edge.labelY).toBe(Math.min(la.y, lb.y) - 4)
+    expect(gutterX).toBeLessThan(la.x + DAG_NODE_W + 20)
+    // 谓词徽章锚（A4/A9 头带）：同列边 labelX = 分区中心；labelY = 徽章带行 0 基线
+    expect(edge.labelX).toBe(layout.clusters[0].x + layout.clusters[0].width / 2)
+    expect(edge.labelY).toBe(layout.clusters[0].badgeBandBaseY)
   })
 
-  it('同通道并行边（fan-in）：竖线段按错开位居中错开，不再重合成一根线', () => {
-    const { layout, geo, edges } = buildRoutedCanvas({
+  it('同通道 fan-in（3→1）：目标左缘三端点各占一线（11/22/33），不再重合成一根线', () => {
+    const { edges } = buildRoutedCanvas({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
       nodes: [
         node({ id: 'a', templateName: 'aa', phase: 'p0' }),
         node({ id: 'b', templateName: 'bb', phase: 'p0' }),
         node({ id: 'c', templateName: 'cc', phase: 'p0' }),
-        // 目标列占位节点：把 f 排到第 4 行——三条边源行各不同且都不与 f 同行
-        //（同行退化为直线不进通道，测不到错开分配）
         node({ id: 't0', templateName: 'pa', phase: 'p1' }),
         node({ id: 't1', templateName: 'pb', phase: 'p1' }),
         node({ id: 't2', templateName: 'pc', phase: 'p1' }),
@@ -1224,19 +1472,13 @@ describe('layoutEdges 正交路由（白盒）', () => {
         { id: 'e3', from: 'c', to: 'f', kind: 'dataflow' },
       ],
     })
-    const la = geo.get('a')!
-    const lf = geo.get('f')!
     const routed = edges.filter((le) => le.edge.id.startsWith('e'))
     expect(routed).toHaveLength(3)
+    // D-P 端点单向：目标左缘 11/22/33 各占一线（车道随端点错开，竖线不共线）
+    const inOffsets = routed.map((le) => le.toPort.offset).sort((x, y) => x - y)
+    expect(inOffsets).toEqual([11, 22, 33])
     const laneXs = routed.map((le) => le.points[1].x)
-    // 三根竖线 x 互不相同（默认中位竖线重合缺陷已修）
     expect(new Set(laneXs).size).toBe(3)
-    // 错开位以默认中位为中心、按 LANE_STEP_PX 居中分布，且跟随源 y 序（横支互不交叉）
-    const midX = (la.x + DAG_NODE_W + lf.x) / 2
-    const sorted = [...laneXs].sort((x, y) => x - y)
-    expect(sorted[0]).toBeCloseTo(midX - LANE_STEP_PX, 6)
-    expect(sorted[1]).toBeCloseTo(midX, 6)
-    expect(sorted[2]).toBeCloseTo(midX + LANE_STEP_PX, 6)
     for (const le of routed) expectAxisAligned(le.points)
   })
 
@@ -1249,15 +1491,15 @@ describe('layoutEdges 正交路由（白盒）', () => {
     const layout = layoutDag(d)
     const [la] = layout.nodes.filter((ln) => ln.node.id === 'a')
     const [lb] = layout.nodes.filter((ln) => ln.node.id === 'b')
-    const [edge] = layoutEdges(d, layout.nodes)
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.shape).toBe('back-u')
     expect(edge.points).toHaveLength(6)
     expectAxisAligned(edge.points)
-    // 侧向细道 x 在节点左缘与分区左缘之间（内边距带内）
+    // 侧向细道 x 在节点左缘与分区左缘之间（左带 = 20，细道首车道 = 缘 − 8）
     const sideX = edge.points[2].x
     expect(sideX).toBeLessThan(la.x)
-    expect(sideX).toBeGreaterThan(la.x - 12)
-    // 贴边横行段各自下移进所属节点底边下方空隙带（源 b 在下、目标 a 在上，不压边框；
-    // 底 = 主体 + 实例卡区）
+    expect(sideX).toBeGreaterThan(la.x - 20)
+    // 贴边横行段各自下移进所属节点底边下方空隙带
     const fromLaneY = edge.points[2].y
     expect(fromLaneY).toBeGreaterThan(lb.y + lb.h + lb.zoneH)
     expect(fromLaneY).toBeLessThan(lb.y + lb.h + lb.zoneH + 12)
@@ -1267,34 +1509,34 @@ describe('layoutEdges 正交路由（白盒）', () => {
     expect(edge.points[5]).toEqual({ x: la.x + DAG_NODE_W / 2, y: la.y + la.h + la.zoneH })
   })
 
-  it('连线锚点纪律：全部边首末折点只落在节点主体四边中点或总占位底中点（回边专用，4 个连线点）', () => {
+  it('端点纪律（D-P）：全部边首末折点落在节点缘端点（PORT_OFFSETS / 顶 104 / 底中点）', () => {
     const { layout, geo, edges } = buildRoutedCanvas(crossColumnCanvas([
       { id: 'e-seq', from: 'a', to: 'r1', kind: 'sequence' },
       { id: 'e-df', from: 'r2', to: 'f', kind: 'dataflow' },
       { id: 'loop-x', from: 'f', to: 'r1', kind: 'loop-back' },
       { id: 'loop-same', from: 'r2', to: 'r1', kind: 'loop-back' },
     ]))
-    // 锚点只取节点主体的四边中点（上/下/左/右）+ 总占位底中点（主体底+实例卡区，
-    // loop-back 进出锚专用——回边从实例小卡下方收锚不压卡）
-    const midpoints = (ln: { x: number; y: number; h: number; zoneH: number }) => [
-      { x: ln.x + DAG_NODE_W / 2, y: ln.y },
+    const legalAnchors = (ln: { x: number; y: number; h: number; zoneH: number }) => [
+      // 右缘/左缘端点（y ∈ PORT_OFFSETS）
+      ...[11, 22, 33].map((o) => ({ x: ln.x + DAG_NODE_W, y: ln.y + o })),
+      ...[11, 22, 33].map((o) => ({ x: ln.x, y: ln.y + o })),
+      // 顶边端点（自环入，x ∈ TOP_PORT_OFFSET）与底中点（回边）
+      { x: ln.x + 104, y: ln.y },
       { x: ln.x + DAG_NODE_W / 2, y: ln.y + ln.h + ln.zoneH },
-      { x: ln.x, y: ln.y + ln.h / 2 },
-      { x: ln.x + DAG_NODE_W, y: ln.y + ln.h / 2 },
     ]
-    for (const le of edges) {
+    for (const le of edges as DagLayoutEdge[]) {
       const from = geo.get(le.edge.from)
       const to = geo.get(le.edge.to)
       expect(from).toBeDefined()
       expect(to).toBeDefined()
       const first = le.points[0]
       const last = le.points[le.points.length - 1]
-      expect(midpoints(from!).some((m) => m.x === first.x && m.y === first.y)).toBe(true)
-      expect(midpoints(to!).some((m) => m.x === last.x && m.y === last.y)).toBe(true)
+      expect(legalAnchors(from!).some((m) => m.x === first.x && m.y === first.y)).toBe(true)
+      expect(legalAnchors(to!).some((m) => m.x === last.x && m.y === last.y)).toBe(true)
     }
   })
 
-  it('条件边谓词标注锚在中位竖线旁（labelX = 竖线 x + 间隙）', () => {
+  it('条件边谓词标注锚（相邻列骑线）：labelX = 间隙中线、labelY = 边线中点上方', () => {
     const d = dag({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
       nodes: [
@@ -1304,8 +1546,10 @@ describe('layoutEdges 正交路由（白盒）', () => {
       edges: [{ id: 'e-cond', from: 'a', to: 'b', kind: 'conditional', predicate: 'fixMode' }],
     })
     const layout = layoutDag(d)
-    const [edge] = layoutEdges(d, layout.nodes)
-    expect(edge.labelX).toBeDefined()
+    const [la] = layout.nodes.filter((ln) => ln.node.id === 'a')
+    const [lb] = layout.nodes.filter((ln) => ln.node.id === 'b')
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.labelX).toBe((la.x + DAG_NODE_W + lb.x) / 2)
     expect(edge.labelY).toBeDefined()
   })
 
@@ -1316,326 +1560,15 @@ describe('layoutEdges 正交路由（白盒）', () => {
       edges: [{ id: 'e-bad', from: 'a', to: 'missing', kind: 'sequence' }],
     })
     const layout = layoutDag(d)
-    expect(() => layoutEdges(d, layout.nodes)).not.toThrow()
-    expect(layoutEdges(d, layout.nodes)).toHaveLength(0)
+    expect(() => layoutEdges(d, layout)).not.toThrow()
+    expect(layoutEdges(d, layout)).toHaveLength(0)
   })
 })
 
-// ── 通道竖线避让 + 同行直线绕行（workflow-viz-fit-and-routing 设计残余 3/5，白盒）──
-
-describe('layoutEdges 通道竖线避让（残余 3，白盒）', () => {
-  /** 走廊带中心（按布局产物几何推算，不手算绝对坐标）：lo = 左列节点右缘，hi = 右列节点左缘。 */
-  function corridorCenter(left: DagLayoutNode, right: DagLayoutNode): number {
-    return (left.x + DAG_NODE_W + right.x) / 2
-  }
-
-  it('隔列边中位竖线穿中间列节点带 → 整体迁移到唯一零穿卡走廊（三段全程校验）', () => {
-    // a(row1, y=70) → f(p2 row3, y=194)：p1 两行节点（row2 [110,154] 被中位 302 竖线穿过）；
-    // 408 走廊的「源右缘→竖线」横段 @70 被 p1 row1 节点挡（走查反例：横段也要查），
-    // 196 走廊零穿卡 → 迁移到 196
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-      ],
-      nodes: [
-        node({ id: 'a', phase: 'p0' }),
-        node({ id: 'm0', phase: 'p1' }),
-        node({ id: 'm', templateName: 'zm', phase: 'p1' }),
-        node({ id: 'fa', phase: 'p2' }),
-        node({ id: 'fb', templateName: 'zfa', phase: 'p2' }),
-        node({ id: 'f', templateName: 'zz', phase: 'p2' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'f', kind: 'dataflow' }],
-    })
-    const [edge] = edges.filter((le) => le.edge.id === 'e1')
-    const expected = corridorCenter(geo.get('a')!, geo.get('m0')!)
-    expect(edge.points[1].x).toBe(expected)
-    expect(edge.points[2].x).toBe(expected)
-    expectAxisAligned(edge.points)
-  })
-
-  it('两走廊均零穿卡且等距 → 取较大 x（等距裁决）', () => {
-    // a(p0 row2, y=132) → f(p2 row4, y=256)：中位 302 竖线被 p2 row2 [110,154] 穿过
-    //（p1 仅 row1 [48,92]，不拦 132/256）；196 与 408 走廊均零穿卡、距中位各 106
-    // → 等距取较大 x（408）
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-      ],
-      nodes: [
-        node({ id: 'p0f', templateName: 'a0', phase: 'p0' }),
-        node({ id: 'a', templateName: 'a1', phase: 'p0' }),
-        node({ id: 'm', phase: 'p1' }),
-        node({ id: 'p2a', templateName: 'b0', phase: 'p2' }),
-        node({ id: 'p2b', templateName: 'b1', phase: 'p2' }),
-        node({ id: 'p2c', templateName: 'b2', phase: 'p2' }),
-        node({ id: 'f', templateName: 'b3', phase: 'p2' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'f', kind: 'dataflow' }],
-    })
-    const [edge] = edges.filter((le) => le.edge.id === 'e1')
-    const corridorNear = corridorCenter(geo.get('p0f')!, geo.get('m')!)
-    const corridorFar = corridorCenter(geo.get('m')!, geo.get('p2a')!)
-    const midX = (geo.get('a')!.x + DAG_NODE_W + geo.get('f')!.x) / 2
-    // 等距前提自证：两走廊距原中位相等
-    expect(midX - corridorNear).toBeCloseTo(corridorFar - midX, 6)
-    expect(edge.points[1].x).toBe(corridorFar)
-    expect(edge.points[2].x).toBe(corridorFar)
-    expectAxisAligned(edge.points)
-  })
-
-  it('同通道双成员迁移：整体平移同一差值，车道相对错开保持', () => {
-    // 双车道通道（e1=[70,194] 与 e2=[132,256] 纵向跨度重叠 → 两个游程两条车道）：
-    // 中位竖线分别被 p1 row1（e1 段）与 p2 row2（e2 段）穿过 → 迁移到 196 走廊后
-    // 两成员 laneX 差仍为一个 LANE_STEP
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-      ],
-      nodes: [
-        node({ id: 'c', phase: 'p0' }),
-        node({ id: 'a', templateName: 'za', phase: 'p0' }),
-        node({ id: 'm', phase: 'p1' }),
-        node({ id: 'p2a', templateName: 'b0', phase: 'p2' }),
-        node({ id: 'p2b', templateName: 'b1', phase: 'p2' }),
-        node({ id: 'g', templateName: 'b2', phase: 'p2' }),
-        node({ id: 'f', templateName: 'b3', phase: 'p2' }),
-      ],
-      edges: [
-        { id: 'e1', from: 'c', to: 'g', kind: 'dataflow' },
-        { id: 'e2', from: 'a', to: 'f', kind: 'dataflow' },
-      ],
-    })
-    const routed = edges.filter((le) => le.edge.id.startsWith('e'))
-    expect(routed).toHaveLength(2)
-    const byId = new Map(routed.map((le) => [le.edge.id, le]))
-    const laneC = byId.get('e1')!.points[1].x
-    const laneA = byId.get('e2')!.points[1].x
-    expect(Math.abs(laneA - laneC)).toBeCloseTo(LANE_STEP_PX, 6)
-    // 整体落在 p0|p1 走廊（唯一零穿卡候选）内
-    const corridor = corridorCenter(geo.get('c')!, geo.get('m')!)
-    expect(Math.min(laneA, laneC)).toBeGreaterThan(corridor - LANE_STEP_PX)
-    expect(Math.max(laneA, laneC)).toBeLessThan(corridor + LANE_STEP_PX + 0.5)
-    expectAxisAligned(byId.get('e1')!.points)
-    expectAxisAligned(byId.get('e2')!.points)
-  })
-
-  it('无零穿卡候选 → 取穿卡线段数最少者（残留分支；并列时等距取较大 x）', () => {
-    // a(row1, y=70) → j(p3 row3, y=194)，四列中位 = 408：196 = seg3@194（p1c+p2c）1 段；
-    // 408 = seg1@70 + seg3@194 = 2 段；620 = seg1@70（p1a+p2a）= 1 段——
-    // 最少穿卡并列 {196, 620}，距中位 408 各 212 等距 → 取较大 x = 620
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-        { name: 'p3', order: 3 },
-      ],
-      nodes: [
-        node({ id: 'a', phase: 'p0' }),
-        node({ id: 'p1a', phase: 'p1' }),
-        node({ id: 'p1b', templateName: 'pb', phase: 'p1' }),
-        node({ id: 'p1c', templateName: 'pc', phase: 'p1' }),
-        node({ id: 'p2a', templateName: 'qa', phase: 'p2' }),
-        node({ id: 'p2b', templateName: 'qb', phase: 'p2' }),
-        node({ id: 'p2c', templateName: 'qc', phase: 'p2' }),
-        node({ id: 'p3a', templateName: 'ra', phase: 'p3' }),
-        node({ id: 'p3b', templateName: 'rb', phase: 'p3' }),
-        node({ id: 'j', templateName: 'rc', phase: 'p3' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'j', kind: 'dataflow' }],
-    })
-    const [edge] = edges.filter((le) => le.edge.id === 'e1')
-    const expected = corridorCenter(geo.get('p2c')!, geo.get('j')!)
-    expect(edge.points[1].x).toBe(expected)
-    expectAxisAligned(edge.points)
-  })
-
-  it('走廊容不下车道铺开（≥11 游程）→ 降级单线宽并线到零穿卡走廊中心', () => {
-    // 11 条错位目标边（源 row k → 目标 row k+11）：纵向跨度两两相交 → 11 个游程
-    // → 车道铺开 60px > 走廊 56 − 2×2 净距 → 无可容纳候选 → 全体并线到走廊中心
-    const rowName = (k: number): string => `n${String(k).padStart(2, '0')}`
-    const p0Nodes = Array.from({ length: 11 }, (_, i) => node({ id: `s${rowName(i + 1)}`, templateName: rowName(i + 1), phase: 'p0' }))
-    const p1Nodes = Array.from({ length: 22 }, (_, i) => node({ id: `t${rowName(i + 1)}`, templateName: rowName(i + 1), phase: 'p1' }))
-    const edges = Array.from({ length: 11 }, (_, i) => ({
-      id: `e${i}`,
-      from: `s${rowName(i + 1)}`,
-      to: `t${rowName(i + 12)}`,
-      kind: 'dataflow' as const,
-    }))
-    const { geo, edges: routed } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-      ],
-      nodes: [...p0Nodes, ...p1Nodes],
-      edges,
-    })
-    const laneXs = routed.map((le) => le.points[1].x)
-    expect(laneXs).toHaveLength(11)
-    // 并线：全部车道重合于走廊中心（原铺开 ±30 不可容纳）
-    const anySource = geo.get(`s${rowName(1)}`)!
-    const anyTarget = geo.get(`t${rowName(12)}`)!
-    const midX = (anySource.x + DAG_NODE_W + anyTarget.x) / 2
-    for (const lane of laneXs) expect(lane).toBeCloseTo(midX, 6)
-    for (const le of routed) expectAxisAligned(le.points)
-  })
-
-  it('降级并线仍无零穿卡走廊 → 保持车道分配原状（中位残留分支，白盒直喂几何输入）', () => {
-    // 「仍无」分支在标准网格不可达（seg3 的 y2 恒为自身目标行，p1 节点拦不住）——
-    // 按设计 U3「纯函数直喂几何输入的白盒用例」原意直接构造通道：车道铺开 60 不可
-    // 容纳 → 并线重评时 196 被 e1 seg3@132（p1 row2）挡、408 被 e1 seg1@70（p1 row1）
-    // 挡 → 两走廊均非零穿卡 → 保持原车道 [166, 196, 226]
-    const nodes: DagLayoutNode[] = [
-      { node: node({ id: 'src', phase: 'p0' }), x: 12, y: 48, h: 44, zoneH: 0 },
-      { node: node({ id: 'm0', phase: 'p1' }), x: 224, y: 48, h: 44, zoneH: 0 },
-      { node: node({ id: 'm2', phase: 'p1' }), x: 224, y: 110, h: 44, zoneH: 0 },
-      { node: node({ id: 'm3', phase: 'p1' }), x: 224, y: 172, h: 44, zoneH: 0 },
-      { node: node({ id: 'dst', phase: 'p2' }), x: 436, y: 48, h: 44, zoneH: 0 },
-    ]
-    const members: ChannelMember[] = [
-      { x1: 168, y1: 70, x2: 436, y2: 132, lo: 70, hi: 132, laneX: 166, fromId: 'src', toId: 'dst' },
-      { x1: 168, y1: 194, x2: 436, y2: 256, lo: 194, hi: 256, laneX: 196, fromId: 'src', toId: 'dst' },
-      { x1: 168, y1: 318, x2: 436, y2: 380, lo: 318, hi: 380, laneX: 226, fromId: 'src', toId: 'dst' },
-    ]
-    avoidObstructedChannelMid(new Map([['168|436', members]]), nodes)
-    expect(members.map((m) => m.laneX)).toEqual([166, 196, 226])
-  })
-})
-
-describe('layoutEdges 同行直线边绕行（残余 5，白盒）', () => {
-  it('同行隔列边中间列有节点 → 升级上下绕行 4 折线（等距取上），不穿卡', () => {
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-      ],
-      nodes: [
-        node({ id: 'a', phase: 'p0' }),
-        node({ id: 'm', phase: 'p1' }),
-        node({ id: 'f', phase: 'p2' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'f', kind: 'conditional', predicate: 'fixMode' }],
-    })
-    const [edge] = edges.filter((le) => le.edge.id === 'e1')
-    const la = geo.get('a')!
-    const lf = geo.get('f')!
-    const lm = geo.get('m')!
-    // 上下等距（障碍行底 +12 与行顶 −12 距边 y 相等）→ 取上
-    const yB = lm.y - 12
-    expect(edge.points).toHaveLength(4)
-    expect(edge.points[1]).toEqual({ x: edge.points[0].x, y: yB })
-    expect(edge.points[2]).toEqual({ x: edge.points[3].x, y: yB })
-    expectAxisAligned(edge.points)
-    // conditional 谓词徽章悬浮：绕行横段中点 × 横段上方（不遮盖连线）
-    expect(edge.labelY).toBe(yB - PREDICATE_BADGE_LINE_LIFT)
-    expect(edge.labelX).toBe((edge.points[0].x + edge.points[3].x) / 2)
-  })
-
-  it('无障碍同行边保持直线零扰动；谓词标注挂两端卡顶上方空档（不压卡片）', () => {
-    const { geo, edges } = buildRoutedCanvas({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-      ],
-      nodes: [
-        node({ id: 'a', phase: 'p0' }),
-        node({ id: 'b', phase: 'p1' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'b', kind: 'sequence', predicate: 'cond' }],
-    })
-    const la = geo.get('a')!
-    const lb = geo.get('b')!
-    const [edge] = edges
-    expect(edge.points).toHaveLength(2)
-    // 谓词徽章悬浮：直线水平段中点 × 边线上方（不遮盖连线、不跨卡片）
-    expect(edge.labelY).toBe(edge.points[0].y - PREDICATE_BADGE_LINE_LIFT)
-    expect(edge.labelX).toBe((edge.points[0].x + edge.points[1].x) / 2)
-  })
-
-  it('上方绕行带被高个节点覆盖 → 落到下方绕行带（近者规则的方向回退）', () => {
-    // a/f 在 row3（y=172，主体中心 194）；p2 的 m(row3) 是边的障碍；p1 的 th(zone=
-    // instanceZoneHeight(3)=88，盒 [48,180]) 覆盖上带 172−12=160 但不拦边（194>180）
-    // → 上带被覆盖（校验败）→ 回退下方 216+12=228（row3 下方无覆盖，可行）
-    const canvas = dag({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-        { name: 'p3', order: 3 },
-      ],
-      nodes: [
-        node({ id: 'p0f', templateName: 'a0', phase: 'p0' }),
-        node({ id: 'am', templateName: 'a1', phase: 'p0' }),
-        node({ id: 'a', templateName: 'a2', phase: 'p0' }),
-        node({ id: 'th', templateName: 't0', phase: 'p1' }),
-        node({ id: 'p2f', templateName: 'b0', phase: 'p2' }),
-        node({ id: 'mm', templateName: 'b1', phase: 'p2' }),
-        node({ id: 'm', templateName: 'b2', phase: 'p2' }),
-        node({ id: 'p3f', templateName: 'c0', phase: 'p3' }),
-        node({ id: 'fm', templateName: 'c1', phase: 'p3' }),
-        node({ id: 'f', templateName: 'c2', phase: 'p3' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'f', kind: 'dataflow' }],
-    })
-    // 高个 th 按 3 实例增高卡区、其余钉 0（纯主体 44 盒——硬编码几何锚定基准）
-    const layout = layoutDag(canvas, new Map(canvas.nodes.map((n) => [n.id, n.id === 'th' ? instanceZoneHeight(3) : 0])))
-    const la = layout.nodes.find((ln) => ln.node.id === 'a')!
-    const lf = layout.nodes.find((ln) => ln.node.id === 'f')!
-    const lm = layout.nodes.find((ln) => ln.node.id === 'm')!
-    const [edge] = layoutEdges(canvas, layout.nodes).filter((le) => le.edge.id === 'e1')
-    const yB = lm.y + lm.h + lm.zoneH + 12
-    expect(edge.points).toHaveLength(4)
-    expect(edge.points[1].y).toBe(yB)
-    expect(edge.points[2].y).toBe(yB)
-    // 谓词徽章悬浮：绕行横段中点 × 横段上方（不遮盖连线）
-    expect(edge.labelY).toBe(yB - PREDICATE_BADGE_LINE_LIFT)
-    expectAxisAligned(edge.points)
-  })
-
-  it('上下绕行带均被覆盖 → 保持直线登记残留（谓词标注挂两端卡顶上方空档）', () => {
-    // 同上图但 p1 增补 tm（zone 同 88、th 增高后 tm 在 y=198，盒 [198,330]）覆盖下方带
-    // 228 → 两方向均败 → 直线残留
-    const canvas = dag({
-      phases: [
-        { name: 'p0', order: 0 },
-        { name: 'p1', order: 1 },
-        { name: 'p2', order: 2 },
-        { name: 'p3', order: 3 },
-      ],
-      nodes: [
-        node({ id: 'p0f', templateName: 'a0', phase: 'p0' }),
-        node({ id: 'am', templateName: 'a1', phase: 'p0' }),
-        node({ id: 'a', templateName: 'a2', phase: 'p0' }),
-        node({ id: 'th', templateName: 't0', phase: 'p1' }),
-        node({ id: 'tm', templateName: 't1', phase: 'p1' }),
-        node({ id: 'p2f', templateName: 'b0', phase: 'p2' }),
-        node({ id: 'mm', templateName: 'b1', phase: 'p2' }),
-        node({ id: 'm', templateName: 'b2', phase: 'p2' }),
-        node({ id: 'p3f', templateName: 'c0', phase: 'p3' }),
-        node({ id: 'fm', templateName: 'c1', phase: 'p3' }),
-        node({ id: 'f', templateName: 'c2', phase: 'p3' }),
-      ],
-      edges: [{ id: 'e1', from: 'a', to: 'f', kind: 'dataflow' }],
-    })
-    // 高个节点按 3 实例增高卡区、其余钉 0（纯主体 44 盒——硬编码几何锚定基准）
-    const layout = layoutDag(canvas, new Map(canvas.nodes.map((n) => [n.id, n.id === 'th' || n.id === 'tm' ? instanceZoneHeight(3) : 0])))
-    const la = layout.nodes.find((ln) => ln.node.id === 'a')!
-    const lf = layout.nodes.find((ln) => ln.node.id === 'f')!
-    const [edge] = layoutEdges(canvas, layout.nodes).filter((le) => le.edge.id === 'e1')
-    expect(edge.points).toHaveLength(2)
-    // 直线残留：谓词徽章悬浮（水平段中点 × 边线上方——不遮盖连线）
-    expect(edge.labelY).toBe(edge.points[0].y - PREDICATE_BADGE_LINE_LIFT)
-    expect(edge.labelX).toBe((edge.points[0].x + edge.points[1].x) / 2)
-  })
-})
+// ── 通道竖线避让（avoidObstructedChannelMid ②③）与同行直线绕行（sameRowBypass）
+//    已随 D-1 退役（2026-12 阶段 4）：虚节点行使零穿卡构造性成立、拓扑列序使回跳
+//    形态结构性消失，相关 10 条白盒用例删除（形态断言由 workflow-viz-dag-layout
+//    检测器全绿 + 形态矩阵承载）。──
 
 describe('instanceZoneHeight 实例卡区高度（实例数派生，方案 C：实例 = 主体外独立小卡）', () => {
   it('0 实例 = 上间隙 + 占位卡一行（虚线卡也占高——单实例同起一张独立小卡）', () => {
@@ -1648,7 +1581,7 @@ describe('instanceZoneHeight 实例卡区高度（实例数派生，方案 C：�
     expect(instanceZoneHeight(5)).toBe(INSTANCE_ZONE_TOP_GAP + 5 * (INSTANCE_CHIP_H + INSTANCE_CHIP_GAP) - INSTANCE_CHIP_GAP)
   })
 
-  it('跨列条件边列距自适应（2026-11-08 用户裁决）：列间隙 = max(基础 32, 徽章宽 + 两侧净距)，谓词徽章骑线平铺在间隙内不跨卡片', () => {
+  it('跨列条件边列距自适应（2026-11-08 用户裁决）：列间隙 = max(基础 32, 徽章宽 + 两侧净距 − 两侧分区内边距)，谓词徽章骑线平铺在间隙内不跨卡片', () => {
     const d = dag({
       phases: [{ name: 'p0', order: 0 }, { name: 'p1', order: 1 }],
       nodes: [node({ id: 'a', phase: 'p0' }), node({ id: 'b', templateName: 'zb', phase: 'p1' })],
@@ -1656,16 +1589,16 @@ describe('instanceZoneHeight 实例卡区高度（实例数派生，方案 C：�
     })
     const layout = layoutDag(d)
     const [la, lb] = layout.nodes
-    // 卡间净空（卡1 右缘 → 卡2 左缘）恰好容纳徽章宽 + 两侧净距
+    // 卡间净空（卡1 右缘 → 卡2 左缘）= 徽章宽 + 两侧净距 − 两侧分区内边距（卡在分区内各缩进 PAD_X）
     const netGap = lb.x - (la.x + DAG_NODE_W)
     expect(netGap).toBe(predicateBadgeWidth('$ARGS.aggregate === true') + PREDICATE_BADGE_CLEARANCE * 2)
-    // 悬浮锚：直线水平段中点 × 边线上方（徽章底距线 4px——不遮盖连线，连线完整可见）
-    const [edge] = layoutEdges(d, layout.nodes)
-    expect(edge.labelY).toBe(la.y + DAG_NODE_H / 2 - PREDICATE_BADGE_LINE_LIFT)
+    // 悬浮锚：直线水平段中点 × 边线上方（端点模型下同行直线出锚 = 右缘上四分位 11）
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.labelY).toBe(la.y + 11 - PREDICATE_BADGE_LINE_LIFT)
     expect(edge.labelX).toBe((la.x + DAG_NODE_W + lb.x) / 2)
   })
 
-  it('跳列条件边谓词徽章走分区头徽章带（2026-11-08 用户裁决，dmg-r1-3）：锚 y = 首行卡片顶 − 4（全列卡片之上，不骑中间列卡片），x = 两端卡片中心中点', () => {
+  it('跳列条件边（D-1 虚节点行形态）：徽章走目标列分区头徽章带（badgeBandBaseY），边走虚行折点不穿中间列卡片', () => {
     const d = dag({
       phases: [
         { name: 'p0', order: 0 },
@@ -1678,30 +1611,34 @@ describe('instanceZoneHeight 实例卡区高度（实例数派生，方案 C：�
         node({ id: 'f0', templateName: 'y0', phase: 'p2' }),
         node({ id: 'f', templateName: 'y1', phase: 'p2' }),
       ],
-      // a 在 p0 首行、f 在 p2 次行（不同行 → channeled 形态）；p1 有卡片 m（中间列）
+      // a 在 p0 首行、f 在 p2 次行（不同行 → forward-skip 虚节点行形态）；p1 有卡片 m
       edges: [{ id: 'e-skip', from: 'a', to: 'f', kind: 'conditional', predicate: '$ARGS.mode === audit' }],
     })
     const layout = layoutDag(d)
-    const la = layout.nodes.find((ln) => ln.node.id === 'a')!
     const lf = layout.nodes.find((ln) => ln.node.id === 'f')!
-    const [edge] = layoutEdges(d, layout.nodes)
-    expect(edge.points).toHaveLength(4)
-    // 徽章锚 = 分区头徽章带基线（首行卡片顶 − 4）：任何列的卡片都在首行卡片顶及其
-    // 下方、分区标题文字停在其上方——徽章在此平铺全场景不跨卡片
-    expect(edge.labelY).toBe(la.y - 4)
-    expect(edge.labelX).toBe((la.x + DAG_NODE_W + lf.x) / 2)
-    // 回归锚定 dmg-r1-3：旧实现骑线中点（两端锚点中心中点 − LIFT）落在中间列卡片带上
-    expect(edge.labelY).not.toBe((la.y + DAG_NODE_H / 2 + lf.y + DAG_NODE_H / 2) / 2 - PREDICATE_BADGE_LINE_LIFT)
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.shape).toBe('forward-skip')
+    // 虚节点行折点：右出 → 走廊竖 → 中列横行 → 走廊竖 → 左入（7 折点）
+    expect(edge.points).toHaveLength(7)
+    // 徽章锚 = 目标列分区头徽章带行 0 基线（首行卡片顶 − 4，A4/A9 头带槽位）
+    const targetCluster = layout.clusters[2]
+    expect(edge.labelY).toBe(targetCluster.badgeBandBaseY)
+    expect(edge.labelX).toBe(targetCluster.x + targetCluster.width / 2)
+    // 横行段 y 不落在中间列卡片障碍盒内（虚行带构造性零穿卡）
+    const laneY = layout.skipLanes.get('e-skip')![0]
+    const m = layout.nodes.find((ln) => ln.node.id === 'm')!
+    expect(laneY < m.y || laneY > m.y + m.h + m.zoneH).toBe(true)
+    void lf
   })
 
-  it('跳列条件边中间列为纯脚本空分区（无卡片）时保持骑线中点锚——徽章无卡片可冲突', () => {
+  it('跳列条件边中间列为纯脚本空分区：徽章仍走目标列头带（形态统一——相邻列才骑线）', () => {
     const d = dag({
       phases: [
         { name: 'p0', order: 0 },
         { name: 'pm', order: 1 },
         { name: 'p2', order: 2 },
       ],
-      // pm 无归属节点 → 纯脚本段（虚线空分区占列，无卡片）
+      // pm 无归属节点 → 纯脚本段（窄条空分区占列，无卡片）
       nodes: [
         node({ id: 'a', phase: 'p0' }),
         node({ id: 'f0', templateName: 'y0', phase: 'p2' }),
@@ -1710,13 +1647,13 @@ describe('instanceZoneHeight 实例卡区高度（实例数派生，方案 C：�
       edges: [{ id: 'e-skip-empty', from: 'a', to: 'f', kind: 'conditional', predicate: 'fixMode' }],
     })
     const layout = layoutDag(d)
-    const la = layout.nodes.find((ln) => ln.node.id === 'a')!
-    const lf = layout.nodes.find((ln) => ln.node.id === 'f')!
-    const [edge] = layoutEdges(d, layout.nodes)
-    expect(edge.points).toHaveLength(4)
-    // 中间列无节点 → 骑线中点锚（间隙中线 × 竖线段中点上方）不迁徽章带
-    expect(edge.labelY).toBe((la.y + DAG_NODE_H / 2 + lf.y + DAG_NODE_H / 2) / 2 - PREDICATE_BADGE_LINE_LIFT)
-    expect(edge.labelX).toBe((la.x + DAG_NODE_W + lf.x) / 2)
+    const [edge] = layoutEdges(d, layout)
+    expect(edge.shape).toBe('forward-skip')
+    // 形态统一：跳列恒走虚节点行 + 目标列头带徽章（中间列空时虚行取列内空带）
+    expect(edge.points).toHaveLength(7)
+    const targetCluster = layout.clusters[2]
+    expect(edge.labelY).toBe(targetCluster.badgeBandBaseY)
+    expect(edge.labelX).toBe(targetCluster.x + targetCluster.width / 2)
   })
 
   it('分区副标题数据（方案 C demo §3.1）：cluster 携带展示序号 order（消隐 default 后可见列序，1 起补零两位）与调用点计数 nodeCount', () => {
@@ -2048,6 +1985,57 @@ describe('WorkflowVizDag 画布（黑盒 DOM）', () => {
     expect(wrapper.emitted('select')?.[0]?.[0]).toEqual({ semantic: 'phase', phase: 'gate' })
   })
 
+  it('自环布法 C 黑盒（D-B 推翻 A10）：自环边 path 有几何（右 11 出 → 顶 104 入的环体）', () => {
+    const selfDag: WorkflowDag = {
+      phases: [{ name: 'p0', order: 0 }],
+      nodes: [node({ id: 'fixer', phase: 'p0' })],
+      edges: [{ id: 'self-loop', from: 'fixer', to: 'fixer', kind: 'loop-back' }],
+      loops: [{ id: 'l', nodeIds: ['fixer'], backEdgeId: 'self-loop', label: 'round <= MAX' }],
+      parallelGroups: [],
+    }
+    const wrapper = mountDag(selfDag)
+    const path = wrapper.find('[data-testid="wfvz-dag-edge-self-loop"]')
+    expect(path.exists()).toBe(true)
+    // 环体几何：d 非空（不再「不产出几何」——循环条件语义可见）
+    expect(path.attributes('d')).toBeTruthy()
+  })
+
+  it('窄条黑盒（C5/A7）：纯脚本分区 rect 宽 28（不再占满 180 死空间）', () => {
+    const narrowDag: WorkflowDag = {
+      phases: [{ name: '纯脚本段', order: 0 }, { name: 'dev', order: 1 }],
+      nodes: [node({ id: 'a', phase: 'dev' })],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(narrowDag)
+    const rect = wrapper.find('[data-testid="wfvz-dag-cluster-纯脚本段"] rect')
+    expect(rect.exists()).toBe(true)
+    expect(Number(rect.attributes('width'))).toBe(28)
+  })
+
+  it('标题截断黑盒（C6）：长分区名常显 titleText（…截尾），title 元素悬停全文', () => {
+    const longName = '审查修复循环（每轮重审活跃维度）超长分区标题需要截断的文本样例继续加长内容'
+    const truncDag: WorkflowDag = {
+      phases: [{ name: longName, order: 0 }],
+      nodes: [node({ id: 'a', phase: longName })],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(truncDag)
+    const titleText = wrapper.find(`[data-testid="wfvz-dag-cluster-title-${longName}"]`)
+    expect(titleText.exists()).toBe(true)
+    // 常显文本 = 直接文本子节点（title 子元素是悬停全文，text() 深聚合会并入）
+    const directText = Array.from(titleText.element.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent ?? '')
+      .join('')
+    expect(directText).toContain('…')
+    expect(directText.length).toBeLessThan(longName.length)
+    expect(titleText.find('title').text()).toBe(longName)
+  })
+
   it('条件边谓词徽章（2026-11-08 视觉裁决）：圆角底徽章 middle 平铺 + title 全文 + 条件边中性虚线（退黄）', () => {
     const wrapper = mountDag(sampleDag())
     const badge = wrapper.find('[data-testid="wfvz-dag-edge-label-e-cond"]')
@@ -2151,7 +2139,7 @@ describe('WorkflowVizDag 视口 fit-to-view（2026-10 用户裁决：默认打�
     expect(wrapper.find('[data-testid="wfvz-dag-viewport"]').attributes('transform')).toBe('translate(0,0) scale(1)')
   })
 
-  it('run 切换重置：内容小于容器 k=1 水平居中（tx=(容器宽−画布宽)/2，单分区宽 180）', async () => {
+  it('run 切换重置：内容小于容器 k=1 水平居中（tx=(容器宽−画布宽)/2，单分区宽 196）', async () => {
     const wrapper = mountDag()
     const svg = wrapper.find('[data-testid="wfvz-dag-svg"]').element
     Object.defineProperty(svg, 'clientWidth', { value: 1000 })
@@ -2165,7 +2153,7 @@ describe('WorkflowVizDag 视口 fit-to-view（2026-10 用户裁决：默认打�
     await wrapper.setProps({ dag: solo })
     const vp = readViewport(wrapper)
     expect(vp.k).toBe(1)
-    expect(vp.tx).toBeCloseTo((1000 - 180) / 2, 6)
+    expect(vp.tx).toBeCloseTo((1000 - 196) / 2, 6)
   })
 
   it('画布宽于容器：缩放至下限 ZOOM_MIN 后居中（内容完整可达，pan 可平移；不再贴 0 裁切）', async () => {
@@ -2182,8 +2170,8 @@ describe('WorkflowVizDag 视口 fit-to-view（2026-10 用户裁决：默认打�
     await wrapper.setProps({ dag: next })
     const vp = readViewport(wrapper)
     expect(vp.k).toBe(0.35)
-    // 内容 392*0.35 超出容器 100 → 居中即轻微负偏移（两侧均匀出界，pan 可达）
-    expect(vp.tx).toBeCloseTo((100 - 392 * 0.35) / 2, 6)
+    // 内容 424*0.35 超出容器 100 → 居中即轻微负偏移（两侧均匀出界，pan 可达）
+    expect(vp.tx).toBeCloseTo((100 - 424 * 0.35) / 2, 6)
   })
 
   it('容器高度参与 fit：竖向超高内容缩至高度内贴边，纵向居中', async () => {
@@ -2244,13 +2232,13 @@ describe('WorkflowVizDag 视口 fit-to-view（2026-10 用户裁决：默认打�
       await nextTick()
       const vp = readViewport(wrapper)
       expect(vp.k).toBe(1)
-      expect(vp.tx).toBeCloseTo((1000 - 180) / 2, 6)
+      expect(vp.tx).toBeCloseTo((1000 - 196) / 2, 6)
       // 持续观察：观察器不断开，fit 态下后续容器变化（宽 2000）追 fit 重新居中
       expect(observers[0]!.disconnected).toBe(false)
       Object.defineProperty(svg, 'clientWidth', { value: 2000, configurable: true })
       observers[0]!.cb([], {} as ResizeObserver)
       await nextTick()
-      expect(readViewport(wrapper).tx).toBeCloseTo((2000 - 180) / 2, 6)
+      expect(readViewport(wrapper).tx).toBeCloseTo((2000 - 196) / 2, 6)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -2258,7 +2246,7 @@ describe('WorkflowVizDag 视口 fit-to-view（2026-10 用户裁决：默认打�
 })
 
 describe('WorkflowVizDag 视口 fit/free 状态机（fit 不追打：接管转 free、回到全景/切 run 回 fit）', () => {
-  /** 独子 DAG（单列宽 180，fit 数值断言口径与 fit-to-view 组一致）。 */
+  /** 独子 DAG（单列宽 196，fit 数值断言口径与 fit-to-view 组一致）。 */
   function soloDag(): WorkflowDag {
     return {
       phases: [{ name: 'solo', order: 0 }],
@@ -2316,7 +2304,7 @@ describe('WorkflowVizDag 视口 fit/free 状态机（fit 不追打：接管转 f
       expect(wrapper.find('[data-testid="wfvz-dag-back-to-fit"]').exists()).toBe(true)
       // wheel 以指针为缩放中心改写视口（与 fit 形态可区分）
       const seized = readViewport(wrapper)
-      expect(seized.tx).not.toBeCloseTo((1000 - 180) / 2, 6)
+      expect(seized.tx).not.toBeCloseTo((1000 - 196) / 2, 6)
       // 容器尺寸变化（宽 2000）→ free 态观察器回调 no-op（视口不动）
       Object.defineProperty(svg.element, 'clientWidth', { value: 2000, configurable: true })
       observers[0]!.cb([], {} as ResizeObserver)
@@ -2339,7 +2327,7 @@ describe('WorkflowVizDag 视口 fit/free 状态机（fit 不追打：接管转 f
     await nextTick()
     const vp = readViewport(wrapper)
     expect(vp.k).toBe(1)
-    expect(vp.tx).toBeCloseTo((1000 - 180) / 2, 6)
+    expect(vp.tx).toBeCloseTo((1000 - 196) / 2, 6)
     expect(wrapper.find('[data-testid="wfvz-dag-back-to-fit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="wfvz-dag-hint"]').exists()).toBe(true)
   })
@@ -2353,7 +2341,7 @@ describe('WorkflowVizDag 视口 fit/free 状态机（fit 不追打：接管转 f
     await wrapper.setProps({ dag: soloDag() })
     const vp = readViewport(wrapper)
     expect(vp.k).toBe(1)
-    expect(vp.tx).toBeCloseTo((1000 - 180) / 2, 6)
+    expect(vp.tx).toBeCloseTo((1000 - 196) / 2, 6)
     expect(wrapper.find('[data-testid="wfvz-dag-back-to-fit"]').exists()).toBe(false)
   })
 })
@@ -2633,6 +2621,95 @@ describe('WorkflowVizDag 画布视觉（workflow-overlay-refine D3）', () => {
   it('节点主体底色浮起：fill-surface-2 亮于分区 fill-surface（三层底色递进——demo §6 版式）', () => {
     const wrapper = mountDag()
     expect(wrapper.find('[data-testid="wfvz-dag-node-n-gate"] rect').classes()).toContain('fill-surface-2')
+  })
+})
+
+describe('阶段 3 渲染事实化画布（黑盒 DOM）：分区复制副本 + agentRef 列 + rt 派生节点', () => {
+  it('multi 节点在两分区各呈一副本（同 id、异分区），实例各归本分区不混淆', () => {
+    const node: WorkflowDagNode = {
+      id: 'committer', kind: 'agent', templateName: 'dmg-committer', matchPattern: '^dmg-committer$',
+      phase: 'default', line: 40, col: 3, phaseCertainty: 'multi', possiblePhases: ['gates', 'heal'],
+    }
+    const staticDag: WorkflowDag = {
+      nodes: [node],
+      edges: [],
+      phases: [{ name: 'gates', order: 0 }, { name: 'heal', order: 1 }],
+      parallelGroups: [],
+      loops: [],
+    }
+    const calls: WorkflowAgentCall[] = [
+      { id: 0, agent: 'c-gates', phase: 'gates', status: 'done' },
+      { id: 1, agent: 'c-heal', phase: 'heal', status: 'done' },
+    ]
+    const match = matchInstancesToNodes(staticDag, [
+      { ...calls[0]!, dispatchChain: [{ line: 40, column: 3 }] },
+      { ...calls[1]!, dispatchChain: [{ line: 40, column: 3 }] },
+    ])
+    const display = deriveDisplayDag(staticDag, match)
+    const wrapper = mountDag(display.dag, {
+      instancesByNode: display.instancesByNode,
+      nodeStates: {
+        'committer@gates': 'done',
+        'committer@heal': 'running',
+      },
+    })
+    // 同一节点 id 两副本，各归分区（data-wfvz-phase 区分；节点身份字段不变）
+    const groups = wrapper.findAll('[data-wfvz-node="committer"]')
+    expect(groups).toHaveLength(2)
+    expect(groups.map((g) => g.attributes('data-wfvz-phase')).sort()).toEqual(['gates', 'heal'])
+    // 实例互不混淆：gates 副本只带 c-gates，heal 副本只带 c-heal（DOM 序 = 分区序；
+    // chip text 含 <title> 悬停文本，用 contains 断言）
+    const agentNames = groups.map((g) => g.findAll('[data-wfvz-instance]').map((chip) => chip.text()))
+    expect(agentNames[0]).toHaveLength(1)
+    expect(agentNames[0]?.[0]).toContain('c-gates')
+    expect(agentNames[1]).toHaveLength(1)
+    expect(agentNames[1]?.[0]).toContain('c-heal')
+  })
+
+  it('agentRef 列可见：节点 meta 行含模板 basename（悬停全文），实例 chip 悬停含完整路径', () => {
+    const dagInput: WorkflowDag = {
+      phases: [{ name: 'p', order: 0 }],
+      nodes: [node({ id: 'n1', templateName: 'dmg-committer', phase: 'p' })],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(dagInput, {
+      instancesByNode: new Map([[
+        'n1',
+        [{ id: 7, agent: 'dmg-committer-1', phase: 'p', status: 'done', agentRef: '/repo/.agents/agents/dmg-committer.md' }],
+      ]]),
+    })
+    const meta = wrapper.find('[data-testid="wfvz-dag-node-n1"] text:nth-of-type(2)')
+    expect(meta.text()).toContain('模板')
+    expect(meta.text()).toContain('dmg-committer.md')
+    // meta 悬停全文 = 元信息行全文（basename 形态）；完整路径在实例 chip 悬停
+    expect(meta.find('title').text()).toContain('模板 dmg-committer.md')
+    const chip = wrapper.find('[data-testid="wfvz-dag-instance-7"] text')
+    expect(chip.find('title').text()).toBe('dmg-committer-1 — /repo/.agents/agents/dmg-committer.md')
+  })
+
+  it('rt 派生节点（tier0 未命中事实派生）：标题取首实例 agent 名，meta 带模板列', () => {
+    const dagInput: WorkflowDag = {
+      phases: [{ name: 'p', order: 0 }],
+      nodes: [{
+        id: 'rt-L3-C7', kind: 'runtime', templateName: '*', matchPattern: '',
+        phase: 'p', line: 3, col: 7, label: 'ad-hoc-reviewer',
+      }],
+      edges: [],
+      parallelGroups: [],
+      loops: [],
+    }
+    const wrapper = mountDag(dagInput, {
+      instancesByNode: new Map([[
+        'rt-L3-C7',
+        [{ id: 1, agent: 'ad-hoc-reviewer', phase: 'p', status: 'done', agentRef: '/agents/reviewer.md' }],
+      ]]),
+    })
+    const group = wrapper.find('[data-wfvz-node="rt-L3-C7"]')
+    expect(group.exists()).toBe(true)
+    expect(group.find('[data-kind]').attributes('data-kind')).toBe('runtime')
+    expect(group.find('text').text()).toContain('ad-hoc-reviewer')
   })
 })
 })

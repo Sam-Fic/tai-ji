@@ -2,10 +2,10 @@
 //
 // 协议化 spawn 执行器（W7，impl-plan §2.7）——runSpawn 的引擎侧本体迁移。
 //
-// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord /
+// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 RecordExecutionState）
 // session-pending 等宿主编排件；协议化后引擎进程内只保留
 // 「spawn pi 子进程 + stdout pump + 事件翻译 + UI 请求发射 + 结果收集」，宿主侧
-// 记账由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance
+// 记录由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance
 // 收尾）。本文件是引擎侧的协议化形态：
 //
 //   - 子进程 spawn 必经 SDK spawnEngineChild（detached:false / 子 stdin 自有 pipe，
@@ -16,9 +16,9 @@
 //     （ack 两阶段，R9-2 语义；handler 缺失时本地去重告警 + cancelled）；
 //   - childSpawned / childStateChanged 上报（core 镜像数据源）。
 //
-// 保留在 core 的面（deviations 登记）：record 状态回写与续聊轮派发
-// （ConversationContinuation）在 core 侧。轮次执行与 agent_settled 轮终已由
-// 本包承载（[modeless 波2] agent_end 轮收敛不 kill + agent_settled resolve 并收割
+// 保留在 core 的面（deviations 登记）：record 状态回写与续聊回合派发
+// （ConversationContinuation）在 core 侧。回合执行与 agent_settled 回合结束已由
+// 本包承载（[modeless 波2] agent_end 回合收敛不 kill + agent_settled resolve 并收割
 // 是唯一语义；[H1 U5] 原 chat-session 会话管理器已删除——续聊 = 新 run + resume
 // 锚点）。
 
@@ -137,7 +137,7 @@ export interface SpawnRunParams {
   schema?: Record<string, unknown>;
   /** hard turn limit。 */
   maxTurns?: number;
-  /** soft limit 后宽限轮数（默认 2）。 */
+  /** soft limit 后宽限回合数（默认 2）。 */
   graceTurns?: number;
   /** 中断信号（协议 cancel → server 层 AbortController）。 */
   signal?: AbortSignal;
@@ -167,6 +167,12 @@ export interface SpawnRunParams {
     startedAt?: number;
     mode?: string;
   };
+  /**
+   * [no-ask] 全托管模式的派发时刻快照（协议 ctx.noAsk 还原）——buildChildEnv 在
+   * deny 剥除之后据此写 TAIJI_AGENT_NO_ASK=1；缺省不写（孙进程 env 缺失 = 谓词
+   * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
+   */
+  noAsk?: boolean;
   /** resume 目标 session 文件（冷续写：--session 续写原文件）。 */
   resumeSessionFile?: string;
 }
@@ -368,7 +374,7 @@ function sendPromptWithAck(
 /**
  * 单次 spawn run：spawn pi rpc 子进程 → pump stdout → 收集结果。
  *
- * 生命周期（[modeless 波2] 唯一语义）：正常轮终 = agent_settled（真空闲）resolve
+ * 生命周期（[modeless 波2] 唯一语义）：正常回合结束 = agent_settled（真空闲）resolve
  * （exit 0 口径）并收割子进程；异常/abort = 子进程 close（exit/error，128+ 折算
  * 判据）。abort（signal）经 spawnEngineChild 的 signal 通道发 SIGTERM，SIGKILL
  * 兜底由 killPiProcess 承担（杀链失败经 runEnd.killFailed 事实位立即终态，不等
@@ -455,7 +461,7 @@ async function writeAppendPromptFile(params: SpawnRunParams) {
     : undefined;
 }
 
-/** SDK 事件翻译器 opts 装配（判定事实化 + P5 计账接线 + run 收尾状态）。 */
+/** SDK 事件翻译器 opts 装配（判定事实化 + P5 统计接线 + run 收尾状态）。 */
 function buildTranslatorOpts(
   params: SpawnRunParams,
   callbacks: SpawnRunCallbacks,
@@ -485,19 +491,19 @@ function buildTranslatorOpts(
     // [§3.3.1 P9 迟到终态顺序契约] abort（宿主取消 / limiter 预算耗尽）已发生后到达的
     // 终态边沿一律按迟到处理——终局以 abort 事实优先，不得翻成成功。谓词 = 两个 abort
     // 事实位（宿主 signal 置位 / limiter 直杀置位）。
-    // agent_end（非 willRetry，队列排空）= 轮收敛：不 kill（等 agent_settled 收割
+    // agent_end（非 willRetry，队列排空）= 回合收敛：不 kill（等 agent_settled 收割
     // 边界——pi 的 compact/收尾在 agent_end 后执行）。本回调只在干净停因路径触发
     //（错误停因走 onErroredEnd）——置位「end 与 settled 之间被杀」的 close 按 0 收尾。
     onAgentEnd: () => {
-      if (isAbortDecided()) return; // 迟到边沿：不置 clean（杀链 close 的非零码裁决轮终）
+      if (isAbortDecided()) return; // 迟到边沿：不置 clean（杀链 close 的非零码裁决回合结束）
       runEnd.endedCleanly = true;
     },
     // [§3.3.1 settled 语义修正] settled = run 结束事实非成功证据：resolve 口径受收尾
     // 边沿事实门控——错误停因事实在场 → 不 resolve(0)、不置 endedCleanly，kill 收割后
-    // close 按 128+signo 非零归一（第二条置 0 通路同点封堵）；干净轮维持 fast path。
+    // close 按 128+signo 非零归一（第二条置 0 通路同点封堵）；干净回合维持 fast path。
     onAgentSettled: (snapshot) => {
       // [§3.3.1 P9 迟到终态] abort 已发生 → 迟到 settled：不 resolve、不置 clean、
-      // 不记成功快照（快照会经收集侧回填轮数并参与防伪判据，迟到 settled 不是成功
+      // 不记成功快照（快照会经收集侧回填回合数并参与防伪判据，迟到 settled 不是成功
       // 锚点——终局由杀链 close 的非零码 + abort 事实位裁决）。
       if (isAbortDecided()) return;
       runEnd.settledTurnCount = snapshot.turnsAtSettle;
@@ -516,7 +522,7 @@ function buildTranslatorOpts(
       killChild();
     },
     // [§3.3.1 停因事实优先] 收尾边沿错误事实落 runEnd：endedCleanly=false → 退出码
-    // 非零 → 轮失败；真实死因经 collectRunResult 上报；分类输入一次产出。
+    // 非零 → 回合失败；真实死因经 collectRunResult 上报；分类输入一次产出。
     onErroredEnd: (fact) => {
       runEnd.endedCleanly = false;
       runEnd.terminalErrorFact = fact;
@@ -525,7 +531,7 @@ function buildTranslatorOpts(
 }
 
 /**
- * run 尾段：退出码 → 终态 outcome 收集（含 spawn 'error' 形态文案、成功轮数快照
+ * run 尾段：退出码 → 终态 outcome 收集（含 spawn 'error' 形态文案、成功回合数快照
  * 恢复、失败时 stderr tee 取证指针、[M2 D3] prompt 送达失败分支）。返回
  * SpawnRunResult 终态载荷。
  */
@@ -543,16 +549,16 @@ function collectRunResult(
   // code 与命令路径）直接进终态文案——比裸退出码可诊断，且不命中 stale 分诊
   // 词表。exitCode 判定优先（close 已 settle 0 后迟到的 error 事件只留日志，
   // 不产生 success=true + error 并存的自相矛盾终态）。
-  // 成功边界（agent_settled 到达）已按轮清零 record.turnCount（SP-9）——收集前
-  // 以 resolve 时刻快照恢复真实轮数（成功 run 的 outcome.turns/usage.turns 不为
-  // 0；[P5 计账] 快照已按失败尝试排除）；失败路径 agent_settled 未到达，快照
+  // 成功边界（agent_settled 到达）已按回合清零 record.turnCount（SP-9）——收集前
+  // 以 resolve 时刻快照恢复真实回合数（成功 run 的 outcome.turns/usage.turns 不为
+  // 0；[P5 统计] 快照已按失败尝试排除）；失败路径 agent_settled 未到达，快照
   // 缺省，record 值即真实值。
   if (runEnd.settledTurnCount !== undefined) record.turnCount = runEnd.settledTurnCount;
   // [M2 D3] 送达失败分支优先：tracker 已结算（timeout/lost → engine_prompt_not_delivered；
   // rejected → engine_prompt_rejected），退出码只是杀链后果（SIGKILL → 137），
   // 终态呈现映射后的错误码文案而非裸「子进程退出 137」（设计 S7/S7b 反向断言）。
   // [subagent-observability §3.3.1] 错误停因事实在场时死因事实优先于退出码裸文案
-  //（结构化轮终事实的 errorMessage = provider 层真实死因）。
+  //（结构化回合结束事实的 errorMessage = provider 层真实死因）。
   const ackFailure = runEnd.promptAckFailure;
   const terminalErrorFact = resolveTerminalErrorFact(runEnd, params);
   const { success, error } = deriveRunVerdict(record, runEnd, exitCode, ackFailure, terminalErrorFact);
@@ -582,14 +588,14 @@ function collectRunResult(
  * close 经 endedCleanly 短路归 0（normalizeExitCode），退出码事实不承载取消事实——
  * 此处补落宿主取消停因事实（abortSource=host-cancel → FailureCause user.cancelled），
  * 与 turn-budget 支经 collectOutcome 事实位收口同口径。收尾边沿事实在场时以边沿为
- * 权威（不覆盖）；settled 已完成的轮（settledTurnCount 在场 = settled 先于取消到达）
+ * 权威（不覆盖）；settled 已完成的回合（settledTurnCount 在场 = settled 先于取消到达）
  * 不补落——取消晚于完成不翻案。
  *
  * [已知退化边界 — 当前零触发面，登记防扩展清单扩容时静默踩中] handleAgentEnd 中间
  * 边沿判据只消费 queue_update 队列事实（edge.queueNonEmpty），缺 before_settle 边沿
  * 第三事实源：pi 1.0.0 注册 agent_before_settle handler 时 _runBeforeSettleBoundary
  *（dist/core/agent-session.js :1416-1439）可凭 result.continue 于队列为空时强制
- * continue（:1428），该形态下 queueNonEmpty=false 的中间 agent_end 被误判轮终致 run
+ * continue（:1428），该形态下 queueNonEmpty=false 的中间 agent_end 被误判回合结束致 run
  * 截断（干净停因置 clean、settled 到达即 resolve(0)+killChild；错误停因失败收口）。
  * 当前全仓生产代码零 agent_before_settle 注册（零触发面）；行为修复（handleAgentEnd
  * 判据补 before_settle 边沿事实源）待真实触发面出现再做。
@@ -612,15 +618,15 @@ function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): 
  * rpc-mode.js :579（shutdown 缺省 exitCode=0，函数体无 settled 检查）/:595（process
  * .exit）/:640-642（onInputEnd → void shutdown()），无 settled 的 0 退出可达）。
  * 成功公式 = 退出 0 ∧ 无送达失败 ∧ 无错误停因事实（含取消竞窗补落）
- * ∧ 非未解释空轮——未解释空轮 = 无 agent_settled 快照、无被接管标记
- *（promptHandledNoRun——被接管轮的空是「有解释的空」，见 p6 收条设计）、零轮：按
+ * ∧ 非未解释空回合——未解释空回合 = 无 agent_settled 快照、无被接管标记
+ *（promptHandledNoRun——被接管回合的空是「有解释的空」，见 p6 落定设计）、零回合：按
  * 失联语义记失败，不产假成功。「end 与 settled 之间被杀」且无 abort 事实的形态
- *（endedCleanly=true 且有真实轮数，如外部杀死）不受本判据影响（有轮 = 有工作证据，
+ *（endedCleanly=true 且有真实回合数，如外部杀死）不受本判据影响（有回合 = 有工作证据，
  * 非空成功）；abort 已裁决的同窗被杀由取消事实收口，不落成功。
  *
  * 错误文案优先序：送达失败（tracker 结算事实）> 杀链失败（killFailed——引擎侧杀链
  * 违约，进程仍活，run 终态在此合成）> 停因事实（收尾边沿 / 取消竞窗补落，死因事实
- * 优先于推断与裸退出码）> 未解释空轮（失联推断）> 退出码裸文案。
+ * 优先于推断与裸退出码）> 未解释空回合（失联推断）> 退出码裸文案。
  */
 function deriveRunVerdict(
   record: ReturnType<typeof createReplayRecord>,
@@ -657,7 +663,7 @@ function deriveRunVerdict(
   return { success, error: buildExitErrorText(exitCode, runEnd.childErrorMessage) };
 }
 
-/** [P4 静默空成功防伪] 零轮且全部轮无文本/思考/工具调用 = 无工作证据。 */
+/** [P4 静默空成功防伪] 零回合且全部回合无文本/思考/工具调用 = 无工作证据。 */
 function recordHasNoWork(record: ReturnType<typeof createReplayRecord>): boolean {
   return (
     record.turnCount === 0 &&
@@ -665,7 +671,7 @@ function recordHasNoWork(record: ReturnType<typeof createReplayRecord>): boolean
   );
 }
 
-/** collectOutcome 入参装配（条件 spread 单点；事实位/计账切片的取舍判据见各 spread 注释源）。 */
+/** collectOutcome 入参装配（条件 spread 单点；事实位/统计切片的取舍判据见各 spread 注释源）。 */
 function buildCollectOutcomeArgs(
   runEnd: RunEndState,
   identity: SessionIdentityTracker,
@@ -697,7 +703,7 @@ function buildCollectOutcomeArgs(
       }
       : {}),
     ...(runEnd.promptHandledNoRun === true ? { promptHandledNoRun: true } : {}),
-    // [P5 计账] 最终尝试 usage 切片基 + 重试波次计数。
+    // [P5 统计] 最终尝试 usage 切片基 + 重试波次计数。
     ...(runEnd.settledAccounting !== undefined && runEnd.settledAccounting.retryAttempts > 0
       ? {
         finalAttemptTurnBase: runEnd.settledAccounting.finalAttemptTurnBase,
@@ -832,7 +838,7 @@ export async function runSpawnOnce(
     const killChild = (): void => {
       void killPiProcess(child).catch((err) => settleExitAsKillFailed({ child, recordId: params.recordId, runEnd }, err));
     };
-    // agent_settled 收割（[modeless 波2] 唯一终结语义）：轮终（真空闲）resolve 后的
+    // agent_settled 收割（[modeless 波2] 唯一终结语义）：回合结束（真空闲）resolve 后的
     // 主动 kill，close 带信号但语义是成功（退出码口径与旧 core 收尸等待一致：code ?? 0
     // 同义——signal 退出码 143 只属异常路径）。
     // agent_settled 的 run resolve 句柄（inproc state.resolveRun 同款：
@@ -883,7 +889,7 @@ export async function runSpawnOnce(
     // 消费点）。
     const stderrTee = attachStderrTee(child);
 
-    // 3. 镜像上报（childSpawned 先行——未收上报前宿主 = 无句柄）+ 引擎侧记账
+    // 3. 镜像上报（childSpawned 先行——未收上报前宿主 = 无句柄）+ 引擎侧记录
     registerActiveChild(params.recordId, child);
     reportChildSpawned(child, params.recordId, callbacks);
 
@@ -918,10 +924,10 @@ export async function runSpawnOnce(
     });
 
     // 7. get_state 握手 fire-and-forget（RPC mode 无 header 行，靠握手回填身份）——
-    //    先于 prompt 发出：续聊轮的 idle 相位 anchor 与 run 应答 handle 都需要
-    //    sessionFile，身份先知再驱动轮次（stdout 流序保证握手应答先于轮终事件）。
+    //    先于 prompt 发出：续聊回合的 idle 相位 anchor 与 run 应答 handle 都需要
+    //    sessionFile，身份先知再驱动回合（stdout 流序保证握手应答先于回合结束事件）。
     //    身份回填主体在 identity 的响应行同步路径（见 spawn-run-pump.ts 头注），此处
-    //    仅兜底超时重试轮次拿到的新值（同值去重，不重发 handleReady）。
+    //    仅兜底超时重试回合拿到的新值（同值去重，不重发 handleReady）。
     void performGetStateHandshake(child, identity.addStateListener).then((r) => {
       // [quota-call-refresh §G2] stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点
       // （createSessionIdentityTracker 的 onStateAnswer 单点）——握手 `.then` 与 stdout
@@ -950,10 +956,10 @@ export async function runSpawnOnce(
 // [subagent-model-switch §7.3] setModel 子进程通路（定位活跃子进程 → 命令写入 →
 // 读应答 → get_state 回读）落 control-responses.ts——spawn-runner 职责 = spawn 执行
 // 与 run 生命周期，模型热切控制范围与其正交（该编排移入即越本文件 max-lines 上限）；
-// 接线原语复用不变：stdin-writer sendSetModelCommand / active-children 记账表 /
+// 接线原语复用不变：stdin-writer sendSetModelCommand / active-children 记录表 /
 // pump 应答分发（spawn-run-pump.ts response 分支）。
 
-// 活跃子进程记账（自本文件提取至 active-children.ts，行为等价）：
+// 活跃子进程记录（自本文件提取至 active-children.ts，行为等价）：
 // re-export 保持既有导入范围（index.ts / pi-engine.ts / __tests__）。
 export {
   getActiveChild,

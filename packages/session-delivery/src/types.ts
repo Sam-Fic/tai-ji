@@ -15,14 +15,21 @@
  *
  * v3 增量（统一消息投递内核，设计 .tmp/tech-design/unified-delivery.md §3.5）：
  * - DeliveryStore 持久化存储端口（persist / ack / discard / loadUndelivered /
- *   loadTerminalIds / hasTerminal）：耐久承诺先于投递尝试；终局写持久终局；判重
- *   第三级查持久记录。两个实现在两半区适配层（runtime 半区磁盘 outbox / port 半区
- *   session entries），本包零 fs 零 pi 知识。
+ *   loadTerminalIds / hasTerminal + v13.1 扩展 loadAll / markOk）：耐久承诺先于
+ *   投递尝试；终局写持久终局；判重第三级查持久记录。两个实现在两半区适配层
+ *   （runtime 半区磁盘投递记录 / port 半区 session entries），本包零 fs 零 pi 知识。
+ *   loadAll() 无参返回全量记录 + 已证实 id 集（ok 行）+ 损坏行计数（corruptLines，
+ *   投递记录文件自身损坏的上报通道，design §1.5）；markOk(id) 写 ok 已证实行
+ *   （重放以会话记录裁决后的已完成索引，可丢可重扫——不删 record，承诺不丢）。
  * - 送达凭据三档（DeliveryReceiptAnchor）：'marker' / 'acceptance' / 'details-id'
  *   （ADR-0074 词条扩展）；details-id 的判定逻辑以可注入的凭据检查函数
  *   （DeliveryProofCheck）形态承载在本内核。
- * - 失败保留策略（DeliveryFailurePolicy）：'forget' 首败即停 / 'retain' 留账重投，
- *   缺省按载荷类型 custom=retain / text=forget。
+ * - 失败保留策略（DeliveryFailurePolicy）：三值词表保留（禁改约束——
+ *   extensions/shared/delivery-port import 本类型），语义自 v13.1 D9 统一收敛为
+ *   「首败留队 + 显式上报，重放接管」：任何策略下承诺都不再被 discard/移除，
+ *   承诺恒可被 store.loadAll() 重放。'forget'/'retain'/'failed' 的残余差异只在
+ *   内存态呈现（forget/failed = failed 留守行等用户处置；retain = 转回 queued 等
+ *   下一 settled 边沿），不再有「无痕消失」形态。
  * - 判重统一：v2 的 DeliveryTombstone 独立机制与类型退役，判重 = 在途条目 → 内存
  *   已完结 id 索引（loadTerminalIds 播种 + 终局即时登记）→ 持久记录（store.hasTerminal）。
  *   entriesFull() 的 tombstones 视图字段与结构保持（双视图消费方零改动），元素类型
@@ -102,8 +109,11 @@ export interface DeliveryMessage {
  * - 'merge-commit-hold'：port 合批提交窗的注入门禁（窗口结束 kernel.flush 重提）。
  * - 'compaction-wait'：port compaction 提交侧等待的第二道防线（覆盖提交同步链与
  *   compaction 边沿交叠的残余窗口；compaction 终态边沿复位唤醒重提）。
+ * - 'verdict-pending'：条目结果未知（D10 断连回排队），送达裁决待会话记录对账——
+ *   裁决落定（命中 = 标记完成 / miss = 放行）后由投递端 flush 重提；条目保持 queued，
+ *   不立失败、不盲投。
  */
-export type DeliveryDeferReason = 'merge-commit-hold' | 'compaction-wait'
+export type DeliveryDeferReason = 'merge-commit-hold' | 'compaction-wait' | 'verdict-pending'
 
 /**
  * port.send 显式受理回执（U2 回执口径扩展位）。
@@ -153,35 +163,35 @@ export interface DeliveryPort {
  * 送达凭据三档（v3，ADR-0074 词条扩展；提交方申报制，缺省 'marker'）：
  * - 'marker'：出站文本尾附裸标记、送达以回执命中为准（文本投递路径主通路）。
  * - 'acceptance'：受理即送达——无回执锚点条目的「受理 = 送达」是唯一可判事实，
- *   port.send 受理成功即落 delivered 终态（v1 记账口径 / D9⑤ 显式例外）。
+ *   port.send 受理成功即落 delivered 终态（v1 记录口径 / D9⑤ 显式例外）。
  * - 'details-id'（v3 新增）：通知条目送达判定 = 对话记录中出现 details 携带本条目
  *   id 的通知条目（deliveryId 由注入端附加，业务字段保持原样）。判定逻辑不在内核
  *   ——内核以可注入的凭据检查函数（DeliveryProofCheck）承载函数位与调用点
  *   （handle.confirmDeliveredByProof），对话记录读取由装配方实现（零 pi 知识）。
- *   申报 'details-id' 的条目受理后维持 in-flight 等回执（与 'marker' 同形态），
+ *   申报 'details-id' 的条目受理后维持 delivering 等回执（与 'marker' 同形态），
  *   由装配方在回执证据到达时调 confirmDeliveredByProof 驱动终局。
  */
 export type DeliveryReceiptAnchor = 'marker' | 'acceptance' | 'details-id'
 
 /**
- * 失败保留策略（v3）：port.send 失败（首败，ADR-0122 无内核自动重试）时条目的处置。
- * - 'forget'：首败即停 + 显式上报后从内核移除（缺省 text 现状；重试决策归
- *   消费方——人看页面通知可重发）。store 已 persist 的记录同步 discard（失败条目
- *   无判重语义，防重启后被 loadUndelivered 复活成死条目）。
- * - 'retain'：失败条目留守——内存态转回 queued 等下一 settled 边沿 / 外部 flush
- *   重入队（事件驱动，无定时器）；store 记录保留（不 ack 不 discard），重启后经
- *   loadUndelivered 重入队（通知投递路径无人值守语义，与账本现状同构）。
- * - 'failed'（chat-flow-consistency 第 11 条）：受理失败条目转 **failed 终态留守**——
- *   不自动重投（无 retain 的边沿重投，等用户处置：resync 重试 / cancel 撤销）、
- *   不 store.discard（重启后经 loadUndelivered 重放，重放带 transcript 判重防线），
- *   与断连 failInFlight 的 failed 同态同出路（队列区一行 + 重试入口双呈现）。
+ * 失败保留策略（v3 词表；v13.1 D9 语义统一——三值保留，失败处置收敛单形）。
  *
- * 缺省按载荷类型：custom = 'retain' / text = 'forget'（§3.4 提交选项缺省值表：
- * 交互在席 vs 无人值守），提交方可显式覆写。sendChecked 挂起条目缺省/显式 'retain'
- * 按 'forget' 处置（同步失败回执契约与 retain 边沿重投矛盾——调用方已收到失败，
- * 自动重投会产生「失败但送达」的矛盾观测；一次性 warn）；显式 'failed' 放行——
- * waiter reject 是受理口径通知，failed 留守是条目状态，两者不矛盾（failed 不自动
- * 重投，「失败但送达」观测不存在）。
+ * **统一语义（D9，本类型现行权威口径）**：port.send 首败时条目一律「留队 + 显式
+ * 上报」，重放接管——store 已 persist 的承诺记录不再 discard/移除，恒可被
+ * loadAll() 重放（「说话要算数」：出站失败不无痕消失）。
+ *
+ * 三值的残余差异只在**内存态呈现**（磁盘承诺行同形，无行为分叉）：
+ * - 'forget'：词表兼容保留（禁改约束：extensions/shared/delivery-port import 本
+ *   类型）；行为与 'failed' 同形——failed 留守行 + 显式上报（onSettled('rejected') /
+ *   checked waiter reject），等重放接管 / 用户 resync 重试 / cancel 撤销。
+ * - 'retain'：失败条目内存态转回 queued——下一 settled 边沿 / 外部 flush 事件驱动
+ *   重入队；store 记录保留。
+ * - 'failed'：条目转 failed 留守（chat-flow-consistency 第 11 条）；不自动重投，
+ *   等用户处置（resync 重试 / cancel 撤销）或重放接管；store 记录保留。
+ *
+ * 缺省按载荷类型：custom = 'retain' / text = 'forget'。sendChecked 挂起条目的
+ * retain 归一改写已随 D9 退役（waiter reject 照常 + 条目留守，语义自洽——
+ * 「失败但送达」观测在 at-least-once 语义下属预期形态，不再是矛盾）。
  */
 export type DeliveryFailurePolicy = 'forget' | 'retain' | 'failed'
 
@@ -194,9 +204,9 @@ export type DeliveryFailurePolicy = 'forget' | 'retain' | 'failed'
 export type DeliveryProofCheck = (id: string) => boolean
 
 /**
- * DeliveryStore 的持久记录（persist 的写入单元 / loadUndelivered 的读取单元）：
- * 重建投递所需的最小信息快照。字段是内核条目的持久化派生数据——重启重入队时装配方经
- * loadUndelivered 取回后按原 id / lane / receiptAnchor 重新提交（幂等判重锚不丢）。
+ * DeliveryStore 的持久记录（persist 的写入单元 / loadAll 的读取单元）：
+ * 重建投递所需的最小信息快照。字段是内核条目的持久化派生数据——重放时装配方经
+ * loadAll 取回后按原 id / lane / receiptAnchor 重新提交（幂等判重锚不丢）。
  */
 export interface DeliveryStoreRecord {
   /** 客户端幂等 id（= 条目 id）。 */
@@ -219,11 +229,11 @@ export interface DeliveryStoreRecord {
 
 /**
  * 持久化存储端口（v3，统一语言词条「持久化存储端口」）：内核与耐久层的唯一接口。
- * 两个实现在两半区适配层（本包零 fs 零 pi 知识）：runtime 半区 = 磁盘 outbox 文件
+ * 两个实现在两半区适配层（本包零 fs 零 pi 知识）：runtime 半区 = 磁盘投递记录文件
  * （文本投递路径，波 4 接线）；port 半区 = session entry 读写（通知投递路径，波 2 接线）。
  *
- * 内核行为契约（设计 §3.5.1）：
- * - persist：send 受理前调用（耐久承诺先于投递尝试，与账本 record 先于 deliver 同
+ * 内核行为契约（设计 §3.5.1 + v13.1 重放扩展）：
+ * - persist：send 受理前调用（耐久承诺先于投递尝试，与记录集 record 先于 deliver 同
  *   律）。persist 抛错 = 承诺未落 → 内核拒收该条目（send 返回 persist-failed /
  *   sendChecked 同步 throw），不进入投递流程。
  * - ack：终局 delivered / cancelled 时调用（写持久终局——已撤销消息的防复活凭据
@@ -231,33 +241,49 @@ export interface DeliveryStoreRecord {
  *   准」）：ack 先于内存终态登记，抛错 = 持久终局未写入 → 内核不登记内存终态（条目
  *   留守活跃集非终态）并显式上报分型错误 DeliveryAckPersistError；外部送达事实不
  *   回滚，恢复后可能重投（at-least-once 显式接受）。实现方须遵守同序：自身内存派生
- *   数据只在落盘成功后登记。
- * - discard：forget 失败条目的记录无痕移除（无终局无判重语义——区别于 ack，不进
- *   终局记录，防重启后 loadUndelivered 把已弃条目当未投递复活）。
- * - loadUndelivered：供重启 / 重放时重入队（装配方启动时取回未终局记录重新提交）。
- * - loadTerminalIds：启动 / 重放时构建已完结 id 内存索引（判重第二级的播种源，
- *   对齐账本 ackedIds 播种语义）。
+ *   数据只在落盘成功后登记。写侧行型 = `{"t":"settled"}`（v13.1 改名；读侧对
+ *   旧 `{"t":"ack"}` 行同义兼容）；方法名不改（B 档明示）。
+ * - discard：写点已随 v13.1 D9 失败政策统一退役（失败不再无痕移除承诺）——方法
+ *   保留仅供历史文件兼容读取（旧 discard 行仍折叠进 discardedIds），内核热路径零调用。
+ * - loadUndelivered / loadTerminalIds：启动 / 重放路径的便捷读取源（未终局集 / 终局
+ *   id 集）。重放以会话记录裁决（终局行不蒙住裁决，T9）时走 loadAll 全量读，不用
+ *   本方法的排除语义。
  * - hasTerminal：判重第三级「查持久记录」的按 id 查询（内存索引 miss 时的持久
- *   兜底——宁可误吞不误重投）。实现方自负缓存（如读盘一次建 Set）。
+ *   兑底——宁可误吞不误重投）。实现方自负缓存（如读盘一次建 Set）。
+ * - loadAll（v13.1 重放数据源）：无参全量读（store 由 file 决定 target，per-file
+ *   实例无需 target 参数）。返回 records（全量记录，含已 ok / 已终局项——ok 行丢失
+ *   时可重扫不丢承诺）+ okIds（已证实集）+ corruptLines（损坏行计数，D4 上报通道）。
+ *   读失败沿实现方读错误分型上抛
+ *  （磁盘实现 = DiskStoreReadError），不折叠空态。
+ * - markOk（v13.1）：写已证实行 `{"t":"ok","id","at"}`——重放以会话记录裁决命中
+ *   后的已完成索引。ok 是可丢加速索引（非第二事实源）：折叠只填 okIds 不删 record。
  *
- * 同步签名纪律：persist / ack / discard / hasTerminal 在内核热路径上，同步语义使
- * 「承诺先于尝试」构造性成立（调用返回 = 动作已落）；loadUndelivered / loadTerminalIds
- * 在启动 / 重放路径，装配方在装配内核前同步加载即可。异步介质由实现方内部缓冲，
- * 不进端口签名。
+ * 同步签名纪律：persist / ack / discard / hasTerminal / markOk 在内核热路径上，同步
+ * 语义使「承诺先于尝试」构造性成立（调用返回 = 动作已落）；loadUndelivered /
+ * loadTerminalIds / loadAll 在启动 / 重放路径，装配方在装配内核前同步加载即可。异步
+ * 介质由实现方内部缓冲，不进端口签名。
  */
 export interface DeliveryStore {
   /** 受理前写入记录（耐久承诺先于投递尝试）。抛错 = 承诺未写入，内核拒收。 */
   persist(record: DeliveryStoreRecord): void
-  /** 终局（delivered / cancelled）写持久终局（从待投差集移除、进终局记录）。抛错 = 持久终局未写入 → 内核不登记内存终态（磁盘权威，见上方契约）。 */
+  /** 终局（delivered / cancelled）写持久终局（从待投差集移除、进终局记录）。抛错 = 持久终局未写入 → 内核不登记内存终态（磁盘权威，见上方契约）。写侧行型 settled（v13.1），方法名不改（B 档）。 */
   ack(id: string): void
-  /** forget 失败条目的记录无痕移除（无终局形态，区别于 ack）。 */
+  /** 写点已随 D9 失败政策统一退役：保留仅供历史文件兼容读取（内核零调用）。 */
   discard(id: string): void
-  /** 未终局记录全量（重启 / 重放重入队的读取源）。 */
+  /** 未终局记录全量（重启 / 重放重入队的便捷读取源；重放全量裁决走 loadAll）。 */
   loadUndelivered(): readonly DeliveryStoreRecord[]
   /** 已完结 id 全量（启动 / 重放时构建内存索引的播种源）。 */
   loadTerminalIds(): readonly string[]
   /** 持久终局按 id 查询（判重第三级）。 */
   hasTerminal(id: string): boolean
+  /** 全量读取（v13.1 重放数据源，无参）：records 含已 ok/已终局项；corruptLines 为 D4 唯一实现通道。 */
+  loadAll(): {
+    records: readonly DeliveryStoreRecord[]
+    okIds: readonly string[]
+    corruptLines: number
+  }
+  /** 写已证实行 ok（重放命中已完成索引，可丢可重扫——折叠只填 okIds 不删 record）。 */
+  markOk(id: string): void
 }
 
 /** 内核配置（D4 策略默认值）。 */
@@ -282,9 +308,9 @@ export interface DeliveryConfig {
    * 锚定在受理时点，后移到送达会让 agent 工具调用阻塞至目标 session 当前 turn 结束
    * （steer 类投递路径可达数十秒）。本注释即接口口径权威声明。
    *
-   * outcome 'rejected' = 失败终局通知（ADR-0122 首败即停：send 失败一次即移除条目并
-   * 逐条回调；断连事件 failInFlight 转 failed 终态同样逐条回调）。重试决策归消费方，
-   * 内核不建自动重试。
+   * outcome 'rejected' = 失败终局通知（首败显式上报逐条回调——D9 失败政策统一后
+   * 承诺留队不移除，回调是失败可见面非移除信号；断连事件 failInFlight 转 failed
+   * 终态同样逐条回调）。重试决策归消费方，内核不建自动重试。
    *
    * 异常契约：实现不应抛——回调异常由内核捕获并 warn 留痕，不影响条目状态机与
    * 其余条目的回调（回调异常 ≠ 投递失败，不进失败重试链）。
@@ -293,13 +319,13 @@ export interface DeliveryConfig {
   /**
    * 持久化存储端口（v3）。缺省 undefined = 无耐久层（v2 行为：纯内存条目集）——
    * 既有 runtime 装配不传 = 逐字节不变（波 1 零行为变化锚）。提供时内核行为契约见
-   * DeliveryStore（受理前 persist / 终局 ack / forget 失败 discard / 构造期
-   * loadTerminalIds 播种判重索引）。
+   * DeliveryStore（受理前 persist / 终局 ack / 构造期 loadTerminalIds 播种判重索引；
+   * 重放全量读走 loadAll）。失败不再 discard（D9 失败政策统一）。
    */
   store?: DeliveryStore
   /**
    * 送达凭据检查函数（v3）：'details-id' 凭据条目的送达判定承载（见 DeliveryProofCheck）。
-   * 缺省 undefined = details-id 条目无法经 confirmDeliveredByProof 确认（留守 in-flight）。
+   * 缺省 undefined = details-id 条目无法经 confirmDeliveredByProof 确认（留守 delivering）。
    */
   proofCheck?: DeliveryProofCheck
 }
@@ -331,24 +357,25 @@ export type DeliveryLane = 'direct' | 'steer' | 'queued'
 
 /**
  * 条目状态机五态（D9①）。迁移规则（§3.4 错误规格表 / D3 / D10）：
- * - queued → in-flight：出站投递被受理（两阶段回执第一阶段，D2）
- * - in-flight → delivered：送达回执到达（message_end 标记命中 / 适配器确认，D2）
- * - in-flight → queued：对账回收重投（滞留收回，D3；cancel 部分收回的其余条目同路径）
- * - in-flight/queued → cancelled：用户撤销（delivery.cancel）
- * - in-flight → failed：断连事件驱动的未确认终局（failInFlight，ADR-0122——pi 连接
- *   断开时结果未知，显式失败交用户处置）
- * - queued → failed：出站投递受理失败（onFailure='failed'，chat-flow-consistency
- *   第 11 条——文本投递受理失败留守 failed 行，与断连未确认同出路，等用户处置）
+ * - queued → delivering：出站投递被受理（两阶段回执第一阶段，D2）
+ * - delivering → delivered：送达回执到达（message_end 标记命中 / 适配器确认，D2）
+ * - delivering → queued：对账回收重投（滞留收回，D3；cancel 部分收回的其余条目同路径；
+ *   断连未知回排队 D10）
+ * - delivering/queued → cancelled：用户撤销（delivery.cancel）
+ * - delivering → failed：断连事件驱动的未确认终局（failInFlight，ADR-0122——pi 连接
+ *   断开时结果未知，显式失败交用户处置；D10 后 runtime 断连改回排队，本迁移保留为内核原语）
+ * - queued → failed：出站投递受理失败留守（onFailure='failed' 及 forget 同形留守——
+ *   D9 失败政策统一：chat-flow-consistency 第 11 条，等用户处置或重放接管）
  * - failed → delivered：确定性送达事实（resync transcript 预检命中 / 迟到送达回执，
  *   第 11 条歧义性终结——首败时文本可能已进 transcript，delivered 事实终结 failed
  *   猜测，行随事实消失）
  * - failed → queued：用户重试（resync 单条重报）；failed → cancelled：用户移除
  * 帧派生视图四态差异：cancelled 不进 session.delivery 帧（D5③），协议侧帧 state 无此值。
  */
-export type DeliveryEntryState = 'queued' | 'in-flight' | 'delivered' | 'failed' | 'cancelled'
+export type DeliveryEntryState = 'queued' | 'delivering' | 'delivered' | 'failed' | 'cancelled'
 
 /**
- * 活跃条目（D5①）：queued/in-flight/failed 三态全量保留完整字段（failed 至用户
+ * 活跃条目（D5①）：queued/delivering/failed 三态全量保留完整字段（failed 至用户
  * 处置：重试/移除）。id 即客户端幂等 id（协议层 clientUuid，出站裸标记按它构造，D2），
  * 是 resync 判重与 reattach 收养判重的锚（D5②）。
  */
@@ -358,6 +385,8 @@ export interface DeliveryEntry {
   state: DeliveryEntryState
   /** 投递路径（创建时判定后记录，不变，D1）。 */
   lane: DeliveryLane
+  /** 投递意图（提交时定型 = msg.intent ?? config.intent，与 DeliveryStoreRecord.intent 同解析；B1 帧透传源——UI timing 徽标读意图，lane 是派生路径不冒充 timing）。 */
+  intent: DeliveryIntent
   /** 载荷（一期仅 text，DeliveryPayload 联合保留扩展位）。 */
   payload: DeliveryPayload
   /** 入队时间（epoch ms）。 */
@@ -407,7 +436,7 @@ export interface DeliveryEntriesFull {
 }
 
 /**
- * 派生视图（D9②/D5③）：session.delivery 帧装配用。活跃条目（queued/in-flight/failed）
+ * 派生视图（D9②/D5③）：session.delivery 帧装配用。活跃条目（queued/delivering/failed）
  * 全量 + delivered 最近 50 条完整条目；稳态体积有界 ≤ 50 + 活跃条目数。
  * 装配（帧 DTO 转换）归 runtime transport 侧（u3a），内核只产出本视图。
  * 访问入口 = handle.projection()；派生视图窗口恒为默认常量 50，无参数位（与全量视图

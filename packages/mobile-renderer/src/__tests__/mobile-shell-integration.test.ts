@@ -1,3 +1,37 @@
+// happy-dom 无真实布局，Virtualizer viewportSize=0 不窗口化任何项——mock 全量渲染 stub
+//（factory 内联：vi.mock hoist 到 import 之前，不得引用文件顶部 import 变量）
+vi.mock('virtua/vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    Virtualizer: defineComponent({
+      name: 'MockVirtualizer',
+      props: { data: { type: Array, default: () => [] }, scrollRef: { type: Object, default: null } },
+      setup(_, { expose }) {
+        expose({
+          scrollSize: 600,
+          scrollOffset: 0,
+          viewportSize: 400,
+          cache: {},
+          scrollToIndex: () => {},
+          getItemOffset: () => 0,
+          getItemSize: () => 200,
+          findItemIndex: () => 0,
+          scrollTo: () => {},
+          scrollToItem: () => {},
+          scrollBy: () => {},
+        })
+        return {}
+      },
+      render(ctx: { data: unknown[]; $slots: { default?: (args: { item: unknown; index: number }) => unknown[] } }) {
+        return h(
+          'div',
+          { class: 'mock-virtualizer' },
+          (ctx.data.map((item, index) => (ctx.$slots.default?.({ item, index }) ?? [])) as unknown[]) as never,
+        )
+      },
+    }),
+  }
+})
 import App from '../App.vue';
 import { bootstrap } from '../bootstrap';
 import { i18n } from '../i18n';
@@ -11,10 +45,11 @@ import { renderMermaidPlaceholder } from '../shell/mermaid-placeholder';
 import MobileMessageStream from '../views/MobileMessageStream.vue';
 import { __resetPlatformForTesting, chatNoticeText, disconnect, getPlatform, resetChatModuleStateForTest, useConnection } from '@taiji/core';
 import { enUS, zhCN } from '@taiji/ui/locale';
-import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { showToast, TOAST_DISPLAY_MS, toastMessage, __testing as toastTesting } from '../shell/toast';
 
 const SID = 'sid-ui-test'
 
@@ -230,10 +265,11 @@ describe('A16: safe-area 布局类挂载（DOM 断言，TC-1 形态）', () => {
     expect(shell.classes()).toContain('pl-[var(--safe-area-left)]')
   })
 
-  it('壳根不挂底部 safe-area 类（底部 inset 分治给贴底 chrome，防双倍扣除）', () => {
+  it('壳根挂全向 safe-area 类（底部导航删除后底部 inset 由壳根统一避让）', () => {
     wrapper = mountApp()
     const shell = wrapper.get('[data-testid="mobile-shell"]')
-    expect(shell.classes()).not.toContain('pb-[var(--safe-area-bottom)]')
+    expect(shell.classes()).toContain('pt-[var(--safe-area-top)]')
+    expect(shell.classes()).toContain('pb-[var(--safe-area-bottom)]')
   })
 
 
@@ -272,9 +308,9 @@ describe('Sheet closeAutoFocus 接线（六既有 Sheet 同绑 + 活跃会话切
     resetSheetManagerForTesting()
   })
 
-  it('六既有特性 Sheet 逐节点各带 @close-auto-focus（card-07-2：逐 Sheet 名判别，任一缺失即红）', () => {
+  it('五既有特性 Sheet 逐节点各带 @close-auto-focus（card-07-2：逐 Sheet 名判别，任一缺失即红）', () => {
     const src = readFileSync(resolve(__dirname, '../App.vue'), 'utf8')
-    for (const name of ['FormSheet', 'PermissionSheet', 'NewTaskSheet', 'ModelSheet', 'CommandSheet', 'SubagentSheet']) {
+    for (const name of ['FormSheet', 'PermissionSheet', 'NewTaskSheet', 'ModelSheet', 'SubagentSheet']) {
       const i = src.indexOf(`<${name}`)
       expect(i, `${name} 挂载点在场`).toBeGreaterThanOrEqual(0)
       const j = src.indexOf('/>', i)
@@ -331,7 +367,9 @@ describe('ChatViewDeps provide 完整性（全部必需字段由 MobileMessageSt
     const wrapper = mountStream(SID)
     await flushPromises()
     // inject 缺失时 useChatViewDeps() 在 setup 期直接抛错——mount 成功 + 子树锚点在 DOM 即证明 provide 完整
-    expect(wrapper.find('[data-testid="chat-view"]').exists()).toBe(true)
+    // （r2-s2 G1 窗口化：渲染体 = Turn/SystemNotice/BashOutputBlock 直挂 Virtualizer，
+    //  chat-view 薄壳锚点退役——mock-virtualizer stub 全量渲染 items）
+    expect(wrapper.find('[data-testid="mobile-message-stream"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('hello mobile')
     wrapper.unmount()
   })
@@ -456,5 +494,142 @@ describe('TokenInputView 提交中/错误反馈派生视图（submitting/error p
     expect(errorRow.attributes('role')).toBe('alert')
     expect(errorRow.text()).toBe('连接发起失败，请检查网络后重试')
     failed.unmount()
+  })
+})
+
+
+// ── 并簇自 views/__tests__/message-stream-empty.test.ts（空态门槛 P3-5，同真实 chatStore 形态）──
+import { nextTick } from 'vue'
+import type { Message } from '@taiji/shared'
+
+// MobileMessageStream 空态门槛（P3-5）：「暂无消息」仅历史回填完成（core hydrated
+// 信号）后的空列表才显；未 hydrate（首挂载历史回填在途）显骨架占位——防假空态闪烁。
+//
+// 三视角：DOM 断言为使用者面（空态文案 / 骨架占位互斥呈现 + 空态文案 i18n 全路径）；
+// 门槛信号 = 真实 chatStore hydrated 分区（hydrate 注入驱动翻转，不经 mock——构建者面
+// 语义「门槛读的就是 core 同一信号源」构造性成立）。
+// mock 策略：virtua Virtualizer stub（happy-dom 无真实布局，viewportSize=0 不窗口化——
+// 对齐 chat-screen.test 先例）；app-runtime 全真实（组件不触发连接，导入即用真实分区）。
+
+vi.mock('virtua/vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    Virtualizer: defineComponent({
+      name: 'MockVirtualizer',
+      props: { data: { type: Array, default: () => [] }, scrollRef: { type: Object, default: null } },
+      setup(_: unknown, { expose }: { expose: (api: Record<string, unknown>) => void }) {
+        expose({
+          scrollSize: 600,
+          scrollOffset: 0,
+          viewportSize: 400,
+          cache: {},
+          scrollToIndex: () => {},
+          getItemOffset: () => 0,
+          getItemSize: () => 200,
+          findItemIndex: () => 0,
+          scrollTo: () => {},
+          scrollToItem: () => {},
+          scrollBy: () => {},
+        })
+        return {}
+      },
+      render(ctx: { data: unknown[]; $slots: { default?: (args: { item: unknown; index: number }) => unknown[] } }) {
+        return h(
+          'div',
+          { class: 'mock-virtualizer' },
+          ctx.data.map((item, index) => (ctx.$slots.default?.({ item, index }) ?? []) as never) as never,
+        )
+      },
+    }),
+  }
+})
+
+const SIDMse = 'sid-msg-stream-empty'
+
+const tMse = i18n.global.t as (key: string) => string
+
+function mountStreamMse(): VueWrapper {
+  return mount(MobileMessageStream, {
+    props: { sessionId: SIDMse },
+    global: { plugins: [i18n] },
+  })
+}
+
+function userMsg(id: string): Message {
+  return { id, role: 'user', content: [{ type: 'text', text: '在吗' }], status: 'complete', timestamp: Date.now() }
+}
+
+beforeEach(() => {
+  resetChatModuleStateForTest()
+  chatStore.disposeSession(SIDMse)
+})
+
+describe('空态门槛（P3-5：hydrated ∧ 空列表才显「暂无消息」）', () => {
+  it('未 hydrate + 空列表 → 无空态文案，显骨架占位（首挂载历史在途不闪假空态）', () => {
+    const wrapper = mountStreamMse()
+
+    expect(wrapper.find('[data-testid="mobile-message-stream-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mobile-message-stream-loading"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('hydrate 后 + 空列表 → 显「暂无消息」空态（i18n 全路径），骨架退场', async () => {
+    const wrapper = mountStreamMse()
+    chatStore.hydrate(SIDMse, [])
+    await nextTick()
+
+    const empty = wrapper.find('[data-testid="mobile-message-stream-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toBe(tMse('mobile.messageStream.empty'))
+    expect(wrapper.find('[data-testid="mobile-message-stream-loading"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('hydrate 后 + 有消息 → 空态与骨架均不在场（内容正常渲染）', async () => {
+    const wrapper = mountStreamMse()
+    chatStore.hydrate(SIDMse, [userMsg('u1')])
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="mobile-message-stream-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mobile-message-stream-loading"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+
+describe('壳级 Toast 单槽通道（mobile-v3 §17.4 / AC-33）', () => {
+  beforeEach(() => {
+    toastTesting.resetToastForTest()
+  })
+
+  afterEach(() => {
+    toastTesting.resetToastForTest()
+    vi.useRealTimers()
+  })
+
+  it('showToast 显示文本（shell 持状态、views/ShellToast 纯展示消费同一 ref）', () => {
+    showToast('已复制')
+    expect(toastMessage.value).toBe('已复制')
+  })
+
+  it('窗期满自动撤展（显示语义淘汰——ADR-0190 口径：呈现窗期，非任务超时）', () => {
+    vi.useFakeTimers()
+    showToast('x')
+    expect(toastMessage.value).toBe('x')
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS)
+    expect(toastMessage.value).toBeNull()
+  })
+
+  it('覆盖式单槽：后发覆盖先发，先发 timer 被 clearTimeout 不撤后发条目', () => {
+    vi.useFakeTimers()
+    showToast('a')
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS - 500)
+    showToast('b')
+    // t=a+1500：若先发 timer 未被清，此刻会撤展成 null——仍在场证明覆盖语义成立
+    vi.advanceTimersByTime(500)
+    expect(toastMessage.value).toBe('b')
+    // t=b+2000：后发窗期满自然撤展
+    vi.advanceTimersByTime(TOAST_DISPLAY_MS - 500)
+    expect(toastMessage.value).toBeNull()
   })
 })

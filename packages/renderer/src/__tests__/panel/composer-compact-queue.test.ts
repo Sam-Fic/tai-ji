@@ -203,7 +203,7 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
 
     setProjection('s1', [
       { clientUuid: 'u-a', preview: '第一条排队消息', state: 'queued', lane: 'queued' },
-      { clientUuid: 'u-b', preview: '第二条投递中', state: 'in-flight', lane: 'steer' },
+      { clientUuid: 'u-b', preview: '第二条投递中', state: 'delivering', lane: 'steer' },
     ])
     await wrapper.vm.$nextTick()
 
@@ -217,7 +217,7 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
   it('direct 投递路径与已 delivered 条目不出现在队列区（气泡原位 / 已入流）', async () => {
     const wrapper = mountComposer({ sessionId: 's1' })
     setProjection('s1', [
-      { clientUuid: 'u-d', preview: 'direct 待确认气泡', state: 'in-flight', lane: 'direct' },
+      { clientUuid: 'u-d', preview: 'direct 待确认气泡', state: 'delivering', lane: 'direct' },
       { clientUuid: 'u-x', preview: '已送达', state: 'delivered', lane: 'steer' },
     ])
     await wrapper.vm.$nextTick()
@@ -248,7 +248,7 @@ describe('Composer 队列区单源渲染 + 撤销 / 重试（u3c/D7 + V9/V10）'
   it('V10 不可撤（cancelled=false）→ toast 反馈，不回草稿', async () => {
     deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-a', cancelled: false, reason: 'already delivered' })
     const wrapper = mountComposer({ sessionId: 's1' })
-    setProjection('s1', [{ clientUuid: 'u-a', preview: '已交付的消息', state: 'in-flight', lane: 'steer' }])
+    setProjection('s1', [{ clientUuid: 'u-a', preview: '已交付的消息', state: 'delivering', lane: 'steer' }])
     await wrapper.vm.$nextTick()
 
     await wrapper.find('[data-testid="queue-cancel-u-a"]').trigger('click')
