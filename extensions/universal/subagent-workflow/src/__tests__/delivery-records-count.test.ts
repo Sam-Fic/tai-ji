@@ -9,7 +9,7 @@
 // fs 纪律：全部写删目标 = mkdtemp 自建自删（TEST-STRATEGY「新写测试判据」；
 // TAIJI_AGENT_DATA_DIR 注入 tmp，不触真实数据目录）。
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,6 +18,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { DELIVERY_RECORDS_DIRNAME, deliveryRecordsFileName } from "@zhushanwen/session-delivery";
 
 import { countUnsettledDeliveriesFor } from "../delivery-records-count.ts";
+import { createChatDeliveryStoreFor } from "../chat-delivery-store.ts";
 
 // [AB-01] 键 = 目标会话 id（pi 会话 id 形态；runtime createDiskDeliveryStoreForSession
 // 同键空间——跨包契约对拍见 packages/runtime/src/__tests__/delivery-records-count-contract.test.ts）。
@@ -107,5 +108,80 @@ describe("countUnsettledDeliveriesFor", () => {
 		mkdirSync(join(dataDir, DELIVERY_RECORDS_DIRNAME), { recursive: true });
 		writeFileSync(recordsFile(SESSION_ID), recordLine("live-pi"));
 		expect(countUnsettledDeliveriesFor(SESSION_ID)).toBe(1);
+	});
+});
+
+
+// ============================================================
+// [subagent-message-steer] chat-delivery-store：busy 受理承诺存储装配（写侧）
+// —— TAIJI_AGENT_DATA_DIR 权威值 / PI_CODING_AGENT_DIR 剥层回落 / dataDir 缺席
+// undefined / [DR-2] 非常规文件前置门 / persist-ack 落盘往返（磁盘契约同源）。
+// ============================================================
+describe("createChatDeliveryStoreFor", () => {
+	it("dataDir 在册 → store 可 persist/ack 往返（落盘路径 = delivery-records/<recordId 转义>.jsonl）", () => {
+		// dataDir 由 beforeEach 注入（tmp）。
+		const store = createChatDeliveryStoreFor(RECORD_ID);
+		expect(store).toBeDefined();
+		store!.persist({
+			id: "sa-msg-1",
+			lane: "queued",
+			payload: { kind: "text", content: "hello" },
+			intent: "interrupt-at-turn-boundary",
+			recordedAt: 1,
+			meta: { clientUuid: "tc-1" },
+		});
+		expect(store!.loadUndelivered()).toHaveLength(1);
+		store!.ack("sa-msg-1");
+		expect(store!.loadUndelivered()).toHaveLength(0);
+		expect(store!.hasTerminal("sa-msg-1")).toBe(true);
+		// 磁盘契约：文件确实落在 delivery-records/ 下、可被同源计数端口读出。
+		expect(existsSync(recordsFile(RECORD_ID))).toBe(true);
+	});
+
+	it("dataDir 缺席（两 env 均无）→ undefined（裸 pi：受理通道不可用，core 回落忙时拒绝）", () => {
+		delete process.env.TAIJI_AGENT_DATA_DIR;
+		const savedPi = process.env.PI_CODING_AGENT_DIR;
+		delete process.env.PI_CODING_AGENT_DIR;
+		try {
+			expect(createChatDeliveryStoreFor(RECORD_ID)).toBeUndefined();
+		} finally {
+			if (savedPi !== undefined) process.env.PI_CODING_AGENT_DIR = savedPi;
+		}
+	});
+
+	it("PI_CODING_AGENT_DIR 回落 = 剥一层 agent 根（与 runtime getDataDir 同源推导）", () => {
+		delete process.env.TAIJI_AGENT_DATA_DIR;
+		const savedPi = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = join(dataDir, "agent");
+		mkdirSync(join(dataDir, "agent"), { recursive: true });
+		mkdirSync(join(dataDir, DELIVERY_RECORDS_DIRNAME), { recursive: true });
+		try {
+			const store = createChatDeliveryStoreFor(RECORD_ID);
+			expect(store).toBeDefined();
+			store!.persist({
+				id: "sa-msg-2",
+				lane: "queued",
+				payload: { kind: "text", content: "x" },
+				intent: "interrupt-at-turn-boundary",
+				recordedAt: 1,
+			});
+			// 落盘位置 = dataDir/delivery-records/（agent 剥一层后的 dataDir）。
+			expect(existsSync(recordsFile(RECORD_ID))).toBe(true);
+		} finally {
+			if (savedPi !== undefined) process.env.PI_CODING_AGENT_DIR = savedPi;
+		}
+	});
+
+	it("[DR-2] 非常规文件（目录占位）→ undefined + 不打开（fail-visible 留痕）", () => {
+		mkdirSync(join(dataDir, DELIVERY_RECORDS_DIRNAME), { recursive: true });
+		// 用目录占位记录文件（lstat 判非 regular）。
+		mkdirSync(recordsFile(RECORD_ID));
+		const savedPi = process.env.PI_CODING_AGENT_DIR;
+		delete process.env.PI_CODING_AGENT_DIR;
+		try {
+			expect(createChatDeliveryStoreFor(RECORD_ID)).toBeUndefined();
+		} finally {
+			if (savedPi !== undefined) process.env.PI_CODING_AGENT_DIR = savedPi;
+		}
 	});
 });
