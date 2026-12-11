@@ -939,9 +939,6 @@ importers:
       '@earendil-works/pi-tui':
         specifier: 1.8.0
         version: 1.8.0
-      '@taiji/shared':
-        specifier: workspace:*
-        version: link:../../../packages/shared
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol

@@ -66,7 +66,6 @@
     "test:isolated": "env $(env | grep -o '^PI_SUBAGENT_[A-Z_]*' | sed 's/^/-u /' | tr '\n' ' ') vitest run"
   },
   "dependencies": {
-    "@taiji/shared": "workspace:*",
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-delivery-port": "workspace:*",
     "@zhushanwen/pi-ext-guards": "workspace:*",

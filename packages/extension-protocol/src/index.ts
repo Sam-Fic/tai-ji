@@ -500,3 +500,7 @@ export {
   normalizeIdleBackgroundSec,
 } from './background-idle-config'
 export type { IdleBackgroundSecNormalization } from './background-idle-config'
+
+// ── pi 会话 id 同域校验（零 node 内置依赖，四方正则一致性由 check-artifact-dir-formula-sync 域 11 守护；
+// 供 universal 扩展直接经发布契约包消费，避免依赖 private 的 @taiji/shared）──
+export { isPiSessionId } from './provider-store-paths'

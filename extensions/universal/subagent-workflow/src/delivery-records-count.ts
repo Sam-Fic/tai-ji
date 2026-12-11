@@ -35,7 +35,7 @@ import {
 	deliveryRecordsFileName,
 } from "@zhushanwen/session-delivery";
 import { isRegularFileSync, specialFileKindOf } from "@zhushanwen/extension-protocol/fs-guard";
-import { isPiSessionId } from "@taiji/shared/session-store-paths";
+import { isPiSessionId } from "@zhushanwen/extension-protocol";
 
 /**
  * taiji dataDir 镜像推导（base-tool-enhance background/registry resolveTaijiDataDir
@@ -70,7 +70,7 @@ const logger = getLogger("subagents");
 export function countUnsettledDeliveriesFor(sessionId: string): number | undefined {
 	if (!isPiSessionId(sessionId)) {
 		// [AB-01] 非 pi 会话 id 键（record.id 回退形态等）= 键空间错位：计数不可知省略
-		// pending，不按错键读文件谎报 0（pi 会话 id 同域校验单源 = @taiji/shared）。
+		// pending，不按错键读文件谎报 0（pi 会话 id 同域校验经 @zhushanwen/extension-protocol 消费）。
 		logger.warn(
 			`[subagent-workflow] unsettled delivery count key is not a pi session id: ${sessionId} — close pending count omitted（恢复动作：调用方改传目标会话 id，见 domain-model 收件箱聚合身份）`,
 		);

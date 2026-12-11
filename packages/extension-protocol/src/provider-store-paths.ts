@@ -144,6 +144,21 @@ function assertPiSessionId(sessionId: string): void {
 }
 
 /**
+ * pi 会话 id 同域校验（布尔判定，与 assertPiSessionId 同正则、四方一致性由
+ * check-artifact-dir-formula-sync.mjs 域 11 守护）。供发布态 universal 扩展
+ * （如 @zhushanwen/pi-subagent-workflow）经 @zhushanwen/extension-protocol 消费，
+ * 避免依赖 private 包 @taiji/shared 导致 npm 发布与独立安装失败。
+ */
+export function isPiSessionId(sessionId: string): boolean {
+  try {
+    assertPiSessionId(sessionId)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 守望目录：`<dataDir>/ext-sessions/<sessionId>/quota-watch`。
  *
  * G13 显式取舍：session 存储树（AGENTS.md session 维度衍生数据布局）内域名目录，
