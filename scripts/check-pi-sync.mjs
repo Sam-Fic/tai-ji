@@ -54,6 +54,15 @@ const PI_TUI = `${PI_SCOPE}/pi-tui`
 const PI_AI = `${PI_SCOPE}/pi-ai`
 const RESOURCES_PI_PKG = join(ROOT, 'apps', 'electron', 'resources', 'pi', 'package.json')
 
+/**
+ * pi 派生锚点表：扩展依赖名 → 取其声明值的 pi 实装包。
+ *
+ * 入表判据：该依赖由 pi 二进制在运行时注入（bundler external / virtualModules），扩展侧
+ * 声明只用于类型与即用形态对齐，因此必须与 pi 自身 dependencies 逐字同值。新增入表项须
+ * 同时在 S5 的报错文案里保留恢复动作（升级 pi 时同步扩展 pin）。
+ */
+const PI_DERIVED_ANCHORS = new Map([['typebox', PI_CODING_AGENT]])
+
 // 呈报骨架（✓/✗ 行 + 失败旗标 + setDiff/对拍呈报/汇总出口）与 scripts 家族共享：
 // scripts/lib/guard-report.mjs。⚠ warn 行是本检查的「仅警告不拦截」语义，本地定义。
 const warn = (msg) => console.warn(`  ⚠ ${msg}`)
@@ -129,6 +138,29 @@ export function satisfiesRange(range, version) {
   return vmaj === bmaj && vmin === bmin && c >= 0
 }
 
+/**
+ * pi 派生锚点 pin 判定：扩展侧对「pi 二进制进程注入型依赖」的声明必须是**精确版本**，
+ * 且与 pi 实装自身的 dependencies 值逐字相同。
+ *
+ * 为什么必须精确 + 逐字相等：这类包由 pi 进程编译期注入（bundler external），扩展侧 pin
+ * 只用于类型与动态即用形态对齐——写成范围（^/~）会在 pi 升级后静默解析到不同版本，
+ * 编译期类型与运行时注入实体分裂（同族事故见 C-build-07 的锚点漏同步历史）。
+ *
+ * @param range 扩展 package.json 的 dependencies/peerDependencies 声明值
+ * @param piVersion pi 实装 package.json 中该依赖的声明值
+ * @returns {{ok: true} | {error: string}}
+ */
+export function checkPiDerivedAnchorPin(range, piVersion) {
+  const declared = String(range).trim()
+  if (!/^\d+\.\d+\.\d+$/.test(declared)) {
+    return { error: `"${declared}" 不是精确版本 pin——pi 派生锚点禁写范围（^ / ~ / >= / *），改为与 pi 实装同值的精确版本` }
+  }
+  if (declared !== String(piVersion).trim()) {
+    return { error: `"${declared}" != pi 实装声明 "${piVersion}"——pi 升级 bump 该依赖后须同步扩展 pin` }
+  }
+  return { ok: true }
+}
+
 /** 从 pi-ai dist/types.d.ts 文本提取 KnownApi 联合类型的字符串字面量集合。 */
 export function extractKnownApi(dtsText) {
   const m = dtsText.match(/export type KnownApi\s*=\s*([\s\S]*?);/)
@@ -187,6 +219,11 @@ function selfTest() {
   assert(satisfiesRange('~0.84.4', '0.84.9') === true && satisfiesRange('~0.84.4', '0.85.0') === false, '~ 限 minor')
   assert(satisfiesRange('0.84.4', '0.84.4') === true && satisfiesRange('0.84.4', '0.84.5') === false, '精确版本')
   assert(satisfiesRange('latest', '0.84.4') === null, '未知 range 返回 null（调用方 fail 宁可误报）')
+  // checkPiDerivedAnchorPin：精确同值通过 / 范围与 * 不通过 / 版本漂移不通过
+  assert(checkPiDerivedAnchorPin('1.3.27', '1.3.27').ok === true, 'pi 派生锚点精确同值通过')
+  assert(checkPiDerivedAnchorPin('^1.3.27', '1.3.27').error !== undefined, 'pi 派生锚点写范围报 error')
+  assert(checkPiDerivedAnchorPin('*', '1.3.27').error !== undefined, 'pi 派生锚点写 * 报 error')
+  assert(checkPiDerivedAnchorPin('1.3.26', '1.3.27').error !== undefined, 'pi 派生锚点版本漂移报 error')
   // extractKnownApi：0.84.4 实测单行形态 + 多行形态
   const dts1 = 'export type KnownApi = "openai-completions" | "mistral-conversations" | "pi-messages";\nexport type Api = KnownApi | (string & {});'
   assert(JSON.stringify(extractKnownApi(dts1).values) === JSON.stringify(['openai-completions', 'mistral-conversations', 'pi-messages']), 'KnownApi 单行提取')
@@ -271,6 +308,36 @@ if (!declaredAgent) {
   process.exit(1)
 }
 console.log(`pi-sync 检查：声明基准 ${PI_CODING_AGENT}=${declaredAgent}，实装基准取 node_modules`)
+
+/**
+ * pi 实装包某条依赖的声明值（dependencies 优先，peerDependencies 兜底）。
+ * 定位手法与 resolvePiAiRoot 同款（从可解析入口爬包根 + name 校验），不走 node_modules
+ * 直拼路径——pnpm 布局变化不致静默读不到。
+ */
+function piDependencyVersion(piPkgName, depName) {
+  let dir
+  try {
+    dir = dirname(fileURLToPath(import.meta.resolve(piPkgName)))
+  } catch (e) {
+    return { error: `无法解析 ${piPkgName} 入口（未安装？）：${e.message.split('\n')[0]}` }
+  }
+  for (;;) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8'))
+      if (pkg.name === piPkgName) {
+        const v = pkg.dependencies?.[depName] ?? pkg.peerDependencies?.[depName]
+        return v === undefined
+          ? { error: `${piPkgName} 的 package.json 未声明 ${depName}——pi 实装形态已变，核对后更新 PI_DERIVED_ANCHORS` }
+          : { version: v }
+      }
+    } catch {
+      // 当前目录无 package.json，继续向上
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return { error: `从 ${piPkgName} 入口向上未定位到包根` }
+    dir = parent
+  }
+}
 
 // ── S1 build.yml PI_VERSION env（声明基准）────────────────────────────
 {
@@ -418,6 +485,7 @@ let snapshot
     fail(`S5 未找到任何 extensions package.json（${extRoot}）——恢复动作：确认 extensions/ 目录结构未被移动`)
   }
   let checked = 0
+  let checkedAnchors = 0
   let violations = []
   for (const file of pkgFiles) {
     let pkg
@@ -429,6 +497,20 @@ let snapshot
     }
     const deps = { ...(pkg.peerDependencies ?? {}), ...(pkg.dependencies ?? {}) }
     for (const [name, range] of Object.entries(deps)) {
+      // pi 派生锚点（非 @earendil-works 命名空间）：pi 进程注入型依赖，扩展侧精确 pin
+      // 必须与 pi 实装 dependencies 逐字相同（升级 pi 时漏跟随 = 编译期/运行时形态分裂）。
+      const anchorPiPkg = PI_DERIVED_ANCHORS.get(name)
+      if (anchorPiPkg !== undefined) {
+        checkedAnchors++
+        const piDep = piDependencyVersion(anchorPiPkg, name)
+        if (piDep.error) {
+          violations.push(`${file}: ${name}@${range} —— ${piDep.error}`)
+          continue
+        }
+        const r = checkPiDerivedAnchorPin(range, piDep.version)
+        if (r.error) violations.push(`${file}: ${name}@${range} —— ${r.error}`)
+        continue
+      }
       if (!name.startsWith(`${PI_SCOPE}/`)) continue
       checked++
       const base = declaredVersion(name)
@@ -448,7 +530,7 @@ let snapshot
     for (const v of violations) fail(`S5 ${v}`)
     fail(`S5 汇总：${violations.length} 处不一致 / 共检查 ${checked} 条 pi 依赖声明——恢复动作：逐条同步 extensions package.json 后重跑 node scripts/check-pi-sync.mjs`)
   } else {
-    ok(`S5 extensions pi 依赖均满足声明基准（${checked} 条 / ${pkgFiles.length} 包）`)
+    ok(`S5 extensions pi 依赖均满足声明基准（${checked} 条 / ${pkgFiles.length} 包）+ pi 派生锚点精确 pin 同值（${checkedAnchors} 条）`)
   }
 }
 
