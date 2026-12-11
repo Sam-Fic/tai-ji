@@ -15,6 +15,10 @@
  * （首 token 为 bash|sh|zsh 且带 -c、或 eval、或 node -e 时提取内层命令串递归判定；
  * 解包后的内层里引号串 token 含空白即展开扫描，覆盖 node -e 内嵌字符串与嵌套包裹），
  * 嵌套两层以上由内层串扫描兜住，更深的拼接形态属登记残余。
+ * GIT_CONFIG_* env 两步链（C4）：export / 前缀形态的 GIT_CONFIG_* 赋值可定义别名供
+ * 后续 git 调用执行（`;` 边界后别名对归一化不可见），且值内容不可静态枚举——同一
+ * 命令串内出现 GIT_CONFIG_* 赋值即封堵别名注入通道：任一 git 调用（含包裹内层）
+ * 直接 na-009，不解析 env 值。
  * 复杂度防线：本模块只做 deny 判定（放行判定仍走 permission 既有 argv 规则通道），
  * 过杀面收敛在必停类别内（如 git restore 全形态 deny，与既有语义一致）。
  */
@@ -44,6 +48,8 @@ const MAX_STRING_TOKEN_SCAN_DEPTH = 2
 const NODE_EVAL_LONG_PREFIX = '--eval='
 /** interpreter wrapper commands recognized for -c unwrapping (basename form). */
 const INTERPRETER_WRAP_COMMANDS = new Set(['bash', 'sh', 'zsh'])
+/** GIT_CONFIG_* env assignment token (alias-injection channel marker; key only, value not parsed). */
+const GIT_CONFIG_ENV_ASSIGN_RE = /^GIT_CONFIG[A-Za-z0-9_]*=/i
 
 // ── shell 分词 ───────────────────────────────────────
 
@@ -149,19 +155,17 @@ function isGitRwtToken(token: string): boolean {
   return t === 'git-rwt' || t.endsWith('/git-rwt') || t.endsWith('\\git-rwt')
 }
 
-/** 前置 env 赋值 token（git 之前的位置参数形态 env 键=值）。 */
-const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
-
 /**
  * 归一化单个 git 调用：跳过全部全局选项（首个非选项 token 为生效子命令）。
  * 全局选项一律跳过（未知新全局 flag 也安全——fail-safe：宁可当作全局选项也不当子命令）；
  * 取值形态四类消费独立值：-C <path>、-c <name>=<value>、--config-env <name>=<value>、
  * --git-dir/--work-tree/--namespace/--super-prefix <path>（本机 git 实测接受空格独立
  * 参数形态，不消费则路径被误判为子命令绕过）；其余 = 内联值形态单 token 自含。
- * configValues 收集配置通道值（-c/--config-env/GIT_CONFIG_*）供别名键检查。
+ * configValues 收集配置通道值（-c/--config-env）供别名键检查；GIT_CONFIG_* env
+ * 通道由上层封堵判定承载（C4），不经本函数。
  */
-export function normalizeGitInvocation(tokens: string[], configValues: string[] = []): NormalizedGitCommand | null {
-  const values = [...configValues]
+export function normalizeGitInvocation(tokens: string[]): NormalizedGitCommand | null {
+  const values: string[] = []
   let i = 0
   while (i < tokens.length) {
     const t = tokens[i]!
@@ -364,9 +368,12 @@ export function matchNoAskGitDeny(command: string): NoAskDenyRule | null {
   return matchGitInvocations(command, MAX_INTERPRETER_UNWRAP_DEPTH, 0)
 }
 
-/** 递归判定体：解包预算 + 串扫描预算逐层递减。 */
+/** 递归判定体：解包预算 + 串扫描预算逐层递减；封堵态（本层 token 含 GIT_CONFIG_* 赋值）
+ *  打开串扫描预算（内层命令串也纳入封堵视野）并在首个 git 调用处 na-009。 */
 function matchGitInvocations(command: string, unwrapBudget: number, stringBudget: number): NoAskDenyRule | null {
   const tokens = tokenizeCommand(command)
+  const gitConfigEnvSealed = tokens.some((t) => GIT_CONFIG_ENV_ASSIGN_RE.test(t))
+  const effectiveStringBudget = gitConfigEnvSealed ? Math.max(stringBudget, MAX_STRING_TOKEN_SCAN_DEPTH) : stringBudget
   if (unwrapBudget > 0) {
     const inner = interpreterWrapInner(tokens)
     if (inner !== null && inner !== command) {
@@ -374,30 +381,28 @@ function matchGitInvocations(command: string, unwrapBudget: number, stringBudget
       if (innerHit !== null) return innerHit
     }
   }
-  return scanInvocationTokens(tokens, stringBudget)
+  return scanInvocationTokens(tokens, effectiveStringBudget, gitConfigEnvSealed)
 }
 
 /** token 流扫描：git 调用归一化 + 谓词表；含空白的引号串 token 在预算内展开扫描。 */
-function scanInvocationTokens(tokens: string[], stringBudget: number): NoAskDenyRule | null {
+function scanInvocationTokens(tokens: string[], stringBudget: number, gitConfigEnvSealed: boolean): NoAskDenyRule | null {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     if (isGitRwtToken(token)) return registeredRule('na-006')
     if (!isGitCommandToken(token)) {
       // 引号串 token（包裹内层的内嵌字符串 / 嵌套包裹）含空白 → 内容可能是完整命令串
       if (stringBudget > 0 && /\s/.test(token)) {
-        const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1)
+        const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1, gitConfigEnvSealed)
         if (hit !== null) return hit
       }
       continue
     }
-    // git 之前的前置 env 赋值里 GIT_CONFIG_* 通道（别名定义的环境变量形态）
-    const envConfigValues: string[] = []
-    for (let j = i - 1; j >= 0 && ENV_ASSIGN_RE.test(tokens[j]!); j--) {
-      if (/^GIT_CONFIG/i.test(tokens[j]!)) envConfigValues.push(tokens[j]!)
-    }
+    // C4：命令串内存在 GIT_CONFIG_* 赋值（export / 前缀形态）→ 别名注入通道封堵，
+    // 值内容不解析（不可静态枚举），git 调用即 na-009
+    if (gitConfigEnvSealed) return registeredRule('na-009')
     let end = i + 1
     while (end < tokens.length && !INVOCATION_BOUNDARY.has(tokens[end]!)) end++
-    const cmd = normalizeGitInvocation(tokens.slice(i + 1, end), envConfigValues)
+    const cmd = normalizeGitInvocation(tokens.slice(i + 1, end))
     if (!cmd) continue
     for (const predicate of GIT_DENY_PREDICATES) {
       if (predicate.match(cmd)) return registeredRule(predicate.id)

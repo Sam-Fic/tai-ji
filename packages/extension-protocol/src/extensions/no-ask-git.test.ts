@@ -96,7 +96,8 @@ describe('全局选项绕过组（插族形态归一化后等价判定）', () =
     expectDeny('echo $(git reset --hard)', 'na-001')
     expectDeny('echo `git clean -fd`', 'na-004')
     expectDeny('echo a|git restore .', 'na-003')
-    expectDeny('FOO=1 GIT_CONFIG_COUNT=0 git restore .', 'na-003')
+    // GIT_CONFIG_* env 赋值在串内 → 别名注入通道整体封堵（C4：不解析值，含 COUNT=0）
+    expectDeny('FOO=1 GIT_CONFIG_COUNT=0 git restore .', 'na-009')
     expectDeny('cd /repo && git clean -fd', 'na-004')
     expectDeny('git status && git push origin :feature', 'na-005')
   })
@@ -223,6 +224,31 @@ describe('push 删远端形态组（C3：-d / --delete / --prune 同效）', () 
     'git push --force-with-lease origin main',
     'git push -n origin feature',
   ])('allow：%s（非删远端）', (command) => {
+    expectAllow(command)
+  })
+})
+
+describe('GIT_CONFIG_* env 两步链组（C4：export / 前缀形态整体封堵）', () => {
+  it.each([
+    ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0='reset --hard'; git doom"],
+    ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0='reset --hard' && git status"],
+    ['GIT_CONFIG_COUNT=0 git status'],
+    ["bash -c \"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0='reset --hard'; git doom\""],
+    ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0='reset --hard'; bash -c 'git doom'"],
+  ])('deny（封堵）：%s', (command) => {
+    expect(verdict(command)).toBe('na-009')
+  })
+
+  it('deny：换行分隔的 export 两步链（同串）', () => {
+    expectDeny("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.doom GIT_CONFIG_VALUE_0='reset --hard'\ngit doom", 'na-009')
+  })
+
+  it.each([
+    'export FOO=1 && git status',
+    'FOO=1 BAR=2 git status',
+    'export A=1 B=2; echo done',
+    'echo GIT_CONFIG_COUNT=1 is documented here',
+  ])('allow：无 GIT_CONFIG_* 赋值通道的普通命令 %s', (command) => {
     expectAllow(command)
   })
 })
