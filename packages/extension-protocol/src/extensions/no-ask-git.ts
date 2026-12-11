@@ -10,6 +10,11 @@
  * 跳过全局选项找到生效子命令 → 对（sub, args）跑谓词表。同义破坏在归一化后等价。
  *
  * 判定入口 matchNoAskGitDeny：deny 命中返回必停登记表条目，未命中返回 null。
+ * 解释器包裹（C1）：`bash -c "git …"` / `sh -c '…'` / `eval "…"` / `node -e "…"` 的
+ * 引号串在分词后合成单 token，串内 git 调用对 token 扫描不可见——判定前先解包一层
+ * （首 token 为 bash|sh|zsh 且带 -c、或 eval、或 node -e 时提取内层命令串递归判定；
+ * 解包后的内层里引号串 token 含空白即展开扫描，覆盖 node -e 内嵌字符串与嵌套包裹），
+ * 嵌套两层以上由内层串扫描兜住，更深的拼接形态属登记残余。
  * 复杂度防线：本模块只做 deny 判定（放行判定仍走 permission 既有 argv 规则通道），
  * 过杀面收敛在必停类别内（如 git restore 全形态 deny，与既有语义一致）。
  */
@@ -29,6 +34,14 @@ const OPTION_AND_VALUE_TOKENS = 2
 const MIN_SHORT_FLAG_LENGTH = 2
 /** checkout tree+pathspec discard form positional threshold (<tree-ish> <path>). */
 const TREEISH_PATHSPEC_POSITIONALS = 2
+/** interpreter-wrap unwrap budget: exactly one layer (deeper nesting falls to string-token scan). */
+const MAX_INTERPRETER_UNWRAP_DEPTH = 1
+/** scan budget for quoted-string tokens that contain whitespace (inner command strings). */
+const MAX_STRING_TOKEN_SCAN_DEPTH = 2
+/** node -e long-form eval flag prefix (--eval=<code>). */
+const NODE_EVAL_LONG_PREFIX = '--eval='
+/** interpreter wrapper commands recognized for -c unwrapping (basename form). */
+const INTERPRETER_WRAP_COMMANDS = new Set(['bash', 'sh', 'zsh'])
 
 // ── shell 分词 ───────────────────────────────────────
 
@@ -285,20 +298,85 @@ const GIT_DENY_PREDICATES: readonly { id: string; match: (c: NormalizedGitComman
 /** shell 边界 token：调用片段收集在此截断（子壳闭合、管道、控制算子）。 */
 const INVOCATION_BOUNDARY = new Set(['&&', '||', ';', '|', '&', ')', '`'])
 
+/** token 的命令 basename（/usr/bin/bash、\\usr\\bin\sh 形态归一；小写）。 */
+function commandBasename(token: string): string {
+  const low = token.toLowerCase()
+  const idx = Math.max(low.lastIndexOf('/'), low.lastIndexOf('\\'))
+  return idx === -1 ? low : low.slice(idx + 1)
+}
+
+/** 短选项簇 token 是否含目标字符（`-lc` 含 c；大小写敏感——-c 与 -C 是不同选项）。 */
+function shortFlagClusterContains(token: string, ch: string): boolean {
+  if (!token.startsWith('-') || token.startsWith('--') || token.length < MIN_SHORT_FLAG_LENGTH) return false
+  return token.slice(1).includes(ch)
+}
+
 /**
- * no-ask 必停判定（纯函数）：对命令串内每个 git 调用（含子壳与环境变量前缀形态）
- * 归一化后跑谓词表，任一命中即返回登记表条目；无 git 本体 / 无命中 → null。
+ * 解释器包裹解包（C1，一层）：首 token 为 bash|sh|zsh（basename）且带 -c 簇选项时
+ * 返回其后的命令串 token（分词已剥引号）；eval 返回其余 token 空格重组（裸词形态
+ * 本就会被直接扫描，重组只为统一走递归）；node 返回 -e / --eval= 的代码串。
+ * 非包裹形态返回 null。
+ */
+function interpreterWrapInner(tokens: string[]): string | null {
+  const head = commandBasename(tokens[0] ?? '')
+  if (INTERPRETER_WRAP_COMMANDS.has(head)) {
+    const flagIdx = tokens.findIndex((t, i) => i > 0 && shortFlagClusterContains(t, 'c'))
+    if (flagIdx === -1 || flagIdx + 1 >= tokens.length) return null
+    return tokens[flagIdx + 1]!
+  }
+  if (head === 'eval') {
+    return tokens.length > 1 ? tokens.slice(1).join(' ') : null
+  }
+  if (head === 'node') {
+    const flagIdx = tokens.findIndex((t, i) => i > 0 && (t === '-e' || t.toLowerCase().startsWith(NODE_EVAL_LONG_PREFIX)))
+    if (flagIdx === -1) return null
+    const flag = tokens[flagIdx]!
+    if (flag.toLowerCase().startsWith(NODE_EVAL_LONG_PREFIX)) return flag.slice(NODE_EVAL_LONG_PREFIX.length)
+    return flagIdx + 1 < tokens.length ? tokens[flagIdx + 1]! : null
+  }
+  return null
+}
+
+/**
+ * no-ask 必停判定（纯函数）：对命令串内每个 git 调用（含子壳、解释器包裹与环境变量
+ * 前缀形态）归一化后跑谓词表，任一命中即返回登记表条目；无 git 本体 / 无命中 → null。
  *
  * 残余风险（宿主登记，不在本函数覆盖内）：既有用户 git 配置里已定义的危险别名
  * 两步链第二步（别名裸调用语义不可静态枚举）。
  */
 export function matchNoAskGitDeny(command: string): NoAskDenyRule | null {
   if (command === '') return null
+  // 顶层串扫描预算 0：顶层引号串（echo / commit message 等良性参数）不展开，
+  // 过杀面收敛；解包后的内层才携带串扫描预算（C1 内嵌字符串覆盖）。
+  return matchGitInvocations(command, MAX_INTERPRETER_UNWRAP_DEPTH, 0)
+}
+
+/** 递归判定体：解包预算 + 串扫描预算逐层递减。 */
+function matchGitInvocations(command: string, unwrapBudget: number, stringBudget: number): NoAskDenyRule | null {
   const tokens = tokenizeCommand(command)
+  if (unwrapBudget > 0) {
+    const inner = interpreterWrapInner(tokens)
+    if (inner !== null && inner !== command) {
+      const innerHit = matchGitInvocations(inner, unwrapBudget - 1, MAX_STRING_TOKEN_SCAN_DEPTH)
+      if (innerHit !== null) return innerHit
+    }
+  }
+  return scanInvocationTokens(tokens, stringBudget)
+}
+
+/** token 流扫描：git 调用归一化 + 谓词表；含空白的引号串 token 在预算内展开扫描。 */
+function scanInvocationTokens(tokens: string[], stringBudget: number): NoAskDenyRule | null {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     if (isGitRwtToken(token)) return registeredRule('na-006')
-    if (!isGitCommandToken(token)) continue
+    if (!isGitCommandToken(token)) {
+      // 引号串 token（包裹内层的内嵌字符串 / 嵌套包裹）含空白 → 内容可能是完整命令串
+      if (stringBudget > 0 && /\s/.test(token)) {
+        const hit = scanInvocationTokens(tokenizeCommand(token), stringBudget - 1)
+        if (hit !== null) return hit
+      }
+      continue
+    }
     // git 之前的前置 env 赋值里 GIT_CONFIG_* 通道（别名定义的环境变量形态）
     const envConfigValues: string[] = []
     for (let j = i - 1; j >= 0 && ENV_ASSIGN_RE.test(tokens[j]!); j--) {

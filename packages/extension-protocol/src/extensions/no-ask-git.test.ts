@@ -140,6 +140,47 @@ describe('别名组（两步链第一步封堵）', () => {
   })
 })
 
+describe('解释器包裹组（C1：bash -c / sh -c / eval / node -e 引号串内层）', () => {
+  it.each([
+    ['bash -c "git reset --hard"', 'na-001'],
+    ["sh -c 'git branch -D feature'", 'na-005'],
+    ['zsh -c "git worktree remove ../wt"', 'na-006'],
+    ['eval "git worktree remove ../wt"', 'na-006'],
+    ['eval git reset --hard', 'na-001'],
+    ['bash -lc "cd /repo && git clean -fd"', 'na-004'],
+    ["bash -c 'git checkout -- .'", 'na-002'],
+    ['sh -c "cd /repo && git status; git push origin :feature"', 'na-005'],
+    ["node -e \"require('child_process').execSync('git reset --hard')\"", 'na-001'],
+    ['/bin/bash -c "git reset --hard"', 'na-001'],
+    ['bash -c "bash -c \'git reset --hard\'"', 'na-001'],
+    ['bash -c "echo hi" && git reset --hard', 'na-001'],
+    ['git reset --hard && bash -c "echo hi"', 'na-001'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+
+  it.each([
+    ['bash -c "git status"', '包裹内层非必停'],
+    ["sh -c 'echo done'", '包裹非 git'],
+    ["bash -lc 'git commit -m x'", '包裹内层提交'],
+    ['node -e "console.log(1)"', 'node 非 git'],
+    ['bash script.sh --config x', 'bash 无 -c 不解包'],
+  ])('allow：%s（%j）', (command) => {
+    expectAllow(command)
+  })
+
+  it('顶层引号串不展开（过杀面收敛）：echo / commit message 内的必停串放行', () => {
+    expectAllow('echo "git reset --hard"')
+    expectAllow("git commit -m \"run 'git clean -fd' first\"")
+  })
+
+  it('包裹形态命中具体规则 id（与登记表对齐）', () => {
+    expect(verdict('bash -c "git reset --hard"')).toBe('na-001')
+    expect(verdict("sh -c 'git branch -D feature'")).toBe('na-005')
+    expect(verdict('eval "git worktree remove ../wt"')).toBe('na-006')
+  })
+})
+
 describe('放行对照组（非必停，含 C1 授权内强推）', () => {
   it.each([
     'echo hello',
