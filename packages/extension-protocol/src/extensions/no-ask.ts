@@ -80,6 +80,10 @@ export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约
   id: string
   /** 规则描述：permission deny 理由 + goal 注入段必停清单文案（单源派生） */
   description: string
+  /** 拒绝理由判定从句覆盖（可选）：缺省 = 「 属于用户专属操作（不可逆）」；对事实形状
+   *  不同的规则如实覆盖（C10——如 na-009 别名定义可逆，封堵的是注入通道本身），
+   *  只进 deny 理由、不进 goal 注入段清单 */
+  denyVerdict?: string
 }
 
 /**
@@ -105,9 +109,21 @@ export const NO_ASK_DENY_RULES: readonly NoAskDenyRule[] = [
   { id: 'na-004', description: 'git clean -f / --force' },
   { id: 'na-005', description: 'delete branches (git branch -d/-D, git push -d / --delete / --prune / :branch / --mirror)' },
   { id: 'na-006', description: 'git worktree remove / git-rwt' },
-  { id: 'na-007', description: 'git switch --discard-changes / -f' },
-  { id: 'na-008', description: 'git update-ref -d / --delete / --stdin (delete or rewrite refs)' },
-  { id: 'na-009', description: 'git alias definition (git config alias.*, git -c alias.*, GIT_CONFIG_* env)' },
+  {
+    id: 'na-007',
+    description: 'git switch --discard-changes / -f',
+    denyVerdict: ' 会丢弃工作区未提交改动（不可逆）',
+  },
+  {
+    id: 'na-008',
+    description: 'git update-ref -d / --delete / --stdin (delete or rewrite refs)',
+    denyVerdict: ' 会删除或改写 ref（不可逆）',
+  },
+  {
+    id: 'na-009',
+    description: 'git alias definition (git config alias.*, git -c alias.*, GIT_CONFIG_* env)',
+    denyVerdict: ' 属于别名注入通道（整体封堵：别名定义后经别名调用的破坏命令不可静态校验）',
+  },
 ]
 
 // ── 无进展双阈值（C4 裁决：软阈值升级文案，硬阈值自动停止）──

@@ -58,10 +58,13 @@ const logger = getLogger("pi-permission");
 
 /**
  * no-ask 必停拒绝理由（中文必停文案，C5；规则描述为理由主体——api.md E15 行
- * 「命中 = deny + 规则描述为拒绝理由」）。
+ * 「命中 = deny + 规则描述为拒绝理由」）。判定从句按规则如实覆盖（C10）：缺省
+ * 「 属于用户专属操作（不可逆）」，登记表 denyVerdict 字段覆盖事实形状不同的规则
+ * （na-007/008 丢弃/删改不可逆、na-009 别名注入通道封堵——非「用户专属操作」）。
  */
-export function noAskDenyReason(rule: Rule): string {
-	return `no-ask 必停：${rule.description ?? rule.id} 属于用户专属操作（不可逆），全托管模式下仍不允许执行。请汇报并继续其余工作。`;
+export function noAskDenyReason(rule: Rule, denyVerdict?: string): string {
+	const verdict = denyVerdict ?? " 属于用户专属操作（不可逆）";
+	return `no-ask 必停：${rule.description ?? rule.id}${verdict}，全托管模式下仍不允许执行。请汇报并继续其余工作。`;
 }
 
 /**
@@ -97,7 +100,7 @@ export function matchNoAskDenyDecision(
 	};
 	return {
 		action: "deny",
-		reason: noAskDenyReason(rule),
+		reason: noAskDenyReason(rule, hit.denyVerdict),
 		source: "rule",
 		matchedRule: rule,
 	};

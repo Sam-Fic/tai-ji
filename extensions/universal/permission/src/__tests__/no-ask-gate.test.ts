@@ -23,7 +23,7 @@ vi.mock("@zhushanwen/pi-extension-logger", () => ({
 	setPiHandle: vi.fn(),
 }));
 
-import { NO_ASK_SLOT_KEY } from "@zhushanwen/extension-protocol";
+import { NO_ASK_DENY_RULES, NO_ASK_SLOT_KEY } from "@zhushanwen/extension-protocol";
 import type { ApprovalContext } from "../approval.js";
 import {
 	checkPermission,
@@ -244,6 +244,24 @@ describe("no-ask E14: 审批出口包装（production.ts 装配单点）", () =>
 		expect(reason).toContain("git reset --hard");
 		expect(reason).toContain("不可逆");
 		expect(reason).toContain("请汇报并继续其余工作");
+	});
+
+	it("noAskDenyReason：denyVerdict 如实覆盖（C10——na-009 别名注入非「用户专属操作」）", () => {
+		const reason = noAskDenyReason(
+			{ id: "na-009", tool: "bash", pattern: "x", action: "deny", source: "builtin-danger", description: "git alias definition" },
+			" 属于别名注入通道（整体封堵）",
+		);
+		expect(reason).toContain("别名注入通道");
+		expect(reason).not.toContain("用户专属操作");
+		expect(reason).toContain("请汇报并继续其余工作");
+	});
+
+	it("登记表 denyVerdict：na-007/008/009 各自如实（缺省规则的描述不含不可逆判定从句）", () => {
+		for (const id of ["na-007", "na-008", "na-009"]) {
+			const rule = NO_ASK_DENY_RULES.find((r) => r.id === id);
+			expect(rule?.denyVerdict, `${id} 缺 denyVerdict`).toBeTruthy();
+		}
+		expect(NO_ASK_DENY_RULES.find((r) => r.id === "na-009")?.denyVerdict).toContain("别名注入通道");
 	});
 });
 
