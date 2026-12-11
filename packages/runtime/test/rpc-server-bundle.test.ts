@@ -4,11 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // wave3 包装：原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）。
 // 2026-12-10 修：child_process mock 提回文件顶层（hoisting 生效，防真 spawn——唯一必需的 mock）。
-// 2026-12-10 修（coverage 饿死根治）：删除 shared/@taiji/shared/paths/node:os/pi-paths/pi-provider-store
-// 五个 vi.mock——这四个工厂全部 importActual/spread 被自身 vi.mock 的模块（求值环），在 coverage-gate
-// 全收集形态下 factory 相互求值挂死 vitest fork（实测 deterministic，基线 c0bc1031b 同挂）。
-// 配置层改走真实现：globalSetup 注入的 TAIJI_AGENT_DATA_DIR 指向 fs-guard 白名单 tmp（同 env 同
-// 语义——helpers 原 getConfigDir 覆盖即此意图），读路径在 tmp 树内安全；ProviderId 仍是 type-only。
+// 2026-12-10 修（coverage 饿死根治）：删除 @taiji/shared/@taiji/shared/paths/node:os/pi-paths/
+// pi-provider-store/logger 六个 vi.mock——其中 shared/node:os/pi-paths/pi-provider-store 四个
+// 工厂 importActual/spread 被自身 vi.mock 的模块（求值环），在 coverage-gate 全收集形态下 factory
+// 相互求值挂死 vitest fork（实测 deterministic，基线 c0bc1031b 同挂）；shared-paths 与 logger
+// 两个纯对象工厂随同簇退役。配置层与 logger 改走真实现：globalSetup 注入的 TAIJI_AGENT_DATA_DIR
+// 指向 fs-guard 白名单 tmp（同 env 同语义——helpers 原 getConfigDir 覆盖即此意图），读路径在 tmp
+// 树内安全；本套不调 initLogger，createPiSessionLog/writePiCrashLog 按未初始化契约 no-op（零
+// 落盘副作用），本文件也无触发 crash 链的用例；ProviderId 仍是 type-only。
 vi.mock('node:child_process', async () =>
   (await import('./helpers/rpc-client-mock')).childProcessModule())
 

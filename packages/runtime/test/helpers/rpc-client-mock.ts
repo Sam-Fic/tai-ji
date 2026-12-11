@@ -150,22 +150,10 @@ export async function piProviderStoreModule() {
   return { ...actual, getDefaultModel: () => null }
 }
 
-/** '../src/infra/logger.js' mock 工厂（createPiSessionLog no-op + captureMemorySnapshot 固定快照）。 */
-export function loggerModule() {
-  return {
-    createPiSessionLog: () => ({ write: vi.fn(), end: vi.fn() }),
-    // u5b D6-④：rpc-client crash 链（writePiCrashLog）读内存快照（rpc-client.ts:717）——
-    // mock 面随源码 import 面同步，缺导出会在触发 crash 路径的用例（如 bash abortBash）炸 undefined
-    captureMemorySnapshot: () => ({ rss: 1, heapUsed: 2, heapTotal: 3, external: 4 }),
-    // D10：crash-correlation 采样门——测试 sink 恒关（不采样，无 log show 副作用），
-    // 需要验证接线本身的用例在各自文件内覆写为 true
-    isPiCrashLogEnabled: () => false,
-    // 族③根因修复（W3.5）：process-manager withEphemeralPi finally 的 ephemeral 树回收——
-    // mock 面随源码 import 面同步（process-manager 现直接 import 本模块）
-    EPHEMERAL_SESSION_ID_PREFIX: 'ephemeral-',
-    removeEphemeralSessionTree: () => {},
-  }
-}
+// [HISTORICAL] loggerModule mock 工厂已删除（零消费方）：唯一消费点在 rpc-server-bundle.test.ts
+// 的 vi.mock 工厂内，随 no-ask-mode 分支重排后 mock 并入测试文件顶的并集工厂（见
+// rpc-client-bundle.test.ts「原 loggerModule() 声明移除」注释）。logger 面的当前 mock 形态
+// 以该文件顶并集工厂为准。
 
 // ── 生命周期与驱动 helpers ─────────────────────────────────────────
 
