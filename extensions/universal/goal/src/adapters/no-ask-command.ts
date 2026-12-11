@@ -106,18 +106,18 @@ function handleNoAskCreate(
 	// （resume 撞预算是显式拒绝且预算保留；新建回落同样保留预算字段，tokensUsed 从零重计）。
 	// 无 goal（session.state 缺席）→ 空覆盖，缺省不设预算（design 显式不做）。
 	const inheritedBudget: Partial<BudgetConfig> = session.state?.budget ?? {};
-	if (!createGoal(session, maskSecrets(objective), inheritedBudget, ports)) {
+	// P5 单写：createGoal 以含 noAsk 的首条快照落盘（旧双写 = createGoal 无 noAsk 快照
+	// + enterManaged 置位快照，半写回退落回无 noAsk 中间快照 → goal 存活、托管静默丢失）
+	if (!createGoal(session, maskSecrets(objective), inheritedBudget, ports, undefined, undefined, true)) {
 		ctx.ui.notify("No-ask ON failed — could not create goal.", "warning");
 		return;
 	}
-	// createGoal 内部已 persist 一次（无 noAsk）；置位后补一次 persist（append-only
-	// latest-wins，重建读到的必为本快照）
-	enterManaged(session, ports);
+	updateWidget(session, ports.ui);
 	ctx.ui.notify(`No-ask ON — new goal created: ${objectiveTitle(session.state!)}`, "info");
 	triggerRound(ports, session.state!);
 }
 
-/** 置托管位 + persist + widget 刷新（三分支共用收尾前置）。 */
+/** 置托管位 + persist + widget 刷新（分支 1 / 2 共用收尾前置；分支 3 由 createGoal 单写承载）。 */
 function enterManaged(session: GoalSession, ports: ServicePorts): void {
 	session.state!.noAsk = true;
 	// 计数归零：进入托管开启新一轮计数 episode——存量计数（非托管期残留或上次托管

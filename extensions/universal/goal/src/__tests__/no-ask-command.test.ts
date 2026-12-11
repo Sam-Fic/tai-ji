@@ -209,6 +209,10 @@ describe("handleNoAskCommand — on（paused/blocked resume）", () => {
 		expect(session.state!.noAsk).toBe(true);
 		expect(session.state!.budget.tokenBudget).toBe(100);
 		expect(session.state!.tokensUsed).toBe(0); // tokensUsed 从零重计，预算字段保留
+		// P5 单写：新 goal 的落盘序列 = 含 noAsk 的单条首快照（无 noAsk 缺席中间快照）
+		const newGoalStates = h.states.filter((s) => (s as { goalId: string }).goalId === session.state!.goalId);
+		expect(newGoalStates).toHaveLength(1);
+		expect((newGoalStates[0] as { noAsk?: boolean }).noAsk).toBe(true);
 		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
 	});
 
@@ -241,6 +245,9 @@ describe("handleNoAskCommand — on（新建分支）", () => {
 		expect(session.state!.objective).toBe("then write docs"); // 最近一条 + 单行归一
 		expect(session.state!.status).toBe("active");
 		expect(session.state!.noAsk).toBe(true);
+		// P5 单写：分支 3 落盘 = 含 noAsk 的单条首快照（双写已合并，半写回退无中间快照可落）
+		expect(h.states).toHaveLength(1);
+		expect((h.states[0] as { noAsk?: boolean }).noAsk).toBe(true);
 		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
 		expect(sendContextCalls(h)).toHaveLength(1);
 	});
