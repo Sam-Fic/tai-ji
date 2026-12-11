@@ -46,12 +46,33 @@ for (const file of files) {
   if (file === 'index.ts' || file === 'assert.ts' || file.endsWith('.test.ts')) continue
   if (!indexedFiles.has(file)) unsynced.push('file-unindexed:' + file)
 }
+// [HISTORICAL] 2026-12-12：walk 原未排除 node_modules 与构建/staged 产物目录，pnpm install
+// 落子包 node_modules（如 packages/ui/node_modules/@vueuse/core/index.mjs）或打包产物时，
+// 第三方库/压缩 chunk 里的 `customType: 'vueuse-storage'` 等字面量会被误扫成 production-unindexed。
+// 本门对账对象严格为仓内生产源码，跳过第三方依赖与 gitignored 构建/staged 输出目录。
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'dist-electron',
+  'dist.bundle',
+  'out',
+  'coverage',
+  'release',
+  '.vite',
+  '.vite-temp',
+])
 async function walk(dir) {
   const out = []
   for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue
     const path = join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...await walk(path))
-    else if (/\.(ts|js|mjs)$/.test(entry.name) && !/__(tests|test)__|\.test\.|\/test\//.test(path)) out.push(path)
+    if (entry.isDirectory()) {
+      const rel = relative(root, path).split(sep).join('/')
+      if (rel === 'apps/electron/resources/extensions' || rel === 'apps/electron/resources/engines') continue
+      out.push(...await walk(path))
+    } else if (/\.(ts|js|mjs)$/.test(entry.name) && !/__(tests|test)__|\.test\.|\/test\//.test(path)) {
+      out.push(path)
+    }
   }
   return out
 }

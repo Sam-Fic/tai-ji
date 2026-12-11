@@ -156,7 +156,6 @@
     "src/composables/panel/__tests__/useChatViewDeps.test.ts",
     "src/composables/shell/__tests__/shell-host-bundle.test.ts",
     "src/composables/use-canvas-sync.test.ts",
-    "src/i18n/__tests__/i18n.test.ts",
-    "src/stores/canvas.test.ts"
+    "src/i18n/__tests__/i18n.test.ts"
   ]
 }
