@@ -84,7 +84,7 @@ describe('runtime remote token 读路径防线（C5-2 lstat 前置）', () => {
     writeFileSync(join(dataDir, REMOTE_ACCESS_FILENAME), '\uFEFF' + JSON.stringify(config), 'utf-8')
     expect(readRemoteAccessToken()).toBe(VALID_TOKEN)
     expect(errorSpy).not.toHaveBeenCalled()
-    // 解析纯函数同源语义（main 侧对称断言在 remote-access-store-read.test.ts）
+    // 解析纯函数同源语义（main 侧对称断言在 remote-access-handlers.test.ts 的 store 读路径防线段）
     expect(parseRemoteAccessToken('\uFEFF' + JSON.stringify(config))).toBe(VALID_TOKEN)
   })
 
