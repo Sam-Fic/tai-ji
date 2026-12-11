@@ -659,7 +659,7 @@ describe("rpc-command-handling", () => {
       expect(msg.customType).toBe("subagent-directive");
       expect(options).toEqual({ deliverAs: "nextTurn" });
       // 派发与通知不受 streaming 状态影响
-      expect(deliverChatMessage).toHaveBeenCalledWith(record, "turn 进行中的定向消息");
+      expect(deliverChatMessage).toHaveBeenCalledWith(record, "turn 进行中的定向消息", undefined);
       expect(ctx.ui.notify).toHaveBeenCalledWith(
         "Message accepted to subagent build-api (sa-1)",
         "info",
