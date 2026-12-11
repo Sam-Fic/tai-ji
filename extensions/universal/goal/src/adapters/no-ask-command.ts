@@ -93,7 +93,9 @@ function handleNoAskCreate(
 	ctx: ExtensionContext,
 	ports: ServicePorts,
 ): void {
-	const objective = lastUserMessageText(ctx.sessionManager.getEntries());
+	// entries 读取经 SessionPort 单通道（ports.session.getEntries —— adapters/ports.ts 一行委托）：
+	// 包内 entries 读取语义归集单点，不再第二条直调 ctx.sessionManager 通道。
+	const objective = lastUserMessageText(ports.session.getEntries());
 	if (!objective) {
 		ctx.ui.notify(
 			"No-ask ON failed — no goal and no user message to derive an objective from.",
