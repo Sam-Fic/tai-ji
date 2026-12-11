@@ -11,15 +11,15 @@
 //     完整裁决——预检 = 提前跑一遍未来解析，同一函数同一路径）；workflow 域附加
 //     run 非终局检查（终局 fail-fast）。凭据与档位预检对有活进程与无活进程两条
 //     路径统一生效（「无活进程 + 无凭据模型」组合在写入前即拦截，不留死状态）。
-//   ② 按状态分流：chat 域有活进程 → capability 预检（不支持转记账 + 提示）→
+//   ② 按状态分流：chat 域有活进程 → capability 预检（不支持转记录 + 提示）→
 //     引擎 setModel 转发 → 回读生效值 → 已生效型应答；workflow run 级 → U5 聚合
-//     （本单元接桩，真实转发联调挂 U3/U5 commit 门补跑）；无活进程 → 记账路径，
-//     已记账型应答。
+//     （本单元接桩，真实转发联调挂 U3/U5 commit 门补跑）；无活进程 → 记录路径，
+//     已记录型应答。
 //   ③ 写持久化意图：统一在分流之后，写不写由 §7.2 分型处置表裁决（7 行，见
 //     disposition 分型实现与 model-switch.test.ts 逐行用例）。
 //
-// 审计口径（§7.2 三词分立）：覆盖记账是当前用户意图的唯一权威（本层写入）；应答
-// （已生效型）与面板标签取引擎回读的生效值——记账不收生效值、生效值不改写记账。
+// 审计口径（§7.2 三词分立）：覆盖记录是当前用户意图的唯一权威（本层写入）；应答
+// （已生效型）与面板标签取引擎回读的生效值——记录不收生效值、生效值不改写记录。
 //
 // 依赖注入形态（R1 打样模式）：deps 全晚绑定闭包语义（装配点 = subagent-service
 // 壳构造）。引擎转发（engineSetModel）与 run 级聚合（runAggregate）的接线通道已由
@@ -56,8 +56,8 @@ import type { RecordExecutionState, ModelOverride } from "../domain/record-model
 /**
  * chat 域 setModel 应答（§7.1 chat 域两型 + §7.5 错误规格行的应答形态）：
  * - `effective`：已生效型——引擎命令成功且回读到手，携带生效模型 ref + 生效
- *   thinking 档位（§6.4：生效值只进应答回执与前端展示，不进覆盖记账）。
- * - `recorded`：已记账型——无活进程 / 竞态窗口内退出 / 引擎不支持热切转记账；
+ *   thinking 档位（§6.4：生效值只进应答回执与前端展示，不进覆盖记录）。
+ * - `recorded`：已记录型——无活进程 / 竞态窗口内退出 / 引擎不支持热切转记录；
  *   携带提示性文案，**不携带档位值**（无回读源，档位将由下次解析按现役候选链
  *   对新模型推导，预告值必然是猜测）。
  * - `error`：错误应答——快照型与回读失败（已写 + 错误应答，errorCode 携带引擎
@@ -109,12 +109,12 @@ export interface ModelSwitchModelService { // oe-exempt:20261006:framework:类�
  * 生产实装在壳装配段（subagent-service.setModel deps 闭包）。
  */
 export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编排依赖注入范围（U3/U5/U4 接线点，端口先立单实现常态）
-  /** 模型服务（步骤①校验 + 步骤③内存记账表写入）。 */
+  /** 模型服务（步骤①校验 + 步骤③内存记录表写入）。 */
   readonly getModelService: () => ModelSwitchModelService;
 /**
  * chat 域覆盖写入原语（store.markModelOverride——内存 record 字段 + record 事件
  * 文件帧，持久化权威）。返回 false = record 非内存实例（未注册 / 已回收 / 重建
- * 对象），两面都未写——调用方（writeChatOverride）必须同步跳过内存记账表，禁止
+ * 对象），两面都未写——调用方（writeChatOverride）必须同步跳过内存记录表，禁止
  * 「持久化缺失而内存生效」的双介质状态（dmg-r1-10）。
  */
 readonly markModelOverride: (record: RecordExecutionState, override: ModelOverride) => boolean;
@@ -128,7 +128,7 @@ readonly markModelOverride: (record: RecordExecutionState, override: ModelOverri
    */
   readonly engineSetModel: (port: EnginePort, params: SetModelParams) => Promise<SetModelResult>;
   /**
-   * 「进程已退出」判别（§7.3 竞态窗口：引擎转发期间子进程退出 → 宿主转纯记账
+   * 「进程已退出」判别（§7.3 竞态窗口：引擎转发期间子进程退出 → 宿主转纯记录
    * 路径）。U3 应答形态定形后接线；缺省判别生产装配注入恒 false 的保守桩
    *（判别 miss 时按错误应答处置——写 + 错误，不虚构生效值，与处置表不冲突）。
    */
@@ -164,7 +164,7 @@ readonly markModelOverride: (record: RecordExecutionState, override: ModelOverri
 
 /** ModelRef 结构 → canonical ref 词形（组帧单点——结构化形状的拆装收在宿主编排层，
  *  SDK contract-types ModelRef 注释的语义）。模块内私有——词形只服务本编排层的
- *  预检与记账，无外部消费方。 */
+ *  预检与记录，无外部消费方。 */
 function canonicalRefOf(modelRef: ModelRef): string {
   return `${modelRef.provider}/${modelRef.modelId}`;
 }
@@ -189,7 +189,7 @@ const ENGINE_UNSUPPORTED_NOTICE = "该引擎暂不支持执行中热切换，已
 const RACE_EXIT_NOTICE = "子进程在切换期间已退出，已记录，下次执行生效。";
 
 /**
- * 处置表「写记账后回错误应答」分型词表（行 3 快照型 / 行 7 回读失败型——catch 分支
+ * 处置表「写记录后回错误应答」分型词表（行 3 快照型 / 行 7 回读失败型——catch 分支
  * 除 credential_missing 特判外的写侧分型登记）。词表外引擎错误码 / 无码错误走同一
  * 写侧兜底（「命令已送达、意图已表达」的保守归属，catch 实装按 credential_missing
  * 特判组织——特判 = SDK 词表全集减本词表）；shared 的 SUBAGENT_SET_MODEL_ACCOUNTED_
@@ -254,7 +254,7 @@ async function validateSetModelTarget(
     // canonical ref 全等 + 凭据预检 + thinking 档位预检：resolveModel 对新模型按
     // 现役候选链裁决（预检 = 提前跑一遍未来解析——同一函数同一路径）。预检候选
     // 链的完整度按域分野（§7.2 步骤①）：chat 域带 agentConfig（frontmatter 档位
-    // 环参与裁决）——「受理时未裁决、下一轮 spawn 才硬失败」的窗口在该域不留；
+    // 环参与裁决）——「受理时未裁决、下一回合 spawn 才硬失败」的窗口在该域不留；
     // run 级分支 agentRef 空串、agentConfig 恒 undefined——成员级显式档位
     // （frontmatter / 脚本调用参数）不在受理预检候选链内，个别成员档位对新模型
     // 不可用时受理照过、留待派发期第 0 层解析按成员失败分项呈现（§6.1③ 容错
@@ -277,7 +277,7 @@ async function validateSetModelTarget(
   return undefined;
 }
 
-/** 覆盖意图载体组装（§7.2 步骤③写侧的记账形状；setAt = 意图写入时点）。 */
+/** 覆盖意图载体组装（§7.2 步骤③写侧的记录形态；setAt = 意图写入时点）。 */
 function buildModelOverride(model: ModelRef, thinkingLevel?: string): ModelOverride {
   return {
     ref: { provider: model.provider, modelId: model.modelId },
@@ -304,7 +304,7 @@ async function switchWorkflowRunModel(
   });
   // 处置表行 4（run 级聚合个别成员转发失败——以及全员成功行 1 的 run 级面）：
   // run 级意图恒写（§6.1③「一个成员失败不回滚其他成员」的直接推论；不写则已
-  // 热切成功的成员被下一轮 spawn 旧 argv 压回）。写侧 = 内存表 + U4a 事件载体
+  // 热切成功的成员被下一回合 spawn 旧 argv 压回）。写侧 = 内存表 + U4a 事件载体
   //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。
   deps.getModelService().setModelOverride(target.runId, override);
   await deps.persistRunOverride(target.runId, override);
@@ -329,7 +329,7 @@ async function switchChatModel(
     return recordChatOverride(deps, record, override, NOT_ACTIVE_NOTICE);
   }
   // capability 预检（§7.3 能力位消费点）：位非 'native'（含 undefined = 旧 manifest
-  // 未声明）不发 setModel 方法调用，转记账路径 + 提示性应答。
+  // 未声明）不发 setModel 方法调用，转记录路径 + 提示性应答。
   const engine = deps.resolveEnginePort(record);
   if (engine.capabilities().setModel !== "native") {
     return recordChatOverride(deps, record, override, ENGINE_UNSUPPORTED_NOTICE);
@@ -339,7 +339,7 @@ async function switchChatModel(
       runId: record.id,
       model,
     });
-    // 处置表行 1（成功——生效值回读到手）：写 + 已生效型应答（回读值，不进记账）。
+    // 处置表行 1（成功——生效值回读到手）：写 + 已生效型应答（回读值，不进记录）。
     writeChatOverride(deps, record, override);
     return {
       scope: "chat",
@@ -361,7 +361,7 @@ async function switchChatModel(
       // 对应，单目标失败 = 切换整体未生效）。
       return { scope: "chat", reply: { kind: "error", errorCode, message: toErrorMessage(err) } };
     }
-    // 处置表行 3（快照型失败 engine_model_not_in_snapshot——模型本身有效，下一轮
+    // 处置表行 3（快照型失败 engine_model_not_in_snapshot——模型本身有效，下一回合
     // spawn 现取目录即可用）与行 7（回读失败 engine_state_readback_failed——命令
     // 已送达，用户意图已表达；生效值未知如实报错，不虚构）：写 + 错误应答。
     writeChatOverride(deps, record, override);
@@ -372,10 +372,10 @@ async function switchChatModel(
 const logger = getLogger("subagents");
 
 /** chat 域覆盖写入（步骤③写侧）：持久化（store 原语——record 字段 + 事件帧）+
- *  内存记账表。切换不改写 record.model 盖章值（不变量 5 由 store 原语保证）。
+ *  内存记录表。切换不改写 record.model 盖章值（不变量 5 由 store 原语保证）。
  *
  *  写入返回值门（dmg-r1-10）：false = record 非内存实例，持久化两面（事件帧 +
- *  record 字段）都未写——内存记账表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
+ *  record 字段）都未写——内存记录表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
  *  重启丢失、详情载荷查询无覆盖」的双介质劈叉）；该形态 = 调用方传入重建 record
  *  的集成缺陷信号（正常链 record 来自内存表），warn 后应答形态不变（引擎已实际
  *  切换的行 1 场景转报失败反而虚构），缺陷由 warn 日志暴露给排障链。 */
@@ -395,7 +395,7 @@ function writeChatOverride(
   deps.getModelService().setModelOverride(record.id, override);
 }
 
-/** 写 + 提示性应答（处置表行 5/6——已记账型，不携带档位值）。 */
+/** 写 + 提示性应答（处置表行 5/6——已记录型，不携带档位值）。 */
 function recordChatOverride(
   deps: ModelSwitchDeps,
   record: RecordExecutionState,

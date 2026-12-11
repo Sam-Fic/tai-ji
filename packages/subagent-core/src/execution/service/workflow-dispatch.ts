@@ -57,7 +57,7 @@ import {
   registerMemberRecord,
   type MemberReusePoolIo,
 } from "./member-reuse-pool.ts";
-// [U4] 续写轮 resume 锚点构造单点（chat Continuation 与 workflow 成员续写共用；
+// [U4] 续写回合 resume 锚点构造单点（chat Continuation 与 workflow 成员续写共用；
 // assembly 叶子方向，既有 import 先例）。
 import { resumeAnchorOf } from "../assembly/conversation-continuation.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
@@ -95,7 +95,7 @@ import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
-// [subagent-model-switch §6.6] 用户覆盖记账（意图载体形状，domain 叶子类型）+
+// [subagent-model-switch §6.6] 用户覆盖记录（意图载体形状，domain 叶子类型）+
 // 解析产物词形拼接（record.model 盖章词形与解析产物同源单点）。
 import type { ModelOverride } from "../domain/record-model.ts";
 import { joinEngineModelRef } from "../engine/model-validation.ts";
@@ -107,8 +107,8 @@ const logger = getLogger("subagents");
  * 的「按 recordId 取 record + revive 持久化」通道产物，WorkflowDispatchDeps.
  * reviveMemberRecord 的返回判别联合）：
  * - revived：已结束（idle）成员翻回 running 完成并持久化（register + transition
- *   entry 上报；冷重建链内部含翻边与持久化）——调用方直入续写轮；
- * - inFlight：成员原生 running（同名并行派发）——续写轮拒绝（run 内名唯一是 zcode
+ *   entry 上报；冷重建链内部含翻边与持久化）——调用方直入续写回合；
+ * - inFlight：成员原生 running（同名并行派发）——续写回合拒绝（run 内名唯一是 zcode
  *   对齐语义，同 record 并发第二写者 = session 文件双写，fail-fast）；
  * - missing：内存与磁盘均不可达（池命中但 record 消失）——调用方按未命中降级新建。
  */
@@ -181,7 +181,7 @@ export interface WorkflowDispatchDeps {
   readonly settleOneShotOutcome: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
   /** [R3 RecordLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: RecordExecutionState, err: unknown) => Promise<AgentResult>;
-  /** [RunOrchestration 协作回调] 轮次资源回收（finally 语义，幂等）。 */
+  /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
   readonly releaseRoundResources: (
     record: RecordExecutionState,
     holdSlot: boolean,
@@ -196,7 +196,7 @@ export interface WorkflowDispatchDeps {
    */
   readonly reviveMemberRecord: (recordId: string) => MemberReviveOutcome;
   /**
-   * [subagent-model-switch §6.6②] workflow 域用户覆盖记账读取（键 = parentRunId，
+   * [subagent-model-switch §6.6②] workflow 域用户覆盖记录读取（键 = parentRunId，
    * 覆盖作用域 = 一个 run 的剩余执行）。生产装配 = ModelConfigService.getModelOverride
    * （内存表 + 同步重建闭包单点）。
    */
@@ -268,7 +268,7 @@ export class WorkflowDispatch {
   ): Promise<WorkflowAgentResult> {
     this.deps.assertReady();
     // prompt 卫生 fail-fast（2026-11-25 dev-merge-gates 事故加固层）：空/纯空白 task
-    // = 脚本侧构造 bug（壳层 ask 类型标签判别失误、模板漏插值等），派发即空转一轮再
+    // = 脚本侧构造 bug（壳层 ask 类型标签判别失误、模板漏插值等），派发即空转一回合再
     // 失败——与路由/预检同层同步拒绝（D3 顺序红线：失败零池占用、零孤儿 record）。
     // 注：壳层拼 persona 前缀后的畸形 prompt（如整条只剩 "string"）不在本判据内
     // （非空），那类由壳自身类型标签形态校验拦截（workflow pi 壳 wfAgent.ask）。
@@ -301,7 +301,7 @@ export class WorkflowDispatch {
     //    复用键 name = opts.description ?? opts.agent（与 pump dispatchAgentCall 的
     //    agentName 同口径，决策 4）；双缺省 = 无身份键，不进复用（每次调用各建成员，
     //    防无名调用塌缩共享同一身份）。命中 → 既有成员 revive 拉起 + Continuation
-    //    续写轮（编排层内部直调，不经外部 message 通道——域边界约束 C-ext-28）；
+    //    续写回合（编排层内部直调，不经外部 message 通道——域边界约束 C-ext-28）；
     //    未命中 → 现状新建路径 + 登记。
     const memberName = opts.description ?? opts.agent;
     if (memberName !== undefined) {
@@ -343,8 +343,8 @@ export class WorkflowDispatch {
    * 显式 model 也被覆盖——用户覆盖赢，§2 目标 3）。覆写发生在 resolveWorkflowIdentity
    * 之前：pi 路径的 paramOverride 与非 pi 路径的 engineModel 两个解析输入源同点
    * 生效，D8 派发期目录校验校验的也是覆盖值。thinkingLevel 在本点不覆写调用参数
-   * ——档位由解析链现役候选链裁决（调用参数显式档位 > 覆盖记账档位 > frontmatter，
-   * §6.2 记账形状），裁决产物（含档位）在 runWorkflowEngineTask 的 taskSpec 组装点
+   * ——档位由解析链现役候选链裁决（调用参数显式档位 > 覆盖记录档位 > frontmatter，
+   * §6.2 记录形态），裁决产物（含档位）在 runWorkflowEngineTask 的 taskSpec 组装点
    * 进执行通道。内存 miss（主 agent 重启后首次派发）经 rebuildRunOverride 从 run
    * 事件流折叠重建（含内存回填）。原位 mutate opts / execOpts。
    */
@@ -363,7 +363,7 @@ export class WorkflowDispatch {
 
   /**
    * [executeWorkflowAgent 阶段拆分] 成员复用入口分岔（[U4 pi-workflow-run-resource-
-   * model 决策 10]）：命中 revive → 续写轮结果；inFlight → fail-fast 抛错；missing
+   * model 决策 10]）：命中 revive → 续写回合结果；inFlight → fail-fast 抛错；missing
    * / 未命中 → 返回 undefined，调用方走新建路径。调用前提 = 路由/预检/identity 的
    * 同步拒绝序列已在调用方先行完成（D3 顺序红线不受本拆分影响）。
    */
@@ -381,17 +381,17 @@ export class WorkflowDispatch {
     if (memberRecordId === undefined) return undefined;
     const revived = this.deps.reviveMemberRecord(memberRecordId);
     if (revived.kind === "revived") {
-      // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一轮启动：复活命中
+      // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一回合启动：复活命中
       // 后、引擎调用前，以最新解析产物（identity——派发侧覆写已把覆盖写进
       // 解析输入，含第 0 层短路语义）重新盖章 model / thinkingLevel。不变量 1
-      // 的例外边界（重派 = 新一轮启动的盖章动作）；切换操作本身仍永不改写
+      // 的例外边界（重派 = 新一回合启动的盖章动作）；切换操作本身仍永不改写
       // record.model（不变量 5 不受影响）。interrupted 后 resume 的重派步骤恰是
       // 复活路径高发区——旧盖章值在此被最新解析产物替换，spawn argv 与盖章一致。
       restampRecordModel(revived.record, identity.resolved);
       // [复活登记] 同名成员复用 = 同一 record 重新进入运行态：pending 注册必须补发
       //（reviveEpoch 申报，差集按世代抵消重新计入；collectRootId 取 record 自带的
       // parentRunId，归并口径与首登一致）。发射缝 = 本汇合点（内存翻活与冷查重建
-      // 两形态在此收敛，单发射点防双发）；配对注销 = 成员轮终局（settleWorkflowRecord
+      // 两形态在此收敛，单发射点防双发）；配对注销 = 成员回合终局（settleWorkflowRecord
       // → finalizeRecord 的 emitUnregister）。经 NotifyHost 语义级方法装配载荷
       //（collectRootId 归并约定单点）。
       this.deps.getNotifyHost().emitPendingReviveRegister(revived.record);
@@ -581,11 +581,11 @@ export class WorkflowDispatch {
 
   /**
    * [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点的覆盖二次咨询（覆盖
-   * 记账表的第二个消费点，非双轨）。命中覆盖时重解析并重盖章，返回生效解析产物
+   * 记录表的第二个消费点，非双轨）。命中覆盖时重解析并重盖章，返回生效解析产物
    * （runCtx.ctxModel 源）；未命中原样返回 identity 产物（现状行为零变化）。
    *
    * - pi 路径：resolveModel 第 0 层通道重解析（userOverride 槽）——registry 全等 +
-   *   auth 同链复核，档位候选链含覆盖记账档位（调用参数显式档位最高，§6.2）。覆盖
+   *   auth 同链复核，档位候选链含覆盖记录档位（调用参数显式档位最高，§6.2）。覆盖
    *   值后来失效（模型下架 / 凭据撤销 / 档位不可用）在此抛错 → 调用方 catch 合成
    *   failed result（fail-fast 不降级，与显式指定不可用即抛错的现役语义同构）。
    * - 非 pi 引擎（过渡期混合 run）：覆盖值送达引擎的真实通道 = taskSpec.model
@@ -675,7 +675,7 @@ export class WorkflowDispatch {
         ? { sessionRootId: this.sessionRootId }
         : {}),
       // [U4 成员复用] 会话形态 resume 键（命中路径携带锚点续写原 session；现状
-      // 路径 undefined 不上 wire——一次性轮契约保形）。
+      // 路径 undefined 不上 wire——一次性回合契约保形）。
       ...(resume !== undefined ? { resume } : {}),
     };
   }
@@ -684,7 +684,7 @@ export class WorkflowDispatch {
    * 任务声明组装：opts 直传（D6 合流——AgentCallOpts 即 EnginePort 任务形状，SAR 同款
    * 零映射），model 覆写为 record 留痕词形（resolveIdentity 解析产物，与
    * runAndFinalize 的 taskSpecWithModel 同源权威；二次咨询命中时 = 重盖章后的
-   * 覆盖词形）。[F1-17] pi 路径同步携带解析链最终产物档位（§6.2「跨轮档位以
+   * 覆盖词形）。[F1-17] pi 路径同步携带解析链最终产物档位（§6.2「跨回合档位以
    * 解析链为准」的执行通道落地——此前档位只进盖章留痕，argv 无档位 = 执行用
    * 引擎自身缺省，与「用户覆盖赢」总则相悖）：调用参数未显式带档位时用解析产物
    * 值，显式档位优先（候选链最高层语义保持）。zcode 路径不动（引擎自治）。
@@ -730,8 +730,8 @@ export class WorkflowDispatch {
     /**
      * [U4 pi-workflow-run-resource-model] 会话形态 resume 键（RunContext.resume 契约
      * 位——recordId 关联键 + 续聊锚点）。现状路径（首次派发）不传，wire 上不出现该键
-     * （「一次性轮不传」的既有契约保形）；成员复用命中路径经 resumeAnchorOf 携带锚点
-     * （pi 续写原 session 文件 / zcode 新 session 注入历史），无锚（首轮从未回填即
+     * （「一次性回合不传」的既有契约保形）；成员复用命中路径经 resumeAnchorOf 携带锚点
+     * （pi 续写原 session 文件 / zcode 新 session 注入历史），无锚（首回合从未回填即
      * 不可达的降级形态）时锚点缺省 = 引擎开新 session。
      */
     resume?: RunContext["resume"],
@@ -775,12 +775,12 @@ export class WorkflowDispatch {
         journalOnEvent(event);
       };
 
-      // [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点二次咨询覆盖记账：
+      // [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点二次咨询覆盖记录：
       // 身份解析到引擎启动之间存在「调用已受理但引擎任务未启动」的异步窗口（含上方
       // 池排队等待），窗口内的 run 级切换不漏切该调用（前提 P9）——spawn 前最后时刻
       // 取到最新覆盖，取值与盖章单点完成（§6.6：覆盖值与已盖章值不一致时同步更新
       // 盖章，不存在「盖章 ≠ 实际启动」的窗口）。命中覆盖时本点同步重盖章
-      // record.model / thinkingLevel（盖章时点定界：「本轮启动前最后取值点定值，
+      // record.model / thinkingLevel（盖章时点定界：「本回合启动前最后取值点定值，
       // 启动后不变」），ctxModel 与 taskSpec.model 随盖章值同源。
       const effectiveResolved = this.consultOverrideAtTaskSpec(record, identity, opts, engine);
       const runCtx = this.buildRunContext(
@@ -831,7 +831,7 @@ type MutableStampRecord = { -readonly [K in keyof RecordExecutionState]: RecordE
 
 /**
  * [subagent-model-switch §6.6] record.model / thinkingLevel 盖章（复活重新盖章与
- * taskSpec 二次咨询重盖章共用单点——「本轮启动前最后取值点定值，启动后不变」）。
+ * taskSpec 二次咨询重盖章共用单点——「本回合启动前最后取值点定值，启动后不变」）。
  * 解析产物缺席（用户未指定且无任何候选，引擎走自身缺省解析）时保留原盖章——防误清
  * 历史事实（R4/D6-② 条件留空语义的同款取舍）。落盘侧：终态写侧 identityBindingPayload
  * 落 model/thinkingLevel 内存现值，盖章后随终态收尾自然持久化。
@@ -870,7 +870,7 @@ function outcomeToWorkflowResult(outcome: AgentOutcome): WorkflowAgentResult {
     // [D5 诊断引用登记] 失败伴随的 stderr tee 路径透传（引擎终态应答 → call.result
     // → dispatchAgentSettled 载荷；上报判据见 AgentOutcome.stderrTeePath 注释）。
     ...(outcome.stderrTeePath !== undefined ? { stderrTeePath: outcome.stderrTeePath } : {}),
-    // [subagent-observability §3.3.3] 轮终停因引擎原值透传（call.result → 成员轮收条
+    // [subagent-observability §3.3.3] 回合结束停因引擎原值透传（call.result → 成员回合落定
     // lastRound.engineStopReason 数据源，与 one-shot 域同源）。
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
@@ -902,7 +902,7 @@ function present<T>(
 }
 
 /** prompt 卫生判定（非字符串 / 空串 / 纯空白 → true）。派发前 fail-fast 的判据单点
- *  （2026-11-25 dev-merge-gates 事故加固：壳层 ask 类型标签失误曾派出空转 agent 轮）。 */
+ *  （2026-11-25 dev-merge-gates 事故加固：壳层 ask 类型标签失误曾派出空转 agent 回合）。 */
 function isDegeneratePrompt(prompt: unknown): boolean {
   return typeof prompt !== "string" || prompt.trim() === "";
 }

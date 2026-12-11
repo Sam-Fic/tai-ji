@@ -141,7 +141,7 @@ export class RecordAccess {
    *  private 封装——与 recoverManifestTmpFiles 同模式；[D4] public 面收窄：唯一调用方
    *  是 initSession，转 private）。判定语义见 store 侧注释。
    *  mainSessionFile 随调用透传（v2 D3 覆写 merge 数据源：主文件末条 entry 的批域
-   *  标记与轮终 result/model；initSession 先赋值后恢复，时序就绪）。
+   *  标记与回合结束 result/model；initSession 先赋值后恢复，时序就绪）。
    *  随后跑 entry-born 孤儿恢复（无子文件锚的 register-only record，spawn 窗口期死亡，
    *  E2E 实测缺口）——主 session 文件经 getMainSessionFile 注入（构造期可空）。 */
   private recoverOrphanRecords(): void {
@@ -453,6 +453,9 @@ export class RecordAccess {
    *
    * 同进程内 running + idle record 都在内存（getMutable）；终态 record 已 archive。
    * 跨重启（SP-2）内存空时，从磁盘 collectRecords 重建 idle record 并 register 进内存。
+   *
+   * [用户裁决 2026-12-11] 跨会话树的子代理不可寻址：会话间自由对话限于父会话（顶层会话）
+   * 之间；子代理会话属其父会话的内部执行体，不对外开放。保留 rootSessionId 归属门。
    * reconstructAll 已将跨重启 record（无 sidecar marker + pid 死）标记为 running（v4 B-1 跨重启可续聊语义，record-store buildRecord 分支 4），
    * collectRecords 返回的 SubagentRecord 可直接转为可变 RecordExecutionState 供续操作。
    *
