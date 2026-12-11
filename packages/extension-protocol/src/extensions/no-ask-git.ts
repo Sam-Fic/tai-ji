@@ -255,10 +255,16 @@ function branchDeletes(args: string[]): boolean {
   return shortClusterHas(args, 'dD') || hasLongOption(args, '--delete')
 }
 
-/** push 删远端形态：--delete、--mirror、空 src 冒号 refspec（:ref / +:ref）。
+/** push 删远端形态：-d / --delete、--prune（删远端多余分支，--mirror 同族）、--mirror、空 src 冒号 refspec（:ref / +:ref）。
  *  强推 refspec（+src:dst / +src）不在必停类（no-ask 构成 Git 授权，C1/bd-005 剔除语义）。 */
 function pushDeletesRefs(args: string[]): boolean {
-  if (hasLongOption(args, '--delete') || hasLongOption(args, '--mirror')) return true
+  if (
+    hasLongOption(args, '--delete') ||
+    hasLongOption(args, '--mirror') ||
+    hasLongOption(args, '--prune') ||
+    shortClusterHas(args, 'd')
+  )
+    return true
   return positionals(args, 'o', ['push-option']).some((s) => s.replace(/^\+/, '').startsWith(':'))
 }
 

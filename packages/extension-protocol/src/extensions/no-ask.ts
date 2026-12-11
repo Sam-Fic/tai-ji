@@ -87,8 +87,8 @@ export interface NoAskDenyRule { // oe-exempt:20261210:framework:跨扩展契约
  *
  * 九条覆盖用户裁决的必停类别：硬重置丢弃未提交改动（reset --hard）、checkout 丢
  * 改动全形态（-- <path> / . / <pathspec> / -f / <branch> -- <path> / <branch> <path>）、restore 丢
- * 弃改动、clean -f 强制清未跟踪、删分支（本地 branch -d/-D 与远端 push --delete /
- * :branch 冒号 refspec / --mirror）、删 worktree（git worktree remove 与 git-rwt
+ * 弃改动、clean -f 强制清未跟踪、删分支（本地 branch -d/-D 与远端 push -d / --delete /
+ * --prune / :branch 冒号 refspec / --mirror）、删 worktree（git worktree remove 与 git-rwt
  * 包装命令）、switch 丢改动（--discard-changes / -f）、update-ref 删改 ref（-d /
  * --delete / --stdin）、git 别名定义通道（config alias.* / -c alias.* / GIT_CONFIG_* env）。
  * 纯切换类形态（checkout <branch> / switch <branch>）不拦——属 G7 Git 授权。
@@ -103,7 +103,7 @@ export const NO_ASK_DENY_RULES: readonly NoAskDenyRule[] = [
   { id: 'na-002', description: 'git checkout -- <path> / . / <pathspec> / -f / <branch> <path> (discard changes)' },
   { id: 'na-003', description: 'git restore' },
   { id: 'na-004', description: 'git clean -f / --force' },
-  { id: 'na-005', description: 'delete branches (git branch -d/-D, git push --delete / :branch / --mirror)' },
+  { id: 'na-005', description: 'delete branches (git branch -d/-D, git push -d / --delete / --prune / :branch / --mirror)' },
   { id: 'na-006', description: 'git worktree remove / git-rwt' },
   { id: 'na-007', description: 'git switch --discard-changes / -f' },
   { id: 'na-008', description: 'git update-ref -d / --delete / --stdin (delete or rewrite refs)' },

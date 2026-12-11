@@ -204,6 +204,29 @@ describe('checkout 路径形态组（C2：丢改动全形态）', () => {
   })
 })
 
+describe('push 删远端形态组（C3：-d / --delete / --prune 同效）', () => {
+  it.each([
+    ['git push -d origin feature', 'na-005'],
+    ['git push origin -d feature', 'na-005'],
+    ['git push origin --delete feature', 'na-005'],
+    ['git push --prune origin', 'na-005'],
+    ['git push origin --prune', 'na-005'],
+    ['git push -dv origin feature', 'na-005'],
+    ['bash -c "git push origin -d feature"', 'na-005'],
+  ])('deny：%s → %s', (command, id) => {
+    expectDeny(command, id)
+  })
+
+  it.each([
+    'git push -u origin main',
+    'git push -v origin main',
+    'git push --force-with-lease origin main',
+    'git push -n origin feature',
+  ])('allow：%s（非删远端）', (command) => {
+    expectAllow(command)
+  })
+})
+
 describe('放行对照组（非必停，含 C1 授权内强推）', () => {
   it.each([
     'echo hello',
