@@ -20,7 +20,7 @@
 
 ## 快速开始
 
-当前最新版本：**v0.13.11**（[查看全部版本](https://github.com/zhushanwen321/tai-ji/releases)）。安装后 app 内会自动检测新版本，提示一键升级。
+当前最新版本：**v0.13.12**（[查看全部版本](https://github.com/zhushanwen321/tai-ji/releases)）。安装后 app 内会自动检测新版本，提示一键升级。
 
 <!-- INSTALL:BEGIN -->
 <!-- 本区块内的版本号由 .agents/skills/merge/scripts/update-readme-install.mjs 在每次正式发布后自动替换；区块外仅上方「当前最新版本」行会同步更新，其余内容不会被打扰。 -->
@@ -33,7 +33,7 @@
 
 ```bash
 # 国内网络（GitCode 镜像）
-curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.sh | bash
+curl -fsSL https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/install.sh | bash
 
 # 其他地区（GitHub）
 curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/install.sh | bash -s -- --mirror github
@@ -43,7 +43,7 @@ curl -fsSL https://github.com/zhushanwen321/tai-ji/releases/latest/download/inst
 
 ```powershell
 # 国内网络（GitCode 镜像）
-Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/install.ps1" -OutFile install.ps1 -UseBasicParsing
+Invoke-WebRequest "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/install.ps1" -OutFile install.ps1 -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File install.ps1
 
 # 其他地区（GitHub）
@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
 
 说明：
 
-- 两组命令装的都是最新正式版。脚本运行时自行查询最新版本号，地址里的 `v0.13.11` 只是脚本自身的下载位置。
+- 两组命令装的都是最新正式版。脚本运行时自行查询最新版本号，地址里的 `v0.13.12` 只是脚本自身的下载位置。
 - Windows 的命令先把脚本存成当前目录的 `install.ps1` 再运行，装完可以删除。
 - macOS 上如果 TaiJi 正在运行，安装前会先问是否退出它，因为退出会打断其中正在运行的会话。
 - 脚本支持指定版本（`--version` / `-Version`）和下载源（`--mirror` / `-Mirror`），完整参数见仓库根目录的 `install.sh`、`install.ps1`。
@@ -67,22 +67,22 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Mirror github
 
 **macOS（Apple Silicon）**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS（Intel）**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows（PowerShell）**
 ```powershell
-Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
@@ -94,22 +94,22 @@ Invoke-WebRequest -Uri "https://gitcode.com/qq_18433817/tai-ji/releases/download
 
 **macOS（Apple Silicon）**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-mac-arm64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **macOS（Intel）**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-mac-x64.dmg -o /tmp/TaiJi.dmg && open /tmp/TaiJi.dmg
 ```
 
 **Linux**
 ```bash
-curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
+curl -L https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-x86_64.AppImage -o ~/TaiJi.AppImage && chmod +x ~/TaiJi.AppImage && ~/TaiJi.AppImage
 ```
 
 **Windows（PowerShell）**
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.11/TaiJi-0.13.11-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
+Invoke-WebRequest -Uri "https://github.com/zhushanwen321/tai-ji/releases/download/v0.13.12/TaiJi-0.13.12-setup-x64.exe" -OutFile "$env:TEMP\TaiJi-setup.exe" -UseBasicParsing; & "$env:TEMP\TaiJi-setup.exe"
 ```
 
 </details>
