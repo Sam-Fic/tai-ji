@@ -87,8 +87,7 @@
     "packages/renderer/src/composables/__tests__/use-remote-link.test.ts",
     "packages/renderer/src/components/remote-link/__tests__/RemoteLinkDialog.test.ts",
     "apps/electron/main/test/remote-link-archive-connected.test.ts",
-    "apps/electron/main/test/lan-discovery.test.ts",
-    "apps/electron/main/test/loopback-control.test.ts",
+    "apps/electron/main/test/remote-link-lan-merged.test.ts",
     "apps/electron/main/test/remote-access-store-read.test.ts",
     "packages/runtime/src/utils/__tests__/connection-hints.test.ts"
   ],

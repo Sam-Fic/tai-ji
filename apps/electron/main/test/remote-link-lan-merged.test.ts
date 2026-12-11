@@ -1,20 +1,31 @@
-/**
- * lan-discovery 纯函数单测（desktop-remote-connect M2 B 期局域网扫描）。
- *
- * 覆盖：探测范围计算（/24 全段 254 主机 × 端口、/16 大网段收敛本机 /24、/22 整段、
- * 回环排除、多网卡去重）、/health 响应判定（taiji 门 / 畸形 JSON / 字段形状降级 /
- * 版本未知归 -1 安全侧）、载荷预算（64KB 上界：声明头快拒 / 实际字节复核 / 边界不误杀）
- * 与码点截断（自报字段 128 码点上限，emoji 不劈代理对）、扫描执行器（注入 targets +
- * probe：命中回调与结果序、失败目标过滤、abort 中断 fail-visible、并发上限、耗时字段）。
- *
- * 网络面全部注入替身（probe 不出真网；loopback http server 不需要——judgeTaijiHealth
- * 直接喂字符串样本），mock 型逻辑归单测层。默认探针接线用例临时替换 globalThis.fetch
- * （仍不出真网：stub 永不应答，靠 deadline abort 收束）。
- *
- * 运行：cd apps/electron/main && npx vitest run test/lan-discovery.test.ts
- */
-import { describe, expect, it, vi } from 'vitest'
+// remote-link-lan-merged.test.ts —— electron-main-test 簇合并产物（test-growth gate 并簇：
+// 默认档收集 45 → 44，回到 files +1 阈值内）。共同被测业务模块：`remote-link/lan-discovery.ts`
+// （desktop-remote-connect M2 B 期局域网扫描面）与 `remote-link/loopback-control.ts`
+// （M2 E11 回环控制连接）。
+// mock 相容：两来源均无 vi.mock 模块替换——lan-discovery 用例内的 fetch 替身经
+// stubGlobal 装卸（finally 还原），loopback-control 真 ws server 起在 port 0（零模块
+// mock、零 fs），合并不产生跨套件 mock 污染。顶层正文按来源模块 describe 纯前缀分节，
+// it 层名零改动。
+//
+// 来源：
+//   - test/lan-discovery.test.ts（23 用例，skip 0）
+//   - test/loopback-control.test.ts（6 用例，skip 0）
+//
+// lan-discovery 覆盖：探测范围计算（/24 全段 254 主机 × 端口、/16 大网段收敛本机 /24、
+// /22 整段、回环排除、多网卡去重）、/health 响应判定（taiji 门 / 畸形 JSON / 字段形状
+// 降级 / 版本未知归 -1 安全侧）、载荷预算（64KB 上界：声明头快拒 / 实际字节复核 /
+// 边界不误杀）与码点截断（自报字段 128 码点上限，emoji 不劈代理对）、扫描执行器
+// （注入 targets + probe：命中回调与结果序、失败目标过滤、abort 中断 fail-visible、
+// 并发上限、耗时字段）。网络面全部注入替身（probe 不出真网；judgeTaijiHealth 直接喂
+// 字符串样本）。默认探针接线用例临时替换 globalThis.fetch（仍不出真网：stub 永不应答，
+// 靠 deadline abort 收束）。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AddressInfo, Server } from 'node:http'
+import { createServer } from 'node:http'
 import type { NetworkInterfaceInfo } from 'node:os'
+import { WebSocketServer, WebSocket, type RawData } from 'ws'
+import { REMOTE_PROTOCOL_VERSION, REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, REMOTE_REMOTE_ACCESS_FRAME_TYPE } from '@taiji/shared'
+import type { DiscoveredHost } from '@taiji/shared'
 import {
   lanScanTargets,
   lanSelfAddresses,
@@ -23,7 +34,9 @@ import {
   type HealthProbe,
   type ProbeTarget,
 } from '../remote-link/lan-discovery.js'
-import type { DiscoveredHost } from '@taiji/shared'
+import { sendRuntimeRemoteAccessFrame } from '../remote-link/loopback-control.js'
+
+// ── 来源 1：test/lan-discovery.test.ts ──────────────────────────────────
 
 /** 构造一张假 IPv4 网卡条目（os.networkInterfaces 条目形状的同构替身）。 */
 function nic(address: string, netmask: string, internal = false): NetworkInterfaceInfo {
@@ -354,5 +367,112 @@ describe('scanLanHosts（执行器：注入 targets + probe）', () => {
       if (guard !== undefined) clearTimeout(guard)
       vi.unstubAllGlobals()
     }
+  })
+})
+
+// ── 来源 2：test/loopback-control.test.ts ───────────────────────────────
+
+const TOKEN = 'f'.repeat(64)
+
+/** server 侧 hostInfo（handshakeOnce 校验的完整形态）。 */
+function fakeHostInfo(): Record<string, unknown> {
+  return {
+    hostname: 'test-host',
+    platform: 'darwin',
+    osVersion: '24.0.0',
+    appVersion: '9.9.9-test',
+    protocolVersion: REMOTE_PROTOCOL_VERSION,
+    runtimeId: 'test-runtime-id',
+    startedAt: Date.now() - 1000,
+    uptime: 1,
+  }
+}
+
+interface ServerBehavior { // oe-exempt:20261210:test:mock server 行为注入桩（逐用例变化的测试夹具，非抽象接口）
+  /** auth 成功后、收 rebind 帧前推送的杂帧（广播先行形态）。 */
+  broadcastBeforeAck?: unknown
+  /** rebind 帧的应答（ack 载荷或 null = 不回执直接断开）。 */
+  ackPayload: Record<string, unknown> | null
+}
+
+const openedServers: Server[] = []
+
+async function startMockServer(behavior: ServerBehavior): Promise<number> {
+  const httpServer = createServer()
+  const wss = new WebSocketServer({ server: httpServer })
+  wss.on('connection', (ws: WebSocket) => {
+    ws.on('message', (data: RawData) => {
+      const frame = JSON.parse(String(data)) as { type: string; id?: string }
+      if (frame.type === 'auth') {
+        ws.send(JSON.stringify({ type: 'auth.result', payload: { ok: true, runtimeId: 'test-runtime-id', hostInfo: fakeHostInfo() } }))
+        return
+      }
+      if (frame.type === REMOTE_REMOTE_ACCESS_FRAME_TYPE) {
+        if (behavior.broadcastBeforeAck !== undefined) {
+          ws.send(JSON.stringify(behavior.broadcastBeforeAck))
+        }
+        if (behavior.ackPayload !== null) {
+          ws.send(JSON.stringify({ type: REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, id: frame.id, payload: behavior.ackPayload }))
+        } else {
+          ws.close()
+        }
+      }
+    })
+  })
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
+  openedServers.push(httpServer)
+  return (httpServer.address() as AddressInfo).port
+}
+
+describe('loopback-control（M2 E11 回环控制连接）', () => {
+  beforeEach(() => {
+    openedServers.length = 0
+  })
+
+  afterEach(async () => {
+    for (const server of openedServers.reverse()) {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      wssCleanup()
+    }
+    openedServers.length = 0
+  })
+
+  /** server 侧 wss 引用登记（close httpServer 即随 wss 释放；此处仅显式占位防 lint 未用告警）。 */
+  function wssCleanup(): void { /* httpServer.close 已覆盖 */ }
+
+  it('happy path：ack ok:true bound=lan 原样返回', async () => {
+    const port = await startMockServer({ ackPayload: { ok: true, bound: 'lan' } })
+    const ack = await sendRuntimeRemoteAccessFrame(port, TOKEN, true)
+    expect(ack).toEqual({ ok: true, bound: 'lan' })
+  })
+
+  it('ack ok:false：detail 原样透传（不吞 server 侧失败原因）', async () => {
+    const port = await startMockServer({ ackPayload: { ok: false, bound: 'lan', detail: 'listen failed: EACCES' } })
+    const ack = await sendRuntimeRemoteAccessFrame(port, TOKEN, true)
+    expect(ack).toEqual({ ok: false, bound: 'lan', detail: 'listen failed: EACCES' })
+  })
+
+  it('auth 后广播先行：非目标帧被跳过，ack 仍按 id 命中', async () => {
+    const port = await startMockServer({
+      broadcastBeforeAck: { type: 'session.snapshot', payload: { sessionId: 's1' } },
+      ackPayload: { ok: true, bound: 'loopback' },
+    })
+    const ack = await sendRuntimeRemoteAccessFrame(port, TOKEN, false)
+    expect(ack).toEqual({ ok: true, bound: 'loopback' })
+  })
+
+  it('server 无回执先断开：closed 分类抛出', async () => {
+    const port = await startMockServer({ ackPayload: null })
+    await expect(sendRuntimeRemoteAccessFrame(port, TOKEN, true)).rejects.toThrow(/关闭了控制连接/)
+  })
+
+  it('ack 载荷畸形（缺 bound）：protocol-error 抛出', async () => {
+    const port = await startMockServer({ ackPayload: { ok: true } })
+    await expect(sendRuntimeRemoteAccessFrame(port, TOKEN, true)).rejects.toThrow(/载荷形态异常/)
+  })
+
+  it('端口不可达（runtime 未运行）：连接层失败抛出（R3 帧不可达形态）', async () => {
+    // port 0 没有监听者：连接即拒（ECONNREFUSED 族）
+    await expect(sendRuntimeRemoteAccessFrame(0, TOKEN, true)).rejects.toThrow()
   })
 })
