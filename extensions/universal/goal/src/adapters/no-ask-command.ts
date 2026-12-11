@@ -6,7 +6,9 @@
  * 2. goal paused/blocked → 先 resume（复用 command-adapter 的 resumeToActiveState
  *    核心序列；resume 撞预算终态则落入分支 3——终态语义）再托管；
  * 3. 无 goal 或终态 → 新建 goal（objective = 最近一条 user 消息，不经模型直调
- *    service.createGoal；新建不设 token 预算——托管默认预算不设，见 design 显式不做）。
+ *    service.createGoal；新建继承既有 goal 的预算字段（C5——回落新建 / 终态后新建
+ *    不丢用户设定的 tokenBudget，与 /goal resume 保预算语义对齐；无 goal 时缺省
+ *    不设预算，见 design 显式不做）。
  * 三分支同收一个收尾动作：发一轮 continuation（F31——idle 立即开跑、streaming 排队，
  * 既有 sendContextMessage followUp 通道；continuationPrompt 已含 no-ask 提醒段）。
  *
@@ -22,7 +24,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { OBJECTIVE_DISPLAY_LIMIT, OBJECTIVE_TRUNCATE_KEEP } from "../constants";
 import { isActiveStatus, isTerminalStatus } from "../engine/goal";
-import type { GoalRuntimeState } from "../engine/types";
+import type { BudgetConfig, GoalRuntimeState } from "../engine/types";
 import type { SessionEntryLike } from "../ports";
 import { continuationPrompt } from "../projection/prompts";
 import { toSingleLine, updateWidget } from "../projection/widget";
@@ -68,7 +70,8 @@ function handleNoAskOn(pi: ExtensionAPI, session: GoalSession, ctx: ExtensionCon
 	// 分支 2：paused/blocked → resume + 托管（复用 /goal resume 核心序列）
 	if (state && !isTerminalStatus(state.status)) {
 		if (!resumeToActiveState(session, ports)) {
-			// resume 撞预算终态：goal 已转 budget_limited（终态），落入新建分支（终态语义）
+			// resume 撞预算终态：goal 已转 budget_limited（终态），落入新建分支（终态语义）；
+			// 预算字段由新建分支继承（C5，与 /goal resume 的保预算语义对齐）
 			handleNoAskCreate(pi, session, ctx, ports);
 			return;
 		}
@@ -98,7 +101,12 @@ function handleNoAskCreate(
 		);
 		return;
 	}
-	if (!createGoal(session, maskSecrets(objective), {}, ports)) {
+	// 继承既有 goal 的预算字段（C5）：resume 撞预算回落新建 / 终态后新建时，用户设定
+	// 的 tokenBudget 不在入口命令处被静默丢弃——与 /goal resume 的保预算语义对齐
+	// （resume 撞预算是显式拒绝且预算保留；新建回落同样保留预算字段，tokensUsed 从零重计）。
+	// 无 goal（session.state 缺席）→ 空覆盖，缺省不设预算（design 显式不做）。
+	const inheritedBudget: Partial<BudgetConfig> = session.state?.budget ?? {};
+	if (!createGoal(session, maskSecrets(objective), inheritedBudget, ports)) {
 		ctx.ui.notify("No-ask ON failed — could not create goal.", "warning");
 		return;
 	}

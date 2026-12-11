@@ -203,11 +203,24 @@ describe("handleNoAskCommand — on（paused/blocked resume）", () => {
 		const h = makeHarness(entries);
 		await handleNoAskCommand(h.pi, session, "on", h.ctx);
 
-		// 新建 goal：新 goalId、objective 取最近 user 消息、托管生效
+		// 新建 goal：新 goalId、objective 取最近 user 消息、托管生效；预算继承被撞 goal（C5）
 		expect(session.state!.goalId).not.toBe(exhausted.goalId);
 		expect(session.state!.objective).toBe("build the thing");
 		expect(session.state!.noAsk).toBe(true);
+		expect(session.state!.budget.tokenBudget).toBe(100);
+		expect(session.state!.tokensUsed).toBe(0); // tokensUsed 从零重计，预算字段保留
 		expect(notifyCalls(h)[0]!.text).toContain("new goal created");
+	});
+
+	it("paused 无预算 goal → 正常 resume 托管（不撞预算不经新建，缺省仍不设预算）", async () => {
+		const session = createGoalSession();
+		const paused = makeActiveState({ status: "paused" });
+		session.state = paused;
+		const h = makeHarness([makeMessageEntry("user", "keep going")]);
+		await handleNoAskCommand(h.pi, session, "on", h.ctx);
+		expect(session.state!.goalId).toBe(paused.goalId);
+		expect(notifyCalls(h)[0]!.text).toContain("resumed goal");
+		expect(session.state!.budget.tokenBudget).toBeUndefined();
 	});
 });
 
@@ -232,9 +245,10 @@ describe("handleNoAskCommand — on（新建分支）", () => {
 		expect(sendContextCalls(h)).toHaveLength(1);
 	});
 
-	it("终态 goal + user 消息存在 → 新建（不复活旧 goal）", async () => {
+	it("终态 goal + user 消息存在 → 新建（不复活旧 goal，预算继承旧 goal 字段）", async () => {
 		const session = createGoalSession();
 		session.state = makeActiveState({ status: "complete" });
+		session.state.budget = { tokenBudget: 5000 };
 		const oldGoalId = session.state.goalId;
 		const h = makeHarness([makeMessageEntry("user", "next task")]);
 		await handleNoAskCommand(h.pi, session, "on", h.ctx);
@@ -242,6 +256,7 @@ describe("handleNoAskCommand — on（新建分支）", () => {
 		expect(session.state!.goalId).not.toBe(oldGoalId);
 		expect(session.state!.objective).toBe("next task");
 		expect(session.state!.noAsk).toBe(true);
+		expect(session.state!.budget.tokenBudget).toBe(5000);
 	});
 
 	it("无 goal 且无 user 消息 → 失败 warning，零状态变更", async () => {
