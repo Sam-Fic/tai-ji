@@ -53,6 +53,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   DEV_DATA_PARENT,
+  PARENT_DEATH_PROBE_SOURCE,
   TEMPLATE_DIR,
   TEMPLATE_TOP_DIRS,
   TEMPLATE_TOP_FILES,
@@ -214,35 +215,46 @@ function relayChildExit(child) {
 }
 
 /**
- * 父死自清 watchdog（孤儿 shell 加固③）：信号转发（上方加固②）只在收到信号时触发，
- * 补的口是「发起方（AI 会话/脚本）异常死亡、没有任何信号发下来」——本进程被内核收养成
- * 孤儿，整树无人认领挂夜（2026-12-08 清理实证：三棵这样的树挂了 23 小时）。
- * 判定锚定 OS 确定性事实而非墙钟推测：Unix 父进程死后内核收养孤儿，process.ppid 随即
- * 改变（macOS 收养给 launchd 即变 1；本机 Node v24 实证 process.ppid 是动态 getter，
- * 非启动快照），5 秒只是轮询间隔 = 检测延迟上限，不参与判定——孤儿是挂夜级问题，
- * 秒级延迟无感。
- * 不启用：初始 ppid 即 1（launchd 直启 = 显式脱离父进程启动的孤立用法，避免误杀）；
- * 非 Unix（无收养语义，且无上方信号转发链可复用，自发 SIGTERM 只死自身不清子树）。
+ * 父死探针（孤儿 shell 加固③，dmg-r1-7 裁决重写：5s ppid 轮询 watchdog 退役，正面解决）。
+ *
+ * 根因链（为什么发起方异常死亡会让 dev 树挂夜，2026-12-08 三棵树挂 23h 实证）：
+ *  1. Unix 父进程死亡默认不给子进程发任何信号——只发生过继（收养给 launchd），不通知；
+ *     macOS 无 Linux 的 PDEATHSIG，内核不提供父死事件；
+ *  2. 本装配器刻意把 dev 子树 detached 成独立进程组（上方加固②的优雅退出链需要信号
+ *     编排的独立组）——生命周期与发起方解耦是设计使然，不回退；
+ *  3. 于是「发起方异常死亡（SIGKILL/崩溃，无任何信号）」时 detached 组无人认领。
+ * 旧 watchdog 用 5s 轮询 ppid 模拟「父死事件」，是 ADR-0190 丁类禁令的轮询形态；
+ * 正面解 = 用内核既有事件通道（parent-death pipe）重建生命周期绑定，见下方探针。
  */
-function installOrphanWatchdog(initialPpid, isUnix) {
-  if (!isUnix) return
-  if (initialPpid === 1) return
-  const timer = setInterval(() => {
-    if (process.ppid !== initialPpid) {
-      clearInterval(timer)
-      console.error(`[dev-instance] 父进程 pid=${initialPpid} 已死且无信号下发（孤儿树）→ 自发 SIGTERM 走既有优雅退出链`)
-      // 复用既有 SIGTERM handler（转发子树 SIGTERM → 子树 exit → 重抛收尾），
-      // 不另写第二套退出逻辑
-      process.kill(process.pid, 'SIGTERM')
-    }
-  }, 5000)
-  timer.unref()
+/**
+ * Unix 形态装配父死探针：spawn 探针子进程（阻塞读 stdin），写端只由装配器持有。
+ * 装配器**任何形式的死亡**（SIGKILL / 崩溃 / 正常退出链收尾）内核都会关闭其 fd，探针
+ * 随即收到 stdin EOF 事件（零轮询、零定时器，ADR-0122 事实驱动 + ADR-0190 事件驱动
+ * 保留形态）→ 向 dev 子树进程组发 SIGTERM，走既有优雅退出链（与信号转发器第一跳
+ * 同语义）。非 Unix（无进程组 kill 语义）不装配。
+ * 覆盖面说明：装配器才是树的管理者——管理者死亡才是需要接管的准确事件；装配器存活
+ * 但失去上级（pnpm 死）时信号转发链仍在位，树有人管，无需接管。
+ * 正常退出语义：优雅链收尾装配器 process.exit → fd 关闭 → 探针收 EOF → kill(-pgid)
+ * 组已不存在（ESRCH 被 catch 吞掉）→ 探针自行退出，无常驻残留。
+ */
+function installParentDeathProbe(childPid) {
+  try {
+    const probe = spawn(process.execPath, ['-e', PARENT_DEATH_PROBE_SOURCE, String(childPid)], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+      detached: true,
+    })
+    probe.unref()
+    // 装配器持有写端（probe.stdin）即完成全部装配：存活 = 通道开；死亡（含正常 exit）
+    // = 内核关 fd = 探针收 EOF。不 end 不写、不挂事件回流。
+    return probe
+  } catch (e) {
+    console.error(`[dev-instance] 父死探针装配失败（孤儿树兜底降级为人工清理）: ${e?.message ?? e}`)
+    return null
+  }
 }
 
 function launch(env) {
   runPreSteps(env)
-  // 父 pid 启动期快照（装配器的发起方，如 AI 会话/脚本 shell）——下方 orphan watchdog 判定基准
-  const initialPpid = process.ppid
   // Ctrl+C → SIGTERM 转译（孤儿 shell 加固②）：concurrently 子树 detached 成独立进程组，
   // 终端 Ctrl+C 的 SIGINT 只达本装配器，由下方 handler 向子树进程组转发 SIGTERM——
   // 链路经 electron main 的 SIGTERM handler → app.quit() → before-quit 优雅链
@@ -258,9 +270,12 @@ function launch(env) {
     env,
     detached: isUnix,
   })
-  if (isUnix && child.pid) installUnixSignalForwarding(child)
-  else relayChildExit(child)
-  installOrphanWatchdog(initialPpid, isUnix)
+  if (isUnix && child.pid) {
+    installUnixSignalForwarding(child)
+    installParentDeathProbe(child.pid)
+  } else {
+    relayChildExit(child)
+  }
 }
 
 // ── CLI ───────────────────────────────────────────────────────────
