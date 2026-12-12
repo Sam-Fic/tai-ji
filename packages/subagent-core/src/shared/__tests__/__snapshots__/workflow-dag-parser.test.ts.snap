@@ -5,7 +5,7 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > batch.js：1
   "edges": [],
   "nodeCount": 1,
   "nodeIds": [
-    "agent-L56-C26",
+    "agent-L58-C26",
   ],
   "phases": [
     "batch",

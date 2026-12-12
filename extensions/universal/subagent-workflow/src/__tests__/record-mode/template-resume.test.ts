@@ -61,28 +61,7 @@ async function fanOutExecutableSource(): Promise<string> {
 const FAN_OUT_ARGS = { tasks: [{ task: "alpha job" }, { task: "beta job" }] };
 
 /** 包内 batch 模板真文件（subagent_batch 工具执行体；worker require _shared 的锚定目标）。 */
-function locateBatch(): string {
-  let dir = path.dirname(new URL(import.meta.url).pathname);
-  for (;;) {
-    const candidate = path.join(dir, "packages", "subagent-core", "workflows", "batch.js");
-    if (fs.existsSync(candidate)) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) throw new Error("batch.js not found in any ancestor of " + dir);
-    dir = parent;
-  }
-}
 
-const BATCH_ABS = locateBatch();
-
-/** batch 可执行源（registry 解析链——与生产 buildRunSpecFromScript 的 toExecutable 同源）。 */
-async function batchExecutableSource(): Promise<string> {
-  const script = await new WorkflowScriptRegistryImpl().getPath(BATCH_ABS);
-  expect(script, `registry should resolve ${BATCH_ABS}`).toBeDefined();
-  return script!.toExecutable();
-}
-
-/** batch 模板成员对象形态（与 fan-out 同族；batch 无 aggregate 参数）。 */
-const BATCH_ARGS = { tasks: [{ task: "alpha job" }, { task: "beta job" }] };
 
 /**
  * A5 专用 faux runner：schema 调用回 `parsedOutput`（结构化产出）。
@@ -183,56 +162,3 @@ describe("场景 A2/A4：内置模板 resume（scriptPath 锚定恢复）", () =
 // require _shared 收集内核」的新模板。A2 证 fan-out 的内核加载链，本场景证 batch 自身：
 // 真 worker eval 模式下绝对路径 require 命中 `_shared/batch-collect.cjs`、成员身份键
 // = `batch-<i>`、终态 = 纯收集 outcome（无 aggregate 字段/无第二个 agent 派发）。
-describe("场景 A5：batch 模板（subagent_batch 工具执行体）真 worker 跑通", () => {
-  let env: ScenarioEnv;
-  let batchSource: string;
-  beforeAll(async () => {
-    env = mkScenarioEnv("template-batch");
-    batchSource = await batchExecutableSource();
-  });
-  afterAll(() => env.cleanup());
-
-  it("A5 batch 中断续跑：真 worker 加载 batch.js + _shared 内核 → 回放零重派 + 在途重派 + 终态 completed + 纯收集 outcome", async () => {
-    const RUN = "wf-tpl-a5";
-    await seedCrashedRun(env, RUN, {
-      scriptSource: batchSource,
-      workflowName: "batch",
-      scriptPath: BATCH_ABS,
-      args: BATCH_ARGS,
-      settled: [{
-        agent: "batch-0",
-        // taskIndex 0 已完成（resume 回放面）——带 parsedOutput 使回放结果过 schema 归一化
-        result: { content: "", parsedOutput: { summary: "settled-summary-0", fullReportPath: "/tmp/settled-0.md" }, durationMs: 100 },
-      }],
-      inflight: [{ agent: "batch-1" }], // taskIndex 1 在途（重派面）
-    });
-
-    const faux = makeSchemaFauxRunner();
-    const sd = makeScenarioDeps(env, faux);
-    const resumed = await resumeScenarioRun(env, sd, RUN);
-
-    expect(resumed).toBe(RUN);
-    // 锚定从 run-created 帧逐字恢复（batch 模板的 _shared 加载前提）
-    expect(sd.runs.get(RUN)!.spec.scriptPath).toBe(BATCH_ABS);
-    const outcome = await waitForScenarioSettled(sd.runs, RUN);
-    expect(outcome.status).toBe("done");
-    expect(outcome.reason).toBe("completed");
-    // 零重派断言：taskIndex 0 缓存回话，仅 taskIndex 1 真实派发（成员身份键 = batch-<i>）
-    expect(faux.dispatches).toHaveLength(1);
-    expect(faux.dispatches[0].opts.description).toBe("batch-1");
-    // 纯收集终态：results 全量带回、无 aggregate 字段（归约节点不存在）、message 带模板名前缀
-    const scriptResult = sd.runs.get(RUN)!.state.scriptResult as {
-      status?: string;
-      results?: Array<{ taskIndex?: number; status?: string; summary?: string }>;
-      aggregate?: unknown;
-      message?: string;
-    };
-    expect(scriptResult).toBeDefined();
-    expect(scriptResult.status).toBe("ok");
-    expect(scriptResult.aggregate).toBeUndefined();
-    expect(scriptResult.results).toHaveLength(BATCH_ARGS.tasks.length);
-    expect(scriptResult.results?.[0]).toMatchObject({ taskIndex: 0, status: "ok", summary: "settled-summary-0" });
-    expect(scriptResult.results?.[1]).toMatchObject({ taskIndex: 1, status: "ok", summary: "faux-summary-1" });
-    expect(scriptResult.message).toContain("batch 完成");
-  });
-});

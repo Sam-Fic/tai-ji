@@ -22,7 +22,10 @@ const SCRIPTS = ["chain.js", "parallel.js", "scatter-gather.js", "map-reduce.js"
 /** 批量收集内核（fan-out.js 与 batch.js 共用的单实现，`_shared/` 不在 .js 清单内）。 */
 const BATCH_CORE = "../workflows/_shared/batch-collect.cjs";
 /** 消费批量收集内核的模板（收集语义在核内，模板只做段编排）。 */
-const BATCH_CORE_CONSUMERS = ["fan-out.js", "batch.js"] as const;
+const BATCH_CORE_CONSUMERS = ["fan-out.js"] as const;
+// batch.js 不在列：workflow-redesign trunk 起是 workflow2 自包含物种（F6，零本地
+// require，收集段内置），不再消费 _shared/batch-collect.cjs——旧引擎仍可派发它
+// （workerData 存在但模板不读），共享内核仅剩 fan-out 消费。
 
 function readScript(name: string): string {
   return readFileSync(join(WORKFLOWS_DIR, name), "utf-8");

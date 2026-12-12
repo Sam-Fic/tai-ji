@@ -31,7 +31,11 @@ const WORKFLOWS_DIR = join(__dirname, "..", "..", "..", "workflows");
 /** 内置脚本（stem → 源文件名），直接读真实源文件求值。fan-out / batch 与其余四件
  *  同为 _shared 族依赖的锚定加载方（fan-out → agent-refs 历史依赖已上收内核，现与
  *  batch 同锚 _shared/batch-collect.cjs），故同表枚举。 */
-const SCRIPT_STEMS = ["review-fix-loop", "chain", "parallel", "map-reduce", "scatter-gather", "fan-out", "batch"] as const;
+const SCRIPT_STEMS = ["review-fix-loop", "chain", "parallel", "map-reduce", "scatter-gather", "fan-out"] as const;
+// batch 不在列：workflow-redesign trunk 起 batch.js 是 workflow2 自包含物种（F6 单文件
+// 零本地 require，scriptSource 首帧冻结，无 scriptPath 锚；subagent_batch 工具执行体），
+// 旧守卫契约不适用——resume 语义归 workflow2 resumeRun（B4/B5）。守卫族随 cleanup-legacy
+// 全删。
 
 /** 各脚本到达依赖加载检查所需的最小合法 $ARGS（编排四件的必需参数校验先于检查——
  *  真实触发场景即「args 合法 + scriptPath 缺失」，与 worker 宿主总是成对注入的契约一致）。 */
