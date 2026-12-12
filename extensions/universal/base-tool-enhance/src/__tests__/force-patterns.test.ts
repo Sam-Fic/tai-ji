@@ -23,7 +23,7 @@ describe("内置 force-test 组命中样例（迁自 unified-hooks test-timeout-
 		["bun test", "npm test"],
 		["npm run test:unit", "npm run test"],
 		["pnpm --filter @x/y run test", "npm run test"],
-		["npx vitest run src/foo.test.ts", "vitest"],
+		["npx vitest run", "vitest"],
 		["npx jest --silent", "jest"],
 		["npx mocha test/", "mocha"],
 		["npx playwright test", "e2e runner"],
@@ -142,6 +142,30 @@ describe("内置 force-longrun 组命中样例（M4 定稿清单）", () => {
 			expect(match(command, DEFAULT_PATTERNS)).toBeUndefined();
 		});
 	}
+
+	// G3-1 必选后置谓词：显式传入具体测试文件且无 --coverage/--watch 的运行留在前台
+	// （秒级即退，强制后台只会让 agent 多等一轮通知）；全量套仍命中见上表
+	it("单文件测试运行不命中（npx vitest run src/foo.test.ts）", () => {
+		expect(match("npx vitest run src/foo.test.ts", DEFAULT_PATTERNS)).toBeUndefined();
+		expect(match("pnpm --filter @x/y exec vitest run --pool=threads src/foo.test.ts", DEFAULT_PATTERNS)).toBeUndefined();
+	});
+
+	// 谓词只看命中所在语句段：全量套件不得因复合命令其他段出现 .test. 文件而豁免
+	it.each([
+		"npx vitest run && cat src/foo.test.ts",
+		"npx vitest run; echo src/foo.test.ts",
+		"cat src/foo.test.ts && npx vitest run",
+	])("复合命令中测试文件不在命中段内 → 仍命中（%s）", (command) => {
+		expect(match(command, DEFAULT_PATTERNS)).toBeDefined();
+	});
+
+	it("单文件段内带管道 tee 仍留在前台", () => {
+		expect(match("npx vitest run src/foo.test.ts | tee out.log", DEFAULT_PATTERNS)).toBeUndefined();
+	});
+
+	it("glob 形态不是具体单文件（展开可为全量套）→ 仍转后台", () => {
+		expect(match("npx vitest run src/*.test.ts", DEFAULT_PATTERNS)).toBeDefined();
+	});
 });
 
 describe("锚定语义（命令位置锚定，防参数文本误伤——强制四例）", () => {
