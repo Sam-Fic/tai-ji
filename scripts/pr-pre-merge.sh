@@ -28,6 +28,16 @@
 # 环境变量:
 #   PR_PRE_MERGE_SKIP_BUILD=1   跳过 build 步骤（Electron build 耗时较长）
 #   PR_PRE_MERGE_QUIET=1        静默模式（只在结束时输出汇总）
+#
+# 凭证协议（G2-2 Head-Receipt，读写 SSOT = scripts/gate-receipts.mjs）:
+#   接入步骤 = 全部 typecheck:*（default 模式 1 步，--skip-tests / --test-result 模式 10 步）
+#   + lint，键与步骤名同 RECEIPT_GATE_SPECS 逐字一致。每步实跑前先验收据：同 HEAD / 工作
+#   树干净 / mode=full / env 与输入指纹全等才复用——复用时该步不实跑，RESULTS 记
+#   "PASS <步骤名> 0s (receipt reused)"；miss（无收据或任一要素不等）照跑，通过后写该步
+#   收据。收据读写失败只在 stderr 出一行声，不改任何判定与退出码；脏树（含 untracked）
+#   期间收据一律不写（gate-receipts D-dirty），全部步骤照跑。
+#   复合收据：脚本整体 PASS 的收尾另写 pr-pre-merge（mode = 本次运行模式），供上层
+#   workflow / pre-merge-check 消费；本脚本读侧不做整段跳过，仍逐步执行。
 
 set -euo pipefail
 
@@ -170,8 +180,51 @@ fi
 START=$(date +%s)
 RESULTS=()
 
+# ── 凭证协议（G2-2 Head-Receipt）helper ──
+# 子收据 mode 恒 full（规格表：typecheck:* / lint 只在 full 档，与 quality-gates 写的同键
+# 收据互通）；复合收据 pr-pre-merge 的 mode = 本次运行 $MODE，不走这两个 helper（收尾段
+# 直调 CLI）。两条纪律（ADR-0190 / D-composite）：收据是复用优化通道不是判定依赖——读侧
+# miss 照跑且静默（复跑是常态路径，不刷屏），写侧失败（含 D-dirty 脏树不落盘）只 stderr
+# 一行声，一律不改门判定与退出码。两个 helper 不带 --json：判定只看退出码，捕获的输出
+# 只用于 exit 2 时的人话提示（JSON 行与 stderr 人话行在合并流里顺序无契约）。
+MODE_FOR_GATE="full"
+
+receipt_check() {
+    local gate="$1"; shift
+    local rc=0 out
+    out="$(node scripts/gate-receipts.mjs check --gate "$gate" --mode "${MODE_FOR_GATE}" "$@" 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        return 0
+    fi
+    if [[ "$rc" -eq 1 ]]; then
+        return 1
+    fi
+    echo "收据检查工具错误，照跑（exit ${rc}）：$out" >&2
+    return 1
+}
+
+receipt_write() {
+    local gate="$1"; shift
+    local rc=0 out
+    out="$(node scripts/gate-receipts.mjs write --gate "$gate" --mode "${MODE_FOR_GATE}" "$@" 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        echo "收据未写（exit ${rc}）：$(printf '%s\n' "$out" | tail -n 1)" >&2
+    fi
+    return 0
+}
+
 run_step() {
     local name="$1"; shift
+    # 凭证协议接入点：调用前 RECEIPT_GATE=<key> 则该步接协议（空/未设 = 不接，行为与
+    # 旧版完全一致）。key 先收进局部变量并立即 unset 全局——失败 return 路径也不残留，
+    # 防泄漏到下一个未接协议的步骤。
+    local receipt_gate="${RECEIPT_GATE:-}"
+    unset RECEIPT_GATE
+    if [[ -n "$receipt_gate" ]] && receipt_check "$receipt_gate"; then
+        RESULTS+=("PASS $name 0s (receipt reused)")
+        log "  ↷ $name reused (receipt)"
+        return 0
+    fi
     log "▸ Step: $name"
     local step_start=$(date +%s)
     local exit_code=0
@@ -197,6 +250,10 @@ run_step() {
     if [[ $exit_code -eq 0 ]]; then
         RESULTS+=("PASS $name ${elapsed}s")
         log "  ✓ $name passed in ${elapsed}s"
+        # 写侧：实跑通过才写（SKIP / FAIL 不写，D-skip）；写失败只出声，判定与退出码不变
+        if [[ -n "$receipt_gate" ]]; then
+            receipt_write "$receipt_gate" --wall "$elapsed"
+        fi
         rm -f "$output_file"
     else
         RESULTS+=("FAIL $name ${elapsed}s (exit=$exit_code)")
@@ -295,29 +352,29 @@ MARKER
 # （runtime / renderer 的 package.json 均声明 typecheck script：tsc / vue-tsc --noEmit；
 #  renderer 测试 tsconfig 走 typecheck:test——默认 tsconfig exclude 掉测试文件，
 #  测试桩与生产契约的漂移只有该 tsconfig 能编译期拦截）
-run_step "typecheck:extensions" bash -c 'cd "$0" && npx tsc --noEmit' extensions
+RECEIPT_GATE="typecheck:extensions" run_step "typecheck:extensions" bash -c 'cd "$0" && npx tsc --noEmit' extensions
 if [[ "$MODE" != "default" ]]; then
-    run_step "typecheck:runtime" bash -c 'cd packages/runtime && pnpm run typecheck'
-    run_step "typecheck:renderer" bash -c 'cd packages/renderer && pnpm run typecheck'
+    RECEIPT_GATE="typecheck:runtime" run_step "typecheck:runtime" bash -c 'cd packages/runtime && pnpm run typecheck'
+    RECEIPT_GATE="typecheck:renderer" run_step "typecheck:renderer" bash -c 'cd packages/renderer && pnpm run typecheck'
     # 测试 tsconfig（tsconfig.typecheck-test.json）：vitest 测试文件被默认 tsconfig 的 exclude
     # 挡在门外，只有此脚本纳入 include——测试桩与生产契约漂移的唯一编译期拦截点。
-    run_step "typecheck:renderer-tests" bash -c 'cd packages/renderer && pnpm run typecheck:test'
-    run_step "typecheck:mobile-renderer" bash -c 'cd packages/mobile-renderer && pnpm run typecheck'
+    RECEIPT_GATE="typecheck:renderer-tests" run_step "typecheck:renderer-tests" bash -c 'cd packages/renderer && pnpm run typecheck:test'
+    RECEIPT_GATE="typecheck:mobile-renderer" run_step "typecheck:mobile-renderer" bash -c 'cd packages/mobile-renderer && pnpm run typecheck'
     # builtin taiji 插件（resources/plugins/<name>/index.ts + 装配 __tests__）：不在 pnpm
     # workspace、不被任何包级 tsconfig include、构建走 esbuild 只剥类型不查类型——本
     # tsconfig 是插件源码类型回归的唯一机器拦截点（v0.13.8 发布线 CI 实证：factory.ts
     # test.exclude 经 Record<string,unknown> 交叉解析成 unknown 只有此步能抓，9bb106ffb）。
     # 与 CI TypeCheck job builtin-plugins 步同命令同源（实测 ~5s）。
-    run_step "typecheck:builtin-plugins" bash -c 'pnpm exec tsc -p resources/plugins'
+    RECEIPT_GATE="typecheck:builtin-plugins" run_step "typecheck:builtin-plugins" bash -c 'pnpm exec tsc -p resources/plugins'
     # 小包纯类型面三处（CI TypeCheck job 同命令同源；缺口候选收编 2026-12-05）：包间无
     # tsconfig include 关系——shared 最底层（20+ 包消费）、core 与 state-machine 的未被
     # 引用源文件此前零编译期信号（core 仅被 pre-commit vue-tsc 的 import 传递部分覆盖）。
-    run_step "typecheck:shared" bash -c 'pnpm --filter @taiji/shared run typecheck'
-    run_step "typecheck:core" bash -c 'pnpm --filter @taiji/core run typecheck'
-    run_step "typecheck:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run typecheck'
+    RECEIPT_GATE="typecheck:shared" run_step "typecheck:shared" bash -c 'pnpm --filter @taiji/shared run typecheck'
+    RECEIPT_GATE="typecheck:core" run_step "typecheck:core" bash -c 'pnpm --filter @taiji/core run typecheck'
+    RECEIPT_GATE="typecheck:state-machine" run_step "typecheck:state-machine" bash -c 'pnpm --filter @zhushanwen/state-machine run typecheck'
     # quota-fetchers 能力层包（runtime 与守望 CLI 两消费方）：独立包 tsconfig，
     # 与 CI TypeCheck - quota-fetchers 步同命令同源（2026-12-08 拆包接线）
-    run_step "typecheck:quota-fetchers" bash -c 'pnpm --filter @taiji/quota-fetchers run typecheck'
+    RECEIPT_GATE="typecheck:quota-fetchers" run_step "typecheck:quota-fetchers" bash -c 'pnpm --filter @taiji/quota-fetchers run typecheck'
 fi
 
 # ── Step 1.5: shared 模块准入检查（全仓模式 <1s，与 CI invariants shared-admission 同命令同源）
@@ -333,7 +390,7 @@ run_step "shared-admission" node scripts/check-shared-module-admission.mjs
 run_step "ci-gate-parity" node scripts/check-ci-gate-parity.mjs
 
 # ── Step 2: lint（根 eslint 覆盖全局含 extensions）
-run_step "lint" pnpm run lint
+RECEIPT_GATE="lint" run_step "lint" pnpm run lint
 
 # ── Step 3: test（extensions + runtime + renderer 三条线；按模式取舍）
 # [e2e 执行准则] PR/merge 门禁不跑 e2e：test:runtime 以 TAIJI_SKIP_REAL_PI=1 跑 单测层
@@ -500,7 +557,31 @@ fi
 
 write_result_marker "$FINAL_RESULT"
 
+# ── 复合收据（G2-2 D-composite）：整体 PASS（exit 0 收尾路径）才写 pr-pre-merge 收据；
+# 读侧（含本脚本）不做整段跳过——供上层 workflow / pre-merge-check 消费。写失败只
+# stderr 一行声，不改退出码（ADR-0190）。--base-ref 必传（base 相关门）；主产物为
+# 刚落盘的 premerge-result.json。此处保留 --json：输出供上层程序化消费（两个 helper
+# 去掉 --json 是因为 helper 内判定只看退出码，捕获输出只用于人话提示）。
 if [[ "$FINAL_RESULT" == "PASS" ]]; then
+    if [[ "${PR_PRE_MERGE_SKIP_BUILD:-1}" == "1" ]]; then
+        SKIP_BUILD_ARG=1
+    else
+        SKIP_BUILD_ARG=0
+    fi
+    REVIEW_DIR="$(node "$GIT_ROOT/scripts/skill-data-dir.mjs" pr-review "$GIT_ROOT" 2>/dev/null || true)"
+    if [[ -z "$REVIEW_DIR" ]]; then
+        echo "WARN: pr-review 产物目录解析失败，跳过 pr-pre-merge 复合收据写入（不影响判定）" >&2
+    else
+        COMPOSITE_RC=0
+        COMPOSITE_OUT="$(node scripts/gate-receipts.mjs write --gate pr-pre-merge --mode "$MODE" \
+            --arg "mode=$MODE" --arg "skipBuild=$SKIP_BUILD_ARG" \
+            --base-ref "$BASE" \
+            --artifact "$REVIEW_DIR/premerge-result.json" \
+            --wall "$TOTAL" --json 2>&1)" || COMPOSITE_RC=$?
+        if [[ "$COMPOSITE_RC" -ne 0 ]]; then
+            echo "收据未写（exit ${COMPOSITE_RC}）：$(printf '%s\n' "$COMPOSITE_OUT" | tail -n 1)" >&2
+        fi
+    fi
     exit 0
 fi
 exit 1

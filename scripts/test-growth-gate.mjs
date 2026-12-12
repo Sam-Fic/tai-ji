@@ -79,6 +79,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // CPU 报告解析单源复用（runner 主路径同一解析器，禁止第二份实现）
 import { parseTimeReport } from './run-unit-tests.mjs'
+// G2-2 收据写侧（门 PASS 后自己写凭证，读侧复用免重跑；协议 SSOT = scripts/gate-receipts.mjs）
+import { createDefaultDeps, writeReceipt } from './gate-receipts.mjs'
 
 export const SNAPSHOT_REL = 'scripts/test-growth-snapshot.json'
 
@@ -819,7 +821,7 @@ function resolveGateDiff(deps, args, line) {
     line(`用法/环境错误：git diff --name-only ${mergeBase} 失败（${String(e.message).split('\n')[0]}）。恢复：--base 传可解析的 ref`)
     return { error: 2 }
   }
-  return { mergeBase, changedFiles }
+  return { mergeBase, changedFiles, baseRef }
 }
 
 /** diff 文件 → 触达包集合（共享收集输入变更 → 全包保守触发）。 */
@@ -978,12 +980,13 @@ export function runGrowthGate(deps, args) {
 
   const diff = resolveGateDiff(deps, args, line)
   if (diff.error !== undefined) return { exitCode: diff.error, lines }
-  const { mergeBase, changedFiles } = diff
+  const { mergeBase, changedFiles, baseRef } = diff
 
   const { selected, noScriptPkgs, toMeasure } = selectGatePackages(deps, changedFiles, line)
   if (selected.size === 0) {
     line(`status=PASS base=${mergeBase} 无触达包，增长门无事可查`)
-    return { exitCode: 0, lines }
+    // baseRef 仅随 PASS 返回：收据写侧以此作比较基线锚（SKIP / FAIL / 用法错误无凭证可写）
+    return { exitCode: 0, lines, baseRef }
   }
 
   // ── 测量（每触达包一次运行；junit 时间与墙钟同源产出）─────────────────
@@ -1006,7 +1009,34 @@ export function runGrowthGate(deps, args) {
     return { exitCode: 1, lines }
   }
   line(`status=PASS base=${mergeBase} 触达 ${selected.size} 包（零收集 skip ${skipPkgs.length}，无 test script 披露 ${noScriptPkgs.length}），无超阈值增长`)
-  return { exitCode: 0, lines }
+  return { exitCode: 0, lines, baseRef }
+}
+
+/**
+ * G2-2 写侧意图判定（独立导出供单测锁定「PASS 才写收据」）：返回 writeReceipt 的 opts 或 null。
+ * 三重条件缺一不可：门判定模式（--calibrate / --check-snapshot 是辅助指令，不是门判定）、
+ * status=PASS（exit 0 是 PASS 与 SKIP 共用语义——SKIP 前置不满足没有「判定通过」可作凭证，
+ * 判定依据与 quality-gates 接线同源）、baseRef 存在（收据的 merge-base 锚；SKIP 在
+ * resolveGateDiff 之前返回本就无 baseRef，双保险）。wallSeconds 供收据 timing 审计字段，
+ * 不参与复用判定。
+ */
+export function buildReceiptWriteOpts(args, status, exitCode, baseRef, wallSeconds) {
+  if (args.calibrate || args.checkSnapshot) return null
+  if (exitCode !== 0 || status !== 'PASS' || !baseRef) return null
+  return { gate: 'test-growth', mode: 'gate', baseRef, wallSeconds }
+}
+
+/** 写 test-growth 收据（仅 main 在门 PASS 后调用）。machineClass 伪键由 gate-receipts
+ *  模块自算（sysctl hw.model），不在此传。脏树（D-dirty）等 ok:false 与抛错都只 stderr
+ *  一行「收据未写」，绝不影响门退出码与 status= 行——收据缺失只损失读侧复用机会，
+ *  门判定权威在退出码。 */
+function writePassReceipt(deps, opts) {
+  try {
+    const r = writeReceipt(createDefaultDeps(deps.root), opts)
+    if (!r.ok) console.error(`[test-growth-gate] 收据未写（${r.reason}）`)
+  } catch (e) {
+    console.error(`[test-growth-gate] 收据未写（${String(e.message).split('\n')[0]}）`)
+  }
 }
 
 /** 真实 deps（测试经参数注入 fake；本函数只在 CLI main 使用）。 */
@@ -1071,12 +1101,19 @@ export function main(argv) {
     console.error(`[test-growth-gate] ${e.message}`)
     process.exit(e.exitCode ?? 2)
   }
-  const { exitCode, lines } = args.checkSnapshot
-    ? runSnapshotCheck(createGateDeps(), args)
+  const deps = createGateDeps()
+  const t0 = Date.now()
+  const { exitCode, lines, baseRef } = args.checkSnapshot
+    ? runSnapshotCheck(deps, args)
     : args.calibrate
-      ? runCalibration(createGateDeps(), args)
-      : runGrowthGate(createGateDeps(), args)
+      ? runCalibration(deps, args)
+      : runGrowthGate(deps, args)
   for (const l of lines) console.log(l)
+  // G2-2 写侧：门判定最终 PASS 才写收据（读侧复用免重跑同一道门）。status 判定与
+  // quality-gates 接线同源（STATUS_RE 消费 lines）；写失败只 stderr 一行，不改退出码。
+  const status = STATUS_RE.exec(lines.join('\n'))?.[1] ?? null
+  const receiptOpts = buildReceiptWriteOpts(args, status, exitCode, baseRef, (Date.now() - t0) / 1000)
+  if (receiptOpts) writePassReceipt(deps, receiptOpts)
   process.exit(exitCode)
 }
 
