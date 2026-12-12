@@ -192,6 +192,10 @@ export const CONTRACTS = {
   'workflow-record': { ...Contract88, id: 'workflow-record' },
   'workflow-result': { ...Contract89, id: 'workflow-result' },
   'workflow-state-link': { ...Contract90, id: 'workflow-state-link' },
+  'workflow2-tools:log': { ...ContractW2_Workflow2Tools, id: 'workflow2-tools:log' },
+  'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
+  'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },
+  'workflow2:log': { ...ContractW2_Workflow2, id: 'workflow2:log' },
   'workflow:log': { ...Contract91, id: 'workflow:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
@@ -208,6 +212,10 @@ export type ExtensionLogName = ExtensionLogCustomType extends `${infer Name}:log
 import { CompatContractViolation, assertDetails } from './assert-core'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import type { CompleteNotifyContract } from './complete-notify'
+import { ExtensionLogWorkflow2Contract as ContractW2_Workflow2 } from "./workflow2__log"
+import { ExtensionLogWorkflow2CommandsContract as ContractW2_Workflow2Commands } from "./workflow2_commands__log"
+import { ExtensionLogWorkflow2LifecycleContract as ContractW2_Workflow2Lifecycle } from "./workflow2_lifecycle__log"
+import { ExtensionLogWorkflow2ToolsContract as ContractW2_Workflow2Tools } from "./workflow2_tools__log"
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

@@ -44,6 +44,17 @@
       },
       "default": "./src/execution/engine/engine-discovery-scan.ts"
     },
+    "./workflow2": {
+      "import": {
+        "types": "./src/workflow2/index.ts",
+        "default": "./src/workflow2/index.ts"
+      },
+      "require": {
+        "types": "./dist/workflow2/index.d.cts",
+        "default": "./dist/workflow2/index.cjs"
+      },
+      "default": "./src/workflow2/index.ts"
+    },
     "./workflows/*": {
       "require": "./workflows/*",
       "import": "./workflows/*",

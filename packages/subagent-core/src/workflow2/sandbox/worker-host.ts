@@ -1,0 +1,132 @@
+/**
+ * Worker 宿主（workflow-redesign trunk，api.md「Worker ↔ Host IPC 消息协议」7 条）。
+ *
+ * `new Worker(code, { eval: true, workerData })` 启动沙箱线程；出站消息（worker→host）
+ * 五类 step-call / phase / log / return / error，入站消息（host→worker）两类
+ * step-result / abort。宿主侧不做任何时间窗判死（ADR-0190）：worker 异常退出（exit
+ * 且无 return/error 消息）由引擎按事实收敛 failed，不重试不自动恢复。
+ */
+
+import { Worker } from "node:worker_threads";
+
+import type { StepOutcomeEnvelope } from "../domain/types.ts";
+import { buildWorkerScript, type WorkerDataPayload } from "./worker-script-builder.ts";
+
+/** Worker → Host 出站消息（判别联合，7 条协议的 5 条出站成员）。 */
+export type WorkerOutboundMessage =
+	| { type: "step-call"; stepIndex: number; opts: unknown; phase?: string }
+	| { type: "phase"; phase: string }
+	| { type: "log"; level: "log" | "warn" | "error"; message: string }
+	| { type: "return"; value: unknown }
+	| { type: "error"; code: string; message: string };
+
+/** Worker 退出信息（code = 退出码；exitEvent = 是否正常 exit 事件）。 */
+export type WorkerExitInfo = {
+	exitCode: number;
+}
+
+export type WorkerHostDeps = {
+	payload: WorkerDataPayload;
+	/** 出站消息消费点（引擎单点接线；异常不外溢）。 */
+	onMessage: (message: WorkerOutboundMessage) => void;
+	/** 退出消费点（引擎按「无 return/error 的 exit」收敛 failed）。 */
+	onExit: (info: WorkerExitInfo) => void;
+	/** 生成源码注入缝（测试可替换；缺省 buildWorkerScript）。 */
+	buildSource?: (payload: WorkerDataPayload) => string;
+}
+
+/**
+ * 沙箱 worker 句柄。生命周期：start() → 消息泵 → abortBroadcast()/terminate()。
+ */
+export class WorkflowWorkerHost {
+	private worker: Worker | undefined;
+	private readonly source: string;
+	private exited = false;
+
+	constructor(private readonly deps: WorkerHostDeps) {
+		this.source = (deps.buildSource ?? buildWorkerScript)(deps.payload);
+	}
+
+	/** 启动 worker（消息泵接线；重复调用幂等拒绝）。 */
+	start(): void {
+		if (this.worker !== undefined) return;
+		const worker = new Worker(this.source, {
+			eval: true,
+			// 结构化通道只传 args/ctx；scriptSource 已内联进 eval 源码——消除
+			// workerData.scriptPath 加载锚载体（F20），跨升级快照不可被外部改写。
+			workerData: { args: this.deps.payload.args, ctx: this.deps.payload.ctx },
+		});
+		this.worker = worker;
+		worker.on("message", (raw: unknown) => {
+			const message = asOutboundMessage(raw);
+			if (message === undefined) return;
+			this.deps.onMessage(message);
+		});
+		worker.on("error", () => {
+			// 线程级异常（未捕获同步 throw 等）：worker 线程自身通常随后 exit；error
+			// 与 exit 都不携带脚本语义 —— 引擎经 exit 收敛，此处只吞事件防 uncaught。
+		});
+		worker.on("exit", (exitCode: number) => {
+			if (this.exited) return;
+			this.exited = true;
+			this.deps.onExit({ exitCode });
+		});
+	}
+
+	/** 是否已退出。 */
+	get isExited(): boolean {
+		return this.exited;
+	}
+
+	/** 回发步骤结果（ReplaySettleOrder 释放序由引擎保证后调）。 */
+	postStepResult(stepIndex: number, envelope: StepOutcomeEnvelope, replayed: boolean): void {
+		this.worker?.postMessage({ type: "step-result", stepIndex, envelope, replayed });
+	}
+
+	/** 广播中止信号（触发沙箱 AbortController.abort(reason) + 在途步骤信封化失败）。 */
+	abortBroadcast(reason: string): void {
+		this.worker?.postMessage({ type: "abort", reason });
+	}
+
+	/** 终止线程（abortBroadcast 之后由引擎调用；返回退出码 Promise，异常吞为 -1）。 */
+	terminate(): Promise<number> {
+		const worker = this.worker;
+		if (worker === undefined) return Promise.resolve(-1);
+		return worker
+			.terminate()
+			.then((code) => code)
+			.catch(() => -1);
+	}
+}
+
+/** 出站消息形态守卫（非协议形态静默丢弃，不炸宿主）。 */
+function asOutboundMessage(raw: unknown): WorkerOutboundMessage | undefined {
+	if (typeof raw !== "object" || raw === null) return undefined;
+	const record = raw as Record<string, unknown>;
+	if (typeof record.type !== "string") return undefined;
+	switch (record.type) {
+		case "step-call":
+			if (typeof record.stepIndex !== "number") return undefined;
+			return { type: "step-call", stepIndex: record.stepIndex, opts: record.opts, ...(typeof record.phase === "string" ? { phase: record.phase } : {}) };
+		case "phase":
+			if (typeof record.phase !== "string") return undefined;
+			return { type: "phase", phase: record.phase };
+		case "log":
+			if (typeof record.message !== "string") return undefined;
+			return {
+				type: "log",
+				level: record.level === "warn" || record.level === "error" ? record.level : "log",
+				message: record.message,
+			};
+		case "return":
+			return { type: "return", value: record.value };
+		case "error":
+			return {
+				type: "error",
+				code: typeof record.code === "string" ? record.code : "script_error",
+				message: typeof record.message === "string" ? record.message : String(record.message ?? ""),
+			};
+		default:
+			return undefined;
+	}
+}

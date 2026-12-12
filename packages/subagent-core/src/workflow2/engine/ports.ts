@@ -1,0 +1,126 @@
+/**
+ * 引擎宿主端口（workflow-redesign trunk，六边形端口面）。
+ *
+ * 领域核心零 IO；一切宿主能力（子代理派发、模型目录校验、pending 登记、通知投递）
+ * 经本端口注入。pi 侧适配在 extensions/universal/subagent-workflow/src/workflow2/
+ * engine-assembly.ts（委托 SubagentService.executeWorkflowAgent / delivery-port /
+ * pending-notifications 协议）。
+ */
+
+import type { StepOutcomeEnvelope, UsageSummary } from "../domain/types.ts";
+
+/** 沙箱专属 7 字段步骤入参（与 Subagent 域 19 字段 AgentCallOpts 严格隔离，不共用类型）。 */
+export interface AgentStepOpts { // oe-exempt:20261212:framework:沙箱↔宿主步骤入参端口契约（与 Subagent 域 19 字段 AgentCallOpts 严格隔离的独立类型面，禁止共用类型）
+	prompt: string;
+	name: string;
+	agent?: string;
+	model?: string;
+	thinkingLevel?: string;
+	schema?: Record<string, unknown>;
+	/** 显式同名成员复用（仅 reuse: true 按 name 续接同 run 历史 memberRecordId）。 */
+	reuse?: boolean;
+}
+
+/** 派发结果（引擎组装 StepOutcomeEnvelope 的原料）。 */
+export type StepDispatchResult = {
+	ok: boolean;
+	value?: unknown;
+	rawText?: string;
+	error?: { code: string; message: string };
+	sessionId?: string;
+	memberRecordId?: string;
+	sessionFile?: string;
+	toolCallCount?: number;
+	usage?: UsageSummary;
+	durationMs: number;
+}
+
+/** 引擎宿主端口集合（pi 侧装配的唯一实现面；测试以内存 fake 兑现）。 */
+export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎宿主端口集合（六边形端口面，pi 侧 adapter 与测试 fake 双实现即将接入）
+	/**
+	 * 派发单步子代理（origin: "workflow" 成员；宿主 adapter 委托
+	 * SubagentService.executeWorkflowAgent）。失败以返回值表达（ok:false），
+	 * 不 reject（单步失败不炸脚本契约的宿主半边）。
+	 */
+	dispatchStep(input: {
+		runId: string;
+		stepIndex: number;
+		opts: AgentStepOpts;
+		signal: AbortSignal;
+	}): Promise<StepDispatchResult>;
+
+	/** 模型目录校验（run 级初始模型 / resume 显式模型；非法 throw 含恢复指引）。 */
+	assertModelAvailable(model: string | undefined): void;
+
+	/** pending 登记（type: "workflow"；reviveEpoch 申报复活登记）。 */
+	registerPending(input: { id: string; name: string; reviveEpoch?: boolean }): void;
+
+	/** pending 注销（终局配对；进程内 emit + 权威 appendEntry 由 adapter 内聚）。 */
+	unregisterPending(id: string, reason: string): void;
+
+	/** 终局通知投递（adapter 走 delivery-port，notifyId 幂等键 = wf-done:<runId>）。 */
+	deliverSettlement(input: {
+		runId: string;
+		workflowName: string;
+		outcome: "done" | "partially_succeeded" | "failed" | "cancelled";
+		content: string;
+		details: Record<string, unknown>;
+	}): void;
+
+	/** 宿主 workspace（$CTX.workspace；缺省 process.cwd()）。 */
+	workspace: string;
+
+	/** 诊断日志（引擎事件留痕；adapter 接 extension-logger）。 */
+	log?(level: "info" | "warn" | "error", message: string, data?: unknown): void;
+}
+
+/** workflow_control status 的 run 摘要行。 */
+export type RunSummaryRow = {
+	runId: string;
+	name: string;
+	lifecycle: string;
+	outcome?: string;
+	scriptOutcomeTag?: string;
+	elapsedMs: number;
+	usage: { input: number; output: number; totalTokens: number };
+	journalPath: string;
+}
+
+/** status（带 runId）的步骤明细行（api.md：stepIndex / status / name / model / duration / tokens / error）。 */
+export type StepDetailRow = {
+	stepIndex: number;
+	status: string;
+	name: string;
+	model?: string;
+	durationMs?: number;
+	tokens?: number;
+	error?: string;
+}
+
+/** 折叠视图的类型别名（对外语义名；视图本体 = domain WorkflowRun）。 */
+export type WorkflowRunViewAlias = import("../domain/types.ts").WorkflowRun;
+
+/** 从派发结果组装统一信封（成功/失败恒信封，不抛异常）。 */
+export function envelopeOfDispatch(result: StepDispatchResult): StepOutcomeEnvelope {
+	const shared = {
+		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
+		...(result.memberRecordId !== undefined ? { memberRecordId: result.memberRecordId } : {}),
+		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
+		...(result.toolCallCount !== undefined ? { toolCallCount: result.toolCallCount } : {}),
+		...(result.usage !== undefined ? { usage: result.usage } : {}),
+		durationMs: result.durationMs,
+	};
+	if (result.ok) {
+		return {
+			ok: true,
+			value: result.value,
+			rawText: result.rawText ?? "",
+			...shared,
+		};
+	}
+	return {
+		ok: false,
+		error: result.error ?? { code: "unknown", message: "step dispatch failed without error detail" },
+		...shared,
+	};
+}
