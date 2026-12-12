@@ -92,8 +92,7 @@ type RunRuntime = {
 	/** 中止窗口标志（abort/interrupt 已广播）：派发回执不再落 step.settled，交 run.settled 的 I4 原子收敛为 cancelled。 */
 	aborting: boolean;
 	/** 派发在途集合（settle 前等待收尾）。 */
-	inFlight: Set<Promise<void>>;
-}
+	inFlight: Set<Promise<void>>;}
 
 /** startRun 入参（脚本读取与 meta/args/静态校验在引擎内单点执行）。 */
 export type StartRunInput = {
@@ -237,7 +236,9 @@ export class Workflow2Engine {
 		try {
 			const path = this.journalPath(input.rootSessionId, input.runId);
 			try {
-				lockRelease = await acquireLock(`${path}.lock`);
+				// 锁目录 = <runId>.jsonl.lock（api.md 存储节；acquireLock 自追加 .lock 后缀，
+				// 传 journal 路径本身，不预拼后缀——双重后缀会偏离锁路径契约）。
+				lockRelease = await acquireLock(path);
 			} catch (err) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ELOCKED") {
 					throw new Workflow2Error("lock_held", `resume lock held by another process for ${input.runId}; retry after the holder finishes`);
@@ -596,6 +597,51 @@ export class Workflow2Engine {
 		}
 		const inputHash = canonicalJsonHash({ prompt: opts.prompt, name: opts.name, agent: opts.agent, schema: opts.schema, reuse: opts.reuse === true });
 
+		// I7 显式同名互斥（并发事实锚 = worker 侧发起时 pendingIndexes 快照，宿主投递
+		// 滞后免疫）：本调用发起时同名调用仍未决 → 拒（member_in_flight）。被拒步骤
+		// 落 started + 立即 settled(failed)（I5 单调无空洞 + 审计可见），零派发零
+		// 成员副作用；先发调用全部落定后的同名复用调用不受限（续写复用）。
+		const concurrencyIndexes = message.pendingIndexes ?? [];
+		if (concurrencyIndexes.length > 1) {
+			for (const other of concurrencyIndexes) {
+				if (other === message.stepIndex) continue;
+				const otherStep = runtime.view.steps.get(other);
+				if (otherStep !== undefined && otherStep.name === opts.name) {
+					const rejectMessage =
+						`workflow member "${opts.name}" is still running — a run must not have two agent() calls with the same name in flight (zcode-aligned name uniqueness). ` +
+						`Recovery: await the in-flight call, or use a distinct name (e.g. "${opts.name}-2") for the concurrent call.`;
+					const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
+					await this.appendAndSync(runtime, {
+						type: "step.started",
+						stepIndex: message.stepIndex,
+						attempt: 1,
+						name: opts.name,
+						...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
+						...(message.phase !== undefined ? { phase: message.phase } : {}),
+						...(callSiteId !== undefined ? { callSiteId } : {}),
+						inputHash,
+						reuse: opts.reuse === true,
+						...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
+						...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
+					} as PendingEvent);
+					await this.appendAndSync(runtime, {
+						type: "step.settled",
+						stepIndex: message.stepIndex,
+						attempt: 1,
+						outcome: "failed",
+						durationMs: 0,
+						error: `member_in_flight: ${rejectMessage}`,
+					} as PendingEvent);
+					runtime.worker?.postStepResult(message.stepIndex, {
+						ok: false,
+						error: { code: "member_in_flight", message: rejectMessage },
+						durationMs: 0,
+					}, false);
+					return;
+				}
+			}
+		}
+
 		// 回放命中检测（I6）：已落定步骤 inputHash 比对；漂移 fail-fast failed(replay_mismatch)。
 		if (runtime.replay !== undefined && runtime.replay.isReplay(message.stepIndex)) {
 			const historical = runtime.view.steps.get(message.stepIndex);
@@ -603,7 +649,7 @@ export class Workflow2Engine {
 				runtime.worker?.abortBroadcast("replay_mismatch");
 				void runtime.worker?.terminate();
 				await this.settleRun(runtime, "failed", {
-					error: `replay input hash mismatch at step ${message.stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
+					error: `replay_mismatch: replay input hash mismatch at step ${message.stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
 				});
 				return;
 			}
@@ -611,6 +657,29 @@ export class Workflow2Engine {
 			for (const item of released) {
 				runtime.worker?.postStepResult(item.stepIndex, item.envelope as StepOutcomeEnvelope, true);
 			}
+			return;
+		}
+
+		// 未落定断点重派（UC-25）：resume 期 worker 重发的历史在途步骤（中断时
+		// step.started 已落盘、无 step.settled）。I5 单调禁重复写 started——重派静默
+		// 直发（不追加事件），落定走常规 step.settled（attempt 与历史一致）。输入确定性
+		// 判据与已落定步骤同法（I6）：inputHash 漂移 fail-fast failed(replay_mismatch)。
+		if (runtime.replay !== undefined && runtime.view.steps.has(message.stepIndex)) {
+			const historical = runtime.view.steps.get(message.stepIndex);
+			if (historical !== undefined && historical.inputHash !== inputHash) {
+				runtime.worker?.abortBroadcast("replay_mismatch");
+				void runtime.worker?.terminate();
+				await this.settleRun(runtime, "failed", {
+					error: `replay_mismatch: replay input hash mismatch at frontier step ${message.stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
+				});
+				return;
+			}
+			const dispatch = this.dispatchStep(runtime, message.stepIndex, opts);
+			const tracked: Promise<void> = dispatch.finally(() => {
+				runtime.inFlight.delete(tracked);
+			});
+			runtime.inFlight.add(tracked);
+			await dispatch;
 			return;
 		}
 
@@ -804,6 +873,16 @@ function tallyOf(view: WorkflowRun): StepTally {
 		else if (step.status === "cancelled") cancelled += 1;
 	}
 	return { done, failed, cancelled };
+}
+
+/** 步骤生效模型/档位（run 覆盖优先，spec 缺省兜底；互斥分支与常规派发同源取值）。 */
+function effectiveModelOf(runtime: RunRuntime): string | undefined {
+	const override = runtime.view.modelOverride;
+	return override !== undefined ? `${override.provider}/${override.modelId}` : runtime.view.spec.model;
+}
+
+function effectiveThinkingOf(runtime: RunRuntime): string | undefined {
+	return runtime.view.modelOverride?.thinkingLevel ?? runtime.view.spec.thinkingLevel;
 }
 
 /** 沙箱入参净化（prompt/name 必填字符串；其余字段按可选白名单收窄）。 */

@@ -137,4 +137,77 @@ describe("Worker 沙箱 require 白名单", () => {
 		expect(err?.code).toBe("script_error");
 		expect(String(err?.message)).toContain("user script boom");
 	});
+
+	it("$ARGS / $CTX 只读：worker 侧重冻结（workerData 克隆丢 frozen 位，构建器在 worker 侧补冻结）", async () => {
+		const messages = await runScript(`
+			let ctxWrite = "no-throw";
+			try {
+				"use strict";
+				$CTX.runId = "tampered";
+				ctxWrite = "wrote";
+			} catch (e) {
+				ctxWrite = "threw";
+			}
+			return {
+				ctxFrozen: Object.isFrozen($CTX),
+				argsFrozen: Object.isFrozen($ARGS),
+				ctxWrite,
+				runIdUnchanged: $CTX.runId === "wf2-1700000000000-000000000000",
+			};
+		`);
+		const ret = findMessage(messages, "return");
+		const value = ret?.value as { ctxFrozen: boolean; argsFrozen: boolean; ctxWrite: string; runIdUnchanged: boolean };
+		expect(value.ctxFrozen).toBe(true);
+		expect(value.argsFrozen).toBe(true);
+		expect(value.runIdUnchanged).toBe(true);
+	});
+
+	it("并发两次 agent()：第二次 step-call 携 pendingIndexes=[0,1]（I7 同名互斥的并发事实锚）", async () => {
+		const payload: WorkerDataPayload = {
+			scriptSource: `
+				const a = agent({ prompt: "p1", name: "x", reuse: true });
+				const b = agent({ prompt: "p2", name: "x", reuse: true });
+				return await Promise.all([a, b]);
+			`,
+			args: { topic: "t" },
+			ctx: { runId: "wf2-1700000000000-000000000000", workspace: process.cwd() },
+		};
+		const calls: Array<Record<string, unknown>> = [];
+		const done = await new Promise<Array<Record<string, unknown>>>((resolve) => {
+			const worker = new Worker(buildWorkerScript(payload), {
+				eval: true,
+				workerData: { args: payload.args, ctx: payload.ctx },
+			});
+			const timer = setTimeout(() => {
+				void worker.terminate();
+				resolve(calls);
+			}, 5_000);
+			worker.on("message", (raw: unknown) => {
+				const msg = raw as Record<string, unknown>;
+				if (msg.type === "step-call") {
+					calls.push(msg);
+					if (calls.length >= 2) {
+						clearTimeout(timer);
+						void worker.terminate();
+						resolve(calls);
+					}
+				}
+			});
+			worker.on("error", () => {
+				clearTimeout(timer);
+				resolve(calls);
+			});
+			worker.on("exit", () => {
+				clearTimeout(timer);
+				resolve(calls);
+			});
+		});
+		expect(done.length).toBe(2);
+		const first = done[0] as { stepIndex: number; pendingIndexes?: number[] };
+		const second = done[1] as { stepIndex: number; pendingIndexes?: number[] };
+		expect(first.stepIndex).toBe(0);
+		expect(first.pendingIndexes).toEqual([0]);
+		expect(second.stepIndex).toBe(1);
+		expect(second.pendingIndexes).toEqual([0, 1]);
+	});
 });

@@ -46,6 +46,10 @@ import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
 import { reapOrphanRuns, runRetentionMaintenanceRound } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 import { listWorkflowRunsDirs, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
+// [branch-sandbox-resume B7②] 树导航门与 [B7③] 直扫对账的折叠事实单源（workflow2
+// barrel：listNewFormatRunIds 只认新格式且排除 .record.jsonl；readJournalEvents+reduce
+// 与引擎/读侧同一折叠）。
+import { listNewFormatRunIds, readJournalEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
 import { ENV_ROOT_SESSION_ID } from "@zhushanwen/subagent-core";
 // workflow 族 customType 词表单源（workflow-record 现役）：引用集解析的判别
 // 字面量经 barrel 消费，勿手抄。
@@ -888,6 +892,63 @@ async function failAdoption(
  * 「失败记日志不阻断」；kill-9 恢复 save 失败 error 日志不阻断其余 run（下次
  * session_start 幂等重试）。
  */
+// ── [branch-sandbox-resume B7②] 树导航运行态门（主会话撤回/编辑拦截的 pi 侧背面）──
+
+/** session_before_tree 门是否已在本 extension runner 上注册（module 级；jiti reload 后归零 → 新 runner 重注册）。 */
+let treeGateRegistered = false;
+
+/** 树导航事件的 pi handler 签名（只消费 ctx；事件载荷含 preparation/signal 不需）。 */
+type TreeGateCtx = { sessionManager: { getSessionId(): string } };
+
+/**
+ * 本会话运行中 workflow run 集合（磁盘折叠事实单源：扫描 workflow/runs/*.jsonl，
+ * 折叠 lifecycle === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
+ * 不可读 ≠ 在途，不阻断导航）。
+ */
+async function collectRunningWorkflowRunIds(rootSessionId: string): Promise<string[]> {
+  let runsDir: string;
+  try {
+    runsDir = resolvePiWorkflowRunsDir(rootSessionId);
+  } catch {
+    return [];
+  }
+  const running: string[] = [];
+  for (const runId of listNewFormatRunIds(runsDir)) {
+    try {
+      const view = reduce(readJournalEvents(path.join(runsDir, `${runId}.jsonl`)));
+      if (view.lifecycle === "running") running.push(runId);
+    } catch (err) {
+      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow journal", {
+        detail: { runId, reason: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+  return running;
+}
+
+/**
+ * 注册 session_before_tree 门（幂等：同一 runner 只注册一次）。
+ *
+ * 拦截面：本会话存在 running workflow run 时，树导航（桌面撤回/编辑信令与裸 pi
+ * 侧 navigateTree 同路）被取消——防 session_tree 静默打断后台运行（UC-24）；
+ * 桌面侧的 workflow-running 错误码由 runtime 撤回编排器的同名前置检查返回，
+ * 本门是 pi 侧背壑（检查与信令之间的竞态窗 + 裸 pi 无 runtime 形态）。
+ * 中止/中断后磁盘折叠非 running → 放行（确定性事实，无时间窗）。
+ */
+function registerTreeNavigationGate(pi: ExtensionAPI): void {
+  if (treeGateRegistered) return;
+  treeGateRegistered = true;
+  pi.on("session_before_tree", async (_event: unknown, ctx: TreeGateCtx) => {
+    const sid = ctx.sessionManager.getSessionId();
+    const running = await collectRunningWorkflowRunIds(sid);
+    if (running.length === 0) return undefined;
+    logger.warn(`[subagent-workflow] tree navigation blocked (workflow-running): ${running.length} running run(s); abort or wait for settlement before rewinding`, {
+      detail: { sessionId: sid, runningRuns: running },
+    });
+    return { cancel: true };
+  });
+}
+
 export async function setupSessionLifecycle(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -896,6 +957,10 @@ export async function setupSessionLifecycle(
 ): Promise<SessionLifecycleResult> {
   const agentDir = getAgentDir();
   const sessionId = ctx.sessionManager.getSessionId();
+
+  // [branch-sandbox-resume B7②] 树导航运行态门：注册先于装配（门独立于 Service
+  // 装配成败——装配失败也得拦住会打断后台 run 的树导航）。
+  registerTreeNavigationGate(pi);
 
   // [U7] 引擎列表同步 engines.json（幂等零写 + fail-safe；组合根注册已在
   // extension 工厂体完成，此处 registry 已含全部引擎）。写 agentDir 全局文件属

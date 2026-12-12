@@ -57,8 +57,20 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   try {
     Object.defineProperty(globalThis, "require", { value: sandboxRequire, writable: false, configurable: false });
   } catch (_) {
-    // Bun 部分版本 defineProperty 冻结失败：7 形参通道仍恒在（形参 require 遮蔽全局）。
+    // Bun 部分版本 defineProperty 冻结失败：退回普通赋值保住「globalThis.require 命中
+    // 同一拦截矩阵」的事实（B3 断言面：globalThis.require(...) 同步抛 forbidden），
+    // 7 形参通道仍恒在（形参 require 遮蔽全局）。
+    try {
+      globalThis.require = sandboxRequire;
+    } catch (_) {
+      // 双失败（极端宿主）：仅剩 7 形参通道，B3 的 globalThis.require 断言在关闭。
+    }
   }
+  // $ARGS/$CTX 只读在 worker 侧重冻结：workerData 结构化克隆丢 frozen 位（V8 序列化
+  // 不保留属性描述符——探针实证），宿主侧 Object.freeze 不可依赖。重冻结后脚本内
+  // 写入是静默 no-op（非 strict）且 Object.isFrozen 可断言。
+  const frozenArgs = Object.freeze(workerDataArgs() === undefined ? {} : workerDataArgs());
+  const frozenCtx = Object.freeze(workerDataContext() === undefined ? {} : workerDataContext());
   const parentPort = __worker.parentPort;
   const _postRaw = (msg) => parentPort.postMessage(msg);
   const _safePost = (msg) => {
@@ -114,14 +126,17 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   const agent = (opts) => new Promise((resolve) => {
     const stepIndex = __stepSeq++;
     __pending.set(stepIndex, resolve);
-    _safePost({ type: "step-call", stepIndex, opts, phase: __currentPhase });
+    // pendingIndexes = 发起时刻仍未决的调用集（含自身）：并发同名互斥（I7）的事实
+    // 锚点在脚本侧发起序——宿主投递滞后可能让后发消息在先发步骤落定后才被处理，
+    // 宿主侧内存表会被微任务排空绕过；快照随消息走，判据不可绕。
+    _safePost({ type: "step-call", stepIndex, opts, phase: __currentPhase, pendingIndexes: [...__pending.keys()] });
   });
   const _AsyncFunction = (async () => {}).constructor;
   const __script = new _AsyncFunction(
     "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require",
     ${scriptSourceJson}
   );
-  __script(workerDataArgs(), workerDataContext(), agent, phase, log, controller.signal, sandboxRequire)
+  __script(frozenArgs, frozenCtx, agent, phase, log, controller.signal, sandboxRequire)
     .then((value) => {
       _safePost({ type: "return", value });
     })

@@ -1,437 +1,304 @@
-// workflow-notify-reconcile.test.ts — workflow 域通知对账步的判据与补投编排
-// （completion-signal-delivery D8：SC11 run journal/manifest 事实源 + 域过滤构造性
-// + 预检短路成本下界 + 幂等收敛）。
+// workflow-notify-reconcile.test.ts — workflow 域通知对账步（直扫 workflow/runs/*.jsonl）。
 //
-// 全部逻辑层（TEST-STRATEGY 三档判据①②）：entries 注入 + settledRecordOf/loadRuns
-// 注入桩（编排 deps 面零真盘）+ notifyDone 经 vi.mock 部分替身（补投出口观察点）。
-// entries 形态锚定落盘契约（workflow-record v2 条目 / workflow-result 通知条目
-// / delivery-port outbox-ack v2 条目）。
+// branch-sandbox-resume：停写 workflow-record 后候选发现面改直扫 runs 目录（真单
+// 文件 journal + 共享 reduce 折叠终局事实）——本文件随判据换源重写。
 //
-// 覆盖面（验收条款 3「域过滤与四项读取规则判据单测」本域对应 + 验收条款 4
-// 检查点机械项）：判据真值表（骨架同构对拍）；manifest 面（v2 注册条目提取 +
-// recordPath 锚点后缀防旧形态 + settled/畸形跳过）；域过滤构造性（候选源只认
-// workflow-record customType——写方单域）；送达痕迹双通道（notifyId/deliveryId）；
-// 投递日志承载（id ∪ collectKey）；终局事实核（settledRecordOf undefined =
-// skippedNotTerminal 保守 miss）；预检短路（候选空零 loadRuns）；幂等收敛；
-// rejected 注释自述的手工补偿路径同一事实源（SC11）自动化锁。
+// 层级（TEST-STRATEGY 两档）：真文件系统（mkdtemp 建真实 runs 目录与 session JSONL，
+// JournalWriter 逐帧落盘）→ 集成池（TAIJI_TEST_INTEGRATION=1 真跑；登记表
+// test-guard/integration-fs-pool.json）。delivery-port 以可控桩替换（投递受理/
+// rejected 分支可编排）；resolveReconcileFactEntries / collectJournaledDeliveryIds
+// 保持真实实现（送达痕迹读侧即被测面）。
 
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { loggerMock } = vi.hoisted(() => ({
+const { loggerMock, deliveryStub } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+	deliveryStub: {
+		port: null as null | { deliver: ReturnType<typeof vi.fn> },
+	},
 }));
 
 vi.mock("@zhushanwen/pi-extension-logger", () => ({
 	getLogger: () => loggerMock,
 }));
 
-vi.mock("../workflow-notify.ts", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../workflow-notify.ts")>();
-	// 默认替身 = 受理（返回 true）：本文件主体测编排判据面，notifyDone 出口按受理
-	// 语义替身（A15 修复后编排按返回值分流——undefined 会误入「未受理」分支）。
-	// 「未受理不计 redelivered」的编排分支在底部专门 describe 用 mockReturnValue 覆盖。
-	return { ...actual, notifyDone: vi.fn((): boolean => true) };
+vi.mock("@zhushanwen/pi-delivery-port", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@zhushanwen/pi-delivery-port")>();
+	return {
+		...actual,
+		// 投递出口替换为可控桩；判据读侧（resolveReconcileFactEntries /
+		// collectJournaledDeliveryIds / isReconcileNotifyCandidate）保持真实实现。
+		getDeliveryPort: () => deliveryStub.port,
+	};
 });
 
-import { ACK_CUSTOM_TYPE, OUTBOX_CUSTOM_TYPE } from "@zhushanwen/pi-delivery-port";
-import { WORKFLOW_RECORD_CUSTOM_TYPE, RUN_EVENTS_SUFFIX } from "@zhushanwen/subagent-core";
-
 import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
-import { notifyDone } from "../workflow-notify.ts";
 import {
 	buildDoneNotifyId,
 	collectDeliveredWorkflowNotifyIds,
-	collectRegisteredWorkflowRuns,
 	runNotifyReconcileMaintenance,
+	type NotifyReconcileResult,
 } from "../workflow-notify-reconcile.ts";
+import { JournalWriter, type PendingEvent } from "@zhushanwen/subagent-core/workflow2";
 
-// notifyDone 是跨用例共享的模块 mock——调用历史每用例清零（not.toHaveBeenCalled
-// 断言的口径 = 本用例内零调用）
-beforeEach(() => {
-	vi.clearAllMocks();
-});
+const SID = "wf2-reconcile-test-root";
 
-// ── entries 构造（落盘契约锚定形态）──
+// ── 真单文件 journal 落盘（WorkflowWriter 唯一写面） ─────────────────────────────
 
-function registeredEntry(runId: string, recordPath = `/runs/${runId}${RUN_EVENTS_SUFFIX}`): unknown {
-	return {
+function runsDirOf(dataDir: string, sid: string = SID): string {
+	return join(dataDir, "ext-sessions", sid, "workflow", "runs");
+}
+
+async function writeTerminalJournal(runsDir: string, runId: string, opts: { outcome?: "done" | "failed" | "cancelled"; scriptResult?: unknown } = {}): Promise<string> {
+	mkdirSync(runsDir, { recursive: true });
+	const path = join(runsDir, `${runId}.jsonl`);
+	const writer = new JournalWriter(path, 1);
+	const base = { type: "run.created", runId, rootSessionId: SID, workflowName: "review", displayScriptPath: "/display-only/review.js", scriptSource: "log('x');", args: {} } as unknown as PendingEvent;
+	await writer.append(base);
+	await writer.append({ type: "step.started", stepIndex: 0, attempt: 1, name: "m0", inputHash: "h0", reuse: false } as PendingEvent);
+	await writer.append({ type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", durationMs: 5 } as PendingEvent);
+	await writer.append({
+		type: "run.settled",
+		outcome: opts.outcome ?? "done",
+		...(opts.scriptResult !== undefined ? { result: opts.scriptResult } : {}),
+	} as PendingEvent);
+	await writer.flush();
+	return path;
+}
+
+async function writeInterruptedJournal(runsDir: string, runId: string): Promise<string> {
+	mkdirSync(runsDir, { recursive: true });
+	const path = join(runsDir, `${runId}.jsonl`);
+	const writer = new JournalWriter(path, 1);
+	const base = { type: "run.created", runId, rootSessionId: SID, workflowName: "looper", displayScriptPath: "/display-only/looper.js", scriptSource: "log('x');", args: {} } as unknown as PendingEvent;
+	await writer.append(base);
+	await writer.append({ type: "run.interrupted", cause: "shutdown", reason: "probe" } as PendingEvent);
+	await writer.flush();
+	return path;
+}
+
+function writeCorruptedJournal(runsDir: string, runId: string): string {
+	mkdirSync(runsDir, { recursive: true });
+	const path = join(runsDir, `${runId}.jsonl`);
+	// 中段损坏（seq 断档）——折叠硬拒的形态
+	const first = JSON.stringify({ v: 1, seq: 1, ts: 1, type: "run.created", runId, rootSessionId: SID, workflowName: "x", displayScriptPath: "/x.js", scriptSource: "", args: {} });
+	const broken = JSON.stringify({ v: 1, seq: 3, ts: 3, type: "run.logged", level: "log", message: "gap" });
+	writeFileSync(path, `${first}\n${broken}\n`, "utf8");
+	return path;
+}
+
+// ── session JSONL 条目（送达痕迹 / 投递日志判据事实源） ─────────────────────────
+
+function notifyEntry(notifyId: string): string {
+	return JSON.stringify({ type: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, content: "x", display: true, details: { notifyId } });
+}
+
+function ackEntry(id: string): string {
+	return JSON.stringify({ type: "custom", customType: "delivery-port-ack", data: { v: 2, id, outcome: "delivered" } });
+}
+
+function outboxEntry(id: string, collectKey?: string[]): string {
+	return JSON.stringify({
 		type: "custom",
-		customType: WORKFLOW_RECORD_CUSTOM_TYPE,
-		data: {
-			v: 2,
-			kind: "registered",
-			runId,
-			workflowName: "review",
-			scriptName: "review",
-			slug: "review",
-			startedAt: 1,
-			recordPath,
-		},
+		customType: "delivery-port-outbox",
+		data: { v: 2, id, timing: "steer", payload: { kind: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, content: "x", display: true }, recordedAt: 1, ...(collectKey !== undefined ? { collectKey } : {}) },
+	});
+}
+
+/** 可控投递桩：受理（deliverAccepted）或连续 rejected。 */
+function stubPort(deliverResults: Array<"accepted" | "rejected">): { calls: Array<{ envelope: Record<string, unknown>; options: unknown }> } {
+	const calls: Array<{ envelope: Record<string, unknown>; options: unknown }> = [];
+	let index = 0;
+	deliveryStub.port = {
+		deliver: vi.fn((envelope: Record<string, unknown>, options: unknown) => {
+			calls.push({ envelope, options });
+			const outcome = deliverResults[Math.min(index, deliverResults.length - 1)];
+			index += 1;
+			return outcome === "accepted" ? { kind: "accepted" as const } : { kind: "rejected" as const, reason: "persist-failed" };
+		}),
 	};
+	return { calls };
 }
 
-function settledEntry(runId: string): unknown {
-	return {
-		type: "custom",
-		customType: WORKFLOW_RECORD_CUSTOM_TYPE,
-		data: { v: 2, kind: "settled", runId, reason: "completed", outcome: "done", settledAt: 2, callCount: 1, usedTokens: 0 },
-	};
-}
-
-function notifyEntry(notifyId: string): unknown {
-	return {
-		type: "custom",
-		customType: WORKFLOW_RESULT_CUSTOM_TYPE,
-		content: "x",
-		display: true,
-		details: { notifyId, runId: "unrelated", name: "x", status: "done", traceLength: 1 },
-	};
-}
-
-function outboxEntry(id: string, collectKey?: string[]): unknown {
-	return {
-		type: "custom",
-		customType: OUTBOX_CUSTOM_TYPE,
-		data: {
-			v: 2,
-			id,
-			timing: "steer",
-			payload: { kind: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, content: "x", display: true },
-			recordedAt: 1,
-			...(collectKey !== undefined ? { collectKey } : {}),
-		},
-	};
-}
-
-function ackEntry(id: string): unknown {
-	return { type: "custom", customType: ACK_CUSTOM_TYPE, data: { v: 2, id, outcome: "delivered" } };
-}
-
-/** 编排 deps 最小形态：终局事实注入 + 聚合重建注入（零真盘）。 */
-function makeDeps(entries: unknown[], opts?: { settlement?: unknown; runs?: unknown[]; sessionFile?: string }) {
+/** deps 组装（runs 目录锚 = dataDir 推导；sessionFile 缺省落无通知条目的空文件）。 */
+function makeDeps(dataDir: string, sessionLines: string[], opts: { rootSessionId?: string; notifiedRunIds?: Set<string>; sessionFile?: string } = {}) {
+	const sessionFile = join(dataDir, "session.jsonl");
+	writeFileSync(sessionFile, sessionLines.length > 0 ? `${sessionLines.join("\n")}\n` : "", "utf8");
 	return {
 		reason: "test",
-		pi: { sendMessage: vi.fn() },
-		entries,
-		sessionFile: opts?.sessionFile, // undefined = no-persist 退化内存账（现状行为）
-		notifiedRunIds: new Set<string>(),
-		// 显式传 settlement: undefined = 「终局事实缺席」形态（in 判定不回退默认值）
-		settledRecordOf: vi.fn(() =>
-			opts && "settlement" in opts ? opts.settlement : { outcome: "done", settledAt: 1 },
-		),
-		loadRuns: vi.fn(async () => opts?.runs ?? [makeRun("wf-1")]),
+		pi: {} as never,
+		entries: [],
+		sessionFile,
+		// 显式 sid：测试进程不经过 initSession（进程级锚未绑定），对账必须参数化锚定。
+		rootSessionId: opts.rootSessionId ?? SID,
+		...(opts.notifiedRunIds !== undefined ? { notifiedRunIds: opts.notifiedRunIds } : {}),
 	};
 }
 
-function makeRun(runId: string) {
-	return {
-		runId,
-		spec: { scriptName: "review" },
-		state: {
-			trace: { toArray: () => [{ stepIndex: 0, agent: "reviewer", task: "", model: "", status: "completed", startedAt: "" }] },
-			scriptResult: undefined,
-		},
-	};
-}
+describe("workflow notify reconcile（直扫 workflow/runs/*.jsonl）", () => {
+	let dataDir: string;
 
-// ── 骨架真值表已随判据链收编迁 @zhushanwen/pi-delivery-port
-// reconcile-judgement.test.ts 单点锁定（三域物理对拍副本退役）；本文件只锁
-// 域侧「域事实 → 布尔」映射与编排行为 ──
-
-// ── manifest 面（SC11）──
-
-describe("collectRegisteredWorkflowRuns（manifest 面定界——loadAll 发现通道同源）", () => {
-	it("v2 注册条目提取 runId + recordPath；settled 条目/畸形条目/词表外条目跳过", () => {
-		const runs = collectRegisteredWorkflowRuns([
-			registeredEntry("wf-a"),
-			settledEntry("wf-b"),
-			{ type: "custom", customType: WORKFLOW_RECORD_CUSTOM_TYPE, data: { broken: true } },
-			{ type: "custom", customType: "pending:register", data: { id: "x", type: "workflow" } }, // 域外条目
-			null,
-		]);
-		expect(runs).toEqual([{ runId: "wf-a", recordPath: `/runs/wf-a${RUN_EVENTS_SUFFIX}` }]);
+	beforeEach(() => {
+		dataDir = mkdtempSync(join(tmpdir(), "wf-reconcile-"));
+		process.env.TAIJI_AGENT_DATA_DIR = dataDir;
+		deliveryStub.port = null;
+		loggerMock.warn.mockClear();
 	});
 
-	it("recordPath 锚点后缀防旧形态（旧 journal 锚点 = 历史 run，与 loadAll 同款跳过）", () => {
-		const runs = collectRegisteredWorkflowRuns([
-			registeredEntry("wf-legacy", "/runs/wf-legacy.events.jsonl"),
-			registeredEntry("wf-new"),
-		]);
-		expect(runs).toEqual([{ runId: "wf-new", recordPath: `/runs/wf-new${RUN_EVENTS_SUFFIX}` }]);
-	});
-});
-
-// ── 送达痕迹 / 投递日志承载 ──
-
-describe("送达痕迹与投递日志承载收集器", () => {
-	it("collectDeliveredWorkflowNotifyIds 双通道（details.notifyId / details.deliveryId），域外 customType 不收", () => {
-		const ids = collectDeliveredWorkflowNotifyIds([
-			notifyEntry("wf-done:wf-a"),
-			{ type: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, details: { deliveryId: "wf-done:wf-b" } },
-			{ type: "custom", customType: "other-notify", details: { notifyId: "wf-done:wf-c" } }, // 域外不收
-		]);
-		expect(ids.has("wf-done:wf-a")).toBe(true);
-		expect(ids.has("wf-done:wf-b")).toBe(true);
-		expect(ids.has("wf-done:wf-c")).toBe(false);
+	afterEach(() => {
+		delete process.env.TAIJI_AGENT_DATA_DIR;
+		rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	});
 
-	// collectJournaledDeliveryIds 行为锁（id ∪ collectKey 展开 / ack 并入 / 畸形跳过）
-	// 已随判据链收编迁 @zhushanwen/pi-delivery-port reconcile-judgement.test.ts
-	// 单点锁定；域侧经编排用例（id / collectKey 双通道抵消）覆盖组合行为。
+	it("终局 run 直扫补投：契约载荷全字段 + 幂等键 wf-done:<runId> + collectKey 申报", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const runId = "wf2-1700000000001-0000000000aa";
+		await writeTerminalJournal(runsDir, runId, { outcome: "done", scriptResult: { ok: true } });
+		const { calls } = stubPort(["accepted"]);
 
-	it("buildDoneNotifyId（RL8 同族：补投与主路径同幂等键构造）", () => {
-		expect(buildDoneNotifyId("wf-a")).toBe("wf-done:wf-a");
-	});
-});
-
-// ── 编排：预检短路 / 幂等收敛 / 终局事实核 / 域过滤构造性 ──
-
-describe("runNotifyReconcileMaintenance 编排", () => {
-	it("正类：registered + 无痕迹无承载 + 终局帧在 + 聚合重建 → 恰 1 补投（notifyDone 出口被调）", async () => {
-		const deps = makeDeps(
-			[registeredEntry("wf-1"), settledEntry("wf-1")],
-			{ runs: [makeRun("wf-1")] },
-		);
-		const result = await runNotifyReconcileMaintenance(deps);
+		const result = await runNotifyReconcileMaintenance(makeDeps(dataDir, []));
 		expect(result.scanned).toBe(1);
-		expect(result.candidates).toBe(1);
-		expect(result.redelivered).toEqual(["wf-1"]);
-		expect(vi.mocked(notifyDone)).toHaveBeenCalledTimes(1);
-		const args = vi.mocked(notifyDone).mock.calls[0]!;
-		expect(args[1]).toBe("wf-1"); // runId
-		expect(args[4]).toBe("/runs"); // artifactsDir = recordPath 锚点目录（dirname）
-		expect(args[5]).toEqual({ outcome: "done", settledAt: 1 }); // settlement 直通
-	});
+		expect(result.terminal).toBe(1);
+		expect(result.redelivered).toEqual([runId]);
 
-	it("送达痕迹命中 → 零补投（skippedDelivered）", async () => {
-		const deps = makeDeps([registeredEntry("wf-1"), notifyEntry("wf-done:wf-1")]);
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.redelivered).toEqual([]);
-		expect(result.skippedDelivered).toEqual(["wf-1"]);
-		expect(deps.loadRuns).not.toHaveBeenCalled(); // 预检短路：痕迹抵消后零 record 读
-	});
-
-	it("投递日志承载命中（id / collectKey 双通道）→ 零补投", async () => {
-		const idCase = await runNotifyReconcileMaintenance(
-			makeDeps([registeredEntry("wf-1"), outboxEntry("wf-done:wf-1")]),
-		);
-		expect(idCase.redelivered).toEqual([]);
-		expect(idCase.skippedJournaled).toEqual(["wf-1"]);
-
-		const keyCase = await runNotifyReconcileMaintenance(
-			makeDeps([registeredEntry("wf-2"), outboxEntry("unrelated-entry", ["wf-2"])]),
-		);
-		expect(keyCase.redelivered).toEqual([]);
-		expect(keyCase.skippedJournaled).toEqual(["wf-2"]);
-	});
-
-	it("预检短路：无注册条目（或全部被抵消）→ loadRuns 零调用（record 读零成本——常态边沿）", async () => {
-		const emptyDeps = makeDeps([]);
-		const empty = await runNotifyReconcileMaintenance(emptyDeps);
-		expect(empty.candidates).toBe(0);
-		expect(emptyDeps.loadRuns).not.toHaveBeenCalled();
-
-		const suppressedDeps = makeDeps([registeredEntry("wf-1"), ackEntry("wf-done:wf-1")]);
-		const allSuppressed = await runNotifyReconcileMaintenance(suppressedDeps);
-		expect(allSuppressed.candidates).toBe(0);
-		expect(suppressedDeps.loadRuns).not.toHaveBeenCalled();
-	});
-
-	it("终局事实缺席（settledRecordOf undefined：流缺失/损坏/无终局帧）→ skippedNotTerminal 保守 miss，不补投", async () => {
-		const deps = makeDeps([registeredEntry("wf-1")], { settlement: undefined });
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.candidates).toBe(1);
-		expect(result.redelivered).toEqual([]);
-		expect(result.skippedNotTerminal).toEqual(["wf-1"]);
-		expect(vi.mocked(notifyDone)).not.toHaveBeenCalled();
-	});
-
-	it("幂等收敛：补投受理后（outbox 条目落盘）下一边沿零补投", async () => {
-		const entries = [registeredEntry("wf-1")];
-		const first = await runNotifyReconcileMaintenance(makeDeps(entries));
-		expect(first.redelivered).toEqual(["wf-1"]);
-		const second = await runNotifyReconcileMaintenance(makeDeps([...entries, outboxEntry("wf-done:wf-1")]));
-		expect(second.redelivered).toEqual([]);
-		expect(second.skippedJournaled).toEqual(["wf-1"]);
-	});
-
-	it("域过滤构造性：pending:register 的 workflow 条目（跨域混装形态）不进候选源——manifest 面只认 workflow-record customType", async () => {
-		const result = await runNotifyReconcileMaintenance(
-			makeDeps([
-				{ type: "custom", customType: "pending:register", data: { id: "wf-1", type: "workflow", name: "wf-1" } },
-				{ type: "custom", customType: "pending:unregister", data: { id: "wf-1", reason: "completed" } },
-			]),
-		);
-		expect(result.scanned).toBe(0);
-		expect(result.candidates).toBe(0);
-	});
-
-	it("多 run 批量：终局与在途混合（一个终局一个未终局）→ 恰补投终局者", async () => {
-		const deps = makeDeps(
-			[registeredEntry("wf-a"), registeredEntry("wf-b")],
-			{
-				runs: [makeRun("wf-a"), makeRun("wf-b")],
-				settlement: undefined, // 默认 settlement 桩恒返回——改用按 runId 分流桩
-			},
-		);
-		deps.settledRecordOf.mockImplementation((runId: string) =>
-			runId === "wf-a" ? { outcome: "done", settledAt: 1 } : undefined, // wf-b 无终局帧
-		);
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.redelivered).toEqual(["wf-a"]);
-		expect(result.skippedNotTerminal).toEqual(["wf-b"]);
-	});
-
-	it("loadRuns 抛错（store 损坏穿透）→ 编排整体吞掉记 warn 不上抛（对账失败无害，下一边沿幂等重查）", async () => {
-		const deps = makeDeps([registeredEntry("wf-1")]);
-		deps.loadRuns.mockRejectedValue(new Error("record stream corrupted"));
-		await expect(runNotifyReconcileMaintenance(deps)).resolves.toMatchObject({ candidates: 1, redelivered: [] });
-	});
-});
-
-// ── A1 产品缺陷修复回归（域侧同构）：判据事实源磁盘化 ──
-// 缺陷链（与 bash 域范本同构，范本 = base-tool-enhance pending-reconcile.test.ts
-// 「disk-fact journal source」describe）：pi SessionManager._appendEntry 先
-// fileEntries.push 后 _persist、persist 失败（真机注入形态 = session JSONL
-// chmod 0444，EACCES 挡写不挡读）无回滚 → 幽灵内存 entry（内存账在册、JSONL 无
-// 行）；判据曾消费 getEntries() 内存账 → delivered/journaled 误真 → 补投静默失效。
-// 修复后事实源 = session JSONL 落盘条目（deps.sessionFile，workflow-events.ts 经
-// getSessionFile() 传入）；manifest 面（候选源）同盘上口径。单测模拟形态 = 内存
-// entries 与磁盘文件不一致（幽灵态的定义特征），与真机 chmod 注入同族（同是
-// 「内存有、盘上无」的产物）。journal 面（settledRecordOf/loadRuns）独立磁盘文件
-// 不受幽灵态影响，注入桩原样。
-describe("判据事实源磁盘化（幽灵内存 entry 回归，A1 域侧同构修复）", () => {
-	const DATA_DIR = mkdtempSync(join(tmpdir(), "wf-reconcile-"));
-	const SESSION_FILE = join(DATA_DIR, "session.jsonl");
-
-	/** 写 session JSONL（pi _persist 落盘形态：每条 entry 一行 JSON.stringify）。 */
-	function writeSessionFile(lines: unknown[]): void {
-		mkdirSync(DATA_DIR, { recursive: true });
-		writeFileSync(SESSION_FILE, lines.map((l) => JSON.stringify(l)).join("\n") + (lines.length > 0 ? "\n" : ""));
-	}
-
-	it("幽灵 in-memory outbox entry（内存有、盘上无）→ 补投发生（A1 回归本体）", async () => {
-		// 磁盘事实：JSONL 只含注册条目（EACCES 实况——outbox persist 被挡，盘上无
-		// 该键任何受理行）；内存账多一条幽灵 outbox entry
-		writeSessionFile([registeredEntry("wf-1")]);
-		const ghostEntries = [registeredEntry("wf-1"), outboxEntry("wf-done:wf-1")];
-		const deps = makeDeps(ghostEntries, { sessionFile: SESSION_FILE });
-
-		const result = await runNotifyReconcileMaintenance(deps);
-		// 幽灵 journaled 不再误真：补投放行（内存账口径曾沿幽灵态静默吞补投）
-		expect(result.redelivered).toEqual(["wf-1"]);
-		expect(vi.mocked(notifyDone)).toHaveBeenCalledTimes(1);
-	});
-
-	it("幽灵 delivered trace（内存通知条目、盘上无）→ 补投发生（delivered 事实读盘）", async () => {
-		writeSessionFile([registeredEntry("wf-1")]);
-		const ghostEntries = [registeredEntry("wf-1"), notifyEntry("wf-done:wf-1")];
-		const deps = makeDeps(ghostEntries, { sessionFile: SESSION_FILE });
-
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.redelivered).toEqual(["wf-1"]);
-	});
-
-	it("outbox entry 在盘上 → 零补投（journaled 读盘正命中，磁盘事实正向抵消）", async () => {
-		// entries 形态 = 重启后内存账从盘重建的一致形态（内存账 ⊇ 盘上条目是运行时
-		// 构造性前提——人工构造「内存空、盘上有」会撞内存预检短路早退，非真实形态）
-		const diskAndMemory = [registeredEntry("wf-1"), outboxEntry("wf-done:wf-1")];
-		writeSessionFile(diskAndMemory);
-		const deps = makeDeps(diskAndMemory, { sessionFile: SESSION_FILE });
-
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.redelivered).toEqual([]);
-		expect(result.skippedJournaled).toEqual(["wf-1"]);
-		expect(deps.loadRuns).not.toHaveBeenCalled(); // 短路保持：盘上抵消后零 record 读
-	});
-
-	it("幽灵 registered 条目（内存注册条目、盘上无）→ manifest 面按盘上口径 scanned=0，零补投（口径锁）", async () => {
-		// 口径锁（文件头「判据事实源磁盘化」段残余登记）：注册锚点落盘失败 = 持久化
-		// 断裂，重启后 manifest 面无从发现该 run——磁盘口径下候选不可见的保守 miss
-		writeSessionFile([]); // 盘上无任何注册条目
-		const deps = makeDeps([registeredEntry("wf-1")], { sessionFile: SESSION_FILE });
-
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.scanned).toBe(0);
-		expect(result.candidates).toBe(0);
-		expect(vi.mocked(notifyDone)).not.toHaveBeenCalled();
-	});
-
-	it("sessionFile 缺席（no-persist 形态）→ 退化内存账 + warn（现状行为；该形态无幽灵态，内存账即完整事实）", async () => {
-		// no-persist 形态 _persist no-op 恒成功：内存 outbox = 真受理 → 不补投
-		const inMemoryEntries = [registeredEntry("wf-1"), outboxEntry("wf-done:wf-1")];
-		const deps = makeDeps(inMemoryEntries); // 不传 sessionFile
-
-		const result = await runNotifyReconcileMaintenance(deps);
-		expect(result.redelivered).toEqual([]);
-		expect(result.skippedJournaled).toEqual(["wf-1"]);
-		expect(loggerMock.warn).toHaveBeenCalledWith(
-			expect.stringContaining("fell back to in-memory entries"),
-			expect.anything(),
-		);
-	});
-
-	it("session file 不可读（chmod 0000，读侧 EACCES）→ 盘事实按空 + warn（保守 miss，manifest 面与抵消事实同按空）", async () => {
-		writeSessionFile([registeredEntry("wf-1")]);
-		chmodSync(SESSION_FILE, 0o000);
-		const deps = makeDeps([registeredEntry("wf-1")], { sessionFile: SESSION_FILE });
-		try {
-			const result = await runNotifyReconcileMaintenance(deps);
-			// 读失败宽容口径（warn 即修复信号）：候选源与抵消事实同按空 → 零补投；
-			// 下一对账边沿环境修复后幂等重查
-			expect(result.redelivered).toEqual([]);
-			expect(loggerMock.warn).toHaveBeenCalledWith(
-				expect.stringContaining("disk entries treated as empty"),
-				expect.anything(),
-			);
-		} finally {
-			chmodSync(SESSION_FILE, 0o644);
-		}
-	});
-});
-
-// ── readSessionFileEntries 容错段已随判据链收编迁 @zhushanwen/pi-delivery-port
-// reconcile-judgement.test.ts 单点锁定（三域物理副本退役）；域侧经「session file
-// 不可读 → 盘事实按空 + warn」编排用例覆盖组合行为。──
-
-// ── A15 缺陷修复回归：补投出口按 notifyDone 受理结果分流 ──
-// 缺陷形态（A15 真机 6 红实证）：主路径 rejected 被 runSettledEffects 无条件
-// track 进去重窗口 → 补投 notifyDone 幂等早退静默返回 → 编排 reconciled 日志
-// 照打（受理假象）——port 侧零受理行、消息从未出站。修复后编排按返回值分流：
-// false（未受理）不计 redelivered + warn 留痕（修复信号）；true 才计受理。
-describe("补投出口受理分流（A15 缺陷修复回归）", () => {
-	it("notifyDone 返回 false（主投与单次重提均 rejected 等受理未发生形态）→ 不计 redelivered + warn 留痕（受理假象防线）", async () => {
-		vi.mocked(notifyDone).mockReturnValueOnce(false);
-		const deps = makeDeps([registeredEntry("wf-1")]);
-
-		const result = await runNotifyReconcileMaintenance(deps);
-
-		expect(vi.mocked(notifyDone)).toHaveBeenCalledTimes(1);
-		// 未受理不计 redelivered：受理日志与真实受理一致（A15 的「reconciled 照打」
-		// 假阳性不再发生）
-		expect(result.redelivered).toEqual([]);
-		expect(loggerMock.warn).toHaveBeenCalledWith(
-			expect.stringContaining("redelivery not accepted"),
-			expect.objectContaining({ detail: expect.objectContaining({ runId: "wf-1", notifyId: "wf-done:wf-1" }) }),
-		);
-		expect(loggerMock.debug).not.toHaveBeenCalledWith(
-			"workflow notify reconciled via delivery port",
-			expect.anything(),
-		);
-	});
-
-	it("notifyDone 返回 true（受理）→ redelivered 计入 + 受理 debug 照打", async () => {
-		const deps = makeDeps([registeredEntry("wf-1")]);
-
-		const result = await runNotifyReconcileMaintenance(deps);
-
-		expect(result.redelivered).toEqual(["wf-1"]);
-		expect(loggerMock.debug).toHaveBeenCalledWith("workflow notify reconciled via delivery port", {
-			detail: { reason: "test", runId: "wf-1", notifyId: "wf-done:wf-1" },
+		expect(calls).toHaveLength(1);
+		const envelope = calls[0]?.envelope as {
+			id: string;
+			payload: { customType: string; content: string; display: boolean; details: Record<string, unknown> };
+		};
+		expect(envelope.id).toBe(buildDoneNotifyId(runId));
+		expect(envelope.payload.customType).toBe(WORKFLOW_RESULT_CUSTOM_TYPE);
+		expect(envelope.payload.display).toBe(true);
+		expect(envelope.payload.content).toContain(`Workflow 'review' finished: done`);
+		const details = envelope.payload.details;
+		expect(details).toMatchObject({
+			runId,
+			name: "review",
+			status: "done",
+			reason: "completed",
+			notifyId: buildDoneNotifyId(runId),
+			outcome: "done",
 		});
+		expect(details.traceLength).toBe(1);
+		expect(String(details.eventsJournalPath)).toContain(`${runId}.jsonl`);
+		// collectKey 债权申报 = runId（result-collect 归并口径单点）
+		expect(calls[0]?.options).toEqual({ collectKey: [runId] });
+	});
+
+	it("非终局与损坏 journal：skippedNotTerminal 保守跳过，损坏文件零写入", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const interruptedId = "wf2-1700000000002-0000000000bb";
+		const corruptedId = "wf2-1700000000003-0000000000cc";
+		await writeInterruptedJournal(runsDir, interruptedId);
+		writeCorruptedJournal(runsDir, corruptedId);
+		stubPort(["accepted"]);
+
+		const result = await runNotifyReconcileMaintenance(makeDeps(dataDir, []));
+		expect(result.scanned).toBe(2);
+		expect(result.terminal).toBe(0);
+		expect(result.candidates).toBe(0);
+		expect(result.skippedNotTerminal.sort()).toEqual([corruptedId, interruptedId].sort());
+	});
+
+	it("送达痕迹命中（session JSONL notifyId 条目）→ skippedDelivered 零投递", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const runId = "wf2-1700000000004-0000000000dd";
+		await writeTerminalJournal(runsDir, runId);
+		const { calls } = stubPort(["accepted"]);
+
+		const result = await runNotifyReconcileMaintenance(makeDeps(dataDir, [notifyEntry(buildDoneNotifyId(runId))]));
+		expect(result.skippedDelivered).toEqual([runId]);
+		expect(result.redelivered).toEqual([]);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("投递日志承载命中（outbox/ack 条目双通道）→ skippedJournaled", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const runId = "wf2-1700000000005-0000000000ee";
+		await writeTerminalJournal(runsDir, runId);
+		const notifyId = buildDoneNotifyId(runId);
+		stubPort(["accepted"]);
+
+		const viaOutboxCollectKey = await runNotifyReconcileMaintenance(
+			makeDeps(dataDir, [outboxEntry("ob-1", [runId])]),
+		);
+		expect(viaOutboxCollectKey.skippedJournaled).toEqual([runId]);
+
+		const viaAckId = await runNotifyReconcileMaintenance(
+			makeDeps(dataDir, [ackEntry(notifyId)]),
+		);
+		expect(viaAckId.skippedJournaled).toEqual([runId]);
+	});
+
+	it("进程内通知窗口命中 → skippedDelivered（同 factory 去重窗）", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const runId = "wf2-1700000000006-0000000000ff";
+		await writeTerminalJournal(runsDir, runId);
+		stubPort(["accepted"]);
+
+		const result = await runNotifyReconcileMaintenance(
+			makeDeps(dataDir, [], { notifiedRunIds: new Set([runId]) }),
+		);
+		expect(result.skippedDelivered).toEqual([runId]);
+		expect(result.redelivered).toEqual([]);
+	});
+
+	it("投递 rejected（主投 + 单次重提均拒）→ 不计 redelivered（下一对账边沿重查）", async () => {
+		const runsDir = runsDirOf(dataDir);
+		const runId = "wf2-1700000000007-0000000000aa";
+		await writeTerminalJournal(runsDir, runId);
+		const { calls } = stubPort(["rejected"]);
+
+		const result = await runNotifyReconcileMaintenance(makeDeps(dataDir, []));
+		expect(result.redelivered).toEqual([]);
+		// 主投 + 立即单次重提 = 恰两次调用（RL10 单次停止位）
+		expect(calls).toHaveLength(2);
+	});
+
+	it("显式 rootSessionId 依赖：候选源按参数 sid 锚定 runs 目录（跨实例加载安全语义）", async () => {
+		// 同 dataDir 下两个 sid 树：显式 sid 指向 other 树 → 只扫 other 树（本 session
+		// 树的同名终局 run 不进候选）。
+		const otherRunId = "wf2-1700000000008-0000000000aa";
+		const ownRunId = "wf2-1700000000009-0000000000bb";
+		await writeTerminalJournal(runsDirOf(dataDir, "wf2-other-root"), otherRunId);
+		await writeTerminalJournal(runsDirOf(dataDir), ownRunId);
+		stubPort(["accepted"]);
+
+		const result = await runNotifyReconcileMaintenance(
+			makeDeps(dataDir, [], { rootSessionId: "wf2-other-root" }),
+		);
+		expect(result.scanned).toBe(1);
+		expect(result.redelivered).toEqual([otherRunId]);
+		expect(result.redelivered).not.toContain(ownRunId);
+	});
+
+	it("collectDeliveredWorkflowNotifyIds：notifyId / deliveryId 双通道精确收，content 不收", () => {
+		// 函数消费解析后的 entry 对象（磁盘行 JSON.parse 后形态）
+		const entries = [
+			JSON.parse(notifyEntry("wf-done:r1")) as unknown,
+			{ type: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, details: { deliveryId: "dlv-9" } },
+			{ type: "custom", customType: WORKFLOW_RESULT_CUSTOM_TYPE, content: "mentions wf-done:r2 in text" },
+			{ type: "custom", customType: "other", details: { notifyId: "wf-done:r3" } },
+		].map((entry) => JSON.parse(JSON.stringify(entry)));
+		const ids = collectDeliveredWorkflowNotifyIds(entries);
+		expect(ids.has("wf-done:r1")).toBe(true);
+		expect(ids.has("dlv-9")).toBe(true);
+		expect(ids.has("wf-done:r2")).toBe(false);
+		expect(ids.has("wf-done:r3")).toBe(false);
+	});
+
+	it("失败吞掉记 warn：runs 目录不可解析（锚未绑且无显式 sid）→ 空结果不抛", async () => {
+		delete process.env.TAIJI_AGENT_DATA_DIR;
+		// dataDir=rig 已不被 env 锚定 → resolveSessionStoreBase 回落宿主 dataRoot（本机
+		// 不存在该 sid 树）→ 扫描空集；函数不抛（对账失败无害纪律）
+		const result: NotifyReconcileResult = await runNotifyReconcileMaintenance(
+			makeDeps(dataDir, [], { rootSessionId: SID }),
+		);
+		expect(result.redelivered).toEqual([]);
+		expect(result.scanned).toBe(0);
 	});
 });

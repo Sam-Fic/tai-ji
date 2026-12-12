@@ -213,6 +213,7 @@ ALLOWLIST: dict[str, str] = {
     "scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉕）",
     "scripts/probes/workflow-redesign/t2-lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉕）",
     "scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉕）",
+    "scripts/probes/workflow-redesign/b11-lib.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本与 mock models.json fixture（登记表 §4 ㉕）",
 }
 
 # ---------------------------------------------------------------------------

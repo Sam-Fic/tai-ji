@@ -14,7 +14,7 @@ import { buildWorkerScript, type WorkerDataPayload } from "./worker-script-build
 
 /** Worker → Host 出站消息（判别联合，7 条协议的 5 条出站成员）。 */
 export type WorkerOutboundMessage =
-	| { type: "step-call"; stepIndex: number; opts: unknown; phase?: string }
+	| { type: "step-call"; stepIndex: number; opts: unknown; phase?: string; pendingIndexes?: number[] }
 	| { type: "phase"; phase: string }
 	| { type: "log"; level: "log" | "warn" | "error"; message: string }
 	| { type: "return"; value: unknown }
@@ -111,7 +111,13 @@ function asOutboundMessage(raw: unknown): WorkerOutboundMessage | undefined {
 	switch (record.type) {
 		case "step-call":
 			if (typeof record.stepIndex !== "number") return undefined;
-			return { type: "step-call", stepIndex: record.stepIndex, opts: record.opts, ...(typeof record.phase === "string" ? { phase: record.phase } : {}) };
+			return {
+				type: "step-call",
+				stepIndex: record.stepIndex,
+				opts: record.opts,
+				...(typeof record.phase === "string" ? { phase: record.phase } : {}),
+				...(Array.isArray(record.pendingIndexes) ? { pendingIndexes: record.pendingIndexes.filter((n): n is number => typeof n === "number") } : {}),
+			};
 		case "phase":
 			if (typeof record.phase !== "string") return undefined;
 			return { type: "phase", phase: record.phase };

@@ -6,13 +6,12 @@
 //   - 同 branch 覆盖（去重）
 //   - 文件不存在 / 损坏 / IO 错误的降级
 //   - 原子写（.tmp → rename）
-//   - 锁内 RMW：每次变更先取 proper-lockfile 锁、锁不可用时降级无锁 RMW
+//   - 锁内 RMW：每次变更先取 shared/file-lock 中立目录锁、锁不可用时降级无锁 RMW
 //
-// 锁的测法（判据三档之①：同步逻辑）：proper-lockfile 以确定性 FIFO 互斥桩替换
-// （见下方 lockStub）——临界区的进入顺序由调用顺序构造，互斥与降级分支由此变为
-// 可同步断言的逻辑，不依赖真实持锁时长与重试退避（满并行 + 系统余载下无稳定上界）。
-// 两个真实 OS 进程之间的跨进程真互斥不属本层：并入 packages/runtime 的
-// file-lock-parity（同一磁盘协议的集成探针，CI-only）。
+// 锁的测法（判据三档之①：同步逻辑）：shared/file-lock 的 acquireLockSync 以确定性
+// 互斥桩替换（见下方 lockStub）——锁获取/释放事件与失败形态由此变为可同步断言的
+// 逻辑。锁协议本体（mkdir 原子性 / 属主死亡 CAS 接管）不属本层：由
+// workflow2/__tests__/file-lock.test.ts 的跨进程真锁集成测试承载。
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -32,76 +31,52 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 /**
- * 确定性 proper-lockfile 桩：FIFO 互斥 + 可注入的两种失败形态。
+ * 确定性 shared/file-lock 桩：事件记录 + 可注入失败形态。
  *
- * - FIFO：第 n 次 lock() 的获取完成排在前一次 release 之后（await 队尾），
- *   临界区顺序 = 调用顺序，满并行下也逐字节可预期；
- * - 记录 acquire/release 事件与 options（锁协议参数断言用；proper-lockfile 在目标
- *   路径后追加 `.lock` 作为磁盘锁文件，事件记的是追加后的实际锁路径）；
- * - failNextLock：下一次获取抛错（模拟 retries 耗尽的 ELOCKED）；
- * - compromiseNextLock：下一次获取时先触发 onCompromised（模拟锁被 stale 夺取）。
+ * - acquireLockSync 是同步临界区（锁内 RMW 毫秒级），JS 单线程下并发 mutate 的
+ *   临界区天然串行——桩只需记录 acquire/release 事件序与持有峰值；
+ * - 事件记的 file = 目标路径追加 `.lock`（与真锁的磁盘锁目录路径同形）；
+ * - failNextLock：下一次获取抛 ELOCKED（锁被其他进程持有 → 调用方降级无锁 RMW）。
  */
 const lockStub = vi.hoisted(() => {
   type LockEvent = { kind: "acquire" | "release"; file: string };
   const events: LockEvent[] = [];
-  const options: Array<Record<string, unknown>> = [];
-  let queueTail: Promise<void> = Promise.resolve();
   let holders = 0;
   let maxHolders = 0;
   let failWith: (Error & { code?: string }) | null = null;
-  let compromiseOnAcquire = false;
-  const lock = vi.fn(async (targetFile: string, opts: { onCompromised?: (err: Error) => void }) => {
-    const prev = queueTail;
-    let openGate!: () => void;
-    queueTail = new Promise<void>((resolve) => {
-      openGate = resolve;
-    });
-    await prev; // FIFO：前一临界区释放后才算获取成功
+  const acquireLockSync = vi.fn((targetFile: string): (() => void) => {
     if (failWith !== null) {
       const err = failWith;
       failWith = null;
-      openGate();
       throw err;
     }
-    if (compromiseOnAcquire) {
-      compromiseOnAcquire = false;
-      opts.onCompromised?.(new Error("lock compromised by stale takeover"));
-    }
     events.push({ kind: "acquire", file: `${targetFile}.lock` });
-    options.push(opts as unknown as Record<string, unknown>);
     holders += 1;
     maxHolders = Math.max(maxHolders, holders);
     let released = false;
-    return async (): Promise<void> => {
+    return (): void => {
       if (released) return;
       released = true;
       holders -= 1;
       events.push({ kind: "release", file: `${targetFile}.lock` });
-      openGate();
     };
   });
   return {
-    lock,
+    acquireLockSync,
     events,
-    options,
     maxHolders: (): number => maxHolders,
     reset(): void {
       events.length = 0;
-      options.length = 0;
       holders = 0;
       maxHolders = 0;
       failWith = null;
-      compromiseOnAcquire = false;
     },
     failNextLock(err: Error & { code?: string }): void {
       failWith = err;
     },
-    compromiseNextLock(): void {
-      compromiseOnAcquire = true;
-    },
   };
 });
-vi.mock("proper-lockfile", () => ({ default: { lock: lockStub.lock } }));
+vi.mock("../../shared/file-lock.ts", () => ({ acquireLockSync: lockStub.acquireLockSync }));
 
 function makeEntry(overrides: Partial<WorktreeEntry> = {}): WorktreeEntry {
   return {
@@ -220,7 +195,7 @@ describe("WorktreeRegistry", () => {
   });
 
   describe("D5a 锁内 RMW（写方并发不丢条目）", () => {
-    it("add/remove 每次变更都先取锁：锁路径 = <worktrees.json>.lock，协议参数锁定", async () => {
+    it("add/remove 每次变更都先取锁：锁路径 = <worktrees.json>.lock", async () => {
       await registry.add(makeEntry({ branch: "pi-sub-wire-add" }));
       await registry.remove("pi-sub-wire-add");
 
@@ -230,11 +205,6 @@ describe("WorktreeRegistry", () => {
         { kind: "acquire", file: `${registryFile}.lock` },
         { kind: "release", file: `${registryFile}.lock` },
       ]);
-      // 协议参数（与 runtime 侧 / extension 侧同一磁盘协议对齐）：目标文件不存在也可锁 +
-      // stale 禁用（时间夺锁已删——锁冲突 = ELOCKED 直接报错）。改任一值即失去互斥。
-      expect(lockStub.options).toHaveLength(2);
-      expect(lockStub.options[0]).toMatchObject({ realpath: false, stale: 0, retries: 0 });
-      expect(typeof lockStub.options[0]?.onCompromised).toBe("function");
     });
 
     it("两个 registry 实例并发各 add：临界区串行、条目零丢失（锁内 RMW 不互相覆盖）", async () => {
@@ -305,20 +275,15 @@ describe("WorktreeRegistry", () => {
       expect(lockStub.events).toEqual([]);
     });
 
-    it("锁被 stale 夺取（onCompromised）→ 临界区执行前抛错 → 降级无锁 RMW 仍生效", async () => {
-      lockStub.compromiseNextLock();
+    it("锁获取抛非 ELOCKED 错误 → 同样降级无锁 RMW（mutate 不 reject）", async () => {
+      lockStub.failNextLock(new Error("mkdir failed: disk full"));
 
-      await expect(registry.add(makeEntry({ branch: "pi-sub-compromised" }))).resolves.toBeUndefined();
+      await expect(registry.add(makeEntry({ branch: "pi-sub-ioerr" }))).resolves.toBeUndefined();
 
-      expect(registry.load().map((e) => e.branch)).toEqual(["pi-sub-compromised"]);
-      expect(String(loggerMock.warn.mock.calls.at(-1)?.[0])).toContain(
+      expect(registry.load().map((e) => e.branch)).toEqual(["pi-sub-ioerr"]);
+      expect(String(loggerMock.warn.mock.calls[0]?.[0])).toContain(
         "registry lock unavailable, degraded to lock-free RMW",
       );
-      // 夺取标记在 fn 执行前抛错，但 release 仍被调用（finally）——无悬挂临界区
-      expect(lockStub.events).toEqual([
-        { kind: "acquire", file: `${registryFile}.lock` },
-        { kind: "release", file: `${registryFile}.lock` },
-      ]);
     });
   });
 });

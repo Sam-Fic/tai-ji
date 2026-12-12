@@ -71,6 +71,7 @@ import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-c
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
 import { SubagentRecordContract as Contract71 } from "./subagent-record"
 import { ExtensionLogSubagentWorkflowContract as Contract72 } from "./subagent-workflow__log"
+import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
 import { SubagentStateWriteFailedContract as Contract75 } from "./subagent__state-write-failed"
@@ -199,6 +200,7 @@ export const CONTRACTS = {
   'workflow:log': { ...Contract91, id: 'workflow:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
+  'workflow2-tray:log': { ...Contract97, id: 'workflow2-tray:log' },
 } as const
 
 export type ContractCustomType = keyof typeof CONTRACTS
