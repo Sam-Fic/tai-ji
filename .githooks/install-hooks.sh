@@ -345,10 +345,11 @@ if [ -n "$FRONTEND_FILES" ]; then
     if [ "$SKIP_FRONTEND_LINT" != "1" ]; then
         echo -e "${BLUE}[INFO] 运行 ESLint 检查...${NC}"
 
-        # 后缀含 .tsx（tsconfig.typecheck-test.json 纳入的 *.test.tsx）；纯 .ts/.tsx 测试与 __tests__/**
-        # 下的 .ts 已被 taste-lint/base.mjs 的全局 ignores 排除——ESLint 对它们是空跑（每个文件仍付
-        # 解析成本），这里直接剔除；.vue 测试壳组件不在 ignores 内，保留检查
-        CHANGED_VUE_TS=$(echo "$FRONTEND_FILES" | grep -E "\.(vue|tsx?)$" | grep -vE '(/__tests__/.*\.tsx?$|\.(test|spec)\.[jt]sx?$)' || true)
+        # 后缀含 .tsx（tsconfig.typecheck-test.json 纳入的 *.test.tsx）；纯 .ts 测试与 __tests__/**
+        # 下的 .ts 已被 taste-lint/base.mjs 的全局 ignores 排除（**/*.test.ts / **/*.spec.ts /
+        # **/__tests__/**/*.ts，均 .ts 形态）——ESLint 对它们是空跑（每个文件仍付解析成本），这里
+        # 直接剔除；.tsx 测试与 .vue 测试壳组件不在 ignores 内，保留检查
+        CHANGED_VUE_TS=$(echo "$FRONTEND_FILES" | grep -E "\.(vue|tsx?)$" | grep -vE '(/__tests__/.*\.ts$|\.(test|spec)\.[jt]s$)' || true)
 
         if [ -n "$CHANGED_VUE_TS" ]; then
             ESLINT_FILES=$(echo "$CHANGED_VUE_TS" | tr '\n' ' ')
@@ -1637,7 +1638,6 @@ RUNTIME_BUNDLE_CHECKER="scripts/validate-runtime-bundle.sh"
 RUNTIME_SRC="packages/runtime/src"
 # 排除测试文件（与单源 TEST_FILE_RE 同口径）：runtime/src 下的 *.test.ts / *.spec.ts / __tests__/
 # 不进 runtime bundle（tsup 只打生产入口），单测提交不该触发 15–30s 的 bundle 构建验证
-RUNTIME_SRC_NONTST_RE='^packages/runtime/src/.*\.([cm]?[jt]sx?)$'
 RUNTIME_SRC_TEST_RE='(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)'
 RUNTIME_BUNDLE_VALIDATED=0
 
