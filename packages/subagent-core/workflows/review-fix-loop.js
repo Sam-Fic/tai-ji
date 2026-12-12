@@ -859,7 +859,6 @@ function freshState() {
     dormant: [],
     disputed: [],
     fixResults: [],
-    // 修复分组（并行 fix 派发计划）：optional——键缺失/空时 reconcileGroups 兜底
     knownRemaining: [],
     convergeStreak: 0,
     lastModifiedFiles: [],
