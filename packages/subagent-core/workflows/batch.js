@@ -2,7 +2,7 @@
 name: batch
 description: Dispatch a batch of independent subagent tasks concurrently and collect per-task outcomes (subagent_batch executor).
 phases:
-  - dispatch
+  - batch
 parameters:
   type: object
   properties:
@@ -48,7 +48,7 @@ const runLevelThinking = typeof $ARGS.thinkingLevel === "string" ? $ARGS.thinkin
 const limit = planBatch(tasks, $ARGS.maxConcurrency).limit;
 const slug = typeof $ARGS.slug === "string" && $ARGS.slug !== "" ? $ARGS.slug : "batch";
 
-phase("dispatch");
+phase("batch");
 log(`batch ${slug}: dispatching ${tasks.length} tasks, maxConcurrency=${limit}`);
 
 const outcomes = await runPool(tasks, limit, async (task, index) => {
