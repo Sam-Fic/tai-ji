@@ -20,6 +20,21 @@
  *      「等它完成」的对象）；他会话 sessionId 跳过（fork 继承残留，口径与
  *      pending-notifications state.ts 的 currentSessionId 过滤同源——此处独立实现，
  *      严禁 import 那个可选 peerDependency）。
+ *  - Source ② 事实源口径登记（dmg-r1-15，2026-12-13 dev-merge-gates branch-review）：
+ *    Source ② 读内存 entries（ctx.sessionManager.getEntries()）而非 session JSONL 落盘
+ *    条目，与同域 pending-reconcile 的「判据事实源磁盘化」（A1 幽灵内存 entry 修复）
+ *    有意分口径；量化理由与失效条件登记于 docs/architecture/session-readers-census.md
+ *    §3 bash-tool.ts:816 读者行「内存源可接受口径」段——本判定面只服务 bash execute
+ *    入口的零等待拒收（工具入参反模式拦截，非时间判死），误拦代价有界（agent 多空等
+ *    一轮，完成通知仍唤醒；判定方向宁放行），与对账域「幽灵内存误真 → 静默漏补投」
+ *    的失效面不同级；幽灵内存 pending register 在本判定面的最坏后果只是有界误拦。
+ *    反方向（Source ② 磁盘化）不成立：unregister 落盘失败的幽灵会以磁盘事实跨进程
+ *    复活，而 workflow/subagent 债权无 unregister 补写对账通道（pending-reconcile
+ *    unsettled 只扫 bt- 前缀），有界误拦会换成长期误拦——内存账在同进程恒为磁盘账
+ *    超集（appendEntry 同步入账先于 persist），对「当下是否活跃」判定反而更新鲜，是
+ *    本判定面的正确口径。失效条件：若本判定面未来升级为不可逆动作的输入，须切换
+ *    session JSONL 磁盘读原语（@zhushanwen/pi-delivery-port session-journal-read）
+ *    的磁盘口径（同 pending-reconcile 行）。
  *  - 误伤边界（对抗审计收窄）：判定方向刻意「宁可放行」——漏拦只是 agent 多空等
  *    一轮（完成通知仍会唤醒），误拦是合法命令被拒、打断真实工作。因此：
  *      · 轮询循环的循环头必须是「任务轮询头」（true/纯计数器/引用 background-tasks/
@@ -93,7 +108,7 @@ const MAX_LISTED_TASK_IDS = 3;
 export type WaitableWorkInput = {
 	/** Source ①：本包 task-store 活跃任务投影（getActiveTasks() 的必要字段子集）。 */
 	tasks: ReadonlyArray<{ taskId: string; command: string; sessionId: string; state: string }>;
-	/** Source ②：ctx.sessionManager.getEntries() 的原始 entry 流。 */
+	/** Source ②：ctx.sessionManager.getEntries() 的原始 entry 流（内存账口径——理由与失效条件见文件头「Source ② 事实源口径登记」）。 */
 	entries: readonly unknown[];
 	/** 当前会话 id（两源的归属过滤基准）。 */
 	currentSessionId: string;

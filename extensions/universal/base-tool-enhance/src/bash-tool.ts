@@ -112,6 +112,10 @@ const enhancedBashSchema = Type.Object({
  *  4. 自动通知契约（统一话术 "DO NOT bash sleep"）：任务完成 steer 自动唤醒新
  *     turn（notify.ts），LLM 文案必须传达「不要 sleep 空等」——实测大量 agent
  *     启动后台任务后跑 bash sleep 轮询空等，机制在而契约不在所致
+ *  5. 白名单命中两例外（G3-1 ②）：内置 test 条目单文件运行（无 --coverage/--watch）
+ *     留前台；白名单命令携带截断管道（| grep/tail/head 且同链无 tee）零执行拒收——
+ *     指引去管道重跑、完成后检索 Output file（语义源 = isSingleFileTestRun /
+ *     isLossyTruncatingPipe 与 truncatingPipeRefusedReply，文案描述必须随行为同步）
  *
  * bash_output / bash_kill 工具由 M2 单元注册，description 先行提及（D2 要求）。
  */
@@ -124,7 +128,7 @@ const ENHANCED_BASH_DESCRIPTION = [
 	"Completion is auto-notified: when the task finishes, a steer message with its output tail wakes your next turn — DO NOT bash sleep (e.g. run `sleep 30` in another bash call) or busy-wait while it runs. Do useful non-overlapping work, otherwise just stop and let the notification arrive.",
 	"bash_output {task_id} is for on-demand progress checks only (omit task_id to list known background tasks); never use it as a wait loop. Terminate a task with bash_kill {task_id}.",
 	"",
-	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies.",
+	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies. Two exceptions: a built-in test entry that only runs a single test file (no --coverage/--watch) stays in the foreground; and a whitelisted command with a lossy truncating pipe (`| grep` / `| tail` / `| head` without `tee` in the same chain) is refused before execution — rerun it without the pipe, then grep/tail the returned Output file instead of re-running the command.",
 	"",
 	"Idle-to-background: when you give NO timeout (explicit or configured default) and the command is not whitelisted, the command runs under an idle monitor — if it produces no output for 600s (configurable), the tool call returns early with a [TAIJI-FG-BG] marker while the command keeps running (its output keeps going to a log file). That marker is NOT completion: there is no exit code yet. Read the captured output in the marker result first, then decide: keep waiting (the completion notification will arrive automatically — DO NOT bash sleep or busy-wait), check progress with bash_output, or terminate with bash_kill. A command that streams output continuously (monitors, tail -f style logs, while loops) never trips the idle threshold — pass an explicit timeout (it then runs natively and is killed at the deadline) or set background: true for such commands.",
 ].join("\n");
