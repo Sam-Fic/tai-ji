@@ -8262,6 +8262,51 @@
       "owner": "scripts/",
       "authority": "docs/adr/decisions.md",
       "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
+    },
+    {
+      "id": "E2E-GATESCOPE-01",
+      "summary": "门依赖表 + 路径→门影响图 SSOT（gate-scope-map.mjs：多规则并集 / 映射外回退全量 / 纯文档零门 / test-guard 与锁文件三条审计补入边）的纯函数契约锁",
+      "scope": [
+        "scripts/gate-scope-map.mjs",
+        "scripts/__tests__/gate-scope-map.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-scope-map.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-scope-map.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-scope-map.mjs --failed typecheck --from-sha HEAD",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑；本条登记脚本资产与最小触发范围。消费方 = dev-merge-gates / pr-lifecycle 修复循环的 --only 定向复跑集（P1-1 ②）与 G1-2 ⑥ 契约锁。"
+    },
+    {
+      "id": "E2E-WFBASE-01",
+      "summary": "workflow 共享源 CLI 调用参数契约锁（dev-merge-gates / pr-lifecycle 对 changeset-check / quality-gates / pr-pre-merge 的全部调用点显式传 --base，base 必填校验先于首个门调用）",
+      "scope": [
+        "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-scope-map.mjs --failed typecheck --from-sha HEAD",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 物化副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
     }
   ]
 }

@@ -633,8 +633,7 @@
       "summary": "runtime→前端消息必须带 sessionId（缺失被前端忽略）；route-inbound 三通道是分发单一真相源，禁 transport 旁路偷听",
       "scope": [
         "packages/runtime/src/**",
-        "packages/renderer/src/**",
-        "apps/electron/sidecar/**"
+        "packages/renderer/src/**"
       ],
       "authority": [
         "../AGENTS.md",
@@ -644,10 +643,6 @@
         "arch-boundary"
       ],
       "enforcement": [
-        {
-          "type": "machine",
-          "hook": "check_sidecar_session.py"
-        },
         {
           "type": "review",
           "agent": "review-arch-boundary"

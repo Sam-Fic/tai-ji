@@ -531,6 +531,17 @@ function gatedAssetSet() {
 
 /** --if-fresh：按 staged 测试文件过滤出「该查」的 junit（新鲜 = 改完真跑过）。
  *  返回 null 表示静默通过（无测试文件 staged / 非 git 上下文）。 */
+/** staged 里是否有测试文件（与 freshJunitFilter 同口径；git 不可用按「有」处理走原路径） */
+function hasStagedTestFiles() {
+  try {
+    return execSync('git diff --cached --name-only --diff-filter=ACMR', { cwd: ROOT, encoding: 'utf-8' })
+      .split('\n')
+      .some((f) => TEST_FILE_RE.test(f))
+  } catch {
+    return true
+  }
+}
+
 function freshJunitFilter(junitFiles) {
   let staged = []
   try {
@@ -568,6 +579,9 @@ function freshJunitFilter(junitFiles) {
 
 function main() {
   if (BUDGETS_REGISTRY !== null) budgetsMain()
+  // 先判 staged 再遍历：无测试文件 staged 时 findJunitFiles 的全仓递归（实测 65ms，大量包时更高）
+  // 纯属白付——提交任意非测试文件都走这条路径
+  if (IF_FRESH && !hasStagedTestFiles()) return // 无测试文件 staged：静默通过
   let junitFiles = findJunitFiles(ROOT, [])
   if (IF_FRESH) {
     const filter = freshJunitFilter(junitFiles)
