@@ -1,0 +1,214 @@
+// journal-store.test.ts — journal 存储层契约（自愈 / 硬拒 / spill / legacy 守卫）。
+//
+// 真文件系统协作测试（mkdtemp 自建自清；fs-guard 白名单 tmpdir）→ 集成池
+// （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
+
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { JournalCorruptedError, LegacyFormatError } from "../domain/types.ts";
+import { generateWorkflowRunId } from "../domain/ids.ts";
+import { reduce } from "../domain/reduce.ts";
+import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
+import { JournalWriter, RESULT_SPILL_THRESHOLD_BYTES, readJournalEvents, workflowRunJournalPath } from "../storage/journal-store.ts";
+import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
+import { Workflow2Engine, type Workflow2EnginePorts } from "../engine/engine.ts";
+
+const ROOT_SID = "0f0e0d0c-0b0a-0908-0706-050403020100";
+const RUN_ID = "wf2-1700000000000-000000000000";
+
+let dir: string;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "wf2-journal-"));
+});
+
+afterEach(() => {
+	rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+});
+
+/** 直接写 journal 文件（绕过 writer，精确控制字节形态）。 */
+function writeRawJournal(path: string, lines: string[]): void {
+	mkdirSync(join(path, ".."), { recursive: true });
+	writeFileSync(path, lines.join("\n") + "\n", "utf8");
+}
+
+function firstFrameLine(): string {
+	return JSON.stringify({
+		v: 1, seq: 1, ts: 1700000000000, type: "run.created",
+		runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo",
+		displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {},
+	});
+}
+
+function secondFrameLine(): string {
+	return JSON.stringify({ v: 1, seq: 2, ts: 1700000000001, type: "run.logged", level: "log", message: "m2" });
+}
+
+describe("readJournalEvents：EOF 撕裂尾自愈 vs 中段损坏硬拒", () => {
+	it("末行半行写入（SIGKILL 形态）→ 截断自愈，完整前缀零损失", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		writeRawJournal(path, [firstFrameLine(), secondFrameLine()]);
+		appendFileSync(path, '{"v":1,"seq":3,"ts":17', "utf8"); // 半行（无 \n）
+
+		const events = readJournalEvents(path);
+		expect(events.length).toBe(2);
+		expect(events[0]?.type).toBe("run.created");
+		expect(events[1]?.type).toBe("run.logged");
+
+		// 原地截断：文件内容收敛为完整前缀（后续写入从行首开始）
+		const after = readFileSync(path, "utf8");
+		expect(after.endsWith("\n")).toBe(true);
+		expect(after).not.toContain('"seq":3');
+	});
+
+	it("末行完整 JSON 但缺 \\n → 语义接受并补 \\n", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		writeRawJournal(path, [firstFrameLine(), secondFrameLine()]);
+		appendFileSync(path, JSON.stringify({ v: 1, seq: 3, ts: 1700000000002, type: "run.logged", level: "log", message: "m3" }), "utf8");
+
+		const events = readJournalEvents(path);
+		expect(events.length).toBe(3);
+		expect(readFileSync(path, "utf8").endsWith("\n")).toBe(true);
+	});
+
+	it("中段坏 JSON → JournalCorruptedError 硬拒（文件零写入）", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		writeRawJournal(path, [firstFrameLine(), '{"v":1,"seq":2,"ts":', secondFrameLine()]);
+		const before = readFileSync(path, "utf8");
+
+		expect(() => readJournalEvents(path)).toThrow(JournalCorruptedError);
+		expect(readFileSync(path, "utf8")).toBe(before); // 不修改原态
+	});
+
+	it("seq 断档 → JournalCorruptedError", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		const gapped = JSON.stringify({ v: 1, seq: 5, ts: 1700000000005, type: "run.logged", level: "log", message: "gap" });
+		writeRawJournal(path, [firstFrameLine(), gapped]);
+		expect(() => readJournalEvents(path)).toThrow(/seq gap/);
+	});
+
+	it("首帧缺失（非 run.created 开场）→ JournalCorruptedError", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		writeRawJournal(path, [secondFrameLine()]);
+		expect(() => readJournalEvents(path)).toThrow(JournalCorruptedError);
+	});
+
+	it("文件缺失 → JournalCorruptedError（journal file missing）", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		expect(() => readJournalEvents(path)).toThrow(JournalCorruptedError);
+	});
+});
+
+describe("JournalWriter：串行追加与 seq 分配", () => {
+	it("append 分配 seq 从 1 起严格 +1；resolve 值 = 已落盘信封", async () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		const writer = new JournalWriter(path, 1);
+		const e1 = await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		const e2 = await writer.append({ type: "run.logged", level: "log", message: "m" } as never);
+		expect(e1.seq).toBe(1);
+		expect(e2.seq).toBe(2);
+		const events = readJournalEvents(path);
+		expect(events.map((e) => e.seq)).toEqual([1, 2]);
+		// 折叠同源：writer 产物直接可 reduce
+		expect(() => reduce(events)).not.toThrow();
+	});
+});
+
+describe("spill：>128KiB 溢出 artifacts，阈值内内联", () => {
+	it("超阈值结果原子落 artifacts/ 并返回 spillRef + 200 字预览", () => {
+		const artifactsDir = runArtifactsDir(ROOT_SID, dir);
+		const spill = new SpillWriter(artifactsDir, RUN_ID);
+		const bigValue = { blob: "x".repeat(RESULT_SPILL_THRESHOLD_BYTES + 1024) };
+
+		const result = spill.spillIfLarge(bigValue);
+		expect(result).toBeDefined();
+		expect(result?.spillRef).toContain(`wf-${RUN_ID}-1.json`);
+		expect(existsSync(result?.spillRef ?? "")).toBe(true);
+		expect(result?.preview.length).toBe(200);
+
+		const written = JSON.parse(readFileSync(result?.spillRef ?? "", "utf8"));
+		expect(written.blob.length).toBe(bigValue.blob.length);
+
+		// part 计数递增：第二次溢出落 -2
+		const second = spill.spillIfLarge({ blob: "y".repeat(RESULT_SPILL_THRESHOLD_BYTES + 1) });
+		expect(second?.spillRef).toContain(`wf-${RUN_ID}-2.json`);
+	});
+
+	it("阈值内返回 undefined（内联，零文件副作用）", () => {
+		const artifactsDir = runArtifactsDir(ROOT_SID, dir);
+		const spill = new SpillWriter(artifactsDir, RUN_ID);
+		expect(spill.spillIfLarge({ small: "ok" })).toBeUndefined();
+		expect(existsSync(artifactsDir)).toBe(false);
+	});
+
+	it("阈值边界：序列化恰好等于 131072 字节 → 内联（阈值语义为 >）", () => {
+		const artifactsDir = runArtifactsDir(ROOT_SID, dir);
+		const spill = new SpillWriter(artifactsDir, RUN_ID);
+		const value: { blob: string } = { blob: "" };
+		const pad = RESULT_SPILL_THRESHOLD_BYTES - JSON.stringify(value).length;
+		value.blob = "x".repeat(pad);
+		expect(JSON.stringify(value).length).toBe(RESULT_SPILL_THRESHOLD_BYTES);
+		expect(spill.spillIfLarge(value)).toBeUndefined();
+		// 刚好超 1 字节 → 溢出
+		value.blob = `${value.blob}y`;
+		expect(spill.spillIfLarge(value)).toBeDefined();
+	});
+});
+
+describe("legacy 守卫：.record.jsonl 一刀切", () => {
+	it("仅存 legacy .record.jsonl → assertNotLegacyRunOnly 抛 legacy_format_unsupported", () => {
+		const runsDir = join(dir, "runs");
+		mkdirSync(runsDir, { recursive: true });
+		writeFileSync(join(runsDir, `${RUN_ID}.record.jsonl`), "{}\n", "utf8");
+		expect(() => assertNotLegacyRunOnly(runsDir, RUN_ID)).toThrow(LegacyFormatError);
+		try {
+			assertNotLegacyRunOnly(runsDir, RUN_ID);
+		} catch (err) {
+			expect((err as LegacyFormatError).code).toBe("legacy_format_unsupported");
+		}
+	});
+
+	it("新格式在场（并存）→ 放行；都不存在 → 放行", () => {
+		const runsDir = join(dir, "runs");
+		mkdirSync(runsDir, { recursive: true });
+		writeFileSync(join(runsDir, `${RUN_ID}.record.jsonl`), "{}\n", "utf8");
+		writeFileSync(join(runsDir, `${RUN_ID}.jsonl`), `${firstFrameLine()}\n`, "utf8");
+		expect(() => assertNotLegacyRunOnly(runsDir, RUN_ID)).not.toThrow();
+		expect(() => assertNotLegacyRunOnly(runsDir, generateWorkflowRunId())).not.toThrow();
+	});
+
+	it("listNewFormatRunIds 只收新格式 .jsonl（排除 .record.jsonl 与锁目录/异形文件）", () => {
+		const runsDir = join(dir, "runs");
+		mkdirSync(runsDir, { recursive: true });
+		writeFileSync(join(runsDir, `${RUN_ID}.jsonl`), "{}\n", "utf8");
+		writeFileSync(join(runsDir, `${RUN_ID}.record.jsonl`), "{}\n", "utf8");
+		mkdirSync(join(runsDir, `${RUN_ID}.jsonl.lock`), { recursive: true });
+		writeFileSync(join(runsDir, "notes.txt"), "x", "utf8");
+		const ids = listNewFormatRunIds(runsDir);
+		expect(ids).toEqual([RUN_ID]);
+		expect(readdirSync(runsDir).length).toBe(4);
+	});
+
+	it("engine.statusView 按 id 查 legacy-only run → legacy_format_unsupported（不误报 stream_corrupted/missing）", () => {
+		const ports: Workflow2EnginePorts = {
+			dispatchStep: async () => ({ ok: true, value: "", rawText: "", durationMs: 0 }),
+			assertModelAvailable: () => {},
+			registerPending: () => {},
+			unregisterPending: () => {},
+			deliverSettlement: () => {},
+			workspace: dir,
+		};
+		const engine = new Workflow2Engine(ports);
+		// runsDir 经 resolvePiWorkflowRunsDir（env TAIJI_AGENT_DATA_DIR；fs-guard 固定 tmp）。
+		// 直接以同公式预写 legacy 文件（写路径与 engine 读路径同源 @taiji/shared 公式）。
+		const legacyOnlyId = generateWorkflowRunId();
+		const runsDir = runArtifactsDir(ROOT_SID, undefined).replace(/artifacts$/, "workflow/runs");
+		mkdirSync(runsDir, { recursive: true });
+		writeFileSync(join(runsDir, `${legacyOnlyId}.record.jsonl`), "{}\n", "utf8");
+		expect(() => engine.statusView(ROOT_SID, legacyOnlyId)).toThrow(LegacyFormatError);
+	});
+});

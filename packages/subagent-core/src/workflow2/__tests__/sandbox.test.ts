@@ -1,0 +1,140 @@
+// sandbox.test.ts — Worker 沙箱 require 白名单契约（受控放行 / 禁令同步拒止）。
+//
+// mock 型测试：worker 源码 eval 进 node:worker_threads 线程（零文件零网络零真实
+// LLM）；断言「线程内同步抛 sandbox_require_forbidden」经 error 消息回传。
+// 直接消费 buildWorkerScript 产物（唯一拼接点），不二次包装宿主。
+
+import { Worker } from "node:worker_threads";
+
+import { describe, expect, it } from "vitest";
+
+import { buildWorkerScript, type WorkerDataPayload } from "../sandbox/worker-script-builder.ts";
+
+/** 跑一段脚本并收集全部出站消息（return/error 即收束；exit/线程异常兜底 resolve）。 */
+function runScript(scriptSource: string, timeoutMs = 15_000): Promise<Array<Record<string, unknown>>> {
+	const payload: WorkerDataPayload = {
+		scriptSource,
+		args: { topic: "t" },
+		ctx: { runId: "wf2-1700000000000-000000000000", workspace: process.cwd() },
+	};
+	const messages: Array<Record<string, unknown>> = [];
+	return new Promise((resolve, reject) => {
+		const worker = new Worker(buildWorkerScript(payload), {
+			eval: true,
+			// 与 worker-host.ts 同款结构化通道：args/ctx 走 workerData；scriptSource 内联进 eval 源码
+			workerData: { args: payload.args, ctx: payload.ctx },
+		});
+		const timer = setTimeout(() => {
+			void worker.terminate();
+			reject(new Error(`worker did not settle within ${timeoutMs}ms; messages=${JSON.stringify(messages)}`));
+		}, timeoutMs);
+		const settle = (): void => {
+			clearTimeout(timer);
+			void worker.terminate();
+			resolve(messages);
+		};
+		worker.on("message", (raw: unknown) => {
+			messages.push(raw as Record<string, unknown>);
+			const type = (raw as { type?: string }).type;
+			if (type === "return" || type === "error") settle();
+		});
+		worker.on("error", (err: Error) => {
+			// 线程级异常留痕（宿主侧吞事件防 uncaught；测试侧要看见失败原因）
+			messages.push({ type: "__thread_error", code: "worker_thread_error", message: err.message });
+			settle();
+		});
+		worker.on("exit", () => settle());
+	});
+}
+
+const findMessage = (messages: Array<Record<string, unknown>>, type: string): Record<string, unknown> | undefined =>
+	messages.find((m) => m.type === type);
+
+describe("Worker 沙箱 require 白名单", () => {
+	it("受控 require：内置白名单模块放行（node:fs 读到函数）", async () => {
+		const messages = await runScript(`
+			const fs = require("node:fs");
+			return { hasStat: typeof fs.statSync === "function" };
+		`);
+		const ret = findMessage(messages, "return");
+		expect(ret).toBeDefined();
+		expect((ret as { value: { hasStat: boolean } }).value.hasStat).toBe(true);
+	});
+
+	it("相对路径 require 同步拒止（sandbox_require_forbidden）", async () => {
+		const messages = await runScript(`
+			require("./sibling.js");
+			return "unreachable";
+		`);
+		const err = findMessage(messages, "error");
+		expect(err).toBeDefined();
+		expect(err?.code).toBe("sandbox_require_forbidden");
+		expect(String(err?.message)).toContain("sibling.js");
+	});
+
+	it("bun:* 前缀 require 同步拒止", async () => {
+		const messages = await runScript(`
+			require("bun:ffi");
+			return "unreachable";
+		`);
+		expect(findMessage(messages, "error")?.code).toBe("sandbox_require_forbidden");
+	});
+
+	it("module / node:module require 同步拒止", async () => {
+		for (const id of ["module", "node:module"]) {
+			const messages = await runScript(`
+				require(${JSON.stringify(id)});
+				return "unreachable";
+			`);
+			expect(findMessage(messages, "error")?.code).toBe("sandbox_require_forbidden");
+		}
+	});
+
+	it("worker_threads / node:worker_threads require 同步拒止", async () => {
+		for (const id of ["worker_threads", "node:worker_threads"]) {
+			const messages = await runScript(`
+				require(${JSON.stringify(id)});
+				return "unreachable";
+			`);
+			expect(findMessage(messages, "error")?.code).toBe("sandbox_require_forbidden");
+		}
+	});
+
+	it("globalThis.require 被冻结覆写为沙箱 require（逃逸通道封死）", async () => {
+		const messages = await runScript(`
+			const viaGlobal = globalThis.require;
+			let code = "";
+			try {
+				viaGlobal("node:worker_threads");
+			} catch (err) {
+				code = err.code ?? "";
+			}
+			return { frozen: Object.getOwnPropertyDescriptor(globalThis, "require").writable === false, code };
+		`);
+		const ret = findMessage(messages, "return");
+		expect(ret).toBeDefined();
+		const value = ret?.value as { frozen: boolean; code: string };
+		expect(value.frozen).toBe(true);
+		expect(value.code).toBe("sandbox_require_forbidden");
+	});
+
+	it("$ARGS / $CTX 只读通道：args 与 ctx（runId/workspace）可达", async () => {
+		const messages = await runScript(`
+			return { topic: $ARGS.topic, runId: $CTX.runId, workspace: typeof $CTX.workspace };
+		`);
+		const ret = findMessage(messages, "return");
+		const value = ret?.value as { topic: string; runId: string; workspace: string };
+		expect(value.topic).toBe("t");
+		expect(value.runId).toBe("wf2-1700000000000-000000000000");
+		expect(value.workspace).toBe("string");
+	});
+
+	it("脚本 throw → error 消息（code=script_error；非禁令错误不冒充 sandbox_require_forbidden）", async () => {
+		const messages = await runScript(`
+			throw new Error("user script boom");
+		`);
+		const err = findMessage(messages, "error");
+		expect(err?.code).toBe("script_error");
+		expect(String(err?.message)).toContain("user script boom");
+	});
+});
