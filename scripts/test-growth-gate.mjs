@@ -80,7 +80,7 @@ import { fileURLToPath } from 'node:url'
 // CPU 报告解析单源复用（runner 主路径同一解析器，禁止第二份实现）
 import { parseTimeReport } from './run-unit-tests.mjs'
 // G2-2 收据写侧（门 PASS 后自己写凭证，读侧复用免重跑；协议 SSOT = scripts/gate-receipts.mjs）
-import { createDefaultDeps, writeReceipt } from './gate-receipts.mjs'
+import { createReceiptDeps, writeReceipt } from './gate-receipts.mjs'
 
 export const SNAPSHOT_REL = 'scripts/test-growth-snapshot.json'
 
@@ -1032,7 +1032,7 @@ export function buildReceiptWriteOpts(args, status, exitCode, baseRef, wallSecon
  *  门判定权威在退出码。 */
 function writePassReceipt(deps, opts) {
   try {
-    const r = writeReceipt(createDefaultDeps(deps.root), opts)
+    const r = writeReceipt(createReceiptDeps(deps.root), opts)
     if (!r.ok) console.error(`[test-growth-gate] 收据未写（${r.reason}）`)
   } catch (e) {
     console.error(`[test-growth-gate] 收据未写（${String(e.message).split('\n')[0]}）`)

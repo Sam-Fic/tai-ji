@@ -64,8 +64,8 @@ import { resolve } from 'node:path'
 import { skillDataDir } from './skill-data-dir.mjs'
 import { SUITES } from './test-suites.mjs'
 import { STATUS_RE } from './test-growth-gate.mjs'
-// G2-2 凭证协议单源（别名避免与本文件 createDefaultDeps 同名）
-import { checkReceipt, createDefaultDeps as createReceiptDeps, writeReceipt } from './gate-receipts.mjs'
+// G2-2 凭证协议单源
+import { checkReceipt, createReceiptDeps, writeReceipt } from './gate-receipts.mjs'
 
 const PY_REL_DIR = join('.agents', 'skills', 'pr-cr-fix', 'scripts')
 const COVERAGE_PY = 'coverage-gate.py'
@@ -1179,8 +1179,8 @@ function missingPythonEntities(deps) {
 /**
  * G2-2 凭证协议读侧（复用判定）：收据六要素 + mode 全等才复用，否则照跑。
  * deps.receipts 是可选能力注入面——缺失（部分单测裸 deps 只有 exec）= 无凭证能力直接照跑；
- * checkReceipt 抛错（git 异常等环境错误）按 miss 处理照跑。收据是执行优化不是判定依据，
- * 读侧任何异常都不得改变门执行语义。reusable → push PASS(reused) 条目并返回 true
+ * checkReceipt 抛错（git 异常等环境错误）按 miss 处理：stderr 留一行痕（C-proc-21）后照跑。
+ * 收据是执行优化不是判定依据，读侧任何异常都不得改变门执行语义。reusable → push PASS(reused) 条目并返回 true
  * （typecheck 跳过本步执行；test-suite 连 needs 一起跳过，整门复用）。
  */
 function tryReuseReceipt(deps, gates, gate) {
@@ -1188,7 +1188,8 @@ function tryReuseReceipt(deps, gates, gate) {
   let result
   try {
     result = deps.receipts.checkReceipt({ gate, mode: 'full' })
-  } catch {
+  } catch (e) {
+    console.error(`[quality-gates] 收据检查异常，照跑（${gate}）：${String(e?.message || e).split('\n')[0]}`)
     return false
   }
   if (!result.reusable) return false

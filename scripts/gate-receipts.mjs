@@ -210,7 +210,7 @@ function expandGlobPattern(rootAbs, pattern) {
  * deps = { root, env, now, git, sha256, hashFile, listFiles, readJson, writeAtomic,
  *          skillDataDir, exists, hostOnlyEnvKeys, run, getMachineClass }
  */
-export function createDefaultDeps(cwd = process.cwd()) {
+export function createReceiptDeps(cwd = process.cwd()) {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   return {
     root,
@@ -332,7 +332,7 @@ function readRegistry(deps) {
  * argsSignature：`--arg k=v` 多对按 key 排序拼 `k=v;` 串后 sha256（参数顺序无关）。
  * args = Record<string, string>；空 args → 空串的 sha256（与「未传参」等价）。
  */
-export function computeArgsSignature(deps, args) {
+function computeArgsSignature(deps, args) {
   const entries = Object.entries(args || {})
   const normalized = entries
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -384,7 +384,7 @@ export function computeInputFingerprint(deps, gate, mode = 'full') {
  * artifactFingerprint：门绑定的 gitignored 产物集（artifactGlobs 展开 → `<rel>:<sha256>`
  * 排序串）的 sha256；集合为空 = 空串的 sha256（与「有集」恒不等）。
  */
-export function computeArtifactFingerprint(deps, gate) {
+function computeArtifactFingerprint(deps, gate) {
   const spec = RECEIPT_GATE_SPECS[gate]
   if (!spec) throw new Error(`未知门 "${gate}"（合法键见 RECEIPT_GATE_SPECS）`)
   const rels = spec.artifactGlobs.length > 0 ? deps.listFiles(spec.artifactGlobs) : []
@@ -808,7 +808,7 @@ function runCli(argv) {
     process.stdout.write(`${HELP}\n`)
     return 0
   }
-  const deps = createDefaultDeps()
+  const deps = createReceiptDeps()
   const cliArgs = parseCliArgs(argv.slice(1))
   if (verb === 'write') return runWriteVerb(cliArgs, writeReceipt(deps, cliArgs))
   if (verb === 'check') return runCheckVerb(cliArgs, checkReceipt(deps, cliArgs))
