@@ -89,6 +89,8 @@ type RunRuntime = {
 	binder: ReturnType<typeof createCallSiteBinder>;
 	/** 步骤终态回执是否已收到（return / error / exit 收敛）。 */
 	scriptFinished: boolean;
+	/** 中止窗口标志（abort/interrupt 已广播）：派发回执不再落 step.settled，交 run.settled 的 I4 原子收敛为 cancelled。 */
+	aborting: boolean;
 	/** 派发在途集合（settle 前等待收尾）。 */
 	inFlight: Set<Promise<void>>;
 }
@@ -322,6 +324,7 @@ export class Workflow2Engine {
 				throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
 			}
 			if (runtime.view.lifecycle === "running") {
+				runtime.aborting = true;
 				runtime.dispatchAbort.abort(reason);
 				runtime.worker?.abortBroadcast(reason);
 				void runtime.worker?.terminate();
@@ -354,6 +357,7 @@ export class Workflow2Engine {
 		const runtime = this.runs.get(runId);
 		if (runtime !== undefined) {
 			if (runtime.view.lifecycle !== "running") return;
+			runtime.aborting = true;
 			runtime.dispatchAbort.abort(reason);
 			runtime.worker?.abortBroadcast(reason);
 			void runtime.worker?.terminate();
@@ -423,6 +427,11 @@ export class Workflow2Engine {
 
 	statusView(rootSessionId: string, runId: string): { summary: RunSummaryRow; steps: StepDetailRow[]; view: WorkflowRun } {
 		const runtime = this.runs.get(runId);
+		if (runtime === undefined) {
+			// 磁盘读面：legacy-only run 先守卫（api.md：按 id 显式查询报
+			// legacy_format_unsupported，不落 stream_corrupted/missing 误判）。
+			assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
+		}
 		const view = runtime !== undefined ? runtime.view : this.strictRead(this.journalPath(rootSessionId, runId), runId).view;
 		return { summary: summaryRowOf(view, this.journalPath(rootSessionId, runId)), steps: stepRowsOf(view), view };
 	}
@@ -490,6 +499,7 @@ export class Workflow2Engine {
 			replay: undefined,
 			binder: createCallSiteBinder(skeleton),
 			scriptFinished: false,
+			aborting: false,
 			inFlight: new Set(),
 		};
 		this.runs.set(runId, runtime);
@@ -642,7 +652,7 @@ export class Workflow2Engine {
 				durationMs: Date.now() - startedAt,
 			};
 		}
-		if (runtime.view.lifecycle !== "running") return; // 中断/终局后到岗的迟到回执：不再落事件。
+		if (runtime.view.lifecycle !== "running" || runtime.aborting) return; // 中断/终局/中止窗口后的迟到回执：不再落事件（在途步骤交 I4 收敛）。
 		const envelope = envelopeOfDispatch(result);
 		// 大结果溢出：事件流只留 spillRef（信封本体仍回 worker；回放从 spill 文件重建）。
 		let eventResult: StepOutcomeEnvelope | undefined = envelope;
@@ -668,10 +678,16 @@ export class Workflow2Engine {
 			durationMs: envelope.durationMs,
 			...(envelope.ok ? {} : { error: envelope.error.message }),
 		} as PendingEvent);
+		// 信封回发 worker（agent() Promise resolve 面；漏发 = 脚本永久挂起在 await agent）。
+		runtime.worker?.postStepResult(stepIndex, envelope, false);
 	}
 
 	private async handleScriptReturn(runtime: RunRuntime, value: unknown): Promise<void> {
 		if (runtime.scriptFinished) return;
+		// 中止窗口内脚本的 return 是 abort 广播的下游后果（aborted 信封驱动脚本提前收尾），
+		// 终局收敛权归 abortRun/interruptRun 的 cancelled——这里抢先落盘会把用户取消伪造成
+		// 脚本自然完成。
+		if (runtime.aborting) return;
 		runtime.scriptFinished = true;
 		const tally = tallyOf(runtime.view);
 		const outcome = computeRunOutcome(tally, value);
@@ -680,6 +696,8 @@ export class Workflow2Engine {
 
 	private async handleScriptError(runtime: RunRuntime, message: { code: string; message: string }): Promise<void> {
 		if (runtime.scriptFinished) return;
+		// 同 handleScriptReturn：中止窗口内的脚本 throw（aborted 驱动）交 cancel 收敛，不算失败。
+		if (runtime.aborting) return;
 		runtime.scriptFinished = true;
 		// UC-29：脚本抛异常 → run.settled(failed)；I4 原子收敛在途步骤（含断点残留）。
 		await this.settleRun(runtime, "failed", { error: `${message.code}: ${message.message}` });
@@ -688,7 +706,10 @@ export class Workflow2Engine {
 	private async handleWorkerExit(runtime: RunRuntime): Promise<void> {
 		// 无 return / error 消息的事实退出（SIGKILL / 线程崩溃）：收敛 failed；零重试零判死。
 		if (runtime.scriptFinished) return;
-		if (runtime.view.lifecycle !== "running") return;
+		// 中止窗口内的 exit 是 terminate()/abort 广播的预期下游（abort 消息可能未及被
+		// worker 处理即被终止），非「无结算的意外退出」——交 abortRun/interruptRun 的
+		// run.settled(cancelled) 收敛，否则抢先落 failed 把用户取消伪造成崩溃。
+		if (runtime.view.lifecycle !== "running" || runtime.aborting) return;
 		runtime.scriptFinished = true;
 		await this.settleRun(runtime, "failed", { error: "worker exited without a script settlement" });
 	}

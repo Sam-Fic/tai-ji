@@ -20,9 +20,11 @@ import {
 } from "@zhushanwen/extension-protocol";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { assertModelInCatalog, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
+import { assertModelInCatalog, configureCore, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
 import type { AgentStepOpts, StepDispatchResult, Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
 import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
+
+import { createPiHostServices } from "../host/pi-host.ts";
 
 const logger = getLogger("workflow2");
 
@@ -106,6 +108,12 @@ function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: Ext
  * 装配 workflow2 引擎（factory 期调用；session_start 时绑定 rootSessionId）。
  */
 export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
+	// HostServices 宿主装配（与旧域 index.ts 同款单点）：workflow2 独立装载形态
+	// 不经旧入口，缺 configureCore 时孙进程扩展白名单（extensionPaths 端口）恒空——
+	// 带 schema 的 agent() 步骤在 spawn-runner schema-arming 断言②秒级 fail-fast
+	// （断言判据与 pi-host 白名单是同一契约两端）。configureCore 覆盖式写入，
+	// reload/factory 重跑语义不变；两入口互斥装载无覆盖冲突。
+	configureCore(createPiHostServices());
 	const ports: Workflow2EnginePorts = {
 		workspace: process.cwd(),
 		log: (level, message, data) => {

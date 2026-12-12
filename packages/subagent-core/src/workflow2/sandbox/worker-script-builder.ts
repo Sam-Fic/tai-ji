@@ -38,6 +38,7 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
 
 	return `(() => {
   const __worker = require("node:worker_threads");
+  const __parentRequire = require;
   const __isBuiltin = require("node:module").isBuiltin;
   const __FORBIDDEN = new Set(${forbiddenJson});
   const sandboxRequire = (id) => {
@@ -51,7 +52,7 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
       err.code = "sandbox_require_forbidden";
       throw err;
     }
-    return require(id);
+    return __parentRequire(id);
   };
   try {
     Object.defineProperty(globalThis, "require", { value: sandboxRequire, writable: false, configurable: false });

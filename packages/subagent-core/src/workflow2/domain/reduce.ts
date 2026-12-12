@@ -232,7 +232,9 @@ function applyStepSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { t
 function applyRunLogged(run: WorkflowRun, event: Extract<WorkflowRunEvent, { type: "run.logged" }>): WorkflowRun {
 	// I8 硬帽：折叠视图最多保留 MAX_RUN_LOG_EVENTS 条真实日志；溢出场景下折叠产物
 	// 仅追加 1 条截断标记（写侧在事件流里只写 1 条 truncated 事件，读侧对历史超帽
-	// 流兜底同语义——不放大事件数）。
+	// 流兜底同语义——不放大事件数）。早退也必须推进 run.seq/lastEventTs：截断标记
+	// 之后仍有后续事件（resume 的 run.resumed / model.overridden 等），漏推进会
+	// 被 seq 严格 +1 校验误判为断档炸掉整个折叠。
 	if (run.logs.length >= MAX_RUN_LOG_EVENTS) {
 		if (!run.logsTruncated) {
 			run.logs.push({
@@ -244,6 +246,8 @@ function applyRunLogged(run: WorkflowRun, event: Extract<WorkflowRunEvent, { typ
 			});
 			run.logsTruncated = true;
 		}
+		run.seq = event.seq;
+		run.lastEventTs = event.ts;
 		return run;
 	}
 	const entry: RunLogEntry = {

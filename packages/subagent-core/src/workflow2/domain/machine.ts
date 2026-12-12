@@ -87,7 +87,7 @@ export type MachineLifecycle = "init" | "running" | "interrupted" | "terminal";
  * 纯函数转移包装：事件 → 次态；表外转移由内核抛 IllegalTransitionError（原样
  * 传播——领域错误类型与机器内核同类单源）。
  */
-export function transitionLifecycle(state: MachineLifecycle, event: { type: string } & object): MachineLifecycle {
+export function transitionLifecycle(state: MachineLifecycle, event: { type: string; [key: string]: unknown }): MachineLifecycle {
 	const next = WORKFLOW_RUN_MACHINE.transition(state, event as MachineEvent<WorkflowEventType>);
 	return (next.state ?? state) as MachineLifecycle;
 }

@@ -28,6 +28,7 @@ import {
 } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
+import { setupSessionLifecycle } from "../session-lifecycle.ts";
 import { builtinBatchTemplatePath } from "./batch-template.ts";
 import { bindRootSessionId, getWorkflow2Assembly } from "./engine-assembly.ts";
 import { discoverWorkflowScripts } from "./scripts-discovery.ts";
@@ -40,6 +41,14 @@ const notifiedRunIds = new Set<string>();
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
 export function setupWorkflow2Lifecycle(pi: ExtensionAPI): void {
 	pi.on("session_start", async (event, ctx) => {
+		// 双 Service 装配（SubagentService 单例 = dispatchStep 的宿主半边）经旧 seam
+		// 默认 deps（createOrReuseServices 单例语义；deps 全可选）。旧 workflow store
+		// 装配无消费方（旧工具未注册），装配面保持同链——分离装配会分裂单例初始化序。
+		try {
+			await setupSessionLifecycle(pi, ctx, {}, { reason: event.reason });
+		} catch (err) {
+			logger.warn("[workflow2] session service assembly failed — dispatch will fail closed until next session_start", { reason: err instanceof Error ? err.message : String(err) });
+		}
 		bindRootSessionId(ctx);
 		if (event.reason !== "reload") {
 			await startupSweep(ctx);
