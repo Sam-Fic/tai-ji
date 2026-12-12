@@ -41,9 +41,13 @@ export type WorkerHostDeps = {
 export class WorkflowWorkerHost {
 	private worker: Worker | undefined;
 	private readonly source: string;
+	private readonly deps: WorkerHostDeps;
 	private exited = false;
 
-	constructor(private readonly deps: WorkerHostDeps) {
+	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+	// 参数属性变换。
+	constructor(deps: WorkerHostDeps) {
+		this.deps = deps;
 		this.source = (deps.buildSource ?? buildWorkerScript)(deps.payload);
 	}
 

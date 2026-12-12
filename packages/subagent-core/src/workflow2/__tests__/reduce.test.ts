@@ -189,4 +189,42 @@ describe("reduce 折叠不变量", () => {
 		expect(view.usageTotal.output).toBe(8);
 		expect(view.usageTotal.totalTokens).toBe(25);
 	});
+
+	it("I8：model.overridden / run.interrupted / run.resumed 推进折叠 seq——中段出现不误判后续断档", () => {
+		// 回归（B1 探针暴露）：这三类事件此前不更新 run.seq，流中段出现后
+		// 后续任意事件被误判 seq 断档炸掉整条折叠（resume 前置读/statusView 全炸）。
+		const f = new EventFactory();
+		const events = [
+			firstFrame(f),
+			f.next({ type: "model.overridden", provider: "p", modelId: "m" }),
+			stepStarted(f, 0),
+			f.next({ type: "run.interrupted", cause: "shutdown", reason: "paused" }),
+			f.next({ type: "run.resumed", host: "pid-1", replayCount: 0, redispatchCount: 0 }),
+			stepSettled(f, 0),
+			f.next({ type: "run.settled", outcome: "done" }),
+		];
+		const view = reduce(events);
+		expect(view.seq).toBe(f.lastSeq);
+		expect(view.lifecycle).toBe("terminal");
+		expect(view.modelOverride?.modelId).toBe("m");
+		expect(view.interruptCause).toBe("shutdown");
+	});
+
+	it("I5：同 phase 重入生成独立 PhaseOccurrence（occurrenceIndex 单调、stepIndices 按实例分区）", () => {
+		const f = new EventFactory();
+		let view = reduce([firstFrame(f)]);
+		const enter = (phase: string) => {
+			view = applyEvent(view, f.next({ type: "phase.entered", occurrenceIndex: view.phaseOccurrences.length, phase }));
+		};
+		enter("review");
+		view = applyEvent(view, stepStarted(f, 0, 0));
+		enter("fix");
+		view = applyEvent(view, stepStarted(f, 1, 1));
+		enter("review"); // Cycle 2：同名重入 → 独立实例（不合并）
+		view = applyEvent(view, stepStarted(f, 2, 2));
+		view = applyEvent(view, stepStarted(f, 3, 2));
+		expect(view.phaseOccurrences.map((o) => o.phase)).toEqual(["review", "fix", "review"]);
+		expect(view.phaseOccurrences.map((o) => o.occurrenceIndex)).toEqual([0, 1, 2]);
+		expect(view.phaseOccurrences.map((o) => o.stepIndices)).toEqual([[0], [1], [2, 3]]);
+	});
 });

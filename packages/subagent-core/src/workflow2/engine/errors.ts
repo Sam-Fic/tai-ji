@@ -24,13 +24,16 @@ export type Workflow2ErrorCode =
 
 /** 结构化错误（code 词表封闭；details 附恢复指引载荷）。 */
 export class Workflow2Error extends Error {
-	constructor(
-		readonly code: Workflow2ErrorCode,
-		message: string,
-		readonly details?: Record<string, unknown>,
-	) {
+	readonly code: Workflow2ErrorCode;
+	readonly details?: Record<string, unknown>;
+
+	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+	// 参数属性变换。
+	constructor(code: Workflow2ErrorCode, message: string, details?: Record<string, unknown>) {
 		super(`[${code}] ${message}`);
+		this.code = code;
 		this.name = "Workflow2Error";
+		this.details = details;
 	}
 }
 

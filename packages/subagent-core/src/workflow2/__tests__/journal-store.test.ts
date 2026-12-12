@@ -7,15 +7,18 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JournalCorruptedError, LegacyFormatError } from "../domain/types.ts";
+import { JournalCorruptedError, LegacyFormatError, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId } from "../domain/ids.ts";
 import { reduce } from "../domain/reduce.ts";
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { JournalWriter, RESULT_SPILL_THRESHOLD_BYTES, readJournalEvents, workflowRunJournalPath } from "../storage/journal-store.ts";
 import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
-import { Workflow2Engine, type Workflow2EnginePorts } from "../engine/engine.ts";
+import { Workflow2Engine, Workflow2Error, type Workflow2EnginePorts } from "../engine/engine.ts";
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
+
+const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
 
 const ROOT_SID = "0f0e0d0c-0b0a-0908-0706-050403020100";
 const RUN_ID = "wf2-1700000000000-000000000000";
@@ -48,7 +51,9 @@ function secondFrameLine(): string {
 	return JSON.stringify({ v: 1, seq: 2, ts: 1700000000001, type: "run.logged", level: "log", message: "m2" });
 }
 
-describe("readJournalEvents：EOF 撕裂尾自愈 vs 中段损坏硬拒", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `readJournalEvents：EOF 撕裂尾自愈 vs 中段损坏硬拒${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
 	it("末行半行写入（SIGKILL 形态）→ 截断自愈，完整前缀零损失", () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		writeRawJournal(path, [firstFrameLine(), secondFrameLine()]);
@@ -103,7 +108,9 @@ describe("readJournalEvents：EOF 撕裂尾自愈 vs 中段损坏硬拒", () => 
 	});
 });
 
-describe("JournalWriter：串行追加与 seq 分配", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `JournalWriter：串行追加与 seq 分配${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
 	it("append 分配 seq 从 1 起严格 +1；resolve 值 = 已落盘信封", async () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		const writer = new JournalWriter(path, 1);
@@ -118,7 +125,9 @@ describe("JournalWriter：串行追加与 seq 分配", () => {
 	});
 });
 
-describe("spill：>128KiB 溢出 artifacts，阈值内内联", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `spill：>128KiB 溢出 artifacts，阈值内内联${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
 	it("超阈值结果原子落 artifacts/ 并返回 spillRef + 200 字预览", () => {
 		const artifactsDir = runArtifactsDir(ROOT_SID, dir);
 		const spill = new SpillWriter(artifactsDir, RUN_ID);
@@ -159,7 +168,9 @@ describe("spill：>128KiB 溢出 artifacts，阈值内内联", () => {
 	});
 });
 
-describe("legacy 守卫：.record.jsonl 一刀切", () => {
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `legacy 守卫：.record.jsonl 一刀切${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
 	it("仅存 legacy .record.jsonl → assertNotLegacyRunOnly 抛 legacy_format_unsupported", () => {
 		const runsDir = join(dir, "runs");
 		mkdirSync(runsDir, { recursive: true });
@@ -210,5 +221,189 @@ describe("legacy 守卫：.record.jsonl 一刀切", () => {
 		mkdirSync(runsDir, { recursive: true });
 		writeFileSync(join(runsDir, `${legacyOnlyId}.record.jsonl`), "{}\n", "utf8");
 		expect(() => engine.statusView(ROOT_SID, legacyOnlyId)).toThrow(LegacyFormatError);
+	});
+});
+
+// ── engine.setModel：模型覆盖发射路径（B1/B11 接线面；running/interrupted 允许、
+//    terminal 拒且零写入）。engine 磁盘路径经 env 数据根（fs-guard 固定 tmp）。──
+
+function enginePortsStub(): Workflow2EnginePorts {
+	return {
+		dispatchStep: async () => ({ ok: true, value: "", rawText: "", durationMs: 0 }),
+		assertModelAvailable: () => {},
+		registerPending: () => {},
+		unregisterPending: () => {},
+		deliverSettlement: () => {},
+		workspace: dir,
+	};
+}
+
+/** env 通道的 workflow runs 目录（与 engine.journalPath 同源解析；fs-guard 固定 tmp 数据根）。 */
+function engineRunsDir(): string {
+	return runArtifactsDir(ROOT_SID, undefined).replace(/artifacts$/, "workflow/runs");
+}
+
+/** 直接预写一个磁盘 journal（绕过 writer 链，精确控制事件序列）。 */
+async function seedJournal(runId: string, events: Array<Record<string, unknown>>): Promise<string> {
+	const runsDir = engineRunsDir();
+	mkdirSync(runsDir, { recursive: true });
+	const path = join(runsDir, `${runId}.jsonl`);
+	const body = events.map((e, i) => JSON.stringify({ v: 1, seq: i + 1, ts: 1700000000000 + i, ...e })).join("\n") + "\n";
+	writeFileSync(path, body, "utf8");
+	return path;
+}
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `engine.setModel：模型覆盖发射路径${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+	it("签名 = (rootSessionId, runId, provider, modelId, thinkingLevel?) arity 5", () => {
+		const engine = new Workflow2Engine(enginePortsStub());
+		expect(typeof engine.setModel).toBe("function");
+		expect(engine.setModel.length).toBe(5);
+	});
+
+	it("interrupted 磁盘 run → 追加 model.overridden 并进折叠（modelOverride 生效、生命周期不变）", async () => {
+		const runId = generateWorkflowRunId();
+		const path = await seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "step.started", stepIndex: 0, attempt: 1, name: "s0", inputHash: "h", reuse: false },
+			{ type: "run.interrupted", cause: "shutdown", reason: "paused" },
+		]);
+		const engine = new Workflow2Engine(enginePortsStub());
+		await engine.setModel(ROOT_SID, runId, "prov-a", "model-b", "high");
+		const events = readJournalEvents(path);
+		const view = reduce(events);
+		const last = events[events.length - 1];
+		expect(last.type).toBe("model.overridden");
+		expect(last).toMatchObject({ provider: "prov-a", modelId: "model-b", thinkingLevel: "high", seq: 4 });
+		expect(view.lifecycle).toBe("interrupted");
+		expect(view.modelOverride).toMatchObject({ provider: "prov-a", modelId: "model-b", thinkingLevel: "high" });
+	});
+
+	it("running 允许；settled 后 terminal → already_terminal 且零写入", async () => {
+		const runId = generateWorkflowRunId();
+		const path = await seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+		]);
+		const engine = new Workflow2Engine(enginePortsStub());
+		await engine.setModel(ROOT_SID, runId, "prov-r", "model-r");
+		const running = readJournalEvents(path);
+		expect(running).toHaveLength(2);
+		expect(reduce(running).lifecycle).toBe("running");
+
+		// 外部追加后按当前水位重建 writer（与生产同式），落终局
+		const settler = new JournalWriter(path, running.length + 1);
+		await settler.append({ type: "run.settled", outcome: "done" });
+		await settler.flush();
+		const before = readFileSync(path);
+		let code: string | undefined;
+		try {
+			await engine.setModel(ROOT_SID, runId, "prov-x", "model-x");
+		} catch (err) {
+			code = err instanceof Workflow2Error ? err.code : undefined;
+		}
+		expect(code).toBe("already_terminal");
+		expect(readFileSync(path).equals(before)).toBe(true);
+	});
+});
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `engine.resumeRun：损坏流硬拒（零写入 + interrupted 无损 + 无锁残留）${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+	function interruptedJournal(): Promise<{ runId: string; path: string }> {
+		const runId = generateWorkflowRunId();
+		return seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "step.started", stepIndex: 0, attempt: 1, name: "s0", inputHash: "h", reuse: false },
+			{ type: "run.interrupted", cause: "shutdown", reason: "paused" },
+		]).then((path) => ({ runId, path }));
+	}
+
+	it("中段坏行 → stream_corrupted；文件字节零变化；无 .lock 残留", async () => {
+		const { runId, path } = await interruptedJournal();
+		const intact = readFileSync(path);
+		const lines = intact.toString("utf8").split("\n");
+		lines[1] = '{"v":1,"seq":2,"ts":1700000,"type":"step.started","stepInd';
+		writeFileSync(path, lines.join("\n"), "utf8");
+		const corrupted = readFileSync(path);
+		let code: string | undefined;
+		try {
+			await new Workflow2Engine(enginePortsStub()).resumeRun({ rootSessionId: ROOT_SID, runId });
+		} catch (err) {
+			code = err instanceof Workflow2Error ? err.code : undefined;
+		}
+		expect(code).toBe("stream_corrupted");
+		expect(readFileSync(path).equals(corrupted)).toBe(true);
+		expect(existsSync(`${path}.lock`)).toBe(false);
+	});
+
+	it("seq 断档 → stream_corrupted；文件字节零变化", async () => {
+		const { runId, path } = await interruptedJournal();
+		const intact = readFileSync(path);
+		const gap = JSON.stringify({ v: 1, seq: 9, ts: 1700000000009, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", durationMs: 1 });
+		appendFileSync(path, `${gap}\n`, "utf8");
+		const gapped = readFileSync(path);
+		let code: string | undefined;
+		try {
+			await new Workflow2Engine(enginePortsStub()).resumeRun({ rootSessionId: ROOT_SID, runId });
+		} catch (err) {
+			code = err instanceof Workflow2Error ? err.code : undefined;
+		}
+		expect(code).toBe("stream_corrupted");
+		expect(readFileSync(path).equals(gapped)).toBe(true);
+	});
+});
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `写侧日志硬帽（真实 worker 消息泵）${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+	it("205 条 log → 恰 201 条 run.logged（第 201 条 truncated:true），冗余丢弃，终局 done", async () => {
+		const scriptPath = join(dir, "logcap.js");
+		writeFileSync(scriptPath, `/* @pi-meta
+name: logcap-regression
+description: write-side log cap regression (205 logs collapse to 201 events).
+phases:
+  - main
+*/
+
+for (let i = 1; i <= 205; i++) {
+  log("m" + i);
+}
+return { logged: true };
+`, "utf8");
+		const delivered: Array<{ runId: string; outcome: string }> = [];
+		const engine = new Workflow2Engine({
+			...enginePortsStub(),
+			deliverSettlement: (input) => delivered.push({ runId: input.runId, outcome: input.outcome }),
+		});
+		const started = await engine.startRun({ rootSessionId: ROOT_SID, scriptPath, args: {} });
+		const path = started.journalPath;
+		// 条件轮询等终局（禁盲 sleep；集成池真 worker 消息泵）
+		await vi.waitUntil(() => {
+			try { return readFileSync(path, "utf8").includes('"type":"run.settled"'); } catch { return false; }
+		}, { timeout: 15_000, interval: 20 });
+
+		const events = readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as WorkflowRunEvent);
+		const raw = readFileSync(path, "utf8");
+		const logged = events.filter((e: { type: string }) => e.type === "run.logged") as Array<{ type: string; message?: string; truncated?: boolean; level?: string }>;
+		expect(logged).toHaveLength(201);
+		expect(logged[0]?.message).toBe("m1");
+		expect(logged[199]?.message).toBe("m200");
+		expect(logged[200]?.truncated).toBe(true);
+		expect(logged[200]?.level).toBe("warn");
+		// 冗余日志丢弃：m201..m205 不落盘，m200 在场
+		for (const m of ["m201", "m202", "m203", "m204", "m205"]) {
+			expect(raw.includes(`"${m}"`)).toBe(false);
+		}
+		expect(raw.includes('"m200"')).toBe(true);
+		// seq 严格 1..203（1 created + 201 logged + 1 settled）
+		expect(events).toHaveLength(203);
+		expect(events.every((e, i) => e.seq === i + 1)).toBe(true);
+		const view = reduce(events);
+		expect(view.lifecycle).toBe("terminal");
+		expect(view.outcome).toBe("done");
+		expect(view.logsTruncated).toBe(true);
+		expect(view.logs).toHaveLength(201);
+		expect(delivered).toEqual([{ runId: started.runId, outcome: "done" }]);
 	});
 });

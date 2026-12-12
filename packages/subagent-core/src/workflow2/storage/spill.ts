@@ -27,8 +27,15 @@ export function runArtifactsDir(rootSessionId: string, dataDir?: string): string
 /** 单 run 溢出计数器（part 从 1 递增；文件名 `wf-<runId>-<part>.json`）。 */
 export class SpillWriter {
 	private part = 0;
+	private readonly artifactsDir: string;
+	private readonly runId: string;
 
-	constructor(private readonly artifactsDir: string, private readonly runId: string) {}
+	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+	// 参数属性变换。
+	constructor(artifactsDir: string, runId: string) {
+		this.artifactsDir = artifactsDir;
+		this.runId = runId;
+	}
 
 	/**
 	 * 超阈值则溢出落盘并返回 { spillRef, preview }；未超阈值返回 undefined（结果内联）。

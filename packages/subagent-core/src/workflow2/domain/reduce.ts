@@ -80,12 +80,18 @@ export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEven
 				modelId: event.modelId,
 				...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
 			};
+			run.seq = event.seq;
+			run.lastEventTs = event.ts;
 			return run;
 		case "run.interrupted":
 			run.interruptCause = event.cause;
 			run.interruptReason = event.reason;
+			run.seq = event.seq;
+			run.lastEventTs = event.ts;
 			return run;
 		case "run.resumed":
+			run.seq = event.seq;
+			run.lastEventTs = event.ts;
 			return run;
 		case "run.settled":
 			return applyRunSettled(run, event);

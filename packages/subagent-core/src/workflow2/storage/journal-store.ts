@@ -51,10 +51,14 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 export class JournalWriter {
 	/** 已分配的最高 seq（下一事件 = seq + 1）。 */
 	private nextSeq: number;
+	private readonly filePath: string;
 	private chain: Promise<void> = Promise.resolve();
 	private closed = false;
 
-	constructor(private readonly filePath: string, nextSeq: number) {
+	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+	// 参数属性变换，构造形态保持与本文件其余字段声明同风格。
+	constructor(filePath: string, nextSeq: number) {
+		this.filePath = filePath;
 		this.nextSeq = nextSeq;
 	}
 

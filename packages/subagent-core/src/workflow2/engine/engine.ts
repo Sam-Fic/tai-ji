@@ -129,9 +129,14 @@ export class Workflow2Engine {
 	private readonly runs = new Map<string, RunRuntime>();
 	/** resume 进程内互斥（api.md：先查进程内 Set，再取文件锁）。 */
 	private readonly resuming = new Set<string>();
+	private readonly ports: Workflow2EnginePorts;
 	private healthy = true;
 
-	constructor(private readonly ports: Workflow2EnginePorts) {}
+	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
+	// 参数属性变换。
+	constructor(ports: Workflow2EnginePorts) {
+		this.ports = ports;
+	}
 
 	/** 存储面健康（session_start 扫描失败置 false → 发起/续跑 fail-fast；恢复时回置 true）。 */
 	markUnhealthy(): void {
