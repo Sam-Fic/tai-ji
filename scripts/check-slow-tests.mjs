@@ -577,26 +577,24 @@ function freshJunitFilter(junitFiles) {
   return { pass: false, files, stale }
 }
 
-function main() {
-  if (BUDGETS_REGISTRY !== null) budgetsMain()
-  // 先判 staged 再遍历：无测试文件 staged 时 findJunitFiles 的全仓递归（实测 65ms，大量包时更高）
-  // 纯属白付——提交任意非测试文件都走这条路径
-  if (IF_FRESH && !hasStagedTestFiles()) return // 无测试文件 staged：静默通过
-  let junitFiles = findJunitFiles(ROOT, [])
-  if (IF_FRESH) {
-    const filter = freshJunitFilter(junitFiles)
-    if (filter.pass) return // 无测试文件 staged：静默通过
-    if (filter.stale.length > 0) {
-      console.warn(`⚠ [check-slow-tests] junit 缺失或早于 staged 测试文件，跳过这些包的本地慢用例检查（建议提交前重跑对应包测试）：${filter.stale.join('、')}`)
-    }
-    if (filter.files.length === 0) return // 相关包全部陈旧：提示已给，不拦
-    junitFiles = filter.files
+/**
+ * junit 选取（--if-fresh 形态）：无测试文件 staged 或相关包全部陈旧 → null（静默通过 / 已提示不拦）。
+ * 先判 staged 再遍历：无测试文件 staged 时 findJunitFiles 的全仓递归（实测 65ms，大量包时更高）
+ * 纯属白付——提交任意非测试文件都走这条路径。
+ */
+function selectJunitFiles() {
+  if (!IF_FRESH) return findJunitFiles(ROOT, [])
+  if (!hasStagedTestFiles()) return null // 无测试文件 staged：静默通过
+  const filter = freshJunitFilter(findJunitFiles(ROOT, []))
+  if (filter.pass) return null // 无测试文件 staged：静默通过
+  if (filter.stale.length > 0) {
+    console.warn(`⚠ [check-slow-tests] junit 缺失或早于 staged 测试文件，跳过这些包的本地慢用例检查（建议提交前重跑对应包测试）：${filter.stale.join('、')}`)
   }
-  if (junitFiles.length === 0) {
-    console.error('[check-slow-tests] 未找到任何 test-results/vitest-junit.xml——先跑测试（junit 由 vitest config 自动落盘）再执行本门禁。')
-    process.exit(2)
-  }
-  const exempt = gatedAssetSet()
+  return filter.files.length === 0 ? null : filter.files // 相关包全部陈旧：提示已给，不拦
+}
+
+/** 扫描 junit 收集默认组超阈值用例（门控资产豁免单独计数，不进 offenders）。 */
+function collectSlowCases(junitFiles, exempt) {
   const offenders = []
   let cases = 0
   let exemptedCases = 0
@@ -618,6 +616,18 @@ function main() {
       offenders.push(`  ${repoRel}  「${name}」  ${secs.toFixed(2)}s`)
     }
   }
+  return { offenders, cases, exemptedCases }
+}
+
+function main() {
+  if (BUDGETS_REGISTRY !== null) budgetsMain()
+  const junitFiles = selectJunitFiles()
+  if (junitFiles === null) return
+  if (junitFiles.length === 0) {
+    console.error('[check-slow-tests] 未找到任何 test-results/vitest-junit.xml——先跑测试（junit 由 vitest config 自动落盘）再执行本门禁。')
+    process.exit(2)
+  }
+  const { offenders, cases, exemptedCases } = collectSlowCases(junitFiles, gatedAssetSet())
   if (offenders.length > 0) {
     console.error(`[check-slow-tests] 默认组存在超 ${MAX_MS}ms 的用例（判据 = docs/TEST-STRATEGY.md「新写测试判据」）：`)
     console.error(offenders.join('\n'))

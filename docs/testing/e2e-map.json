@@ -8307,6 +8307,36 @@
       "owner": "scripts",
       "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
       "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 物化副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
+    },
+    {
+      "id": "E2E-RECEIPTS-01",
+      "summary": "G2-2 原子门禁凭证协议单源（gate-receipts.mjs：write/check 六要素短路判定 + 各门输入清单常量表 + receipt-env-keys.json 键集）的契约锁与 CLI 往返（集成组）",
+      "scope": [
+        "scripts/gate-receipts.mjs",
+        "scripts/__tests__/gate-receipts.test.mjs",
+        "test-guard/receipt-env-keys.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-receipts.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-receipts.test.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "test-guard/receipt-env-keys.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-receipts.mjs --help",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑。契约锁：六要素任一不等必 miss、短路不付指纹、1970 年 producedAt 仍命中、脏树必 miss、L0 命令非零不读收据；消费方 = quality-gates.mjs / pr-pre-merge.sh / coverage-gate.py / metrics-gate.py / test-growth-gate.mjs 写侧与读侧。"
     }
   ]
 }

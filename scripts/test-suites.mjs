@@ -86,6 +86,7 @@ const SCRIPTS_GUARD_FILES = [
   // 全仓单测入口 runner 纯函数单测（CPU 预算判定改造 2026-12-05：time 报告双格式 / ps 子树求和 / 预算棘轮；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/run-unit-tests.test.mjs',
   'scripts/__tests__/gate-scope-map.test.mjs',
+  'scripts/__tests__/gate-receipts.test.mjs',
   'scripts/__tests__/workflow-cli-base-contract.test.mjs',
   // pi 分发锚解析单测（npmjs 权威优先 + 镜像回退 + 重试词表；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/registry-anchor.test.mjs',

@@ -7,7 +7,6 @@ import { describe, it, expect } from 'vitest'
 import { RULES, DOWNSTREAM, GATES, gatesForPath, gatesForPaths, resolveOnlySet } from '../gate-scope-map.mjs'
 import { TEST_FILE_RE } from '../test-file-patterns.mjs'
 
-const set = (xs) => new Set(xs)
 const has = (g, name) => g !== null && g !== 'none' && g !== 'all' && g.has(name)
 
 describe('门依赖表（DOWNSTREAM）', () => {

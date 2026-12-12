@@ -1,0 +1,12 @@
+{
+  "_doc": "各门 envSignature 键集（SSOT）。通配键 typecheck:* / test-suite:* 按前缀匹配；伪键 nodeVersion / pnpmVersion / machineClass 由 gate-receipts.mjs 计算，不是环境变量。剥离 HOST_ONLY_ENV_KEYS 后采样。SKILL_DATA_DIR 不入任何键集：它改变收据落盘根，跨环境对同一收据恒 miss（假失效方向，安全）。",
+  "gates": {
+    "coverage": ["TAIJI_TEST_INTEGRATION", "TAIJI_SKIP_REAL_PI", "TAIJI_VITEST_MAX_WORKERS", "TAIJI_COVERAGE_GATE_SERIAL", "TAIJI_TEST_DOMAIN", "NODE_OPTIONS", "nodeVersion", "pnpmVersion"],
+    "metrics": ["NODE_OPTIONS", "nodeVersion", "pnpmVersion"],
+    "test-growth": ["NODE_OPTIONS", "nodeVersion", "pnpmVersion", "machineClass"],
+    "typecheck:*": ["NODE_OPTIONS", "nodeVersion", "pnpmVersion"],
+    "lint": ["NODE_OPTIONS", "nodeVersion", "pnpmVersion"],
+    "test-suite:*": ["TAIJI_SKIP_REAL_PI", "TAIJI_TEST_INTEGRATION", "TAIJI_TEST_DOMAIN", "NODE_OPTIONS", "nodeVersion", "pnpmVersion"],
+    "pr-pre-merge": ["TAIJI_SKIP_REAL_PI", "TAIJI_TEST_INTEGRATION", "TAIJI_TEST_DOMAIN", "TAIJI_E2E_UPDATER", "ENGINE_CONFORMANCE_LIVE", "TAIJI_PI_LIVE", "REAL_PI", "PR_PRE_MERGE_SKIP_BUILD", "NODE_OPTIONS", "nodeVersion", "pnpmVersion"]
+  }
+}
