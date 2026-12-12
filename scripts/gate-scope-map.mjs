@@ -77,11 +77,11 @@ export const RULES = [
   { re: /\.md$/, gates: [], why: '纯文档无代码门' },
 ]
 
-/** 不触发任何门的「零门」集合（规则显式给空 gates = 有意判定为无影响，与映射外区分） */
-export const NO_GATE = 'none'
+/** 不触发任何门的「零门」集合（规则显式给空 gates = 有意判定为无影响，与映射外区分）；模块内私有，无模块外消费方 */
+const NO_GATE = 'none'
 
 /** 被 test-suite 族显式清单跑的测试目录（scripts/test-suites.mjs SCRIPTS_GUARD_FILES 等）：其下测试文件保留 test 边 */
-export const TEST_GUARDED_TEST_DIRS = ['scripts/__tests__/']
+const TEST_GUARDED_TEST_DIRS = ['scripts/__tests__/']
 
 /** 门名合法性 */
 
