@@ -7,7 +7,7 @@
 //
 // 收益口径（设计 D1 / r2 审查钉正）：守护对称（生产路径从零测试手写副本切到
 // conformance C5 守护的 updateFromEvent reducer）+ engine-generic 正确性
-// （message_end 携带 error 的记账语义就位）；对现役 zcode 是内容 parity——同一
+// （message_end 携带 error 的记录语义就位）；对现役 zcode 是内容 parity——同一
 // journal 输入，新旧链派生视图输出等价（zcode 现役 journal 形态 = coarse 两事件
 // [message_end(usage), turn_end] 与失败态 [error(, message_end, turn_end)]，两者
 // 的新旧派生视图逐字段一致，见 __tests__ 的 parity 用例）。
@@ -15,8 +15,8 @@
 // ②级重放的 reducer 唯一性：turns 累积走 execution-record.updateFromEvent（C5
 // conformance 守护实现，journal 重放与 live 通路共用同一 reducer）——本模块不持有
 // 第二套事件 reducer。与原 runtime 手写 reducer 的两个已知派生视图差异均为现役不可达
-// 形态（zcode journal 不产出），属「记账语义就位」的新增行为而非 parity 破坏：
-// - message_end 带 error 且其后无 turn_end 清除 → 记账进末条 assistant 的
+// 形态（zcode journal 不产出），属「记录语义就位」的新增行为而非 parity 破坏：
+// - message_end 带 error 且其后无 turn_end 清除 → 记录进末条 assistant 的
 //   status='error' + error 字段（原手写版不记——设计 §2.2 #1 漂移维度，收敛方向
 //   以守护实现为准）；
 // - 交错多 error 事件（独立 error 事件 × N 且与 turn_end 交错）→ 收敛为单条物化
@@ -81,7 +81,7 @@ const OUTCOME_PLACEHOLDER_TEXT = "(no outcome recorded)";
 // 引擎 id 提取（record 路由段）
 // ============================================================
 
-/** 引擎路由裁决的输入范围（record 快照与 ExecutionRecord 均结构满足）。 */
+/** 引擎路由裁决的输入范围（record 快照与 RecordExecutionState 均结构满足）。 */
 export interface EngineRouteSource {
   /** record.engine（'pi' | 'zcode' | ...；缺席 = pi 缺省）。 */
   engine?: unknown;
@@ -144,7 +144,7 @@ export function hasNativeEngineAnchor(engineHandle: unknown): boolean {
 }
 
 /**
- * record → 引擎路由 id（唯一裁决点：历史读取链 / 轮派发 / 资格 gate 共用）。
+ * record → 引擎路由 id（唯一裁决点：历史读取链 / 回合派发 / 资格 gate 共用）。
  *
  * 语义：
  *   - engine 为非空 string → 原样透传（非 trim——空白 id 由 reader registry miss
@@ -270,7 +270,7 @@ interface HistoryTurnView {
  * turns 累积 = updateFromEvent（C5 守护 reducer，唯一实现）。本函数只做映射决策：
  * - 有内容 turn（text/thinking/toolCalls 任一非空）→ 逐 turn 映射（per-turn
  *   usageDelta → Message.usage，与旧手写 reducer 的 message_end 挂点一致）；
- * - 无内容但事件流含独立 error 事件（或 reducer 记账的 lastError 存活）→ 物化单条
+ * - 无内容但事件流含独立 error 事件（或 reducer 记录的 lastError 存活）→ 物化单条
  *   assistant（旧手写 reducer 的 applyErrorEvent「错误文本落空 turn」语义的映射；
  *   现役 zcode 失败 journal 即此形态）；
  * - 全空 → undefined（降③级——zcode 成功 journal 的 coarse 两事件重放无内容，
@@ -299,8 +299,8 @@ function replayEventsToHistory(
       contentTurns.map(turnToHistoryTurnView),
       record,
     );
-    // message_end.error 的记账语义（engine-generic，现役 zcode 不可达）：存活至重放
-    // 末尾的 lastError 落到末条 assistant 的 status/error 字段——守护实现的记账
+    // message_end.error 的记录语义（engine-generic，现役 zcode 不可达）：存活至重放
+    // 末尾的 lastError 落到末条 assistant 的 status/error 字段——守护实现的记录
     // 随派生视图就位（设计 D1「未来 parser 演进或新引擎接入产出该形态时正确生效」）。
     if (replayRecord.lastError !== undefined) {
       applyAccountedError(messages, replayRecord.lastError);
@@ -355,7 +355,7 @@ function firstStandaloneErrorMessage(events: ReturnType<typeof replayJournal>): 
   return undefined;
 }
 
-/** 存活 lastError → 末条 assistant 记账（status='error' + error 字段同源）。 */
+/** 存活 lastError → 末条 assistant 记录（status='error' + error 字段同源）。 */
 function applyAccountedError(messages: HistoryMessage[], lastError: string): void {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -484,7 +484,7 @@ function outcomeOnlyMessages(record: SubagentRecordSnapshot): HistoryMessage[] {
   messages.push({
     id: randomUUID(),
     role: "assistant",
-    // result 优先（正常轮终文本）；error 次之（失败终态）；双缺占位（运行中被杀等）
+    // result 优先（正常回合结束文本）；error 次之（失败终态）；双缺占位（运行中被杀等）
     content: record.result ?? record.error ?? OUTCOME_PLACEHOLDER_TEXT,
     status: isErrorOutcome ? "error" : "complete",
     timestamp: record.endedAt ?? base,

@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { LaunchResult } from '@taiji/shared'
 
 // ── electron mock ──────────────────────────────────────────────────
 const handlers = new Map<string, (...args: unknown[]) => unknown>()
@@ -91,5 +92,77 @@ describe('A3-main-cache-vitest', () => {
 
     const second = await handler()
     expect(second).toBeNull()
+  })
+})
+
+// ── W4 验收（launch-result-handler.test.ts 已并入本文件，test-growth files 并簇 2026-12-11）──
+// 覆盖：A2-launch-result-handler-vitest（handler 返回缓存值 + consumed 一次性）与
+// A3-main-cache-vitest 的 handler 半边（cleanupCompletedUpdate 返回值可被缓存读取）。
+
+/**
+ * 模拟 main.ts 的缓存模式：module-level variable + consumed 一次性语义。
+ * 完全对齐 main.ts 中 launchResultCache 的行为。
+ */
+function makeCacheDeps(launchResult: LaunchResult | null) {
+  // 模拟 main.ts 的 launchResultCache
+  let cache = launchResult
+  return {
+    getMainWindow: () => null,
+    runtime: { startAndNotify: vi.fn() } as never,
+    isDev: false,
+    createWindow: vi.fn() as never,
+    windowManager: {} as never,
+    browserViewManager: {} as never,
+    getLaunchResult: async () => {
+      const result = cache
+      cache = null // consumed 一次性
+      return result
+    },
+  }
+}
+
+describe('W4: launch result IPC handler', () => {
+  beforeEach(() => {
+    handlers.clear()
+    vi.clearAllMocks()
+  })
+
+  it('A2-launch-result-handler-vitest: getLaunchResult handler 返回缓存值 + consumed 一次性', async () => {
+    const deps = makeCacheDeps({ status: 'done', version: '0.9.9' })
+    registerUpdateHandlers(deps)
+
+    const handler = handlers.get('update:getLaunchResult')
+    expect(handler).toBeDefined()
+
+    // 首次调用：返回缓存值
+    const first = await handler!()
+    expect(first).toEqual({ status: 'done', version: '0.9.9' })
+
+    // 第二次调用：consumed 一次性，返回 null
+    const second = await handler!()
+    expect(second).toBeNull()
+  })
+
+  it('A3-main-cache-vitest: cleanupCompletedUpdate 返回值可被 getLaunchResult 回调读取', async () => {
+    // 模拟 cleanupCompletedUpdate 返回的 LaunchResult
+    const cleanupResult: LaunchResult = { status: 'rolled-back', version: '0.9.7' }
+    const deps = makeCacheDeps(cleanupResult)
+    registerUpdateHandlers(deps)
+
+    const handler = handlers.get('update:getLaunchResult')
+    expect(handler).toBeDefined()
+
+    // getLaunchResult 回调返回 cleanupCompletedUpdate 的缓存值
+    const result = await handler!()
+    expect(result).toEqual({ status: 'rolled-back', version: '0.9.7' })
+  })
+
+  it('A3-null-cache-vitest: getLaunchResult 返回 null 时无通知', async () => {
+    const deps = makeCacheDeps(null)
+    registerUpdateHandlers(deps)
+
+    const handler = handlers.get('update:getLaunchResult')
+    const result = await handler!()
+    expect(result).toBeNull()
   })
 })

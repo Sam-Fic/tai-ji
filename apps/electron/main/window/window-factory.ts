@@ -339,7 +339,7 @@ const isCloseShortcut = (key: string, mod: boolean): boolean => key === 'w' && m
 const isBottomDrawerShortcut = (input: Electron.Input): boolean =>
   input.key === '`' && input.control && !input.meta && !input.alt && !input.shift
 /** ADR-0200 接管清单：reload / zoom / 全系 accelerator 统一吞掉（防误触毁会话状态） */
-const isAdr0200Takeover = (key: string, mod: boolean): boolean =>
+const isReloadZoomTakeover = (key: string, mod: boolean): boolean =>
   mod && ['r', '=', '+', '-', '0'].includes(key)
 /** ⌘/Ctrl+Shift+I devtools 仅 dev 经菜单显式开启，渲染层快捷键不接管 */
 const isDevtoolsShortcut = (key: string, mod: boolean, shift: boolean): boolean => mod && shift && key === 'i'
@@ -610,7 +610,7 @@ export async function createWindow(
     // ADR-0200 接管清单：防误触毁状态（三系同一判定，不分平台）。
     // 焦点判定：终端聚焦时 Ctrl+R 等是 shell 内建语义（反向历史搜索等），不吞——
     // 焦点态由 renderer xterm focus/blur 经 TERMINAL_FOCUS_CHANGED 上报（terminal-focus.ts）
-    if (!isTerminalFocused(win) && (isAdr0200Takeover(key, mod) || isDevtoolsShortcut(key, mod, input.shift))) {
+    if (!isTerminalFocused(win) && (isReloadZoomTakeover(key, mod) || isDevtoolsShortcut(key, mod, input.shift))) {
       event.preventDefault()
     }
   })

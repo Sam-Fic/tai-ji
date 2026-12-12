@@ -3,7 +3,9 @@
 - 终态：delivered
 - root 基线 commit：f0c7317fedac5cf31007ff3442eaa816e1fba80d
 
-## 实机 case 终态重跑（13 条，13 绿）
+## 实机 case 终态重跑（13 条，13 绿；M1 交付基线时点）
+
+> 时点限定：本节结论出自 M1 交付基线（dev-0.13.x 时代）。M2（设置页远程连接单页合并）落地后，B6/B8 曾因读已删组件 / 断言旧方法面 / 基线 ref 缺失而必红，已在 M2 收尾批次修复到 M2 现实并实跑绿；逐探针归宿与说明见 acceptance.md「M1 探针归宿登记（M2 合并后）」节。
 
 - ✓ T1（trunk）exit=0
 - ✓ T2（server-protocol）exit=0
@@ -37,8 +39,8 @@
 - f0c7317f 未注明
 - 4f262d5c 未注明
 - f2037228 未注明
-- f3755368 修剪波次与两轮定向复审的文档同步：api.md 第 1/4/5/8 节随实现修正（记账降级语义、keep-open 关闭行、CLOSING 信封、graceful 链 ack、存储权限与副本位语义、长度上界判据）、acceptance.md 实测记录补波次证据；实现行为以 1e748f24e/d2720b168/f3755368c 为准，prune 记录当前有效，交付内容未变
-- d7d2b548 路径引用可解析性修订：证据引用断开粘联并指向入库路径（docs/remote-connect/evidence/ 两份 D2 git 取证副本入库）、gitignore 构建产物与 .run 台账引用改为不入库形态表述、任务根陈旧路径更新、B6 contains 断言收窄到判别前缀
+- f3755368 修剪波次与两回合定向复审的文档同步：api.md 第 1/4/5/8 节随实现修正（记录降级语义、keep-open 关闭行、CLOSING 信封、graceful 链 ack、存储权限与副本位语义、长度上界判据）、acceptance.md 实测记录补波次证据；实现行为以 1e748f24e/d2720b168/f3755368c 为准，prune 记录当前有效，交付内容未变
+- d7d2b548 路径引用可解析性修订：证据引用断开粘联并指向入库路径（docs/remote-connect/evidence/ 两份 D2 git 取证副本入库）、gitignore 构建产物与 .run 内部条目清单引用改为不入库形态表述、任务根陈旧路径更新、B6 contains 断言收窄到判别前缀
 - d7ad9d66 任务根补登记三个波次触及点：runtime transport 测试目录（回归测试落位）、test-extremes 门禁登记（FIFO 夹具豁免）、eslint 配置（评审产物忽略目录）——均为波次交付的合法改动面
 - aa182244 六项裁决登记与 A20/A21/A22 补丁（aa91dfab8/aa182244d）：设计文档四处裁决落定、acceptance T1 字段补 uptime、zh/en 词条改写指向启动日志、hidden-surface 白名单行号随词条漂移更新、remote-access 域切片登记新测试与 connection-hints 触发面
 - e957298b 任务根补登记五个裁决落实改动面（规则/ADR 登记、connection-hints 工具与测试、域切片登记）
@@ -64,9 +66,9 @@
 
 - fixed 38 / refuted 0 / registered 29
 - 不修 P-甲1-2：首连在途的硬取消需要可中断握手（断 TCP + 丢弃回执 + 存档不落），M1 连接生命周期只有串行 opChain；乙3-3 修复后取消钮已把「本次打开的在途连接」纳入 rl:disconnect，迟到回执由代数核对（丙2-1/丙2-4 修复）保证不串台，残余只是握手白跑到底。
-- 不修 P-甲2-3：stop() 无上界的挂起前提是下游 socket 半开不关——下游均为本机 renderer 连接，正常路径必关；僵死 socket 只在 renderer 进程强杀场景出现（进程退出即内核回收）。D4 第二轮 R2-复审-1 为其下游侧同义再发现（stop 对下游 graceful close、哑下游拖 30s closeTimeout），并入本条不另开出口。
+- 不修 P-甲2-3：stop() 无上界的挂起前提是下游 socket 半开不关——下游均为本机 renderer 连接，正常路径必关；僵死 socket 只在 renderer 进程强杀场景出现（进程退出即内核回收）。D4 第二回合 R2-复审-1 为其下游侧同义再发现（stop 对下游 graceful close、哑下游拖 30s closeTimeout），并入本条不另开出口。
 - 不修 P-甲2-4：「客户端连续无 pong 判死并转重连」是新增存活判定机制——设计 §4 只声明 main 心跳测 RTT，改状态机行为属设计裁决而非缺陷修复；server 侧已有心跳判死（T4 锁定）。
-- 不修 P-甲2-6：强杀残留的 remote-hosts.json.<pid>-<n>.tmp 无功能影响（每轮写用新名，不冲突不读取），属卫生项；四文档未登记是文档缺口，实现清扫（启动扫 *.tmp）与登记一并做才完整。
+- 不修 P-甲2-6：强杀残留的 remote-hosts.json.<pid>-<n>.tmp 无功能影响（每回合写用新名，不冲突不读取），属卫生项；四文档未登记是文档缺口，实现清扫（启动扫 *.tmp）与登记一并做才完整。
 - 不修 P-甲2-7：代理绑 127.0.0.1 回环，信任边界 = 本机进程（设计 §4 明示）；未认证连接洪泛只能来自本机进程，威胁模型内不设防（server 侧跨网络故有心跳判死）。与 P-乙3-5 同主题同读法。
 - 不修 P-甲3-1：多写方并发的前提是多进程同时存活——main 有单实例锁（apps/electron/main/main.ts:237 requestSingleInstanceLock），应用形态下唯一写方成立；多写方只在绕锁手工双开（open -n 等，RM6 已知边界）出现。
 - 不修 P-甲3-2：去重语义是产品裁决（同 host:port+token 算同一台？同名不同 token 算不算？）且需要 UI 提示面（覆盖或提示已存在），超出 M1 最小面；重复项无功能危害（每条独立可用）。与 P-乙1-5 同主题同读法。
@@ -103,7 +105,7 @@
 - P-甲2-3 = card-02 的修剪发现：LocalProxyServer.stop() 没有自有上界：httpServer.close(cb) 要等全部连接关闭才回调，而 wss.close() 不 terminate 在册下游，下游若不应答关闭帧就要等 ws 库缺省 closeTimeout（30s）；teardownRemoteState 在 opChain 上 await 它，disconnect 悬挂 30s，期间 connect / restart / disconnect 全部排队——「未连远程时不持有 socket 与定时器」的清场本身可能卡半分钟
 - P-甲2-4 = card-02 的修剪发现：客户端（main 控制器）对无 pong 的上游没有判死：startPing 只测 RTT，连续无 pong 不终止连接也不转 reconnecting；对端休眠 / 网络路径消失后状态条恒显 connected、rttMs 冻结在最后一个样本，代理仍认为上游就绪，下游带 id 的 RPC 既无回包也不回 upstream_unavailable——「降级统一出口」在这一形态下失效
 - P-甲2-5 = card-02 的修剪发现：上游已收到关闭帧但 TCP 尚未断开（readyState=CLOSING）的窗口里，代理仍判 upstreamReady，带 id 的下游请求帧经 sendUpstream 发送失败后被静默丢弃（返回 false 被调用方忽略），不回 upstream_unavailable 信封——renderer 的 pending RPC 悬挂，直到上游 'close' 事件到达才恢复显式失败出口
-- P-甲2-6 = card-02 的修剪发现：kill -9 落在存档写中途：恢复不被阻碍（每轮重读都是完整 envelope、零撕裂读，rename 原子性成立），但每次命中都在数据目录残留一个 remote-hosts.json.<pid>-<n>.tmp 孤儿文件且永不清理——atomic-write-json 的 *.tmp 孤儿清扫兜底只对 update 工作目录声明，数据目录没有对应清扫；孤儿文件承载整份密文（safeStorage 不可用时是明文 token，权限 0600）
+- P-甲2-6 = card-02 的修剪发现：kill -9 落在存档写中途：恢复不被阻碍（每回合重读都是完整 envelope、零撕裂读，rename 原子性成立），但每次命中都在数据目录残留一个 remote-hosts.json.<pid>-<n>.tmp 孤儿文件且永不清理——atomic-write-json 的 *.tmp 孤儿清扫兜底只对 update 工作目录声明，数据目录没有对应清扫；孤儿文件承载整份密文（safeStorage 不可用时是明文 token，权限 0600）
 - P-甲2-7 = card-02 的修剪发现：代理下游连接没有鉴权时限：连上后不发首帧 auth 的连接永久留在下游池（Map 条目 + socket），直到代理停止；server 侧 runtime 同样无认证墙钟（已随 ADR-0122 退役，注释写明由心跳兜底），代理侧既无认证时限也无心跳
 - P-甲3-1 = card-03 的修剪发现：多进程并发写同一存档的终态语义未声明（登记级）：rename 原子性成立、读方零撕裂，但每个进程持有各自的内存表并整表回写，末位写者通吃——4 个写者各写 20 条互异记录，终态只剩末位写者内存表里的那一份，其余全部丢失且无任何告警
 - P-甲3-2 = card-03 的修剪发现：同内容重复写入不做查重：同一条 host:port + token 的主机记录连存 5 次得到 5 条记录、5 个不同 id，存档按 id 寻址、无内容键——连接串重复粘贴、设置页重复「添加主机」会堆叠出多条同名同址记录（连接时选哪条无提示）
@@ -116,7 +118,7 @@
 - P-乙1-3 = card-04 的修剪发现：远端 ws 帧里的字符串（auth.result 的 reason、首帧 type、hostInfo 的 hostname / platform / osVersion / appVersion）只判 typeof，无长度上界也不压平：1 MiB 的 reason / type 被原样拼进 failure.detail 推给 renderer 错误面板；1 MiB 的 hostname 与含换行、NUL、U+202E 的字段进入每次 rl:status-updated 推送和每个装饰快照（RUNTIME_PORT 推送与快照读口），连接一次即广播 6.4 MB，此后每次 RTT 推送再带约 1.3 MB。
 - P-乙1-4 = card-04 的修剪发现：host 判据四处实现不同源：parseConnectionString 与 main isValidRemoteHost 只拦空白 / 斜杠 / 冒号，放行 `?` `#` `\` `@` `%` 等 URL 元字符，实际落点随之改变（`?` `#` `\` 使端口落缺省 80、`@` 前段成为 userinfo、`%2E` 被解码），状态条与存档显示的仍是校验串；连接对话框 validateAddr 与设置页编辑表单用 `/[\s/]/`（无冒号判定），放行 `[::1]` 这类含冒号 host，随后被 main 以原始内部错误串拒绝。
 - P-乙1-5 = card-04 的修剪发现：同一 host:port 重复保存不去重、不提示：连接对话框勾选保存连 3 次得 3 条同名记录，rl:hosts:save 新建路径同样不查重，主机列表随连接次数累积。
-- P-乙2-1 = card-05 的修剪发现：控制器把存档记账写盘失败当成连接失败：数据目录只读（磁盘满同形态）下，按存档首连时 recordConnected 抛错 → rl:connect 以 EACCES reject 而非 {ok:false}，main 相位却已 connected 并已触发迁移；已建立的会话遇上游断开、重连握手已成功后，recordConnected 抛错被 catch 判为 protocol-error → 会话终止并迁回本机（窗口再重载一次）。
+- P-乙2-1 = card-05 的修剪发现：控制器把存档记录写盘失败当成连接失败：数据目录只读（磁盘满同形态）下，按存档首连时 recordConnected 抛错 → rl:connect 以 EACCES reject 而非 {ok:false}，main 相位却已 connected 并已触发迁移；已建立的会话遇上游断开、重连握手已成功后，recordConnected 抛错被 catch 判为 protocol-error → 会话终止并迁回本机（窗口再重载一次）。
 - P-乙2-2 = card-05 的修剪发现：remote-hosts.json 被换成 FIFO（或指向 FIFO 的 symlink）时读路径直接 readFileSync，无非常规文件前置检查，构造 RemoteHostStore 永久阻塞；main.ts:305 在模块顶层同步构造该 store——应用启动卡死、无窗口，直到用户手动删除该文件。
 - P-乙2-3 = card-05 的修剪发现：存量路径（不在本分支 diff 内，任务书点名的攻击面）：runtime 侧 remote-access.json 热读同样无非常规文件检查——开态下一次 WS 握手触发 readFileSync(FIFO)，同步阻塞整个 runtime 事件循环，/health 不再应答，全部会话停摆。
 - P-乙2-4 = card-05 的修剪发现：存档降级为空表后的首次写盘整文件覆盖原存档、不留隔离副本：启动时一次瞬态解密失败（如钥匙串未解锁）后，用户随手保存一台主机，原有多台主机的记录即永久丢失——不保存直接重启本可完整读回。
@@ -133,7 +135,7 @@
 - P-丙1-1 = card-07 的修剪发现：api.md 第 4 节「关闭」行与 proxy-server.ts 头注释（15-17 行、174 行）仍写「上游断开 → 代理以 1000 关闭全部下游」，实态（F3 修复 96d1ce482 后）是上游断开时下游保持 OPEN，B1 断言的也是保持 OPEN。F3 修复只改了实现与 B1，同簇声明（api.md、同文件两处注释）没有同步；proxy-server.ts 198-203 行的新注释与 15-17 行旧注释在同一文件互相矛盾。
 - P-丙1-2 = card-07 的修剪发现：api.md 第 8 节与编号对照仍把已修复的 R16（runProbe 退出路径不清理）写成现行「已知缺陷」，要求「修掉前跑完须按 PID 清理」；fact-check.md 已消除段、acceptance.md 运行前置第 2 条、lib.mjs 实态（failExit 与 finally 都先 sweep 再退出）三处都说已修复。交付文档教用户做已无必要的清理，并与同目录另两份文档矛盾。
 - P-丙1-3 = card-07 的修剪发现：host 判据（validators.isValidRemoteHost 与 parseConnectionString 同款：非空且不含空白 / 斜杠 / 冒号）放行会被 WHATWG URL 解析改写的地址：`shown.example@127.0.0.1`（userinfo 形态：校验与状态 target 显示这整串，实际连 127.0.0.1，握手成功）；`127.0.0.1\x`、`127.0.0.1?q`（实际端口变成 80，校验端口被丢弃）；`127.0.0.1#`（ws 库拒绝，落 protocol-error「连接异常：The URL contains a fragment identifier」）。连接串与表单两入口同一判据，保存的记录 host 就是这类串——列表显示的目标与实际连接目标可以不是一回事。
-- P-丙1-4 = card-07 的修剪发现：降级路径错位：存档写盘失败被当作协议错误。重连握手已成功、上游已接回代理，随后 hosts.recordConnected → persist 抛错（EACCES / 磁盘满同形态），落在 attemptReconnect 的 catch 里被归类成 failCurrent('protocol-error', '重连异常：…')：一条健康连接被终结成 failed 并触发迁回（窗口重载）。回写「最后连接时间」只是记账，不应有权力杀连接。
+- P-丙1-4 = card-07 的修剪发现：降级路径错位：存档写盘失败被当作协议错误。重连握手已成功、上游已接回代理，随后 hosts.recordConnected → persist 抛错（EACCES / 磁盘满同形态），落在 attemptReconnect 的 catch 里被归类成 failCurrent('protocol-error', '重连异常：…')：一条健康连接被终结成 failed 并触发迁回（窗口重载）。回写「最后连接时间」只是记录，不应有权力杀连接。
 - P-丙1-5 = card-07 的修剪发现：首连建立后落存档（直连 save=true）写盘抛错：connect() 以 EACCES reject，但此时相位已是 connected、迁移已触发。renderer 的 startConnect 把 reject 当通道异常 → 显示「closed」错误面板与 main 的英文报错原文，而状态条同时显示已连接；pushStatus 与 RUNTIME_PORT 广播被跳过。连接结果与存档结果被混在一个 Promise 里。
 - P-丙1-6 = card-07 的修剪发现：rl:hosts:remove 写盘失败时内存与盘面分叉：records 先删再 persist，persist 抛错后不回滚——rl:hosts:list 已不列这台主机（用户认为凭据已清），盘上 remote-hosts.json 仍含该 token；此后任一次成功写盘才会真正清掉，若不再写盘则 token 留到下次重写。
 - P-丙1-7 = card-07 的修剪发现：客户端心跳只测 RTT、没有判死：上游不应答 pong（网络半开 / 对端休眠，TCP 不断）时约 16 次心跳后相位仍 connected、rttMs 无样本、代理仍按「上游就绪」转发——带 id 的 RPC 被送进死 socket，800ms 内没有任何回包（连 upstream_unavailable 都没有），请求悬挂而界面显示已连接。server 侧同款机制是连续 2 次无 pong 即 terminate；客户端侧的代价（断网 / 休眠唤醒后长时间假在线）未在设计或 fact-check 登记。 renderer 侧的 pending RPC 按 ADR-0190 无超时兜底（packages/core/src/transport/api/pending.ts register 注释「runtime 不回 = 挂住」），所以假在线期间请求不是慢，是无限期挂住。

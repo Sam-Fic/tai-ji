@@ -34,9 +34,10 @@ import {
   REMOTE_RESTART_FRAME_TYPE,
   REMOTE_RESTART_ACK_FRAME_TYPE,
   RL_STATUS_UPDATED,
+  RL_DISCOVER_RESULT,
   RUNTIME_PORT,
 } from '@taiji/shared'
-import type { RemoteLinkFailureKind, RemoteLinkPhase, RemoteLinkStatus, RuntimeHostInfo, RuntimeTargetSnapshot } from '@taiji/shared'
+import type { DiscoveredHost, RemoteLinkFailureKind, RemoteLinkPhase, RemoteDiscoverResult, RemoteLinkStatus, RuntimeHostInfo, RuntimeTargetSnapshot } from '@taiji/shared'
 import { LocalProxyServer } from './proxy-server.js'
 import { InFlightHandshake, RemoteLinkError, parseFrame, terminateQuietly } from './frames.js'
 import { handshakeOnce } from './handshake.js'
@@ -44,6 +45,8 @@ import type { HandshakeDeps } from './handshake.js'
 import type { RemoteHostStore } from './host-store.js'
 import { archiveConnectedState, recordConnectedBestEffort } from './archive-connected.js'
 import type { RlConnectInput } from './validators.js'
+import { scanLanHosts as scanLanHostsDefault, type ScanLanHostsOptions, type ScanLanHostsResult } from './lan-discovery.js'
+import { getPortRange } from '../supervisor/port-discoverer.js'
 
 /** 上游连接/握手各阶段超时（远程网络调用超时，ADR-0190 白名单①）。 */
 const CONNECT_TIMEOUT_MS = 10_000
@@ -75,6 +78,13 @@ export interface RemoteLinkControllerDeps { // oe-exempt:20261201:framework:DI �
   restartLocalRuntime(): Promise<void>
   /** main → renderer 广播出口（对齐 supervisor broadcastToAllWindows 形态）。 */
   broadcast(channel: string, payload: unknown): void
+  /**
+   * 局域网扫描执行器（desktop-remote-connect M2 B 期）：缺省 = lan-discovery 实测
+   *（真实网卡 × 真实 fetch）；单测注入替身。范围 = getPortRange 端口窗口。
+   */
+  scanLanHosts?: (options: ScanLanHostsOptions) => Promise<ScanLanHostsResult>
+  /** 扫描端口窗口（缺省 supervisor getPortRange()；单测注入固定窗口免环境依赖）。 */
+  getPortRange?: () => { start: number; end: number }
   /** 时钟注入（测试用）；缺省 Date.now。 */
   now?(): number
   /** 以下超时/退避可注入（测试用）；缺省取上方常量。 */
@@ -140,6 +150,8 @@ export class RemoteLinkController {
   private pendingRestartAck: { id: string; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | null = null
   /** 操作串行队列（对齐 supervisor startChain 形态：connect/disconnect/restart 排队，前序失败不毒化）。 */
   private opChain: Promise<unknown> = Promise.resolve()
+  /** 扫描在途标记（S3 单扫描语义：进行中重复触发被拒，无并发第二扫描）。 */
+  private discoverInFlight = false
 
   constructor(deps: RemoteLinkControllerDeps) {
     this.deps = deps
@@ -446,6 +458,30 @@ export class RemoteLinkController {
         timer,
       }
     })
+  }
+
+  // ── rl:discover（局域网扫描，desktop-remote-connect M2 B 期）──────────────
+
+  /**
+   * 用户触发一次性扫描（S3 单扫描语义）：进行中重复触发直接被拒；命中主机经
+   * RL_DISCOVER_RESULT 渐进推送，终态全量快照随返回值下发（拉为主对账）。扫描本体
+   * 在 lan-discovery（零定时器零常驻状态），本方法只做编排与广播。
+   */
+  async discover(): Promise<RemoteDiscoverResult> {
+    if (this.discoverInFlight) return { ok: false, reason: 'in-flight' }
+    this.discoverInFlight = true
+    try {
+      const scan = this.deps.scanLanHosts ?? scanLanHostsDefault
+      const { start, end } = this.deps.getPortRange?.() ?? getPortRange()
+      const hosts: DiscoveredHost[] = []
+      const { durationMs } = await scan({ portStart: start, portEnd: end, onHost: (host) => {
+        hosts.push(host)
+        this.deps.broadcast(RL_DISCOVER_RESULT, host)
+      } })
+      return { ok: true, hosts, durationMs }
+    } finally {
+      this.discoverInFlight = false
+    }
   }
 
   // ── 生命周期（main.ts before-quit 调用） ─────────────────────

@@ -489,11 +489,12 @@ export function useMobileFormRequests(sessionId: Ref<string | null>): MobileForm
   return { currentFormRequest, currentPlanReviewRequest, respond: actions.respond, cancel: actions.cancel, reconcileNow }
 }
 
-// ── §6.18 待办聚合读口段（「需要你处理」区 + BottomNav 计数角标的共同数据源）────────
+// ── §6.18 待办聚合读口段（待处理同源唯一入口：会话行状态 pill 与聊天条共用）────────
 //
 // 聚合范围（§6.18 收窄口径）：全部会话的可归属待办（form/planReview/dialog，按分区键归属）
 // + 全局（无归属）待办（permission——V-6 两问不成立 → protocol sessionId 恒不填，审批请求
-// 恒无归属 = 一等分支）。三源读口就地聚合，ActivityScreen 与 BottomNav 消费同一 computed
+// 恒无归属 = 一等分支）。三源读口就地聚合，会话行 pill（sessions-runtime 行派生）与
+// 聊天页消费同一 computed（同源同帧，spec §11.3）。
 //（单数据源，「导航计数与聚合区计数一致」构造性成立，不留第二套计数逻辑）。
 // 分类谓词与呈现读口同源：form === true / planReview === true（isPlanReviewFrame 同式），
 // legacy 帧不进计数——与 v2 FormSheet 呈现口径一致（无可达作答面的条目不进待办）。
@@ -520,7 +521,7 @@ export const mobileDialogPendingCounts: Readonly<Ref<ReadonlyMap<string, number>
 
 /**
  * 待办聚合快照（§6.18 聚合半唯一实现点，分组/排序/计数在 features/pending-todos 纯函数）：
- * ActivityScreen「需要你处理」区渲染与 BottomNav 计数角标的共同入口。
+ * 会话行状态 pill 与聊天页待办呈现的共同入口（同源同帧，spec §11.3）。
  */
 export function usePendingTodoSummary(): ComputedRef<PendingTodoSummary> {
   return computed(() =>

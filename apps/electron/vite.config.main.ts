@@ -27,6 +27,19 @@ const nodeExternals = [
 // 需要 undici 的 ProxyAgent，必须打进 bundle。
 
 export default defineConfig({
+  resolve: {
+    // main 进程是 Node 环境：包解析禁走 browser 条件。ws 的 exports map 含 browser
+    // 入口（browser.js 是显式 throw 的 stub），vite 默认 resolve.conditions 含 browser，
+    // 会把 `import { WebSocket } from 'ws'` 解析成浏览器 stub——remote-link 全家
+    //（handshake / proxy-server / loopback-control）的 `new WebSocket()` 运行时炸
+    // "ws does not work in the browser"。alias 钉到 node 入口（exports map 存在时
+    // mainFields 不生效，alias 是对 vite 条件解析的硬覆盖）；main bundle 内不应有
+    // 任何浏览器形态依赖，若未来某包确实需要 browser 入口，在彼处显式处理，
+    // 不回改此处。
+    alias: [
+      { find: /^ws$/, replacement: resolve(__dirname, '../../node_modules/ws/index.js') },
+    ],
+  },
   build: {
     outDir: 'dist/main',
     lib: {

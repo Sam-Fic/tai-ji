@@ -16,7 +16,6 @@ import {
   readBool,
   readStringArray,
   readDetail,
-  readCompactionSummary,
   readBranchSummary,
   readFileChanges,
   readChangeSetStatus,
@@ -105,23 +104,6 @@ describe('readDetail', () => {
   })
 })
 
-describe('readCompactionSummary', () => {
-  it('全字段构建 summary', () => {
-    expect(readCompactionSummary({ summary: 's', tokensBefore: 100, timestamp: 123 })).toEqual({
-      summary: 's',
-      tokensBefore: 100,
-      timestamp: 123,
-    })
-  })
-  it("空串 summary 透传保留（MF-1——pi 落盘 '' 时 replay 保留空行，live 链不得丢成 undefined 走 fallback）", () => {
-    expect(readCompactionSummary({ summary: '', tokensBefore: 100 })).toEqual({ summary: '', tokensBefore: 100 })
-  })
-  it('部分字段仅构建存在项（非法值跳过）', () => {
-    expect(readCompactionSummary({})).toEqual({})
-    expect(readCompactionSummary({ tokensBefore: 100 })).toEqual({ tokensBefore: 100 })
-    expect(readCompactionSummary({ summary: 'x', tokensBefore: 'bad' })).toEqual({ summary: 'x' })
-  })
-})
 
 describe('readBranchSummary', () => {
   it('全字段构建 summary', () => {

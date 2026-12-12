@@ -97,9 +97,9 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
     expect(expectBodyEl('form-sheet-form-title').textContent).toBe('用哪个数据库？')
     expect(bodyEl('form-sheet-option-pg')).not.toBeNull()
     expect(bodyEl('form-sheet-option-mysql')).not.toBeNull()
-    // 未答 Submit 禁用；form 请求在场时 composer 隐藏（桌面 overlay 与 composer 互斥同构）
+    // 未答 Submit 禁用；form 请求在场 composer 常驻可起草（P1-2：禁发送而非隐藏）
     expect((expectBodyEl('form-sheet-form-submit') as HTMLButtonElement).disabled).toBe(true)
-    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(true)
 
     ;(expectBodyEl('form-sheet-option-pg') as HTMLElement).click()
     await nextTick()

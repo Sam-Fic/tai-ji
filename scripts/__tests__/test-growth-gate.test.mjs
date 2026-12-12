@@ -1,6 +1,6 @@
 /**
  * test-growth-gate.mjs 单测（快照 schema v3，进程树 CPU 口径）：三点 diff 选包与依赖反向闭包 /
- * CPU 棘轮阈值（max(2s, 2×range, 10%×median)）/ needs-human 标记 / accept 覆写与不写快照语义 /
+ * CPU 棘轮阈值（max(2s, 2×range, 25%×median) + 聚合轴 10%）/ needs-human 标记 / accept 覆写与不写快照语义 /
  * 零收集正向判定 / --check-snapshot 一致性 / 校准 v3（10 轮 + cpuSeconds）/ CPU 证据 fail-visible /
  * 负载无关（无安静窗 / loadAvg 消费）/ 防泄漏（输出不含可复制 accept 命令）。
  *
@@ -334,10 +334,10 @@ describe('judgePackage：阈值体系 v3（files + CPU 棘轮）', () => {
     expect(judgePackage({ files: 1, cpuSeconds: 17 }, noisy).status).toBe('PASS')
     expect(judgePackage({ files: 1, cpuSeconds: 18.1 }, noisy).status).toBe('FAIL')
   })
-  it('CPU 棘轮 10%×median：重包阈值按比例（median 100 / range 0 → 阈 10s）', () => {
+  it('CPU 棘轮 25%×median：重包阈值按比例（median 100 / range 0 → 阈 25s）', () => {
     const heavy = { files: 1, cpuSeconds: { median: 100, range: 0 } }
-    expect(judgePackage({ files: 1, cpuSeconds: 109 }, heavy).status).toBe('PASS')
-    expect(judgePackage({ files: 1, cpuSeconds: 110.1 }, heavy).status).toBe('FAIL')
+    expect(judgePackage({ files: 1, cpuSeconds: 124 }, heavy).status).toBe('PASS')
+    expect(judgePackage({ files: 1, cpuSeconds: 125.1 }, heavy).status).toBe('FAIL')
   })
   it('违规清单含基线 median/range 与恢复动作（不含可复制 accept 命令）', () => {
     const bad = judgePackage(current({ cpuSeconds: 40 }), baseline())
@@ -351,6 +351,51 @@ describe('judgePackage：阈值体系 v3（files + CPU 棘轮）', () => {
     const noCpu = baseline()
     delete noCpu.cpuSeconds
     expect(judgePackage(current({ cpuSeconds: 999 }), noCpu).status).toBe('PASS')
+  })
+})
+
+describe('runGrowthGate：整体聚合轴（ΣcpuSeconds 涨幅 > 10% 拦系统性劣化）', () => {
+  /** 双包触达基态：各包基线 median 100 / range 0（单包阈 25s，25%×median 主导），files 与 junit 对齐不触发 files 轴。 */
+  function twoPkgOpts(overrides = {}) {
+    const snap = calibratedSnapshot()
+    snap.packages['packages/alpha'] = { files: 1, cpuSeconds: { median: 100, range: 0 }, measuredAt: 'T' }
+    snap.packages['packages/beta'] = { files: 1, cpuSeconds: { median: 100, range: 0 }, measuredAt: 'T' }
+    return {
+      snapshot: snap,
+      diffFiles: ['packages/alpha/src/x.ts', 'packages/beta/src/y.ts'],
+      dirs: { packages: ['alpha', 'beta'] },
+      pkgScripts: ['packages/alpha', 'packages/beta'],
+      junitByPkg: {
+        'packages/alpha': junitXml([['t/a.test.ts', '1']]),
+        'packages/beta': junitXml([['t/b.test.ts', '1']]),
+      },
+      ...overrides,
+    }
+  }
+  it('聚合 FAIL：两包各 +20% 单包阈内（120/120 vs 100/100，阈 25s）但总和 +20% > 10% → FAIL，输出含「整体聚合」行', () => {
+    const { deps } = fakeDeps(twoPkgOpts({ cpuByPkg: { 'packages/alpha': 120, 'packages/beta': 120 } }))
+    const { exitCode, lines } = runGrowthGate(deps, gateArgs())
+    expect(exitCode).toBe(1)
+    const out = lines.join('\n')
+    expect(out).not.toContain('cpuSeconds 棘轮') // 单包轴全 PASS，红来自聚合轴
+    expect(out).toContain('整体聚合：cpuSum 200.00s → 240.00s（+20.0%，超 10% 聚合阈——系统性劣化）')
+    expect(out).toContain('恢复动作：排查新增顶层 import 装载开销 / mock 重组件 / 拆套件')
+    expect(out).not.toContain('--accept')
+  })
+  it('聚合 PASS：两包各 +5%（105/105）→ 单包与聚合双过 exit 0，输出不含「整体聚合」', () => {
+    const { deps } = fakeDeps(twoPkgOpts({ cpuByPkg: { 'packages/alpha': 105, 'packages/beta': 105 } }))
+    const { exitCode, lines } = runGrowthGate(deps, gateArgs())
+    expect(exitCode).toBe(0)
+    expect(lines.join('\n')).toContain('status=PASS')
+    expect(lines.join('\n')).not.toContain('整体聚合')
+  })
+  it('聚合跳过：实测包缺 CPU 值（cpuByPkg null → CPU 报告缺失测量失败，不进配对集）→ 不触发聚合判定（fail-visible 照旧）', () => {
+    const { deps } = fakeDeps(singlePkgOpts({ cpuByPkg: { 'packages/runtime': null } }))
+    const { exitCode, lines } = runGrowthGate(deps, gateArgs())
+    expect(exitCode).toBe(1)
+    const out = lines.join('\n')
+    expect(out).toContain('CPU 报告缺失')
+    expect(out).not.toContain('整体聚合')
   })
 })
 
@@ -559,11 +604,22 @@ describe('runGrowthGate：判定 / 测量失败 / needs-human / 不写快照', (
     expect(lines.join('\n')).toContain('cpuSeconds 棘轮')
     expect(lines.join('\n')).toContain('range 1')
   })
-  it('CPU 报告装配：cpuByPkg 阈内（7.0，delta 2.0 = 阈值不超）→ PASS，且 CPU 证据来自 time 报告非墙钟', () => {
-    const { deps } = fakeDeps(singlePkgOpts({ cpuByPkg: { 'packages/runtime': 7 }, nowMs: (c) => c + 4000 }))
+  it('CPU 报告装配：cpuByPkg 阈内（runtime 7.0，delta 2.0 = 单包阈不超；renderer 30 稳定使聚合 35→37 仅 +5.7%）→ PASS，且 CPU 证据来自 time 报告非墙钟', () => {
+    const { deps } = fakeDeps(singlePkgOpts({
+      diffFiles: ['packages/runtime/src/x.ts', 'packages/renderer/src/y.ts'],
+      dirs: { packages: ['runtime', 'renderer'] },
+      pkgScripts: ['packages/runtime', 'packages/renderer'],
+      junitByPkg: {
+        'packages/runtime': junitXml([['test/a.test.ts', '10'], ['test/b.test.ts', '2']]),
+        'packages/renderer': junitXml([['src/x.test.ts', '5']]),
+      },
+      cpuByPkg: { 'packages/runtime': 7, 'packages/renderer': 30 },
+      nowMs: (c) => c + 4000,
+    }))
     const { exitCode, lines } = runGrowthGate(deps, gateArgs())
     expect(exitCode).toBe(0)
     expect(lines.join('\n')).toContain('status=PASS')
+    expect(lines.join('\n')).not.toContain('整体聚合')
   })
   it('CPU 报告缺失（/usr/bin/time 未产出报告）→ FAIL fail-visible，不做墙钟降级', () => {
     const { deps } = fakeDeps(singlePkgOpts({ cpuByPkg: { 'packages/runtime': null } }))

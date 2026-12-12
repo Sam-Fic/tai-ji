@@ -25,6 +25,10 @@
  *    的每条包装命令串都指向不存在的脚本——全部常规前台命令 exit 127（command not
  *    found），核心路径断裂（fail-fast 可见，与 templates 的静默失效形态相反）。
  *
+ * 「扩展自带 CLI」（provider-aggregation 的单文件产物 quota-watch-cli.js 落 staged 包根）
+ * 与 fetcher 基线（@taiji/quota-fetchers 包内单源，构建期 import）均不走本表——本表只管
+ * 目录资产；CLI 产物有 bundle-extensions.mjs 专项构建 + verify-staged-extensions 专项校验。
+ *
  * 分发链与 workflows 同理：bundle staged（bundle-extensions.mjs）→
  * electron-builder extraResources 整目录携带，无需改 yml。
  */

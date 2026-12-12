@@ -14,26 +14,35 @@
  *
  * 运行：cd packages/shared && npx vitest run src/__tests__/message.test.ts
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
   MSG_ID_TAG_RE,
   isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+  SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
   decodeNewlineEscapes,
+  joinBlockChunks,
+  overrideSubagentDirectiveDisplay,
   parseBgNotifyDetails,
+  parseCrossSessionSendDetails,
   parseManagedSessionNotify,
+  parseQuotaWatchFinishedNotify,
   parseRespawnNoticeVariant,
   parseSubagentDirective,
   parseWorkflowResultNotify,
   resolveNoticeDisplay,
+  subagentDirectiveRowVisible,
 } from '../message'
+import type { ServerMessage, ServerMessageMap } from '../protocol'
+import { buildNoticeFrame, nextNoticeKey } from '../chat-notice'
+import type { Message } from '../message'
 
 describe('COMPLETE_NOTIFY_CUSTOM_TYPES SSOT', () => {
-  it('三成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息）', () => {
+  it('四成员精确锁定（notify-once D9 渲染接入点①：managed-session-notify 追加——少员 = 通知被 Turn 渲染层静默吞掉，多员 = 误藏正常消息；第四成员 quota-watch:finished = provider-aggregation 守望唤醒，contracts/quota-watch__finished isCompleteNotify 登记，2026-12-07 quota-watch trunk）', () => {
     expect(COMPLETE_NOTIFY_CUSTOM_TYPES).toEqual(
-      new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify']),
+      new Set(['subagent-bg-notify', 'workflow-result', 'managed-session-notify', 'quota-watch:finished']),
     )
   })
 })
@@ -335,5 +344,340 @@ describe('schema-driven notification consumers', () => {
     expect(parseWorkflowResultNotify({ runId: 'r', reason: 'future', __gui__: {} })).toEqual({ runId: 'r', outcome: 'neutral' })
     expect(parseManagedSessionNotify({ notifyId: 'n', status: 'completed' })).toEqual({ notifyId: 'n', outcome: 'success' })
     expect(parseManagedSessionNotify({ notifyId: '', status: 'completed' })).toBeNull()
+  })
+})
+
+describe('overrideSubagentDirectiveDisplay（filelog 确认路径 display 覆写单点，m1）', () => {
+  const directiveDetails = { subagentId: 'rec-1', slug: 'build', direction: 'user' }
+
+  function messageOf(over: Record<string, unknown>): Message {
+    return {
+      id: 'm1',
+      role: 'system',
+      content: '看一下构建结果',
+      status: 'complete',
+      timestamp: 1,
+      display: false,
+      ...over,
+    } as Message
+  }
+
+  it('customType 命中且载荷可解析 → display 覆写 true，其余字段原样透传（新对象）', () => {
+    const m = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE, details: directiveDetails })
+    const out = overrideSubagentDirectiveDisplay(m)
+    expect(out).not.toBe(m)
+    expect(out.display).toBe(true)
+    expect(out.id).toBe('m1')
+    expect(out.content).toBe('看一下构建结果')
+    expect(out.details).toEqual(directiveDetails)
+  })
+
+  it('customType 不命中 → 原样返回（同引用，非定向消息零拷贝透传）', () => {
+    const m = messageOf({ customType: 'quota-watch:finished', details: {} })
+    expect(overrideSubagentDirectiveDisplay(m)).toBe(m)
+  })
+
+  it('customType 命中但载荷畸形（缺 subagentId / details 缺失）→ 原样返回（畸形降级隐藏，不覆写）', () => {
+    const malformed = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE, details: { slug: 'build' } })
+    expect(overrideSubagentDirectiveDisplay(malformed)).toBe(malformed)
+    expect(malformed.display).toBe(false)
+    const noDetails = messageOf({ customType: SUBAGENT_DIRECTIVE_CUSTOM_TYPE })
+    expect(overrideSubagentDirectiveDisplay(noDetails)).toBe(noDetails)
+  })
+
+  it('subagentDirectiveRowVisible 与覆写同判别：载荷可解析 true / 畸形 false', () => {
+    expect(subagentDirectiveRowVisible(directiveDetails)).toBe(true)
+    expect(subagentDirectiveRowVisible(undefined)).toBe(false)
+    expect(subagentDirectiveRowVisible(null)).toBe(false)
+    expect(subagentDirectiveRowVisible({ subagentId: 'rec-1' })).toBe(false)
+    expect(subagentDirectiveRowVisible({ subagentId: 'rec-1', slug: 'build', direction: 'agent' })).toBe(false)
+  })
+})
+
+describe('joinBlockChunks（分块链表唯一 join 出口，chat-log perf-batch）', () => {
+  it('undefined = 无链表（闭合块 / 权威体直写形态）→ 空串', () => {
+    expect(joinBlockChunks(undefined)).toBe('')
+  })
+
+  it('chunks 各段顺序拼接；len 是块内绝对长度（偏移门控锚），不参与拼接', () => {
+    expect(joinBlockChunks({ chunks: ['ab', 'cd'], len: 4 })).toBe('abcd')
+    expect(joinBlockChunks({ chunks: [], len: 0 })).toBe('')
+  })
+})
+
+describe('parseQuotaWatchFinishedNotify（quota-watch:finished 三态解析，契约 = quota-watch__finished）', () => {
+  const base = {
+    sessionId: 'sess-1',
+    providerId: 'kimi',
+    reason: 'recovered',
+    untilMs: null,
+    expectedResetAt: null,
+    fiveHour: null,
+  }
+
+  it('词表内 reason → 三态映射（recovered/deadline=success、terminated=neutral、其余四值=failed）+ reason 原值透传', () => {
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'recovered' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'success', reason: 'recovered',
+    })
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'deadline' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'success', reason: 'deadline',
+    })
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'terminated' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral', reason: 'terminated',
+    })
+    for (const failed of ['first-query-failed', 'poll-failed', 'no-window', 'no-result'] as const) {
+      expect(parseQuotaWatchFinishedNotify({ ...base, reason: failed })?.outcome).toBe('failed')
+    }
+  })
+
+  it('reason 缺失 → 记录级中性（outcome neutral、无 reason），不静默当成功', () => {
+    expect(parseQuotaWatchFinishedNotify({
+      sessionId: base.sessionId, providerId: base.providerId, untilMs: null, expectedResetAt: null, fiveHour: null,
+    })).toEqual({ sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral' })
+  })
+
+  it('reason 词表外 → 与缺失同路：记录级中性（outcome neutral、无 reason），不猜不拒帧', () => {
+    expect(parseQuotaWatchFinishedNotify({ ...base, reason: 'mystery' })).toEqual({
+      sessionId: 'sess-1', providerId: 'kimi', outcome: 'neutral',
+    })
+  })
+
+  it('身份不可得（sessionId / providerId 缺失或空串）→ null（消费侧落消息级中性）', () => {
+    expect(parseQuotaWatchFinishedNotify({
+      providerId: base.providerId, reason: base.reason, untilMs: null, expectedResetAt: null, fiveHour: null,
+    })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ ...base, sessionId: '' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ ...base, providerId: '' })).toBeNull()
+  })
+
+  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+    expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify('nope')).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(42)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify([{ ...base }])).toBeNull()
+  })
+// ── parseQuotaWatchFinishedNotify 防御性解析（quota-watch:finished 消费端）──────
+// 契约面：extension-protocol contracts/quota-watch__finished（消费 schema 全字段
+// optional + additionalProperties:false）；三态判定镜像表七值逐一锁定。
+
+describe('parseQuotaWatchFinishedNotify 合法输入', () => {
+  it('reason 七值全映射：recovered/deadline → success，terminated → neutral，失败四值 → failed（原值随 reason 透传）', () => {
+    const cases: Array<[string, 'success' | 'failed' | 'neutral']> = [
+      ['recovered', 'success'],
+      ['deadline', 'success'],
+      ['terminated', 'neutral'],
+      ['first-query-failed', 'failed'],
+      ['poll-failed', 'failed'],
+      ['no-window', 'failed'],
+      ['no-result', 'failed'],
+    ]
+    for (const [reason, outcome] of cases) {
+      expect(parseQuotaWatchFinishedNotify({ sessionId: 's-1', providerId: 'p-1', reason })).toEqual({
+        sessionId: 's-1',
+        providerId: 'p-1',
+        outcome,
+        reason,
+      })
+    }
+  })
+
+  it('producer 全字段 details：身份与 reason 保留，附加投影字段不透出（返回只含四键）', () => {
+    const parsed = parseQuotaWatchFinishedNotify({
+      sessionId: 's-2',
+      providerId: 'p-2',
+      reason: 'recovered',
+      untilMs: 1000,
+      expectedResetAt: '2026-12-09T00:00:00Z',
+      fiveHour: { pct: 0.5, used: 5, resetSec: 60 },
+    })
+    expect(parsed).toEqual({ sessionId: 's-2', providerId: 'p-2', outcome: 'success', reason: 'recovered' })
+  })
+})
+
+describe('parseQuotaWatchFinishedNotify 防御分支', () => {
+  it('reason 缺失 → 记录级 neutral（不静默当成功，无 reason 键）', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-3', providerId: 'p-3' })).toEqual({
+      sessionId: 's-3',
+      providerId: 'p-3',
+      outcome: 'neutral',
+    })
+  })
+
+  it('reason 词表外 → 契约 optional 字段剥离后同缺失路径 → 记录级 neutral', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-4', providerId: 'p-4', reason: 'future-value' })).toEqual({
+      sessionId: 's-4',
+      providerId: 'p-4',
+      outcome: 'neutral',
+    })
+  })
+
+  it('sessionId / providerId 缺失或非法 → null（身份不可得，消息级中性）', () => {
+    expect(parseQuotaWatchFinishedNotify({ providerId: 'p-5' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-6' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: '', providerId: 'p-7' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-8', providerId: '' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 42, providerId: 'p-9' })).toBeNull()
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-10', providerId: null })).toBeNull()
+  })
+
+  it('details 非对象形态（null / 数组 / 原始类型）→ null（消费侧降级不崩溃）', () => {
+    expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(undefined)).toBeNull()
+    expect(parseQuotaWatchFinishedNotify([{ sessionId: 's', providerId: 'p' }])).toBeNull()
+    expect(parseQuotaWatchFinishedNotify('quota-watch:finished')).toBeNull()
+    expect(parseQuotaWatchFinishedNotify(7)).toBeNull()
+  })
+
+  it('词表外附加键（additionalProperties 违反）不整体拒绝：身份仍可解析', () => {
+    expect(parseQuotaWatchFinishedNotify({ sessionId: 's-11', providerId: 'p-11', unknown: true })).toEqual({
+      sessionId: 's-11',
+      providerId: 'p-11',
+      outcome: 'neutral',
+    })
+  })
+})
+})
+
+/**
+ * chat-notice 契约测试（chat-log T-b2）：notice 帧构造单点 + key 分配两条路径。
+ *
+ * 覆盖口径：nextNoticeKey 的 secure-context 路径（crypto.randomUUID）与非 secure context
+ * 兜底（getRandomValues 手拼 RFC 4122 v4），buildNoticeFrame 的默认 key / 显式 key 与
+ * 可选字段取舍（undefined 不入帧）。
+ */
+// ── chat-notice 契约（chat-log T-b2，自 chat-notice.test.ts 并簇——notice 帧构造单点 + key 分配两路径）──
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+// 契约锁定（纯编译期）：返回具体帧类型而非宽联合 ServerMessage，payload 按 type 收窄；
+// 宽化回归或协议条目漂移会直接让 tsc 报错，而不是被 as 断言掩盖。
+expectTypeOf(buildNoticeFrame).returns.toEqualTypeOf<ServerMessage<'message.notice'>>()
+expectTypeOf<ReturnType<typeof buildNoticeFrame>['payload']>()
+  .toEqualTypeOf<ServerMessageMap['message.notice']>()
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('nextNoticeKey', () => {
+  it('secure context：crypto.randomUUID 路径产出 n-<uuid v4>', () => {
+    const key = nextNoticeKey()
+    expect(key.startsWith('n-')).toBe(true)
+    expect(key.slice(2)).toMatch(UUID_RE)
+  })
+
+  it('非 secure context：randomUUID 缺失时 getRandomValues 手拼 v4（version/variant 位正确）', () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: (bytes: Uint8Array) => {
+        bytes.fill(0xff)
+        return bytes
+      },
+    })
+    // 全 0xff 输入换算出确定形态：第 7 字节低半字节被置 4，第 9 字节高 2 位置 10。
+    expect(nextNoticeKey()).toBe('n-ffffffff-ffff-4fff-bfff-ffffffffffff')
+  })
+})
+
+describe('buildNoticeFrame', () => {
+  it('缺省 key：自动分配且可选字段 undefined 不入帧', () => {
+    const frame = buildNoticeFrame('sid-1', { kind: 'turn-stopped' })
+    expect(frame.type).toBe('message.notice')
+    expect(frame.payload.sessionId).toBe('sid-1')
+    expect(frame.payload.key).toMatch(/^n-/)
+    expect(frame.payload.kind).toBe('turn-stopped')
+    expect('text' in frame.payload).toBe(false)
+    expect('variant' in frame.payload).toBe(false)
+    expect('details' in frame.payload).toBe(false)
+    expect('afterOrdinal' in frame.payload).toBe(false)
+  })
+
+  it('显式 key + 全部可选字段：text / variant / details / afterOrdinal 原样入帧', () => {
+    const frame = buildNoticeFrame(
+      'sid-2',
+      {
+        kind: 'skill',
+        text: 'skill loaded',
+        variant: 'restored',
+        details: { reason: 'reconnect', skills: ['a'] },
+        afterOrdinal: 17,
+      },
+      'n-fixed-key',
+    )
+    expect(frame.payload).toEqual({
+      sessionId: 'sid-2',
+      key: 'n-fixed-key',
+      kind: 'skill',
+      text: 'skill loaded',
+      variant: 'restored',
+      details: { reason: 'reconnect', skills: ['a'] },
+      afterOrdinal: 17,
+    })
+  })
+})
+describe('parseCrossSessionSendDetails（跨会话 agent 文本 details 防御性解析）', () => {
+  // 八字段形态照 extension-protocol CrossSessionSendSchema（7 required literal/串 + 1 可选 sourceLabel）
+  const baseCrossSendDetails = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    schemaVersion: 1,
+    kind: 'agent-cross-session-send',
+    sourceSessionId: 'src-s1',
+    sourceLabel: '来源会话标签',
+    sourceKind: 'agent',
+    targetSessionId: 'tgt-s2',
+    deliveryId: 'dv-1',
+    sentAt: '2026-12-10T00:00:00.000Z',
+    ...overrides,
+  })
+
+  it('customType SSOT re-export 值锁定（写侧 / UI / 测试共用同一身份）', () => {
+    expect(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE).toBe('session-manager:cross-session-send')
+  })
+
+  it('合法全字段：八字段原样投影（含 sourceLabel）', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails())).toEqual(baseCrossSendDetails())
+  })
+
+  it('缺可选 sourceLabel：投影不含该键（UI 走短 id 回退，不造空串）', () => {
+    const details = baseCrossSendDetails()
+    delete details.sourceLabel
+    const parsed = parseCrossSessionSendDetails(details)
+    expect(parsed).toEqual(details)
+    expect(parsed).not.toHaveProperty('sourceLabel')
+  })
+
+  it('可选 sourceLabel 非法（非 string）：丢该字段，其余字段照常投影', () => {
+    const parsed = parseCrossSessionSendDetails(baseCrossSendDetails({ sourceLabel: 42 }))
+    expect(parsed).not.toHaveProperty('sourceLabel')
+    const withoutLabel = baseCrossSendDetails()
+    delete withoutLabel.sourceLabel
+    expect(parsed).toEqual(withoutLabel)
+  })
+
+  it('未知键剥离：schema 外字段不进投影（消费方不读到漂移字段）', () => {
+    const parsed = parseCrossSessionSendDetails(baseCrossSendDetails({ extraField: 'drift' }))
+    expect(parsed).toEqual(baseCrossSendDetails())
+  })
+
+  it('非 object（null / 数组 / 字符串 / 数字）→ null', () => {
+    expect(parseCrossSessionSendDetails(null)).toBeNull()
+    expect(parseCrossSessionSendDetails([baseCrossSendDetails()])).toBeNull()
+    expect(parseCrossSessionSendDetails('cross-send')).toBeNull()
+    expect(parseCrossSessionSendDetails(42)).toBeNull()
+  })
+
+  it('必需字段缺失（无 deliveryId）→ null', () => {
+    const details = baseCrossSendDetails()
+    delete details.deliveryId
+    expect(parseCrossSessionSendDetails(details)).toBeNull()
+  })
+
+  it('literal 违规（schemaVersion ≠ 1 / kind 别值 / sourceKind 别值）→ null', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ schemaVersion: 2 }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ kind: 'other-kind' }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ sourceKind: 'user' }))).toBeNull()
+  })
+
+  it('必需 string 字段非法（空串 / 非串）→ null', () => {
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ targetSessionId: '' }))).toBeNull()
+    expect(parseCrossSessionSendDetails(baseCrossSendDetails({ sourceSessionId: 7 }))).toBeNull()
   })
 })

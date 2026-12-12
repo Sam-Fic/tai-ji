@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-subagent-workflow",
-  "version": "10.8.1",
+  "version": "10.9.0",
   "type": "module",
   "main": "index.ts",
   "description": "Unified subagent execution and multi-agent workflow orchestration for Pi — spawned-process agent runtime with sync/background modes, stateful workflow management with persistence, state machine, and execution tracing.",
@@ -29,6 +29,8 @@
     "src/subagents-events.ts",
     "src/workflow-events.ts",
     "src/workflow-notify.ts",
+    "src/delivery-records-count.ts",
+    "src/chat-delivery-store.ts",
     "src/host/",
     "src/injectors/",
     "src/interface/",
@@ -70,6 +72,7 @@
     "@zhushanwen/pi-extension-logger": "workspace:*",
     "@zhushanwen/pi-llm-shared": "workspace:*",
     "@zhushanwen/pi-subagent-cli": "workspace:*",
+    "@zhushanwen/session-delivery": "workspace:*",
     "@zhushanwen/subagent-core": "workspace:*",
     "@zhushanwen/zcode-subagent-cli": "workspace:*"
   },

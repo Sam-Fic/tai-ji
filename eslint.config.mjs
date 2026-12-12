@@ -217,6 +217,9 @@ export default [
   // [feat-provider-routing 集成线 2026-11] aggregation 契约根出口随 route 求值接线
   // （quota freshness 谓词等纯函数出口）追加，折算 544 > 540 微超——同型提额 560，
   // 超限即再暴露。
+  // [dev-0.13.8 并入 2026-12-01] quota-call-refresh 域（类型 + 三常量）、smart-context
+  // 通知 re-export、平台能力契约域（platform-kind / platform-capabilities）并入，
+  // 折算 573 > 560 微超——同型提额 580，超限即再暴露。
   {
     files: ['packages/shared/src/index.ts'],
     rules: {
@@ -228,7 +231,10 @@ export default [
       // [gate static-gate] dev-0.13.9 ADR-0200 平台能力契约域（platform-kind /
       // platform-capabilities / fs-semantics）+ pi-distribution 出口追加后折算 579 > 565
       // 微超——同型提额 585，软上限保留，超限即再暴露。
-      'max-lines': ['warn', { max: 585, skipBlankLines: true, skipComments: true }],
+      // [gate lint 2026-12-11] remote-link 契约域（runtime.remoteAccess 帧注册 / lan 扫描
+      // wire 面 / rollback 写强化）出口并入后折算 593 > 585 微超——同型提额 600，
+      // 软上限保留，超限即再暴露。
+      'max-lines': ['warn', { max: 600, skipBlankLines: true, skipComments: true }],
     },
   },
   // [M3 relay-spawn-transport u-m2-prompt-ack] pi 引擎 spawn runner：spawn/握手/帧泵/
@@ -279,11 +285,22 @@ export default [
   // 双路 + 尾部快路径三条路径 + D5 边界聚合），基线 499 行贴软上限。本次 C6 liveOnly 独立成项
   // （规则 4 拆分 + liveOnly 缓冲落位函数 + 各关闭点 flush 接线）净增 26 行折算 525，按
   // 「微超即提额，保留软上限告警」先例（pi-provider-store / transport server）提额，长期
-  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。
+  // 应拆分（分组规则分支体已函数化，再拆属独立重构任务）。[parity N7 2026-12-08] changeSetUnchanged
+  // 相邻快照对比派生（fileChangesEqual 全量/增量双路）再增折算 545，微超即提额同先例。
   {
     files: ['packages/core/src/domain/chat/message-turns.ts'],
     rules: {
-      'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 555, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [parity N7 2026-12-09] useChat：createUseChat 融合 turnInFlight 5 参（dev）+ N7
+  // changeSetUnchanged 派生（feat）后有效行 301，微超 300 线 1 行；按「微超即提额，保留
+  // 软上限告警」先例（message-turns / pi-provider-store / transport server 同型）提额
+  // 305，函数再拆属独立重构任务。
+  {
+    files: ['packages/core/src/domain/chat/useChat.ts'],
+    rules: {
+      'max-lines-per-function': ['warn', { max: 305, skipBlankLines: true, skipComments: true }],
     },
   },
     // [chat-flow-consistency U1] effects/registry：message.* 广播 effect 注册表（每事件一
@@ -497,6 +514,14 @@ export default [
   // 通过——检查必须在 import 面直接红灯。测试/bench/mocks 的深路径是 u-2c 已裁决
   // 设计（测试消费符号不塞 barrel），经 vitest alias + tsconfig paths 双轨解析，
   // 不受本块限制；断链信号 = extensions:typecheck 红，修复 = 改 specifier。
+  //
+  // [dmg-r1-3] 同一面第二道：extensions 生产码禁相对路径 import 跳出包根——相对路径
+  // 跨树指源（如 cli-main.ts 曾以 6 级 ../ 直指 packages/runtime 内部源码）绕过依赖
+  // 声明（package.json）与 SSOT 登记（extension-dependencies.json）两道面。跨包消费
+  // 走包名 import + 依赖声明（构建期依赖进 devDependencies，运行时依赖进
+  // dependencies）+ extension-dependencies.json 登记。域段清单 = 仓库根顶层目录 +
+  // extensions 分组目录；scripts 不入列（scheduler/subagent-workflow/provider-live-sync
+  // 包根有同名资产目录，包内 ../scripts/ 是合法路径）。
   {
     files: ['extensions/**/src/**/*.ts'],
     ignores: [
@@ -516,6 +541,14 @@ export default [
                 '恢复：走主 barrel（from "@zhushanwen/subagent-core"）或 exports 已登记子入口' +
                 `（${coreSubentryAllowlist.join('、')}）；` +
                 '确需新子入口 = 在 core package.json exports 登记（semver 决策）后自动放行。',
+            },
+            {
+              regex: '^\\.\\./.*\\/(?:packages|apps|configs|docs|e2e|patches|resources|extensions|universal|taiji|shared|test-guard|taste-lint|test-results)\\/',
+              message:
+                'extensions 生产码禁相对路径 import 跳出包根（dmg-r1-3：相对路径跨树指源绕过 ' +
+                '依赖声明与 extension-dependencies.json 登记两道面）——跨包消费走包名 import ' +
+                '+ package.json 依赖声明 + extension-dependencies.json 登记。恢复：specifier ' +
+                '改为目标包的包名子路径（构建期 bundle inline 依赖声明进 devDependencies）。',
             },
           ],
         },
@@ -1006,7 +1039,7 @@ export default [
   // [gate static-gate 2026-10] 净代码行 519 > 500（base 上限），微超即提额先例
   // （session-service 634→650 同型）抬到 540。提额而非 off：保留软上限告警，超限即再暴露，勿再增行。
   {
-    files: ['packages/runtime/src/services/quota-providers/declarative-engine.ts'],
+    files: ['packages/quota-fetchers/src/declarative-engine.ts'],
     rules: {
       'max-lines': ['warn', { max: 540, skipBlankLines: true, skipComments: true }],
     },
@@ -1060,8 +1093,24 @@ export default [
     // [gate mobile-optimize 2026-12-05] dev-0.13.9 并入（refreshModelSnapshot 按需重载接线
     // + 压缩估算 fetch fallback 兑底）折算 688 > 680 微超——同型提额 690，软上限保留，
     // 超限即再暴露，勿再增行。
+    // [mobile 债务 W2 2026-12-07] removeAttachment 一行委托入列（壳层移除附件 → runtime 删
+    // attachments 文件，防孤儿），折算 704 > 690 微超——同型提额 710，软上限保留，
+    // 超限即再暴露，勿再增行。
+    // [gate lint 2026-12-11] dev-0.13.12 集成线（delivery intent 传递 / mobile 附件 W2 等）
+    // 合并后折算 722 > 710 微超——同型提额 730，软上限保留，超限即再暴露，勿再增行。
     rules: {
-      'max-lines': ['warn', { max: 690, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 730, skipBlankLines: true, skipComments: true }],
+    },
+  },
+  // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
+  // /别名/在途状态的 tick 泵与确认对账单点）。同族已拆出 tail-reader-file / -scan / -records
+  // / -frame / -snapshot / -file-index / -types 七个兄弟模块，本文件是泵循环本体，职责内聚；
+  // 再拆属独立重构任务。折算 750 行 > 500 默认软上限，按 control-server 提额先例设 760，
+  // 软上限保留，超限即再暴露，勿再增行。
+  {
+    files: ['packages/runtime/src/services/session/tail-reader.ts'],
+    rules: {
+      'max-lines': ['warn', { max: 760, skipBlankLines: true, skipComments: true }],
     },
   },
   // [HISTORICAL] [u7a 生产补挂 2026-09-12] EngineClient 是引擎协议客户端唯一聚合点
@@ -1176,10 +1225,13 @@ export default [
   },
   // terminal-actions.ts：[D15] 终局编排单一入口 + run 事件投递域（单写者链，
   // dispatchRunTrigger 唯一投递入口）——两段共享 per-run 串行队列与活体态缓存。
+  // [2026-12-10 workflow 运行时事实字段阶段 0] dispatchAgentStarted 落 callSite /
+  // dispatchChain / agentRef：两可选形参 + 三条件展开 + 一行类型导入，有效行 +6（870 → 876），
+  // 按「微超即提额」同型登记（agent-started 事件的唯一写点，无处可拆）。
   {
     files: ['packages/subagent-core/src/orchestration/terminal-actions.ts'],
     rules: {
-      'max-lines': ['warn', { max: 870, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 876, skipBlankLines: true, skipComments: true }],
     },
   },
   // resume-run.ts：[U2] interrupted 态 run 的断点续跑编排（重放式恢复：资格校验 →

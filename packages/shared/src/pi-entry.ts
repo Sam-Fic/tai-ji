@@ -98,8 +98,8 @@ export interface PiLabelEntry extends PiEntryBase {
 }
 
 /** model_change entry（pi `setModel` 的落盘记录）：只带切换后的 provider/modelId，不带来源。
- *  回放侧由 reducer 派生模型切换行；实时侧同一事实经扩展转发 `model_select`（runtime 帧 →
- *  合成 entry，见 effects registry），两路喂同一 reducer。 */
+ *  模型切换行由 reducer 从本 entry 派生；实时侧经尾读器确认本 entry（`message.entry_appended`）
+ *  直接喂 reducer，回放侧经 `liftHistoryToEntries` 还原成同一种 entry——两路同一派生。 */
 export interface PiModelChangeEntry extends PiEntryBase {
   type: 'model_change'
   provider?: string

@@ -9,6 +9,9 @@
  * - rename 失败（如目标被目录占用）→ tmp 清理 + 原样上抛，目标保持旧内容
  * - fsync 档：对真实文件 fd 调用 fsyncSync 且先于 rename（失败注入时目标保持
  *   旧内容、tmp 被清理）；缺省档不调用 fsyncSync
+ * - sweepStaleAtomicWriteTmp（C2-F3）：只删直接子项中匹配 `<file>.<pid>-<seq>.tmp` 且
+ *   mtime 早于 now - maxAgeMs 的常规文件，返回删除数；新 tmp / 普通 json / 子目录内
+ *   tmp 保留（非递归）；目录不存在返回 0
  *
  * mock 策略对齐 remote-access-store-fsync.test.ts 先例：vi.mock('node:fs') 以
  * importOriginal 透传全部真实实现、仅包装 renameSync / fsyncSync（可计数 / 可注入
@@ -19,10 +22,10 @@
  * 运行：cd apps/electron/main && npx vitest run test/atomic-write-json.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
-import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWriteJsonFile } from '../utils/atomic-write-json.js'
+import { atomicWriteJsonFile, sweepStaleAtomicWriteTmp } from '../utils/atomic-write-json.js'
 // vi.fn 包装后的实例（与 atomic-write-json.ts 拿到的是同一 mock 模块图实例）
 import { fsyncSync, renameSync } from 'node:fs'
 
@@ -127,5 +130,52 @@ describe('atomicWriteJsonFile fsync 档', () => {
     atomicWriteJsonFile(join(TMP_DIR, 'd.json'), { a: 1 }, { fsync: true })
     expect(hoisted.fsyncCalls.length).toBeGreaterThanOrEqual(1)
     expect(hoisted.fsyncCalls.every((call) => call.isFile)).toBe(true)
+  })
+})
+
+/** 与 main.ts 启动调用点同档（7 天）；测试用固定常量检验「早于 cutoff 才删」语义 */
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 把文件 mtime 改到 daysAgo 天前（秒粒度足够：7 天窗口与 8 天样本相差 1 天） */
+function setMtimeDaysAgo(filePath: string, daysAgo: number): void {
+  const seconds = (Date.now() - daysAgo * 24 * 60 * 60 * 1000) / 1000
+  utimesSync(filePath, seconds, seconds)
+}
+
+describe('sweepStaleAtomicWriteTmp（C2-F3 孤儿 tmp 按龄清理）', () => {
+  it('只删老 pid-seq tmp：新 tmp / 普通 json / 子目录内老 tmp 均保留，返回 1', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atomic-write-sweep-'))
+    try {
+      // 三个同目录样本：老 tmp（写中途被杀形态）、新 tmp（正常在途）、普通 json
+      const staleTmp = join(dir, 'window-state.json.4242-7.tmp')
+      const freshTmp = join(dir, 'remote-access.json.4242-8.tmp')
+      const plainJson = join(dir, 'window-state.json')
+      writeFileSync(staleTmp, '{"half":', 'utf-8')
+      writeFileSync(freshTmp, '{"half":', 'utf-8')
+      writeFileSync(plainJson, '{}\n', 'utf-8')
+      setMtimeDaysAgo(staleTmp, 8)
+      // 非递归契约：子目录内的老 tmp 不在本目录直接子项范围内，不得被删
+      const nestedDir = join(dir, 'nested')
+      mkdirSync(nestedDir)
+      const nestedTmp = join(nestedDir, 'inner.json.1-1.tmp')
+      writeFileSync(nestedTmp, '{}', 'utf-8')
+      setMtimeDaysAgo(nestedTmp, 8)
+
+      expect(sweepStaleAtomicWriteTmp(dir, SEVEN_DAYS_MS)).toBe(1)
+
+      expect(readdirSync(dir).sort()).toEqual([
+        'nested',
+        'remote-access.json.4242-8.tmp',
+        'window-state.json',
+      ])
+      expect(readdirSync(nestedDir)).toEqual(['inner.json.1-1.tmp'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('目录不存在（首启 / 目录未创建）→ 返回 0，不抛', () => {
+    const missing = join(tmpdir(), `atomic-write-sweep-missing-${process.pid}-${Date.now()}`)
+    expect(sweepStaleAtomicWriteTmp(missing, SEVEN_DAYS_MS)).toBe(0)
   })
 })

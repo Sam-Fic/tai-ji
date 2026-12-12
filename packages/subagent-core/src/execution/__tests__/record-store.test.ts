@@ -56,14 +56,14 @@ import {
 } from "../persistence/record-store-rebuild.ts";
 import type { V2EntryPair } from "../persistence/record-store-rebuild.ts";
 import { foldRecordEvents } from "../persistence/record-events.ts";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 import type { SubagentRecord } from "../assembly/types.ts";
 import { writeLegacyCancelledSidecar, writeLegacyFinalizedSidecar } from "./helpers/legacy-sidecar.ts";
 // [登记 §3.3] v2 两条款条目播种辅助（v1 全量快照写点已随兼容层删除）。
 import { v2RegisteredEntry, v2SettledEntry } from "./helpers/v2-record-entry.ts";
 
-/** 构造 ExecutionRecord（base 默认 running，over 覆盖任意字段）。 */
-function makeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+/** 构造 RecordExecutionState（base 默认 running，over 覆盖任意字段）。 */
+function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord("r1", {
     agent: "worker",
     model: "m",
@@ -229,7 +229,7 @@ describe("RecordStore", () => {
       expect(full?.status).toBe("idle"); // 单规则在全量路径同样套用
     });
 
-    it("statusFilter='running' 只剩内存 running（§3.2.4：磁盘重建恒 idle，running 只在轮次在飞时有意义）", () => {
+    it("statusFilter='running' 只剩内存 running（§3.2.4：磁盘重建恒 idle，running 只在回合在飞时有意义）", () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
@@ -434,7 +434,7 @@ describe("RecordStore", () => {
   });
 
   // ============================================================
-  // [U3 / §3.2.4] 重建单规则：重建一律得 idle——收条自事件流折叠派生（无收条
+  // [U3 / §3.2.4] 重建单规则：重建一律得 idle——落定自事件流折叠派生（无落定
   // 则 interrupted-by-restart 兜底）；`.state` sidecar 读侧已退场（写面族随事件
   // 流改造不再产出），下列历史 sidecar 输入形态构造的文件读侧零消费，用例锁定
   // 「其存在不干扰折叠判定」
@@ -451,7 +451,7 @@ describe("RecordStore", () => {
       return sessionFile;
     }
 
-    // ── 输入 1: 历史 `.state` 新格式收条 {status:"idle", reason} 文件（写面已随
+    // ── 输入 1: 历史 `.state` 新格式落定 {status:"idle", reason} 文件（写面已随
     //    事件流改造退场——读侧零消费，锁定其存在不干扰折叠判定）──
     it(".state 新格式 stopReason 非法值（外部损坏）→ idle + interrupted-by-restart 兜底", () => {
       const sessionFile = writeBaseSession();
@@ -464,7 +464,7 @@ describe("RecordStore", () => {
 
     // ── 输入 2/2b/3: 旧 finalized / 旧 cancelled sidecar——读侧零消费，「上行
     //    映射 / legacy 投影判据」分支已随 `.state` 读侧退场（无对应用例；此类文件
-    //    与输入 1 同落「无有效收条 → 兜底 idle + interrupted-by-restart」一支）──
+    //    与输入 1 同落「无有效落定 → 兜底 idle + interrupted-by-restart」一支）──
     // ── 输入 4: 无 sidecar → idle + interrupted-by-restart（崩溃在途 / 尚未收口）──
     it("无任何 sidecar → idle + interrupted-by-restart（§3.2.4「文件不存在」行；.alive 不影响判定）", () => {
       const sessionFile = writeBaseSession();
@@ -570,11 +570,11 @@ describe("RecordStore", () => {
 
   // ============================================================
   // endedAt 重建（问题 2 修复：终态耗时不再随墙钟增长）
-  // [② 读侧换源] 统计域源 = 折叠收条（record-settled / 轮终收条帧）：
-  //   idle 收条形态 → 正向断言（值来自折叠）；在途/中断无收条形态 → 保持 undefined。
+  // [② 读侧换源] 统计域源 = 折叠落定（record-settled / 回合落定帧）：
+  //   idle 落定形态 → 正向断言（值来自折叠）；在途/中断无落定形态 → 保持 undefined。
   // ============================================================
   describe("endedAt 重建（耗时不再无限增长）", () => {
-    it("无收条事件（在途中断）→ endedAt 保持 undefined（非终态，与内存 settle 形态一致）", () => {
+    it("无落定事件（在途中断）→ endedAt 保持 undefined（非终态，与内存 settle 形态一致）", () => {
       const sessionFile = path.join(tmpDir, "crash.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "w", mode: "background", task: "t",
@@ -600,7 +600,7 @@ describe("RecordStore", () => {
       expect(found?.endedAt).toBeUndefined();
     });
 
-    it("[② 读侧换源] record-settled 收条在场 → endedAt/turns/totalTokens 正向取折叠终值", () => {
+    it("[② 读侧换源] record-settled 落定在场 → endedAt/turns/totalTokens 正向取折叠终值", () => {
       const sessionFile = path.join(tmpDir, "settled.jsonl");
       const recordsDir = path.join(tmpDir, "records");
       writeSessionJsonl(sessionFile, {
@@ -622,7 +622,7 @@ describe("RecordStore", () => {
       expect(found?.totalTokens).toBe(60725);
     });
 
-    it("[② 读侧换源] 轮终收条是最后一条事件 → endedAt 取 round-idle ts（轮终留存形态）", () => {
+    it("[② 读侧换源] 回合落定是最后一条事件 → endedAt 取 round-idle ts（回合结束留存形态）", () => {
       const sessionFile = path.join(tmpDir, "round-idle.jsonl");
       const recordsDir = path.join(tmpDir, "records");
       writeSessionJsonl(sessionFile, {
@@ -642,19 +642,19 @@ describe("RecordStore", () => {
       expect(found?.round).toBe(2);
     });
 
-    it("[② 读侧换源] 轮终收条之后又轮开始（在途续轮）→ 统计不投影（0/undefined，round 取当前轮）", () => {
+    it("[② 读侧换源] 回合落定之后又回合开始（在途续回合）→ 统计不投影（0/undefined，round 取当前回合）", () => {
       const sessionFile = path.join(tmpDir, "round-idle-then-start.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "w", mode: "background", task: "t",
         startedAt: 5000, lastTs: 9000, rootSessionId: "sess-A",
       });
-      // 手写帧序：created → round-started(1) → round-idle → round-started(2)——在途续轮。
+      // 手写帧序：created → round-started(1) → round-idle → round-started(2)——在途续回合。
       const id = "bg-1";
       const frames = [
         JSON.stringify({ type: "record-created", seq: 1, ts: 5000, id, agent: "w", task: "t", slug: "s", origin: "tool", rootSessionId: "sess-A", depth: 0, mode: "background", startedAt: 5000 }),
-        JSON.stringify({ type: "record-round-started", seq: 2, ts: 5100, round: 1, epoch: 0 }),
-        JSON.stringify({ type: "record-round-idle", seq: 3, ts: 5200, round: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
-        JSON.stringify({ type: "record-round-started", seq: 4, ts: 5300, round: 2, epoch: 0 }),
+        JSON.stringify({ type: "record-execution-started", seq: 2, ts: 5100, round: 1, epoch: 0 }),
+        JSON.stringify({ type: "record-execution-idle", seq: 3, ts: 5200, round: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
+        JSON.stringify({ type: "record-execution-started", seq: 4, ts: 5300, round: 2, epoch: 0 }),
       ];
       fs.mkdirSync(path.join(tmpDir, "records"), { recursive: true });
       fs.writeFileSync(
@@ -664,9 +664,9 @@ describe("RecordStore", () => {
       );
       const store = new RecordStore(() => tmpDir, undefined, undefined, () => path.join(tmpDir, "records"));
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
-      expect(found?.status).toBe("idle"); // 重建单规则兜底（无收条 → interrupted-by-restart 展示）
+      expect(found?.status).toBe("idle"); // 重建单规则兜底（无落定 → interrupted-by-restart 展示）
       expect(found?.stopReason).toBe("interrupted-by-restart");
-      // 上一轮的统计不投影（lastEvent 守卫）；round 取当前轮（round-started 携带）。
+      // 上一回合的统计不投影（lastEvent 守卫）；round 取当前回合（round-started 携带）。
       expect(found?.endedAt).toBeUndefined();
       expect(found?.turns).toBe(0);
       expect(found?.totalTokens).toBe(0);
@@ -917,9 +917,9 @@ describe("RecordStore", () => {
 
     it("[P4-② ⛔ two-state-convergence U5] W4 纳管态孤儿（failed/error 只在内存，entry-born 无锚）跨重启 → entry-only 纠偏 idle + interrupted-by-restart", () => {
       // [subagent-observability u3 退役注记] 原 W4 新态产点 adoptEngineDeath 写点已随
-      // 判定事实化退役删除（引擎死亡走正常轮终——error 停因 + 失败事实入账，跨轮
+      // 判定事实化退役删除（引擎死亡走正常回合结束——error 停因 + 失败事实写入记录，跨回合
       // 可见）；本用例锁定的「纳管态孤儿跨重启 → entry-only 纠偏 idle +
-      // interrupted-by-restart」归宿语义不变（[W1/D2] 过程 entry 停写：轮终事实只在
+      // interrupted-by-restart」归宿语义不变（[W1/D2] 过程 entry 停写：回合结束事实只在
       // 事件流/内存，v2 注册条目结构上不承载）。
       // 设计 D6a 登记：W4 跨重启归宿 = 孤儿纠偏 idle 等 revive（非 readopt——
       // isBootReadoptable 现状空转）。
@@ -1316,7 +1316,7 @@ describe("model 水合往返（record-store-rebuild 读侧归一）", () => {
 
 // ── [W1 / U2a] v2 写点断言段专属 helper（v2* 前缀防与上文重名）──────
 
-function v2MakeRecord(over: Partial<ExecutionRecord> = {}): ExecutionRecord {
+function v2MakeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
   const base = createRecord("bg-v2", {
     agent: "worker",
     model: "m",
@@ -1432,8 +1432,8 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
-  it("[复活登记] markRoundStarted → pending:register 补发（rounds ctx 注入位被调用；与轮终注销成对）", () => {
-    const revived: ExecutionRecord[] = [];
+  it("[复活登记] markRoundStarted → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", () => {
+    const revived: RecordExecutionState[] = [];
     const store = makeStore();
     store.setPendingReviveRegister((record) => revived.push(record));
     const rec = v2MakeRecord({ id: "sa-revive-round" });
@@ -1444,14 +1444,14 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     store.register(rec);
     store.reportRecordTransition(rec);
 
-    // 发射缝 = 轮始写点（R2 裁决）：markResurrected 是 message / close / model-switch
-    // 共用冷查原语，close/model-switch 不跑轮、无配对注销，发射即永久活跃幻影
-    //（goal 永久 defer）。轮始与簿记⑧轮终注销同点成对——差集只在「轮在飞」期间计入。
+    // 发射缝 = 回合开始写点（R2 裁决）：markResurrected 是 message / close / model-switch
+    // 共用冷查原语，close/model-switch 不跑回合、无配对注销，发射即永久活跃幻影
+    //（goal 永久 defer）。回合开始与簿记⑧回合结束注销同点成对——差集只在「回合在飞」期间计入。
     store.markRoundStarted("sa-revive-round");
     expect(revived).toHaveLength(1);
     expect(revived[0]!.id).toBe("sa-revive-round");
 
-    // 轮终 → 下轮始：同一 id 第二世再登记（世代推进，每次轮始各一条）
+    // 回合结束 → 下回合开始：同一 id 第二世再登记（世代推进，每次回合开始各一条）
     store.markRoundIdle("sa-revive-round", { kind: "success", content: "r0" });
     store.markRoundStarted("sa-revive-round");
     expect(revived).toHaveLength(2);
@@ -1505,7 +1505,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(eventsAfter).toHaveLength(2);
   });
 
-  it("markRoundStarted → record-round-started 帧；markRoundIdle → record-round-idle 帧（轮统计快照）", async () => {
+  it("markRoundStarted → record-execution-started 帧；markRoundIdle → record-execution-idle 帧（回合统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
     store.register(rec);
@@ -1515,7 +1515,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     store.reportRecordTransition(rec);
 
     store.markRoundStarted("sa-v2-round");
-    // 轮内 usage 累积（updateFromEvent 归约的近似——直接写字段等价）。
+    // 回合内 usage 累积（updateFromEvent 归约的近似——直接写字段等价）。
     rec.turnCount = 3;
     rec.totalTokens = 4200;
     store.markRoundIdle("sa-v2-round", { kind: "success", content: "round output" });
@@ -1524,19 +1524,19 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-round-started",
-      "record-round-idle",
+      "record-execution-started",
+      "record-execution-idle",
     ]);
-    expect(events[2]).toMatchObject({ type: "record-round-started", round: 0, epoch: 0 });
+    expect(events[2]).toMatchObject({ type: "record-execution-started", round: 0, epoch: 0 });
     expect(events[3]).toMatchObject({
-      type: "record-round-idle",
+      type: "record-execution-idle",
       stopReason: "completed",
       turns: 3,
       totalTokens: 4200,
     });
 
-    // 轮终收条 = record-round-idle 帧（③：`.state` 已退场，收条不再落 sidecar）。
-    expect(events[3]).toMatchObject({ type: "record-round-idle", stopReason: "completed" });
+    // 回合落定 = record-execution-idle 帧（③：`.state` 已退场，落定不再落 sidecar）。
+    expect(events[3]).toMatchObject({ type: "record-execution-idle", stopReason: "completed" });
   });
 
   it("markSettled → record-settled 帧 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
@@ -1649,10 +1649,10 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     ]);
     expect(events[3]).toMatchObject({ type: "record-reopened", epoch: 1, round: 0 });
 
-    // 重开后的新轮：round-started 帧（fold 侧清除 settled——可续实体回边）。
+    // 重开后的新回合：round-started 帧（fold 侧清除 settled——可续实体回边）。
     store.markRoundStarted("sa-v2-reopen");
     events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
-    expect(events.at(-1)).toMatchObject({ type: "record-round-started", round: 0, epoch: 1 });
+    expect(events.at(-1)).toMatchObject({ type: "record-execution-started", round: 0, epoch: 1 });
   });
 
   it("seq 单调递增（record 侧对称断言）：全部事件行 seq 严格递增且自 1 起", async () => {
@@ -1665,7 +1665,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     store.reportRecordTransition(rec);
     store.markRoundStarted("sa-v2-seq");
     store.markRoundIdle("sa-v2-seq", { kind: "failed", reason: "boom" });
-    // 下一轮在飞中断：round-started → markSettled（CAS 仅 running 可收口）。
+    // 下一回合在飞中断：round-started → markSettled（CAS 仅 running 可收口）。
     store.markRoundStarted("sa-v2-seq");
     store.markSettled(rec, "interrupted-by-parent");
 
@@ -1677,9 +1677,9 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-round-started",
-      "record-round-idle",
-      "record-round-started",
+      "record-execution-started",
+      "record-execution-idle",
+      "record-execution-started",
       "record-settled",
     ]);
   });
@@ -1766,12 +1766,12 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
 });
 
 // ============================================================
-// 折叠 → 终态收条投影（.state sidecar 退场的桥，① 读侧换源）
+// 折叠 → 终态落定投影（.state sidecar 退场的桥，① 读侧换源）
 // ============================================================
 
-describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
+describe("stateMarkerFromFold（折叠状态 → 终态落定）", () => {
   const idleEvent = {
-    type: "record-round-idle" as const,
+    type: "record-execution-idle" as const,
     seq: 2,
     ts: 2000,
     round: 1,
@@ -1789,7 +1789,7 @@ describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
     totalTokens: 10,
   };
 
-  it("settled 在场 → 终局收条（reason/endedAt 取 settled）", () => {
+  it("settled 在场 → 终局落定（reason/endedAt 取 settled）", () => {
     const fold = foldRecordEvents([idleEvent, settledEvent]);
     expect(stateMarkerFromFold(fold)).toEqual({
       status: "idle",
@@ -1798,7 +1798,7 @@ describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
     });
   });
 
-  it("仅 round-idle 在场 → 轮终收条（endedAt 取该事件时间）", () => {
+  it("仅 round-idle 在场 → 回合落定（endedAt 取该事件时间）", () => {
     const fold = foldRecordEvents([idleEvent]);
     expect(stateMarkerFromFold(fold)).toEqual({
       status: "idle",
@@ -1807,15 +1807,15 @@ describe("stateMarkerFromFold（折叠状态 → 终态收条）", () => {
     });
   });
 
-  it("轮终收条之后又有轮开始 → undefined（续轮记录不继承上一轮停因）", () => {
+  it("回合落定之后又有回合开始 → undefined（续回合记录不继承上一回合停因）", () => {
     const fold = foldRecordEvents([
       idleEvent,
-      { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
     ]);
     expect(stateMarkerFromFold(fold)).toBeUndefined();
   });
 
-  it("无收条事件 / 无折叠 → undefined（在途中断，与 sidecar 缺席同语义）", () => {
+  it("无落定事件 / 无折叠 → undefined（在途中断，与 sidecar 缺席同语义）", () => {
     expect(stateMarkerFromFold(undefined)).toBeUndefined();
     expect(stateMarkerFromFold(foldRecordEvents([]))).toBeUndefined();
   });
@@ -1837,7 +1837,7 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     startedAt: 1000,
   };
   const roundIdle = {
-    type: "record-round-idle" as const,
+    type: "record-execution-idle" as const,
     seq: 2,
     ts: 2000,
     round: 1,
@@ -1855,25 +1855,25 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     totalTokens: 900,
   };
 
-  it("收条形（receiptStatistics）：settled 在场 → 终值 turns/tokens + endedAt=settled.endedAt", () => {
+  it("落定形（receiptStatistics）：settled 在场 → 终值 turns/tokens + endedAt=settled.endedAt", () => {
     const stats = receiptStatisticsFromFold(foldRecordEvents([created, roundIdle, settled]));
-    // round 取 round-idle 帧自带的累计轮数（[② 读侧换源] 轮终收条承载轮计数）。
+    // round 取 round-idle 帧自带的累计回合数（[② 读侧换源] 回合落定承载回合计数）。
     expect(stats).toEqual({ round: 1, turns: 5, totalTokens: 900, endedAt: 3000 });
   });
 
-  it("收条形：仅轮终收条且是最后一条事件 → 轮终快照（endedAt 取 round-idle ts）", () => {
+  it("落定形：仅回合落定且是最后一条事件 → 回合结束快照（endedAt 取 round-idle ts）", () => {
     const stats = receiptStatisticsFromFold(foldRecordEvents([created, roundIdle]));
     expect(stats).toEqual({ round: 1, turns: 3, totalTokens: 450, endedAt: 2000 });
   });
 
-  it("收条形：轮终收条之后又有轮开始（在途续轮）→ 统计不投影、round 仍携带", () => {
+  it("落定形：回合落定之后又有回合开始（在途续回合）→ 统计不投影、round 仍携带", () => {
     const stats = receiptStatisticsFromFold(
-      foldRecordEvents([created, roundIdle, { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 }]),
+      foldRecordEvents([created, roundIdle, { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 }]),
     );
     expect(stats).toEqual({ round: 2, turns: undefined, totalTokens: undefined, endedAt: undefined });
   });
 
-  it("收条形：无收条 / 无折叠 → 全 undefined（在途中断不误投影）", () => {
+  it("落定形：无落定 / 无折叠 → 全 undefined（在途中断不误投影）", () => {
     expect(receiptStatisticsFromFold(undefined)).toEqual({
       round: undefined,
       turns: undefined,
@@ -1888,12 +1888,12 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     });
   });
 
-  it("基线形（baselineStatistics）：无 last-event 守卫——轮中崩溃取最近轮终快照（revive 水合语义）", () => {
-    // round-idle 之后又 round-started（轮中崩溃形态）：基线仍取上一条 round-idle。
+  it("基线形（baselineStatistics）：无 last-event 守卫——回合中崩溃取最近回合结束快照（revive 水合语义）", () => {
+    // round-idle 之后又 round-started（回合中崩溃形态）：基线仍取上一条 round-idle。
     const inFlightCrash = foldRecordEvents([
       created,
       roundIdle,
-      { type: "record-round-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
     ]);
     expect(baselineStatisticsFromFold(inFlightCrash)).toEqual({
       round: 2,
@@ -2024,7 +2024,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
 // （probeAndCache 两级判据），fold（record-created 帧，宿主 register 恒写 origin）
 // 不参与——workflow 成员收尾出内存后冷查重建 origin=undefined，D7 域边界检查
 // （messageHandler record.origin === "workflow"）不命中，成员被误续聊
-//（S3b 真机实证：subagent_message 返回 delivered:true 并成功 round 2）。
+//（S3b 真机实证：subagent_message 返回受理成功回执并成功 round 2）。
 // ============================================================
 describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () => {
   let rootDir: string;

@@ -383,11 +383,11 @@ describe('provider-builtin-ui', () => {
       expect(configMock.createProviderInstance).toHaveBeenCalledWith({
         instanceOf: 'openai',
         apiKey: 'sk-taiji-123',
-        name: 'OpenAI',
       })
       expect(configMock.setProvider).not.toHaveBeenCalled()
       const input = configMock.createProviderInstance.mock.calls[0]![0] as Record<string, unknown>
-      expect(Object.keys(input).sort()).toEqual(['apiKey', 'instanceOf', 'name'])
+      // K1 后实例路径不转发 name（模板名原样作别名会短路 runtime 编号派生）
+      expect(Object.keys(input).sort()).toEqual(['apiKey', 'instanceOf'])
 
       // 5. 成功 toast（stub reply providerId='openai' = base 未占用沿用 base id → 展示模板名）
       expect(useToast().toasts.value.some((t) => t.type === 'info' && t.message.includes('已添加 OpenAI'))).toBe(true)

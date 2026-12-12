@@ -40,6 +40,19 @@ export function countCompletedToolCalls(messages: readonly Message[], fromIndex:
 }
 
 /**
+ * 本回合工具调用总数（含在途 running；spec §9.3.3 运行带「已完成 M / K 步」的 K 段）。
+ * 事实源 = toolCalls 条目本体（running → completed 原地翻转，core entry-overlay），非假进度；
+ * 总数随回合推进增长，K ≥ M 恒成立。
+ */
+export function countTurnToolCalls(messages: readonly Message[], fromIndex: number): number {
+  let count = 0
+  for (let i = Math.max(0, fromIndex); i < messages.length; i++) {
+    count += messages[i]?.toolCalls?.length ?? 0
+  }
+  return count
+}
+
+/**
  * 回合起点消息索引（上升沿观察时调用）：分区尾部锚点 = max(0, length - 1)——观察时最后
  * 一条至多是刚 append 的 assistant 占位 / 本回合触发消息，向前多含一条的代价是上一回合
  * 尾消息的完成工具计数被并入（仅当上升沿与上回合尾消息相邻且上回合终态帧未先到——
@@ -48,4 +61,27 @@ export function countCompletedToolCalls(messages: readonly Message[], fromIndex:
  */
 export function turnStartIndexAt(messages: readonly Message[]): number {
   return Math.max(0, messages.length - 1)
+}
+
+/**
+ * 消息分区尾部是否以 assistant error 消息收尾（P2-20 重试链续轮判定因子一）：
+ * pi attempt 内自动重试的上一窗口以 error 收尾（attempt 级 finalizeSession('error')，
+ * retryStates 不清——回合仍在重试），重试续跑的重新上升沿据此与「上一轮正常收尾后
+ * 的新回合」（bg-notify 续跑等，尾部为 complete）区分。
+ */
+export function endsWithErrorAssistant(messages: readonly Message[]): boolean {
+  const last = messages[messages.length - 1]
+  return !!last && last.role === 'assistant' && last.status === 'error'
+}
+
+/**
+ * 锚点之后是否出现新 user 消息（P2-20 重试链续轮判定因子二）：新 user 轮次必然在
+ * 旧轮锚点之后追加 user 消息（含 editAndResend 截断重发的重建 user）；attempt 内
+ * 重试不产生新 user 消息。
+ */
+export function hasUserMessageAfter(messages: readonly Message[], fromIndex: number): boolean {
+  for (let i = Math.max(0, fromIndex + 1); i < messages.length; i++) {
+    if (messages[i]?.role === 'user') return true
+  }
+  return false
 }

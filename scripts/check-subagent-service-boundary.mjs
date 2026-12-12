@@ -79,7 +79,15 @@ const ALLOWED_EDGES = new Map([
  *  （只依赖 core/logger 与 run-events 类型，零兄弟 import、零壳 import、零 deps），
  *  按支撑文件登记而非塞进聚合登记清单（后者会把「聚合协作须走壳 deps 注入」的判据
  *  误用到叶子消费方上）。 */
-const SUPPORT_FILES = new Set(["service-bootstrap.ts", "service-constants.ts", "member-reuse-pool.ts"]);
+const SUPPORT_FILES = new Set([
+  "service-bootstrap.ts",
+  "service-constants.ts",
+  "member-reuse-pool.ts",
+  // [subagent-message-steer] chat-delivery-queue.ts：叶子 helper（只依赖 node 内建与
+  // core/logger，零兄弟聚合 import、零壳 import、零 deps——store 端口经构造注入），
+  // 同 member-reuse-pool.ts 先例按支撑文件登记而非聚合边（2026-12-12，ADR-0216）。
+  "chat-delivery-queue.ts",
+]);
 
 /** 支撑文件→壳的合法值边登记清单（符号级）：唯一登记 = service-bootstrap 的
  *  createSubagentService 构造依赖（设计 v4 明文「bootstrap 必须 new SubagentService」；

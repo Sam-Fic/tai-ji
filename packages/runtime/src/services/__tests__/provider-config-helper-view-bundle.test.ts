@@ -163,10 +163,11 @@ describe('aggregation-catalog-consistency', () => {
       expect(aggregation!.baseUrl).toBeUndefined()
       expect(aggregation!.kind).toBe('aggregation')
       // 物理端点 provider 不受注入影响（同帧双源输出集合不变；序 = 既有聚合规则——
-      // opencode-go 是真实 catalog 快照条目走 catalog 段在前，zhipu 走 custom 段在后）
+      // opencode-go 是真实 catalog 快照条目走 catalog 段在前，zhipu 走 custom 段在后）。
+      // 第三项 opendesign = K8 常驻的附加段渠道定义行（恒并入候选集，与路由注入无关）
       const physical = providers.filter(p => p.kind !== 'aggregation').map(p => p.id)
-      expect(physical).toHaveLength(2)
-      expect(physical).toEqual(expect.arrayContaining(['zhipu', 'opencode-go']))
+      expect(physical).toHaveLength(3)
+      expect(physical).toEqual(expect.arrayContaining(['zhipu', 'opencode-go', 'opendesign']))
     })
 
     it('零路由 / 全停用环境不注入聚合壳条目（V8 零配置回归：无路由分组残留）', () => {

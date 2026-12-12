@@ -58,7 +58,7 @@ const { sessionApiMock, submitDeliveryMock, useChatAbortMock } = vi.hoisted(() =
   // spy 基础清单在 @/api factory 内经 composerChatApiSpy 单例展开（vi.hoisted 早于 import
   // 初始化，此处不能引用 import 绑定，只有 vi 可用）
   submitDeliveryMock: vi.fn((sessionId: string, _content: string, clientUuid: string) =>
-    Promise.resolve({ clientUuid, state: 'in-flight' as const, lane: 'direct' as const, sessionId }),
+    Promise.resolve({ clientUuid, state: 'delivering' as const, lane: 'direct' as const, sessionId }),
   ),
   // 软停止上层联动断言锚点（useSidebarSessionActions.onAbortSession → useChat().abort）
   useChatAbortMock: vi.fn(() => Promise.resolve()),

@@ -32,9 +32,18 @@
  *   --side dev-merge  → base = `git merge-base github/main HEAD`（fallback main）——分支增量
  *   --side pr-cr-fix  → base = main（--base 可覆盖）——累积
  *
- * 用法：node scripts/quality-gates.mjs [--side dev-merge|pr-cr-fix] [--base <ref>] [--json]
+ * 用法：node scripts/quality-gates.mjs [--side dev-merge|pr-cr-fix] [--base <ref>]
+ *       [--only <组,组>] [--json] [--progress [bucket]] [--help]
  * 退出码：0 = 全绿；1 = 有 FAIL（typecheck / coverage / 盲区判定 / metrics fail 档 / test-growth）；
- *         2 = 用法/环境错误（py 实体缺失、base 无法解析、py 工具错误、test-growth 用法/环境错误）
+ *         2 = 用法/环境错误（py 实体缺失、base 无法解析、py 工具错误、test-growth 用法/环境错误）；
+ *         130/143 = SIGINT/SIGTERM 中止（已转发给门子进程组，见 installGateSignalHandlers）
+ *
+ * 增量进度（gates-concurrency 分析 §3）：持锁后每道门的判定事件追写进
+ * <TMPDIR>/taiji-quality-gates-<bucket>.progress.jsonl（与互斥锁同桶同生命周期；
+ * coverage-gate.py 经 TAIJI_GATES_PROGRESS_FILE 环境变量往同一文件补包级事件）。
+ * 挂死排障：node scripts/quality-gates.mjs --progress（只读渲染，不持锁不跑门）。
+ * 信号转发：SIGINT/SIGTERM 转发给当前门子进程组（detached 独立进程组，整树可达）；
+ * 首次转发、再次升级 SIGKILL，事件驱动无时间等待（分析 §2.3 D）。
  *
  * 门清单：1 typecheck×5 / 2 coverage-gate / 3 机器盲区 / 4 metrics-gate /
  * 5 test-suite（快速守卫测试族，scripts/test-suites.mjs 单一登记，恒跑不分 side）/
@@ -45,8 +54,8 @@
  * 排除 coverage+metrics 时不做 py 实体检查、不解析 base（merge 阶段 1 的 pre-merge-check
  * 以 --only typecheck,test 调用——类型检查与守卫族的完整单测覆盖由阶段 2 的 PR CI 等待承担）。
  */
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, linkSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, linkSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -86,36 +95,84 @@ function usageError(msg) {
 
 const ONLY_GROUPS = ['typecheck', 'coverage', 'metrics', 'test', 'test-growth']
 
+const GATE_USAGE = `node scripts/quality-gates.mjs [--side dev-merge|pr-cr-fix] [--base <ref>] [--only ${ONLY_GROUPS.join(',')}] [--json] [--progress [bucket]] [--help]`
+
+/** --progress：置位后可选吞 bucket（紧跟的非 flag token，16 位 hex 校验）；返回消费的 token 数。 */
+function parseProgressArg(argv, i, out) {
+  out.progress = true
+  // 可选 bucket（锁/进度文件名中段的 16 位 hex）：只取紧跟的非 flag token——
+  // `--progress --json` 这类后跟 flag 不吞，缺省 = 当前 worktree 自己的桶
+  const next = argv[i + 1]
+  if (next && !next.startsWith('-')) {
+    out.progressBucket = next
+    if (!/^[0-9a-f]{16}$/.test(out.progressBucket)) {
+      throw usageError(`--progress 的 bucket 必须是 16 位 hex（锁文件名中段），得到：${out.progressBucket}`)
+    }
+    return 1
+  }
+  return 0
+}
+
+/** --side：取值校验与写入；返回消费的 token 数。 */
+function parseSideArg(argv, i, out) {
+  const v = argv[i + 1]
+  if (v !== 'dev-merge' && v !== 'pr-cr-fix') {
+    throw usageError(`--side 只接受 dev-merge | pr-cr-fix，得到：${v}`)
+  }
+  out.side = v
+  return 1
+}
+
+/** --base：取 ref 参数；返回消费的 token 数。 */
+function parseBaseArg(argv, i, out) {
+  out.base = argv[i + 1]
+  if (!out.base) throw usageError('--base 需要一个 ref 参数')
+  return 1
+}
+
+/** --only：组名列表解析与值域校验；返回消费的 token 数。 */
+function parseOnlyArg(argv, i, out) {
+  const v = argv[i + 1]
+  if (!v) throw usageError(`--only 需要组名列表（${ONLY_GROUPS.join(',')}，逗号分隔）`)
+  const groups = v.split(',').map((x) => x.trim()).filter(Boolean)
+  // 纯分隔符输入（--only ,）过滤后为空 → 全门组关闭、零 FAIL、exit 0 的「无检查即绿」
+  // 形态，fail-fast 拒绝（ADR-0173 反对的输入边缘）
+  if (groups.length === 0) throw usageError(`--only 至少需要一个有效组名（${ONLY_GROUPS.join(',')}）——「${v}」解析后无有效组`)
+  const bad = groups.filter((g) => !ONLY_GROUPS.includes(g))
+  if (bad.length > 0) throw usageError(`--only 只接受 ${ONLY_GROUPS.join(',')}，得到：${bad.join(',')}`)
+  out.only = groups
+  return 1
+}
+
 export function parseGateArgs(argv) {
-  const out = { side: 'pr-cr-fix', base: null, json: false, only: null }
+  const out = { side: 'pr-cr-fix', base: null, json: false, only: null, help: false, progress: false, progressBucket: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--side') {
-      const v = argv[++i]
-      if (v !== 'dev-merge' && v !== 'pr-cr-fix') {
-        throw usageError(`--side 只接受 dev-merge | pr-cr-fix，得到：${v}`)
-      }
-      out.side = v
-    } else if (a === '--base') {
-      out.base = argv[++i]
-      if (!out.base) throw usageError('--base 需要一个 ref 参数')
-    } else if (a === '--only') {
-      const v = argv[++i]
-      if (!v) throw usageError(`--only 需要组名列表（${ONLY_GROUPS.join(',')}，逗号分隔）`)
-      const groups = v.split(',').map((x) => x.trim()).filter(Boolean)
-      // 纯分隔符输入（--only ,）过滤后为空 → 全门组关闭、零 FAIL、exit 0 的「无检查即绿」
-      // 形态，fail-fast 拒绝（ADR-0173 反对的输入边缘）
-      if (groups.length === 0) throw usageError(`--only 至少需要一个有效组名（${ONLY_GROUPS.join(',')}）——「${v}」解析后无有效组`)
-      const bad = groups.filter((g) => !ONLY_GROUPS.includes(g))
-      if (bad.length > 0) throw usageError(`--only 只接受 ${ONLY_GROUPS.join(',')}，得到：${bad.join(',')}`)
-      out.only = groups
-    } else if (a === '--json') {
-      out.json = true
-    } else {
-      throw usageError(
-        `未知参数：${a}。用法：node scripts/quality-gates.mjs [--side dev-merge|pr-cr-fix] [--base <ref>] [--only ${ONLY_GROUPS.join(',')}] [--json]`,
-      )
+    if (a === '--help') {
+      out.help = true
+      continue
     }
+    if (a === '--progress') {
+      i += parseProgressArg(argv, i, out)
+      continue
+    }
+    if (a === '--side') {
+      i += parseSideArg(argv, i, out)
+      continue
+    }
+    if (a === '--base') {
+      i += parseBaseArg(argv, i, out)
+      continue
+    }
+    if (a === '--only') {
+      i += parseOnlyArg(argv, i, out)
+      continue
+    }
+    if (a === '--json') {
+      out.json = true
+      continue
+    }
+    throw usageError(`未知参数：${a}。用法：${GATE_USAGE}`)
   }
   return out
 }
@@ -314,16 +371,35 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
 /**
  * 门禁子进程 PATH 自举（node 版本管理器环境兜底）。quality-gates 常被非交互宿主
  * （workflow / 编辑器任务面板）spawn，其 PATH 可能缺 nvm/volta 等版本管理器的 bin
- * 目录——pnpm/npx/fallow 全部 spawnSync ENOENT，typecheck 五门 + coverage/metrics
+ * 目录——pnpm/npx/fallow 全部 spawn ENOENT，typecheck 五门 + coverage/metrics
  * 门齐挂（2026-10-12 dev-merge gates round 2 实例）。自举依据：本脚本能跑起来 =
  * process.execPath 的 node 一定存在，其 symlink 解析后的真实 bin 目录（nvm 形态）
  * 就是全套 node 工具链所在；另补 pnpm 官方默认安装位。
  * 追加（不前置）到现有 PATH 尾部——调用方显式配置的工具链恒优先，自举只兜底缺漏。
  */
+/**
+ * 宿主专属通道变量（gate 子进程必剥）。键集单一登记 = test-guard/host-strip-env-keys.json
+ * （与 test-guard/env-purity.ts 的 HOST_IDENTITY_ENV_KEYS 同表消费；两表曾只靠注释人工
+ * 同步且键集已分叉过一轮——TAIJI_AGENT_SUBAGENT 只在 env-purity 侧）。机器对账 =
+ * node scripts/check-host-strip-env-keys-sync.mjs（登记表 ↔ 本表 ↔ env-purity 三方
+ * 字面量 grep 对账，pre-commit 触发式 + CI scripts guards 覆盖）；新增宿主注入变量 =
+ * 登记表与本表同批补，漏改任一处必红。
+ *
+ * 键症状：TAIJI_PI_HOLDER_SOCKET 是 taiji 桌面宿主注入的 pi holder 通道标记，单测的
+ * holderMode() 判定读到它会走宿主路径（2026-12-08 dev-merge-gates 连续三轮 gates 假红
+ * 的根因——workflow agent 继承宿主 env，而手工会话一直靠 env -u 绕行）；
+ * TAIJI_AGENT_SUBAGENT 是统一嵌套标记，泄漏时 isSubagentProcess / SDK nesting-guard
+ * 把 gate 子进程误判为引擎子代理（装配断言整面假红）。gate 是仓库内封闭执行体，剥离后
+ * 行为与无宿主环境一致。
+ */
+const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
+
 export function buildGateEnv(baseEnv = process.env) {
   const existing = splitPath(baseEnv.PATH)
   const extra = candidateToolBinDirs(baseEnv).filter((dir) => isDirectory(dir) && !existing.includes(dir))
-  return { ...baseEnv, PATH: [...existing, ...extra].join(delimiter) }
+  const env = { ...baseEnv, PATH: [...existing, ...extra].join(delimiter) }
+  for (const key of HOST_ONLY_ENV_KEYS) delete env[key]
+  return env
 }
 
 function splitPath(pathValue) {
@@ -379,16 +455,25 @@ function isDirectory(dir) {
 // - 无主回收三通道：pid 已死 / 启动时间不匹配 / 内容空或损坏（旧实现崩溃
 //   残留）。旧格式锁（纯 pid 数字）降级为纯 pid 存活语义——过渡期不误偷仍
 //   活着的旧版持锁方；启动时间读不到（平台不支持 / ps 失败）同样降级不偷。
-/** 锁路径：root 经 realpath 规范化后取哈希前缀分桶，落 tmpdir（每用户独立）。 */
-export function gateLockPath(root) {
+/** 桶键：root 经 realpath 规范化后取哈希前 16 位——锁与进度产物同桶同源（分析 §3.3 落点 (a)）。 */
+function gateBucket(root) {
   let canonical = root
   try {
     canonical = realpathSync(root)
   } catch {
     // root 不存在（测试注入的假路径）→ 用原值，哈希仍确定
   }
-  const bucket = createHash('sha256').update(canonical).digest('hex').slice(0, 16)
-  return join(tmpdir(), `taiji-quality-gates-${bucket}.lock`)
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16)
+}
+
+/** 锁路径：root 对应桶，落 tmpdir（每用户独立）。 */
+export function gateLockPath(root) {
+  return join(tmpdir(), `taiji-quality-gates-${gateBucket(root)}.lock`)
+}
+
+/** 进度产物路径：与锁同桶同生命周期——一次持锁运行的流水与锁是同一事实的两面（分析 §3.3）。 */
+export function gateProgressPath(root) {
+  return join(tmpdir(), `taiji-quality-gates-${gateBucket(root)}.progress.jsonl`)
 }
 
 /** pid 存活判定：kill(pid, 0) 不发信号只探存在；EPERM = 存在但无权发信号，仍算存活。 */
@@ -578,13 +663,254 @@ function lockConflictMessage(lockPath) {
   return (
     `quality-gates 互斥锁冲突：${lockPath} ` +
     `被进程 ${info?.pid ?? '未知'} 持有且未释放。` +
-    `恢复：ps aux | grep quality-gates.mjs 核对——确在跑则等其结束后重跑；` +
+    `恢复：ps aux | grep quality-gates.mjs 核对——确在跑则等其结束后重跑（持锁方进度可看：node scripts/quality-gates.mjs --progress）；` +
     `无 quality-gates 在跑（pid 复用 / 异常残留）则手动删除 ${lockPath} 后重跑`
   )
 }
 
+// ── 通道 3：gates 增量进度落盘（gates-concurrency 分析 §3）──────────────────
+// 三层缓冲（vitest→py capture_output / py print→Node 管道 / Node→调用方结尾一次
+// console.log）叠加导致跑十分钟零输出，观察者只能数进程。进度文件是这次持锁运行
+// 的流水（JSONL 只追加），与锁同桶同生同灭；它是排障证据不是判定输入——任何
+// 写入/清理故障都不得影响门禁结果。
+
+/** 按龄清理阈值：只作用于其他桶的残留，误删后果只是少一份历史进度（分析 §3.5）。 */
+const GATE_ARTIFACT_STALE_MS = 24 * 60 * 60 * 1000
+const GATE_ARTIFACT_RE = /^taiji-quality-gates-([0-9a-f]{16})\.(lock|progress\.jsonl)$/
+
+/**
+ * 进度事件写入器：JSONL 一行一事件，只追加不截断（appendFileSync 走 O_APPEND，
+ * 单行远小于一个文件系统块，多写者（本脚本 + coverage-gate.py 子进程）不串行拆
+ * 行，分析 §3.3 并发安全节）。seq 为写者内单调计数，pid 标来源；文件内行序即
+ * 追写时序，读方无需重排。写失败静默：进度缺失可接受，门禁判定零依赖。
+ */
+export function createProgressWriter(progressPath) {
+  let seq = 0
+  return {
+    path: progressPath,
+    append(event, fields = {}) {
+      seq += 1
+      try {
+        appendFileSync(progressPath, JSON.stringify({ seq, ts: new Date().toISOString(), event, pid: process.pid, ...fields }) + '\n')
+      } catch {
+        // 磁盘满 / 权限 / 文件被外部删——进度缺失可接受，门禁判定零依赖
+      }
+    },
+  }
+}
+
+/**
+ * 持锁成功后的进度产物初始化（事件驱动，无任何定时器）：
+ * ① 截断自己桶的旧 progress——持锁成功这一事实保证此刻没有第二个写者，上一轮
+ *    已结束或已无主（分析 §3.3 清理路径 1）；
+ * ② 按龄（>24h）清理其他桶的残留（ADR-0190 白名单③「残留文件/日志按龄清理」）：
+ *    progress 残留清前核对其锁无活持锁方（那次运行还在写时不删）；lock 残留只在
+ *    无主（isLockOrphaned：持锁方已死/内容损坏）时删——活持锁方的锁哪怕超龄也不
+ *    删，删活锁会打开互斥窗口（两个 coverage 互删覆盖文件正是本锁存在的根因，
+ *    见 acquireGateLock 头注释）。
+ * 全部步骤尽力而为：清理/截断故障不阻断门禁。
+ * @param scanDir 默认 tmpdir（生产）；单测注入私有目录防误扫真实运行桶的产物。
+ */
+export function initGateProgress(root, { now = Date.now(), scanDir = tmpdir() } = {}) {
+  const progressPath = gateProgressPath(root)
+  const ownBucket = gateBucket(root)
+  try {
+    writeFileSync(progressPath, '')
+  } catch {
+    // 截断失败 → 后续 append 同样失败并静默，门禁不受影响
+  }
+  try {
+    for (const name of readdirSync(scanDir)) {
+      const m = GATE_ARTIFACT_RE.exec(name)
+      if (!m || m[1] === ownBucket) continue // 自己桶：锁在手、progress 刚截断，不清
+      const p = join(scanDir, name)
+      let age
+      try {
+        age = now - statSync(p).mtimeMs
+      } catch {
+        continue // 已被并发方删掉 → 无需清理
+      }
+      if (age <= GATE_ARTIFACT_STALE_MS) continue
+      if (m[2] === 'lock' && !isLockOrphaned(p)) continue // 活持锁方的锁超龄也不删——删活锁会打开互斥窗口
+      if (m[2] === 'progress.jsonl') {
+        const bucketLock = join(scanDir, `taiji-quality-gates-${m[1]}.lock`)
+        if (existsSync(bucketLock) && !isLockOrphaned(bucketLock)) continue
+      }
+      try {
+        unlinkSync(p)
+      } catch {
+        // 竞争落败（他方先删/先建）→ 尽力而为，下轮运行再清
+      }
+    }
+  } catch {
+    // scanDir 不可读（权限等）→ 清理是尽力而为
+  }
+  return progressPath
+}
+
+// ── 门子进程异步执行与信号转发（gates-concurrency 分析 §2.3 D）───────────
+// spawnSync 的同步等待阻塞事件循环，SIGINT/SIGTERM 的 JS 处理器（libuv 信号管道）
+// 在子进程退出前无法运行——「转发给当前子树」无从发生，停止信号只能杀死本进程、
+// 整棵子树（python → npx → vitest → worker）原样留下（2026-12-11 三轮挂死排障
+// 现场形态）。改异步 spawn + detached：每道门的子树 setsid 成独立进程组，处理器
+// 对组转发（kill(-pgid)）即整树可达；vitest 收到信号会按自己的协议取消运行并清
+// worker，对不回应的挂死形态由人再次发信号升级（见 installGateSignalHandlers）。
+
+/** 当前在跑的门子进程集合：spawn 入册、close/error 出册。detached 子进程 pgid == pid。 */
+export function createChildTracker() {
+  const children = new Set()
+  let doneCallback = null
+  return {
+    add: (c) => children.add(c),
+    remove: (c) => {
+      children.delete(c)
+      doneCallback?.()
+    },
+    /** 注册「全部子进程退出」观察者（信号中止路径等待收尾用）。 */
+    onDone: (fn) => {
+      doneCallback = fn
+    },
+    pgids: () => [...children].map((c) => c.pid).filter((p) => typeof p === 'number'),
+    size: () => children.size,
+  }
+}
+
+/**
+ * [deps.exec / deps.runPython 共用] 异步门子进程，返回 spawnSync 同构结果
+ * （{ status, stdout, stderr, error?, signal? }）——各门函数的判定代码零改动。
+ * detached: true 让子树成为独立进程组（信号整树转发的载体，见上段头注释）；
+ * stdin 'ignore'（/dev/null EOF）：门子进程全部非交互，与 spawnSync 空管道等效，
+ * 且防 npx 安装确认之类的 stdin 等待挂住。stdout/stderr 仍整段收集（与 spawnSync
+ * 同口径）——增量可见性由进度文件承载，流式输出是分析 §3.4 的后续项不在本次范围。
+ * isAborted() 为真时不 spawn 直接短路（信号中止后不再开新子进程），以 status null
+ * + error 的「无法执行」形态返回——门函数按既有哑 FAIL 防线路径记恢复线索。
+ */
+export function execGateChild(cmd, args, { cwd, env }, tracker = null, isAborted = null) {
+  return new Promise((resolve) => {
+    if (isAborted?.()) {
+      resolve({ status: null, stdout: '', stderr: '', error: new Error('已中止（收到 SIGINT/SIGTERM），不再启动新的门子进程') })
+      return
+    }
+    let child
+    try {
+      child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) {
+      resolve({ status: null, stdout: '', stderr: '', error: e })
+      return
+    }
+    tracker?.add(child)
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', (d) => { stdout += d })
+    child.stderr?.on('data', (d) => { stderr += d })
+    child.on('error', (e) => {
+      tracker?.remove(child)
+      // spawnSync 同构：无法执行 = status null + error（门函数据此报恢复动作而非哑 FAIL）
+      resolve({ status: null, stdout, stderr, error: e })
+    })
+    child.on('close', (code, signal) => {
+      tracker?.remove(child)
+      // spawnSync 同构：被信号终结 status 为 null（signal 带出供归因）
+      resolve({ status: signal ? null : code, stdout, stderr, signal })
+    })
+  })
+}
+
+const GATE_FORWARD_SIGNALS = ['SIGINT', 'SIGTERM']
+const GATE_SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 }
+
+/**
+ * CLI 入口专用（仅 main 调用；import 方与单测不受影响）：SIGINT/SIGTERM →
+ * ① 落 gates-finished aborted 事件（进度文件的「被人停掉」终态行）；
+ * ② 释放 worktree 互斥锁（分析 §2.3 D：锁在信号处理器里释放，不留给 finally）；
+ * ③ 向当前门子进程组转发信号：首次转发收到的信号本身（给 vitest 一次按自己协议
+ *    优雅取消的机会），再次收到托管信号升级 SIGKILL——用户已明确要停，事件驱动
+ *    无时间等待（与 dev-instance.mjs 的「首次转发、再次升级」同款）。
+ * 转发后不立刻退：等 tracked 子进程 close 事件收尾退出（事件等待，非时间等待）；
+ * 门间隙收到信号（无在跑子进程）直接退。bridge 是 main 与 runGates 间的中止状态
+ * 载体（aborted → deps.exec 停开新子进程并跳过补写终态行；exitCode → main 退出码）。
+ * register/kill/exit 可注入：单测不触真实信号、不真退进程。
+ */
+export function installGateSignalHandlers({ tracker, bridge, register = (sig, fn) => process.on(sig, fn), kill = (pid, sig) => process.kill(pid, sig), exit = (code) => process.exit(code) }) {
+  let forwarded = false
+  const onSignal = (sig) => {
+    const escalate = forwarded
+    forwarded = true
+    const forward = escalate ? 'SIGKILL' : sig
+    const pgids = tracker.pgids()
+    for (const pgid of pgids) {
+      try {
+        kill(-pgid, forward)
+      } catch {
+        // 组已不存在（子树已自行退出）——等 close 事件收尾
+      }
+    }
+    bridge.aborted = true
+    bridge.exitCode = GATE_SIGNAL_EXIT_CODES[sig] ?? 128
+    try {
+      bridge.appendEvent?.('gates-finished', { verdict: 'aborted', signal: sig, forward: escalate ? 'SIGKILL' : sig })
+    } catch {
+      // 终态行写失败不影响停止流程
+    }
+    try {
+      bridge.release?.()
+    } catch {
+      // 锁已不存在（他方清理）→ 幂等
+    }
+    if (pgids.length === 0) {
+      exit(bridge.exitCode)
+      return
+    }
+    // 有在跑子进程：等全部 close（下方 onDone 钩子）再退
+  }
+  tracker.onDone(() => {
+    if (forwarded && tracker.size() === 0) exit(bridge.exitCode ?? 128)
+  })
+  for (const sig of GATE_FORWARD_SIGNALS) register(sig, onSignal)
+}
+
+/**
+ * --progress 只读渲染：JSONL 进度流水 → 人读文本（不持锁、不跑门，分析 §3.3
+ * 机器读通道）。判定语义零依赖——本函数只为排障：最后一行的 event 与 ts 直接给
+ * 出停在何处；挂死判定归人（末条之后长时间无新事件 + ps 中对应 pid 仍在 = 挂死
+ * 嫌疑，手动停止整树后重跑），本函数不判死（ADR-0190）。
+ */
+export function renderProgress(progressPath, now = Date.now()) {
+  const head = `[quality-gates] 进度文件：${progressPath}`
+  let raw
+  try {
+    raw = readFileSync(progressPath, 'utf-8')
+  } catch {
+    return `${head}\n[quality-gates] 无进度文件——该桶没有进行中或残留的 quality-gates 运行`
+  }
+  const events = []
+  let garbledTail = false
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      garbledTail = true // 中途被杀的残行——写入中断的痕迹，跳过但出声
+    }
+  }
+  if (events.length === 0) return `${head}\n[quality-gates] 文件为空（运行刚启动或上一轮刚截断）`
+  const last = events[events.length - 1]
+  const ageSec = Math.max(0, Math.round((now - Date.parse(last.ts)) / 1000))
+  const out = [head, `[quality-gates] ${events.length} 条事件（首条 ${events[0].ts}，末条 ${last.ts}，距今 ${ageSec}s）`]
+  for (const e of events) {
+    const fields = Object.entries(e)
+      .filter(([k]) => !['seq', 'ts', 'event', 'pid'].includes(k))
+      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .join(' ')
+    out.push(`[quality-gates]   #${e.seq} ${e.ts} ${e.event} ${fields} (pid=${e.pid})`)
+  }
+  if (garbledTail) out.push('[quality-gates] 注意：末尾存在不完整行——写入中途进程被杀，按已有事件读')
+  out.push('[quality-gates] 停在何处看末条事件；末条之后长时间无新事件且 ps 中 pid 仍在 = 挂死嫌疑，手动停止整树后重跑')
+  return out.join('\n')
+}
+
 /** 组装真实依赖（测试注入点：runGates 的全部 IO 经 deps）。 */
-export function createDefaultDeps(cwd = process.cwd()) {
+export function createDefaultDeps(cwd = process.cwd(), { childTracker = null, isAborted = null } = {}) {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
     cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
@@ -600,12 +926,18 @@ export function createDefaultDeps(cwd = process.cwd()) {
   // 门禁子进程统一用自举后的 env：typecheck 的 pnpm/npx 直接受益；coverage-gate.py /
   // metrics-gate.py 以 {**os.environ} 继承本 env，其内部的 npx vitest / fallow 同样受益
   const gateEnv = buildGateEnv()
+  // 通道 3：进度文件路径与锁同桶（单一来源 gateProgressPath），经环境变量传给 py 门
+  // （coverage-gate.py 消费，分析 §3.3 传参设计）；typecheck/test 门不消费该变量，无副作用
+  const progressPath = gateProgressPath(root)
+  gateEnv.TAIJI_GATES_PROGRESS_FILE = progressPath
   return {
     root,
     reviewDir,
+    progressPath,
     git: (args) => execFileSync('git', args, { cwd: root, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }),
-    exec: (cmd, args, relCwd) => spawnSync(cmd, args, { cwd: join(root, relCwd), encoding: 'utf-8', env: gateEnv }),
-    runPython: (args) => spawnSync(args[0], args.slice(1), { cwd: root, encoding: 'utf-8', env: gateEnv }),
+    // 门子进程异步执行 + detached 独立进程组：信号整树转发的载体（见 execGateChild 头注释）
+    exec: (cmd, args, relCwd) => execGateChild(cmd, args, { cwd: join(root, relCwd), env: gateEnv }, childTracker, isAborted),
+    runPython: (args) => execGateChild(args[0], args.slice(1), { cwd: root, env: gateEnv }, childTracker, isAborted),
     exists: (rel) => existsSync(join(root, rel)),
     readJson: (rel) => {
       try {
@@ -691,7 +1023,12 @@ function prepareRun(deps, args) {
   // 会让两个 vitest coverage 跑互删 .tmp 覆盖文件、报 ENOENT 哑 FAIL，根因与修法
   // 见 acquireGateLock 头注释）。获取失败 = 环境错误（exit 2，不自动重试）。
   try {
-    return { base, source, release: deps.acquireGateLock() }
+    const release = deps.acquireGateLock()
+    // 持锁后第一步初始化进度产物（截断自己桶 + 按龄清理他桶残留）——持锁事实保证
+    // 此刻唯一写者（分析 §3.3 清理路径 1/2）。锁获取失败时不触碰任何进度文件。
+    // deps 未注入 progressPath（单测 fake deps）→ 不初始化、不触碰共享 tmpdir。
+    const progressPath = deps.progressPath ? initGateProgress(deps.root, { scanDir: deps.progressScanDir ?? tmpdir() }) : null
+    return { base, source, release, progressPath }
   } catch (e) {
     return {
       abort: {
@@ -703,7 +1040,10 @@ function prepareRun(deps, args) {
           gates: [],
           error: {
             message: `quality-gates 互斥锁获取失败：${e.message}`,
-            recover: '持锁进程在跑则等其结束后重跑；持锁方已退出或 pid 复用时锁会被自动回收；仍异常时 ps aux | grep quality-gates.mjs 核对，无进程在跑可手动删除报错中的锁文件后重跑',
+            // 结构化锁冲突标志：编排层（dev-merge-gates workflow）据此做让位重跑判定，
+            // 不对 message 文本做证据搜索（check-no-text-assertion 门禁语义）
+            lockConflict: true,
+            recover: '持锁进程在跑则等其结束后重跑（持锁方进度可看：node scripts/quality-gates.mjs --progress）；持锁方已退出或 pid 复用时锁会被自动回收；仍异常时 ps aux | grep quality-gates.mjs 核对，无进程在跑可手动删除报错中的锁文件后重跑',
           },
         },
       },
@@ -713,33 +1053,57 @@ function prepareRun(deps, args) {
 
 /** [runGates 拆分] gate 2-3：coverage-gate（py）+ 机器盲区判定（消费 coverage.json；
  *  py fail 时产物仍在，判定照跑并叠加明细）。返回首个中止 error 或 null。 */
-function runCoverageBlindspotGates(deps, on, base, gates) {
+async function runCoverageBlindspotGates(deps, on, base, gates, progress) {
   if (!on('coverage')) return null
-  const covError = runCoverageGate(deps, base, gates)
+  const covError = await runGateGroupTracked(progress, 'coverage-gate', gates, () => runCoverageGate(deps, base, gates))
   if (covError) return covError
-  return runBlindspotGate(deps, gates)
+  return runGateGroupTracked(progress, 'coverage-blindspot', gates, () => runBlindspotGate(deps, gates))
+}
+
+/**
+ * 门组进度包装：gate-started / gate-finished 各一行（门名/判定/耗时/关键失败行）。
+ * keyLines 只取 FAIL 条目明细首行（封顶 5 条、每条截 300 字符）——进度文件是排障
+ * 证据，不搬整份输出（分析 §3.3 事件模型）。中止 error 记 status ERROR；
+ * progress 为 null（单测注入）时直通零开销。
+ */
+async function runGateGroupTracked(progress, gate, gates, fn) {
+  if (!progress) return fn()
+  progress.append('gate-started', { gate })
+  const start = Date.now()
+  const error = await fn()
+  const failed = gates.filter((g) => g.status === 'FAIL')
+  progress.append('gate-finished', {
+    gate,
+    status: error ? 'ERROR' : failed.length > 0 ? 'FAIL' : 'PASS',
+    durationMs: Date.now() - start,
+    keyLines: (error
+      ? [String(error.error?.message || error.message || '中止')]
+      : failed.map((g) => `${g.name}: ${(g.detail || '').split('\n')[0]}`.slice(0, 300))
+    ).slice(0, 5),
+  })
+  return error
 }
 
 /** [runGates 拆分] gate 1-6 按选中组依序执行（fail-fast：各中止类 error 即返回）。 */
-function runSelectedGates(deps, on, onGrowth, base, gates) {
+async function runSelectedGates(deps, on, onGrowth, base, gates, progress) {
   // 1. typecheck 五处（自跑）
-  if (on('typecheck')) runTypecheckGates(deps, gates)
+  if (on('typecheck')) await runGateGroupTracked(progress, 'typecheck', gates, () => runTypecheckGates(deps, gates))
   // 2-3. coverage-gate（py）+ 机器盲区判定
-  const coverageError = runCoverageBlindspotGates(deps, on, base, gates)
+  const coverageError = await runCoverageBlindspotGates(deps, on, base, gates, progress)
   if (coverageError) return coverageError
   // 4. metrics-gate（py；coverage 之后——消费同 base coverage.json）
   if (on('metrics')) {
-    const metricsError = runMetricsGate(deps, base, gates)
+    const metricsError = await runGateGroupTracked(progress, 'metrics-gate', gates, () => runMetricsGate(deps, base, gates))
     if (metricsError) return metricsError
   }
   // 5. 快速守卫测试族（test-suites.mjs 单一登记；恒跑不分 side——过期测试在
   //    dev 合入边界当天红，不再等终局 PR 第一次跑，v0.11.16 两连红的根因修复）
-  if (on('test')) runTestSuiteGate(deps, gates)
+  if (on('test')) await runGateGroupTracked(progress, 'test-suite', gates, () => runTestSuiteGate(deps, gates))
   // 6. 增长快照门（L4'：测试耗时防劣化；仅 dev-merge 侧执行，base 透传上方已解析
   //    口径。SKIP 不计 FAIL——环境不匹配必 WARN 出声，由 test-growth-gate.mjs 输出
   //    status token 区分）
   if (onGrowth) {
-    const growthError = runTestGrowthGate(deps, base, gates)
+    const growthError = await runGateGroupTracked(progress, 'test-growth', gates, () => runTestGrowthGate(deps, base, gates))
     if (growthError) return growthError
   }
   return null
@@ -748,8 +1112,10 @@ function runSelectedGates(deps, on, onGrowth, base, gates) {
 /**
  * 聚合编排。返回 { exitCode, result }——result 可直接 --json 序列化；
  * 人可读输出由调用方（main）按 result.gates 渲染。
+ * bridge（可选，仅 main 传入）：信号中止状态载体——aborted 时跳过 gates-finished
+ * 补写（信号处理器已落终态行）并以信号惯例退出码返回。
  */
-export async function runGates(deps, args) {
+export async function runGates(deps, args, bridge = null) {
   const gates = []
   const groups = args.only ?? null
   const on = (g) => groups === null || groups.includes(g)
@@ -758,14 +1124,34 @@ export async function runGates(deps, args) {
 
   const prep = prepareRun(deps, args)
   if (prep.abort) return prep.abort
-  const { base, source, release } = prep
+  const { base, source, release, progressPath } = prep
+  // 进度写好器：deps 注入了 progressPath（生产 = createDefaultDeps）才有；单测 fake deps → null 零开销
+  const progress = progressPath ? createProgressWriter(progressPath) : null
+  if (bridge) {
+    bridge.release = release
+    bridge.appendEvent = progress ? (event, fields) => progress.append(event, fields) : null
+  }
 
   try {
-    const error = runSelectedGates(deps, on, onGrowth, base, gates)
-    if (error) return finish(deps, base, source, gates, error)
-
-    const hasFail = gates.some((g) => g.status === 'FAIL')
-    return { exitCode: hasFail ? 1 : 0, result: { verdict: hasFail ? 'fail' : 'pass', base, baseSource: source, gates, metrics: buildMetricsBrief(deps) } }
+    progress?.append('gates-started', { side: args.side, groups: args.only })
+    const error = await runSelectedGates(deps, on, onGrowth, base, gates, progress)
+    if (bridge?.aborted) {
+      // 信号中止：终态行已由信号处理器落盘（gates-finished aborted），不再补第二条
+      return { exitCode: bridge.exitCode ?? 1, result: { verdict: 'aborted', base, baseSource: source, gates } }
+    }
+    let out
+    if (error) {
+      out = finish(deps, base, source, gates, error)
+    } else {
+      const hasFail = gates.some((g) => g.status === 'FAIL')
+      out = { exitCode: hasFail ? 1 : 0, result: { verdict: hasFail ? 'fail' : 'pass', base, baseSource: source, gates, metrics: buildMetricsBrief(deps) } }
+    }
+    progress?.append('gates-finished', {
+      verdict: out.result.verdict,
+      exitCode: out.exitCode,
+      gates: gates.map((g) => ({ name: g.name, status: g.status })),
+    })
+    return out
   } finally {
     release()
   }
@@ -779,9 +1165,9 @@ function missingPythonEntities(deps) {
 }
 
 /** [runGates 拆分] gate 1：typecheck 五处（命令/cwd 与 pr-pre-merge.sh 同款）。 */
-function runTypecheckGates(deps, gates) {
+async function runTypecheckGates(deps, gates) {
   for (const step of buildTypecheckSteps()) {
-    const r = deps.exec(step.cmd, step.args, step.cwd)
+    const r = await deps.exec(step.cmd, step.args, step.cwd)
     const ok = r.status === 0
     gates.push({
       name: step.name,
@@ -807,11 +1193,11 @@ export function buildSuiteSteps() {
  * SUITES（devGate: true 子集）；needs（如 prepare-builtin-extensions）先跑，失败即
  * 该族 FAIL 不再跑本体。命令与 ci.yml 对应步骤文本一致（对账器保证不漂移）。
  */
-export function runTestSuiteGate(deps, gates) {
+export async function runTestSuiteGate(deps, gates) {
   for (const step of buildSuiteSteps()) {
     let needFail = null
     for (const need of step.needs) {
-      const r = deps.exec(need[0], need.slice(1), '')
+      const r = await deps.exec(need[0], need.slice(1), '')
       if (r.status !== 0) {
         needFail = `前置 ${need.join(' ')} 失败：${tailLines((r.stderr || '') + (r.stdout || ''), 15)}`
         break
@@ -821,7 +1207,7 @@ export function runTestSuiteGate(deps, gates) {
       gates.push({ name: step.name, status: 'FAIL', detail: needFail })
       continue
     }
-    const r = deps.exec(step.args[0], step.args.slice(1), '')
+    const r = await deps.exec(step.args[0], step.args.slice(1), '')
     const ok = r.status === 0
     let detail = ''
     if (!ok) {
@@ -853,8 +1239,8 @@ function typecheckFailDetail(step, r) {
  * STATUS_RE 单源自 test-growth-gate.mjs）；1 = FAIL（detail 取输出尾部）；2 = 用法/环境
  * 错误 → 转 exit 2 中止（与 py 门工具错误同语义）。
  */
-function runTestGrowthGate(deps, base, gates) {
-  const r = deps.exec('node', ['scripts/test-growth-gate.mjs', '--base', base], '')
+async function runTestGrowthGate(deps, base, gates) {
+  const r = await deps.exec('node', ['scripts/test-growth-gate.mjs', '--base', base], '')
   const out = (r.stdout || '') + (r.stderr || '')
   if (r.status === null && r.error) {
     gates.push({
@@ -868,7 +1254,9 @@ function runTestGrowthGate(deps, base, gates) {
     return { exitCode: 2, error: { message: 'test-growth-gate 用法/环境错误（exit 2）', detail: tailLines(out, 30) } }
   }
   const status = r.status === 0 ? (out.match(STATUS_RE)?.[1] === 'SKIP' ? 'SKIP' : 'PASS') : 'FAIL'
-  gates.push({ name: 'test-growth', status, detail: tailLines(out, 20) })
+  // test-growth 门明细全量保留：包名排序下靠前的 FAIL 块（如 core）会被小尾窗截掉，
+  // 造成「每轮随机爆一个包」的假象（2026-12-09 实证：core files 恒红六轮不可见）。
+  gates.push({ name: 'test-growth', status, detail: tailLines(out, 1000) })
   return null
 }
 
@@ -876,8 +1264,8 @@ function runTestGrowthGate(deps, base, gates) {
  * [runGates 拆分] gate 2：coverage-gate（py 子进程）。返回中止 error 对象或 null
  * （null = 正常推进；status 0/1 记 PASS/FAIL 后继续——产物 coverage.json 照常消费）。
  */
-function runCoverageGate(deps, base, gates) {
-  const cov = deps.runPython(buildCoverageCommand(join(PY_REL_DIR, COVERAGE_PY), base))
+async function runCoverageGate(deps, base, gates) {
+  const cov = await deps.runPython(buildCoverageCommand(join(PY_REL_DIR, COVERAGE_PY), base))
   if (cov.status === null || cov.error) {
     return { exitCode: 2, error: { message: `coverage-gate.py 无法执行（python3 缺失或不可执行）`, detail: String(cov.error || '') } }
   }
@@ -921,8 +1309,8 @@ function runBlindspotGate(deps, gates) {
 /**
  * [runGates 拆分] gate 4：metrics-gate（py 子进程）。返回中止 error 对象或 null。
  */
-function runMetricsGate(deps, base, gates) {
-  const met = deps.runPython(buildMetricsCommand(join(PY_REL_DIR, METRICS_PY), base))
+async function runMetricsGate(deps, base, gates) {
+  const met = await deps.runPython(buildMetricsCommand(join(PY_REL_DIR, METRICS_PY), base))
   if (met.status === null || met.error) {
     return { exitCode: 2, error: { message: 'metrics-gate.py 无法执行（python3 缺失或 fallow 未安装）', detail: String(met.error || '') } }
   }
@@ -987,8 +1375,33 @@ export async function main(argv) {
     console.error(String(e.message))
     process.exit(2)
   }
-  const deps = createDefaultDeps()
-  const { exitCode, result } = await runGates(deps, args)
+  if (args.help) {
+    console.log(`用法：${GATE_USAGE}\n门组：typecheck ×5 / coverage-gate / 机器盲区 / metrics-gate / test-suite / test-growth（仅 dev-merge）\n--progress [bucket]：只读渲染增量进度文件（不持锁、不跑门）；bucket 缺省 = 当前 worktree 的桶`)
+    process.exit(0)
+  }
+  if (args.progress) {
+    // 只读子命令：不持锁、不跑门（分析 §3.3 机器读通道）；bucket 显式传入可看其他 worktree 的运行
+    let progressPath = null
+    if (args.progressBucket) {
+      progressPath = join(tmpdir(), `taiji-quality-gates-${args.progressBucket}.progress.jsonl`)
+    } else {
+      try {
+        progressPath = gateProgressPath(createDefaultDeps().root)
+      } catch {
+        // 不在 git 仓库内：无 worktree 桶可推导 → 指引显式传 bucket
+        console.error('[quality-gates] --progress 未传 bucket 且当前目录不在 git 仓库内，无法推导默认桶；用法：--progress <16位hex bucket>')
+        process.exit(2)
+      }
+    }
+    console.log(renderProgress(progressPath))
+    process.exit(0)
+  }
+  // 信号中止状态载体：installGateSignalHandlers（转发/释放锁/落终态行）与
+  // runGates（短路后续门、退出码）之间共享；tracker 收集在跑门子进程组
+  const bridge = { tracker: createChildTracker(), release: null, appendEvent: null, aborted: false, exitCode: null }
+  installGateSignalHandlers({ tracker: bridge.tracker, bridge })
+  const deps = createDefaultDeps(process.cwd(), { childTracker: bridge.tracker, isAborted: () => bridge.aborted })
+  const { exitCode, result } = await runGates(deps, args, bridge)
   if (args.json) console.log(JSON.stringify(result, null, 2))
   else console.log(renderHuman(result))
   process.exit(exitCode)

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-base-tool-enhance
 
+## 0.13.2
+
+### Patch Changes
+
+- ff2ac33ae: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.35.0 → @zhushanwen/extension-protocol@0.36.0, @zhushanwen/pi-delivery-port@0.4.8 → @zhushanwen/pi-delivery-port@0.5.0, @zhushanwen/subagent-core@2.6.0 → @zhushanwen/subagent-core@3.0.0)
+
 ## 0.13.1
 
 ### Patch Changes

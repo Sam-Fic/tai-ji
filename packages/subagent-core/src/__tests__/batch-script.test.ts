@@ -87,7 +87,8 @@ const requireFromTest = createRequire(import.meta.url);
 /** 内核模块本体（预算常量不导出——常量值由本测试直接 require 断言，见下）。 */
 const batchCore = requireFromTest(join(WORKFLOWS_DIR, "_shared", "batch-collect.cjs")) as {
   parseTasks: unknown;
-  collectMembers: unknown;
+  buildMemberCalls: unknown;
+  settleMembers: unknown;
   buildOutcome: unknown;
   RESULTS_BUDGET_CHARS: number;
 };
@@ -515,8 +516,8 @@ describe("batch.js 模块形态与参数侧契约", () => {
   it("通知体积预算常量 8000 + 导出面恰为三个编排入口（常量不导出——锁值走源码，锁面走模块键）", () => {
     // 常量值是内核内部事实：走源码字面量断言（改了会红），不为此多一个导出面
     expect(BATCH_CORE_SOURCE).toContain("RESULTS_BUDGET_CHARS = 8000");
-    // 导出面 = 模板真正消费的三个编排入口（parseTasks/collectMembers/buildOutcome）
-    expect(Object.keys(batchCore).sort()).toEqual(["buildOutcome", "collectMembers", "parseTasks"]);
+    // 导出面 = 模板真正消费的四个编排入口（parseTasks/buildMemberCalls/settleMembers/buildOutcome）
+    expect(Object.keys(batchCore).sort()).toEqual(["buildMemberCalls", "buildOutcome", "parseTasks", "settleMembers"]);
   });
 
   it("参数范围无 tasksJson（tasks 直接数组是唯一任务集入口）", () => {

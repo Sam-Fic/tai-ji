@@ -111,3 +111,136 @@ export const REMOTE_CONFIG_DIRNAME = 'remote-config'
 export function getRemoteConfigCachePath(dataDir: string, domain: string): string {
   return joinPath(dataDir, REMOTE_CONFIG_DIRNAME, `${domain}.json`)
 }
+
+/** session 存储树一级目录名（ADR-0141：session 维度衍生数据一律落
+ * `<dataDir>/ext-sessions/<sessionId>/<domain>/`，与 shared session-store-paths
+ * SESSION_STORE_DIR_SEGMENT 同字面镜像——一致性由
+ * scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护，域 11）。 */
+export const SESSION_STORE_DIRNAME = 'ext-sessions'
+
+/** 守望状态/结果/日志所在域名目录（session 树内 quota-watch 域）。 */
+export const QUOTA_WATCH_DIRNAME = 'quota-watch'
+
+/** watch.json 文件名（守望状态机当前状态，写方 = 扩展，tmp+rename 原子写）。 */
+export const QUOTA_WATCH_STATE_FILENAME = 'watch.json'
+
+/** result.json 文件名（守望 CLI 结果，唯一写方 = CLI 子进程，退出前 tmp+rename 写完）。 */
+export const QUOTA_WATCH_RESULT_FILENAME = 'result.json'
+
+/** watch.log 文件名（守望 CLI 的 stdout/stderr 追加落点）。 */
+export const QUOTA_WATCH_LOG_FILENAME = 'watch.log'
+
+/**
+ * sessionId 同域校验（shared session-store-paths assertPiSessionId / base-tool-enhance
+ * registry 镜像同款正则：首尾字母数字，中间允许 [A-Za-z0-9._-]，禁冒号——btw 虚拟 id
+ * 必拒）。目录名即 sessionId，非法 id 会在 join 后逃逸出分区（路径穿越），统一在此
+ * throw（fail-fast）。正则字面量四方一致性（shared session-store-paths / system-prompt
+ * 镜像 / runtime pi-paths / 本模块）由对拍机检守护（域 11）。
+ */
+function assertPiSessionId(sessionId: string): void {
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(sessionId)) {
+    throw new Error(`invalid sessionId (path traversal blocked): ${sessionId}`)
+  }
+}
+
+/**
+ * pi 会话 id 同域校验（布尔判定，与 assertPiSessionId 同正则、四方一致性由
+ * check-artifact-dir-formula-sync.mjs 域 11 守护）。供发布态 universal 扩展
+ * （如 @zhushanwen/pi-subagent-workflow）经 @zhushanwen/extension-protocol 消费，
+ * 避免依赖 private 包 @taiji/shared 导致 npm 发布与独立安装失败。
+ */
+export function isPiSessionId(sessionId: string): boolean {
+  try {
+    assertPiSessionId(sessionId)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 守望目录：`<dataDir>/ext-sessions/<sessionId>/quota-watch`。
+ *
+ * G13 显式取舍：session 存储树（AGENTS.md session 维度衍生数据布局）内域名目录，
+ * 不是草案写的 `<dataDir>/quota-watch/<sessionId>/`——后者与「session 维度衍生数据
+ * 一律落 session 树」约束冲突（删除会话 = 整树进废纸篓，终态记录随会话自动清理）。
+ *
+ * @param dataDir taiji 数据根目录（runtime 传 getDataDir()；pi 子树取
+ *   TAIJI_AGENT_DATA_DIR，缺失时 PI_CODING_AGENT_DIR 剥最后一层）
+ * @param sessionId 发起守望的会话（过同域校验，防路径穿越）
+ */
+export function getQuotaWatchDir(dataDir: string, sessionId: string): string {
+  assertPiSessionId(sessionId)
+  return joinPath(dataDir, SESSION_STORE_DIRNAME, sessionId, QUOTA_WATCH_DIRNAME)
+}
+
+/** watch.json 绝对路径（getQuotaWatchDir 下的状态文件，写方与读取方共用本公式）。 */
+export function getQuotaWatchStatePath(dataDir: string, sessionId: string): string {
+  return joinPath(getQuotaWatchDir(dataDir, sessionId), QUOTA_WATCH_STATE_FILENAME)
+}
+
+/** result.json 绝对路径（getQuotaWatchDir 下的结果文件，唯一写方 = 守望 CLI）。 */
+export function getQuotaWatchResultPath(dataDir: string, sessionId: string): string {
+  return joinPath(getQuotaWatchDir(dataDir, sessionId), QUOTA_WATCH_RESULT_FILENAME)
+}
+
+/** watch.log 绝对路径（getQuotaWatchDir 下的日志文件，写方 = CLI 的 stdout/stderr）。 */
+export function getQuotaWatchLogPath(dataDir: string, sessionId: string): string {
+  return joinPath(getQuotaWatchDir(dataDir, sessionId), QUOTA_WATCH_LOG_FILENAME)
+}
+
+/** 额度专属凭据文件形态（kind 取值词表；文件名段与 runtime QuotaService 拼接同字面量）。 */
+export type QuotaSecretKind = 'apikey' | 'cookie'
+
+/**
+ * provider id 展示文法（单一权威源）：首字符字母数字，其余允许点/下划线/连字符。
+ * 消费方 = 扩展侧 quota-watch command 的 isValidProviderId（文法 + 长度上界）——
+ * 命令/工具显式入参的质量闸。本文法不承担路径安全职责（card-07-1：自定义 provider
+ * id = 用户填的名称，空格/中文/下划线开头是合法在册 id，runtime 凭据四路径按基线
+ * 放行；守卫与文法分离见 assertProviderId）。
+ */
+export const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** 路径危险形态的控制字符面（C0 + DEL：文件名非法，且换行会破日志/回执行）。 */
+const PROVIDER_ID_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+/** Windows 盘符前缀（`C:` 驱动器相对形态——win32 上 join 后逃逸出 secrets 分区）。 */
+const PROVIDER_ID_WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/
+
+/**
+ * providerId 路径穿越守卫（card-07-1：只拒危险形态，不判展示文法）：providerId 直拼
+ * 进凭据文件名（`<providerId>-<kind>.txt`），能逃逸出 secrets 分区的只有路径危险
+ * 形态——含路径分隔符（`/`、`\`；POSIX 绝对路径与 UNC 皆含分隔符）、Windows 盘符
+ * 前缀、`..` 段（分隔符已禁，段只可能整串）、控制字符、空串，统一在此 throw
+ * （fail-fast）。展示文法违规（空格/中文/下划线开头等）穿越安全且基线行为可用，
+ * 不在此拒绝——命令/工具入参的文法闸是扩展侧 isValidProviderId（PROVIDER_ID_PATTERN
+ * + 长度上界），两道闸分工：路径侧防穿越、命令侧管文法。
+ */
+function assertProviderId(providerId: string): void {
+  const traversalUnsafe =
+    providerId === ''
+    || PROVIDER_ID_CONTROL_CHARS.test(providerId)
+    || providerId.includes('/')
+    || providerId.includes('\\')
+    || PROVIDER_ID_WINDOWS_DRIVE_PREFIX.test(providerId)
+    || providerId === '..'
+  if (traversalUnsafe) {
+    throw new Error(`invalid providerId (path traversal blocked): ${providerId}`)
+  }
+}
+
+/**
+ * taiji 额度专属凭据文件绝对路径：`<dataDir>/secrets/<providerId>-<apikey 或 cookie>.txt`。
+ *
+ * 与 runtime QuotaService.getApiKeyPath/getCookiePath 的拼接同字面量（watch 扩展侧
+ * 只读这些文件取额度专属凭据写进入参帧；写方 = runtime QuotaService.writeSecretFile，
+ * 0600 落盘）。providerId 过路径穿越守卫（fail-fast；展示文法不在此判，见
+ * assertProviderId）。
+ *
+ * @param dataDir taiji 数据根目录
+ * @param providerId taiji provider id（非法形态直接抛）
+ * @param kind 凭据形态（apikey = 额度专属 Key；cookie = 额度查询 Cookie）
+ */
+export function getQuotaSecretPath(dataDir: string, providerId: string, kind: QuotaSecretKind): string {
+  assertProviderId(providerId)
+  return joinPath(dataDir, 'secrets', `${providerId}-${kind}.txt`)
+}

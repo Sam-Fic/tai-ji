@@ -180,8 +180,8 @@ const formChannel = createFormRequestChannel({
   // 标记语义——挂起 = 唯一交互权威、ready 优先于抑制）
   onIngested: (sid) => syncPlanReviewWindow(sid),
   onInvalidated: (sid, requestIds, removed) => {
-    // D1 invalidated 锚点（form-hang-fix）：runtime 非 respond 终结（reclaimed / plan-aborted /
-    // turn-aborted / session-destroyed 四类触发源）均无后续 turn 预期，pendingSend 等
+    // D1 invalidated 锚点（form-hang-fix）：runtime 非 respond 终结（plan-aborted /
+    // turn-aborted / session-destroyed 三类触发源，runtime 侧单一出口）均无后续 turn 预期，pendingSend 等
     // message_start 必然空等——按帧 sid 收口。clearPendingSend 幂等，与 message_start /
     // respond 锚点并发竞争无副作用。chatStore 现取：本订阅是模块级单例、生命周期跨
     // Panel 实例（首个使用者挂上后永驻），事件到达时点 pinia 必已 active（与
@@ -232,7 +232,7 @@ const formChannel = createFormRequestChannel({
 })
 
 // ── 挂起请求失效广播订阅（P2-2 失效链，模块级单订阅永驻）──
-// runtime 在非 respond 路径终结挂起（abort turn / 退出 plan / 回收 / session 销毁）时
+// runtime 在非 respond 路径终结挂起（abort turn / 退出 plan / session 销毁）时
 // 广播 extension:requestsInvalidated → core bridge 归一为 'requests-invalidated' 事件。
 // 收到即按帧摘除（factory invalidate：先捕获摘除前条目再摘，桌面扩展段在 onInvalidated
 // 钩子）：审批条/表单随之消失，消除「僵尸 ready 点击静默无效」残留。摘除按 requestId

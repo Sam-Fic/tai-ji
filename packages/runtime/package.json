@@ -15,6 +15,7 @@
     "@earendil-works/pi-ai": "1.8.0",
     "@iarna/toml": "^2.2.5",
     "@taiji/core": "workspace:*",
+    "@taiji/quota-fetchers": "workspace:*",
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/session-core": "workspace:*",
     "@zhushanwen/session-delivery": "workspace:*",

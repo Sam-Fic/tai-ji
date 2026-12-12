@@ -10,8 +10,8 @@
 //     （不变量 1 的复活例外；§6.6 复活接线）；
 //   - 回归：无覆盖时派发行为与现状一致（ctxModel 兜底 / record.model = 解析词形）；
 //     非复活路径既有盖章行为不变；
-//   - F1-17（D5 裁决）覆盖记账档位进执行通道：taskSpec.thinkingLevel = 解析链最终
-//     产物档位（记账档位在场 + 调用无显式档位；调用显式档位优先）；
+//   - F1-17（D5 裁决）覆盖记录档位进执行通道：taskSpec.thinkingLevel = 解析链最终
+//     产物档位（记录档位在场 + 调用无显式档位；调用显式档位优先）；
 //   - U4a 事件管线补全：journal 覆盖事件（model-override 帧）→ miss 重建
 //     （rebuildRunOverride 折叠 + 回填）→ 派发吃覆盖——真实调用链上的读取侧补全。
 //
@@ -49,7 +49,7 @@ import { ModelConfigService } from "../../execution/assembly/model-config-servic
 import type { ModelInfo, ModelRegistryLike } from "../../execution/assembly/model-resolver.ts";
 import { createRecord, trySettleLegacyClosed } from "../../execution/persistence/execution-record.ts";
 import type { RecordStore } from "../../execution/persistence/record-store.ts";
-import type { ExecutionRecord, ModelOverride } from "../../execution/domain/record-model.ts";
+import type { RecordExecutionState, ModelOverride } from "../../execution/domain/record-model.ts";
 import { SubagentService } from "../../execution/subagent-service.ts";
 import { clearEngines } from "../../execution/engine/registry.ts";
 import { registerFakePiEngine, type FakePiEnginePort, type FakeRun } from "../../execution/__tests__/helpers/fake-engine-port.ts";
@@ -150,7 +150,7 @@ function soleRun(fake: FakePiEnginePort): FakeRun {
   return fake.runs[0]!;
 }
 
-function runningRecord(store: RecordStore): ExecutionRecord {
+function runningRecord(store: RecordStore): RecordExecutionState {
   const running = store.listRunning();
   expect(running.length).toBeGreaterThanOrEqual(1);
   return store.getMutable(running[0]!.id)!;
@@ -178,17 +178,17 @@ async function seedMemberBinding(runId: string, agentName: string, memberRecordI
 
 /** 预置已结束（idle）的 workflow 成员 record 并注册进内存表（revive 通道的命中
  *  前提：内存 getMutable 命中 + resurrectClosed 可翻边）。 */
-function seedIdleMemberRecord(store: RecordStore, runId: string, id: string): ExecutionRecord {
+function seedIdleMemberRecord(store: RecordStore, runId: string, id: string): RecordExecutionState {
   const base = createRecord(id, {
     agent: "research-a",
     model: "p/m",
     mode: "background",
-    task: "旧一轮任务",
+    task: "上一回合任务",
     slug: "research-a",
     startedAt: Date.now(),
   });
   expect(trySettleLegacyClosed(base, "gc")).toBe(true);
-  const record: ExecutionRecord = {
+  const record: RecordExecutionState = {
     ...base,
     origin: "workflow",
     parentRunId: runId,
@@ -286,7 +286,7 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
   it("复活重新盖章：revive 成员 record.model = 覆盖值解析产物、spawn argv = 覆盖值（旧盖章被替换）", async () => {
     const h = makeHarness();
     const stale = seedIdleMemberRecord(h.store, "run-revive", "sa-revive-target");
-    expect(stale.model).toBe("p/m"); // 旧盖章（上一轮启动模型——主对话模型词形）
+    expect(stale.model).toBe("p/m"); // 旧盖章（上一回合启动模型——主对话模型词形）
     await seedMemberBinding("run-revive", "research-a", stale.id);
 
     h.modelService.setModelOverride("run-revive", overrideOf());
@@ -295,7 +295,7 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
     await flush();
     const run = soleRun(h.fake);
 
-    // 复活重派 = 新一轮启动：引擎调用前按最新解析产物（含覆盖）重新盖章
+    // 复活重派 = 新一回合启动：引擎调用前按最新解析产物（含覆盖）重新盖章
     expect(run.ctx.ctxModel).toMatchObject({ provider: "zai-coding", id: "flash" });
     expect(run.task.model).toBe(OVERRIDE_REF);
     const revived = h.store.getMutable(stale.id)!;
@@ -481,10 +481,10 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
   });
 
   // ============================================================
-  // 6. F1-17 覆盖记账档位进执行通道（§6.2 跨轮档位以解析链为准 / D5 裁决）
+  // 6. F1-17 覆盖记录档位进执行通道（§6.2 跨回合档位以解析链为准 / D5 裁决）
   // ============================================================
 
-  it("F1-17 档位携带：记账档位在场 + 调用无显式档位 → taskSpec.thinkingLevel = 记账档位（盖章与 argv 同源，仅留痕不生效缺口封住）", async () => {
+  it("F1-17 档位携带：记录档位在场 + 调用无显式档位 → taskSpec.thinkingLevel = 记录档位（盖章与 argv 同源，仅留痕不生效缺口封住）", async () => {
     const h = makeHarness();
     h.modelService.setModelOverride("run-lvl", { ...overrideOf(), thinkingLevel: "high" });
 
@@ -493,7 +493,7 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
     const run = soleRun(h.fake);
     const record = runningRecord(h.store);
 
-    // 档位 = 记账档位（解析链第 0 层候选链产物——userOverride 槽裁决），进执行通道
+    // 档位 = 记录档位（解析链第 0 层候选链产物——userOverride 槽裁决），进执行通道
     //（pi spawn argv 源）+ 盖章一致（restampRecordModel 单点）。
     expect(run.task.thinkingLevel).toBe("high");
     expect(record.thinkingLevel).toBe("high");
@@ -503,7 +503,7 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
     await pending;
   });
 
-  it("F1-17 档位携带：调用显式档位优先于记账档位（候选链最高层语义保持，§6.2 记账形状）", async () => {
+  it("F1-17 档位携带：调用显式档位优先于记录档位（候选链最高层语义保持，§6.2 记录形态）", async () => {
     const h = makeHarness();
     h.modelService.setModelOverride("run-lvl-explicit", { ...overrideOf(), thinkingLevel: "high" });
 

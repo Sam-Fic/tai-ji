@@ -5,7 +5,7 @@
 //   不携带会话上下文 → protocol `sessionId` 恒 undefined → 权限请求恒进程级全局请求。
 //   呈现面锁两件事：① 权限作用域逐条列出（可作答面）；② **不渲染任何会话归属锚点**
 //   （无会话名/会话行——归属语义诚实，V-6 重审通过后的归属呈现位由消费方扩展）。
-// - 拒绝在左（安全侧在左，spec §5.1；destructive 档）
+// - 拒绝在左（安全侧在左，spec §5.1；中性 ghost 档——§10.16 形态反转）+ 允许在右（次级强调档）
 // - BM3 假成功红线呈现面：error 显形错误行（RPC 失败弹窗不关供重试——controller 权威）
 // - 作答上抛：approve 携带 pluginId + permissions、deny 携带 pluginId（controller transport
 //   的 RPC 面在 ui 包 controller 单测锁定，此处断言组件编排）
@@ -51,7 +51,7 @@ describe('PermissionSheet（§6.18 无归属一等分支 + F8 审批面）', () 
     wrapper.unmount()
   })
 
-  it('拒绝在左（安全侧；destructive 档）+ 允许在右', async () => {
+  it('拒绝在左（安全侧；中性 ghost 档）+ 允许在右（次级强调档，非实心主按钮）', async () => {
     const wrapper = mountSheet({})
     await flushPromises()
     const deny = bodyEl('permission-sheet-deny')
@@ -62,8 +62,12 @@ describe('PermissionSheet（§6.18 无归属一等分支 + F8 审批面）', () 
     const footer = deny!.parentElement!
     const children = Array.from(footer.children)
     expect(children.indexOf(deny!)).toBeLessThan(children.indexOf(approve!))
-    // destructive 危险档（--danger-soft 底的中权重档，spec §6.1）
-    expect(deny!.className).toContain('bg-danger-soft')
+    // §10.16 形态反转：拒绝 = 中性 ghost 档（无 destructive 软底，不做视觉劝导）
+    expect(deny!.className).not.toContain('bg-danger-soft')
+    expect(deny!.className).toContain('hover:bg-surface-hover')
+    // 允许 = 次级强调档（非实心主按钮：default 档的 bg-accent 实底不在场）
+    expect(approve!.className).not.toContain('bg-accent')
+    expect(approve!.className).toContain('bg-transparent')
     wrapper.unmount()
   })
 

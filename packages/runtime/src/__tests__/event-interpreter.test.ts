@@ -13,7 +13,7 @@
  * 运行：cd packages/runtime && npx vitest run src/__tests__/event-interpreter.test.ts
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EventInterpreter } from '../services/session/event-interpreter.js'
+import { EventInterpreter, type EventInterpreterOptions } from '../services/session/event-interpreter.js'
 import type { GenStatsSample, PiTranslatedEvent, SessionOccupancyTransition } from '../services/session/types.js'
 import type { IFileChangeDiff } from '../services/ports/file-change-diff.js'
 import type { FileChange, ServerMessage } from '@taiji/shared'
@@ -27,6 +27,7 @@ function makeInterpreter(overrides: {
   onSessionRenamed?: (sid: string, name: string | undefined) => void
   onAgentSettled?: (sid: string) => void
   onOccupancyTransition?: (transition: SessionOccupancyTransition) => void
+  afterChatTick?: () => void
 } = {}) {
   const sent: ServerMessage[] = []
   const send = overrides.send ?? ((m: ServerMessage) => { sent.push(m) })
@@ -36,6 +37,7 @@ function makeInterpreter(overrides: {
   const onSessionRenamed = overrides.onSessionRenamed ?? vi.fn()
   const onAgentSettled = overrides.onAgentSettled ?? vi.fn()
   const onOccupancyTransition = overrides.onOccupancyTransition ?? vi.fn()
+  const afterChatTick = overrides.afterChatTick ?? vi.fn()
   const interp = new EventInterpreter('s1', {
     send,
     onCompactingStateChange,
@@ -44,9 +46,18 @@ function makeInterpreter(overrides: {
     onSessionRenamed,
     onAgentSettled,
     onOccupancyTransition,
+    afterChatTick,
   })
-  return { interp, sent, onCompactingStateChange, onContextUpdate, onCompactionContextEstimate, onSessionRenamed, onAgentSettled, onOccupancyTransition }
+  return { interp, sent, onCompactingStateChange, onContextUpdate, onCompactionContextEstimate, onSessionRenamed, onAgentSettled, onOccupancyTransition, afterChatTick }
 }
+
+describe('EventInterpreter 空批次尾读触发', () => {
+  it('interpret([]) 仍调用 afterChatTick', () => {
+    const { interp, afterChatTick } = makeInterpreter()
+    interp.interpret([])
+    expect(afterChatTick).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('EventInterpreter session-renamed 编排（MF-3 ②，label 自动同步链）', () => {
   // 链路：event-adapter session_info_changed → {kind:'session-renamed'} → 本 case →
@@ -71,13 +82,17 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
 
     interp.interpret([{ kind: 'compaction-start', reason }])
 
-    expect(sent).toHaveLength(1)
+    // [chat-log T-b2] 压缩原因提示行记录化双发：session.compacting 帧（ActivityStrip 的
+    // occupancy / reason 消费）+ message.notice{kind:'compacting-reason'} 记录帧（重同步可得）
+    expect(sent).toHaveLength(2)
     expect(sent[0].type).toBe('session.compacting')
     expect(sent[0].payload).toMatchObject({ sessionId: 's1', status: 'compacting', reason })
+    expect(sent[1].type).toBe('message.notice')
+    expect(sent[1].payload).toMatchObject({ sessionId: 's1', kind: 'compacting-reason', details: { reason } })
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', true)
   })
 
-  it('TC2: compaction_end{result} 成功 → compactionSummary + 压缩估算登记 + session.compacted（无 error）+ 复位', () => {
+  it('TC2: compaction_end{result} 成功 → 压缩估算登记 + session.compacted（无 error）+ 复位（分界行由尾读确认承载）', () => {
     const onCompactionContextEstimate = vi.fn()
     const onCompactingStateChange = vi.fn()
     const { interp, sent } = makeInterpreter({ onCompactionContextEstimate, onCompactingStateChange })
@@ -89,10 +104,8 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
       aborted: false,
     }])
 
-    // compactionSummary 进对话流
-    const summary = sent.find((m) => m.type === 'message.compactionSummary')
-    expect(summary).toBeDefined()
-    expect(summary!.payload).toMatchObject({ sessionId: 's1', summary: '压缩摘要', tokensBefore: 100 })
+    // 分界行专用帧已退役（filelog-retire，INF-09）：compaction entry 的投影由尾读确认
+    // 承载，帧缺席由类型系统保证（ServerMessageType 无该成员），运行时不断言
     // 压缩估算登记（estimatedTokensAfter；登记点自带 usage markDirty，估算帧经防抖重拉发布）
     expect(onCompactionContextEstimate).toHaveBeenCalledWith('s1', 30)
     // session.compacted 不带 error → 前端 compacted handler flush queue
@@ -104,25 +117,6 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(onCompactingStateChange).toHaveBeenCalledWith('s1', false)
   })
 
-  it('TC2b: compaction_end{result 无 summary} 成功（D2 closure）→ 仍恒发 compactionSummary 帧（summary 缺省透传，reducer 侧两侧同 fallback）', () => {
-    const { interp, sent } = makeInterpreter({})
-
-    interp.interpret([{
-      kind: 'compaction-end',
-      reason: 'auto',
-      result: { tokensBefore: 999 }, // summary 缺失（LLM 异常返回无摘要的成功压缩）
-      aborted: false,
-    }])
-
-    // 恒发帧（原 `if (r.summary)` 真值门已删）：payload.summary 为 undefined，下游
-    // registry/reducer 走「上下文已压缩」fallback——live 与重开（pi 无条件落盘）一致，
-    // 登记例外④消灭（等价性断言见 apply-entry-merged.test.ts 的 apply-entry-equivalence 合并节 E4b）
-    const summary = sent.find((m) => m.type === 'message.compactionSummary')
-    expect(summary).toBeDefined()
-    expect(summary!.payload).toMatchObject({ sessionId: 's1', summary: undefined, tokensBefore: 999 })
-    const compacted = sent.find((m) => m.type === 'session.compacted')
-    expect(compacted).toBeDefined()
-  })
 
   it('TC3: compaction_end aborted（无 errorMessage 真值）→ session.compacted（不带 error）+ 复位，无 compactionSummary', () => {
     const onCompactionContextEstimate = vi.fn()
@@ -130,8 +124,7 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
 
     interp.interpret([{ kind: 'compaction-end', reason: 'threshold', result: undefined, aborted: true }])
 
-    // 无 compactionSummary（压缩未发生）+ 无 message.error（非失败）
-    expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
+    // 无 message.error（非失败）；分界行专用帧已退役（类型系统保证缺席）
     expect(sent.find((m) => m.type === 'message.error')).toBeUndefined()
     // 压缩估算不登记（压缩未发生）
     expect(onCompactionContextEstimate).not.toHaveBeenCalled()
@@ -143,7 +136,7 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
 
   it('TC4: compaction_end failed（errorMessage 真值）→ session.compacted{error} + message.error 对话流提示 + 复位', () => {
     const onCompactionContextEstimate = vi.fn()
-    const { interp, sent } = makeInterpreter({ onCompactionContextEstimate })
+    const { interp, sent, onContextUpdate } = makeInterpreter({ onCompactionContextEstimate })
 
     interp.interpret([{
       kind: 'compaction-end',
@@ -161,10 +154,9 @@ describe('EventInterpreter compaction 编排 (M4 事件驱动)', () => {
     expect(errMsg).toBeDefined()
     expect((errMsg!.payload as { message?: string }).message).toContain('上下文压缩失败')
     expect((errMsg!.payload as { message?: string }).message).toContain('LLM 报错')
-    // 无 compactionSummary（压缩未成功）
-    expect(sent.find((m) => m.type === 'message.compactionSummary')).toBeUndefined()
-    // 压缩估算不登记（压缩未成功）
-    expect(onCompactionContextEstimate).not.toHaveBeenCalled()
+    // 压缩未成功也无 compaction entry 落盘；分界行专用帧已退役（类型系统保证缺席）
+    // context 不刷新
+    expect(onContextUpdate).not.toHaveBeenCalled()
   })
 
   it('errorMessage 真值判据：aborted:true + errorMessage 真值 → 走 failed（真值优先于 aborted 字段）', () => {
@@ -843,12 +835,17 @@ function createDiffMock() {
     computeLineCounts(
       changes: FileChange[],
       numstatMapArg: Map<string, { add: number | undefined; del: number | undefined; path: string }> | null,
+      writeContentsArg?: Map<string, string>,
     ): void {
       for (const c of changes) {
         const ns = numstatMapArg?.get(c.filePath)
         if (ns) {
           if (ns.add !== undefined) c.addLines = ns.add
           if (ns.del !== undefined) c.delLines = ns.del
+        } else if (writeContentsArg) {
+          // untracked 回退（真实现 file-change-reconciler :132-137 同式）
+          const content = writeContentsArg.get(c.filePath)
+          if (typeof content === 'string' && content !== '') c.addLines = content.split('\n').length
         }
       }
     },
@@ -900,6 +897,75 @@ const TURN_END = (): PiTranslatedEvent => ({
   kind: 'turn-end',
   message: { type: 'message.complete', payload: { sessionId: 's1' } } as ServerMessage,
   stopReason: 'end',
+})
+
+describe('writeContents 捕获（untracked 行数回退——parity 循环 P1 修复）', () => {
+  const WRITE_TOOL_START = (toolCallId: string): PiTranslatedEvent => ({
+    kind: 'tool-call-start',
+    toolCallId,
+    toolName: 'write',
+    input: { path: 'notes.md', content: '# 截图用笔记\n\n变更集卡演示文件。\n' },
+    entry: {
+      type: 'toolCall',
+      toolCallId,
+      toolName: 'write',
+      arguments: { path: 'notes.md', content: '# 截图用笔记' },
+      timestamp: new Date(0).toISOString(),
+    },
+  })
+
+  it('write tool-call-start 捕获 content → untracked 文件 file_changes 帧带 addLines（numstat 不报告 untracked）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null) // numstat 不报告 untracked
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    interp.interpret([TURN_START('m1'), WRITE_TOOL_START('t-w'), TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc).toBeDefined()
+    // content 尾随换行的 split('\n').length = 4 段（真实现 reconciler 原式同语义）——
+    // 比例条/逐文件 +/− 的数据源
+    expect(fc?.fileChanges[0].addLines).toBe(4)
+    expect(fc?.fileChanges[0].status).toBe('added')
+  })
+
+  it('write 捕获 → 下一轮 turn-start 换 Map → 采集仍带 addLines（parity 循环修复：累积语义，faux 秒回/连发场景）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null)
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    // 时序（真机取证 2026-12-08：captured 17.776 → accumulating 被 gen guard 丢 17.821 → ready 采集 17.853 时 Map 已空）
+    interp.interpret([TURN_START('m1'), WRITE_TOOL_START('t-w')])
+    // 下一轮 turn-start（修复前：writeContents 被换成空 Map → 本用例红）
+    interp.interpret([TURN_START('m2')])
+    interp.interpret([TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc?.fileChanges[0].addLines).toBe(4)
+  })
+
+  it('无 write toolCall-start（纯 read 轮）→ untracked 文件无 addLines（回退不误伤）', async () => {
+    const mock = createDiffMock()
+    mock.setNumstat(null)
+    mock.setBehaviors([snap({ 'notes.md': 'added' })])
+    const { interp, sent } = makeFcInterpreter(mock.impl)
+
+    interp.interpret([TURN_START('m1'), TURN_END()])
+    await flushMicrotasks()
+
+    const fc = sent.find((m) => m.type === 'message.file_changes')?.payload as
+      | { fileChanges: FileChange[] }
+      | undefined
+    expect(fc?.fileChanges[0].addLines).toBeUndefined()
+  })
 })
 
 describe('EventInterpreter file_changes 帧序（W18 D3-3）', () => {
@@ -1904,5 +1970,71 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       expect(sent[0]!.type).toBe('message.text_delta')
       expect(invalidations).toEqual([{ sessionId: 'sid-wf', customType: 'workflow-record' }])
     })
+  })
+})
+
+// ════════════════ 来源: event-interpreter-compaction-persist.test.ts（[M5]，dev-merge 质量门并簇）════════════════
+// smart-context 落盘信号的第二路上下文估算登记（退役提交 4af342e16 连带删除的恢复）：
+// 只断言估算登记回调的触发与门控（tokensAfter > 0 才登记；缺省/0/NaN 不登记）。
+// 不做会话条目查询、不合成展示帧、不复活专任帧（ADR-0209 ④）——第一路（compaction_end
+// estimatedTokensAfter）在本文件上方既有覆盖。
+function smartContextEndFrame(tokensAfter: unknown): { type: 'message.message_end'; payload: Record<string, unknown> } {
+  return {
+    type: 'message.message_end',
+    payload: {
+      sessionId: 'sess-m5',
+      entry: {
+        type: 'message',
+        parentId: null,
+        timestamp: 't',
+        message: {
+          role: 'custom',
+          customType: 'smart-context',
+          content: '',
+          display: false,
+          details: { source: 'compaction-entry-appended', tokensAfter },
+        },
+      },
+    },
+  }
+}
+
+describe('[M5] smart-context 落盘信号 → onCompactionContextEstimate', () => {
+  it('正数 tokensAfter 触发登记回调（第二路恢复）', () => {
+    const estimates: Array<{ sessionId: string; tokens: number }> = []
+    const opts: EventInterpreterOptions = {
+      cwd: '/tmp/unused',
+      send: () => {},
+      onCompactionContextEstimate: (sessionId, estimatedTokens) => { estimates.push({ sessionId, tokens: estimatedTokens }) },
+      // ExecuteHookFn 契约要求返回 Promise——裸 vi.fn() 返回 undefined 会在 .catch 处抛 TypeError（被 interpreter 隔离吞掉，只留噪音日志）
+      executeHooks: vi.fn(async () => ({ blocked: false })),
+    }
+    const interpreter = new EventInterpreter('sess-m5', opts)
+    interpreter.interpret([{ kind: 'message', message: smartContextEndFrame(12345) } as never])
+    expect(estimates).toEqual([{ sessionId: 'sess-m5', tokens: 12345 }])
+  })
+
+  it('缺省 / 0 / NaN 不登记（无值占位帧语义保持）', () => {
+    const estimates: Array<{ sessionId: string; tokens: number }> = []
+    const opts: EventInterpreterOptions = {
+      cwd: '/tmp/unused',
+      send: () => {},
+      onCompactionContextEstimate: (sessionId, estimatedTokens) => { estimates.push({ sessionId, tokens: estimatedTokens }) },
+      // 同上：mock 须履行 ExecuteHookFn 的 Promise 契约
+      executeHooks: vi.fn(async () => ({ blocked: false })),
+    }
+    const interpreter = new EventInterpreter('sess-m5', opts)
+    for (const tokensAfter of [undefined, 0, Number.NaN]) {
+      interpreter.interpret([{ kind: 'message', message: smartContextEndFrame(tokensAfter) } as never])
+    }
+    // 非 smart-context 的普通 message_end 同样不触发
+    interpreter.interpret([{
+      kind: 'message',
+      message: {
+        type: 'message.message_end',
+        payload: { sessionId: 'sess-m5', entry: { type: 'message', parentId: null, timestamp: 't', message: { role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1 } } },
+      },
+    } as never])
+    expect(estimates).toEqual([])
   })
 })

@@ -146,6 +146,8 @@ export const MODAL_SURFACE_MANIFEST = [
     zAnchors: [
       { file: 'packages/ui/src/primitives/dialog/DialogContent.vue', form: 'class-token', literal: 'var(--z-modal)', count: 2 },
       { file: 'packages/ui/src/primitives/dialog/DialogContent.vue', form: 'class-token-calc', literal: 'calc(var(--z-modal)+1)', count: 2 },
+      // mobile ShellToast（成功确认行压过 Sheet 面——层级裁决 2026-12-07，parity P2-A）
+      { file: 'packages/mobile-renderer/src/views/ShellToast.vue', form: 'class-token-calc', literal: 'calc(var(--z-modal)+1)', count: 1 },
     ],
     basis: '§6.7 表：DialogContent 确认框族（遮罩 + 面板共享一组 z 三元，两种形态 variant 各取其一 = 每字面量 2 次）。elevated 档（calc(var(--z-modal)+1)）= 系统级提示弹窗压过同层 modal：同层平局 DOM 后序者胜，先挂载的审批弹窗会被后开的宿主弹窗整块遮盖——2026-11-10 插件权限批准弹窗被 provider 安装确认弹窗遮盖、审批门无时限致安装死锁后增设；+1 只压 modal 层，不进 --z-dialog(1100) 档（嵌套浮层 / ui-request band 语义不动）',
   },

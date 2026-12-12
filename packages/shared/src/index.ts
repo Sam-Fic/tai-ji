@@ -2,6 +2,11 @@ export type {
   ClientMessageType, ClientMessage, ClientMessageMap,
   SetProviderData,
   ServerMessageType, ServerMessage, ServerMessageMap, ServerMessageMapBase, ServerMessageUnion,
+  // chat-log 方案 A（log-core 契约前移）：快照在飞块 / 拍批 delta 类型（core 折叠器与
+  // renderer 消费方跨包具名消费）
+  InflightBlock, InflightTool, InflightSnapshot, Delta, Progress,
+  PathVersion, ConfirmedEntry, NoticeRecord, FileChangeRecord,
+  ChatLogNoticeDiagnostics,
   ReplyPayloadMap,
   BashDispatchReceipt,
   BatchDeleteResult,
@@ -98,6 +103,10 @@ export type { SubagentSetModelKnownFailureReason } from './protocol'
 // hook 否决类分类码值常量（msg-pipeline-debloat D4-2 同族）：runtime 落码点 +
 // core useChat 判别点统一引用，跨包禁止手抄字面量。
 export { MESSAGE_BLOCKED_CODE } from './protocol'
+// 重同步触发路径词表（chat-log T-c）：session.history / session.subscribe 请求体可选 reason 的
+// 值域 SSOT + runtime 归一判别，core 调用点与 runtime handler 统一引用，禁手抄字面量。
+export { RESYNC_REASONS, isResyncReason } from './protocol'
+export type { ResyncReason } from './protocol'
 // worktree 默认基线哨兵 'auto'（C-comm-22）：renderer Settings 缺省值 + runtime
 // DefaultBaseResolver 判别点统一引用，跨包禁止手抄字面量。
 export { WORKTREE_AUTO_BASE_BRANCH } from './protocol'
@@ -107,19 +116,22 @@ export { stripDeliveryMarkers, restoreRevokedDraft } from './revoke-restore'
 export type {
   MessageRole, MessageStatus, ToolCallStatus,
   ToolCall, ThinkingBlock, ContentBlockType, ContentBlock, Usage, Message,
+  BlockChunks,
   FileChangeStatus, FileChange, ChangeSetStatus,
   CompactionSummary, BranchSummary,
   BgNotifyRecord, BgNotifyDetails,
   BackgroundBashEndReason, BackgroundBashDetails,
   WorkflowResultOutcome, WorkflowResultNotify,
   SubagentDirectiveData,
+  CrossSessionSendDetails,
   NoticeDisplayChannel,
   PiRespawnNoticeVariant,
   SendPromptReason,
 } from './message'
 export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
-export { parseBgNotifyDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseManagedSessionNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, isMessageClientUuid, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT } from './message'
+export type { SkillNoticeReasonKind } from './message'
+export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, subagentDirectiveRowVisible, overrideSubagentDirectiveDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, isMessageClientUuid, parseManagedSessionNotify } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -174,6 +186,12 @@ export {
   PI_CREDENTIAL_MISSING_PREFIX, PI_VIRTUAL_ROUTE_NO_CREDENTIALS_PATTERN,
   formatCredentialMissingPresentation, formatTurnErrorPresentation,
 } from './provider'
+// Provider 渠道标签原语（provider-instance-identity K3）：同名消歧标签单点产出——
+// 设置页行名 / 路由页标签位 / 选择器分组标题共用，禁各消费点自拼 `name (id)` 串防跨表面漂移；
+// 纯函数零 IO，barrel 安全
+export { buildProviderLabelIndex, splitCompositeModelId } from './provider-label'
+export type { CompositeModelIdParts, ProviderLabelRow } from './provider-label'
+export { isOptionalField, isPlainRecord, isRecord } from './record-guards'
 // 模型路由域（provider-aggregation U1 契约根：类型全集 + 校验/标记纯函数 SSOT；
 // runtime store 写侧、路由页编排 U9、设置页 U5、选择器 U6、pi 路由扩展 U2 共同 import，
 // 纯类型/常量/纯函数无 node 依赖，barrel 安全）
@@ -274,6 +292,13 @@ export {
   validateRetryRuleFields,
   validateRetryRuleList,
 } from './retry-rules'
+// 对话流提示行共享词表（chat-log T-b2：runtime notice 生产点与 core 投影规则同一份事实）
+export {
+  TRUNCATED_STOP_REASONS,
+  buildNoticeFrame,
+  nextNoticeKey,
+  type ChatNoticeRecordPayload,
+} from './chat-notice'
 // LLM 网络代理域（llm-network-proxy 设计 §5 U1：类型 + 校验 + 匹配语义纯函数，SSOT；
 // extension 侧 bundle 隔离复制同语义实现时以本出口为准）
 export type {
@@ -334,7 +359,7 @@ export * from './extension'
 export * from './git'
 export * from './plugin'
 
-export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
+export { BASE_PORT, DEV_PORT_OFFSET, MAX_PORT, ENV_WHITELIST_PREFIXES, AMBIENT_ENV_NAMES, SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, SUBAGENT_RECORD_CUSTOM_TYPE, PROVIDER_API_TYPES, KNOWN_PI_API_TYPES, SYSTEM_PROMPT_MAX_LENGTH, RENAME_INSTRUCTION_MAX_LENGTH, PRESET_SKILL_DIRS, PRESET_AGENT_DIRS, PRESET_EXTENSION_DIRS, DEFAULT_DISCOVERY_CONFIG, IMAGE_LIMITS, MAX_WS_PAYLOAD_BYTES, IMAGE_RAW_SAFE_MAX_BYTES, IMAGE_RAW_SAFE_MAX_MB, PLUGIN_NOTIFY_LIMITS, UI_TOAST_LIMITS, ENGINE_LAUNCH_ENV_KEYS, PRESET_FALLBACK_ENV_KEYS, DISCOVERY_AGENT_DIRS_ENV, MAX_SPEAK_CHARS, TTS_CACHE_MAX_FILES, TTS_CACHE_MAX_BYTES, NARROW_WINDOW_MAX_WIDTH_PX, DEFAULT_MIN_WINDOW_WIDTH_PX } from './constants'
 
 export type { ProviderApiType } from './constants'
 // 崩溃韧性共享契约 SSOT（实施计划 u-foundation：
@@ -343,7 +368,7 @@ export type { ProviderApiType } from './constants'
 // renderer（浏览器）整包 import，import 本身安全（constants.ts 模块顶层无 process 访问），
 // 但 renderer 严禁调用（process 未定义 ReferenceError）；main / runtime 专用，
 // 完整警示见 constants.ts 内 JSDoc。
-export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays } from './constants'
+export { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PLUGIN_EVENT_PAYLOAD_MAX_BYTES, RING_BUDGET_BYTES, READ_PRECHECK_MAX_BYTES, BYTES_PER_MB, HISTORY_BUDGET, DEFAULT_LOG_KEEP_DAYS, readLogKeepDays, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, NOTICE_APPEND_LOG_UNAVAILABLE, CHAT_LOG_SNAPSHOT_NOTICES_BUDGET_BYTES } from './constants'
 // runtime 实例标识 env 名（connection-datasync-ssot §6.1：main spawn 注入方与
 // runtime auth 应答读取方跨包共用，禁字面量分叉）。
 export { RUNTIME_ID_ENV } from './constants'
@@ -362,7 +387,7 @@ export {
   SHORTCUT, SHORTCUT_FORWARD,
   BROWSER_CREATE, BROWSER_NAVIGATE, BROWSER_HIDE, BROWSER_SHOW, BROWSER_FOCUS, BROWSER_SET_RECT, BROWSER_DESTROY, BROWSER_BACK, BROWSER_FORWARD, BROWSER_SET_ZOOM, BROWSER_GET_ZOOM, BROWSER_GET_SELECTION, BROWSER_OVERLAY_STATE, BROWSER_SHIELDS, BROWSER_FORWARD_KEYS, BROWSER_STATE,
   UPDATE_CHECK, UPDATE_DOWNLOAD, UPDATE_INSTALL, UPDATE_GET_PRELOADED, UPDATE_GET_LAUNCH_RESULT, PI_GET_GUIDANCE, PI_RETRY_SETUP, PI_GUIDANCE_CHANGED, UPDATE_GET_PROXY_CONFIG, UPDATE_SET_PROXY_CONFIG, UPDATE_TEST_PROXY, UPDATE_GET_PENDING, UPDATE_GET_SETTINGS, UPDATE_GET_COMPATIBLE_RESTART_CAPABILITY, UPDATE_SET_SETTINGS, UPDATE_OPEN_MANUAL_DIR, UPDATE_PROGRESS, UPDATE_ERROR,
-  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED, RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
+  GET_REMOTE_ACCESS_INFO, ROTATE_REMOTE_ACCESS_TOKEN, SET_REMOTE_ACCESS_ENABLED, RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_DISCOVER, RL_DISCOVER_RESULT, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   SOUND_LIST, SOUND_PLAY,
   QUOTA_REFRESH_COOKIE,
   READ_FONT_BYTES,
@@ -502,15 +527,14 @@ export type {
   AgentUsageTotal,
 } from './subagent'
 // 远程访问配置契约 SSOT（remote-access.json：main 写入侧与 runtime 握手热读侧共用；
-// 含 IPC 信封类型 RemoteAccessInfo/RemoteAccessToggleResult，main/preload/renderer
-// 三端共同 import；含无策略 shape 谓词（main/runtime 双侧 shape 判据单源）；
-// 纯类型/常量/纯函数无 node 依赖，barrel 安全）。
-export type { RemoteAccessConfig, RemoteAccessUrl, RemoteAccessInfo, RemoteAccessToggleResult } from './remote-access'
+// 含 IPC 信封类型 RemoteAccessInfo，main/preload/renderer 三端共同 import；含无策略
+// shape 谓词（main/runtime 双侧 shape 判据单源）；纯类型/常量/纯函数无 node 依赖，barrel 安全）。
+export type { RemoteAccessConfig, RemoteAccessUrl, RemoteAccessInfo } from './remote-access'
 export { REMOTE_ACCESS_FILENAME, REMOTE_TOKEN_HEX64, isRemoteAccessConfigShape } from './remote-access'
 // 桌面端远程互连契约 SSOT（desktop-remote-connect 设计 M1 契约骨架——main/runtime/renderer
 // 三条开发流共同 import；纯类型/常量/纯函数无 node 依赖，barrel 安全）。
-export type { RuntimeHostInfo, RemoteLinkPhase, RemoteLinkFailureKind, RemoteLinkStatus, RemoteHostRecord, RemoteHostView, RemoteConnectParts } from './remote-link'
-export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString, formatConnectionString } from './remote-link'
+export type { RuntimeHostInfo, RemoteLinkPhase, RemoteLinkFailureKind, RemoteLinkStatus, RemoteHostRecord, RemoteHostView, RemoteConnectParts, DiscoveredHost, RemoteDiscoverResult } from './remote-link'
+export { REMOTE_PROTOCOL_VERSION, REMOTE_RESTART_EXIT_CODE, REMOTE_RESTART_FRAME_TYPE, REMOTE_RESTART_ACK_FRAME_TYPE, REMOTE_REMOTE_ACCESS_FRAME_TYPE, REMOTE_REMOTE_ACCESS_ACK_FRAME_TYPE, REMOTE_ACCESS_DETAIL_IN_FLIGHT, REMOTE_ACCESS_DETAIL_REVERTED_TO, HEALTH_BODY_MAX_BYTES, HEALTH_LAN_BOUND_APP_ID, REMOTE_HOST_MAX_LENGTH, REMOTE_LABEL_MAX_LENGTH, parseConnectionString, formatConnectionString, discoveredHostConnectable, discoveredHostNeedsUpgrade } from './remote-link'
 // 导入会话 RPC 契约（pi / zcode 多源，runtime/renderer 两端共同 import；多源扩展见 docs/architecture/session-import-sources.md）
 export type {
   ImportSourceKind, ImportWarning, ImportErrorCode,
@@ -565,7 +589,7 @@ export type {
   QuotaCredentialSource,
   QuotaConfigurePayload,
 } from './quota-types'
-export { extractQuotaWorkspaceId, normalizeQuotaParamValue, normalizeCookieHeader, mergeCookieHeader, resolveQuotaCredentialSource, supportsExclusiveCredential, formatQuotaPct, QUOTA_PCT_DECIMALS } from './quota-types'
+export { extractQuotaWorkspaceId, mapLegacyWorkspaceParams, normalizeQuotaParamValue, normalizeCookieHeader, mergeCookieHeader, resolveQuotaCredentialSource, supportsExclusiveCredential, formatQuotaPct, QUOTA_PCT_DECIMALS } from './quota-types'
 export type { QuotaPreset, QuotaParamSpec } from './quota-presets'
 export { QUOTA_PRESETS, isQuotaPreset, matchQuotaPreset, resolveQuotaPresets } from './quota-presets'
 // cookie 登录态刷新目标（quota:refresh-cookie 通道的导航信息 SSOT：main 隐藏窗口
@@ -625,6 +649,7 @@ export type {
   WorkflowGanttPhaseCard,
   WorkflowGanttSegments,
   WorkflowDagNodeKind,
+  WorkflowDagPhaseCertainty,
   WorkflowDagNode,
   WorkflowDagEdgeKind,
   WorkflowDagEdge,
@@ -632,6 +657,7 @@ export type {
   WorkflowDagParallelGroup,
   WorkflowDagLoop,
   WorkflowDag,
+  WorkflowDagFinding,
 } from './workflow'
 // [W2 D8] 状态中文显示名词表运行时常量（ALL = 值域全集 / LABELS = outcome → 中文
 // 显示名（成功/失败/已取消/已超时/部分成功），通知渲染与 tray 文案消费它 / COVERAGE_LOCK =
@@ -764,7 +790,7 @@ export type {
   SessionsRecoveryProgressPayload,
 } from './readiness'
 export { READINESS_CAPABILITY_ENTRY_FIELDS, READINESS_SNAPSHOT_FIELDS } from './readiness'
-// 平台能力契约域（多 OS 体验统一，ADR-0200）：平台词表 + 窗口外壳能力派生——
+// 平台能力契约域（多 OS 体验统一，ADR-0207）：平台词表 + 窗口外壳能力派生——
 // renderer usePlatformChrome.getChromeCaps 与 main 窗口分支的共同契约；常量字段
 // （nativeTrafficLights/inAppCornerRadius/dragStripRequired）承载裁决后的事实，
 // 消费方禁写平台 if（门禁见 docs/architecture/cross-platform-divergences.md）。

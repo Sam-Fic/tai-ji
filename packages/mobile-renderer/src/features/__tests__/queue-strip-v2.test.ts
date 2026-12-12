@@ -1,20 +1,32 @@
-// QueueStrip v2 五态状态机测试（remote-use-mobile-v2 §6.22 / 验收条款 1）。
+// QueueSheet 五态状态机测试（remote-use-mobile-v2 §6.22 / 验收条款 1）。
 //
 // §6.22 状态机契约逐条锁定：
-//   queued    → 「排队中」+ 取消 × 可点（delivery.cancel）
-//   in-flight → 「投递中」，取消钮结构性不在 DOM（受理后条目不可撤——显示与事实一致）
+//   queued    → 「排队中」+ 取消 × 可点（delivery.cancel）+ 编辑可入
+//   delivering → 「投递中」，取消/编辑钮结构性不在 DOM（§11.4 表：不可取消/不可编辑——
+//               显示与事实一致；P2-3 后生产分支 v-if 同守卫，本测锁生产分支防再度逃逸）
 //   failed    → 「发送未确认」+ 重试钮 → delivery.resync(sid, [clientUuid])（复审 F6 移入）
+//               + 编辑钮禁用态在场不可入（§11.4 表 failed 可编辑：否）
 //   delivered → 不渲染（core deliveryQueueEntries 谓词滤除）；cancelled 不在快照条目状态
 //   词表（DeliveryFrameEntry.state 四值，取消即离场）——两者「不显示」均为结构性保证，
 //   本测以 DOM 负断言锁定。
 //
+// timing 徽标读帧 intent（B1 透传，§10.12 timing 是意图）：after-run→追加 / interrupt→插话 /
+// 缺失（旧 runtime 帧）→「—」占位——lane 是 runtime 派生，不冒充 timing（§21.1）。
+// 取消/重试错误就近条目级（§9.2.6）：行下小字 mobile-queue-row-error；唯一 Sheet 级残留位
+// mobile-queue-sheet-notice 仅条目已离场的契约违规（撤销成功但原文取不回）可达。
+//
 // mock 策略（对齐 v1 queue-strip.test.ts「仅 transport 出口 mock、派生视图经 core 读口直写」
-// 立场）：cancelDelivery / resyncDelivery 两出口模块级 mock；行派生消费 core 派生视图真读口。
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+// 立场）：cancelDelivery / resyncDelivery / peekDelivery 三出口模块级 mock；行派生消费 core
+// 派生视图真读口。宿主恒走生产 Sheet 分支（reka teleport 到 body，document.body 查询——
+// model-sheet.test / permission-sheet.test 先例）：plain 测试分支形态退役，防「测试盖 plain、
+// 生产分支守卫逃逸」再度发生（P2-3 教训）。
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { getDeliveryProjectionRef, resetChatModuleStateForTest } from '@taiji/core'
 import type { DeliveryFrameEntry } from '@taiji/core'
-import QueueStrip from '../QueueStrip.vue'
+import QueueSheet from '../QueueSheet.vue'
+// r2-s2 G7 两层形态：QueueStrip = 摘要条，动作编排全部在 QueueSheet——本文件宿主 = 生产
+// Sheet 分支（:open 强制展开，teleport 查询），动作断言不变
 import { i18n } from '../../i18n'
 import { clearQueueEditFor, queueEditAnchorOf, composerInjectionStore } from '../../shell/app-runtime'
 
@@ -36,8 +48,9 @@ function entry(
   state: DeliveryFrameEntry['state'],
   lane: DeliveryFrameEntry['lane'],
   preview = clientUuid,
+  intent?: DeliveryFrameEntry['intent'],
 ): DeliveryFrameEntry {
-  return { clientUuid, preview, state, lane }
+  return { clientUuid, preview, state, lane, ...(intent !== undefined ? { intent } : {}) }
 }
 
 /** 写 core 派生视图（state topic last-value 语义：每帧整体替换） */
@@ -48,15 +61,28 @@ function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
   ref.value = next
 }
 
-function mountStrip(sessionId = SID) {
-  return mount(QueueStrip, {
-    props: { sessionId },
+async function mountSheet(sessionId = SID) {
+  // 生产 Sheet 分支：reka Sheet teleport 到 body——attachTo + document.body 查询才能断言
+  // （model-sheet.test 先例）；Sheet content 挂载异步，mount 后 flush 才可见
+  const wrapper = mount(QueueSheet, {
+    props: { sessionId, open: true },
     global: { plugins: [i18n] },
+    attachTo: document.body,
   })
+  await flushPromises()
+  await flushPromises()
+  return wrapper
 }
 
-function rowsOf(wrapper: ReturnType<typeof mountStrip>) {
-  return wrapper.findAll('[data-testid="mobile-queue-row"]')
+function bodyEl(testid: string): HTMLElement | null {
+  return document.body.querySelector(`[data-testid="${testid}"]`)
+}
+
+/** 队列行（teleport 后按 body 查询；顺序 = 帧序） */
+function rowsOf(): DOMWrapper<HTMLElement>[] {
+  return Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid="mobile-queue-row"]')).map(
+    (el) => new DOMWrapper(el),
+  )
 }
 
 function tOf(key: string, params?: Record<string, unknown>): string {
@@ -72,17 +98,23 @@ beforeEach(() => {
   composerInjectionStore.clearInjection()
 })
 
-describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
-  it('queued：行渲染 + 状态徽标「排队中」+ 取消 × 在场可点 → delivery.cancel 透传', async () => {
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
+  it('queued：行渲染 + 状态徽标「排队中」+ 取消 × 在场可点 → delivery.cancel 透传；timing 徽标缺 intent 回退「—」', async () => {
     cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q1', cancelled: true, content: '排队文本' })
     setProjection(SID, [entry('q1', 'queued', 'queued', '排队消息甲')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    const row = rowsOf(wrapper)[0]!
+    const row = rowsOf()[0]!
     expect(row.find('[data-testid="mobile-queue-state-queued"]').text()).toBe(
       tOf('mobile.queueStrip.stateQueued'),
     )
     expect(row.text()).toContain('排队消息甲')
+    // 旧 runtime 帧无 intent：timing 位「—」占位（lane 'queued' 不冒充 timing，§21.1）
+    expect(row.get('[data-testid="mobile-queue-timing"]').text()).toBe('—')
 
     const cancelBtn = row.get('[data-testid="mobile-queue-cancel"]')
     expect(cancelBtn.attributes('aria-label')).toBe(tOf('mobile.queueStrip.cancel'))
@@ -93,29 +125,54 @@ describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('in-flight：状态徽标「投递中」+ 取消钮结构性不在 DOM（§6.22 不可取消——渲染面即禁）', () => {
-    setProjection(SID, [entry('f1', 'in-flight', 'steer', '投递中消息')])
-    const wrapper = mountStrip()
+  it('timing 徽标读帧 intent（B1 透传，§10.12）：after-run→追加、interrupt→插话（TimingMenu 同词表）', async () => {
+    setProjection(SID, [
+      entry('t1', 'queued', 'queued', '追加条目', 'after-run'),
+      entry('t2', 'queued', 'steer', '插话条目', 'interrupt-at-turn-boundary'),
+    ])
+    const wrapper = await mountSheet()
 
-    const row = rowsOf(wrapper)[0]!
-    expect(row.find('[data-testid="mobile-queue-state-in-flight"]').text()).toBe(
-      tOf('mobile.queueStrip.stateInFlight'),
+    const rows = rowsOf()
+    expect(rows[0]!.get('[data-testid="mobile-queue-timing"]').text()).toBe(
+      tOf('mobile.composer.timingFollowUp'),
+    )
+    expect(rows[1]!.get('[data-testid="mobile-queue-timing"]').text()).toBe(
+      tOf('mobile.composer.timingSteer'),
+    )
+    wrapper.unmount()
+  })
+
+  it('delivering：状态徽标「投递中」+ 取消/编辑/重试钮结构性全不在 DOM（§6.22 不可取消 + §11.4 不可编辑——生产分支 v-if，P2-3 防逃逸）', async () => {
+    setProjection(SID, [entry('f1', 'delivering', 'steer', '投递中消息')])
+    const wrapper = await mountSheet()
+
+    const row = rowsOf()[0]!
+    expect(row.find('[data-testid="mobile-queue-state-delivering"]').text()).toBe(
+      tOf('mobile.queueStrip.stateDelivering'),
     )
     expect(row.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(false)
-    // 重试钮同样仅 failed 态
+    expect(row.find('[data-testid="mobile-queue-edit"]').exists()).toBe(false)
     expect(row.find('[data-testid="mobile-queue-retry"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('failed：状态徽标「发送未确认」+ 重试钮在场 → 点重试 delivery.resync(sid,[uuid]) 透传（幂等去重 runtime 单点）', async () => {
+  it('failed：状态徽标「发送未确认」+ 重试钮在场可点 → delivery.resync(sid,[uuid]) 透传；编辑钮禁用态在场不可入（§11.4 failed 可编辑：否，点击零副作用）', async () => {
     resyncDeliveryMock.mockResolvedValue({ sessionId: SID, deduped: [] })
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    const row = rowsOf(wrapper)[0]!
+    const row = rowsOf()[0]!
     expect(row.find('[data-testid="mobile-queue-state-failed"]').text()).toBe(
       tOf('mobile.queueStrip.stateFailed'),
     )
+    // 编辑禁用态：在场（对比 in-flight 结构性缺席）但 aria-disabled + 入口守卫拦截
+    const editBtn = row.get('[data-testid="mobile-queue-edit"]')
+    expect(editBtn.attributes('aria-disabled')).toBe('true')
+    await editBtn.trigger('click')
+    await flushPromises()
+    expect(peekDeliveryMock).not.toHaveBeenCalled()
+    expect(queueEditAnchorOf(SID)).toBeNull()
+
     const retryBtn = row.get('[data-testid="mobile-queue-retry"]')
     expect(retryBtn.text()).toContain(tOf('mobile.queueStrip.retry'))
     await retryBtn.trigger('click')
@@ -125,22 +182,20 @@ describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('failed 重试 RPC 失败 → 内联错误行可见（不静默），重试钮恢复可点', async () => {
+  it('failed 重试 RPC 失败 → 条目级错误行（就近 §9.2.6，不静默），重试钮恢复可点', async () => {
     resyncDeliveryMock.mockRejectedValue(new Error('ws down'))
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
     await flushPromises()
 
-    const errLine = wrapper.find('[data-testid="mobile-queue-resync-error"]')
-    expect(errLine.exists()).toBe(true)
+    const row = rowsOf()[0]!
+    const errLine = row.get('[data-testid="mobile-queue-row-error"]')
     expect(errLine.attributes('role')).toBe('alert')
     expect(errLine.text()).toBe(tOf('mobile.queueStrip.resyncFailed', { msg: 'ws down' }))
     // 失败后重试钮恢复（aria-disabled 翻回 false——可重试）
-    expect(
-      rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-retry"]').attributes('aria-disabled'),
-    ).toBe('false')
+    expect(row.get('[data-testid="mobile-queue-retry"]').attributes('aria-disabled')).toBe('false')
     wrapper.unmount()
   })
 
@@ -148,145 +203,152 @@ describe('QueueStrip v2 五态状态机（§6.22 / 验收条款 1）', () => {
     let resolveRpc!: (v: { sessionId: string; deduped: string[] }) => void
     resyncDeliveryMock.mockImplementation(() => new Promise((resolve) => (resolveRpc = resolve)))
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
     expect(resyncDeliveryMock).toHaveBeenCalledTimes(1)
     resolveRpc({ sessionId: SID, deduped: [] })
     await flushPromises()
     wrapper.unmount()
   })
 
-  it('delivered 不渲染（core 谓词滤除）+ cancelled 不在快照条目状态词表（四值，取消即离场）——「不显示」由内核结构性保证', () => {
+  it('delivered 不渲染（core 谓词滤除）+ cancelled 不在快照条目状态词表（四值，取消即离场）——「不显示」由内核结构性保证', async () => {
     setProjection(SID, [
       entry('d1', 'delivered', 'queued', '已入流消息'),
       entry('q1', 'queued', 'queued', '排队消息'),
     ])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    const rows = rowsOf(wrapper)
+    const rows = rowsOf()
     expect(rows).toHaveLength(1)
     expect(rows[0]!.text()).toContain('排队消息')
-    expect(wrapper.text()).not.toContain('已入流消息')
+    expect(document.body.textContent).not.toContain('已入流消息')
     wrapper.unmount()
   })
 
-  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×、failed=重试、in-flight=无动作钮）', () => {
+  it('混合帧：三态同行渲染互不干扰，行内动作按状态机分流（queued=×+编辑、delivering=三钮全无、failed=重试+编辑禁用）', async () => {
     setProjection(SID, [
       entry('q1', 'queued', 'queued', '排队甲'),
-      entry('f1', 'in-flight', 'steer', '投递乙'),
+      entry('f1', 'delivering', 'steer', '投递乙'),
       entry('x1', 'failed', 'queued', '失败丙'),
     ])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    const rows = rowsOf(wrapper)
+    const rows = rowsOf()
     expect(rows).toHaveLength(3)
+    // queued：取消在场、编辑可入、重试不在
     expect(rows[0]!.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(true)
+    expect(rows[0]!.find('[data-testid="mobile-queue-edit"]').attributes('aria-disabled')).toBe('false')
     expect(rows[0]!.find('[data-testid="mobile-queue-retry"]').exists()).toBe(false)
+    // in-flight：取消/编辑/重试结构性全不在（只读）
     expect(rows[1]!.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(false)
+    expect(rows[1]!.find('[data-testid="mobile-queue-edit"]').exists()).toBe(false)
+    expect(rows[1]!.find('[data-testid="mobile-queue-retry"]').exists()).toBe(false)
+    // failed：重试在场、编辑禁用态、取消不在
     expect(rows[2]!.find('[data-testid="mobile-queue-retry"]').exists()).toBe(true)
+    expect(rows[2]!.find('[data-testid="mobile-queue-edit"]').attributes('aria-disabled')).toBe('true')
     expect(rows[2]!.find('[data-testid="mobile-queue-cancel"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
 
-describe('QueueStrip 取消失败三分支（§3.4 失败域拆分，各自明确反馈不静默）', () => {
-  it('RPC 异常：cancelFailed 内联错误行（含异常消息），取消钮恢复可点', async () => {
+describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就近显示，各自明确反馈不静默）', () => {
+  it('RPC 异常：条目级错误行（含异常消息），取消钮恢复可点', async () => {
     cancelDeliveryMock.mockRejectedValue(new Error('ws reset'))
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
     await flushPromises()
 
-    const errLine = wrapper.find('[data-testid="mobile-queue-strip-error"]')
-    expect(errLine.exists()).toBe(true)
+    const errLine = rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]')
     expect(errLine.attributes('role')).toBe('alert')
     expect(errLine.text()).toBe(tOf('mobile.queueStrip.cancelFailed', { msg: 'ws reset' }))
     // cancellingId 已复位（防重入锁不跨失败残留）
-    expect(rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-cancel"]').attributes('aria-disabled')).toBe('false')
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-cancel"]').attributes('aria-disabled')).toBe('false')
     wrapper.unmount()
   })
 
-  it('不可撤（cancelled=false 无 reason）：cancelUnavailable 文案，不回填草稿', async () => {
+  it('不可撤（cancelled=false 无 reason）：条目级错误行 cancelUnavailable 文案，不回填草稿', async () => {
     cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="mobile-queue-strip-error"]').text()).toBe(
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
       tOf('mobile.queueStrip.cancelUnavailable'),
     )
     expect(composerInjectionStore.pendingInjection.value).toBeNull()
     wrapper.unmount()
   })
 
-  it('不可撤（cancelled=false 带 reason）：reason 入文案', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already in-flight' })
+  it('不可撤（cancelled=false 带 reason）：reason 入条目级错误行', async () => {
+    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already delivering' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="mobile-queue-strip-error"]').text()).toBe(
-      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already in-flight' }),
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
+      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'already delivering' }),
     )
     wrapper.unmount()
   })
 
-  it('cancelled=true 但回执文本缺失/空白（契约违规）：restoreContentMissing 出声，不静默回空草稿', async () => {
+  it('cancelled=true 但回执文本缺失/空白（契约违规）：条目已离场无处就近 → Sheet 级残留提示出声，不静默回空草稿', async () => {
     cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: true, content: '   ' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="mobile-queue-strip-error"]').text()).toBe(
-      tOf('mobile.queueStrip.restoreContentMissing'),
-    )
+    const notice = bodyEl('mobile-queue-sheet-notice')
+    expect(notice).not.toBeNull()
+    expect(notice!.getAttribute('role')).toBe('alert')
+    expect(notice!.textContent).toBe(tOf('mobile.queueStrip.restoreContentMissing'))
     expect(composerInjectionStore.pendingInjection.value).toBeNull()
     wrapper.unmount()
   })
 })
 
-describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预填 + 放弃/离场解除）', () => {
+describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预填 + 放弃/离场解除）', () => {
   it('点编辑钮：peek 全文 → composerInjection 注入预填 + 编辑提示条在场（锚定登记）', async () => {
     peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '条目预览')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
 
     expect(peekDeliveryMock).toHaveBeenCalledWith(SID, 'e1')
     expect(queueEditAnchorOf(SID)).toBe('e1')
     expect(composerInjectionStore.pendingInjection.value?.text).toBe('条目全文')
-    expect(wrapper.find('[data-testid="mobile-queue-edit-banner"]').exists()).toBe(true)
+    expect(bodyEl('mobile-queue-edit-banner')).not.toBeNull()
     wrapper.unmount()
   })
 
   it('conflict 拦截：已锚定 e1 时点 e2 → editConflict 提示，锚定不换', async () => {
     peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '全文一' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一'), entry('e2', 'queued', 'queued', '预览二')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
     // 同条目重复点击幂等 no-op（already-editing-same：无提示不重复 peek）
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
     expect(peekDeliveryMock).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="mobile-queue-edit-notice"]').exists()).toBe(false)
+    expect(bodyEl('mobile-queue-edit-notice')).toBeNull()
 
     // 他行编辑 → conflict 提示，锚定仍 e1
-    await rowsOf(wrapper)[1]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[1]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="mobile-queue-edit-notice"]').text()).toBe(
+    expect(bodyEl('mobile-queue-edit-notice')!.textContent).toBe(
       tOf('mobile.queueStrip.editConflict'),
     )
     expect(queueEditAnchorOf(SID)).toBe('e1')
@@ -296,13 +358,13 @@ describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   it('peek RPC 失败：锚定解除 + editPeekFailed 提示（不静默）', async () => {
     peekDeliveryMock.mockRejectedValue(new Error('peek boom'))
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
 
     expect(queueEditAnchorOf(SID)).toBeNull()
-    expect(wrapper.get('[data-testid="mobile-queue-edit-notice"]').text()).toBe(
+    expect(bodyEl('mobile-queue-edit-notice')!.textContent).toBe(
       tOf('mobile.queueStrip.editPeekFailed', { msg: 'peek boom' }),
     )
     wrapper.unmount()
@@ -311,13 +373,13 @@ describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   it('peek 回执 found=false / 空文本（条目已离场）：editGone + 锚定解除', async () => {
     peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: false })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
 
     expect(queueEditAnchorOf(SID)).toBeNull()
-    expect(wrapper.get('[data-testid="mobile-queue-edit-notice"]').text()).toBe(
+    expect(bodyEl('mobile-queue-edit-notice')!.textContent).toBe(
       tOf('mobile.queueStrip.editGone'),
     )
     wrapper.unmount()
@@ -326,15 +388,15 @@ describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   it('放弃编辑（提示条按钮）：锚定解除 + 提示条消失（草稿文本保留——放弃的是保位意图）', async () => {
     peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="mobile-queue-edit-abandon"]').trigger('click')
+    await new DOMWrapper(bodyEl('mobile-queue-edit-abandon')!).trigger('click')
     await flushPromises()
 
     expect(queueEditAnchorOf(SID)).toBeNull()
-    expect(wrapper.find('[data-testid="mobile-queue-edit-banner"]').exists()).toBe(false)
+    expect(bodyEl('mobile-queue-edit-banner')).toBeNull()
     // 已注入的预填文本不被撤回（草稿保留语义）
     expect(composerInjectionStore.pendingInjection.value?.text).toBe('条目全文')
     wrapper.unmount()
@@ -343,9 +405,9 @@ describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   it('条目离场自动解除（Q3 帧驱动 watch）：锚定条目从快照消失 → 锚定清空 + 提示条消失', async () => {
     peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
-    const wrapper = mountStrip()
+    const wrapper = await mountSheet()
 
-    await rowsOf(wrapper)[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-edit"]').trigger('click')
     await flushPromises()
     expect(queueEditAnchorOf(SID)).toBe('e1')
 
@@ -354,7 +416,7 @@ describe('QueueStrip 行内编辑（chat-flow-consistency D6：锚定 + peek 预
     await flushPromises()
 
     expect(queueEditAnchorOf(SID)).toBeNull()
-    expect(wrapper.find('[data-testid="mobile-queue-edit-banner"]').exists()).toBe(false)
+    expect(bodyEl('mobile-queue-edit-banner')).toBeNull()
     wrapper.unmount()
   })
 })

@@ -1,12 +1,12 @@
 /**
  * per-message settled 契约（探针 P1，设计 D1/B1）。
  *
- * 锁死契约：条目受理后转 in-flight；送达回执（confirmDelivered 逐 id）落定后
+ * 锁死契约：条目受理后转 delivering；送达回执（confirmDelivered 逐 id）落定后
  * onSettled 恰 N 次——每条消息各获一次终态回调，msg 为该条原始消息（非 composed
  * 合批消息），dedupeKey/outcome 各自正确。单消息批次行为与合批逐条同口径。
  *
  * [D9⑤ 口径升级] 'delivered' = 送达口径，仅 confirmDelivered 驱动回调；受理时点
- * 只转 in-flight 不回调（sendChecked promise 的受理 resolve 口径另锁于 inflight 套件）。
+ * 只转 delivering 不回调（sendChecked promise 的受理 resolve 口径另锁于 inflight 套件）。
  *
  * 受理即出站下逐条即时出站（无合批窗口）；[已不可达用例删除登记] 原「busy park
  * 队列积累 + settled 边沿 flush 整队成批」的两合批形态用例随忙闲门禁删除而不可达，
@@ -46,9 +46,9 @@ describe('per-message settled（P1）', () => {
     expect(port.sendCalls).toHaveLength(2)
     expect(onSettled).not.toHaveBeenCalled()
 
-    // D9⑤：受理只转 in-flight，不触发 'delivered' 回调
+    // D9⑤：受理只转 delivering，不触发 'delivered' 回调
     const active = handle.entriesFull().active
-    expect(active.map((e) => e.state)).toEqual(['in-flight', 'in-flight'])
+    expect(active.map((e) => e.state)).toEqual(['delivering', 'delivering'])
 
     // per-message 送达口径：confirmDelivered 逐 id 落定，每条各一次、msg 为原始消息
     // 引用（非 composed）
@@ -65,7 +65,7 @@ describe('per-message settled（P1）', () => {
     handle.dispose()
   })
 
-  it('2 条逐条出站 port.send 失败 → 首败即停，onSettled 每条恰一次 rejected（ADR-0122）', () => {
+  it('2 条逐条出站 port.send 失败 → 首败显式上报，onSettled 每条恰一次 rejected（ADR-0122；v13.1 D9 failed 留守）', () => {
     const onSettled = vi.fn()
     const port = makeMockPort({
       send: () => {
@@ -84,14 +84,15 @@ describe('per-message settled（P1）', () => {
       expectSettledEntry(onSettled, 0, msgA, 'rejected', 'task-a')
       expectSettledEntry(onSettled, 1, msgB, 'rejected', 'task-b')
       expect(handle.depth()).toBe(0)
-      expect(handle.entriesFull().active).toHaveLength(0)
+      // v13.1 D9：首败不再移除——两条 failed 留守（承诺可重放）
+      expect(handle.entriesFull().active.map((e) => e.state)).toEqual(['failed', 'failed'])
     } finally {
       warnSpy.mockRestore()
       handle.dispose()
     }
   })
 
-  it('单消息批次：受理 in-flight → confirmDelivered 后 onSettled 恰一次，msg 即原始消息引用', () => {
+  it('单消息批次：受理 delivering → confirmDelivered 后 onSettled 恰一次，msg 即原始消息引用', () => {
     const onSettled = vi.fn()
     const port = makeMockPort()
     const handle = createDelivery(port, { onSettled })
@@ -100,7 +101,7 @@ describe('per-message settled（P1）', () => {
     handle.send(msg) // 受理即出站
 
     expect(port.sendCalls).toHaveLength(1)
-    // D9⑤：受理不触发回调；条目 in-flight 等待送达回执
+    // D9⑤：受理不触发回调；条目 delivering 等待送达回执
     expect(onSettled).not.toHaveBeenCalled()
 
     const id = handle.entriesFull().active[0]!.id

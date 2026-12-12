@@ -22,7 +22,7 @@
 // 方）删除。[D4 事件词对齐 pi]（workflow-run-resume-revision）：ask-* 自造前缀改为
 // agent-started/agent-retrying/agent-settled（pi 原生 agent_start…agent_settled 同构），
 // 并新增 phase-started/phase-settled（D3 phase 状态机转移事件）与
-// run-interrupted/run-resumed（D2 interrupted 暂停态的转移事件）+ model-override（模型覆盖记账，不进状态机）+ worker-log（诊断）——词表 11 个。
+// run-interrupted/run-resumed（D2 interrupted 暂停态的转移事件）+ model-override（模型覆盖记录，不进状态机）+ worker-log（诊断）——词表 11 个。
 //
 // 层归属：Engine。状态机核心（词表 + 转移表 + transition）零 IO / 零时钟依赖，
 // 可独立编译测试；journal 实装是本模块唯一 IO 边（node:fs + core logger facade）。
@@ -275,7 +275,7 @@ export const INITIAL_RUN_LIFECYCLE_STATE: RunLifecycleState = { lifecycle: "crea
  * 为什么独立于 RUN_EVENT_TYPES：控制事件源于用户/宿主/投影判定，不是编排层
  * 事件流的一帧——驱动转移但不直接落 journal。类型层经 TransitionTrigger 并集
  * 区分两个词表；journal.append 的参数类型（WorkflowRunEventInput）构造性排除控制
- * 事件，控制终局路径需要落账时由调用侧合成 run-settled（见输出动作注释）。
+ * 事件，控制终局路径需要写入记录时由调用侧合成 run-settled（见输出动作注释）。
  * watchdog-fired 已随 settled-watchdog 本体删除（pi-workflow-run-resource-model
  * 决策 6-D9）；host-died / abandon-elapsed 随 [W2 D2] 死形态清退删除（均无生产
  * 投递点：事件流停止的待恢复判读归注册表投影相，被动终局化走 adoptInterruptedRun
@@ -289,7 +289,7 @@ export type ControlTriggerType = (typeof CONTROL_TRIGGER_TYPES)[number];
 
 /**
  * 控制事件判别联合。载荷只带自由文本 reason（诊断用），不带 ts——ts 信封由
- * 调用侧在合成落账事件 / 终局通知时补（transition 纯函数契约，见函数注释）。
+ * 调用侧在合成写入记录事件 / 终局通知时补（transition 纯函数契约，见函数注释）。
  */
 export type ControlTrigger = { type: "cancel-requested"; reason?: string };
 
@@ -361,12 +361,12 @@ export class IllegalTransitionError extends Error {
 }
 
 /**
- * 转移事件词表（机器 events）= journal 事件去掉诊断/记账两类 + 控制事件。
+ * 转移事件词表（机器 events）= journal 事件去掉诊断/记录两类 + 控制事件。
  *
- * worker-log / model-override 不进机器词表（M6 fold 侧登记①）：诊断/记账面与
+ * worker-log / model-override 不进机器词表（M6 fold 侧登记①）：诊断/记录面与
  * 生命周期正交，fold 显式枚举跳过（foldRunEventCheckpoint）；对 transition 投递
  * 则恒表外 fail-fast（appendTransition 首行的结构防线——非转移事件进不了转移
- * 裁决链，合法直写走 journal.append 的记账/诊断写点）。
+ * 裁决链，合法直写走 journal.append 的记录/诊断写点）。
  */
 type RunTransitionEvent = Exclude<RunEventType, "worker-log" | "model-override"> | ControlTriggerType;
 
@@ -410,7 +410,7 @@ export const RUN_MACHINE = defineStateMachine<RunLifecycle, RunTransitionEvent, 
     "cancel-requested": {},
   },
   transitions: [
-    // ── created：创建落账前 ──
+    // ── created：创建写入记录前 ──
     { from: "created", on: "run-created", to: "running", outputs: ["journal-append"] },
 
     // ── running：call 执行段（多波自环 + agent-settled 二支 + phase 子状态机自环）──
@@ -443,7 +443,7 @@ export const RUN_MACHINE = defineStateMachine<RunLifecycle, RunTransitionEvent, 
  * 状态机唯一入口（纯函数）：(当前态, 触发) → (次态, 输出动作)。
  *
  * 纯函数契约：无 IO、无 Date.now / Math.random——ts 信封由调用侧补（构造事件时
- * 打点，控制事件合成 run-settled 落账时打点）。P1b 接线形态：
+ * 打点，控制事件合成 run-settled 写入记录时打点）。P1b 接线形态：
  * 1. 活体路径：编排点在每个事件/control 触发处调 transition，按 outputs 执行
  *    动作（journal-append → append 或合成 run-settled 后 append；terminal 后
  *    单写者停止向该 run append——terminal × 任意事件 fail-fast 即该纪律的守卫）；
@@ -518,7 +518,7 @@ export interface RunAskStepFold { // oe-exempt:20260929:framework:workflow/recor
   attempts?: number;
   /**
    * [可视化 U1，设计 §3.3-D12] 最近一次重试（agent-retrying 帧值——单值快照，只够
-   * 最近一次；多轮 attempt 起止只有事件流各帧可重构，workflow-visualization 设计
+   * 最近一次；多回合 attempt 起止只有事件流各帧可重构，workflow-visualization 设计
    * §3.1-2）。runtime 投影透出供 retrying 派生态展示（shared WorkflowAgentCall.lastRetry）。
    */
   lastRetry?: { attempt: number; backoffMs: number; reason: string };
@@ -539,6 +539,23 @@ export interface RunAskStepFold { // oe-exempt:20260929:framework:workflow/recor
    * 后到不换绑；首派帧 undefined 不造键。
    */
   memberRecordId?: string;
+  /**
+   * [运行时事实字段] 调用点坐标（agent-started 帧 callSite 载荷的骨架落点——最内层脚本帧，
+   * 1-based 行列）。runtime 投影透传到 shared WorkflowAgentCall.callSite：实例 ↔ 静态
+   * 调用点身份挂接键 + 诊断直指脚本行。首派帧缺省不造键。
+   */
+  callSite?: { line: number; column: number };
+  /**
+   * [运行时事实字段] 派发链（agent-started 帧 dispatchChain 载荷——脚本内全部帧，内 → 外；
+   * helper / 链式 .ask / 内核派发的多级匹配用）。与 callSite 同生同灭；缺省不造键。
+   */
+  dispatchChain?: Array<{ line: number; column: number }>;
+  /**
+   * [运行时事实字段] agent 模板绝对路径（agent-started 帧 agentRef 载荷 = AgentCallOpts.agent，
+   * agent 模板唯一事实源——不从 input 全文解析）。runtime 投影透传到 shared
+   * WorkflowAgentCall.agentRef；纯 prompt 调用无此键，缺省不造键。
+   */
+  agentRef?: string;
 }
 
 /** 单个 phase 的状态机投影行（[D3] pending → running → settled 的 fold 半边）。 */
@@ -551,7 +568,7 @@ export interface RunPhaseFold { // oe-exempt:20260929:framework:workflow/record 
   settledAt?: number;
   /**
    * settledAt 供源标记（[D3 对称自愈] 推导规则的半边）："frame" = phase-settled
-   * 转移帧（显式转移记录，后到 agent 事件不翻回 running——新一轮只有再次
+   * 转移帧（显式转移记录，后到 agent 事件不翻回 running——新一回合只有再次
    * phase-started 才重置）；"derived" = agent-settled 帧行推导（phase-settled 帧
    * 缺失窗口，含 resume 重放的同名 phase-started 重置后重推导——该 phase 后续
    * 出现未落定 call 行 / 重试帧时翻回 running，推导态不是吸收态）；
@@ -693,12 +710,12 @@ export const INITIAL_RUN_EVENT_FOLD: RunEventFoldCheckpoint = {
  *   只推进进度边沿（重派发不改 agentName/phase）；
  * - agent-retrying：仅推进进度边沿（缺行 no-op——重试帧不造行）；
  * - agent-settled：缺行建占位行（agentName '(unknown)'——agent-started 缺席的残
- *   形态：状态机不校验 taskIndex 归属，跨 call 错位的合法转移载荷仍可落账；兜底
+ *   形态：状态机不校验 taskIndex 归属，跨 call 错位的合法转移载荷仍可写入记录；兜底
  *   成行保投影不丢终局）；有行推进边沿 + 落终局（后到覆盖）。
  *
  * phase 状态机推进语义（[D3]）：
  * - phase-started：登记 phase 行（startedAt；已 settled 的同名 phase 后到 started
- *   = 新一轮同名义转移——覆盖 settledAt 回到 running 投影；[D3 对称自愈] 随后跑
+ *   = 新一回合同名义转移——覆盖 settledAt 回到 running 投影；[D3 对称自愈] 随后跑
  *   推导（derivePhaseSettlement）：resume 重放形态下该 phase 的 call 行已全部
  *   落定 → 立即恢复收束投影——「崩溃前已完成的 phase 在 resume 后永不收束」
  *   由此封闭，同名义真重入的瞬态收束见推导函数注释的取舍说明）；
@@ -715,6 +732,66 @@ export const INITIAL_RUN_EVENT_FOLD: RunEventFoldCheckpoint = {
  *   agent-retrying 出现未落定（或在途重试）的 call 行 → 推导值翻回 running。
  */
 /** [applyAskFoldEvent 拆分] agent-started 帧折叠（[D3] fold 自愈 + 对称自愈见各内联注释）。 */
+/** [D6 绑定透传] 续写帧绑定/事实字段「首个携带值建绑，后到不覆盖」的公共展开。
+ * 绑定不换绑（与 member-reuse-pool fold 同语义）：重派发是确定性重放，同 callId 的
+ * 坐标必然相同，无需换绑语义。 */
+/** [D6 绑定透传] 续写帧绑定/事实字段「首个携带值建绑，后到不覆盖」。
+ * 绑定不换绑（与 member-reuse-pool fold 同语义）：重派发是确定性重放，同 callId 的
+ * 坐标必然相同，无需换绑语义。 */
+function firstCarryBindOf(
+  existing: RunAskStepFold,
+  event: Extract<WorkflowRunEvent, { type: "agent-started" }>,
+): Pick<RunAskStepFold, "memberRecordId" | "callSite" | "dispatchChain" | "agentRef"> {
+  const out: Pick<RunAskStepFold, "memberRecordId" | "callSite" | "dispatchChain" | "agentRef"> = {};
+  if (existing.memberRecordId === undefined && event.memberRecordId !== undefined) out.memberRecordId = event.memberRecordId;
+  if (existing.callSite === undefined && event.callSite !== undefined) out.callSite = event.callSite;
+  if (existing.dispatchChain === undefined && event.dispatchChain !== undefined) out.dispatchChain = event.dispatchChain;
+  if (existing.agentRef === undefined && event.agentRef !== undefined) out.agentRef = event.agentRef;
+  return out;
+}
+
+/** agent-started 帧的续写分支：已有 ask 行 → 进度推进 + 绑定/事实字段首携建绑。 */
+function mergeAgentStartedExisting(
+  existing: RunAskStepFold,
+  event: Extract<WorkflowRunEvent, { type: "agent-started" }>,
+): RunAskStepFold {
+  return {
+    ...existing,
+    lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
+    ...firstCarryBindOf(existing, event),
+  };
+}
+
+/** agent-started 帧的建行分支：首派 → 新 ask 行（缺省字段不造键）。 */
+function createAgentStartedFold(event: Extract<WorkflowRunEvent, { type: "agent-started" }>): RunAskStepFold {
+  return {
+    taskIndex: event.taskIndex,
+    agentName: event.agentName,
+    // 剧本归属随帧落投影（W1 D6 / [D3] call 归属快照）；无 phase 帧不造键
+    ...(event.phase !== undefined ? { phase: event.phase } : {}),
+    // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
+    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    // [运行时事实字段] 调用点坐标 / agent 模板路径随帧落投影；帧缺省不造键
+    ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
+    ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
+    ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
+    startedAt: event.ts,
+    lastProgressAt: event.ts,
+  };
+}
+
+/** [D3] fold 自愈：phase 行缺席时建行（写时克隆，输入 phases Map 不被变异）。 */
+function healMissingPhaseRow(
+  phases: Map<string, RunPhaseFold>,
+  phase: string | undefined,
+  ts: number,
+): Map<string, RunPhaseFold> {
+  if (phase === undefined || phases.has(phase)) return phases;
+  const next = new Map(phases);
+  next.set(phase, { phase, startedAt: ts });
+  return next;
+}
+
 function foldAgentStartedEvent(
   asks: Map<number, RunAskStepFold>,
   phases: Map<string, RunPhaseFold>,
@@ -724,34 +801,9 @@ function foldAgentStartedEvent(
   const nextAsks = new Map(asks);
   nextAsks.set(
     event.taskIndex,
-    existing !== undefined
-      ? {
-        ...existing,
-        lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
-        // [D6 绑定透传] 绑定不换绑（与 member-reuse-pool fold 同语义）：首个携带
-        // 值建绑，后到帧（含重派发首派形态的 undefined）不覆盖
-        ...(existing.memberRecordId === undefined && event.memberRecordId !== undefined
-          ? { memberRecordId: event.memberRecordId }
-          : {}),
-      }
-      : {
-        taskIndex: event.taskIndex,
-        agentName: event.agentName,
-        // 剧本归属随帧落投影（W1 D6 / [D3] call 归属快照）；无 phase 帧不造键
-        ...(event.phase !== undefined ? { phase: event.phase } : {}),
-        // [D6 绑定透传] 续写帧携带、首派缺省——缺省不造键
-        ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
-        startedAt: event.ts,
-        lastProgressAt: event.ts,
-      },
+    existing !== undefined ? mergeAgentStartedExisting(existing, event) : createAgentStartedFold(event),
   );
-  // [D3] fold 自愈：phase 行缺席时按 call 归属快照驱动 pending → running
-  // （写时克隆——自愈建行同守 copy-on-write 契约，输入 phases Map 不被变异）
-  let nextPhases = phases;
-  if (event.phase !== undefined && !nextPhases.has(event.phase)) {
-    nextPhases = new Map(phases);
-    nextPhases.set(event.phase, { phase: event.phase, startedAt: event.ts });
-  }
+  let nextPhases = healMissingPhaseRow(phases, event.phase, event.ts);
   // [D3 对称自愈] 新 call 行在场（重派/重入）→ 推导值翻回 running
   if (event.phase !== undefined) {
     nextPhases = derivePhaseSettlement(nextAsks, nextPhases, event.phase);
@@ -772,7 +824,7 @@ function foldAgentRetryingEvent(
     ...existing,
     lastProgressAt: Math.max(existing.lastProgressAt, event.ts),
     // [可视化 U1，设计 §3.3-D12] 重试骨架：失败尝试累计（帧载荷 attempt 1 起单调
-    // 递增即累计失败次数）+ 最近一次重试单值快照（多轮起止只有事件流各帧可重构）
+    // 递增即累计失败次数）+ 最近一次重试单值快照（多回合起止只有事件流各帧可重构）
     attempts: event.attempt,
     lastRetry: { attempt: event.attempt, backoffMs: event.backoffMs, reason: event.reason },
   });
@@ -914,9 +966,9 @@ export function foldRunEventCheckpoint(
     }
     // 诊断事件（worker-log）不进状态机：诊断面与状态面正交，且终态是吸收态——若让
     // 它走 transition，run 终局后迟到的诊断日志会把 fold 判成坏帧。水位仍推进，避免
-    // tail 消费方每轮重读同一批诊断行。
-    // 记账事件（model-override）同款跳过（subagent-model-switch §6.6①）：宿主覆盖
-    // 记账与生命周期正交——转移表无行，走 transition 会误判坏帧停摆（P8 核实结论）。
+    // tail 消费方每回合重读同一批诊断行。
+    // 记录事件（model-override）同款跳过（subagent-model-switch §6.6①）：宿主覆盖
+    // 记录与生命周期正交——转移表无行，走 transition 会误判坏帧停摆（P8 核实结论）。
     // 覆盖值的折叠消费在派生视图半边（壳侧 foldRecordStreamToRun → meta.modelOverride
     // 与 resume 的 latestModelOverride 提取），不在状态机半边。
     if (event.type === "worker-log" || event.type === "model-override") {

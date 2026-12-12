@@ -149,6 +149,8 @@ type ResolvedControlPaths = {
   dataDir: string
   projectRoot: string
   piDir: string | undefined
+  /** 锚定 pi 可执行文件完整路径（findPiExecutable 产物；launch env 注入 TAIJI_AGENT_PI_EXECUTABLE）。 */
+  piExecutable: string | undefined
   piAgentDir: string
 }
 
@@ -173,6 +175,7 @@ function resolveControlPaths(opts: ControlServerOptions): ResolvedControlPaths {
     dataDir,
     projectRoot,
     piDir: piCommand !== 'pi' ? dirname(piCommand) : undefined,
+    piExecutable: piCommand !== 'pi' ? piCommand : undefined,
     piAgentDir: opts.piAgentDir ?? getPiAgentDir(),
   }
 }
@@ -219,7 +222,7 @@ type ConnState = {
   awaitingDrain: boolean
 }
 
-/** 通道运行期机制（台账本体在 ControlChannelRegistry；本结构只承载队列/定时器/终局标记）。 */
+/** 通道运行期机制（台记录集体在 ControlChannelRegistry；本结构只承载队列/定时器/终局标记）。 */
 type ChannelCtx = {
   rec: EngineChannelRecord
   conn: ConnState
@@ -299,6 +302,7 @@ export class SubagentControlServer {
   private readonly engineNodeEnv: Record<string, string>
   private readonly runtimeEnv: NodeJS.ProcessEnv
   private readonly piDir: string | undefined
+  private readonly piExecutable: string | undefined
   private readonly piAgentDir: string
   private readonly resolveLaunch: (opts: EngineNodeLaunchOptions) => Promise<EngineNodeLaunch>
   private readonly execPath: string | undefined
@@ -328,6 +332,7 @@ export class SubagentControlServer {
     this.killPlatform = opts.killPlatform ?? process.platform
     this.killGroup = opts.killGroup ?? killEngineGroup
     this.piDir = paths.piDir
+    this.piExecutable = paths.piExecutable
     this.piAgentDir = paths.piAgentDir
     this.mirror = new SubagentMirrorHub(
       opts.publish !== undefined ? { publish: opts.publish } : {},
@@ -338,7 +343,7 @@ export class SubagentControlServer {
     return this.socketPath
   }
 
-  /** 测试钩子：通道台账只读（生产无调用方）。 */
+  /** 测试钩子：通道内部条目清单只读（生产无调用方）。 */
   getChannelForTest(channelId: string): EngineChannelRecord | undefined {
     return this.registry.get(channelId)
   }
@@ -730,6 +735,7 @@ export class SubagentControlServer {
       electronRunAsNode: launch.electronRunAsNode,
       envPrefixes: spec.envPrefixes,
       piAgentDir: this.piAgentDir,
+      piExecutable: this.piExecutable,
       piDir: this.piDir,
       controlSocket: this.socketPath,
       rootSessionId: spec.rootSessionId,
@@ -1238,7 +1244,7 @@ export class SubagentControlServer {
   }
 
   /**
-   * 通道终局单点：engine_closed 恰发一次 + 递归树杀 + 台账清理。pid 文件删除只发生在
+   * 通道终局单点：engine_closed 恰发一次 + 递归树杀 + 内部条目清单清理。pid 文件删除只发生在
    * exit 确认后（exitSeen）——杀链失败（进程未死）时文件保留给启动 sweep。
    */
   private finalizeClosed(ctx: ChannelCtx, code: number | null, signal: string | null, reason: SubagentControlClosedReason): void {
@@ -1315,7 +1321,7 @@ export class SubagentControlServer {
       const ctx = this.ctxs.get(rec.channelId)
       if (ctx === undefined) continue
       this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl, `connection_closed:${why}`)
-      // 镜像读取侧立即释放（record 仍在台账 = exit 未达，finalizeClosed 延后——本通道
+      // 镜像读取侧立即释放（record 仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
       // 的 fd3 已随 socket 死亡失去消费方，不得残留；disposeChannel 幂等）。
       this.mirror.disposeChannel(rec.channelId)
     }

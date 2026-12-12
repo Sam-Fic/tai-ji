@@ -17,12 +17,16 @@
  *
  * 状态机（设计 D2 表；「删除」= 记录移除）：
  * ```
- *   ——arm——▶ armed ──markInjected（受理回执）──▶ injected ──settle(kind=claim)──▶ fulfilled{outcomeSnapshot}
+ *   ——arm——▶ armed ──markInjected（执行派发事实，v13.1 D3——registry onDispatchAccepted，受理不注入）──▶ injected ──settle(kind=claim)──▶ fulfilled{outcomeSnapshot}
  *   armed ──disarmDeliveryFailed（投递失败路径）──▶ 删除（静默：无 respond、无 undelivered 计数）
- *   未终结 claim ──abortClaims（handleAbort 入口同步抹除）──▶ aborted ──onRespond(true)──▶ 删除
+ *   未终结 claim（限发起方父，card-08-1）──abortClaims（handleAbort，abort 动作成功后）──▶ aborted ──onRespond(true)──▶ 删除
  *   未终结 ──orphanByParent（父死亡批量）/ onRespond(false)（respond 失败）──▶ orphaned（吸收态）
  *   armed·injected·fulfilled ──onSessionDeath（delete/forceQuit 汇聚点，先于杀进程）──▶ 删除
- *   orphaned 记录滞留至 clearSession（session 删除 / shutdown）；TTL 达限自动回收已退役。
+ *     （有 watch：素材带出即时删除；无 watch [card-03-1]：主账删除 + 死亡 catch-up 保留表
+ *      暂存真实终态（cause/deathSeq/fulfills）+ undelivered 事实入账——迟到 watch 经
+ *      openWatch catch-up 应答真实死亡原因，不再 fail-closed 'cancelled' 静默吞通知）
+ *   orphaned 记录滞留至 clearSession（session 删除 / shutdown）；死亡 catch-up 保留项
+ *   滞留至 catch-up respond 成功 / 父会话被删除（clearSession）——无 TTL 无过期（ADR-0190）。
  * ```
  *
  * 关键语义裁决（实施期落点，均从设计条文推导）：
@@ -40,16 +44,16 @@
  *   fulfilled-no-watch 无自动回收，滞留至 clearSession（session 删除 / shutdown）；orphaned
  *   为吸收态同规滞留。aborted 亦无回收路径（bridge 契约：每条 respond 素材必回一次
  *   onRespond；session 删除兜底清理）。
- * - **undeliveredResults**：每次转入 orphaned（任一触发器）+1，按被管理子会话 sessionId 分桶，
- *   事实计数随记录回收不回退；`clearSession` 随 session 消亡一并清零。
+ * - **undeliveredResults**：每次转入 orphaned（任一触发器）+1，按 (parentSid, sessionId) 两键分桶
+ *   （父级维度：任意会话互操作后多父共管同一目标，计数不跨父串数），事实计数随记录回收
+ *   不回退；`clearSession` 随 session 消亡一并清零（遍历各父维度删该目标，空内层删外层键）。
  * - **seq 计数器**：settleSeq/deathSeq per-session 递增，仅在批次非空时递增（seq 即批次身份，
  *   空批不产 respond 不占号）；sessionId 不复用 + 空批不产号 ⇒ clearSession 清零安全。
  */
 
-// notify-once D2 受理回执（settleDeliveryReceipt 助手参数类型；DeliveryMessage 形状
-// SSOT = 投递内核，组合根只透传 meta.notifyId / meta.parentSid）。type-only import：
-// 本模块仍是零值依赖纯状态机域，扩展协议包禁令不受影响（session-delivery 是投递内核包）。
-import type { DeliveryMessage } from '@zhushanwen/session-delivery'
+// [v13.1 D3/D9 登记] 原 D2 受理回执裁决体 settleDeliveryReceipt 已退役：markInjected 锚
+// 移执行派发（registry onDispatchAccepted），首败留队后 rejected 不再 disarm（disarm 仅
+// persist 失败路径，DeliveryPersistFailedError 判别）。
 
 
 // ─── 词表（runtime 自持，非协议词形）────────────────────────────────────────
@@ -144,7 +148,7 @@ export interface DeathBatch {
   targets: RespondTarget[]
 }
 
-/** 主 abort 结果（D2/D4：入口同步抹除该 child 全部 claim；lifetime 不受 abort 影响）。 */
+/** 主 abort 结果（D2/D4：abort 动作成功后调用；父维度过滤 card-08-1；lifetime 不受 abort 影响）。 */
 export interface AbortBatch {
   /** 受影响的全部 claim（含当场删除的无 watch 记录——快照） */
   aborted: ClaimView[]
@@ -171,9 +175,9 @@ export interface ClaimLedgerDeps {
 export interface ClaimLedger {
   /** 受理点建债（send/create 至多各一笔 + create 自动 lifetime 一笔）。同键重复 → 拒绝。 */
   arm(p: { parentSid: string; notifyId: string; kind: ClaimKind; sessionId: string }): ArmResult
-  /** 受理回执（send 路径 = delivery onSettled('delivered') 经 envelope meta；create 路径 = sendDirect 受理）。 */
+  /** 注入锚定（v13.1 D3：执行派发事实 = registry onDispatchAccepted——send/create 两路径统一；受理不注入）。 */
   markInjected(parentSid: string, notifyId: string): boolean
-  /** 投递失败路径（sendChecked reject / sendDirect throw）：armed → 静默删除（E7：零通知零计数）。 */
+  /** 投递失败路径（仅 persist 抛错 = DeliveryPersistFailedError 判别；v13.1 D9 后出站首败不再 disarm——armed 保留重放接管）。 */
   disarmDeliveryFailed(parentSid: string, notifyId: string): boolean
   /** watch 开表（单键寻址 (parentSid, notifyId)；单 watch 槽覆盖语义见 WatchRouting）。 */
   openWatch(parentSid: string, notifyId: string, watchId: string): WatchRouting
@@ -182,12 +186,20 @@ export interface ClaimLedger {
    * outcome = session_end 原始词形（bridge 读取后传入）。
    */
   settle(sessionId: string, outcome: SettleOutcome): SettleBatch
-  /** 主 abort（handleAbort 入口**同步**调用，先于 await abort——防 settled('stopped') 抢先兑现）。只清 kind=claim。 */
-  abortClaims(sessionId: string): AbortBatch
+  /**
+   * 主 abort（handleAbort 在 abort 动作成功后调用，card-01-2：副作用后置——动作失败则债权零损伤）。
+   * 只清 kind=claim 且**只清发起方自己的**（card-08-1：parentSid 维度过滤——他父在册债权
+   * 留给真实收尾链结算：abort 只中止目标当前回合、进程保留（DR-11 以代码真实行为为准），
+   * 他父债权经 agent_settled → settle(X,'stopped') 兑现；第三方 abort 不得静默作废他人
+   * willNotify 承诺）。
+   */
+  abortClaims(sessionId: string, parentSid: string): AbortBatch
   /**
    * 终局死亡（delete/forceQuit 汇聚点，先于杀进程；exit = 非 respawn 链进程死亡）。
-   * armed/injected/fulfilled 全种类即时删除并返回 respond 素材（同 deathSeq）；orphaned/aborted
-   * 为终结态不参与（clearSession 兜底）。respawn 链静默 = bridge 不调用本方法。
+   * 有 watch 的 live 记录：全种类即时删除并返回 respond 素材（同 deathSeq）；无 watch 的
+   * live 记录：主账删除 + 死亡 catch-up 保留表暂存真实终态（card-03-1，迟到 watch 应答
+   * 真实死亡原因）+ undelivered 事实入账；orphaned/aborted 为终结态不参与（clearSession 兜底）。
+   * respawn 链静默 = bridge 不调用本方法。
    */
   onSessionDeath(sessionId: string, cause: DeathCause): DeathBatch
   /** 父死亡批量转移（D7 触发器②）：该父全部未终结记录 → orphaned + 计数，返回 warn 素材（不 respond）。 */
@@ -198,14 +210,31 @@ export interface ClaimLedger {
    * （已 orphaned 则空转——吸收态不双计）；记录已不在册（死亡批量已删）→ absent 空转。
    */
   onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition
-  /** session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器）。 */
-  clearSession(sessionId: string): number
+  /**
+   * session 删除清理（清该 session 作为子会话的全部记录 + seq/undelivered 计数器；undelivered
+   * 桶按父遍历清理，死亡 catch-up 支撑的桶条目豁免——card-03-1；父键外层桶回收仅在
+   * reclaimParentBuckets（父被真删除）时执行——DR-4：父进程终局退出不回收，同事件内
+   * orphanByParent 刚入账的孤儿事实不被抵消；另同步回收该 id 作为父键的死亡 catch-up 项
+   * ——card-08-2）。
+   */
+  clearSession(sessionId: string, opts?: { reclaimParentBuckets?: boolean }): number
   /** 查记录（catch-up 布尔式入口：getClaim(...)?.state === 'fulfilled'）。 */
   getClaim(parentSid: string, notifyId: string): ClaimView | undefined
   /** 在册记录总数（D7b：runtime 退出时非零 → bridge warn 含计数）。 */
   count(): number
-  /** 未送达结果事实计数（D6 undeliveredResults，按被管理子会话分桶）。 */
-  undeliveredCount(sessionId: string): number
+  /**
+   * 未送达结果事实计数（父级维度）：该目标会话名下、属于发起方 parentSid 的孤儿化计数
+   * （status 消费点）。任意会话互操作后多父共管同一目标，按父分桶不串数。
+   */
+  undeliveredCount(sessionId: string, parentSid: string): number
+  /** 发起方名下全部会话的孤儿化计数求和（list 消费点；与分页/检索参数无关）。 */
+  undeliveredCountForParent(parentSid: string): number
+  /**
+   * 该会话是否有仍可能兑现的在途 claim（kind=claim 且 armed/injected）；settle 提取裁决的
+   * 短路判据。已结算（fulfilled）与吸收态（orphaned/aborted）重读 outcome 零兑现、lifetime
+ *   永不参与 settle（card-07-5：短路谓词不再把吸收态计入，防每回合白读盘）。
+   */
+  hasClaimsOf(sessionId: string): boolean
   /** 生命周期收尾钩子（现为空实装——无内部定时器可停；不丢记录，shutdown warn 顺序见文件头）。 */
   dispose(): void
 }
@@ -222,133 +251,237 @@ interface ClaimRecord {
   stateSince: number
 }
 
+/** 死亡 catch-up 保留项（card-03-1）：死亡结算时点登记的真实终态素材。 */
+interface DeathCatchUpEntry {
+  sessionId: string
+  kind: ClaimKind
+  cause: DeathCause
+  deathSeq: number
+  /** 本死亡批兑现的 claim 笔数（payload fulfills N） */
+  fulfills: number
+}
+
 const keyOf = (parentSid: string, notifyId: string): string => `${parentSid}\u0000${notifyId}`
 
+/** 账本内部可变状态容器（模块私有，供同文件纯状态转移助手操作，避免 createClaimLedger 单函数过长）。 */
+type LedgerState = {
+  now: () => number
+  records: Map<string, ClaimRecord>
+  bySession: Map<string, Set<string>>
+  byParent: Map<string, Set<string>>
+  settleSeqBySession: Map<string, number>
+  deathSeqBySession: Map<string, number>
+  // undelivered 计数桶（父级维度）：parentSid → (sessionId → count)。入账 edge 两个：orphan
+  // （吸收态转移）与 retainDeathCatchUp（死亡结算无 watch，card-03-1）——各自记录随即离账/
+  // 吸收，结构上不可能二次入账（防双计）。
+  undeliveredByParent: Map<string, Map<string, number>>
+  // 死亡 catch-up 保留表（card-03-1）：onSessionDeath 时无 watch 的 live 记录，主账即时摘除，
+  // 真实终态留在这里供迟到 watch 应答真实死亡原因；键 = keyOf(parentSid, notifyId)。
+  deathCatchUp: Map<string, DeathCatchUpEntry>
+  // 反向索引：sessionId（死亡目标）→ 指向它的 catch-up 键集（clearSession 桶清扫豁免判定用）。
+  catchUpByTarget: Map<string, Set<string>>
+}
+
+function viewOf(r: ClaimRecord): ClaimView {
+  return {
+    parentSid: r.parentSid,
+    notifyId: r.notifyId,
+    kind: r.kind,
+    sessionId: r.sessionId,
+    state: r.state,
+    ...(r.watchId !== undefined ? { watchId: r.watchId } : {}),
+    ...(r.outcomeSnapshot !== undefined ? { outcomeSnapshot: r.outcomeSnapshot } : {}),
+  }
+}
+
+/** 单条 respond 素材组装（watchId 由调用方给——openWatch/abort 的挂表时点不同）。 */
+function targetOf(r: ClaimRecord, watchId: string, payload: RespondPayload): RespondTarget {
+  return {
+    parentSid: r.parentSid,
+    notifyId: r.notifyId,
+    watchId,
+    sessionId: r.sessionId,
+    kind: r.kind,
+    payload,
+  }
+}
+
+function targetsOf(rs: ClaimRecord[], payload: RespondPayload): RespondTarget[] {
+  const out: RespondTarget[] = []
+  for (const r of rs) {
+    if (r.watchId === undefined) continue
+    out.push(targetOf(r, r.watchId, payload))
+  }
+  return out
+}
+
+/** 未终结态（可被兑现/abort/死亡/父亡继续处理的活跃态）。orphaned（吸收）/aborted（已终结）不算。 */
+const isLive = (r: ClaimRecord): boolean =>
+  r.state === 'armed' || r.state === 'injected' || r.state === 'fulfilled'
+
+function linkRecord(s: LedgerState, r: ClaimRecord): void {
+  const key = keyOf(r.parentSid, r.notifyId)
+  let sess = s.bySession.get(r.sessionId)
+  if (!sess) s.bySession.set(r.sessionId, (sess = new Set()))
+  sess.add(key)
+  let par = s.byParent.get(r.parentSid)
+  if (!par) s.byParent.set(r.parentSid, (par = new Set()))
+  par.add(key)
+}
+
+function unlinkRecord(s: LedgerState, r: ClaimRecord): void {
+  const key = keyOf(r.parentSid, r.notifyId)
+  s.records.delete(key)
+  const sess = s.bySession.get(r.sessionId)
+  sess?.delete(key)
+  if (sess && sess.size === 0) s.bySession.delete(r.sessionId)
+  const par = s.byParent.get(r.parentSid)
+  par?.delete(key)
+  if (par && par.size === 0) s.byParent.delete(r.parentSid)
+}
+
+function transitionRecord(s: LedgerState, r: ClaimRecord, state: ClaimState): void {
+  r.state = state
+  r.stateSince = s.now()
+}
+
+/** 转入 orphaned（吸收态）：计数 +1（唯一入 edge，任一触发器共用——防双计）。按 (父, 目标) 两键入桶。 */
+function orphanRecord(s: LedgerState, r: ClaimRecord): void {
+  transitionRecord(s, r, 'orphaned')
+  let bySid = s.undeliveredByParent.get(r.parentSid)
+  if (!bySid) s.undeliveredByParent.set(r.parentSid, (bySid = new Map()))
+  bySid.set(r.sessionId, (bySid.get(r.sessionId) ?? 0) + 1)
+}
+
+function recordsOfSession(s: LedgerState, sessionId: string): ClaimRecord[] {
+  const keys = s.bySession.get(sessionId)
+  if (!keys) return []
+  const out: ClaimRecord[] = []
+  for (const key of keys) {
+    const r = s.records.get(key)
+    if (r) out.push(r)
+  }
+  return out
+}
+
+/** 死亡 catch-up 保留（card-03-1）：主账摘除 + 真实终态入保留表 + undelivered 事实入账。 */
+function retainDeathCatchUp(s: LedgerState, r: ClaimRecord, entry: DeathCatchUpEntry): void {
+  const key = keyOf(r.parentSid, r.notifyId)
+  s.deathCatchUp.set(key, entry)
+  let keys = s.catchUpByTarget.get(entry.sessionId)
+  if (!keys) s.catchUpByTarget.set(entry.sessionId, (keys = new Set()))
+  keys.add(key)
+  let bySid = s.undeliveredByParent.get(r.parentSid)
+  if (!bySid) s.undeliveredByParent.set(r.parentSid, (bySid = new Map()))
+  bySid.set(entry.sessionId, (bySid.get(entry.sessionId) ?? 0) + 1)
+}
+
+/** DR-3：送达成功 → undelivered 事实回收（迟到 watch 成功领取后从「未送达」转为「已送达」）。 */
+function reclaimUndeliveredFact(s: LedgerState, parentSid: string, sessionId: string): void {
+  const bySid = s.undeliveredByParent.get(parentSid)
+  if (!bySid) return
+  const n = (bySid.get(sessionId) ?? 0) - 1
+  if (n <= 0) {
+    bySid.delete(sessionId)
+    if (bySid.size === 0) s.undeliveredByParent.delete(parentSid)
+  } else {
+    bySid.set(sessionId, n)
+  }
+}
+
+/** card-03-1：死亡 catch-up 项的回执——成功即消费；失败保留（发起方可重试 watch）。 */
+function consumeDeathCatchUp(
+  s: LedgerState,
+  key: string,
+  parentSid: string,
+  cu: DeathCatchUpEntry,
+  ok: boolean,
+): RespondDisposition {
+  if (!ok) return 'noop'
+  s.deathCatchUp.delete(key)
+  const keys = s.catchUpByTarget.get(cu.sessionId)
+  keys?.delete(key)
+  if (keys && keys.size === 0) s.catchUpByTarget.delete(cu.sessionId)
+  reclaimUndeliveredFact(s, parentSid, cu.sessionId)
+  return 'deleted'
+}
+
+/** 该 (父, 目标) 桶条目是否被死亡 catch-up 保留项支撑（clearSession 清扫豁免判定）。 */
+function catchUpExists(s: LedgerState, parentSid: string, sessionId: string): boolean {
+  const keys = s.catchUpByTarget.get(sessionId)
+  if (!keys) return false
+  const prefix = `${parentSid}\u0000`
+  for (const key of keys) if (key.startsWith(prefix)) return true
+  return false
+}
+
+/** undelivered 桶遍历清理：删各父维度下的该 sessionId，死亡 catch-up 支撑条目跳过。 */
+function reclaimUndeliveredBucketsForTarget(s: LedgerState, sessionId: string): void {
+  for (const [parentSid, bySid] of s.undeliveredByParent) {
+    if (!catchUpExists(s, parentSid, sessionId)) bySid.delete(sessionId)
+    if (bySid.size === 0) s.undeliveredByParent.delete(parentSid)
+  }
+}
+
+/** card-03-1：该 id 作为父的死亡 catch-up 项随父删除一并回收。 */
+function reclaimDeathCatchUpForParent(s: LedgerState, sessionId: string): void {
+  const parentPrefix = `${sessionId}\u0000`
+  for (const [key, cu] of [...s.deathCatchUp]) {
+    if (!key.startsWith(parentPrefix)) continue
+    s.deathCatchUp.delete(key)
+    const keys = s.catchUpByTarget.get(cu.sessionId)
+    keys?.delete(key)
+    if (keys && keys.size === 0) s.catchUpByTarget.delete(cu.sessionId)
+  }
+}
+
 export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
-  const now = deps.now ?? (() => Date.now())
-
-  const records = new Map<string, ClaimRecord>()
-  const bySession = new Map<string, Set<string>>()
-  const byParent = new Map<string, Set<string>>()
-  const settleSeqBySession = new Map<string, number>()
-  const deathSeqBySession = new Map<string, number>()
-  const undeliveredBySession = new Map<string, number>()
-
-  // ─── 索引维护 ────────────────────────────────────────────────────────────
-
-  function link(r: ClaimRecord): void {
-    const key = keyOf(r.parentSid, r.notifyId)
-    let s = bySession.get(r.sessionId)
-    if (!s) bySession.set(r.sessionId, (s = new Set()))
-    s.add(key)
-    let p = byParent.get(r.parentSid)
-    if (!p) byParent.set(r.parentSid, (p = new Set()))
-    p.add(key)
+  const state: LedgerState = {
+    now: deps.now ?? (() => Date.now()),
+    records: new Map(),
+    bySession: new Map(),
+    byParent: new Map(),
+    settleSeqBySession: new Map(),
+    deathSeqBySession: new Map(),
+    undeliveredByParent: new Map(),
+    deathCatchUp: new Map(),
+    catchUpByTarget: new Map(),
   }
 
-  function unlink(r: ClaimRecord): void {
-    const key = keyOf(r.parentSid, r.notifyId)
-    records.delete(key)
-    const s = bySession.get(r.sessionId)
-    s?.delete(key)
-    if (s && s.size === 0) bySession.delete(r.sessionId)
-    const p = byParent.get(r.parentSid)
-    p?.delete(key)
-    if (p && p.size === 0) byParent.delete(r.parentSid)
-  }
-
-  function getRecord(parentSid: string, notifyId: string): ClaimRecord | undefined {
-    return records.get(keyOf(parentSid, notifyId))
-  }
-
-  function view(r: ClaimRecord): ClaimView {
-    return {
-      parentSid: r.parentSid,
-      notifyId: r.notifyId,
-      kind: r.kind,
-      sessionId: r.sessionId,
-      state: r.state,
-      ...(r.watchId !== undefined ? { watchId: r.watchId } : {}),
-      ...(r.outcomeSnapshot !== undefined ? { outcomeSnapshot: r.outcomeSnapshot } : {}),
-    }
-  }
-
-  /** 单条 respond 素材组装（watchId 由调用方给——openWatch/abort 的挂表时点不同）。 */
-  function targetOf(r: ClaimRecord, watchId: string, payload: RespondPayload): RespondTarget {
-    return {
-      parentSid: r.parentSid,
-      notifyId: r.notifyId,
-      watchId,
-      sessionId: r.sessionId,
-      kind: r.kind,
-      payload,
-    }
-  }
-
-  function targetsOf(rs: ClaimRecord[], payload: RespondPayload): RespondTarget[] {
-    const out: RespondTarget[] = []
-    for (const r of rs) {
-      if (r.watchId === undefined) continue
-      out.push(targetOf(r, r.watchId, payload))
-    }
-    return out
-  }
-
-  function transition(r: ClaimRecord, state: ClaimState): void {
-    r.state = state
-    r.stateSince = now()
-  }
-
-  /** 转入 orphaned（吸收态）：计数 +1（唯一入 edge，任一触发器共用——防双计）。 */
-  function orphan(r: ClaimRecord): void {
-    transition(r, 'orphaned')
-    undeliveredBySession.set(r.sessionId, (undeliveredBySession.get(r.sessionId) ?? 0) + 1)
-  }
-
-  function recordsOfSession(sessionId: string): ClaimRecord[] {
-    const keys = bySession.get(sessionId)
-    if (!keys) return []
-    const out: ClaimRecord[] = []
-    for (const key of keys) {
-      const r = records.get(key)
-      if (r) out.push(r)
-    }
-    return out
-  }
-
-  /** 未终结态（可被兑现/abort/死亡/父亡继续处理的活跃态）。orphaned（吸收）/aborted（已终结）不算。 */
-  const isLive = (r: ClaimRecord): boolean =>
-    r.state === 'armed' || r.state === 'injected' || r.state === 'fulfilled'
+  const getRecord = (parentSid: string, notifyId: string): ClaimRecord | undefined =>
+    state.records.get(keyOf(parentSid, notifyId))
 
   // ─── arm / 受理回执 / 投递失败路径 ────────────────────────────────────────
 
   function arm(p: { parentSid: string; notifyId: string; kind: ClaimKind; sessionId: string }): ArmResult {
     const key = keyOf(p.parentSid, p.notifyId)
-    if (records.has(key)) return { ok: false, reason: 'duplicate' }
+    // card-03-1：死亡 catch-up 键与主账键同源同界——键占用直到 catch-up 消费，防迟到 watch
+    // 命中上一条通知的死亡素材（notifyId 单生命周期语义）。
+    if (state.records.has(key) || state.deathCatchUp.has(key)) return { ok: false, reason: 'duplicate' }
     const r: ClaimRecord = {
       parentSid: p.parentSid,
       notifyId: p.notifyId,
       kind: p.kind,
       sessionId: p.sessionId,
       state: 'armed',
-      stateSince: now(),
+      stateSince: state.now(),
     }
-    records.set(key, r)
-    link(r)
+    state.records.set(key, r)
+    linkRecord(state, r)
     return { ok: true }
   }
 
   function markInjected(parentSid: string, notifyId: string): boolean {
     const r = getRecord(parentSid, notifyId)
     if (!r || r.state !== 'armed') return false
-    transition(r, 'injected')
+    transitionRecord(state, r, 'injected')
     return true
   }
 
   function disarmDeliveryFailed(parentSid: string, notifyId: string): boolean {
     const r = getRecord(parentSid, notifyId)
     if (!r || r.state !== 'armed') return false // 投递失败路径只作用于 armed（D2 表）
-    unlink(r)
+    unlinkRecord(state, r)
     return true
   }
 
@@ -356,7 +489,24 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
 
   function openWatch(parentSid: string, notifyId: string, watchId: string): WatchRouting {
     const r = getRecord(parentSid, notifyId)
-    if (!r) return { action: 'fail-closed' } // 查无 claim → bridge 立即结束应答（快路径）
+    if (!r) {
+      // card-03-1：主账查无但死亡结算保留过真实终态 → catch-up 应答死亡素材（非 fail-closed）。
+      const cu = state.deathCatchUp.get(keyOf(parentSid, notifyId))
+      if (cu) {
+        return {
+          action: 'respond',
+          target: {
+            parentSid,
+            notifyId,
+            watchId,
+            sessionId: cu.sessionId,
+            kind: cu.kind,
+            payload: { type: 'death', cause: cu.cause, deathSeq: cu.deathSeq, fulfills: cu.fulfills },
+          },
+        }
+      }
+      return { action: 'fail-closed' }
+    }
     const covered = r.watchId !== undefined && r.watchId !== watchId ? r.watchId : undefined
     r.watchId = watchId // 单 watch 槽：新覆盖旧
     switch (r.state) {
@@ -380,42 +530,43 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   // ─── settle 兑现（D4）───────────────────────────────────────────────────
 
   function settle(sessionId: string, outcome: SettleOutcome): SettleBatch {
-    const candidates = recordsOfSession(sessionId).filter(
+    const candidates = recordsOfSession(state, sessionId).filter(
       (r) => r.state === 'injected' && r.kind === 'claim',
     )
-    const current = settleSeqBySession.get(sessionId) ?? 0
+    const current = state.settleSeqBySession.get(sessionId) ?? 0
     if (candidates.length === 0) {
-      return { settleSeq: current, fulfilled: [], targets: [] } // 无债权 settle 零兑现（B 族不变量）
+      return { settleSeq: current, fulfilled: [], targets: [] }
     }
     const settleSeq = current + 1
-    settleSeqBySession.set(sessionId, settleSeq)
+    state.settleSeqBySession.set(sessionId, settleSeq)
     const snapshot: OutcomeSnapshot = { outcome, settleSeq, fulfills: candidates.length }
     for (const r of candidates) {
-      transition(r, 'fulfilled')
+      transitionRecord(state, r, 'fulfilled')
       r.outcomeSnapshot = snapshot
     }
     const payload: RespondPayload = { type: 'settled', outcome, settleSeq, fulfills: candidates.length }
     return {
       settleSeq,
-      fulfilled: candidates.map(view),
+      fulfilled: candidates.map(viewOf),
       targets: targetsOf(candidates, payload),
     }
   }
 
-  // ─── 主 abort（D2/D4 入口同步抹除）─────────────────────────────────────
+  // ─── 主 abort（card-01-2 副作用后置；card-08-1 父维度过滤）─────────────────
 
-  function abortClaims(sessionId: string): AbortBatch {
-    // 只清 kind=claim（D1 债权定义）；lifetime 随 session 生灭，abort 不触碰（裁决2 载体）
-    const candidates = recordsOfSession(sessionId).filter((r) => r.kind === 'claim' && isLive(r))
+  function abortClaims(sessionId: string, parentSid: string): AbortBatch {
+    const candidates = recordsOfSession(state, sessionId).filter(
+      (r) => r.kind === 'claim' && isLive(r) && r.parentSid === parentSid,
+    )
     const aborted: ClaimView[] = []
     const targets: RespondTarget[] = []
     for (const r of candidates) {
-      aborted.push(view(r))
+      aborted.push(viewOf(r))
       if (r.watchId !== undefined) {
-        transition(r, 'aborted') // 保留至 onRespond：已终结态对迟到 watch 仍可应答、且不可被 settle 兑现
+        transitionRecord(state, r, 'aborted')
         targets.push(targetOf(r, r.watchId, { type: 'aborted' }))
       } else {
-        unlink(r) // 无 watch = 无应答对象 → 静默关闭（当场删除）
+        unlinkRecord(state, r)
       }
     }
     return { aborted, targets }
@@ -424,32 +575,41 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   // ─── 终局死亡（D5 汇聚点）──────────────────────────────────────────────
 
   function onSessionDeath(sessionId: string, cause: DeathCause): DeathBatch {
-    const candidates = recordsOfSession(sessionId).filter(isLive) // orphaned/aborted 为终结态不参与
-    const current = deathSeqBySession.get(sessionId) ?? 0
+    const candidates = recordsOfSession(state, sessionId).filter(isLive)
+    const current = state.deathSeqBySession.get(sessionId) ?? 0
     if (candidates.length === 0) {
       return { deathSeq: current, fulfills: 0, terminated: [], targets: [] }
     }
     const deathSeq = current + 1
-    deathSeqBySession.set(sessionId, deathSeq)
+    state.deathSeqBySession.set(sessionId, deathSeq)
     const fulfills = candidates.filter((r) => r.kind === 'claim').length
     const payload: RespondPayload = { type: 'death', cause, deathSeq, fulfills }
-    const targets = targetsOf(candidates, payload)
-    const terminated = candidates.map(view)
-    for (const r of candidates) unlink(r) // 即时删除（设计 D2 死亡行新态=「删除」）
+    const targets: RespondTarget[] = []
+    const terminated: ClaimView[] = []
+    for (const r of candidates) {
+      terminated.push(viewOf(r))
+      if (r.watchId !== undefined) {
+        targets.push(targetOf(r, r.watchId, payload))
+        unlinkRecord(state, r)
+      } else {
+        retainDeathCatchUp(state, r, { sessionId, kind: r.kind, cause, deathSeq, fulfills })
+        unlinkRecord(state, r)
+      }
+    }
     return { deathSeq, fulfills, terminated, targets }
   }
 
   // ─── 父死亡批量转移（D7 触发器②）───────────────────────────────────────
 
   function orphanByParent(parentSid: string): OrphanBatch {
-    const keys = byParent.get(parentSid)
+    const keys = state.byParent.get(parentSid)
     if (!keys) return { orphaned: [] }
     const orphaned: ClaimView[] = []
     for (const key of [...keys]) {
-      const r = records.get(key)
+      const r = state.records.get(key)
       if (!r || !isLive(r)) continue
-      orphan(r)
-      orphaned.push(view(r)) // view 含 watchId：warn 素材（notifyId/sessionId），不 respond——父进程已死
+      orphanRecord(state, r)
+      orphaned.push(viewOf(r))
     }
     return { orphaned }
   }
@@ -457,32 +617,39 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
   // ─── respond 回执（D7 触发器①）─────────────────────────────────────────
 
   function onRespond(parentSid: string, notifyId: string, ok: boolean): RespondDisposition {
+    const key = keyOf(parentSid, notifyId)
+    const cu = state.deathCatchUp.get(key)
+    if (cu) return consumeDeathCatchUp(state, key, parentSid, cu, ok)
     const r = getRecord(parentSid, notifyId)
-    if (!r) return 'absent' // 死亡批量已删 / 已回收：无册可转（残留清理由收尾路径兜底，C-9）
+    if (!r) return 'absent'
     if (ok) {
-      unlink(r) // respond 成功即删记录（D7 回收策略）
+      unlinkRecord(state, r)
       return 'deleted'
     }
-    if (r.state === 'orphaned') return 'noop' // 吸收态：不转移、不双计
-    orphan(r)
+    if (r.state === 'orphaned') return 'noop'
+    orphanRecord(state, r)
     return 'orphaned'
   }
 
-  // ─── 查询 / 清理 / 生命周期 ────────────────────────────────────────────
+  // ─── 清理 / 查询 ──────────────────────────────────────────────────────
 
-  function clearSession(sessionId: string): number {
-    const removed = recordsOfSession(sessionId)
-    for (const r of removed) unlink(r)
-    bySession.delete(sessionId)
-    settleSeqBySession.delete(sessionId)
-    deathSeqBySession.delete(sessionId)
-    undeliveredBySession.delete(sessionId)
+  function clearSession(sessionId: string, opts: { reclaimParentBuckets?: boolean } = {}): number {
+    const removed = recordsOfSession(state, sessionId)
+    for (const r of removed) unlinkRecord(state, r)
+    state.bySession.delete(sessionId)
+    state.settleSeqBySession.delete(sessionId)
+    state.deathSeqBySession.delete(sessionId)
+    if (opts.reclaimParentBuckets === true) {
+      state.undeliveredByParent.delete(sessionId)
+    }
+    reclaimUndeliveredBucketsForTarget(state, sessionId)
+    reclaimDeathCatchUpForParent(state, sessionId)
     return removed.length
   }
 
   function getClaim(parentSid: string, notifyId: string): ClaimView | undefined {
     const r = getRecord(parentSid, notifyId)
-    return r ? view(r) : undefined
+    return r ? viewOf(r) : undefined
   }
 
   return {
@@ -497,27 +664,34 @@ export function createClaimLedger(deps: ClaimLedgerDeps = {}): ClaimLedger {
     onRespond,
     clearSession,
     getClaim,
-    count: () => records.size,
-    undeliveredCount: (sessionId) => undeliveredBySession.get(sessionId) ?? 0,
+    count: () => state.records.size + state.deathCatchUp.size,
+    undeliveredCount: (sessionId, parentSid) => state.undeliveredByParent.get(parentSid)?.get(sessionId) ?? 0,
+    undeliveredCountForParent: (parentSid) => {
+      const bySid = state.undeliveredByParent.get(parentSid)
+      if (!bySid) return 0
+      let total = 0
+      for (const n of bySid.values()) total += n
+      return total
+    },
+    hasClaimsOf: (sessionId) => {
+      const keys = state.bySession.get(sessionId)
+      if (!keys) return false
+      for (const key of keys) {
+        const r = state.records.get(key)
+        if (r && r.kind === 'claim' && (r.state === 'armed' || r.state === 'injected')) return true
+      }
+      return false
+    },
     dispose: () => {},
   }
 }
 
-// ─── D2 受理回执分派（组合根 onSettledMessage 的可测裁决体）────────────────────
-
-/**
- * notify-once D2 受理回执（P9 帧序：内核同栈于 port.send 受理回调触发，先于 settled 帧）。
- * delivered → markInjected（受领入账）；rejected → 投递失败路径 disarmDeliveryFailed。
- * meta 缺 notifyId/parentSid（非通知消息）零动作。
- */
-export function settleDeliveryReceipt(claimLedger: ClaimLedger, msg: DeliveryMessage, outcome: 'delivered' | 'rejected'): void {
-  const meta = msg.meta
-  const notifyId = typeof meta?.notifyId === 'string' ? meta.notifyId : undefined
-  const parentSid = typeof meta?.parentSid === 'string' ? meta.parentSid : undefined
-  if (notifyId === undefined || parentSid === undefined) return
-  if (outcome === 'delivered') {
-    claimLedger.markInjected(parentSid, notifyId)
-  } else {
-    claimLedger.disarmDeliveryFailed(parentSid, notifyId)
-  }
-}
+// ─── [v13.1 D3/D9 退役登记] D2 受理回执分派（原 settleDeliveryReceipt）──────────
+//
+// 原裁决体（delivered → markInjected / rejected → disarmDeliveryFailed）已退役，两分支
+// 各有新锚：
+// - markInjected：执行派发事实（registry onDispatchAccepted——prompt / sendCustomMessage
+//   被 pi 受理），受理不注入（D3：受理与注入之间 settle 不兑现 armed，U5 误兑现根因消除）；
+// - disarmDeliveryFailed：仅 persist 失败路径（DeliveryPersistFailedError instanceof，
+//   D8——承诺未落盘无债权保留意义）；出站首败 armed 保留（D9 留队 + 重放接管）。
+// meta 提取范式（notifyId/parentSid 字符串守卫）由组合根 onDispatchAccepted 桥接沿用。

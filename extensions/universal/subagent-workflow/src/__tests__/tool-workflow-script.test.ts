@@ -1087,7 +1087,7 @@ agent("w");
           type: "text",
           text:
             "Errors found in 'no-entry-wf':\n\n" +
-            "❌ L0: Workflow script must call agent(), parallel(), or pipeline() at least once.\n" +
+            "❌ [legacy-entry-point] L0: Workflow script must call agent(), parallel(), or pipeline() at least once.\n" +
             "   Suggestion: Add at least one agent(), parallel(), or pipeline() invocation.",
         },
       ]);
@@ -1110,7 +1110,7 @@ agent("w");
           type: "text",
           text:
             "Warnings found in 'unnamed-wf':\n\n" +
-            "⚠️ L1: agent() call without `description` (or `label`) will show as '(unnamed)' in TUI.\n" +
+            "⚠️ [legacy-agent-description] L1: agent() call without `description` (or `label`) will show as '(unnamed)' in TUI.\n" +
             "   Suggestion: Add `description: 'kebab-case-name'` to agent() opts for readable /workflows display.",
         },
       ]);

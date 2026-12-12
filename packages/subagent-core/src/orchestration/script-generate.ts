@@ -28,6 +28,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { lintScript } from "../shared/script-lint.ts";
 import { parseResourceMetaDetailed } from "../shared/meta-parser.ts";
 import { checkWorkflowScriptSyntax } from "./script-syntax.ts";
 import { DEFAULT_WORKFLOW_TMP_DIR } from "./workflow-files.ts";
@@ -102,6 +103,18 @@ function checkMetaRoundTrip(script: string, hasPiMeta: boolean): string | undefi
   return `Generated /* @pi-meta */ YAML cannot be parsed${loc}: ${detailed.error}. Common causes: YAML indent errors, patternProperties regex must use double backslash (\\d not \d), or a stray star-slash inside the YAML body. Fix the meta block and retry.`;
 }
 
+/** 闸 4c：静态 lint（gate D-L）——error 级 findings 即拒（含方言与 meta 质量/legacy 族），摘要含 ruleId/行号/suggestion。 */
+function checkDialectLint(script: string): string | undefined {
+  const { findings } = lintScript(script);
+  const errors = findings.filter((f) => f.severity === "error");
+  if (errors.length === 0) return undefined;
+  const lines = errors
+    .map((f) => `  [${f.ruleId ?? "lint"}] L${f.line}: ${f.message}\n    Suggestion: ${f.suggestion}`)
+    .join("\n");
+  const plural = errors.length === 1 ? "error" : "errors";
+  return `Script lint errors (${errors.length} ${plural}) — NOT written to disk:\n${lines}\nFix the violations above and retry.`;
+}
+
 /**
  * 校验并落盘一个 AI 生成的 workflow 临时脚本。
  *
@@ -138,6 +151,10 @@ export function generateWorkflowScript(
   // 4b. Round-trip: validate /* @pi-meta */ YAML before writing (v5 §4.7 / ERR4 — report linePos, don't write bad files)
   const roundTripError = checkMetaRoundTrip(script, hasPiMeta);
   if (roundTripError) return { ok: false, error: roundTripError };
+
+  // 4c. Dialect lint gate: error-level findings → no write (findings 摘要随错误回模型自纠正)
+  const lintError = checkDialectLint(script);
+  if (lintError) return { ok: false, error: lintError };
 
   // 5. Write to tmp directory
   const tmpDir = resolve(options?.tmpDir ?? DEFAULT_WORKFLOW_TMP_DIR);

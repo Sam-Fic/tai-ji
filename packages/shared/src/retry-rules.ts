@@ -36,6 +36,7 @@
 
 import type { AssertMutuallyAssignable, FailureCause } from '@zhushanwen/subagent-engine-sdk'
 import type { FailureCauseClass } from './subagent.js'
+import { isPlainRecord } from './record-guards'
 
 // ───────────────────────── 词表 ─────────────────────────
 
@@ -200,10 +201,6 @@ export interface RetryRulesRemoteConfig { // oe-exempt:20261026:framework:远程
 
 export type RetryRulesValidationResult = { ok: true } | { ok: false; errors: string[] }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
 function strWithin(v: unknown, max: number): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= max
 }
@@ -235,7 +232,7 @@ function collectMatchErrors(match: unknown, label: string): string[] {
   for (let i = 0; i < match.length; i++) {
     const item = match[i]
     const at = `${label} 第 ${i + 1} 条`
-    if (!isRecord(item)) {
+    if (!isPlainRecord(item)) {
       errors.push(`${at} 必须是对象，请重新编辑该匹配条件`)
       continue
     }
@@ -327,7 +324,7 @@ function collectKindErrors(kind: unknown, failureClass: unknown): string[] {
  * source 不在表单面（settings 固定写 custom / 远程读侧归一 remote），由组装方填。
  */
 export function validateRetryRuleFields(rule: unknown): RetryRulesValidationResult {
-  if (!isRecord(rule)) {
+  if (!isPlainRecord(rule)) {
     return { ok: false, errors: [`重试规则必须是对象: ${JSON.stringify(rule) ?? String(rule)}`] }
   }
   const errors = [
@@ -387,7 +384,7 @@ export function validateRetryRuleList(rules: unknown, label: string): RetryRules
   for (let i = 0; i < rules.length; i++) {
     const result = validateRetryRuleFields(rules[i])
     if (!result.ok) errors.push(...result.errors.map((e) => `${label} 第 ${i + 1} 条：${e}`))
-    const id = isRecord(rules[i]) ? rules[i]['id'] : undefined
+    const id = isPlainRecord(rules[i]) ? rules[i]['id'] : undefined
     if (typeof id === 'string' && id !== '') {
       if (seen.has(id)) errors.push(`${label} 第 ${i + 1} 条：规则 ID「${id}」重复，请修改 ID`)
       seen.add(id)
@@ -398,7 +395,7 @@ export function validateRetryRuleList(rules: unknown, label: string): RetryRules
 
 /** ext-config 文件形状 guard（extension 读侧 normalize / runtime 读侧共用）。 */
 export function isRetryRulesExtConfig(v: unknown): v is RetryRulesExtConfig {
-  if (!isRecord(v) || v['version'] !== 1) return false
+  if (!isPlainRecord(v) || v['version'] !== 1) return false
   if (!Array.isArray(v['customRules']) || !Array.isArray(v['effectiveRules'])) return false
   return (
     validateRetryRuleList(v['customRules'], 'customRules').ok &&
@@ -408,7 +405,7 @@ export function isRetryRulesExtConfig(v: unknown): v is RetryRulesExtConfig {
 
 /** remote-config retry-rules 域 payload guard（整体拒用语义，quota-fetchers 域同款）。 */
 export function isRetryRulesRemoteConfig(v: unknown): v is RetryRulesRemoteConfig {
-  if (!isRecord(v) || v['version'] !== 1 || !Array.isArray(v['rules'])) return false
+  if (!isPlainRecord(v) || v['version'] !== 1 || !Array.isArray(v['rules'])) return false
   return validateRetryRuleList(v['rules'], 'rules').ok
 }
 

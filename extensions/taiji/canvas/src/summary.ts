@@ -42,15 +42,32 @@ function numberField(rec: Record<string, unknown> | undefined, key: string): num
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/**
+ * no-ask 全托管拦截回包识别（marker-channel.callCanvas 单写点置位 noAskIntercepted）：
+ * 拦截时摘要必须承载拦截事实而非成功语义——折叠态不得呈现「Entered canvas」等
+ * 与「被拦截未执行」相反的短文案（对抗审计 g3-card-07-P7；先例 = plan 侧
+ * completeResultText 直通明示行：工具结果文案不得静默吞掉「没弹表单/没执行」的事实）。
+ * 全部 summary 函数首行调用本守卫，命中即短路返回拦截摘要。
+ */
+function noAskInterceptSummary(reply: unknown): string | undefined {
+  const rec = recordOf(reply);
+  if (rec?.noAskIntercepted !== true) return undefined;
+  return "no-ask 拦截：画布工具未执行（全托管下画布生长无裁决主体，详见结果正文）";
+}
+
 /** canvas_enter：打开形态 reply 带 CanvasState.name；创建形态 reply 无名（mutate
  * 信封），退 params.name（runtime 可能按 statement 派生名，params 未传则裸文案）。 */
 export function canvasEnterSummary(params: Static<typeof CanvasEnterParams>, reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   const name = stringField(recordOf(reply), "name") ?? (params.name !== undefined && params.name !== "" ? params.name : undefined);
   return name !== undefined ? `Entered canvas "${name}"` : "Entered canvas";
 }
 
 /** canvas_edit：grow 从 params.batch 带新增节点数；其余 action 无数量语义。 */
-export function canvasEditSummary(params: Static<typeof CanvasEditParams>): string {
+export function canvasEditSummary(params: Static<typeof CanvasEditParams>, reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   if (params.action === "grow" && params.growParams && Array.isArray(params.growParams.batch)) {
     return `Canvas edited · +${params.growParams.batch.length} nodes`;
   }
@@ -59,6 +76,8 @@ export function canvasEditSummary(params: Static<typeof CanvasEditParams>): stri
 
 /** canvas_read：reply = CanvasState（name + nodes 必备字段，守卫漂移时逐级省略）。 */
 export function canvasReadSummary(reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   const rec = recordOf(reply);
   const name = stringField(rec, "name");
   const nodes = arrayField(rec, "nodes");
@@ -76,6 +95,8 @@ export function canvasReadSummary(reply: unknown): string {
  * - resolve：处置条目与三选一结论从 params 取。
  */
 export function canvasReviewSummary(params: Static<typeof CanvasReviewParams>, reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   if (params.action === "run") {
     const rec = recordOf(reply);
     if (rec?.stopped === true) {
@@ -103,7 +124,9 @@ export function canvasReviewSummary(params: Static<typeof CanvasReviewParams>, r
 }
 
 /** canvas_export：reply 是 mutate 信封不携带产物路径——按 target 呈现导出物。 */
-export function canvasExportSummary(params: Static<typeof CanvasExportParams>): string {
+export function canvasExportSummary(params: Static<typeof CanvasExportParams>, reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   if (params.target === "planning-doc") return "Exported planning-doc";
   if (params.target === "requirement-card" && params.leafId !== undefined && params.leafId !== "") {
     return `Exported requirement-card (leaf ${params.leafId})`;
@@ -113,6 +136,8 @@ export function canvasExportSummary(params: Static<typeof CanvasExportParams>): 
 
 /** canvas_list：reply = CanvasListReply { canvases }。 */
 export function canvasListSummary(reply: unknown): string {
+  const intercepted = noAskInterceptSummary(reply);
+  if (intercepted !== undefined) return intercepted;
   const canvases = arrayField(recordOf(reply), "canvases");
   return canvases !== undefined ? `Listed ${canvases.length} canvases` : "Listed canvases";
 }

@@ -45,11 +45,10 @@
  * 无法表达，D5：partial content 不进 reducer，entry 提交时以 reducer 为权威）。
  */
 import type {
+  BlockChunks,
   ContentBlock,
   Message,
   PiBranchSummaryEntry,
-  PiCompactionEntry,
-  PiModelChangeEntry,
   PiCustomMessageEntry,
   PiEntry,
   PiMessageEntry,
@@ -58,7 +57,8 @@ import type {
   ServerMessageType,
   ToolCall,
 } from '@taiji/shared'
-import { applyEntry, createInitialChatViewState } from '../apply-entry'
+// [chat-log perf-batch] 分块链路的单点 join（块内容读出口；禁散落 .join('')）
+import { joinBlockChunks } from '@taiji/shared'
 import { deriveToolResultOutputs, isPlainRecord, parseDiffStat } from '../apply-entry-utils'
 // [chat-flow-consistency D3/C1] 定稿重建与迟到帧定位实现体（独立模块，先例 entry-overlay）
 import { locateToolCallHost, rebuildAssistantOnFinalize } from './finalized-rebuild'
@@ -70,7 +70,6 @@ import {
   readNumber,
   readBool,
   readDetail,
-  readCompactionSummary,
   readBranchSummary,
   readFileChanges,
   readChangeSetStatus,
@@ -79,6 +78,11 @@ import { findLastAssistantIndex, findToolCallOwner } from '../chunk-processor'
 import { commitMessages } from '../mutations'
 import { truncateToolCall } from '../truncate-tool-output'
 import { bashStartEffect, bashResultEffect, bashAbortedEffect } from '../bash-effects'
+import { blockEndEffect } from './block-close'
+// [chat-log perf-batch] message.delta_batch 消费（批内偏移幂等 + 分块链表 + 一批一次 ref 赋值）
+import { deltaBatchEffect } from './delta-batch'
+// [chat-log T-b2] notice 记录帧投影（taiji 自产提示行记录化）
+import { noticeRecordEffect } from './notice-record'
 import { randomUuid } from '../../../utils/random-uuid'
 import { applyEntryFrameWithOverlay } from './entry-overlay'
 import { isDevMode } from '../../../platform/dev-mode'
@@ -95,9 +99,10 @@ import {
 // 注释在 complete-streaming.ts 文件头）
 import {
   appendFallbackErrorBubble,
-  finalizeCompleteStreamingBubbles,
-  markNaturalTurnEnd,
+  deriveTerminalFrameParams,
+  finalizeTurnEffect,
   resetNaturalTurnEnd,
+  turnCompleteEffect,
 } from './complete-streaming'
 // 既有 import 路径保持（store.ts / store.test.ts 经 './effects/registry' 引用）
 export {
@@ -105,9 +110,9 @@ export {
   resetNaturalTurnEndSeenForTest,
 } from './complete-streaming'
 // [TODO @i18n-migration] core/i18n 落地后恢复 i18n.global.t 调用（§0.3 列为后续迁移）。
-// compactionSummary（W6）/ branchSummary（D13 renderer-deepening）均已 entry 化：两者的
-// summary 兜底收敛到 reducer（compaction 中文 fallback「上下文已压缩」/ branchSummary
-// 空串），live/reload 一致，本文件不再持有占位文案。
+// branchSummary（D13 renderer-deepening）已 entry 化：summary 兜底收敛到 reducer（空串），
+// live/reload 一致，本文件不持有占位文案。compactionSummary / modelSwitch 帧已随
+// filelog-retire 退役（压缩与模型切换行由确认的 entry 经 applyEntry 承载）。
 
 /**
  * [投递所有权内核 u3b] message_end(user) 投递确认/兜底显示（三分支：内核回执 / 计数
@@ -172,53 +177,38 @@ function logDeliveryCountingFallback(sid: string): void {
  * 新增 message.* type 只在此表加一行，无需在两个 switch 同步改（消除 double-dispatch）。
  * 表内顺序仅作可读性，与执行顺序无关（每次 dispatch 单 case）。
  */
-/**
- * 最后一条 assistant 是否仍 streaming（sealed guard helper，D-010）。
- * finalizeSession 后实体已终态 → 此函数返回 false → delta handler 早 return。
- */
-function isLastAssistantStreaming(
-  messages: Pick<MessageEffectContext, 'messages'>['messages'],
-  sid: string,
-): boolean {
-  const list = messages.value.get(sid)?.value
-  if (!list || list.length === 0) return false
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === 'assistant') return list[i].status === 'streaming'
-  }
-  return false
-}
 
 /**
- * [u6.2 D13 联动] sealed-guard + 定位 + commit 骨架（原 6 处 streaming 类 effect 内联
- * 重复：text_delta / thinking_start / thinking_end / thinking_delta / tool_call_start /
- * tool_call_update，行为逐字等价收敛）：
+ * [chat-log T-a2] 块级门控 + 定位 + commit 骨架（原 sealed-guard 骨架整体换源，docs/chat-log/
+ * design.md 契约要点 5 / 「回合级在途派生点改源」表第 8 行——门控判据不再是任何
+ * status==='streaming' 读点，旧 isLastAssistantStreaming helper 已删除）：
  *
- * 1. sealed 检查（D-010）：最后一条 assistant 非 streaming（finalizeSession 已收尾）→
- *    早 return，晚到的 delta/更新幂等丢弃。
- * 2. 定位：locate 在 prev 上找目标 assistant 下标（多数用 findLastAssistantIndex；
- *    tool_call_update 用 findToolCallOwner 按 toolCallId ID 锚定——见其调用点注释），
- *    无命中（idx < 0）→ return。
+ * 1. 门控（block-closed gate，逐 handler 以 gate 谓词表达）：gate(target) 返回 false →
+ *    早 return，晚到的 delta/更新幂等丢弃（ABC→ABCABC 结构性无效）。
+ *    - text / thinking 块：闭合 = 所属消息 message_end 已应用（textFinalized）或该块
+ *      block_end 已应用；thinking 块自身闭合（endTime，thinking_end / block_end{thinking}
+ *      写入）在 update 内 no-op 兜底。
+ *    - tool_call_update：闭合 = 该工具 tool_call_end（或 message_end{toolResult}）已应用
+ *      （toolCall 状态非 running，C#9 工具尾窗门控）。
+ *    - tool_call_start：不受「块闭合即拒」约束（工具执行晚于 assistant message_end，C#9）
+ *      ——不调本骨架的 gate（既有终态幂等/锚点防复活约束保留在 handler 内）。
+ * 2. 定位：locate 在 prev 上找目标 assistant 下标，无命中（idx < 0）→ return。
  * 3. 更新 + commit：update 返回新 message（copy-on-write）落盘；返回 undefined 表示
- *    本次不落盘（thinking_end 的空 thinking 分支——原实现该处直接 return 不 commit）。
- *
- * 副作用顺序说明：6 处调用点中 5 处（text_delta / thinking_start / thinking_delta /
- * tool_call_start / tool_call_update）的 payload 读取与派生构造（含 randomUuid 兜底 id、
- * Date.now 生成）整体前移到 guard 之前，与原内联顺序（guard → 定位 → 读 payload → 更新）
- * 相比是顺序前移而非一致——纯读取、无观察点调用，故与基线行为等价；留在 update 闭包内
- * 的读取仅 tool_call_update 的 readDetail（thinking_end 无 payload 读取）。约束：前移段
- * 不得加入有观察点的调用（console/log/事件 emit），否则破坏与基线的顺序等价。
+ *    本次不落盘（thinking_end 空 thinking / thinking_delta 块已闭合等分支不 commit）。
  */
-function updateStreamingAssistant(
+function updateAssistantBlock(
   ctx: Pick<MessageEffectContext, 'messages'>,
   sid: string,
   locate: (prev: Message[]) => number,
+  gate: (target: Message) => boolean,
   update: (msg: Message) => Message | undefined,
 ): void {
-  if (!isLastAssistantStreaming(ctx.messages, sid)) return
   const prev = ctx.messages.value.get(sid)?.value ?? []
   const idx = locate(prev)
   if (idx < 0) return
-  const updated = update(prev[idx])
+  const target = prev[idx]!
+  if (!gate(target)) return
+  const updated = update(target)
   if (updated === undefined) return
   const next = [...prev]
   next[idx] = updated
@@ -245,66 +235,16 @@ function insertContentBlockByIndex(blocks: ContentBlock[], block: ContentBlock):
 }
 
 /**
- * [b05 候选1 收敛] 终态错误帧「帧语义 → (FinalizeReason, errorText)」唯一映射（纯函数）。
+ * 块链表缺省初值（chat-log perf-batch）：无链表时以既有正文为首 chunk。
  *
- * 原先 handler 内与 dispatchMessageEvent 安全网各自持有一套映射（complete 的
- * stopReason→reason、error/stream_error 的错误字段来源），收敛为本函数；两处消费侧差异
- * 保留为显式语义，不在映射内吞掉：
- * - handler 对 error/stream_error 的 errorText 补字面量兜底（错误不得静默）；安全网透传
- *   undefined（兜底文案由 finalizeSession 出口的 REASON_FALLBACK_ERROR_TEXT 统一承担）。
- * - 安全网对 complete 把 'normal' 保守映射为 'error'（handler 中途抛错的正常完成帧
- *   不按干净完成收尾）。
+ * 与 effects/delta-batch.ts 的 `initialChunks` 同规则——批路径与逐条路径必须共用同一初值，
+ * 否则「快照物化 / 旧 runtime 带正文而无链表」的气泡在两条通道下偏移基准不同。
  */
-function deriveTerminalFrameParams(
-  type: string,
-  payload: Record<string, unknown>,
-): { reason: FinalizeReason; errorText: string | undefined } {
-  if (type === 'message.complete') {
-    const stopReason = readString(payload, 'stopReason')
-    return {
-      reason: stopReason === 'aborted' ? 'aborted' : stopReason === 'error' ? 'error' : 'normal',
-      errorText: readString(payload, 'errorMessage'),
-    }
-  }
-  if (type === 'message.stream_error') {
-    return { reason: 'stream_error', errorText: readString(payload, 'content') }
-  }
-  return { reason: 'error', errorText: readString(payload, 'message') }
+function initialChunks(existing: string): BlockChunks {
+  return existing === '' ? { chunks: [], len: 0 } : { chunks: [existing], len: existing.length }
 }
 
-/**
- * [chat-flow-consistency 缺陷 1 方案 B] attempt 级收尾（消息级局部定格）。
- *
- * willRetry=true 的 message.complete 是「attempt 级终态」而非「回合级终态」——当前
- * streaming assistant 消息级定格为中性中断态（非红条、非错误呈现），但**不经
- * finalizeSession**（不清 pendingSend、不清 retryStates、不动 timer——回合仍在重试，
- * 回合保持「进行中」呈现，RetryIndicator 横幅是中间失败唯一提示点）。
- *
- * 定格语义（复用 finalizeMessages 非 error 收尾口径）：content 保留、endedAt 补写、
- * running toolCall → 'end_not_received'（attempt 已死不会再有内容；不保留 streaming 态
- * ——「最后一条 streaming assistant」定位会被旧气泡抢占）。status 落 'complete'（中性，
- * 错误文案只住 retryStates 横幅，不双显）。
- */
-function finalizeAttemptAssistant(messages: MessageEffectContext['messages'], sid: string): boolean {
-  const prev = messages.value.get(sid)?.value ?? []
-  const lastIdx = findLastAssistantIndex(prev)
-  if (lastIdx < 0 || prev[lastIdx].status !== 'streaming') return false
-  const now = Date.now()
-  const next = prev.map((m) => {
-    if (m.role !== 'assistant' || m.status !== 'streaming') return m
-    return {
-      ...m,
-      status: 'complete' as const,
-      toolCalls: m.toolCalls?.map((tc) =>
-        tc.status !== 'running' ? tc : { ...tc, status: 'end_not_received' as const, endTime: now },
-      ),
-      // 产出结束时刻补写（与 finalizeStreamingMessage 的非 error 分支对齐；已写过则幂等不动）
-      ...(m.endedAt === undefined ? { endedAt: now } : {}),
-    }
-  })
-  commitMessages(messages, sid, next)
-  return true
-}
+
 
 /**
  * [b05 候选1 收敛] error / stream_error 终态 handler 骨架（原两 handler 逐行近似复制，
@@ -372,61 +312,6 @@ function deriveToolCallEndOverlay(message: PiMessageEntry['message']): {
  * 注册表本体只留 handler 接线）——rebuildAssistantOnFinalize / locateToolCallHost。
  */
 
-/** 实时侧合成的 model_change entry（重开侧是 pi 落盘的同形 entry）；id 客户端生成 ms-<uuid>。 */
-function syntheticModelChangeEntry(model: { provider?: string; modelId: string }, timestamp: string): PiModelChangeEntry {
-  const provider = model.provider ?? ''
-  return {
-    type: 'model_change',
-    id: `ms-${randomUuid()}`,
-    parentId: null,
-    timestamp,
-    ...(provider !== '' && { provider }),
-    modelId: model.modelId,
-  }
-}
-
-/** modelSwitch 帧携带的「切换前模型」字段 → 基线模型（帧缺 previousModelId = undefined，不补基线）。 */
-function modelSwitchBaselineFromFrame(payload: Record<string, unknown>): { provider: string; modelId: string } | undefined {
-  const previousModelId = readString(payload, 'previousModelId')
-  if (!previousModelId) return undefined
-  return { provider: readString(payload, 'previousProvider') ?? '', modelId: previousModelId }
-}
-
-/**
- * 切换前的模型基线。取值优先序：帧 payload 携带 previousModelId 时一律以帧为准——pi
- * model_select 事件携带的是该次切换的权威前置值；WS 断连超过消息总线回放窗后重连对账只刷
- * 渲染列表、不喂 reducer（store.reconcileHistory 不喂 entryStates），权威 state 的 lastModel
- * 会落后于文件事实（真值 B→C 按 recorded 派生成 A→C），故帧缺 previous*（扩展未带）时才
- * 回退权威 state。补种 entry 照喂 applyEntryFrame：断连窗口内漏喂的历史切换（A→B）由此
- * 补进权威 state，与文件重放同形；先补基线、再喂切换的顺序不变——顺序对调会把首次切换
- * 本身记成基线。pi 新建会话落盘的初始 model_change 不经事件送达，实时侧没有它——帧带
- * previous* 的首条切换即经同一条补种路径等价于那条初始记录；不补则实时下首次切换不出行，
- * 重开侧却出行。
- * 帧目标已等于当前生效值 = 该切换已应用过（同源重复帧：订阅失败重订的全量回放 / 重连回拉
- * 重叠段）→ 返回 recorded，让派生与 reducer 走同模型 no-op，不出第二条行、不喂补种 entry。
- */
-function resolveModelSwitchBaseline(ctx: MessageEffectContext, sid: string, payload: Record<string, unknown>, timestamp: string): { provider: string; modelId: string } | undefined {
-  const recorded = ctx.getLastModel(sid)
-  const fromFrame = modelSwitchBaselineFromFrame(payload)
-  if (recorded && recorded.provider === readString(payload, 'provider') && recorded.modelId === readString(payload, 'modelId')) return recorded
-  if (fromFrame) ctx.applyEntryFrame(sid, syntheticModelChangeEntry(fromFrame, timestamp))
-  return fromFrame ?? recorded
-}
-
-/**
- * 切换行插入位：末位流式 assistant 之前（pi 对流式中的 assistant 要到 message_end 才落
- * entry，切换 entry 落在该 assistant 之前——live 数组序与重放侧文件序同位，live ≡ reload
- * 含位置）；遇到 user 锚或无流式 assistant = append（文件序天然同位）。
- */
-function modelSwitchInsertIndex(messages: Message[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m?.role === 'user') break
-    if (m?.role === 'assistant' && m.status === 'streaming') return i
-  }
-  return messages.length
-}
-
 const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> = {
   // ── 主流式生命周期（chunk 创建/收尾 + isGenerating 派生）──
   'message.message_start': (ctx, sid, payload) => {
@@ -440,7 +325,9 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 不再是任何机制的工作前提。store 侧 queueStates 分区与其清理方法已随 u5a 退役（删除）
     // （store.ts 不在 u3b 领地）。
     const prev = messages.value.get(sid)?.value ?? []
-    const messageId = readString(payload, 'messageId') ?? `a-${randomUuid()}`
+    // [chat-log T-a1] key = runtime 分配的 live key（新契约）；messageId = 旧字段名（interpreter
+    // currentMessageId，兼容期保留——同值双发或旧 runtime 单发，两者读序不敏感）。
+    const messageId = readString(payload, 'key') ?? readString(payload, 'messageId') ?? `a-${randomUuid()}`
     // [D1 回放重复防御] 同 id 气泡已存在 → 复用该气泡不 append（同源重复帧：订阅失败
     // 重订的全量回放 / 重连回拉重叠段——两次投递都来自 runtime 消息流，messageId 相同）。
     // 查重命中仅跳过 append：不改已有气泡 status（已终结保持终态——sealed guard 使后续
@@ -464,6 +351,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     }
     // 空窗结束：clearPendingSend（接管 dispatching 语义）
     clearPendingSend(sid)
+    // [chat-log T-a2] 回合级在途置位（design.md「回合级在途派生点改源」表第 1 行）：首个
+    // message_start（assistant 占位）= 本回合开始产出；复位统一走 finalizeSession
+    // （turn_complete 记录 / 旧 message.complete 过渡期兼容收尾的单一出口）
+    ctx.setTurnInFlight(sid, true)
     // 重试指示提前终结：pi 的 auto_retry_end(success) 在 assistant message_end 才发
     // （agent-session.js message_end 分支），若只等它，重试横幅会挂满整个新流的输出期。
     // 「重试后的新 assistant 流已开始产出」是重试请求成功的确定性事实，此处即清
@@ -477,44 +368,24 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     }
   },
 
-  'message.complete': (ctx, sid, payload) => {
-    const { messages, finalizeSession } = ctx
-    const prev = messages.value.get(sid)?.value ?? []
-    // [b05 候选1 收敛] stopReason→reason 与 errorMessage 提取走 deriveTerminalFrameParams
-    // 单映射（与 dispatch 安全网共用；原先 handler 内独立推导一套）。
-    const { reason, errorText: errorMessage } = deriveTerminalFrameParams('message.complete', payload)
-    const isErrorStop = reason === 'error'
-    // [chat-flow-consistency 缺陷 1 方案 B] willRetry=true = pi 自动重试的中间失败、回合并
-    // 未结束（attempt 级终态）：走「attempt 收尾」路径——消息级定格、**不调** finalizeSession、
-    // 不追加 error 气泡、不把 streaming 气泡 error 化（错误文案只住 RetryIndicator 横幅，
-    // 单点分工不双显）。截断提示（缺陷 7）同样不触发——中间失败无终态呈现。
-    if (isErrorStop && readBool(payload, 'willRetry')) {
-      finalizeAttemptAssistant(messages, sid)
-      return
-    }
-    // [fix-chat-flow-stuck C-3] 非 abort 回合终态置位「已见自然终态」标记（normal/error 均
-    // 是回合终态——error 后迟到的 aborted 同样不该追加「回复尚未开始」提示；attempt 级
-    // willRetry 早退在上面，不置位）。
-    if (reason !== 'aborted') markNaturalTurnEnd(sid)
-    // streaming 气泡终态 patch + 秒败兜底 + 提示行（见 finalizeCompleteStreamingBubbles）
-    finalizeCompleteStreamingBubbles(ctx, sid, payload, prev, {
-      reason,
-      isErrorStop,
-      errorMessage,
-      finalContent: readString(payload, 'content'),
-    })
-    // 统一收尾（finalizeSession 幂等：entity 已改则 no-op，只清 pendingSend + timer）
-    // 此处 message status 已改终态 → finalizeSession 内走「只补 toolCall 收尾」分支。
-    // [steer-bubble u2 / D4 → u3b/D10 修订] abort 只清 inflight（在 finalizeSession 之外显式
-    // 做——finalizeSession 是通用收尾，normal/error 不清）。D10：abort 不取消未送达消息——
-    // 内核 queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动），本清零只是确认
-    // 基线复位：已显示未确认条目的 message_end 仍会到达，送达回执（① 标记匹配）按派生视图
-    // 命中消费，② 纯计数兜底见 0 钳制 no-op，不会吞掉后续投递的确认。
-    if (reason === 'aborted') {
-      ctx.clearInflight(sid)
-    }
-    finalizeSession(sid, reason)
-  },
+  'message.complete': finalizeTurnEffect,
+
+  // [chat-log T-a2] 回合级终态记录（design.md 改源表第 9 行 / api.md 协议帧表）：实现体
+  // 归位 effects/complete-streaming.ts（回合终态段同职责聚合——reason 映射 / willRetry
+  // 分流 / isInterrupted 派生 / finalizeTurnEffect 复用）。
+  'message.turn_complete': turnCompleteEffect,
+
+  // [chat-log T-a2] 块闭合全量体记录（api.md 协议帧表）：实现体归位 effects/block-close.ts
+  //（registry 只留接线，complete-streaming / finalized-rebuild 同款拆出先例——max-lines 红线）。
+  'message.block_end': blockEndEffect,
+  // [chat-log perf-batch] 每 event-loop 拍一帧的增量批（transient 不进日志；records 段由
+  // runtime 侧另走 record 通道，本帧只承载 deltas / progress）。实现体归位
+  // effects/delta-batch.ts（偏移门控 + chunks 链表 + 单次 commit 的单点）。
+  'message.delta_batch': deltaBatchEffect,
+
+  // [chat-log T-b2] taiji 自产提示行记录（api.md 协议帧表 message.notice 行）：实现体归位
+  // effects/notice-record.ts（notice 记录的投影单点——kind → systemNotice 映射 + key 幂等）。
+  'message.notice': noticeRecordEffect,
 
   // [b05 候选1 收敛] error / stream_error 原 19 行/个的近似复制 handler 收敛为
   // terminalErrorEffect 参数化骨架；错误字段来源与字面量兜底差异由参数表达。
@@ -522,54 +393,60 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
 
   'message.stream_error': terminalErrorEffect('message.stream_error', 'Stream error'),
 
-  // B1（PR#86 review）：非终结性提示通道，与 stream_error 物理隔离——仅追加 system
+  // B1（PR#86 review）：非终结性提示通道，与 stream_error 物理隔离——只追加 system
   // 提示消息，不调 finalizeSession，session 保持 streaming 态。两个生产者：ping 探测
   // 的 pi 静默卡死 WARN（120s 无活动，pi 可能只是慢，130s 后恢复产出）与 EventAdapter
   // 的单帧翻译失败提示（MF-1-13：pi 流继续、turn 可能照常成功，失败帧不可终结 turn）。
-  // [W2 fix-chat-flow-order D4] liveOnly 标记（stream_warn 的写入点；另一 liveOnly 写点
-  // = store.appendRespawnNotice 恢复提示条）：stream_warn 是 taiji runtime
-  // 自产提示，pi 无对应 entry、重开即消失——无 entry 可构故不 entry 化（直插即本类
-  // 消息的正确入流路径），分组层据此归 turn 内 notice（不切断 turn，W3 消费），不参与
-  // 「live ≡ reload」等价性断言。
-  'message.stream_warn': (ctx, sid, payload) => {
-    const { messages } = ctx
-    const warnContent = readString(payload, 'content') ?? '长时间无响应'
-    const prev = messages.value.get(sid)?.value ?? []
-    commitMessages(messages, sid, [
-      ...prev,
-      { id: `s-${randomUuid()}`, role: 'system', content: warnContent, status: 'complete', timestamp: Date.now(), liveOnly: true },
-    ])
+  // [chat-log T-b2] liveOnly 直插点已删除：stream_warn 是 taiji runtime 自产提示，新设计
+  // 由 runtime 同时产 `message.notice{kind:'stream-warn'}` 记录帧（T-b2 双发期），投影归
+  // effects/notice-record.ts——随 records 回放可达，切回 / 重连后仍在（原 liveOnly 行
+  // 重开即消失）。本帧保留至 perf-batch / 后续枝退役（托管定稿双发期同款处理）。
+  'message.stream_warn': () => {
+    // 投影由 notice 记录承担；本帧在双发期内不再直插（防同一提示两行）。
   },
 
   // ── 文本流（纯 chunk 更新，不翻 lifecycle flag）──
   'message.text_delta': (ctx, sid, payload) => {
-    // [D-010 sealed] finalizeSession 后晚到 delta 幂等丢弃（guard 在骨架 helper 内）
+    // [chat-log T-a2] 块级门控：text 块闭合（所属消息 message_end 已应用 = textFinalized，
+    // 或该块 block_end 已应用）→ 晚到 delta 幂等丢弃（gate 在骨架 helper 内）
+    // [chat-log perf-batch] 逐条路径与批路径共用同一分块链表（textChunks + len），偏移锚
+    // 由 runtime 的 `from` 提供——legacy 帧补上该字段后同样可按 `block.len === from` 门控
+    // （F-2026-11-30-1 的根治点：陈旧 delta 不再错落到末位 assistant）。
     const delta = readString(payload, 'delta') ?? ''
     const contentIndex = readNumber(payload, 'contentIndex')
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    const from = readNumber(payload, 'from')
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       // 首个 text_delta push text 块到 contentBlocks（幂等：已含 text 块则不重复 push）。
       // 插入位置按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
       const prevBlocks = m.contentBlocks ?? []
       const contentBlocks = prevBlocks.some((b) => b.type === 'text')
         ? prevBlocks
         : insertContentBlockByIndex(prevBlocks, { type: 'text', refId: 'text', ...(contentIndex !== undefined ? { contentIndex } : {}) } satisfies ContentBlock)
-      return { ...m, content: m.content + delta, contentBlocks }
+      // 偏移门控：runtime 带了 from 才启用（旧 runtime 无该字段 → 缺省 append，保持现状）。
+      const existing = typeof m.content === 'string' ? m.content : ''
+      const block = m.textChunks ?? initialChunks(existing)
+      if (from !== undefined && block.len !== from) return undefined
+      const chunks = [...block.chunks, delta]
+      const textChunks = { chunks, len: block.len + delta.length }
+      return { ...m, content: joinBlockChunks(textChunks), contentBlocks, textChunks }
     })
   },
 
   // ── thinking 流（折进 trace，W05 endTime）──
   'message.thinking_start': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 块级门控：所属消息已定稿（message_end 应用）→ 晚到 start 丢弃
     const blockId = readString(payload, 'thinkingId') ?? `th-${randomUuid()}`
     const contentIndex = readNumber(payload, 'contentIndex')
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       // [chat-flow-consistency D3 规则 6] 同 thinkingId 幂等：重复 start 不重复建块
       // （生产实例 P3a 重复思考的伴随防御——重复投递的 start 造出第二段逐字相同思考；
       // GLM 空思考条目轮的定稿前可见窗口由定稿重建收敛，本条只缩小窗口，正确性不依赖它）。
       // fallback 随机 id 恒不在场，查重天然不影响缺省分支。
       const prevThinking = m.thinking ?? []
       if (prevThinking.some((t) => t.id === blockId)) return undefined
-      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: Date.now() }]
+      // [chat-log perf-batch] contentIndex 写进块本体：delta_batch 按 (key, contentIndex)
+      // 定位块，UI 侧才能用同一个三元组发 body.subscribe（P4 思考链按需拉正文）。
+      const thinking = [...prevThinking, { id: blockId, content: '', collapsed: true, startTime: Date.now(), ...(contentIndex !== undefined ? { contentIndex } : {}) }]
       // push 到 contentBlocks（refId 复用 blockId，防两处分别 randomUUID 断链）。
       // 按 contentIndex 有序插入（§11 检查点 3），无 index 时退化为 append。
       const contentBlocks = insertContentBlockByIndex(m.contentBlocks ?? [], { type: 'thinking', refId: blockId, ...(contentIndex !== undefined ? { contentIndex } : {}) } satisfies ContentBlock)
@@ -578,10 +455,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.thinking_end': (ctx, sid) => {
-    // [D-010 sealed]
-    // W05-A：给最后 ThinkingBlock 设 endTime（字段已存在 message.ts:30）。
+    // [chat-log T-a2] 块级门控：所属消息已定稿 → 晚到 end 丢弃（闭合标记由 block_end /
+    // message_end 权威体承载）； endTime 写入即本块闭合标记（thinking_delta 据此门控）。
     // payload 仅 {sessionId}（event-adapter thinking_end 不带额外字段）。
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = m.thinking
       if (!thinking || thinking.length === 0) return undefined // 空 thinking：不落盘（原 return 语义）
       const nextThinking = [...thinking]
@@ -591,20 +468,37 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.thinking_delta': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 块级门控：所属消息已定稿 → 丢弃（gate）；目标块自身已闭合
+    //（endTime，thinking_end / block_end{thinking} 写入）或不存在 → no-op 不 commit
+    // [chat-log perf-batch] 与批路径共用分块链表（chunks + len + 单点 join）；偏移锚由
+    // runtime 的 `from` 提供（F-2026-11-30-1）。
     const delta = readString(payload, 'delta') ?? ''
-    updateStreamingAssistant(ctx, sid, findLastAssistantIndex, (m) => {
+    const from = readNumber(payload, 'from')
+    const contentIndex = readNumber(payload, 'contentIndex')
+    updateAssistantBlock(ctx, sid, findLastAssistantIndex, (target) => target.textFinalized !== true, (m) => {
       const thinking = [...(m.thinking ?? [])]
-      const last = thinking[thinking.length - 1]
-      if (last) thinking[thinking.length - 1] = { ...last, content: last.content + delta }
-      // last 不存在时仍写回 thinking（可能 undefined → []）——原实现同语义（无条件 commit）
+      let at = -1
+      if (contentIndex !== undefined) {
+        const anchor = (m.contentBlocks ?? []).find((b) => b.type === 'thinking' && b.contentIndex === contentIndex)
+        if (anchor !== undefined) at = thinking.findIndex((t) => t.id === anchor.refId)
+      }
+      if (at < 0) at = thinking.length - 1
+      const last = thinking[at]
+      if (!last || typeof last.endTime === 'number') return undefined
+      const block = last.chunks ?? initialChunks(last.content)
+      if (from !== undefined && block.len !== from) return undefined
+      const chunks = [...block.chunks, delta]
+      const nextBlock = { chunks, len: block.len + delta.length }
+      thinking[at] = { ...last, chunks: nextBlock, content: joinBlockChunks(nextBlock) }
       return { ...m, thinking }
     })
   },
 
   // ── tool_call 流（ID 锚定，W05 detail；[W21] 输入换 entry 形态）──
   'message.tool_call_start': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 不受块闭合门控（C#9：工具执行晚于 assistant message_end——规则 2
+    // 退役后属主气泡在 start 到达时通常已 complete）；防复活约束保留：已终态条目不倒退
+    //（update 内幂等）+ 锚点终态防复活（locateToolCallHost ②）。
     // [W21] 输入从直译平铺 payload 改为 toolCall entry 形态（event-adapter 翻译时重构，
     // interpreter 补 contentIndex/messageId 锚点）。
     // [坏 entry 静默丢弃 → 见文件头「行为等价性」设计裁决；构造点 = event-adapter tool-call-start]
@@ -627,7 +521,7 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // 权威 input/toolName——hook 改写后值）；已终态（end 已回填）不倒退（attachRunningToolCall
     // 同款判定先例：有 output 或 status error 即终态保持）。
     const anchorMessageId = typeof entry.messageId === 'string' ? entry.messageId : undefined
-    updateStreamingAssistant(ctx, sid, (prev) => locateToolCallHost(prev, callId, anchorMessageId), (m) => {
+    updateAssistantBlock(ctx, sid, (prev) => locateToolCallHost(prev, callId, anchorMessageId), () => true, (m) => {
       const existingCalls = m.toolCalls ?? []
       const existing = existingCalls.find((c) => c.id === callId)
       if (existing && (existing.output !== undefined || existing.status === 'error')) return undefined
@@ -727,7 +621,8 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
     // status（streaming 保持到回合级 message.complete 统一收尾——sealed guard 与后续消息
     // 定位依赖 streaming 态）。
     if ((entry as PiMessageEntry).message?.role === 'assistant') {
-      rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'messageId'))
+      // [chat-log T-a1] 锚点读序同 message_start：key（新契约）优先，messageId（旧名）兼容。
+      rebuildAssistantOnFinalize(ctx, sid, entry as PiMessageEntry, readString(payload, 'key') ?? readString(payload, 'messageId'))
     }
     // [steer-bubble u1 / D1+D2] 路径 2：user role 的投递确认/兜底消费（reducer 喂入无条件
     // 保留在前——路径 2 只是 overlay 显示侧的补充裁决，异常路径不阻断权威喂入）。确认命中
@@ -754,25 +649,33 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   },
 
   'message.tool_call_update': (ctx, sid, payload) => {
-    // [D-010 sealed]
+    // [chat-log T-a2] 工具尾窗门控（C#9）：该工具 tool_call_end（或所属
+    // message_end{toolResult} reducer 回填）已应用（toolCall 状态非 running）→ 晚到
+    // update 幂等丢弃；工具执行晚于 assistant message_end，不受「块闭合即拒」约束。
     // W05-A：Extension 工具调用进度更新。event-adapter tool_execution_update
     // 生产端只发 detail（string | object），消费对齐生产端（不臆造 progress）。
     const callId = readString(payload, 'toolCallId')
     if (!callId) return
     // ID 锚定（见 tool_call_end 注释），避免乱序命中错误 message。
-    updateStreamingAssistant(ctx, sid, (prev) => findToolCallOwner(prev, callId), (m) => {
-      const detail = readDetail(payload, 'detail')
-      // [bash-running-stream-output U2] running 态流式输出复用 ToolCall.output/outputRaw：
-      // 条件写入（字段缺省不触碰既有值）；readString 对非字符串返回 undefined 天然降级。
-      const output = readString(payload, 'output')
-      const outputRaw = readString(payload, 'outputRaw')
-      const toolCalls = (m.toolCalls ?? []).map((c) =>
-        c.id === callId
-          ? { ...c, detail, ...(output !== undefined && { output }), ...(outputRaw !== undefined && { outputRaw }) }
-          : c,
-      )
-      return { ...m, toolCalls }
-    })
+    updateAssistantBlock(
+      ctx,
+      sid,
+      (prev) => findToolCallOwner(prev, callId),
+      (target) => target.toolCalls?.find((c) => c.id === callId)?.status === 'running',
+      (m) => {
+        const detail = readDetail(payload, 'detail')
+        // [bash-running-stream-output U2] running 态流式输出复用 ToolCall.output/outputRaw：
+        // 条件写入（字段缺省不触碰既有值）；readString 对非字符串返回 undefined 天然降级。
+        const output = readString(payload, 'output')
+        const outputRaw = readString(payload, 'outputRaw')
+        const toolCalls = (m.toolCalls ?? []).map((c) =>
+          c.id === callId
+            ? { ...c, detail, ...(output !== undefined && { output }), ...(outputRaw !== undefined && { outputRaw }) }
+            : c,
+        )
+        return { ...m, toolCalls }
+      },
+    )
   },
 
   // ── Bash 执行（W1 fix-chat-flow-order：bashStart 写 ephemeral executingBash 不建消息项；
@@ -822,71 +725,10 @@ const messageEffects: Partial<Record<ServerMessageType, MessageEffectHandler>> =
   // 运行态语义未用：streaming/complete/error 是消息生命周期（finalizeSession 收尾），
   // 与 message.status 运行过程态正交（§3.3.6 死代码清理，原空 handler 删除）。
 
-  'message.modelSwitch': (ctx, sid, payload) => {
-    // 模型切换（chat-flow-v2 msw-live）：runtime 帧 → 合成 model_change entry 喂与回放同一个
-    // reducer（compaction 的 cmp-<uuid> 同款范式）。不走 applyEntryFrameWithOverlay：切换行的
-    // 派生依赖前置 state（上一生效模型），在空 state 上派生恒为「只记基线」不出行。基线取值
-    // 优先序见 resolveModelSwitchBaseline（帧带 previous* 时以帧为权威前置值，帧缺才回退权威
-    // state——断连重连对账只刷渲染列表不喂 reducer，recorded 可能落后于文件事实）。timestamp
-    // 缺省用客户端时钟。
-    const provider = readString(payload, 'provider')
-    const modelId = readString(payload, 'modelId')
-    if (!modelId) return
-    const ts = payload['timestamp']
-    const timestamp = new Date(typeof ts === 'number' ? ts : Date.now()).toISOString()
-    const baseline = resolveModelSwitchBaseline(ctx, sid, payload, timestamp)
-    const entry = syntheticModelChangeEntry({ provider, modelId }, timestamp)
-    ctx.applyEntryFrame(sid, entry)
-    const derived = applyEntry(
-      baseline ? { ...createInitialChatViewState(), lastModel: baseline } : createInitialChatViewState(),
-      entry,
-    )
-    if (derived.messages.length === 0) return
-    const prev = ctx.messages.value.get(sid)?.value ?? []
-    // 插入位判定（流式中切 vs append）见 modelSwitchInsertIndex 注释
-    const next = [...prev]
-    next.splice(modelSwitchInsertIndex(prev), 0, ...derived.messages)
-    commitMessages(ctx.messages, sid, next)
-  },
-
-  'message.compactionSummary': (ctx, sid, payload) => {
-    // [W6 fix-chat-flow-order] compaction 双路径收尾（最后一个未 entry 化的 live 消息类型）。
-    // 判定依据（0.84.1 dist 实测）：帧数据源 = runtime event-interpreter 从 pi compaction_end
-    // 事件 result 提取 { summary, tokensBefore, timestamp }（event-interpreter handleCompactionEnd），
-    // 与 pi 落盘 compaction entry 同源同值——agent-session 手动（:1441 appendCompaction）与 auto
-    //（:1670）两路都在 emit compaction_end 前以同一批局部变量先落盘（session-manager
-    // appendCompaction，summary/tokensBefore 同值）。帧字段足以构造 PiCompactionEntry →
-    // 改直插为构造 entry → applyEntryFrame（user/bash/custom 同款范式），reducer 的 compaction
-    // case（apply-entry）自此 live/reload 共用——「live ≡ reload」全类型构造性成立
-    // （等价性断言见 apply-entry-merged.test.ts 的 apply-entry-equivalence 合并节与
-    // effects/__tests__/effect-types.test.ts）。
-    //
-    // 已知窄差异（D2 closure 已消灭，登记 data-source-registry #7 例外④销案）：interpreter 曾
-    // 只在 result.summary 真值时发帧（`if (r.summary)` 门），summary 缺失的 compaction live 无
-    // 消息、重开有 fallback 行——现恒发帧（summary 缺省透传），两侧同走 reducer fallback
-    // 「上下文已压缩」（等价性断言 E4b/E4c，含空串形态）。
-    //
-    // entry 注入两个异源字段（customStart 同款，差异归一见等价性测试）：id 客户端生成
-    // `cmp-<uuid>`（重开侧为 pi uuidv7 entry id——id 值异源属 W21 已裁决差异类）；timestamp
-    // 客户端时钟（帧 timestamp ?? Date.now() → ISO；重开侧为 pi 落盘时刻，差值为投递延迟）。
-    const summary = readCompactionSummary(payload)
-    const entry: PiCompactionEntry = {
-      type: 'compaction',
-      id: `cmp-${randomUuid()}`,
-      parentId: null,
-      timestamp: new Date(summary.timestamp ?? Date.now()).toISOString(),
-      ...(summary.summary !== undefined && { summary: summary.summary }),
-      ...(summary.tokensBefore !== undefined && { tokensBefore: summary.tokensBefore }),
-    }
-    // 权威喂入 + overlay 派生视图 + commit（骨架 helper）：compaction 派生视图不依赖前置 state
-    //（reducer compaction case 无条件 append），空 state 派生即本条消息。
-    applyEntryFrameWithOverlay(ctx, sid, entry)
-  },
-
   'message.branchSummary': (ctx, sid, payload) => {
     // [D13 renderer-deepening] branchSummary live entry 化（该设计第二处有意行为变化）：
     // 原直插 Message（fallback 文案 'Branched'）改为构造 branch_summary entry 走
-    // applyEntryFrame + overlay 派生视图（compactionSummary W6 同款范式）——live 与 reload
+    // applyEntryFrame + overlay 派生视图（customStart 同款范式）——live 与 reload
     // 共用 reducer 的 branch_summary case，fallback 收敛为 reducer 语义 `rawSummary ?? ''`
     // （live 'Branched' 字面 fallback 放弃；此前 live 显示 'Branched'、重开派生视图为空串的
     // 行为不一致消灭）。等价性断言见 __tests__/branch-summary-equivalence.test.ts

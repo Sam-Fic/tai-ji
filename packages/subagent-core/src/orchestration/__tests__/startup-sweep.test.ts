@@ -360,8 +360,8 @@ describe("startupSweep 枚举换源三形态（[D16⑥] 检查点 8）", () => {
 // 场景 3 单元级断言（kill -9 重启 → 合并清点）：run 收编与 record 失联清点在同一
 // startupSweep 入口完成。判定全事实无时间窗：
 //   - 候选枚举 = manifest 快照在途形态（executionStatus=running——快照通道，禁全量 fold）；
-//   - 命中确认 = 事件流停在「轮在途」形态（轮收条未写）；
-//   - 命中处置 = 失联轮收条补写（interrupted-by-restart + swept 附注）+ manifest
+//   - 命中确认 = 事件流停在「回合在途」形态（回合落定未写）；
+//   - 命中处置 = 失联回合落定补写（interrupted-by-restart + swept 附注）+ manifest
 //     快照刷新（executionStatus=idle + 收编停因——占用判据与计数摘除）；
 //   - pending 结清 lost 的发射位 = session reattach 侧对账 sweep（runtime 进程无
 //     appendEntry 通道）——判据事实位断言在 logger-quiet-suite.test.ts 的 sweep-binding
@@ -425,14 +425,14 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       startedAt: Date.now() - 60_000,
     });
     await stream.append(id, {
-      type: "record-round-started",
+      type: "record-execution-started",
       ts: Date.now() - 10_000,
       round: 0,
       epoch: 0,
     });
     if (endWithReceipt) {
       await stream.append(id, {
-        type: "record-round-idle",
+        type: "record-execution-idle",
         ts: Date.now() - 5_000,
         round: 1,
         stopReason: "completed",
@@ -451,7 +451,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       .split("\n")
       .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  it("场景 3 主路径：manifest 在途 + 轮收条未写 → 失联轮收条补写 + manifest 快照摘除 + 无时间窗（末帧距今 10s 照常清点）", async () => {
+  it("场景 3 主路径：manifest 在途 + 回合落定未写 → 失联回合落定补写 + manifest 快照摘除 + 无时间窗（末帧距今 10s 照常清点）", async () => {
     const recordsDir = makeRecordsDir("sid-records-fixture");
     const id = "sa-sweep-orphan";
     seedManifest(recordsDir, id, "running");
@@ -466,12 +466,12 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     const manifest = readManifest(recordsDir, id);
     expect(manifest.executionStatus).toBe("idle");
     expect(manifest.stopReason).toBe("interrupted-by-restart");
-    // 失联轮收条：停因复用 interrupted-by-restart + 清点附注（swept 标记 + evidence）。
-    const idle = readEvents(recordsDir, id).find((e) => e.type === "record-round-idle");
+    // 失联回合落定：停因复用 interrupted-by-restart + 清点附注（swept 标记 + evidence）。
+    const idle = readEvents(recordsDir, id).find((e) => e.type === "record-execution-idle");
     expect(idle?.stopReason).toBe("interrupted-by-restart");
     expect(idle?.swept).toMatchObject({ at: expect.any(Number) });
     expect(String((idle?.swept as { evidence?: string })?.evidence)).toContain("manifest=");
-    // 轮计数 = 在途轮的轮终语义值（轮始帧 round 0 + 1）；统计 carry-forward 无前帧诚实 0。
+    // 回合计数 = 在途回合的回合结束语义值（回合开始帧 round 0 + 1）；统计 carry-forward 无前帧诚实 0。
     expect(idle?.round).toBe(1);
     expect(idle?.turns).toBe(0);
     // 反向断言：改动面 = manifest + 事件文件两件（session 文件零新增——禁触碰 pi 域）。
@@ -491,7 +491,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     );
   });
 
-  it("幂等：清点后二次启动扫描零重复（manifest 已 idle 不再命中）+ 半更新窗让位（收条已在不补写不覆写）", async () => {
+  it("幂等：清点后二次启动扫描零重复（manifest 已 idle 不再命中）+ 半更新窗让位（落定已在不补写不覆写）", async () => {
     const recordsDir = makeRecordsDir("sid-records-fixture");
     const id = "sa-sweep-idem";
     seedManifest(recordsDir, id, "running");
@@ -505,24 +505,24 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     expect(second.recordsSwept).toBe(0);
     expect(readEvents(recordsDir, id).length).toBe(eventsAfterFirst);
 
-    // 半更新窗：另一 record 事件流已停在轮终收条（孤儿自收尾、manifest 快照滞后
-    // running）——让位不补写（不覆写真实轮收条）。
+    // 半更新窗：另一 record 事件流已停在回合落定（孤儿自收尾、manifest 快照滞后
+    // running）——让位不补写（不覆写真实回合落定）。
     const lateId = "sa-sweep-late-receipt";
     seedManifest(recordsDir, lateId, "running");
     await seedEvents(recordsDir, lateId, true);
     const third = await startupSweep(() => agentRoot, log);
     expect(third.recordsSwept).toBe(0);
-    const lateReceipts = readEvents(recordsDir, lateId).filter((e) => e.type === "record-round-idle");
+    const lateReceipts = readEvents(recordsDir, lateId).filter((e) => e.type === "record-execution-idle");
     expect(lateReceipts).toHaveLength(1);
     expect(lateReceipts[0]?.stopReason).toBe("completed");
   });
 
-  it("reopen 后首个在途轮崩溃：轮计数 = 轮始帧 round + 1（不携带旧世代轮数）+ 上一收条统计 carry-forward", async () => {
+  it("reopen 后首个在途回合崩溃：回合计数 = 回合开始帧 round + 1（不携带旧世代回合数）+ 上一落定统计 carry-forward", async () => {
     const recordsDir = makeRecordsDir("sid-records-fixture");
     const id = "sa-sweep-reopened";
     seedManifest(recordsDir, id, "running");
-    // 帧序：created → round-started(0) → round-idle（旧世代累计 3 轮）→ reopened
-    //（round 归零载荷）→ round-started(0, epoch 1) → 崩溃（新世代首个在途轮）。
+    // 帧序：created → round-started(0) → round-idle（旧世代累计 3 回合）→ reopened
+    //（round 归零载荷）→ round-started(0, epoch 1) → 崩溃（新世代首个在途回合）。
     const stream = createRecordEventStream(() => recordsDir);
     await stream.append(id, {
       type: "record-created",
@@ -537,9 +537,9 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       mode: "background",
       startedAt: Date.now() - 60_000,
     });
-    await stream.append(id, { type: "record-round-started", ts: Date.now() - 50_000, round: 0, epoch: 0 });
+    await stream.append(id, { type: "record-execution-started", ts: Date.now() - 50_000, round: 0, epoch: 0 });
     await stream.append(id, {
-      type: "record-round-idle",
+      type: "record-execution-idle",
       ts: Date.now() - 40_000,
       round: 3,
       stopReason: "completed",
@@ -547,17 +547,17 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       totalTokens: 900,
     });
     await stream.append(id, { type: "record-reopened", ts: Date.now() - 30_000, epoch: 1, round: 0 });
-    await stream.append(id, { type: "record-round-started", ts: Date.now() - 20_000, round: 0, epoch: 1 });
+    await stream.append(id, { type: "record-execution-started", ts: Date.now() - 20_000, round: 0, epoch: 1 });
 
     const result = await startupSweep(() => agentRoot, log);
 
     expect(result.recordsSwept).toBe(1);
-    const idles = readEvents(recordsDir, id).filter((e) => e.type === "record-round-idle");
+    const idles = readEvents(recordsDir, id).filter((e) => e.type === "record-execution-idle");
     const swept = idles.at(-1);
-    // 轮终语义值 = 轮始帧 round 0 + 1（对齐 markRoundIdle 递增后落帧）——旧世代
-    // 轮终 round 3 不再泄漏进新世代收条。
+    // 回合结束语义值 = 回合开始帧 round 0 + 1（对齐 markRoundIdle 递增后落帧）——旧世代
+    // 回合结束 round 3 不再泄漏进新世代落定。
     expect(swept?.round).toBe(1);
-    // 上一收条统计 carry-forward（轮始不清统计——turns/tokens 沿旧收条值）。
+    // 上一落定统计 carry-forward（回合开始不清统计——turns/tokens 沿旧落定值）。
     expect(swept?.turns).toBe(9);
     expect(swept?.totalTokens).toBe(900);
     expect(swept?.stopReason).toBe("interrupted-by-restart");
@@ -591,7 +591,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
       expect(result.errors).toHaveLength(1);
       expect(result.errors[0]).toContain("EACCES");
       expect(log.error).toHaveBeenCalledTimes(1);
-      // record 半边：未被 run 侧故障连坐——在途 record 照常清点（失联收条 + 快照摘除）。
+      // record 半边：未被 run 侧故障连坐——在途 record 照常清点（失联落定 + 快照摘除）。
       expect(result.recordsSwept).toBe(1);
       const manifest = readManifest(recordsDir, id);
       expect(manifest.executionStatus).toBe("idle");
@@ -606,7 +606,7 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     }
   });
 
-  it("非候选：manifest 快照 idle（正常轮终/已清点）不进判定；损坏 manifest warn 跳过不炸", async () => {
+  it("非候选：manifest 快照 idle（正常回合结束/已清点）不进判定；损坏 manifest warn 跳过不炸", async () => {
     const recordsDir = makeRecordsDir("sid-records-fixture");
     seedManifest(recordsDir, "sa-idle-record", "idle");
     await seedEvents(recordsDir, "sa-idle-record", false);
@@ -619,6 +619,6 @@ describe("startupSweep 合并清点 record 半边（subagent-observability §3.3
     // 损坏快照 warn 留痕（不虚构在途判定），不放大为启动失败。
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("sa-broken.json"));
     // idle record 零写入（不在候选，事件流原样）。
-    expect(readEvents(recordsDir, "sa-idle-record").every((e) => e.type !== "record-round-idle")).toBe(true);
+    expect(readEvents(recordsDir, "sa-idle-record").every((e) => e.type !== "record-execution-idle")).toBe(true);
   });
 });

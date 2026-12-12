@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-subagent-cli
 
+## 0.9.2
+
+### Patch Changes
+
+- ff2ac33ae: chore: refresh dependency range (triggered by @zhushanwen/subagent-engine-sdk@0.14.1 → @zhushanwen/subagent-engine-sdk@0.15.0)
+
 ## 0.9.1
 
 ### Patch Changes

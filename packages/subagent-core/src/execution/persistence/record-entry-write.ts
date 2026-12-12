@@ -11,7 +11,7 @@ import type {
   SubagentRecordSettledEntryData,
 } from "./record-entry.ts";
 import type { StopReason } from "../domain/record-types.ts";
-import type { ExecutionRecord, SubagentModelSource } from "../domain/record-model.ts";
+import type { RecordExecutionState, SubagentModelSource } from "../domain/record-model.ts";
 import type { ManifestRecord } from "./manifest-store.ts";
 import type { RecordEventFoldState, RecordEventInput } from "./record-events.ts";
 import type { SubagentRecord } from "../assembly/types.ts";
@@ -47,7 +47,7 @@ export function toRegisteredEntryData(
   };
 }
 
-/** v2 终态条目构造载荷（终局写点共用输入范围——ExecutionRecord 的统计/终局域字段子集）。 */
+/** v2 终态条目构造载荷（终局写点共用输入范围——RecordExecutionState 的统计/终局域字段子集）。 */
 export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态条目构造载荷契约——自 record-store-terminal 原样搬迁（拆文件非新抽象），读侧消费 = record-store-rounds
   id: string;
   status: string;
@@ -67,10 +67,10 @@ export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态�
 }
 
 /**
- * ExecutionRecord → SettledEntrySource 映射（终局写点共用：容器终局写点与
+ * RecordExecutionState → SettledEntrySource 映射（终局写点共用：容器终局写点与
  * face 缺省分支同款消费——条目范围独立于事件流工作时载荷构造单源）。
  */
-export function settledEntrySourceOf(record: ExecutionRecord): SettledEntrySource {
+export function settledEntrySourceOf(record: RecordExecutionState): SettledEntrySource {
   return {
     id: record.id,
     status: record.status,
@@ -243,7 +243,7 @@ export function buildEntryOnlyOrphanSettledEntry(
   };
 }
 
-/** 收编产物的 record-settled 帧（统计终值取 fold 轮终快照、缺帧诚实 0——判定半边在容器）。 */
+/** 收编产物的 record-settled 帧（统计终值取 fold 回合结束快照、缺帧诚实 0——判定半边在容器）。 */
 export function buildAdoptedSettledEvent(
   fold: RecordEventFoldState,
   id: string,
@@ -287,7 +287,7 @@ export function buildAdoptedManifestProjection(
     slug: identity.slug,
     ...(bound !== undefined ? { engine: bound.engine } : {}),
     ...(bound !== undefined ? { engineHandle: bound.engineHandle } : {}),
-    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记账随收编派生视图下行（identity created 帧承载
+    // [H2 W1 / D3 缺陷五] 来源身份与覆盖记录随收编派生视图下行（identity created 帧承载
     // 身份、fold 承载覆盖——收编的 workflow 成员对 run 级查询保持可见）。
     ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),
@@ -311,7 +311,7 @@ export function buildAdoptedManifestProjection(
 
 /** record-created 帧载荷（register 写点——D3 表行 1 身份域全量）。 */
 export function buildCreatedEventPayload(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
 ): RecordEventInput {
   return {
     type: "record-created",
@@ -349,7 +349,7 @@ export function isBoundSignatureUnchanged(
   bound: { sessionFile: string; engine: string; engineHandle: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string } } | undefined,
   sessionFile: string | undefined,
   engine: string | undefined,
-  engineHandle: ExecutionRecord["engineHandle"],
+  engineHandle: RecordExecutionState["engineHandle"],
 ): boolean {
   if (bound === undefined) return false;
   const normEngine = engine ?? "pi";
@@ -363,7 +363,7 @@ export function isBoundSignatureUnchanged(
 
 /** record-bound 帧载荷（spawn 回填——引擎域归一形态同签名对比）。 */
 export function buildBoundEventPayload(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
 ): RecordEventInput {
   return {
     type: "record-bound",
@@ -379,7 +379,7 @@ export function buildBoundEventPayload(
 
 /** record-settled 帧载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
 export function buildSettledEventPayload(
-  record: ExecutionRecord,
+  record: RecordExecutionState,
   endedAt: number,
 ): RecordEventInput {
   return {

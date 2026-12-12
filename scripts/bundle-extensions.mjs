@@ -67,6 +67,7 @@ import { PACKAGE_ASSET_DIRS } from "./lib/staged-asset-dirs.mjs";
 import {
 	assertNoPiEnvAdmissionGuard,
 	collectPiEnvAdmissionGuardViolations,
+	findPiEnvAdmissionGuardMarker,
 } from "./lib/pi-env-admission-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -197,6 +198,24 @@ const PERMISSION_WASM = [
  *   语义与 packages/subagent-core/src/orchestration/__tests__/
  *   review-fix-loop-scriptpath-failfast.test.ts 的既有探针族同构，对象换成 staged 副本。
  */
+/** 守望 CLI 源码入口与 staged 产物名（SSOT = 扩展包内 quota-watch-constants.ts 的
+ * QUOTA_WATCH_CLI_FILENAME——脚本侧不 import TS，产物文件名字面量三处登记：TS 常量 +
+ * 本脚本 QUOTA_WATCH_CLI_OUTFILE + verify-staged-extensions.mjs EXTENSION_CLI_PRODUCTS。
+ * 本构建与 verify-staged 的成对校验只拦「mjs 两侧登记的产物文件在 staged 存在」，TS 侧
+ * 改值不会在此变红——三处一致性由 quota-watch-protocol-parity.test.ts ④ 源文本对拍
+ * 拦截，改任一处须三处同 commit 同步）。 */
+const QUOTA_WATCH_CLI_ENTRY = join(
+	REPO_ROOT,
+	"extensions",
+	"universal",
+	"provider-aggregation",
+	"src",
+	"quota-watch",
+	"cli",
+	"cli-main.ts",
+);
+const QUOTA_WATCH_CLI_OUTFILE = join(STAGED_ROOT, "pi-provider-aggregation", "quota-watch-cli.js");
+
 const SUBAGENT_CORE_WORKFLOWS_DIR = join(REPO_ROOT, "packages", "subagent-core", "workflows");
 const WORKFLOW_DIR_PACKAGES = new Set(["subagent-workflow"]);
 
@@ -294,8 +313,8 @@ async function copyBinDir(srcDir, outDir, extraAssets) {
 }
 
 // 按包名 short 分发的特殊资产拷贝（顺序敏感：permission → workflows → agents →
-// templates → bin，与 extraAssets 汇总顺序及 fail-fast 先后一致）。templates / bin
-// 条目是否拷贝由共享登记表驱动（PACKAGE_ASSET_DIRS[short] 含对应目录名即拷，MF-1-17）
+// templates → bin，与 extraAssets 汇总顺序及 fail-fast 先后一致）。templates /
+// bin 条目是否拷贝由共享登记表驱动（PACKAGE_ASSET_DIRS[short] 含对应目录名即拷，MF-1-17）
 async function copySpecialAssets(short, srcDir, outDir, extraAssets) {
 	if (short === "permission") await copyPermissionWasm(outDir, extraAssets);
 	if (WORKFLOW_DIR_PACKAGES.has(short)) await copyWorkflowDir(outDir, extraAssets);
@@ -414,6 +433,43 @@ async function bundleAllExtensions() {
 }
 
 /**
+ * 守望 CLI 专项构建（G7：扩展自带 CLI——单文件 ES 产物，staged 与 index.js 同目录随
+ * 应用打包；运行形态恒为本产物，TS 源码仅供类型检查）。与引擎包 build 同形态（独立
+ * build + 全量 inline），另有两点差异：
+ *  - 无别名：CLI 只 import 能力层包 @taiji/quota-fetchers，该包对 shared 仅走子路径
+ *    纯模块（quota-types / quota-presets，C-ext-31 禁入物不在依赖图内）——裸根别名
+ *    特例随能力下沉退役（quota-fetchers-layer 主干）。
+ *  - 产物名非 index.js：pi manifest 不引用它（loader 不加载），仅由扩展在 /quota-wait
+ *    时经执行器矩阵 spawn；因此 C-ext-31 门禁对其单独补扫（下方 findPiEnvAdmissionGuardMarker）。
+ */
+async function bundleQuotaWatchCli() {
+	console.log("");
+	console.log("=== bundle quota-watch CLI (provider-aggregation bundled watcher) ===");
+	const result = await build({
+		entryPoints: [QUOTA_WATCH_CLI_ENTRY],
+		bundle: true,
+		format: "esm",
+		platform: "node",
+		target: "node18",
+		sourcemap: true,
+		keepNames: true,
+		outfile: QUOTA_WATCH_CLI_OUTFILE,
+		logLevel: "warning",
+	});
+	const code = await readFile(QUOTA_WATCH_CLI_OUTFILE, "utf8");
+	const marker = findPiEnvAdmissionGuardMarker(code);
+	if (marker !== null) {
+		throw new Error(
+			`quota-watch CLI bundle contains pi-env admission guard marker (${marker}) — ` +
+				`引擎内核图里混入了 shared paths / runtime logger 依赖（C-ext-31 禁入物），查 CLI 的 import 链`,
+		);
+	}
+	const jsStat = await stat(QUOTA_WATCH_CLI_OUTFILE);
+	const warn = result.warnings.length ? ` (${result.warnings.length} warnings)` : "";
+	console.log(`  quota-watch-cli.js: ${fmtSize(jsStat.size)}${warn}`);
+}
+
+/**
  * 单包 staged 资产装配（build 之后的产物侧工作，与 esbuild 解耦）：
  * 特殊资产目录拷贝 + staged package.json + 文档 + manifest 资源目录 + 体积统计。
  */
@@ -514,6 +570,8 @@ async function main() {
 		console.log("");
 		console.log(`[hint] ${totalWarnings} esbuild warning(s) — 多为 tree-shaking 建议，详见上方输出`);
 	}
+
+	await bundleQuotaWatchCli();
 
 	await bundleEngines();
 

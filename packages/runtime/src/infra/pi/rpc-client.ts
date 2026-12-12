@@ -9,7 +9,7 @@ import { getDefaultModel, getProviderInstanceCredentialEnvNames } from './pi-pro
 import type { ProviderId } from '@taiji/shared'
 // B3 出站契约唯一构建器（U3 收尾点；实现本体在 @taiji/shared，此处走 runtime 门面）
 import { buildOutboundChildEnv } from '../spawn-env.js'
-import type { IPiEngine, PiSessionStats, PiBashResult, PiCommandInfo } from '../../services/ports/pi-engine.js'
+import type { IPiEngine, PiSessionStats, PiBashResult, PiCommandInfo, CrossSessionCustomMessagePayload } from '../../services/ports/pi-engine.js'
 import { createPiSessionLog, migratePiSessionLogTree, writePiCrashLog, captureMemorySnapshot, type PiSessionLog, type PiCrashContext } from '../logger.js'
 import { captureMachinePiSnapshotSection, collectUnifiedLogCorrelation } from '../crash-correlation.js'
 // pi 进程 RPC 公共层（@zhushanwen/pi-rpc；设计 docs/architecture/subagent-permanent-session-model.md
@@ -25,6 +25,7 @@ import { captureMachinePiSnapshotSection, collectUnifiedLogCorrelation } from '.
 // 业务 RPC（prompt/steer/bash/compact 等）永不携带墙钟超时（RL1 契约）。
 import {
   attachLfOnlyLineReader,
+  buildInternalCustomMessageParams,
   buildPiMainAgentArgs,
   buildPiOutboundEnv,
   buildPromptParams,
@@ -161,6 +162,8 @@ const STDERR_CRASH_MAX_BYTES = 1_000_000
 /** 错误消息 / exitCallback 载荷里的 stderr 尾部行数（展示路径，D4 后语义不变） */
 const STDERR_TAIL_LINES = 10
 const HOLDER_LOG_DATE_LENGTH = 10
+/** card-09-2 内部命令名（写侧注册在 extensions/taiji/host-internals；此处只读探测）。 */
+const CROSS_SESSION_SEND_COMMAND = '__taiji_cross_session_send__'
 
 /** pi stdout 行分帧等场景的未知值 → 字符串数组归一（非数组 / 非字符串元素一律丢弃）。 */
 function toStringArray(v: unknown): string[] {
@@ -1025,6 +1028,25 @@ export class RpcClient implements IPiEngine {
     // shared→pi ImageContent 的唯一组装点在公共包（pi 私有 type:'image' 不出本层）；
     // 空 images 归一化不传键（避免 pi 收到空数组），与改动前路径完全一致。
     return this.sendCommand('prompt', buildPromptParams({ message: content, images, streamingBehavior }))
+  }
+
+  /**
+   * card-09-2：跨会话 agent 文本经内部命令落 custom_message（pi 1.8.0 RPC 无原生命令）。
+   *
+   * fail-closed 在出站前：getCommands() 未命中 __taiji_cross_session_send__ 即抛错——
+   * 否则 /__... <base64> 会被 pi 当普通用户输入发进模型，来源标注与回执凭据全丢失。
+   * 命中后仅发 prompt 帧（不带 streamingBehavior）：扩展命令在 AgentSession.prompt()
+   * 内先于 streaming / 模型 / 压缩检查执行（dist/core/agent-session.js:1718-1734），
+   * 忙时投递由扩展侧 pi.sendMessage 的 deliverAs 分支承担。
+   */
+  async sendCustomMessage(payload: CrossSessionCustomMessagePayload): Promise<PiMessage> {
+    const commands = await this.getCommands()
+    if (!commands.some((c) => c.name === CROSS_SESSION_SEND_COMMAND)) {
+      throw new Error(
+        `[rpc] internal command ${CROSS_SESSION_SEND_COMMAND} not registered — refusing to send custom message (fail-closed)`,
+      )
+    }
+    return this.sendCommand('prompt', buildInternalCustomMessageParams(payload))
   }
 
   abort(): Promise<PiMessage> {

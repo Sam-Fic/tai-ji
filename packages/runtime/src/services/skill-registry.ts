@@ -90,13 +90,33 @@ const GLOBAL_KEY = '__global__'
 const WATCH_IGNORED = /(^|[\/\\])(node_modules|dist|build|\.git|\.next|coverage|out)([\/\\]|$)/
 
 /**
- * chokidar watcher 配置（全局 + 项目级共用，原生事件驱动）。
+ * chokidar 轮询间隔（ms）——darwin watcher 生效（见 WATCH_OPTIONS）。
+ * 1500ms 沿用 2026-07-27 轮询时代的折中值（skill 目录条目 < 50，单轮 stat 开销可忽略）。
+ */
+const WATCH_POLL_INTERVAL_MS = 1500
+
+/**
+ * chokidar watcher 配置（全局 + 项目级共用）。
  * 场景1（settings 改路径 → rebuildGlobal → 刷新）不依赖 watcher，不受影响继续工作。
+ *
+ * darwin 恒走轮询（2026-12-08 裁决，替代 2026-08-28 的「原生事件」决策，恢复 2026-07-27
+ * 的轮询设计）：chokidar v4 无 native fsevents 绑定，macOS 的 fs.watch 底层是 libuv
+ * FSEvents，对「新建子目录」事件在 CPU 高负载下会静默丢失（dev-merge 质量门实测：
+ * coverage 插桩 + 3 worker 满并行跑 runtime 全套件时 W5a/W5b 双双 12s 零事件、其余
+ * 9787 用例全绿；同用例隔离跑亚秒级全绿——排除逻辑回归，确认为负载相关的 OS 级丢事件）。
+ * 轮询的 stat 扫描只可能迟到、不可能丢失：watch 范围 = scan 范围（少量 skill 小目录），
+ * 单轮 readdir+stat 开销可忽略；检测延迟上界 = interval + DEBOUNCE_MS ≈ 1.8s，远小于
+ * 真实 skill 变更的感知粒度。stat 不占 fd，不重蹈 2026-07-22 EMFILE 事故（那是 watch
+ * 整个 home 目录十万文件致 fd 耗尽）。非 darwin（inotify / ReadDirectoryChangesW）
+ * 无此缺陷，保持原生事件。
  */
 const WATCH_OPTIONS = {
   ignored: WATCH_IGNORED,
   ignoreInitial: true,
   persistent: true,
+  usePolling: process.platform === 'darwin',
+  interval: WATCH_POLL_INTERVAL_MS,
+  binaryInterval: WATCH_POLL_INTERVAL_MS,
 } as const
 
 /**

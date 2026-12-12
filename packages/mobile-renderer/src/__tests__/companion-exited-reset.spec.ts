@@ -100,9 +100,9 @@ describe('移动壳 exited 分通道重置编排（U6）', () => {
     emitFormRequest(SID, 'req-u6-form')
     const { nextTick } = await import('vue')
     await nextTick()
-    // 前置：两通道请求均入分区（form 槽自动开 + composer 隐藏互斥）
+    // 前置：两通道请求均入分区（form 槽自动开；composer 常驻，P1-2 后互斥隐藏退役）
     expect(dialogHasPending()).toBe(true)
-    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mobile-composer"]').exists()).toBe(true)
 
     // 销毁语义 canary：若编排误走 triggerSessionCleanups，注册表全部回调（含 canary）
     // 都会被触发——本断言把「未调销毁语义」从代码审查约定变成行为断言

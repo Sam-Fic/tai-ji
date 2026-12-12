@@ -7,9 +7,8 @@
  * 视图出现、另一个容器的实例缺失），声明灌入/清理走桥内单一写路径，无成对写。
  *
  * 内置项登记（§6.1「内置三项为注册表初始项」；core 无侧栏/设置页静态表，消费单元以
- * 声明形态登记进 core 单例）：侧栏 3 项（placement='sidebar.tab'）+ 设置页 19 项
- *（placement='settings.section'，group 决定归属）。内置文案走 labelKey（§6.16④），
- * 插件项文案走声明 label 原文。
+ * 声明形态登记进 core 单例）：侧栏 3 项（placement='sidebar.tab'）+ 设置页 19 项。
+ * 内置文案走 labelKey（§6.16④），插件项文案走声明 label 原文。
  *
  * 响应式范式（§7.2）：注册表变更方法内刷新 snapshot（shallowRef 整表替换）；派生
  * computed 先读 snapshot.value 建立依赖再调 derive*——derive* 直读非响应 Map，不读
@@ -108,10 +107,9 @@ const SETTINGS_SECTION_SPECS: SettingsSectionSlotSpec[] = [
   { id: 'terminal', labelKey: 'settings.menu.terminal', icon: 'terminal-square', group: SETTINGS_GROUP_INPUT_APPEARANCE },
   { id: 'worktree', labelKey: 'settings.menu.worktree', icon: 'git-branch', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'update', labelKey: 'settings.menu.update', icon: 'download', group: SETTINGS_GROUP_ENV_SYSTEM },
-  { id: 'remote-access', labelKey: 'settings.menu.remoteAccess', icon: 'wifi', group: SETTINGS_GROUP_ENV_SYSTEM },
-  // 远程主机（desktop-remote-connect M1）：客户端侧主机管理与连接，紧跟服务端远程访问分区；
-  // 图标取白名单 'server'（'monitor' 不在 CONTRIBUTION_ICON_KEYS，core 白名单本流禁改）
-  { id: 'remote-link', labelKey: 'settings.menu.remoteLink', icon: 'server', group: SETTINGS_GROUP_ENV_SYSTEM },
+  // 远程连接（desktop-remote-connect M2 G1/E4：单导航项——原「远程访问」+「远程主机」
+  // 两槽位收口（E5 删 remote-link 槽位），server / client 实现层语义不进导航）
+  { id: 'remote-access', labelKey: 'settings.menu.remoteConnection', icon: 'wifi', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'network-proxy', labelKey: 'settings.menu.networkProxy', icon: 'waypoints', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'system', labelKey: 'settings.menu.system', icon: 'sliders-horizontal', group: SETTINGS_GROUP_ENV_SYSTEM },
   { id: 'smart-context-compaction', labelKey: 'settings.menu.smartContextCompaction', icon: 'gauge', group: SETTINGS_GROUP_ENV_SYSTEM, contentMaxWidth: 'medium' },

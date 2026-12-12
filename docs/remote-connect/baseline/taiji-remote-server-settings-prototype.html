@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>太极 · 设置 · 远程连接（精简版原型）</title>
+<style>
+:root{
+  --bg-stage:#111114; --bg:#242428; --surface:#18181b; --surface-hover:#2d2d31; --surface-2:#2e2e32;
+  --bg-elevated:#323236; --bg-input:#1d1d20; --bg-card:#2d2d30; --bg-sunken:#1b1b1e;
+  --fg:#e6e6e6; --fg-2:#d2d2d2; --mid:#949494; --dim:#6e6e6e; --faint:#525257;
+  --border:rgba(255,255,255,.07); --border-strong:rgba(255,255,255,.13); --hairline:rgba(255,255,255,.05);
+  --accent:#7fb89c; --accent-hover:#92c7ae; --accent-fg:#152019; --accent-soft:rgba(127,184,156,.12);
+  --sel-bg:rgba(127,184,156,.07); --sel-edge:rgba(127,184,156,.4);
+  --success:#78a87e; --warn:#b79c54; --danger:#bf6b6b;
+  --success-soft:rgba(120,168,126,.14);
+  --font-sans:'Inter',-apple-system,'PingFang SC','Noto Sans SC',system-ui,sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,'SF Mono',Menlo,monospace;
+  --r-sm:6px; --r-md:8px; --r-card:12px;
+  --shadow-2:0 12px 32px rgba(0,0,0,.45); --scrim:rgba(0,0,0,.8);
+  --dur:200ms; --ease:cubic-bezier(.23,1,.32,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#0b0b0d;color:var(--mid);font-family:var(--font-sans);font-size:14px;line-height:1.55;display:flex;flex-direction:column;align-items:center}
+.chromebar{width:100%;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid rgba(255,255,255,.06)}
+.chromebar .pt{font-family:var(--font-mono);font-size:12px;color:var(--mid);letter-spacing:.02em}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{border:1px solid var(--border);background:transparent;color:var(--mid);font-family:var(--font-sans);font-size:12px;letter-spacing:.02em;padding:5px 12px;border-radius:999px;cursor:pointer;transition:all var(--dur) var(--ease)}
+.tab:hover{background:var(--surface-hover);color:var(--fg-2)}
+.tab.on{background:var(--sel-bg);color:var(--accent);border-color:transparent;box-shadow:inset 0 0 0 1px var(--sel-edge)}
+.stagewrap{flex:1;width:100%;display:flex;flex-direction:column;align-items:center;padding:18px 20px 6px}
+.frame{position:relative;width:1180px;height:620px;flex:none;border-radius:10px;overflow:hidden;background:var(--bg-stage);box-shadow:0 24px 64px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.06)}
+.lights{position:absolute;top:16px;left:14px;z-index:40;display:flex;gap:8px}
+.light{width:11px;height:11px;border-radius:50%}
+.light.r{background:#ff5f57}.light.y{background:#febc2e}.light.g{background:#28c840}
+/* 设置壳 */
+.set{position:absolute;inset:0;z-index:50;background:var(--bg);display:flex}
+.setnav{width:252px;flex:none;background:var(--bg-sunken);border-right:1px solid var(--hairline);padding:12px 8px;overflow-y:auto;padding-top:52px}
+.ngroup{font-size:11px;color:var(--faint);letter-spacing:.06em;padding:14px 10px 6px}
+.nitem{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:none;background:none;padding:8px 10px;border-radius:var(--r-sm);color:var(--mid);font-size:13px;cursor:pointer;transition:background var(--dur) var(--ease),color var(--dur) var(--ease)}
+.nitem:hover{background:var(--surface-hover);color:var(--fg-2)}
+.nitem.on{background:var(--surface);color:var(--fg)}
+.nitem .tag{margin-left:auto;font-size:10px;font-weight:600;color:var(--info,#6d99a5);background:rgba(109,153,165,.14);border-radius:4px;padding:1px 5px}
+.setmain{flex:1;min-width:0;display:flex;flex-direction:column}
+.sethead{height:44px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--hairline)}
+.sethead .t{font-size:13px;font-weight:600;color:var(--fg-2);flex:1}
+.setbody{flex:1;overflow-y:auto;padding:22px 24px}
+.setcol{max-width:760px;display:flex;flex-direction:column;gap:16px}
+/* 卡：标题行 + 可选内容；开关在卡头右侧 */
+.gcard{background:var(--bg-card);border-radius:var(--r-card);overflow:clip}
+.gchead{display:flex;align-items:center;gap:16px;min-height:50px;padding:8px 16px}
+.gct{font-size:14px;font-weight:600;color:var(--fg);flex:1}
+.gcbody{padding:0 16px 12px}
+.row{display:flex;align-items:center;gap:12px;min-height:40px;padding:4px 0}
+.row+.row,.row+.hint{border-top:1px solid var(--hairline)}
+.hint{padding:6px 0 4px;font-size:12px;color:var(--dim)}
+.val{flex:1;min-width:0;font-family:var(--font-mono);font-size:12.5px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.val.dim{color:var(--mid)}
+.lab{width:64px;flex:none;font-size:13px;color:var(--fg-2)}
+.foot{font-size:12px;color:var(--dim);padding:2px 4px}
+.mono{font-family:var(--font-mono);font-size:11.5px;color:var(--mid)}
+.tag{font-size:10.5px;font-weight:600;border-radius:4px;padding:1px 6px;flex:none;letter-spacing:.02em;display:inline-flex;align-items:center;gap:4px}
+.tag.ok{color:var(--success);background:var(--success-soft)}.tag.dim{color:var(--mid);background:rgba(255,255,255,.05)}.tag.warn{color:var(--warn);background:rgba(183,156,84,.12)}
+.ring{width:13px;height:13px;border-radius:50%;border:1.5px solid var(--faint);border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* 开关 */
+.sw{position:relative;width:36px;height:20px;border-radius:999px;background:var(--accent);flex:none;border:none;cursor:pointer}
+.sw::after{content:'';position:absolute;top:2px;left:17px;width:16px;height:16px;border-radius:50%;background:var(--accent-fg)}
+.sw.off{background:var(--border-strong)}.sw.off::after{left:2px;background:#e6e6e6}
+.sw:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+/* 按钮 */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--r-md);border:1px solid transparent;font-family:var(--font-sans);font-size:13px;font-weight:500;letter-spacing:.02em;cursor:pointer;transition:all 120ms var(--ease);white-space:nowrap}
+.btn:active{transform:scale(.97)}
+.btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--accent),0 0 0 4px rgba(0,0,0,.4)}
+.btn.primary{background:var(--accent);color:var(--accent-fg)}.btn.primary:hover{background:var(--accent-hover)}
+.btn.secondary{background:transparent;border-color:var(--border);color:var(--fg-2)}.btn.secondary:hover{background:var(--surface-hover)}
+.btn.quiet{background:none;color:var(--mid);height:28px;padding:0 8px;font-size:12.5px}.btn.quiet:hover{color:var(--fg-2);background:var(--surface-hover)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px}
+.btn.icon{width:28px;padding:0;background:none;color:var(--dim)}.btn.icon:hover{color:var(--fg-2);background:var(--surface-hover)}
+.btn.icon.danger:hover{color:var(--danger)}
+.btn.primary:disabled,.btn.secondary:disabled{opacity:.45;cursor:default;transform:none}
+/* 输入 */
+.fin{width:100%;height:32px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--r-sm);padding:0 12px;color:var(--fg);font-size:13px;font-family:var(--font-mono)}
+.fin::placeholder{color:var(--faint);font-family:var(--font-sans)}
+.fin:focus{outline:none;border-color:var(--border-strong);box-shadow:0 0 0 2px var(--accent-soft),0 0 0 1px var(--sel-edge)}
+.fin.err{border-color:var(--danger)}
+.sel{height:32px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--r-sm);color:var(--fg);font-family:var(--font-mono);font-size:12.5px;padding:0 10px;max-width:340px;flex:none}
+/* 二维码 */
+.qrwrap{padding:10px 0 6px;border-top:1px solid var(--hairline)}
+.qr{width:132px;height:132px;background:#fff;border-radius:var(--r-sm);padding:8px}
+/* 弹层 */
+.scrim{position:absolute;inset:0;background:var(--scrim);z-index:70;display:flex;align-items:center;justify-content:center}
+.dlg{width:440px;max-width:92%;background:var(--bg-elevated);border-radius:var(--r-card);box-shadow:var(--shadow-2),inset 0 0 0 1px rgba(255,255,255,.06);padding:20px;animation:pop var(--dur) var(--ease)}
+@keyframes pop{from{opacity:0;transform:scale(.97) translateY(4px)}to{opacity:1;transform:none}}
+.dlg-title{display:flex;align-items:center;gap:8px;margin-bottom:16px}
+.dlg-title h2{font-size:14px;font-weight:600;color:var(--fg);flex:1}
+.f{margin-bottom:14px}
+.flabel{display:block;font-size:13px;font-weight:500;color:var(--fg-2);margin-bottom:6px}
+.fdesc{font-size:12px;color:var(--mid);margin-top:6px}
+.ferr{display:none;font-size:12px;color:var(--danger);margin-top:5px}
+.f.err .ferr{display:block}
+.dlgfoot{display:flex;align-items:center;gap:8px;margin-top:18px}
+.dlgfoot .sp{flex:1}
+.tag{font-size:10.5px;font-weight:600;border-radius:4px;padding:1px 6px;flex:none;letter-spacing:.02em;display:inline-flex;align-items:center;gap:4px}
+/* 说明条 */
+.caption{width:min(1180px,100%);margin:12px auto 22px;flex:none;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:12px 18px}
+.cap-t{font-size:12.5px;font-weight:600;color:var(--fg-2);margin-bottom:6px;letter-spacing:.02em}
+.cap-li{display:flex;gap:8px;font-size:12px;color:var(--mid);line-height:1.65}
+.cap-li .k{color:var(--accent);font-family:var(--font-mono);font-size:11px;flex:none;margin-top:1px}
+.toast{position:absolute;right:16px;bottom:16px;z-index:80;background:var(--bg-elevated);color:var(--fg);font-size:12.5px;padding:8px 12px;border-radius:var(--r-md);box-shadow:var(--shadow-2),inset 0 0 0 1px rgba(255,255,255,.06);display:flex;align-items:center;gap:8px;animation:pop 160ms var(--ease)}
+.toast[hidden]{display:none}.toast svg{color:var(--success)}
+</style>
+</head>
+<body>
+<header class="chromebar"><span class="pt">太极 · 设置 · 远程连接（精简版）</span><nav class="tabs" id="tabs"></nav></header>
+<div class="stagewrap" id="stagewrap">
+  <section class="frame" id="frame">
+    <div class="lights" aria-hidden="true"><span class="light r"></span><span class="light y"></span><span class="light g"></span></div>
+    <div class="set" id="set-root"></div><div id="overlay-root"></div><div class="toast" id="toast" hidden></div>
+  </section>
+</div>
+<footer class="caption" id="caption"></footer>
+<script>
+'use strict';
+const ICON={
+  x:'<path d="M6 6l12 12M18 6L6 18"/>',copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/>',check:'<path d="M4 12l5 5L20 7"/>',
+  palette:'<circle cx="12" cy="12" r="8.5"/><circle cx="8.6" cy="10.2" r="1.2" fill="currentColor" stroke="none"/><circle cx="13.4" cy="15.4" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.6" cy="9" r="1.2" fill="currentColor" stroke="none"/>',
+  gear:'<path d="M3 6h18M3 12h18M3 18h18"/><circle cx="15" cy="6" r="2" fill="var(--bg-card)"/><circle cx="8" cy="12" r="2" fill="var(--bg-card)"/><circle cx="17" cy="18" r="2" fill="var(--bg-card)"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',info:'<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 12v4"/>',link:'<path d="M10 14a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1 1"/><path d="M14 10a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7l1-1"/>',
+  globe:'<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 000 20 14.5 14.5 0 000-20"/><path d="M2 12h20"/>',imp:'<path d="M12 3v10m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>',
+  edit:'<path d="M17 3l4 4L8 20l-5 1 1-5L17 3z"/>',trash:'<path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 14h10l1-14M10 11v6M14 11v6"/>',
+  qr:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 17v4M17 20h4"/>',refresh:'<path d="M21 12a9 9 0 11-2.64-6.36"/><path d="M21 3v6h-6"/>',monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'};
+const ic=(n,s=16)=>'<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICON[n]+'</svg>';
+const SELF={host:'192.168.1.20',port:3210};
+// 地址候选：对齐 main 侧 lan-addresses.ts 的枚举与排序（Tailscale 按 CGNAT 段识别排前，局域网排后，每网卡一条）
+const URLS=[{url:'100.101.3.7:3210',kind:'tailscale'},{url:'192.168.1.20:3210',kind:'lan'},{url:'192.168.1.24:3210',kind:'lan'}];
+const TOKEN='f3a9c21e88b74d05a6c1e9f7b2d84a10c6f35e89a1d7b4c2e9f03a58d6b1c74f';
+const MASK=TOKEN.slice(0,4)+'…'+TOKEN.slice(-4);
+const addr=()=>URLS[S.addr].url;
+const STR=()=> 'taiji-connect://'+addr()+'/';
+const URL_=()=> 'http://'+addr()+'/?token=';
+const SAVED=[{id:'mini',name:'mac-mini',host:'192.168.1.23',port:3212,last:'今天 14:32'},{id:'box',name:'dev-box',host:'192.168.1.31',port:3210,last:'3 天前'}];
+const DISC=[
+  {id:'self',self:true,name:'zhushanwen 的 MacBook Pro',host:'192.168.1.20',port:3210,os:'macOS 15.3',ver:'taiji 0.13.12'},
+  {id:'mini',name:'mac-mini',host:'192.168.1.23',port:3212,os:'macOS 15.2',ver:'taiji 0.13.12'},
+  {id:'box',name:'dev-box',host:'192.168.1.31',port:3210,os:'Ubuntu 24.04',ver:'taiji 0.13.12'},
+  {id:'old',name:'studio-imac',host:'192.168.1.40',port:3210,os:'macOS 14.6',ver:'taiji 0.11.16',bad:true}];
+const S={screen:'s1',on:false,shown:false,qr:false,connect:null,connectedHost:null,scan:'idle',rows:[],probed:0,ms:'0',addr:0};
+const btn=(act,label,cls,extra)=>'<button class="btn '+cls+'" data-act="'+act+'"'+(extra||'')+'>'+label+'</button>';
+const copyBtn=(what,label,cls)=>'<button class="btn '+cls+' copy-btn" data-copy="'+what+'">'+ic('copy',13)+label+'</button>';
+const micobtn='<button class="btn quiet" data-act="close-connect" aria-label="关闭">'+ic('x',15)+'</button>';
+function qrSvg(){const c=[];const inF=(x,y)=>(x<8&&y<8)||(x>17&&y<8)||(x<8&&y>17);for(let y=0;y<25;y++)for(let x=0;x<25;x++){if(inF(x,y))continue;const v=Math.sin(x*127.1+y*311.7)*43758.5453;if((v-Math.floor(v))>0.52)c.push('<rect x="'+x+'" y="'+y+'" width="1" height="1"/>')}
+  const fin=(ox,oy)=>'<path fill-rule="evenodd" d="M'+ox+' '+oy+'h7v7h-7zM'+(ox+1)+' '+(oy+1)+'v5h5v-5z"/><rect x="'+(ox+2)+'" y="'+(oy+2)+'" width="3" height="3"/>';
+  return '<svg viewBox="0 0 25 25" width="116" height="116" shape-rendering="crispEdges" fill="#161616" aria-label="二维码（示意）">'+c.join('')+fin(0,0)+fin(18,0)+fin(0,18)+'</svg>'}
+function shell(body){const nav=[['通用',['外观|palette','通知|info']],['会话',['默认模型|gear','会话行为|clock']],['连接',['远程连接|link|on','网络代理|globe']],['扩展',['插件|imp','MCP 服务器|gear']]]
+  .map(([g,items])=>'<div class="ngroup">'+g+'</div>'+items.map(it=>{const[n,i,on]=it.split('|');return '<button class="nitem'+(on?' on':'')+'">'+ic(i,15)+'<span>'+n+'</span>'+(on?'<span class="tag">合并</span>':'')+'</button>'}).join('')).join('');
+  return '<div class="set"><nav class="setnav">'+nav+'</nav><div class="setmain"><div class="sethead"><span class="t">设置 · 远程连接</span><button class="btn quiet" aria-label="关闭设置">'+ic('x',15)+'</button></div><div class="setbody"><div class="setcol">'+body+'</div></div></div></div>'}
+function cardServer(){
+  let h='<div class="gcard" data-card="server"><div class="gchead"><span class="gct">允许其他设备连接本机</span><button class="sw'+(S.on?'':' off')+'" role="switch" aria-checked="'+S.on+'" data-act="toggle" aria-label="允许其他设备连接本机"></button></div>';
+  if(S.on){
+    const sel=URLS[S.addr];
+    h+='<div class="gcbody">'
+      +(URLS.length>1?'<div class="row" style="padding-top:8px"><span class="lab">地址</span><select class="sel" id="addr-sel" aria-label="访问地址" data-testid="addr-sel">'
+        +URLS.map((u,i)=>'<option value="'+i+'"'+(i===S.addr?' selected':'')+'>'+u.url+(u.kind==='tailscale'?'（Tailscale）':'')+'</option>').join('')+'</select>'
+        +(sel.kind==='tailscale'?'<span class="foot" style="padding:0;flex:1;min-width:0">另一台设备需登录同一 Tailscale 账号</span>':'')+'</div>':'')
+      +'<div class="row"><span class="val" data-testid="str">'+STR()+(S.shown?TOKEN:MASK)+'</span>'+btn('toggle-shown',S.shown?'隐藏':'显示','quiet')+copyBtn('str','复制连接串','secondary sm')+'</div>'
+      +'<div class="hint">另一台电脑：设置 → 远程连接 → 粘贴</div>'
+      +'<div class="row"><span class="lab">手机访问</span><span class="val dim">'+URL_()+MASK+'</span>'+copyBtn('url','复制链接','quiet')+btn('toggle-qr','二维码','quiet')+btn('rotate','轮换令牌','quiet')+'</div>'
+      +(S.qr?'<div class="qrwrap"><div class="qr">'+qrSvg()+'</div></div>':'')
+      +'</div>';
+  }
+  return h+'</div>'}
+function discRow(d){const self=d.self,bad=d.bad;
+  const tag=self?'<span class="tag dim" style="margin-left:8px">本机</span>':(bad?'<span class="tag warn" style="margin-left:8px">需升级</span>':'');
+  return '<div class="row" data-disc="'+d.id+'"><span class="val" style="font-family:var(--font-sans);font-size:13.5px;font-weight:600;flex:none;color:var(--fg);'+(self||bad?'opacity:.7':'')+'">'+d.name+tag+'</span>'
+    +'<span class="val dim" style="font-size:12px">'+d.host+':'+d.port+' · '+d.os+' · '+d.ver+'</span>'
+    +(self?'<span class="foot" style="padding:0 4px">就是这台机器</span>':(bad?'<button class="btn secondary sm" disabled title="协议版本不兼容，请先升级该主机">连接</button>':btn('connect-disc','连接','secondary sm',' data-id="'+d.id+'"')))
+    +'</div>'}
+function scanLine(){
+  if(S.scan==='running')return '<div class="hint" style="display:flex;align-items:center;gap:10px"><span class="ring"></span><span class="mono">正在扫描 192.168.1.0/24 · 已探测 '+S.probed+' / 508</span></div>';
+  if(S.scan==='done')return '<div class="hint" style="display:flex;align-items:center;gap:12px">'+ic('check',13)+'<span class="mono">发现 '+S.rows.length+' 台 · '+S.ms+' 秒</span>'+btn('scan','重新扫描','quiet')+'</div>';
+  return '<div class="hint" style="display:flex;gap:2px;padding-top:8px">'+btn('manual','手动填写','quiet')+btn('scan','扫描局域网','quiet')+'</div>'}
+function cardClient(){
+  let h='<div class="gcard" data-card="client"><div class="gchead"><span class="gct">连接其他主机</span></div><div class="gcbody">'
+    +'<div class="row"><input class="fin" id="paste-in" spellcheck="false" autocomplete="off" placeholder="粘贴连接串  taiji-connect://…" aria-label="连接串" style="flex:1">'+btn('paste','连接','primary sm')+'</div>'
+    +scanLine();
+  if(S.scan!=='idle')h+=S.rows.map(discRow).join('');
+  if(S.scan==='done'&&SAVED.length>0)h+='<div class="hint" style="padding-top:10px">已保存</div>';
+  else if(S.scan==='idle'&&SAVED.length===0)h+='<div class="hint">连接过的主机会出现在这里。</div>';
+  SAVED.forEach(hst=>{const c=S.connectedHost===hst.id;
+    h+='<div class="row"><span class="val" style="font-family:var(--font-sans);font-size:13.5px;font-weight:600;flex:none;color:var(--fg)">'+hst.name+(c?'<span class="tag ok" style="margin-left:8px">'+ic('check',11)+'已连接</span>':'')+'</span>'
+      +'<span class="val dim" style="font-size:12px">'+hst.host+':'+hst.port+' · 最后连接 '+hst.last+'</span>'
+      +(c?btn('disconnect','断开','secondary sm'):btn('connect-saved','连接','secondary sm',' data-id="'+hst.id+'"'))
+      +btn('edit',ic('edit',14),'icon',' aria-label="编辑"')+btn('remove',ic('trash',14),'icon danger',' aria-label="移除"')+'</div>'});
+  return h+'</div></div>'}
+function pageHtml(){return shell(cardServer()+cardClient()+'<p class="foot">持令牌等于完全控制对方 taiji，不要外传。跨网络时把地址换成 Tailscale 的 100.x。</p>')}
+function dialog(){const c=S.connect;if(!c)return '';
+  const manual=c.from==='manual';
+  return '<div class="scrim"><div class="dlg" role="dialog" aria-modal="true" aria-label="连接远程主机"><div class="dlg-title"><h2>连接远程主机</h2>'+micobtn+'</div>'
+    +(manual
+      ?'<div class="f" id="f-addr"><label class="flabel" for="c-addr">主机地址</label><input class="fin" id="c-addr" spellcheck="false" placeholder="192.168.1.23:3212"><div class="ferr" role="alert">格式：主机:端口</div></div>'
+      :'<div class="row" style="min-height:36px;margin-bottom:12px;background:var(--bg-input);border:1px solid var(--hairline);border-radius:var(--r-md);padding:6px 12px"><span class="val" data-testid="dlg-addr">'+c.host+':'+c.port+'</span></div>')
+    +'<div class="f" id="f-token"><label class="flabel" for="c-token">访问令牌</label><input class="fin" id="c-token" spellcheck="false" autocomplete="off" placeholder="对方机器的 64 位令牌"><div class="ferr" role="alert">令牌为 64 位十六进制字符</div><div class="fdesc">对方机器 设置 → 远程连接 里复制连接串，或点「显示」查看令牌。</div></div>'
+    +'<div class="dlgfoot"><span class="sp"></span>'+btn('close-connect','取消','quiet')+btn('submit','连接','primary',' id="conn-submit"')+'</div></div></div>'}
+const SCREENS=[
+  {id:'s1',tab:'1 · 默认态',setup(){S.on=false;S.connect=null;S.qr=false},cap:{t:'默认态 — 关着时只有一行开关',li:['卡 1 收成一行：标题 + 开关。没有说明文字。','卡 2 一行粘贴框 + 已保存主机。页尾一行灰字放安全提醒与 Tailscale。']}},
+  {id:'s2',tab:'2 · 开启后',setup(){S.on=true;S.connect=null;S.qr=false;S.shown=false;S.addr=0},cap:{t:'开启后 — 地址下拉驱动连接串与手机链接',li:['地址候选多于一个时顶部出现下拉：Tailscale 地址自动识别（100.64.0.0/10）排前、每网卡局域网 IP 排后；选中 Tailscale 时行内提示使用前提。','连接串与手机链接跟随所选地址。令牌默认掩码，「复制连接串」复制全串。','删掉了设备名、本机身份标签与所有行说明。']}},
+  {id:'s3',tab:'3 · 局域网扫描',setup(){S.on=false;S.connect=null;S.qr=false;startScan()},cap:{t:'局域网扫描 — 一行状态 + 一组结果行，不另起卡',li:['入口是粘贴框下那行灰字链；扫描中这行变进度，完成后变「发现 N 台 · 重新扫描」。','结果行与已保存主机同一形态：名字 · 地址 · 系统 · 版本 → 连接。本机不可连，协议不兼容标「需升级」。','扫描只找到地址，点「连接」预填地址，令牌仍需从对方机器复制。']}},
+  {id:'s4',tab:'4 · 手动填写',setup(){S.on=false;S.connect={from:'manual'};S.qr=false;S.scan='idle'},cap:{t:'手动填写 — 唯一的表单',li:['粘贴连接串时不出现地址框，地址与令牌自动填入。','没有「保存」勾选框：连接过的主机自动进列表，不要就移除。']}}];
+function startScan(){clearTimers();S.scan='running';S.rows=[];S.probed=0;const total=2200;const t0=performance.now();
+  const tick=()=>{const el=performance.now()-t0;S.probed=Math.min(508,Math.round(508*Math.min(1,el/total)));if(S.screen==='s3'&&S.scan==='running')render()};
+  for(let t=0;t<total;t+=90)timers.push(setTimeout(tick,t));
+  DISC.forEach((d,i)=>timers.push(setTimeout(()=>{if(S.scan==='running'){S.rows.push(d);if(S.screen==='s3')render()}},380+i*520)));
+  timers.push(setTimeout(()=>{S.scan='done';S.probed=508;S.ms='2.2';if(S.screen==='s3')render()},total+60));}
+const setRoot=document.getElementById('set-root'),overlayRoot=document.getElementById('overlay-root'),capEl=document.getElementById('caption'),tabsEl=document.getElementById('tabs'),toastEl=document.getElementById('toast');
+let timers=[];const clearTimers=()=>{timers.forEach(clearTimeout);timers=[]};
+function toast(m){toastEl.innerHTML=ic('check',14)+m;toastEl.hidden=false;clearTimeout(toastEl._t);toastEl._t=setTimeout(()=>{toastEl.hidden=true},1500)}
+function render(){setRoot.innerHTML=pageHtml();overlayRoot.innerHTML=dialog();document.querySelectorAll('.tab[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===S.screen));const sc=SCREENS.find(x=>x.id===S.screen);capEl.innerHTML='<div class="cap-t">'+sc.cap.t+'</div>'+sc.cap.li.map(x=>'<div class="cap-li"><span class="k">·</span><span>'+x+'</span></div>').join('')}
+function show(id){clearTimers();S.screen=id;SCREENS.find(x=>x.id===id).setup();render()}
+tabsEl.innerHTML=SCREENS.map(s=>'<button class="tab" data-tab="'+s.id+'">'+s.tab+'</button>').join('');
+function err(id,on){const f=document.getElementById(id);if(!f)return false;f.classList.toggle('err',on);const i=f.querySelector('input');if(i)i.classList.toggle('err',on);if(on&&i)i.focus();return !on}
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-tab]');if(t){show(t.dataset.tab);return}
+  const cp=e.target.closest('.copy-btn');if(cp){const o=cp.innerHTML;cp.innerHTML=ic('check',13)+'已复制';const map={str:STR()+TOKEN,url:URL_()+TOKEN};try{const p=navigator.clipboard&&navigator.clipboard.writeText(map[cp.dataset.copy]||'');if(p&&p.catch)p.catch(()=>{})}catch(_){}timers.push(setTimeout(()=>{cp.innerHTML=o},1400));return}
+  const a=e.target.closest('[data-act]');if(!a)return;const k=a.dataset.act;
+  if(k==='toggle'){S.on=!S.on;S.shown=false;S.qr=false;render();return}
+  if(k==='toggle-shown'){S.shown=!S.shown;render();return}
+  if(k==='toggle-qr'){S.qr=!S.qr;render();return}
+  if(k==='rotate'){toast('令牌已轮换：下次连接起旧令牌失效，已连接设备不受影响');return}
+  if(k==='paste'){const v=(document.getElementById('paste-in')||{}).value||'';const m=v.trim().match(/^taiji-connect:\/\/([^\s:\/]+):(\d{1,5})\/([0-9a-f]{64})$/i);if(!m){const i=document.getElementById('paste-in');i.classList.add('err');i.focus();return}S.connect={from:'paste',host:m[1],port:Number(m[2]),token:m[3]};render();setTimeout(()=>{const i=document.getElementById('c-token');if(i)i.value=S.connect.token},0);return}
+  if(k==='manual'){S.connect={from:'manual'};render();return}
+  if(k==='scan'){S.scan='running';startScan();render();return}
+  if(k==='connect-disc'){const d=DISC.find(x=>x.id===a.dataset.id);S.connect={from:'scan',host:d.host,port:d.port};render();return}
+  if(k==='connect-saved'){const h=SAVED.find(x=>x.id===a.dataset.id);S.connect={from:'saved',host:h.host,port:h.port};render();return}
+  if(k==='close-connect'){S.connect=null;render();return}
+  if(k==='submit'){const c=S.connect;let ok=true;if(c.from==='manual'){const v=(document.getElementById('c-addr').value||'').trim();ok=err('f-addr',!/^[^\s:\/]+:\d{1,5}$/.test(v));if(ok){const m=v.match(/^([^\s:\/]+):(\d+)$/);c.host=m[1];c.port=Number(m[2])}}
+    ok=err('f-token',!/^[0-9a-f]{64}$/.test((document.getElementById('c-token').value||'').trim()))&&ok;if(!ok)return;
+    const b=document.getElementById('conn-submit');b.disabled=true;b.textContent='正在连接…';timers.push(setTimeout(()=>{S.connect=null;S.connectedHost='mini';S.screen='s1';render();toast('已连接到 mac-mini')},900));return}
+  if(k==='disconnect'){S.connectedHost=null;render();toast('已断开');return}
+  if(k==='edit'){toast('编辑名称与地址（略）');return}
+  if(k==='remove'){toast('移除前会确认（略）');return}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.connect){S.connect=null;render()}});
+document.addEventListener('change',e=>{if(e.target.id==='addr-sel'){S.addr=Number(e.target.value);render();return}});
+document.addEventListener('input',e=>{if(e.target.id==='paste-in')e.target.classList.remove('err')});
+const stagewrap=document.getElementById('stagewrap');
+function fitStage(){const s=Math.max(.3,Math.min(1,Math.max(320,stagewrap.clientWidth-40)/1180));document.getElementById('frame').style.zoom=s===1?'':String(s)}
+window.addEventListener('resize',fitStage);show('s1');fitStage();
+</script>
+</body>
+</html>

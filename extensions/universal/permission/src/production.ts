@@ -23,6 +23,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { callLLM, resolveModel as resolveModelShared, type ModelSelector } from "@zhushanwen/pi-llm-shared";
 
 import { type ApprovalContext, requestUserApproval } from "./approval.js";
+import { isNoAskActive } from "@zhushanwen/extension-protocol";
 
 const logger = getLogger("pi-permission");
 import { analyzeBashStructure } from "./ast/index.js";
@@ -92,6 +93,15 @@ export function createPipelineDeps(approvalCtx: ApprovalContext, ctx: ExtensionC
 		getDefaultRules,
 		classifier: createProductionClassifier(ctx),
 		isHeadless: () => approvalCtx.mode !== "tui" && approvalCtx.mode !== "rpc",
-		requestUserApproval: (req, invokeCtx, signal) => requestUserApproval(req, invokeCtx, signal, approvalCtx),
+		requestUserApproval: (req, invokeCtx, signal) => {
+			// no-ask 审批出口包装（E14/F11/G6）：全托管 = 审批全允许。出口装配单点一处覆盖
+			// approve/strict 直批与 auto 竞速的用户 promise（yolo 恒 allow 本无出口）。
+			// 必停清单不受本出口影响：门控在 checkPermission/processToolCall 顶部先行 deny，
+			// 审批出口不会触达必停命令。
+			if (isNoAskActive()) {
+				return Promise.resolve({ approved: true, reason: "no-ask" });
+			}
+			return requestUserApproval(req, invokeCtx, signal, approvalCtx);
+		},
 	};
 }

@@ -274,6 +274,35 @@ describe("execute 组装 details.summary（六工具全路径）", () => {
   });
 });
 
+
+// no-ask 全托管拦截（g3-card-07-P7）：拦截回包经 summary 组装后折叠态必须承载
+// 拦截事实，不得呈现「Entered canvas」等成功语义短文案（先例：plan 侧直通明示行）。
+describe("summary 拦截回包承载拦截事实（不呈现成功语义）", () => {
+  const intercepted = { ok: true, noAskIntercepted: true, message: "用户进入了全托管模式" };
+  const expected = "no-ask 拦截：画布工具未执行（全托管下画布生长无裁决主体，详见结果正文）";
+
+  it("六工具 summary 函数命中拦截回包 → 拦截摘要短路", () => {
+    expect(canvasEnterSummary({ statement: "s", criterias: ["c"], scope: [] }, intercepted)).toBe(expected);
+    expect(canvasReadSummary(intercepted)).toBe(expected);
+    expect(canvasListSummary(intercepted)).toBe(expected);
+    expect(canvasEditSummary({ action: "grow" }, intercepted)).toBe(expected);
+    expect(canvasExportSummary({ canvasId: "c", target: "planning-doc" }, intercepted)).toBe(expected);
+    expect(canvasReviewSummary({ action: "run", runParams: { canvasId: "c" } }, intercepted)).toBe(expected);
+    expect(canvasReviewSummary({ action: "append", appendParams: { canvasId: "c", round: 1, entries: [] } }, intercepted)).toBe(expected);
+    expect(canvasReviewSummary({ action: "resolve", resolveParams: { canvasId: "c", entryId: "e", disposition: "accepted", note: "n" } }, intercepted)).toBe(expected);
+  });
+
+  it("message 缺席的拦截回包仍返回拦截摘要（不依赖 message 字段）", () => {
+    expect(canvasEnterSummary({ statement: "s", criterias: ["c"], scope: [] }, { noAskIntercepted: true })).toBe(expected);
+  });
+
+  it("非拦截回包（noAskIntercepted 非 true / 成功信封）不触发拦截摘要——成功路径零反噬", () => {
+    expect(canvasEnterSummary({ statement: "s", criterias: ["c"], scope: [] }, { ok: true, noAskIntercepted: false })).toBe("Entered canvas");
+    expect(canvasReadSummary({ name: "n", nodes: [] })).toBe('Read canvas "n" · 0 nodes');
+    expect(canvasEditSummary({ action: "select" }, { ok: true })).toBe("Canvas edited");
+  });
+});
+
 describe("summary 纯函数数据缺失分支（形状漂移退化为短文案，不抛错）", () => {
   it("canvasEnterSummary：reply 与 params 均无名 → 裸文案", () => {
     expect(canvasEnterSummary({ statement: "s", criterias: ["c"], scope: [] }, { ok: true })).toBe("Entered canvas");
@@ -281,8 +310,8 @@ describe("summary 纯函数数据缺失分支（形状漂移退化为短文案�
   });
 
   it("canvasEditSummary：grow 缺参数块 / batch 非数组 → 无数量后缀", () => {
-    expect(canvasEditSummary({ action: "grow" })).toBe("Canvas edited");
-    expect(canvasEditSummary({ action: "select" })).toBe("Canvas edited");
+    expect(canvasEditSummary({ action: "grow" }, { ok: true })).toBe("Canvas edited");
+    expect(canvasEditSummary({ action: "select" }, { ok: true })).toBe("Canvas edited");
   });
 
   it("canvasReadSummary：name 缺失 / nodes 非数组 → 逐级省略", () => {
@@ -311,7 +340,7 @@ describe("summary 纯函数数据缺失分支（形状漂移退化为短文案�
   });
 
   it("canvasExportSummary：requirement-card 缺 leafId → 通用文案", () => {
-    expect(canvasExportSummary({ canvasId: "c", target: "requirement-card" })).toBe("Exported canvas");
+    expect(canvasExportSummary({ canvasId: "c", target: "requirement-card" }, { ok: true })).toBe("Exported canvas");
   });
 
   it("canvasListSummary：canvases 缺失/非数组 → 无计数", () => {

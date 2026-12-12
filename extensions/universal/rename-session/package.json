@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-rename-session",
-  "version": "0.14.13",
+  "version": "0.14.14",
   "type": "module",
   "main": "index.ts",
   "taiji": {

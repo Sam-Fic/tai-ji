@@ -53,8 +53,8 @@
 - 0195ad3d wave-3 文档批：14 条复审处置落档 + fact-check E-01 三分支枚举（R1-13 闭合）
 - 0195ad3d wave-3 文档批 + fact-check E-01 三分支枚举与 E-11 路径补全
 - 62f31a85 wave-4 收尾批：R2 九条处置落档（lstat→statSync、finally 防护、探针迁入收尾、文档同步、三个 registered 登记）
-- 62f31a85 wave-4 收尾批 + B16 行措辞修正（保护行移除登记出口字样，取舍指向 findings 台账）
-- 62f31a85 wave-4 收尾批 + B16 行措辞修正（保护行处置改引用 case 与 findings 台账指针）
+- 62f31a85 wave-4 收尾批 + B16 行措辞修正（保护行移除登记出口字样，取舍指向 findings 内部条目清单）
+- 62f31a85 wave-4 收尾批 + B16 行措辞修正（保护行处置改引用 case 与 findings 内部条目清单指针）
 - 09e88baf finish 前文档规范化：路径引用解包与补全、编号对照四节、真 pi 探针入库登记（交付内容未变）
 - 0bd47c25 finish 引用清零批：全角分隔符断开、反引号解包、basename 补全、E-33 去引用化
 - 0bd47c25 E-25 证据重锚至 AGENTS.md:79（verify-taiji runner 为 .agents 非入库面，行号明细转行文）
@@ -121,9 +121,9 @@
 - P-07-6 = card-07 的修剪发现：179 个行号锚点中六个被改文件的锚在 HEAD 漂移（E-11 revoke-orchestrator.ts:395-432 越界；api.md 自称「行号已核」的七处全部错位），形态逐行核对仍成立
 - P-07-7 = card-07 的修剪发现：覆盖缺口：WS handler outcome→reply/envelope 映射零 case；S1 NO_TIMER 只扫 editResend* 函数体，六个模块级 helper 不在扫描面（本探针实跑 seam 19/19 与 api.md 一致——缺口是覆盖不是行为）
 - P-07-8 = card-07 的修剪发现：mock 门面漂移：mock 回 state in-flight，真 runtime 受理回 queued；mock cancelDelivery 恒 cancelled:false 与 P-07-1 叠加
-- P-08-1 = card-08 的修剪发现：P-07-1 的身份面：cancel 被拒后不复核条目态即以新 clientUuid 再提交，同一轮次双身份并存
+- P-08-1 = card-08 的修剪发现：P-07-1 的身份面：cancel 被拒后不复核条目态即以新 clientUuid 再提交，同一回合双身份并存
 - P-09-1 = card-09 的修剪发现：富消息编辑稿在 RPC 之前落 segments.json；六类投递前失败下「未受理」的编辑稿持久化并每次失败累积孤儿条目
-- P-09-2 = card-09 的修剪发现：落盘面登记（既有面）：受理编辑稿落三处（session JSONL / delivery-outbox / pi 日志），完整 prompt 原文可含敏感串；权限 644/755/700 正常；无拦截亦无「不做」登记
+- P-09-2 = card-09 的修剪发现：落盘面登记（既有面）：受理编辑稿落三处（session JSONL / delivery-records / pi 日志），完整 prompt 原文可含敏感串；权限 644/755/700 正常；无拦截亦无「不做」登记
 - R1-01 = card-01 的修剪发现：c2 受理先行把 await sendMessage（BeforeSend hook 链，无上界）插到 B16 二次空闲复查与信令之间，hook 等待期转忙不被任何复查捕获：turn=generating 时信令照发被真 pi 拒绝、回执由 busy 漂移为 nav-failed；handingOff 维置位时信令照发且树在交接在途窗口被回退（edited:true）。「信令前最后一道」口径失守（B16 注释与 design/api 措辞）
 - R1-02 = card-05 的修剪发现：c2 受理先行的失败分支不 fail-closed：cancel 的终局记录落盘失败（DeliveryAckPersistError）→ 条目 failed 留守 active 集（stillActive 判「在 active 集内」含 failed），hold 释放后 deliverOne 续走、编辑稿照常出站；编排仅 warn 后释放 hold，reply 仍自述失败点确定态（extension-missing），同帧广播「投递失败」气泡与已出站并存、磁盘 outbox 未终局（重启重放再投）——用户按失败回执重试即双发
 - R1-03 = card-05 的修剪发现：P-05-01 盘面验证 verifyLabelAnchorPersisted 直接 openSync(sessionFilePath,'r') 再 fstatSync——非常规文件检查缺位，FIFO 无写端时 open('r') 同步永久阻塞，调用点在 runtime 主线程编排体内（阻塞整个事件循环，revoking hold 置位期该 session 后续提交全部 queued、无超时无看护）；仓内既有同款读者 session-model-tail-read.ts 有 stat 层 isFile 前置，新读者未复用该口径

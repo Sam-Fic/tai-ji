@@ -44,6 +44,10 @@ export interface RouteQuotaSnapshot { // oe-exempt:20261106:framework:评测输�
 	 * shared quota-types.ts QuotaWindow.pct「已用百分比」，declarative-engine 各 via
 	 * 全部转成已用落缓存，2026-11-07 真机核实 bigmodel percentage = 已用）。 */
 	percent: number
+	/** 首窗口重置剩余秒数（缓存原值；缺省/非数值 = 未知）。 */
+	resetSec?: number | null
+	/** 预计重置时刻（lastFetchAt + resetSec；缺省/非数值 = 未知）。 */
+	resetAtMs?: number | null
 }
 
 /** 百分比满刻度（缓存 pct 口径 0-100；剩余 = 满刻度 − 已用）。 */
@@ -83,9 +87,15 @@ export interface EvaluateRouteInput { // oe-exempt:20261106:framework:评测输�
 	quotaByProviderId?: ReadonlyMap<string, RouteQuotaSnapshot>
 }
 
-/** 路由求值结果：候选序（条件全满足的端点下标，按配置顺序）或全落选明细。 */
+/**
+ * 路由求值结果：候选序（条件全满足的端点下标，按配置顺序）或全落选明细。
+ *
+ * 候选结果同样携带逐端点求值明细（members）——quota-watch 检测点（B-detect）从明细里
+ * 取「落选原因含额度」的端点做部分回落提醒，不多求值一次（design.md「对比五·检测点
+ * 的数据来源」）。求值语义与字段不变，只把既有内部计算结果带出。
+ */
 export type RouteEvaluation =
-	| { outcome: "candidates", memberIndexes: readonly number[] }
+	| { outcome: "candidates", memberIndexes: readonly number[], members: readonly MemberEvaluation[] }
 	| { outcome: "no-candidate", members: readonly MemberEvaluation[] }
 
 /** pi 七档全集与档位序（单源 = @taiji/shared/pi-preset PI_THINKING_LEVELS——序锚
@@ -219,7 +229,7 @@ export function evaluateRoute(input: EvaluateRouteInput): RouteEvaluation {
 	})
 	const candidates = evaluations.filter(e => e.available).map(e => e.memberIndex)
 	if (candidates.length === 0) return { outcome: "no-candidate", members: evaluations }
-	return { outcome: "candidates", memberIndexes: candidates }
+	return { outcome: "candidates", memberIndexes: candidates, members: evaluations }
 }
 
 // ── D6 修订（方案 B）：retry 透传的终局观察 + burnt 软避让 + router state 迁移 ──────
@@ -308,7 +318,7 @@ export interface DecideRouteInput { // oe-exempt:20261124:framework:评测输入
  * （provider 已删/模型已移除）时静默落选续试的既有语义（AX5）不变。
  */
 export type RouteDecision =
-	| { outcome: "selected", memberIndexes: readonly number[], burnt: ReadonlySet<string>, failures: ReadonlyMap<string, number> }
+	| { outcome: "selected", memberIndexes: readonly number[], members: readonly MemberEvaluation[], burnt: ReadonlySet<string>, failures: ReadonlyMap<string, number> }
 	| { outcome: "no-candidate", members: readonly MemberEvaluation[], burnt: ReadonlySet<string>, failures: ReadonlyMap<string, number> }
 
 /**
@@ -466,13 +476,14 @@ export function decideRoute(input: DecideRouteInput): RouteDecision {
 	const preferred = evaluation.memberIndexes.filter(i => !observed.burnt.has(refs[i]!))
 	if (preferred.length > 0) {
 		const demoted = evaluation.memberIndexes.filter(i => observed.burnt.has(refs[i]!))
-		return { outcome: "selected", memberIndexes: [...preferred, ...demoted], burnt: observed.burnt, failures: observed.failures }
+		return { outcome: "selected", memberIndexes: [...preferred, ...demoted], members: evaluation.members, burnt: observed.burnt, failures: observed.failures }
 	}
 	// ④ 全部候选 burnt → 轮换重探（burn 序最旧候选优先，移到序尾）
 	const rotated = rotateOldestBurnt(observed.burnt, evaluation.memberIndexes, refs)
 	return {
 		outcome: "selected",
 		memberIndexes: [rotated.memberIndex, ...evaluation.memberIndexes.filter(i => i !== rotated.memberIndex)],
+		members: evaluation.members,
 		burnt: rotated.burnt,
 		failures: observed.failures,
 	}

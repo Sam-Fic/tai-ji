@@ -38,17 +38,24 @@ interface FactoryFixture {
 	ctx: ExtensionContext;
 	states: unknown[];
 	history: unknown[];
-	commands: Record<string, { description?: string }>;
+	commands: Record<string, CommandOpts>;
+}
+
+/** registerCommand 注册的完整 opts（handler / 补全函数入口测试需要） */
+interface CommandOpts {
+	description?: string;
+	handler?: (args: string | undefined, ctx: ExtensionContext) => Promise<void>;
+	getArgumentCompletions?: (prefix: string) => unknown;
 }
 
 /** 工厂所需的最小 pi：registerCommand/registerTool/on/registerMessageRenderer + appendEntry/sendMessage */
 function makeFactoryFixture(): FactoryFixture {
 	const states: unknown[] = [];
 	const history: unknown[] = [];
-	const commands: Record<string, { description?: string }> = {};
+	const commands: Record<string, CommandOpts> = {};
 	const pi = {
-		registerCommand: (name: string, opts: { description?: string }) => {
-			commands[name] = { description: opts.description };
+		registerCommand: (name: string, opts: CommandOpts) => {
+			commands[name] = opts;
 		},
 		registerTool: () => {},
 		on: () => {},
@@ -121,6 +128,40 @@ describe("/goal 命令注册（TC9）", () => {
 		goalExtension(pi);
 		expect(commands["goal"]).toBeDefined();
 		expect(commands["goal"]?.description?.length).toBeGreaterThan(0);
+	});
+});
+
+// ── /no-ask 命令注册（F1 入口包装：handler 委托 + 补全过滤）──────────────────
+
+describe("/no-ask 命令注册（F1 入口包装）", () => {
+	it("no-ask 命令已注册且有 description；handler 可调（off 无 goal = 无状态变更收尾）", async () => {
+		const { pi, ctx, commands, states } = makeFactoryFixture();
+		goalExtension(pi);
+		const cmd = commands["no-ask"];
+		expect(cmd).toBeDefined();
+		expect(cmd?.description?.length).toBeGreaterThan(0);
+		expect(typeof cmd?.handler).toBe("function");
+
+		// handler 委托 handleNoAskCommand（off 无 goal = 提示收尾，零状态变更不 throw）
+		await expect(cmd!.handler!("off", ctx)).resolves.toBeUndefined();
+		expect(states).toHaveLength(0);
+	});
+
+	it("getArgumentCompletions：空串双项、前缀过滤、多段返回 null", () => {
+		const { pi, commands } = makeFactoryFixture();
+		goalExtension(pi);
+		const completions = commands["no-ask"]?.getArgumentCompletions;
+		expect(typeof completions).toBe("function");
+
+		const all = completions!("") as Array<{ label: string }>;
+		expect(all.map((o) => o.label)).toEqual(["on", "off"]);
+		// 前缀过滤：'o' 双项都在；'of' 只剩 off；'on' 只剩 on；未知前缀空表
+		expect((completions!("o") as Array<{ label: string }>).map((o) => o.label)).toEqual(["on", "off"]);
+		expect((completions!("of") as Array<{ label: string }>).map((o) => o.label)).toEqual(["off"]);
+		expect((completions!("on") as Array<{ label: string }>).map((o) => o.label)).toEqual(["on"]);
+		expect(completions!("zz")).toEqual([]);
+		// 多段（已有参数词）→ null（pi 不再补全）
+		expect(completions!("on extra")).toBeNull();
 	});
 });
 

@@ -199,7 +199,21 @@
       "src/transport/api/__tests__/pending-sweep.test.ts",
       "src/transport/api/__tests__/pending.test.ts",
       "src/transport/connection-edge-sync.test.ts",
-      "src/transport/mock/__tests__/run-send-stream.test.ts"
+      "src/transport/mock/__tests__/run-send-stream.test.ts",
+      "src/domain/chat/__tests__/apply-entry-error-replay.test.ts",
+      "src/domain/chat/__tests__/apply-entry-model-switch.test.ts",
+      "src/domain/chat/__tests__/chat-log-notice-record.test.ts",
+      "src/domain/chat/__tests__/chat-log-property.test.ts",
+      "src/domain/chat/__tests__/chat-log-source-guard.test.ts",
+      "src/domain/chat/__tests__/chat-log-static-scan.test.ts",
+      "src/domain/chat/__tests__/derive-status.test.ts",
+      "src/domain/chat/__tests__/message-turns-model-switch.test.ts",
+      "src/domain/chat/__tests__/process-segment.test.ts",
+      "src/domain/chat/__tests__/summarize-rail.test.ts",
+      "src/domain/chat/effects/__tests__/delta-batch.test.ts",
+      "src/domain/settings/__tests__/route-orchestration.test.ts",
+      "src/transport/mock/__tests__/mock-route-page.test.ts",
+      "src/transport/mock/__tests__/quota-call-refresh-mock-parity.test.ts"
     ],
     "zcode-subagent-cli": [
       "src/__tests__/journal-io.test.ts",
@@ -207,12 +221,12 @@
       "src/__tests__/reader.test.ts",
       "src/__tests__/registration.test.ts",
       "src/__tests__/server.test.ts",
-      "src/__tests__/stderr-rotation.test.ts"
+      "src/__tests__/stderr-rotation.test.ts",
+      "src/__tests__/zcode-engine.abort-chain-mock.test.ts"
     ],
     "runtime": [
       "scripts/__tests__/gen-builtin-providers.test.ts",
       "scripts/gen-builtin-providers.test.ts",
-      "src/__tests__/event-interpreter-compaction-signal.test.ts",
       "src/__tests__/infra/pi/entry-tree-builder.test.ts",
       "src/__tests__/infra/single-instance-guard.test.ts",
       "src/__tests__/infra/system/uncaught-policy.test.ts",
@@ -252,7 +266,25 @@
       "test/new-task/new-task-bundle.test.ts",
       "test/pending.test.ts",
       "test/rpc-client-timeout-contract.test.ts",
-      "test/session-message-handler.test.ts"
+      "test/session-message-handler.test.ts",
+      "src/__tests__/model-switch-history.test.ts",
+      "src/infra/pi/__tests__/history-error-entry-replay.test.ts",
+      "src/infra/pi/__tests__/pi-semantics-filelog.test.ts",
+      "src/infra/pi/__tests__/pi-semantics-model-channel.test.ts",
+      "src/infra/pi/__tests__/pi-semantics-virtual-route.test.ts",
+      "src/infra/pi/__tests__/session-file-regular.test.ts",
+      "src/services/__tests__/aggregation-new-route-binding.test.ts",
+      "src/services/__tests__/quota-call-refresh-config.test.ts",
+      "src/services/__tests__/quota-fetch-many.test.ts",
+      "src/services/__tests__/quota-freshness.test.ts",
+      "src/services/__tests__/route-preview-differential.test.ts",
+      "src/services/__tests__/route-time-window-dimensions-differential.test.ts",
+      "src/services/session/__tests__/gen-stats-model-keys.test.ts",
+      "src/services/session/__tests__/session-model-virtual.test.ts",
+      "src/transport/__tests__/aggregation-message-handler.test.ts",
+      "src/transport/__tests__/quota-call-refresh-config-message-handler.test.ts",
+      "test/extension-upgrade-budget.test.ts",
+      "test/route-coverage.test.ts"
     ],
     "renderer": [
       "src/__tests__/composables/useCommandPopoverTrigger.mutual-exclusion.test.ts",
@@ -265,7 +297,19 @@
       "src/components/canvas/canvas-ops.test.ts",
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
-      "src/components/ui/__tests__/ToastContainer.transition.test.ts"
+      "src/components/ui/__tests__/ToastContainer.transition.test.ts",
+      "src/__tests__/boot/hidden-animation-pause.test.ts",
+      "src/__tests__/components/settings/UsagePage-quota-threshold.test.ts",
+      "src/__tests__/panel/model-picker-aggregation.test.ts",
+      "src/__tests__/panel/turn-in-flight.test.ts",
+      "src/__tests__/settings/settings-error-esc.test.ts",
+      "src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
+      "src/components/panel/__tests__/terminal-cell-measure.test.ts",
+      "src/components/panel/__tests__/terminal-xterm-options.test.ts",
+      "src/components/panel/message-stream/__tests__/preview-lazy.test.ts",
+      "src/composables/panel/__tests__/composition-guard.test.ts",
+      "src/features/fonts/__tests__/file-font-source.test.ts",
+      "src/features/fonts/__tests__/use-font-registry.test.ts"
     ]
   }
 }

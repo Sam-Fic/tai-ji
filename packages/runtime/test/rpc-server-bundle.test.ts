@@ -2,6 +2,19 @@ import { type PiMessage, RpcClient } from '../src/infra/pi/rpc-client.js';
 import { clearExitHandlers, collector, earlyFrame, earlyFrameBufferOf, emitPiLine, emitStdinError, killAndDriveExit, killSignals, lastWrittenJson, resetRpcClientMock } from './helpers/rpc-client-mock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// wave3 包装：原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）。
+// 2026-12-10 修：child_process mock 提回文件顶层（hoisting 生效，防真 spawn——唯一必需的 mock）。
+// 2026-12-10 修（coverage 饿死根治）：删除 @taiji/shared/@taiji/shared/paths/node:os/pi-paths/
+// pi-provider-store/logger 六个 vi.mock——其中 shared/node:os/pi-paths/pi-provider-store 四个
+// 工厂 importActual/spread 被自身 vi.mock 的模块（求值环），在 coverage-gate 全收集形态下 factory
+// 相互求值挂死 vitest fork（实测 deterministic，基线 c0bc1031b 同挂）；shared-paths 与 logger
+// 两个纯对象工厂随同簇退役。配置层与 logger 改走真实现：globalSetup 注入的 TAIJI_AGENT_DATA_DIR
+// 指向 fs-guard 白名单 tmp（同 env 同语义——helpers 原 getConfigDir 覆盖即此意图），读路径在 tmp
+// 树内安全；本套不调 initLogger，createPiSessionLog/writePiCrashLog 按未初始化契约 no-op（零
+// 落盘副作用），本文件也无触发 crash 链的用例；ProviderId 仍是 type-only。
+vi.mock('node:child_process', async () =>
+  (await import('./helpers/rpc-client-mock')).childProcessModule())
+
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('rpc-client', () => {
 // ════════════════ 来源: rpc-client.test.ts ════════════════
@@ -24,32 +37,7 @@ describe('rpc-client', () => {
    * 从而驱动 pending resolve。这样不依赖真实 pi 进程。
    */
 
-  // ── Mocks（工厂单源在 helpers/rpc-client-mock.ts，vi.mock 声明留本文件——路径按本文件解析）──
-
-  vi.mock('node:child_process', async () =>
-    (await import('./helpers/rpc-client-mock')).childProcessModule())
-
-  // D10 后 stdout 分帧走 rpc-client 自实现的 LF-only 读取器（同模块直调，无法从模块边界 mock）。
-  // 测试在 fake stdout 上桥接 'data' handler，emitPiLine 直投「整行 + \n」由读取器分帧；
-  // LF-only 分帧行为由 rpc-client-lf-framing.test.ts 专项覆盖。
-
-  vi.mock('@taiji/shared', async () =>
-    (await import('./helpers/rpc-client-mock')).sharedModule())
-
-  vi.mock('@taiji/shared/paths', async () =>
-    (await import('./helpers/rpc-client-mock')).sharedPathsModule())
-
-  vi.mock('node:os', async () =>
-    (await import('./helpers/rpc-client-mock')).osModule())
-
-  vi.mock('../src/infra/pi/pi-paths.js', async () =>
-    (await import('./helpers/rpc-client-mock')).piPathsModule())
-
-  vi.mock('../src/infra/pi/pi-provider-store.js', async () =>
-    (await import('./helpers/rpc-client-mock')).piProviderStoreModule())
-
-  vi.mock('../src/infra/logger.js', async () =>
-    (await import('./helpers/rpc-client-mock')).loggerModule())
+  // ── Mocks（2026-12-10 提至文件顶层：hoisting 要求，见文件头注释）──
 
   /** 读取 RpcClient 内部 pending 数（反射，仅测试用；U1 pi-rpc 收敛后经 registry 部件 pendingSize 只读侧）。 */
   function pendingSize(client: unknown): number {
@@ -63,8 +51,6 @@ describe('rpc-client', () => {
 
     beforeEach(async () => {
       resetRpcClientMock()
-
-      const { RpcClient } = await import('../src/infra/pi/rpc-client.js')
       client = new RpcClient({ cwd: '/project' })
       await client.start()
     })
@@ -277,8 +263,6 @@ describe('rpc-client', () => {
 
     beforeEach(async () => {
       resetRpcClientMock()
-
-      const { RpcClient } = await import('../src/infra/pi/rpc-client.js')
       client = new RpcClient({ cwd: '/project' })
       await client.start()
     })
@@ -336,22 +320,9 @@ describe('rpc-client-early-frame-buffer', () => {
    * 运行：npx vitest run test/rpc-client-early-frame-buffer.test.ts
    */
 
-  // ── Mocks（工厂单源在 helpers/rpc-client-mock.ts，vi.mock 声明留本文件——路径按本文件解析）──
-
-  vi.mock('node:child_process', async () =>
-    (await import('./helpers/rpc-client-mock')).childProcessModule())
-  vi.mock('@taiji/shared', async () =>
-    (await import('./helpers/rpc-client-mock')).sharedModule())
-  vi.mock('@taiji/shared/paths', async () =>
-    (await import('./helpers/rpc-client-mock')).sharedPathsModule())
-  vi.mock('node:os', async () =>
-    (await import('./helpers/rpc-client-mock')).osModule())
-  vi.mock('../src/infra/pi/pi-paths.js', async () =>
-    (await import('./helpers/rpc-client-mock')).piPathsModule())
-  vi.mock('../src/infra/pi/pi-provider-store.js', async () =>
-    (await import('./helpers/rpc-client-mock')).piProviderStoreModule())
-  vi.mock('../src/infra/logger.js', async () =>
-    (await import('./helpers/rpc-client-mock')).loggerModule())
+  // 2026-12-10 去重：本段原带整套 vi.mock（并簇遗留），与文件顶层 mock 双注册——
+  // 两套 mock factory 交错求值（importActual/动态 import 指向互相被 mock 的模块）在
+  // coverage-gate 全收集形态下死锁 vitest fork（详见文件头注释）。mock 单源 = 顶层。
 
 
   // ── Helpers ────────────────────────────────────────────────────────

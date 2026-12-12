@@ -10,7 +10,7 @@
 // TranscriptRef 族 / AliveMarker）及其配套的判定常量与 `ResurrectDeniedError`。
 //
 // 现状：`execution/assembly/types.ts` 不再 re-export 本文件——领域词汇的权威路径 =
-// execution/domain/，消费方 import 直达本文件；record 聚合（ExecutionRecord）在同
+// execution/domain/，消费方 import 直达本文件；record 聚合（RecordExecutionState）在同
 // 目录 record-model.ts。
 //
 // 依赖方向：本文件零内部依赖（只用 TS 内置与 SDK 类型），不得 import assembly 或
@@ -19,9 +19,9 @@
 /**
  * 唯一执行状态（永久会话模型两态，设计 subagent-permanent-session-model.md
  * §3.2.1/§3.2.2；U2 两态转正，终态概念删除）：
- *   running = 本轮有任务在途；idle = 无任务在途，随时可接下一条 message。
+ *   running = 本回合有任务在途；idle = 无任务在途，随时可接下一条 message。
  *
- * 「上一轮为什么停」由 {@link StopReason} 承载（纯展示 + 排障；U6 起 stopReason
+ * 「上一回合为什么停」由 {@link StopReason} 承载（纯展示 + 排障；U6 起 stopReason
  * 参与 isOccupied 占用判定——`running && stopReason === undefined`，带停因的 running
  * 不算占用；原「W4 死亡纳管态靠它排除」措辞随 adoptEngineDeath 写点退役删除，
  * 登记见 record-store.ts:179）；旧 running 的隐性子态（resumable）由「idle + transcriptRef 在」统一表达。
@@ -29,7 +29,7 @@
  * [U2 桥接不变量 → U5 后现状] 旧「closed 终态」读判据 = `idle && closedReason !==
  * undefined`（读侧兼容位）：写侧只剩 workflow D7 例外族继续产出
  *（trySettleLegacyClosed ← settleWorkflowRecord 收尾单点；completeLegacyClosed ←
- * doFinalizeRecord 编排性收尾）——旧监督器放弃支已随轮次活性监督器整机清退删除
+ * doFinalizeRecord 编排性收尾）——旧监督器放弃支已随回合活性监督器整机清退删除
  *（out-of-scope 维持现状）；收尾动作（U5）走 markSettled 只写 stopReason 不写
  * closedReason（不终态化），close 收尾写入 journal 记录走 markSettledOut（不动占用位）——
  * closedReason 不再由 cancel/close/编排性关闭产出。
@@ -58,7 +58,7 @@ export type RecordOrigin = "tool" | "workflow";
  * 本枚举退役为**读侧兼容位**：值域完整并入 {@link StopReason}（旧 7 值 = 旧 closed
  * 的展示迁移）。写侧遗留终态原语（trySettleLegacyClosed / completeLegacyClosed——
  * 均只服务 workflow D7 例外族：settleWorkflowRecord 收尾单点 / doFinalizeRecord
- * 编排性收尾；旧监督器放弃支已随轮次活性监督器清退删除）继续写本字段 +
+ * 编排性收尾；旧监督器放弃支已随回合活性监督器清退删除）继续写本字段 +
  * stopReason 双写，消费方（deriveOutcome/notifier 等）零改动；本字段随读侧谓词
  * isLegacyClosedSettled 一并在 W4 sunset 退役。
  *
@@ -132,7 +132,7 @@ export type ProjectedOutcome = ExecutionOutcome | "closed-legacy";
  * 对外两态（永久会话模型 U2 迁移）：内部 ExecutionStatus 两态收敛为 agent 可理解的
  * 状态语义。映射只有两条：
  *   running → active / idle → idle（永久会话无 ended 形态——空闲即可续聊，不再有
- *   「已结束」；旧 closed→ended 映射随终态概念删除，idle 的「上一轮为什么停」经
+ *   「已结束」；旧 closed→ended 映射随终态概念删除，idle 的「上一回合为什么停」经
  *   stopReason 披露）。
  * mapExternalState 不消费 StopReason——状态映射与停因展示正交。
  *
@@ -146,7 +146,7 @@ export type ExternalState = "active" | "idle";
 export type ExecutionMode = "background";
 
 /**
- * 展示维度（§3.2.1）：上一轮为什么停。[subagent-observability §3.3.3] 轮收条
+ * 展示维度（§3.2.1）：上一回合为什么停。[subagent-observability §3.3.3] 回合落定
  * 事实化后的三层词表（停因只存事实，不存推断）：
  *   引擎原值（{@link ROUND_TERMINAL_STOP_REASONS}）
  *     stop / error / aborted       — 引擎停因事实（markRoundIdle 存引擎原值；
@@ -154,11 +154,11 @@ export type ExecutionMode = "background";
  *                                    派生展示词——引擎停因=stop 且无失败分类 → 展示
  *                                    「正常收尾」，写入判据「没报错 = completed」废除）
  *   宿主中断族（事实词——宿主打断时引擎没机会报停因）
- *     interrupted                  — 用户 cancel 中断当前轮（§3.2.5 cancel = 暂停这一轮）
+ *     interrupted                  — 用户 cancel 中断当前回合（§3.2.5 cancel = 暂停这一回合）
  *     interrupted-by-restart       — 宿主重启中断（§3.2.2 host shutdown 行；失联清点
- *                                    的轮收条补写复用本值，清点事实落轮收条附注）
- *     interrupted-by-parent        — 编排性关闭打断在途轮（宿主 session fork/new 自动收尾）
- *     reopened                     — 锚失效带历史重开（§3.2.3 reopen 降级，epoch+1 的首轮）
+ *                                    的回合落定补写复用本值，清点事实落回合落定附注）
+ *     interrupted-by-parent        — 编排性关闭打断在途回合（宿主 session fork/new 自动收尾）
+ *     reopened                     — 锚失效带历史重开（§3.2.3 reopen 降级，epoch+1 的首回合）
  *   归档族（ClosedReason 可写 6 值沿用 + disconnected 读侧兜底——历史帧解析放行的事实词）
  *   迁移期旧值（completed / failed——旧推断值存储位退役中）
  *     历史帧解析按解析词表纪律放行；写侧产出随 u3 判定链接线改引擎原值后，双写期
@@ -169,8 +169,8 @@ export type ExecutionMode = "background";
  * cancelled 停因成员，防第二套中止词表（§3.3.3 三层词表映射裁决）。
  *
  * 展示 + 排障（列表主展示用派生 outcome）+ [U6] 占用资格判定（isOccupied =
- * `running && stopReason === undefined`——轮收条已写 = 本轮不在途的等价信号）；
- * 复活资格判据仍是物理三件套（§3.2.3）。在途期本字段被轮始清点族清空
+ * `running && stopReason === undefined`——回合落定已写 = 本回合不在途的等价信号）；
+ * 复活资格判据仍是物理三件套（§3.2.3）。在途期本字段被回合开始清点族清空
  *（markRoundStarted / revive 格，[U6/D4]）——「stopReason 不参与任何资格判定」的
  * 旧裁决随 two-state-convergence U6 退役。
  */
@@ -195,9 +195,9 @@ export const NEW_STOP_REASONS = [
 ] as const satisfies readonly StopReason[];
 
 /**
- * 轮终停因写入值域（[subagent-observability §3.3.3] 引擎原值事实词——markRoundIdle
+ * 回合结束停因写入值域（[subagent-observability §3.3.3] 引擎原值事实词——markRoundIdle
  * 停因存引擎事实：stop=正常收尾 / error=引擎报错 / aborted=引擎侧中止）。u3 判定链
- * 接线后为本词表的唯一轮终写入方；旧推断值 completed/failed 的写入病句随接线废除，
+ * 接线后为本词表的唯一回合结束写入方；旧推断值 completed/failed 的写入病句随接线废除，
  * 双写期两族并存（迁移期双写，§3.4）。
  */
 export const ROUND_TERMINAL_STOP_REASONS = ["stop", "error", "aborted"] as const satisfies readonly StopReason[];
@@ -228,24 +228,24 @@ export const STOP_REASONS: readonly StopReason[] = [
 /**
  * 世代计数（§3.2.3 epoch 防撞）：常态 0（undefined 同义），reopen（带历史重开）+1。
  * 单调递增依赖跨重启持久化（随 `.record-binding` 落盘，丢 epoch 会被二次 reopen
- * 击穿）。消费点：通知账本 notifyId 从 `id:round` 扩为 `id:epoch:round`（epoch=0
- * 保持旧格式，磁盘账本零迁移）；迟到回注 gate 第一步的世代比较基准。
+ * 击穿）。消费点：通知记录集 notifyId 从 `id:round` 扩为 `id:epoch:round`（epoch=0
+ * 保持旧格式，磁盘记录集零迁移）；迟到回注 gate 第一步的世代比较基准。
  */
 export type Epoch = number;
 
 /**
- * 放弃轮标记（§3.2.7 通知 gate ②判据，单槽）：abort（用户 cancel / 编排性关闭
- * 打断）时置为在途轮 {epoch, round}；reopen（epoch+1）后残留标记自然失效（跨
+ * 放弃回合标记（§3.2.7 通知 gate ②判据，单槽）：abort（用户 cancel / 编排性关闭
+ * 打断）时置为在途回合 {epoch, round}；reopen（epoch+1）后残留标记自然失效（跨
  * epoch 丢弃是去重语义的正确执行）。迟到回注判定**显式两步**（比较基准 =
  * record 当前 epoch，非标记槽 epoch）：①回注 epoch ≠ record 当前 epoch → 丢弃；
- * ②同 epoch 且回注轮 ≤ 标记轮 → 丢弃；否则放行。
+ * ②同 epoch 且回注回合 ≤ 标记回合 → 丢弃；否则放行。
  */
-export interface AbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 轮次弃置标记（§2.4 归位搬迁，非新增抽象）
+export interface AbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
   readonly epoch: Epoch;
   readonly round: number;
 }
 
-/** pi 引擎锚：子 session jsonl 文件（口径与 ExecutionRecord.sessionFile 一致）。 */
+/** pi 引擎锚：子 session jsonl 文件（口径与 RecordExecutionState.sessionFile 一致）。 */
 export interface PiTranscriptRef { // oe-exempt:20260930:framework:领域值对象——pi 会话谱系引用（§2.4 归位搬迁，非新增抽象）
   readonly engine: "pi";
   readonly sessionFile: string;

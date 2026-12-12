@@ -22,7 +22,6 @@
 
 import { displayAgentName } from "../../shared/agent-ref.ts";
 import { isLegacyClosedSettled, snapshot } from "../persistence/execution-record.ts";
-import { isResumable } from "../lifecycle/lifecycle-predicates.ts";
 // [§1.4 (b)] pi 通知通道 best-effort 执行（stale 分诊 + 留痕不冒泡）。
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
 import {
@@ -33,7 +32,7 @@ import { getLogger } from "../../core/logger.ts";
 import { NOTIFY_CUSTOM_TYPE, createNotifier } from "./notifier.ts";
 import type { BgNotifier, BgNotifyRecord, NotifierHost } from "./notifier.ts";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
-import type { ExecutionRecord } from "../domain/record-model.ts";
+import type { RecordExecutionState } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -74,9 +73,9 @@ export interface NotifyHostDeps {
 /** 通知簇 host 面（Service 经此消费；notifier 实例封装在内部不外露）。 */
 export interface NotifyHost {
   /** background 完成回注（原 Service.notifyComplete）。 */
-  notifyComplete(record: ExecutionRecord): void;
+  notifyComplete(record: RecordExecutionState): void;
   /** [C-1] close 归档提示通知（原 Service.notifyClosed；[modeless 波1] 全 record）。 */
-  notifyClosed(record: ExecutionRecord, emptyBody?: boolean): void;
+  notifyClosed(record: RecordExecutionState, emptyBody?: boolean): void;
   /**
    * pending-notifications 注册（原模块函数 emitPendingRegister，pi 经 deps 取）。
    * 只覆盖「id 首次出生」的登记（新建 record / 新 run）。
@@ -89,19 +88,19 @@ export interface NotifyHost {
    *
    * 载荷装配单点（collectRootId = record.parentRunId 的归并约定只在此一处）。
    * 发射缝与配对注销（判据 = 「确定会跑」的写点）：
-   *   - chat 域 markRoundStarted（RecordStore 注入位）——轮终 markRoundIdle 注销配对；
+   *   - chat 域 markRoundStarted（RecordStore 注入位）——回合结束 markRoundIdle 注销配对；
    *   - workflow 成员复用 tryReviveWorkflowMember——成员终局注销配对；
    *   - run resume（resume-run）——run 终局注销配对。
-   * close / model-switch 对归档 record 的冷查（markResurrected）**不发**——不跑轮、
+   * close / model-switch 对归档 record 的冷查（markResurrected）**不发**——不跑回合、
    * 无配对注销，发了就是永久活跃幻影（goal 永久 defer）。
    */
-  emitPendingReviveRegister(record: ExecutionRecord): void;
+  emitPendingReviveRegister(record: RecordExecutionState): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
   /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
-   *  成功轮直发通道共用；检查放行逻辑单一权威在本文件）。 */
-  toNotifyRecord(record: ExecutionRecord): BgNotifyRecord | undefined;
-  /** 单条直发——已越过 toNotifyRecord 检查的成品通知（Continuation 失败轮直投）。 */
+   *  成功回合直发通道共用；检查放行逻辑单一权威在本文件）。 */
+  toNotifyRecord(record: RecordExecutionState): BgNotifyRecord | undefined;
+  /** 单条直发——已越过 toNotifyRecord 检查的成品通知（Continuation 失败回合直投）。 */
   notify(record: BgNotifyRecord): void;
   /** dispose 的逆操作（initSession 复活，原 notifier.revive 委托）。 */
   revive(): void;
@@ -144,7 +143,7 @@ function emitPendingRegister(
 /** 复活登记载荷装配单点（语义见接口 emitPendingReviveRegister）——单条事件承载
  *  reviveEpoch 申报（申报必须在登记事件自身上，差集世代判据按「该 id 第 n 条
  *  register」计数，拆两条会被 listener 的重复注册门吞掉）。 */
-function emitPendingReviveRegister(pi: PiLike | null, record: ExecutionRecord): void {
+function emitPendingReviveRegister(pi: PiLike | null, record: RecordExecutionState): void {
   bestEffortPiCall(pi, "pending:revive-register emit", (active) => {
     active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
       id: record.id,
@@ -235,48 +234,43 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
   };
 
   /** record → BgNotifyRecord（notifier.notify 入参映射，内部不外露）。
-   *  v4 B-1：检查放行 closed（终态，含 cancelled）、idle（对话模式轮次完成，notify 主 agent G1）
-   *  或 isResumable（running + 无活进程——SP-5 one-shot 成功完成 / MF-6 失败轮回退）。
+   *  v4 B-1：检查放行 closed（终态，含 cancelled）、idle（对话模式回合完成，notify 主 agent G1）
+   *  或 isResumable（running + 无活进程——SP-5 one-shot 成功完成 / MF-6 失败回合回退）。
    *  正在执行（running + 活进程 + 非 timer-armed）返回 undefined（调用方 notifyComplete 跳过）。
    *  SP-1: closed 统一终态，closedReason 由 BgNotifyRecord 携带。
    *  [U5] archived 放行：归档编排的 notifyClosed「已收起」提示载体——归档后 record
    *  idle 且无 closedReason（新 settle 语义），旧三判据全 false 会吞掉提示；archived
    *  → closed 载荷（completed 文案族）。 */
   const toNotifyRecord = (
-    record: ExecutionRecord,
+    record: RecordExecutionState,
   ): BgNotifyRecord | undefined => {
     // [H2 W2 / D6] workflow origin 回注全静默（单漏斗 origin gate）：完成/关闭/失败
     // 回注经此全部拒绝——workflow agent 结果由脚本返回值承载（无 message 对端），
     // 回注只会把已隐藏的 record 通知主 agent（设计 D6 出口枚举化；失败回注同静默，
     // v3 扩）。单漏斗盖住全部调用点（notifyComplete/notifyClosed/Continuation 成功
-    // 轮直发通道全经此，禁止散改调用点）；监督器 steer 通知族不经本漏斗——随
+    // 回合直发通道全经此，禁止散改调用点）；监督器 steer 通知族不经本漏斗——随
     // adopt 豁免对 workflow record 零触发。
     if (record.origin === "workflow") return undefined;
     const snap = snapshot(record);
     // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读形态 ⟺ isLegacyClosedSettled（唯一
     // 权威谓词，execution-record.ts）。[U5] 新 settle 路径（markSettled/markRoundIdle）产的 idle/resumable
     // 不携带 closedReason——gate 三元组（notifier.notifyGateAllowsDelivery）在消费点
-    // 承担归档静默/放弃轮标记阻断，本映射只管载荷形态。
+    // 承担归档静默/放弃回合标记阻断，本映射只管载荷形态。
     const legacyClosed = isLegacyClosedSettled(record);
-    // [N1] isResumable 放行：SP-5 one-shot 成功完成后 markRoundIdle 收尾——失败轮
-    // settle 同形态（[U5] 万物可续），失败通知可达。在跑轮的 record 有活进程，不会被
-    // 误放行。
-    // [two-state-convergence U4/D3a → U5/D4] 轮终翻边 idle：收尾形态从
-    // running-resumable 翻为 idle，isResumable 判据随 [U5/D4] 改 idle 派生（idle 即
-    // resumable）——本子句被前置的 `record.status !== "idle"` 短路吸收（status=idle
-    // 时前三子句已放行），保留为谓词语义的显式对齐。载荷派生视图分支不受
-    // 影响：轮终收尾 idle 统一走 running 载荷（[modeless 波1·SP-5]）。拦截集不变：
-    // running + 活进程仍静默。
-    if (!legacyClosed && record.status !== "idle" && !isResumable(record)) {
+    // [N1] 放行谓词（[D1c] isResumable 退役后直读 status）：旧终态遗留形态放行；回合结束
+    // 收尾 idle 放行（失败回合 settle 同形态——[U5] 万物可续，失败通知可达）；在跑回合
+    // （running）静默。载荷派生视图分支不受影响：回合结束收尾 idle 统一走 running 载荷
+    //（[modeless 波1·SP-5]）。拦截集不变：running 仍静默。
+    if (!legacyClosed && record.status !== "idle") {
       return undefined;
     }
-    // legacyClosed → BgNotifyRecord.closed（旧终态遗留文案族）；轮终收尾
-    // idle（含失败轮回退）→ running（轮次完成，等待 message 续）。
-    // [modeless 波1·SP-5 统一] one-shot 成功轮不再折 closed——统一 idle 留守 +
-    // 轮终通知带 result（closed 载荷只留给 legacy 终态遗留 / 归档提示；
+    // legacyClosed → BgNotifyRecord.closed（旧终态遗留文案族）；回合结束收尾
+    // idle（含失败回合回退）→ running（回合完成，等待 message 续）。
+    // [modeless 波1·SP-5 统一] one-shot 成功回合不再折 closed——统一 idle 留守 +
+    // 回合结束通知带 result（closed 载荷只留给 legacy 终态遗留 / 归档提示；
     // record 的 closed 终态通知延到 idle GC 到期归档后的需要时点）。worktree patchFile
-    // 的 git apply 提示仍在 closed+completed 分支文案——one-shot worktree 轮终通知
-    // 随 SP-5 统一迁移 running 形态，patch 回收指针改由 result 轮次通知后的
+    // 的 git apply 提示仍在 closed+completed 分支文案——one-shot worktree 回合结束通知
+    // 随 SP-5 统一迁移 running 形态，patch 回收指针改由 result 回合通知后的
     // fork/close 流程承接（GUI 波 4 收尾）。
     const notifyStatus: BgNotifyRecord["status"] = legacyClosed ? "closed" : "running";
     return {
@@ -287,9 +281,9 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       result: snap.result,
       error: snap.error,
       startedAt: snap.startedAt,
-      // [U8 / 设计 §3.3 D5 耗时来源] endedAt 物化域 = running 轮终——在派生视图边界一次
-      // 合成固定值（进返回对象的数值不随调用方读取时刻增长）。根因：轮终收尾
-      // markRoundIdle 不写内存 endedAt（「终态冻结信号」不变量），running 轮终载荷的
+      // [U8 / 设计 §3.3 D5 耗时来源] endedAt 物化域 = running 回合结束——在派生视图边界一次
+      // 合成固定值（进返回对象的数值不随调用方读取时刻增长）。根因：回合结束收尾
+      // markRoundIdle 不写内存 endedAt（「终态冻结信号」不变量），running 回合结束载荷的
       // endedAt 恒缺失 → bg-notify 边界行的耗时恒不显。域外分支不合成新值（原值
       // 透传：legacyClosed 有则透传、无则保持 undefined）；收尾提示经 notifyClosed
       // 复用本映射 → 物化判定必须落在派生视图边界而非各调用点。快照已有值优先
@@ -299,15 +293,15 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       // 随批机制删除移除。
       endedAt: notifyStatus === "running" ? (snap.endedAt ?? Date.now()) : snap.endedAt,
       patchFile: record.patchFile,
-      // round 透传给 notifier 的 dedup key（对话模式按轮次去重，G1 决策 9）。
+      // round 透传给 notifier 的 dedup key（对话模式按回合去重，G1 决策 9）。
       round: record.round,
       // [U5 / §3.2.3] 世代透传（notifyId 的 epoch 防撞段——reopen 后 round 归零不与
-      // 历史轮撞键）。
+      // 历史回合撞键）。
       epoch: record.epoch,
       // SP-1: closedReason 透传给 notifier（L2 原因，供通知文案按需展示）。
       closedReason: record.closedReason,
-      // [subagent-observability §3.3.7①] 轮收条事实透传（轮应答文案五分支判定输入
-      // ——failure/停因/接管三态；缺省 = 轮收条缺席的迁移期回落帧，文案回落旧形态）。
+      // [subagent-observability §3.3.7①] 回合落定事实透传（回合应答文案五分支判定输入
+      // ——failure/停因/接管三态；缺省 = 回合落定缺席的迁移期回落帧，文案回落旧形态）。
       ...(record.lastRound?.failure !== undefined ? { lastRoundFailure: record.lastRound.failure } : {}),
       ...(record.lastRound?.engineStopReason !== undefined
         ? { lastRoundStopReason: record.lastRound.engineStopReason }
@@ -325,20 +319,20 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
   return {
     /** background 完成回注（record → BgNotifyRecord 映射 + notifier.notify）。
      *  正在执行（running + 活进程 + 非 timer-armed）静默跳过——notify 只对 closed
-     *  （legacy 终态遗留）或轮终收尾 idle（[modeless 波1] 全 record：轮次完成 /
-     *  失败轮回退）有意义。SP-1: closed 统一终态（done/failed/crashed 合并），
+     *  （legacy 终态遗留）或回合结束收尾 idle（[modeless 波1] 全 record：回合完成 /
+     *  失败回合回退）有意义。SP-1: closed 统一终态（done/failed/crashed 合并），
      *  closedReason 携带 L2 原因。 */
-    notifyComplete(record: ExecutionRecord): void {
+    notifyComplete(record: RecordExecutionState): void {
       const notify = toNotifyRecord(record);
       if (notify) notifier.notify(notify);
     },
 
-    /** [C-1] close 归档提示通知（设计 D2：正文空/本轮增量 + sessionFile 指针行）。
+    /** [C-1] close 归档提示通知（设计 D2：正文空/本回合增量 + sessionFile 指针行）。
      *
-     *  与 notifyComplete 的差异只在 dedup 身份与轮次统计：归档提示必须与最后一轮的
-     *  轮次通知区分（轮次通知 key=`id:round`），否则同 key 被投递日志按 notifyId 永久
+     *  与 notifyComplete 的差异只在 dedup 身份与回合统计：归档提示必须与最后一回合的
+     *  回合通知区分（回合通知 key=`id:round`），否则同 key 被投递日志按 notifyId 永久
      *  判重吞——close 后父 agent 永远收不到带指针行的归档提示（审查 C-1）。故 round 置
-     *  undefined（key 回退为裸 id），轮数改经 totalRounds 进文案
+     *  undefined（key 回退为裸 id），回合数改经 totalRounds 进文案
      *  "completed after N rounds."（C-2）。
      *
      *  close 归档语义调用（archiveRecord——markArchived 成功后；[modeless 波1] 全
@@ -346,13 +340,13 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
      *  任何 record 都是有信息的：record 仍在，可寻回复活）。cancel 走 cancelBackground
      *  自己的注销发射，不经本方法。幂等性：两条 close 路径均由 closeSubagent 的
      *  status 分流检查（幂等 no-op）/ CAS 抢锁保证只执行一次，本方法自身不重复发送；
-     *  迟到的轮次收尾 .then 通知与轮次通知同 key=`id:round`，被投递日志按同 key 永久
+     *  迟到的回合收尾 .then 通知与回合通知同 key=`id:round`，被投递日志按同 key 永久
      *  判重吞，不构成第三条。 */
     /** @param emptyBody true = 归档提示正文置空串（D2 路径②）。W16 P-1 修复后
      *  close 终态的 doneResult.text 改用 record.result 保真（close 终态
-     *  subagent-record entry 的 result 不抹空轮终真实值），「正文空」不再由合成空
+     *  subagent-record entry 的 result 不抹空回合结束真实值），「正文空」不再由合成空
      *  text 的副作用承载，改为显式参数——持久化 result 与通知正文两个关注点解耦。 */
-    notifyClosed(record: ExecutionRecord, emptyBody = false): void {
+    notifyClosed(record: RecordExecutionState, emptyBody = false): void {
       const notify = toNotifyRecord(record);
       if (!notify) return;
       notify.round = undefined;
@@ -366,7 +360,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       emitPendingRegister(deps.getPi(), id, name, collectRootId);
     },
 
-    emitPendingReviveRegister(record: ExecutionRecord): void {
+    emitPendingReviveRegister(record: RecordExecutionState): void {
       emitPendingReviveRegister(deps.getPi(), record);
     },
 
@@ -374,7 +368,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       emitPendingUnregister(deps.getPi(), id, reason);
     },
 
-    toNotifyRecord(record: ExecutionRecord): BgNotifyRecord | undefined {
+    toNotifyRecord(record: RecordExecutionState): BgNotifyRecord | undefined {
       return toNotifyRecord(record);
     },
 

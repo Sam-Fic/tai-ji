@@ -168,15 +168,20 @@ export class BashDispatcher {
 
     // ── bashStart 广播（实时反馈，与 bashResult 终态对称）──
     const excludeFlag = !!excludeFromContext
-    const bashStartMsg = { type: 'message.bashStart' as const, payload: { sessionId, command, excludeFromContext: excludeFlag, timestamp: Date.now() } }
+    // [chat-log T-b2] bashKey = 本次执行的记录级幂等键（api.md 帧表 message.bashStart /
+    // bashAborted 的 key；bash_execution entry 记录同键——「有 bash_start 记录而无同键终态
+    // 记录」即执行中，折叠派生取代 core executingBash 本地态）。
+    const bashKey = `bash-${randomTokenSuffix()}`
+    if (activeSession) activeSession.bashKey = bashKey
+    const bashStartMsg = { type: 'message.bashStart' as const, payload: { sessionId, key: bashKey, command, excludeFromContext: excludeFlag, timestamp: Date.now() } }
     this.bus?.publish(sessionId, bashStartMsg)
 
     // ── 调 pi bash + 广播终态 ──
     try {
       const result = await client.bash(command, excludeFromContext)
-      this.handleBashSuccess(sessionId, command, excludeFlag, result, activeSession, myToken)
+      this.handleBashSuccess(sessionId, command, excludeFlag, result, activeSession, myToken, bashKey)
     } catch (e) {
-      return this.handleBashFailure(sessionId, command, excludeFlag, e, activeSession, myToken)
+      return this.handleBashFailure(sessionId, command, excludeFlag, e, activeSession, myToken, bashKey)
     } finally {
       this.releaseBashReservation(sessionId, activeSession, myToken)
     }
@@ -245,6 +250,7 @@ export class BashDispatcher {
     result: InternalBashResult,
     activeSession: IManagedSessionView | undefined,
     myToken: string | undefined,
+    bashKey?: string,
   ): void {
     if (activeSession && myToken !== undefined && activeSession.bashRunToken !== myToken) {
       console.warn(`[bash-dispatcher] sendBash: aborted during await, publishing real cancelled terminal. sid=${sessionId}`)
@@ -260,6 +266,7 @@ export class BashDispatcher {
       excludeFromContext: excludeFlag,
       timestamp: Date.now(),
       ...(result.fullOutputPath !== undefined && { fullOutputPath: result.fullOutputPath }),
+      ...(bashKey !== undefined && { bashKey }),
     }
     // [chat-flow-consistency D1] 活跃 run 判定读口迁移：isGenerating ≡ isGeneratingTurn(occupancy.turn)。
     if (activeSession && isGeneratingTurn(activeSession.occupancy?.turn)) {
@@ -284,6 +291,7 @@ export class BashDispatcher {
     e: unknown,
     activeSession: IManagedSessionView | undefined,
     myToken: string | undefined,
+    bashKey?: string,
   ): InternalBashDispatchReceipt {
     const errMsg = toErrorMessage(e)
     console.error(`[bash-dispatcher] sendBash failed: sessionId=${sessionId}`, errMsg)
@@ -309,6 +317,7 @@ export class BashDispatcher {
       truncated: false,
       excludeFromContext: excludeFlag,
       timestamp: Date.now(),
+      ...(bashKey !== undefined ? { bashKey } : {}),
     })
     const bashErrMsg = { type: 'message.error' as const, payload: { sessionId, message: errMsg } }
     this.bus?.publish(sessionId, bashErrMsg)
@@ -323,6 +332,8 @@ export class BashDispatcher {
    */
   private releaseBashReservation(sessionId: string, activeSession: IManagedSessionView | undefined, myToken: string | undefined): void {
     if (activeSession) {
+      // [chat-log T-b2] 在跑 bash 的记录键随占用一并释放（终态记录已带同键入账）
+      activeSession.bashKey = undefined
       // occupancy #7（D2 迁移）：sendBash finally（成功/失败/abort-skip 全路径）→ 'bash-end' 行
       // （合并 bash=false，旧派生名 isBashRunning 随之消失）。
       applySessionOccupancyTransition(activeSession, this.bus, 'bash-end')
@@ -340,6 +351,13 @@ export class BashDispatcher {
    * 发布单条 bashResult 帧（sendBash 空闲分支 / 错误兜底 / 待落列 flush 共用）。
    * emit 只传单个 payload 对象（架构规则 1）。
    */
+  /**
+   * bash 终态发布：`message.bashResult` live 帧（core bashResultEffect 构造 bashExecution
+   * entry 入流，live 侧维持不变）。pi 已把同构的 bashExecution message 行落盘（RPC 完成
+   * 即追加：executeBash → recordBashResult 空闲分支直写 agent-session.js:3346，流式中入队
+   * :3343 待 _runAgentPrompt finally :1555 统一落盘），重同步后的 bash 行由尾读确认承载
+   * ——live 帧只承担瞬态显示，不另记日志副本。锚点对齐本仓锁定的 pi 1.8.0 dist。
+   */
   private publishBashResult(sessionId: string, data: PendingBashResultData): void {
     this.bus?.publish(sessionId, { type: 'message.bashResult' as const, payload: { sessionId, ...data } })
   }
@@ -350,7 +368,7 @@ export class BashDispatcher {
    * 触发：pi agent_settled（run 级联结束）经 EventInterpreter.onAgentSettled →
    * sessionService.flushPendingBashResults 到达（组合根 index.ts 接线）。时序保证（探针 ②）：
    * pi 在 _runAgentPrompt finally 先 _flushPendingBashMessages（bash entry 统一落盘，
-   * agent-session.js:754）再 _emitAgentSettled（:755），故本方法发布帧时 pi 文件内 bash
+   * agent-session.js:1555）再 _emitAgentSettled（:1557），故本方法发布帧时 pi 文件内 bash
    * entry 已就位，live 入流位置（级联末）与落盘位置一致。
    *
    * 语义：按入列序（= pi RPC 完成序 = pi _pendingBashMessages 落盘序）发布；先清空再发布
@@ -420,6 +438,9 @@ export class BashDispatcher {
       type: 'message.bashAborted' as const,
       payload: {
         sessionId,
+        // [chat-log T-b2] 与 bash_start / bash_execution 记录同键（配对判定执行态已收尾）；
+        // 无在跑 key（slot 态缺失）时缺省，recordize 提取不到即记未绑定。
+        ...(activeSession?.bashKey !== undefined ? { key: activeSession.bashKey } : {}),
         timestamp: Date.now(),
       },
     }

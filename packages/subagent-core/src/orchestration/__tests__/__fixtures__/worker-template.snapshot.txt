@@ -1,4 +1,5 @@
 "use strict";
+Error.stackTraceLimit = 64;
 // Module-scope helpers: accessible to BOTH the IIFE body AND the outer
 // .then()/.catch() handlers (which run outside the IIFE). _workerLogs/
 // _pushWorkerLog/_safePost + the parentPort/workerData handles must all live
@@ -13,6 +14,69 @@ const _workerLogs = [];
 // IF6(#12): known agent() fields — hoisted to module scope, built once per worker
 // (was rebuilt inside agent() on every call; field set is call-invariant).
 const _KNOWN_FIELDS = new Set(["prompt", "description", "schema", "model", "scene", "label", "task", "agent", "phase", "skill", "timeoutMs", "maxTurns", "cwd", "fork", "worktree", "returnMeta", "thinkingLevel", "engine"]);
+// ── 原生链式签名 agent(name, persona).ask(...) 的 schema 注册表（阶段 1b）──
+// 空表启动：typeKey → JSON Schema 由宿主壳（pi 产物模板顶层）调 registerAskSchemas 注入一次；
+// 引擎不预置任何 typeKey。模块级声明（IIFE 外）：壳脚本顶层可自由声明/解构同名本地
+//（如 review-fix-loop-utils 的 parseResult），不占宿主 IIFE 名单（script-syntax 对账）且经
+// 闭包对 IIFE 内的 agent 可见。
+const _ASK_SCHEMAS = {};
+function registerAskSchemas(obj) { Object.assign(_ASK_SCHEMAS, obj); }
+// 结构化返回解析（名字加引擎前缀 _ 避免与壳脚本侧同名工具的语义混滑）。与壳侧
+// parseResult 不相同：本函数只做「对象直返 / JSON.parse 字符串」两级，无壳侧的
+// markdown fence / 花括号提取——worker 收到的已是宿主提取后的返回值，无需再剥壳。
+function _parseStructuredResult(value) {
+  if (value && typeof value === "object") return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+const _WORKER_PRE_LINE_COUNT = 441;
+const _WORKER_SCRIPT_LINE_COUNT = 11;
+const _WORKER_SCRIPT_FILE_NAMES = ["[worker eval]","taiji-workflow-script"];
+const _WORKER_SCRIPT_FILE_PREFIXES = ["blob:"];
+const _WORKER_SCRIPT_FIRST_LINE_INDENT = 2;
+function scriptLineOf(frameLine, preLineCount) {
+	return frameLine - preLineCount;
+}
+function selectWorkerScriptFrames(sites, fileNames, preLineCount, scriptLineCount, firstLineIndent, filePrefixes = []) {
+	const chain = [];
+	for (const site of sites) {
+		const fileName = site.getFileName();
+		const hit = fileName !== null && (fileNames.indexOf(fileName) >= 0 || filePrefixes.some((p) => fileName.startsWith(p)));
+		if (!hit) continue;
+		const frameLine = site.getLineNumber();
+		const column = site.getColumnNumber();
+		if (frameLine === null || column === null) continue;
+		if (frameLine <= preLineCount || frameLine > preLineCount + scriptLineCount) continue;
+		const line = scriptLineOf(frameLine, preLineCount);
+		chain.push({
+			line,
+			column: line === 1 ? column - firstLineIndent : column
+		});
+	};
+	if (chain.length === 0) return undefined;
+	return {
+		callSite: chain[0],
+		dispatchChain: chain
+	};
+}
+function _captureCallSites() {
+  const err = new Error();
+  const original = Error.prepareStackTrace;
+  Error.prepareStackTrace = function (_error, sites) { return sites; };
+  try {
+    const sites = err.stack;
+    return Array.isArray(sites) ? sites : [];
+  } finally {
+    Error.prepareStackTrace = original;
+  }
+}
 function _pushWorkerLog(level, args) {
   try { _workerLogs.push({ level, message: args.map((a) => typeof a === "string" ? a : JSON.stringify(a)).join(" ") }); } catch (e) { /* swallow */ }
 }
@@ -157,8 +221,49 @@ function _safePost(msg, context) {
     try { parentPort.postMessage({ type: "log", phase: _currentPhase, message: _logText }); } catch(e) { /* swallow */ }
   }
 
-  async function agent(firstArg, secondArg) {
+  function agent(firstArg, secondArg) {
     let opts;
+    if (typeof firstArg === "string" && typeof secondArg === "string") {
+      // ── 原生链式签名：agent(name, persona) → { ask } 句柄（同步返回，非 Promise）──
+      // 行为 = pi 壳 wfAgent().ask 原样搬入（阶段 1b，方言 D-A）：ask 判别第一实参是否命中
+      // _ASK_SCHEMAS 注册表（typeKey 形态 → schema 结构化返回）；真 prompt 恒取 maybePrompt
+      //（两参改写形态）/第一实参（散文 ask 单参形态）。失败不抛：调用层失败与结构化无效
+      // 都返回 { __invalidAsk } 标记对象（公共体 invalidAskNote 校验器依赖的引擎契约），由
+      // 脚本容错循环回喂重试。派发经下方对象分支 agent(callSpec)——帧捕获自动生效；ask
+      // 实现体在本 PRE 内 → 调用栈最内层脚本帧 = 脚本里 .ask( 那一行（callSite 语义）。
+      const _askName = firstArg;
+      const _persona = secondArg;
+      return {
+        ask: async (typeKeyOrPrompt, maybePrompt) => {
+          const hasSchema = typeof typeKeyOrPrompt === "string" && Object.prototype.hasOwnProperty.call(_ASK_SCHEMAS, typeKeyOrPrompt);
+          // 两参调用（ask<T>(X) 改写形态）真 prompt 恒在第二参——hasSchema=false 时若取第一参
+          // 会把 typeKey（如 "string"）当 prompt、丢弃真指令（2026-12-09 dev-merge-gates fixer
+          // 只收到 persona+"string"、全量指令丢失的根因）；单参调用（散文 ask(prompt)）第一参才是 prompt。
+          const prompt = maybePrompt !== undefined ? maybePrompt : typeKeyOrPrompt;
+          const callSpec = { prompt: _persona + "\n\n" + prompt, description: _askName, model: $MODEL, returnMeta: true };
+          if (hasSchema) callSpec.schema = _ASK_SCHEMAS[typeKeyOrPrompt];
+          const raw = await agent(callSpec);
+          if (raw && typeof raw === "object" && raw.error) {
+            // 调用层失败同样不抛：传回 __invalidAsk 标记对象，由公共体校验器识别后回喂
+            // 重试（与 zcode 侧「校验失败把错误清单发回同一 agent 重试」行为对齐）
+            return { __invalidAsk: _askName + " 调用失败：" + raw.error };
+          }
+          if (!hasSchema) {
+            // 散文返回（ask<string> / 未登记 typeKey）：原样回传文本，不做结构化硬校验——
+            // 硬校验会让散文回复必然落「返回无效」分支（同日 fixer 两回合死因）。
+            return typeof raw === "string"
+              ? raw
+              : raw && typeof raw === "object" && "value" in raw ? String(raw.value) : String(raw?.text ?? raw ?? "");
+          }
+          const parsed = _parseStructuredResult(raw && typeof raw === "object" && "value" in raw ? raw.value : raw);
+          if (!parsed) {
+            return { __invalidAsk: _askName + " 返回无效（无法解析为结构化对象）：" +
+              String(typeof raw === "object" ? JSON.stringify(raw.value ?? raw) : raw).slice(0, 200) };
+          }
+          return parsed;
+        },
+      };
+    }
     if (typeof firstArg === "string") {
       opts = {
         prompt: firstArg,
@@ -204,7 +309,8 @@ function _safePost(msg, context) {
         opts = firstArg;
       }
     } else {
-      throw new Error("agent() requires a prompt string or options object as first argument");
+      // 非 async 化后保持 async 时代语义：rejected Promise 而非同步 throw（见函数头注释）。
+      return Promise.reject(new Error("agent() requires a prompt string or options object as first argument"));
     }
 
     // Run-level fallback for object branches (opts = firstArg direct assign).
@@ -226,14 +332,16 @@ function _safePost(msg, context) {
       // 与 live handler 对齐：失败也 resolve（回退 content），不 throw。
       // 见 agent-result 消息处理的注释：拒绝传播失败到 agent 外部。
       // W2 改动 9(c)：returnMeta 分支（对称 handler 9b），opts 仍在闭包作用域。
-      if (!cached) return undefined;
+      // Promise.resolve 包装：非 async 函数下保持「恒返回 Promise」契约（parallel 成员
+      // thenable 鸭辨依赖它——裸值会被当 opts 二次派发）。
+      if (!cached) return Promise.resolve(undefined);
       // [ADR-0092] schema 出口契约，与 agent-result 活体处理同判（见该处注释，两处同批修改）。
       const _schemaGap = opts.schema !== undefined && cached.parsedOutput === undefined && cached.error === undefined;
       const _cachedValue = _schemaGap
         ? "[agent] schema call produced neither a parsed object nor an explicit error; text fallback is rejected (schema results must be object-shaped, ADR-0092). Recovery: rerun this agent call."
         : (cached.parsedOutput ?? cached.content);
       if (opts.returnMeta === true) {
-        return {
+        return Promise.resolve({
           value: _cachedValue,
           sessionFile: cached.sessionFile,
           worktreePath: cached.worktreePath,
@@ -241,15 +349,19 @@ function _safePost(msg, context) {
           usage: cached.usage,
           durationMs: cached.durationMs,
           sessionId: cached.sessionId,
-        };
+        });
       }
-      return _cachedValue;
+      return Promise.resolve(_cachedValue);
     }
 
     const _effectivePhase = opts.phase || _currentPhase;
     delete opts.phase;
 
-    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase }, "agent-call")) {
+    // [运行时事实字段] 调用点坐标：agent() 体内无 await，此刻调用方帧在栈上——必须在
+    // 本函数返回（挂起）前同步捕获。无脚本帧（两字段不造键）不构成错误。
+    const _scriptFrames = selectWorkerScriptFrames(_captureCallSites(), _WORKER_SCRIPT_FILE_NAMES, _WORKER_PRE_LINE_COUNT, _WORKER_SCRIPT_LINE_COUNT, _WORKER_SCRIPT_FIRST_LINE_INDENT, _WORKER_SCRIPT_FILE_PREFIXES);
+
+    if (!_safePost({ type: "agent-call", callId, opts, phase: _effectivePhase, ...(_scriptFrames ? { callSite: _scriptFrames.callSite, dispatchChain: _scriptFrames.dispatchChain } : {}) }, "agent-call")) {
       return Promise.reject(new Error("postMessage failed for agent-call (callId=" + callId + "): see workerLogs"));
     }
     return new Promise((resolve, reject) => {

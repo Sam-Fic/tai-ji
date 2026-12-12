@@ -15,6 +15,17 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      colors: {
+        // neutral.fg-3（Wave-A P0-1 缺失档补齐；包级差异按 preset 头注释落各 config
+        // theme.extend）：壳层 6 文件（Composer 占位/QueueStrip/InputOverlay 快捷钮/
+        // TimingMenu/CandidatePanel/QueueSheet）以 text-neutral-fg-3 消费 hint/占位档，
+        // 但 preset neutral 谱系无 fg-3 → 类不生成 → 元素无色继承 UA 黑（真机占位文案
+        // 全黑根因二）。值 = --neutral-mid 别名（真机实测正确的 (148,148,148) 档，
+        // 不引入新色值）；退役条件 = 消费点迁移 text-neutral-mid 后整块删。
+        neutral: {
+          'fg-3': 'var(--neutral-mid)',
+        },
+      },
       keyframes: {
         // 流式光标闪烁（turn-summary / trace-tool streaming）
         blink: {

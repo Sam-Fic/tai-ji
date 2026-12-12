@@ -39,10 +39,11 @@ describe('A8-protocol-types-vitest: SendResult 排队语义的协议形状', () 
   it('错误形状：send 同步失败走 SessionManagerErrorResult（error + hint）', () => {
     const errorResult: SessionManagerErrorResult = {
       error: 'pi process died',
-      hint: 'target session unreachable; retry send_to_session after checking get_session_status',
+      hint: 'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice',
     }
     expect(errorResult.error).toBe('pi process died')
-    expect(errorResult.hint).toContain('retry send_to_session')
+    // [C02-3/C04-6] 首败 hint 禁 retry 话术（同正文重发 = 双投）
+    expect(errorResult.hint).not.toContain('retry')
     // wire 往返：agent 在工具结果里看到的正是这两个键
     expect(Object.keys(JSON.parse(JSON.stringify(errorResult))).sort()).toEqual(['error', 'hint'])
   })

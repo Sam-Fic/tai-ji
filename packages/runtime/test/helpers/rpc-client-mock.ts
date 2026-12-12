@@ -21,9 +21,15 @@
  * 完全替换式 mock 会随 shared 新增导出静默断联（b5d3e6329 事故根因）；此处仅覆盖测试
  * 需要隔离的常量。
  */
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { vi } from 'vitest'
 
 import type { PiMessage, RpcClient } from '../../src/infra/pi/rpc-client.js'
+
+// 会话日志目录 = 真实可写 tmp 目录（holder tee 在其中 mkdir/写文件；fs-guard 白名单含 os.tmpdir()）
+const mockLogsDir = mkdtempSync(join(tmpdir(), 'rpc-client-mock-'))
 
 // ── 捕获状态（每测试经 resetRpcClientMock 重置）──────────────────────
 
@@ -99,9 +105,13 @@ export async function sharedModule() {
   return { ...actual, ENV_WHITELIST_PREFIXES: ['PATH', 'HOME', 'USER', 'LANG', 'TERM'] }
 }
 
-/** '@taiji/shared/paths' mock 工厂（getDataDir 固定 /mock/home）。 */
+/** '@taiji/shared/paths' mock 工厂（getDataDir 固定 /mock/home；getSessionLogsDir 跟随，
+ *  指向 mock 树内的会话日志目录——rpc-client fail-visible 改造后经此推导 pi stdout tee 路径）。 */
 export function sharedPathsModule() {
-  return { getDataDir: () => '/mock/home/.taiji' }
+  return {
+    getDataDir: () => '/mock/home/.taiji',
+    getSessionLogsDir: () => mockLogsDir,
+  }
 }
 
 /** 'node:os' mock 工厂（importActual spread，仅覆盖 homedir）。 */
@@ -116,7 +126,11 @@ export async function piPathsModule() {
   // tmpdir 工厂体内动态 import（本 helper 必须保持顶层零 mock 依赖：消费方测试可能 mock
   // node:os 且工厂定义在本文件——顶层静态 import node:os 会形成「helper 求值等 os mock
   // 工厂、os mock 工厂等 helper 求值」的死锁，实测挂死 vitest fork）
-  const { tmpdir } = await import('node:os')
+  // 2026-12-10 修：裸 `await import('node:os')` 在消费方文件同样 vi.mock 了 node:os 时
+  // 走 mock 工厂，与 piPaths 工厂的求值相互等待——同一死锁的第二个触发面（coverage-gate
+  // 全收集形态实测挂死 rpc-server-bundle）。改 vi.importActual 绕 mock 取真 os（同款模式
+  // 与 osModule 的 importActual 一致），只取 tmpdir，不依赖 mock 语义。
+  const { tmpdir } = await vi.importActual<typeof import('node:os')>('node:os')
   return {
     ...actual,
     getSessionsDir: () => '/mock/home/.taiji/sessions',
@@ -136,22 +150,10 @@ export async function piProviderStoreModule() {
   return { ...actual, getDefaultModel: () => null }
 }
 
-/** '../src/infra/logger.js' mock 工厂（createPiSessionLog no-op + captureMemorySnapshot 固定快照）。 */
-export function loggerModule() {
-  return {
-    createPiSessionLog: () => ({ write: vi.fn(), end: vi.fn() }),
-    // u5b D6-④：rpc-client crash 链（writePiCrashLog）读内存快照（rpc-client.ts:717）——
-    // mock 面随源码 import 面同步，缺导出会在触发 crash 路径的用例（如 bash abortBash）炸 undefined
-    captureMemorySnapshot: () => ({ rss: 1, heapUsed: 2, heapTotal: 3, external: 4 }),
-    // D10：crash-correlation 采样门——测试 sink 恒关（不采样，无 log show 副作用），
-    // 需要验证接线本身的用例在各自文件内覆写为 true
-    isPiCrashLogEnabled: () => false,
-    // 族③根因修复（W3.5）：process-manager withEphemeralPi finally 的 ephemeral 树回收——
-    // mock 面随源码 import 面同步（process-manager 现直接 import 本模块）
-    EPHEMERAL_SESSION_ID_PREFIX: 'ephemeral-',
-    removeEphemeralSessionTree: () => {},
-  }
-}
+// [HISTORICAL] loggerModule mock 工厂已删除（零消费方）：唯一消费点在 rpc-server-bundle.test.ts
+// 的 vi.mock 工厂内，随 no-ask-mode 分支重排后 mock 并入测试文件顶的并集工厂（见
+// rpc-client-bundle.test.ts「原 loggerModule() 声明移除」注释）。logger 面的当前 mock 形态
+// 以该文件顶并集工厂为准。
 
 // ── 生命周期与驱动 helpers ─────────────────────────────────────────
 

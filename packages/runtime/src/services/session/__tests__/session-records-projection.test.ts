@@ -1355,6 +1355,68 @@ describe('projectV2Workflow：fold 新字段透出（U3 §3.1-4）', () => {
     expect(call).not.toHaveProperty('inputTokens')
   })
 
+  it('运行时事实字段（阶段 0）：fold 骨架行 callSite / dispatchChain / agentRef 原值透传到 agentCalls（键缺席语义）', () => {
+    const callSite = { line: 9, column: 17 }
+    const dispatchChain = [{ line: 9, column: 17 }, { line: 40, column: 3 }]
+    const fold = makeFold({
+      asks: new Map([
+        [
+          0,
+          {
+            taskIndex: 0,
+            agentName: 'reviewer',
+            phase: 'review',
+            startedAt: 1100,
+            lastProgressAt: 1200,
+            callSite,
+            dispatchChain,
+            agentRef: '/agents/reviewer.md',
+            settled: { outcome: 'done', durationMs: 150, ts: 1300 },
+          },
+        ],
+      ]),
+    })
+    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
+    expect(call.callSite).toEqual(callSite)
+    expect(call.dispatchChain).toEqual(dispatchChain)
+    expect(call.agentRef).toBe('/agents/reviewer.md')
+  })
+
+  it('运行时事实字段：骨架行不带三字段（旧 journal / 无脚本帧 / 纯 prompt）→ agentCall 不造键', () => {
+    const fold = makeFold({
+      asks: new Map([
+        [0, { taskIndex: 0, agentName: 'dev', startedAt: 1100, lastProgressAt: 1200, settled: { outcome: 'done', ts: 1300 } }],
+      ]),
+    })
+    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
+    expect(call).not.toHaveProperty('callSite')
+    expect(call).not.toHaveProperty('dispatchChain')
+    expect(call).not.toHaveProperty('agentRef')
+  })
+
+  it('运行时事实字段：agentRef 缺省（纯 prompt 调用）而坐标在场 → 三字段逐字段独立造键，不互相牵连', () => {
+    const fold = makeFold({
+      asks: new Map([
+        [
+          0,
+          {
+            taskIndex: 0,
+            agentName: 'dev',
+            startedAt: 1100,
+            lastProgressAt: 1200,
+            callSite: { line: 3, column: 10 },
+            dispatchChain: [{ line: 3, column: 10 }, { line: 8, column: 7 }],
+            settled: { outcome: 'done', ts: 1300 },
+          },
+        ],
+      ]),
+    })
+    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
+    expect(call.callSite).toEqual({ line: 3, column: 10 })
+    expect(call.dispatchChain).toHaveLength(2)
+    expect(call).not.toHaveProperty('agentRef')
+  })
+
   it('phases 折叠透出（last-wins 单行快照；settledBy 是 fold 内部标记不透出）', () => {
     const fold = makeFold({
       phases: new Map([

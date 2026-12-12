@@ -218,7 +218,7 @@ function purgeInput(p: Pool, enumerationSource?: string) {
 
 
 // ======================================================================
-// ← src/services/session/__tests__/delivery-outbox-crash-recovery.test.ts
+// ← 并入自投递记录崩溃恢复用例（真 registry + 真磁盘 store，波 4）
 // ======================================================================
 
 /** 短轮询等待（谓词命中即返；超时 2s 显式失败，防静默悬挂）。 */
@@ -319,9 +319,9 @@ function makeView(id: string): IManagedSessionView {
 }
 
 
-/** 装配套件：mkdtemp outbox 目录 + 可换装的 client 表 + 真 store 工厂。 */
+/** 装配套件：mkdtemp 投递记录目录 + 可换装的 client 表 + 真 store 工厂。 */
 function makeHarness() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-outbox-crash-'))
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-records-crash-'))
   const clients = new Map<string, MockPiClient>()
   const views = new Map<string, IManagedSessionView>()
   const deps: SessionDeliveryDeps = {
@@ -627,8 +627,8 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('delivery-outbox-crash-recovery', () => {
-describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
+describe('delivery-records-crash-recovery', () => {
+describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
   const harnesses: Harness[] = []
   function harness(): Harness {
     const h = makeHarness()
@@ -654,7 +654,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
     // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
     await until(
-      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'in-flight').length ?? 0) === 2 ? true : undefined),
+      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'delivering').length ?? 0) === 2 ? true : undefined),
       'both in-flight',
     )
     expect(client1.promptCalls.length).toBe(2)
@@ -670,7 +670,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
 
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A requeued',
     )
     // B：已送达 → 不重投（active 无 B、tombstones delivered）
@@ -682,7 +682,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     expect(client2.promptCalls[0]?.text).toContain(TEXT_A)
   })
 
-  it('场景 2 ack 终局行：message_end 送达回执写磁盘终局行，重启后不复活', async () => {
+  it('场景 2 settled 终局行：message_end 送达回执写磁盘终局行（行型 settled），重启后不复活', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
@@ -690,7 +690,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
       'A in-flight',
     )
 
@@ -700,7 +700,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
       () => (r1.entries('s1')?.tombstones.some((t) => t.id === UUID_A && t.state === 'delivered') ? true : undefined),
       'A delivered',
     )
-    expectLine(h.readFile(), 'ack', UUID_A)
+    expectLine(h.readFile(), 'settled', UUID_A)
 
     // 重启语义：独立 store 实例读同一文件——终局行挡复活
     const revived: DeliveryStore = createDiskDeliveryStore({
@@ -720,7 +720,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     r1.submit('s1', { content: TEXT_C, clientUuid: UUID_C })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'in-flight') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
       'C in-flight',
     )
     // segments 快照补记（meta 行跨重启存活）
@@ -739,7 +739,7 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     r2.getOrCreateDelivery('s1')
     await r2.reconcile('s1', 'pi-restored')
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'in-flight') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
       'C requeued',
     )
 
@@ -753,19 +753,23 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
       { type: 'text', text: 'seg-alpha' },
       { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
     ])
-    expectLine(h.readFile(), 'ack', UUID_C)
+    expectLine(h.readFile(), 'settled', UUID_C)
 
-    // cancelled 终局挡复活：再次重启 → 重放后 active 无 C
+    // 再次重启：重放后 active 无 C（本次重投为直投通道，不在内核活跃集）
     const client3 = new MockPiClient()
     h.clients.set('s1', client3)
     const r3 = createSessionDeliveryRegistry(h.deps)
     r3.getOrCreateDelivery('s1')
     await r3.reconcile('s1', 'pi-restored')
     expect(r3.entries('s1')?.active.some((e) => e.id === UUID_C)).toBe(false)
-    expect(client3.promptCalls.length).toBe(0)
+    // 撤销折叠跨重启承载（v13.1 现行语义）：cancel 落 discard 行 → disk-store 折叠移除
+    // 该 id 记录（records.delete + discardedIds），重放 pending 不含已撤销 id——不复活
+    // 已撤销承诺，撤销意图经磁盘行持久化（强于内存意图集，[C03-2] 同族语义）。
+    // [历史] 「终局行不蒙住裁决 → at-least-once 重投」是撤销折叠落地前的中间版设计。
+    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(false)
   })
 
-  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种与重放', async () => {
+  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
     const h = harness()
     // 手写损坏文件：合法 record 行 + 坏 JSON 半行 + 纯垃圾行
     fsAppend(
@@ -792,13 +796,17 @@ describe('磁盘 outbox 崩溃恢复（波 4，mock 全链）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
     // 内核构造（loadTerminalIds 播种）不炸
     expect(() => r1.getOrCreateDelivery('s1')).not.toThrow()
-    // 重放只处理合法行（UUID_D 重入队），坏行静默跳过
-    await r1.reconcile('s1', 'pi-restored')
+    // D4 v2（[C02-1/C05-1] 隔离装配）：坏行归档 <file>.corrupt 后完好部分照常补投——
+    // UUID_D 合法承诺行重放接管（非终局 → 保真重报入队），不再整文件停摆；重放链遇坏行
+    // 不抛（坏行由 store 计数跳过）
+    await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D) ? true : undefined),
-      'D requeued from corrupted file',
+      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.state === 'delivering') ? true : undefined),
+      'D redelivered',
     )
-    expect(r1.entries('s1')?.active.some((e) => e.id === 'trunca')).toBe(false)
+    // 坏行承诺不可信不补投：prompt 只含完好承诺 UUID_D；坏行原文已归档取证
+    expect(client1.promptCalls.length).toBe(1)
+    expect(fsExists(join(h.dir, 's1.jsonl.corrupt'))).toBe(true)
   })
 })
 });
@@ -1658,6 +1666,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: settledRecordEvent(),
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: undefined,
     }
@@ -1704,6 +1713,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 1,
       lastEvent: undefined,
     }
@@ -1728,6 +1738,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
+        status: 'running' as const,
         lastSeq: 1,
         lastEvent: undefined,
       },
@@ -1747,6 +1758,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
+        status: 'running' as const,
         lastSeq: 1,
         lastEvent: undefined,
       },
@@ -1776,7 +1788,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 0,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1787,9 +1799,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1807,7 +1820,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('续跑第二轮：round-started 在 round-idle 后 → running（roundIdle 在场不作 idle 判据）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 3,
       ts: 2500,
@@ -1824,8 +1837,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-round-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('running')
@@ -1843,7 +1857,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 1,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1854,8 +1868,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'running' as const,
       lastSeq: 5,
-      lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.status).toBe('running')
@@ -1869,7 +1884,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 0,
       epoch: 1,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 3,
         ts: 2500,
@@ -1880,6 +1895,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 4,
       lastEvent: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
     }
@@ -1890,12 +1906,12 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.stopReason).toBe('reopened')
   })
 
-  // [W1 / F1-46 轮终 result] record-round-idle 携带 result 摘要锚（D3 词表裁决①）：
+  // [W1 / F1-46 轮终 result] record-execution-idle 携带 result 摘要锚（D3 词表裁决①）：
   // 轮终粒度的 result 断供修复——承接 v1 U8b 轮终 result 显示信号（「轮终等待续聊」
   // 的展示侧），终局全文仍只在 v2 终态条目一次性写（D1）。
   it('轮终摘要透传：round-idle.resultSummary 在场（无终态条目）→ result 取轮终摘要', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 3,
       ts: 2500,
@@ -1913,6 +1929,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
+      status: 'idle' as const,
       lastSeq: 3,
       lastEvent: roundIdle,
     }
@@ -1922,7 +1939,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   it('reopened 续跑后的新轮终摘要胜过旧终局条目全文（fresh round-idle 胜出）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 6,
       ts: 6000,
@@ -1942,6 +1959,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 6,
       lastEvent: roundIdle,
+      status: 'idle' as const,
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.result).toBe('new round summary')
@@ -1954,7 +1972,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
      round: 1,
       epoch: 0,
       roundIdle: {
-        type: 'record-round-idle' as const,
+        type: 'record-execution-idle' as const,
         round: 1,
         seq: 2,
         ts: 2500,
@@ -1968,6 +1986,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 3,
       lastEvent: undefined,
+      status: 'idle' as const,
     }
     // 无条目：终局摘要锚
     expect(projectV2Subagent(registered, undefined, fold)!.result).toBe('settled summary')
@@ -1975,13 +1994,13 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, settledEntry, fold)!.result).toBe('full result text')
   })
 
-  // [W1 / F2-2 轮终 error] record-round-idle.error 失败原因原文供源（词表裁决）：
+  // [W1 / F2-2 轮终 error] record-execution-idle.error 失败原因原文供源（词表裁决）：
   // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
   // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 markRoundStartedImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 4,
       ts: 3000,
@@ -2002,13 +2021,14 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 4,
       lastEvent: roundIdle,
+      status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('engine crashed')
   })
 
   it('第二轮在途：round-started 在 round-idle 后 → 上轮失败原文不透传（轮始清点语义）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 2,
       seq: 4,
       ts: 3000,
@@ -2027,14 +2047,15 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 5,
-      lastEvent: { type: 'record-round-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      status: 'running' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
   })
 
   it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 roundIdle 影响）', () => {
     const roundIdle = {
-      type: 'record-round-idle' as const,
+      type: 'record-execution-idle' as const,
       round: 1,
       seq: 2,
       ts: 2500,
@@ -2054,6 +2075,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       lastSeq: 3,
       lastEvent: undefined,
+      status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('settled failure')
   })
@@ -2255,6 +2277,7 @@ describe('mergeEventProjection（单点合并）', () => {
       identity: createdEvent('sa-1'),
       bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
       settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      status: 'running' as const,
     }
     sources.recordFolds.set('sa-1', fold)
     const merged = mergeEventProjection(sources, 's1')
@@ -2270,6 +2293,7 @@ describe('mergeEventProjection（单点合并）', () => {
     sources.recordFolds.set('sa-foreign', {
       identity: foreign, bound: undefined, round: undefined, epoch: undefined,
       roundIdle: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      status: 'running' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
     expect(merged.subagents.has('sa-foreign')).toBe(false)
@@ -2299,6 +2323,7 @@ describe('mergeEventProjection（单点合并）', () => {
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 3, lastEvent: undefined,
+      status: 'idle' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
     // run 骨架行 running 被 record 终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
@@ -2752,7 +2777,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
 
   it('8 字段条件展开：在场事实字段逐一透出（resultSummary 映射为 result）', () => {
     const lastRound = resolveSubagentLastRound({
-      type: 'record-round-idle',
+      type: 'record-execution-idle',
       seq: 4,
       ts: 4000,
       round: 2,
@@ -2781,7 +2806,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
 
   it('缺席字段不产键（条件展开——最小收条帧只透出在场事实，无 undefined 值键）', () => {
     const lastRound = resolveSubagentLastRound({
-      type: 'record-round-idle',
+      type: 'record-execution-idle',
       seq: 1,
       ts: 1000,
       round: 1,
@@ -2830,7 +2855,7 @@ describe('events-projection-push-equivalence', () => {
     return [
       { type: 'record-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
       { type: 'record-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', epoch: 0 },
-      { type: 'record-round-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
+      { type: 'record-execution-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
       { type: 'record-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
     ]
   }

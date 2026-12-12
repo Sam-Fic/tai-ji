@@ -1,5 +1,5 @@
 // session-lifecycle-merged.test.ts —— subagent-workflow 集成池合并产物（2026-12-04 集成池合并批次，分析组 G1）。
-// 锚载体：session-lifecycle（真装配维护轮域本体）吸收 scenario-orphan-reap（同域场景层）。
+// 锚载体：session-lifecycle（真装配维护回合域本体）吸收 scenario-orphan-reap（同域场景层）。
 // mock 相容（分析 §1.5 孪生 diff）：两来源 14 个 vi.mock 同目标——7 工厂逐字同、7 壳层模块仅形式差，
 // 统一取 lifecycle 捕获变量形态（tool-workflow 的 mockRegisterWorkflowTool 被 lifecycle 断言消费，
 // orphan 无断言消费——实测零风险）；lifecycle 独有目标 ../interface/command/subagent-model.ts
@@ -23,7 +23,7 @@ import * as path from "node:path";
 
 // ── mock modules（在 import 前声明）──
 
-// getAgentDir 可变锚：兜底维护轮行为断言（组 3）把 agentDir 指进临时目录，其余
+// getAgentDir 可变锚：兜底维护回合行为断言（组 3）把 agentDir 指进临时目录，其余
 // 用例消费缺省假路径（形态不变）。
 const { mockAgentDir } = vi.hoisted(() => ({
   mockAgentDir: { current: "/home/user/.pi/agent" },
@@ -137,7 +137,7 @@ import { ORPHAN_RUN_GRACE_WINDOW_MS_ENV, STATE_TTL_MS_ENV } from "@zhushanwen/su
 // engine journal gc 抛错条的观测点：深路径直取 mock 实例（文件顶部 vi.mock 同路径——
 // 同一 mock 实例，被测 barrel import 归一到同一物理模块）
 import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts";
-// 通知账本重置导出（beforeEach 显式清空，对齐 index-session-start 先例）
+// 通知记录集重置导出（beforeEach 显式清空，对齐 index-session-start 先例）
 import { WorkflowRun } from "@zhushanwen/subagent-core";
 import { Budget } from "@zhushanwen/subagent-core";
 import { Trace } from "@zhushanwen/subagent-core";
@@ -198,6 +198,7 @@ function createFakePi(): {
     },
     on: noop,
     sendMessage: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
   return { pi, entries, emits };
 }
@@ -281,6 +282,7 @@ async function mountWithLoadAll(loadAll: () => Promise<WorkflowRunType[]>): Prom
     },
     sendMessage: noop,
     registerMessageRenderer: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
 
   subagentsExtension(pi);
@@ -297,7 +299,7 @@ async function mountWithLoadAll(loadAll: () => Promise<WorkflowRunType[]>): Prom
 // 用例消费的模块级状态，与旧「resetModules + 动态 import 全图重求值」等价：
 //   ① oncePerProcess 检查 Map（ext-guards 模块级）——session_start 的六项跨 session
 //      副作用（worktree-scan / retention-maintenance-round 等）都经它单次放行；不清则
-//      首个挂载/装配用例消费 key 后，后续用例的 scan 断言 / 组 4 维护轮 / kill-9 恢复
+//      首个挂载/装配用例消费 key 后，后续用例的 scan 断言 / 组 4 维护回合 / kill-9 恢复
 //      链静默旁路（storeHealthy 恒 true 等断言失真）。
 //   ③ 双 Service 单例槽（globalThis Symbol）——resetLifecycleSlots 兜底清空。
 //   ④ mock 调用记录——vi.clearAllMocks()（mock 工厂仅创建一次，调用记录逐用例清）。
@@ -438,7 +440,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     // [D15] 中断路径不经 finalizeRun（终局 coda 专属）——register/unregister 的
     // 直落与保存语义随中断收编收敛：零 save（v1 尾段删除——[D1] 无覆盖写）
     expect(save).toHaveBeenCalledTimes(0);
-    // 零 emit：pending:unregister 不再经事件通道（验收条款：壳侧 emit 0）
+    // 零 emit：pending:unregister 不再经事件通道（验落定款：壳侧 emit 0）
     expect(emits.find((e) => e.channel === "pending:unregister")).toBeUndefined();
     // 零完成通知：恢复链无通知回调（场景 4 断言环——收编 run 不发 workflow-result）
     expect(sendMessage).not.toHaveBeenCalled();
@@ -665,6 +667,7 @@ describe("deps 检查单一出口（lazyDeps 属性访问触发）", () => {
       on: noop,
       sendMessage: noop,
       registerMessageRenderer: noop,
+      registerTool: noop,
     } as unknown as ExtensionAPI;
     subagentsExtension(rawPi);
     const rawLazyDeps = mockRegisterWorkflowTool.mock.calls[mockRegisterWorkflowTool.mock.calls.length - 1]?.[1] as { store: unknown };
@@ -737,15 +740,15 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
   });
 });
 
-// ── 组 4：session_start 兜底触发统一保留维护轮（[W1 / D5 触发点③]，组 2 移交项）──
+// ── 组 4：session_start 兜底触发统一保留维护回合（[W1 / D5 触发点③]，组 2 移交项）──
 //
 // 原 retention grep 形态接线断言升级为行为断言：session_start 装配链内的兜底触发点
 // 以双域目录锚调 core runRetentionMaintenanceRound——[session-store-layout-inversion
 // D2/D3] 两域分区键同为 rootSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
 // （`<root>/<sid>/workflow/runs/`）+ record 域 = getSubagentRecordsDir(sid)
-// （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一轮。
+// （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。
 
-/** 「N 天前」的 epoch ms（维护轮资格判据锚 = journal 帧 ts）。 */
+/** 「N 天前」的 epoch ms（维护回合资格判据锚 = journal 帧 ts）。 */
 function daysAgoMs(days: number): number {
   return Date.now() - days * 86_400_000;
 }
@@ -764,7 +767,7 @@ function seedTerminalRunFootprint(
     JSON.stringify({ type: "run-settled", ts: daysAgoMs(settledDaysAgo), outcome: "completed", artifactsDir: "/tmp/artifacts" }),
   ].join("\n") + "\n", "utf8");
   fs.writeFileSync(path.join(stateDir, `${runId}.jsonl`), `{"runId":"${runId}","stub":true}\n`, "utf8");
-  // 终局 manifest（<runId>.json）：维护轮永不随裁（终局持久权威）
+  // 终局 manifest（<runId>.json）：维护回合永不随裁（终局持久权威）
   fs.writeFileSync(path.join(stateDir, `${runId}.json`), JSON.stringify({ runId, outcome: "completed" }), "utf8");
 }
 
@@ -785,7 +788,7 @@ function seedTerminalRecordFootprint(
   fs.writeFileSync(path.join(recordsDir, `${id}.json`), JSON.stringify({ runId: id, outcome: "completed" }), "utf8");
 }
 
-describe("session_start 兜底触发统一保留维护轮（[W1 / D5 触发点③] 行为断言）", () => {
+describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发点③] 行为断言）", () => {
   let tmpDir: string;
   let agentDir: string;
 
@@ -815,7 +818,7 @@ describe("session_start 兜底触发统一保留维护轮（[W1 / D5 触发点�
     };
   }
 
-  it("session_start 装配触发维护轮：record 域窗外终态裁剪；run 域旧双源不获裁剪资格（[D1] 中间态），窗内与 manifest 保护", async () => {
+  it("session_start 装配触发维护回合：record 域窗外终态裁剪；run 域旧双源不获裁剪资格（[D1] 中间态），窗内与 manifest 保护", async () => {
     process.env[STATE_TTL_MS_ENV] = String(30 * 86_400_000);
     const { stateDir, recordsDir } = resolveDomainAnchors("session-maint-1");
 
@@ -842,7 +845,7 @@ describe("session_start 兜底触发统一保留维护轮（[W1 / D5 触发点�
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-inwindow.events"))).toBe(true);
   });
 
-  it("维护轮经 oncePerProcess 检查防双跑：首轮后新落的窗外终态不被二次裁（单进程只跑一轮）", async () => {
+  it("维护回合经 oncePerProcess 检查防双跑：首回合后新落的窗外终态不被二次裁（单进程只跑一回合）", async () => {
     process.env[STATE_TTL_MS_ENV] = String(30 * 86_400_000);
     const { stateDir, recordsDir } = resolveDomainAnchors("session-maint-2");
 
@@ -851,13 +854,13 @@ describe("session_start 兜底触发统一保留维护轮（[W1 / D5 触发点�
 
     const { pi } = createFakePi();
 
-    // 第一派发：兜底触发点执行首轮（record 域足迹被裁 = 触发真实发生；run 域旧
+    // 第一派发：兜底触发点执行首回合（record 域足迹被裁 = 触发真实发生；run 域旧
     // 双源因 [D1] journal 判据换源不获资格——见上一用例中间态锚）
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-2"), {});
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-first.events"))).toBe(false);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-first.jsonl"))).toBe(true);
 
-    // 首轮之后新落的窗外终态：第二派发重放首轮 Promise，不重扫 → 存活
+    // 首回合之后新落的窗外终态：第二派发重放首回合 Promise，不重扫 → 存活
     seedTerminalRunFootprint(stateDir, "wf-maint-second", 40, 35);
     seedTerminalRecordFootprint(recordsDir, "sa-maint-second", 40, 35);
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-3"), {});
@@ -866,9 +869,9 @@ describe("session_start 兜底触发统一保留维护轮（[W1 / D5 触发点�
   });
 });
 
-// ── [组 5 随波 2 账本退役] sendDelivery stale ctx 检查（原 bindLedgerHostAndRecover
+// ── [组 5 随波 2 记录集退役] sendDelivery stale ctx 检查（原 bindLedgerHostAndRecover
 // 装配 seam）——被测装配 seam 已删除。port 形态的对位锁面：注入类 throw（含 stale
-// assertActive）→ 内核 retain 留账由 pi-delivery-port 套件「注入 throw → retain 留账 +
+// assertActive）→ 内核 retain 保留记录由 pi-delivery-port 套件「注入 throw → retain 保留记录 +
 // settled 边沿重投」锁定；workflow 降级直发分支的 guardStaleCtx 同判在
 // workflow-notify.test.ts 保留。
 
@@ -1090,20 +1093,20 @@ describe("[W1 / D4] kill-9 收编 fixture：journal 终态 + 条目恰两条 + m
 
 // ======== 来源：scenario-orphan-reap.test.ts（C04 簇合并产物，吸收进本载体）========
 // scenario-orphan-reap.test.ts —— C04 簇合并产物（round5-F）：孤儿 run 对账
-// 清理场景层（真装配维护轮 + 壳侧 v2 引用解析）。两个来源的 14 个 vi.mock 为
+// 清理场景层（真装配维护回合 + 壳侧 v2 引用解析）。两个来源的 14 个 vi.mock 为
 // 同目标同工厂孪生形态，合并为文件级一份；各来源原有文件级 hook 与私有 helper
 // 下沉进各自唯一的顶层 describe（用例全名不变、零新增层级）。
 //
 // 来源文件：
 //   - scenario-08-orphan-reap.test.ts（场景 8，修订设计 §4，D9 + 裁决点 7：
 //     终局化移除 + 对账清理——构造孤儿 run 确认不再被自动终局化；删引用 session
-//     后触发维护轮（宽限调零/不调零对照，含老 mtime 存量组））
+//     后触发维护回合（宽限调零/不调零对照，含老 mtime 存量组））
 //   - scenario-19-orphan-reap-legacy.test.ts（场景 19，裁决点 7：对账清理存量
 //     形态与接管保护——旧格式条目不产生引用（v2-only）；A 建 run → 删 A →
-//     B resume 接管在跑 → 维护轮）
+//     B resume 接管在跑 → 维护回合）
 //
 // 分层：core reapOrphanRuns 单测层在 subagent-core orphan-reap.test（u1b，注入
-// 集合模拟引用）。本文件是场景层——经 setupSessionLifecycle 真装配触发维护轮
+// 集合模拟引用）。本文件是场景层——经 setupSessionLifecycle 真装配触发维护回合
 // （session_start 挂点），引用集走壳侧 v2 解析真实实现（collectAliveWorkflowRun
 // References 全池 session 文件扫描——u1b deviations 登记的壳侧缺口在此补）。
 // mock 栈抄自 session-lifecycle.test.ts（同款安全网）。
@@ -1118,6 +1121,7 @@ function makePi(): ExtensionAPI {
     events: { emit: noop },
     on: noop,
     sendMessage: noop,
+    registerTool: noop,
   } as unknown as ExtensionAPI;
 }
 
@@ -1136,7 +1140,7 @@ function makeCtx(sessionId: string): ExtensionContext {
   } as unknown as ExtensionContext;
 }
 
-/** 触发一轮维护轮（reset 进程级守卫 + session_start 装配）。 */
+/** 触发一回合维护回合（reset 进程级守卫 + session_start 装配）。 */
 async function runMaintenanceRound(sessionId: string): Promise<void> {
   _resetOncePerProcessForTest();
   await setupSessionLifecycle(makePi(), makeCtx(sessionId), {});
@@ -1147,7 +1151,7 @@ const OLD = Date.now() - 30 * 86_400_000; // 老 mtime 存量组锚（「不采�
 // 来源：scenario-08-orphan-reap.test.ts —— 场景 8
 // ══════════════════════════════════════════════════════════════
 
-describe("场景 8：终局化移除 + 对账清理（真装配维护轮 + 壳侧 v2 引用解析）", () => {
+describe("场景 8：终局化移除 + 对账清理（真装配维护回合 + 壳侧 v2 引用解析）", () => {
   let tmpDir: string;
   let agentDir: string;
   let stateDir: string;
@@ -1214,7 +1218,7 @@ describe("场景 8：终局化移除 + 对账清理（真装配维护轮 + 壳�
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-s8-reap-"));
     // [session-store-layout-inversion D2/D3] 数据根经 env 注入（生产链同形态）——
-    // 维护轮的 stateDir 与 stateDirs 枚举都由它派生。
+    // 维护回合的 stateDir 与 stateDirs 枚举都由它派生。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", tmpDir);
     agentDir = path.join(tmpDir, "agent");
     stateDir = runsDirFor(FIXTURE_SID);
@@ -1245,20 +1249,20 @@ describe("场景 8：终局化移除 + 对账清理（真装配维护轮 + 壳�
     expect(footprintExists("wf-s8-referenced")).toBe(true);
   });
 
-  it("不调零组不删（首判时刻锚定——老 mtime 存量组首轮只登记不删）", async () => {
-    // 缺省 7 天宽限；run 足迹 mtime 是 30 天前（老存量形态——若锚 mtime 首轮即删，
+  it("不调零组不删（首判时刻锚定——老 mtime 存量组首回合只登记不删）", async () => {
+    // 缺省 7 天宽限；run 足迹 mtime 是 30 天前（老存量形态——若锚 mtime 首回合即删，
     // 宽限保护为零，正是裁决点 7「不采用锚 mtime」要防的）
     seedRunFootprint("wf-s8-grace");
     ageFootprint("wf-s8-grace", OLD);
-    // 该 run 无任何引用（孤儿）——首轮判无主、登记首判时刻
+    // 该 run 无任何引用（孤儿）——首回合判无主、登记首判时刻
     await runMaintenanceRound("sess-grace-1");
-    expect(footprintExists("wf-s8-grace")).toBe(true); // 首轮不删（宽限窗内）
+    expect(footprintExists("wf-s8-grace")).toBe(true); // 首回合不删（宽限窗内）
     // 登记状态文件在场（首判时刻已登记）
     const registry = JSON.parse(fs.readFileSync(path.join(stateDir, "orphan-run-reap.json"), "utf8")) as Record<string, number>;
     expect(registry["wf-s8-grace"]).toBeDefined();
   });
 
-  it("删引用 session 后 + 宽限调零 → 维护轮删五件 + 清登记（唯一磁盘清理通道）", async () => {
+  it("删引用 session 后 + 宽限调零 → 维护回合删五件 + 清登记（唯一磁盘清理通道）", async () => {
     process.env[ORPHAN_RUN_GRACE_WINDOW_MS_ENV] = "0";
     seedRunFootprint("wf-s8-doomed");
     const refFile = seedSessionWithV2Reference("proj", "sess-doomed", "wf-s8-doomed");
@@ -1279,7 +1283,7 @@ describe("场景 8：终局化移除 + 对账清理（真装配维护轮 + 壳�
     expect(registry["wf-s8-doomed"]).toBeUndefined();
   });
 
-  it("D9 终局化移除回归钉：维护轮不写任何事件帧（无主 run 不再被自动终局化）", async () => {
+  it("D9 终局化移除回归钉：维护回合不写任何事件帧（无主 run 不再被自动终局化）", async () => {
     // 缺省 7 天宽限（不调零）：run 在观察期内不被删除，帧零追加可断言
     seedRunFootprint("wf-s8-noevents");
     const before = fs.readFileSync(path.join(stateDir, "wf-s8-noevents.record.jsonl"), "utf8");
@@ -1289,10 +1293,10 @@ describe("场景 8：终局化移除 + 对账清理（真装配维护轮 + 壳�
     expect(fs.readFileSync(path.join(stateDir, "wf-s8-noevents.record.jsonl"), "utf8")).toBe(before);
   });
 
-  it("多目录触发面：引用 session 已删的其他 slug 目录残留 run 同轮回收（本 session 锚定目录覆盖不回归）", async () => {
-    // docError5 接线（维护轮全目录枚举 reapOrphanRuns，对齐 core pi-host-run-store
+  it("多目录触发面：引用 session 已删的其他 slug 目录残留 run 同回合回收（本 session 锚定目录覆盖不回归）", async () => {
+    // docError5 接线（维护回合全目录枚举 reapOrphanRuns，对齐 core pi-host-run-store
     // 枚举口径）：单目录触发面下「其他 sid 目录」的残留 run 结构性不可达——本用例
-    // 构造两个 sid 目录各一个孤儿 run（宽限调零 + 老化 mtime），一轮维护后两处都被
+    // 构造两个 sid 目录各一个孤儿 run（宽限调零 + 老化 mtime），一回合维护后两处都被
     // 回收。
     process.env[ORPHAN_RUN_GRACE_WINDOW_MS_ENV] = "0";
     // 目录 A：本 session 锚定目录（夹具形态 = resolvePiSessionScopedDir 回退的
@@ -1387,7 +1391,7 @@ describe("场景 19：对账清理存量形态与接管保护", () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-s19-legacy-"));
-    // [session-store-layout-inversion D2/D3] 数据根经 env 注入（生产链同形态）——维护轮
+    // [session-store-layout-inversion D2/D3] 数据根经 env 注入（生产链同形态）——维护回合
     // 的 stateDir 与 stateDirs 枚举都由它派生。
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", tmpDir);
     agentDir = path.join(tmpDir, "agent");
@@ -1426,7 +1430,7 @@ describe("场景 19：对账清理存量形态与接管保护", () => {
     expect(legacyExists("wf-s19-v1")).toBe(false);
   });
 
-  it("A 建 run → 删 A → B resume 接管（v2 条目已补）→ 维护轮：三件不删（接管已补注册）", async () => {
+  it("A 建 run → 删 A → B resume 接管（v2 条目已补）→ 维护回合：三件不删（接管已补注册）", async () => {
     process.env[ORPHAN_RUN_GRACE_WINDOW_MS_ENV] = "0";
     seedRecordFootprint("wf-s19-takeover");
     ageRun("wf-s19-takeover", OLD);
@@ -1480,7 +1484,7 @@ describe("场景 19：对账清理存量形态与接管保护", () => {
 
   // 真实采集器经读错分通道上抛（root 进程 chmod 不生效，跳过）
   it.skipIf(process.getuid?.() === 0)(
-    "sessions 根真 IO 故障（EACCES）→ 采集失败整轮跳过：无引用 run 不删、无登记写达（core 宁保留防御经真实采集器可达）",
+    "sessions 根真 IO 故障（EACCES）→ 采集失败整回合跳过：无引用 run 不删、无登记写达（core 宁保留防御经真实采集器可达）",
     async () => {
       process.env[ORPHAN_RUN_GRACE_WINDOW_MS_ENV] = "0";
       seedRecordFootprint("wf-s19-iofail");
@@ -1498,7 +1502,7 @@ describe("场景 19：对账清理存量形态与接管保护", () => {
       } finally {
         fs.chmodSync(sessionsRoot, 0o755);
       }
-      // 采集失败 = 引用状态不可知 → 整轮跳过：候选 run 五件不删 + 无登记写达
+      // 采集失败 = 引用状态不可知 → 整回合跳过：候选 run 五件不删 + 无登记写达
       expect(fs.existsSync(path.join(stateDir, "wf-s19-iofail.record.jsonl"))).toBe(true);
       expect(fs.existsSync(path.join(stateDir, "orphan-run-reap.json"))).toBe(false);
     },

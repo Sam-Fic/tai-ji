@@ -12,8 +12,10 @@
  * claimedTypes + server 内联 2 项），差集必须 === 豁免清单（每条带理由）。
  * 新增 RPC 漏登记任何一处 → 差集多出一项 → 本测试红，错误信息列出漏登记名。
  */
-import { CLIENT_MESSAGE_TYPES, type ClientMessageType } from '@taiji/shared'
-import { describe, expect, it } from 'vitest'
+import { CLIENT_MESSAGE_TYPES, type ClientMessage, type ClientMessageType } from '@taiji/shared'
+import { describe, expect, it, vi } from 'vitest'
+import type { WebSocket as WsType } from 'ws'
+import { assembleRoutableHandlers, buildServerRoutes, type AssembleRoutableHandlersDeps } from '../src/transport/server-routes.js'
 import { BtwMessageHandler } from '../src/transport/btw-message-handler.js'
 import { CanvasMessageHandler } from '../src/transport/canvas-message-handler.js'
 import { ExtensionMessageHandler } from '../src/transport/extension-message-handler.js'
@@ -39,6 +41,7 @@ import { WorktreeMessageHandler } from '../src/transport/worktree-message-handle
 const ROUTE_COVERAGE_EXEMPT: ReadonlyMap<ClientMessageType, string> = new Map([
   ['auth', '连接层鉴权握手首帧：connection-manager 在路由分发之前拦截处理（非 buildRoutes 认领形态）'],
   ['runtime.restart', '远程受控重启 RPC（desktop-remote-connect M1）：connection-manager 在路由分发之前拦截处理——受理后按约定退出码受控退出是传输层职责（进程生死语义，非业务 handler），与 auth 同位'],
+  ['runtime.remoteAccess', '远程访问开关免重启示换绑 RPC（desktop-remote-connect M2）：connection-manager 在路由分发之前拦截处理——监听 socket 换绑（close→listen）与关态踢非回环是传输层职责（监听拓扑语义，非业务 handler），与 runtime.restart 同位'],
   ['runtime.readiness', 'startup-readiness-and-current-state 设计 M0 契约期预留，实装随 M2/U6（见 protocol.ts 条目注释）'],
   ['tool.approve', '已删除的 no-op 占位：工具审批走 extension_ui_request 通道，renderer 从不发送（settings-message-handler 注释在案）'],
   ['tool.deny', '同 tool.approve：已删除的 no-op 占位'],
@@ -118,5 +121,136 @@ describe('路由对账：协议全集 vs runtime 认领面', () => {
       foreign,
       `handler 认领了协议之外的成员（handles 拼写错，或 ClientMessageType 漏登记该类型）：\n${foreign.join('\n')}`,
     ).toEqual([])
+  })
+})
+
+describe('server-routes：可选 handler 装配与中央路由表构建', () => {
+  it('assembleRoutableHandlers 在全部可选服务存在时完成装配并按需构建路由分发', () => {
+    const publish = vi.fn()
+    const broadcast = vi.fn()
+    const nextPushId = vi.fn(() => 'push-1')
+    const deps = {
+      messaging: minimalCtx(),
+      optional: {
+        workspace: minimalCtx(),
+        project: minimalCtx(),
+        worktree: minimalCtx(),
+        terminal: minimalCtx(),
+        quota: minimalCtx(),
+        preset: minimalCtx(),
+        btw: { service: minimalCtx(), resolveMain: () => null },
+        tts: minimalCtx(),
+      },
+      sessionService: minimalCtx(),
+      extensionService: minimalCtx(),
+      pluginService: minimalCtx(),
+      gitService: minimalCtx(),
+      fileService: minimalCtx(),
+      messageBus: { publish },
+      extensionTimeoutMgr: minimalCtx(),
+      nextPushId,
+      broadcast,
+      broadcastProviderList: vi.fn(),
+    } as unknown as AssembleRoutableHandlersDeps
+
+    const routable = assembleRoutableHandlers(deps)
+    expect(routable.gitMessageHandler).toBeDefined()
+    expect(routable.fileMessageHandler).toBeDefined()
+    expect(routable.workspaceMessageHandler).toBeDefined()
+    expect(routable.projectMessageHandler).toBeDefined()
+    expect(routable.worktreeMessageHandler).toBeDefined()
+    expect(routable.terminalMessageHandler).toBeDefined()
+    expect(routable.quotaMessageHandler).toBeDefined()
+    expect(routable.ttsMessageHandler).toBeDefined()
+    expect(routable.presetMessageHandler).toBeDefined()
+    expect(routable.btwMessageHandler).toBeDefined()
+
+    const sessionHandler = new SessionMessageHandler(minimalCtx())
+    const canvasHandler = new CanvasMessageHandler(minimalCtx())
+    const replyPong = vi.fn()
+    const compactSpy = vi.spyOn(sessionHandler, 'handleSessionCompactBackground').mockResolvedValue(undefined)
+    const sessionSpy = vi.spyOn(sessionHandler, 'handleSessionMessage').mockResolvedValue(undefined)
+    const extSpy = vi.spyOn(routable.extensionHandler, 'handleExtensionMessage').mockResolvedValue(undefined)
+    const canvasSpy = vi.spyOn(canvasHandler, 'handleCanvasMessage').mockResolvedValue(undefined)
+    const pluginSpy = vi.spyOn(routable.pluginMessageHandler, 'handlePluginMessage').mockResolvedValue(undefined)
+    const subagentSpy = vi.spyOn(routable.subagentMessageHandler, 'handleSubagentMessage').mockResolvedValue(undefined)
+    const gitSpy = vi.spyOn(routable.gitMessageHandler!, 'handleGitMessage').mockResolvedValue(undefined)
+    const fileSpy = vi.spyOn(routable.fileMessageHandler!, 'handleFileMessage').mockResolvedValue(undefined)
+    const wsSpy = vi.spyOn(routable.workspaceMessageHandler!, 'handleWorkspaceMessage').mockResolvedValue(undefined)
+    const projSpy = vi.spyOn(routable.projectMessageHandler!, 'handleProjectMessage').mockResolvedValue(undefined)
+    const wtSpy = vi.spyOn(routable.worktreeMessageHandler!, 'handleWorktreeMessage').mockResolvedValue(undefined)
+    const termSpy = vi.spyOn(routable.terminalMessageHandler!, 'handleTerminalMessage').mockResolvedValue(undefined)
+    const quotaSpy = vi.spyOn(routable.quotaMessageHandler!, 'handleQuotaMessage').mockResolvedValue(undefined)
+    const ttsSpy = vi.spyOn(routable.ttsMessageHandler!, 'handleTtsMessage').mockResolvedValue(undefined)
+    const usageSpy = vi.spyOn(routable.usageMessageHandler, 'handleUsageMessage').mockResolvedValue(undefined)
+    const presetSpy = vi.spyOn(routable.presetMessageHandler!, 'handlePresetMessage').mockResolvedValue(true)
+    const btwSpy = vi.spyOn(routable.btwMessageHandler!, 'handleBtwMessage').mockResolvedValue(undefined)
+
+    const routes = buildServerRoutes({ replyPong, sessionHandler, canvasHandler, routable })
+    const fakeWs = {} as unknown as WsType
+    const fakeMsg = (type: ClientMessageType) => ({ type, id: '1', payload: {} }) as unknown as ClientMessage
+
+    routes.get('ping')?.(fakeMsg('ping'), fakeWs)
+    routes.get('session.compactBackground')?.(fakeMsg('session.compactBackground'), fakeWs)
+    routes.get(sessionHandler.handles[0])?.(fakeMsg(sessionHandler.handles[0]), fakeWs)
+    routes.get(routable.extensionHandler.handles[0])?.(fakeMsg(routable.extensionHandler.handles[0]), fakeWs)
+    routes.get(canvasHandler.handles[0])?.(fakeMsg(canvasHandler.handles[0]), fakeWs)
+    routes.get(routable.pluginMessageHandler.handles[0])?.(fakeMsg(routable.pluginMessageHandler.handles[0]), fakeWs)
+    routes.get(routable.subagentMessageHandler.handles[0])?.(fakeMsg(routable.subagentMessageHandler.handles[0]), fakeWs)
+    routes.get(routable.gitMessageHandler!.handles[0])?.(fakeMsg(routable.gitMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.fileMessageHandler!.handles[0])?.(fakeMsg(routable.fileMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.workspaceMessageHandler!.handles[0])?.(fakeMsg(routable.workspaceMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.projectMessageHandler!.handles[0])?.(fakeMsg(routable.projectMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.worktreeMessageHandler!.handles[0])?.(fakeMsg(routable.worktreeMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.terminalMessageHandler!.handles[0])?.(fakeMsg(routable.terminalMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.quotaMessageHandler!.handles[0])?.(fakeMsg(routable.quotaMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.ttsMessageHandler!.handles[0])?.(fakeMsg(routable.ttsMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.usageMessageHandler.handles[0])?.(fakeMsg(routable.usageMessageHandler.handles[0]), fakeWs)
+    routes.get(routable.presetMessageHandler!.handles[0])?.(fakeMsg(routable.presetMessageHandler!.handles[0]), fakeWs)
+    routes.get(routable.btwMessageHandler!.handles[0])?.(fakeMsg(routable.btwMessageHandler!.handles[0]), fakeWs)
+
+    expect(replyPong).toHaveBeenCalledTimes(1)
+    expect(compactSpy).toHaveBeenCalledTimes(1)
+    expect(sessionSpy).toHaveBeenCalledTimes(1)
+    expect(extSpy).toHaveBeenCalledTimes(1)
+    expect(canvasSpy).toHaveBeenCalledTimes(1)
+    expect(pluginSpy).toHaveBeenCalledTimes(1)
+    expect(subagentSpy).toHaveBeenCalledTimes(1)
+    expect(gitSpy).toHaveBeenCalledTimes(1)
+    expect(fileSpy).toHaveBeenCalledTimes(1)
+    expect(wsSpy).toHaveBeenCalledTimes(1)
+    expect(projSpy).toHaveBeenCalledTimes(1)
+    expect(wtSpy).toHaveBeenCalledTimes(1)
+    expect(termSpy).toHaveBeenCalledTimes(1)
+    expect(quotaSpy).toHaveBeenCalledTimes(1)
+    expect(ttsSpy).toHaveBeenCalledTimes(1)
+    expect(usageSpy).toHaveBeenCalledTimes(1)
+    expect(presetSpy).toHaveBeenCalledTimes(1)
+    expect(btwSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('buildServerRoutes 遇到重复路由键时装配期 fail-fast 抛错', () => {
+    const routable = assembleRoutableHandlers({
+      messaging: minimalCtx(),
+      optional: {},
+      sessionService: minimalCtx(),
+      extensionTimeoutMgr: minimalCtx(),
+      nextPushId: () => 'push-1',
+      broadcast: () => {},
+      broadcastProviderList: () => {},
+    } as unknown as AssembleRoutableHandlersDeps)
+    const duplicateCanvasHandler = {
+      handles: ['ping'] as readonly ClientMessageType[],
+      handleCanvasMessage: vi.fn(),
+    } as unknown as CanvasMessageHandler
+
+    expect(() =>
+      buildServerRoutes({
+        replyPong: () => {},
+        sessionHandler: new SessionMessageHandler(minimalCtx()),
+        canvasHandler: duplicateCanvasHandler,
+        routable,
+      }),
+    ).toThrow(/duplicate route registration: ping/)
   })
 })

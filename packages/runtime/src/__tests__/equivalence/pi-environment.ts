@@ -14,6 +14,7 @@
 
 import { execSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 
 /** 低成本测试模型（workspace AGENTS.md pi 实测流程同款，验收契约锁定）。导出供附着恢复用例做 CLI-model 对照断言。 */
 export const DEFAULT_MODEL = 'xiaomi-token-plan-cn/mimo-v2.6-flash'
@@ -28,8 +29,10 @@ export function detectPi(): string | null { // oe-exempt:20260929:wip:循环依�
     const which = execSync(whichCmd, { encoding: 'utf-8' }).trim()
     // Windows 'where' 可能返回多行，取第一条（与生产逻辑一致）
     const firstMatch = which.split('\n')[0]?.trim()
-    if (firstMatch && existsSync(firstMatch)) return firstMatch
-    return null
+    if (!firstMatch || !existsSync(firstMatch)) return null
+    // PATH 里的相对条目（pnpm 注入的 node_modules/.bin）会让 which 返回相对路径——
+    // spawn 的 cwd 是临时 sessionDir，相对路径会 ENOENT。探测结果一律绝对化。
+    return isAbsolute(firstMatch) ? firstMatch : resolve(firstMatch)
   } catch {
     // expected: pi not in PATH —— 进入 skip 语义
     return null

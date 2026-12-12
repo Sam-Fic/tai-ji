@@ -221,7 +221,7 @@ describe('pi busy 类拒绝的处置迁移（D6：适配器 catch 面）', () =>
 describe('正常路径行为不变', () => {
   it('prompt 成功 → 零 send.rejected / message.error + {blocked:false}', async () => {
     const h = makeMocks()
-    const result = await h.dispatcher.sendMessage('s1', 'hello', undefined, 'uuid-ok')
+    const result = await h.dispatcher.sendMessage('s1', 'hello', undefined, 'u-33333333-3333-4333-8333-333333333333')
     await h.flush()
     expect(result).toMatchObject({ blocked: false })
     expect((h.promptCalls[0]?.[0] as string)).toContain('hello')

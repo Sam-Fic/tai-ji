@@ -81,9 +81,6 @@ export interface MessageEffectContext {
    * 读 per-session reducer state 的模型基线（最近一条生效 model_change；没有 = undefined）。
    * 派生依赖前置 state 的 entry 不能走「空 state 派生」的 overlay 骨架（effects/entry-overlay.ts
    * 适用前提），handler 用它取到与权威 state 相同的前置基线再派生本条消息。
-   * 消费点 = message.modelSwitch。实现在 store.getLastModel。
-   */
-  getLastModel: (sessionId: string) => { provider: string; modelId: string } | undefined
   /**
    * [steer-bubble u0 / D2] per-session
    * inflight 投递确认计数读写——语义 = **已记为待确认的投递数**（统一提交的乐观气泡其
@@ -96,6 +93,13 @@ export interface MessageEffectContext {
   decrementInflight: (sessionId: string, n?: number) => void
   /** inflight 清零（abort（message.complete{aborted}）挂点，D4：确认基线随队列作废）。幂等。 */
   clearInflight: (sessionId: string) => void
+  /**
+   * [chat-log T-a2] 回合级在途置位（design.md「回合级在途派生点改源」表）：
+   * message.message_start（assistant 占位）→ true；复位统一走 finalizeSession（
+   * turn_complete / 旧 message.complete 过渡期兼容收尾出口），不经本回调（防双写漂移）。
+   * 实现在 store.setTurnInFlight。
+   */
+  setTurnInFlight: (sessionId: string, inFlight: boolean) => void
 }
 
 /**

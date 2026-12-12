@@ -1,5 +1,11 @@
 # @zhushanwen/pi-todo
 
+## 0.11.14
+
+### Patch Changes
+
+- ff2ac33ae: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.35.0 → @zhushanwen/extension-protocol@0.36.0)
+
 ## 0.11.13
 
 ### Patch Changes

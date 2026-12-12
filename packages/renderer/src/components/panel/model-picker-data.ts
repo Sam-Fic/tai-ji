@@ -17,12 +17,13 @@
 import { computed, ref, toValue } from 'vue'
 import type { ComputedRef, MaybeRefOrGetter } from 'vue'
 import { getSettingsStore } from '@taiji/core'
+import { buildProviderLabelIndex, splitCompositeModelId } from '@taiji/shared'
 import type { AggregationRouteCard, ModelInfo, ProviderId } from '@taiji/shared'
 import { evaluateRouteAt, nowFromClock } from '@taiji/ui/features/settings'
 import { config } from '@/api'
 import { useQuotaStore } from '@/stores/quota'
 
-/** provider 分组（providerId 用于选中反查，provider 名仅用于分组标题显示） */
+/** provider 分组（providerId 用于选中反查与分组 key，provider 名仅用于分组标题显示） */
 export interface ModelGroup {
   providerId: ProviderId
   provider: string
@@ -71,16 +72,6 @@ function ensureRouteCards(): void {
   refresh()
   // 保存/删除后的失效广播 → 重拉（last-value 全量下发同协议；订阅随 renderer 生命周期持有）
   config.onRouteView(refresh)
-}
-
-/**
- * 拆出裸 modelId：selected 可能是 "provider/modelId" 复合串
- * （live-state 状态层 / config.defaults.defaultModel / composer 暂存值均可能为此格式），
- * 但 ModelInfo.id 是裸 modelId。匹配列表项时取 `/` 后段。
- */
-export function bareModelId(v: string): string {
-  const i = v.lastIndexOf('/')
-  return i >= 0 ? v.slice(i + 1) : v
 }
 
 /**
@@ -138,7 +129,8 @@ function routeQuotaOf(providerId: string): number | undefined {
 /**
  * 路由行此刻命中端点投影（M3 命中端点展示，U6 完成）：对路由定义按当前坐标求值一次
  *（groups 重算时点求值——广播/挂载驱动的事件式刷新，无周期重算，ADR-0190）。命中端点
- * 展示名 = provider 名（GL2：端点真实 id 只在配置与消息记录可见，选择器显示名）；路由
+ * 展示名 = 渠道标签（K4 ⑪：providerNames 实参来自 shared 标签原语投影，与分组标题同
+ * 一产出；GL2：端点真实 id 只在配置与消息记录可见，选择器显示名）；路由
  * 定义在但条件全不满足 = null（行显「此刻无命中」）；非路由行 / 路由视图未到位 = 缺省
  *（标注缺席）。额度维度同输入（dmg-r1-10）：quotaOf 与路由页 chip 的额度输入同源
  *（routeQuotaOf 投影）——额度耗尽端点不再显示命中（数据在判定生效），数据未知仍
@@ -196,10 +188,8 @@ export function resolveProviderIdFromGroups(
  * 消费方统一套用无副作用。
  */
 export function canonicalizeModelRef(ref: string, models: readonly ModelInfo[]): string {
-  const i = ref.lastIndexOf('/')
-  if (i <= 0) return ref
-  const providerId = ref.slice(0, i)
-  const modelId = ref.slice(i + 1)
+  const { providerId, modelId } = splitCompositeModelId(ref)
+  if (providerId === undefined) return ref
   const row = models.find(
     (m) => m.providerId === providerId && m.id.toLowerCase() === modelId.toLowerCase(),
   )
@@ -245,12 +235,18 @@ export function useModelPickerData(
   return {
     groups,
     hasAnyModel: computed(() => groups.value.length > 0),
-    pickerGroups: computed(() =>
-      withHitEndpoints(
-        toPickerGroups(groups.value),
-        new Map(settingsStore.providers.value.map((p) => [p.id, p.name])),
-      ),
-    ),
+    pickerGroups: computed(() => {
+      // 构建期标签投影（provider-instance-identity K4 ⑩⑪）：分组标题与路由行尾命中端点
+      // 名同读 shared 标签原语（同名渠道 `name (id)` 消歧），与设置页行名 / 路由页各标签位
+      // 同一产出——选择器不再自读原始 name 造成跨表面双轨。原语排除 aggregation 条目，
+      // 聚合组标题由面板按 aggregation 标记走 i18n 定稿键，不受本投影影响；providers
+      // 与 models 同源广播（sendInitialState 同 step 推），无时序假设。
+      const labels = buildProviderLabelIndex(settingsStore.providers.value)
+      return withHitEndpoints(
+        toPickerGroups(groups.value).map((g) => ({ ...g, provider: labels.get(g.providerId) ?? g.provider })),
+        labels,
+      )
+    }),
     defaultModel: computed(() => settingsStore.defaultModel.value),
     resolveProviderId,
   }

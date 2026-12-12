@@ -33,6 +33,7 @@ import type { SkillRegistry } from '../services/skill-registry.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import { createSessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
+import type { MessageManageService } from '../services/session/message-manage-service.js'
 // notify-once U3：通知债权状态机（组合根 index.ts 构造，经 optional 注入 SessionManagerHandler）
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
@@ -41,24 +42,16 @@ import { ConnectionManager, type ConnectionManagerOptions } from './connection-m
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
-import { ExtensionMessageHandler } from './extension-message-handler.js'
-import { PluginMessageHandler } from './plugin-message-handler.js'
-import { GitMessageHandler } from './git-message-handler.js'
-import { FileMessageHandler } from './file-message-handler.js'
-import { WorkspaceMessageHandler } from './workspace-message-handler.js'
-import { ProjectMessageHandler } from './project-message-handler.js'
-import { WorktreeMessageHandler } from './worktree-message-handler.js'
-import { TerminalMessageHandler } from './terminal-message-handler.js'
-import { QuotaMessageHandler } from './quota-message-handler.js'
-import { TtsMessageHandler } from './tts-message-handler.js'
-import { UsageMessageHandler } from './usage-message-handler.js'
-import { PresetMessageHandler } from './preset-message-handler.js'
 import { SessionManagerHandler } from './session-manager-handler.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
 import { assembleCanvas } from './canvas-assembly.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
-import { BtwMessageHandler } from './btw-message-handler.js'
-import { SubagentMessageHandler } from './subagent-message-handler.js'
+import {
+  assembleRoutableHandlers,
+  buildServerRoutes,
+  type RoutableHandlers,
+  type RouteHandler,
+} from './server-routes.js'
 // BtwRoutingDeps（btw-question M2-b / B1 授权）：组合根构造 BtwService 后经 optional.btw 注入。
 import type { BtwRoutingDeps } from './btw-message-handler.js'
 import type { MessageHandlerContext, ErrorDetails } from './message-context.js'
@@ -84,7 +77,6 @@ import type { TtsService } from '../services/tts-service.js'
 import type { IProviderCredentialResolver } from '../services/ports/provider-credential-resolver.js'
 import type { IModelConnectionTester } from '../services/ports/model-connection-tester.js'
 import type { McpServersService } from '../services/mcp-servers-service.js'
-import { UsageStatsService } from '../services/usage/usage-stats-service.js'
 import type { PresetService } from '../services/preset-service.js'
 import { toErrorMessage } from '../utils/errors.js'
 // warn-once（MF-1-8）：invalidatePendingUiRequests 的 bus 缺失分支显形（RT-4#9 同款纪律）。
@@ -162,6 +154,12 @@ export interface RuntimeServerOptionalServices {
    */
   archive?: ArchiveService
   /**
+   * message_manage 能力层（v13.1 E 档，组合根 createMessageManageService 构造后注入）：
+   * SessionManagerHandler manage action 的执行体。可选 = 停用象限（缺席时 manage
+   * action 报可操作错误，不静默降级——与 archiveService 同式）。
+   */
+  messageManage?: MessageManageService
+  /**
    * reply 通路出站检查的 session 文件路径解析器（u8 与 push 通路对称接线：push 经
    * MessageBus 构造注入，reply 经 broker 构造注入，组合根两处共用同一 resolver 实例）。
    * 可选：未注入时 reply 超限占位文案退化为「（见 runtime 日志）」，阈值仍用默认常量。
@@ -238,27 +236,10 @@ export class RuntimeServer implements IMessageBroker {
   private extensionTimeoutMgr = new ExtensionTimeoutManager()
   private settingsHandler!: SettingsMessageHandler
   private sessionHandler!: SessionMessageHandler
-  private extensionHandler!: ExtensionMessageHandler
-  private pluginMessageHandler!: PluginMessageHandler
-  private gitMessageHandler?: GitMessageHandler
-  private fileMessageHandler?: FileMessageHandler
-  private workspaceMessageHandler!: WorkspaceMessageHandler
-  private projectMessageHandler!: ProjectMessageHandler
-  private worktreeMessageHandler?: WorktreeMessageHandler
-  private terminalMessageHandler?: TerminalMessageHandler
-  private quotaMessageHandler!: QuotaMessageHandler
-  /** tts 四 RPC handler（ai-voice-tts）：optional.tts 注入时装配（可选批次，btw 同款缺省语义）。 */
-  private ttsMessageHandler?: TtsMessageHandler
-  private usageMessageHandler!: UsageMessageHandler
-  private presetMessageHandler!: PresetMessageHandler
+  private routableHandlers!: RoutableHandlers
   private sessionManagerHandler!: SessionManagerHandler
   /** problem-solve-canvas U3：canvas transport handler（CanvasService 由 canvas-assembly 构造并被 handler 持有）。 */
   private canvasHandler!: CanvasMessageHandler
-  /** btw 两帧 handler（btw-question M2-b；W4b 线枚举帧退役）：optional.btw 注入时装配（可选批次）。 */
-  private btwMessageHandler?: BtwMessageHandler
-
-  /** subagent 域 handler（subagent.setModel；gateway 未注入时 case 内回 unwired 错误，恒装配）。 */
-  private subagentMessageHandler!: SubagentMessageHandler
 
   /**
    * D1: 中央分发表。此前是 55 行 switch，每个 case 纯转发、零逻辑。
@@ -267,7 +248,7 @@ export class RuntimeServer implements IMessageBroker {
    * - ping/file.read 走内联（无对应 handler），settings 走兜底（return false 表示未认领）。
    * 注意：handler 内部的 switch 保留——它们提供编译期类型收窄 + 含真实领域逻辑。
    */
-  private routes!: Map<ClientMessageType, (msg: ClientMessage, ws: WsType) => Promise<unknown> | unknown>
+  private routes!: Map<ClientMessageType, RouteHandler>
 
   constructor(port: number, projectRoot?: string, authToken: string | null = null, options: RuntimeServerOptions = {}) {
     this.projectRoot = projectRoot ?? process.cwd()
@@ -389,7 +370,6 @@ export class RuntimeServer implements IMessageBroker {
     // members being visible across class boundaries.
     const messaging = this.createMessaging()
     this.assembleCoreHandlers(messaging, optional)
-    this.assembleOptionalHandlers(messaging, optional)
     this.assembleSessionManagerHandler(optional)
     this.assembleCanvasHandler(messaging)
   }
@@ -476,132 +456,25 @@ export class RuntimeServer implements IMessageBroker {
         this.invalidatePendingUiRequests(sid, reason)
       },
     })
-    this.extensionHandler = new ExtensionMessageHandler({
-      ...messaging,
+    this.routableHandlers = assembleRoutableHandlers({
+      messaging,
+      optional,
       sessionService: this.sessionService,
       extensionService: this.extensionService,
+      pluginService: this.pluginService,
+      gitService: this.gitService,
+      fileService: this.fileService,
+      messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
+      nextPushId: () => this.broker.nextPushId(),
+      broadcast: (msg) => this.broker.broadcast(msg),
+      broadcastProviderList: () => this.broker.broadcastProviderList(),
     })
-    this.pluginMessageHandler = new PluginMessageHandler({
-      ...messaging,
-      pluginService: this.pluginService ?? null,
-    })
-    // subagent.setModel（subagent-model-switch §7.1 入口层）：gateway 未注入时恒装配
-    // ——case 内回 subagent_model_switch_unwired 可操作错误（错误指向 U2/U5 接线，
-    // 不落 unknown_type 的路由失败语义；mock 注入验收见 transport __tests__）。
-    this.subagentMessageHandler = new SubagentMessageHandler({
-      ...messaging,
-      modelSwitchGateway: optional.subagentModelSwitchGateway,
-    })
-  }
-
-  /**
-   * 可选 handler 批：git / file / workspace / project / worktree / terminal / quota /
-   * usage / preset——按对应 service 是否注入条件装配，检查条件与原实现一致。
-   */
-  private assembleOptionalHandlers(messaging: MessageHandlerContext, optional: RuntimeServerOptionalServices): void {
-    const { workspace, project, worktree, terminal, quota, preset, btw, tts } = optional
-    if (this.gitService) {
-      this.gitMessageHandler = new GitMessageHandler({
-        ...messaging,
-        sessionService: this.sessionService,
-        gitService: this.gitService,
-        broadcastChangeSetInvalidated: (sessionId, reason) => {
-          // wave:perf-w09（R-08 审计发现的清单外 session 级 push 型消息）：原走
-          // broker.broadcast 盲广播，收尾为 bus.publish 定向发布（message.changeSetInvalidated
-          // 归 stream 类：分配 seq + 入 ring，已订阅该 sid 的连接照常收到，未订阅连接不再被打扰）。
-          this.messageBus?.publish(sessionId, {
-            type: 'message.changeSetInvalidated',
-            id: this.broker.nextPushId(),
-            payload: { sessionId, reason },
-          })
-        },
-      })
-    }
-    if (this.fileService) {
-      this.fileMessageHandler = new FileMessageHandler({
-        ...messaging,
-        fileService: this.fileService,
-      })
-    }
-    if (workspace) {
-      this.workspaceMessageHandler = new WorkspaceMessageHandler({
-        ...messaging,
-        workspaceService: workspace,
-        // 打开仓库预热（workspace.record → prefetch 默认远端）：worktree 未注入时跳过，
-        // record 主流程不受影响（对齐 worktree/git handler 的可选注入防御形态）
-        worktreeService: worktree ?? null,
-      })
-    }
-    if (project) {
-      this.projectMessageHandler = new ProjectMessageHandler({
-        ...messaging,
-        projectStore: project,
-        // 命令执行成功后的 project.changed 失效信号广播（connection-datasync-ssot §6.6，
-        // broadcastProviderList 同款注入形态）：空负载失效信号——不带状态数据也不带
-        // revision（交错判据走命令回执的 revision，M1-1/M1-3 裁决）。
-        broadcastProjectChanged: () => {
-          this.broker.broadcast({
-            type: 'project.changed',
-            id: this.broker.nextPushId(),
-            payload: {},
-          })
-        },
-      })
-    }
-    if (worktree) {
-      this.worktreeMessageHandler = new WorktreeMessageHandler({
-        ...messaging,
-        worktreeService: worktree,
-        // perf 03 §5 worktree 检查点闭环（2026-08-17）：worktree.create 成功后按 cwd 失效
-        // git 状态缓存。与 GitMessageHandler 共享同一 gitService 实例（组合根注入）；
-        // git 未注入时为 null，handler 跳过失效（防御，成功 reply 不受影响）。
-        gitService: this.gitService ?? null,
-      })
-    }
-    if (terminal) {
-      this.terminalMessageHandler = new TerminalMessageHandler({
-        ...messaging,
-        terminalService: terminal,
-      })
-    }
-    if (quota) {
-      this.quotaMessageHandler = new QuotaMessageHandler({
-        ...messaging,
-        quotaService: quota,
-        // quota.configure 成功后广播 provider 列表（renderer providers 快照即时刷新）
-        broadcastProviderList: () => this.broker.broadcastProviderList(),
-      })
-    }
-    if (tts) {
-      this.ttsMessageHandler = new TtsMessageHandler({
-        ...messaging,
-        ttsService: tts,
-      })
-    }
-    // UsageStatsService 构造参数有默认值 getSessionsDir()，无需外部注入
-    this.usageMessageHandler = new UsageMessageHandler({
-      ...messaging,
-      usageStatsService: new UsageStatsService(),
-    })
-    if (preset) {
-      this.presetMessageHandler = new PresetMessageHandler({
-        ...messaging,
-        presetService: preset,
-      })
-    }
-    if (btw) {
-      this.btwMessageHandler = new BtwMessageHandler({
-        ...messaging,
-        btwService: btw.service,
-        resolveMain: btw.resolveMain,
-      })
-    }
   }
 
   /** SessionManagerHandler：agent-managed session 请求处理（select 通道 + SESSION_MANAGER_MARKER）。 */
   private assembleSessionManagerHandler(optional: RuntimeServerOptionalServices): void {
-    const { delivery, workspace, claims, archive } = optional
+    const { delivery, workspace, claims, archive, messageManage } = optional
     // 不走 WS 路由表——由 EventInterpreter.onSessionManagerRequest fire-and-forget 调用。
     // sd-u5：delivery（send 排队投递 + create 直投）必注入——组合根装配 sessionId 单例注册表；
     // 缺省时现场构造无 settled 订阅的退化实例（内核自动退化为退避轮询，D8 兜底），仅兜测试装配遗漏。
@@ -639,6 +512,8 @@ export class RuntimeServer implements IMessageBroker {
       // session-manager-archive-delete U3：归档服务透传（archive action 执行体；缺席 =
       // 停用象限报可操作错误，见 SessionManagerHandlerOptions.archiveService）
       archiveService: archive,
+      // v13.1 E 档：message_manage 能力层透传（manage action 执行体；缺席 = 停用象限）
+      messageManage,
     })
   }
 
@@ -652,54 +527,13 @@ export class RuntimeServer implements IMessageBroker {
   }
 
   // ── Build the central dispatch table (D1) ───────────────────────
-  // ping 内联（无对应 handler）；file.read 已迁入 fileMessageHandler（W2）；settings 走兜底（见 handleMessage）。
-  // git/file handler 可选（取决于 setServices 是否注入对应 service）：捕获到局部变量后判空，
-  // 避免 `?.` 在 .map 闭包内类型收窄失效（async 回调里 TS 不保证 this.gitMessageHandler 未变）。
-  private buildRoutes(): Map<ClientMessageType, (msg: ClientMessage, ws: WsType) => Promise<unknown> | unknown> {
-    const gitHandler = this.gitMessageHandler
-    const fileHandler = this.fileMessageHandler
-    const workspaceHandler = this.workspaceMessageHandler
-    const projectHandler = this.projectMessageHandler
-    const worktreeHandler = this.worktreeMessageHandler
-    const terminalHandler = this.terminalMessageHandler
-    const quotaHandler = this.quotaMessageHandler
-    const ttsHandler = this.ttsMessageHandler
-    const usageHandler = this.usageMessageHandler
-    const presetHandler = this.presetMessageHandler
-    const btwHandler = this.btwMessageHandler
-    const entries = [
-      ['ping', (msg, ws) => this.broker.reply(ws, msg.id, 'pong', {})],
-      ['session.compactBackground', (msg, ws) => this.sessionHandler.handleSessionCompactBackground(msg as Extract<ClientMessage, { type: 'session.compactBackground' }>, ws)],
-      ...this.sessionHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => this.sessionHandler.handleSessionMessage(msg, ws)] as const),
-      ...this.extensionHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => this.extensionHandler.handleExtensionMessage(msg, ws)] as const),
-      ...this.canvasHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => this.canvasHandler.handleCanvasMessage(msg, ws)] as const),
-      ...this.pluginMessageHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => this.pluginMessageHandler.handlePluginMessage(msg, ws)] as const),
-      ...this.subagentMessageHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => this.subagentMessageHandler.handleSubagentMessage(msg, ws)] as const),
-      ...(gitHandler ? gitHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => gitHandler.handleGitMessage(msg, ws)] as const) : []),
-      ...(fileHandler ? fileHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => fileHandler.handleFileMessage(msg, ws)] as const) : []),
-      ...(workspaceHandler ? workspaceHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => workspaceHandler.handleWorkspaceMessage(msg, ws)] as const) : []),
-      ...(projectHandler ? projectHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => projectHandler.handleProjectMessage(msg, ws)] as const) : []),
-      ...(worktreeHandler ? worktreeHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => worktreeHandler.handleWorktreeMessage(msg, ws)] as const) : []),
-      ...(terminalHandler ? terminalHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => terminalHandler.handleTerminalMessage(msg, ws)] as const) : []),
-      ...(quotaHandler ? quotaHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => quotaHandler.handleQuotaMessage(msg, ws)] as const) : []),
-      ...(ttsHandler ? ttsHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => ttsHandler.handleTtsMessage(msg, ws)] as const) : []),
-      ...usageHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => usageHandler.handleUsageMessage(msg, ws)] as const),
-      ...(presetHandler ? presetHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => presetHandler.handlePresetMessage(msg, ws)] as const) : []),
-      // btw 两帧（btw-question M2-b / D6；W4b 线枚举帧退役）：create/remove → BtwMessageHandler。
-      ...(btwHandler ? btwHandler.handles.map(t => [t, (msg: ClientMessage, ws: WsType) => btwHandler.handleBtwMessage(msg, ws)] as const) : []),
-    ] as Array<[ClientMessageType, (msg: ClientMessage, ws: WsType) => Promise<unknown> | unknown]>
-    // b26-F2：Map 构造对重复 key 后写覆盖——两 handler 的 handles 清单重叠时后者静默接管
-    //（错误路由以合法形态运行，编译零信号）。装配期撞键 fail-fast，错误信息列出全部撞键名。
-    const seen = new Set<ClientMessageType>()
-    const duplicates = entries.map(([type]) => type).filter((type) => {
-      if (seen.has(type)) return true
-      seen.add(type)
-      return false
+  private buildRoutes(): Map<ClientMessageType, RouteHandler> {
+    return buildServerRoutes({
+      replyPong: (msg, ws) => this.broker.reply(ws, msg.id, 'pong', {}),
+      sessionHandler: this.sessionHandler,
+      canvasHandler: this.canvasHandler,
+      routable: this.routableHandlers,
     })
-    if (duplicates.length > 0) {
-      throw new Error(`[server] duplicate route registration: ${duplicates.join(', ')} — handler handles lists must be disjoint (check the handles arrays of all message handlers)`)
-    }
-    return new Map(entries)
   }
 
   // ── IMessageBroker 委托（index.ts 把 server 当 broker 注入 PluginService/SessionService）──
@@ -816,13 +650,17 @@ export class RuntimeServer implements IMessageBroker {
   /**
    * 摘除 session 的全部挂起 UI 请求并推送失效帧（P2-2 失效链单一出口）。
    *
-   * 非 respond 方式终结挂起（abort turn / 退出 plan / 回收 / session 销毁）时调用：
-   * 摘除 runtime pending 缓存 + 发布 extension:requestsInvalidated，renderer 移除本屏
-   * 对应审批条/表单。返回被摘清单（空清单不发布——常态 abort 无挂起，帧无意义）。
+   * 非 respond 方式终结挂起（abort turn / 退出 plan / session 销毁）时调用：
+   * 摘除 runtime pending 缓存 + 向发起方 pi 回投 cancelled 应答（deliverCancellationToHostPi，
+   * settle pi promise → 宿主 L2 队列 head 释放）+ 发布 extension:requestsInvalidated
+   * （renderer 移除本屏对应审批条/表单）。返回被摘清单（空清单两者均不发——常态 abort 无挂起）。
    */
   invalidatePendingUiRequests(sessionId: string, reason: string): PendingUIRequestResolved[] {
     const invalidated = this.extensionTimeoutMgr.invalidatePendingForSession(sessionId)
     if (invalidated.length > 0) {
+      // 失效信令闭环（askuser-float 根治）：非 respond 终结时向发起方 pi 回投 cancelled
+      // 应答，settle pi 侧 dialog promise。细节见 deliverCancellationToHostPi。
+      this.deliverCancellationToHostPi(sessionId, invalidated, reason)
       if (this.messageBus) {
         // wave:perf-w09 纪律收尾（changeSetInvalidated R-08 同族先例）：payload 带 sessionId
         // 的 session 级 push 型消息必须走 bus.publish——broker.broadcast 会触发哨兵误报
@@ -847,6 +685,40 @@ export class RuntimeServer implements IMessageBroker {
       }
     }
     return invalidated
+  }
+
+  /**
+   * 失效信令闭环：向发起方 pi 逐条回投 cancelled 应答，settle pi 侧 dialog promise。
+   *
+   * 根因（askuser-float 诊断环 3）：pi rpc-mode 的 dialog promise（createDialogPromise）
+   * 只有三个 settle 通道——stdin 应答 / opts.signal abort / opts.timeout。扩展侧 ask-user
+   * 与 ui_form 转发都不传 signal/timeout，turn abort 也不清 pi 的 pendingExtensionRequests，
+   * 因此「摘 runtime pending 表 + 广播 renderer」之后 pi 侧 promise 永挂。宿主 pi 内
+   * subagent-core L2 DialogGlobalQueue 的 head 正由该 promise 驱动（channel handler /
+   * defaultDialogForward await 它），promise 永挂 = L2 head 僵尸 = 后续全部 subagent
+   * dialog 排队不转发（帧不产生，弹框不出现）。
+   *
+   * 语义：sendExtensionUiResponse(requestId, null, method) → wire
+   * {type:'extension_ui_response', id, cancelled:true} → pi select/confirm/input/editor
+   * promise 以取消缺省值 resolve → 调用链自然释放（channel handler 折 {cancelled:true}
+   * → L2 settleItem → 队列推进）。事件驱动零时间机制（ADR-0190 红线内）。
+   *
+   * 幂等：用户并发应答先到时 pi 已摘 entry，cancel 帧落在未知 id 被 pi 静默忽略。
+   * pi 进程不在（client 缺席）→ 静默跳过（进程死亡已终结其全部 promise，非错误形态）；
+   * client 在场但 stdin 写失败 → 单行 warn 留痕（pi 垂死形态，promises 已随进程退出收敛）。
+   */
+  private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: string): void {
+    const client = this.sessionService.getRpcClient(sessionId)
+    if (!client) return
+    let undelivered = 0
+    for (const req of invalidated) {
+      if (!client.sendExtensionUiResponse(req.requestId, null, req.method)) undelivered++
+    }
+    if (undelivered > 0) {
+      console.warn(
+        `[server] invalidation cancel response partially undelivered: sessionId=${sessionId} reason=${reason} total=${invalidated.length} undelivered=${undelivered} (pi process gone or stdin write failed — promises already settled by process exit)`,
+      )
+    }
   }
 
   /**

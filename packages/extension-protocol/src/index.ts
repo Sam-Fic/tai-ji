@@ -15,6 +15,8 @@
 // contracts 域（CONTRACTS 双 schema 索引 + 产出点断言 + 单契约常量）同样经独立
 // 子出口 `./contracts`（src/contracts-entry.ts）暴露，不进本桶——94 schema 模块
 // 全量索引，进桶会把冷载成本传染给每个裸名消费方（含 @taiji/shared 全部消费者）。
+// 例外：跨会话 custom_message 的 customType 常量从单契约文件直出（不经全索引），
+// 供 runtime / UI / 扩展共用同一身份，schema 与断言仍只走 ./contracts 子出口。
 //
 // core 只保留结构性、中性的通用原语（card/stats-line/progress-bar/list-tree/
 // columns/tab-bar/ansi-text）。特定 extension 的领域数据结构不进协议层——
@@ -184,6 +186,7 @@ export type {
   SessionManagerDeleteParams,
   SessionManagerArchiveParams,
   SessionManagerWatchParams,
+  SessionManagerManageParams,
   SessionManagerCreateResult,
   SessionManagerSendResult,
   SessionManagerHistoryResult,
@@ -208,9 +211,15 @@ export {
   isSessionManagerArchiveParams,
   isSessionManagerNotifyId,
   isSessionManagerWatchParams,
+  isSessionManagerManageParams,
   isSessionManagerWatchRespondPayload,
 } from './extensions/session-manager/types'
 export { SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS } from './extensions/session-manager/marker'
+
+// ── ./contracts/session-manager-cross-send：跨会话 agent 文本 custom_message 通道词表
+// （SSOT 在契约文件；常量与 assertDetails 在根桶 re-export，schema 仍走 ./contracts 子出口）──
+export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, assertCrossSessionSendDetails } from './contracts/session-manager-cross-send'
+export type { CrossSessionSend, CrossSessionSendProducer } from './contracts/session-manager-cross-send'
 
 // ── ./extensions/subagent-journal：journal 事件推送协议（事件报告帧经 select 通道 + marker；
 // 写侧实现在 extensions/universal/subagent-workflow host/journal-reporter + subagent-core 落盘出口
@@ -253,13 +262,29 @@ export type {
   SmartContextUserNoticeSource,
 } from './extensions/smart-context/notify-types'
 
-// ── ./extensions/model-select：模型切换信号词表（customType 单源：写侧 = host-internals 转发，
-// 读侧 = runtime event-interpreter 分诊）──
-export { MODEL_SELECT_CUSTOM_TYPE } from './extensions/model-select'
-
 // ── ./extensions/model-refresh：模型快照刷新内部命令名（单源：写侧 = provider-live-sync
 // 注册 handler，读侧 = runtime SessionModelControl 按需触发；名字错配会静默双向失效）──
 export { REFRESH_MODELS_COMMAND, REFRESH_MODELS_COMMAND_NAME } from './extensions/model-refresh'
+
+// ── ./extensions/no-ask：no-ask 全托管模式共享契约（单源：谓词 slot / 孙进程 env 快照键 /
+// 必停清单 / 拦截文案 / 无进展双阈值；消费方 = goal 装配 slot 与阈值判定，拦截点扩展读谓词与文案，goal 注入段派生清单）──
+export type { NoAskSlotFn, NoAskDenyRule } from './extensions/no-ask'
+export type { NormalizedGitCommand } from './extensions/no-ask-git'
+export {
+  NO_ASK_SLOT_KEY,
+  TAIJI_AGENT_NO_ASK,
+  deriveNoAskEffective,
+  isNoAskActive,
+  NO_ASK_DENY_RULES,
+  NO_ASK_INTERCEPT_TEXT,
+  NO_ASK_INTERCEPT_GUIDANCE,
+  NO_PROGRESS_SOFT_LIMIT,
+  NO_PROGRESS_HARD_LIMIT,
+} from './extensions/no-ask'
+
+// ── ./extensions/no-ask-git：必停判定的 git 命令归一化（纯函数；deny 基于（子命令, 参数）
+// 而非原文相邻正则——全局选项插族/同效变体/别名两步链在归一化后等价判定；消费方 = permission 顶部门控）──
+export { matchNoAskGitDeny, normalizeGitInvocation, tokenizeCommand } from './extensions/no-ask-git'
 
 // ── ./system-notices：对话流系统消息登记表（规则即代码）──
 // 写侧（各扩展 sendMessage / appendEntry）与读侧（runtime 分诊 / core 覆写 / ui 渲染）共用
@@ -475,3 +500,7 @@ export {
   normalizeIdleBackgroundSec,
 } from './background-idle-config'
 export type { IdleBackgroundSecNormalization } from './background-idle-config'
+
+// ── pi 会话 id 同域校验（零 node 内置依赖，四方正则一致性由 check-artifact-dir-formula-sync 域 11 守护；
+// 供 universal 扩展直接经发布契约包消费，避免依赖 private 的 @taiji/shared）──
+export { isPiSessionId } from './provider-store-paths'

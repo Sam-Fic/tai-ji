@@ -3,15 +3,18 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup } from '@taiji/shared'
-// hook 否决类分类码值常量（词表 SSOT = shared MessageBlockedCode）：message.send /
-// message.bash / delivery.submit 三落码点统一引用，不手抄字面量。
-import { MESSAGE_BLOCKED_CODE, isMessageClientUuid } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, isMessageClientUuid, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason } from '@taiji/shared'
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
+// chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
+// 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由」；本文件的 services
+// 值导入限于模块槽取值（getSessionStateQuery）与纯投影装配单点（下方 buildSessionSnapshotReply，
+// §2 依赖表登记的例外）——本端口自身是类型导入。
+import type { ChatLogSnapshotView, SessionChatLogPort } from '../services/ports/session-chat-log.js'
 import type { HandoffService } from '../services/handoff-service.js'
 import type { ImportService } from '../services/session/import-service.js'
 // zcode 会话库白名单（MF-3-1 wire 帧加固）：值 import——校验在 transport 边界执行，
@@ -30,6 +33,7 @@ import type { IMessageBus } from '../services/message-bus/message-bus.js'
 // + 快照构造（写 3 回填在 getSnapshotForSession 内部完成）。可选注入：未注入时该 case 报
 // unsupported（组合根保证注入；importService 同款模式）。
 import type { GenStatsService } from '../services/session/gen-stats-service.js'
+// notice 记录帧构造单点（chat-log T-b2）：fork 成功反馈行等 taiji 自产提示的记录化出口。
 // ArchiveService（session-archive 设计 D5，u-rpc-wiring）：归档域三 RPC + config.archives 的
 // 服务核心。type-only：实例由组合根构造（deps 全量注入 delete 活跃分支原语），经
 // server.setServices optional.archive 注入——与 importService 同款可选形态。
@@ -50,6 +54,10 @@ import { SessionDeliveryTopic, frameLaneOf, frameStateOf, stripDeliveryMarkers }
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
 // pm + replicated states 全在投影内部，而投影是 Facade 私有域），transport 不构造它。
 import { getSessionStateQuery, type SessionStateQuery } from '../services/session/session-state-query.js'
+// 快照 reply 装配单点（纯投影，services 层 session 域持有——session.snapshot 推送与
+// history/subscribe reply 共用；runtime-layering §2「transport 组装响应」消费）。
+// 值导入：§2 依赖表登记的纯投影例外（无业务判定，不构造 / 不持有服务实例）。
+import { buildSessionSnapshotReply } from '../services/session/session-snapshot.js'
 
 /**
  * backgroundTask 域 WS 消费端口（background-task-sidebar D3，u-runtime-rpc）：
@@ -102,6 +110,9 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * - revokeMessage（message-revoke 设计 §3.3 D2，U4）：session.revokeMessage 七步编排
    *   （RevokeOrchestrator）的转发侧。可选成员形态对齐 getPlanState 先例——缺省仅出现
    *   在测试最小 mock 中，case 内判空走 revoke_unsupported 防御分支。
+   *   @deprecated 通道（v13.1 E 档 V-12 单向）：agent 侧撤回/编辑统一入口 =
+   *   message_manage 工具（marker 通道 manage action → MessageManageService）；本 RPC
+   *   保留一版供 renderer 调用，handler 不调 message_manage（不反向，避免环）。
    * - getWorkflowRunEvents / getWorkflowDag（workflow-visualization U3，设计 §3.1-4/§3.1-5）：
    *   事件流拉取与 DAG 解析两 RPC 的转发侧。可选成员形态对齐 revokeMessage 先例——
    *   缺省仅出现在测试最小 mock 中，case 内判空走 *_unsupported 防御分支。
@@ -139,6 +150,21 @@ export interface SessionHandlerContext extends MessageHandlerContext {
      * 测试最小 mock 中，case 内判空走 session_list_unsupported 防御分支）。
      */
     listSessions?(query: { surface?: SessionSurface; mainSessionId?: string }): SessionGroup[]
+    /**
+     * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 /
+     * session.logDump 导出的转发侧。可选成员形态对齐 listSessions 先例——缺省仅出现在
+     * 测试最小 mock 中，此时 chat-log 字段按「无尾读状态」降级（subscribe 空确认、
+     * logDump 空记录）。
+     */
+    readonly chatLog?: SessionChatLogPort
+    getPiEntries?(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined>
+    /**
+     * [prune A1-3] 会话在场判定（内存 lifecycle 注册表 + 磁盘扫描兜底）：session.history /
+     * session.logDump 入口先判存在再取尾读状态——未知 / 已销毁 id 直接错误回执，不在注册表
+     * 留下永不 dispose 的 reader。可选成员（组合根实装 SessionService.sessionExists；缺省仅
+     * 出现在测试最小 mock，此时不做存在性拦截，对齐 chatLog 可选成员惯例）。
+     */
+    sessionExists?(sessionId: string): boolean
   }
   /** fast-handoff 编排层（session.handoff 路由用）。可选：未注入时该 case 报 unsupported。 */
   handoffService?: HandoffService
@@ -152,6 +178,13 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * 可选：未注入时 subscribe/unsubscribe case 报 unsupported（组合根保证注入）。
    */
   messageBus?: IMessageBus
+  /**
+   * chat-log 会话日志端口（T-b1，docs/chat-log/api.md）：快照切源 / 记录回放 / logDump
+   * 导出的消费侧。可选成员（与 backgroundTasks / getPlanState 同族）——组合根保证注入，
+   * 缺省仅出现在测试最小 mock 中，此时全部 chat-log 字段按「无日志」降级
+   * （subscribe 空确认、logDump 空记录）。
+   */
+  chatLog?: SessionChatLogPort
   /**
    * 生成指标服务（composer-gen-stats u3）：session.getGenStats 恢复路径 RPC 用。
    * 可选：未注入时该 case 报 unsupported（组合根保证注入）。
@@ -188,6 +221,276 @@ export interface SessionHandlerContext extends MessageHandlerContext {
  */
 type SessionCaseRoutes = {
   [K in ClientMessageType]?: (msg: Extract<ClientMessage, { type: K }>, ws: WsType) => Promise<void>
+}
+
+const CHAT_FACT_FRAME_TYPES: ReadonlySet<string> = new Set([
+  'message.message_start',
+  'message.message_end',
+  'message.block_end',
+  'message.tool_call_start',
+  'message.tool_call_end',
+  'message.tool_call_update',
+  'message.notice',
+  'message.turn_complete',
+  'message.file_changes',
+  'message.changeSetInvalidated',
+  'message.bashStart',
+  'message.bashAborted',
+  'message.delta_batch',
+  'message.text_delta',
+  'message.thinking_delta',
+  'message.thinking_start',
+  'message.thinking_end',
+  'message.entry_appended',
+])
+
+/**
+ * 重同步诊断记录（chat-log T-b1，api.md「配置」节「重同步诊断记录」行：恒开、无开关）。
+ *
+ * 每个重同步入口（session.history / session.subscribe 回复）一条 info 级结构化日志：
+ * callsite + reason（T-c：触发路径，请求体可选字段，缺省归一 'unspecified'）+ sessionId +
+ * watermark / pathVersion / leafEntryId + 确认数 / notice 数 / 消息数 / 在飞计数 / gap。
+ * 不记正文与图片（同一行内恒无 message 体）。
+ *
+ * 出口 = console.info：infra/logger 的 console monkey-patch 把它 tee 到同一份落盘日志
+ * （同文件 / 同级别 / 同轮转），transport 层因此不 value import infra（runtime-layering §2）。
+ */
+function logChatLogResync(
+  callsite: 'session.history' | 'session.subscribe',
+  facts: {
+    reason: ResyncReason
+    sessionId: string
+    watermark: number
+    pathVersion?: { instance: string; n: number }
+    leafEntryId?: string | null
+    windowStartOrdinal?: number
+    inflight: number
+    inflightBlocks: number
+    inflightTools: number
+    messages?: number
+    confirms?: number
+    pending?: number
+    notices?: number
+    fileChanges?: number
+    gap?: boolean
+    prepend?: boolean
+  },
+): void {
+  console.info(`[chat-log] resync ${callsite}`, facts)
+}
+
+type BusSubscribeResult = { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }
+
+/**
+ * subscribe 窗口过滤（fromSeq 增量 + 文件日志 entries 段）。
+ *
+ * ES2/gap 检测：fromSeq 早于 ring 最旧 seq → 旧消息已被淘汰，本次存在缺口。
+ * [W06 审查] 判定偏保守（宁可误报不漏报）：state 消息分配 seq 但不入 ring，
+ * fromSeq 与 ring 最旧 seq 之间若只隔了 state 消息（stream 未淘汰），也会判
+ * gap=true——代价是多一次全量回放，由订阅端幂等 dispatch 兜底，无正确性影响。
+ */
+function subscribedWindow(
+  initial: BusSubscribeResult['snapshot'],
+  fromSeq: number | undefined,
+  cut: ChatLogSnapshotView | undefined,
+  fromOrdinal: number | undefined,
+  chatLog: SessionChatLogPort | undefined,
+  sessionId: string,
+): { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] } {
+  let gap = false
+  let snapshot = initial
+  if (fromSeq !== undefined) {
+    const oldestSeq = snapshot[0]?.seq ?? 0
+    if (fromSeq < oldestSeq) {
+      gap = true
+    } else {
+      // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq 的。
+      // state 消息不在 ring 内，其增量覆盖由 stateSnapshot（last-value）保证。
+      snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
+    }
+  }
+  if (cut === undefined) return { snapshot, gap, entries: [] }
+  snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
+  const windowStart = cut.windowStartOrdinal ?? 0
+  const effectiveFrom = fromOrdinal ?? windowStart - 1
+  if (fromOrdinal !== undefined && fromOrdinal < windowStart) gap = true
+  const entries = gap ? [] : chatLog?.entriesSince?.(sessionId, effectiveFrom) ?? []
+  return { snapshot, gap, entries }
+}
+
+function subscribeDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  cut: ChatLogSnapshotView | undefined,
+  entries: readonly ConfirmedEntry[],
+  gap: boolean,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark: cut?.watermark ?? 0,
+    pathVersion: cut?.pathVersion,
+    leafEntryId: cut?.leafEntryId,
+    windowStartOrdinal: cut?.windowStartOrdinal,
+    confirms: entries.length,
+    pending: cut?.pending?.length ?? 0,
+    notices: cut?.notices.length ?? 0,
+    fileChanges: cut?.fileChanges.length ?? 0,
+    inflight: (cut?.inflight.blocks.length ?? 0) + (cut?.inflight.tools.length ?? 0),
+    inflightBlocks: cut?.inflight.blocks.length ?? 0,
+    inflightTools: cut?.inflight.tools.length ?? 0,
+    ...(gap ? { gap: true } : {}),
+  }
+}
+
+function subscribeReplyPayload(
+  sessionId: string,
+  result: BusSubscribeResult,
+  cut: ChatLogSnapshotView | undefined,
+  window: { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] },
+): ServerMessageMap['session.subscribe'] {
+  const base = {
+    snapshot: window.snapshot,
+    stateSnapshot: result.stateSnapshot,
+    lastSeq: result.lastSeq,
+    gap: window.gap,
+    entries: window.entries,
+  }
+  if (cut === undefined) {
+    return {
+      ...base,
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
+  }
+  return {
+    ...base,
+    ...buildSessionSnapshotReply(sessionId, cut),
+    watermark: cut.watermark ?? 0,
+    pathVersion: cut.pathVersion,
+    leafEntryId: cut.leafEntryId,
+    windowStartOrdinal: cut.windowStartOrdinal,
+    inflight: cut.inflight,
+    pending: cut.pending ?? [],
+    notices: cut.notices,
+    noticeDiagnostics: cut.noticeDiagnostics,
+    fileChanges: cut.fileChanges,
+  }
+}
+
+// 重同步诊断记录（docs/chat-log-filelog/api.md「配置」节：恒开、不记正文）：
+// callsite + sid + W/leaf + 消息数与在飞计数。
+function historySnapshotDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  cut: ChatLogSnapshotView,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark: cut.watermark,
+    pathVersion: cut.pathVersion,
+    leafEntryId: cut.leafEntryId,
+    windowStartOrdinal: cut.windowStartOrdinal,
+    messages: cut.messages.length,
+    confirms: cut.watermark + 1,
+    pending: cut.pending?.length ?? 0,
+    inflight: cut.inflight.blocks.length + cut.inflight.tools.length,
+    inflightBlocks: cut.inflight.blocks.length,
+    inflightTools: cut.inflight.tools.length,
+    notices: cut.notices.length,
+    fileChanges: cut.fileChanges.length,
+  }
+}
+
+function applyHistoryOrdinals(
+  messages: Message[],
+  ordinalByEntryId: ReadonlyMap<string, number> | undefined,
+): Message[] {
+  if (ordinalByEntryId === undefined) return messages
+  return messages.map((message) => {
+    const ordinal = message.piEntryId === undefined ? undefined : ordinalByEntryId.get(message.piEntryId)
+    return ordinal === undefined ? message : { ...message, ordinal }
+  })
+}
+
+function historyWindowStart(messages: readonly Message[]): number {
+  return messages.reduce<number | undefined>((minimum, message) =>
+    message.ordinal !== undefined && (minimum === undefined || message.ordinal < minimum) ? message.ordinal : minimum, undefined) ?? 0
+}
+
+function historyFallbackDiagnostics(
+  sessionId: string,
+  reason: ResyncReason,
+  watermark: number,
+  pathVersion: { instance: string; n: number } | undefined,
+  messages: readonly Message[],
+  chatLog: SessionChatLogPort | undefined,
+  cursor: string | undefined,
+): Parameters<typeof logChatLogResync>[1] {
+  return {
+    reason,
+    sessionId,
+    watermark,
+    pathVersion,
+    leafEntryId: null,
+    messages: messages.length,
+    confirms: chatLog === undefined ? messages.length : watermark + 1,
+    inflight: 0,
+    inflightBlocks: 0,
+    inflightTools: 0,
+    notices: 0,
+    fileChanges: 0,
+    ...(cursor !== undefined ? { prepend: true } : {}),
+  }
+}
+
+type NoticeAppendValidation =
+  | { code: 'invalid_payload' | typeof NOTICE_APPEND_TOO_LARGE; message: string }
+  | undefined
+
+function noticeAppendValidationError(kind: string, text: unknown, details: unknown): NoticeAppendValidation {
+  if (kind !== 'mobile-action') {
+    return { code: 'invalid_payload', message: 'notice.append only accepts kind "mobile-action"' }
+  }
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > NOTICE_APPEND_TEXT_MAX_BYTES) {
+    return { code: NOTICE_APPEND_TOO_LARGE, message: `notice.append text exceeds ${NOTICE_APPEND_TEXT_MAX_BYTES} bytes` }
+  }
+  if (details === undefined) return undefined
+  let detailsBytes: number
+  try {
+    detailsBytes = Buffer.byteLength(JSON.stringify(details), 'utf8')
+  } catch {
+    return { code: 'invalid_payload', message: 'notice.append details must be JSON-serializable' }
+  }
+  if (detailsBytes > NOTICE_APPEND_DETAILS_MAX_BYTES) {
+    return { code: NOTICE_APPEND_TOO_LARGE, message: `notice.append details exceed ${NOTICE_APPEND_DETAILS_MAX_BYTES} bytes` }
+  }
+  return undefined
+}
+
+/**
+ * 请求体 reason → 诊断日志 reason（chat-log T-c）：值域成员原样落，词表外 / 缺省归一
+ * 'unspecified'——调用点不标注是合法形态（存量调用方），标注错值不拒帧（传输层不做语义裁决）。
+ */
+function resyncReasonOf(value: unknown): ResyncReason {
+  return isResyncReason(value) ? value : 'unspecified'
+}
+
+/**
+ * [prune RV-14] 故障回执三段形态（现象 + 原因 + 下一步可操作动作，card-05 判据）：
+ * session_log_unreadable 的文案单列助手——history / subscribe / logDump 三入口共用同一文案。
+ */
+function sessionLogUnreadableMessage(reason: string): string {
+  return `session log read failed: ${reason}. Next steps: check the session log's file permissions and mount state, remove any non-regular file placeholder (fifo / device / directory) occupying the session path, then retry` // PRUNE4-RV14-ACTIONABLE-RECEIPT
+}
+
+/** [prune RV-14] session_not_found 同口径补可操作动作（原文案无恢复指引）。 */
+function sessionNotFoundMessage(sessionId: string): string {
+  return `session ${sessionId} does not exist in this runtime. Next steps: refresh the session list and retry; sessions deleted from disk cannot be reopened in this runtime` // PRUNE4-RV14-ACTIONABLE-RECEIPT
 }
 
 export class SessionMessageHandler {
@@ -231,6 +534,14 @@ export class SessionMessageHandler {
     'config.sessions': (msg, ws) => this.handleConfigSessions(msg, ws),
     'session.switch': (msg, ws) => this.handleSessionSwitch(msg, ws),
     'session.history': (msg, ws) => this.handleSessionHistory(msg, ws),
+    // chat-log T-b1 验收 / 诊断 RPC：只读导出会话日志有序段（reply 同名）。
+    'session.logDump': (msg, ws) => this.handleSessionLogDump(msg, ws),
+    // chat-log T-b2：客户端发起的对话流提示行（mobile 壳 appendActionNotice 六类动作通知）
+    // → runtime 产 notice 记录并发布（reply 携带分配的 key）。
+    'notice.append': (msg, ws) => this.handleNoticeAppend(msg, ws),
+    // chat-log perf-batch（P4）：思考链按需拉正文——reply 为 from:0 全量体，并把该连接的
+    // 后续 message.delta_batch 标记为携带该块 delta（出站过滤，见 bus.subscribeBody）。
+    'body.subscribe': (msg, ws) => this.handleBodySubscribe(msg, ws),
     'session.getSubagents': (msg, ws) => this.handleSessionGetSubagents(msg, ws),
     'session.getPlanState': (msg, ws) => this.handleSessionGetPlanState(msg, ws),
     'session.abortPlan': (msg, ws) => this.handleSessionAbortPlan(msg, ws),
@@ -249,7 +560,10 @@ export class SessionMessageHandler {
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
     'session.writeSegments': (msg, ws) => this.handleSessionWriteSegments(msg, ws),
+    'session.removeAttachment': (msg, ws) => this.handleSessionRemoveAttachment(msg, ws),
     'session.subscribe': (msg, ws) => this.handleSessionSubscribe(msg, ws),
+    // chat-log T-b1：消费方回水位（无 reply；出站合并消费归 perf-batch 枝）。
+    'client.ack': (msg, ws) => this.handleClientAck(msg, ws),
     'session.unsubscribe': (msg, ws) => this.handleSessionUnsubscribe(msg, ws),
     'session.getTraceEntries': (msg, ws) => this.handleSessionGetTraceEntries(msg, ws),
     'session.fetchCurrentSystemPrompt': (msg, ws) => this.handleSessionFetchCurrentSystemPrompt(msg, ws),
@@ -456,11 +770,19 @@ export class SessionMessageHandler {
     // [W2 FR-12] fork 成功后广播 session.forkNotice：通知 srcSession 所在 panel
     // 在对话流插一条 ForkNotice 反馈行（spec §3）。广播在 reply + broadcastSessionList 之后，
     // 确保新 session 已入列表 + reply 已发出（前端可据 newSessionId 跳转）。
+    // [chat-log T-b2] fork 成功反馈行记录化（api.md 登记表 notice 行 / 对账表
+    // ForkNotice 行）：发布从全局 broadcast 改为 bus.publish(srcSessionId)——提示行归属源
+    // 尾读器提示记录，随其快照提示段回放（原全局广播无 session 归属，重同步靠碰运气）。
+    // 原帧保留（renderer useForkNoticeFeed 的 transient feed 消费方归后续枝迁移）。
     this.ctx.broadcast({
       type: 'session.forkNotice',
       id: this.ctx.nextPushId(),
       payload: { srcSessionId, newSessionId: session.id, branchName: label },
     })
+    this.ctx.messageBus?.publish(srcSessionId, buildNoticeFrame(srcSessionId, {
+      kind: 'fork',
+      details: { newSessionId: session.id, branchName: label },
+    }))
     this.ctx.broadcastSessionList()
   }
 
@@ -588,6 +910,43 @@ export class SessionMessageHandler {
     return sessionId
   }
 
+  /** [v13.1 D1] close 分流统一入口路径（registry 在册时；与 subagent-core close 同一决策表）：
+   * registry 装配时经 closeTarget（忙时拒绝 / force abort+归档 / pending 上报）。忙时拒绝在
+   * wire 上仍按归档域既有错误码呈现（GUI 生成中本就禁用归档，该分支只覆盖 RPC 绕过/竞态
+   * 的防御面）。返回 true = 本路径已收尾（reply/error 已发）；false = registry 缺席，
+   * 调用方回落直接归档（退化装配）。 */
+  private async closeViaRegistry(
+    sessionId: string,
+    force: boolean,
+    ws: WsType,
+    msg: Extract<ClientMessage, { type: 'session.archive' }>,
+  ): Promise<boolean> {
+    const registry = this.ctx.deliveryRegistry
+    if (!registry) return false
+    const outcome = await registry.closeTarget(sessionId, { force })
+    if (!outcome.closed) {
+      this.ctx.sendError(
+        ws,
+        'archive_generating',
+        `会话正在生成中，无法归档 (sessionId=${sessionId})。${outcome.hint ?? 'retry after the execution settles, or pass force:true.'}`,
+        msg.id,
+        { sessionId },
+      )
+      return true
+    }
+    if (outcome.pending !== undefined && outcome.pending > 0) {
+      // 设计「归档时仍有未结清投递」可见上报：承诺不自动取消，恢复会话后由用户重发。
+      console.warn(
+        `[runtime] session.archive: ${outcome.pending} unsettled delivery promise(s) kept as-is, sid=${sessionId}`,
+      )
+    }
+    this.ctx.reply(ws, msg.id, 'session.archive', {
+      sessionId,
+      ...(outcome.pending !== undefined ? { pending: outcome.pending } : {}),
+    })
+    return true
+  }
+
   private async handleSessionArchive(msg: Extract<ClientMessage, { type: 'session.archive' }>, ws: WsType): Promise<void> {
     const sessionId = this.requireArchiveSessionId(ws, msg.id, 'session.archive', msg.payload.sessionId)
     if (sessionId === undefined) return
@@ -599,6 +958,7 @@ export class SessionMessageHandler {
       // completion-watch 债权收尾不经本 handler：归档 teardown 发 'archive' 死亡处置登记，
       // 组合根对该值统一 speakSessionDeath(sid, 'exit')——与 agent 工具 archive_session
       // 入口同判（archive-watch-settlement-gap 条目 28）。
+      if (await this.closeViaRegistry(sessionId, msg.payload.force === true, ws, msg)) return
       const result = await archive.archive(sessionId)
       return this.ctx.reply(ws, msg.id, 'session.archive', { sessionId: result.sessionId })
     } catch (e) {
@@ -786,14 +1146,62 @@ export class SessionMessageHandler {
     // cursor 未命中 → 空页 + truncated=false（翻页到头，不报错）。
     // [u6] legacy historyTruncated 字段退役（偏差表 D7 关闭：与 truncated 同值并存的双轨收敛）。
     const { sessionId, cursor, limitTurns, maxBytes } = msg.payload
-    const { messages, truncated, loadedTurns, totalTurnsEstimate } = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
+    // [chat-log T-c] 触发路径（诊断日志 reason 字段）：请求体可选，缺省 'unspecified'
+    const reason = resyncReasonOf(msg.payload.reason)
+    // [prune A1-3] 会话不在场（未知 id / 已销毁）直接错误回执：绝不 ensure 尾读器——
+    // 旧路径每次请求在注册表留下永不 dispose 的 reader，客户端可用任意 sessionId 无界
+    // 增长 runtime 内存；已销毁会话被读一次即复活僵尸 reader。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE2-A1-3-SESSION-GATE
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
+    }
+    // ── chat-log T-b1（api.md 挂点「快照切 W」）：已种子化 session 的快照只从日志切
+    // （W 捕获与 fold 在 chatLog.snapshot() 的同一同步段内完成——P13，本分支自切源到
+    // reply 组装全程无 await）。cursor 翻页 = 前缀段（不进 seq 空间），恒走文件直读。
+    // 尾读状态建立前的 cursor 翻页段 = 文件直读。
+    if (cursor === undefined) {
+      // [chat-log filelog F-12] 请求的 limitTurns / maxBytes 透传快照装配——静默丢弃会让
+      // 调用方请求的窗口参数失效（恒回落默认预算）；导航后重建的推送快照沿用同一窗口。
+      const cut = this.ctx.sessionService.chatLog?.snapshot(sessionId, { limitTurns, maxBytes, includeOversizeBodies: true, checkIdentity: true })
+      if (cut !== undefined) {
+        // [prune B5-2/C7-1] 读失败 ≠ 空会话：装配期间文件读失败时回错误形态（sendError），
+        // 绝不回成功空快照（消费方按规则 1 接受会把已 hydrate 的分区整体替换为空）；
+        // 消费方保留上一良好状态，恢复可读后的下次请求收敛。
+        if (cut.readFailed !== undefined) {
+          return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(cut.readFailed), msg.id, { sessionId }) // PRUNE-B5-2-ERROR-REPLY PRUNE4-RV14-ACTIONABLE-RECEIPT
+        }
+        logChatLogResync('session.history', historySnapshotDiagnostics(sessionId, reason, cut))
+        const reply = this.ctx.reply(ws, msg.id, 'session.history', buildSessionSnapshotReply(sessionId, cut))
+        this.verifyLeafAfterReply(sessionId, cut, { limitTurns, maxBytes })
+        return reply
+      }
+    }
+    const history = await this.ctx.sessionService.getHistory(sessionId, { cursor, limitTurns, maxBytes })
+    const chatLog = this.ctx.sessionService.chatLog
+    const pathVersion = chatLog?.pathVersion?.(sessionId)
+    const watermark = chatLog?.watermark?.(sessionId) ?? 0
+    const messages = applyHistoryOrdinals(history.messages, chatLog?.entryOrdinals?.(sessionId))
+    const windowStartOrdinal = historyWindowStart(messages)
+    logChatLogResync('session.history', historyFallbackDiagnostics(sessionId, reason, watermark, pathVersion, messages, chatLog, cursor))
     return this.ctx.reply(ws, msg.id, 'session.history', {
       sessionId,
       messages,
-      truncated,
-      loadedTurns,
-      totalTurnsEstimate,
+      truncated: history.truncated,
+      loadedTurns: history.loadedTurns,
+      totalTurnsEstimate: history.totalTurnsEstimate,
+      // 文件直读快照（cursor 前缀翻页段）：无水位语义；pathVersion 只读携带，不推进水位。
+      watermark,
+      pathVersion,
+      windowStartOrdinal,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      ...(cursor !== undefined ? { prepend: true } : {}),
     })
+  }
+
+  private verifyLeafAfterReply(sessionId: string, cut: ChatLogSnapshotView, window?: { limitTurns?: number; maxBytes?: number }): void {
+    // 活跃路径核对（祖先链 / 导航判定 / pathVersion 递增 / 重建快照广播）归 services 层
+    // chat-log 服务（runtime-layering §2「transport 不做业务决策」）：transport 只交请求
+    // 快照与窗口参数，门条件与广播细节见 SessionChatLogPort.verifyLeafAfterReply。
+    this.ctx.sessionService.chatLog?.verifyLeafAfterReply?.(sessionId, cut, window)
   }
 
   private async handleSessionGetSubagents(msg: Extract<ClientMessage, { type: 'session.getSubagents' }>, ws: WsType): Promise<void> {
@@ -979,6 +1387,9 @@ export class SessionMessageHandler {
 
   private async handleSessionWriteSegments(msg: Extract<ClientMessage, { type: 'session.writeSegments' }>, ws: WsType): Promise<void> {
     // segments.json sidecar atomic 写。sessionId 空拒绝。
+    // 回执带淘汰凭据（[prune RV-10] drop-oldest 在役）：触顶写入回 evicted/reason，
+    // 无淘汰恒空 payload；失败走 sendError 显式失败；core 消费侧对 evicted 可选键
+    // 防御式读取（0 早退）并升级可见诊断（RV2-12 toast）。
     const { sessionId, entry } = msg.payload
     // entry.clientUuid 形态校验（P-06-03 wave-2.5，可选键——存在即过 shared
     // isMessageClientUuid 单点）：clientUuid 是 sidecar 主键，与消息身份同域；畸形键
@@ -987,10 +1398,23 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'invalid_payload', 'session.writeSegments entry.clientUuid must be of form u-<uuid>', msg.id, { sessionId })
     }
     try {
-      await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
-      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', {})
+      const { evicted } = await this.ctx.sessionService.writeSegmentsMetadata(sessionId, entry)
+      return this.ctx.reply(ws, msg.id, 'session.writeSegments:result', evicted > 0 ? { evicted, reason: 'sidecar-cap-drop-oldest' } : {})
     } catch (err) {
       return this.ctx.sendError(ws, 'write_segments_failed', toErrorMessage(err), msg.id, { sessionId })
+    }
+  }
+
+  private async handleSessionRemoveAttachment(msg: Extract<ClientMessage, { type: 'session.removeAttachment' }>, ws: WsType): Promise<void> {
+    // 壳层移除附件（mobile 债务 W2）。fileName 结构校验 + sidecar 引用裁决在
+    // sessionService.removeAttachment；removed:false 是裁决不是错误（照常 reply），
+    // 抛错仅校验失败/trash 失败（sendError 显式失败）。
+    const { sessionId, fileName } = msg.payload
+    try {
+      const result = await this.ctx.sessionService.removeAttachment(sessionId, fileName)
+      return this.ctx.reply(ws, msg.id, 'session.removeAttachment:result', result)
+    } catch (err) {
+      return this.ctx.sendError(ws, 'remove_attachment_failed', toErrorMessage(err), msg.id, { sessionId })
     }
   }
 
@@ -1007,11 +1431,30 @@ export class SessionMessageHandler {
     // （state 类分配 seq 但不入 ring、由 stateSnapshot 覆盖重连；transient 类不分配 seq），
     // 该判定语义自洽：state 消息不入 ring 不产生「假最旧 seq」，混合 session 正常重连
     // （fromSeq ≥ ring 最旧）不误报 gap；只有 ring 真实溢出（长断线）才 gap=true 全量重新拉取。
-    const { sessionId, fromSeq } = msg.payload
+    const { sessionId, fromSeq, fromOrdinal } = msg.payload
+    // [chat-log T-c] 触发路径（诊断日志 reason 字段）：同 session.history
+    const reason = resyncReasonOf(msg.payload.reason)
     const bus = this.ctx.messageBus
     if (!bus) {
       // messageBus 未注入（理论不可达——组合根保证），防御性报错。
       return this.ctx.sendError(ws, 'subscribe_unsupported', 'message bus not available', msg.id, { sessionId })
+    }
+    const chatLog = this.ctx.sessionService.chatLog
+    // [prune RV-7] A1-3 存在性门的第三入口（session.subscribe）：未知 / 已销毁 id 错误回执，
+    // 不 ensure 尾读器——下方的 chatLog.snapshot() 会经 tailReaders.ensure 为任意 id 建
+    // 永不 dispose 的 reader 并登记总线订阅（已销毁会话被订阅一次即复活僵尸 reader）。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE4-RV7-SUBSCRIBE-GATE
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId })
+    }
+    // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
+    // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /
+    // session.snapshot 推送 / leaf 重建同一禁令；显式 session.history 是超阈值正文的唯一
+    // 按需读路径）——includeOversizeBodies:false，超阈值消息经重连后的 history 刷新回填。
+    // [prune B5-2/C7-1] 快照装配提前到订阅登记之前：文件读失败时直接回错误形态（不订阅），
+    // 绝不把读失败折叠成成功订阅空快照；消费方保留上一良好状态。
+    const cut = chatLog?.snapshot(sessionId, { includeOversizeBodies: false, checkIdentity: true })
+    if (cut?.readFailed !== undefined) {
+      return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(cut.readFailed), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
     }
     // delivery 域装配（D5/D7；msg-pipeline-debloat D4-4 后唯一装配入口）：subscribe
     // **之前**发一帧 session.delivery 全量快照——本次 subscribe 的 stateSnapshot 即含该帧，
@@ -1020,27 +1463,125 @@ export class SessionMessageHandler {
     // 帧装配失败不得拖垮订阅主链。已有内核运行时才发帧（无运行时 = 无队列事实可派生视图）。
     this.deliveryTopic.sync(sessionId)
     const result = bus.subscribe(sessionId, ws as unknown as BusClient)
-    let gap = false
-    let snapshot = result.snapshot
-    if (fromSeq !== undefined) {
-      const oldestSeq = snapshot[0]?.seq ?? 0
-      // ES2/gap 检测：fromSeq 早于 ring 最旧 seq → 旧消息已被淘汰，本次存在缺口。
-      // [W06 审查] 判定偏保守（宁可误报不漏报）：state 消息分配 seq 但不入 ring，
-      // fromSeq 与 ring 最旧 seq 之间若只隔了 state 消息（stream 未淘汰），也会判
-      // gap=true——代价是多一次全量回放，由订阅端幂等 dispatch 兜底，无正确性影响。
-      if (fromSeq < oldestSeq) {
-        gap = true
-      } else {
-        // 增量模式：过滤掉 seq <= fromSeq 的（已处理过的），只返 seq > fromSeq。
-        // state 消息不在 ring 内，其增量覆盖由 stateSnapshot（last-value）保证。
-        snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
-      }
+    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId)
+    logChatLogResync('session.subscribe', subscribeDiagnostics(sessionId, reason, cut, window.entries, window.gap))
+    // subscribe reply 携带 lastSeq 边界内的记录；该边界只初始化此连接的水位基线，不冒充
+    // client.ack——引导位（ADR-0206 ③）下首条 ack 到达前的新批仍按滞后扣留。
+    bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
+    const reply = this.ctx.reply(ws, msg.id, 'session.subscribe', subscribeReplyPayload(sessionId, result, cut, window))
+    if (cut !== undefined) this.verifyLeafAfterReply(sessionId, cut)
+    return reply
+  }
+
+  /**
+   * session.logDump（docs/chat-log-filelog/api.md「命令」节）：只读导出尾读器状态
+   * （游标字节偏移、确认序列、待确认消息、键别名表），供「确认序列 ≡ 文件行」对照与诊断。
+   * 无尾读状态 = 空确认序列（现状语义，不报错）。
+   */
+  private async handleSessionLogDump(msg: Extract<ClientMessage, { type: 'session.logDump' }>, ws: WsType): Promise<void> {
+    const { sessionId, sinceOrdinal } = msg.payload
+    // [prune A1-3] 与 session.history 同一道在场判定：未知 / 已销毁 id 错误回执，不 ensure 尾读器。
+    if (this.ctx.sessionService.sessionExists?.(sessionId) === false) {
+      return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId }) // PRUNE4-RV14-ACTIONABLE-RECEIPT
     }
-    return this.ctx.reply(ws, msg.id, 'session.subscribe', {
-      snapshot,
-      stateSnapshot: result.stateSnapshot,
-      lastSeq: result.lastSeq,
-      gap,
+    const dump = this.ctx.sessionService.chatLog?.dump(sessionId, sinceOrdinal)
+      ?? {
+        sessionId,
+        watermark: -1,
+        pathVersion: { instance: 'unknown', n: 0 },
+        leafEntryId: null,
+        cursor: 0,
+        confirms: [],
+        pending: [],
+        aliases: [],
+      }
+    // [prune RV-9] 文件不可读不回成功形态：确认序列诊断 RPC 的空 confirms 会被读成
+    // 「确认丢失」——读失败回错误形态（对齐 history / subscribe 入口的 session_log_unreadable）。
+    if (dump.readFailed !== undefined) {
+      return this.ctx.sendError(ws, 'session_log_unreadable', sessionLogUnreadableMessage(dump.readFailed), msg.id, { sessionId })
+    }
+    return this.ctx.reply(ws, msg.id, 'session.logDump', dump)
+  }
+
+  /**
+   * notice.append（chat-log T-b2，api.md「命令」节）：客户端发起的对话流提示行 → runtime
+   * 产 notice 记录并发布。只允许 kind 'mobile-action'（taiji 自产提示由 runtime 自己产，
+   * 不经本 RPC）；其余 kind 显式拒绝（invalid_payload），不静默接受越权帧。
+   *
+   * 语义保持（docs/chat-log-filelog/api.md）：同 runtime 生命周期内可得（提示记录随快照
+   * 提示段回放），runtime 重启后消失（pi 无对应 entry，一次性通知语义，U10）。
+   *
+   * mobile 壳接线归 resync-entries 枝——本段只落 RPC 与 runtime 侧记录化。
+   */
+  private async handleNoticeAppend(msg: Extract<ClientMessage, { type: 'notice.append' }>, ws: WsType): Promise<void> {
+    const { sessionId, kind, text, details } = msg.payload
+    const invalid = noticeAppendValidationError(kind, text, details)
+    if (invalid !== undefined) {
+      return this.ctx.sendError(ws, invalid.code, invalid.message, msg.id, { sessionId })
+    }
+    const chatLog = this.ctx.sessionService.chatLog
+    const tailReady = chatLog?.hasTailState?.(sessionId) ?? false
+    if (chatLog === undefined || !tailReady) {
+      return this.ctx.sendError(ws, NOTICE_APPEND_LOG_UNAVAILABLE, 'notice.append requires an initialized session tail reader', msg.id, { sessionId })
+    }
+    const bus = this.ctx.messageBus
+    if (!bus) {
+      // messageBus 未注入（理论不可达——组合根保证）：显式失败不留静默（失败要出声）。
+      return this.ctx.sendError(ws, 'notice_append_unsupported', 'message bus not available', msg.id, { sessionId })
+    }
+    const afterOrdinal = chatLog.watermark?.(sessionId) ?? 0
+    const frame = buildNoticeFrame(sessionId, {
+      kind: 'mobile-action',
+      text,
+      ...(details !== undefined ? { details } : {}),
+      afterOrdinal,
+    })
+    bus.publish(sessionId, frame)
+    const payload = frame.payload as { key?: unknown }
+    return this.ctx.reply(ws, msg.id, 'notice.append', {
+      sessionId,
+      key: typeof payload.key === 'string' ? payload.key : '',
+      afterOrdinal,
+    })
+  }
+
+  /**
+   * client.ack（chat-log api.md「命令」节）：消费方回水位（无 reply）。
+   *
+   * [chat-log conflation-ack] 路由到 bus 出站合并层：更新该连接的已 ack 水位，追平扣留
+   * 起点时只放行该连接被合并的同块 delta 批。合并判据 = ack 事实（`已 ack 水位 < 该批产生时的 record
+   * seq`），零定时器 / 零延迟窗口（ADR-0190）。
+   */
+  private async handleClientAck(msg: Extract<ClientMessage, { type: 'client.ack' }>, ws: WsType): Promise<void> {
+    // console.debug 经 infra/logger 的 console monkey-patch tee 落盘（与显式 logger 同文件 /
+    // 同级别 / 同轮转；transport 层不 value import infra，console 即其横切入口）。
+    console.debug('[chat-log] client.ack', {
+      sid: msg.payload.sessionId,
+      watermark: msg.payload.watermark,
+    })
+    this.ctx.messageBus?.acknowledge?.(msg.payload.sessionId, msg.payload.watermark, ws as unknown as BusClient)
+  }
+
+  /**
+   * body.subscribe（chat-log perf-batch 枝 P4，api.md「命令」节）：按需拉取某块正文
+   * （思考链点开）。reply = `{ from: 0, text, closed }` 全量体；此后该连接的
+   * `message.delta_batch` 携带该块 delta（出站过滤，bus.subscribeBody）。
+   *
+   * 读侧 = InflightTracker 的 W 时刻在飞块全量体。无尾读状态 / 块不在场（已定稿清理）→
+   * `closed: true` + 空 text：调用方以 block_end / message_end 为准。
+   */
+  private async handleBodySubscribe(msg: Extract<ClientMessage, { type: 'body.subscribe' }>, ws: WsType): Promise<void> {
+    const { sessionId, key, contentIndex } = msg.payload
+    const block = this.ctx.sessionService.chatLog?.blockText?.(sessionId, key, contentIndex)
+    this.ctx.messageBus?.subscribeBody?.(sessionId, ws as unknown as BusClient, key, contentIndex)
+    return this.ctx.reply(ws, msg.id, 'body.subscribe', {
+      sessionId,
+      key,
+      contentIndex,
+      type: block?.type ?? 'thinking',
+      from: 0,
+      text: block?.text ?? '',
+      closed: block?.closed ?? true,
     })
   }
 
@@ -1393,7 +1934,7 @@ export class SessionMessageHandler {
   // = 常态双发（浪费 + 「同一状态两帧」的消费者歧义）。
 
   private async handleDeliverySubmit(msg: Extract<ClientMessage, { type: 'delivery.submit' }>, ws: WsType): Promise<void> {
-    const { sessionId, content, images, clientUuid, segments } = msg.payload
+    const { sessionId, content, images, clientUuid, segments, intent } = msg.payload
     const registry = this.requireDeliveryRegistry(ws, msg, sessionId)
     if (!registry) return
     // 字段校验（协议范围防御：clientUuid 是内核判重锚 D5② 与出站标记身份源 D2，缺失即无判重语义）。
@@ -1403,11 +1944,15 @@ export class SessionMessageHandler {
     if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || !isMessageClientUuid(clientUuid)) {
       return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId, content and clientUuid of form u-<uuid>', msg.id, { sessionId })
     }
+    // intent 词表校验（B1：可选字段，词表外 fail-closed——畸形 intent 不静默当缺省）
+    if (intent !== undefined && intent !== 'interrupt-at-turn-boundary' && intent !== 'after-run') {
+      return this.ctx.sendError(ws, 'invalid_payload', "delivery.submit intent must be 'interrupt-at-turn-boundary' | 'after-run'", msg.id, { sessionId })
+    }
     // 受理入口经 sessionService.sendMessage（「入口 touch + BeforeSend hook + 内核提交」的
     // 唯一组合点）——hook 属受理阶段（用户意图 veto/transform，一次语义），挂在提交入口而非
     // 内核投递执行点：deliverText 在 requeue/rebuild/adopt 下可重入，重投不得重复过 hook
     // （防 transform 双重改写）。受理延迟上界因此含 hook 管线超时（与 message.send 路径一致）。
-    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid)
+    const outcome = await this.ctx.sessionService.sendMessage(sessionId, content, images, clientUuid, undefined, intent)
     if (outcome.blocked) {
       // hook 否决：dispatcher 已广播 message.error（错误气泡），此处走 error envelope（带
       // msg.id）让 renderer 回滚乐观气泡——与 message.send blocked 先例同构，不得 reply success。

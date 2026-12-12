@@ -1113,14 +1113,14 @@ describe('ProviderCredentialResolver 批量 sync 形态', () => {
       oauthB: { type: 'oauth', access: 'tok', expires: 1_000 },
     })
     writeModelsFile({ customC: { apiKey: 'k2' }, customD: { apiKey: '' }, customE: {} })
-    const listIdsSpy = vi.spyOn(storage_m2, 'listCredentialIds')
+    const listIdsSpy = vi.spyOn(storage_m2, 'getAllSync')
     const deps = makeDeps_m2()
     const resolver = new ProviderCredentialResolver(deps)
 
     const ids = resolver.listCredentialBackedProviderIds()
 
     expect(ids).toEqual(new Set(['catalogA', 'oauthB', 'customC']))
-    // 单次读断言：auth.json 一次 listCredentialIds、models.json 一次 readModels
+    // 单次读断言：auth.json 一次 getAllSync、models.json 一次 readModels
     expect(listIdsSpy).toHaveBeenCalledTimes(1)
     expect(deps.readModels).toHaveBeenCalledTimes(1)
   })
@@ -1271,7 +1271,7 @@ function makeResolver(providers: Record<string, ConfigProviderConfig>): Provider
   const models: ConfigModelsConfig = { providers }
   const deps: ProviderCredentialResolverDeps = {
     authService: { getCredential: async () => undefined },
-    authStorage: { hasCredentialSync: () => false, listCredentialIds: () => [] },
+    authStorage: { getAllSync: () => ({}) },
     configStore: {
       readModels: () => models,
       getProviderConfig: (providerId: string) => providers[providerId],

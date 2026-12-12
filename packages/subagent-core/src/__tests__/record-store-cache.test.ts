@@ -19,7 +19,7 @@ import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RecordStore } from "../execution/persistence/record-store";
-import type { ExecutionRecord } from "../execution/domain/record-model.ts";
+import type { RecordExecutionState } from "../execution/domain/record-model.ts";
 
 describe("RecordStore per-file cache + light scan [perf]", () => {
   let rootDir: string;
@@ -180,7 +180,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
     const file = path.join(sessionsDir, "resume.jsonl");
     const head = [
       JSON.stringify({ type: "session", id: "sess" }),
-      // 首轮内容（无 identity——模拟崩溃后重启续聊的身份补写形态）：大体积填充
+      // 首回合内容（无 identity——模拟崩溃后重启续聊的身份补写形态）：大体积填充
       // 把 identity 推出头部 64KB 窗口。
       JSON.stringify({ type: "message", message: { role: "user", content: "x".repeat(70000), timestamp: 1000 } }),
     ];
@@ -204,7 +204,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
     const full = store.getFullRecord("sa-tail");
     expect(full?.result).toBe("after resume");
 
-    // 负缓存：无 identity 的 jsonl 不应每轮重读（写入后重复扫描结果稳定）
+    // 负缓存：无 identity 的 jsonl 不应每回合重读（写入后重复扫描结果稳定）
     const junk = path.join(sessionsDir, "junk.jsonl");
     fs.writeFileSync(junk, JSON.stringify({ type: "session", id: "sess2" }) + "\n");
     const ids = store.collectRecords(100, "all", "root-1").map((r) => r.id);
@@ -238,7 +238,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
       result: "live result",
       error: undefined,
       sessionFile: path.join(sessionsDir, "a.jsonl"),
-    } as unknown as ExecutionRecord;
+    } as unknown as RecordExecutionState;
     store.register(mem);
 
     const full = store.getFullRecord("sa-1");

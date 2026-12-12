@@ -10,14 +10,14 @@
 //
 // 语义：
 //   - 读侧（loadIndex）永不抛：文件缺失/JSON 损坏/结构不符/版本低 → 空索引（= 今天的
-//     全量行为，下轮 dirty 重写自愈）；版本高于自身 → 空索引 + higherVersion 标志
-//     （整体忽略不消费，RecordStore 据此抑制本轮及后续落盘，防 v1/v2 last-writer-wins
+//     全量行为，下回合 dirty 重写自愈）；版本高于自身 → 空索引 + higherVersion 标志
+//     （整体忽略不消费，RecordStore 据此抑制本回合及后续落盘，防 v1/v2 last-writer-wins
 //     覆盖振荡）。
 //   - 写侧（saveIndex）：tmp(pid+seq)+fsync+rename+目录 fsync 原子写（逐环复刻
 //     ManifestStore.writeManifest 的生产模式）。失败本身向上抛；fire-and-forget 的
 //     .catch 兜底在 RecordStore 侧。
 //   - 损坏/降级走 logger.warn（含文件路径与原因）：索引是纯性能缓存，回退空索引 +
-//     本轮全量重扫是自愈路径，但「缓存被弃用」与「本来就没有缓存」必须可区分——
+//     本回合全量重扫是自愈路径，但「缓存被弃用」与「本来就没有缓存」必须可区分——
 //     损坏静默回退会把性能回退与外部改写掩盖成正常首跑。
 //
 // 无状态纯函数模块：不依赖 RecordStore 任何内部状态。
@@ -40,7 +40,7 @@ const logger = getLogger("subagents");
 /** 索引文件名（落 sessionsDir 兄弟位置——写索引不改 sessionsDir 目录 mtime，不击穿 L0 快路径）。 */
 export const INDEX_FILENAME = "sessions-index.json";
 
-/** 索引格式版本。schema 变更必须递增：低版本文件整体丢弃（空索引，下轮 dirty 重写自愈）；高版本整体忽略（higherVersion，不重写）。 */
+/** 索引格式版本。schema 变更必须递增：低版本文件整体丢弃（空索引，下回合 dirty 重写自愈）；高版本整体忽略（higherVersion，不重写）。 */
 export const INDEX_VERSION = 4;
 
 /** 两次成功落盘的最小墙钟间隔（节流：overlay 打开期间的高频扫描不放大磁盘写）。 */
@@ -93,21 +93,21 @@ export interface SessionsIndexEntry {
   /** origin="workflow" 时所属 workflow run id（undefined = 缺失/tool 来源）。 */
   parentRunId?: string;
   /**
-   * 事件文件（`<recordsDir>/<id>.events`）戳——缓存键第四维（v2 引入）。轮终收条写在
+   * 事件文件（`<recordsDir>/<id>.events`）戳——缓存键第四维（v2 引入）。回合落定写在
    * jsonl 末次写入之后，只比 jsonl 会把过期终态判成新鲜。undefined = 无事件文件。
    */
   eventsMtimeMs?: number;
   eventsSize?: number;
   /**
-   * 终态收条（v2 引入）：索引自承终态域，快路径零内容读取即可回答「为什么停/何时停」，
-   * 不必再读 `.state` sidecar。缺席（无收条事件）= 在途中断语义。
+   * 终态落定（v2 引入）：索引自承终态域，快路径零内容读取即可回答「为什么停/何时停」，
+   * 不必再读 `.state` sidecar。缺席（无落定事件）= 在途中断语义。
    */
   receipt?: { stopReason: string; endedAt: number };
   /**
-   * 收条统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠收条
-   * （record-settled / record-round-idle 帧）——索引自承后快路径零内容读取即可回答
-   * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有收条才有统计）；缺席 =
-   * 无收条（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下轮戳变化重探补齐）。
+   * 落定统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠落定
+   * （record-settled / record-execution-idle 帧）——索引自承后快路径零内容读取即可回答
+   * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有落定才有统计）；缺席 =
+   * 无落定（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下回合戳变化重探补齐）。
    * round 不入索引（既有缺口，见 record-store.buildEntryFromIndex 消费侧登记）。
    */
   turns?: number;
@@ -199,12 +199,12 @@ function hasModelFields(v: Record<string, unknown>): boolean {
   );
 }
 
-/** 事件戳 + 终态收条 + 收条统计域字段组（v2/v3；undefined 合法 = 无事件文件/无收条/存量 v2 索引）。 */
+/** 事件戳 + 终态落定 + 落定统计域字段组（v2/v3；undefined 合法 = 无事件文件/无落定/存量 v2 索引）。 */
 function hasReceiptFields(v: Record<string, unknown>): boolean {
   if (v.eventsMtimeMs !== undefined && typeof v.eventsMtimeMs !== "number") return false;
   if (v.eventsSize !== undefined && typeof v.eventsSize !== "number") return false;
   if (v.receipt === undefined) {
-    // v3 收条统计域与 receipt 同生同灭：receipt 缺席时统计字段也必须缺席
+    // v3 落定统计域与 receipt 同生同灭：receipt 缺席时统计字段也必须缺席
     //（有值 = 形态损坏，丢弃条目走重探自愈）。
     return v.turns === undefined && v.totalTokens === undefined;
   }
@@ -240,7 +240,7 @@ function isNegativeIndexEntry(raw: unknown): raw is SessionsIndexNegativeEntry {
 
 /**
  * 校验单条索引条目。返回 undefined = 条目损坏，调用方仅丢弃该条目
- * （该文件本轮回退探测，其余条目正常保留/命中）。
+ * （该文件本回合回退探测，其余条目正常保留/命中）。
  */
 export function validateIndexEntry(
   raw: unknown,
@@ -278,7 +278,7 @@ function readIndexFile(indexPath: string, indexDir: string): string | null {
 }
 
 /** JSON.parse 索引内容。损坏（截断/外部编辑）→ null：索引是纯性能缓存，回退空索引后
- * 本轮全量重扫并重写；warn 是「缓存损坏已被弃用」的唯一可见信号（与「文件不存在」的
+ * 本回合全量重扫并重写；warn 是「缓存损坏已被弃用」的唯一可见信号（与「文件不存在」的
  * 静默首跑区分）。 */
 function parseIndexJson(raw: string, indexPath: string): unknown {
   try {
@@ -306,7 +306,7 @@ function isIndexTopHeader(v: Record<string, unknown>): v is ValidIndexTop {
 }
 
 /** 顶层结构校验（DM1）。不符 → null（两条 warn 文案与判定条件一一对应）。
- * 缓存形态坏 = 整份索引弃用并本轮重扫，warn 留痕（否则与「无缓存首跑」不可区分）。 */
+ * 缓存形态坏 = 整份索引弃用并本回合重扫，warn 留痕（否则与「无缓存首跑」不可区分）。 */
 function readTopLevel(parsed: unknown, indexPath: string): ValidIndexTop | null {
   if (typeof parsed !== "object" || parsed === null) {
     logger.warn(
@@ -369,7 +369,7 @@ export function loadIndex(indexDir: string): LoadedSessionsIndex {
     return { entries: new Map(), higherVersion: true };
   }
   if (top.version < INDEX_VERSION) {
-    // 低版本：整体丢弃 → 空索引；本轮全扫 dirty 后重写自愈
+    // 低版本：整体丢弃 → 空索引；本回合全扫 dirty 后重写自愈
     logger.debug("[subagents] sessions-index stale version, discarded", {
       detail: { path: indexPath, version: top.version, expected: INDEX_VERSION },
     });
@@ -393,7 +393,7 @@ export function loadIndex(indexDir: string): LoadedSessionsIndex {
  * fail-fast 上抛（调用方 .catch 兜底），不静默重建。
  *
  * 失败向上抛——RecordStore 的 flushIndexAfterScan 以 fire-and-forget .catch 消费
- *（写失败不影响任何扫描结果，恢复 dirty 待下轮过窗重试）。
+ *（写失败不影响任何扫描结果，恢复 dirty 待下回合过窗重试）。
  */
 export async function saveIndex(indexDir: string, data: SessionsIndexData): Promise<void> {
   const filePath = path.join(indexDir, INDEX_FILENAME);

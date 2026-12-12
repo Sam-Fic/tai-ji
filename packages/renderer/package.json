@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "typecheck:test": "vue-tsc --noEmit -p tsconfig.typecheck-test.json",
-    "test": "vitest run --pool=threads",
+    "test": "vitest run --pool=threads --maxWorkers=4",
     "check:i18n": "vitest run src/i18n/__tests__/i18n.test.ts"
   },
   "dependencies": {

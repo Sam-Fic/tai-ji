@@ -25,7 +25,7 @@
 //     形态同 validateModel）。错误分型值域 = SDK setModel 域词表（三型失败 + 无活进程码）。
 //
 // 三个能力侧（D1；[H1 U6] interact 面已随 chat 域退役删除——续聊统一为新 run + resume）：
-//   run        —— 主语义：一次性 fire-to-completion 任务执行（会话形态续聊轮同走 run，
+//   run        —— 主语义：一次性 fire-to-completion 任务执行（会话形态续聊回合同走 run，
 //                 resume 锚点经 RunContext.resume 携带）；
 //   read       —— session 历史读取（D6 三级降级链）；
 //   probe      —— 探针（D7：二进制存在/版本解析/干跑校验）。
@@ -47,6 +47,8 @@ import type {
   SessionView,
   SetModelParams,
   SetModelResult,
+  SteerParams,
+  SteerResult,
 } from "./types.ts";
 
 // ============================================================
@@ -112,11 +114,19 @@ export interface RunContext {
     mode?: string;
   };
   /**
+   * [no-ask 孙进程快照] 全托管模式的派发时刻快照——构造点现读（extension-protocol
+   * `isNoAskActive()`，构造即快照），引擎据此写任务子进程 env `TAIJI_AGENT_NO_ASK=1`，
+   * 孙进程扩展（goal 禁载 → slot 缺席）经同一谓词回落 env 读法。快照语义 = 派发
+   * 时刻：派发后主会话模式变化不回写本 run。additive：false/undefined 不上 wire，
+   * 旧引擎忽略未知字段。
+   */
+  noAsk?: boolean;
+  /**
    * [R4 §3.4 不变量 3] 运行中句柄回填通道：引擎在「session/create 应答到达后」
    * 立即回调（早于 run resolve——stream 引擎的 run 生命周期远长于会话建立）。
    * 编排层收到后立即回填 record.engineHandle 并落 entry——运行中的 GUI 经 entry
    * 重建 record 即拿到①②级读取钥匙，不再等 run resolve 后的终态回填。可选回调：
-   * 不支持运行中回填的引擎（spawn 单轮、终态即回填）不调用，宿主语义不受影响。
+   * 不支持运行中回填的引擎（spawn 单回合、终态即回填）不调用，宿主语义不受影响。
    * [池抽象降级 2026-09-13] 原 poolKey 成员与 onPoolResolved 回调（引擎声明隔离池
    * key、retarget journal 路径）已随 poolKey 协议范围退役删除——两引擎 poolKey 恒
    * 'shared'（journal 固定落 engines/<id>/shared/），回调零信息量。
@@ -126,12 +136,12 @@ export interface RunContext {
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 RunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
    *   - recordId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
-   *     的 record 键形态与 handle 锚定）——会话形态轮（message 续聊轮，task.conversation
+   *     的 record 键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
    *     协议键已随 modeless 波2 删除）必传；
    *   - resume：续聊锚点（record.sessionFile 续写原文件；pi 消费
    *     sessionRef.sessionFile——对照协议化设计前 SpawnResumeOpts.sessionFile 的锚点面）。
    * 类型权威 = SDK RunResumeParams（remote-engine 直传，结构互证由 implements 关系
-   * 在 typecheck 期承载）。一次性轮不传，wire 上不出现该键。
+   * 在 typecheck 期承载）。一次性回合不传，wire 上不出现该键。
    */
   resume?: { recordId: string; resume?: ResumeAnchor };
 }
@@ -184,7 +194,7 @@ export interface EnginePort {
 
   /** D1 主语义：fire-to-completion。[D6 合流] task = AgentCallOpts（单一任务形状，
    *  原 AgentTaskSpec 已并入——字段裁定见 orchestration/models/types.ts）。会话形态
-   *  续聊轮同走本方法（resume 锚点经 ctx.resume 携带，[H1 U6] interact 面退役）。 */
+   *  续聊回合同走本方法（resume 锚点经 ctx.resume 携带，[H1 U6] interact 面退役）。 */
   run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult>;
 
   /** D6 三级降级链：①引擎原生读取 → ②宿主 event journal（P2）→ ③outcome-only。 */
@@ -268,19 +278,34 @@ export interface EnginePort {
    * `typeof engine.setModel === "function"` 统一探测）。
    *
    * 消费点 = 宿主编排的发送前预检（§7.2 步骤②，capabilities.setModel 位非 native
-   * 不发调用、转覆盖记账路径——ADR-0071 判据 7 消费点登记，位注释见 SDK
+   * 不发调用、转覆盖记录路径——ADR-0071 判据 7 消费点登记，位注释见 SDK
    * contract-types.ts）。错误分型值域 = SDK setModel 域词表：三型失败
    * （engine_model_not_in_snapshot / engine_credential_missing /
    * engine_state_readback_failed）+ 无活进程码（engine_run_not_active——宿主转
-   * 已记账型应答 / not-active 成员态，非失败分型）。
+   * 已记录型应答 / not-active 成员态，非失败分型）。
    */
   setModel?(params: SetModelParams): Promise<SetModelResult>;
+
+  /**
+   * [subagent-message-steer] 可选能力部分：运行中消息插播（协议 steer 正向方法的
+   * 宿主侧承载，经 EngineClient 协议帧转发引擎）。实现 = cli 形态引擎的 RemoteEngine
+   * 按 manifest `capabilities.steer === "native"` 条件实现（非 native 引擎成员摘除
+   * ——消费方以 `typeof engine.steer === "function"` 统一探测；发送前预检 =
+   * capabilities().steer 位，位非 native 不发调用，承诺留守回合边界送达）。
+   *
+   * 应答 = 写入级事实（delivered = 命令帧已写入子进程 stdin）；消费事实由调用方在
+   * 回合落定边沿以会话记录裁决（chat-delivery-queue settleVerdict）——本方法不
+   * 等待 pi 消费回执。delivered:false 非错误分型（无活跃子进程 / stdin 不可用），
+   * 调用方按「承诺留守」处置；协议层错误（声明/实装漂移）经异常上抛，调用方吞错
+   * 降级留守 + 留痕。
+   */
+  steer?(params: SteerParams): Promise<SteerResult>;
 
   /**
    * [R1 D6] 可选停机路径：释放引擎持有的常驻资源（如 app-server 常驻进程 / 长连接）。
    * 幂等契约（§3.4 不变量 4）：重复调用无副作用；dispose 后首个 run 自动重建（与
    * 「进程死后重建」同一代码路径）。可选成员保持向后兼容——无常驻资源的引擎（pi
-   * 现状 spawn 单轮）不必实现。等待策略（D6①「触发不等待」）：宿主收割入口
+   * 现状 spawn 单回合）不必实现。等待策略（D6①「触发不等待」）：宿主收割入口
    * （registry disposeEngines → markAllSpawnedChildrenDead）只同步调用拿 Promise 不
    * await，引擎实现须自行保证同步部分（立即 fire close 帧 + 同步 SIGTERM）在返回
    * Promise 前完成；grace→SIGKILL 升级序列属异步侧（promise 段）。
@@ -335,7 +360,7 @@ export function staticModelListOf(
  * [D4] record → 身份信封（宿主侧**唯一构造点**）：引擎把它整封写进任务子进程的
  * 身份 env（SDK `SUBAGENT_IDENTITY_ENV` 的 slug / startedAt / mode）。
  *
- * 三处 run 组装点（workflow 派发 / 会话轮 / chat 轮）共用本函数——身份字段的取值
+ * 三处 run 组装点（workflow 派发 / 会话回合 / chat 回合）共用本函数——身份字段的取值
  * 口径只有一处，避免「某条派发链漏填某个键 → 该链的子代理身份条目缺字段」。
  * `slug` 空串不上 wire（record 允许空 slug）；`startedAt` / `mode` 是 record 不变式
  * 字段，恒有值。

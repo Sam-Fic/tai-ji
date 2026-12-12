@@ -21,6 +21,7 @@
  * 白盒直测锚定安全语义（runLayer2 聚合表 / matchNonBashTool 非 bash 语义），故保留。
  */
 
+import { isNoAskActive, matchNoAskGitDeny } from "@zhushanwen/extension-protocol";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { lastMatchWins, matchRules, resolvePattern } from "./rules/matcher.js";
@@ -47,6 +48,63 @@ import type {
 export type { ApprovalRequest, CheckPermissionDeps } from "./types.js";
 
 const logger = getLogger("pi-permission");
+
+// ──────────────────────── no-ask 必停门控（E15/F12/G7） ────────────────────────
+
+/**
+ * no-ask 必停规则 → permission Rule 适配已由归一化判定取代：命中时按需合成 Rule
+ * （id/description 来自 extension-protocol 必停登记表，供决策回报与测试锚定）。
+ */
+
+/**
+ * no-ask 必停拒绝理由（中文必停文案，C5；规则描述为理由主体——api.md E15 行
+ * 「命中 = deny + 规则描述为拒绝理由」）。判定从句按规则如实覆盖（C10）：缺省
+ * 「 属于用户专属操作（不可逆）」，登记表 denyVerdict 字段覆盖事实形状不同的规则
+ * （na-007/008 丢弃/删改不可逆、na-009 别名注入通道封堵——非「用户专属操作」）。
+ */
+export function noAskDenyReason(rule: Rule, denyVerdict?: string): string {
+	const verdict = denyVerdict ?? " 属于用户专属操作（不可逆）";
+	return `no-ask 必停：${rule.description ?? rule.id}${verdict}，全托管模式下仍不允许执行。请汇报并继续其余工作。`;
+}
+
+/**
+ * no-ask 必停门控判定：托管生效且 bash 命令串归一化后命中必停清单时返回 deny 决策，
+ * 否则 null（走原有档位逻辑，此时审批出口已被 E14 包装为 approve = 全允许）。
+ *
+ * 判定语义 = git 命令归一化（extension-protocol no-ask-git.ts 单源）：tokenize 后
+ * 跳过 git 全局选项找到生效子命令，对（子命令, 参数）跑必停谓词表——而非原文相邻
+ * 正则（`git -C <p> reset --hard` 等插族形态、同效变体、别名两步链在归一化后等价
+ * 判定，不再失配放行）。
+ *
+ * 两个生产消费点（共用本单源，缺一即档位缺口）：
+ *  - checkPermission 顶部（先于档位分支——strict/approve/auto 与 pipeline 内 yolo 分支）；
+ *  - index.ts processToolCall（先于 yolo/disabled 快速路径——该路径直接放行不进
+ *    checkPermission，缺此点则 yolo 档必停清单失守，四档生效不成立）。
+ */
+export function matchNoAskDenyDecision(
+	toolName: string,
+	input: Record<string, unknown>,
+): PermissionDecision | null {
+	if (!isNoAskActive()) return null;
+	const command = extractCommand(toolName, input);
+	if (command === undefined || command === "") return null;
+	const hit = matchNoAskGitDeny(command);
+	if (hit === null) return null;
+	const rule: Rule = {
+		id: hit.id,
+		tool: "bash",
+		pattern: `no-ask:${hit.id}`,
+		action: "deny",
+		source: "builtin-danger",
+		description: hit.description,
+	};
+	return {
+		action: "deny",
+		reason: noAskDenyReason(rule, hit.denyVerdict),
+		source: "rule",
+		matchedRule: rule,
+	};
+}
 
 // ──────────────────────── buildApprovalRequest ────────────────────────
 
@@ -559,6 +617,14 @@ export async function checkPermission(
 	deps: CheckPermissionDeps,
 	ctxBase: ContextBase,
 ): Promise<PermissionDecision> {
+	// no-ask 必停门控（E15/F12/G7）：先于全部档位分支——必停清单四档生效的唯一机器落点
+	// （G7「仍然不允许」）。生产 yolo/disabled 在 index.ts processToolCall 快速路径先行拦截；
+	// 此处未命中才走档位逻辑（审批出口已被 E14 包装为 approve = 全允许）。
+	const noAskDeny = matchNoAskDenyDecision(toolName, input);
+	if (noAskDeny !== null) {
+		return noAskDeny;
+	}
+
 	// yolo / disabled → 完全放行
 	if (mode === "yolo") {
 		return { action: "allow", reason: "yolo mode: all tools allowed", source: "mode" };
@@ -579,7 +645,13 @@ export async function checkPermission(
 	}
 
 	// 层 2 规则（auto + approve 共用）
-	const rules = [...deps.getDefaultRules(), ...userRules];
+	// no-ask 激活时剔除内置危险规则 bd-005（force push，builtins.ts）：全托管构成 Git
+	// 授权（C1/G7/F13），force push 随 G6 审批全允许放行；非激活态规则拼接不变。
+	const builtinRules = deps.getDefaultRules();
+	const rules = [
+		...(isNoAskActive() ? builtinRules.filter((rule) => rule.id !== "bd-005") : builtinRules),
+		...userRules,
+	];
 	// C1：传入完整 command（bash 跨 argv 管道 deny 补充检查）；
 	// M5：传入 path（非 bash 工具规则对 path 匹配）。
 	const layer2 = runLayer2(toolName, ast.argvList, rules, deps.matchRulesForArgv, command, ctx.path);

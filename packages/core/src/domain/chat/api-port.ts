@@ -11,7 +11,7 @@
  * getHistory 返回类型用内联结构（{ messages; truncated; loadedTurns; totalTurnsEstimate }），
  * 不依赖 chat 域的 HistoryResult（保持 core 平台无关）。
  */
-import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, SessionEditAndResendReply, BashDispatchReceipt } from '@taiji/shared'
+import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, SessionEditAndResendReply, BashDispatchReceipt, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason } from '@taiji/shared'
 
 // delivery DTO 具名类型（投递所有权内核 D5，u-contracts 契约）：shared 根入口已收编
 // （u3a 落地），本文件 re-export 供域内消费方沿用既有 import 路径（./api-port）。
@@ -51,6 +51,8 @@ export interface ChatApiPort {
     clientUuid: string,
     images?: Array<{ data: string; mimeType: string }>,
     segments?: Segment[],
+    /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省） */
+    intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<DeliverySubmitReply>
   /**
    * subagent 定向消息 / 生命周期操作（session.subagentAction RPC，composer 四符号 `@` 发送分流）。
@@ -112,17 +114,37 @@ export interface ChatApiPort {
   /** 取消进行中的 bash（message.abortBash）*/
   abortBash(sessionId: string): Promise<void>
   /**
+   * [chat-log perf-batch P4] 按需拉取某块正文（`body.subscribe`，api.md「命令」节）。
+   *
+   * 语义两段：runtime 把该连接的后续 `message.delta_batch` 标记为携带该块 delta（点开前
+   * 只收 progress），reply 携 from:0 全量体（块不在场 / 已定稿时 text 为空、closed=true）。
+   * 失败不 reject——权威体在 block_end / message_end 记录里，本 RPC 是流式期增量入口。
+   */
+  subscribeBody(sessionId: string, key: string, contentIndex: number): Promise<{ from: 0; text: string; closed: boolean; type: 'text' | 'thinking' }>
+  /**
    * 拉取 session 历史（session.history，u4b 双预算窗口可能截断）。
    * [u6] query 可选（crash-resilience §3.3 D4 中期分页协议）：带 cursor 时为「加载更早」
    * 游标翻页（返回锚点之前的最近窗口；cursor 未命中返回空页 + truncated=false）；
    * 缺省 = 最近窗口。窗口契约字段 truncated/loadedTurns/totalTurnsEstimate 必填
    * （[u6] legacy historyTruncated 已退役，偏差表 D7 双轨收敛——mock 门面同契约）。
    */
-  getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number }): Promise<{
+  getHistory(sessionId: string, query?: { cursor?: string; limitTurns?: number; maxBytes?: number; reason?: ResyncReason }): Promise<{
     messages: Message[]
     truncated: boolean
     loadedTurns: number
     totalTurnsEstimate: number
+    // ── chat-log 方案 A 快照元数据（可选，旧 runtime reply 缺省）──
+    watermark?: number
+    pathVersion?: PathVersion
+    leafEntryId?: string | null
+    windowStartOrdinal?: number
+    pending?: Message[]
+    inflight?: InflightSnapshot
+    /** 提示记录段（afterOrdinal 升序；applySnapshot 替换后按序重投影） */
+    notices?: NoticeRecord[]
+    /** file_changes 记录段（afterOrdinal 升序；applySnapshot 替换后按序重放） */
+    fileChanges?: FileChangeRecord[]
+    prepend?: boolean
   }>
   /** 订阅指定 session 的流式消息事件，返回取消函数。
    *  handler 收分发联合形态的 ServerMessageUnion——switch on msg.type 自动收窄 payload，
@@ -138,8 +160,10 @@ export interface ChatApiPort {
  * renderer api/domains/session.writeSegments。
  * [defer segments 化] entry 类型改用 shared SegmentsMetadataEntry（原内联结构）——
  * defer flush 链条目写 deferEntryId（无 clientUuid），直发链仍写 clientUuid。
+ * [prune RV2-12] 回执携带淘汰信息（ServerMessageMap['session.writeSegments:result']：
+ * evicted / reason，缺省无淘汰）——调用方消费回执上浮可见诊断，不得 fire-and-forget 丢弃。
  */
 export type WriteSegmentsFn = (payload: {
   sessionId: string
   entry: SegmentsMetadataEntry
-}) => Promise<void>
+}) => Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']>

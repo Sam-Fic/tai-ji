@@ -156,6 +156,28 @@ export interface WorkflowAgentCall {
    */
   memberRecordId?: string
   /**
+   * [运行时事实字段] 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；
+   * 列与 acorn CallExpression.callee 起始列 0-based + 1 同基）。为什么需要：运行实例 ↔
+   * 静态调用点的身份挂接键（DAG 节点 id = agent-L<line>-C<col>）+ 诊断直指脚本行——
+   * description 名字是脚本作者起的名，不是身份，不能当匹配键。数据通道：core
+   * agent-started.callSite → fold 骨架行 → 本字段（原值透传，短结构化数据不截断）。
+   * 缺席 = 旧 record / 未捕获到脚本帧 / 纯 prompt 调用环境不支持（不造键）。
+   */
+  callSite?: { line: number; column: number }
+  /**
+   * [运行时事实字段] 派发链：脚本内全部帧，内 → 外（直呼 1 帧；helper / 链式 .ask /
+   * require 内核派发多帧）。为什么需要：最内层帧落在 helper 体内实现点（解析器不登记）
+   * 时，沿链向外逐帧匹配静态节点。与 callSite 同生同灭（首元素即 callSite）；缺席不造键。
+   */
+  dispatchChain?: Array<{ line: number; column: number }>
+  /**
+   * [运行时事实字段] agent 模板绝对路径（agent `.md` 文件；= core AgentCallOpts.agent）。
+   * 为什么需要：它是「agent 模板」的唯一事实源——input 是 canonical JSON 全文（事件流
+   * RPC 2KB 截断、契约禁止 parse 消费），从 input 捞 agent 键等于把事实源藏在展示禁区内。
+   * 缺席 = 未指定 agent 模板的调用（纯 prompt）或旧 record（不造键）。
+   */
+  agentRef?: string
+  /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行，run 详情侧按成员标识逐成员
    * 携带——run 级覆盖意图经 runtime 详情载荷组装分发到各成员条目；缺席 = 该 run 无
    * 用户覆盖。与 SubagentRecord.modelOverride 同构，语义见该字段注释）。
@@ -465,6 +487,16 @@ export interface WorkflowRunAgentStartedEntry extends WorkflowRunEventEntryBase 
   memberRecordId?: string
   /** 入参全文的截断值（record 原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
   input?: string
+  /**
+   * [运行时事实字段] 调用点坐标（core agent-started.callSite 原值透传——最内层脚本帧，
+   * 1-based 行列；语义见 WorkflowAgentCall.callSite）。短结构化数据，不进截断白名单，
+   * 原样可消费；缺席 = 旧格式行 / 未捕获到脚本帧（不造键）。
+   */
+  callSite?: { line: number; column: number }
+  /** [运行时事实字段] 派发链（core agent-started.dispatchChain 原值透传；语义见 WorkflowAgentCall.dispatchChain；缺席不造键）。 */
+  dispatchChain?: Array<{ line: number; column: number }>
+  /** [运行时事实字段] agent 模板绝对路径（core agent-started.agentRef 原值透传；语义见 WorkflowAgentCall.agentRef；缺席不造键）。 */
+  agentRef?: string
 }
 
 /** `agent-retrying` 条目（失败尝试后将退避重试——重试轨迹的原始对账出口）。 */
@@ -734,11 +766,23 @@ export interface WorkflowGanttSegments {
 // ── DAG 静态解析产物（§3.1-3；解析器落 subagent-core，经 session.getWorkflowDag 透出）──
 
 /**
- * DAG 节点类型：agent 调用点 | 脚本门禁步骤。'script-step' 为协议预留值——v1 解析器
- * 恒产 'agent'（脚本门禁步骤是普通 JS 语句、无独立调用语法，静态解析无从识别；core
- * 解析器头注释已登记该理由），消费侧按前向兼容枚举值处理。
+ * DAG 节点类型：agent 直呼 | 派发 helper 调用点 | 链式 ask 派发点 | 脚本门禁步骤 | 运行时挂接节点。
+ * - 'agent'/'dispatch-helper'/'chained-ask' 为解析器产出的三类静态派发点（方言分析器
+ *   dispatchSites 的 direct / dispatch-helper-call / chained-ask 映射）；
+ * - 'script-step' 为协议预留值（脚本门禁步骤是普通 JS 语句、无独立调用语法，静态解析
+ *   无从识别），消费侧按前向兼容枚举值处理；
+ * - 'runtime' 为兼容保留值：若未来分析器出现 runtime 类派生节点语义则透传，当前仅
+ *   渲染层运行时挂接节点使用，解析器不产。
  */
-export type WorkflowDagNodeKind = 'agent' | 'script-step'
+export type WorkflowDagNodeKind = 'agent' | 'script-step' | 'dispatch-helper' | 'chained-ask' | 'runtime'
+
+/**
+ * phase 归属确定性（静态可达 phase 字面量集合的判定结论，sound-or-multi：能证单一才
+ * single，证不了单一但集合非空 multi，phase 依赖运行时轮次 dynamic，全无 phase 上下文
+ * unphase。解析器不再产缺省归属——节点的 phase 字段仅 single 时携带真名，其余落
+ * WORKFLOW_DAG_DEFAULT_PHASE 作 legacy 展示桶）。
+ */
+export type WorkflowDagPhaseCertainty = 'single' | 'multi' | 'dynamic' | 'unphase'
 
 /**
  * DAG 节点（调用点）：静态蓝图最小单元。动态模板名保留模板形态（如
@@ -762,6 +806,17 @@ export interface WorkflowDagNode { // oe-exempt:20261002:framework:workflow-viz 
   phase: string
   /** 调用点行号（scriptSource 内 1-based）。 */
   line: number
+  /** 调用点列号（1-based，与 V8 CallSite.getColumnNumber() 同基——运行时 callSite 事实字段的对拍锚）。 */
+  col?: number
+  /**
+   * 显示名（名字表达式源文本形态：字面量去引号、模板保留 `${…}` 原文——渲染层自行裁剪）。
+   * 链式 ask 经构造点第一实参解析；直呼取 opts.description/label；helper 调用点取第一实参。
+   */
+  label?: string
+  /** phase 归属确定性（缺省 = 旧解析器产物，渲染层按 phase 字段处理）。 */
+  phaseCertainty?: WorkflowDagPhaseCertainty
+  /** 静态可达 phase 字面量集合（single 恒单项；multi/dynamic 非空；unphase 空）。 */
+  possiblePhases?: string[]
 }
 
 /** DAG 边类型：顺序 | 数据流（上游输出注入下游 prompt）| 条件（触发谓词标注）| 循环回边。 */
@@ -812,6 +867,8 @@ export interface WorkflowDagLoop { // oe-exempt:20261002:framework:workflow-viz 
  * 零调用点 run（纯门禁脚本无 agent()）= nodes 空数组（渲染层出空画布 + 居中摘要
  * 提示「本脚本无 agent 调用点」，设计 §3.1-3）。解析失败不产半个错误 DAG——
  * fail-fast 返回结构化错误（session.getWorkflowDag 错误臂），本类型恒为完整产物。
+ * 循环体内的派发点不产跨点边（循环携带 phase 无法静态定序，宁缺勿错），故 loops
+ * 恒空数组（字段为 u2 冻结协议面，保留占位）。
  */
 export interface WorkflowDag { // oe-exempt:20261002:framework:workflow-viz 协议契约类型——类型契约先行、单实现常态（shared 跨包消费，同 run-events.ts 先例）
   /** 调用点节点集（agent 调用点 + 脚本门禁步骤；零调用点 run 为空数组）。 */
@@ -822,6 +879,21 @@ export interface WorkflowDag { // oe-exempt:20261002:framework:workflow-viz 协�
   phases: WorkflowDagPhase[]
   /** 并行组集。 */
   parallelGroups: WorkflowDagParallelGroup[]
-  /** 循环标注集。 */
+  /** 循环标注集（现行解析器不产——循环携带 phase 静态不可定序，字段为 u2 冻结协议面保留占位）。 */
   loops: WorkflowDagLoop[]
+}
+
+/**
+ * DAG 解析 unsupported 臂的方言 finding 摘要（方言 lint 的 error/warning 全量随行——
+ * ruleId/message 摘自 script-analysis 的 DialectFinding，suggestion 不进协议面）。
+ */
+export interface WorkflowDagFinding { // oe-exempt:20261002:framework:workflow-viz 协议契约类型——类型契约先行、单实现常态（shared 跨包消费，同 run-events.ts 先例）
+  /** 方言规则 id（R-A/R-B/R-C/R-D/R-F/R-G 闭集，core DialectRuleId 的字面量域）。 */
+  ruleId: string
+  /** error = 阻断渲染（unsupported 归因）；warning = 提示（不阻断）。 */
+  severity: 'error' | 'warning'
+  /** 违规位置行号（scriptSource 内 1-based）。 */
+  line: number
+  /** 违规说明（面向作者的一句话归因）。 */
+  message: string
 }

@@ -374,7 +374,7 @@ describe('投递段契约（blocked / kernel-unwired / 受理回执）', () => {
 
   it('REPLY_CARRIES_SUBMIT_RECEIPT：成功臂携带内核受理回执原样（handler 映射 submit + segments 登记的数据面）', async () => {
     const h = makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
-    const receipt = { clientUuid: UUID_A, state: 'in-flight' as const, lane: 'direct' as const, isCommand: true } as const
+    const receipt = { clientUuid: UUID_A, state: 'delivering' as const, lane: 'direct' as const, isCommand: true } as const
     h.sendMessage.mockResolvedValueOnce({ blocked: false, receipt } as Awaited<ReturnType<EditResendOrchestratorDeps['sendMessage']>>)
     await expect(h.run()).resolves.toEqual({ ok: true, receipt })
     // 投递不传 requireCommand（编辑稿不是命令，command-missing 不可达）

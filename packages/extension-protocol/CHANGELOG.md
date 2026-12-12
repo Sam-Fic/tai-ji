@@ -1,5 +1,35 @@
 # @zhushanwen/extension-protocol
 
+## 0.36.0
+
+### Minor Changes
+
+- ff2ac33ae: 新增 ./fs-guard 子出口：非常规文件读防线单源（lstat 前置判别 isRegularFileSync + 形态名词词表 specialFileKindOf），自 @zhushanwen/session-delivery 迁入（[DR2-6]——跨层消费方单源收在双方既有依赖的契约包，内核包回到零 fs）。node 内建依赖按包纪律走独立子出口，不进 index 桶出口（background-task / scheduler-store 同款）；additive，无破坏性。
+
+- ff2ac33ae: Add the quota-watch contract surface for the provider-aggregation watch feature: two customType contracts `quota-watch:finished` (delivery-side producer/consumer schemas for the wake-up and failure notices, reason vocabulary covering recovered / deadline / terminated / first-query-failed / poll-failed / no-window plus the delivery-synthesized no-result) and `quota-watch:hint` (route-exhaustion arm-hint payload with providerIds and memberRefs index-aligned), both registered in the contracts index. Add provider-store-paths helpers `getQuotaWatchDir` / `getQuotaWatchStatePath` / `getQuotaWatchResultPath` / `getQuotaWatchLogPath` (session-tree `ext-sessions/<sessionId>/quota-watch/` formulas shared by the extension writer and the CLI writer) and `getQuotaSecretPath`. Register both notice customTypes in the system-notice registry: `quota-watch:finished` as a result-audience delivery-port notice, `quota-watch:hint` as an agent-audience non-display immediate-channel notice (context-only injection, no turn trigger).
+
+- ff2ac33ae: Remove the orphaned `taiji:model-select` contract registration.
+
+  **BREAKING（0.x 版本线按 pre-1.0 惯例以 minor 记录）**：`@zhushanwen/extension-protocol` 删除契约登记面 `contracts/taiji__model-select.ts`（`TaijiModelSelectContract` 及其 Producer/Schema 导出）与 contracts 索引条目 `taiji:model-select`。零生产者零消费者（源码侧 MODEL_SELECT_CUSTOM_TYPE 通道已随 063255ee2 前的 retirement changeset 退役）；孤儿登记的唯一残留消费面是 git 忽略的构建产物 chunk（干净检出 contracts-index-sync 门禁红）。迁移：模型切换语义由 pi 落盘 `model_change` entry 承载（pi-semantics PS-76/PS-111）。
+
+- ff2ac33ae: Prevent forged prompt markers from controlling durable user message identities.
+
+  **BREAKING（0.x 版本线按 pre-1.0 惯例以 minor 记录）**：`@zhushanwen/extension-protocol` 删除公共导出 `MODEL_SELECT_CUSTOM_TYPE` 及其 `src/extensions/model-select.ts` 模块；`@zhushanwen/pi-host-internals` 的 `model_select` 转发通道（`taiji:model-select` custom message）一并退役。迁移：模型切换改由 pi 落盘的 `model_change` entry 承载，runtime 经尾读确认（`buildSnapshotMessages`）与历史窗口（`liftHistoryToEntries`）两路喂 core `dispatchModelChangeEntry`，不再有 `taiji:model-select` custom message。
+
+- ff2ac33ae: Add the no-ask fully-managed mode: a per-session mode in which the agent stops asking the user and self-decides, carried entirely by the goal extension (ADR-0215 rationale: hosting attaches to the goal state).
+
+  - `extension-protocol`: new shared `extensions/no-ask.ts` single-source module — globalThis slot key `@zhushanwen/pi-goal.noAsk`, grandchild env key `TAIJI_AGENT_NO_ASK`, the effective predicate (`goal active` AND `noAsk`) with slot-first / subagent-env-fallback / fail-open read path, the `NO_ASK_DENY_RULES` machine gate data (nine git-destructive patterns with descriptions that also derive the reminder text), fixed intercept text and guidance, and the no-progress soft (1) / hard (3) thresholds. The deny verdict itself is git command normalization in `no-ask-git.ts`: it unwraps interpreter-wrapped forms (`bash -c` / `sh -c` / `eval` / `node -e`), skips global-option insertion, and seals the `GIT_CONFIG_*` env alias-injection channel; per-rule honest deny verdicts accompany the shared reason template. The goal-state contract gains optional `noAsk` and `noProgressTurns` fields (additive, explicitly not migrated: old readers strip them, new readers treat absence as off), and a new `skill-notice` contract registers the skill-guidance payload used by the goal injection segment.
+  - `pi-goal`: `/no-ask on|off` user commands (three-branch entry — host active goal, resume paused/blocked, or create new from the latest user message, inheriting the previous goal's budget when the resume hits the budget limit and persisting the first snapshot already managed — then fire one continuation turn), tray badge + stats line + `/goal status` row + notify receipts, the no-ask reminder segment in the context injection prompt and the continuation prompt (with escalated wording past the soft threshold), and the no-progress accounting in the agent_end handler — consecutive zero-toolCall turns increment the counter; at the hard limit the goal transitions to blocked via the report_blocked sequence with the stop reason in `lastBlockerReason` and continuation stops until `/goal resume`. Turn counting is event-driven fact counting, not wall-clock.
+  - `pi-ask-user`: intercept branch returns the fixed non-error reminder instead of a form, in-process and (via env snapshot) in grandchild processes.
+  - `pi-permission`: the deny-rules gate runs at the top of `checkPermission` before the mode branches (strict/approve/auto) and again in the `processToolCall` fast path before yolo/disabled shortcut, so the must-stop list holds in all four permission modes; the approval exit auto-approves while the mode is active; the built-in force-push danger rule (bd-005) is excluded only while no-ask is active.
+  - `pi-plan`: submit-review auto-approves straight to complete, and the completion execution step passes straight through to execute with a `pickedBy: "no-ask"` marker surfaced in the result text.
+  - `pi-scheduler` / `pi-session-manager` / `pi-canvas`: schedule creation, `delete_session`, and all canvas tools return the fixed reminder while the mode is active (machine-marker channels untouched).
+  - `subagent-engine-sdk` / `subagent-core` / `pi-subagent-cli`: the run context carries `ctx.noAsk` (dispatch-time snapshot, never rewritten back to in-flight runs); the pi engine writes `TAIJI_AGENT_NO_ASK=1` into the task child env after the outbound deny pass (ambient same-name values stripped first), so grandchild processes fall back to the same predicate via env.
+
+- ff2ac33ae: session-manager 跨会话互操作协议定稿：list action 参数扩为四个可选字段（search / includeArchived / limit / offset），结果增 total / hasMore，条目摘要增 lastActiveAt / archived；additive 兼容——旧 runtime 不读新字段、旧 extension 不发新字段仍可互通。运行时语义：任意会话可互寻址（归属门改存在性门），未送达计数按发起方维度计算不跨方串数。
+
+- ff2ac33ae: 跨会话 agent 文本改走 pi custom_message：新增 session-manager-cross-send 契约（customType + details 来源 schema + assertCrossSessionSendDetails），extension-protocol 导出 SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE；pi-rpc 新增内部命令帧构造 buildInternalCustomMessageParams（对接 host-internals 的 `__taiji_cross_session_send__` 命令，桥接 pi RPC 命令面缺失的 custom message 能力）。
+
 ## 0.35.0
 
 ### Minor Changes

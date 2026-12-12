@@ -57,6 +57,54 @@ PLATFORM_SITE_ALLOWLIST = {
         "顶边 hover mousemove 监听挂载分流：仅 custom 分支全屏态挂载（native 由系统菜单栏接管，分歧登记 1.3）",
     ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "caps-export"):
         "getChromeCaps 出口（memo + 测试重置钩）",
+    # ── dev-0.13.8 并入补登记（2026-12-01）：ADR-0200 收敛文件的其余命中模式。
+    # 门禁按 staged 新增行扫描，合并把整文件计为新增，以下均为已收敛文件的本体/注释命中（无新增分支构造）。
+    ("packages/shared/src/platform-kind.ts", "platform-literal"):
+        "平台词表本体含 OS 字面量映射表（ADR-0200 收敛点，非分支构造）",
+    ("packages/shared/src/platform-kind.ts", "process-platform"):
+        "注释提及与 process.platform 同源（无分支构造）",
+    ("packages/shared/src/platform-kind.ts", "detect-platform"):
+        "注释提及 detectPlatform 同源（无分支构造）",
+    ("packages/shared/src/platform-kind.ts", "caps-export"):
+        "注释提及 deriveChromeCapabilities 边界归一（无分支构造）",
+    ("packages/shared/src/platform-capabilities.ts", "process-platform"):
+        "能力派生默认表注释提及 process.platform 同源（无分支构造）",
+    ("packages/shared/src/platform-capabilities.ts", "platform-literal"):
+        "能力派生默认表的 OS 词表映射（ADR-0200 收敛点，非分支构造）",
+    ("packages/shared/src/platform-capabilities.ts", "navigator-probe"):
+        "能力派生 UA 单源探测本体（全仓唯一 detectPlatform 实现，ADR-0200）",
+    ("packages/shared/src/platform-capabilities.ts", "sound-platform"):
+        "soundProfile 派生表（三平台档位映射，非分支构造）",
+    ("packages/shared/src/platform-capabilities.ts", "caps-export"):
+        "deriveChromeCapabilities 纯函数本体（ADR-0200 单一出口）",
+    ("packages/shared/src/index.ts", "platform-kind"):
+        "barrel re-export PlatformKind 词表类型（聚合点，无构造）",
+    ("packages/shared/src/index.ts", "caps-export"):
+        "barrel re-export deriveChromeCapabilities（聚合点，无构造）",
+    ("packages/renderer/src/lib/shortcut-glyphs.ts", "is-mac"):
+        "注释提及旧 isMacPlatform 判定已收敛（无分支构造）",
+    ("packages/renderer/src/lib/shortcut-glyphs.ts", "caps-consume"):
+        "快捷键符号单一出口消费 caps.shortcutGlyphs（ADR-0200 收敛后形态）",
+    ("packages/renderer/src/composables/features/command/useAppCommands.ts", "shortcut-glyphs"):
+        "消费 formatShortcut 单一出口渲染快捷键（ADR-0200）",
+    ("packages/renderer/src/composables/usePlatformShortcut.ts", "shortcut-glyphs"):
+        "消费 formatShortcut 单一出口渲染快捷键（ADR-0200）",
+    ("packages/renderer/src/composables/features/search/useSearchModalDeps.ts", "is-mac"):
+        "isMac 布尔由 caps.shortcutGlyphs 派生（ADR-0200 收敛后唯一形态，无独立判定）",
+    ("packages/renderer/src/composables/features/search/useSearchModalDeps.ts", "caps-consume"):
+        "消费 getChromeCaps 能力位（ADR-0200）",
+    ("packages/renderer/src/composables/sound-platform.ts", "navigator-probe"):
+        "收敛后 UA 单源消费 + 注释引用旧 navigator.platform 实现（无新判定面）",
+    ("packages/renderer/src/composables/sound-platform.ts", "caps-export"):
+        "__resetChromeCapsMemoForTest 测试重置钩引用（ADR-0200 出口面）",
+    ("packages/renderer/src/composables/sound-platform.ts", "sound-platform"):
+        "SoundPlatform 收窄注释与导出面说明（语义见分歧登记 6.1/6.2）",
+    ("packages/renderer/src/components/shell/AsideRegion.vue", "is-mac"):
+        "注释提及 isMac 已随全自绘档删除（无分支构造）",
+    ("packages/renderer/src/composables/effects/usePlatformChrome.ts", "process-platform"):
+        "注释提及 process.platform 同源收敛说明（无分支构造）",
+    (".githooks/install-hooks.sh", "data-platform"):
+        "安装脚本注释引用本门禁登记数据（self-check 同款豁免语义）",
     # ── main 侧窗口装饰分流域（分歧登记 1.3，fullscreenReveal 实现侧）──
     ("apps/electron/main/window/window-factory.ts", "window-decoration"):
         "窗口装饰平台分流本体：mac titleBarStyle:'hidden'+trafficLightPosition（系统按钮实体，全屏菜单栏联动）/ win·linux frame:false 全自绘（分歧登记 1.3，2026-11-29 裁决）",
@@ -160,6 +208,10 @@ PLATFORM_SITE_ALLOWLIST = {
         "引擎 SDK spawn 平台分支（既有域）",
     ("packages/runtime/src/services/background-task/*", "process-platform"):
         "runtime 后台任务平台分支（既有域）",
+    ("packages/runtime/src/services/skill-registry.ts", "process-platform"):
+        "skill watcher darwin 恒走轮询守卫：chokidar v4 无 fsevents 绑定，macOS fs.watch 高负载丢「新建子目录」事件，轮询只可能迟到不可能丢失（分歧登记 8.5）",
+    ("packages/runtime/src/services/skill-registry.ts", "platform-literal"):
+        "同上站点：darwin 字面量与 process.platform 同一分支构造（分歧登记 8.5）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "process-platform"):
         "bash 前台 idle 转后台包装层 win 回落官方原生（POSIX shell 包装脚本无 win 等价，显式 background/白名单不受影响，分歧登记 7.11）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "platform-literal"):

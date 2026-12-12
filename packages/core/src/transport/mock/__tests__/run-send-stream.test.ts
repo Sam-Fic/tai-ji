@@ -285,7 +285,12 @@ describe("mock-domains", () => {
     })
 
     it('subscribe/unsubscribe（空快照）+ trace / systemPrompt 失败路径 + ipc-converge 写 stub', async () => {
-      expect(await session.subscribe('s1')).toEqual({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+      // [chat-log T-b2] 日志侧字段显式补齐（与 real reply 逐字段对齐）
+      expect(await session.subscribe('s1')).toEqual({
+        snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0,
+        inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+        pending: [], notices: [], fileChanges: [],
+      })
       await expect(session.unsubscribe('s1')).resolves.toBeUndefined()
       const trace = await session.getTraceEntries('s1')
       expect(trace.source).toBe('empty')
@@ -293,7 +298,7 @@ describe("mock-domains", () => {
       const img = await session.writeImage({ sessionId: 's1', base64: 'x', mimeType: 'image/png', name: 'n.png' })
       expect(img.persisted).toBe(true)
       expect((await session.migrateImage({ fromPath: '/a', sessionId: 's1', fileName: 'a' })).path).toBe('/a')
-      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toBeUndefined()
+      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toEqual({})
       const cand = await session.importCandidates({} as never)
       expect(cand.total).toBe(0)
       await expect(session.importSession({} as never)).rejects.toMatchObject({ code: 'import_source_missing' })
@@ -353,7 +358,11 @@ describe("mock-domains", () => {
   // ── mock chat domain ────────────────────────────────────────────────────────
   describe('mock chat domain', () => {
     it('getHistory（[u6] 窗口契约三字段，getFullHistory 已退役）：未知 session 空数组；abort 推 complete(aborted)', async () => {
-      expect(await chat.getHistory('no-such')).toEqual({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+      // [chat-log T-b2] 快照元数据显式补齐（托管定稿：epoch 0 = 文件直读快照语义）
+      expect(await chat.getHistory('no-such')).toEqual({
+        messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0,
+        watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      })
       const got: string[] = []
       const un = chat.streamSubscribe('s-abort', (m) => got.push(m.type))
       await chat.abort('s-abort')
@@ -406,16 +415,16 @@ describe("mock-domains", () => {
     // 已删：mock 的 steer/followUp 镜像与其唯一职责（喂 queue_update 快照）整体退役——u3b 退役
     // queue_update 消费路径、u3c 队列区转 session.delivery 单源后该链零消费方（mock-domains 与
     // dbg-steer 是仅存的消费方，属测试对被测机制的自证，非回归防线）。
-    it('submitDelivery：提交 → session.delivery 快照帧（in-flight/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
+    it('submitDelivery：提交 → session.delivery 快照帧（delivering/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-queue', (m) => frames.push(m))
       const reply = await chat.submitDelivery('s-queue', 'queue-text', 'u-queue-1')
-      // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 in-flight 供演示
+      // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 delivering 供演示
       expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'queued', lane: 'direct' })
       const snapshot = frames.find((m) => m.type === 'session.delivery')
       expect(snapshot, 'submitDelivery 应广播 session.delivery 快照帧').toBeTruthy()
       const entries = (snapshot!.payload as { entries: Array<{ clientUuid: string; preview: string; state: string; lane: string }> }).entries
-      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'in-flight', lane: 'direct' }])
+      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'delivering', lane: 'direct' }])
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
     })
@@ -1302,3 +1311,63 @@ describe("run-send-stream", () => {
     })
   })
 });
+
+// ======== mock transport 日志侧 stubs（ordinal 订阅 / 正文 / 通知；增量覆盖率补齐） ========
+describe('mock-transport-log-stubs', () => {
+  const FAST_TIMING: Timing = {
+    ack: 1, startGap: 1, chunk: 1, done: 1, switchCmd: 1, thinkingGap: 1,
+    toolGap: 1, fileChangesGap: 1, retryGap: 1, bashDelay: 1,
+  }
+
+  beforeAll(() => {
+    setMockTiming(FAST_TIMING)
+  })
+  afterAll(() => {
+    resetMockTiming()
+  })
+
+  it('subscribeByOrdinal：回空快照且日志侧字段与 real reply 对齐', async () => {
+    const reply = await session.subscribeByOrdinal!('mock-ord-sid', 3, 'reconnect')
+    expect(reply).toMatchObject({
+      snapshot: [],
+      stateSnapshot: [],
+      lastSeq: 0,
+      entries: [],
+      watermark: 0,
+      inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] },
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    })
+  })
+
+  it('ackWatermark：mock 无出站层，恒 true no-op', () => {
+    expect(session.ackWatermark('mock-ack-sid', 5)).toBe(true)
+  })
+
+  it('getHistory：未种子 session 回空窗口（user 计数为 0）', async () => {
+    const reply = await chat.getHistory('mock-empty-sid')
+    expect(reply).toMatchObject({
+      messages: [],
+      truncated: false,
+      loadedTurns: 0,
+      totalTurnsEstimate: 0,
+      watermark: 0,
+    })
+  })
+
+  it('subscribeBody：按「块不在场」回 closed + 空正文', async () => {
+    await expect(chat.subscribeBody('mock-body-sid', 'key-1', 0)).resolves.toEqual({
+      from: 0,
+      text: '',
+      closed: true,
+      type: 'thinking',
+    })
+  })
+
+  it('appendNotice：分配 n- 前缀 key 并回执挂载序号', async () => {
+    const reply = await chat.appendNotice('mock-notice-sid', '已停止子代理')
+    expect(reply).toMatchObject({ sessionId: 'mock-notice-sid', afterOrdinal: 0 })
+    expect(reply.key).toMatch(/^n-/)
+  })
+})

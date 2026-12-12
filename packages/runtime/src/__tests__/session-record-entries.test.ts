@@ -23,6 +23,7 @@ import { SCALAR_STATE_DEBOUNCE_MS } from '../services/session/replicated-states.
 import type { IMessageBroker } from '../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
+import { readActivePiEntries } from '../services/session/session-pi-entries.js'
 
 /** 收集型 mock ws（BusClient 契约）。 */
 function createMockWs(): BusClient & { sent: string[] } {
@@ -413,5 +414,34 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     fx.svc.removeSessionEntry(sid)
     await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).not.toHaveBeenCalled()
+  })
+})
+
+// ════════════════ 来源: session-pi-entries.test.ts（dev-merge 质量门并簇；readActivePiEntries
+// 是 get_entries 拉取编排的上游读取层——本文件 mock 的 client.getEntries RPC 数据封包即由它归一）════════════════
+
+function makeProcessManager(client: { exited: boolean; getEntries: ReturnType<typeof vi.fn> }): IProcessManager {
+  return { getClient: () => client } as unknown as IProcessManager
+}
+
+describe('readActivePiEntries', () => {
+  it('reads only the active client and normalizes the RPC data envelope', async () => {
+    const getEntries = vi.fn(async () => ({ data: { entries: [{ id: 'e1' }], leafId: 'e1' } }))
+    const result = await readActivePiEntries(makeProcessManager({ exited: false, getEntries }), 's1', 'e0')
+    expect(getEntries).toHaveBeenCalledWith('e0')
+    expect(result).toEqual({ entries: [{ id: 'e1' }], leafId: 'e1' })
+  })
+
+  it('does not activate an inactive session', async () => {
+    const getEntries = vi.fn()
+    const pm = { getClient: () => undefined } as unknown as IProcessManager
+    expect(await readActivePiEntries(pm, 's1')).toBeUndefined()
+    expect(getEntries).not.toHaveBeenCalled()
+  })
+
+  it('ignores an exited client', async () => {
+    const getEntries = vi.fn()
+    expect(await readActivePiEntries(makeProcessManager({ exited: true, getEntries }), 's1')).toBeUndefined()
+    expect(getEntries).not.toHaveBeenCalled()
   })
 })

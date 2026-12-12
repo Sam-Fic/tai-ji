@@ -1,8 +1,9 @@
 /**
  * Host commands for the taiji runtime。
  *
- * Registers `/__taiji_get_system_prompt__` (Trace view fetch-current button)
- * and `/__taiji_nav__` (session tree rewind for message revoke).
+ * Registers `/__taiji_get_system_prompt__` (Trace view fetch-current button),
+ * `/__taiji_nav__` (session tree rewind for message revoke) and
+ * `/__taiji_cross_session_send__` (card-09-2: custom_message bridge for send_to_session).
  *
  * [HISTORICAL] The session tree navigation command was removed 2026-08-31:
  * its bridge consumer on the runtime side had been deleted, leaving the
@@ -17,7 +18,130 @@
  * bought nothing but stale-pi-side lists, accepted per ADR-0050 degradation.
  */
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import {
+  assertCrossSessionSendDetails,
+  type CrossSessionSendProducer,
+} from "@zhushanwen/extension-protocol/contracts";
+
+/** 跨会话 custom_message 内部命令名（与 pi-rpc buildInternalCustomMessageParams 的帧串同源）。 */
+const CROSS_SESSION_SEND_COMMAND = "__taiji_cross_session_send__";
+
+/** pi sendCustomMessage 投递模式；nextTurn 不用（无用户下一条消息时永不 drain）。 */
+type CrossSessionSendDeliverAs = "steer" | "followUp";
+
+/** 内部命令载荷：base64(JSON(payload)) 单参解码后的形状。 */
+interface CrossSessionSendPayload {
+  content: string;
+  details: unknown;
+  deliverAs?: CrossSessionSendDeliverAs;
+}
+
+/** base64(JSON) 单参解码；解码/解析失败抛带原因的显式错误。 */
+function decodePayloadJson(encoded: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
+  } catch (error) {
+    throw new Error(
+      `${CROSS_SESSION_SEND_COMMAND} payload must be base64(JSON): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** payload 顶层形状 fail-closed：只收非数组普通对象（有运行时 guard，断言安全）。 */
+function assertPayloadObject(decoded: unknown): Record<string, unknown> {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) {
+    throw new Error(`${CROSS_SESSION_SEND_COMMAND} payload must be a JSON object`);
+  }
+  return decoded as Record<string, unknown>;
+}
+
+/** deliverAs 闭集解析：undefined 直通，闭集外抛显式错误。 */
+function parseDeliverAs(value: unknown): CrossSessionSendDeliverAs | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "steer" && value !== "followUp") {
+    throw new Error(
+      `${CROSS_SESSION_SEND_COMMAND} payload.deliverAs must be "steer" or "followUp" (got ${String(value)})`,
+    );
+  }
+  return value;
+}
+
+/**
+ * base64(JSON(payload)) 单参解码 + fail-closed 形状校验。
+ * base64 避免内容换行/空白破坏 pi 命令的 args 解析（参数原样余串不 trim、不折叠）。
+ * 抛错显式：pi 对 handler 抛错只发 extension error，prompt 仍 resolve，
+ * 调用方按 details.deliveryId 复核（设计 §6）。
+ */
+function parseCrossSessionSendArgs(args: string): CrossSessionSendPayload {
+  const encoded = args.trim();
+  if (encoded === "") {
+    throw new Error(`${CROSS_SESSION_SEND_COMMAND} requires a base64(JSON(payload)) argument`);
+  }
+  const payload = assertPayloadObject(decodePayloadJson(encoded));
+  if (typeof payload.content !== "string") {
+    throw new Error(`${CROSS_SESSION_SEND_COMMAND} payload.content must be a string`);
+  }
+  const deliverAs = parseDeliverAs(payload.deliverAs);
+  return {
+    content: payload.content,
+    details: payload.details,
+    ...(deliverAs !== undefined ? { deliverAs } : {}),
+  };
+}
+
+/** 来源 session id 缺失 sourceLabel 时的短 id 截断长度。 */
+const SOURCE_SESSION_ID_PREFIX_LEN = 8;
+
+/** 来源显示串最大长度（压平空白后截断，防 TUI 标题行过长）。 */
+const SOURCE_LABEL_MAX_CHARS = 200;
+
+/** 来源显示串：details.sourceLabel 优先，缺失/空白回退短 id；压平换行防 TUI 行注入。 */
+function crossSessionSourceLabel(details: CrossSessionSendProducer): string {
+  const raw =
+    typeof details.sourceLabel === "string" && details.sourceLabel.trim() !== ""
+      ? details.sourceLabel
+      : details.sourceSessionId.slice(0, SOURCE_SESSION_ID_PREFIX_LEN);
+  return raw.replace(/\s+/g, " ").slice(0, SOURCE_LABEL_MAX_CHARS);
+}
+
+/** custom message content 防御性转文本（写侧恒 string；数组形态按 text 块拼回）。 */
+function crossSessionMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        const text = (part as { text?: unknown } | null)?.text;
+        return typeof text === "string" ? text : "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+/**
+ * pi TUI 的 custom_message renderer（U2 默认实现）：来源 + 原文，纯文本节点（非 HTML）。
+ * details 不合法 → undefined 走 pi 默认渲染（原文仍可见，不白屏）。
+ */
+export function renderCrossSessionSendMessage(
+  message: { content?: unknown; details?: unknown },
+  _options: unknown,
+  theme: Theme,
+): Text | undefined {
+  let details: CrossSessionSendProducer;
+  try {
+    details = assertCrossSessionSendDetails(message.details);
+  } catch {
+    return undefined;
+  }
+  const source = crossSessionSourceLabel(details);
+  const head = theme.fg("accent", `[来自会话 ${source} 的 agent 消息]`);
+  const body = theme.fg("dim", crossSessionMessageText(message.content));
+  return new Text(`${head}\n${body}`, 0, 0);
+}
 
 /**
  * label 闭集（edit-resend api.md 共享常量节）：与 packages/shared/src/protocol.ts 的
@@ -98,4 +222,43 @@ export function registerHostCommands(pi: ExtensionAPI): void {
       await ctx.navigateTree(entryId, { summarize: false, label });
     },
   });
+
+  // [card-09-2 §3.5] send_to_session 跨会话投递桥：pi 1.8.0 RPC 无 custom message 命令，
+  // runtime 经 client.prompt 发 /__taiji_cross_session_send__ <base64(JSON(payload))>；
+  // 扩展命令在 AgentSession.prompt() 内先于 streaming/模型/压缩检查执行（dist/core/
+  // agent-session.js:1718-1734），handler 直接调 pi.sendMessage 落 custom_message，
+  // 不二次起轮。details 经契约断言 fail-closed（畸形不写 session）。
+  // 出站不传 streamingBehavior：忙时由 pi sendCustomMessage 的 deliverAs 分支处理
+  // （dist/core/agent-session.js:1985-2023；steer / followUp，不用 nextTurn）。
+  pi.registerCommand(CROSS_SESSION_SEND_COMMAND, {
+    description:
+      "Internal: deliver a cross-session agent text as a labeled custom_message (host-triggered by send_to_session)",
+    handler: async (args: string) => {
+      const payload = parseCrossSessionSendArgs(args);
+      let details: CrossSessionSendProducer;
+      try {
+        details = assertCrossSessionSendDetails(payload.details);
+      } catch (error) {
+        throw new Error(
+          `${CROSS_SESSION_SEND_COMMAND} rejected details: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      pi.sendMessage(
+        {
+          customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+          content: payload.content,
+          display: true,
+          details,
+        },
+        { triggerTurn: true, deliverAs: payload.deliverAs },
+      );
+    },
+  });
+
+  // [card-09-2 §3.3 / U2] TUI 可见性增强：来源标注只进 details，不进 content/LLM。
+  // 能力守卫：pi 1.8.0 必有 registerMessageRenderer；缺该方法的旧版/测试替身直接跳过，
+  // 原文仍按 display:true 走默认渲染（不崩扩展装配）。
+  if (typeof pi.registerMessageRenderer === "function") {
+    pi.registerMessageRenderer(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, renderCrossSessionSendMessage);
+  }
 }

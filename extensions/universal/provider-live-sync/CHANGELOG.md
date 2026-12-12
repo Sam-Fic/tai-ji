@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-live-sync
 
+## 0.6.1
+
+### Patch Changes
+
+- ff2ac33ae: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@0.35.0 → @zhushanwen/extension-protocol@0.36.0)
+
 ## 0.6.0
 
 ### Minor Changes

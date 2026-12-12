@@ -21,6 +21,7 @@
       "packages/runtime/src/services/model-service.ts",
       "packages/runtime/src/services/provider-catalog-refresh.ts",
       "packages/runtime/src/services/provider-catalog.ts",
+      "packages/quota-fetchers/src/**",
       "packages/runtime/src/services/provider-config-helper.ts",
       "packages/runtime/src/services/provider-config-ports.ts",
       "packages/runtime/src/services/provider-extra-model-sync.ts",
@@ -42,15 +43,22 @@
       "packages/extension-protocol/src/extensions/model-refresh.ts"
     ],
     "shared": [
+      "packages/shared/src/provider-label.ts",
       "packages/shared/src/provider-store-paths.ts",
       "packages/shared/src/network-proxy.ts",
       "packages/shared/src/provider.ts",
-      "packages/shared/src/retry-rules.ts"
+      "packages/shared/src/retry-rules.ts",
+      "packages/shared/src/record-guards.ts"
     ]
   },
   "tests": [
     "extensions/universal/network-proxy/src/__tests__/network-proxy-shared-parity.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/hot-reload-quota-bundle.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-arm.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-fs.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-protocol-parity.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-store.test.ts",
+    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-protocol-parity.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/retry-classification.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts",
     "extensions/universal/provider-live-sync/src/**",

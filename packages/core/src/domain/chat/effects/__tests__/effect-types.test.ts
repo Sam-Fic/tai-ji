@@ -237,15 +237,17 @@ describe("effects", () => {
       expect('diffStat' in tc).toBe(false)
     })
 
-    it('sealed 检查：finalizeSession 收尾后 text_delta 幂等丢弃（D-010）', () => {
+    it('块闭合检查：message_end 应用（textFinalized）后 text_delta 幂等丢弃（[chat-log T-a2] 换源）', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg('message.message_start', { messageId: 'a1' }))
       dispatchMessageEvent(ctx, SID, msg('message.text_delta', { delta: 'before' }))
-      // 模拟 finalizeSession 把 assistant 改为 complete（sealed）——同 sid 走内层 ref 数组替换
-      const list = getMsgs(ctx)
-      ctx.messages.value.get(SID)!.value = list.map(m => m.role === 'assistant' ? { ...m, status: 'complete' as const } : m)
+      // 权威体应用（块闭合 = textFinalized，见 finalizeRebuiltMessage 规则 2 退役）
+      dispatchMessageEvent(ctx, SID, msg('message.message_end', {
+        messageId: 'a1',
+        entry: { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'before' }], timestamp: 1 } },
+      }))
       dispatchMessageEvent(ctx, SID, msg('message.text_delta', { delta: 'AFTER' }))
-      // 收尾后 delta 被丢弃，content 不变
+      // 闭合后 delta 被丢弃，content 不变（ABC→ABCABC 结构性无效）
       expect(lastAssistant(ctx).content).toBe('before')
     })
 
@@ -427,29 +429,37 @@ describe("effects", () => {
     })
   })
 
-  describe('dispatchMessageEvent message.stream_warn（W2 liveOnly 标记）', () => {
+  // [chat-log T-b2] stream_warn 的 liveOnly 直插点已删除：runtime 在单帧翻译失败点同时产
+  // message.stream_warn 帧（本段保留至后续枝退役）与 message.notice{kind:'stream-warn'} 记录帧，
+  // 投影归 effects/notice-record.ts。本 describe 只保留「非终结」语义断言。
+  describe('dispatchMessageEvent message.stream_warn（非终结提示通道）', () => {
     beforeEach(() => setActivePinia(createPinia()))
 
-    it('stream_warn → system 提示行入消息流 + liveOnly:true（pi 无 entry、重开即消失）', () => {
+    it('stream_warn → 不投影 system 行（投影归 notice 记录）、不 finalizeSession', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg('message.stream_warn', { content: 'pi 静默卡死预警' }))
+      expect(getMsgs(ctx)).toHaveLength(0)
+      expect(ctx.finalizeSession).not.toHaveBeenCalled()
+    })
+
+    it('对应 notice{stream-warn} 记录 → system 提示行入消息流（text 透传）', () => {
+      const ctx = makeCtx()
+      dispatchMessageEvent(ctx, SID, msg('message.notice', { key: 'n-w1', kind: 'stream-warn', text: 'pi 静默卡死预警' }))
       const list = getMsgs(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].role).toBe('system')
       expect(list[0].content).toBe('pi 静默卡死预警')
       expect(list[0].status).toBe('complete')
-      // liveOnly（全仓唯一写入点）：分组层据此归 turn 内 notice（W3 消费），不参与
-      // live≡reload 等价性断言——pi 无对应 entry，直插即本类消息的正确入流路径
-      expect(list[0].liveOnly).toBe(true)
+      // 记录化后不再需要 liveOnly 标记：提示行随 records 回放可达（快照整体替换不抹掉）
+      expect(list[0].liveOnly).toBeUndefined()
     })
 
-    it('payload 无 content → 兜底文案；liveOnly 仍置位', () => {
+    it('notice{stream-warn} 无 text → 兜底文案', () => {
       const ctx = makeCtx()
-      dispatchMessageEvent(ctx, SID, msg('message.stream_warn'))
+      dispatchMessageEvent(ctx, SID, msg('message.notice', { key: 'n-w2', kind: 'stream-warn' }))
       const list = getMsgs(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].content).toBe('长时间无响应')
-      expect(list[0].liveOnly).toBe(true)
     })
 
     it('[MF-1-13] streaming 期到达 → 不 finalizeSession，assistant 保持 streaming，turn 可被后续 complete 正常收尾', () => {
@@ -471,53 +481,6 @@ describe("effects", () => {
     })
   })
 
-  describe('dispatchMessageEvent message.compactionSummary（W6 entry 化——消灭最后一条直插双路径）', () => {
-    beforeEach(() => setActivePinia(createPinia()))
-
-    it('帧 → 构造 compaction entry 喂 applyEntryFrame（与重开 compaction entry 同构）+ overlay system 行', () => {
-      const ctx = makeCtx()
-      dispatchMessageEvent(ctx, SID, msg('message.compactionSummary', {
-        summary: '压缩摘要',
-        tokensBefore: 12345,
-        timestamp: 8000,
-      }))
-      // 喂入点：与文件重放（get_entries → replayEntries）同一个 applyEntry reducer
-      expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
-      const entry = vi.mocked(ctx.applyEntryFrame).mock.calls[0][1] as PiCompactionEntry
-      expect(entry.type).toBe('compaction')
-      expect(entry.id).toMatch(/^cmp-/)
-      expect(entry.summary).toBe('压缩摘要')
-      expect(entry.tokensBefore).toBe(12345)
-      // 帧 timestamp（ms）→ entry ISO（reducer compaction case toMs 往返）
-      expect(entry.timestamp).toBe(new Date(8000).toISOString())
-      // overlay 派生视图：system 压缩行（用户可见行为——live 与重开同款，live≡reload 归一
-      // deep-equal 由 apply-entry-merged.test.ts 的 apply-entry-equivalence 合并节 E4 锁定）
-      const list = getMsgs(ctx)
-      expect(list).toHaveLength(1)
-      expect(list[0]).toMatchObject({
-        role: 'system',
-        content: '压缩摘要',
-        status: 'complete',
-        timestamp: 8000,
-        compactionSummary: { summary: '压缩摘要', tokensBefore: 12345 },
-      })
-    })
-
-    it('帧缺 summary/tokensBefore → entry 不含可选字段，overlay 走 reducer 中文 fallback（W6 由英文占位收敛，与重开一致）', () => {
-      const ctx = makeCtx()
-      dispatchMessageEvent(ctx, SID, msg('message.compactionSummary', {}))
-      expect(ctx.applyEntryFrame).toHaveBeenCalledTimes(1)
-      const entry = vi.mocked(ctx.applyEntryFrame).mock.calls[0][1] as PiCompactionEntry
-      expect(entry.type).toBe('compaction')
-      expect(entry.summary).toBeUndefined()
-      expect(entry.tokensBefore).toBeUndefined()
-      // reducer compaction case 的 fallback：'上下文已压缩'（旧直插路径为英文占位
-      // 'Context compacted'——entry 化后两路径共用 reducer，文案归一）
-      const list = getMsgs(ctx)
-      expect(list[0].content).toBe('上下文已压缩')
-      expect(list[0].compactionSummary).toMatchObject({ summary: undefined, tokensBefore: undefined })
-    })
-  })
 
   describe('dispatchMessageEvent message.branchSummary（D13 renderer-deepening entry 化——fallback 与 reducer 收敛一致）', () => {
     beforeEach(() => setActivePinia(createPinia()))
@@ -1124,7 +1087,7 @@ describe("finalized-rebuild", () => {
   })
 
   describe('message_end(assistant) 定稿权威重建（D3）', () => {
-    it('R1: 基础重建——载荷全文/usage/endedAt 覆写 delta 累积，status 保持 streaming，textFinalized 打标', () => {
+    it('R1: 基础重建——载荷全文/usage/endedAt 覆写 delta 累积，status 按记录派生 complete，textFinalized 打标', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'a-1' }))
       // delta 累积不完整（模拟丢 delta——权威载荷随后校正）
@@ -1142,8 +1105,9 @@ describe("finalized-rebuild", () => {
       expect(m.usage).toEqual({ inputTokens: 400, outputTokens: 500 })
       expect(m.endedAt).toBe(T_LOAD)
       expect(m.textFinalized).toBe(true)
-      // status 不动（规则 2）：sealed guard 与后续消息定位依赖 streaming 态
-      expect(m.status).toBe('streaming')
+      // [chat-log T-a2] status 按记录派生（规则 2 退役）：message_end 应用即终态，与重放侧
+      // buildMessage 同口径；回合级在途由 turnInFlight 承载，不再保持 streaming 到回合级
+      expect(m.status).toBe('complete')
     })
 
     it('R2: 交错多段块序按 parts 下标重建（probe-P2 F5 形态）', () => {
@@ -1436,27 +1400,27 @@ describe("text-finalized", () => {
   }
 
   describe('message_end 文本定稿标记（chat-flow-text-color D1）', () => {
-    it('AC1: assistant end 打标末条 streaming 气泡，status 保持 streaming（sealed guard 依赖）', () => {
+    it('AC1: assistant end 打标定稿气泡，status 按记录派生 complete（[chat-log T-a2] 规则 2 退役）', () => {
       const ctx = makeCtx([streamingBubble('m-1', { content: '已写完的分析' })])
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '已写完的分析'))
       const list = listOf(ctx)
       expect(list).toHaveLength(1)
       expect(list[0].textFinalized).toBe(true)
-      expect(list[0].status).toBe('streaming')
+      expect(list[0].status).toBe('complete')
     })
 
     it('AC2: 两条消息序列——各自在自己的 end 时刻被打标', () => {
       const ctx = makeCtx()
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'm-1' }))
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '第一段'))
-      expect(listOf(ctx)[0]).toMatchObject({ id: 'm-1', textFinalized: true, status: 'streaming' })
+      expect(listOf(ctx)[0]).toMatchObject({ id: 'm-1', textFinalized: true, status: 'complete' })
 
       dispatchMessageEvent(ctx, SID, msg(SID, 'message.message_start', { messageId: 'm-2' }))
       // m-2 start 后、m-2 end 前：m-1 已定稿，m-2 未定稿（无 textFinalized 键）
       expect(listOf(ctx)[1].id).toBe('m-2')
       expect(listOf(ctx)[1]).not.toHaveProperty('textFinalized')
       dispatchMessageEvent(ctx, SID, endFrame('assistant', '第二段'))
-      expect(listOf(ctx)[1]).toMatchObject({ id: 'm-2', textFinalized: true, status: 'streaming' })
+      expect(listOf(ctx)[1]).toMatchObject({ id: 'm-2', textFinalized: true, status: 'complete' })
     })
 
     it('AC3: user role end 不打标', () => {

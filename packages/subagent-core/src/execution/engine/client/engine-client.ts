@@ -41,6 +41,8 @@ import {
   type RequestFrame,
   type SetModelParams,
   type SetModelResult,
+  type SteerParams,
+  type SteerResult,
 } from "@zhushanwen/subagent-engine-sdk";
 
 import { SpawnedChildrenMirror, type MirrorChangeEvent } from "./mirror.ts";
@@ -693,6 +695,16 @@ export class EngineClient {
   async setModel(params: SetModelParams): Promise<SetModelResult> {
     const result = await this.request("setModel", params);
     return result as SetModelResult;
+  }
+
+  /**
+   * [subagent-message-steer] steer 类型化调用点（setModel 同族）：控制范围单请求
+   * （无时间上界）。写入级事实应答（delivered:false 非错误分型）；协议层错误经
+   * error 帧 reject 为 EngineSdkError（声明/实装漂移两型）。
+   */
+  async steer(params: SteerParams): Promise<SteerResult> {
+    const result = await this.request("steer", params);
+    return result as SteerResult;
   }
 
   // ── 收割 / 停机 ──────────────────────────────────────────────────────────

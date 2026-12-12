@@ -29,6 +29,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { MessageBus, topicOf } from './message-bus.js'
+import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
+import { DeltaBatchCoalescer } from './delta-batch-coalescer.js'
+import { ChatLogBusSink } from './chat-log-record-sink.js'
 import type { BusClient } from './types.js'
 
 // ── mock helpers ─────────────────────────────────────────────
@@ -64,6 +67,12 @@ function createMockMessage(
 }
 
 /**
+ * delta 合并批出站 guard 的小阈值（告警 1KB / 截断 8KB——与 outbound-frame-guard.test.ts 同款
+ * 阈值参数化：测试注入小阈值走真实分档逻辑，生产路径用 shared 默认 8MB/32MB）。
+ */
+const DELTA_GUARD_OPTS = { warnBytes: 1024, truncateBytes: 8 * 1024 }
+
+/**
  * 复刻 session-message-handler subscribe case 的 gap 判定表达式（R-03：gap 唯一判定点），
  * 让 bus 层测试可以直接断言 handler 视角的 gap 结论。
  */
@@ -71,6 +80,17 @@ function handlerGapFrom(result: { snapshot: ServerMessage[] }, fromSeq: number):
   const oldestSeq = result.snapshot[0]?.seq ?? 0
   return fromSeq < oldestSeq
 }
+
+describe('C7 dead batch interface retirement', () => {
+  it('重复记录追加、旧 flush 与零调用进度接口不存在', () => {
+    // [chat-log filelog] 记录化接口随日志副本退役：sink 只有观察 / 富化 / 广播三面。
+    expect('append' in ChatLogBusSink.prototype).toBe(false)
+    expect('appendChatLogRecord' in MessageBus.prototype).toBe(false)
+    expect('flushBefore' in DeltaBatchBusAdapter.prototype).toBe(false)
+    expect('offerProgress' in DeltaBatchCoalescer.prototype).toBe(false)
+    expect('unsubscribeBody' in MessageBus.prototype).toBe(false)
+  })
+})
 
 describe('MessageBus', () => {
   // ── TC1：publish 分配 per-session 单调 seq ──────────────────────
@@ -573,7 +593,12 @@ describe('MessageBus', () => {
   })
 
   // ── D5-1：transient 消息无 seq、不入 ring、不推进 seq 计数 ──────────────────────
-  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', () => {
+  // [chat-log perf-batch] delta 类 transient（text_delta / thinking_delta）在缺省 batch 模式下
+  // 被同拍合并成一条 message.delta_batch（拍尾 flush）；其余 transient（terminal.data /
+  // plugin:viewUpdate）仍逐条直传。transient 语义（无 seq / 不入 ring / 不推进计数器）不变。
+  // [chat-log conflation-ack] 消费方先回水位（client.ack → bus.acknowledge）——未追平记录位置时
+  // 批会被扣留合并，故本例在发 delta 前先 ack，验的正是「ack 及时 = 逐批发送、顺序保证不变」。
+  it('D5-1: transient publish sends to subscribers without seq, ring size and seq counter unchanged', async () => {
     const bus = new MessageBus(10)
     const sid = 's1'
     const ws = createMockClient()
@@ -582,26 +607,110 @@ describe('MessageBus', () => {
     // 先发一条 stream（seq=1）建立基线
     bus.publish(sid, createMockMessage('message.message_start', { n: 'base' }))
     expect(JSON.parse(ws.sent[0]).seq).toBe(1)
+    // 消费方回报水位（client.ack）：追平 seq=1 → 后续 delta 批不扣留
+    bus.acknowledge(sid, 1)
 
-    // transient：直传订阅者但无 seq 字段
+    // transient：直传订阅者但无 seq 字段。delta 类被同拍合并——下一条非 delta 帧发布前
+    // 先冲刷待发批（顺序保证），故批帧落在 terminal.data 之前。
     bus.publish(sid, createMockMessage('message.text_delta', { delta: 'tok' }))
     bus.publish(sid, createMockMessage('terminal.data', { chunk: 'out' }))
     bus.publish(sid, createMockMessage('plugin:viewUpdate', { view: 'v' }))
 
     expect(ws.sent).toHaveLength(4)
-    const t1 = JSON.parse(ws.sent[1])
+    const batch = JSON.parse(ws.sent[1])
     const t2 = JSON.parse(ws.sent[2])
     const t3 = JSON.parse(ws.sent[3])
     // transient 消息无 seq 字段（routeInbound 对无 seq 消息直接 dispatch，不做 gap 检测）
-    expect(t1.seq).toBeUndefined()
+    expect(batch.seq).toBeUndefined()
     expect(t2.seq).toBeUndefined()
     expect(t3.seq).toBeUndefined()
-    expect(t1.type).toBe('message.text_delta')
+    expect(batch.type).toBe('message.delta_batch')
+    expect(t2.type).toBe('terminal.data')
 
     // ring 长度不变（transient 不入 ring）、seq 计数不变（transient 不分配）
     const { snapshot, lastSeq } = bus.subscribe(sid, createMockClient())
     expect(snapshot).toHaveLength(1) // 仅基线 stream 消息
     expect(lastSeq).toBe(1) // 3 条 transient 未推进计数器
+  })
+
+  // ── [chat-log conflation-ack] ack 滞后时同块 delta 批被扣留合并（K1 的 bus 级形态）──────
+  it('conflation-ack: 消费方未回水位时同块 delta 批扣留合并，ack 到达后放行一条', async () => {
+    const bus = new MessageBus(10)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 记录帧建立 seq 锚（legacy 已回报水位 0，后续批判为滞后）
+    bus.publish(sid, createMockMessage('message.message_start', { key: 'a-1' }))
+    bus.acknowledge(sid, 0)
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'warm', contentIndex: 0, from: 0, delta: 'warmup' }))
+    await Promise.resolve()
+    const before = ws.sent.length
+    // 三个拍各一条同块 delta（拍界只靠微任务排空，无任何定时器）
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'he' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 2, delta: 'llo' }))
+    await Promise.resolve()
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 5, delta: '!' }))
+    await Promise.resolve()
+    // 三批全部扣留：除基线记录帧外零 delta 出站
+    expect(ws.sent.length).toBe(before)
+    // 消费方追平 → 放行一条，正文 concat
+    bus.acknowledge(sid, 1)
+    expect(ws.sent.length).toBe(before + 1)
+    const frame = JSON.parse(ws.sent[ws.sent.length - 1]!)
+    expect(frame.type).toBe('message.delta_batch')
+    // 合并粒度 = 帧：三条 delta 逐条保留，文本顺序拼接
+    expect(frame.payload.deltas).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 2, text: 'llo' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 5, text: '!' },
+    ])
+  })
+
+  // ── C-comm-14：delta 合并批出站过等价双档判定（dmg-r3-4）───────────────────
+  // 逐条 text_delta / thinking_delta 在 publish 中折算进批即提前 return（不是 wire 帧），
+  // 合并后的 message.delta_batch 由出站单点（sendTo / broadcastLoggedRecord /
+  // broadcastSelective）调用 guardSerializedOutboundFrame 做与 push 主通路同档的字节判定：
+  // ≤告警档放行；告警档~截断档放行 + 哨兵 warn；超截断档整条丢弃（批未登记大字段，miss 语义）。
+  it('dmg-r3-4: 合并 delta 批超告警档 → 8MB 哨兵 warn 且帧照常送达（per-client sendTo 路径）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    // 生产 per-client 路径：先回水位建立背压基线（否则批被 conflation 扣留）
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'y'.repeat(2000) }))
+    await Promise.resolve()
+
+    const batch = ws.sent.map((s) => JSON.parse(s) as ServerMessage).find((f) => f.type === 'message.delta_batch')
+    expect(batch).toBeDefined()
+    expect((batch!.payload as { deltas: Array<{ text: string }> }).deltas[0]!.text).toHaveLength(2000)
+    expect(
+      warn.mock.calls.some(
+        (args) => String(args[0]).includes('[outbound-frame-guard] large outbound push frame (warn)') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
+  })
+
+  it('dmg-r3-4: 合并 delta 批超截断档 → 整条丢弃不发送（per-client sendTo 路径）', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const sid = 's1'
+    const ws = createMockClient()
+    bus.subscribe(sid, ws)
+    bus.acknowledge(sid, 0, ws)
+
+    bus.publish(sid, createMockMessage('message.text_delta', { key: 'a-1', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(ws.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+    expect(
+      error.mock.calls.some(
+        (args) => String(args[0]).includes('dropped oversize outbound push frame') && String(args[0]).includes('message.delta_batch'),
+      ),
+    ).toBe(true)
   })
 
   // ── D5-3/R-03：state+stream 混合 session 正常重连不误报 gap ──────────────────────
@@ -866,5 +975,595 @@ describe('MessageBus', () => {
     expect(s1.stateSnapshot).toHaveLength(1)
     expect(s2.stateSnapshot).toHaveLength(1)
     expect(s1.stateSnapshot[0]).not.toBe(s2.stateSnapshot[0])
+  })
+})
+
+// ── [chat-log] 出站口装配 + body 订阅选择性出站（perf-batch P4，增量覆盖率补齐） ──
+describe('[chat-log] chatLog 出站口与 body 订阅', () => {
+  it('setChatLogFrameObserver / setChatLogFrameEnricher 注入生效：notice 帧经观察口与富化口', () => {
+    const bus = new MessageBus()
+    const observer = vi.fn()
+    const enricher = vi.fn()
+    bus.setChatLogFrameObserver(observer)
+    bus.setChatLogFrameEnricher(enricher)
+
+    bus.publish('sid-log', createMockMessage('message.notice', { key: 'n-1', kind: 'turn-stopped' }))
+
+    expect(observer).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+    expect(enricher).toHaveBeenCalledWith('sid-log', expect.objectContaining({ type: 'message.notice' }))
+  })
+
+  it('subscribeBody 后 thinking delta 按连接选择性出站（批帧携带订阅块；transient 不占 seq）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-body', client)
+    bus.subscribeBody('sid-body', client, 'msg-1', 3)
+    // 引导位（ADR-0206 ③）：从未 ack 的连接按扣留处理——本例验的是 body 订阅分化，先回水位放行
+    bus.acknowledge('sid-body', 0, client)
+
+    bus.publish('sid-body', createMockMessage('message.thinking_delta', { key: 'msg-1', contentIndex: 3, delta: '思' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: unknown[] }).deltas).toHaveLength(1)
+    expect(bus.lastSeq('sid-body')).toBe(0)
+  })
+})
+
+describe('[chat-log] legacy 会话级 ack + body 订阅选择性广播', () => {
+  it('ack 追平后 legacy 批走按连接挑帧广播（broadcastSelective）', async () => {
+    const bus = new MessageBus()
+    const client = createMockClient()
+    bus.subscribe('sid-legacy', client)
+    bus.subscribeBody('sid-legacy', client, 'msg-7', 1)
+    // 会话级 ack（无 client）= legacy 背压簿记：everAcked 置位，拍尾不再扣留
+    bus.acknowledge('sid-legacy', 100)
+
+    bus.publish('sid-legacy', createMockMessage('message.thinking_delta', { key: 'msg-7', contentIndex: 1, delta: '想' }))
+    await Promise.resolve()
+
+    expect(client.sent).toHaveLength(1)
+    const frame = JSON.parse(client.sent[0]!) as ServerMessage
+    expect(frame.type).toBe('message.delta_batch')
+    expect((frame.payload as { deltas?: Array<{ text?: string }> }).deltas?.map((d) => d.text)).toEqual(['想'])
+  })
+
+  it('dmg-r3-4: legacy 全量广播段（broadcastLoggedRecord）同样过双档判定——超截断档不发', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-drop', client)
+    // 会话级 ack（无 client）= legacy 全量广播路径（chat-log-record-sink.broadcastLoggedRecord）
+    bus.acknowledge('sid-legacy-drop', 0)
+
+    bus.publish('sid-legacy-drop', createMockMessage('message.text_delta', { key: 'msg-9', contentIndex: 0, from: 0, delta: 'z'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+  })
+
+  it('dmg-r3-4: legacy body 订阅分化路径（broadcastSelective）同样过双档判定——超截断档不发给该连接', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bus = new MessageBus(10, DELTA_GUARD_OPTS)
+    const client = createMockClient()
+    bus.subscribe('sid-legacy-selective', client)
+    bus.subscribeBody('sid-legacy-selective', client, 'msg-8', 0)
+    bus.acknowledge('sid-legacy-selective', 0)
+
+    bus.publish('sid-legacy-selective', createMockMessage('message.thinking_delta', { key: 'msg-8', contentIndex: 0, from: 0, delta: 'w'.repeat(9000) }))
+    await Promise.resolve()
+
+    expect(client.sent.filter((s) => (JSON.parse(s) as ServerMessage).type === 'message.delta_batch')).toHaveLength(0)
+  })
+})
+
+// ── delta-batch-coalescer（并入自 src/services/message-bus/__tests__/delta-batch-coalescer.test.ts）──
+//
+// delta 同拍合并器单测（chat-log perf-batch 枝 design.md 契约要点 5 + conflation-ack 枝 K1）。
+// test-growth files 棘轮并簇并入（宿主 = MessageBus 单元文件：合并器是 message-bus 出站层
+// 组件，DeltaBatchCoalescer 本就由本文件 import）。零 vi.mock / 零 hook / 零 env 直写，
+// 无互斥冲突；重名顶层标识符按 _mN 惯例加 coalescer 前缀。
+//
+// 覆盖（↔ 实现位置）：
+// - 同拍多条 delta 合成一帧（`from` = 块内绝对偏移；一批 = 一帧）
+// - flush 由 queueMicrotask 驱动（同步段内不发送；无任何 timer）
+// - `flushBefore` 顺序保证：非 delta 帧发布前先冲刷待发批
+// - 多块 / 多消息在一帧内各成一个 delta 条目
+// - body 订阅分化：无订阅 → 单 payload；有订阅 → 订阅者收全量、未订阅者只收 text + progress
+// - 空 delta 不成帧（无内容可送）
+// - dispose 丢弃待发批
+// - [conflation-ack] ack 滞后时同块多批合并为一帧；ack 追平即放行；ack 及时逐批发送
+// - [conflation-ack] 引导位：从未 ack 的消费方扣留、首条 ack 到达即放行（生产连接与 legacy 同口径）
+// - [conflation-ack] 权威体（block_end / message_end）超前时扣留批作废
+
+interface CoalescerRecorder { // oe-exempt:20261130:framework:ports/DI 契约接口先立、单实现常态（oe-assert.sh 头部指引：本仓类型契约先行）
+  broadcast: string[]
+  selective: Array<{ pick: (c: object) => ServerMessage }>
+  targeted: Array<{ client: object; frame: ServerMessage }>
+  observed: string[]
+}
+
+function makeCoalescerHost(epoch = 3, seq = 0) {
+  const rec: CoalescerRecorder = { broadcast: [], selective: [], targeted: [], observed: [] }
+  const host = {
+    broadcast: (sid: string, frame: ServerMessage) => { rec.broadcast.push(frame.type) },
+    broadcastSelective: (sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
+    sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
+    observe: (sid: string, frame: ServerMessage) => { rec.observed.push(frame.type) },
+    subscribersOf: () => [] as object[],
+    seqOf: () => seq,
+  }
+  return { host, rec }
+}
+
+/** 微任务排空（同拍合并的 flush 时机；不用 timer）。 */
+const drainCoalescer = async () => { for (let i = 0; i < 4; i++) await Promise.resolve() }
+
+function coalescerTextDelta(key: string, from: number, text: string) {
+  return { key, contentIndex: 0, type: 'text' as const, from, text }
+}
+
+describe('DeltaBatchCoalescer 同拍合并', () => {
+  it('同拍多条 delta 合成一帧，from = 块内绝对偏移', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'he'))
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'llo'))
+    // 同步段内不出站（拍尾才 flush）
+    expect(rec.broadcast).toEqual([])
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+    expect(rec.observed).toEqual(['message.delta_batch'])
+  })
+
+  it('flushBefore 顺序保证：非 delta 帧前先冲刷', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    c.flushBefore('s1')
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+    await drainCoalescer()
+    // 已冲刷：拍尾不再重复发
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+  })
+
+  it('空 delta 不成帧', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', coalescerTextDelta('a-1', 0, ''))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+  })
+
+  it('dispose 丢弃待发批', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    c.dispose('s1')
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+  })
+
+  it('thinking 块带 progress chip；body 订阅分化 payload', async () => {
+    const wsA = { id: 'ws-a' }
+    const wsB = { id: 'ws-b' }
+    const subscribers = new Set<object>([wsA, wsB])
+    const rec = { broadcast: [] as string[], selective: [] as Array<{ pick: (c: object) => ServerMessage }>, targeted: [] as Array<{ client: object; frame: ServerMessage }>, observed: [] as string[] }
+    const host = {
+      broadcast: () => { rec.broadcast.push('single') },
+      broadcastSelective: (_sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
+      observe: () => { rec.observed.push('observed') },
+      subscribersOf: () => subscribers,
+      seqOf: () => 0,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.subscribeBody('s1', wsA, 'a-1', 0)
+    // 两个连接各自建立并回报订阅基线；本验证的是 body 订阅分化（未 ack 连接按引导位扣留）。
+    c.registerSubscriber('s1', wsA, 0)
+    c.registerSubscriber('s1', wsB, 0)
+    c.acknowledge('s1', 0, wsA)
+    c.acknowledge('s1', 0, wsB)
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
+    c.offer('s1', coalescerTextDelta('a-1', 5, 'say'))
+    await drainCoalescer()
+    // 每连接只收到自己的帧，body 过滤仍按目标连接计算。
+    expect(rec.broadcast).toEqual([])
+    expect(rec.selective).toEqual([])
+    expect(rec.targeted).toHaveLength(2)
+    const forSubscriber = rec.targeted.find((t) => t.client === wsA)!.frame as { payload: { deltas?: unknown[]; progress?: unknown[] } }
+    const forOther = rec.targeted.find((t) => t.client === wsB)!.frame as { payload: { deltas?: unknown[]; progress?: unknown[] } }
+    expect(forSubscriber.payload.deltas).toHaveLength(2)
+    expect(forOther.payload.deltas).toHaveLength(1)
+    expect(forOther.payload.deltas?.[0]).toMatchObject({ type: 'text' })
+    // 两侧都带进度 chip（思考块的 chars）
+    expect(forSubscriber.payload.progress).toEqual([{ key: 'a-1', contentIndex: 0, bytes: 5, chars: 5 }])
+    expect(forSubscriber.payload.deltas).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 5, text: 'say' },
+    ])
+    expect(forOther.payload.progress).toHaveLength(1)
+  })
+
+  it('不同 key 不共享 body 订阅', async () => {
+    const wsA = { id: 'ws-a' }
+    const subscribers = new Set<object>([wsA])
+    const rec = { broadcast: [] as string[], selective: [] as unknown[], targeted: [] as ServerMessage[], observed: [] as string[] }
+    const host = {
+      broadcast: () => { rec.broadcast.push('single') },
+      broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.selective.push(pick(wsA)) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.targeted.push(frame) },
+      observe: () => {},
+      subscribersOf: () => subscribers,
+      seqOf: () => 0,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.subscribeBody('s1', wsA, 'a-1', 0)
+    c.registerSubscriber('s1', wsA, 0)
+    c.acknowledge('s1', 0, wsA)
+    c.offer('s1', { key: 'a-2', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
+    await drainCoalescer()
+    expect(rec.targeted).toHaveLength(1)
+    expect(rec.targeted[0]!.payload).not.toHaveProperty('deltas')
+  })
+
+  it('无 body subscription 时所有连接收到完整 thinking delta', async () => {
+    const a = { id: 'a' }; const b = { id: 'b' }
+    const targeted: Array<{ client: object; frame: ServerMessage }> = []
+    const host = {
+      broadcast: () => { throw new Error('per-client path must not broadcast') },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
+      broadcastSelective: () => { throw new Error('selective path not expected') },
+      observe: () => {}, subscribersOf: () => [a, b], seqOf: () => 0,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.registerSubscriber('s1', a, 0)
+    c.registerSubscriber('s1', b, 0)
+    c.acknowledge('s1', 0, a)
+    c.acknowledge('s1', 0, b)
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' })
+    await drainCoalescer()
+    for (const client of [a, b]) {
+      const frames = targeted.filter((t) => t.client === client).map((t) => t.frame)
+      expect(coalescerBatchDeltas(frames)).toEqual([{ key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'think' }])
+    }
+  })
+
+  it('无订阅时单 payload 快路（w09 TC-V1：一帧一次 stringify）', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+    expect(rec.selective).toEqual([])
+  })
+})
+
+// ── [chat-log conflation-ack] ack 滞后合并（K1）────────────────────────────
+//
+// 判据 = ack 事实（`ackedWatermark < seqAt`），零定时器：合并的发起是「新批产生而消费方
+// 未追平」，解除是「ack 到达」。用例里三次 offer 之间只 await 微任务排空（同拍合并的拍界），
+// 不引入任何时钟等待。
+
+/** 扣留用例的宿主：记帧本体（不止类型），恒有一个订阅者（无订阅者时无合并对象）。 */
+function makeConflationHost(seq = 1) {
+  const ws = { id: 'ws-conflation' }
+  const rec = { frames: [] as ServerMessage[] }
+  const host = {
+    broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
+    sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
+    broadcastSelective: (_sid: string, pick: (client: object) => ServerMessage) => { rec.frames.push(pick(ws)) },
+    observe: () => {},
+    subscribersOf: () => [ws],
+    seqOf: () => seq,
+  }
+  const primeLegacy = (c: DeltaBatchCoalescer) => {
+    c.acknowledge('s1', 0)
+    c.offer('s1', coalescerTextDelta('warm', 0, 'warmup'))
+    c.flush('s1')
+    rec.frames.length = 0
+  }
+  return { host, rec, ws, primeLegacy }
+}
+
+/** 取出发过的 delta_batch 帧的 deltas 段（wire 形状）。 */
+function coalescerBatchDeltas(frames: readonly ServerMessage[]): Array<{ key: string; contentIndex: number; type: string; from: number; text: string }> {
+  const out: Array<{ key: string; contentIndex: number; type: string; from: number; text: string }> = []
+  for (const frame of frames) {
+    if (frame.type !== 'message.delta_batch') continue
+    for (const d of (frame.payload as { deltas?: unknown[] }).deltas ?? []) {
+      out.push(d as { key: string; contentIndex: number; type: string; from: number; text: string })
+    }
+  }
+  return out
+}
+
+describe('C8 connection-scoped ack', () => {
+  function harness(seq = 1) {
+    const a = { id: 'a' }; const b = { id: 'b' }
+    const subscribers = new Set<object>([a, b])
+    const targeted: Array<{ client: object; frame: ServerMessage }> = []
+    const broadcast: ServerMessage[] = []
+    const host = {
+      broadcast: (_sid: string, frame: ServerMessage) => { broadcast.push(frame) },
+      sendTo: (_sid: string, client: object, frame: ServerMessage) => { targeted.push({ client, frame }) },
+      broadcastSelective: () => { throw new Error('per-client path must not broadcast') },
+      observe: () => {}, subscribersOf: () => subscribers, seqOf: () => seq,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    const forClient = (client: object) => targeted.filter((t) => t.client === client).map((t) => t.frame)
+    return { a, b, subscribers, targeted, broadcast, host, c, forClient }
+  }
+
+  it('引导位：B 从未 ack 时扣留、首条 ack 到达即放行；A 的 ack 不改变 B 的交付', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'A'))
+    await drainCoalescer()
+    expect(coalescerBatchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A'])
+    // B 从未实际 ack = 无证据表明它在跟（注册基线只记水位，不冒充 ack）→ 引导位扣留。
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.a)
+    expect(h.forClient(h.b)).toEqual([])
+    // B 首条 ack 追平扣留起点（seqAt 1）→ 放行扣留批。
+    h.c.acknowledge('s1', 1, h.b)
+    expect(coalescerBatchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A'])
+    h.c.offer('s1', coalescerTextDelta('a-1', 1, 'B'))
+    await drainCoalescer()
+    expect(coalescerBatchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(coalescerBatchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['A', 'B'])
+    expect(h.broadcast).toEqual([])
+  })
+
+  it('B 首次 ack 后只按自己的滞后水位扣留，并由自己的后续 ack 释放', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    // 先建立各自 ack 基线（B 停在 0）：warmup 实时出站，后续批才进入「B 滞后」判据。
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'warmup'))
+    await drainCoalescer()
+    h.targeted.length = 0
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'held-B'))
+    await drainCoalescer()
+    expect(coalescerBatchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B'])
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.a)
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.b)
+    expect(coalescerBatchDeltas(h.forClient(h.b)).map((d) => d.text)).toEqual(['held-B'])
+  })
+
+  it('B 退订只删除 B 的 held，A 后续无 held 且不滞后时立即收批', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'warmup'))
+    await drainCoalescer()
+    h.targeted.length = 0
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'held-B'))
+    await drainCoalescer()
+    h.c.acknowledge('s1', 1, h.a)
+    h.subscribers.delete(h.b)
+    h.c.subscribersChanged('s1')
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.offer('s1', coalescerTextDelta('a-1', 7, 'live-A'))
+    await drainCoalescer()
+    expect(coalescerBatchDeltas(h.forClient(h.a)).map((d) => d.text)).toEqual(['held-B', 'live-A'])
+  })
+
+
+  it('4096 条上限按连接计：B 的积压不得挤占 A 的实时出站', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 1, h.a)
+    h.c.acknowledge('s1', 0, h.b)
+    h.c.offer('s1', coalescerTextDelta('warm', 0, 'warmup'))
+    await drainCoalescer()
+    h.targeted.length = 0
+    for (let i = 0; i < 4097; i += 1) h.c.offer('s1', coalescerTextDelta('b-1', i, 'x'))
+    h.c.offer('s1', coalescerTextDelta('b-2', 0, 'newest'))
+    await drainCoalescer()
+    expect(coalescerBatchDeltas(h.forClient(h.a))).toHaveLength(4098)
+    const stateOf = (client: object) => (h.c as unknown as {
+      conflation: Map<string, Map<object, { held?: { entryCount: number } }>>
+    }).conflation.get('s1')!.get(client)!
+    expect(stateOf(h.a).held).toBeUndefined()
+    expect(stateOf(h.b).held?.entryCount).toBe(1)
+  })
+
+  it('权威体只按对应连接的水位回收 held', async () => {
+    const h = harness()
+    h.c.registerSubscriber('s1', h.a, 0)
+    h.c.registerSubscriber('s1', h.b, 0)
+    h.c.acknowledge('s1', 0, h.a)
+    h.c.acknowledge('s1', 0, h.b)
+    h.c.offer('s1', coalescerTextDelta('warm', 0, 'warmup'))
+    await drainCoalescer()
+    h.targeted.length = 0
+    h.c.offer('s1', coalescerTextDelta('a-1', 0, 'A'))
+    h.c.offer('s1', coalescerTextDelta('b-1', 0, 'B'))
+    await drainCoalescer()
+    h.c.reclaimAuthoritative('s1', { type: 'message.block_end', seq: 1, payload: { sessionId: 's1', key: 'a-1', contentIndex: 0, type: 'text' } } as ServerMessage)
+    h.c.acknowledge('s1', 1, h.a)
+    expect(coalescerBatchDeltas(h.forClient(h.a))).toEqual([{ key: 'b-1', contentIndex: 0, type: 'text', from: 0, text: 'B' }])
+    expect(h.forClient(h.b)).toEqual([])
+    h.c.acknowledge('s1', 1, h.b)
+    expect(coalescerBatchDeltas(h.forClient(h.b))).toEqual([{ key: 'b-1', contentIndex: 0, type: 'text', from: 0, text: 'B' }])
+  })
+})
+
+describe('DeltaBatchCoalescer ack 滞后合并', () => {
+  it('ack 滞后：同块 3 批合并为 1 帧，各条 from 保持、文本顺序拼接', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'he'))
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'llo'))
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 5, '!'))
+    await drainCoalescer()
+    // 消费方未回水位（ackedWatermark 0 < seqAt 1）→ 三批全部扣留，零出站
+    expect(rec.frames).toEqual([])
+    c.acknowledge('s1', 1)
+    // 追平扣留起点 → 放行一帧；帧内三条 delta 逐条保留（合并粒度 = 帧，见 HeldBatch 注释）
+    expect(rec.frames).toHaveLength(1)
+    expect(rec.frames[0]!.type).toBe('message.delta_batch')
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 2, text: 'llo' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 5, text: '!' },
+    ])
+    // 文本顺序拼接与逐批到达逐字相等（消费方按 block.len === from 门控落地）
+    expect(coalescerBatchDeltas(rec.frames).map((d) => d.text).join('')).toBe('hello!')
+  })
+
+  it('ack 部分追平不放行：水位仍低于扣留起点时继续扣留', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(5)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    await drainCoalescer()
+    c.acknowledge('s1', 4)
+    expect(rec.frames).toEqual([])
+    c.acknowledge('s1', 5)
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([{ key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'x' }])
+  })
+
+  it('ack 及时：每批追平后逐批发送，不合块', async () => {
+    const { host, rec } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'he'))
+    c.acknowledge('s1', 1)
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'llo'))
+    c.acknowledge('s1', 1)
+    await drainCoalescer()
+    expect(rec.frames).toHaveLength(2)
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 2, text: 'llo' },
+    ])
+  })
+
+  it('水位未变（纯文本流式期）不扣留：seqAt ≤ ackedWatermark 即逐批发送', async () => {
+    const { host, rec } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    c.acknowledge('s1', 1)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'a'))
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 1, 'b'))
+    await drainCoalescer()
+    expect(rec.frames).toHaveLength(2)
+  })
+
+  it('扣留期间记录帧即时出站：合并不延迟记录，放行后 delta 批紧随其后', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'he'))
+    await drainCoalescer()
+    expect(rec.frames).toEqual([])
+    // 记录帧（block_end）在扣留期间照常出站——不参与合并、不被延迟
+    host.broadcast('s1', { type: 'message.block_end', payload: { sessionId: 's1' } } as ServerMessage)
+    expect(rec.frames.map((f) => f.type)).toEqual(['message.block_end'])
+    // ack 到达后放行：迟到的 delta 批由消费方块闭合门丢弃（不丢字、不重复）
+    c.acknowledge('s1', 1)
+    expect(rec.frames.map((f) => f.type)).toEqual(['message.block_end', 'message.delta_batch'])
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([{ key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'he' }])
+  })
+
+  it('已 ack 过且上一条批已 ack → 逐批发送（健康消费方不被回路延迟误判）', async () => {
+    // P1 真机形态：消费方已回报到 seq 8，随后 message_start 占 seq 9、整回合 delta 同拍倾泻。
+    // 若判据看「当前批 seqAt > acked」，健康消费方也会因 ack 回路未到被逐拍扣留、整回合合成
+    // 一两条（P1 实测 refAssignmentsPer100Deltas 1.4 → 50）。精确判据看「上一条批是否已 ack」。
+    let seq = 8
+    const ws = { id: 'ws-conflation' }
+    const rec = { frames: [] as ServerMessage[] }
+    const host = {
+      broadcast: (_sid: string, frame: ServerMessage) => { rec.frames.push(frame) },
+      sendTo: (_sid: string, _client: object, frame: ServerMessage) => { rec.frames.push(frame) },
+      broadcastSelective: () => { throw new Error('selective path not expected') },
+      observe: () => {},
+      subscribersOf: () => [ws],
+      seqOf: () => seq,
+    }
+    const c = new DeltaBatchCoalescer(host)
+    c.acknowledge('s1', 8) // 订阅收敛点的基线回报
+    seq = 9
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'think'))
+    await drainCoalescer()
+    expect(rec.frames).toHaveLength(1) // 上一条批不存在 → 不扣留
+    seq = 10 // 期间发布了 block_end 记录（seq 10），消费方还没轮到回报它
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'say'))
+    await drainCoalescer()
+    expect(rec.frames).toHaveLength(1) // 上一条批（seq 9）已被 ack(8)? 否——9 > 8 → 扣留
+    c.acknowledge('s1', 9)
+    expect(rec.frames).toHaveLength(1) // 水位 9 < 扣留起点 10 → 继续扣留
+    c.acknowledge('s1', 10)
+    expect(rec.frames).toHaveLength(2) // 追平 → 放行一条
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'think' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'say' },
+    ])
+  })
+
+  it('同块多条被扣留后放行成一帧（≥2 条未发即合并；条目逐条保留）', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    // legacy 已回报水位 0，上一条批 seq 1 未追平 → 后续批扣留。
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'he'))
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 2, 'llo'))
+    await drainCoalescer()
+    c.offer('s1', coalescerTextDelta('a-1', 5, '!'))
+    await drainCoalescer()
+    expect(rec.frames).toEqual([])
+    c.acknowledge('s1', 1)
+    expect(rec.frames).toHaveLength(1)
+    expect(coalescerBatchDeltas(rec.frames).map((d) => d.text).join('')).toBe('hello!')
+  })
+
+
+  it('dispose 丢弃扣留批（session 清场）', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    await drainCoalescer()
+    c.dispose('s1')
+    c.acknowledge('s1', 1)
+    expect(rec.frames).toEqual([])
+  })
+
+  it('多块扣留放行成一帧：各块一条 concat delta', async () => {
+    const { host, rec, ws, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host)
+    primeLegacy(c)
+    c.subscribeBody('s1', ws, 'a-1', 0)
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'th1' })
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'tx1'))
+    await drainCoalescer()
+    c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 3, text: 'th2' })
+    c.offer('s1', coalescerTextDelta('a-1', 3, 'tx2'))
+    await drainCoalescer()
+    c.acknowledge('s1', 1)
+    expect(rec.frames).toHaveLength(1)
+    expect(coalescerBatchDeltas(rec.frames)).toEqual([
+      { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 'th1' },
+      { key: 'a-1', contentIndex: 0, type: 'thinking', from: 3, text: 'th2' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 0, text: 'tx1' },
+      { key: 'a-1', contentIndex: 0, type: 'text', from: 3, text: 'tx2' },
+    ])
   })
 })

@@ -11,7 +11,8 @@
 // tokenCreatedAt 无 runtime 下发信号——不显示（没有事实源的字段显示即造假，§6.11 裁决）。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { SegmentedControl, type SegmentedOption } from '@taiji/ui'
+import { X } from '@lucide/vue'
+import { Button, SegmentedControl, type SegmentedOption } from '@taiji/ui'
 import {
   applyMobilePrefs,
   connectedSince,
@@ -20,6 +21,8 @@ import {
   saveMobilePrefs,
   type MobilePrefs,
 } from '../shell/app-runtime'
+import { goBackFromDetail } from '../shell/route'
+import { showToast } from '../shell/toast'
 
 const { t } = useI18n()
 
@@ -43,11 +46,14 @@ onMounted(() => {
 async function onThemeChange(theme: string): Promise<void> {
   prefs.value = await saveMobilePrefs({ theme: theme as MobilePrefs['theme'] })
   applyMobilePrefs(prefs.value)
+  // §17.4 低风险成功反馈：偏好落盘 + 槽位已应用后确认（saveMobilePrefs resolve = 写成功）
+  showToast(t('mobile.toast.themeApplied'))
 }
 
 async function onFontSizeChange(size: string): Promise<void> {
   prefs.value = await saveMobilePrefs({ fontSize: size as MobilePrefs['fontSize'] })
   applyMobilePrefs(prefs.value)
+  showToast(t('mobile.toast.fontApplied'))
 }
 
 const THEME_OPTIONS: SegmentedOption[] = [
@@ -63,6 +69,10 @@ const FONT_SIZE_OPTIONS: SegmentedOption[] = [
 
 // ── 连接信息段（客户端派生）────────────────────────────────────────────
 
+// 应用版本（spec §9.4.1-4 + D10：来源必须真实——vite define 构建期注入 apps/electron
+// package.json version（单一版本源，桌面 renderer 同款）；无来源则省略字段——typeof 守卫
+// 使 define 缺失环境（单测 happy-dom）走省略分支，不假常量）
+const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : ''
 const host = location.host
 const networkKind = networkKindFromHost(location.hostname)
 
@@ -92,10 +102,25 @@ const connectedText = computed(() =>
 </script>
 
 <template>
+  <!-- 顶部不再扣除 safe-area-top（P3-6 双扣修复）：壳根 App.vue 已统一 pt-[var(--safe-area-top)]，
+       本屏内容区只留页边距 -->
   <main
-    class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-[var(--m-gutter)] pt-[calc(var(--safe-area-top)+var(--m-gutter))]"
+    class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-[var(--m-gutter)]"
     data-testid="settings-screen"
   >
+    <!-- 页头右上关闭出口（spec §10.2：退出设置回会话列表，popstate 单点——系统返回/侧滑同语义） -->
+    <div class="flex shrink-0 items-center justify-end">
+      <Button
+        variant="ghost"
+        size="icon-44"
+        data-testid="settings-close"
+        :aria-label="t('mobile.settings.close')"
+        :title="t('mobile.settings.close')"
+        @click="goBackFromDetail()"
+      >
+        <X class="size-5" />
+      </Button>
+    </div>
     <!-- 外观段 -->
     <section class="flex flex-col gap-3" data-testid="settings-appearance">
       <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
@@ -143,6 +168,28 @@ const connectedText = computed(() =>
         <span class="text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="settings-connected-duration">
           {{ connectedText }}
         </span>
+      </div>
+    </section>
+
+    <!-- 能力边界段（r2-s3 G5，spec §9.4.1-3：说明保留桌面端的能力，不提供跳转假入口） -->
+    <section class="flex flex-col gap-2" data-testid="settings-capability">
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.capability') }}
+      </h2>
+      <p class="text-[length:var(--m-text-sub)] leading-relaxed text-neutral-mid" data-testid="settings-capability-text">
+        {{ t('mobile.settings.capabilityText') }}
+      </p>
+    </section>
+
+    <!-- 关于段（r2-s3 G5，spec §9.4.1-4：版本来源真实（vite define __APP_VERSION__，桌面
+         UpdateButton 同款）；无来源则省略字段——构建 define 恒在，来源恒真实） -->
+    <section class="flex flex-col gap-2" data-testid="settings-about">
+      <h2 class="text-[length:var(--m-text-title)] font-semibold text-neutral-fg">
+        {{ t('mobile.settings.about') }}
+      </h2>
+      <div v-if="appVersion !== ''" class="flex items-center justify-between gap-4">
+        <span class="text-[length:var(--m-text-body)] text-neutral-fg">{{ t('mobile.settings.appVersion') }}</span>
+        <span class="text-[length:var(--m-text-sub)] text-neutral-mid" data-testid="settings-app-version">{{ appVersion }}</span>
       </div>
     </section>
   </main>

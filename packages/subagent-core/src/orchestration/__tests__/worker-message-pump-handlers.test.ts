@@ -37,7 +37,7 @@ import {
   finalizeRun,
   noteRebuiltSettlement,
 } from "../terminal-actions.ts";
-import { doneReasonToRunOutcome } from "../run-events.ts";
+import { doneReasonToRunOutcome, type WorkflowRunEvent } from "../run-events.ts";
 import { Budget } from "../models/budget.ts";
 import { RunRuntime } from "../models/run-runtime.ts";
 import { Trace } from "../models/trace.ts";
@@ -789,6 +789,123 @@ describe("dispatchAgentCall 落 ask 事件（dispatched + settled）", () => {
     // journal 无 run-settled；核心断言 = 无 agent-settled 迟到帧）
     expect(events.some((e) => e.type === "agent-settled")).toBe(false);
   });
+
+  // [运行时事实字段，阶段 0] agent-call 消息 → agent-started 帧的调用点坐标 / agent 模板路径透传
+  function agentStartedOf(events: readonly WorkflowRunEvent[]): Extract<WorkflowRunEvent, { type: "agent-started" }> {
+    const frame = events.find((e): e is Extract<WorkflowRunEvent, { type: "agent-started" }> => e.type === "agent-started");
+    if (frame === undefined) throw new Error("agent-started frame missing");
+    return frame;
+  }
+
+  it("[运行时事实字段] agent-call 携带合法 callSite / dispatchChain + opts.agent → 帧落 callSite / dispatchChain / agentRef", async () => {
+    const run = makeRealRunEv("wf-ev-callsite");
+    await dispatchRunCreated(run);
+    const deps = makeDeps();
+    deps.runner.run = vi.fn(async () =>
+      ({ content: "ok", durationMs: 1, toolCalls: [] }) as AgentResult,
+    );
+    const handlers: WorkerHandlers = {
+      onMessage: vi.fn(async () => {}),
+      onError: vi.fn(async () => {}),
+      onExit: vi.fn(async () => {}),
+    };
+
+    await handleWorkerMessage(
+      run,
+      {
+        type: "agent-call",
+        callId: 5,
+        opts: { prompt: "p", description: "reviewer", agent: "/agents/reviewer.md" },
+        callSite: { line: 12, column: 9 },
+        dispatchChain: [{ line: 12, column: 9 }, { line: 40, column: 3 }],
+      },
+      deps,
+      handlers,
+    );
+    await flushMicrotasks(20);
+
+    const started = agentStartedOf(await scanRunEvents("wf-ev-callsite"));
+    expect(started).toMatchObject({
+      taskIndex: 5,
+      agentName: "reviewer",
+      callSite: { line: 12, column: 9 },
+      dispatchChain: [{ line: 12, column: 9 }, { line: 40, column: 3 }],
+      agentRef: "/agents/reviewer.md",
+    });
+  });
+
+  it("[运行时事实字段] IPC 形状守卫：畸形 callSite 丢弃字段不拒派发；chain 含畸形元素整链丢弃而合法 callSite 独立保留", async () => {
+    const handlers: WorkerHandlers = {
+      onMessage: vi.fn(async () => {}),
+      onError: vi.fn(async () => {}),
+      onExit: vi.fn(async () => {}),
+    };
+    // ① callSite 非数值坐标 → 丢弃；派发照常（agent-started + agent-settled 两帧都在）
+    const malformed = makeRealRunEv("wf-ev-callsite-bad");
+    await dispatchRunCreated(malformed);
+    const depsA = makeDeps();
+    depsA.runner.run = vi.fn(async () =>
+      ({ content: "ok", durationMs: 1, toolCalls: [] }) as AgentResult,
+    );
+    await handleWorkerMessage(
+      malformed,
+      { type: "agent-call", callId: 1, opts: { prompt: "p" }, callSite: { line: "12", column: 9 } },
+      depsA,
+      handlers,
+    );
+    await flushMicrotasks(20);
+    const eventsA = await scanRunEvents("wf-ev-callsite-bad");
+    expect(eventsA.map((e) => e.type)).toEqual(["run-created", "agent-started", "agent-settled"]);
+    expect(agentStartedOf(eventsA)).not.toHaveProperty("callSite");
+
+    // ② chain 含 0 / 负坐标 → 整链丢弃（半截链会把匹配引到错误调用点）；callSite 独立保留
+    const partial = makeRealRunEv("wf-ev-callsite-partial");
+    await dispatchRunCreated(partial);
+    const depsB = makeDeps();
+    depsB.runner.run = vi.fn(async () =>
+      ({ content: "ok", durationMs: 1, toolCalls: [] }) as AgentResult,
+    );
+    await handleWorkerMessage(
+      partial,
+      {
+        type: "agent-call",
+        callId: 1,
+        opts: { prompt: "p" },
+        callSite: { line: 12, column: 9 },
+        dispatchChain: [{ line: 12, column: 9 }, { line: 0, column: 3 }],
+      },
+      depsB,
+      handlers,
+    );
+    await flushMicrotasks(20);
+    const startedB = agentStartedOf(await scanRunEvents("wf-ev-callsite-partial"));
+    expect(startedB.callSite).toEqual({ line: 12, column: 9 });
+    expect(startedB).not.toHaveProperty("dispatchChain");
+    expect(startedB).not.toHaveProperty("agentRef"); // 纯 prompt 调用无 agent 模板
+  });
+
+  it("[运行时事实字段] 消息不带两字段 → 帧不造键（旧 worker / 无脚本帧），既有帧字段不变", async () => {
+    const run = makeRealRunEv("wf-ev-callsite-none");
+    await dispatchRunCreated(run);
+    const deps = makeDeps();
+    deps.runner.run = vi.fn(async () =>
+      ({ content: "ok", durationMs: 1, toolCalls: [] }) as AgentResult,
+    );
+    const handlers: WorkerHandlers = {
+      onMessage: vi.fn(async () => {}),
+      onError: vi.fn(async () => {}),
+      onExit: vi.fn(async () => {}),
+    };
+
+    await handleWorkerMessage(run, { type: "agent-call", callId: 6, opts: { prompt: "p" } }, deps, handlers);
+    await flushMicrotasks(20);
+
+    const started = agentStartedOf(await scanRunEvents("wf-ev-callsite-none"));
+    expect(started).toMatchObject({ taskIndex: 6, attempt: 1 });
+    for (const key of ["callSite", "dispatchChain", "agentRef"] as const) {
+      expect(key in started).toBe(false);
+    }
+  });
 });
 
 // ── 3. run-created 正点接线（[Q2] P1b-1 引导补投已删除） ─────
@@ -1009,13 +1126,13 @@ describe("dispatchAgentCall 写入 journal 记录（失败单次终态，零假�
 
 // ── 6. 回放不受扰动（subagent-model-switch §6.6 决策六 / 验收场景 3 通过标准）──
 //
-// 覆盖记账走宿主派发侧覆写（决策六②），不进 worker 的 $MODEL、不改重建 spec 的
+// 覆盖记录走宿主派发侧覆写（决策六②），不进 worker 的 $MODEL、不改重建 spec 的
 // run 级模型、不碰回放一致性比对——三者在场时 resume 重放的历史 call 回话不受
 // 扰动。mock 表驱动：journal 覆盖帧在场（model-override B）+ 历史 opts 含旧
 // model → 同 opts 重放命中 cached 回话（零 mismatch、零终局）；对照行 = 无覆盖
 // 的现状行为。反向断言（表外负样本）：漂移照旧检出——覆盖帧不构成比对豁免。
 
-describe("回放不受扰动（覆盖记账在场，历史旧 model 不触发 replay input mismatch）", () => {
+describe("回放不受扰动（覆盖记录在场，历史旧 model 不触发 replay input mismatch）", () => {
 
   beforeEach(() => {
     journalDir = fs.mkdtempSync(path.join(os.tmpdir(), "pump-run-events-"));

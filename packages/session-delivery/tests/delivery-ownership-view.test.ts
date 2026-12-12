@@ -113,7 +113,7 @@ describe('u1-view 双视图派生（D9②/D5③）', () => {
     handle.send(textMsg('m1'), { id: 'u-1' })
     const full = handle.entriesFull()
     ;(full.active[0] as { state: string }).state = 'failed' // 越权改动快照
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight') // 内核不受影响（同步受理后的真实态）
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering') // 内核不受影响（同步受理后的真实态）
 
     handle.dispose()
   })
@@ -180,7 +180,7 @@ describe('u1-view onChange 订阅（state topic 装配）', () => {
     let changes = 0
     handle.onChange(() => changes++)
 
-    // 同步链：创建(#1) → 受理转 in-flight(#2) → failInFlight failed 终态(#3)
+    // 同步链：创建(#1) → 受理转 delivering(#2) → failInFlight failed 终态(#3)
     handle.send(textMsg('m1'), { id: 'u-1' })
     expect(changes).toBe(2)
     expect(handle.failInFlight('pi connection lost')).toBe(1)
@@ -290,8 +290,8 @@ describe('u1-view D9⑤ 口径时点：sendChecked 受理即 resolve（送达确
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(resolved).toBe(true) // 受理成功即 resolve
-    // 条目仍 in-flight 等送达回执（送达口径的 onSettled 尚未发生）
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    // 条目仍 delivering 等送达回执（送达口径的 onSettled 尚未发生）
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
     await promise
     handle.dispose()
@@ -312,13 +312,13 @@ describe('u1-view D9⑤ 口径时点：sendChecked 受理即 resolve（送达确
     handle.dispose()
   })
 
-  it('送达回执长时间不到：checked 早已返回，条目稳定 in-flight（不误报）', async () => {
+  it('送达回执长时间不到：checked 早已返回，条目稳定 delivering（不误报）', async () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
     await handle.sendChecked(textMsg('m1'), { id: 'u-1' })
     vi.advanceTimersByTime(70_000) // 远超任何窗口
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight') // 不自动升级 delivered
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering') // 不自动升级 delivered
 
     handle.dispose()
   })
@@ -362,7 +362,7 @@ describe('u1-view 机制保持抽查（dispose 短路）', () => {
 })
 
 describe('u1-view depth 诊断（v1 口径：未受理条目数）', () => {
-  it('反映当前待投队列深度（受理转 in-flight 后不计）', () => {
+  it('反映当前待投队列深度（受理转 delivering 后不计）', () => {
     let hold = true
     const port = makeHoldPort(() => hold)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -376,7 +376,7 @@ describe('u1-view depth 诊断（v1 口径：未受理条目数）', () => {
 
       hold = false
       handle.flush()
-      expect(handle.depth()).toBe(0) // 受理转 in-flight 后不计
+      expect(handle.depth()).toBe(0) // 受理转 delivering 后不计
     } finally {
       warnSpy.mockRestore()
       handle.dispose()

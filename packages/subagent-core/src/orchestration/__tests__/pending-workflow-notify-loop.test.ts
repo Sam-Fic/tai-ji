@@ -1,6 +1,6 @@
 // src/execution/__tests__/pending-workflow-notify-loop.test.ts
 //
-// [P4 / D7] run 级 pending register/unregister 闭环单测（impl-plan P4 验收条款 b）。
+// [P4 / D7] run 级 pending register/unregister 闭环单测（impl-plan P4 验落定款 b）。
 //
 // 闭环两端（同一 runId 流过）：
 //   - register：runWorkflow（run 创建处，orchestration/lifecycle.ts）经 deps.eventBus
@@ -52,7 +52,9 @@ import { flushMicrotasks } from "./helpers/flush-microtasks.ts";
 
 function makeSpec(): RunSpec {
   return {
-    scriptSource: "async function execute() {}",
+    // 方言合法脚本（gate D-L：runWorkflow 发起位 lint scriptSource，无派发点即拒；
+    // mock 测试不真执行文本，文本本身要过闸）
+    scriptSource: `await agent({ prompt: "do something", description: "step" });`,
     args: {},
     scriptName: "test-wf",
     scriptPath: "/fake/test.js",
@@ -202,7 +204,7 @@ describe("run 级 pending register/unregister 闭环（D7）", () => {
 //
 // [P4 / D7] 终局化静默反向单测。
 //
-// [HISTORICAL] 原主题「重试等待期零通知」（impl-plan P4 验收条款 c）随重试矩阵删除
+// [HISTORICAL] 原主题「重试等待期零通知」（impl-plan P4 验落定款 c）随重试矩阵删除
 // （ADR-0122）——无重试等待期，失败单次终态化即唯一终局信号。现行锁定两点：
 //
 //   1. call 级（executeAgentCall 真函数 + fake runner）：失败单次终态化——finalizeCall
@@ -309,7 +311,7 @@ describe("agent 失败重试期零通知（D7 反向面）", () => {
     await expect(journal.scan(run.runId)).resolves.toHaveLength(0);
   });
 
-  it("journal 级：被接管轮（promptDisposition=handled）→ 跳写 agent-settled 帧（resume 落重派集，§3.3.8 P6）", async () => {
+  it("journal 级：被接管回合（promptDisposition=handled）→ 跳写 agent-settled 帧（resume 落重派集，§3.3.8 P6）", async () => {
     const run = makeRealRun("wf-adopted-skip-1");
     await dispatchRunCreated(run); // 转移合法化——零帧归因于设计跳帧，非转移门拦截
     const call = new AgentCall(
@@ -325,7 +327,7 @@ describe("agent 失败重试期零通知（D7 反向面）", () => {
       },
     );
     call.markRunning();
-    // 被接管轮回执形态（output-collector ②-A 支）：回执层成功、引擎未执行
+    // 被接管回合回执形态（output-collector ②-A 支）：回执层成功、引擎未执行
     call.markDone({ content: "", sessionId: "s", promptDisposition: "handled" });
 
     dispatchAgentSettled(run, call, false);

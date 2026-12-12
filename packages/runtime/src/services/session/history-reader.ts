@@ -31,12 +31,11 @@
  * 失败态已全部删除——没有后台全量消息结果，因此没有第二次全量精化合并。已删符号的
  * 权威清单 = 设计文档 §3.1「退役映射」段（本文件不残留任何旧符号字面，机器 grep 门可证）。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SegmentsMetadataFile } from '@taiji/shared'
-import { HISTORY_BUDGET } from '@taiji/shared'
-// paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
+import { HISTORY_BUDGET } from '@taiji/shared'// paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
 import { getAttachmentsDir } from '@taiji/shared/paths'
 import { isPiSessionId } from '@taiji/shared/session-store-paths'
@@ -45,6 +44,7 @@ import type { ISessionStore } from '../ports/session.js'
 import type { ITurnIndexScanner } from '../ports/turn-index-scanner.js'
 import { exceedsTurnByteBudget, type TurnIndexSnapshot, type TurnIndexTurnRecord } from '../../infra/pi/turn-index-types.js'
 import { TurnIndexStore } from './turn-index-store.js'
+import { clampWindowValue } from './tail-reader-file.js'
 import {
   convertWindowEntries,
   filterObjectEntries,
@@ -89,6 +89,13 @@ export interface SessionHistoryReaderDeps { // oe-exempt:20261103:framework:装�
   scanner?: ITurnIndexScanner
 }
 
+/** 索引窗口读取产物（readIndexWindow 出口）：消息页 + 窗口原始 entry（种子扫描消费）。 */
+interface WindowReadOutcome {
+  result: HistoryWindowResult
+  /** 窗口原始 entry（剥 header + 活跃路径裁剪后；空 = 无窗口 / 走兼容链）。 */
+  entries: RawWindowEntry[]
+}
+
 /** 空页（每次新对象：messages 数组随返回值交付，调用方可就地变更，不共享常量数组）。 */
 function emptyPage(): HistoryWindowResult {
   return { messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }
@@ -103,7 +110,7 @@ const MAX_ORPHAN_TURN_EXTENSIONS = 2
 
 /** 单次「校验 + 读窗 + 转换」的产出（ok=false = 实际 entryId 校验失配，detail 供归因）。 */
 type WindowRead =
-  | { ok: true; result: HistoryWindowResult }
+  | { ok: true; result: HistoryWindowResult; entries: RawWindowEntry[] }
   | { ok: false; mismatchDetail: string }
 
 /** 索引窗口选择产物（字节区间与校验集合的推导中间态，readIndexWindow 消费）。 */
@@ -169,8 +176,11 @@ export function selectIndexWindow(
   query?: HistoryWindowQuery,
 ): SelectedIndexWindow {
   const turns = snapshot.turns
-  const limitTurns = query?.limitTurns ?? HISTORY_BUDGET.RECENT_TURNS
-  const maxBytes = query?.maxBytes ?? HISTORY_BUDGET.MAX_BYTES
+  // [prune RV-13] cursor 翻页形状与快照形状同口径（B6-2 钳制助手单点复用）：非有限 /
+  // 非正 / 超默认预算的 limitTurns / maxBytes 回落默认预算——旧原值直通让 1e9 把窗口放大
+  // 成整文件、NaN 得零 turn 空页。
+  const limitTurns = clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS) // PRUNE4-RV13-PAGING-CLAMP
+  const maxBytes = clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) // PRUNE4-RV13-PAGING-CLAMP
   const endIdx = cursorIdx ?? turns.length
   const { startIdx, loadedTurns, accBytes } = pickWindowRange(turns, endIdx, limitTurns, maxBytes)
   if (accBytes > maxBytes) {
@@ -333,7 +343,8 @@ export class SessionHistoryReader {
     const sidecar: TailReadSidecarOpts = { segmentsMetadata: await readSegmentsMetadataFile(sessionId) }
     // 中断判定只在未附着且最新窗口启用（游标页与附着会话不判——设计「消息转换」段）；
     // 失配重读沿用同一判定（重建不改变「是否未附着」与「是否最新窗口」两个前提）。
-    return await this.readIndexWindow(sessionId, filePath, snapshot, cursorIdx, query, sidecar)
+    const window = await this.readIndexWindow(sessionId, filePath, snapshot, cursorIdx, query, sidecar)
+    return window.result
   }
 
   /** 主会话文件定位（getHistoryTailFromFile 同款 force 扫描语义，单一消费点）。 */
@@ -357,22 +368,22 @@ export class SessionHistoryReader {
     cursorIdx: number | undefined,
     query: HistoryWindowQuery | undefined,
     sidecar: TailReadSidecarOpts,
-  ): Promise<HistoryWindowResult> {
+  ): Promise<WindowReadOutcome> {
     const first = await this.readSelectedWindow(sessionId, filePath, snapshot, selectIndexWindow(snapshot, cursorIdx, query), sidecar)
-    if (first.ok) return first.result
+    if (first.ok) return { result: first.result, entries: first.entries }
     // 失配：丢弃索引、全量重建、按新快照重读一次（设计 D3）
     const fresh = await this.indexStore.rebuildAfterMismatch(
       sessionId,
       filePath,
       `窗口实际 entryId 校验失败: ${first.mismatchDetail}`,
     )
-    if (fresh === null) return emptyPage()
+    if (fresh === null) return { result: emptyPage(), entries: [] }
     const freshCursorIdx = cursorIdx !== undefined && query?.cursor !== undefined
       ? fresh.turns.findIndex((t) => t.entryId === query.cursor)
       : undefined
     if (freshCursorIdx !== undefined && freshCursorIdx === -1) {
       // 重建后 cursor 仍不在索引：与首次未命中同语义，交尾读 cursor 兼容链
-      return await this.tailReadCompat(sessionId, filePath, query)
+      return { result: await this.tailReadCompat(sessionId, filePath, query), entries: [] }
     }
     const second = await this.readSelectedWindow(
       sessionId,
@@ -387,7 +398,7 @@ export class SessionHistoryReader {
         'session file may have been rewritten incompatibly; recovery = inspect the session file and delete <dataDir>/ext-sessions/<sessionId>/history-index/ to force a clean rebuild',
       )
     }
-    return second.result
+    return { result: second.result, entries: second.entries }
   }
 
   /**
@@ -416,7 +427,7 @@ export class SessionHistoryReader {
     selected: SelectedIndexWindow,
     sidecar: TailReadSidecarOpts,
   ): Promise<WindowRead> {
-    if (selected.loadedTurns === 0) return { ok: true, result: emptyPage() }
+    if (selected.loadedTurns === 0) return { ok: true, result: emptyPage(), entries: [] }
     const records = selected.cursorTurn !== undefined ? [...selected.windowTurns, selected.cursorTurn] : selected.windowTurns
     const verify = await this.scannerPort().verifyTurnBoundaries(filePath, records)
     if (!verify.ok) {
@@ -425,7 +436,7 @@ export class SessionHistoryReader {
     let startIdx = selected.startIdx
     let orphans: unknown[] = []
     let entries = await readEntriesAtOffset(filePath, selected.startByte, selected.endByte)
-    if (entries === null) return { ok: true, result: emptyPage() }
+    if (entries === null) return { ok: true, result: emptyPage(), entries: [] }
     let startByte = selected.startByte
     let messages = convertWindowEntries(entries, this.deps.sessionStore, sidecar.segmentsMetadata, orphans, { filePath, endOffset: startByte })
     let extensions = 0
@@ -440,7 +451,7 @@ export class SessionHistoryReader {
       // 扩到 turn 0 时从 byte 0 读（前导段 header 不单独建记录，与 selectIndexWindow 同口径）
       startByte = startIdx === 0 ? 0 : snapshot.turns[startIdx].byteOffset
       const reEntries = await readEntriesAtOffset(filePath, startByte, selected.endByte)
-      if (reEntries === null) return { ok: true, result: emptyPage() }
+      if (reEntries === null) return { ok: true, result: emptyPage(), entries: [] }
       entries = reEntries
       orphans = []
       messages = convertWindowEntries(entries, this.deps.sessionStore, sidecar.segmentsMetadata, orphans, { filePath, endOffset: startByte })
@@ -459,6 +470,7 @@ export class SessionHistoryReader {
     }
     return {
       ok: true,
+      entries,
       result: {
         messages,
         truncated: startIdx > 0,
@@ -486,8 +498,8 @@ export class SessionHistoryReader {
     return tailReadHistory(
       filePath,
       this.deps.sessionStore,
-      query?.limitTurns ?? HISTORY_BUDGET.RECENT_TURNS,
-      { cursor: query?.cursor, maxBytes: query?.maxBytes ?? HISTORY_BUDGET.MAX_BYTES },
+      clampWindowValue(query?.limitTurns, HISTORY_BUDGET.RECENT_TURNS), // RV-13 同口径（标记锚在 selectIndexWindow 的声明行）
+      { cursor: query?.cursor, maxBytes: clampWindowValue(query?.maxBytes, HISTORY_BUDGET.MAX_BYTES) },
       sidecar,
     )
   }
@@ -528,11 +540,33 @@ export class SessionHistoryReader {
  * 所在的历史读取链对这类 id 的语义是通用链空页静默降级——sidecar 缺失（null）恰是该降级的
  * 一部分，不是可 fail-fast 的异常。
  */
+/**
+ * [prune RV2-2] 异步读前置常规文件守卫：segments.json 被 FIFO / 设备占位时 await readFile
+ * 的 open 在 libuv 线程池线程上永久阻塞（每个被卡请求占死一线程、无错误回执，默认 4 线程被
+ * 四个会话命中后全 runtime 的异步 fs 停摆）——stat 判常规文件才放行异步读，占位走 history
+ * 降级路径（warnOnce 留痕 + 返回 null 全降级占位文本）。ENOENT / stat 失败不在本判定收口
+ * （ENOENT = 文件未建立的常态；其余 stat 错误交 readFile 的既有错误分级，warn 文案可归因）。
+ */
+function isRegularSidecarOrAbsent(filePath: string): boolean {
+  let stat: { isFile(): boolean }
+  try {
+    stat = statSync(filePath)
+  } catch {
+    return true
+  }
+  if (stat.isFile()) return true
+  warnOnce(
+    filePath,
+    `[history-reader] segments.json sidecar 非常规文件占位，跳过异步读（防线程池阻塞），本次全降级为占位文本：${filePath}`,
+  )
+  return false
+}
+
 async function readSegmentsMetadataFile(sessionId: string): Promise<SegmentsMetadataFile | null> {
   if (!isPiSessionId(sessionId)) return null
   const filePath = join(getAttachmentsDir(sessionId), 'segments.json')
   try {
-    if (!existsSync(filePath)) return null
+    if (!isRegularSidecarOrAbsent(filePath)) return null // PRUNE5-RV2-2-ASYNC-RF-GUARD
     const raw = await readFile(filePath, 'utf-8')
     const parsed = JSON.parse(raw) as SegmentsMetadataFile
     if (!parsed || !Array.isArray(parsed.entries)) {
@@ -545,7 +579,7 @@ async function readSegmentsMetadataFile(sessionId: string): Promise<SegmentsMeta
     }
     return parsed
   } catch (e) {
-    // RT-5#6：读失败不留痕则降级不可归因；ENOENT（existsSync 后 TOCTOU 删除窗口）保持
+    // RT-5#6：读失败不留痕则降级不可归因；ENOENT（守卫后 TOCTOU 删除窗口）保持
     // 安静，其余（EACCES/半截 JSON 等）warn 一次（按路径去重）
     if (!isEnoent(e)) {
       warnOnce(

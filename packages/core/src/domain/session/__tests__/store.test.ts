@@ -20,6 +20,7 @@ import { type SessionEntryPort } from '../api-port'
 import { createSessionLiveState, type SessionLiveStateStore } from '../live-state'
 import { createChatStore } from '../../chat/store'
 import { setImageCacheWritePort, _resetImageCacheForTest } from '../../chat/image-cache'
+import { noteConnectionUnavailable, resetResyncTrigger } from '../../../coordination/resync-trigger'
 
 // ======== 来源：create-session-flow.test.ts ========
 describe("create-session-flow", () => {
@@ -943,22 +944,30 @@ describe("use-session-refresh-history", () => {
   /** session.history RPC 响应形状（ChatHydratePort.getHistory 的 await 返回） */
   type HistoryReply = Awaited<ReturnType<UseSessionDeps['chat']['getHistory']>>
 
-  /** 完整 assistant 消息（complete 态 + piEntryId——reconcileHistory 窗口切分锚取 `piEntryId ?? id`） */
+  /** 完整 assistant 消息（complete 态 + piEntryId；ordinal 自动分配——持久层消息必备字段） */
+  let ordinalSeq = 0
   function msg(id: string, piEntryId: string): Message {
-    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId }
+    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId, ordinal: ordinalSeq++ }
+  }
+
+  /** 指定 ordinal 的 assistant 消息（窗口合并语义测试用：显式控制文件序） */
+  function msgAt(id: string, piEntryId: string, ordinal: number): Message {
+    return { id, role: 'assistant', content: `msg-${id}`, status: 'complete', timestamp: 1, piEntryId, ordinal }
   }
 
   function makeFixture() {
     const scope = effectScope(true)
     const chatStore = scope.run(() => createChatStore())!
     const sessionStore = scope.run(() => createSessionStore())!
-    const getHistory = vi.fn<(sid: string) => Promise<HistoryReply>>()
+    const getHistory = vi.fn<(sid: string, query?: { reason?: import('@taiji/shared').ResyncReason }) => Promise<HistoryReply>>()
     // chat 端口：getHistory mock（RPC 边界），其余成员透传真实 store（断言落到合并/窗口终端效果）
     const chat: UseSessionDeps['chat'] = {
-      getHistory: (sid) => getHistory(sid),
+      getHistory: (sid, query) => getHistory(sid, query),
       isHydrated: (sid) => chatStore.isHydrated(sid),
       hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
-      reconcileHistory: (sid, messages, window) => chatStore.reconcileHistory(sid, messages, window),
+      // [chat-log T-b2] meta（epoch/watermark/anchorEntryId/inflight/prepend）透传：锚由
+      // 生产侧给出，fixture 不传 = 锚恒缺 → 整体替换（T-a1 的回退已删）。
+      reconcileHistory: (sid, messages, window, meta) => chatStore.reconcileHistory(sid, messages, window, meta),
       clearHistoryError: (sid) => chatStore.clearHistoryError(sid),
       markHistoryFailed: (sid) => chatStore.markHistoryFailed(sid),
     }
@@ -1007,12 +1016,14 @@ describe("use-session-refresh-history", () => {
  * 初始 hydrate 尾窗 2 轮（truncated=true）→ loadMore 前插 1 轮更早 + 窗口状态累计
  * （真实 loadMoreHistory 的写侧 = prependHistory + setHistoryWindow，useChat.ts 游标翻页）。
  */
+  const PV = { instance: 'test', n: 0 }
+
   function seedPartitionWithEarlierHistory(f: ReturnType<typeof makeFixture>): void {
-    const earlier = msg('m-e1', 'pi-e1')
-    const w1 = msg('m-w1', 'pi-w1')
-    const w2 = msg('m-w2', 'pi-w2')
-    f.chatStore.hydrate(SID, [w1, w2], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 })
-    f.chatStore.prependHistory(SID, [earlier])
+    const earlier = msgAt('m-e1', 'pi-e1', 0)
+    const w1 = msgAt('m-w1', 'pi-w1', 1)
+    const w2 = msgAt('m-w2', 'pi-w2', 2)
+    f.chatStore.hydrate(SID, [w1, w2], { truncated: true, loadedTurns: 2, totalTurnsEstimate: 5 }, { pathVersion: PV, watermark: 30 })
+    f.chatStore.prependHistory(SID, [earlier], { pathVersion: PV, watermark: 30, prepend: true })
     f.chatStore.setHistoryWindow(SID, { truncated: true, loadedTurns: 3, totalTurnsEstimate: 5 })
   }
 
@@ -1030,27 +1041,28 @@ describe("use-session-refresh-history", () => {
       f.dispose()
     })
 
-    it('窗口参数不丢：已加载更早历史在重连对账后保留（走窗口合并切分，非整体替换）', async () => {
+    it('窗口参数不丢：已加载更早历史在重连对账后保留（快照锚点拼接：窗口首条文件侧身份作锚，[chat-log T-a1]）', async () => {
       seedPartitionWithEarlierHistory(f)
       // 窗口响应：首条与分区窗口段首条同文件侧身份（pi-w1）→ 切分锚命中，更早历史保留
       f.getHistory.mockResolvedValue({
-        messages: [msg('m-w1b', 'pi-w1'), msg('m-w2b', 'pi-w2'), msg('m-w3', 'pi-w3')],
+        messages: [msgAt('m-w1b', 'pi-w1', 1), msgAt('m-w2b', 'pi-w2', 2), msgAt('m-w3', 'pi-w3', 3)],
         truncated: true, loadedTurns: 3, totalTurnsEstimate: 6,
+        // 同 pathVersion 窗口折叠：窗口起点（1）之前的 ordinal 0 前缀页保留
+        watermark: 30, pathVersion: PV,
+        windowStartOrdinal: 1,
       })
 
       await f.session.refreshHistory(SID)
 
       const msgs = f.chatStore.getMessages(SID)
       const ids = msgs.map((m) => m.id)
-      // 更早历史 m-e1 保留（负面场景①的终端效果：裸 reconcileHistory 无 window 时整体
-      // 合并，m-e1 被基线清掉）；窗口段被响应刷新 + 新增 w3。[turn-key 身份保留
-      // 2026-10-24（store.ts mergeBaselineWithLive）] 已确认消息跨 reconcile 保留分区已
-      // 建立 id（重连对账正是该修复点名场景——turnStableId/展开态跨对账稳定），窗口段
-      // 同 piEntryId 命中 → id 取分区版本 m-w1/m-w2 而非响应的 m-w1b/m-w2b。
-      expect(ids).toEqual(['m-e1', 'm-w1', 'm-w2', 'm-w3'])
-      // 内容权威仍在基线副本：id 保留 ≠ 分区原样保留——窗口段内容已被响应刷新
-      // （m-w1 的 content 来自响应副本 m-w1b），证明窗口合并非 no-op
-      const w1 = msgs.find((m) => m.id === 'm-w1')!
+      // 更早历史 m-e1 保留（锚点拼接：锚前缀同引用不动）；锚及之后被响应整体替换——
+      // [chat-log T-a1] 合并启发式（含 [turn-key 身份保留] id 采纳）已退役：替换段 id 空间
+      // 切到快照副本（展开态按新 key 重置，design.md 显式不做表「跨重启 live key 稳定」同款
+      // 登记取舍）。
+      expect(ids).toEqual(['m-e1', 'm-w1b', 'm-w2b', 'm-w3'])
+      // 内容权威在快照副本：锚后整体替换非 no-op
+      const w1 = msgs.find((m) => m.id === 'm-w1b')!
       expect(w1.content).toBe('msg-m-w1b')
       expect(w1.piEntryId).toBe('pi-w1')
       expect(msgs.find((m) => m.id === 'm-w3')!.content).toBe('msg-m-w3')
@@ -1102,6 +1114,24 @@ describe("use-session-refresh-history", () => {
       expect(f.getHistory).toHaveBeenCalledTimes(1)
       expect(f.chatStore.getMessages(SID).map((m) => m.id)).toEqual(before)
       expect(f.chatStore.getHistoryWindow(SID)).toEqual(windowBefore)
+    })
+
+    it('快照 notices 段经端口透传进 store：重连对账后提示行不因整体替换消失（T-f F7；壳层漏转 meta 曾致横幅被抹——T2 实测红）', async () => {
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({
+        messages: [msgAt('m-w1b', 'pi-w1', 1), msgAt('m-w2b', 'pi-w2', 2)],
+        truncated: false, loadedTurns: 2, totalTurnsEstimate: 6,
+        // 整体替换（n 递增）：前缀页丢弃，响应窗口接管全部分区；notices 段按序重投影
+        watermark: 30, pathVersion: { instance: 'test', n: 1 },
+        notices: [{ key: 'n-banner', kind: 'pi-respawn', variant: 'restored', afterOrdinal: 20 }],
+      })
+
+      await f.session.refreshHistory(SID)
+
+      const ids = f.chatStore.getMessages(SID).map((m) => m.id)
+      // 整体替换（无锚）后 notices 段按序重投影：提示行在分区尾部且恰一条
+      expect(ids).toEqual(['m-w1b', 'm-w2b', 'n-banner'])
+      expect(f.chatStore.getMessages(SID)[2]!.customType).toBe('pi-respawn-notice')
     })
 
     it('图片落盘随行：对账拉回的 toolResult 图经 persistImagesNewestFirst 落盘（负面场景②旁路防御）；重复对账幂等不双写', async () => {
@@ -1168,6 +1198,57 @@ describe("use-session-refresh-history", () => {
 
       expect(afterSelect).toEqual(afterRefresh)
       f2.dispose()
+    })
+  })
+
+  describe('重同步 reason 透传（chat-log T-c：请求体可选 reason → runtime 诊断日志）', () => {
+    beforeEach(() => {
+      resetSessionListSubForTest()
+      _resetImageCacheForTest()
+      resetResyncTrigger()
+    })
+
+    afterEach(() => {
+      resetResyncTrigger()
+    })
+
+    it('切入链步 9′：分区未 hydrate = switch-in；已 hydrate = switch-back', async () => {
+      const f = makeFixture()
+      f.getHistory.mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })
+
+      await f.session.selectSession(SID)
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'switch-in' })
+
+      // 同一会话第二次切入（分区已 hydrate）→ 切回
+      await f.session.selectSession(SID)
+      expect(f.getHistory.mock.calls[1]?.[1]).toEqual({ reason: 'switch-back' })
+      f.dispose()
+    })
+
+    it('refreshHistory：缺省读连接状态机的掉线原因（runtime-restart / reconnect）', async () => {
+      const f = makeFixture()
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({ messages: [msg('m-w1b', 'pi-w1')], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+
+      noteConnectionUnavailable('runtime-restart')
+      await f.session.refreshHistory(SID)
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'runtime-restart' })
+
+      noteConnectionUnavailable('reconnect')
+      await f.session.refreshHistory(SID)
+      expect(f.getHistory.mock.calls[1]?.[1]).toEqual({ reason: 'reconnect' })
+      f.dispose()
+    })
+
+    it('refreshHistory：显式 reason 优先于连接状态机值', async () => {
+      const f = makeFixture()
+      seedPartitionWithEarlierHistory(f)
+      f.getHistory.mockResolvedValue({ messages: [msg('m-w1b', 'pi-w1')], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
+      noteConnectionUnavailable('reconnect')
+
+      await f.session.refreshHistory(SID, 'revoke')
+      expect(f.getHistory.mock.calls[0]?.[1]).toEqual({ reason: 'revoke' })
+      f.dispose()
     })
   })
 });
@@ -1825,7 +1906,7 @@ describe("use-session", () => {
       f.chat.getHistory.mockResolvedValue({ messages: msgs, truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
       await f.session.retryHistory('s1')
       expect(f.chat.clearHistoryError).toHaveBeenCalledWith('s1')
-      expect(f.chat.getHistory).toHaveBeenCalledWith('s1')
+      expect(f.chat.getHistory).toHaveBeenCalledWith('s1', { reason: 'switch-in' })
       expect(f.chat.reconcileHistory).toHaveBeenCalledWith('s1', msgs, { truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 })
       expect(f.chat.markHistoryFailed).not.toHaveBeenCalled()
       f.dispose()

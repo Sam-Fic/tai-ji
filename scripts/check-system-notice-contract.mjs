@@ -33,7 +33,8 @@
 //   R3 登记表自身完整性（表腐化的可判定形态）：
 //        · 键唯一（customType + source 二元组不得重复——重复登记 = 两个用途争一个名字）；
 //        · 字段齐全且自洽（audience/channel/display/body/dedupe/owner/trigger 七项必填；
-//          user→display:true、user+body:'payload'→必须 channel:'steer'（到期派发行的载荷形）；
+//          user→display:true、user+body:'payload'→必须 channel:'steer' + display:true（原文派发行：
+//          到期任务 prompt / 跨会话 send_to_session 文本，两者都是用户要读的原文）；
 //          agent→display:false，唯一例外 = 表内显式 dualReader:true；
 //          result→display:true（与读侧隐藏判据同时失效 = 折叠聚合行不收原始行也不收聚合行，
 //          通知整体消失）；channel 与 audience 不冲突）。
@@ -49,6 +50,8 @@
 //        CONTRACTS 标志派生，core/runtime 据它把原始行覆写隐藏并折叠成聚合行）。只登一面的
 //        后果：漏标 = 原始行被读侧隐藏但聚合行不收（通知整体消失）；多标 = 聚合判据已收录
 //        而读侧退回持久化 display（原始行照常可见，同一事实双行）。
+//       user+payload+steer 的原文派发行（含跨会话 agent 文本）display:true 属用户行合法形，
+//       不因可见就进 result 集合；误标契约标志单独点名红，不按「缺 result 登记」误报。
 //
 // 转发式 helper（delivery-port / notify-host / mock 之类把 customType 当参数继续传给
 // pi.sendMessage）不产生字面量切片，天然不参与 R2——这是有意的：判据是「谁声明这个
@@ -477,6 +480,17 @@ function checkLiteralSite(rel, site, index, violations) {
 const REQUIRED_REGISTRY_FIELDS = ['audience', 'channel', 'display', 'body', 'dedupe', 'owner', 'trigger']
 
 /**
+ * user+payload 的合法形单点：channel:'steer' + display:true。
+ *
+ * 两种写点共用：到期派发行（用户自己写的 task prompt）与跨会话 send_to_session
+ * （另一会话 agent 的文本）。两者都是「载荷即用户要读的原文」，不是有界短语，
+ * 也不是 result 折叠通知——R3 判登记自洽，R4 据此排除 user 行误入完成通知对拍。
+ */
+function isUserPayloadSteerNotice(entry) {
+  return entry.audience === 'user' && entry.body === 'payload' && entry.channel === 'steer' && entry.display === true
+}
+
+/**
  * 单条登记项的 audience/display/body/channel 自洽规则（R3 后半）。
  *
  * 拆出主循环的原因：规则条数与键唯一/字段齐全的收集逻辑混在一个循环里，每加一条不变量
@@ -486,12 +500,13 @@ function checkEntryInvariants(entry, key, violations) {
   if (entry.audience === 'user' && !entry.display) {
     violations.push(`登记项 '${key}' audience='user' 必须 display:true（用户看不到 = 通道空转）`)
   }
-  // user + payload 的唯一合法形 = steer 到期派发行（载荷 = 用户自己写的 task prompt）；
-  // 其余 user 行必须是有界短语（无界载荷进行内会把渐隐横线挤成 0，DESIGN §6.1 方案 A）。
-  if (entry.audience === 'user' && entry.body === 'payload' && entry.channel !== 'steer') {
+  // user + payload 的唯一合法形 = steer + display:true 的原文派发行（到期 task prompt /
+  // 跨会话 agent 文本）；其余 user 行必须是有界短语（无界载荷进正文会把渐隐横线挤成 0，
+  // DESIGN §6.1 方案 A）。
+  if (entry.audience === 'user' && entry.body === 'payload' && !isUserPayloadSteerNotice(entry)) {
     violations.push(
-      `登记项 '${key}' audience='user' 且 body:'payload' 必须配 channel:'steer'（载荷即消息本体的到期派发行）；` +
-        `其余用户行必须 body:'phrase'（有界短语，无界载荷进 details）`,
+      `登记项 '${key}' audience='user' 且 body:'payload' 必须配 channel:'steer' + display:true（原文派发行：` +
+        `到期任务 prompt / 跨会话 send_to_session 文本）；其余用户行必须 body:'phrase'（有界短语，无界载荷进 details）`,
     )
   }
   if (entry.audience === 'agent' && entry.display && !entry.dualReader) {
@@ -559,6 +574,65 @@ function parseContractFlags(contractsAbs) {
   })
 }
 
+/** 契约面单文件处置：无 customType 跳过 / 多 customType 报红 / 带 isCompleteNotify 标志则入 flagged 集。 */
+function flagContractTypes(item, flagged, violations) {
+  if (item.customTypes.length === 0) return
+  if (item.customTypes.length > 1) {
+    violations.push(
+      `契约面文件 ${relative(ROOT, item.file)} 声明多个 customType（${item.customTypes.join(' / ')}）` +
+        `——一文件一面约定下对拍无法定位，请拆分文件`,
+    )
+    return
+  }
+  if (item.flagged) flagged.set(item.customTypes[0], item.file)
+}
+
+/** 扫契约目录，收集 isCompleteNotify:true 的 customType → 文件映射（一文件一面）。 */
+function collectFlaggedContractTypes(contractsAbs, violations) {
+  const flagged = new Map()
+  for (const item of parseContractFlags(contractsAbs)) {
+    flagContractTypes(item, flagged, violations)
+  }
+  return flagged
+}
+
+/** 方向一：登记表 result∧display:true 项在契约面缺 isCompleteNotify:true → 报红。 */
+function reportResultNoticesMissingFlags(resultNotices, flagged, violations) {
+  for (const ct of resultNotices) {
+    if (!flagged.has(ct)) {
+      violations.push(
+        `完成通知劈叉：登记表 result∧display:true 项 '${ct}' 的契约面缺 isCompleteNotify:true` +
+          `（COMPLETE_NOTIFY_CUSTOM_TYPES 按契约标志派生，漏标 = 原始行被读侧隐藏但折叠聚合行不收，通知整体消失）` +
+          `——在 packages/extension-protocol/src/contracts/ 对应契约面补 isCompleteNotify: true`,
+      )
+    }
+  }
+}
+
+/** 方向二：契约面带标志但登记表侧不成立（user 可见原文行 / 无 result 登记）→ 各自报红。 */
+function reportFlaggedTypesWithoutResult(flagged, entries, resultNotices, violations) {
+  for (const [ct, file] of flagged) {
+    // user+payload+steer（含跨会话 agent 文本）是用户可见原文行，display:true 属用户行合法形，
+    // 不代表 result：契约面若误标 isCompleteNotify:true，读侧不会隐藏原始行，折叠判据却已
+    // 收录 → 同一事实双行。此处点名 user 行，不把它当成「缺 result 登记」来误报。
+    if (entries.some((e) => e.customType === ct && isUserPayloadSteerNotice(e))) {
+      violations.push(
+        `完成通知劈叉：契约面 '${ct}'（${relative(ROOT, file)}）带 isCompleteNotify:true，但登记表是 ` +
+          `user+payload+steer 可见原文行（display:true 是用户行合法形，不是 result）` +
+          `——删除该标志；跨会话文本的去重由 details.deliveryId / claim 承担`,
+      )
+      continue
+    }
+    if (!resultNotices.has(ct)) {
+      violations.push(
+        `完成通知劈叉：契约面 '${ct}'（${relative(ROOT, file)}）带 isCompleteNotify:true 但登记表无 ` +
+          `audience='result' ∧ display:true 项（折叠判据已收录而读侧退回持久化 display，原始行照常可见 = 同一事实双行）` +
+          `——在 SYSTEM_NOTICES 补 result 登记或删除该标志`,
+      )
+    }
+  }
+}
+
 /**
  * R4：完成通知跨表对拍——登记表 result∧display:true 集合 ⟺ 契约面 isCompleteNotify:true 集合，
  * 两个方向各自报红并给出恢复动作（规则语义见文件头 R4 段）。
@@ -569,37 +643,10 @@ function checkCompleteNotifyParity(entries, contractsPath, violations) {
     violations.push(`找不到契约目录 ${contractsPath}（isCompleteNotify 对拍无法进行——契约面缺失）`)
     return
   }
-  const flagged = new Map()
-  for (const item of parseContractFlags(contractsAbs)) {
-    if (item.customTypes.length === 0) continue
-    if (item.customTypes.length > 1) {
-      violations.push(
-        `契约面文件 ${relative(ROOT, item.file)} 声明多个 customType（${item.customTypes.join(' / ')}）` +
-          `——一文件一面约定下对拍无法定位，请拆分文件`,
-      )
-      continue
-    }
-    if (item.flagged) flagged.set(item.customTypes[0], item.file)
-  }
+  const flagged = collectFlaggedContractTypes(contractsAbs, violations)
   const resultNotices = new Set(entries.filter((e) => e.audience === 'result' && e.display).map((e) => e.customType))
-  for (const ct of resultNotices) {
-    if (!flagged.has(ct)) {
-      violations.push(
-        `完成通知劈叉：登记表 result∧display:true 项 '${ct}' 的契约面缺 isCompleteNotify:true` +
-          `（COMPLETE_NOTIFY_CUSTOM_TYPES 按契约标志派生，漏标 = 原始行被读侧隐藏但折叠聚合行不收，通知整体消失）` +
-          `——在 packages/extension-protocol/src/contracts/ 对应契约面补 isCompleteNotify: true`,
-      )
-    }
-  }
-  for (const [ct, file] of flagged) {
-    if (!resultNotices.has(ct)) {
-      violations.push(
-        `完成通知劈叉：契约面 '${ct}'（${relative(ROOT, file)}）带 isCompleteNotify:true 但登记表无 ` +
-          `audience='result' ∧ display:true 项（折叠判据已收录而读侧退回持久化 display，原始行照常可见 = 同一事实双行）` +
-          `——在 SYSTEM_NOTICES 补 result 登记或删除该标志`,
-      )
-    }
-  }
+  reportResultNoticesMissingFlags(resultNotices, flagged, violations)
+  reportFlaggedTypesWithoutResult(flagged, entries, resultNotices, violations)
 }
 
 export function check({ roots = SCAN_ROOTS, registryPath = REGISTRY, contractsPath = CONTRACTS_DIR } = {}) {

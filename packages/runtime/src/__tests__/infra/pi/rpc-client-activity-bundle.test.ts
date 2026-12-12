@@ -9,6 +9,9 @@
  * stdin.write 记录写入行；fake timers 由各节 describe 自管（beforeEach 开 / afterEach 关）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RpcClient } from '../../../infra/pi/rpc-client.js'
 
 // ── Mocks（两源同构骨架，路径按本文件目录深度）──
@@ -50,14 +53,25 @@ vi.mock('@taiji/shared', async (importOriginal) => {
   return { ...actual, ENV_WHITELIST_PREFIXES: ['PATH', 'HOME', 'USER', 'LANG', 'TERM'] }
 })
 
-vi.mock('@taiji/shared/paths', () => ({ getDataDir: () => '/mock/home/.taiji' }))
+vi.mock('@taiji/shared/paths', () => ({
+  getDataDir: () => '/mock/home/.taiji',
+  // holder tee 会话日志目录 = 真实可写 tmp（fail-visible 改造后 rpc-client 经此推导 tee 路径）
+  getSessionLogsDir: () => mkdtempSync(join(tmpdir(), 'rpc-act-mock-')),
+}))
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>()
   return { ...actual, homedir: () => '/mock/home' }
 })
 
-vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
+// 本 bundle 只测 direct spawn 形态：宿主注入的 holder socket env 会把带 sessionId 的
+  // spawn 引到 holder 形态（tee 真盘写入），与 mock 拦截面冲突——强制 direct。
+  vi.mock('../../../infra/pi/holder-process.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../infra/pi/holder-process.js')>()),
+    holderMode: () => 'direct' as const,
+  }))
+
+  vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../infra/pi/pi-paths.js')>()
   return {
     ...actual,

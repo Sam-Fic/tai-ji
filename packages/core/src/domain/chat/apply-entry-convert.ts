@@ -48,9 +48,8 @@ import { deriveToolResultOutputs, isLooseRecord, isPlainRecord, parseDiffStat } 
  *
  * 消费方（两处显示剥除，一律走下方全局派生形态 DEFER_FLUSH_MARKER_RE_GLOBAL，禁复制
  * 字面量）：① convertMessageBody user 派生视图剥标记（下方，live 帧 / reload 重放同点——
- * 显示层不暴露实现标记，且剥后基线文本 = confirmDelivery overlay 文本，
- * mergeBaselineWithLive 文本去重命中不双计）；② effects/user-delivery 纯文本降级分支
- * 的整帧剥标记入流。
+ * 显示层不暴露实现标记，剥后派生文本 = 投递原文 = confirmDelivery overlay 文本，同一条
+ * 消息的两侧视图同源同值）；② effects/user-delivery 纯文本降级分支的整帧剥标记入流。
  *
  * [MF-1-11 → msg-pipeline-debloat D5-1] 正则本体 = @taiji/shared 的
  * MSG_ID_TAG_BARE_RE 单份常量（uuid 段经 MSG_ID_UUID_SEGMENT 单点构造，捕获组 1 = 裸
@@ -367,7 +366,7 @@ export function usageField(body: PiMessageBody): { usage?: { inputTokens: number
  * ASSISTANT_ERROR_FALLBACK_TEXT——M2 不变量「status:'error' 则 error 必非空」，空串
  * 会让 TextRow 的 error 独立行判据（status==='error' && !!error）静默漏渲染。
  */
-function assistantReplayError(body: PiMessageBody): { error?: string } {
+export function assistantReplayError(body: PiMessageBody): { error?: string } {
   if (body.stopReason !== 'error') return {}
   const raw = typeof body.errorMessage === 'string' && body.errorMessage.length > 0 ? body.errorMessage : undefined
   return { error: raw !== undefined ? formatTurnErrorPresentation(raw) : ASSISTANT_ERROR_FALLBACK_TEXT }
@@ -473,9 +472,9 @@ export function convertMessageBody(
   if (body.role === 'user' && acc.textContent) {
     // [簇 A2] 先剥 defer flush 确认标记再反解析：标记只服务 user-delivery ①a 身份确认
     //（直接读 pi 原始 entry，不经本派生视图），显示层不暴露。live 帧与 reload 重放同经本点
-    // → live ≡ reload 构造性保持；剥后基线文本 = 条目原文 = confirmDelivery 的 appendUser
-    // overlay 文本 → mergeBaselineWithLive 文本去重命中（不剥则带标记基线 vs 无标记 overlay
-    // 失配，同一条消息双条显示）。skill 块解析在剥后进行——标记在文本尾附加，不影响块区间。
+    // → live ≡ reload 构造性保持；剥后派生文本 = 条目原文 = confirmDelivery 的 appendUser
+    // overlay 文本（不剥则带标记派生文本 vs 无标记 overlay 失配，同一条消息两侧视图不同值）。
+    // skill 块解析在剥后进行——标记在文本尾附加，不影响块区间。
     const deliveryText = acc.textContent.replace(DEFER_FLUSH_MARKER_RE_GLOBAL, '').trimEnd()
     msg.content = parseSkillBlock(deliveryText) ?? textToSegments(deliveryText)
   }

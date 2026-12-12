@@ -171,7 +171,7 @@ onUnmounted(() => {
 
 function onManage(): void {
   popoverOpen.value = false
-  openSettings('remote-link')
+  openSettings('remote-access')
 }
 
 /** 打开设置弹层指定分区（AppShell provide；测试等未 provide 环境回落 no-op） */

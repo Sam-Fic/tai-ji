@@ -36,8 +36,8 @@ export type {
 /**
  * subagent 状态（[two-state-convergence U6/D5/G4] 契约收窄终态：占用两态，终态概念
  * 不存在——对齐永久会话模型 subagent-permanent-session-model §3.2.2）：
- * - running：本轮有任务正在后台运行
- * - idle：无任务正在后台运行，随时可接下一条 message（轮终权威词——「为什么停」由 stopReason
+ * - running：本回合有任务正在后台运行
+ * - idle：无任务正在后台运行，随时可接下一条 message（回合结束权威词——「为什么停」由 stopReason
  *   表达）
  *
  * [2026-09-16 裁决] 「已收起」第三状态（意愿维度字段）已全链路删除——列表可见性
@@ -161,7 +161,7 @@ export interface SubagentRecord {
   slug: string
   /** 分配给 subagent 的完整任务提示词（可多行） */
   task: string
-  /** 当前状态（两态：running=本轮有任务正在后台运行 / idle=可接续聊；legacy 终态值 U6 起解析边界归一） */
+  /** 当前状态（两态：running=本回合有任务正在后台运行 / idle=可接续聊；legacy 终态值 U6 起解析边界归一） */
   status: SubagentStatus
   /** 执行所用 model（展示用；running 期经 record-created 帧派生，settled 后为盖章值） */
   model?: string
@@ -177,7 +177,7 @@ export interface SubagentRecord {
   modelSource?: SubagentModelSource
   /** 思考等级（off/minimal/low/medium/high/xhigh） */
   thinkingLevel?: string
-  /** 完成的对话轮数 */
+  /** 完成的对话回合数 */
   turns?: number
   /** 总 token 消耗 */
   totalTokens?: number
@@ -190,11 +190,11 @@ export interface SubagentRecord {
   /** failed 状态的错误文本 */
   error?: string
   /**
-   * 轮终结果文本（最近一轮产出，数据非状态——two-state-convergence §3.1 字段分工）。
+   * 回合结束结果文本（最近一回合产出，数据非状态——two-state-convergence §3.1 字段分工）。
    *
-   * 历史（v4~U3）：subagent 完成一轮注入结果后轮终故意回写 status='running'
-   * （A-lite 桥接，可冷路径 resume）——「后台真在跑」与「轮终」无法凭 status 区分，
-   * renderer working 判定曾据此排除轮终 running。[U4 翻边] 轮终权威词 = idle
+   * 历史（v4~U3）：subagent 完成一回合注入结果后回合结束故意回写 status='running'
+   * （A-lite 桥接，可冷路径 resume）——「后台真在跑」与「回合结束」无法凭 status 区分，
+   * renderer working 判定曾据此排除回合结束 running。[U4 翻边] 回合结束权威词 = idle
    * （markRoundIdle 写 idle），status 单字段即可判占用，本字段回归纯数据职责；
    * result 残留的 running 形态只存在于 U4 部署边界旧 entry（runtime 第五归一
    * `running && resumable===true → idle` 承接，two-state-convergence D5）。
@@ -202,8 +202,8 @@ export interface SubagentRecord {
    * 来源（W1 后双形态终态）：v2 record-settled 终态条目一次性写全文（终局写点 =
    * core settleViaJournal → toSettledEntryData，事件文件只存摘要锚、本字段是全文
    * 唯一落点）；存量 v1 快照条目兼容读同名字段（W16 写点 reportRecordTransition
-   * 轮终迁移已停写，留 D7 兼容层）。轮终迁移写点对空文本轮写占位（本轮正文 /
-   * 错误兜底文本 / "(no output this round)" / "(empty)"）。首轮未完成前恒 undefined。
+   * 回合结束迁移已停写，留 D7 兼容层）。回合结束迁移写点对空文本回合写占位（本回合正文 /
+   * 错误兜底文本 / "(no output this round)" / "(empty)"）。首回合未完成前恒 undefined。
    */
   result?: string
   /**
@@ -217,18 +217,18 @@ export interface SubagentRecord {
    */
   closedReason?: string
   /**
-   * 展示维度（永久会话模型 §3.2.1，U8 下行派生视图）：上一轮为什么停。值域 =
+   * 展示维度（永久会话模型 §3.2.1，U8 下行派生视图）：上一回合为什么停。值域 =
    * subagent-core StopReason 全枚举 16 值：closedReason 沿用族 7 值（6 个可写终态
    * 原因 + disconnected 读侧兜底）+ 宿主中断/重开事实词 4 个（interrupted / interrupted-by-restart /
    * interrupted-by-parent / reopened）+ 引擎原值 3 个（stop / error / aborted——
-   * ADR-0158 停因事实化，轮终写点引擎停因在场即写原值）+ 迁移期旧推断值 2 个
+   * ADR-0158 停因事实化，回合结束写点引擎停因在场即写原值）+ 迁移期旧推断值 2 个
    * （completed / failed——历史帧解析放行与旧引擎无停因上报时的回落产出）。
    * [U6 起参与占用资格判定（isOccupied = `running && stopReason === undefined`——
    * 带停因的 running 不算占用；原「W4 死亡纳管态 stopReason=failed 据此排除」措辞
    * 随 adoptEngineDeath 写点退役删除，不再单列，登记见 record-store.ts:179）]：
-   * 轮始清点族（markRoundStarted /
-   * revive 格）在翻 running 时清除本字段——正在后台运行期上轮停因不可见是显式裁决的代价
-   * （two-state-convergence §3.1 注释 + D4 轮始清点族扩字段）；「为什么停」的一句话
+   * 回合开始清点族（markRoundStarted /
+   * revive 格）在翻 running 时清除本字段——正在后台运行期上回合停因不可见是显式裁决的代价
+   * （two-state-convergence §3.1 注释 + D4 回合开始清点族扩字段）；「为什么停」的一句话
    * 解释展示（G2）仅在非在途期可见。用 string 而非字面量联合：shared 是跨进程契约
    * SSOT，extension 新增展示值时读侧不因类型收窄丢字段。
    */
@@ -276,9 +276,9 @@ export interface SubagentRecord {
   /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行详情载荷透传）——当前用户
    * 模型覆盖意图（作用域 = 该 subagent 会话的剩余执行），优先级高于 agent 配置与
-   * 调用参数。权威源 = 执行记录链最新记录的 modelOverride 记账（runtime 详情载荷
+   * 调用参数。权威源 = 执行记录链最新记录的 modelOverride 记录（runtime 详情载荷
    * 组装时经覆盖查询端口读取）；缺席 = 从未被用户覆盖（不造键）。消费位 = 面板
-   * 「用户覆盖中」标注与已记账型路径的标签显示（标签读取规则分支②）。
+   * 「用户覆盖中」标注与已记录型路径的标签显示（标签读取规则分支②）。
    */
   modelOverride?: SubagentModelOverrideStatus
   /**
@@ -298,9 +298,9 @@ export interface SubagentRecord {
    */
   engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string }
   /**
-   * 轮收条事实快照（subagent-observability §3.3.3/§3.3.6——最近一轮的引擎事实，
-   * 「上一轮怎么收尾」的 wire 契约；runtime 派生视图透传产出归 u3
-   * session-records.ts / list 条目）。缺省（undefined）= 尚无已完成的轮（首轮在途 /
+   * 回合落定事实快照（subagent-observability §3.3.3/§3.3.6——最近一回合的引擎事实，
+   * 「上一回合怎么收尾」的 wire 契约；runtime 派生视图透传产出归 u3
+   * session-records.ts / list 条目）。缺省（undefined）= 尚无已完成的回合（首回合在途 /
    * 存量 record）。消费位：renderer 失败红点判据（红 = failure 非空且非 user.cancelled，
    * §3.3.3⑥）与 SubagentTab/任务托盘 lastRound 展示（u8）。
    */
@@ -308,9 +308,9 @@ export interface SubagentRecord {
 }
 
 /**
- * 轮收条事实快照（{@link SubagentRecord.lastRound} 的载荷形状）。
+ * 回合落定事实快照（{@link SubagentRecord.lastRound} 的载荷形状）。
  *
- * 事实维度与轮收条（record-round-idle 帧）同源——本接口只承载事实不承载推断：
+ * 事实维度与回合落定（record-execution-idle 帧）同源——本接口只承载事实不承载推断：
  * 停因是引擎/宿主原值（completed/failed 是派生展示词，不经本通道）；
  * 失败分类是收尾边沿一次产出的 {@link FailureCause}（下游只读不可替换）。
  */
@@ -321,32 +321,32 @@ export interface SubagentLastRound {
    * interrupted-by-parent 与 reopened 不经本字段——由顶层 stopReason 的终态/中断
    * 帧承载）。string 而非字面量联合：跨进程契约 SSOT，core 词表扩值时读侧不因
    * 类型收窄丢字段（与 SubagentRecord.stopReason 同理由）。undefined = 无停因
-   * （被接管轮——引擎未执行，无停因可言，§3.3.1 P6 第三形态；迁移期回落帧——
+   * （被接管回合——引擎未执行，无停因可言，§3.3.1 P6 第三形态；迁移期回落帧——
    * 旧引擎无停因上报）。
    */
   engineStopReason?: string
   /**
    * 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则）。
-   * undefined = 无失败发生（成功轮 / 被接管轮不写 FailureCause——无 provider/harness/
+   * undefined = 无失败发生（成功回合 / 被接管回合不写 FailureCause——无 provider/harness/
    * agent/engine 事实可记）。
    */
   failure?: FailureCause
   /**
    * prompt disposition（pi 1.0.0 官方语义三值，§3.3.1：started = 本条 prompt 启动了
    * run；queued = 进入待派队列；handled = 本条 prompt 未启动任何 run——被接管的
-   * 事实字段）。undefined = 无 disposition 事实（非接管链路轮）。
+   * 事实字段）。undefined = 无 disposition 事实（非接管链路回合）。
    */
   promptDisposition?: 'started' | 'queued' | 'handled'
   /**
-   * 结果正文摘要（本轮产出文本，journal 摘要锚同源截断形态）。空串 = 无文本输出
+   * 结果正文摘要（本回合产出文本，journal 摘要锚同源截断形态）。空串 = 无文本输出
    * （纯工具调用收尾，非异常不告警——§3.3.3 空正文语义）。
    */
   result?: string
-  /** 本轮结束时的累计轮数。 */
+  /** 本回合结束时的累计回合数。 */
   turns?: number
-  /** 轮收条 usage 快照（最终尝试值——失败尝试 usage 经 journal auto_retry 帧可查）。 */
+  /** 回合落定 usage 快照（最终尝试值——失败尝试 usage 经 journal auto_retry 帧可查）。 */
   usage?: AgentUsageTotal
-  /** 重试尝试计数（auto_retry_start 帧数，§3.3.1 P5 计账规则；无重试 = 0/undefined）。 */
+  /** 重试尝试计数（auto_retry_start 帧数，§3.3.1 P5 统计规则；无重试 = 0/undefined）。 */
   retryAttempts?: number
   /**
    * 观察性事实（引擎侧摘要，如「SO 未调用」——§3.3.10：观察降级落此处，
@@ -361,7 +361,7 @@ export interface SubagentLastRound {
 /**
  * 用户模型覆盖状态视图（wire 详情载荷字段形状，subagent-model-switch §9 transport 行）。
  * model = canonical ref 串（'provider/id'）。runtime 详情载荷组装时经覆盖查询端口读取
- * （权威源 = 执行记录链最新记录的 modelOverride 记账 / run 事件流覆盖事件折叠产物）。
+ * （权威源 = 执行记录链最新记录的 modelOverride 记录 / run 事件流覆盖事件折叠产物）。
  */
 export interface SubagentModelOverrideStatus {
   model: string

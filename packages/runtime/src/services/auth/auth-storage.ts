@@ -184,6 +184,17 @@ export class AuthStorage {
     return Object.keys(readAuthFile(this.filePath, true))
   }
 
+  /**
+   * 同步读全部凭据条目内容（providerId → Credential）。凭据可用性的内容级判定源：
+   * hasCredentialSync / listCredentialIds 只看条目存在，「条目存在但 key/access 空白」
+   * 的手改产物会被误判已配置（RX2-01 收口：resolver 同步存在性判定读条目内容走
+   * trim 门，与异步读取同判据）。文件不存在/空 → {}；损坏降级与 listCredentialIds
+   * 同源（复用 readAuthFile）。
+   */
+  getAllSync(): Record<string, Credential> {
+    return readAuthFile(this.filePath, true)
+  }
+
   /** @deprecated 用 hasCredentialSync 替代（支持 api_key + oauth 联合类型） */
   async hasOAuth(providerId: string): Promise<boolean> {
     return readAuthFile(this.filePath, true)[providerId]?.type === 'oauth'

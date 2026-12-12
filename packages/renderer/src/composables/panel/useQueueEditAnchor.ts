@@ -139,14 +139,14 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
       const reply = await delivery.editDelivery(sid, anchorUuid, segmentsToPrompt(segments), segments)
       clearQueueEdit(anchorState.current.value)
       if (reply.edited) return true
-      // 失败四值降级：内容按普通新消息发出（不丢）+ toast 分型（Q3 处置同构不变式）
+      // 失败五值降级：内容按普通新消息发出（不丢）+ toast 分型（Q3 处置同构不变式 + C07-6 busy）
       toastInfo(t(queueEditReplyToastKey(reply.reason)))
       return laneSend(sid, segments)
     })()
   }
 
-  /** edit 回执 reason → toast 文案 key（四值分型，Q3；undefined = 契约违规按 unconfirmed 口径兜底）。 */
-  function queueEditReplyToastKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | undefined): string {
+  /** edit 回执 reason → toast 文案 key（五值分型 + persist-failed（C01-3 写盘失败，同型降级 unconfirmed 文案）；undefined = 契约违规按 unconfirmed 口径兜底）。 */
+  function queueEditReplyToastKey(reason: 'delivered' | 'unconfirmed' | 'cancelled' | 'not-found' | 'busy' | 'persist-failed' | undefined): string {
     switch (reason) {
       case 'delivered':
         return 'panel.composer.queueEditDelivered'
@@ -154,6 +154,8 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
         return 'panel.composer.queueEditCancelled'
       case 'not-found':
         return 'panel.composer.queueEditNotFound'
+      case 'busy':
+        return 'panel.composer.queueEditBusy'
       default:
         return 'panel.composer.queueEditUnconfirmed'
     }

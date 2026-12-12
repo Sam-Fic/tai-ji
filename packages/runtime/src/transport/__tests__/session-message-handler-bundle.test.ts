@@ -126,7 +126,9 @@ describe('签发入口 clientUuid 形态校验（P-06-03 wave-2.5）', () => {
   })
 
   it('session.writeSegments：entry.clientUuid 畸形 → invalid_payload；缺省键放行；合法 u- 形态放行', async () => {
-    const writeSegmentsMetadata = vi.fn(async () => undefined)
+    // 回执形状对齐现行契约（session-service.writeSegmentsMetadata → Promise<{ evicted }>）：
+    // handler 透传淘汰凭据（[prune RV-10]），无淘汰回空 payload；替身返回无淘汰回执。
+    const writeSegmentsMetadata = vi.fn(async () => ({ evicted: 0 }))
     for (const bad of BAD_UUIDS) {
       const { handler, errors } = makeHandler({ writeSegmentsMetadata })
       await call(handler, { type: 'session.writeSegments', id: 'm1', payload: { sessionId: SID, entry: { clientUuid: bad, segments: [{ type: 'text', text: 'E' }], timestamp: 1 } } } as unknown as ClientMessage)
@@ -413,8 +415,9 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
 
     expect(h.errors).toHaveLength(0)
     expect(replyOf(h, 'delivery.submit')).toEqual({ clientUuid: UUID_A, state: 'queued', lane: 'direct' })
-    // 用户可见断言：队列区唯一数据源帧里出现该条目（clientUuid = 乐观气泡 id，可 morph/可撤）
-    expect(frameEntries(h)).toEqual([{ clientUuid: UUID_A, preview: expect.any(String), state: 'queued', lane: 'direct' }])
+    // 用户可见断言：队列区唯一数据源帧里出现该条目（clientUuid = 乐观气泡 id，可 morph/可撤）；
+    // intent = B1 透传（缺省提交按内核缺省定型 interrupt-at-turn-boundary）
+    expect(frameEntries(h)).toEqual([{ clientUuid: UUID_A, preview: expect.any(String), state: 'queued', lane: 'direct', intent: 'interrupt-at-turn-boundary' }])
   })
 
   it('preview = 展示派生视图：剥除投递标记（双形态）+ 按 DELIVERY_PREVIEW_MAX_CHARS 截断，禁止当全文', async () => {
@@ -444,7 +447,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
 
     await h.flush() // 内核 port.send 受理完成 → in-flight
     expect(h.promptFn).toHaveBeenCalledTimes(1)
-    expect(frameEntries(h)[0]?.state).toBe('in-flight')
+    expect(frameEntries(h)[0]?.state).toBe('delivering')
   })
 
   it('持有态（compacting 中）：lane=queued + state=queued（V9 队列态可撤的帧形态）', async () => {
@@ -457,7 +460,7 @@ describe('delivery.submit 受理 + 帧装配（D1/D5/D9②）', () => {
     )
 
     expect(replyOf(h, 'delivery.submit')).toEqual({ clientUuid: UUID_A, state: 'queued', lane: 'queued' })
-    expect(frameEntries(h)[0]).toEqual({ clientUuid: UUID_A, preview: 'hello', state: 'queued', lane: 'queued' })
+    expect(frameEntries(h)[0]).toEqual({ clientUuid: UUID_A, preview: 'hello', state: 'queued', lane: 'queued', intent: 'interrupt-at-turn-boundary' })
   })
 
   it('生成中（generating）：lane=steer（lane 判定单一实现归 runtime 内核，D1）', async () => {
@@ -486,7 +489,7 @@ describe('delivery.submit × BeforeSend hook（hook 属受理阶段：veto 不�
       WS,
     )
 
-    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A)
+    expect(h.sendMessageSpy).toHaveBeenCalledWith(SID, 'hello', undefined, UUID_A, undefined, undefined)
     expect(replyOf(h, 'delivery.submit')).toMatchObject({ clientUuid: UUID_A })
   })
 
@@ -555,8 +558,8 @@ describe('帧数据源 = 内核派生视图（D9②：cancelled 不映射 / tomb
       [UUID_C, 'queued'],
       [UUID_B, 'delivered'],
     ])
-    // tombstone 元数据不泄漏（帧条目字段集 = D5 四字段）
-    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['clientUuid', 'lane', 'preview', 'state'])
+    // tombstone 元数据不泄漏（帧条目字段集 = D5 四字段 + B1 intent 透传）
+    expect(Object.keys(entries[0] ?? {}).sort()).toEqual(['clientUuid', 'intent', 'lane', 'preview', 'state'])
     expect(h.registry.entries(SID)?.tombstones.map((t) => t.id).sort()).toEqual([UUID_A, UUID_B])
   })
 
@@ -843,6 +846,10 @@ describe('delivery.peek / delivery.edit（D6：handler 委托接线）', () => {
     // idle 受理即出站（条目 in-flight）；edit 命中收回路径的收回命中分支：
     // clear_queue 返回含目标槽位文本（mock pi client 可控注入）
     await h.handler.handleSessionMessage(msg('delivery.submit', { sessionId: SID, content: MARKED_CONTENT, clientUuid: UUID_A }), WS)
+    // [C04-2] 排空出站微任务链后再 edit：标记内嵌正文与普通正文同走 id 携带段（不再经
+    // 双标记降级偶落交接前），先锚定「受理后（confirmAccepted → delivering）」窗口——
+    // prompt 往返窗（queued + handoffStarted）按 C07-6 契约忙拒，非本用例被测主体。
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
     h.piClient.clearQueue.mockImplementation(async () => ({ steering: [MARKED_CONTENT], followUp: [] }) as never)
     await h.handler.handleSessionMessage(msg('delivery.edit', { sessionId: SID, clientUuid: UUID_A, content: 'after' }), WS)
 
@@ -1159,12 +1166,12 @@ describe('成功臂映射', () => {
   })
 
   it('isCommand 回执透传；segments 缺省零登记', async () => {
-    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true } })
+    const h = makeHarness({ ok: true, receipt: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true } })
     await runEdit(h)
     expect(h.replies[0]?.payload).toEqual({
       sessionId: SID,
       edited: true,
-      submit: { clientUuid: DRAFT_UUID, state: 'in-flight', lane: 'steer', isCommand: true },
+      submit: { clientUuid: DRAFT_UUID, state: 'delivering', lane: 'steer', isCommand: true },
     })
     expect(h.attachSegments).not.toHaveBeenCalled()
   })

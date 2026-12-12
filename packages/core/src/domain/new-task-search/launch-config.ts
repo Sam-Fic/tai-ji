@@ -31,6 +31,7 @@ import type { ComputedRef } from 'vue'
 import {
   BUILTIN_PRESET_IDS,
   DEFAULT_PRESETS,
+  splitCompositeModelId,
   type PiLaunchPreset,
   type ProviderInfo,
 } from '@taiji/shared'
@@ -250,11 +251,8 @@ function findModelEntry(
   modelId: string,
   providers: readonly ProviderInfo[],
 ): ProviderInfo['models'][number] | undefined {
-  const slash = modelId.indexOf('/')
-  if (slash <= 0) return undefined // 无 provider 段或 provider 段为空 = 非法复合串
-  const providerId = modelId.slice(0, slash)
-  const modelPart = modelId.slice(slash + 1)
-  if (!modelPart) return undefined
+  const { providerId, modelId: modelPart } = splitCompositeModelId(modelId)
+  if (providerId === undefined || modelPart === '') return undefined // 无 provider 段 / provider 段为空 / modelId 段为空 = 非法复合串
   const provider = providers.find((p) => p.id === providerId)
   if (!provider || provider.enabled === false) return undefined
   return provider.models.find((m) => m.id === modelPart)

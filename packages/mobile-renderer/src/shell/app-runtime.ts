@@ -23,6 +23,7 @@ import {
   ensureStreamSubscription,
   evictLruWithUnsubscribe,
   getPlatform,
+  setGapHistoryRefreshPort,
 } from '@taiji/core'
 import type {
   ChatApiPort,
@@ -41,8 +42,13 @@ import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scope
 import { createComposerInjectionStore } from '@taiji/core/domain/composer/context'
 // 队列编辑锚定判定（chat-flow-consistency D6：单锚定不变式 core 下沉，桌面 composer-shell 同源）
 import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type QueueEditStartOutcome } from '@taiji/core/domain/composer'
+// [filelog M2-a] 快照元数据/窗口归一单源（refreshHistoryAfterGap 消费）。
+// 走 truncated-window 子路径而非 domain/chat barrel：本模块被 composer.test / app-runtime.test
+// 等渲染层测试装载，barrel 会把整个 chat domain（effects/registry、changeset、chunk-processor…）
+// 拖进每个测试文件的模块图（dev-merge 质量门 CPU 棘轮 2026-12-08：顶层 import 装载开销排查项）。
+import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat/truncated-window'
 import { showErrorBar } from './error-bar'
-import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, SessionSummary, SubagentRecord } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
@@ -76,6 +82,8 @@ const chatApiPort: ChatApiPort = {
   compactBackground: chatApi.compactBackground,
   bash: chatApi.bash,
   abortBash: chatApi.abortBash,
+  // [chat-log perf-batch P4] 思考链按需拉正文（body.subscribe；壳层端口 → core useChat）
+  subscribeBody: (sid, key, contentIndex) => chatApi.subscribeBody(sid, key, contentIndex),
   getHistory: chatApi.getHistory,
   streamSubscribe: chatApi.streamSubscribe,
 }
@@ -112,7 +120,20 @@ const sessionApiPort: SessionApiPort = {
 
 // ── store / composable 单例（模块级；移动壳单实例应用）──────────────────
 
+/** 重同步缺口的历史整体刷新（表外序号缺口与订阅 gap 共用编排，filelog F05）。 */
+function refreshHistoryAfterGap(sessionId: string): void {
+  void chatApi.getHistory(sessionId, { reason: 'reconnect' }).then((reply) => {
+    // [filelog M2-a] 快照元数据归一单源（原逐字段手抄展开）
+    chatStore.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
+  }).catch((error: unknown) => {
+    console.warn(`[chat] history refresh after ordinal gap failed for ${sessionId}:`, error)
+  })
+}
+
 const chatStore = createChatStore()
+// [chat-log filelog F05] ordinal 订阅 gap 兜底端口（与桌面壳同语义；壳侧是唯一发 RPC 的层。
+// 原 onNeedsHistoryRefresh option 是死契约，dmg-r1-4 删除——本端口是 core 触发刷新唯一注入点）
+setGapHistoryRefreshPort(refreshHistoryAfterGap)
 const sessionStore = createSessionStore()
 // [W1 会话架构四层分离] 会话运行时状态层（core 纯 factory，与 createSessionStore 同位置组装）：
 // modelId / thinkingLevel 的唯一权威落点——按会话 id 寄存，与列表成员资格无关。
@@ -260,10 +281,12 @@ const useSessionInstance = createUseSession({
   },
   navigation: { push: noop },
   chat: {
-    getHistory: (sid) => chatApiPort.getHistory(sid),
+    // [chat-log T-c] query 透传（reason：重同步触发路径标注）——与桌面壳 useSidebar
+    // 的 chatPort 同款（use-session 的切入链 / refreshHistory 经本端口发 session.history）
+    getHistory: (sid, query) => chatApiPort.getHistory(sid, query),
     isHydrated: (sid) => chatStore.isHydrated(sid),
     hydrate: (sid, messages) => chatStore.hydrate(sid, messages),
-    reconcileHistory: (sid, messages, window) => {
+    reconcileHistory: (sid, messages, window, meta) => {
       // [chat-flow-consistency C4 两段式契约] 磁盘重载基线接管点重置 turn 展开分区（移动壳
       // turnExpansionMap 同构桌面 turn-expansion store 的重置侧——走 resetExpansionPartition
       // 单点两段语义，与销毁注册表路径同写法）：本映射是切入链全部 history 写入通路的单点，
@@ -271,7 +294,9 @@ const useSessionInstance = createUseSession({
       // 静默键失配；已 hydrate（驻留期切回 reconcile 刷新）不清，展开保持。门与
       // store.reconcileHistory 内部的 hydrate 分支同源。
       if (!chatStore.isHydrated(sid)) resetExpansionPartition(sid)
-      chatStore.reconcileHistory(sid, messages, window)
+      // [chat-log T-a1/T-f F7] meta 原样转发（同桌面壳 useSidebar 的 chatPort）：壳层不做
+      // 字段筛选，漏转 = 快照元数据语义静默失效（notices 段到不了 applySnapshot）。
+      chatStore.reconcileHistory(sid, messages, window, meta)
     },
     clearHistoryError: (sid) => chatStore.clearHistoryError(sid),
     markHistoryFailed: (sid) => chatStore.markHistoryFailed(sid),
@@ -387,6 +412,28 @@ export function liveStateOf(id: string): { modelId?: string; thinkingLevel?: str
   return liveStateStore.liveStateOf(id)
 }
 
+// ── 上下文占用（r2-s3 G3 meta chip 数据源；S2-Q2 治理：写死 60% 假弧 → session.getContext
+// 真实信号。拉为主（ADR-0097）：挂载/切会话主动拉一次，失败显式未知（弧隐藏——ADR-0122
+// ⑨ 未知态不伪造）。返回 undefined = 拉取失败/无数据（消费方显式未知态）。──
+/** session.getContext 单飞去重（per-session 在途 Promise 复用，避免挂载竞态重复 RPC） */
+// @data-owner #113 —— 上下文占用单飞去重分区（主表 #113；fetchSessionContext 单点写）
+const contextInflight = new Map<string, Promise<{ usagePercent?: number } | undefined>>()
+
+export function fetchSessionContext(sid: string): Promise<{ usagePercent?: number } | undefined> {
+  const inflight = contextInflight.get(sid)
+  if (inflight) return inflight
+  const p = sessionApi
+    .getContext(sid)
+    .then((r) => (typeof r?.usagePercent === 'number' ? { usagePercent: r.usagePercent } : undefined))
+    .catch((e) => {
+      console.warn('[app-runtime] getContext failed:', sid, e)
+      return undefined
+    })
+    .finally(() => contextInflight.delete(sid))
+  contextInflight.set(sid, p)
+  return p
+}
+
 /**
  * 队列条目取消（remote-use D7/U10）：delivery.cancel RPC 透传（本文件 chatApiPort
  * 已接线的同一出口，QueueStrip 组件消费方）——内核收回-重投/不可撤判定全在 runtime
@@ -479,6 +526,8 @@ export const __testing = {
   sessionApiPort,
   /** ChatApiPort 装配断言出口（edit-resend 树回退 RPC 透传等端口成员形状锁定） */
   chatApiPort,
+  /** 序号缺口历史整体刷新编排出口（[chat-log filelog F05] 与订阅 gap 端口同源） */
+  refreshHistoryAfterGap,
 }
 
 /** 当前激活 session（响应式） */
@@ -657,8 +706,8 @@ export function markConnectedNow(): void {
 //   响应式 Ref）。ChatScreen 消费此读口，壳层不做第二份「当前会话」定义。
 //
 // [u-chat] 计时通知段：回合计时（§6.21 客户端派生——本回合 message_start 本地时刻起算，
-//   「已观察」措辞）与动作通知（§6.20 经 core chatStore 既有 appendSystemNotice 插入）。
-//   依赖本文件既有导出：chatStore / useChatInstance。
+//   「已观察」措辞）与动作通知（§6.20 经 notice.append RPC 记录承载）。
+//   依赖本文件既有导出：chatStore（记录投影）/ useChatInstance。
 //
 // [u-sheets] Sheet 挂载契约：activeSheet / openSheet / closeSheet（./sheet-manager），
 //   companion-bridge 三通道呈现出口（FormSheet/PermissionSheet）打开走 openSheet，
@@ -671,21 +720,26 @@ export function markConnectedNow(): void {
 // 禁触 chat store ops 是 no-chat-ops-in-components 规则的既有边界）。
 
 /**
- * 动作通知插入（§6.20：spec 9.4 七类动作通知的壳层唯一接线点）——经 core chatStore 既有
- * appendSystemNotice（store.ts:1098，v2 为其首个生产消费方）把 system 提示行追加进该会话
- * 消息分区尾部。持久性边界（§6.20 采用段）：内存态——会话期间不消失（分区不清）、断线重连
- * 保留；刷新/重开该会话后不在（历史来自 runtime 重拉，本地插入行不进 pi JSONL）。
- * 文案经 i18n（mobile.notices.*），渲染 = ui SystemNotice 既有 system 行形态（壳零新渲染路径）。
- *
- * 触发点分布（六类通知、五处触发点已接线，均在本端动作回执成功点调用）：中断生成
- * Composer（turnAborted）/ 重试本轮 ChatScreen 出错条（turnRetried）/ 提交回答与允许/
- * 拒绝 App.vue（answerSubmitted + permissionApproved/permissionDenied，审批 pending 翻
- * false 的本端动作回执）/ 停止子代理 SubagentSheet（subagentStopped）。会话重新打开不经本出口——走 core
- * appendRespawnNotice 既有路径（lifecycle-effects.ts appendNotice → deps.chat.
- * appendRespawnNotice，respawn 收尾消费），与本出口平行的同族插入路径。
+ * 动作通知（§6.20：spec 9.4 七类动作通知的壳层唯一接线点）——notice.append RPC
+ * 成功回执携带记录身份，本地经 applyRecord 投影；请求在途与失败均不直插 system 行。
+ * 记录随快照 notices 段与 records 回放，会话期间切回 / 断线重连保留；重开消失。
  */
-export function appendActionNotice(sessionId: string, text: string): void {
-  chatStore.appendSystemNotice(sessionId, text)
+export async function appendActionNotice(sessionId: string, text: string): Promise<void> {
+  try {
+    const receipt = await chatApi.appendNotice(sessionId, text)
+    const notice: NoticeRecord = {
+      key: receipt.key,
+      kind: 'mobile-action',
+      text,
+      afterOrdinal: receipt.afterOrdinal ?? chatStore.getFileLogWatermark(sessionId) ?? 0,
+    }
+    chatStore.applyRecord(sessionId, {
+      type: 'message.notice',
+      payload: { sessionId, ...notice },
+    })
+  } catch {
+    showErrorBar(t('mobile.notices.appendFailed'))
+  }
 }
 
 /**
@@ -745,7 +799,7 @@ export function setSessionThinkingLevel(
   return sessionApi.setThinkingLevel(sessionId, level)
 }
 
-/** 扩展命令清单拉取（§6.13 CommandSheet：切会话后主动拉，broadcast 时序竞争规则的主动拉取模式） */
+/** 扩展命令清单拉取（`/` 候选数据源：切会话后主动拉，broadcast 时序竞争规则的主动拉取模式） */
 export function fetchSessionCommands(sessionId: string): Promise<Array<{ name: string; description?: string; source: string }>> {
   return sessionApi.getCommands(sessionId).then((r) => r.commands)
 }

@@ -27,9 +27,9 @@
   经 props.instancesByNode 接收已匹配映射（D2 产物含 tier 2 名称族回落，宿主单处
   派生），用于节点实例行渲染与布局高度表；run 停止叠加（D9）消费 run 级原始输入
   （runStatus/runOutcome）归一为 stopTone 传入节点卡片（作用于在途实例行 dot）；
-  当前 phase 分区高亮经 props.activePhase（已派生，由壳透传）。dag prop = 宿主的
-  重归属派生视图（blueprint-attribution：调用点按实例运行时 phase 落回语义分区，
-  分区按执行序）。
+  当前 phase 分区高亮经 props.activePhase（已派生，由壳透传）。dag prop = 宿主的展示
+  派生视图（blueprint-attribution deriveDisplayDag：静态声明定骨架、multi/dynamic 节点
+  按 possiblePhases 分区复制、实例按分区过滤，运行时永不重排）。
 -->
 <template>
   <div
@@ -92,11 +92,15 @@
             :width="c.width"
             :height="c.height"
           />
+          <!-- C6 标题截断：常显 titleText（布局侧截到分区宽 − 24），title 悬停全文；
+               窄条分区（C5）竖排序号形态（transform 旋转，title 全文悬停） -->
           <text
             class="fill-neutral-mid text-[length:var(--text-2xs)] font-medium tracking-[0.03em]"
             :x="c.x + CLUSTER_TITLE_INSET"
             :y="c.y + CLUSTER_TITLE_H_BASE"
-          >{{ c.phase }}</text>
+            :transform="c.scriptOnly ? `rotate(90 ${c.x + 18} ${c.y + 10})` : undefined"
+            :data-testid="`wfvz-dag-cluster-title-${c.phase}`"
+          ><title>{{ c.phase }}</title>{{ c.titleText }}</text>
           <!-- 分区副标题（方案 C demo §3.1）：展示序号（消隐 default 后的可见列序，
                1 起补零两位）+ 调用点计数；纯脚本段以「纯脚本」替代计数（合一行，
                demo 同款「执行段 01 · 纯脚本」） -->
@@ -104,6 +108,7 @@
             class="fill-neutral-faint text-[length:var(--text-3xs)] font-mono"
             :x="c.x + CLUSTER_TITLE_INSET"
             :y="c.y + CLUSTER_TITLE_H_BASE + CLUSTER_SUB_BASELINE_DROP"
+            :transform="c.scriptOnly ? `rotate(90 ${c.x + 18} ${c.y + 10})` : undefined"
             :data-testid="`wfvz-dag-cluster-sub-${c.phase}`"
           >{{
             c.scriptOnly
@@ -125,7 +130,25 @@
           :d="le.d"
           marker-end="url(#wfvz-dag-arrow)"
           :data-testid="`wfvz-dag-edge-${le.edge.id}`"
+        ><!-- 合并回边的循环标注（D8：loops[].label 合并悬停全文） --><title v-if="mergedEdgeTitle(le)">{{ mergedEdgeTitle(le) }}</title></path>
+        <!-- 汇流总线桩段（D-C：主干外的源/目标桩，同 kind 着色） -->
+        <path
+          v-for="(stub, si) in stubsOf(edges)"
+          :key="`stub-${si}`"
+          class="fill-none stroke-neutral-faint [stroke-width:1.2]"
+          :d="stub"
+          :data-testid="`wfvz-dag-edge-stub-${si}`"
         />
+        <!-- 总线 ×N 徽章（D-C）：干线上 ×N 计数（title 列出被收编边） -->
+        <g v-for="le in busEdges" :key="`bus-${le.edge.id}`" :data-testid="`wfvz-dag-bus-badge-${le.edge.id}`">
+          <title>{{ busBadgeTitle(le) }}</title>
+          <text
+            class="fill-[var(--neutral-mid)] text-[length:var(--text-3xs)] font-mono"
+            :x="le.labelX ?? 0"
+            :y="le.labelY ?? 0"
+            text-anchor="middle"
+          >×{{ le.busCount ?? 0 }}</text>
+        </g>
         <!-- 条件边谓词徽章（2026-11-08 视觉裁决）：小圆角底徽章，跨列边悬浮在连线
              上方不遮盖连线（徽章底距线 4px，布局 PREDICATE_BADGE_LINE_LIFT 口径），
              同列边平铺分区头徽章带；截短文本常显 + title 悬停全文 -->
@@ -156,20 +179,20 @@
              着色由节点卡片 tone computed 整组切换 Tailwind 类） -->
         <g
           v-for="ln in layout.nodes"
-          :key="ln.node.id"
+          :key="ln.key"
           :transform="`translate(${ln.x},${ln.y})`"
           :data-wfvz-node="ln.node.id"
           :data-wfvz-phase="ln.node.phase"
-          :data-state="nodeState(ln.node.id)"
+          :data-state="nodeState(ln.node)"
           :data-stop-tone="stopTone ?? undefined"
           :data-testid="`wfvz-dag-node-${ln.node.id}`"
         >
           <WorkflowVizDagNodeGuard>
             <WorkflowVizDagNode
               :node="ln.node"
-              :status="nodeState(ln.node.id)"
+              :status="nodeState(ln.node)"
               :stop-tone="stopTone"
-              :instances="instancesByNode?.get(ln.node.id)"
+              :instances="nodeInstances(ln.node)"
             />
           </WorkflowVizDagNodeGuard>
         </g>
@@ -207,11 +230,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WorkflowAgentCall, WorkflowDag, WorkflowDagEdgeKind, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowDag, WorkflowDagEdgeKind, WorkflowDagNode, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
-import { instanceZoneHeight, layoutDag, PREDICATE_MAX_CHARS, predicateBadgeWidth } from './layout'
-import { layoutEdges } from './layout-edges'
+import { instanceZoneHeight, layoutDag, PREDICATE_MAX_CHARS, predicateBadgeWidth, type DagLayout } from './layout'
+import { layoutEdges, type DagLayoutEdge } from './layout-edges'
 import { useDagViewport } from './useDagViewport'
+import { displayKeyOf, replicatedNodeIds } from '../blueprint-attribution'
 import WorkflowVizDagNode from './WorkflowVizDagNode.vue'
 import WorkflowVizDagNodeGuard from './WorkflowVizDagNodeGuard.vue'
 import type { WorkflowVizDagClickPayload, WorkflowVizDagNodeStatus, WorkflowVizDagStopTone } from './types'
@@ -231,8 +255,9 @@ const props = defineProps<{
   /** 当前 phase 分区（已派生；命中分区 accent 描边高亮）。 */
   activePhase?: string | null
   /**
-   * 执行实例挂接映射（D2 匹配单源 matchInstancesToNodes().byNode，宿主单处派生；
-   * nodeId → 实例列表 taskIndex 升序）。画布消费两处：节点实例行渲染 + 增高节点
+   * 执行实例挂接映射（展示键 → 实例列表，deriveDisplayDag 产物，宿主单处派生；键 =
+   * displayKeyOf——multi/dynamic 分区复制节点 `<nodeId>@<phase>`，单分区节点 node.id；
+   * 列表已按分区过滤，taskIndex 升序）。画布消费两处：节点实例行渲染 + 增高节点
    * 的布局高度表。缺省（数据未就绪）= 全部节点零实例形态（模板名标题、基准高）。
    */
   instancesByNode?: Map<string, WorkflowAgentCall[]>
@@ -297,29 +322,67 @@ function formatStageOrder(order: number): string {
 const EMPTY_DAG: WorkflowDag = { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] }
 
 /**
- * 节点实例卡区高度表（方案 C demo §3.3 三层形态：实例 = 主体外独立小卡，全部节点
- * 的卡区按 instanceZoneHeight 派生——0 实例也含一行虚线占位卡；与节点卡片同一高度
- * 函数，布局几何与卡片渲染单源，不会出现小卡溢出分区矩形。挂接映射未就绪/零实例
- * 节点缺省键 = 0 实例占位卡高，由 layout 兜底）。
+ * 节点实例卡区高度表（展示键 → zoneH；缺省键按 0 实例占位卡高）。键与布局侧
+ * displayKeyOf 同源——复制节点按分区副本各自实例数增高。
  */
 const instanceZones = computed(() => {
   const zones = new Map<string, number>()
   const byNode = props.instancesByNode
   if (byNode === undefined) return zones
-  for (const [id, calls] of byNode) {
-    zones.set(id, instanceZoneHeight(calls.length))
+  for (const [key, calls] of byNode) {
+    zones.set(key, instanceZoneHeight(calls.length))
   }
   return zones
 })
 
-const layout = computed(() => layoutDag(props.dag ?? EMPTY_DAG, instanceZones.value))
-const edges = computed(() => layoutEdges(props.dag ?? EMPTY_DAG, layout.value.nodes))
+/** 复制节点 id 集（展示键判定单源 blueprint-attribution；副本集随 dag 派生一次）。 */
+const replicated = computed(() => replicatedNodeIds(props.dag ?? EMPTY_DAG))
+
+/** 展示键查找：节点状态（Host 已按展示键派生，复制节点分区副本各自七态）。 */
+function nodeState(node: WorkflowDagNode): WorkflowVizDagNodeStatus {
+  return props.nodeStates?.[displayKeyOf(node, replicated.value)] ?? 'pending'
+}
+
+/** 展示键查找：节点实例（复制节点取本分区过滤后的列表）。 */
+function nodeInstances(node: WorkflowDagNode): WorkflowAgentCall[] | undefined {
+  return props.instancesByNode?.get(displayKeyOf(node, replicated.value))
+}
+
+/**
+ * 最早实例 taskIndex 序（展示键 → min id）——D-1 C2 列内执行序的约束源（事实驱动，
+ * ADR-0122：布局骨架由静态声明 + 事实序定，运行时只挂实例不重排）。
+ */
+const instanceOrder = computed(() => {
+  const m = new Map<string, number>()
+  for (const [key, calls] of props.instancesByNode ?? []) {
+    let min = Number.POSITIVE_INFINITY
+    for (const c of calls) min = Math.min(min, c.id)
+    if (Number.isFinite(min)) m.set(key, min)
+  }
+  return m
+})
+
+const layout = computed<DagLayout>(() => layoutDag(props.dag ?? EMPTY_DAG, instanceZones.value, instanceOrder.value))
+const edges = computed(() => layoutEdges(props.dag ?? EMPTY_DAG, layout.value))
+const busEdges = computed(() => edges.value.filter((le) => le.shape === 'bus'))
+
+/** bus 形态桩段 d 串集（渲染层逐段画；空数组 = 无桩）。 */
+function stubsOf(list: DagLayoutEdge[]): string[] {
+  return list.flatMap((le) => (le.stubs ?? []).map((pts: Array<{ x: number; y: number }>) => toPathD(pts)))
+}
+function toPathD(points: Array<{ x: number; y: number }>): string {
+  return points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')
+}
+/** 合并回边的循环标注（loops[].label 并集；无标注返回空 → 不渲染 title）。 */
+function mergedEdgeTitle(le: DagLayoutEdge): string {
+  return (le.mergedLabels ?? []).join('；')
+}
+/** 总线徽章悬停全文（被收编边 id 列表——检测与人工对账入口）。 */
+function busBadgeTitle(le: DagLayoutEdge): string {
+  return `×${le.busCount ?? 0}`
+}
 const conditionalEdges = computed(() => edges.value.filter((le) => le.edge.kind === 'conditional' && le.edge.predicate))
 const isEmptyDag = computed(() => (props.dag?.nodes.length ?? 0) === 0)
-
-function nodeState(nodeId: string): WorkflowVizDagNodeStatus {
-  return props.nodeStates?.[nodeId] ?? 'pending'
-}
 
 /**
  * D9 停止叠加归一（叠加两档只属于「被停止的 run」，正常完成不是停止）：
@@ -340,7 +403,7 @@ const stopTone = computed<WorkflowVizDagStopTone>(() => {
 
 // 视口（fit/free 状态机与 pan/zoom 手势）单源在 useDagViewport composable——
 // 2026-11 拆出（本组件 script setup 超 300 行门禁上限，拆分纯搬移零行为变更）；
-// 切 run 重置锚 = 节点 id 集签名（重归属派生视图引用不稳，签名判等防实例流式
+// 切 run 重置锚 = 节点 id 集签名（展示派生视图引用不稳，签名判等防实例流式
 // 到达误判切 run——机制注释见 composable）；画布点击路由（emit 依赖）留本组件，
 // 经 onCanvasClick 注入（function 声明提升使其可前向引用）。
 const {
@@ -360,34 +423,52 @@ const {
  * （pending 运行中 / skipped 终局后）= 'phase'（无对话可看，开所属 phase tab）；
  * phase 分区点击开 phase tab。占位卡（0 实例）无 data-wfvz-instance，落节点分支。
  */
+/** 点击路由分支 1：实例元素命中 → agent 选择。返回 true 表示已消费。 */
+function selectFromInstance(el: Element): boolean {
+  const instanceEl = el.closest('[data-wfvz-instance]')
+  if (!instanceEl) return false
+  const callId = Number(instanceEl.getAttribute('data-wfvz-instance'))
+  if (Number.isFinite(callId)) emit('select', { semantic: 'agent', callId })
+  return true
+}
+
+/** 点击路由分支 2：节点元素命中 → 末位实例（taskIndex 最大，「最近一次」语义；
+ * AgentStreamDrawer.openAgent 对已开 tab 仅激活，实现「再点切回」）；无实例回退 phase 选择。
+ * 展示键查找：复制节点取本分区副本的实例列表；点击落点副本经 data-wfvz-phase 定位。
+ * 返回 true 表示已消费。 */
+function selectFromNode(el: Element): boolean {
+  const nodeEl = el.closest('[data-wfvz-node]')
+  if (!nodeEl) return false
+  const dag = props.dag
+  if (dag == null) return true
+  const id = nodeEl.getAttribute('data-wfvz-node') ?? ''
+  const node = dag.nodes.find((n) => n.id === id)
+  if (node === undefined) return true
+  const phaseAttr = nodeEl.getAttribute('data-wfvz-phase') ?? node.phase
+  const replica = dag.nodes.find((n) => n.id === id && n.phase === phaseAttr) ?? node
+  const instances = props.instancesByNode?.get(displayKeyOf(replica, replicated.value))
+  if (instances !== undefined && instances.length > 0) {
+    emit('select', { semantic: 'agent', callId: instances[instances.length - 1].id })
+  } else {
+    emit('select', { semantic: 'phase', phase: replica.phase })
+  }
+  return true
+}
+
+/** 点击路由分支 3：分区簇命中 → phase 选择。返回 true 表示已消费。 */
+function selectFromCluster(el: Element): boolean {
+  const clusterEl = el.closest('[data-wfvz-cluster]')
+  if (!clusterEl) return false
+  emit('select', { semantic: 'phase', phase: clusterEl.getAttribute('data-wfvz-cluster') ?? '' })
+  return true
+}
+
 function routeClick(target: EventTarget | null): void {
   const el = target as Element | null
   if (!el || typeof (el as Element).closest !== 'function') return
-  const instanceEl = (el as Element).closest('[data-wfvz-instance]')
-  if (instanceEl) {
-    const callId = Number(instanceEl.getAttribute('data-wfvz-instance'))
-    if (Number.isFinite(callId)) emit('select', { semantic: 'agent', callId })
-    return
-  }
-  const nodeEl = (el as Element).closest('[data-wfvz-node]')
-  if (nodeEl) {
-    const id = nodeEl.getAttribute('data-wfvz-node') ?? ''
-    const node = props.dag?.nodes.find((n) => n.id === id)
-    if (!node) return
-    const instances = props.instancesByNode?.get(id)
-    if (instances !== undefined && instances.length > 0) {
-      // 末位实例（taskIndex 最大——「最近一次」语义；AgentStreamDrawer.openAgent
-      // 对已开 tab 仅激活，实现「再点切回」）
-      emit('select', { semantic: 'agent', callId: instances[instances.length - 1].id })
-      return
-    }
-    emit('select', { semantic: 'phase', phase: node.phase })
-    return
-  }
-  const clusterEl = (el as Element).closest('[data-wfvz-cluster]')
-  if (clusterEl) {
-    emit('select', { semantic: 'phase', phase: clusterEl.getAttribute('data-wfvz-cluster') ?? '' })
-  }
+  if (selectFromInstance(el)) return
+  if (selectFromNode(el)) return
+  selectFromCluster(el)
 }
 
 function truncate(text: string, max: number): string {

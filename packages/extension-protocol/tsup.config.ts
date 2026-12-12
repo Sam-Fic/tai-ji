@@ -6,7 +6,7 @@ export default defineConfig({
   // contracts（轻量层：断言纯核 + 3 契约模块，禁拉全索引）与 contracts-index
   // （全量层：94 schema 模块 CONTRACTS 索引 + 按词表查表断言，真实需要全索引的
   // 消费方才付冷载成本）
-  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts'],
+  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts'],
   format: ['esm'],
   dts: true,
   clean: true,

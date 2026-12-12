@@ -601,7 +601,7 @@ function makeImageHandler(sessionOverrides: Record<string, ReturnType<typeof vi.
   const sessionService = {
     writeImage: vi.fn().mockResolvedValue({ path: '/att/x.png', persisted: true }),
     migrateImage: vi.fn().mockResolvedValue({ path: '/att/y.png' }),
-    writeSegmentsMetadata: vi.fn().mockResolvedValue(undefined),
+    writeSegmentsMetadata: vi.fn().mockResolvedValue({ evicted: 0 }),
     // 其他方法 stub（handler 构造可能引用，保留最小实现避免 NPE）
     sendMessage: vi.fn().mockResolvedValue({ blocked: false }),
     ensureActive: vi.fn().mockResolvedValue(undefined),
@@ -1330,5 +1330,99 @@ describe('u-h4: session.delete trash 失败错误通道', () => {
     expect(cap.replies).toHaveLength(0)
     // handler 自身不 sendError——sendError 由 server.ts 外层统一收尾负责
     expect(cap.errors).toHaveLength(0)
+  })
+})
+
+// ════════════════ chat-log 三入口：notice.append / client.ack / body.subscribe ════════════════
+describe('SessionMessageHandler —— chat-log 三入口路由', () => {
+  const handlerSend = (h: SessionMessageHandler, m: ClientMessage) => h.handleSessionMessage(m, WS)
+
+  function makeChatLogHandler(opts: {
+    chatLog?: Record<string, unknown>
+    messageBus?: Record<string, unknown> | null
+    sessionOverrides?: Record<string, ReturnType<typeof vi.fn>>
+  } = {}) {
+    const { ctx, cap, handler } = makeImageHandler(opts.sessionOverrides)
+    const bus = opts.messageBus === null
+      ? undefined
+      : { publish: vi.fn(), acknowledge: vi.fn(), subscribeBody: vi.fn(), ...opts.messageBus }
+    ;(ctx as unknown as Record<string, unknown>).messageBus = bus
+    const chatLog = opts.chatLog ?? {
+      hasTailState: vi.fn(() => true),
+      watermark: vi.fn(() => 7),
+      blockText: vi.fn(() => ({ type: 'thinking', text: 'body-text', closed: false })),
+    }
+    ;(ctx.sessionService as unknown as Record<string, unknown>).chatLog = chatLog
+    return { ctx, cap, handler, bus, chatLog }
+  }
+
+  it('notice.append：kind 非 mobile-action → invalid_payload（越权帧显式拒绝）', async () => {
+    const { cap, handler } = makeChatLogHandler()
+    await handler.handleSessionMessage(msg('notice.append', { sessionId: 's1', kind: 'turn-stopped', text: 'x' }), WS)
+    expect(cap.errors).toHaveLength(1)
+    expect(cap.errors[0]).toMatchObject({ code: 'invalid_payload', details: { sessionId: 's1' } })
+  })
+
+  it('notice.append：text 缺失/超限 → NOTICE_APPEND_TOO_LARGE', async () => {
+    const { cap, handler } = makeChatLogHandler()
+    await handler.handleSessionMessage(msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: 'x'.repeat(64 * 1024 + 1) }), WS)
+    expect(cap.errors).toHaveLength(1)
+    expect(cap.errors[0].code).toBe('notice_append_too_large')
+  })
+
+  it('notice.append：details 不可序列化 / 超限 → invalid_payload / NOTICE_APPEND_TOO_LARGE', async () => {
+    const unserializable = makeChatLogHandler()
+    await handlerSend(unserializable.handler, msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: 'x', details: { big: 1n } }))
+    expect(unserializable.cap.errors[0].code).toBe('invalid_payload')
+
+    const tooLarge = makeChatLogHandler()
+    await handlerSend(tooLarge.handler, msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: 'x', details: { blob: 'y'.repeat(16 * 1024 + 1) } }))
+    expect(tooLarge.cap.errors[0].code).toBe('notice_append_too_large')
+  })
+
+  it('notice.append：尾读未就绪 → NOTICE_APPEND_LOG_UNAVAILABLE；bus 缺失 → notice_append_unsupported', async () => {
+    const noTail = makeChatLogHandler({ chatLog: { hasTailState: vi.fn(() => false) } })
+    await handlerSend(noTail.handler, msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: 'x' }))
+    expect(noTail.cap.errors[0].code).toBe('notice_append_log_unavailable')
+
+    const noBus = makeChatLogHandler({ messageBus: null })
+    await handlerSend(noBus.handler, msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: 'x' }))
+    expect(noBus.cap.errors[0].code).toBe('notice_append_unsupported')
+  })
+
+  it('notice.append：成功 → bus 发布 notice 帧 + 回执携带 key/afterOrdinal', async () => {
+    const { cap, handler, bus } = makeChatLogHandler()
+    await handlerSend(handler, msg('notice.append', { sessionId: 's1', kind: 'mobile-action', text: '已停止子代理', details: { action: 'stop' } }))
+    expect(cap.errors).toHaveLength(0)
+    expect(bus!.publish).toHaveBeenCalledWith('s1', expect.objectContaining({
+      type: 'message.notice',
+      payload: expect.objectContaining({ sessionId: 's1', kind: 'mobile-action', text: '已停止子代理', afterOrdinal: 7 }),
+    }))
+    expect(cap.replies).toHaveLength(1)
+    expect(cap.replies[0]).toMatchObject({
+      id: 'm1',
+      type: 'notice.append',
+      payload: { sessionId: 's1', afterOrdinal: 7 },
+    })
+    expect(String((cap.replies[0]!.payload as { key?: unknown }).key)).toMatch(/^n-/)
+  })
+
+  it('client.ack：转发 bus.acknowledge(sessionId, watermark, ws)，无 reply', async () => {
+    const { cap, handler, bus } = makeChatLogHandler()
+    await handlerSend(handler, msg('client.ack', { sessionId: 's1', watermark: 42 }))
+    expect(bus!.acknowledge).toHaveBeenCalledWith('s1', 42, WS)
+    expect(cap.replies).toHaveLength(0)
+    expect(cap.errors).toHaveLength(0)
+  })
+
+  it('body.subscribe：回块正文全量体并登记连接级 body 订阅', async () => {
+    const { cap, handler, bus } = makeChatLogHandler()
+    await handlerSend(handler, msg('body.subscribe', { sessionId: 's1', key: 'k-1', contentIndex: 2 }))
+    expect(bus!.subscribeBody).toHaveBeenCalledWith('s1', WS, 'k-1', 2)
+    expect(cap.replies[0]).toMatchObject({
+      id: 'm1',
+      type: 'body.subscribe',
+      payload: { sessionId: 's1', key: 'k-1', contentIndex: 2, type: 'thinking', from: 0, text: 'body-text', closed: false },
+    })
   })
 })

@@ -1,5 +1,15 @@
 # @zhushanwen/session-delivery
 
+## 2.3.0
+
+### Minor Changes
+
+- ff2ac33ae: `DeliveryEntry` now carries a resolved `intent` field (fixed at enqueue time as `msg.intent ?? config.intent`, same resolution as `DeliveryStoreRecord.intent`) that is persisted and surfaced in store records and delivery views, so consumers such as the UI timing badge read the true delivery intent instead of deriving it from the `lane` field.
+
+- ff2ac33ae: 非常规文件读防线（isRegularFileSync / specialFileKindOf，fs-guard）迁出投递内核包至 @zhushanwen/extension-protocol 的 ./fs-guard 子出口：内核包恢复「零 node:fs import」登记纪律（[DR2-6]，wave6 DR-9 单源落点对账）。两导出随包移除，消费方（runtime 投递记录装配方 / sidecar 读点 / 扩展宿主 close 计数读点）同批切换 import，行为不变。
+
+- ff2ac33ae: DeliveryEntry gains a required `intent` field; intent is now finalized at enqueue time (kernel-resolved when the entry is created instead of at send time, so re-enqueued rows replay their original timing), and the view/query frames pass `intent` through so queue rows show the user's chosen timing instead of the lane masquerading as timing. Introduced in commit a2d0eaf04.
+
 ## 2.2.0
 
 ### Minor Changes

@@ -14,6 +14,22 @@
       "types": "./src/pi-preset.ts",
       "import": "./src/pi-preset.ts"
     },
+    "./quota-presets": {
+      "types": "./src/quota-presets.ts",
+      "import": "./src/quota-presets.ts"
+    },
+    "./quota-types": {
+      "types": "./src/quota-types.ts",
+      "import": "./src/quota-types.ts"
+    },
+    "./quota-refresh-targets": {
+      "types": "./src/quota-refresh-targets.ts",
+      "import": "./src/quota-refresh-targets.ts"
+    },
+    "./record-guards": {
+      "types": "./src/record-guards.ts",
+      "import": "./src/record-guards.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "import": "./src/paths.ts"

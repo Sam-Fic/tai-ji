@@ -1,6 +1,6 @@
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent'
-import type { GuiContext } from '@zhushanwen/extension-protocol'
+import { isNoAskActive, NO_ASK_INTERCEPT_GUIDANCE, NO_ASK_INTERCEPT_TEXT, type GuiContext } from '@zhushanwen/extension-protocol'
 import { schedulerStoreFilePath } from '@zhushanwen/extension-protocol/scheduler-store'
 import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
 import { getLogger } from '@zhushanwen/pi-extension-logger'
@@ -202,6 +202,17 @@ export default function schedulerExtension(pi: ExtensionAPI): void {
       _onUpdate,
       _ctx: ExtensionContext,
     ) {
+      // no-ask 全托管拦截（E24/F21）：execute 顶部单点——agent 自建定时任务形成无人
+      // 监督的自唤醒链（ADR-0190 白名单④限定用户显式创建），置位时不建任务、正常返回
+      // 固定中文文案（非 throw / 非 error：软拦截不进工具报错审计；C5 裁决：S1 原句
+      // 单源 NO_ASK_INTERCEPT_TEXT + 本点行动指引引导用户以 /schedule 显式创建）。
+      // schedule_control 不拦（查询/停用非自建链）。谓词单源 isNoAskActive，fail-open。
+      if (isNoAskActive()) {
+        return {
+          content: [{ type: 'text' as const, text: `${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}\n全托管下不创建定时任务（无人监督的自唤醒链）；确需定时任务，请说明需求引导用户以 /schedule 命令显式创建。` }],
+          details: { summary: NO_ASK_INTERCEPT_TEXT },
+        }
+      }
       try {
         const result = await handleSchedule(getService(), params, signal)
         // 收起态一行摘要：details 追加 summary（现有字段保留），GUI 收起态与 TUI 折叠态共用

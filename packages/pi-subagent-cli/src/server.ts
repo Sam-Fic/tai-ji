@@ -19,9 +19,9 @@
 //     in-flight 自灭计时——R9-2）；
 //   - host/childSpawned / host/childStateChanged：spawn-runner 镜像回调 → 协议帧。
 //
-// [H1 U5] chat 会话反向通道面（bindHostChannels：轮次相位帧/active 心跳/
-// recordId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 轮 =
-// run 派发形态（每轮一进程），askUser 与镜像帧同走 per-run 绑定（run ctx 还原面）。
+// [H1 U5] chat 会话反向通道面（bindHostChannels：回合相位帧/active 心跳/
+// recordId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 回合 =
+// run 派发形态（每回合一进程），askUser 与镜像帧同走 per-run 绑定（run ctx 还原面）。
 //
 // 反向请求客户端：帧④ {id:"rev-N", method:"host/*", params} 必须应答；每个请求
 // 登记进 ReverseRequestClock（armEngineSelfDestruct 的辅助判据面）。
@@ -58,6 +58,8 @@ import {
   type SessionView,
   type SetModelParams,
   type SetModelResult,
+  type SteerParams,
+  type SteerResult,
   type UiRequest,
   type UiResponse,
 } from "@zhushanwen/subagent-engine-sdk";
@@ -144,6 +146,8 @@ export class EngineProtocolServer {
       validateModel: (params) => this.validateModel(params as { modelRef?: string }),
       // [subagent-model-switch §7.3] 第 10 个正向方法：能力位防御后路由引擎实装
       setModel: (params) => this.setModel(params as SetModelParams),
+      // [subagent-message-steer] 第 11 个正向方法：能力位防御后路由引擎实装
+      steer: (params) => this.steer(params as SteerParams),
       dispose: async () => {
         await this.engine.dispose?.();
         return { ok: true };
@@ -183,7 +187,7 @@ export class EngineProtocolServer {
 
     // pi 专有：host/askUser 两阶段等待体绑定进引擎（ui-request-queue 消费；
     // ack 后等待不计 in-flight 自灭计时——R9-2；run 结束解绑防跨 run 串扰）。
-    // [H1 U3] chat 轮 = run 派发形态（每轮一进程，agent_settled 收敛即收割），
+    // [H1 U3] chat 回合 = run 派发形态（每回合一进程，agent_settled 收敛即收割），
     // 同走 per-run 绑定；「会话跨 run 存活、askUser 固定绑定」的 chat 特判随
     // ChatSessionRegistry 退役（bindHostChannels 面已随 U5 删除）。
     // [S7] 应答形态检查在 settleReverse（host/askUser 通道 isUiResponse 判定，不合法
@@ -257,6 +261,8 @@ export class EngineProtocolServer {
       ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
       // [D4] record 身份信封还原（引擎把它整封写进任务子进程身份 env；undefined 不挂键）
       ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
+      // [no-ask 孙进程快照] 还原（引擎写任务子进程 env；undefined 不挂键，协议 additive）
+      ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
       onHandleReady: (partial) => {
         void this.reverseRequestInternal("host/handleReady", { runId, sessionRef: partial.sessionRef })
@@ -319,6 +325,32 @@ export class EngineProtocolServer {
       );
     }
     return setModel.call(this.engine, params);
+  }
+
+  /**
+   * [subagent-message-steer] 第 11 个正向方法：能力位防御后路由引擎实装。位非
+   * native 抛结构化错误（宿主预检位后才会发——本防御针对声明与实装漂移）；
+   * steer 失败本身非错误分型（delivered:false 由宿主按留守处置），错误帧只覆盖
+   * 「声明 native 但未实装 / 位未声明」两类契约不一致。
+   */
+  private steer(params: SteerParams): Promise<SteerResult> {
+    const declared = this.engine.capabilities().steer;
+    if (declared !== "native") {
+      throw new EngineSdkError(
+        "engine_capability_unsupported",
+        `engine '${this.engine.id}' does not support steer (capabilities.steer = ${declared})`,
+        "Host must pre-check the capability bit before dispatching steer; queued delivery at round boundary is the fallback.",
+      );
+    }
+    const steer = this.engine.steer;
+    if (steer === undefined) {
+      throw new EngineSdkError(
+        "engine_run_failed",
+        `engine '${this.engine.id}' declares capabilities.steer = 'native' but does not implement the steer port member (implementation drift)`,
+        "Upgrade or reinstall the engine package so the declaration and the implementation agree, then retry.",
+      );
+    }
+    return steer.call(this.engine, params);
   }
 
   // ── 出站：事件通知 + 反向请求客户端 ──

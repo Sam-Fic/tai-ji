@@ -38,7 +38,7 @@ describe("D8 行为微变①：非 JSON 回包 → throw + 留痕", () => {
 	it("留痕：logger.error 收到 non-JSON 消息 + responseHead（原语经注入 log 承担）", async () => {
 		await expectToolRejects(
 			createToolHarness(vi.fn().mockResolvedValue("plain text response")),
-			"list_my_sessions",
+			"list_sessions",
 			{},
 			/non-JSON/,
 			"call-2",

@@ -108,6 +108,7 @@ export default {
     queueEditCancelled: '原消息已撤销，修改内容已作为新消息发送',
     queueEditNotFound: '原消息已不在队列，修改内容已作为新消息发送',
     queueEditUnconfirmed: '原消息投递状态未确认，修改内容已作为新消息发送',
+    queueEditBusy: '原消息正在投递，请稍后重试；修改内容已作为新消息发送',
   },
   message: {
     copy: '复制',
@@ -220,8 +221,14 @@ export default {
     // 思考词复用 thinkingBlock（语义域同源，不另立第二套键）——重试标记键不登记：
     // 终态③裁决默认不渲染重试标记（无结构判定源），键的需求方 = 0。
     aggProcessLabel: '过程',
+    // mobile 密度聚合头主词（mobile-ui-next §9.2.3 / 原型 .process-head「本轮过程 · N 步」）：
+    // 桌面保持「过程」单源不动，mobile 档另立键——桌面 DOM 字节不变红线（chat-density 快照）
+    aggProcessLabelMobile: '本轮过程',
     aggGroupRunning: '进行中',
     aggRowFailed: '失败',
+    // [chat-log perf-batch P4] 思考块流式期进度 chip 的字符数后缀（正文按需拉取，未点开时
+    // 它是思考块唯一的可见反馈）
+    thinkingProgressChars: '字',
     // 无详情宿主（MF-12）：移动壳无右抽屉，过程卡成员行转显式禁用态时的悬停提示
     aggToolRowNoDetail: '移动端暂无详情入口',
     // 过程卡窗口滚动提示（chat-flow-v2）：进行中贴底时写「更早 N 条」、上滚后写「回到最新」；
@@ -274,6 +281,10 @@ export default {
     // [notice-family-phrase-detail] 悬停详情面板标题（SystemNotice 结构化行 + ActivityStrip 执行行共用）
     bashCommandLabel: '完整命令',
     noticeDetailLabel: '通知全文',
+    // [card-09-2] 跨会话 agent 文本（send_to_session）：来源短语只承载有界来源标注，
+    // 完整原文（message.content，与 LLM 上下文同文）进悬停详情，不挤进行内把横线压塌。
+    crossSessionSend: '来自会话 {source} 的 agent 消息',
+    crossSessionSendDetailLabel: '消息原文',
     // [system-notice-polish 2026-11-29] smart-context 用户行（结构化 details → ui 组装）：
     // 主体恒为有界短语，数字进 mono meta，细则进悬停详情。为什么在 ui 侧：扩展只交事实
     // （tokens/percent/档位/触发时刻/原因），短语需要 i18n，两条文案源会产生漂移。
@@ -306,6 +317,7 @@ export default {
     noticeFoldedSubagent: '已处理 Subagent',
     noticeFoldedWorkflow: '已处理 Workflow',
     noticeFoldedManagedSession: '已处理托管会话',
+    noticeFoldedQuotaWatch: '已处理额度守望',
     // 折叠行失败词标（warn 色胶囊，不展开也可扫到异常终态）
     noticeFoldFailedTag: '{count} 项失败',
     // 类型词（解释卡词头 / 展开明细行类型列）
@@ -313,11 +325,13 @@ export default {
     noticeTypeSubagent: 'Subagent',
     noticeTypeWorkflow: 'Workflow',
     noticeTypeManagedSession: '托管会话',
+    noticeTypeQuotaWatch: '额度守望',
     // 类型词解释卡词义（§3.5：一句词义 + 该类型汇总）
     noticeTypeDescBash: '后台命令：在你确认前已在后台启动的 shell 命令，完成时以通知到达，本轮结束时收进这条摘要。',
     noticeTypeDescSubagent: '后台子代理：独立运行的子代理任务，完成后汇报结果。',
     noticeTypeDescWorkflow: '后台 workflow：多步编排运行，完成后汇报整体结果。',
     noticeTypeDescManagedSession: '托管子会话：由主会话托管运行的子会话，终态以通知到达。',
+    noticeTypeDescQuotaWatch: '额度守望：等待供应商额度窗口翻新的后台守望，等待结束或失败时以通知到达。',
     // 解释卡该类型汇总（失败 K 仅在 K>0 时追加拼接）
     noticeTypeSummaryOk: '{total} 条 · 成功 {ok}',
     noticeTypeSummaryFail: '失败 {failed}',
@@ -686,7 +700,7 @@ export default {
     // 内核条目态文案（G3：每条未送达消息有明确形态与状态；failed 统一「发送未确认」——
     // 结果未确定（断连/受理失败两成因共用上界口径），行=状态、错误气泡=事件详情分层）
     stateQueued: '排队中',
-    stateInFlight: '投递中',
+    stateDelivering: '投递中',
     stateFailed: '发送未确认',
     cancelQueued: '撤销排队',
     cancelUnavailable: '消息已投递，无法撤销',
@@ -715,7 +729,8 @@ export default {
   changeset: {
     title: '变更集',
     generating: '生成中',
-    pendingReview: '待审查',
+    // spec 状态词表（mobile-ui-next §9.2.3）：「待审阅」——审查语义中性词，桌面移动共用单源
+    pendingReview: '待审阅',
     partiallyReviewed: '部分已审',
     resolved: '已完成',
     superseded: '已过期',

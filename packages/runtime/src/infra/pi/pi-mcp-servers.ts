@@ -53,6 +53,7 @@ import type {
   McpTestHandle,
   McpTestResultEvent,
 } from '@taiji/shared'
+import { isPlainRecord } from '@taiji/shared/record-guards'
 import type { IMcpServers } from '../../services/ports/mcp-servers.js'
 import {
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -120,17 +121,13 @@ function toStoreUpdateInput(name: string, entry: McpServerEntryValue): McpSaveIn
   return { mode: 'form', fields: entryToFormFields(entry) }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 /**
  * 文件原样值 → 协议条目值派生视图。非对象坏条目（读侧已标「配置必须是对象」）无法以
  * 对象类型承载，派生视图空对象——清单以 configError 标注为准（D8③，坏条目不阻塞其余
  * 条目管理）；对象条目照原样派生视图（外键/坏值原样，清单以文件为准，ADR-0097 拉为主推补充）。
  */
 function asEntryValue(config: unknown): McpServerEntryValue {
-  return isRecord(config) ? (config as McpServerEntryValue) : {}
+  return isPlainRecord(config) ? (config as McpServerEntryValue) : {}
 }
 
 /** store 条目视图 → WS 协议条目派生视图（读侧错误标注映射 configError，合法条目缺省）。 */
@@ -144,7 +141,7 @@ function toProtocolEntry(view: McpServerEntryView): McpServerEntry {
 
 /** 条目显式 timeout 秒数（坏值/缺失 = 0，不参与墙钟放大——pi 加载期是值域权威）。 */
 function readTimeoutSeconds(config: unknown): number {
-  if (!isRecord(config)) return 0
+  if (!isPlainRecord(config)) return 0
   const t = config.timeout
   return typeof t === 'number' && Number.isFinite(t) && t > 0 ? t : 0
 }

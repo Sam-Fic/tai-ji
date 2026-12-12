@@ -1,0 +1,220 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > batch.js：1 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 1,
+  "nodeIds": [
+    "agent-L111-C45",
+  ],
+  "phases": [
+    "batch",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > chain.js：3 节点 1`] = `
+{
+  "edges": [
+    "agent-L69-C26->agent-L90-C22:dataflow",
+    "agent-L90-C22->agent-L113-C23:dataflow",
+  ],
+  "nodeCount": 3,
+  "nodeIds": [
+    "agent-L69-C26",
+    "agent-L90-C22",
+    "agent-L113-C23",
+  ],
+  "phases": [
+    "analyze",
+    "transform",
+    "synthesize",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > dev-merge-gates.js（.agents）：8 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 8,
+  "nodeIds": [
+    "agent-L1053-C50",
+    "agent-L1154-C46",
+    "agent-L1450-C39",
+    "agent-L1532-C39",
+    "agent-L1620-C37",
+    "agent-L2009-C54",
+    "agent-L2062-C54",
+    "agent-L2348-C36",
+  ],
+  "phases": [
+    "质量门与 changeset 前置（gates，恒跑）",
+    "branch-review 审查修复循环（每轮重审活跃维度）",
+    "聚合裁决（跨维度合并与修复分组）",
+    "修复执行（分组修复 + 组级提交）",
+    "gates（质量门聚合 + changeset 前置）",
+    "branch-review（分支横切审查）",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > fan-out.js：2 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 2,
+  "nodeIds": [
+    "agent-L122-C45",
+    "agent-L133-C23",
+  ],
+  "phases": [
+    "fan-out",
+    "aggregate",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > map-reduce.js：2 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 2,
+  "nodeIds": [
+    "agent-L103-C7",
+    "agent-L151-C31",
+  ],
+  "phases": [
+    "map",
+    "reduce",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > merge.js（.agents）：5 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 5,
+  "nodeIds": [
+    "agent-L864-C31",
+    "agent-L874-C31",
+    "agent-L884-C31",
+    "agent-L1037-C27",
+    "agent-L1309-C31",
+  ],
+  "phases": [
+    "环境预检",
+    "发起前检查",
+    "初始化与 PR 发现",
+    "commit 整理判定",
+    "本地验证",
+    "Dev-Link 清理",
+    "PR CI 与合并",
+    "Post-merge CI",
+    "版本校验",
+    "e2e 圈定",
+    "版本 bump 与发布",
+    "npm 发布检测",
+    "Release Notes 撰写",
+    "交付物复核",
+    "GitCode 镜像同步",
+    "清理 worktree",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > parallel.js：1 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 1,
+  "nodeIds": [
+    "agent-L87-C7",
+  ],
+  "phases": [
+    "parallel-analyze",
+    "aggregate",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > pr-lifecycle.js（.agents）：10 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 10,
+  "nodeIds": [
+    "agent-L1017-C129",
+    "agent-L1387-C51",
+    "agent-L1507-C50",
+    "agent-L1739-C156",
+    "agent-L1850-C57",
+    "agent-L1898-C68",
+    "agent-L1906-C72",
+    "agent-L2211-C147",
+    "agent-L2704-C148",
+    "agent-L2829-C102",
+  ],
+  "phases": [
+    "发起前检查",
+    "静态门禁",
+    "PR 元数据起草与 changeset 复核",
+    "约束加载与覆盖率/度量门禁",
+    "条件评审修复循环",
+    "并行多维审查（4 个一批）",
+    "聚合去重与修复分组",
+    "分组并行修复（3 个一批）",
+    "代码简化",
+    "终局门禁",
+    "环境预检",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > review-fix-loop.js：7 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 7,
+  "nodeIds": [
+    "agent-L1245-C63",
+    "agent-L1296-C34",
+    "agent-L1448-C24",
+    "agent-L1492-C22",
+    "agent-L2015-C60",
+    "agent-L2149-C34",
+    "agent-L2222-C17",
+  ],
+  "phases": [
+    "Review",
+    "Aggregate",
+    "Fix",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > scatter-gather.js：3 节点 1`] = `
+{
+  "edges": [
+    "agent-L70-C23->agent-L155-C32:sequence",
+  ],
+  "nodeCount": 3,
+  "nodeIds": [
+    "agent-L70-C23",
+    "agent-L110-C7",
+    "agent-L155-C32",
+  ],
+  "phases": [
+    "scatter",
+    "process",
+    "gather",
+  ],
+}
+`;
+
+exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > wait-until.js（.agents）：0 节点 1`] = `
+{
+  "edges": [],
+  "nodeCount": 0,
+  "nodeIds": [],
+  "phases": [
+    "确认起点状态",
+    "按间隔轮询，等待条件全部满足",
+    "终态复核并汇总结果",
+  ],
+}
+`;

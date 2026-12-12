@@ -34,6 +34,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AggregationMember, AggregationRoute, ProviderInfo } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import { endpointIssueKey, endpointIssueKinds, fallbackMemberOf } from './route-preview'
 import { dotColorClass, issueChipClass } from './route-styles'
 
@@ -52,7 +53,10 @@ const fallbackIssueKinds = computed(() => {
   return endpointIssueKinds(props.route, props.providers).get(fallbackIndex.value) ?? []
 })
 
+// 渠道标签（共享原语现算，K4 ⑥：同名行 `name (id)`，唯一名 name，聚合不参碰撞）
+const labelIndex = computed(() => new Map<string, string>(buildProviderLabelIndex(props.providers)))
+
 function providerNameOf(member: AggregationMember): string {
-  return props.providers.find((p) => p.id === member.providerId)?.name ?? member.providerId
+  return labelIndex.value.get(member.providerId) ?? member.providerId
 }
 </script>

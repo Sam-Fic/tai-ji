@@ -28,6 +28,7 @@
 import { computed, onMounted, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BuiltinProviderTemplate, ProviderInfo, ProviderId } from '@taiji/shared'
+import { buildProviderLabelIndex } from '@taiji/shared'
 import { getSettingsTransport, toErrorMessage } from '@taiji/core'
 import { useToast } from '@/composables/useToast'
 
@@ -323,7 +324,10 @@ export function useProviderOAuth(options: ProviderOauthInputs): ProviderOauthMod
         toast.error(reply.error ?? t('settings.providerEdit.credentialOauthLogoutFailed'))
         return
       }
-      toast.info(t('settings.providerEdit.credentialOauthLoggedOut', { name: p.name }))
+      // toast 对象名用标签原语（F6 同族收口）：同名 custom 与首实例时裸 name 不可辨，
+      // 与行名/删除确认同一单点（同名 = `name (id)`）。
+      const label = buildProviderLabelIndex(providers.value).get(p.id) ?? p.name
+      toast.info(t('settings.providerEdit.credentialOauthLoggedOut', { name: label }))
       // 退出成功的回执即事实（凭证已移除）：先落 presence=false（已知），再刷新确认——
       // 刷新失败也不得让「已登录」态滞留（S-1：旧实现只依赖 refresh，hasOAuth 失败时
       // oauthPresent 保持 true → 凭证区与 existingAuthMethod 都继续认为「已登录」）。

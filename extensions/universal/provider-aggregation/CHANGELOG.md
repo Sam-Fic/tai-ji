@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.3.0
+
+### Minor Changes
+
+- ff2ac33ae: Add quota watch: a `/quota-wait [<provider-id>] [<until>]` command and a model-callable `quota_wait_arm` tool that arm a detached subprocess running the bundled quota-watch CLI product (built from this repo's declarative engine, no external skill-directory dependency). The CLI polls the provider quota until the 5-hour window resets, quota recovers early, or an explicit deadline passes, then the extension delivers a wake-up message back to the arming session through the delivery port, the sole outlet for result notifications (C-ext-19): when the port is absent or the delivery is rejected, nothing is sent directly — the result is left undelivered for reconcile redelivery across the session_start / agent_settled / input lifecycle edges (idempotency-key deduplicated, an extension-log warn records the miss). Session-start reconcile redelivers results the host missed, `/quota-wait stop` cancels with pid start-time identity verification, one watch slot per session. Route evaluation injects a non-display arm hint into model context when quota conditions block an endpoint (edge-deduplicated), and appends a `/quota-wait` pointer to the no-candidate route error. Extension process stays free of timers/pollers/watchers (ADR-0190): all waiting lives in the subprocess, driven by command/tool calls, child exit, stdin-stream end, and session lifecycle edges.
+
 ## 0.2.6
 
 ### Patch Changes

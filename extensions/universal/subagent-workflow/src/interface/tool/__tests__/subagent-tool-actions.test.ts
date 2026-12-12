@@ -180,12 +180,16 @@ describe("subagent_message execute：两 action 通道接线", () => {
     return captureToolByName("subagent_message");
   }
 
-  it("message：messageParam 解包透传", async () => {
+  it("message：messageParam 解包透传（toolCallId 作 clientUuid 幂等键透传）", async () => {
     vi.mocked(messageHandler).mockResolvedValue({ subagentId: "sa-7", response: { queued: true } } as never);
     const tool = withService();
     const params = { action: "message", messageParam: { subagentId: "sa-7", text: "continue" } };
     const result = await tool.execute("c5", params, undefined, undefined, undefined);
-    expect(vi.mocked(messageHandler)).toHaveBeenCalledWith(expect.anything(), params.messageParam);
+    // [subagent-message-steer] 幂等键：execute 展开注入 clientUuid = toolCallId。
+    expect(vi.mocked(messageHandler)).toHaveBeenCalledWith(expect.anything(), {
+      ...params.messageParam,
+      clientUuid: "c5",
+    });
     expect(JSON.parse(result.content[0]!.text)).toMatchObject({ action: "message", subagentId: "sa-7" });
   });
 

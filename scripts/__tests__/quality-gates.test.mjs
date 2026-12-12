@@ -6,10 +6,10 @@
  * 同样注入，不写盘读盘）。
  */
 import { describe, it, expect } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import {
   parseGateArgs,
   resolveBase,
@@ -21,8 +21,15 @@ import {
   judgeNoLcov,
   runGates,
   gateLockPath,
+  gateProgressPath,
   acquireGateLock,
   captureProcessStartTime,
+  createProgressWriter,
+  initGateProgress,
+  createChildTracker,
+  installGateSignalHandlers,
+  execGateChild,
+  renderProgress,
 } from '../quality-gates.mjs'
 
 /** 可编程 fake git：args.join 前缀匹配返回 stdout，未命中抛错（对齐 execFileSync 语义） */
@@ -84,7 +91,7 @@ function makeDeps(overrides = {}) {
 
 describe('parseGateArgs', () => {
   it('默认 side = pr-cr-fix（only=null 全跑）', () => {
-    expect(parseGateArgs([])).toEqual({ side: 'pr-cr-fix', base: null, json: false, only: null })
+    expect(parseGateArgs([])).toEqual({ side: 'pr-cr-fix', base: null, json: false, only: null, help: false, progress: false, progressBucket: null })
   })
   it('--only 组过滤：合法列表解析、未知组与缺值 fail-fast', () => {
     expect(parseGateArgs(['--only', 'typecheck,test']).only).toEqual(['typecheck', 'test'])
@@ -401,6 +408,17 @@ describe('buildGateEnv：门禁子进程 PATH 自举', () => {
       rmSync(pnpmHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
+  it('宿主剥离键（登记表 test-guard/host-strip-env-keys.json 全集）从 gate 子进程 env 中删除，其余 env 不受牵连', () => {
+    const env = buildGateEnv({
+      PATH: '/usr/bin:/bin',
+      MY_FLAG: '1',
+      TAIJI_AGENT_SUBAGENT: '1',
+      TAIJI_PI_HOLDER_SOCKET: '/tmp/holder.sock',
+    })
+    expect(env.TAIJI_AGENT_SUBAGENT).toBeUndefined()
+    expect(env.TAIJI_PI_HOLDER_SOCKET).toBeUndefined()
+    expect(env.MY_FLAG).toBe('1')
+  })
   it('不存在的候选目录不追加', () => {
     const env = buildGateEnv({ PATH: '/usr/bin', PNPM_HOME: join(tmpdir(), 'quality-gates-nonexistent-xyz') })
     expect(env.PATH.split(delimiter)).not.toContain(join(tmpdir(), 'quality-gates-nonexistent-xyz'))
@@ -525,7 +543,7 @@ describe('gate 5 test-suite：快速守卫测试族（SUITES 单一登记的执�
       },
     }
     const gates = []
-    m.runTestSuiteGate(deps, gates)
+    await m.runTestSuiteGate(deps, gates)
     expect(gates.every((g) => g.status === 'PASS')).toBe(true)
     expect(gates).toHaveLength(4)
     // builtin-ext-bundle：prepare 前置先跑，vitest 本体后跑
@@ -546,7 +564,7 @@ describe('gate 5 test-suite：快速守卫测试族（SUITES 单一登记的执�
       },
     }
     const gates = []
-    m.runTestSuiteGate(deps, gates)
+    await m.runTestSuiteGate(deps, gates)
     const byName = Object.fromEntries(gates.map((g) => [g.name, g]))
     expect(byName['test-suite:builtin-ext-bundle'].status).toBe('FAIL')
     expect(byName['test-suite:builtin-ext-bundle'].detail).toContain('prepare-builtin-extensions.sh')
@@ -561,7 +579,7 @@ describe('gate 5 test-suite：快速守卫测试族（SUITES 单一登记的执�
       exec: (cmd) => (cmd === 'pnpm' ? { status: null, stdout: '', stderr: '', error: new Error('spawn pnpm ENOENT') } : { status: 0, stdout: '', stderr: '' }),
     }
     const gates = []
-    m.runTestSuiteGate(deps, gates)
+    await m.runTestSuiteGate(deps, gates)
     const tl = gates.find((g) => g.name === 'test-suite:taste-lint')
     expect(tl.status).toBe('FAIL')
     expect(tl.detail).toContain('pnpm')
@@ -645,5 +663,216 @@ describe('gate 6 test-growth：增长快照门（dev-merge / pr-cr-fix 双通道
     expect(gate.status).toBe('FAIL')
     expect(gate.detail).toContain('node scripts/test-growth-gate.mjs')
     expect(gate.detail).toContain('恢复')
+  })
+})
+
+// ── 通道 3：gates 增量进度落盘 + 信号整树转发（gates-concurrency 分析 §3 / §2.3 D）──
+
+describe('通道 3：进度产物（gateProgressPath / createProgressWriter / initGateProgress）', () => {
+  it('gateProgressPath 与 gateLockPath 同桶（同 root 同 16 位 hex 中段，仅后缀不同）', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qg-root-'))
+    try {
+      const lock = gateLockPath(root)
+      const progress = gateProgressPath(root)
+      const bucket = basename(lock).match(/^taiji-quality-gates-([0-9a-f]{16})\.lock$/)?.[1]
+      expect(bucket).toBeTruthy()
+      expect(progress).toBe(join(tmpdir(), `taiji-quality-gates-${bucket}.progress.jsonl`))
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('createProgressWriter：JSONL 一行一事件、seq 写者内单调、fields 透传、pid/ts 具备', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qg-writer-'))
+    const p = join(dir, 'progress.jsonl')
+    try {
+      const w = createProgressWriter(p)
+      w.append('gates-started', { side: 'pr-cr-fix' })
+      w.append('gate-finished', { gate: 'typecheck', status: 'PASS', durationMs: 12, keyLines: [] })
+      const lines = readFileSync(p, 'utf-8').trim().split('\n')
+      expect(lines).toHaveLength(2)
+      const e1 = JSON.parse(lines[0])
+      const e2 = JSON.parse(lines[1])
+      expect(e1.seq).toBe(1)
+      expect(e2.seq).toBe(2)
+      expect(e1.event).toBe('gates-started')
+      expect(e1.side).toBe('pr-cr-fix')
+      expect(e2.gate).toBe('typecheck')
+      expect(e1.pid).toBe(process.pid)
+      expect(e1.ts).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('initGateProgress：截断自己桶旧内容；他桶残留按龄（>24h）清理——活持锁方的 progress/lock 均保留，孤儿与其 progress 清除，24h 内不清', () => {
+    const scanDir = mkdtempSync(join(tmpdir(), 'qg-scan-'))
+    const root = mkdtempSync(join(tmpdir(), 'qg-init-'))
+    const ownProgress = gateProgressPath(root)
+    const backdate = (p) => {
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      utimesSync(p, old, old)
+    }
+    try {
+      writeFileSync(ownProgress, '{"seq":99,"event":"stale-run"}\n')
+      const artifact = (ch, ext) => join(scanDir, `taiji-quality-gates-${ch.repeat(16)}.${ext}`)
+      const orphanProgress = artifact('a', 'progress.jsonl')
+      const orphanLock = artifact('b', 'lock')
+      const liveProgress = artifact('c', 'progress.jsonl')
+      const liveLock = artifact('c', 'lock')
+      const freshProgress = artifact('d', 'progress.jsonl')
+      writeFileSync(orphanProgress, '{"seq":1}\n')
+      writeFileSync(orphanLock, 'not-json') // 内容损坏 = 无主（isLockOrphaned 判定通道之一）
+      // 活持锁方：pid = 本测试进程（活）+ 启动时间同源采集（身份成立 → 不偷不清）
+      writeFileSync(liveLock, JSON.stringify({ pid: process.pid, started: captureProcessStartTime(process.pid) }))
+      writeFileSync(liveProgress, '{"seq":1}\n')
+      writeFileSync(freshProgress, '{"seq":1}\n')
+      backdate(orphanProgress)
+      backdate(orphanLock)
+      backdate(liveProgress)
+      backdate(liveLock)
+      // freshProgress 不 backdate（24h 内）
+
+      const progressPath = initGateProgress(root, { scanDir })
+      expect(progressPath).toBe(ownProgress)
+      expect(readFileSync(ownProgress, 'utf-8')).toBe('') // ① 截断自己桶
+      expect(existsSync(orphanProgress)).toBe(false) // ② >24h 孤儿 progress 清
+      expect(existsSync(orphanLock)).toBe(false) // ② >24h 孤儿 lock 清
+      expect(existsSync(liveProgress)).toBe(true) // 活持锁方还在写：progress 保留
+      expect(existsSync(liveLock)).toBe(true) // 活持锁方超龄也不删（删活锁会打开互斥窗口）
+      expect(existsSync(freshProgress)).toBe(true) // 24h 内不清
+    } finally {
+      rmSync(scanDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(ownProgress, { force: true })
+    }
+  })
+
+  it('runGates（deps 注入 progressPath）→ gates-started + 六组 gate-started/finished + gates-finished verdict=pass', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qg-wiring-'))
+    const scanDir = mkdtempSync(join(tmpdir(), 'qg-wiring-scan-'))
+    const progressPath = gateProgressPath(dir)
+    try {
+      // root 用真实临时目录：initGateProgress 截断的是同一个桶文件，writer 与断言同源
+      const deps = makeDeps({ root: dir, progressPath, progressScanDir: scanDir })
+      const { exitCode } = await runGates(deps, { side: 'pr-cr-fix', base: null })
+      expect(exitCode).toBe(0)
+      const events = readFileSync(progressPath, 'utf-8').trim().split('\n').map((l) => JSON.parse(l))
+      expect(events[0].event).toBe('gates-started')
+      expect(events.at(-1).event).toBe('gates-finished')
+      expect(events.at(-1).verdict).toBe('pass')
+      const finished = events.filter((e) => e.event === 'gate-finished')
+      expect(finished.map((e) => e.gate)).toEqual(['typecheck', 'coverage-gate', 'coverage-blindspot', 'metrics-gate', 'test-suite', 'test-growth'])
+      expect(finished.every((e) => e.status === 'PASS' && typeof e.durationMs === 'number' && Array.isArray(e.keyLines))).toBe(true)
+      expect(events.filter((e) => e.event === 'gate-started')).toHaveLength(6)
+    } finally {
+      rmSync(scanDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(progressPath, { force: true })
+    }
+  })
+})
+
+describe('通道 3：installGateSignalHandlers（注入 register/kill/exit，不触真实信号）', () => {
+  /** 装配可编程 handler：信号监听/进程组 kill/退出全部注入 stub，返回断言用的记录。 */
+  function wired({ children = [] } = {}) {
+    const registered = {}
+    const kills = []
+    const events = []
+    const exits = []
+    let released = 0
+    const bridge = {
+      release: () => { released += 1 },
+      appendEvent: (event, fields) => events.push([event, fields]),
+      aborted: false,
+      exitCode: null,
+    }
+    const tracker = createChildTracker()
+    const fakeChildren = children.map((pid) => ({ pid }))
+    for (const c of fakeChildren) tracker.add(c)
+    installGateSignalHandlers({
+      tracker,
+      bridge,
+      register: (sig, fn) => { registered[sig] = fn },
+      kill: (pid, sig) => kills.push([pid, sig]),
+      exit: (code) => exits.push(code),
+    })
+    return { registered, kills, events, exits, bridge, tracker, children: fakeChildren, get released() { return released } }
+  }
+
+  it('首次 SIGTERM：整组转发原信号 + 落 aborted 终态行 + 释放锁 + 置位中止；有在跑子进程时等 close 再退', () => {
+    const w = wired({ children: [4242] })
+    w.registered['SIGTERM']('SIGTERM')
+    expect(w.kills).toEqual([[-4242, 'SIGTERM']]) // detached 子进程 pgid == pid，负值 = 组转发
+    expect(w.released).toBe(1)
+    expect(w.bridge.aborted).toBe(true)
+    expect(w.bridge.exitCode).toBe(143)
+    expect(w.events[0][0]).toBe('gates-finished')
+    expect(w.events[0][1]).toMatchObject({ verdict: 'aborted', signal: 'SIGTERM' })
+    expect(w.exits).toEqual([]) // 不立即退：等子组 close 事件（事件等待，非时间等待）
+    w.tracker.remove(w.children[0])
+    expect(w.exits).toEqual([143]) // 子组死绝 → 收尾退出
+  })
+
+  it('门间隙收到信号（无在跑子进程）→ 直接退出，退出码 130（SIGINT 惯例）', () => {
+    const w = wired()
+    w.registered['SIGINT']('SIGINT')
+    expect(w.exits).toEqual([130])
+    expect(w.bridge.aborted).toBe(true)
+  })
+
+  it('再次收到托管信号 → 升级 SIGKILL 整组（用户已明确要停，事件驱动无时间等待）', () => {
+    const w = wired({ children: [4242] })
+    w.registered['SIGTERM']('SIGTERM')
+    w.registered['SIGTERM']('SIGTERM')
+    expect(w.kills).toEqual([[-4242, 'SIGTERM'], [-4242, 'SIGKILL']])
+    expect(w.events).toHaveLength(2) // 首次 aborted + 升级各落一行
+  })
+})
+
+describe('通道 3：execGateChild / renderProgress', () => {
+  it('execGateChild：isAborted 短路——不 spawn，返回 status null + error 说明中止', async () => {
+    const r = await execGateChild('echo', ['hi'], { cwd: tmpdir(), env: {} }, null, () => true)
+    expect(r.status).toBeNull()
+    expect(r.error.message).toContain('已中止')
+  })
+
+  it('renderProgress：缺失文件明示无运行；正常流水逐行渲染 + garbled 残行出声', () => {
+    expect(renderProgress(join(tmpdir(), `qg-nonexistent-${process.pid}.progress.jsonl`))).toContain('无进度文件')
+    const dir = mkdtempSync(join(tmpdir(), 'qg-render-'))
+    const p = join(dir, 'progress.jsonl')
+    try {
+      writeFileSync(p, [
+        JSON.stringify({ seq: 1, ts: '2026-12-11T03:00:00.000Z', event: 'gates-started', pid: 1, side: 'pr-cr-fix' }),
+        JSON.stringify({ seq: 2, ts: '2026-12-11T03:01:00.000Z', event: 'gate-finished', pid: 1, gate: 'typecheck', status: 'PASS', durationMs: 5, keyLines: [] }),
+        '{"seq":3,"ts":"2026-12-11T03:0', // 中途被杀的残行
+      ].join('\n'))
+      const out = renderProgress(p, Date.parse('2026-12-11T03:05:00.000Z'))
+      expect(out).toContain('2 条事件')
+      expect(out).toContain('gate-finished')
+      expect(out).toContain('gate=typecheck')
+      expect(out).toContain('距今 240s')
+      expect(out).toContain('不完整行')
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+describe('通道 3：--help / --progress 参数解析', () => {
+  it('--help 置位', () => {
+    expect(parseGateArgs(['--help']).help).toBe(true)
+  })
+  it('--progress 无参缺省（bucket null）；显式 bucket 限 16 位 hex，非法报用法错误', () => {
+    const bare = parseGateArgs(['--progress'])
+    expect(bare.progress).toBe(true)
+    expect(bare.progressBucket).toBeNull()
+    expect(parseGateArgs(['--progress', 'a'.repeat(16)]).progressBucket).toBe('a'.repeat(16))
+    expect(() => parseGateArgs(['--progress', 'xyz'])).toThrow(/bucket/)
+  })
+  it('--progress 后跟 flag 不吞（--progress --json 各自置位）', () => {
+    const a = parseGateArgs(['--progress', '--json'])
+    expect(a.progress).toBe(true)
+    expect(a.progressBucket).toBeNull()
+    expect(a.json).toBe(true)
   })
 })

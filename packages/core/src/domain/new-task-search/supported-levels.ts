@@ -17,15 +17,15 @@
  * re-export shim（消费方 import 路径不变）——原 core flow.ts 内逐字镜像与
  * renderer 副本已收编为本文件单源。
  */
-import type { ProviderInfo } from '@taiji/shared'
+import { splitCompositeModelId, type ProviderInfo } from '@taiji/shared'
 
 export function supportedLevelsOf(
   modelId: string,
   providers: readonly ProviderInfo[],
 ): string[] | undefined {
-  const slash = modelId.indexOf('/')
-  if (slash <= 0) return undefined
-  const provider = providers.find((p) => p.id === modelId.slice(0, slash))
+  const parts = splitCompositeModelId(modelId)
+  if (parts.providerId === undefined) return undefined
+  const provider = providers.find((p) => p.id === parts.providerId)
   if (!provider || provider.enabled === false) return undefined
-  return provider.models.find((m) => m.id === modelId.slice(slash + 1))?.supportedLevels
+  return provider.models.find((m) => m.id === parts.modelId)?.supportedLevels
 }

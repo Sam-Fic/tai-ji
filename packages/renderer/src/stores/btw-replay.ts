@@ -2,10 +2,10 @@
  * btw-replay —— btw 重载链 renderer 接线（btw-question D5「持久化 + 重载链」/ M2-c 验收 ③）。
  *
  * 职责（一件事）：**重开线时文件 → chatStore 分区回放**——drawer 选中某条 btw 线时，
- * 经既有回放通路 `chatApi.getHistory(sessionId)`（session.history，runtime 侧 = getEntries →
- * liftHistoryToEntries → replayEntries 对 pi 会话文件的 applyEntry 派生视图）拉取快照，注入
- * chatStore 的线分区（W4a 后键 = 线 pi 真实会话 id；store.hydrate，内部 mergeBaselineWithLive
- * 保尾部 live 实体）。
+ * 经既有回放通路 `chatApi.getHistory(sessionId)`（session.history）拉取快照，注入
+ * chatStore 的线分区（W4a 后键 = 线 pi 真实会话 id；store.hydrate，内部按文件序号整体替换）。
+ * 文件即日志：快照携带的 watermark / pathVersion / inflight / pending / notices / fileChanges
+ * 随单对象 reply 透传；已 hydrate 的线重开时早退，保持幂等。
  * live ≡ reload 由共用同一 applyEntry reducer 构造性成立（等价性断言见
  * __tests__/stores/chat-store-bundle.test.ts 的 btw-replay 节 + core
  * domain/chat/__tests__/helpers/equivalence-asserts.ts 家族）。
@@ -76,7 +76,7 @@ export function setupBtwReplayWatch(store: BtwReplayTarget): void {
       if (reply.messages.length === 0) {
         console.warn(`[btw-replay] empty history replayed for ${sessionId} — line has no persisted content (never flushed) or session file missing`)
       }
-      store.hydrate(sessionId, reply.messages, historyWindowFromReply(reply))
+      store.hydrate(sessionId, reply.messages, historyWindowFromReply(reply), reply)
       store.clearHistoryError(sessionId)
       // toolResult 图片落盘编排（fire-and-forget，headless 无 write port 时内部 no-op）。
       // 编排对齐 core useChat.hydrateHistory / use-session.reconcileFromReply 两通路同款三件

@@ -4,7 +4,7 @@
  *
  * - confirmDelivered：正规路径 / rebuild 直确认 / 幂等 / tombstone 产生
  * - requeue：多条保相对序至队首（D3 own 处置）/ queued 幂等 / 终态拒绝
- * - cancel：queued 全文快照（D-3 草稿恢复）/ in-flight 收回失败事实优先 delivered /
+ * - cancel：queued 全文快照（D-3 草稿恢复）/ delivering 收回失败事实优先 delivered /
  *   checked 挂起 reject
  * - drain：全量取回 + 全记 cancelled tombstone + 后续不投递 + 迟到回执安全
  * - tombstone 判重（D5②）：resync 重报已 delivered/cancelled 的 id 不重投；
@@ -82,10 +82,10 @@ describe('u1-api requeue', () => {
       handle.send(textMsg('A'), { id: 'u-a' }) // hold 拒留守
       handle.send(textMsg('B'), { id: 'u-b' })
 
-      // 窗口结束 → flush 整队成批 → A、B 双双受理 in-flight（滞留形态）
+      // 窗口结束 → flush 整队成批 → A、B 双双受理 delivering（滞留形态）
       hold = false
       handle.flush()
-      expect(handle.entriesFull().active.map((e) => e.state)).toEqual(['in-flight', 'in-flight'])
+      expect(handle.entriesFull().active.map((e) => e.state)).toEqual(['delivering', 'delivering'])
 
       // C 在 A、B 滞留期间入队（hold 拒留守）
       hold = true
@@ -129,14 +129,14 @@ describe('u1-api requeue', () => {
     const port = makeMockPort({ isIdle: () => idle })
     const handle = createDelivery(port)
 
-    handle.send(textMsg('A'), { id: 'u-a' }) // idle 立即投 → 受理 in-flight
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    handle.send(textMsg('A'), { id: 'u-a' }) // idle 立即投 → 受理 delivering
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     expect(handle.cancel('u-a').kind).toBe('reclaim-requested') // 标记待收回
 
     // 对账器回收重排：待收回条目被拒（重排会清撤销标记复活消息）
     idle = false
     expect(handle.requeue(['u-a'])).toBe(0)
-    expect(handle.entriesFull().active).toMatchObject([{ id: 'u-a', state: 'in-flight' }])
+    expect(handle.entriesFull().active).toMatchObject([{ id: 'u-a', state: 'delivering' }])
 
     // 意图留守下撤销仍可兑现：收回确认（再次 cancel）终态
     idle = true
@@ -175,7 +175,7 @@ describe('u1-api cancel', () => {
     }
   })
 
-  it('in-flight 撤销后文本实际进 transcript：confirmDelivered 事实优先转 delivered', () => {
+  it('delivering 撤销后文本实际进 transcript：confirmDelivered 事实优先转 delivered', () => {
     const onSettled = vi.fn()
     const port = makeMockPort()
     const handle = createDelivery(port, { onSettled })
@@ -232,7 +232,7 @@ describe('u1-api cancel', () => {
 
     resolvers[1]!() // u-2 受理
     await vi.advanceTimersByTimeAsync(0)
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
     handle.dispose()
   })
@@ -252,7 +252,7 @@ describe('u1-api confirmAccepted（分段受理登记，dmg-r1-4）', () => {
     vi.useRealTimers()
   })
 
-  it('批内 queued 条目受理登记：转 in-flight + 出批 + checked waiter 受理口径 resolve', async () => {
+  it('批内 queued 条目受理登记：转 delivering + 出批 + checked waiter 受理口径 resolve', async () => {
     let sendResolve: (() => void) | undefined
     const port = makeMockPort({
       send: () => new Promise<void>((resolve) => { sendResolve = resolve }),
@@ -262,13 +262,13 @@ describe('u1-api confirmAccepted（分段受理登记，dmg-r1-4）', () => {
     const promise = handle.sendChecked(textMsg('m1'), { id: 'u-1' })
     expect(handle.entriesFull().active[0]!.state).toBe('queued')
     expect(handle.confirmAccepted('u-1')).toBe(true)
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
     await expect(promise).resolves.toBeUndefined() // 受理口径 settle（D9⑤）
 
     // 迟到的批次受理回执：已登记条目不二次转移、不炸
     sendResolve!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+    expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
     // 送达回执照常驱动 delivered（受理 ≠ 送达，两阶段第二阶段不变）
     expect(handle.confirmDelivered('u-1')).toBe(true)
@@ -308,8 +308,8 @@ describe('u1-api drain', () => {
     vi.useRealTimers()
   })
 
-  it('混合队列全量取回：queued + in-flight + failed 全返回，条目清空 + 全记 cancelled tombstone', () => {
-    // 构造：A 受理 in-flight；B、C hold 拒留守 queued；failInFlight 将 A 转 failed
+  it('混合队列全量取回：queued + delivering + failed 全返回，条目清空 + 全记 cancelled tombstone', () => {
+    // 构造：A 受理 delivering；B、C hold 拒留守 queued；failInFlight 将 A 转 failed
     const port = makeMockPort({
       send: (m) => {
         if (m.payload.kind === 'text' && m.payload.content === 'A') return undefined
@@ -319,8 +319,8 @@ describe('u1-api drain', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const handle = createDelivery(port)
     try {
-      handle.send(textMsg('A'), { id: 'u-a' }) // 受理即出站 → in-flight
-      expect(handle.entriesFull().active[0]!.state).toBe('in-flight')
+      handle.send(textMsg('A'), { id: 'u-a' }) // 受理即出站 → delivering
+      expect(handle.entriesFull().active[0]!.state).toBe('delivering')
 
       handle.send(textMsg('B'), { id: 'u-b' }) // hold 拒留守 queued
       handle.send(textMsg('C'), { id: 'u-c' })
@@ -448,7 +448,7 @@ describe('u1-api tombstone 判重（D5②）', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
-    handle.send(textMsg('m1'), { id: 'u-1' }) // 受理即出站 → in-flight
+    handle.send(textMsg('m1'), { id: 'u-1' }) // 受理即出站 → delivering
     handle.cancel('u-1') // 两段式首调：标记待收回
     handle.cancel('u-1') // 收回确认 → cancelled tombstone
 
@@ -477,7 +477,7 @@ describe('u1-api tombstone 判重（D5②）', () => {
     const port = makeMockPort()
     const handle = createDelivery(port)
 
-    // 申报 acceptance（受理即落地）：焦点是判重语义，避免首条 in-flight 挂住 gate
+    // 申报 acceptance（受理即落地）：焦点是判重语义，避免首条 delivering 挂住 gate
     handle.send(textMsg('same'), { receiptAnchor: 'acceptance' })
     handle.send(textMsg('same'), { receiptAnchor: 'acceptance' }) // 同内容、无 id、无 dedupe 配置 → 都投
     expect(port.sendCalls).toHaveLength(2)

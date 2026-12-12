@@ -78,6 +78,32 @@ describe("buildGoalGui（v1.1 meta head 架构）", () => {
 		expect(gui.meta!.badge).toBeUndefined();
 	});
 
+	// ── no-ask 托管呈现（F3）──
+
+	it("no-ask 生效（active + noAsk）→ meta.badge = 'no-ask' + stats-line 含 no-ask 项", () => {
+		const gui = buildGoalGui(makeState({ noAsk: true, budget: { tokenBudget: 10000 } }));
+		expect(gui.meta!.badge).toBe("no-ask");
+		const stats = findChildComp(gui, "stats-line");
+		const items = stats.props.items as Array<{ label: string; value: string }>;
+		const noAskItem = items.find((i) => i.label === "no-ask");
+		expect(noAskItem).toBeDefined();
+		expect(noAskItem!.value).toBe("on");
+	});
+
+	it("no-ask 非生效（noAsk 缺席 / paused + noAsk）→ 不推 badge、stats-line 无 no-ask 项", () => {
+		const offGui = buildGoalGui(makeState({ budget: { tokenBudget: 10000 } }));
+		expect(offGui.meta!.badge).toBeUndefined();
+		const pausedGui = buildGoalGui(
+			makeState({ status: "paused", noAsk: true, budget: { tokenBudget: 10000 } }),
+		);
+		expect(pausedGui.meta!.badge).toBeUndefined();
+		for (const gui of [offGui, pausedGui]) {
+			const stats = findChildComp(gui, "stats-line");
+			const labels = (stats.props.items as { label?: string }[]).map((i) => i.label);
+			expect(labels).not.toContain("no-ask");
+		}
+	});
+
 	it("tokensUsed 浮点 → meta.progress.current 取整（1454.84…1 不进 UI）", () => {
 		const gui = buildGoalGui(
 			makeState({ tokensUsed: 1454.8400000000001, budget: { tokenBudget: 5000 } }),

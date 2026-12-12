@@ -1,14 +1,14 @@
 // src/execution/persistence/state-marker.ts
 //
-// record 绑定 sidecar（`.record-binding`）单一入口 + 收条词汇类型。
+// record 绑定 sidecar（`.record-binding`）单一入口 + 落定词汇类型。
 //
 // [身份换源第二步] 读侧现状：身份域与统计域的读源 = 事件流折叠（record-store.scanFile
 // 的 identityFromFoldByFile / receiptStatisticsFromFold / hydrateReviveBaseline）——
 // 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（record-store-terminal 的
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
-// / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 收条 sidecar
-// 全族已退场（③）——收条由 `record-settled` / `record-round-idle` 事件帧承载，
-// StateMarker 只剩内存收条词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
+// / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
+// 全族已退场（③）——落定由 `record-settled` / `record-execution-idle` 事件帧承载，
+// StateMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
 // session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
@@ -31,22 +31,22 @@ export const RECORD_BINDING_SIDECAR_EXT = ".record-binding";
 // ============================================================
 
 /**
- * 收条 status 值域：现役 idle（轮终/settle 收尾——「上一轮收条」而非死亡证明）+
+ * 落定 status 值域：现役 idle（回合结束/settle 收尾——「上一回合落定」而非死亡证明）+
  * 旧终态二态 finalized/cancelled（③ 起写侧不再产出；buildRecord 旧值上行映射分支
  * 的词表位保留——随 U5 读侧兼容收尾一并退役）。
  */
 export type TerminalState = "idle" | "finalized" | "cancelled";
 
 /**
- * 内存收条词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
- * 形态——`.state` sidecar 已退场，收条由 `record-settled` / `record-round-idle`
+ * 内存落定词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
+ * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-execution-idle`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
 export interface StateMarker {
   status: TerminalState;
   /** 收尾 stopReason（值域 StopReason，重建单规则消费）。 */
   reason?: string;
-  /** 收条时间（settled.endedAt / 轮终收条事件 ts）。 */
+  /** 落定时间（settled.endedAt / 回合落定事件 ts）。 */
   endedAt?: number;
 }
 
@@ -78,7 +78,7 @@ export interface RecordBinding {
   /** 执行模式（窄字面量跟随 types.ts ExecutionMode 现值；扩展时随 schema v2）。 */
   mode: "background";
   startedAt: number;
-  /** 已完成对话轮数（绑定写时点快照；回填点早于轮终 +1，恢复值可滞后一拍）。 */
+  /** 已完成对话回合数（绑定写时点快照；回填点早于回合结束 +1，恢复值可滞后一拍）。 */
   round?: number;
   /**
    * 模型留痕（R4/D6-① 可选化）：undefined = 用户未指定模型（引擎自身缺省解析）。
@@ -134,8 +134,8 @@ export interface RecordBinding {
    */
   transcriptRef?: TranscriptRef;
   /**
-   * [§3.2.7 / u-foundation 类型范围] 放弃轮标记（通知 gate ②判据，单槽，随 binding
-   * 持久化）：abort 时置在途轮 {epoch, round}；reopen（epoch+1）后残留自然失效。
+   * [§3.2.7 / u-foundation 类型范围] 放弃回合标记（通知 gate ②判据，单槽，随 binding
+   * 持久化）：abort 时置在途回合 {epoch, round}；reopen（epoch+1）后残留自然失效。
    * null 与 undefined 同义（无标记）。
    */
   lastAbandonedRound?: AbandonedRoundMark | null;
@@ -158,7 +158,7 @@ export function zcodeAnchorBasePath(ref: { sessionId: string; dbPath: string }):
 /**
  * 写 record 绑定 sidecar（原子写：独占创建 tmp → rename 覆盖目标）。
  *
- * 大多数调用点（spawn 回填点 / settle 快照）是 best-effort 记账侧：I/O 失败只 warn
+ * 大多数调用点（spawn 回填点 / settle 快照）是 best-effort 记录侧：I/O 失败只 warn
  * 不抛——绑定缺失只影响跨重启恢复能力，不得影响当前进程的派发推进。失败经返回值
  * 上报调用方自行分派处置（markReopened 是硬要求例外——epoch 随 binding 持久化，
  * 写失败必须拒绝重开，见 record-store-terminal.markReopenedImpl）。
@@ -400,7 +400,7 @@ function transcriptRefOrUndefined(v: TranscriptRef | undefined): TranscriptRef |
   return isTranscriptRefShape(v) ? v : undefined;
 }
 
-/** 放弃轮标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
+/** 放弃回合标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
 function abandonedRoundOrUndefined(
   v: AbandonedRoundMark | null | undefined,
 ): AbandonedRoundMark | null | undefined {

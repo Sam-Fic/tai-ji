@@ -13,7 +13,7 @@
  *   终态边沿未发生）。
  * - deps 缺席 = no-op：既有测试装配（未注入 broadcastSessionList）两条链路零变化不炸。
  *
- * mock 层（零 pi 进程零 token）；装配形态对齐 delivery-outbox-crash-recovery.test.ts
+ * mock 层（零 pi 进程零 token）；装配形态对齐 session-projection-bundle.test.ts 的投递记录崩溃恢复段
  * （真 registry + MockPiClient）与 session-state-projection.test.ts（projection 直测 env）。
  * 真实进程层回归归 e2e-map E2E-DELIVERY-01/02。
  * 运行：cd packages/runtime && npx vitest run broadcast-session-list-fanout
@@ -133,7 +133,7 @@ describe('§6.3 fallback 写点①：prompt 受理每帧一播、消息活动零
     }
     const registry = createSessionDeliveryRegistry(deps)
     registry.submit('s1', { content: 'legacy assembly' })
-    await until(() => registry.entries('s1')?.active.every((e) => e.state === 'in-flight') ?? false, 'in-flight')
+    await until(() => registry.entries('s1')?.active.every((e) => e.state === 'delivering') ?? false, 'delivering')
     registry.disposeAll()
   })
 })

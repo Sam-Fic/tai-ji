@@ -47,6 +47,8 @@ export type EngineLaunchEnvOptions = {
   processEnv?: EngineProcessEnv
   /** taiji 托管 pi agent 目录（getPiAgentDir()）。 */
   piAgentDir: string
+  /** 锚定 pi 可执行文件完整路径（findPiExecutable 产物；引擎 pi-invocation 分支 3 优先消费——杜绝 PATH 兜底解析到用户全局 pi，2026-12-07 事故治本）。 */
+  piExecutable?: string
   /** pi 可执行文件所在目录（PATH 前缀；findPiExecutable 的 dirname）。 */
   piDir?: string
   /** control socket 路径（control server 激活时必传）。 */
@@ -76,6 +78,7 @@ export function buildEngineLaunchEnv(opts: EngineLaunchEnvOptions): Record<strin
     dataDir: opts.dataDir,
     engineNode: opts.engineNode,
     electronRunAsNode: opts.electronRunAsNode,
+    piExecutable: opts.piExecutable,
     envPrefixes: opts.envPrefixes,
     processEnv: opts.processEnv,
   })

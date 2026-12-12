@@ -1363,7 +1363,7 @@ describe('wave:runtime-wiring · TC3/TC4/TC5 session.subscribe/unsubscribe RPC',
 
     expect(messageBus.subscribe).toHaveBeenCalledTimes(1)
     expect(messageBus.subscribe).toHaveBeenCalledWith('s1', ws)
-    expect(reply).toHaveBeenCalledWith(ws, 'rpc-1', 'session.subscribe', { snapshot, stateSnapshot, lastSeq: 2, gap: false })
+    expect(reply).toHaveBeenCalledWith(ws, 'rpc-1', 'session.subscribe', expect.objectContaining({ snapshot, stateSnapshot, lastSeq: 2, gap: false }))
   })
 
   it('TC4: session.subscribe 带 fromSeq 增量过滤（fromSeq=1, oldestSeq=1 → 无 gap，过滤 seq>1；stateSnapshot 不受影响）', async () => {

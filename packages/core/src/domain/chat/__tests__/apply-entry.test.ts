@@ -17,7 +17,8 @@ import { msgEntry, makeCtx as sharedMakeCtx, msg as serverMsg } from './helpers/
 import { expectDerivedIdSequence } from './helpers/equivalence-asserts'
 import { computeToolCallFill, isHandoffPromptText, convertMessageBody } from '../apply-entry-convert'
 import { parseDiffStat, ENTRY_TOOL_OUTPUT_MAX_BYTES, normalizePiToolResult, truncateEntryToolOutput } from '../apply-entry-utils'
-import { type Message, type PiMessageEntry as PiMessageEntryShared, type ServerMessage, HANDOFF_PROMPT_TEMPLATE } from '@taiji/shared'
+import { type Message, type PiMessageEntry as PiMessageEntryShared, type ServerMessage, HANDOFF_PROMPT_TEMPLATE, resolveNoticeDisplay } from '@taiji/shared'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import { dispatchMessageEvent } from '../effects/registry'
 import { type MessageEffectContext } from '../effect-types'
 import { isHandoffInstructionNotice, isHandoffDocTurn, toRenderItems, type MessageTurn } from '../message-turns'
@@ -1345,6 +1346,38 @@ describe("apply-entry", () => {
       expect(state.messages[0].display).toBe(false)
       expect(state.messages[1].customType).toBe('managed-session-notify')
       expect(state.messages[1].display).toBe(false)
+    })
+
+    it('custom_message entry：cross-session-send 在 live 派生可见（登记表覆写）且 details/content 原样保留', () => {
+      // card-09-2 §5：登记表 audience:user / display:true，既非 result 也非 dualReader，
+      // resolveNoticeDisplay 不读 channel——即便 pi 持久化 display:false 也覆写为可见。
+      const details = {
+        schemaVersion: 1,
+        kind: 'agent-cross-session-send',
+        sourceSessionId: 'source-session-1',
+        sourceLabel: '需求梳理会话',
+        sourceKind: 'agent',
+        targetSessionId: 'target-session-1',
+        deliveryId: 'delivery-1',
+        sentAt: '2026-12-08T10:00:00.000Z',
+      }
+      const entry = {
+        type: 'custom_message', id: 'cmb-cross-1', parentId: null, timestamp: ISO(1200),
+        customType: SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
+        content: '请把这段需求展开讲讲',
+        display: false,
+        details,
+      } as unknown as PiEntry
+
+      // live 链路 = applyEntry 单条喂入（message.customStart / message_end 回声同入口）
+      const m = applyEntry(createInitialChatViewState(), entry).messages[0]
+      expect(m.role).toBe('system')
+      expect(m.customType).toBe(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE)
+      expect(m.display).toBe(true)
+      expect(m.content).toBe('请把这段需求展开讲讲')
+      expect(m.details).toEqual(details)
+      // 构造性等价的静态锚：同一 (customType, persisted, details) 换 'reload' 通道同值
+      expect(resolveNoticeDisplay(SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, false, details, 'reload')).toBe(true)
     })
 
     // ── 未建模 entry 类型（default no-op，规则 #9 不丢弃）──────────────

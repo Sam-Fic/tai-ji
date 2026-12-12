@@ -35,9 +35,11 @@ export interface ManifestRecord {
   status: "running" | "closed" | "cancelled";
   /**
    * [U4c / D5 词汇双写过渡] 内部权威状态词汇（ExecutionStatus 二态）。
-   * 与上方旧 status 三态派生视图**永久双写**——无版本磁盘 schema 不做破坏性变更；
-   * session-reader（独立 npm 包独立进程）直读旧 status 做 identity 富字段派生
-   * 与孤儿判定，删字段 = 外部消费方富字段降级。旧 status 只降权威地位不删字段。
+   * 与上方旧 status 三态派生视图**永久双写**：双写的原因是外部 session-reader
+   * （独立 npm 包、独立进程）直读旧 status 做 identity 富字段派生与孤儿判定，
+   * 删字段 = 外部消费方富字段降级；无版本磁盘 schema 不做破坏性变更。
+   * **停写需其先切**——session-reader 切到新词汇并发布后，宿主写侧才能停写旧
+   * status；在此之前旧 status 只降权威地位不删字段。
    * 宿主内消费方不读本字段（终态判定走事件流折叠权威，D1）；本字段是词汇收敛
    * （全景① ExecutionStatus+ClosedReason）在 manifest 写侧的过渡锚。
    */
@@ -68,7 +70,7 @@ export interface ManifestRecord {
   parentRunId?: string;
   stepIndex?: number;
   /**
-   * [subagent-model-switch §6.2 / 顺带发现 4] 用户覆盖记账快照（与
+   * [subagent-model-switch §6.2 / 顺带发现 4] 用户覆盖记录快照（与
    * SubagentRecord.modelOverride 同形）。markModelOverride 写点同步刷新派生 manifest
    * ——磁盘快照在该写点不再停留在陈旧值（快照语义 = 各意图写点的物化派生视图，权威 =
    * record-model-override 事件帧）。读侧检查同 engineHandle（未知 JSON 不裸收）。
@@ -86,8 +88,8 @@ export interface ManifestRecord {
    * [W4 收敛] v2 收编 record 的被动终局停因（record-settled 帧 stopReason 同名同值
    * ——interrupted-by-restart 族）。写入方两处，均属被动收编语义：run 侧收编派生
    * 视图（buildAdoptedManifestProjection）与 record 侧失联清点（record-restart-sweep
-   * 的 swept 停因上派生视图）；轮终/终态原语派生视图不写——本字段是 sweep 判据
-   * 第三级（findAdoptedStopReasonSync）区分「收编终局」与「轮终 idle」的唯一依据：
+   * 的 swept 停因上派生视图）；回合结束/终态原语派生视图不写——本字段是 sweep 判据
+   * 第三级（findAdoptedStopReasonSync）区分「收编终局」与「回合结束 idle」的唯一依据：
    * v2 收编产物不在 findLightById 读侧，判据缺席时收编 record 落 missing 分支被误
    * 注销为 expired（注销词统一手术的修复点）。不并入 closedReason：那是 close/cancel
    * 意愿动作词族，被动收编停因不进该词表。
@@ -96,7 +98,7 @@ export interface ManifestRecord {
   createdAt: number;
   completedAt?: number;
   sessionFile?: string;
-  /** FR-7 补字段：manifest 写入时从 ExecutionRecord 抓取，供 manifestToSubagent 映射真实值。 */
+  /** FR-7 补字段：manifest 写入时从 RecordExecutionState 抓取，供 manifestToSubagent 映射真实值。 */
   task?: string;
   slug?: string;
   model?: string;
@@ -329,7 +331,7 @@ export class ManifestStore {
    * 本清扫顺带清理）。
    *
    * [T5④ / PS-13] per-file 容错保留：单个 tmp 删除失败（ENOENT——并发回收/外部
-   * 清理抢先、EACCES 等）只 warn + 跳过该文件，不再中断整轮。promote 退役后
+   * 清理抢先、EACCES 等）只 warn + 跳过该文件，不再中断整回合。promote 退役后
    * 无恢复形态，返回值简化为删除计数。
    *
    * @returns 删除的 tmp 文件数。
@@ -347,7 +349,7 @@ export class ManifestStore {
         fs.unlinkSync(tmpPath);
         deleted++;
       } catch (fileErr) {
-        // [T5④/PS-13] 单文件失败不中断整轮：warn 留痕（含文件名与原因）后继续处理
+        // [T5④/PS-13] 单文件失败不中断整回合：warn 留痕（含文件名与原因）后继续处理
         // 剩余 tmp。常见于 tmp 已被并发回收/外部清理删除（ENOENT）——自愈场景不再放大。
         failed++;
         logger.warn(`[subagents] sweepTmpFiles: failed to remove ${tmpFile}, skipping (leftovers retry on next startup)`, {
@@ -375,7 +377,7 @@ export class ManifestStore {
  *
  * 为什么需要：运行中 zcode record 的 sa-id 读取锚定（session-reader 第一层
  * zcode manifest 定点直读需要 engine + sessionRef 双键）在 v1 时代完全依赖过程
- * entry 快照（轮终 reportRecordTransition 携带 engineHandle）——W1 停写过程
+ * entry 快照（回合结束 reportRecordTransition 携带 engineHandle）——W1 停写过程
  * entry 后该窗口无锚。修复 = record-bound（spawn 回填）物化一次 status=running
  * 的 manifest，zcode 运行窗口锚定经既有第一层直读命中（零新增介质、「两条条目」
  * 口径保持——manifest 是物化派生视图不是条目）。
@@ -385,15 +387,15 @@ export class ManifestStore {
  * spawn 窗口（bound 早于子 session 首笔写入）内的 running record 被家族扫描误标
  * 已清理。检查下的空窗 = spawn → 锚定就绪之间（秒级），该空窗内 v1 路径同样无
  * 可靠锚（行为对齐非回归）。两分支：
- *   - pi 分支（sessionFile 有值）：fs 探查文件存在性（零新依赖）——未就绪本轮
- *     跳过，由下一物化点（轮终/终态）自愈；
+ *   - pi 分支（sessionFile 有值）：fs 探查文件存在性（零新依赖）——未就绪本回合
+ *     跳过，由下一物化点（回合结束/终态）自愈；
  *   - zcode 分支（无 sessionFile、engineHandle 在场）：**零探查**——bound 的产生
  *     点就是 spawn 回填，晚于引擎会话建立（sessionRef 双键来自引擎握手，
  *     getSessionRow 会话行级判读，非 dbPath 文件存在级——core 不新增 zcode 会话
  *     库依赖边）。
  *
  * 写失败降级（D2）：manifest 是派生视图不是事实源——写失败记日志跳过（不重试阻塞），
- * 锚定空窗延长但不消失（轮终/终态物化点与终态条目兜底）。区别于终态写侧
+ * 锚定空窗延长但不消失（回合结束/终态物化点与终态条目兜底）。区别于终态写侧
  * writeManifestPersisted 的响亮语义：被接管的 v1 路径逐事件自愈，此处物化点稀疏，
  * 降级语义显式声明。
  *
