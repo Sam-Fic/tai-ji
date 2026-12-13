@@ -76,8 +76,21 @@ export async function createMockLlm ({ script = {}, name = 'perf-mock', port = 0
       const step = queue[cursor] ?? {}
       requests.push({ model, at: Date.now(), stepIndex: cursor, messageCount: Array.isArray(body.messages) ? body.messages.length : 0 })
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
-      for (const frame of planFrames(step, { id: `chatcmpl-mock-${Date.now().toString(36)}-${cursor}`, model })) res.write(frame)
-      res.end()
+      const frames = planFrames(step, { id: `chatcmpl-mock-${Date.now().toString(36)}-${cursor}`, model })
+      // delayMs：把响应拖住一段时间（验收探针需要「孙进程仍在跑」的窗口去打开它的抽屉——
+      // 抽屉未打开时 handleSubagentEntries 的懒建门会丢弃 entry 帧，见 useMessageEffects）。
+      const delayMs = Number.isFinite(step.delayMs) && step.delayMs > 0 ? step.delayMs : 0
+      if (delayMs > 0) {
+        for (const frame of frames.slice(0, -2)) res.write(frame)
+        setTimeout(() => {
+          res.write(frames[frames.length - 2])
+          res.write(frames[frames.length - 1])
+          res.end()
+        }, delayMs)
+      } else {
+        for (const frame of frames) res.write(frame)
+        res.end()
+      }
     })
     req.on('error', () => { /* 客户端提前断开：忽略 */ })
   })

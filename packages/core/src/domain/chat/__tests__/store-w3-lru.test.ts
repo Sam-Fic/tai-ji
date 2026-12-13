@@ -346,4 +346,20 @@ describe('LRU 驱逐不粘族（prune-adversarial P-01-3/P-02-2）', () => {
     expect(msgs.some((m) => m.role === 'assistant' && m.status === 'streaming' && String(m.content).includes('a'))).toBe(true)
     dispose()
   })
+
+  // [prune-review R6] 会话删除（disposeSession）必须同步清驱逐登记：登记是模块级跨 store 实例，
+  // 不清则同 id 重建会话的首条 chunk 被「已驱逐」守卫吞掉（分区永不重建）。
+  it('R6：disposeSession 清除驱逐登记，同 id 重建后 chunk 正常写入', () => {
+    const { store, dispose } = makeStore()
+    const vid = 'subagent:s-recreate:v1'
+    store.applySubagentEntries(vid, [subagentUserEntry('e-r6')])
+    for (let i = 0; i <= LRU_MAX_VIRTUAL_PARTITIONS; i += 1) {
+      store.applySubagentEntries(`subagent:s-fill3:v${i}`, [subagentUserEntry(`ef3${i}`)])
+    }
+    expect(isEvictedVirtualKey(vid)).toBe(true)
+    // 删除主会话 → 连带清该 vid 的驱逐登记
+    store.disposeSession('s-recreate')
+    expect(isEvictedVirtualKey(vid)).toBe(false)
+    dispose()
+  })
 })

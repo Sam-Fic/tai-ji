@@ -228,8 +228,20 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
     commitMessages(messages, virtualId, next)
   }
 
+  /**
+   * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区不再经 chunk 通道静默重建：
+   * 三条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动 /
+   * agentcall 回调联动）删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
+   * 全部分区创建入口（本函数与 applySubagentStreamChunk / applySubagentStreamState /
+   * sealSubagentStream / markSubagentStreamDegraded）统一以 isEvictedVirtualKey 直调
+   * 拦截。缺拦截时驱动逐出后 messages 分区已删，下一条 chunk 到达 getOrCreate 以空
+   * 数组重建分区 + upsert 复活 messages（文本头段丢失），驱逐-复活可无限循环。丢弃后
+   * 流式内容按既有重开恢复链路（access 拉取 applySubagentEntries 灌流 + 失步拉取全量
+   * 回放）恢复，不靠 chunk 增量拼半截；重开灌流（applySubagentEntries / setMessages）
+   * 经 clearEvictedVirtualKey 解除登记，恢复正常写入。
+   */
   function applySubagentStreamDelta(virtualId: string, lines: string[]): void {
-    if (isPartitionEvictedByLru(virtualId)) return // [P-02-2] 全量帧通道同拦：upsert 会以新 assistant 复活已驱逐分区
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 全量帧通道同拦：upsert 会以新 assistant 复活已驱逐分区
     const fullText = lines.join('\n')
     upsertStreamingAssistantText(virtualId, () => fullText)
   }
@@ -284,22 +296,6 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
 
   function createChunkPartition(): SubagentChunkPartitionState {
     return { msgSeq: 0, expectedDeltaSeq: 0, buffer: [], sealedMsgSeq: 0, degraded: false, pendingTextChunks: undefined }
-  }
-
-  /**
-   * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区不再经 chunk 通道静默重建：
-   * 三条驱逐路径（独立上限 evictVirtualPartitionsIfNeeded / 主会话 subagent 前缀联动 /
-   * agentcall 回调联动）删除分区时同步登记 evictedVirtualVids（lru.ts 单一事实源），
-   * 全部分区创建入口（applySubagentStreamChunk / applySubagentStreamState /
-   * sealSubagentStream / markSubagentStreamDegraded）统一在此拦截。缺拦截时驱动逐出后
-   * messages 分区已删，下一条 chunk 到达 getOrCreate 以空数组重建分区 + upsert 复活
-   * messages（文本头段丢失），驱逐-复活可无限循环。丢弃后流式内容按既有重开恢复链路
-   * （access 拉取 applySubagentEntries 灌流 + 失步拉取全量回放）恢复，不靠 chunk 增量
-   * 拼半截；重开灌流（applySubagentEntries / setMessages）经 clearEvictedVirtualKey
-   * 解除登记，恢复正常写入。
-   */
-  function isPartitionEvictedByLru(virtualId: string): boolean {
-    return isEvictedVirtualKey(virtualId)
   }
 
   /** 写分区 degraded 位（仅翻转时 bump 版本——读口依赖此版本建立响应式追踪）。 */
@@ -471,7 +467,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * <= 水位丢弃」。
    */
   function applySubagentStreamState(virtualId: string, recordId: string, response: SubagentStreamStateSnapshot): void {
-    if (isPartitionEvictedByLru(virtualId)) return // [P-02-2] 已驱逐分区不复活（含在途拉取驱逐后才 settle 的迟到响应，内部 applySubagentStreamDelta / 回放均不可达）
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活（含在途拉取驱逐后才 settle 的迟到响应，内部 applySubagentStreamDelta / 回放均不可达）
     const state = getOrCreateChunkPartition(virtualId, recordId)
     // 0. degraded（M3 D6）先于按序判定透传：reply 是 tee 当前状态的全量快照，非累计事件；
     //    found=false 的降级回执（协议形态 msgSeq=0）会走分支 1 早退，故必须先采集。
@@ -508,7 +504,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * （§4.3，否则每条 record 流式启动都多一次稳态冗余 RPC）。
    */
   function applySubagentStreamChunk(virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string): void {
-    if (isPartitionEvictedByLru(virtualId)) return // [P-02-2] 已驱逐分区不复活，见守卫注释
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不复活，见 applySubagentStreamDelta 处机制说明
     const state = getOrCreateChunkPartition(virtualId, recordId)
     processSubagentStreamChunk(virtualId, recordId, state, { msgSeq, deltaSeq, delta })
   }
@@ -520,7 +516,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 记账。W 路径清除消息不带 msgSeq、不进本状态机（§4.1，renderer 分派侧保证）。
    */
   function sealSubagentStream(virtualId: string, recordId: string, msgSeq: number): void {
-    if (isPartitionEvictedByLru(virtualId)) return // [P-02-2] 已驱逐分区不因晚到清除帧重建（水位随重开拉取/清除帧重建）
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因晚到清除帧重建（水位随重开拉取/清除帧重建）
     const state = getOrCreateChunkPartition(virtualId, recordId)
     if (msgSeq > state.sealedMsgSeq) state.sealedMsgSeq = msgSeq
   }
@@ -533,7 +529,7 @@ export function createStreamingStateMachine(deps: StreamingStateMachineDeps) {
    * 分区不存在时创建（只置位不动消息实体）。
    */
   function markSubagentStreamDegraded(virtualId: string, recordId: string): void {
-    if (isPartitionEvictedByLru(virtualId)) return // [P-02-2] 已驱逐分区不因降级广播重建（真值随重开拉取响应恢复）
+    if (isEvictedVirtualKey(virtualId)) return // [P-02-2] 已驱逐分区不因降级广播重建（真值随重开拉取响应恢复）
     setPartitionDegraded(getOrCreateChunkPartition(virtualId, recordId), true)
   }
 

@@ -458,6 +458,7 @@ export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloa
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
 export type {
   CrashJournalLayer,
+  MinidumpLayer,
   CrashJournalEventName,
   CrashJournalReason,
   CrashJournalMemPressure,
@@ -468,7 +469,7 @@ export type {
   CrashJournalWriterOptions,
   CrashJournalWriter,
 } from './crash-journal-schema'
-export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS } from './crash-journal-schema'
+export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-journal-schema'
 // 出站 env 契约 SSOT + 子进程 env 构建器（纯常量/纯函数无 node 依赖，renderer barrel 安全）。
 // main 进程 safe-env 薄封装与 runtime infra/spawn-env.ts 门面均经此消费。
 export type { BuildOutboundChildEnvOptions, SpawnEnvForwardEntry } from './spawn-env-contract'

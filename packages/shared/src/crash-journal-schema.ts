@@ -29,6 +29,15 @@ import type { RendererHeapSample } from './ipc-payloads.js'
 export type CrashJournalLayer = 'pi' | 'runtime' | 'renderer' | 'main' | 'plugin-worker'
 
 /**
+ * minidump 启动回填 crash 行的 layer 词表（5 值，与 CrashJournalLayer 并行的进程类型维度）：
+ * layer 由 Crashpad ptype 注解派生——browser→main / renderer→renderer / gpu-process→gpu /
+ * utility→utility / 其他（ppapi / crasher 等）→unknown。不并入 CrashJournalLayer：那是
+ * D1 设计 layer 行的封闭五值（有逐字一致性测试钉死），minidump 行的 layer 语义是「崩溃
+ * 进程类型」而非「事件产生层」，扩值会篡改设计行契约。
+ */
+export type MinidumpLayer = 'main' | 'renderer' | 'gpu' | 'utility' | 'unknown'
+
+/**
  * 事件名（封闭枚举：设计 D1 schema event 行 23 值 + 实装扩展 frame-unserializable
  * / signal-forensics，共 25 值；设计行内顺序保持逐字一致，扩展值随 frame-truncated
  * 同族紧随其位）。
@@ -175,12 +184,21 @@ export type MinidumpSummary = {
   /** v8-oom-stack 注解头部截断（≤240 字符，栈摘要取证，完整栈在 dump 本体）；缺席省略。 */
   v8OomStackHead?: string
   /**
-   * layer 派生降级标记（minidump-backfill P-08-1）：ptype 注解与主模块名都缺席时
-   * layer 保守归 renderer——本标记声明该行 layer 是降级猜测（弱信号），消费方（D2
-   * 统计 / 人工归因）读到 fallback 不应把 renderer 归因当权威。ptype 在场（判据①）
-   * 或主模块名可判本应用（判据②）时省略。
+   * layer 归属词表登记位（当前值域只有 'unknown'）：ptype 注解与主模块名（含 Minidump
+   * 头部事实整体）都不可读、layer 归属无法判定的 dump 不入账（skippedUnresolved，不产
+   * crash 行——保守归 renderer 的降级已删除，伪造归属比漏记更有害），'unknown' 只出现在
+   * 回执与 warn 日志，不落 journal 行。消费方规则：journal 行 minidumpSummary.layerBasis
+   * 非空（含历史行的 'fallback'）→ 该行 layer 一律不当作权威归因。ptype 在场或本应用
+   * 主模块可读的入账行不携带本字段。
    */
-  layerBasis?: 'fallback'
+  layerBasis?: 'unknown'
+  /**
+   * dump 文件指纹（size+mtimeMs，`"<size>:<mtimeMs>"` 形态，只做等值比较不解析）：仅
+   * file-only 摘要行携带。file-only 行允许重试（P-02-1 半成品 dump 语义），但重试以
+   * dump 文件实际变化为前提——指纹不变说明文件内容未变，解析是纯函数、重试必然产出
+   * 同形行，跳过（防「注解永远缺席的合法 dump」每次启动 +1 行无上界）。
+   */
+  dumpFingerprint?: string
 }
 
 /**
@@ -195,7 +213,13 @@ export type MinidumpSummary = {
 export interface CrashJournalEvent {
   /** 事件时刻（ISO 8601 UTC，如 2026-09-12T02:57:03Z）。 */
   ts?: string | null
-  layer?: CrashJournalLayer | null
+  /**
+   * 事件产生层（D1 设计 layer 行五值 = CrashJournalLayer）。唯一例外：minidump 启动
+   * 回填的 crash 行 layer 由 Crashpad ptype 派生，词表 = MinidumpLayer（main / renderer
+   * / gpu / utility / unknown，见 MinidumpSummary 注）——gpu/utility/unknown 三值只在
+   * minidump 回填行出现，其余事件恒属 CrashJournalLayer。
+   */
+  layer?: CrashJournalLayer | MinidumpLayer | null
   event?: CrashJournalEventName | null
   sessionId?: string | null
   reason?: CrashJournalReason | null
@@ -337,3 +361,18 @@ type _EventCoversAll = [CrashJournalEventName] extends [(typeof CRASH_JOURNAL_EV
 
 /** 编译锁消费点（导出以通过 noUnusedLocals；值恒 true 无运行期语义，类型承重）。 */
 export const CRASH_JOURNAL_ENUM_COVERAGE_LOCK: [_LayerCoversAll, _EventCoversAll] = [true, true]
+
+export const MINIDUMP_LAYERS = [
+  'main',
+  'renderer',
+  'gpu',
+  'utility',
+  'unknown',
+] as const satisfies readonly MinidumpLayer[]
+
+type _MinidumpLayerCoversAll = [MinidumpLayer] extends [(typeof MINIDUMP_LAYERS)[number]]
+  ? true
+  : ['MinidumpLayer 扩值须同步 MINIDUMP_LAYERS 元组']
+
+/** MinidumpLayer 编译锁消费点（独立于设计行锁：值域不同源，不并入 CRASH_JOURNAL_ENUM_COVERAGE_LOCK）。 */
+export const MINIDUMP_LAYER_ENUM_COVERAGE_LOCK: _MinidumpLayerCoversAll = true

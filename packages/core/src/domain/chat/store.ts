@@ -29,6 +29,7 @@ import {
   getLruTrackedCount,
   isVirtualKey,
   clearEvictedVirtualKey,
+  clearEvictedVirtualKeysOf,
 } from './lru'
 import { createKeyedShallowMap, type KeyedShallowMap } from '../../foundation/keyed-shallow-map'
 import { findLastAssistantIndex } from './chunk-processor'
@@ -2856,6 +2857,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [fix-chat-flow-stuck C-3] 回合终态竞态标记同点清理（effects/registry 模块级 Set，
     // 与 executingBash 同编排清理范式）
     clearNaturalTurnEndSeen(sessionId)
+    // [prune-review R6] 虚拟分区驱逐登记随会话删除同点清理：登记是模块级（跨 store 实例），
+    // 不清则同 id 重建会话的首条 chunk 被「已驱逐」守卫吞掉（分区永不重建）。本键自身 +
+    // 名下 subagent:<sid>:* 虚拟键一并清。
+    clearEvictedVirtualKey(sessionId)
+    clearEvictedVirtualKeysOf(sessionId)
     // [chat-log T-a2] turnInFlight 随 setRefs 分区销毁（回合在途标记随会话删除同点清理，
     // 旧 sessionStreamingFlags D-3 同语义；回合重建由快照/记录重放恢复）
     // [B2 subagent-stream-chunk §4.3] subagent chunk 分区状态机随 session 销毁清除——本方法

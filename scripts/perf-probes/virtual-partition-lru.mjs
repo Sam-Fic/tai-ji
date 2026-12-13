@@ -127,10 +127,19 @@ const HAS_TRAY_WIDGET = `(() => {
   return { ids, hasWidget: entry !== undefined && entry.placement === 'composer.tray' }
 })()`
 
-/** 托盘 widget 面板是否打开；返回当前行数（0 = 未切到有行的分段）。 */
+/** 托盘面板入口（两种密度档）：
+ *  - expanded：每件一个按钮 `tray-widget-button`（抽屉关闭 / 宽屏正常态）；
+ *  - aggregated：托盘收为单钮 `tray-aggregate-button`（抽屉打开后 composer 变窄即进入——
+ *    2026-12-13 实测：开第一个 subagent 后 widget 单钮消失、只剩聚合单入口，里面内联
+ *    渲染同一 widget 面板）。两档都归致 `tray-widget-panel` 就位后再取行。 */
 const OPEN_TRAY_PANEL = `(() => {
+  const rows = () => document.querySelectorAll('[data-testid="gui-list-tree-action-0"]').length
   const panel = document.querySelector('[data-testid="tray-widget-panel"]')
-  if (panel) return { open: true, rows: document.querySelectorAll('[data-testid="gui-list-tree-action-0"]').length }
+  if (panel) return { open: true, rows: rows() }
+  const aggPanel = document.querySelector('[data-testid="tray-aggregate-panel"]')
+  if (aggPanel) return { open: true, rows: rows() }
+  const aggBtn = document.querySelector('[data-testid="tray-aggregate-button"]')
+  if (aggBtn) { aggBtn.click(); return { open: true, rows: 0 } }
   const btn = document.querySelector('[data-testid="tray-widget-button"]')
   if (!btn) return { open: false, rows: 0, missing: true }
   btn.click()
@@ -176,6 +185,42 @@ async function ensureTrayRows (cdp, deadline) {
 }
 
 /** 点开 slug 对应托盘行 → 等新 subagent 分区键出现（惰性创建 = GUI 事实）→ 返回 vid。 */
+/** 点「进行中 N」分段（live 记录段；widget 双段 tab-bar 的另一半）。 */
+const SELECT_RUNNING_TAB = `(() => {
+  const tabs = [...document.querySelectorAll('[data-testid="gui-tab-bar"] .tab-bar__tab')]
+  const hit = tabs.find((t) => (t.textContent || '').includes('进行中'))
+  if (hit) hit.click()
+  return tabs.map((t) => (t.textContent || '').trim())
+})()`
+
+/**
+ * 在 live 运行窗内点开它的抽屉（fetchAndInject 建分区 → 后续 entry/chunk 帧才过
+ * useMessageEffects.handleSubagentEntries 的懒建门：未查看且分区不存在 → 帧被丢弃，
+ * 不会触发 LRU touch）。返回新分区键；窗口耗尽返回 null。
+ */
+async function openRunningSubagentViaTray (cdp, slug, knownKeys, deadline) {
+  for (;;) {
+    const opened = await evaluatePage(cdp, OPEN_TRAY_PANEL).catch(() => null)
+    if (opened?.missing) return null
+    // 每轮都显式切到「进行中」分段（tab 切换幂等；记录注册后 widget 会重推，行随之出现）
+    await evaluatePage(cdp, SELECT_RUNNING_TAB).catch(() => {})
+    await sleep(250)
+    const res = await evaluatePage(cdp, clickTrayRowExpr(slug)).catch(() => null)
+    if (res?.clicked) {
+      const keyDeadline = Math.min(deadline, Date.now() + 10_000)
+      while (Date.now() < keyDeadline) {
+        const snap = await readSnapshot(cdp)
+        const added = snap?.subKeys.filter((k) => !knownKeys.has(k)) ?? []
+        if (added.length > 0) return added[0]
+        await sleep(300)
+      }
+      return null
+    }
+    if (Date.now() > deadline) return null
+    await sleep(300)
+  }
+}
+
 async function openSubagentViaTray (cdp, slug, knownKeys, deadline) {
   for (;;) {
     const rows = await ensureTrayRows(cdp, deadline)
@@ -259,7 +304,7 @@ async function main () {
   let fixture = null
   let mock = null
   try {
-    mock = await createMockLlm({ script: { 'mock-sub-a': [{ text: 'T14_LIVE_CANARY_OK', stopReason: 'stop' }] }, name: 't14' })
+    mock = await createMockLlm({ script: { 'mock-sub-a': [{ text: 'T14_LIVE_CANARY_OK', stopReason: 'stop', delayMs: 20_000 }] }, name: 't14' })
     fixture = armLiveDispatchFixture(inst.dataDir)
     fixture.prepare(mock.baseUrl)
   } catch (e) {
@@ -411,8 +456,19 @@ async function main () {
   //    applySubagentEntries → touchVirtualPartitionForLru → 超界驱逐。这是设计 E6
   //    指定的自动路径（entry/stream 写入），历史抽屉的 setMessages 不在 touch 点内。
   const mockBefore = mock.requests.length
-  try { await rt.call('delivery.submit', { sessionId: sid, content: 't14 dispatch live subagent', clientUuid: `u-${randomUUID()}` }, 30_000) }
-  catch (e) { reject(`live 派发回合提交失败：${e.message}`) }
+  const dispatchSubmit = rt.call('delivery.submit', { sessionId: sid, content: 't14 dispatch live subagent', clientUuid: `u-${randomUUID()}` }, 30_000)
+    .catch((e) => { throw new Error(`live 派发回合提交失败：${e.message}`) })
+  // 孙进程启动 + mock 延迟窗（delayMs）内把它自己的抽屉打开：fetchAndInject 建分区后，
+  // 后续 entry/chunk 帧才被 handleSubagentEntries 接收并触发 LRU touch。
+  const liveKey = await openRunningSubagentViaTray(cdp, 't14-live-entry', knownKeys, Date.now() + Math.min(30_000, remaining()))
+  if (liveKey) {
+    knownKeys.add(liveKey)
+    lastViewed = liveKey
+    console.log(`[probe] live subagent drawer opened -> ${liveKey}`)
+  } else {
+    console.log('[probe] live 记录抽屉未在进行中段打开（窗口错过）——无 entry touch，上限断言将按实测判定')
+  }
+  await dispatchSubmit
   if (!(await waitForSessionComplete(rt, sid, Math.min(120_000, remaining())))) {
     reject('live 派发回合未在预算内收尾——弃测')
   }

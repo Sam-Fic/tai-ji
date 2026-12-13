@@ -20,12 +20,16 @@
  * `ext-sessions` 这类单侧词不命中，实 diff 零误报），故不降级到路线 B。
  *   路 A1 结构化：新增行内 join( / resolve( 调用参数里 agent 与 sessions 同现即命中，
  *     覆盖 `join(x,'agent','sessions')` 与 `join(agentDir,'sessions')` 两种分段形态，
- *     跨行未闭合的调用按后续新增行续拼判定。
+ *     跨行未闭合的调用按后续新增行续拼判定；行内数组字面量接 join（
+ *     `[a,'agent','sessions'].join('/')`，元素在调用括号外、参数文本只有分隔符）另取
+ *     方括号内 token 判 agent 与 sessions 同现。
  *   路 A2 符号：新增行 import / 引用会话目录符号（getSessionsDir / sessionsRoot）或出现
  *     `agent/sessions` 路径字面量即命中——旧词表保留为第二路，不再是唯一一路。
  *   已知盲区（诚实声明，与 .githooks/check_pi_direct_write.py「跨文件数据流不可判定」
- *     同口径）：字符串经变量跨语句中转（const a='agent'; const s='sessions'; join(root,a,s)）
- *     与跨文件数据流静态不可判定。
+ *     同口径）：① 字符串经变量跨语句中转（const a='agent'; const s='sessions';
+ *     join(root,a,s)）；② 跨文件数据流静态不可判定；③ 数组字面量 join 仅判行内形态——
+ *     数组跨行书写（`[` 与 `].join(` 不在同一新增行）与数组元素含 `]` / 为运行时变量
+ *     表达式（token 不在方括号内文本）的形态不判。
  *
  * ── 扫描①载体过滤：只判可执行代码，文案与注释不是写点 ──
  *   - JS/TS/Vue 家族：剥 `//` 行注释、JS 块注释与 Vue 模板注释（保留字符串字面量，检测
@@ -132,10 +136,10 @@ const AGENT_TOKEN_RE = /(?:^|[^A-Za-z])agent/i
 const SESSIONS_TOKEN_RE = /(?:^|[^A-Za-z])sessions/i
 /** JSON 结构化分段形态：相邻两个引号 token 恰为 agent / sessions。 */
 const JSON_SEGMENT_PAIR_RE = /["']agent["']\s*,\s*["']sessions["']|["']sessions["']\s*,\s*["']agent["']/
-/** 路 A2 词表（会话目录符号 / 会话路径字面量）。拆写构造：本脚本自身新增行不得自成命中。 */
-const SESSIONS_LEXICAL_RE = new RegExp(
-  ['getSessions', 'Dir'].join('') + '|' + ['agent', 'sessions'].join('/') + '|sessions' + 'Root',
-)
+/** 路 A2 词表（会话目录符号 / 会话路径字面量）。拆写构造：本脚本自身新增行不得自成命中
+ *  （词表三词与 `agent/sessions` 均不在源码文本中连续出现，也不留数组字面量接 join 的
+ *  形态——数组字面量 join 已是路 A1 检测面，数组元素含 sessions 会自伤）。 */
+const SESSIONS_LEXICAL_RE = new RegExp('getSessions' + 'Dir' + '|agent' + '/sessions' + '|sessions' + 'Root')
 /** 扫描②的 grep 目标符号（同样拆写，避免本脚本新增行被扫描①的符号路命中）。 */
 const SESSIONS_SYMBOL = 'getSessions' + 'Dir'
 
@@ -164,6 +168,22 @@ function sessionsPathConstruction(text) {
   return false
 }
 
+/**
+ * 行内数组字面量接 join/resolve：`[a, 'agent', 'sessions'].join('/')` 的元素在调用括号
+ * 外，路 A1 取参判定不到（参数文本只有分隔符）。取方括号内 token 判 agent 与 sessions
+ * 同现；仅判行内形态——跨行数组与元素含 `]`/变量的形态不判（头注释已知盲区③）。
+ */
+const ARRAY_LITERAL_JOIN_RE = /\[([^\][\n]*)\][ \t]*\.\s*(?:join|resolve)\s*\(/g
+function arrayLiteralJoinHit(text) {
+  ARRAY_LITERAL_JOIN_RE.lastIndex = 0
+  let match = ARRAY_LITERAL_JOIN_RE.exec(text)
+  while (match !== null) {
+    if (AGENT_TOKEN_RE.test(match[1]) && SESSIONS_TOKEN_RE.test(match[1])) return true
+    match = ARRAY_LITERAL_JOIN_RE.exec(text)
+  }
+  return false
+}
+
 /** 调用括号跨行未闭合（跨行书写的 join 需要接上后续新增行再判）。 */
 function hasUnclosedCall(text) {
   CALL_SITE_SCAN_RE.lastIndex = 0
@@ -175,9 +195,9 @@ function hasUnclosedCall(text) {
   return false
 }
 
-/** 代码行命中 = 路 A2（符号 / 路径字面量）∪ 路 A1（结构化路径构造）。 */
+/** 代码行命中 = 路 A2（符号 / 路径字面量）∪ 路 A1（结构化路径构造，含数组字面量 join）。 */
 function sessionsCodeHit(strippedText) {
-  return SESSIONS_LEXICAL_RE.test(strippedText) || sessionsPathConstruction(strippedText)
+  return SESSIONS_LEXICAL_RE.test(strippedText) || sessionsPathConstruction(strippedText) || arrayLiteralJoinHit(strippedText)
 }
 
 /** JSON 载体：只认结构化路径构造语法，自然语言字段里的提法不计。 */
@@ -189,27 +209,31 @@ function sessionsJsonHit(rawText) {
   return AGENT_TOKEN_RE.test(text) && SESSIONS_TOKEN_RE.test(text)
 }
 
-/** 检测器正反对照：夹具一律分段拼接，避免本脚本自身新增行被扫描①判成写面。 */
-const FIXTURE_QUOTE = String.fromCharCode(39)
-const FIXTURE_JOIN_OPEN = 'jo' + 'in('
-const FIXTURE_SYMBOL = 'getSessions' + 'Dir'
-const FIXTURE_SPLIT_JOIN = 'path.' + FIXTURE_JOIN_OPEN + 'inst.dataDir, ' + FIXTURE_QUOTE + 'agent' + FIXTURE_QUOTE + ', ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ', dir)'
-const FIXTURE_AGENTDIR_FORM = FIXTURE_JOIN_OPEN + 'agentDir, ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ')'
-const FIXTURE_SYMBOL_FORM = 'import { ' + FIXTURE_SYMBOL + " } from '@taiji/shared/paths'"
-const FIXTURE_COMMENT_FORM = '// path.' + FIXTURE_JOIN_OPEN + 'x, ' + FIXTURE_QUOTE + 'agent' + FIXTURE_QUOTE + ', ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ')'
-const FIXTURE_JSON_PAIR = '["agent", "sessions"]'
-const FIXTURE_PROSE = 'runtime 对 agent' + '/sessions 零写点'
+/**
+ * 检测器正反对照（正对照样本对与检测原语不同源）：样本与期望逐条硬编码登记在
+ * SELF_TEST_SAMPLES 表，期望值是独立人工判定，不经检测原语或共享常量生成。
+ * 样本源码逐条独立拆写拼出真实形态——拆写是自伤规避：本脚本自身新增行也在扫描①
+ * 范围内，样本若整写（join( 与参数连续、或数组字面量接 join）会被扫描①判成写面。
+ */
+const SELF_TEST_SAMPLES = [
+  ['split-join-args', 'code', "path." + "join" + "(inst.dataDir, 'agent', 'sessions', dir)", true],
+  ['agentdir-form', 'code', "join" + "(agentDir, 'sessions')", true],
+  ['symbol-form', 'code', "import { getSessions" + "Dir } from '@taiji/shared/paths'", true],
+  ['comment-form', 'code', "// path." + "join" + "(x, 'agent', 'sessions')", false],
+  ['array-literal-join', 'code', "[a, 'agent', 'sessions']" + ".join('/')", true],
+  ['array-literal-join-one-sided', 'code', "['x', 'agent']" + ".join('/')", false],
+  ['array-literal-join-multiline-blindspot', 'code', "[\n  'agent', 'sessions'\n]" + ".join('/')", false],
+  ['json-pair', 'json', '["agent", "sessions"]', true],
+  ['json-prose', 'json', 'runtime 对 agent' + '/sessions 零写点', false],
+]
 
 function sessionsScanSelfTest() {
   const strip = (sample) => stripComments(sample, SLASH_PROFILE, { block: null })
-  const checks = [
-    ['split-join', sessionsCodeHit(strip(FIXTURE_SPLIT_JOIN)), true],
-    ['agentdir-form', sessionsCodeHit(strip(FIXTURE_AGENTDIR_FORM)), true],
-    ['symbol-form', sessionsCodeHit(strip(FIXTURE_SYMBOL_FORM)), true],
-    ['comment-form', sessionsCodeHit(strip(FIXTURE_COMMENT_FORM)), false],
-    ['json-pair', sessionsJsonHit(FIXTURE_JSON_PAIR), true],
-    ['json-prose', sessionsJsonHit(FIXTURE_PROSE), false],
-  ]
+  const checks = SELF_TEST_SAMPLES.map(([name, detector, sample, expected]) => [
+    name,
+    detector === 'json' ? sessionsJsonHit(sample) : sessionsCodeHit(strip(sample)),
+    expected,
+  ])
   const broken = checks.filter(([, actual, expected]) => actual !== expected).map(([name]) => name)
   return broken.length === 0 ? 'ok' : `BROKEN(${broken.join(',')})`
 }

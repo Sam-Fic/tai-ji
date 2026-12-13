@@ -197,7 +197,7 @@ export function createSessionStore() {
    * 构造新对象/新数组并赋新 `groups.value`；其余组与 session 保持原引用。
    * patch 返回 null = 无字段变化，整体 no-op（不替换 groups 引用，浅 watch 不无谓失效）。
    *
-   * 这是 groups 唯一的「单条替换」写法（appendSession 的组内追加除外）：调用方
+   * 这是 groups 单条替换的标准写法（appendSession 的组内追加与之同族）：调用方
    * （useSessionDerivations 等）对 groups 用浅监听即可感知描述字段变化，不再需要
    * `{ deep: true }` 深度追踪整棵分组树（W5 缺陷收口）。
    */
@@ -297,15 +297,18 @@ export function createSessionStore() {
   /** 追加单个新建 session（按 cwd 归组：命中已有组则入尾，否则新建组在末尾）
    *  [prune P-07-7] 命中已有组时也走不可变替换（换 groups 引用 + 换该组对象）：groups 是深 ref，
    *  原 group.sessions.push 原地写不触发浅 watch——fork 分支创建（useForkActions）正是
-   *  useForkNoticeEffect 需感知的场景，原地 push 会让 fork notice 漏掉新建分支。 */
+   *  useForkNoticeEffect 需感知的场景，原地 push 会让 fork notice 漏掉新建分支。
+   *  写法与 patchSessionById 同族：slice 本地副本修改 + 索引替换命中组对象 + 重赋 groups.value。 */
   function appendSession(s: SessionSummary): void {
     const idx = groups.value.findIndex((g) => g.cwd === s.cwd)
     if (idx >= 0) {
       const hit = groups.value[idx]
       if (hit === undefined) return
-      groups.value = groups.value.map((g, i) =>
-        i === idx ? { ...g, sessions: [...g.sessions, s] } : g,
-      )
+      const sessions = hit.sessions.slice()
+      sessions.push(s)
+      const nextGroups = groups.value.slice()
+      nextGroups[idx] = { ...hit, sessions }
+      groups.value = nextGroups
     } else {
       groups.value = [...groups.value, { cwd: s.cwd, sessions: [s] }]
     }

@@ -125,8 +125,10 @@ const sessionLastAccessed = new Map<string, number>()
  * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区登记（模块级，驱逐登记 / 重开解除的
  * 单一事实源）。消费方 = streaming-state-machine 的 chunk 分区创建入口（分区不复活）与
  * store 的分区重建写入口（applySubagentEntries / setMessages 灌流即解除）。
- * 集合增长边界：成员只随驱逐 add（上限滚动集 ≤ 主 8 + 虚拟 12 量级）与重开灌流 delete，
- * 无独立生命周期泄漏面。
+ * 集合增长边界：成员只随驱逐 add（上限滚动集 ≤ 主 8 + 虚拟 12 量级）与重开灌流 delete /
+ * 会话删除（disposeSession）delete，无独立生命周期泄漏面。**模块级是刻意设计**：驱逐登记
+ * 是进程级事实（与 triggerSessionEvictions 注册表同范式），跨 store 实例共享——测试隔离
+ * 经 _resetLruForTest 整体重置，不在生产路径按实例分区。
  */
 // taste:allow-no-data-owner W24-EX-C（非 GUI 数据技术结构，登记草稿）：虚拟分区驱逐登记表（驱逐算法内部结构，非 GUI 数据）
 const evictedVirtualVids = new Set<string>()
@@ -145,6 +147,17 @@ export function isEvictedVirtualKey(virtualId: string): boolean {
  */
 export function clearEvictedVirtualKey(virtualId: string): void {
   evictedVirtualVids.delete(virtualId)
+}
+
+/**
+ * [prune-review R6] 清除某主会话名下全部虚拟键的驱逐登记（会话删除 disposeSession 调用）。
+ * 登记是模块级跨 store 实例，不清则同 id 重建会话的首条 chunk 被「已驱逐」守卫吞掉。
+ * 判据复用 isVirtualKeyOf（subagent:<mainSid>: 前缀）；非虚拟键入参 no-op。
+ */
+export function clearEvictedVirtualKeysOf(mainSid: string): void {
+  for (const vid of [...evictedVirtualVids]) {
+    if (isVirtualKeyOf(vid, mainSid)) evictedVirtualVids.delete(vid)
+  }
 }
 
 /**

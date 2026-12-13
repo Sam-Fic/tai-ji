@@ -320,6 +320,32 @@ describe('useFileTree P-01-4 驱逐守卫（迟到回写拦截）', () => {
     expect(store.getTree('s-ex')).toBeUndefined()
     expect(store.getNodeState('s-ex', 'src').status).not.toBe('loaded')
   })
+
+  // [prune-review R2] 驱逐保留 nodeStates（E5：廉价 UI 状态），await 前写的 'loading' 必须在拦截
+  // 时复位——否则重开后同目录再点走幂等去重直接 return，永久转圈。
+  it('R2：在途 expandNode 被驱逐拦截后 loading 态复位，重开后再点能重发请求', async () => {
+    const store = useFileTreeStore()
+    store.setTree('s-r2', [{ path: 'src', name: 'src', type: 'dir' }])
+    let resolveExpand: (children: FileNode[]) => void = () => {}
+    mockFileExpand.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveExpand = resolve }),
+    )
+    const { expandNode, loadTree } = useFileTree()
+    const pending = expandNode('s-r2', 'src')
+    triggerSessionEvictions('s-r2')
+    resolveExpand([{ path: 'src/x.ts', name: 'x.ts', type: 'file' }])
+    await pending
+    expect(store.getNodeState('s-r2', 'src').status).toBe('unloaded')
+    // 重开 + 再点同目录 → 必须重发请求（loading 残留时 mockFileExpand 不再被调）
+    mockFileTree.mockResolvedValueOnce([{ path: 'src', name: 'src', type: 'dir' }])
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-r2'))
+    await loadTree('s-r2')
+    mockFileExpand.mockResolvedValueOnce([{ path: 'src/y.ts', name: 'y.ts', type: 'file' }])
+    mockFileExpand.mockClear()
+    await expandNode('s-r2', 'src')
+    expect(mockFileExpand).toHaveBeenCalledWith('s-r2', 'src')
+    expect(store.getNodeState('s-r2', 'src').status).toBe('loaded')
+  })
 })
 
 describe('useFileTree.setFilter W15/D-7.1 过滤防抖', () => {

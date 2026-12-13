@@ -152,16 +152,25 @@ export function useFileTree() {
     markInFlight(sessionId, path)
     try {
       const children = await fileApi.expand(sessionId, path)
-      // [prune-adversarial P-01-4] await 窗口内会话被驱逐 → 迟到回写不得经 setNodeState
-      // （mergeChildren）复活 tree 分桶；重开由 loadTree 重新拉取
-      if (store.isSessionEvicted(sessionId)) return
+      // [prune-adversarial P-01-4] await 窗口内会话被 LRU 驱逐 → 迟到回写不得经 setNodeState
+      // （mergeChildren）复活 tree 分桶；重开由 loadTree 重新拉取。
+      // [prune-review R2] 驱逐保留 nodeStates（E5：廉价 UI 状态），所以 await 前写的 'loading'
+      // 态必须在此复位——否则重开后同目录再点走幂等去重直接 return，永久转圈。
+      if (store.isSessionEvicted(sessionId)) {
+        store.setNodeState(sessionId, path, { status: 'unloaded' })
+        return
+      }
       // 在途切 session 丢弃 stale（AC-3.7）——校验当前 store 的 session 上下文仍一致
       // （此处 sessionId 是闭包捕获的请求发起时的值，store 状态可能已变；setNodeState 仍写原 sessionId 分桶）
       store.setNodeState(sessionId, path, { status: 'loaded' }, children)
       store.addExpanded(sessionId, path)
     } catch (e) {
-      // [prune-adversarial P-01-4] 驱逐后 error 态回写同样无意义（分区已不驻留），拦
-      if (store.isSessionEvicted(sessionId)) return
+      // [prune-adversarial P-01-4] 驱逐后 error 态回写同样无意义（分区已不驻留），拦；
+      // [prune-review R2] loading 复位同理
+      if (store.isSessionEvicted(sessionId)) {
+        store.setNodeState(sessionId, path, { status: 'unloaded' })
+        return
+      }
       const code = (e as { code?: string })?.code ?? 'unknown'
       store.setNodeState(sessionId, path, { status: 'error', reason: code })
     } finally {

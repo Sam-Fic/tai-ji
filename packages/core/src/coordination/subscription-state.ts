@@ -878,7 +878,11 @@ export function resubscribeAll(reason?: ResyncReason): void {
         )
       }
     } else {
-      void subscribeSession(sessionId, undefined, trigger).catch((e) =>
+      // [prune-review R1] 断线期间留下 subscribed=false 的意图条目（含 light 档位，P-01-1 的
+      // 意图条目带档位修复）重订时必须保档：不带 opts 会把未打开会话全量灌库 + 抹成 full。
+      const retryOpts: SessionSubscribeOptions | undefined =
+        state.snapshotMode === 'light' ? { includeSnapshot: false } : undefined
+      void subscribeSession(sessionId, undefined, trigger, retryOpts).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
       )
     }

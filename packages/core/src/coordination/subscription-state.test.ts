@@ -2325,4 +2325,20 @@ describe('统一回放 + 轻量订阅（E7/E8/E10/W7 + 缺口①②）', () => {
     expect(subscribe).toHaveBeenNthCalledWith(3, SID, 4, 'reconnect', { includeSnapshot: false })
     expect(subscribe).toHaveBeenNthCalledWith(4, fullSid, 5, 'reconnect')
   })
+
+  // [prune-review R1] 同构漏口：subscribed=false 的意图条目（断线期间 light 订阅 RPC 失败
+  // 留下）重订走 else 分支——原实现 3 参无 opts → 重连一次把全部未打开会话全量灌库 + 档位
+  // 抹成 full。断言：该分支同样带 light 档位。
+  it('resubscribeAll 对 subscribed=false 的 light 意图条目重订保档位（R1）', async () => {
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+    // 制造 light 意图条目：首次订阅 RPC 失败（意图条目 subscribed=false + snapshotMode:'light'）
+    subscribe.mockRejectedValueOnce(new Error('rpc down'))
+    await subscribeSession('s-light-intent', undefined, undefined, { includeSnapshot: false }).catch(() => {})
+    expect(getSubscriptionState('s-light-intent')?.subscribed).toBe(false)
+    expect(getSubscriptionState('s-light-intent')?.snapshotMode).toBe('light')
+    subscribe.mockClear()
+    resubscribeAll('reconnect')
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1))
+    expect(subscribe).toHaveBeenCalledWith('s-light-intent', undefined, 'reconnect', { includeSnapshot: false })
+  })
 })
