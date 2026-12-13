@@ -44,6 +44,28 @@ pi 自身没有文件 watcher、也没有 refresh RPC。因此「会话开着 �
 每多一个可配置项都会扩大「配置错了就不生效」的故障面；而「有变化就刷一次」的判定权本来就属于 pi
 （本扩展不解析 `models.json` 内容，只交 `ctx.modelRegistry.refresh()`），没有需要用户裁决的参数。
 
+## 实例文件字段表（`<数据目录>/provider-instances.json`）
+
+本扩展仍无自有配置项；排障动作常落到这张**由 runtime 唯一写入**的实例文件上（本桥只读）。
+文件形态 `{ "version": 1, "instances": [...] }`：`version` 恒写 1、读侧不解读；`instances` 顺序即设置页呈现序。
+字段语义 SSOT 在 `docs/provider-instances/api.md`「存储」节，下表是本桥读侧的消费口径——两侧判定一致，改一侧必须同步另一侧。
+
+| 字段 | 必填 | 缺省 / 默认 | 读侧拒收形态 |
+|---|---|---|---|
+| `id` | 是 | — | 非空字符串之外（含空串 / 非 string）与含控制字符（U+0000–U+001F、U+007F）一律**整文件损坏**，保留字 `aggregation` 与重复 id 同样判损坏。首实例可 = base id；后缀形态由 runtime 创建时按占用规则生成 `baseId-<n>`（手改的其它后缀形态读侧不拦，仅展示名派生回落整 id） |
+| `instanceOf` | 是 | — | 非空字符串之外 / 含控制字符 = **整文件损坏**；语义上必须是编译期快照成员（pi 内置目录 ∪ taijiExtra 模板）——**两者都不是 = 该实例跳过**（`instance skipped`，warn），不牵连其余实例；不允许指向另一实例 id |
+| `name` | 否 | 派生展示名：同 id 实例 = base 模板名；后缀实例 = `<base 模板名>-<序号>`（别名空白或等于模板名时同走派生） | 出现但非 string（`null` 不算缺省）= **整文件损坏** |
+| `apiKey` | 否 | 无（缺凭据照常注册，由 pi 在 compose 期呈现错误，不炸注册） | 非 string = **整文件损坏**；`!` 前缀（pi 的 command 形态凭据）**该实例跳过**并记 error——pi 解析该值会真的执行 shell 命令；`$ENV` 模板原样透传由 pi 展开（变量名由 runtime spawn pi 时按引用名放行）；空白串不构成凭据（写侧 create 拒，update 传空白串 = 删键） |
+| `models` | 否 | 继承 base：同 id 实例 = pi 真继承「内置 ⊕ pi.dev ⊕ models.json」；后缀实例 = 内置快照显式携带（挂 `refreshModels` 钩子）；附加段 = 模板 ⊕ 远程元数据 | 存在且非空数组 = **整表覆盖**该实例模型集（不挂钩子）；空数组 / 非数组视同缺省走继承；任一条目缺非空字符串 `id` = **该实例跳过**（warn）；条目 `id` 不在 base 定义集 = 该条丢弃 + warn，全部丢弃 / 只剩操作模型视同缺省 |
+| `enabled` | 否 | `true` | 出现但非 boolean = **整文件损坏**；`false` = 注册层过滤（不注册进 pi，定义与凭据保留） |
+
+- `models` 条目是模型选择（`id` / `enabled`）+ 非端点字段覆盖，折叠到 base 定义的完整模型上（`api` / `baseUrl` 等必填随之成立）；条目上的 `baseUrl` 随存量端点键剥除。
+- 存量端点字段 `baseUrl` / `headers` / `authHeader`：读侧已知但忽略（不判损坏、不进注册入参），下次实例重写时剥除。端点属 provider 定义层（pi 内置端点或 taijiExtra 模板值），实例不携带端点覆盖。
+- 未知字段一律忽略（宽容读），不构成损坏：文件里有、pi 侧不认的键既不会生效也不会让实例消失。
+- 生效时机 = 下一次 `session_start` 对账：本桥重读文件做差集（新增 → 注册；删除 / `enabled:false` → 撤销；注册面字段变化 → 撤销 + 重灌），改完文件重新加载会话即生效，**无需重装扩展**。文件整体损坏 / 不可读时本次不注册并在对账时撤销旧注册，原位修好即由对账重建。
+
+两档拒收的差别：**整文件损坏** = 一条都不注册（设置页同时经 runtime 的 `instancesCorrupted` 提示原位修复，不隔离不清空——文件含明文凭据）；**该实例跳过** = 单条隔离，其余实例与 base 行照常。
+
 ## 语义要点（排障时先看这张表）
 
 | 观察到的情况 | 行为 | 为什么 |
@@ -93,7 +115,7 @@ pi 自身没有文件 watcher、也没有 refresh RPC。因此「会话开着 �
   表示实例定义被守卫拒绝（凭据形态非法 / `instanceOf` 无模型源 / override 条目缺 id），
   `registerProvider failed for instance <id>: ...` 表示 pi 对注册入参的结构校验失败。两种情况都只是
   该实例不注册（pi 侧保持内置行为、不阻断其他实例），按日志里的 provider id 修
-  `<数据目录>/provider-instances.json`，下一次 session_start 的对账重试注册（重新加载会话同样重试）。
+  `<数据目录>/provider-instances.json`（字段 / 默认值 / 拒收形态见上「实例文件字段表」），下一次 session_start 的对账重试注册（重新加载会话同样重试）。
   文件整体损坏 / 不可读时日志为 `provider-instances file corrupt|unreadable ...`，本次不注册并在对账时
   撤销旧注册，修好文件后下一次对账重建。
 
