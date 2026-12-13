@@ -36,8 +36,7 @@ import {
   parseFlags,
   resolveDevInstance,
   startAckPump,
-  waitForSessionComplete,
-} from './lib/harness.mjs'
+  waitForSessionComplete, refreshSessionListViaBump } from './lib/harness.mjs'
 
 function usage () {
   console.log(`用法：node scripts/perf-probes/message-stream-render-count.mjs --repo <worktree根> [选项]
@@ -166,6 +165,10 @@ async function main () {
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
 
+  // 目标会话来自 seed-large-session 磁盘预置：侧栏未广播前点不到，先经 create+delete 脉冲刷新 session.list
+  // （验收命令列串联 seed，运行中的实例不会自己看到新文件——2026-12-14 finish 终裁实测）
+  console.log('[probe] 侧栏预置会话刷新脉冲（create+delete）')
+  await refreshSessionListViaBump(rt, path.resolve(repo), 't7-refresh')
   // GUI 在场校验（label 优先，回退 data-session-id 判据；全部失败 → exit 3）
   const guiOk = label
     ? await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) })

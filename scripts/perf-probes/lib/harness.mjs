@@ -365,6 +365,20 @@ export async function collectConsoleMessages (cdp) {
 // [data-session-id] 仍指旧 session）。若 GUI 不在目标 session，目标 session 的流式不渲染
 // 进任何可见窗 ⇒ 族成本 0 ⇒ 与「优化生效」产出同一行 RESULT PASS。
 // 判据 = DOM 事实，不靠时间推测。
+/** 磁盘预置会话（seed-* 脚本直写 session JSONL）不经 runtime 广播，侧栏 session.list 不含它——
+ *  经 GUI「新建任务」同源通道 session.create 触发 broadcastSessionList 刷新，让预置会话进侧栏。
+ *  脉冲会话**不删**：删除刚创建、pi holder 尚未 resume 完成的会话会让 runtime 收到孤儿
+ *  HOLDER_INSTANCE_NOT_FOUND error 帧并整体关机（docs/todo/holder-orphan-error-frame-runtime-suicide.md，
+ *  2026-12-14 实测）——占位会话以 `${tag}-` 前缀留在实例里，由下一次 seed 脚本的幂等清理或实例重置收走。
+ *  返回是否成功发了脉冲（不判刷新结果）。 */
+export async function refreshSessionListViaBump (rt, cwd, tag = 'refresh') {
+  try {
+    await rt.call('session.create', { cwd, label: `${tag}-${Date.now().toString(36)}`, clientUuid: `${tag}-${Math.random().toString(36).slice(2)}` }, 60_000)
+  } catch { return false }
+  await sleep(1500)
+  return true
+}
+
 export async function ensureGuiOnSession (cdp, sid) {
   // 活跃会话判据 = 侧栏激活行（active 态绑定 text-neutral-fg）的 data-session-id。
   // [HISTORICAL] 原全局 [data-session-id] 首元素在 tray/btw 面板态会残留旧 sid（误判），
@@ -772,7 +786,18 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
     const rows = [...document.querySelectorAll('.session-item')];
     const want = ${JSON.stringify(label ?? '')};
     const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(want));
-    if (hit) { hit.click(); return true }
+    if (hit) {
+      // 完整指针序列而非 hit.click()：应用侧切换门需要 pointerdown（HTMLElement.click() 只派发
+      // 单一 click，2026-12-14 dev 真机实测不触发切换——T19 探针同款修复）
+      const b = hit.getBoundingClientRect()
+      const o = { bubbles: true, cancelable: true, clientX: b.x + b.width / 2, clientY: b.y + b.height / 2, view: window, button: 0 }
+      hit.dispatchEvent(new PointerEvent('pointerdown', o))
+      hit.dispatchEvent(new MouseEvent('mousedown', o))
+      hit.dispatchEvent(new PointerEvent('pointerup', o))
+      hit.dispatchEvent(new MouseEvent('mouseup', o))
+      hit.dispatchEvent(new MouseEvent('click', o))
+      return true
+    }
     return rows.length;
   })()`)
   console.log(`[probe] sidebar click -> ${clicked}`)

@@ -54,8 +54,7 @@ import {
   parseFlags,
   resolveDevInstance,
   sleep,
-  waitForSessionComplete,
-} from './lib/harness.mjs'
+  waitForSessionComplete, refreshSessionListViaBump } from './lib/harness.mjs'
 import { createMockLlm } from './lib/mock-llm.mjs'
 
 const LRU_MAX_VIRTUAL_PARTITIONS = 12 // packages/core/src/domain/chat/lru.ts E6
@@ -368,13 +367,7 @@ async function main () {
     // 启动时那批（实测：runtime session.list 已含目标，DOM 只有旧行）。用一次真实的
     // create+delete（GUI「新建任务」同源通道）触发 broadcastSessionList 刷新，再重试定位。
     console.log('[probe] 侧栏无目标行（磁盘预置会话未广播）——经 create+delete 触发 session.list 刷新')
-    let bumpId = ''
-    try {
-      const bump = await rt.call('session.create', { cwd: path.resolve(repo), label: `t14-refresh-${Date.now().toString(36)}`, clientUuid: `t14-refresh-${randomUUID()}` }, 60_000)
-      bumpId = bump?.session?.id ?? bump?.sessionId ?? ''
-    } catch { /* 刷新脉冲失败则下方仍会报定位失败 */ }
-    if (bumpId) { try { await rt.call('session.delete', { sessionId: bumpId }, 30_000) } catch { /* best-effort */ } }
-    await sleep(1500)
+    await refreshSessionListViaBump(rt, path.resolve(repo), 't14-refresh')
     if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
       reject(`GUI 未在目标 session ${sid}（label="${label}"）`)
     }

@@ -21,6 +21,7 @@
  * 预期 stdout 标记（逐字）：ALLOC_DROP_PASS；exit 0/1/3（3 = 拒绝弃测，--timeout 到期
  * 只弃测不杀任何进程）。
  */
+import path from 'node:path'
 import {
   connectRuntime,
   connectRendererCdp,
@@ -35,7 +36,7 @@ import {
   stopProfiler,
   waitForSessionComplete,
   windowStats,
-} from './lib/harness.mjs'
+ refreshSessionListViaBump } from './lib/harness.mjs'
 
 function usage () {
   console.log(`用法：node scripts/perf-probes/chat-stream-alloc-profile.mjs --repo <worktree根> [选项]
@@ -159,6 +160,10 @@ async function main () {
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
 
+  // 目标会话来自 seed-large-session 磁盘预置：侧栏未广播前点不到，先经 create+delete 脉冲刷新 session.list
+  // （验收命令列串联 seed，运行中的实例不会自己看到新文件——2026-12-14 finish 终裁实测）
+  console.log('[probe] 侧栏预置会话刷新脉冲（create+delete）')
+  await refreshSessionListViaBump(rt, path.resolve(repo), 't11-refresh')
   const guiOk = label
     ? await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) })
     : false
