@@ -455,7 +455,9 @@ function buildCatalogProviderInfo(
  *
  * 模型集经 resolveInstanceModels 单点解析（与默认模型裁定、zcode 镜像、pi 侧实例桥同一
  * 判定链）：显式 models override 是模型选择——条目按 id 在 base **定义集**里解析并折叠
- * （pi 侧 applyModelsOverride 的折叠基准就是内置定义，overlay 独有 id 在两侧同样丢弃），
+ * （条目是模型选择，端点与协议只能从定义折叠；taiji 两侧同一策略：runtime
+ * resolveInstanceModels 与 pi 侧实例桥 foldOverrideEntries 都按 id 丢弃并 warn。pi 对
+ * config.models 逐条物化、不按定义集过滤、不告警——见 provider-composer.js:189-196），
  * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = 该实例在 pi 执行侧的可执行集（G8），
  * 取数单点 getInstanceVisibleModels 按实例注册形态分型——**同 id 实例**（id === instanceOf）
  * 在 pi 里省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），故取

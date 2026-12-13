@@ -765,10 +765,12 @@ pi 内置模型目录内的 provider（pi-ai 编译期目录快照；`getBuiltin
 **代码映射**: 目录合并视图 `packages/runtime/src/services/provider-catalog.ts`；pi 实装锚 `dist/providers/all.js`。
 
 ### overlay-only 模型
-只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型）。**设置页可见**（合并视图含目录缓存）；执行侧可见性归 pi：pi 启动时后台刷新 pi.dev 目录并落盘 `models-store.json`，之后随其自身刷新出现在执行侧（不再由 taiji 注入）。所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从展示视图消失。
+只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型）。**设置页可见性按行型分两种**：该 provider 无同 id 实例时经 base 行合并视图可见（合并视图含目录缓存）；存在同 id 实例行时 base 行被实例行取代，实例行按 pi 可执行集展示——pi store 尚未刷新到该条目的领先窗口内**不可见**（恢复 = pi 下一次目录刷新 / 重开会话，taiji 侧无需动作；同口径见 [provider-instances/api.md](provider-instances/api.md) 差额段）。执行侧可见性归 pi：pi 启动时后台刷新 pi.dev 目录并落盘 `models-store.json`，之后随其自身刷新出现在执行侧（不再由 taiji 注入）。所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从展示视图消失。
 
 ### 三态判据
-对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`，**现行只服务设置页展示**）：**fresh**（有条目且 `lastModified` 晚于快照时刻）→ 条目模型进合并视图；**expired**（有条目但 `lastModified` 缺失或不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不进合并视图；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不进合并视图。快照时刻锚 = `getBuiltinModelDataGeneratedAt()`（编译期 manifest 值，非运行时钟；导出为 undefined 时扩展侧回落 0 取保守档——否定信号条目不进合并视图）。runtime 侧对时刻缺失跳过检查视为 fresh（展示侧口径）；执行侧权威是 pi 自己的判定，与本判据无关。
+对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`，**展示侧 / base provider 路径判据**）：**fresh**（有条目且 `lastModified` 晚于快照时刻）→ 条目模型进合并视图；**expired**（有条目但 `lastModified` 缺失或不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不进合并视图；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不进合并视图。快照时刻锚 = `getBuiltinModelDataGeneratedAt()`（编译期 manifest 值，非运行时钟；导出为 undefined 时扩展侧回落 0 取保守档——否定信号条目不进合并视图）。runtime 侧对时刻缺失跳过检查视为 fresh 只属展示侧 legacy 口径。
+
+执行侧（同 id 实例的 pi 可执行集，`ExecutableOverlayState`）用 pi 自己的判据，两侧口径不同：**fresh** 并入；**stale** 不并入（`lastModified` 缺失——pi `isNewer` 对 undefined 恒 false，或 `lastModified` 不晚于快照时刻）；**unavailable**（pi store 缺失 / 损坏 / 无该 provider 条目）→ 无从判定，默认模型裁定 pass-through 不改写 settings，交 pi 执行侧显式报错。
 
 **代码映射**: `packages/runtime/src/services/provider-catalog-refresh.ts`（`getCatalogOverlayState`）；原扩展侧实现随目录投喂删除（git 可追溯）。
 

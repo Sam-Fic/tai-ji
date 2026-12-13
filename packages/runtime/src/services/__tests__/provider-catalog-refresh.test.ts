@@ -99,17 +99,29 @@ describe('getPiVisibleOverlayState 读侧（pi 执行侧可见源 = 只认 model
     expect(state.state === 'fresh' ? state.models.map(m => m.id) : []).toEqual(['from-pi'])
   })
 
-  it('own-only 条目（pi 从未落盘）→ never-seen：不计入 pi 可执行集，合并视图（展示）仍可见', async () => {
+  it('own-only 条目（pi 从未落盘）→ unavailable/never-seen：不计入 pi 可执行集，合并视图（展示）仍可见', async () => {
     writeOwnCache({ zai: { models: [{ id: 'from-own' }], checkedAt: 1, lastModified: GENERATED_AT + 2000 } })
     const mod = await loadFresh()
-    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'never-seen' })
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'unavailable', cause: 'never-seen' })
     expect(mod.getCatalogOverlayModels('zai').map(m => m.id)).toEqual(['from-own'])
   })
 
-  it('pi store 条目过期 → expired（与合并视图同一 staleness 判据）', async () => {
+  it('pi store 条目过期 → stale/older-than-snapshot（不并入可执行集）', async () => {
     writePiStore({ zai: { models: [{ id: 'stale' }], checkedAt: 1, lastModified: GENERATED_AT } })
     const mod = await loadFresh()
-    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'expired' })
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'stale', reason: 'older-than-snapshot' })
+  })
+
+  it('pi store 条目缺 lastModified（旧版 pi 落盘）→ stale/missing-last-modified：pi 的 isNewer 对 undefined 恒 false，不并入', async () => {
+    writePiStore({ zai: { models: [{ id: 'no-lm' }], checkedAt: 1 } })
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'stale', reason: 'missing-last-modified' })
+  })
+
+  it('pi store 损坏（pi 就地写半写窗口）→ unavailable/corrupt：与「无条目」分型上报，两者均交调用方 pass-through', async () => {
+    writeFileSync(join(dataDir, 'agent', 'models-store.json'), '{broken json')
+    const mod = await loadFresh()
+    expect(mod.getPiVisibleOverlayState('zai')).toEqual({ state: 'unavailable', cause: 'corrupt' })
   })
 })
 
