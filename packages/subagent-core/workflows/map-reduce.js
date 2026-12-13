@@ -1,7 +1,11 @@
 // map-reduce.js — 映射-归约（通用 subagent 编排）
 //
+// workflow2 物种（workflow-redesign F2 同族）：自包含单文件——零本地 require
+// （agentRef 解析内联）、恒信封 agent()（{ok, value, error}，失败不 reject）、
+// 7 字段 AgentStepOpts（name 为成员身份键，旧 description 退役）。
+//
 // 模式（两段）：
-//   段 1 map:    parallel() 对每个 item 并行执行 operation
+//   段 1 map:    Promise.all 对每个 item 并行执行 operation
 //   段 2 reduce: agent() 把所有 map 结果归约成单一结果
 //
 // 与 scatter-gather 的区别：scatter-gather 强调"拆分"（scatter 决定子任务数）；
@@ -12,7 +16,7 @@
 //   workflow run map-reduce --args itemsJson=/path/to/items.json --args operation="..."（pi 宿主语法）
 //   zsw workflow --workflow map-reduce --task "<任务书>" --workdir <绝对路径>（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际执行以 SessionStart 注入段的 node "<绝对路径>/bin/zsw.js" 形态为准；per-workflow 参数用 zsw 专属 flag，语义见 @pi-meta parameters）
 //
-// ⚠️ lintScript 约束（本脚本已遵守）：含 parallel() 入口（兼 agent 嵌套），禁止 bare IIFE
+// ⚠️ lintScript 约束（本脚本已遵守）：含 agent() 入口（并行经 Promise.all），禁止 bare IIFE，禁止 result 变量名
 
 /* @pi-meta
 name: map-reduce
@@ -37,7 +41,19 @@ usage: |
   - 示例（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际以注入段 node "<绝对路径>/bin/zsw.js" 形态为准）：zsw workflow --workflow map-reduce --task "<任务书>" --workdir <绝对路径>（per-workflow 参数用 zsw 专属 flag，语义见 @pi-meta parameters）
 */
 
-const fs = require("fs");
+const fs = require("node:fs");
+
+// ── agentRef 解析（内联自 _shared/agent-refs.cjs）──────────────────
+function parseAgentRefs(raw) {
+  if (raw === undefined || raw === null || typeof raw !== "string") return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+function agentRefAt(refs, index) {
+  return refs.length > index ? refs[index] : undefined;
+}
+
+/** workflow2 恒信封：成功取 value，失败 undefined（单步失败不炸脚本）。 */
+const envValue = (env) => (env && typeof env === "object" && env.ok === true ? env.value : undefined);
 
 // ── 入参（$ARGS）──────────────────────────────────────────────────
 const operation = $ARGS.operation;
@@ -69,23 +85,6 @@ if (!Array.isArray(items) || items.length === 0) {
 log("map-reduce 开始，items=" + items.length + " 个，operation=" + operation);
 
 // S4：agents 参数 = 逗号分隔的 agentRef 路径数组，按顺序对应 map/reduce 两段
-// worker 沙箱为 eval 模式：require 相对路径以 cwd 为基准（非脚本目录），
-// 必须用 workerData.scriptPath 锚定脚本目录（review-fix-loop 同模式）；
-// scriptPath 注入是 worker 契约的显式前提（D1 加固），缺席或为空串即 fail-fast
-// （空串 = record 流为 scriptPath 载荷落地前的旧格式，resume 重建无锚可恢复），
-// 不回退 cwd——消除从用户目录误加载/被植入同名 _shared/agent-refs.cjs 的代码加载路径侧。
-if (typeof workerData === "undefined" || !workerData || typeof workerData.scriptPath !== "string" || workerData.scriptPath === "") {
-  if (workerData && typeof workerData.scriptPath === "string") {
-    throw new Error("map-reduce: core_module_load_failed: workerData.scriptPath 为空串（record 流为旧格式，无 scriptPath 载荷），无法定位 workflows/_shared/agent-refs.cjs。" +
-      "恢复动作：重跑该 workflow——旧 run 不支持 resume 续跑。");
-  }
-  throw new Error("map-reduce: core_module_load_failed: workerData.scriptPath 缺失，无法定位 workflows/_shared/agent-refs.cjs。" +
-    "恢复动作：worker 宿主（WorkerHost）启动 worker 时必须经 workerData 注入 scriptPath" +
-    "（指向本脚本真实路径，注入点见 src/orchestration/worker-host.ts 的 workerData 组装处），" +
-    "禁止依赖 process.cwd() 巧合。");
-}
-const SCRIPT_DIR = require("path").dirname(workerData.scriptPath);
-const { parseAgentRefs, agentRefAt } = require(SCRIPT_DIR + "/_shared/agent-refs.cjs");
 const agentRefs = parseAgentRefs($ARGS.agents);
 const stepAgent = (i) => { const ref = agentRefAt(agentRefs, i); return ref ? { agent: ref } : {}; };
 
@@ -93,12 +92,12 @@ let currentPhase = "init";
 let outcome;
 
 try {
-  // ── 段 1：map（parallel 对每个 item 并行变换）────────────────────
+  // ── 段 1：map（对每个 item 并行变换）────────────────────────────
   phase("map");
   currentPhase = "map";
 
-  // 每个 item 字符串化，便于拼进 prompt
-  const mappedRaw = await parallel(
+  // Promise.all + 恒信封：任一成员失败（ok:false）不阻断其余成员。
+  const mapEnvs = await Promise.all(
     items.map((item, idx) =>
       agent({
         prompt:
@@ -106,13 +105,14 @@ try {
           "\nitem：" + (typeof item === "string" ? item : JSON.stringify(item)),
         schema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             itemIndex: { type: "number", description: "item 序号" },
             mapped: { type: "string", description: "map 后的结果" },
           },
           required: ["itemIndex", "mapped"],
         },
-        description: "map-reduce-map-" + idx,
+        name: "map-reduce-map-" + idx,
         ...stepAgent(0),
       })
     ),
@@ -120,14 +120,14 @@ try {
 
   const mapped = [];
   let mapFailed = 0;
-  for (let i = 0; i < mappedRaw.length; i++) {
-    const r = mappedRaw[i];
-    if (!r || r.status === "failed" || r.error) {
+  for (let i = 0; i < mapEnvs.length; i++) {
+    const r = envValue(mapEnvs[i]);
+    if (!r || typeof r !== "object") {
       mapped.push({
         itemIndex: i,
         item: items[i],
         status: "failed",
-        error: r ? (r.error || "agent 返回 failed 状态") : "agent 无返回",
+        error: "agent 返回 failed 状态",
       });
       mapFailed++;
     } else {
@@ -148,21 +148,22 @@ try {
   phase("reduce");
   currentPhase = "reduce";
 
-  const reducedResult = await agent({
+  const reducedResult = envValue(await agent({
     prompt:
       "以下是对 " + items.length + " 个 item 执行「" + operation + "」的结果，请归约成单一结论：\n\n" +
       JSON.stringify(mapped, null, 2),
     schema: {
       type: "object",
+      additionalProperties: false,
       properties: {
         reduced: { type: "string", description: "归约后的最终结果" },
         stats: { type: "string", description: "统计摘要（成功率/共性发现等）" },
       },
       required: ["reduced", "stats"],
     },
-    description: "map-reduce-reduce",
+    name: "map-reduce-reduce",
     ...stepAgent(1),
-  });
+  }));
 
   outcome = {
     status: mapFailed > 0 ? "partial" : "ok",

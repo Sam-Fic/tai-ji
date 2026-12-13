@@ -19,13 +19,12 @@ const WORKFLOWS_DIR = join(__dirname, "../../workflows");
 
 const SCRIPTS = ["chain.js", "parallel.js", "scatter-gather.js", "map-reduce.js", "review-fix-loop.js", "fan-out.js", "batch.js"] as const;
 
-/** 批量收集内核（fan-out.js 与 batch.js 共用的单实现，`_shared/` 不在 .js 清单内）。 */
+/** 批量收集内核（旧引擎物种遗产；`_shared/` 不在 .js 清单内）。 */
 const BATCH_CORE = "../workflows/_shared/batch-collect.cjs";
-/** 消费批量收集内核的模板（收集语义在核内，模板只做段编排）。 */
-const BATCH_CORE_CONSUMERS = ["fan-out.js"] as const;
-// batch.js 不在列：workflow-redesign trunk 起是 workflow2 自包含物种（F6，零本地
-// require，收集段内置），不再消费 _shared/batch-collect.cjs——旧引擎仍可派发它
-// （workerData 存在但模板不读），共享内核仅剩 fan-out 消费。
+// 消费内核的模板已清空：batch.js（trunk 起）与 fan-out.js（branch-templates-compat 起）
+// 均为 workflow2 自包含物种（零本地 require，收集语义内联进模板）；batch-collect.cjs
+// 文件本体保留（旧契约测试参照），随 cleanup-legacy 分支退役。
+const BATCH_CORE_CONSUMERS = [] as const;
 
 function readScript(name: string): string {
   return readFileSync(join(WORKFLOWS_DIR, name), "utf-8");
@@ -142,18 +141,21 @@ describe("U2: 内置脚本 agent() 返回值属性访问含 null guard", () => {
   });
 });
 
-// W4: parallel() 降级返回值 {status:'failed'} 兼容 + 结果字段检查 + spread 消除
-describe("W4: parallel() failed-status 兼容 + 结果字段检查 + spread 消除", () => {
+// W4: 失败成员识别 + 结果字段检查 + spread 消除（workflow2 物种：恒信封 agent()，
+// 失败成员 = ok:false 信封，经 envValue 提取后走显式字段检查——旧 parallel()
+// {status:"failed"} 降级对象契约随物种退役）
+describe("W4: 恒信封失败识别 + 结果字段检查 + spread 消除", () => {
   // W1 后 worker parallel() 可能返回 {status:'failed', error:'...'}，脚本 for 循环
   // 必须识别此对象并标记失败（不能误判为成功）。验证含 parallel() 的脚本。
-  // fan-out.js 与 batch.js 的收集段在共用内核 _shared/batch-collect.cjs（收集语义
-  // 单实现，两模板不复制收集逻辑）——这两者的 failed 识别断言落在内核源码上。
+  // fan-out.js 与 batch.js 的收集语义已内联进各自模板（workflow2 自包含物种）。
   const PARALLEL_SCRIPTS = ["parallel.js", "scatter-gather.js", "map-reduce.js"] as const;
 
-  it.each(PARALLEL_SCRIPTS)("%s 含 r.status === \"failed\" 失败识别（W1 兼容）", (filename) => {
+  it.each(PARALLEL_SCRIPTS)("%s 经 envValue 提取 + 失败分支识别（workflow2 恒信封契约）", (filename) => {
     const src = readScript(filename);
-    // 脚本应有 `r.status === "failed"` 检查（识别 W1 的降级对象）
-    expect(src).toContain('r.status === "failed"');
+    // 脚本经恒信封提取（agent() 恒 resolve {ok, value, error}），失败成员显式标记
+    // failed 条目（不误判为成功）
+    expect(src).toContain("envValue(");
+    expect(src).toContain('status: "failed"');
   });
 
   it.each(BATCH_CORE_CONSUMERS)("%s 经共用内核获得 failed 识别（收集段单实现，不在模板内复制）", (filename) => {
@@ -165,7 +167,7 @@ describe("W4: parallel() failed-status 兼容 + 结果字段检查 + spread 消�
 
   it("parallel.js perPerspective 不再用 spread 透传 agent 字段（spread 消除）", () => {
     const src = readScript("parallel.js");
-    // W4 后显式取 score/findings，不再 ...r
+    // W4 后显式取 score/findings，不再 ...r（workflow2 物种下信封 value 同样不 spread）
     expect(src).not.toContain("...r");
     // 显式字段检查存在
     expect(src).toContain("typeof r.score === \"number\"");

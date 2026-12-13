@@ -16,14 +16,14 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > batch.js：1
 exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > chain.js：3 节点 1`] = `
 {
   "edges": [
-    "agent-L69-C26->agent-L90-C22:dataflow",
-    "agent-L90-C22->agent-L113-C23:dataflow",
+    "agent-L66-C35->agent-L88-C31:sequence",
+    "agent-L88-C31->agent-L112-C32:sequence",
   ],
   "nodeCount": 3,
   "nodeIds": [
-    "agent-L69-C26",
-    "agent-L90-C22",
-    "agent-L113-C23",
+    "agent-L66-C35",
+    "agent-L88-C31",
+    "agent-L112-C32",
   ],
   "phases": [
     "analyze",
@@ -63,8 +63,8 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > fan-out.js�
   "edges": [],
   "nodeCount": 2,
   "nodeIds": [
-    "agent-L122-C45",
-    "agent-L133-C23",
+    "agent-L332-C54",
+    "agent-L374-C26",
   ],
   "phases": [
     "fan-out",
@@ -78,8 +78,8 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > map-reduce.j
   "edges": [],
   "nodeCount": 2,
   "nodeIds": [
-    "agent-L103-C7",
-    "agent-L151-C31",
+    "agent-L102-C7",
+    "agent-L151-C40",
   ],
   "phases": [
     "map",
@@ -125,7 +125,7 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > parallel.js�
   "edges": [],
   "nodeCount": 1,
   "nodeIds": [
-    "agent-L87-C7",
+    "agent-L82-C7",
   ],
   "phases": [
     "parallel-analyze",
@@ -171,13 +171,13 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > review-fix-l
   "edges": [],
   "nodeCount": 7,
   "nodeIds": [
-    "agent-L1245-C63",
-    "agent-L1296-C34",
-    "agent-L1448-C24",
-    "agent-L1492-C22",
-    "agent-L2015-C60",
-    "agent-L2149-C34",
-    "agent-L2222-C17",
+    "agent-L3540-C63",
+    "agent-L3591-C34",
+    "agent-L3743-C24",
+    "agent-L3785-C22",
+    "agent-L4304-C60",
+    "agent-L4438-C34",
+    "agent-L4510-C17",
   ],
   "phases": [
     "Review",
@@ -190,13 +190,13 @@ exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > review-fix-l
 exports[`workflow-dag 快照锁定（V2-1：11 可解析产物） > scatter-gather.js：3 节点 1`] = `
 {
   "edges": [
-    "agent-L70-C23->agent-L155-C32:sequence",
+    "agent-L69-C32->agent-L158-C41:sequence",
   ],
   "nodeCount": 3,
   "nodeIds": [
-    "agent-L70-C23",
-    "agent-L110-C7",
-    "agent-L155-C32",
+    "agent-L69-C32",
+    "agent-L112-C7",
+    "agent-L158-C41",
   ],
   "phases": [
     "scatter",

@@ -19,10 +19,6 @@
       "reason": "构建期壳模板——文件含字面 @@STITCH@@ 占位行，语法上不可 import；可执行语义只在与 shared 段拼接后的单文件脚本体内存在（该脚本体由 zcode 工作流引擎承载）。行为验证由产物一致性门禁（review-fix-loop-build.test.ts）与双实现对账（scripts/check-rfl-parity.mjs）承担，单测无加载面"
     },
     {
-      "file": "packages/subagent-core/workflows/review-fix-loop.dwf.ts",
-      "reason": "构建产物——由壳模板与 shared 段构建器拼接生成（与 zcode.tpl.ts 同理由：单测无独立加载面，行为验证由产物一致性门禁与双实现对账承担）"
-    },
-    {
       "file": "packages/runtime/src/index.ts",
       "reason": "组合根装配接线点——决策逻辑在注入工厂（btw-line-spawn-options.ts 等，各有直测），本文件新增行是构造注入与回调接线，单测不可达（入口装配）；行为由 validate-runtime-bundle 与 runtime e2e 承载"
     },

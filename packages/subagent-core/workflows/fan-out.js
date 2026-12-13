@@ -1,27 +1,23 @@
 // fan-out.js — N 个已知独立任务并行派发 + 全量收集（通用 subagent 编排）
 //
-// 模式：tasks 成员对象数组逐条派 agent()（parallel() allSettled——任一成员死亡/失败
-// 不阻断其余成员、不阻断 run 收尾）→ 全量收集 → 可选 aggregate（末尾追加一个 agent()
-// 把全部结果归约成一份结论）。aggregate 缺省 false = 纯收集。
+// workflow2 物种（workflow-redesign F2/F6 同族）：自包含单文件——零本地 require
+// （收集内核由 _shared/batch-collect.cjs 内联至本文件）、恒信封 agent()（恒 resolve
+// {ok, value, error}，失败不 reject）、7 字段 AgentStepOpts（name 为成员身份键）。
 //
-// 与 batch 的分工：batch 是 `subagent_batch` 批量 tool 的专用执行体（同一收集内核、
-// 无归约节点）；本模板是通用编排面，归约段按需开启。两模板共用 _shared/batch-collect.cjs
-// 收集内核（校验/调用规格构造/allSettled 结算/产物契约谓词/通知体积截断/partial 收尾），
-// 差异只在本文件的 aggregate 段——复制两份收集逻辑必然漂移，故收敛为单实现。
+// 模式：tasks 成员对象数组逐条派 agent()（Promise.all——信封恒 resolve，任一成员
+// 失败不阻断其余成员、不阻断 run 收尾）→ 全量收集 → 可选 aggregate（末尾追加一个
+// agent() 把全部结果归约成一份结论）。aggregate 缺省 false = 纯收集。
 //
-// 与 parallel 的分工：parallel 是「多视角分析同一目标」（单一目标转译成视角 prompt）；
-// fan-out 是「N 条完整自包含任务直接派发」（tasks 每个成员 = 一条可直接派发的 task
-// prompt + 可选成员级 agent/model/thinkingLevel，不加转译包装）。
+// 与 batch 的分工：batch 是 `subagent_batch` 批量 tool 的专用执行体（固定窗口并发池、
+// 无归约节点）；本模板是通用编排面，归约段按需开启。收集语义（校验/结算/截断/收尾）
+// 与 batch 同源（内核内联自 batch-collect.cjs，vitest 直载同一实现），差异只在本文件
+// 的 aggregate 段。
 //
 // 成员级配置：成员对象的 agent（执行者 .md 绝对路径）/ model / thinkingLevel 是成员级
-// 覆盖，未指定字段不进 agent() 调用——留给 run 级 $MODEL / $THINKING_LEVEL 继承
-// （worker-script-builder 的 agent() 对象分支：opts 显式值优先，缺省回落 run 级）。
-// description 由收集内核按 label（本模板传 "fan-out"）+ "-" + i 构造（buildMemberCall）
-// ——它是成员复用身份键（同 run 内同名在途会拒绝或续写为同一身份），不承载显示语义；
-// 改值会破坏 resume 回放与成员唯一性。两模板 label 不同 → 身份键不撞车。
-//
-// 派发点在脚本作用域（R-A 方言）：内核只出调用规格（buildMemberCalls）与结算
-// （settleMembers），agent/parallel 在本脚本 phase 分区内裸 callee 直呼。
+// 覆盖，未指定字段不进 agent() 调用——留给 run 级 model/thinkingLevel 继承（引擎侧：
+// opts 显式值优先，缺省回落 run 级 spec）。name 由本模板按 "fan-out-" + i 构造——它是
+// 成员复用身份键（同 run 内同名在途互斥），不承载显示语义；改值会破坏 resume 回放与
+// 成员唯一性。
 //
 // 结果归因权威：results[].taskIndex 由本模板按派发序（$ARGS.tasks 下标）赋值，
 // results[].task 文本同样以 $ARGS.tasks 为权威源——成员输出 schema 不含 taskIndex
@@ -32,19 +28,18 @@
 //   zsw workflow --workflow fan-out --workdir <绝对路径>（zsw 宿主直参语法；per-workflow
 //   参数用 zsw 专属 flag，语义见 @pi-meta parameters；tasks 必填且为成员对象数组）
 //
-// ⚠️ lintScript 约束（本脚本已遵守）：含 parallel() 入口，禁止 bare IIFE
+// ⚠️ lintScript 约束（本脚本已遵守）：含 agent() 入口，禁止 bare IIFE，禁止 result 变量名
 
 /* @pi-meta
 name: fan-out
 description: 通用编排：N 个已知独立任务并行派发并全量收集，可选把全部结果归约成一份结论
 when: N 个相互独立的任务需要一次派发并行执行并收齐全部结果
 notFor: 任务间有依赖顺序，或多视角分析同一目标
-# phase 名带引号：checkPhaseConsistency 的声明提取只认带引号字符串（unquoted 形态
-# 会误报 "called but not in meta.phases" warning——parallel.js 等既有模板受此局限）
+# phase 名带引号：声明提取只认带引号字符串（unquoted 形态会误报 "called but not in
+# meta.phases" warning）
 phases: ["fan-out", "aggregate"]
 # thinkingLevel enum 与运行级白名单 THINKING_ORDER 同源（subagent-core src/shared/model-ref.ts；
-# worker 模板 eval 环境无法 import TS，此处字面量须手动同步；fan-out-script.test.ts 解析本
-# meta 块的 enum 值集与 THINKING_ORDER 动态对拍，漂移即红）
+# 模板为 eval 环境无法 import TS，此处字面量须手动同步）
 parameters:
   type: object
   additionalProperties: false
@@ -88,39 +83,285 @@ usage: |
 */
 
 // ── 入参（$ARGS）──────────────────────────────────────────────────
-// scriptPath 锚定检查（worker 宿主契约的显式前提，加固点）：workerData.scriptPath 是
-// 本脚本真实路径的唯一定位点，也是 resume 重建的锚——缺席或为空串即 fail-fast
-// （空串 = record 流为 scriptPath 载荷落地前的旧格式，resume 重建无锚可恢复），
-// 不回退 cwd——消除从用户目录误加载代码的路径侧。本检查必须先于 _shared 内核的
-// require（内核的加载锚就是 scriptPath，检查与加载不可换序）。
-if (typeof workerData === "undefined" || !workerData || typeof workerData.scriptPath !== "string" || workerData.scriptPath === "") {
-  if (workerData && typeof workerData.scriptPath === "string") {
-    throw new Error("fan-out: core_module_load_failed: workerData.scriptPath is an empty string (record stream predates the scriptPath field); resume rebuild has no anchor for this run. " +
-      "Recovery: re-run the workflow (runs recorded before the field existed cannot be resumed).");
+// workflow2 新沙箱：$ARGS 是经 @pi-meta parameters 校验后的纯业务只读入参（引擎侧
+// ajv 第一道）；下方校验为脚本入口纵深（直跑宿主无 handler 前置校验时兜底）。
+
+const fs = require("node:fs");
+
+/** workflow2 恒信封：agent() 恒 resolve {ok, value, error}，失败不 reject——成功取 value，失败 undefined。 */
+const envValue = (env) => (env && typeof env === "object" && env.ok === true ? env.value : undefined);
+
+/** 入口纵深：tasks 对象-only 契约（旧字符串形态/顶层 agents 残留 → 专属迁移文案）。 */
+function assertTasksShape(args, tasks) {
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    throw new Error('fan-out: tasks is required (non-empty array). Correct: {"tasks":[{"task":"..."}]}');
   }
-  throw new Error("fan-out: core_module_load_failed: workerData.scriptPath is missing. " +
-    "Recovery: the worker host (WorkerHost) must inject scriptPath via workerData when launching the worker " +
-    "(the real path of this script; injection point: the workerData assembly in src/orchestration/worker-host.ts). " +
-    "Never rely on process.cwd() coincidence.");
+  if (tasks.some((t) => typeof t === "string")) {
+    throw new Error(
+      "fan-out: legacy args shape detected — string tasks predate the member-object parameter format. " +
+        'Recovery: re-dispatch a NEW run with member-object tasks (Correct: {"tasks":[{"task":"...","agent":"/abs/a.md"}]})',
+    );
+  }
+  if (typeof args.agents === "string" && args.agents !== "") {
+    throw new Error(
+      'fan-out: legacy args shape detected — top-level "agents" key present (predates the member-object parameter format). ' +
+        "Recovery: re-dispatch a NEW run with member-object tasks (member-level agent lives on each task).",
+    );
+  }
+  for (const t of tasks) {
+    if (!t || typeof t !== "object" || typeof t.task !== "string" || t.task.trim() === "") {
+      throw new Error('fan-out: each task must be objects with a non-blank "task" string');
+    }
+  }
+  // deliverables 纵深校验（ajv enum 第一道之后的入口第二道）：空数组 / kind=file 缺 path /
+  // structured_output 带 path / 词表外 kind → 入口 throw 带修正形态。
+  for (const t of tasks) {
+    const ds = t.deliverables;
+    if (ds === undefined) continue;
+    if (!Array.isArray(ds) || ds.length === 0) {
+      throw new Error('fan-out: deliverables must be a non-empty array when present (Correct: [{"kind":"file","path":"/abs/out.md","minBytes":1}])');
+    }
+    for (const d of ds) {
+      if (!d || typeof d !== "object") throw new Error("fan-out: deliverables elements must be objects");
+      if (d.kind === "file") {
+        if (typeof d.path !== "string" || d.path === "") {
+          throw new Error('fan-out: deliverable kind=file requires a non-empty "path"');
+        }
+      } else if (d.kind === "structured_output") {
+        if (d.path !== undefined) {
+          throw new Error('fan-out: deliverable kind=structured_output takes no "path" (structured output is the member\'s schema return)');
+        }
+      } else {
+        throw new Error('fan-out: deliverable kind must be "file" or "structured_output", got: ' + JSON.stringify(d.kind));
+      }
+    }
+  }
 }
-// worker 沙箱为 eval 模式：require 相对路径以 cwd 为基准（非脚本目录），必须用
-// workerData.scriptPath 锚定脚本目录（parallel.js 同模式）；SCRIPT_DIR + 字面量拼接是
-// 依赖闭包检查（check-subagent-core-closure D9-①）唯一认可的两种静态可解析形态之一
-//（另一种 = require("path").dirname(workerData.scriptPath) + 字面量内联）。
-const SCRIPT_DIR = require("path").dirname(workerData.scriptPath);
-const batchCore = require(SCRIPT_DIR + "/_shared/batch-collect.cjs");
 
-const tasks = batchCore.parseTasks($ARGS, "fan-out");
+// ── 收集内核（内联自 _shared/batch-collect.cjs；vitest 直载同一实现）─────────
 
-// ── 段 1：fan-out（并行派发 + 全量收集，内核与 batch 模板共用）────
+/** 通知体积预算（results 序列化前保序截断；与内核同值）。 */
+const RESULTS_BUDGET_CHARS = 8000;
+
+/** file 谓词：产物文件真实落盘（size ≥ minBytes，缺省 1）。 */
+function fileDeliverableMiss(d) {
+  const minBytes = typeof d.minBytes === "number" && Number.isFinite(d.minBytes) && d.minBytes > 0
+    ? d.minBytes
+    : 1;
+  try {
+    const st = fs.statSync(d.path);
+    if (!st.isFile()) return "not a regular file";
+    if (st.size < minBytes) return "size " + st.size + " < minBytes " + minBytes;
+    return undefined;
+  } catch (err) {
+    return "not readable (" + (err && err.code ? err.code : "stat failed") + ")";
+  }
+}
+
+/** structured_output 谓词：成员结果对象的结构化产出事实（required summary 非空）。 */
+function structuredOutputMiss(r) {
+  if (r && typeof r.summary === "string" && r.summary !== "") return undefined;
+  return "no valid structured output (missing/empty summary)";
+}
+
+/** 单成员交付校验（成员交付结算前）：返回未满足 deliverable 描述清单。 */
+function missingDeliverables(member, r) {
+  const missing = [];
+  for (const d of member.deliverables) {
+    if (d.kind === "file") {
+      const why = fileDeliverableMiss(d);
+      if (why !== undefined) missing.push("file:" + d.path + " (" + why + ")");
+    } else if (d.kind === "structured_output") {
+      const why = structuredOutputMiss(r);
+      if (why !== undefined) missing.push("structured_output (" + why + ")");
+    } else {
+      missing.push(String(d.kind) + " (unknown deliverable kind)");
+    }
+  }
+  return missing;
+}
+
+/** 成员级覆盖展开：非空字符串才进 agent() 调用，未指定字段不写 key（留给 run 级继承）。 */
+function memberOverride(member, key) {
+  const v = member[key];
+  return typeof v === "string" && v !== "" ? { [key]: v } : {};
+}
+
+/** 失败成员条目（UC-12 cause 优先级：上游失败事实优先，不冒充 agent.no_deliverable）。 */
+function settleFailedMember(task, i, upstreamError, deliverables) {
+  const entry = { task, taskIndex: i, status: "failed", error: upstreamError };
+  if (deliverables !== undefined) {
+    entry.observations = [
+      "deliverables not satisfied: member failed upstream (" + upstreamError + ") — " +
+        "agent.no_deliverable not assigned (upstream fact takes precedence)",
+    ];
+  }
+  return entry;
+}
+
+/** 成功成员（无 deliverables 声明）：summary/fullReportPath 按类型采信。 */
+function settleOkMember(task, i, r) {
+  return {
+    task,
+    taskIndex: i,
+    status: "ok",
+    summary: typeof r.summary === "string" ? r.summary : undefined,
+    fullReportPath: typeof r.fullReportPath === "string" ? r.fullReportPath : undefined,
+  };
+}
+
+/** 声明 deliverables 的成功成员：全满足 / 部分满足 / 全不满足 三分支结算。 */
+function settleDeliverablesMember(task, i, r, member) {
+  const missing = missingDeliverables(member, r);
+  const all = member.deliverables.length;
+  if (missing.length === all) {
+    return {
+      entry: {
+        task,
+        taskIndex: i,
+        status: "failed",
+        error: "agent.no_deliverable: all " + all + " deliverable(s) missing (" + missing.join("; ") + ")",
+        observations: missing.map((m) => "deliverable missing: " + m),
+      },
+      failed: true,
+      missing,
+    };
+  }
+  return {
+    entry: {
+      ...settleOkMember(task, i, r),
+      ...(missing.length > 0 ? { observations: missing.map((m) => "deliverable missing: " + m) } : {}),
+    },
+    failed: false,
+    missing,
+  };
+}
+
+/** 单条映射：taskIndex/status/fullReportPath/error/observations（归因与恢复侧）恒完整。 */
+function projectEntry(r, keepTask, keepSummary) {
+  const entry = { task: r.task, taskIndex: r.taskIndex, status: r.status };
+  if (keepSummary && typeof r.summary === "string") entry.summary = r.summary;
+  if (typeof r.fullReportPath === "string") entry.fullReportPath = r.fullReportPath;
+  if (r.error !== undefined) entry.error = r.error;
+  if (r.observations !== undefined) entry.observations = r.observations;
+  if (!keepTask) delete entry.task;
+  return entry;
+}
+
+// 保序降级阶梯：预算耗尽时先丢 summary（体积大头），仍超再让出 task 文本
+const FIT_LADDER = [[true, true], [true, false], [false, false]];
+
+function fitResultsInBudget(items) {
+  if (JSON.stringify(items).length <= RESULTS_BUDGET_CHARS) {
+    return { results: items, truncated: false };
+  }
+  const fitted = [];
+  let used = 2; // "[]" 边界
+  for (const r of items) {
+    let entry;
+    for (const [keepTask, keepSummary] of FIT_LADDER) {
+      entry = projectEntry(r, keepTask, keepSummary);
+      if (used + JSON.stringify(entry).length + 1 <= RESULTS_BUDGET_CHARS) break;
+    }
+    used += JSON.stringify(entry).length + 1;
+    fitted.push(entry);
+  }
+  return { results: fitted, truncated: true };
+}
+
+/** 组装 run 终局 outcome（模板 return 值）。 */
+function buildOutcome(opts) {
+  const results = opts.results;
+  const partialMembers = opts.partialMembers;
+  const failedCount = opts.failedCount;
+  const label = opts.label;
+  const aggregateOut = opts.aggregateOut;
+  const taskCount = typeof opts.taskCount === "number" ? opts.taskCount : results.length;
+
+  const aggregateFailed = aggregateOut !== undefined &&
+    typeof aggregateOut !== "string" &&
+    typeof aggregateOut.error === "string";
+
+  const fitted = fitResultsInBudget(results);
+
+  const outcome = {
+    status: failedCount > 0 || aggregateFailed ? "partial" : "ok",
+    results: fitted.results,
+  };
+  if (aggregateOut !== undefined) {
+    outcome.aggregate = aggregateOut;
+  }
+  if (fitted.truncated) {
+    outcome.truncated = true;
+  }
+  if (partialMembers.length > 0) {
+    outcome.partialMembers = partialMembers;
+  }
+  outcome.message = label + " 完成：" + taskCount + " 任务（失败 " + failedCount + "）" +
+    (failedCount > 0 ? "；只重派失败 taskIndex 对应的成员，勿全批重跑" : "") +
+    (partialMembers.length > 0 ? "；部分交付 " + partialMembers.length + " 成员（缺项见 partialMembers）" : "") +
+    (aggregateOut !== undefined ? " → 已归约" : "");
+
+  return outcome;
+}
+
+// ── 段 1：fan-out（并行派发 + 全量收集）────────────────────────────
+const tasks = Array.isArray($ARGS.tasks) ? $ARGS.tasks : [];
+assertTasksShape($ARGS, tasks);
+
 phase("fan-out");
 
-// 派发点在脚本作用域（R-A）；parallel() 引擎侧归一化 allSettled——任一成员死亡/失败
-// 不阻断其余成员、不阻断 run 收尾。
 log("fan-out 开始，tasks=" + tasks.length);
-const calls = batchCore.buildMemberCalls(tasks, "fan-out");
-const raw = await parallel(calls.map((c) => agent(c)));
-const collected = batchCore.settleMembers(raw, tasks, "fan-out", log);
+const calls = tasks.map((member, i) => ({
+  prompt: member.task,
+  schema: {
+    type: "object",
+    properties: {
+      summary: { type: "string", description: "结果摘要（数百字内），通知内联展示" },
+      fullReportPath: { type: "string", description: "可选：完整产物的落盘路径（报告类任务建议写入文件）" },
+    },
+    required: ["summary"],
+  },
+  name: "fan-out-" + i,
+  ...memberOverride(member, "agent"),
+  ...memberOverride(member, "model"),
+  ...memberOverride(member, "thinkingLevel"),
+}));
+
+// Promise.all + 恒信封：任一成员失败（ok:false）不阻断其余成员（信封不 reject）。
+const envelopes = await Promise.all(calls.map((c) => agent(c)));
+
+// 结算（与派发序下标一一对应；交付校验语义见上方内核段注释）。
+const results = [];
+const partialMembers = [];
+let failedCount = 0;
+for (let i = 0; i < envelopes.length; i++) {
+  const member = tasks[i];
+  const deliverables = member.deliverables;
+  const r = envValue(envelopes[i]);
+  if (r === undefined || typeof r !== "object") {
+    const env = envelopes[i];
+    const upstreamError = env && typeof env === "object" && env.error
+      ? (typeof env.error === "string" ? env.error : String(env.error.message ?? env.error))
+      : "agent 返回 failed 状态";
+    results.push(settleFailedMember(member.task, i, upstreamError, deliverables));
+    failedCount++;
+  } else if (deliverables !== undefined) {
+    const settled = settleDeliverablesMember(member.task, i, r, member);
+    results.push(settled.entry);
+    if (settled.failed) {
+      failedCount++;
+    } else if (settled.missing.length > 0) {
+      partialMembers.push({ taskIndex: i, missing: settled.missing });
+    }
+  } else {
+    results.push(settleOkMember(member.task, i, r));
+  }
+}
+if (failedCount === tasks.length) {
+  throw new Error("fan-out: all tasks failed (" + failedCount + "/" + tasks.length + ")");
+}
+log("fan-out 收集完成：ok=" + (tasks.length - failedCount) + " failed=" + failedCount);
 
 // ── 段 2：aggregate（可选归约 + 收尾定稿）────────────────────────
 phase("aggregate");
@@ -130,20 +371,22 @@ if ($ARGS.aggregate === true) {
   // 聚合成员不指定 agent（缺省执行者，review-fix-loop aggregator 同惯例——
   // 「归约者归谁」无歧义解，聚合是通用归并工作）
   try {
-    const agg = await agent({
+    const aggEnv = await agent({
       prompt:
         "以下是 " + tasks.length + " 个并行任务的全部结果（JSON，task=任务描述，summary=该任务结果摘要，" +
         "fullReportPath=完整报告路径）。请综合全部结果归约成一份结论：关键发现、共识与分歧、后续建议。conclusion 数百字内。\n\n" +
-        JSON.stringify(collected.results),
+        JSON.stringify(results),
       schema: {
         type: "object",
+        additionalProperties: false,
         properties: {
           conclusion: { type: "string", description: "全部任务结果的归约结论（数百字内）" },
         },
         required: ["conclusion"],
       },
-      description: "fan-out-aggregate",
+      name: "fan-out-aggregate",
     });
+    const agg = envValue(aggEnv);
     aggregateOut = agg && typeof agg.conclusion === "string" ? agg.conclusion : undefined;
     if (aggregateOut === undefined) {
       aggregateOut = { error: "aggregate agent 返回缺 conclusion 字段" };
@@ -156,10 +399,10 @@ if ($ARGS.aggregate === true) {
   }
 }
 
-return batchCore.buildOutcome({
-  results: collected.results,
-  partialMembers: collected.partialMembers,
-  failedCount: collected.failedCount,
+return buildOutcome({
+  results,
+  partialMembers,
+  failedCount,
   label: "fan-out",
   taskCount: tasks.length,
   aggregateOut,
