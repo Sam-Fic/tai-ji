@@ -4,7 +4,7 @@
  * 被测面 = 附加段 provider 实例的模型源计算：域 guard 与 envelope 解析（runtime
  * remote-provider-metadata 的镜像）/ 模板 ⊕ 远程补丁合并 / 归一为 pi 注册定义（缺省值
  * 填充；实例网关逐条改写随 2026-12-04 设计修订撤除——端点随 provider 定义）/ 实例桥对
- * 附加段实例的注册面映射（toRegistrationPlan 的第三入参用内存源注入——读侧 IO 的用例
+ * 附加段实例的注册面映射（toRegistrationPlan 的第二入参用内存源注入——读侧 IO 的用例
  * 在 instances-bridge.test.ts，集成门控组）。
  *
  * 与 runtime 侧的逐输入对拍不在这里：runtime 的 remote-provider-metadata.test.ts 持有对拍
@@ -83,8 +83,8 @@ function envelope(data: unknown): string {
 
 type OkPlan = Extract<ReturnType<typeof toRegistrationPlan>, { status: 'ok' }>['plan']
 
-function planOrFail(instance: Parameters<typeof toRegistrationPlan>[0], taijiExtra: Parameters<typeof toRegistrationPlan>[2]): OkPlan {
-  const result = toRegistrationPlan(instance, null, taijiExtra)
+function planOrFail(instance: Parameters<typeof toRegistrationPlan>[0], taijiExtra: Parameters<typeof toRegistrationPlan>[1]): OkPlan {
+  const result = toRegistrationPlan(instance, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
   return result.plan
 }
@@ -376,7 +376,7 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
   })
 
   it('instanceOf 既非 pi 内置也非附加段模板 → 跳过（无模型源可注册）', () => {
-    const result = toRegistrationPlan({ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }, null, memoryTaijiExtraSource().source)
+    const result = toRegistrationPlan({ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }, memoryTaijiExtraSource().source)
     expect(result).toEqual({
       status: 'skipped',
       level: 'warn',

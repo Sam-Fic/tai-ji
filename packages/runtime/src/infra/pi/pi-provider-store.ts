@@ -10,7 +10,7 @@
 // builtin provider catalog（QuickSetup 模板源）：sanitizeInvalidProviders 对 catalog 已知的
 // 空壳 provider 合并 models 修复而非删除（对齐 config-service 的 builtinModelsById 先例）。
 import builtinData from '../../generated/builtin-providers.json'
-import { deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, resolveInstanceModels } from '../../services/provider-catalog.js'
+import { deriveEnabled, getBaseDefinitionModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, resolveInstanceExecutableModels, resolveInstanceModels } from '../../services/provider-catalog.js'
 // U6③：id 规则与写侧共享同一谓词单点（分层说明见 provider-model-item.ts 头注释；
 // 检查白名单登记同 provider-catalog 纯函数先例）
 import { normalizeModelIdOrReject } from '../../services/provider-model-item.js'
@@ -427,15 +427,23 @@ function adjudicateOverrideDefault(
  * 未裁定（实例不在册 / 无凭据 / 被停用 / override 含畸形条目 / 有效模型集为空），走 fallback。
  *
  * 有效模型集与设置页实例行、zcode 镜像、pi 侧实例桥同一判定链（resolveInstanceModels）：
- * 显式 models override 是模型选择——条目按 id 在 base 当前定义里解析，解析不到的条目丢弃
- * （pi 侧无从折叠 api / baseUrl，同样丢弃），全部丢弃视同缺省继承；缺省 = instanceOf 的
- * base 当前可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 快照 ⊕ fresh overlay，
- * 附加段 = 模板 ⊕ 远程元数据）。为什么不能各判各的：任意 override id 都当有效默认时，
- * 默认模型指向 pi 侧并未注册的模型（显示 ≠ 生效）；为什么缺省不能取编译期快照：目录投喂
- * 新增的模型 pi 侧实例已经可用、用户也可以把它设成默认，快照裁定会把它判失效并 auto-fix
- * 改写 settings.json（T5 防回归面）。凭据判定 = 实例「可用凭据」直判（空串与 command 形态
- * 不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；enabled 合成实例 enabled 字段
- * （R1）。
+ * 显式 models override 是模型选择——条目按 id 在 base 定义集里解析，解析不到的条目丢弃
+ * （条目是模型选择，端点与协议只能从定义折叠；taiji 两侧同一策略），全部丢弃视同缺省
+ * 继承；缺省 = 该实例在 pi 执行侧的可执行集（G8 跟随源单点 resolveInstanceExecutableModels，
+ * 按注册形态分型）：**同 id 实例**（id === instanceOf，首实例常态）在 pi 里省略 models =
+ * 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），故取快照 ⊕ **pi
+ * models-store overlay**（口径 = pi 侧真能跑什么，不取 taiji 自刷缓存：自刷缓存 pi 不读、
+ * 可领先，按它放行会让 set_model 报 Model not found）——在此判快照而拒 overlay 会把 pi
+ * 侧真能跑的默认模型判失效并改写 settings.json（2026-12-13 回归）；**后缀实例**在 pi 里
+ * 没有 base 定义可继承，桥只注册内置快照，故取纯快照——在此判有效会让用户设成默认的
+ * overlay / models.json 模型切模型即 `Model not found`（本分支删除目录投喂要修的就是这一类）。
+ * 为什么不能各判各的：任意 override id 都当有效默认时，默认模型指向 pi 侧并未注册的模型
+ * （显示 ≠ 生效）。凭据判定 = 实例「可用凭据」
+ * 直判（空串与 command 形态不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；
+ * enabled 合成实例 enabled 字段（R1）。
+ *
+ * 无从判定（pi store 缺失 / 损坏 / 无该 base 条目）时 pass-through：不改写 settings，原值
+ * 直传 pi 由执行侧报错——与 base 路径的 never-seen 门同语义（data-source-registry #70）。
  */
 function adjudicateInstanceDefault(
   instance: ProviderInstance,
@@ -443,11 +451,20 @@ function adjudicateInstanceDefault(
   isEnabled: boolean,
 ): { result: { provider: ProviderId; modelId: string }; wasFixed: boolean } | null {
   if (instance.enabled === false || !isEnabled || !hasUsableInstanceApiKey(instance.apiKey)) return null
-  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf))
+  // 两个集合角色的区分见 provider-catalog resolveInstanceModels：override 折叠吃 base 定义集
+  // （条目是模型选择，查不到 id 即丢弃）；缺省继承吃 pi 执行侧可执行集（同 id = 快照 ⊕
+  // pi models-store overlay，后缀 / 附加段 = 内置定义集）。继承集不可知时借定义集占位，
+  // 只用于拿到 resolveInstanceModels 的 state——inherit 分支在消费该集合前已按状态分流。
+  const baseModels = getBaseDefinitionModels(instance.instanceOf)
+  const executable = resolveInstanceExecutableModels(instance)
+  const resolved = resolveInstanceModels(instance, baseModels, executable.state === 'resolved' ? executable.models : baseModels)
   if (resolved.state === 'malformed') return null
-  const overrideIds = resolved.state === 'selection' ? resolved.models.map(m => m.id) : []
-  const effectiveModels = overrideIds.length > 0 ? overrideIds : getBaseVisibleModels(instance.instanceOf).map(m => m.id)
-  if (effectiveModels.length === 0) return null
+  // 显式选择集是自足判定材料（pi 侧注册的就是这份清单），不依赖 pi store
+  const models = resolved.state === 'selection' ? resolved.models : executable.state === 'resolved' ? executable.models : null
+  // 无从判定（pi store 缺失 / 损坏 / 无该 base 条目）：pass-through 不改写 settings——pi 没刷新过目录 ≠ 用户选的模型不存在
+  if (models === null) return { result: { provider: instance.id as ProviderId, modelId: defaultModel }, wasFixed: false }
+  if (models.length === 0) return null
+  const effectiveModels = models.map(m => m.id)
   const found = effectiveModels.includes(defaultModel)
   if (found) {
     // instance.id 来自 provider-instances.json 磁盘读（反序列化边界，design D5）→ as ProviderId
@@ -534,9 +551,13 @@ function pickCredentialBackedCatalogProvider(): {
   // 候选（否则默认模型悬空指向已停用实例时，带凭据的兄弟实例永远不被选中）。有效性交给
   // adjudicateInstanceDefault 同一裁定（停用 / 无凭据 / 模型集为空返回 null）；传入 base 首
   // 模型只为取得该实例有效模型集里的一个模型，命中与否返回的都是有效结果。
+  // base 首模型查不到或为空串（instanceOf 不在编译期快照：手改 / 旧版实例文件 / pi 升级删
+  // provider）= 该实例没有可裁定材料，跳过：pass-through 会把空串当 modelId 返回，消费端
+  // 拼出 `<instanceId>/`（兜底候选必须有可用模型，与旧语义一致）。
   const enabledModels = getEnabledModels()
   for (const instance of instances) {
-    const firstBaseModel = builtinProviders.find(p => p.id === instance.instanceOf)?.models?.[0]?.id ?? ''
+    const firstBaseModel = builtinProviders.find(p => p.id === instance.instanceOf)?.models?.[0]?.id
+    if (!firstBaseModel) continue
     const outcome = adjudicateInstanceDefault(instance, firstBaseModel, deriveEnabled(instance.id, enabledModels))
     if (outcome) return { result: outcome.result, wasFixed: false }
   }

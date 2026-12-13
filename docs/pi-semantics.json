@@ -1781,7 +1781,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1798,7 +1798,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1821,7 +1821,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1838,7 +1838,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1861,13 +1861,13 @@
   },
   {
     "id": "PS-87",
-    "claim": "R7 承重（refreshModels 钩子 falsy 返回=保留注入）：pi 1.0.0 的 ProviderConfig.refreshModels 钩子返回 falsy（undefined）时 composeProvider 合成包装的发布分支跳过（provider-composer.js 的 if (refreshed) 不进）→ 注册表保留当前注入集，不清空不抛错（publish.update 内只落 oauthCredential，不触碰 models）；且 refresh() 对 refreshable provider 无论 allowNetwork 都先跑一轮 allowNetwork:false 的 phase 钩子（pi-ai ModelsStore.refresh），本地零网络路径也会真实调用钩子。类型声明不含 undefined（types.d.ts 的 ProviderConfig 与 provider-composer.d.ts 的 ProviderConfigInput 同款），扩展按实装语义声明宽一档并显式断言挂载（catalog-bridge 的 RefreshModelsFn，R7「瞬时读失败保留最后一份好快照」依赖它）。若 pi 收紧为 falsy 视为错误或清空注入集，R7 fail-safe 静默失效，须改为发布前拦截或恢复上次快照",
+    "claim": "R7 承重（refreshModels 钩子 falsy 返回=保留注入）：pi 1.0.0 的 ProviderConfig.refreshModels 钩子返回 falsy（undefined）时 composeProvider 合成包装的发布分支跳过（provider-composer.js 的 if (refreshed) 不进）→ 注册表保留当前注入集，不清空不抛错（publish.update 内只落 oauthCredential，不触碰 models）；且 refresh() 对 refreshable provider 无论 allowNetwork 都先跑一轮 allowNetwork:false 的 phase 钩子（pi-ai ModelsStore.refresh），本地零网络路径也会真实调用钩子。类型声明不含 undefined（types.d.ts 的 ProviderConfig 与 provider-composer.d.ts 的 ProviderConfigInput 同款），扩展按实装语义声明宽一档并显式断言挂载（承重锚 = instances-bridge.ts 的 RefreshModelsFn 类型别名；当前唯一 falsy 消费方 = 附加段实例钩子 makeTaijiExtraModelsHook——远程元数据降级时返回 undefined，注册表保留注册期清单，R7「瞬时读失败保留最后一份好快照」；后缀实例钩子 makeBaseModelsHook 恒返回数组）。若 pi 收紧为 falsy 视为错误或清空注入集，R7 fail-safe 静默失效，须改为发布前拦截或恢复上次快照",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/extensions/types.d.ts",
         "symbol": "ProviderConfig.refreshModels（声明不含 undefined）",
-        "note": ":1403 refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>（pi 声明不收 undefined；扩展侧宽一档声明 + 显式断言挂载的依据，catalog-bridge 的 RefreshModelsFn 类型注释同锚）【行号锚基于 pi@1.0.0 实装实测】"
+        "note": ":1403 refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>（pi 声明不收 undefined；扩展侧宽一档声明 + 显式断言挂载的依据，类型定义在 instances-bridge.ts 的 RefreshModelsFn）【行号锚基于 pi@1.0.0 实装实测】"
       },
       {
         "pkg": "pi-coding-agent",
@@ -1884,13 +1884,13 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
   {
     "id": "PS-88",
-    "claim": "D5 注册对账承重（post-bind registerProvider 立即生效）：pi 1.0.0 扩展工厂返回后（loader 的 createExtensionAPI commit 置 state=active、Runner.bindCore 完成 pending 队列 flush），扩展再调 pi.registerProvider(name, config) 走直连路径——loader 的 applyRuntimeChange 在非 loading 态直接执行 change()，runtime.registerProvider 已被 bindCore 替换为直调 modelRegistry.registerProvider（有 providerActions 时经 agent-session 的 _modelRuntime.registerProvider + _refreshCurrentModelFromRegistry），ModelRuntime.registerProvider 同步校验 → 落 extensionProviders → recomposeProvider + updateModelSnapshot（注册即进可见快照，无需 /reload）→ 尾随一次 allowNetwork:false 本地 refresh。provider-live-sync 的运行中注册对账（catalog-bridge reconcile：工厂期 expired / never-seen / 损坏的 provider 在缓存变 fresh 后于 tick 内补注册）依赖此语义——没有 refreshModels 钩子的 provider 不在 pi-ai refreshable 过滤集内，单靠 refresh 永远重建不了注入。若 pi 改为运行期注册也需 /reload 或重新排队到下次装配，对账注册静默不生效，须改为触发 ctx.reload 或退回「下次会话」恢复路径并同步文档承诺",
+    "claim": "D5 注册对账承重（post-bind registerProvider 立即生效）：pi 1.0.0 扩展工厂返回后（loader 的 createExtensionAPI commit 置 state=active、Runner.bindCore 完成 pending 队列 flush），扩展再调 pi.registerProvider(name, config) 走直连路径——loader 的 applyRuntimeChange 在非 loading 态直接执行 change()，runtime.registerProvider 已被 bindCore 替换为直调 modelRegistry.registerProvider（有 providerActions 时经 agent-session 的 _modelRuntime.registerProvider + _refreshCurrentModelFromRegistry），ModelRuntime.registerProvider 同步校验 → 落 extensionProviders → recomposeProvider + updateModelSnapshot（注册即进可见快照，无需 /reload）→ 尾随一次 allowNetwork:false 本地 refresh。provider-live-sync 的实例注册对账（instances-bridge 的 reconcileTo：后缀 / 附加段实例在 session_start 对账期补注册、指纹变化 unregister + register 重灌、消失 / 停用撤销）依赖此语义——这些注册不经 refresh，只经 post-bind registerProvider 直接落表。若 pi 改为运行期注册也需 /reload 或重新排队到下次装配，对账注册静默不生效，须改为触发 ctx.reload 或退回「下次会话」恢复路径并同步文档承诺",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -1919,7 +1919,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2505,6 +2505,47 @@
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-116",
+    "claim": "内置 provider 的模型集在 pi 进程内 = 内置快照 ⊕ pi.dev 远程目录（withRemoteCatalog）⊕ models.json 叠加，taiji 不需要额外注入：① ModelRuntime.create 对每个内置 provider 套 withRemoteCatalog（dynamicModels 闭包 + getModels 合并 chat 段、getAllModels 合并全类型）并设 refreshModelsAuth='configured'；② RPC 模式启动在后台执行一次 modelRuntime.refresh({signal})（PI_OFFLINE 未设时 allowNetwork=true），成功后经 publish({persist,update}) 把目录写进 models-store.json 并更新闭包；③ 远程条目仅当 lastModified 晚于内置快照 generatedAt 才生效（isNewer）；④ composeModelProvider 的 getAllModels = applyExtension(applyModelsJson(base, config), extension)，applyModelsJson 追加 models.json 自定义模型（同 id 覆盖）、applyExtension 在 extension 带 models 时整体替换——因此任何带 models 的 registerProvider 都会挤掉 models.json 的同 provider 自定义模型。结论：执行侧可见性无需 taiji 补投；目录独有模型由 pi 自身刷新提供（可落盘持久化，离线启动仍可读）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/model-runtime.js",
+        "symbol": "ModelRuntime.create / refresh / registerProvider / registerNativeProvider",
+        "note": ":88-95 内置 provider 逐个 withRemoteCatalog（openrouter 走 withPersonalizedCatalog）；:601-627 refresh 首行 ModelConfig.load + rebuildProviders + models.refresh + updateModelSnapshot；:676-693 registerProvider（写 extensionProviders，validateExtensionProvider 校验）；:646-649 registerNativeProvider（写 nativeExtensionProviders 并 delete 同 id extension 项）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/remote-catalog-provider.js",
+        "symbol": "withRemoteCatalog / isNewer / remoteModels / requestCatalog",
+        "note": ":76-145 withRemoteCatalog（:80 getModels 只合并 chat 段、:81 getAllModels 合并全类型、:83 refreshModelsAuth='configured'、:139 网络条目经 remoteModels 过滤后才 publish({persist,update})）；:50-55 isNewer 严格大于比较 + remoteModels 不新时返回空数组；:63-74 requestCatalog 请求 /api/models/providers/<id>?types=chat,image,classifier 并经 fetchWithRetry 走全局 fetch【行号锚基于 pi@1.8.0 实装实测】"
+      },
+      {
+        "pkg": "pi-ai",
+        "distPath": "dist/models.js",
+        "symbol": "Models.refresh / runProviderRefreshPhase / publishProviderModels",
+        "note": ":180-245 refresh 分本地恢复相位（allowNetwork=false 即止）与网络相位；:168-178 runProviderRefreshPhase 调 provider.refreshModels（不取返回值）；:143-166 publishProviderModels 按 generation 校验后 update/persist"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/provider-composer.js",
+        "symbol": "composeModelProvider / applyModelsJson / applyExtension",
+        "note": ":357-372 getAllModels 三层顺序；:151-186 applyModelsJson 追加/同 id 覆盖；:189-196 applyExtension 带 models 时整体替换（注入集 = 最终可见集合）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/main.js",
+        "symbol": "RPC 模式启动后台目录刷新",
+        "note": ":854-861 appMode==='rpc' 且非 offline 时 void modelRuntime.refresh({signal})（AbortController 15s）；:743 buildSessionOptions 晚于 :673 createAgentSessionServices 的 pending 注册 flush"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-builtin-catalog.test.ts"
     },
     "verifiedWith": "1.8.0"
   }

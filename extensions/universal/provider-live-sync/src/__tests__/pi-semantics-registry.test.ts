@@ -1,24 +1,21 @@
 /**
- * pi 语义 guard 探针 —— 登记表 docs/pi-semantics.json 的 PS-82 ~ PS-85 + PS-87 + PS-88 断言。
+ * pi 语义 guard 探针 —— 登记表 docs/pi-semantics.json 的 PS-82 / PS-83 / PS-84 / PS-85 / PS-87 / PS-88。
  *
- * PS-82 ~ PS-85 四条是 provider-catalog-sync 设计（目录投喂）最重的 pi 私有语义依赖集，
- * 方案成立全部系于它们（设计 §2.5 前提 1-4）；PS-87 是 R7 规则的承重语义（refreshModels
- * 钩子 falsy 返回=保留注入集）；PS-88 是 D5 运行中注册对账的承重语义（扩展工厂返回后
- * registerProvider 直连注册表立即生效）。pi 升级时 `scripts/check-pi-semantics.mjs` 的四包
- * 版本门禁会 fail 并列出待重验条目，本文件即重验入口——装配顺序 / 幂等语义 / 映射替换 /
- * 官方导出 / 钩子 falsy 保留 / post-bind 直连任一漂移都在此变红，不依赖人读 ADR 记忆。
+ * 这六条是「注册表可见性」的 pi 私有语义：装配顺序（PS-82：工厂期注册先于 --model 解析与 session_start）、registerProvider 的合并/替换幂等（PS-83）、
+ * extension 层 models 即最终可见集合 + 注册期逐模型结构校验（PS-84）、pi-ai 官方基线导出
+ * （PS-85）、refreshModels 钩子 falsy 返回=保留当前集合（PS-87）、扩展工厂返回后
+ * registerProvider 直连注册表立即生效（PS-88）。
  *
- * 断言分两层：
- * - **源码层**：读 pi 实装 dist 文件，断言关键语句的存在与**先后顺序**（装配链的顺序
- *   无法用单次调用观测，只能从实装推演——顺序契约本身是断言对象）。
- * - **运行时层**：对实装版 pi 真实调用（`ModelRuntime` / `createExtensionRuntime` /
- *   `ExtensionRunner` / pi-ai 官方导出），断言返回结构与合并语义。禁 mock pi 本体——mock
- *   掉的正是被测面。
+ * [HISTORICAL] 本文件的 PS-82~PS-85/87/88 原为「目录投喂」方案的承重语义集；目录投喂
+ * 已删除（pi 自身 withRemoteCatalog 合并 pi.dev 目录，注入反而是 models.json 自定义模型
+ * 被挤出的根因——见 ADR-0154 SUPERSEDED 注记与 docs/CONTEXT.md）。保留的条目仍是
+ * provider 实例注册桥的承重语义：后缀实例显式携带 models（PS-84 映射替换）、对账期
+ * 重注册（PS-83）、模型清单取自内置导出（PS-85）、taijiExtra 钩子 falsy 保留（PS-87）、
+ * session_start 后补注册立即可见（PS-88）。
  *
- * 行号锚全部基于 pi@1.0.0 实装实测（2026-10-20）。源码层断言按锚点语句内容定位
- * （lineOf / lineOfAfter）：pi bump 后纯行号漂移不断言也不红；锚点语句被改写/删除或
- * 相对顺序漂移才红——此时按报错重新核对锚点语义是否仍成立，再更新
- * docs/pi-semantics.json 的 note。
+ * 断言分两层：源码层读 pi 实装 dist 断言关键语句与先后顺序；运行时层对实装版 pi 真实调用。
+ * 禁 mock pi 本体——mock 掉的正是被测面。pi 升级时 `scripts/check-pi-semantics.mjs` 的版本
+ * 门禁会列出待重验条目，本文件即重验入口。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -419,7 +416,7 @@ describe('PS-87 —— refreshModels 钩子 falsy 返回=保留注入集（R7 �
   })
 
   it('源码层：类型声明不含 undefined + 合成包装的 falsy 发布分支', () => {
-    // 声明层锚：pi 声明不收 undefined——catalog-bridge 侧宽一档声明（RefreshModelsFn）
+    // 声明层锚：pi 声明不收 undefined——调用侧宽一档声明（RefreshModelsFn）
     // + 显式断言挂 ProviderConfig 的依据（类型声明若改收 undefined，断言即多余可清理）
     const types = readDist(PI_AGENT_DIST, 'core/extensions/types.d.ts')
     expect(
@@ -511,7 +508,7 @@ describe('PS-88 —— 扩展工厂返回后 registerProvider 直连注册表立
     expectVisibleIds(rt, SYNTHETIC, ['Factory-Model'])
 
     // post-bind 形态（provider-live-sync 运行中注册对账走的路径）：同步调用返回即可见，
-    // 不进队列、不等任何 refresh / reload——catalog-bridge reconcile 对「工厂期 never-seen →
+    // 不进队列、不等任何 refresh / reload——实例桥 reconcile 对「工厂期 never-seen →
     // 运行中变 fresh」补注册依赖的正是这一点
     runtime.registerProvider(SYNTHETIC, { models: [syntheticModel('Factory-Model'), syntheticModel('Post-Bind-Model')] })
     expect(runtime.pendingProviderRegistrations).toEqual([])
@@ -546,7 +543,7 @@ describe('PS-88 —— 扩展工厂返回后 registerProvider 直连注册表立
     expectVisibleIds(rt, SYNTHETIC, ['Via-Actions'])
   })
 
-  it('运行时层：post-bind 注册的结构校验同步抛错且不污染注册表（catalog-bridge R4 在运行中对账期可捕获）', async () => {
+  it('运行时层：post-bind 注册的结构校验同步抛错且不污染注册表（实例桥对账期可捕获）', async () => {
     const { runtime, rt, runner } = await newRunnerSetup()
     runner.bindCore(actions, contextActions)
 
@@ -630,3 +627,4 @@ describe('PS-88 —— 扩展工厂返回后 registerProvider 直连注册表立
     expect(snapshotLine, '快照更新应在 registerProvider 函数体内').toBeLessThan(unregisterLine)
   })
 })
+

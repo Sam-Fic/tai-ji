@@ -667,9 +667,6 @@ importers:
       '@zhushanwen/pi-extension-logger':
         specifier: workspace:*
         version: link:../../shared/extension-logger
-      '@zhushanwen/pi-llm-shared':
-        specifier: workspace:*
-        version: link:../../shared/llm-shared
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 1.8.0

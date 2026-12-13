@@ -239,7 +239,7 @@ describe("deserializeState — 旧数据迁移（time_limited → budget_limited
  * 非有限数字（NaN/Infinity/非 number）维持既有防御性丢弃 → undefined（按 0 处理）。
  */
 
-/** 构造必填字段齐全的持久化数据（fixture 与 criteria-array-migration.test.ts 同形，独立不跨 Wave 共享）。 */
+/** 构造必填字段齐全的持久化数据（fixture 与 criteria-array.test.ts 同形，独立不跨 Wave 共享）。 */
 function makeNoProgressLegacyData(successCriteria: unknown): Record<string, unknown> {
 	return {
 		goalId: "g1",

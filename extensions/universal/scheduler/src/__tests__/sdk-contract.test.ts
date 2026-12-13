@@ -238,7 +238,7 @@ describe('pi-scheduler SDK contract', () => {
 })
 
 // ── execute 组装 details.summary（withScheduleSummary 包装线回归防线）──
-// 纯函数（buildScheduleSummary / buildScheduleControlSummary）已被 summary.test.ts 直测；
+// 纯函数（buildScheduleSummary / buildScheduleControlSummary）已被 format.test.ts 直测；
 // 本组护的是 index.ts execute 内的两处组装线（schedule → withScheduleSummary(result,
 // buildScheduleSummary(...))；schedule_control → buildScheduleControlSummary 同款）——
 // 组装行丢失时 details.summary 缺失，GUI 收起态与 TUI 折叠态双双退化为原始 JSON，此处红。
@@ -267,7 +267,7 @@ describe('execute 组装 details.summary（withScheduleSummary 包装线）', ()
     try {
       const tool = tools.find(t => t.name === 'schedule')!
       const result = await tool.execute('call-sum-1', { prompt: 'check build', schedule: '5m' }, undefined, undefined, fakeCtx)
-      // 期望文案锚点：summary.test.ts 直测口径（interval 规格化 every 5m + en-US）
+      // 期望文案锚点：format.test.ts 直测口径（interval 规格化 every 5m + en-US）
       expect((result.details as SummaryDetails).summary).toBe('Scheduled "check build" · every 5m')
     } finally {
       await events.get('session_shutdown')?.()

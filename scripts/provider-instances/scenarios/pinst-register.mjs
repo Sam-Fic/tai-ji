@@ -7,7 +7,7 @@
  *   - auth.json：anthropic base 条目（base 入 catalog 候选集；实例键不得出现——本 case 核心断言）
  *   - settings.json enabledModels：anthropic/* + anthropic-2/*（白名单模式下实例可见）
  *
- * 断言：B：model.list 含 anthropic-2 模型且模型集 = anthropic base 模型集（G8 动态跟随）；
+ * 断言：B：model.list 含 anthropic-2 模型且后缀实例模型集 = anthropic 编译期定义集（G8 分型）；
  * A：设置页 provider 列表含实例行（provider-card + instance-badge）、模型弹层含实例组；
  * C：models.json 无实例条目、auth.json 无实例凭据条目（磁盘零污染 = 本方案核心断言）。
  */
@@ -30,7 +30,7 @@ import {
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-/** anthropic 编译期快照模型集（runtime 聚合帧里后缀实例行 = 纯快照集，G8「⊕ 内置快照退化」面）。 */
+/** anthropic 编译期定义集（builtin-providers.json）：后缀实例行 = getBaseDefinitionModels 同一份，永不并入 overlay。 */
 const ANTHROPIC_SNAPSHOT_MODELS = (() => {
   const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
   return (data.providers ?? []).find((p) => p.id === 'anthropic')?.models?.map((m) => m.id) ?? []
@@ -53,7 +53,7 @@ export const meta = {
   },
   provable: [
     '预置实例（同 id + 后缀两形态）启动后 config.providers 含实例行（kind=instance, instanceOf, apiKeySet）',
-    'model.list 条件轮询出现实例模型且模型集 = anthropic base 模型集（G8）',
+    'model.list 条件轮询出现 anthropic-2 模型且模型集 = anthropic 编译期定义集（G8 后缀形态）',
     'C：models.json 无实例 provider 条目；auth.json 无实例凭据条目（磁盘零污染）',
     'A：设置页 provider 列表渲染实例行与实例徽标；模型弹层出现实例组',
   ],
@@ -102,7 +102,7 @@ async function assertProviderRows({ protocol, ev }) {
   })
 }
 
-/** B：model.list 实例模型 + 模型集 = base 模型集（G8）。 */
+/** B：model.list 实例模型 + 后缀实例模型集 = 编译期定义集（G8）。 */
 async function assertModelList({ protocol, ev }) {
   const ml = await pollModelList(protocol, (m) => {
     const by = modelIdsByProvider(m)
@@ -116,16 +116,18 @@ async function assertModelList({ protocol, ev }) {
     expected: `providerId='${SUFFIX_ID}' 模型集非空（快照 ${ANTHROPIC_SNAPSHOT_MODELS.length} 条）`,
     actual: suffixModels.length > 0 ? `[${suffixModels.slice(0, 6).join(',')}${suffixModels.length > 6 ? '…' : ''}]` : '轮询 20s 未出现',
   })
-  // G8 断言对齐 K2 两路力学（设计 D5 定稿）：后缀实例行显式携带 base 当前可见集（无 taiji
-  // 目录投喂 fresh 时「⊕ 内置快照退化」）——runtime 聚合帧的可观察面 = suffix 模型集 =
-  // 编译期快照集，且快照集 ⊆ base 合并视图集（base 另含目录 overlay 合并条目）。
-  ev.assert('B: 实例模型集 = anthropic 编译期快照集（G8 退化面构造性）', sameSet(suffixModels, ANTHROPIC_SNAPSHOT_MODELS), {
+  // G8 断言对齐 K2 两路力学（设计 D5 定稿）：同 id 实例在 pi 里结构继承 base 组合定义，
+  // runtime 按 pi 可执行集取数（快照 ⊕ pi store overlay）；后缀实例在 pi 里没有同 id base
+  // 定义可继承，桥注册时显式携带内置快照 → runtime 后缀分支取 getBaseDefinitionModels
+  // （编译期定义集），永不并入任何 overlay。故 suffix 模型集 = 编译期快照集，且快照集
+  // ⊆ base 同 id 实例行模型集。
+  ev.assert('B: 实例模型集 = anthropic 编译期快照集（G8 后缀形态：定义集不并入 overlay）', sameSet(suffixModels, ANTHROPIC_SNAPSHOT_MODELS), {
     channel: 'B',
     expected: `suffix 集合 = 快照 ${ANTHROPIC_SNAPSHOT_MODELS.length} 条`,
     actual: `suffix=${suffixModels.length} snapshot=${ANTHROPIC_SNAPSHOT_MODELS.length} 相等=${sameSet(suffixModels, ANTHROPIC_SNAPSHOT_MODELS)}`,
   })
   const subsetOk = suffixModels.every((id) => baseModels.includes(id))
-  ev.assert('B: 实例模型集 ⊆ anthropic base 可见集（快照 ⊆ 合并视图）', subsetOk, {
+  ev.assert('B: 实例模型集 ⊆ anthropic 同 id 实例行模型集（快照 ⊆ 快照 ⊕ pi store overlay）', subsetOk, {
     channel: 'B',
     expected: 'suffix 每条模型都在 base 集内',
     actual: `suffix=${suffixModels.length} base=${baseModels.length} 子集=${subsetOk}`,

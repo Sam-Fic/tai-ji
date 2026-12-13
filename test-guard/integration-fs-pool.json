@@ -424,12 +424,12 @@
       "src/__tests__/quota-watch-store.test.ts"
     ],
     "extensions/universal/provider-live-sync": [
-      "src/__tests__/catalog-bridge.test.ts",
       "src/__tests__/instances-bridge-invariants.test.ts",
       "src/__tests__/instances-bridge-pi-runtime.test.ts",
       "src/__tests__/instances-bridge.test.ts",
       "src/__tests__/model-sync.test.ts",
-      "src/__tests__/pi-semantics-catalog-injection.test.ts",
+      "src/__tests__/pi-semantics-builtin-catalog.test.ts",
+      "src/__tests__/pi-semantics-registry.test.ts",
       "src/__tests__/sdk-contract.test.ts"
     ],
     "extensions/universal/rename-session": [

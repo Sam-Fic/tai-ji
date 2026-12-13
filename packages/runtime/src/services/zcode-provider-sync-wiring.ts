@@ -21,7 +21,7 @@ import { getDataDir } from '@taiji/shared/paths'
 import { logger } from '../infra/logger.js'
 import type { IConfigStore } from './ports/config.js'
 import type { IProviderCredentialResolver } from './ports/provider-credential-resolver.js'
-import { getBaseVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
+import { getBaseDefinitionModels, getMergedCatalogModels, isTaijiExtraProvider, type MergedCatalogView } from './provider-catalog.js'
 import {
   readCatalogProviderEntry,
   syncZcodeProviders,
@@ -48,9 +48,11 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
 /**
  * 附加段（taijiExtra）base 的当前模型清单 → 映射模型源（zcode-mirror 实例源的附加段供数）。
  *
- * 清单取数 = provider-catalog getBaseVisibleModels（实例模型集的跟随源单点：模板快照 ⊕
- * 远程元数据补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合
- * （G8：附加段实例模型 = 模板快照 ⊕ 远程元数据）；本函数只做 zcode 映射形态的换算。
+ * 清单取数 = provider-catalog getBaseDefinitionModels 的附加段分支（模板快照 ⊕ 远程元数据
+ * 补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合（G8：附加段
+ * 实例模型 = 模板快照 ⊕ 远程元数据；附加段在 pi 里无 base 定义可继承，同 id 与后缀同形，
+ * 不经 getInstanceVisibleModels 的 pi 内置 base 分型支）；
+ * 本函数只做 zcode 映射形态的换算。
  * 模型级 api / baseUrl 缺省回落模板 provider 级值（桥侧 toModelDefinition 同判据：远程
  * 追加的模型可省略两字段），空 id 条目已在取数点剔除。
  * 远程元数据域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。非附加段 id 返回 undefined。
@@ -58,7 +60,7 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
 export function defaultTaijiExtraModels(baseId: string): MappingModelSource[] | undefined {
   if (!isTaijiExtraProvider(baseId)) return undefined
   const template = readCatalogProviderEntry(baseId)
-  return getBaseVisibleModels(baseId).map((m): MappingModelSource => ({
+  return getBaseDefinitionModels(baseId).map((m): MappingModelSource => ({
     id: m.id,
     api: m.api !== undefined && m.api !== '' ? m.api : template?.api,
     baseUrl: m.baseUrl !== undefined && m.baseUrl !== '' ? m.baseUrl : template?.baseUrl,

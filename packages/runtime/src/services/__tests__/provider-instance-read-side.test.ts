@@ -6,9 +6,10 @@
  *   入参校验）：resolver 的同步存在性 / 批量清单与 listProviders 的 connected 判定同一结论，
  *   常规解析仍返 { unsupported: 'command' }（不执行 shell、不降级低优先源），回显返回原值。
  * - models override 的读侧「存在即整表覆盖」：设置页 provider 列表的实例模型集 = override
- *   清单，缺省才回落 base 当前可见集（与 pi 侧实例桥、默认模型裁定同一判定单点
- *   resolveInstanceModels）；条目是模型选择——按 id 在 base 当前定义里解析并以完整定义折叠，
- *   查无 id 丢弃，畸形条目按单实例隔离。
+ *   清单，缺省才回落实例可执行集（pi 侧注册形态分型：同 id 实例 = 快照 ⊕ pi models-store
+ *   overlay / 后缀实例 = 内置编译期定义集 / 附加段 = 模板 ⊕ 远程元数据；与默认模型
+ *   裁定同一判定单点 resolveInstanceModels）；条目是模型选择——按 id 在 base
+ *   定义集里解析并以完整定义折叠，查无 id 丢弃，畸形条目按单实例隔离。
  * - 实例凭据 `$ENV` 引用名（pi 子进程出站 env 的按名放行名单）：取启用实例的 apiKey
  *   （headers 随 2026-12-04 设计修订移除出实例面，不再有引用名），与凭据 resolver 的
  *   模板解析同源。名单到 spawn env 的链路在
@@ -25,7 +26,8 @@ import { ModelService } from '../model-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listProviders } from '../provider-config-helper.js'
 import {
-  getBaseVisibleModels,
+  getBaseDefinitionModels,
+  getInstanceVisibleModels,
   getMergedCatalogModels,
   getTaijiExtraTemplateModels,
   hasUsableInstanceApiKey,
@@ -35,15 +37,19 @@ import {
   isUsableCredentialValue,
   readInstanceModelOverride,
 } from '../provider-catalog.js'
-import type { CatalogOverlayState } from '../provider-catalog-refresh.js'
+import type { CatalogOverlayState, ExecutableOverlayState } from '../provider-catalog-refresh.js'
 import type { ProviderModelMetadataConfig } from '../remote-config/remote-provider-metadata.js'
 
-// 实例模型集跟随源（G8）的两个上游注入点：overlay 三态与远程元数据域缓存。vi.hoisted 供
-// vi.mock 工厂引用，绕开真实数据目录 IO，只验证「实例行跟随 base 当前可见集」的读侧语义
-// （model-quota-bundle 的 overlay 注入同款形态）。缺省值 = 无 overlay / 无远程数据，
-// 其余用例的取数与不注入时一致。
+// 实例可见集口径（G8）的两个上游注入点：overlay 三态与远程元数据域缓存。vi.hoisted 供
+// vi.mock 工厂引用，绕开真实数据目录 IO——overlay 注入用于证明「pi 内置 base 的实例集
+// 不并入 overlay」，远程元数据注入用于验证附加段分支（model-quota-bundle 的 overlay 注入
+// 同款形态）。缺省值 = 无 overlay / 无远程数据，其余用例的取数与不注入时一致。
+// overlay 两条取数通道分开注入：overlayByProvider = 双缓存合并视图（展示），
+// piOverlayByProvider = pi 自己落盘的 models-store（可执行集只认这份）——两份源各自刷新、
+// 自刷缓存可以领先 pi store，同 id 实例的可执行集不得被领先条目放行。
 const upstream = vi.hoisted(() => ({
   overlayByProvider: {} as Record<string, CatalogOverlayState>,
+  piOverlayByProvider: {} as Record<string, ExecutableOverlayState>,
   metadata: undefined as ProviderModelMetadataConfig | undefined,
 }))
 
@@ -53,8 +59,23 @@ vi.mock('../provider-catalog-refresh.js', async (importOriginal) => {
     ...actual,
     getCatalogOverlayState: (providerId: string): CatalogOverlayState =>
       upstream.overlayByProvider[providerId] ?? { state: 'never-seen' },
+    getPiVisibleOverlayState: (providerId: string): ExecutableOverlayState =>
+      upstream.piOverlayByProvider[providerId] ?? { state: 'unavailable', cause: 'never-seen' },
   }
 })
+
+/** 展示侧三态 → pi 执行侧同义状态（两套判据已分开：展示态不再直接注入执行通道）。 */
+function toPiOverlayState(state: CatalogOverlayState): ExecutableOverlayState {
+  if (state.state === 'fresh') return state
+  if (state.state === 'expired') return { state: 'stale', reason: 'older-than-snapshot' }
+  return { state: 'unavailable', cause: 'never-seen' }
+}
+
+/** 两份源同态注入（overlay 对 pi 真的可见：pi 已刷新且自刷缓存不落后）。 */
+function bothOverlays(providerId: string, state: CatalogOverlayState): void {
+  upstream.overlayByProvider[providerId] = state
+  upstream.piOverlayByProvider[providerId] = toPiOverlayState(state)
+}
 
 vi.mock('../remote-config/remote-provider-metadata.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../remote-config/remote-provider-metadata.js')>()
@@ -266,8 +287,8 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     return list(instances).find(row => row.id === id)!
   }
 
-  /** anthropic 快照的两个真实模型：选择条目必须解析到 base 当前定义。 */
-  const ANTHROPIC_BASE = getBaseVisibleModels('anthropic')
+  /** anthropic 快照的两个真实模型：选择条目必须解析到 base 定义集。 */
+  const ANTHROPIC_BASE = getBaseDefinitionModels('anthropic')
   const SELECTED = ANTHROPIC_BASE[0]!
   const UNSELECTED = ANTHROPIC_BASE[1]!
 
@@ -310,7 +331,7 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
     }
   })
 
-  it('选择条目 id 不在 base 当前可见集 → 丢弃该条 + 告警；全部丢弃视同缺省（继承 base 当前可见集，与 pi 侧实例桥同一结论）', () => {
+  it('选择条目 id 不在 base 定义集 → 丢弃该条 + 告警；全部丢弃视同缺省（继承 base 可执行集，与 pi 侧实例桥同一结论）', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const ghostOnly = rowOf([
@@ -392,7 +413,7 @@ describe('listProviders 实例行：凭据判定与模型集的读侧口径', ()
   })
 })
 
-describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数单点 getBaseVisibleModels）', () => {
+describe('实例可见模型集（G8：runtime 读侧取数单点 getInstanceVisibleModels，口径 = pi 侧实例注册形态）', () => {
   const BASE = 'anthropic'
   const OVERLAY_MODEL = {
     id: 'g8-overlay-new-model',
@@ -420,56 +441,92 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
 
   beforeEach(() => {
     upstream.overlayByProvider = {}
+    upstream.piOverlayByProvider = {}
     upstream.metadata = undefined
   })
 
-  it('取数单点：pi 内置 base = 合并视图（快照 ⊕ fresh overlay）；无 overlay / 非快照成员 = 快照 / 空集', () => {
+  it('取数单点按注册形态分型：同 id 实例 = pi 可见源合并（快照 ⊕ pi models-store overlay）；后缀实例 = 编译期定义集；非快照成员 = 空集', () => {
     const snapshotIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
-    expect(getBaseVisibleModels(BASE).map(m => m.id)).toEqual(snapshotIds)
-    expect(getBaseVisibleModels('not-a-catalog-provider')).toEqual([])
+    expect(getBaseDefinitionModels(BASE).map(m => m.id)).toEqual(snapshotIds)
+    expect(getInstanceVisibleModels(instance({ id: BASE, instanceOf: BASE })).map(m => m.id)).toEqual(snapshotIds)
+    expect(getInstanceVisibleModels(instance({ id: 'anthropic-2', instanceOf: BASE })).map(m => m.id)).toEqual(snapshotIds)
+    expect(getInstanceVisibleModels(instance({ id: 'my-router', instanceOf: 'not-a-catalog-provider' }))).toEqual([])
 
-    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
-    expect(getBaseVisibleModels(BASE).map(m => m.id)).toEqual([...snapshotIds, OVERLAY_MODEL.id])
+    bothOverlays(BASE, { state: 'fresh', models: [OVERLAY_MODEL] })
+    // 同 id：pi 侧省略 models = 真继承（内置目录 ⊕ pi.dev 目录 ⊕ models.json）→ overlay 模型进集
+    expect(getInstanceVisibleModels(instance({ id: BASE, instanceOf: BASE })).map(m => m.id)).toContain(OVERLAY_MODEL.id)
+    // 后缀：pi 侧显式携带内置快照 → overlay 不进集（基础取数点也不并入）
+    expect(getInstanceVisibleModels(instance({ id: 'anthropic-2', instanceOf: BASE })).map(m => m.id)).toEqual(snapshotIds)
+    expect(getBaseDefinitionModels(BASE).map(m => m.id)).toEqual(snapshotIds)
   })
 
-  it('目录投喂带来 base 的新模型：实例行当次读取即含该模型，与 base 行同一集合（设置页 / 模型选择器选得到）', () => {
-    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+  it('自刷缓存领先 pi store（own-only 领先条目）不计入同 id 实例的可执行集：pi 侧未落盘就不算能跑', () => {
+    const LEADING = { ...OVERLAY_MODEL, id: 'g8-own-only-leading-model' }
+    // 展示合并视图（快照 ⊕ 新者胜）：自刷缓存 fresh、pi store 从未见过 → 合并视图含该模型
+    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [LEADING] }
+    upstream.piOverlayByProvider[BASE] = { state: 'unavailable', cause: 'never-seen' }
+    const mergedIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
+    expect(mergedIds).toContain(LEADING.id)
+
+    const snapshotIds = mergedIds.filter(id => id !== LEADING.id)
+    const first = instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })
+    // pi 执行侧的可执行集只认 pi 自己落盘的 models-store：领先条目不得放行（放行即 set_model
+    // 报 Model not found，而 allowNetwork:false 的按需刷新救不回来）
+    expect(getInstanceVisibleModels(first).map(m => m.id)).toEqual(snapshotIds)
+    expect(getInstanceVisibleModels(first).map(m => m.id)).not.toContain(LEADING.id)
+    // 实例行模型集 = 缺省继承 → 同一可执行集（合并视图那个含 LEADING 的集合只作 base 行展示数据，
+    // 同 id 实例行一旦存在就取代 base 行，选择器上不会出现切不过去的模型）
+    expect(rowOf([first], BASE)?.models.map(m => m.id)).toEqual(snapshotIds)
+
+    // 对照：pi store 追上后同一模型即入可执行集（恢复路径 = pi 自己的目录刷新 / 重开会话）
+    upstream.piOverlayByProvider[BASE] = { state: 'fresh', models: [LEADING] }
+    expect(getInstanceVisibleModels(first).map(m => m.id)).toContain(LEADING.id)
+  })
+
+  it('pi.dev 目录 overlay 独有的模型：后缀实例行不含（pi 只注册内置快照）；同 id 实例行必含（pi 侧真继承，少报即显示 ≠ 生效）', () => {
+    bothOverlays(BASE, { state: 'fresh', models: [OVERLAY_MODEL] })
+    const mergedIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
+    const snapshotIds = mergedIds.filter(id => id !== OVERLAY_MODEL.id)
     const suffix = instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k' })
     const first = instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })
 
     const baseRow = rowOf([suffix], BASE)
     const suffixRow = rowOf([suffix], 'anthropic-2')
     expect(baseRow?.kind).toBe('catalog')
+    // base provider 自身的 overlay 模型由 pi 自己的 withRemoteCatalog 合并，在 base 上真的可执行
     expect(baseRow?.models.map(m => m.id)).toContain(OVERLAY_MODEL.id)
-    expect(suffixRow?.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
+    // 后缀实例侧：pi 只注册内置快照 → runtime 不得多报
+    expect(suffixRow?.models.map(m => m.id)).toEqual(snapshotIds)
+    expect(suffixRow?.models.map(m => m.id)).not.toContain(OVERLAY_MODEL.id)
 
-    // 同 id 首实例接管 base 行（R3 同 id 撞名守卫）：模型集同样跟上
+    // 同 id 首实例接管 base 行（R3 同 id 撞名守卫）：pi 侧继承 base 组合定义 → overlay 模型同属实例可执行集
     const firstRow = rows([first]).find(row => row.id === BASE)!
     expect(firstRow.kind).toBe('instance')
-    expect(firstRow.models.map(m => m.id)).toEqual(baseRow?.models.map(m => m.id))
+    expect(firstRow.models.map(m => m.id)).toEqual(mergedIds)
+    expect(firstRow.models.map(m => m.id)).toContain(OVERLAY_MODEL.id)
   })
 
-  it('overlay expired / never-seen：实例行 = 快照集（pi 侧目录投喂同样不含 overlay 条目）', () => {
+  it('overlay expired / never-seen / pi store 损坏：后缀恒 = 内置快照；同 id 展示集按快照兜底', () => {
     const snapshotIds = getMergedCatalogModels(BASE)?.models.map(m => m.id) ?? []
     for (const state of [{ state: 'expired' as const }, { state: 'never-seen' as const }]) {
-      upstream.overlayByProvider[BASE] = state
-      const row = rowOf([instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k' })], 'anthropic-2')
-      expect(row?.models.map(m => m.id)).toEqual(snapshotIds)
+      bothOverlays(BASE, state)
+      expect(rowOf([instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k' })], 'anthropic-2')?.models.map(m => m.id)).toEqual(snapshotIds)
+      const firstRow = rows([instance({ id: BASE, instanceOf: BASE, apiKey: 'k' })]).find(row => row.id === BASE)!
+      expect(firstRow.models.map(m => m.id)).toEqual(snapshotIds)
     }
+    // pi store 损坏 = 与「无条目」同处置：无从判定 → 展示按快照兜底（裁决侧 pass-through，见
+    // pi-provider-store adjudicateInstanceDefault 的默认模型裁定用例）
+    upstream.overlayByProvider[BASE] = { state: 'never-seen' }
+    upstream.piOverlayByProvider[BASE] = { state: 'unavailable', cause: 'corrupt' }
+    expect(getInstanceVisibleModels(instance({ id: BASE, instanceOf: BASE })).map(m => m.id)).toEqual(snapshotIds)
   })
 
-  it('显式 models override 整表覆盖：实例行只有 override 清单（跟随源不外溢）；可选 id = base 当前可见集（含目录投喂带来的新模型）', () => {
-    upstream.overlayByProvider[BASE] = { state: 'fresh', models: [OVERLAY_MODEL] }
+  it('显式 models override 整表覆盖：实例行只有 override 清单；可选 id = 内置快照集（pi.dev overlay 独有模型不在实例可选集内）', () => {
+    bothOverlays(BASE, { state: 'fresh', models: [OVERLAY_MODEL] })
     const snapshotModelId = getMergedCatalogModels(BASE)!.models.find(m => m.id !== OVERLAY_MODEL.id)!.id
-    const row = rowOf(
-      [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: OVERLAY_MODEL.id }, { id: snapshotModelId }] })],
-      'anthropic-2',
-    )
-    expect(row?.models.map(m => m.id)).toEqual([OVERLAY_MODEL.id, snapshotModelId])
-    // overlay 过期后同一份清单：overlay 条目已不在 base 当前定义里 → 丢弃，只剩快照条目
-    upstream.overlayByProvider[BASE] = { state: 'expired' }
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
+      // overlay 独有模型在实例上没有注册来源 → 折叠不到 → 丢弃 + warn（实例桥同一折叠策略）
       expect(rowOf(
         [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: OVERLAY_MODEL.id }, { id: snapshotModelId }] })],
         'anthropic-2',
@@ -477,12 +534,40 @@ describe('实例模型集跟随 base 当前可见集（G8：runtime 读侧取数
     } finally {
       consoleWarn.mockRestore()
     }
+    // 快照模型（= pi 侧注册的模型）照常可选
+    const row = rowOf(
+      [instance({ id: 'anthropic-2', instanceOf: BASE, apiKey: 'k', models: [{ id: snapshotModelId }] })],
+      'anthropic-2',
+    )
+    expect(row?.models.map(m => m.id)).toEqual([snapshotModelId])
+  })
+
+  it('同 id 实例的 override 折叠集仍是 base 定义集（不含 overlay）：条目是模型选择、只能从定义折叠，taiji 两侧同丢；只有缺省才吃继承集', () => {
+    bothOverlays(BASE, { state: 'fresh', models: [OVERLAY_MODEL] })
+    const snapshotModelId = getMergedCatalogModels(BASE)!.models.find(m => m.id !== OVERLAY_MODEL.id)!.id
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const row = rowOf(
+        [instance({ id: BASE, instanceOf: BASE, apiKey: 'k', models: [{ id: OVERLAY_MODEL.id }, { id: snapshotModelId }] })],
+        BASE,
+      )
+      expect(row?.models.map(m => m.id)).toEqual([snapshotModelId])
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('丢弃 1 of 2 个条目'))
+      // 文案指向「定义集」（折叠基准）而非「可见集」：同 id 实例的可见集恰含该 id，说「不在
+      // 可见模型集内」会与设置页能选到它的事实相背（C-proc-21：错误信息指向恢复动作）
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('id 不在 base 定义集内'))
+    } finally {
+      consoleWarn.mockRestore()
+    }
+    // 全部丢弃 = 视同缺省 → 走同 id 继承集（pi 侧同样回落真继承，overlay 模型随即可执行）
+    const fallbackRow = rowOf([instance({ id: BASE, instanceOf: BASE, apiKey: 'k', models: [{ id: 'ghost-model' }] })], BASE)
+    expect(fallbackRow?.models.map(m => m.id)).toContain(OVERLAY_MODEL.id)
   })
 
   it('附加段实例（opendesign）：实例行 = 模板 ⊕ 远程元数据（远程追加模型入集、下线模型出集、缺省字段补齐）', () => {
     const templateIds = getTaijiExtraTemplateModels('opendesign').map(m => String(m.id))
     expect(templateIds.length).toBeGreaterThan(1)
-    expect(getBaseVisibleModels('opendesign').map(m => m.id)).toEqual(templateIds)
+    expect(getBaseDefinitionModels('opendesign').map(m => m.id)).toEqual(templateIds)
 
     const firstTemplateId = templateIds[0]
     upstream.metadata = {

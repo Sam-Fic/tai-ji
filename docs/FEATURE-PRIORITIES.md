@@ -127,7 +127,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | host-internals | taiji | P1 | taiji 集成基座，挂了集成能力降级但 pi 主链路存活 |
 | base-tool-enhance | universal | P1 | bash 前台链挂了 agent 失去执行能力（原生回退仅保底）；2026-10-31 增前台空闲转后台机制（静默超阈值自动转后台 + 完成通知 + 可查可杀，挂了回到停滞假象事故形态，fix-chat-flow-stuck） |
 | permission | universal | P1 | 审批闭环（边界判例 #7） |
-| provider-live-sync | universal | **P0** | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；目录投喂（catalog overlay）同挂于此包——投喂的 overlay-only 模型对新会话不可见（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁） |
+| provider-live-sync | universal | **P0** | 挂了 = 运行中会话看不到新增/变更的 provider·模型·凭据，切新模型报 `Model not found` 且只能重开会话；[HISTORICAL] 目录投喂（catalog overlay）原挂于此包，已删除（pi 自身合并 pi.dev 目录）；overlay-only 模型的旧形态是「对新会话不可见」（模型控制主链路的实时性前提；与 ask-user/subagent-workflow 同族的「能力静默失效」形态，故 tier=infrastructure 不可禁） |
 | provider-aggregation（@zhushanwen/pi-provider-aggregation） | universal | P1 | 模型路由扩展（tier=feature 可禁用，opt-in 不强拉全体装载）。挂掉/禁用后果：未配置路由的用户零影响；运行中已绑定会话不受影响；重开会话按 resume 回落物理模型正常出话——路由自动切换能力失效、已绑定用户需手动换模型（降手动可恢复，故障契约按 P0 fail-fast 执行，ADR-0192）。§2「模型路由」功能行按最高级用例判 P0（被绑定后路由故障直接影响模型控制主链）；本包行按挂掉后果判 P1（主链完整、路由能力失效） |
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
 | pending-notifications | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |

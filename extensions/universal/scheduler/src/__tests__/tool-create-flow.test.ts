@@ -12,7 +12,7 @@ import { handleSchedule } from '../tool.js'
  *
  * 交互/协议错误分支（channel-error / non-json / echo）随交互迁入命令路径，覆盖见
  * commands-form.test.ts（原本文件三条错误分支用例迁移目标）。表单预填草稿构造
- * （models 注入）见 interaction.test.ts。
+ * （models 注入）见 tool.test.ts。
  */
 
 function makeService(): { service: SchedulerService; backend: MockSchedulerBackend } {
