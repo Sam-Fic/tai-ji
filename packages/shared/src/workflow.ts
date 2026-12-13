@@ -15,8 +15,8 @@
  * v1 全量快照条目与 `workflow-state-link` 指针条目仅作历史 run 的 v1 冻结兼容
  * 读（[D16②]：不再新增事件、不可 resume，跟随裁决点 7 清理消亡）。
  *
- * 扩展源码：extensions/universal/subagent-workflow/src/jsonl-run-store.ts（record
- * store 单模式）。
+ * 扩展源码：workflow2 journal 单文件存储（packages/subagent-core/src/workflow2/
+ * storage/journal-store.ts；run 域唯一持久化形态）。
  */
 
 // SubagentModelOverrideStatus / SubagentRecentEffectiveModel：wire 详情载荷字段形状
@@ -356,7 +356,7 @@ export interface WorkflowRunPhaseFoldEntry {
 //
 // 类型跟随的权威源（@taiji/shared 为 private 包、subagent-core 为 npm 发布包，
 // 不允许物理单源——同 WorkflowRunOutcome 值域跟随先例）：
-// - record 事件载荷实装 = packages/subagent-core/src/orchestration/run-events.ts
+// - run 事件载荷实装 = packages/subagent-core/src/workflow2/domain/types.ts
 //   （WorkflowRunEvent 判别联合 + EventEnvelope{seq,ts}）；词表漂移由
 //   workflow-viz-protocol.test.ts 的锚定集与覆盖编译锁拦截。
 // - DAG 形态与 RPC 错误码 = workflow-visualization 设计 §3.1-3/§3.1-4/§3.1-5。

@@ -51,7 +51,9 @@ import {
 
 import { assertDetails, WORKFLOW_RESULT_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import { WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
-import { WORKFLOW_DONE_NOTIFY_ID_PREFIX } from "./workflow-notify.ts";
+// 幂等键前缀单点（[cleanup-legacy] 自已删的 workflow-notify.ts 收编——消费方
+// = 本文件 buildDoneNotifyId 与 workflow2 engine-assembly 的引擎主路径同字面）。
+const WORKFLOW_DONE_NOTIFY_ID_PREFIX = "wf-done:";
 
 const logger = getLogger("subagents");
 

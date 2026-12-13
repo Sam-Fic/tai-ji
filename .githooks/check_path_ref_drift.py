@@ -24,6 +24,37 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # workflow-redesign B13/B14 阴性扫描探针：断言退役面保持不存在（防复活），
+    # 引用即检查语义本身；b7-probe-ext 为 stem 前缀碰撞误伤（workflow-notify-reconcile.ts
+    # 仍存在，旧 workflow-notify.ts 的去扩展名 stem 是其前缀）。
+    ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow-script.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("extensions/universal/subagent-workflow/src/workflow-notify.ts",
+     "scripts/probes/workflow-redesign/b7-probe-ext.ts"): "new-path-substring-fp",
+    ("packages/renderer/src/components/panel/workflow-viz/blueprint-attribution.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/renderer/src/components/panel/workflow-viz/blueprint-match.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/renderer/src/components/panel/workflow-viz/dag/layout-edges.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/renderer/src/components/panel/workflow-viz/dag/layout.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizUnsupported.vue",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/renderer/src/components/panel/workflow-viz/overlay/overlay-fallback-groups.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/skill-discovery.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/worker-host.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/worker-message-pump.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/worker-script-builder.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("scripts/s2-session-entry-diff.mjs",
+     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "retirement-guard",
     # 退役守卫检查（scripts/check-wool-retirement.mjs）：断言已删除的羊毛界面/类型文件保持
     # 不存在（防复活），引用即检查语义本身
     ("packages/renderer/src/components/settings/provider/WoolWizard/WoolWizard.vue",

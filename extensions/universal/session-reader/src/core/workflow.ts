@@ -48,9 +48,9 @@ export interface WorkflowBudget {
   maxTimeMs?: number
 }
 
-/** workflow 单步（NEW call / OLD callCache entry）。 */
+/** workflow 单步。 */
 export interface WorkflowStep {
-  /** NEW call.id / OLD callCache 顺序索引 */
+  /** call 顺序索引 */
   index: number
   /** NEW call.status / OLD 推测（有 sessionFile 或 content → 'done'，否则 'pending'） */
   status: 'pending' | 'running' | 'done'
@@ -77,7 +77,7 @@ export interface WorkflowOverview {
   /** NEW state.status / OLD 顶层 status / record 流派生视图（[D2] 三态：running | interrupted | done） */
   status: string
   /** details 格式标记（随 details.runs 透传给程序化消费方，文本渲染不读）。v2 读侧形状与 v1 一致（pi-subagent-workflow 8.x 一次性生命周期） */
-  version: 'wf-run-v1' | 'wf-run-v2' | 'legacy'
+  version: 'wf-run-v1' | 'wf-run-v2'
   /** NEW spec.scriptName / spec.name / OLD name */
   script?: string
   /** NEW meta.startedAt / OLD startedAt（统一 string） */
@@ -144,32 +144,6 @@ function mapCallToStep(call: unknown, fallbackIndex: number): WorkflowStep {
   }
 }
 
-/** OLD callCache[] 单项 {key, value} → WorkflowStep。status 推测，content 优先 result 回退 value。 */
-function mapCacheEntryToStep(entry: unknown, index: number): WorkflowStep {
-  if (!isRecord(entry)) return { index, status: 'pending' }
-  const value = isRecord(entry.value) ? entry.value : {}
-  const result = isRecord(value.result) ? value.result : {}
-
-  // sessionFile/sessionId: value.sessionFile 或 value.result.sessionFile（OLD 多数缺失，探针 112 文件 0）
-  const refs = pickSessionRefs(value, result)
-  // content：真实 OLD 数据 value.content（wf-skip-ok）与测试 fixture value.result.content 并存，
-  // 仅用于 status 推测（A4 死字段删除：contentPreview 已删，不再随 step 输出）
-  const content = strOr(result.content) ?? strOr(value.content)
-  // OLD 无 status 字段：有 sessionFile 或非空 content → done，否则 pending
-  //（空 content 如 wf-skip-ok 的 '' 不算完成标志，对齐 TC-w5-parse-old expected status='pending'）
-  const hasContent = content !== undefined && content.length > 0
-  const status: WorkflowStep['status'] =
-    refs.sessionFile !== undefined || hasContent ? 'done' : 'pending'
-
-  return {
-    index,
-    status,
-    durationMs: typeof result.durationMs === 'number' ? result.durationMs : undefined,
-    sessionId: refs.sessionId,
-    sessionFile: refs.sessionFile,
-  }
-}
-
 // ---- parseRunSnapshot（unknown → WorkflowOverview | null）----
 
 /** NEW 格式装配（v=wf-run-v1/v2）：state.* / meta.* / spec.* → WorkflowOverview。 */
@@ -198,32 +172,12 @@ function parseNewRunSnapshot(
   }
 }
 
-/** OLD 格式装配（无 v）：顶层 status/name/startedAt/budget + callCache → WorkflowOverview。 */
-function parseLegacyRunSnapshot(
-  snapshot: Record<string, unknown>,
-  runId: string,
-  stateFile: string,
-): WorkflowOverview {
-  const callCacheRaw = Array.isArray(snapshot.callCache) ? snapshot.callCache : []
-  return {
-    runId,
-    stateFile,
-    status: strOr(snapshot.status) ?? '',
-    version: 'legacy',
-    script: strOr(snapshot.name),
-    startedAt: strOr(snapshot.startedAt),
-    budget: mapBudget(isRecord(snapshot.budget) ? snapshot.budget : {}),
-    steps: callCacheRaw.map((c, i) => mapCacheEntryToStep(c, i)),
-  }
-}
-
 /**
  * 把 readRunSnapshot 返回的原始快照对象类型化为 WorkflowOverview（纯逻辑零 IO）。
  *
  * 分支（C-parserunsnapshot-dualformat，TC-wf-snapshot-version-union）：
  * - 非对象 → null（调用方跳过，ES-wf-snapshot-unparseable）
  * - NEW (snapshot.v === 'wf-run-v1' 或 'wf-run-v2'，读侧形状一致)：state.* / meta.* / spec.*
- * - OLD (无 v，有 callCache 数组或顶层 status)：顶层 status/budget/startedAt + callCache
  * - 既非 NEW 也非 OLD → null（未来版本（如 wf-run-v3）/ 异构内容）
  *
  * runId/stateFile 透传参数（不读 snapshot.runId，保证与 family.workflows 一致，避免 OLD 顶层
@@ -242,11 +196,8 @@ export function parseRunSnapshot(
     return parseNewRunSnapshot(snapshot, v, runId, stateFile)
   }
 
-  // OLD 格式（无 v，有 callCache 数组或顶层 status 字符串）
-  if (Array.isArray(snapshot.callCache) || typeof snapshot.status === 'string') {
-    return parseLegacyRunSnapshot(snapshot, runId, stateFile)
-  }
-
+  // [cleanup-legacy] OLD 格式（callCache 双轨）分支已删——旧 record 快照随旧引擎
+  // 退役，workflow_read 旧格式显式不兼容（对齐 B11④ 口径），返回 null。
   return null
 }
 

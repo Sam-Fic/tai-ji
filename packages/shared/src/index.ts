@@ -549,6 +549,9 @@ export {
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
+  // [cleanup-legacy] agentcall: 通道出口保留（runtime vid 守卫测试与 renderer 兼容
+  // 分支经 barrel 消费——通道构造点已清零，零活跃入口构造 agentcall:，本出口仅为
+  // 存量消费面的导入兼容；E23 全量联动拆除随 renderer 禁触面另行收口）
   AGENTCALL_PREFIX,
   agentCallVirtualId,
   isAgentCallVirtualId,

@@ -1,5 +1,4 @@
 import { ExtensionLogAgentsAssemblyContract as Contract1 } from "./agents-assembly__log"
-import { ExtensionLogArgsMetaContract as Contract2 } from "./args-meta__log"
 import { ExtensionLogAskUserContract as Contract3 } from "./ask-user__log"
 import { BackgroundBashContract as Contract4 } from "./background-bash"
 import { ExtensionLogBaseToolEnhanceContract as Contract5 } from "./base-tool-enhance__log"
@@ -38,7 +37,6 @@ import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission_
 import { ExtensionLogPiPlanContract as Contract38 } from "./pi-plan__log"
 import { PiRespawnNoticeContract as Contract39 } from "./pi-respawn-notice"
 import { PiSchedulerDispatchedContract as Contract40 } from "./pi-scheduler__dispatched"
-import { PiSchedulerTaskContract as Contract41 } from "./pi-scheduler__task"
 import { ExtensionLogPiSystemPromptTraceContract as Contract42 } from "./pi-system-prompt-trace__log"
 import { PlanContextContract as Contract43 } from "./plan-context"
 import { PlanStateContract as Contract44 } from "./plan-state"
@@ -52,7 +50,6 @@ import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-sessio
 import { ExtensionLogRetryRulesContract as Contract51 } from "./retry-rules__log"
 import { ExtensionLogRunEventDispatchContract as Contract52 } from "./run-event-dispatch__log"
 import { ExtensionLogRunEventJournalContract as Contract53 } from "./run-event-journal__log"
-import { ExtensionLogRunRegistryContract as Contract54 } from "./run-registry__log"
 import { ExtensionLogRunStateEvidenceContract as Contract55 } from "./run-state-evidence__log"
 import { ExtensionLogSchedulerContract as Contract56 } from "./scheduler__log"
 import { ExtensionLogSessionManagerContract as Contract57 } from "./session-manager__log"
@@ -70,7 +67,6 @@ import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
 import { SubagentRecordContract as Contract71 } from "./subagent-record"
-import { ExtensionLogSubagentWorkflowContract as Contract72 } from "./subagent-workflow__log"
 import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
@@ -84,12 +80,10 @@ import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
 import { ExtensionLogTodoContract as Contract85 } from "./todo__log"
-import { ExtensionLogToolWorkflowContract as Contract86 } from "./tool-workflow__log"
 import { UnifiedHooksToolErrorContract as Contract87 } from "./unified-hooks__tool-error"
 import { WorkflowRecordContract as Contract88 } from "./workflow-record"
 import { WorkflowResultContract as Contract89 } from "./workflow-result"
 import { WorkflowStateLinkContract as Contract90 } from "./workflow-state-link"
-import { WorkflowLogContract as Contract91 } from "./workflow__log"
 import { ZcodeImportCompactionContract as Contract92 } from "./zcode-import__compaction"
 import { QuotaWatchHintContract as Contract94 } from "./quota-watch__hint"
 import { CrossSessionSendContract as Contract95 } from "./session-manager-cross-send"
@@ -102,7 +96,6 @@ export function toContractFileName(customType: string): string {
 
 export const CONTRACTS = {
   'agents-assembly:log': { ...Contract1, id: 'agents-assembly:log' },
-  'args-meta:log': { ...Contract2, id: 'args-meta:log' },
   'ask-user:log': { ...Contract3, id: 'ask-user:log' },
   'background-bash': { ...Contract4, id: 'background-bash' },
   'base-tool-enhance:log': { ...Contract5, id: 'base-tool-enhance:log' },
@@ -141,7 +134,6 @@ export const CONTRACTS = {
   'pi-plan:log': { ...Contract38, id: 'pi-plan:log' },
   'pi-respawn-notice': { ...Contract39, id: 'pi-respawn-notice' },
   'pi-scheduler:dispatched': { ...Contract40, id: 'pi-scheduler:dispatched' },
-  'pi-scheduler:task': { ...Contract41, id: 'pi-scheduler:task' },
   'pi-system-prompt-trace:log': { ...Contract42, id: 'pi-system-prompt-trace:log' },
   'plan-context': { ...Contract43, id: 'plan-context' },
   'plan-state': { ...Contract44, id: 'plan-state' },
@@ -157,7 +149,6 @@ export const CONTRACTS = {
   'retry-rules:log': { ...Contract51, id: 'retry-rules:log' },
   'run-event-dispatch:log': { ...Contract52, id: 'run-event-dispatch:log' },
   'run-event-journal:log': { ...Contract53, id: 'run-event-journal:log' },
-  'run-registry:log': { ...Contract54, id: 'run-registry:log' },
   'run-state-evidence:log': { ...Contract55, id: 'run-state-evidence:log' },
   'scheduler:log': { ...Contract56, id: 'scheduler:log' },
   'session-manager:log': { ...Contract57, id: 'session-manager:log' },
@@ -175,7 +166,6 @@ export const CONTRACTS = {
   'subagent-engine-changed': { ...Contract69, id: 'subagent-engine-changed' },
   'subagent-identity': { ...Contract70, id: 'subagent-identity' },
   'subagent-record': { ...Contract71, id: 'subagent-record' },
-  'subagent-workflow:log': { ...Contract72, id: 'subagent-workflow:log' },
   'subagent:manifest-invalid-status': { ...Contract73, id: 'subagent:manifest-invalid-status' },
   'subagent:manifest-write-failed': { ...Contract74, id: 'subagent:manifest-write-failed' },
   'subagent:state-write-failed': { ...Contract75, id: 'subagent:state-write-failed' },
@@ -188,7 +178,6 @@ export const CONTRACTS = {
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },
   'todo:log': { ...Contract85, id: 'todo:log' },
-  'tool-workflow:log': { ...Contract86, id: 'tool-workflow:log' },
   'unified-hooks:tool-error': { ...Contract87, id: 'unified-hooks:tool-error' },
   'workflow-record': { ...Contract88, id: 'workflow-record' },
   'workflow-result': { ...Contract89, id: 'workflow-result' },
@@ -197,7 +186,6 @@ export const CONTRACTS = {
   'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
   'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },
   'workflow2:log': { ...ContractW2_Workflow2, id: 'workflow2:log' },
-  'workflow:log': { ...Contract91, id: 'workflow:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
   'workflow2-tray:log': { ...Contract97, id: 'workflow2-tray:log' },

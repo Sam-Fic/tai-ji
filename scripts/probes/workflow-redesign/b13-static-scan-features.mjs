@@ -1,0 +1,322 @@
+#!/usr/bin/env node
+// scripts/probes/workflow-redesign/b13-static-scan-features.mjs
+//
+// B13 静态扫描：能力与模板裁剪彻底（阴性约束，替代人工全仓核对）。
+// 扫描全仓确认已移除 workflow_script 工具注册、5 个通用模板、_shared/ 辅助 .cjs、
+// skill-discovery.ts、parseWorkflowDag 与 R-A..R-G 方言硬闸、前端静态蓝图伴生模块、
+// worker Error.prepareStackTrace 栈帧捕获、$BUDGET/Budget/budget-update、deliverables、
+// pipeline()/parallel() 引擎原语、WorkflowAbortedError、module.exports.execute、
+// registerAskSchemas、workerData.scriptPath 旧锚与 workerData.callCache 死双轨；
+// 且保留面在场（batch.js / review-fix-loop.js / review-fix-loop-utils.cjs /
+// review-fix-loop.dwf.ts / thinkinglevel-probe.js / formatSchemaInstruction）。
+//
+// 判定口径（探针内统一声明，全程一致）：
+// - 扫描域 = 仓内生产代码（packages/*/src + extensions/*/src + packages/*/workflows
+//   模板目录），排除 node_modules / dist / 测试（__tests__、*.test.ts）/
+//   scripts/probes（本探针族自引用豁免）/ .agents / docs / apps/electron/resources。
+// - 阴性断言按「代码面字面」判定：import 语句、注册字面、类型/常量定义、文件存在性。
+//   注释与文档中的历史叙述、测试名不构成违规（词表词允许出现在叙述性文本中）。
+// - 运行：node scripts/probes/workflow-redesign/b13-static-scan-features.mjs
+//   退出码 0 = B13_PASS；非 0 = 存在残留（明细见输出）。
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+
+const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
+
+// ── 扫描域收集 ────────────────────────────────────────────────
+
+const EXCLUDED_DIR_NAMES = new Set([
+  "node_modules", "dist", "test-results", "__tests__", "__fixtures__", "mocks",
+  ".git", "coverage", "docs", "probes", "bench", "resources", "skills",
+]);
+const EXCLUDED_DIR_PARTS = ["scripts/probes", ".agents", "apps/electron/resources"];
+const EXCLUDED_FILE_RE = /(\.test\.ts|\.test\.tsx|\.spec\.ts|\.d\.cts|\.d\.ts)$|probes\/|\.md$|\.json$|\.dwf\.ts$/;
+
+function walk(dir, acc) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    const rel = relative(repoRoot, p).replaceAll("\\", "/");
+    if (e.isDirectory()) {
+      if (EXCLUDED_DIR_NAMES.has(e.name)) continue;
+      if (EXCLUDED_DIR_PARTS.some((part) => rel.includes(part))) continue;
+      walk(p, acc);
+    } else if (e.isFile()) {
+      if (EXCLUDED_FILE_RE.test(e.name) || EXCLUDED_FILE_RE.test(rel)) continue;
+      if (!/\.(ts|tsx|vue|js|mjs|cjs)$/.test(e.name)) continue;
+      acc.push(p);
+    }
+  }
+  return acc;
+}
+
+const scanFiles = [
+  ...walk(join(repoRoot, "packages"), []),
+  ...walk(join(repoRoot, "extensions"), []),
+].filter((p) => {
+  const rel = relative(repoRoot, p).replaceAll("\\", "/");
+  // 模板产物目录与冻结产物零触碰（review-fix-loop.dwf.ts 冻结；.agents 仓外）
+  if (rel.includes("review-fix-loop.dwf.ts")) return false;
+  return true;
+});
+
+const violations = [];
+const notes = [];
+
+/** 阴性断言：扫描域内零字面残留（按行级匹配，注释行豁免）。 */
+function assertNoLiteral(label, patterns, opts = {}) {
+  const allowFiles = opts.allowFiles ?? null; // 保留面文件（绝对路径集合）豁免
+  const compiled = patterns.map((p) => new RegExp(p));
+  for (const file of scanFiles) {
+    if (allowFiles && allowFiles.has(file)) continue;
+    let src;
+    try {
+      src = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const lines = src.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      // 注释行豁免（叙述性文本不构成代码面残留）
+      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+      // i18n 提示文案豁免：规范允许的注入提示不属引擎注册面
+      if (opts.skipStringLines && (trimmed.startsWith('"') || trimmed.includes("\\n"))) continue;
+      for (const re of compiled) {
+        if (re.test(line)) {
+          violations.push(`${label}: ${relative(repoRoot, file)}:${i + 1} → ${trimmed.slice(0, 120)}`);
+          break;
+        }
+      }
+    }
+  }
+}
+
+/** 阴性断言：文件不存在。 */
+function assertNoFile(label, relPath) {
+  const p = join(repoRoot, relPath);
+  if (existsSync(p)) {
+    violations.push(`${label}: 文件仍存在 → ${relPath}`);
+  }
+}
+
+/** 阳性断言：文件在场。 */
+function assertFilePresent(label, relPath) {
+  if (!existsSync(join(repoRoot, relPath))) {
+    violations.push(`${label}: 保留面文件缺失 → ${relPath}`);
+  } else {
+    notes.push(`${label}: 保留面在场 ✓ ${relPath}`);
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// 1. workflow_script 工具注册面
+// ══════════════════════════════════════════════════════════════
+assertNoFile("B13-01 workflow_script 工具文件", "extensions/universal/subagent-workflow/src/interface/tool/tool-workflow-script.ts");
+assertNoLiteral("B13-01 workflow_script 注册字面", [
+  String.raw`name:\s*"workflow_script"`,
+  String.raw`registerWorkflowScriptTool\(`,
+  String.raw`generateWorkflowScript`,
+]);
+// 注入提示文案中的 workflow_script 指引（生产注入字面）
+assertNoLiteral("B13-01 workflow_script 提示指引", [
+  String.raw`workflow_script action:generate`,
+  String.raw`workflow_script generate`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 2. 5 个通用模板 + _shared 辅助 .cjs
+// ══════════════════════════════════════════════════════════════
+for (const t of ["chain.js", "parallel.js", "map-reduce.js", "scatter-gather.js", "fan-out.js"]) {
+  assertNoFile(`B13-02 通用模板 ${t}`, `packages/subagent-core/workflows/${t}`);
+}
+assertNoFile("B13-03 _shared 辅助内核目录", "packages/subagent-core/workflows/_shared");
+assertNoLiteral("B13-03 _shared 收集内核引用", [
+  String.raw`_shared/agent-refs`,
+  String.raw`_shared/batch-collect`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 3. skill-discovery.ts（skill 路径解析链随旧引擎派发退役）
+// ══════════════════════════════════════════════════════════════
+assertNoFile("B13-04 skill-discovery 文件", "packages/subagent-core/src/orchestration/skill-discovery.ts");
+assertNoLiteral("B13-04 skill-discovery 消费", [
+  String.raw`from\s+"[^"]*skill-discovery\.ts"`,
+  String.raw`resolveSkillPath\(`,
+  String.raw`clearSkillPathCache`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 4. parseWorkflowDag 与 R-A..R-G 方言硬闸（消费面删除）
+//    [规格冲突消解] runtime（B13 扫描域外的本枝禁触面）的旧 record 读侧 readDag
+//    经 barrel 消费 core parseWorkflowDag——解析器文件族本体与 barrel 导出保留
+//    （唯一消费者 = runtime 兼容读，随旧 record 保留期清空消亡）；本断言锁
+//    「方言硬闸的独立消费面」零残留（lintScript / script-generate / extension
+//    工具 / script-lint 门禁链——这些才是 B13 删除面的语义本体）。
+// ══════════════════════════════════════════════════════════════
+{
+  // 扫描域豁免：core 解析器文件本体 + runtime（禁触面）——只扫其余生产代码
+  const parserExempt = new Set([
+    join(repoRoot, "packages/subagent-core/src/shared/workflow-dag-parser.ts"),
+    join(repoRoot, "packages/subagent-core/src/shared/workflow-dag-parser-scope.ts"),
+    join(repoRoot, "packages/subagent-core/src/shared/script-analysis.ts"),
+    join(repoRoot, "packages/subagent-core/src/shared/script-analysis-ast.ts"),
+    join(repoRoot, "packages/subagent-core/src/shared/script-analysis-rule-checks.ts"),
+    join(repoRoot, "packages/subagent-core/src/index.ts"),
+  ]);
+  const runtimeFiles = scanFiles.filter((p) => p.includes(`${join(repoRoot, "packages/runtime")}`));
+  const dialectScanFiles = scanFiles.filter(
+    (p) => !parserExempt.has(p) && !runtimeFiles.includes(p),
+  );
+  const dialectPatterns = [
+    String.raw`from\s+"[^"]*workflow-dag-parser`,
+    String.raw`\bparseWorkflowDag\(`,
+    String.raw`from\s+"[^"]*script-analysis`,
+    String.raw`\banalyzeWorkflowScript\(`,
+    String.raw`\blintScript\(`,
+    String.raw`generateWorkflowScript`,
+  ].map((p) => new RegExp(p));
+  for (const file of dialectScanFiles) {
+    let src2;
+    try { src2 = readFileSync(file, "utf8"); } catch { continue; }
+    const lines = src2.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+      for (const re of dialectPatterns) {
+        if (re.test(lines[i])) {
+          violations.push(`B13-05 方言硬闸消费面残留: ${relative(repoRoot, file)}:${i + 1} → ${trimmed.slice(0, 120)}`);
+          break;
+        }
+      }
+    }
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// 5. 前端静态蓝图伴生模块
+// ══════════════════════════════════════════════════════════════
+assertNoFile("B13-06 blueprint-match", "packages/renderer/src/components/panel/workflow-viz/blueprint-match.ts");
+assertNoFile("B13-06 blueprint-attribution", "packages/renderer/src/components/panel/workflow-viz/blueprint-attribution.ts");
+assertNoFile("B13-06 WorkflowVizUnsupported", "packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizUnsupported.vue");
+assertNoFile("B13-06 layout-edges", "packages/renderer/src/components/panel/workflow-viz/dag/layout-edges.ts");
+assertNoFile("B13-06 旧 dag 画布目录", "packages/renderer/src/components/panel/workflow-viz/dag");
+assertNoFile("B13-06 overlay-fallback-groups", "packages/renderer/src/components/panel/workflow-viz/overlay/overlay-fallback-groups.ts");
+assertNoLiteral("B13-06 蓝图伴生消费", [
+  String.raw`from\s+"[^"]*blueprint-match`,
+  String.raw`matchInstancesToNodes\(`,
+  String.raw`from\s+"[^"]*WorkflowVizUnsupported`,
+  String.raw`from\s+"[^"]*dag/layout-edges`,
+  String.raw`from\s+"\.\./dag/tone"`,
+  String.raw`from\s+"\.\./dag/types"`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 6. worker Error.prepareStackTrace 栈帧捕获 / registerAskSchemas /
+//    module.exports.execute / WorkflowAbortedError
+// ══════════════════════════════════════════════════════════════
+assertNoLiteral("B13-07 prepareStackTrace 栈帧捕获", [
+  String.raw`Error\.prepareStackTrace`,
+]);
+assertNoLiteral("B13-08 registerAskSchemas", [
+  String.raw`\bregisterAskSchemas\b`,
+]);
+assertNoLiteral("B13-09 module.exports.execute 生成形态", [
+  String.raw`module\.exports\.execute\s*=`,
+]);
+assertNoLiteral("B13-10 WorkflowAbortedError", [
+  String.raw`\bWorkflowAbortedError\b`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 7. $BUDGET / Budget / budget-update（run 级预算链）
+// ══════════════════════════════════════════════════════════════
+assertNoLiteral("B13-11 $BUDGET 注入", [
+  String.raw`\$BUDGET`,
+]);
+assertNoLiteral("B13-11 budget-update 事件", [
+  String.raw`budget-update`,
+]);
+// Budget 类引擎原语（orchestration/models/budget.ts 已删；workflow2 无预算原语）
+assertNoLiteral("B13-11 Budget 类原语", [
+  String.raw`class Budget\b`,
+  String.raw`new Budget\(`,
+  String.raw`from\s+"[^"]*models/budget\.ts"`,
+  String.raw`rebuildBudget`,
+  String.raw`runAccountingFromEvents`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 8. deliverables（批量部分交付事实提取）
+// ══════════════════════════════════════════════════════════════
+assertNoLiteral("B13-12 deliverables", [
+  String.raw`\bdeliverables\b`,
+], { allowFiles: new Set([
+  // 保留面：SDK 协议契约类型（subagent-engine-sdk contract-types 的协议字段族，
+  // 非引擎/模板侧 deliverables 提取机制）
+  join(repoRoot, "packages/subagent-engine-sdk/src/protocol/contract-types.ts"),
+]) });
+
+// ══════════════════════════════════════════════════════════════
+// 9. pipeline() / parallel() 引擎原语（旧 worker-script-builder 注入面）
+// ══════════════════════════════════════════════════════════════
+assertNoLiteral("B13-13 pipeline()/parallel() 引擎原语定义", [
+  String.raw`const\s+(?:parallel|pipeline)\s*=\s*(?:async\s*)?\(`,
+  String.raw`globalThis\.\$?parallel`,
+  String.raw`inject(?:ion)?[^;\n]*\bparallel\(`,
+  String.raw`"pipeline\(\) 数组含空位`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 10. workerData.scriptPath 旧锚 / workerData.callCache 死双轨
+// ══════════════════════════════════════════════════════════════
+assertNoFile("B13-14 旧 worker-host", "packages/subagent-core/src/orchestration/worker-host.ts");
+assertNoFile("B13-14 旧 worker-script-builder", "packages/subagent-core/src/orchestration/worker-script-builder.ts");
+assertNoFile("B13-14 旧 worker-message-pump", "packages/subagent-core/src/orchestration/worker-message-pump.ts");
+assertNoLiteral("B13-14 require(workerData.scriptPath) 旧加载锚", [
+  String.raw`require\(workerData\.scriptPath\)`,
+]);
+assertNoLiteral("B13-14 workerData.callCache 死双轨", [
+  String.raw`workerData\.callCache`,
+  String.raw`\bcallCache\b`,
+]);
+
+// ══════════════════════════════════════════════════════════════
+// 保留面（阳性断言）
+// ══════════════════════════════════════════════════════════════
+assertFilePresent("B13-P1", "packages/subagent-core/workflows/batch.js");
+assertFilePresent("B13-P2", "packages/subagent-core/workflows/review-fix-loop.js");
+assertFilePresent("B13-P3", "packages/subagent-core/workflows/review-fix-loop-utils.cjs");
+assertFilePresent("B13-P4", "packages/subagent-core/workflows/review-fix-loop.dwf.ts");
+assertFilePresent("B13-P5", "e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js");
+assertFilePresent("B13-P6", "extensions/universal/structured-output/src/execute.ts");
+
+// formatSchemaInstruction 跨包硬锁：定义在场 + 消费点在场
+const fsDefFile = join(repoRoot, "extensions/universal/structured-output/src/execute.ts");
+if (!existsSync(fsDefFile) || !readFileSync(fsDefFile, "utf8").includes("formatSchemaInstruction")) {
+  violations.push("B13-P7 formatSchemaInstruction: 定义缺失（structured-output execute.ts）");
+} else {
+  notes.push("B13-P7: formatSchemaInstruction 跨包硬锁在场 ✓ structured-output execute.ts");
+}
+
+// workflow2 保留面（替换面在场即「删除面彻底」的结构性证据）
+assertFilePresent("B13-P8", "packages/subagent-core/src/workflow2/engine/engine.ts");
+assertFilePresent("B13-P9", "extensions/universal/subagent-workflow/src/workflow2/tools.ts");
+
+// ══════════════════════════════════════════════════════════════
+// 汇总
+// ══════════════════════════════════════════════════════════════
+console.log(`[b13] 扫描 ${scanFiles.length} 个生产源文件`);
+for (const n of notes) console.log(`[b13] ${n}`);
+if (violations.length > 0) {
+  console.error(`[b13] FAIL：${violations.length} 条残留`);
+  for (const v of violations) console.error(`  ✗ ${v}`);
+  process.exit(1);
+}
+console.log("[b13] B13_PASS：删除面零残留 + 保留面在场");

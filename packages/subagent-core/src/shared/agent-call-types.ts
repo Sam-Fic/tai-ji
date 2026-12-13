@@ -10,7 +10,6 @@
  * （agent-event / agent-stream）。
  *
  * 核心内容：
- * - DoneReason（completed/failed/aborted/budget_limited/time_limited/partially_succeeded）
  *   （run 生命周期两态机词表已随 [D6(a)] 退役——生命周期判定唯一走
  *   六态机 dispatchRunTrigger 链与终局记录注册表，聚合不持状态机词表）
  * - AgentCallOpts / AgentResult（单次 agent 调用的输入/输出，宿主侧 SSOT）
@@ -33,55 +32,6 @@ import type {
 import type { AgentEvent } from "./agent-event.ts";
 import type { AgentStreamSink } from "./agent-stream.ts";
 
-// ── 终局原因 ─────────────────────────────────────────────────
-
-/**
- * 终态原因。done 时必有（WorkflowRun 不变式）。
- *
- * [D6(a)] 原 run 两态机词表（running | done + 转移表）已整体退役：
- * run 生命周期判定唯一走六态机 dispatchRunTrigger 链（terminal-actions）与
- * 进程内终局记录注册表（isRunSettled / settledRecordOf），聚合快照不再携带
- * 状态机词表。
- */
-export type DoneReason =
-  | "completed"
-  | "failed"
-  | "aborted"
-  | "budget_limited"
-  | "time_limited"
-  | "partially_succeeded";
-
-export const ALL_DONE_REASONS: readonly DoneReason[] = [
-  "completed",
-  "failed",
-  "aborted",
-  "budget_limited",
-  "time_limited",
-  "partially_succeeded",
-] as const;
-
-/**
- * DoneReason 的终止性判定（非正常完成）：通知/文案消费方区分「任务完成」与
- * 「run 因异常收尾」（budget/time 耗尽或 abort 不是任务完成，模型可能把 done
- * 当成功汇报——防偷懒收尾指令只对终止性 reason 追加）。
- *
- * 穷举 switch 无 default：DoneReason 新增成员时 tsc 强制在此显式归类，
- * 消费方（壳 workflow-notify）不再持有本地词表镜像。
- * [subagent-observability §3.3.8] partially_succeeded 归终止性（部分成功仍含
- * 失败成员——模型把它当全成汇报即吞失败，终止性提示适用）。
- */
-export function isTerminalDoneReason(reason: DoneReason): boolean {
-  switch (reason) {
-    case "completed":
-      return false;
-    case "failed":
-    case "aborted":
-    case "budget_limited":
-    case "time_limited":
-    case "partially_succeeded":
-      return true;
-  }
-}
 
 // ── Agent 调用 ────────────────────────────────────────────────
 
@@ -249,8 +199,7 @@ export type {
 /**
  * 单次 agent 调用的结果（统一形态）。
  *
- * Engine 直接消费 SubprocessAgentRunner 返回值；callCache replay 时 worker
- * 取 parsedOutput ?? content（见 worker-script-builder.ts 消息处理）。
+ * Engine 直接消费 SubprocessAgentRunner 返回值；worker 取 parsedOutput ?? content。
  */
 export interface AgentResult { // oe-exempt:20261023:framework:执行结果载荷契约接口（自 orchestration/models 搬迁，单实现常态）
   content: string;

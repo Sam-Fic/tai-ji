@@ -5,7 +5,7 @@
  * - overlay 开关：**开合态 SSOT 已迁 core/domain/overlay（u-w1-core，唯一权威）**——
  * 本模块不再持有 overlayOpen / overlayCurrent 模块级 ref（已退役），开关/当前内容经
  * core 的 openOverlay / closeOverlay / getOverlayControlState 读写；本模块保留 DAG 缓存
- * （overlayDag / overlayDagError，设计 §7.1「DAG 缓存留 renderer」）。全局单例语义不变
+ * （overlaySkeleton / overlayDagError）。全局单例语义不变
  * （开新 run 切换内容，SearchModal 范式；split mode 下盖全屏、绑定发起 pane 的 session
  * ——D11⑤）。关闭只切 open 标志：事件流缓存归 workflowStore（D11② overlay 关闭不清）、
  * DAG 侧 runtime 按 runId 缓存（仅成功），本模块不持第二份数缓存（open 时无条件重新拉取，
@@ -16,9 +16,9 @@
  *   托盘行传 runId（零改动）、对话流 block 传 (scriptName, slug, sessionId)——反查动作
  *   （先 runId 精确匹配、后 (scriptName, slug) 匹配取最新；slug 缺失回落 name → 最新）
  *   在 findRun 单处执行（记录末条 = 最新）。
- * - DAG 通道接线（§3.1-5）：session.getWorkflowDag 拉取 + 两通道错误归一（结构化领域
+ * - 骨架通道接线：session.getWorkflowDag 拉取 + 两通道错误归一（结构化领域
  *   回执 code 透传 / RPC 通道错误 → 'channel'）+ 在途丢弃（settle 时活跃组合已切走则
- *   丢弃，对齐 store D11①）+ parse_failed 重试（失败不缓存故可重试）。
+ *   丢弃，对齐 store D11①）。[cleanup-legacy] 旧 DAG 蓝图缓存面退役——只保骨架与错误。
  * - session 删除关 overlay（D11⑤）：closeWorkflowVizOverlayForSession 供
  *   useSidebar.deleteSession 编排链经 SessionCleanupHooks.closeWorkflowOverlay 调用。
  * - overlay 一级 tab（scheduler 整合，2026-10-06 用户裁决；canvas 画布 tab，
@@ -27,7 +27,7 @@
  *   + 关闭任意通道复位 watch + SCHEDULER_MODAL_VIEW_ID 单源（ViewHost 分区键）。
  */
 import { ref, watch } from 'vue'
-import type { WorkflowAgentCall, WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
 import {
   bindWorkflowOverlayOpener,
   bindWorkflowRunLookup,
@@ -56,18 +56,14 @@ import type { WorkflowVizDagLoadError } from './types'
 
 // ── 模块级状态（DAG 缓存留 renderer；overlay 开合态 SSOT 在 core/domain/overlay）──────
 
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧ 2026-10-02）：overlay DAG 态槽
-/** DAG 蓝图（成功臂；null + dagError=null = 解析中）。 */
-export const overlayDag = ref<WorkflowDag | null>(null)
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧ 2026-10-02）：overlay DAG 错误槽
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧ 2026-10-02）：overlay 骨架错误槽
 /** DAG 不可得归一错误（null = 通道正常）。 */
 export const overlayDagError = ref<WorkflowVizDagLoadError | null>(null)
 // taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，补登 2026-12-12）：overlay 骨架槽
 /**
  * 静态骨架（[B12] 双层画布静态层数据源）：workflow2 run 的 getWorkflowDag reply
  * 附带字段（runtime readDag2 经共享 parseCallSiteSkeleton 解析——零否决权，parsed:false
- * 随骨架透出 parseError）；legacy record 路径的 reply 无该字段 = null（旧 DAG 渲染路径
- * 接管，清理枝删除）。
+ * 随骨架透出 parseError）；reply 无该字段 = null（错误提示接管）。
  */
 export const overlaySkeleton = ref<VizSkeleton | null>(null)
 
@@ -142,7 +138,6 @@ export function openWorkflowVizOverlay(sessionId: string, runId: string): void {
   if (!sessionId || !runId) return
   openOverlay({ kind: 'workflow', payload: { sessionId, runId } })
   overlayTab.value = 'runs'
-  overlayDag.value = null
   overlayDagError.value = null
   overlaySkeleton.value = null
   void loadDag(sessionId, runId)
@@ -193,24 +188,20 @@ export function closeWorkflowVizOverlayForSession(sessionId: string): void {
  * DAG 拉取执行体。错误二分归一（overlay/types.ts WorkflowVizDagLoadError）：
  * 结构化领域回执 code 透传（parse_failed/no_script_source/record_not_found/path_rejected）；
  * RPC 通道错误（reject）归一为 'channel'。在途丢弃：settle 时活跃组合已切走/关闭 → 丢弃
- * 写入（对齐 workflowStore D11①；本模块关闭不清 dag 态，重开同 run 会被 open 的重置覆盖）。
+ * 写入（对齐 workflowStore D11①；本模块关闭不清骨架态，重开同 run 会被 open 的重置覆盖）。
  */
 async function loadDag(sessionId: string, runId: string): Promise<void> {
   try {
     const reply = await sessionApi.getWorkflowDag(sessionId, runId)
     if (!isActive(sessionId, runId)) return
     if ('dag' in reply) {
-      overlayDag.value = reply.dag
       overlayDagError.value = null
-      // [B12] workflow2 reply 的附加骨架字段经形状守卫窄化（unknown → VizSkeleton，
-      // 禁 as；legacy reply 无该字段 = null → 旧 DAG 渲染路径接管）。
+      // workflow2 reply 的附加骨架字段经形状守卫窄化（unknown → VizSkeleton，禁 as）。
       const raw: unknown = reply
       const rawSkeleton = (raw as { skeleton?: unknown }).skeleton
       overlaySkeleton.value = isVizSkeleton(rawSkeleton) ? rawSkeleton : null
     } else {
-      // findings 仅 unsupported 臂携带（方言 lint 摘要），其余码不造键
-      const findings = 'findings' in reply ? reply.findings : undefined
-      overlayDagError.value = { code: reply.code, message: reply.message, findings }
+      overlayDagError.value = { code: reply.code, message: reply.message }
       overlaySkeleton.value = null
     }
   } catch (e) {
@@ -226,16 +217,6 @@ function isActive(sessionId: string, runId: string): boolean {
   const cur = getOverlayControlState().current
   return cur !== null && cur.kind === 'workflow'
     && cur.payload.sessionId === sessionId && cur.payload.runId === runId
-}
-
-/** parse_failed 重试（失败不缓存故可重试；重新拉取当前 run）。 */
-export function retryDagParse(): void {
-  const cur = getOverlayControlState().current
-  if (cur === null || cur.kind !== 'workflow') return
-  overlayDag.value = null
-  overlayDagError.value = null
-  overlaySkeleton.value = null
-  void loadDag(cur.payload.sessionId, cur.payload.runId)
 }
 
 // ── core 桥接装配（模块顶层，bindDrawerSessionId 同款先例）────────────────────

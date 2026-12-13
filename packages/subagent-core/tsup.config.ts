@@ -26,6 +26,9 @@ const mainConfig = defineConfig({
     // [W4] 引擎发现器语义子入口（runtime 冷启动回退链深路径消费：
     // session-records.ts → @zhushanwen/subagent-core/engine/engine-discovery-scan）
     'execution/engine/engine-discovery-scan': 'src/execution/engine/engine-discovery-scan.ts',
+    // [workflow-redesign] workflow2 语义子入口（extension workflow2 域 / 第三宿主
+    // 探针消费 @zhushanwen/subagent-core/workflow2——exports 子路径的 bundle 对应物）
+    'workflow2/index': 'src/workflow2/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -53,7 +56,7 @@ const mainConfig = defineConfig({
 // ── 档 2：自包含 CJS bundle（host-surface D2） ──────────────────
 // 产物 dist.bundle/index.cjs——给无 node_modules 解析范围的宿主 vendoring（zsw：
 // 插件目录整体复制，无依赖安装链，marketplace 副本/inline 加载双形态都要能直跑）。
-// 与档 1 的本质差异：档 1 的 dist 仍把 ajv/yaml/proper-lockfile 留作外部依赖
+// 与档 1 的本质差异：档 1 的 dist 仍把 ajv/yaml 留作外部依赖
 // （宿主有正常 node_modules 解析路径），档 2 noExternal 全部运行时依赖后单文件
 // 自包含——vendored 消费只认文件不认解析链。仅 cjs（zsw 是纯 CJS 宿主），
 // dts 刻意关闭：zsw 无 TS 消费方，类型由主包 dist 的 .d.cts 承载。
@@ -66,7 +69,7 @@ const bundleConfig = defineConfig({
   sourcemap: false,
   target: 'node20',
   // 全部运行时依赖内联：@zhushanwen/* 用前缀正则（未来新增 workspace 运行时
-  // 依赖自动跟随，不静默漏网）；ajv/yaml/proper-lockfile/acorn 逐名列出。node 内建
+  // 依赖自动跟随，不静默漏网）；ajv/yaml/acorn 逐名列出。node 内建
   // 模块（node: 前缀）不受 noExternal 影响，仍保持 external。
   // [HISTORICAL] 前缀正则原为 /^@taiji\//（extension-protocol/session-delivery
   // 2026-09-16 改发 @zhushanwen scope——npm 无 taiji org），随包名一并更新；
@@ -74,7 +77,7 @@ const bundleConfig = defineConfig({
   // buildOutboundChildEnv）由前缀正则覆盖，显式条目保留作冗余声明。
   // acorn：workflow-dag-parser（可视化 U1）的解析依赖，声明位置约束 = 只在
   // 本包声明（runtime 不声明，经 bundle inline 传递，设计 P2/U1）。
-  noExternal: [/^@zhushanwen\//, '@zhushanwen/subagent-engine-sdk', 'ajv', 'yaml', 'proper-lockfile', 'acorn'],
+  noExternal: [/^@zhushanwen\//, '@zhushanwen/subagent-engine-sdk', 'ajv', 'yaml', 'acorn'],
 })
 
 export default bundleOnly ? bundleConfig : mainConfig

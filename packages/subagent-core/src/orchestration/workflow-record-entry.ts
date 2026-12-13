@@ -24,8 +24,7 @@
  *   非 entry schema 面，runtime 解码链自有等价校验。
  */
 
-import type { DoneReason } from "./models/types.ts";
-import type { RunErrorCode, RunOutcome } from "./run-events.ts";
+import type { RunErrorCode, RunOutcome } from "../shared/run-vocabulary.ts";
 
 /**
  * 自描述 workflow record entry 的 customType。命名对齐 `subagent-record`
@@ -110,8 +109,8 @@ export interface WorkflowRecordSettledEntryData { // oe-exempt:20260929:framewor
    * runtime 读侧三态派生视图的消费方）。
    */
   status: "done" | "interrupted";
-  /** 终态原因（= DoneReason，run.state.reason 同源；interrupted 形态缺省）。 */
-  reason?: DoneReason;
+  /** 终态原因（reason 通道恒 string——DoneReason 词表已随 [cleanup-legacy] 退役）。 */
+  reason?: string;
   /** 终局形态（run-settled 帧 outcome 同源，与 reason 正交维度；interrupted 形态缺省——中断非终局）。 */
   outcome?: RunOutcome;
   /** 失败终局的结构化编码（done/cancelled/time_limited 缺省；interrupted 形态 = 中断来源标记）。 */

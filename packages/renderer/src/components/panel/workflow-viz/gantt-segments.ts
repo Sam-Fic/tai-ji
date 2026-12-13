@@ -26,8 +26,8 @@ import type {
 } from '@taiji/shared'
 
 // ── agent-settled outcome → 段收束态映射 ─────────────────────────────────────
-// agent-settled.outcome 协议值域 = done/failed/cancelled（time_limited 为 run 级、
-// shared/workflow.ts 注释明示）；time_limited 分支是值域外防御兜底，落失败色系——
+// agent-settled.outcome 协议值域 = done/failed/cancelled（run 级聚合形态经
+// partially_succeeded 防御臂 fail-visible）；default 臂为值域外防御兜底，落失败色系——
 // 不猜新语义，注释声明兜底性质。[subagent-observability §3.3.8] partially_succeeded
 // 是 run 级聚合形态（call 级实际值域三值，core run-vocabulary 注释明示）——到达即
 // 数据异常，fail-visible 抛出不静默渲染成败任一档。
@@ -36,12 +36,14 @@ function outcomeToSegmentState(outcome: WorkflowRunOutcome): WorkflowGanttSegmen
     case 'done':
       return 'done'
     case 'failed':
-    case 'time_limited':
       return 'failed'
     case 'cancelled':
       return 'cancelled'
     case 'partially_succeeded':
       throw new Error(`unreachable outcome: ${outcome} (run-level aggregate never appears on agent-settled frames)`)
+    default:
+      // 值域外防御兜底（退役词形态）：不猜新语义，落失败色系
+      return 'failed'
   }
 }
 

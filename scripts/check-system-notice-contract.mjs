@@ -94,7 +94,6 @@ const SITE_WINDOW = 24
  */
 const NON_CHAT_STREAM_ENTRY_TYPES = new Set([
   'goal:log', // goal 扩展调试日志（level/component/message 形，无读侧）
-  'workflow:log', // subagent-workflow 调试日志（同形，无读侧）
   'workflow2-tray:log', // workflow2 tray-widget 调试日志（getLogger('workflow2-tray') 派生，同 workflow:log 形，无读侧）
   'unified-hooks:tool-error', // 工具报错审计留痕（无代码消费方，人工检视）
   'rename-session', // 重命名 LLM 调用的用量记账（读侧 = runtime usage-stats，非对话流）
