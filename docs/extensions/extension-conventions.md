@@ -263,7 +263,7 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 
 ### 配置路径约定 [强制]
 
-所有扩展的磁盘配置文件统一放 `<agentDir>/config/<extension简名>-ext-config.json`。
+扩展的磁盘配置文件有两个合法配置面：**用户全局**（默认）放 `<agentDir>/config/<extension简名>-ext-config.json`；**项目级**（按需启用）放 `<项目根>/configs/`，见本节末「项目级配置」。
 
 - **命名 = `<extension简名>-ext-config.json`**（从 extension 名直接推导）：`permission-ext-config.json` / `scheduler-ext-config.json` / `rename-session-ext-config.json`
   - 后缀 `-ext-config` 与 config skill 名 `<简名>-ext-config` 对齐：skill（SKILL.md 指导文档）与它指导的配置文件（.json 数据）同名配对，agent 按 skill 名即可定位到配置文件，反之亦然
@@ -271,6 +271,12 @@ event handler（如 `tool_execution_end`）中向 LLM 注入提示词/通知消�
 - `<agentDir>` = pi 的 `getAgentDir()`（`PI_CODING_AGENT_DIR` 覆盖，默认 `~/.pi/agent`；taiji 隔离环境 `~/.taiji/agent`）
 - shared 库（如 quota-providers）的领域数据文件（providers.json / secrets.json / quota-cache.json）也放 `config/`，可用领域名（非包名）
 - 目录形态的配置（如 plan-templates/）不在此约定内
+
+**项目级配置（第二配置面，按需启用）**：语义随项目分发、由项目作者（非扩展安装者）维护的配置放项目面，路径形态 `<项目根>/configs/<extension简名>-ext-config.json`。项目根 = 从命令 cwd 向上定位的首个含 `pnpm-workspace.yaml` 或 `.git` 的祖先目录（`.git` 为文件（bare worktree 形态）或目录均算）。先例：`configs/base-tool-enhance.json`（base-tool-enhance 项目级 force-background 白名单；该先例文件名取包简名，无 `-ext-config` 后缀，后续扩展按标准形态命名）。约束：
+
+- **追加-only 信任边界 [强制]**：项目级文件只允许承载安全追加的数据条目（如白名单模式数组），禁止任何开关键——加载器不得从项目文件读开关，项目文件不得关闭内置行为或放宽限制；全部开关仍由用户全局配置唯一裁决
+- **与用户全局面的分工**：用户全局面持全部开关与个人偏好；项目面只承载「该项目特有、随仓库分发」的数据条目；两文件并存时的合并语义由各扩展定义并写入其 config skill（base-tool-enhance 合并序 = 内置 → 项目级 → 用户全局）
+- 项目面文件缺失 = 合法常态（可选配置，静默跳过）；项目文件损坏只降级项目面自身，不得波及用户全局配置的读取
 
 **历史路径迁移（session_start 运行时迁移，过渡性——一个 major 后去除）**：
 

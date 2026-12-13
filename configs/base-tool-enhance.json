@@ -1,5 +1,5 @@
 {
-  "_doc": "项目级 force-background 白名单（@zhushanwen/pi-base-tool-enhance）。加载器从命令 cwd 向上定位首个含 pnpm-workspace.yaml 或 .git 的祖先目录作为项目根，读取 <项目根>/configs/base-tool-enhance.json；只认 forceBackgroundPatterns（string[]），其余键（含本 _doc）忽略。每条正则由扩展强制前置命令位置锚定（行首或 ;/&&/||/|/换行之后，容忍 env 与 KEY=VAL 前缀），无需自带 ^；命中且非单文件测试运行即强制后台。逐条经长度上限与嵌套量词静态拒绝，非法条目丢弃不拖垮其余。本文件只允许追加白名单模式，禁止承载任何开关键。",
+  "_doc": "项目级 force-background 白名单（@zhushanwen/pi-base-tool-enhance）。加载器从命令 cwd 向上定位首个含 pnpm-workspace.yaml 或 .git 的祖先目录作为项目根，读取 <项目根>/configs/base-tool-enhance.json；只认 forceBackgroundPatterns（string[]），其余键（含本 _doc）忽略。每条正则由扩展强制前置命令位置锚定（行首或 ;/&&/||/|/换行之后，容忍 env 与 KEY=VAL 前缀），无需自带 ^；命中即强制后台（内置 test 组的单文件豁免不适用于本文件条目）。逐条经长度上限与嵌套量词静态拒绝，非法条目丢弃不拖垮其余。本文件只允许追加白名单模式，禁止承载任何开关键。",
   "forceBackgroundPatterns": [
     "(?:node|tsx)\\s+\\S*quality-gates\\.mjs\\b",
     "python3?\\s+\\S*coverage-gate\\.py\\b",
