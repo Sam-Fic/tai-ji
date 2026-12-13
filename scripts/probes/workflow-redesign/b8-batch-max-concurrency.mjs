@@ -194,7 +194,7 @@ try {
   }
 } catch (err) {
   process.stdout.write(`FATAL ${err && err.stack ? err.stack : String(err)}\n`)
-  results.push({ id: 'B8/fatal', ok: false })
+  obs('B8/fatal', false, String(err && err.message ? err.message : err))
 } finally {
   cleanup(dirs, cleanupMock)
 }
