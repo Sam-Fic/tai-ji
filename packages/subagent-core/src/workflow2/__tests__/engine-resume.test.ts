@@ -13,7 +13,7 @@
 // - I6 重放输入漂移 fail-fast failed(replay_mismatch) + 在途收敛（I4）
 // - 6 项前置校验拒绝零写入（args 不一致 / 模型不可用；journal 字节级无损）
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,9 @@ import { reduce } from "../domain/reduce.ts";
 import type { WorkflowRunEvent } from "../domain/types.ts";
 
 const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : "";
+
+/** 权限类用例在 root 下不成立（root 无视 mode 位）——与 journal-store-robustness 同口径。 */
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 // ── fake 端口（宿主派发边界） ────────────────────────────────────────────────────
 
@@ -280,5 +283,298 @@ return { a: a.value, b: b.value };
 			/model_not_available/,
 		);
 		expect(readFileSync(journalPath, "utf8")).toBe(bytesAtInterrupt);
+	});
+
+	it("结算一次性：并发双 abort 只落一条 run.settled（第二个调用共享同一结算）", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const gatePromise = new Promise<never>(() => {});
+		const { ports } = makePorts({
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				await gatePromise.catch(() => undefined);
+				return { ok: true, value: "late", rawText: "late", durationMs: 1 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-double-abort", `
+await agent({ prompt: "hold", name: "hold" });
+return { ok: true };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started")).toBeDefined();
+
+		const results = await Promise.allSettled([
+			engine.abortRun(rootSessionId, run.runId, "abort-1"),
+			engine.abortRun(rootSessionId, run.runId, "abort-2"),
+		]);
+		expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+		// 终局是一次性事件：双 abort 共享同一结算 promise，不移交二次 write
+		expect(readEvents(journalPath).filter((e) => e.type === "run.settled")).toHaveLength(1);
+		expect(reduce(readEvents(journalPath)).outcome).toBe("cancelled");
+	});
+
+	it("归属守卫：跨会话 statusView / interruptRun 都不得触达别人的活跃 run", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const otherSessionId = "wf2-engine-resume-other";
+		const gatePromise = new Promise<never>(() => {});
+		const { ports } = makePorts({
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				await gatePromise.catch(() => undefined);
+				return { ok: true, value: "late", rawText: "late", durationMs: 1 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-owner", `
+await agent({ prompt: "hold", name: "hold" });
+return { ok: true };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: { apiKey: "sk-LIVE" } });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started")).toBeDefined();
+
+		// 读越权：别人的会话目录里没有该 run 的 journal → 拒（不返回 A 的聚合）
+		expect(() => engine.statusView(otherSessionId, run.runId)).toThrow(/stream_corrupted/);
+		// 写越权：不得把 A 的 run 按被动中断处理
+		await expect(engine.interruptRun(otherSessionId, run.runId, "shutdown", "other session shutdown")).rejects.toThrow(
+			/stream_corrupted/,
+		);
+		expect(readEvents(journalPath).some((e) => e.type === "run.interrupted")).toBe(false);
+		expect(engine.statusView(rootSessionId, run.runId).summary.lifecycle).toBe("running");
+
+		await engine.abortRun(rootSessionId, run.runId, "owner abort");
+		expect(readEvents(journalPath).filter((e) => e.type === "run.settled")).toHaveLength(1);
+	});
+
+	it("回放依据缺失：resume 必须 fail-fast（replay_unavailable）且零写入，不得降级重派", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const gatePromise = new Promise<never>(() => {});
+		const big = "A".repeat(140_000);
+		const { ports } = makePorts({
+			big: async () => ({ ok: true, value: big, rawText: "big", durationMs: 3 }),
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				await gatePromise.catch(() => undefined);
+				return { ok: true, value: "late", rawText: "late", durationMs: 1 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-spill-missing", `
+await agent({ prompt: "big", name: "big" });
+await agent({ prompt: "hold", name: "hold" });
+return { ok: true };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started" && e.stepIndex === 1)).toBeDefined();
+		await engine.interruptRun(rootSessionId, run.runId, "crash", "spill probe interrupt");
+		const eventsAtInterrupt = readEvents(journalPath);
+		const spillRef = eventsAtInterrupt.find(
+			(e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled" && e.stepIndex === 0,
+		)?.spillRef;
+		expect(spillRef).toBeDefined();
+		rmSync(spillRef as string);
+
+		const bytesAtInterrupt = readFileSync(journalPath, "utf8");
+		// 缺回放依据 → 拒绝续跑（不重派、不二次落定）；journal 字节无损、run 仍 interrupted
+		await expect(engine.resumeRun({ rootSessionId, runId: run.runId })).rejects.toThrow(/replay_unavailable/);
+		expect(readFileSync(journalPath, "utf8")).toBe(bytesAtInterrupt);
+		expect(reduce(readEvents(journalPath)).lifecycle).toBe("interrupted");
+		expect(readEvents(journalPath).filter((e) => e.type === "step.settled" && e.stepIndex === 0)).toHaveLength(1);
+	});
+
+	it("I7 拒绝步骤可回放：resume 不重写 started、信封原样回放、run 收尾", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const gate = { open: true };
+		const gatePromise = new Promise<never>(() => {});
+		const { ports, dispatchLog } = makePorts({
+			worker: async () => ({ ok: true, value: "W", rawText: "W", memberRecordId: "member-worker", durationMs: 3 }),
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				if (gate.open) await gatePromise.catch(() => undefined);
+				return { ok: true, value: "H", rawText: "H", durationMs: 3 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-i7-resume", `
+const first = agent({ prompt: "v1", name: "worker", reuse: true });
+const clash = agent({ prompt: "v2", name: "worker", reuse: true });
+const r1 = await first;
+const r2 = await clash;
+await agent({ prompt: "hold", name: "hold" });
+return { secondError: r2.ok ? null : r2.error.code, first: r1.memberRecordId };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started" && e.stepIndex === 2)).toBeDefined();
+		await engine.interruptRun(rootSessionId, run.runId, "shutdown", "i7 probe interrupt");
+
+		gate.open = false;
+		await engine.resumeRun({ rootSessionId, runId: run.runId });
+		const settled = (await waitForEvent(journalPath, (e) => e.type === "run.settled")) as
+			| Extract<WorkflowRunEvent, { type: "run.settled" }>
+			| undefined;
+		expect(settled?.outcome).toBe("partially_succeeded");
+		// 回放保真：被拒步骤的回放信封与原信封同码（脚本再次看到 member_in_flight）
+		expect((settled?.result as { secondError: string }).secondError).toBe("member_in_flight");
+		// I5 单调：stepIndex 1 全程只有一条 step.started（重放不得重写派生判定的步骤）
+		expect(readEvents(journalPath).filter((e) => e.type === "step.started" && e.stepIndex === 1)).toHaveLength(1);
+		// 已落定步骤零重派；断点 hold 恰重派一次
+		expect(dispatchLog.filter((d) => d.name === "worker")).toHaveLength(1);
+		expect(dispatchLog.filter((d) => d.name === "hold")).toHaveLength(2);
+	});
+
+	it("resume 不重置 run 内硬帽：日志 200 条封顶、溢出 part 续写不复用", { timeout: 40_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const gate = { open: true };
+		const gatePromise = new Promise<never>(() => {});
+		const { ports } = makePorts({
+			big1: async () => ({ ok: true, value: "A".repeat(140_000), rawText: "big1", durationMs: 3 }),
+			big2: async () => ({ ok: true, value: "B".repeat(140_000), rawText: "big2", durationMs: 3 }),
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				if (gate.open) await gatePromise.catch(() => undefined);
+				return { ok: true, value: "H", rawText: "H", durationMs: 3 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-cap-continue", `
+for (let i = 0; i < 250; i++) log("first-" + i);
+const a = await agent({ prompt: "big1", name: "big1" });
+await agent({ prompt: "hold", name: "hold" });
+for (let i = 0; i < 250; i++) log("second-" + i);
+const b = await agent({ prompt: "big2", name: "big2" });
+return { a: a.value.length, b: b.value.length };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started" && e.stepIndex === 1)).toBeDefined();
+		await engine.interruptRun(rootSessionId, run.runId, "shutdown", "cap probe interrupt");
+
+		gate.open = false;
+		await engine.resumeRun({ rootSessionId, runId: run.runId });
+		expect(await waitForEvent(journalPath, (e) => e.type === "run.settled")).toBeDefined();
+
+		const events = readEvents(journalPath);
+		const logs = events.filter((e) => e.type === "run.logged");
+		// 单 run 硬帽 = 200 条 + 恰 1 条截断标记（不随 resume 轮次重置）
+		expect(logs.filter((e) => e.type === "run.logged" && e.truncated !== true)).toHaveLength(200);
+		expect(logs.filter((e) => e.type === "run.logged" && e.truncated === true)).toHaveLength(1);
+		// 溢出 part 续写：两个步骤的 spillRef 不同，步骤 0 的文件内容未被覆盖
+		const spillRefs = events
+			.filter((e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled" && e.spillRef !== undefined)
+			.map((e) => e.spillRef as string);
+		expect(spillRefs).toHaveLength(2);
+		expect(new Set(spillRefs).size).toBe(2);
+		expect((JSON.parse(readFileSync(spillRefs[0] as string, "utf8")) as string).startsWith("A")).toBe(true);
+	});
+
+	it("回显面脱敏接线：statusView 视图与终局通知遮凭据，磁盘 journal 保原文（回放/取证）", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-echo-root";
+		const SK = "sk-proj-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+		const PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBA7C4";
+		const base = makePorts({
+			s0: async () => ({ ok: true, value: { memberEcho: SK }, rawText: `raw:${SK}`, durationMs: 3 }),
+		});
+		const settlements: Array<{ content: string; details: Record<string, unknown> }> = [];
+		const ports: Workflow2EnginePorts = {
+			...base.ports,
+			deliverSettlement: (input) => settlements.push({ content: input.content, details: input.details }),
+		};
+		const engine = new Workflow2Engine(ports);
+		// 四种凭据形态同时经过四个回显通道：scriptSource / args / run.logged / step.settled.result。
+		const scriptPath = writeWorkflowScript(rig, "engine-echo", `
+log("arg apiKey=" + $ARGS.apiKey);
+log("pem=-----BEGIN PRIVATE KEY-----\\n${PEM_BODY}\\n-----END PRIVATE KEY-----");
+log("pw=password=Hunter2SuperSecret");
+await agent({ prompt: "token=" + $ARGS.apiKey, name: "s0" });
+return { terminated: "needs-human", note: ${JSON.stringify(SK)} };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: { apiKey: SK } });
+		const settled = (await waitForEvent(run.journalPath, (e) => e.type === "run.settled")) as
+			| Extract<WorkflowRunEvent, { type: "run.settled" }>
+			| undefined;
+		expect(settled?.outcome).toBe("done");
+
+		// 磁盘事实（回放依据 + 取证源）必须逐字原文：写路径禁脱敏
+		const journalRaw = readFileSync(run.journalPath, "utf8");
+		expect(journalRaw).toContain(SK);
+		expect(journalRaw).toContain(PEM_BODY);
+		expect(journalRaw).toContain("Hunter2SuperSecret");
+
+		// 回显面（模型/用户可见）：四通道全遮、结构与业务标签保留
+		const view = engine.statusView(rootSessionId, run.runId).view;
+		expect(view.spec.scriptSource).not.toContain(SK);
+		expect(view.spec.scriptSource).toContain("***REDACTED***");
+		expect(JSON.stringify(view.spec.args)).not.toContain(SK);
+		expect(view.spec.args.apiKey).toBe("***REDACTED***");
+		expect(JSON.stringify(view.logs)).not.toContain(PEM_BODY);
+		expect(JSON.stringify(view.logs)).toContain("BEGIN PRIVATE KEY");
+		expect(JSON.stringify(view.logs)).not.toContain("Hunter2SuperSecret");
+		expect(JSON.stringify(view.steps.get(0)?.result)).not.toContain(SK);
+
+		// 通知面（delivery-port 写入主会话 JSONL，跨会话持久）：正文标签语义保留、两处载荷全遮
+		expect(settlements).toHaveLength(1);
+		expect(settlements[0]?.content).toContain("[script: terminated=needs-human]");
+		expect(settlements[0]?.content).not.toContain(SK);
+		expect(String(settlements[0]?.details.resultSummary)).not.toContain(SK);
+	});
+
+	it("回放依据完整性：spill 被改写 / 非普通文件 → resume fail-fast（replay_unavailable）零写入", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-resume-root";
+		const gatePromise = new Promise<never>(() => {});
+		const { ports } = makePorts({
+			big: async () => ({ ok: true, value: "A".repeat(140_000), rawText: "big", durationMs: 3 }),
+			hold: async (call) => {
+				if (call.signal.aborted) return { ok: false, error: { code: "aborted", message: "aborted" }, durationMs: 1 };
+				await gatePromise.catch(() => undefined);
+				return { ok: true, value: "late", rawText: "late", durationMs: 1 };
+			},
+		});
+		const engine = new Workflow2Engine(ports);
+		const scriptPath = writeWorkflowScript(rig, "engine-spill-integrity", `
+await agent({ prompt: "big", name: "big" });
+await agent({ prompt: "hold", name: "hold" });
+return { ok: true };
+`);
+		const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+		const journalPath = run.journalPath;
+		expect(await waitForEvent(journalPath, (e) => e.type === "step.started" && e.stepIndex === 1)).toBeDefined();
+		await engine.interruptRun(rootSessionId, run.runId, "shutdown", "spill integrity probe interrupt");
+		const spillRef = readEvents(journalPath).find(
+			(e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled" && e.stepIndex === 0,
+		)?.spillRef as string;
+		const bytesAtInterrupt = readFileSync(journalPath, "utf8");
+
+		// (a) 合法通道改写回放依据（备份/迁移/其它进程都这么写）：摘要不符即拒，不拿去回放
+		const original = readFileSync(spillRef, "utf8");
+		writeFileSync(spillRef, original.replace("A", "B"));
+		await expect(engine.resumeRun({ rootSessionId, runId: run.runId })).rejects.toThrow(/replay_unavailable/);
+		await expect(engine.resumeRun({ rootSessionId, runId: run.runId })).rejects.toThrow(/integrity mismatch/);
+		expect(readFileSync(journalPath, "utf8")).toBe(bytesAtInterrupt);
+
+		// (b) 依据被换成非普通文件（FIFO/目录/设备）：常规文件前置即拒，不进入会永久阻塞的读取面
+		rmSync(spillRef);
+		mkdirSync(spillRef);
+		await expect(engine.resumeRun({ rootSessionId, runId: run.runId })).rejects.toThrow(/not a regular file/);
+		expect(readFileSync(journalPath, "utf8")).toBe(bytesAtInterrupt);
+		expect(reduce(readEvents(journalPath)).lifecycle).toBe("interrupted");
+	});
+
+	it.skipIf(IS_ROOT)("listSummaries：runs 目录不可读 → data_dir_unhealthy（不吞成空清单）", { timeout: 30_000 }, async () => {
+		const rootSessionId = "wf2-engine-summary-root";
+		const engine = new Workflow2Engine(makePorts({}).ports);
+		// 目录从未落盘 = 无 run（不是故障）：ENOENT 不等于不可读
+		expect(engine.listSummaries(rootSessionId)).toEqual([]);
+		const runsDir = join(rig, "ext-sessions", rootSessionId, "workflow", "runs");
+		mkdirSync(runsDir, { recursive: true });
+		expect(engine.listSummaries(rootSessionId)).toEqual([]);
+		chmodSync(runsDir, 0o000);
+		try {
+			expect(() => engine.listSummaries(rootSessionId)).toThrow(/data_dir_unhealthy/);
+		} finally {
+			chmodSync(runsDir, 0o755);
+		}
 	});
 });

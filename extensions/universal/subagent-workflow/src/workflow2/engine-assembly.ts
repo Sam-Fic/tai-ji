@@ -16,11 +16,10 @@ import {
 	PENDING_REVIVE_EPOCH_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	WORKFLOW_RESULT_CUSTOM_TYPE,
-	mapReasonToStatus,
 } from "@zhushanwen/extension-protocol";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { assertModelInCatalog, configureCore, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
+import { GLOBAL_SLOT_KEYS, assertModelInCatalog, configureCore, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
 import type { AgentStepOpts, StepDispatchResult, Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
 import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
@@ -81,17 +80,64 @@ export type Workflow2Assembly = {
 	rootSessionId: string | undefined;
 }
 
-/** 当前装配（模块级单槽；factory 每次重跑覆盖——reload 后新 pi 新装配）。 */
-let current: Workflow2Assembly | undefined;
+/**
+ * 进程级装配槽。
+ *
+ * 为什么不能放模块级变量：pi 的 extension loader 用 `createJiti(..., {moduleCache:false})`
+ * 且 `reload()` 先 `clearExtensionCache()`——reload 后本模块会被整体重新求值（实测：jiti
+ * 对 .ts/.js 均不复用上一世代模块实例，模块级 `let` 归零）。若装配态住模块级，reload 会
+ * new 出第二个 Workflow2Engine，而旧引擎的在途 run 只存在于旧实例内存表 → 新控制面 abort
+ * 报 `run_already_running`（"running in another process"）、activeRunIds 为空使
+ * session_shutdown/session_tree 扫不到它、磁盘路径建第二个写者与旧 seq 相撞 → journal
+ * 永久 stream_corrupted 且从 status 列表消失。引擎与 journal 单写者一一对应，因此装配态
+ * 必须挂 Symbol.for 槽跨模块世代存活（同一进程只允许一个引擎实例）。
+ */
+const PROCESS_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly);
+
+/**
+ * 当前模块世代的宿主钩子（reload 后由新世代覆盖，旧引擎经槽取用）。
+ *
+ * 端口闭包由创建引擎的那个模块世代持有；reload 后新世代的 `tray-widget` 模块有自己的
+ * `trayCtx`/推送实现。经槽转发而不是闭包直取，保证旧引擎的在途事件仍推进新世代的托盘，
+ * 不会用已失效的旧 ctx 推送（那会静默停更）。
+ */
+type Workflow2HostHooks = {
+	scheduleTrayPush: () => void;
+};
+
+type Workflow2ProcessSlot = {
+	assembly: Workflow2Assembly | undefined;
+	pi: ExtensionAPI | undefined;
+	hooks: Workflow2HostHooks | undefined;
+};
+
+/** 槽形状守卫（跨模块世代读 globalThis 时不做无校验断言）。 */
+function isProcessSlot(value: unknown): value is Workflow2ProcessSlot {
+	return typeof value === "object" && value !== null && "assembly" in value;
+}
+
+function processSlot(): Workflow2ProcessSlot {
+	const existing: unknown = Reflect.get(globalThis, PROCESS_SLOT_KEY);
+	if (isProcessSlot(existing)) return existing;
+	const slot: Workflow2ProcessSlot = { assembly: undefined, pi: undefined, hooks: undefined };
+	Reflect.set(globalThis, PROCESS_SLOT_KEY, slot);
+	return slot;
+}
+
+/** 测试重置（vitest 同进程多用例；生产不得调用）。 */
+export function _resetWorkflow2AssemblyForTest(): void {
+	Reflect.set(globalThis, PROCESS_SLOT_KEY, undefined);
+}
 
 /** 取当前装配（未装配 = 工具/命令不可达，给可操作错误）。 */
 export function getWorkflow2Assembly(): Workflow2Assembly {
-	if (current === undefined) {
+	const assembly = processSlot().assembly;
+	if (assembly === undefined) {
 		throw new Error(
 			"[workflow2] engine not assembled yet (before session_start). Recovery: wait for session start or restart the extension.",
 		);
 	}
-	return current;
+	return assembly;
 }
 
 /** pi 句柄 stale 防御的 best-effort 执行（旧装配对已替换 session 的触碰留痕不冒泡）。 */
@@ -107,6 +153,10 @@ function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: Ext
 
 /**
  * 装配 workflow2 引擎（factory 期调用；session_start 时绑定 rootSessionId）。
+ *
+ * 进程内幂等：factory 重跑（pi extension reload）复用槽里的既有引擎实例，不 new 第二个
+ * （根因与槽的存在理由见 PROCESS_SLOT_KEY 注释）。rootSessionId 由
+ * bindWorkflow2Factory 清空、session_start 重绑（api.md reload 活体接管语义）。
  */
 export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	// HostServices 宿主装配（与旧域 index.ts 同款单点）：workflow2 独立装载形态
@@ -115,6 +165,15 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	// （断言判据与 pi-host 白名单是同一契约两端）。configureCore 覆盖式写入，
 	// reload/factory 重跑语义不变；两入口互斥装载无覆盖冲突。
 	configureCore(createPiHostServices());
+	const slot = processSlot();
+	// 本世代钩子先登记：即使复用旧引擎，后续端口边沿也推到本世代的托盘模块。
+	slot.hooks = { scheduleTrayPush: () => scheduleWorkflow2TrayPush() };
+	if (slot.assembly !== undefined) {
+		logger.debug("[workflow2] factory rerun: reusing the in-process engine (in-flight runs stay controllable)", {
+			activeRuns: slot.assembly.rootSessionId === undefined ? "unbound" : slot.assembly.engine.activeRunIds(slot.assembly.rootSessionId).length,
+		});
+		return slot.assembly.engine;
+	}
 	const ports: Workflow2EnginePorts = {
 		workspace: process.cwd(),
 		log: (level, message, data) => {
@@ -155,7 +214,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			assertModelInCatalog(model, modelService.getModelRegistry(), { source: "workflow2 model override" });
 		},
 		registerPending({ id, name, reviveEpoch }) {
-			withPi(piRef, "pending:register", (active) => {
+			withPi(slot.pi, "pending:register", (active) => {
 				active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
 					id,
 					type: "workflow",
@@ -165,11 +224,11 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			});
 		},
 		unregisterPending(id, reason) {
-			withPi(piRef, "pending:unregister emit", (active) => {
+			// 单写者：与 registerPending 对称，本端口只发事件，落盘归 pending-notifications
+			// 的 PENDING_UNREGISTER 监听器（它同时做 id 活跃性判重与 reason→status 映射）。
+			// 本处再 appendEntry 会与监听器各写一条同形条目（历史 07-A4 实测重复）。
+			withPi(slot.pi, "pending:unregister emit", (active) => {
 				active.events.emit(PENDING_UNREGISTER_ENTRY_TYPE, { id, reason });
-			});
-			withPi(piRef, "pending:unregister appendEntry", (active) => {
-				active.appendEntry(PENDING_UNREGISTER_ENTRY_TYPE, { id, reason, status: mapReasonToStatus(reason) });
 			});
 		},
 		deliverSettlement({ runId, outcome, content, details }) {
@@ -204,51 +263,53 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 		},
 	};
 	const engine = new Workflow2Engine(ports);
-	current = { engine, rootSessionId: undefined };
+	slot.assembly = { engine, rootSessionId: undefined };
 	// [B11 托盘边沿束] 进程内事件边沿 → 托盘重推（queueMicrotask 合并；零定时器零轮询）：
 	// dispatchStep 回执（步骤落定邻近帧）/ pending register·unregister（run 创建/终局）/
-	// deliverSettlement（终局通知投递）。包装不改变端口语义，只附加调度。
+	// deliverSettlement（终局通知投递）。包装不改变端口语义，只附加调度；
+	// 推进入口经槽取当前世代（见 Workflow2HostHooks 注释）。
+	const trayPush = (): void => {
+		slot.hooks?.scheduleTrayPush();
+	};
 	const originalDispatch = ports.dispatchStep.bind(ports);
 	ports.dispatchStep = async (input) => {
 		try {
 			return await originalDispatch(input);
 		} finally {
-			scheduleWorkflow2TrayPush();
+			trayPush();
 		}
 	};
 	const originalRegister = ports.registerPending.bind(ports);
 	ports.registerPending = (input) => {
-		scheduleWorkflow2TrayPush();
+		trayPush();
 		originalRegister(input);
 	};
 	const originalUnregister = ports.unregisterPending.bind(ports);
 	ports.unregisterPending = (id, reason) => {
-		scheduleWorkflow2TrayPush();
+		trayPush();
 		originalUnregister(id, reason);
 	};
 	const originalDeliver = ports.deliverSettlement.bind(ports);
 	ports.deliverSettlement = (input) => {
-		scheduleWorkflow2TrayPush();
+		trayPush();
 		originalDeliver(input);
 	};
 	return engine;
 }
 
-/** factory 期捕获的 pi 句柄（volatile；reload 后 factory 重跑覆盖）。 */
-let piRef: ExtensionAPI | undefined;
-
 /** factory 期绑定 pi 句柄与装配（index.ts 唯一调用点）。 */
 export function bindWorkflow2Factory(pi: ExtensionAPI, engine: Workflow2Engine): void {
-	piRef = pi;
-	const assembly = current;
-	if (assembly !== undefined && assembly.engine === engine) {
-		assembly.rootSessionId = undefined;
+	const slot = processSlot();
+	slot.pi = pi;
+	// reload 后 session_start 会重绑；清空期间工具/命令 fail-fast（api.md 语义）。
+	if (slot.assembly !== undefined && slot.assembly.engine === engine) {
+		slot.assembly.rootSessionId = undefined;
 	}
 }
 
 /** session_start 绑定 rootSessionId（事件处理器调用）。 */
 export function bindRootSessionId(ctx: ExtensionContext): void {
-	const assembly = current;
+	const assembly = processSlot().assembly;
 	if (assembly !== undefined) {
 		assembly.rootSessionId = ctx.sessionManager.getSessionId();
 	}

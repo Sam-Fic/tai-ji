@@ -34,7 +34,7 @@ describe("WORKFLOW_RUN_MACHINE 转移表（design.md 8 条）", () => {
 	});
 
 	it("6. interrupted + run.resumed → running（续跑）", () => {
-		expect(transitionLifecycle("interrupted", { type: "run.resumed", host: "pid-1", replayCount: 0, redispatchCount: 0 })).toBe("running");
+		expect(transitionLifecycle("interrupted", { type: "run.resumed", host: "pid-1", replayCount: 0 })).toBe("running");
 	});
 
 	it("7. interrupted + run.settled(cancelled) → terminal（显式作废，guard 放行）", () => {
@@ -62,7 +62,7 @@ describe("WORKFLOW_RUN_MACHINE 转移表（design.md 8 条）", () => {
 	});
 
 	it("running 拒重复续跑（run.resumed 表外——重复 resume 拒）", () => {
-		expect(() => transitionLifecycle("running", { type: "run.resumed", host: "pid-1", replayCount: 0, redispatchCount: 0 })).toThrow(IllegalTransitionError);
+		expect(() => transitionLifecycle("running", { type: "run.resumed", host: "pid-1", replayCount: 0 })).toThrow(IllegalTransitionError);
 	});
 
 	it("interrupted + run.settled 非 cancelled → guard 落败（非法转移）", () => {

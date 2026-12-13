@@ -15,16 +15,38 @@
  *
  * ADR-0190：零墙钟超时、零判死、零自动重试恢复——worker 异常退出按事实收敛
  * failed，在途步骤由 run.settled 原子收敛 cancelled；挂死由用户手动停止。
+ *
+ * 回显面与回放依据（两条面必须分治，见 storage/redact.ts 头注）：
+ * - 磁盘事实（journal / spill）永远是原文：回放保真（I6）要求逐字重建脚本见过的历史，
+ *   事后取证也要求原文。脱敏只发生在模型/用户可见回显面——`statusView` 的返回视图、
+ *   终局通知正文与 details（经 delivery-port 写入主会话 JSONL，跨会话持久）。
+ * - 回放依据必须校验（`readSpillResult`：常规文件前置 + sha256）：spill 落在会话
+ *   artifacts 目录里，用户/备份/迁移/其它进程都能合法改写它，裸读等于允许事后篡改
+ *   历史步骤结果——脚本据此算出的终局会静默切到错误值（实测同 run 两 epoch 两值）。
+ *
+ * 单写者约束（本文件全部写路径的唯一主线，加任何写代码前先对照）：
+ * **权威 journal 只能有一条写路径、seq 只由单一写者分配、结算是一次性事件。**
+ *  - 进程内活跃 run（running / interrupted 在内存表内）：`runtime.writer` 的串行链
+ *    独享 seq；
+ *  - 非活跃 run（跨进程 / 进程重启后）：`editJournal` = 进程内按 runId 排队 +
+ *    `acquireLockSync` 跨进程互斥，且**锁内重读** journal 后才分配 seq（锁外读到的
+ *    事件数一律作废，拿它算 seq 就是两个写者撞同一 seq）；
+ *  - 结算：`runtime.settling` 闸门在**任何 await 之前**同步置位，先落权威事实
+ *    （run.settled / run.interrupted）再尽力清理在途派发——取消语义不等待被取消
+ *    对象回执（挂死的下游永不回执，等待即把用户的收终权交给对端）；
+ *  - 派生判定不是新步骤：I7 的 member_in_flight 拒绝在重放期必须按历史回放，
+ *    不能为同一 stepIndex 再落一条 step.started。
+ * 违反任一条 = 同 seq 双写 / 同一步骤二次落定 → reduce 永久 stream_corrupted。
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 import Ajv, { type ValidateFunction } from "ajv";
 
 import { resolvePiWorkflowRunsDir } from "../../execution/assembly/workflow-state-root.ts";
 import { canonicalJsonHash } from "../../shared/canonical-json.ts";
 import { parseResourceMeta } from "../../shared/meta-parser.ts";
-import { acquireLock } from "../../shared/file-lock.ts";
+import { acquireLockSync } from "../../shared/file-lock.ts";
 import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type RunOutcome, type StepOutcomeEnvelope, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId, isWorkflowRunId } from "../domain/ids.ts";
 import { applyEvent, reduce } from "../domain/reduce.ts";
@@ -40,8 +62,9 @@ import {
 } from "../domain/script-outcome.ts";
 import { checkScriptStaticSafety } from "../sandbox/static-check.ts";
 import { WorkflowWorkerHost, type WorkerOutboundMessage } from "../sandbox/worker-host.ts";
-import { JournalWriter, readJournalEvents, type PendingEvent } from "../storage/journal-store.ts";
-import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
+import { JournalWriter, readJournalEvents, readSpillResult, type PendingEvent } from "../storage/journal-store.ts";
+import { redactForEcho, redactRunViewEcho, redactSecrets } from "../storage/redact.ts";
+import { SpillWriter, maxSpilledPart, runArtifactsDir } from "../storage/spill.ts";
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { Workflow2Error } from "./errors.ts";
 import { ReplaySettleOrder } from "./replay-order.ts";
@@ -81,8 +104,6 @@ type RunRuntime = {
 	/** 写侧日志计数（MAX_RUN_LOG_EVENTS 硬帽；截断标记只写一次）。 */
 	logCount: number;
 	logTruncated: boolean;
-	/** 终局通知已投递（幂等窗口；I9 恰一条）。 */
-	notified: boolean;
 	/** 回放顺序闸（仅 resume 存在）。 */
 	replay: ReplaySettleOrder | undefined;
 	/** 静态骨架绑定器（callSiteId 三要素绑定）。 */
@@ -91,8 +112,26 @@ type RunRuntime = {
 	scriptFinished: boolean;
 	/** 中止窗口标志（abort/interrupt 已广播）：派发回执不再落 step.settled，交 run.settled 的 I4 原子收敛为 cancelled。 */
 	aborting: boolean;
-	/** 派发在途集合（settle 前等待收尾）。 */
-	inFlight: Set<Promise<void>>;}
+	/** 结算闸门（一次性事件）：同步置位后并发调用共享同一 promise，第二个 abort 不会各落一条 run.settled。 */
+	settling: Promise<void> | undefined;
+}
+
+/** 非活跃 run 的写闸门上下文（`editJournal` 提供；seq 分配只在 `append` 内）。 */
+type JournalEditContext = {
+	/** 锁内重读的折叠视图（一切判定基准；锁外读到的状态作废）。 */
+	readonly view: WorkflowRun;
+	/** 锁内 seq 唯一分配点（写入后同步推进上下文视图）。 */
+	append: (event: PendingEvent) => Promise<void>;
+}
+
+/** 续跑期 createRuntime 的历史进度（从权威 journal 推导，不由调用方自报）。 */
+type RuntimeHistory = {
+	/** 已落盘的最高 spill part（续写而非重开）。 */
+	spillPart?: number;
+	/** 按 run 累计的已写日志条数（硬帽不随 resume 轮次重置）。 */
+	logCount?: number;
+	logTruncated?: boolean;
+}
 
 /** startRun 入参（脚本读取与 meta/args/静态校验在引擎内单点执行）。 */
 export type StartRunInput = {
@@ -128,6 +167,8 @@ export class Workflow2Engine {
 	private readonly runs = new Map<string, RunRuntime>();
 	/** resume 进程内互斥（api.md：先查进程内 Set，再取文件锁）。 */
 	private readonly resuming = new Set<string>();
+	/** 每 run 的进程内写队列（非活跃 run 写门的排队面；存在即该 run 尚有排队写者）。 */
+	private readonly writeChains = new Map<string, Promise<void>>();
 	private readonly ports: Workflow2EnginePorts;
 	private healthy = true;
 
@@ -232,13 +273,27 @@ export class Workflow2Engine {
 			throw new Workflow2Error("run_already_running", `run ${input.runId} is already resuming in this process`);
 		}
 		this.resuming.add(input.runId);
+		try {
+			// 进程内也排队：resume 与 setModel/abortRun/interruptRun 的磁盘分支争同一
+			// journal，两头各自「先读、后写」就是两个写者（seq 撞车）。
+			return await this.serializeRun(input.runId, () => this.resumeCriticalSection(input));
+		} finally {
+			this.resuming.delete(input.runId);
+		}
+	}
+
+	/**
+	 * resume 临界区（持跨进程锁 + 进程内排队）：只读校验 → 事件写 → worker 启动。
+	 * 任一校验失败均零事件写入（journal 字节无损，run 保持 interrupted）。
+	 */
+	private async resumeCriticalSection(input: ResumeRunInput): Promise<{ runId: string }> {
+		const path = this.journalPath(input.rootSessionId, input.runId);
 		let lockRelease: (() => void) | undefined;
 		try {
-			const path = this.journalPath(input.rootSessionId, input.runId);
 			try {
-				// 锁目录 = <runId>.jsonl.lock（api.md 存储节；acquireLock 自追加 .lock 后缀，
+				// 锁目录 = <runId>.jsonl.lock（api.md 存储节；acquireLock* 自追加 .lock 后缀，
 				// 传 journal 路径本身，不预拼后缀——双重后缀会偏离锁路径契约）。
-				lockRelease = await acquireLock(path);
+				lockRelease = acquireLockSync(path);
 			} catch (err) {
 				if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ELOCKED") {
 					throw new Workflow2Error("lock_held", `resume lock held by another process for ${input.runId}; retry after the holder finishes`);
@@ -270,6 +325,42 @@ export class Workflow2Engine {
 			}
 			if (input.model !== undefined) this.ports.assertModelAvailable(input.model);
 
+			// 回放集（I6）：历史已落定步骤按首次落定序释放（I5/I6），溢出步骤结果
+			// 从 spill 文件重建信封（回放保真）。回放依据缺失必须在写盘前拒绝：
+			// 缺少信封的步骤会从回放集里消失、被当成断点重派，落定后向同一 stepIndex
+			// 追加第二条 step.settled——权威 journal 永久不可读。故 fail-fast。
+			const settledIndexes = events.filter((e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled").map((e) => e.stepIndex);
+			const envelopes = new Map<number, StepOutcomeEnvelope>();
+			const unavailable: string[] = [];
+			// 相对 spillRef 的解析锚（会话树搬迁后指针按目录展开；历史 journal 写绝对路径）。
+			const artifactsDir = runArtifactsDir(input.rootSessionId);
+			for (const [index, step] of view.steps) {
+				if (step.status === "running") continue; // 断点：重派，无回放信封
+				const restored =
+					step.result !== undefined
+						? { envelope: step.result }
+						: step.spillRef !== undefined
+							? restoreSpilledEnvelope(step.spillRef, step, artifactsDir)
+							: { reason: "inline result missing (no result and no spillRef in the settled event)" };
+				if (!("envelope" in restored)) {
+					// 原因必须透出（缺文件 / 非普通文件 / 摘要不符 → 对应不同恢复动作），
+					// 否则用户只能看到「回放依据失效」而不知道要修哪个文件。
+					unavailable.push(`step ${index}: ${restored.reason}`);
+					continue;
+				}
+				envelopes.set(index, restored.envelope);
+			}
+			if (unavailable.length > 0) {
+				throw new Workflow2Error(
+					"stream_corrupted",
+					`replay_unavailable: ${input.runId} cannot be resumed — the replay basis of settled steps is gone (${unavailable.join("; ")}). The journal was left untouched and the run stays interrupted; recovery: /workflows abort ${input.runId} if the run is no longer needed.`,
+				);
+			}
+
+			// 历史进度从权威 journal 推导（续跑不得重置 run 内硬帽与溢出 part）。
+			const logProgress = logProgressOf(events);
+			const spillPart = maxSpilledPart(input.runId, spillRefsOf(events));
+
 			// 校验全过：落 model.overridden（如传）+ run.resumed，补登 revive pending。
 			const writer = new JournalWriter(path, events.length + 1);
 			let live = view;
@@ -293,30 +384,19 @@ export class Workflow2Engine {
 					thinkingLevel: input.thinkingLevel,
 				});
 			}
-			const settledIndexes = events
-				.filter((e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled")
-				.map((e) => e.stepIndex);
-			await append({ type: "run.resumed", host: `pid-${process.pid}`, replayCount: settledIndexes.length, redispatchCount: 0 });
+			await append({ type: "run.resumed", host: `pid-${process.pid}`, replayCount: settledIndexes.length });
 			this.ports.registerPending({ id: input.runId, name: view.spec.workflowName, reviveEpoch: true });
 
-			const runtime = this.createRuntime(input.runId, input.rootSessionId, path, writer, live, firstFrame.scriptSource);
-			// 回放集：历史已落定步骤按首次落定序释放（I5/I6）；溢出步骤结果从 spill
-			// 文件重建信封（回放保真）。
-			const envelopes = new Map<number, StepOutcomeEnvelope>();
-			for (const [index, step] of live.steps) {
-				if (step.result !== undefined) {
-					envelopes.set(index, step.result);
-				} else if (step.spillRef !== undefined) {
-					const restored = restoreSpilledEnvelope(step.spillRef, step);
-					if (restored !== undefined) envelopes.set(index, restored);
-				}
-			}
+			const runtime = this.createRuntime(input.runId, input.rootSessionId, path, writer, live, firstFrame.scriptSource, {
+				spillPart,
+				logCount: logProgress.count,
+				logTruncated: logProgress.truncated,
+			});
 			runtime.replay = new ReplaySettleOrder(settledIndexes, envelopes);
 			this.launchWorker(runtime, firstFrame.args, firstFrame.scriptSource, input.model, input.thinkingLevel);
 			// 临界区结束（校验 + 事件写 + worker 已启动）：释放文件锁（稳态 0 锁）。
 			return { runId: input.runId };
 		} finally {
-			this.resuming.delete(input.runId);
 			lockRelease?.();
 		}
 	}
@@ -329,60 +409,87 @@ export class Workflow2Engine {
 			if (runtime.view.lifecycle === "terminal") {
 				throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
 			}
+			// running：广播中止后结清；interrupted（本进程内暂停）：直接结清（UC-18）。
+			// 两条边共用一个一次性结算闸门（settleRun）。
 			if (runtime.view.lifecycle === "running") {
 				runtime.aborting = true;
 				runtime.dispatchAbort.abort(reason);
 				runtime.worker?.abortBroadcast(reason);
-				void runtime.worker?.terminate();
-				await this.settleRun(runtime, "cancelled", { error: reason });
-				return;
 			}
-			// interrupted（本进程内暂停）：直接结清（UC-18）。
 			await this.settleRun(runtime, "cancelled", { error: reason });
 			return;
 		}
-		// 非活跃（跨进程 / 重启后）：读盘分诊。
-		assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
-		const { events, view } = this.strictRead(this.journalPath(rootSessionId, runId), runId);
-		if (view.lifecycle === "terminal") {
-			throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
-		}
-		if (view.lifecycle === "running") {
-			throw new Workflow2Error("run_already_running", `run ${runId} is running in another process; stop it there first`);
-		}
-		// 磁盘 interrupted：直接合法边转 terminal(cancelled)（UC-18 跨进程形态）。
-		const writer = new JournalWriter(this.journalPath(rootSessionId, runId), events.length + 1);
-		await writer.append({ type: "run.settled", outcome: "cancelled", error: reason });
-		await writer.flush();
+		// 非活跃（跨进程 / 重启后）：锁内读盘分诊 + 锁内分配 seq（否则两个调用方各读到
+		// 同一事件数 → 同 seq 双写，journal 永久 stream_corrupted 而两次调用都成功）。
+		const settledView = await this.editJournal(rootSessionId, runId, async (ctx) => {
+			if (ctx.view.lifecycle === "terminal") {
+				throw new Workflow2Error("already_terminal", `run ${runId} already terminal`);
+			}
+			if (ctx.view.lifecycle === "running") {
+				throw new Workflow2Error("run_already_running", `run ${runId} is running in another process; stop it there first`);
+			}
+			// 磁盘 interrupted：直接合法边转 terminal(cancelled)（UC-18 跨进程形态）。
+			await ctx.append({ type: "run.settled", outcome: "cancelled", error: reason });
+		});
 		this.ports.unregisterPending(runId, "workflow:cancelled");
-		this.deliverSettlementOf(view, "cancelled", view.settlement?.result);
+		this.deliverSettlementOf(settledView, "cancelled", settledView.settlement?.result);
 	}
 
 	/** 被动中断（shutdown / session_tree / 崩溃收编）：run.interrupted，不发通知。 */
 	async interruptRun(rootSessionId: string, runId: string, cause: "shutdown" | "crash" | "startup_sweep", reason: string): Promise<void> {
 		const runtime = this.runs.get(runId);
-		if (runtime !== undefined) {
+		// 归属守卫（与 abortRun/setModel 同判据）：跨会话调用不得中断别人的在途 run，
+		// 不匹配则按磁盘分支处理（别人的会话目录里没有它的 journal，读面自然拒绝）。
+		if (runtime !== undefined && runtime.rootSessionId === rootSessionId) {
 			if (runtime.view.lifecycle !== "running") return;
 			runtime.aborting = true;
 			runtime.dispatchAbort.abort(reason);
-			runtime.worker?.abortBroadcast(reason);
-			void runtime.worker?.terminate();
+			const worker = runtime.worker;
+			runtime.worker = undefined;
+			worker?.abortBroadcast(reason);
+			void worker?.terminate();
 			await this.appendAndSync(runtime, { type: "run.interrupted", cause, reason });
 			return;
 		}
-		// 非活跃：磁盘补写（startup sweep 收编链；幂等——已非 running 不动）。
-		const path = this.journalPath(rootSessionId, runId);
-		const { events, view } = this.strictRead(path, runId);
-		if (view.lifecycle !== "running") return;
-		const writer = new JournalWriter(path, events.length + 1);
-		await writer.append({ type: "run.interrupted", cause, reason });
-		await writer.flush();
+		// 非活跃：锁内读盘分诊 + 锁内分配 seq（startup sweep 收编链；幂等——已非 running 不动）。
+		await this.editJournal(rootSessionId, runId, async (ctx) => {
+			if (ctx.view.lifecycle !== "running") return;
+			await ctx.append({ type: "run.interrupted", cause, reason });
+		});
 	}
 
-	/** 终局结算（I4 收敛 + 注销 pending + 单条通知；terminal 幂等早退）。 */
+	/**
+	 * 终局结算（I4 收敛 + 注销 pending + 单条通知）。
+	 *
+	 * 结算是一次性事件：`settling` 闸门在**任何 await 之前**同步置位，并发调用（双 abort
+	 * / abort 与脚本 return 赛跑）共享同一 promise，绝不会各落一条 run.settled。
+	 * 权威事实先落盘：在途派发只做尽力清理（abort 信号），不阻塞结算——挂死的下游永
+	 * 不回执，若先等 inFlight 则用户的收终路径被交给被中止对象（abort 永久悬停、pending
+	 * 不注销、无通知）。迟到的派发回执由 aborting / lifecycle 判定丢弃。
+	 */
 	private async settleRun(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+		if (runtime.settling !== undefined) {
+			await runtime.settling;
+			return;
+		}
 		if (runtime.view.lifecycle === "terminal") return;
-		await Promise.allSettled([...runtime.inFlight]);
+		runtime.settling = this.commitSettlement(runtime, outcome, extras);
+		await runtime.settling;
+	}
+
+	/** settleRun 的落盘体（一次性闸门内部；只能经 settleRun 进入）。 */
+	private async commitSettlement(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+		// 结算之后任何派发回执都无落点；顺带尽力通知宿主侧在途派发停止（不等待回执）。
+		runtime.aborting = true;
+		runtime.dispatchAbort.abort(outcome === "cancelled" ? (extras.error ?? "cancelled") : "run settled");
+		const worker = runtime.worker;
+		runtime.worker = undefined;
+		if (outcome === "cancelled") worker?.abortBroadcast(extras.error ?? "cancelled");
+		// 终局即释放执行资源：worker 线程与 run 内存态一起退场（活跃集只保留
+		// running/interrupted）——否则每个跑完的 run 永久泄漏一线程 + 一视图，
+		// 事件循环被已终止的 run 撑住无法退出。
+		void worker?.terminate();
+
 		const failedSteps = [...runtime.view.steps.values()]
 			.filter((s) => s.status === "failed")
 			.map((s) => ({ stepIndex: s.stepIndex, name: s.name, ...(s.error !== undefined ? { error: s.error } : {}) }));
@@ -404,7 +511,8 @@ export class Workflow2Engine {
 			...(extras.error !== undefined ? { error: extras.error } : {}),
 			...(failedSteps.length > 0 ? { failedSteps } : {}),
 		} as PendingEvent);
-		runtime.worker = undefined;
+		// 终局后从进程内活跃集移除（身份校验：resume 已换新 runtime 时不动新实例）。
+		if (this.runs.get(runtime.runId) === runtime) this.runs.delete(runtime.runId);
 		this.ports.unregisterPending(runtime.runId, `workflow:${outcome}`);
 		this.deliverSettlementOf(runtime.view, outcome, scriptResult);
 	}
@@ -419,27 +527,37 @@ export class Workflow2Engine {
 			await this.appendAndSync(runtime, { type: "model.overridden", provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) });
 			return;
 		}
-		const path = this.journalPath(rootSessionId, runId);
-		const { events, view } = this.strictRead(path, runId);
-		if (view.lifecycle === "terminal") {
-			throw new Workflow2Error("already_terminal", `run ${runId} already terminal; model override rejected`);
-		}
-		const writer = new JournalWriter(path, events.length + 1);
-		await writer.append({ type: "model.overridden", provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) });
-		await writer.flush();
+		// 非活跃：锁内重读再分配 seq（锁外读到的事件数作废）。
+		// running 也允许（api.md：热切模型对运行中的 run 生效）——但落盘仍并入同一
+		// 写门，与其余非活跃写者互斥。真正「另一个进程正在写」的第二写者窗口由
+		// 所有者记录缺口造成（见 card-03-A4 族），归锁的属主判据覆盖范围。
+		await this.editJournal(rootSessionId, runId, async (ctx) => {
+			if (ctx.view.lifecycle === "terminal") {
+				throw new Workflow2Error("already_terminal", `run ${runId} already terminal; model override rejected`);
+			}
+			await ctx.append({ type: "model.overridden", provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) });
+		});
 	}
 
 	// ── status 投影（内存活跃 + 磁盘同源 reduce；旧 .record.jsonl 不混入）────
 
 	statusView(rootSessionId: string, runId: string): { summary: RunSummaryRow; steps: StepDetailRow[]; view: WorkflowRun } {
-		const runtime = this.runs.get(runId);
+		// 归属守卫（与 abortRun/setModel 同判据）：内存 runtime 只按属主会话供给；不匹配
+		// 走磁盘分支（别人的会话目录里没有该 run 的 journal，读面自然拒绝）——否则同进程
+		// 另一个会话拿 runId 就能读出 spec.args / scriptSource 与步骤明细。
+		const owned = this.runs.get(runId);
+		const runtime = owned !== undefined && owned.rootSessionId === rootSessionId ? owned : undefined;
 		if (runtime === undefined) {
 			// 磁盘读面：legacy-only run 先守卫（api.md：按 id 显式查询报
 			// legacy_format_unsupported，不落 stream_corrupted/missing 误判）。
 			assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
 		}
 		const view = runtime !== undefined ? runtime.view : this.strictRead(this.journalPath(rootSessionId, runId), runId).view;
-		return { summary: summaryRowOf(view, this.journalPath(rootSessionId, runId)), steps: stepRowsOf(view), view };
+		// 回显面与磁盘事实分治：本方法三处出口都进模型/用户上下文（workflow_control
+		// status 回吐、托盘详情、session_read 家族跳转），视图一律过 redactRunViewEcho。
+		// 磁盘 journal/spill 保留原文作回放依据与取证源（见 storage/redact.ts 头注）。
+		const echo = redactRunViewEcho(view);
+		return { summary: summaryRowOf(echo, this.journalPath(rootSessionId, runId)), steps: stepRowsOf(echo), view: echo };
 	}
 
 	/** 全部已知 run 摘要（活跃内存优先，磁盘扫描补齐）。 */
@@ -449,12 +567,17 @@ export class Workflow2Engine {
 			if (runtime.rootSessionId !== rootSessionId) continue;
 			rows.set(runtime.runId, summaryRowOf(runtime.view, runtime.journalPath));
 		}
-		for (const runId of listNewFormatRunIds(this.runsDir(rootSessionId))) {
+		const runsDir = this.runsDir(rootSessionId);
+		for (const runId of this.listRunIdsOrThrow(runsDir)) {
 			if (rows.has(runId)) continue;
 			try {
 				const { view } = this.strictRead(this.journalPath(rootSessionId, runId), runId);
 				rows.set(runId, summaryRowOf(view, this.journalPath(rootSessionId, runId)));
 			} catch (err) {
+				// 存储不可用不是「这个 run 不存在」：吞掉会让安全依据（run 清单）显示为空，
+				// 而发起/续跑随后在半路以裸 EACCES 崩掉。单文件损坏仍按 api.md 降级
+				// 跳过（其余 run 的摘要照常可见）——两者恢复动作不同，不能同一处理。
+				if (err instanceof Workflow2Error && err.code === "data_dir_unhealthy") throw err;
 				this.ports.log?.("warn", "workflow status scan skipped unreadable journal", { runId, reason: String(err) });
 			}
 		}
@@ -462,12 +585,44 @@ export class Workflow2Engine {
 	}
 
 	/**
+	 * run 目录清单（读面安全依据；目录存在但不可读 → data_dir_unhealthy）。
+	 *
+	 * `listNewFormatRunIds` 把 readdir 错误吞成 []（core 单文件读的 fail-safe 口径），
+	 * 单独拿它判「无 run」会把「目录不可读」伪装成「目录为空」：status 显示
+	 * 「No workflow runs」，而发起/续跑随后在半路以裸 EACCES 崩掉（card-05-A4）。
+	 * ENOENT 是「目录从未落盘」（本会话还没发起过 run），只有存在性成立而读不了才
+	 * 归存储不可用——两类事实的恢复动作相反（等创建 vs 改权限/修挂载）。
+	 */
+	private listRunIdsOrThrow(runsDir: string): string[] {
+		try {
+			readdirSync(runsDir);
+		} catch (err) {
+			const code = ioErrorCodeOf(err) ?? "unknown";
+			if (code === "ENOENT") return [];
+			throw new Workflow2Error(
+				"data_dir_unhealthy",
+				`workflow runs directory is unreadable (${code}): ${runsDir}; nothing was read and nothing was modified; Recovery: fix the permission bits on ${runsDir} (or its parent directory, e.g. chmod u+rwx) or repair the mount, then retry`,
+			);
+		}
+		return listNewFormatRunIds(runsDir);
+	}
+
+	/**
 	 * 对账补投（notify reconcile 边沿）：磁盘终局 run 的终局通知按原幂等键重投——
 	 * delivery-port 以 notifyId（wf-done:<runId>）判重，已送达吞掉、未送达补投。
 	 */
 	redeliverSettlement(view: WorkflowRun): void {
-		if (view.settlement === undefined) return;
-		this.deliverSettlementOf(view, view.settlement.outcome, view.settlement.result);
+		const settlement = view.settlement;
+		if (settlement === undefined) return;
+		// 补投必须与首发同源：首发从内存脚本结果提取 `[script: …]` 披露与防偷懒提醒，
+		// 而溢出后被只留 spillRef（settlement.result 恒 undefined）——只读 settlement.result
+		// 的补投会退回裸 outcome 首行，把「有非正常业务终局」的通知伪造成普通完成。
+		if (settlement.result !== undefined) {
+			this.deliverSettlementOf(view, settlement.outcome, settlement.result);
+			return;
+		}
+		const restored = restoreSpilledResult(settlement.spillRef, runArtifactsDir(view.spec.rootSessionId));
+		this.deliverSettlementOf(view, settlement.outcome, restored.result, restored.reason);
 	}
 
 	/** 会话的活跃（running）runId 集（session_shutdown / sweep 消费用）。 */
@@ -488,6 +643,7 @@ export class Workflow2Engine {
 		writer: JournalWriter,
 		view: WorkflowRun,
 		scriptSource: string,
+		history: RuntimeHistory = {},
 	): RunRuntime {
 		const skeleton = parseCallSiteSkeleton(scriptSource, view.spec.declaredPhases ?? []);
 		const runtime: RunRuntime = {
@@ -498,15 +654,14 @@ export class Workflow2Engine {
 			writer,
 			worker: undefined,
 			dispatchAbort: new AbortController(),
-			spill: new SpillWriter(runArtifactsDir(rootSessionId), runId),
-			logCount: 0,
-			logTruncated: false,
-			notified: false,
+			spill: new SpillWriter(runArtifactsDir(rootSessionId), runId, history.spillPart ?? 0),
+			logCount: history.logCount ?? 0,
+			logTruncated: history.logTruncated ?? false,
 			replay: undefined,
 			binder: createCallSiteBinder(skeleton),
 			scriptFinished: false,
 			aborting: false,
-			inFlight: new Set(),
+			settling: undefined,
 		};
 		this.runs.set(runId, runtime);
 		return runtime;
@@ -547,6 +702,8 @@ export class Workflow2Engine {
 			case "log": {
 				if (runtime.view.lifecycle !== "running") return;
 				// I8 硬帽（写侧）：200 条后仅追加 1 条截断标记，静默丢弃冗余日志。
+				// logCount/logTruncated 在 resume 时从权威 journal 推导（按 run 累计，非按
+				// resume 轮次）：续跑不重置才能保证「单 run 200 条」是全局硬帽。
 				if (runtime.logCount >= MAX_RUN_LOG_EVENTS) {
 					if (!runtime.logTruncated) {
 						runtime.logTruncated = true;
@@ -579,7 +736,9 @@ export class Workflow2Engine {
 	}
 
 	private async handleStepCall(runtime: RunRuntime, message: Extract<WorkerOutboundMessage, { type: "step-call" }>): Promise<void> {
-		if (runtime.view.lifecycle !== "running") return;
+		// 中止 / 终局窗口的迟到 step-call 一律丢弃：abort 已广播（在途 agent() 收 aborted
+		// 信封），此时再派发会在用户取消之后追加 step.started 并产生真实成员副作用。
+		if (runtime.view.lifecycle !== "running" || runtime.aborting) return;
 		const opts = sanitizeStepOpts(message.opts);
 		if (opts === undefined) {
 			// 畸形入参：信封化失败回发（不炸 worker，对齐 agent() 恒信封契约）。
@@ -596,55 +755,13 @@ export class Workflow2Engine {
 			}
 		}
 		const inputHash = canonicalJsonHash({ prompt: opts.prompt, name: opts.name, agent: opts.agent, schema: opts.schema, reuse: opts.reuse === true });
+		const historical = runtime.view.steps.get(message.stepIndex);
 
-		// I7 显式同名互斥（并发事实锚 = worker 侧发起时 pendingIndexes 快照，宿主投递
-		// 滞后免疫）：本调用发起时同名调用仍未决 → 拒（member_in_flight）。被拒步骤
-		// 落 started + 立即 settled(failed)（I5 单调无空洞 + 审计可见），零派发零
-		// 成员副作用；先发调用全部落定后的同名复用调用不受限（续写复用）。
-		const concurrencyIndexes = message.pendingIndexes ?? [];
-		if (concurrencyIndexes.length > 1) {
-			for (const other of concurrencyIndexes) {
-				if (other === message.stepIndex) continue;
-				const otherStep = runtime.view.steps.get(other);
-				if (otherStep !== undefined && otherStep.name === opts.name) {
-					const rejectMessage =
-						`workflow member "${opts.name}" is still running — a run must not have two agent() calls with the same name in flight (zcode-aligned name uniqueness). ` +
-						`Recovery: await the in-flight call, or use a distinct name (e.g. "${opts.name}-2") for the concurrent call.`;
-					const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
-					await this.appendAndSync(runtime, {
-						type: "step.started",
-						stepIndex: message.stepIndex,
-						attempt: 1,
-						name: opts.name,
-						...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
-						...(message.phase !== undefined ? { phase: message.phase } : {}),
-						...(callSiteId !== undefined ? { callSiteId } : {}),
-						inputHash,
-						reuse: opts.reuse === true,
-						...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
-						...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
-					} as PendingEvent);
-					await this.appendAndSync(runtime, {
-						type: "step.settled",
-						stepIndex: message.stepIndex,
-						attempt: 1,
-						outcome: "failed",
-						durationMs: 0,
-						error: `member_in_flight: ${rejectMessage}`,
-					} as PendingEvent);
-					runtime.worker?.postStepResult(message.stepIndex, {
-						ok: false,
-						error: { code: "member_in_flight", message: rejectMessage },
-						durationMs: 0,
-					}, false);
-					return;
-				}
-			}
-		}
-
-		// 回放命中检测（I6）：已落定步骤 inputHash 比对；漂移 fail-fast failed(replay_mismatch)。
+		// 回放命中检测（I6）必须早于一切派生判定：I7 的 member_in_flight 是宿主派生结论
+		// （不是新步骤），历史上已落定的拒绝只能按缓存回放——重放期再走一次拒绝分支就
+		// 会为同一 stepIndex 落第二条 step.started（I5 永久损坏）。已落定步骤 inputHash
+		// 比对；漂移 fail-fast failed(replay_mismatch)。
 		if (runtime.replay !== undefined && runtime.replay.isReplay(message.stepIndex)) {
-			const historical = runtime.view.steps.get(message.stepIndex);
 			if (historical !== undefined && historical.inputHash !== inputHash) {
 				runtime.worker?.abortBroadcast("replay_mismatch");
 				void runtime.worker?.terminate();
@@ -660,13 +777,64 @@ export class Workflow2Engine {
 			return;
 		}
 
+		// I7 显式同名互斥（并发事实锚 = worker 侧发起时 pendingIndexes 快照，宿主投递
+		// 滞后免疫）：本调用发起时同名调用仍未决 → 拒（member_in_flight）。新步骤落
+		// started + 立即 settled(failed)（I5 单调无空洞 + 审计可见），零派发零成员副作
+		// 用；先发调用全部落定后的同名复用调用不受限（续写复用）。
+		// 断点重放形态（历史已有 started，如上轮在该步的 started→settled 间被中断）
+		// 不重写 started：I5 禁重复，只补派生结论的 settled（attempt 随历史）。
+		const concurrencyIndexes = message.pendingIndexes ?? [];
+		if (concurrencyIndexes.length > 1) {
+			for (const other of concurrencyIndexes) {
+				if (other === message.stepIndex) continue;
+				const otherStep = runtime.view.steps.get(other);
+				if (otherStep === undefined || otherStep.name !== opts.name) continue;
+				const rejectMessage =
+					`workflow member "${opts.name}" is still running — a run must not have two agent() calls with the same name in flight (zcode-aligned name uniqueness). ` +
+					`Recovery: await the in-flight call, or use a distinct name (e.g. "${opts.name}-2") for the concurrent call.`;
+				// 派发给 worker 的信封同时落盘：回放必须回发完全相同的信封（脚本可能按
+				// err.code 分支）；「失败步骤无 result」会让回放集缺成员，续跑只能被拒。
+				const rejectEnvelope: StepOutcomeEnvelope = {
+					ok: false,
+					error: { code: "member_in_flight", message: rejectMessage },
+					durationMs: 0,
+				};
+				if (historical === undefined) {
+					const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
+					await this.appendAndSync(runtime, {
+						type: "step.started",
+						stepIndex: message.stepIndex,
+						attempt: 1,
+						name: opts.name,
+						...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
+						...(message.phase !== undefined ? { phase: message.phase } : {}),
+						...(callSiteId !== undefined ? { callSiteId } : {}),
+						inputHash,
+						reuse: opts.reuse === true,
+						...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
+						...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
+					} as PendingEvent);
+				}
+				await this.appendAndSync(runtime, {
+					type: "step.settled",
+					stepIndex: message.stepIndex,
+					attempt: historical?.attempt ?? 1,
+					outcome: "failed",
+					result: rejectEnvelope,
+					durationMs: 0,
+					error: `member_in_flight: ${rejectMessage}`,
+				} as PendingEvent);
+				runtime.worker?.postStepResult(message.stepIndex, rejectEnvelope, false);
+				return;
+			}
+		}
+
 		// 未落定断点重派（UC-25）：resume 期 worker 重发的历史在途步骤（中断时
 		// step.started 已落盘、无 step.settled）。I5 单调禁重复写 started——重派静默
 		// 直发（不追加事件），落定走常规 step.settled（attempt 与历史一致）。输入确定性
 		// 判据与已落定步骤同法（I6）：inputHash 漂移 fail-fast failed(replay_mismatch)。
-		if (runtime.replay !== undefined && runtime.view.steps.has(message.stepIndex)) {
-			const historical = runtime.view.steps.get(message.stepIndex);
-			if (historical !== undefined && historical.inputHash !== inputHash) {
+		if (runtime.replay !== undefined && historical !== undefined) {
+			if (historical.inputHash !== inputHash) {
 				runtime.worker?.abortBroadcast("replay_mismatch");
 				void runtime.worker?.terminate();
 				await this.settleRun(runtime, "failed", {
@@ -674,20 +842,12 @@ export class Workflow2Engine {
 				});
 				return;
 			}
-			const dispatch = this.dispatchStep(runtime, message.stepIndex, opts);
-			const tracked: Promise<void> = dispatch.finally(() => {
-				runtime.inFlight.delete(tracked);
-			});
-			runtime.inFlight.add(tracked);
-			await dispatch;
+			await this.dispatchStep(runtime, message.stepIndex, opts);
 			return;
 		}
 
 		// 新步骤：callSiteId 绑定（I10 三要素）→ step.started → 派发 → step.settled。
 		const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
-		const override = runtime.view.modelOverride;
-		const effectiveModel = override !== undefined ? `${override.provider}/${override.modelId}` : runtime.view.spec.model;
-		const effectiveThinking = override?.thinkingLevel ?? runtime.view.spec.thinkingLevel;
 		await this.appendAndSync(runtime, {
 			type: "step.started",
 			stepIndex: message.stepIndex,
@@ -698,25 +858,29 @@ export class Workflow2Engine {
 			...(callSiteId !== undefined ? { callSiteId } : {}),
 			inputHash,
 			reuse: opts.reuse === true,
-			...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
-			...(effectiveThinking !== undefined ? { thinkingLevel: effectiveThinking } : {}),
+			...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
+			...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
 		} as PendingEvent);
-		const dispatch = this.dispatchStep(runtime, message.stepIndex, opts);
-		const tracked: Promise<void> = dispatch.finally(() => {
-			runtime.inFlight.delete(tracked);
-		});
-		runtime.inFlight.add(tracked);
-		await dispatch;
+		await this.dispatchStep(runtime, message.stepIndex, opts);
 	}
 
 	private async dispatchStep(runtime: RunRuntime, stepIndex: number, opts: AgentStepOpts): Promise<void> {
 		const startedAt = Date.now();
+		// 模型覆盖经端口下发（单事实源 = 本引擎 journal 折叠出的 run 生效模型）：
+		// 脚本 per-call model 优先，否则用 run 级生效值。派发侧不得再读另一处覆盖源
+		// （旧 .record.jsonl 已废弃，读它就是第二个事实源且永远 miss）。
+		const effectiveModel = opts.model ?? effectiveModelOf(runtime);
+		const effectiveThinking = opts.thinkingLevel ?? effectiveThinkingOf(runtime);
 		let result;
 		try {
 			result = await this.ports.dispatchStep({
 				runId: runtime.runId,
 				stepIndex,
-				opts,
+				opts: {
+					...opts,
+					...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+					...(effectiveThinking !== undefined ? { thinkingLevel: effectiveThinking } : {}),
+				},
 				signal: runtime.dispatchAbort.signal,
 			});
 		} catch (err) {
@@ -788,11 +952,69 @@ export class Workflow2Engine {
 		await this.settleRun(runtime, "failed", { error: "worker exited without a script settlement" });
 	}
 
-	// ── 追加与视图同步（写侧与折叠同源）────────────────────────────────────
+	// ── 追加与视图同步（写侧与折叠同源）──────────────────────────────────────
 
 	private async appendAndSync(runtime: RunRuntime, event: PendingEvent): Promise<void> {
 		const envelope = await runtime.writer.append(event);
 		runtime.view = applyEvent(runtime.view, envelope);
+	}
+
+	/**
+	 * 非活跃 run 的写门（文件头单写者约束的唯一落点）：进程内按 runId 排队 → 持跨进程
+	 * 锁 → **锁内**严格读 + 从 events.length 分配 seq → 编辑 → flush → 解锁。
+	 *
+	 * 为什么必须是这一层：三个调用方（setModel / abortRun / interruptRun 的磁盘分支）
+	 * 以前各自「先读、再 new JournalWriter(len+1)」——两个并发调用读到同一事件数就
+	 * 落两行同 seq，journal 永久 stream_corrupted 而两次调用都返回成功。进程内排队
+	 * 消除同进程竞争，跨进程锁消除多进程竞争，锁内重读消除「锁外事件数过时」。
+	 */
+	private async editJournal(
+		rootSessionId: string,
+		runId: string,
+		edit: (ctx: JournalEditContext) => Promise<void>,
+	): Promise<WorkflowRun> {
+		return this.serializeRun(runId, async () => {
+			const path = this.journalPath(rootSessionId, runId);
+			let release: (() => void) | undefined;
+			try {
+				release = acquireLockSync(path);
+			} catch (err) {
+				if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ELOCKED") {
+					throw new Workflow2Error("lock_held", `journal for ${runId} is locked by another process (${path}.lock); retry after the holder finishes`);
+				}
+				throw err;
+			}
+			try {
+				assertNotLegacyRunOnly(this.runsDir(rootSessionId), runId);
+				const { events, view } = this.strictRead(path, runId);
+				const writer = new JournalWriter(path, events.length + 1);
+				let live = view;
+				const append = async (event: PendingEvent): Promise<void> => {
+					const envelope = await writer.append(event);
+					live = applyEvent(live, envelope);
+				};
+				await edit({ view, append });
+				await writer.flush();
+				return live;
+			} finally {
+				release();
+			}
+		});
+	}
+
+	/** 进程内单 run 串行队列（前一个失败不阻塞后一个；队列清空即出表）。 */
+	private serializeRun<T>(runId: string, op: () => Promise<T>): Promise<T> {
+		const prev = this.writeChains.get(runId) ?? Promise.resolve();
+		const run = prev.then(op, op);
+		const tail = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.writeChains.set(runId, tail);
+		void tail.then(() => {
+			if (this.writeChains.get(runId) === tail) this.writeChains.delete(runId);
+		});
+		return run;
 	}
 
 	private strictRead(path: string, runId: string): { events: WorkflowRunEvent[]; view: WorkflowRun } {
@@ -822,12 +1044,29 @@ export class Workflow2Engine {
 		}
 	}
 
-	/** 终局通知（I9：每 runId 恰一条 wf-done:<runId>；首行脚本终局诚实披露）。 */
-	private deliverSettlementOf(view: WorkflowRun, outcome: RunOutcome, scriptResult?: unknown): void {
+	/** 终局通知（I9：每 runId 恰一条 wf-done:<runId>；首行脚本终局诚实披露）。
+	 *
+	 * `unavailableReason` = 补投时结果载荷不可还原（spill 文件缺失/损坏或被改写）：标签
+	 * 不可判读就必须显式披露，不能退回裸 `finished: <outcome>`——那正是 #01a2686c 类误报。
+	 *
+	 * 脱敏归属：通知正文与 details 经 delivery-port 写入主会话 JSONL（跨会话持久、进
+	 * 模型上下文），所以两处都是回显面——正文里的 `[script: …]` 标签订在脱敏前构造，
+	 * 脱敏只替换凭据形态（标签本身无凭据形态，原样保留；判定见 storage/redact.ts）。 */
+	private deliverSettlementOf(view: WorkflowRun, outcome: RunOutcome, scriptResult?: unknown, unavailableReason?: string): void {
 		const result = scriptResult !== undefined ? scriptResult : view.settlement?.result;
 		const tag = extractScriptOutcomeTag(result);
 		const firstLine = buildNotifyFirstLine(view.spec.workflowName, outcome, result);
-		const content = tag === undefined ? firstLine : `${firstLine}\n${NON_CLEAN_REMINDER}`;
+		const notes: string[] = [];
+		if (tag !== undefined) notes.push(NON_CLEAN_REMINDER);
+		if (unavailableReason !== undefined) notes.push(RESULT_UNAVAILABLE_NOTE);
+		const content = redactSecrets([firstLine, ...notes].join("\n"));
+		if (unavailableReason !== undefined) {
+			// 原因只进日志（不进通知正文）：「结果可不可信」进通知，具体修哪个文件给诊断面。
+			this.ports.log?.("warn", "workflow settlement result payload could not be reloaded from its spill artifact", {
+				runId: view.spec.runId,
+				reason: unavailableReason,
+			});
+		}
 		const settledCount = view.steps.size;
 		this.ports.deliverSettlement({
 			runId: view.spec.runId,
@@ -842,8 +1081,10 @@ export class Workflow2Engine {
 				traceLength: settledCount,
 				notifyId: `wf-done:${view.spec.runId}`,
 				outcome,
-				...(view.settlement?.error !== undefined ? { errorCode: view.settlement.error.slice(0, 120) } : {}),
-				...(result !== undefined ? { resultSummary: boundedSummary(result) } : {}),
+				...(view.settlement?.error !== undefined ? { errorCode: redactSecrets(view.settlement.error.slice(0, 120)) } : {}),
+				// 结构化脱敏在前（按键名 + 字符串形态），截断在后：先截 2000 字会把一个
+				// 长 token 切成「不再是 token 形态」的片段，脱敏随即失察。
+				...(result !== undefined ? { resultSummary: boundedSummary(redactForEcho(result)) } : {}),
 				eventsJournalPath: this.journalPath(view.spec.rootSessionId, view.spec.runId),
 			},
 		});
@@ -853,6 +1094,48 @@ export class Workflow2Engine {
 // ── 模块级 helper（引擎私有；与折叠/存储同源，无第二套口径）───────────────────
 
 const spillThreshold = 131_072;
+
+/** 补投时结果载荷不可还原的显式披露（不伪造裸 outcome 首行；保持防偷懒语义）。 */
+const RESULT_UNAVAILABLE_NOTE =
+	"Note: the script result payload could not be reloaded from its spill artifact — the business outcome tag is unverifiable; read the journal before reporting this run as a success.";
+
+/** journal 内全部 spillRef（步骤落定 + 终局结果；续跑 part 派生输入）。 */
+function spillRefsOf(events: readonly WorkflowRunEvent[]): string[] {
+	const refs: string[] = [];
+	for (const event of events) {
+		if (event.type !== "step.settled" && event.type !== "run.settled") continue;
+		if (event.spillRef !== undefined) refs.push(event.spillRef);
+	}
+	return refs;
+}
+
+/**
+ * 写侧日志硬帽进度（从权威 journal 推导）：硬帽是「单 run 200 条」，不是「每 epoch
+ * 200 条」——resume 把计数归零会让同一文件每续跑一次再长 201 行。
+ */
+function logProgressOf(events: readonly WorkflowRunEvent[]): { count: number; truncated: boolean } {
+	let count = 0;
+	let truncated = false;
+	for (const event of events) {
+		if (event.type !== "run.logged") continue;
+		if (event.truncated === true) {
+			truncated = true;
+			continue;
+		}
+		count += 1;
+	}
+	return { count, truncated };
+}
+
+/** 从 spill 文件还原终局结果（补投与首发同源；读失败 → unavailable + 原因）。 */
+function restoreSpilledResult(spillRef: string | undefined, artifactsDir: string): { result?: unknown; unavailable: boolean; reason?: string } {
+	if (spillRef === undefined) return { unavailable: false };
+	try {
+		return { result: readSpillResult(spillRef, artifactsDir).value, unavailable: false };
+	} catch (err) {
+		return { unavailable: true, reason: err instanceof Error ? err.message : String(err) };
+	}
+}
 
 function boundedSummary(result: unknown): string {
 	try {
@@ -911,7 +1194,7 @@ function summaryRowOf(view: WorkflowRun, journalPath: string): RunSummaryRow {
 		name: view.spec.workflowName,
 		lifecycle: view.lifecycle,
 		...(view.outcome !== undefined ? { outcome: view.outcome } : {}),
-		...(tag !== undefined ? { scriptOutcomeTag: tag.label } : {}),
+		...(tag !== undefined ? { scriptOutcomeTag: redactSecrets(tag.label) } : {}),
 		elapsedMs: Math.max(0, (view.lastEventTs || Date.now()) - (Number.isFinite(startedAt) && startedAt > 0 ? startedAt : view.lastEventTs)),
 		usage: { input: view.usageTotal.input, output: view.usageTotal.output, totalTokens: view.usageTotal.totalTokens },
 		journalPath,
@@ -927,24 +1210,44 @@ function stepRowsOf(view: WorkflowRun): StepDetailRow[] {
 		...(step.model !== undefined ? { model: step.model } : {}),
 		...(step.durationMs !== undefined ? { durationMs: step.durationMs } : {}),
 		...(step.usage !== undefined ? { tokens: step.usage.input + step.usage.output } : {}),
-		...(step.error !== undefined ? { error: step.error } : {}),
+		...(step.error !== undefined ? { error: redactSecrets(step.error) } : {}),
 	}));
 }
 
-/** 从 spill 文件重建回放信封（保真回放；读失败 → undefined 走未归属语义）。 */
-function restoreSpilledEnvelope(spillRef: string, step: { durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number }): StepOutcomeEnvelope | undefined {
+/** spill 信封还原结果（失败必带原因：resume 的 replay_unavailable 回执要能指向哪个文件、哪类故障）。 */
+type SpillEnvelopeRestore = { envelope: StepOutcomeEnvelope } | { reason: string };
+
+/**
+ * 从 spill 文件重建回放信封（保真回放）。
+ *
+ * 读依据走 `readSpillResult`（常规文件前置 + sha256 校验）：裸 readFileSync 在 FIFO 上
+ * 永久阻塞（无写端），且会把被改写的内容当成历史结果回放给脚本（I6 只盖输入哈希，
+ * 不盖结果依据）。任一故障 → 返回原因，调用方必须 fail-fast 拒续跑。
+ */
+function restoreSpilledEnvelope(
+	spillRef: string,
+	step: { durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+	artifactsDir: string,
+): SpillEnvelopeRestore {
 	try {
-		const value: unknown = JSON.parse(readFileSync(spillRef, "utf8"));
+		const { value } = readSpillResult(spillRef, artifactsDir);
 		return {
-			ok: true,
-			value,
-			rawText: "",
-			...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
-			...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
-			...(step.toolCallCount !== undefined ? { toolCallCount: step.toolCallCount } : {}),
-			durationMs: step.durationMs ?? 0,
+			envelope: {
+				ok: true,
+				value,
+				rawText: "",
+				...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+				...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
+				...(step.toolCallCount !== undefined ? { toolCallCount: step.toolCallCount } : {}),
+				durationMs: step.durationMs ?? 0,
+			},
 		};
-	} catch {
-		return undefined;
+	} catch (err) {
+		return { reason: `spill ${spillRef} — ${err instanceof Error ? err.message : String(err)}` };
 	}
+}
+
+/** fs 错误 code 收窄（in 收窄，禁 as 断言）。 */
+function ioErrorCodeOf(err: unknown): string | undefined {
+	return err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
 }

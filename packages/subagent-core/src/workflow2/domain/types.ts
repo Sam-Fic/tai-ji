@@ -202,7 +202,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 		  }
 		| { type: "model.overridden"; provider: string; modelId: string; thinkingLevel?: string }
 		| { type: "run.interrupted"; cause: InterruptCause; reason: string }
-		| { type: "run.resumed"; host: string; replayCount: number; redispatchCount: number; model?: string }
+		| { type: "run.resumed"; host: string; replayCount: number; model?: string }
 		| {
 				type: "run.settled";
 				outcome: RunOutcome;

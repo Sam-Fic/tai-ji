@@ -199,7 +199,7 @@ describe("reduce 折叠不变量", () => {
 			f.next({ type: "model.overridden", provider: "p", modelId: "m" }),
 			stepStarted(f, 0),
 			f.next({ type: "run.interrupted", cause: "shutdown", reason: "paused" }),
-			f.next({ type: "run.resumed", host: "pid-1", replayCount: 0, redispatchCount: 0 }),
+			f.next({ type: "run.resumed", host: "pid-1", replayCount: 0 }),
 			stepSettled(f, 0),
 			f.next({ type: "run.settled", outcome: "done" }),
 		];

@@ -60,6 +60,16 @@ export const GLOBAL_SLOT_KEYS = {
   dialogQueue: "@zhushanwen/subagent-core.dialogQueue",
   /** workflowDomainState：workflow 域状态槽（壳 `workflow-events.ts`，core 侧类型契约定）。 */
   workflowDomainState: "@zhushanwen/subagent-core.workflowDomainState",
+  /**
+   * workflow2Assembly：workflow2 装配态槽（壳 `workflow2/engine-assembly.ts`）。
+   *
+   * 为什么必须进程级：pi 的 extension loader 用 `moduleCache:false` 且 reload 前
+   * `clearExtensionCache()`，模块级变量 reload 后归零会 new 出第二个引擎——旧引擎的在途
+   * run 只在新世代看不见的旧内存表里，新控制面 abort 报 run_already_running、磁盘出现
+   * 第二个写者与旧 seq 相撞（journal 永久损坏）。引擎与 journal 单写者一一对应，故装配态
+   * 必须跨模块世代存活。
+   */
+  workflow2Assembly: "@zhushanwen/subagent-core.workflow2Assembly",
 } as const;
 
 /** 槽键名（`GLOBAL_SLOT_KEYS` 的键集合）。 */
