@@ -20,6 +20,17 @@ import {
 } from './_lib.mjs'
 import { startRigWithTps, readJournalById, reduceRun, readWorkflowNotifies } from './t2-lib.mjs'
 
+// 宿主模式 env 隔离（card-07-A9 根因）：探针若在 workflow 子进程里执行（验收与 CI 的
+// 常规环境），`PI_WORKFLOW_SCHEMA` 会被 _lib.sanitizedEnv 原样透传给被测 pi；
+// structured-output 扩展据此进入 workflow 模式，在未成功调用 structured_output 的
+// turn_end 注入 "You MUST call structured_output" steer（最多 MAX_HOOK_RETRIES=2 次）
+// ——被测会话因此多出 2 个模型回合，各多消耗一步 mock-1 剧本，
+// 回合与剧本错位：scenario B 的 workflow_run 被当成 turn 1 的续轮响应执行，
+// runs 目录在 single-file 断言前就出现第二个 journal（断言测的仍是「目录里只有
+// 一个 run」，不是「该 run 只有 1 个文件」）。本探针的会话是普通交互会话，
+// 不声明 workflow schema，必须剥掉该模式 env 再 spawn（不许改断言/加等待掩盖）。
+delete process.env.PI_WORKFLOW_SCHEMA
+
 /** abort 场景成员在途窗口：tps=16 → perCharMs≈15.6ms；3000 字符 ≈ 47s 最短在途。 */
 const MOCK_TPS = 16
 const SLOW_TEXT_CHARS = 3000
@@ -96,7 +107,13 @@ async function waitForNotify(pi, dirs, runId, timeoutMs = 60000) {
   return entry
 }
 
-/** runsDir 目录清单（单文件布局断言用）。 */
+/**
+ * runsDir 目录清单（单文件布局断言用）。
+ *
+ * 断言时机 = batch 终局之后、scenario B 发起之前（回合序由 mock 剧本固定）：此刻目录里
+ * 只应有 batch 一个 run。多出第二个 journal 不是断言口径问题，而是「某回合多执行了剧本
+ * 外的一步」——先查回合/剧本对齐（如宿主 PI_WORKFLOW_SCHEMA 污染），不要放宽本断言。
+ */
 function listRunsDir(runsDir) {
   return existsSync(runsDir) ? readdirSync(runsDir) : []
 }
@@ -120,7 +137,8 @@ const r = await agent({ prompt: "Work slowly on this long task.", name: "slow-1"
 return { ok: r.ok };
 `)
 
-  // ── mock 剧本（model-keyed；mock-1 主队列 10 步 = 5 回合 ×2）──────────────────
+  // ── mock 剧本（model-keyed；mock-1 主队列 8 步 = 4 个模型回合 ×2）────────────────
+  // 回合边界由 pi 的 followUp（通知 triggerTurn）决定：每个回合恰消耗剧本 2 步。
   const script = {
     'mock-1': [
       // turn 1：subagent_batch（2 任务，运行级 model=mock-sub；mock-sub 队列仅 1 步 → 恰 1 失败）
