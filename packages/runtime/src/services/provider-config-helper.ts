@@ -471,14 +471,14 @@ function buildCatalogProviderInfo(
  * withRemoteCatalog 在 base 上合并 pi.dev 目录）。
  * override 含畸形条目（非对象 / id 不是非空字符串）→ 返回 undefined：该实例按单实例隔离
  * （pi 侧实例桥同样跳过注册。实装锚点：extensions/universal/provider-live-sync/src/
- * instances-bridge.ts:646-651 foldOverrideEntries——override 条目缺非空字符串 id 即
+ * instances-bridge.ts:655 foldOverrideEntries——override 条目缺非空字符串 id 即
  * skippedPlan warn 整实例不注册；实例桥变更时随实装版重验），其余实例与 base 行照常——
  * 一条坏条目不打穿整张列表。
  * 凭据判定 = credentialIdSet（resolver 第三源接入后实例 id 自动入集，与 catalog 同型）
  * ∪ 实例 apiKey 直判（实例凭据唯一落点，构造性不依赖 resolver 注入）；直判用「可用凭据」
  * 同一判据（hasUsableInstanceApiKey：空白串与 command 形态不算凭据——pi 侧实例桥对
  * command 形态读侧拒绝不注册，这里若仍报已配置，显示与 pi 实际行为背离。实装锚点：
- * extensions/universal/provider-live-sync/src/instances-bridge.ts:585-599
+ * extensions/universal/provider-live-sync/src/instances-bridge.ts:602
  * entryLevelRejection——command 凭据 isCommandCredential 命中即 skippedPlan error
  * 不注册；实例桥变更时随实装版重验）。
  * enabled 合成：实例 enabled 字段（R1 注册层过滤语义）∧ enabledModels 白名单派生（DM3）

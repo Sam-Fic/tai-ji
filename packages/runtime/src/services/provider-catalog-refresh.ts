@@ -241,8 +241,8 @@ export type CatalogOverlayState =
  * - fresh：条目 lastModified 晚于快照 catalogGeneratedAt → models 并入 pi 可执行集。
  * - stale：条目存在（pi 落过盘）但不并入，两种原因判据不同、后果相同：
  *   `missing-last-modified` = pi 自己的恢复相位 `isNewer` 对 undefined 恒 false
- *   （dist/core/remote-catalog-provider.js:50-55），`remoteModels` 据此把该条目的 overlay
- *   模型全部过滤掉（:57-59）；:96-98 注释明示这类条目「saved by an older pi, or after a
+ *   （dist/core/remote-catalog-provider.js:50-52），`remoteModels` 据此把该条目的 overlay
+ *   模型全部过滤掉（:53-55）；:96-98 注释明示这类条目「saved by an older pi, or after a
  *   failed first request」会在下次刷新被重取。`older-than-snapshot` = lastModified 不晚于
  *   catalogGeneratedAt（含 404/501 落盘的 0）。
  * - unavailable：无从判定——pi store 文件缺失 / 损坏 / 无该 provider 条目。调用方必须

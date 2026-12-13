@@ -551,9 +551,13 @@ function pickCredentialBackedCatalogProvider(): {
   // 候选（否则默认模型悬空指向已停用实例时，带凭据的兄弟实例永远不被选中）。有效性交给
   // adjudicateInstanceDefault 同一裁定（停用 / 无凭据 / 模型集为空返回 null）；传入 base 首
   // 模型只为取得该实例有效模型集里的一个模型，命中与否返回的都是有效结果。
+  // base 首模型查不到或为空串（instanceOf 不在编译期快照：手改 / 旧版实例文件 / pi 升级删
+  // provider）= 该实例没有可裁定材料，跳过：pass-through 会把空串当 modelId 返回，消费端
+  // 拼出 `<instanceId>/`（兜底候选必须有可用模型，与旧语义一致）。
   const enabledModels = getEnabledModels()
   for (const instance of instances) {
-    const firstBaseModel = builtinProviders.find(p => p.id === instance.instanceOf)?.models?.[0]?.id ?? ''
+    const firstBaseModel = builtinProviders.find(p => p.id === instance.instanceOf)?.models?.[0]?.id
+    if (!firstBaseModel) continue
     const outcome = adjudicateInstanceDefault(instance, firstBaseModel, deriveEnabled(instance.id, enabledModels))
     if (outcome) return { result: outcome.result, wasFixed: false }
   }

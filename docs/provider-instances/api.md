@@ -107,10 +107,10 @@ provider 列表下发协议扩展（ packages/shared/src/protocol.ts:2692 `confi
 ## 配置
 
 不新增 settings.json 键。实例默认模型沿用既有 `defaultModel`（settings.json）——前提 = 实例 id 进入
-findValidDefaultModel 有效性判定源（ packages/runtime/src/infra/pi/pi-provider-store.ts:559 主函数 findValidDefaultModel；
-:621-630 getDefaultModel auto-fix 写回面（updateSettingsFields + console.warn）；:391 adjudicateOverrideDefault（簇核实 F-1 建议 3 修正锚点）），
-接入形态定稿：主函数取 models.providers 判定处（:556）叠加实例模型集查询（实例在册 → 按实例模型集裁定，
-同 catalogOnly 副路径形态），不另起第二 auto-fix 链；否则用户选实例模型为默认会被静默改写进 settings.json
+findValidDefaultModel 有效性判定源（ packages/runtime/src/infra/pi/pi-provider-store.ts:567 主函数 findValidDefaultModel；
+:629-641 getDefaultModel auto-fix 写回面（updateSettingsFields :632 + console.warn :638）；:391 adjudicateOverrideDefault（簇核实 F-1 建议 3 修正锚点）），
+接入形态定稿：主函数取 models.providers 判定处（:603）叠加实例模型集查询（实例在册 → 按实例模型集裁定 :595-598，
+同 catalogOnly 副路径形态；实例清单读取 :535、兜底候选循环 :553-559），不另起第二 auto-fix 链；否则用户选实例模型为默认会被静默改写进 settings.json
 （T5 防回归面）。停用 / 删除承载默认的实例 → 显式重选（setEnabled 与删除链步骤 6 共用
 pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实例进候选、有凭据者优先、被停用的实例不进
 候选），结果写回 settings.json 并随 `config.defaults` 广播；无候选时不改写 settings.json。
@@ -141,7 +141,7 @@ provider-catalog.ts；展示侧数组投影 = `getInstanceVisibleModels`），�
 pi store **不可用**（文件缺失 / 损坏 / 无该 base 条目）时判定材料为空，runtime 按 pass-through 处置：不判默认模型失效、
 不改写 settings.json，原值直传 pi 由执行侧报错（与 base provider 的 never-seen 态同语义）——「pi 还没刷新过目录」不等于
 「用户选的模型不存在」。另一处口径差异：缺 `lastModified` 的 store 条目 pi 自己的 `isNewer` 恒不并入（dist/core/
-remote-catalog-provider.js:50-55 / :57-59），runtime 同判（不并入可执行集）——展示侧合并视图「缺时刻视为 fresh」的 legacy
+remote-catalog-provider.js:50-52 / :53-55），runtime 同判（不并入可执行集）——展示侧合并视图「缺时刻视为 fresh」的 legacy
 口径不沿用到执行侧。
 
 同 id 形态的登记差额（有意不补，显式 debt）：runtime 可执行集不含 models.json（该文件读侧在
