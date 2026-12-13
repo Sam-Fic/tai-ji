@@ -7,8 +7,8 @@
  * 远程元数据」清单（域缓存文件真读）/ 显式 override 透传 / oauth 与未知 base 跳过）→
  * session_start 对账差集（新增 / 删除 / 停用 / 修改重灌 / 损坏与不可读时撤销已注册实例 / 恢复路径）。pi 实装
  * 的组合行为断言（映射后的注册入参在真 ModelRuntime 上产出的可见集）在
- * instances-bridge-pi-runtime.test.ts——两份分工（纯逻辑 ↔ 真 pi 运行时）：
- * pi-semantics-registry.test.ts。
+ * instances-bridge-pi-runtime.test.ts；pi 语义探针在 pi-semantics-registry.test.ts /
+ * pi-semantics-builtin-catalog.test.ts。
  *
  * 隔离方式：
  * - env：`TAIJI_AGENT_DATA_DIR` 各用例指一个 mkdtemp 真实目录（vitest 防线的
