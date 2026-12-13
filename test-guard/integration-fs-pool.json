@@ -425,6 +425,7 @@
       "src/__tests__/instances-bridge-pi-runtime.test.ts",
       "src/__tests__/instances-bridge.test.ts",
       "src/__tests__/model-sync.test.ts",
+      "src/__tests__/pi-semantics-builtin-catalog.test.ts",
       "src/__tests__/pi-semantics-registry.test.ts",
       "src/__tests__/sdk-contract.test.ts"
     ],
