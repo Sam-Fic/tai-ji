@@ -769,7 +769,9 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
   const deadline = Date.now() + timeoutMs
   for (;;) {
     if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
-    if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
+    // panel-session-label 不作「已在目标」判据：标题是乐观更新，且 seed 幂等重跑后同 label 可能有
+    // 多个会话（旧 sid 仍在 runtime 内存侧栏）——按 label 判会把「停在旧会话」误判为目标已到场
+    // （2026-12-14 finish 终裁 T11 实测：label 匹配但 MessageStream 仍是旧会话，窗内零渲染变更）
     if (Date.now() > deadline) break
     await sleep(400)
   }
@@ -784,8 +786,12 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
   await sleep(600)
   const clicked = await ev(`(() => {
     const rows = [...document.querySelectorAll('.session-item')];
+    const wantSid = ${JSON.stringify(sid ?? '')};
     const want = ${JSON.stringify(label ?? '')};
-    const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(want));
+    // 优先 data-session-id 精确行（会话行现役携带该属性；rename-session 会改写 aria-label），
+    // label 包含匹配只作兑底
+    const hit = rows.find((r) => wantSid && r.getAttribute('data-session-id') === wantSid)
+      ?? rows.find((r) => (r.getAttribute('aria-label') || '').includes(want));
     if (hit) {
       // 完整指针序列而非 hit.click()：应用侧切换门需要 pointerdown（HTMLElement.click() 只派发
       // 单一 click，2026-12-14 dev 真机实测不触发切换——T19 探针同款修复）
@@ -805,7 +811,6 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
   const deadline2 = Date.now() + timeoutMs
   for (;;) {
     if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
-    if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
     if (Date.now() > deadline2) break
     await sleep(400)
   }

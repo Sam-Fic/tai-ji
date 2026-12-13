@@ -27,6 +27,7 @@
  * 预期 stdout 标记（逐字）：HISTORICAL_TURN_RERENDER_0 + PINNED_INDEXES_STABLE；exit 0/1/3
  * （3 = 拒绝弃测；超时只弃测不杀任何进程——超时预算来自调用方 --timeout / acceptance 表）。
  */
+import path from 'node:path'
 import {
   connectRuntime,
   connectRendererCdp,
