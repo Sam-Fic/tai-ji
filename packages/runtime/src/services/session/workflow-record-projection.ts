@@ -3,10 +3,7 @@
  * 是两个变化原因，派生判定各自独立演进；合并仲裁与 sources 持有态留主文件）。
  */
 import type {
-  RunAskStepFold,
-  RunEventFoldCheckpoint,
   RunOutcome,
-  RunJournalFold,
   WorkflowRecordRegisteredEntryData,
   WorkflowRecordSettledEntryData,
 } from "@zhushanwen/subagent-core";
@@ -43,133 +40,20 @@ function isWorkflowDoneReason(value: string): value is NonNullable<WorkflowRunRe
   return WORKFLOW_DONE_REASON_SET.has(value)
 }
 
-/**
- * [projectV2Workflow 拆分] 三态派生（事件源胜出仲裁的判据面）。
+/** [projectV2Workflow 拆分] 三态派生（entry-only 降级派生视图的判据面）。
  *
- * [D2] fold 在场 = 事件流 已接线，三态全由 fold 定，条目 status 不参与——条目是
- * append-only last-wins 快照，resume 复活只补写 registered 条目、留存的中断形态
- * 条目不被覆盖，条目值在 fold 在场时会陈旧；resume 后 fold 已回 running，此时按
- * 留存中断条目判 interrupted 会把复活 run 误显示「已中断（可续跑）」直到终局：
- * - fold 在场：runSettled 终帧 → done；状态机停 interrupted 暂停态
- *   （run-interrupted 帧在盘、无终局）→ interrupted（GUI 显示「已中断
- *   （可续跑）」）；其余 → running；
- * - fold 缺席（entry-only 降级派生视图：runJournalDir 缺席或 record 流被外部
- *   清理，条目是唯一来源）：settledEntry 三态自描述（schema 契约见 core
- *   workflow-record-entry），中断 run 不得回落显示「运行中」。
+ * run 域持久化已收敛到 workflow2 单文件 journal：活体投影由 runFolds 全集承担
+ * （projectWorkflow2Run），本函数只服务 entry-only 兜底——v1 注册/终态条目是唯一
+ * 来源时（旧 run 的 journal 已被外部清理或从未存在），终态条目三态自描述
+ * （schema 契约见 core workflow-record-entry）：done/interrupted 直读，其余 running。
+ * 事件 fold 参数随旧域折叠实现退役删除（终态唯一折叠 = workflow2 reduce）。
  */
 function resolveWorkflowStatus(
-  fold: RunEventFoldCheckpoint | undefined,
-  runSettled: RunEventFoldCheckpoint['runSettled'],
   settledEntry: WorkflowRecordSettledEntryData | undefined,
 ): WorkflowRunRecord['status'] {
-  if (fold === undefined) {
-    if (settledEntry?.status === 'done') return 'done'
-    if (settledEntry?.status === 'interrupted') return 'interrupted'
-    return 'running'
-  }
-  if (runSettled !== undefined) return 'done'
-  if (fold.state.lifecycle === 'interrupted') return 'interrupted'
+  if (settledEntry?.status === 'done') return 'done'
+  if (settledEntry?.status === 'interrupted') return 'interrupted'
   return 'running'
-}
-
-/** [projectV2Workflow 拆分] ask 步骤行 → agentCalls（骨架映射，taskIndex 升序）。 */
-function projectAskStepsToAgentCalls(fold: RunEventFoldCheckpoint): WorkflowAgentCall[] {
-  const agentCalls: WorkflowAgentCall[] = []
-  const indexes = Array.from(fold.asks.keys()).sort((a, b) => a - b)
-  for (const taskIndex of indexes) {
-    const ask = fold.asks.get(taskIndex)!
-    agentCalls.push(projectAskStepToAgentCall(ask))
-  }
-  return agentCalls
-}
-
-/**
- * [projectV2Workflow 拆分] 单个 ask 骨架行 → agentCalls 行（骨架映射，taskIndex 升序）。
- *
- * [可视化 U3，设计 §3.1-4] fold 新字段透出（W2 D7 单源——只读骨架行，不自建第二套 fold）：
- * - attempts/lastRetry（agent-retrying 帧驱动）：供 retrying 派生态与 trace attempt 列；
- * - usage 分项 → inputTokens/outputTokens/turns（settled 帧 result.usage 透传——core
- *   AgentUsage = SDK AgentOutcomeUsage 别名，含 turns；contextTokens/cacheRead/
- *   cacheWrite/cost 无 shared 消费位不透出）；attempts/lastRetry 缺省 = 无重试记录不造键。
- */
-/** outcome → status 查表：call 级 outcome 值域 = done/failed/cancelled（run-events
- * RunAskStepFold.settled 契约）——cancelled 是「未交付且非失败」的中性档（run 终局
- * 收尾成员），不得冒充 failed（§3.3.8 closeOutInFlightCalls call 枚举补 cancelled）。 */
-const OUTCOME_STATUS: Partial<Record<RunOutcome, WorkflowAgentCall['status']>> = {
-  done: 'done',
-  failed: 'failed',
-  cancelled: 'cancelled',
-}
-
-function statusOfAsk(ask: RunAskStepFold): WorkflowAgentCall['status'] {
-  if (ask.settled === undefined) return 'running'
-  // 未知 outcome（time_limited / partially_succeeded 等扩展档）回落 failed——原嵌套三元
-  // 语义（只认 done/cancelled 两显式分支）
-  return OUTCOME_STATUS[ask.settled.outcome] ?? 'failed'
-}
-
-/** [D6 绑定透传] 续写复用行的绑定 record id + 事实字段族：fold 骨架行透传（键缺席语义——
- * 旧 journal 帧与首派缺省不造键）。 */
-function bindFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
-  return {
-    ...(ask.memberRecordId !== undefined ? { memberRecordId: ask.memberRecordId } : {}),
-    ...(ask.callSite !== undefined ? { callSite: ask.callSite } : {}),
-    ...(ask.dispatchChain !== undefined ? { dispatchChain: ask.dispatchChain } : {}),
-    ...(ask.agentRef !== undefined ? { agentRef: ask.agentRef } : {}),
-  }
-}
-
-/** settled 派生字段族（completedAt/durationMs/error）。 */
-function settledFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
-  const settled = ask.settled
-  if (settled === undefined) return {}
-  return {
-    completedAt: toIso(settled.ts),
-    ...(settled.durationMs !== undefined ? { durationMs: settled.durationMs } : {}),
-    ...(settled.errorCode !== undefined ? { error: settled.errorCode } : {}),
-  }
-}
-
-/** attempts/lastRetry/usage 字段族。 */
-function attemptFieldsOf(ask: RunAskStepFold): Partial<WorkflowAgentCall> {
-  return {
-    ...(ask.attempts !== undefined ? { attempts: ask.attempts } : {}),
-    ...(ask.lastRetry !== undefined ? { lastRetry: ask.lastRetry } : {}),
-    ...(ask.usage !== undefined
-      ? { inputTokens: ask.usage.input, outputTokens: ask.usage.output, turns: ask.usage.turns }
-      : {}),
-  }
-}
-
-function projectAskStepToAgentCall(ask: RunAskStepFold): WorkflowAgentCall {
-  return {
-    id: ask.taskIndex,
-    agent: ask.agentName,
-    ...(ask.phase !== undefined ? { phase: ask.phase } : {}),
-    status: statusOfAsk(ask),
-    ...bindFieldsOf(ask),
-    startedAt: toIso(ask.startedAt),
-    ...settledFieldsOf(ask),
-    lastProgressAt: ask.lastProgressAt,
-    ...attemptFieldsOf(ask),
-  }
-}
-
-/**
- * [可视化 U3] phase 折叠行映射（last-wins 单行快照透传；settledBy 是 fold 内部
- * 翻回裁决标记，协议不透出——shared WorkflowRunPhaseFoldEntry u2 冻结注释）。
- * 展示消费位 = 对话流 block chips（Gantt 色带/头卡经事件流 RPC 按轮分段，禁消费本字段）。
- */
-function projectPhaseFolds(phases: RunJournalFold['phases']): WorkflowRunPhaseFoldEntry[] {
-  const entries: WorkflowRunPhaseFoldEntry[] = []
-  for (const row of phases.values()) {
-    entries.push({
-      phase: row.phase,
-      startedAt: row.startedAt,
-      ...(row.settledAt !== undefined ? { settledAt: row.settledAt } : {}),
-    })
-  }
-  return entries
 }
 
 /**
@@ -179,11 +63,10 @@ function projectPhaseFolds(phases: RunJournalFold['phases']): WorkflowRunPhaseFo
  */
 function resolveWorkflowOrigin(
   registered: WorkflowRecordRegisteredEntryData | undefined,
-  fold: RunEventFoldCheckpoint | undefined,
 ): Pick<WorkflowRunRecord, 'scriptName' | 'startedAt'> {
   return {
-    scriptName: registered?.scriptName ?? fold?.created?.workflowName ?? '(unknown)',
-    startedAt: toIso(registered?.startedAt ?? fold?.created?.ts ?? 0),
+    scriptName: registered?.scriptName ?? '(unknown)',
+    startedAt: toIso(registered?.startedAt ?? 0),
   }
 }
 
@@ -197,9 +80,8 @@ function resolveWorkflowOrigin(
 function resolveWorkflowIdentity(
   registered: WorkflowRecordRegisteredEntryData | undefined,
   settledEntry: WorkflowRecordSettledEntryData,
-  fold: RunEventFoldCheckpoint | undefined,
 ): Pick<WorkflowRunRecord, 'runId' | 'scriptName' | 'slug' | 'scriptPath' | 'startedAt' | 'stateFilePath'> {
-  const origin = resolveWorkflowOrigin(registered, fold)
+  const origin = resolveWorkflowOrigin(registered)
   return {
     runId: registered?.runId ?? settledEntry.runId,
     scriptName: origin.scriptName,
@@ -216,11 +98,9 @@ function resolveWorkflowIdentity(
  */
 function resolveWorkflowSettlement(
   settledEntry: WorkflowRecordSettledEntryData | undefined,
-  runSettled: RunEventFoldCheckpoint['runSettled'],
 ): Partial<Pick<WorkflowRunRecord, 'completedAt' | 'usedTokens' | 'totalCallCount' | 'outcome' | 'errorCode'>> {
-  const outcome: WorkflowRunRecord['outcome'] | undefined =
-    runSettled?.outcome ?? settledEntry?.outcome
-  const errorCode: string | undefined = runSettled?.errorCode ?? settledEntry?.errorCode
+  const outcome: WorkflowRunRecord['outcome'] | undefined = settledEntry?.outcome
+  const errorCode: string | undefined = settledEntry?.errorCode
   return {
     ...(settledEntry !== undefined ? { completedAt: toIso(settledEntry.settledAt) } : {}),
     ...(settledEntry !== undefined ? { usedTokens: settledEntry.usedTokens } : {}),
@@ -240,30 +120,25 @@ function resolveWorkflowSettlement(
 export function projectV2Workflow(
   registered: WorkflowRecordRegisteredEntryData | undefined,
   settledEntry: WorkflowRecordSettledEntryData | undefined,
-  fold: RunEventFoldCheckpoint | undefined,
 ): WorkflowRunRecord | null {
   if (registered === undefined && settledEntry === undefined) return null
-  const runSettled = fold?.runSettled
-  const status = resolveWorkflowStatus(fold, runSettled, settledEntry)
+  const status = resolveWorkflowStatus(settledEntry)
   // reason 词表收窄：core DoneReason ⊃ shared WorkflowDoneReason（core 另含
   // invalid_args 等扩展值，shared 信号侧不认——词表外按缺省归一，不硬透传）
   const reason =
     settledEntry?.reason !== undefined && isWorkflowDoneReason(settledEntry.reason)
       ? settledEntry.reason
       : undefined
-  const identity = resolveWorkflowIdentity(registered, settledEntry!, fold)
-  const settlement = resolveWorkflowSettlement(settledEntry, runSettled)
+  const identity = resolveWorkflowIdentity(registered, settledEntry!)
+  const settlement = resolveWorkflowSettlement(settledEntry)
   return {
     ...identity,
     status,
     reason,
-    agentCalls: fold !== undefined ? projectAskStepsToAgentCalls(fold) : [],
+    // entry-only 视图无步骤骨架行（骨架唯一来源 = workflow2 reduce 的 step 表）：
+    // 空数组是显式「无数据」，不伪造节点。
+    agentCalls: [],
     ...settlement,
-    // [可视化 U3，设计 §3.1-4] phases 折叠透出（last-wins 单行快照，消费位 = block
-    // chips）+ run args 摘要（fold created 行透传）。fold 缺席（entry-only 降级派生视图）
-    // 或无 phases 行不造键——缺省语义 = 旧派生视图无此字段。
-    ...(fold !== undefined && fold.phases.size > 0 ? { phases: projectPhaseFolds(fold.phases) } : {}),
-    ...(fold?.created?.argsSummary !== undefined ? { argsSummary: fold.created.argsSummary } : {}),
   }
 }
 

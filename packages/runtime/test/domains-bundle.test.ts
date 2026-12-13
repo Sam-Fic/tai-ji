@@ -71,7 +71,7 @@ import { createTsxPathsTsconfig, type TsxPathsTsconfig } from './helpers/tsx-for
 import { DEFAULT_DISCOVERY_CONFIG, DEFAULT_NETWORK_PROXY_CONFIG, PRESET_EXTENSION_DIRS, READ_PRECHECK_MAX_BYTES, type ServerMessage, ServerMessageUnion, type SkillDirConfig, WORKFLOW_RUN_EVENT_TRUNCATE_BYTES, WorkflowRunOutcome, WorkflowRunStatus, type ClientMessage, type NetworkProxyConfig, type PluginEventPayload, type WorkflowRunEventsReply, validateNetworkProxyConfig } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import { ASK_USER_MARKER, SESSION_MANAGER_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol';
-import { ALL_RUN_OUTCOMES, doneReasonToRunOutcome, noteRebuiltSettlement, runSummary, type DoneReason, type WorkflowRun } from '@zhushanwen/subagent-core';
+import { ALL_RUN_OUTCOMES } from '@zhushanwen/subagent-core';
 import { fork } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, realpathSync, rm, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7238,43 +7238,6 @@ const FULL_STREAM_LINES = [
 // ======================================================================
 
 /** shared WorkflowRunStatus 词表成员（编译期 satisfies 锚定 shared 类型）。 */
-const SHARED_WORKFLOW_RUN_STATUSES = [
-  'running',
-  'interrupted',
-  'done',
-] as const satisfies readonly WorkflowRunStatus[]
-
-
-/** 最小 run 形态（runSummary 读 runId/spec/meta/state 与注册表条目）。
- *  [D6(a) 第 3 步] 终局判定源 = 终局记录注册表：done 形态经 noteRebuiltSettlement
- *  注入终局事实（生产 = 活体 dispatch 链 note / 壳重建点注入），聚合快照不持 status。 */
-function makeRun(shape: {
-  status?: string
-  interruptedAt?: string
-  reason?: string
-}): WorkflowRun {
-  const runId = `wf-status-parity-${shape.status ?? 'running'}-${shape.interruptedAt ?? 'live'}`
-  if (shape.status === 'done') {
-    noteRebuiltSettlement(runId, {
-      outcome: doneReasonToRunOutcome((shape.reason ?? 'completed') as DoneReason),
-      settledAt: 0,
-    })
-  }
-  return {
-    runId,
-    spec: { scriptName: 'status-parity' },
-    meta: {
-      startedAt: '2026-09-30T00:00:00.000Z',
-      ...(shape.interruptedAt !== undefined ? { interruptedAt: shape.interruptedAt } : {}),
-    },
-    state: {
-      ...(shape.reason !== undefined ? { reason: shape.reason } : {}),
-      budget: { usedTokens: 0, maxTokens: 1000, usedCost: 0 },
-      trace: { toArray: () => [] },
-      errorLogs: [],
-    },
-  } as unknown as WorkflowRun
-}
 
 
 // ======================================================================
@@ -7755,38 +7718,6 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('workflow-status-vocab-parity', () => {
-describe('status 词表双包值级等价（[§2.2] core 派生视图 ≡ shared）', () => {
-  it('shared 词表快照（三值；扩缩值即本用例红——两侧同步显式重审）', () => {
-    expect([...SHARED_WORKFLOW_RUN_STATUSES].sort()).toEqual(['done', 'interrupted', 'running'])
-  })
-
-  it('core runSummary 三形态逐一派生视图，恰好覆盖 shared 三成员', () => {
-    const projected = [
-      runSummary(makeRun({})).status,
-      runSummary(makeRun({ interruptedAt: '2026-09-30T01:00:00.000Z' })).status,
-      runSummary(makeRun({ status: 'done', reason: 'completed' })).status,
-    ]
-    expect(new Set(projected)).toEqual(new Set(SHARED_WORKFLOW_RUN_STATUSES))
-  })
-
-  it('映射值恒落在 shared 词表内（含终局原因各形态）', () => {
-    const shapes = [
-      {},
-      { interruptedAt: '2026-09-30T01:00:00.000Z' },
-      { status: 'done', reason: 'completed' },
-      { status: 'done', reason: 'failed' },
-      { status: 'done', reason: 'aborted' },
-      { status: 'done', reason: 'budget_limited' },
-      { status: 'done', reason: 'time_limited' },
-    ]
-    for (const shape of shapes) {
-      const status = runSummary(makeRun(shape)).status
-      expect(SHARED_WORKFLOW_RUN_STATUSES as readonly string[]).toContain(status)
-    }
-  })
-})
-});
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('subagent-service', () => {
 describe('SessionService.getSubagents', () => {

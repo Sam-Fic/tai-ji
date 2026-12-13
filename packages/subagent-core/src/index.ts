@@ -467,6 +467,17 @@ export type {
 } from "./shared/agent-call-types.ts";
 export { SLUG_MAX_LENGTH } from "./shared/run-vocabulary.ts";
 
+// [兼容读窗口] legacy `.record.jsonl` 读侧常量与词表：run 域持久化已收敛到 workflow2
+// 单文件 journal，但存量 v1 盘上记录仍有读侧消费（runtime 事件流读取与模型目标解析的
+// 回落分支）——只导出读侧符号，写侧构造器全域禁写（R3 锁）。
+export {
+  ALL_RUN_OUTCOMES,
+  RUN_EVENT_TYPES,
+  RUN_EVENTS_SUFFIX,
+  type RunOutcome,
+} from "./shared/run-vocabulary.ts";
+export { type WorkflowRunEvent } from "./shared/run-event-contracts.ts";
+
 // workflow 脚本资产面：registry 契约 + 实现（[cleanup-legacy] lintScript /
 // workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧新格式
 // DAG 静态蓝图由 workflow2 parseCallSiteSkeleton 承接）。

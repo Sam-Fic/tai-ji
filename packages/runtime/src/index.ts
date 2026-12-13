@@ -71,9 +71,6 @@ import { ModelService } from './services/model-service.js'
 import { mandatoryExtensions } from '@taiji/shared'
 import type { ImportSourceKind } from '@taiji/shared'
 import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
-// startupSweep：启动收编扫描 core 装配单点（挂点见 main() 内 registerRuntimeInstance
-// 之后的时序硬声明注释段）。
-import { startupSweep } from '@zhushanwen/subagent-core'
 // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；见 workflow-retention.ts）
 import { sweepWorkflowRunRetention } from './services/session/workflow-retention.js'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
@@ -480,14 +477,9 @@ async function main(): Promise<void> {
   // 非权威，supervisor runtime.port 通道并行）。
   registerRuntimeInstance(getDataDir(), port)
 
-  // [MANDATORY] 时序硬声明（决策 1，登记见 docs/adr/decisions.md 启动扫描条目）：
-  // startup sweep 必须先于任何 pi spawn：本时点无新 pi（启动段不 spawn）、单实例
-  // 锁已确立——判读 running 的 run 其执行者只可能是上一生命周期的孤儿 pi，孤儿
-  // pi 正常收尾时收编被三面证据幂等让位（创建顺序契约，ADR-0122 判定层；原
-  // graceWindowMs 宽限窗已删）。挪动此调用序前必读设计 §3.3 决策 1。扫描是旁路
-  // 维护：startupSweep 结构性不 reject（内部失败只 warn/error 留痕），await 返回
-  // 后启动主路径照常继续。
-  await startupSweep(getDataDir, logger)
+  // 旧域 startup sweep（record 域孤儿 run 收编）随 workflow 终态重写退役：run 域
+  // 持久化收敛到 workflow2 单文件 journal，启动收编由下方 retention 清扫与 extension
+  // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
 
   // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；running/interrupted 永
   // 不按龄清理——判定锚 = 折叠产物 settlement.settledAt 事实源时间）。一次性启动扫描，

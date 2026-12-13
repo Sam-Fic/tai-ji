@@ -73,18 +73,6 @@ function projectPhaseStarted(event: Extract<WorkflowRunEvent, { type: 'phase-sta
   return { type: 'phase-started', ...eventEnvelope(event), phase: event.phase }
 }
 
-/** agent-retrying 条目：重试定位与退避字段透传（无截断面）。 */
-function projectAgentRetrying(event: Extract<WorkflowRunEvent, { type: 'agent-retrying' }>): WorkflowRunEventEntry {
-  return {
-    type: 'agent-retrying',
-    ...eventEnvelope(event),
-    taskIndex: event.taskIndex,
-    attempt: event.attempt,
-    backoffMs: event.backoffMs,
-    reason: event.reason,
-  }
-}
-
 /** phase-settled 条目：phase 透传（无截断面）。 */
 function projectPhaseSettled(event: Extract<WorkflowRunEvent, { type: 'phase-settled' }>): WorkflowRunEventEntry {
   return { type: 'phase-settled', ...eventEnvelope(event), phase: event.phase }
@@ -142,8 +130,6 @@ export function projectRunEventEntry(event: WorkflowRunEvent): WorkflowRunEventE
       return projectPhaseStarted(event)
     case 'agent-started':
       return projectAgentStarted(event)
-    case 'agent-retrying':
-      return projectAgentRetrying(event)
     case 'agent-settled':
       return projectAgentSettled(event)
     case 'phase-settled':

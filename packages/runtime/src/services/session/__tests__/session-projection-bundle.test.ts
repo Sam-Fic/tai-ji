@@ -32,7 +32,7 @@ import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
 import { SubagentJournalEvent, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
 import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
-import { INITIAL_RUN_EVENT_FOLD, foldRunEventCheckpoint, type RecordCreatedEvent, type RecordEvent, type RecordSettledEvent, type WorkflowRunEvent } from '@zhushanwen/subagent-core';
+import { type RecordCreatedEvent, type RecordEvent, type RecordSettledEvent, type WorkflowRunEvent } from '@zhushanwen/subagent-core';
 import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
 import { appendFileSync, appendFileSync as fsAppend, chmodSync, existsSync, existsSync as fsExists, mkdirSync, mkdirSync as fsMkdir, mkdtempSync, readFileSync, readFileSync as fsRead, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -897,8 +897,7 @@ describe('subagent-extractor：session 目录读失败 warn（RT-5#6）', () => 
     }
   })
 })
-});
-});
+})
 
 // ======================================================================
 // ← projection-bundle.test.ts
@@ -1480,134 +1479,6 @@ describe('parseWorkflowRunEventFileLine（run 域 tail 行解析器）', () => {
     ).toMatchObject({ type: 'agent-started' })
   })
 })
-describe('run 域 journal fold（[W2 D7] 单源 core foldRunEventCheckpoint——runtime 派生视图消费骨架半边）', () => {
-  const noop = (): void => {}
-
-  /** 合法序列（写入序）：created → 两 ask 派发 → ask-0 终局 → run 终局。 */
-  const legalEvents: WorkflowRunEvent[] = [
-    runSeqEvent(1, { type: 'run-created', runId: 'wf-1', workflowName: 'flow', argsSummary: '' }),
-    runSeqEvent(2, { type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1 }),
-    runSeqEvent(3, { type: 'agent-started', taskIndex: 1, agentName: 'w2', attempt: 1 }),
-    runSeqEvent(4, { type: 'agent-settled', taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 800 }),
-    runSeqEvent(5, { type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a' }),
-  ]
-
-  it('骨架派生视图：created 定首帧、dispatched 成骨架行、settled 定步骤终局、run-settled 定 run 终局', () => {
-    const fold = foldRunEventCheckpoint(legalEvents, noop)
-    // created 载荷含 argsSummary（[可视化 U1] 扩 fold 骨架字段——写侧恒写的行内小摘要透传）
-    expect(fold.created).toEqual({ runId: 'wf-1', workflowName: 'flow', argsSummary: '', ts: 1100 })
-    expect(fold.asks.get(0)).toMatchObject({ agentName: 'w1', startedAt: 1200, settled: { outcome: 'done' } })
-    expect(fold.asks.get(1)?.settled).toBeUndefined()
-    expect(fold.runSettled).toMatchObject({ outcome: 'done', ts: 1500 })
-    // 状态半边同源于一次 fold：终帧 terminal + seq 水位 = 末帧
-    expect(fold.state).toEqual({ lifecycle: 'terminal', outcome: 'done' })
-    expect(fold.lastSeq).toBe(5)
-  })
-
-  it('[live≡reload 等价族] 增量批次接续 fold ≡ 一次性全量 fold（checkpoint 逐字段相等）', () => {
-    const incremental = foldRunEventCheckpoint(
-      legalEvents.slice(3),
-      noop,
-      foldRunEventCheckpoint(legalEvents.slice(0, 3), noop),
-    )
-    const full = foldRunEventCheckpoint(legalEvents, noop)
-    expect(incremental).toEqual(full)
-  })
-
-  it('[live≡reload 等价族] seq 重放幂等：已 fold checkpoint 重放全量流不重复推进（tail 截断重建形态）', () => {
-    const once = foldRunEventCheckpoint(legalEvents, noop)
-    const replayed = foldRunEventCheckpoint(legalEvents, noop, once)
-    expect(replayed).toEqual(once)
-  })
-
-  it('[D6] member-pool 历史行进 fold 停帧（词表成员删除后表外转移——骨架停在最近一致态）；[D3] phase 骨架随转移事件产出', () => {
-    // member-pool 历史行（[D6] 删除成员）：fold 在该帧撞表外转移 → 保守停帧
-    const stopped = foldRunEventCheckpoint(
-      [
-        runSeqEvent(1, { type: 'run-created', runId: 'wf-mp', workflowName: 'flow', argsSummary: '' }),
-        runSeqEvent(2, { type: 'member-pool', action: 'register', name: 'w1', recordId: 'sa-1' }),
-      ],
-      noop,
-    )
-    expect(stopped.created).toMatchObject({ runId: 'wf-mp' })
-    expect(stopped.lastSeq).toBe(1) // member-pool 帧未应用（水位停在 run-created）
-    // [D3] phase 状态机骨架：phase-started/phase-settled 落派生视图半边
-    const folded = foldRunEventCheckpoint(
-      [
-        runSeqEvent(1, { type: 'run-created', runId: 'wf-ph', workflowName: 'flow', argsSummary: '' }),
-        runSeqEvent(2, { type: 'phase-started', phase: 'impl' }),
-        runSeqEvent(3, { type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, phase: 'impl' }),
-        runSeqEvent(4, { type: 'phase-settled', phase: 'impl' }),
-        runSeqEvent(5, { type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a' }),
-      ],
-      noop,
-    )
-    expect(folded.phases.get('impl')).toMatchObject({ phase: 'impl' })
-    expect(folded.phases.get('impl')?.settledAt).toBeDefined()
-    expect(folded.runSettled).toMatchObject({ outcome: 'done' })
-  })
-
-  it('被动终局帧透传：收编/回收路径 run-settled（interrupted + errorCode 细分）落骨架与派生视图', () => {
-    // 历史回收帧（场景 3 事件帧口径）：outcome=interrupted + errorCode=idle-evicted
-    // ——历史写入方 = 已退役的 30 天内存回收机制（见 ADR），词表成员为存量帧解析保留
-    const evicted = foldRunEventCheckpoint(
-      [
-        runSeqEvent(1, { type: 'run-created', runId: 'wf-idle', workflowName: 'flow', argsSummary: '' }),
-        runSeqEvent(2, { type: 'run-settled', outcome: 'interrupted', errorCode: 'idle-evicted', artifactsDir: '/tmp/a' }),
-      ],
-      noop,
-    )
-    expect(evicted.runSettled).toMatchObject({ outcome: 'interrupted', errorCode: 'idle-evicted' })
-    expect(evicted.state).toEqual({ lifecycle: 'terminal', outcome: 'interrupted' })
-
-    // 派生视图合成：注册条目在场 + 事件收编帧 → WorkflowRunRecord 透传 outcome/errorCode
-    const registered = {
-      v: 2 as const,
-      kind: 'registered' as const,
-      runId: 'wf-idle',
-      workflowName: 'flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath: '/tmp/ws/wf-idle.events.jsonl',
-    }
-    const record = projectV2Workflow(registered, undefined, evicted)!
-    expect(record.status).toBe('done')
-    expect(record.outcome).toBe('interrupted')
-    expect(record.errorCode).toBe('idle-evicted')
-  })
-
-  it('收编双帧先到帧为准：terminal 吸收后到 run-settled，骨架 runSettled 停先到帧（TOCTOU 残余口径）', () => {
-    const dual = foldRunEventCheckpoint(
-      [
-        runSeqEvent(1, { type: 'run-created', runId: 'wf-dual', workflowName: 'flow', argsSummary: '' }),
-        runSeqEvent(2, { type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1 }),
-        runSeqEvent(3, { type: 'run-settled', outcome: 'interrupted', errorCode: 'idle-evicted', artifactsDir: '/tmp/a' }),
-        runSeqEvent(4, { type: 'run-settled', outcome: 'failed', artifactsDir: '/tmp/a' }),
-      ],
-      noop, // onBrokenFrame 出声归消费方注入（applyRunEvents 接 warn）
-    )
-    expect(dual.runSettled).toMatchObject({ outcome: 'interrupted', errorCode: 'idle-evicted' })
-    expect(dual.state).toEqual({ lifecycle: 'terminal', outcome: 'interrupted' })
-  })
-
-  it('占位行兜底：合法转移下跨 taskIndex 错位的 agent-settled（agent-started 缺席）成占位行不丢终局', () => {
-    // 转移表不校验 taskIndex 归属：running 态下 settled 的 taskIndex 无 agent-started
-    // 行 = 残形态——骨架兜底 '(unknown)' 占位行，终局不丢（record overlay 会覆盖）
-    const fold = foldRunEventCheckpoint(
-      [
-        runSeqEvent(1, { type: 'run-created', runId: 'wf-mis', workflowName: 'flow', argsSummary: '' }),
-        runSeqEvent(2, { type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1 }),
-        runSeqEvent(3, { type: 'agent-settled', taskIndex: 7, attempt: 1, outcome: 'failed', errorCode: 'unknown', durationMs: 5 }),
-      ],
-      noop,
-    )
-    expect(fold.asks.get(7)).toMatchObject({ agentName: '(unknown)', settled: { outcome: 'failed' } })
-    expect(fold.asks.get(0)?.settled).toBeUndefined()
-  })
-})
-// ── v2 条目扫描 ───────────────────────────────────────────────
-
 describe('scanV2RecordEntries', () => {
   it('两族 registered/settled 分类收集；v1 与 future-v 跳过', () => {
     const scan = scanV2RecordEntries([
@@ -2091,9 +1962,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('settled failure')
   })
 })
-describe('projectV2Workflow（run 域定界 + 事件 fold 骨架）', () => {
+describe('projectV2Workflow（entry-only 降级派生视图）', () => {
   it('注册条目缺席（其他会话的 run）→ null（定界）', () => {
-    expect(projectV2Workflow(undefined, undefined, INITIAL_RUN_EVENT_FOLD)).toBeNull()
+    expect(projectV2Workflow(undefined, undefined)).toBeNull()
   })
 
   /** registered 条目 fixture（v2 run 注册；scriptPath 可选——旧条目形态缺省）。 */
@@ -2111,175 +1982,58 @@ describe('projectV2Workflow（run 域定界 + 事件 fold 骨架）', () => {
     }
   }
 
-  /** created + settled 两事件 fold（scriptPath 透传用例的最小事件范围）。 */
-  function createdSettledFold(runId: string) {
-    return foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId, workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a', ts: 3000 }),
-      ],
-      () => {},
-    )
-  }
-
-  it('注册条目 scriptPath 透传进 WorkflowRunRecord（GUI 详情层全路径源）', () => {
-    const scriptPath = '/Users/x/project/.pi/workflows/test-flow.js'
-    const record = projectV2Workflow(registeredEntry('wf-sp', scriptPath), undefined, createdSettledFold('wf-sp'))!
-    expect(record.scriptPath).toBe(scriptPath)
-  })
-
-  it('旧注册条目（无 scriptPath）→ record.scriptPath 缺省（不回落猜路径）', () => {
-    const record = projectV2Workflow(registeredEntry('wf-legacy'), undefined, createdSettledFold('wf-legacy'))!
-    // 缺省空串（WorkflowRunRecord.scriptPath 可选；UI 回落 scriptName 短名）
-    expect(record.scriptPath).toBe('')
-  })
-
-  it('事件 fold 骨架 + 条目摘要合并成 WorkflowRunRecord', () => {
-    const registered = {
-      v: 2 as const,
-      kind: 'registered' as const,
-      runId: 'wf-1',
-      workflowName: 'flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath: '/tmp/ws/wf-1.events.jsonl',
-    }
-    const settledEntry = {
+  function settledEntryOf(runId: string, over: Record<string, unknown> = {}) {
+    return {
       v: 2 as const,
       kind: 'settled' as const,
-      runId: 'wf-1',
+      runId,
       status: 'done' as const,
       reason: 'completed' as const,
       outcome: 'done' as const,
       settledAt: 3000,
       callCount: 2,
       usedTokens: 800,
+      ...over,
     }
-    const fold = foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId: 'wf-1', workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100 }),
-        runEvent({ type: 'agent-started', taskIndex: 1, agentName: 'w2', attempt: 1, ts: 1200 }),
-        runEvent({ type: 'agent-settled', taskIndex: 1, attempt: 1, outcome: 'failed', errorCode: 'engine_crashed', durationMs: 300, ts: 1500 }),
-        runEvent({ type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a', ts: 3000 }),
-      ],
-      () => {},
-    )
-    const record = projectV2Workflow(registered, settledEntry, fold)!
+  }
+
+  it('注册条目 scriptPath 透传进 WorkflowRunRecord（GUI 详情层全路径源）', () => {
+    const scriptPath = '/Users/x/project/.pi/workflows/test-flow.js'
+    const record = projectV2Workflow(registeredEntry('wf-sp', scriptPath), undefined)!
+    expect(record.scriptPath).toBe(scriptPath)
+  })
+
+  it('旧注册条目（无 scriptPath）→ record.scriptPath 缺省（不回落猜路径）', () => {
+    const record = projectV2Workflow(registeredEntry('wf-legacy'), undefined)!
+    // 缺省空串（WorkflowRunRecord.scriptPath 可选；UI 回落 scriptName 短名）
+    expect(record.scriptPath).toBe('')
+  })
+
+  it('终态条目三态自描述：done → status done + outcome/统计摘要透传', () => {
+    const record = projectV2Workflow(registeredEntry('wf-1'), settledEntryOf('wf-1'))!
     expect(record.status).toBe('done')
     expect(record.reason).toBe('completed')
     expect(record.scriptName).toBe('test-flow')
     expect(record.stateFilePath).toBe('/tmp/ws/wf-1.events.jsonl')
     expect(record.usedTokens).toBe(800)
-    expect(record.agentCalls.map((c) => [c.id, c.status])).toEqual([[0, 'running'], [1, 'failed']])
-    expect(record.agentCalls[1]!.error).toBe('engine_crashed')
     expect(record.outcome).toBe('done')
+    // entry-only 视图无步骤骨架行（骨架唯一来源 = workflow2 reduce 的 step 表）
+    expect(record.agentCalls).toEqual([])
   })
 
-  it('agent-settled outcome=cancelled → agentCalls 行 status=cancelled（§3.3.8 取消收尾成员不冒充 failed）', () => {
-    const registered = {
-      v: 2 as const,
-      kind: 'registered' as const,
-      runId: 'wf-cancel',
-      workflowName: 'flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath: '/tmp/ws/wf-cancel.events.jsonl',
-    }
-    const fold = foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId: 'wf-cancel', workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100 }),
-        // run 取消：在途成员被收尾（dispatchAgentSettled 的 aborted 分支）→ outcome=cancelled
-        runEvent({ type: 'agent-settled', taskIndex: 0, attempt: 1, outcome: 'cancelled', durationMs: 500, ts: 1500 }),
-        runEvent({ type: 'run-settled', outcome: 'cancelled', artifactsDir: '/tmp/a', ts: 3000 }),
-      ],
-      () => {},
-    )
-    const record = projectV2Workflow(registered, undefined, fold)!
-    expect(record.agentCalls[0]).toMatchObject({ id: 0, status: 'cancelled' })
-  })
-
-  it('agent-started 带 phase → fold 骨架与派生视图 call.phase 透传；无 phase 行 undefined（W1 D6 分组供源）', () => {
-    const fold = foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId: 'wf-phase', workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, phase: 'Dev-w0(W1)', ts: 1100 }),
-        // 无 phase 帧 = 停写期 事件行 / 未标注剧本——fold 不造键
-        runEvent({ type: 'agent-started', taskIndex: 1, agentName: 'w2', attempt: 1, ts: 1200 }),
-      ],
-      () => {},
-    )
-    expect(fold.asks.get(0)?.phase).toBe('Dev-w0(W1)')
-    expect('phase' in fold.asks.get(1)!).toBe(false)
-
-    const registered = {
-      v: 2 as const,
-      kind: 'registered' as const,
-      runId: 'wf-phase',
-      workflowName: 'flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath: '/tmp/ws/wf-phase.events.jsonl',
-    }
-    const record = projectV2Workflow(registered, undefined, fold)!
-    // renderer hasExplicitPhases（phase !== undefined）的供源：带 phase 步骤进分组，旧行保持平铺
-    expect(record.agentCalls[0]!.phase).toBe('Dev-w0(W1)')
-    expect(record.agentCalls[1]!.phase).toBeUndefined()
-  })
-
-  it('中断形态条目（status=interrupted）在 fold 缺席兜底层 → interrupted（entry-only 降级派生视图不回落 running）', () => {
-    const registered = {
-      v: 2 as const,
-      kind: 'registered' as const,
-      runId: 'wf-intr',
-      workflowName: 'flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath: '/tmp/ws/wf-intr.record.jsonl',
-    }
-    const interruptedEntry = {
-      v: 2 as const,
-      kind: 'settled' as const,
-      runId: 'wf-intr',
-      status: 'interrupted' as const,
-      errorCode: 'crashed' as const,
-      settledAt: 3000,
-      callCount: 1,
-      usedTokens: 0,
-    }
-    // fold 缺席（runJournalDir 缺席的 entry-only 降级派生视图 / record 流被外部清理）
-    const record = projectV2Workflow(registered, interruptedEntry, undefined)!
+  it('终态条目 interrupted → status interrupted（不得回落显示运行中）', () => {
+    const record = projectV2Workflow(
+      registeredEntry('wf-i'),
+      settledEntryOf('wf-i', { status: 'interrupted' as const }),
+    )!
     expect(record.status).toBe('interrupted')
-    // 主链路不受影响：record 流在场时 fold 判据仍权威
-    const folded = foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId: 'wf-intr', workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'run-interrupted', errorCode: 'crashed', ts: 2500 }),
-      ],
-      () => {},
-    )
-    const record2 = projectV2Workflow(registered, interruptedEntry, folded)!
-    expect(record2.status).toBe('interrupted')
-    // F2-1：resume 复活窗口——run-resumed 已被 fold（lifecycle 回 running），中断
-    // 形态条目留存不被覆盖（resume 只补写 registered 条目，appendResumeRegisteredEntry）。
-    // 条目陈旧值不得劫持 fold 权威态：复活 run 整个执行期显示 running 而非「已中断」
-    const resumedFold = foldRunEventCheckpoint(
-      [
-        runEvent({ type: 'run-created', runId: 'wf-intr', workflowName: 'flow', argsSummary: '', ts: 1000 }),
-        runEvent({ type: 'run-interrupted', errorCode: 'crashed', ts: 2500 }),
-        runEvent({ type: 'run-resumed', ts: 4000 }),
-      ],
-      () => {},
-    )
-    expect(resumedFold.state.lifecycle).toBe('running')
-    const record3 = projectV2Workflow(registered, interruptedEntry, resumedFold)!
-    expect(record3.status).toBe('running')
   })
+
+  it('仅注册条目（活体由 workflow2 runFolds 承担）→ running 兜底', () => {
+    const record = projectV2Workflow(registeredEntry('wf-live'), undefined)!
+    expect(record.status).toBe('running')
+  })
+})
 })
 describe('mergeEventProjection（单点合并）', () => {
   it('[§3.3 仲裁反转] 事件 fold 是实体唯一来源：注册条目缺席时按 fold 推算（无 v1 遮蔽通道）', () => {

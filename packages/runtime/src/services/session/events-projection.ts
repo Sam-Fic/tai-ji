@@ -279,7 +279,6 @@ function mergeWorkflowHalf(
     const record = projectV2Workflow(
       sources.v2WorkflowRegistered.get(runId),
       sources.v2WorkflowSettled.get(runId),
-      undefined,
     )
     if (record !== null) workflows.set(runId, record)
   }
