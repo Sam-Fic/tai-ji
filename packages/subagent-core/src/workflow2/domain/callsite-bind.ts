@@ -82,6 +82,13 @@ function nameExprProduces(site: CallSite, stepName: string): boolean {
 
 /** 模板串结构匹配：`prefix${x}mid${y}suffix` → 逐段前缀锚定匹配。 */
 function templatePatternMatches(pattern: string, value: string): boolean {
+	// nameExpr 保留原始切片（含包裹引号）：匹配前先剥对称包裹引号，否则首尾段锚定恒失败。
+	if (pattern.length >= 2) {
+		const quote = pattern[0];
+		if ((quote === '"' || quote === "'" || quote === "`") && pattern[pattern.length - 1] === quote) {
+			pattern = pattern.slice(1, -1);
+		}
+	}
 	const segments = pattern.split(/\$\{[^}]*\}/);
 	if (segments.length === 1) return segments[0] === value;
 	// 首段必须前缀命中；尾段必须后缀命中；中段按序出现在剩余串中。
