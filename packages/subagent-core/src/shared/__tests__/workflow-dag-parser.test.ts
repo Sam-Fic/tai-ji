@@ -6,8 +6,8 @@
 // - phase sound-or-multi 四态：single / multi / dynamic / unphase，不产 default 分区；
 // - 边宁缺勿错：同作用域 + 两端 single + 非循环携带；互斥臂无边；并行成员无边；
 // - 分区清单：metaPhases 优先 + phaseLiterals 补尾；
-// - 真机产物：仓内 7 个 workflow 模板解析不炸 + 结构不变量（11 产物快照锁定见
-//   workflow-dag-parser.snapshot.test.ts）。
+// - 真机产物：仓内 7 个 workflow 模板解析不炸 + 结构不变量 + 快照锁定；
+//   .agents 产物只验结构不变量（内容属外部共享实体，不锁行号/分区措辞）。
 //
 // 构造用例的脚本形态对齐 worker-script-builder 注入的执行 API 与方言 lint 全绿要求
 // （agent 裸 callee / phase 字面量 / parallel 内联），不模拟模板壳——解析器输入契约 =
@@ -513,11 +513,17 @@ describe("parseWorkflowDag（scriptSource → WorkflowDag，消费方言分析�
 
 /** 仓根（src/shared/__tests__ 上溯 5 层）。 */
 
-/** 快照锁定的产物清单（仓内 7 + .agents 4）。 */
+/** 快照锁定的产物清单（仓内 7 个——快照比对只锁仓内产物）。 */
 const REPO_PACKAGE_SCRIPTS = ["batch", "fan-out", "chain", "map-reduce", "parallel", "review-fix-loop", "scatter-gather"] as const;
+
+/**
+ * workspace 级共享产物（.agents 不入 git、跨 worktree 共享，随时被其它会话编辑）。
+ * 节点 id 由行号派生、分区名取脚本字面量——锁进快照等于把别人的 skill 编辑变成本仓红灯，
+ * 因此只验解析器不变量（解析成功 + 结构 sound + id 形态）。
+ */
 const AGENTS_SCRIPTS = ["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"] as const;
 
-/** 节点数预期（分析器事实，V2-1 样本矩阵的现行锚定值）。 */
+/** 节点数预期（分析器事实，V2-1 样本矩阵的现行锚定值；只覆盖仓内产物）。 */
 const EXPECTED_NODE_COUNTS: Record<string, number> = {
   batch: 1,
   "fan-out": 2,
@@ -526,10 +532,6 @@ const EXPECTED_NODE_COUNTS: Record<string, number> = {
   parallel: 1,
   "review-fix-loop": 7,
   "scatter-gather": 3,
-  "dev-merge-gates": 8,
-  merge: 5,
-  "pr-lifecycle": 10,
-  "wait-until": 0,
 };
 
 /** 快照投影：节点数 / 节点 id 集 / 边集 (from,to,kind) / 分区清单——四项锁定。 */
@@ -548,7 +550,7 @@ function parseOrThrow(source: string): WorkflowDag {
   return result.dag;
 }
 
-describe("workflow-dag 快照锁定（V2-1：11 可解析产物）", () => {
+describe("workflow-dag 快照锁定（V2-1：仓内 7 可解析产物）", () => {
   for (const name of REPO_PACKAGE_SCRIPTS) {
     it(`${name}.js：${EXPECTED_NODE_COUNTS[name]} 节点`, () => {
       const path = join(REPO_ROOT, "packages", "subagent-core", "workflows", `${name}.js`);
@@ -561,10 +563,11 @@ describe("workflow-dag 快照锁定（V2-1：11 可解析产物）", () => {
   for (const name of AGENTS_SCRIPTS) {
     const path = join(REPO_ROOT, ".agents", "workflows", `${name}.js`);
     // fixture 仅存在于本地 workspace（.agents symlink 不入 git，CI 无此文件时跳过）
-    it.skipIf(!existsSync(path))(`${name}.js（.agents）：${EXPECTED_NODE_COUNTS[name]} 节点`, () => {
+    it.skipIf(!existsSync(path))(`${name}.js（.agents）：可解析且结构 sound`, () => {
       const dag = parseOrThrow(readFileSync(path, "utf8"));
-      expect(dag.nodes).toHaveLength(EXPECTED_NODE_COUNTS[name] as number);
-      expect(snapshotOf(dag)).toMatchSnapshot();
+      expectStructurallyValid(dag);
+      // 节点 id 契约 = 行号派生；只验形态，不锁具体行号
+      for (const node of dag.nodes) expect(node.id).toMatch(/^agent-L\d+-C\d+$/);
     });
   }
 
@@ -575,7 +578,7 @@ describe("workflow-dag 快照锁定（V2-1：11 可解析产物）", () => {
     expect(batchNode.possiblePhases).toEqual(["batch"]);
 
     const gatesPath = join(REPO_ROOT, ".agents", "workflows", "dev-merge-gates.js");
-    if (!existsSync(gatesPath)) return; // CI 无 fixture（上方快照用例已 skip 同因）
+    if (!existsSync(gatesPath)) return; // CI 无 fixture（上方 .agents 用例已 skip 同因）
     const gates = parseOrThrow(readFileSync(gatesPath, "utf8"));
     expect(gates.nodes.every((n) => n.phase !== "default" || n.phaseCertainty !== "single")).toBe(true);
     const committer = gates.nodes.find((n) => n.templateName.startsWith("dmg-committer"));
