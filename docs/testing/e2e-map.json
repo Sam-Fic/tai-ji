@@ -6863,6 +6863,7 @@
         "scripts/test-growth-snapshot.json",
         "scripts/__tests__/test-growth-gate.test.mjs",
         "scripts/test-file-patterns.mjs",
+        "scripts/__tests__/test-file-patterns.test.mjs",
         "scripts/integration-fs-pool-scan.mjs",
         "scripts/__tests__/integration-fs-pool-scan.test.mjs",
         "scripts/test-budgets.json"
@@ -6886,6 +6887,10 @@
           "ref": "scripts/test-file-patterns.mjs"
         },
         {
+          "kind": "spec",
+          "ref": "scripts/__tests__/test-file-patterns.test.mjs"
+        },
+        {
           "kind": "script",
           "ref": "scripts/integration-fs-pool-scan.mjs"
         },
@@ -6896,10 +6901,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs",
+      "run": "pnpm exec vitest run scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/test-file-patterns.test.mjs",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / cpuSeconds 进程树 CPU，负载无关）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。"
+      "note": "R2 态（测试耗时防劣化 2026-12-03）：三资产同批交（脚本 + 快照 JSON + 单测），任一变更触发本门单测。增长快照门判定 = 触达包默认档实测（files / cpuSeconds 进程树 CPU，负载无关）与 scripts/test-growth-snapshot.json 已提交快照之差，超阈值红；快照放宽须带 reason accept 并在 _meta.updates 留痕（防静默放宽）。快照 JSON 与 ci.yml「Test - scripts guards」登记见 scripts/test-suites.mjs SUITES（单一登记处）。 scripts/test-file-patterns.mjs = 全仓测试文件正则单一常量（extremes/blind-wait/runner 同源引用，fs 池脚本后续批次接入）。 scripts/integration-fs-pool-scan.mjs = fs 池闭包判据唯一同源实现（本体 mkdtemp 或一阶本地 import 命中即入池），gen 与 check 同源引用。 scripts/__tests__/test-file-patterns.test.mjs = TEST_FILE_RE 单源 ↔ install-hooks.sh 4 处 shell 镜像对账回归（逐字一致 + 近似变体禁令 + 覆盖语义锁定，真仓只读断言零 fixture），随 branch-review dmg-r2-5 同批补登。"
     },
     {
       "id": "E2E-INTEG-80",
@@ -8262,6 +8267,81 @@
       "owner": "scripts/",
       "authority": "docs/adr/decisions.md",
       "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
+    },
+    {
+      "id": "E2E-GATESCOPE-01",
+      "summary": "门依赖表 + 路径→门影响图 SSOT（gate-scope-map.mjs：多规则并集 / 映射外回退全量 / 纯文档零门 / test-guard 与锁文件三条审计补入边）的纯函数契约锁",
+      "scope": [
+        "scripts/gate-scope-map.mjs",
+        "scripts/__tests__/gate-scope-map.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-scope-map.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-scope-map.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-scope-map.mjs --failed typecheck --from-sha HEAD",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑；本条登记脚本资产与最小触发范围。消费方 = dev-merge-gates / pr-lifecycle 修复循环的 --only 定向复跑集（P1-1 ②）与 G1-2 ⑥ 契约锁。"
+    },
+    {
+      "id": "E2E-WFBASE-01",
+      "summary": "workflow 共享源 CLI 调用参数契约锁（dev-merge-gates / pr-lifecycle 对 changeset-check / quality-gates / pr-pre-merge 的全部调用点显式传 --base，base 必填校验先于首个门调用）",
+      "scope": [
+        "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/workflow-cli-base-contract.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm exec vitest run scripts/__tests__/workflow-cli-base-contract.test.mjs",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 物化副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
+    },
+    {
+      "id": "E2E-RECEIPTS-01",
+      "summary": "G2-2 原子门禁凭证协议单源（gate-receipts.mjs：write/check 六要素短路判定 + 各门输入清单常量表 + receipt-env-keys.json 键集）的契约锁与 CLI 往返（集成组）",
+      "scope": [
+        "scripts/gate-receipts.mjs",
+        "scripts/__tests__/gate-receipts.test.mjs",
+        "test-guard/receipt-env-keys.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gate-receipts.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/gate-receipts.test.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "test-guard/receipt-env-keys.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/gate-receipts.mjs --help",
+      "owner": "scripts",
+      "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
+      "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑。契约锁：六要素任一不等必 miss、短路不付指纹、1970 年 producedAt 仍命中、脏树必 miss、L0 命令非零不读收据；消费方 = quality-gates.mjs / pr-pre-merge.sh / coverage-gate.py / metrics-gate.py / test-growth-gate.mjs 写侧与读侧。"
     }
   ]
 }

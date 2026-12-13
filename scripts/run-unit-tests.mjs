@@ -215,6 +215,13 @@ function snapshotWallMedian(wall) {
   return typeof wall === 'object' && wall !== null ? wall.median : wall
 }
 
+/** 快照条目的耗时 median：v3 = cpuSeconds.median（进程树 CPU，负载无关）；旧 wallSeconds 形态兼容。 */
+function snapshotCostMedian(entry) {
+  const cpu = entry?.cpuSeconds
+  if (typeof cpu === 'object' && cpu !== null && typeof cpu.median === 'number') return cpu.median
+  return snapshotWallMedian(entry?.wallSeconds)
+}
+
 /**
  * 单个快照包条目 → { median, files }（纯函数面；非对象 entry 两个字段均 undefined）。
  * 拆出本函数只为把 entry 合法性判定从 parseSnapshotWalls 摘走（metrics-gate 阈值 maxCyclomatic=15）。
@@ -222,18 +229,21 @@ function snapshotWallMedian(wall) {
 function snapshotEntryMetrics(entry) {
   const isObject = entry !== null && typeof entry === 'object'
   return {
-    median: isObject ? snapshotWallMedian(entry.wallSeconds) : undefined,
+    median: isObject ? snapshotCostMedian(entry) : undefined,
     files: isObject ? entry.files : undefined,
   }
 }
 
 /**
- * 增长快照文档 → { walls: 包墙钟 median 表, secondsPerFile: 汇总每文件秒数 }（纯函数面）。
- * secondsPerFile 是 LPT 成本的单位归一系数：快照未覆盖的包按它把文件数折算成秒，
- * 保证排序序列与独占首包 1.8× 判据同单位（秒）——裸文件数混入墙钟秒序列，新增包
- * 漏登快照时即错排 LPT 序、误触发/抑制独占首包。推导不出系数（快照缺失/损坏/无
- * files 字段）时返回 null，消费方整体退纯文件数档（全序列同单位，宁要一致的粗档
- * 也不混单位）。
+ * 增长快照文档 → { walls: 包耗时 median 表, secondsPerFile: 汇总每文件秒数 }（纯函数面）。
+ * 口径 = 进程树 CPU 秒（cpuSeconds.median，快照 v3）：CPU 饱和型重包（renderer 类）要按 CPU
+ * 识别——它单跑吃满全部核心，墙钟与次包接近但 CPU 是次包的 2 倍以上；墙钟在并发负载下还会
+ * 膨胀数倍，按它排序会把重包排错位。（曾读已删的 wallSeconds 字段：快照 v3 只含 cpuSeconds，
+ * 读取恒空 → 全仓退纯文件数档 → 独占首包恒假——这就是本函数要锁住的退化形态。）
+ * secondsPerFile 是 LPT 成本的单位归一系数：快照未覆盖的包按它把测试文件数折算成秒，
+ * 保证排序序列与独占首包 1.8× 判据同单位——裸文件数混入 CPU 秒序列，新增包漏登快照时
+ * 即错排 LPT 序、误触发/抑制独占首包。推导不出系数（快照缺失/损坏/无 files 字段）时返回
+ * null，消费方整体退纯文件数档（全序列同单位，宁要一致的粗档也不混单位）。
  */
 export function parseSnapshotWalls(doc) {
   const walls = {}
@@ -248,6 +258,17 @@ export function parseSnapshotWalls(doc) {
     }
   }
   return { walls, secondsPerFile: fileSum > 0 ? wallSum / fileSum : null }
+}
+
+/**
+ * LPT（最长优先）排序 + 独占首包判定（纯函数面，契约单测直接喂真实快照断言）。
+ * costOf(p) 给每包一个同单位的代价；独占首包只在首包成本 ≥ 1.8 × 次包时启用——防止快照
+ * 漂移后为小包白白付串行代价；少于 2 包不启用。
+ */
+export function planLptOrder(packages, costOf) {
+  const runnable = packages.map((p) => ({ ...p, cost: costOf(p) })).sort((a, b) => b.cost - a.cost)
+  const headExclusive = runnable.length >= 2 && runnable[0].cost >= 1.8 * runnable[1].cost
+  return { runnable, headExclusive, head: headExclusive ? runnable[0] : null }
 }
 
 /**
@@ -408,25 +429,24 @@ function mainInner() {
     }
   }
 
-  const { walls: snapshotWalls, secondsPerFile } = parseSnapshotWalls(readSnapshotDoc())
-  const runnable = selected
-    .filter((p) => !skippedFullyGated.has(p.dir))
-    .map((p) => {
-      // ?? 短路：快照命中的包不白走一遍文件树（listPackageTestFiles 只在缺口包上调用）。
-      const wall = secondsPerFile === null ? undefined : snapshotWalls[p.dir]
-      return { ...p, cost: wall ?? listPackageTestFiles(p.dir).length * (secondsPerFile ?? 1) }
-    })
-    .sort((a, b) => b.cost - a.cost)
+  const { walls: snapshotCosts, secondsPerFile } = parseSnapshotWalls(readSnapshotDoc())
+  // ?? 短路：快照命中的包不白走一遍文件树（listPackageTestFiles 只在缺口包上调用）。
+  const { runnable, headExclusive } = planLptOrder(
+    selected.filter((p) => !skippedFullyGated.has(p.dir)),
+    (p) => {
+      const cost = secondsPerFile === null ? undefined : snapshotCosts[p.dir]
+      return cost ?? listPackageTestFiles(p.dir).length * (secondsPerFile ?? 1)
+    },
+  )
 
   // 首包独占槽（exclusive head）：CPU 饱和型重包（renderer 一类）单跑时吃满全部核心，
   // 与任何其他包并发都会按线程超额比例互相拖慢（实测 5 车道下 renderer 72.9s = 独跑
   // ~24s 的 3 倍，且它独占关键路径拖爆整轮墙钟）。让最大的包先独占跑完，其余包再用
-  // 多车道并发，总吞吐不变（核心是硬约束）而墙钟显著缩短。仅在首包成本显著大于次包
-  // （≥1.8 倍）时启用，防止快照漂移后为小包白白付串行代价；快照整体不可用退纯文件数
-  // 档时同一守卫适用（序列内单位一致，判据语义不变）。
-  const headExclusive = runnable.length >= 2 && runnable[0].cost >= 1.8 * runnable[1].cost
+  // 多车道并发，总吞吐不变（核心是硬约束）而墙钟显著缩短。排序与 1.8× 判据在 planLptOrder。
+
 
   console.log(`[unit] 选中 ${selected.length} 个包 / CPU 预算 ${CPU_BUDGET_SECONDS}s / 挂死兜底 ${hangSeconds}s：${selected.map((p) => p.dir).join(', ')}`)
+  console.log(`[unit] LPT headExclusive=${headExclusive} head=${runnable[0]?.dir ?? '(无)'}${headExclusive ? '（独占首包跑完后其余包多车道）' : ''}`)
   if (skippedFullyGated.size > 0) {
     console.log(`[unit] 整包皆在集成池、门控关闭跳过 ${skippedFullyGated.size} 个（真跑 = TAIJI_TEST_INTEGRATION=1）：${[...skippedFullyGated].join(', ')}`)
   }

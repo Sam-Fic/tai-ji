@@ -64,6 +64,8 @@ import { resolve } from 'node:path'
 import { skillDataDir } from './skill-data-dir.mjs'
 import { SUITES } from './test-suites.mjs'
 import { STATUS_RE } from './test-growth-gate.mjs'
+// G2-2 凭证协议单源
+import { checkReceipt, createReceiptDeps, writeReceipt } from './gate-receipts.mjs'
 
 const PY_REL_DIR = join('.agents', 'skills', 'pr-cr-fix', 'scripts')
 const COVERAGE_PY = 'coverage-gate.py'
@@ -970,6 +972,16 @@ export function createDefaultDeps(cwd = process.cwd(), { childTracker = null, is
     },
     // worktree 级互斥锁（并发 quality-gates 串行化，根因见 acquireGateLock 头注释）
     acquireGateLock: () => acquireGateLock(gateLockPath(root)),
+    // G2-2 凭证协议读写面：收据 deps 与门 deps 同 root，env 用 process.env 原始值
+    // （不带 gateEnv 注入的进度文件变量）——envSignature 口径与手工 CLI / pr-pre-merge.sh
+    // 一致，同一 HEAD 上任一写方落的收据其他消费者都能复用
+    receipts: (() => {
+      const receiptDeps = createReceiptDeps(root)
+      return {
+        writeReceipt: (opts) => writeReceipt(receiptDeps, opts),
+        checkReceipt: (opts) => checkReceipt(receiptDeps, opts),
+      }
+    })(),
   }
 }
 
@@ -1164,15 +1176,62 @@ function missingPythonEntities(deps) {
     .filter((rel) => !deps.exists(rel))
 }
 
+/**
+ * G2-2 凭证协议读侧（复用判定）：收据六要素 + mode 全等才复用，否则照跑。
+ * deps.receipts 是可选能力注入面——缺失（部分单测裸 deps 只有 exec）= 无凭证能力直接照跑；
+ * checkReceipt 抛错（git 异常等环境错误）按 miss 处理：stderr 留一行痕（C-proc-21）后照跑。
+ * 收据是执行优化不是判定依据，读侧任何异常都不得改变门执行语义。reusable → push PASS(reused) 条目并返回 true
+ * （typecheck 跳过本步执行；test-suite 连 needs 一起跳过，整门复用）。
+ */
+function tryReuseReceipt(deps, gates, gate) {
+  if (!deps.receipts?.checkReceipt) return false
+  let result
+  try {
+    result = deps.receipts.checkReceipt({ gate, mode: 'full' })
+  } catch (e) {
+    console.error(`[quality-gates] 收据检查异常，照跑（${gate}）：${String(e?.message || e).split('\n')[0]}`)
+    return false
+  }
+  if (!result.reusable) return false
+  gates.push({
+    name: gate,
+    status: 'PASS',
+    reused: true,
+    detail: `receipt reused (headCommit ${String(result.receipt.headCommit).slice(0, 10)}, producedAt ${result.receipt.producedAt})`,
+  })
+  return true
+}
+
+/**
+ * G2-2 凭证协议写侧：门 PASS 后写收据（mode full；typecheck:* / test-suite:* 均为
+ * base 无关门，不传 baseRef）。写失败（含实现抛错）返回一行尾注由调用方追加进 detail——
+ * 只出声不改 PASS/FAIL 判定。deps.receipts 缺失 = 无凭证能力，静默跳过（与读侧同契约）。
+ */
+function writeGateReceipt(deps, gate) {
+  if (!deps.receipts?.writeReceipt) return null
+  try {
+    const r = deps.receipts.writeReceipt({ gate, mode: 'full' })
+    return r.ok ? null : `收据未写（${r.reason}）：${r.detail || ''}`
+  } catch (e) {
+    return `收据未写（write-receipt-error）：${String(e.message)}`
+  }
+}
+
+/** detail 尾部追加收据尾注（PASS 门无 detail 时尾注即 detail 全文）。 */
+function withReceiptNote(detail, note) {
+  return note ? (detail ? `${detail}\n${note}` : note) : detail
+}
+
 /** [runGates 拆分] gate 1：typecheck 五处（命令/cwd 与 pr-pre-merge.sh 同款）。 */
 async function runTypecheckGates(deps, gates) {
   for (const step of buildTypecheckSteps()) {
+    if (tryReuseReceipt(deps, gates, step.name)) continue
     const r = await deps.exec(step.cmd, step.args, step.cwd)
     const ok = r.status === 0
     gates.push({
       name: step.name,
       status: ok ? 'PASS' : 'FAIL',
-      detail: ok ? '' : typecheckFailDetail(step, r),
+      detail: withReceiptNote(ok ? '' : typecheckFailDetail(step, r), ok ? writeGateReceipt(deps, step.name) : null),
     })
   }
 }
@@ -1195,6 +1254,8 @@ export function buildSuiteSteps() {
  */
 export async function runTestSuiteGate(deps, gates) {
   for (const step of buildSuiteSteps()) {
+    // 整门复用：收据可复用时 needs 与本体都不执行
+    if (tryReuseReceipt(deps, gates, step.name)) continue
     let needFail = null
     for (const need of step.needs) {
       const r = await deps.exec(need[0], need.slice(1), '')
@@ -1217,7 +1278,8 @@ export async function runTestSuiteGate(deps, gates) {
         ? `命令无法执行：${step.args[0]} 不在 PATH 或不可执行（${r.error.message}）。恢复：确保 pnpm/npx 在 PATH 中（node 版本管理器环境需先加载）`
         : tailLines((r.stderr || '') + (r.stdout || ''), 20)
     }
-    gates.push({ name: step.name, status: ok ? 'PASS' : 'FAIL', detail })
+    // 前置失败分支已在上方 continue，收据只在本体 PASS 后写（mode full，无 base）
+    gates.push({ name: step.name, status: ok ? 'PASS' : 'FAIL', detail: withReceiptNote(detail, ok ? writeGateReceipt(deps, step.name) : null) })
   }
 }
 

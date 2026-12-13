@@ -53,6 +53,20 @@ export const MAX_TERMINAL_REGISTRY_ENTRIES = 50
 export type BackgroundTaskState = 'running' | 'killing' | 'exited' | 'orphaned'
 
 /**
+ * BackgroundTaskState 运行时词表单源（四值字面量的唯一运行时导出拷贝，紧贴类型声明）：
+ * 总窄化守卫 isBackgroundTaskState 由本表驱动，string boundary 消费方（sleep-poll-guard
+ * 等）禁止再手抄四态字面量拷贝。satisfies 锁数组 ⊆ 类型；类型 → 数组的完备方向由
+ * background-task.test.ts 的 ALL_STATES satisfies Record 编译锁 + 集合相等断言承接
+ * （词表演进 = 类型与本数组必须同批改）。
+ */
+export const BACKGROUND_TASK_STATES = [
+  'running',
+  'killing',
+  'exited',
+  'orphaned',
+] as const satisfies readonly BackgroundTaskState[]
+
+/**
  * 终态 reason 枚举（仅 exited 语义）：
  *  - natural       进程自然退出（含外力终止——观测上不可区分）
  *  - timeout       后台显式 timeout 定时器触发
@@ -116,6 +130,16 @@ export function isActiveBackgroundTaskState(state: BackgroundTaskState): boolean
 /** 任务是否处于终态（orphaned 同属终态——收殓二次扫描幂等 no-op 的构造性来源）。 */
 export function isTerminalBackgroundTaskState(state: BackgroundTaskState): boolean {
   return state === 'exited' || state === 'orphaned'
+}
+
+/**
+ * BackgroundTaskState 总窄化守卫（入参 boundary 是 string——registry JSON 等无类型
+ * 来源的任务投影）：消费方把 string 交给上面两谓词前经此收窄，词表取值由
+ * BACKGROUND_TASK_STATES 单源驱动。未知状态串 → false（按「未知即未终态」方向由
+ * 消费方裁决——无法证明已结束就不当已结束）。
+ */
+export function isBackgroundTaskState(value: string): value is BackgroundTaskState {
+  return (BACKGROUND_TASK_STATES as readonly string[]).includes(value)
 }
 
 /**

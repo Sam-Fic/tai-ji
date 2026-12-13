@@ -473,9 +473,11 @@ export {
   BASE_TOOL_ENHANCE_DIRNAME,
   BACKGROUND_TASK_ID_PREFIX,
   BACKGROUND_TASK_REGISTRY_VERSION,
+  BACKGROUND_TASK_STATES,
   MAX_TERMINAL_REGISTRY_ENTRIES,
   isActiveBackgroundTaskState,
   isTerminalBackgroundTaskState,
+  isBackgroundTaskState,
   isBackgroundTaskRegistryEntry,
 } from './background-task'
 

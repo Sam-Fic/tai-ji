@@ -6,7 +6,9 @@ import {
   MAX_TERMINAL_REGISTRY_ENTRIES,
   isActiveBackgroundTaskState,
   isTerminalBackgroundTaskState,
+  isBackgroundTaskState,
   isBackgroundTaskRegistryEntry,
+  BACKGROUND_TASK_STATES,
   type BackgroundTaskState,
   type BackgroundTaskEndReason,
   type BackgroundTaskRegistryEntry,
@@ -89,6 +91,25 @@ describe('状态判定 helper', () => {
     expect(isTerminalBackgroundTaskState('orphaned')).toBe(true)
     expect(isTerminalBackgroundTaskState('running')).toBe(false)
     expect(isTerminalBackgroundTaskState('killing')).toBe(false)
+  })
+})
+
+describe('isBackgroundTaskState 总窄化守卫（词表拷贝对账锁）', () => {
+  it('词表单源对账：BACKGROUND_TASK_STATES 恰等于 ALL_STATES 键集（词表演进两侧必须同批改，任一侧单独演进即红）', () => {
+    expect([...BACKGROUND_TASK_STATES].sort()).toEqual(Object.keys(ALL_STATES).sort())
+  })
+
+  it('四态全集逐一接受（类型→词表完备方向由 ALL_STATES satisfies Record 编译锁承接）', () => {
+    for (const state of Object.keys(ALL_STATES)) {
+      expect(isBackgroundTaskState(state)).toBe(true)
+    }
+  })
+
+  it('未知状态串拒绝（近似前缀 / 大小写变体 / 空串）——消费方按「未知即未终态」方向裁决', () => {
+    expect(isBackgroundTaskState('cancelled')).toBe(false)
+    expect(isBackgroundTaskState('run')).toBe(false)
+    expect(isBackgroundTaskState('RUNNING')).toBe(false)
+    expect(isBackgroundTaskState('')).toBe(false)
   })
 })
 

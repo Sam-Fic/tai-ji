@@ -456,6 +456,34 @@ const aggregatorSchema = {
       },
       description: "Issue ids of the deduplicated must-fix list (MF-1..N), matching the first column of the markdown table",
     },
+    // suggestion_ids（suggestion 台账，与 must_fix_ids 同构）：suggestion 不再只是数字/
+    // markdown 行——每条有稳定 id、进问题清单、进 fixer 文档、进 ES3 覆盖校验与 R2 对账。
+    // 必须声明在 aggregatorSchema 内：消费侧 detectLedgerDefect 核对数字与台账，
+    // suggestion>0 而缺失/条数不足 = 台账缺陷（带因重试一次，仍缺陷即 aggregator-failure）；
+    // 声明在 freshState() 只会成为无效状态字段，structured_output 不会因此透出该字段。
+    suggestion_ids: {
+      type: "array",
+      description: "Issue ids of the deduplicated suggestion-level (minor) list, same object shape as must_fix_ids; every suggestion row must appear here, never markdown-only",
+      items: {
+        oneOf: [
+          { type: "string" },
+          {
+            type: "object",
+            required: ["id"],
+            properties: {
+              id: { type: "string" },
+              title: { type: "string", description: "One-line suggestion title (cross-round identity anchor)" },
+              severity: { type: "string", enum: ["critical", "major", "minor"] },
+              files: { type: "array", items: { type: "string" } },
+              evidence: { type: "string" },
+              guidance: { type: "string", description: "One-line fix direction for the fixer" },
+              adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"] },
+              note: { type: "string" },
+            },
+          },
+        ],
+      },
+    },
     // 修复分组（并行 fix 派发计划）：optional——键缺失/空时 reconcileGroups 兜底
     // 全部活跃问题归一组（退化 = 旧单 fixer 行为）；issueIds 引用 must_fix_ids /
     // suggestion_ids 的表格号，组间文件必须不相交（workflow 确定性校验并合并相交组）。
@@ -636,35 +664,6 @@ function freshState() {
     dormant: [],
     disputed: [],
     fixResults: [],
-    // suggestion_ids（suggestion 台账，与 must_fix_ids 同构）：suggestion 不再只是数字/
-    // markdown 行——每条有稳定 id、进问题清单、进 fixer 文档、进 ES3 覆盖校验与 R2 对账。
-    // 键可选，但消费侧 detectLedgerDefect 核对数字与台账：suggestion>0 而缺失/条数不足 =
-    // 台账缺陷（带因重试一次，仍缺陷即 aggregator-failure 终止）；仅 suggestion=0 时缺失
-    // 合法放行（「向后兼容旧输出」实际只兼容 suggestion=0 的旧输出）。
-    suggestion_ids: {
-      type: "array",
-      description: "Issue ids of the deduplicated suggestion-level (minor) list, same object shape as must_fix_ids; every suggestion row must appear here, never markdown-only",
-      items: {
-        oneOf: [
-          { type: "string" },
-          {
-            type: "object",
-            required: ["id"],
-            properties: {
-              id: { type: "string" },
-              title: { type: "string", description: "One-line suggestion title (cross-round identity anchor)" },
-              severity: { type: "string", enum: ["critical", "major", "minor"] },
-              files: { type: "array", items: { type: "string" } },
-              evidence: { type: "string" },
-              guidance: { type: "string", description: "One-line fix direction for the fixer" },
-              adjudication: { type: "string", enum: ["evidence", "unverified", "downgraded"] },
-              note: { type: "string" },
-            },
-          },
-        ],
-      },
-    },
-    issues: undefined,
     knownRemaining: [],
     convergeStreak: 0,
     lastModifiedFiles: [],

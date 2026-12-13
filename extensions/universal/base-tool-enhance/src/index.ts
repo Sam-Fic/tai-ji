@@ -44,7 +44,7 @@ import { getSubagentService } from "@zhushanwen/subagent-core";
 
 import { createBashOutputToolDefinition } from "./bash-output-tool.ts";
 import { createBashKillToolDefinition } from "./bash-kill-tool.ts";
-import { createBashOverrideToolDefinition } from "./bash-tool.ts";
+import { createBashOverrideToolDefinition, reapStaleTaskLogs } from "./bash-tool.ts";
 import { handleTaskExit, refreshPiReference } from "./background/notify.ts";
 import { installProcessExitGuard } from "./background/process-exit-guard.ts";
 import { reconcilePendingEntries } from "./background/pending-reconcile.ts";
@@ -117,6 +117,9 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 				// 已随攒批窗整机制退役删除——投递边沿即投，装配宿主无合批控制面。
 			}),
 		).recover();
+		// G3-1 ②：会话启动清一次超龄残留 .log（前台截断保留日志无登记条目，唯一回收
+		// 边沿；ADR-0190 白名单 ③）。best-effort 不抛，不影响启动链
+		reapStaleTaskLogs(resolveTaijiDataDir(), ctx.sessionManager.getSessionId());
 		return runReconcileMaintenance(pi, ctx, event.reason);
 	});
 	// agent_settled 回合收尾边沿对账（completion-signal-delivery D2/D7②）：进程存活
