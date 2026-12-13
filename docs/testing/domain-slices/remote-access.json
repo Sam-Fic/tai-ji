@@ -47,6 +47,7 @@
     "packages/mobile-renderer/src/__tests__/grouping.test.ts",
     "packages/mobile-renderer/src/__tests__/mobile-companion-band.spec.ts",
     "packages/mobile-renderer/src/__tests__/mobile-connection-flow.test.ts",
+    "packages/mobile-renderer/src/__tests__/mobile-message-stream-incremental.test.ts",
     "packages/mobile-renderer/src/__tests__/mobile-permission.spec.ts",
     "packages/mobile-renderer/src/__tests__/mobile-shell.spec.ts",
     "packages/mobile-renderer/src/__tests__/runtime-unavailable-form-reset.test.ts",

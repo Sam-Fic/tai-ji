@@ -274,6 +274,7 @@ function logChatLogResync(
     fileChanges?: number
     gap?: boolean
     prepend?: boolean
+    light?: boolean
   },
 ): void {
   console.info(`[chat-log] resync ${callsite}`, facts)
@@ -1434,6 +1435,8 @@ export class SessionMessageHandler {
     const { sessionId, fromSeq, fromOrdinal } = msg.payload
     // [chat-log T-c] 触发路径（诊断日志 reason 字段）：同 session.history
     const reason = resyncReasonOf(msg.payload.reason)
+    // [E7 轻量订阅] false = 轻量订阅（只订状态/生命周期帧）；缺省 true = 完整快照订阅（向后兼容）。
+    const includeSnapshot = msg.payload.includeSnapshot !== false
     const bus = this.ctx.messageBus
     if (!bus) {
       // messageBus 未注入（理论不可达——组合根保证），防御性报错。
@@ -1445,6 +1448,32 @@ export class SessionMessageHandler {
     // 永不 dispose 的 reader 并登记总线订阅（已销毁会话被订阅一次即复活僵尸 reader）。
     if (this.ctx.sessionService.sessionExists?.(sessionId) === false) { // PRUNE4-RV7-SUBSCRIBE-GATE
       return this.ctx.sendError(ws, 'session_not_found', sessionNotFoundMessage(sessionId), msg.id, { sessionId })
+    }
+    // ── [E7 轻量订阅] includeSnapshot === false：跳过消息体与 entries 拉取装配 ──
+    // 存在性门已过（上方）。订阅登记（bus.subscribe + registerSubscriber）与
+    // stateSnapshot / lastSeq 照常交付；chatLog.snapshot（文件读装配）与 subscribedWindow
+    // 均跳过——reply.snapshot 恒 []，不携带 messages / entries / inflight / watermark /
+    // pathVersion / notices / fileChanges / pending 等消息体字段；同步段零 await 不变。
+    // delivery 域 sync 照发：队列区状态属 state topic，仍经 stateSnapshot 随本 reply 恢复。
+    if (!includeSnapshot) {
+      this.deliveryTopic.sync(sessionId)
+      const result = bus.subscribe(sessionId, ws as unknown as BusClient)
+      logChatLogResync('session.subscribe', {
+        reason,
+        sessionId,
+        watermark: 0,
+        inflight: 0,
+        inflightBlocks: 0,
+        inflightTools: 0,
+        light: true,
+      })
+      bus.registerSubscriber?.(sessionId, ws as unknown as BusClient, result.lastSeq)
+      return this.ctx.reply(ws, msg.id, 'session.subscribe', {
+        snapshot: [],
+        stateSnapshot: result.stateSnapshot,
+        lastSeq: result.lastSeq,
+        gap: false,
+      })
     }
     // ── 文件即日志：entries 直接读文件序号；ring 只回放非对话生命周期帧。──
     // [chat-log filelog R14/D-29] subscribe 不得解析超阈值行（tail tick / dump / subscribe /

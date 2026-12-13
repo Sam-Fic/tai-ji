@@ -101,11 +101,13 @@ export interface TransportPorts {
     sessionId: string,
     fromSeq?: number,
     reason?: ResyncReason,
+    opts?: { includeSnapshot?: boolean },
   ): Promise<ServerMessageMap['session.subscribe']>
   subscribeByOrdinal?(
     sessionId: string,
     fromOrdinal?: number,
     reason?: ResyncReason,
+    opts?: { includeSnapshot?: boolean },
   ): Promise<ServerMessageMap['session.subscribe']>
 }
 
