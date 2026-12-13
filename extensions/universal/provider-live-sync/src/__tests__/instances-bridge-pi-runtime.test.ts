@@ -6,15 +6,17 @@
  * - **后缀实例**（桥映射显式携带 base 集）→ pi 可见集 = base 内置集；同文件一并钉死
  *   「后缀 id models 省略 = 空集」的实装探针事实（2026-12-02 实测）——它是桥显式携带
  *   base 集这一映射修正的依据，pi 升级若改变该语义，此处先红（对照
- *   pi-semantics-catalog-injection.test.ts 的探针角色）；
+ *   pi-semantics-registry.test.ts 的探针角色）；
  * - **附加段实例**（instanceOf = taijiExtra 模板，pi 内置目录无此 provider）→ 可见集 =
  *   桥显式携带的「模板快照 ⊕ 远程元数据」清单；远程追加的残缺模型与 pi models.json 路
  *   对同一定义组合结果逐项一致；refreshModels 钩子在真 refresh 上更新可见集。
  * - **显式携带的完整性**（修剪轮 provider-instances-r2）：后缀实例携带 base 的 classify /
  *   generateImages 与图像 / 分类器模型；端点随 provider 定义（2026-12-04 设计修订：实例
  *   不携带端点覆盖，存量端点键读侧剥除，显式清单条目自带 base 定义端点）；同 id 首实例
- *   撤销 / 重建时目录投喂桥经 touched 原位重灌共享注册项上的清单；工厂期排队在对账期
- *   确认（flush 期结构校验失败可重试）。
+ *   撤销 / 重建时重灌共享注册项上的清单（同一注册 id 先 unregister 再 register 表达字段
+ *   删除）；工厂期排队在对账期确认（flush 期结构校验失败可重试）。
+ * - **跨端一致性**：runtime 侧 getBaseVisibleModels（设置页实例行 / 默认模型裁定的取数
+ *   单点）推导出的实例可见集 ⊆ 本桥注册集——两侧口径同改才能同时绿。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore
  * + 不发起网络刷新 + tmp 凭据路径）。
@@ -33,6 +35,9 @@ import {
 import type { ProviderInstance } from '../instances-bridge.ts'
 
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
+// 跨包源码消费仅限测试（无依赖声明，与 instances-bridge-invariants.test.ts 导入 runtime
+// ProviderInstancesStore 同款先例）：跨端一致性断言需要直接对拍两侧的取数单点。
+import { getBaseVisibleModels } from '../../../../../packages/runtime/src/services/provider-catalog.ts'
 import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
 import { memoryTaijiExtraSource } from './taiji-extra-testkit.ts'
 import { expectVisibleIds } from './pi-runtime-testkit.ts'
@@ -117,6 +122,18 @@ describe('后缀实例（桥显式携带 base 集）', () => {
     expectVisibleIds(rt, suffixed, baseModelIds())
     rt.unregisterProvider(suffixed)
     expect([...rt.providerIds()]).not.toContain(suffixed)
+  })
+
+  it('跨端一致性：runtime 实例可见集 ⊆ 本桥注册集（同一 base 的取数单点对齐）', () => {
+    // 两端口径的机器对账：runtime 侧取数单点 getBaseVisibleModels（设置页实例行 / 默认模型
+    // 裁定 / zcode 附加段）推导出的可见集，必须全部落在这条注册计划的 models 里——多出来的
+    // id 用户在设置页选得到、pi 侧却没注册，切模型当场 Model not found（本分支要修的就是
+    // 这一类）。口径逆反（pi 侧扩集）同样会红，故两侧只能同步改。
+    const plan = planOrFail({ id: `${BASE}-xend`, instanceOf: BASE, apiKey: 'sk-test' })
+    const registeredIds = new Set(plan.config.models?.map((model) => model.id))
+    const runtimeIds = getBaseVisibleModels(BASE).map((model) => model.id)
+    expect(runtimeIds.length).toBeGreaterThan(0)
+    expect(runtimeIds.filter((id) => !registeredIds.has(id))).toEqual([])
   })
 })
 
@@ -474,7 +491,7 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
     writeFileSync(modelsPath, JSON.stringify({ providers: { [`${BASE}-3`]: {} } }), 'utf8')
     const rt = await ModelRuntime.create({ modelsPath, refreshOnCreate: false, authPath: join(dataDir, 'auth.json') })
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
 
     // 装配链 flush：-3 组合期被 pi 拒绝，-2 入表；桥此时仍把两条记作排队
@@ -516,7 +533,7 @@ describe('同 id 首实例：凭据覆写进入共享注册项，模型集由 pi
   async function start(dataDir: string) {
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    // index.ts 的工厂期顺序：目录投喂先于实例
+    // index.ts 的工厂期顺序：实例注册是工厂期唯一注册职责（目录投喂已删除）
     const instancesBridge = injectProviderInstances(h.pi)
     if (instancesBridge === null) throw new Error('bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
@@ -532,7 +549,7 @@ describe('同 id 首实例：凭据覆写进入共享注册项，模型集由 pi
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K' })
     expect(rt.getRegisteredProviderConfig(BASE)?.baseUrl).toBeUndefined()
-    // pi 自身的注册表刷新：无目录投喂钩子可挂，模型集与端点保持 base 定义值
+    // pi 自身的注册表刷新：同 id 形态无 refreshModels 钩子可挂，模型集与端点保持 base 定义值
     await rt.refresh({ allowNetwork: false })
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
   })
@@ -583,7 +600,7 @@ describe('G1 多账号共存：同 base 两实例凭据在生效面互异（真�
     const authPath = join(dataDir, 'auth.json')
     const rt = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false, authPath })
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(bridge.reconcile()).toBe(true)
@@ -667,7 +684,7 @@ describe('损坏态收敛：对账拍文件损坏 / 不可读 → pi 注册面�
     writeInstances('sk-before-corrupt')
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(bridge.reconcile()).toBe(true)
@@ -710,7 +727,7 @@ describe('损坏态收敛：对账拍文件损坏 / 不可读 → pi 注册面�
     writeFileSync(instanceFile(), '{truncated', 'utf8')
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
-    const bridge = injectProviderInstances(h.pi, null)
+    const bridge = injectProviderInstances(h.pi)
     if (bridge === null) throw new Error('instances bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
     expect(h.calls).toEqual([])

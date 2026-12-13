@@ -48,9 +48,10 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
 /**
  * 附加段（taijiExtra）base 的当前模型清单 → 映射模型源（zcode-mirror 实例源的附加段供数）。
  *
- * 清单取数 = provider-catalog getBaseVisibleModels（实例模型集的跟随源单点：模板快照 ⊕
- * 远程元数据补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合
- * （G8：附加段实例模型 = 模板快照 ⊕ 远程元数据）；本函数只做 zcode 映射形态的换算。
+ * 清单取数 = provider-catalog getBaseVisibleModels 的附加段分支（模板快照 ⊕ 远程元数据
+ * 补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合（G8：附加段
+ * 实例模型 = 模板快照 ⊕ 远程元数据；pi 内置 base 的实例口径是内置快照，不经本函数）；
+ * 本函数只做 zcode 映射形态的换算。
  * 模型级 api / baseUrl 缺省回落模板 provider 级值（桥侧 toModelDefinition 同判据：远程
  * 追加的模型可省略两字段），空 id 条目已在取数点剔除。
  * 远程元数据域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。非附加段 id 返回 undefined。

@@ -429,13 +429,14 @@ function adjudicateOverrideDefault(
  * 有效模型集与设置页实例行、zcode 镜像、pi 侧实例桥同一判定链（resolveInstanceModels）：
  * 显式 models override 是模型选择——条目按 id 在 base 当前定义里解析，解析不到的条目丢弃
  * （pi 侧无从折叠 api / baseUrl，同样丢弃），全部丢弃视同缺省继承；缺省 = instanceOf 的
- * base 当前可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 快照 ⊕ fresh overlay，
- * 附加段 = 模板 ⊕ 远程元数据）。为什么不能各判各的：任意 override id 都当有效默认时，
- * 默认模型指向 pi 侧并未注册的模型（显示 ≠ 生效）；为什么缺省不能取编译期快照：目录投喂
- * 新增的模型 pi 侧实例已经可用、用户也可以把它设成默认，快照裁定会把它判失效并 auto-fix
- * 改写 settings.json（T5 防回归面）。凭据判定 = 实例「可用凭据」直判（空串与 command 形态
- * 不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；enabled 合成实例 enabled 字段
- * （R1）。
+ * base 可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 编译期快照——就是 pi 侧实例桥
+ * 注册的 getBuiltinModels 清单；附加段 = 模板 ⊕ 远程元数据）。为什么不能各判各的：任意
+ * override id 都当有效默认时，默认模型指向 pi 侧并未注册的模型（显示 ≠ 生效）；为什么
+ * 缺省必须是编译期快照：后缀实例在 pi 里没有 base 定义可继承，注册的只有内置快照，
+ * overlay / models.json 的新模型在实例上没有注册——若在此判有效，用户设上的默认模型
+ * 切模型即 `Model not found`（本分支删除目录投喂要修的就是这一类）。凭据判定 = 实例「可用凭据」
+ * 直判（空串与 command 形态不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；
+ * enabled 合成实例 enabled 字段（R1）。
  */
 function adjudicateInstanceDefault(
   instance: ProviderInstance,

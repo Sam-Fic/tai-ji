@@ -195,8 +195,9 @@ export type InstanceModelResolution<T extends { id: string }> =
 
 /**
  * 实例模型集解析（纯函数）：override 条目按 id 在 baseModels 里解析并折叠。
- * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 合并视图，附加段 =
- * 模板 ⊕ 远程元数据；zcode 镜像传自己的映射模型源形态）。
+ * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 编译期快照——
+ * 与 pi 侧实例桥注册的内置清单同一集合；附加段 = 模板 ⊕ 远程元数据；zcode 镜像传自己的
+ * 映射模型源形态）。
  */
 export function resolveInstanceModels<T extends { id: string }>(
   instance: Pick<ProviderInstance, 'id' | 'instanceOf' | 'models'>,
@@ -337,27 +338,35 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
   return { models: [...merged.values()], overlayState }
 }
 
-// ── 实例模型集的跟随源（G8：实例模型清单跟随上游动态）──────────────────────
+// ── 实例模型集的跟随源（G8：实例模型清单 = base 定义里的模型集）────────────────
 
 /**
- * base 的当前可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
+ * 实例的 base 可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
  * 设置页实例行 / model.list（provider-config-helper buildInstanceProviderInfo）与默认模型
  * 有效性裁定（pi-provider-store adjudicateInstanceDefault）；zcode 镜像的附加段供数同源）。
- * 按 base 分型取数，与另两个视图同一集合：
- * - pi 内置 base：合并视图（快照 ⊕ fresh overlay）——pi 侧是目录投喂 fresh 并集（同 id
- *   实例继承、后缀实例显式携带，instances-bridge currentBaseModels），zcode 镜像取同一个
- *   getMergedCatalogModels；
+ *
+ * 口径 = **pi 侧实例桥实际注册的集合**（同一判定链的 runtime 端；跨端一致性断言在
+ * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。
+ *
+ * - pi 内置 base：**编译期快照**（builtin-providers.json，与 pi-ai 内置目录同源）。pi 侧
+ *   instances-bridge `currentBaseModels` 就取 `getBuiltinModels(baseId)`——后缀实例在 pi 里
+ *   没有同 id base 定义可继承，只能显式携带这份内置清单。故 runtime 侧也不能把 overlay /
+ *   models.json 的模型算进实例集：多算一个就等于让用户把 pi 侧未注册的模型选成实例默认，
+ *   切模型当场 `Model not found`（本分支删除目录投喂要修的就是这一类）。
  * - 附加段 base（taijiExtra）：模板快照 ⊕ 远程元数据补丁——pi 侧实例桥的显式清单
  *   （taiji-extra-models）、zcode 镜像 getTaijiExtraModels 的同一集合。域缓存缺失 / 损坏
  *   = 纯模板（loadRemoteConfig fail-safe）。
- * 为什么必须只有一个取数点：此前 runtime 侧三处取编译期快照、另两个视图取当前可见集，
- * 目录投喂带来 base 的新模型后说法不一——设置页实例行与模型选择器缺该模型、默认模型
- * 指向它时被 auto-fix 改写，而 pi 侧实例已经能用它（展示可见 ≠ 执行可用）。读侧每次现取，
- * 目录刷新后的下一次列表读取即跟上，不需要运行中检测通道（K1/R11 不变）。
+ *
+ * 注意与 base provider 自身口径的区别（有意为之，不是遗漏）：base 行的模型集走
+ * getMergedCatalogModels（快照 ⊕ fresh overlay），因为 pi 自身经 withRemoteCatalog 在 base
+ * provider 上合并 pi.dev 目录——base 上这些模型真的可执行；实例（后缀 id）没有 base 可继承，
+ * 拿不到它们。两个视图因此可以不同，但“实例可见集 ⊆ pi 侧实例注册集”恒成立。
+ * 为什么必须只有一个取数点：runtime 侧三处各取各的会在同一份实例配置上给出不同可见模型
+ * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
  */
 export function getBaseVisibleModels(baseId: string): CatalogModel[] {
   if (isTaijiExtraProvider(baseId)) return taijiExtraVisibleModels(baseId)
-  return getMergedCatalogModels(baseId)?.models ?? []
+  return snapshotModelsById.get(baseId) ?? []
 }
 
 /** 附加段 base：模板 ⊕ 远程补丁 → 快照模型同形（补丁追加的新模型只要求给 id，缺省字段按 looseModelToCatalogModel 补齐）；空 id 条目剔除。 */

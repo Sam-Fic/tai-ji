@@ -19,17 +19,20 @@
  * 实例 = 纯凭据身份——端点 baseUrl 与请求头 headers 移除出实例面，端点永远随 provider
  * 定义（pi 内置端点或 taijiExtra 模板值），实例差异 = 凭据 key / 实例 id / 模型启停）：
  * - **同 id 实例**（id === instanceOf，首实例常态）：注册 {name?, apiKey?}，省略 models
- *   ——pi 对「models 省略」的同 id 覆写原样继承既有定义（内置目录 ⊕ models.json ⊕
- *   目录投喂注入，provider-composer.js applyExtension），实例只覆写凭据/展示名，端点随
+ *   ——pi 对「models 省略」的同 id 覆写原样继承既有定义（内置目录 ⊕ models.json，
+ *   provider-composer.js applyExtension），实例只覆写凭据/展示名，端点随
  *   base 定义的既有生效值（C1-1 官方注册先例的凭据覆写形态）。
  * - **后缀实例**（id !== instanceOf，多账号常态）：applyExtension 对「无同 id 既有
  *   定义」的注册，models 省略 = **空模型集**（实装探针 2026-12-02：anthropic-2 注册
  *   {apiKey} 后 getModels = 0；C1-1 的「继承」只在同 id 覆写形态成立——设计文案把
- *   该形态外推到了后缀 id，实装不支持）。故本桥显式注册 base 的当前可见模型集
- *   （目录投喂 fresh 并集，退化 = 内置快照）⊕ 内置目录的图像 / 分类器模型，并挂
- *   refreshModels 钩子在 pi 每次注册表刷新时重取（零 IO 零网络：内置目录是进程内
- *   常量；目录投喂侧带 mtime 短路）——G8「实例模型集跟随 base 动态」在后缀形态的
- *   力学可达等价实现。base 的 provider 级操作能力（classify / generateImages）不随
+ *   该形态外推到了后缀 id，实装不支持）。故本桥显式注册 **pi 内置快照里的 base 模型集**
+ *   （getBuiltinModels，零 IO 零网络：进程内常量）⊕ 内置目录的图像 / 分类器模型，并挂
+ *   refreshModels 钩子在 pi 每次注册表刷新时重发同一清单——G8「实例模型集跟随 base」
+ *   在后缀形态下的力学可达实现（后缀 id 在 pi 里没有 base 定义，清单只能显式携带）。
+ *   口径单一：runtime 侧 getBaseVisibleModels 对 pi 内置 base 取同一份编译期快照（不并入
+ *   pi.dev overlay——那会让用户把 pi 侧未注册的模型选成实例默认），跨端一致性断言（本桥
+ *   注册集 ⊇ runtime 派生集）在本目录 __tests__/instances-bridge-pi-runtime.test.ts。
+ *   base 的 provider 级操作能力（classify / generateImages）不随
  *   模型集继承——pi 组合时按 providerId 查内置 provider 作 base，后缀 id 查不到——按
  *   模型 api 把实现委托给内置 provider 显式携带（carryBaseOperations）。清单按
  *   「显式携带」力学透传：条目自带 base 定义端点，实例侧不做任何端点改写（端点随
@@ -133,7 +136,12 @@ import { resolveTaijiExtraModels } from "./taiji-extra-models.ts";
 import { createTaijiExtraModelSource, type TaijiExtraModelSource } from "./taiji-extra-model-source.ts";
 import { TAIJI_EXTRA_TEMPLATES, type TaijiExtraTemplate } from "./taiji-extra-templates.ts";
 
-/** pi 的 refreshModels 钩子形态（取 extension API 契约本体）。 */
+/**
+ * pi 的 refreshModels 钩子形态。`| undefined` 是 pi 运行时的真实语义（`provider-composer.js`
+ * 的 `if (refreshed)`：falsy 返回 = 保留当前清单），但 pi 的 .d.ts 契约只写 `ProviderModelConfig[]`
+ * ——本别名按运行时行为放宽一档。当前唯一 falsy 分支 = 附加段钩子（远程元数据降级时不改
+ * 可见集，R7）；pi 内置 base 的钩子恒返回数组（清单来源是进程内常量，无 IO 可失败）。
+ */
 type RefreshModelsFn = (
 	context: Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0],
 ) => Promise<ProviderModelConfig[] | undefined>;
@@ -387,11 +395,13 @@ function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unre
 // ──────────────────────── base 模型集与操作能力（后缀实例的显式携带源）────────────────────────
 
 /**
- * base 的当前可见模型集 = pi 内置快照（后缀实例显式携带的源）。
+ * base 的模型集 = pi 内置快照（后缀实例显式携带的源）。
  *
  * [HISTORICAL] 曾取目录投喂的当拍并集；目录投喂删除后回落到 pi 内置快照——pi.dev 目录
  * 模型由 pi 自己的 `withRemoteCatalog` 合并在内置 provider 上，后缀实例不再另行补投。
  * models.json 的自定义模型不在本清单内（后缀 id 在 pi 里没有 base 定义可继承，见头注释）。
+ * runtime 侧 getBaseVisibleModels 对 pi 内置 base 取同一份编译期快照——两侧同一口径是
+ * 「实例可见集 ⊆ pi 注册集」的前提；单侧擅自扩集就会造出 pi 侧未注册的可选模型。
  */
 function currentBaseModels(baseId: string): ProviderModelConfig[] {
 	// 未知 provider id → 空数组（getBuiltinModels 实装语义）；本函数只在 base 通过
@@ -422,10 +432,9 @@ function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[]): 
 }
 
 /**
- * 后缀实例的 refreshModels 钩子：pi 每次注册表刷新时重取 base 当前模型集（G8 动态
- * 跟随；零 IO 零网络——内置目录是进程内常量，目录投喂侧带 mtime 短路）。目录投喂
- * 读失败 → undefined = pi 保留当前注入（R7 同款：宁可保留最后一份好快照，不因瞬时
- * 读失败清空可见集合）。
+ * 后缀实例的 refreshModels 钩子：pi 每次注册表刷新时重发同一份 base 模型集（G8 动态
+ * 跟随的力学等价形态——清单是进程内常量，零 IO 零网络零 falsy 分支；base 定义变化要等
+ * 下一次 session_start 对账才重算，与实例文件本身同一生效时机）。
  */
 function makeBaseModelsHook(baseId: string): RefreshModelsFn {
 	return async () => suffixModelSet(baseId, currentBaseModels(baseId));
@@ -563,8 +572,9 @@ function foldSelectionEntry(base: ProviderModelConfig, entry: Record<string, unk
 }
 
 /**
- * 对话模型判定：pi 内置目录的对话模型带 type "chat"；目录投喂追加的模型不带 type
- * （pi-ai Model.type 对对话模型可省）。带 image / classifier 的是操作模型。
+ * 对话模型判定：pi 内置目录的对话模型带 type "chat"；pi-ai 对对话模型的 type 可省
+ * （models.json 手写条目 / 目录合并条目常见），故 undefined 同样算对话模型。带 image /
+ * classifier 的是操作模型。
  */
 function isChatModel(model: ProviderModelConfig): boolean {
 	return model.type === undefined || model.type === "chat";
@@ -715,8 +725,9 @@ function applyInheritedModels(
 			config.refreshModels = makeTaijiExtraModelsHook(extraTemplate, taijiExtra) as ProviderConfig["refreshModels"];
 		}
 	} else if (instance.id !== baseId) {
-		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
-		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
+		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 pi 内置快照里的
+		// base 模型集 + refreshModels 钩子（钩子重发同一清单；后缀 id 在 pi 里没有 base 定义
+		// 可继承）。同 id 形态省略 models = 真继承，不进此支。
 		config.models = suffixModelSet(baseId, currentBaseModels(baseId));
 		config.refreshModels = makeBaseModelsHook(baseId) as ProviderConfig["refreshModels"];
 		carryBaseOperations(config, baseId);

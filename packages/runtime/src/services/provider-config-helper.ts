@@ -455,10 +455,13 @@ function buildCatalogProviderInfo(
  *
  * 模型集经 resolveInstanceModels 单点解析（与默认模型裁定、zcode 镜像、pi 侧实例桥同一
  * 判定链）：显式 models override 是模型选择——条目按 id 在 base 当前可见集里解析并折叠，
- * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = instanceOf 的 base 当前可见集（G8：实例
- * 模型集 = base 模型集），取数单点 getBaseVisibleModels（pi 内置 = 快照 ⊕ fresh overlay，
- * 附加段 = 模板 ⊕ 远程元数据）。读侧每次现取，目录投喂新增的模型在下一次列表读取即出现
- * 在实例行与模型选择器。
+ * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = instanceOf 的 base 可见集（G8：实例模型集
+ * = pi 侧实际注册的集合），取数单点 getBaseVisibleModels（pi 内置 = 编译期快照——与 pi 侧
+ * 实例桥 currentBaseModels 的 getBuiltinModels 同一集合；附加段 = 模板 ⊕ 远程元数据）。
+ * 口径必须两侧同一：后缀实例在 pi 里没有 base 定义可继承，注册的只有内置快照；runtime
+ * 多报一个模型（overlay / models.json 的模型）就等于让用户把 pi 侧未注册的模型选成实例
+ * 默认，切模型当场 `Model not found`（显示 ≠ 生效）。base provider 自身的模型集仍走
+ * 合并视图（pi 经 withRemoteCatalog 在 base 上合并 pi.dev 目录），实例支不参与。
  * override 含畸形条目（非对象 / id 不是非空字符串）→ 返回 undefined：该实例按单实例隔离
  * （pi 侧实例桥同样跳过注册。实装锚点：extensions/universal/provider-live-sync/src/
  * instances-bridge.ts:646-651 foldOverrideEntries——override 条目缺非空字符串 id 即
