@@ -99,6 +99,9 @@ const SCRIPTS_GUARD_FILES = [
   // 宿主剥离键词表三方对账检查单测（branch-review G2：登记表 ↔ gate/env-purity 两消费字面量；
   // tmpdir fixture × spawnSync 直测检查本体 + 真仓恒绿断言；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs',
+  // TEST_FILE_RE 单源 ↔ install-hooks.sh shell 镜像机器对账单测（branch-review G2：4 处手抄镜像
+  // 零对账，演进静默劈叉；真仓文件逐字断言，零 fixture；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/test-file-patterns.test.mjs',
 ]
 
 /**

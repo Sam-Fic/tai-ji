@@ -396,7 +396,13 @@ fi
 #      ui 叶子测试 → ui vue-tsc（include "src" 含测试）；ui 非叶子 __tests__/ helper → 连带
 #        renderer 测试 tsconfig（renderer 测试跨包导入 ui 的 __tests__/helpers）
 #      mobile-renderer / core / extension-protocol → 各自 typecheck 脚本
-#    测试文件判定用单源 TEST_FILE_RE 的 shell 等价形态（test-file-patterns.mjs）。
+#      生产码→跨包消费方方向同样不连带（dmg-r2-2 取舍登记）：core/ui 等包生产码改 API
+#        破坏 renderer/mobile-renderer 的类型错误不进 pre-commit，由 pre-merge
+#        quality-gates typecheck 门（dev-merge 四处 + extensions）与 PR CI 兜底；ui 非叶子
+#        __tests__/ helper 连带 renderer 测试 tsconfig 是唯一登记的测试侧特例（上方既有条目）。
+#    测试文件判定用单源 TEST_FILE_RE（test-file-patterns.mjs）的 shell 等价形态；4 处手抄
+#      镜像（本段两处 + RUNTIME_SRC_TEST_RE + i18n 触发段）由
+#      scripts/__tests__/test-file-patterns.test.mjs 机器对账，演进劈叉即红。
 # ============================================================================
 
 if [ -n "$FRONTEND_FILES" ] && [ "$SKIP_TYPE_CHECK" != "1" ]; then
@@ -3069,6 +3075,34 @@ if echo "$SUITE_WIRING_STAGED" | grep -qE "^\.github/workflows/ci\.yml$|^scripts
     echo -e "${GREEN}[OK] 测试族清单对账通过${NC}"
 else
     echo -e "${GREEN}[OK] 无清单/ci.yml 变更，跳过测试族清单对账${NC}"
+fi
+
+# ============================================================================
+# TEST_FILE_RE 单源 ↔ shell 镜像对账（dmg-r2-5）
+#   staged 命中单源 scripts/test-file-patterns.mjs 或镜像所在地 install-hooks.sh 时触发：
+#   scripts/__tests__/test-file-patterns.test.mjs —— install-hooks.sh 4 处 TEST_FILE_RE
+#   的 grep -E 等价镜像（前端类型检查生产/测试两处分流、runtime bundle 测试排除、
+#   i18n 使用面守卫触发）与单源逐字对账，单源演进时镜像静默劈叉即红（新测试后缀被
+#   当生产码误触发 15-30s bundle 验证或反向漏触发）。CI 面登记在 scripts/test-suites.mjs
+#   scripts-guards 族（check-test-suite-wiring 双向对账）。
+#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关兜底）。
+# ============================================================================
+
+TEST_FILE_PATTERN_STAGED=$(git diff --cached --name-only -- scripts/test-file-patterns.mjs .githooks/install-hooks.sh)
+if echo "$TEST_FILE_PATTERN_STAGED" | grep -qE "^scripts/test-file-patterns\.mjs$|^\.githooks/install-hooks\.sh$"; then
+    print_section "[TEST_FILE_RE 单源对账]"
+    if [ ! -f "scripts/__tests__/test-file-patterns.test.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/__tests__/test-file-patterns.test.mjs（对账单测被删除）${NC}"
+        exit 1
+    fi
+    if ! npx vitest run scripts/__tests__/test-file-patterns.test.mjs --silent; then
+        echo -e "${RED}[ERROR] TEST_FILE_RE 与 install-hooks.sh shell 镜像对账失败——按失败明细同步两处后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] TEST_FILE_RE 单源对账通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无单源/镜像变更，跳过 TEST_FILE_RE 对账${NC}"
 fi
 
 # ============================================================================
