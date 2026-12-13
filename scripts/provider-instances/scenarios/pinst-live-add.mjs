@@ -21,7 +21,7 @@ import {
 } from '../lib/pinst-common.mjs'
 
 const require = createRequire(import.meta.url)
-/** anthropic 编译期快照模型集——base 当前可见集的确定性地板（runtime getBaseVisibleModels 同源；merged ⊇ 快照）。 */
+/** anthropic 编译期快照模型集——base 定义集的确定性地板（runtime getBaseDefinitionModels 同源；merged ⊇ 快照）。 */
 const ANTHROPIC_SNAPSHOT_MODELS = (() => {
   const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
   return (data.providers ?? []).find((p) => p.id === 'anthropic')?.models?.map((m) => m.id) ?? []
@@ -102,7 +102,7 @@ async function createLiveInstance({ protocol, ev }) {
 async function assertFreshSessionSuperset(ctx) {
   const { protocol, ev } = ctx
   // 本装配 base 无凭据，创建前 model.list(anthropic) 为空（上行断言面）——基线取 runtime
-  // 同源的编译期快照集（getBaseVisibleModels 地板，T2/B3 同源文件）：实例缺省模型集 =
+  // 同源的编译期快照集（getBaseDefinitionModels 地板，T2/B3 同源文件）：实例缺省模型集 =
   // merged（快照 ⊕ fresh overlay）⊇ 快照，超集判定对目录改名与 overlay 注入双重免疫。
   const baseModelIds = ANTHROPIC_SNAPSHOT_MODELS
   const fresh = await protocol.call('session.create', { cwd: ctx.repo, label: 'pinst-live-add-new' }, { timeoutMs: 120_000 })
