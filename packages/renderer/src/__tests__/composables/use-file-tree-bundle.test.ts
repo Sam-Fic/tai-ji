@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { watch, nextTick, ref } from 'vue'
 import type { FileNode, FileChange, GitFileStatus, GitStatusResult, Message } from '@taiji/shared'
+import { triggerSessionEvictions } from '@taiji/core'
 import { useFileTree } from '@/composables/features/file-tree/useFileTree'
 import { watchFileChangesForInvalidation } from '@/composables/features/file-tree/useFileChangeInvalidation'
 import { useFileTreeStore } from '@/stores/fileTree'
@@ -263,6 +264,61 @@ describe('useFileTree.expandNode T2.3/T2.4/T2.5', () => {
     await expandNode('s1', 'packages')
     expect(mockFileExpand).toHaveBeenCalledTimes(2)
     expect(store.getNodeState('s1', 'packages').status).toBe('loaded')
+  })
+})
+
+describe('useFileTree P-01-4 驱逐守卫（迟到回写拦截）', () => {
+  /** 最小 GitStatusResult fixture（isRepo=false → loadTree 跳过 overlay 回写）。 */
+  const noRepoStatus = (sid: string): GitStatusResult => ({
+    sessionId: sid, isRepo: false, files: [],
+    stagedCount: 0, unstagedCount: 0, stats: { add: 0, del: 0 }, hasConflict: false,
+  })
+
+  it('在途 loadTree 期间驱逐 → 迟到回写被拦（tree 不复活、标记保留）', async () => {
+    const store = useFileTreeStore()
+    let resolveTree: (nodes: FileNode[]) => void = () => {}
+    mockFileTree.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveTree = resolve }),
+    )
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-ev'))
+    const { loadTree } = useFileTree()
+    const pending = loadTree('s-ev')
+    // await 窗口内触发 LRU 驱逐回调（fileTree 驱逐联动：删分桶 + 登记标记）
+    triggerSessionEvictions('s-ev')
+    resolveTree([{ path: 'a.ts', name: 'a.ts', type: 'file' }])
+    await pending
+    // 迟到回写被拦：分桶不复活（否则该 sid 的 messages 分区已删，复活的 tree 无驱逐点永久驻留）
+    expect(store.getTree('s-ev')).toBeUndefined()
+    expect(store.isSessionEvicted('s-ev')).toBe(true)
+  })
+
+  it('驱逐后重开 loadTree 解除标记，回写恢复', async () => {
+    const store = useFileTreeStore()
+    triggerSessionEvictions('s-re')
+    expect(store.isSessionEvicted('s-re')).toBe(true)
+    mockFileTree.mockResolvedValueOnce([{ path: 'b.ts', name: 'b.ts', type: 'file' }])
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-re'))
+    const { loadTree } = useFileTree()
+    await loadTree('s-re')
+    expect(store.getTree('s-re')).toEqual([{ path: 'b.ts', name: 'b.ts', type: 'file' }])
+    expect(store.isSessionEvicted('s-re')).toBe(false)
+  })
+
+  it('在途 expandNode 期间驱逐 → 迟到回写被拦（children merge 不复活 tree 分桶）', async () => {
+    const store = useFileTreeStore()
+    store.setTree('s-ex', [{ path: 'src', name: 'src', type: 'dir' }])
+    let resolveExpand: (children: FileNode[]) => void = () => {}
+    mockFileExpand.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveExpand = resolve }),
+    )
+    const { expandNode } = useFileTree()
+    const pending = expandNode('s-ex', 'src')
+    triggerSessionEvictions('s-ex')
+    resolveExpand([{ path: 'src/x.ts', name: 'x.ts', type: 'file' }])
+    await pending
+    // 驱逐删了分桶，迟到回写被拦未复活（setNodeState loaded 会 mergeChildren 重建 tree）
+    expect(store.getTree('s-ex')).toBeUndefined()
+    expect(store.getNodeState('s-ex', 'src').status).not.toBe('loaded')
   })
 })
 

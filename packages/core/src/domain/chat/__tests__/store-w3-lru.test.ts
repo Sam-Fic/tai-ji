@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { effectScope, effect } from 'vue'
 import { createChatStore, type ChatStoreInstance } from '../store'
 import { getDeliveryProjectionRef, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
-import { LRU_MAX_SESSIONS, LRU_MAX_VIRTUAL_PARTITIONS, getLruTrackedCount, _resetLruForTest } from '../lru'
+import { LRU_MAX_SESSIONS, LRU_MAX_VIRTUAL_PARTITIONS, getLruTrackedCount, _resetLruForTest, isEvictedVirtualKey } from '../lru'
 import { registerSessionEviction, __clearSessionEvictionRegistryForTest } from '../../../foundation/use-session-scoped-state'
 import type { Message } from '@taiji/shared'
 import { provideDevMode, __resetDevModeForTesting } from '../../../platform/dev-mode'
@@ -257,6 +257,93 @@ describe('LRU 缺陷 A/B/D 集成（frontend-incremental）', () => {
     evictLruWithUnsubscribe(store, { unsubscribe: (sid: string) => { unsubscribed.push(sid) } })
     expect(store.getMessages('s-untouched')).toEqual([])
     expect(unsubscribed).toContain('s-untouched')
+    dispose()
+  })
+})
+
+/** subagent 虚拟分区灌流用 user entry fixture（applySubagentEntries reducer 入参最小形态，同缺陷 B 用例字面）。 */
+function subagentUserEntry(id: string) {
+  return {
+    type: 'message' as const,
+    id,
+    parentId: null,
+    timestamp: new Date(0).toISOString(),
+    message: { role: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }], timestamp: 0 },
+  }
+}
+
+/**
+ * [prune-adversarial P-01-3 / P-02-2] LRU 驱逐不粘族：虚拟分区独立上限驱逐
+ * （evictVirtualPartitionsIfNeeded）必须同步①清 streaming 状态机 chunk 分区（buffer /
+ * pendingTextChunks 驻留不粘，E6 上限闭合）②登记 evictedVirtualVids（下一条 chunk 不以
+ * 空数组复活分区、不复活 messages 分区）；重开灌流（applySubagentEntries）解除登记恢复
+ * 正常写入。
+ */
+describe('LRU 驱逐不粘族（prune-adversarial P-01-3/P-02-2）', () => {
+  beforeEach(() => {
+    __resetDevModeForTesting()
+    provideDevMode(false)
+    resetNaturalTurnEndSeenForTest()
+    _resetLruForTest()
+  })
+
+  afterEach(() => {
+    _resetLruForTest()
+    __clearSessionEvictionRegistryForTest()
+  })
+
+  it('P-01-3：虚拟分区超限驱逐后 chunk 分区状态同步清除（不粘）', () => {
+    const { store, dispose } = makeStore()
+    // 逐个写入上限 +1 个虚拟分区（每个写入点触发独立上限驱逐），并各推一条 chunk 建 chunk 分区
+    for (let i = 0; i <= LRU_MAX_VIRTUAL_PARTITIONS; i += 1) {
+      const vid = `subagent:s-main:v${i}`
+      store.applySubagentEntries(vid, [subagentUserEntry(`e${i}`)])
+      store.applySubagentStreamChunk(vid, 'r', 1, 0, 'x')
+    }
+    const chunkPartitions = store.testInternals._chunkPartitionsForTest
+    // 写入末位（第 13 个）时 candidates=13 > 12 → 最旧的 v0 被驱逐：messages 分区与
+    // chunk 分区状态（修复锁点：缺 clearSubagentChunkState 时 chunk 簿记驻留）同步清除
+    expect(store.getMessages('subagent:s-main:v0')).toEqual([])
+    expect(chunkPartitions.has('subagent:s-main:v0')).toBe(false)
+    // 最新分区不受影响（驱逐面收敛于最旧）；2 条 = user entry + chunk 推送开的 streaming assistant
+    expect(store.getMessages(`subagent:s-main:v${LRU_MAX_VIRTUAL_PARTITIONS}`)).toHaveLength(2)
+    expect(chunkPartitions.has(`subagent:s-main:v${LRU_MAX_VIRTUAL_PARTITIONS}`)).toBe(true)
+    dispose()
+  })
+
+  it('P-02-2：已驱逐虚拟分区收到的 chunk 不复活分区与 messages（丢弃）', () => {
+    const { store, dispose } = makeStore()
+    const vid = 'subagent:s-evict:v1'
+    store.applySubagentEntries(vid, [subagentUserEntry('e-v1')])
+    store.applySubagentStreamChunk(vid, 'r', 1, 0, 'a')
+    // 灌入上限 +1 个新虚拟分区把 vid（最旧）挤出独立上限
+    for (let i = 0; i <= LRU_MAX_VIRTUAL_PARTITIONS; i += 1) {
+      store.applySubagentEntries(`subagent:s-fill:v${i}`, [subagentUserEntry(`ef${i}`)])
+    }
+    expect(store.getMessages(vid)).toEqual([])
+    expect(isEvictedVirtualKey(vid)).toBe(true)
+    // 迟到 chunk 到达：分区不复活（messages 无该键、chunk 分区表无该键）
+    store.applySubagentStreamChunk(vid, 'r', 1, 1, 'b')
+    expect(store.getMessages(vid)).toEqual([])
+    expect(store.testInternals._chunkPartitionsForTest.has(vid)).toBe(false)
+    dispose()
+  })
+
+  it('P-02-2：重开灌流（applySubagentEntries）解除驱逐登记，chunk 恢复正常写入', () => {
+    const { store, dispose } = makeStore()
+    const vid = 'subagent:s-reopen:v1'
+    store.applySubagentEntries(vid, [subagentUserEntry('e-v1')])
+    for (let i = 0; i <= LRU_MAX_VIRTUAL_PARTITIONS; i += 1) {
+      store.applySubagentEntries(`subagent:s-fill2:v${i}`, [subagentUserEntry(`ef2${i}`)])
+    }
+    expect(isEvictedVirtualKey(vid)).toBe(true)
+    // 重开：access 拉取灌流 → 解除登记
+    store.applySubagentEntries(vid, [subagentUserEntry('e-v1-reopen')])
+    expect(isEvictedVirtualKey(vid)).toBe(false)
+    // chunk 恢复正常写入（不再被拦截）：streaming assistant 增量上屏
+    store.applySubagentStreamChunk(vid, 'r', 1, 0, 'a')
+    const msgs = store.getMessages(vid)
+    expect(msgs.some((m) => m.role === 'assistant' && m.status === 'streaming' && String(m.content).includes('a'))).toBe(true)
     dispose()
   })
 })

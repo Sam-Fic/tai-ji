@@ -66,6 +66,9 @@ export function useFileTree() {
    * - 未缓存 → 并行拉 file.tree + git.status（overlay），store 更新
    */
   async function loadTree(sessionId: string): Promise<void> {
+    // [prune-adversarial P-01-4] 重开恢复解除驱逐标记（重拉 = 分区重新驻留意图）。放在
+    // 缓存检查前：命中缓存说明分桶驻留，标记必然已清或本不在（幂等无害）。
+    store.clearEvictedMark(sessionId)
     // 已缓存 → rehydrate（D-019，graceful：展开态中的路径若已删则跳过，NFR-AC-D1）
     if (store.getTree(sessionId)) {
       rehydrateExpanded(sessionId)
@@ -80,6 +83,10 @@ export function useFileTree() {
       fileApi.tree(sessionId),
       gitApi.status(sessionId),
     ])
+
+    // [prune-adversarial P-01-4] await 窗口内会话被 LRU 驱逐 → 迟到回写不得复活 tree/
+    // nodeStates 分桶（复活的分桶无驱逐点，永久驻留）；重开由下次 loadTree 重新拉取恢复
+    if (store.isSessionEvicted(sessionId)) return
 
     // file.tree 失败 → setNodeState error（T2.5 error 重试依赖此态）
     if (treeResult.status === 'rejected') {
@@ -145,11 +152,16 @@ export function useFileTree() {
     markInFlight(sessionId, path)
     try {
       const children = await fileApi.expand(sessionId, path)
+      // [prune-adversarial P-01-4] await 窗口内会话被驱逐 → 迟到回写不得经 setNodeState
+      // （mergeChildren）复活 tree 分桶；重开由 loadTree 重新拉取
+      if (store.isSessionEvicted(sessionId)) return
       // 在途切 session 丢弃 stale（AC-3.7）——校验当前 store 的 session 上下文仍一致
       // （此处 sessionId 是闭包捕获的请求发起时的值，store 状态可能已变；setNodeState 仍写原 sessionId 分桶）
       store.setNodeState(sessionId, path, { status: 'loaded' }, children)
       store.addExpanded(sessionId, path)
     } catch (e) {
+      // [prune-adversarial P-01-4] 驱逐后 error 态回写同样无意义（分区已不驻留），拦
+      if (store.isSessionEvicted(sessionId)) return
       const code = (e as { code?: string })?.code ?? 'unknown'
       store.setNodeState(sessionId, path, { status: 'error', reason: code })
     } finally {

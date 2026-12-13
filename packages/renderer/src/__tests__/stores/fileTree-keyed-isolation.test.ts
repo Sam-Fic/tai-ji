@@ -153,4 +153,20 @@ describe('[E5/缺陷 D] LRU 驱逐联动释放可重建分桶', () => {
     triggerSessionEvictions(sid)
     expect(store.getTree(sid)).toEqual([node('a.ts')])
   })
+
+  it('[P-01-4] 驱逐回调登记 sid；clearEvictedMark / clearSession 解除（迟到回写守卫标记）', () => {
+    const store = useFileTreeStore()
+    triggerSessionEvictions('sess-mark')
+    expect(store.isSessionEvicted('sess-mark')).toBe(true)
+    // 未驱逐的 sid 查询为 false
+    expect(store.isSessionEvicted('sess-other')).toBe(false)
+    // 重开解除（loadTree 入口通道）
+    store.clearEvictedMark('sess-mark')
+    expect(store.isSessionEvicted('sess-mark')).toBe(false)
+    // 永久销毁解除（clearSession 通道，防集合残留）
+    triggerSessionEvictions('sess-del')
+    expect(store.isSessionEvicted('sess-del')).toBe(true)
+    store.clearSession('sess-del')
+    expect(store.isSessionEvicted('sess-del')).toBe(false)
+  })
 })

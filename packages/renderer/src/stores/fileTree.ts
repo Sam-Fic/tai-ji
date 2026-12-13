@@ -348,6 +348,18 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   /** 过滤关键词（#4 文件名过滤） */
   const filterText = ref('')
 
+  /**
+   * [prune-adversarial P-01-4] 已驱逐会话标记（驱逐登记 / 重开解除的单一事实源，模块
+   * store 内维护——stores 间禁 import，拿不到 chat store 的 messages 分区读口，同
+   * useFileChangeInvalidation 的 chat.messages.has 判据不可用）：驱逐回调登记 sid，在途
+   * loadTree / expandNode 的迟到回写（useFileTree.ts await 后守卫）据此拦截——否则 await
+   * 窗口内驱逐删掉 tree/detailTabs 后，setTree 无条件重建分桶复活树；而该 sid 的 chat
+   * messages 分区已删，evictIfNeeded 候选集（迭代 messages keys）不再含它，复活的分桶
+   * 再无驱逐点，永久驻留到 deleteSession。重开恢复（loadTree 入口 clearEvictedMark）解除。
+   * 非响应式：守卫读在 await 后命令式执行，不参与渲染派生（ADR-0049 响应式容器契约不及）。
+   */
+  const evictedSids = new Set<string>()
+
   // ── Getters（per-session 读，默认参数便于 composable 调用）──
 
   /** 取 session 的文件树（无缓存返回 undefined） */
@@ -621,6 +633,7 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   let unregisterEviction: (() => void) | null = registerSessionEviction((sid) => {
     tree.value.delete(sid)
     detailTabs.value.delete(sid)
+    evictedSids.add(sid) // [prune-adversarial P-01-4] 迟到回写守卫标记，见集合注释
   })
 
   /** 清理 session 的所有状态（session 删除时；keyed delete 只通知本 sid 读者，detail tab 实例含大 diff 内容随分区精确释放） */
@@ -631,6 +644,23 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     gitOverlay.value.delete(sessionId)
     selectedPaths.value.delete(sessionId)
     detailTabs.value.delete(sessionId)
+    evictedSids.delete(sessionId) // [prune-adversarial P-01-4] 永久销毁后标记无意义，防集合残留
+  }
+
+  /**
+   * [prune-adversarial P-01-4] 该会话是否处于已驱逐（未重开）状态。
+   * 消费方 = useFileTree.loadTree / expandNode 的 await 后迟到回写守卫。
+   */
+  function isSessionEvicted(sessionId: string): boolean {
+    return evictedSids.has(sessionId)
+  }
+
+  /**
+   * [prune-adversarial P-01-4] 解除驱逐标记（重开恢复：loadTree 入口调用——用户主动重新
+   * 拉树即分区重新驻留意图，后续回写放行）。未登记键 delete 幂等 no-op。
+   */
+  function clearEvictedMark(sessionId: string): void {
+    evictedSids.delete(sessionId)
   }
 
   return {
@@ -668,6 +698,8 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     setFilter,
     invalidate,
     clearSession,
+    isSessionEvicted,
+    clearEvictedMark,
     /** 反注册驱逐回调（测试/HMR/卸载 Pinia 实例时调，避免模块级 registry 累积废弃闭包） */
     $unregisterEviction: () => {
       unregisterEviction?.()

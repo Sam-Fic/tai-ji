@@ -28,6 +28,7 @@ import {
   disposeLruEntry,
   getLruTrackedCount,
   isVirtualKey,
+  clearEvictedVirtualKey,
 } from './lru'
 import { createKeyedShallowMap, type KeyedShallowMap } from '../../foundation/keyed-shallow-map'
 import { findLastAssistantIndex } from './chunk-processor'
@@ -518,6 +519,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [D5/AU1] 查看态豁免源（drawer control getViewedVids）：evictIfNeeded 入口对
     // viewed 中非虚拟成员（正在查看的 btw 线）刷新 recency → 查看中不落阈值驱逐
     getViewedVids,
+    // [prune-adversarial P-01-3] 虚拟分区独立上限驱逐路径同步清该 vid 名下 chunk 分区
+    // 状态机（buffer/pendingTextChunks 随分区一并释放，E6 上限闭合）——与 evictVirtualKey
+    // 单键路径 / evictSessionWithVirtual 主会话路径（clearSubagentChunkStateForSession）
+    // 对齐；缺该清理时驱动逐后 chunk 分区簿记驻留 + 下一条 chunk 以空数组复活分区（P-02-2）
+    (vid) => streamingStateMachine.clearSubagentChunkState(vid),
   )
   /** W3 H3：LRU 驱逐（阈值触发）/ 显式驱逐（带虚拟 key）/ [M7] 单虚拟 key 删除 */
   function evictIfNeeded(): void { lruEvictIfNeeded(lruEvictDeps) }
@@ -2206,6 +2212,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** 直接覆盖某 session 的消息（subagent 虚拟 session 用，不受 hydrated 检查；回流路径截断 AC-10/D9）。
    *  [C1] 截断走缓存版（无需截断的消息原引用透传——分区与调用方历史引用恒等）。 */
   function setMessages(sessionId: string, history: Message[]): void {
+    // [prune-adversarial P-02-2] 分区重建写入口即重开灌流事实：解除 LRU 驱逐登记，
+    // 后续 chunk 恢复正常写入（非虚拟键 / 未登记键 delete 幂等 no-op）
+    clearEvictedVirtualKey(sessionId)
     commitMessages(messages, sessionId, truncateToolOutputBatchCached(history, mainProjectedCache))
   }
 
@@ -2408,6 +2417,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   const subagentProjectedCache = new WeakMap<Message, Message>()
 
   function applySubagentEntries(virtualId: string, entries: Array<PiEntry | PiToolCallEntryForm>): void {
+    // [prune-adversarial P-02-2] 重开灌流（access 拉取回填）即解除 LRU 驱逐登记：被驱逐
+    // 分区重新驻留，后续 chunk 恢复正常写入（未登记键 delete 幂等 no-op）
+    clearEvictedVirtualKey(virtualId)
     // PiEntry 先喂 reducer（fold 顺序敏感：assistant 定稿 → toolResult 的窗口配对回填依赖顺序）
     for (const entry of entries) {
       if (entry.type !== 'toolCall') applyEntryFrame(virtualId, entry)
@@ -3002,6 +3014,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       _entryStatesForTest: entryStates,
       /** [chat-log T-a1] per-session 折叠状态（快照/门控簿记断言用，生产代码勿读）。 */
       _foldStatesForTest: foldStates,
+      /** [prune-adversarial P-01-3] subagent chunk 分区表只读引用（驱逐清理/复活拦截断言用，生产代码勿读）。 */
+      _chunkPartitionsForTest: streamingStateMachine._chunkPartitionsForTest,
     },
   }
 }
