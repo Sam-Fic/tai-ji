@@ -4,7 +4,8 @@
  * 断言面：默认模型有效性裁定对实例的「有效模型集」与「可用凭据」两条读侧判据——
  * - 显式 models override 存在即整表覆盖：default 指向 override 条目时原样存活（不 auto-fix
  *   改写 settings.json），指向 override 之外的 base 模型时按 override 首项 auto-fix；条目 id
- *   不在 base 当前可见集的丢弃（与 pi 侧实例桥同一判定链），畸形条目 = 该实例不作默认候选；
+ *   不在 base 定义集（内置快照 / 模板 ⊕ 远程元数据，不含 pi.dev overlay 与 models.json）的
+ *   丢弃（与 pi 侧实例桥同一判定链），畸形条目 = 该实例不作默认候选；
  * - command 形态（`!` 前缀）凭据的实例按无凭据处置（与 listProviders、pi 侧实例桥读侧拒绝
  *   同一结论）：不裁定，走 fallback；
  * - 有效模型集 = 实例在 pi 执行侧的可执行集（G8，按 pi 侧实例桥注册形态分型）：
@@ -139,7 +140,7 @@ describe('实例默认模型裁定：models override 读侧整表覆盖', () => 
     expect(outcome.wasFixed).toBe(true)
   })
 
-  it('override 条目 id 不在 base 当前可见集（pi 侧实例桥同样丢弃该条）→ 全部丢弃视同缺省继承：default 指向它判失效并 auto-fix', () => {
+  it('override 条目 id 不在 base 定义集（pi 侧实例桥同样丢弃该条）→ 全部丢弃视同缺省继承：default 指向它判失效并 auto-fix', () => {
     injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k', models: [{ id: 'ghost-model' }] }])
     writeSettings('anthropic-2', 'ghost-model')
     const outcome = findValidDefaultModel()
@@ -313,6 +314,16 @@ describe('默认模型惰性兜底：停用实例不作候选，启用且带凭�
     writeSettings('anthropic-2', anthropicBaseModelIds[0])
     expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic-3', modelId: anthropicBaseModelIds[0] }, wasFixed: false })
     expect(readSettings().defaultProvider).toBe('anthropic-2')
+  })
+
+  it('instanceOf 不在编译期快照（手改 / 旧版实例文件 / pi 升级删 provider）→ 无可裁定材料，不作候选（不产空 modelId）', () => {
+    // 快照里查不到 base 首模型 = 该实例没有可传的「有效集里的一个模型」。旧行为把空串当
+    // modelId pass-through 返回，消费端（session-lifecycle 拼 `${provider}/${modelId}`）
+    // 落成 `<instanceId>/`；兜底候选必须有可用模型，无从裁定时跳过。
+    injectInstances([{ id: 'ghost-base', instanceOf: 'ghost-base', apiKey: 'k' }])
+    writeSettings()
+    expect(findValidDefaultModel()).toEqual({ result: null, wasFixed: false })
+    expect(getDefaultModel()).toBeNull()
   })
 
   it('兄弟实例无可用凭据（command 形态）或同样被停用 → 不作候选', () => {
