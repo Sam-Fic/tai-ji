@@ -8298,7 +8298,9 @@
         "packages/shared/src/crash-journal-schema.ts",
         "packages/renderer/src/boot/heap-observer.ts",
         "e2e/diagnostics/synthetic-minidump.mjs",
-        "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs"
+        "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs",
+        "scripts/perf-probes/lib/harness-guards.selftest.mjs",
+        "scripts/perf-probes/lib/vitest-lock.sh"
       ],
       "layer": "L2",
       "assets": [
@@ -8313,6 +8315,14 @@
         {
           "kind": "script",
           "ref": "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/harness-guards.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/vitest-lock.sh"
         }
       ],
       "trigger": "on-diff",
@@ -8320,7 +8330,7 @@
       "run": "前置：dev 实例在跑（TAIJI_DEV_BACKGROUND=1 pnpm dev）。执行：node e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs --repo .（回填段以 tsx 子进程直驱真实 backfillMinidumpSummaries，对 mkdtemp 隔离的 pendingDir+journal（零实例 journal 写入）；exit 3 = 前置缺失弃测；夹具自检：node e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs（零实例依赖，形态 A 字节结构 + 真实解析器契约层往返）",
       "owner": "apps/electron/main/diagnostics",
       "authority": "docs/TROUBLESHOOTING.md",
-      "note": "R2 态 + 真机；断言口径 = heap-sample 行字段在场 + 假 .dmp 注解往返逐字段一致。"
+      "note": "R2 态 + 真机；断言口径 = heap-sample 行字段在场 + 假 .dmp 注解往返逐字段一致。 harness 值域守卫与隔离实例解析的锁定自检（P-08-2/P-08-3）与变异锁定包装器随本 rule 看护。"
     },
     {
       "id": "E2E-CRASHREC-05",
