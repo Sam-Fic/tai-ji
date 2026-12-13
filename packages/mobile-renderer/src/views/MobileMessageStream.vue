@@ -1,6 +1,7 @@
 <script lang="ts">
 // 普通 script 块（W1-G5）：热路径 helper 工厂，具名导出供 mobile-message-stream-incremental
-// 测试直接消费（<script setup> 顶层绑定不暴露组件实例——本段注释在块内，是 JS 上下文）。
+// 测试直接消费（setup 块顶层绑定不暴露组件实例——本段注释在块内，是 JS 上下文；
+// 注释内不得出现 script 开标签字面量，SFC 解析器会当嵌套块截断本块）。
 // 与 setup 块共享模块作用域。
 import { createTurnRenderCache } from '@taiji/core/domain/chat'
 import type { RenderItem, TurnRenderCache } from '@taiji/core/domain/chat'
@@ -65,7 +66,7 @@ export function bindTurnCacheLifecycleGuards(turnCaches: TurnCacheRegistry): () 
 /**
  * :keep-mounted 下标稳定器（W1-G5 M2）。
  *
- * computed 每次重算产出新数组会让 <Virtualizer :keep-mounted> 每帧重跑内部 new Set + 排序；
+ * computed 每次重算产出新数组会让 Virtualizer 的 keep-mounted 每帧重跑内部 new Set + 排序；
  * 闭包缓存上一次产出，长度与逐项元素全等时返回旧引用——流式期间 streaming 轮次下标不变
  * （恒末位），连续多帧同一数组引用；下标集合变化（流式开始 / 结束）才换新引用。
  */
@@ -103,7 +104,7 @@ export function createKeepMountedStabilizer(): KeepMountedStabilizer {
 // 承接 v2（逐项核对不丢失）：density:'mobile' provide、ChatViewDeps 注入义务、TruncatedHistoryBar、
 // M-7 撤回 / M-8 bash 停止 / M-9 hover no-op / mermaid 占位 / markdown 渲染桥接、diffReview
 // 白名单路由。渲染链组件（Turn/SystemNotice/BashOutputBlock）从 @taiji/ui 具名消费（ChatView
-// 薄壳拆用——ui 包不改，桌面共用同一导出面）。文件首块是普通 <script>（W1-G5 helper 导出）。
+// 薄壳拆用——ui 包不改，桌面共用同一导出面）。文件首块是普通 script 块（W1-G5 helper 导出）。
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDown } from '@lucide/vue'
@@ -329,9 +330,9 @@ async function handleLoadMore(): Promise<void> {
       data-testid="mobile-message-stream"
       :style="{ overflowAnchor: 'none' }"
     >
-      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白——显式空态文案。
+      <!-- 历史空态（P3-13 §9.2.3）：窗口化 0 项时不留白：显式空态文案。
            P3-5 空态门槛：仅历史回填完成（hydrated）后的空列表才显「暂无消息」；
-           未 hydrate 显骨架占位（纯 CSS animate-pulse，无定时器——ADR-0190 白名单外
+           未 hydrate 显骨架占位（纯 CSS animate-pulse，无定时器：ADR-0190 白名单外
            零定时器），防首挂载历史回填在途时闪现假空态 -->
       <p
         v-if="historyHydrated && renderItems.length === 0"
@@ -358,7 +359,7 @@ async function handleLoadMore(): Promise<void> {
       <div ref="roTarget">
         <!-- <Virtualizer>：滚动测量/窗口化/前插锚定补偿全交框架（恒等写守卫 N-2）。
              :key=session 跨会话测量缓存隔离；:keep-mounted streaming 轮次常挂（spec §9.2.3）；
-             slot 恰 1 个 vnode（virtua item key 提取契约——分支根 vnode 挂 renderKey 稳定 key） -->
+             slot 恰 1 个 vnode（virtua item key 提取契约：分支根 vnode 挂 renderKey 稳定 key） -->
         <Virtualizer
           ref="vlistRef"
           :data="renderItems"

@@ -18,8 +18,10 @@ let threw = false
 try { assertProbeDataDirAllowed(path.join(os.homedir(), '.taiji')) } catch { threw = true }
 expect(threw, 'prod ~/.taiji rejected')
 threw = false
-try { assertProbeDataDirAllowed(path.join(os.homedir(), '.taiji', 'agent', 'sessions')) } catch { threw = true }
-expect(threw, 'prod ~/.taiji/agent/sessions rejected')
+// 深层子路径同样须拒（守卫是 startsWith(devRoot + sep) 前缀判定，prod 树任意深度都不得漏过；
+// 这里不写会话目录字面量——T10 结构扫描对 code 的会话路径构造零豁免）
+try { assertProbeDataDirAllowed(path.join(os.homedir(), '.taiji', 'x', 'deep')) } catch { threw = true }
+expect(threw, 'prod deep subpath rejected')
 // dev 树放行
 let devOk = false
 try { assertProbeDataDirAllowed(path.join(os.homedir(), '.taiji-dev', 'instances', 'x')); devOk = true } catch { devOk = false }

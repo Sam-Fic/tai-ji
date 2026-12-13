@@ -176,8 +176,17 @@ const DRIVER_BODY = `
 /** 子进程 driver：vite ssrLoadModule 加载 .vue 具名导出 + happy-dom 全局 + vue/runtime。 */
 function writeSubprocessDriver (repoRoot, n, frames) {
   const body = DRIVER_BODY.replace('__N__', String(n)).replace('__FRAMES__', String(frames))
+  // SFC 的普通 <script> 块（W1-G5 具名导出）抽成独立 .ts 交 vite 加载，不经 ssrLoadModule(.vue)：
+  // vite 8.1.3 + plugin-vue 6.0.7 的 ssrLoadModule 对 .vue 的 ?vue&type=script 子请求会 cache miss
+  // 并把编译后产物回灌当 SFC 再 parse（2026-12-14 实测，mobile 包全部 .vue 同炸，与本次改动无关）；
+  // 本探针只消费纯 TS 具名导出，模板/样式不需要编译。
+  const sfcSrc = fs.readFileSync(path.resolve(repoRoot, 'packages/mobile-renderer/src/views/MobileMessageStream.vue'), 'utf8')
+  const normalScript = /^<script lang="ts">([\s\S]*?)<\/script>/.exec(sfcSrc)
+  if (!normalScript) throw new Error('MobileMessageStream.vue 无普通 <script lang="ts"> 块（W1-G5 具名导出载体）')
   const source = `import { createServer } from 'vite'
 import { Window } from 'happy-dom'
+import fs from 'node:fs'
+import path from 'node:path'
 
 const win = new Window({ url: 'http://localhost/' })
 // Node ≥21 的 globalThis.navigator 是 getter-only 内置（--experimental-global-navigator 已默认），
@@ -189,6 +198,7 @@ define('navigator', win.navigator)
 define('requestAnimationFrame', (cb) => setTimeout(() => cb(Date.now()), 16))
 define('cancelAnimationFrame', (id) => clearTimeout(id))
 define('HTMLElement', win.HTMLElement)
+define('Element', win.Element)
 define('SVGElement', win.SVGElement)
 define('MutationObserver', win.MutationObserver)
 define('customElements', win.customElements)
@@ -202,8 +212,10 @@ const server = await createServer({
 })
 try {
   const coreChat = await server.ssrLoadModule('@taiji/core/domain/chat')
-  const vueMod = await server.ssrLoadModule('vue')
-  const stream = await server.ssrLoadModule('/src/views/MobileMessageStream.vue')
+  // vue 走 Node 原生 import，不经 ssrLoadModule：hoisted 布局下 vue 的 ESM 入口 index.mjs 只是
+  // 重导出 CJS 的 index.js，vite 8 SSR 内联评估会炸「module is not defined」（2026-12-14 实测）。
+  const vueMod = await import('vue')
+  const stream = await server.ssrLoadModule(path.join(path.dirname(new URL(import.meta.url).pathname), 'msm-helpers.ts'))
   const vue = { createApp: vueMod.createApp, h: vueMod.h, ref: vueMod.ref, nextTick: vueMod.nextTick }
   const out = await (async () => {
 ${body}
@@ -218,11 +230,13 @@ ${body}
   const dir = fs.mkdtempSync(path.join(path.resolve(repoRoot, 'packages/mobile-renderer'), '.probe-tmp-'))
   const file = path.join(dir, 'driver.mjs')
   fs.writeFileSync(file, source)
-  return { file, dir }
+  const helperFile = path.join(dir, 'msm-helpers.ts')
+  fs.writeFileSync(helperFile, normalScript[1])
+  return { file, dir, helperFile }
 }
 
 function runSubprocessRoute (repoRoot, n, frames, timeoutMs) {
-  const { file, dir } = writeSubprocessDriver(repoRoot, n, frames)
+  const { file, dir, helperFile } = writeSubprocessDriver(repoRoot, n, frames)
   try {
     // cwd = packages/mobile-renderer：vite root / 插件解析（@vitejs/plugin-vue、happy-dom
     // 是该包 devDependencies）与 mobile tsconfig 路径别名同源
