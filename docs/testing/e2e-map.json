@@ -8303,7 +8303,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/gate-scope-map.mjs --failed typecheck --from-sha HEAD",
+      "run": "pnpm exec vitest run scripts/__tests__/workflow-cli-base-contract.test.mjs",
       "owner": "scripts",
       "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
       "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 物化副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
