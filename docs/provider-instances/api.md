@@ -118,18 +118,27 @@ pickEnabledDefaultModel，实例清单作为候选源注入：启用的兄弟实
 兄弟实例作候选。enabledModels 沿用既有 pattern 机制（`<id>/*`， packages/runtime/src/infra/pi/ packages/runtime/src/infra/pi/pi-enabled-models.ts:42-49、
 pattern 在 :46，上游 F1）。
 
-实例模型集的 runtime 读侧取数单点 = `getBaseVisibleModels(instanceOf)`（packages/runtime/src/services/
-provider-catalog.ts:367-370）：pi 内置 base = **编译期快照**（`builtin-providers.json`，与 pi-ai 内置目录同源）；
-附加段 provider = 模板 ⊕ 远程元数据。**不并入目录 overlay（pi.dev 自刷缓存）**——pi 自身经 `withRemoteCatalog`
-在 base provider 上合并那份目录，后缀实例在 pi 里没有同 id base 定义可继承，把 overlay 模型算进实例集等于让用户
-把 pi 侧未注册的模型选成实例默认（切模型当场 `Model not found`）。base provider 行自身口径不同且有意为之 =
-`getMergedCatalogModels`（快照 ⊕ fresh overlay，展示视图， packages/runtime/src/services/provider-catalog.ts:326-339）：
-两个视图可以不同，「实例可见集 ⊆ pi 侧实例注册集」恒成立。
-设置页实例行与模型选择器（`listProviders` 实例行）、默认模型有效性裁定（`adjudicateInstanceDefault`）、
-zcode 镜像的附加段模型源三处取同一函数（G8：三视图不分叉）；与 pi 侧实例桥的注册清单同一集合（同指**对话模型集**
-——runtime 不建模 pi 的图像 / 分类器操作模型；跨端一致性断言 =
-extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。实例自带 `models` override
-时整表覆盖该集合（存在即覆盖）。
+实例模型集的 runtime 读侧取数单点 = `getInstanceVisibleModels(instance)`（packages/runtime/src/services/
+provider-catalog.ts），按 pi 侧实例桥的**注册形态分型**：
+
+| 形态 | pi 侧注册 | 可执行集 |
+|---|---|---|
+| 同 id 实例（id === instanceOf，首实例常态） | 省略 `models` = 真继承 | 内置目录 ⊕ pi.dev 目录 ⊕ models.json（provider-composer applyExtension 的 `!config.models` 分支）→ runtime 取 `getMergedCatalogModels`（快照 ⊕ fresh overlay） |
+| 后缀实例（id !== instanceOf） | 显式携带内置快照（`getBuiltinModels`） | 编译期快照（`builtin-providers.json`，与 pi-ai 内置目录同源）→ runtime 取 `getBaseVisibleModels` |
+| 附加段 provider（taijiExtra） | 同 id / 后缀同形，一律显式携带 | 模板 ⊕ 远程元数据（同 id 与后缀一致） |
+
+所以「不并入 pi.dev 目录 overlay」只对**后缀实例**成立（后缀实例在 pi 里没有同 id base 定义可继承，把 overlay 模型算进实例集
+等于让用户把 pi 侧未注册的模型选成实例默认，切模型当场 `Model not found`）；同 id 实例相反，少报 overlay 模型会让它在选择器
+消失，并把用户设的合法默认模型判失效改写 settings.json。同 id 形态的登记差额：runtime 合并视图不含 models.json（该文件读侧在
+infra 层，services 不 value import infra），pi 侧同 id 继承会并进 models.json 模型——差额在目录投喂删除前同样存在（旧口径 =
+合并视图），补齐需另案把 models.json 模型源注入 services 层。
+
+设置页实例行与模型选择器（`listProviders` 实例行）、默认模型有效性裁定（`adjudicateInstanceDefault`）两处取同一函数（G8：
+视图不分叉）；zcode 镜像的附加段模型源另有取数（`getTaijiExtraModels`，模板 ⊕ 远程元数据）——zcode 是另一引擎，
+不受 pi 注册集约束。与 pi 侧实例桥的注册清单同一集合（同指**对话模型集**——runtime 不建模 pi 的图像 / 分类器操作模型；
+跨端一致性断言 = extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。
+实例自带 `models` override 时整表覆盖该集合（存在即覆盖）；override 条目按 id 在 base **定义集**里折叠（内置快照 / 模板 ⊕ 远程元数据）
+——pi 侧 applyModelsOverride 的折叠基准就是定义，overlay 独有 id 在两侧同样丢弃；全部丢弃视同缺省（回到上表的继承集）。
 
 ## 存储
 

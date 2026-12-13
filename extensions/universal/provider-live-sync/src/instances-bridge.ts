@@ -19,9 +19,12 @@
  * 实例 = 纯凭据身份——端点 baseUrl 与请求头 headers 移除出实例面，端点永远随 provider
  * 定义（pi 内置端点或 taijiExtra 模板值），实例差异 = 凭据 key / 实例 id / 模型启停）：
  * - **同 id 实例**（id === instanceOf，首实例常态）：注册 {name?, apiKey?}，省略 models
- *   ——pi 对「models 省略」的同 id 覆写原样继承既有定义（内置目录 ⊕ models.json，
- *   provider-composer.js applyExtension），实例只覆写凭据/展示名，端点随
- *   base 定义的既有生效值（C1-1 官方注册先例的凭据覆写形态）。
+ *   ——pi 对「models 省略」的同 id 覆写原样继承既有组合定义：provider-composer applyExtension
+ *   的 `!config.models` 分支原样返回 `applyModelsJson(getAllProviderModels(base), config)`，
+ *   而 base 在 model-runtime 里已套 withRemoteCatalog → 继承集 = 内置目录 ⊕ pi.dev 目录
+ *   ⊕ models.json。实例只覆写凭据/展示名，端点随 base 定义的既有生效值（C1-1 官方注册
+ *   先例的凭据覆写形态）。runtime 侧镜像同一事实（getInstanceVisibleModels 同 id 分支取
+ *   合并视图 = 快照 ⊕ fresh overlay）。
  * - **后缀实例**（id !== instanceOf，多账号常态）：applyExtension 对「无同 id 既有
  *   定义」的注册，models 省略 = **空模型集**（实装探针 2026-12-02：anthropic-2 注册
  *   {apiKey} 后 getModels = 0；C1-1 的「继承」只在同 id 覆写形态成立——设计文案把
@@ -29,9 +32,10 @@
  *   （getBuiltinModels，零 IO 零网络：进程内常量）⊕ 内置目录的图像 / 分类器模型，并挂
  *   refreshModels 钩子在 pi 每次注册表刷新时重发同一清单——G8「实例模型集跟随 base」
  *   在后缀形态下的力学可达实现（后缀 id 在 pi 里没有 base 定义，清单只能显式携带）。
- *   口径单一：runtime 侧 getBaseVisibleModels 对 pi 内置 base 取同一份编译期快照（不并入
- *   pi.dev overlay——那会让用户把 pi 侧未注册的模型选成实例默认），跨端一致性断言（本桥
- *   注册集 ⊇ runtime 派生集）在本目录 __tests__/instances-bridge-pi-runtime.test.ts。
+ *   口径单一：runtime 侧 getInstanceVisibleModels 的后缀分支取同一份编译期快照（不并入
+ *   pi.dev overlay——后缀实例在 pi 里没有 base 可继承，多算一个会让用户把 pi 侧未注册的
+ *   模型选成实例默认），跨端一致性断言（本桥注册集 ⊇ runtime 派生集）在本目录
+ *   __tests__/instances-bridge-pi-runtime.test.ts。
  *   base 的 provider 级操作能力（classify / generateImages）不随
  *   模型集继承——pi 组合时按 providerId 查内置 provider 作 base，后缀 id 查不到——按
  *   模型 api 把实现委托给内置 provider 显式携带（carryBaseOperations）。清单按
@@ -400,8 +404,9 @@ function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unre
  * [HISTORICAL] 曾取目录投喂的当拍并集；目录投喂删除后回落到 pi 内置快照——pi.dev 目录
  * 模型由 pi 自己的 `withRemoteCatalog` 合并在内置 provider 上，后缀实例不再另行补投。
  * models.json 的自定义模型不在本清单内（后缀 id 在 pi 里没有 base 定义可继承，见头注释）。
- * runtime 侧 getBaseVisibleModels 对 pi 内置 base 取同一份编译期快照——两侧同一口径是
- * 「实例可见集 ⊆ pi 注册集」的前提；单侧擅自扩集就会造出 pi 侧未注册的可选模型。
+ * runtime 侧 getInstanceVisibleModels 的后缀分支对 pi 内置 base 取同一份编译期快照——两侧同一口径是
+ * 「实例可见集 ⊆ pi 侧注册集」的前提；单侧擅自扩集就会造出 pi 侧未注册的可选模型。
+ * （同 id 形态不取本清单：pi 侧省略 models = 真继承 base 组合定义，runtime 取合并视图。）
  */
 function currentBaseModels(baseId: string): ProviderModelConfig[] {
 	// 未知 provider id → 空数组（getBuiltinModels 实装语义）；本函数只在 base 通过

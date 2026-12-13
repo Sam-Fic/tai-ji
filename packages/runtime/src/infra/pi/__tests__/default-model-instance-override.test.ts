@@ -7,11 +7,13 @@
  *   不在 base 当前可见集的丢弃（与 pi 侧实例桥同一判定链），畸形条目 = 该实例不作默认候选；
  * - command 形态（`!` 前缀）凭据的实例按无凭据处置（与 listProviders、pi 侧实例桥读侧拒绝
  *   同一结论）：不裁定，走 fallback；
- * - 有效模型集 = pi 侧实例实际注册的集合（G8）：pi 内置 base 的实例只能拿到编译期快照
- *   （instances-bridge currentBaseModels = getBuiltinModels；后缀实例在 pi 里没有 base 定义
- *   可继承），因此 pi.dev 目录 overlay 独有的模型设为实例默认时判失效并 auto-fix（否则用户
- *   会在实例上选到 pi 未注册的模型，切模型 Model not found）。base provider 自身的 overlay
- *   模型仍合法（adjudicateCatalogOnlyDefault 走合并视图，pi 经 withRemoteCatalog 合并它）。
+ * - 有效模型集 = 实例在 pi 执行侧的可执行集（G8，按 pi 侧实例桥注册形态分型）：
+ *   **后缀实例**在 pi 里没有 base 定义可继承，实例桥显式携带内置快照（instances-bridge
+ *   currentBaseModels = getBuiltinModels）——pi.dev 目录 overlay 独有模型设为默认时判失效并
+ *   auto-fix（否则用户会在实例上选到 pi 未注册的模型，切模型 Model not found）；
+ *   **同 id 实例**省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），
+ *   overlay 独有模型同样可执行 —— 判失效改写 settings.json 会把合法配置静默改掉（因此必须
+ *   原样存活）；两者的 base provider 自身 overlay 模型均合法。
  *
  * 环境：models/settings 路径重定向到 mkdtemp（fs-guard 白名单内）；实例清单经
  * initProviderInstancesReader 注入（生产组合根同款装配形态）。
@@ -66,6 +68,27 @@ afterEach(() => {
 
 function injectInstances(instances: Array<{ id: string; instanceOf: string } & Partial<Omit<ProviderInstance, 'id' | 'instanceOf'>>>): void {
   initProviderInstancesReader({ listSync: () => instances as ProviderInstance[] })
+}
+
+/** pi.dev 目录 overlay 独有模型（内置快照里没有的 id）。 */
+const OVERLAY_ONLY = 'g8-overlay-new-model'
+
+/** pi.dev 目录缓存落盘（runtime provider-catalog-overlay.json）；lastModified 晚于快照构建时刻 = fresh。 */
+function writeOverlay(lastModified: number): void {
+  writeFileSync(join(dir, 'provider-catalog-overlay.json'), JSON.stringify({
+    version: 1,
+    checkedAt: Date.now(),
+    entries: {
+      anthropic: {
+        lastModified,
+        models: [{
+          id: OVERLAY_ONLY, name: 'Claude Overlay New', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com',
+          reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 200000, maxTokens: 8192,
+        }],
+      },
+    },
+  }))
 }
 
 describe('实例默认模型裁定：models override 读侧整表覆盖', () => {
@@ -129,28 +152,8 @@ describe('实例默认模型裁定：command 形态凭据 = 无凭据', () => {
   })
 })
 
-describe('实例默认模型裁定：pi.dev 目录 overlay 独有模型不属实例有效集（pi 侧实例无 base 可继承，只注册内置快照）', () => {
-  const OVERLAY_ONLY = 'g8-overlay-new-model'
-
-  /** pi.dev 目录缓存落盘（runtime provider-catalog-overlay.json）；lastModified 晚于快照构建时刻 = fresh。 */
-  function writeOverlay(lastModified: number): void {
-    writeFileSync(join(dir, 'provider-catalog-overlay.json'), JSON.stringify({
-      version: 1,
-      checkedAt: Date.now(),
-      entries: {
-        anthropic: {
-          lastModified,
-          models: [{
-            id: OVERLAY_ONLY, name: 'Claude Overlay New', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com',
-            reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 200000, maxTokens: 8192,
-          }],
-        },
-      },
-    }))
-  }
-
-  it('overlay fresh 的独有模型设为实例默认 → 判失效并按内置快照首项 auto-fix（显示 = pi 侧注册集，settings 被改写）', () => {
+describe('实例默认模型裁定：后缀实例的 pi.dev 目录 overlay 独有模型不属有效集（pi 里无 base 可继承，桥只注册内置快照）', () => {
+  it('overlay fresh 的独有模型设为后缀实例默认 → 判失效并按内置快照首项 auto-fix（显示 = pi 侧注册集，settings 被改写）', () => {
     writeOverlay(Date.now() + 86_400_000)
     injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
     writeSettings('anthropic-2', OVERLAY_ONLY)
@@ -159,12 +162,57 @@ describe('实例默认模型裁定：pi.dev 目录 overlay 独有模型不属实
     expect(readSettings().defaultModel).toBe(anthropicBaseModelIds[0])
   })
 
-  it('overlay expired：同一裁决（实例口径与 overlay 三态无关）→ 判失效并 auto-fix', () => {
+  it('overlay expired：同一裁决（后缀口径与 overlay 三态无关）→ 判失效并 auto-fix', () => {
     writeOverlay(1)
     injectInstances([{ id: 'anthropic-2', instanceOf: 'anthropic', apiKey: 'k' }])
     writeSettings('anthropic-2', OVERLAY_ONLY)
     const outcome = findValidDefaultModel()
     expect(outcome.result).toEqual({ provider: 'anthropic-2', modelId: anthropicBaseModelIds[0] })
+    expect(outcome.wasFixed).toBe(true)
+  })
+})
+
+describe('实例默认模型裁定：同 id 实例（省略 models = 真继承 base 组合定义，含 pi.dev 目录 overlay）', () => {
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  beforeEach(() => {
+    consoleWarn.mockClear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('overlay fresh 的独有模型设为同 id 实例默认 → 原样存活（pi 侧继承集含它，settings 不被改写、无 auto-fix warn）', () => {
+    writeOverlay(Date.now() + 86_400_000)
+    injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic', OVERLAY_ONLY)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic', modelId: OVERLAY_ONLY }, wasFixed: false })
+    expect(getDefaultModel()).toEqual({ provider: 'anthropic', modelId: OVERLAY_ONLY })
+    expect(readSettings().defaultModel).toBe(OVERLAY_ONLY)
+    expect(consoleWarn).not.toHaveBeenCalled()
+  })
+
+  it('overlay expired：继承集退化为内置快照 → 判失效并按快照首项 auto-fix', () => {
+    writeOverlay(1)
+    injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic', OVERLAY_ONLY)
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic', modelId: anthropicBaseModelIds[0] })
+    expect(outcome.wasFixed).toBe(true)
+  })
+
+  it('override 选择集折叠到 base 定义集：overlay 独有 id 被丢（余项非空 = selection），默认指向它 → auto-fix', () => {
+    writeOverlay(Date.now() + 86_400_000)
+    injectInstances([{
+      id: 'anthropic',
+      instanceOf: 'anthropic',
+      apiKey: 'k',
+      models: [{ id: OVERLAY_ONLY }, { id: anthropicBaseModelIds[1] }],
+    }])
+    writeSettings('anthropic', OVERLAY_ONLY)
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic', modelId: anthropicBaseModelIds[1] })
     expect(outcome.wasFixed).toBe(true)
   })
 })

@@ -429,8 +429,9 @@ export function mapPiProvidersToZcodeRules(input: ProviderMappingInput): Provide
 // 差异见下一条）：
 //   - 模型集经 resolveInstanceModels 单点解析（与设置页实例行、默认模型裁定同一判定链）：
 //     缺省 = base（instanceOf）在镜像取数源里的模型集（pi 内置 = catalog 合并视图——zcode 是
-//     另一引擎，模型清单只需是该 provider 的真实模型；pi 执行侧的实例注册集取内置快照，
-//     口径与理由见 provider-catalog getBaseVisibleModels 注释）；实例自带 models 是
+//     另一引擎，模型清单只需是该 provider 的真实模型；pi 执行侧的实例注册集按形态分型，
+//     同 id 实例 = 继承 base 组合定义（同样含 overlay）、后缀实例 = 内置快照，口径与理由见
+//     provider-catalog getInstanceVisibleModels 注释）；实例自带 models 是
 //     模型选择——条目按 id 在 base 当前模型集里解析并折叠，解析不到的条目丢弃，全部丢弃
 //     视同缺省；含畸形条目（非对象 / id 不是非空字符串）的实例不进镜像（pi 侧同样跳过注册）；
 //   - 端点不随实例变（2026-12-04 设计修订：实例不携带端点覆盖，端点永远随 provider 定义）
@@ -470,8 +471,9 @@ export function readCatalogProviderEntry(providerId: string): CatalogProviderEnt
 /**
  * 实例的 base 当前定义视图（编排层按实例家族供数，zcode 镜像取数源）：pi 内置 base =
  * getMergedCatalogModels 合并视图（快照 ⊕ overlay，zcode 引擎自己的模型清单）；附加段 base
- * = getTaijiExtraModels（模板快照 ⊕ 远程元数据）。pi 执行侧的实例注册集取内置快照，两者
- * 口径不同（见 provider-catalog getBaseVisibleModels 注释），zcode 侧不受 pi 注册集约束。
+ * = getTaijiExtraModels（模板快照 ⊕ 远程元数据）。这是**另一引擎的取数源**，不受 pi 注册集
+ * 约束（pi 执行侧实例集按形态分型：同 id = 继承 base 组合定义、后缀 = 内置快照，见
+ * provider-catalog getInstanceVisibleModels 注释）；zcode 引擎对所有实例都吃合并视图。
  */
 export interface InstanceBaseView { // oe-exempt:20261203:framework:实例→候选视图纯函数的入参形状（依赖注入载体，单实现常态）
   /** 该实例的模型清单（编排层经 resolveInstanceModels 解析：继承 = base 当前模型集；选择集 = 按 id 解析折叠的条目）。 */

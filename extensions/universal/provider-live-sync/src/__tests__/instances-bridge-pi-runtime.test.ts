@@ -15,8 +15,9 @@
  *   不携带端点覆盖，存量端点键读侧剥除，显式清单条目自带 base 定义端点）；同 id 首实例
  *   撤销 / 重建时重灌共享注册项上的清单（同一注册 id 先 unregister 再 register 表达字段
  *   删除）；工厂期排队在对账期确认（flush 期结构校验失败可重试）。
- * - **跨端一致性**：runtime 侧 getBaseVisibleModels（设置页实例行 / 默认模型裁定的取数
- *   单点）推导出的实例可见集 ⊆ 本桥注册集——两侧口径同改才能同时绿。
+ * - **跨端一致性**：runtime 侧 getInstanceVisibleModels（设置页实例行 / 默认模型裁定的
+ *   取数单点，按注册形态分型）推导出的实例可见集——后缀形态 ⊆ 本桥注册集；同 id 形态
+ *   （本桥省略 models = 真继承）= pi 侧真可见集（双向相等）——两侧口径同改才能同时绿。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore
  * + 不发起网络刷新 + tmp 凭据路径）。
@@ -37,7 +38,7 @@ import type { ProviderInstance } from '../instances-bridge.ts'
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
 // 跨包源码消费仅限测试（无依赖声明，与 instances-bridge-invariants.test.ts 导入 runtime
 // ProviderInstancesStore 同款先例）：跨端一致性断言需要直接对拍两侧的取数单点。
-import { getBaseVisibleModels } from '../../../../../packages/runtime/src/services/provider-catalog.ts'
+import { getInstanceVisibleModels } from '../../../../../packages/runtime/src/services/provider-catalog.ts'
 import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
 import { memoryTaijiExtraSource } from './taiji-extra-testkit.ts'
 import { expectVisibleIds } from './pi-runtime-testkit.ts'
@@ -62,7 +63,7 @@ type RegistrationPlan = Extract<ReturnType<typeof toRegistrationPlan>, { status:
 
 function planOrFail(
   instance: ProviderInstance,
-  taijiExtra: Parameters<typeof toRegistrationPlan>[2] = null,
+  taijiExtra: Parameters<typeof toRegistrationPlan>[1] = null,
 ): RegistrationPlan {
   const result = toRegistrationPlan(instance, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
@@ -73,6 +74,14 @@ describe('同 id 实例（models 省略 = 真继承）', () => {
   it('注册 {apiKey} → 可见集 = base 内置集', async () => {
     const rt = await newRuntime()
     const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    expectVisibleIds(rt, BASE, baseModelIds())
+  })
+
+  it('override 条目全部查无 → 视同缺省（省略 models = 真继承，含 pi.dev 目录 overlay）', async () => {
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test', models: [{ id: 'ghost-model' }] })
     expect(plan.config.models).toBeUndefined()
     rt.registerProvider(BASE, plan.config)
     expectVisibleIds(rt, BASE, baseModelIds())
@@ -124,16 +133,65 @@ describe('后缀实例（桥显式携带 base 集）', () => {
     expect([...rt.providerIds()]).not.toContain(suffixed)
   })
 
-  it('跨端一致性：runtime 实例可见集 ⊆ 本桥注册集（同一 base 的取数单点对齐）', () => {
-    // 两端口径的机器对账：runtime 侧取数单点 getBaseVisibleModels（设置页实例行 / 默认模型
-    // 裁定 / zcode 附加段）推导出的可见集，必须全部落在这条注册计划的 models 里——多出来的
-    // id 用户在设置页选得到、pi 侧却没注册，切模型当场 Model not found（本分支要修的就是
-    // 这一类）。口径逆反（pi 侧扩集）同样会红，故两侧只能同步改。
-    const plan = planOrFail({ id: `${BASE}-xend`, instanceOf: BASE, apiKey: 'sk-test' })
+  it('跨端一致性（后缀）：runtime 实例可见集 ⊆ 本桥注册集（多报 = pi 未注册模型，切模型 Model not found）', () => {
+    // 后缀形态 pi 侧注册的就是这份显式清单（plan.config.models），故“多报”是唯一可错方向；
+    // pi 侧不存在可扩集的路径（withRemoteCatalog 只作用于内置 provider，后缀 id 不在其中）。
+    const suffixId = `${BASE}-xend`
+    const plan = planOrFail({ id: suffixId, instanceOf: BASE, apiKey: 'sk-test' })
     const registeredIds = new Set(plan.config.models?.map((model) => model.id))
-    const runtimeIds = getBaseVisibleModels(BASE).map((model) => model.id)
+    const runtimeIds = getInstanceVisibleModels({ id: suffixId, instanceOf: BASE })
+      .map((model) => model.id)
     expect(runtimeIds.length).toBeGreaterThan(0)
     expect(runtimeIds.filter((id) => !registeredIds.has(id))).toEqual([])
+  })
+
+  it('跨端一致性（同 id）：runtime 可见集 = pi 侧真继承集（双向相等）', async () => {
+    // 同 id 形态本桥省略 models（真继承），故比较对象必须取 pi 实际可见集（rt.getModels），
+    // 不能取 plan.config.models（undefined）。双向断言：多报 = pi 不支持；少报 = 用户在选择器里
+    // 看不到 pi 真能跑的模型（本分支 2026-12-13 回归）。
+    const rt = await newRuntime()
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    const piVisibleIds = rt.getModels(BASE).map((model) => model.id)
+    const runtimeIds = getInstanceVisibleModels({ id: BASE, instanceOf: BASE })
+      .map((model) => model.id)
+    expect(runtimeIds.length).toBeGreaterThan(0)
+    expect(runtimeIds).toEqual(piVisibleIds)
+  })
+
+  it('同 id 实证：pi.dev 目录 overlay 独有模型随「省略 models 的真继承」进 pi 可见集', async () => {
+    // pi 给每个内置 provider 套 withRemoteCatalog，同 id 省略 models 时 applyExtension 原样
+    // 返回 applyModelsJson(getAllProviderModels(base)) → overlay 模型同样可执行。runtime 侧
+    // 同 id 分支取合并视图（快照 ⊕ fresh overlay）的依据就是这条实装事实，pi 升级若改语义此处先红。
+    const overlayOnly = 'pi-dev-overlay-only-model'
+    const rt = await ModelRuntime.create({
+      modelsPath: null,
+      refreshOnCreate: false,
+      authPath: join(authDir, 'auth.json'),
+      modelsStore: {
+        read: async (providerId: string) => providerId !== BASE ? undefined : {
+          models: [{
+            id: overlayOnly, name: 'Overlay Only', provider: BASE, api: 'anthropic-messages',
+            baseUrl: 'https://api.minimaxi.com/anthropic', reasoning: false, input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8192,
+          }],
+          lastModified: Date.now() + 86_400_000,
+          checkedAt: Date.now(),
+          etag: '"overlay-etag"',
+        },
+        write: async () => {},
+        delete: async () => {},
+      },
+    })
+    // 从 ModelsStore 恢复 overlay（allowNetwork:false → 零网络，只读已落盘目录）
+    await rt.refresh({ allowNetwork: false })
+    const plan = planOrFail({ id: BASE, instanceOf: BASE, apiKey: 'sk-test' })
+    expect(plan.config.models).toBeUndefined()
+    rt.registerProvider(BASE, plan.config)
+    const piVisibleIds = rt.getModels(BASE).map((model) => model.id)
+    expect(piVisibleIds).toContain(overlayOnly)
+    for (const id of baseModelIds()) expect(piVisibleIds).toContain(id)
   })
 })
 

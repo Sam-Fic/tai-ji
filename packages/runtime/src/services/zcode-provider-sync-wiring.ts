@@ -50,7 +50,8 @@ export function defaultZcodeProviderSyncPaths(): ZcodeProviderSyncPaths {
  *
  * 清单取数 = provider-catalog getBaseVisibleModels 的附加段分支（模板快照 ⊕ 远程元数据
  * 补丁），即 runtime 设置页实例行、pi 侧 instances-bridge 显式清单的同一集合（G8：附加段
- * 实例模型 = 模板快照 ⊕ 远程元数据；pi 内置 base 的实例口径是内置快照，不经本函数）；
+ * 实例模型 = 模板快照 ⊕ 远程元数据；附加段在 pi 里无 base 定义可继承，同 id 与后缀同形，
+ * 不经 getInstanceVisibleModels 的 pi 内置 base 分型支）；
  * 本函数只做 zcode 映射形态的换算。
  * 模型级 api / baseUrl 缺省回落模板 provider 级值（桥侧 toModelDefinition 同判据：远程
  * 追加的模型可省略两字段），空 id 条目已在取数点剔除。

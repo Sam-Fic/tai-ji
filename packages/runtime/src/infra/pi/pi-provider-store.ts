@@ -10,7 +10,7 @@
 // builtin provider catalog（QuickSetup 模板源）：sanitizeInvalidProviders 对 catalog 已知的
 // 空壳 provider 合并 models 修复而非删除（对齐 config-service 的 builtinModelsById 先例）。
 import builtinData from '../../generated/builtin-providers.json'
-import { deriveEnabled, getBaseVisibleModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, resolveInstanceModels } from '../../services/provider-catalog.js'
+import { deriveEnabled, getBaseVisibleModels, getInstanceVisibleModels, getMergedCatalogModels, hasUsableInstanceApiKey, instanceCredentialEnvNames, isCatalogProvider, resolveInstanceModels } from '../../services/provider-catalog.js'
 // U6③：id 规则与写侧共享同一谓词单点（分层说明见 provider-model-item.ts 头注释；
 // 检查白名单登记同 provider-catalog 纯函数先例）
 import { normalizeModelIdOrReject } from '../../services/provider-model-item.js'
@@ -428,13 +428,15 @@ function adjudicateOverrideDefault(
  *
  * 有效模型集与设置页实例行、zcode 镜像、pi 侧实例桥同一判定链（resolveInstanceModels）：
  * 显式 models override 是模型选择——条目按 id 在 base 当前定义里解析，解析不到的条目丢弃
- * （pi 侧无从折叠 api / baseUrl，同样丢弃），全部丢弃视同缺省继承；缺省 = instanceOf 的
- * base 可见集（G8 跟随源单点 getBaseVisibleModels：pi 内置 = 编译期快照——就是 pi 侧实例桥
- * 注册的 getBuiltinModels 清单；附加段 = 模板 ⊕ 远程元数据）。为什么不能各判各的：任意
- * override id 都当有效默认时，默认模型指向 pi 侧并未注册的模型（显示 ≠ 生效）；为什么
- * 缺省必须是编译期快照：后缀实例在 pi 里没有 base 定义可继承，注册的只有内置快照，
- * overlay / models.json 的新模型在实例上没有注册——若在此判有效，用户设上的默认模型
- * 切模型即 `Model not found`（本分支删除目录投喂要修的就是这一类）。凭据判定 = 实例「可用凭据」
+ * （pi 侧无从折叠 api / baseUrl，同样丢弃），全部丢弃视同缺省继承；缺省 = 该实例在 pi
+ * 执行侧的可执行集（G8 跟随源单点 getInstanceVisibleModels，按注册形态分型）：**同 id 实例**
+ * （id === instanceOf，首实例常态）在 pi 里省略 models = 真继承 base 组合定义（内置目录 ⊕
+ * pi.dev 目录 ⊕ models.json），故取合并视图（快照 ⊕ fresh overlay）——在此判快照而拒 overlay
+ * 会把 pi 侧真能跑的默认模型判失效并改写 settings.json（2026-12-13 回归）；**后缀实例**在
+ * pi 里没有 base 定义可继承，桥只注册内置快照，故取纯快照——在此判有效会让用户设成默认的
+ * overlay / models.json 模型切模型即 `Model not found`（本分支删除目录投喂要修的就是这一类）。
+ * 为什么不能各判各的：任意 override id 都当有效默认时，默认模型指向 pi 侧并未注册的模型
+ * （显示 ≠ 生效）。凭据判定 = 实例「可用凭据」
  * 直判（空串与 command 形态不算凭据；实例凭据唯一落点，构造性不依赖 resolver 注入）；
  * enabled 合成实例 enabled 字段（R1）。
  */
@@ -444,10 +446,14 @@ function adjudicateInstanceDefault(
   isEnabled: boolean,
 ): { result: { provider: ProviderId; modelId: string }; wasFixed: boolean } | null {
   if (instance.enabled === false || !isEnabled || !hasUsableInstanceApiKey(instance.apiKey)) return null
-  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf))
+  // 两个集合角色的区分见 provider-catalog resolveInstanceModels：override 折叠吃 base 定义集
+  // （pi 侧 applyModelsOverride 只看内置定义，overlay 独有 id 在两侧同样丢弃）；缺省继承吃
+  // pi 侧真实可执行集（同 id = base 组合定义含 overlay，后缀 = 内置快照）。
+  const inheritModels = getInstanceVisibleModels(instance)
+  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf), inheritModels)
   if (resolved.state === 'malformed') return null
   const overrideIds = resolved.state === 'selection' ? resolved.models.map(m => m.id) : []
-  const effectiveModels = overrideIds.length > 0 ? overrideIds : getBaseVisibleModels(instance.instanceOf).map(m => m.id)
+  const effectiveModels = overrideIds.length > 0 ? overrideIds : inheritModels.map(m => m.id)
   if (effectiveModels.length === 0) return null
   const found = effectiveModels.includes(defaultModel)
   if (found) {

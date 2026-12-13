@@ -195,16 +195,25 @@ export type InstanceModelResolution<T extends { id: string }> =
 
 /**
  * 实例模型集解析（纯函数）：override 条目按 id 在 baseModels 里解析并折叠。
- * baseModels = base 当前可见集（调用方取数：pi 内置 = getBaseVisibleModels 编译期快照——
- * 与 pi 侧实例桥注册的内置清单同一集合；附加段 = 模板 ⊕ 远程元数据；zcode 镜像传自己的
- * 映射模型源形态）。
+ *
+ * 两个集合角色不同（pi 侧两种力学各吃一套，调用方不能只传一个）：
+ * - `baseModels`（折叠集）= **base 定义集（不含 overlay）**：pi 侧 applyModelsOverride 的
+ *   折叠基准 baseModelDefinitionIndex 就是 currentBaseModels（内置快照）⊕ 操作模型——
+ *   override 条目在 pi 侧只在定义里查，查不到即丢弃 + warn。同 id 实例虽然真继承时能看到
+ *   pi.dev 独有模型，override 里也选不到它们（选了 pi 侧同样丢）。
+ * - `inheritModels`（缺省 = 折叠集）= override 缺省 / 全部丢弃时 pi 侧**真继承**到的可执行集：
+ *   同 id 实例 = base 组合定义（内置 ⊕ pi.dev ⊕ models.json）→ 调用方传
+ *   getInstanceVisibleModels(instance)；后缀实例与附加段 = 折叠集本身（pi 侧显式携带同一
+ *   清单，「全部丢弃视同缺省」在两侧指向同一个集合）。
+ * 附加段 / zcode 镜像的折叠集与继承集同源（模板 ⊕ 远程元数据 / 镜像自己的映射源形态）。
  */
 export function resolveInstanceModels<T extends { id: string }>(
   instance: Pick<ProviderInstance, 'id' | 'instanceOf' | 'models'>,
   baseModels: readonly T[],
+  inheritModels: readonly T[] = baseModels,
 ): InstanceModelResolution<T> {
   const entries = readInstanceModelOverride(instance)
-  if (entries === undefined) return { state: 'inherit', models: [...baseModels] }
+  if (entries === undefined) return { state: 'inherit', models: [...inheritModels] }
   const baseById = new Map(baseModels.map(model => [model.id, model]))
   const selected: Array<T & { enabled?: boolean }> = []
   const dropped: string[] = []
@@ -233,7 +242,7 @@ export function resolveInstanceModels<T extends { id: string }>(
   }
   return selected.length > 0
     ? { state: 'selection', models: selected }
-    : { state: 'inherit', models: [...baseModels] }
+    : { state: 'inherit', models: [...inheritModels] }
 }
 
 // ── 实例凭据引用名（pi 子进程出站 env 的按名放行名单）─────────────────────
@@ -338,35 +347,66 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
   return { models: [...merged.values()], overlayState }
 }
 
-// ── 实例模型集的跟随源（G8：实例模型清单 = base 定义里的模型集）────────────────
+// ── 实例的 pi 执行侧可执行集（G8：实例模型清单跟随 base，按注册形态分型）────────
 
 /**
- * 实例的 base 可见模型集——实例缺省模型集的跟随源，runtime 读侧的取数单点（消费方 =
- * 设置页实例行 / model.list（provider-config-helper buildInstanceProviderInfo）与默认模型
- * 有效性裁定（pi-provider-store adjudicateInstanceDefault）；zcode 镜像的附加段供数同源）。
+ * base 定义层可见模型集（**不含 pi.dev overlay**）——后缀实例与附加段供数的取数点
+ * （消费方 = getInstanceVisibleModels 的后缀 / 附加段分支、zcode 镜像的附加段供数
+ * defaultTaijiExtraModels）。
  *
- * 口径 = **pi 侧实例桥实际注册的集合**（同一判定链的 runtime 端；跨端一致性断言在
- * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。
- *
- * - pi 内置 base：**编译期快照**（builtin-providers.json，与 pi-ai 内置目录同源）。pi 侧
+ * - pi 内置 base：编译期快照（builtin-providers.json，与 pi-ai 内置目录同源）。pi 侧
  *   instances-bridge `currentBaseModels` 就取 `getBuiltinModels(baseId)`——后缀实例在 pi 里
- *   没有同 id base 定义可继承，只能显式携带这份内置清单。故 runtime 侧也不能把 overlay /
- *   models.json 的模型算进实例集：多算一个就等于让用户把 pi 侧未注册的模型选成实例默认，
- *   切模型当场 `Model not found`（本分支删除目录投喂要修的就是这一类）。
+ *   没有同 id base 定义可继承，只能显式携带这份内置清单。故本函数对 pi 内置 base 不能把
+ *   overlay / models.json 的模型算进来：多算一个就等于让用户把 pi 侧未注册的模型选成实例
+ *   默认，切模型当场 `Model not found`。
  * - 附加段 base（taijiExtra）：模板快照 ⊕ 远程元数据补丁——pi 侧实例桥的显式清单
- *   （taiji-extra-models）、zcode 镜像 getTaijiExtraModels 的同一集合。域缓存缺失 / 损坏
- *   = 纯模板（loadRemoteConfig fail-safe）。
+ *   （taiji-extra-models）的同一集合。域缓存缺失 / 损坏 = 纯模板（loadRemoteConfig fail-safe）。
  *
- * 注意与 base provider 自身口径的区别（有意为之，不是遗漏）：base 行的模型集走
- * getMergedCatalogModels（快照 ⊕ fresh overlay），因为 pi 自身经 withRemoteCatalog 在 base
- * provider 上合并 pi.dev 目录——base 上这些模型真的可执行；实例（后缀 id）没有 base 可继承，
- * 拿不到它们。两个视图因此可以不同，但“实例可见集 ⊆ pi 侧实例注册集”恒成立。
- * 为什么必须只有一个取数点：runtime 侧三处各取各的会在同一份实例配置上给出不同可见模型
- * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
+ * [MANDATORY] 不用于**同 id 实例**：同 id 形态在 pi 里省略 models = 真继承 base 组合定义
+ * （含 overlay），取数走 getInstanceVisibleModels 的合并视图分支。把本函数当「实例可见集」
+ * 普适口径会让 pi.dev 目录独有模型在选择器消失、并把用户设的合法默认模型判失效改写
+ * settings.json（2026-12-13 回归的根因）。
  */
 export function getBaseVisibleModels(baseId: string): CatalogModel[] {
   if (isTaijiExtraProvider(baseId)) return taijiExtraVisibleModels(baseId)
   return snapshotModelsById.get(baseId) ?? []
+}
+
+/**
+ * 实例在 pi 执行侧的**真实可执行模型集**——实例缺省模型集的跟随源，runtime 读侧取数单点
+ * （消费方 = 设置页实例行 model.list（provider-config-helper buildInstanceProviderInfo）与
+ * 默认模型有效性裁定（pi-provider-store adjudicateInstanceDefault））。
+ *
+ * 按 pi 侧实例桥的注册形态分型（pi 实装锚点 = provider-composer applyExtension 的
+ * `!config.models` 分支原样返回 `applyModelsJson(getAllProviderModels(base), config)`）：
+ *
+ * - **同 id 实例**（id === instanceOf，首实例常态）：pi 侧注册省略 models = 真继承，组合
+ *   结果 = 内置目录 ⊕ pi.dev 目录（model-runtime 给每个内置 provider 套 withRemoteCatalog）
+ *   ⊕ models.json。故 runtime 取 base 合并视图 getMergedCatalogModels（快照 ⊕ fresh
+ *   overlay）——三态规则与 pi 自己按 localGeneratedAt 过滤 remote 缓存同源。
+ * - **后缀实例**（id !== instanceOf）：pi 里没有同 id base 定义可继承，桥显式携带内置快照
+ *   （instances-bridge currentBaseModels = getBuiltinModels）→ 取 getBaseVisibleModels 同一
+ *   份快照；多报一个模型就等于让用户把 pi 未注册的模型选成实例默认（切模型 Model not found）。
+ * - **附加段实例**（instanceOf 是 taijiExtra 快照成员）：同 id 与后缀同形（pi 里无 base 定义
+ *   可继承，桥一律显式携带清单）→ 模板快照 ⊕ 远程元数据，同 getBaseVisibleModels 附加段分支。
+ *
+ * 登记差额（同 id 形态，有意不补）：pi 的 applyModelsJson 还会把 models.json 里该 base 的
+ * 模型并进继承集，本函数不含 models.json（models.json 读侧在 infra 层，services 层不 value
+ * import infra）。判据：默认模型指向 models.json 独有条目时 adjudicateInstanceDefault 会判
+ * 失效并 auto-fix；该差额在目录投喂删除前同样存在（旧口径 = 合并视图，从未含 models.json），
+ * 不是本分支引入的回归，补齐需把 models.json 模型源注入 services 层，另案。
+ *
+ * 跨端一致性断言（后缀形态推导集 ⊆ pi 侧注册集；同 id 形态 = pi 真可见集）在
+ * extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts。
+ * 为什么必须只有一个取数点：runtime 侧几处各取各的会在同一份实例配置上给出不同可见模型
+ * （设置页列出 A、默认模型裁定认 B、zcode 镜像又一套）。
+ */
+export function getInstanceVisibleModels(
+  instance: { readonly id: string; readonly instanceOf: string },
+): CatalogModel[] {
+  if (isTaijiExtraProvider(instance.instanceOf)) return getBaseVisibleModels(instance.instanceOf)
+  if (instance.id === instance.instanceOf) return getMergedCatalogModels(instance.instanceOf)?.models ?? []
+  return getBaseVisibleModels(instance.instanceOf)
 }
 
 /** 附加段 base：模板 ⊕ 远程补丁 → 快照模型同形（补丁追加的新模型只要求给 id，缺省字段按 looseModelToCatalogModel 补齐）；空 id 条目剔除。 */
