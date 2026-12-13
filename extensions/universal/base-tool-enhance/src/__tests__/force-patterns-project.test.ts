@@ -270,6 +270,22 @@ describe("loadProjectForcePatterns（项目根 configs/base-tool-enhance.json）
 		expect(loadProjectForcePatterns(root)).toEqual(["sleep \\d+"]);
 	});
 
+	// mtime+size 缓存（loadConfig 同款）的两条热重载回归守卫：改文件必然改变 mtime 或
+	// size，第二次写入用不同字节数的内容，确定性避开同毫秒同字节的已知 limitation
+	it("热重载：同路径改文件后下一次调用即生效（缓存不阻断读时刷新）", () => {
+		const root = writeProjectConfig(JSON.stringify({ forceBackgroundPatterns: ["sleep \\d+"] }));
+		expect(loadProjectForcePatterns(root)).toEqual(["sleep \\d+"]);
+		writeFileSync(join(root, "configs", "base-tool-enhance.json"), JSON.stringify({ forceBackgroundPatterns: ["tail -f x\\.log"] }));
+		expect(loadProjectForcePatterns(root)).toEqual(["tail -f x\\.log"]);
+	});
+
+	it("热重载：坏 JSON 被修复后下一次调用即生效（文件级空结果随 mtime 失效）", () => {
+		const root = writeProjectConfig("{ not json");
+		expect(loadProjectForcePatterns(root)).toEqual([]);
+		writeFileSync(join(root, "configs", "base-tool-enhance.json"), JSON.stringify({ forceBackgroundPatterns: ["sleep \\d+"] }));
+		expect(loadProjectForcePatterns(root)).toEqual(["sleep \\d+"]);
+	});
+
 	it("端到端：从嵌套 cwd 加载 → 编译 → project 来源命中", () => {
 		const root = writeProjectConfig(JSON.stringify({ forceBackgroundPatterns: ["node \\S*my-gate\\.mjs\\b"] }));
 		mkdirSync(join(root, "packages", "app"), { recursive: true });

@@ -276,6 +276,30 @@ function statementSegmentAt(command: string, index: number): string {
 }
 
 /**
+ * builtin-test 条目的同型段复扫：同一 pattern 在复合命令中可命中多个语句段，exec 只取
+ * 首命中——首命中段是单文件运行时整条 pattern 被放行，后段的同型全量段
+ * （`npx vitest run src/a.test.ts && npx vitest run`）不再被扫、整体留前台。此处用全局
+ * 正则逐命中切段判定：任一命中段非单文件即判该条目命中，全部命中段均单文件才放行
+ * （切段不识别引号的保守取向不变：误切只会让命令转后台，安全方向）。内置条目均含
+ * 必选命令名字面量，命中恒非空串，全局迭代无零长匹配死循环风险。
+ *
+ * flag 契约：复扫正则按 p.re.flags 原样传播重建，仅在缺 `g` 时追加（去重）——复扫
+ * 与首命中（matchForceBackground 的 `p.re.exec`）必须同 flags，否则未来任一条目
+ * 携非 global flag（如 i/m）时首命中段带 flag 放行、复扫段无 flag，同型段判定口径
+ * 劈叉（误判/漏判），打在「单文件豁免不得放行全量段」守卫本体上。当前全表条目
+ * flags 均为空串，本契约是面向未来条目演进的不变量。
+ */
+function hasNonSingleFileSegment(p: ForcePattern, command: string): boolean {
+	const globalRe = new RegExp(p.re.source, p.re.flags.includes("g") ? p.re.flags : `${p.re.flags}g`);
+	let m = globalRe.exec(command);
+	while (m !== null) {
+		if (!isSingleFileTestRun(statementSegmentAt(command, m.index))) return true;
+		m = globalRe.exec(command);
+	}
+	return false;
+}
+
+/**
  * 判定命令是否命中白名单（命令位置锚定，见文件头「匹配语义」）。命中后统一过滤
  * （必选后置谓词，只作用于内置 test 组）：内置测试条目命中若只是单文件
  * 测试运行则该条不生效、继续扫余表——不直接终裁返回 undefined 的原因：复合命令
@@ -285,13 +309,20 @@ function statementSegmentAt(command: string, index: number): string {
  * 门禁模式与用户模式不豁免：门禁脚本带测试文件参数也不是秒级单文件运行（实现登记
  * 偏离规格「合并全表」原句，理由见设计文档 G3-1 实现登记段）。
  * 谓词只看命中所在的语句段：`npx vitest run && cat src/foo.test.ts` 的测试文件不在
- * vitest 段内，全量套件不得因其他段出现 `.test.` 而豁免。
+ * vitest 段内，全量套件不得因其他段出现 `.test.` 而豁免。放行按「段」不按「条目」：
+ * 首命中段单文件时经 hasNonSingleFileSegment 复扫该 pattern 的其余命中段，后段
+ * 同型全量段（`npx vitest run src/a.test.ts && npx vitest run`）仍判命中。
  */
 export function matchForceBackground(command: string, patterns: readonly ForcePattern[]): ForcePatternMatch | undefined {
 	for (const p of patterns) {
 		const match = p.re.exec(command);
 		if (match === null) continue;
-		if (p.source === "builtin-test" && isSingleFileTestRun(statementSegmentAt(command, match.index))) continue;
+		if (p.source === "builtin-test" && isSingleFileTestRun(statementSegmentAt(command, match.index))) {
+			if (hasNonSingleFileSegment(p, command)) {
+				return { source: p.source, name: p.name, ...(p.label !== undefined ? { label: p.label } : {}) };
+			}
+			continue;
+		}
 		return { source: p.source, name: p.name, ...(p.label !== undefined ? { label: p.label } : {}) };
 	}
 	return undefined;

@@ -24,7 +24,7 @@
  *    Source ② 读内存 entries（ctx.sessionManager.getEntries()）而非 session JSONL 落盘
  *    条目，与同域 pending-reconcile 的「判据事实源磁盘化」（A1 幽灵内存 entry 修复）
  *    有意分口径；量化理由与失效条件登记于 docs/architecture/session-readers-census.md
- *    §3 bash-tool.ts:816 读者行「内存源可接受口径」段——本判定面只服务 bash execute
+ *    §3 bash-tool.ts:820 读者行「内存源可接受口径」段——本判定面只服务 bash execute
  *    入口的零等待拒收（工具入参反模式拦截，非时间判死），误拦代价有界（agent 多空等
  *    一轮，完成通知仍唤醒；判定方向宁放行），与对账域「幽灵内存误真 → 静默漏补投」
  *    的失效面不同级；幽灵内存 pending register 在本判定面的最坏后果只是有界误拦。
@@ -32,7 +32,12 @@
  *    复活，而 workflow/subagent 债权无 unregister 补写对账通道（pending-reconcile
  *    unsettled 只扫 bt- 前缀），有界误拦会换成长期误拦——内存账在同进程恒为磁盘账
  *    超集（appendEntry 同步入账先于 persist），对「当下是否活跃」判定反而更新鲜，是
- *    本判定面的正确口径。失效条件：若本判定面未来升级为不可逆动作的输入，须切换
+ *    本判定面的正确口径。断言的 pi 侧实锚登记 = docs/pi-semantics.json PS-17
+ *    （_appendEntry push 后同步 _persist、无 debounce/异步 flush——「同步入账先于
+ *    persist」本体）+ PS-97（先内存入账后 persist、persist 失败无回滚——幽灵内存
+ *    entry 即「内存有磁盘无」的超集差集成因形态）+ PS-14（首写门前条目只留内存，
+ *    磁盘账整体缺位同超集方向）；pi 升级重验项见 PS-17 guard 注记（_appendEntry
+ *    是否引入异步 flush/debounce）。失效条件：若本判定面未来升级为不可逆动作的输入，须切换
  *    session JSONL 磁盘读原语（@zhushanwen/pi-delivery-port session-journal-read）
  *    的磁盘口径（同 pending-reconcile 行）。
  *  - 误伤边界（对抗审计收窄）：判定方向刻意「宁可放行」——漏拦只是 agent 多空等
@@ -55,7 +60,7 @@
 import { applyPendingDiff, scanPendingEntries } from "@zhushanwen/extension-protocol";
 
 import { FORCE_LONGRUN_PATTERN_ENTRIES } from "../force-patterns.ts";
-import { isTerminalState, type BackgroundTaskState } from "./types.ts";
+import { isBackgroundTaskState, isTerminalState } from "./types.ts";
 
 /** 单条 sleep 语句形态：`sleep 30` / `sleep 1.5` / `sleep 2m`（数字 + 可选小数 + 可选单位）。 */
 const SLEEP_STATEMENT = /^sleep\s+\d+(?:\.\d+)?[smhd]?$/;
@@ -268,17 +273,14 @@ export function isSleepPollingPattern(command: string): boolean {
 }
 
 /**
- * 协议 BackgroundTaskState 词表的运行时窄化守卫（入参 boundary 是 string——任务投影
- * 可能来自 registry JSON 等无类型来源）。终态判定本体仍委托协议 isTerminalState 单点；
- * 本守卫只负责「能不能安全把 string 交给协议判定」。未知状态串 → 非终态（按可等待
- * 处理，与「缺 type 视为可等待」同方向：无法证明已结束就不当已结束）。
+ * 终态判定：先经协议总窄化守卫 isBackgroundTaskState 收窄（词表单源 = 协议
+ * BACKGROUND_TASK_STATES，本文件不再持四态字面量拷贝——词表演进由协议侧单点承载，
+ * 对账锁 = background-task.test.ts 守卫全集断言），终态本体仍委托协议
+ * isTerminalState 单点。未知状态串 → 非终态（按可等待处理，与「缺 type 视为
+ * 可等待」同方向：无法证明已结束就不当已结束）。
  */
-function isKnownTaskStateValue(state: string): state is BackgroundTaskState {
-	return state === "running" || state === "killing" || state === "exited" || state === "orphaned";
-}
-
 function isTerminalTaskState(state: string): boolean {
-	return isKnownTaskStateValue(state) && isTerminalState(state);
+	return isBackgroundTaskState(state) && isTerminalState(state);
 }
 
 /** Source ① 排除项：任务命令命中内置 force-longrun（dev server / watch / tail -f——无自然退出点，永远「在跑」，拿它们当等待对象会误拦一切）。 */

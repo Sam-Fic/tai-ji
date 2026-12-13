@@ -21,7 +21,7 @@ import type {
 	BackgroundTaskState as ContractState,
 } from "@zhushanwen/extension-protocol";
 
-/** 状态机与 reason 枚举 / 持久化条目 / active·terminal 判定：契约 SSOT re-export。 */
+/** 状态机与 reason 枚举 / 持久化条目 / active·terminal 判定 / 词表总窄化守卫：契约 SSOT re-export。 */
 export type {
 	BackgroundTaskRegistryEntry as RegistryEntry,
 	BackgroundTaskState,
@@ -30,6 +30,7 @@ export type {
 export {
 	isActiveBackgroundTaskState as isActiveState,
 	isTerminalBackgroundTaskState as isTerminalState,
+	isBackgroundTaskState,
 } from "@zhushanwen/extension-protocol";
 
 /**

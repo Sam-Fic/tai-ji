@@ -627,7 +627,8 @@ function main() {
     console.error('[check-slow-tests] 未找到任何 test-results/vitest-junit.xml——先跑测试（junit 由 vitest config 自动落盘）再执行本门禁。')
     process.exit(2)
   }
-  const { offenders, cases, exemptedCases } = collectSlowCases(junitFiles, gatedAssetSet())
+  const exempt = gatedAssetSet()
+  const { offenders, cases, exemptedCases } = collectSlowCases(junitFiles, exempt)
   if (offenders.length > 0) {
     console.error(`[check-slow-tests] 默认组存在超 ${MAX_MS}ms 的用例（判据 = docs/TEST-STRATEGY.md「新写测试判据」）：`)
     console.error(offenders.join('\n'))
