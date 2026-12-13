@@ -4,7 +4,7 @@
  * （Model 对象是定义形状的超集）」。
  *
  * 为什么值得一个独立测试文件：前提 7 是「不成立」列写明「会改 bridge 注入构造」的那条
- * ——若 pi 的组合入口对 Model 对象做字段裁剪/重命名，目录投喂模块（catalog-bridge）
+ * ——若 pi 的组合入口对 Model 对象做字段裁剪/重命名，实例桥的模型清单
  * 就不能直接把 `getBuiltinModels(providerId)` 的基线对象并进注入集，必须改成显式挑
  * 字段构造。该推断此前只读过 `extensionModelFromDefinition` 的展开逻辑、没跑真进程，
  * 本文件把它变成可重跑的机器断言（pi bump 后由 pi-semantics 门禁强制重验）。

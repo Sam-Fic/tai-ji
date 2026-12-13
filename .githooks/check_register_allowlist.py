@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
 """
-模型可见性投喂单点调用点白名单检查（约束 C-ext-32，provider-catalog-sync 设计 §3.4 第 2 层）。
+注册表注入调用点白名单检查（约束 C-ext-33；前身 C-ext-32 的「模型可见性投喂单点」已随
+目录投喂删除而退役，保留的语义 = 「谁允许写 pi 注册表」）。
 
 规则：全仓 `extensions/` 下 `registerProvider` / `registerNativeProvider` /
 `registerVirtualModel` 的**调用点**只允许出现在两个白名单包内；白名单外出现即红。
 
-  - extensions/universal/provider-live-sync/ —— 投喂通道本体（写入单点）。
-    目录投喂模块 src/catalog-bridge.ts 在扩展工厂期经 pi.registerProvider 把
-    taiji 目录缓存里 pi 还没有的模型注入 pi 进程注册表；同包既有 refresh 链
-    （models.json/auth.json 监视 + modelRegistry.refresh）同属该通道。
-    语义 = 「taiji 侧数据 → pi 注册表常驻条目」的可见性投喂。
+  - extensions/universal/provider-live-sync/ —— 实例注册桥。
+    src/instances-bridge.ts 在扩展工厂期与 session_start 对账期经 pi.registerProvider
+    注册 taiji 的 provider 实例（同 id 首实例只覆写凭据、后缀实例显式携带模型清单）；
+    同包 refresh 链（models.json 存在性护栏 + modelRegistry.refresh）不写注册表。
+    [HISTORICAL] 本白名单原承载「模型可见性投喂单点」（src/catalog-bridge.ts 把
+    taiji 目录缓存注入 pi 注册表）；该通道 2026-12-13 删除——pi 自身 `withRemoteCatalog`
+    已合并 pi.dev 目录，注入反而以映射替换语义挤掉 models.json 自定义模型。
 
   - extensions/universal/provider-aggregation/ —— 模型路由（aggregation）
     路由执行入口，**非可见性投喂**。经 pi.registerVirtualModel 注册的是
     AGGREGATION_PROVIDER_ID（'aggregation'，packages/extension-protocol/src/aggregation.ts
     专有命名空间）的路由虚拟模型；route 回调在请求期经 ctx.modelRegistry.find
-    解析物理端点（src/index.ts），物理模型可见性仍由 provider-live-sync 单点
-    投喂，无第二写入方。数据源 = providers.json routes 域（用户路由配置，
-    AggregationRoutesFile 唯一权威），不参与 catalog-bridge 投喂链、
-    不写 taiji 目录缓存。
+    解析物理端点（src/index.ts），物理模型可见性由 pi 自身（内置目录 + models.json）
+    提供，本包不写 taiji 目录缓存。数据源 = providers.json routes 域（用户路由配置，
+    AggregationRoutesFile 唯一权威）。
 
-为什么禁「白名单外新开注入点」：注入修的是 pi 进程注册表这一事实源，注册表
-的全部消费方（--model 解析 / rpc set_model / rename / smart-context /
-permission 分类器 / scheduler / subagent 模型校验 / provider 对账）零改动即
-自动受益。新开注入点 = 绕过单点、制造第二写入方，两侧数据各自演化后
-「展示可见 ≠ 执行可用」在该子集反向复现。
+为什么禁「白名单外新开注入点」：pi 进程注册表是模型可见性的唯一执行侧事实源，
+它的全部消费方（--model 解析 / rpc set_model / rename / smart-context /
+permission 分类器 / scheduler / subagent 模型校验）零改动即受益于注册表内容。
+新开注入点 = 制造第二写入方，两侧数据各自演化后「展示可见 ≠ 执行可用」在该
+子集反向复现；pi 的 extension 层又是映射替换语义，注入集即最终可见集合，
+新注入点还会静默覆盖 models.json 的同名 provider 定义。
 
 测试目录排除（`__tests__/`、`tests/`）：仓内既有测试 mock 桩是白名单外的
 **合法引用**，不属注入调用点——structured-output `tests/mock-pi-fixture.ts`
@@ -165,7 +168,7 @@ def main() -> int:
                 continue
             violations.append(
                 f"{rel}:{line_of(stripped, m.start())}: `{m.group(1)}` 调用点"
-                f"（模型可见性投喂单点 = provider-live-sync 包，C-ext-32）"
+                f"（注册表注入白名单 = provider-live-sync / provider-aggregation，C-ext-33）"
             )
 
     elapsed = time.perf_counter() - started
@@ -177,19 +180,19 @@ def main() -> int:
     if violations:
         print(
             "[check_register_allowlist] 发现白名单外的注册表注入调用点"
-            "（docs/constraints.json C-ext-32：投喂单点 = provider-live-sync）："
+            "（docs/constraints.json C-ext-33：白名单 = provider-live-sync / provider-aggregation）："
         )
         for v in violations:
             print(f"  ✗ {v}")
         print(
-            "[FIX] 扩展需要模型一律查 pi 注册表；查不到 = 投喂缺口，"
-            "报给 provider-live-sync 补数据来源（改其投喂模块输入），"
+            "[FIX] 扩展需要模型一律查 pi 注册表；用户自定义模型应写 models.json"
+            "（pi 自己会叠加），不要用 registerProvider 造第二份可见性。"
             "禁止自行注入或静默降级扩大化。"
         )
         print(
             "[FIX] 确属合法新注入点（语义非可见性投喂，如执行通道临时覆写）："
             "在 .githooks/check_register_allowlist.py 的 WHITELIST_PREFIXES "
-            "登记包路径并在头注释写明语义区分，同步 docs/constraints.json C-ext-32。"
+            "登记包路径并在头注释写明语义区分，同步 docs/constraints.json C-ext-33。"
         )
         return 1
     return 0

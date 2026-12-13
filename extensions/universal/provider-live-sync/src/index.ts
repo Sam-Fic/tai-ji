@@ -23,27 +23,22 @@
  * 没有周期轮询、没有文件 watcher、没有可配置周期：周期化监视存储模拟实时属 ADR-0122
  * 禁止形态（活状态走订阅推送，存储只做恢复源），故原 2s 轮询已整体退役（CHANGELOG 0.4.0）。
  *
- * 目录投喂（第二个职责，设计 §3.3 D1/D2）：taiji 的模型目录缓存
- * （`<getDataDir()>/provider-catalog-overlay.json`）经 pi 官方注册点
- * `pi.registerProvider` 注入注册表，修的是「上游目录新模型在 pi 执行侧不可见」那类
- * 断裂（rename 静默跳过 / `set_model` 报 ENGINE_MODEL_MISSING / spawn `--model`
- * 近似回退等 8 个同根因症状）。注册发生在**工厂函数体内**（pi 内部进 pending 队列，
- * 装配链在 `--model` 解析之前统一 flush）；session_start 时先做**注册对账**
- * （`reconcile`：对当前 fresh 且尚未注册的 provider 补 `registerProvider`——工厂期
- * expired / never-seen / 损坏的 provider 没有 `refreshModels` 钩子，pi 的刷新不会碰它，
- * 单靠刷新重建不了注入；工厂返回后的注册直连注册表立即生效，PS-88），再触发同一次
- * 零网络刷新，由注册时携带的 `refreshModels` 钩子重读缓存返回新并集。实装在
- * `src/catalog-bridge.ts`。
+ * 第二个职责 = 实例注册（provider-instances 设计挂点）：taiji 的 provider 实例定义
+ * （`<dataDir>/provider-instances.json`，runtime 唯一写方）经工厂期 `pi.registerProvider`
+ * 注入，让同一内置 provider 多账号共存（凭据内存注入，不落 pi 文件）。注册与
+ * session_start 对账实装在 `src/instances-bridge.ts`；模型集合取 pi 内置快照（后缀实例
+ * 以显式 models 清单注册）。工厂期的实例注册只是排队（pi 加载期不校验），成败在
+ * session_start 对账确认。
  *
- * 实例注册（第三个职责，provider-instances 设计挂点）：taiji 的 provider 实例定义
- * （`<dataDir>/provider-instances.json`，runtime 唯一写方）经同一工厂期
- * `pi.registerProvider` 注入，让同一内置 provider 多账号共存（凭据内存注入，不落 pi
- * 文件）。注册与 session_start 对账实装在 `src/instances-bridge.ts`（C-ext-32 单点：
- * 注册只发生在 provider-live-sync 包内）；对账先实例后目录——同 id 首实例与目录投喂
- * 共享注册表条目（merge 后同键），实例侧的 unregister 会连目录投喂的注入一起清掉，
- * 实例桥把被撤销的同 id 经 `overlayBridge.rebuildAfterInstanceWithdrawal` 交给目录投喂
- * 桥原位重灌（目录对账自身的已注册集仍记着该 id、会跳过），同一步内完成无中间观察窗。
- * 工厂期的实例注册只是排队（pi 加载期不校验），成败在 session_start 对账确认。
+ * [HISTORICAL] 「目录投喂」职责已于本轮删除：本扩展曾把 taiji 的模型目录缓存
+ * （`<数据目录>/provider-catalog-overlay.json`）经 `pi.registerProvider(id, { models })`
+ * 注入注册表。pi 的 extension 层是**映射替换**语义（`provider-composer.js` 的 `applyExtension`
+ * 走 `config.models.map`），注入集即该 provider 的最终可见集合——于是用户在 models.json
+ * 给同一内置 provider 手写的自定义模型被整体挤出执行视图，且按需刷新重读 models.json 后
+ * 仍被替换（刷新救不回来）。删除依据（实机 A/B，pi 1.8.0）：pi 自身的内置 provider 已由
+ * `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），
+ * 目录独有模型无需本扩展补投；models.json 的自定义模型由 pi 自己的 `applyModelsJson` 追加，
+ * 正是被注入挤掉的那一层。目录缓存仍归 taiji 用于设置页展示（runtime 读侧不变）。
  *
  * 安全护栏：models.json 缺失（读出 ENOENT）时**跳过刷新**——refresh 会重读磁盘、
  * 以「无 override 的空配置」重建可用集合，配置源缺失窗口内刷新会把一次坏写放大成
@@ -51,9 +46,7 @@
  * 加载恢复同步）。catalog-only 安装（models.json 从未存在）spawn 快照本就无自定义
  * provider，跳过刷新无损失。
  *
- * 设计取舍（行为语义以本头注释为权威；包定位与投喂写入单点见根 AGENTS.md 的
- * provider-live-sync 括注与 constraints.json 约束 C-ext-32；术语见 docs/CONTEXT.md
- * 「目录投喂（catalog overlay）」词条）：
+ * 设计取舍（行为语义以本头注释为权威；术语见 docs/CONTEXT.md）：
  * - **不解析文件内容**：判定权全交 pi（pi 对 JSONC/BOM 的宽容与本扩展无关）。
  * - **错误可见性靠 pi 自己的诊断**：`refresh()` 只返回 `{aborted, errors}`，本退化类
  *   （models.json 解析失败 / schema 非法）实测 `errors.size=0`、`aborted=false`——**唯一有效判据是
@@ -68,7 +61,6 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { REFRESH_MODELS_COMMAND } from "@zhushanwen/extension-protocol";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
-import { injectCatalogOverlay, type CatalogOverlayBridge } from "./catalog-bridge.ts";
 import { injectProviderInstances } from "./instances-bridge.ts";
 
 /** pi 的 models.json 授权源文件名（加载时同步的存在性护栏判据）。 */
@@ -103,8 +95,8 @@ async function refreshAndReport(modelRegistry: ExtensionContext["modelRegistry"]
   // 有效判据 = getError() 全文（本退化类 errors.size/aborted 恒为空/假，见模块头注释）。
   const error = modelRegistry.getError();
   if (error) {
-    // 不限定来源（models.json/auth.json/目录投喂注入集都可能被拒）：composition error 的
-    // 归因在各自产生侧（目录投喂侧见 catalog-bridge.ts 的 registerProvider/skipped 日志）。
+    // 不限定来源（models.json / auth.json / 实例注册集都可能被拒）：composition error 的
+    // 归因在各自产生侧（实例注册侧见 instances-bridge.ts 的注册/跳过日志）。
     logger.error(`model config rejected by the engine: ${error}`);
   } else if (result.errors.size > 0 || result.aborted) {
     logger.error(`refresh finished with errors (aborted=${String(result.aborted)}, providers=${result.errors.size})`);
@@ -114,21 +106,15 @@ async function refreshAndReport(modelRegistry: ExtensionContext["modelRegistry"]
 /**
  * 同步链本体（`session_start` 与内部刷新命令**共用**，两条通道不各写一份）。
  *
- * 为什么必须共用而不是各写一份：这条链有三个顺序/护栏契约，任何一项在两条通道间漂移都会
- * 产生难归因的不一致——① 注册对账必须先于刷新（expired/never-seen/损坏的目录 provider 没有
- * `refreshModels` 钩子，pi 的刷新碰不到它，必须先补 `registerProvider`）；② models.json 缺失
- * 护栏（缺失时刷新会以空配置重建可用集合，把一次坏写放大成自定义 provider 真正丢失）；
- * ③ 刷新必须 await 到完成（调用契约见下方 `registerCommand` handler 注释）。
+ * 为什么必须共用而不是各写一份：这条链有两个护栏契约，任何一项在两条通道间漂移都会
+ * 产生难归因的不一致——① models.json 缺失护栏（缺失时刷新会以空配置重建可用集合，
+ * 把一次坏写放大成自定义 provider 真正丢失）；② 刷新必须 await 到完成（调用契约见下方
+ * `registerCommand` handler 注释）。
  */
 async function syncModelSnapshot(
   modelRegistry: ExtensionContext["modelRegistry"],
-  overlayBridge: CatalogOverlayBridge | null,
   trigger: string,
 ): Promise<void> {
-  // 注册对账先行（D5）：工厂期 expired / never-seen / 损坏的 provider 在缓存修复 /
-  // 变 fresh 后，由此补注册（挂 refreshModels 钩子）；随后的刷新才会碰到它们。
-  if (overlayBridge !== null) overlayBridge.reconcile();
-
   if (!(await isModelsJsonPresent())) {
     logger.debug(
       `${trigger} → refresh skipped: models.json absent (rebuilding from an empty config would `
@@ -144,23 +130,18 @@ async function syncModelSnapshot(
 export default function providerLiveSync(pi: ExtensionAPI): void {
   // 最早期注入 pi handle——上方 logger 的 error 通道（appendEntry）由此生效（session-reader 同款）。
   setPiHandle(pi);
-  // 目录投喂（设计 D1）：必须在同步的工厂体内完成——pi 的 pending 队列在全部工厂返回后
-  // 统一 flush，晚于 `--model` 解析就覆盖不了 spawn 近似回退。返回 null = 非 taiji 托管
-  // 环境（R1），注册对账整条不挂。
-  const overlayBridge: CatalogOverlayBridge | null = injectCatalogOverlay(pi);
-  // 实例注册（provider-instances 设计挂点）：同一工厂期、同一 R1 门（两者同空同非空）；
-  // overlay 先行——后缀实例的初始模型集取目录投喂当拍的 base 并集。
-  const instancesBridge = injectProviderInstances(pi, overlayBridge);
+  // 实例注册（provider-instances 设计挂点）：工厂期注册进 pi 的 pending 队列，
+  // `createAgentSessionServices` 的 flush 早于 `--model` 解析。返回 null = 非 taiji 托管
+  // 环境（R1），对账整条不挂。
+  const instancesBridge = injectProviderInstances(pi);
 
   pi.on("session_start", async (_event, sessionCtx) => {
     try {
-      // 实例对账先行：删除/停用/改字段的实例 unregister 时会同键清掉目录投喂的注入
-      // （同 id 首实例与目录投喂共享注册表条目），随后的目录对账原位重建——两步同拍
-      // 完成，无中间观察窗。
+      // 实例对账先行（删除 / 停用 / 改字段的实例在此 unregister 或重注册）。
       if (instancesBridge !== null) instancesBridge.reconcile();
 
-      // 共用同步链（内部含注册对账 D5 → models.json 缺失护栏 → 零网络刷新）。
-      await syncModelSnapshot(sessionCtx.modelRegistry, overlayBridge, "session start");
+      // 共用同步链（models.json 缺失护栏 → 零网络刷新）。
+      await syncModelSnapshot(sessionCtx.modelRegistry, "session start");
     } catch (err) {
       // 同步失败不阻断会话启动：下次 session_start 重试。
       const message = err instanceof Error ? err.message : String(err);
@@ -194,7 +175,7 @@ export default function providerLiveSync(pi: ExtensionAPI): void {
     description: "Internal: reload the model snapshot from disk (host-triggered when a model switch hits a stale engine snapshot)",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       try {
-        await syncModelSnapshot(ctx.modelRegistry, overlayBridge, "host-triggered refresh");
+        await syncModelSnapshot(ctx.modelRegistry, "host-triggered refresh");
       } catch (err) {
         // 吞错不抛：pi 对 handler 抛错仍判 handled（'sent' 照发），异常须落扩展自身日志
         // 才可查（与上方 session_start 通道同款收容）。

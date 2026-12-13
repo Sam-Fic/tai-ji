@@ -749,29 +749,31 @@ provider-edit 域动作错误的归属判定机制：每条动作错误带 sourc
 ### 组级 load 归并（loadError）
 字段组（`setting-field` 的 `SettingFieldGroup`）任一字段 loader 失败即整组置 loadError：控件禁用 + 常驻提示 + 重试，加载失败时默认值明确标注为默认而非已存值（RD-4#8 契约），全部 loader 成功后复位。**Avoid**：逐字段独立 try/catch 后按默认值静默渲染、console.warn 冒充已存值。
 
-### 目录投喂（catalog overlay）
-taiji 向 pi 注册表补投模型目录的机制：runtime 把 catalog 模型清单刷进目录缓存文件（`<数据目录>/provider-catalog-overlay.json`），provider-live-sync 扩展在该文件变化时于 pi 进程内 `registerProvider` 注入（工厂期首注入 + 运行中 tick 检出刷新，实测 ~2s）。注入是**映射替换**语义（pi extension 层 `models.map`）——注入集就是该 provider 的最终可见集合；过期（lastModified 过旧）不注入、撤销回落内置基线、结构缺失的模型跳过不阻断其他 provider。**Avoid**：叫「模型同步」（与 provider-live-sync 的凭据/启停同步职责混淆）、「模型注入」（丢了「目录缓存文件」这个载体语义）。
+### 目录投喂（catalog overlay）【已退役】
+[HISTORICAL] 2026-12-13 前的机制：runtime 把 catalog 模型清单刷进目录缓存文件（`<数据目录>/provider-catalog-overlay.json`），provider-live-sync 扩展在 pi 进程内 `registerProvider` 注入，补投「上游目录有、pi 内置快照没有」的模型。**已删除**：pi 自身的内置 provider 由 `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），补投是重复实现；而 pi 的 extension 层是映射替换语义（注入集 = 该 provider 最终可见集合），注入会把用户在 `models.json` 给同一内置 provider 手写的自定义模型整体挤出，且刷新重读 `models.json` 后仍被替换（表现为运行中会话切新模型报 `Model not found`）。
 
-**代码映射**: `extensions/shared/llm-shared/src/catalog-overlay.ts`（判据模块：缓存解析 + staleness + 并集判据，纯函数零 IO）；`extensions/universal/provider-live-sync/src/catalog-bridge.ts`（缓存文件读取 + 注入执行 + 运行中监视）；runtime 刷缓存写点 `provider-catalog-refresh.ts`。约束登记 [C-ext-32](constraints.json)。
+现行形态：目录缓存文件仍由 runtime 维护，但**只服务设置页展示**（模型列表的目录段 = 编译期快照 ⊕ 自刷缓存 ⊕ pi 已刷的 `models-store.json`，按 `lastModified` 新者胜）；pi 执行侧完全由 pi 自己决定（内置快照 ⊕ pi.dev 目录 ⊕ `models.json`），taiji 不再注入。**Avoid**：把「目录缓存」当成执行侧可见性的事实源（它只是展示侧数据）。
+
+**代码映射**: 展示侧合并视图 `packages/runtime/src/services/provider-catalog.ts`；缓存刷新写点 `packages/runtime/src/services/provider-catalog-refresh.ts`。原注入实现已删（git 可追溯）。
 
 ### 播种（seeding，投喂域）
 验收/测试场景里往目录缓存文件写入一条投喂条目的准备动作（如给 xiaomi 名下加一个内置目录不存在的模型 id），使「[overlay-only 模型](#overlay-only-模型)」在真机数据条件下成立。**Avoid**：叫「mock」（形态是真实缓存文件的真实条目，pi 侧全链路真实消费）。
 
 ### catalog provider
-pi 内置模型目录内的 provider（pi-ai 编译期目录快照；`getBuiltinProviders` 列全集——注意三个目录导出在 pi-ai 的 `providers/all` 子路径、主入口不导出，pi 语义门禁登记 docs/pi-semantics.json PS-85）。目录投喂不新建 provider，只往既有 catalog provider 名下注入模型（映射替换语义，注入集 = 该 provider 的最终可见集合）；用户在 `models.json` 手写的自定义模型在该 provider 被注入后从视图挤出，属已接受边界（2026-10-20 用户裁决不立项修法；删掉手写条目即恢复）。
+pi 内置模型目录内的 provider（pi-ai 编译期目录快照；`getBuiltinProviders` 列全集——注意三个目录导出在 pi-ai 的 `providers/all` 子路径、主入口不导出，pi 语义门禁登记 docs/pi-semantics.json PS-85）。执行侧的模型集 = pi 内置快照 ⊕ pi.dev 目录（`withRemoteCatalog`）⊕ `models.json`（`applyModelsJson` 追加 / 同 id 覆盖）——三层都由 pi 自己组合，taiji 不注入（[目录投喂](#目录投喂catalog-overlay已退役)已退役）。
 
 **代码映射**: 目录合并视图 `packages/runtime/src/services/provider-catalog.ts`；pi 实装锚 `dist/providers/all.js`。
 
 ### overlay-only 模型
-只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型、验收播种的条目）。经目录投喂注入后在 pi 执行侧可见；所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从视图消失。可设为默认模型（默认模型校验基准 = models.json ⊕ 目录缓存合并视图）；所属 provider 无投喂条目（从未配置凭据）时其下模型整体不可用，属 provider 级配置约束。
+只在 taiji 目录缓存、pi 内置目录没有的模型（如远端目录比内置快照先出的新模型）。**设置页可见**（合并视图含目录缓存）；执行侧可见性归 pi：pi 启动时后台刷新 pi.dev 目录并落盘 `models-store.json`，之后随其自身刷新出现在执行侧（不再由 taiji 注入）。所属条目过期（[三态判据](#三态判据)判 expired）或缓存文件被清即从展示视图消失。
 
 ### 三态判据
-对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`）：**fresh**（有条目且 `lastModified` 晚于快照时刻）→ 条目模型进注入集；**expired**（有条目但 `lastModified` 缺失或不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不注入；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不注入。快照时刻锚 = `getBuiltinModelDataGeneratedAt()`（编译期 manifest 值，非运行时钟；导出为 undefined 时扩展侧回落 0 取保守档——否定信号条目不注入）。runtime 侧对时刻缺失跳过检查视为 fresh，与扩展侧差异是有意的：扩展侧裁决「执行可见性」，执行侧权威是 pi 的判定。
+对目录缓存条目相对 pi 内置快照的三态判定（`CatalogOverlayState`，**现行只服务设置页展示**）：**fresh**（有条目且 `lastModified` 晚于快照时刻）→ 条目模型进合并视图；**expired**（有条目但 `lastModified` 缺失或不晚于快照时刻，含远端 404/501 落盘的 `lastModified: 0` 否定信号）→ 不注入；**never-seen**（无条目：缓存文件缺失/损坏、该 provider 从未出现、条目缺 `models` 数组）→ 不注入。快照时刻锚 = `getBuiltinModelDataGeneratedAt()`（编译期 manifest 值，非运行时钟；导出为 undefined 时扩展侧回落 0 取保守档——否定信号条目不注入）。runtime 侧对时刻缺失跳过检查视为 fresh（展示侧口径）；执行侧权威是 pi 自己的判定，与本判据无关。
 
-**代码映射**: `extensions/shared/llm-shared/src/catalog-overlay.ts`（`getCatalogOverlayState`）；runtime 侧同名实现 `packages/runtime/src/services/provider-catalog-refresh.ts`（`getCatalogOverlayState`）。
+**代码映射**: `packages/runtime/src/services/provider-catalog-refresh.ts`（`getCatalogOverlayState`）；原扩展侧实现随目录投喂删除（git 可追溯）。
 
-### 模型可见性投喂
-目录投喂通道承载的写入单点约束命名：把 taiji 侧可见的目录数据常驻写入 pi 注册表，写入单点 = provider-live-sync 包（投喂模块 `catalog-bridge.ts`）——新增模型数据来源只改该模块输入，禁止在其他扩展新开 `registerProvider` / `registerNativeProvider` / `registerVirtualModel` 常驻注入；消费方（--model 解析 / rpc set_model / rename / smart-context 等）零改动自动受益。约束登记 [C-ext-32](constraints.json)；守则章节 extension-conventions「模型可见性投喂单点 [MANDATORY]」；机器执行点 = 调用点白名单检查 `check_register_allowlist.py`。与 [目录投喂](#目录投喂catalog-overlay) 的边界：彼词条描述机制与数据流（缓存文件形态、注入语义），本词条是该通道写入单点约束的登记名（constraints / 守则 / 机器检查引用的形态）；scheduler 的 ack 合成回合已随任务库分离退役，扩展侧现无第二个注册表注入通道。
+### 注册表注入白名单
+pi 注册表写入点的约束命名（原词条名「模型可见性投喂」，随目录投喂删除改名）：`registerProvider` / `registerNativeProvider` / `registerVirtualModel` 的调用点只允许 provider-live-sync（实例桥：凭据 / 实例 id / 模型启停）与 provider-aggregation（路由虚拟模型）。新开注入点 = 制造第二写入方；且 pi extension 层的 `models` 是映射替换语义（注入集即最终可见集合），会覆盖 `models.json` 的同名 provider 定义。约束登记 [C-ext-32](constraints.json)；守则章节 extension-conventions「注册表注入白名单 [MANDATORY]」；机器执行点 = `check_register_allowlist.py`。与 [目录投喂](#目录投喂catalog-overlay已退役) 的关系：目录投喂（该白名单最初的承载者）已删除，白名单保留给实例桥。
 
 ## v3 UI 结构术语（2026-06 重构）
 

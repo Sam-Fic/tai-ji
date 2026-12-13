@@ -28,11 +28,9 @@ import type { ExtensionAPI, ProviderConfig } from '@earendil-works/pi-coding-age
 import {
   getBuiltinClassifierModels,
   getBuiltinImageModels,
-  getBuiltinModelDataGeneratedAt,
   getBuiltinModels,
 } from '@earendil-works/pi-ai/providers/all'
 import type { ProviderInstance } from '../instances-bridge.ts'
-import { injectCatalogOverlay } from '../catalog-bridge.ts'
 
 import { injectProviderInstances, toRegistrationPlan } from '../instances-bridge.ts'
 import { TAIJI_EXTRA_TEMPLATES } from '../taiji-extra-templates.ts'
@@ -61,7 +59,7 @@ function planOrFail(
   instance: ProviderInstance,
   taijiExtra: Parameters<typeof toRegistrationPlan>[2] = null,
 ): RegistrationPlan {
-  const result = toRegistrationPlan(instance, null, taijiExtra)
+  const result = toRegistrationPlan(instance, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
   return result.plan
 }
@@ -508,18 +506,10 @@ describe('工厂期排队与对账确认（pi pending 队列 flush 语义，真 
   })
 })
 
-describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原位重灌（真桥 × 真 ModelRuntime；端点随 provider 定义，2026-12-04 设计修订）', () => {
+describe('同 id 首实例：凭据覆写进入共享注册项，模型集由 pi 自身提供（真桥 × 真 ModelRuntime；端点随 provider 定义）', () => {
   const env = useBridgeEnv()
-  const FRESH_AT = (getBuiltinModelDataGeneratedAt() ?? 0) + 60_000
   const endpointsOf = (rt: ModelRuntime, providerId: string) => [...new Set(rt.getModels(providerId).map((m) => m.baseUrl))]
   const baseEndpoints = () => [...new Set(getBuiltinModels(BASE).map((m) => m.baseUrl))]
-  /** 目录投喂 fresh 且无增量模型（注入集 = 内置基线，条条自带 base 端点）。 */
-  const writeOverlayCache = (dataDir: string) =>
-    writeFileSync(
-      join(dataDir, 'provider-catalog-overlay.json'),
-      JSON.stringify({ version: 1, entries: { [BASE]: { models: [], checkedAt: FRESH_AT, lastModified: FRESH_AT } } }),
-      'utf8',
-    )
   const writeInstance = (dataDir: string, instances: Array<Record<string, unknown>>) =>
     writeFileSync(join(dataDir, 'provider-instances.json'), JSON.stringify({ version: 1, instances }), 'utf8')
 
@@ -527,16 +517,14 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原
     const rt = await newRuntime()
     const h = pendingQueueRuntime(rt)
     // index.ts 的工厂期顺序：目录投喂先于实例
-    const overlayBridge = injectCatalogOverlay(h.pi)
-    const instancesBridge = injectProviderInstances(h.pi, overlayBridge)
-    if (overlayBridge === null || instancesBridge === null) throw new Error('bridges must be non-null under test env')
+    const instancesBridge = injectProviderInstances(h.pi)
+    if (instancesBridge === null) throw new Error('bridge must be non-null under test env')
     expect(h.flush()).toEqual([])
-    return { rt, overlayBridge, instancesBridge }
+    return { rt, instancesBridge }
   }
 
-  it('同 id 首实例（凭据覆写）与目录投喂清单并存：端点 = base 定义端点（存量 baseUrl 键剥除，实例侧无改写）', async () => {
+  it('同 id 首实例（凭据覆写）：模型集随 pi 内置定义、端点 = base 定义端点（存量 baseUrl 键剥除）', async () => {
     const dataDir = env.dataDir()
-    writeOverlayCache(dataDir)
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K', baseUrl: 'https://gw.example.invalid/v1' }])
     const { rt } = await start(dataDir)
 
@@ -544,15 +532,13 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K' })
     expect(rt.getRegisteredProviderConfig(BASE)?.baseUrl).toBeUndefined()
-    expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
-    // pi 自身的注册表刷新：目录投喂钩子重读缓存，端点保持 base 定义值
+    // pi 自身的注册表刷新：无目录投喂钩子可挂，模型集与端点保持 base 定义值
     await rt.refresh({ allowNetwork: false })
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
   })
 
-  it('对账：同 id 实例重建后目录投喂清单原位重灌（凭据随实例更新、端点保持 base 定义值）；实例移除后定义回到 pi 内置', async () => {
+  it('对账：同 id 实例重建后凭据更新（端点保持 base 定义值）；实例移除后定义回到 pi 内置', async () => {
     const dataDir = env.dataDir()
-    writeOverlayCache(dataDir)
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K' }])
     const { rt, instancesBridge } = await start(dataDir)
 
@@ -560,13 +546,12 @@ describe('同 id 首实例 + 目录投喂 fresh：共享注册项上的清单原
     expect(instancesBridge.reconcile()).toBe(true)
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
 
-    // 改 key：实例侧 unregister 清掉共享注册项，目录投喂桥经 touched 原位重灌
+    // 改 key：实例侧 unregister + 重注册（模型集由 pi 内置定义提供）
     writeInstance(dataDir, [{ id: BASE, instanceOf: BASE, apiKey: 'K2' }])
     expect(instancesBridge.reconcile()).toBe(true)
     expect(endpointsOf(rt, BASE)).toEqual(baseEndpoints())
     expectVisibleIds(rt, BASE, baseModelIds())
     expect(rt.getRegisteredProviderConfig(BASE)).toMatchObject({ apiKey: 'K2' })
-    expect(typeof rt.getRegisteredProviderConfig(BASE)?.refreshModels).toBe('function')
 
     // 移除实例：定义回到 pi 内置（无注册面配置、端点为 base 定义值）
     writeInstance(dataDir, [])

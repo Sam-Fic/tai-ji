@@ -84,7 +84,7 @@ function envelope(data: unknown): string {
 type OkPlan = Extract<ReturnType<typeof toRegistrationPlan>, { status: 'ok' }>['plan']
 
 function planOrFail(instance: Parameters<typeof toRegistrationPlan>[0], taijiExtra: Parameters<typeof toRegistrationPlan>[2]): OkPlan {
-  const result = toRegistrationPlan(instance, null, taijiExtra)
+  const result = toRegistrationPlan(instance, taijiExtra)
   if (result.status !== 'ok') throw new Error(`expected a registration plan, got skip: ${result.reason}`)
   return result.plan
 }
@@ -376,7 +376,7 @@ describe('toRegistrationPlan：附加段实例（instanceOf = taijiExtra 模板�
   })
 
   it('instanceOf 既非 pi 内置也非附加段模板 → 跳过（无模型源可注册）', () => {
-    const result = toRegistrationPlan({ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }, null, memoryTaijiExtraSource().source)
+    const result = toRegistrationPlan({ id: 'no-such-base', instanceOf: 'no-such-base', apiKey: 'k' }, memoryTaijiExtraSource().source)
     expect(result).toEqual({
       status: 'skipped',
       level: 'warn',

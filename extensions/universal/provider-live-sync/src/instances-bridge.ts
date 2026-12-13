@@ -4,15 +4,16 @@
  * ProviderInstancesStore 唯一写方，本桥零写路径）经 pi 官方注册点注入 pi 注册表，
  * 让「同一内置 provider 多账号共存」在 pi 执行侧真实可用。
  *
- * 注册点并入 catalog-bridge 的同一工厂期流程（C-ext-32 单点：模型可见性投喂只允许
- * 发生在 provider-live-sync 包内，本模块是该包内的第二个注册职责，不新建注册点文件
- * 层级之外的注入通道——包粒度白名单见 .githooks/check_register_allowlist.py）。
- * index.ts 工厂体内先 injectCatalogOverlay 再 injectProviderInstances，两者共用 R1
- * 门（TAIJI_AGENT_DATA_DIR）；session_start 对账先实例后目录（顺序理由见 index.ts）。
+ * 注册点在 provider-live-sync 包的工厂期（包粒度白名单见 .githooks/check_register_allowlist.py：
+ * 注册表注入只允许发生在本包内）。index.ts 工厂体调用 injectProviderInstances，
+ * 共用 R1 门（TAIJI_AGENT_DATA_DIR）；session_start 对账重读文件做增量对齐。
+ *
+ * [HISTORICAL] 本文件曾与目录投喂（catalog-bridge）共用同一工厂期与同一 R1 门，且对账
+ * 顺序「先实例后目录」；目录投喂删除后仅剩实例一条注册职责。
  *
  * 路径公式 = @zhushanwen/extension-protocol/provider-store-paths.getProviderInstancesPath
- * （跨进程 SSOT，runtime 写侧同源消费）；基址 = TAIJI_AGENT_DATA_DIR（catalog-bridge
- * 同款 R1 门：缺失 = 原生 pi 用户 → 零文件访问、零注册，不回退到家目录猜测）。
+ * （跨进程 SSOT，runtime 写侧同源消费）；基址 = TAIJI_AGENT_DATA_DIR（缺失 = 原生 pi
+ * 用户 → 零文件访问、零注册，不回退到家目录猜测）。
  *
  * 注册形态分型（api.md 挂点表 + K2/C1-1，含**实装探针修正**；2026-12-04 设计修订：
  * 实例 = 纯凭据身份——端点 baseUrl 与请求头 headers 移除出实例面，端点永远随 provider
@@ -39,8 +40,9 @@
  *   畸形 = 该实例跳过，R4）。条目为模型选择（id / enabled）+ 用户可覆盖的非端点字段，
  *   条目上的存量端点键（baseUrl / headers / authHeader）剥除（2026-12-04 修订；与 runtime
  *   读侧同一剥除）。解析与 runtime 的 resolveInstanceModels 是同一判定链的字面量镜像：
- *   条目 id 必须在 base 当前定义里解析到（对话模型 = 目录投喂当拍并集，退化 = 内置快照；
- *   另含内置目录的图像 / 分类器模型），解析到的条目以 base 完整定义为底折叠（只带 {id}
+ *   条目 id 必须在 base 当前定义里解析到（对话模型 = pi 内置快照；[HISTORICAL] 原为
+ *   「快照 ⊕ 目录投喂并集」，2026-12-13 删除目录投喂后回落内置快照；另含内置目录的
+ *   图像 / 分类器模型），解析到的条目以 base 完整定义为底折叠（只带 {id}
  *   的选择也是完整模型，operation type 不丢），必填字段 api / baseUrl 随之成立；查无 id
  *   的条目丢弃 + warn，全部丢弃视同缺省走继承。折叠后透传注册（pi 官方语义「models
  *   provided: replaces all existing models」），不挂钩子——静态清单由 provider-instances.json
@@ -86,7 +88,7 @@
  * 集一致）；排队后注册面变化的实例先 unregister 再注册（flush 可能已把旧字段 merge 进
  * 注册表）。
  *
- * fail-safe（对照 catalog-bridge 头注释 R1-R7 形态，全部降级不抛错）：
+ * fail-safe（全部降级不抛错）：
  * - R1 无 TAIJI_AGENT_DATA_DIR → 入口返回 null，调用方整条跳过；
  * - R2 文件不存在 = 零实例（常态，安静）；损坏/不可读 = 跳过全部实例注册 + 日志可见
  *   （R2 变体：不静默清空、不抛错阻断扩展加载；损坏判定**镜像 runtime
@@ -102,12 +104,12 @@
  *   注册，registerProvider merge 语义天然幂等，不做特判。
  *
  * 文件读取用同步 API（readFileSync）：工厂期注册必须发生在同步的工厂函数体内（pi
- * pending 队列 flush 时机约束，catalog-bridge 同款）；文件 KB 级小文本。读前先 lstat
+ * pending 队列 flush 时机约束）；文件 KB 级小文本。读前先 lstat
  * 判常规文件：FIFO 的同步读会阻塞 pi 主线程且无日志可见，非常规文件（FIFO / 目录 /
  * socket / 设备 / symlink）读前即按不可读降级，不进入 readFileSync。
  *
  * 日志通道 = @zhushanwen/pi-extension-logger 的 provider-live-sync 具名 singleton
- * （与 src/index.ts、catalog-bridge.ts 同一实例）；只记 id / 计数 / 失败原因，不记
+ * （与 src/index.ts 同一实例）；只记 id / 计数 / 失败原因，不记
  * apiKey 与文件内容。文件来源的字符串（id / baseId）与 pi 报错原文内插日志前经
  * flattenForLog 压平：文件日志是行式拼接，内容里的换行会伪造出独立行。
  */
@@ -127,10 +129,14 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { AGGREGATION_PROVIDER_ID } from "@zhushanwen/extension-protocol/aggregation";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
-import { type CatalogOverlayBridge, type RefreshModelsFn } from "./catalog-bridge.ts";
 import { resolveTaijiExtraModels } from "./taiji-extra-models.ts";
 import { createTaijiExtraModelSource, type TaijiExtraModelSource } from "./taiji-extra-model-source.ts";
 import { TAIJI_EXTRA_TEMPLATES, type TaijiExtraTemplate } from "./taiji-extra-templates.ts";
+
+/** pi 的 refreshModels 钩子形态（取 extension API 契约本体）。 */
+type RefreshModelsFn = (
+	context: Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0],
+) => Promise<ProviderModelConfig[] | undefined>;
 
 const logger = getLogger("provider-live-sync");
 
@@ -169,7 +175,7 @@ export type ProviderInstancesFile = {
 /** taiji 数据目录 env（runtime spawn pi 时注入；缺失 = 非 taiji 托管环境）。 */
 const TAIJI_DATA_DIR_ENV = "TAIJI_AGENT_DATA_DIR";
 
-/** 取非空字符串 env；空串与缺失一视同仁（catalog-overlay 同款口径）。 */
+/** 取非空字符串 env；空串与缺失一视同仁（pi runtime 同款口径）。 */
 function nonEmptyDataDir(): string | null {
 	const value = process.env[TAIJI_DATA_DIR_ENV];
 	return value !== undefined && value !== "" ? value : null;
@@ -381,13 +387,13 @@ function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unre
 // ──────────────────────── base 模型集与操作能力（后缀实例的显式携带源）────────────────────────
 
 /**
- * base 的当前可见模型集：目录投喂 fresh 并集（= 同 id 实例经继承看到的集合）；目录
- * 投喂读失败 / 无 overlay 可言时退化为 pi 内置快照（注册期的 R7 保守语义——快照好于
- * 空集；钩子期的保留语义在 makeBaseModelsHook）。
+ * base 的当前可见模型集 = pi 内置快照（后缀实例显式携带的源）。
+ *
+ * [HISTORICAL] 曾取目录投喂的当拍并集；目录投喂删除后回落到 pi 内置快照——pi.dev 目录
+ * 模型由 pi 自己的 `withRemoteCatalog` 合并在内置 provider 上，后缀实例不再另行补投。
+ * models.json 的自定义模型不在本清单内（后缀 id 在 pi 里没有 base 定义可继承，见头注释）。
  */
-function currentBaseModels(baseId: string, overlayBridge: CatalogOverlayBridge | null): ProviderModelConfig[] {
-	const live = overlayBridge?.baseModels(baseId);
-	if (live !== null && live !== undefined) return live;
+function currentBaseModels(baseId: string): ProviderModelConfig[] {
 	// 未知 provider id → 空数组（getBuiltinModels 实装语义）；本函数只在 base 通过
 	// 内置目录成员判定后调用，正常恒非空。
 	return getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[];
@@ -421,17 +427,8 @@ function suffixModelSet(baseId: string, baseChatModels: ProviderModelConfig[]): 
  * 读失败 → undefined = pi 保留当前注入（R7 同款：宁可保留最后一份好快照，不因瞬时
  * 读失败清空可见集合）。
  */
-function makeBaseModelsHook(
-	baseId: string,
-	overlayBridge: CatalogOverlayBridge | null,
-): RefreshModelsFn {
-	return async () => {
-		if (overlayBridge === null) {
-			return suffixModelSet(baseId, getBuiltinModels(baseId as BuiltinProvider) as ProviderModelConfig[]);
-		}
-		const live = overlayBridge.baseModels(baseId);
-		return live === null ? undefined : suffixModelSet(baseId, live);
-	};
+function makeBaseModelsHook(baseId: string): RefreshModelsFn {
+	return async () => suffixModelSet(baseId, currentBaseModels(baseId));
 }
 
 /**
@@ -530,21 +527,21 @@ function makeTaijiExtraModelsHook(
 }
 
 /**
- * base 目录定义索引（模型 id → 该模型的目录定义）：override 条目的折叠源，与 runtime
- * resolveInstanceModels 的解析源是同一集合——pi 内置 base 的对话模型 = 目录投喂当拍
- * 并集（currentBaseModels；与 runtime getBaseVisibleModels 的「快照 ⊕ fresh overlay」同集），
- * 另含内置目录的图像 / 分类器模型（pi 的操作模型，runtime 不建模，只在本侧解析）；
- * 附加段 base = 模板 ⊕ 远程元数据合并集（taijiExtra 缺席时退纯模板）。查无该 id 的条目
- * 不可折叠（见 toRegistrationPlan override 支）。
+ * base 目录定义索引（模型 id → 该模型的目录定义）：override 条目的折叠源——pi 内置 base
+ * 的对话模型 = pi 内置快照（currentBaseModels；[HISTORICAL] 原为「快照 ⊕ 目录投喂并集」，
+ * 目录投喂 2026-12-13 删除后回落到内置快照；pi.dev 目录模型由 pi 自身 withRemoteCatalog
+ * 提供，但后缀实例 id 在 pi 侧没有 base 可继承，故本清单只含内置快照），另含内置目录的
+ * 图像 / 分类器模型（pi 的操作模型，runtime 不建模，只在本侧解析）；附加段 base = 模板 ⊕
+ * 远程元数据合并集（taijiExtra 缺席时退纯模板）。查无该 id 的条目不可折叠（见
+ * toRegistrationPlan override 支）。
  */
 function baseModelDefinitionIndex(
 	baseId: string,
 	extraTemplate: TaijiExtraTemplate | undefined,
 	taijiExtra: TaijiExtraModelSource | null,
-	overlayBridge: CatalogOverlayBridge | null,
 ): Map<string, ProviderModelConfig> {
 	const chatModels: ProviderModelConfig[] = extraTemplate === undefined
-		? currentBaseModels(baseId, overlayBridge)
+		? currentBaseModels(baseId)
 		: taijiExtra === null
 			? resolveTaijiExtraModels(extraTemplate, undefined)
 			: taijiExtra.currentModels(extraTemplate).models;
@@ -677,7 +674,6 @@ function applyModelsOverride(
 	config: ProviderConfig,
 	baseId: string,
 	extraTemplate: TaijiExtraTemplate | undefined,
-	overlayBridge: CatalogOverlayBridge | null,
 	taijiExtra: TaijiExtraModelSource | null,
 ): PlanResult | null {
 	// 显式 override（schema 预留位，宽容读）：整表覆盖语义透传，不挂钩子。条目为模型
@@ -686,7 +682,7 @@ function applyModelsOverride(
 	// 2026-12-04 设计修订剥除——条目按模型 id 折叠到 base 目录的完整定义上（条目自带值
 	// 优先，没带的字段随 base 定义）。base 目录查不到的模型 id 丢弃该条 + warn（不
 	// throw、不静默当有效）。非数组形态宽容读为缺省。
-	const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra, overlayBridge);
+	const baseDefinitions = baseModelDefinitionIndex(baseId, extraTemplate, taijiExtra);
 	const folded = foldOverrideEntries(instance, baseDefinitions);
 	if ("skip" in folded) return folded.skip;
 	// 对话模型选择集为空（只选到操作模型，或全部查无）= 与空数组同一退化形态：视同缺省
@@ -704,7 +700,6 @@ function applyInheritedModels(
 	config: ProviderConfig,
 	baseId: string,
 	extraTemplate: TaijiExtraTemplate | undefined,
-	overlayBridge: CatalogOverlayBridge | null,
 	taijiExtra: TaijiExtraModelSource | null,
 ): void {
 	if (extraTemplate !== undefined) {
@@ -722,15 +717,14 @@ function applyInheritedModels(
 	} else if (instance.id !== baseId) {
 		// 后缀形态：models 省略 = 空集（实装探针修正，见头注释）——显式携带 base 当前
 		// 模型集 + refreshModels 钩子动态跟随。同 id 形态省略 models = 真继承，不进此支。
-		config.models = suffixModelSet(baseId, currentBaseModels(baseId, overlayBridge));
-		config.refreshModels = makeBaseModelsHook(baseId, overlayBridge) as ProviderConfig["refreshModels"];
+		config.models = suffixModelSet(baseId, currentBaseModels(baseId));
+		config.refreshModels = makeBaseModelsHook(baseId) as ProviderConfig["refreshModels"];
 		carryBaseOperations(config, baseId);
 	}
 }
 
 export function toRegistrationPlan(
 	instance: ProviderInstance,
-	overlayBridge: CatalogOverlayBridge | null,
 	taijiExtra: TaijiExtraModelSource | null = null,
 ): PlanResult {
 	const rejection = entryLevelRejection(instance);
@@ -742,11 +736,11 @@ export function toRegistrationPlan(
 
 	const config = buildConfigIdentity(instance, baseId, extraTemplate);
 	if (Array.isArray(instance.models) && instance.models.length > 0) {
-		const overrideResult = applyModelsOverride(instance, config, baseId, extraTemplate, overlayBridge, taijiExtra);
+		const overrideResult = applyModelsOverride(instance, config, baseId, extraTemplate, taijiExtra);
 		if (overrideResult !== null) return overrideResult;
 	}
 	if (config.models === undefined) {
-		applyInheritedModels(instance, config, baseId, extraTemplate, overlayBridge, taijiExtra);
+		applyInheritedModels(instance, config, baseId, extraTemplate, taijiExtra);
 	}
 
 	return {
@@ -758,7 +752,6 @@ export function toRegistrationPlan(
 /** 一批实例 → 期望注册集（id → plan）。跳过 / 停用在此记日志并排除。 */
 function computeDesired(
 	instances: ProviderInstance[],
-	overlayBridge: CatalogOverlayBridge | null,
 	taijiExtra: TaijiExtraModelSource,
 ): { desired: Map<string, RegistrationPlan>; skipped: number; disabled: number } {
 	const desired = new Map<string, RegistrationPlan>();
@@ -771,7 +764,7 @@ function computeDesired(
 			disabled += 1;
 			continue;
 		}
-		const result = toRegistrationPlan(instance, overlayBridge, taijiExtra);
+		const result = toRegistrationPlan(instance, taijiExtra);
 		if (result.status === "skipped") {
 			const line = `instance skipped: ${flattenForLog(instance.id)} — ${flattenForLog(result.reason)}`;
 			if (result.level === "error") logger.error(line);
@@ -789,17 +782,15 @@ function computeDesired(
 // ──────────────────────── 注册执行 ────────────────────────
 
 /**
- * 已注册表条目。sharesOverlayEntry = 同 id 实例（注册表条目与目录投喂共享，撤销时目录
- * 投喂的注入一并消失）。工厂期登记的条目另在 queued 集合里（见头注释「工厂期注册是
- * 暂定的」），对账时据此做 bind 后的确认注册。
+ * 已注册表条目（指纹 = 对账差集的比较基准）；工厂期登记的条目另在 queued 集合里
+ * （见头注释「工厂期注册是暂定的」），对账时据此做 bind 后的确认注册。
  */
-type RegisteredEntry = { fingerprint: string; sharesOverlayEntry: boolean };
+type RegisteredEntry = { fingerprint: string };
 
 /**
  * 注册单个实例。phase = "factory"：pi 加载期只排队不校验，调用成功只说明已排队；
  * phase = "reconcile"：bind 后同步校验，成功即确认。两 phase 的抛错都在此捕获（R4）。
- * 返回是否成功，以及该实例是否与目录投喂共享注册表条目（调用方据此决定是否告知
- * 目录投喂桥重灌）。
+ * 返回是否成功。
  */
 function registerInstance(
 	pi: ExtensionAPI,
@@ -807,18 +798,17 @@ function registerInstance(
 	queued: Set<string>,
 	plan: RegistrationPlan,
 	phase: "factory" | "reconcile",
-): { ok: boolean; sharesOverlayEntry: boolean } {
-	const sharesOverlayEntry = plan.id === plan.baseId;
+): { ok: boolean } {
 	const modelSummary = plan.config.models === undefined ? "inherited model set" : `${plan.config.models.length} models`;
 	try {
 		pi.registerProvider(plan.id, plan.config);
-		registered.set(plan.id, { fingerprint: plan.fingerprint, sharesOverlayEntry });
+		registered.set(plan.id, { fingerprint: plan.fingerprint });
 		if (phase === "factory") queued.add(plan.id);
 		const line = `instance ${phase === "factory" ? "queued" : "registered"}: ${flattenForLog(plan.id)} `
 			+ `(base ${flattenForLog(plan.baseId)}, ${modelSummary})`;
 		if (phase === "factory") logger.debug(`${line} — provisional until the session-start reconcile confirms it`);
 		else logger.debug(line);
-		return { ok: true, sharesOverlayEntry };
+		return { ok: true };
 	} catch (err) {
 		// R4：结构校验失败等——不阻断其他实例的注册；失败者不入已注册集，对账自动重试
 		const message = err instanceof Error ? err.message : String(err);
@@ -831,16 +821,14 @@ function registerInstance(
 		// 对账期失败：flush 可能已把这份配置注册进表（排队到对账之间 pi 侧条件变化），撤销
 		// 让注册表与已注册集一致；对不在表内的 id 是无副作用的空操作。
 		if (phase === "reconcile") unregisterInstance(pi, registered, plan.id);
-		return { ok: false, sharesOverlayEntry };
+		return { ok: false };
 	}
 }
 
 /**
- * 撤销单个实例的注册（删除 / 停用 / 重建前半程共用）。返回被撤销的是否为同 id 实例
- * （注册表条目与目录投喂共享：目录投喂的注入随之消失，调用方需告知目录投喂桥重灌）。
+ * 撤销单个实例的注册（删除 / 停用 / 重建前半程共用）。
  */
-function unregisterInstance(pi: ExtensionAPI, registered: Map<string, RegisteredEntry>, id: string): boolean {
-	const sharesOverlayEntry = registered.get(id)?.sharesOverlayEntry ?? false;
+function unregisterInstance(pi: ExtensionAPI, registered: Map<string, RegisteredEntry>, id: string): void {
 	try {
 		pi.unregisterProvider(id);
 	} catch (err) {
@@ -848,39 +836,27 @@ function unregisterInstance(pi: ExtensionAPI, registered: Map<string, Registered
 		logger.error(`unregisterProvider failed for instance ${flattenForLog(id)}: ${flattenForLog(message)} — the pi-side entry may linger until the next reconcile`);
 	}
 	registered.delete(id);
-	return sharesOverlayEntry;
 }
 
-/**
- * 把被实例侧撤销过的同 id 交目录投喂桥原位重灌（共享注册项被实例 unregister 整体清掉，
- * 而目录投喂桥的已注册集仍记着它、对账会跳过——见 catalog-bridge 的
- * rebuildAfterInstanceWithdrawal）。overlayBridge 为 null = 无共享注册项。
- */
-function reinstateOverlayEntries(overlayBridge: CatalogOverlayBridge | null, touched: readonly string[]): void {
-	if (overlayBridge === null || touched.length === 0) return;
-	overlayBridge.rebuildAfterInstanceWithdrawal(touched);
-}
 
 /**
  * 把已注册集对齐到期望集（对账核心）：消失 / 停用 → unregister；新增 → register；
  * 指纹变化 → unregister + register 重灌（merge 撤不掉旧字段，见头注释）；工厂期排队的
- * 实例在此做 bind 后的确认注册（成败此时才可见）。返回是否有注册面变化，以及被撤销的
- * 同 id 实例（交目录投喂桥原位重灌）。
+ * 实例在此做 bind 后的确认注册（成败此时才可见）。返回是否有注册面变化。
  */
 function reconcileTo(
 	pi: ExtensionAPI,
 	registered: Map<string, RegisteredEntry>,
 	queued: Set<string>,
 	desired: Map<string, RegistrationPlan>,
-): { changed: boolean; touched: string[] } {
+): { changed: boolean } {
 	let removed = 0;
 	let rebuilt = 0;
 	let added = 0;
 	let confirmed = 0;
-	const touched: string[] = [];
 	for (const id of [...registered.keys()]) {
 		if (desired.has(id)) continue;
-		if (unregisterInstance(pi, registered, id)) touched.push(id);
+		unregisterInstance(pi, registered, id)
 		removed += 1;
 	}
 	for (const [id, plan] of desired) {
@@ -888,16 +864,14 @@ function reconcileTo(
 		if (previous === undefined) {
 			added += 1;
 		} else if (previous.fingerprint !== plan.fingerprint) {
-			if (unregisterInstance(pi, registered, id)) touched.push(id);
+			unregisterInstance(pi, registered, id)
 			rebuilt += 1;
 		} else if (queued.has(id)) {
 			confirmed += 1;
 		} else {
 			continue;
 		}
-		const outcome = registerInstance(pi, registered, queued, plan, "reconcile");
-		// 确认失败的撤销同样清掉共享注册项
-		if (!outcome.ok && outcome.sharesOverlayEntry) touched.push(id);
+		registerInstance(pi, registered, queued, plan, "reconcile");
 	}
 	// 排队态只活到首次对账：确认成功的已入表，失败的留待下次对账按新增重试
 	queued.clear();
@@ -907,24 +881,20 @@ function reconcileTo(
 			+ `${confirmed} confirmed after load-time queueing (${registered.size} active)`,
 		);
 	}
-	return { changed: removed + rebuilt + added + confirmed > 0, touched };
+	return { changed: removed + rebuilt + added + confirmed > 0 };
 }
 
 /**
  * 期望集为空的对账（对账拍读到 absent / corrupt / unreadable）：差集语义撤销全部已注册实例
- * （pro-02 损坏收敛），被撤销的同 id 交目录投喂桥原位重灌（共享注册项恢复，网关改写随
- * 2026-12-04 设计修订撤除——重灌的就是目录投喂清单本身）。返回是否有注册面变化。
+ * （pro-02 损坏收敛）。返回是否有注册面变化。
  */
 function reconcileToEmpty(
 	pi: ExtensionAPI,
 	registered: Map<string, RegisteredEntry>,
 	queued: Set<string>,
-	overlayBridge: CatalogOverlayBridge | null,
 ): boolean {
 	const desired = new Map<string, RegistrationPlan>();
-	const { changed, touched } = reconcileTo(pi, registered, queued, desired);
-	reinstateOverlayEntries(overlayBridge, touched);
-	return changed;
+	return reconcileTo(pi, registered, queued, desired).changed;
 }
 
 // ──────────────────────── 入口 ────────────────────────
@@ -932,10 +902,9 @@ function reconcileToEmpty(
 /** 工厂期入口的返回值：session_start 注册对账入口（index.ts 接线用）。 */
 export type ProviderInstancesBridge = {
 	/**
-	 * 注册对账（session_start 同步调用一次；index.ts 中先于目录投喂对账，顺序理由在
-	 * index.ts）：先确认工厂期排队的实例（bind 后的注册成败此时才可见，失败者留待下次
+	 * 注册对账（session_start 同步调用一次）：先确认工厂期排队的实例（bind 后的注册成败此时才可见，失败者留待下次
 	 * 重试），再重读 provider-instances.json 与上次加载差集 → 增量 register /
-	 * unregister / 重灌。损坏 / 不可读 → 与 runtime 读侧同一裁决（实例整体不可见，开关表
+	 * unregister。损坏 / 不可读 → 与 runtime 读侧同一裁决（实例整体不可见，开关表
 	 * R6）：撤销全部已注册实例 + error/warn 日志；恢复路径 = 文件修复后的下一次
 	 * session_start。返回是否有注册面变化。
 	 */
@@ -943,16 +912,15 @@ export type ProviderInstancesBridge = {
 };
 
 /**
- * 工厂期实例注册入口（与 injectCatalogOverlay 同一工厂期、同一 R1 门）。
+ * 工厂期实例注册入口（R1 门 = TAIJI_AGENT_DATA_DIR）。
  *
  * 返回值 = session_start 注册对账入口；R1（TAIJI_AGENT_DATA_DIR 缺失 = 非 taiji 托管
  * 环境）返回 null——调用方整条跳过，零文件访问、零注册。工厂期文件损坏 / 不可读不
  * 阻断扩展加载（R2 变体）：零注册 + error/warn 日志，对账入口照常返回，文件修复后
- * 下一次 session_start 重建注入。
+ * 下一次 session_start 重建注册。
  */
 export function injectProviderInstances(
 	pi: ExtensionAPI,
-	overlayBridge: CatalogOverlayBridge | null,
 ): ProviderInstancesBridge | null {
 	const dataDir = nonEmptyDataDir();
 	if (dataDir === null) return null; // R1：原生 pi 用户的 pass-through 设计态
@@ -968,7 +936,7 @@ export function injectProviderInstances(
 	if (read.status === "corrupt" || read.status === "unreadable") {
 		logReadFailure(read, filePath);
 	} else if (read.status === "ok") {
-		const { desired, skipped, disabled } = computeDesired(read.instances, overlayBridge, taijiExtra);
+		const { desired, skipped, disabled } = computeDesired(read.instances, taijiExtra);
 		for (const plan of desired.values()) registerInstance(pi, registered, queued, plan, "factory");
 		logger.debug(
 			`instances bridge loaded from ${filePath}: ${registered.size} queued, `
@@ -988,11 +956,9 @@ export function injectProviderInstances(
 			// 会话的快照保持（R11）指会话存续期间文件后来损坏且没有新的会话加载——那时没有对账。
 			if (pass.status === "corrupt" || pass.status === "unreadable") logReadFailure(pass, filePath);
 			// absent / corrupt / unreadable：期望集为空，差集语义照常撤销（把 registered 清空）
-			if (pass.status !== "ok") return reconcileToEmpty(pi, registered, queued, overlayBridge);
-			const { desired } = computeDesired(pass.instances, overlayBridge, taijiExtra);
-			const { changed, touched } = reconcileTo(pi, registered, queued, desired);
-			reinstateOverlayEntries(overlayBridge, touched);
-			return changed;
+			if (pass.status !== "ok") return reconcileToEmpty(pi, registered, queued);
+			const { desired } = computeDesired(pass.instances, taijiExtra);
+			return reconcileTo(pi, registered, queued, desired).changed;
 		},
 	};
 }

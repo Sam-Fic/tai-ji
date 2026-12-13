@@ -1,6 +1,6 @@
 ---
 name: provider-live-sync-ext-config
-description: "使用或排查 @zhushanwen/pi-provider-live-sync（运行中 pi 的模型快照同步 + 目录投喂）时加载。说明它为何存在（pi 快照冻结在 spawn 时刻）、两条刷新通道（① 会话加载 session_start 自动同步一次；② 模型切换失败后宿主经内部命令 __taiji_refresh_models__ 按需触发一次，handler await 刷新完成后宿主才重试切换）、零网络保证、models.json 缺失护栏、目录投喂三态（fresh 注入 / expired·never-seen 不注入 / 损坏·不可读保留注入）、错误可见性（getError 全文）、日志与排障、没有周期轮询与可配置项的原因。触发词：provider 不刷新、新加模型切不过去、Model not found、模型快照、provider-live-sync、配置变更不生效、refresh 模型、扩展刷新、目录投喂、catalog overlay、catalog cache、registerProvider、ENGINE_MODEL_MISSING、__taiji_refresh_models__。"
+description: "使用或排查 @zhushanwen/pi-provider-live-sync（运行中 pi 的模型快照同步 + provider 实例注册桥）时加载。说明它为何存在（pi 快照冻结在 spawn 时刻）、两条刷新通道（① 会话加载 session_start 自动同步一次；② 模型切换失败后宿主经内部命令 __taiji_refresh_models__ 按需触发一次，handler await 刷新完成后宿主才重试切换）、零网络保证、models.json 缺失护栏、错误可见性（getError 全文）、日志与排障、没有周期轮询与可配置项的原因。触发词：provider 不刷新、新加模型切不过去、Model not found、模型快照、provider-live-sync、配置变更不生效、refresh 模型、扩展刷新、provider 实例、registerProvider、ENGINE_MODEL_MISSING、__taiji_refresh_models__。"
 ---
 
 # provider-live-sync 扩展说明
@@ -28,13 +28,14 @@ pi 自身没有文件 watcher、也没有 refresh RPC。因此「会话开着 �
 **没有周期轮询、没有文件 watcher、没有可配置周期**：周期化监视存储模拟实时属仓规禁止形态
 （活状态走订阅推送，存储只做恢复源；ADR-0122）；原 2 秒内容比对轮询已整体退役。
 
-第二个职责是**目录投喂（catalog overlay）**：taiji 的模型目录缓存
-（`<数据目录>/provider-catalog-overlay.json`）经 pi 官方注册点 `pi.registerProvider` 注入注册表，
-修的是「上游目录新模型在 pi 执行侧不可见」那类断裂（`set_model` 报 ENGINE_MODEL_MISSING、
-spawn `--model` 近似回退等）。注册发生在扩展工厂函数体内；每次同步（两条通道都）先做一次**注册对账**
-（对当前 fresh 且尚未注册的 provider 补 `registerProvider`——工厂期因过期 / 缺失 / 损坏未注入的
-provider 没有刷新钩子，单靠刷新重建不了注入），再触发同一次零网络刷新，新目录模型随即可见。此职责只在 taiji 托管环境（`TAIJI_AGENT_DATA_DIR` 存在）生效，原生 pi 用户整条
-不挂（pass-through）。
+第二个职责是 **provider 实例注册桥**：taiji 的实例定义（`<数据目录>/provider-instances.json`）经工厂期
+`pi.registerProvider` 注入 pi（同 id 首实例只覆写凭据/展示名，模型集仍由 pi 自身的「内置 ⊕ pi.dev ⊕ models.json」
+提供；后缀实例显式携带内置模型清单 + `refreshModels` 钩子跟随），session_start 对账重读文件做增量注册/撤销。
+
+> [HISTORICAL] 本扩展曾有第三个职责「目录投喂（catalog overlay）」——把 taiji 目录缓存经 `registerProvider`
+> 注入 pi 注册表补投 upstream 新模型。该职责已删除（2026-12-13）：pi 自身 `withRemoteCatalog` 已合并 pi.dev 目录
+> （RPC 启动后台刷新 + `models-store.json` 落盘），补投是重复实现；而 extension 层是映射替换语义，注入会把
+> 用户在 `models.json` 给同一内置 provider 手写的自定义模型整体挤出，刷新也救不回来。
 
 ## 无配置项（有意）
 
@@ -68,7 +69,7 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
 - **warn / error 行** → session JSONL 的 `provider-live-sync:log` custom entry（持久化、
   不进 LLM 上下文，重开会话可 grep）+ `TAIJI_AGENT_DEBUG=1` / `TAIJI_AGENT_EXT_LOG=1` 时落
   `<agentDir>/logs/provider-live-sync-YYYY-MM-DD.log`；
-- **debug 行**（变更检测与目录投喂的正常观察）→ 仅上述文件日志（裸 pi 默认 no-op；taiji 托管环境
+- **debug 行**（变更检测与实例注册的正常观察）→ 仅上述文件日志（裸 pi 默认 no-op；taiji 托管环境
   runtime 恒注入 `TAIJI_AGENT_EXT_LOG=1`，INFO 级落盘）。
 
 | 日志 | 级别 | 含义 |
@@ -77,16 +78,9 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
 | `host-triggered refresh → refreshing model snapshot (local, no network)` | debug | 宿主切换失败后按需通道执行了零网络刷新 |
 | `host-triggered refresh failed: <错误>` | error | 按需刷新链内部抛错：已收容不冒泡（pi 对 handler 抛错仍回执，扩展侧不吞则失败无痕），宿主回执不变、重试切换即事后校验 |
 | `<trigger> → refresh skipped: models.json absent …` | debug | 护栏命中：配置源缺失，本次不刷新（引擎保留 spawn 期快照） |
-| `model config rejected by the engine: <pi 原文>` | error | pi 拒绝了配置（含解析失败与 schema 非法的字段路径）。来源不限——`models.json`、`auth.json` 与目录投喂注入集都可能被拒，归因看 `getError()` 原文里的字段路径。**这是坏配置的唯一机器证据**——该形态下 `refresh()` 返回的 `errors` 为空，只有 `getError()` 有内容 |
+| `model config rejected by the engine: <pi 原文>` | error | pi 拒绝了配置（含解析失败与 schema 非法的字段路径）。来源不限——`models.json`、`auth.json` 与实例注册集都可能被拒，归因看 `getError()` 原文里的字段路径。**这是坏配置的唯一机器证据**——该形态下 `refresh()` 返回的 `errors` 为空，只有 `getError()` 有内容 |
 | `refresh finished with errors (aborted=…, providers=N)` | error | 通用加固记录（网络 / 凭据 / 取消类；**不是**坏配置判据） |
-| `catalog cache absent (<label>): <路径> — its providers fall to never-seen …` | debug | 目录缓存文件不存在（首装未开过设置页目录刷新的常态）：该 provider 按 never-seen 不注入 |
-| `catalog cache corrupt/unreadable (<label>), overlay injection skipped: <路径>` | warn | 目录缓存损坏（JSON / 结构非法）或不可读（权限等），出现在工厂期或同步的注册对账拍：本次不注入新 provider。恢复 = 修复或删除该文件（下次设置页目录刷新会重写），下一次同步（会话加载或按需刷新）自动对账重建注入 |
-| `catalog cache unreadable during refresh for <providerId>, keeping the current injection` | warn | 刷新拍缓存不可读：钩子返回 undefined，pi 保留当前注入；文件恢复可读后下一次同步自动恢复 |
-| `catalog overlay model skipped: <providerId>/<modelId> is missing api or baseUrl …` | warn | 目录条目缺 `api` / `baseUrl` 且同 id 无内置模型可继承，被保守档滤掉；等下次目录刷新带来完整数据 |
 | `registerProvider failed for <providerId>: <pi 原文>` | error | pi 对注册入参的结构校验失败：该 provider 保持 pi 内置行为，不阻断其他 provider 注入；按日志里的缓存路径修复目录数据源，下次目录刷新重写缓存后自动重试注册（重开会话同样重试） |
-| `catalog overlay injected for <providerId>: N models …` | debug | 目录投喂注入成功（内置基线 ⊕ 缓存，state=fresh） |
-| `catalog overlay not injected for <providerId>: state=expired/never-seen — falling back to pi's builtin behavior` | debug | 条目过期（含远端 404/501 否定信号）或从未见过：不注入，回落 pi 内置行为 |
-| `catalog overlay revoked for <providerId>: state=… — returning the builtin baseline` | debug | 刷新拍条目转为非 fresh：钩子撤销注入，返回纯内置基线 |
 
 常见问题：
 
@@ -101,11 +95,9 @@ provider 没有刷新钩子，单靠刷新重建不了注入），再触发同�
 - **模型列表里少了新加的 provider**：检查目录缓存的注册对账日志——损坏/不可读时本次不注入；
   修复或删除该缓存文件（设置页下次目录刷新会重写）后，下一次同步（会话加载或按需刷新）自动
   对账重建注入。
-- **日志出现 `catalog cache unreadable during refresh ... keeping the current injection`**：
   已注入的保留在注册表里，文件恢复可读后下一次同步自动恢复。
-- **新目录模型切不过去，日志有 `catalog overlay model skipped` 或 `registerProvider failed`**：
   目录数据不完整（条目缺 `api` / `baseUrl`）或 pi 结构校验失败——`skipped` 等下次设置页目录
   刷新带来完整数据；`registerProvider failed` 按日志里的缓存路径排查数据源，修复后下次目录刷新
   重写缓存即自动重试注册（重新加载会话同样重试）。
 
-pi 行为锚点（刷新链语义 / 目录投喂 / R1 门）登记于 `docs/pi-semantics.json`（PS-49 / PS-71 / PS-88）。
+pi 行为锚点（刷新链语义 / 注册表组合 / R1 门）登记于 `docs/pi-semantics.json`（PS-82 / PS-88 / PS-116 / PS-49 / PS-71）。

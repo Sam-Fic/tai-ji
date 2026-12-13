@@ -1781,7 +1781,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1798,7 +1798,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1821,7 +1821,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1838,7 +1838,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1884,7 +1884,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1919,7 +1919,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-catalog-injection.test.ts"
+      "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-registry.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2505,6 +2505,41 @@
     "guard": {
       "type": "probe",
       "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-116",
+    "claim": "内置 provider 的模型集在 pi 进程内 = 内置快照 ⊕ pi.dev 远程目录（withRemoteCatalog）⊕ models.json 叠加，taiji 不需要额外注入：① ModelRuntime.create 对每个内置 provider 套 withRemoteCatalog（dynamicModels 闭包 + getModels 合并 chat 段、getAllModels 合并全类型）并设 refreshModelsAuth='configured'；② RPC 模式启动在后台执行一次 modelRuntime.refresh({signal})（PI_OFFLINE 未设时 allowNetwork=true），成功后经 publish({persist,update}) 把目录写进 models-store.json 并更新闭包；③ 远程条目仅当 lastModified 晚于内置快照 generatedAt 才生效（isNewer）；④ composeModelProvider 的 getAllModels = applyExtension(applyModelsJson(base, config), extension)，applyModelsJson 追加 models.json 自定义模型（同 id 覆盖）、applyExtension 在 extension 带 models 时整体替换——因此任何带 models 的 registerProvider 都会挤掉 models.json 的同 provider 自定义模型。结论：执行侧可见性无需 taiji 补投；目录独有模型由 pi 自身刷新提供（可落盘持久化，离线启动仍可读）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/model-runtime.js",
+        "symbol": "ModelRuntime.create / refresh / registerProvider / registerNativeProvider",
+        "note": ":85-95 内置 provider 逐个 withRemoteCatalog（openrouter 走 withPersonalizedCatalog）；:601-627 refresh 首行 ModelConfig.load + rebuildProviders + models.refresh + updateModelSnapshot；:676-693 registerProvider（写 extensionProviders，validateExtensionProvider 校验）；:646-649 registerNativeProvider（写 nativeExtensionProviders 并 delete 同 id extension 项）"
+      },
+      {
+        "pkg": "pi-ai",
+        "distPath": "dist/models.js",
+        "symbol": "Models.refresh / runProviderRefreshPhase / publishProviderModels",
+        "note": ":180-245 refresh 分本地恢复相位（allowNetwork=false 即止）与网络相位；:168-178 runProviderRefreshPhase 调 provider.refreshModels（不取返回值）；:143-166 publishProviderModels 按 generation 校验后 update/persist"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/provider-composer.js",
+        "symbol": "composeModelProvider / applyModelsJson / applyExtension",
+        "note": ":357-372 getAllModels 三层顺序；:151-186 applyModelsJson 追加/同 id 覆盖；:189-196 applyExtension 带 models 时整体替换（注入集 = 最终可见集合）"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/main.js",
+        "symbol": "RPC 模式启动后台目录刷新",
+        "note": ":852-859 appMode==='rpc' 且非 offline 时 void modelRuntime.refresh({signal})（AbortController 15s）；:743 buildSessionOptions 晚于 :673 createAgentSessionServices 的 pending 注册 flush"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "extensions/universal/provider-live-sync/src/__tests__/sdk-contract.test.ts"
     },
     "verifiedWith": "1.8.0"
   }

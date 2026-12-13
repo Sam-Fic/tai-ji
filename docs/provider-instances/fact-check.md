@@ -1,5 +1,7 @@
 # 事实核查文档
 
+> **[HISTORICAL 2026-12-13]** 本核实表里指向 `extensions/universal/provider-live-sync/src/catalog-bridge.ts` 的行锚已失效（该模块随目录投喂删除，见 ADR-0154 SUPERSEDED 注记）：当时核实的结论「注册点并入 provider-live-sync 单点、工厂期注册 + session_start 对账」仍成立，但模型源已改为 pi 内置快照（后缀实例显式携带 `getBuiltinModels` 清单），`touched` / `rebuildAfterInstanceWithdrawal` 原位重灌机制删除。
+
 ## 环境盘点
 
 <!-- 扎根第 0 步（宿主亲自做）：读任务仓的 AGENTS.md、开发工作流文档、提交前钩子、既有验证技能，产出四行。

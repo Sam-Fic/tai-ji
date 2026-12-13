@@ -1,5 +1,8 @@
 # 设计文档（四件事，一件不多）
 
+> **[HISTORICAL 2026-12-13]** 本设计里「注册点并入 catalog-bridge / 目录投喂」的表述已过时：目录投喂通道已删除（见 ADR-0154 SUPER­SEDED 注记），实例注册仍是 provider-live-sync 包内单点，但模型源改为 pi 内置快照（后缀实例显式携带 `getBuiltinModels` 清单，不再叠加目录投喂并集）；`touched` / `rebuildAfterInstanceWithdrawal` 原位重灌机制随目录投喂一并删除。
+
+
 ## 背景与目标
 
 问题：taiji 设置页对同一内置 provider（pi 内置 catalog 或 taiji 清单内置，含 opendesign 附加段）重复添加时，
