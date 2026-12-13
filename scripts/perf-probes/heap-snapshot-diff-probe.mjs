@@ -60,6 +60,7 @@ const USAGE = `usage: node scripts/perf-probes/heap-snapshot-diff-probe.mjs --re
   [--heap-tolerance <bytes>]    差值容差字节（缺省 max(首拍×10%, 8MiB)，依据见头注）
   [--top <n>]                   诊断输出的增长类名条数（默认 10）
   [--timeout <ms>]              单轮灌史 / 分区等待预算（默认 120000，到期弃测 exit 3）
+  [--dump-dir <dir>]            原始快照落盘目录（snap-<n>.heapsnapshot，取证/离线归因用；缺省不落盘）
   [--help]`
 
 const flags = parseFlags()
@@ -71,6 +72,7 @@ const snapshotCount = Number(flags.snapshots ?? 3)
 const sessionsPerCycle = Number(flags['sessions-per-cycle'] ?? 5)
 const roundsPerSession = Number(flags['rounds-per-session'] ?? 1)
 const topN = Number(flags.top ?? 10)
+const dumpDir = typeof flags['dump-dir'] === 'string' ? flags['dump-dir'] : undefined
 const timeoutMs = Number(flags.timeout ?? 120000)
 const toleranceOverride = Number(flags['heap-tolerance'] ?? NaN)
 const MIB = 1024 * 1024
@@ -323,6 +325,12 @@ for (let i = 0; i < snapshotCount; i++) {
   }
   let clusters
   try {
+    if (dumpDir) {
+      fs.mkdirSync(dumpDir, { recursive: true })
+      const dumpPath = path.join(dumpDir, `snap-${i + 1}.heapsnapshot`)
+      fs.writeFileSync(dumpPath, shot.text)
+      console.log(`[t19] 第 ${i + 1} 拍原始快照已落盘：${dumpPath}（${(shot.text.length / MIB).toFixed(0)}MB）`)
+    }
     const parsed = clusterByClassName(shot.text)
     clusters = parsed.clusters
     console.log(`[t19] 第 ${i + 1} 拍：heapUsed=${(shot.heapUsed / MIB).toFixed(1)}MiB，快照 ${parsed.nodeCount} 节点已聚类`)
