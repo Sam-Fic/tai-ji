@@ -47,6 +47,7 @@ import { resolvePiWorkflowRunsDir } from "../../execution/assembly/workflow-stat
 import { canonicalJsonHash } from "../../shared/canonical-json.ts";
 import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { acquireLockSync } from "../../shared/file-lock.ts";
+import { collapseToSingleLine } from "../../shared/text-safety.ts";
 import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type RunOutcome, type StepOutcomeEnvelope, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId, isWorkflowRunId } from "../domain/ids.ts";
 import { applyEvent, reduce } from "../domain/reduce.ts";
@@ -1191,7 +1192,11 @@ function summaryRowOf(view: WorkflowRun, journalPath: string): RunSummaryRow {
 	const tag = view.settlement !== undefined ? extractScriptOutcomeTag(view.settlement.result) : undefined;
 	return {
 		runId: view.spec.runId,
-		name: view.spec.workflowName,
+		// run 名来自仓库内容（@pi-meta 的 name / workflow_run 的 slug），而摘要行按
+		// 「一行一条 run」渲染给模型：不压平就能用换行伪造出整行记录（card-04-A4 实测）。
+		// 压平收在 core 单实现（shared/text-safety.ts），两个消费面（工具 status 列表、
+		// /workflows 命令列表）都从这里的 name 取值，改一处即全覆盖。
+		name: collapseToSingleLine(view.spec.workflowName),
 		lifecycle: view.lifecycle,
 		...(view.outcome !== undefined ? { outcome: view.outcome } : {}),
 		...(tag !== undefined ? { scriptOutcomeTag: redactSecrets(tag.label) } : {}),

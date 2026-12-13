@@ -634,6 +634,7 @@ export type {
   ScanConfig,
 } from "./shared/resource-discovery.ts";
 export { escapeXml, renderXmlSection } from "./shared/xml-injection.ts";
+export { collapseToSingleLine } from "./shared/text-safety.ts";
 
 // ── agent-ref 面（契约原语，U1）────────────────────────────────
 // agent 引用规范化（normalizeRef 含 `..` 段拒绝——G4 声明的唯一行为收紧，

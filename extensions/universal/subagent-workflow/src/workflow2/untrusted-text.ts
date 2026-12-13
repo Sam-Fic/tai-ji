@@ -24,27 +24,13 @@
  * （workflow 条目描述专用），本模块只保证输出长度可控。
  */
 
-import { escapeXml } from "@zhushanwen/subagent-core";
-
-/**
- * 控制字符与空白串（C0 `\u0000-\u001f` 含 \n\r\t、C1 `\u007f-\u009f`）。
- * 压缩而不是删除：`a\nb` 与 `ab` 是不同信息，压成 `a b` 保留可读性。
- */
-const CONTROL_OR_WHITESPACE_RUN = /[\u0000-\u001f\u007f-\u009f]+/g;
+import { collapseToSingleLine, escapeXml } from "@zhushanwen/subagent-core";
 
 /** 截断标记（与 core summarizeDescription 同字符，观感一致）。 */
 const ELLIPSIS = "…";
 
-/**
- * 单行化：控制字符与空白串 → 单个半角空格，去首尾空白。
- *
- * 仅供**已经**走 XML 渲染器的通道使用（core escapeXml 承接转义）；直接拼提示词的
- * 消费点用 `sanitizeUntrustedText`。空/仅空白输入返回空串（调用方据空串判「无内容」
- * 而不是渲染空标签）。
- */
-export function collapseToSingleLine(raw: string): string {
-	return raw.replace(CONTROL_OR_WHITESPACE_RUN, " ").trim();
-}
+/** 单行化实现收在 core（`shared/text-safety.ts`）——run 名等消费点跨包共用同一份。 */
+export { collapseToSingleLine };
 
 /**
  * 按码点预算截断（代理对/emoji 不被切成半个字符）。`maxLength` 是**含省略号**的
