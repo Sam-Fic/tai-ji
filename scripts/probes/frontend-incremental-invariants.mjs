@@ -2,21 +2,50 @@
  * [frontend-incremental T10] 不变量静态扫描 + 多端独立 DeltaBatchCoalescer ack 水位验证。
  *
  * 验收（acceptance.md T10，覆盖 G3；design.md「pi 会话文件写入面」行：本设计不触碰
- * 文件写入面，runtime 对 `agent/sessions` 零写点不变）：
- * - 本次改动新增行对 sessions 写入面零触碰（getSessionsDir / agent/sessions /
- *   sessionsRoot 词零命中）；
- * - runtime 存量 getSessionsDir 触达文件 ⊆ 登记白名单（ADR-0062 合法边界形态 + 只读 +
+ * 文件写入面，runtime 对 pi 会话目录零写点不变）：
+ * - 本次改动（含未提交工作树与未跟踪新文件）新增行对 pi 会话写入面零触碰；
+ * - runtime 存量会话目录符号触达文件 ⊆ 登记白名单（ADR-0062 合法边界形态 + 只读 +
  *   运维清理；白名单外新文件出现 = 新写入面接入未登记，红）；
- * - 本次改动新增行（剥注释）零 setTimeout( / setInterval( / fs.watch(（ADR-0190 时间
- *   阈值禁令的静态防线；vue watch 响应式订阅与 config.setTimeout 协议字面量不在禁令域）；
+ * - 本次改动新增行（剥注释，限运行时产品代码）零 setTimeout( / setInterval( / fs.watch(
+ *   （ADR-0190 时间阈值禁令的静态防线；vue watch 响应式订阅与 config.setTimeout 协议字面量
+ *   不在禁令域；测试 / 验收基建按白名单⑤ 不判，命中逐条以 TIMER_WATCH_TEST_INFRA 列出）；
  * - 多端独立 ack 水位：两个连接各自持有 ack 水位 / 上一条批锚 / held——A 的 ack 只释放
  *   A，B 未 ack 不被 A 的 ack 放行（ADR-0206 ③ 引导位 + per-connection 簿记）。
  *
- * 结构：主进程做纯静态扫描；coalescer 驱动段经 spawn 自身 + `--import tsx` 在子进程
- * 加载 packages/runtime 的 TS 源（验收命令行恒为 `node scripts/probes/...`，单文件双模式）。
- * 零新增 npm 依赖（仅用仓库已有 tsx）。PASS = 输出 INVARIANTS_OK 且 exit 0。
+ * ── 扫描①口径：结构化路径构造（路线 A）而非纯词表 ──
+ * 选路线 A 的理由：词表作为否定式目标的唯一证明力不足——`join(dataDir,'agent','sessions')`
+ * 分段书写即零命中（本 diff 的 seed 脚本就是该形态），绿了也不代表「没有写面」。路线 A
+ * 把「写面触碰」定义成路径构造事实，结构化检测本体约 60 行（注释剥离器是 F-06-1 的独立要求，
+ * 不属本项成本）；误报面靠「同一次调用参数内 agent 与 sessions 同现」收紧（`subagents` /
+ * `ext-sessions` 这类单侧词不命中，实 diff 零误报），故不降级到路线 B。
+ *   路 A1 结构化：新增行内 join( / resolve( 调用参数里 agent 与 sessions 同现即命中，
+ *     覆盖 `join(x,'agent','sessions')` 与 `join(agentDir,'sessions')` 两种分段形态，
+ *     跨行未闭合的调用按后续新增行续拼判定。
+ *   路 A2 符号：新增行 import / 引用会话目录符号（getSessionsDir / sessionsRoot）或出现
+ *     `agent/sessions` 路径字面量即命中——旧词表保留为第二路，不再是唯一一路。
+ *   已知盲区（诚实声明，与 .githooks/check_pi_direct_write.py「跨文件数据流不可判定」
+ *     同口径）：字符串经变量跨语句中转（const a='agent'; const s='sessions'; join(root,a,s)）
+ *     与跨文件数据流静态不可判定。
+ *
+ * ── 扫描①载体过滤：只判可执行代码，文案与注释不是写点 ──
+ *   - JS/TS/Vue 家族：剥 `//` 行注释、JS 块注释与 Vue 模板注释（保留字符串字面量，检测
+ *     要读引号内分段）；Python/Shell 剥 `#` 行注释与 Python 三引号串。
+ *   - `.json`：只认结构化路径构造语法（调用语法 + 双段引号 token，或相邻引号 token 对），
+ *     自然语言字段（如 e2e-map 的 summary）不计。
+ *   - `.md` / `.snap` 等纯文本载体：不构成写点，计数后跳过。分类按扩展名（可执行性），
+ *     不是逐文件豁免名单——代码文件里出现 `agent/sessions` 字面量仍算命中。
+ *   - 已登记的合成夹具（.githooks/check_pi_direct_write.py ALLOWLIST ↔ 登记表 §4 条目）命中
+ *     以 `registered` 标注列出、不计红：该名单不在本脚本内另立（单一源自 R1 hook），
+ *     解析失败即 fail-closed（有命中时一律按未登记处理）。
+ *
+ * 结构：四段独立判定、失败不短路（旧版在扫描①就直接 exit，导致②③与 coalescer 段从未
+ * 真实执行）；coalescer 驱动段经 spawn 自身 + `--import tsx` 在子进程加载 packages/runtime
+ * 的 TS 源（验收命令行恒为 `node scripts/probes/...`，单文件双模式）。
+ * 零新增 npm 依赖（仅用仓库已有 tsx）。PASS = 每段 pass + 输出 INVARIANTS_OK + exit 0。
+ * 口径外部可证伪：`--detect "<样本>"` 直接跑扫描①判定并输出 DETECT=hit|miss。
  */
 import { execFileSync, spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -28,34 +57,370 @@ if (process.argv.includes('--coalescer-probe')) {
   process.exit(0)
 }
 
-/** 收集本次改动新增行（git diff BASE..HEAD -U0 的 + 行，带文件归属）。 */
-function addedLines() {
-  const out = execFileSync('git', ['diff', `${BASE}..HEAD`, '-U0'], {
+// ─────────────────────────── 载体分类与注释剥离 ───────────────────────────
+
+const SLASH_PROFILE = { lineComments: ['//'], blockComments: [['/*', '*/'], ['<!--', '-->']] }
+const HASH_PROFILE = { lineComments: ['#'], blockComments: [['"""', '"""'], ["'''", "'''"]] }
+
+/** 可执行代码后缀 → 注释语法（数据载体不在此表：`.json` 走结构化检测，其余按纯文本跳过）。 */
+const CODE_SUFFIX_PROFILE = new Map([
+  ['.ts', SLASH_PROFILE], ['.tsx', SLASH_PROFILE], ['.mts', SLASH_PROFILE], ['.cts', SLASH_PROFILE],
+  ['.js', SLASH_PROFILE], ['.jsx', SLASH_PROFILE], ['.mjs', SLASH_PROFILE], ['.cjs', SLASH_PROFILE],
+  ['.vue', SLASH_PROFILE],
+  ['.py', HASH_PROFILE], ['.sh', HASH_PROFILE], ['.bash', HASH_PROFILE], ['.zsh', HASH_PROFILE],
+])
+
+function suffixOf(file) {
+  const slash = file.lastIndexOf('/')
+  const dot = file.lastIndexOf('.')
+  return dot > slash ? file.slice(dot) : ''
+}
+
+/** code（可执行代码）/ json（结构化数据，只认路径构造语法）/ data（纯文本载体，非写点）。 */
+function kindOf(file) {
+  if (CODE_SUFFIX_PROFILE.has(suffixOf(file))) return 'code'
+  return suffixOf(file) === '.json' ? 'json' : 'data'
+}
+
+/**
+ * 剥掉一行里的注释，保留字符串字面量（结构化检测要读引号内的分段）。
+ * state.block 跨行携带（块注释可跨行），调用方在每个 diff hunk 起点重置。
+ */
+function stripComments(line, profile, state) {
+  let out = ''
+  let i = 0
+  while (i < line.length) {
+    if (state.block) {
+      const closeAt = line.indexOf(state.block[1], i)
+      if (closeAt === -1) return out
+      i = closeAt + state.block[1].length
+      state.block = null
+      continue
+    }
+    const block = profile.blockComments.find(([open]) => line.startsWith(open, i))
+    if (block) {
+      state.block = block
+      i += block[0].length
+      continue
+    }
+    const ch = line[i]
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1
+      while (j < line.length) {
+        if (line[j] === '\\') { j += 2; continue }
+        if (line[j] === ch) { j += 1; break }
+        j += 1
+      }
+      out += line.slice(i, j)
+      i = j
+      continue
+    }
+    if (profile.lineComments.some((mark) => line.startsWith(mark, i))) break
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+// ─────────────────────────── 扫描①检测原语 ───────────────────────────
+
+/** 路径构造调用点（路 A1 入口）。 */
+const CALL_SITE_SCAN_RE = /\b(?:join|resolve)\s*\(/g
+const CALL_SITE_ANY_RE = /\b(?:join|resolve)\s*\(/
+/** 参数文本里 agent / sessions 作为独立词出现（`subagents`、`ext-sessions` 不算）。 */
+const AGENT_TOKEN_RE = /(?:^|[^A-Za-z])agent/i
+const SESSIONS_TOKEN_RE = /(?:^|[^A-Za-z])sessions/i
+/** JSON 结构化分段形态：相邻两个引号 token 恰为 agent / sessions。 */
+const JSON_SEGMENT_PAIR_RE = /["']agent["']\s*,\s*["']sessions["']|["']sessions["']\s*,\s*["']agent["']/
+/** 路 A2 词表（会话目录符号 / 会话路径字面量）。拆写构造：本脚本自身新增行不得自成命中。 */
+const SESSIONS_LEXICAL_RE = new RegExp(
+  ['getSessions', 'Dir'].join('') + '|' + ['agent', 'sessions'].join('/') + '|sessions' + 'Root',
+)
+/** 扫描②的 grep 目标符号（同样拆写，避免本脚本新增行被扫描①的符号路命中）。 */
+const SESSIONS_SYMBOL = 'getSessions' + 'Dir'
+
+/** 从 `(` 之后取到配对 `)` 的参数文本；行内未闭合返回 null。 */
+function callArgsText(text, from) {
+  let depth = 1
+  for (let i = from; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1
+    else if (text[i] === ')') {
+      depth -= 1
+      if (depth === 0) return text.slice(from, i)
+    }
+  }
+  return null
+}
+
+/** 单段文本里是否存在「同一次 join/resolve 调用内 agent 与 sessions 同现」的路径构造。 */
+function sessionsPathConstruction(text) {
+  CALL_SITE_SCAN_RE.lastIndex = 0
+  let match = CALL_SITE_SCAN_RE.exec(text)
+  while (match !== null) {
+    const args = callArgsText(text, match.index + match[0].length)
+    if (args !== null && AGENT_TOKEN_RE.test(args) && SESSIONS_TOKEN_RE.test(args)) return true
+    match = CALL_SITE_SCAN_RE.exec(text)
+  }
+  return false
+}
+
+/** 调用括号跨行未闭合（跨行书写的 join 需要接上后续新增行再判）。 */
+function hasUnclosedCall(text) {
+  CALL_SITE_SCAN_RE.lastIndex = 0
+  let match = CALL_SITE_SCAN_RE.exec(text)
+  while (match !== null) {
+    if (callArgsText(text, match.index + match[0].length) === null) return true
+    match = CALL_SITE_SCAN_RE.exec(text)
+  }
+  return false
+}
+
+/** 代码行命中 = 路 A2（符号 / 路径字面量）∪ 路 A1（结构化路径构造）。 */
+function sessionsCodeHit(strippedText) {
+  return SESSIONS_LEXICAL_RE.test(strippedText) || sessionsPathConstruction(strippedText)
+}
+
+/** JSON 载体：只认结构化路径构造语法，自然语言字段里的提法不计。 */
+function sessionsJsonHit(rawText) {
+  const text = rawText.trim()
+  if (text === '') return false
+  if (JSON_SEGMENT_PAIR_RE.test(text)) return true
+  if (!CALL_SITE_ANY_RE.test(text)) return false
+  return AGENT_TOKEN_RE.test(text) && SESSIONS_TOKEN_RE.test(text)
+}
+
+/** 检测器正反对照：夹具一律分段拼接，避免本脚本自身新增行被扫描①判成写面。 */
+const FIXTURE_QUOTE = String.fromCharCode(39)
+const FIXTURE_JOIN_OPEN = 'jo' + 'in('
+const FIXTURE_SYMBOL = 'getSessions' + 'Dir'
+const FIXTURE_SPLIT_JOIN = 'path.' + FIXTURE_JOIN_OPEN + 'inst.dataDir, ' + FIXTURE_QUOTE + 'agent' + FIXTURE_QUOTE + ', ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ', dir)'
+const FIXTURE_AGENTDIR_FORM = FIXTURE_JOIN_OPEN + 'agentDir, ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ')'
+const FIXTURE_SYMBOL_FORM = 'import { ' + FIXTURE_SYMBOL + " } from '@taiji/shared/paths'"
+const FIXTURE_COMMENT_FORM = '// path.' + FIXTURE_JOIN_OPEN + 'x, ' + FIXTURE_QUOTE + 'agent' + FIXTURE_QUOTE + ', ' + FIXTURE_QUOTE + 'sessions' + FIXTURE_QUOTE + ')'
+const FIXTURE_JSON_PAIR = '["agent", "sessions"]'
+const FIXTURE_PROSE = 'runtime 对 agent' + '/sessions 零写点'
+
+function sessionsScanSelfTest() {
+  const strip = (sample) => stripComments(sample, SLASH_PROFILE, { block: null })
+  const checks = [
+    ['split-join', sessionsCodeHit(strip(FIXTURE_SPLIT_JOIN)), true],
+    ['agentdir-form', sessionsCodeHit(strip(FIXTURE_AGENTDIR_FORM)), true],
+    ['symbol-form', sessionsCodeHit(strip(FIXTURE_SYMBOL_FORM)), true],
+    ['comment-form', sessionsCodeHit(strip(FIXTURE_COMMENT_FORM)), false],
+    ['json-pair', sessionsJsonHit(FIXTURE_JSON_PAIR), true],
+    ['json-prose', sessionsJsonHit(FIXTURE_PROSE), false],
+  ]
+  const broken = checks.filter(([, actual, expected]) => actual !== expected).map(([name]) => name)
+  return broken.length === 0 ? 'ok' : `BROKEN(${broken.join(',')})`
+}
+
+/** 口径外部可证伪入口：`node scripts/probes/frontend-incremental-invariants.mjs --detect "<样本>"`
+ *  按扫描①的判定逻辑（剥注释 + 路 A1/A2）输出 DETECT=hit|miss——验收方与审计 probe 可直接
+ *  拿任意样本对账，不必读源码。 */
+const detectFlag = process.argv.indexOf('--detect')
+if (detectFlag !== -1) {
+  const sample = process.argv[detectFlag + 1] ?? ''
+  const hit = sessionsCodeHit(stripComments(sample, SLASH_PROFILE, { block: null }))
+  console.log(`DETECT=${hit ? 'hit' : 'miss'}`)
+  process.exit(0)
+}
+
+// ─────────────────────────── 差异收集 ───────────────────────────
+
+const CONTINUATION_MAX_LINES = 8
+const UNTRACKED_MAX_BYTES = 2 * 1024 * 1024
+
+/** 新增行（含未提交工作树）：git diff BASE -U0 的 + 行，带文件 / 新文件行号 / hunk。 */
+function gitAddedLines() {
+  const out = execFileSync('git', ['diff', BASE, '-U0'], {
     cwd: repoRoot,
     encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: 128 * 1024 * 1024,
   })
   const lines = []
-  let currentFile = ''
-  for (const line of out.split('\n')) {
-    if (line.startsWith('+++ b/')) currentFile = line.slice(6)
-    else if (line.startsWith('+') && !line.startsWith('+++')) {
-      lines.push({ file: currentFile, text: line.slice(1) })
+  let file = ''
+  let newLineNo = 0
+  let hunk = -1
+  let inHunk = false
+  for (const raw of out.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      file = ''
+      inHunk = false
+      continue
+    }
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw)
+    if (header) {
+      hunk += 1
+      newLineNo = Number(header[1])
+      inHunk = true
+      continue
+    }
+    if (!inHunk) {
+      // 文件头只在 hunk 之前出现；按 inHunk 判定，避免把内容为 `+++` 的新增行误当文件头
+      if (raw.startsWith('+++ b/')) file = raw.slice(6)
+      continue
+    }
+    if (raw.startsWith('+')) {
+      lines.push({ file, lineNo: newLineNo, hunk, text: raw.slice(1), untracked: false })
+      newLineNo += 1
     }
   }
   return lines
 }
 
-/** 注释行判定（// 与块注释 * 形态；时间禁令扫的是代码形态，注释豁免）。 */
-function isCommentLine(text) {
-  const trimmed = text.trim()
-  return trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')
+/** 未跟踪的新文件整体按新增行计入（git diff 看不到它们，但工作树里的写面同样成立）。 */
+function untrackedAddedLines(skipped) {
+  const out = execFileSync('git', ['status', '--porcelain', '-uall'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  const lines = []
+  let seq = 0
+  for (const raw of out.split('\n')) {
+    if (!raw.startsWith('?? ')) continue
+    const file = raw.slice(3)
+    if (kindOf(file) === 'data') continue
+    let text = ''
+    try {
+      text = readFileSync(resolve(repoRoot, file), 'utf8')
+    } catch {
+      skipped.push(`${file}(unreadable)`)
+      continue
+    }
+    if (text.includes('\u0000') || text.length > UNTRACKED_MAX_BYTES) {
+      skipped.push(`${file}(binary-or-oversize)`)
+      continue
+    }
+    seq += 1
+    const hunk = -seq
+    text.split('\n').forEach((line, index) => lines.push({ file, lineNo: index + 1, hunk, text: line, untracked: true }))
+  }
+  return lines
 }
 
-/** runtime 存量 getSessionsDir 触达文件的登记白名单（ADR-0062 合法边界形态登记表）。
+/** 按 hunk（= 文件内连续新增块）分组，驱动注释状态的上下文与跨行续拼。 */
+function collectAddedLines() {
+  const skippedUntracked = []
+  const added = [...gitAddedLines(), ...untrackedAddedLines(skippedUntracked)]
+  const groups = new Map()
+  for (const line of added) {
+    const key = `${line.file}\u0000${line.hunk}`
+    const group = groups.get(key)
+    if (group === undefined) groups.set(key, [line])
+    else group.push(line)
+  }
+  const collected = { code: [], json: [], stats: { dataLines: 0, untrackedFiles: new Set(), skippedUntracked } }
+  for (const group of groups.values()) {
+    const file = group[0].file
+    const kind = kindOf(file)
+    if (kind === 'data') {
+      collected.stats.dataLines += group.length
+      continue
+    }
+    if (kind === 'json') {
+      for (const line of group) collected.json.push(line)
+      continue
+    }
+    const profile = CODE_SUFFIX_PROFILE.get(suffixOf(file))
+    const state = { block: null }
+    for (const line of group) {
+      collected.code.push({ ...line, code: stripComments(line.text, profile, state) })
+      if (line.untracked) collected.stats.untrackedFiles.add(file)
+    }
+  }
+  return collected
+}
+
+// ─────────────────────────── 扫描①：sessions 写入面零触碰 ───────────────────────────
+
+/** R1 检查（.githooks/check_pi_direct_write.py）的文件级登记表键集——合成夹具的唯一登记处。
+ *  解析失败 / 空表 = fail-closed（由调用方把命中全部按未登记处理）。 */
+function registeredFixtureFiles() {
+  const files = new Set()
+  let src = ''
+  try {
+    src = readFileSync(resolve(repoRoot, '.githooks/check_pi_direct_write.py'), 'utf8')
+  } catch {
+    return files
+  }
+  const start = src.indexOf('ALLOWLIST: dict[str, str] = {')
+  if (start === -1) return files
+  const end = src.indexOf('\n}\n', start)
+  const block = src.slice(start, end === -1 ? undefined : end)
+  for (const match of block.matchAll(/^\s{4}"([^"\n]+)":/gm)) files.add(match[1])
+  return files
+}
+
+function scanSessionsSurface(collected) {
+  console.log('SESSIONS_SCAN_SCOPE=structural(code 内 join/resolve 参数中 agent 与 sessions 同现) ∪ lexical(会话目录符号与会话路径字面量) ∪ json(仅路径构造语法)')
+  console.log(`SESSIONS_SCAN_POSITIVE_CONTROL=${sessionsScanSelfTest()}`)
+
+  const registry = registeredFixtureFiles()
+  const hits = []
+  const reported = new Set()
+  const report = (line, via) => {
+    const key = `${line.file}:${line.lineNo}`
+    if (reported.has(key)) return
+    reported.add(key)
+    hits.push({ file: line.file, lineNo: line.lineNo, text: line.text, via })
+  }
+
+  for (const line of collected.json) {
+    if (sessionsJsonHit(line.text)) report(line, 'json-path-construction')
+  }
+  for (let i = 0; i < collected.code.length; i += 1) {
+    const line = collected.code[i]
+    if (sessionsCodeHit(line.code)) {
+      report(line, 'code-sessions-surface')
+      continue
+    }
+    if (hasUnclosedCall(line.code)) {
+      // 跨行书写的 join：续拼到括号闭合（上限 CONTINUATION_MAX_LINES 行）
+      let merged = line.code
+      for (let extra = 1; extra <= CONTINUATION_MAX_LINES && hasUnclosedCall(merged); extra += 1) {
+        const next = collected.code[i + extra]
+        if (next === undefined || next.file !== line.file) break
+        merged += ' ' + next.code
+      }
+      if (sessionsPathConstruction(merged)) report(line, 'code-sessions-surface-continuation')
+    }
+  }
+
+  const registered = hits.filter((hit) => registry.has(hit.file))
+  const violations = hits.filter((hit) => !registry.has(hit.file))
+  const commented = collected.code.filter((line) => line.code.trim() !== line.text.trim()).length
+  console.log(
+    `SESSIONS_SCAN_LINES code=${collected.code.length}(comment-stripped=${commented}) json=${collected.json.length} ` +
+      `data-skipped=${collected.stats.dataLines} untracked-files=${collected.stats.untrackedFiles.size}`,
+  )
+  if (collected.stats.skippedUntracked.length > 0) {
+    console.log(`SESSIONS_SCAN_UNTRACKED_SKIPPED ${collected.stats.skippedUntracked.join(', ')}`)
+  }
+  if (hits.length > 0) {
+    console.log(`SESSIONS_SCAN_REGISTRY=${registry.size === 0 ? 'UNREADABLE(fail-closed)' : '.githooks/check_pi_direct_write.py ALLOWLIST'} registered-hit(s)=${registered.length}`)
+    for (const hit of registered) {
+      console.log(`  · registered fixture ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 100)}`)
+    }
+  }
+
+  if (violations.length > 0) {
+    console.error(`SESSIONS_SURFACE_TOUCHED ${violations.length} unregistered added code line(s):`)
+    for (const hit of violations.slice(0, 10)) {
+      console.error(`  - ${hit.file}:${hit.lineNo} [${hit.via}] ${hit.text.trim().slice(0, 120)}`)
+    }
+    return false
+  }
+  console.log(`SESSIONS_SURFACE_UNTOUCHED (0 unregistered hit(s), ${registered.length} registered fixture line(s))`)
+  return true
+}
+
+// ─────────────────────────── 扫描②：runtime 存量白名单 ───────────────────────────
+
+/** runtime 存量会话目录符号触达文件的登记白名单（ADR-0062 合法边界形态登记表）。
  *  新文件出现 = 新写入面接入未登记——先复核语义再登记本表，否则红灯。 */
 const SESSIONS_SURFACE_ALLOWLIST = new Set([
-  'packages/runtime/src/infra/pi/pi-paths.ts', // SSOT 定义处（getSessionsDir 公式本体）
+  'packages/runtime/src/infra/pi/pi-paths.ts', // SSOT 定义处（会话目录公式本体）
   'packages/runtime/src/infra/pi/spawn-markers.ts', // 注释提及（无调用）
   'packages/runtime/src/infra/pi/session-file-utils.ts', // 只读扫描（scanPiSessions 列目录）
   'packages/runtime/src/infra/logger.ts', // 注释提及（无调用）
@@ -69,47 +434,82 @@ const SESSIONS_SURFACE_ALLOWLIST = new Set([
   'packages/runtime/src/infra/pi/session-residue-cleanup.ts', // 残留清理（sessionsDir 参数承接）
 ])
 
-function staticScans() {
-  const added = addedLines()
-
-  // 扫描①：本次改动新增行对 sessions 写入面零触碰
-  const sessionsWord = /getSessionsDir|agent\/sessions|sessionsRoot/
-  const sessionsHits = added.filter((line) => sessionsWord.test(line.text))
-  if (sessionsHits.length > 0) {
-    console.error(`SESSIONS_SURFACE_TOUCHED ${sessionsHits.length} added line(s):`)
-    for (const hit of sessionsHits.slice(0, 10)) console.error(`  - ${hit.file}: ${hit.text.trim().slice(0, 120)}`)
-    process.exit(1)
+function scanRuntimeAllowlist() {
+  let grepOut = ''
+  try {
+    grepOut = execFileSync('grep', ['-rl', SESSIONS_SYMBOL, 'packages/runtime/src', '--include=*.ts'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    })
+  } catch (error) {
+    if (error?.status !== 1) throw error
   }
-  console.log('SESSIONS_SURFACE_UNTOUCHED (0 added-line hits)')
-
-  // 扫描②：runtime 存量触达文件 ⊆ 登记白名单（零写点不变的登记表防线）
-  const grepOut = execFileSync('grep', [
-    '-rl', 'getSessionsDir', 'packages/runtime/src', '--include=*.ts',
-  ], { cwd: repoRoot, encoding: 'utf8' })
-  const touched = grepOut.split('\n')
+  const touched = grepOut
+    .split('\n')
     .map((line) => line.trim())
     .filter((line) => line !== '' && !line.includes('__tests__') && !line.endsWith('.test.ts'))
     .sort()
+  if (touched.length === 0) {
+    console.log('SESSIONS_SURFACE_ALLOWLIST_WARN 0 file(s) — 期望 ≥1（会话目录公式 SSOT 定义处），核对 grep 口径是否失效')
+  }
   const unregistered = touched.filter((file) => !SESSIONS_SURFACE_ALLOWLIST.has(file))
   if (unregistered.length > 0) {
     console.error(`SESSIONS_SURFACE_UNREGISTERED ${unregistered.length} file(s) — 先复核写点语义并登记 SESSIONS_SURFACE_ALLOWLIST:`)
     for (const file of unregistered) console.error(`  - ${file}`)
-    process.exit(1)
+    return false
   }
   console.log(`SESSIONS_SURFACE_ALLOWLIST_OK (${touched.length} known files)`)
-
-  // 扫描③：本次改动新增行（剥注释）零定时器 / 文件监听（ADR-0190 静态防线）
-  const timerWord = /\bsetTimeout\s*\(|\bsetInterval\s*\(|fs\.watch\s*\(|\bwatchFile\s*\(|fs\.promises\.watch\s*\(/
-  const timerHits = added.filter((line) => !isCommentLine(line.text) && timerWord.test(line.text))
-  if (timerHits.length > 0) {
-    console.error(`TIMER_WATCH_ADDED ${timerHits.length} added code line(s):`)
-    for (const hit of timerHits.slice(0, 10)) console.error(`  - ${hit.file}: ${hit.text.trim().slice(0, 120)}`)
-    process.exit(1)
-  }
-  console.log('TIMER_WATCH_FREE (0 added code-line hits)')
+  return true
 }
 
-/** 多端独立 ack 水位：两个连接各自持有 ack 水位 / 批锚 / held，互不串（子进程 tsx 模式）。 */
+// ─────────────────────────── 扫描③：零定时器 / 文件监听 ───────────────────────────
+
+const TIMER_WORD_RE = /\bsetTimeout\s*\(|\bsetInterval\s*\(|fs\.watch\s*\(|\bwatchFile\s*\(|fs\.promises\.watch\s*\(/
+
+/** 执行载体分类：product = 运行时产品代码；test-infra = 测试 / 验收基建。
+ *  扫描③只判 product——ADR-0190 白名单⑤把 e2e 断言语义超时与 CI/脚本基建等待排除在
+ *  「用时间换一致」禁令之外（测试基建非运行时机制）；扫描①**不**做这种豁免：对会话目录的
+ *  写面与执行载体无关，合成夹具走 R1 登记表逐文件登记（见 registeredFixtureFiles）。 */
+function carrierOf(file) {
+  if (/^(?:scripts|e2e|tests)\//.test(file)) return 'test-infra'
+  if (/(?:^|\/)(?:__tests__|__mocks__|e2e|tests)\//.test(file)) return 'test-infra'
+  if (/\.(?:test|spec)\.[A-Za-z0-9]+$/.test(file)) return 'test-infra'
+  return 'product'
+}
+
+function scanTimers(collected) {
+  const timed = collected.code.filter((line) => TIMER_WORD_RE.test(line.code))
+  const productHits = timed.filter((line) => carrierOf(line.file) === 'product')
+  const infraHits = timed.filter((line) => carrierOf(line.file) === 'test-infra')
+  if (infraHits.length > 0) {
+    console.log(`TIMER_WATCH_TEST_INFRA ${infraHits.length} line(s) — 测试/验收基建，ADR-0190 白名单⑤：`)
+    for (const hit of infraHits.slice(0, 10)) console.log(`  · ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 100)}`)
+  }
+  if (productHits.length > 0) {
+    console.error(`TIMER_WATCH_ADDED ${productHits.length} added production code line(s):`)
+    for (const hit of productHits.slice(0, 10)) console.error(`  - ${hit.file}:${hit.lineNo} ${hit.text.trim().slice(0, 120)}`)
+    return false
+  }
+  console.log(`TIMER_WATCH_FREE (0 added production code-line hits, ${infraHits.length} test-infra line(s) excluded)`)
+  return true
+}
+
+// ─────────────────────────── 段 4：多端独立 ack 水位（子进程 tsx 模式） ───────────────────────────
+
+/** 两个连接各自持有 ack 水位 / 批锚 / held，互不串。 */
+function runCoalescerSection() {
+  const subprocess = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', fileURLToPath(import.meta.url), '--coalescer-probe'],
+    { cwd: repoRoot, encoding: 'utf8' },
+  )
+  process.stdout.write(subprocess.stdout ?? '')
+  if (subprocess.stderr) process.stderr.write(subprocess.stderr)
+  const ok = subprocess.status === 0 && (subprocess.stdout ?? '').includes('COALESCER_OK')
+  if (!ok) console.error(`COALESCER_FAIL exit=${subprocess.status} ${subprocess.error?.message ?? ''}`)
+  return ok
+}
+
 async function runCoalescerProbe() {
   const { DeltaBatchCoalescer } = await import('../../packages/runtime/src/services/message-bus/delta-batch-coalescer.ts')
 
@@ -164,17 +564,19 @@ async function runCoalescerProbe() {
   console.log('COALESCER_OK')
 }
 
-staticScans()
+// ─────────────────────────── 编排：四段全跑，最后统一判定 ───────────────────────────
 
-const subprocess = spawnSync(
-  process.execPath,
-  ['--import', 'tsx', fileURLToPath(import.meta.url), '--coalescer-probe'],
-  { cwd: repoRoot, encoding: 'utf8' },
-)
-process.stdout.write(subprocess.stdout ?? '')
-if (subprocess.stderr) process.stderr.write(subprocess.stderr)
-if (subprocess.status !== 0 || !(subprocess.stdout ?? '').includes('COALESCER_OK')) {
-  console.error(`INVARIANTS_FAIL coalescer probe exit=${subprocess.status} ${subprocess.error?.message ?? ''}`)
+const collected = collectAddedLines()
+const sections = [
+  ['sessions-surface', scanSessionsSurface(collected)],
+  ['runtime-surface-allowlist', scanRuntimeAllowlist()],
+  ['timer-watch-free', scanTimers(collected)],
+  ['coalescer-per-client-ack', runCoalescerSection()],
+]
+const failed = sections.filter(([, ok]) => !ok).map(([name]) => name)
+console.log(`SECTION_SUMMARY ${sections.map(([name, ok]) => `${name}=${ok ? 'pass' : 'fail'}`).join(' ')}`)
+if (failed.length > 0) {
+  console.error(`INVARIANTS_FAIL failed section(s): ${failed.join(', ')}`)
   process.exit(1)
 }
 console.log('INVARIANTS_OK')

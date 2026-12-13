@@ -4,23 +4,34 @@
  * 缺陷 B / E6；覆盖 G4/G5/F9）。
  *
  * 场景链（驱动口径见各段注释）：
- *   ① 后台 subagent 不开 drawer：目标会话持 ≥ --background-subagents（30）条 subagent
- *      记录（session.subagents RPC 核对）而 renderer virtualPartitionCount === 0
- *      （惰性创建——未查看不 hydrate）→ VIRTUAL_BG_0；
- *   ② 依次点开 --open（20）个 subagent（托盘 tray-subagent-row 真实点击），每次点开经
- *      「分区键集合差分」登记 row → vid 映射；开后 virtualPartitionCount ≤ 12
+ *   ① 后台 subagent 不点开：目标会话持 ≥ --background-subagents（30）条 subagent 记录
+ *      （session.getSubagents RPC + 抽屉反查 store 双核对）而 renderer
+ *      virtualPartitionCount === 0（惰性创建——未查看不 hydrate）→ VIRTUAL_BG_0；
+ *   ② 依次经托盘 subagent widget 打开 --open（20）个 subagent（真实 UI 路径：托盘
+ *      widget 按钮 → 「已结束」分段 → 行点击 → 抽屉 subagent tab），每次点开经
+ *      「分区键集合差分」登记 slug → vid；上限断言 = 非查看态分区 ≤ 12
  *      （LRU_MAX_VIRTUAL_PARTITIONS）→ VIRTUAL_LE_12；
- *   ③ 查看中豁免：最后一个点开的 vid 保持 drawer 打开（getViewedVids 豁免源），其分区在
- *      驱逐压力下仍在 → VIEWED_EXEMPT；
- *   ④ 重开恢复：关闭 drawer（Escape）后被逐 vid 的分区键消失；再次点击对应行，分区键
- *      重现且消息自动拉回非空 → REOPEN_RESTORED。
+ *   ③ 查看中豁免：最后一个点开的 vid 保持 drawer 打开（getViewedVids 豁免源），其分区
+ *      在驱逐压力下仍在 → VIEWED_EXEMPT；
+ *   ④ 重开恢复：关闭 drawer 后被逐 vid 的分区键消失；再次经托盘行打开该 subagent，
+ *      分区键重现且消息自动拉回非空 → REOPEN_RESTORED。
+ *
+ * 交互面核实（2026-12-13 复跑，CDP 实测）：
+ *   - 消息流聚合卡（`process-aggregate` → `agg-tool-row`）点击打开的是 toolCall 详情抽屉
+ *     （ToolCallDetailPanel），**不创建 subagent 虚拟分区**；当前渲染形态下 agentgraph 块
+ *     一律收进过程段（SegmentToolRow 只有工具详情通道，SubagentRow 已不在对话流挂载链）。
+ *   - 虚拟分区的真实 UI 入口 = composer 托盘 subagent widget（扩展 setWidgetDual 推树）：
+ *     行声明 hostAction {kind:'drawer', tabId:'subagent', params:{recordId}} → 宿主
+ *     openDrawerTab → core openSubagent → SubagentTab fetchAndInject（虚拟分区惰性创建）。
+ *   - 托盘 widget 可见性前置：pi 进程存活（session_start 推送）+ 扩展侧 RecordStore 能从
+ *     子会话 identity entry 重建记录（seed 脚本已按 session-lifecycle 同形态写入）。
  *
  * 诊断口口径：pinia chat store 经 CDP evaluate 读取（单例即生产实例；getDiagnosticsCounts
  * / messages 键集合 / getMessages）；探针只注入临时代码，不改任何生产文件。
  *
- * 前置（调用方管理实例生命周期）：mock-http 通道批量 subagent 已就绪（faux 不可达孙进程
- * ——30 条真实 subagent 记录由调用方按 verify-taiji mock-http 装配预置；记录不足 exit 3）；
- * 目标会话 drawer 从未打开过（virtualPartitionCount 恒 0 前提）；托盘 subagent 行在 DOM。
+ * 前置（调用方管理实例生命周期）：faux 装配实例 + 会话由 seed-subagent-session.mjs 预置
+ * （30 条 subagent 记录 + 子会话历史）；目标会话 drawer 从未打开过（virtualPartitionCount
+ * 恒 0 前提）。
  *
  * 预期 stdout 标记（逐字）：VIRTUAL_BG_0 + VIRTUAL_LE_12 + VIEWED_EXEMPT + REOPEN_RESTORED；
  * exit 0/1/3（3 = 拒绝弃测，--timeout 到期只弃测不杀任何进程）。
@@ -33,6 +44,7 @@ import {
   parseFlags,
   resolveDevInstance,
   sleep,
+  waitForSessionComplete,
 } from './lib/harness.mjs'
 
 const LRU_MAX_VIRTUAL_PARTITIONS = 12 // packages/core/src/domain/chat/lru.ts E6
@@ -61,72 +73,106 @@ function reject (reason) {
   process.exit(3)
 }
 
+// ── 页面侧注入源 ──────────────────────────────────────────────────────────────
 const GRAB_CHAT_STORE = `(() => {
   const app = document.querySelector('#app')?.__vue_app__
   const pinia = app?.config?.globalProperties?.$pinia
   const chat = pinia?._s?.get('chat')
   if (!chat) return null
   window.__probeChat = chat
-  const counts = typeof chat.getDiagnosticsCounts === 'function' ? chat.getDiagnosticsCounts() : null
+  window.__probePinia = pinia
   window.__probeReads = {
     snapshot: () => {
       const c = typeof chat.getDiagnosticsCounts === 'function' ? chat.getDiagnosticsCounts() : null
       return {
         virtualPartitionCount: c ? c.virtualPartitionCount : null,
         subKeys: [...chat.messages.keys()].filter((k) => String(k).startsWith('subagent:')),
+        activeDrawerVid: (() => {
+          const el = [...document.querySelectorAll('[data-testid="drawer-subagent-tab-item"]')].find((e) => e.getAttribute('data-active') === 'true')
+          return el ? el.getAttribute('data-vid') : null
+        })(),
       }
     },
     messagesOf: (key) => (typeof chat.getMessages === 'function' ? chat.getMessages(key).length : null),
   }
-  return { hasDiagnostics: !!counts, virtualPartitionCount: counts ? counts.virtualPartitionCount : null }
+  return { hasDiagnostics: typeof chat.getDiagnosticsCounts === 'function', virtualPartitionCount: (typeof chat.getDiagnosticsCounts === 'function' ? chat.getDiagnosticsCounts()?.virtualPartitionCount : null) ?? null, subKeys: [...chat.messages.keys()].filter((k) => String(k).startsWith('subagent:')) }
 })()`
 
-/** subagent 行集合（对话流 trace 块行，行序 = 点开序的唯一锚；行数不足即前置缺失）。
- *  [HISTORICAL] 原写 tray-subagent-row（托盘行）——该 testid 全仓无生产者，真实锚点 =
- *  MessageStream 内 subagent_start 块行（SubagentRow.vue 根）。 */
-const READ_TRAY_ROWS = `(() => {
-  const rows = [...document.querySelectorAll('[data-testid="subagent-block"]')]
-  return { panelPresent: rows.length > 0, rowCount: rows.length }
+/** 托盘 subagent widget 是否已在 view-host store（扩展推树；pi 存活 + 记录非空的产物）。 */
+const HAS_TRAY_WIDGET = `(() => {
+  const prov = document.querySelector('#app')?.__vue_app__?._context?.provides
+  const key = prov ? Reflect.ownKeys(prov).find((k) => String(k) === 'Symbol(view-host-source)') : undefined
+  const src = key ? prov[key] : null
+  if (!src) return null
+  const sid = window.__probeSid
+  const ids = src.getViewIds(sid) ?? []
+  const entry = src.getView(sid, 'subagent')
+  return { ids, hasWidget: entry !== undefined && entry.placement === 'composer.tray' }
 })()`
+
+/** 托盘 widget 面板是否打开；打开后确保「已结束」分段在场（有行即已切换）。 */
+const OPEN_TRAY_PANEL = `(() => {
+  const panel = document.querySelector('[data-testid="tray-widget-panel"]')
+  if (panel) return { open: true, rows: document.querySelectorAll('[data-testid="gui-list-tree-action-0"]').length }
+  const btn = document.querySelector('[data-testid="tray-widget-button"]')
+  if (!btn) return { open: false, rows: 0, missing: true }
+  btn.click()
+  return { open: true, rows: 0 }
+})()`
+
+/** 点「已结束 N」分段（进行中分段恒空，行只在已结束分段）。 */
+const SELECT_ENDED_TAB = `(() => {
+  const tabs = [...document.querySelectorAll('[data-testid="gui-tab-bar"] .tab-bar__tab')]
+  const hit = tabs.find((t) => (t.textContent || '').includes('已结束'))
+  if (hit) hit.click()
+  return tabs.map((t) => (t.textContent || '').trim())
+})()`
+
+/** 按 slug 点行（行文案 = agent 主名 + slug 副文本 + 状态胶囊；slug 唯一）。 */
+function clickTrayRowExpr (slug) {
+  return `(() => {
+    const rows = [...document.querySelectorAll('[data-testid="gui-list-tree-action-0"]')]
+    const hit = rows.find((r) => (r.textContent || '').includes(${JSON.stringify(slug)}))
+    if (!hit) return { clicked: false, rowCount: rows.length }
+    hit.click()
+    return { clicked: true, rowCount: rows.length }
+  })()`
+}
 
 async function readSnapshot (cdp) {
   return evaluatePage(cdp, 'window.__probeReads.snapshot()')
 }
 
-/** 打开 slug 匹配的 subagent 行（对话流 trace 块 subagent-block 行 = 真实点击锚点；
- *  探针原写的 tray-subagent-row testid 全仓不存在——子代理记录的打开入口是对话流行，
- *  packages/ui/src/features/chat/SubagentRow.vue 根节点）。行不在视口时节流向上滚动
- *  （虚拟化只挂视口行，30 行不可能同时挂载）；点击后等新 subagent 分区键出现（惰性
- *  创建的 GUI 事实）；返回该行 vid 键。 */
-async function openRow (cdp, slug, knownKeys, deadline) {
-  let lastScroll = 0
+/** 确保托盘面板打开 + 已结束分段有行；返回行数（0 = 面板结构漂移）。 */
+async function ensureTrayRows (cdp, deadline) {
   for (;;) {
-    const clicked = await evaluatePage(cdp, `(() => {
-      const rows = [...document.querySelectorAll('[data-testid="subagent-block"]')]
-      const hit = rows.find((r) => (r.textContent || '').includes(${JSON.stringify('slug-PLACEHOLDER')}))
-      if (!hit) return 'missing'
-      hit.click()
-      return 'clicked'
-    })()`.replace(JSON.stringify('slug-PLACEHOLDER'), JSON.stringify(slug))).catch(() => 'error')
-    if (clicked === 'clicked') break
+    const opened = await evaluatePage(cdp, OPEN_TRAY_PANEL).catch(() => null)
+    if (opened?.missing) return 0
+    if ((opened?.rows ?? 0) > 0) return opened.rows
+    await evaluatePage(cdp, SELECT_ENDED_TAB).catch(() => {})
+    await sleep(300)
+    const rows = await evaluatePage(cdp, `document.querySelectorAll('[data-testid="gui-list-tree-action-0"]').length`).catch(() => 0)
+    if ((rows ?? 0) > 0) return rows
+    if (Date.now() > deadline) return 0
+    await sleep(300)
+  }
+}
+
+/** 点开 slug 对应托盘行 → 等新 subagent 分区键出现（惰性创建 = GUI 事实）→ 返回 vid。 */
+async function openSubagentViaTray (cdp, slug, knownKeys, deadline) {
+  for (;;) {
+    const rows = await ensureTrayRows(cdp, deadline)
+    if (rows === 0) return null
+    const res = await evaluatePage(cdp, clickTrayRowExpr(slug)).catch(() => null)
+    if (res?.clicked) break
     if (Date.now() > deadline) return null
-    // 未挂载 = 滚出视口：向上滚一屏让更早的行挂载（行在历史尾部，序号小者在上）
-    if (Date.now() - lastScroll > 800) {
-      await evaluatePage(cdp, `(() => {
-        const sc = document.querySelector('.message-stream')
-        if (!sc) return false
-        sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight * 0.7)
-        return sc.scrollTop
-      })()`).catch(() => {})
-      lastScroll = Date.now()
-    }
     await sleep(400)
   }
   while (Date.now() < deadline) {
     const snap = await readSnapshot(cdp)
     if (!snap) return null
     const added = snap.subKeys.filter((k) => !knownKeys.has(k))
-    if (added.length > 0) return { key: added[0], keys: snap.subKeys, count: snap.virtualPartitionCount }
+    if (added.length > 0) return added[0]
     await sleep(300)
   }
   return null
@@ -183,6 +229,7 @@ async function main () {
   if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
     reject(`GUI 未在目标 session ${sid}（label="${label}"）`)
   }
+  await evaluatePage(cdp, `window.__probeSid = ${JSON.stringify(sid)}; true`)
 
   const grabbed = await evaluatePage(cdp, GRAB_CHAT_STORE)
   if (!grabbed || !grabbed.hasDiagnostics) {
@@ -197,22 +244,53 @@ async function main () {
   const terminal = records.filter((r) => TERMINAL_STATUSES.has(String(r?.status ?? '')))
   console.log(`[probe] subagent records total=${records.length} terminal=${terminal.length}`)
   if (terminal.length < minSubagents) {
-    reject(`收束 subagent 记录不足：${terminal.length} < ${minSubagents}——前置缺失：调用方按 verify-taiji mock-http 装配批量 subagent`)
+    reject(`收束 subagent 记录不足：${terminal.length} < ${minSubagents}——前置缺失：会话未按 seed-subagent-session.mjs 预置`)
   }
+
+  // ② 托盘 widget 可见性前置：pi 进程存活（session_start 推树）+ 扩展侧记录从
+  //    子会话 identity entry 重建。缺 widget 时补一回合（faux 短步）触发 session_start。
+  let widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
+  if (!widget?.hasWidget) {
+    console.log('[probe] 托盘 widget 不在场（pi 未 spawn / 记录未重建）——补一回合触发 session_start')
+    try { await rt.call('delivery.submit', { sessionId: sid, content: 't14 widget warmup', clientUuid: `u-${crypto.randomUUID()}` }, 30_000) }
+    catch (e) { reject(`预热回合提交失败：${e.message}`) }
+    const done = await waitForSessionComplete(rt, sid, Math.min(90_000, remaining()))
+    if (!done) reject('预热回合未在预算内收尾——faux 前置缺失')
+    const deadline = Date.now() + Math.min(20_000, remaining())
+    while (Date.now() < deadline) {
+      widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
+      if (widget?.hasWidget) break
+      await sleep(500)
+    }
+    if (!widget?.hasWidget) reject(`托盘 subagent widget 未出现（viewIds=${JSON.stringify(widget?.ids ?? [])}）——扩展推树前置缺失`)
+  }
+
+  // ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentRecordLookup
+  //    读 renderer subagent store；store 分区为空时导航落默认空 tab（不写选中态、不建分区）。
+  //    正常态由 sidebar 切换触发 loadSubagents；此处显式补一次并校验（幂等读）。
+  const storeCount = await evaluatePage(cdp, `(async () => {
+    const sub = window.__probePinia?._s?.get('subagent')
+    if (!sub) return -1
+    if ((sub.getRecordsBySession(${JSON.stringify(sid)}) || []).length === 0) {
+      try { await sub.loadSubagents(${JSON.stringify(sid)}) } catch { return -2 }
+    }
+    return (sub.getRecordsBySession(${JSON.stringify(sid)}) || []).length
+  })()`)
+  if (!(storeCount >= minSubagents)) {
+    reject(`renderer subagent store 记录不足：${storeCount} < ${minSubagents}——抽屉 recordId 反查前置缺失`)
+  }
+  console.log(`[probe] renderer subagent store records=${storeCount}, tray widget ready`)
 
   const baseline = await readSnapshot(cdp)
   if (!baseline) reject('chat store 读数丢失')
 
   let ok = true
   if (baseline.virtualPartitionCount === 0) console.log('VIRTUAL_BG_0')
-  else { console.log(`VIRTUAL_BG_FAIL virtualPartitionCount=${baseline.virtualPartitionCount}（实例非干净态：drawer 曾被打开）`); ok = false }
+  else { console.log(`VIRTUAL_BG_FAIL virtualPartitionCount=${baseline.virtualPartitionCount} keys=${baseline.subKeys.slice(0, 3).join(',')}（实例非干净态：drawer 曾被打开）`); ok = false }
 
-  // ② 依次点开 n 个（对话流行真实点击；slug 序号从大到小 = 视口内从下往上，滚动向上逐个
-  //    挂载；row→vid 由键差分登记）。slug 形态由种子会话固定（t14-sub-<i>），与行文案互为锚点。
-  const tray = await evaluatePage(cdp, READ_TRAY_ROWS)
-  if (!tray?.panelPresent || tray.rowCount < 1) {
-    reject(`subagent 行不足：rows=${tray?.rowCount}——前置缺失或锚点漂移（预置会话尾部应有派发块行）`)
-  }
+  // ④ 依次点开 n 个（托盘行真实点击）。slug 形态由种子会话固定（t14-sub-<i>），
+  //    从最新（序号最大）向下取，与托盘排序一致。每次点开后 drawer 保持打开（下一点开
+  //    切换二级 tab），最后一行即查看态豁免对象。
   const knownKeys = new Set(baseline.subKeys)
   const rowVids = [] // [{slug, key}]
   const deadline = Date.now() + remaining()
@@ -220,56 +298,59 @@ async function main () {
   for (let i = 0; i < openCount; i++) {
     if (Date.now() > deadline) reject(`点开第 ${i} 行前超时——弃测`)
     const slug = `t14-sub-${minSubagents - 1 - i}`
-    const opened = await openRow(cdp, slug, knownKeys, deadline)
-    if (!opened) reject(`点开 ${slug} 后未见新 subagent 分区（惰性创建未触发或键形态漂移）——拒测`)
-    knownKeys.add(opened.key)
-    rowVids.push({ slug, key: opened.key })
-    lastViewed = opened.key
-    // 最后一行保持 drawer 打开：上限/豁免断言取「最大压力时刻 + 活跃 viewed 态」事实
-    if (i < openCount - 1) {
-      await evaluatePage(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`).catch(() => {})
-    }
-    console.log(`[probe] opened ${slug} -> ${opened.key} (virtualPartitionCount=${opened.count})`)
+    const key = await openSubagentViaTray(cdp, slug, knownKeys, Math.min(deadline, Date.now() + 30_000))
+    if (!key) reject(`点开 ${slug} 后未见新 subagent 分区（托盘行缺失 / 导航未生效 / 键形态漂移）——拒测`)
+    knownKeys.add(key)
+    rowVids.push({ slug, key })
+    lastViewed = key
+    console.log(`[probe] opened ${slug} -> ${key} (virtualPartitionCount=${(await readSnapshot(cdp))?.virtualPartitionCount})`)
   }
-  // ③ 查看中豁免：最后点开的 vid drawer 保持打开（getViewedVids 豁免源）；上限断言
-  //    同一刻取数（第 20 次点开触发的驱逐波 + 活跃 viewed 态 = 最大压力时刻）
+
+  // ⑤ 查看中豁免 + 上限（同一刻取数 = 最大压力时刻 + 活跃 viewed 态）：
+  //    预算判定 = 非查看态分区 ≤ 12（viewed 豁免恒占 1 个槽位，与 T8 主分区预算
+  //    裁决同口径：mainPartitionCount − 豁免常驻 ≤ 8）。
   if (lastViewed) {
     const viewedSnap = await readSnapshot(cdp)
-    const capped = viewedSnap?.virtualPartitionCount ?? -1
+    const total = viewedSnap?.virtualPartitionCount ?? -1
+    const exempt = viewedSnap?.activeDrawerVid === lastViewed ? 1 : 0
+    const evictable = total >= 0 ? total - exempt : -1
     if (viewedSnap?.subKeys.includes(lastViewed)) {
       console.log(`VIEWED_EXEMPT ${lastViewed}`)
     } else { console.log(`VIEWED_EXEMPT_FAIL viewed partition evicted while open: ${lastViewed}`); ok = false }
-    if (capped >= 0 && capped <= LRU_MAX_VIRTUAL_PARTITIONS) {
-      console.log(`VIRTUAL_LE_12 virtualPartitionCount=${capped}`)
-    } else { console.log(`VIRTUAL_LE_FAIL virtualPartitionCount=${capped} > ${LRU_MAX_VIRTUAL_PARTITIONS}`); ok = false }
+    if (evictable >= 0 && evictable <= LRU_MAX_VIRTUAL_PARTITIONS) {
+      console.log(`VIRTUAL_LE_12 virtual=${total} evictable=${evictable} viewed=${exempt}`)
+    } else { console.log(`VIRTUAL_LE_FAIL virtual=${total} evictable=${evictable} > ${LRU_MAX_VIRTUAL_PARTITIONS}`); ok = false }
   } else { console.log('VIEWED_EXEMPT_FAIL no viewed vid'); ok = false }
 
-  // ④ 重开恢复：关 drawer → 找被逐 vid → 重开 → 分区重现 + 消息拉回
-  await evaluatePage(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`).catch(() => {})
-  await sleep(1200)
+  // ⑥ 重开恢复：关 drawer → 找被逐 vid → 经托盘行重开 → 分区重现 + 消息拉回
+  await evaluatePage(cdp, `(() => { const b = document.querySelector('[data-testid="drawer-close"]'); if (b) b.click(); return true })()`).catch(() => {})
+  await sleep(800)
   const closedSnap = await readSnapshot(cdp)
+  if (!closedSnap) reject('关 drawer 后 chat store 读数丢失')
   const evictedEntry = rowVids.find((r) => !closedSnap.subKeys.includes(r.key))
   if (!evictedEntry) {
     reject('无被逐 vid 可重开（全部驻留与上限断言矛盾）——测量无效')
   }
-  const reopened = await openRow(cdp, evictedEntry.slug, new Set(closedSnap.subKeys), Date.now() + Math.min(60_000, remaining()))
+  const reopened = await openSubagentViaTray(cdp, evictedEntry.slug, new Set(closedSnap.subKeys), Date.now() + Math.min(60_000, remaining()))
   if (!reopened) reject(`重开 ${evictedEntry.slug} 未触发分区重建——恢复链未生效`)
   let restoredMsgs = -1
   {
     const restoreDeadline = Date.now() + Math.min(45_000, remaining())
     while (Date.now() < restoreDeadline) {
-      restoredMsgs = await evaluatePage(cdp, `window.__probeReads.messagesOf(${JSON.stringify(reopened.key)})`)
+      restoredMsgs = await evaluatePage(cdp, `window.__probeReads.messagesOf(${JSON.stringify(reopened)})`)
       if ((restoredMsgs ?? 0) > 0) break
       await sleep(500)
     }
   }
-  if ((restoredMsgs ?? 0) > 0) console.log(`REOPEN_RESTORED key=${reopened.key} messages=${restoredMsgs}`)
-  else { console.log(`REOPEN_RESTORED_FAIL key=${reopened.key} recreated but messages=0（自动拉取未发生）`); ok = false }
+  if ((restoredMsgs ?? 0) > 0) console.log(`REOPEN_RESTORED key=${reopened} messages=${restoredMsgs}`)
+  else { console.log(`REOPEN_RESTORED_FAIL key=${reopened} recreated but messages=0（自动拉取未发生）`); ok = false }
 
   cdp.close()
   rt.ws.close()
-  if (!ok) process.exit(1)
-  console.log(`RESULT virtual-partition-lru PASS opened=${openCount} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  // PASS/FAIL 都显式收场：残留句柄会让 Node 在判定输出后继续挂住（验收 runner 等的是
+  // 退出码而不是 stdout 行，挂住即无法结算）。
+  console.log(`RESULT virtual-partition-lru ${ok ? 'PASS' : 'FAIL'} opened=${openCount} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  process.exit(ok ? 0 : 1)
 }
 
 main().catch((e) => { console.error(`[probe] ${e.stack ?? e.message}`); process.exit(1) })

@@ -9,10 +9,14 @@
  *
  * 设计边界（ADR-0190 / 启动期一次性事实扫描）：
  * - 单次启动扫描，零重试零定时器零轮询——本次失败的 dump 下次启动仍会被幂等回填
- *   （已回填文件名从 journal 读集合跳过，append 前先查）；不做任何时间窗判断；
+ *   （已回填文件名从 journal 全段读集合跳过，append 前先查）；不做任何时间窗判断；
  * - 解析失败只 warn 不抛：回填是崩溃取证旁路，任何失败不得阻断启动（调用方 try/catch
- *   兜底 + 本模块逐文件逐 key 零抛错）；「不知道 ≠ 没打点」：注解缺席的 dump 也回填
- *   仅含 file 的摘要行（dump 本体仍是归因权威）；
+ *   兜底 + 本模块逐文件逐 key 零抛错）；「不知道 ≠ 没打点」：读成功但注解缺席的 dump
+ *   也回填仅含 file 的摘要行（dump 本体仍是归因权威）；读失败（目录占位 / 权限 / IO）
+ *   的条目是「不知道是不是 dump」，直接跳过不产行——伪造崩溃记录比漏记更有害；
+ * - 回执与落盘事实对齐：journal writer 的 append 是 fire-and-forget void，写失败内部
+ *   best-effort 吞掉，故「写成功」以写后回读（minidumpSummary.file 在 journal 任一段
+ *   在场）为准，不在调用侧数 append 次数（见 MinidumpBackfillResult）；
  * - 单文件只扫头 SCAN_WINDOW_BYTES（2MB）：Crashpad info stream 位于文件头部区，
  *   防 MB 级 dump 整文件读入内存（fs ops readHead 语义）。
  *
@@ -37,11 +41,33 @@ const ASCII_EQUALS = 0x3d
 /** 单文件扫描窗口（Crashpad 注解区在文件头；2MB 上限防读爆）。 */
 const SCAN_WINDOW_BYTES = SCAN_WINDOW_MB * BYTES_PER_KB * BYTES_PER_KB
 
-/** 注解单值字节上限（pid/ptype/location 远小于此；栈注解超长时截 240 后仍在此界内）。 */
+/** 注解单值字节上限（pid/ptype/location 远小于此；超长值按下方各自字符帽截断后落盘）。 */
 const MAX_VALUE_BYTES = MAX_VALUE_KB * BYTES_PER_KB
 
 /** v8-oom-stack 只留头部摘要（完整栈在 dump 本体，条目清单行不吞 MB 级文本）。 */
 export const V8_OOM_STACK_HEAD_MAX_CHARS = 240
+
+/**
+ * v8-oom-location 截断上限：Blink V8 OOM handler 写的是单行崩点描述
+ * （`Reached heap limit Allocation failed - JavaScript heap out of memory` 级长度，
+ * 实测真 dump < 120 字符）；512 留 4× 余量容纳地址/size 细节，同时把条目行压在小 KB 级。
+ * 该字段随条目清单进 D2 统计与诊断导出，不设帽时单个 64KB 注解就能撑成巨行
+ * （与 v8-oom-stack 的 240 帽同族：条目清单是摘要，全文在 dump 本体）。
+ */
+export const V8_OOM_LOCATION_MAX_CHARS = 512
+
+/**
+ * ptype 截断上限：Crashpad ptype 是进程类型短标签（browser / renderer /
+ * gpu-process / utility / ppapi / crasher 等，最长 < 20 字符）；64 覆盖带前后缀的
+ * 变体形态并把伪造超长值压回标签量级（该值直接进 minidumpSummary.ptype 与 layer 派生）。
+ */
+export const PTYPE_MAX_CHARS = 64
+
+/**
+ * journal 轮转段后缀（顺序 = 从新到旧）：与 crash-journal.ts rotate 的级联段位
+ * （主文件 + `.1` + `.2`）一一对应，任一侧增删段位须同步本常量。
+ */
+const JOURNAL_SEGMENT_SUFFIXES = ['', '.1', '.2'] as const
 
 /** fs 操作注入面（backfill 全部磁盘触点的闭合集合；realFs 生产实现 + 测试 fake fs 双消费方）。 */
 export interface MinidumpBackfillFsOps { // oe-exempt:20261213:framework:fs 注入契约——测试侧 fake fs 是真实第二消费方，非投机抽象
@@ -110,13 +136,29 @@ export function parseMinidumpAnnotations(buf: Buffer): Omit<MinidumpSummary, 'fi
     if (target.field === 'pid') {
       const pid = Number.parseInt(value, 10)
       if (Number.isSafeInteger(pid) && pid > 0) out.pid = pid
-    } else if (target.field === 'v8OomStackHead') {
-      out.v8OomStackHead = value.slice(0, V8_OOM_STACK_HEAD_MAX_CHARS)
     } else {
-      out[target.field] = value
+      out[target.field] = truncateAnnotationValue(target.field, value)
     }
   }
   return out
+}
+
+/**
+ * 字符串注解逐字段字符帽（所有进条目清单的注解值都有上界：journal 单行是摘要形态，
+ * 完整取证在 dump 本体——字段间策略不对称会让超长值原样落成巨行）。
+ */
+function truncateAnnotationValue(
+  field: Exclude<MinidumpSummaryField, 'pid'>,
+  value: string,
+): string {
+  switch (field) {
+    case 'ptype':
+      return value.slice(0, PTYPE_MAX_CHARS)
+    case 'v8OomLocation':
+      return value.slice(0, V8_OOM_LOCATION_MAX_CHARS)
+    case 'v8OomStackHead':
+      return value.slice(0, V8_OOM_STACK_HEAD_MAX_CHARS)
+  }
 }
 
 type MinidumpSummaryField = Exclude<keyof MinidumpSummary, 'file'>
@@ -182,37 +224,65 @@ function extractTextKeyValue(window: Buffer, key: string): string | undefined {
 }
 
 /**
- * 启动回填：扫描 pendingDir 下 .dmp，跳过 journal 已回填文件名（幂等），逐个解析
- * 注解并 append `event=crash` 摘要行。返回本次新回填（append）条数。
- *
- * 零抛错契约：目录不存在 / 扫描失败 / 单文件读失败都不抛（扫描级失败 warn 后返回 0）。
+ * 回填回执（与落盘事实对齐）。三个计数互斥且覆盖全部候选 dump：
+ * appended + skipped + failed + 幂等跳过数 = pending 下 .dmp 条目总数。
  */
-export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): number {
+export type MinidumpBackfillResult = {
+  /** 已 append 且写后回读在 journal 任一段命中 minidumpSummary.file 的条数（真落盘）。 */
+  appended: number
+  /** 读取失败被跳过的条目数（EISDIR 目录 / EACCES / IO——不产伪造崩溃行）。 */
+  skipped: number
+  /** 已调用 append 但回读命中不到的条数（journal 不可写 / crashes 目录被占位 / 磁盘故障）。 */
+  failed: number
+}
+
+/** 空回执（无候选 dump / 扫描级失败共用：零 append 零跳过零失败）。 */
+function zeroBackfillResult(): MinidumpBackfillResult {
+  return { appended: 0, skipped: 0, failed: 0 }
+}
+
+/**
+ * 启动回填：扫描 pendingDir 下 .dmp，跳过 journal 已回填文件名（幂等），逐个解析
+ * 注解并 append `event=crash` 摘要行，返回 appended / skipped / failed 回执。
+ *
+ * 零抛错契约：目录不存在 / 扫描失败 / 单文件读失败都不抛（扫描级失败 warn 后空回执）。
+ * 写成功判定 = 写后回读（append 契约是 fire-and-forget void，吞错的写失败只有回读能看见）。
+ */
+export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): MinidumpBackfillResult {
   const fs = opts.fs ?? realFs
   const logger = opts.logger
   let dumpNames: string[]
   try {
-    if (!fs.existsSync(opts.pendingDir)) return 0
+    if (!fs.existsSync(opts.pendingDir)) return zeroBackfillResult()
     dumpNames = fs.readdirSync(opts.pendingDir).filter((name) => name.endsWith('.dmp'))
   } catch (err) {
     logger?.warn(`[minidump-backfill] scan failed: ${messageOf(err)}`)
-    return 0
+    return zeroBackfillResult()
   }
-  if (dumpNames.length === 0) return 0
+  if (dumpNames.length === 0) return zeroBackfillResult()
   const alreadyBackfilled = readBackfilledDumpNames(fs, opts.journalPath)
-  let appended = 0
+  let skipped = 0
+  const appendAttempts: string[] = []
   for (const name of dumpNames) {
     if (alreadyBackfilled.has(name)) continue
-    let annotations: Omit<MinidumpSummary, 'file'> = {}
+    let annotations: Omit<MinidumpSummary, 'file'>
     try {
       annotations = parseMinidumpAnnotations(fs.readHead(join(opts.pendingDir, name), SCAN_WINDOW_BYTES))
     } catch (err) {
-      logger?.warn(`[minidump-backfill] read failed: ${name}: ${messageOf(err)}`)
+      // 读失败 = 无法证明这是可读 dump（目录占位 EISDIR / 权限 / IO）：跳过且不 append。
+      // 只有「读成功但注解缺席」才是真实 dump 的 file-only 摘要行（不知道 ≠ 没打点），
+      // 把读失败也当空注解会凭空制造崩溃记录。
+      logger?.warn(`[minidump-backfill] read failed, entry skipped: ${name}: ${messageOf(err)}`)
+      skipped += 1
+      continue
     }
     // ptype=browser 是 main 自身崩溃（renderer 崩溃行由 render-process-gone 写）；
     // 其余（renderer/gpu-process 等）归 renderer 层；注解缺席保守归 renderer。
     const layer: 'main' | 'renderer' = annotations.ptype === 'browser' ? 'main' : 'renderer'
-    const reason = annotations.v8OomLocation ? 'oom' : (annotations.ptype ?? 'minidump')
+    // reason 是归因原因闭集（登记 CRASH_JOURNAL_KNOWN_REASONS）：oom = V8 OOM 崩点注解
+    // 在场，minidump = 其余二进制崩溃。ptype 是进程类型维度，原值只进
+    // minidumpSummary.ptype（layer 已由其派生），不塞进 reason 污染归因统计。
+    const reason = annotations.v8OomLocation ? 'oom' : 'minidump'
     opts.journal.append({
       layer,
       event: 'crash',
@@ -222,39 +292,50 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): number
         ...annotations,
       },
     })
-    appended += 1
+    appendAttempts.push(name)
   }
-  return appended
+  if (appendAttempts.length === 0) return { appended: 0, skipped, failed: 0 }
+  // 写后回读校验（ADR-0097 拉为主）：append 无返回值，写失败被 writer best-effort 吞掉；
+  // 只有「file 在 journal 任一段在场」才算真落盘，回执不得与磁盘事实相反。
+  const persisted = readBackfilledDumpNames(fs, opts.journalPath)
+  const appended = appendAttempts.filter((name) => persisted.has(name)).length
+  return { appended, skipped, failed: appendAttempts.length - appended }
 }
 
 /**
- * journal 已回填文件名集合（幂等跳过依据）。journal 缺失 = 空集（首启全量回填）；
- * 单行损坏跳过（崩溃瞬间断行合法，JSONL 容忍）；读取失败按空集降级——最坏代价是
- * 重复 append 一行，本次 append 行自带 minidumpSummary.file，下次启动恢复幂等。
+ * journal 已回填文件名集合（幂等跳过依据）。按轮转段序读全三段（主文件 + `.1` + `.2`）：
+ * 只读主文件时，任一轮转都会把旧段的 minidumpSummary.file 记录搬出读面，而 pending
+ * 目录里的 dump 无删除/标记通道 → 每轮轮转都把存量 dump 重放一遍（行数增长又加速
+ * 下次轮转，正反馈）。journal 缺失 = 空集（首启全量回填）；单行损坏跳过（崩溃瞬间
+ * 断行合法，JSONL 容忍）；单段读取失败只丢该段——最坏代价是重放一条，本次 append 行
+ * 自带 minidumpSummary.file，下次启动恢复幂等。
  */
 function readBackfilledDumpNames(fs: MinidumpBackfillFsOps, journalPath: string): Set<string> {
   const names = new Set<string>()
-  let text: string
-  try {
-    if (!fs.existsSync(journalPath)) return names
-    text = fs.readText(journalPath)
-  } catch {
-    return names
-  }
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) continue
-    let parsed: unknown
+  for (const suffix of JOURNAL_SEGMENT_SUFFIXES) {
+    const segmentPath = journalPath + suffix
+    let text: string
     try {
-      parsed = JSON.parse(trimmed)
+      if (!fs.existsSync(segmentPath)) continue
+      text = fs.readText(segmentPath)
     } catch {
       continue
     }
-    if (typeof parsed !== 'object' || parsed === null) continue
-    const summary = (parsed as { minidumpSummary?: unknown }).minidumpSummary
-    if (typeof summary !== 'object' || summary === null) continue
-    const file = (summary as { file?: unknown }).file
-    if (typeof file === 'string' && file.length > 0) names.add(file)
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.length === 0) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(trimmed)
+      } catch {
+        continue
+      }
+      if (typeof parsed !== 'object' || parsed === null) continue
+      const summary = (parsed as { minidumpSummary?: unknown }).minidumpSummary
+      if (typeof summary !== 'object' || summary === null) continue
+      const file = (summary as { file?: unknown }).file
+      if (typeof file === 'string' && file.length > 0) names.add(file)
+    }
   }
   return names
 }

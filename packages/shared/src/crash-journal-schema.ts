@@ -125,6 +125,10 @@ export const CRASH_JOURNAL_KNOWN_REASONS = [
   'destroy-chain-step-failed',
   // checkpoint 持续写失败达连续阈值（runtime-checkpoint.ts，code-harden RT-4#6）
   'checkpoint-write-failed',
+  // minidump 启动回填（diagnostics/minidump-backfill.ts）：二进制 dump 无 V8 OOM 崩点注解
+  // 时的归因值——「这是一次 minidump 形态的崩溃，具体崩点在 dump 本体」。进程类型（ptype）
+  // 不是 reason 维度：它进 minidumpSummary.ptype，layer 由其派生。
+  'minidump',
 ] as const satisfies readonly CrashJournalReason[]
 
 /**
@@ -162,11 +166,11 @@ export interface CrashJournalSystemReport {
 export type MinidumpSummary = {
   /** .dmp 文件名（pending 目录内文件名，不含路径——目录由 crashDumps 配置动态推导）。 */
   file: string
-  /** Crashpad ptype 注解（进程类型：renderer / browser / gpu-process…）；注解缺席省略。 */
+  /** Crashpad ptype 注解（进程类型：renderer / browser / gpu-process…，≤64 字符）；注解缺席省略。 */
   ptype?: string
   /** 崩溃进程 OS pid（Crashpad pid 注解）；缺席 / 非正整数省略。 */
   pid?: number
-  /** Blink V8 OOM handler 写入的崩点描述（v8-oom-location crash key）；缺席省略。 */
+  /** Blink V8 OOM handler 写入的崩点描述（v8-oom-location crash key，≤512 字符）；缺席省略。 */
   v8OomLocation?: string
   /** v8-oom-stack 注解头部截断（≤240 字符，栈摘要取证，完整栈在 dump 本体）；缺席省略。 */
   v8OomStackHead?: string

@@ -27,6 +27,7 @@ import {
   invalidateSubscription,
   resetSubscriptionStates,
   getSubscriptionState,
+  isSubscribeReplaying,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
 import { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
@@ -1036,6 +1037,14 @@ function handleSessionFrame(
 ): void {
   switch (msg.type) {
     case 'session.snapshot': {
+      // [prune P-01-2] light 档位不接收快照帧：E7 语义是「只订状态/生命周期帧，不拉消息
+      // 快照与 entries」——但 runtime tail-reader 的 pushSnapshot 是 transient 广播，不区分
+      // 订阅档位，若照常应用会（① 冷会话被全量 hydrate 建分区（T8 失守），② applyFileLogSnapshot
+      // 末尾 lruTouch 把冷会话刷成最新 recency，反而驱逐真实使用中的会话）。
+      // 放行判据 = 订阅 reply 的同步回放窗（light→full 升级的落库通道必须放行）。
+      if (getSubscriptionState(sid)?.snapshotMode === 'light' && !isSubscribeReplaying()) {
+        break
+      }
       chat.applyMessageEvent(sid, msg)
       break
     }

@@ -115,9 +115,9 @@ describe('E7 轻量订阅补完：light 档位 message.* 帧不入 chat store', 
     expect(f.subscribeRpc.mock.calls[0]).toEqual(['s-light', undefined, undefined, { includeSnapshot: false }])
     expect(getSubscriptionState('s-light')?.snapshotMode).toBe('light')
 
-    f.dispatch('s-light', { type: 'message.message_start', payload: { sessionId: 's-light', messageId: 'm1' } } as ServerMessageUnion)
-    f.dispatch('s-light', { type: 'message.delta', payload: { sessionId: 's-light', messageId: 'm1', delta: 'hello' } } as ServerMessageUnion)
-    f.dispatch('s-light', { type: 'message.complete', payload: { sessionId: 's-light', messageId: 'm1' } } as ServerMessageUnion)
+    f.dispatch('s-light', { type: 'message.message_start', payload: { sessionId: 's-light', messageId: 'm1' } } as unknown as ServerMessageUnion)
+    f.dispatch('s-light', { type: 'message.delta', payload: { sessionId: 's-light', messageId: 'm1', delta: 'hello' } } as unknown as ServerMessageUnion)
+    f.dispatch('s-light', { type: 'message.complete', payload: { sessionId: 's-light', messageId: 'm1' } } as unknown as ServerMessageUnion)
 
     expect(f.chat.getMessages('s-light')).toHaveLength(0)
     expect(f.chat.messages.value.has('s-light')).toBe(false)

@@ -68,8 +68,25 @@ for (let i = 0; i < count; i++) {
   const subFile = path.join(subSessionsDir, `${iso(startedAt).replace(/[:.]/g, '-')}_${subPiSid}.jsonl`)
 
   // sub 会话 JSONL（user + assistant，drawer 打开拉取非空的保证）
+  // 首行 identity entry（customType='subagent-identity'）是 subagent-core 磁盘重建的唯一身份源
+  // （session-reconstructor.readIdentityHeader → detectIdentity）：缺它时扩展侧 RecordStore
+  // 看不见该 record（主 session 的 v2 条目面刻意只对 zcode 放开，pi entry-only 不重物化），
+  // 后果 = 托盘 subagent widget 投影为空、抽屉导航按 recordId 定位不可用。真实子进程由
+  // session-lifecycle 写同一形态（IDENTITY_CUSTOM_TYPE），本行逐字对齐其字段集。
+  const identity = {
+    id: saId,
+    agent: 'general-purpose',
+    mode: 'background',
+    task,
+    slug,
+    startedAt,
+    rootSessionId: sid,
+    depth: 0,
+  }
   const subLines = [
     JSON.stringify({ type: 'session', version: 3, id: subPiSid, timestamp: iso(startedAt), cwd }),
+    JSON.stringify({ type: 'model_change', id: rid(), parentId: null, timestamp: iso(startedAt), provider: 'faux', modelId: 'faux-1' }),
+    JSON.stringify({ type: 'custom', customType: 'subagent-identity', id: rid(), parentId: null, timestamp: iso(startedAt), data: identity }),
     JSON.stringify({ type: 'message', id: rid(), parentId: null, timestamp: iso(startedAt), message: { role: 'user', content: [{ type: 'text', text: task }], timestamp: startedAt } }),
     JSON.stringify({ type: 'message', id: rid(), parentId: null, timestamp: iso(endedAt), message: { role: 'assistant', content: [{ type: 'text', text: `T14_CANARY_${i}` }], timestamp: endedAt, stopReason: 'stop', usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, provider: 'faux', model: 'faux-1' } }),
   ]

@@ -4,7 +4,8 @@
  *
  * 场景链（全链一轮，驱动口径见各段注释）：
  *   ① 冷会话不建分区：runtime ws session.create 建 --cold-sessions（20）个会话（GUI 从未
- *      打开），renderer chat store partitionCount ≤ 1 → PARTITION_COLD_LE_1；
+ *      打开），renderer chat store 中无任何冷会话分区 → PARTITION_COLD_LE_1（判定口径 =
+ *      冷会话 sid ∩ 分区键为空；绝对 partitionCount 随实例残留分区浮动，只作附带读数）；
  *   ② streaming 豁免：目标会话流式期间（isGenerating 真值观察）GUI 切换 --switch（12）个
  *      空闲会话，目标分区不被逐 → STREAMING_EXEMPT；
  *   ③ 阈值驱逐：切换后「可驱逐分区 ≤ LRU_MAX_SESSIONS(8)」→ MAIN_PARTITION_BUDGET_OK
@@ -123,21 +124,41 @@ async function readBookkeeping (cdp, sid) {
   return evaluatePage(cdp, `window.__probeReads.bookkeeping(${JSON.stringify(sid)})`)
 }
 
-/** 侧栏按 label 点击切换（harness ensureGuiOnSessionViaLabel 同款 DOM 判据）。 */
-async function guiSwitchToSession (cdp, label, deadline) {
+/** 侧栏点击切换（DOM 事实判据；点击锚 = 行 data-session-id，label 只作回退）。
+ *
+ *  [HISTORICAL] 原实现只按 aria-label.includes(label) 找行——冷会话 label 是
+ *  `lru-cold-<ts>-<i>` 形态，`-1` 是 `-19` 的子串，DOM 首个匹配命中 -19 → 点击后激活
+ *  sid 与期望不符 → 确认循环耗到 deadline 并吞掉整段切换预算（2026-12-13 复跑实测：
+ *  压力段零订阅、mainPartitionCount=3）。会话行现在带 data-session-id，按 sid 精确
+ *  匹配是唯一稳定锚点；label 相等匹配仅作旧形态回退，禁用 includes 子串匹配。
+ *
+ *  找行进重试循环：冷建 N 会话后侧栏批量渲染有秒级尾延迟（2026-12-13 实测：建完即切
+ *  首次扫描行未挂载，秒后同行可寻——点击与确认各自轮询到 deadline，不靠固定 sleep）。 */
+async function guiSwitchToSession (cdp, sid, label, deadline) {
   const expr = `(() => {
     const anchors = [...document.querySelectorAll('[data-testid="default-project-anchor"], [data-testid^="project-anchor-"]')]
     for (const a of anchors) if (a.getAttribute('aria-expanded') === 'false') a.click()
     const rows = [...document.querySelectorAll('.session-item')]
-    const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(${JSON.stringify(label)}))
+    const bySid = rows.find((r) => r.getAttribute('data-session-id') === ${JSON.stringify(sid)})
+    const byLabel = rows.find((r) => (r.getAttribute('aria-label') || '') === ${JSON.stringify(label)})
+    const hit = bySid ?? byLabel ?? null
     if (hit) { hit.click(); return true }
     return false
   })()`
-  const clicked = await evaluatePage(cdp, expr)
+  let clicked = false
+  while (Date.now() < deadline) {
+    clicked = await evaluatePage(cdp, expr).catch(() => false)
+    if (clicked) break
+    await sleep(300)
+  }
   if (!clicked) return false
   while (Date.now() < deadline) {
-    const active = await evaluatePage(cdp, `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
-    if (active === label) return true
+    // 激活判据按 sid（label 会被 rename 类扩展改写，sid 恒稳）；label 相等作回退。
+    const state = await evaluatePage(cdp, `(() => ({
+      sid: document.querySelector('.session-item.text-neutral-fg[data-session-id]')?.getAttribute('data-session-id') ?? '',
+      label: (document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim(),
+    }))()`).catch(() => null)
+    if (state && (state.sid === sid || (label && state.label === label))) return true
     await sleep(300)
   }
   return false
@@ -206,6 +227,10 @@ async function main () {
   }
 
   // ① 冷会话：runtime RPC 建 N 个（GUI 从未打开），分区数不得增长
+  //  测量口径 = 冷会话 sid 是否出现在分区表（真断言）；绝对 partitionCount 是代理指标，
+  //  残留分区（上一次探针的目标会话驻留）会把代理指标抬到 2 而冷建实际零建分区
+  //  （2026-12-13 复跑实测：baseline=1 来自上一轮目标，coldSnap=2 → 旧断言假阴）。
+  const preColdKeys = new Set((await readSnapshot(cdp))?.keys ?? [])
   const created = []
   const ts = Date.now().toString(36)
   const repoRoot = path.resolve(repo)
@@ -234,7 +259,7 @@ async function main () {
   if (!switchTargetsOf(created, switchCount).includes(bookkeepingSession)) {
     reject('switch 数量 < 1，簿记会话不参与切换流程——调大 --switch')
   }
-  if (!(await guiSwitchToSession(cdp, bookkeepingSession.label, Date.now() + Math.min(20_000, remaining())))) {
+  if (!(await guiSwitchToSession(cdp, bookkeepingSession.id, bookkeepingSession.label, Date.now() + Math.min(20_000, remaining())))) {
     reject(`无法切到簿记会话 ${bookkeepingSession.label}——侧栏锚点漂移`)
   }
   const submitOutcome = await evaluatePage(cdp, GUI_SUBMIT)
@@ -258,7 +283,7 @@ async function main () {
   //    提交前先切回目标：簿记段已把 GUI 切到簿记会话，目标订阅随切换退订，message_start
   //    不再送达 renderer → turnInFlight 不置位 → isGenerating 恒 false（2026-12-13 实测）。
   //    切回目标让 renderer 重新订阅，提交后 message_start 送达置位，随后再开始切换压力。
-  if (!(await guiSwitchToSession(cdp, label, Date.now() + Math.min(20_000, remaining())))) {
+  if (!(await guiSwitchToSession(cdp, sid, label, Date.now() + Math.min(20_000, remaining())))) {
     reject(`无法切回目标会话 ${label}——流式订阅前置失败`)
   }
   // 队列预推进：响应脚本 step[0] 是短步（簿记会话的 composer 提交消费它后能在压力段内
@@ -289,7 +314,10 @@ async function main () {
   let generatingDuringPressure = true
   for (const t of switchTargets) {
     if (Date.now() > deadline) break
-    if (await guiSwitchToSession(cdp, t.label, deadline)) {
+    // 单目标独立预算：一个目标失败不吞掉其余目标的切换窗（原实现单次失败即耗尽整段预算，
+    // 2026-12-13 实测只剩 1 次尝试 → 零驱逐信号）。
+    const perTarget = Math.min(deadline, Date.now() + 25_000)
+    if (await guiSwitchToSession(cdp, t.id, t.label, perTarget)) {
       switched += 1
       const snap = await readSnapshot(cdp)
       if (snap && snap.isGeneratingTarget === false) generatingDuringPressure = false
@@ -311,8 +339,13 @@ async function main () {
   const unsubAfter = countLogLines(inst.dataDir, 'runtime', /\[bus-observe\] unsubscribe/)
 
   let ok = true
-  if (coldSnap.partitionCount <= 1) console.log('PARTITION_COLD_LE_1')
-  else { console.log(`PARTITION_COLD_FAIL partitions=${coldSnap.partitionCount}`); ok = false }
+  const coldPartitions = coldSnap.keys.filter((k) => created.some((c) => c.id === k))
+  if (coldPartitions.length === 0) {
+    console.log(`PARTITION_COLD_LE_1 partitions=${coldSnap.partitionCount} baseline=${preColdKeys.size} coldPartitions=0`)
+  } else {
+    console.log(`PARTITION_COLD_FAIL partitions=${coldSnap.partitionCount} coldPartitions=${coldPartitions.length} ${coldPartitions.slice(0, 3).join(',')}`)
+    ok = false
+  }
 
   // 预算判定 = 可驱逐分区 ≤ 8：mainPartitionCount 含 streaming 豁免常驻 1 个（豁免
   // 本身即本 case 正向断言，占用槽位不参与 LRU 预算——2026-12-13 裁决修订）。
@@ -344,8 +377,11 @@ async function main () {
 
   cdp.close()
   rt.ws.close()
-  if (!ok) process.exit(1)
-  console.log(`RESULT session-lru-closure PASS cold=${coldCount} switched=${switched} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  // PASS/FAIL 都显式收场：harness 的 ack pump / 未关尽的事件句柄会让 Node 在判定输出后
+  // 继续挂住（2026-12-13 复跑实测：RESULT PASS 后进程存活 3 分钟不退出）——验收 runner 等的是
+  // 退出码，不是 stdout 行，挂住即无法结算。
+  console.log(`RESULT session-lru-closure ${ok ? 'PASS' : 'FAIL'} cold=${coldCount} switched=${switched} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  process.exit(ok ? 0 : 1)
 }
 
 /** 切换目标 = 冷会话前 n 个（簿记会话 created[0] 必在其中）。 */

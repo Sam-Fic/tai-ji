@@ -40,6 +40,7 @@ import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, Sub
 import {
   seqGate,
   subscribeSession,
+  getSubscriptionState,
   setSubscriptionPorts,
   setWatermarkAckPort,
   reportAppliedWatermark,
@@ -232,7 +233,16 @@ function applySeqGap(sid: string, msg: ServerMessage): boolean {
   if (gate.reconcileFromSeq !== undefined) {
     // gap detected：回拉缺失段（fromSeq = reconcileFromSeq，排他下界覆盖全部缺失段）。
     // 当前消息仍 dispatch（gate 已返回 dispatch + 写入去重簿记）。
-    void subscribeSession(sid, gate.reconcileFromSeq)
+    //
+    // [prune P-01-1 / F-06-3] light 会话必须保持档位：不带 opts 时 requestedFull=true →
+    // ① 状态条目的 snapshotMode:'light' 被抹成 full（此后 message.* 不再轻量早退，
+    // ② reply 带 messages/pathVersion → replay 出 session.snapshot 把未打开会话全量
+    // hydrate 并建分区（T8「冷启 20 会话 partitionCount ≤ 1」被一次 gap 破功）。
+    // 轻量会话缺失的 seq 本来就是它主动丢弃的内容帧，带 includeSnapshot:false 时
+    // runtime reply 为空快照，reconcile 只推进基线不回内容——这正是要的形态。
+    const lightOpts =
+      getSubscriptionState(sid)?.snapshotMode === 'light' ? { includeSnapshot: false } : undefined
+    void subscribeSession(sid, gate.reconcileFromSeq, undefined, lightOpts)
   }
   return true
 }
@@ -470,17 +480,26 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
 const defaultPorts: TransportPorts = {
   pending: pendingApi,
   events: eventsApi,
-  subscribe: (sessionId, fromSeq, reason) =>
+  subscribe: (sessionId, fromSeq, reason, opts) =>
     import('../transport/api/domains/session').then((m) => {
       // [chat-log conflation-ack] 同一动态 import 顺带装配回水位端口（client.ack 的发送实现）——
       // 复用既有 import 而非新增一个：静态值使用会把 ws-client 拉进本模块静态图，破坏 renderer
       // api 层测试的 mock 拦截（[HISTORICAL] D9）。装配点选在首次 subscribe（连接建立后、任何
       // 记录流之前）；端口未就绪时回报 no-op，下一次水位前进补报（自愈，不猜不等）。
       setWatermarkAckPort((sid, watermark) => { m.ackWatermark(sid, watermark) })
-      return m.subscribe(sessionId, fromSeq, reason)
+      // opts 必须透传：light 档位（includeSnapshot:false）只经本参数到达 wire——
+      // 在此丢弃会让 runtime 按缺省 full 处理（T8 冷启 20 会话建满空分区）。
+      // opts 未传时保持 3 参调用（缺省路径 wire 字节不变的既有契约）。
+      return opts === undefined
+        ? m.subscribe(sessionId, fromSeq, reason)
+        : m.subscribe(sessionId, fromSeq, reason, opts)
     }),
-  subscribeByOrdinal: (sessionId, fromOrdinal, reason) =>
-    import('../transport/api/domains/session').then((m) => m.subscribeByOrdinal(sessionId, fromOrdinal, reason)),
+  subscribeByOrdinal: (sessionId, fromOrdinal, reason, opts) =>
+    import('../transport/api/domains/session').then((m) =>
+      opts === undefined
+        ? m.subscribeByOrdinal(sessionId, fromOrdinal, reason)
+        : m.subscribeByOrdinal(sessionId, fromOrdinal, reason, opts),
+    ),
 }
 
 /**

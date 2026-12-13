@@ -168,7 +168,7 @@ const appended = mod.backfillMinidumpSummaries({
   journalPath,
   journal,
 })
-console.log('T17_BACKFILL_APPENDED=' + appended)
+console.log('T17_BACKFILL_APPENDED=' + appended.appended)
 `
 
 function runBackfillChild (repoRoot, pendingDir, journalPath) {

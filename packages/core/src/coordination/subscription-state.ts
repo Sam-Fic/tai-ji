@@ -197,6 +197,24 @@ export function setGapHistoryRefreshPort(impl: (sessionId: string) => void | Pro
 }
 
 /**
+ * 订阅回放同步窗计数器（[prune F-06-3 / P-01-2] light 档位判定用）。
+ *
+ * `replaySubscribeReply` 的回放段是**同步**分发（replay dispatcher 逐个 sync dispatch），
+ * 期间到达的 `session.snapshot` 帧属于「订阅 reply 的落库通道」——light→full 升级时它
+ * 必须先于 commitSubscribeBaseline 落地（此刻档位仍是 light）。而 runtime tail-reader 的
+ * transient pushSnapshot 在任意时刻到达，不区分订阅档位。两者同型同路，唯一可靠区分 =
+ * 是否处于本次回放同步窗内。
+ *
+ * 消费方：core chat 的 session.snapshot 分支（light && !isSubscribeReplaying() → 跳过）。
+ */
+let replayDepth = 0
+
+/** 当前是否处于订阅 reply 的同步回放窗内（非响应式、零异步）。 */
+export function isSubscribeReplaying(): boolean {
+  return replayDepth > 0
+}
+
+/**
  * [chat-log conflation-ack] 回报已应用水位（api.md「命令」节 `client.ack`）。
  *
  * runtime 出站层据此判定消费方滞后并合并同块 delta（判据 = ack 事实，零定时器）。仅在水位前进时
@@ -383,6 +401,22 @@ type ReplayDispatcher = SubscriptionPorts['replay']
  * seq（含被 drop 的——drop 意味着该消息此前已经处理过），供 stateSnapshot 重叠去重。
  */
 function replaySubscribeReply(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+  replay: ReplayDispatcher,
+): void {
+  // [prune F-06-3 / P-01-2] 回放同步窗：期间 dispatch 的 session.snapshot 属于「订阅 reply
+  // 落库通道」（light→full 升级必须先于 commitSubscribeBaseline 落地），core chat 侧据此
+  // 放行；窗外同型帧（runtime pushSnapshot 的 transient 广播）在 light 档位一律跳过。
+  replayDepth += 1
+  try {
+    replaySubscribeReplyInner(sessionId, reply, replay)
+  } finally {
+    replayDepth -= 1
+  }
+}
+
+function replaySubscribeReplyInner(
   sessionId: string,
   reply: ServerMessageMap['session.subscribe'],
   replay: ReplayDispatcher,
