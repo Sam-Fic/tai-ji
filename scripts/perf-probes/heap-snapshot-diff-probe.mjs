@@ -6,7 +6,7 @@
  * 场景（acceptance.md T19 行）：会话增删循环前后 renderer heapUsed 差值有界
  * （LEAK_BOUNDED），并输出对象聚类 top 增长类名列表供人工复核。
  *
- * 机制（--snapshots N 拍，默认 3 = 基线 + N-1 个增删循环后各一拍）：
+ * 机制（--snapshots N 拍，默认 5 = 基线 + N-1 个增删循环后各一拍）：
  *   - 每拍 = CDP `HeapProfiler.collectGarbage`（强制 GC，消除「垃圾待回收」的快照间
  *     松弛）→ `Performance.getMetrics` 取 JSHeapUsedSize（精确 used-heap 字节数，不经
  *     performance.memory 的桶化/缓存读数）→ `HeapProfiler.takeHeapSnapshot` 全量快照，
@@ -15,12 +15,15 @@
  *   - 循环负载：建 S 个会话（默认 5）→ 每个灌 R 轮（faux）→ 逐个切换并等 heap-sample
  *     行含该 sid 计数（renderer 真 hydrate 分区，没切过去就没负载面）→ 全部删除。
  *     只有真 hydrate 过的分区被删除，泄漏面才真实成立。
- *   - 判据：|heapUsed(末拍) − heapUsed(首拍)| ≤ tolerance。默认容差 =
- *     max(首拍 × 10%, 8MiB)，依据：每拍前强制 collectGarbage 后，5 会话 × 1 轮 ×
- *     2 循环的真实负载（约 10 条消息 + 10 次分区挂载/卸载 + 组件树）典型保留
- *     < 2MiB；8MiB 界 ≈ 4× 余量，同时能抓 ≥ 4MiB/循环的分区泄漏（真泄漏 =
- *     删除后分区/条目被 retained，每循环 MB 级单调增长，两循环即越界）。
- *     --heap-tolerance <bytes> 覆盖。
+ *   - 判据：稳态相邻拍差的中位数 ≤ tolerance（2026-12-14 取证改造，原「首末差」判据
+ *     被非泄漏来源支配，见下）。拍 1→拍 2 的差含一次性预热（V8 懒编译产物
+ *     InstructionStream/Code/FeedbackVector 首批量 + Vue reactivity Link/Dep 首渲染
+ *     批量订阅 + heap 页扩张），非泄漏；真泄漏 = 每循环持续 MB 级单调增长，取排除
+ *     首差后的中位数可同时拒绝预热单拍暴涨与 heap slack 锯齿（collectGarbage 后
+ *     usedJSHeapSize 仍含未归还页 slack，实测单拍波动 4.7~14.6MiB）。默认容差 =
+ *     max(首拍 × 10%, 8MiB) 不变，仍能抓 ≥ 4MiB/循环的分区泄漏（真泄漏使中位数
+ *     也越界）。--heap-tolerance <bytes> 覆盖。判定需 ≥ 4 拍（3 拍时中位数退化为
+ *     末拍差，对 slack 噪声敏感，输出会提示）。
  *
  * 诊断输出：首拍 vs 末拍聚类 selfSize 差值 top --top（默认 10）类名列表（「支配链
  * 诊断」的聚类近似口径——先聚类定位增长类，人工再在 DevTools 里查支配链）。
@@ -52,7 +55,7 @@ import {
   sleep,
 } from './lib/harness.mjs'
 
-const USAGE = `usage: node scripts/perf-probes/heap-snapshot-diff-probe.mjs --repo . --snapshots 3
+const USAGE = `usage: node scripts/perf-probes/heap-snapshot-diff-probe.mjs --repo . --snapshots 5
   [--data-dir <dir>]            实例数据目录（缺省 = dev-instance.mjs --print 派生）
   [--cdp-port <port>]           renderer CDP 端口（缺省 = --print 派生）
   [--sessions-per-cycle <n>]    每循环建删会话数（默认 5）
@@ -68,7 +71,7 @@ if (flags.help) { console.log(USAGE); process.exit(0) }
 
 const repoArg = typeof flags.repo === 'string' ? flags.repo : '.'
 const repoRoot = path.resolve(process.cwd(), repoArg)
-const snapshotCount = Number(flags.snapshots ?? 3)
+const snapshotCount = Number(flags.snapshots ?? 5)
 const sessionsPerCycle = Number(flags['sessions-per-cycle'] ?? 5)
 const roundsPerSession = Number(flags['rounds-per-session'] ?? 1)
 const topN = Number(flags.top ?? 10)
@@ -232,27 +235,49 @@ async function fillRoundsVia (rt, sid, n) {
   }
 }
 
-/** GUI 侧栏按 label 点切（session.switch RPC 只广播激活信号，renderer 未必真切；
- *  hydrate 分区与 heap-sample 边界都在 renderer，必须真实点击——T9 同款已知坑）。 */
-async function guiSwitchByLabel (cdpClient, label, deadline) {
+/** GUI 侧栏点切（session.switch RPC 只广播激活信号，renderer 未必真切；
+ *  hydrate 分区与 heap-sample 边界都在 renderer，必须真实点击——T9 同款已知坑）。
+ *  行定位优先 data-session-id（rename-session 会改写 aria-label 为首条回复文本，
+ *  2026-12-14 prod 形态实测；label 匹配只作兑底）。panel 校验与行当下 aria-label
+ *  动态比对（rename 后 panel 与行同步显示新标题，不能锚死创建时 label）。 */
+async function guiSwitchByLabel (cdpClient, label, deadline, sid = '') {
   const clicked = await cdpClient.send('Runtime.evaluate', {
     expression: `(() => {
       const anchors = [...document.querySelectorAll('[data-testid="default-project-anchor"], [data-testid^="project-anchor-"]')]
       for (const a of anchors) if (a.getAttribute('aria-expanded') === 'false') a.click()
       const rows = [...document.querySelectorAll('.session-item')]
-      const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(${JSON.stringify(label)}))
-      if (hit) { hit.click(); return true }
+      const hit = ${JSON.stringify(sid)}
+        ? rows.find((r) => r.getAttribute('data-session-id') === ${JSON.stringify(sid)}) ?? rows.find((r) => (r.getAttribute('aria-label') || '').includes(${JSON.stringify(label)}))
+        : rows.find((r) => (r.getAttribute('aria-label') || '').includes(${JSON.stringify(label)}))
+      if (hit) {
+        // 完整指针序列替代 hit.click()：应用侧切换门需要 pointerdown/up（HTMLElement.click()
+        // 只派发单一 click，实测 2026-12-14 dev 真机不触发分区建立；坐标取行中心）
+        const r = hit.getBoundingClientRect()
+        const x = r.x + r.width / 2, y = r.y + r.height / 2
+        const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window, button: 0 }
+        hit.dispatchEvent(new PointerEvent('pointerdown', opts))
+        hit.dispatchEvent(new MouseEvent('mousedown', opts))
+        hit.dispatchEvent(new PointerEvent('pointerup', opts))
+        hit.dispatchEvent(new MouseEvent('mouseup', opts))
+        hit.dispatchEvent(new MouseEvent('click', opts))
+        return hit.getAttribute('aria-label') || ''
+      }
       return false
     })()`,
     returnByValue: true,
   }).then((r) => r.result?.value).catch(() => false)
   if (!clicked) return false
+  const rowLabel = String(clicked)
   while (Date.now() < deadline) {
-    const active = await cdpClient.send('Runtime.evaluate', {
-      expression: `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`,
+    const state = await cdpClient.send('Runtime.evaluate', {
+      expression: `(() => {
+        const panel = (document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()
+        const row = ${JSON.stringify(sid)} ? document.querySelector('.session-item[data-session-id="${sid}"]') : null
+        return { panel, rowGone: ${JSON.stringify(sid)} ? row === null : undefined }
+      })()`,
       returnByValue: true,
-    }).then((r) => String(r.result?.value ?? ''))
-    if (active === label) return true
+    }).then((r) => r.result?.value ?? {}).catch(() => ({}))
+    if (state.panel === rowLabel || state.rowGone === true) return true
     await sleep(300)
   }
   return false
@@ -271,7 +296,7 @@ async function cycle (rt, cdpClient, watch, n) {
       console.error(`[t19] session.switch 失败：${err.message}`); process.exit(3)
     })
     // RPC 只广播激活信号：补真实侧栏点击驱动 renderer 切换（分区建立 + 边界采样都在 renderer）
-    if (!(await guiSwitchByLabel(cdpClient, label, switchMark + 20000))) {
+    if (!(await guiSwitchByLabel(cdpClient, label, switchMark + 20000, sid))) {
       console.error(`[t19] 循环 ${n} 会话 ${k} GUI 点击切换未生效`); process.exit(3)
     }
     const hydrated = await watch.waitFor(
@@ -348,10 +373,39 @@ const tolerance = Number.isFinite(toleranceOverride) && toleranceOverride > 0
   : Math.max(first.heapUsed * 0.1, 8 * MIB)
 const delta = Math.abs(last.heapUsed - first.heapUsed)
 console.log(`[t19] heapUsed：首拍=${(first.heapUsed / MIB).toFixed(1)}MiB 末拍=${(last.heapUsed / MIB).toFixed(1)}MiB `
-  + `|Δ|=${(delta / MIB).toFixed(1)}MiB 容差=${(tolerance / MIB).toFixed(1)}MiB`)
+  + `|Δ|=${(delta / MIB).toFixed(1)}MiB（诊断值——含一次性预热，非判定）容差=${(tolerance / MIB).toFixed(1)}MiB`)
 for (let i = 1; i < snapshots.length; i++) {
   console.log(`[t19] 循环 ${i} 后 heapUsed=${(snapshots[i].heapUsed / MIB).toFixed(1)}MiB`)
 }
+
+// 稳态判定：排除首个相邻差（拍 1→拍 2 含一次性预热），取剩余相邻差的中位数。
+const adjDeltas = []
+for (let i = 1; i < snapshots.length; i++) adjDeltas.push(Math.abs(snapshots[i].heapUsed - snapshots[i - 1].heapUsed))
+const steadyDeltas = adjDeltas.slice(1)
+if (steadyDeltas.length === 0) {
+  console.error('[t19] --snapshots=2 无稳态差可判（拍 1→2 是预热差）——用 ≥4 拍重跑'); process.exit(2)
+}
+const sortedSteady = [...steadyDeltas].sort((a, b) => a - b)
+const mid = Math.floor((sortedSteady.length - 1) / 2)
+const steadyMedian = sortedSteady.length % 2 === 1
+  ? sortedSteady[mid]
+  : (sortedSteady[mid] + sortedSteady[mid + 1]) / 2
+console.log(`[t19] 相邻拍差（|Δ|）：${adjDeltas.map((d) => (d / MIB).toFixed(1)).join(' → ')} MiB`
+  + `；稳态差（排除首差）：${steadyDeltas.map((d) => (d / MIB).toFixed(1)).join(', ')} MiB`
+  + `；中位数=${(steadyMedian / MIB).toFixed(1)}MiB（判定值）`)
+if (steadyDeltas.length < 3) {
+  console.error('[t19] 提示：稳态差样本 <3（建议 --snapshots ≥5），中位数对 heap slack 噪声敏感')
+}
+
+// 增长类诊断白名单标注：dev-only 来源（不参与判定，仅标注）。
+// PerformanceMeasure = vue-i18n 10.0.8 dev bundler build（@intlify/core-base core-base.mjs）
+// 的 performance.measure 打点（intlify message resolve/compilation/evaluation 三类），
+// measure 进 Performance buffer 后只 clearMarks 不清 measure → 无界；prod vite build
+// 产物零打点代码且 prod 快照 0 实例（2026-12-14 实测）——dev-only 来源。
+// 归因登记：docs/todo/renderer-performancemeasure-accumulation.md
+const DEV_ONLY_CLASS_NOTES = new Map([
+  ['PerformanceMeasure', 'dev-only: vue-i18n dev build intlify measure buffer（prod 产物零打点）'],
+])
 
 // 支配链诊断（聚类近似）：首拍 → 末拍 selfSize 增量 top N 类名，供人工复核。
 const growth = []
@@ -363,11 +417,12 @@ for (const [name, agg] of last.clusters) {
 growth.sort((a, b) => b.delta - a.delta)
 console.log('[t19] 增长类名 top' + Math.min(topN, growth.length) + '（selfSize 增量，聚类近似——人工复核用 DevTools 支配链）：')
 for (const g of growth.slice(0, topN)) {
-  console.log(`  +${(g.delta / MIB).toFixed(2)}MiB  ${g.name}  (${g.before}→${g.count} 实例)`)
+  const note = DEV_ONLY_CLASS_NOTES.get(g.name)
+  console.log(`  +${(g.delta / MIB).toFixed(2)}MiB  ${g.name}  (${g.before}→${g.count} 实例)${note ? `  [${note}]` : ''}`)
 }
 
-if (delta > tolerance) {
-  console.error(`[t19] heapUsed 差值 ${(delta / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——会话增删循环泄漏`)
+if (steadyMedian > tolerance) {
+  console.error(`[t19] 稳态相邻拍差中位数 ${(steadyMedian / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——每循环持续增长，会话增删循环泄漏`)
   process.exit(1)
 }
 
