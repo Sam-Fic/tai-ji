@@ -103,6 +103,18 @@ if (body0) {
   }
 }
 
+// 幂等：同 label 的既有 seed 产物先删（验收命令列每次串联 seed，不删会堆积同 label 会话，
+// --label 定位取首个匹配可能落到旧会话上；只删本脚本写的 seed 产物——文件名含 label 的 seed 标记）
+for (const f of fs.readdirSync(groupDir)) {
+  if (!f.endsWith('.jsonl')) continue
+  const full = path.join(groupDir, f)
+  let head = ''
+  try { head = fs.readFileSync(full, 'utf8').split('\n').slice(0, 4).join('\n') } catch { continue }
+  if (head.includes(`"label":"${label}"`) || head.includes(`"name":"${label}"`)) {
+    fs.rmSync(full, { force: true })
+    fs.rmSync(`${full}.meta.json`, { force: true })
+  }
+}
 const fileName = `${iso(now).replace(/[:.]/g, '-')}_${sid}.jsonl`
 const filePath = path.join(groupDir, fileName)
 fs.writeFileSync(filePath, lines.join('\n') + '\n')

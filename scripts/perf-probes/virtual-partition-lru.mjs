@@ -323,6 +323,20 @@ async function main () {
   // 目标 session 定位 + GUI 在场
   let sid = flags.sid ? String(flags.sid) : ''
   let label = ''
+  // --label：按会话标题定位 sid（seed-subagent-session 产出的会话每次 id 不同，验收命令不能写死 sid；
+  // GUI 活跃会话可能是上一个 case 留下的，不能当定位依据——2026-12-14 finish 终裁实测）
+  const wantLabel = flags.label ? String(flags.label) : ''
+  if (!sid && wantLabel) {
+    let list
+    try { list = await rt.call('session.list', {}, remaining()) } catch (e) { reject(`session.list 失败：${e.message}`) }
+    for (const g of (list?.groups ?? [])) {
+      for (const s of (g?.sessions ?? g?.items ?? [])) {
+        if (String(s?.label ?? s?.name ?? '') === wantLabel) { sid = s.id; label = wantLabel; break }
+      }
+      if (sid) break
+    }
+    if (!sid) reject(`--label "${wantLabel}" 无匹配会话——前置缺失：会话未按 seed-subagent-session.mjs --label ${wantLabel} 预置`)
+  }
   if (!sid) {
     const activeLabel = await evaluatePage(cdp, `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
     let list
