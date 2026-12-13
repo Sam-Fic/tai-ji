@@ -231,15 +231,42 @@ export type CatalogOverlayState =
   | { state: 'expired' }
   | { state: 'never-seen' }
 
-/** 取某 provider 的 overlay 三态（判定依据见 CatalogOverlayState 注释）。 */
-export function getCatalogOverlayState(providerId: string): CatalogOverlayState {
-  const { own, pi } = loadOverlay()
-  const entry = newerEntry(own.entries[providerId], pi.entries[providerId])
+/**
+ * overlay 条目 → 三态（staleness 过滤单点）：own 缓存与 pi store 两条取数通道同一判据，
+ * 否则「同一份远程声明的过期判定」会在两条通道上分叉。
+ */
+function overlayStateOf(entry: OverlayEntry | undefined): CatalogOverlayState {
   if (!entry || !Array.isArray(entry.models)) return { state: 'never-seen' }
   // staleness 保护：远程条目不比内置 catalog 数据新 → 内置已覆盖，忽略（对齐 pi remoteModels）
   const generatedAt = getCatalogGeneratedAt()
   if (entry.lastModified !== undefined && entry.lastModified <= generatedAt) return { state: 'expired' }
   return { state: 'fresh', models: entry.models }
+}
+
+/** 取某 provider 的 overlay 三态（判定依据见 CatalogOverlayState 注释）：双缓存新者胜。 */
+export function getCatalogOverlayState(providerId: string): CatalogOverlayState {
+  const { own, pi } = loadOverlay()
+  return overlayStateOf(newerEntry(own.entries[providerId], pi.entries[providerId]))
+}
+
+/**
+ * 取某 provider 在 **pi 执行侧**可见的 overlay 三态：只看 pi binary 自己落盘的
+ * `<piAgentDir>/models-store.json`，不看本模块的自刷缓存（`provider-catalog-overlay.json`）。
+ *
+ * 为什么需要这条与 getCatalogOverlayState 并列的通道：两份源各自独立刷新，自刷缓存可以
+ * 领先 pi store（进 Provider 页触发 config.refreshProviderCatalogs 落盘时，pi 进程尚未刷新）
+ * ——而 pi 进程从不读自刷缓存（pi dist 里 `provider-catalog-overlay` 零命中）。用双缓存合并
+ * 视图代理「pi 可执行集」会把 pi 侧还没注册的模型判成合法/可执行：同 id 实例的默认模型
+ * 裁定放行 → pi `set_model` 报 `Model not found`，且 `__taiji_refresh_models__` 走
+ * `allowNetwork:false` 救不回来（只有 pi 自己的目录刷新能把该条目带进 store）。故凡「pi 执行
+ * 侧能不能跑这个模型」的判定，取数源只能是 pi 自己的落盘物。
+ *
+ * 自刷缓存领先时的恢复路径：pi 下一次目录刷新（RPC 启动后台刷新 / 重开会话）追上 store，
+ * taiji 侧无需动作——领先窗口内该条目只是「taiji 合并视图可见、pi 侧暂不可执行」。
+ */
+export function getPiVisibleOverlayState(providerId: string): CatalogOverlayState {
+  const { pi } = loadOverlay()
+  return overlayStateOf(pi.entries[providerId])
 }
 
 /**

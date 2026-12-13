@@ -13,7 +13,10 @@
  *   auto-fix（否则用户会在实例上选到 pi 未注册的模型，切模型 Model not found）；
  *   **同 id 实例**省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），
  *   overlay 独有模型同样可执行 —— 判失效改写 settings.json 会把合法配置静默改掉（因此必须
- *   原样存活）；两者的 base provider 自身 overlay 模型均合法。
+ *   原样存活）；但「可执行」的判据是 **pi 自己落盘的 `<piAgentDir>/models-store.json`**，
+ *   不是 taiji 自刷缓存 `<dataDir>/provider-catalog-overlay.json`（pi 进程不读后者、两份源
+ *   各自刷新，自刷缓存可领先；按领先条目放行 → pi 侧 set_model 报 Model not found）；
+ *   两者的 base provider 自身 overlay 模型（展示合并视图）均合法。
  *
  * 环境：models/settings 路径重定向到 mkdtemp（fs-guard 白名单内）；实例清单经
  * initProviderInstancesReader 注入（生产组合根同款装配形态）。
@@ -73,21 +76,30 @@ function injectInstances(instances: Array<{ id: string; instanceOf: string } & P
 /** pi.dev 目录 overlay 独有模型（内置快照里没有的 id）。 */
 const OVERLAY_ONLY = 'g8-overlay-new-model'
 
-/** pi.dev 目录缓存落盘（runtime provider-catalog-overlay.json）；lastModified 晚于快照构建时刻 = fresh。 */
+/** overlay 条目模型体（own 缓存与 pi store 两份落盘物同形，只有外层包装不同）。 */
+const OVERLAY_MODEL_PAYLOAD = {
+  id: OVERLAY_ONLY, name: 'Claude Overlay New', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com',
+  reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 200000, maxTokens: 8192,
+}
+
+/** taiji 自刷缓存落盘（runtime provider-catalog-overlay.json）；lastModified 晚于快照构建时刻 = fresh。
+ * pi 进程从不读这份（展示合并视图专用）——判「pi 能跑」不能取数于此。 */
 function writeOverlay(lastModified: number): void {
   writeFileSync(join(dir, 'provider-catalog-overlay.json'), JSON.stringify({
     version: 1,
     checkedAt: Date.now(),
     entries: {
-      anthropic: {
-        lastModified,
-        models: [{
-          id: OVERLAY_ONLY, name: 'Claude Overlay New', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com',
-          reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 200000, maxTokens: 8192,
-        }],
-      },
+      anthropic: { lastModified, models: [OVERLAY_MODEL_PAYLOAD] },
     },
+  }))
+}
+
+/** pi 自己落盘的目录缓存（FileModelsStore，顶层 providerId 分桶）——pi 执行侧唯一可见源，
+ * 同 id 实例的继承/有效性集只认这份。 */
+function writePiStore(lastModified: number): void {
+  writeFileSync(join(agentDir, 'models-store.json'), JSON.stringify({
+    anthropic: { lastModified, models: [OVERLAY_MODEL_PAYLOAD] },
   }))
 }
 
@@ -172,7 +184,7 @@ describe('实例默认模型裁定：后缀实例的 pi.dev 目录 overlay 独�
   })
 })
 
-describe('实例默认模型裁定：同 id 实例（省略 models = 真继承 base 组合定义，含 pi.dev 目录 overlay）', () => {
+describe('实例默认模型裁定：同 id 实例（省略 models = 真继承 base 组合定义，pi 可见源含 pi.dev 目录 overlay）', () => {
   const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
   beforeEach(() => {
@@ -183,8 +195,9 @@ describe('实例默认模型裁定：同 id 实例（省略 models = 真继承 b
     vi.restoreAllMocks()
   })
 
-  it('overlay fresh 的独有模型设为同 id 实例默认 → 原样存活（pi 侧继承集含它，settings 不被改写、无 auto-fix warn）', () => {
+  it('pi 已落盘的 overlay 独有模型设为同 id 实例默认 → 原样存活（pi 侧继承集含它，settings 不被改写、无 auto-fix warn）', () => {
     writeOverlay(Date.now() + 86_400_000)
+    writePiStore(Date.now() + 86_400_000)
     injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' }])
     writeSettings('anthropic', OVERLAY_ONLY)
     expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic', modelId: OVERLAY_ONLY }, wasFixed: false })
@@ -193,8 +206,23 @@ describe('实例默认模型裁定：同 id 实例（省略 models = 真继承 b
     expect(consoleWarn).not.toHaveBeenCalled()
   })
 
-  it('overlay expired：继承集退化为内置快照 → 判失效并按快照首项 auto-fix', () => {
-    writeOverlay(1)
+  it('自刷缓存领先 pi store（own-only 领先条目）：pi 侧未落盘 → 不判有效，默认按快照首项 auto-fix', () => {
+    // 合并视图 fresh（无同 id 实例时 base 行的数据源），但 models-store.json 不存在 = pi 侧从未见过该条目：
+    // 放行即 set_model 报 Model not found，且 allowNetwork:false 的按需刷新救不回来
+    writeOverlay(Date.now() + 86_400_000)
+    injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' }])
+    writeSettings('anthropic', OVERLAY_ONLY)
+    const outcome = findValidDefaultModel()
+    expect(outcome.result).toEqual({ provider: 'anthropic', modelId: anthropicBaseModelIds[0] })
+    expect(outcome.wasFixed).toBe(true)
+
+    // 恢复路径 = pi 自己的目录刷新 / 重开会话把条目写进 store：同一默认重新有效（不靠 taiji 侧动作）
+    writePiStore(Date.now() + 86_400_000)
+    expect(findValidDefaultModel()).toEqual({ result: { provider: 'anthropic', modelId: OVERLAY_ONLY }, wasFixed: false })
+  })
+
+  it('pi store 里的条目过期（pi 本地恢复相位不并入 remote）→ 继承集退化为内置快照 → 判失效并按快照首项 auto-fix', () => {
+    writePiStore(1)
     injectInstances([{ id: 'anthropic', instanceOf: 'anthropic', apiKey: 'k' }])
     writeSettings('anthropic', OVERLAY_ONLY)
     const outcome = findValidDefaultModel()

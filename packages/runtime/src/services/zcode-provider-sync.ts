@@ -803,7 +803,9 @@ function instanceProviderConfigViews(deps: ZcodeProviderSyncDeps, warn: (message
       baseModels = isTaijiExtraProvider(baseId) ? deps.getTaijiExtraModels?.(baseId) ?? merged : merged
       baseModelsByBaseId.set(baseId, baseModels)
     }
-    const resolved = resolveInstanceModels(instance, baseModels)
+    // zcode 是另一引擎：镜像的模型清单不受 pi 注册集约束，折叠集与继承集同源（都取本层
+    // 算好的 base 清单）——两个入参必须显式传同一数组（resolveInstanceModels 第三参无缺省）
+    const resolved = resolveInstanceModels(instance, baseModels, baseModels)
     if (resolved.state === 'malformed') {
       warn(`[zcode-provider-sync] 实例 ${JSON.stringify(instance.id)} 的 models override 含畸形条目，不进镜像（pi 侧实例桥同样跳过注册）`)
       continue

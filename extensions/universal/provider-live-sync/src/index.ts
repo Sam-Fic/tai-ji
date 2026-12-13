@@ -32,12 +32,14 @@
  *
  * [HISTORICAL] 「目录投喂」职责已于本轮删除：本扩展曾把 taiji 的模型目录缓存
  * （`<数据目录>/provider-catalog-overlay.json`）经 `pi.registerProvider(id, { models })`
- * 注入注册表。pi 的 extension 层是**映射替换**语义（`provider-composer.js` 的 `applyExtension`
- * 走 `config.models.map`），注入集即该 provider 的最终可见集合——于是用户在 models.json
+ * 注入注册表。pi 的 extension 层是**映射替换**语义（`applyExtension` 走
+ * `config.models.map`——实装锚点 dist/core/provider-composer.js:189-196，替换行在 :195），
+ * 注入集即该 provider 的最终可见集合——于是用户在 models.json
  * 给同一内置 provider 手写的自定义模型被整体挤出执行视图，且按需刷新重读 models.json 后
- * 仍被替换（刷新救不回来）。删除依据（实机 A/B，pi 1.8.0）：pi 自身的内置 provider 已由
- * `withRemoteCatalog` 合并 pi.dev 目录（RPC 模式启动后台刷新并落盘 `models-store.json`），
- * 目录独有模型无需本扩展补投；models.json 的自定义模型由 pi 自己的 `applyModelsJson` 追加，
+ * 仍被替换（刷新救不回来）。删除依据（实机 A/B，pi 1.8.0；语义登记 PS-116）：pi 自身的内置 provider 已由
+ * `withRemoteCatalog` 合并 pi.dev 目录（dist/core/model-runtime.js:88-95；RPC 模式启动后台刷新并落盘 `models-store.json`），
+ * 目录独有模型无需本扩展补投；models.json 的自定义模型由 pi 自己的 `applyModelsJson` 追加
+ * （dist/core/provider-composer.js:151-187，追加/同 id 覆盖在 :178-187），
  * 正是被注入挤掉的那一层。目录缓存仍归 taiji 用于设置页展示（runtime 读侧不变）。
  *
  * 安全护栏：models.json 缺失（读出 ENOENT）时**跳过刷新**——refresh 会重读磁盘、

@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getBaseVisibleModels, getInstanceVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -459,7 +459,8 @@ function buildCatalogProviderInfo(
  * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = 该实例在 pi 执行侧的可执行集（G8），
  * 取数单点 getInstanceVisibleModels 按实例注册形态分型——**同 id 实例**（id === instanceOf）
  * 在 pi 里省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），故取
- * 合并视图（快照 ⊕ fresh overlay）；**后缀实例**在 pi 里没有 base 定义可继承，桥显式携带
+ * 快照 ⊕ **pi 自己落盘的 models-store overlay**（不认 taiji 自刷缓存：后者 pi 不读、可领先，
+ * 按领先条目放行会让 set_model 报 Model not found）；**后缀实例**在 pi 里没有 base 定义可继承，桥显式携带
  * 内置快照，故取纯快照；**附加段**（taijiExtra）同 id / 后缀同形 = 模板 ⊕ 远程元数据。
  * 后缀实例口径必须两侧同一：runtime 多报一个模型（overlay / models.json 的模型）就等于
  * 让用户把 pi 侧未注册的模型选成实例默认，切模型当场 `Model not found`（显示 ≠ 生效）；
@@ -493,7 +494,9 @@ function buildInstanceProviderInfo(
   const builtinP = builtinProvidersById.get(instance.instanceOf)
   const hasApiKey = hasUsableInstanceApiKey(instance.apiKey)
   const apiKeySet = credentialIdSet.has(instance.id) || hasApiKey
-  const resolved = resolveInstanceModels(instance, getBaseVisibleModels(instance.instanceOf), getInstanceVisibleModels(instance))
+  // 两个入参分属两个集合（见 provider-catalog resolveInstanceModels）：折叠集 = base 定义集，
+  // 继承集 = 实例在 pi 执行侧的真可执行集（getInstanceVisibleModels，同 id 形态不取定义集）
+  const resolved = resolveInstanceModels(instance, getBaseDefinitionModels(instance.instanceOf), getInstanceVisibleModels(instance))
   if (resolved.state === 'malformed') return undefined
   return {
     id: instance.id as ProviderId,
@@ -655,6 +658,10 @@ export function listProviders(
   // 按损坏 fail-visible 处理（不会到达这里）；对任意 reader 的防御 = Map 后写覆盖，目录
   // 仍单行。被隔离的实例（override 含畸形条目）不出行：其 id 的 catalog/custom 行照常
   // 呈现——pi 侧该实例同样未注册，models.json 定义照常加载，两个视图同一结论。
+  // 顶掉 base 行的可见后果（登记差额，见 provider-catalog getInstanceVisibleModels 注释与
+  // api.md「配置」差额段）：实例行模型集不含 models.json → 该 provider 一旦有同 id 实例，
+  // 其 models.json 自定义模型在设置页与选择器整体不可见（后缀实例不影响 base 行）；修复
+  // 方向 = 把 models.json 模型源注入 services 层，与默认模型 auto-fix 差额一并消除。
   const instances = instancesReader?.listSync() ?? []
   const instanceById = new Map<string, ProviderInstance>()
   for (const instance of instances) instanceById.set(instance.id, instance)

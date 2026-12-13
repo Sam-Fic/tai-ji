@@ -20,11 +20,14 @@
  * 定义（pi 内置端点或 taijiExtra 模板值），实例差异 = 凭据 key / 实例 id / 模型启停）：
  * - **同 id 实例**（id === instanceOf，首实例常态）：注册 {name?, apiKey?}，省略 models
  *   ——pi 对「models 省略」的同 id 覆写原样继承既有组合定义：provider-composer applyExtension
- *   的 `!config.models` 分支原样返回 `applyModelsJson(getAllProviderModels(base), config)`，
- *   而 base 在 model-runtime 里已套 withRemoteCatalog → 继承集 = 内置目录 ⊕ pi.dev 目录
- *   ⊕ models.json。实例只覆写凭据/展示名，端点随 base 定义的既有生效值（C1-1 官方注册
+ *   的 `!config.models` 分支原样返回 `applyModelsJson(getAllProviderModels(base), config)`
+ *   （实装锚点 dist/core/provider-composer.js:189-196，分支在 :192-193），
+ *   而 base 在 model-runtime 里已套 withRemoteCatalog（dist/core/model-runtime.js:88-95）
+ *   → 继承集 = 内置目录 ⊕ pi.dev 目录 ⊕ models.json（语义登记 PS-116，docs/pi-semantics.json）。
+ *   实例只覆写凭据/展示名，端点随 base 定义的既有生效值（C1-1 官方注册
  *   先例的凭据覆写形态）。runtime 侧镜像同一事实（getInstanceVisibleModels 同 id 分支取
- *   合并视图 = 快照 ⊕ fresh overlay）。
+ *   快照 ⊕ pi models-store overlay——只认 pi 自己落盘的那份，不认 taiji 自刷缓存：后者
+ *   pi 不读、可领先，按它放行会让 set_model 报 Model not found）。
  * - **后缀实例**（id !== instanceOf，多账号常态）：applyExtension 对「无同 id 既有
  *   定义」的注册，models 省略 = **空模型集**（实装探针 2026-12-02：anthropic-2 注册
  *   {apiKey} 后 getModels = 0；C1-1 的「继承」只在同 id 覆写形态成立——设计文案把
@@ -406,7 +409,8 @@ function logReadFailure(read: Extract<InstancesRead, { status: "corrupt" | "unre
  * models.json 的自定义模型不在本清单内（后缀 id 在 pi 里没有 base 定义可继承，见头注释）。
  * runtime 侧 getInstanceVisibleModels 的后缀分支对 pi 内置 base 取同一份编译期快照——两侧同一口径是
  * 「实例可见集 ⊆ pi 侧注册集」的前提；单侧擅自扩集就会造出 pi 侧未注册的可选模型。
- * （同 id 形态不取本清单：pi 侧省略 models = 真继承 base 组合定义，runtime 取合并视图。）
+ * （同 id 形态不取本清单：pi 侧省略 models = 真继承 base 组合定义，runtime 侧取快照 ⊕
+ * pi 自己落盘的 models-store overlay——只认 pi 可见源，不认 taiji 自刷缓存。）
  */
 function currentBaseModels(baseId: string): ProviderModelConfig[] {
 	// 未知 provider id → 空数组（getBuiltinModels 实装语义）；本函数只在 base 通过
@@ -806,7 +810,8 @@ type RegisteredEntry = { fingerprint: string };
 /**
  * 注册单个实例。phase = "factory"：pi 加载期只排队不校验，调用成功只说明已排队；
  * phase = "reconcile"：bind 后同步校验，成功即确认。两 phase 的抛错都在此捕获（R4）。
- * 返回是否成功。
+ * 该函数无返回值：成败只落在 registered / queued 两集与日志上，调用方无需（也无法）据返回值
+ * 分歧——重建 / 重试全由对账差集驱动。
  */
 function registerInstance(
 	pi: ExtensionAPI,
@@ -814,7 +819,7 @@ function registerInstance(
 	queued: Set<string>,
 	plan: RegistrationPlan,
 	phase: "factory" | "reconcile",
-): { ok: boolean } {
+): void {
 	const modelSummary = plan.config.models === undefined ? "inherited model set" : `${plan.config.models.length} models`;
 	try {
 		pi.registerProvider(plan.id, plan.config);
@@ -824,7 +829,6 @@ function registerInstance(
 			+ `(base ${flattenForLog(plan.baseId)}, ${modelSummary})`;
 		if (phase === "factory") logger.debug(`${line} — provisional until the session-start reconcile confirms it`);
 		else logger.debug(line);
-		return { ok: true };
 	} catch (err) {
 		// R4：结构校验失败等——不阻断其他实例的注册；失败者不入已注册集，对账自动重试
 		const message = err instanceof Error ? err.message : String(err);
@@ -837,7 +841,6 @@ function registerInstance(
 		// 对账期失败：flush 可能已把这份配置注册进表（排队到对账之间 pi 侧条件变化），撤销
 		// 让注册表与已注册集一致；对不在表内的 id 是无副作用的空操作。
 		if (phase === "reconcile") unregisterInstance(pi, registered, plan.id);
-		return { ok: false };
 	}
 }
 
@@ -854,7 +857,6 @@ function unregisterInstance(pi: ExtensionAPI, registered: Map<string, Registered
 	registered.delete(id);
 }
 
-
 /**
  * 把已注册集对齐到期望集（对账核心）：消失 / 停用 → unregister；新增 → register；
  * 指纹变化 → unregister + register 重灌（merge 撤不掉旧字段，见头注释）；工厂期排队的
@@ -865,7 +867,7 @@ function reconcileTo(
 	registered: Map<string, RegisteredEntry>,
 	queued: Set<string>,
 	desired: Map<string, RegistrationPlan>,
-): { changed: boolean } {
+): boolean {
 	let removed = 0;
 	let rebuilt = 0;
 	let added = 0;
@@ -897,7 +899,7 @@ function reconcileTo(
 			+ `${confirmed} confirmed after load-time queueing (${registered.size} active)`,
 		);
 	}
-	return { changed: removed + rebuilt + added + confirmed > 0 };
+	return removed + rebuilt + added + confirmed > 0;
 }
 
 /**
@@ -910,7 +912,7 @@ function reconcileToEmpty(
 	queued: Set<string>,
 ): boolean {
 	const desired = new Map<string, RegistrationPlan>();
-	return reconcileTo(pi, registered, queued, desired).changed;
+	return reconcileTo(pi, registered, queued, desired);
 }
 
 // ──────────────────────── 入口 ────────────────────────
@@ -974,7 +976,7 @@ export function injectProviderInstances(
 			// absent / corrupt / unreadable：期望集为空，差集语义照常撤销（把 registered 清空）
 			if (pass.status !== "ok") return reconcileToEmpty(pi, registered, queued);
 			const { desired } = computeDesired(pass.instances, taijiExtra);
-			return reconcileTo(pi, registered, queued, desired).changed;
+			return reconcileTo(pi, registered, queued, desired);
 		},
 	};
 }
