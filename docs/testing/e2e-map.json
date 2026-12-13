@@ -3266,7 +3266,7 @@
     },
     {
       "id": "E2E-REGALLOW-01",
-      "summary": "模型可见性投喂单点调用点白名单检查脚本组（约束 C-ext-32）：extensions/ 下 registerProvider|registerNativeProvider|registerVirtualModel 调用点只许出现在 provider-live-sync（目录投喂写入单点；scheduler 的 ack 合成轮已随任务库分离退役，包内无注册表注入调用点）——防新开常驻注入点绕过单点制造第二写入方",
+      "summary": "注册表注入调用点白名单检查（约束 C-ext-32）：extensions/ 下 registerProvider|registerNativeProvider|registerVirtualModel 调用点只允许 provider-live-sync（实例桥，读 provider-instances.json）与 provider-aggregation（路由虚拟模型）——防白名单外新开常驻注入点制造第二写入方",
       "scope": [
         ".githooks/check_register_allowlist.py"
       ],
