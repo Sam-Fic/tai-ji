@@ -3,17 +3,24 @@
  *
  * - session_start：reload 活体接管（跳过崩溃恢复）／常规启动崩溃收编（扫本会话
  *   workflow/runs/*.jsonl，折叠仍 running 的补写 run.interrupted(startup_sweep)），
- *   目录不可读置 storeHealthy = false（发起/续跑 fail-fast，不阻塞会话启动）。
+ *   目录不可读置 storeHealthy = false + 明确错误回执（发起/续跑 fail-fast，不阻塞
+ *   会话启动）。
  * - session_shutdown：非 reload → 全部 running 广播 abort + run.interrupted(shutdown)
  *   不发完成通知；reload 保活跳过破坏性终止。
  * - session_tree：与非 reload 关闭相同的 interrupted 收尾（保持 pi 绑定不作废）。
  * - agent_settled：轻量通知对账（终局 run 的 wf-done 通知按 notifyId 幂等补投——
  *   delivery-port 幂等键承接已送达判重，进程内 notifiedRunIds 只作本进程跳过）。
- * - before_agent_start：注入 <available_workflows>（内置 batch / 项目 / 用户脚本，
- *   损坏 @pi-meta 具名进 invalids 不阻断其余）。
+ *
+ * 本文件不注册自己的 before_agent_start：`<available_workflows>` 注入的唯一实现是
+ * injectors/workflow-list-injector.ts（core formatWorkflowList 渲染 + escapeXml +
+ * 条目预算 + 空态/invalids 具名），本文件只负责在独立装配形态下幂等补装它。这里
+ * 曾有第二个注入实现裸拼同一段，且返回 `{ systemPrompt: 段 }` —— pi 的
+ * before_agent_start 是 last-writer-wins 全量替换（runner.js 把返回值写进
+ * currentOptions.forceSystemPrompt，system-prompt.js 对 forced prompt 直接 return），
+ * 每回合把基础提示词整段换掉。双通道还会重复列出同一批脚本；清单口径只允许一个写者。
  */
 
-import { existsSync } from "node:fs";
+import { readdirSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -27,11 +34,11 @@ import {
 	type WorkflowRunEvent,
 } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
-import { builtinBatchTemplatePath } from "./batch-template.ts";
+import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.ts";
 import { bindRootSessionId, getWorkflow2Assembly } from "./engine-assembly.ts";
-import { discoverWorkflowScripts } from "./scripts-discovery.ts";
 import { attachWorkflow2Tray, detachWorkflow2Tray, scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2-lifecycle");
@@ -39,14 +46,31 @@ const logger = getLogger("workflow2-lifecycle");
 /** 通知对账的进程内已投递窗（本进程去重；跨进程幂等由 delivery-port notifyId 承接）。 */
 const notifiedRunIds = new Set<string>();
 
+/**
+ * 生命周期装配 seam：生产缺省 = session-lifecycle 全量装配（Service + 维护扫描）；
+ * 测试注入 no-op 才能在不起跑那些副作用的前提下驱动 session_start 的引擎健康判定。
+ */
+export type Workflow2LifecycleDeps = {
+	assembleSession?: (pi: ExtensionAPI, ctx: ExtensionContext, reason: string | undefined) => Promise<void>;
+};
+
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
-export function setupWorkflow2Lifecycle(pi: ExtensionAPI): void {
+export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2LifecycleDeps = {}): void {
+	// 清单注入装的是 canonical injector（非本文件重实现）：默认入口（src/index.ts）已在
+	// 前面装过 → 幂等 no-op；`TAIJI_WORKFLOW2=1` 的独立入口（src/workflow2/index.ts）不
+	// 经 src/index.ts 装配，由本处补装——两种入口组合下都恰好一个写者、一份渲染实现。
+	setupWorkflowListInjector(pi);
+	const assembleSession =
+		deps.assembleSession ??
+		(async (activePi: ExtensionAPI, ctx: ExtensionContext, reason: string | undefined): Promise<void> => {
+			await setupSessionLifecycle(activePi, ctx, {}, { reason });
+		});
 	pi.on("session_start", async (event, ctx) => {
 		// 双 Service 装配（SubagentService 单例 = dispatchStep 的宿主半边）经旧 seam
 		// 默认 deps（createOrReuseServices 单例语义；deps 全可选）。旧 workflow store
 		// 装配无消费方（旧工具未注册），装配面保持同链——分离装配会分裂单例初始化序。
 		try {
-			await setupSessionLifecycle(pi, ctx, {}, { reason: event.reason });
+			await assembleSession(pi, ctx, event.reason);
 		} catch (err) {
 			logger.warn("[workflow2] session service assembly failed — dispatch will fail closed until next session_start", { reason: err instanceof Error ? err.message : String(err) });
 		}
@@ -74,10 +98,6 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI): void {
 		// 同边沿，queueMicrotask 合并去重）。
 		scheduleWorkflow2TrayPush();
 	});
-
-	pi.on("before_agent_start", async () => {
-		return { systemPrompt: buildAvailableWorkflowsBlock() };
-	});
 }
 
 /** 崩溃收编：折叠仍 running 的 run 幂等补写 run.interrupted(startup_sweep)。 */
@@ -92,9 +112,22 @@ async function startupSweep(ctx: ExtensionContext): Promise<void> {
 		logger.warn("[workflow2] runs dir unresolvable at session_start — engine marked unhealthy", { reason: err instanceof Error ? err.message : String(err) });
 		return;
 	}
+	const probe = probeRunsDirectory(runsDir);
+	if (probe.kind === "unreadable") {
+		// api.md 挂点表：runs 目录不可读 → storeHealthy=false，发起/续跑 fail-fast 报
+		// data_dir_unhealthy。可读性探测必须在这里做：listNewFormatRunIds 把 readdir
+		// 错误吞成 []（core 单文件读的 fail-safe 口径），拿它判「无 run」会把「目录
+		// 不可读」伪装成「目录为空」，run 创建随后以裸 EACCES 崩在写盘半路。
+		engine.markUnhealthy();
+		logger.error("[workflow2] runs dir unreadable at session_start — engine marked unhealthy (start/resume fail fast with data_dir_unhealthy)", { runsDir, reason: probe.reason });
+		ctx.ui.notify(
+			`Workflow storage is unreadable: ${runsDir} (${probe.reason}). Starting or resuming workflows will fail until the session storage tree is repaired.`,
+			"error",
+		);
+		return;
+	}
 	engine.markHealthy();
-	if (!existsSync(runsDir)) return;
-	for (const runId of listNewFormatRunIds(runsDir)) {
+	for (const runId of probe.runIds) {
 		try {
 			const view = foldJournal(join(runsDir, `${runId}.jsonl`));
 			if (view === undefined || view.lifecycle !== "running") continue;
@@ -104,6 +137,34 @@ async function startupSweep(ctx: ExtensionContext): Promise<void> {
 			// 单文件损坏跳过记错，不阻断启动（api.md 降级行为）。
 			logger.warn("[workflow2] startup sweep skipped unreadable journal", { runId, reason: err instanceof Error ? err.message : String(err) });
 		}
+	}
+}
+
+type RunsDirProbe =
+	| { kind: "missing"; runIds: string[] }
+	| { kind: "unreadable"; reason: string }
+	| { kind: "ready"; runIds: string[] };
+
+/**
+ * runs 目录可用性探测：区分「目录从未落盘」「目录存在但不可读」「可读（附新格式
+ * runId 列表）」。用 statSync 而不是 existsSync 立案：existsSync 对 EACCES 也返回
+ * false（父目录无 x 位权限时同样 false）——那会把不可读的存储树归成「不存在」。
+ * 列表过滤仍交 core listNewFormatRunIds（新格式口径单源，含 *.record.jsonl 排除）。
+ */
+function probeRunsDirectory(runsDir: string): RunsDirProbe {
+	try {
+		statSync(runsDir);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing", runIds: [] };
+		return { kind: "unreadable", reason: toErrorMessage(err) };
+	}
+	try {
+		// readdir 先探可读性：listNewFormatRunIds 内部吞 readdir 错误，单独调它无法
+		// 区分「空目录」与「读不了」。（小目录双读一次，换口径单源。）
+		readdirSync(runsDir);
+		return { kind: "ready", runIds: listNewFormatRunIds(runsDir) };
+	} catch (err) {
+		return { kind: "unreadable", reason: toErrorMessage(err) };
 	}
 }
 
@@ -149,27 +210,4 @@ function foldJournal(journalPath: string): WorkflowRun | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/** <available_workflows> 注入块（before_agent_start；损坏脚本具名进 invalids）。 */
-function buildAvailableWorkflowsBlock(): string {
-	const lines: string[] = ["<available_workflows>"];
-	const invalids: string[] = [];
-	try {
-		const scripts = discoverWorkflowScripts(builtinBatchTemplatePath());
-		for (const script of scripts) {
-			if (script.meta !== null) {
-				lines.push(`- <location>${script.path}</location> <name>${script.meta.name}</name> ${script.meta.description}`);
-			} else {
-				invalids.push(script.path);
-			}
-		}
-	} catch (err) {
-		logger.warn("[workflow2] builtin batch template missing for injection", { reason: err instanceof Error ? err.message : String(err) });
-	}
-	if (invalids.length > 0) {
-		lines.push(`<invalid_workflows>${invalids.join(", ")}</invalid_workflows>`);
-	}
-	lines.push("</available_workflows>");
-	return lines.join("\n");
 }

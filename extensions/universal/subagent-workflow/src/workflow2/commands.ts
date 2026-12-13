@@ -1,25 +1,38 @@
 /**
- * workflow2 两命令（workflow-redesign trunk，api.md「命令」节）。
+ * workflow2 命令注册（workflow-redesign trunk，api.md「命令」节）。
  *
  * - /workflows：abort/resume 子命令 + 无参列表（RPC 静默执行经 ctx.ui.notify 返回
- *   回执；`pause` 显式报错已废弃指路 abort）。TUI 全屏面板归 branch-host-projection
- *   （trunk 不注册面板，命令面保持可用）。
- * - /subagent-model：TaiJi GUI RPC 通道（单行 JSON { requestId, runId?, provider,
- *   modelId, thinkingLevel? }）；running/interrupted 热切落 model.overridden，terminal
- *   拒绝；结果信封原子写 model-switch/<requestId>.json 供 runtime 网关回收。
+ *   回执；`pause` 显式报错已废弃指路 abort）。全屏 TUI 面板（原 WorkflowsView）已随
+ *   branch-cleanup-legacy 退役，命令面是 TUI/RPC 两侧的唯一入口。
+ * - /subagent-model：TaiJi GUI RPC 通道（单行 JSON { requestId, recordId?|runId?,
+ *   provider, modelId, thinkingLevel? }）。**本文件是唯一注册点**（runId 分支落
+ *   model.overridden + 派发侧覆盖，recordId 分支交 subagent-model.ts 的既有单实现）；
+ *   pi loader 的 commands.set 后写覆盖，二次注册会让 recordId 分支静默失效。
  */
 
 import { join } from "node:path";
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
-import { getModelConfigService, getSubagentModelSwitchResultsDir, type ModelOverride } from "@zhushanwen/subagent-core";
+import {
+	getModelConfigService,
+	getSubagentModelSwitchResultsDir,
+	getSubagentService,
+	type ModelOverride,
+} from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId, writeAtomicFileSync } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
+import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
 import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts";
 
 const logger = getLogger("workflow2-commands");
+
+/** requestId 文件名白名单（与 core record id 白名单同式）：非白名单值不落盘（防路径穿越）。 */
+const REQUEST_ID_PATTERN = /^[\w-]{1,128}$/;
+
+/** 补全列表的 lifecycle 分组序（api.md：running → interrupted → terminal）。 */
+const LIFECYCLE_RANK: Readonly<Record<string, number>> = { running: 0, interrupted: 1, terminal: 2 };
 
 /** 命令错误文本（结构化错误原样 message；其余 message/字符串）。 */
 function commandErrorText(err: unknown): string {
@@ -40,7 +53,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				const action = prefix.slice(0, prefix.indexOf(" "));
 				try {
 					const rows = getWorkflow2Assembly().engine.listSummaries(requireRootSessionId());
-					return rows.map((r) => ({ value: `${action} ${r.runId}`, label: `${r.runId} [${r.lifecycle}] ${r.name}`, description: action }));
+					return completionOrder(rows).map((r) => ({ value: `${action} ${r.runId}`, label: `${r.runId} [${r.lifecycle}] ${r.name}`, description: action }));
 				} catch {
 					return null;
 				}
@@ -115,20 +128,27 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("subagent-model", {
-		description: "TaiJi GUI model-switch RPC channel (single-line JSON; runId branch switches a workflow run's model)",
+		description: "TaiJi GUI model-switch RPC channel (single-line JSON; recordId = chat domain, runId = workflow run)",
 		handler: async (args, ctx) => {
-			const parsed = parseSubagentModelArgs(args);
-			if (parsed === undefined) {
-				await replyModelSwitch(ctx, { ok: false, error: "invalid JSON payload for /subagent-model" }, undefined);
+			if (ctx.mode !== "rpc") {
+				ctx.ui.notify("/subagent-model is an internal taiji GUI channel — switch models from the subagent panel", "warning");
 				return;
 			}
-			const { requestId, runId, provider, modelId, thinkingLevel } = parsed;
-			if (runId === undefined) {
-				// 非 runId 分支（record 域热切）不在 workflow2 范围：交还旧通道处理。
+			const classified = classifySubagentModelPayload(args);
+			if (classified.kind === "delegate") {
+				// recordId 域（聊天热切）与一切载荷畸形交 subagent-model.ts 的既有单实现：
+				// requestId 白名单、二选一/必填校验与 SetModelReply/envelope 形状都在那里。
+				// 本模块只承担 wf2 runId 分支（引擎 setModel + 派发侧覆盖）。
+				await runSubagentModelRpc(
+					{ getService: getSubagentService, resolveRootSessionId: () => ctx.sessionManager.getSessionId() },
+					args,
+					ctx,
+				);
 				return;
 			}
-			let error: string | undefined
-			let errorCode: string | undefined
+			const { requestId, runId, provider, modelId, thinkingLevel } = classified;
+			let error: string | undefined;
+			let errorCode: string | undefined;
 			try {
 				if (!isWorkflowRunId(runId)) {
 					throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${runId}`);
@@ -155,36 +175,75 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				errorCode = isWorkflow2Error(err) || err instanceof Workflow2Error ? (err as Workflow2Error).code : undefined;
 				error = commandErrorText(err);
 			}
-			await writeModelSwitchEnvelope(requestId, { runId, provider, modelId, thinkingLevel }, error, errorCode);
+			// 信箱分区键取宿主当前 session id（与 bindRootSessionId 同源）；不走
+			// requireRootSessionId——引擎装配失败时它同样会抛，导致错误信封写不出、
+			// 网关只能等通道超时（回执必须比引擎可用性更晚失败）。
+			await writeModelSwitchEnvelope(
+				ctx.sessionManager.getSessionId(),
+				requestId,
+				{ runId, provider, modelId, thinkingLevel },
+				error,
+				errorCode,
+			);
 			replyModelSwitch(ctx, error === undefined ? { ok: true } : { ok: false, error }, requestId);
 		},
 	});
 }
 
-/** /subagent-model 单行 JSON 入参（recordId 与 runId 二选一；本模块只消费 runId）。 */
-function parseSubagentModelArgs(args: string): {
-	requestId: string;
-	runId?: string;
-	provider: string;
-	modelId: string;
-	thinkingLevel?: string;
-} | undefined {
+/**
+ * /subagent-model 载荷分流（单一注册点内的两域分流）。
+ *
+ * - `workflow-run`：requestId 过白名单、恰好只有 runId、provider/modelId 齐备——
+ *   本模块消费（wf2 引擎 setModel；非 wf2 形态的 runId 走 invalid_params 信封）。
+ * - `delegate`：其余一切形态（recordId 域、二选一违约、requestId 缺失/非法、
+ *   JSON 畸形）交 subagent-model.ts 的 runSubagentModelRpc——那边是 record 域与
+ *   错误 envelope 的单实现，重复一份校验就会再度分裂出两套回执语义。
+ */
+type SubagentModelClassification =
+	| { kind: "workflow-run"; requestId: string; runId: string; provider: string; modelId: string; thinkingLevel?: string }
+	| { kind: "delegate" };
+
+function classifySubagentModelPayload(args: string): SubagentModelClassification {
+	let raw: unknown;
 	try {
-		const raw: unknown = JSON.parse(args.trim());
-		if (typeof raw !== "object" || raw === null) return undefined;
-		const record = raw as Record<string, unknown>;
-		const requestId = record.requestId;
-		if (typeof requestId !== "string" || requestId === "") return undefined;
-		const provider = record.provider;
-		const modelId = record.modelId;
-		if (typeof provider !== "string" || typeof modelId !== "string") return undefined;
-		const runId = typeof record.runId === "string" ? record.runId : undefined;
-		const thinkingLevel = typeof record.thinkingLevel === "string" ? record.thinkingLevel : undefined;
-		if (runId === undefined) return undefined;
-		return { requestId, runId, provider, modelId, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) };
+		raw = JSON.parse(args.trim());
 	} catch {
-		return undefined;
+		return { kind: "delegate" };
 	}
+	if (typeof raw !== "object" || raw === null) return { kind: "delegate" };
+	const record = raw as Record<string, unknown>;
+	const requestId = record.requestId;
+	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return { kind: "delegate" };
+	const runId = record.runId;
+	if (typeof runId !== "string" || runId === "") return { kind: "delegate" };
+	const recordId = record.recordId;
+	if (typeof recordId === "string" && recordId !== "") return { kind: "delegate" };
+	const provider = record.provider;
+	const modelId = record.modelId;
+	if (typeof provider !== "string" || provider === "" || typeof modelId !== "string" || modelId === "") {
+		return { kind: "delegate" };
+	}
+	const thinkingLevel = record.thinkingLevel;
+	return {
+		kind: "workflow-run",
+		requestId,
+		runId,
+		provider,
+		modelId,
+		...(typeof thinkingLevel === "string" && thinkingLevel !== "" ? { thinkingLevel } : {}),
+	};
+}
+
+/**
+ * 补全列表序：lifecycle 分组（running → interrupted → terminal）+ 组内 createdAt 倒序。
+ *
+ * `RunSummaryRow` 不带显式 createdAt；runId = `wf2-<13 位毫秒时间戳>-<rand>`，引擎
+ * 唯一序即 `runId` 字典序倒序（summaryRowOf 也用同一段作 startedAt）。生命周期分组
+ * 必须在这里做——引擎 listSummaries 只承诺创建时间序。
+ */
+function completionOrder<T extends { runId: string; lifecycle: string }>(rows: T[]): T[] {
+	const rank = (lifecycle: string): number => LIFECYCLE_RANK[lifecycle] ?? LIFECYCLE_RANK.terminal;
+	return [...rows].sort((a, b) => rank(a.lifecycle) - rank(b.lifecycle) || b.runId.localeCompare(a.runId));
 }
 
 /**
@@ -196,13 +255,14 @@ function parseSubagentModelArgs(args: string): {
  * corruptReplyError 把已成功的切换误报为通道失败。
  */
 async function writeModelSwitchEnvelope(
+	rootSessionId: string,
 	requestId: string,
 	target: { runId: string; provider: string; modelId: string; thinkingLevel?: string },
 	error: string | undefined,
 	errorCode: string | undefined,
 ): Promise<void> {
 	try {
-		const path = join(getSubagentModelSwitchResultsDir(requireRootSessionId()), `${requestId}.json`);
+		const path = join(getSubagentModelSwitchResultsDir(rootSessionId), `${requestId}.json`);
 		const envelope =
 			error !== undefined
 				? {
@@ -236,7 +296,7 @@ async function writeModelSwitchEnvelope(
 }
 
 function replyModelSwitch(
-	ctx: import("@earendil-works/pi-coding-agent").ExtensionCommandContext,
+	ctx: ExtensionCommandContext,
 	payload: { ok: boolean; error?: string },
 	requestId: string | undefined,
 ): void {

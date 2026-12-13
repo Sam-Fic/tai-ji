@@ -12,7 +12,7 @@
  * messageRenderer（subagent-bg-notify）+ session 事件。
  *
  * 包内结构（执行运行时已迁 packages/subagent-core，本包只留注册点与宿主适配）：
- *   interface/           → 注册胶水（tools / commands / TUI 渲染 / GUI mappers）
+ *   interface/           → 注册胶水（tools / commands / GUI mappers）
  *   host/                → pi 宿主端口实现（HostServices / NotifyDomain 的 pi 侧兑现）
  *   injectors/           → 提示注入器（engine-awareness / model-list / resource-list …）
  *   session-lifecycle.ts → 会话生命周期装配 seam（测试可注入 fake 依赖）
@@ -48,13 +48,17 @@ import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
+import { setupModelEvents } from "./model-events.ts";
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
 import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
 import { registerMessageManageTool } from "./interface/tool/message-manage-tool.ts";
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
-// [subagent-model-switch U6] 模型切换 RPC 通道消费端（§7.1.1，runtime 出站点 prompt 触达）
-import { registerSubagentModelCommand } from "./interface/command/subagent-model.ts";
+// [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在
+// workflow2/commands.ts 注册（runId 与 recordId 两分支同一 handler，见该文件）；
+// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 recordId 域单实现。
+// 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
+// 双注册会让 recordId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
 import workflow2Domain from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
@@ -91,6 +95,13 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // [P3 引擎接线] 登记 'zcode'（幂等；D8 薄壳：vendored 定位 cli descriptor）。
   registerZcodeEngine();
 
+  // ═══ model 域挂点：主 agent 模型切换 → ModelConfigService 主模型缓存 ═══
+  // 事件驱动、零轮询（ADR-0122）：pi 每次用户切模型发 model_select，handler 只覆盖
+  // ctxModel 一层；漏注册会让中途切模型的会话继续按 session_start 时的 ctxModel
+  // 兜底（未显式传 model 的派发全部吃到旧模型）。历史：旧装配点 setupWorkflowDomain
+  // 随旧 workflow 域退役后本挂点一度零注册，故生产入口在此显式接回。
+  setupModelEvents(pi);
+
   // [U7b] 引擎列表在 extension 模块加载时即同步 engines.json（session_start 处保留
   // 幂等重写兜底 jiti 双路径/模块重载场景的刷新）。
   syncEnginesFile(getAgentDir());
@@ -103,7 +114,6 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
-  registerSubagentModelCommand(pi);
   pi.registerMessageRenderer(SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, renderBgNotifyMessage);
 
   // ════════════════════════════════════════════════════════════

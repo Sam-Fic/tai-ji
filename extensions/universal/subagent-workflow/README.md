@@ -1,18 +1,18 @@
 # @zhushanwen/pi-subagent-workflow
 
-Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（chain / parallel / scatter-gather / map-reduce），单包统一执行链 + 分层配额（ADR-030）。
+Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文件 workflow 脚本 + 批量并发派发），单包统一执行链 + 分层配额（ADR-030）。
 
 ## 工具范围（7 tools）
 
 | 工具 | action 集合 | 关键参数 |
 |------|------------|---------|
-| `subagent_start` | —（单动作） | `task` + `slug`（≤35 字符）必填，`agent`（.md 绝对路径，缺省 general-purpose）、`model`、`engine`、`fork`、`worktree`、`maxTurns`、`idleTimeoutMs` 等 start 场景可选字段 |
+| `subagent_start` | —（单动作） | `task` + `slug`（≤35 字符）必填；可选 `agent`（.md 绝对路径，缺省 general-purpose）、`model`、`thinkingLevel`、`skillPath`、`appendSystemPrompt`、`schema`、`maxTurns`、`graceTurns`、`fork`、`worktree`、`cwd`、`engine` |
 | `subagent_manage` | `list` / `cancel` / `close`（3 个） | `cancel` / `close`：`subagentId` 必填 |
 | `subagent_message` | `message` / `fork-from`（2 个） | `message`：`subagentId` + `text` 必填；`fork-from`：`sourceSubagentId` 必填 |
-| `subagent_batch` | —（单动作，批量派发，常驻） | `tasks` 必填（成员对象数组，每元素 `{task, agent?, model?, thinkingLevel?}` 为一次派发，全部并行、结果一条通知收尾），可选运行级 `agent` / `model` / `thinkingLevel`（成员缺省值）与 `slug`、`tokens`、`time`；run 级状态控制走 `workflow_control`。形状与示例见「批量派发（`subagent_batch`）」节 |
-| `workflow_run` | —（单动作） | `name`（`.js` 绝对路径）+ 可选 `args` / 预算，见「Workflow 生命周期」节 |
+| `subagent_batch` | —（单动作，批量派发，常驻） | `tasks` 必填（成员对象数组，每元素 `{task, agent?, model?, thinkingLevel?}` 为一次派发，全部并行、结果一条通知收尾），可选运行级 `agent` / `model` / `thinkingLevel`（成员缺省值）、`maxConcurrency`（1..20 并发上限）与 `slug`（≤35 字符）；run 级状态控制走 `workflow_control`。形状与示例见「批量派发（`subagent_batch`）」节 |
+| `workflow_run` | —（单动作） | `name`（`.js` 绝对路径）+ 可选 `args` / `slug` / `model` / `thinkingLevel`，见「Workflow 生命周期」节 |
 | `workflow_control` | `status` / `abort` / `resume`（3 个） | `status`：可选 `runId`（带 = 单 run 成员表视图）；`abort` / `resume`：`runId` 必填，见「Workflow 生命周期」节 |
-| `workflow-script` | `generate` / `lint` / `save` / `delete` / `list`（5 个） | `generate`：`script` + `name`（可选 `description`）；`save`：`name`（可 `newName` 改名）；`lint` / `delete`：`name` |
+| `message_manage` | `revoke` / `edit`（2 个） | `target`（受管会话，来自 list_sessions）+ `action` 必填；`entryId` / `deliveryId` / 内容定位按 action 提供 |
 
 ### 批量派发（`subagent_batch`）
 
@@ -31,11 +31,11 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（chain /
 
 - 成员字段：`task` 必填（自包含任务正文，非空白）；`agent`（.md 绝对路径）、`model`（`provider/modelId`）、`thinkingLevel` 为成员级覆盖
 - 运行级 `agent` / `model` / `thinkingLevel` 是成员未显式指定时的缺省值，成员级值优先
-- `slug`（批次标签）、`tokens` / `time`（整批预算）为整批可选参数
+- `slug`（批次标签，≤35 字符）与 `maxConcurrency`（1..20，缺省 min(tasks.length, 全局池上限)）为整批可选参数
 
 ## 工具激活
 
-七个工具分两档：`subagent_start` / `subagent_batch` / `workflow_run` / `workflow-script` 为 direct 常驻——注册不声明 `exposure` 字段（pi SDK 缺省 `direct`），工具声明随会话常驻、对模型默认可见，独立 pi 开箱即用；`subagent_manage` / `subagent_message` / `workflow_control` 为 deferred——不占常驻工具声明，由 pi 内置 `tool_search` 工具检索命中后按需激活，独立 pi 使用需在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀是增量修饰，保留 read/bash/edit/write 默认集），未开启 `tool_search` 时这些工具对模型不可见。
+七个工具分两档：`subagent_start` / `subagent_batch` / `workflow_run` 为 direct 常驻——注册不声明 `exposure` 字段（pi SDK 缺省 `direct`），工具声明随会话常驻、对模型默认可见，独立 pi 开箱即用；`subagent_manage` / `subagent_message` / `workflow_control` / `message_manage` 为 deferred——不占常驻工具声明，由 pi 内置 `tool_search` 工具检索命中后按需激活，独立 pi 使用需在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀是增量修饰，保留 read/bash/edit/write 默认集），未开启 `tool_search` 时这些工具对模型不可见。
 
 ## 内置 Agents
 
@@ -88,14 +88,14 @@ pi --tools todo,goal_control,workflow_run,subagent_start,ask_user
 
 ## Workflow 生命周期
 
-Workflow run 有两类结束形态：**终局**（`done`，outcome 区分 done / failed / cancelled / time_limited——成败已定）与**中断**（`interrupted` 暂停态——执行被打断但可续跑）。`workflow_run` 启动 run；`workflow_control` 共 3 个 action：`status` / `abort` / `resume`。run 的 `name` 仅接受 `.js` 绝对路径（通常是 `<available_workflows>` 条目的 `<location>`；任意声明 `@pi-meta kind:"workflow"` 的绝对 `.js` 路径均可），裸名 / 相对路径拒绝（`not_found`，拒单文案列全部可用条目及 location，按 location 重试即可）。
+Workflow run 有两类结束形态：**终局**（outcome 区分 `done` / `partially_succeeded` / `failed` / `cancelled`——成败已定）与**中断**（`interrupted` 暂停态——执行被打断但可续跑）。`workflow_run` 启动 run；`workflow_control` 共 3 个 action：`status` / `abort` / `resume`。run 的 `name` 仅接受 `.js` 绝对路径（通常是 `<available_workflows>` 条目的 `<location>`；任意声明 `@pi-meta kind:"workflow"` 的绝对 `.js` 路径均可），裸名 / 相对路径拒绝（`not_found`，拒单文案列全部可用条目及 location，按 location 重试即可）。
 
-- **status（状态查询）**：`{"action":"status"}` 列本 session 内存保留窗口内全部 run 摘要；带 `{"action":"status","runId":"<id>"}` 返回该 run 摘要 + 成员表（每个已出现成员一行：state / stepIndex / turns / lastError 等，按 stepIndex 排序；run 行带 `failed N/M` 失败计数，N = failed 成员数 / M = 成员表行数）。带 `runId` 查无此 run 时报错并区分两种情形：id 不存在（核对 id 重试）vs 已终局且超出内存保留窗口（保留窗口由 subagent-core 常量 `MAX_RETAINED_DONE_RUNS` 决定；从该 run 的完成通知恢复结果——省略 `runId` 列全部也查不到它）
-- **abort（主动取消）**：`{"action":"abort","runId":"<id>"}`（可选 `"error":"<reason>"`）→ `cancelled` 终局。要新结果就重新 run
-- **resume（断点续跑）**：`{"action":"resume","runId":"<id>"}`（可选 args 校验一致性与时间预算）——对 interrupted run 从断点恢复：已完成的调用回放缓存零 token、未完成的按三档恢复（会话完整 → 捞回结果；请求未完成 → 同会话续写；会话不在 → 整跑）；`/workflows resume <id>` 同能力
+- **status（状态查询）**：`{"action":"status"}` 列本会话全部 run 摘要（内存活跃 + `workflow/runs/*.jsonl` 磁盘扫描，runId 倒序；每行含 lifecycle/outcome/name/elapsed/tokens，脚本非正常终局带 `script:<tag>`）；带 `{"action":"status","runId":"<id>"}` 返回该 run 摘要 + 步骤表（每步一行：`stepIndex / status / name / model / durationMs / tokens / error`，超 8000 字符时优先保留失败行）。带 `runId` 查无此 run 时报错并给出恢复动作；仅存旧 `<runId>.record.jsonl` 时报 `legacy_format_unsupported`
+- **abort（主动取消）**：`{"action":"abort","runId":"<id>"}` → `cancelled` 终局（在途步骤原子收敛为 `cancelled`）。要新结果就重新 run
+- **resume（断点续跑）**：`{"action":"resume","runId":"<id>"}`（可选 `args` 必须与首帧参数 deep-equal；可选 `model` / `thinkingLevel` 切模型）——对 interrupted run 从断点恢复：已完成的调用回放缓存零 token、未完成的按三档恢复（会话完整 → 捞回结果；请求未完成 → 同会话续写；会话不在 → 整跑）；`/workflows resume <id>` 同能力
 - **session 切换/关闭时**，所有 running run 转 `interrupted` 暂停态（被打断不记失败）——回原 session 可 resume 续跑
-- **持久化 = record 事件流**（`<runId>.record.jsonl`，append-only 单一事实源）：状态由事件流折叠得出；旧 `wf-run-v1`/`wf-run-v2` 快照文件为历史遗留，读侧不消费
-- **worker 崩溃自动重建重试**（默认 3 次）：重建时在途 agent 调用被清除重跑，已完成的调用保留 replay 缓存，不重复消耗 token
+- **持久化 = 真单文件事件流**（`<runId>.jsonl`，append-only 单一事实源）：9 类事件由共享 `reduce()` 折叠得出；旧 `<runId>.record.jsonl` 读/续跑显式报 `legacy_format_unsupported`，不做兼容视图
+- **步骤失败即信封化**：单个 `agent()` 失败以 `step.settled(failed)` 落定并继续其余步骤，run 按结果聚合为 `partially_succeeded` / `failed`；无 worker 崩溃自动重建/重试（ADR-0190：不做自动恢复，失败显式上报）
 
 ## 性能：sessions-index.json 持久化索引
 
@@ -111,7 +111,7 @@ Workflow run 有两类结束形态：**终局**（`done`，outcome 区分 done /
 | `"agents": "<path-a>/explorer.md"`（单值作用于全部成员） | 运行级 `"agent": "<path-a>/explorer.md"` |
 | `"aggregate": true`（追加一个归约成员） | 无对应参数：结果照常逐条返回，归约由主 agent 收到完成通知后自行完成 |
 
-旧写法会被拒绝，错误信息即迁移指引：工具调用中出现 `agents` / `aggregate` 时入口直接报错并给出成员对象 / 自行归约的正确形状；`workflow_run` 直调 fan-out / batch 模板的旧 CLI 风格写法 `tasks=["…"]` / `agents="…"` 会在 worker 启动前被类型校验拒绝。已保存的旧脚本按上表改为成员对象写法。
+旧写法会被拒绝，错误信息即迁移指引：工具调用中出现 `agents` / `aggregate` 时入口直接报错并给出成员对象 / 自行归约的正确形状。已保存的旧脚本按上表改为成员对象写法。
 
 ## 安装
 

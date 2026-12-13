@@ -3,8 +3,10 @@
  *
  * 原内联在 workflow-events.ts 装配 seam（跨域 handler 迁出，原样搬移——行为与
  * 日志文案逐字保留）；ModelConfigService 缓存是 model 域状态，与 workflow 域
- * 装配零数据耦合。由 setupWorkflowDomain 在原注册位置调用 setupModelEvents
- * （pi.on 注册顺序逐位不变，workflow-events.test.ts 锁定）。
+ * 装配零数据耦合。唯一注册点 = src/index.ts 组合根（旧装配点 setupWorkflowDomain
+ * 随旧 workflow 域退役后，此挂点一度零 importer → 死代码，会话中途切模型不再
+ * 刷新缓存；组合根接回后不要再挪动到按 session 装配的模块里——事件 handler 必须
+ * 在 factory 期一次性注册）。
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

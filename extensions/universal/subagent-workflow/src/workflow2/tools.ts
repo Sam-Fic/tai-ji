@@ -13,11 +13,15 @@
 import os from "node:os";
 
 import { Type } from "typebox";
-import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext, Theme } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 
+import { displayWorkflowName } from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
+import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";
+import { optionSlugSuffix, renderTextResult } from "../interface/tool/tool-shared.ts";
 import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts";
 import { builtinBatchTemplatePath } from "./batch-template.ts";
 
@@ -49,6 +53,49 @@ function textResult(text: string, isError: boolean, details?: Record<string, unk
 	};
 }
 
+/**
+ * TUI 标题行（平台契约项 renderCall）：与实际调用同形——run 名取 basename 短名
+ * （与 subagent 标题行的 displayAgentName 对称），slug 追加 accent 段。
+ *
+ * 只做纯展示，不读引擎/磁盘：renderCall 会在参数流式拼接中调用（args 可能残缺），
+ * 任何解析失败都必须降级为空串而不是抛错（抛错会污染 TUI 渲染线程）。
+ */
+function workflowRunRenderCall(args: Record<string, unknown>, theme: Theme): Text {
+	const name = typeof args.name === "string" && args.name !== "" ? displayWorkflowName(args.name) : "";
+	return new Text(
+		theme.fg("toolTitle", theme.bold("workflow_run ")) +
+			theme.fg("accent", name) +
+			optionSlugSuffix(args.slug, theme),
+		0,
+		0,
+	);
+}
+
+/** batch 标题行：任务数即该工具的唯一规模信息（成员明细在结果/通知里）。 */
+function subagentBatchRenderCall(args: Record<string, unknown>, theme: Theme): Text {
+	const taskCount = Array.isArray(args.tasks) ? args.tasks.length : 0;
+	return new Text(
+		theme.fg("toolTitle", theme.bold("subagent_batch ")) +
+			theme.fg("accent", `${taskCount} task${taskCount === 1 ? "" : "s"}`) +
+			optionSlugSuffix(args.slug, theme),
+		0,
+		0,
+	);
+}
+
+/** control 标题行：action + runId 短前缀（与浮层/GUI 的 id 预览同长）。 */
+function workflowControlRenderCall(args: Record<string, unknown>, theme: Theme): Text {
+	const action = typeof args.action === "string" ? args.action : "";
+	const runId = typeof args.runId === "string" ? ` ${args.runId.slice(0, ID_PREVIEW_LENGTH)}` : "";
+	return new Text(
+		theme.fg("toolTitle", theme.bold("workflow_control ")) +
+			theme.fg("muted", action) +
+			theme.fg("dim", runId),
+		0,
+		0,
+	);
+}
+
 // ── workflow_run ─────────────────────────────────────────────────────────────
 
 const WorkflowRunParams = Type.Object({
@@ -76,6 +123,8 @@ export function registerWorkflowRunTool(pi: ExtensionAPI): void {
 			"Do not poll for completion: the wf-done notice (collect id = runId) arrives via collect_results.",
 		],
 		parameters: WorkflowRunParams,
+		renderCall: workflowRunRenderCall,
+		renderResult: renderTextResult,
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx: ExtensionToolContext) {
 			if (signal?.aborted === true) {
 				throw new Error("workflow_run aborted before dispatch");
@@ -167,6 +216,8 @@ export function registerSubagentBatchTool(pi: ExtensionAPI): void {
 			"Call shape (JSON): {\"tasks\":[{\"task\":\"...\"}],\"maxConcurrency\":4}.",
 		],
 		parameters: SubagentBatchParams,
+		renderCall: subagentBatchRenderCall,
+		renderResult: renderTextResult,
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx: ExtensionToolContext) {
 			if (signal?.aborted === true) {
 				throw new Error("subagent_batch aborted before dispatch");
@@ -246,6 +297,8 @@ export function registerWorkflowControlTool(pi: ExtensionAPI): void {
 		description: "Control workflow runs: status (list or inspect), abort (cancel running / discard interrupted), resume (checkpoint resume of an interrupted run from its frozen source).",
 		exposure: "deferred",
 		parameters: WorkflowControlParams,
+		renderCall: workflowControlRenderCall,
+		renderResult: renderTextResult,
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx: ExtensionToolContext) {
 			if (signal?.aborted === true) {
 				throw new Error("workflow_control aborted before dispatch");
