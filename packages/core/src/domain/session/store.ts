@@ -294,11 +294,18 @@ export function createSessionStore() {
     listLoadError.value = msg
   }
 
-  /** 追加单个新建 session（按 cwd 归组：命中已有组则入尾，否则新建组在末尾） */
+  /** 追加单个新建 session（按 cwd 归组：命中已有组则入尾，否则新建组在末尾）
+   *  [prune P-07-7] 命中已有组时也走不可变替换（换 groups 引用 + 换该组对象）：groups 是深 ref，
+   *  原 group.sessions.push 原地写不触发浅 watch——fork 分支创建（useForkActions）正是
+   *  useForkNoticeEffect 需感知的场景，原地 push 会让 fork notice 漏掉新建分支。 */
   function appendSession(s: SessionSummary): void {
-    const group = groups.value.find((g) => g.cwd === s.cwd)
-    if (group) {
-      group.sessions.push(s)
+    const idx = groups.value.findIndex((g) => g.cwd === s.cwd)
+    if (idx >= 0) {
+      const hit = groups.value[idx]
+      if (hit === undefined) return
+      groups.value = groups.value.map((g, i) =>
+        i === idx ? { ...g, sessions: [...g.sessions, s] } : g,
+      )
     } else {
       groups.value = [...groups.value, { cwd: s.cwd, sessions: [s] }]
     }

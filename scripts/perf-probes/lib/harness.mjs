@@ -13,8 +13,12 @@
  *   - 流式未在显式 timeout 内完成     → exit 3（超时值是用户显式传入参数，非探针自设墙钟；
  *                                        且超时只弃测，绝不杀任何进程）
  *   - PASS/FAIL 只在测量有效后判定    → exit 0/1
+ *
+ * 实例解析单源：--repo 派生（resolveDevInstance，含 dataDir 值域守卫）与 verify-taiji
+ * 隔离实例派生（resolveIsolatedInstance / resolveProbeInstance，P-08-2）都在本文件。
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { spawnSync } from 'node:child_process'
@@ -42,6 +46,43 @@ function stateless (regex) {
   return regex.global ? new RegExp(regex.source, regex.flags.replace(/g/g, '')) : regex
 }
 
+// ── 探针 dataDir 值域守卫（P-08-3）─────────────────────────────────────
+/**
+ * 探针 --data-dir 值域守卫（纯函数，判定与报错同地，供测试与 resolveDevInstance 共用）。
+ *
+ * 白名单（对齐官方 dev-instance.mjs resolveCustomDataDir 的树内约束 + 探针合成产物例外）：
+ *  - dev 数据树内（~/.taiji-dev/ 前缀，homedir 动态推导），且 ≠ instances 目录本体——
+ *    保留目录是既有实例布局的祖先，不可作实例数据目录（--fresh 类整树删除语义）；
+ *  - mkdtemp 类临时目录内（os.tmpdir() 前缀）——T17 回填等合成产物目录。
+ *
+ * 其余一律 throw（三段式：传入值 / 为何拒 / 下一步）。典型违规 = --data-dir ~/.taiji
+ * （真实数据目录）：探针会在 prod 会话树内写 pi session JSONL / 崩溃取证行，实测可达
+ * （seed-large-session --data-dir ~/.taiji），必须结构性拒绝。
+ *
+ * @returns {string} 归一化后的绝对路径（'~' 前缀展开为 homedir）
+ */
+export function assertProbeDataDirAllowed (p) {
+  const raw = String(p ?? '')
+  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
+  const resolved = path.resolve(expanded)
+  const devRoot = path.join(os.homedir(), '.taiji-dev')
+  const instancesDir = path.join(devRoot, 'instances')
+  const tmpRoot = os.tmpdir()
+  const inDevTree = resolved.startsWith(devRoot + path.sep) && resolved !== instancesDir
+  const inTmpTree = resolved.startsWith(tmpRoot + path.sep)
+  if (!inDevTree && !inTmpTree) {
+    throw new Error(
+      `[probe-harness] --data-dir 值域违规：${resolved}\n` +
+      `  现象→原因：该路径不在探针白名单值域（dev 数据树 ${devRoot}/ 内，或临时目录 ${tmpRoot}/ 内）。` +
+      `官方 dev-instance.mjs 同口径拒绝树外目录（fs-guard 白名单按 dev 树前缀放行，树外写入绕过测试防线）；` +
+      `尤其禁止指向真实数据目录 ~/.taiji——探针写入会污染真实会话与崩溃取证。\n` +
+      `  下一步：改用 --data-dir <${devRoot}/instances/<worktree>> 或 verify-taiji 隔离实例目录，` +
+      `或去掉 --data-dir（与 --cdp-port 一起）走 dev-instance.mjs --print 派生。`,
+    )
+  }
+  return resolved
+}
+
 // ── 实例派生（--repo → dataDir / cdpPort）──────────────────────────────────
 /**
  * 经 apps/electron/scripts/dev-instance.mjs --print 解析本 worktree 实例的 dataDir /
@@ -49,11 +90,33 @@ function stateless (regex) {
  * docs/testing/render-sampling.md 已知坑「CDP 端口禁硬编码」）。--print 对未启动的
  * 实例也返回派生值（探测/doctor 依赖），实例是否真在运行由调用方连接结果判定
  * （connectRuntime / connectRendererCdp 失败 → exit 3 拒绝纪律）。
- * 显式 --data-dir / --cdp-port 覆盖优先（隔离实例场景）。
+ *
+ * 显式覆盖（P-08-3 收紧）：--data-dir / --cdp-port 必须成对传入——只传其一 = 把显式
+ * 目录与 --print 派生端口拼成「不存在的实例」（两者按同一实例的派生参数绑定，各取一半
+ * 是两个实例的参数拼盘）；dataDir 过 assertProbeDataDirAllowed 值域守卫。
  */
 export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
   const root = path.resolve(repoRoot)
-  if (dataDir && cdpPort) return { dataDir: path.resolve(dataDir), cdpPort: Number(cdpPort) }
+  if (dataDir !== undefined && typeof dataDir !== 'string') {
+    throw new Error('[probe-harness] --data-dir 需要路径值（--data-dir <dir>，裸旗标无值按用法错误拒测）')
+  }
+  if (cdpPort !== undefined && typeof cdpPort !== 'string') {
+    throw new Error('[probe-harness] --cdp-port 需要端口值（--cdp-port <port>，裸旗标无值按用法错误拒测）')
+  }
+  if ((dataDir !== undefined) !== (cdpPort !== undefined)) {
+    throw new Error(
+      '[probe-harness] --data-dir 与 --cdp-port 必须成对传入（现只传其一）——' +
+      '数据目录与 CDP 端口由同一实例的派生参数绑定，各取一半 = 两个实例的参数拼盘，连接必错位。\n' +
+      '  下一步：两者都传（隔离/自定义实例），或都不传（dev-instance.mjs --print 派生默认实例）。',
+    )
+  }
+  if (dataDir !== undefined && cdpPort !== undefined) {
+    const port = Number(cdpPort)
+    if (!Number.isInteger(port) || port <= 0) {
+      throw new Error(`[probe-harness] --cdp-port 须为正整数端口：${JSON.stringify(cdpPort)}`)
+    }
+    return { dataDir: assertProbeDataDirAllowed(dataDir), cdpPort: port }
+  }
   const r = spawnSync('node', [path.join(root, 'apps/electron/scripts/dev-instance.mjs'), '--print'], {
     cwd: root,
     encoding: 'utf8',
@@ -62,12 +125,95 @@ export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
   if (r.status !== 0 || !r.stdout) {
     throw new Error(`dev-instance.mjs --print 失败（exit=${r.status}）：${(r.stderr || '').slice(-400)}`)
   }
-  const dir = dataDir ? path.resolve(dataDir) : (/数据目录:\s*(\S+)/.exec(r.stdout)?.[1])
-  const port = cdpPort ? Number(cdpPort) : Number(/CDP:\s*http:\/\/localhost:(\d+)/.exec(r.stdout)?.[1])
-  if (!dir || !Number.isFinite(port) || port <= 0) {
+  const dir = /数据目录:\s*(\S+)/.exec(r.stdout)?.[1]
+  const derivedPort = Number(/CDP:\s*http:\/\/localhost:(\d+)/.exec(r.stdout)?.[1])
+  if (!dir || !Number.isFinite(derivedPort) || derivedPort <= 0) {
     throw new Error('--print 输出解析失败（数据目录 / CDP 行缺失）——装配器输出形态漂移，拒测')
   }
-  return { dataDir: dir, cdpPort: port }
+  return { dataDir: dir, cdpPort: derivedPort }
+}
+
+// ── 隔离实例派生（P-08-2：verify-taiji --name <name> 实例）──────────────────
+/**
+ * 按 verify-taiji 隔离实例名解析实例参数（resolveDevInstance 的隔离实例入口）。
+ *
+ * verify-taiji（run.mjs）以 --name <name> 起的隔离实例：dataDir = ~/.taiji-dev/verify-<runId>
+ * （不经默认实例的 worktree hash 派生），CDP 端口按实例名 hash 派生（dev-instance-lib.mjs
+ * deriveParams(name) 公式）——与默认实例端口段互不相干（默认探针 CDP 9244 vs 隔离实例如
+ * --name iso1 → 9368），沿用 --print 派生必连错实例。实例名 ↔ dataDir ↔ cdpPort 的持久
+ * 关联在 launch 时落盘 <dataDir>/verify-instance.json（instance.mjs launch 段），本函数
+ * 以它为单一事实源扫描还原；记录 pid 用 kill(pid, 0) 事实查询过滤已死记录（同步存活
+ * 查询，非时间推测）。端口派生公式不在本文件复刻——读记录（launch 时由同一公式产出）
+ * 避免公式漂移双源。
+ *
+ * @param {string} repoRoot worktree 根（同名记录多条时优先匹配记录的 repo 字段）
+ * @param {{ name: string }} opts verify-taiji --name 的实例名（必填）
+ * @returns {{ dataDir: string, cdpPort: number }}
+ */
+export function resolveIsolatedInstance (repoRoot, { name } = {}) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+    throw new Error(`[probe-harness] --instance-name 需要合法实例名（verify-taiji --name 的值，如 iso1）：${JSON.stringify(name)}`)
+  }
+  const devRoot = path.join(os.homedir(), '.taiji-dev')
+  let dirs = []
+  try { dirs = fs.readdirSync(devRoot).filter((d) => d.startsWith('verify-')) } catch { /* dev 树不存在 */ }
+  const candidates = []
+  for (const d of dirs) {
+    const dir = path.join(devRoot, d)
+    let meta
+    try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'verify-instance.json'), 'utf8')) } catch { continue }
+    if (meta?.instanceName !== name) continue
+    candidates.push({ dir, meta })
+  }
+  if (candidates.length === 0) {
+    throw new Error(
+      `[probe-harness] 未找到实例名 ${name} 的 verify-taiji 隔离实例记录（~/.taiji-dev/verify-*/verify-instance.json 无 instanceName=${name}）。\n` +
+      `  现象→原因：--instance-name 只解析 verify-taiji 已 launch 过的隔离实例，无记录 = 实例从未启动或名字不符。\n` +
+      `  下一步：先经 verify-taiji --name ${name} 起实例，或去掉 --instance-name 走默认实例派生。`,
+    )
+  }
+  const alive = candidates.filter(({ meta }) => {
+    const pid = Number(meta.pid)
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+  })
+  if (alive.length === 0) {
+    throw new Error(
+      `[probe-harness] 实例名 ${name} 的隔离实例记录在册（${candidates.map((c) => c.dir).join(', ')}）但记录 pid 均不在运行。\n` +
+      `  现象→原因：launch 记录是持久文件，pid 存活以 kill(pid, 0) 事实查询判定，全死 = 实例已收尾。\n` +
+      `  下一步：重新 verify-taiji --name ${name} 起实例，或去掉 --instance-name 走默认实例派生。`,
+    )
+  }
+  let hit = alive
+  const repoResolved = path.resolve(repoRoot)
+  const sameRepo = hit.filter(({ meta }) => typeof meta.repo === 'string' && path.resolve(meta.repo) === repoResolved)
+  if (sameRepo.length > 0) hit = sameRepo
+  if (hit.length > 1) {
+    throw new Error(
+      `[probe-harness] 实例名 ${name} 命中多个在跑隔离实例（${hit.map((c) => `${c.dir}(cdp=${c.meta.cdpPort})`).join(', ')}）——无法唯一解析。\n` +
+      `  下一步：收掉多余实例，或改用 --data-dir <dir> --cdp-port <port> 成对直指目标实例。`,
+    )
+  }
+  const { dir, meta } = hit[0]
+  const cdpPort = Number(meta.cdpPort)
+  if (!Number.isInteger(cdpPort) || cdpPort <= 0) {
+    throw new Error(`[probe-harness] 隔离实例记录 cdpPort 非法（${JSON.stringify(meta.cdpPort)}）：${dir}——记录损坏，重起实例`)
+  }
+  return { dataDir: dir, cdpPort }
+}
+
+/**
+ * 探针 CLI 实例解析统一入口：--instance-name 走 verify-taiji 隔离实例派生
+ * （resolveIsolatedInstance），否则走 --repo 派生（resolveDevInstance，行为向后兼容）。
+ */
+export function resolveProbeInstance (repoRoot, { instanceName, dataDir, cdpPort } = {}) {
+  if (instanceName !== undefined) {
+    if (typeof instanceName !== 'string') {
+      throw new Error('[probe-harness] --instance-name 需要实例名值（--instance-name <name>）')
+    }
+    return resolveIsolatedInstance(repoRoot, { name: instanceName })
+  }
+  return resolveDevInstance(repoRoot, { dataDir, cdpPort })
 }
 
 /** CDP Runtime.evaluate（returnByValue + awaitPromise；页面侧注入 / 读数统一入口）。 */

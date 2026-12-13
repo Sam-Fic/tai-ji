@@ -16,8 +16,11 @@
  * reason 只用闭集归因值（ptype 不塞 reason）、幂等（P-02-1 完整性判据——file-only 行
  * 不进幂等集可重试、半成品 dump 三轮重试语义；含轮转三段 .1/.2）、坏行容忍、读取
  * 失败条目跳过（EISDIR 目录不伪造崩溃行）、F-05-1 非常规文件拒读（FIFO 形态 →
- * skipped / failed 三段式回执）、写失败回执（回读校验）、F-04-1 真实 dump 对拍
- * （ptype/v8OomLocation/v8OomStackHead 与独立真值解码器逐 dump 一致）。
+ * skipped / failed 三段式回执）、写失败回执（回读校验）；P-08-1 minidump 头部 facts
+ * （MiscInfo ProcessId@+8 / ModuleList 首模块名）与三层 layer 判据（ptype → 主模块
+ * 排除非本应用 → fallback 标注）；P-09-1 形态 B 值白名单（sk-live 注入拒收、真实
+ * 崩点描述放行、键白名单）与 P-07-9 回退可观测（每文件恰一条 warn）；F-04-1 真实
+ * dump 对拍（foreign 不入账 + 本应用 dump 注解/layer 与独立真值解码器逐 dump 一致）。
  * 运行：cd apps/electron/main && npx vitest run diagnostics/__tests__/minidump-backfill.test.ts
  */
 import { closeSync, existsSync, openSync, readdirSync, readSync } from 'node:fs'
@@ -31,7 +34,9 @@ import {
   V8_OOM_STACK_HEAD_MAX_CHARS,
   assertRegularFileForRead,
   backfillMinidumpSummaries,
+  isOwnPrimaryModule,
   parseMinidumpAnnotations,
+  parseMinidumpHeaderFacts,
   realFs,
 } from '../minidump-backfill.js'
 import type { MinidumpBackfillFsOps } from '../minidump-backfill.js'
@@ -281,7 +286,7 @@ describe('parseMinidumpAnnotations', () => {
 describe('backfillMinidumpSummaries', () => {
   it('目录不存在 / 目录无 .dmp：零回执且零 append', () => {
     const { journal, events } = createFakeJournal({})
-    const emptyResult = { appended: 0, skipped: 0, failed: 0 }
+    const emptyResult = { appended: 0, skipped: 0, skippedForeign: 0, failed: 0 }
     expect(
       backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs: fakeFs([], {}) }),
     ).toEqual(emptyResult)
@@ -307,7 +312,7 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect(events[0]).toEqual({
       layer: 'renderer',
@@ -333,7 +338,7 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 2, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 2, skipped: 0, skippedForeign: 0, failed: 0 })
     const byFile = new Map(events.map((e) => [(e.minidumpSummary as { file: string }).file, e]))
     // F-04-2：ptype 是进程类型维度（只进 minidumpSummary，layer 由其派生）；reason 只允许
     // 语义正确的闭集归因值——绝不能把 'browser' / 'renderer' 塞进 reason 污染归因统计
@@ -357,12 +362,14 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
+    // P-08-1 判据③：ptype 与主模块名都缺席（本样本无 minidump 头）→ 保守归 renderer，
+    // 且 layerBasis='fallback' 显式标注弱信号（消费方不得把该 layer 当权威派生）
     expect(events[0]).toEqual({
       layer: 'renderer',
       event: 'crash',
       reason: 'minidump',
-      minidumpSummary: { file: 'opaque.dmp' },
+      minidumpSummary: { file: 'opaque.dmp', layerBasis: 'fallback' },
     })
   })
 
@@ -375,7 +382,7 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('new.dmp')
   })
@@ -395,7 +402,7 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('fresh.dmp')
   })
@@ -418,7 +425,7 @@ describe('backfillMinidumpSummaries', () => {
     const fs = fakeFs([PENDING_DIR], files)
     const { journal, events } = createFakeJournal(files)
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('retry.dmp')
   })
@@ -431,23 +438,25 @@ describe('backfillMinidumpSummaries', () => {
     const { journal, events } = createFakeJournal(files)
     const run = () =>
       backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
-    // 首轮：file-only 行照写（登记文件名，「不知道 ≠ 没打点」）
-    expect(run()).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    // 首轮：file-only 行照写（登记文件名，「不知道 ≠ 没打点」）；本合成样本无 minidump
+    // 头 → 主模块缺席走判据③，layerBasis='fallback'（真实半成品 dump 头部已完整，
+    // 主模块可读会走判据②不标 fallback）
+    expect(run()).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events[0]).toEqual({
       layer: 'renderer',
       event: 'crash',
       reason: 'minidump',
-      minidumpSummary: { file: 'half.dmp' },
+      minidumpSummary: { file: 'half.dmp', layerBasis: 'fallback' },
     })
     // Crashpad 写完（注入完整注解）→ 次轮重试：file-only 行不进幂等集，再 append 带注解行
     files[dumpPath] = Buffer.concat([annotation('ptype', 'renderer'), annotation('pid', '77')])
-    expect(run()).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(run()).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events[1]?.minidumpSummary).toMatchObject({ file: 'half.dmp', ptype: 'renderer', pid: 77 })
     // 同一 file 两条行（file-only → 带注解）是设计允许形态：crash 行是追加日志，
     // 带注解行为归因权威
     expect(events).toHaveLength(2)
     // 第三轮：带注解行已在幂等集 → 跳过（重试收敛）
-    expect(run()).toEqual({ appended: 0, skipped: 0, failed: 0 })
+    expect(run()).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(2)
   })
 
@@ -462,7 +471,7 @@ describe('backfillMinidumpSummaries', () => {
         journal,
         fs: fakeFs([PENDING_DIR], missingFiles),
       }),
-    ).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    ).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     // 坏行 + 好 file 混合：坏行跳过，好 file 幂等生效
     const badFiles: Record<string, Buffer> = {
@@ -481,7 +490,7 @@ describe('backfillMinidumpSummaries', () => {
         journal: journal2,
         fs: fakeFs([PENDING_DIR], badFiles),
       }),
-    ).toEqual({ appended: 0, skipped: 0, failed: 0 })
+    ).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events2).toHaveLength(0)
   })
 
@@ -508,7 +517,7 @@ describe('backfillMinidumpSummaries', () => {
       fs,
     })
     // 读失败 = 无法证明是可读 dump：零 append（绝不凭空注解伪造 {file, layer, reason} 崩溃行）
-    expect(result).toEqual({ appended: 1, skipped: 1, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 1, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('real.dmp')
     expect(warn).toHaveBeenCalledTimes(1)
@@ -531,7 +540,7 @@ describe('backfillMinidumpSummaries', () => {
     expect(events).toHaveLength(2) // append 确实被调用了两次（writer 内部吞掉写失败）
     expect(files[JOURNAL_PATH]).toBeUndefined() // 零落盘
     // 回执必须与磁盘事实一致，不能把 append 次数当写成功次数（假成功回执）
-    expect(result).toEqual({ appended: 0, skipped: 0, failed: 2 })
+    expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, failed: 2 })
   })
 
   it('F-05-3 部分落盘：回执按写后回读逐条判定（appended=1 / failed=1）', () => {
@@ -555,7 +564,7 @@ describe('backfillMinidumpSummaries', () => {
       journal,
       fs: fakeFs([PENDING_DIR], files),
     })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 1 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 1 })
   })
 
   it('单文件读失败跳过；扫描级失败：warn + 零回执零抛错', () => {
@@ -576,7 +585,7 @@ describe('backfillMinidumpSummaries', () => {
       logger: { warn },
       fs: failingReadHead,
     })
-    expect(result).toEqual({ appended: 0, skipped: 1, failed: 0 })
+    expect(result).toEqual({ appended: 0, skipped: 1, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(0)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toContain('broken.dmp')
@@ -598,7 +607,7 @@ describe('backfillMinidumpSummaries', () => {
         logger: { warn },
         fs: failingScan,
       }),
-    ).toEqual({ appended: 0, skipped: 0, failed: 0 })
+    ).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events2).toHaveLength(0)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toContain('scan failed')
@@ -615,7 +624,7 @@ describe('backfillMinidumpSummaries', () => {
       journal,
       fs: fakeFs([PENDING_DIR], files),
     })
-    expect(result).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     const line = writtenJournalText(files).trim()
     // 行 = JSON 外壳 + 截断后的 location：60000 字节注解不得原样落成单行
     expect(line.length).toBeLessThanOrEqual(V8_OOM_LOCATION_MAX_CHARS + LINE_ENVELOPE_MAX_CHARS)
@@ -638,7 +647,7 @@ describe('backfillMinidumpSummaries', () => {
     const { journal, events } = createFakeJournal(files)
     expect(
       backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs }),
-    ).toEqual({ appended: 1, skipped: 0, failed: 0 })
+    ).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect(readHeadCalls[0].maxBytes).toBe(2 * 1024 * 1024)
   })
@@ -684,7 +693,7 @@ describe('F-05-1 非常规文件拒读', () => {
       logger: { warn },
       fs,
     })
-    expect(result).toEqual({ appended: 1, skipped: 1, failed: 0 })
+    expect(result).toEqual({ appended: 1, skipped: 1, skippedForeign: 0, failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('real.dmp')
     expect(warn).toHaveBeenCalledTimes(1)
@@ -708,7 +717,248 @@ describe('F-05-1 非常规文件拒读', () => {
     const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
     // append 照常被调（幂等集为空），但回读拒读 → 无法证明落盘 → failed=N（回执三段式）
     expect(events).toHaveLength(1)
-    expect(result).toEqual({ appended: 0, skipped: 0, failed: 1 })
+    expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, failed: 1 })
+  })
+})
+
+// ── P-08-1 minidump 头部 facts 与三层 layer 判据 ─────────────────────────────
+
+/** 合成 minidump 二进制头：header + 流目录 + MiscInfo(ProcessId@+8) + ModuleList(首模块名)。 */
+function minidumpHeaderWith(opts: { processId?: number; firstModule?: string }): Buffer {
+  const dirRva = 32
+  const miscRva = dirRva + 2 * 12
+  const misc = Buffer.alloc(24)
+  misc.writeUInt32LE(24, 0) // SizeOfInfo
+  misc.writeUInt32LE(0x147, 4) // flags1 位掩码（真实 dump 实测形态：+4 不是 pid）
+  misc.writeUInt32LE(opts.processId ?? 0, 8) // ProcessId 在 +8
+  const modListRva = miscRva + 24
+  const mod = Buffer.alloc(108)
+  const name =
+    opts.firstModule === undefined
+      ? null
+      : (() => {
+          const utf16 = Buffer.from(opts.firstModule, 'utf16le')
+          return Buffer.concat([u32le(utf16.length), utf16, Buffer.from([0, 0])])
+        })()
+  mod.writeUInt32LE(modListRva + 4 + 108, 20) // ModuleNameRva
+  const dir = Buffer.alloc(24)
+  dir.writeUInt32LE(15, 0) // MiscInfo stream
+  dir.writeUInt32LE(24, 4)
+  dir.writeUInt32LE(miscRva, 8)
+  dir.writeUInt32LE(4, 12) // ModuleList stream
+  dir.writeUInt32LE(4 + 108 + (name?.length ?? 0), 16)
+  dir.writeUInt32LE(modListRva, 20)
+  const header = Buffer.alloc(32)
+  header.writeUInt32LE(0x504d444d, 0) // 'MDMP'
+  header.writeUInt32LE(4, 4) // version
+  header.writeUInt32LE(2, 8) // numberOfStreams
+  header.writeUInt32LE(dirRva, 12)
+  const head = Buffer.concat([header, dir, misc, u32le(1), mod, ...(name !== null ? [name] : [])])
+  // Crashpad SimpleStringDictionary 是连续 u32 数组：后续拼接的结构化注解条目（annotation()）
+  // 须全局 4 字节对齐才符合真实 dump 布局——不对齐时 extractPrefixedValue 的 vLen 读会
+  // 撳 pad 字节、守卫拒读（宁缺席不误读），注解被丢弃。真实 dump 无此问题（dict 本身对齐）。
+  return Buffer.concat([head, Buffer.alloc((4 - (head.length % 4)) % 4)])
+}
+
+/** prod 真实 dump 主模块形态（占位用户名，非本机路径；macOS Crashpad 首模块 = 主可执行文件全路径）。 */
+const NODE_PRIMARY_MODULE = '/Users/dev/.nvm/versions/node/v24.11.1/bin/node'
+const TAIJI_RENDERER_PRIMARY_MODULE =
+  '/Applications/TaiJi.app/Contents/Frameworks/太极 Helper (Renderer).app/Contents/MacOS/太极 Helper (Renderer)'
+
+describe('P-08-1 minidump 头部 facts 与三层 layer 判据', () => {
+  it('parseMinidumpHeaderFacts：MiscInfo ProcessId@+8 与首模块名 UTF-16LE 解码；非 minidump / 越窗截断双 null', () => {
+    const facts = parseMinidumpHeaderFacts(
+      minidumpHeaderWith({ processId: 12649, firstModule: '/Applications/TaiJi.app/Contents/MacOS/TaiJi' }),
+    )
+    expect(facts.processId).toBe(12649)
+    expect(facts.primaryModuleName).toBe('/Applications/TaiJi.app/Contents/MacOS/TaiJi')
+    // 非 minidump（签名不符——普通注解 buffer 形态）→ 双 null
+    expect(parseMinidumpHeaderFacts(Buffer.concat([annotation('ptype', 'renderer')]))).toEqual({
+      processId: null,
+      primaryModuleName: null,
+    })
+    // 头部越窗截断（只余 16 字节）→ 双 null（超窗按缺席，不抛）
+    expect(parseMinidumpHeaderFacts(minidumpHeaderWith({ processId: 5 }).subarray(0, 16))).toEqual({
+      processId: null,
+      primaryModuleName: null,
+    })
+  })
+
+  it('isOwnPrimaryModule：taiji/electron 标记词命中（含太极 Helper 全路径），node/fallow 不命中', () => {
+    expect(isOwnPrimaryModule('/Applications/TaiJi.app/Contents/MacOS/TaiJi')).toBe(true)
+    expect(isOwnPrimaryModule(TAIJI_RENDERER_PRIMARY_MODULE)).toBe(true)
+    expect(isOwnPrimaryModule('/Users/dev/electron/dist/Electron.app/Contents/MacOS/Electron')).toBe(true)
+    expect(isOwnPrimaryModule(NODE_PRIMARY_MODULE)).toBe(false)
+    expect(
+      isOwnPrimaryModule('/Users/dev/.nvm/lib/node_modules/fallow/node_modules/@fallow-cli/darwin-arm64/fallow'),
+    ).toBe(false)
+  })
+
+  it('主模块 node（app 派生 Node 子进程，无 ptype）→ skipForeign：零 append 零伪造行', () => {
+    const dump = Buffer.concat([
+      minidumpHeaderWith({ processId: 32771, firstModule: NODE_PRIMARY_MODULE }),
+      Buffer.from('binary memory without annotations'),
+    ])
+    const files: Record<string, Buffer> = { [`${PENDING_DIR}/node.dmp`]: dump }
+    const { journal, events } = createFakeJournal(files)
+    const result = backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    // P-08-1 核心：此前该形态 11/11 被伪记成 Taiji renderer 崩溃行；现在不入账 + 独立计数
+    expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 1, failed: 0 })
+    expect(events).toHaveLength(0)
+    expect(files[JOURNAL_PATH]).toBeUndefined() // 连 file-only 登记行也不写（非本应用不入账）
+  })
+
+  it('主模块太极 Helper（本应用 renderer，无 ptype）→ 入账归 renderer，不标 fallback', () => {
+    const dump = minidumpHeaderWith({ processId: 57901, firstModule: TAIJI_RENDERER_PRIMARY_MODULE })
+    const files: Record<string, Buffer> = { [`${PENDING_DIR}/helper.dmp`]: dump }
+    const { journal, events } = createFakeJournal(files)
+    const result = backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
+    // 判据②命中本应用模块 → layer 归 renderer 是有据派生（主模块在场），不标 fallback
+    expect(events[0]).toEqual({
+      layer: 'renderer',
+      event: 'crash',
+      reason: 'minidump',
+      minidumpSummary: { file: 'helper.dmp' },
+    })
+  })
+
+  it('ptype 优先于主模块：ptype=renderer + 主模块 node → 按 ptype 入账（不 skip）', () => {
+    // 判据①在场即权威，不看主模块：真实 renderer dump 的主模块本就是本应用形态，
+    // 但 ptype 在场时判定顺序必须与主模块无关（①→②→③）
+    const dump = Buffer.concat([
+      minidumpHeaderWith({ processId: 57901, firstModule: NODE_PRIMARY_MODULE }),
+      annotation('ptype', 'renderer'),
+      annotation('pid', '57901'),
+    ])
+    const files: Record<string, Buffer> = { [`${PENDING_DIR}/ptype-first.dmp`]: dump }
+    const { journal, events } = createFakeJournal(files)
+    const result = backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
+    expect(events[0]).toMatchObject({ layer: 'renderer', minidumpSummary: { ptype: 'renderer', pid: 57901 } })
+  })
+
+  it('ptype=browser → main；header 在场不影响①判据（复验 P-08-1 后旧行为不回退）', () => {
+    const dump = Buffer.concat([
+      minidumpHeaderWith({ processId: 12649, firstModule: '/Applications/TaiJi.app/Contents/MacOS/TaiJi' }),
+      annotation('ptype', 'browser'),
+    ])
+    const files: Record<string, Buffer> = { [`${PENDING_DIR}/browser-hdr.dmp`]: dump }
+    const { journal, events } = createFakeJournal(files)
+    const result = backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
+    expect(events[0]).toMatchObject({ layer: 'main', reason: 'minidump' })
+  })
+})
+
+// ── P-09-1 形态 B 值白名单 + P-07-9 解析回退可观测 ────────────────────────
+
+describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644 journal）', () => {
+  it('行首注入 v8-oom-location=sk-live-…：值按缺席（不产 reason=oom），回退可观测', () => {
+    // 合成攻击形态：dump 内存区任意行首 v8-oom-location=<秘密>（此前原样落值）
+    const dump = Buffer.concat([
+      annotation('ptype', 'renderer'),
+      Buffer.from('\n\nv8-oom-location=sk-live-abc123XYZdef456GHI789jkl012\n'),
+    ])
+    expect(parseMinidumpAnnotations(dump)).toEqual({ ptype: 'renderer' })
+    const reasons: string[] = []
+    parseMinidumpAnnotations(dump, (r) => reasons.push(r))
+    expect(reasons).toHaveLength(1)
+    expect(reasons[0]).toContain('v8-oom-location')
+    expect(reasons[0]).toContain('白名单')
+  })
+
+  it('形态 B 合法崩点描述照常通过（真实 prod 值形态：含空格短描述 / file:line:col）', () => {
+    expect(parseMinidumpAnnotations(Buffer.from('\nv8-oom-location=Reached heap limit\n'))).toEqual({
+      v8OomLocation: 'Reached heap limit',
+    })
+    expect(
+      parseMinidumpAnnotations(Buffer.from('\nv8-oom-location=Ineffective mark-compacts near heap limit\n')),
+    ).toEqual({ v8OomLocation: 'Ineffective mark-compacts near heap limit' })
+    expect(parseMinidumpAnnotations(Buffer.from('\nv8-oom-location=foo.js:42:17\n'))).toEqual({
+      v8OomLocation: 'foo.js:42:17',
+    })
+  })
+
+  it('Bearer 凭据 / 长 base64 秘密形态拒收；超长值（越 512 帽）拒收不截断放行', () => {
+    const reasons: string[] = []
+    const bearer = parseMinidumpAnnotations(
+      Buffer.from('\nv8-oom-location=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\n'),
+      (r) => reasons.push(r),
+    )
+    expect(bearer).toEqual({})
+    const base64 = parseMinidumpAnnotations(
+      Buffer.from(`\nv8-oom-location=${'A'.repeat(64)}\n`),
+      (r) => reasons.push(r),
+    )
+    expect(base64).toEqual({})
+    expect(parseMinidumpAnnotations(Buffer.from(`\nv8-oom-location=${'x'.repeat(600)}\n`))).toEqual({})
+    expect(reasons).toHaveLength(2)
+  })
+
+  it('键白名单：dump 内存区其它 k=v 文本（环境变量 / 会话内容）永不提取', () => {
+    const dump = Buffer.from('\nPI_SUBAGENT_TASK=你是 gate 修复工程师\nTAIJI_AGENT_DATA_DIR=/tmp/secret\nPATH=/usr/bin:/bin')
+    expect(parseMinidumpAnnotations(dump)).toEqual({})
+  })
+
+  it('回填链路：sk-live 注入 dump → reason=minidump（非 oom）+ 每文件恰一条回退 warn', () => {
+    const warn = vi.fn()
+    const dump = Buffer.concat([
+      annotation('ptype', 'renderer'),
+      Buffer.from('\n\nv8-oom-location=sk-live-abc123XYZdef456GHI789jkl012\n'),
+    ])
+    const files: Record<string, Buffer> = { [`${PENDING_DIR}/injected.dmp`]: dump }
+    const { journal, events } = createFakeJournal(files)
+    const result = backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      logger: { warn },
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, failed: 0 })
+    expect(events[0]?.reason).toBe('minidump') // 注入值被拒 → 无 v8OomLocation → 非 oom
+    expect(warn).toHaveBeenCalledTimes(1) // 每文件汇总一条（不逐键刷屏）
+    expect(warn.mock.calls[0][0]).toContain('injected.dmp')
+    expect(warn.mock.calls[0][0]).toContain('注解解析回退')
+    // 注入值原文不得落 journal（P-09-1 安全断言：0600 dump 用户文本不进 0644 面）
+    expect(writtenJournalText(files)).not.toContain('sk-live-abc123')
+  })
+
+  it('正常 dump 零回退 warn（回退出口只在异常/拒绝时触发，不刷屏）', () => {
+    const warn = vi.fn()
+    const files: Record<string, Buffer> = {
+      [`${PENDING_DIR}/clean.dmp`]: Buffer.concat([annotation('ptype', 'renderer'), annotation('pid', '9')]),
+    }
+    const { journal } = createFakeJournal(files)
+    backfillMinidumpSummaries({
+      pendingDir: PENDING_DIR,
+      journalPath: JOURNAL_PATH,
+      journal,
+      logger: { warn },
+      fs: fakeFs([PENDING_DIR], files),
+    })
+    expect(warn).not.toHaveBeenCalled()
   })
 })
 
@@ -765,8 +1015,8 @@ function readRealDumpHead(name: string): Buffer {
 
 const itRealDumps = it.skipIf(REAL_DUMP_NAMES.length === 0)
 
-describe('F-04-1 真实 dump 对拍（只读扫 crash-dumps/pending，零写入）', () => {
-  itRealDumps('每个真实 dump 的 ptype/v8OomLocation/v8OomStackHead 与独立真值解码器一致', () => {
+describe('F-04-1 + P-08-1 真实 dump 对拍（只读扫 crash-dumps/pending，零写入）', () => {
+  itRealDumps('foreign 判定（node/fallow 主模块不入账）+ 本应用 dump 注解与 layer 逐项对拍真值', () => {
     // 回填走内存 fake journal（零写入）：对拍只读触点 = pending 目录枚举 + dump 读头
     const events: CrashJournalEvent[] = []
     const journal: CrashJournalWriter = {
@@ -784,10 +1034,20 @@ describe('F-04-1 真实 dump 对拍（只读扫 crash-dumps/pending，零写入�
       const file = event.minidumpSummary?.file
       if (typeof file === 'string' && file.length > 0) rows.set(file, event)
     }
+    let foreign = 0
     for (const name of REAL_DUMP_NAMES) {
       const head = readRealDumpHead(name)
+      const facts = parseMinidumpHeaderFacts(head)
+      // MiscInfo ProcessId 信号可得性（prod 实测全量可得；缺席只降日志对照不阻断）
+      expect(facts.processId, `MiscInfo ProcessId 不可得: ${name}`).not.toBeNull()
       const parsed = parseMinidumpAnnotations(head)
-      // 逐键对拍（真值超字符帽时按同帽截断后再比——帽是展示层策略，不属解析正确性）
+      if (facts.primaryModuleName !== null && !isOwnPrimaryModule(facts.primaryModuleName)) {
+        // P-08-1：非本应用主模块（app 派生 Node 子进程 node/fallow）不入账——零伪造行
+        foreign += 1
+        expect(rows.has(name), `foreign dump ${name} 不应产回填行`).toBe(false)
+        continue
+      }
+      // 本应用 dump：逐键对拍（真值超字符帽时按同帽截断后再比——帽是展示层策略，不属解析正确性）
       const truthPtype = truthAnnotation(head, 'ptype')
       expect(parsed.ptype, `ptype 对拍失败: ${name}`).toBe(
         truthPtype === undefined ? undefined : truthPtype.slice(0, PTYPE_MAX_CHARS),
@@ -807,5 +1067,7 @@ describe('F-04-1 真实 dump 对拍（只读扫 crash-dumps/pending，零写入�
         parsed.ptype === 'browser' ? 'main' : 'renderer',
       )
     }
+    // 覆盖完备 + foreign 非空（prod 现状 11/20 为 node/fallow 主模块，此前全被伪记成 renderer 崩溃）
+    expect(foreign).toBeGreaterThan(0)
   })
 })

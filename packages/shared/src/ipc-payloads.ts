@@ -117,7 +117,8 @@ export interface RendererHeapSample {
   entryStateCount?: number
   /** LRU 簿记跟踪的 sid 数（含虚拟分区，对照 mainPartitionCount/virtualPartitionCount）。 */
   lruTrackedCount?: number
-  /** 各分区消息条目总数（与 messageEntryCounts 各值之和对账）。 */
+  /** 各分区消息条目总数（全量分区统计；messageEntryCounts 受 CAP=16 截断，
+   *  仅当 partitionCount ≤ 16 时两者之和才可比——对账需先核 partitionCount）。 */
   totalMessages?: number
 }
 

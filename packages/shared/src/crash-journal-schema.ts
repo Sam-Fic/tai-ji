@@ -174,6 +174,13 @@ export type MinidumpSummary = {
   v8OomLocation?: string
   /** v8-oom-stack 注解头部截断（≤240 字符，栈摘要取证，完整栈在 dump 本体）；缺席省略。 */
   v8OomStackHead?: string
+  /**
+   * layer 派生降级标记（minidump-backfill P-08-1）：ptype 注解与主模块名都缺席时
+   * layer 保守归 renderer——本标记声明该行 layer 是降级猜测（弱信号），消费方（D2
+   * 统计 / 人工归因）读到 fallback 不应把 renderer 归因当权威。ptype 在场（判据①）
+   * 或主模块名可判本应用（判据②）时省略。
+   */
+  layerBasis?: 'fallback'
 }
 
 /**

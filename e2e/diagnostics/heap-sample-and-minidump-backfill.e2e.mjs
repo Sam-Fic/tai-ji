@@ -10,23 +10,21 @@
  *     （main 侧 app.getAppMetrics 按 renderer OS pid 匹配，heap-sample-ipc.ts）与
  *     6 细分计数字段（mainPartitionCount / virtualPartitionCount / foldStateCount /
  *     entryStateCount / lruTrackedCount / totalMessages，core getDiagnosticsCounts W2-G1）。
- *  ② minidump 启动回填：构造带 Crashpad 注解的假 .dmp 写入真 pendingDir
- *     （<dataDir>/crash-dumps/pending，字节形态对齐 minidump-backfill.ts
- *     parseMinidumpAnnotations 的形态 B 文本 k=v 布局：行边界（前字节 < 0x20）后
- *     `key=value`，值读到下一控制字符——形态 A 前缀长度布局在纯 ASCII 文本下被
- *     三重守卫结构性拒绝，命中必走形态 B），随后驱动启动回填入口。
+ *  ② minidump 启动回填：构造带 Crashpad 注解的合成 .dmp 写入 tmp 隔离的 pendingDir
+ *     （mkdtemp 下，不碰实例数据目录），随后驱动启动回填入口。
  *
  *     回填驱动口径（重启 vs 直驱）：生产回填点在 main 启动单次扫描（main.ts ④，
  *     实例生命周期由调用方管理，探针不重启实例），降级为「node 直驱 backfillMinidumpSummaries
- *     对真 pendingDir+journal 路径跑一遍」——子进程 `node --import tsx` import 真实模块
+ *     对 tmp pendingDir+journal 跑一遍」——子进程 `node --import tsx` import 真实模块
  *     apps/electron/main/diagnostics/minidump-backfill.ts（依赖仅 node:fs/path，
  *     @taiji/shared 为 type-only import 不落运行时），journal writer 以生产
  *     CrashJournalFileWriter.append 的行形态逐字段对齐（单行 JSON.stringify + ts 缺省补
- *     ISO 时刻，apps/electron/main/logs/crash-journal.ts）。断言 crashes/main.jsonl
- *     新增行 event=crash、reason=oom、minidumpSummary.v8OomLocation / pid 与注入值逐字
- *     往返。回填幂等（已回填文件名从 journal 读集合跳过），本探针 dump 名唯一带
- *     probe-t17-synthetic 标记；断言过即删假 .dmp（journal 行留存，属探针合成取证行，
- *     后续启动按幂等集跳过）。
+ *     ISO 时刻，apps/electron/main/logs/crash-journal.ts）。断言 tmp journal 新增行
+ *     event=crash、reason=oom、minidumpSummary.v8OomLocation / pid / ptype / layer 与
+ *     合成真值逐字往返。回填幂等（已回填文件名从 journal 读集合跳过），本探针 dump 名
+ *     唯一带 probe-t17-synthetic 标记；tmp 目录在 finally 整树清理（P-08-4：合成 crash
+ *     行不落实例真 journal——pid=探针进程的合成行与真实崩溃行无差别，永久留存 = 取证
+ *     面污染）。
  *
  * 前置（验收流程保证，探针不起实例、不杀进程）：dev 实例运行中；本探针不需要 faux
  * （不灌消息，切换空会话即产生 session-switch 采样边界；实例无会话时自建一个）。
@@ -34,23 +32,26 @@
  *
  * 用法（acceptance.md T17 行）：
  *   node e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs --repo .
- *   [--data-dir <dir>] [--cdp-port <port>] [--timeout 60000] [--help]
+ *   [--data-dir <dir>] [--cdp-port <port>] [--instance-name <n>] [--timeout 60000] [--help]
  *
  * 输出：FORENSICS_OK（逐字）于两段全过；exit 0 / 1（断言失败）/ 2（用法错误）/
  *       3（拒绝弃测：实例不在 / 采样行不出 / tsx 不可用——不杀任何进程）。
- *       数据目录与 CDP 端口经 harness resolveDevInstance 单源派生
- *       （dev-instance.mjs --print），--data-dir / --cdp-port 可覆盖。
+ *       数据目录与 CDP 端口经 harness resolveProbeInstance 单源解析：缺省
+ *       （dev-instance.mjs --print），--data-dir / --cdp-port 成对覆盖（只传其一拒测），
+ *       --instance-name 走 verify-taiji 隔离实例派生（P-08-2）。
  */
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { connectRuntime, connectRendererCdp, parseFlags, resolveDevInstance, sleep } from '../../scripts/perf-probes/lib/harness.mjs'
+import { connectRuntime, connectRendererCdp, parseFlags, resolveProbeInstance, sleep } from '../../scripts/perf-probes/lib/harness.mjs'
+import { buildAlignedMinidump, buildTextMinidump } from './synthetic-minidump.mjs'
 
 const USAGE = `usage: node e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs --repo .
-  [--data-dir <dir>]     实例数据目录（缺省 = dev-instance.mjs --print 派生）
-  [--cdp-port <port>]    renderer CDP 端口（缺省 = --print 派生）
+  [--data-dir <dir>]     实例数据目录（缺省 = dev-instance.mjs --print 派生；须与 --cdp-port 成对）
+  [--cdp-port <port>]    renderer CDP 端口（缺省 = --print 派生；须与 --data-dir 成对）
+  [--instance-name <n>]  verify-taiji 隔离实例名（--name 值；优先于 --data-dir/--cdp-port）
   [--timeout <ms>]       采样行等待 / 子进程预算（默认 60000，到期弃测 exit 3）
   [--help]`
 
@@ -75,9 +76,10 @@ const REQUIRED_SAMPLE_FIELDS = [
   'totalMessages',
 ]
 
-/** 实例定位：harness resolveDevInstance 单源（dev-instance.mjs --print 派生，端口禁硬编码）。 */
+/** 实例定位：harness resolveProbeInstance 单源（默认 --print 派生 / 隔离实例 / 成对覆盖，端口禁硬编码）。 */
 function resolveInstance () {
-  return resolveDevInstance(repoRoot, {
+  return resolveProbeInstance(repoRoot, {
+    instanceName: typeof flags['instance-name'] === 'string' ? flags['instance-name'] : undefined,
     dataDir: typeof flags['data-dir'] === 'string' ? flags['data-dir'] : undefined,
     cdpPort: typeof flags['cdp-port'] === 'string' ? flags['cdp-port'] : undefined,
   })
@@ -136,21 +138,10 @@ function makeHeapSampleWatcher (dataDir) {
 
 // ── ② 假 dump 构造与回填驱动 ────────────────────────────────────────────────
 /**
- * 形态 B 文本注解布局（parseMinidumpAnnotations.extractTextKeyValue 的期待形态）：
- * 每个键都起于行边界（前一字节 \n < 0x20 或文件头），值读到下一控制字符。注入值经
- * journal 断言逐字往返，不含控制字符。
+ * 回填环境类失败（子进程 / tsx 不可用等）——拒绝弃测 exit 3；断言失败走普通 Error exit 1。
+ * 用异常而非直呼 process.exit，让外层 finally 能先清 tmp 隔离目录（P-08-4 收尾纪律）。
  */
-function buildFakeMinidump (oomLocation) {
-  const lines = [
-    'MDMP', // 惯例魔数前缀（Crashpad 真文件以 MDMP 起；解析器只读注解区不校验魔数）
-    `ptype=renderer`,
-    `pid=${process.pid}`,
-    `v8-oom-location=${oomLocation}`,
-    `v8-oom-stack=at probe-t17 (fake.js:7:1)`,
-    '',
-  ]
-  return Buffer.from(lines.join('\n'), 'utf8')
-}
+class RefusalError extends Error {}
 
 /** 回填子进程脚本：import 真实 minidump-backfill.ts（TS 由 --import tsx 编译），
  *  journal writer 与生产 CrashJournalFileWriter.append 行形态逐字段对齐。 */
@@ -185,15 +176,13 @@ function runBackfillChild (repoRoot, pendingDir, journalPath) {
   const cleanup = () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch { /* tmp 残留无害 */ } }
   if (r.error || r.status !== 0) {
     cleanup()
-    console.error(`[t17] 回填子进程失败（node --import tsx，tsx 是仓内 dev 工具链）：`
+    throw new RefusalError(`[t17] 回填子进程失败（node --import tsx，tsx 是仓内 dev 工具链）：`
       + `${r.error?.message ?? `exit=${r.status}`} stderr=${String(r.stderr ?? '').slice(0, 400)}`)
-    process.exit(3)
   }
   const mark = /T17_BACKFILL_APPENDED=(\d+)/.exec(String(r.stdout))
   if (!mark) {
     cleanup()
-    console.error(`[t17] 回填子进程未输出计数标记（stdout=${String(r.stdout).slice(0, 200)}）`)
-    process.exit(3)
+    throw new RefusalError(`[t17] 回填子进程未输出计数标记（stdout=${String(r.stdout).slice(0, 200)}）`)
   }
   cleanup()
   return Number(mark[1])
@@ -285,46 +274,91 @@ console.log(`[t17] heap-sample 行字段齐全：workingSetSizeKB=${sample.meta.
   + `foldStateCount=${sample.meta.foldStateCount} entryStateCount=${sample.meta.entryStateCount} `
   + `lruTrackedCount=${sample.meta.lruTrackedCount} totalMessages=${sample.meta.totalMessages}`)
 
-// ② minidump 启动回填：假 .dmp（形态 B 注解）→ 真实模块直驱 → journal 新行断言
-const pendingDir = path.join(inst.dataDir, 'crash-dumps', 'pending')
-const journalPath = path.join(inst.dataDir, 'logs', 'crashes', 'main.jsonl')
-const oomLocation = `heap:InlineAllocator:0x${Date.now().toString(16)}`
-const dumpName = `probe-t17-synthetic-${Date.now().toString(36)}.dmp`
-const linesBefore = journalLines(journalPath).length
+// ② minidump 启动回填：合成 .dmp（形态 A 主夹具 + 形态 B 第二夹具）→ 真实模块直驱 →
+// tmp 隔离 pendingDir/journal 新行断言（P-08-4：不再碰实例数据目录——原实现写真
+// pendingDir 并把合成 crash 行永久留在真 crashes/main.jsonl，pid=探针进程的合成行与
+// 真实崩溃行无差别 = 取证面污染）。两夹具共用同一 tmp journal：第二夹具回填时
+// backfillMinidumpSummaries 从 journal 已有行读幂等集（真 journal 回读语义的 tmp 复刻），
+// 新 dump 名仍被回填。
+const backfillTmp = fs.mkdtempSync(path.join(os.tmpdir(), 't17-backfill-'))
+const pendingDir = path.join(backfillTmp, 'crash-dumps', 'pending')
+const journalPath = path.join(backfillTmp, 'logs', 'crashes', 'main.jsonl')
 fs.mkdirSync(pendingDir, { recursive: true })
-const dumpPath = path.join(pendingDir, dumpName)
-fs.writeFileSync(dumpPath, buildFakeMinidump(oomLocation))
-let appended = -1
-try {
-  appended = runBackfillChild(repoRoot, pendingDir, journalPath)
+
+/** 单夹具回填断言：写入 → 直驱回填 → tmp journal 新增行与合成真值逐字段比对。 */
+function runBackfillCase (variantLabel, dump) {
+  const linesBefore = journalLines(journalPath).length
+  const dumpPath = path.join(pendingDir, dump.name)
+  fs.writeFileSync(dumpPath, dump.buffer)
+  let appended
+  try {
+    appended = runBackfillChild(repoRoot, pendingDir, journalPath)
+  } finally {
+    try { fs.rmSync(dumpPath, { force: true }) } catch { /* tmp 整树在出口再清一遍 */ }
+  }
   const newLines = journalLines(journalPath).slice(linesBefore)
   const hit = newLines
     .map((l) => { try { return JSON.parse(l) } catch { return null } })
-    .find((e) => e?.minidumpSummary?.file === dumpName)
+    .find((e) => e?.minidumpSummary?.file === dump.name)
   if (appended < 1 || !hit) {
-    console.error(`[t17] journal 未出现假 dump 的回填行（appended=${appended}，新增 ${newLines.length} 行）`)
-    process.exit(1)
+    throw new Error(`[t17] journal 未出现 ${variantLabel} 夹具的回填行（appended=${appended}，新增 ${newLines.length} 行）`)
   }
+  const expect = dump.expect
   const summary = hit.minidumpSummary
   const problems = []
-  if (hit.event !== 'crash') problems.push(`event=${hit.event}（期望 crash）`)
-  if (hit.reason !== 'oom') problems.push(`reason=${hit.reason}（期望 oom，v8-oom-location 在场时）`)
-  if (hit.layer !== 'renderer') problems.push(`layer=${hit.layer}（期望 renderer，ptype 非 browser）`)
-  if (summary.v8OomLocation !== oomLocation) problems.push(`v8OomLocation=${summary.v8OomLocation}（期望 ${oomLocation}）`)
-  if (summary.pid !== process.pid) problems.push(`pid=${summary.pid}（期望 ${process.pid}）`)
-  if (summary.ptype !== 'renderer') problems.push(`ptype=${summary.ptype}（期望 renderer）`)
-  if (typeof summary.v8OomStackHead !== 'string' || !summary.v8OomStackHead.includes('probe-t17')) {
-    problems.push(`v8OomStackHead=${String(summary.v8OomStackHead).slice(0, 80)}（期望含 probe-t17）`)
+  if (hit.event !== expect.event) problems.push(`event=${hit.event}（期望 ${expect.event}）`)
+  if (hit.reason !== expect.reason) problems.push(`reason=${hit.reason}（期望 ${expect.reason}）`)
+  if (hit.layer !== expect.layer) problems.push(`layer=${hit.layer}（期望 ${expect.layer}，ptype=${expect.summary.ptype} 派生）`)
+  if (summary.ptype !== expect.summary.ptype) problems.push(`ptype=${summary.ptype}（期望 ${expect.summary.ptype}）`)
+  if (summary.pid !== expect.summary.pid) problems.push(`pid=${summary.pid}（期望 ${expect.summary.pid}）`)
+  if (summary.v8OomLocation !== expect.summary.v8OomLocation) {
+    problems.push(`v8OomLocation=${summary.v8OomLocation}（期望 ${expect.summary.v8OomLocation}）`)
+  }
+  if (summary.v8OomStackHead !== expect.summary.v8OomStackHead) {
+    problems.push(`v8OomStackHead=${String(summary.v8OomStackHead).slice(0, 80)}（期望 ${expect.summary.v8OomStackHead}）`)
   }
   if (problems.length > 0) {
-    console.error(`[t17] 回填行字段不符：${problems.join('; ')} 行=${JSON.stringify(hit).slice(0, 400)}`)
-    process.exit(1)
+    throw new Error(`[t17] ${variantLabel} 回填行字段不符：${problems.join('; ')} 行=${JSON.stringify(hit).slice(0, 400)}`)
   }
-  console.log(`[t17] 回填行断言过：${dumpName} → crashes/main.jsonl event=crash reason=oom v8OomLocation 逐字往返`)
-} finally {
-  // 断言后删假 dump（journal 行留存 = 幂等集成员，后续启动不会重复回填）
-  try { fs.rmSync(dumpPath, { force: true }) } catch { /* pending 残留由幂等集兜住 */ }
+  console.log(`[t17] ${variantLabel} 回填行断言过：${dump.name} → tmp journal ${hit.event}/${hit.reason}/${hit.layer} ptype/pid/v8OomLocation/v8OomStackHead 逐字往返`)
 }
+
+const t17Stack = 'at probe-t17 (fake.js:7:1)'
+let backfillFailed = null
+try {
+  // 主夹具：形态 A（Crashpad SimpleStringDictionary 对齐布局，20 份真实 dump 的实形态；
+  // 额外传非零 padByte 再验「对齐 padding 内容无关」）
+  runBackfillCase('形态A对齐布局', {
+    ...buildAlignedMinidump({
+      ptype: 'renderer',
+      pid: process.pid,
+      oomLocation: `heap:InlineAllocator:0x${Date.now().toString(16)}`,
+      oomStack: t17Stack,
+      padByte: 0xAB,
+    }),
+    name: `probe-t17-synthetic-aligned-${Date.now().toString(36)}.dmp`,
+  })
+  // 第二夹具：形态 B（文本 k=v，同一 tmp journal —— 幂等集回读语义在 tmp 复刻）
+  runBackfillCase('形态B文本', {
+    ...buildTextMinidump({
+      ptype: 'renderer',
+      pid: process.pid,
+      oomLocation: `heap:InlineAllocator:0x${(Date.now() + 1).toString(16)}`,
+      oomStack: t17Stack,
+    }),
+    name: `probe-t17-synthetic-text-${Date.now().toString(36)}.dmp`,
+  })
+} catch (err) {
+  backfillFailed = err
+} finally {
+  // tmp 隔离目录整树清理（合成 dump 与合成 journal 行都不留痕——P-08-4 收尾纪律）
+  fs.rmSync(backfillTmp, { recursive: true, force: true })
+}
+if (backfillFailed) {
+  console.error(backfillFailed.message)
+  process.exit(backfillFailed instanceof RefusalError ? 3 : 1)
+}
+console.log(`[t17] 回填段零实例写入：pendingDir/journal 均在 tmp（${backfillTmp} 已清理），实例真 journal 未被触碰`)
 
 cdp.close()
 rt.ws.close()

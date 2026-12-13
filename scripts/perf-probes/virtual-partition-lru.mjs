@@ -9,11 +9,16 @@
  *      virtualPartitionCount === 0（惰性创建——未查看不 hydrate）→ VIRTUAL_BG_0；
  *   ② 依次经托盘 subagent widget 打开 --open（20）个 subagent（真实 UI 路径：托盘
  *      widget 按钮 → 「已结束」分段 → 行点击 → 抽屉 subagent tab），每次点开经
- *      「分区键集合差分」登记 slug → vid；上限断言 = 非查看态分区 ≤ 12
- *      （LRU_MAX_VIRTUAL_PARTITIONS）→ VIRTUAL_LE_12；
- *   ③ 查看中豁免：最后一个点开的 vid 保持 drawer 打开（getViewedVids 豁免源），其分区
- *      在驱逐压力下仍在 → VIEWED_EXEMPT；
- *   ④ 重开恢复：关闭 drawer 后被逐 vid 的分区键消失；再次经托盘行打开该 subagent，
+ *      「分区键集合差分」登记 slug → vid；
+ *   ③ LRU 上限：设计 E6 的 touch 点 = entry/stream 帧写入（applySubagentEntries /
+ *      chunk 通道），历史记录经抽屉 fetchAndInject 只走 setMessages（设计外通道，不
+ *      touch）。故压力段必须产生**真实 entry 帧**：探针临时装配 mock-http 孙进程通道
+ *      （faux 不装进 --no-extensions 孙进程，verify-taiji §1.1），派发一个 live
+ *      subagent；其 entry 帧落地即触发 evictVirtualPartitionsIfNeeded →
+ *      非查看态分区 ≤ 12 → VIRTUAL_LE_12；
+ *   ④ 查看中豁免：最后一个点开的 vid 保持 drawer 打开（getViewedVids 豁免源），其分区在
+ *      驱逐压力下仍在 → VIEWED_EXEMPT；
+ *   ⑤ 重开恢复：关闭 drawer 后被逐 vid 的分区键消失；再次经托盘行打开该 subagent，
  *      分区键重现且消息自动拉回非空 → REOPEN_RESTORED。
  *
  * 交互面核实（2026-12-13 复跑，CDP 实测）：
@@ -26,16 +31,21 @@
  *   - 托盘 widget 可见性前置：pi 进程存活（session_start 推送）+ 扩展侧 RecordStore 能从
  *     子会话 identity entry 重建记录（seed 脚本已按 session-lifecycle 同形态写入）。
  *
+ * 前置（调用方管理实例生命周期）：
+ *   - faux 装配实例；目标会话由 seed-subagent-session.mjs 预置（30 条记录 + 子会话历史）；
+ *   - **本探针会临时改写** <dataDir>/agent/faux-responses.json 与 models.json 的 mockllm
+ *     provider（收尾恢复原值），并起本地 mock LLM（只在本次派发期间存活）；
+ *   - 目标会话 drawer 从未打开过（virtualPartitionCount 恒 0 前提）。
+ *
  * 诊断口口径：pinia chat store 经 CDP evaluate 读取（单例即生产实例；getDiagnosticsCounts
  * / messages 键集合 / getMessages）；探针只注入临时代码，不改任何生产文件。
- *
- * 前置（调用方管理实例生命周期）：faux 装配实例 + 会话由 seed-subagent-session.mjs 预置
- * （30 条 subagent 记录 + 子会话历史）；目标会话 drawer 从未打开过（virtualPartitionCount
- * 恒 0 前提）。
  *
  * 预期 stdout 标记（逐字）：VIRTUAL_BG_0 + VIRTUAL_LE_12 + VIEWED_EXEMPT + REOPEN_RESTORED；
  * exit 0/1/3（3 = 拒绝弃测，--timeout 到期只弃测不杀任何进程）。
  */
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import {
   connectRuntime,
   connectRendererCdp,
@@ -46,11 +56,14 @@ import {
   sleep,
   waitForSessionComplete,
 } from './lib/harness.mjs'
+import { createMockLlm } from './lib/mock-llm.mjs'
 
 const LRU_MAX_VIRTUAL_PARTITIONS = 12 // packages/core/src/domain/chat/lru.ts E6
 // 两态收敛后 record.status ∈ {running, idle}（subagent.ts SubagentStatus，legacy 终态词
 // 已归一）——idle 即收束终态，探针据它判定「可入 LRU 压力池」的记录。
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled', 'completed', 'success', 'aborted', 'idle'])
+// 孙进程演员模型 ref：写在 faux 派发步的 toolCall args.model（覆盖 engineDefaults）。
+const MOCK_SUB_MODEL = 'mockllm/mock-sub-a'
 
 function usage () {
   console.log(`用法：node scripts/perf-probes/virtual-partition-lru.mjs --repo <worktree根> [选项]
@@ -95,7 +108,11 @@ const GRAB_CHAT_STORE = `(() => {
     },
     messagesOf: (key) => (typeof chat.getMessages === 'function' ? chat.getMessages(key).length : null),
   }
-  return { hasDiagnostics: typeof chat.getDiagnosticsCounts === 'function', virtualPartitionCount: (typeof chat.getDiagnosticsCounts === 'function' ? chat.getDiagnosticsCounts()?.virtualPartitionCount : null) ?? null, subKeys: [...chat.messages.keys()].filter((k) => String(k).startsWith('subagent:')) }
+  return {
+    hasDiagnostics: typeof chat.getDiagnosticsCounts === 'function',
+    virtualPartitionCount: (typeof chat.getDiagnosticsCounts === 'function' ? chat.getDiagnosticsCounts()?.virtualPartitionCount : null) ?? null,
+    subKeys: [...chat.messages.keys()].filter((k) => String(k).startsWith('subagent:')),
+  }
 })()`
 
 /** 托盘 subagent widget 是否已在 view-host store（扩展推树；pi 存活 + 记录非空的产物）。 */
@@ -110,7 +127,7 @@ const HAS_TRAY_WIDGET = `(() => {
   return { ids, hasWidget: entry !== undefined && entry.placement === 'composer.tray' }
 })()`
 
-/** 托盘 widget 面板是否打开；打开后确保「已结束」分段在场（有行即已切换）。 */
+/** 托盘 widget 面板是否打开；返回当前行数（0 = 未切到有行的分段）。 */
 const OPEN_TRAY_PANEL = `(() => {
   const panel = document.querySelector('[data-testid="tray-widget-panel"]')
   if (panel) return { open: true, rows: document.querySelectorAll('[data-testid="gui-list-tree-action-0"]').length }
@@ -120,7 +137,7 @@ const OPEN_TRAY_PANEL = `(() => {
   return { open: true, rows: 0 }
 })()`
 
-/** 点「已结束 N」分段（进行中分段恒空，行只在已结束分段）。 */
+/** 点「已结束 N」分段（历史记录段；进行中段只含 live 记录）。 */
 const SELECT_ENDED_TAB = `(() => {
   const tabs = [...document.querySelectorAll('[data-testid="gui-tab-bar"] .tab-bar__tab')]
   const hit = tabs.find((t) => (t.textContent || '').includes('已结束'))
@@ -178,6 +195,51 @@ async function openSubagentViaTray (cdp, slug, knownKeys, deadline) {
   return null
 }
 
+/**
+ * 探针夹具装配：mock-http 孙进程通道 + faux 派发剧本。
+ *
+ * 收尾必须恢复原文件（try/finally）：这两个文件是实例级配置，泄漏会把后续探针的模型
+ * 拓扑与剧本队列改掉。返回 restore()。
+ */
+function armLiveDispatchFixture (dataDir) {
+  const modelsPath = path.join(dataDir, 'agent', 'models.json')
+  const fauxPath = path.join(dataDir, 'agent', 'faux-responses.json')
+  const modelsRaw = fs.readFileSync(modelsPath, 'utf8')
+  const fauxRaw = fs.readFileSync(fauxPath, 'utf8')
+  let restoreModels = () => fs.writeFileSync(modelsPath, modelsRaw)
+  const restoreFaux = () => fs.writeFileSync(fauxPath, fauxRaw)
+  return {
+    prepare (mockBaseUrl) {
+      const models = JSON.parse(modelsRaw)
+      models.providers = models.providers ?? {}
+      models.providers.mockllm = {
+        name: 'Mock LLM (perf-probe live subagent)',
+        api: 'openai-completions',
+        baseUrl: mockBaseUrl,
+        apiKey: 'mock-key-not-needed',
+        models: [{
+          id: 'mock-sub-a', name: 'Mock Sub A', reasoning: false, input: ['text'],
+          contextWindow: 128_000, maxTokens: 16_384,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }],
+      }
+      fs.writeFileSync(modelsPath, `${JSON.stringify(models, null, 2)}\n`)
+      // faux 剧本：step0 = 预热文本（spawn 后首轮），step1 = 派发 live subagent（entry 帧源）
+      const steps = [
+        { text: 't14 warmup ok', stopReason: 'stop' },
+        { toolCalls: [{ name: 'subagent_start', args: { slug: 't14-live-entry', task: 'Echo T14_LIVE_CANARY, nothing else.', model: MOCK_SUB_MODEL } }], stopReason: 'toolUse' },
+        { text: 'dispatch done', stopReason: 'stop' },
+        { text: 'idle response', stopReason: 'stop' },
+      ]
+      fs.writeFileSync(fauxPath, `${JSON.stringify(steps, null, 2)}\n`)
+    },
+    restore () {
+      restoreModels()
+      restoreFaux()
+    },
+  }
+}
+
 async function main () {
   const flags = parseFlags()
   if (flags.help || flags.h) { usage(); process.exit(0) }
@@ -192,6 +254,22 @@ async function main () {
   let inst
   try { inst = resolveDevInstance(repo, { dataDir: flags['data-dir'], cdpPort: flags['cdp-port'] }) }
   catch (e) { reject(`实例参数派生失败：${e.message}`) }
+
+  // 夹具：mock LLM + 实例配置文件改写（收尾恢复）
+  let fixture = null
+  let mock = null
+  try {
+    mock = await createMockLlm({ script: { 'mock-sub-a': [{ text: 'T14_LIVE_CANARY_OK', stopReason: 'stop' }] }, name: 't14' })
+    fixture = armLiveDispatchFixture(inst.dataDir)
+    fixture.prepare(mock.baseUrl)
+  } catch (e) {
+    reject(`live-dispatch 夹具装配失败（models.json / faux 剧本不可写？）：${e.message}`)
+  }
+  const restoreFixture = () => {
+    try { fixture?.restore() } catch { /* 恢复失败不掩盖主判据 */ }
+    void mock?.close?.()
+  }
+  process.on('exit', restoreFixture)
 
   const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
@@ -227,7 +305,20 @@ async function main () {
     if (!label) reject(`--sid ${sid} 不在 session.list 中——前置缺失`)
   }
   if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
-    reject(`GUI 未在目标 session ${sid}（label="${label}"）`)
+    // 磁盘预置的会话不经 session.create → runtime 不广播 session.list，renderer 侧栏仍是
+    // 启动时那批（实测：runtime session.list 已含目标，DOM 只有旧行）。用一次真实的
+    // create+delete（GUI「新建任务」同源通道）触发 broadcastSessionList 刷新，再重试定位。
+    console.log('[probe] 侧栏无目标行（磁盘预置会话未广播）——经 create+delete 触发 session.list 刷新')
+    let bumpId = ''
+    try {
+      const bump = await rt.call('session.create', { cwd: path.resolve(repo), label: `t14-refresh-${Date.now().toString(36)}`, clientUuid: `t14-refresh-${randomUUID()}` }, 60_000)
+      bumpId = bump?.session?.id ?? bump?.sessionId ?? ''
+    } catch { /* 刷新脉冲失败则下方仍会报定位失败 */ }
+    if (bumpId) { try { await rt.call('session.delete', { sessionId: bumpId }, 30_000) } catch { /* best-effort */ } }
+    await sleep(1500)
+    if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
+      reject(`GUI 未在目标 session ${sid}（label="${label}"）`)
+    }
   }
   await evaluatePage(cdp, `window.__probeSid = ${JSON.stringify(sid)}; true`)
 
@@ -247,23 +338,31 @@ async function main () {
     reject(`收束 subagent 记录不足：${terminal.length} < ${minSubagents}——前置缺失：会话未按 seed-subagent-session.mjs 预置`)
   }
 
-  // ② 托盘 widget 可见性前置：pi 进程存活（session_start 推树）+ 扩展侧记录从
-  //    子会话 identity entry 重建。缺 widget 时补一回合（faux 短步）触发 session_start。
+  // ② 预热一回合：spawn pi（session_start 推托盘 widget + 记录从子会话 identity 重建）。
+  //    先 forceQuit：哑会话若已有 pi 在跑，faux 队列游标位置不可知；重启后队列必从
+  //    step0（预热文本）/ step1（派发 live subagent）开始，剧本消费位置可判定。
+  try { await rt.call('session.forceQuit', { sessionId: sid }, 20_000) } catch { /* 未运行属正常 */ }
+  await sleep(800)
+  try { await rt.call('delivery.submit', { sessionId: sid, content: 't14 widget warmup', clientUuid: `u-${randomUUID()}` }, 30_000) }
+  catch (e) { reject(`预热回合提交失败：${e.message}`) }
+  if (!(await waitForSessionComplete(rt, sid, Math.min(90_000, remaining())))) {
+    reject('预热回合未在预算内收尾——faux 前置缺失')
+  }
+  // forceQuit 会让 renderer 收到 session.exited 并回落到「新建任务」占位（实测 16:32）——
+  // 托盘 widget 与抽屉 recordId 反查都按 focused session 取数，必须重新定位回目标会话。
+  if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
+    reject(`预热后 GUI 未回到目标 session ${sid}（label="${label}"）`)
+  }
   let widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
-  if (!widget?.hasWidget) {
-    console.log('[probe] 托盘 widget 不在场（pi 未 spawn / 记录未重建）——补一回合触发 session_start')
-    try { await rt.call('delivery.submit', { sessionId: sid, content: 't14 widget warmup', clientUuid: `u-${crypto.randomUUID()}` }, 30_000) }
-    catch (e) { reject(`预热回合提交失败：${e.message}`) }
-    const done = await waitForSessionComplete(rt, sid, Math.min(90_000, remaining()))
-    if (!done) reject('预热回合未在预算内收尾——faux 前置缺失')
+  {
     const deadline = Date.now() + Math.min(20_000, remaining())
     while (Date.now() < deadline) {
       widget = await evaluatePage(cdp, HAS_TRAY_WIDGET)
       if (widget?.hasWidget) break
       await sleep(500)
     }
-    if (!widget?.hasWidget) reject(`托盘 subagent widget 未出现（viewIds=${JSON.stringify(widget?.ids ?? [])}）——扩展推树前置缺失`)
   }
+  if (!widget?.hasWidget) reject(`托盘 subagent widget 未出现（viewIds=${JSON.stringify(widget?.ids ?? [])}）——扩展推树前置缺失`)
 
   // ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentRecordLookup
   //    读 renderer subagent store；store 分区为空时导航落默认空 tab（不写选中态、不建分区）。
@@ -289,8 +388,8 @@ async function main () {
   else { console.log(`VIRTUAL_BG_FAIL virtualPartitionCount=${baseline.virtualPartitionCount} keys=${baseline.subKeys.slice(0, 3).join(',')}（实例非干净态：drawer 曾被打开）`); ok = false }
 
   // ④ 依次点开 n 个（托盘行真实点击）。slug 形态由种子会话固定（t14-sub-<i>），
-  //    从最新（序号最大）向下取，与托盘排序一致。每次点开后 drawer 保持打开（下一点开
-  //    切换二级 tab），最后一行即查看态豁免对象。
+  //    从最新（序号最大）向下取，与托盘排序一致。drawer 保持打开（下一点开切换二级 tab），
+  //    最后一行即查看态豁免对象。
   const knownKeys = new Set(baseline.subKeys)
   const rowVids = [] // [{slug, key}]
   const deadline = Date.now() + remaining()
@@ -305,8 +404,33 @@ async function main () {
     lastViewed = key
     console.log(`[probe] opened ${slug} -> ${key} (virtualPartitionCount=${(await readSnapshot(cdp))?.virtualPartitionCount})`)
   }
+  const openedSnap = await readSnapshot(cdp)
+  console.log(`[probe] opened ${rowVids.length} partitions; virtualPartitionCount=${openedSnap?.virtualPartitionCount}`)
 
-  // ⑤ 查看中豁免 + 上限（同一刻取数 = 最大压力时刻 + 活跃 viewed 态）：
+  // ⑤ 压力段：派发一个 live subagent（mock-http 孙进程）产生真实 entry 帧 →
+  //    applySubagentEntries → touchVirtualPartitionForLru → 超界驱逐。这是设计 E6
+  //    指定的自动路径（entry/stream 写入），历史抽屉的 setMessages 不在 touch 点内。
+  const mockBefore = mock.requests.length
+  try { await rt.call('delivery.submit', { sessionId: sid, content: 't14 dispatch live subagent', clientUuid: `u-${randomUUID()}` }, 30_000) }
+  catch (e) { reject(`live 派发回合提交失败：${e.message}`) }
+  if (!(await waitForSessionComplete(rt, sid, Math.min(120_000, remaining())))) {
+    reject('live 派发回合未在预算内收尾——弃测')
+  }
+  // entry 帧到达 + 驱逐是异步的：轮询「非查看态分区 ≤ 上限」或预算耗尽（条件轮询，非判死）。
+  {
+    const evictDeadline = Date.now() + Math.min(20_000, remaining())
+    for (;;) {
+      const snap = await readSnapshot(cdp)
+      const total = snap?.virtualPartitionCount ?? -1
+      const exempt = snap?.activeDrawerVid === lastViewed ? 1 : 0
+      if (total >= 0 && total - exempt <= LRU_MAX_VIRTUAL_PARTITIONS) break
+      if (Date.now() > evictDeadline) break
+      await sleep(400)
+    }
+  }
+  console.log(`[probe] live subagent mock requests=${mock.requests.length - mockBefore}`)
+
+  // ⑥ 查看中豁免 + 上限（同一刻取数 = 驱逐后 + 活跃 viewed 态）：
   //    预算判定 = 非查看态分区 ≤ 12（viewed 豁免恒占 1 个槽位，与 T8 主分区预算
   //    裁决同口径：mainPartitionCount − 豁免常驻 ≤ 8）。
   if (lastViewed) {
@@ -322,7 +446,7 @@ async function main () {
     } else { console.log(`VIRTUAL_LE_FAIL virtual=${total} evictable=${evictable} > ${LRU_MAX_VIRTUAL_PARTITIONS}`); ok = false }
   } else { console.log('VIEWED_EXEMPT_FAIL no viewed vid'); ok = false }
 
-  // ⑥ 重开恢复：关 drawer → 找被逐 vid → 经托盘行重开 → 分区重现 + 消息拉回
+  // ⑦ 重开恢复：关 drawer → 找被逐 vid → 经托盘行重开 → 分区重现 + 消息拉回
   await evaluatePage(cdp, `(() => { const b = document.querySelector('[data-testid="drawer-close"]'); if (b) b.click(); return true })()`).catch(() => {})
   await sleep(800)
   const closedSnap = await readSnapshot(cdp)
@@ -347,6 +471,7 @@ async function main () {
 
   cdp.close()
   rt.ws.close()
+  restoreFixture()
   // PASS/FAIL 都显式收场：残留句柄会让 Node 在判定输出后继续挂住（验收 runner 等的是
   // 退出码而不是 stdout 行，挂住即无法结算）。
   console.log(`RESULT virtual-partition-lru ${ok ? 'PASS' : 'FAIL'} opened=${openCount} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)

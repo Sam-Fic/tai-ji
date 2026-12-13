@@ -27,13 +27,14 @@
  *
  * 用法（acceptance.md T9 行）：
  *   node e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs --repo .
- *   [--data-dir <dir>] [--cdp-port <port>] [--rounds 3] [--fill-sessions 10]
- *   [--fill-rounds 1] [--timeout 120000] [--help]
+ *   [--data-dir <dir>] [--cdp-port <port>] [--instance-name <n>] [--rounds 3]
+ *   [--fill-sessions 10] [--fill-rounds 1] [--timeout 120000] [--help]
  *
  * 输出：REHYDRATE_OK（逐字）于全部断言过；exit 0 / 1（断言失败）/ 2（用法错误）/
  *       3（拒绝弃测：实例不在 / faux 不可用 / GUI 切不过去——不杀任何进程）。
- *       数据目录与 CDP 端口经 harness resolveDevInstance 单源派生
- *       （dev-instance.mjs --print），--data-dir / --cdp-port 可覆盖。
+ *       数据目录与 CDP 端口经 harness resolveProbeInstance 单源解析：缺省
+ *       （dev-instance.mjs --print），--data-dir / --cdp-port 成对覆盖（只传其一拒测），
+ *       --instance-name 走 verify-taiji 隔离实例派生（优先级最高，P-08-2）。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -43,13 +44,14 @@ import {
   ensureGuiOnSessionViaLabel,
   waitForSessionComplete,
   parseFlags,
-  resolveDevInstance,
+  resolveProbeInstance,
   sleep,
 } from '../../scripts/perf-probes/lib/harness.mjs'
 
 const USAGE = `usage: node e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs --repo .
-  [--data-dir <dir>]        实例数据目录（缺省 = dev-instance.mjs --print 派生）
-  [--cdp-port <port>]       renderer CDP 端口（缺省 = --print 派生）
+  [--data-dir <dir>]        实例数据目录（缺省 = dev-instance.mjs --print 派生；须与 --cdp-port 成对）
+  [--cdp-port <port>]       renderer CDP 端口（缺省 = --print 派生；须与 --data-dir 成对）
+  [--instance-name <name>]  verify-taiji 隔离实例名（--name 值；优先于 --data-dir/--cdp-port）
   [--rounds <n>]            目标会话灌史轮数（默认 3；每轮 = 1 user + 1 assistant）
   [--fill-sessions <n>]     驱逐用填充会话数（默认 10；必须 > LRU 上限 8）
   [--fill-rounds <n>]       每个填充会话灌史轮数（默认 1）
@@ -75,10 +77,11 @@ if (!Number.isFinite(fillCount) || fillCount <= LRU_MAX_SESSIONS) {
   console.error(`[t9] --fill-sessions 须 > LRU 上限 ${LRU_MAX_SESSIONS}（否则目标会话不会被驱逐）`); process.exit(2)
 }
 
-// ── 实例定位（单源派生；--data-dir / --cdp-port 显式覆盖）──────────────────────
-/** 实例定位：harness resolveDevInstance 单源（dev-instance.mjs --print 派生，端口禁硬编码）。 */
+// ── 实例定位（单源解析；--instance-name 隔离实例优先 / --data-dir+--cdp-port 成对覆盖）──────────────────────
+/** 实例定位：harness resolveProbeInstance 单源（默认 --print 派生 / 隔离实例 / 成对覆盖，端口禁硬编码）。 */
 function resolveInstance () {
-  return resolveDevInstance(repoRoot, {
+  return resolveProbeInstance(repoRoot, {
+    instanceName: typeof flags['instance-name'] === 'string' ? flags['instance-name'] : undefined,
     dataDir: typeof flags['data-dir'] === 'string' ? flags['data-dir'] : undefined,
     cdpPort: typeof flags['cdp-port'] === 'string' ? flags['cdp-port'] : undefined,
   })

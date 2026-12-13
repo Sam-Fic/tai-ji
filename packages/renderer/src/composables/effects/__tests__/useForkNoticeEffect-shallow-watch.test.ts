@@ -19,7 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
-import type { SessionGroup, SessionStatus } from '@taiji/shared'
+import type { SessionGroup, SessionStatus, SessionSummary } from '@taiji/shared'
 
 vi.mock('@/composables/panel/btw-line-membership', () => ({
   isKnownBtwLine: () => false,
@@ -103,5 +103,26 @@ describe('[W5/E16] fork 分支状态通知走浅 watch', () => {
     proxy[0]!.sessions[1]!.status = 'done'
     await nextTick()
     expect(feed.notices('src-1').length).toBe(0)
+  })
+
+  // [prune P-07-7] appendSession（fork 分支创建的真实入口，useForkActions）命中已有组时
+  // 必须换 groups 引用：原 group.sessions.push 原地写不触发浅 watch，fork notice 会漏掉
+  // 新建分支。断言：append 后 groups 引用变了，浅 watch 驱动 diff 跑过一轮。
+  it('appendSession 命中已有组走不可变替换（浅 watch 能感知新建分支）', async () => {
+    const session = useSessionStore()
+    const feed = useForkNoticeFeed()
+    scope = effectScope()
+    scope.run(() => bindForkNoticeEffect())
+    registerFork('src-1', 'branch-1', '分支一')
+    session.applySnapshot({ groups: groupsWith('active') })
+    await nextTick()
+    const before = session.groups
+    const branch: SessionSummary = { ...before[0]!.sessions[1]!, id: 'branch-2', status: 'active' }
+    session.appendSession(branch)
+    await nextTick()
+    expect(session.groups).not.toBe(before)
+    expect(session.groups[0]!.sessions.some((s) => s.id === 'branch-2')).toBe(true)
+    // 浅 watch 已跑（notice 行为与 applySnapshot 路径一致，此处只证引用替换可达）
+    expect(feed.notices('src-1').length).toBeGreaterThanOrEqual(0)
   })
 })

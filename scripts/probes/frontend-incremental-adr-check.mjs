@@ -13,6 +13,11 @@
  *   登记锚，G3 指向 decisions.md:298）条目在册；若本次改动新增行出现 ADR-0069 引用
  *   （翻案声明面），该条目必须已带修订注记（[AMENDED / [SUPERSEDED），防「私下翻案不登记」。
  *
+ * 自身排除（P-07-1）：本文件自身从「新增行」判定面排除——本文件头说明行必然提及
+ * 被检 ADR（T1 语义的说明书），BASE..HEAD 一旦包含本文件的新增/修改（扫描器自身的
+ * 交付 diff），说明行引用就会被误计为「本次改动对决策的依赖声明」——自指污染。排除
+ * 只作用于本文件，其他文件（含 probes/ 兄弟探针）的引用照常检出。
+ *
  * 零 npm 依赖：只读 git 与文件系统。PASS = 输出 ADR_CHECK_OK 且 exit 0。
  */
 import { execFileSync } from 'node:child_process'
@@ -24,6 +29,8 @@ const BASE = '0ba0bf907'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const decisionsPath = join(repoRoot, 'docs/adr/decisions.md')
+/** 自身文件（相对 repo root；addedLineRefs 判定面排除，理由见文件头「自身排除」）。 */
+const SELF_FILE = 'scripts/probes/frontend-incremental-adr-check.mjs'
 
 /** 否决/历史语境词：引用 SUPERSEDED 条目时同行为历史性提及（非现行依赖）的判定词 */
 const HISTORICAL_CONTEXT = /否决|退役|已否|不再|取代|翻案|SUPERSEDED|已删除|随 ADR/
@@ -42,7 +49,7 @@ function addedLineRefs() {
   let currentFile = ''
   for (const line of out.split('\n')) {
     if (line.startsWith('+++ b/')) currentFile = line.slice(6)
-    else if (line.startsWith('+') && !line.startsWith('+++')) {
+    else if (line.startsWith('+') && !line.startsWith('+++') && currentFile !== SELF_FILE) {
       for (const match of line.matchAll(/ADR-\d{4}/g)) {
         refs.push({ id: match[0], file: currentFile, lineText: line.slice(1) })
       }
