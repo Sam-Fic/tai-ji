@@ -415,7 +415,7 @@ describe('文件读取 fail-safe', () => {
   it('损坏文件的日志不含文件内容快照（明文凭据不进日志）', () => {
     const secretEntry = JSON.stringify({ version: 1, instances: [{ id: REAL_PROVIDER, instanceOf: 'x' }] })
     writeFileSync(filePath, `${secretEntry} TRAILING GARBAGE`, 'utf8')
-    injectProviderInstances(fakePi(), null)
+    injectProviderInstances(fakePi())
     expect(allLogText()).not.toContain('TRAILING GARBAGE')
   })
 
@@ -743,7 +743,7 @@ describe('日志可观测性', () => {
       { id: 'skipped-one', instanceOf: 'no-such-template', apiKey: 'sk-secret-value' },
       { id: 'off-one', instanceOf: REAL_PROVIDER, apiKey: 'sk-secret-value', enabled: false },
     ])
-    injectProviderInstances(fakePi(), null)
+    injectProviderInstances(fakePi())
 
     const summary = loggerMocks.debug.mock.calls
       .map(call => String(call[0]))

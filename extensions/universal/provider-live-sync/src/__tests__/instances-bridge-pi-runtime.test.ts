@@ -15,8 +15,9 @@
  *   不携带端点覆盖，存量端点键读侧剥除，显式清单条目自带 base 定义端点）；同 id 首实例
  *   撤销 / 重建时重灌共享注册项上的清单（同一注册 id 先 unregister 再 register 表达字段
  *   删除）；工厂期排队在对账期确认（flush 期结构校验失败可重试）。
- * - **跨端一致性**：runtime 侧 getInstanceVisibleModels（设置页实例行 / 默认模型裁定的
- *   取数单点，按注册形态分型）推导出的实例可见集——后缀形态 ⊆ 本桥注册集；同 id 形态
+ * - **跨端一致性**：runtime 侧取数单点 resolveInstanceExecutableModels（默认模型裁定的
+ *   pass-through 状态读它；展示投影 = getInstanceVisibleModels，本测试经投影取值，
+ *   unknown 时投影回落 base 定义集）推导出的实例可见集——后缀形态 ⊆ 本桥注册集；同 id 形态
  *   （本桥省略 models = 真继承）= pi 侧真可见集（双向相等）——两侧口径同改才能同时绿。
  *
  * runtime 装配与断言助手复用 pi-runtime-testkit（每用例独立 runtime：内存 ModelsStore

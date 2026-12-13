@@ -77,7 +77,8 @@ scenario 文件 `scripts/provider-instances/scenarios/pinst-*.mjs` 与探针 `sc
   G8——`packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts` 的「实例可见模型集」describe
   与 `packages/runtime/src/infra/pi/__tests__/default-model-instance-override.test.ts` 的「pi.dev 目录 overlay 独有模型」describe
   （后缀实例口径：pi 侧后缀实例没有 base 可继承，只注册内置快照）
-  （runtime 实例行 / 默认模型裁定统一走取数单点 `getInstanceVisibleModels`（口径对齐 pi 侧实例注册集），按 pi 注册形态分型三行口径：
+  （runtime 取数单点 = `resolveInstanceExecutableModels`，口径对齐 pi 侧实例注册集；展示侧 = `getInstanceVisibleModels` 数组投影，
+  unknown 时回落 base 定义集（空数组不可当「无模型」证据）；默认模型裁定读前者的 resolution 状态。按 pi 注册形态分型三行口径：
   后缀实例 = 内置快照（`getBaseDefinitionModels` 的 pi 内置 base 分支）；附加段实例 = 模板快照 ⊕ 远程元数据（`taijiExtraVisibleModels`；
   pi 内置目录 `getBuiltinModels` 里没有该 provider，桥侧清单只能由 taiji 模板显式携带）；同 id 实例 = 继承 base 组合定义（pi 侧 = 内置 ⊕ pi.dev 目录 ⊕
   `models.json`，runtime 取 pi 可见源合并视图 = 内置快照 ⊕ pi models-store overlay（不认 taiji 自刷缓存——后者 pi 不读、可领先，
