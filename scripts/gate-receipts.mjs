@@ -168,7 +168,10 @@ export const RECEIPT_GATE_SPECS = {
     artifactGlobs: [],
   },
   // pr-pre-merge 复合收据：三模式均 base 相关（全模式无条件跑 check_changeset 透传 base）；
-  // test-result 模式额外绑定注入的 coverage.json（modeInputs）
+  // test-result 模式额外绑定注入的 coverage.json（modeInputs）。写侧 args 契约（登记处，
+  // 写方 = pr-pre-merge.sh 复合收据 write 调用）：固定三对 --arg（mode / skipBuild /
+  // testResult）——testResult 是 --test-result 注入值（PASS/FAIL，其余模式空串），必须入
+  // argsSignature 使同 head/env/coverage 下不同注入值互不可复用；读侧波次接线时须传同一组
   'pr-pre-merge': {
     baseRelevant: true,
     modes: ['default', 'skip-tests', 'test-result'],

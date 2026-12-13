@@ -560,8 +560,10 @@ write_result_marker "$FINAL_RESULT"
 # ── 复合收据（G2-2 D-composite）：整体 PASS（exit 0 收尾路径）才写 pr-pre-merge 收据；
 # 读侧（含本脚本）不做整段跳过——供上层 workflow / pre-merge-check 消费。写失败只
 # stderr 一行声，不改退出码（ADR-0190）。--base-ref 必传（base 相关门）；主产物为
-# 刚落盘的 premerge-result.json。此处保留 --json：输出供上层程序化消费（两个 helper
-# 去掉 --json 是因为 helper 内判定只看退出码，捕获输出只用于人话提示）。
+# 刚落盘的 premerge-result.json；--arg 固定三对（mode / skipBuild / testResult）——
+# testResult 是 --test-result 注入值（其余模式空串），必须入签使同 head/env/coverage
+# 下不同注入值互不可复用，未来读侧复用判定须传同一组。此处保留 --json：输出供上层
+# 程序化消费（两个 helper 去掉 --json 是因为 helper 内判定只看退出码，捕获输出只用于人话提示）。
 if [[ "$FINAL_RESULT" == "PASS" ]]; then
     if [[ "${PR_PRE_MERGE_SKIP_BUILD:-1}" == "1" ]]; then
         SKIP_BUILD_ARG=1
@@ -574,7 +576,7 @@ if [[ "$FINAL_RESULT" == "PASS" ]]; then
     else
         COMPOSITE_RC=0
         COMPOSITE_OUT="$(node scripts/gate-receipts.mjs write --gate pr-pre-merge --mode "$MODE" \
-            --arg "mode=$MODE" --arg "skipBuild=$SKIP_BUILD_ARG" \
+            --arg "mode=$MODE" --arg "skipBuild=$SKIP_BUILD_ARG" --arg "testResult=$TEST_RESULT_INJECT" \
             --base-ref "$BASE" \
             --artifact "$REVIEW_DIR/premerge-result.json" \
             --wall "$TOTAL" --json 2>&1)" || COMPOSITE_RC=$?

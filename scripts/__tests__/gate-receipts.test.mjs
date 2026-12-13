@@ -323,6 +323,48 @@ describe('收据写读（假 deps，零 fs）', () => {
     expect(diff.reason).toBe('args-mismatch')
   })
 
+  it('pr-pre-merge 复合收据：testResult 注入值入签——注入值不同 → argsSignature 不同且 check 判 args-mismatch', () => {
+    // 写侧契约（pr-pre-merge.sh 复合收据 write 调用）：固定三对 --arg（mode / skipBuild / testResult），
+    // testResult 是 --test-result 注入值（PASS/FAIL，其余模式空串）——同 head/env/coverage 下
+    // 不同注入值必须可区分，否则读侧波次接线后即激活假复用通道
+    const writePreMerge = (fx, testResult) => {
+      fx.relFiles.set('scripts/pr-pre-merge.sh', '#!/usr/bin/env bash\n')
+      fx.relFiles.set('tsconfig.base.json', '{"base":true}')
+      fx.relFiles.set('node_modules/.modules.yaml', 'layoutVersion: 1\n')
+      fx.absFiles.set('/fake-root/.skill-data/pr-review/coverage.json', 'coverage-content') // test-result modeInputs
+      fx.absFiles.set('/fake-root/.skill-data/pr-review/premerge-result.json', '{"result":"PASS"}')
+      return writeReceipt(fx.deps, {
+        gate: 'pr-pre-merge', mode: 'test-result',
+        args: { mode: 'test-result', skipBuild: '1', testResult },
+        baseRef: 'main',
+        artifact: '/fake-root/.skill-data/pr-review/premerge-result.json',
+      })
+    }
+    const checkPreMerge = (fx, testResult) => checkReceipt(fx.deps, {
+      gate: 'pr-pre-merge', mode: 'test-result',
+      args: { mode: 'test-result', skipBuild: '1', testResult }, baseRef: 'main',
+    })
+    const fxPass = makeFakeDeps()
+    const wPass = writePreMerge(fxPass, 'PASS')
+    expect(wPass.ok).toBe(true)
+    const sigPass = JSON.parse(fxPass.absFiles.get(wPass.path)).argsSignature
+    // 同注入值 → 同签（写侧确定性）
+    const fxAgain = makeFakeDeps()
+    const wAgain = writePreMerge(fxAgain, 'PASS')
+    expect(wAgain.ok).toBe(true)
+    expect(JSON.parse(fxAgain.absFiles.get(wAgain.path)).argsSignature).toBe(sigPass)
+    // 注入值不同 → argsSignature 不同（PASS 与 FAIL 可区分）
+    const fxFail = makeFakeDeps()
+    const wFail = writePreMerge(fxFail, 'FAIL')
+    expect(wFail.ok).toBe(true)
+    expect(JSON.parse(fxFail.absFiles.get(wFail.path)).argsSignature).not.toBe(sigPass)
+    // 读侧：同 head/env/coverage 下换注入值查询 → args-mismatch 不可复用；同注入值 → 复用
+    const mismatch = checkPreMerge(fxPass, 'FAIL')
+    expect(mismatch.reusable).toBe(false)
+    expect(mismatch.reason).toBe('args-mismatch')
+    expect(checkPreMerge(fxPass, 'PASS').reusable).toBe(true)
+  })
+
   it('env 键集通配解析：typecheck:* 生效、coverage 专属键不进 typecheck、宿主键剥离', () => {
     const base = makeFakeDeps()
     const sigTypecheck = computeEnvSignature(base.deps, 'typecheck:runtime')
@@ -419,6 +461,50 @@ describe('清单对账（真仓只读）', () => {
       if (spec.artifactRel !== null) {
         // 主产物门必须绑定 base 相关（现行四门 coverage/metrics/pr-pre-merge 全部 base 相关）
         expect(spec.baseRelevant, `${gate} 主产物门应为 base 相关`).toBe(true)
+      }
+    }
+  })
+
+  it('env 键集覆盖矩阵：三门 ⊇ COLLECTION_ENV_KEYS、全门不含 HOST_ONLY_ENV_KEYS、判定相关键登记位置', () => {
+    // 规格 G1-2 第 5 条①：键集按「判定相关 env」语义登记，覆盖矩阵漏登记/越界登记即红
+    const registry = JSON.parse(readFileSync(join(REPO_ROOT, 'test-guard', 'receipt-env-keys.json'), 'utf8'))
+    // COLLECTION_ENV_KEYS 从 test-growth-gate.mjs 源文本提取（与 SHARED_INPUT_FILES 同款源文本对账，改名单独红）
+    const growthSrc = readFileSync(join(REPO_ROOT, 'scripts', 'test-growth-gate.mjs'), 'utf8')
+    const collectionKeys = extractArrayKeys(growthSrc, 'COLLECTION_ENV_KEYS')
+    expect(collectionKeys, 'COLLECTION_ENV_KEYS 声明被改名/删除？').not.toBeNull()
+    expect(collectionKeys.length, 'COLLECTION_ENV_KEYS 非空').toBeGreaterThan(0)
+    // ① 不剥离 COLLECTION_ENV_KEYS 的三门必须覆盖（漏登记 → 收据对收集行为不敏感 → 假复用）
+    for (const gate of ['coverage', 'test-suite:*', 'pr-pre-merge']) {
+      for (const key of collectionKeys) {
+        expect(registry.gates[gate], `${gate} 缺 COLLECTION_ENV_KEYS 键 ${key}`).toContain(key)
+      }
+    }
+    // ② test-growth 由 stripCalibrationEnv / stripCollectionEnv 无条件剥离 → 显式排除（列入仅致无效缓存失配）
+    for (const key of collectionKeys) {
+      expect(registry.gates['test-growth'], `test-growth 不应含 ${key}（执行前已剥离）`).not.toContain(key)
+    }
+    // ③ 全门不含 HOST_ONLY_ENV_KEYS（gate 执行前剥离，列入 → subagent 与主会话恒失配）
+    const qgSrc = readFileSync(join(REPO_ROOT, 'scripts', 'quality-gates.mjs'), 'utf8')
+    const hostKeys = extractArrayKeys(qgSrc, 'HOST_ONLY_ENV_KEYS')
+    expect(hostKeys, 'HOST_ONLY_ENV_KEYS 声明被改名/删除？').not.toBeNull()
+    expect(hostKeys.length, 'HOST_ONLY_ENV_KEYS 非空').toBeGreaterThan(0)
+    for (const [gate, keys] of Object.entries(registry.gates)) {
+      for (const key of hostKeys) {
+        expect(keys, `${gate} 不应含宿主键 ${key}`).not.toContain(key)
+      }
+    }
+    // ④ 判定相关 env 的登记位置：TAIJI_VITEST_MAX_WORKERS 只入 coverage（worker 档位只影响插桩
+    //    测试线）；machineClass（伪键，CPU 棘轮机器绑定）只入 test-growth；其余门不得含（越界登记即红）
+    for (const [gate, keys] of Object.entries(registry.gates)) {
+      if (gate === 'coverage') {
+        expect(keys, 'coverage 应含 TAIJI_VITEST_MAX_WORKERS').toContain('TAIJI_VITEST_MAX_WORKERS')
+      } else {
+        expect(keys, `${gate} 不应含 TAIJI_VITEST_MAX_WORKERS（判定不相关不入）`).not.toContain('TAIJI_VITEST_MAX_WORKERS')
+      }
+      if (gate === 'test-growth') {
+        expect(keys, 'test-growth 应含 machineClass').toContain('machineClass')
+      } else {
+        expect(keys, `${gate} 不应含 machineClass（判定不相关不入）`).not.toContain('machineClass')
       }
     }
   })
