@@ -170,7 +170,10 @@ try {
   // ══ ④ 全部内置模板新沙箱静态面 ═══════════════════════════════════
   const { checkScriptStaticSafety } = await import(join(CORE, 'src', 'workflow2', 'sandbox', 'static-check.ts'))
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-  const SCRIPTS = ['chain.js', 'fan-out.js', 'map-reduce.js', 'parallel.js', 'scatter-gather.js', 'batch.js', 'review-fix-loop.js']
+  // 终端态脚本集：batch.js（batch 新物种模板）+ review-fix-loop.js（重型工程流产物）。
+  // 五个通用模板（chain/fan-out/map-reduce/parallel/scatter-gather）随 B13 删除面退役，
+  // 不在盘是终态而非缺失。
+  const SCRIPTS = ['batch.js', 'review-fix-loop.js']
   let staticTotal = 0
   const parseFails = []
   for (const f of SCRIPTS) {
@@ -179,7 +182,7 @@ try {
     staticTotal += violations.length
     try { new AsyncFunction('$ARGS', '$CTX', 'agent', 'phase', 'log', 'signal', 'require', src) } catch (e) { parseFails.push(`${f}: ${e.message.slice(0, 60)}`) }
   }
-  obs('B9/templates-static-clean', staticTotal === 0 && parseFails.length === 0, { violations: staticTotal, parseFails })
+  obs('B9/templates-static-clean', staticTotal === 0 && parseFails.length === 0, { violations: staticTotal, parseFails, scripts: SCRIPTS })
 
   const legacyHits = {}
   for (const f of SCRIPTS) {

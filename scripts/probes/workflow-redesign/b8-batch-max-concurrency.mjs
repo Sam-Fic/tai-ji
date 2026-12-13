@@ -10,7 +10,7 @@
  * ③ 成员级覆盖传递：成员级 model / thinkingLevel 覆盖在 step.started 事件正确呈现；
  * ④ 不传 maxConcurrency → 6 任务全并行（计水峰值 = 6）。
  *
- * 运行：node scripts/probes/workflow-redesign/b8-max-concurrency.mjs（exit 0 + B8_PASS）
+ * 运行：node scripts/probes/workflow-redesign/b8-batch-max-concurrency.mjs（exit 0 + B8_PASS）
  */
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
