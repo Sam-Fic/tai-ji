@@ -245,7 +245,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）"
+      "note": "既有兜底已生效（troubleshooting 观察项 #2；taiji 侧 SessionScanner.listAll 合并内存 Map 显示，读取代码必须处理文件不存在）。消费方：base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者喂 hasWaitableActiveWork）——首写门前条目只留内存 = 磁盘账整体缺位与内存账同超集方向（「内存账恒为磁盘账超集」断言的第三形态承重分支，见 PS-17 消费方注记）"
     },
     "verifiedWith": "1.8.0"
   },
@@ -296,7 +296,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
+      "note": "消费方：sw delivery-port 投递日志的『跨重启不丢』限定语义 = OS 崩溃/断电窗口（无 fsync 的真实残余风险），进程强杀不丢已 append entry；base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）的「内存账在同进程恒为磁盘账超集（appendEntry 同步入账先于 persist）」断言本体锚——理由与失效条件登记于 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）与 docs/architecture/session-readers-census.md §3 bash-tool.ts 读者行，其 pi 升级重验依赖本注记。pi 升级时重验：_appendEntry 是否引入异步 flush/debounce"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2114,7 +2114,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "taiji 消费方 = 四域对账补投判据的磁盘事实源（base-tool-enhance background/pending-reconcile.ts、session-manager notify-reconcile.ts、subagent-workflow workflow-notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
+      "note": "taiji 消费方 = 四域对账补投判据的磁盘事实源（base-tool-enhance background/pending-reconcile.ts、session-manager notify-reconcile.ts、subagent-workflow workflow-notify-reconcile.ts 的 readSessionFileEntries + packages/subagent-core execution/notify/notify-reconcile.ts 的 readSessionEntriesFromFile，各文件头「判据事实源磁盘化」段）。反向消费方 = base-tool-enhance sleep-poll-guard 判定面 Source ②（bash-tool.ts:820 读者 → hasWaitableActiveWork）：有意内存口径非磁盘化——幽灵内存 pending register 在该判定面最坏后果只是有界误拦（命中即零等待拒收 sleep 命令、判定方向宁放行），反方向磁盘化不成立（unregister 落盘失败的幽灵会以磁盘事实跨进程复活，workflow/subagent 债权无 unregister 补写对账通道）；理由与失效条件见 extensions/universal/base-tool-enhance/src/background/sleep-poll-guard.ts 文件头「Source ② 事实源口径登记」段（dmg-r1-15）。pi 升级时重验：grep dist/core/session-manager.js '_appendEntry'（内存 push 是否仍先于 _persist、persist 抛错是否仍无回滚）+ '_persist'（no-persist / 未 flush 早退分支是否保留；若改为 persist 成功后才入内存账或失败回滚，幽灵态消失——磁盘化读侧可简化，保留向后兼容无害）"
     },
     "verifiedWith": "1.8.0"
   },
