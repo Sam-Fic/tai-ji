@@ -305,4 +305,5 @@ return { refs: typeof refs };
 }
 
 exitCode = finish('B10')
+if (exitCode === 0) process.stdout.write('B10_PASS\n')
 process.exit(exitCode)

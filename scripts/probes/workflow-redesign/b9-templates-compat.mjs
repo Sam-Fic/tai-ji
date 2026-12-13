@@ -199,4 +199,6 @@ try {
   results.push({ id: 'B9/fatal', ok: false })
 }
 
-process.exit(finish('B9'))
+const code9 = finish('B9')
+if (code9 === 0) process.stdout.write('B9_PASS\n')
+process.exit(code9)

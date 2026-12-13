@@ -200,4 +200,5 @@ try {
 }
 
 exitCode = finish('B8')
+if (exitCode === 0) process.stdout.write('B8_PASS\n')
 process.exit(exitCode)
