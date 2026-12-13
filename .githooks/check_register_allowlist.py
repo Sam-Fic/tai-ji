@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-注册表注入调用点白名单检查（约束 C-ext-33；前身 C-ext-32 的「模型可见性投喂单点」已随
-目录投喂删除而退役，保留的语义 = 「谁允许写 pi 注册表」）。
+注册表注入调用点白名单检查（约束 C-ext-32）。原「模型可见性投喂单点」语义已改写为
+注册表注入白名单，保留的语义 = 「谁允许写 pi 注册表」。
 
 规则：全仓 `extensions/` 下 `registerProvider` / `registerNativeProvider` /
 `registerVirtualModel` 的**调用点**只允许出现在两个白名单包内；白名单外出现即红。
@@ -168,7 +168,7 @@ def main() -> int:
                 continue
             violations.append(
                 f"{rel}:{line_of(stripped, m.start())}: `{m.group(1)}` 调用点"
-                f"（注册表注入白名单 = provider-live-sync / provider-aggregation，C-ext-33）"
+                f"（注册表注入白名单 = provider-live-sync / provider-aggregation，C-ext-32）"
             )
 
     elapsed = time.perf_counter() - started
@@ -180,7 +180,7 @@ def main() -> int:
     if violations:
         print(
             "[check_register_allowlist] 发现白名单外的注册表注入调用点"
-            "（docs/constraints.json C-ext-33：白名单 = provider-live-sync / provider-aggregation）："
+            "（docs/constraints.json C-ext-32：白名单 = provider-live-sync / provider-aggregation）："
         )
         for v in violations:
             print(f"  ✗ {v}")
@@ -192,7 +192,7 @@ def main() -> int:
         print(
             "[FIX] 确属合法新注入点（语义非可见性投喂，如执行通道临时覆写）："
             "在 .githooks/check_register_allowlist.py 的 WHITELIST_PREFIXES "
-            "登记包路径并在头注释写明语义区分，同步 docs/constraints.json C-ext-33。"
+            "登记包路径并在头注释写明语义区分，同步 docs/constraints.json C-ext-32。"
         )
         return 1
     return 0
