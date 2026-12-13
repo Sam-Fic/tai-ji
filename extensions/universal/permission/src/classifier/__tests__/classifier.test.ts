@@ -1,19 +1,20 @@
 /**
- * CT 系列：classifier.ts 单元测试（createClassifier + classifyRisk 主流程）。
+ * classifier 域测试合并产物（test-growth 门 cpu 棘轮修复：并簇减少 worker 重复装载）。
  *
- * C1a 收敛后 classifier 的 LLM 调用走 llm-shared callLLM（依赖注入 deps.callLLM，
- * mock 返回 CallLLMResult 判别联合）。stopReason 归一化在 callLLM 层完成，
- * classifier 消费 ok:false + stopReason 透传字段保留日志区分。
+ * 共同被测业务模块：classifier 域四模块（classifier.ts 主流程 / prompt.ts 提示词构造 /
+ * json-parser.ts 三层容错 / model-resolver.ts 模型目录）。四段均为纯逻辑单测（无文件系统
+ * 夹具、无共享可变状态；fake timers 在 C8 用例内 try/finally 自恢复，跨节无残留），
+ * 合并为单文件不改变隔离语义。it 层名零改动，来源用例计数逐项一致
+ * （CT 19 + PT 6 + JT 18 + MRT 8，vitest 计数）。
  *
- * 重点验证：
- *  - C1-C4 主流程 happy path（allow/deny/ask + code fence）
- *  - C5-C7 fail-closed（resolveModel null / callLLM ok:false / 解析失败）
- *  - C8 timeout 兜底（callLLM 永挂 + 外层 race）
- *  - C9 abort signal
- *  - C10 timeout 秒→毫秒传递（callLLM opts.timeoutMs）
- *  - TC5（G3 语义承接）：callLLM ok:false + stopReason='error'/'aborted' → fallback，
- *    日志保留 abort/error 区分（onLog 含 aborted 或 stopReason）
+ * 来源：
+ *   - src/classifier/__tests__/classifier.test.ts（19 用例，skip 0）
+ *   - src/classifier/__tests__/prompt.test.ts（6 用例，skip 0）
+ *   - src/classifier/__tests__/json-parser.test.ts（18 用例，skip 0）
+ *   - src/classifier/__tests__/model-resolver.test.ts（8 用例，skip 0）
  */
+import { readFileSync } from "node:fs";
+
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CallLLMResult } from "@zhushanwen/pi-llm-shared";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +22,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { ClassifierConfig, ToolInvocationContext } from "../../types.js";
 import type { ClassifierDeps } from "../classifier.js";
 import { createClassifier } from "../classifier.js";
+import { PARSE_FALLBACK_RESULT, parseClassifierResponse } from "../json-parser.js";
+import { listAvailableModels } from "../model-resolver.js";
+import { buildClassifierUserPrompt, CLASSIFIER_SYSTEM_PROMPT } from "../prompt.js";
 
 // ──────────────────────── fixtures ────────────────────────
 
@@ -304,5 +308,289 @@ describe("CT5: callLLM opts 构造（model/messages/timeoutMs/signal）", () => 
 		await classifier.classifyRisk(CTX, { ...CONFIG, thinkingLevel: "off" });
 		expect(onLog).not.toHaveBeenCalledWith(expect.stringContaining("not supported"));
 		expect(getLastOpts()?.reasoning).toBe("off");
+	});
+});
+function ctx(over: Partial<ToolInvocationContext> = {}): ToolInvocationContext {
+	return {
+		toolName: "bash",
+		command: "ls",
+		cwd: "/tmp",
+		...over,
+	};
+}
+
+describe("PT1: CLASSIFIER_SYSTEM_PROMPT", () => {
+	it("包含 JSON 字段约束（outcome/risk_level/reasoning/confidence）", () => {
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("outcome");
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("risk_level");
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("reasoning");
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("confidence");
+	});
+
+	it("包含三态动作说明（allow/deny/ask）", () => {
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("allow");
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("deny");
+		expect(CLASSIFIER_SYSTEM_PROMPT).toContain("ask");
+	});
+});
+
+describe("PT2: buildClassifierUserPrompt 字段拼接", () => {
+	it("默认拼接 tool/command/path/cwd", () => {
+		const p = buildClassifierUserPrompt(ctx({ toolName: "bash", command: "ls -la", cwd: "/home" }));
+		expect(p).toContain("tool: bash");
+		expect(p).toContain("command: ls -la");
+		expect(p).toContain("cwd: /home");
+	});
+
+	it("command 缺省时显示 (none)", () => {
+		const p = buildClassifierUserPrompt(ctx({ toolName: "read", command: undefined }));
+		expect(p).toContain("command: (none)");
+	});
+
+	it("path 缺省时显示 (none)", () => {
+		const p = buildClassifierUserPrompt(ctx({ toolName: "read", path: undefined }));
+		expect(p).toContain("path: (none)");
+	});
+
+	it("agentName 存在时附 agent 行；缺省则无", () => {
+		const withAgent = buildClassifierUserPrompt(ctx({ agentName: "coder" }));
+		expect(withAgent).toContain("agent: coder");
+		const noAgent = buildClassifierUserPrompt(ctx({ agentName: undefined }));
+		expect(noAgent).not.toContain("agent:");
+	});
+});
+
+describe("JT1: 正常 JSON（裸 JSON）", () => {
+	it("裸 JSON 对象 → 解析成功", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"safe","confidence":0.9}');
+		expect(r).toEqual({ outcome: "allow", risk_level: "low", reasoning: "safe", confidence: 0.9 });
+	});
+
+	it("JSON 含大写枚举 → 小写归一", () => {
+		const r = parseClassifierResponse('{"outcome":"DENY","risk_level":"HIGH","reasoning":"x","confidence":0.8}');
+		expect(r.outcome).toBe("deny");
+		expect(r.risk_level).toBe("high");
+	});
+});
+
+describe("JT2: 第一层 — 正则提取（前后有 prose / code fence）", () => {
+	it("markdown code fence 包裹的 JSON → 提取成功", () => {
+		const text = 'Here is the result:\n```json\n{"outcome":"ask","risk_level":"medium","reasoning":"maybe","confidence":0.5}\n```\n';
+		const r = parseClassifierResponse(text);
+		expect(r.outcome).toBe("ask");
+		expect(r.risk_level).toBe("medium");
+		expect(r.confidence).toBeCloseTo(0.5);
+	});
+
+	it("JSON 后有尾部 prose → 贪婪匹配到最后的 }", () => {
+		const text = '{"outcome":"allow","risk_level":"low","reasoning":"ok","confidence":1.0} That looks safe.';
+		const r = parseClassifierResponse(text);
+		expect(r.outcome).toBe("allow");
+	});
+
+	it("无 { } → fallback", () => {
+		expect(parseClassifierResponse("no json here at all")).toEqual(PARSE_FALLBACK_RESULT);
+	});
+});
+
+describe("JT3: 第二层 — JSON.parse 失败", () => {
+	it("提取到非法 JSON（缺引号）→ fallback", () => {
+		expect(parseClassifierResponse('{outcome:"allow"}')).toEqual(PARSE_FALLBACK_RESULT);
+	});
+
+	it("G5 多 JSON 对象（贪婪吞掉中间）→ fallback", () => {
+		// 两个独立对象：贪婪正则匹配成 '{...}{...}'，JSON.parse 失败
+		const text = '{"outcome":"allow","risk_level":"low","reasoning":"a","confidence":0.1} {"outcome":"deny","risk_level":"high","reasoning":"b","confidence":0.9}';
+		expect(parseClassifierResponse(text)).toEqual(PARSE_FALLBACK_RESULT);
+	});
+});
+
+describe("JT4: 第三层 — 字段验证失败 → fallback", () => {
+	it("outcome 非法值 → fallback", () => {
+		const r = parseClassifierResponse('{"outcome":"maybe","risk_level":"low","reasoning":"x","confidence":0.5}');
+		expect(r).toEqual(PARSE_FALLBACK_RESULT);
+	});
+
+	it("risk_level 非法值 → fallback", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"critical","reasoning":"x","confidence":0.5}');
+		expect(r).toEqual(PARSE_FALLBACK_RESULT);
+	});
+
+	it("confidence 非数字 → fallback", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"x","confidence":"high"}');
+		expect(r).toEqual(PARSE_FALLBACK_RESULT);
+	});
+});
+
+describe("JT5: confidence 归一化", () => {
+	it("confidence 字符串数字 → 接受", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"x","confidence":"0.7"}');
+		expect(r.confidence).toBeCloseTo(0.7);
+	});
+
+	it("confidence > 1 → clamp 到 1", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"x","confidence":1.5}');
+		expect(r.confidence).toBe(1);
+	});
+
+	it("confidence < 0 → clamp 到 0", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"x","confidence":-0.3}');
+		expect(r.confidence).toBe(0);
+	});
+});
+
+describe("JT6: 兼容字段 + 边界", () => {
+	it("reason 别名（reasoning 缺省时）→ 接受", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reason":"alt","confidence":0.5}');
+		expect(r.reasoning).toBe("alt");
+	});
+
+	it("score 别名 confidence → 接受", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","reasoning":"x","score":0.4}');
+		expect(r.confidence).toBeCloseTo(0.4);
+	});
+
+	it("空字符串输入 → fallback", () => {
+		expect(parseClassifierResponse("")).toEqual(PARSE_FALLBACK_RESULT);
+	});
+
+	it("reasoning 缺省 → 用 fallback reasoning", () => {
+		const r = parseClassifierResponse('{"outcome":"allow","risk_level":"low","confidence":0.5}');
+		expect(r.reasoning).toBe(PARSE_FALLBACK_RESULT.reasoning);
+	});
+
+	it("返回的对象是深拷贝（修改不影响 PARSE_FALLBACK_RESULT）", () => {
+		const r = parseClassifierResponse("garbage");
+		r.reasoning = "mutated";
+		expect(PARSE_FALLBACK_RESULT.reasoning).not.toBe("mutated");
+	});
+});
+
+// ──────────────────────── fixtures ────────────────────────
+
+function makeModel(provider: string, id: string, over: Partial<Model<Api>> = {}): Model<Api> {
+	return {
+		id,
+		name: id,
+		api: "openai-completions" as Api,
+		provider,
+		baseUrl: "",
+		reasoning: false,
+		...over,
+	} as Model<Api>;
+}
+
+/** 构造 mock ctx：getAll 返回给定模型，hasConfiguredAuth 按 provider 白名单判定。 */
+function makeMockCtx(
+	models: Model<Api>[],
+	authProviders: string[],
+): { modelRegistry: { getAll(): Model<Api>[]; hasConfiguredAuth(m: Model<Api>): boolean } } {
+	return {
+		modelRegistry: {
+			getAll: vi.fn(() => models),
+			hasConfiguredAuth: vi.fn((m: Model<Api>) => authProviders.includes(m.provider)),
+		},
+	};
+}
+
+/** 两条同 provider 模型：cost 逆序（旧排序会倒过来），验证字典序不受 cost 影响 */
+const TWO_COST_MODELS = [
+	makeModel("co", "expensive", { cost: { input: 1.0, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+	makeModel("co", "cheap", { cost: { input: 0.1, output: 0, cacheRead: 0, cacheWrite: 0 } }),
+];
+
+// ──────────────────────── MRT1: modelRegistry 数据源（TC8） ────────────────────────
+
+describe("MRT1: listAvailableModels 走 modelRegistry（TC8）", () => {
+	it("OAuth provider 模型可见：hasConfiguredAuth 通过 → 进 Map（不再读 models.json）", () => {
+		// 用户只经 pi auth login 配了官方 provider（模型来自 registry 内置 catalog）
+		const ctx = makeMockCtx(
+			[makeModel("anthropic", "claude-sonnet-4"), makeModel("anthropic", "claude-haiku")],
+			["anthropic"],
+		);
+		const map = listAvailableModels(ctx);
+		const models = map.get("anthropic") ?? [];
+		expect(models.map((m) => m.id)).toEqual(["claude-haiku", "claude-sonnet-4"]);
+		// hasConfiguredAuth 被调用（过滤依赖它）
+		expect(ctx.modelRegistry.hasConfiguredAuth).toHaveBeenCalled();
+	});
+
+	it("hasConfiguredAuth 负向：无 auth 的 provider 被剔除（不进 Map）", () => {
+		const ctx = makeMockCtx(
+			[makeModel("auth-co", "m1"), makeModel("noauth-co", "m2")],
+			["auth-co"], // 只有 auth-co 配了 auth
+		);
+		const map = listAvailableModels(ctx);
+		expect(map.has("auth-co")).toBe(true);
+		expect(map.has("noauth-co")).toBe(false); // 无 auth 剔除
+	});
+
+	it("registry 空 → 空 Map（不 throw，调用方降级「无可选模型」）", () => {
+		const ctx = makeMockCtx([], []);
+		const map = listAvailableModels(ctx);
+		expect(map.size).toBe(0);
+	});
+
+	it("entry 不含 apiKey/hasApiKey 字段（E1 死字段已删）", () => {
+		const ctx = makeMockCtx([makeModel("co", "m1")], ["co"]);
+		const map = listAvailableModels(ctx);
+		const entry = map.get("co")?.[0];
+		expect(entry).toBeDefined();
+		expect("apiKey" in (entry as object)).toBe(false);
+		expect("hasApiKey" in (entry as object)).toBe(false);
+		// 基础字段齐全
+		expect(entry?.provider).toBe("co");
+		expect(entry?.id).toBe("m1");
+		expect(entry?.api).toBe("openai-completions");
+	});
+});
+
+// ──────────────────────── MRT2: 排序（TC9） ────────────────────────
+
+describe("MRT2: 排序 provider+id 字典序（TC9，不再按 cost.input）", () => {
+	it("provider 内 model 按 id 字典序（cost 逆序也不影响）", () => {
+		const ctx = makeMockCtx(TWO_COST_MODELS, ["co"]);
+		const map = listAvailableModels(ctx);
+		const models = map.get("co") ?? [];
+		// 旧实现按 cost.input 升序 → expensive(1.0) 在 cheap(0.1) 后；
+		// 新实现按 id 字典序 → cheap < expensive（字母序），与 cost 无关
+		expect(models.map((m) => m.id)).toEqual(["cheap", "expensive"]);
+	});
+
+	it("provider 间按字母序（Map 插入序）", () => {
+		const ctx = makeMockCtx(
+			[makeModel("zebra-co", "m1"), makeModel("alpha-co", "m2")],
+			["zebra-co", "alpha-co"],
+		);
+		const map = listAvailableModels(ctx);
+		expect([...map.keys()]).toEqual(["alpha-co", "zebra-co"]);
+	});
+
+	it("全量排序：多 provider 多 model 整体 provider+id 字典序", () => {
+		const ctx = makeMockCtx(
+			[
+				makeModel("zebra-co", "b-model"),
+				makeModel("alpha-co", "z-model"),
+				makeModel("alpha-co", "a-model"),
+			],
+			["zebra-co", "alpha-co"],
+		);
+		const map = listAvailableModels(ctx);
+		expect([...map.keys()]).toEqual(["alpha-co", "zebra-co"]);
+		expect(map.get("alpha-co")?.map((m) => m.id)).toEqual(["a-model", "z-model"]);
+		expect(map.get("zebra-co")?.map((m) => m.id)).toEqual(["b-model"]);
+	});
+});
+
+// ──────────────────────── MRT3: E1 零残留（TC7） ────────────────────────
+
+describe("MRT3: E1 apiKey 死字段零残留（TC7）", () => {
+	it("model-resolver.ts 源码无 apiKey / hasApiKey 字段定义与填充", () => {
+		const source = readFileSync(new URL("../model-resolver.ts", import.meta.url), "utf-8");
+		// 匹配字段定义/填充形式（注释里的历史描述不算残留）
+		expect(source).not.toMatch(/apiKey\??\s*:/);
+		expect(source).not.toMatch(/hasApiKey\s*:/);
+		expect(source).not.toMatch(/loadModelsJson\s*\(/);
+		expect(source).not.toMatch(/flattenModels\s*\(/);
 	});
 });
