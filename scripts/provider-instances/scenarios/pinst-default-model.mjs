@@ -61,7 +61,7 @@ function seedPreset({ ev, dataDir }) {
   ev.step({ step: 'seed', channel: 'C', exitCode: 0, stats: { instances: 1 } })
 }
 
-/** 设实例模型为默认：实例行在 + 推导默认模型（base 可见集排序首个）+ 落盘指向。 */
+/** 设实例模型为默认：实例行在 + 推导默认模型（同 id 实例行模型集排序首个）+ 落盘指向。 */
 async function setInstanceDefault({ protocol, ev, dataDir }) {
   const reply = await getProviders(protocol)
   ev.assert('B: config.providers 含 anthropic 实例行（预置生效）', providerRow(reply, BASE)?.kind === 'instance', {
@@ -69,7 +69,7 @@ async function setInstanceDefault({ protocol, ev, dataDir }) {
     expected: "kind='instance'",
     actual: String(providerRow(reply, BASE)?.kind),
   })
-  // ── 推导默认模型（base 当前可见集运行时排序首个——对目录改名免疫） ──
+  // ── 推导默认模型（同 id 实例行模型集 = 快照 ⊕ pi store overlay，运行时排序首个——对目录改名免疫） ──
   const mlBase = await pollModelList(protocol, (m) => (modelIdsByProvider(m).get(BASE) ?? []).length > 0)
   const baseModelIds = (modelIdsByProvider(mlBase ?? { models: [] }).get(BASE) ?? []).sort()
   ev.attach('t5-base-model-set', { count: baseModelIds.length, ids: baseModelIds })

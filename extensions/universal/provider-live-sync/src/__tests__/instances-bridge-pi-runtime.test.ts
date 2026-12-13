@@ -163,7 +163,8 @@ describe('后缀实例（桥显式携带 base 集）', () => {
   it('同 id 实证：pi.dev 目录 overlay 独有模型随「省略 models 的真继承」进 pi 可见集', async () => {
     // pi 给每个内置 provider 套 withRemoteCatalog，同 id 省略 models 时 applyExtension 原样
     // 返回 applyModelsJson(getAllProviderModels(base)) → overlay 模型同样可执行。runtime 侧
-    // 同 id 分支取合并视图（快照 ⊕ fresh overlay）的依据就是这条实装事实，pi 升级若改语义此处先红。
+    // 同 id 分支取数同源于 pi 自己落盘的 models-store（快照 ⊕ pi 可见 overlay，见 provider-catalog
+    // getPiVisibleOverlayState）的依据就是这条实装事实，不取 taiji 自刷缓存；pi 升级若改语义此处先红。
     const overlayOnly = 'pi-dev-overlay-only-model'
     const rt = await ModelRuntime.create({
       modelsPath: null,

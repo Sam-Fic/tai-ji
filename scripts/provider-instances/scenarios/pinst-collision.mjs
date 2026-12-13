@@ -43,7 +43,7 @@ import {
 } from '../lib/pinst-common.mjs'
 
 const require = createRequire(import.meta.url)
-/** groq 编译期快照：实例注册面模型集（extension 显式携带 = base 可见集）。 */
+/** groq 编译期定义集：后缀实例注册时桥显式携带的模型集（= getBaseDefinitionModels，永不并入 overlay）。 */
 const SNAPSHOT = (() => {
   const data = require('../../../packages/runtime/src/generated/builtin-providers.json')
   const provider = (data.providers ?? []).find((p) => p.id === 'groq')
@@ -154,7 +154,7 @@ function seedCollisionState({ ev, dataDir }) {
   modelsFile.providers[COLLIDE_ID] = manualEntry
   writeJson(modelsFilePath(dataDir), modelsFile)
   // 实例条目 = 纯凭据身份（端点/端点改写键不出实例面；后缀实例的模型集由桥显式携带
-  // base 可见集，清单 id 集合 = base 快照，不改变「撞名合成」断言的对象）。
+  // 编译期定义集，清单 id 集合 = base 快照，不改变「撞名合成」断言的对象）。
   seedInstancesFile(dataDir, [
     { id: COLLIDE_ID, instanceOf: BASE, apiKey: INSTANCE_KEY, name: 'Collision Instance' },
   ])
