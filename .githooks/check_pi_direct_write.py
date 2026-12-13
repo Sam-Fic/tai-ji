@@ -207,6 +207,11 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-torn-tail.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-zcode-rowid.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-error-visible.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    # 登记表 §4 ㉕（frontend-incremental 真机验收 fixture）：dev 实例数据目录内全新合成
+    # 会话 jsonl（resolveDevInstance 派生 dev 树，非 prod；写前无并发写方——pi 尚未见过
+    # 该合成会话；不修改既有文件，utimesSync 仅调合成文件自身 mtime 供历史窗口读取）。
+    "scripts/perf-probes/seed-large-session.mjs": "frontend-incremental 验收 seed：dev 树内全新合成 600 消息会话（登记表 §4 ㉕）",
+    "scripts/perf-probes/seed-subagent-session.mjs": "frontend-incremental 验收 seed：dev 树内全新合成 subagent 记录会话（登记表 §4 ㉕）",
     "scripts/usage-ledger/static-no-leak.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-no-poll.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
 }
@@ -243,6 +248,16 @@ ALLOWLIST_STMT_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     ),
     "scripts/probes/edit-resend/c08-real-pi-identity.mjs": (
         re.compile(r"\bwriteFileSync\s*\(\s*join\s*\(\s*agentDir"),
+    ),
+    # 登记表 §4 ㉕（frontend-incremental 验收 seed）：两写点形态 = writeFileSync(filePath,…)
+    # 与 utimesSync(filePath,…)（合成会话整体写 + mtime 调整，均在 dev 树 dataDir 内）。
+    "scripts/perf-probes/seed-large-session.mjs": (
+        re.compile(r"\bwriteFileSync\s*\("),
+        re.compile(r"\butimesSync\s*\("),
+    ),
+    "scripts/perf-probes/seed-subagent-session.mjs": (
+        re.compile(r"\bwriteFileSync\s*\("),
+        re.compile(r"\butimesSync\s*\("),
     ),
 }
 

@@ -563,13 +563,23 @@ export async function subscribeSession(
   // [E7] 再含档位（轻量在途不吞完整升级，反之亦然）。
   // settle 即清（成败都清：失败可重试，成功靠 subscribed 检查拦截后续调用）由 factory 内建。
   const key = subscribeKey(sessionId, fromSeq, !includeSnapshot)
+  const light = !includeSnapshot
   return subscribeDedup.run(key, async (): Promise<void> => {
     // 登记「订阅意图」条目（M1/W09 follow-up）：RPC 失败时留存 subscribed=false 的意图记录，
     // 供 WS 重连后 resubscribeAll 重发（否则断线期间新 session 的订阅意图丢失——
     // useChat 侧 streamSubscriptions 已同步记录，core 侧无条目则重连恢复遍历不到该 sid）。
     // subscribed=false 走 gap 检测兼容路径（evalSeqGap 分支 1/2），行为与「无条目」一致。
+    // [E7 轻量订阅补完] 意图条目同步携带档位：factory 同步段先于 ensureStreamSubscription 的
+    // handler 注册执行（createInflightDedup.run 同步调用 fn 至首个 await），RPC 在途窗口内
+    // 到达的 message.* 帧即可读到 snapshotMode='light'（否则缺省 ≡ full，首帧在 reply 前
+    // 到达会漏写入分区——0 消息空分区修复的时序闭合点）。
     if (!subscriptionStates.has(sessionId)) {
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false })
+      subscriptionStates.set(
+        sessionId,
+        light
+          ? { lastSeenSeq: 0, snapshotMode: 'light', subscribed: false }
+          : { lastSeenSeq: 0, subscribed: false },
+      )
     }
     // reply 形状 = shared ServerMessageMap['session.subscribe']（[chat-log T-a1] 增可选
     // records/epoch/watermark/inflight——用 ServerMessageMap 引用避免第三份手写形状漂移）
@@ -666,9 +676,17 @@ export async function subscribeSessionFromOrdinal(
   const existing = subscriptionStates.get(sessionId)
   if (existing?.subscribed === true && !includeSnapshot) return
   const key = `ordinal:${subscribeKey(sessionId, fromOrdinal, !includeSnapshot)}`
+  const light = !includeSnapshot
   return subscribeDedup.run(key, async (): Promise<void> => {
+    // [E7 轻量订阅补完] 意图条目同步携带档位（同 subscribeSession factory 内注释：RPC 在途
+    // 窗口的档位读口闭合；lastOrdinal: -1 = 无已确认文件序号基线）。
     if (!subscriptionStates.has(sessionId)) {
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, lastOrdinal: -1, subscribed: false })
+      subscriptionStates.set(
+        sessionId,
+        light
+          ? { lastSeenSeq: 0, lastOrdinal: -1, snapshotMode: 'light', subscribed: false }
+          : { lastSeenSeq: 0, lastOrdinal: -1, subscribed: false },
+      )
     }
     let reply: ServerMessageMap['session.subscribe']
     try {

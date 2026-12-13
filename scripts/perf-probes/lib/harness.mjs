@@ -42,6 +42,43 @@ function stateless (regex) {
   return regex.global ? new RegExp(regex.source, regex.flags.replace(/g/g, '')) : regex
 }
 
+// ── 实例派生（--repo → dataDir / cdpPort）──────────────────────────────────
+/**
+ * 经 apps/electron/scripts/dev-instance.mjs --print 解析本 worktree 实例的 dataDir /
+ * CDP 端口（探针族不自带端口表：端口按 worktree hash 派生，硬编码即连错实例——
+ * docs/testing/render-sampling.md 已知坑「CDP 端口禁硬编码」）。--print 对未启动的
+ * 实例也返回派生值（探测/doctor 依赖），实例是否真在运行由调用方连接结果判定
+ * （connectRuntime / connectRendererCdp 失败 → exit 3 拒绝纪律）。
+ * 显式 --data-dir / --cdp-port 覆盖优先（隔离实例场景）。
+ */
+export function resolveDevInstance (repoRoot, { dataDir, cdpPort } = {}) {
+  const root = path.resolve(repoRoot)
+  if (dataDir && cdpPort) return { dataDir: path.resolve(dataDir), cdpPort: Number(cdpPort) }
+  const r = spawnSync('node', [path.join(root, 'apps/electron/scripts/dev-instance.mjs'), '--print'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+  if (r.status !== 0 || !r.stdout) {
+    throw new Error(`dev-instance.mjs --print 失败（exit=${r.status}）：${(r.stderr || '').slice(-400)}`)
+  }
+  const dir = dataDir ? path.resolve(dataDir) : (/数据目录:\s*(\S+)/.exec(r.stdout)?.[1])
+  const port = cdpPort ? Number(cdpPort) : Number(/CDP:\s*http:\/\/localhost:(\d+)/.exec(r.stdout)?.[1])
+  if (!dir || !Number.isFinite(port) || port <= 0) {
+    throw new Error('--print 输出解析失败（数据目录 / CDP 行缺失）——装配器输出形态漂移，拒测')
+  }
+  return { dataDir: dir, cdpPort: port }
+}
+
+/** CDP Runtime.evaluate（returnByValue + awaitPromise；页面侧注入 / 读数统一入口）。 */
+export async function evaluatePage (cdp, expression) {
+  const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (r.exceptionDetails) {
+    throw new Error(`page evaluate failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`)
+  }
+  return r.result?.value
+}
+
 // ── runtime WS 协议（照搬 perf-derivatives.mjs connectRuntime）────────────────
 export async function connectRuntime (dataDir) {
   const runtimePort = Number(fs.readFileSync(path.join(dataDir, 'runtime.port'), 'utf8').trim())
@@ -81,6 +118,35 @@ export async function connectRuntime (dataDir) {
     ws.addEventListener('error', () => reject(new Error('runtime ws error')))
     setTimeout(() => reject(new Error('runtime ws open timeout')), 10000)
   })
+}
+
+/**
+ * conflation-ack 泵（chat-log conflation-ack 枝）：订阅后周期性回 `client.ack` 水位。
+ *
+ * 为什么需要：runtime 出站层的 DeltaBatchCoalescer 按 ack 事实判定消费方滞后——从未 ack 的
+ * 连接（含探针）一律扣留 message.delta_batch（引导位，ADR-0206 ③），首条 ack 到达即放行。
+ * renderer 生产客户端逐帧回水位；探针不 ack 则窗内永远看不到 delta 帧（T7/T11 的帧数判据
+ * 全部落空）。本函数在订阅 reply 的 lastSeq 基础上跟踪后续帶 seq 帧的最大值并周期回报。
+ *
+ * 返回 stop()；探针收尾调用，不调也安全（ws 关闭后 send 抛错被吞）。
+ */
+export function startAckPump (rt, sid, intervalMs = 200) {
+  let maxSeq = 0
+  const sendAck = () => {
+    try { rt.ws.send(JSON.stringify({ type: 'client.ack', payload: { sessionId: sid, watermark: maxSeq } })) } catch { /* ws 已关 */ }
+  }
+  const track = () => {
+    for (const f of rt.events) {
+      const s = f?.seq
+      if (typeof s === 'number' && s > maxSeq) maxSeq = s
+    }
+  }
+  const timer = setInterval(() => { track(); sendAck() }, intervalMs)
+  return {
+    /** 订阅 reply 到手后调用：把基线推到 subscribe 快照边界 */
+    baseline (lastSeq) { if (Number.isFinite(lastSeq) && lastSeq > maxSeq) maxSeq = lastSeq; sendAck() },
+    stop () { clearInterval(timer) },
+  }
 }
 
 // ── renderer CDP（连接单源；perf-derivatives 等采集探针共用）──────────────
@@ -154,8 +220,14 @@ export async function collectConsoleMessages (cdp) {
 // 进任何可见窗 ⇒ 族成本 0 ⇒ 与「优化生效」产出同一行 RESULT PASS。
 // 判据 = DOM 事实，不靠时间推测。
 export async function ensureGuiOnSession (cdp, sid) {
+  // 活跃会话判据 = 侧栏激活行（active 态绑定 text-neutral-fg）的 data-session-id。
+  // [HISTORICAL] 原全局 [data-session-id] 首元素在 tray/btw 面板态会残留旧 sid（误判），
+  // 同 ensureGuiOnSessionViaLabel 的修复口径。
   const guiSid = () => cdp.send('Runtime.evaluate', {
-    expression: `document.querySelector('[data-session-id]')?.getAttribute('data-session-id') || ''`,
+    expression: `(() => {
+      const row = document.querySelector('.session-item.text-neutral-fg[data-session-id]')
+      return row ? row.getAttribute('data-session-id') : ''
+    })()`,
     returnByValue: true,
   }).then((r) => String(r.result?.value ?? ''))
   // 轮询而非单次断言：session.switch 的 renderer 生效 + 首帧渲染是异步的，冷启动 GUI
@@ -522,12 +594,21 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
     const r = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })
     return r.result?.value
   }
-  const sidMatch = () => ev(`document.querySelector('[data-session-id]')?.getAttribute('data-session-id') || ''`)
+  // 活跃会话判据（三级事实，全部 DOM）：
+  // ① 侧栏激活行（active 态绑定 text-neutral-fg，CSS hover 伪类不写 classList）+
+  // ② panel 卡头 label === 期望 label。
+  // [HISTORICAL] 原 ① 用全局 [data-session-id] === sid：该属性在会话行与 tray/btw 面板
+  // 均存在，面板态残留旧 sid 会在「已正确切换」时误判未切（2026-12-13 T7 实测）——改为
+  // 只认侧栏激活行的行内属性，面板残留不再干扰。
+  const sidMatch = () => ev(`(() => {
+    const row = document.querySelector('.session-item.text-neutral-fg[data-session-id]')
+    return row ? row.getAttribute('data-session-id') : ''
+  })()`)
   const labelMatch = () => ev(`(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
 
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via data-session-id: ${sid}`); return true }
+    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
     if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
     if (Date.now() > deadline) break
     await sleep(400)
@@ -552,7 +633,7 @@ export async function ensureGuiOnSessionViaLabel (cdp, sid, label, { timeoutMs =
 
   const deadline2 = Date.now() + timeoutMs
   for (;;) {
-    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via data-session-id: ${sid}`); return true }
+    if ((await sidMatch()) === sid) { console.log(`[probe] GUI on target session via sidebar active row: ${sid}`); return true }
     if (label && (await labelMatch()) === label) { console.log(`[probe] GUI on target session via panel-session-label: "${label}"`); return true }
     if (Date.now() > deadline2) break
     await sleep(400)

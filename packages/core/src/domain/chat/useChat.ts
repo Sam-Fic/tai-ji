@@ -1165,6 +1165,25 @@ export function ensureStreamSubscription(
     // 链路（→ effects registry）抛错不得沿订阅回调逆传炸掉本 handler（否则后续流式帧
     // 全部丢失），仅 warn 记录后半执行帧，后续帧正常处理。
     if (msg.type.startsWith('message.')) {
+      // [E7 轻量订阅补完] light 档位：message.* 内容帧不入 store（不建分区、不推进消息面）。
+      // 根因：实装只透传了 includeSnapshot:false（不拉快照），但 events handler 仍对
+      // message.* 无条件 applyRecord——未打开会话被 pi spawn/落盘确认帧写入 0 消息空分区
+      // （真机 T8：冷启 20 会话 partitionCount=22）。读口 = subscription-state 的
+      // snapshotMode 档位（唯一订阅档位事实源；undefined 缺省 ≡ full，full 路径零改动）。
+      // session.* 状态/生命周期帧在下方 handleSessionFrame 照常处理（侧栏状态可见性是
+      // light 订阅的存在目的）；订阅回放的 session.snapshot 快照帧（light→full 升级的
+      // 落库通道，bypassesSeqGate）也走该 case，不受本早退拦截。升级语义：light 期间
+      // store 水位不推进 → 升级走 subscribeSession 全量快照整体替换（getFileLogWatermark
+      // undefined），内容不丢。bashResult 观测计数不保留：light 会话从未打开（发送须
+      // full，打开即升级且不可降级），无 sendBash 来源，计数无消费场景。
+      if (getSubscriptionState(sid)?.snapshotMode === 'light') {
+        // respawn 恢复窗口收尾保留（生命周期性质，只清导航 dead 态，不写消息分区）：
+        // crash 后用户切走的会话仍能经 message_start 收尾恢复态（对齐下方 full 路径 gate）。
+        if (msg.type === 'message.message_start') {
+          consumeRespawnWindowOnTurnStart(sid, chat, sessionStore)
+        }
+        return
+      }
       // [消息投递可靠性 A-bash] bashResult 终态帧观测计数（sendBash 的 toast 抑制提示，
       // 不参与投递判定——判定看 RPC 回执）：同步递增先于合帧 dispatch，渲染节拍不影响提示可用性。
       if (msg.type === 'message.bashResult') {

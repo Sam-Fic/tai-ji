@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+/**
+ * scripts/perf-probes/heap-snapshot-diff-probe.mjs —— 验收 T19（裂缝③双拍 V8 Heap
+ * Snapshot 定位与收敛验证 F12）真机探针。
+ *
+ * 场景（acceptance.md T19 行）：会话增删循环前后 renderer heapUsed 差值有界
+ * （LEAK_BOUNDED），并输出对象聚类 top 增长类名列表供人工复核。
+ *
+ * 机制（--snapshots N 拍，默认 3 = 基线 + N-1 个增删循环后各一拍）：
+ *   - 每拍 = CDP `HeapProfiler.collectGarbage`（强制 GC，消除「垃圾待回收」的快照间
+ *     松弛）→ `Performance.getMetrics` 取 JSHeapUsedSize（精确 used-heap 字节数，不经
+ *     performance.memory 的桶化/缓存读数）→ `HeapProfiler.takeHeapSnapshot` 全量快照，
+ *     addHeapSnapshotChunk 事件累积后解析：按 node name 聚合 selfSize（对象聚类，
+ *     string 型节点归 (string) 桶、hidden 型节点剔除——GC 内部槽无归因价值）。
+ *   - 循环负载：建 S 个会话（默认 5）→ 每个灌 R 轮（faux）→ 逐个切换并等 heap-sample
+ *     行含该 sid 计数（renderer 真 hydrate 分区，没切过去就没负载面）→ 全部删除。
+ *     只有真 hydrate 过的分区被删除，泄漏面才真实成立。
+ *   - 判据：|heapUsed(末拍) − heapUsed(首拍)| ≤ tolerance。默认容差 =
+ *     max(首拍 × 10%, 8MiB)，依据：每拍前强制 collectGarbage 后，5 会话 × 1 轮 ×
+ *     2 循环的真实负载（约 10 条消息 + 10 次分区挂载/卸载 + 组件树）典型保留
+ *     < 2MiB；8MiB 界 ≈ 4× 余量，同时能抓 ≥ 4MiB/循环的分区泄漏（真泄漏 =
+ *     删除后分区/条目被 retained，每循环 MB 级单调增长，两循环即越界）。
+ *     --heap-tolerance <bytes> 覆盖。
+ *
+ * 诊断输出：首拍 vs 末拍聚类 selfSize 差值 top --top（默认 10）类名列表（「支配链
+ * 诊断」的聚类近似口径——先聚类定位增长类，人工再在 DevTools 里查支配链）。
+ * 快照 JSON 可达数百 MB（nodes 平铺数组 JSON.parse 峰值内存 ~GB 级），探针在
+ * 解析失败时 exit 3 弃测，不产出假绿。
+ *
+ * 前置（验收流程保证，探针不起实例、不杀进程）：dev 实例运行中且 faux 装配
+ * （每循环消费 sessions-per-cycle × rounds-per-session 个 FauxStep，调用方脚本步数
+ * 须足够）；GUI 在场。
+ *
+ * 用法（acceptance.md T19 行）：
+ *   node scripts/perf-probes/heap-snapshot-diff-probe.mjs --repo . --snapshots 3
+ *   [--data-dir <dir>] [--cdp-port <port>] [--sessions-per-cycle 5] [--rounds-per-session 1]
+ *   [--heap-tolerance <bytes>] [--top 10] [--timeout 120000] [--help]
+ *
+ * 输出：LEAK_BOUNDED（逐字）于差值有界；exit 0 / 1（越界）/ 2（用法错误）/
+ *       3（拒绝弃测：实例不在 / faux 不可用 / 快照解析失败——不杀任何进程）。
+ *       数据目录与 CDP 端口经 harness resolveDevInstance 单源派生
+ *       （dev-instance.mjs --print），--data-dir / --cdp-port 可覆盖。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  connectRuntime,
+  connectRendererCdp,
+  waitForSessionComplete,
+  parseFlags,
+  resolveDevInstance,
+  sleep,
+} from './lib/harness.mjs'
+
+const USAGE = `usage: node scripts/perf-probes/heap-snapshot-diff-probe.mjs --repo . --snapshots 3
+  [--data-dir <dir>]            实例数据目录（缺省 = dev-instance.mjs --print 派生）
+  [--cdp-port <port>]           renderer CDP 端口（缺省 = --print 派生）
+  [--sessions-per-cycle <n>]    每循环建删会话数（默认 5）
+  [--rounds-per-session <n>]    每会话灌史轮数（默认 1；每轮消费 1 个 FauxStep）
+  [--heap-tolerance <bytes>]    差值容差字节（缺省 max(首拍×10%, 8MiB)，依据见头注）
+  [--top <n>]                   诊断输出的增长类名条数（默认 10）
+  [--timeout <ms>]              单轮灌史 / 分区等待预算（默认 120000，到期弃测 exit 3）
+  [--help]`
+
+const flags = parseFlags()
+if (flags.help) { console.log(USAGE); process.exit(0) }
+
+const repoArg = typeof flags.repo === 'string' ? flags.repo : '.'
+const repoRoot = path.resolve(process.cwd(), repoArg)
+const snapshotCount = Number(flags.snapshots ?? 3)
+const sessionsPerCycle = Number(flags['sessions-per-cycle'] ?? 5)
+const roundsPerSession = Number(flags['rounds-per-session'] ?? 1)
+const topN = Number(flags.top ?? 10)
+const timeoutMs = Number(flags.timeout ?? 120000)
+const toleranceOverride = Number(flags['heap-tolerance'] ?? NaN)
+const MIB = 1024 * 1024
+
+if (!Number.isFinite(snapshotCount) || snapshotCount < 2) {
+  console.error('[t19] --snapshots 须 >=2（首拍基线 + 至少一个循环后拍）'); process.exit(2)
+}
+if (!Number.isFinite(sessionsPerCycle) || sessionsPerCycle < 1
+  || !Number.isFinite(roundsPerSession) || roundsPerSession < 1) {
+  console.error('[t19] --sessions-per-cycle / --rounds-per-session 须为 >=1 的数字'); process.exit(2)
+}
+
+/** 实例定位：harness resolveDevInstance 单源（dev-instance.mjs --print 派生，端口禁硬编码）。 */
+function resolveInstance () {
+  return resolveDevInstance(repoRoot, {
+    dataDir: typeof flags['data-dir'] === 'string' ? flags['data-dir'] : undefined,
+    cdpPort: typeof flags['cdp-port'] === 'string' ? flags['cdp-port'] : undefined,
+  })
+}
+
+// ── heap-sample 日志增量读取（T9/T17 同构：offset 断点续读只认新行）───────────
+function makeHeapSampleWatcher (dataDir) {
+  const logsDir = path.join(dataDir, 'logs')
+  const offsets = new Map()
+  function scan () {
+    const found = []
+    let files = []
+    try {
+      files = fs.readdirSync(logsDir).filter((f) => /^main-.*\.log(\.\d+)?$/.test(f)).sort()
+    } catch { return found }
+    for (const f of files) {
+      const full = path.join(logsDir, f)
+      let size = 0
+      try { size = fs.statSync(full).size } catch { continue }
+      const from = offsets.get(f) ?? 0
+      if (size <= from) continue
+      let text = ''
+      let fh = -1
+      try {
+        fh = fs.openSync(full, 'r')
+        const buf = Buffer.alloc(size - from)
+        fs.readSync(fh, buf, 0, buf.length, from)
+        text = buf.toString('utf8')
+      } catch { continue } finally { if (fh >= 0) fs.closeSync(fh) }
+      offsets.set(f, size)
+      for (const line of text.split('\n')) {
+        if (!line.includes('[heap-sample]')) continue
+        const at = line.indexOf('{')
+        if (at < 0) continue
+        try {
+          found.push({ ts: Date.parse(line.slice(1, 25)), meta: JSON.parse(line.slice(at)) })
+        } catch { /* 断行跳过 */ }
+      }
+    }
+    return found
+  }
+  async function waitFor (predicate, budgetMs, markMs, reason) {
+    const deadline = Date.now() + budgetMs
+    for (;;) {
+      const hits = scan().filter((s) => Number.isFinite(s.ts) && s.ts >= markMs - 1000 && predicate(s))
+      if (hits.length > 0) return hits[hits.length - 1]
+      if (Date.now() > deadline) {
+        console.error(`[t19] heap-sample 采样行未在预算 ${budgetMs}ms 内出现（等待条件：${reason}）`)
+        return null
+      }
+      await sleep(400)
+    }
+  }
+  return { waitFor }
+}
+
+// ── 一拍快照（collectGarbage → JSHeapUsedSize → takeHeapSnapshot + 聚类解析）──
+/** 快照 JSON 解析：nodes 平铺数组按 meta.node_fields 步进读 type/name/selfSize，
+ *  selfSize 按类名（strings[nameIdx]）聚合。返回 Map<类名, {count, selfSize}>。 */
+function clusterByClassName (snapshotText) {
+  const snap = JSON.parse(snapshotText)
+  const meta = snap?.snapshot?.meta
+  const nodes = snap?.nodes
+  const strings = snap?.strings
+  if (!Array.isArray(nodes) || !Array.isArray(meta?.node_fields) || !Array.isArray(strings)) {
+    throw new Error('快照结构缺 nodes/node_fields/strings')
+  }
+  const fields = meta.node_fields
+  const stride = fields.length
+  const typeNames = Array.isArray(meta.node_types?.[0]) ? meta.node_types[0] : null
+  const iType = fields.indexOf('type')
+  const iName = fields.indexOf('name')
+  // V8 快照字段名 = self_size（下划线）；探针原写 selfSize（驼峰）恒 indexOf -1 →
+  // 「meta 缺字段」拒测（2026-12-13 T19 实测）。
+  const iSelf = fields.indexOf('self_size') >= 0 ? fields.indexOf('self_size') : fields.indexOf('selfSize')
+  if (iType < 0 || iName < 0 || iSelf < 0) throw new Error('快照 meta 缺 type/name/selfSize 字段')
+  const clusters = new Map()
+  for (let i = 0; i < nodes.length; i += stride) {
+    const typeName = typeNames ? typeNames[nodes[i + iType]] : String(nodes[i + iType])
+    if (typeName === 'hidden') continue // GC 内部槽，无归因价值
+    let name
+    if (typeName === 'string') name = '(string)'
+    else {
+      const raw = strings[nodes[i + iName]]
+      name = (typeof raw === 'string' && raw.length > 0) ? raw : `(type:${typeName})`
+    }
+    const self = nodes[i + iSelf] || 0
+    const cur = clusters.get(name)
+    if (cur) { cur.count += 1; cur.selfSize += self } else clusters.set(name, { count: 1, selfSize: self })
+  }
+  return { clusters, nodeCount: nodes.length / stride }
+}
+
+// harness cdp.on 不支持退订：全探针只注册一个持久 chunk 汇聚点，takeSnapshot 期间
+// 把 sink 指向本次快照的缓冲（快照串行采集，无并发交叉）。
+let chunkSink = null
+function takeSnapshot (cdp) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    chunkSink = chunks
+    Promise.all([cdp.send('HeapProfiler.collectGarbage'), cdp.send('Performance.getMetrics')])
+      .then(([, metrics]) => {
+        const metric = (metrics?.metrics ?? []).find((m) => m.name === 'JSHeapUsedSize')
+        if (!metric) throw new Error('Performance.getMetrics 无 JSHeapUsedSize')
+        return cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }).then(() => {
+          chunkSink = null
+          resolve({ heapUsed: metric.value, text: chunks.join('') })
+        })
+      })
+      .catch((err) => { chunkSink = null; reject(err) })
+  })
+}
+
+// ── 驱动原语 ────────────────────────────────────────────────────────────────
+async function createSession (rt, label) {
+  const created = await rt.call('session.create', { cwd: repoRoot, label }, 120000).catch((err) => {
+    console.error(`[t19] session.create 失败：${err.message}——前提不满足`); process.exit(3)
+  })
+  const sid = created?.session?.id ?? created?.sessionId ?? ''
+  if (!sid) {
+    console.error(`[t19] session.create 未返回 id：${JSON.stringify(created).slice(0, 200)}`)
+    process.exit(3)
+  }
+  return sid
+}
+
+/** 灌史 R 轮（faux：每轮消费一个 FauxStep）。任一轮超时 = faux 不可用 → exit 3。 */
+async function fillRoundsVia (rt, sid, n) {
+  for (let r = 0; r < n; r++) {
+    await rt.call('delivery.submit', {
+      sessionId: sid,
+      content: `t19 filler round ${r}: 请原样复述编号 ${r}`,
+      clientUuid: `u-${crypto.randomUUID()}`,
+    }, 30000).catch((err) => {
+      console.error(`[t19] delivery.submit 失败：${err.message}——faux/provider 前提不满足`); process.exit(3)
+    })
+    const done = await waitForSessionComplete(rt, sid, timeoutMs)
+    if (!done) {
+      console.error(`[t19] 会话 ${sid} 第 ${r} 轮未在预算内 complete——faux 未装配或步数耗尽，拒绝继续`)
+      process.exit(3)
+    }
+  }
+}
+
+/** GUI 侧栏按 label 点切（session.switch RPC 只广播激活信号，renderer 未必真切；
+ *  hydrate 分区与 heap-sample 边界都在 renderer，必须真实点击——T9 同款已知坑）。 */
+async function guiSwitchByLabel (cdpClient, label, deadline) {
+  const clicked = await cdpClient.send('Runtime.evaluate', {
+    expression: `(() => {
+      const anchors = [...document.querySelectorAll('[data-testid="default-project-anchor"], [data-testid^="project-anchor-"]')]
+      for (const a of anchors) if (a.getAttribute('aria-expanded') === 'false') a.click()
+      const rows = [...document.querySelectorAll('.session-item')]
+      const hit = rows.find((r) => (r.getAttribute('aria-label') || '').includes(${JSON.stringify(label)}))
+      if (hit) { hit.click(); return true }
+      return false
+    })()`,
+    returnByValue: true,
+  }).then((r) => r.result?.value).catch(() => false)
+  if (!clicked) return false
+  while (Date.now() < deadline) {
+    const active = await cdpClient.send('Runtime.evaluate', {
+      expression: `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`,
+      returnByValue: true,
+    }).then((r) => String(r.result?.value ?? ''))
+    if (active === label) return true
+    await sleep(300)
+  }
+  return false
+}
+
+/** 一个增删循环：建 S 会话 ×（灌史 R + 切换 + 分区证据）→ 全部删除。
+ *  分区证据 = 新 heap-sample 行含该 sid 计数（renderer 真 hydrate 过才有删除面）。 */
+async function cycle (rt, cdpClient, watch, n) {
+  const sids = []
+  for (let k = 0; k < sessionsPerCycle; k++) {
+    const label = `t19-c${n}-s${k}-${Date.now().toString(36)}`
+    const sid = await createSession(rt, label)
+    await fillRoundsVia(rt, sid, roundsPerSession)
+    const switchMark = Date.now()
+    await rt.call('session.switch', { sessionId: sid }, 30000).catch((err) => {
+      console.error(`[t19] session.switch 失败：${err.message}`); process.exit(3)
+    })
+    // RPC 只广播激活信号：补真实侧栏点击驱动 renderer 切换（分区建立 + 边界采样都在 renderer）
+    if (!(await guiSwitchByLabel(cdpClient, label, switchMark + 20000))) {
+      console.error(`[t19] 循环 ${n} 会话 ${k} GUI 点击切换未生效`); process.exit(3)
+    }
+    const hydrated = await watch.waitFor(
+      (s) => Number.isFinite(s.meta?.messageEntryCounts?.[sid]),
+      timeoutMs, switchMark, `循环 ${n} 会话 ${k} 分区建立`,
+    )
+    if (!hydrated) process.exit(3)
+    sids.push(sid)
+    console.log(`[t19] 循环 ${n}：会话 ${k + 1}/${sessionsPerCycle} 已 hydrate（计数 ${hydrated.meta.messageEntryCounts[sid]}）`)
+  }
+  for (const sid of sids) {
+    await rt.call('session.delete', { sessionId: sid }, 30000).catch((err) => {
+      console.error(`[t19] session.delete 失败：${err.message}——删除面不成立，拒绝判定`); process.exit(1)
+    })
+  }
+  console.log(`[t19] 循环 ${n}：已删除 ${sids.length} 个会话`)
+}
+
+// ── 主流程 ──────────────────────────────────────────────────────────────────
+let inst
+try {
+  inst = resolveInstance()
+} catch (err) {
+  console.error(`[t19] 实例派生失败：${err.message}——拒绝弃测`); process.exit(3)
+}
+if (!fs.existsSync(path.join(inst.dataDir, 'runtime.port'))) {
+  console.error(`[t19] 实例数据目录无 runtime.port：${inst.dataDir}——dev 实例未运行，拒绝弃测`)
+  process.exit(3)
+}
+const rt = await connectRuntime(inst.dataDir).catch((err) => {
+  console.error(`[t19] runtime WS 连接失败：${err.message}——拒绝弃测`); process.exit(3)
+})
+const cdp = await connectRendererCdp(inst.cdpPort).catch((err) => {
+  console.error(`[t19] renderer CDP 连接失败：${err.message}——拒绝弃测`); process.exit(3)
+})
+await cdp.send('HeapProfiler.enable').catch(() => { /* 重复 enable 幂等 */ })
+await cdp.send('Performance.enable').catch(() => { /* 同上 */ })
+console.log(`[t19] connected：dataDir=${inst.dataDir}（${snapshotCount} 拍 / 每循环 ${sessionsPerCycle} 会话 × ${roundsPerSession} 轮）`)
+cdp.on('HeapProfiler.addHeapSnapshotChunk', (p) => { if (chunkSink && typeof p?.chunk === 'string') chunkSink.push(p.chunk) })
+const watch = makeHeapSampleWatcher(inst.dataDir)
+
+const snapshots = []
+for (let i = 0; i < snapshotCount; i++) {
+  if (i > 0) await cycle(rt, cdp, watch, i)
+  let shot
+  try {
+    shot = await takeSnapshot(cdp)
+  } catch (err) {
+    console.error(`[t19] 第 ${i + 1} 拍快照失败：${err.message}——测量无效，拒绝判定`)
+    process.exit(3)
+  }
+  let clusters
+  try {
+    const parsed = clusterByClassName(shot.text)
+    clusters = parsed.clusters
+    console.log(`[t19] 第 ${i + 1} 拍：heapUsed=${(shot.heapUsed / MIB).toFixed(1)}MiB，快照 ${parsed.nodeCount} 节点已聚类`)
+  } catch (err) {
+    console.error(`[t19] 第 ${i + 1} 拍快照解析失败：${err.message}——拒绝判定（快照 ${(shot.text.length / MIB).toFixed(0)}MB）`)
+    process.exit(3)
+  }
+  snapshots.push({ heapUsed: shot.heapUsed, clusters })
+}
+
+const first = snapshots[0]
+const last = snapshots[snapshots.length - 1]
+const tolerance = Number.isFinite(toleranceOverride) && toleranceOverride > 0
+  ? toleranceOverride
+  : Math.max(first.heapUsed * 0.1, 8 * MIB)
+const delta = Math.abs(last.heapUsed - first.heapUsed)
+console.log(`[t19] heapUsed：首拍=${(first.heapUsed / MIB).toFixed(1)}MiB 末拍=${(last.heapUsed / MIB).toFixed(1)}MiB `
+  + `|Δ|=${(delta / MIB).toFixed(1)}MiB 容差=${(tolerance / MIB).toFixed(1)}MiB`)
+for (let i = 1; i < snapshots.length; i++) {
+  console.log(`[t19] 循环 ${i} 后 heapUsed=${(snapshots[i].heapUsed / MIB).toFixed(1)}MiB`)
+}
+
+// 支配链诊断（聚类近似）：首拍 → 末拍 selfSize 增量 top N 类名，供人工复核。
+const growth = []
+for (const [name, agg] of last.clusters) {
+  const before = first.clusters.get(name)
+  const d = agg.selfSize - (before?.selfSize ?? 0)
+  if (d > 0) growth.push({ name, delta: d, count: agg.count, before: before?.count ?? 0 })
+}
+growth.sort((a, b) => b.delta - a.delta)
+console.log('[t19] 增长类名 top' + Math.min(topN, growth.length) + '（selfSize 增量，聚类近似——人工复核用 DevTools 支配链）：')
+for (const g of growth.slice(0, topN)) {
+  console.log(`  +${(g.delta / MIB).toFixed(2)}MiB  ${g.name}  (${g.before}→${g.count} 实例)`)
+}
+
+if (delta > tolerance) {
+  console.error(`[t19] heapUsed 差值 ${(delta / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——会话增删循环泄漏`)
+  process.exit(1)
+}
+
+cdp.close()
+rt.ws.close()
+console.log('LEAK_BOUNDED')
+process.exit(0)
