@@ -21,11 +21,6 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
   （models.json 从未存在）spawn 快照本就无自定义 provider，跳过无损失；
 - 刷新后读 `ctx.modelRegistry.getError()`：非空即原样落 ERROR 日志（模型配置被引擎拒绝的
   唯一有效判据——该退化形态下 `refresh().errors` 为空）；
-  `<数据目录>/provider-catalog-overlay.json` 经 `pi.registerProvider` 注入 pi 注册表。删除依据（pi 1.8.0 真实二进制 A/B）：
-  pi 自身的内置 provider 已由 `withRemoteCatalog` 合并 pi.dev 目录（RPC 启动后台刷新 + `models-store.json` 落盘），
-  补投是重复实现；而 pi 的 extension 层是**映射替换**语义（`applyExtension` 走 `config.models.map`，注入集即最终可见集合），
-  注入会把用户在 `models.json` 给同一内置 provider 手写的自定义模型整体挤出，且刷新重读 `models.json` 后仍被替换
-  （运行中会话切新模型持续报 `Model not found`）。目录缓存仍由 runtime 维护，只服务设置页展示。
 - taiji 托管环境另有 **provider 实例注册桥**职责：`<数据目录>/provider-instances.json` 的实例定义经工厂期
   `pi.registerProvider` 注入（同 id 首实例覆写凭据、后缀实例显式携带内置模型清单），session_start 对账重读文件做增量对齐。
   原生 pi 用户（无 `TAIJI_AGENT_DATA_DIR`）整条不挂（pass-through）。
@@ -40,6 +35,14 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
 - **没有周期轮询、没有文件 watcher、没有可配置周期**：周期化监视存储模拟实时属仓规禁止形态
   （活状态走订阅推送，存储只做恢复源），原 2 秒轮询已整体退役。
 
+> [HISTORICAL] 本扩展曾把 taiji 的模型目录缓存（`<数据目录>/provider-catalog-overlay.json`）经
+> `pi.registerProvider` 注入 pi 注册表（「目录投喂」）。该职责已删除（2026-12-13）：pi 自身的
+> `withRemoteCatalog` 已合并 pi.dev 目录（RPC 启动后台刷新 + `models-store.json` 落盘），补投是重复实现；
+> 而 pi 的 extension 层是**映射替换**语义（`applyExtension` 走 `config.models.map`，注入集即该 provider
+> 的最终可见集合），注入会把用户在 `models.json` 给同一内置 provider 手写的自定义模型整体挤出，
+> 且刷新重读 `models.json` 后仍被替换（运行中会话切新模型持续报 `Model not found`）。目录缓存仍由
+> runtime 维护，只服务设置页展示。
+
 ## 语义要点（易误解处）
 
 | 情形 | 行为 |
@@ -47,11 +50,8 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
 | `models.json` **不存在**（ENOENT，catalog-only 安装的常态） | 跳过刷新（防空配置重建护栏；spawn 快照本就无自定义 provider，无损失） |
 | `models.json` 读失败（权限等非 ENOENT） | 按存在处理，刷新照常（刷新无害） |
 | 刷新抛错 | 记 ERROR 日志，不阻断会话启动；下次 session_start 重试 |
-| 宿主发来刷新命令（切换失败后） | 与 session_start 完全同一条链（含护栏），handler 等刷新结束才返回 |
+| 宿主发来刷新命令（切换失败后） | 与 session_start 共用同一条刷新链（护栏 → 刷新），实例注册对账只在 session_start；handler 等刷新结束才返回 |
 | 刷新命令未注册（扩展被禁用） | 宿主收到 `extension-missing`，不重试切换（重试必然同样失败），按原错误给用户提示 |
-| 目录缓存条目 **fresh** | 注入「内置基线 ⊕ 缓存条目」并集；session_start 刷新生效（工厂期未注册的 provider 由注册对账补注册） |
-| 目录缓存条目 **expired / never-seen**（过期、从未见过、缓存缺失） | 不注入；已注入的经 `refreshModels` 钩子撤销、回落 pi 内置基线 |
-| 目录缓存**损坏 / 不可读** | 不注入新 provider，已注入的保留当前注入；修复或删除文件（下次目录刷新重写）后下一次 session_start 自动对账重建注入 |
 
 ## 安装
 
@@ -66,7 +66,8 @@ pi 的可用模型集合在**进程启动时**冻结：`set_model` 从内存快�
   `session start → refreshing model snapshot` 表示会话加载时
   已执行零网络刷新；`models.json absent — refresh skipped` 表示配置源缺失、刷新被护栏跳过
   （引擎保留 spawn 期快照）；`model config rejected by the engine: ...` 表示 pi 拒绝了配置
-  （原文含字段路径，来源不限——models.json / auth.json / 实例注册集都可能被拒）。
-  缓存损坏/不可读、不注入新 provider（修复或删除该文件后下一次 session_start 自动对账重建注入）；
-  不完整或 pi 结构校验失败，等下次设置页目录刷新或按日志里的缓存路径修数据源（缓存重写后
-  自动重试注册）。
+  （原文含字段路径，来源不限——models.json / auth.json / 实例注册集都可能被拒）；
+  `instance skipped: <id> — <原因>` / `registerProvider failed for instance <id>: ...` 表示实例定义
+  被守卫拒绝（凭据形态非法 / `instanceOf` 无模型源 / override 条目缺 id）或 pi 对注册入参结构校验失败
+  ——该实例保持 pi 内置行为，不阻断其他实例；按日志里的 provider id 修
+  `<数据目录>/provider-instances.json`，下一次 session_start 对账重试注册。
