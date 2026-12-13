@@ -20,13 +20,6 @@ import { join, resolve } from "node:path";
 import { isEnoentError, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 /**
- * 管道截断过滤形态：命令把官方管道透传的输出经 grep/rg/tail/head 过滤后才呈现给模型。
- * 不锚定分隔符（`|` 字面即管道语义；`||` 分支位紧邻 grep 属保守误保留——保留只是多留
- * 一个日志文件，漏判则是输出真丢失，两侧不对称取保守侧）。
- */
-const OUTPUT_TRUNCATION_PIPE_PATTERN = /\|\s*(?:grep|rg|tail|head)\b/;
-
-/**
  * `tee` 作为命令词出现（锚定命令位：命令开头 / `;` / `&&` / `||` / `|` / 换行之后，
  * 允许空白间隔）。`tee -a`（追加）与 `tee`（覆盖）都算已落盘——全量输出已在磁盘上，
  * agent 随后可直接检索该文件，无需依赖本扩展保留日志。
@@ -35,22 +28,10 @@ const OUTPUT_TRUNCATION_PIPE_PATTERN = /\|\s*(?:grep|rg|tail|head)\b/;
 const TEE_COMMAND_ANCHOR = /(?:^|;|&&|\|\||\||\n)\s*tee\b/;
 
 /**
- * 命令含管道截断过滤（完整输出会在管道中被丢弃，官方管道只透传过滤后的部分）。
- * 仅判据原语，保留决策见 shouldRetainForegroundLog。
- */
-export function hasOutputTruncationPipe(command: string): boolean {
-	return OUTPUT_TRUNCATION_PIPE_PATTERN.test(command);
-}
-
-/** `tee` 已在命令内显式落盘（全量输出已有消费者）。 */
-export function hasTeePersist(command: string): boolean {
-	return TEE_COMMAND_ANCHOR.test(command);
-}
-
-/**
- * 拒绝路径专用判据（G3-1 ② 强制后台入口）：与 hasOutputTruncationPipe 的区别是排除 `||`
- * 邻接——`a || grep x` 不是管道，a 的 stdout 经官方管道完整透传，拒绝它会让合法命令被拒
- * 且「去掉管道重跑」的指引丢掉回退分支语义。
+ * 真管道截断形态（排除 `||` 邻接——`a || grep x` 不是管道，a 的 stdout 经官方管道
+ * 完整透传，拒绝它会让合法命令被拒且「去掉管道重跑」的指引丢掉回退分支语义）。
+ * 保留与强制后台拒绝两侧经 isLossyTruncatingPipe 共用本判据（判同一事实），
+ * 不另设宽松变体导出（dmg-r1-3：防语义劈叉的判据被误用于拒绝路径）。
  */
 const TRUNCATING_OUTPUT_PIPE_RE = /(?<!\|)\|(?!\|)\s*(?:grep|rg|tail|head)\b/;
 
@@ -163,9 +144,12 @@ export function reapAgedTaskLogs(tasksDir: string, opts: ReapAgedTaskLogsOptions
 }
 
 /**
- * 保留日志时附在工具结果末尾的可读提示行：告诉模型完整输出在哪、直接检索即可，
- * 不要重跑命令（重跑昂贵命令正是本护栏要消除的浪费）。单行英文，路径内嵌可复制。
+ * 保留日志时附在工具结果末尾的可读提示行：如实说明日志内容边界——日志是本次命令
+ * 管道输出（官方管道透传片段）的未截断副本，供工具结果被 pi 截断后检索；管道前被
+ * 丢弃的输出不在日志中，需要完整输出必须去掉管道重跑。不得承诺「完整输出在该文件」
+ * （dmg-r1-1：模型照不实指引检索只得已见片段，还带上「已核实完整输出」的错误信念）。
+ * 单行英文，路径内嵌可复制。
  */
 export function retainedLogNote(logPath: string): string {
-	return `Output log retained: ${logPath}. The complete output is in this file — grep/tail it directly instead of re-running the command.`;
+	return `Output log retained: ${logPath}. This file is the untruncated copy of the output the command's pipe emitted (the result above may be truncated) — grep/tail it directly instead of re-running the command. Output discarded before the pipe is not captured; re-run the command without the pipe if you need the complete output.`;
 }

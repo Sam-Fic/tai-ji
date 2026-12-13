@@ -15,8 +15,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-	hasOutputTruncationPipe,
-	hasTeePersist,
 	hasTruncatingOutputPipe,
 	isLossyTruncatingPipe,
 	LOG_MAX_AGE_MS,
@@ -68,17 +66,23 @@ describe("前台截断日志保留谓词矩阵", () => {
 		expect(shouldRetainForegroundLog(command)).toBe(expected);
 	});
 
-	it("截断管道谓词与 tee 谓词分别成立（组合判据的两侧单测）", () => {
-		expect(hasOutputTruncationPipe("cmd | tail -5")).toBe(true);
-		expect(hasOutputTruncationPipe("cmd | sort | uniq")).toBe(false);
-		expect(hasTeePersist("cmd | tee out.log")).toBe(true);
-		expect(hasTeePersist("tee -a out.log")).toBe(true);
-		expect(hasTeePersist("echo hi; tee x.log")).toBe(true);
-		expect(hasTeePersist("cmd && tee x.log")).toBe(true);
-		// 词中片段不是 tee 命令
-		expect(hasTeePersist("cat output.txt")).toBe(false);
-		expect(hasTeePersist('echo "tee"')).toBe(false);
-		expect(hasTeePersist("cmd | grep foo")).toBe(false);
+	it("组合判据直接断言 isLossyTruncatingPipe（截断管道 × tee 落盘锚定语义，dmg-r1-3 后测试专用导出已删）", () => {
+		// 真截断管道且链内无 tee → 保留；非截断管道（sort/uniq）不保留
+		expect(isLossyTruncatingPipe("cmd | tail -5")).toBe(true);
+		expect(isLossyTruncatingPipe("cmd | sort | uniq")).toBe(false);
+		// tee 同链显式落盘 → 无保留价值（原始 tee / tee 在链中段）
+		expect(isLossyTruncatingPipe("cmd | tee out.log | tail -5")).toBe(false);
+		expect(isLossyTruncatingPipe("cmd | grep foo | tee -a all.log")).toBe(false);
+		// tee 只在相邻语句（开头 / ; / &&）不在截断链内 → 截断链仍保留
+		expect(isLossyTruncatingPipe("tee -a out.log")).toBe(false);
+		expect(isLossyTruncatingPipe("echo hi; tee x.log")).toBe(false);
+		expect(isLossyTruncatingPipe("cmd && tee x.log")).toBe(false);
+		expect(isLossyTruncatingPipe("pnpm test | grep FAIL; echo z | tee x.log")).toBe(true);
+		expect(isLossyTruncatingPipe("cmd | grep FAIL && tee keep.log < /etc/hosts")).toBe(true);
+		// 词中片段不是 tee 命令（output.txt / 引号内 tee 均不构成落盘，否则会误判已存盘）
+		expect(isLossyTruncatingPipe("cat output.txt | tail -5")).toBe(true);
+		expect(isLossyTruncatingPipe('echo "tee" | grep foo')).toBe(true);
+		expect(isLossyTruncatingPipe("cmd | grep foo")).toBe(true);
 	});
 });
 
@@ -159,6 +163,12 @@ describe("retainedLogNote", () => {
 		expect(note.startsWith("Output log retained:")).toBe(true);
 		expect(note).toContain(logPath);
 		expect(note).not.toMatch(/\n/);
+		// dmg-r1-1 防回归：不得承诺「完整输出在该文件」（含截断管道命令的日志只有管道
+		// 后片段），必须如实交代边界（未截断副本 + 管道前未捕获 + 去管道重跑）
+		expect(note).not.toContain("The complete output is in this file");
+		expect(note).toContain("untruncated copy");
+		expect(note).toContain("not captured");
+		expect(note).toContain("without the pipe");
 	});
 });
 

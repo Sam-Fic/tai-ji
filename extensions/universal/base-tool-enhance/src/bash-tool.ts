@@ -113,7 +113,7 @@ const enhancedBashSchema = Type.Object({
  *     turn（notify.ts），LLM 文案必须传达「不要 sleep 空等」——实测大量 agent
  *     启动后台任务后跑 bash sleep 轮询空等，机制在而契约不在所致
  *  5. 白名单命中两例外（G3-1 ②）：内置 test 条目单文件运行（无 --coverage/--watch）
- *     留前台；白名单命令携带截断管道（| grep/tail/head 且同链无 tee）零执行拒收——
+ *     留前台；白名单命令携带截断管道（| grep/rg/tail/head 且同链无 tee）零执行拒收——
  *     指引去管道重跑、完成后检索 Output file（语义源 = isSingleFileTestRun /
  *     isLossyTruncatingPipe 与 truncatingPipeRefusedReply，文案描述必须随行为同步）
  *
@@ -128,7 +128,7 @@ const ENHANCED_BASH_DESCRIPTION = [
 	"Completion is auto-notified: when the task finishes, a steer message with its output tail wakes your next turn — DO NOT bash sleep (e.g. run `sleep 30` in another bash call) or busy-wait while it runs. Do useful non-overlapping work, otherwise just stop and let the notification arrive.",
 	"bash_output {task_id} is for on-demand progress checks only (omit task_id to list known background tasks); never use it as a wait loop. Terminate a task with bash_kill {task_id}.",
 	"",
-	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies. Two exceptions: a built-in test entry that only runs a single test file (no --coverage/--watch) stays in the foreground; and a whitelisted command with a lossy truncating pipe (`| grep` / `| tail` / `| head` without `tee` in the same chain) is refused before execution — rerun it without the pipe, then grep/tail the returned Output file instead of re-running the command.",
+	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies. Two exceptions: a built-in test entry that only runs a single test file (no --coverage/--watch) stays in the foreground; and a whitelisted command with a lossy truncating pipe (`| grep` / `| rg` / `| tail` / `| head` without `tee` in the same chain) is refused before execution — rerun it without the pipe, then grep/tail the returned Output file instead of re-running the command.",
 	"",
 	"Idle-to-background: when you give NO timeout (explicit or configured default) and the command is not whitelisted, the command runs under an idle monitor — if it produces no output for 600s (configurable), the tool call returns early with a [TAIJI-FG-BG] marker while the command keeps running (its output keeps going to a log file). That marker is NOT completion: there is no exit code yet. Read the captured output in the marker result first, then decide: keep waiting (the completion notification will arrive automatically — DO NOT bash sleep or busy-wait), check progress with bash_output, or terminate with bash_kill. A command that streams output continuously (monitors, tail -f style logs, while loops) never trips the idle threshold — pass an explicit timeout (it then runs natively and is killed at the deadline) or set background: true for such commands.",
 ].join("\n");
@@ -192,7 +192,7 @@ function startBackgroundAndReply(
 function truncatingPipeRefusedReply(forceMatch: ForcePatternMatch) {
 	const text =
 		`Refused: commands matching force-background whitelist ${describeForceMatch(forceMatch)} always run in the background with their complete output persisted to the task log. ` +
-		"A trailing output-truncating pipe (| grep / | tail / | head) would leave that log with only the filtered fragment, forcing a full re-run later. " +
+		"A trailing output-truncating pipe (| grep / | rg / | tail / | head) would leave that log with only the filtered fragment, forcing a full re-run later. " +
 		"Re-run the same command WITHOUT the pipe; the result returns a task_id and an Output file — grep/tail that file after completion instead of re-running the command.";
 	return {
 		content: [{ type: "text" as const, text }],
@@ -222,8 +222,8 @@ function forcedBackgroundReply(
 		),
 	);
 	if (forceMatch === undefined) return undefined;
-	// G3-1 ②：命中白名单的命令恒以后台全量落盘形态执行；尾随截断管道（| grep / | tail /
-	// | head 且无 tee）会让后台日志只剩过滤后的片段，agent 事后检索只能重跑整条重命令
+	// G3-1 ②：命中白名单的命令恒以后台全量落盘形态执行；尾随截断管道（| grep / | rg /
+	// | tail / | head 且无 tee）会让后台日志只剩过滤后的片段，agent 事后检索只能重跑整条重命令
 	// （高耗时任务复发的直接形态）。不改写命令串（permission 审批的永远是原串，改写
 	// 内部管道还会破坏引号 / 子 shell / 退出码语义），直接拒绝并给一步可执行的替代。
 	// 判据排除 `||`（控制符不是管道，拒绝它等于误拒合法命令）
@@ -293,7 +293,8 @@ async function runWrappedForegroundExecute(
 			{ retainTruncatedOutputLog: true },
 		);
 		if (settled === undefined) return result;
-		// G3-1 ② B2 保留：完整输出只在该日志里，附注路径让模型直接检索而不是重跑命令
+		// G3-1 ② B2 保留：日志 = 官方管道透传输出的未截断副本（管道前片段未捕获），
+		// pi 结果截断时附注路径供模型检索日志而不是重跑命令（dmg-r1-1 如实口径）
 		if ("retainedLogPath" in settled) return appendTextToResult(result, retainedLogNote(settled.retainedLogPath));
 		let out = result;
 		// B5 补标记：wrapper 未写转换标记（异常死亡未及打印标记行）时由本层补齐；B3
