@@ -168,14 +168,17 @@ try {
     const runLevelThinking = startedEvents.filter((e) => e.name !== 'b8-capped-task-0').every((e) => e.thinkingLevel === 'low')
     obs('B8/run-level-thinking-steps', runLevelThinking, '未覆盖成员的 step.started 携带运行级 thinkingLevel')
 
+    // 完成通知 followUp：mock-1 队列的第 7 步是 followUp 回合。上一回合结束时游标已到 6，
+    // 这里必须等 >= 7——等 6 恒真，会让下一回合与 followUp 抢同一个队列位置（实测偶发
+    // 「open journal 不出现」）。
     const cappedNotifyDone = await pi.waitFor(() => {
       const text = pi.lines.slice(mark3).filter((l) => l.type === 'message_end' && l.message?.role === 'assistant').map((l) => JSON.stringify(l.message)).join('\n')
-      return text.includes('wf-done:' + cappedRunId) || (rig.mock.pending()['mock-1'] ?? 0) >= 6 ? true : undefined
+      return text.includes('wf-done:' + cappedRunId) || (rig.mock.pending()['mock-1'] ?? 0) >= 7 ? true : undefined
     }, 30000)
     fact('capped-notify-followup', cappedNotifyDone)
 
     // ══ 场景 ④：不传 maxConcurrency → 6 全并行 ══════════════════════
-    const mark4 = await runTurn(pi, 'Dispatch the open six-task batch now.', rig.mock, 6)
+    const mark4 = await runTurn(pi, 'Dispatch the open six-task batch now.', rig.mock, 7)
     const openRunId = await pi.waitFor(() => {
       const files = existsSync(runsDir) ? readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl') && f !== `${cappedRunId}.jsonl`) : []
       return files.length === 1 ? files[0].replace(/\.jsonl$/, '') : undefined
