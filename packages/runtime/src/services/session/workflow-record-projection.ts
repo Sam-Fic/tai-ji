@@ -10,6 +10,11 @@ import type {
   WorkflowRecordRegisteredEntryData,
   WorkflowRecordSettledEntryData,
 } from "@zhushanwen/subagent-core";
+import {
+  outcomeToContractReason,
+  type CallSiteSkeleton,
+  type WorkflowRun as Workflow2Run,
+} from "@zhushanwen/subagent-core/workflow2";
 import type {
   SubagentModelOverrideStatus,
   SubagentRecord,
@@ -468,4 +473,120 @@ function pickAuthoritativeMember(candidate: SubagentRecord, incumbent: SubagentR
   const incumbentRunning = incumbent.status === 'running'
   if (candidateRunning !== incumbentRunning) return candidateRunning
   return (candidate.startedAt ?? Number.NEGATIVE_INFINITY) >= (incumbent.startedAt ?? Number.NEGATIVE_INFINITY)
+}
+
+// ═══ [B11① workflow2 同源投影] runFolds（workflow2 聚合）→ WorkflowRunRecord ═══
+//
+// runtime 托盘/浮层读侧（getWorkflows / 事件流）对 workflow2 run 的唯一投影点：
+// 输入 = 共享 reduce()（workflow2 domain）的折叠产物 WorkflowRun 聚合，本函数只做
+// 视图映射，零第二套折叠/零状态判定（三态/outcome/usage 全部采信聚合——「同源投影」
+// 的字面兑现）。映射词表：lifecycle 三态→WorkflowRunStatus、outcomeToContractReason
+// （core 单点）→WorkflowDoneReason、Step→WorkflowAgentCall（callSiteId 经骨架查表
+// 回填 callSite 坐标——线契约只认坐标，callSiteId 是聚合内键不进 wire）。
+
+/** argsSummary 上界（折叠行内小摘要，体积有界——与旧 fold created.argsSummary 同口径）。 */
+const WF2_ARGS_SUMMARY_MAX_CHARS = 200
+/** runId 形态 wf2-<13 位毫秒 ts>-<rand>：内嵌 ts 的切片界（slice 起止，含头尾）。 */
+const WF2_RUN_ID_TS_SLICE_START = 4
+const WF2_RUN_ID_TS_SLICE_END = 17
+
+/** startedAt 兑底链（created ts 缺席时）：runId 嵌入 ts（wf2-<ms>-<rand>）→ 首阶段 enteredAt → epoch 0。 */
+function wf2StartedAtOf(view: Workflow2Run, createdTs: number | undefined): number {
+  if (createdTs !== undefined && createdTs > 0) return createdTs
+  const embedded = Number(view.spec.runId.slice(WF2_RUN_ID_TS_SLICE_START, WF2_RUN_ID_TS_SLICE_END))
+  if (Number.isFinite(embedded) && embedded > 0) return embedded
+  return view.phaseOccurrences[0]?.enteredAt ?? 0
+}
+
+/** callSiteId → 调用点坐标（骨架查表；未绑定/查不到不造键——callSiteId 是聚合内键）。 */
+function wf2CallSiteOf(
+  skeleton: CallSiteSkeleton | undefined,
+  callSiteId: number | undefined,
+): { line: number; column: number } | undefined {
+  if (callSiteId === undefined || skeleton?.parsed !== true) return undefined
+  const site = skeleton.callSites.find((cs) => cs.callSiteId === callSiteId)
+  return site !== undefined ? { line: site.line, column: site.column } : undefined
+}
+
+/** Step → WorkflowAgentCall（单行映射，禁第二套状态判定）。 */
+function wf2StepToAgentCall(
+  skeleton: CallSiteSkeleton | undefined,
+  step: Workflow2Run['steps'] extends Map<number, infer S> ? S : never,
+): WorkflowAgentCall {
+  const usage = step.usage
+  const result = step.result
+  const sessionId = result === undefined ? undefined : result.sessionId
+  const callSite = wf2CallSiteOf(skeleton, step.callSiteId)
+  return {
+    id: step.stepIndex,
+    agent: step.name,
+    ...(step.phase !== undefined ? { phase: step.phase } : {}),
+    status: step.status,
+    ...(step.model !== undefined ? { model: step.model } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    startedAt: toIso(step.startedAt),
+    ...(step.settledAt !== undefined ? { completedAt: toIso(step.settledAt) } : {}),
+    ...(step.durationMs !== undefined ? { durationMs: step.durationMs } : {}),
+    ...(usage !== undefined
+      ? { inputTokens: usage.input, outputTokens: usage.output }
+      : {}),
+    ...(step.error !== undefined ? { error: step.error } : {}),
+    lastProgressAt: step.settledAt ?? step.startedAt,
+    ...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+    ...(callSite !== undefined ? { callSite } : {}),
+  }
+}
+
+/** phaseOccurrence → 折叠行（每实例一行——多轮泳道的列划分事实源；不再 last-wins）。 */
+function wf2PhaseEntries(view: Workflow2Run): WorkflowRunPhaseFoldEntry[] {
+  return view.phaseOccurrences.map((occurrence) => {
+    const steps = occurrence.stepIndices
+      .map((i) => view.steps.get(i))
+      .filter((s): s is NonNullable<typeof s> => s !== undefined)
+    const allSettled = steps.length > 0 && steps.every((s) => s.settledAt !== undefined)
+    const lastSettled = allSettled ? Math.max(...steps.map((s) => s.settledAt ?? 0)) : undefined
+    return {
+      phase: occurrence.phase,
+      startedAt: occurrence.enteredAt,
+      ...(lastSettled !== undefined ? { settledAt: lastSettled } : {}),
+    }
+  })
+}
+
+/**
+ * workflow2 run 聚合 → WorkflowRunRecord（B11① 同源投影唯一映射点；随 event-merge
+ * 每次重算调用——纯函数零 IO；skeletonOf 由调用方注入（投影实例按 runId 记忆化，
+ * mergeEventProjection 纯函数本体不持缓存）。
+ */
+export function projectWorkflow2Run(
+  view: Workflow2Run,
+  opts: { createdTs?: number; journalPath?: string; skeleton?: CallSiteSkeleton },
+): WorkflowRunRecord {
+  const status: WorkflowRunRecord['status'] =
+    view.lifecycle === 'terminal' ? 'done' : view.lifecycle
+  const startedMs = wf2StartedAtOf(view, opts.createdTs)
+  const settlement = view.settlement
+  const steps = [...view.steps.values()].sort((a, b) => a.stepIndex - b.stepIndex)
+  return {
+    runId: view.spec.runId,
+    scriptName: view.spec.workflowName,
+    ...(view.spec.slug !== undefined ? { slug: view.spec.slug } : {}),
+    scriptPath: view.spec.displayScriptPath,
+    status,
+    ...(settlement !== undefined
+      ? { reason: outcomeToContractReason(settlement.outcome) }
+      : {}),
+    startedAt: toIso(startedMs),
+    ...(settlement !== undefined ? { completedAt: toIso(settlement.settledAt) } : {}),
+    usedTokens: view.usageTotal.totalTokens,
+    totalCallCount: view.steps.size,
+    agentCalls: steps.map((step) => wf2StepToAgentCall(opts.skeleton, step)),
+    stateFilePath: opts.journalPath ?? '',
+    ...(settlement !== undefined ? { outcome: settlement.outcome } : {}),
+    ...(settlement?.error !== undefined ? { errorCode: settlement.error } : {}),
+    ...(view.phaseOccurrences.length > 0 ? { phases: wf2PhaseEntries(view) } : {}),
+    ...(Object.keys(view.spec.args ?? {}).length > 0
+      ? { argsSummary: JSON.stringify(view.spec.args ?? {}).slice(0, WF2_ARGS_SUMMARY_MAX_CHARS) }
+      : {}),
+  }
 }

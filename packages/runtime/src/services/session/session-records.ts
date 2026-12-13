@@ -61,6 +61,7 @@ import { SUBAGENTS_ENGINES_FILENAME, PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
 import { getDataDir } from '@taiji/shared/paths'
+import { isWorkflowRunId } from '@zhushanwen/subagent-core/workflow2'
 // session 存储树根公式（subagent 会话 jsonl 路径穿越守卫锚；零 env 纯公式模块，
 // dataDir 由本进程 getDataDir() 提供）
 import { getSessionStoreDir } from '@taiji/shared/session-store-paths'
@@ -670,6 +671,28 @@ export class SessionRecords {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache || !isInReconcileDomain(cache)) return
     void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+  }
+
+  /**
+   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（interpreter 经组合根注入
+   * onWorkflowJournalReconcile → Facade 委托到达）：workflow-result 通知与 workflow 工具
+   * 结束边沿触发，对当前 session 投影跑一次 reconcileEventSources()（双向对账——推送尾帧
+   * 丢失后的确定性收敛点，不等下一轮查询）。session 未激活 / 投影未建 = no-op（冷启动
+   * 路径由 getWorkflows RPC 的 ensureProjection 承接）；同步读盘，零定时器零重试（
+   * ADR-0122 事件驱动对账白名单）。
+   */
+  reconcileWorkflowJournal(sessionId: string): void {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    const projection = cache?.projection
+    if (projection === null || projection === undefined) return
+    try {
+      projection.reconcileEventSources()
+    } catch (err) {
+      // best-effort 收敛：投影核对失败不阻断记录读取主链（下一轮拉取/边沿照常收敛）
+      console.warn(
+        `[session-records] workflow journal reconcile failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 
   /**
@@ -1358,11 +1381,12 @@ export class SessionRecords {
           ? { fold: 'absent' }
           : {
             fold: 'present',
-            lastSeq: fold.lastSeq,
-            lifecycle: fold.state.lifecycle,
-            asks: fold.asks.size,
-            phases: fold.phases.size,
-            runSettled: fold.runSettled !== undefined,
+            // [B11①] 判据换 workflow2 聚合字段（共享 reduce 产物；语义同构映射）
+            lastSeq: fold.seq,
+            lifecycle: fold.lifecycle,
+            asks: fold.steps.size,
+            phases: fold.phaseOccurrences.length,
+            runSettled: fold.settlement !== undefined,
           }
     }
     return evidence
@@ -1852,6 +1876,13 @@ export class SessionRecords {
    * 与派生视图定界语义一致）。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
    */
   async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
+    // [B11①] workflow2 journal 优先：`<runId>.jsonl` 在场即新格式源（workflow2 run 不写
+    // v2 注册条目，旧 recordPath 定位对新 run 恒 miss）；旧格式（同目录 .record.jsonl）在
+    // reader 侧显式分诊为不可读。均不在场才落旧 recordPath 定位链（存量 v2 条目 run）。
+    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
+    if (journalPath !== undefined) {
+      return this.runEventsReader.readRunEvents2(sessionId, runId, journalPath)
+    }
     const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
     if (recordPath === undefined) {
       return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
@@ -1865,11 +1896,33 @@ export class SessionRecords {
    * 在 reader（runId 内存缓存仅成功结果，失败不缓存故 parse_failed 可重试）。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
+    // [B12] workflow2 journal 优先（静态骨架经共享 parseCallSiteSkeleton；同 readRunEvents2 路由语义）。
+    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
+    if (journalPath !== undefined) {
+      return this.runEventsReader.readDag2(sessionId, runId, journalPath)
+    }
     const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
     if (recordPath === undefined) {
       return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
     }
     return this.runEventsReader.readDag(sessionId, runId, recordPath)
+  }
+
+  /**
+   * [B11①] workflow2 journal 定位（`<runsDir>/<runId>.jsonl`）：runId 白名单防穿越 +
+   * 文件在场判定；runsDir 推导与投影 runJournalDir 同源（resolvePiWorkflowRunsDir）。
+   * 目录整体缺席（尚无 workflow run 的会话）= 不在场。
+   */
+  private resolveWorkflow2JournalPath(sessionId: string, runId: string): string | undefined {
+    // runId 白名单判定单点 = core workflow2 isWorkflowRunId（路径穿越防线不另立第二套）
+    if (!isWorkflowRunId(runId)) return undefined
+    const journalPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.jsonl`)
+    try {
+      statSync(journalPath)
+      return journalPath
+    } catch {
+      return undefined
+    }
   }
 
   /**

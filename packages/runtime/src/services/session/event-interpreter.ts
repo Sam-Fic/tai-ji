@@ -529,6 +529,18 @@ export interface EventInterpreterOptions {
    */
   onRecordReconcile?: (sessionId: string) => void
   /**
+   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对回调：workflow-result 通知到达
+   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowJournal）。
+   *
+   * 为什么需要：run 域事件源（workflow/runs/<runId>.jsonl）只经推送喂入/查询核对两路更新，
+   * 而尾帧推送丢失（journal-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
+   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「journal 已有新帧」的
+   * 确定性事实边沿，此刻触发一次 reconcileEventSources() 双向对账即收敛（事件驱动拉取，
+   * 非定时器非推送补偿——ADR-0122 白名单「事件驱动的对账」）。fire-and-forget：同步读盘
+   * 在回调内完成，失败只 warn 不阻塞 interpret 批次。
+   */
+  onWorkflowJournalReconcile?: (sessionId: string) => void
+  /**
    * 成功 compaction 后触发（归因降噪 2026-09-19；组合根注入 GenStatsService.markContextRewritten）。
    *
    * 语义：上下文被重写过（前缀整体变化）——命中率归因链路首个 0% 样本归为 context-rewrite。
@@ -1294,6 +1306,14 @@ export class EventInterpreter {
     }
     if (WORKFLOW_TOOL_NAMES.has(toolName)) {
       this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
+      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= journal
+      // 可能有新帧的事实边沿——核对一次事件源（同 handleWorkflowResult 收敛语义）。
+      try {
+        this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+      } catch (err) {
+        // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
+        console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
   }
 
@@ -1439,6 +1459,14 @@ export class EventInterpreter {
     const payload = msg.payload as { customType?: string } | undefined
     if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
     this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
+    // [B11① 尾帧收敛边沿] 终局通知到达 = journal 已有终局帧的确定性事实——核对一次
+    // 事件源（推送尾帧丢失时由此收敛，不等下一轮查询）。
+    try {
+      this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+    } catch (err) {
+      // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
+      console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
 

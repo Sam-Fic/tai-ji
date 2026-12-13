@@ -49,6 +49,16 @@ export default {
     callPointFailed: '{n} failed',
     callPointPlaceholder: 'Not triggered · 0 instances',
     callPointAgentRef: 'template',
+    // Two-layer canvas (branch-host-projection B12)
+    skeletonUnavailable: 'Skeleton unavailable',
+    cycleLane: 'Cycle {n}',
+    tokensUnit: 'tokens {n}',
+    tokensTotal: 'run tokens',
+    instanceCount: '{n} instance(s)',
+    fanoutConcurrency: 'parallel ×{n}',
+    unattributedGroupTitle: 'Unattributed instances ({n})',
+    unattributedReason: 'no unique static call site',
+    canvasEmpty: 'No static phases or run instances for this script',
     // Unmatched instance groups (D2⑥: zero-hit/ambiguous instances are never dropped
     // silently; shown in a dedicated group below the canvas)
     unmatchedGroupTitle: 'Unmatched instances',

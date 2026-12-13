@@ -25,6 +25,7 @@ import type { AgentStepOpts, StepDispatchResult, Workflow2EnginePorts } from "@z
 import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 import { createPiHostServices } from "../host/pi-host.ts";
+import { scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2");
 
@@ -204,6 +205,32 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	};
 	const engine = new Workflow2Engine(ports);
 	current = { engine, rootSessionId: undefined };
+	// [B11 托盘边沿束] 进程内事件边沿 → 托盘重推（queueMicrotask 合并；零定时器零轮询）：
+	// dispatchStep 回执（步骤落定邻近帧）/ pending register·unregister（run 创建/终局）/
+	// deliverSettlement（终局通知投递）。包装不改变端口语义，只附加调度。
+	const originalDispatch = ports.dispatchStep.bind(ports);
+	ports.dispatchStep = async (input) => {
+		try {
+			return await originalDispatch(input);
+		} finally {
+			scheduleWorkflow2TrayPush();
+		}
+	};
+	const originalRegister = ports.registerPending.bind(ports);
+	ports.registerPending = (input) => {
+		scheduleWorkflow2TrayPush();
+		originalRegister(input);
+	};
+	const originalUnregister = ports.unregisterPending.bind(ports);
+	ports.unregisterPending = (id, reason) => {
+		scheduleWorkflow2TrayPush();
+		originalUnregister(id, reason);
+	};
+	const originalDeliver = ports.deliverSettlement.bind(ports);
+	ports.deliverSettlement = (input) => {
+		scheduleWorkflow2TrayPush();
+		originalDeliver(input);
+	};
 	return engine;
 }
 

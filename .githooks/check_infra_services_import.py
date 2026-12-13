@@ -26,6 +26,9 @@ check_services_infra_import.py 只拦 services→infra，infra→services 方向
     event-adapter 消费点已有同款注释登记）
   journal-report-router：[event-push-channel] journal 推送路由单例（marker 旁路写、
     SessionRecords 构造期注册 sink 读，同 inflight-mirror 形态先例）
+  events-projection-run2-line：kernel 纯函数（workflow2 journal 行解析器，v1 信封 +
+    9 类事件词表编译锁，无 IO 无状态；infra subagent-model-gateway 与 services
+    events-projection 投影共享同源解析的单点）
 
 退出码: 0 通过 / 2 违规
 """
@@ -49,6 +52,7 @@ ALLOWED_MODULES = {
     "provider-model-item",
     "inflight-mirror",
     "journal-report-router",
+    "events-projection-run2-line",
 }
 
 # type-only 语句（import type / export type ... from '...'，含多行形态）先剔除再扫 value

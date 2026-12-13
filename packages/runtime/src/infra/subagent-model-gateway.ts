@@ -32,6 +32,7 @@ import {
 import type { SubagentModelSwitchGateway } from '../interfaces.js'
 import type { ScannedSessionMeta } from '../services/ports/session.js'
 import { toErrorMessage } from '../utils/errors.js'
+import { parseWorkflow2EventFileLine } from '../services/session/events-projection-run2-line.js'
 
 /** 结果文件读取的单次预算（uuid 命名 + 请求作用域，文件体 = 单条 JSON 应答，KB 级）。 */
 // eslint-disable-next-line no-magic-numbers -- 预算常数 256KB（256 × 1024，语义见上注）
@@ -384,6 +385,34 @@ function isCreatedFrame(parsed: unknown, createdType: string): boolean {
 }
 
 /**
+ * [B11②] workflow2 journal（`<runId>.jsonl`）首帧 rootSessionId 读取：首帧恒为
+ * run.created（api.md 9 类事件首帧契约），v:1 信封 + rootSessionId 同字段名——与旧
+ * 格式 readEventsRootSessionId 同语义（归属锚），解析器 = 投影同款 parseWorkflow2EventFileLine
+ * （首帧行超窗口的形态与旧侧同policy：先读 4KB，rootSessionId 缺失再整行补读——
+ * 简化：journal 首帧行短（scriptSource 在载荷尾部），4KB 窗口取首行整行即可）。
+ */
+function readWorkflow2JournalRootSessionId(journalFile: string): string | undefined {
+  let text: string
+  try {
+    const fd = openSync(journalFile, 'r')
+    try {
+      const buf = Buffer.alloc(HEAD_BYTES)
+      const read = readSync(fd, buf, 0, HEAD_BYTES, 0)
+      text = buf.toString('utf8', 0, read)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return undefined
+  }
+  const firstLine = text.split('\n').find((l) => l.trim() !== '')
+  if (firstLine === undefined) return undefined
+  const parsed = parseWorkflow2EventFileLine(firstLine)
+  if (parsed === undefined || parsed.type !== 'run.created') return undefined
+  return anchorRootSessionId(parsed)
+}
+
+/**
  * created 帧的 rootSessionId 提取（非空字符串才有效；缺失/空串归无锚——缺失语义
  * 归调用方裁决：recordId 侧归未命中，runId 侧回落目录存在性）。
  */
@@ -440,6 +469,13 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
     if (target.runId !== undefined) {
       if (!TARGET_ID_PATTERN.test(target.runId)) return undefined
       return sessions.find((s) => {
+        // [B11②] workflow2 journal 优先（`<runId>.jsonl`，首帧 run.created rootSessionId
+        // 归属）；新格式缺席才回落旧 `.record.jsonl`（存量窗口）。
+        const wf2JournalFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}.jsonl`)
+        if (existsSync(wf2JournalFile)) {
+          const anchored2 = readWorkflow2JournalRootSessionId(wf2JournalFile)
+          return anchored2 === undefined || anchored2 === s.id
+        }
         const journalFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}${RUN_EVENTS_SUFFIX}`)
         if (!existsSync(journalFile)) return false
         // 归属判定 = run-created 首帧 rootSessionId 精确匹配（对齐 recordId 侧

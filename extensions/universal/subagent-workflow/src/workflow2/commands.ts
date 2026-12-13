@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { getSubagentModelSwitchResultsDir } from "@zhushanwen/subagent-core";
+import { getModelConfigService, getSubagentModelSwitchResultsDir, type ModelOverride } from "@zhushanwen/subagent-core";
 import { Workflow2Error, isWorkflow2Error, isWorkflowRunId, writeAtomicFileSync } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
@@ -127,17 +127,35 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				// 非 runId 分支（record 域热切）不在 workflow2 范围：交还旧通道处理。
 				return;
 			}
-			let error: string | undefined;
+			let error: string | undefined
+			let errorCode: string | undefined
 			try {
 				if (!isWorkflowRunId(runId)) {
 					throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${runId}`);
 				}
 				const engine = getWorkflow2Assembly().engine;
 				await engine.setModel(requireRootSessionId(), runId, provider, modelId, thinkingLevel);
+				// [B11② 派发侧生效] 引擎 journal 落 model.overridden 之外，同步写派发侧
+				// 内存覆盖表（ModelConfigService.setModelOverride——workflow-dispatch 的
+				// applyDispatchOverride 每次派发读取）：后续成员派发（step → AgentCallOpts）
+				// 即以覆盖值 spawn，热切对后续步骤真实生效。缺这一步时覆盖只落在 journal
+				// 与步骤印章（bookkeeping），实际成员派发仍是旧模型（实测 r18）。
+				try {
+					const modelService = getModelConfigService();
+					const override: ModelOverride = {
+						ref: { provider, modelId },
+						...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+						setAt: Date.now(),
+					};
+					modelService?.setModelOverride(runId, override);
+				} catch (err) {
+					logger.warn("[workflow2] dispatch-override registration failed (switch recorded but later steps may keep the previous model)", { runId, reason: err instanceof Error ? err.message : String(err) });
+				}
 			} catch (err) {
+				errorCode = isWorkflow2Error(err) || err instanceof Workflow2Error ? (err as Workflow2Error).code : undefined;
 				error = commandErrorText(err);
 			}
-			await writeModelSwitchEnvelope(requestId, error);
+			await writeModelSwitchEnvelope(requestId, { runId, provider, modelId, thinkingLevel }, error, errorCode);
 			replyModelSwitch(ctx, error === undefined ? { ok: true } : { ok: false, error }, requestId);
 		},
 	});
@@ -169,15 +187,52 @@ function parseSubagentModelArgs(args: string): {
 	}
 }
 
-/** 结果/错误信封原子写 model-switch 信箱（runtime 网关回收；全程不抛未捕获异常）。 */
-async function writeModelSwitchEnvelope(requestId: string, error: string | undefined): Promise<void> {
+/**
+ * 结果/错误信封原子写 model-switch 信箱（runtime 网关回收；全程不抛未捕获异常）。
+ *
+ * 信封形状 = runtime mapResultFileToWireReply 的三 scope 契约（subagent-model-switch
+ * §7.1.1——runtime 网关按 scope 分派，workflow2 run 级走 `scope: 'workflow-run'` 聚合
+ * 应答；失败走 `scope: 'error'` 分型透传真实 code/message）。形状漂移会让网关读侧
+ * corruptReplyError 把已成功的切换误报为通道失败。
+ */
+async function writeModelSwitchEnvelope(
+	requestId: string,
+	target: { runId: string; provider: string; modelId: string; thinkingLevel?: string },
+	error: string | undefined,
+	errorCode: string | undefined,
+): Promise<void> {
 	try {
 		const path = join(getSubagentModelSwitchResultsDir(requireRootSessionId()), `${requestId}.json`);
-		const envelope = error === undefined ? { ok: true } : { ok: false, error };
-		writeAtomicFileSync(path, `${JSON.stringify(envelope)}\n`, { encoding: "utf8" });
-	} catch (err) {
-		logger.warn("[workflow2] model-switch envelope write failed", { requestId, reason: err instanceof Error ? err.message : String(err) });
-	}
+		const envelope =
+			error !== undefined
+				? {
+						scope: "error",
+						error: {
+							code: errorCode ?? "subagent_model_switch_failed",
+							message: error,
+						},
+					}
+					: {
+						scope: "workflow-run" as const,
+						aggregate: {
+							members: [
+								{
+									runId: target.runId,
+									state: "switched" as const,
+									effectiveModel: { provider: target.provider, modelId: target.modelId },
+									...(target.thinkingLevel !== undefined
+										? { effectiveThinkingLevel: target.thinkingLevel }
+										: {}),
+								},
+							],
+							failures: [] as Array<{ runId: string; reason: string }>,
+							summary: `workflow run ${target.runId} model switched to ${target.provider}/${target.modelId}`,
+						},
+					};
+			writeAtomicFileSync(path, `${JSON.stringify(envelope)}\n`, { encoding: "utf8" });
+		} catch (err) {
+			logger.warn("[workflow2] model-switch envelope write failed", { requestId, reason: err instanceof Error ? err.message : String(err) });
+		}
 }
 
 function replyModelSwitch(

@@ -51,6 +51,8 @@ import {
 } from '@zhushanwen/subagent-core'
 import { toErrorMessage } from '../../utils/errors.js'
 import { parseWorkflowRunEventFileLine } from './events-projection.js'
+import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
+import type { WorkflowRunEvent as Workflow2Event } from '@zhushanwen/subagent-core/workflow2'
 
 /** 覆盖帧尾读窗口（subagent-model-switch U1 尾读窗口成本口径）。 */
 const OVERRIDE_TAIL_WINDOW_KB = 256
@@ -189,7 +191,21 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
         console.warn(`[model-override-query] run id rejected: ${runId}`)
         return undefined
       }
-      const journalPath = join(resolvePiWorkflowRunsDir(sessionId, deps.dataDir), `${runId}${RUN_EVENTS_SUFFIX}`)
+      const runsDir = resolvePiWorkflowRunsDir(sessionId, deps.dataDir)
+      // [B11②] workflow2 journal 优先（`<runId>.jsonl` 的 model.overridden 帧——
+      // 三参 setModel 的落盘形态，尾向扫描首条命中即权威值，与旧读语义同构）；
+      // 新文件缺席回落旧 `.record.jsonl`（存量过渡窗口）。
+      const wf2JournalPath = join(runsDir, `${runId}.jsonl`)
+      const wf2Frame = readTailFrame<Workflow2Event>(
+        wf2JournalPath,
+        parseWorkflow2EventFileLine,
+        (event) => event.type === 'model.overridden',
+        'run override (wf2)',
+      )
+      if (wf2Frame !== undefined && wf2Frame.type === 'model.overridden') {
+        return toOverrideStatus({ provider: wf2Frame.provider, modelId: wf2Frame.modelId }, wf2Frame.thinkingLevel)
+      }
+      const journalPath = join(runsDir, `${runId}${RUN_EVENTS_SUFFIX}`)
       const frame = readTailFrame<WorkflowRunEvent>(
         journalPath,
         parseWorkflowRunEventFileLine,

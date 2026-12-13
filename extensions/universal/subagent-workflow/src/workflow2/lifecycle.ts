@@ -32,6 +32,7 @@ import { setupSessionLifecycle } from "../session-lifecycle.ts";
 import { builtinBatchTemplatePath } from "./batch-template.ts";
 import { bindRootSessionId, getWorkflow2Assembly } from "./engine-assembly.ts";
 import { discoverWorkflowScripts } from "./scripts-discovery.ts";
+import { attachWorkflow2Tray, detachWorkflow2Tray, scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2-lifecycle");
 
@@ -53,10 +54,13 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI): void {
 		if (event.reason !== "reload") {
 			await startupSweep(ctx);
 		}
+		// [B11] 托盘初始推送（attach ctx + 绝对投影重推；reload 活体接管同样重推一次）。
+		attachWorkflow2Tray(ctx);
 	});
 
 	pi.on("session_shutdown", async (event) => {
 		if (event.reason === "reload") return; // reload 保活：跳过破坏性终止。
+		detachWorkflow2Tray();
 		await shutdownInterruptAll("shutdown");
 	});
 
@@ -66,6 +70,9 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI): void {
 
 	pi.on("agent_settled", async () => {
 		await reconcileNotifies();
+		// [B11] 主回合收尾边沿 → 托盘重推（回合内步骤落定后的收敛帧；与 reconcileNotifies
+		// 同边沿，queueMicrotask 合并去重）。
+		scheduleWorkflow2TrayPush();
 	});
 
 	pi.on("before_agent_start", async () => {

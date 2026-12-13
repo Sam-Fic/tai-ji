@@ -509,3 +509,129 @@ export function parseRunRecordStream(
     steps,
   }
 }
+
+// ---- [B11④] parseWorkflow2JournalStream（workflow2 `<runId>.jsonl` → WorkflowOverview）----
+
+/**
+ * workflow2 journal 流解析（9 类事件词表 → WorkflowOverview；与 renderWorkflowOverview
+ * 同一渲染出口——step 的 call sessionId/sessionFile 是 LLM 跳 outline/detail 的入口，
+ * sessionFile 取自 step.settled 帧信封两臂同形字段）。纯逻辑零 IO。
+ *
+ * status 三态：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted =
+ * interrupted；run.settled = done。version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
+ */
+export function parseWorkflow2JournalStream(
+  content: string | undefined,
+  runId: string,
+  stateFile: string,
+): WorkflowOverview {
+  let workflowName: string | undefined
+  let startedAt: number | undefined
+  let interrupted = false
+  let settled: { outcome?: string; error?: string; ts?: number } | undefined
+  let usedTokens = 0
+  const calls = new Map<number, {
+    name?: string
+    model?: string
+    status: 'running' | 'done'
+    durationMs?: number
+    sessionId?: string
+    sessionFile?: string
+  }>()
+  for (const line of content?.split('\n') ?? []) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue // 坏行跳过（撕裂尾宽容）
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    const rec = parsed as Record<string, unknown>
+    switch (rec.type) {
+      case 'run.created': {
+        if (typeof rec.workflowName === 'string') workflowName = rec.workflowName
+        if (typeof rec.ts === 'number') startedAt = rec.ts
+        break
+      }
+      case 'step.started': {
+        if (typeof rec.stepIndex === 'number') {
+          calls.set(rec.stepIndex, {
+            status: 'running',
+            ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+            ...(typeof rec.model === 'string' ? { model: rec.model } : {}),
+          })
+        }
+        break
+      }
+      case 'step.settled': {
+        if (typeof rec.stepIndex === 'number') {
+          const prev = calls.get(rec.stepIndex) ?? { status: 'running' as const }
+          const result = typeof rec.result === 'object' && rec.result !== null
+            ? (rec.result as Record<string, unknown>)
+            : undefined
+          const sessionId = typeof result?.sessionId === 'string' ? result.sessionId : undefined
+          const sessionFile = typeof result?.sessionFile === 'string' ? result.sessionFile
+            : typeof rec.sessionFile === 'string' ? rec.sessionFile : undefined
+          calls.set(rec.stepIndex, {
+            ...prev,
+            status: 'done',
+            ...(typeof rec.durationMs === 'number' ? { durationMs: rec.durationMs } : {}),
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            ...(sessionFile !== undefined ? { sessionFile } : {}),
+          })
+        }
+        break
+      }
+      case 'run.logged': {
+        if (rec.truncated === true) break // 截断标记不入预算
+        break
+      }
+      case 'run.interrupted':
+        interrupted = true
+        break
+      case 'run.settled':
+        settled = {
+          ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
+          ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
+          ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
+        }
+        break
+      default:
+        break
+    }
+    // usage 累加（step.settled.usage.totalTokens；读侧预算行显示用）
+    if (rec.type === 'step.settled' && typeof rec.usage === 'object' && rec.usage !== null) {
+      const usage = rec.usage as Record<string, unknown>
+      if (typeof usage.totalTokens === 'number') usedTokens += usage.totalTokens
+    }
+  }
+
+  const status: WorkflowOverview['status'] = settled !== undefined ? 'done' : interrupted ? 'interrupted' : 'running'
+  const steps: WorkflowStep[] = [...calls.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([index, call]) => ({
+      index,
+      status: call.status,
+      ...(call.name !== undefined ? { description: call.name } : {}),
+      ...(call.model !== undefined ? { model: call.model } : {}),
+      ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
+      ...(call.sessionId !== undefined ? { sessionId: call.sessionId } : {}),
+      ...(call.sessionFile !== undefined ? { sessionFile: call.sessionFile } : {}),
+    }))
+
+  return {
+    runId,
+    stateFile,
+    status,
+    version: 'wf-run-v2',
+    ...(workflowName !== undefined ? { script: workflowName } : {}),
+    ...(startedAt !== undefined ? { startedAt: new Date(startedAt).toISOString() } : {}),
+    ...(settled?.ts !== undefined ? { completedAt: new Date(settled.ts).toISOString() } : {}),
+    ...(settled?.outcome !== undefined ? { reason: settled.outcome } : {}),
+    ...(settled?.error !== undefined ? { error: settled.error } : {}),
+    budget: usedTokens > 0 ? { usedTokens, totalCallCount: steps.length } : {},
+    steps,
+  }
+}

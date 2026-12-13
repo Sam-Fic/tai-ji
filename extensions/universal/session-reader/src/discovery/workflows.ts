@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { readFile, readdir } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { parseSessionContent, type Entry } from '@zhushanwen/session-core'
 import type { SessionRef, WorkflowRef } from '../core/family.js'
 import { extractSessionIdFromFilename } from './subagents.js'
@@ -237,5 +237,86 @@ export async function resolveWorkflows(
       calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
     })
   }
+  return workflows
+}
+
+// ============================================================
+// [B11④] workflow2 journal 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
+// ============================================================
+
+/** workflow2 journal 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
+const WORKFLOW2_JOURNAL_SUFFIX = '.jsonl'
+
+/** workflow2 journal 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
+export function isWorkflow2JournalPath(path: string): boolean {
+  return path.endsWith(WORKFLOW2_JOURNAL_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
+}
+
+/**
+ * workflow2 runs 目录推导（taiji 宿主布局：`<dataDir>/ext-sessions/<sid>/workflow/runs/`，
+ * dataDir = dirname(agentDir)；独立 pi 无该树 → 目录缺席 = 空，发现链静默退旧通道）。
+ */
+export function workflow2RunsDirOf(agentDir: string, sessionId: string): string {
+  return join(dirname(agentDir), 'ext-sessions', sessionId, 'workflow', 'runs')
+}
+
+/**
+ * [B11④] workflow2 journal → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
+ * 取信封两臂同形的 sessionFile（api.md step.settled 契约——执行树跳转指针的
+ * 唯一承载位）。成员复用续写多帧同 stepIndex 时首见生效（与 fold 后到覆盖不同——
+ * 家族树只需一条入边，首条 = 首派成员）。
+ */
+export function extractWorkflow2SessionFiles(content: string): string[] {
+  const byIndex = new Map<number, string>()
+  for (const line of content.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue // 坏行跳过
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    const rec = parsed as Record<string, unknown>
+    if (rec.type !== 'step.settled' || typeof rec.stepIndex !== 'number') continue
+    const sessionFile: unknown = rec.sessionFile
+    if (typeof sessionFile !== 'string' || sessionFile === '') continue
+    if (!byIndex.has(rec.stepIndex)) byIndex.set(rec.stepIndex, sessionFile)
+  }
+  return [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, sf]) => sf)
+}
+
+/**
+ * [B11④] workflow2 runs 目录扫描（发现链第二通道）：`<runId>.jsonl`（排除
+ * `*.record.jsonl`——裁决 2=A 列表不混入旧格式）逐文件读流提 calls。读失败 =
+ * calls=[]（run 存在性兜底，与旧通道同语义）。目录缺席（独立 pi / 无 run 会话）= 空集。
+ */
+export async function resolveWorkflow2Runs(runsDir: string, pathToRef: Map<string, SessionRef>): Promise<WorkflowRef[]> {
+  let names: string[]
+  try {
+    names = await readdir(runsDir)
+  } catch {
+    return [] // 目录缺席（独立 pi / 无 workflow run 的会话）= 空集
+  }
+  const workflows: WorkflowRef[] = []
+  for (const name of names.filter((n) => isWorkflow2JournalPath(n))) {
+    const runId = name.slice(0, -WORKFLOW2_JOURNAL_SUFFIX.length)
+    const journalPath = join(runsDir, name)
+    let content: string | undefined
+    try {
+      content = await readFile(journalPath, 'utf8')
+    } catch {
+      content = undefined
+    }
+    const sessionFiles = content === undefined ? [] : extractWorkflow2SessionFiles(content)
+    workflows.push({
+      runId,
+      stateFile: journalPath,
+      calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
+    })
+  }
+  // runId 倒序（与引擎 listSummaries 同序——最新 run 在前）
+  workflows.sort((a, b) => b.runId.localeCompare(a.runId))
   return workflows
 }

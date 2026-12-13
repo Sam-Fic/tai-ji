@@ -1259,23 +1259,16 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.records.invalidateRecordEntries(sessionId, customType)
   }
 
-  /**
-   * [reload-closeout D2] 送达水位对账路径入口（agent_settled 触发，interpreter 经组合根
-   * 注入）。实现迁 session-records.ts——重跑同一条 fetch→merge→publish 管线，发布门 =
-   * 已发布快照水位（检查/发布门处曾丢的帧补发；扫描域门与 inflight 合并见该模块）。
-   */
+  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-records 同名方法）。 */
   reconcileRecordEntries(sessionId: string): void {
     return this.records.reconcileRecordEntries(sessionId)
   }
 
-  /**
-   * [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（ImportService 组合根接线）：
-   * 实现迁 session-records.ts invalidateProjectionAfterImport——同 id 再导入 = 主文件
-   * 整文件替换，按会话 id 失效派生缓存与游标（旧游标续读会漏读新文件头部）。
-   */
-  invalidateProjectionAfterImport(sessionId: string): void {
-    return this.records.invalidateProjectionAfterImport(sessionId)
-  }
+  /** [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（实现迁 session-records.ts，语义见该模块）。 */
+  reconcileWorkflowJournal(sessionId: string): void { return this.records.reconcileWorkflowJournal(sessionId) }
+
+  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-records 同名方法）。 */
+  invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
 
   /**
    * 确保会话活跃;不存在则自动 restore。返回时该会话必已完整注册（sessions Map 条目在）——

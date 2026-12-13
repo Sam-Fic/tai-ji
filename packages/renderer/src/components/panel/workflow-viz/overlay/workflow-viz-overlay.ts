@@ -27,7 +27,7 @@
  *   + 关闭任意通道复位 watch + SCHEDULER_MODAL_VIEW_ID 单源（ViewHost 分区键）。
  */
 import { ref, watch } from 'vue'
-import type { WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
 import {
   bindWorkflowOverlayOpener,
   bindWorkflowRunLookup,
@@ -40,12 +40,18 @@ import {
   openOverlay,
   openSchedulerOverlay,
 } from '@taiji/core/domain/overlay'
+import { contributionIconComponent } from '@taiji/ui'
+import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
 import { session as sessionApi } from '@/api'
+import type { LucideIcon } from '@lucide/vue'
+import { type OverlayTabSegment } from '@taiji/core/domain/overlay'
+import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { useToast } from '@/composables/useToast'
 import i18n from '@/i18n'
 import { usePanelStore } from '@/stores/panel'
 import { useWorkflowStore } from '@/stores/workflow'
 import { normalizeWorkflowScriptName } from '../run-name'
+import { isVizSkeleton, type VizSkeleton } from '../canvas2/derive-runtime-canvas'
 import type { WorkflowVizDagLoadError } from './types'
 
 // ── 模块级状态（DAG 缓存留 renderer；overlay 开合态 SSOT 在 core/domain/overlay）──────
@@ -56,6 +62,14 @@ export const overlayDag = ref<WorkflowDag | null>(null)
 // taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，已登记 §4 ⑧ 2026-10-02）：overlay DAG 错误槽
 /** DAG 不可得归一错误（null = 通道正常）。 */
 export const overlayDagError = ref<WorkflowVizDagLoadError | null>(null)
+// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态，补登 2026-12-12）：overlay 骨架槽
+/**
+ * 静态骨架（[B12] 双层画布静态层数据源）：workflow2 run 的 getWorkflowDag reply
+ * 附带字段（runtime readDag2 经共享 parseCallSiteSkeleton 解析——零否决权，parsed:false
+ * 随骨架透出 parseError）；legacy record 路径的 reply 无该字段 = null（旧 DAG 渲染路径
+ * 接管，清理枝删除）。
+ */
+export const overlaySkeleton = ref<VizSkeleton | null>(null)
 
 // ── overlay 一级 tab（scheduler 整合进浮层，2026-10-06 用户裁决）─────────────────────
 
@@ -130,6 +144,7 @@ export function openWorkflowVizOverlay(sessionId: string, runId: string): void {
   overlayTab.value = 'runs'
   overlayDag.value = null
   overlayDagError.value = null
+  overlaySkeleton.value = null
   void loadDag(sessionId, runId)
 }
 
@@ -187,15 +202,22 @@ async function loadDag(sessionId: string, runId: string): Promise<void> {
     if ('dag' in reply) {
       overlayDag.value = reply.dag
       overlayDagError.value = null
+      // [B12] workflow2 reply 的附加骨架字段经形状守卫窄化（unknown → VizSkeleton，
+      // 禁 as；legacy reply 无该字段 = null → 旧 DAG 渲染路径接管）。
+      const raw: unknown = reply
+      const rawSkeleton = (raw as { skeleton?: unknown }).skeleton
+      overlaySkeleton.value = isVizSkeleton(rawSkeleton) ? rawSkeleton : null
     } else {
       // findings 仅 unsupported 臂携带（方言 lint 摘要），其余码不造键
       const findings = 'findings' in reply ? reply.findings : undefined
       overlayDagError.value = { code: reply.code, message: reply.message, findings }
+      overlaySkeleton.value = null
     }
   } catch (e) {
     if (!isActive(sessionId, runId)) return
     const msg = e instanceof Error ? e.message : String(e)
     overlayDagError.value = { code: 'channel', message: msg }
+    overlaySkeleton.value = null
   }
 }
 
@@ -212,6 +234,7 @@ export function retryDagParse(): void {
   if (cur === null || cur.kind !== 'workflow') return
   overlayDag.value = null
   overlayDagError.value = null
+  overlaySkeleton.value = null
   void loadDag(cur.payload.sessionId, cur.payload.runId)
 }
 
@@ -226,12 +249,47 @@ bindWorkflowOverlayOpener((nameOrRunId, slug, sessionId) => {
     openWorkflowVizOverlay(sid, run.runId)
     return
   }
-  // 反查未命中的兜底归宿 = toast（[2026-10-19] 原 drawer workflow tab 空态兜底随该
-  // tab 删除移除）——点击不丢反馈；不经 openWorkflow（重入本 opener 无意义且已 no-op）。
-  // 模块级 i18n.global.t（useConnection 同款先例——本模块非组件环境，无 setup 上下文）。
-  const { error: toastError } = useToast()
-  const t = i18n.global.t as (key: string, params?: Record<string, unknown>) => string
-  toastError(t('panel.workflowViz.workflowNotFound', { name: nameOrRunId }))
+  // [B11① 托盘点击 miss 补拉] 反查未命中先补拉一次列表再重试（分区为空的窗口——
+  // 刚发起 run 的注册信号尚在途 / 托盘先于首拉被点）：零误报——补拉后命中即开，
+  // 仍 miss 才 toast（点击反馈不丢）。
+  void (async () => {
+    try {
+      await useWorkflowStore().loadWorkflows(sid)
+    } catch (err) {
+      // 失败落 miss 分支（分区保留旧数据，findRun 二次判定）——debug 留痕不吞错。
+      console.debug('[workflow-viz-overlay] opener miss 补拉失败（落 toast 兜底）:', err instanceof Error ? err.message : String(err))
+    }
+    const retried = findRun(sid, nameOrRunId, slug)
+    if (retried) {
+      openWorkflowVizOverlay(sid, retried.runId)
+      return
+    }
+    const { error: toastError } = useToast()
+    const t = i18n.global.t as (key: string, params?: Record<string, unknown>) => string
+    toastError(t('panel.workflowViz.workflowNotFound', { name: nameOrRunId }))
+  })()
 })
 
 bindWorkflowRunLookup((sessionId, scriptName, slug) => findRun(sessionId, scriptName, slug))
+
+// ── 展示工具（自 WorkflowVizOverlay.vue 拆出——max-lines 上限；纯映射零组件态）──
+
+export function segmentIconComponent(seg: OverlayTabSegment): LucideIcon {
+  return contributionIconComponent({ pluginId: HOST_PLUGIN_ID, contributionId: seg.value, icon: seg.icon })
+}
+
+/** ms → 耗时（无小时档口径；换算单点在 lib/duration-format）。 */
+export function formatDuration(ms: number): string {
+  return formatCompactDuration(Math.floor(ms / MS_PER_SECOND), { hours: false })
+}
+
+/** 实例行 dot 状态色（四态 + 未知档空）。 */
+export function callDotClass(status: WorkflowAgentCall['status']): string {
+  switch (status) {
+    case 'done': return 'bg-success'
+    case 'failed': return 'bg-danger'
+    case 'running': return 'bg-accent'
+    case 'pending': return 'bg-neutral-dim opacity-40'
+    default: return ''
+  }
+}

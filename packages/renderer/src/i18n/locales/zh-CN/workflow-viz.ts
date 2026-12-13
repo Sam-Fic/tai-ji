@@ -58,6 +58,16 @@ export default {
     callPointFailed: '{n} 失败',
     callPointPlaceholder: '未触发 · 0 实例',
     callPointAgentRef: '模板',
+    // 双层画布（branch-host-projection B12）
+    skeletonUnavailable: '骨架不可用',
+    cycleLane: 'Cycle {n}',
+    tokensUnit: 'tokens {n}',
+    tokensTotal: '整 Run tokens',
+    instanceCount: '{n} 实例',
+    fanoutConcurrency: '并行 ×{n}',
+    unattributedGroupTitle: '未归属实例（{n}）',
+    unattributedReason: '静态骨架无法唯一对应',
+    canvasEmpty: '本脚本无静态阶段与运行实例',
     // 未匹配实例分组（D2⑥：零命中/歧义实例不静默丢弃，画布下方指定分组展示）
     unmatchedGroupTitle: '未匹配实例',
     unmatchedPhaseUnknown: '未归属 phase',

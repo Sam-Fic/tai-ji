@@ -162,15 +162,25 @@
       </Button>
     </nav>
 
-      <!-- body tab=runs（显式内置分支，§7.3 不做 v-else 兜底）：上区 DAG（纵向主视图，全宽）
-           + 下区实况面板 dock（slot），份额 1.6:1 -->
+      <!-- body tab=runs（显式内置分支，§7.3 不做 v-else 兜底）：上区画布（纵向主视图，全宽）
+           + 下区实况面板 dock（slot），份额 1.6:1。
+           [B12] 双层画布分支：skeleton 在场（workflow2 run）→ WorkflowVizCanvas 接管上区
+           （静态骨架 + 运行实例双层，零 unsupported 拒绝页）；legacy run（无骨架）走旧 DAG 链
+           （清理枝删除）。 -->
       <div v-if="tab === 'runs'" class="flex min-h-0 flex-1 flex-col">
         <aside
           class="relative flex min-h-0 flex-[1.6] flex-col"
           data-testid="wfvz-overlay-dag-pane"
         >
-          <!-- DAG 就绪：画布 + 未匹配分组同链（v-else-if/v-else 降级与解析中接续本链——三态互斥） -->
-          <template v-if="dag !== null">
+          <template v-if="skeleton !== null && skeleton !== undefined">
+          <WorkflowVizCanvas
+            :run="run ?? emptyRunView"
+            :skeleton="skeleton"
+            @open-agent="(call) => emit('open-agent', call)"
+          />
+          </template>
+          <!-- 旧 DAG 链（legacy run 专用；骨架就绪三态互斥接续）： -->
+          <template v-else-if="dag !== null">
           <WorkflowVizDag
             :dag="dag"
             :node-states="nodeStates"
@@ -351,24 +361,23 @@ import { useI18n } from 'vue-i18n'
 import type { LucideIcon } from '@lucide/vue'
 import { ChevronDown, Workflow } from '@lucide/vue'
 import { WORKFLOW_RUN_OUTCOME_LABELS, type ProviderId, type WorkflowAgentCall, type WorkflowDag, type WorkflowRunRecord } from '@taiji/shared'
-import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
-import { contributionIconComponent } from '@taiji/ui'
 import { Button } from '@/components/ui/button'
 import { PopoverTrigger } from '@/components/ui/popover'
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
 import { ViewHost } from '@taiji/ui/extension-host'
-import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { useOverlayControl } from '@taiji/core/domain/overlay'
 import { deriveOverlayTabSegments, type OverlayTabSegment } from '@taiji/core/domain/overlay'
 import OverlayShell from './OverlayShell.vue'
 import WorkflowVizUnsupported from './WorkflowVizUnsupported.vue'
 import WorkflowVizDag from '../dag/WorkflowVizDag.vue'
+import WorkflowVizCanvas from '../canvas2/WorkflowVizCanvas.vue'
 import { dotTone, UNTRIGGERED_DOT_TONE } from '../dag/tone'
-import { SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
+import { callDotClass, formatDuration, segmentIconComponent, SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
 import { buildFallbackGroups, buildUnmatchedGroups, hasExplicitPhase as hasAnyExplicitPhase, type FallbackGroup, type UnmatchedGroup } from './overlay-fallback-groups'
 import type { OverlayKind } from '@taiji/core/domain/overlay'
 import type { WorkflowUnmatchedInstance } from '../blueprint-match'
 import type { WorkflowVizDagClickPayload, WorkflowVizDagNodeStatus } from '../dag/types'
+import type { VizSkeleton } from '../canvas2/derive-runtime-canvas'
 import type { WorkflowVizDagLoadError } from './types'
 
 // CanvasPane 异步导入（problem-solve-canvas §3.1(3)：画布主体与 workflow 壳主 chunk 解耦）
@@ -383,6 +392,11 @@ const props = withDefaults(
     dag: WorkflowDag | null
     /** DAG 不可得归一错误（null = 通道正常）。 */
     dagError: WorkflowVizDagLoadError | null
+    /**
+     * [B12] 静态骨架（workflow2 run 的 getWorkflowDag reply 附加字段，经形状守卫窄化；
+     * null = legacy run / 未就绪——旧 DAG 渲染路径接管）。
+     */
+    skeleton?: VizSkeleton | null
     /** 一级 tab 展示态（受控——SSOT 在控制器 workflow-viz-overlay.ts，Host 透传；壳纯展示不持有）。 */
     tab?: OverlayTab
     /** scheduler tab 内容的所属会话（ViewHost per-session 分区键；缺省 = 取不到树走 hidden 空态）。 */
@@ -422,6 +436,8 @@ const emit = defineEmits<{
   select: [payload: WorkflowVizDagClickPayload]
   /** DAG 解析重试（parse_failed 专属入口——失败不缓存故可重试）。 */
   'retry-dag': []
+  /** [B12] 双层画布实例点击上抛（宿主接 AgentStreamDrawer.openAgent）。 */
+  'open-agent': [call: WorkflowAgentCall]
   /** 一级 tab 切换上抛（受控模式：tab SSOT 在控制器，Host 写回 setOverlayTab）。 */
   'update:tab': [tab: OverlayTab]
   /** run 级执行模型全切上抛（标题栏入口；切换动作/回执/switching 门在宿主）。 */
@@ -444,6 +460,9 @@ const canvasPaneSessionId = computed<string>(() => {
   return cur !== null && cur.kind === 'canvas' ? cur.payload.sessionId : ''
 })
 
+/** 画布空视图兜底（run 记录未就绪窗口——骨架先到时画布先画静态层，实例层随记录到达）。 */
+const emptyRunView = computed(() => ({ status: 'running' as const, agentCalls: [], usedTokens: 0 }))
+
 // ── 一级 tab 条（注册表派生，容器扩展点统一 §7.3 浮层标签条行）──
 
 // 派生段集（静态：内置内容视图不随运行时状态变化；序 = OVERLAY_REGISTRY 序 = 呈现序）。
@@ -458,10 +477,6 @@ const activeSegment = computed<OverlayTabSegment | null>(() =>
  * 错名 warn + 共享组件表换算——内置段 pluginId = taiji-host，contributionId = tab 位；
  * 本壳零本地映射表，未声明/错名落统一兜底）。
  */
-function segmentIconComponent(seg: OverlayTabSegment): LucideIcon {
-  return contributionIconComponent({ pluginId: HOST_PLUGIN_ID, contributionId: seg.value, icon: seg.icon })
-}
-
 /**
  * 段文案（§6.16④ 内置项恒走 labelKey；runs 段显式内置——workflow 注册表条目的 labelKey
  * 是浮层标题键而非 tab 标签键（条目语义 = 条目文本），runs 保留既有 tab 标签键）。
@@ -495,7 +510,6 @@ function onTabClick(value: OverlayTab): void {
   emit('update:tab', value)
 }
 
-// ── D4 状态图例（画布可见形态 + 停止叠加说明；挂 DAG 区左下，绝对定位不占布局流）──
 
 /**
  * 图例描述画布实际可见形态（方案 C 后 = 实例行 dot 四态 + 未触发占位；卡片本体
@@ -595,21 +609,5 @@ const dagErrorLabel = computed(() => {
   }
 })
 
-// ── 展示工具 ──
-
-/** ms → 耗时（无小时档口径；换算单点在 lib/duration-format）。 */
-function formatDuration(ms: number): string {
-  return formatCompactDuration(Math.floor(ms / MS_PER_SECOND), { hours: false })
-}
-
-function callDotClass(status: WorkflowAgentCall['status']): string {
-  switch (status) {
-    case 'done': return 'bg-success'
-    case 'failed': return 'bg-danger'
-    case 'running': return 'bg-accent'
-    case 'pending': return 'bg-neutral-dim opacity-40'
-    default: return ''
-  }
-}
 </script>
 

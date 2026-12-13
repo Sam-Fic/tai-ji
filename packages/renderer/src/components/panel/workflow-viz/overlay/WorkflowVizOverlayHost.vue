@@ -39,6 +39,7 @@
       :run="runRecord"
       :dag="displayDag"
       :dag-error="overlayDagError"
+      :skeleton="overlaySkeleton"
       :tab="overlayTab"
       :scheduler-session-id="overlaySessionId"
       :node-states="nodeStates"
@@ -53,6 +54,7 @@
       @retry-dag="retryDagParse"
       @update:tab="setOverlayTab"
       @select-model="onSelectModel"
+      @open-agent="openAgentCall"
     >
       <WorkflowLivePanel
         v-if="panelInput"
@@ -114,7 +116,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowAgentCall, WorkflowDag, WorkflowRunRecord } from '@taiji/shared'
 import WorkflowVizOverlay from './WorkflowVizOverlay.vue'
 import WorkflowVizOverlayGuard from './WorkflowVizOverlayGuard.vue'
 import OverlayShell from './OverlayShell.vue'
@@ -137,6 +139,7 @@ import {
   closeWorkflowVizOverlay,
   overlayDag,
   overlayDagError,
+  overlaySkeleton,
   overlayTab,
   retryDagParse,
   setOverlayTab,
@@ -368,14 +371,20 @@ async function onSelectModel(payload: { modelId: string; provider: ProviderId })
 function onSelect(payload: WorkflowVizDagClickPayload): void {
   if (payload.semantic === 'agent') {
     const call = runRecord.value?.agentCalls.find((c) => c.id === payload.callId)
-    if (call !== undefined) {
-      if (call.status === 'pending') toastInfo(t('panel.workflowViz.agentCallPendingHint'))
-      else if (!call.sessionId) toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
-      else agentDrawerRef.value?.openAgent(call)
-    }
+    if (call !== undefined) openAgentCall(call)
     return
   }
   panelRef.value?.openPhaseTab(payload.phase)
+}
+
+/**
+ * 实例钻取单点（旧 DAG select 的 agent 分支与 [B12] 双层画布 open-agent 事件共用）：
+ * pending / sessionId 缺失 toast 反馈不静默；其余接 AgentStreamDrawer.openAgent。
+ */
+function openAgentCall(call: WorkflowAgentCall): void {
+  if (call.status === 'pending') toastInfo(t('panel.workflowViz.agentCallPendingHint'))
+  else if (!call.sessionId && !call.memberRecordId) toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
+  else agentDrawerRef.value?.openAgent(call)
 }
 
 /** D10 回落动作序列（[2026-10-19] drawer workflow tab 删除，回落载体不再存在）：

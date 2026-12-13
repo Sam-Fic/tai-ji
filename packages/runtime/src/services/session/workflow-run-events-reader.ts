@@ -46,7 +46,6 @@ import type { AssertMutuallyAssignable } from '@zhushanwen/subagent-engine-sdk'
 import {
   BYTES_PER_MB,
   READ_PRECHECK_MAX_BYTES,
-  WORKFLOW_RUN_EVENT_TRUNCATE_BYTES,
   type WorkflowDag,
   type WorkflowDagEdge,
   type WorkflowDagEdgeKind,
@@ -57,17 +56,29 @@ import {
   type WorkflowDagPhase,
   type WorkflowDagFinding,
   type WorkflowDagReply,
-  type WorkflowRunEventEntry,
-  type WorkflowRunEventTruncatedField,
   type WorkflowRunEventsReply,
 } from '@taiji/shared'
 import { parseWorkflowRunEventFileLine } from './events-projection.js'
+import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
+import {
+  parseCallSiteSkeleton,
+  type CallSiteSkeleton,
+  type WorkflowRunEvent as Workflow2Event,
+} from '@zhushanwen/subagent-core/workflow2'
 import { isEnoent } from '../../utils/errors.js'
 import { isStrictlyUnder } from '../../utils/path-utils.js'
 import { getPiAgentDir } from '../../infra/pi/pi-paths.js'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（shared/src/index.ts L32 注释），
 // Node 端从子路径 import（先例 = attachment-store.ts）
 import { getSessionStoreDir } from '@taiji/shared/paths'
+import { projectRunEventEntry } from './workflow-run-events-projectors.js'
+import {
+  projectWorkflow2EventEntry,
+  workflow2FirstFrameSource,
+  workflow2SkeletonOf,
+  workflow2SkeletonToDag,
+  type Workflow2DagPayload,
+} from './workflow2-events-entry.js'
 
 // ── WorkflowDag 族双侧等值编译锁（core ↔ shared 双向机器锁）──────────────────
 //
@@ -140,242 +151,29 @@ function readRecordOrRecordNotFound(recordPath: string): { ok: true; events: Wor
   }
 }
 
-/**
- * 单字段 UTF-8 字节截断：超限逐 code point 收缩到字节上限内（不切坏多字节字符——
- * 截断值经 WS JSON 传输，非法 UTF-8 序列会在序列化时变 U+FFFD）。阈值 = shared
- * WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 单源（禁另立第二常量）。
- */
-function truncateUtf8ByBytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { text, truncated: false }
-  let bytes = 0
-  let end = 0
-  for (const ch of text) {
-    const charBytes = Buffer.byteLength(ch, 'utf8')
-    if (bytes + charBytes > maxBytes) break
-    bytes += charBytes
-    end += ch.length
+// ═══ [B11①/B12] workflow2 journal 读侧（`<runId>.jsonl` 新格式源）══════════════
+
+/** workflow2 journal 全量读（逐行复用投影解析器——坏行宽容跳过计 warn，与 tailer 同语义）。 */
+function readWorkflow2JournalFile(journalPath: string): Workflow2Event[] {
+  const content = readFileSync(journalPath, 'utf8')
+  const events: Workflow2Event[] = []
+  let skipped = 0
+  for (const line of content.split('\n')) {
+    const event = parseWorkflow2EventFileLine(line)
+    if (event === undefined) {
+      if (line.trim().length > 0) skipped += 1
+      continue
+    }
+    events.push(event)
   }
-  return { text: text.slice(0, end), truncated: true }
-}
-
-/** 截断 + 标注收集：被截断时把字段名记入 truncatedFields（本行标注清单，缺省不造键）。 */
-function applyTruncation(
-  text: string,
-  field: WorkflowRunEventTruncatedField,
-  truncatedFields: WorkflowRunEventTruncatedField[],
-): string {
-  const result = truncateUtf8ByBytes(text, WORKFLOW_RUN_EVENT_TRUNCATE_BYTES)
-  if (result.truncated) truncatedFields.push(field)
-  return result.text
-}
-
-/** 对象载荷 → 截断 JSON 文本（record JSON.parse 产物无循环引用，stringify 失败属异常形态随通道错误上抛）。 */
-function truncateJsonPayload(
-  value: Record<string, unknown> | undefined,
-  field: WorkflowRunEventTruncatedField,
-  truncatedFields: WorkflowRunEventTruncatedField[],
-): string | undefined {
-  if (value === undefined) return undefined
-  return applyTruncation(JSON.stringify(value), field, truncatedFields)
-}
-
-/** 文本载荷 → 截断（缺省不造键）。 */
-function truncateTextPayload(
-  value: string | undefined,
-  field: WorkflowRunEventTruncatedField,
-  truncatedFields: WorkflowRunEventTruncatedField[],
-): string | undefined {
-  if (value === undefined) return undefined
-  return applyTruncation(value, field, truncatedFields)
-}
-
-/** 事件信封（ts + 可选 seq；旧格式行 seq 缺失放行，消费方不得以 seq 存在性判数据新旧）。 */
-function eventEnvelope(event: WorkflowRunEvent): Pick<WorkflowRunEventEntry, 'ts' | 'seq'> {
-  return {
-    ts: event.ts,
-    ...(event.seq !== undefined ? { seq: event.seq } : {}),
+  if (skipped > 0) {
+    console.warn(`[workflow-run-events-reader] workflow2 journal skipped ${skipped} line(s) (bad lines): ${journalPath}`)
   }
+  return events
 }
 
-/** phase-started 条目：phase 透传（无截断面）。 */
-function projectPhaseStarted(event: Extract<WorkflowRunEvent, { type: 'phase-started' }>): WorkflowRunEventEntry {
-  return { type: 'phase-started', ...eventEnvelope(event), phase: event.phase }
-}
 
-/** agent-retrying 条目：重试定位与退避字段透传（无截断面）。 */
-function projectAgentRetrying(event: Extract<WorkflowRunEvent, { type: 'agent-retrying' }>): WorkflowRunEventEntry {
-  return {
-    type: 'agent-retrying',
-    ...eventEnvelope(event),
-    taskIndex: event.taskIndex,
-    attempt: event.attempt,
-    backoffMs: event.backoffMs,
-    reason: event.reason,
-  }
-}
-
-/** phase-settled 条目：phase 透传（无截断面）。 */
-function projectPhaseSettled(event: Extract<WorkflowRunEvent, { type: 'phase-settled' }>): WorkflowRunEventEntry {
-  return { type: 'phase-settled', ...eventEnvelope(event), phase: event.phase }
-}
-
-/** run-interrupted 条目：中断错误码与原因可选透传。 */
-function projectRunInterrupted(event: Extract<WorkflowRunEvent, { type: 'run-interrupted' }>): WorkflowRunEventEntry {
-  return {
-    type: 'run-interrupted',
-    ...eventEnvelope(event),
-    ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
-    ...(event.reason !== undefined ? { reason: event.reason } : {}),
-  }
-}
-
-/** run-settled 条目：终局载荷透传（错误码/原因可选）。 */
-function projectRunSettled(event: Extract<WorkflowRunEvent, { type: 'run-settled' }>): WorkflowRunEventEntry {
-  return {
-    type: 'run-settled',
-    ...eventEnvelope(event),
-    outcome: event.outcome,
-    ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
-    ...(event.reason !== undefined ? { reason: event.reason } : {}),
-    artifactsDir: event.artifactsDir,
-  }
-}
-
-/**
- * worker-log 条目：诊断行透传，message 按 entryMessage 白名单键截断（无上界 string
- * ——单条可达 MB 级，对齐结构化字段截断口径；截断后经 truncatedFields 标注）。
- */
-function projectWorkerLog(event: Extract<WorkflowRunEvent, { type: 'worker-log' }>): WorkflowRunEventEntry {
-  const truncatedFields: WorkflowRunEventTruncatedField[] = []
-  const message = truncateTextPayload(event.entry.message, 'entryMessage', truncatedFields)
-  return {
-    type: 'worker-log',
-    ...eventEnvelope(event),
-    entry: { level: event.entry.level, message: message ?? '' }, // ?? ''：类型收窄残留回退（core 契约 message 必填，undefined 分支不可达）——对齐 shared 必填契约，防序列化丢键渲染字面 undefined
-    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-  }
-}
-
-/**
- * core 事件 → shared 条目映射（逐成员载荷透传；input/result/scriptSource/args 与
- * worker-log.entry.message（键 entryMessage）五大字段按白名单截断并标注）。词表/
- * 字段形态跟随 core WorkflowRunEvent 联合与
- * shared WorkflowRunEventEntry u2 冻结契约（两端的覆盖编译锁守漂移）。
- * 本函数只做类型分派；每型字段形态自成一族投影函数，拆开各自演化。
- */
-function projectRunEventEntry(event: WorkflowRunEvent): WorkflowRunEventEntry {
-  switch (event.type) {
-    case 'run-created':
-      return projectRunCreated(event)
-    case 'phase-started':
-      return projectPhaseStarted(event)
-    case 'agent-started':
-      return projectAgentStarted(event)
-    case 'agent-retrying':
-      return projectAgentRetrying(event)
-    case 'agent-settled':
-      return projectAgentSettled(event)
-    case 'phase-settled':
-      return projectPhaseSettled(event)
-    case 'run-interrupted':
-      return projectRunInterrupted(event)
-    case 'run-resumed':
-      return projectRunResumed(event)
-    case 'run-settled':
-      return projectRunSettled(event)
-    case 'model-override':
-      return projectModelOverride(event)
-    case 'worker-log':
-      return projectWorkerLog(event)
-  }
-}
-
-/** run-created 条目：args/scriptSource 两大字段截断 + 可选元字段透传。 */
-function projectRunCreated(event: Extract<WorkflowRunEvent, { type: 'run-created' }>): WorkflowRunEventEntry {
-  const truncatedFields: WorkflowRunEventTruncatedField[] = []
-  const args = truncateJsonPayload(event.args, 'args', truncatedFields)
-  const scriptSource = truncateTextPayload(event.scriptSource, 'scriptSource', truncatedFields)
-  return {
-    type: 'run-created',
-    ...eventEnvelope(event),
-    runId: event.runId,
-    workflowName: event.workflowName,
-    // 读侧回退：早于 argsSummary 写侧字段的存量 run-created 行以 undefined 放行
-    // （parseWorkflowRunEventFileLine 守卫面不含该字段）——回退空串对齐 shared 必填
-    // 契约，防 reply JSON 序列化丢键后 renderer 渲染字面 undefined。
-    argsSummary: event.argsSummary ?? '',
-    ...(args !== undefined ? { args } : {}),
-    ...(event.model !== undefined ? { model: event.model } : {}),
-    ...(scriptSource !== undefined ? { scriptSource } : {}),
-    ...(event.scriptPath !== undefined ? { scriptPath: event.scriptPath } : {}),
-    ...(event.budgetTimeMs !== undefined ? { budgetTimeMs: event.budgetTimeMs } : {}),
-    ...(event.budgetTokens !== undefined ? { budgetTokens: event.budgetTokens } : {}),
-    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-  }
-}
-
-/** agent-started 条目：input 大字段截断 + 定位字段透传（含 callSite / dispatchChain / agentRef 运行时事实字段原值透传）。 */
-function projectAgentStarted(event: Extract<WorkflowRunEvent, { type: 'agent-started' }>): WorkflowRunEventEntry {
-  const truncatedFields: WorkflowRunEventTruncatedField[] = []
-  const input = truncateTextPayload(event.input, 'input', truncatedFields)
-  return {
-    type: 'agent-started',
-    ...eventEnvelope(event),
-    taskIndex: event.taskIndex,
-    agentName: event.agentName,
-    attempt: event.attempt,
-    ...(event.phase !== undefined ? { phase: event.phase } : {}),
-    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
-    // [运行时事实字段] 调用点坐标 / 派发链 / agent 模板路径：短结构化数据原值透传，不进截断白名单
-    ...(event.callSite !== undefined ? { callSite: event.callSite } : {}),
-    ...(event.dispatchChain !== undefined ? { dispatchChain: event.dispatchChain } : {}),
-    ...(event.agentRef !== undefined ? { agentRef: event.agentRef } : {}),
-    ...(input !== undefined ? { input } : {}),
-    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-  }
-}
-
-/** agent-settled 条目：result 大字段截断 + outcome/duration 透传。 */
-function projectAgentSettled(event: Extract<WorkflowRunEvent, { type: 'agent-settled' }>): WorkflowRunEventEntry {
-  const truncatedFields: WorkflowRunEventTruncatedField[] = []
-  const result = truncateJsonPayload(event.result as unknown as Record<string, unknown> | undefined, 'result', truncatedFields)
-  return {
-    type: 'agent-settled',
-    ...eventEnvelope(event),
-    taskIndex: event.taskIndex,
-    attempt: event.attempt,
-    outcome: event.outcome,
-    ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
-    durationMs: event.durationMs,
-    ...(event.stderrTeePath !== undefined ? { stderrTeePath: event.stderrTeePath } : {}),
-    ...(result !== undefined ? { result } : {}),
-    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-  }
-}
-
-/** run-resumed 条目：恢复上下文可选字段透传。 */
-function projectRunResumed(event: Extract<WorkflowRunEvent, { type: 'run-resumed' }>): WorkflowRunEventEntry {
-  return {
-    type: 'run-resumed',
-    ...eventEnvelope(event),
-    ...(event.reason !== undefined ? { reason: event.reason } : {}),
-    ...(event.host !== undefined ? { host: event.host } : {}),
-    ...(event.budgetTimeMs !== undefined ? { budgetTimeMs: event.budgetTimeMs } : {}),
-    ...(event.budgetTokens !== undefined ? { budgetTokens: event.budgetTokens } : {}),
-    ...(event.model !== undefined ? { model: event.model } : {}),
-  }
-}
-
-/** model-override 条目：覆盖记账载荷透传（小载荷无截断面）。 */
-function projectModelOverride(event: Extract<WorkflowRunEvent, { type: 'model-override' }>): WorkflowRunEventEntry {
-  return {
-    type: 'model-override',
-    ...eventEnvelope(event),
-    model: event.model,
-    ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
-  }
-}
-
+/** workflow2 首帧 run.created 的 scriptSource（无首帧 / 无源码 → undefined——readDag 错误臂归调用方）。 */
 /**
  * record 读侧投影服务（SessionRecords 单实例持有——DAG 成功缓存随服务实例生命周期、
  * LRU 上界 5，runId → WorkflowDag 仅缓存成功结果）。sessionId 经参数透传进 reply 两臂
@@ -494,5 +292,96 @@ export class WorkflowRunEventsReader {
     }
     this.setDagCache(runId, parsed.dag)
     return { sessionId, runId, dag: parsed.dag }
+  }
+
+  // ═══ [B11①/B12] workflow2 journal 读侧方法（`<runId>.jsonl` 新格式源）═══
+
+  /**
+   * workflow2 run 事件流原文（大字段截断形态；事件流按 seq 原序保留，含 run.logged
+   * 与步骤精确混排）。journal 路径由 session-records 定位后传入（读侧只管给路径读内容，
+   * 同旧路径分工）；路径白名单与 oversize 预检同旧路径语义。
+   */
+  readRunEvents2(sessionId: string, runId: string, journalPath: string): WorkflowRunEventsReply {
+    if (!this.isPathAllowed(journalPath)) {
+      console.warn(`[workflow-run-events-reader] journal path rejected by allowlist (runId=${runId}): ${journalPath}`)
+      return { sessionId, runId, code: 'record_not_found', message: 'workflow journal path rejected by allowlist' }
+    }
+    let oversize = false
+    try {
+      oversize = statSync(journalPath).size > READ_PRECHECK_MAX_BYTES
+    } catch (e) {
+      if (!isEnoent(e)) throw e
+    }
+    if (oversize) {
+      console.warn(`[workflow-run-events-reader] journal oversize (runId=${runId}), skip full read: ${journalPath}`)
+      return { sessionId, runId, events: [], oversize: true }
+    }
+    let events: Workflow2Event[]
+    try {
+      events = readWorkflow2JournalFile(journalPath)
+    } catch (e) {
+      if (isEnoent(e)) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow journal not found: ${journalPath}` }
+      }
+      throw e
+    }
+    const skeleton = workflow2SkeletonOf(events)
+    return { sessionId, runId, events: events.map((event) => projectWorkflow2EventEntry(event, skeleton)) }
+  }
+
+  /**
+   * workflow2 run 静态骨架拉取（session.getWorkflowDag 后端的 workflow2 源）：读首帧
+   * scriptSource → 共享 parseCallSiteSkeleton（零否决权——parsed:false 随骨架透出，
+   * 画布降级纯运行态，不产错误臂）。reply 成功臂含 dag（骨架的兼容派生视图，老消费面
+   * 不破）与 additive `skeleton` 字段（双层画布新渲染路径的数据源——shared 类型未声明
+   * 的附加 wire 字段，消费方经 unknown + 形状守卫窄化，禁 as）。
+   */
+  readDag2(sessionId: string, runId: string, journalPath: string): WorkflowDagReply {
+    // additive wire 字段扩展（shared 类型未声明）：骨架随成功臂透出，消费方经形状守卫窄化。
+    type WorkflowDagReplyWithSkeleton = WorkflowDagReply & { skeleton?: CallSiteSkeleton }
+    if (!this.isPathAllowed(journalPath)) {
+      return { sessionId, runId, code: 'path_rejected', message: `workflow journal path rejected by allowlist: ${journalPath}` }
+    }
+    const cached = this.dag2Cache.get(runId)
+    if (cached !== undefined) {
+      this.touchDag2Cache(runId, cached)
+      const reply: WorkflowDagReplyWithSkeleton = { sessionId, runId, dag: cached.dag, skeleton: cached.skeleton }
+      return reply
+    }
+    let events: Workflow2Event[]
+    try {
+      events = readWorkflow2JournalFile(journalPath)
+    } catch (e) {
+      if (isEnoent(e)) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow journal not found: ${journalPath}` }
+      }
+      throw e
+    }
+    const source = workflow2FirstFrameSource(events)
+    if (source === undefined) {
+      return { sessionId, runId, code: 'no_script_source', message: 'run journal first frame has no frozen scriptSource' }
+    }
+    const skeleton = parseCallSiteSkeleton(source)
+    const dag = workflow2SkeletonToDag(skeleton)
+    this.setDag2Cache(runId, { dag, skeleton })
+    const reply: WorkflowDagReplyWithSkeleton = { sessionId, runId, dag, skeleton }
+    return reply
+  }
+
+  /** 骨架+兼容 dag 双缓存（同 LRU 口径；成功才缓存，parsed:false 也缓存——零否决权下解析结果确定性）。 */
+  private readonly dag2Cache = new Map<string, Workflow2DagPayload>()
+
+  private touchDag2Cache(runId: string, payload: Workflow2DagPayload): void {
+    this.dag2Cache.delete(runId)
+    this.dag2Cache.set(runId, payload)
+  }
+
+  private setDag2Cache(runId: string, payload: Workflow2DagPayload): void {
+    this.dag2Cache.set(runId, payload)
+    while (this.dag2Cache.size > WorkflowRunEventsReader.DAG_CACHE_LIMIT) {
+      const oldest = this.dag2Cache.keys().next().value
+      if (oldest === undefined) break
+      this.dag2Cache.delete(oldest)
+    }
   }
 }

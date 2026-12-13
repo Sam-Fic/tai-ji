@@ -33,6 +33,7 @@ import { getAttachmentsDir } from '@taiji/shared/paths';
 import { SubagentJournalEvent, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
 import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
 import { INITIAL_RUN_EVENT_FOLD, foldRunEventCheckpoint, type RecordCreatedEvent, type RecordEvent, type RecordSettledEvent, type WorkflowRunEvent } from '@zhushanwen/subagent-core';
+import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
 import { appendFileSync, appendFileSync as fsAppend, chmodSync, existsSync, existsSync as fsExists, mkdirSync, mkdirSync as fsMkdir, mkdtempSync, readFileSync, readFileSync as fsRead, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -965,6 +966,16 @@ function settledRecordEvent(over: Partial<RecordSettledEvent> = {}): RecordSettl
 
 function runEvent(over: Record<string, unknown>): WorkflowRunEvent {
   return { ts: 1000, ...(over as object) } as unknown as WorkflowRunEvent
+}
+
+/** [B11①] workflow2 事件（v1 信封；投影换源后的 run 域用例载体）。 */
+function wf2SeqEvent(seq: number, over: Record<string, unknown>): Workflow2RunEvent {
+  return { v: 1, ts: 1000 + seq * 100, seq, ...(over as object) } as unknown as Workflow2RunEvent
+}
+
+/** [B11①] workflow2 共享 reduce（与投影同源折叠——用例不手捏聚合形态）。 */
+function reduceWorkflow2(events: Workflow2RunEvent[]): Workflow2RunView {
+  return reduceWf2(events)
 }
 
 
@@ -2301,20 +2312,12 @@ describe('mergeEventProjection（单点合并）', () => {
 
   it('步骤视图合并（W0 输入换源）：record 派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
     const sources = initialEventProjectionSources()
-    const registered = {
-      v: 2 as const, kind: 'registered' as const, runId: 'wf-1', workflowName: 'f',
-      scriptName: 'f', slug: 'f', startedAt: 1000, recordPath: '/tmp/j',
-    }
-    sources.v2WorkflowRegistered.set('wf-1', registered)
     sources.runFolds.set(
       'wf-1',
-      foldRunEventCheckpoint(
-        [
-          runEvent({ type: 'run-created', runId: 'wf-1', workflowName: 'f', argsSummary: '', ts: 1000 }),
-          runEvent({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100 }),
-        ],
-        () => {},
-      ),
+      reduceWorkflow2([
+        wf2SeqEvent(1, { type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
+        wf2SeqEvent(2, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100 }),
+      ]),
     )
     sources.recordFolds.set('sa-1', {
       identity: createdEvent('sa-1'),
@@ -2492,10 +2495,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   it('冷启动：attach 全量读两域事件流 → 合并快照（entry 批先行喂 v2 条目）', () => {
     writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     writeFileSync(
-      join(runDir, 'wf-1.record.jsonl'),
+      join(runDir, 'wf-1.jsonl'),
       [
-        JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'f', argsSummary: '', ts: 1000 }),
-        JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100 }),
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+        JSON.stringify({ v: 1, type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050, seq: 2 }),
+        JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100, seq: 3 }),
       ].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
@@ -2515,12 +2519,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('run journal 推送增量：applyJournalReport 喂入追加帧 → [W2 D7] 单源 fold 推进 → run 派生视图到终局', async () => {
+  it('run journal 推送增量：applyJournalReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
     writeFileSync(
-      join(runDir, 'wf-1.record.jsonl'),
+      join(runDir, 'wf-1.jsonl'),
       [
-        JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'f', argsSummary: '', ts: 1000, seq: 1 }),
-        JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100, seq: 2 }),
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+        JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
       ].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
@@ -2535,11 +2539,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       expect(projection.workflows.get('wf-1')).toMatchObject({ runId: 'wf-1', status: 'running' })
 
       // 写侧落盘追加 + 推送报告喂入（event-push-channel 实时路径：报告只带事件本体，
-      // seq 水位连续 → 直接 fold，经 core fold 接续）
-      const settledFrame = { type: 'agent-settled', taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900, seq: 3 }
-      const runSettledFrame = { type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a', ts: 2000, seq: 4 }
+      // seq 水位连续 → 直接 fold，经共享 reduce 接续）
+      const settledFrame = { v: 1, type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900, seq: 3 }
+      const runSettledFrame = { v: 1, type: 'run.settled', outcome: 'done', ts: 2000, seq: 4 }
       appendFileSync(
-        join(runDir, 'wf-1.record.jsonl'),
+        join(runDir, 'wf-1.jsonl'),
         [JSON.stringify(settledFrame), JSON.stringify(runSettledFrame)].join('\n') + '\n',
       )
       expect(projection.applyJournalReport(journalReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
@@ -2838,17 +2842,24 @@ describe('events-projection-push-equivalence', () => {
     rmSync(world.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
 
-  /** run 域合法事件序列（写入序，seq 单调）：created → 2 ask → 1 settled → run settled。 */
+  /** run 域合法事件序列（写入序，seq 单调；[B11①] workflow2 9 类事件词表）：created → phase → 步骤派发/落定 → run settled。 */
   function runSequence(): SubagentJournalEvent[] {
     return [
-      { type: 'run-created', runId: 'wf-1', workflowName: 'flow', argsSummary: '', ts: 1000, seq: 1 },
-      { type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, phase: 'impl', ts: 1100, seq: 2 },
-      { type: 'agent-started', taskIndex: 1, agentName: 'w2', attempt: 1, ts: 1200, seq: 3 },
-      { type: 'agent-settled', taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900, seq: 4 },
-      { type: 'phase-settled', phase: 'impl', ts: 1950, seq: 5 },
-      { type: 'run-settled', outcome: 'done', artifactsDir: '/tmp/a', ts: 2000, seq: 6 },
+      wf2Journal(1, { type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
+      wf2Journal(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
+      wf2Journal(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
+      wf2Journal(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
+      wf2Journal(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
     ]
   }
+
+  /** workflow2 事件信封（[B11①] v1 信封 + seq + ts（缺省 = 1000 + seq*100，同 runSeqEvent 惯例））。 */
+  function wf2Journal(seq: number, over: Record<string, unknown>): SubagentJournalEvent {
+    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentJournalEvent
+  }
+
+  /** workflow2 journal 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
+  const WF2_JOURNAL_NAME = 'wf-1.jsonl'
 
   /** record 域合法事件序列（写入序）：created → bound → round-idle → settled。 */
   function recordSequence(id: string): SubagentJournalEvent[] {
@@ -2912,7 +2923,7 @@ describe('events-projection-push-equivalence', () => {
       const worldCold = makeWorld('run-cold')
       try {
         // a. 纯推送：先落盘（写侧纪律 = 先写后推），再逐帧推送
-        writeFileSync(join(worldPure.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldPure.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(worldPure)
         projection.applyEntryBatch([workflowRegisteredEntry])
         for (const event of events) {
@@ -2921,19 +2932,17 @@ describe('events-projection-push-equivalence', () => {
         const pure = projection.workflows.get('wf-1')
         projection.dispose()
 
-        writeFileSync(join(worldGap.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldGap.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const gapProjection = makeProjection(worldGap)
         gapProjection.applyEntryBatch([workflowRegisteredEntry])
-        // 冷读 1 条（帧 1 推送成功并推进偏移）后通道断：帧 2-5 丢失
+        // 冷读 1 条（帧 1 推送成功并推进偏移）后通道断：帧 2-4 丢失
         expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
         // 通道恢复：帧 5（seq 5 > 水位 1+1）触发缺口补读——从偏移读到文件尾，覆盖 2-5
         expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
-        // 帧 6 照常推送（seq 连续性已由补读恢复）
-        expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[5]!]))).toBe(true)
         const gapMixed = gapProjection.workflows.get('wf-1')
         gapProjection.dispose()
 
-        writeFileSync(join(worldCold.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldCold.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const coldProjection = makeProjection(worldCold)
         coldProjection.applyEntryBatch([workflowRegisteredEntry])
         coldProjection.attach()
@@ -2941,8 +2950,15 @@ describe('events-projection-push-equivalence', () => {
         coldProjection.dispose()
 
         expect(pure).not.toBeNull()
-        expect(gapMixed).toEqual(pure)
-        expect(cold).toEqual(pure)
+        // [B11①] stateFilePath = 投影实例的 runJournalDir 真实路径（每个 world 实例各异）
+        // ——等价性比较剥离该易变字段，其余逐字段一致。
+        const stripVolatile = (r: typeof pure): Record<string, unknown> | null | undefined => {
+          if (r === undefined || r === null) return r
+          const { stateFilePath: _drop, ...rest } = r
+          return rest
+        }
+        expect(stripVolatile(gapMixed)).toEqual(stripVolatile(pure))
+        expect(stripVolatile(cold)).toEqual(stripVolatile(pure))
         // 终态语义锚：事件 fold 定 run 终局与步骤状态（等价性比较的具体锚点）
         expect(pure).toMatchObject({ runId: 'wf-1', status: 'done', outcome: 'done' })
       } finally {
@@ -3011,8 +3027,8 @@ describe('events-projection-push-equivalence', () => {
       const events = runSequence()
       const world = makeWorld('reconnect')
       try {
-        // 活体期：推送喂入前 3 帧，pi 进程死亡（后 3 帧已落盘但推送丢失——写侧缓冲即弃）
-        writeFileSync(join(world.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        // 活体期：推送喂入前 3 帧，pi 进程死亡（后 2 帧已落盘但推送丢失——写侧缓冲即弃）
+        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const liveProjection = makeProjection(world)
         liveProjection.applyEntryBatch([workflowRegisteredEntry])
         for (const event of events.slice(0, 3)) {
@@ -3052,7 +3068,7 @@ describe('events-projection-push-equivalence', () => {
       try {
         // 磁盘有完整序列（终局事件已落盘），但推送只送达前 3 帧——run-settled 推送
         // 失败且该文件再无新事件（seq 缺口不会被后续推送暴露的场景）
-        writeFileSync(join(world.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(world)
         projection.applyEntryBatch([workflowRegisteredEntry])
         for (const event of events.slice(0, 3)) {
@@ -3110,7 +3126,7 @@ describe('events-projection-push-equivalence', () => {
       const events = runSequence()
       const world = makeWorld('final-converged')
       try {
-        writeFileSync(join(world.runDir, 'wf-1.record.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(world)
         projection.applyEntryBatch([workflowRegisteredEntry])
         for (const event of events) {
