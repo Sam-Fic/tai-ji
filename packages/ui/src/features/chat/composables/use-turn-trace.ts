@@ -108,6 +108,63 @@ function foldToLastText(units: TraceUnit[]): TraceUnit[] {
   return units.filter((unit, i) => unit.kind !== 'text' || i === lastTextIndex)
 }
 
+/**
+ * [H6/F16 巨轮前缀复用] 拍平的前缀复用包装（frontend-incremental-impl Stage 3）。
+ *
+ * 巨型单轮（实测 297 assistant 同 turn）流式期间每个 delta 帧都对全部 assistant 重建
+ * FlatBlock 包装（约 700 个/帧）——展开本体已被 core expandSegmentMemo 按消息引用缓存，
+ * 未复用的只有包装层。本工厂按 assistant 引用序列做前缀比对：前缀 assistant 引用全等
+ * ⇒ 其块集 / status / flatIndex 布局逐字段不变 ⇒ 前缀 FlatBlock 引用 100% 复用，仅重算
+ * 变化尾部并拼接（引用恒等范式，frontend-incremental design 槽位 2/3）。尾部单 assistant
+ * 的展开仍走 core flattenTurnBlocks（expandSegmentMemo 命中，不重复配对）。
+ *
+ * 正确性锚：ADR-0039 不可变替换——assistant 内容任何变化必产生新 Message 引用，引用同
+ * ⇒ 内容同；flatIndex 是前缀块数的确定函数，前缀不变则前缀 flatIndex 不变。
+ * 输入序列与上次全等时整表复用上次产物（含数组壳），下游 segments 增量切段全短路。
+ *
+ * 工厂形态（每调用者独占闭包状态，非模块级可变量）：Turn 每实例一份（useTurnTrace 内），
+ * 单测直接消费引用恒等契约（297 assistant 末条变化前缀块引用全等）。
+ */
+export interface PrefixReusingTurnFlatten {
+  /** 拍平（带前缀复用）；输入与上次引用序列全等时返回上次数组本身。 */
+  flatten(assistants: readonly Message[]): FlatBlock[]
+}
+
+export function createPrefixReusingTurnFlatten(): PrefixReusingTurnFlatten {
+  let prevAssistants: readonly Message[] = []
+  let prevGroups: FlatBlock[][] = []
+  let prevOut: FlatBlock[] = []
+  return {
+    flatten(assistants) {
+      const maxCommon = Math.min(prevAssistants.length, assistants.length)
+      let k = 0
+      while (k < maxCommon && prevAssistants[k] === assistants[k]) k += 1
+      // 输入与上次引用序列全等：整表复用（数组壳 + 全部块引用）
+      if (k === assistants.length && k === prevAssistants.length) return prevOut
+      // 前缀组原样复用；k.. 为重算尾段（组内 FlatBlock 对象新建，与全量重算逐字段等价）
+      const groups: FlatBlock[][] = prevGroups.slice(0, k)
+      let offset = 0
+      for (const g of groups) offset += g.length
+      for (let i = k; i < assistants.length; i += 1) {
+        const msg = assistants[i]
+        if (msg === undefined) break
+        const local = flattenTurnBlocks([msg])
+        const group = local.map((fb) => ({ ...fb, flatIndex: offset + fb.flatIndex }))
+        groups.push(group)
+        offset += group.length
+      }
+      prevAssistants = assistants
+      prevGroups = groups
+      const out: FlatBlock[] = []
+      for (const g of groups) {
+        for (const fb of g) out.push(fb)
+      }
+      prevOut = out
+      return out
+    },
+  }
+}
+
 function buildTraceUnits(
   blocks: FlatBlock[],
   segs: ProcessSegment[],
@@ -165,13 +222,20 @@ export function useTurnTrace(
    *   开放尾段，非尾更新只重切所在段，text 内容变化全部复用——AX1）。段 id 结构定位
    *   seg:<段首 flatIndex>，流式生长稳定。
    */
-  const flatBlocks = computed<FlatBlock[]>(() => flattenTurnBlocks(turn().assistants))
+  const flatBlocks = computed<FlatBlock[]>(() => {
+    // [H6/F16] 每 Turn 实例独占前缀复用（工厂闭包状态，非模块级）：巨轮流式期间前缀
+    // assistant 引用全等即复用前缀 FlatBlock 引用，仅尾部重算拼接（见工厂注释）。
+    return prefixFlatten.flatten(turn().assistants)
+  })
   // 每个 Turn 实例独占缓存；只持上次输入与输出，不引入定时器或时间阈值。
   let previous: ProcessSegmentDerivation | undefined
   const segments = computed<ProcessSegment[]>(() => {
     previous = deriveProcessSegmentsIncremental(flatBlocks.value, previous)
     return previous.segments
   })
+
+  // [H6/F16] 拍平前缀复用器（本 Turn 实例独占，只持上次输入与输出）
+  const prefixFlatten = createPrefixReusingTurnFlatten()
 
   /** 回合内模型切换行（规则 4c 归 notices，G9）：按到达序参与 trace 交错；bash 等其余
    *  notice 不入 trace 区（bash 维持回合末尾渲染）。 */

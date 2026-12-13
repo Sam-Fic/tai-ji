@@ -26,6 +26,7 @@ import {
   clearSubscription,
   invalidateSubscription,
   resetSubscriptionStates,
+  getSubscriptionState,
 } from '../../coordination/subscription-state'
 import type { ChatStoreInstance } from './store'
 import { historyWindowFromReply, snapshotMetaFromReply } from './truncated-window'
@@ -1099,8 +1100,25 @@ export function ensureStreamSubscription(
   chat: ChatStoreInstance,
   sessionStore: SessionStoreLike,
   deps: EnsureStreamSubDeps,
+  opts?: { includeSnapshot?: boolean },
 ): void {
-  if (streamSubscriptions.has(sid)) return
+  const includeSnapshot = opts?.includeSnapshot !== false
+  if (streamSubscriptions.has(sid)) {
+    // [E7 轻量→完整升级] 已订阅会话的完整请求且当前档位为 light（未打开会话的轻量
+    // 订阅）→ 重新走 subscribe 完成 light→full 升级（subscription-state 幂等检查对
+    // light 档位的完整请求放行，发真实 RPC 拉消息快照）；轻量请求 / 已 full / 历史
+    // 无档位条目 = no-op。events.on handler 不重复注册（streamSubscriptions 守卫）。
+    if (includeSnapshot && getSubscriptionState(sid)?.snapshotMode === 'light') {
+      const fromOrdinal = chat.getFileLogWatermark(sid)
+      const upgrade = fromOrdinal === undefined
+        ? subscribeSession(sid)
+        : subscribeSessionFromOrdinal(sid, fromOrdinal)
+      void upgrade.catch((e) =>
+        console.warn(`[useChat] subscribe upgrade failed for session ${sid}:`, e),
+      )
+    }
+    return
+  }
   // wave:renderer-subscribe：升级为 subscribe + reconcile（DM4/IF8）。
   // 在 events 订阅之外，额外调 subscribeSession 建立 MessageBus 订阅：RPC 拉 snapshot 回放历史
   // （reconcile）+ 记 lastSeenSeq（routeInbound gap 检测基线）。两者职责分工：
@@ -1109,15 +1127,23 @@ export function ensureStreamSubscription(
   // fire-and-forget（不 await）：ensureStreamSubscription 是同步函数（被 send/sendBash 等同步路径
   // 调用），不能改 async（破坏调用链签名）。subscribeSession 内部 catch 失败 console.warn，
   // 不标记 subscribed（下次可重试）。subscribe RPC 失败属连接级故障，WS 重连后重新建立。
+  // [E7] opts?.includeSnapshot === false（未打开会话轻量订阅：只订状态/生命周期帧，
+  // 不拉消息快照与 entries）透传第 4/5 参；缺省行为与历史完全一致（opts 未传保持
+  // 3 参/4 参调用，wire 字节不变）。
   const fromOrdinal = chat.getFileLogWatermark(sid)
+  const lightOpts = opts !== undefined && !includeSnapshot ? { includeSnapshot: false } : undefined
   const subscription = fromOrdinal === undefined
-    ? subscribeSession(sid)
-    : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
-      deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
-        // [filelog M2-a] 元数据归一单源（原整 reply 透传混入窗口/消息字段，快照面只认 9 个元数据字段）
-        chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
-      }),
-    )
+    ? (lightOpts !== undefined
+      ? subscribeSession(sid, undefined, undefined, lightOpts)
+      : subscribeSession(sid))
+    : (lightOpts !== undefined
+      ? subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, undefined, lightOpts)
+      : subscribeSessionFromOrdinal(sid, fromOrdinal, undefined, () =>
+        deps.chatApi.getHistory(sid, { reason: 'reconnect' }).then((reply) => {
+          // [filelog M2-a] 元数据归一单源（原整 reply 透传混入窗口/消息字段，快照面只认 9 个元数据字段）
+          chat.reconcileHistory(sid, reply.messages, historyWindowFromReply(reply), snapshotMetaFromReply(reply))
+        }),
+      ))
   void subscription.catch((e) =>
     console.warn(`[useChat] subscribe failed for session ${sid}:`, e),
   )
@@ -2050,8 +2076,10 @@ function readPartitionKeys(chat: ChatStoreInstance): Set<string> {
  *
  * 「谁被驱逐」的观测 = 驱逐前后分区 keys 差集：evictIfNeeded 是同步函数（阈值判定 +
  * 逐个删除全同步），单线程同步执行内无并发窗口，差集即被驱逐集合（含联动驱逐的派生键）。
- * 派生键（subagent:/agentcall: 前缀）无订阅簿记（ensureStreamSubscription 只以真实 sid
- * 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
+ * [缺陷 A 修复确认] 未 touch 主分区（无 sessionLastAccessed 记录）现按 lastAccessed=0
+ * 最旧候选参与淘汰——差集自动覆盖这类分区（驱逐发生 → before 有、after 无），退订与
+ * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent:/agentcall: 前缀）无订阅
+ * 簿记（ensureStreamSubscription 只以真实 sid 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
  *
  * 与 disposeSession（删除路径）的分工：disposeSession 走 clearSubscription 全清（session
  * 永久消失）；本入口走 invalidateStreamSubscription（session 仍存在，重切时订阅须可重建）。

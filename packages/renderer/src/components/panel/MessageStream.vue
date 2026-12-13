@@ -263,6 +263,7 @@ import { useConstantHeightAssert } from '@/composables/panel/useConstantHeightAs
 import { toRenderItemsIncremental, createTurnRenderCache } from '@/composables/logic/messageTurns'
 import type { TurnRenderCache } from '@/composables/logic/messageTurns'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
+import { bindTurnCacheEviction } from '@/composables/panel/use-turn-cache-eviction'
 import { useSubagentThinking } from '@/composables/panel/useSubagentThinking'
 // [w6 chat-ui-and-shell T6] chat 展示组件迁 @taiji/ui/features/chat，壳层经 ChatViewDeps inject token 注入依赖（TD3 裁决）。
 // [u4d] TruncatedHistoryBar 同源：历史预算截断顶部条。
@@ -335,6 +336,9 @@ const turnCacheState = useSessionScopedState(
   sessionId,
   () => shallowRef<TurnRenderCache>(createTurnRenderCache()),
 )
+
+// [frontend-incremental E5/缺陷 D] LRU 驱逐释放 TurnRenderCache（实现与注解见 composable）
+bindTurnCacheEviction(turnCacheState)
 
 /** 扁平消息 → 渲染项（增量版，08 §3.3.1 D-4：历史 turn 按成员消息身份复用，流式追加
  *  只重建末位 turn → 视口内历史 Turn 不被 patch；display 过滤已内化到 toRenderItems 输出层）。 */

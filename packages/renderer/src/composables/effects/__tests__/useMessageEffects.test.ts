@@ -26,6 +26,10 @@ const storeMocks = vi.hoisted(() => ({
   markSessionError: vi.fn(),
   finalizeAllStreaming: vi.fn(),
   applySubagentEntries: vi.fn(),
+  // [F9/缺陷 B 懒建门] chat.messages 分区存在性（handleSubagentEntries 门控读）
+  messagesHas: vi.fn(),
+  // [F9/缺陷 B 懒建门] drawer 查看态豁免集（getViewedVids 替身；未绑定生产装配时 = 空集）
+  viewedVids: new Set<string>(),
   markDead: vi.fn(),
   revive: vi.fn(),
   clearAllPending: vi.fn(),
@@ -52,11 +56,19 @@ vi.mock('@/stores/chat', () => ({
     markSessionError: storeMocks.markSessionError,
     finalizeAllStreaming: storeMocks.finalizeAllStreaming,
     applySubagentEntries: storeMocks.applySubagentEntries,
+    // [F9/缺陷 B] messages = shallowRef(Map<string, ShallowRef>)，pinia 解包后即 Map（门控只读 .has）
+    messages: { has: storeMocks.messagesHas },
     markRespawnPending: storeMocks.markRespawnPending,
     clearRespawnPending: storeMocks.clearRespawnPending,
     isRespawnPending: storeMocks.isRespawnPending,
     appendRespawnNotice: storeMocks.appendRespawnNotice,
   }),
+}))
+// [F9/缺陷 B 懒建门] drawer 查看态豁免源替身：本文件 node 环境无 panel/drawer 装配链，
+ // 真实 getViewedVids 恒空集——用替身分别驱动「未查看」与「查看中」两分支（装配体归
+ // agentcall-lru-linkage / chat store 注入链测）。
+vi.mock('@taiji/core/domain/drawer', () => ({
+  getViewedVids: () => storeMocks.viewedVids,
 }))
 vi.mock('@/stores/session', () => ({
   useSessionStore: () => ({ markDead: storeMocks.markDead, revive: storeMocks.revive }),
@@ -118,6 +130,9 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     storeMocks.panels = []
     storeMocks.activePanelId = 'root-panel'
     storeMocks.isRespawnPending.mockReturnValue(false)
+    // [F9/缺陷 B 懒建门] 缺省：分区不存在 + 无查看豁免（「未查看」分支为默认态）
+    storeMocks.messagesHas.mockReturnValue(false)
+    storeMocks.viewedVids = new Set()
     resetChatModuleStateForTest()
     resetSubscriptionStates()
     resetForcedExitMarks()
@@ -233,7 +248,7 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     expect(storeMocks.applyRecords).toHaveBeenCalledWith('s1', records)
   })
 
-  it('onSubagentEntries → chatStore.applySubagentEntries(virtualId, entries)（E-4：虚拟 id 经 shared 工厂三段式构造）', () => {
+  it('onSubagentEntries → chatStore.applySubagentEntries(virtualId, entries)（E-4：虚拟 id 经 shared 工厂三段式构造；分区已存在路径）', () => {
     const entries: PiEntry[] = [
       {
         type: 'message',
@@ -243,12 +258,46 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
       },
     ]
 
+    // [F9/缺陷 B 懒建门] 分区已存在（查看中关闭后再到达的帧继续灌流）→ 照常写入
+    storeMocks.messagesHas.mockReturnValue(true)
     effects.onSubagentEntries!('s-main', 'rec-9', entries)
 
     expect(storeMocks.applySubagentEntries).toHaveBeenCalledWith('subagent:s-main:rec-9', entries)
   })
 
-  it('onSubagentEntries → 并行调 monitor.recordEngineCall(sid, subagentId, model, entries)（quota-call-refresh §G2 引擎路径）', () => {
+  it('[F9/缺陷 B 懒建门] 未查看且分区不存在 → 不建分区（applySubagentEntries 0 调）', () => {
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        parentId: null,
+        timestamp: '2026-08-25T00:00:00.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '后台跑' }], timestamp: 1000 },
+      },
+    ]
+
+    // 缺省态：messages.has=false + getViewedVids 空集（beforeEach）
+    effects.onSubagentEntries!('s-main', 'rec-9', entries)
+
+    expect(storeMocks.applySubagentEntries).not.toHaveBeenCalled()
+  })
+
+  it('[F9/缺陷 B 懒建门] drawer 查看中（getViewedVids 命中 vid）→ 分区不存在也照常写入', () => {
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        parentId: null,
+        timestamp: '2026-08-25T00:00:00.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '正在查看' }], timestamp: 1000 },
+      },
+    ]
+
+    storeMocks.viewedVids = new Set(['subagent:s-main:rec-9'])
+    effects.onSubagentEntries!('s-main', 'rec-9', entries)
+
+    expect(storeMocks.applySubagentEntries).toHaveBeenCalledWith('subagent:s-main:rec-9', entries)
+  })
+
+  it('onSubagentEntries → 并行调 monitor.recordEngineCall(sid, subagentId, model, entries)（quota-call-refresh §G2 引擎路径；懒建门不影响计数）', () => {
     const entries: PiEntry[] = [
       {
         type: 'message',
@@ -258,7 +307,7 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
       },
     ]
 
-    // 带 model 的帧（孙进程自报生效模型）→ 第 3 参透传
+    // 带 model 的帧（孙进程自报生效模型）→ 第 3 参透传（分区不存在也不影响计数）
     effects.onSubagentEntries!('s-main', 'rec-9', entries, 'mockllm/mock-sub-a')
     expect(storeMocks.recordEngineCall).toHaveBeenCalledWith('s-main', 'rec-9', 'mockllm/mock-sub-a', entries)
 
@@ -316,6 +365,9 @@ describe('handleRuntimeUnavailable（T5 runtime 崩溃清理接线）', () => {
 describe('[B1 / btw-question D9③] 生产半边：onSubagentEntries 的键中段（W4a 后线 id 即 pi 真实 id，无翻译层）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // [F9/缺陷 B 懒建门] 本节锁键形态：分区已存在路径照常写入（门控行为归上方主 describe）
+    storeMocks.messagesHas.mockReturnValue(true)
+    storeMocks.viewedVids = new Set()
   })
 
   const entries: PiEntry[] = [

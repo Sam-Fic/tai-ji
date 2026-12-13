@@ -31,7 +31,13 @@ describe('prune wave2 · A2-5 file_changes 增量派发', () => {
   it('快照整表替换全量派发恰好一次；其后的确认零重派发（与记录数无关）', () => {
     const store = makeStore()
     let dispatches = 0
-    const stopWatch = watch(store.changeSetStatuses, () => { dispatches += 1 }, { flush: 'sync' })
+    const stopWatch = watch(
+      // [W3] changeSetStatuses 已迁 KeyedShallowMap：watch 源 = 键=值聚合签名 getter
+      // （任何键新增/值变化同步触发一次；同 key 同值 set 是容器 no-op，不计派发）
+      () => [...store.changeSetStatuses.keys()].map((key) => `${key}=${String(store.changeSetStatuses.get(key))}`).join(','),
+      () => { dispatches += 1 },
+      { flush: 'sync' },
+    )
     try {
       store.applySnapshot(SID, {
         // 锚点 assistant 消息：applyFileChanges 需要非空分区才能落到 changeSetStatuses
@@ -76,7 +82,13 @@ describe('prune wave2 · A2-5 file_changes 增量派发', () => {
       fileChanges: [],
     })
     let dispatches = 0
-    const stopWatch = watch(store.changeSetStatuses, () => { dispatches += 1 }, { flush: 'sync' })
+    const stopWatch = watch(
+      // [W3] changeSetStatuses 已迁 KeyedShallowMap：watch 源 = 键=值聚合签名 getter
+      // （任何键新增/值变化同步触发一次；同 key 同值 set 是容器 no-op，不计派发）
+      () => [...store.changeSetStatuses.keys()].map((key) => `${key}=${String(store.changeSetStatuses.get(key))}`).join(','),
+      () => { dispatches += 1 },
+      { flush: 'sync' },
+    )
     try {
       store.applyRecord(SID, {
         type: 'message.file_changes',

@@ -8,12 +8,12 @@
 // 依赖方向：本模块 → app-runtime（既有导出 activeSessionId / deleteSession）/ sheet-manager
 // / core transport events——app-runtime 不反向 import 本模块（消费方 SessionsScreen /
 // SessionActionsSheet / u-activity 直接 import 本模块）。
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { deriveSessionStatus, getPlatform } from '@taiji/core'
 import type { DeriveStatusChat, DerivedStatus } from '@taiji/core'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import { onGlobalType } from '@taiji/core/transport/api'
-import type { SessionSummary, Segment } from '@taiji/shared'
+import type { Message, SessionSummary, Segment } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { activeSessionId, deleteSession, sessionList } from './app-runtime'
 import { closeSheet, sheetSessionIdOf } from './sheet-manager'
@@ -288,13 +288,44 @@ export function groupSessions(
 /** 已订阅会话的摘要行文本截断上限（超出截断；display-only 预算） */
 const EXCERPT_MAX_LENGTH = 64
 
-/** 已订阅会话的摘要行文本：末条消息纯文本摘录（normalizeContent 归一 + 截断；无文本空串） */
+/**
+ * 会话 id → summary 索引（M7/C3 移动壳半边）：ChatScreen 页头 summary 由 sessionList 线性
+ * find 改 O(1) get。S（会话数 <50）量级上重建 Map 成本可忽略；派生视图（computed）非
+ * 可变容器，sessionList 变化时整体重建。
+ */
+export const sessionById = computed<Map<string, SessionSummary>>(() => {
+  const map = new Map<string, SessionSummary>()
+  for (const s of sessionList.value) map.set(s.id, s)
+  return map
+})
+
+/**
+ * 摘录缓存宿主工厂（M6）：WeakMap 键 = 末条消息引用（ADR-0039 引用恒等 ⇒ 同一末条消息
+ * 的摘录终生不变），容器收在闭包内——零新增模块级可变容器，实例间零共享。列表屏重算
+ * （config.sessions 快照 / 分组模式 / 搜索词触发）时，末条未换引用的会话全数命中缓存
+ * （零 normalizeContent 零正则压平零截断）；流式期间末条逐帧换引用但列表屏不在前台。
+ */
+function createSessionExcerptReader(): (sid: string, chat: DeriveStatusChat) => string {
+  const excerptCache = new WeakMap<Message, string>()
+  return (sid, chat) => {
+    const msgs = chat.getMessages(sid)
+    const last = msgs[msgs.length - 1]
+    if (!last) return ''
+    const cached = excerptCache.get(last)
+    if (cached !== undefined) return cached
+    const text = normalizeContent(last.content).replace(/\s+/g, ' ').trim()
+    const excerpt = text.length > EXCERPT_MAX_LENGTH ? text.slice(0, EXCERPT_MAX_LENGTH) : text
+    excerptCache.set(last, excerpt)
+    return excerpt
+  }
+}
+
+const sessionExcerptReader = createSessionExcerptReader()
+
+/** 已订阅会话的摘要行文本：末条消息纯文本摘录（normalizeContent 归一 + 截断；无文本空串）。
+ *  导出签名与语义不变（M6 仅在实现内加末条引用缓存）。 */
 export function sessionExcerptOf(sid: string, chat: DeriveStatusChat): string {
-  const msgs = chat.getMessages(sid)
-  const last = msgs[msgs.length - 1]
-  if (!last) return ''
-  const text = normalizeContent(last.content).replace(/\s+/g, ' ').trim()
-  return text.length > EXCERPT_MAX_LENGTH ? text.slice(0, EXCERPT_MAX_LENGTH) : text
+  return sessionExcerptReader(sid, chat)
 }
 
 /**

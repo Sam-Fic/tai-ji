@@ -1,20 +1,28 @@
 /**
- * heap-sample-ipc 单测（fix-renderer-crash-recovery F5 main 侧）。
+ * heap-sample-ipc 单测（fix-renderer-crash-recovery F5 main 侧 + frontend-incremental F11/Stage 3）。
  *
  * 覆盖：注册幂等 + 通道常量接线；payload 运行时校验（合法 / 非法 trigger / 非法
- * messageEntryCounts / 超上限截断拒绝）；登记链（per-webContents 最近一拍 + 最近
- * sessionId）；mainLogger 落盘字段；handler 零抛错（畸形 event 不外抛）。
- * electron mock 捕获 ipcMain.handle（logs/__tests__/renderer-log-handler.test.ts 同款形态）。
+ * messageEntryCounts / 超上限截断拒绝 / 细分计数非有限数拒绝）；登记链（per-webContents
+ * 最近一拍 + 最近 sessionId）；mainLogger 落盘字段；main 侧观测维度（workingSetSizeKB
+ * 按 renderer OS pid 匹配 + mainRssBytes/mainHeapUsedBytes + app/AppMetrics 缺席优雅省略）；
+ * handler 零抛错（畸形 event 不外抛）。
+ * electron mock 捕获 ipcMain.handle（logs/__tests__/renderer-log-handler.test.ts 同款形态；
+ * app/webContents 为被测模块的 electron 消费点，键必须存在——mock 工厂缺键的导出访问会抛）。
  * 运行：cd apps/electron/main && npx vitest run diagnostics/__tests__/heap-sample-ipc.test.ts
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const electronStubs = vi.hoisted(() => ({
   handle: vi.fn(),
+  // app.getAppMetrics / webContents.fromId：缺省无实现（返回 undefined）= 优雅缺席形态
+  getAppMetrics: vi.fn<() => unknown>(() => undefined),
+  fromId: vi.fn<(id: number) => unknown>(() => undefined),
 }))
 
 vi.mock('electron', () => ({
   ipcMain: { handle: electronStubs.handle },
+  app: { getAppMetrics: electronStubs.getAppMetrics },
+  webContents: { fromId: electronStubs.fromId },
 }))
 
 const mainLoggerStubs = vi.hoisted(() => ({
@@ -51,11 +59,15 @@ const SAMPLE = {
   messageEntryCounts: { 'sid-1': 12, 'sid-2': 3 },
 }
 
-const EVENT: { sender?: { id?: unknown } } = { sender: { id: 42 } }
+const EVENT: { sender?: { id?: unknown; getOSProcessId?: unknown } } = { sender: { id: 42 } }
 
 describe('heap-sample-ipc', () => {
   beforeEach(() => {
     electronStubs.handle.mockClear()
+    electronStubs.getAppMetrics.mockClear()
+    electronStubs.getAppMetrics.mockImplementation(() => undefined)
+    electronStubs.fromId.mockClear()
+    electronStubs.fromId.mockImplementation(() => undefined)
     for (const fn of Object.values(mainLoggerStubs)) fn.mockClear()
     _resetRendererForensicsRegistryForTest()
   })
@@ -102,5 +114,86 @@ describe('heap-sample-ipc', () => {
     for (let i = 0; i < 65; i++) counts[`sid-${i}`] = i
     expect(() => handleHeapSampleReport(EVENT, { ...SAMPLE, messageEntryCounts: counts })).not.toThrow()
     expect(mainLoggerStubs.info).not.toHaveBeenCalled()
+  })
+
+  it('细分计数 6 字段：合法在场透传落盘；任一字段非有限数整条拒收', () => {
+    const withCounts = {
+      ...SAMPLE,
+      mainPartitionCount: 2,
+      virtualPartitionCount: 5,
+      foldStateCount: 7,
+      entryStateCount: 11,
+      lruTrackedCount: 13,
+      totalMessages: 1234,
+    }
+    handleHeapSampleReport(EVENT, withCounts)
+    expect(mainLoggerStubs.info).toHaveBeenCalledTimes(1)
+    const [, meta] = mainLoggerStubs.info.mock.calls[0] as [string, Record<string, unknown>]
+    expect(meta.mainPartitionCount).toBe(2)
+    expect(meta.virtualPartitionCount).toBe(5)
+    expect(meta.foldStateCount).toBe(7)
+    expect(meta.entryStateCount).toBe(11)
+    expect(meta.lruTrackedCount).toBe(13)
+    expect(meta.totalMessages).toBe(1234)
+    // 任一字段在场但非有限数 → 整条拒收（校验语义拒收，不静默改写）
+    for (const bad of ['x', Number.NaN, Number.POSITIVE_INFINITY, null]) {
+      expect(() => handleHeapSampleReport(EVENT, { ...withCounts, totalMessages: bad })).not.toThrow()
+    }
+    expect(mainLoggerStubs.info).toHaveBeenCalledTimes(1)
+    // 缺席合法（不知道 ≠ 没打点）：不带 6 字段照常落盘
+    handleHeapSampleReport(EVENT, { ...SAMPLE })
+    expect(mainLoggerStubs.info).toHaveBeenCalledTimes(2)
+    const [, metaWithout] = mainLoggerStubs.info.mock.calls[1] as [string, Record<string, unknown>]
+    expect(metaWithout.mainPartitionCount).toBeUndefined()
+    expect(metaWithout.totalMessages).toBeUndefined()
+  })
+
+  it('workingSetSizeKB：sender.getOSProcessId 主通道按 pid 匹配 AppMetrics；main 自身内存字段在场', () => {
+    const event = { sender: { id: 42, getOSProcessId: () => 4242 } }
+    electronStubs.getAppMetrics.mockImplementation(() => [
+      { pid: 999, memory: { workingSetSize: 1111 } },
+      { pid: 4242, memory: { workingSetSize: 777 } },
+    ])
+    handleHeapSampleReport(event, SAMPLE)
+    expect(mainLoggerStubs.info).toHaveBeenCalledTimes(1)
+    const [, meta] = mainLoggerStubs.info.mock.calls[0] as [string, Record<string, unknown>]
+    expect(meta.workingSetSizeKB).toBe(777)
+    expect(typeof meta.mainRssBytes).toBe('number')
+    expect(Number.isFinite(meta.mainRssBytes)).toBe(true)
+    expect(typeof meta.mainHeapUsedBytes).toBe('number')
+    expect(Number.isFinite(meta.mainHeapUsedBytes)).toBe(true)
+  })
+
+  it('workingSetSizeKB：sender 主通道缺席时 webContents.fromId 同名读口兜底；PID 无匹配/缺席则字段省略', () => {
+    // 主通道缺席 → fromId(42) 兑底返回带 getOSProcessId 的形态
+    electronStubs.fromId.mockImplementation(() => ({ getOSProcessId: () => 5150 }))
+    electronStubs.getAppMetrics.mockImplementation(() => [{ pid: 5150, memory: { workingSetSize: 888 } }])
+    handleHeapSampleReport(EVENT, SAMPLE)
+    expect(electronStubs.fromId).toHaveBeenCalledWith(42)
+    const [, meta] = mainLoggerStubs.info.mock.calls[0] as [string, Record<string, unknown>]
+    expect(meta.workingSetSizeKB).toBe(888)
+    // PID 无匹配 → 省略
+    electronStubs.getAppMetrics.mockImplementation(() => [{ pid: 9999, memory: { workingSetSize: 1 } }])
+    const event5150 = { sender: { id: 42, getOSProcessId: () => 5150 } }
+    handleHeapSampleReport(event5150, SAMPLE)
+    const [, metaNoMatch] = mainLoggerStubs.info.mock.calls[1] as [string, Record<string, unknown>]
+    expect(metaNoMatch.workingSetSizeKB).toBeUndefined()
+    // metrics 形态异常（非数组）→ 省略且零抛错
+    electronStubs.getAppMetrics.mockImplementation(() => 'evil')
+    expect(() => handleHeapSampleReport(event5150, SAMPLE)).not.toThrow()
+    const [, metaEvil] = mainLoggerStubs.info.mock.calls[2] as [string, Record<string, unknown>]
+    expect(metaEvil.workingSetSizeKB).toBeUndefined()
+  })
+
+  it('app.getAppMetrics 抛错：零抛错、workingSetSizeKB 省略、其余落盘照常', () => {
+    electronStubs.getAppMetrics.mockImplementation(() => {
+      throw new Error('metrics boom')
+    })
+    const event = { sender: { id: 42, getOSProcessId: () => 4242 } }
+    expect(() => handleHeapSampleReport(event, SAMPLE)).not.toThrow()
+    expect(mainLoggerStubs.info).toHaveBeenCalledTimes(1)
+    const [, meta] = mainLoggerStubs.info.mock.calls[0] as [string, Record<string, unknown>]
+    expect(meta.workingSetSizeKB).toBeUndefined()
+    expect(meta.partitionCount).toBe(2)
   })
 })

@@ -462,6 +462,7 @@ export type {
   CrashJournalReason,
   CrashJournalMemPressure,
   CrashJournalSystemReport,
+  MinidumpSummary,
   CrashJournalEvent,
   CrashJournalFileRole,
   CrashJournalWriterOptions,

@@ -372,10 +372,10 @@ describe('useFileChangeInvalidation', () => {
  * - ready 触发失效且清单精确（仅该 ready 变更集的 fileChanges，非全消息重扫）
  * - 同文件二次修改（第二个 ready 含同 path）再次失效（比旧 diff 语义更准）
  * - debounce 窗口内多次 ready 只发一次 git.status RPC
- * - setGitOverlay 回写后 getDirChangeCount 反映新 overlay（W15 联动）
+ * - setGitOverlay 回写后 overlay 反映新状态（回写拦防：孤儿分桶不重建）
  * - E9-b RPC 失败降级不写 overlay；E9-c 回写落捕获 sid 分桶
  * - W19 review Fix-1：debounce 窗口内 deleteSession（分桶+分区已销毁）后 timer 到点
- *   不重建孤儿 gitOverlay/dirChangeCounts 分桶
+ *   不重建孤儿 gitOverlay 分桶
  * - 异 sid 分区替换不触发（W11 触发收敛回归）；sid 切换重置快照（切回重失效）
  *
  * mock 策略：vi.mock('@/api')（git.status）+ fake timers（300ms debounce）+ 真实
@@ -537,7 +537,7 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('overlay 回写联动 W15 预聚合：setGitOverlay 后 getDirChangeCount 反映新 overlay', async () => {
+  it('overlay 回写联动：setGitOverlay 后 overlay 反映新状态（E14：dirChangeCounts 死代码已删，回写观测改走 getGitStatus）', async () => {
     vi.useFakeTimers()
     try {
       const chatStore = useChatStore()
@@ -546,17 +546,16 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
       chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant')])
       const unwatch = watchFileChangesForInvalidation(ref('s1'), vi.fn())
       try {
-        // 回写前无计数
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(0)
+        // 回写前 overlay 为空（E14：W15 预聚合随死代码删除，回写观测改走 getGitStatus）
+        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
 
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
         await vi.advanceTimersByTimeAsync(300)
 
-        // overlay 回写 + 祖先目录预聚合（W15：随 setGitOverlay 一次构建）
+        // overlay 回写：ready 变更集的 git.status 结果全量落桶
         expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeDefined()
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(2)
-        expect(fileTreeStore.getDirChangeCount('s1', 'src/lib')).toBe(1)
+        expect(fileTreeStore.getGitStatus('s1', 'src/lib/b.ts')).toBeDefined()
       } finally {
         unwatch()
       }
@@ -670,10 +669,9 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
         chatStore.disposeSession('s1')
 
         await vi.advanceTimersByTimeAsync(300)
-        // RPC 正常发出（检查在其后），但回写被拦：孤儿 gitOverlay/dirChangeCounts 分桶不重建
+        // RPC 正常发出（检查在其后），但回写被拦：孤儿 gitOverlay 分桶不重建
         expect(mockGitStatus).toHaveBeenCalledTimes(1)
         expect(fileTreeStore.gitOverlay.has('s1')).toBe(false)
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(0)
       } finally {
         unwatch()
       }

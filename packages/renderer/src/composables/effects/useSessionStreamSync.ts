@@ -68,9 +68,11 @@ export function bindSessionStreamSync(): void {
       try {
         const { added, removed } = diffSessionList(newList ?? [], oldList ?? [])
         // added：逐个建立订阅，单个失败不阻断其余（ensureStreamSubscription 已幂等，此处 try-catch 防外部异常）
+        // E7：非当前活跃会话用轻量订阅（不含消息快照，后台会话只收增量事件）；打开会话时
+        // useSidebar SessionEntryPort 以完整请求重走 ensureStreamSubscription 完成 light→full 升级。
         for (const sid of added) {
           try {
-            ensureStreamSubscription(sid, chat, session)
+            ensureStreamSubscription(sid, chat, session, sid === session.activeId ? undefined : { includeSnapshot: false })
           // eslint-disable-next-line taste/no-silent-catch -- 单 session 订阅失败不阻断其余，warn 记录便于诊断
           } catch (e) {
             console.warn('[session-stream-sync] ensureStreamSubscription failed for sid=' + sid, e)

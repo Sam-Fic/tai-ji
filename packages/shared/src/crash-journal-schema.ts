@@ -149,6 +149,30 @@ export interface CrashJournalSystemReport {
 }
 
 /**
+ * minidump 自动归因摘要（frontend-incremental F11/Stage 3 启动回填）：main 启动时扫描
+ * crash-dumps/pending 下新增 .dmp 的 Crashpad 注解（ptype / pid / v8-oom-location /
+ * v8-oom-stack），回填到 crashes/main.jsonl 的 crash 行。解析失败只 warn 不阻断启动。
+ *
+ * 字段全可空（「不知道 ≠ 没打点」）：注解缺席 / 解析失败各自省略，仅有 file 的摘要
+ * 也是合法事件——回填行存在的意义是把「这个 dump 是谁、为何崩」从人工开二进制提为
+ * 条目清单可读行。
+ *
+ * type 别名（非 interface）：单实现纯数据形态，避免 oe-assert 单实现接口筛查。
+ */
+export type MinidumpSummary = {
+  /** .dmp 文件名（pending 目录内文件名，不含路径——目录由 crashDumps 配置动态推导）。 */
+  file: string
+  /** Crashpad ptype 注解（进程类型：renderer / browser / gpu-process…）；注解缺席省略。 */
+  ptype?: string
+  /** 崩溃进程 OS pid（Crashpad pid 注解）；缺席 / 非正整数省略。 */
+  pid?: number
+  /** Blink V8 OOM handler 写入的崩点描述（v8-oom-location crash key）；缺席省略。 */
+  v8OomLocation?: string
+  /** v8-oom-stack 注解头部截断（≤240 字符，栈摘要取证，完整栈在 dump 本体）；缺席省略。 */
+  v8OomStackHead?: string
+}
+
+/**
  * 条目清单事件（schema JSON 块字段集，14 个顶层字段全部可缺省可 null）+ 登记的扩展字段。
  * JSONL 每行一个本对象；字段语义见设计 D1 schema JSON 块与写入点矩阵。
  *
@@ -221,6 +245,13 @@ export interface CrashJournalEvent {
   systemReport?: CrashJournalSystemReport | null
   /** [renderer crash] 崩溃前最近一拍 renderer 堆采样（diagnostics:heap-sample 事件边界采样）；从未上报 null。 */
   lastHeapSample?: RendererHeapSample | null
+  /**
+   * [crash] minidump 自动归因摘要（启动回填 minidump-backfill.ts：扫描
+   * crash-dumps/pending 新增 .dmp 的 Crashpad 注解，幂等跳过已回填文件）。字段缺席 =
+   * 对应注解未采到；仅 file 的摘要（注解全部缺席）也是合法行——dump 本体仍是归因
+   * 权威，摘要行把「这是谁」提为条目清单可读。
+   */
+  minidumpSummary?: MinidumpSummary | null
 }
 
 /** 条目清单文件角色：main writer 写 main.jsonl，runtime writer 写 runtime.jsonl（D1 双文件）。 */

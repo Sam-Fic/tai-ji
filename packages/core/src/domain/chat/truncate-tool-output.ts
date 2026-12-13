@@ -226,33 +226,50 @@ export function truncateToolOutputBatch(messages: Message[]): Message[] {
 }
 
 /**
- * 批量截断 + 已生成派生视图产物缓存（subagent 基线派生视图专用，applySubagentEntries §6.1）。
+ * 单条消息 4KB 截断 WeakMap 缓存读/写（frontend-incremental E3，主会话投影 / C1 冷路径共用）。
+ *
+ * cache 命中直接复用上次截断产物——引用恒等 ⇒ 内容恒等 ⇒ 截断结果恒等（ADR-0039
+ * 消息不可变替换 + truncateToolOutput 纯函数，构造性成立），跳过重复 encode；
+ * 未命中走 truncateToolOutput 并记账产物。**无截断时直接缓存 msg -> msg 原引用**
+ * （truncateToolOutput 对无需截断的消息恒返回入参原引用，本函数不额外克隆）——
+ * 历史 toolOutput 不变的消息在后续每帧重投影中 100% 保持引用恒等，既免重复 encode
+ * 又不产生每帧浅拷贝分配。
+ *
+ * cache 实例由调用方持有（store factory 级 WeakMap，与 subagentProjectedCache 同构）。
+ * **前置条件**同 truncateToolOutputBatchCached：输入消息不可变替换（同引用必同内容）。
+ */
+export function truncateToolOutputCached(msg: Message, cache: WeakMap<Message, Message>): Message {
+  const cached = cache.get(msg)
+  if (cached !== undefined) return cached
+  const truncated = truncateToolOutput(msg)
+  cache.set(msg, truncated)
+  return truncated
+}
+
+/**
+ * 批量截断 + 已生成派生视图产物缓存（subagent 基线派生视图专用，applySubagentEntries §6.1；
+ * frontend-incremental 后主会话分层投影与 C1 冷路径共用同款）。
  *
  * cache 命中的消息直接复用上次派生视图产物——引用恒等 ⇒ 内容恒等 ⇒ 截断结果恒等
  * （ADR-0039 消息不可变替换 + 本模块纯函数，构造性成立），跳过重判定的重复 encode；
- * 未命中消息走 truncateToolOutput 并记账产物。消除 subagent 活跃期间每帧生成派生视图对分区
+ * 未命中消息走 truncateToolOutputCached 并记账产物。消除 subagent 活跃期间每帧生成派生视图对分区
  * 全部历史消息 toolCall 原文（reducer 累积态另有 64KB 条目级截断
  * ENTRY_TOOL_OUTPUT_MAX_BYTES，见 apply-entry-utils.ts；本函数 4KB 是渲染派生视图层，
  * 两层级正交）的重复 encode。
  *
- * 输出形态对齐调用方既有链路 `truncateToolOutputBatch(messages.map((m) => ({ ...m })))`：
- * 恒返回新数组；未命中消息 = 浅拷贝经 truncateToolOutput 判定（截断换新 toolCalls 数组，
- * 无截断返回浅拷贝）；命中消息 = 上次产物原引用（逐值恒等于重跑判定——重跑幂等收敛到
- * 首次截断结果，复用产物只是免掉重跑 encode）。cache 只记账「输入引用 → 产物」（WeakMap
- * 弱引用，消息对象随分区销毁 GC 后条目自动回收，无需清理挂点；重进分区 reducer 重建的
- * 新对象不命中，照常判定）。**注意截断产物不回写输入源**（reducer state.messages 保持
- * 全量原文权威镜像），产物只用于派生视图输出复用。
+ * 输出形态：恒返回新数组；**无需截断的消息（含无 toolCalls 消息）直接返回原引用**
+ * （frontend-incremental E17 修订：去除既有链路的 `{ ...m }` 无条件浅拷贝——引用恒等
+ * 链路下游 TurnRenderCache / streamViewItems / virtua ListItem 的恒等短路才能成立），
+ * 需截断消息 = truncateToolOutput 产物新引用；命中消息 = 上次产物原引用（逐值恒等于
+ * 重跑判定——重跑幂等收敛到首次截断结果，复用产物只是免掉重跑 encode）。cache 只记账
+ * 「输入引用 → 产物」（WeakMap 弱引用，消息对象随分区销毁 GC 后条目自动回收，无需清理
+ * 挂点；重进分区 reducer 重建的新对象不命中，照常判定）。**注意截断产物不回写输入源**
+ * （reducer state.messages 保持全量原文权威镜像），产物只用于派生视图输出复用。
  *
  * **前置条件**：messages 来自同一权威累积源且不可变替换（reducer state.messages——
  * 引用复用即内容复用）。不满足时（入参可能被 mutate / 跨源复用同引用异内容）用
  * truncateToolOutputBatch。
  */
 export function truncateToolOutputBatchCached(messages: Message[], cache: WeakMap<Message, Message>): Message[] {
-  return messages.map((m) => {
-    const cached = cache.get(m)
-    if (cached !== undefined) return cached
-    const truncated = truncateToolOutput({ ...m })
-    cache.set(m, truncated)
-    return truncated
-  })
+  return messages.map((m) => truncateToolOutputCached(m, cache))
 }

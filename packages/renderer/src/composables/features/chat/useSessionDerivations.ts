@@ -62,12 +62,12 @@ export function useSessionDerivations() {
   function derivedStatus(id: string): ComputedRef<DerivedStatus> {
     let c = statusCache.get(id)
     if (!c) {
-      // [W10 KNOWN-LIMIT] session.list.find 是 O(n)，侧栏 N 个 session 各调一次 derivedStatus
-      // 致整体 O(n²)。session.list 规模通常 <50（用户活跃 session 数有限，LRU 上限 8），
-      // O(n²) 可接受，不做 index Map 优化（避免引入额外维护成本）。若未来 session 规模增长，
-      // 可改用 Map<id, status> 索引（session store 内维护）降至 O(n)。
       c = computed(() => {
-        const meta = session.list.find((s) => s.id === id)?.status
+        // [frontend-incremental C3] O(1) 索引查找：session store 的 sessionById（E9，groups 派生的
+        // id→SessionSummary 只读索引）。侧栏 S 个会话各建一个 derivedStatus computed，线性扫描
+        // 合计 O(S²)，索引查找合计 O(S)。sessionById 是 groups 纯派生视图，响应式依赖与线性
+        // 扫描等价（groups 引用替换即失效重算）。
+        const meta = session.sessionById.get(id)?.status
         // hasBackgroundWork：主 turn 已结束但有 background subagent/workflow 仍在跑 → working 态。
         // 必须在 computed 体内读（建立对 recordsBySession 的响应式依赖，records 变化自动重算）。
         const hasBackgroundWork = hasSessionBackgroundWork(id)

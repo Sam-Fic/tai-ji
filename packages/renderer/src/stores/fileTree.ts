@@ -12,8 +12,13 @@
  * [display-containers W3 §7.1] 展示链两个全局点一并 per-session 化：selectedPaths（选中态，
  * 消除跨会话串线）与 detailTabs（detail 多文件 tab 分区，切回恢复文件详情）——见下方各字段注释。
  *
- * [W15/D-7.1] dirChangeCounts 是 gitOverlay 的预聚合派生（sid → dirPath → count，随 setGitOverlay
- * 一次构建）——非独立权威源，getDirChangeCount 行级读取 O(1)。
+ * [frontend-incremental C2/E15] per-session 分区 Map 全部 keyed 写（响应式 Map 的 keyed
+ * set/delete 只触发本 sid key，零整 Map 替换）——会话 A 展开目录/刷新 tree/更新 gitOverlay
+ * 时会话 B 的派生 computed 重算 0 次。
+ *
+ * [frontend-incremental E5/缺陷 D] LRU 驱逐联动：registerSessionEviction 释放可重建分桶
+ * （tree + 只读 detailTabs 内容缓存）；expandedPaths/selectedPaths/nodeStates/gitOverlay
+ * 是廉价 UI 状态，驱逐保留（与 deleteSession 的 clearSession 全量释放区分）。
  *
  * [W28/D-7.2] projectVisibleRows 是唯一「树 → 可见行」派生视图生成点（纯函数，SSOT 仍是 tree）：
  * FileView 用 computed 包裹它，FileTreeRow 改纯行组件收 VisibleRow——树形递归渲染改为
@@ -27,6 +32,7 @@
  */
 import { ref, reactive, type Ref } from 'vue'
 import { defineStore } from 'pinia'
+import { registerSessionEviction } from '@taiji/core'
 import type { FileNode, GitFileStatus } from '@taiji/shared'
 import { findNodeByPath, nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
 import { detectFileKind, type FileKind } from '@/composables/logic/file-type'
@@ -199,8 +205,8 @@ export function visibleRowKey(row: VisibleRow): string {
  * 展开/折叠/过滤/overlay 变化各触发一次全量重新派生（O(可见行)，懒加载下是「已加载」子集）。
  * [W28 审查 Fix-2] gitOverlay 走 per-session getter 传参（与 getExpanded
  * 同款分桶）：computed 只追踪本 sid 分桶 key，异 sid overlay 回写（split mode 多面板
- * git.status）不触发本 sid 重新派生——依赖 store 侧 setGitOverlay/rebuildDirChangeCounts
- * 用响应式 Map 的 keyed set（不再整体替换外层 ref）。
+ * git.status）不触发本 sid 重新派生——依赖 store 侧 setGitOverlay 用响应式 Map 的 keyed
+ * set（零整 Map 替换，C2/E15）。
  *
  * @param getTree 取 session 树（computed 内读 store.getTree 触发响应式）
  * @param getExpanded 取 session 展开态 Set
@@ -324,14 +330,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   /** git 标注 overlay（D-012 树/标注分离 + D-021 per-session）：sessionId → path → GitFileStatus */
   const gitOverlay: Ref<SessionPathMap<GitFileStatus>> = ref(new Map())
   /**
-   * [W15/D-7.1] 目录改动数预聚合：sessionId → dirPath → count。
-   * 随 setGitOverlay 一次 O(n) 构建（n=改动文件数），行级读取 O(1)——
-   * 消除旧 getDirChangeCount 的 per-directory-row O(n) 前缀扫描（D 个目录行 × N 个改动文件 = O(D×N)）。
-   * [2026-10-10 徽标退役] 目录徽标已按 demo 改向改显可见子项数（VisibleRow.childCount），
-   * 本预聚合机制暂无 UI 消费方（机制去留待登记裁决）。
-   */
-  const dirChangeCounts: Ref<Map<string, Map<string, number>>> = ref(new Map())
-  /**
    * [2026-10-15 退役] showIgnored 开关已随「文件树全量显示」裁决删除：ignored 节点始终
    * 显示，跟踪态改由文件名颜色区分（FileTreeRow fnameColorClass）。
    */
@@ -381,49 +379,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     return gitOverlay.value.get(sessionId)
   }
 
-  /**
-   * [W28 审查 Fix-2] 取 session 的目录改动数预聚合分桶（无则 undefined）。
-   * 同 getGitOverlay 的细粒度分桶语义。
-   */
-  function getDirChangeCounts(sessionId: string): Map<string, number> | undefined {
-    return dirChangeCounts.value.get(sessionId)
-  }
-
-  /**
-   * [W15/D-7.1] 预聚合目录改动数——随 setGitOverlay 一次 O(n) 构建（n=改动文件数）。
-   * 语义与旧 per-row 前缀扫描（path.startsWith(`${dirPath}/`)) 等价：
-   * 对每个改动文件 path 'a/b/c.ts'，其所有非空祖先目录（'a'、'a/b'）计数 +1；
-   * 根目录（dirPath=''，旧算法 prefix='/' 不匹配相对路径）不计数。
-   * [W28 审查 Fix-2] 用响应式 Map 的 keyed set（不整体替换外层 ref）——派生视图 computed
-   * 只追踪本 sid 分桶 key，异 sid 更新不触发重新派生（E7-a 细粒度分桶的前提）。
-   */
-  function rebuildDirChangeCounts(sessionId: string): void {
-    const overlay = gitOverlay.value.get(sessionId)
-    const counts = new Map<string, number>()
-    if (overlay) {
-      for (const path of overlay.keys()) {
-        let idx = path.indexOf('/')
-        while (idx !== -1) {
-          const dir = path.slice(0, idx)
-          // 空 dir（path 以 '/' 开头）防御性跳过，保持与旧前缀语义一致
-          if (dir) counts.set(dir, (counts.get(dir) ?? 0) + 1)
-          idx = path.indexOf('/', idx + 1)
-        }
-      }
-    }
-    // keyed set：仅本 sid 的响应式触发（dirChangeCounts 是 ref(新 Map()) 深响应式代理）
-    dirChangeCounts.value.set(sessionId, counts)
-  }
-
-  /**
-   * [W2/W15] 统计目录子树内改动文件数（用于目录行的改动数徽章）。
-   * [W15/D-7.1] 改读预聚合 Map（O(1)）——精确前缀语义（'src/'，兄弟目录 'src-other/' 不误算）
-   * 由 rebuildDirChangeCounts 的祖先目录派生保证。空 overlay / session 不存在 → 0。
-   */
-  function getDirChangeCount(sessionId: string, dirPath: string): number {
-    return dirChangeCounts.value.get(sessionId)?.get(dirPath) ?? 0
-  }
-
   /** 当前选中文件节点（per-session 查找：selectedPaths 按 session 分桶，tree 同步分桶） */
   function getCurrentFile(sessionId: string): FileNode | null {
     const path = selectedPaths.value.get(sessionId)
@@ -471,11 +426,9 @@ export const useFileTreeStore = defineStore('fileTree', () => {
 
   // ── Actions ──
 
-  /** 设置 session 的文件树（首加载或刷新） */
+  /** 设置 session 的文件树（首加载或刷新；keyed set 只触发本 sid 读者，C2/E15） */
   function setTree(sessionId: string, nodes: FileNode[]): void {
     tree.value.set(sessionId, nodes)
-    // 触发响应式（Map.set 不自动触发，需重新赋值或用 reactive——这里用 new Map 替换触发）
-    tree.value = new Map(tree.value)
   }
 
   /**
@@ -494,14 +447,11 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     state: NodeState,
     children?: FileNode[],
   ): void {
-    // 1. 更新 nodeStates（per-session 分桶）
-    let sessionStates = nodeStates.value.get(sessionId)
-    if (!sessionStates) {
-      sessionStates = new Map()
-      nodeStates.value.set(sessionId, sessionStates)
+    // 1. 更新 nodeStates（per-session 分桶；keyed set 只触发本 sid 读者，C2/E15）
+    if (!nodeStates.value.has(sessionId)) {
+      nodeStates.value.set(sessionId, new Map())
     }
-    sessionStates.set(path, state)
-    nodeStates.value = new Map(nodeStates.value)
+    nodeStates.value.get(sessionId)!.set(path, state)
 
     // 2. loaded 态时 merge children 进 tree（原子同 step，消除双源不一致）
     if (state.status === 'loaded' && children) {
@@ -516,33 +466,28 @@ export const useFileTreeStore = defineStore('fileTree', () => {
   function mergeChildren(sessionId: string, path: string, children: FileNode[]): void {
     if (path === '') {
       tree.value.set(sessionId, children)
-      tree.value = new Map(tree.value)
       return
     }
     const nodes = tree.value.get(sessionId)
     if (!nodes) return
     const target = findNodeByPath(nodes, path)
     if (target && target.type === 'dir') {
+      // 深响应式树内的属性赋值：仅触发本 sid 树内该节点的读者（C2/E15 零整表替换）
       target.children = children
-      tree.value = new Map(tree.value) // 触发响应式
     }
   }
 
-  /** 记录展开路径（D-019 rehydrate） */
+  /** 记录展开路径（D-019 rehydrate；keyed set 只触发本 sid 读者，C2/E15） */
   function addExpanded(sessionId: string, path: string): void {
-    let set = expandedPaths.value.get(sessionId)
-    if (!set) {
-      set = new Set()
-      expandedPaths.value.set(sessionId, set)
+    if (!expandedPaths.value.has(sessionId)) {
+      expandedPaths.value.set(sessionId, new Set())
     }
-    set.add(path)
-    expandedPaths.value = new Map(expandedPaths.value)
+    expandedPaths.value.get(sessionId)!.add(path)
   }
 
   /** 移除展开路径（折叠） */
   function removeExpanded(sessionId: string, path: string): void {
     expandedPaths.value.get(sessionId)?.delete(path)
-    expandedPaths.value = new Map(expandedPaths.value)
   }
 
   /**
@@ -563,11 +508,9 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     if (!sessionId) return
     if (path === null) {
       selectedPaths.value.delete(sessionId)
-      selectedPaths.value = new Map(selectedPaths.value)
       return
     }
     selectedPaths.value.set(sessionId, path)
-    selectedPaths.value = new Map(selectedPaths.value)
     openDetailTab(sessionId, path)
   }
 
@@ -618,7 +561,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     }
     if (getSelectedPath(sessionId) === path) {
       selectedPaths.value.delete(sessionId)
-      selectedPaths.value = new Map(selectedPaths.value)
     }
   }
 
@@ -638,12 +580,10 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     for (const s of statuses) {
       map.set(s.path, s)
     }
-    // [W28 审查 Fix-2] keyed set 替代整体替换外层 ref：gitOverlay 是 ref(深响应式 Map)，
-    // set(sid) 只触发本 sid key 的追踪者——派生视图 computed（经 getGitOverlay(sid) 读本分桶）
-    // 不被异 sid 回写触发（split mode 多面板 git.status 互不干扰，E7-a 细粒度分桶前提）。
+    // [W28 审查 Fix-2] keyed set 替代整体替换外层 ref：set(sid) 只触发本 sid key 的追踪者——
+    // 派生视图 computed（经 getGitOverlay(sid) 读本分桶）不被异 sid 回写触发（split mode
+    // 多面板 git.status 互不干扰，E7-a 细粒度分桶前提；C2/E15 零整表替换）。
     gitOverlay.value.set(sessionId, map)
-    // [W15/D-7.1] 同步预聚合目录改动数（后续 loadTree 之外的 setGitOverlay 调用点天然携带新计数）
-    rebuildDirChangeCounts(sessionId)
   }
 
   /** 设置过滤关键词（#4） */
@@ -665,25 +605,32 @@ export const useFileTreeStore = defineStore('fileTree', () => {
         sessionStates.set(p, { status: 'invalidated' })
       }
     }
-    nodeStates.value = new Map(nodeStates.value)
   }
 
-  /** 清理 session 的所有状态（session 删除时；detail tab 实例含大 diff 内容，随分区精确释放） */
+  /**
+   * [E5/缺陷 D] LRU 驱逐释放可重建分桶（triggerSessionEvictions 逐主 sid 调）：
+   * tree（可重拉重建）+ detailTabs（只读文件内容缓存，重开重拉）随驱逐释放；
+   * expandedPaths/selectedPaths/nodeStates/gitOverlay 是廉价 UI/元状态，驱逐保留
+   * （用户切回时展开态/选中态不丢；树重拉后 nodeStates 根节点随 loadTree 重置）。
+   * 与 clearSession（deleteSession 永久销毁全量释放）分层。
+   *
+   * 注册在 store setup 内：Pinia setup 每 Pinia 实例只跑一次，生产无重复注册；
+   * 测试/HMR 反复建实例会向模块级 registry 塞废弃闭包，$unregisterEviction 供卸载
+   * Pinia 时反注册（与 turn-expansion $unregisterCleanup 同款，ADR-0049 cleanup 机制对称）。
+   */
+  let unregisterEviction: (() => void) | null = registerSessionEviction((sid) => {
+    tree.value.delete(sid)
+    detailTabs.value.delete(sid)
+  })
+
+  /** 清理 session 的所有状态（session 删除时；keyed delete 只通知本 sid 读者，detail tab 实例含大 diff 内容随分区精确释放） */
   function clearSession(sessionId: string): void {
     tree.value.delete(sessionId)
     expandedPaths.value.delete(sessionId)
     nodeStates.value.delete(sessionId)
     gitOverlay.value.delete(sessionId)
-    dirChangeCounts.value.delete(sessionId)
     selectedPaths.value.delete(sessionId)
     detailTabs.value.delete(sessionId)
-    tree.value = new Map(tree.value)
-    expandedPaths.value = new Map(expandedPaths.value)
-    nodeStates.value = new Map(nodeStates.value)
-    gitOverlay.value = new Map(gitOverlay.value)
-    dirChangeCounts.value = new Map(dirChangeCounts.value)
-    selectedPaths.value = new Map(selectedPaths.value)
-    detailTabs.value = new Map(detailTabs.value)
   }
 
   return {
@@ -692,8 +639,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     expandedPaths,
     nodeStates,
     gitOverlay,
-    // [W28/D-7.2] dirChangeCounts 暴露（派生视图 computed 的依赖源；9 文档「派生函数 + dirChangeCounts 暴露」）
-    dirChangeCounts,
     selectedPaths,
     detailTabs,
     filterText,
@@ -708,8 +653,6 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     getNodeState,
     getGitStatus,
     getGitOverlay,
-    getDirChangeCounts,
-    getDirChangeCount,
     // actions
     setTree,
     setNodeState,
@@ -725,5 +668,10 @@ export const useFileTreeStore = defineStore('fileTree', () => {
     setFilter,
     invalidate,
     clearSession,
+    /** 反注册驱逐回调（测试/HMR/卸载 Pinia 实例时调，避免模块级 registry 累积废弃闭包） */
+    $unregisterEviction: () => {
+      unregisterEviction?.()
+      unregisterEviction = null
+    },
   }
 })

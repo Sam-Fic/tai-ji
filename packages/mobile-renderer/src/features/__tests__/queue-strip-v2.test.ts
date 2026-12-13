@@ -22,7 +22,7 @@
 // 生产分支守卫逃逸」再度发生（P2-3 教训）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
-import { getDeliveryProjectionRef, resetChatModuleStateForTest } from '@taiji/core'
+import { replaceDeliveryProjection, resetChatModuleStateForTest } from '@taiji/core'
 import type { DeliveryFrameEntry } from '@taiji/core'
 import QueueSheet from '../QueueSheet.vue'
 // r2-s2 G7 两层形态：QueueStrip = 摘要条，动作编排全部在 QueueSheet——本文件宿主 = 生产
@@ -53,12 +53,9 @@ function entry(
   return { clientUuid, preview, state, lane, ...(intent !== undefined ? { intent } : {}) }
 }
 
-/** 写 core 派生视图（state topic last-value 语义：每帧整体替换） */
+/** 写 core 派生视图（state topic last-value 语义：每帧整体替换；W3 迁移后写口 = 单键 replace） */
 function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  const ref = getDeliveryProjectionRef()
-  const next = new Map(ref.value)
-  next.set(sid, entries)
-  ref.value = next
+  replaceDeliveryProjection(sid, entries)
 }
 
 async function mountSheet(sessionId = SID) {

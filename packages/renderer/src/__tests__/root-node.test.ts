@@ -710,12 +710,13 @@ describe('FG5 chat store 块类型扩展', () => {
     expect(store.getMessages('s1')).toHaveLength(2)
   })
 
-  it('hydrate 深拷贝：外部突变不污染 store', () => {
+  it('hydrate 引用透传：分区消息与传入历史引用恒等（H1/C1 无冗余克隆）', () => {
     const store = useChatStore()
     const history = [userMsg('u1', '原内容')]
     store.hydrate('s1', history)
-    history[0].content = '改了'
-    expect(store.getMessages('s1')[0].content).toBe('原内容')
+    // 消息对象引用透传（缓存截断未改写）：切换/重入时历史消息引用不变，virtua 行级复用成立。
+    // 生产侧所有消息变更是 copy-on-write 新对象（reducer 契约），不存在原地 mutate 形态。
+    expect(store.getMessages('s1')[0]).toBe(history[0])
   })
 
   it('applyMessageEvent 处理 thinking 块（start + delta）', () => {

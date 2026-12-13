@@ -202,15 +202,21 @@ describe("lru", () => {
       expect(messages.value.has(virtual)).toBe(false) // 虚拟 key 联动驱逐
     })
 
-    it('无访问记录（未 touchLru）的 session 不参与驱逐候选', () => {
-      // s_no_record 在 messages 但没 touchLru → 不算候选，不会被驱逐，也不占阈值名额
+    it('无访问记录（未 touchLru）的 session 按最旧候选参与淘汰（缺陷 A 修复）', () => {
+      // [frontend-incremental 缺陷 A] 未 touch 分区不再逃逸阈值：无记录 = lastAccessed 0
+      // = 最旧候选，升序排序后恒排淘汰区首位（旧形态 skip 让「写入但从未 touch」的分区
+      // 永久驻留）。9 个候选 > 阈值 8 → 驱逐恰好 1 个 = 未 touch 的最旧分区。
       const sids = Array.from({ length: LRU_MAX_SESSIONS }, (_, i) => `s${i}`)
       sids.forEach(touchLru)
       sids.push('s_no_record') // 有 messages 无 access 记录
       const { deps, messages } = makeDeps(sids)
       evictIfNeeded(deps)
-      // 未记录的不被驱逐（无法判断新旧）
-      expect(messages.value.has('s_no_record')).toBe(true)
+      // 未记录的按最旧候选被驱逐（升序 0 最小）；已 touch 的保留
+      expect(messages.value.has('s_no_record')).toBe(false)
+      for (const sid of sids) {
+        if (sid === 's_no_record') continue
+        expect(messages.value.has(sid)).toBe(true)
+      }
     })
   })
 
@@ -334,19 +340,22 @@ describe("lru", () => {
   })
 
   describe('disposeLruEntry', () => {
-    it('清理指定 session 的访问记录（不影响 messages）', () => {
+    it('清理指定 session 的访问记录（不影响 messages 本体）', () => {
       touchLru('s1')
       disposeLruEntry('s1')
       // disposeLruEntry 只清 sessionLastAccessed，不动 messages（messages 由 store 管）
-      // 验证方式：s1 清掉后，后续 evictIfNeeded 不再把它当候选
+      expect(_lruSizeForTest()).toBe(0)
+      // [缺陷 A 修复后] 记录已清 = lastAccessed 0 = 最旧候选：后续阈值驱逐会把它逐掉
+      //（「不影响 messages」的语义边界 = 本函数自身不做删除，驱逐是 evictIfNeeded 的决策）
       const messages: ShallowRef<Map<string, unknown>> = shallowRef(new Map<string, unknown>([['s1', {}], ...Array.from({ length: LRU_MAX_SESSIONS }, (_, i) => [`f${i}`, {}] as [string, unknown])]))
       const hydrated = shallowRef(new Set<string>())
       // 其他 session 都 touch，s1 已 dispose 无记录
       for (let i = 0; i < LRU_MAX_SESSIONS; i++) touchLru(`f${i}`)
       const deps = makeLruEvictDeps(messages, hydrated, () => false, () => {}, () => {})
       evictIfNeeded(deps)
-      // s1 无记录不被驱逐（dispose 已清）
-      expect(messages.value.has('s1')).toBe(true)
+      // 9 候选 > 8：s1（无记录 = 0 最旧）被驱逐
+      expect(messages.value.has('s1')).toBe(false)
+      for (let i = 0; i < LRU_MAX_SESSIONS; i++) expect(messages.value.has(`f${i}`)).toBe(true)
     })
   })
 

@@ -4,6 +4,7 @@
 // 与 setup 块共享模块作用域。
 import { createTurnRenderCache } from '@taiji/core/domain/chat'
 import type { RenderItem, TurnRenderCache } from '@taiji/core/domain/chat'
+import { registerSessionCleanup, registerSessionEviction } from '@taiji/core/foundation/use-session-scoped-state'
 
 /**
  * per-session TurnRenderCache 分区注册表（W1-G5 M1）。
@@ -39,6 +40,25 @@ export function createTurnCacheRegistry(): TurnCacheRegistry {
     clear(): void {
       caches.clear()
     },
+  }
+}
+
+/**
+ * TurnRenderCache 生命周期守卫绑定（W1-G5 M1 + E5）：cleanup（deleteSession 永久销毁）与
+ * eviction（LRU 驻留边界回收，triggerSessionEvictions 逐主 sid 触发）双触发源同动作
+ * drop——缓存纯可重建，下次 get 惰性重建。返回合并反注册（卸载时一并撤离）。
+ */
+export function bindTurnCacheLifecycleGuards(turnCaches: TurnCacheRegistry): () => void {
+  const unregisters = [
+    registerSessionCleanup((sid) => {
+      turnCaches.drop(sid)
+    }),
+    registerSessionEviction((sid) => {
+      turnCaches.drop(sid)
+    }),
+  ]
+  return () => {
+    for (const unregister of unregisters) unregister()
   }
 }
 
@@ -91,7 +111,6 @@ import { Virtualizer, type VirtualizerHandle } from 'virtua/vue'
 import { ChatViewDepsKey, TruncatedHistoryBar, Turn, SystemNotice, BashOutputBlock } from '@taiji/ui'
 import type { ChatViewDeps } from '@taiji/ui'
 import { renderKey, toRenderItemsIncremental } from '@taiji/core/domain/chat'
-import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
 import { renderMarkdownSegments } from '@taiji/ui/features/chat/markdown'
 import {
   createIncrementalRenderCache,
@@ -112,13 +131,9 @@ const { t } = useI18n()
 
 const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
 const changesetEnv = createChangesetMarkdownEnv(messages)
-// [W1-G5 M1] per-session TurnRenderCache 分区（组件实例级 Map——census 门禁锁定
-// useSessionScopedState 调用点清单，mobile-renderer 刻意不调用；生命周期契约 =
-// registerSessionCleanup 联动 + 卸载全清，工厂实现见文件首普通 <script> 块）。
+// [W1-G5 M1 + E5] per-session TurnRenderCache 分区（工厂与双守卫绑定实现见首普通块）
 const turnCaches = createTurnCacheRegistry()
-const unregisterTurnCacheCleanup = registerSessionCleanup((sid) => {
-  turnCaches.drop(sid)
-})
+const unregisterTurnCacheGuards = bindTurnCacheLifecycleGuards(turnCaches)
 
 // [W1-G5 M1] 增量分组（core D-4）：流式 delta 只重建末位 turn，历史 MessageTurn 引用恒等
 // 复用（Turn props 不再每帧换新引用）。第 4 参 turnInFlight 相位 = chatStore.isGenerating
@@ -262,7 +277,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   ro = null
-  unregisterTurnCacheCleanup()
+  unregisterTurnCacheGuards()
   turnCaches.clear()
 })
 

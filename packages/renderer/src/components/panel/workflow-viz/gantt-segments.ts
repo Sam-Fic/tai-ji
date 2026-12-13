@@ -380,6 +380,36 @@ export function deriveWorkflowGanttSegments(events: readonly WorkflowRunEventEnt
   return { attemptSegments, phaseBands: bands, phaseCards }
 }
 
+/** 记忆化派生器（[W6]）：同事件流引用重复派生直接返回上次结果（引用恒等）。 */
+export interface MemoizedGanttSegments {
+  derive(events: readonly WorkflowRunEventEntry[]): WorkflowGanttSegments
+}
+
+/**
+ * [W6] Gantt 分段派生记忆化工厂（frontend-incremental-impl Stage 3）。
+ *
+ * workflow-viz 多个 tab（WorkflowTabContent / PhaseTabContent）各自全量跑
+ * deriveWorkflowGanttSegments（N_wf_events ≈ 200–2000）：事件流数组未被替换而 computed
+ * 因其它依赖重算时（nowMs tick / 子页切换），同引用重跑属纯浪费。本工厂闭包持
+ * lastEvents/lastResult（调用方实例独占，非模块级可变量——packages/renderer/src 下模块级
+ * new WeakMap 会被 taste/require-data-owner-annotation 拦截），events 数组引用全等时
+ * 直接返回上次结果对象（引用恒等范式：结果只读消费，同引用 ⇒ 同内容）；引用变化
+ * （事件流 diff 拉取替换数组）即重算。undefine→[] 的新建空数组每次 miss，空输入派生
+ * 本身为 O(1) 容器构造，无成本问题。单测与两组件共用同一工厂。
+ */
+export function createMemoizedGanttSegments(): MemoizedGanttSegments {
+  let lastEvents: readonly WorkflowRunEventEntry[] | undefined
+  let lastResult: WorkflowGanttSegments | undefined
+  return {
+    derive(events) {
+      if (events === lastEvents && lastResult !== undefined) return lastResult
+      lastEvents = events
+      lastResult = deriveWorkflowGanttSegments(events)
+      return lastResult
+    },
+  }
+}
+
 // ── §3.3-D9：节点/行状态派生（trace 表与 DAG 共用同一函数——S2 构造性一致）────
 
 /**

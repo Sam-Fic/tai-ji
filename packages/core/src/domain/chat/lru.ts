@@ -45,6 +45,9 @@
 // 相对路径直达定义处（mutations.ts）：经 '@taiji/core' barrel 回引会成环
 // （index re-export 本模块，本模块又 import index），ESM 序隐患
 import { deleteMessages } from './mutations'
+// 相对路径直达定义处（foundation/use-session-scoped-state.ts）：W1 已落地的 LRU 驱逐
+// 注册表（缺陷 D 收口——驱逐后可重建缓存释放；与本模块无环：该模块不回引 chat）
+import { triggerSessionEvictions } from '../../foundation/use-session-scoped-state'
 
 /**
  * LRU 保留阈值：最近 8 个 session（D6）。
@@ -52,6 +55,15 @@ import { deleteMessages } from './mutations'
  * panel 绑定 session 不在本阈值/豁免集内判定，由 composable 层刷新 recency 保护（见文件头注释）。
  */
 export const LRU_MAX_SESSIONS = 8
+
+/**
+ * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* / agentcall:* 前缀键）独立 LRU 驻留上限。
+ * 虚拟分区单个均值约 2.5–3.3 MB，无上限时随主会话活动无界堆积（12-10 事故实测 p=159）；
+ * 12 个上限约 30–40 MB，覆盖「一次浏览往返」的子代理点开量级。与主会话上限正交：
+ * 驱逐由 evictVirtualPartitionsIfNeeded 在虚拟分区写入点触发（store.touchVirtualPartitionForLru），
+ * 豁免 deps.viewedVids()（正在查看）与 deps.isExempt()（流式/交接态）。
+ */
+export const LRU_MAX_VIRTUAL_PARTITIONS = 12
 
 /**
  * 运行时可变上限覆盖（memory-relief 压窗，crash-forensics §3.3 D4 / 偏差 #28②）。
@@ -214,9 +226,12 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
   for (const sid of deps.messagesValue().keys()) {
     if (isVirtualKey(sid)) continue
     if (deps.isExempt(sid)) continue
-    const lastAccessed = sessionLastAccessed.get(sid)
-    if (lastAccessed === undefined) continue
-    candidates.push({ sid, lastAccessed })
+    // [缺陷 A frontend-incremental] 未 touch 分区不再跳过——视为 lastAccessed=0 最旧
+    // 候选纳入淘汰。旧形态 `lastAccessed === undefined → continue` 让「经确认帧写入但
+    // 从未经 getMessages/hydrate/select 路径 touch」的分区永久逃逸阈值（首订路径不
+    // lruTouch 的历史缺口），驻留随会话历史线性增长。undefined = 无记录 = 从未被访问，
+    // 是合法的最旧候选；升序排序后恒排淘汰区首位（0 最早）。
+    candidates.push({ sid, lastAccessed: sessionLastAccessed.get(sid) ?? 0 })
   }
 
   if (candidates.length <= maxSessions) return
@@ -233,6 +248,10 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
     deps.deleteMessageKey(sid)
     deps.deleteHydrated(sid)
     sessionLastAccessed.delete(sid)
+    // [缺陷 D frontend-incremental] 可重建缓存驱逐回调（TurnRenderCache / fileTree tree /
+    // chunk 分区等，注册方保证不触碰 inflightCounts/submitSeqs 等不可重建簿记）——
+    // 单回调异常由 triggerSessionEvictions 内部 catch+warn，不阻断其余清理与其余候选驱逐。
+    triggerSessionEvictions(sid)
 
     // 派生键同驱（AC-2 subagent 前缀 + B9 agentcall 回调；btw 线派生同入口，见 helper 头注释）
     evictDerivedPartitions(sid, deps)
@@ -252,9 +271,46 @@ export function evictSessionWithVirtual(sessionId: string, deps: LruEvictDeps): 
   deps.deleteMessageKey(sessionId)
   deps.deleteHydrated(sessionId)
   sessionLastAccessed.delete(sessionId)
+  // [缺陷 D] 显式驱逐同样触发可重建缓存清理（与阈值路径同语义，两路径共用回调注册表）
+  triggerSessionEvictions(sessionId)
 
   // 派生键同驱（两路径共用同一入口，与 evictIfNeeded 同构）
   evictDerivedPartitions(sessionId, deps)
+}
+
+/**
+ * [缺陷 B/E6 frontend-incremental] 虚拟分区独立上限驱逐：统计 messages 中全部
+ * isVirtualKey 分区，豁免 deps.viewedVids()（正在查看——面板不白屏）与 deps.isExempt()
+ * （流式/交接态），超过 LRU_MAX_VIRTUAL_PARTITIONS 按 sessionLastAccessed 升序
+ * （未记录按 0 = 最旧候选）驱逐最旧：清 messages 分区（deleteMessageKey 内联清
+ * turnInFlight / changeSetStatuses 前缀 / entryStates / foldStates 等派生簿记）+
+ * hydrated 标记 + 时序记录。由 store 的虚拟分区写入点（applySubagentEntries /
+ * stream chunk 通道）经 touchVirtualPartitionForLru 触发。
+ */
+export function evictVirtualPartitionsIfNeeded(deps: LruEvictDeps): void {
+  const viewed = deps.viewedVids()
+  const candidates: Array<{ vid: string; lastAccessed: number }> = []
+  for (const vid of deps.messagesValue().keys()) {
+    if (!isVirtualKey(vid)) continue
+    if (viewed.has(vid)) continue
+    if (deps.isExempt(vid)) continue
+    candidates.push({ vid, lastAccessed: sessionLastAccessed.get(vid) ?? 0 })
+  }
+  if (candidates.length <= LRU_MAX_VIRTUAL_PARTITIONS) return
+  candidates.sort((a, b) => a.lastAccessed - b.lastAccessed)
+  const toEvict = candidates.slice(0, candidates.length - LRU_MAX_VIRTUAL_PARTITIONS)
+  for (const { vid } of toEvict) {
+    deps.deleteMessageKey(vid)
+    deps.deleteHydrated(vid)
+    sessionLastAccessed.delete(vid)
+  }
+}
+
+/**
+ * [frontend-incremental F11 诊断计数口] LRU 时序表条目数（内存诊断导出消费；只读）。
+ */
+export function getLruTrackedCount(): number {
+  return sessionLastAccessed.size
 }
 
 /**

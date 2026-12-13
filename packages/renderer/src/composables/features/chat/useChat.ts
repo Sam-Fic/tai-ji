@@ -146,15 +146,17 @@ export function useChat() {
  *
  * core 版加 deps 参数（EnsureStreamSubDeps），本包装注入 renderer deps。
  * 3 个复用点（useForkActions/useSidebar/useSessionStreamSync）import 本函数零改动
- * （签名保持 (sid, chat, sessionStore)，内部调 core 版 + rendererSubDeps）。
+ * （签名保持 (sid, chat, sessionStore)）；第 4 参 opts 可选透传（E7：未打开会话
+ * 轻量订阅传 { includeSnapshot: false }，缺省与现状等价）。
  */
 export function ensureStreamSubscription(
   sid: string,
   chat: ReturnType<typeof useChatStore>,
   sessionStore: ReturnType<typeof useSessionStore>,
+  opts?: { includeSnapshot?: boolean },
 ): void {
   // chat cast 同 useChat() 内 getChatStore（pinia Store → ChatStoreInstance，运行时等价）。
-  coreEnsureStreamSubscription(sid, chat as unknown as ChatStoreInstance, sessionStore, rendererSubDeps())
+  coreEnsureStreamSubscription(sid, chat as unknown as ChatStoreInstance, sessionStore, rendererSubDeps(), opts)
 }
 
 // re-export test reset（renderer 测试消费方经本模块路径 import：resetChatModuleState()）。
