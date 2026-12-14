@@ -21,7 +21,7 @@
 //   现读同一实例——深绑测试的 FR 替换语义保持。
 // 2. 转发壳写法：壳保留同名方法（含原可见性）单行转发（D3 壳终态保留范围：disposeAllRecords/
 //   onParentFork/onParentNew/cancel/recoverManifestTmpFiles）；聚合内部
-//   互调（cancelBackground/close 收起 markSettledOut——旧 closeChatIdle 已改优雅收尾
+//   互调（cancelBackground/close 收起 settleOut——旧 closeChatIdle 已改优雅收尾
 //   归档/finalizeRecord/promoteSessionFileFromEngineHandle）保持 private，不经壳。
 // 3. 跨聚合边收敛（r0-inventory 清单① C-4/C-5/C-6）：
 //    - C-5（onRecordFinalizedCleanup 跨域汇聚点，本体在壳 #14 Continuation 协作范围）：
@@ -55,11 +55,11 @@ import { doFinalizeRecord } from "../persistence/finalize-record.ts";
 import { sessionIdOfPiSessionFile } from "../persistence/agent-binding-sidecar.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { NotifyHost, PiLike } from "../notify/notify-host.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
 import { collectWorktreePatch } from "../worktree/worktree-patch-collection.ts";
-import type { ClosedReason, StopReason } from "../domain/record-types.ts";
-import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentClosedReason, SubagentStopReason } from "../domain/record-types.ts";
+import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
 // close 分流的结果/提示单源在 assembly/types（工具面回执契约），聚合只消费。
 import { CLOSE_BUSY_HINT, type CloseSubagentResult } from "../assembly/types.ts";
 
@@ -78,8 +78,8 @@ const logger = getLogger("subagents");
 export interface RecordLifecycleDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。 */
   readonly assertReady: () => void;
-  /** RecordStore（#1 留壳共享依赖；本聚合消费方：批量回收/终态 archive/GC 数据源）。 */
-  readonly getStore: () => RecordStore;
+  /** SubagentRecordStore（#1 留壳共享依赖；本聚合消费方：批量回收/终态 archive/GC 数据源）。 */
+  readonly getStore: () => SubagentRecordStore;
   /** WorktreeManager（终态 worktree 绑定清理，fire-and-forget）。 */
   readonly getWorktreeManager: () => WorktreeManager;
   /** ModelConfigService（doFinalizeRecord FinalizeDeps 形参——独立模块签名要求具体类型）。 */
@@ -156,8 +156,8 @@ export class RecordLifecycle {
    *         与 stopReason 映射输入）
    *  @returns 被收起的 record 数量
    */
-  disposeAllRecords(reason: ClosedReason): number {
-    const stopReason: StopReason =
+  disposeAllRecords(reason: SubagentClosedReason): number {
+    const stopReason: SubagentStopReason =
       reason === "parent-shutdown" ? "interrupted-by-restart" : "interrupted-by-parent";
     const runningRecords = this.deps.getStore().listRunningMutable();
     let count = 0;
@@ -190,10 +190,10 @@ export class RecordLifecycle {
         // 放弃回合标记（通知 gate ②）：在途回合 {epoch, round}——迟到回注按两步判定
         // 丢弃；标记随 settle 的 binding 快照持久化（跨重启有效）。
         record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
-        const settled = this.deps.getStore().markSettled(record, stopReason);
+        const settled = this.deps.getStore().settleSession(record, stopReason);
         if (!settled) {
           // CAS 拒绝 = 竞态抢先收尾（settle 已被其他路径执行）——不重复 settle，
-          // 归档面继续（markSettledOut 幂等）。
+          // 归档面继续（settleOut 幂等）。
           logger.warn(
             `[subagents] disposeAllRecords: settle rejected for ${record.id} (already settled) — archiving continues`,
           );
@@ -201,15 +201,15 @@ export class RecordLifecycle {
       }
       // worktree 收起同款回收：patch 前移归档点（未提交改动快照先于 worktree 销毁）
       // + cleanup。fire-and-forget（本函数同步签名；停机窗 await 会阻塞退出）。
-      // [S5 修复] 发起先于 markSettledOut——markSettledOut 现清 record.worktreeHandle
+      // [S5 修复] 发起先于 settleOut——settleOut 现清 record.worktreeHandle
       //（归档即绑定消亡），async 闭包在首个 await 前的同步段已捕获 handle 局部量，
       // 但发起在前使两写侧的时序不依赖该执行细节。
       if (record.worktreeHandle) {
         void this.archiveWorktreeResources(record, `disposeAllRecords (${reason})`);
       }
-      // 自动收起：intent 翻转 archived + `.alive` release + manifest（markSettledOut，
+      // 自动收起：intent 翻转 archived + `.alive` release + manifest（settleOut，
       // §3.2.4 release 出口①；含 worktreeHandle 清句——S5 修复）。
-      this.deps.getStore().markSettledOut(record);
+      this.deps.getStore().settleOut(record);
       // 终态写点补发注销（发射点①挂载收尾原语；reason 词值 = completed——
       // dev 线意图机制清除后的词值形态）。
       this.deps.getNotifyHost().emitPendingUnregister(record.id, "completed");
@@ -243,7 +243,7 @@ export class RecordLifecycle {
    * 该子形态无确定性恢复路径（子文件名 `<ts>_<sessionId>.jsonl` 由子进程生成，
    * 宿主无记录映射），恢复语义降级为「manifest 可见 + fork-from/start 指引」。
    */
-  private promoteSessionFileFromEngineHandle(record: RecordExecutionState): void {
+  private promoteSessionFileFromEngineHandle(record: SubagentSession): void {
     if (record.sessionFile !== undefined) return;
     const sessionFile = record.engineHandle?.sessionRef.sessionFile;
     if (typeof sessionFile !== "string" || sessionFile === "") return;
@@ -263,7 +263,7 @@ export class RecordLifecycle {
    *                           + 随即归档
    *   running + !force 且无在途执行
    *                         → 立即归档收尾（archiveIdleRecord）
-   *   idle                  → 立即归档收尾（幂等——已 archived 时 markSettledOut no-op）
+   *   idle                  → 立即归档收尾（幂等——已 archived 时 settleOut no-op）
    *
    * 归档=资源收尾（record 留内存 idle + archived，可寻回续聊），不自动取消未结清投递
    * （承诺保持原状，回执附 `pending:N`；重放对已归档 target 跳过并上报）。
@@ -271,7 +271,7 @@ export class RecordLifecycle {
    * @param record 目标 record（getRecordForAction 已校验归属）
    * @param force true=立即终止（中断在途执行）/ false=空闲才归档
    */
-  async closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult> {
+  async closeSubagent(record: SubagentSession, force: boolean): Promise<CloseSubagentResult> {
     this.deps.assertReady();
     if (record.status === "running" && force) {
       // 立即终止 = cancel 语义（不终态化）+ 归档。cancelBackground 的返回值只反映
@@ -301,7 +301,7 @@ export class RecordLifecycle {
   /**
    * [U5 / §3.2.5] 归档资源编排（close 意愿动作的资源收尾单点）：
    *   collectPatch 前移（未提交改动快照先于 worktree 销毁——原 doFinalizeRecord
-   *   Step 0 机制挂载归档点）→ worktree 立即回收 → store.markSettledOut（intent 翻转
+   *   Step 0 机制挂载归档点）→ worktree 立即回收 → store.settleOut（intent 翻转
    *   + `.alive` release + manifest，§3.2.4 release 出口①）→ 归档点补发注销（承接
    *   原 emitUnregister 语义，发射点①挂载归档原语）→ notifyClosed「已收起」提示
    *   （归档提示载体，载荷判据经 toNotifyRecord
@@ -311,11 +311,11 @@ export class RecordLifecycle {
    * 立即路径调用（idle / 无在途执行 / force abort 收敛后）。归档即 gate ①静默，故
    * 调用时必须已在途执行落定（force 路径由 cancelBackground 的 settle 先行保证）。
    */
-  async archiveRecord(record: RecordExecutionState, source: string): Promise<void> {
+  async archiveSubagent(record: SubagentSession, source: string): Promise<void> {
     if (record.worktreeHandle) {
       await this.archiveWorktreeResources(record, source);
     }
-    this.deps.getStore().markSettledOut(record);
+    this.deps.getStore().settleOut(record);
     // 归档点补发注销（pending-notifications registry 记录——通知由通知链自有路径）。
     this.deps.getNotifyHost().emitPendingUnregister(record.id, "completed");
     // 「已收起」提示（[modeless 波1] 全 record——万物可续下归档提示对任何 record
@@ -325,12 +325,12 @@ export class RecordLifecycle {
   }
 
   /**
-   * worktree 资源收尾（patch 前移 + cleanup，串行 async 链）。archiveRecord 与
+   * worktree 资源收尾（patch 前移 + cleanup，串行 async 链）。archiveSubagent 与
    * disposeAllRecords（同步链 fire-and-forget）共用——失败 best-effort 留痕不阻断
    * 归档写侧（patch 失败 = 续聊重建时无备份可恢复，形态①降级承接；cleanup 失败
    * = reaper 兜底）。
    */
-  private async archiveWorktreeResources(record: RecordExecutionState, source: string): Promise<void> {
+  private async archiveWorktreeResources(record: SubagentSession, source: string): Promise<void> {
     const handle = record.worktreeHandle;
     if (!handle) return;
     const manager = this.deps.getWorktreeManager();
@@ -355,13 +355,13 @@ export class RecordLifecycle {
   /**
    * 无在跑回合 record 的手动收起（close action 的 idle / 无活进程分支）。
    *
-   * 显式回收保活进程（归档后无人再杀它）。随后走 {@link archiveRecord} 归档编排
+   * 显式回收保活进程（归档后无人再杀它）。随后走 {@link archiveSubagent} 归档编排
    * （不终态化——record 留内存 idle + archived，message 寻回可续聊）。
    */
-  async archiveIdleRecord(record: RecordExecutionState): Promise<void> {
+  async archiveIdleRecord(record: SubagentSession): Promise<void> {
     // [W3] 实际终止在引擎进程内（kill 链记录 + abort 驱动）。
     killRecordChildWithEscalation(record.id, "archiveIdleRecord");
-    await this.archiveRecord(record, "close(idle)");
+    await this.archiveSubagent(record, "close(idle)");
   }
 
   // [collect 退役] 原 archiveBatchMembers（批完成自动 close——flush 投递后对成员
@@ -397,12 +397,12 @@ export class RecordLifecycle {
    * 且保证 cancel 语义 = 进程必死（[M6/T2④] kill 链 + escalation 保留——abort 回合级
    * signal 驱动引擎停回合，kill 链对已退出子进程是幂等记录）。
    *
-   * CAS：仅 running 放行（markSettled 内部判定）。没抢到（竞态已 settle）返回 false，
+   * CAS：仅 running 放行（settleSession 内部判定）。没抢到（竞态已 settle）返回 false，
    * 不重复置标记（竞态赢家的 settle 语义优先——[A2-1] 防双收尾精神保留）。
    *
    * @returns true = 中断完成；false = record 非 running（无在途回合，cancel 无对象）。
    */
-  private cancelBackground(record: RecordExecutionState): boolean {
+  private cancelBackground(record: SubagentSession): boolean {
     record.controller?.abort();
     // [M6/T2④] 显式 kill：abort 回合级 signal 驱动引擎停回合（cancel 帧 → 收敛），
     // killRecordChildWithEscalation 保证镜像/残留进程必死。
@@ -416,13 +416,13 @@ export class RecordLifecycle {
     if (record.status !== "running") {
       return false; // 无在途回合可中断（idle / 竞态已 settle）
     }
-    // 置放弃回合标记（通知 gate ②判据）：在途回合 {epoch, round}。随 markSettled 的
+    // 置放弃回合标记（通知 gate ②判据）：在途回合 {epoch, round}。随 settleSession 的
     // binding 快照持久化（跨重启有效——丢标记 = 中断回合迟到回注防双发失效）。
     record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
-    const persisted = this.deps.getStore().markSettled(record, "interrupted");
+    const persisted = this.deps.getStore().settleSession(record, "interrupted");
     if (!persisted) {
-      // markSettled CAS 拒绝 = 竞态抢先收尾（同 [A2-1]——对方收尾语义优先，闭嘴
-      // 返回 false）。markSettled 对 .state 写失败 warn 后仍返回 true（回合收尾非终态，
+      // settleSession CAS 拒绝 = 竞态抢先收尾（同 [A2-1]——对方收尾语义优先，闭嘴
+      // 返回 false）。settleSession 对 .state 写失败 warn 后仍返回 true（回合收尾非终态，
       // 内存态已收尾，磁盘侧滞后由下次收尾/接管补写）。
       return false;
     }
@@ -439,10 +439,10 @@ export class RecordLifecycle {
    * [Critical #1] cleanup 不因写失败被跳过（写失败在 Step 2 已响亮上报，cleanup 继续；
    * 详见 finalize-record.ts）。 */
   async finalizeRecord(
-    record: RecordExecutionState,
-    result: AgentResult,
+    record: SubagentSession,
+    result: SubagentSessionResult,
     status: "closed",
-    closedReason?: ClosedReason,
+    closedReason?: SubagentClosedReason,
   ): Promise<void> {
     await doFinalizeRecord(
       {
@@ -465,11 +465,11 @@ export class RecordLifecycle {
 
   /**
    * run() 创建期异常的收尾（H1 修复）：createAndConfigureSession 失败会抛，本方法合成
-   * failed AgentResult。返回合成 result 供 runAndFinalize 继续返回（不 re-throw，
+   * failed SubagentSessionResult。返回合成 result 供 runAndFinalize 继续返回（不 re-throw，
    * swallow 策略）。
    *
    * [U5 / §3.2.2 事件表 settle 行] 失败回合**不终态化**（旧 closed+gc 一次性销毁退役）：
-   * markRoundIdle failed（落 idle——与成功 SP-5 同形态 [two-state-convergence U4/D3]，
+   * settleRound failed（落 idle——与成功 SP-5 同形态 [two-state-convergence U4/D3]，
    * 失败回合同样万物可续 G1；stopReason/批次派生视图归回合结束记录）。CAS 前置检查防
    * cancel/dispose 抢先 settle 后 double bookkeeping（与簿记之间无 await——单线程
    * 同步段原子）。
@@ -477,10 +477,10 @@ export class RecordLifecycle {
    * [W3 契约变更⑤退役] 旧 worktree cleanup 随终态化退役：失败回合 record 留内存，
    * worktree 随续聊保留 / 随归档（close）回收。
    */
-  async finalizeFailed(record: RecordExecutionState, err: unknown): Promise<AgentResult> {
+  async finalizeFailed(record: SubagentSession, err: unknown): Promise<SubagentSessionResult> {
     const errMsg = toErrorMessage(err);
     // durationMs 用真实耗时（startedAt → now），避免失败统计恒为 0 失真。
-    const failedResult: AgentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: errMsg, sessionId: record.id, toolCalls: [] };
+    const failedResult: SubagentSessionResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: errMsg, sessionId: record.id, toolCalls: [] };
     // [D7 例外族] workflow origin 失败 = 立即终态化（维持现状——workflow agent 结果
     // 由脚本返回值承载，留内存 idle 会绑架 hasRunning / 被误升级 /
     // goal defer 恒挂，设计 D7 连带理由；§1.4 out-of-scope）。
@@ -496,7 +496,7 @@ export class RecordLifecycle {
     }
     // CAS 前置：cancel/dispose 抢先 settle（status 已离 running）则跳过簿记。
     if (record.status === "running") {
-      this.deps.getStore().markRoundIdle(record.id, { kind: "failed", reason: errMsg });
+      this.deps.getStore().settleRound(record.id, { kind: "failed", reason: errMsg });
     }
     return failedResult;
   }
@@ -506,8 +506,8 @@ export class RecordLifecycle {
    * interrupted + 放弃回合标记，不终态化——排队窗 abort 与在途 abort 同为「用户取消」
    * 语义；workflow origin 维持 cancelled 终态化，D7 例外族）。
    */
-  async finalizeAborted(record: RecordExecutionState): Promise<AgentResult> {
-    const cancelledResult: AgentResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: "cancelled by user", sessionId: record.id, toolCalls: [] };
+  async finalizeAborted(record: SubagentSession): Promise<SubagentSessionResult> {
+    const cancelledResult: SubagentSessionResult = { text: "", turns: record.turnCount, durationMs: Date.now() - record.startedAt, success: false, error: "cancelled by user", sessionId: record.id, toolCalls: [] };
     // [P1b-1] 直写通道删除：workflow origin 的 cancelled 终态化收敛至
     // settleWorkflowRecord 单点（run 域 cancel 语义的 journal 写入 =
     // cancel-requested → 合成 run-settled(cancelled)，由 finalizeRun 单写点承载）。

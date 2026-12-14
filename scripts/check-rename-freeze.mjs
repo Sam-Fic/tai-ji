@@ -420,7 +420,7 @@ export function selfTest() {
   const failures = [];
   const positive = {
     contains: "const RECORD_ID_PATTERN = /^[\\w-]{1,128}$/;",
-    patternSample: "  closedReason?: ClosedReason;\n  stopReason?: string;",
+    patternSample: "  closedReason?: SubagentClosedReason;\n  stopReason?: string;",
   };
   const negative = {
     contains: "const RECORD_ID_PATTERN = /something-else/;",

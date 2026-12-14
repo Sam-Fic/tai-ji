@@ -12,7 +12,7 @@ export default {
   // commandExecutor 分叉：taiji.* 命中直转 session 域 RPC，回执经 useToast 出声——
   // 成功 info 回执（目标 id 回显，终态交互样例/V3/V4「toast 回执出现」）+ reject 错误
   // toast（失败原因 + 恢复指引）；两条路径都不写行状态、不乐观翻转（事实源 = 扩展进程
-  // RecordStore 重推）。
+  // SubagentRecordStore 重推）。
   hostCommand: {
     cancelDone: '已取消 {target}',
     retryDone: '已重新派发 {target}',

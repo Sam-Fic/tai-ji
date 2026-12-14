@@ -6,7 +6,7 @@
 //
 // 设计基线：
 //   - docs/architecture/subagent-record-persistence-consolidation.md §3.3 D7
-//     （record 持久化收敛，写点从 9 处收敛为 RecordStore 唯一写入口）
+//     （record 持久化收敛，写点从 9 处收敛为 SubagentRecordStore 唯一写入口）
 //   - docs/adr/decisions.md ADR-0094（W1 介质归位：journal 唯一事实源 + 主 session
 //     每实体注册/终态两条 v2 小条目 + 物化派生视图；v1 全量快照写点停写，唯一残余 =
 //     v1 实体孤儿纠偏兼容层）
@@ -18,7 +18,7 @@
 //      （D7 谱系 #2：v1 模式 writeStateMarker 是模块私有函数，恒零命中假绿——
 //       模式必须用真实导出名；轮 5 补 .alive 写/删两名，堵对 alive 面恒零检查的
 //       盲区；U2 补 writeSettledState（轮收尾 .state 写点，消费入口 =
-//       RecordStore.markSettled），堵对 idle 收条面恒零检查的同型盲区。
+//       SubagentRecordStore.settleSession），堵对 idle 收条面恒零检查的同型盲区。
 //       writeRecordBinding/updateRecordBinding（UF-1 绑定 sidecar）不在 record
 //       终态写点收敛范围，不拦——边界登记见 eslint.config.mjs subagent-core 块注释，
 //       run-orchestration 的 binding 回填是登记内合法调用点）
@@ -270,8 +270,8 @@ function scanWriteLineRules(rel, i, line, lines, flags, violations) {
     if (!flags.isStore && !flags.isExtAllowed && !isDefinition) {
       violations.push(
         `${rel}:${i + 1} [R1] record 写点函数直调 \`${name}(...)\` 出现在 store 外——` +
-          `record 持久化写点的唯一入口是 RecordStore 意图原语（markFinalized/markCancelled/` +
-          `markSettled/markBatchFinalized/markIdleArchived/acquireWriteLease 等）。` +
+          `record 持久化写点的唯一入口是 SubagentRecordStore 意图原语（markFinalized/markCancelled/` +
+          `settleSession/markBatchFinalized/markIdleArchived/acquireWriteLease 等）。` +
           `Recovery: 改调 store 意图原语（写点知识归 store 内部，D7/G1）。`,
       );
     }
@@ -324,7 +324,7 @@ function scanWindowRules(rel, i, window, flags, violations) {
   ) {
     violations.push(
       `${rel}:${i + 1} [R2] customType "subagent-record" 的 entry 直写出现在 store 家族外——` +
-        `record 主记录 entry 的写点归 RecordStore（register/archive/收编内置）与` +
+        `record 主记录 entry 的写点归 SubagentRecordStore（register/archive/收编内置）与` +
         `RecordEventsWriteFace 容器（v2 两条款写点）。Recovery: 改调 store 公开原语或` +
         `reportSubagentRecord（appendEntry 是 pi 全局通路，record 域 customType 限定唯一，D7 ②）。`,
     );

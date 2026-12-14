@@ -91,7 +91,7 @@ export type {
   TaskKind,
   TaskStatus,
   ScheduledTask,
-  ExecutionRecord,
+  SchedulerExecutionRecord,
   SchedulerStoreFile,
 } from './extensions/scheduler/types'
 export {
@@ -315,7 +315,8 @@ export { SUBAGENTS_ENGINES_FILENAME } from './extensions/subagent-engine/contrac
 
 // ── ./extensions/subagent-projection：subagent 投影判据单点（占用谓词 / 失败轮 / 失败分类
 //    展示词——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）与宿主
-//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧 SubagentRecord 形状
+//    renderer（lib/subagent-bucket.ts re-export）同源消费；入参取两侧 record 形状（shared
+//    `SubagentRecord` / core `SubagentRecordView`）
 //    子集，本包不 import 两侧词表）──
 export type { SubagentProjectionRecord, SubagentFailureLike } from './extensions/subagent-projection/predicates'
 export {

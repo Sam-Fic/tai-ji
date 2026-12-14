@@ -305,7 +305,7 @@ export type MappedPendingStatus =
  *
  *  [subagent-observability §3.3.6 三组词表外字面量显式映射（走查补）] 此前直落
  *  default=completed 的三组生产字面量显式登记：
- *  - `running`（markRoundIdle 轮终注销恒发字面量——轮结束事实明确、成败未载的
+ *  - `running`（settleRound 轮终注销恒发字面量——轮结束事实明确、成败未载的
  *    历史簿记）→ completed（历史口径显式化；新写入方按轮终事实产 completed/failed，
  *    字面量随 u3 判定链接线退役）；
  *  - `closed`（doFinalize 编排性收尾）→ cancelled；

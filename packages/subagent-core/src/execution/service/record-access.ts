@@ -25,7 +25,7 @@
 //    coldLookupDeps 消费）保持 private。原 private 方法因壳转发需要可见性放宽为
 //    public（strangler 必然，非行为变化）。
 // 3. 只搬不改：方法体除依赖注入通道替换（this.X → this.deps.getX()）外逐字节保留
-//    ——本聚合侧的写点通道（r0-inventory 清单②）：#13 创建期 createRecord + store.register
+//    ——本聚合侧的写点通道（r0-inventory 清单②）：#13 创建期 createSubagentSession + store.register
 //   （C+B 通道）、#3 manifest 重物化派生视图（D 通道）原样随迁，不经任何中转。
 
 import { getLogger } from "../../core/logger.ts";
@@ -33,7 +33,7 @@ import { toErrorMessage } from "../../core/error-message.ts";
 
 import { bestEffort } from "../assembly/best-effort.ts";
 import { COLD_LOOKUP_SCAN_LIMIT, coldLookupForAction, type ColdLookupDeps } from "../assembly/cold-lookup.ts";
-import { createRecord, project, snapshot } from "../persistence/execution-record.ts";
+import { createSubagentSession, project, snapshot } from "../persistence/execution-record.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import {
   joinEngineModelRef,
@@ -45,15 +45,15 @@ import { getEngine, listEngines } from "../engine/registry.ts";
 import type { ManifestStore } from "../persistence/manifest-store.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
-import type { RecordStore, StatusFilter } from "../persistence/record-store.ts";
+import type { SubagentRecordStore, StatusFilter } from "../persistence/record-store.ts";
 // [R6/D-R3-2] 跨进程身份 env 名 ENV_SELF_RECORD_ID 归位常量叶子文件
 // service-constants.ts（原 SSOT 在 session-baselines.ts，R3 时的聚合间单向 import
 // 合法边随之消除）——聚合→支撑文件方向（import 常量），检查允许。
 import { ENV_SELF_RECORD_ID } from "./service-constants.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 import type { ExecutionMode } from "../domain/record-types.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
-import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentRecord } from "../assembly/types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
+import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentRecordView } from "../assembly/types.ts";
 
 const logger = getLogger("subagents");
 
@@ -84,8 +84,8 @@ export interface RecordAccessDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。查询/action
    *  入口的就绪门（findRecord/lookupRecordAnyState/getRecordForAction）。 */
   readonly assertReady: () => void;
-  /** RecordStore（#1 留壳共享依赖；本聚合消费方：恢复扫描/查询派生视图/注册/冷查）。 */
-  readonly getStore: () => RecordStore;
+  /** SubagentRecordStore（#1 留壳共享依赖；本聚合消费方：恢复扫描/查询派生视图/注册/冷查）。 */
+  readonly getStore: () => SubagentRecordStore;
   /** ManifestStore（#1 留壳；tmp 恢复 + 重物化派生视图写）。 */
   readonly getManifestStore: () => ManifestStore;
   /** ModelConfigService（resolveIdentity 三层解析 + agentConfig 加载）。 */
@@ -137,7 +137,7 @@ export class RecordAccess {
     }
   }
 
-  /** 孤儿终态恢复委托（RecordStore.recoverOrphanRecords 的唯一调用入口，维持 store
+  /** 孤儿终态恢复委托（SubagentRecordStore.recoverOrphanRecords 的唯一调用入口，维持 store
    *  private 封装——与 recoverManifestTmpFiles 同模式；[D4] public 面收窄：唯一调用方
    *  是 initSession，转 private）。判定语义见 store 侧注释。
    *  mainSessionFile 随调用透传（v2 D3 覆写 merge 数据源：主文件末条 entry 的批域
@@ -284,7 +284,7 @@ export class RecordAccess {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ): RecordExecutionState {
+  ): SubagentSession {
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
@@ -298,7 +298,7 @@ export class RecordAccess {
     const parentRecordId = parentCtx?.recordId;
     const depth = parentCtx ? parentCtx.depth + 1 : 0;
 
-    const base = createRecord(id, {
+    const base = createSubagentSession(id, {
       agent: identity.agent,
       // model 留痕词形与拆分同源（joinEngineModelRef）：provider 为空串只写 id——
       // 契约变更④的无斜杠 ref（provider=""/id=ref）不得落成 "/ref" 或 "ref/" 畸形；
@@ -330,9 +330,9 @@ export class RecordAccess {
       controller,
     });
     // [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性
-    // 写入——与 createRecord 的 identity 语义同款「创建时确定，不可变」）。
+    // 写入——与 createSubagentSession 的 identity 语义同款「创建时确定，不可变」）。
     // [W0 / D1] stepIndex 同族落位（readonly 身份域；undefined 自然缺省）。
-    const record: RecordExecutionState =
+    const record: SubagentSession =
       originFields !== undefined
         ? {
           ...base,
@@ -348,7 +348,7 @@ export class RecordAccess {
 
   /** [MF#R4] worktree 前置失败的 early-return handle。
    *  record 已被 finalizeFailed 收尾为 failed、detached promise 从未启动。 */
-  buildEarlyFailedHandle(record: RecordExecutionState): ExecutionHandle {
+  buildEarlyFailedHandle(record: SubagentSession): ExecutionHandle {
     const details = project(record);
     return { mode: "background", subagentId: record.id, sessionFile: record.sessionFile, details };
   }
@@ -378,7 +378,7 @@ export class RecordAccess {
    *
    * 返回 undefined：id 在内存与磁盘均不存在。
    */
-  lookupRecordAnyState(id: string): SubagentRecord | undefined {
+  lookupRecordAnyState(id: string): SubagentRecordView | undefined {
     try {
       this.deps.assertReady();
     } catch {
@@ -408,14 +408,14 @@ export class RecordAccess {
     limit: number,
     statusFilter: StatusFilter = "all",
     includeWorkflow: boolean = false,
-  ): SubagentRecord[] {
+  ): SubagentRecordView[] {
     return this.deps.getStore().collectRecords(limit, statusFilter, this.deps.getSessionRootId() ?? this.deps.getSessionId() ?? undefined, includeWorkflow);
   }
 
   /** [perf] 单 record 详情懒加载（全量：eventLog/displayItems/result/turns/tokens）。
    *  内存 running record 直接派生；磁盘 record 全量重建（per-file 缓存，stat 戳校验）。
    *  返回 undefined：id 不存在于内存与磁盘。 */
-  getFullRecord(id: string): SubagentRecord | undefined {
+  getFullRecord(id: string): SubagentRecordView | undefined {
     return this.deps.getStore().getFullRecord(id);
   }
 
@@ -436,7 +436,7 @@ export class RecordAccess {
       // 「查询能力必须与文案指引一致」同款论证。
       this.deps.getStore().collectRecords(limit, statusFilter, rootFilter, true),
     register: (record) => this.deps.getStore().register(record),
-    reportRecordTransition: (record) => this.deps.getStore().reportRecordTransition(record),
+    reportSessionTransition: (record) => this.deps.getStore().reportSessionTransition(record),
     // [U2a/B4] 透明重生回边原语（store.markResurrected）——ColdLookupDeps 新增字段的
     // 机械装配行（接口装配点不在 U2a 领地清单内的连带接线）。
     markResurrected: (record, wasClosed) => this.deps.getStore().markResurrected(record, wasClosed),
@@ -457,22 +457,22 @@ export class RecordAccess {
    * [用户裁决 2026-12-11] 跨会话树的子代理不可寻址：会话间自由对话限于父会话（顶层会话）
    * 之间；子代理会话属其父会话的内部执行体，不对外开放。保留 rootSessionId 归属门。
    * reconstructAll 已将跨重启 record（无 sidecar marker + pid 死）标记为 running（v4 B-1 跨重启可续聊语义，record-store buildRecord 分支 4），
-   * collectRecords 返回的 SubagentRecord 可直接转为可变 RecordExecutionState 供续操作。
+   * collectRecords 返回的 SubagentRecordView 可直接转为可变 SubagentSession 供续操作。
    *
    * @param id subagent record id
    * @param opts.allowReconnect [U4 退役保留] 两态万物可续下 idle 全候选（冷查无把门
    *   语义，见 cold-lookup.coldLookupForAction 注）——参数只为调用方签名兼容保留，值
    *   不参与判定。
-   * @returns 可变 RecordExecutionState（message/close handler 直接操作）
+   * @returns 可变 SubagentSession（message/close handler 直接操作）
    * @throws Error record 不存在 / 非本 session 所有（含恢复指引）
    * @throws ResurrectDeniedError 命中可重连集但被 worktree/异进程活实例检查拦截（自带完整行动语言）
    */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState {
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentSession {
     this.deps.assertReady();
     let record = this.deps.getStore().getMutable(id);
     // SP-2 跨重启恢复：内存未命中时，从磁盘 collectRecords 重建 idle record。
     // reconstructAll 已将跨重启 record（无 sidecar + pid 死）标记为 running（v4 B-1 可续聊语义，非 crashed），
-    // 直接转为可变 RecordExecutionState register 进内存，供 message/close action 续操作。
+    // 直接转为可变 SubagentSession register 进内存，供 message/close action 续操作。
     if (!record) {
       // [D4-③] 冷查/复活链在 cold-lookup.ts（[H1 U6] 原 cold-resurrect.ts 改名落位）。
       record = coldLookupForAction(this.coldLookupDeps, id, opts?.allowReconnect === true);

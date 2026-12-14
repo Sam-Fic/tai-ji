@@ -19,8 +19,8 @@ import type { UiRequestHandler } from "../ui/dialog-queue.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { StatusFilter } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
-import type { CloseSubagentResult, RecordSnapshot, SubagentRecord } from "../assembly/types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
+import type { CloseSubagentResult, RecordSnapshot, SubagentRecordView } from "../assembly/types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
 /** [D4 查询范围聚合] 读模型轴（record 快照读取 + store 订阅）——Service 上的
@@ -31,16 +31,16 @@ export interface SubagentQueries {
   findRecord(id: string): RecordSnapshot | undefined;
   /** [v8.5 A1/B] 全态查找：任意状态 × 任意归属的 record 快照（message 拒绝文案分流
    *  与 fork-from 源解析共用）。id 在内存与磁盘均不存在返回 undefined。 */
-  lookupRecordAnyState(id: string): SubagentRecord | undefined;
+  lookupRecordAnyState(id: string): SubagentRecordView | undefined;
   /** 合并内存 + 磁盘 record（/subagents list + tool list 消费，按 rootSessionId 过滤）。
    *  [H2 W1] includeWorkflow 缺省 false = 过滤 origin==="workflow"（D1 派生视图过滤①③④）；
    *  true = 排查通道全量。 */
-  collectRecords(limit: number, statusFilter?: StatusFilter, includeWorkflow?: boolean): SubagentRecord[];
+  collectRecords(limit: number, statusFilter?: StatusFilter, includeWorkflow?: boolean): SubagentRecordView[];
   /** [H2 W1] 按 workflow run id 列 record（内存 ∪ 磁盘重建 ∪ manifest 口径，不过滤
    *  origin——W2 run 视图进度 / W3 下钻消费）。 */
-  collectRecordsByParentRunId(parentRunId: string, limit: number): SubagentRecord[];
+  collectRecordsByParentRunId(parentRunId: string, limit: number): SubagentRecordView[];
   /** [perf] 单 record 详情懒加载（全量：eventLog/displayItems/result/turns/tokens）。 */
-  getFullRecord(id: string): SubagentRecord | undefined;
+  getFullRecord(id: string): SubagentRecordView | undefined;
   /** 订阅 store 变更（widget/list requestRender）。返回取消订阅。 */
   onChange(listener: () => void): () => void;
 }
@@ -50,14 +50,14 @@ export interface SubagentQueries {
    投递编排，只动 chatActions 组。 */
 export interface SubagentChatActions {
   /** 按 id 查 record 并做归属校验（message/close action 的统一入口）。 */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState;
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentSession;
   /** close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。 */
-  closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult>;
+  closeSubagent(record: SubagentSession, force: boolean): Promise<CloseSubagentResult>;
   /** message 统一投递入口（modeless：全 record → ConversationContinuation.onMessage，
    *  [H1 U6] interrupt 参数随 D2 打断统一语义退役；[subagent-message-steer] busy
    *  受理入队 + steer 送达，返回受理回执形态）。 */
   deliverChatMessage(
-    record: RecordExecutionState,
+    record: SubagentSession,
     text: string,
     clientUuid?: string,
   ): Promise<{ delivery: import("./chat-delivery-queue.ts").ChatMessageDeliveryForm; deduped: boolean }>;

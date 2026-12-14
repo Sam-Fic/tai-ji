@@ -16,7 +16,7 @@
 //   - D6① 补投 payload 与主路径同构造（closed 终态形态、round 置 undefined——回合
 //          id 不混入、totalRounds 文案回合、collectKey 申报）；
 //   - A4   回合结束收尾 idle 候选（canvas reviewer one-shot 形态的完成信号补投——A4
-//          熔断修复回归）：markRoundIdle 落盘形态（idle 无 closedReason）候选命中、
+//          熔断修复回归）：settleRound 落盘形态（idle 无 closedReason）候选命中、
 //          宿主中断/重开族排除、record 级送达痕迹防双投、跨边沿幂等。
 //
 // 测试方法：三重判据全部经注入替身消费（NotifyReconcileSource / DeliveryPortHandle
@@ -102,7 +102,7 @@ const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {})
   ...extra,
 });
 
-/** 回合结束收尾替身（markRoundIdle 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
+/** 回合结束收尾替身（settleRound 落盘形态——idle 无 closedReason，A4 canvas reviewer 形态）。 */
 const roundSettledRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord =>
   reconcileRecord(id, { status: "idle", closedReason: undefined, stopReason: "stop", ...extra });
 
@@ -680,7 +680,7 @@ describe("D5 排除位真值表 + 三重判据逐行（防误补投）", () => {
 
 // ─── 回合结束收尾 idle 候选（A4 熔断修复回归：canvas reviewer one-shot 完成信号补投） ──
 
-describe("回合结束收尾 idle 候选（markRoundIdle 形态——A4 缺陷回归锁）", () => {
+describe("回合结束收尾 idle 候选（settleRound 形态——A4 缺陷回归锁）", () => {
   it("候选命中：canvas reviewer one-shot 形态（idle 无 closedReason + 引擎停因 stop）→ 补投恰 1 条（裸 id 终态键 + collectKey 申报 + details 带 result）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
@@ -706,7 +706,7 @@ describe("回合结束收尾 idle 候选（markRoundIdle 形态——A4 缺陷�
     notifier.dispose();
   });
 
-  it("失败回合形态如实派生：stopReason=error + error 有值 → 补投 outcome=failed（deriveOutcome 单一权威，不谎报 completed）", async () => {
+  it("失败回合形态如实派生：stopReason=error + error 有值 → 补投 outcome=failed（deriveSettlementOutcome 单一权威，不谎报 completed）", async () => {
     const fake = makeFakePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle });
     const notifier = createNotifier({ sendMessage: () => {} });
@@ -836,7 +836,7 @@ describe("补投 payload 与受理形态（D6①：补投的是主路径本要�
     expect(fake.deliverCalls[0]?.opts).toEqual({ collectKey: ["bg-collect"] });
     const details = fake.deliverCalls[0]?.envelope.payload.details as Record<string, unknown>;
     expect(details.notifyId).toBe("bg-collect");
-    expect(details.outcome).toBeDefined(); // outcome 物化（deriveOutcome 单一权威）
+    expect(details.outcome).toBeDefined(); // outcome 物化（deriveSettlementOutcome 单一权威）
     notifier.dispose();
   });
 

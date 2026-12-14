@@ -133,9 +133,9 @@ export interface SessionBaselinesDeps {
   readonly readAssertState: () => { pi: PiLike | null; disposed: boolean; piGeneration: number };
   /** session 复活：壳 `_disposed` 置 false（dispose 的逆操作，/resume /fork /new 后）。 */
   readonly reviveDisposed: () => void;
-  /** RecordStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
+  /** SubagentRecordStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
    *  [§1.4 (a)] setPi 参数含 null：invalidatePiBinding 作废时同步清空 store 的句柄快照
-   *  （RecordStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
+   *  （SubagentRecordStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
   readonly getStore: () => { setPi(pi: PiLike | null): void; revive(): void };
   /** NotifyHost 窄门面（revive；通知侧 #1 留壳）。 */
   readonly getNotifyHost: () => { revive(): void };
@@ -298,8 +298,8 @@ export class SessionBaselines {
     this._piGeneration += 1;
     this._pi = init.pi;
     this._piUsable = true;
-    // 同步注入 pi 到 RecordStore（构造时 pi 为 null，session_start 后才有真实 handle）。
-    // RecordStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
+    // 同步注入 pi 到 SubagentRecordStore（构造时 pi 为 null，session_start 后才有真实 handle）。
+    // SubagentRecordStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
     // 上报通道永远是 no-op，事故排查依然静默。
     this.deps.getStore().setPi(this._pi);
     this._sessionId = init.sessionId;
@@ -400,7 +400,7 @@ export class SessionBaselines {
   }
 
   /**
-   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 RecordStore 的句柄快照）。
+   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 SubagentRecordStore 的句柄快照）。
    *
    * 两个调用点（语义都是「pi 会话替换已发生或即将发生，旧句柄不再可信」）：
    *   - dispose（quit/new/resume/fork 的 session_shutdown 链）：壳 dispose 编排末尾调用；
@@ -415,7 +415,7 @@ export class SessionBaselines {
     if (this._pi === null) return; // 从未注入：无可作废（headless / 纯内存测试形态）
     if (!this._piUsable) return; // 已作废：幂等（不重复留痕）
     this._piUsable = false;
-    // RecordStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
+    // SubagentRecordStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
     // 置空，其 7 处 `pi?.appendEntry?.` 条目写点与 getter 消费方同规则降级跳过。
     this.deps.getStore().setPi(null);
     logger.debug(`[subagents] pi binding invalidated: ${reason} — reads return null until next initSession`);

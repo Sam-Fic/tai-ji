@@ -96,16 +96,16 @@ import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ModelInfo, ModelRegistryLike } from "../assembly/model-resolver.ts";
 import { getGlobalConfigPath } from "../assembly/config.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 import type { ExecuteOptions } from "../assembly/types.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 // [subagent-message-steer] ChatRounds 层 steer 接线测试（承诺队列经 deps 注入）。
 import {
   ChatDeliveryQueue,
   type ChatDeliveryStorePort,
   type ChatDeliveryStoreRecord,
 } from "../service/chat-delivery-queue.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 // [v1 兼容层删除] 主 session 条目现行为「注册 + 终态两条小条目」（record-entry.ts v2）：
 // engine/engineHandle 的持久载体 = 终态条目，故断言改经 v2 投影辅助（与生产写侧
 // toSettledEntryData 同形）。
@@ -359,7 +359,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
 
     const handle = await service.execute(baseOpts(agentDir));
     // 不可用 stub：回合派发在首次 engine.run 拒绝（engine_not_found）→ [U5] 失败回合
-    // settle（markRoundIdle 落 idle 可续聊——MF-6 回退可恢复，不终态化销毁；
+    // settle（settleRound 落 idle 可续聊——MF-6 回退可恢复，不终态化销毁；
     // 拒绝点唯一化在 run；[two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
@@ -515,7 +515,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     zcode.runImpl = () => Promise.resolve({ handle: fakeHandle(), outcome: doneOutcome("hello result") });
     const handle = await service.execute(baseOpts(agentDir, { engine: "zcode" }));
 
-    // 回合结束 settle（markRoundIdle——落 idle 留守可续聊，round 1）
+    // 回合结束 settle（settleRound——落 idle 留守可续聊，round 1）
     await vi.waitFor(() => {
       const rec = service.queries.collectRecords(10, "all").find((r) => r.id === handle.subagentId);
       expect(rec?.status).toBe("idle");
@@ -678,7 +678,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
     expect(fs.existsSync(eventsPath)).toBe(false);
 
     // [W1/D2 停写写点→事件面] engineHandle 过程投影改走事件文件：成功回合 modeless
-    // 收口 = markRoundIdle（round-idle 帧 stopReason: completed，不终态化无 settled
+    // 收口 = settleRound（round-idle 帧 stopReason: completed，不终态化无 settled
     // 条目）；引擎锚经 record-bound 帧承载（运行中另经 bound manifest 物化可见），
     // 均无 eventsPath 键。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
@@ -712,7 +712,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
       expect(rec?.stopReason).toBe("failed");
     }, { interval: 1 });
 
-    // [W1/D2·D3] 失败回合 modeless 收口 = markRoundIdle（round-idle 帧 stopReason:
+    // [W1/D2·D3] 失败回合 modeless 收口 = settleRound（round-idle 帧 stopReason:
     // failed，不终态化）——engineHandle 部分回填形态经 record-bound 帧承载。
     const events = scanRecordEventsFor(agentDir, handle.subagentId);
     expect(events.filter((e) => e.type === "record-execution-idle").at(-1)).toMatchObject({
@@ -730,7 +730,7 @@ describe("chat 引擎分支 U2：probe 失败 / journal / engineHandle", () => {
   // 运行中 GUI 经 entry 重建 record 即得 ①②级读取钥匙（不等 run resolve）
   // ============================================================
 
-  it("[onHandleReady] create 应答后回调 → record.engineHandle 立即回填 + reportRecordTransition 落 entry（record 仍 running）", async () => {
+  it("[onHandleReady] create 应答后回调 → record.engineHandle 立即回填 + reportSessionTransition 落 entry（record 仍 running）", async () => {
     process.env.TAIJI_AGENT_DATA_DIR = agentDir;
     const { service, zcode, pi } = setup(agentDir);
     let releaseRun!: (v: { handle: EngineHandle; outcome: AgentOutcome }) => void;
@@ -1019,8 +1019,8 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
 }
 
 /** running record（chat 域 Continuation 回合载体的最小形态）。 */
-function makeRunningRecord(id: string): RecordExecutionState {
-  const record = createRecord(id, {
+function makeRunningRecord(id: string): SubagentSession {
+  const record = createSubagentSession(id, {
     agent: "general-purpose",
     mode: "background",
     task: "chat window task",
@@ -1034,16 +1034,16 @@ function makeRunningRecord(id: string): RecordExecutionState {
 
 /** ChatRounds 直构（stdout-wedge 单测同款；本测试触达面补齐 store/pool/通知侧）。
  *  overrides = 逐成员覆盖注入点（[§1.4 (a)] 等待排序用例消费）。 */
-function makeChatRounds(record: RecordExecutionState, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
+function makeChatRounds(record: SubagentSession, overrides: Partial<ChatRoundsDeps> = {}): ChatRounds {
   const store = {
     // 回合结束记录的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
-    markRoundIdle: vi.fn((_id: string, _outcome: unknown) => {
+    settleRound: vi.fn((_id: string, _outcome: unknown) => {
       record.status = "idle";
       record.round = (record.round ?? 0) + 1;
     }),
-    markRoundStarted: vi.fn(),
+    startRound: vi.fn(),
     register: vi.fn(),
-    reportRecordTransition: vi.fn(),
+    reportSessionTransition: vi.fn(),
   };
   const deps = {
     assertReady: vi.fn(),
@@ -1066,7 +1066,7 @@ function makeChatRounds(record: RecordExecutionState, overrides: Partial<ChatRou
     getUiObservability: vi.fn(() => ({ getMode: () => undefined })),
     finalizeFailed: vi.fn(),
     finalizeAborted: vi.fn(),
-    archiveRecord: vi.fn(),
+    archiveSubagent: vi.fn(),
     taskSpecWithModel: vi.fn(
       (opts: ExecuteOptions, model: string | undefined): AgentCallOpts =>
         ({ prompt: opts.task, ...(model !== undefined ? { model } : {}) }) as AgentCallOpts,
@@ -1595,7 +1595,7 @@ function translatedEngineHooks(): NonPiHooks {
 // ============================================================
 
 interface ServiceInternals { // oe-exempt:20261012:test:测试内省访问形态
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 const EMPTY_REGISTRY: ModelRegistryLike = {
@@ -1606,7 +1606,7 @@ const EMPTY_REGISTRY: ModelRegistryLike = {
 
 interface EngineDefaultsHarness { // oe-exempt:20261012:test:测试装配形态
   service: SubagentService;
-  store: RecordStore;
+  store: SubagentRecordStore;
   pi: PiMock;
   fakePi: FakePiEnginePort;
   nonPi: CapturingNonPiEngine;
@@ -2137,7 +2137,7 @@ function registerZcodeLikeEngine(): { port: EnginePort; runs: Array<{ task: Agen
 
 interface CatalogHarness {
   service: SubagentService;
-  store: RecordStore;
+  store: SubagentRecordStore;
   pi: PiMock;
   fake: FakePiEnginePort;
   agentDir: string;
@@ -2162,7 +2162,7 @@ function makeCatalogHarness(): CatalogHarness {
   clearEngines();
   const fake = registerFakePiEngine();
   catalogOpenHarnesses.push({ service, tmpRoot });
-  return { service, store: Reflect.get(service, "store") as RecordStore, pi, fake, agentDir, tmpRoot };
+  return { service, store: Reflect.get(service, "store") as SubagentRecordStore, pi, fake, agentDir, tmpRoot };
 }
 
 function wfBaseOpts(over: Partial<AgentCallOpts> = {}): AgentCallOpts {
@@ -2362,13 +2362,13 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     const chatRounds = makeChatRounds(record, {
       getChatDeliveryQueue: () => queue,
       getStore: () => ({
-        markRoundIdle: vi.fn((_id: string) => {
+        settleRound: vi.fn((_id: string) => {
           record.status = "idle";
         }),
-        markRoundStarted: vi.fn(),
+        startRound: vi.fn(),
         register: vi.fn(),
-        reportRecordTransition: vi.fn(),
-        listRunningMutable: vi.fn(() => [] as RecordExecutionState[]),
+        reportSessionTransition: vi.fn(),
+        listRunningMutable: vi.fn(() => [] as SubagentSession[]),
         collectRecords: vi.fn(() => [
           { id: record.id, status: record.status } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
         ]),

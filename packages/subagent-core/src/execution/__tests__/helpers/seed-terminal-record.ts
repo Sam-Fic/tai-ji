@@ -12,8 +12,8 @@
 //
 // 关键约束（踩过的坑）：
 //   - 头行 type 是 `record-events`（不是 `record-journal`）；
-//   - `stopReason` 取 StopReason 值域（`completed` / `interrupted` / `disconnected`
-//     等）——写 ClosedReason 与 StopReason 重名的值虽然类型上合法，但语义上「已收尾
+//   - `stopReason` 取 SubagentStopReason 值域（`completed` / `interrupted` / `disconnected`
+//     等）——写 SubagentClosedReason 与 SubagentStopReason 重名的值虽然类型上合法，但语义上「已收尾
 //     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
 //   - 无 `record-settled` / 回合落定帧 = 记录仍在途（running），别只写 created 帧
 //     就断言终态；
@@ -22,7 +22,7 @@
 
 import * as fs from "node:fs";
 
-import type { SubagentAbandonedRoundMark, Epoch, ExecutionMode, RecordOrigin, StopReason } from "../../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, SubagentEpoch, ExecutionMode, SubagentOrigin, SubagentStopReason } from "../../domain/record-types.ts";
 import {
   recordEventsPath,
   toRecordEventHeader,
@@ -35,10 +35,10 @@ type SeedTerminalRecordInput = {
   id: string;
   startedAt: number;
   /**
-   * 停因（StopReason 值域）。settled / 回合落定形态的停因；缺省 "completed"。
+   * 停因（SubagentStopReason 值域）。settled / 回合落定形态的停因；缺省 "completed"。
    * in-flight 形态（见 {@link inFlight}）不消费本字段。
    */
-  stopReason?: StopReason;
+  stopReason?: SubagentStopReason;
   /** 终局时间（缺省 = startedAt + 1000，与 session fixture 的末条 ts 同序）。 */
   endedAt?: number;
   agent?: string;
@@ -50,7 +50,7 @@ type SeedTerminalRecordInput = {
   stepIndex?: number;
   depth?: number;
   mode?: ExecutionMode;
-  origin?: RecordOrigin;
+  origin?: SubagentOrigin;
   model?: string;
   thinkingLevel?: string;
   worktree?: boolean;
@@ -85,7 +85,7 @@ type SeedTerminalRecordInput = {
    */
   inFlight?: boolean;
   /** bound / round-started 帧携带的写权世代（缺省 0）。 */
-  epoch?: Epoch;
+  epoch?: SubagentEpoch;
 };
 
 /** 播种载荷 → 事件帧序列（seq 自动 1..n；created 恒首帧）。 */
@@ -142,7 +142,7 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
       {
         type: "record-execution-started",
         ts: input.startedAt,
-        // 回合开始回合数 = 回合结束累计 - 1（markRoundStarted 写「已收尾回合数」的生产行为对齐）。
+        // 回合开始回合数 = 回合结束累计 - 1（startRound 写「已收尾回合数」的生产行为对齐）。
         round: Math.max(input.idleRound.round - 1, 0),
         epoch,
       },
@@ -192,7 +192,7 @@ type SessionIdentity = {
   stepIndex?: number;
   depth?: number;
   mode?: ExecutionMode;
-  origin?: RecordOrigin;
+  origin?: SubagentOrigin;
   startedAt: number;
   model?: string;
   thinkingLevel?: string;

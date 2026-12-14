@@ -65,13 +65,13 @@ import {
 import { buildReopenSummaryPrompt } from "../assembly/conversation-continuation.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { ExecutionHandle, SubagentRecord, SubagentToolDetails } from "../assembly/types.ts";
+import type { ExecutionHandle, SubagentRecordView, SubagentToolDetails } from "../assembly/types.ts";
 import { clearEngines } from "../engine/registry.ts";
 import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../persistence/alive-store.ts";
 import { readRecordBinding } from "../persistence/state-marker.ts";
-import { RecordStore } from "../persistence/record-store.ts";
-import { ResurrectDeniedError, type ClosedReason } from "../domain/record-types.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import { SubagentRecordStore } from "../persistence/record-store.ts";
+import { ResurrectDeniedError, type SubagentClosedReason } from "../domain/record-types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
@@ -116,7 +116,7 @@ function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetai
   } as SubagentToolDetails;
 }
 
-function makeExecRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
+function makeExecRecord(over: Partial<SubagentSession> = {}): SubagentSession {
   return {
     id: "bg-1",
     agent: "/home/u/agents/reader.md",
@@ -141,10 +141,10 @@ function makeExecRecord(over: Partial<RecordExecutionState> = {}): RecordExecuti
     controller: undefined,
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as RecordExecutionState;
+  } as SubagentSession;
 }
 
-function makeRec(over: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRec(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
   return {
     id: "bg-1",
     agent: "/home/u/agents/reader.md",
@@ -165,7 +165,7 @@ function makeRec(over: Partial<SubagentRecord> = {}): SubagentRecord {
     displayItems: [],
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as SubagentRecord;
+  } as SubagentRecordView;
 }
 
 function makeService(over: Record<string, unknown> = {}): SubagentService {
@@ -175,9 +175,9 @@ function makeService(over: Record<string, unknown> = {}): SubagentService {
     execute: vi.fn(),
     cancel: vi.fn(() => false),
     findRecord: vi.fn(() => undefined),
-    collectRecords: vi.fn(() => [] as SubagentRecord[]),
-    getFullRecord: vi.fn(() => undefined as SubagentRecord | undefined),
-    lookupRecordAnyState: vi.fn(() => undefined as SubagentRecord | undefined),
+    collectRecords: vi.fn(() => [] as SubagentRecordView[]),
+    getFullRecord: vi.fn(() => undefined as SubagentRecordView | undefined),
+    lookupRecordAnyState: vi.fn(() => undefined as SubagentRecordView | undefined),
     getRecordForAction: vi.fn(),
     closeSubagent: vi.fn(),
     // [subagent-message-steer] messageHandler 消费受理回执形态（{delivery, deduped}）。
@@ -234,7 +234,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
   afterAll(() => {
     vi.useRealTimers();
   });
-  it("ExecutionStatus → ExternalState 两态映射", () => {
+  it("SubagentExecutionStatus → ExternalState 两态映射", () => {
     expect(mapExternalState("running")).toBe("active");
     expect(mapExternalState("idle")).toBe("idle");
   });
@@ -297,7 +297,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
     });
   });
 
-  it("closed 存量（无 outcome 字段）→ deriveOutcome 兜底派生四形态", () => {
+  it("closed 存量（无 outcome 字段）→ deriveSettlementOutcome 兜底派生四形态", () => {
     const base = { id: "bg-c2", status: "idle" as const, startedAt: 1000, endedAt: 3000 };
     // gc + 无 error → completed
     expect(recordToListItem(makeRec({ ...base, closedReason: "gc" })).outcome).toBe("completed");
@@ -513,17 +513,17 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
   });
 
   it("缺省 → collectRecords(20,'running')", () => {
-    const collectRecords = vi.fn(() => [] as SubagentRecord[]);
+    const collectRecords = vi.fn(() => [] as SubagentRecordView[]);
     listHandler(makeService({ collectRecords }), undefined);
     expect(collectRecords).toHaveBeenCalledWith(20, "running", false);
   });
 
   it("limit 夹紧：500 → 100 上限；0 → 1 下限（非默认值）", () => {
-    const high = vi.fn(() => [] as SubagentRecord[]);
+    const high = vi.fn(() => [] as SubagentRecordView[]);
     listHandler(makeService({ collectRecords: high }), { includeFinished: true, limit: 500 });
     expect(high).toHaveBeenCalledWith(100, "all", false);
 
-    const low = vi.fn(() => [] as SubagentRecord[]);
+    const low = vi.fn(() => [] as SubagentRecordView[]);
     listHandler(makeService({ collectRecords: low }), { includeFinished: true, limit: 0 });
     expect(low).toHaveBeenCalledWith(1, "all", false);
 
@@ -533,7 +533,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
 
   it("空列表 → response 形态 { running: 0, items: [] }（LLM 消费方契约）", () => {
     expect(
-      listHandler(makeService({ collectRecords: vi.fn(() => [] as SubagentRecord[]) }), { includeFinished: true }),
+      listHandler(makeService({ collectRecords: vi.fn(() => [] as SubagentRecordView[]) }), { includeFinished: true }),
     ).toEqual({ response: { running: 0, items: [] } });
   });
 
@@ -1050,12 +1050,12 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     for (const d of forkDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeForkService(source: SubagentRecord | undefined, execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+  function makeForkService(source: SubagentRecordView | undefined, execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
     mode: "background",
     subagentId: "bg-new-1",
     sessionFile: "sess-new.jsonl",
     details: makeDetails(),
-  })), inMemory?: SubagentRecord) {
+  })), inMemory?: SubagentRecordView) {
     return makeService({
       findRecord: vi.fn(() => inMemory),
       lookupRecordAnyState: vi.fn(() => source),
@@ -1581,14 +1581,14 @@ describe("listLastRoundOf turns 语义（F1-46：落定自身回合终值优先�
 //   - 部分恢复：closed 可重连记录 → resurrectClosed 回边翻回 running + 磁盘终态位
 //     同步翻转（.state（L4 现行终态载体）与 legacy .finalized 删除 + .alive 刷新当前
 //     进程）+ register/transition 上报——[U2a/B4] 回边三件套整体收编
-//     store.markResurrected（deps 注入真实 RecordStore 实例承载）；
+//     store.markResurrected（deps 注入真实 SubagentRecordStore 实例承载）；
 //   - [B4/D3c] 恢复源缺失（sessionFile 缺失 / marker 写失败）→ 响亮抛错中止重生主流程
 //     （旧「单 try 吞错续跑」形态消灭——acquire 失败 = 双写风险敞口，§3.4）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 
-/** 磁盘/索引侧候选记录（SubagentRecord 最小合法形状 + closed 可重连缺省）。 */
-function makeFound(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 磁盘/索引侧候选记录（SubagentRecordView 最小合法形状 + closed 可重连缺省）。 */
+function makeFound(overrides: Partial<SubagentRecordView> = {}): SubagentRecordView {
   return {
     id: "sa-cold-1",
     agent: "general-purpose",
@@ -1614,28 +1614,28 @@ function makeFound(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
 
 interface DepOverrides {
   /** findLightById（idToFile 索引直查）返回值。 */
-  direct?: SubagentRecord;
+  direct?: SubagentRecordView;
   /** collectRecords（磁盘全扫）返回清单。 */
-  disk?: SubagentRecord[];
+  disk?: SubagentRecordView[];
   /** getSessionRootId 返回值（归属校验）。 */
   rootId?: string;
   /** getBaselineRecordId 返回值（直接父校验）。 */
   baseline?: string;
 }
 
-/** 构造依赖注入桩。markResurrected 经真实 RecordStore 承载（[U2a/B4] 回边收编 store
+/** 构造依赖注入桩。markResurrected 经真实 SubagentRecordStore 承载（[U2a/B4] 回边收编 store
  *  原语——磁盘三件套/内存翻回/register 需真实落盘语义，stub 无法验证）；register 用
  *  spy 包住 store.register 供「内存无残留」断言（markResurrected 内部 register 与
  *  spy 同一入口）。sessionsDir 经 beforeEach 刷新（describe 作用域变量模块级桥接）。 */
 let currentSessionsDir = "";
 function makeDeps(o: DepOverrides = {}): ColdLookupDeps {
-  const store = new RecordStore(() => currentSessionsDir);
+  const store = new SubagentRecordStore(() => currentSessionsDir);
   const registerSpy = vi.spyOn(store, "register");
   return {
     findLightById: vi.fn(() => o.direct),
     collectRecords: vi.fn(() => o.disk ?? []),
     register: registerSpy,
-    reportRecordTransition: vi.fn(),
+    reportSessionTransition: vi.fn(),
     markResurrected: (record, wasClosed) => store.markResurrected(record, wasClosed),
     getSessionRootId: vi.fn(() => o.rootId ?? "root-session"),
     getBaselineRecordId: vi.fn(() => o.baseline),
@@ -1699,8 +1699,8 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     // register + [v8.5 D] 重生后立刻上报 transition entry（live ≡ reload）
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
-    expect(vi.mocked(deps.reportRecordTransition)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.reportRecordTransition)).toHaveBeenCalledWith(record);
+    expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledWith(record);
     // [review MF-8] .alive 刷新为当前进程（终态位 sidecar 已随 ③ 退场，不再有删除动作）
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
     // 冷查扫描契约：全目录兜底按 COLD_LOOKUP_SCAN_LIMIT 上限扫全量（无 root 过滤）
@@ -1711,7 +1711,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   // 删除：collectMode 字段已出 record（message 资格只看引擎能力轴，sync 成员身份迁
   // 登记态且跨重启不复活），被锁的水合行为是 main 设计上有意移除的。
 
-  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（markRoundIdle 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
+  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（settleRound 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
     // U4 写侧翻边后正常回合结束 = idle 形态落盘（stopReason=completed + .state 落定
     // {status:"idle",reason:"completed"}，closedReason 无、endedAt 无）——跨重启
     // message 冷查链 wasClosed = status!=='running' = true 路径，与旧 closed 可重连
@@ -1740,8 +1740,8 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     // register + transition entry 恰一条（重生后立刻上报——live ≡ reload，SP-2 先例）
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
-    expect(vi.mocked(deps.reportRecordTransition)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.reportRecordTransition)).toHaveBeenCalledWith(record);
+    expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledWith(record);
     // 现状登记：resurrectColdRecord 的重建回填域不含 stopReason（候选的回合结束停因展示位
     // 不跨重启水合）——重建水合缺口归 U5/U6 重建侧批次，本批不扩 readopt 行为。
     expect(record.round).toBe(1);
@@ -1912,7 +1912,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     ["用户取消", "cancelled"],
     ["编排性关闭 parent-fork", "parent-fork"],
     ["编排性关闭 parent-new", "parent-new"],
-  ] as const satisfies readonly (readonly [string, ClosedReason])[])("[U4 万物可续] 旧终态遗留位（%s）→ 同样重生放行（形态枚举 gate 消亡）", (_label, _reason) => {
+  ] as const satisfies readonly (readonly [string, SubagentClosedReason])[])("[U4 万物可续] 旧终态遗留位（%s）→ 同样重生放行（形态枚举 gate 消亡）", (_label, _reason) => {
     const sessionFile = writeSessionFixture();
     const deps = makeDeps({ disk: [makeFound({ sessionFile, closedReason: _reason })] });
 
@@ -1971,7 +1971,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     // 缺跨进程写权声明，正是 D3 要防的事故形态入口）。
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/no sessionFile anchor/);
     expect(vi.mocked(deps.register)).not.toHaveBeenCalled();
-    expect(vi.mocked(deps.reportRecordTransition)).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.reportSessionTransition)).not.toHaveBeenCalled();
   });
 
   it("[B4] sidecar 翻转失败（sessionFile 所在目录不存在，writeAliveMarker ENOENT）→ 响亮中止，终态位未被误删", () => {
@@ -1986,7 +1986,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
       /write-lease acquire\/terminal-position flip failed/,
     );
     expect(vi.mocked(deps.register)).not.toHaveBeenCalled();
-    expect(vi.mocked(deps.reportRecordTransition)).not.toHaveBeenCalled();
+    expect(vi.mocked(deps.reportSessionTransition)).not.toHaveBeenCalled();
     // marker 写入确实失败（目录不存在，未落盘）
     expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
   });
@@ -2139,7 +2139,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
       ),
       collectRecords: vi.fn(() => []),
       register: vi.fn(),
-      reportRecordTransition: vi.fn(),
+      reportSessionTransition: vi.fn(),
       markResurrected: vi.fn(),
       getSessionRootId: vi.fn(() => "root-session"),
       getBaselineRecordId: vi.fn(() => undefined),
@@ -2161,7 +2161,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
       ),
       collectRecords: vi.fn(() => []),
       register: vi.fn(),
-      reportRecordTransition: vi.fn(),
+      reportSessionTransition: vi.fn(),
       markResurrected: vi.fn(),
       getSessionRootId: vi.fn(() => "root-session"),
       getBaselineRecordId: vi.fn(() => undefined),
@@ -2169,7 +2169,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
     // engine 域（identity）：消费方 resolveRoundEnginePort 分派依据，缺省即错投 pi
     expect(record.engine).toBe("zcode");
-    // engineHandle 域（run 后回填的引擎定位符）：record → SubagentRecord 派生视图 / 锚派生
+    // engineHandle 域（run 后回填的引擎定位符）：record → SubagentRecordView 派生视图 / 锚派生
     // 单源（transcriptAnchorOf 消费方），重建后须在场
     expect(record.engineHandle).toBe(engineHandle);
     // pi 候选缺省形态不破坏：engine/engineHandle 均 undefined 透传为 undefined
@@ -2188,7 +2188,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
 // [M10] getRecordForAction 跨重启磁盘重建分支测试（cold-lookup.coldLookupForAction）。
 //
 // 背景：内存 miss → collectRecords(1000,"all",undefined).find(status==="running") →
-// createRecord({chatMode: 持久化值}) → register → 回填 sessionFile/round。
+// createSubagentSession({chatMode: 持久化值}) → register → 回填 sessionFile/round。
 // [H1 U6] 原「无条件 chatMode: true」（v4 A-3）已改水合保留持久化 chatMode
 //（D4/D5：升级置位迁 Continuation revive 格 + messageHandler gate 双写点）。
 // 该分支含多个仅此处独有的决策：
@@ -2268,7 +2268,7 @@ function writeSessionJsonl(
 
 /** 暴露私有 store 供断言 register 副作用。 */
 interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", () => {
@@ -2276,7 +2276,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
   let sessionsDir: string;
   let recordsDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   // [round6 慢用例治理] 删除推迟 afterAll：每例 mkdtempSync 独占目录（隔离不变），
   // fire 写与删除的间隔更长（原逐例删除紧贴用例结束，ENOTEMPTY 竞态窗口更大）。
   const restartDirs: string[] = [];
@@ -2445,7 +2445,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 // 来源段：permanent-session-universal-resume.test.ts
 //
 // [U4 / §3.2.3 准入判据切换] 万物可续集成矩阵（验落定款 4 对应）：
-//   ① 停因（旧 closedReason 7 值，均 ∈ StopReason）× message → 全部放行或自动降级
+//   ① 停因（旧 closedReason 7 值，均 ∈ SubagentStopReason）× message → 全部放行或自动降级
 //      reopen（形态枚举 gate 消亡）；
 //   ② 唯一拒绝 = 异进程活实例（ResurrectDeniedError 文案含 pid，统一占用句式）；
 //   ③ reopen 触发：锚失效 + message → markReopened（round 归零 + epoch+1 +

@@ -4,7 +4,7 @@
 // **解体退役**（不设别名——字段去向表即迁移指南，见 design.md「拆解去向表」与
 // run/impact/d2-orchestration-dismantle.md §2.1 逐字段表；拆解前名字面不落码，
 // C2 静态门禁：旧名只许出现在设计文档与登记表）：本文件现存类型 = 拆解后的
-// **内存执行控制器状态载体** `RecordExecutionState`，不再是领域聚合根。拆解语义：
+// **内存执行控制器状态载体** `SubagentSession`，不再是领域聚合根。拆解语义：
 //   - 会话角色（列表/状态推导视图）→ `.agent.json`（spawnSource + parentAgentSessionId，
 //     runtime session-file-utils 维护；subagent spawn 链写点 = record 侧 sessionFile
 //     回填时补写）——无独立领域类型；
@@ -18,7 +18,7 @@
 //     run/impact/d2-orchestration-dismantle.md §2.1 逐字段表。
 //
 // [§2.4 类型归位 第二批] 本文件还承载 record 域的**单次调用结果**（原定义在
-// `execution/assembly/types.ts`）：`AgentResult`（record 内嵌的单次
+// `execution/assembly/types.ts`）：`SubagentSessionResult`（record 内嵌的单次
 // agent 调用结果值对象）、判定谓词 `isValidStopReason`、两个判别联合检查
 // （`isPiTranscriptRef` / `isZcodeTranscriptRef`）、`DEFAULT_AGENT_NAME`。
 // [⑥ 清理] `isReconnectableFinalReason` 随 manifest 重物化族（rematerialize*）退场删除
@@ -28,7 +28,7 @@
 // `ToolCall` / `WorktreeHandle` / `AgentFailureKind` / `AgentUsageTotal`）——**不 import
 // assembly / orchestration**，领域层在下由构造保证（值依赖环检查 C-data-27 同批覆盖）。
 //
-// 刻意**不迁** `SubagentRecord`：字段证据（`eventLog: AgentEventLogEntry[]` +
+// 刻意**不迁** `SubagentRecordView`：字段证据（`eventLog: AgentEventLogEntry[]` +
 // `displayItems: DisplayItem[]`）表明它是**应用层读模型**（同时携带领域字段与展示
 // 载荷），不属领域实体；强行迁入会逼出「领域层 import 展示 DTO」的反向依赖。登记
 // §2.4 已按此证据更正早先的「只读视图归领域」判断。
@@ -52,20 +52,20 @@ import type {
 import { ROUND_TERMINAL_STOP_REASONS, STOP_REASONS } from "./record-types.ts";
 import type {
   SubagentAbandonedRoundMark,
-  ClosedReason,
-  Epoch,
+  SubagentClosedReason,
+  SubagentEpoch,
   ExecutionMode,
-  ExecutionOutcome,
-  ExecutionStatus,
+  SubagentOutcome,
+  SubagentExecutionStatus,
   PiTranscriptRef,
-  RecordOrigin,
-  StopReason,
+  SubagentOrigin,
+  SubagentStopReason,
   TranscriptRef,
   ZcodeTranscriptRef,
 } from "./record-types.ts";
 
 /**
- * 派发期模型来源（本地副本——shared SubagentRecord.modelSource 同语义锚 = 
+ * 派发期模型来源（本地副本——shared SubagentRecordView.modelSource 同语义锚 = 
  * packages/shared/src/subagent.ts 的 SubagentModelSource，core 不依赖 @taiji/shared；
  * 双侧值域修改须同步）。同步的机器检查 = 双侧对拍单测
  * （src/execution/__tests__/subagent-model-source-parity.test.ts：编译期双向类型
@@ -101,8 +101,8 @@ export const SUBAGENT_MODEL_SOURCES = [
  */
 export const DEFAULT_AGENT_NAME = "general-purpose";
 
-/** 窄化检查：值是否为合法 StopReason 字面量（外部输入防御性解析用）。 */
-export function isValidStopReason(value: string | undefined): value is StopReason {
+/** 窄化检查：值是否为合法 SubagentStopReason 字面量（外部输入防御性解析用）。 */
+export function isValidStopReason(value: string | undefined): value is SubagentStopReason {
   return (STOP_REASONS as readonly string[]).includes(value ?? "");
 }
 
@@ -119,7 +119,7 @@ export function isValidStopReason(value: string | undefined): value is StopReaso
  *   `thinkingLevel` 仅在用户切换时显式选择档位才记录，pi 联动重设的瞬态档位不进记录
  *   （跨回合档位以解析链现役候选链裁决为准）。
  * - **传播**：解析命中覆盖的那一回合，新建执行记录时把当前覆盖原值写入新记录的
- *   {@link RecordExecutionState.modelOverride}——覆盖随记录链传播。
+ *   {@link SubagentSession.modelOverride}——覆盖随记录链传播。
  * - **持久化只写意图**：切换操作永不改写 `record.model` 等历史事实类字段（不变量 5），
  *   本字段是 chat 域覆盖意图的持久化载体（workflow 域载体 = run 事件流覆盖事件，归 U4a）。
  */
@@ -139,7 +139,7 @@ export function isPiTranscriptRef(ref: TranscriptRef): ref is PiTranscriptRef {
 
 /**
  * 协议 usage → 回合落定 usage 快照（AgentOutcomeUsage → AgentUsageTotal 单点适配）。
- * 两域形状差异：协议终态带 contextTokens/turns、无 total；回合落定快照（AgentResult.usage
+ * 两域形状差异：协议终态带 contextTokens/turns、无 total；回合落定快照（SubagentSessionResult.usage
  * / SubagentRoundSettlementOutcome.usage / SubagentRoundFacts.usage 同一词表）按 {@link AgentUsageTotal}
  * 字段口径派生 total = 四项之和。contextTokens/turns 不进快照（回合落定回合数由回合结束帧
  * turns 字段承载）。settle 两调用点（one-shot / chat 回合）共用，防两处手写漂移。
@@ -189,7 +189,7 @@ export function isZcodeTranscriptRef(ref: TranscriptRef): ref is ZcodeTranscript
 }
 
 /** 一次 session 执行的完整结果。collectResult 产出，写入 Record.outcome。 */
-export interface AgentResult { // oe-exempt:20260930:framework:领域值对象——单次 agent 调用结果（§2.4 归位搬迁，非新增抽象）
+export interface SubagentSessionResult { // oe-exempt:20260930:framework:领域值对象——单次 agent 调用结果（§2.4 归位搬迁，非新增抽象）
   text: string;
   turns: number;
   durationMs: number;
@@ -249,11 +249,11 @@ export interface AgentResult { // oe-exempt:20260930:framework:领域值对象�
 }
 
 /**
- * 回合落定事实快照（[subagent-observability §3.3.3] markRoundIdle 写点产出，附录在
- * {@link RecordExecutionState.lastRound}）——只承载「派生不出来的事实」：结果正文已在
+ * 回合落定事实快照（[subagent-observability §3.3.3] settleRound 写点产出，附录在
+ * {@link SubagentSession.lastRound}）——只承载「派生不出来的事实」：结果正文已在
  * 聚合字段 result 上（正文摘要由读侧 summarize 派生），不重复存储；turns 收进
  * 快照——聚合字段 turnCount 是 live 计数器（下一回合开始起继续累加），落定自身的
- * 「回合结束时点累计回合数」只能随落定定格（markRoundIdle 写点快照）。
+ * 「回合结束时点累计回合数」只能随落定定格（settleRound 写点快照）。
  * 结构镜像 shared SubagentLastRound 的事实子集（wire 形状 SSOT = shared；core 读模型
  * 只取事实维度——跨包形状一致由 runtime 投影产出侧 + 对拍测试锚定）。
  */
@@ -264,7 +264,7 @@ export interface SubagentRoundFacts { // oe-exempt:20260930:framework:领域值�
   failure?: FailureCause;
   /** pi 接管三态（handled = 被接管——引擎未执行，§3.3.1 P6）。undefined = 无 disposition 事实。 */
   promptDisposition?: "started" | "queued" | "handled";
-  /** 本回合结束时的累计回合数（markRoundIdle 写点定格——live turnCount 在下一回合会推进，非落定值）。 */
+  /** 本回合结束时的累计回合数（settleRound 写点定格——live turnCount 在下一回合会推进，非落定值）。 */
   turns?: number;
   /** 回合落定 usage 快照（最终尝试值，P5 统计）。undefined = 引擎未上报。 */
   usage?: AgentUsageTotal;
@@ -288,12 +288,12 @@ export interface SubagentRoundFacts { // oe-exempt:20260930:framework:领域值�
  * `turns: Turn[]` 里。eventLog / currentActivity / result 文本均从 turns[] 派生
  * （getEventLog / getCurrentActivity / getFullText），不再独立存储切片或缓冲。
  *
- * 生命周期：createRecord() 创建 → updateFromEvent() 实时更新（累积进 turns）→
+ * 生命周期：createSubagentSession() 创建 → updateFromEvent() 实时更新（累积进 turns）→
  *           completeLegacyClosed() 冻结 → archive 立即移出内存（读时从 session.jsonl 重建）。
  *
  * TUI 永远拿 RecordSnapshot（.slice() 快照），不直接持此可变对象。
  */
-export interface RecordExecutionState { // oe-exempt:20260930:framework:内存执行控制器状态载体——C 档拆解后的现存形态（非新增抽象；原聚合根解体去向见文件头注）
+export interface SubagentSession { // oe-exempt:20260930:framework:内存执行控制器状态载体——C 档拆解后的现存形态（非新增抽象；原聚合根解体去向见文件头注）
   /** 唯一 ID（sync: "run-N"，bg: "bg-N-xxx"）。 */
   readonly id: string;
 
@@ -307,7 +307,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    */
   readonly model: string | undefined;
   /**
-   * 派发期模型来源（shared SubagentRecord.modelSource 同语义；本地副本——core 不依赖
+   * 派发期模型来源（shared SubagentRecordView.modelSource 同语义；本地副本——core 不依赖
    * @taiji/shared，双侧值域修改须同步）。'explicit' = task 参数显式指定；'frontmatter'
    * = agent .md 声明；'preference' = settings 偏好补缺；'default' = 引擎/链路自解析
    * （未指定）。与 model 覆盖（modelOverride/热切）正交——只记 spawn 时点来源。
@@ -342,7 +342,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    * 消费方（list 默认滤 workflow origin），store 治理侧（孤儿恢复/revive）全量可见。
    * 持久化经 subagent-record entry。
    */
-  readonly origin?: RecordOrigin;
+  readonly origin?: SubagentOrigin;
   /**
    * origin="workflow" 时所属 workflow run 的 id（W2 写入）；tool 来源恒 undefined。
    * W2 run 视图进度 / W3 下钻按本 id 查询本 run 的 record 集（内存 ∪ 磁盘重建口径，
@@ -379,21 +379,21 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
   // 非 record 身份；旧 entry 残留键读侧自然忽略，零迁移。
 
   // ── 状态（实时更新）──
-  status: ExecutionStatus;
+  status: SubagentExecutionStatus;
   /**
-   * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，见 {@link ClosedReason}）。
+   * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，见 {@link SubagentClosedReason}）。
    * 桥接不变量：本字段非 undefined ⟺ 旧「closed 终态」（配合 status="idle"）；
-   * 新 settle 路径（markSettled）不写本字段（不终态化）。新权威展示位 =
+   * 新 settle 路径（settleSession）不写本字段（不终态化）。新权威展示位 =
    * {@link stopReason}；U3+ 收缩后本字段退役。
    * 向后兼容：旧 record 无此字段，按 gc 处理（通用完成/失败）。
    */
-  closedReason?: ClosedReason;
+  closedReason?: SubagentClosedReason;
   /**
-   * 终态三态对外语义（U3 C-outcome）。completeLegacyClosed 唯一写入点按 deriveOutcome
+   * 终态三态对外语义（U3 C-outcome）。completeLegacyClosed 唯一写入点按 deriveSettlementOutcome
    * 一次计算，消费方只读本字段不再自行推导。向后兼容：旧 record / 磁盘重建
-   * record 无此字段，派生视图层按 projectOutcome 兜底（closed-legacy 语义）。
+   * record 无此字段，派生视图层按 projectSettlementOutcome 兜底（closed-legacy 语义）。
    */
-  outcome?: ExecutionOutcome;
+  outcome?: SubagentOutcome;
   /**
    * 离开批的终局标记（存量 entry 读侧兼容范围——[collect 退役] 起**只读不写**）。
    * 历史写点（批收尾 flush 落标 / E9 dispose 落标）已随 sync 批机制退役删除；磁盘上
@@ -405,19 +405,19 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
   // ── 永久会话模型新维度（§3.2.1；u-foundation 类型范围，U2 实装写点）──
   // 全部可选、缺省 undefined = 旧语义零迁移（现有 record 构造不破坏）。
   /**
-   * 展示维度：上一回合为什么停（值域见 {@link StopReason}——引擎原值 + 宿主中断族 +
+   * 展示维度：上一回合为什么停（值域见 {@link SubagentStopReason}——引擎原值 + 宿主中断族 +
    * 旧推断值迁移位）。undefined = 从未收尾 / 旧数据 / 被接管回合（引擎未执行无停因）。
    * 展示+排障；参与 isOccupied 占用判定（`running && stopReason === undefined`——
-   * 回合落定已写 = 本回合不在途的等价信号）。写入点 = markRoundIdle 回合结束记录（引擎死亡
+   * 回合落定已写 = 本回合不在途的等价信号）。写入点 = settleRound 回合结束记录（引擎死亡
    * 走正常回合结束——退出码非 0 → error 停因，无独立死亡写点）；在途期被回合开始清点族清空
-   * （markRoundStarted / revive 格）。
+   * （startRound / revive 格）。
    */
-  stopReason?: StopReason;
+  stopReason?: SubagentStopReason;
   /**
    * 世代计数（reopen 防撞）：undefined 与 0 同义（常态）。reopen 时 +1；
-   * 随 `.record-binding` 持久化（跨重启单调是硬要求，见 {@link Epoch}）。
+   * 随 `.record-binding` 持久化（跨重启单调是硬要求，见 {@link SubagentEpoch}）。
    */
-  epoch?: Epoch;
+  epoch?: SubagentEpoch;
   /**
    * 放弃回合标记（通知 gate ②判据，单槽，随 binding 持久化）：
    * abort 时置在途回合；reopen 后残留标记自然失效。null 与 undefined 同义
@@ -430,7 +430,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    */
   transcriptRef?: TranscriptRef;
 
-  /** 完整执行内容，按 turn 组织。createRecord 初始化为 [空 turn]。 */
+  /** 完整执行内容，按 turn 组织。createSubagentSession 初始化为 [空 turn]。 */
   turns: Turn[];
   /** turn 计数（= turns.filter(closed).length，冗余存储供派生视图直接读）。 */
   turnCount: number;
@@ -449,7 +449,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    */
   errors?: ErrorFact[];
   /**
-   * 最近一回合的回合落定事实快照（[subagent-observability §3.3.3] markRoundIdle 写点
+   * 最近一回合的回合落定事实快照（[subagent-observability §3.3.3] settleRound 写点
    * 一次写入、下回合开始不清理——「上一回合怎么收尾」的内存读侧权威源，recordToSubagent
    * 派生视图直读）。停因词表值（rec.stopReason 旧展示位）与事实快照并存（迁移期
    * 双写，§3.4）。undefined = 本进程内尚无回合结束（重启后经 fold 重建路径恢复）。
@@ -464,7 +464,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
   // getFullTextFrom/nextRoundBaseTurnIndex 与唯一写点 settleChatRoundFromResponse 随
   // chat 域载体退役，生产零调用（base 推进 = 死记录）。
   // [ADR-0081 空闲回收机制退役] idleSince（GC 定时器 TTL 判据锚）已退役删除——机制删除
-  // 后生产零读点（写点 markSettledImpl / markRoundIdle 随删）；磁盘存量字段的读取
+  // 后生产零读点（写点 settleSessionImpl / settleRound 随删）；磁盘存量字段的读取
   // 按宽容形状处理（多余 JSON 字段无害）。
   // [v13.1 D1] closeAfterRound（close 优雅收尾挂起标志）已删除：close 在途执行时
   // **忙时拒绝**（父重试或 force:true），「记住收尾意愿、回合结束再归档」的挂起机制整体退役。
@@ -474,8 +474,8 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
   endedAt: number | undefined;
   result: string | undefined;
   error: string | undefined;
-  /** 完整 AgentResult（含 usage/toolCalls，完成时填）。 */
-  agentResult: AgentResult | undefined;
+  /** 完整 SubagentSessionResult（含 usage/toolCalls，完成时填）。 */
+  agentResult: SubagentSessionResult | undefined;
 
   /** session jsonl 文件名。session 创建成功后由 session-runner.run() 回填（窗口期内 undefined）。 */
   sessionFile?: string;

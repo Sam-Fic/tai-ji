@@ -17,7 +17,7 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerFakePiEngine, type FakePiEnginePort } from '@zhushanwen/subagent-core/testing/execution/__tests__/helpers/fake-engine-port.ts'
 import { clearEngines, registerEngine } from '@zhushanwen/subagent-core/execution/engine/registry.ts'
-import { ModelConfigService, RecordStore, SubagentService, buildEngineModelsPromptAppend, buildSubagentEngineSection, formatModelList, getModelConfigService, setModelConfigService, type EnginePort, type ModelEntry, closeHandler, forkFromHandler, messageHandler, type GlobalConfigReadResult } from '@zhushanwen/subagent-core'
+import { ModelConfigService, SubagentRecordStore, SubagentService, buildEngineModelsPromptAppend, buildSubagentEngineSection, formatModelList, getModelConfigService, setModelConfigService, type EnginePort, type ModelEntry, closeHandler, forkFromHandler, messageHandler, type GlobalConfigReadResult } from '@zhushanwen/subagent-core'
 import { type ModelInfo, type ModelRegistryLike } from '@zhushanwen/subagent-core/execution/assembly/model-resolver.ts'
 import { resetCoreForTests } from '@zhushanwen/subagent-core/core/host-services.ts'
 import { type EnginePort as EnginePortDeep } from '@zhushanwen/subagent-core/execution/engine/port.ts'
@@ -63,7 +63,7 @@ describe("conversation-wiring", () => {
 
   /** 暴露私有 store 的接口（测试专用 cast）。 */
   interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-    store: RecordStore;
+    store: SubagentRecordStore;
   }
 
 

@@ -83,15 +83,15 @@ function scanRecordEventsFor(dataDir: string | undefined, id: string): Array<Rec
   }
 }
 import { clearEngines, registerEngine } from "../engine/registry.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import {
   _resetCoreSpawnedChildrenMirrorForTest,
   registerSpawnedChildForRecord,
 } from "../engine/host/spawned-children.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordEntryV2 } from "../persistence/record-entry.ts";
 
 // [U4] 锚可解析性 fixture（模块级——makeRecord 缺省锚消费）：每个用例独立 tmp 文件。
@@ -120,7 +120,7 @@ interface HostCalls {
   reopened: string[];
   /** [U4] reopenRecord mock 返回值（默认 true；CAS 拒绝场景显式覆盖）。 */
   reopenAllowed: boolean;
-  /** [U2b 修复回合/D2] 回合开始簿记委托达点（markRoundStarted host 成员）。 */
+  /** [U2b 修复回合/D2] 回合开始簿记委托达点（startRound host 成员）。 */
   roundStarts: string[];
   closed: string[];
   gateAllows: boolean;
@@ -139,9 +139,9 @@ interface HostCalls {
 let fixtureDir = "";
 let fixtureFile = "";
 
-function makeRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
+function makeRecord(overrides: Partial<SubagentSession> & { id?: string } = {}): SubagentSession {
   const { id = "sa-cont", ...rest } = overrides;
-  const r = createRecord(id, {
+  const r = createSubagentSession(id, {
     agent: "general-purpose",
     model: "prov/model-1",
     thinkingLevel: "low",
@@ -158,7 +158,7 @@ function makeRecord(overrides: Partial<RecordExecutionState> & { id?: string } =
   return r;
 }
 
-function makeHost(record: RecordExecutionState, overrides: Partial<HostCalls> = {}): {
+function makeHost(record: SubagentSession, overrides: Partial<HostCalls> = {}): {
   host: ContinuationHost;
   calls: HostCalls;
 } {
@@ -229,9 +229,9 @@ function makeHost(record: RecordExecutionState, overrides: Partial<HostCalls> = 
       calls.reopened.push(rec.id);
       return true;
     },
-    markRoundStarted: (rec) => {
+    startRound: (rec) => {
       // [U2b 修复回合/D2] mock host 记委托达点；record 实际清除语义由真实 store 链
-      // 在集成测试侧验证（下方「回合开始 markRoundStarted 接线」用例）。
+      // 在集成测试侧验证（下方「回合开始 startRound 接线」用例）。
       calls.order.push(`roundStart:${rec.id}`);
       calls.roundStarts.push(rec.id);
     },
@@ -541,7 +541,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
     expect(calls.finalized.length).toBe(0); // 无簿记（round 不多跳 +1）
     expect(calls.notified.length).toBe(0); // 无失败通知（防双通知 id:N/id:N+1）
     expect(calls.routed.length).toBe(0); // 无成功回注（防旧正文冒充）
-    expect(record.round).toBe(0); // 无簿记 → round 不跳（createRecord 初值 0，迟到回合不给 roundNo 位多跳 +1）
+    expect(record.round).toBe(0); // 无簿记 → round 不跳（createSubagentSession 初值 0，迟到回合不给 roundNo 位多跳 +1）
     expect(calls.dispatched.length).toBe(2); // 无 drain 派发（迟到应答不带队列语义）
     expect(cont.hasActiveRound).toBe(true); // 新回合在途标记不被误清
     // warn 留痕：含 record id 与双方 runId（派发序号形态——旧 #r1 vs 新 #r2）
@@ -621,7 +621,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
   it("回合落定事实透传（§3.3.1/§3.3.3 settle 调用点）：接管三态 / usage 快照 / 观察性事实随回合结束载荷下传（success/failed 两分支）", async () => {
     // success 分支：被接管回合（promptDisposition=handled）——finalizeRoundOutcome 载荷
     // 携带接管三态 + usage 快照（AgentUsageTotal 词形，total 派生四项和）+ 观察性事实；
-    // markRoundIdle 的 handled 分支（stopReason 不写 + 结清 no_result）由此载荷可达。
+    // settleRound 的 handled 分支（stopReason 不写 + 结清 no_result）由此载荷可达。
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
@@ -742,7 +742,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
     );
   });
 
-  it("派发前回合开始簿记（[U2b/D2] 收敛 store.markRoundStarted——host 委托达点先于 dispatch）", async () => {
+  it("派发前回合开始簿记（[U2b/D2] 收敛 store.startRound——host 委托达点先于 dispatch）", async () => {
     const record = makeRecord({ round: 1 });
     record.result = "上一回合增量";
     const { host, calls } = makeHost(record);
@@ -751,7 +751,7 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
     cont.onMessage("next");
 
     await vi.waitFor(() => expect(calls.dispatched.length).toBe(1), { interval: 1 });
-    // 回合开始簿记经 host.markRoundStarted 委托 store 原语（status=running + result
+    // 回合开始簿记经 host.startRound 委托 store 原语（status=running + result
     // 清除 + 迁移上报一体——原三行现场写消灭）；record 实际清除语义由
     // 真实 store 链在集成测试侧验证。委托先于 dispatch（spinner 恢复时序锚点）。
     expect(calls.roundStarts).toEqual([record.id]);
@@ -767,13 +767,13 @@ describe("ConversationContinuation — 回合末分流（D7）与通知侧", () 
 // ============================================================
 
 interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 function makeService(): {
   agentDir: string;
   service: SubagentService;
-  store: RecordStore;
+  store: SubagentRecordStore;
   pi: PiMock;
   fake: FakePiEnginePort;
 } {
@@ -800,8 +800,8 @@ function makeService(): {
 }
 
 /** chatMode 续聊 record（首回合已完成，等待续聊）。 */
-function makeChatRecord(id: string, agentDir: string): RecordExecutionState {
-  const record = createRecord(id, {
+function makeChatRecord(id: string, agentDir: string): SubagentSession {
+  const record = createSubagentSession(id, {
     agent: "general-purpose",
     model: "prov/model-1",
     thinkingLevel: "low",
@@ -822,7 +822,7 @@ function makeChatRecord(id: string, agentDir: string): RecordExecutionState {
 describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合 / 空正文兜底", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -846,12 +846,12 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
     // [collect 退役] 原 collectCoordinator.route 观察点收敛为 notifyHost.notifyComplete
     //（成功回合完成通知直通路径）。
     const host = (service as unknown as {
-      notifyHost: { notifyComplete(r: RecordExecutionState): void };
+      notifyHost: { notifyComplete(r: SubagentSession): void };
     }).notifyHost;
-    const storeSpy = vi.spyOn(store, "reportRecordTransition");
+    const storeSpy = vi.spyOn(store, "reportSessionTransition");
     const original = host.notifyComplete.bind(host);
     Object.assign(host, {
-      notifyComplete: (r: RecordExecutionState) => {
+      notifyComplete: (r: SubagentSession) => {
         routeOrder.push(`route:round=${r.round}`);
         original(r);
       },
@@ -865,7 +865,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
     // [two-state-convergence U4/D3] 回合结束翻边 idle。
     expect(record.status).toBe("idle");
     expect(record.result).toBe("round two reply");
-    // route 晚于回合结束记录（簿记 = reportRecordTransition 携带新 round；route 观察到 round=2）
+    // route 晚于回合结束记录（簿记 = reportSessionTransition 携带新 round；route 观察到 round=2）
     expect(storeSpy).toHaveBeenCalled();
     expect(routeOrder).toEqual(["route:round=2"]);
   });
@@ -884,18 +884,18 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
     expect(record.result).not.toContain("stale engine_crashed");
   });
 
-  it("[U2b 修复回合/D2] 回合开始 markRoundStarted 接线（真实 store 链）：派发即清上一回合 result，回合结束 round 累加链不断", async () => {
+  it("[U2b 修复回合/D2] 回合开始 startRound 接线（真实 store 链）：派发即清上一回合 result，回合结束 round 累加链不断", async () => {
     const record = makeChatRecord("sa-round-start", agentDir);
     record.result = "round 1 text";
     store.register(record);
 
     await service.chatActions.deliverChatMessage(record, "round two");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    // 回合在途：回合开始簿记（store.markRoundStarted）已清执行态信号——isStreaming 公式
+    // 回合在途：回合开始簿记（store.startRound）已清执行态信号——isStreaming 公式
     //（result undefined 才显示 streaming）经收敛原语达成，status 重申 running。
     expect(record.result).toBeUndefined();
     expect(record.status).toBe("running");
-    // 回合结束链不断：markRoundIdle round+1 + 新一回合 result 写入（round 累加链回归锚）
+    // 回合结束链不断：settleRound round+1 + 新一回合 result 写入（round 累加链回归锚）
     fake.runs[0]!.settle({ content: "round two reply" });
     await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
     expect(record.result).toBe("round two reply");
@@ -914,7 +914,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
 
     await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
     // D7 失败回合写入规则：result = 前值 ?? 失败摘要。Continuation 主链回合开始已清
-    // result（[U2b/D2] markRoundStarted 收敛——isStreaming 语义），前值分支
+    // result（[U2b/D2] startRound 收敛——isStreaming 语义），前值分支
     // 不可达 → 失败摘要；lastError 写失败原因
     expect(record.result).toBe("round did not complete: engine_round_crashed: child died");
     expect(record.lastError).toBe("engine_round_crashed: child died");
@@ -951,7 +951,7 @@ describe("集成：chat 回合末分流（D7）——成功回合 / 失败回合
 describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归档 / 无在途执行立即归档 / pending 上报）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -987,7 +987,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
     expect(record.status).toBe("running");
     expect(record.stopReason).toBeUndefined();
     expect(record.endedAt).toBeUndefined();
-    // 归档判定（真实信号）：record 仍在 store 的 running 集合内（markSettledOut 未执行）
+    // 归档判定（真实信号）：record 仍在 store 的 running 集合内（settleOut 未执行）
     expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(true);
     // 在途执行保持可收敛（未被打断）
     fake.runs[0]!.settle({ content: "round done" });
@@ -1005,7 +1005,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 
     // abort 当前执行（in-flight round 的回合级 signal 被 abort）
     expect(signal.aborted).toBe(true);
-    // 归档 = markSettledOut（intent archived + `.alive` release）；record 留内存 idle
+    // 归档 = settleOut（intent archived + `.alive` release）；record 留内存 idle
     expect(outcome).toEqual({ closed: true });
     expect(record.status).toBe("idle");
     expect(store.listRunningMutable().some((r) => r.id === record.id)).toBe(false);
@@ -1025,7 +1025,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
     const outcome = await service["closeSubagent"](record, false);
 
     expect(outcome).toEqual({ closed: true });
-    // 归档判据 = 归档点补发注销（pending:unregister，reason=completed）——markSettledOut
+    // 归档判据 = 归档点补发注销（pending:unregister，reason=completed）——settleOut
     // 不改 status（running + intent=archived 是归档态）；「已收起」提示对 running record
     // 被 toNotifyRecord 的在跑抑制跳过（既有语义，非本用例断言面））
     expect(pi.events.emit).toHaveBeenCalledWith(
@@ -1101,7 +1101,7 @@ describe("集成：v13.1 D1 close 四行分流（忙时拒绝 / force abort+归�
 describe("集成：[S1 P1] cancel 后续聊——被取消回合迟到 run 应答丢弃（不串回合/不双通知/不覆盖新回合正文）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -1171,7 +1171,7 @@ describe("集成：[S1 P1] cancel 后续聊——被取消回合迟到 run 应�
 describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变化回归（G3）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
 
   beforeEach(() => {
     ({ agentDir, service, store } = makeService());
@@ -1184,8 +1184,8 @@ describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变�
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeOneShotRecord(id: string): RecordExecutionState {
-    const record = createRecord(id, {
+  function makeOneShotRecord(id: string): SubagentSession {
+    const record = createSubagentSession(id, {
       agent: "general-purpose",
       model: "prov/model-1",
       mode: "background",
@@ -1200,7 +1200,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变�
   }
 
   async function settleOneShot(
-    record: RecordExecutionState,
+    record: SubagentSession,
     result: { text: string; success: boolean; error?: string },
     aborted: boolean,
   ): Promise<void> {
@@ -1210,7 +1210,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变�
       service as unknown as {
         runOrchestration: {
           settleOneShotRound: (
-            r: RecordExecutionState,
+            r: SubagentSession,
             result: { text: string; success: boolean; error?: string },
             aborted: boolean,
           ) => Promise<void>;
@@ -1267,7 +1267,7 @@ describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变�
 describe("集成：引擎死亡 → Continuation 单发失败通知（D8 监督豁免维持回归）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -1309,7 +1309,7 @@ describe("集成：引擎死亡 → Continuation 单发失败通知（D8 监督�
 describe("集成：stale-child 派发前兜底（红线②）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -1458,7 +1458,7 @@ class FeedCaptureEngine implements EnginePort {
 describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-shot / 非 pi 引擎", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
   let entries: SubagentRecordEntryV2[];
@@ -1549,12 +1549,12 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     expect(record.totalTokens).toBe(200);
 
     // [U5] close 收尾 → 收尾写入 journal 记录 entry totalTokens/turns 保真（list /
-    // 重启重建源读到的形态；record 不终态化——markRoundIdle 落 idle（
+    // 重启重建源读到的形态；record 不终态化——settleRound 落 idle（
     // [two-state-convergence U4/D3] 翻边），entry status 派生视图随之）
     fake.runs[1]!.settle({ content: "round two reply" });
     await vi.waitFor(() => expect(record.round).toBe(3), { interval: 1 });
     await service["closeSubagent"](record, false);
-    // idle record close = 立即收尾写入 journal 记录（同步完成）。[W1/D3] close 收尾（markSettledOut
+    // idle record close = 立即收尾写入 journal 记录（同步完成）。[W1/D3] close 收尾（settleOut
     // ——release + manifest 派生视图）不在 D3 事件表（record 未终局，message 可续）：
     // 统计终值的持久化锚 = 第二回合 round-idle 帧（200/2），close 本身零新增事件行。
     const eventsAfterClose = scanRecordEventsFor(process.env["TAIJI_AGENT_DATA_DIR"], record.id);
@@ -1603,7 +1603,7 @@ describe("集成：live usage 喂入（H2 Gate B）——chat 回合 / pi one-sh
     expect(record).toBeDefined();
     expect(record!.totalTokens).toBe(42); // 修复前：事件只喂 journal，record 恒 0
 
-    // 非 pi one-shot 一次 run 即回合末收尾（Continuation markRoundIdle：idle 翻边；
+    // 非 pi one-shot 一次 run 即回合末收尾（Continuation settleRound：idle 翻边；
     // [W1/D3 表行 4] round-idle 帧承载统计快照——旧 finalizeEngineOutcome closed/gc
     // 终态化已删，v1 回合结束 entry 过程面停写）。
     zcode.runs[0]!.settle("done");
@@ -1642,7 +1642,7 @@ describe("ConversationContinuation — [U6] zcode 锚分派与续聊派发", () 
     sessionId?: string;
     dbPath?: string;
     round?: number;
-  }): RecordExecutionState {
+  }): SubagentSession {
     return makeRecord({
       id: "sa-zcode",
       engine: "zcode",
@@ -1806,7 +1806,7 @@ class ZcodeChatEngine implements EnginePort {
 describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1b 边界③ 新锚 binding 补写；[U3] zcode 零 reopen 闭环）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
   let zcodeDir: string;
@@ -1832,10 +1832,10 @@ describe("集成：锚失效处置真链（pi reopen 链 + U1b 循环专防 + D1
   });
 
   /** zcode record（idle、sessionFile 恒 undefined、锚 = engineHandle.sessionRef）。
-   *  engine 走 makeRecord overrides 通道（RecordExecutionState.engine readonly——创建期
+   *  engine 走 makeRecord overrides 通道（SubagentSession.engine readonly——创建期
    *  确定不可变，测试经 Object.assign 注入替身值）。model 缺省 undefined = [U4/R4]
    *  用户未指定形态（显式 undefined 经 Object.assign 覆盖 makeRecord 的默认留痕）。 */
-  function makeZcodeChatRecord(id: string, sessionId: string, model?: string | undefined): RecordExecutionState {
+  function makeZcodeChatRecord(id: string, sessionId: string, model?: string | undefined): SubagentSession {
     return makeRecord({
       id,
       engine: "zcode",
@@ -2052,11 +2052,11 @@ describe("[§1.4 (c)] 回合结束链断头保护（voidRoundFinalChain）", () 
     );
   });
 
-  it("dispatchRoundAsync：主干同步段之外（markRoundStarted）抛错 → error 留痕，不升格未处理拒绝", async () => {
+  it("dispatchRoundAsync：主干同步段之外（startRound）抛错 → error 留痕，不升格未处理拒绝", async () => {
     loggerMock.error.mockClear();
     const record = makeRecord({ id: "sa-cont-dispatch" });
     const { host } = makeHost(record);
-    host.markRoundStarted = () => {
+    host.startRound = () => {
       throw new Error("round-start bookkeeping exploded");
     };
     const cont = new ConversationContinuation(record, host);
@@ -2075,7 +2075,7 @@ describe("[§1.4 (c)] 回合结束链断头保护（voidRoundFinalChain）", () 
 describe("集成：v13.1 D1 close 忙拒与 cancel/dispose 的关系（无挂起机制）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: PiMock;
   let fake: FakePiEnginePort;
 
@@ -2140,9 +2140,9 @@ function makeTmpAgentDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "svc-recovery-bounds-"));
 }
 
-function makeRecoveryRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
+function makeRecoveryRecord(overrides: Partial<SubagentSession> & { id?: string } = {}): SubagentSession {
   const { id = "sa-test", ...rest } = overrides;
-  const r = createRecord(id, {
+  const r = createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -2158,7 +2158,7 @@ function makeRecoveryRecord(overrides: Partial<RecordExecutionState> & { id?: st
 
 type MockPi = PiMock;
 
-function setup(): { agentDir: string; service: SubagentService; store: RecordStore; pi: MockPi; fake: FakePiEnginePort } {
+function setup(): { agentDir: string; service: SubagentService; store: SubagentRecordStore; pi: MockPi; fake: FakePiEnginePort } {
   const agentDir = makeTmpAgentDir();
   // journal/records 落盘隔离（同 makeService 先例——initSession 对账会读 records 树）。
   process.env.TAIJI_AGENT_DATA_DIR = path.join(agentDir, "engine-data");
@@ -2183,13 +2183,13 @@ function privateFn<K extends string>(service: SubagentService, key: K): (...args
  */
 async function deliverChat(
   service: SubagentService,
-  record: RecordExecutionState,
+  record: SubagentSession,
   text: string,
 ): Promise<void> {
   return (
     privateFn(service, "deliverChatMessage") as (
       this: SubagentService,
-      r: RecordExecutionState,
+      r: SubagentSession,
       t: string,
     ) => Promise<void>
   ).call(service, record, text);
@@ -2198,7 +2198,7 @@ async function deliverChat(
 describe("T2④ service-side kill convergence", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let pi: MockPi;
   let fake: FakePiEnginePort;
 
@@ -2505,7 +2505,7 @@ interface SteerCalls {
   issuedOutcome: boolean;
 }
 
-function makeDqSteerHost(record: RecordExecutionState, steer: SteerCalls): {
+function makeDqSteerHost(record: SubagentSession, steer: SteerCalls): {
   host: ContinuationHost;
   dispatched: Array<{ task: string; resume: unknown; recordId: string }>;
   /** 模拟回合落定（泛化派发主干应答回流 onRunSettled）。 */
@@ -2527,7 +2527,7 @@ function makeDqSteerHost(record: RecordExecutionState, steer: SteerCalls): {
     engineSupportsConversation: () => true,
     reviveClosedRecord: () => {},
     reopenRecord: () => true,
-    markRoundStarted: () => {},
+    startRound: () => {},
     rebuildWorktree: async () => ({
       kind: "rebuilt",
       handle: Object.freeze({ path: "/tmp/wt", branch: "b", baseCommit: "abc", mainCwd: "/repo" }),
@@ -2548,9 +2548,9 @@ function makeDqSteerHost(record: RecordExecutionState, steer: SteerCalls): {
   };
 }
 
-function makeDqRecord(overrides: Partial<RecordExecutionState> & { id?: string } = {}): RecordExecutionState {
+function makeDqRecord(overrides: Partial<SubagentSession> & { id?: string } = {}): SubagentSession {
   const { id = "sa-dq", ...rest } = overrides;
-  const r = createRecord(id, {
+  const r = createSubagentSession(id, {
     agent: "general-purpose",
     model: "prov/model-1",
     thinkingLevel: "low",
@@ -2580,7 +2580,7 @@ describe("Continuation busy 受理（subagent-message-steer）", () => {
   });
 
   function startBusyRound(steer: SteerCalls, queue?: ChatDeliveryQueue): {
-    record: RecordExecutionState;
+    record: SubagentSession;
     dispatched: Array<{ task: string; resume: unknown; recordId: string }>;
     settleRound: (outcome?: Partial<AgentOutcome>) => void;
     cont: ConversationContinuation;

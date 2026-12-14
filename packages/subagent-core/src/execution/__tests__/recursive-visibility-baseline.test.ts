@@ -51,9 +51,9 @@ import { makePi } from "./helpers/pi-mock.ts";
 import { clearEngines } from "../engine/registry.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.js";
 
@@ -79,7 +79,7 @@ function registerHangingEngine(): FakePiEnginePort {
 
 // ── 辅助：service 构造 ──
 
-function setup(env: Record<string, string>): { service: SubagentService; store: RecordStore } {
+function setup(env: Record<string, string>): { service: SubagentService; store: SubagentRecordStore } {
   const agentDir = "/tmp/baseline-it";
   const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
   modelService.initModel({
@@ -93,7 +93,7 @@ function setup(env: Record<string, string>): { service: SubagentService; store: 
     getMainSessionFile: () => "/mock/main-session.jsonl",
   });
   service.initSession({ pi: makePi(), sessionId: "baseline-it" });
-  const store = Reflect.get(service, "store") as RecordStore;
+  const store = Reflect.get(service, "store") as SubagentRecordStore;
   return { service, store };
 }
 
@@ -366,7 +366,7 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
       slug: "test",
       ctxModel,
     });
-    const store = Reflect.get(service, "store") as RecordStore;
+    const store = Reflect.get(service, "store") as SubagentRecordStore;
 
     // collectRecords 用 sessionRootId 过滤（子进程应看到 ROOT 整棵树）
     const records = store.collectRecords(100, "all", "root-main-session");
@@ -386,8 +386,8 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
     const service = setupService("child-session");
 
     // 手动注入一条 running record（避免需要真正 spawn）
-    const store = Reflect.get(service, "store") as RecordStore;
-    const recordC = createRecord("sa-c", {
+    const store = Reflect.get(service, "store") as SubagentRecordStore;
+    const recordC = createSubagentSession("sa-c", {
       agent: "worker",
       model: "test/model",
       mode: "background",
@@ -453,11 +453,11 @@ function setupWorktree(): SetupResult {
  *
  * worktreeManager 与 store 都是 SubagentService 构造时 new 出的 private 字段——
  * 无外部注入入口，测试只能经 Reflect.get 访问。这里 cast 到生产导出类型
- * （RecordStore / WorktreeManager）而非内联匿名 shape，让测试与生产类型契约绑定：
+ * （SubagentRecordStore / WorktreeManager）而非内联匿名 shape，让测试与生产类型契约绑定：
  * 字段改名/签名变更时 tsc 立即报错（而非静默漂移）。
  */
-function getStore(service: SubagentService): RecordStore {
-  return Reflect.get(service, "store") as RecordStore;
+function getStore(service: SubagentService): SubagentRecordStore {
+  return Reflect.get(service, "store") as SubagentRecordStore;
 }
 
 describe("executeAndAwait worktree 失败收尾", () => {
@@ -476,7 +476,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       throw createErr;
     });
 
-    // spy store.archive：[U5] 失败轮 settle（markRoundIdle）不终态化——archive
+    // spy store.archive：[U5] 失败轮 settle（settleRound）不终态化——archive
     // 必须零调用（旧终态化退役）；失败收尾 = record 落 idle 等续聊（
     // [two-state-convergence U4/D3] 翻边后 idle 即 resumable）。
     const store = getStore(service);
@@ -496,7 +496,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
       }),
     ).rejects.toBe(createErr);
 
-    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（markRoundIdle
+    // [U5] 失败 settle 完整执行：archive 零调用 + lastError 落 record（settleRound
     // 簿记⑨——失败原因可达）+ record 留内存（万物可续，可续聊；经 getMutable 断言
     // ——翻边后 record 落 idle，不再入 listRunningMutable 的 running 视图）。
     expect(archiveSpy).toHaveBeenCalledTimes(0);
@@ -579,7 +579,7 @@ describe("execute(worktree:true) 创建即置 hadWorktree", () => {
 
     const store = getStore(service);
     const rec = store.getMutable(execHandle.subagentId);
-    // [S5] 创建即置（close 收尾 markSettledOut 清句后，重建检查判据由本标志承载）
+    // [S5] 创建即置（close 收尾 settleOut 清句后，重建检查判据由本标志承载）
     expect(rec?.hadWorktree).toBe(true);
     expect(rec?.worktreeHandle).toBe(handle);
   });

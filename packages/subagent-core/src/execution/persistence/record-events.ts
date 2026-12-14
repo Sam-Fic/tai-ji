@@ -39,7 +39,7 @@ import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
-import type { Epoch, ExecutionMode, ExecutionOutcome, ExecutionStatus, RecordOrigin, StopReason } from "../domain/record-types.ts";
+import type { SubagentEpoch, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
 import type { SubagentAbandonedRoundMark, TranscriptRef } from "../domain/record-types.ts";
 
@@ -193,7 +193,7 @@ export interface RecordCreatedEvent extends RecordEventEnvelope { // oe-exempt:2
   agent: string;
   task: string;
   slug: string;
-  origin: RecordOrigin;
+  origin: SubagentOrigin;
   /** origin="workflow" 时所属 run id（tool 来源缺省）。 */
   parentRunId?: string;
   /** origin="workflow" 时在 run 内的步骤索引（tool 来源缺省）。 */
@@ -211,7 +211,7 @@ export interface RecordCreatedEvent extends RecordEventEnvelope { // oe-exempt:2
    * 引擎自身缺省解析）。写入点 = 记录创建，故与 created 事件同生。
    */
   model?: string;
-  /** 派发期模型来源（RecordExecutionState.modelSource 同域；缺席 = 未标注/存量）。 */
+  /** 派发期模型来源（SubagentSession.modelSource 同域；缺席 = 未标注/存量）。 */
   modelSource?: SubagentModelSource;
   /** 思考档位留痕（同上；undefined = 未指定）。 */
   thinkingLevel?: string;
@@ -237,7 +237,7 @@ export interface RecordBoundEvent extends RecordEventEnvelope { // oe-exempt:202
   /** 引擎自描述定位符（与 manifest / entry 的 engineHandle 同形——sessionRef 整体透传）。 */
   engineHandle: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
   /** 绑定生效的 epoch（与 .record-binding 的 epoch 同源）。 */
-  epoch: Epoch;
+  epoch: SubagentEpoch;
 }
 
 /**
@@ -254,7 +254,7 @@ export interface RecordExecutionStartedEvent extends RecordEventEnvelope { // oe
   type: "record-execution-started";
   /** 回合序号（递增，写侧计数链）。 */
   round: number;
-  epoch: Epoch;
+  epoch: SubagentEpoch;
 }
 
 /**
@@ -263,7 +263,7 @@ export interface RecordExecutionStartedEvent extends RecordEventEnvelope { // oe
  * [v13.1 波 7 改名] 旧名 `record-round-idle`（解析层归一兼容，存量旧名帧读入
  * 即映射到本类型——磁盘零改写）。
  *
- * 对应现状写点（D3 表行 4）：markRoundIdle（.state 写点）。.state 降级为本事件
+ * 对应现状写点（D3 表行 4）：settleRound（.state 写点）。.state 降级为本事件
  * 的落盘物化派生视图（D2 sidecar 裁决表 .state 行）。
  *
  * [subagent-observability §3.3.3] 帧停因事实链：`engineStopReason`/`failure`/
@@ -283,13 +283,13 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
    * 无事实回落派生展示词；详见本帧头注）。
    * undefined = 无停因可言的回合结束（被接管回合——引擎未执行，§3.3.1 P6 第三形态）。
    */
-  stopReason?: StopReason;
+  stopReason?: SubagentStopReason;
   /**
    * [u3 事实字段] 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS 三态 stop/error/
    * aborted；产出方 = u1 判定链接线）。undefined = 引擎停因不可得（迁移期回落帧 /
    * 被接管回合——引擎未执行无停因）。
    */
-  engineStopReason?: StopReason;
+  engineStopReason?: SubagentStopReason;
   /**
    * [u3 事实字段] 失败分类（收尾边沿一次产出，写入后不可替换——§3.3.2 三硬规则；
    * 结构 = SDK FailureCause 判别联合）。undefined = 无失败发生（成功回合 / 被接管回合）。
@@ -354,14 +354,14 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
 /**
  * `record-settled`——record 终局。
  *
- * 对应现状写点（D3 表行 5）：archive / markSettled / legacy 终态（v2 终态条目同点
+ * 对应现状写点（D3 表行 5）：archive / settleSession / legacy 终态（v2 终态条目同点
  * 双写）。收编（D4）幂等追加的终态事件也是本类型（stopReason=interrupted 族）。
  */
 export interface RecordSettledEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-settled";
-  stopReason: StopReason;
+  stopReason: SubagentStopReason;
   /** 终局展示形态（completed/failed/cancelled；终态条目 outcome 同源）。 */
-  outcome?: ExecutionOutcome;
+  outcome?: SubagentOutcome;
   /** failed 终局的错误文本。 */
   error?: string;
   endedAt: number;
@@ -384,7 +384,7 @@ export interface RecordSettledEvent extends RecordEventEnvelope { // oe-exempt:2
 export interface RecordReopenedEvent extends RecordEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-reopened";
   /** 递增后的新 epoch。 */
-  epoch: Epoch;
+  epoch: SubagentEpoch;
   /** 归零后的回合计数（恒 0——字段显式承载 D3「round 归零」载荷）。 */
   round: number;
   /**
@@ -495,7 +495,7 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
   /** 当前回合计数（round-started 携带 / reopened 归零；undefined = 无回合事件）。 */
   round: number | undefined;
   /** 当前 epoch（bound / round-started / reopened 携带；undefined = 恒 0 语义）。 */
-  epoch: Epoch | undefined;
+  epoch: SubagentEpoch | undefined;
   /** 最近一次回合落定（stopReason + 回合统计快照）。 */
   roundIdle: RecordExecutionIdleEvent | undefined;
   /** 当前终态（record-settled 写入、reopened/round-started 清除；undefined = 未终态）。 */
@@ -503,23 +503,23 @@ export interface RecordEventFoldState { // oe-exempt:20260929:framework:workflow
   /** 最近一次重开帧（record-reopened 写入；transcriptRef / epoch·round 归零的折叠载体）。 */
   reopened: RecordReopenedEvent | undefined;
   /**
-   * [unified-delivery-semantics D2] status 缓存投影：事件流 → ExecutionStatus 的
+   * [unified-delivery-semantics D2] status 缓存投影：事件流 → SubagentExecutionStatus 的
    * **唯一派生点**（本字段由 applyRecordEvent 随事件应用同步更新，增量 fold 以
    * 既有 state 为初值时天然续接）。
    *
    * 语义：最后一条「状态承载帧」决定值——record-created / record-execution-started =
    * running；record-execution-idle / record-settled / record-reopened = idle；记录帧
    *（record-bound / record-model-override）不改状态；空流 = 出生 running
-   *（createRecord 的 status:"running" 字面量同源）。
+   *（createSubagentSession 的 status:"running" 字面量同源）。
    *
    * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已写入记录的
    * 写点」保证相等。tryEnterRunning / resurrectClosed 是尚未落帧的占用声明——
    * 该窗口内内存 running 与派生 idle 的差异是合法 claim window，不是漂移；
-   * 核对调用点（record-status-projection.checkStatusProjection）必须避开该窗口。
+   * 核对调用点（record-status-projection.checkSubagentStatusProjection）必须避开该窗口。
    * 磁盘重建（markReconstructedStatus 的「崩溃即空闲」）不读本字段：那是恢复
    * 规则（进程生死二态），不是事件流推导。
    */
-  status: ExecutionStatus;
+  status: SubagentExecutionStatus;
   /**
    * 当前用户覆盖记录（record-model-override 写入；undefined = 从未被覆盖）。
    * [subagent-model-switch] 后写覆盖语义（新帧整替旧值）——构造性满足「至多一个
@@ -542,7 +542,7 @@ export const INITIAL_RECORD_EVENT_FOLD_STATE: RecordEventFoldState = {
   settled: undefined,
   reopened: undefined,
   modelOverride: undefined,
-  // 出生语义 = running（createRecord 同源）；空事件流（残文件/全坏行）保持该值。
+  // 出生语义 = running（createSubagentSession 同源）；空事件流（残文件/全坏行）保持该值。
   status: "running",
   lastSeq: 0,
   lastEvent: undefined,
@@ -637,7 +637,7 @@ export function foldRecordEvents(
  * record 事件文件读写接口形态。
  *
  * 单写者约束（对齐 run 侧 RunEventJournal 纪律）：append 的唯一合法调用方 =
- * RecordStore 状态迁移点（U2a 接线）——record 域事件经 store 写入，引擎与读侧
+ * SubagentRecordStore 状态迁移点（U2a 接线）——record 域事件经 store 写入，引擎与读侧
  * 不直接写。seq 分配权在 事件文件实装内（文件末水位 + 1），构造性单调。
  */
 export interface RecordEventStream { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）

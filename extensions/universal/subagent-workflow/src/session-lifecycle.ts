@@ -494,7 +494,7 @@ async function runProcessLevelMaintenance(
   // getSubagentRecordsDir(rootSid)（`<root>/<rootSid>/subagents/records/`）；
   // 旧 run 域锚（.record.jsonl 形态）随 [cleanup-legacy] 退役。
   // 进程级维护幂等，oncePerProcess 检查防双跑；/resume /fork 同进程复用时跳过
-  // （record-only 会话的持续累积由 record 首写触发点 RecordStore.register 覆盖）。
+  // （record-only 会话的持续累积由 record 首写触发点 SubagentRecordStore.register 覆盖）。
   try {
     await oncePerProcess("subagent-workflow:retention-maintenance-round", async () => {
       const rootSessionId = resolveRootSessionId(ctx);

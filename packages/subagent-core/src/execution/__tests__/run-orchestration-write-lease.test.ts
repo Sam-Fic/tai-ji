@@ -1,27 +1,27 @@
 // src/execution/__tests__/run-orchestration-write-lease.test.ts
 //
 // [U2b / C3] spawn 侧写权声明挂钩（D3a v8 时机①——fresh spawn 全程声明，缺口 1
-// 封住）+ one-shot 成功分支 markRoundIdle 接线（SP-5 与 chat 回合末共享回合结束语义）的
+// 封住）+ one-shot 成功分支 settleRound 接线（SP-5 与 chat 回合末共享回合结束语义）的
 // 单元级断言：
 //   1. one-shot pi 回合（kickOffChatRound 回填点）：run 应答 sessionFile 回填后
-//      `.alive` 存在且 pid=本进程；回合结束（settleOneShotRound SP-5 → markRoundIdle）
+//      `.alive` 存在且 pid=本进程；回合结束（settleOneShotRound SP-5 → settleRound）
 //      后 marker 跨回合保留（D3a/B5）；
 //   2. 非 pi 引擎死亡（run reject → Continuation 失败分支收尾 settleRoundFailed：
 //      idle 可恢复 + 失败通知，无监督器 adopt 接管；旧 adopt 形态回填点
 //      finalizeEngineOutcome 已删——adopt 链随 one-shot engine-run 编排退役；
 //      [subagent-observability u3] adoptEngineDeath 写点已随之退役删除）；
-//   3. settleOneShotRound 直驱：markRoundIdle 簿记（idle 翻边 / round+1 /
+//   3. settleOneShotRound 直驱：settleRound 簿记（idle 翻边 / round+1 /
 //      result / closedReason 清除）+ `.alive` 不删 + pending:unregister 发射点②
 //      store 簿记⑧单点发射（恰好一次）；
 //   4. workflow 域（executeAndAwait → runAndFinalize → outcomeToAgentResult 主回填
 //      点）：sessionFile 回填后 `.alive` 存在且 pid=本进程。
 //
-// 回合开始 markRoundStarted 接线的真实链用例在 conversation-continuation.test.ts 集成
+// 回合开始 startRound 接线的真实链用例在 conversation-continuation.test.ts 集成
 // 测试侧（续聊派发即清 result 清除 + round 累加链不断）。
 //
 // 测试纪律：registerFakePiEngine 协议替身（conversation-continuation.test.ts 同源
 // setup 形态，真实 timers + vi.waitFor）；sessionFile/marker 全部落 mkdtemp 自建目录；
-// store 走服务内嵌真实 RecordStore（acquireWriteLease/markRoundIdle 真实实现）。
+// store 走服务内嵌真实 SubagentRecordStore（acquireWriteLease/settleRound 真实实现）。
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -34,25 +34,25 @@ import { clearEngines } from "../engine/registry.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { emptyRegistry } from "./helpers/model-registry-mock.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
-import { createRecord } from "../persistence/execution-record.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
-import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
 
 interface ServiceInternals {
-  store: RecordStore;
+  store: SubagentRecordStore;
   runOrchestration: {
-    settleOneShotRound: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
-    finalizeEngineOutcome: (record: RecordExecutionState, outcome: AgentOutcome) => Promise<boolean>;
+    settleOneShotRound: (record: SubagentSession, result: SubagentSessionResult, aborted: boolean) => Promise<void>;
+    finalizeEngineOutcome: (record: SubagentSession, outcome: AgentOutcome) => Promise<boolean>;
   };
 }
 
 function makeService(): {
   agentDir: string;
   service: SubagentService;
-  store: RecordStore;
+  store: SubagentRecordStore;
   pi: PiMock;
   fake: FakePiEnginePort;
   runOrchestration: ServiceInternals["runOrchestration"];
@@ -108,14 +108,14 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 
       const record = h.store.getMutable(handle.subagentId);
       await vi.waitFor(() => expect(record?.status).toBe("idle"), { interval: 1 });
-      // SP-5：成功回合落 idle 可续聊（markRoundIdle 簿记；[two-state-convergence
+      // SP-5：成功回合落 idle 可续聊（settleRound 簿记；[two-state-convergence
       // U4/D3] 翻边后 idle 即 resumable）
       expect(record?.closedReason).toBeUndefined();
       expect(record?.result).toBe("done text");
       expect(record?.sessionFile).toBe(sessionFile);
       // [D3a 时机①] 锚点确立即声明写权（kickOffChatRound 回填点）
       expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: handle.subagentId });
-      // [D3a/B5] 回合结束跨回合保留——release 出口只有终态原语（markSettledOut）
+      // [D3a/B5] 回合结束跨回合保留——release 出口只有终态原语（settleOut）
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
       // [UF-1] 绑定 sidecar 同步落盘（既有行为不回归）
       expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
@@ -129,7 +129,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
   it("[modeless 波1·adopt 链退役] 引擎死亡（run reject）→ Continuation 失败分支收尾：record 落 idle 可恢复 + 失败通知", async () => {
     const h = makeService();
     try {
-      const record = createRecord("bg-engine-death", {
+      const record = createSubagentSession("bg-engine-death", {
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",
@@ -171,7 +171,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       h.fake.runs[0]!.settle({ content: "wf done", sessionFile });
       const result = await execP;
 
-      // 成功应答映射（workflow 域 AgentResult.content 承载正文）
+      // 成功应答映射（workflow 域 SubagentSessionResult.content 承载正文）
       expect(result.content).toBe("wf done");
       // [two-state-convergence U4] 回合结束翻边 idle——record 经 getMutable 断言
       //（listRunningMutable 是 running 过滤视图，不再含回合结束收尾 record）。
@@ -188,13 +188,13 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 });
 
 
-describe("settleOneShotRound SP-5 成功分支 → store.markRoundIdle 接线（U2b/C3）", () => {
-  it("markRoundIdle 簿记 + `.alive` 不删（D3a 跨回合保留）+ pending:unregister 发射点② store 簿记⑧单点发射恰好一次", async () => {
+describe("settleOneShotRound SP-5 成功分支 → store.settleRound 接线（U2b/C3）", () => {
+  it("settleRound 簿记 + `.alive` 不删（D3a 跨回合保留）+ pending:unregister 发射点② store 簿记⑧单点发射恰好一次", async () => {
     const h = makeService();
     try {
       const sessionFile = path.join(h.agentDir, "sp5-session.jsonl");
       fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-      const record = createRecord("bg-sp5", {
+      const record = createSubagentSession("bg-sp5", {
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",

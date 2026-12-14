@@ -57,7 +57,7 @@ const ONESHOT_ROUND_DONE: GhostFixtureSpec[] = Array.from({ length: 29 }, (_, i)
   stopReason: 'completed',
 }))
 
-/** 2 条中断收尾（markSettled 真翻 idle，新旧判据都排除） */
+/** 2 条中断收尾（settleSession 真翻 idle，新旧判据都排除） */
 const INTERRUPTED_SETTLED: GhostFixtureSpec[] = [
   { aliasId: 'idle-interrupted-1', status: 'idle', hasResult: false, stopReason: 'interrupted' },
   { aliasId: 'idle-interrupted-2', status: 'idle', hasResult: false, stopReason: 'interrupted' },

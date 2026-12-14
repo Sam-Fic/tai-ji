@@ -4,7 +4,7 @@
 // 设计 subagent-permanent-session-model.md §3.2.6 要点 3/4）：
 //   - B-firstround：executeViaEngine 非 pi 分支（zcode conversation:'cold'）走
 //     Continuation.startFirstRound
-//     ——回合末 markRoundIdle 收口（status 翻 idle [two-state-convergence U4/D3] + round+1 +
+//     ——回合末 settleRound 收口（status 翻 idle [two-state-convergence U4/D3] + round+1 +
 //     closedReason 清除），不走 kickOffEngineRun（已删）one-shot 编排（finalizeEngineOutcome（已删）
 //     legacy close CAS：status='idle' + closedReason='gc' 且 round 不推进）；
 //   - B-routing：会话回合引擎按 record.engine 经 registry 解析——zcode chatMode 回合
@@ -40,10 +40,10 @@ import { getSubagentRecordsDir } from "../assembly/path-encoding.ts";
 import { clearEngines, registerEngine } from "../engine/registry.ts";
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { ModelRegistryLike } from "../assembly/model-resolver.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { _resetCoreSpawnedChildrenMirrorForTest } from "../engine/host/spawned-children.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 
 // ============================================================
 // zcode cold 引擎替身（conversation:'cold'——B-firstround 的 capability 判据；
@@ -132,7 +132,7 @@ class ZcodeColdEngine implements EnginePort {
 // ============================================================
 
 interface ServiceInternals {
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 const EMPTY_REGISTRY: ModelRegistryLike = {
@@ -146,7 +146,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   let zcodeDir: string;
   let zcodeDb: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let zcode: ZcodeColdEngine;
   let piEngine: FakePiEnginePort;
   let pi: PiMock;
@@ -216,7 +216,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     db.close();
   }
 
-  function recordOf(id: string): RecordExecutionState {
+  function recordOf(id: string): SubagentSession {
     const rec = store.getMutable(id);
     expect(rec).toBeDefined();
     return rec!;
@@ -227,7 +227,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   // 派发参数已删——一切 start 等价，形态由 resume 键承载）
   // ============================================================
 
-  it("[B-firstround] zcode 首回合经 startFirstRound：派发 zcode port、resume={recordId} 无锚、settle 后 markRoundIdle 收口（running-resumable + round+1），非 one-shot 终态化（idle+closedReason='gc'）", async () => {
+  it("[B-firstround] zcode 首回合经 startFirstRound：派发 zcode port、resume={recordId} 无锚、settle 后 settleRound 收口（running-resumable + round+1），非 one-shot 终态化（idle+closedReason='gc'）", async () => {
     const handle = await service.execute({
       task: "zcode cold chat",
       slug: "u6b-first",
@@ -241,7 +241,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(zcode.runs[0]!.ctx.resume).toEqual({ recordId: record.id });
     expect(zcode.runs[0]!.task.prompt).toBe("zcode cold chat");
 
-    // 回合应答 → Continuation 回合末分流（markRoundIdle：status 翻 idle、
+    // 回合应答 → Continuation 回合末分流（settleRound：status 翻 idle、
     // round+1、closedReason 清除——[two-state-convergence U4/D3]）——与 kickOffEngineRun（已删）one-shot 编排
     // （finalizeEngineOutcome（已删）：status='idle' + closedReason='gc' + round 不推进）
     // 的判别断言
@@ -262,7 +262,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
     // 首回合 create 应答 → onHandleReady 回填锚（sessionRef；poolKey 恒 'shared' 为
-    // 持久化形状成员——RecordStore engineHandle 断言用 record.engineHandle 自身核对）
+    // 持久化形状成员——SubagentRecordStore engineHandle 断言用 record.engineHandle 自身核对）
     zcode.runs[0]!.emitHandleReady({ sessionId: "sess_cold_1", dbPath: zcodeDb });
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_1", dbPath: zcodeDb },
@@ -305,7 +305,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb },
     });
-    // 回填经 store.reportRecordTransition 感知落 record-bound 帧（[W1/D2 停写写点]
+    // 回填经 store.reportSessionTransition 感知落 record-bound 帧（[W1/D2 停写写点]
     // 改写面：engineHandle 过程投影不再落 v1 快照 entry——事件文件是新承载，
     // zcode 运行窗口锚定经 bound manifest 物化（D2 决策 9）对 GUI 可见）。
     const boundEvents = scanRecordEvents(record.id);

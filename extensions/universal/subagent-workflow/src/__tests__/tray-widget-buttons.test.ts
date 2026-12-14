@@ -32,11 +32,11 @@ import {
   trayWidgetMocks,
 } from "./tray-widget-test-fixtures.ts";
 
-import type { SubagentRecord } from "@zhushanwen/subagent-core";
+import type { SubagentRecordView } from "@zhushanwen/subagent-core";
 import { buildSubagentTrayWidget } from "../interface/gui/tray-widget.ts";
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。 */
-function subagentWidget(records: readonly SubagentRecord[]): ReturnType<typeof buildSubagentTrayWidget> {
+function subagentWidget(records: readonly SubagentRecordView[]): ReturnType<typeof buildSubagentTrayWidget> {
   return buildSubagentTrayWidget(records, TRAY_TEST_LOCALE);
 }
 

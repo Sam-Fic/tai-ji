@@ -583,7 +583,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
       message: '取消失败：runtime unavailable (ws not open)。请在该子代理所属的会话中重试',
       sessionId: FOCUS_SESSION,
     })
-    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 RecordStore 重推）
+    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 SubagentRecordStore 重推）
     const records = useSubagentStore().getRecordsBySession(FOCUS_SESSION)
     expect(records).toHaveLength(1)
     expect(records[0].status).toBe('running')

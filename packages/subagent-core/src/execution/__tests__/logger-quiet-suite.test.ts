@@ -21,8 +21,8 @@
 //   面下沉进各自 describe 开头（先于 describe 既有 hook 注册，执行顺序与源一致）。惰性组
 //   （仅临时目录 churn）不下沉——对可观察行为零影响（判据见各区块注记）。
 // - 模块导入按目标模块去重并改写为载体相对路径；orchestration 三件的 AgentCallOpts/
-//   AgentResult 经 models/types.ts re-export 壳 = shared/agent-call-types 同符号，统一走壳
-//   导入；finalize-record 的 record-model 同名 AgentResult 别名 ExecutionAgentResult（体
+//   SubagentSessionResult 经 models/types.ts re-export 壳 = shared/agent-call-types 同符号，统一走壳
+//   导入；finalize-record 的 record-model 同名 SubagentSessionResult 别名 ExecutionAgentResult（体
 //   用点 1 处随改）。registry-fork-filter 的 runReconcileSweep 原自 registry-reconcile/
 //   index.ts（re-export 壳）——与 reconcile-sweep 区块统一为 authority 模块同符号导入。
 // - logger mock 断言面复核结论：计数敏感断言（toHaveBeenCalledTimes / not.toHaveBeenCalled
@@ -74,7 +74,7 @@ import {
 } from "../assembly/model-resolver.ts";
 import { SubagentStream } from "../assembly/stream-sink.ts";
 import { SAR_UNATTACHED_PARENT_RUN_ID } from "../assembly/subprocess-agent-runner.ts";
-import type { SubagentRecord, WorktreeHandle } from "../assembly/types.ts";
+import type { SubagentRecordView, WorktreeHandle } from "../assembly/types.ts";
 
 import { resetCoreForTests } from "../../core/host-services.ts";
 import { getLogger } from "../../core/logger.ts";
@@ -82,7 +82,7 @@ import { configureNotifyDomain, resetNotifyDomainForTests, type DeliveryPortHand
 
 import {
   completeLegacyClosed,
-  createRecord,
+  createSubagentSession,
   resurrectClosed,
   tryEnterRunning,
   trySettleLegacyClosed,
@@ -92,7 +92,7 @@ import { doFinalizeRecord, settleRoundToIdle } from "../persistence/finalize-rec
 import { ManifestStore } from "../persistence/manifest-store.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordEntryV2 } from "../persistence/record-entry.ts";
 import { createRecordEventStream } from "../persistence/record-events.ts";
-import { RecordStore } from "../persistence/record-store.ts";
+import { SubagentRecordStore } from "../persistence/record-store.ts";
 import { recordToSubagent } from "../persistence/record-store-rebuild.ts";
 import { fullBindingPayload } from "../persistence/record-store-terminal.ts";
 import { INDEX_FILENAME, INDEX_VERSION } from "../persistence/sessions-index.ts";
@@ -105,9 +105,9 @@ import {
   type RecordBinding,
 } from "../persistence/state-marker.ts";
 
-import { isPiTranscriptRef, isZcodeTranscriptRef, isValidStopReason, type AgentResult as ExecutionAgentResult, type RecordExecutionState } from "../domain/record-model.ts";
+import { isPiTranscriptRef, isZcodeTranscriptRef, isValidStopReason, type SubagentSessionResult as ExecutionAgentResult, type SubagentSession } from "../domain/record-model.ts";
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
-import { NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, ResurrectDeniedError, STOP_REASONS, type Epoch, type TranscriptRef } from "../domain/record-types.ts";
+import { NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, ResurrectDeniedError, STOP_REASONS, type SubagentEpoch, type TranscriptRef } from "../domain/record-types.ts";
 
 import { createNotifyHost, type PiLike } from "../notify/notify-host.ts";
 import { runPendingReconcileSweepForService, type ReconcileSweepBinding } from "../registry-reconcile/sweep-binding.ts";
@@ -564,18 +564,18 @@ afterEach(() => {
 // （cancelled 不再归并 failed）。crashed 不进 finalize 入参（TS 签名锁定 done/failed/cancelled）。
 //
 // [U2a/B1] 终态持久化四件套（.state/binding/archive/manifest/.alive 删）收敛
-// store.markFinalized / markCancelled——测试相应切换为真实 RecordStore 承载
+// store.markFinalized / markCancelled——测试相应切换为真实 SubagentRecordStore 承载
 // （manifestDir 接线第 4 构造参数 → 终态 manifest writeSync 同步落盘，D8 v7）；
 // manifest 写失败路径走缺省降级（manifestStore 异步 + mock 注入 throw）。
-// [B5] settleRoundToIdle 簿记收敛 store.markRoundIdle：record 须先 register 进
-// store 内存（markRoundIdle 按 id 查内存），回合结束 `.alive` 保留（D3a 跨回合延续）。
+// [B5] settleRoundToIdle 簿记收敛 store.settleRound：record 须先 register 进
+// store 内存（settleRound 按 id 查内存），回合结束 `.alive` 保留（D3a 跨回合延续）。
 //
 // FinalizeDeps 其余 stub 注入（manifestStore 为真实实例,指向 tmpDir）。
-// 合并注记：record-model 的 AgentResult 与 orchestration 三件（shared/agent-call-types
+// 合并注记：record-model 的 SubagentSessionResult 与 orchestration 三件（shared/agent-call-types
 // re-export 壳同名符号）在合并文件内冲突，别名 ExecutionAgentResult——体用点 1 处随改
 // （函数返回类型标注，断言零改动）。
 {
-function makeMinimalRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
+function makeMinimalRecord(overrides: Partial<SubagentSession> = {}): SubagentSession {
   return {
     id: "finalize-test",
     agent: "worker",
@@ -599,7 +599,7 @@ function makeMinimalRecord(overrides: Partial<RecordExecutionState> = {}): Recor
     sessionFile: undefined,
     controller: undefined,
     ...overrides,
-  } as RecordExecutionState;
+  } as SubagentSession;
 }
 
 function makeMinimalResult(): ExecutionAgentResult {
@@ -642,16 +642,16 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 构造最小 FinalizeDeps。[U2a/B1] store = 真实 RecordStore（manifestDir 第 4 参数
+  /** 构造最小 FinalizeDeps。[U2a/B1] store = 真实 SubagentRecordStore（manifestDir 第 4 参数
    *  接线 → markFinalized/markCancelled 的终态 manifest writeSync 同步落盘）；pi 经
-   *  构造注入（reportRecordTransition/写失败 entry 上报可断言）。
+   *  构造注入（reportSessionTransition/写失败 entry 上报可断言）。
    *  @param opts.syncManifest false = 不接 manifestDir（manifest 走 manifestStore 异步
    *  降级——manifest 写失败用例 mock manifestStore.writeManifest 注入 throw 用）。 */
   function makeDeps(opts: { syncManifest?: boolean } = {}): Parameters<typeof doFinalizeRecord>[0] {
     const pi = { appendEntry: vi.fn() };
     const syncManifestDir: (() => string) | undefined =
       opts.syncManifest === false ? undefined : () => tmpDir;
-    const store = new RecordStore(() => tmpDir, manifestStore, pi, syncManifestDir);
+    const store = new SubagentRecordStore(() => tmpDir, manifestStore, pi, syncManifestDir);
     return {
       worktreeManager: {},
       store,
@@ -1050,12 +1050,12 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  /** 构造 FinalizeDeps + 真实 RecordStore（markRoundIdle 按 id 查内存——record 须先
+  /** 构造 FinalizeDeps + 真实 SubagentRecordStore（settleRound 按 id 查内存——record 须先
    *  register；返回 store 供 register/断言用）。worktreeManager.cleanup / store.archive
    *  为 spy 以断言「不调」。 */
-  function makeDeps(): { deps: Parameters<typeof settleRoundToIdle>[0]; store: RecordStore } {
+  function makeDeps(): { deps: Parameters<typeof settleRoundToIdle>[0]; store: SubagentRecordStore } {
     const pi = { appendEntry: vi.fn() };
-    const store = new RecordStore(() => tmpDir, manifestStore, pi, () => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir, manifestStore, pi, () => tmpDir);
     const deps = {
       worktreeManager: { cleanup: vi.fn(), collectPatch: vi.fn() },
       store,
@@ -1069,7 +1069,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
   it("[B5/D3a] record 带 sessionFile → 回合结束后 .alive marker 仍在（写权声明跨回合延续）+ record.status=running + round 0→1", async () => {
     const sessionFile = path.join(tmpDir, "session.jsonl");
     // 预写 .alive marker（[B5] 行为变化锚点：回合结束**保留** marker——release = 终态原语
-    // markSettledOut 单出口，回合结束 record 仍 resumable 随时续聊 spawn 写同一
+    // settleOut 单出口，回合结束 record 仍 resumable 随时续聊 spawn 写同一
     // sessionFile，删则回合后跨进程防御空窗，D3a）
     fs.writeFileSync(
       `${sessionFile}.alive`,
@@ -1106,7 +1106,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     expect(record.result).toBeUndefined(); // 迟到正文不落
     expect(record.stopReason).toBe("user-close"); // 收尾停因不被覆写
     expect(loggerMock.warn).toHaveBeenCalledWith(
-      "[subagents] markRoundIdle: CAS rejected (record not running)",
+      "[subagents] settleRound: CAS rejected (record not running)",
       expect.objectContaining({ detail: expect.objectContaining({ id: "rec-late-settle", status: "idle" }) }),
     );
   });
@@ -1120,7 +1120,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     record.closedReason = "user-close";
     record.endedAt = 12345;
     store.register(record);
-    const transitionSpy = vi.spyOn(store, "reportRecordTransition");
+    const transitionSpy = vi.spyOn(store, "reportSessionTransition");
 
     await expect(settleRoundToIdle(deps, record, { kind: "success", content: "late" })).rejects.toThrow(
       /terminal bookkeeping already frozen/,
@@ -1132,9 +1132,9 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     expect(deps.emitUnregister).not.toHaveBeenCalled();
   });
 
-  it("W16: 回合结束上报 reportRecordTransition（markRoundIdle 簿记⑨，entry 携带新回合计数）", async () => {
+  it("W16: 回合结束上报 reportSessionTransition（settleRound 簿记⑨，entry 携带新回合计数）", async () => {
     const { deps, store } = makeDeps();
-    const transitionSpy = vi.spyOn(store, "reportRecordTransition");
+    const transitionSpy = vi.spyOn(store, "reportSessionTransition");
     const record = makeMinimalRecord({ id: "rec-report", round: 2 });
     store.register(record);
     await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
@@ -1176,7 +1176,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
 
   it("回合结束结清经 store 簿记⑧发射（setPendingUnregister 注入闭包；[subagent-observability §3.3.6] 按回合结束事实产 SettlementReason——成功回合 completed）", async () => {
     const { deps, store } = makeDeps();
-    // [B5/U5 收尾] 结清由 store.markRoundIdle 簿记⑧统一发射（SubagentService 构造点
+    // [B5/U5 收尾] 结清由 store.settleRound 簿记⑧统一发射（SubagentService 构造点
     // 注入 emitPendingUnregister；调用方薄壳不再双轨重复发）。
     const unregisterSpy = vi.fn();
     store.setPendingUnregister(unregisterSpy);
@@ -1200,7 +1200,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     const record = makeMinimalRecord({ id: "rec-derived-manifest" });
     store.register(record);
     await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
-    // [B2/簿记⑫] 回合结束派生视图落盘（derivedManifestRecord——与 markSettled 字节同源）：
+    // [B2/簿记⑫] 回合结束派生视图落盘（derivedManifestRecord——与 settleSession 字节同源）：
     // 回合结束 record 留内存 idle，缺本写则 records/ 目录缺席、session-reader manifest
     // 直读主路径永不命中。派生单点：回合结束 idle 无 closedReason → legacy "running"
     //（活跃成员）+ executionStatus "idle"（权威词），非终态 closed 形态。
@@ -2139,12 +2139,12 @@ beforeEach(() => {
 //
 // 桥接不变量（U2 迁移契约）：旧「closed 终态」⟺ idle ∧ closedReason 有值——
 // legacy 终态原语（trySettleLegacyClosed/completeLegacyClosed）双写 closedReason +
-// stopReason；新 settle 路径（markSettled）只写 stopReason（不终态化）。
+// stopReason；新 settle 路径（settleSession）只写 stopReason（不终态化）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
 //
 // [round5-g 合并产物] 吸收同域姊妹件（永久会话模型词汇/类型面）：
-// - permanent-session-types.test.ts（TranscriptRef 守卫 / StopReason 词表 /
+// - permanent-session-types.test.ts（TranscriptRef 守卫 / SubagentStopReason 词表 /
 //   RecordBinding 新字段往返）。logger 桩与基座同款去重。
 // 合并注记：来源文件级 hook 双组按服务面下沉（组1 dir/sessionsDir/manifestDir → CAS/
 // 副作用矩阵五 describe；组2 psDir → 词汇/类型面六 describe）。探针实测 vitest 文件级
@@ -2161,8 +2161,8 @@ let manifestDir: string;
 
 
 /** 最小可收尾 record（running 形态 + sessionFile 锚）。 */
-function runningRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const rec = createRecord("bg-1", {
+function runningRecord(over: Partial<SubagentSession> = {}): SubagentSession {
+  const rec = createSubagentSession("bg-1", {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -2171,10 +2171,10 @@ function runningRecord(over: Partial<RecordExecutionState> = {}): RecordExecutio
     startedAt: 1,
   });
   (rec as { sessionFile?: string }).sessionFile = path.join(sessionsDir, "child.jsonl");
-  return Object.assign(rec, over) as RecordExecutionState;
+  return Object.assign(rec, over) as SubagentSession;
 }
 
-/** 回填点已跑过的存量 binding（markSettled 的 updateRecordBinding 前置）。 */
+/** 回填点已跑过的存量 binding（settleSession 的 updateRecordBinding 前置）。 */
 function seedBinding(sessionFile: string): void {
   writeRecordBinding(sessionFile, {
     v: 1,
@@ -2190,8 +2190,8 @@ function seedBinding(sessionFile: string): void {
   });
 }
 
-function newStore(): RecordStore {
-  return new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+function newStore(): SubagentRecordStore {
+  return new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
 }
 
 // ── ⓪ 机器表穷举（state-machine-infrastructure M2）──────────────────────────
@@ -2256,11 +2256,11 @@ afterEach(() => {
     expect(rec.closedReason).toBe("user-close");
   });
 
-  it("markSettled CAS：非 running 拒绝收尾（warn 返回 false，状态不被改写）", () => {
+  it("settleSession CAS：非 running 拒绝收尾（warn 返回 false，状态不被改写）", () => {
     const store = newStore();
     const rec = runningRecord();
     rec.status = "idle";
-    expect(store.markSettled(rec, "interrupted")).toBe(false);
+    expect(store.settleSession(rec, "interrupted")).toBe(false);
     expect(rec.status).toBe("idle");
     expect(rec.stopReason).toBeUndefined();
   });
@@ -2302,9 +2302,9 @@ afterEach(() => {
   });
 });
 
-// ── ② markSettled 副作用矩阵（.state / binding / manifest / .alive）──────────
+// ── ② settleSession 副作用矩阵（.state / binding / manifest / .alive）──────────
 
-describe("markSettled 副作用矩阵（回合收尾 = 不终态化）", () => {
+describe("settleSession 副作用矩阵（回合收尾 = 不终态化）", () => {
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-state-machine-"));
   sessionsDir = path.join(dir, "sessions");
@@ -2320,7 +2320,7 @@ afterEach(() => {
     const rec = runningRecord();
     rec.round = 2;
     store.register(rec);
-    expect(store.markSettled(rec, "interrupted")).toBe(true);
+    expect(store.settleSession(rec, "interrupted")).toBe(true);
     expect(rec.status).toBe("idle");
     expect(rec.stopReason).toBe("interrupted");
     expect(rec.closedReason).toBeUndefined();
@@ -2332,7 +2332,7 @@ afterEach(() => {
     const store = newStore();
     const rec = runningRecord();
     store.register(rec);
-    store.markSettled(rec, "interrupted");
+    store.settleSession(rec, "interrupted");
     // 终态落定的事实源 = 事件流：读最后一条 record-settled 帧原文。
     const settled = fs
       .readFileSync(path.join(manifestDir, `${rec.id}.events`), "utf-8")
@@ -2354,7 +2354,7 @@ afterEach(() => {
     rec.endedAt = undefined;
     seedBinding(rec.sessionFile!);
     store.register(rec);
-    store.markSettled(rec, "gc");
+    store.settleSession(rec, "gc");
     const binding = readRecordBinding(rec.sessionFile!);
     expect(binding?.totalTokens).toBe(4200);
     expect(binding?.turns).toBe(7);
@@ -2369,7 +2369,7 @@ afterEach(() => {
     rec.turnCount = 4;
     rec.round = 2;
     store.register(rec);
-    store.markSettled(rec, "gc");
+    store.settleSession(rec, "gc");
     // spawn 回填点 binding 写失败（best-effort）的窗口下，settle 写点承担创建路径——
     // 身份域取 settle 时点内存 record（齐全非残缺，对齐 markReopened 创建先例）。
     const binding = readRecordBinding(rec.sessionFile!);
@@ -2385,7 +2385,7 @@ afterEach(() => {
     const store = newStore();
     const rec = runningRecord();
     store.register(rec);
-    store.markSettled(rec, "interrupted");
+    store.settleSession(rec, "interrupted");
     const manifest = JSON.parse(
       fs.readFileSync(path.join(manifestDir, "bg-1.json"), "utf-8"),
     ) as Record<string, unknown>;
@@ -2402,7 +2402,7 @@ afterEach(() => {
       JSON.stringify({ pid: process.pid, id: "bg-1", startedAt: Date.now() }),
       "utf-8",
     );
-    store.markSettled(rec, "gc");
+    store.settleSession(rec, "gc");
     expect(fs.existsSync(`${rec.sessionFile}.alive`)).toBe(true);
   });
 
@@ -2411,7 +2411,7 @@ afterEach(() => {
     const rec = runningRecord();
     (rec as { sessionFile?: string }).sessionFile = undefined;
     store.register(rec);
-    expect(store.markSettled(rec, "gc")).toBe(true);
+    expect(store.settleSession(rec, "gc")).toBe(true);
     expect(rec.status).toBe("idle");
   });
 });
@@ -2556,9 +2556,9 @@ afterEach(() => {
   });
 });
 
-// ── ⑤ markSettledOut 副作用矩阵（写权声明 + 收尾写入 journal 记录写侧）──────────
+// ── ⑤ settleOut 副作用矩阵（写权声明 + 收尾写入 journal 记录写侧）──────────
 
-describe("markSettledOut 副作用矩阵", () => {
+describe("settleOut 副作用矩阵", () => {
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-state-machine-"));
   sessionsDir = path.join(dir, "sessions");
@@ -2569,7 +2569,7 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("markSettledOut：.alive release（release 出口①）+ entry 上报 + worktreeHandle 清句（占用位不动）", () => {
+  it("settleOut：.alive release（release 出口①）+ entry 上报 + worktreeHandle 清句（占用位不动）", () => {
     const store = newStore();
     const rec = runningRecord();
     store.register(rec);
@@ -2578,17 +2578,17 @@ afterEach(() => {
       JSON.stringify({ pid: process.pid, id: "bg-1", startedAt: Date.now() }),
       "utf-8",
     );
-    expect(store.markSettledOut(rec)).toBe(true);
+    expect(store.settleOut(rec)).toBe(true);
     expect(fs.existsSync(`${rec.sessionFile}.alive`)).toBe(false);
     expect(store.getMutable("bg-1")).toBe(rec); // 收尾 ≠ 内存回收（占用位不动）
   });
 
-  it("markSettledOut 幂等：重复 close / dispose 重复调用无害（release 静默，恒 true）", () => {
+  it("settleOut 幂等：重复 close / dispose 重复调用无害（release 静默，恒 true）", () => {
     const store = newStore();
     const rec = runningRecord();
     store.register(rec);
-    store.markSettledOut(rec);
-    expect(store.markSettledOut(rec)).toBe(true);
+    store.settleOut(rec);
+    expect(store.settleOut(rec)).toBe(true);
     expect(fs.existsSync(`${rec.sessionFile}.alive`)).toBe(false);
     expect(store.getMutable("bg-1")).toBe(rec);
   });
@@ -2603,11 +2603,11 @@ afterEach(() => {
 // U2-U7）。锁定范围：
 //   ① TranscriptRef 判别联合收窄守卫（isPi/isZcodeTranscriptRef 运行时判别 +
 //      类型穷尽——else 分支不可达构造性验证）；
-//   ② StopReason 枚举完整性（旧 7 值 + 4 新展示值 = 11 无重复；outcome 词
+//   ② SubagentStopReason 枚举完整性（旧 7 值 + 4 新展示值 = 11 无重复；outcome 词
 //      completed/failed 不得混入——词表混淆回归锚）；
 //   ③ RecordBinding 新字段（epoch/transcriptRef/lastAbandonedRound）持久化
 //      往返保真 + 损坏载荷守卫归一 + 存量 binding 零迁移；
-//   ④ RecordExecutionState 新字段可选性（构造零破坏：缺省 undefined + 可选赋值）；
+//   ④ SubagentSession 新字段可选性（构造零破坏：缺省 undefined + 可选赋值）；
 //   ⑤ store 新收口原语骨架 throw not implemented（生产路径禁调的编程错误信号）。
 //
 // fixture 一律 mkdtempSync 自建自删（tmpdir），不触碰真实数据目录。
@@ -2638,9 +2638,9 @@ function baseBinding(): RecordBinding {
   };
 }
 
-/** 最小合法 record（createRecord 现状形态，不带新字段）。 */
+/** 最小合法 record（createSubagentSession 现状形态，不带新字段）。 */
 function baseRecord() {
-  return createRecord("bg-1", {
+  return createSubagentSession("bg-1", {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -2692,16 +2692,16 @@ afterEach(() => {
   });
 });
 
-// ── ② StopReason 枚举完整性 ──────────────────────────────────────────────────
+// ── ② SubagentStopReason 枚举完整性 ──────────────────────────────────────────────────
 
-describe("StopReason 枚举完整性", () => {
+describe("SubagentStopReason 枚举完整性", () => {
 beforeEach(() => {
   psDir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-types-"));
 });
 afterEach(() => {
   fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("全枚举 = 旧 ClosedReason 7 值（6 写值 + disconnected 读侧兜底）+ 4 新展示值 + 3 引擎原值 + 2 迁移期旧值，共 16 无重复", () => {
+  it("全枚举 = 旧 SubagentClosedReason 7 值（6 写值 + disconnected 读侧兜底）+ 4 新展示值 + 3 引擎原值 + 2 迁移期旧值，共 16 无重复", () => {
     // [subagent-observability §3.3.3] 回合落定事实化：引擎原值 stop/error/aborted 入
     // 词表（回合结束写入值域），completed/failed 降为迁移期旧值（历史帧解析放行，
     // 迁移完删旧值）。枚举完整性锚已迁 execution/domain/__tests__/record-types.test.ts
@@ -2762,8 +2762,8 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("Epoch 值域", () => {
-    const epoch: Epoch = 0;
+  it("SubagentEpoch 值域", () => {
+    const epoch: SubagentEpoch = 0;
     expect(epoch).toBe(0);
   });
 });
@@ -2840,16 +2840,16 @@ afterEach(() => {
   });
 });
 
-// ── ④ RecordExecutionState 新字段可选性 ──────────────────────────────────────────
+// ── ④ SubagentSession 新字段可选性 ──────────────────────────────────────────
 
-describe("RecordExecutionState 新字段可选性（构造零破坏）", () => {
+describe("SubagentSession 新字段可选性（构造零破坏）", () => {
 beforeEach(() => {
   psDir = fs.mkdtempSync(path.join(os.tmpdir(), "psm-types-"));
 });
 afterEach(() => {
   fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("createRecord 不传新字段时四字段均 undefined（旧词汇零迁移）", () => {
+  it("createSubagentSession 不传新字段时四字段均 undefined（旧词汇零迁移）", () => {
     const rec = baseRecord();
     expect(rec.stopReason).toBeUndefined();
     expect(rec.epoch).toBeUndefined();
@@ -2882,12 +2882,12 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(psDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("markSettled：running record 收口为 idle + stopReason（骨架 throw 已移除）", () => {
-    const store = new RecordStore(() => path.join(psDir, "sessions"));
+  it("settleSession：running record 收口为 idle + stopReason（骨架 throw 已移除）", () => {
+    const store = new SubagentRecordStore(() => path.join(psDir, "sessions"));
     const rec = baseRecord();
     store.register(rec);
 
-    expect(store.markSettled(rec, "interrupted")).toBe(true);
+    expect(store.settleSession(rec, "interrupted")).toBe(true);
     expect(rec.status).toBe("idle");
     expect(rec.stopReason).toBe("interrupted");
   });
@@ -2917,7 +2917,7 @@ afterEach(() => {
 //      重建值（settle 写点的 binding 快照仍在——写侧不变，读侧已换源折叠）；
 //   ③ zcode 锚 settle 快照收编（U6-D2 交接）+ 重启锚恢复（B-restart store 面）：
 //      锚键 binding 落盘 → entry 源可见 + 锚派生 → markResurrected zcode 分派
-//      （acquire 键 + foreign 探针 + 折叠水合）→ markReopened/markSettledOut 锚分派；
+//      （acquire 键 + foreign 探针 + 折叠水合）→ markReopened/settleOut 锚分派；
 //   ④ 归零覆盖回归（GUI 快修批次⑤根因）：冷复活后 register 的 entry 派生视图携带
 //      水合值，不再以归零 entry last-writer-wins 覆盖磁盘原值。
 //
@@ -2934,13 +2934,13 @@ let manifestDir: string;
 
 
 
-function newStore(pi?: { appendEntry?: (customType: string, data: unknown) => void }): RecordStore {
-  return new RecordStore(() => sessionsDir, undefined, pi ?? null, () => manifestDir);
+function newStore(pi?: { appendEntry?: (customType: string, data: unknown) => void }): SubagentRecordStore {
+  return new SubagentRecordStore(() => sessionsDir, undefined, pi ?? null, () => manifestDir);
 }
 
 /** pi 锚 record（running 形态，sessionFile 指向磁盘已存在的子文件）。 */
-function piRecord(id: string, sessionFile: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const rec = createRecord(id, {
+function piRecord(id: string, sessionFile: string, over: Partial<SubagentSession> = {}): SubagentSession {
+  const rec = createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -2950,7 +2950,7 @@ function piRecord(id: string, sessionFile: string, over: Partial<RecordExecution
     rootSessionId: "root-1",
   });
   (rec as { sessionFile?: string }).sessionFile = sessionFile;
-  return Object.assign(rec, over) as RecordExecutionState;
+  return Object.assign(rec, over) as SubagentSession;
 }
 
 /** 最小合法子 session 文件（session header + subagent-identity entry）。 */
@@ -2987,8 +2987,8 @@ function appendRecordEntryLine(mainSessionFile: string, data: unknown): void {
 }
 
 /** zcode 锚 record（engineHandle.sessionRef 单源形态——transcriptAnchorOf 派生链）。 */
-function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const rec = createRecord(id, {
+function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partial<SubagentSession> = {}): SubagentSession {
+  const rec = createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -2999,7 +2999,7 @@ function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partia
     engine: "zcode",
   });
   rec.engineHandle = { sessionRef: { sessionId, dbPath }, poolKey: "shared" };
-  return Object.assign(rec, over) as RecordExecutionState;
+  return Object.assign(rec, over) as SubagentSession;
 }
 
 // ── ① revive 前回合统计保留（事件流折叠基准 + 跨回合连续）──────────────────
@@ -3062,13 +3062,13 @@ afterEach(() => {
 
     const store2 = newStore();
     // 冷查重建链的最小等价形态（resurrectColdRecord 的 store 面契约边界）：
-    // createRecord 归零基线 + sessionFile/round 水合（cold-lookup 职责）。
+    // createSubagentSession 归零基线 + sessionFile/round 水合（cold-lookup 职责）。
     const rec = piRecord("bg-1", child);
     rec.round = 3;
     store2.markResurrected(rec, true);
 
     // [U7] 统计基线水合：turns/tokens/round/epoch/放弃回合标记从折叠恢复，
-    // 不随 createRecord 归零。
+    // 不随 createSubagentSession 归零。
     expect(rec.turnCount).toBe(7);
     expect(rec.totalTokens).toBe(4200);
     expect(rec.round).toBe(3);
@@ -3116,7 +3116,7 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  /** 播种 created 帧身份域（createRecord fixture 同款缺省）。 */
+  /** 播种 created 帧身份域（createSubagentSession fixture 同款缺省）。 */
   async function seedCreated(stream: ReturnType<typeof createRecordEventStream>, id: string): Promise<void> {
     await stream.append(id, {
       type: "record-created",
@@ -3166,7 +3166,7 @@ afterEach(() => {
     });
 
     const store2 = newStore();
-    const rec = piRecord("bg-facts", child); // createRecord 归零基线
+    const rec = piRecord("bg-facts", child); // createSubagentSession 归零基线
     expect(rec.lastRound).toBeUndefined();
     expect(rec.lastError).toBeUndefined();
     store2.markResurrected(rec, true);
@@ -3241,8 +3241,8 @@ afterEach(() => {
     updateFromEvent(rec, { type: "turn_end" });
     rec.round = 1;
     // 回合开始写入 journal 记录（round-started 帧携带 round=1——[② 读侧换源] 后重建 round 的折叠源）。
-    storeA.markRoundStarted("bg-1");
-    expect(storeA.markSettled(rec, "gc")).toBe(true);
+    storeA.startRound("bg-1");
+    expect(storeA.settleSession(rec, "gc")).toBe(true);
     const memTurns = rec.turnCount;
     const memTokens = rec.totalTokens;
     expect(memTurns).toBe(2);
@@ -3277,7 +3277,7 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("markSettled（zcode 锚）：锚键 binding 落盘（epoch/统计终值/transcriptRef），无 .state 面（无文件锚）", () => {
+  it("settleSession（zcode 锚）：锚键 binding 落盘（epoch/统计终值/transcriptRef），无 .state 面（无文件锚）", () => {
     const dbPath = path.join(dir, "db.sqlite");
     const store = newStore();
     const rec = zcodeRecord("zc-1", dbPath, "s-1", { round: 2 });
@@ -3285,7 +3285,7 @@ afterEach(() => {
     rec.totalTokens = 800;
     rec.epoch = 1;
     store.register(rec);
-    expect(store.markSettled(rec, "gc")).toBe(true);
+    expect(store.settleSession(rec, "gc")).toBe(true);
 
     // 锚键 = `<dbPath>.<sessionId>` + .record-binding（zcodeAnchorBasePath）。
     const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
@@ -3310,12 +3310,12 @@ afterEach(() => {
     rec.totalTokens = 800;
     rec.epoch = 1;
     storeA.register(rec);
-    storeA.markSettled(rec, "gc");
+    storeA.settleSession(rec, "gc");
 
     // 主 session entry 族（v2 派生视图：注册 + 终态两条款——settle 条目承载统计/引擎锚；
     // v1 全量快照形态已随兼容层删除）。
     const mainSessionFile = path.join(dir, "main-session.jsonl");
-    const settled: SubagentRecord = {
+    const settled: SubagentRecordView = {
       id: "zc-1",
       agent: "general-purpose",
       task: "do zcode things",
@@ -3362,10 +3362,10 @@ afterEach(() => {
     rec.totalTokens = 800;
     rec.epoch = 1;
     storeA.register(rec);
-    storeA.markSettled(rec, "gc");
+    storeA.settleSession(rec, "gc");
 
     const storeB = newStore();
-    // 冷查重建链最小等价形态：createRecord 归零 + transcriptRef 水合（transcriptAnchorOf
+    // 冷查重建链最小等价形态：createSubagentSession 归零 + transcriptRef 水合（transcriptAnchorOf
     // 产物——resurrectColdRecord 职责）。
     const rec2 = zcodeRecord("zc-1", dbPath, "s-1");
     rec2.transcriptRef = { engine: "zcode", sessionId: "s-1", dbPath };
@@ -3403,7 +3403,7 @@ afterEach(() => {
     rec.epoch = 1;
     store.register(rec);
     // 旧锚（s-1）先经 settle 落 binding（reopen 前提：锚失效但历史键留存）。
-    store.markSettled(rec, "gc");
+    store.settleSession(rec, "gc");
 
     const newRef: TranscriptRef = { engine: "zcode", sessionId: "s-2", dbPath };
     expect(store.markReopened(rec, newRef)).toBe(true);
@@ -3419,7 +3419,7 @@ afterEach(() => {
     expect(readRecordBinding(zcodeAnchorBasePath({ sessionId: "s-1", dbPath }))).toBeDefined();
   });
 
-  it("markSettledOut（zcode 锚）：release 分派（锚键 .alive 删除）", () => {
+  it("settleOut（zcode 锚）：release 分派（锚键 .alive 删除）", () => {
     const dbPath = path.join(dir, "db.sqlite");
     const base = zcodeAnchorBasePath({ sessionId: "s-1", dbPath });
     const store = newStore();
@@ -3429,14 +3429,14 @@ afterEach(() => {
     store.markResurrected(rec, false); // 接管形态 acquire（running 候选）
     expect(fs.existsSync(`${base}.alive`)).toBe(true);
 
-    store.markSettledOut(rec);
+    store.settleOut(rec);
     expect(fs.existsSync(`${base}.alive`)).toBe(false);
     expect(rec.status).toBe("running"); // 收尾写入 journal 记录不动占用位
   });
 
   it("双锚皆缺（spawn 窗口期）→ markResurrected 维持响亮硬拒（现行语义保留）", () => {
     const store = newStore();
-    const rec = createRecord("na-1", {
+    const rec = createSubagentSession("na-1", {
       agent: "general-purpose",
       model: "test/model",
       mode: "background",
@@ -3471,7 +3471,7 @@ afterEach(() => {
     const recA = piRecord("bg-1", child);
     recA.round = 2;
     storeA.register(recA);
-    storeA.markRoundStarted("bg-1");
+    storeA.startRound("bg-1");
     for (let i = 0; i < 5; i += 1) {
       updateFromEvent(recA, { type: "turn_end" });
       updateFromEvent(recA, {
@@ -3479,7 +3479,7 @@ afterEach(() => {
         usage: { input: 100, output: 200, cacheRead: 0, cacheWrite: 0 },
       });
     }
-    expect(storeA.markSettled(recA, "gc")).toBe(true);
+    expect(storeA.settleSession(recA, "gc")).toBe(true);
     expect(recA.turnCount).toBe(5);
     expect(recA.totalTokens).toBe(1500);
 
@@ -3491,7 +3491,7 @@ afterEach(() => {
       },
     });
 
-    // 冷复活链最小等价：createRecord（归零基线）→ markResurrected。
+    // 冷复活链最小等价：createSubagentSession（归零基线）→ markResurrected。
     const rec = piRecord("bg-1", child);
     storeB.markResurrected(rec, true);
 
@@ -3523,7 +3523,7 @@ afterEach(() => {
 //     值域 closed/completed/failed/cancelled，无 executionStatus/intent）经新代码读侧
 //     投影：恒 idle + stopReason 桥接（finalized→reason / cancelled→interrupted），
 //     不炸、不丢 identity；
-//   - manifest 双写映射：markSettled 回合之间 idle / markSettledOut 收口写入记录 → legacy
+//   - manifest 双写映射：settleSession 回合之间 idle / settleOut 收口写入记录 → legacy
 //     running（[u-arch / §3.4 方案 A] 收起概念删除，可续聊 record = 活跃成员）；
 //   - 双写回读：manifest 源按 executionStatus（两态权威词）优先，settle 产物
 //     （legacy running + executionStatus idle）读回 idle；
@@ -3583,8 +3583,8 @@ function writeLegacyBinding(sessionFile: string, id: string, startedAt: number):
   });
 }
 
-function makeRecordExecutionState(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const r = createRecord(id, {
+function makeRecordExecutionState(id: string, overrides: Partial<SubagentSession> = {}): SubagentSession {
+  const r = createSubagentSession(id, {
     agent: "worker",
     model: "test/model",
     mode: "background",
@@ -3638,7 +3638,7 @@ describe("[U8/S8] 旧格式磁盘组只读兼容——恒 idle + stopReason 桥�
     writeOld("sa-om-completed", "completed");
     writeOld("sa-om-cancelled", "cancelled");
 
-    const store = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const all = store.collectRecords(20, "all");
     for (const id of ["sa-om-closed", "sa-om-completed", "sa-om-cancelled"]) {
       const rec = all.find((r) => r.id === id);
@@ -3672,11 +3672,11 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
   const readManifest = (id: string): Record<string, unknown> =>
     JSON.parse(fs.readFileSync(path.join(manifestDir, `${id}.json`), "utf-8")) as Record<string, unknown>;
 
-  it("markSettled 回合之间 idle（无 closedReason）→ legacy status=running + executionStatus=idle", () => {
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+  it("settleSession 回合之间 idle（无 closedReason）→ legacy status=running + executionStatus=idle", () => {
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     const record = makeRecordExecutionState("sa-settle");
     store.register(record);
-    store.markSettled(record, "gc");
+    store.settleSession(record, "gc");
 
     const manifest = readManifest("sa-settle");
     expect(manifest.status).toBe("running"); // §3.2.8 活跃成员下行（可续聊 = 活跃）
@@ -3686,12 +3686,12 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     store.dispose();
   });
 
-  it("markSettledOut 收口写入记录 → legacy status=running + executionStatus=idle（[u-arch / §3.4 方案 A] 收起概念删除）", () => {
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+  it("settleOut 收口写入记录 → legacy status=running + executionStatus=idle（[u-arch / §3.4 方案 A] 收起概念删除）", () => {
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     const record = makeRecordExecutionState("sa-arch");
     store.register(record);
-    store.markSettled(record, "gc");
-    store.markSettledOut(record);
+    store.settleSession(record, "gc");
+    store.settleOut(record);
 
     const manifest = readManifest("sa-arch");
     // [u-arch / §3.4 方案 A] close 收口写入记录 record 投 running——可续聊 record =
@@ -3723,7 +3723,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
       "utf-8",
     );
 
-    const store = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const rec = store.collectRecords(10, "all").find((r) => r.id === "sa-bridge");
     expect(rec).toBeDefined();
     // 旧 cancelled 词汇读侧投影：idle（两态收敛）+ manifest closedReason 透传保留
@@ -3734,49 +3734,49 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
 
   it("双写回读：settle 产物（legacy running + executionStatus idle）manifest 源读回 idle 非 running", () => {
     // 写侧：settle（legacy running 下行 + 权威词 idle）
-    const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+    const writer = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     const record = makeRecordExecutionState("sa-roundtrip");
     writer.register(record);
-    writer.markSettled(record, "gc");
+    writer.settleSession(record, "gc");
     writer.dispose();
     expect(readManifest("sa-roundtrip").status).toBe("running");
 
     // 读侧：新进程（manifest 源兜底——磁盘组无子 session 文件）
-    const reader = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const reader = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-roundtrip");
     expect(rec?.status).toBe("idle"); // executionStatus 优先（双写回读权威词）
     expect(rec?.closedReason).toBeUndefined();
     reader.dispose();
   });
 
-  it("双写回读：markSettledOut 收口写入记录产物 manifest 源读回 idle（intent 停写停读）", () => {
-    const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+  it("双写回读：settleOut 收口写入记录产物 manifest 源读回 idle（intent 停写停读）", () => {
+    const writer = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     const record = makeRecordExecutionState("sa-arch-rt");
     writer.register(record);
-    writer.markSettled(record, "gc");
-    writer.markSettledOut(record);
+    writer.settleSession(record, "gc");
+    writer.settleOut(record);
     writer.dispose();
 
-    const reader = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const reader = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-arch-rt");
     expect(rec?.status).toBe("idle");
     reader.dispose();
   });
 
   it("[B-restart] engine/engineHandle 域随 manifest 下行 + manifest 源回读（zcode 锚兜底）", () => {
-    // zcode 锚基底目录真实存在（markSettled 的 binding 快照写点——U7 锚键 sidecar）
+    // zcode 锚基底目录真实存在（settleSession 的 binding 快照写点——U7 锚键 sidecar）
     fs.mkdirSync(path.join(tmpDir, "session-db"), { recursive: true });
     const engineHandle = {
       sessionRef: { sessionId: "z-sess-1", dbPath: path.join(tmpDir, "session-db", "db.sqlite") },
       poolKey: "shared",
     };
-    const writer = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+    const writer = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     const record = makeRecordExecutionState("sa-zc", {
       engine: "zcode",
       engineHandle,
     });
     writer.register(record);
-    writer.markSettled(record, "gc");
+    writer.settleSession(record, "gc");
     writer.dispose();
 
     // 写侧下行：manifest 携带 engine 域（旧 session-reader 未知字段跳过，无破坏）
@@ -3785,7 +3785,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     expect(manifest.engineHandle).toEqual(engineHandle);
 
     // 读侧回读：manifest 源投影恢复引擎身份与锚（重启可见性兜底）
-    const reader = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const reader = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const rec = reader.collectRecords(10, "all").find((r) => r.id === "sa-zc");
     expect(rec?.engine).toBe("zcode");
     expect(rec?.engineHandle).toEqual(engineHandle);
@@ -3799,7 +3799,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     // 契约字段集重建时自然忽略（与 chatMode 消亡同款先例），补建不再按 intent 派生
     // legacy closed——按 §3.4 方案 A 判定投 running。
     const mainSessionFile = path.join(tmpDir, "main-session.jsonl");
-    const archived: SubagentRecord = {
+    const archived: SubagentRecordView = {
       id: "sa-entry-arch",
       agent: "worker",
       task: "entry arch task",
@@ -3840,7 +3840,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
     // 锚定 entry 源（recoverEntryOnlyOrphans 的 mainSessionFile 记忆点；非 interrupted
     // 终态条目在场 → 不触发纠偏 append），随后 collectRecords 经 mergedRecords 1.7
     //（zcode entry 源）→ 惰性 manifest 补建。
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => manifestDir);
     store.recoverEntryOnlyOrphans(mainSessionFile, "root-session");
     const visible = store.collectRecords(10, "all").find((r) => r.id === "sa-entry-arch");
     expect(visible?.engine).toBe("zcode");
@@ -3865,7 +3865,7 @@ describe("[U8] manifest 双写映射 + 双写回读 + engine 域下行", () => {
 //     rebuildIndexes + 查询面惰性通道 mergedRecords 双通道各自可独立触发）；
 //   - 失败降级：无 identity 的损坏/异构文件不在扫描集 → 不重建不抛（sessions-index
 //     「损坏静默回退全扫」同款先例）；幸存 manifest 不覆写（幂等补缺）；
-//   - G2 词汇双写：manifest 写面（markFinalized/markCancelled/markSettledOut）
+//   - G2 词汇双写：manifest 写面（markFinalized/markCancelled/settleOut）
 //     旧 status 三态投影 + executionStatus/closedReason 并存。
 //     [collect 退役] markBatchFinalized 写面已删，批成员 manifest 改为存量读侧容忍用例。
 {
@@ -3910,8 +3910,8 @@ function writeSessionJsonl(
   fs.writeFileSync(filePath, `${header}\n${identityEntry}\n${assistantMsg}\n`, "utf-8");
 }
 
-function makeRecord(id: string, overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const r = createRecord(id, {
+function makeRecord(id: string, overrides: Partial<SubagentSession> = {}): SubagentSession {
+  const r = createSubagentSession(id, {
     agent: "worker",
     model: "test/model",
     mode: "background",
@@ -3926,7 +3926,7 @@ function makeRecord(id: string, overrides: Partial<RecordExecutionState> = {}): 
 }
 
 /** 存量批成员 record 形态（[collect 退役] 批写侧已删，作存量模拟种子）。 */
-function makeSubagentRecord(id: string, sessionFile?: string): SubagentRecord {
+function makeSubagentRecord(id: string, sessionFile?: string): SubagentRecordView {
   return {
     id,
     agent: "worker",
@@ -3981,7 +3981,7 @@ describe("[U4c/G1] rebuildIndexes 双通道 + S5 缓存可丢锚点", () => {
     fs.rmSync(path.join(recordsDir, "sa-closed.json"));
     fs.rmSync(path.join(rootDir, INDEX_FILENAME));
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     let rebuilt = -1;
     expect(() => {
       rebuilt = store.rebuildIndexes();
@@ -4036,7 +4036,7 @@ describe("[U4c/G1] rebuildIndexes 双通道 + S5 缓存可丢锚点", () => {
       "utf-8",
     );
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.rebuildIndexes()).toBe(0);
     const manifest = JSON.parse(fs.readFileSync(path.join(recordsDir, "sa-survivor.json"), "utf-8")) as Record<string, unknown>;
     expect(manifest.task).toBe("survivor task");
@@ -4049,7 +4049,7 @@ describe("[U4c/G1] rebuildIndexes 双通道 + S5 缓存可丢锚点", () => {
     writeSessionJsonl(fileA, { id: "sa-lazy", task: "lazy task", startedAt: 1000, rootSessionId: "root-session" });
     writeSessionJsonl(fileLive, { id: "sa-live", task: "live task", startedAt: 2000, rootSessionId: "root-session" });
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     // 在途 record（内存持有）——终态写点会落 manifest，惰性通道不得提前建
     store.register(makeRecord("sa-live", { sessionFile: fileLive }));
 
@@ -4067,7 +4067,7 @@ describe("[U4c/G1] rebuildIndexes 双通道 + S5 缓存可丢锚点", () => {
     const fileA = path.join(sessionsDir, "20260912T000005_guard.jsonl");
     writeSessionJsonl(fileA, { id: "sa-guard", task: "guard task", startedAt: 1000, rootSessionId: "root-session" });
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     store.collectRecords(100);
     expect(fs.existsSync(path.join(recordsDir, "sa-guard.json"))).toBe(true);
 
@@ -4153,7 +4153,7 @@ describe("[crash 回归] 索引命中即崩：v3+ 落定统计字段（number �
 
     // 新进程语义：先落盘后建 store。修复前 collectRecords 在 buildEntryFromIndex
     // 命中处迭代 number 型 turns 抛 TypeError（"<N> is not iterable"）。
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(() => store.collectRecords(100)).not.toThrow();
     expect(() => store.rebuildIndexes()).not.toThrow();
 
@@ -4196,7 +4196,7 @@ describe("[U4c/G2] manifest 词汇双写——四写面旧三态投影 + executi
   }
 
   it("markFinalized：status closed（旧三态）+ executionStatus closed + closedReason 随写", () => {
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     const sessionFile = path.join(sessionsDir, "20260912T000006_fin.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     const record = makeRecord("sa-fin", { sessionFile, status: "idle", closedReason: "parent-shutdown", endedAt: 2000 });
@@ -4210,7 +4210,7 @@ describe("[U4c/G2] manifest 词汇双写——四写面旧三态投影 + executi
   });
 
   it("markCancelled：终态投影同 markFinalized（双写字段齐）", () => {
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     const sessionFile = path.join(sessionsDir, "20260912T000007_cx.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     const record = makeRecord("sa-cx2", { sessionFile, endedAt: 2000 });
@@ -4242,7 +4242,7 @@ describe("[U4c/G2] manifest 词汇双写——四写面旧三态投影 + executi
       "utf-8",
     );
 
-    const store = new RecordStore(() => sessionsDir, new ManifestStore(() => recordsDir));
+    const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => recordsDir));
     const rec = store.collectRecords(10, "all").find((r) => r.id === "sa-batch-legacy");
     expect(rec).toBeDefined();
     // manifest 源投影按 executionStatus 两态权威词读回；legacy running = §3.2.8
@@ -4751,7 +4751,7 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
   it("collectRecords：无 identity 子文件 + 事件流（bound 反查键）→ 重建 idle light（id/rootSessionId/sessionFile）", () => {
     const file = writePlainChildSession(sessionsDir);
     seedInFlightEvents(file);
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     const records = store.collectRecords(10, "all", undefined);
     expect(records).toHaveLength(1);
@@ -4769,7 +4769,7 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
   it("findLightById：冷启动空索引先 miss → collectRecords 全扫填充 → 索引命中（coldLookup 步骤 1 链）", () => {
     const file = writePlainChildSession(sessionsDir);
     seedInFlightEvents(file);
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     // 重启后 idToFile 未热：直查 miss
     expect(store.findLightById("sa-bind-1")).toBeUndefined();
@@ -4785,7 +4785,7 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
   it("rootSessionId 过滤仍生效：异树过滤排除折叠 record（session 隔离不因反查旁路）", () => {
     const file = writePlainChildSession(sessionsDir);
     seedInFlightEvents(file);
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     expect(store.collectRecords(10, "all", "other-root")).toHaveLength(0);
     expect(store.collectRecords(10, "all", "root-session")).toHaveLength(1);
@@ -4793,7 +4793,7 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
 
   it("无 identity 无事件流 → 不重建（负缓存语义保持，不误建幽灵 record）", () => {
     writePlainChildSession(sessionsDir);
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     expect(store.collectRecords(10, "all", undefined)).toHaveLength(0);
     expect(store.findLightById("sa-bind-1")).toBeUndefined();
   });
@@ -4803,9 +4803,9 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
     // 不能按 `<id>.events` 取戳，jsonl/binding 戳全不变——若无事件侧反查，回填后的
     // record 在磁盘扫描层永久不可见（列表侧有内存源遮蔽，archive 除名后即暴露）。
     const file = writePlainChildSession(sessionsDir);
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     // ① register（无 sessionFile——spawn 未回填）：事件文件只有 created 帧。
-    const rec = createRecord("sa-bind-1", {
+    const rec = createSubagentSession("sa-bind-1", {
       agent: "general-purpose",
       model: undefined,
       mode: "background",
@@ -4820,11 +4820,11 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
     expect(firstScan).toHaveLength(1);
     expect(firstScan[0]!.sessionFile).toBeUndefined();
 
-    // ② 回填：sessionFile 确定 + reportRecordTransition → record-bound 帧追加进既有
+    // ② 回填：sessionFile 确定 + reportSessionTransition → record-bound 帧追加进既有
     //    事件文件（syncBoundEvent 只追加事件，不写 binding；同进程 noteFileToRecordId
     //    增量维护反查索引）。
     rec.sessionFile = file;
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
 
     // ③ 信号只能来自事件侧：`<file>.record-binding` 不存在（证明 binding 戳不可能
     //    是打破负缓存的信号源）。
@@ -4954,7 +4954,7 @@ describe("[H2 S3] record-store 据事件流重建 origin（D1 派生视图过滤
       boundSessionFile: file,
       inFlight: true,
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     // 默认 list（includeWorkflow 缺省 false）：workflow record 被排除（S3 FAIL 的验收侧）
     expect(store.collectRecords(10, "all", undefined)).toHaveLength(0);
@@ -4975,7 +4975,7 @@ describe("[H2 S3] record-store 据事件流重建 origin（D1 派生视图过滤
       boundSessionFile: file,
       inFlight: true,
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     const records = store.collectRecords(10, "all", undefined);
     expect(records).toHaveLength(1);
@@ -4993,7 +4993,7 @@ describe("[H2 S3] record-store 据事件流重建 origin（D1 派生视图过滤
       boundSessionFile: file,
       stopReason: "disconnected",
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     expect(store.collectRecords(10, "all", undefined)).toHaveLength(0);
     const visible = store.collectRecords(10, "all", undefined, true);
@@ -5016,7 +5016,7 @@ describe("[H2 S3] record-store 据事件流重建 origin（D1 派生视图过滤
       totalTokens: 60725,
       endedAt: STARTED_AT + 55_000,
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     const visible = store.collectRecords(10, "all", undefined, true);
     expect(visible).toHaveLength(1);
@@ -5033,7 +5033,7 @@ describe("[H2 S3] record-store 据事件流重建 origin（D1 派生视图过滤
       boundSessionFile: file,
       inFlight: true,
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     const records = store.collectRecords(10, "all", undefined);
     expect(records).toHaveLength(1);
@@ -5084,8 +5084,8 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
   });
 
   /** workflow record fixture（sessionFile 预先落盘并回填 record——锚基底可写）。 */
-  function makeWorkflowRecord(id: string, sessionFile: string, stepIndex: number): RecordExecutionState {
-    const base = createRecord(id, {
+  function makeWorkflowRecord(id: string, sessionFile: string, stepIndex: number): SubagentSession {
+    const base = createSubagentSession(id, {
       agent: "general-purpose",
       model: "prov/model-1",
       mode: "background",
@@ -5106,7 +5106,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     const record = makeWorkflowRecord("sa-step-write", sessionFile, 4);
     // 生产构造点：run 应答回填点统一入口（RunOrchestration.writeBindingForRecord）
     const runOrchestration = (service as unknown as {
-      runOrchestration: { writeBindingForRecord(r: RecordExecutionState): void };
+      runOrchestration: { writeBindingForRecord(r: SubagentSession): void };
     }).runOrchestration;
     runOrchestration.writeBindingForRecord(record);
 
@@ -5127,7 +5127,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     expect(payload.origin).toBe("workflow");
     expect(payload.parentRunId).toBe("wf-run-step");
     // 无 stepIndex record（tool 来源 / 旧调用方）→ 载荷 undefined（序列化自然缺省）
-    const toolRecord = createRecord("sa-step-none", {
+    const toolRecord = createSubagentSession("sa-step-none", {
       agent: "general-purpose",
       model: "prov/model-1",
       mode: "background",
@@ -5153,7 +5153,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       inFlight: true,
     });
 
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     const visible = store.collectRecords(10, "all", undefined, true);
     expect(visible).toHaveLength(1);
     expect(visible[0]!.origin).toBe("workflow");
@@ -5171,7 +5171,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       boundSessionFile: file,
       inFlight: true,
     });
-    const store = new RecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
 
     const visible = store.collectRecords(10, "all", undefined, true);
     expect(visible).toHaveLength(1);
@@ -5185,12 +5185,12 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
 // ============================================================
 
 interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 /** chatMode 续聊 record（首回合已完成、等待续聊；sessionFile 预置在指定目录）。 */
-function makeChatRecord(id: string, sessionFile: string): RecordExecutionState {
-  const record = createRecord(id, {
+function makeChatRecord(id: string, sessionFile: string): SubagentSession {
+  const record = createSubagentSession(id, {
     agent: "general-purpose",
     model: "prov/model-1",
     thinkingLevel: "low",
@@ -5213,7 +5213,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
   let agentDir: string;
   let sessionsDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let fake: FakePiEnginePort;
   let readOnlyDir: string | undefined;
 
@@ -5259,7 +5259,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     // 回合应答（= L2797 回填点）后绑定在盘，身份域与 record 对齐
     await vi.waitFor(() => expect(fs.existsSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(true), { interval: 1 });
     // 回合正常收尾（绑定写不影响派发主路径）——先等回合结束 round+1 完成，再读快照
-    //（[A-lite] 回合结束 markRoundIdle 亦 merge binding，读取须在回合结束收尾后无竞态）。
+    //（[A-lite] 回合结束 settleRound 亦 merge binding，读取须在回合结束收尾后无竞态）。
     await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
     const binding = readRecordBinding(sessionFile);
     expect(binding).toMatchObject({
@@ -5267,9 +5267,9 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
       recordId: "sa-bind-live",
       rootSessionId: "root-session",
 
-      // [A-lite] 回合结束 markRoundIdle 亦 merge 快照（U7 水合口径）——binding.round
+      // [A-lite] 回合结束 settleRound 亦 merge 快照（U7 水合口径）——binding.round
       // = 回合结束 round+1 后最新值（原「回填点写点时点快照、round 滞后一拍」由回合结束
-      // 快照增补覆盖，与 markSettled settleSnapshotPatch 同构）。
+      // 快照增补覆盖，与 settleSession settleSnapshotPatch 同构）。
       round: 2,
       agent: "general-purpose",
       model: "prov/model-1",
@@ -5450,7 +5450,7 @@ describe("SubagentService", () => {
       // [HISTORICAL] 2026-09-22 真机崩溃（登记见 已归档设计档案 §1.4，已根治）：
       // session 替换（newSession/fork）后 pi 旧 handle 全方法抛 stale 错（runner.invalidate
       // → assertActive），单例 Service 的 _pi 残留指向旧 session——替换窗口内迟到的
-      // 异步收尾（回合结束 markRoundIdle 簿记⑧ pending 注销 / 迟到 register 的 appendEntry）
+      // 异步收尾（回合结束 settleRound 簿记⑧ pending 注销 / 迟到 register 的 appendEntry）
       // 触达它即抛未捕获异常崩 runtime。根治 = dispose 尾部 invalidatePiBinding 作废
       // 绑定（_piUsable 翻假 + store pi 置 null），消费点经 `pi?.` 短路为 no-op。
       const STALE_MSG = "This extension ctx is stale after session replacement or reload.";
@@ -5469,10 +5469,10 @@ describe("SubagentService", () => {
       service.initSession({ pi: stalePi, sessionId: "s1" });
       service.dispose();
       // dispose 后 queries 面被 disposed 检查拦截（上一用例锚定），迟到写侧走 store 直驱
-      const store = Reflect.get(service, "store") as RecordStore;
+      const store = Reflect.get(service, "store") as SubagentRecordStore;
 
       // 替换窗口内迟到的 record 写侧（形态：dispose 未覆盖到的 running record 收尾）
-      const record = createRecord("late-round", {
+      const record = createSubagentSession("late-round", {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5481,11 +5481,11 @@ describe("SubagentService", () => {
         startedAt: 1_000_000,
         rootSessionId: "s1",
       });
-      // register 的 appendEntry 上报 + markRoundIdle 簿记⑧ pending 注销——句柄已回收，
+      // register 的 appendEntry 上报 + settleRound 簿记⑧ pending 注销——句柄已回收，
       // 两路都不触达 stale pi（修复前：直接抛 STALE_MSG → 崩进程）
       expect(() => store.register(record)).not.toThrow();
       expect(() =>
-        store.markRoundIdle("late-round", { kind: "success", content: "late round done" }),
+        store.settleRound("late-round", { kind: "success", content: "late round done" }),
       ).not.toThrow();
       // 簿记⑧ 确实走到了（record 翻边 idle）——no-op 是句柄短路不是路径没走
       expect(Reflect.get(store, "records").get("late-round").status).toBe("idle");
@@ -5553,8 +5553,8 @@ describe("SubagentService", () => {
       expect(typeof unsubscribe).toBe("function");
       // 正向通路：store 变更必须通知 listener（通知链断裂时此处红——
       // 修复前本用例只验 unsubscribe 可调用，「停止通知」无从验证）
-      const store = Reflect.get(service, "store") as RecordStore;
-      const record = createRecord("notify-probe", {
+      const store = Reflect.get(service, "store") as SubagentRecordStore;
+      const record = createSubagentSession("notify-probe", {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5568,7 +5568,7 @@ describe("SubagentService", () => {
       // 退订后变更不再通知
       unsubscribe();
       store.register(
-        createRecord("notify-probe-2", {
+        createSubagentSession("notify-probe-2", {
           agent: "general-purpose",
           model: "test/model",
           mode: "background",
@@ -5626,14 +5626,14 @@ describe("SubagentService", () => {
 
   describe("dispose abort 子进程 (R0-D)", () => {
     /** 从 service 取出 private store（测试注入 running record 用）。 */
-    function getStore(service: SubagentService): RecordStore {
-      return Reflect.get(service, "store") as RecordStore;
+    function getStore(service: SubagentService): SubagentRecordStore {
+      return Reflect.get(service, "store") as SubagentRecordStore;
     }
 
     /** 构造一个 running background record（带 controller）并注册到 store。 */
-    function registerRunningBackground(service: SubagentService, id: string): RecordExecutionState {
+    function registerRunningBackground(service: SubagentService, id: string): SubagentSession {
       const controller = new AbortController();
-      const record = createRecord(id, {
+      const record = createSubagentSession(id, {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5643,14 +5643,14 @@ describe("SubagentService", () => {
         rootSessionId: "s1",
         controller,
       });
-      // createRecord 默认 status="running"；background record 持有 controller。
+      // createSubagentSession 默认 status="running"；background record 持有 controller。
       getStore(service).register(record);
       return record;
     }
 
     /** 构造一个 running sync record（无 controller）并注册到 store。 */
-    function registerRunningSync(service: SubagentService, id: string): RecordExecutionState {
-      const record = createRecord(id, {
+    function registerRunningSync(service: SubagentService, id: string): SubagentSession {
+      const record = createSubagentSession(id, {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5665,9 +5665,9 @@ describe("SubagentService", () => {
     }
 
     /** 构造一个终态 background record 并注册（用于「无 running」场景）。 */
-    function registerTerminalBackground(service: SubagentService, id: string): RecordExecutionState {
+    function registerTerminalBackground(service: SubagentService, id: string): SubagentSession {
       const controller = new AbortController();
-      const record = createRecord(id, {
+      const record = createSubagentSession(id, {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5866,14 +5866,14 @@ describe("SubagentService", () => {
     }
 
     /** 从 service 取出 private store（手动注入 running record 用，与 R0-D 块同模式）。 */
-    function getStore(service: SubagentService): RecordStore {
-      return Reflect.get(service, "store") as RecordStore;
+    function getStore(service: SubagentService): SubagentRecordStore {
+      return Reflect.get(service, "store") as SubagentRecordStore;
     }
 
     /** 手动构造 running background record（带 controller）并注册到 store（绕过 execute/spawn）。 */
-    function injectRunningBackground(service: SubagentService, id: string): RecordExecutionState {
+    function injectRunningBackground(service: SubagentService, id: string): SubagentSession {
       const controller = new AbortController();
-      const record = createRecord(id, {
+      const record = createSubagentSession(id, {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
@@ -5915,7 +5915,7 @@ describe("SubagentService", () => {
           name: "general-purpose",
         }),
       );
-      // [U5] 失败回合 settle（markRoundIdle）簿记⑧结清（[subagent-observability
+      // [U5] 失败回合 settle（settleRound）簿记⑧结清（[subagent-observability
       // §3.3.6 结清枚举新写入方] reason=failed——回合失败结清按回合结束事实产出；旧恒发
       // 字面量 running 随写入方退役；旧 finalizeRecord emitUnregister(closed) 随终态化退役）
       expect(pi.events.emit).toHaveBeenCalledWith(
@@ -6106,8 +6106,8 @@ describe("[§1.4 (a)] pi 绑定作废（dispose 收尾 + 显式作废转发）",
 
 
 /** chatMode idle record（第一回合已完成，等待续聊）。sessionFile 由调用方覆盖为 agentDir 下路径。 */
-function makeIdleRecord(id = "sa-chat"): RecordExecutionState {
-  const record = createRecord(id, {
+function makeIdleRecord(id = "sa-chat"): SubagentSession {
+  const record = createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/test-model",
     thinkingLevel: "low",
@@ -6127,7 +6127,7 @@ function makeIdleRecord(id = "sa-chat"): RecordExecutionState {
 describe("会话形态续聊投递（run + resume 锚点）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: RecordExecutionState;
+  let record: SubagentSession;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const resumeAnchorDirs: string[] = [];
@@ -6146,9 +6146,9 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     // [U4] 锚可解析性要求文件真实在盘（isAnchorResolvable = existsSync），否则续聊
     // 误触 reopen 降级——fixture 补实体空文件。
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
-    // [U2a/B5] 回合结束记录收敛 store.markRoundIdle（按 id 查内存）——record 须 register 进
+    // [U2a/B5] 回合结束记录收敛 store.settleRound（按 id 查内存）——record 须 register 进
     // store（生产链路 getRecordForAction/run 流程的 record 恒在内存，测试补齐同形态）。
-    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
+    (service as unknown as { store: { register: (r: SubagentSession) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6191,7 +6191,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
   });
 
   it("[P3 ⛔ two-state-convergence U4] chat 回合结束翻 idle → message → revive 过站直通：status 翻 running + 恰一条迁移 entry + 无其他簿记变更（round/closedReason 不动）", async () => {
-    // 前置：让 record 先真实回合结束一回合（写侧翻边 idle 形态——markRoundIdle 收尾）。
+    // 前置：让 record 先真实回合结束一回合（写侧翻边 idle 形态——settleRound 收尾）。
     // 等 stopReason（回合结束产物）而非 round——makeIdleRecord 预置 round=1，round 判据
     // 会在 settle 前立即通过。
     await service.chatActions.deliverChatMessage(record, "first round");
@@ -6208,12 +6208,12 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 
     // message 前清迁移上报计数——「恰一条」锚定 message 触发的 entry 序列。快照式
     // 捕获（spread 字段）而非存引用：revive entry 与回合开始 entry 共享同一 record 对象，
-    // markRoundStarted 清 result 会回写污染引用捕获。
+    // startRound 清 result 会回写污染引用捕获。
     const storeLike = service as unknown as {
-      store: { reportRecordTransition: (rec: RecordExecutionState) => void };
+      store: { reportSessionTransition: (rec: SubagentSession) => void };
     };
     const entrySnapshots: Array<{ status?: string; result?: string; round?: number }> = [];
-    const transitionSpy = vi.spyOn(storeLike.store, "reportRecordTransition").mockImplementation((rec) => {
+    const transitionSpy = vi.spyOn(storeLike.store, "reportSessionTransition").mockImplementation((rec) => {
       entrySnapshots.push({ status: rec.status, result: rec.result, round: rec.round });
     });
     const roundBefore = record.round;
@@ -6224,15 +6224,15 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     expect(record.status).toBe("running");
     // 迁移 entry 精确断言（R3——断言「恰一条」而非「无副作用」）：message 链共落两条
     // 设计内 entry——①revive 迁移 entry（reviveClosedRecord 无条件落，携带上回合 result）
-    // 恰一条；②回合开始重置 entry（markRoundStarted 簿记，result 已清）恰一条。
+    // 恰一条；②回合开始重置 entry（startRound 簿记，result 已清）恰一条。
     const reviveEntries = entrySnapshots.filter((e) => e.result !== undefined);
     const startedEntries = entrySnapshots.filter((e) => e.result === undefined);
     expect(reviveEntries).toHaveLength(1);
     expect(reviveEntries[0]!.result).toBe("first round text");
     expect(startedEntries).toHaveLength(1);
-    // 无其他簿记变更：round 不推进（revive 格不累加，回合开始 markRoundStarted 才收敛）、
+    // 无其他簿记变更：round 不推进（revive 格不累加，回合开始 startRound 才收敛）、
     // closedReason 保持清除态。result 在 message 返回时点已被回合开始清点
-    //（markRoundStarted 收敛——isStreaming 公式要求），revive 过站瞬间 result 保留的
+    //（startRound 收敛——isStreaming 公式要求），revive 过站瞬间 result 保留的
     // 证据由上方 revive entry 快照承载（e.result = "first round text"）。
     expect(record.round).toBe(roundBefore);
     expect(record.closedReason).toBeUndefined();
@@ -6256,7 +6256,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 
   it("[U3 / §3.2.4 桥接] 新侧 idle（closedReason undefined，回合之间空闲）→ 直接接管派发，不硬拒", async () => {
     record.status = "idle";
-    // markSettled 回合收尾 / 磁盘重建单规则产出的 idle 无旧终态遗留位——message 到达
+    // settleSession 回合收尾 / 磁盘重建单规则产出的 idle 无旧终态遗留位——message 到达
     // 直接翻回 running 派发新回合（万物可续）
     expect(record.closedReason).toBeUndefined();
     await service.chatActions.deliverChatMessage(record, "msg after settle");
@@ -6288,7 +6288,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: RecordExecutionState;
+  let record: SubagentSession;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const deliverDirs: string[] = [];
@@ -6306,8 +6306,8 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
     record.sessionFile = path.join(agentDir, "fake-session.jsonl");
     // [U4] 锚可解析性要求文件真实在盘（isAnchorResolvable = existsSync）。
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
-    // [U2a/B5] markRoundIdle 按 id 查 store 内存——record 须 register（见上 describe 注）。
-    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
+    // [U2a/B5] settleRound 按 id 查 store 内存——record 须 register（见上 describe 注）。
+    (service as unknown as { store: { register: (r: SubagentSession) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6347,7 +6347,7 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
 describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
   let agentDir: string;
   let service: SubagentService;
-  let record: RecordExecutionState;
+  let record: SubagentSession;
   let fake: FakePiEnginePort;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const mf1Dirs: string[] = [];
@@ -6364,8 +6364,8 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
     record.sessionFile = path.join(agentDir, "fake-session.jsonl");
     // [U4] 锚可解析性要求文件真实在盘（isAnchorResolvable = existsSync）。
     fs.writeFileSync(record.sessionFile, "{}\n", "utf-8");
-    // [U2a/B5] markRoundIdle 按 id 查 store 内存——record 须 register（见上 describe 注）。
-    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(record);
+    // [U2a/B5] settleRound 按 id 查 store 内存——record 须 register（见上 describe 注）。
+    (service as unknown as { store: { register: (r: SubagentSession) => void } }).store.register(record);
   });
 
   afterEach(() => {
@@ -6402,8 +6402,8 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
   it("检查是 record 级：A 在途回合不拦截 B 的 message", async () => {
     const recordB = makeIdleRecord("sa-chat-b");
     recordB.sessionFile = path.join(agentDir, "fake-session-b.jsonl");
-    // [U2a/B5] 同 beforeEach——recordB 须 register 进 store（markRoundIdle 内存查）。
-    (service as unknown as { store: { register: (r: RecordExecutionState) => void } }).store.register(recordB);
+    // [U2a/B5] 同 beforeEach——recordB 须 register 进 store（settleRound 内存查）。
+    (service as unknown as { store: { register: (r: SubagentSession) => void } }).store.register(recordB);
 
     await service.chatActions.deliverChatMessage(record, "A msg");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
@@ -6448,7 +6448,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
 //（registerFakePiEngine 替身，kickOffChatRound 的 notify 门经 engine.run 应答驱动）。
 
 interface ServiceInternals { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
-  store: RecordStore;
+  store: SubagentRecordStore;
 }
 
 type MockPi = PiMock;
@@ -6456,7 +6456,7 @@ type MockPi = PiMock;
 function setup(initOverrides: Partial<{ isIdle: () => boolean }> = {}): {
   agentDir: string;
   service: SubagentService;
-  store: RecordStore;
+  store: SubagentRecordStore;
   pi: MockPi;
 } {
   const agentDir = makeTmpAgentDir();
@@ -6498,7 +6498,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     const { agentDir, service, store, pi } = setup();
     clearEngines();
     const fake = registerFakePiEngine();
-    const record = createRecord("sa-gate-new", {
+    const record = createSubagentSession("sa-gate-new", {
       agent: "general-purpose",
       model: "test/model",
       mode: "background",
@@ -6512,14 +6512,14 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     // [u-arch] 关闭形态 = idle + 放弃回合标记（disposeAllRecords 置标记 → settle 持久化）
     // ——gate ① 删除后，迟到回注由放弃回合标记 gate 阻断（同世代、回注回合 ≤ 标记回合）。
     // [modeless 波1] 经 Continuation 统一入口驱动：message 派发回合（run 挂起）→
-    // 编排性关闭先行（markSettledOut——disposeAllRecords 的 store 原语）→ 迟到引擎
+    // 编排性关闭先行（settleOut——disposeAllRecords 的 store 原语）→ 迟到引擎
     // 应答被 gate 阻断。
     record.status = "idle";
     store.register(record);
     await service.chatActions.deliverChatMessage(record, "go");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
-    store.markSettledOut(record);
+    store.settleOut(record);
     fake.runs[0]!.settle({ content: "late round text" });
     await Promise.resolve();
     await Promise.resolve();
@@ -6533,7 +6533,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     const { agentDir, service, store, pi } = setup();
     clearEngines();
     const fake = registerFakePiEngine();
-    const record = createRecord("sa-gate-gc", {
+    const record = createSubagentSession("sa-gate-gc", {
       agent: "general-purpose",
       model: "test/model",
       mode: "background",
@@ -6596,7 +6596,7 @@ const SIBLING_B: Baseline = { recordId: "sa-B", depth: 1 };
  *  SessionBaselines——ParentGuardInternals 重定义为壳 baselines 聚合路径（store 仍为壳
  *  #1 留壳字段，路径不变）；断言对象与强度不变，路径对齐终态结构。 */
 interface ParentGuardInternals { // oe-exempt:20261205:framework:测试夹具 internals 访问契约（类型契约先行，单实现常态）
-  store: RecordStore;
+  store: SubagentRecordStore;
   baselines: {
     sessionRootId: string | null;
     execNesting: { setBaseline(state: { recordId: string | undefined; depth: number } | null): void };
@@ -6607,9 +6607,9 @@ interface ParentGuardInternals { // oe-exempt:20261205:framework:测试夹具 in
 function makeRecord(
   id: string,
   sessionRootId: string,
-  overrides: Partial<RecordExecutionState> = {},
-): RecordExecutionState {
-  return createRecord(id, {
+  overrides: Partial<SubagentSession> = {},
+): SubagentSession {
+  return createSubagentSession(id, {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
@@ -6625,7 +6625,7 @@ function makeRecord(
 describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   let agentDir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   let sessionRootId: string;
   let internals: ParentGuardInternals;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
@@ -6780,7 +6780,7 @@ const TARGET_MODEL = { provider: "zai-coding-cn", modelId: "glm-5.3-flash" } as 
 describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
   let dir: string;
   let service: SubagentService;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
   // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
   const shellSwitchDirs: string[] = [];
 
@@ -6794,9 +6794,9 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
     const modelService = new ModelConfigService({ agentDir: path.join(dir, "agent"), cwd: dir });
     modelService.initModel({ modelRegistry: makeRegistry([makeModel()]), sessionId: "sess-1" });
     service = new SubagentService({ cwd: path.join(dir, "agent"), modelService });
-    // register/markSettled 的 store 目录解析须有分区键（sid = modelService 同一 sessionId）
+    // register/settleSession 的 store 目录解析须有分区键（sid = modelService 同一 sessionId）
     service.initSession({ pi: makePi(), sessionId: "sess-1" });
-    store = Reflect.get(service, "store") as RecordStore;
+    store = Reflect.get(service, "store") as SubagentRecordStore;
   });
 
   afterEach(() => {
@@ -6809,8 +6809,8 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
     for (const d of shellSwitchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeRecord(id: string): ReturnType<typeof createRecord> {
-    const record = createRecord(id, {
+  function makeRecord(id: string): ReturnType<typeof createSubagentSession> {
+    const record = createSubagentSession(id, {
       agent: "general-purpose",
       model: "zai-coding-cn/glm-5.3",
       thinkingLevel: "high",
@@ -6870,7 +6870,7 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
 // v2 条目契约不承载 batchFinalized / closedReason / worktree / round / patchFile——
 // 只检查这些遗留字段的断言无 v2 来源，已随兼容层删除（见各用例内注释）。
 //
-// 通路保真：RecordStore / ManifestStore 走真实实现（tmpdir 自建自删，红线），仅
+// 通路保真：SubagentRecordStore / ManifestStore 走真实实现（tmpdir 自建自删，红线），仅
 // pi.appendEntry 为 mock（种子的观察点）。
 {
 const ROOT_SESSION = "root-batch-finalized";
@@ -6950,7 +6950,7 @@ describe("[collect 退役] v2 条目 / 存量 manifest 读侧容忍——旧 ses
     }
 
     // 读侧：真实 readFileSync 扫描 + 投影（store 测试后门访问，零 mock 断言面）
-    const fresh = new RecordStore(() => sessionsDir, undefined, { appendEntry: appendEntryMock }, () => manifestDir);
+    const fresh = new SubagentRecordStore(() => sessionsDir, undefined, { appendEntry: appendEntryMock }, () => manifestDir);
     const scanned = fresh.scanLastRecordEntries(mainFile);
     const a = scanned.find((r) => r.id === "sa-bf-a");
 
@@ -6990,7 +6990,7 @@ describe("[collect 退役] v2 条目 / 存量 manifest 读侧容忍——旧 ses
       "utf-8",
     );
 
-    const store = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
+    const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir));
     const rec = store.collectRecords(10, "all").find((r) => r.id === "sa-bf-manifest");
     expect(rec).toBeDefined();
     // manifest 源投影按 executionStatus 两态权威词读回：legacy running = §3.2.8
@@ -7039,7 +7039,7 @@ describe("[collect 退役] v2 条目 / 存量 manifest 读侧容忍——旧 ses
     expect(rec!.task).toBe("batch task");
     // v2 条目对经末条扫描链读取（session-reader 反查投影同源）——终局域保真；
     // batchFinalized 已无 v2 来源（原断言删除）。
-    const fresh = new RecordStore(() => sessionsDir, new ManifestStore(() => manifestDir), { appendEntry: appendEntryMock }, () => manifestDir);
+    const fresh = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => manifestDir), { appendEntry: appendEntryMock }, () => manifestDir);
     const scanned = fresh.scanLastRecordEntries(mainFile);
     const seeded = scanned.find((r) => r.id === "sa-bf-both");
     expect(seeded).toBeDefined();
@@ -7131,12 +7131,12 @@ let currentFakePort: ReturnType<typeof makeFakePort> | undefined;
 /** 暴露私有 store / notifyHost 的接口（测试专用 cast）。
  *  [D4-①] notifyComplete 已随通知簇搬至 notify-host——经 notifyHost 面访问。
  *  [merge 适配] notifyComplete 调用点已改 notifyHost 直通（U2）：入参为
- *  RecordExecutionState（非 toNotifyRecord 映射后的 BgNotifyRecord）。 */
+ *  SubagentSession（非 toNotifyRecord 映射后的 BgNotifyRecord）。 */
 type ServiceInternals = {
-  store: RecordStore;
+  store: SubagentRecordStore;
   notifyHost: {
     notify(record: { id: string; status: string; round?: number }): void;
-    notifyComplete(record: RecordExecutionState): void;
+    notifyComplete(record: SubagentSession): void;
   };
 };
 
@@ -7144,8 +7144,8 @@ function makeTmpAgentDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "notify-round-chain-"));
 }
 
-function makeRecord(id = "sa-test"): RecordExecutionState {
-  return createRecord(id, {
+function makeRecord(id = "sa-test"): SubagentSession {
+  return createSubagentSession(id, {
     agent: "general-purpose",
     model: "test-model",
     mode: "background",
@@ -7370,7 +7370,7 @@ afterEach(() => {
     // 判据 hasLiveProcessHandle 读本镜像；该谓词已随攒批窗退役删除）。
     coreSpawnedChildrenMirror().register(busy.id, { pid: 4321, killed: false });
     const done = makeRecord("sa-done");
-    done.status = "idle"; // V1 终态形态：markRoundIdle 收尾 idle，toNotifyRecord 放行
+    done.status = "idle"; // V1 终态形态：settleRound 收尾 idle，toNotifyRecord 放行
     internals.store.register(done);
     internals.notifyHost.notifyComplete(done);
     expect(pi.sendMessage).toHaveBeenCalledTimes(2); // 边沿即投——受理即注入
@@ -7425,7 +7425,7 @@ afterEach(() => {
 // 闭包 subagent 判据（workflow 判据回归钉在 workflow-state-root.test.ts，此处补
 // subagent 两方向：活跃 record 不被 sweep 注销 + 终态/missing 差集补发注销）。
 //
-// 测试纪律：替身 RecordStore/PiLike 驱动（不触真实数据目录）；PI_CODING_AGENT_DIR
+// 测试纪律：替身 SubagentRecordStore/PiLike 驱动（不触真实数据目录）；PI_CODING_AGENT_DIR
 // stub 指向 tmp（sweep 内判定核目录解析不探测真实 ~/.pi/agent）。
 // 合并注记：来源文件级 hook（tmpDir/sessionFile mkdtemp + unstubAllEnvs）下沉进唯一
 // describe；区块内局部 makePi 遮蔽文件头 helpers/pi-mock 的同名导入（notify-round-chain
@@ -7472,20 +7472,20 @@ function makePi(): TestPi {
   } as unknown as TestPi;
 }
 
-interface StoreHarness { // oe-exempt:20260928:framework:测试替身形状契约——本仓测试 fake 注入常规形态（RecordStore duck-type 面 + 断言用句柄）
-  store: RecordStore;
-  memory: Map<string, RecordExecutionState>;
-  disk: Map<string, SubagentRecord>;
+interface StoreHarness { // oe-exempt:20260928:framework:测试替身形状契约——本仓测试 fake 注入常规形态（SubagentRecordStore duck-type 面 + 断言用句柄）
+  store: SubagentRecordStore;
+  memory: Map<string, SubagentSession>;
+  disk: Map<string, SubagentRecordView>;
   /** [W4 收敛] 判据第三级替身面（id → 收编停因）。 */
   adoptedStopReasons: Map<string, string>;
 }
 
-/** duck-typed RecordStore 替身（sweep-binding 消费 getMutable / findLightById /
+/** duck-typed SubagentRecordStore 替身（sweep-binding 消费 getMutable / findLightById /
  *  findAdoptedStopReasonSync 三个读点——真实磁盘发现需 session 文件扫描，与本文件
  *  断言范围无关）。 */
 function makeStore(): StoreHarness {
-  const memory = new Map<string, RecordExecutionState>();
-  const disk = new Map<string, SubagentRecord>();
+  const memory = new Map<string, SubagentSession>();
+  const disk = new Map<string, SubagentRecordView>();
   // [W4 收敛] sweep 判据第三级的替身面：id → 收编停因（生产实现读收编 manifest）。
   const adoptedStopReasons = new Map<string, string>();
   const store = {
@@ -7493,7 +7493,7 @@ function makeStore(): StoreHarness {
     findLightById: (id: string) => disk.get(id),
     findAdoptedStopReasonSync: (id: string) => adoptedStopReasons.get(id),
   };
-  return { store: store as unknown as RecordStore, memory, disk, adoptedStopReasons };
+  return { store: store as unknown as SubagentRecordStore, memory, disk, adoptedStopReasons };
 }
 
 interface BindingHarness { // oe-exempt:20260928:framework:测试装配契约——binding/store/pi 三件套打包返回，与既有测试 SetupResult 形态同构
@@ -7519,9 +7519,9 @@ function makeBinding(overrides: {
   return { binding, store: storeHarness, pi };
 }
 
-/** 内存 RecordExecutionState 替身（字段访问范围：id/agent/slug/status/result/
+/** 内存 SubagentSession 替身（字段访问范围：id/agent/slug/status/result/
  *  rootSessionId/startedAt/closedReason）。 */
-function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
+function makeRecord(overrides: Partial<SubagentSession> = {}): SubagentSession {
   return {
     id: "bg-1",
     agent: "worker",
@@ -7534,11 +7534,11 @@ function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecut
     rootSessionId: "root-1",
     turnCount: 3,
     ...overrides,
-  } as RecordExecutionState;
+  } as SubagentSession;
 }
 
-/** 磁盘 SubagentRecord 替身（findLightById 返回形态，最小字段集）。 */
-function makeDiskRecord(sessionFile: string | undefined, overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 磁盘 SubagentRecordView 替身（findLightById 返回形态，最小字段集）。 */
+function makeDiskRecord(sessionFile: string | undefined, overrides: Partial<SubagentRecordView> = {}): SubagentRecordView {
   return {
     id: "bg-disk",
     agent: "worker",
@@ -7558,7 +7558,7 @@ function makeDiskRecord(sessionFile: string | undefined, overrides: Partial<Suba
     displayItems: [],
     sessionFile,
     ...overrides,
-  } as unknown as SubagentRecord;
+  } as unknown as SubagentRecordView;
 }
 
 // ============================================================

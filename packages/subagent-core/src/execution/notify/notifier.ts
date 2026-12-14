@@ -41,8 +41,8 @@ import {
   type PortDeliverEnvelope,
 } from "../../core/notify-ports.ts";
 
-import { deriveOutcome } from "../persistence/execution-record.ts";
-import type { SubagentAbandonedRoundMark, ClosedReason, Epoch, ExecutionOutcome } from "../domain/record-types.ts";
+import { deriveSettlementOutcome } from "../persistence/execution-record.ts";
+import type { SubagentAbandonedRoundMark, SubagentClosedReason, SubagentEpoch, SubagentOutcome } from "../domain/record-types.ts";
 
 /**
  * 送达消息的 customType——notify 词表单源（extension-protocol 的
@@ -60,12 +60,12 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 
 /**
  * notify 门的 record 状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
- * 全部从 RecordExecutionState 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
+ * 全部从 SubagentSession 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
  */
 export interface NotifyGateRecordState {
   /** record 当前世代（标记判定的比较基准——非标记槽 epoch；跨世代重复帧由
    *  notifyId（id:epoch:round）投递日志判重承接）。 */
-  readonly epoch?: Epoch;
+  readonly epoch?: SubagentEpoch;
   /** 放弃回合标记（gate 判据，单槽）：abort（cancel / 编排性关闭打断）时置在途回合。 */
   readonly lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   /** 当前回合（gate 回注回合缺省源——settle 推进后的值，正常回合通知凭此
@@ -93,7 +93,7 @@ export interface NotifyGateRecordState {
  * 投递日志 notifyId 判重。
  *
  * 正常回合通知不该被旧标记吞的论证（为何比较 record.round 而非标记槽）：正常回合 N settle
- * 后 round 已推进（markRoundIdle +1），回注回合 = record.round > 标记回合 → 放行，重复帧由
+ * 后 round 已推进（settleRound +1），回注回合 = record.round > 标记回合 → 放行，重复帧由
  * notifyId 去重兜底；只有「被显式放弃的回合」才进标记（stopReason 单值会被新回合覆盖，
  * 无法承载 per-round 终局）。
  *
@@ -163,14 +163,14 @@ export interface BgNotifyRecord {
    */
   status: "running" | "closed";
   /** L2 关闭原因子枚举（仅 status="closed" 时有意义）。内部诊断 + outcome 兜底派生输入。 */
-  closedReason?: ClosedReason;
+  closedReason?: SubagentClosedReason;
   /**
    * 终态三态对外语义（U3 C-outcome）。notify() 派生视图边界物化：closed 入参缺省时按
-   * deriveOutcome(closedReason, error) 兜底填充（所有可达流程下与 completeLegacyClosed
+   * deriveSettlementOutcome(closedReason, error) 兜底填充（所有可达流程下与 completeLegacyClosed
    * 冻结的 record.outcome 等价——toNotifyRecord 构造点在 completeLegacyClosed 之后；该
    * 构造点属 U3 领地外，不透传本字段）。buildLlmContent 与 bg-notify-render 只读本字段。
    */
-  outcome?: ExecutionOutcome;
+  outcome?: SubagentOutcome;
   agent: string;
   /** 执行所用 model（RecordSnapshot.model），用于完成通知显示。 */
   model?: string;
@@ -366,8 +366,8 @@ function buildLlmContent(record: BgNotifyRecord): string {
       // 完整性——单一权威函数，非同构重写）。判定先于 patchFile——失败回合也会写
       // patchFile（doFinalizeRecord Step 0 对 worktreeHandle 无条件 collectPatch），
       // failed 分支不展示 patch 提示，否则 worktree 失败并存时 LLM 被告知 completed
-      // （历史 bug 存档见 deriveOutcome 注释）。
-      const outcome = record.outcome ?? deriveOutcome(record.closedReason, record.error);
+      // （历史 bug 存档见 deriveSettlementOutcome 注释）。
+      const outcome = record.outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
       if (outcome === "cancelled") {
         return `Subagent "${agent}" (${id}) cancelled.`;
       }
@@ -619,7 +619,7 @@ export function createNotifier(host: NotifierHost): BgNotifier {
       if (disposed) return;
 
       // U3 C-outcome：派生视图边界物化 outcome——closed payload 缺省时按单一权威
-      // deriveOutcome 兜底填充，content 与 details（GUI pane 消费）均携带一等 outcome；
+      // deriveSettlementOutcome 兜底填充，content 与 details（GUI pane 消费）均携带一等 outcome；
       // 所有可达流程下与 record.outcome 等价（toNotifyRecord 在 completeLegacyClosed 之后
       // 构造）。running（回合通知）语义上无 outcome，不物化。消源自 record 的浅拷贝
       // ——不改写入方对象（BgNotifyRecord 由调用方持有）。notifyId 同批物化（U2：
@@ -635,7 +635,7 @@ export function createNotifier(host: NotifierHost): BgNotifier {
       const notifyId = buildNotifyId(record);
       // collectKey 债权申报判据（result-collect 设计 §3.3 多回合通知条目）= 该操作
       // 世代的第一个通知：
-      //  - round === 1：markRoundIdle 同位的首个回合结束通知——回合结束记录先于通知发出
+      //  - round === 1：settleRound 同位的首个回合结束通知——回合结束记录先于通知发出
       //    （finalizeRoundOutcome 内 rec.round = (rec.round ?? 0) + 1，record-store-
       //    rounds.ts），世代内 round 从 0/undefined 单调递增、reopen 归零重计，故
       //    round === 1 在一个世代内恰出现一次 = 首个回合结束（后续回合 2,3,… 不申报，
@@ -651,7 +651,7 @@ export function createNotifier(host: NotifierHost): BgNotifier {
           ? [record.id]
           : undefined;
       const payload = record.status === "closed"
-        ? { ...record, outcome: record.outcome ?? deriveOutcome(record.closedReason, record.error), notifyId }
+        ? { ...record, outcome: record.outcome ?? deriveSettlementOutcome(record.closedReason, record.error), notifyId }
         : { ...record, notifyId } satisfies SubagentBgNotifyProducer;
       assertDetails(SUBAGENT_BG_NOTIFY_CONTRACT.producerSchema, NOTIFY_CUSTOM_TYPE, payload);
 

@@ -7,7 +7,7 @@
 //   eventLog / currentActivity / result 文本均从 turns[] 派生（getEventLog /
 //   getCurrentActivity / getFullText），不再独立存储切片或缓冲。
 //
-//   createRecord    唯一创建入口（model 允许 undefined = 用户未指定，R4/D6-①——
+//   createSubagentSession    唯一创建入口（model 允许 undefined = 用户未指定，R4/D6-①——
 //                   旧「创建时必填」不变量随模型可选化显式反转：poll 路径丢 model
 //                   的原始缺陷已由「identity 字段创建时一次确定」的收拢本身消解，
 //                   undefined 是合法缺席语义而非丢失）
@@ -30,8 +30,8 @@
 import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/journal-replay";
 
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
-import type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, SubagentProjectedOutcome, RecordOrigin, StopReason } from "../domain/record-types.ts";
-import type { AgentResult, RecordExecutionState, SubagentModelSource } from "../domain/record-model.ts";
+import type { SubagentClosedReason, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentProjectedOutcome, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
+import type { SubagentSessionResult, SubagentSession, SubagentModelSource } from "../domain/record-model.ts";
 import type { AgentEvent, AgentEventLogEntry, AgentUsageTotal, DisplayItem, InternalToolCall, RecordSnapshot, SubagentToolDetails, ToolCall, Turn } from "../assembly/types.ts";
 
 /** 空 turn 构造单源（SDK reducer 同源收编；导出保 session-reconstructor 消费路径）。 */
@@ -127,13 +127,13 @@ function truncateLabel(label: string): string {
  * 缺字段）；undefined 现是合法缺席语义 = 用户未指定模型（引擎走自身缺省解析，
  * 如 zcode 的 defaultModelSelection），record.model 留空如实映射。禁空串哨兵。
  */
-export function createRecord(
+export function createSubagentSession(
   id: string,
   identity: {
     agent: string;
     /** [R4/D6-①] 缺席 = 用户未指定模型（条件盖章的调用方不产本键）。 */
     model?: string | undefined;
-    /** 派发期模型来源（RecordExecutionState.modelSource 同域；缺席 = 来源未知——存量调用方零迁移）。 */
+    /** 派发期模型来源（SubagentSession.modelSource 同域；缺席 = 来源未知——存量调用方零迁移）。 */
     modelSource?: SubagentModelSource;
     thinkingLevel?: string;
     mode: ExecutionMode;
@@ -151,14 +151,14 @@ export function createRecord(
     /** 实际执行引擎 id（P4 路由留痕，D9①）。缺省视为 pi（存量零迁移）。 */
     engine?: string;
     /** [A3/S3 修复] 来源身份冷复活透传——origin/parentRunId 与 engine 同属 identity
-     *  域经 createRecord 重建：冷查链漏传会让 workflow 批成员复活后 origin=undefined，
+     *  域经 createSubagentSession 重建：冷查链漏传会让 workflow 批成员复活后 origin=undefined，
      *  绕过 messageHandler 的 one-shot 批成员检查。tool 来源两字段恒 undefined。 */
-    origin?: RecordOrigin;
+    origin?: SubagentOrigin;
     /** origin="workflow" 时所属 workflow run 的 id（W2 写入）。 */
     parentRunId?: string;
     controller?: AbortController;
   },
-): RecordExecutionState {
+): SubagentSession {
   return {
     id,
     agent: identity.agent,
@@ -214,14 +214,14 @@ export function createRecord(
 
 /**
  * 从 AgentEvent 更新 record。唯一事件更新入口——实现体在 SDK journal-replay.ts
- * （§3.3.5 双 reducer 合一：core RecordExecutionState 结构满足 ReplayRecordView，
+ * （§3.3.5 双 reducer 合一：core SubagentSession 结构满足 ReplayRecordView，
  * 直接作为 fold 容器传入；新语义 = turn_end 不再清 lastError、error 经
  * appendErrorFact 写入记录 errors 只追加数组）。
  *
  * 穷尽性：switch 覆盖 AgentEvent 全部 variant 的检查随实现体在 SDK 侧
  * （default 的 `never` 断言——新增 variant 时 SDK 编译期报错，本模块委托链随之覆盖）。
  */
-export function updateFromEvent(record: RecordExecutionState, event: AgentEvent): void {
+export function updateFromEvent(record: SubagentSession, event: AgentEvent): void {
   foldAgentEvent(record, event);
 }
 
@@ -248,7 +248,7 @@ export function updateFromEvent(record: RecordExecutionState, event: AgentEvent)
  *
  * 纯函数：每次调用重新生成，不缓存。消费方按需调（派生视图时用）。
  */
-export function getEventLog(record: RecordExecutionState): AgentEventLogEntry[] {
+export function getEventLog(record: SubagentSession): AgentEventLogEntry[] {
   return deriveEventLog(record.turns, record.lastError, record.startedAt);
 }
 
@@ -257,8 +257,8 @@ export function getEventLog(record: RecordExecutionState): AgentEventLogEntry[] 
  * （session-reconstructor 的 ReconstructedRecord）共用同一实现，此前两处各持
  * 副本、靠注释互指「镜像」（漂移风险已删）。
  *
- * 形参取最小结构（turns + lastError + startedAt）而非 RecordExecutionState：重建路径
- * 产出的不是 RecordExecutionState，放宽形参即可直接复用（与 getDisplayItems 同款手法）。
+ * 形参取最小结构（turns + lastError + startedAt）而非 SubagentSession：重建路径
+ * 产出的不是 SubagentSession，放宽形参即可直接复用（与 getDisplayItems 同款手法）。
  */
 export function deriveEventLog(
   turns: readonly Turn[],
@@ -301,7 +301,7 @@ export function deriveEventLog(
  *   - text：{ type:"text", text }（取首行，避免撑爆 compact）
  *   - 跳过 thinking（与 nicobailon 一致，不在 compact 展示推理）
  *
- * 参数类型放宽为 `{ turns: readonly Turn[] }` 结构子集——RecordExecutionState 和
+ * 参数类型放宽为 `{ turns: readonly Turn[] }` 结构子集——SubagentSession 和
  * ReconstructedRecord 都满足，磁盘重建路径（record-store）可复用此函数派生
  * displayItems，而非给空数组（否则终态 record 详情看不到 text）。
  */
@@ -338,7 +338,7 @@ export function getDisplayItems(record: { turns: readonly Turn[] }): DisplayItem
  * 检查，但本函数没有，依赖人工同步。
  */
 export function getCurrentActivity(
-  record: RecordExecutionState,
+  record: SubagentSession,
 ): { type: "tool" | "text" | "thinking"; label: string } | undefined {
   if (record.status !== "running") return undefined;
   const turn = record.turns[record.turns.length - 1];
@@ -372,7 +372,7 @@ export function getCurrentActivity(
  * turns[] 收拢后，每条 assistant message 对应一个 turn，故 join 所有非空 turn 文本
  * 与「拼接所有 assistant message」语义一致。单 turn 场景两者完全等价。
  */
-export function getFullText(record: RecordExecutionState): string {
+export function getFullText(record: SubagentSession): string {
   return rebuildResult(record);
 }
 
@@ -384,7 +384,7 @@ export function getFullText(record: RecordExecutionState): string {
  * 可丢缓存（副本剃刀 #4）——settled entry 的 result 由同一规则在写点物化，本函数
  * 按需重算必须与其逐字相等（验收 case D5）。
  */
-export function rebuildResult(record: RecordExecutionState): string {
+export function rebuildResult(record: SubagentSession): string {
   return joinTurnText(record.turns);
 }
 
@@ -410,9 +410,9 @@ export function joinTurnText(turns: readonly Turn[]): string {
  * 供 collectResult / schema enforcement 读，替代旧闭包 toolCalls 旁路。
  *
  * 返回 ToolCall[]（不含 _status / startedTs）——跨边界导出形状清洁，
- * 避免内部状态机字段泄漏到 AgentResult.toolCalls / 持久化层。
+ * 避免内部状态机字段泄漏到 SubagentSessionResult.toolCalls / 持久化层。
  */
-export function getAllToolCalls(record: RecordExecutionState): ToolCall[] {
+export function getAllToolCalls(record: SubagentSession): ToolCall[] {
   return record.turns.flatMap((t) => t.toolCalls.map(stripInternal));
 }
 
@@ -433,7 +433,7 @@ function stripInternal(tc: InternalToolCall): ToolCall {
  * cost 来自 SDK 事件的 message.usage.cost.total（message_end 时透传到 usageDelta）。
  * 旧 toUsageTotal/session-runner 累积 cost；本重构保留该行为。
  */
-export function getTotalUsage(record: RecordExecutionState): AgentUsageTotal | undefined {
+export function getTotalUsage(record: SubagentSession): AgentUsageTotal | undefined {
   let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, cost = 0;
   for (const turn of record.turns) {
     const u = turn.usageDelta;
@@ -473,14 +473,14 @@ export function getTotalUsage(record: RecordExecutionState): AgentUsageTotal | u
  * settleWorkflowRecord 内 CAS 抢锁）；旧第二生产者「监督器放弃产出（giveUp）」已随
  * 回合活性监督器整机清退删除（commit 924ace33f，service-binding → sweep-binding
  * 改名同批）。读侧对偶 = isLegacyClosedSettled 单一谓词。回合收尾（非终态）走
- * store.markSettled（不写 closedReason），与本原语语义分界清晰。
+ * store.settleSession（不写 closedReason），与本原语语义分界清晰。
  *
  * @param closedReason 旧终态 L2 原因（同时镜像进 stopReason 展示位）。
  *   缺省 "gc"（通用完成/失败）。
  */
 export function trySettleLegacyClosed(
-  record: RecordExecutionState,
-  closedReason?: ClosedReason,
+  record: SubagentSession,
+  closedReason?: SubagentClosedReason,
 ): boolean {
   if (!permanentSessionStatusMachine.transition(record.status, "settle-legacy-closed").ok) return false;
   record.status = "idle";
@@ -504,7 +504,7 @@ export function trySettleLegacyClosed(
  * stopReason/closedReason 的清除归接管编排（对齐 resurrectClosed 桥接语义），
  * 本原语只做占用位翻转。
  */
-export function tryEnterRunning(record: RecordExecutionState): boolean {
+export function tryEnterRunning(record: SubagentSession): boolean {
   if (!permanentSessionStatusMachine.transition(record.status, "enter-running").ok) return false;
   record.status = "running";
   return true;
@@ -526,9 +526,9 @@ export function tryEnterRunning(record: RecordExecutionState): boolean {
  */
 export function resurrectClosed(
   record: {
-    status: ExecutionStatus;
-    closedReason?: ClosedReason;
-    stopReason?: StopReason;
+    status: SubagentExecutionStatus;
+    closedReason?: SubagentClosedReason;
+    stopReason?: SubagentStopReason;
     endedAt?: number;
   },
 ): boolean {
@@ -552,8 +552,8 @@ export function resurrectClosed(
  * 禁止在正常执行流程中使用此函数（应使用 trySettleLegacyClosed）。
  */
 export function markReconstructedStatus(
-  record: { status: ExecutionStatus },
-  status: ExecutionStatus,
+  record: { status: SubagentExecutionStatus },
+  status: SubagentExecutionStatus,
 ): void {
   record.status = status;
 }
@@ -578,16 +578,16 @@ export function markReconstructedStatus(
  * @param closedReason 旧终态 L2 关闭原因（同时镜像进 stopReason 展示位）。
  */
 export function completeLegacyClosed(
-  record: RecordExecutionState,
-  result: AgentResult,
-  closedReason?: ClosedReason,
+  record: SubagentSession,
+  result: SubagentSessionResult,
+  closedReason?: SubagentClosedReason,
 ): void {
   record.status = "idle";
   record.closedReason = closedReason ?? "gc";
   record.stopReason = record.closedReason;
   // U3 C-outcome：outcome 唯一写入点——终态语义在此一次定形（D6），下游消费方
   // （project/list/notify 文案/渲染器）只读 record.outcome，不再各自推导。
-  record.outcome = deriveOutcome(record.closedReason, result.error);
+  record.outcome = deriveSettlementOutcome(record.closedReason, result.error);
   record.endedAt = Date.now();
   record.agentResult = result;
   record.result = result.text;
@@ -599,7 +599,7 @@ export function completeLegacyClosed(
  * 经调用方闭包回指）。
  */
 export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:record settle exec contract per design D15
-  finalizeRecord: (result: AgentResult, closedReason: "gc" | "cancelled") => Promise<void>;
+  finalizeRecord: (result: SubagentSessionResult, closedReason: "gc" | "cancelled") => Promise<void>;
 }
 
 /**
@@ -612,8 +612,8 @@ export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:reco
  * 反向 import。
  */
 export async function settleWorkflowRecord(
-  record: RecordExecutionState,
-  result: AgentResult,
+  record: SubagentSession,
+  result: SubagentSessionResult,
   closedReason: "gc" | "cancelled",
   exec: WorkflowRecordSettleExec,
 ): Promise<void> {
@@ -648,12 +648,12 @@ export async function settleWorkflowRecord(
  * 勿当 bug 改回 cancelled 造成派生矛盾。
  *
  * 唯一写点 completeLegacyClosed 调用本函数冻结 record.outcome；通知 payload（notifier 派生视图
- * 边界）与无 outcome 字段的存量/重建 record 由 projectOutcome 兜底复用本函数。
+ * 边界）与无 outcome 字段的存量/重建 record 由 projectSettlementOutcome 兜底复用本函数。
  */
-export function deriveOutcome(
-  closedReason: ClosedReason | undefined,
+export function deriveSettlementOutcome(
+  closedReason: SubagentClosedReason | undefined,
   error: string | undefined | null,
-): ExecutionOutcome {
+): SubagentOutcome {
   if (closedReason === "cancelled") return "cancelled";
   if (error) return "failed";
   return "completed";
@@ -665,19 +665,19 @@ export function deriveOutcome(
  * 一字不变；新增读点禁止手抄，一律 import 本函数）。
  *
  * 桥接不变量（两态迁移，U2 起）：旧 closed 终态读形态 ⟺ idle ∧ closedReason 有值。
- * markSettled/markRoundIdle 产出的回合之间 idle 不携带 closedReason（新侧语义——settle
+ * settleSession/settleRound 产出的回合之间 idle 不携带 closedReason（新侧语义——settle
  * 不是终态），不命中本谓词；旧终态遗留（D7 例外族终态、v1 数据、manifest
  * 读侧）命中。
  *
  * [W2 D5 兼容位] closedReason 是读侧兼容位（设计 D5：随 W4 sunset 退役），本谓词是
  * 其唯一读点——兼容位收缩时只改此处。
  *
- * @param record 结构子集（RecordExecutionState / SubagentRecord / entry 快照均满足）——
+ * @param record 结构子集（SubagentSession / SubagentRecord / entry 快照均满足）——
  *   谓词只消费两态状态位与 closedReason 遗留位，不要求完整 record。
  */
 export function isLegacyClosedSettled(record: {
-  status: ExecutionStatus;
-  closedReason?: ClosedReason;
+  status: SubagentExecutionStatus;
+  closedReason?: SubagentClosedReason;
 }): boolean {
   return record.status === "idle" && record.closedReason !== undefined;
 }
@@ -686,19 +686,19 @@ export function isLegacyClosedSettled(record: {
  * 派生视图层 outcome 唯一出口：running / 回合之间 idle → undefined（outcome 语义只适用
  * 旧终态遗留形态）；旧终态（isLegacyClosedSettled 命中）→ 一等 outcome
  * 字段直读优先，字段缺失（存量/磁盘重建 record——outcome 持久化不在 U3 领地内）
- * 时回退 deriveOutcome(closedReason, error) 兜底——单一权威函数，消费方零手写推导。
+ * 时回退 deriveSettlementOutcome(closedReason, error) 兜底——单一权威函数，消费方零手写推导。
  * 返回值联合含 "closed-legacy" 预留态，消费方必须处理。
  */
-export function projectOutcome(record: {
-  status: ExecutionStatus;
-  outcome?: ExecutionOutcome;
-  closedReason?: ClosedReason;
+export function projectSettlementOutcome(record: {
+  status: SubagentExecutionStatus;
+  outcome?: SubagentOutcome;
+  closedReason?: SubagentClosedReason;
   error?: string;
 }): SubagentProjectedOutcome | undefined {
-  // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（markSettled
+  // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（settleSession
   // 的回合之间 idle 无 closedReason，不派生 outcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;
-  return record.outcome ?? deriveOutcome(record.closedReason, record.error);
+  return record.outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
 }
 
 // ============================================================
@@ -714,10 +714,10 @@ export function computeElapsedSeconds(record: { startedAt: number; endedAt?: num
 /**
  * 映射到 SubagentToolDetails。elapsedSeconds/currentActivity/eventLog 均现算派生。
  */
-export function project(record: RecordExecutionState): SubagentToolDetails {
+export function project(record: SubagentSession): SubagentToolDetails {
   return {
     status: record.status,
-    outcome: projectOutcome(record),
+    outcome: projectSettlementOutcome(record),
     mode: record.mode,
     agent: record.agent,
     model: record.model,
@@ -741,7 +741,7 @@ export function project(record: RecordExecutionState): SubagentToolDetails {
  * 映射到只读快照（TUI list / poll 消费）。
  * 浅拷贝 turns[]，字段标 readonly 阻止 TUI 回写。
  */
-export function snapshot(record: RecordExecutionState): RecordSnapshot {
+export function snapshot(record: SubagentSession): RecordSnapshot {
   return {
     id: record.id,
     agent: record.agent,

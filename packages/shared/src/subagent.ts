@@ -195,13 +195,13 @@ export interface SubagentRecord {
    * 历史（v4~U3）：subagent 完成一回合注入结果后回合结束故意回写 status='running'
    * （A-lite 桥接，可冷路径 resume）——「后台真在跑」与「回合结束」无法凭 status 区分，
    * renderer working 判定曾据此排除回合结束 running。[U4 翻边] 回合结束权威词 = idle
-   * （markRoundIdle 写 idle），status 单字段即可判占用，本字段回归纯数据职责；
+   * （settleRound 写 idle），status 单字段即可判占用，本字段回归纯数据职责；
    * result 残留的 running 形态只存在于 U4 部署边界旧 entry（runtime 第五归一
    * `running && resumable===true → idle` 承接，two-state-convergence D5）。
    *
    * 来源（W1 后双形态终态）：v2 record-settled 终态条目一次性写全文（终局写点 =
    * core settleViaJournal → toSettledEntryData，事件文件只存摘要锚、本字段是全文
-   * 唯一落点）；存量 v1 快照条目兼容读同名字段（W16 写点 reportRecordTransition
+   * 唯一落点）；存量 v1 快照条目兼容读同名字段（W16 写点 reportSessionTransition
    * 回合结束迁移已停写，留 D7 兼容层）。回合结束迁移写点对空文本回合写占位（本回合正文 /
    * 错误兜底文本 / "(no output this round)" / "(empty)"）。首回合未完成前恒 undefined。
    */
@@ -209,7 +209,7 @@ export interface SubagentRecord {
   /**
    * L2 关闭原因（[U6] closed 终态遗留诊断位：runtime 归一把 legacy closed 映射为
    * idle 后本字段保留原值——§3.2.9 条目清单第 1 条另行退役，本设计只消费不删除）。
-   * 对齐 extension 侧 ClosedReason 六值
+   * 对齐 extension 侧 SubagentClosedReason 六值
    * （extensions/universal/subagent-workflow/src/execution/types.ts）：
    * 'parent-shutdown' | 'parent-fork' | 'parent-new' | 'user-close' | 'cancelled' | 'gc'。
    * 展示语义由 runtime 归一层经 {@link deriveClosedDisplay} 派生为 stopReason
@@ -218,7 +218,7 @@ export interface SubagentRecord {
   closedReason?: string
   /**
    * 展示维度（永久会话模型 §3.2.1，U8 下行派生视图）：上一回合为什么停。值域 =
-   * subagent-core StopReason 全枚举 16 值：closedReason 沿用族 7 值（6 个可写终态
+   * subagent-core SubagentStopReason 全枚举 16 值：closedReason 沿用族 7 值（6 个可写终态
    * 原因 + disconnected 读侧兜底）+ 宿主中断/重开事实词 4 个（interrupted / interrupted-by-restart /
    * interrupted-by-parent / reopened）+ 引擎原值 3 个（stop / error / aborted——
    * ADR-0158 停因事实化，回合结束写点引擎停因在场即写原值）+ 迁移期旧推断值 2 个
@@ -226,7 +226,7 @@ export interface SubagentRecord {
    * [U6 起参与占用资格判定（isOccupied = `running && stopReason === undefined`——
    * 带停因的 running 不算占用；原「W4 死亡纳管态 stopReason=failed 据此排除」措辞
    * 随 adoptEngineDeath 写点退役删除，不再单列，登记见 record-store.ts:179）]：
-   * 回合开始清点族（markRoundStarted /
+   * 回合开始清点族（startRound /
    * revive 格）在翻 running 时清除本字段——正在后台运行期上回合停因不可见是显式裁决的代价
    * （two-state-convergence §3.1 注释 + D4 回合开始清点族扩字段）；「为什么停」的一句话
    * 解释展示（G2）仅在非在途期可见。用 string 而非字面量联合：shared 是跨进程契约
@@ -384,23 +384,23 @@ export interface SubagentRecentEffectiveModel {
  * 'cancelled' / failed→'failed' / done→'completed'，「deriveClosedDisplay 改 stopReason
  * 派生」），closedReason 字段同时保留作诊断位）。
  *
- * 同构成败推导的单一权威在 subagent-core：deriveOutcome/projectOutcome
+ * 同构成败推导的单一权威在 subagent-core：deriveSettlementOutcome/projectSettlementOutcome
  * （packages/subagent-core/src/execution/persistence/execution-record.ts）。两处消费方
- * 均只读 record.outcome（notify() 派生边界按 deriveOutcome 物化），不再手写同构派生，
+ * 均只读 record.outcome（notify() 派生边界按 deriveSettlementOutcome 物化），不再手写同构派生，
  * 手写回写由 derive-closed-display-parity 系列测试拦截：
  * - TUI 渲染：extensions/universal/subagent-workflow/src/interface/gui/bg-notify-render.ts
  *   renderRecordLines 的 verb 派发（cancelled → cancelled / failed → failed / 其余 → finished）
  * - LLM 通知文案：packages/subagent-core/src/execution/notify/notifier.ts
  *   buildLlmContent 的 closed 分支（cancelled / failed / completed 三态分流）
  *
- * 本函数与 deriveOutcome 是两个消费域的有意分工，非同构副本（各有注释与测试锚定，
- * 互不需同步）：本函数服务 runtime stopReason/显示侧，deriveOutcome 服务通知与 TUI
+ * 本函数与 deriveSettlementOutcome 是两个消费域的有意分工，非同构副本（各有注释与测试锚定，
+ * 互不需同步）：本函数服务 runtime stopReason/显示侧，deriveSettlementOutcome 服务通知与 TUI
  * 文案侧。前缀分支一致（cancelled → cancelled；gc + error → failed；无 error →
  * done/completed）；分歧仅在 parent-* 与 user-close 加 error 输入：
  * - 本函数判 done：级联关闭（disposeAllRecords）会合成 error: "closed due to
  *   parent-fork" 等，这是正常关闭语义而非 subagent 自身失败——runtime 侧不把
  *   正常级联关闭显示为失败；
- * - deriveOutcome 判 failed（subagent-core D6 显式取舍：父进程关闭时子 agent 未完成
+ * - deriveSettlementOutcome 判 failed（subagent-core D6 显式取舍：父进程关闭时子 agent 未完成
  *   即失败，勿当 bug 改回）——通知文案语义。
  *
  * 本函数两个关键点（勿回退成「error 有值即 failed」的旧规则）：

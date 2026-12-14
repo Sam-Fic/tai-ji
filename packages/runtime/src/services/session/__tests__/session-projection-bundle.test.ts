@@ -1660,7 +1660,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(none.modelSource).toBeUndefined()
   })
 
-  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 markRoundIdle 落 idle + v1
+  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleRound 落 idle + v1
   // 权威词同源）——v2 派生视图须延续（轮终等待续聊的 record 不得显示 running，否则
   // running + stopReason 矛盾组合且可能被用户误 cancel）。
   it('轮终形态：round-idle 在场、settled 缺席 → idle + roundIdle 统计透传', () => {
@@ -1725,7 +1725,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('running')
-    // [F2-1] 轮始清点：上轮停因不透传（v1 markRoundStartedImpl 清点对齐——running +
+    // [F2-1] 轮始清点：上轮停因不透传（v1 startRoundImpl 清点对齐——running +
     // 「completed」停因矛盾组合不得出现）
     expect(record.stopReason).toBeUndefined()
   })
@@ -1878,7 +1878,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
 
   // [W1 / F2-2 轮终 error] record-execution-idle.error 失败原因原文供源（词表裁决）：
   // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
-  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 markRoundStartedImpl
+  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startRoundImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
     const roundIdle = {

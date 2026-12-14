@@ -18,7 +18,7 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 // [U4 / §3.2.3] 锚可解析性判据（三件套判据一单点，cold-lookup 导出）——fork-from
 // 检查 5 的「锚不可解析 → 引导 reopen」分流消费。
 import { isAnchorResolvable } from "./cold-lookup.ts";
-import { computeElapsedSeconds, projectOutcome } from "../persistence/execution-record.ts";
+import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/execution-record.ts";
 // [subagent-observability §3.3.6] list lastRound.result 的摘要锚（journal 摘要同源
 // 截断——与回合落定帧 resultSummary 同一单源）。
 import { summarizeResultForJournal } from "../persistence/record-entry-write.ts";
@@ -26,9 +26,9 @@ import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
-import type { ExecutionStatus, ExternalState } from "../domain/record-types.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
-import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentRecord } from "./types.ts";
+import type { SubagentExecutionStatus, ExternalState } from "../domain/record-types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
+import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentRecordView } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
 import { ResurrectDeniedError } from "../domain/record-types.ts";
@@ -227,7 +227,7 @@ export function foreignLiveInstanceMessage(id: string, pid: number, sessionFile:
 export function endedMessageGuard(service: SubagentService, id: string, original: unknown): Error {
   // 透明重生检查拒绝（worktree/异进程占用）原样透传——错误自带完整行动语言。
   if (original instanceof ResurrectDeniedError) return original;
-  let snap: SubagentRecord | undefined;
+  let snap: SubagentRecordView | undefined;
   try {
     snap = service.queries.lookupRecordAnyState(id);
   } catch {
@@ -269,7 +269,7 @@ export function endedMessageGuard(service: SubagentService, id: string, original
 }
 
 /** 跨树快照的上下文人话短语（仅作补充描述，主分支逻辑在 endedMessageGuard）。 */
-function describeSessionTreeContext(r: SubagentRecord): string {
+function describeSessionTreeContext(r: SubagentRecordView): string {
   return r.rootSessionId !== undefined ? ` (rootSessionId: ${r.rootSessionId})` : "";
 }
 
@@ -277,13 +277,13 @@ function describeSessionTreeContext(r: SubagentRecord): string {
 // 终态映射 / list 派生视图
 // ============================================================
 
-/** exhaustiveness 兜底：default 分支把 status 收敛为 never，ExecutionStatus 加态时 tsc 报错。 */
+/** exhaustiveness 兜底：default 分支把 status 收敛为 never，SubagentExecutionStatus 加态时 tsc 报错。 */
 function assertNever(value: never): string {
   return String(value);
 }
 
 /**
- * 内部 ExecutionStatus → 对外 state 映射（永久会话模型两态，U2 迁移）。
+ * 内部 SubagentExecutionStatus → 对外 state 映射（永久会话模型两态，U2 迁移）。
  * 真实映射只有两条：
  *   running → active / idle → idle（永久会话无 ended 形态——空闲即可续聊；旧
  *   closed→ended 映射随终态概念删除，「上一回合为什么停」经 stopReason 披露，U8 派生视图侧）。
@@ -291,7 +291,7 @@ function assertNever(value: never): string {
  * 未来内部加态必须扩展此处，漏加会在 default 分支编译报错（而非静默返回 undefined
  * 让 state 字段以无主值进入 listResponse JSON）。
  */
-export function mapExternalState(status: ExecutionStatus): ExternalState {
+export function mapExternalState(status: SubagentExecutionStatus): ExternalState {
   switch (status) {
     case "running":
       return "active";
@@ -299,19 +299,19 @@ export function mapExternalState(status: ExecutionStatus): ExternalState {
       // 已收尾/等续聊。对外映射为 idle（可续聊语义，替代旧 ended）。
       return "idle";
     default:
-      throw new Error(`mapExternalState: unhandled ExecutionStatus ${assertNever(status)}`);
+      throw new Error(`mapExternalState: unhandled SubagentExecutionStatus ${assertNever(status)}`);
   }
 }
 
 /**
  * [subagent-observability §3.3.6 查询入口补全] list 条目的 lastRound 载荷组装：
- * 事实快照（SubagentRoundFacts——markRoundIdle 写点产出）直读透传 + 正文摘要从聚合字段
+ * 事实快照（SubagentRoundFacts——settleRound 写点产出）直读透传 + 正文摘要从聚合字段
  * 派生（快照不重复存储——SubagentRoundFacts 语义）。turns 取落定自身快照（lastRound.turns
- * = markRoundIdle 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
+ * = settleRound 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
  * 累加，会覆盖出「上一回合落定读到新回合数」的漂移——快照优先，live 值仅作旧快照
  * 无 turns 字段的兼容回落）。undefined = 尚无已完成的回合（首回合在途/存量）。
  */
-function listLastRoundOf(r: SubagentRecord): SubagentLastRoundView | undefined {
+function listLastRoundOf(r: SubagentRecordView): SubagentLastRoundView | undefined {
   const lastRound = r.lastRound;
   if (lastRound === undefined) return undefined;
   return {
@@ -323,9 +323,9 @@ function listLastRoundOf(r: SubagentRecord): SubagentLastRoundView | undefined {
 }
 
 /**
- * SubagentRecord → SubagentListItem（state 两态主字段 + status 调试字段，duration 实时计算）。
- *  parent 从 record.parentRecordId 派生（配合直接父检查）；[U5/D4] resumable 字段已
- *  退役（idle 即可续聊，state 主字段已并存表达）；outcome 一等终态语义（projectOutcome
+ * SubagentRecordView → SubagentListItem（state 两态主字段 + status 调试字段，duration 实时计算）。
+ *  parentSubagentId 从 record.parentRecordId 派生（配合直接父检查）；[U5/D4] resumable 字段已
+ *  退役（idle 即可续聊，state 主字段已并存表达）；outcome 一等终态语义（projectSettlementOutcome
  *  唯一出口），closedReason 退出对外 JSON（保留为 record 内部诊断字段），对外成败判读
  *  收尾到 outcome。
  *  agent 是 GUI/TUI list 共用的显示名——取 basename 短名（displayAgentName），
@@ -340,7 +340,7 @@ function listLastRoundOf(r: SubagentRecord): SubagentLastRoundView | undefined {
  *  随查询漏斗附加（record-store attachListEvidence：eventsFile + lastSeq + stderrTeePath
  *  ——引擎诊断 tee 路径仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设其永存）。
  */
-export function recordToListItem(r: SubagentRecord): SubagentListItem {
+export function recordToListItem(r: SubagentRecordView): SubagentListItem {
   const lastRound = listLastRoundOf(r);
   return {
     subagentId: r.id,
@@ -353,8 +353,8 @@ export function recordToListItem(r: SubagentRecord): SubagentListItem {
     model: r.model,
     totalTokens: r.totalTokens,
     sessionFile: r.sessionFile,
-    parent: r.parentRecordId,
-    outcome: projectOutcome(r),
+    parentSubagentId: r.parentRecordId,
+    outcome: projectSettlementOutcome(r),
     ...(lastRound !== undefined ? { lastRound } : {}),
     ...(lastRound?.swept !== undefined ? { swept: lastRound.swept } : {}),
     ...(r.lastError !== undefined ? { lastError: r.lastError } : {}),
@@ -468,7 +468,7 @@ export function listHandler(
   // lastRound（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
   const items: SubagentListItem[] = all.map((r) => {
     const full = service.queries.getFullRecord(r.id) ?? r;
-    const merged: SubagentRecord = {
+    const merged: SubagentRecordView = {
       ...full,
       ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
       ...(full.lastRound === undefined && r.lastRound !== undefined ? { lastRound: r.lastRound } : {}),
@@ -568,7 +568,7 @@ export async function messageHandler(
   // 万物可续——任何 idle record 均可续聊，形态枚举 gate 消亡）。
   // 拒绝时经 endedMessageGuard 分流：找不到 → 原错误；异进程占用 → 含 pid 占用拒绝；
   // 跨 session 树 → 归属判据 + fork-from 指引。
-  let record: RecordExecutionState;
+  let record: SubagentSession;
   try {
     record = service.chatActions.getRecordForAction(id, { allowReconnect: true });
   } catch (err) {
@@ -715,9 +715,9 @@ export async function forkFromHandler(
 }
 
 /** forkFromHandler 的检查链（fork-from handler doc 的检查 1–6 原样提取）：按序校验
- *  源记录可接续，命中即抛带行动语言的 Error；全部通过则返回源 SubagentRecord
+ *  源记录可接续，命中即抛带行动语言的 Error；全部通过则返回源 SubagentRecordView
  *  （检查 6 已保证锚可解析、sessionFile 非空，返回类型随之收窄）。 */
-function assertAndLookupForkFromSource(service: SubagentService, id: string): SubagentRecord & { sessionFile: string } {
+function assertAndLookupForkFromSource(service: SubagentService, id: string): SubagentRecordView & { sessionFile: string } {
   // 检查 1：本进程内存 running —— 直接 message 即可，fork-from 会双写其 session 文件。
   if (service.queries.findRecord(id)) {
     throw new Error(

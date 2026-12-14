@@ -2,7 +2,7 @@
  * v2 条目构造族 + v2 定界扫描 + 收编组装（纯函数族，自 record-store-terminal 拆出）。
  *
  * 变化原因 = 「v2 条目与事件载荷的构造规则」（契约演化集中于此）——终局写点
- * （markSettled/archive/收编）的载荷构造单源。字段集契约单源 = record-entry.ts
+ * （settleSession/archive/收编）的载荷构造单源。字段集契约单源 = record-entry.ts
  * （u0）；事件词表与 fold 单源 = record-events.ts（u0）。
  */
 import { SUBAGENT_RECORD_CUSTOM_TYPE, SUBAGENT_RECORD_ENTRY_VERSION, classifySubagentRecordEntryData } from "./record-entry.ts";
@@ -10,11 +10,11 @@ import type {
   SubagentRecordRegisteredEntryData,
   SubagentRecordSettledEntryData,
 } from "./record-entry.ts";
-import type { StopReason } from "../domain/record-types.ts";
-import type { RecordExecutionState, SubagentModelSource } from "../domain/record-model.ts";
+import type { SubagentStopReason } from "../domain/record-types.ts";
+import type { SubagentSession, SubagentModelSource } from "../domain/record-model.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 import type { RecordEventFoldState, RecordEventInput } from "./record-events.ts";
-import type { SubagentRecord } from "../assembly/types.ts";
+import type { SubagentRecordView } from "../assembly/types.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 
 // ============================================================
@@ -22,7 +22,7 @@ import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 // ============================================================
 //
 // 变化原因 = 「v2 条目与事件载荷的构造规则」（契约演化集中于此）——终局写点
-// （markSettled/archive/收编）的载荷构造单源。字段集契约单源 = record-entry.ts
+// （settleSession/archive/收编）的载荷构造单源。字段集契约单源 = record-entry.ts
 // （u0）；事件词表与 fold 单源 = record-events.ts（u0）。
 
 /** v2 注册条目 data（register 写点；undefined 身份域归一：origin → "tool"、rootSessionId → ""）。 */
@@ -47,12 +47,12 @@ export function toRegisteredEntryData(
   };
 }
 
-/** v2 终态条目构造载荷（终局写点共用输入范围——RecordExecutionState 的统计/终局域字段子集）。 */
+/** v2 终态条目构造载荷（终局写点共用输入范围——SubagentSession 的统计/终局域字段子集）。 */
 export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态条目构造载荷契约——自 record-store-terminal 原样搬迁（拆文件非新抽象），读侧消费 = record-store-rounds
   id: string;
   status: string;
-  stopReason?: StopReason;
-  outcome?: SubagentRecord["outcome"];
+  stopReason?: SubagentStopReason;
+  outcome?: SubagentRecordView["outcome"];
   error?: string;
   turnCount: number;
   totalTokens: number;
@@ -61,16 +61,16 @@ export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态�
   modelSource?: SubagentModelSource;
   thinkingLevel: string | undefined;
   engine?: string;
-  engineHandle?: SubagentRecord["engineHandle"];
+  engineHandle?: SubagentRecordView["engineHandle"];
   sessionFile?: string;
   result?: string;
 }
 
 /**
- * RecordExecutionState → SettledEntrySource 映射（终局写点共用：容器终局写点与
+ * SubagentSession → SettledEntrySource 映射（终局写点共用：容器终局写点与
  * face 缺省分支同款消费——条目范围独立于事件流工作时载荷构造单源）。
  */
-export function settledEntrySourceOf(record: RecordExecutionState): SettledEntrySource {
+export function settledEntrySourceOf(record: SubagentSession): SettledEntrySource {
   return {
     id: record.id,
     status: record.status,
@@ -89,7 +89,7 @@ export function settledEntrySourceOf(record: RecordExecutionState): SettledEntry
   };
 }
 
-/** v2 终态条目 data（终局写点共用：archive 真终局 / markSettled / 收编幂等补写）。 */
+/** v2 终态条目 data（终局写点共用：archive 真终局 / settleSession / 收编幂等补写）。 */
 export function toSettledEntryData(source: SettledEntrySource, endedAt: number): SubagentRecordSettledEntryData {
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
@@ -131,7 +131,7 @@ export interface V2EntryState { // oe-exempt:20261001:framework:v2 条目定界�
   settled: boolean;
   /** 末条 settled 条目的停因（D4 双面证据第二条的判别输入——interrupted 族条目
    * 不构成「非 interrupted 终态」跳过证据，收编须放行修复 journal）。 */
-  settledStopReason: StopReason | undefined;
+  settledStopReason: SubagentStopReason | undefined;
   rootSessionId: string | undefined;
 }
 
@@ -172,7 +172,7 @@ export function collectV2EntryState(content: string): Map<string, V2EntryState> 
 }
 
 /**
- * interrupted 族停因（StopReason 的中断子族——重启收编语义；与 runtime
+ * interrupted 族停因（SubagentStopReason 的中断子族——重启收编语义；与 runtime
  * workflow-step-merge 的状态映射常量同词表，消费形态不同不共享实体）。
  */
 const INTERRUPTED_FAMILY_STOP_REASONS: readonly string[] = [
@@ -198,7 +198,7 @@ export function isNonInterruptedSettledEvidence(st: V2EntryState | undefined): b
 export function buildAdoptedSettledEntry(
   fold: RecordEventFoldState,
   id: string,
-  stopReason: StopReason,
+  stopReason: SubagentStopReason,
   now: number,
 ): SubagentRecordSettledEntryData {
   const bound = fold.bound;
@@ -226,7 +226,7 @@ export function buildAdoptedSettledEntry(
  */
 export function buildEntryOnlyOrphanSettledEntry(
   id: string,
-  stopReason: StopReason,
+  stopReason: SubagentStopReason,
   now: number,
 ): SubagentRecordSettledEntryData {
   return {
@@ -247,7 +247,7 @@ export function buildEntryOnlyOrphanSettledEntry(
 export function buildAdoptedSettledEvent(
   fold: RecordEventFoldState,
   id: string,
-  stopReason: StopReason,
+  stopReason: SubagentStopReason,
   now: number,
 ): RecordEventInput {
   return {
@@ -264,7 +264,7 @@ export function buildAdoptedSettledEvent(
 export function buildAdoptedManifestProjection(
   fold: RecordEventFoldState,
   id: string,
-  stopReason: StopReason,
+  stopReason: SubagentStopReason,
   now: number,
 ): SubagentManifest | undefined {
   const identity = fold.identity;
@@ -311,7 +311,7 @@ export function buildAdoptedManifestProjection(
 
 /** record-created 帧载荷（register 写点——D3 表行 1 身份域全量）。 */
 export function buildCreatedEventPayload(
-  record: RecordExecutionState,
+  record: SubagentSession,
 ): RecordEventInput {
   return {
     type: "record-created",
@@ -338,7 +338,7 @@ export function buildCreatedEventPayload(
 }
 
 /**
- * 引擎域签名对比（reportRecordTransition 写点——D3 表行 2）。归一形态：pi record
+ * 引擎域签名对比（reportSessionTransition 写点——D3 表行 2）。归一形态：pi record
  * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「record
  * 缺省 undefined vs 写入归一值」的伪差异把每次过程 transition 都误判为引擎域变化，
  * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**epoch
@@ -349,7 +349,7 @@ export function isBoundSignatureUnchanged(
   bound: { sessionFile: string; engine: string; engineHandle: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string } } | undefined,
   sessionFile: string | undefined,
   engine: string | undefined,
-  engineHandle: RecordExecutionState["engineHandle"],
+  engineHandle: SubagentSession["engineHandle"],
 ): boolean {
   if (bound === undefined) return false;
   const normEngine = engine ?? "pi";
@@ -363,7 +363,7 @@ export function isBoundSignatureUnchanged(
 
 /** record-bound 帧载荷（spawn 回填——引擎域归一形态同签名对比）。 */
 export function buildBoundEventPayload(
-  record: RecordExecutionState,
+  record: SubagentSession,
 ): RecordEventInput {
   return {
     type: "record-bound",
@@ -379,7 +379,7 @@ export function buildBoundEventPayload(
 
 /** record-settled 帧载荷（终局写点——stopReason 缺省 interrupted 保守兜底）。 */
 export function buildSettledEventPayload(
-  record: RecordExecutionState,
+  record: SubagentSession,
   endedAt: number,
 ): RecordEventInput {
   return {

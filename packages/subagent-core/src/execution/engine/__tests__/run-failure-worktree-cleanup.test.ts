@@ -20,11 +20,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { doFinalizeRecord, type FinalizeDeps } from "../../persistence/finalize-record.ts";
-import type { AgentResult, RecordExecutionState } from "../../domain/record-model.ts";
+import type { SubagentSessionResult, SubagentSession } from "../../domain/record-model.ts";
 import type { WorktreeHandle } from "../../assembly/types.ts";
 
 /** 最小 record（worktree 绑定可注入；status running 供终态迁移）。 */
-function makeRecord(worktreeHandle?: WorktreeHandle): RecordExecutionState {
+function makeRecord(worktreeHandle?: WorktreeHandle): SubagentSession {
   return {
     id: "sa-w3-cleanup",
     agent: "tester",
@@ -35,7 +35,7 @@ function makeRecord(worktreeHandle?: WorktreeHandle): RecordExecutionState {
     startedAt: Date.now(),
     turnCount: 0,
     ...(worktreeHandle !== undefined ? { worktreeHandle } : {}),
-  } as unknown as RecordExecutionState;
+  } as unknown as SubagentSession;
 }
 
 function makeDeps(cleanup: ReturnType<typeof vi.fn>): FinalizeDeps {
@@ -58,7 +58,7 @@ describe("契约⑤：run 期失败路径清理前置副作用（worktree）", (
     });
     const cleanup = vi.fn(async () => undefined);
     const record = makeRecord(handle);
-    await doFinalizeRecord(makeDeps(cleanup), record, { success: false } as AgentResult, "closed", "gc");
+    await doFinalizeRecord(makeDeps(cleanup), record, { success: false } as SubagentSessionResult, "closed", "gc");
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(cleanup).toHaveBeenCalledWith(handle);
   });
@@ -66,7 +66,7 @@ describe("契约⑤：run 期失败路径清理前置副作用（worktree）", (
   it("无 worktree 绑定：cleanup 不被调（幂等检查——非 worktree 任务零清理副作用）", async () => {
     const cleanup = vi.fn(async () => undefined);
     const record = makeRecord(undefined);
-    await doFinalizeRecord(makeDeps(cleanup), record, { success: false } as AgentResult, "closed", "gc");
+    await doFinalizeRecord(makeDeps(cleanup), record, { success: false } as SubagentSessionResult, "closed", "gc");
     expect(cleanup).not.toHaveBeenCalled();
   });
 
@@ -85,13 +85,13 @@ describe("契约⑤：run 期失败路径清理前置副作用（worktree）", (
     await doFinalizeRecord(
       { ...makeDeps(cleanup), emitUnregister },
       record,
-      { success: false } as AgentResult,
+      { success: false } as SubagentSessionResult,
       "closed",
       "gc",
     );
     expect(cleanup).toHaveBeenCalledTimes(1);
     // U3 C-outcome（completeLegacyClosed 唯一写入点）后，注销第二参 = record.outcome
-    // 派生终态而非 status 形参——fixture 无 error + closedReason "gc" → deriveOutcome = "completed"。
+    // 派生终态而非 status 形参——fixture 无 error + closedReason "gc" → deriveSettlementOutcome = "completed"。
     expect(emitUnregister).toHaveBeenCalledWith("sa-w3-cleanup", "completed");
   });
 });

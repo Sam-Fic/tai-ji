@@ -1,6 +1,6 @@
 // src/__tests__/record-store.test.ts
 //
-// RecordStore 专属测试。
+// SubagentRecordStore 专属测试。
 // 覆盖：
 //   - archive 立即移除（终态 record 不留内存，读时从 session.jsonl 重建）
 //   - collectRecords 合并内存(running) + 磁盘(session.jsonl 重建)
@@ -39,13 +39,13 @@ import { writeAliveMarker } from "../persistence/alive-store.ts";
 // [W1 / U2a] record 事件文件观察点（u0 契约层 scan/路径原语——被测面独立性）。
 import { createRecordEventStream, recordEventsPath } from "../persistence/record-events.ts";
 import type { RecordEvent } from "../persistence/record-events.ts";
-import { completeLegacyClosed, createRecord, projectOutcome, trySettleLegacyClosed } from "../persistence/execution-record.ts";
+import { completeLegacyClosed, createSubagentSession, projectSettlementOutcome, trySettleLegacyClosed } from "../persistence/execution-record.ts";
 import type { SubagentManifest } from "../persistence/manifest-store.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, SUBAGENT_RECORD_ENTRY_VERSION } from "../persistence/record-entry.ts";
 import type { StatusFilter } from "../persistence/record-store.ts";
-import { RecordStore } from "../persistence/record-store.ts";
+import { SubagentRecordStore } from "../persistence/record-store.ts";
 import { seedTerminalRecord, seedTerminalRecordForSessionFile } from "./helpers/seed-terminal-record.ts";
 import {
   baselineStatisticsFromFold,
@@ -56,15 +56,15 @@ import {
 } from "../persistence/record-store-rebuild.ts";
 import type { V2EntryPair } from "../persistence/record-store-rebuild.ts";
 import { foldRecordEvents } from "../persistence/record-events.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
-import type { SubagentRecord } from "../assembly/types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentRecordView } from "../assembly/types.ts";
 import { writeLegacyCancelledSidecar, writeLegacyFinalizedSidecar } from "./helpers/legacy-sidecar.ts";
 // [登记 §3.3] v2 两条款条目播种辅助（v1 全量快照写点已随兼容层删除）。
 import { v2RegisteredEntry, v2SettledEntry } from "./helpers/v2-record-entry.ts";
 
-/** 构造 RecordExecutionState（base 默认 running，over 覆盖任意字段）。 */
-function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const base = createRecord("r1", {
+/** 构造 SubagentSession（base 默认 running，over 覆盖任意字段）。 */
+function makeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
+  const base = createSubagentSession("r1", {
     agent: "worker",
     model: "m",
     mode: "background",
@@ -72,16 +72,16 @@ function makeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionSt
     slug: "test",
     startedAt: 1000,
     rootSessionId: "sess-current",
-    // 对齐生产 register 路径（subagent-service createRecord：one-shot 显式 false）
+    // 对齐生产 register 路径（subagent-service createSubagentSession：one-shot 显式 false）
   });
   return { ...base, ...over };
 }
 
 /**
- * 构造最小 SubagentRecord（[登记 §3.3] v2 条目播种辅助的入参——helpers/v2-record-entry.ts
+ * 构造最小 SubagentRecordView（[登记 §3.3] v2 条目播种辅助的入参——helpers/v2-record-entry.ts
  * 只消费身份域 + 终局域字段；其余字段给合法缺省）。
  */
-function makeSubagentRecord(over: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeSubagentRecord(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
   return {
     id: "sa-base",
     agent: "worker",
@@ -152,7 +152,7 @@ function writeSessionJsonl(
   fs.writeFileSync(filePath, `${header}\n${identityEntry}\n${assistantMsg}\n`, "utf-8");
 }
 
-describe("RecordStore", () => {
+describe("SubagentRecordStore", () => {
   let rootDir: string;
   let tmpDir: string;
 
@@ -179,7 +179,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("archive 立即移除", () => {
     it("archive 后 record 立即从内存移除（不再 linger）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "sync-1", mode: "background", status: "idle" });
       store.register(r);
       expect(store.getMutable("sync-1")).toBeDefined();
@@ -188,7 +188,7 @@ describe("RecordStore", () => {
     });
 
     it("background record 同样立即移除（不再 FIFO）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "bg-1", mode: "background", status: "idle" });
       store.register(r);
       store.archive(r);
@@ -201,7 +201,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("collectRecords 合并", () => {
     it("内存 running record 出现在结果中", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
@@ -213,7 +213,7 @@ describe("RecordStore", () => {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
       });
       // 无 sidecar → 重建单规则兜底 idle + interrupted-by-restart（§3.2.4「文件不存在」行）
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100).find((r) => r.id === "bg-1");
       expect(found).toBeDefined();
       expect(found?.status).toBe("idle");
@@ -234,7 +234,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const filter: StatusFilter = "running";
       const ids = store.collectRecords(100, filter).map((r) => r.id);
@@ -247,7 +247,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
@@ -259,7 +259,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(sessionFile, {
         id: "dup-1", agent: "worker", mode: "background", task: "from disk", startedAt: 5000,
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "dup-1", mode: "background", status: "running", startedAt: 5000 }));
       const found = store.collectRecords(100).find((r) => r.id === "dup-1");
       expect(found?.status).toBe("running"); // 内存 running 覆盖磁盘 idle（SP-2）
@@ -289,7 +289,7 @@ describe("RecordStore", () => {
       });
 
       // ROOT 进程的 store：sessionsDir/recordsDir 与子进程写盘目录同段（getSubagentSessionDir 同源）
-      const store = new RecordStore(() => sessionsDir, new ManifestStore(() => recordsDir), undefined);
+      const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => recordsDir), undefined);
       const recs = store.collectRecords(10, "all", "root-main");
       const ids = recs.map((r) => r.id);
 
@@ -315,7 +315,7 @@ describe("RecordStore", () => {
     it("事件面接线的 store：collectRecords 附加 eventsFile（D3 落点）+ lastSeq（fold 水位）", () => {
       const recordsDir = path.join(rootDir, "records");
       fs.mkdirSync(recordsDir, { recursive: true });
-      const store = new RecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
+      const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
       // register 写 record-created 事件（D3 表行 1）→ fold lastSeq ≥ 1
       store.register(makeRecord({ id: "ev-1", mode: "background", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-1");
@@ -325,7 +325,7 @@ describe("RecordStore", () => {
     });
 
     it("事件面未接线（无 manifestDir 纯内存形态）→ evidence 缺省（不产死指针）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "ev-2", mode: "background", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-2");
       expect(found?.evidence).toBeUndefined();
@@ -337,7 +337,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("compareRecords 排序", () => {
     it("status priority（running < closed）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       // 被测对象 = compareRecords 的状态优先级：两条内存记录即可表达（磁盘终态投影
       // 已由事件流承载，与本用例的比较逻辑无关——不再借 sidecar fixture 造形态）。
       const running = makeRecord({ id: "run-1", mode: "background", startedAt: 3000, status: "running" });
@@ -356,7 +356,7 @@ describe("RecordStore", () => {
     });
 
     it("同 status 时 startedAt desc（新→旧）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       writeSessionJsonl(path.join(tmpDir, "old.jsonl"), {
         id: "old", agent: "w", mode: "background", task: "t", startedAt: 1000,
       });
@@ -374,7 +374,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("running 态 record（旧 idle 折入，等待续聊）", () => {
     it("getMutable 能查到 running record（不筛 status，running record 留内存不 archive）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "idle-1", status: "running" });
       store.register(r);
       // running record 不 archive → getMutable 仍可查（续聊定位依赖此）
@@ -382,14 +382,14 @@ describe("RecordStore", () => {
     });
 
     it("running record 经 collectRecords(statusFilter=all) 可见", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "idle-2", status: "running" }));
       const ids = store.collectRecords(100, "all").map((r) => r.id);
       expect(ids).toContain("idle-2");
     });
 
     it("running record 经 collectRecords(statusFilter=running) 可见（v4 B-1：旧 idle 折入 running）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "idle-3", status: "running" }));
       const ids = store.collectRecords(100, "running").map((r) => r.id);
       expect(ids).toContain("idle-3");
@@ -402,7 +402,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("重建缓存", () => {
     it("新 session.jsonl 无需内存事件即立即可见（[perf] stat 校验取代 notifyChange 整体失效）", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       // 首次 collect：空目录
       expect(store.collectRecords(100)).toHaveLength(0);
       // 写新 session.jsonl（模拟外部进程/子进程写入——不经本进程任何内存事件）
@@ -422,7 +422,7 @@ describe("RecordStore", () => {
   // ============================================================
   describe("dispose / revive", () => {
     it("dispose 后 notifyChange 不再触发 listener", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       let count = 0;
       store.onChange(() => { count++; });
       store.register(makeRecord({ id: "r1", startedAt: 1000 }));
@@ -456,7 +456,7 @@ describe("RecordStore", () => {
     it(".state 新格式 stopReason 非法值（外部损坏）→ idle + interrupted-by-restart 兜底", () => {
       const sessionFile = writeBaseSession();
       fs.writeFileSync(`${sessionFile}.state`, JSON.stringify({ status: "idle", reason: "garbage-reason" }), "utf-8");
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100).find((r) => r.id === SESSION_ID);
       expect(found?.status).toBe("idle");
       expect(found?.stopReason).toBe("interrupted-by-restart");
@@ -470,7 +470,7 @@ describe("RecordStore", () => {
       const sessionFile = writeBaseSession();
       // .alive 在持（异宿主探活形态）不参与 status 判定——探活读面走 findForeignLiveInstance 现查
       writeAliveMarker(sessionFile, { pid: process.pid, id: SESSION_ID, startedAt: STARTED_AT });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100).find((r) => r.id === SESSION_ID);
       expect(found?.status).toBe("idle");
       expect(found?.stopReason).toBe("interrupted-by-restart");
@@ -482,7 +482,7 @@ describe("RecordStore", () => {
     it(".alive + 死 pid（崩溃残留）→ 同款 idle + interrupted-by-restart", () => {
       const sessionFile = writeBaseSession();
       writeAliveMarker(sessionFile, { pid: 9999999, id: SESSION_ID, startedAt: STARTED_AT });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100).find((r) => r.id === SESSION_ID);
       expect(found?.status).toBe("idle");
       expect(found?.stopReason).toBe("interrupted-by-restart");
@@ -503,7 +503,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(path.join(tmpDir, "other.jsonl"), {
         id: "other", agent: "w", mode: "background", task: "t", startedAt: 2000, rootSessionId: "sess-B",
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
       expect(ids).toEqual(["mine"]); // other 属于 sess-B，被隔离
     });
@@ -512,7 +512,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(path.join(tmpDir, "legacy.jsonl"), {
         id: "legacy", agent: "w", mode: "background", task: "t", startedAt: 1000, // 无 rootSessionId
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
       expect(ids).toEqual([]); // 旧文件被排除
     });
@@ -524,13 +524,13 @@ describe("RecordStore", () => {
       writeSessionJsonl(path.join(tmpDir, "tagged.jsonl"), {
         id: "tagged", agent: "w", mode: "background", task: "t", startedAt: 2000, rootSessionId: "sess-A",
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids.sort()).toEqual(["legacy", "tagged"]); // 全返回，不过滤
     });
 
     it("内存源：只返回 rootSessionId 匹配的 running record", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "mine", startedAt: 1000, rootSessionId: "sess-A" }));
       store.register(makeRecord({ id: "other", startedAt: 2000, rootSessionId: "sess-B" }));
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
@@ -544,7 +544,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(path.join(tmpDir, "disk-B.jsonl"), {
         id: "disk-B", agent: "w", mode: "background", task: "t", startedAt: 2000, rootSessionId: "sess-B",
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.register(makeRecord({ id: "mem-A", startedAt: 3000, rootSessionId: "sess-A" }));
       store.register(makeRecord({ id: "mem-B", startedAt: 4000, rootSessionId: "sess-B" }));
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id).sort();
@@ -558,7 +558,7 @@ describe("RecordStore", () => {
       writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
         id: "b", agent: "w", mode: "background", task: "t", startedAt: 2000, rootSessionId: "sess-B",
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       // 先查 sess-A（建缓存）
       expect(store.collectRecords(100, "all", "sess-A").map((r) => r.id)).toEqual(["a"]);
       // 再查 sess-B（复用缓存基底，过滤不交叉）
@@ -580,10 +580,10 @@ describe("RecordStore", () => {
         id: "bg-1", agent: "w", mode: "background", task: "t",
         startedAt: 5000, lastTs: 9000, rootSessionId: "sess-A",
       });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
       expect(found?.status).toBe("idle");
-      // 非终态语义：endedAt 保持 undefined（待续聊；与内存 markSettled 形态一致）
+      // 非终态语义：endedAt 保持 undefined（待续聊；与内存 settleSession 形态一致）
       expect(found?.endedAt).toBeUndefined();
     });
 
@@ -594,7 +594,7 @@ describe("RecordStore", () => {
         startedAt: Date.now() - 1000, lastTs: Date.now(), rootSessionId: "sess-A",
       });
       writeAliveMarker(sessionFile, { pid: process.pid, id: "bg-1", startedAt: Date.now() - 1000 });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
       expect(found?.status).toBe("idle");
       expect(found?.endedAt).toBeUndefined();
@@ -613,7 +613,7 @@ describe("RecordStore", () => {
         turns: 4,
         totalTokens: 60725,
       });
-      const store = new RecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
+      const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
       expect(found?.status).toBe("idle");
       expect(found?.stopReason).toBe("completed");
@@ -633,7 +633,7 @@ describe("RecordStore", () => {
         stopReason: "completed",
         idleRound: { round: 2, ts: 8800, turns: 2, totalTokens: 300 },
       });
-      const store = new RecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
+      const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
       expect(found?.status).toBe("idle");
       expect(found?.endedAt).toBe(8800);
@@ -662,7 +662,7 @@ describe("RecordStore", () => {
         `${JSON.stringify({ type: "record-events", id })}\n${frames.join("\n")}\n`,
         "utf-8",
       );
-      const store = new RecordStore(() => tmpDir, undefined, undefined, () => path.join(tmpDir, "records"));
+      const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => path.join(tmpDir, "records"));
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
       expect(found?.status).toBe("idle"); // 重建单规则兜底（无落定 → interrupted-by-restart 展示）
       expect(found?.stopReason).toBe("interrupted-by-restart");
@@ -712,7 +712,7 @@ describe("RecordStore", () => {
       const pi = { appendEntry: vi.fn() };
       // Mock ManifestStore：listAllSync 返回损坏 manifest，绕开真实 fs 路径与 isValidManifest 守卫。
       const manifestStore = makeManifestStoreMock([brokenManifest()]);
-      const store = new RecordStore(() => tmpDir, manifestStore, pi);
+      const store = new SubagentRecordStore(() => tmpDir, manifestStore, pi);
 
       const result = store.collectRecords(100);
 
@@ -731,7 +731,7 @@ describe("RecordStore", () => {
     it("pi 为 null/undefined 时不抛错（向后兼容：不注入 pi 的旧调用路径）", () => {
       const manifestStore = makeManifestStoreMock([brokenManifest()]);
       // 不传 pi（undefined）—— 模拟 SubagentService 构造期 session_start 未触发的场景。
-      const store = new RecordStore(() => tmpDir, manifestStore);
+      const store = new SubagentRecordStore(() => tmpDir, manifestStore);
       expect(() => store.collectRecords(100)).not.toThrow();
       // 损坏 manifest 仍被跳过（不降级）
       const result = store.collectRecords(100);
@@ -742,7 +742,7 @@ describe("RecordStore", () => {
       const pi1 = { appendEntry: vi.fn() };
       const pi2 = { appendEntry: vi.fn() };
       const manifestStore = makeManifestStoreMock([brokenManifest()]);
-      const store = new RecordStore(() => tmpDir, manifestStore, pi1);
+      const store = new SubagentRecordStore(() => tmpDir, manifestStore, pi1);
       store.setPi(pi2);
 
       store.collectRecords(100);
@@ -769,7 +769,7 @@ describe("RecordStore", () => {
         startedAt: 1000, rootSessionId: "sess-sp2",
       });
       // 无任何 sidecar marker → 单规则兜底
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const found = store.collectRecords(100, "all", "sess-sp2").find((r) => r.id === "sa-sp2-1");
       expect(found).toBeDefined();
       expect(found?.status).toBe("idle");
@@ -788,17 +788,17 @@ describe("RecordStore", () => {
   // 播种全部走 v2 两条款（注册条目定界 + 非 interrupted 终态条目构成收口证据）。
   // ============================================================
   describe("recoverOrphanRecords 孤儿 entry 纠偏", () => {
-    /** 播种用 SubagentRecord（孤儿场景缺省 rootSessionId=sess-orphan）。 */
-    function seedRecord(over: Partial<SubagentRecord> = {}): SubagentRecord {
+    /** 播种用 SubagentRecordView（孤儿场景缺省 rootSessionId=sess-orphan）。 */
+    function seedRecord(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
       return makeSubagentRecord({ rootSessionId: "sess-orphan", task: "orphan task", ...over });
     }
 
     /** 带真实磁盘 fixture + appendEntry 捕获的 store（recordsDir 接线 = 事件 journal 面在场）。 */
-    function makeRecoveryStore(): { store: RecordStore; appended: Array<{ customType: string; data: Record<string, unknown> }> } {
+    function makeRecoveryStore(): { store: SubagentRecordStore; appended: Array<{ customType: string; data: Record<string, unknown> }> } {
       const appended: Array<{ customType: string; data: Record<string, unknown> }> = [];
       const recordsDir = path.join(rootDir, "records");
       fs.mkdirSync(recordsDir, { recursive: true });
-      const store = new RecordStore(() => tmpDir, undefined, {
+      const store = new SubagentRecordStore(() => tmpDir, undefined, {
         appendEntry: (customType: string, data: unknown) => {
           appended.push({ customType, data: data as Record<string, unknown> });
         },
@@ -1089,7 +1089,7 @@ describe("RecordStore", () => {
   describe("reconstructAll 目录读失败分通道（collectRecords 冷查链消费）", () => {
     it("sessions 目录不存在（ENOENT）→ 空表且零 warn（合法缺省静默）", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       expect(store.collectRecords(100)).toEqual([]);
       expect(loggerMock.warn).not.toHaveBeenCalled();
     });
@@ -1097,7 +1097,7 @@ describe("RecordStore", () => {
     it("sessions 目录位被文件占据（ENOTDIR）→ 空表 + warn 留痕（IO 故障可诊断）", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
       fs.writeFileSync(tmpDir, "not a directory");
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       expect(store.collectRecords(100)).toEqual([]);
       expect(loggerMock.warn).toHaveBeenCalledWith(
         expect.stringContaining("reconstructAll"),
@@ -1116,9 +1116,9 @@ describe("RecordStore", () => {
     }
 
     /** 构造带 appendEntry 捕获的 store（pi 注入通道，对齐生产 setPi 后形态）。 */
-    function makeStoreWithPi(): { store: RecordStore; appended: AppendedCall[] } {
+    function makeStoreWithPi(): { store: SubagentRecordStore; appended: AppendedCall[] } {
       const appended: AppendedCall[] = [];
-      const store = new RecordStore(() => tmpDir, undefined, {
+      const store = new SubagentRecordStore(() => tmpDir, undefined, {
         appendEntry: (customType: string, data: unknown) => {
           appended.push({ customType, data });
         },
@@ -1184,10 +1184,10 @@ describe("RecordStore", () => {
       });
     });
 
-    it("reportRecordTransition：[W1/D2 停写写点] 零 entry 追加（过程面改走事件文件通道）", () => {
+    it("reportSessionTransition：[W1/D2 停写写点] 零 entry 追加（过程面改走事件文件通道）", () => {
       const { store, appended } = makeStoreWithPi();
       const r = makeRecord({ round: 1 });
-      store.reportRecordTransition(r);
+      store.reportSessionTransition(r);
 
       // v1 快照 entry（turns/engineHandle 过程投影）停写——可观测面移交事件文件
       // （record-bound 帧引擎域感知，record-store-v2-journal.test.ts 覆盖）。
@@ -1195,11 +1195,11 @@ describe("RecordStore", () => {
     });
 
     it("pi 未注入（session_start 前）：三写点均安全降级不抛错", () => {
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord();
       expect(() => store.register(r)).not.toThrow();
       expect(() => store.archive(r)).not.toThrow();
-      expect(() => store.reportRecordTransition(r)).not.toThrow();
+      expect(() => store.reportSessionTransition(r)).not.toThrow();
     });
   });
 
@@ -1220,7 +1220,7 @@ describe("RecordStore", () => {
         startedAt: 1000,
       });
 
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       const records = store.collectRecords(100);
       expect(records).toHaveLength(1); // 扫描本身不受索引写失败影响
 
@@ -1251,7 +1251,7 @@ describe("RecordStore", () => {
         startedAt: 1000,
       });
 
-      const store = new RecordStore(() => tmpDir);
+      const store = new SubagentRecordStore(() => tmpDir);
       store.collectRecords(100);
       await vi.waitFor(() => expect(saveIndexMock).toHaveBeenCalled(), { interval: 1 });
 
@@ -1316,8 +1316,8 @@ describe("model 水合往返（record-store-rebuild 读侧归一）", () => {
 
 // ── [W1 / U2a] v2 写点断言段专属 helper（v2* 前缀防与上文重名）──────
 
-function v2MakeRecord(over: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  const base = createRecord("bg-v2", {
+function v2MakeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
+  const base = createSubagentSession("bg-v2", {
     agent: "worker",
     model: "m",
     mode: "background",
@@ -1368,8 +1368,8 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeStore(captured: unknown[] = []): RecordStore {
-    const store = new RecordStore(() => sessionsDir, undefined, v2CapturePi(captured), () => recordsDir);
+  function makeStore(captured: unknown[] = []): SubagentRecordStore {
+    const store = new SubagentRecordStore(() => sessionsDir, undefined, v2CapturePi(captured), () => recordsDir);
     return store;
   }
 
@@ -1432,8 +1432,8 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
-  it("[复活登记] markRoundStarted → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", () => {
-    const revived: RecordExecutionState[] = [];
+  it("[复活登记] startRound → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", () => {
+    const revived: SubagentSession[] = [];
     const store = makeStore();
     store.setPendingReviveRegister((record) => revived.push(record));
     const rec = v2MakeRecord({ id: "sa-revive-round" });
@@ -1442,18 +1442,18 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     rec.sessionFile = sessionFile;
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     store.register(rec);
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
 
     // 发射缝 = 回合开始写点（R2 裁决）：markResurrected 是 message / close / model-switch
     // 共用冷查原语，close/model-switch 不跑回合、无配对注销，发射即永久活跃幻影
     //（goal 永久 defer）。回合开始与簿记⑧回合结束注销同点成对——差集只在「回合在飞」期间计入。
-    store.markRoundStarted("sa-revive-round");
+    store.startRound("sa-revive-round");
     expect(revived).toHaveLength(1);
     expect(revived[0]!.id).toBe("sa-revive-round");
 
     // 回合结束 → 下回合开始：同一 id 第二世再登记（世代推进，每次回合开始各一条）
-    store.markRoundIdle("sa-revive-round", { kind: "success", content: "r0" });
-    store.markRoundStarted("sa-revive-round");
+    store.settleRound("sa-revive-round", { kind: "success", content: "r0" });
+    store.startRound("sa-revive-round");
     expect(revived).toHaveLength(2);
 
     // 未注入闭包时 no-op（纯内存测试形态），不抛错
@@ -1463,22 +1463,22 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     bareRec.sessionFile = bareSession;
     fs.writeFileSync(bareSession, '{"type":"session","version":3}\n', "utf8");
     bareStore.register(bareRec);
-    bareStore.reportRecordTransition(bareRec);
-    expect(() => bareStore.markRoundStarted("sa-revive-bare")).not.toThrow();
+    bareStore.reportSessionTransition(bareRec);
+    expect(() => bareStore.startRound("sa-revive-bare")).not.toThrow();
   });
 
-  it("spawn 回填（reportRecordTransition 引擎域感知）→ record-bound 帧 + bound manifest 物化", async () => {
+  it("spawn 回填（reportSessionTransition 引擎域感知）→ record-bound 帧 + bound manifest 物化", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-bound", engine: "pi" });
     store.register(rec);
 
     // spawn 应答回填：sessionFile + engineHandle（writeBindingForRecord 之后的
-    // reportRecordTransition 感知链）。
+    // reportSessionTransition 感知链）。
     const sessionFile = path.join(sessionsDir, "sa-v2-bound.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8"); // 锚定就绪（子文件在盘）
     rec.sessionFile = sessionFile;
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
 
     const events = await v2ScanEvents(recordsDir, "sa-v2-bound");
     expect(events.map((e) => e.type)).toEqual(["record-created", "record-bound"]);
@@ -1500,25 +1500,25 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     });
 
     // 引擎域未变的重复 transition：零追加（高频 turns 归约不放大事件面）。
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
     const eventsAfter = await v2ScanEvents(recordsDir, "sa-v2-bound");
     expect(eventsAfter).toHaveLength(2);
   });
 
-  it("markRoundStarted → record-execution-started 帧；markRoundIdle → record-execution-idle 帧（回合统计快照）", async () => {
+  it("startRound → record-execution-started 帧；settleRound → record-execution-idle 帧（回合统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
     store.register(rec);
     const sessionFile = path.join(sessionsDir, "sa-v2-round.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
 
-    store.markRoundStarted("sa-v2-round");
+    store.startRound("sa-v2-round");
     // 回合内 usage 累积（updateFromEvent 归约的近似——直接写字段等价）。
     rec.turnCount = 3;
     rec.totalTokens = 4200;
-    store.markRoundIdle("sa-v2-round", { kind: "success", content: "round output" });
+    store.settleRound("sa-v2-round", { kind: "success", content: "round output" });
 
     const events = await v2ScanEvents(recordsDir, "sa-v2-round");
     expect(events.map((e) => e.type)).toEqual([
@@ -1539,7 +1539,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events[3]).toMatchObject({ type: "record-execution-idle", stopReason: "completed" });
   });
 
-  it("markSettled → record-settled 帧 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
+  it("settleSession → record-settled 帧 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-settled" });
@@ -1547,10 +1547,10 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const sessionFile = path.join(sessionsDir, "sa-v2-settled.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
-    store.reportRecordTransition(rec);
+    store.reportSessionTransition(rec);
     rec.result = "final output text";
 
-    store.markSettled(rec, "interrupted");
+    store.settleSession(rec, "interrupted");
 
     let events = await v2ScanEvents(recordsDir, "sa-v2-settled");
     expect(events.map((e) => e.type)).toEqual([
@@ -1631,8 +1631,8 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const sessionFile = path.join(sessionsDir, "sa-v2-reopen.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
-    store.reportRecordTransition(rec);
-    store.markSettled(rec, "completed");
+    store.reportSessionTransition(rec);
+    store.settleSession(rec, "completed");
 
     const newSessionFile = path.join(sessionsDir, "sa-v2-reopen-2.jsonl");
     fs.writeFileSync(newSessionFile, '{"type":"session","version":3}\n', "utf8");
@@ -1650,7 +1650,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events[3]).toMatchObject({ type: "record-reopened", epoch: 1, round: 0 });
 
     // 重开后的新回合：round-started 帧（fold 侧清除 settled——可续实体回边）。
-    store.markRoundStarted("sa-v2-reopen");
+    store.startRound("sa-v2-reopen");
     events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
     expect(events.at(-1)).toMatchObject({ type: "record-execution-started", round: 0, epoch: 1 });
   });
@@ -1662,12 +1662,12 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const sessionFile = path.join(sessionsDir, "sa-v2-seq.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
-    store.reportRecordTransition(rec);
-    store.markRoundStarted("sa-v2-seq");
-    store.markRoundIdle("sa-v2-seq", { kind: "failed", reason: "boom" });
-    // 下一回合在飞中断：round-started → markSettled（CAS 仅 running 可收口）。
-    store.markRoundStarted("sa-v2-seq");
-    store.markSettled(rec, "interrupted-by-parent");
+    store.reportSessionTransition(rec);
+    store.startRound("sa-v2-seq");
+    store.settleRound("sa-v2-seq", { kind: "failed", reason: "boom" });
+    // 下一回合在飞中断：round-started → settleSession（CAS 仅 running 可收口）。
+    store.startRound("sa-v2-seq");
+    store.settleSession(rec, "interrupted-by-parent");
 
     const events = v2ReadEventLines(recordsDir, "sa-v2-seq").filter(
       (e) => (e.type as string) !== "record-events",
@@ -1689,7 +1689,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-bytes" });
     store.register(rec);
-    store.markRoundIdle("sa-v2-bytes", { kind: "success", content: "r" });
+    store.settleRound("sa-v2-bytes", { kind: "success", content: "r" });
     rec.endedAt = Date.now();
     store.archive(rec);
 
@@ -1700,7 +1700,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
       expect(serialized).not.toContain("eventLog");
       expect(serialized).not.toContain("displayItems");
     }
-    // 两条款恰两条（注册 + 终态）——markRoundIdle 等过程写点零条目。
+    // 两条款恰两条（注册 + 终态）——settleRound 等过程写点零条目。
     expect(captured).toHaveLength(2);
   });
 });
@@ -1725,8 +1725,8 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
     fs.rmSync(fieldRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeStoreForFields(): RecordStore {
-    return new RecordStore(() => fieldSessions, undefined, v2CapturePi([]), () => fieldRecords);
+  function makeStoreForFields(): SubagentRecordStore {
+    return new SubagentRecordStore(() => fieldSessions, undefined, v2CapturePi([]), () => fieldRecords);
   }
 
   it("指定模型/档位且启用 worktree → 三个字段进 created 帧", async () => {
@@ -1941,8 +1941,8 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
   const manifestPath = (id: string): string => path.join(wmRecords, `${id}.json`);
 
   /** 生产形态 store（manifestStore + manifestDir 双接线——水位校验的前提）。 */
-  function newWmStore(): RecordStore {
-    return new RecordStore(() => wmSessions, new ManifestStore(() => wmRecords), undefined, () => wmRecords);
+  function newWmStore(): SubagentRecordStore {
+    return new SubagentRecordStore(() => wmSessions, new ManifestStore(() => wmRecords), undefined, () => wmRecords);
   }
 
   /** 播种 settled record（created + settled 帧，无子 session 文件——manifest 源独占可见）。 */
@@ -1956,11 +1956,11 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
     });
   }
 
-  it("markSettled 物化嵌 <id>.events 水位（写点构造性新鲜——先事件后投影写序）", () => {
+  it("settleSession 物化嵌 <id>.events 水位（写点构造性新鲜——先事件后投影写序）", () => {
     const store = newWmStore();
     const rec = makeRecord({ id: "sa-wm" });
     store.register(rec);
-    expect(store.markSettled(rec, "gc")).toBe(true);
+    expect(store.settleSession(rec, "gc")).toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath("sa-wm"), "utf-8")) as {
       eventsStamp?: { mtimeMs: number; size: number };
@@ -2066,7 +2066,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
     });
     const recordsDir = path.join(rootDir, "records");
     writeRecordEvents(recordsDir, "sa-wf-1", "workflow", "wf-run-1");
-    const store = new RecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
     // collectRecords 先行（候选定位兜底腿 = 同一装配单点；同时热 idToFile 索引——
     // findLightById 在索引未热时按契约返回 undefined，真机 S3b 时点索引已由 session
     // 期扫描热起，冷查第一优先走它）
@@ -2090,7 +2090,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
     });
     const recordsDir = path.join(rootDir, "records");
     writeRecordEvents(recordsDir, "sa-tool-1", "tool");
-    const store = new RecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
+    const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
     const found = store.findLightById("sa-tool-1");
     expect(found?.origin, "tool 来源 undefined 与 'tool' 读侧同义，维持 undefined 即现状语义").toBeUndefined();
   });
@@ -2101,7 +2101,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
       id: "sa-plain-1", agent: "w", mode: "background", task: "t",
       startedAt: 5000, rootSessionId: "sess-A",
     });
-    const store = new RecordStore(() => rootDir, undefined, undefined, () => path.join(rootDir, "records"));
+    const store = new SubagentRecordStore(() => rootDir, undefined, undefined, () => path.join(rootDir, "records"));
     const found = store.findLightById("sa-plain-1");
     expect(found?.origin).toBeUndefined();
   });

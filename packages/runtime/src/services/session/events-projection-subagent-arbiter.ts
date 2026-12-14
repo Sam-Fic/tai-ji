@@ -58,7 +58,7 @@ function resolveSubagentStatus(
  * → reopened 窗口展示词（事件词表 record-reopened 无停因载荷，由 lastEvent.type 映射
  * ——对齐 v1 markReopenedImpl 写 stopReason='reopened'）；在飞（round-started /
  * created / bound）轮始清点无停因——roundIdle/settledEntry 的旧值不得透传（v1
- * markRoundStartedImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
+ * startRoundImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
  * F2-1：第二轮 running + 「completed」矛盾组合即旧值透传所致）。
  */
 function resolveSubagentStopReason(
@@ -78,7 +78,7 @@ function resolveSubagentStopReason(
 /**
  * [projectV2Subagent 拆分] error 供源（与 stopReason 分流同构，W1 终态同步 F2-2
  * 裁决）：settled 终局原文 → 轮终失败收条（round-started 后 lastEvent 非
- * round-idle，上轮失败原文随轮始清点语义不透传——对齐 v1 markRoundStartedImpl
+ * round-idle，上轮失败原文随轮始清点语义不透传——对齐 v1 startRoundImpl
  * 清残留死因）→ 条目面兜底（fold 缺席 = 事件流未接线的旧实体）。
  */
 function resolveSubagentError(

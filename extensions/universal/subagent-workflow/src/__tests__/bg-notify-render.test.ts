@@ -23,7 +23,7 @@ const CONSUMER_SOURCE = join(here, "..", "interface", "gui", "bg-notify-render.t
 
 /**
  * 手写同构 switch 的源码特征 token：出现即说明有人把收敛删除的成败推导又写了回去。
- * （"gc" 是 ClosedReason 专属字面量——outcome 三态不含它，消费方合法代码不会出现
+ * （"gc" 是 SubagentClosedReason 专属字面量——outcome 三态不含它，消费方合法代码不会出现
  * `?? "gc"` / `=== "gc"`；cancelled 比较不列入——outcome === "cancelled" 是合法消费。）
  */
 const LEGACY_DERIVATION_TOKENS = [/\?\?\s*["']gc["']/, /===\s*["']gc["']/] as const;
@@ -159,7 +159,7 @@ describe("renderBgNotifyMessage", () => {
     expect(joined).toContain("cancelled");
   });
 
-  it("[U3] 升级前旧消息重放（details 无 outcome，仅 closedReason+error）→ deriveOutcome 兜底不崩溃", () => {
+  it("[U3] 升级前旧消息重放（details 无 outcome，仅 closedReason+error）→ deriveSettlementOutcome 兜底不崩溃", () => {
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       {
@@ -322,7 +322,7 @@ describe("renderBgNotifyMessage", () => {
 
 // ── 同构 switch 残留检查（收敛删除后不得写回）——迁自 derive-closed-display-parity-interface.test.ts ──
 //
-// 同构成败推导收敛到 core execution-record.ts 的 deriveOutcome/projectOutcome（单一权威），
+// 同构成败推导收敛到 core execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），
 // 本检查锚定壳侧消费方源码不得写回手写同构 switch。（原文件的 fail-loud 前置条
 // 「消费方源码可读」属 D 裁决删除项：readFileSync 失败时下方检查自身即红，前置条冗余。）
 describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧消费方", () => {
@@ -332,14 +332,14 @@ describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧�
       expect(
         token.test(src),
         `[render] 检出旧同构推导特征 /${token.source}/——成败判定应只读 outcome 或调用 ` +
-          `execution-record.ts 的 deriveOutcome/projectOutcome（单一权威），禁止手写 switch 写回。` +
+          `execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
           `若确属新增合法用法，请同步更新本护栏的特征提取。`,
       ).toBe(false);
     }
     // 消费方必须经由单一权威实现
     expect(
-      src.includes("deriveOutcome"),
-      "[render] 未引用 deriveOutcome——outcome 兜底派生必须复用单一权威函数。",
+      src.includes("deriveSettlementOutcome"),
+      "[render] 未引用 deriveSettlementOutcome——outcome 兜底派生必须复用单一权威函数。",
     ).toBe(true);
   });
 });

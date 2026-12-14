@@ -1,4 +1,4 @@
-// [perf] RecordStore per-file 缓存 + light 列表扫描的行为测试。
+// [perf] SubagentRecordStore per-file 缓存 + light 列表扫描的行为测试。
 //
 // 覆盖（方案 A + B）：
 //   A1. stat 命中 → 零文件读取（去掉读权限仍返回记录，证明只 stat 不 read）
@@ -18,13 +18,13 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { RecordStore } from "../execution/persistence/record-store";
-import type { RecordExecutionState } from "../execution/domain/record-model.ts";
+import { SubagentRecordStore } from "../execution/persistence/record-store";
+import type { SubagentSession } from "../execution/domain/record-model.ts";
 
-describe("RecordStore per-file cache + light scan [perf]", () => {
+describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
   let rootDir: string;
   let sessionsDir: string;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
 
   beforeEach(() => {
     // [DS3] 两层布局：sessionsDir 深一层（对齐生产 <enc> 段结构），sessions-index.json
@@ -33,7 +33,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-cache-"));
     sessionsDir = path.join(rootDir, "sessions");
     fs.mkdirSync(sessionsDir);
-    store = new RecordStore(() => sessionsDir);
+    store = new SubagentRecordStore(() => sessionsDir);
   });
 
   afterEach(() => {
@@ -238,7 +238,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
       result: "live result",
       error: undefined,
       sessionFile: path.join(sessionsDir, "a.jsonl"),
-    } as unknown as RecordExecutionState;
+    } as unknown as SubagentSession;
     store.register(mem);
 
     const full = store.getFullRecord("sa-1");

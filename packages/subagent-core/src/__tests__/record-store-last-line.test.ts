@@ -13,7 +13,7 @@
  * 异构末行对孤儿恢复完全无感知（不抛错、不落 error、照常 idle）。
  */
 //
-// [round5-g 合并产物] 吸收 RecordStore 磁盘重建姊妹件：
+// [round5-g 合并产物] 吸收 SubagentRecordStore 磁盘重建姊妹件：
 // - fr8-orphan-recovery.test.ts（FR-8 manifest 孤儿恢复）
 // - nested-visibility.test.ts（原 src/execution/__tests__/ 下；嵌套全树可见性）。
 //   其 sessions-index mock（saveIndex 空操作）与本文件同款；迁移后相对路径已改写。
@@ -24,9 +24,9 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ManifestStore } from "../execution/persistence/manifest-store";
-import { RecordStore } from "../execution/persistence/record-store";
+import { SubagentRecordStore } from "../execution/persistence/record-store";
 import { makePi } from "../execution/__tests__/helpers/pi-mock.ts";
-import { createRecord } from "../execution/persistence/execution-record.ts";
+import { createSubagentSession } from "../execution/persistence/execution-record.ts";
 
 // [Gate A teardown 稳定性] no-op 掉索引落盘。根因：recoverOrphanRecords 走的
 // reconstructAll（record-store.ts）扫描尾 fire-and-forget saveIndex（tmp+fsync+rename
@@ -105,7 +105,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
     pi.appendEntry.mockImplementation((type: string, entry: unknown) => {
       entries.push({ type, data: entry as Record<string, unknown> });
     });
-    const store = new RecordStore(() => sessionsDir, new ManifestStore(() => path.join(rootDir, "records")), pi, () => path.join(rootDir, "records"));
+    const store = new SubagentRecordStore(() => sessionsDir, new ManifestStore(() => path.join(rootDir, "records")), pi, () => path.join(rootDir, "records"));
     store.recoverOrphanRecords("session-main", mainFile);
     const hits = entries.filter((e) => e.data && (e.data as { id?: string }).id === id);
     if (hits.length === 0) throw new Error("orphan record not reported for " + id);
@@ -214,7 +214,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("should recover orphan records from manifest when session.jsonl is missing", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     // Write a manifest record (simulating a subagent that crashed before writing session.jsonl)
     await manifestStore.writeManifest({
@@ -267,7 +267,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       sessionFile,
     });
 
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
     const records = store.collectRecords(100, "all", "session-main");
 
     // Should have exactly 1 record (no duplication)
@@ -276,7 +276,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("should filter manifest records by rootSessionId", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     await manifestStore.writeManifest({
       id: "orphan-session-a",
@@ -304,7 +304,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("should map manifest status correctly (4-state)", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     await manifestStore.writeManifest({
       id: "status-completed",
@@ -331,7 +331,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     });
 
     // M3: SubagentManifest.status 4 态（running/completed/failed/cancelled）。
-    // v4 B-1：cancelled 不再是独立 ExecutionStatus——mapManifestStatus 映射为 closed
+    // v4 B-1：cancelled 不再是独立 SubagentExecutionStatus——mapManifestStatus 映射为 closed
     //（closedReason='cancelled' 由重建路径 sidecar 推断）。crashed 不进 manifest
     //（crashed 是重启重建时靠 sidecar 四分支推断的派生态,见 record-store.ts reconstructAll）。
     const records = store.collectRecords(100, "all", "session-main");
@@ -343,7 +343,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("mapManifestStatus 越界值返回 null：collectRecords 跳过损坏 record（不降级 failed）", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     // 合法 record（对照组）
     await manifestStore.writeManifest({
@@ -374,7 +374,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("in-memory records should take priority over manifest records", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     // Register a running record in memory
     store.register({
@@ -419,7 +419,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("should work without manifestStore (backward compatible)", () => {
-    const store = new RecordStore(() => sessionsDir); // No manifestStore
+    const store = new SubagentRecordStore(() => sessionsDir); // No manifestStore
 
     // Should not throw
     const records = store.collectRecords(100, "all", "session-main");
@@ -427,7 +427,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
   });
 
   it("should handle manifest with status=running as running", async () => {
-    const store = new RecordStore(() => sessionsDir, manifestStore);
+    const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     await manifestStore.writeManifest({
       id: "still-running",
@@ -447,13 +447,13 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
 
 // src/execution/__tests__/nested-visibility.test.ts
 //
-// SP-8 嵌套可见性修复验证（TC-1 + TC-2：RecordStore 磁盘重建）。
+// SP-8 嵌套可见性修复验证（TC-1 + TC-2：SubagentRecordStore 磁盘重建）。
 //
 // 验证全树可见性深度 ≥2 的 subagent 在 /subagents list 中可见：
 //   TC-1: 嵌套 A→B→C，B 和 C 的 rootSessionId 都指向 ROOT
 //   TC-2: collectRecords 返回全树（含深层）
 //
-// 使用真实文件系统（tmpdir + 真实 .jsonl）测试 RecordStore.collectRecords 磁盘重建。
+// 使用真实文件系统（tmpdir + 真实 .jsonl）测试 SubagentRecordStore.collectRecords 磁盘重建。
 // TC-3（env 贯穿）见 nested-visibility-env-propagation.test.ts。
 
 
@@ -552,7 +552,7 @@ describe("TC-1: 嵌套 A→B→C 的 rootSessionId 全部指向 ROOT", () => {
 
   it("三层嵌套 record 的 rootSessionId 全部指向同一 ROOT（磁盘重建 + collectRecords 过滤）", () => {
     const ROOT_SESSION = "root-session-001";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     // A: depth=0, parent=undefined（顶层）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
@@ -588,7 +588,7 @@ describe("TC-1: 嵌套 A→B→C 的 rootSessionId 全部指向 ROOT", () => {
   it("rootSessionId 不匹配时深层 record 被过滤（隔离防护）", () => {
     const ROOT_SESSION = "root-session-001";
     const OTHER_SESSION = "other-session-999";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     // A 归 ROOT
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
@@ -631,7 +631,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
   it("磁盘重建 + 内存 running 合并：全树 A→B→C 全部可见（深度 ≥2）", () => {
     const ROOT_SESSION = "root-merge-001";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     // A: 磁盘终态（idle，无 sidecar → SP-2 兜底 idle）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
@@ -644,7 +644,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
       rootSessionId: ROOT_SESSION, parentRecordId: "sa-a", depth: 1,
     });
     // C: 内存 running（当前正在执行）
-    const recordC = createRecord("sa-c", {
+    const recordC = createSubagentSession("sa-c", {
       agent: "worker",
       model: "test/model",
       mode: "background",
@@ -669,7 +669,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
   it("depth 标签正确：A=0, B=1, C=2", () => {
     const ROOT_SESSION = "root-depth-001";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
       id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
@@ -694,7 +694,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
   it("parentRecordId 链完整：A→(root), B→A, C→B", () => {
     const ROOT_SESSION = "root-parent-001";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
       id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
@@ -719,7 +719,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
   it("statusFilter='running' 返回全树（v4 B-1：深层磁盘 idle 重建为 running）", () => {
     const ROOT_SESSION = "root-filter-001";
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     // 3 条磁盘 idle record（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
@@ -736,7 +736,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     });
 
     // C 是内存 running
-    const recordC = createRecord("sa-c", {
+    const recordC = createSubagentSession("sa-c", {
       agent: "worker",
       model: "test/model",
       mode: "background",
@@ -758,7 +758,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
   });
 
   it("无 rootSessionFilter 时不过滤（向后兼容）", () => {
-    const store = new RecordStore(() => tmpDir);
+    const store = new SubagentRecordStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
       id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,

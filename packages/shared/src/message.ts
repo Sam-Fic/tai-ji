@@ -552,7 +552,7 @@ export interface BgNotifyRecord {
    *  closed 时通知显式提示 git apply，否则改动会静默丢失。 */
   patchFile?: string
   /** L2 关闭原因子枚举（仅 status="closed" 时有意义）。词表对齐
-   *  packages/subagent-core/src/execution/assembly/types.ts 的 ClosedReason。 */
+   *  packages/subagent-core/src/execution/assembly/types.ts 的 SubagentClosedReason。 */
   closedReason?: string
   /**
    * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无 outcome，缺省）。

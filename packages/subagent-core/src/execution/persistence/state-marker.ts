@@ -19,7 +19,7 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { SubagentAbandonedRoundMark, Epoch, RecordOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/record-types.ts";
 
 const logger = getLogger("subagents");
 
@@ -44,7 +44,7 @@ export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
  */
 export interface BindingMarker {
   status: SettlementVocabulary;
-  /** 收尾 stopReason（值域 StopReason，重建单规则消费）。 */
+  /** 收尾 stopReason（值域 SubagentStopReason，重建单规则消费）。 */
   reason?: string;
   /** 落定时间（settled.endedAt / 回合落定事件 ts）。 */
   endedAt?: number;
@@ -95,7 +95,7 @@ export interface RecordBinding {
    * 本 sidecar 是磁盘重建侧 origin 过滤（subagents list / TUI overlay）的唯一承载，
    * 漏本字段则收尾/重启后 workflow record 逃过派生视图过滤（Gate B S3 FAIL 根因）。
    */
-  origin?: RecordOrigin;
+  origin?: SubagentOrigin;
   /**
    * origin="workflow" 时所属 workflow run id；tool 来源恒缺省。W2/W3 run 视图按
    * collectRecordsByParentRunId 从本字段回查本 run 的 record 集。
@@ -125,7 +125,7 @@ export interface RecordBinding {
    * 依赖跨重启单调，丢 epoch 会被二次 reopen 击穿（notifyId `id:epoch:round`
    * 防撞维度）。undefined（存量 binding）= epoch 0。
    */
-  epoch?: Epoch;
+  epoch?: SubagentEpoch;
   /**
    * [§3.2.6 / u-foundation 类型范围] 对话记录指针（引擎中立判别联合，pi=sessionFile /
    * zcode=sessionId+dbPath）——binding 是锚的持久化承载面之一（内存 record 同名
@@ -391,7 +391,7 @@ function strOr(v: string | undefined, fallback: string): string {
 }
 
 /** 来源身份字面量检查（非法/缺省 → undefined = "tool" 语义，H2 S3）。 */
-function originOrUndefined(v: RecordOrigin | undefined): RecordOrigin | undefined {
+function originOrUndefined(v: SubagentOrigin | undefined): SubagentOrigin | undefined {
   return v === "workflow" || v === "tool" ? v : undefined;
 }
 

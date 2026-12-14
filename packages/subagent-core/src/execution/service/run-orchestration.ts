@@ -86,7 +86,7 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import { readEngineDefaults } from "../assembly/config.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
 import type { NotifyHost } from "../notify/notify-host.ts";
-import type { RecordStore } from "../persistence/record-store.ts";
+import type { SubagentRecordStore } from "../persistence/record-store.ts";
 // [R3] ResolvedIdentity 接口本体在 record-access.ts（生产者 resolveIdentity 所属聚合），
 // 本聚合单向 type import（D-R3-2 同款非环形态）。
 import type { ResolvedIdentity } from "./record-access.ts";
@@ -96,8 +96,8 @@ import { writeRecordBinding } from "../persistence/state-marker.ts";
 // 同步拷贝已删（漏拷贝事故先例 H2 S3 / W0 D1）。
 import { identityBindingPayload } from "../persistence/record-store-terminal.ts";
 import type { WorktreeManager } from "../worktree/worktree-manager.ts";
-import type { ClosedReason, ExecutionMode } from "../domain/record-types.ts";
-import type { AgentResult, RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentClosedReason, ExecutionMode } from "../domain/record-types.ts";
+import type { SubagentSessionResult, SubagentSession } from "../domain/record-model.ts";
 import type { AgentEvent, WorktreeHandle, ExecuteOptions, ExecutionHandle } from "../assembly/types.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 // [R6/D-R4-4] 跨聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
@@ -109,10 +109,10 @@ const logger = getLogger("subagents");
 
 /**
  * SubagentRoundSettlementOutcome 两分支的同构可选字段透传（[§3.3.1 P6] 接管三态 / usage 快照 /
- * 观察事实 / 重试计数 / [§3.3.6 evidence 取证指针] stderrTeePath——AgentResult 值在
+ * 观察事实 / 重试计数 / [§3.3.6 evidence 取证指针] stderrTeePath——SubagentSessionResult 值在
  * 场才携带，两分支消费同构，装配单点）。
  */
-function roundIdleCommonFields(result: AgentResult): Pick<
+function roundIdleCommonFields(result: SubagentSessionResult): Pick<
   Extract<SubagentRoundSettlementOutcome, { kind: "success" }>,
   "engineStopReason" | "promptDisposition" | "usage" | "retryAttempts" | "observations" | "stderrTeePath"
 > {
@@ -148,9 +148,9 @@ function roundIdleCommonFields(result: AgentResult): Pick<
 export interface RunOrchestrationDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。 */
   readonly assertReady: () => void;
-  /** RecordStore（#1 留壳共享依赖；运行中句柄回填 reportRecordTransition/Continuation
+  /** SubagentRecordStore（#1 留壳共享依赖；运行中句柄回填 reportSessionTransition/Continuation
    *  revive register 面）。 */
-  readonly getStore: () => RecordStore;
+  readonly getStore: () => SubagentRecordStore;
   /** ModelConfigService（resolveModel 代理 + 路由全局缺省 + FinalizeDeps）。 */
   readonly getModelService: () => ModelConfigService;
   /** 进程 cwd（worktree create 锚点）。 */
@@ -186,20 +186,20 @@ export interface RunOrchestrationDeps {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string },
-  ) => RecordExecutionState;
+  ) => SubagentSession;
   /** [R3 RecordAccess 显式接口] worktree 前置失败的 early-return handle。 */
-  readonly buildEarlyFailedHandle: (record: RecordExecutionState) => ExecutionHandle;
+  readonly buildEarlyFailedHandle: (record: SubagentSession) => ExecutionHandle;
   /** [R3 RecordLifecycle 显式接口] D-017 时序收尾（doFinalizeRecord 委托）。 */
   readonly finalizeRecord: (
-    record: RecordExecutionState,
-    result: AgentResult,
+    record: SubagentSession,
+    result: SubagentSessionResult,
     status: "closed",
-    closedReason?: ClosedReason,
+    closedReason?: SubagentClosedReason,
   ) => Promise<void>;
   /** [R3 RecordLifecycle 显式接口] run() 创建期异常的收尾。 */
-  readonly finalizeFailed: (record: RecordExecutionState, err: unknown) => Promise<AgentResult>;
+  readonly finalizeFailed: (record: SubagentSession, err: unknown) => Promise<SubagentSessionResult>;
   /** [R3 RecordLifecycle 显式接口] 排队中被 abort 的收尾（[U5] cancel 语义 settle）。 */
-  readonly finalizeAborted: (record: RecordExecutionState) => Promise<AgentResult>;
+  readonly finalizeAborted: (record: SubagentSession) => Promise<SubagentSessionResult>;
   /** [D3-A4 窗口键自管] executeAndAwait（runAndFinalize 独占路径）的 one-shot 窗口
    *  引擎收尾：窗口键 = record.id（与 journal taskId 同键）。chat 域回合 dispose 归
    *  ChatRounds、workflow 域归 finalizeRun（run.runId）——本路径 record origin=tool
@@ -212,7 +212,7 @@ export interface RunOrchestrationDeps {
    *  opts/identity 全量透传保 schema/maxTurns 等首回合声明（Continuation 续回合按
    *  record 最小重建）；kickOffChatRound 回调随 one-shot 分支消亡删除。 */
   readonly startFirstChatRound: (
-    record: RecordExecutionState,
+    record: SubagentSession,
     opts: ExecuteOptions,
   ) => void;
 }
@@ -328,10 +328,10 @@ export class RunOrchestration {
   }
 
   /**
-   * workflow 编排层专用：sync-await 接口，内部走 background 管道但返回 Promise<AgentResult>。
+   * workflow 编排层专用：sync-await 接口，内部走 background 管道但返回 Promise<SubagentSessionResult>。
    *
    * 与 execute() 的区别（D-A1）：
-   *   1. 返回 workflow AgentResult（content 字段），非 ExecutionHandle
+   *   1. 返回 workflow SubagentSessionResult（content 字段），非 ExecutionHandle
    *   2. 不经 chat 回合 kick-off（detached 回注）→ 不注入 followUp 完成通知（BC-11，结果直接返回 workflow）
    *   3. T2 删 sync 时 executeAndAwait 不受牵连（独立方法）
    *
@@ -357,11 +357,11 @@ export class RunOrchestration {
     // main-thread non-serializable object that cannot cross worker postMessage, so no object branch
     // here (unlike execute() :445-447 which serves the subagent-tool path).
     // On create failure, finalizeFailed cleans up the record, then
-    // throw lets SAR.run() convert it to an AgentResult.error (not return-handle like execute()).
+    // throw lets SAR.run() convert it to an SubagentSessionResult.error (not return-handle like execute()).
     let worktreeHandle: WorktreeHandle | undefined;
     if (opts.worktree === true) {
       // [create-await 竞态检查] 与 execute 同款（见其 worktree 分支注释）——差异仅在
-      // 失败语义：executeAndAwait 对齐「失败 throw」，SAR.run 的 catch 会转成 AgentResult.error
+      // 失败语义：executeAndAwait 对齐「失败 throw」，SAR.run 的 catch 会转成 SubagentSessionResult.error
       // （cancelled 呈现对齐 cancel 抢先路径）。赋值→终态检查→runAndFinalize 同一同步段。
       // 检查结果经标志位带出 try（检查 throw 不能落在 try 内——会被下方 catch 当作
       // create 失败再走 finalizeFailed，对已 closed 的 record 语义未定义）。
@@ -369,11 +369,11 @@ export class RunOrchestration {
       try {
         worktreeHandle = await this.deps.getWorktreeManager().create(this.deps.getCwd(), record.id);
         record.worktreeHandle = worktreeHandle;
-        // [S5 修复] 创建即置 hadWorktree：close 收尾清句（markSettledOut）后 entry/binding 的
+        // [S5 修复] 创建即置 hadWorktree：close 收尾清句（settleOut）后 entry/binding 的
         // worktree 派生视图与 Continuation 重建检查（hadWorktree && !worktreeHandle）靠本
         // 标志承载——缺置 = 收尾后检查第一条不满足、重建永不触发。
         record.hadWorktree = true;
-        // [U5 判据] cancel/dispose 抢先 = record 已离 running（markSettled settle 为
+        // [U5 判据] cancel/dispose 抢先 = record 已离 running（settleSession settle 为
         // idle——新语义不写 closedReason，status 单判据即收尾判读；两态状态机下
         // running 才有在途任务）。赋值后同同步段检查：已收尾则主动 cleanup（幂等，
         // 抢先路径的收尾回收覆盖）+ throw cancelled（不进回合——避免子进程白跑）。
@@ -383,7 +383,7 @@ export class RunOrchestration {
       } catch (err) {
         // finalizeFailed: CAS→finalizeRecord→emitUnregister (record already registered above).
         // throw (not return-handle): executeAndAwait's caller SAR.run() catches and wraps into
-        // AgentResult.error. Diverges from execute() which returns buildEarlyFailedHandle
+        // SubagentSessionResult.error. Diverges from execute() which returns buildEarlyFailedHandle
         // because the two methods have different return types.
         await this.deps.finalizeFailed(record, err);
         throw err;
@@ -408,7 +408,7 @@ export class RunOrchestration {
       stream,
     );
 
-    // ── 步骤 6: D-A10 AgentResult 映射 ──
+    // ── 步骤 6: D-A10 SubagentSessionResult 映射 ──
     // [MF-2] 不在此 emit pending:unregister——runAndFinalize 内部已覆盖所有路径：
     //   - CAS 成功（runAndFinalize L629）→ finalizeRecord 末尾 emit（L797）
     //   - CAS 失败（cancel/finalizeFailed/dispose 抢先转终态）→ 那些路径各自已 emit
@@ -416,10 +416,10 @@ export class RunOrchestration {
     // 旧实现无条件 emit 一次 → CAS 成功分支重复 emit（双注销）。
     const wfResult = mapToWorkflowAgentResult(result);
     // W2 改动 7：注入 worktreePath（worktree 隔离激活时来自 step 2.5 的 worktreeHandle）。
-    // mapToWorkflowAgentResult 不感知 worktree（它只做 subagents AgentResult → workflow AgentResult
+    // mapToWorkflowAgentResult 不感知 worktree（它只做 subagents SubagentSessionResult → workflow SubagentSessionResult
     // 的 DTO 映射），故在 caller 侧 mutate 刚新建的产物对象（无共享引用，安全）。
     //
-    // ⚠️ worktreePath is diagnostic only, may not exist — see AgentResult.worktreePath JSDoc
+    // ⚠️ worktreePath is diagnostic only, may not exist — see SubagentSessionResult.worktreePath JSDoc
     // （orchestration/models/types.ts）。下方诊断标识符语义（not cwd）说明同源。
     //
     // 诊断标识符语义（not cwd）：
@@ -450,7 +450,7 @@ export class RunOrchestration {
    * 站点所在的 run 收敛 catch 按 run 失败收尾；绑定写维持 best-effort（记录侧）。
    * sessionFile 未回填（undefined）时静默跳过（绑定无从谈起、亦无写权可声明）。
    */
-  writeBindingForRecord(record: RecordExecutionState): void {
+  writeBindingForRecord(record: SubagentSession): void {
     const sessionFile = record.sessionFile;
     if (!sessionFile) return;
     this.deps.getStore().acquireWriteLease(sessionFile, record.id);
@@ -522,7 +522,7 @@ export class RunOrchestration {
         const worktreeHandle = await this.deps.getWorktreeManager().create(this.deps.getCwd(), record.id);
         record.worktreeHandle = worktreeHandle;
         // [S5 修复] 创建即置 hadWorktree（与 executeAndAwait 步骤 2.5 同款）：close 收尾清句
-        //（markSettledOut）后 worktree 派生视图与 Continuation 重建检查靠本标志承载。
+        //（settleOut）后 worktree 派生视图与 Continuation 重建检查靠本标志承载。
         record.hadWorktree = true;
         // [create-await 竞态检查] create 的 await 窗口内 cancel/dispose 可把 record
         // settle 成已收尾态（[U5 判据] status 离 running 即已收尾——cancel/dispose
@@ -542,7 +542,7 @@ export class RunOrchestration {
     }
 
     // [modeless 波1·四象限归并] isPiRoute × chatMode 分派分支消亡——全 record 首回合
-    // 经 ChatRounds Continuation 编排（chat 语义：resume 键恒置、回合结束 markRoundIdle
+    // 经 ChatRounds Continuation 编排（chat 语义：resume 键恒置、回合结束 settleRound
     // 留守、失败 MF-6 落 idle 可恢复）。opts/identity 全量透传保 schema/maxTurns 等
     // 首回合声明（Continuation 续回合按 record 最小重建）。worktree===true 分支已回填
     // record.worktreeHandle，Continuation 派发时经 record.worktreeHandle 读取；对象形态
@@ -653,14 +653,14 @@ export class RunOrchestration {
    * 编排分段保持「装配（池槽/worktree）→ 执行 → 回收（finally）→ 错误收尾 → 终态收尾」。
    */
   async runAndFinalize(
-    record: RecordExecutionState,
+    record: SubagentSession,
     opts: ExecuteOptions,
     identity: ResolvedIdentity,
     signal: AbortSignal | undefined,
     priority: number,
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
-  ): Promise<AgentResult> {
+  ): Promise<SubagentSessionResult> {
     const pooled = record.mode === "background";
     let acquired = false;
     if (pooled) {
@@ -685,7 +685,7 @@ export class RunOrchestration {
     //（workflow liveRecord 桥接，D-A8）。
     const journal = wireEventJournal({ engineId: engine.id, taskId: record.id, forwardEvents: onEvent });
 
-    let result: AgentResult;
+    let result: SubagentSessionResult;
     try {
       const runCtx: RunContext = {
         taskId: record.id,
@@ -762,14 +762,14 @@ export class RunOrchestration {
   /**
    * one-shot 回合结束收尾（[U5 / §3.2.2 事件表 settle 行] 终态化退役；[modeless 波1]
    * 消费方只剩 workflow 域 runAndFinalize——chat 域全 record 改经 Continuation 回合结束
-   * 簿记）：成功/失败回合 settle（markRoundIdle——落 idle 等续聊 [two-state-convergence
+   * 簿记）：成功/失败回合 settle（settleRound——落 idle 等续聊 [two-state-convergence
    * U4/D3]，万物可续 G1）；被 abort 的回合走 cancel 语义（interrupted + 放弃回合标记）。
    * CAS 前置检查失败（cancel/dispose 抢先 settle）静默跳过。[v13.1 D1] closeAfterRound
    * 挂起机制已删——close 在途执行改为忙时拒绝，本路径无收尾回合归档消费。
    */
   async settleOneShotRound(
-    record: RecordExecutionState,
-    result: AgentResult,
+    record: SubagentSession,
+    result: SubagentSessionResult,
     aborted: boolean,
   ): Promise<void> {
     // [H2 W2 / D7 例外族维持现状（§1.4 out-of-scope）] workflow origin 成功 = 立即
@@ -790,19 +790,19 @@ export class RunOrchestration {
     if (record.status !== "running") return;
     if (aborted) {
       // [U5] cancel 语义（abort 到达本收尾 = cancel/dispose 未及处理的竞态补位）：
-      // settle interrupted + 放弃回合标记（与 cancelBackground 同构——经 store.markSettled
+      // settle interrupted + 放弃回合标记（与 cancelBackground 同构——经 store.settleSession
       // CAS，竞态抢先时静默跳过）。
       record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
-      this.deps.getStore().markSettled(record, "interrupted");
+      this.deps.getStore().settleSession(record, "interrupted");
       return;
     }
     if (result.success) {
       // [SP-5] one-shot 成功完成 → 落 idle 等待 message 触发升级
       //（[two-state-convergence U4/D3] 翻边后 idle 即 resumable，SP-5 寻址/升级链不查 status）。
-      // [U2b] 回合结束记录①-⑪归属 store.markRoundIdle（`.alive` 跨回合保留；[W4 发射点②]
+      // [U2b] 回合结束记录①-⑪归属 store.settleRound（`.alive` 跨回合保留；[W4 发射点②]
       // pending 注销已随 store 簿记⑧统一发射；⑩⑪ A-lite stopReason 展示位 +
       // `.state` 落定/binding 快照——正常回合结束后宿主崩溃 revive 水合不归零）。
-      this.deps.getStore().markRoundIdle(record.id, {
+      this.deps.getStore().settleRound(record.id, {
         kind: "success",
         content: result.text,
         // [§3.3.3] 引擎停因原值随回合落定落盘（正常收尾派生判据的事实输入）。
@@ -812,7 +812,7 @@ export class RunOrchestration {
       // [U5] 失败回合 settle（不终态化——旧一次性销毁退役，失败回合同样可续聊）。
       // [§3.3.3] 失败分类与引擎停因原值随回合落定落盘（判定链事实不再止步于 reason
       // 串——list lastRound.failure / 通知文案点拼消费方的数据源）。
-      this.deps.getStore().markRoundIdle(record.id, {
+      this.deps.getStore().settleRound(record.id, {
         kind: "failed",
         reason: result.error ?? "round failed",
         ...(result.failure !== undefined ? { failure: result.failure } : {}),
@@ -831,9 +831,9 @@ export class RunOrchestration {
     }
   }
 
-  /** AgentOutcome → execution AgentResult 单一映射源（workflow run 域映射；
+  /** AgentOutcome → execution SubagentSessionResult 单一映射源（workflow run 域映射；
    *  exitCode null = 被信号杀死的合成终态，error 如实透传）。 */
-  outcomeToAgentResult(record: RecordExecutionState, outcome: AgentOutcome): AgentResult {
+  outcomeToAgentResult(record: SubagentSession, outcome: AgentOutcome): SubagentSessionResult {
     if (outcome.sessionFile !== undefined) {
       record.sessionFile = outcome.sessionFile;
       // [D3a 时机①] 统一入口 writeBindingForRecord 内 acquire 写权声明（U2b）。
@@ -872,7 +872,7 @@ export class RunOrchestration {
    * 分层并发配额：depth 越深可用配额越少（下限 1）。fork 深度护栏在池维度的映射，
    * 公式约定以 concurrency-pool.ts 注释为登记处、此处为唯一代码锚点。
    */
-  effectiveMaxConcurrentFor(record: RecordExecutionState): number {
+  effectiveMaxConcurrentFor(record: SubagentSession): number {
     return Math.max(1, this.deps.getPool().maxConcurrent - record.depth);
   }
 
@@ -880,10 +880,10 @@ export class RunOrchestration {
    *  继续执行；失败返回终态 result 供调用方 early-return（该路径在 try/finally 之前，
    *  不触发回合资源回收——与原控制流逐字节一致）。 */
   async acquirePoolOrFinalize(
-    record: RecordExecutionState,
+    record: SubagentSession,
     signal: AbortSignal | undefined,
     priority: number,
-  ): Promise<AgentResult | undefined> {
+  ): Promise<SubagentSessionResult | undefined> {
     try {
       await this.deps.getPool().acquire(priority, this.effectiveMaxConcurrentFor(record), signal);
     } catch (err) {
@@ -900,7 +900,7 @@ export class RunOrchestration {
   /** [U04 提取·回收] 回合资源回收（finally 语义，幂等）：池槽归还（仅 pooled 且 acquire
    *  成功）、streaming widget 清除。 */
   releaseRoundResources(
-    _record: RecordExecutionState,
+    _record: SubagentSession,
     holdSlot: boolean,
     stream: AgentStreamSink | undefined,
   ): void {

@@ -50,7 +50,7 @@ import {
 import { isAnchorResolvable, transcriptAnchorOf } from "./cold-lookup.ts";
 // [U5 / §3.2.5] worktree 续聊重建 outcome（三失败形态判别联合）。
 import type { WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
 // settle 站点事实载荷单点（收尾边沿六字段条件收集——onRunSettled 分流与两 settle
 // 分支共用；usage 经 roundUsageSnapshot 适配回合落定词形）。
 import { settlementFactsOf, type SubagentSettlementFacts } from "../domain/record-model.ts";
@@ -59,7 +59,7 @@ const logger = getLogger("subagents");
 
 /** [subagent-message-steer] verdict 锚派生：pi 锚的 sessionFile（非 pi / 无锚 = undefined
  *  ——zcode 无 steer 通道、无锚不尝试 steer，均非本 helper 的合法输入面）。 */
-function piAnchorSessionFile(record: RecordExecutionState): string | undefined {
+function piAnchorSessionFile(record: SubagentSession): string | undefined {
   const anchor = transcriptAnchorOf(record);
   return anchor !== undefined && anchor.engine === "pi" ? anchor.sessionFile : undefined;
 }
@@ -119,7 +119,7 @@ export function buildReopenSummaryPrompt(input: {
  * [池抽象降级 2026-09-13] 原 poolKey 字段已随 ResumeAnchor 协议范围退役删除——
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
-export function resumeAnchorOf(record: RecordExecutionState): ResumeAnchor {
+export function resumeAnchorOf(record: SubagentSession): ResumeAnchor {
   const anchor = transcriptAnchorOf(record);
   if (anchor !== undefined && anchor.engine === "zcode") {
     return {
@@ -173,38 +173,38 @@ export interface ContinuationDispatchInput {
 export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatRound 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
-  dispatchChatRound(record: RecordExecutionState, input: ContinuationDispatchInput): void;
+  dispatchChatRound(record: SubagentSession, input: ContinuationDispatchInput): void;
   /** 回合结束记录（settleRoundToIdle wrapper，D7 outcome 入参）。 */
-  finalizeRoundOutcome(record: RecordExecutionState, outcome: RoundSettlementOutcomeAlias): Promise<void>;
+  finalizeRoundOutcome(record: SubagentSession, outcome: SubagentRoundSettlementOutcome): Promise<void>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
-  notifyComplete(record: RecordExecutionState): void;
+  notifyComplete(record: SubagentSession): void;
   /** 失败通知直投（独立构造载荷——不经 toNotifyRecord 检查映射，正文不读 record.result）。 */
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
   killStaleChild(recordId: string): Promise<void>;
   /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
    *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
-  engineSupportsConversation(record: RecordExecutionState): boolean;
+  engineSupportsConversation(record: SubagentSession): boolean;
   /** D4 revive 格的宿主侧：revive 后的 record register + 迁移上报（entry 落盘）。 */
-  reviveClosedRecord(record: RecordExecutionState): void;
+  reviveClosedRecord(record: SubagentSession): void;
   /** [U4 / §3.2.3] reopen 降级原语接线（store.markReopened）：锚失效降级路径的同 id
    *  带历史重开——round 归零 + epoch+1 + stopReason=reopened + 新锚 binding 落盘。
    *  [W1/R1 方案 A] 宿主闭包经 transcriptAnchorOf 单点分派两引擎锚（pi = sessionFile /
    *  zcode = engineHandle.sessionRef）——两引擎对 true/false 语义同构。
    *  false = CAS 拒绝（record 非 idle——竞态收尾）或 binding 持久化失败，调用方按
    *  降级失败响亮上抛（D1a：原 zcode 静默降级分支已随闭包接线删除）。 */
-  reopenRecord(record: RecordExecutionState): boolean;
-  /** 回合开始簿记（store.markRoundStarted：status=running + result/stopReason 清除 +
+  reopenRecord(record: SubagentSession): boolean;
+  /** 回合开始簿记（store.startRound：status=running + result/stopReason 清除 +
    *  迁移上报 entry 落盘——[U2b 修复回合/D2] 收敛原 dispatchRoundAsync 三行现场写；
    *  [U6/D4] stopReason 清点随回合开始清点族扩字段）。 */
-  markRoundStarted(record: RecordExecutionState): void;
+  startRound(record: SubagentSession): void;
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
    */
-  rebuildWorktree(record: RecordExecutionState): Promise<WorktreeRebuildOutcome>;
+  rebuildWorktree(record: SubagentSession): Promise<WorktreeRebuildOutcome>;
   /**
    * [U5 / §3.2.5 形态②] apply 冲突的用户可见提示通道（appendEntry 落主 session，
    * 含 patch 备份路径）。
@@ -214,21 +214,18 @@ export interface ContinuationHost {
    * [subagent-message-steer] busy 目标的引擎插播预检（capabilities.steer 位 + 成员
    * 在场；路由解析失败 = false——fail-closed 回落排队形态）。
    */
-  chatSteerAvailable(record: RecordExecutionState): boolean;
+  chatSteerAvailable(record: SubagentSession): boolean;
   /**
    * [subagent-message-steer] 引擎插播投递（fire-and-forget：受理回执不等协议应答——
    * 写入级事实经 onOutcome 回流，true = 命令帧已写入子进程 stdin，false = 落空
    * 「承诺留守」）。异常在宿主侧吞错降级（best-effort，verdict/重放兑底）。
    */
   issueChatSteer(
-    record: RecordExecutionState,
+    record: SubagentSession,
     text: string,
     onOutcome: (issued: boolean) => void,
   ): void;
 }
-
-/** host 契约内的 outcome 形态（SubagentRoundSettlementOutcome，见顶部 import）。 */
-type RoundSettlementOutcomeAlias = SubagentRoundSettlementOutcome;
 
 /**
  * ConversationContinuation（每 record 一个实例；§3.4 全规格）。
@@ -236,7 +233,7 @@ type RoundSettlementOutcomeAlias = SubagentRoundSettlementOutcome;
 export class ConversationContinuation {
   /** 在途回合标识（单飞检查；undefined = 无在途回合。派发异步窗内为占位值）。
    *  形态 `${record.id}#r${roundSeq}`——回合身份分量是**派发序号**而非 roundNo：
-   *  round 只随回合结束记录 +1（markRoundIdle 写点③），「被取消回合迟到应答丢弃（无
+   *  round 只随回合结束记录 +1（settleRound 写点③），「被取消回合迟到应答丢弃（无
    *  簿记）→ 续聊新回合」的 roundNo 会与被取消回合相同（撞号致回合身份校验失效），
    *  序号单调递增无此面。 */
   private activeRunId: string | undefined;
@@ -259,7 +256,7 @@ export class ConversationContinuation {
   private pendingReopenSummary: string | undefined;
 
   constructor(
-    private readonly record: RecordExecutionState,
+    private readonly record: SubagentSession,
     private readonly host: ContinuationHost,
     /** [subagent-message-steer] 忙时受理的持久承诺队列（宿主注入；缺席 = busy
      *  回落 v13.1 D1 忙时拒绝——不静默丢）。生命周期与本实例同（跨重启冷查重建
@@ -268,7 +265,7 @@ export class ConversationContinuation {
   ) {}
 
   /** 当前绑定的 record（service 侧缓存刷新判定用——跨重启冷查重建新对象）。 */
-  get boundRecord(): RecordExecutionState {
+  get boundRecord(): SubagentSession {
     return this.record;
   }
 
@@ -540,7 +537,7 @@ export class ConversationContinuation {
     // 占位（正式 roundId 在派发段定稿）：单飞窗从本同步段开始。
     this.activeRunId = `${record.id}#dispatching`;
     // [§1.4 (c) 同族] 派发链同样断头保护：主干同步段 try/catch 之外的 await 段
-    //（worktree 重建 / markRoundStarted 前）抛错时不得升格为未处理拒绝。
+    //（worktree 重建 / startRound 前）抛错时不得升格为未处理拒绝。
     voidRoundFinalChain(
       this.dispatchRoundAsync(msgs, firstRound, freshSession, summaryPrefix, firstRoundSpec),
       "dispatchRoundAsync",
@@ -584,9 +581,9 @@ export class ConversationContinuation {
     // [回合轴在途门 / §4 补强] :472 的重建 await 是终态门（:460）之后唯一的挂起点：
     // 窗口内 cancel/close 抢先收尾时 record 已离 running，而回合开始原语的判据不能是
     // status（首回合出生即 running、reopen 后仍是 idle 也要允许回合开始——store 侧无法
-    // 单靠 status 判「已有在途回合」），继续走 markRoundStarted 会把已收尾的 record
+    // 单靠 status 判「已有在途回合」），继续走 startRound 会把已收尾的 record
     // 静默翻回 running：内存态与磁盘已落的 stopReason / `.state` 落定分叉。
-    // 此处同步复查（本行到 markRoundStarted 之间无 await，同 tick 内不可被抢占，
+    // 此处同步复查（本行到 startRound 之间无 await，同 tick 内不可被抢占，
     // 由结构本身保证）；处置与 :460 的终态门逐字同形。
     if (record.status !== "running") {
       this.clearActiveRound();
@@ -607,13 +604,13 @@ export class ConversationContinuation {
     const roundRunId = `${record.id}#r${this.roundSeq}`;
     this.activeRunId = roundRunId;
     this.activeController = controller;
-    // 回合开始簿记收敛（[U2b 修复回合/D2] store.markRoundStarted：status=running 重申 +
+    // 回合开始簿记收敛（[U2b 修复回合/D2] store.startRound：status=running 重申 +
     // 清上一回合 result——§5.4 isStreaming 公式要求 result undefined 才
     // 显示 streaming，不清则续轮流仍显示 waiting、spinner 无法恢复；迁移上报 entry
     // 落盘让 GUI 派生缓存失效、从 waiting 切回 spinner。U1 原语簿记为原三行现场写
     // 的超集，多出 notifyChange 刷新）。record 不在 store 内存的形态 = false 旁路
     // debug 留痕（生产链路 Continuation 绑定的 record 恒在册）。
-    this.host.markRoundStarted(record);
+    this.host.startRound(record);
     const concludeRound = (): void => {
       recordSignal.removeEventListener("abort", onRecordAbort);
     };
@@ -680,7 +677,7 @@ export class ConversationContinuation {
    *  dispatchRoundAsync 两处重复的内联构造归一为单点（两处载荷与字段检查逐字节等价
    *  ——提取自原内联 buildReopenSummaryPrompt 调用，零判据变化）。
    */
-  private reopenSummaryFor(record: RecordExecutionState): string {
+  private reopenSummaryFor(record: SubagentSession): string {
     return buildReopenSummaryPrompt({
       id: record.id,
       task: record.task,
@@ -731,7 +728,7 @@ export class ConversationContinuation {
       if (rebuild.kind === "degrade-reopen") {
         return { kind: "dispatch", freshSession: true, summaryPrefix: this.reopenSummaryFor(record), worktreeNotice: undefined };
       }
-      type MutableRecord = { -readonly [K in keyof RecordExecutionState]: RecordExecutionState[K] };
+      type MutableRecord = { -readonly [K in keyof SubagentSession]: SubagentSession[K] };
       (record as MutableRecord).worktreeHandle = rebuild.handle;
       if (rebuild.kind === "conflict") {
         const worktreeNotice =
@@ -784,7 +781,7 @@ export class ConversationContinuation {
       content: outcome.content,
       // [§3.3.3/§3.3.1 P6] 收尾边沿事实（停因原值/重试计数/接管三态/usage 快照/
       // 观察性事实）随回合落定落盘——「正常收尾」派生判据的事实输入；被接管回合的
-      // markRoundIdle handled 分支（stopReason 不写 + 结清 no_result + 通知接管
+      // settleRound handled 分支（stopReason 不写 + 结清 no_result + 通知接管
       // 分支）由此可达。
       ...settlementFactsOf(outcome),
     });
@@ -924,12 +921,12 @@ export class ConversationContinuation {
     }
     // 旧终态遗留位清除（对齐 resurrectClosed 桥接语义——closedReason 残留会让
     // notifyGate 门误拦本回合通知：parent-new/parent-fork/cancelled 在拦截集）。
-    // [U6/D4 回合开始清点族扩字段] stopReason 同步清（与 markRoundStartedImpl 同族——
+    // [U6/D4 回合开始清点族扩字段] stopReason 同步清（与 startRoundImpl 同族——
     // isOccupied 终态判据 `running && stopReason === undefined` 要求在途期停因为空，
     // 旧展示位「上一回合为什么停」在回合运行期间保留的行为随清点族退役）。
     // reopen 归宿：markReopened 写的 stopReason='reopened' 展示位随之退役——重开
     // 信息由 reopen 摘要注入 prompt 体感承载（buildReopenSummaryPrompt），不再依赖
-    // 展示位字段。settle 时由 markSettled/markRoundIdle 覆写新停因。
+    // 展示位字段。settle 时由 settleSession/settleRound 覆写新停因。
     record.closedReason = undefined;
     record.endedAt = undefined;
     record.stopReason = undefined;
