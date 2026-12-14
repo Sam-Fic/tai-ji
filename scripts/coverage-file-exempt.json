@@ -41,6 +41,14 @@
     {
       "file": "extensions/universal/provider-aggregation/src/quota-watch/cli/cli-main.ts",
       "reason": "守望 CLI 进程入口（esbuild 单文件构建产物的源码形态；模块顶层自执行 main()——vitest 加载即进入 stdin 帧读取与 process.exit，结构性不可单测）。轮询判定/协议 guard 等决策逻辑单源 protocol.ts/until-parse.ts（quota-watch-arm.test.ts 全测），进程行为由 e2e 探针族 run-cli.mjs / run-arm.mjs / run-detect.mjs 真进程承载"
+    },
+    {
+      "file": "packages/renderer/src/components/panel/workflow-viz/canvas2/WorkflowVizCanvas.vue",
+      "reason": "canvas2 渲染薄层（SVG 模板 + DOM 测量），几何/路由逻辑已抽 derive-canvas-edges/edge-geometry（有单测覆盖）；组件级行为由 B12/B19 真机探针与像素对比层验证，行级覆盖率对薄模板不构成有效信号"
+    },
+    {
+      "file": "packages/renderer/src/components/panel/workflow-viz/canvas2/WorkflowVizEdges.vue",
+      "reason": "同上：edge-geometry 纯路由函数已单测，本文件仅 SVG path 渲染与 DOM recompute 布景；真实渲染面由 B12/B19 覆盖"
     }
   ]
 }

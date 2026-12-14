@@ -103,7 +103,7 @@ describe("B′：staged/bundle 形态的 core 资产发现根", () => {
     // 两种布局的候选包目录之一，且批量工具固定执行体确在其中
     expect(root).toMatch(/workflows$/);
     expect(existsSync(join(root as string, "batch.js")), "batch.js 应在内置 workflows 根下").toBe(true);
-    expect(existsSync(join(root as string, "_shared", "batch-collect.cjs"))).toBe(true);
+    expect(existsSync(join(root as string, "review-fix-loop-utils.cjs"))).toBe(true);
   });
 
   it("builtinWorkflowsRoot：bundle 形态 → staged scope 下 pi-subagent-workflow/workflows（拷贝布局）", () => {
@@ -130,8 +130,8 @@ describe("B′：回退根下的**发现结果**（本批防复发的核心断�
     expect(names).toEqual(sourceExpected("workflows"));
     // 回归锚：批量入口的固定执行体必须在列
     expect(names).toContain("batch.js");
-    // 通用模板仍在列（batch 与 fan-out 共用收集内核，fan-out 保留可选 aggregate）
-    expect(names).toContain("fan-out.js");
+    // 收敛修复循环产物仍在列（B15 构建期切轨后的核心产物；fan-out 通用模板已随产物重建退役）
+    expect(names).toContain("review-fix-loop.js");
   });
 
   it("agents：发现结果与源目录集合逐文件一致（10 内置角色全部可选）", async () => {
