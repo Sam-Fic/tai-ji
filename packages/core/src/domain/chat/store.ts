@@ -637,7 +637,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         projectedBase: [],
         baseDirty: true,
         sortedOrdinals: [],
-        persistentIds: new Set(),
+        persistentIds: new Map(),
         projectedPending: [],
         pendingDirty: true,
         projectedNotices: new Map(),
@@ -966,7 +966,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     }
     for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
     // [E1 分层增量] 持久层键集/累积态随前插重建（冷路径全量，投影重算由脏位驱动）
-    for (const message of additions.values()) st.persistentIds.add(message.id)
+    for (const message of additions.values()) st.persistentIds.set(message.piEntryId ?? message.id, message.ordinal!)
     rebuildSortedOrdinals(st)
     st.baseDirty = true
     rescanDerivedToolState(st)
@@ -1169,7 +1169,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
     // [E1 分层增量] 持久层整体替换：键集索引 / 累积态全量重建（冷路径），投影重算由脏位驱动
-    st.persistentIds = new Set([...persistent.values()].map((message) => message.id))
+    st.persistentIds = new Map([...persistent].map(([ordinal, message]) => [message.piEntryId ?? message.id, ordinal]))
     rebuildSortedOrdinals(st)
     st.baseDirty = true
     applySnapshotPendingWithLocalBubbles(st, snapshot, persistent, instanceChanged)
@@ -1334,11 +1334,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     })
     // [W1/E12] diff 只写变化项：applyEntry copy-on-write 已保证未变消息保留原引用，
     // 引用相同即零写零克隆；只有真实变化的槽位才落 st.persistent（baseDirty 驱动投影
-    // 局部重算）。替代旧「全表 flatMap 累积态 + 全表克隆覆写」。
-    const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+    // 局部重算）。替代旧「全表 flatMap 累积态 + 全表克隆覆写」。旧条目定位走持久层 id
+    // 索引（persistentIds：diff 键 → ordinal）——不再每次确认建 O(N) 哈希（card-03/4）。
     const assignedOrdinals = new Set<number>()
     for (const message of derived) {
-      const old = previousByKey.get(message.piEntryId ?? message.id)
+      const oldOrdinal = st.persistentIds.get(message.piEntryId ?? message.id)
+      const old = oldOrdinal === undefined ? undefined : st.persistent.get(oldOrdinal)
       if (old !== undefined) {
         if (message !== old) {
           st.persistent.set(old.ordinal!, message.ordinal === old.ordinal ? message : { ...message, ordinal: old.ordinal })
@@ -1352,7 +1353,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
       const stored = { ...message, id: key ?? message.id, ordinal }
       st.persistent.set(ordinal, stored)
-      st.persistentIds.add(stored.id)
+      st.persistentIds.set(stored.piEntryId ?? stored.id, ordinal)
       insertOrdinalSorted(st, ordinal)
       st.baseDirty = true
       assignedOrdinals.add(ordinal)
@@ -1425,7 +1426,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       }
       st.persistent.set(ordinal, promoted)
       // [E1] 持久层键集新增：索引/身份集同步 + 投影标脏
-      st.persistentIds.add(promoted.id)
+      st.persistentIds.set(promoted.piEntryId ?? promoted.id, ordinal)
       insertOrdinalSorted(st, ordinal)
       st.baseDirty = true
     }

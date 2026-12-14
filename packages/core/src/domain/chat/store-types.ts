@@ -91,8 +91,12 @@ export interface SessionFoldState {
   baseDirty: boolean
   /** 持久层 ordinal 升序索引（与 st.persistent 键集同步；确认新增增量插入，快照全量重建）。 */
   sortedOrdinals: number[]
-  /** 持久层消息 id 集（applyConfirmedEntry 的 diff 写判定基线，替代全表扫）。 */
-  persistentIds: Set<string>
+  /** 持久层 id 索引：diff 键（`piEntryId ?? id`，与确认路径 diff 段的键同构）→ ordinal。
+   *  applyConfirmedEntry 的 diff 写判定基线——旧条目 O(1) 定位，替代每次确认建 O(N) 哈希；
+   *  键集与 st.persistent 一一对应（写点：快照整体替换全量重建 / prepend 增量 / 确认新增 /
+   *  正文提升）。按消息 id 判「是否已持久化」的消费方（pending 气泡守卫）仍用局部 id 集，
+   *  不再读本索引（键不是裸 id）。 */
+  persistentIds: Map<string, number>
   /** 待确认层投影（masked 过滤后）：仅 pendingDirty 时重算。 */
   projectedPending: Message[]
   /** 待确认层脏位：st.pending / localUser.masked 任一写点置位。 */
