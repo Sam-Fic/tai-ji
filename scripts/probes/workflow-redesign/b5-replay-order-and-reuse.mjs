@@ -31,7 +31,44 @@ async function replayOrderGate() {
   const paGate = deferred()
   const pbGate = deferred()
   const tailGate = deferred()
-  const fake = makeFakePorts({
+  const fake = makeOrderGatePorts({ paGate, pbGate, tailGate })
+  const engine = new Workflow2Engine(fake.ports)
+  const scriptPath = writeWorkflowScript(rig.projectDir, 'b5-order', `
+log("round-start");
+const order = [];
+const p0 = agent({ prompt: "branch a", name: "pa" }).then((r) => { order.push("pa"); return r; });
+const p1 = agent({ prompt: "branch b", name: "pb" }).then((r) => { order.push("pb"); return r; });
+const pair = await Promise.all([p0, p1]);
+log("resolve-order:" + order.join(","));
+log("frontier");
+const tail = await agent({ prompt: "tail", name: "tail" });
+return { order, tail: tail.value };
+`)
+  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const jp = journalPathOf(rig, run.runId)
+  fact('order-runId', run.runId)
+
+  // 首跑：pb 先落定（step1 先于 step0）
+  await runFirstOrderRound(jp, reduce, { paGate, pbGate })
+
+  // journal 落定序证据：step.settled(1) 先于 step.settled(0)
+  const events = readEvents(jp) ?? []
+  const settleSeq = events.filter((e) => e.type === 'step.settled').map((e) => e.stepIndex)
+  obs('b5_historical_settle_order_1_first', JSON.stringify(settleSeq) === JSON.stringify([1, 0]), JSON.stringify(settleSeq))
+
+  // 中断（tail 在途）→ 续跑：回放集 [1,0] 按历史落定序释放；tail（未落定断点）重派
+  const settled = await interruptResumeWithOrderTail(engine, rig, jp, run.runId, tailGate, fake, reduce)
+  // 已落定步骤零重派：pa/pb 全程恰一次派发（中断前）；tail 断点重派恰多一次
+  assertOrderDispatchCounts(fake)
+  // 回放值保真（缓存释放序尾值）
+  obs('b5_replay_values_faithful', settled?.settlement?.result?.tail === 'ok:tail', JSON.stringify(settled?.settlement?.result))
+  fact('b5-dispatch-log', JSON.stringify(fake.dispatchLog))
+  rig.cleanup()
+}
+
+/** 顺序闸台架 fake 端口：pa/pb/tail 三个闸门控制的成员派发（abort 信封化同契约）。 */
+function makeOrderGatePorts({ paGate, pbGate, tailGate }) {
+  return makeFakePorts({
     behaviors: {
       pa: async (call) => {
         if (call.signal?.aborted) return { ok: false, error: { code: 'aborted', message: 'sig' }, durationMs: 1 }
@@ -50,23 +87,10 @@ async function replayOrderGate() {
       },
     },
   })
-  const engine = new Workflow2Engine(fake.ports)
-  const scriptPath = writeWorkflowScript(rig.projectDir, 'b5-order', `
-log("round-start");
-const order = [];
-const p0 = agent({ prompt: "branch a", name: "pa" }).then((r) => { order.push("pa"); return r; });
-const p1 = agent({ prompt: "branch b", name: "pb" }).then((r) => { order.push("pb"); return r; });
-const pair = await Promise.all([p0, p1]);
-log("resolve-order:" + order.join(","));
-log("frontier");
-const tail = await agent({ prompt: "tail", name: "tail" });
-return { order, tail: tail.value };
-`)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
-  fact('order-runId', run.runId)
+}
 
-  // 首跑：pb 先落定（step1 先于 step0）
+/** 首跑段：双分支 running → pb 先落定 → pa 后落定 → resolve 序断言 → tail 启动。 */
+async function runFirstOrderRound(jp, reduce, { paGate, pbGate }) {
   const bothStarted = await waitForView(jp, reduce, (v) => v.steps.get(0)?.status === 'running' && v.steps.get(1)?.status === 'running', 30000)
   if (!bothStarted) throw new Error('two branches never started')
   pbGate.resolve('r1')
@@ -76,34 +100,30 @@ return { order, tail: tail.value };
   obs('b5_first_round_order', String(frontier?.message) === 'resolve-order:pb,pa', frontier?.message)
   const tailStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 2, 30000)
   if (!tailStarted) throw new Error('tail step never started')
+}
 
-  // journal 落定序证据：step.settled(1) 先于 step.settled(0)
-  const events = readEvents(jp) ?? []
-  const settleSeq = events.filter((e) => e.type === 'step.settled').map((e) => e.stepIndex)
-  obs('b5_historical_settle_order_1_first', JSON.stringify(settleSeq) === JSON.stringify([1, 0]), JSON.stringify(settleSeq))
-
-  // 中断（tail 在途）→ 续跑：回放集 [1,0] 按历史落定序释放；tail（未落定断点）重派
-  await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'b5 probe interrupt')
+/** 中断 → 续跑段：interrupted 断言 + resume + tail 释放后终局；返回终局视图。 */
+async function interruptResumeWithOrderTail(engine, rig, jp, runId, tailGate, fake, reduce) {
+  await engine.interruptRun(rig.rootSessionId, runId, 'shutdown', 'b5 probe interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b5_interrupted_with_two_settled', interrupted?.lifecycle === 'interrupted' && interrupted?.steps.get(0)?.status === 'done' && interrupted?.steps.get(1)?.status === 'done', interrupted?.lifecycle)
-  const dispatchBefore = fake.dispatchLog.filter((d) => d.name === 'pa' || d.name === 'pb').length
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId })
+  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId })
   const settledPromise = waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   tailGate.resolve(undefined)
   const settled = await settledPromise
   obs('b5_resumed_done', settled?.outcome === 'done', `${settled?.lifecycle}/${settled?.outcome}`)
   // 续跑脚本观测的 resolve 序 = 历史落定序（释放不错位）：run.done 的 result.order
   obs('B5_replay_release_order_preserved', JSON.stringify(settled?.settlement?.result?.order) === JSON.stringify(['pb', 'pa']), JSON.stringify(settled?.settlement?.result?.order))
-  // 已落定步骤零重派：pa/pb 全程恰一次派发（中断前）；tail 断点重派恰多一次
+  return settled
+}
+
+/** 派发计数断言：已落定步骤零重派（pa/pb 恰 1 次）、tail 断点重派恰 2 次。 */
+function assertOrderDispatchCounts(fake) {
   const paDispatches = fake.dispatchLog.filter((d) => d.name === 'pa').length
   const pbDispatches = fake.dispatchLog.filter((d) => d.name === 'pb').length
   const tailDispatches = fake.dispatchLog.filter((d) => d.name === 'tail').length
   obs('b5_zero_redispatch_settled', paDispatches === 1 && pbDispatches === 1, `pa=${paDispatches},pb=${pbDispatches}`)
   obs('b5_tail_frontier_redispatched', tailDispatches === 2, tailDispatches)
-  // 回放值保真（缓存释放序尾值）
-  obs('b5_replay_values_faithful', settled?.settlement?.result?.tail === 'ok:tail', JSON.stringify(settled?.settlement?.result))
-  fact('b5-dispatch-log', JSON.stringify(fake.dispatchLog))
-  rig.cleanup()
 }
 
 // ── ② inputHash 漂移 fail-fast ─────────────────────────────────────────────────
@@ -179,6 +199,13 @@ return {
   const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, run.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
+  assertReuseOutcome(settled, fake)
+  assertReuseJournalEvents(jp)
+  rig.cleanup()
+}
+
+/** reuse 终局断言：诚实结算 + in-flight 拒绝 + 零派发 + memberRecordId 透传。 */
+function assertReuseOutcome(settled, fake) {
   // 被拒并发步是真实步骤失败：2 done + 1 failed → partially_succeeded（诚实结算）
   obs('b5_reuse_run_partially_succeeded', settled?.outcome === 'partially_succeeded', `${settled?.lifecycle}/${settled?.outcome}`)
   const result = settled?.settlement?.result
@@ -189,13 +216,15 @@ return {
   obs('b5_clash_zero_dispatch', workerDispatches === 2, workerDispatches)
   // 步骤结束后复用续写：third 与 first 同一成员身份（memberRecordId 透传）
   obs('B5_reuse_revive_same_member', result?.first === 'member-worker-fixed' && result?.third === 'member-worker-fixed', `${result?.first}/${result?.third}`)
-  // 信封 → step.settled 事件透传链
+}
+
+/** 信封 → step.settled 事件透传链：成员身份落 journal、clash 落 failed 信封。 */
+function assertReuseJournalEvents(jp) {
   const events = readEvents(jp) ?? []
   const settledWithMember = events.filter((e) => e.type === 'step.settled' && e.memberRecordId === 'member-worker-fixed')
   obs('b5_member_record_id_in_journal', settledWithMember.length === 2, settledWithMember.length)
   const clashEnvelope = events.find((e) => e.type === 'step.settled' && String(e.error ?? '').includes('member_in_flight'))
   obs('b5_clash_settled_failed_envelope', clashEnvelope !== undefined && clashEnvelope.outcome === 'failed', `${clashEnvelope?.outcome}/${String(clashEnvelope?.error ?? '').slice(0, 60)}`)
-  rig.cleanup()
 }
 
 // ── 主编排 ───────────────────────────────────────────────────────────────────────

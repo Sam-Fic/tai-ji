@@ -46,17 +46,7 @@ export function reduce(events: readonly WorkflowRunEvent[]): WorkflowRun {
 export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEvent): WorkflowRun {
 	const lifecycle = prev === undefined ? "init" : stateOf(prev);
 	const nextLifecycle = transitionLifecycle(lifecycle, event);
-
-	// seq 严格 +1 校验（首帧 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
-	// 对一切消费路径（内存事件注入 / 测试）兜底同一不变量。
-	if (prev !== undefined && event.seq !== prev.seq + 1) {
-		throw new JournalCorruptedError(
-			`seq gap: expected ${prev.seq + 1}, got ${event.seq} (type=${event.type})`,
-		);
-	}
-	if (prev === undefined && event.seq !== 1) {
-		throw new JournalCorruptedError(`first frame seq must be 1, got ${event.seq}`);
-	}
+	assertSeqContinuity(prev, event);
 
 	const run: WorkflowRun =
 		prev === undefined
@@ -74,28 +64,51 @@ export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEven
 			return applyStepSettled(run, event);
 		case "run.logged":
 			return applyRunLogged(run, event);
-		case "model.overridden":
+		default:
+			// 其余全部是 run 级状态事件（model/中断/续跑/终局）；非法 type 已被
+			// transitionLifecycle 在上方拒止，不会落入此分支。
+			return applyRunStateEvent(run, event);
+	}
+}
+
+/** seq 严格 +1 校验（首帧 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
+ * 对一切消费路径（内存事件注入 / 测试）兜底同一不变量。 */
+function assertSeqContinuity(prev: WorkflowRun | undefined, event: WorkflowRunEvent): void {
+	if (prev !== undefined && event.seq !== prev.seq + 1) {
+		throw new JournalCorruptedError(`seq gap: expected ${prev.seq + 1}, got ${event.seq} (type=${event.type})`);
+	}
+	if (prev === undefined && event.seq !== 1) {
+		throw new JournalCorruptedError(`first frame seq must be 1, got ${event.seq}`);
+	}
+}
+
+/** run 级状态事件折叠（model/中断/续跑/终局；执行流事件归各自的 apply*）。 */
+function applyRunStateEvent(run: WorkflowRun, event: WorkflowRunEvent): WorkflowRun {
+	switch (event.type) {
+		case "model.overridden": {
 			run.modelOverride = {
 				provider: event.provider,
 				modelId: event.modelId,
 				...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
 			};
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
-		case "run.interrupted":
+			break;
+		}
+		case "run.interrupted": {
 			run.interruptCause = event.cause;
 			run.interruptReason = event.reason;
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
+			break;
+		}
 		case "run.resumed":
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
+			break;
 		case "run.settled":
 			return applyRunSettled(run, event);
+		default:
+			// 不可达：执行流事件走各自的 apply*，非法转移已被 transitionLifecycle 拒止。
+			throw new JournalCorruptedError(`unsupported run-state event: ${event.type}`);
 	}
+	run.seq = event.seq;
+	run.lastEventTs = event.ts;
+	return run;
 }
 
 /** 折叠视图的当前状态（持久态；折叠产物的 lifecycle 即状态机态）。 */
@@ -299,23 +312,26 @@ function applyRunSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { ty
 	return run;
 }
 
+/** 可选数值字段合并（双侧均缺省 → undefined；任一在场 → 求和，缺席侧按零）。 */
+function mergedAmount(total: number | undefined, add: number | undefined): number | undefined {
+	if (total === undefined && add === undefined) return undefined;
+	return (total ?? 0) + (add ?? 0);
+}
+
 /** 用量累加（usage 缺席按零处理；totalTokens = input + output）。 */
 function addUsage(total: UsageSummary, usage: UsageSummary | undefined): UsageSummary {
 	if (usage === undefined) return total;
 	const input = total.input + (usage.input ?? 0);
 	const output = total.output + (usage.output ?? 0);
+	const cacheRead = mergedAmount(total.cacheRead, usage.cacheRead);
+	const cacheWrite = mergedAmount(total.cacheWrite, usage.cacheWrite);
+	const cost = mergedAmount(total.cost, usage.cost);
 	return {
 		input,
 		output,
 		totalTokens: input + output,
-		...(usage.cacheRead !== undefined || total.cacheRead !== undefined
-			? { cacheRead: (total.cacheRead ?? 0) + (usage.cacheRead ?? 0) }
-			: {}),
-		...(usage.cacheWrite !== undefined || total.cacheWrite !== undefined
-			? { cacheWrite: (total.cacheWrite ?? 0) + (usage.cacheWrite ?? 0) }
-			: {}),
-		...(usage.cost !== undefined || total.cost !== undefined
-			? { cost: (total.cost ?? 0) + (usage.cost ?? 0) }
-			: {}),
+		...(cacheRead !== undefined ? { cacheRead } : {}),
+		...(cacheWrite !== undefined ? { cacheWrite } : {}),
+		...(cost !== undefined ? { cost } : {}),
 	};
 }

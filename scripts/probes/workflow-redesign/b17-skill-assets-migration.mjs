@@ -129,15 +129,16 @@ function topLevelKeys(objSrc) {
   for (let i = 0; i < objSrc.length; i++) {
     const ch = objSrc[i];
     if (inStr !== null) {
-      if (ch === "\\") { i++; prev = ""; continue; }
-      if (ch === inStr) inStr = null;
-      prev = ch;
+      const s = advanceInString(ch, inStr, prev);
+      i += s.skip;
+      prev = s.prev;
+      inStr = s.inStr;
       continue;
     }
-    if (ch === "\"" || ch === "'" || ch === "`") { inStr = ch; prev = ch; continue; }
-    if (ch === "{" || ch === "(" || ch === "[") { depth += 1; prev = ch; continue; }
-    if (ch === "}" || ch === ")" || ch === "]") { depth -= 1; prev = ch; continue; }
-    if (/[A-Za-z_$]/.test(ch) && depth === 1 && (prev === "{" || prev === ",")) {
+    if (isQuote(ch)) { inStr = ch; prev = ch; continue; }
+    const d = depthDelta(ch);
+    if (d !== 0) { depth += d; prev = ch; continue; }
+    if (isTopLevelKeyStart(ch, depth, prev)) {
       const m = /^[A-Za-z_$][\w$]*\s*:/.exec(objSrc.slice(i));
       if (m !== null) keys.add(m[0].split(":")[0].trim());
     }
@@ -146,24 +147,35 @@ function topLevelKeys(objSrc) {
   return keys;
 }
 
+function isQuote(ch) {
+  return ch === "\"" || ch === "'" || ch === "`";
+}
+
+/** 括号深度增量：开括号 +1 / 闭括号 -1 / 其余 0。 */
+function depthDelta(ch) {
+  if (ch === "{" || ch === "(" || ch === "[") return 1;
+  if (ch === "}" || ch === ")" || ch === "]") return -1;
+  return 0;
+}
+
+/** 顶层 key 起始：标识符首字符 + 恰在对象顶层 + 前一非空白字符是 { 或 ,。 */
+function isTopLevelKeyStart(ch, depth, prev) {
+  return /[A-Za-z_$]/.test(ch) && depth === 1 && (prev === "{" || prev === ",");
+}
+
+/** 字符串态单步：转义跳下一字符（prev 清空）；闭引号出串态；其余保持串态。 */
+function advanceInString(ch, inStr, prev) {
+  if (ch === "\\") return { skip: 1, prev: "", inStr };
+  if (ch === inStr) return { skip: 0, prev: ch, inStr: null };
+  return { skip: 0, prev: ch, inStr };
+}
+
 // ── ① design-code-sync-loop.js ─────────────────────────────────────────────
 
 async function checkDesignCodeSyncLoop() {
   const src = readFileSync(DCS_PI, "utf8");
-  obs("① pi 入口在盘（~/.pi/agent/workflows symlink）", existsSync(DCS_PI), DCS_PI);
-  let sameEntity = false;
-  try {
-    sameEntity = realpathSync(DCS_PI) === realpathSync(DCS_ENTITY) && statSync(DCS_ENTITY).isFile();
-  } catch { /* 实体不可达 */ }
-  obs("① zsw-skills 实体源与 pi 入口同文件（迁移覆盖实体）", sameEntity, `${DCS_PI} -> ${DCS_ENTITY}`);
-
-  obs("① 零旧对象形态（description: 字段调用）", !src.includes("description: desc") && !/agent\(\{[^}]*description:/s.test(src), "零 agent({…description:…}) 残留");
-  obs("① 调用块顶层零 description 字段（name: desc 在场）", agentCallBlocks(src).every((b) => !topLevelKeys(b).has("description") && topLevelKeys(b).has("name")), `blocks=${agentCallBlocks(src).length}`);
-  obs("① name 字段对齐（name: desc）", src.includes("name: desc"), "desc 直取 name 原文");
-  const okBranch = src.includes("raw.ok !== true");
-  const errMap = src.includes("raw.error.code") && src.includes("raw.error.message");
-  const valueReturn = src.includes("return raw.value");
-  obs("① 恒信封解包（ok 分支 + error.code/message 映射 + 成功返回 raw.value）", okBranch && errMap && valueReturn, `okBranch=${okBranch} errMap=${errMap} valueReturn=${valueReturn}`);
+  assertDcsOnDisk();
+  assertDcsStaticShape(src);
 
   // 沙箱求值：切片全部 SCHEMA_* 定义 + SCHEMA_BY_KEY + wfAgent，mock agent 端口走解包往返。
   const schemaConsts = sliceAllSchemaConsts(src);
@@ -172,8 +184,35 @@ async function checkDesignCodeSyncLoop() {
   const slicesOk = schemaConsts.length > 0 && schemaBlock !== null && wfAgentBlock !== null;
   obs("① wfAgent/SCHEMA_* 定义可切片（形态完整）", slicesOk, `consts=${schemaConsts.length}B byKey=${schemaBlock?.length ?? 0}B wfAgent=${wfAgentBlock?.length ?? 0}B`);
   if (!slicesOk) return;
-  const schemaAndAgent = `${schemaConsts}\n${schemaBlock}\n${wfAgentBlock}`;
+  const { runRoundtrip, expectedSchema } = buildDcsRoundtripRunner(schemaConsts, schemaBlock, wfAgentBlock);
+  await assertDcsHappyRoundtrip(runRoundtrip, expectedSchema);
+  await assertDcsFailureRoundtrip(runRoundtrip);
+}
 
+/** ① 入口在盘 + zsw-skills 实体源与 pi 入口同文件（迁移覆盖实体）。 */
+function assertDcsOnDisk() {
+  obs("① pi 入口在盘（~/.pi/agent/workflows symlink）", existsSync(DCS_PI), DCS_PI);
+  let sameEntity = false;
+  try {
+    sameEntity = realpathSync(DCS_PI) === realpathSync(DCS_ENTITY) && statSync(DCS_ENTITY).isFile();
+  } catch { /* 实体不可达 */ }
+  obs("① zsw-skills 实体源与 pi 入口同文件（迁移覆盖实体）", sameEntity, `${DCS_PI} -> ${DCS_ENTITY}`);
+}
+
+/** ① 静态形态：零旧对象形态 / 调用块顶层 key / name 对齐 / 恒信封解包三件套。 */
+function assertDcsStaticShape(src) {
+  obs("① 零旧对象形态（description: 字段调用）", !src.includes("description: desc") && !/agent\(\{[^}]*description:/s.test(src), "零 agent({…description:…}) 残留");
+  obs("① 调用块顶层零 description 字段（name: desc 在场）", agentCallBlocks(src).every((b) => !topLevelKeys(b).has("description") && topLevelKeys(b).has("name")), `blocks=${agentCallBlocks(src).length}`);
+  obs("① name 字段对齐（name: desc）", src.includes("name: desc"), "desc 直取 name 原文");
+  const okBranch = src.includes("raw.ok !== true");
+  const errMap = src.includes("raw.error.code") && src.includes("raw.error.message");
+  const valueReturn = src.includes("return raw.value");
+  obs("① 恒信封解包（ok 分支 + error.code/message 映射 + 成功返回 raw.value）", okBranch && errMap && valueReturn, `okBranch=${okBranch} errMap=${errMap} valueReturn=${valueReturn}`);
+}
+
+/** 切片组装 + expectedSchema 求值 + runRoundtrip（8 宿主注入物实参注入跑 ask 往返）。 */
+function buildDcsRoundtripRunner(schemaConsts, schemaBlock, wfAgentBlock) {
+  const schemaAndAgent = `${schemaConsts}\n${schemaBlock}\n${wfAgentBlock}`;
   const expectedSchema = (() => {
     try {
       return vm.runInNewContext(`${schemaConsts}\n${schemaBlock}\nSCHEMA_BY_KEY.FixOutcome`, Object.create(null), { timeout: 500 });
@@ -193,7 +232,11 @@ async function checkDesignCodeSyncLoop() {
     );
     return { value, calls: ctx.calls };
   };
+  return { runRoundtrip, expectedSchema };
+}
 
+/** ① 成功往返：raw.value 解包 + 新 API 调用形态（name/persona 前置/schema 命中）；异常计失败断言。 */
+async function assertDcsHappyRoundtrip(runRoundtrip, expectedSchema) {
   const outcomeValue = { fixed: ["a.ts"], summary: "done" };
   const okEnv = { ok: true, value: outcomeValue, rawText: "raw", durationMs: 1 };
   try {
@@ -208,7 +251,10 @@ async function checkDesignCodeSyncLoop() {
     obs("① 成功往返解包 raw.value（信封不冒充业务对象）", false, e instanceof Error ? e.message : String(e));
     obs("① 调用形态 = 新 API（name=desc、persona 前置 prompt、schema 登记表命中）", false, "未达（成功往返抛错）");
   }
+}
 
+/** ① 失败往返：失败信封上抛可操作错误（code: message）；未上抛计失败断言。 */
+async function assertDcsFailureRoundtrip(runRoundtrip) {
   const failEnv = { ok: false, error: { code: "schema_deterministic", message: "member finished without structured output" }, durationMs: 2 };
   try {
     await runRoundtrip([failEnv]);
@@ -247,23 +293,41 @@ function checkExecuteFullWorkflow() {
 // ── ③ 两夹具沙箱实跑 + journal 读侧静态断言 ────────────────────────────────
 
 async function checkFixtures() {
-  // 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）
   // 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）；
   // 夹具调用块顶层 key 检查：零 description（旧 API 字段）/ cwd / timeoutMs，name 在场
   // —— schema 内层 JSON-Schema 字段的 description 不在顶层，不误伤。
-  const callOptsOk = (src) => {
-    const blocks = agentCallBlocks(src);
-    return blocks.length > 0 && blocks.every((b) => {
-      const keys = topLevelKeys(b);
-      return keys.has("name") && !keys.has("description") && !keys.has("cwd") && !keys.has("timeoutMs");
-    });
-  };
-  const sandboxHosts = (args, agent) => [args, {}, agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH];
   // fanout-canary：Promise.all fan-out + 恒信封解包 + 失败即 throw。
+  await assertFanoutCanary();
+  // fanout-partial：allSettled 吸收 + 恒信封（失败成员以 rejected 形态呈现，不冒充业务对象）。
+  await assertFanoutPartial();
+}
+
+/** 夹具调用块顶层 key 检查：至少一块且每块 name 在场、零 description/cwd/timeoutMs。 */
+function callOptsOk(src) {
+  const blocks = agentCallBlocks(src);
+  return blocks.length > 0 && blocks.every((b) => {
+    const keys = topLevelKeys(b);
+    return keys.has("name") && !keys.has("description") && !keys.has("cwd") && !keys.has("timeoutMs");
+  });
+}
+
+/** 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）。 */
+function sandboxHosts(args, agent) {
+  return [args, {}, agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH];
+}
+
+/** fanout-canary：静态形态 + 沙箱全成功实跑 + 成员失败即 throw。 */
+async function assertFanoutCanary() {
   const canarySrc = readFileSync(CANARY, "utf8");
   obs("③ fanout-canary 零 parallel()/description:（调用字段）", !canarySrc.includes("parallel(") && callOptsOk(canarySrc), `blocks=${agentCallBlocks(canarySrc).length}`);
   obs("③ fanout-canary 新 API 形态（Promise.all + name + 信封解包）", canarySrc.includes("Promise.all(") && canarySrc.includes('name: "canary-" + i') && canarySrc.includes("raw.ok !== true") && canarySrc.includes("raw.value"), "成功取 value，失败 throw");
   const canaryEnv = (i) => ({ ok: true, value: { summary: `FANOUT_MEMBER_STEP_${i}_CANARY` }, rawText: "x", durationMs: 1 });
+  await assertCanaryHappyRun(canarySrc, canaryEnv);
+  await assertCanaryFailureThrows(canarySrc, canaryEnv);
+}
+
+/** fanout-canary 全成功实跑：解包 value + name/schema 调用形态；异常计失败断言。 */
+async function assertCanaryHappyRun(canarySrc, canaryEnv) {
   try {
     const mock = makeMockAgent([canaryEnv(0), canaryEnv(1)]);
     const run = compileHostBody(canarySrc);
@@ -274,6 +338,10 @@ async function checkFixtures() {
   } catch (e) {
     obs("③ fanout-canary 沙箱实跑全成功（解包 value + name/schema 调用形态）", false, e instanceof Error ? e.message : String(e));
   }
+}
+
+/** fanout-canary 失败成员：canary 全成功预期不吞失败（失败信封必须上抛）。 */
+async function assertCanaryFailureThrows(canarySrc, canaryEnv) {
   try {
     const mock = makeMockAgent([canaryEnv(0), { ok: false, error: { code: "schema_deterministic", message: "no structured output" }, durationMs: 1 }]);
     const run = compileHostBody(canarySrc);
@@ -283,11 +351,19 @@ async function checkFixtures() {
     const msg = e instanceof Error ? e.message : String(e);
     obs("③ fanout-canary 成员失败即 throw（canary 全成功预期不吞失败）", msg.includes("fanout-canary member") && msg.includes("schema_deterministic"), msg);
   }
+}
 
-  // fanout-partial：allSettled 吸收 + 恒信封（失败成员以 rejected 形态呈现，不冒充业务对象）。
+/** fanout-partial：静态形态 + allSettled 沙箱实跑（fulfilled/rejected 形态 + per-call model）。 */
+async function assertFanoutPartial() {
   const partialSrc = readFileSync(PARTIAL, "utf8");
   obs("③ fanout-partial 零 parallel()/description:（调用字段）", !partialSrc.includes("parallel(") && callOptsOk(partialSrc), `blocks=${agentCallBlocks(partialSrc).length}`);
   obs("③ fanout-partial 新 API 形态（allSettled + name + 信封解包）", partialSrc.includes("Promise.allSettled(") && partialSrc.includes('name: "partial-" + i') && partialSrc.includes("raw.ok !== true"), "失败成员 reason = code: message");
+  await assertFanoutPartialSandboxRun();
+}
+
+/** fanout-partial 沙箱实跑：成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留。 */
+async function assertFanoutPartialSandboxRun() {
+  const partialSrc = readFileSync(PARTIAL, "utf8");
   try {
     const mock = makeMockAgent([
       { ok: true, value: { summary: "PARTIAL_MEMBER_OK_CANARY" }, rawText: "x", durationMs: 1 },
@@ -295,15 +371,21 @@ async function checkFixtures() {
     ]);
     const run = compileHostBody(partialSrc);
     const out = await run(...sandboxHosts({ tasks: ["a", "b"], models: ["mockllm/mock-sub-a", "mockllm/mock-sub-b"] }, mock.agent));
-    const s0 = out?.settled?.[0];
-    const s1 = out?.settled?.[1];
-    const ok0 = s0?.status === "fulfilled" && s0?.summary === "PARTIAL_MEMBER_OK_CANARY";
-    const ok1 = s1?.status === "rejected" && String(s1?.reason).includes("provider.protocol_unsupported") && String(s1?.reason).includes("queue exhausted 404");
+    const memberOk = partialSettledShapeOk(out);
     const modelOk = mock.calls[0]?.model === "mockllm/mock-sub-a" && mock.calls[1]?.model === "mockllm/mock-sub-b";
-    obs("③ fanout-partial 沙箱实跑（成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留）", ok0 && ok1 && modelOk, `settled=${JSON.stringify(out?.settled)}`);
+    obs("③ fanout-partial 沙箱实跑（成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留）", memberOk && modelOk, `settled=${JSON.stringify(out?.settled)}`);
   } catch (e) {
     obs("③ fanout-partial 沙箱实跑（成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留）", false, e instanceof Error ? e.message : String(e));
   }
+}
+
+/** settled 两成员形态：s0 fulfilled + OK canary；s1 rejected + code/message 双锚。 */
+function partialSettledShapeOk(out) {
+  const s0 = out?.settled?.[0];
+  const s1 = out?.settled?.[1];
+  const ok0 = s0?.status === "fulfilled" && s0?.summary === "PARTIAL_MEMBER_OK_CANARY";
+  const ok1 = s1?.status === "rejected" && String(s1?.reason).includes("provider.protocol_unsupported") && String(s1?.reason).includes("queue exhausted 404");
+  return ok0 && ok1;
 }
 
 /** journal 读侧静态断言：.record.jsonl 仅以排除过滤形态出现；新词表锚点在场；语法可编译。 */
@@ -354,6 +436,13 @@ function runVerifyScenario(scenario, artifactsRoot) {
 async function checkRealDevice() {
   const artifactsRoot = mkdtempSync(join(tmpdir(), "b17-artifacts-"));
   fact("④ artifacts 根", artifactsRoot);
+  const failedScenarios = await runAllScenarios(artifactsRoot);
+  await assertMockLlmProbe();
+  return failedScenarios;
+}
+
+/** runner 场景逐个跑（verdict/exit + 失败归因 + journal 附件证据）；返回失败剧本名单。 */
+async function runAllScenarios(artifactsRoot) {
   const failedScenarios = [];
   for (const scenario of RUNNER_SCENARIOS) {
     const name = scenario.split("/").pop();
@@ -368,26 +457,32 @@ async function checkRealDevice() {
     // 证据含新 journal：canary 两剧本（dispatch/partial）的证据树内存在 workflow-journal*.txt
     // 附件（附件落 runDir = artifactsDir/<runId>/<scenario>/，递归找；notify/cold-fold 以
     // run.settled 事件断言，无该附件形态）。
-    const journalEvidence = (() => {
-      const hits = [];
-      const walk = (dir, depth) => {
-        if (depth > 4) return;
-        let entries = [];
-        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-        for (const e of entries) {
-          const full = join(dir, e.name);
-          if (e.isDirectory()) walk(full, depth + 1);
-          else if (e.name.startsWith("workflow-journal")) hits.push(full);
-        }
-      };
-      walk(artifactsDir, 0);
-      return hits;
-    })();
+    const journalEvidence = findJournalEvidence(artifactsDir);
     const needsJournalEvidence = scenario.includes("p0-subagent-workflow-dispatch") || scenario.includes("p0-workflow-partial-and-notify-edge");
     obs(`④ ${name} 证据含新 journal 附件`, !needsJournalEvidence || journalEvidence.length > 0, journalEvidence.join(",") || "(无附件)（该剧本不以 journal 附件为证据面）");
   }
+  return failedScenarios;
+}
 
-  // mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新 journal。
+/** 证据树内递归找 workflow-journal* 附件（深度 ≤4）。 */
+function findJournalEvidence(artifactsDir) {
+  const hits = [];
+  const walk = (dir, depth) => {
+    if (depth > 4) return;
+    let entries = [];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (e.name.startsWith("workflow-journal")) hits.push(full);
+    }
+  };
+  walk(artifactsDir, 0);
+  return hits;
+}
+
+/** mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新 journal + canary。 */
+async function assertMockLlmProbe() {
   const res = spawnSync(process.execPath, [JOURNAL_FILES[4], "--repo", repo, "--timeout-ms", "150000"], {
     cwd: repo,
     encoding: "utf8",
@@ -410,7 +505,6 @@ async function checkRealDevice() {
     try { return readFileSync(join(probeJson.evidenceDir, f), "utf8").includes("FANOUT_MEMBER_STEP_0_CANARY"); } catch { return false; }
   });
   obs("④ mock 探针证据含新 journal（workflow-journal 附件 + canary 在场）", probeJournal.length > 0 && journalHasCanary, probeJournal.join(",") || "(无附件)");
-  return failedScenarios;
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────

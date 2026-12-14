@@ -109,6 +109,9 @@ function nonClonableScriptSource() {
 
 // ── Node 24 台架矩阵 ─────────────────────────────────────────────────────────────
 
+// journal 事件类型闭集（零 branch 事件断言；断言点位共用）
+const WORKFLOW_EVENT_TYPES = ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled']
+
 async function nodeRigMatrix() {
   const rig = createEngineRig('b3node')
   const { reduce, Workflow2Engine } = await importEngine()
@@ -124,20 +127,30 @@ async function nodeRigMatrix() {
   const matrix = settled.settlement?.result
   obs('node_matrix_returned', typeof matrix === 'object' && matrix !== null, matrix)
   obs('node_branch_channel', matrix?.branch_type === 'function' && matrix?.branch_await_ret === 'passed' && matrix?.branch_exc === 'propagated' && matrix?.branch_early === 'returned', `${matrix?.branch_type}/${matrix?.branch_await_ret}/${matrix?.branch_exc}/${matrix?.branch_early}`)
+  assertNodeMatrixJournal(jp)
+
+  // 不可克隆返回 → value_not_clonable 结构化错误 → failed（UC-34）
+  await assertNodeCloneFailure(rig, engine, clonePath, reduce)
+  return { matrix, rig }
+}
+
+/** node matrix journal 侧断言：phase 捕获、无 agent 步、事件类型闭集。 */
+function assertNodeMatrixJournal(jp) {
   const nodeEvents = readEvents(jp) ?? []
   const nodePhaseEvents = nodeEvents.filter((e) => e.type === 'phase.entered')
   obs('node_branch_phase_capture', JSON.stringify(nodePhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), nodePhaseEvents.map((e) => e.phase).join(','))
   const branchStep = nodeEvents.find((e) => e.type === 'step.started' && e.name === 'probe-branch-step')
   obs('node_branch_phase_not_reset', branchStep === undefined, branchStep === undefined ? 'no-agent-in-matrix (moved to branchPhaseCapture)' : String(branchStep?.phase))
-  obs('node_journal_zero_branch_events', nodeEvents.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled'].includes(e.type)), [...new Set(nodeEvents.map((e) => e.type))].join(','))
+  obs('node_journal_zero_branch_events', nodeEvents.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(nodeEvents.map((e) => e.type))].join(','))
+}
 
-  // 不可克隆返回 → value_not_clonable 结构化错误 → failed（UC-34）
+/** 不可克隆返回 run（UC-34）：终局 failed + 错误码 value_not_clonable。 */
+async function assertNodeCloneFailure(rig, engine, clonePath, reduce) {
   const cloneRun = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath: clonePath, args: {} })
   const cloneJp = journalPathOf(rig, cloneRun.runId)
   const cloneView = await waitForView(cloneJp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   obs('node_clonable_failed', cloneView?.outcome === 'failed', cloneView?.settlement?.error)
   obs('node_clonable_code', String(cloneView?.settlement?.error ?? '').includes('value_not_clonable'), cloneView?.settlement?.error)
-  return { matrix, rig }
 }
 
 // ── 打包 pi（Bun）真机矩阵 ───────────────────────────────────────────────────────
@@ -148,23 +161,9 @@ async function piBunMatrix() {
   let exitCode = 1
   try {
     const scriptPath = join(dirs.projectDir, 'b3-matrix.js')
-    writeFileSync(scriptPath, `/* @pi-meta
-name: b3-matrix
-description: B3 sandbox matrix under the packaged pi (Bun) worker runtime.
-phases:
-  - run
-*/
-${matrixScriptSource()}
-`)
+    writeFileSync(scriptPath, bunWorkflowScriptSource('b3-matrix', 'B3 sandbox matrix under the packaged pi (Bun) worker runtime.', matrixScriptSource()))
     const clonePath = join(dirs.projectDir, 'b3-clone.js')
-    writeFileSync(clonePath, `/* @pi-meta
-name: b3-clone
-description: B3 non-clonable return path under the packaged pi (Bun) worker runtime.
-phases:
-  - run
-*/
-${nonClonableScriptSource()}
-`)
+    writeFileSync(clonePath, bunWorkflowScriptSource('b3-clone', 'B3 non-clonable return path under the packaged pi (Bun) worker runtime.', nonClonableScriptSource()))
     const script = {
       'mock-1': [
         { toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, args: {} } }], stopReason: 'toolUse' },
@@ -181,44 +180,9 @@ ${nonClonableScriptSource()}
       const sid = rootSessionId(pi)
       fact('pi-rootSessionId', sid)
       const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
-      // 发起主回合（mock 剧本驱动两次 workflow_run）
-      const mark = pi.mark()
-      await waitIdle(pi)
-      await pi.call('prompt', { message: 'Run both probe workflows now.' })
-      if (!(await pi.waitSettled(mark, 60000))) throw new Error(`main turn not settled; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
-      // 两个 run 的 journal 都终局（matrix done + clone failed）
-      const journals = await waitFor(() => {
-        const all = []
-        try {
-          for (const f of readdirSync(runsDir)) {
-            if (!f.endsWith('.jsonl') || f.endsWith('.record.jsonl')) continue
-            const path = join(runsDir, f)
-            const events = readPiJournalSafe(path)
-            if (events === undefined) return undefined
-            all.push({ runId: f.replace(/\.jsonl$/, ''), events })
-          }
-        } catch { return undefined }
-        return all.length === 2 && all.every((j) => j.events.some((e) => e.type === 'run.settled')) ? all : undefined
-      }, 60000, 100)
-      if (journals === undefined) throw new Error(`pi runs never settled; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
-      const byName = new Map()
-      for (const j of journals) {
-        const first = j.events.find((e) => e.type === 'run.created')
-        byName.set(first?.workflowName, j)
-      }
-      const matrixJ = byName.get('b3-matrix')
-      const cloneJ = byName.get('b3-clone')
-      if (matrixJ === undefined || cloneJ === undefined) throw new Error(`journal name mismatch: ${[...byName.keys()].join(',')}`)
-      const settledMatrix = matrixJ.events.find((e) => e.type === 'run.settled')
-      obs('pi_matrix_done', settledMatrix?.outcome === 'done', settledMatrix?.outcome)
-      obs('pi_matrix_returned', typeof settledMatrix?.result === 'object' && settledMatrix?.result !== null, typeof settledMatrix?.result)
-      globalThis.__piMatrix = settledMatrix?.result
-      const piPhaseEvents = matrixJ.events.filter((e) => e.type === 'phase.entered')
-      obs('pi_branch_phase_capture', JSON.stringify(piPhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), piPhaseEvents.map((e) => e.phase).join(','))
-      obs('pi_journal_zero_branch_events', matrixJ.events.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled'].includes(e.type)), [...new Set(matrixJ.events.map((e) => e.type))].join(','))
-      const settledClone = cloneJ.events.find((e) => e.type === 'run.settled')
-      obs('pi_clonable_failed', settledClone?.outcome === 'failed', settledClone?.outcome)
-      obs('pi_clonable_code', String(settledClone?.error ?? '').includes('value_not_clonable'), settledClone?.error)
+      await driveMainTurn(pi)
+      const journals = await waitBothJournalsSettled(runsDir, pi.stderrLog.join('').slice(0, 400))
+      globalThis.__piMatrix = assertPiJournalOutcomes(journals)
       exitCode = 0
     } finally {
       pi.kill()
@@ -227,6 +191,85 @@ ${nonClonableScriptSource()}
   } finally {
     cleanup(dirs, cleanupMock)
   }
+}
+
+/** Bun 台架脚本模板（@pi-meta 头 + 脚本体；matrix 与 clone 两个文件共用）。 */
+function bunWorkflowScriptSource(name, description, body) {
+  return `/* @pi-meta
+name: ${name}
+description: ${description}
+phases:
+  - run
+*/
+${body}
+`
+}
+
+/** 发起主回合（mock 剧本驱动两次 workflow_run）并等回合收束。 */
+async function driveMainTurn(pi) {
+  const mark = pi.mark()
+  await waitIdle(pi)
+  await pi.call('prompt', { message: 'Run both probe workflows now.' })
+  if (!(await pi.waitSettled(mark, 60000))) throw new Error(`main turn not settled; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
+}
+
+/** 等两个 run 的 journal 都终局（matrix done + clone failed）；超时/读失败 → undefined。 */
+async function waitBothJournalsSettled(runsDir, stderrText) {
+  const journals = await waitFor(() => {
+    const all = []
+    try {
+      for (const f of readdirSync(runsDir)) {
+        if (!f.endsWith('.jsonl') || f.endsWith('.record.jsonl')) continue
+        const path = join(runsDir, f)
+        const events = readPiJournalSafe(path)
+        if (events === undefined) return undefined
+        all.push({ runId: f.replace(/\.jsonl$/, ''), events })
+      }
+    } catch { return undefined }
+    return all.length === 2 && all.every((j) => j.events.some((e) => e.type === 'run.settled')) ? all : undefined
+  }, 60000, 100)
+  if (journals === undefined) throw new Error(`pi runs never settled; stderr=${stderrText}`)
+  return journals
+}
+
+/** journal 终局断言（matrix done + phase 捕获 + clone failed/value_not_clonable）。 */
+function assertPiJournalOutcomes(journals) {
+  const byName = journalsByName(journals)
+  const matrixResult = assertPiMatrixJournal(byName)
+  assertPiCloneJournal(byName)
+  return matrixResult
+}
+
+/** journal 按 @pi-meta name 索引。 */
+function journalsByName(journals) {
+  const byName = new Map()
+  for (const j of journals) {
+    const first = j.events.find((e) => e.type === 'run.created')
+    byName.set(first?.workflowName, j)
+  }
+  return byName
+}
+
+/** matrix journal 断言：done + result 对象 + phase 捕获 + 事件闭集；返回终局 result。 */
+function assertPiMatrixJournal(byName) {
+  const matrixJ = byName.get('b3-matrix')
+  const cloneJ = byName.get('b3-clone')
+  if (matrixJ === undefined || cloneJ === undefined) throw new Error(`journal name mismatch: ${[...byName.keys()].join(',')}`)
+  const settledMatrix = matrixJ.events.find((e) => e.type === 'run.settled')
+  obs('pi_matrix_done', settledMatrix?.outcome === 'done', settledMatrix?.outcome)
+  obs('pi_matrix_returned', typeof settledMatrix?.result === 'object' && settledMatrix?.result !== null, typeof settledMatrix?.result)
+  const piPhaseEvents = matrixJ.events.filter((e) => e.type === 'phase.entered')
+  obs('pi_branch_phase_capture', JSON.stringify(piPhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), piPhaseEvents.map((e) => e.phase).join(','))
+  obs('pi_journal_zero_branch_events', matrixJ.events.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(matrixJ.events.map((e) => e.type))].join(','))
+  return settledMatrix?.result
+}
+
+/** clone journal 断言：终局 failed + 错误码 value_not_clonable（UC-34）。 */
+function assertPiCloneJournal(byName) {
+  const cloneJ = byName.get('b3-clone')
+  const settledClone = cloneJ?.events.find((e) => e.type === 'run.settled')
+  obs('pi_clonable_failed', settledClone?.outcome === 'failed', settledClone?.outcome)
+  obs('pi_clonable_code', String(settledClone?.error ?? '').includes('value_not_clonable'), settledClone?.error)
 }
 
 function readPiJournalSafe(path) {
@@ -290,7 +333,21 @@ async function resumeExplosion() {
   })
   const engine = new Workflow2Engine(fake.ports)
   const sentinel = join(rig.tmp, 'upgraded-shape.marker')
-  const scriptPath = writeWorkflowScript(rig.projectDir, 'b3-resume-boom', `
+  const scriptPath = writeResumeBoomScript(rig, sentinel)
+  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const jp = journalPathOf(rig, run.runId)
+  // 第 1 步在途（step.started 落定、无 step.settled）
+  const stepStarted = await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
+  if (!stepStarted) throw new Error('step.started never appeared')
+  await interruptAndAssertInterrupted(engine, rig, jp, run.runId, reduce)
+  gate.resolve(undefined) // 释放台架 deferred（中断后迟到回执被引擎丢弃）
+  await overwriteScriptAndResume(rig, engine, jp, run.runId, scriptPath, sentinel, fake, reduce)
+  rig.cleanup()
+}
+
+/** 断点前抛异常脚本（首版 + 哨兵门控；resume 期原盘改写为 require 缺失模块的炸点版）。 */
+function writeResumeBoomScript(rig, sentinel) {
+  return writeWorkflowScript(rig.projectDir, 'b3-resume-boom', `
 const fs = require("node:fs");
 log("pre-breakpoint");
 if (fs.existsSync(${JSON.stringify(sentinel)})) {
@@ -299,19 +356,18 @@ if (fs.existsSync(${JSON.stringify(sentinel)})) {
 await agent({ prompt: "long step", name: "s0" });
 return "never";
 `)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
-  // 第 1 步在途（step.started 落定、无 step.settled）
-  const stepStarted = await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
-  if (!stepStarted) throw new Error('step.started never appeared')
+}
 
-  // 被动中断（#01a25df8 原型的 shutdown 中断形态）→ interrupted
-  await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'probe shutdown interrupt')
+/** 被动中断（#01a25df8 原型的 shutdown 中断形态）→ interrupted + 断点残留 running 断言。 */
+async function interruptAndAssertInterrupted(engine, rig, jp, runId, reduce) {
+  await engine.interruptRun(rig.rootSessionId, runId, 'shutdown', 'probe shutdown interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b3_interrupted', interrupted?.lifecycle === 'interrupted', interrupted?.lifecycle)
   obs('b3_lingering_step0_running', interrupted?.steps.get(0)?.status === 'running', interrupted?.steps.get(0)?.status)
-  gate.resolve(undefined) // 释放台架 deferred（中断后迟到回执被引擎丢弃）
+}
 
+/** 原地改写磁盘脚本 + 哨兵点亮 → resume → 终局断言（failed 收敛 + 断点 Step(0) cancelled + 零重派）。 */
+async function overwriteScriptAndResume(rig, engine, jp, runId, scriptPath, sentinel, fake, reduce) {
   // 原地改写磁盘脚本（跨升级外部世界变化；resume 只认首帧快照，校验仍须过静态检查）
   writeFileSync(scriptPath, `/* @pi-meta
 name: b3-resume-boom
@@ -321,21 +377,28 @@ phases:
 */
 const boom = require("./deleted-helper.cjs");
 `)
-
   // 哨兵点亮：续跑脚本在原断点前抛异常
   writeFileSync(sentinel, 'upgraded\n')
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId })
+  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId })
   const settledView = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
+  assertResumeSettledView(settledView)
+  assertResumeJournalTail(jp, fake)
+}
+
+/** 终局视图断言：failed 收敛 + 断点 Step(0) cancelled + 零 running 残留。 */
+function assertResumeSettledView(settledView) {
   obs('b3_settled_failed', settledView?.lifecycle === 'terminal' && settledView?.outcome === 'failed', `${settledView?.lifecycle}/${settledView?.outcome}`)
   const step0 = settledView?.steps.get(0)
   obs('B3_step0_cancelled', step0?.status === 'cancelled' && typeof step0?.settledAt === 'number', `${step0?.status}/${step0?.settledAt}`)
   const runningResidue = [...(settledView?.steps.values() ?? [])].filter((s) => s.status === 'running').length
   obs('B3_zero_running_residue', runningResidue === 0, runningResidue)
+}
+
+/** journal 尾断言：run.settled(failed, script_error) + resume 未重派原断点（抛异常在 agent() 前）。 */
+function assertResumeJournalTail(jp, fake) {
   const settledEvent = readEvents(jp)?.find((e) => e.type === 'run.settled')
   obs('b3_settled_failed_error', settledEvent?.outcome === 'failed' && String(settledEvent?.error ?? '').includes('script_error'), `${settledEvent?.outcome}/${String(settledEvent?.error ?? '').slice(0, 80)}`)
-  // resume 未重派原断点（抛异常发生在 agent() 调用前）
   obs('b3_no_redispatch_before_boom', fake.dispatchLog.length === 1, fake.dispatchLog.length)
-  rig.cleanup()
 }
 
 // ── 主编排 ───────────────────────────────────────────────────────────────────────

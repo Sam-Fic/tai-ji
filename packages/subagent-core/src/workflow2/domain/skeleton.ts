@@ -105,97 +105,38 @@ export function parseCallSiteSkeleton(scriptSource: string, declaredPhases: stri
   }
 
   const agentAliases = collectAgentImportAliases(program);
-  const callSites: CallSite[] = [];
-  const siteRanges: SiteRange[] = [];
-  const siteByCallNode = new Map<acorn.Node, number>();
-  const phaseNames: string[] = [];
-  const helperCalls: HelperCallRecord[] = [];
-  const branchCalls: BranchCallRecord[] = [];
-  // 语句列表栈（Program/BlockStatement 的 body 数组引用；branch 声明 entry/join 的同
-  // 词法层级搜索边界——语句列表即迭代边界，跨列表不拼接）。
-  const stmtLists: acorn.Node[][] = [];
-  // phase 盒栈：顶层盒恒在栈底；具名函数进入时压新盒（初值 null），退出弹栈。
-  const scopes: PhaseScope[] = [{ phase: null, helper: undefined }];
+  const ctx: SkeletonParseContext = {
+    scriptSource,
+    agentAliases,
+    callSites: [],
+    siteRanges: [],
+    siteByCallNode: new Map(),
+    phaseNames: [],
+    helperCalls: [],
+    branchCalls: [],
+    stmtLists: [],
+    scopes: [{ phase: null, helper: undefined }],
+  };
 
   const visit = (node: acorn.Node, loopNest: number, helper: string | undefined, branchShadowed: boolean): void => {
     if (node.type === "CallExpression") {
-      const call = node as unknown as AcornCall;
-      if (isAgentCallee(call.callee, agentAliases)) {
-        const nameInfo = nameExprOfAgent(call, scriptSource);
-        const callSiteId = callSites.length + 1;
-        callSites.push({
-          callSiteId,
-          kind: "agent",
-          line: lineAt(scriptSource, call.start),
-          column: columnAt(scriptSource, call.start),
-          nameExpr: nameInfo?.source ?? "",
-          ...(nameInfo?.matchKind !== undefined ? { matchKind: nameInfo.matchKind } : { matchKind: "wildcard" }),
-          ...(nameInfo?.literalValue !== undefined ? { literalValue: nameInfo.literalValue } : {}),
-          ...(nameInfo?.patternSegments !== undefined ? { patternSegments: nameInfo.patternSegments } : {}),
-          ...(helper !== undefined ? { helperOf: helper } : {}),
-          callerPhases: [],
-          phase: currentScope().phase,
-          loopNest,
-          dynamicName: nameInfo?.isLiteral !== true,
-        });
-        siteRanges.push({ id: callSiteId, start: call.start, end: call.end });
-        siteByCallNode.set(node, callSiteId);
-      } else if (isBranchCallee(call.callee, branchShadowed)) {
-        // branch 声明记录（region 提取全部在遍历后处理；遍历期只采位置与上下文）。
-        const label = call.arguments[0];
-        const callback = call.arguments[1];
-        if (label !== undefined && callback !== undefined) {
-          branchCalls.push({
-            node,
-            labelNode: label,
-            callbackNode: callback,
-            loopNest,
-            phase: currentScope().phase,
-            enclosingList: stmtLists[stmtLists.length - 1],
-          });
-        }
-      } else {
-        if (isPhaseCallee(call.callee)) {
-          // 字面量实参 phase("x")：切当前盒的段（供 phases 序与盒内后续调用点归属）。
-          const first = call.arguments[0];
-          if (first !== undefined && first.type === "Literal") {
-            const value = (first as unknown as { value?: unknown }).value;
-            if (typeof value === "string") {
-              currentScope().phase = value;
-              if (!phaseNames.includes(value)) phaseNames.push(value);
-            }
-          }
-        }
-        // helper 标识符直调记录（Identifier callee、非 agent 名；MemberExpression 不猜）。
-        // branch 是沙箱宿主原语不是 helper，不入 callerPhases 采集。
-        if (call.callee.type === "Identifier") {
-          const calleeName = (call.callee as unknown as { name: string }).name;
-          if (!agentAliases.has(calleeName) && calleeName !== "branch") {
-            helperCalls.push({ calleeName, phase: currentScope().phase, enclosingHelper: helper });
-          }
-        }
-      }
+      recordCallExpression(node as unknown as AcornCall, ctx, loopNest, helper, branchShadowed);
     }
     // 语句列表边界（Program / BlockStatement body 数组入栈——branch 声明的 entry/join 只
     // 在同一列表内搜索，跨列表即跨词法/迭代边界，不拼接）。
-    const pushedList = node.type === "Program" || node.type === "BlockStatement";
-    if (pushedList) {
-      const body = (node as unknown as { body?: unknown }).body;
-      if (Array.isArray(body)) stmtLists.push(body as acorn.Node[]);
-    }
+    const pushedList = pushStmtList(node, ctx);
     const ownHelper = helperNameEntering(node);
     const childHelper = ownHelper ?? helper;
     // 具名函数（声明 / 具名函数表达式 / const 函数变量）压独立 phase 盒；匿名函数不压
     // （内联回调继承外层盒）。
-    const pushedScope = ownHelper !== undefined && node.type !== "ArrowFunctionExpression";
-    if (pushedScope) scopes.push({ phase: null, helper: ownHelper });
+    const pushedScope = pushFunctionPhaseScope(node, ownHelper, ctx);
     // 遮蔽下推：本节点引入名为 branch 的词法绑定（参数/变量/函数/导入/类/catch 形参）时，
     // 其子树内的 branch 调用不再视为宿主原语声明（遮蔽守卫，线性回退不报错）。
     const childShadowed = branchShadowed || introducesBranchBinding(node);
     // 语句列表节点：按语句序遮蔽下推（let/const/var branch 直接声明及其后的同级语句被
     // 遮蔽——词法绑定自声明点起向后生效；嵌套块内的声明只在该块自己的列表内遮蔽，
     // 不泄漏外层同级）。有列表遮蔽时逐语句定序访问，无列表时走通用子键遍历。
-    const listBody = pushedList ? stmtLists[stmtLists.length - 1] : undefined;
+    const listBody = pushedList ? ctx.stmtLists[ctx.stmtLists.length - 1] : undefined;
     if (listBody !== undefined) {
       const shadowFrom = directBranchBindingIndex(listBody);
       listBody.forEach((stmt, i) => {
@@ -208,8 +149,8 @@ export function parseCallSiteSkeleton(scriptSource: string, declaredPhases: stri
         visitChild(value, childLoopNestOf(node, key, loopNest), childHelper, childShadowed);
       }
     }
-    if (pushedScope) scopes.pop();
-    if (pushedList) stmtLists.pop();
+    if (pushedScope) ctx.scopes.pop();
+    if (pushedList) ctx.stmtLists.pop();
   };
 
   function visitChild(value: unknown, loopNest: number, helper: string | undefined, branchShadowed: boolean): void {
@@ -220,22 +161,131 @@ export function parseCallSiteSkeleton(scriptSource: string, declaredPhases: stri
     }
   }
 
-  function currentScope(): PhaseScope {
-    return scopes[scopes.length - 1] as PhaseScope;
-  }
-
   visit(program, 0, undefined, false);
 
-  resolveCallerPhases(callSites, helperCalls);
-  const branchRegions = extractBranchRegions(branchCalls, siteRanges, siteByCallNode);
+  resolveCallerPhases(ctx.callSites, ctx.helperCalls);
+  const branchRegions = extractBranchRegions(ctx.branchCalls, ctx.siteRanges, ctx.siteByCallNode);
 
   return {
-    callSites,
+    callSites: ctx.callSites,
     branchRegions,
-    phases: phaseNames,
+    phases: ctx.phaseNames,
     declaredPhases,
     parsed: true,
   };
+}
+
+// ── 遍历期记录（visit 的分支族拆分；共享可变状态经 SkeletonParseContext 传递）────
+
+/** parseCallSiteSkeleton 遍历期共享可变状态（调用点/盒栈/列表栈/采集桶）。 */
+type SkeletonParseContext = {
+  scriptSource: string;
+  agentAliases: ReadonlySet<string>;
+  callSites: CallSite[];
+  siteRanges: SiteRange[];
+  siteByCallNode: Map<acorn.Node, number>;
+  phaseNames: string[];
+  helperCalls: HelperCallRecord[];
+  branchCalls: BranchCallRecord[];
+  stmtLists: acorn.Node[][];
+  scopes: PhaseScope[];
+};
+
+function currentScopeOf(ctx: SkeletonParseContext): PhaseScope {
+  return ctx.scopes[ctx.scopes.length - 1] as PhaseScope;
+}
+
+/** Program/BlockStatement 的 body 数组入栈（返回是否入栈，供对称弹栈）。 */
+function pushStmtList(node: acorn.Node, ctx: SkeletonParseContext): boolean {
+  if (node.type !== "Program" && node.type !== "BlockStatement") return false;
+  const body = (node as unknown as { body?: unknown }).body;
+  if (Array.isArray(body)) ctx.stmtLists.push(body as acorn.Node[]);
+  return true;
+}
+
+/** 具名函数（声明/具名函数表达式/const 函数变量）压独立 phase 盒；匿名函数不压。 */
+function pushFunctionPhaseScope(node: acorn.Node, ownHelper: string | undefined, ctx: SkeletonParseContext): boolean {
+  const pushed = ownHelper !== undefined && node.type !== "ArrowFunctionExpression";
+  if (pushed) ctx.scopes.push({ phase: null, helper: ownHelper });
+  return pushed;
+}
+
+/** CallExpression 三路分派：agent 派发点 / branch 声明 / phase 切换 + helper 采集。 */
+function recordCallExpression(call: AcornCall, ctx: SkeletonParseContext, loopNest: number, helper: string | undefined, branchShadowed: boolean): void {
+  if (isAgentCallee(call.callee, ctx.agentAliases)) {
+    recordAgentCallSite(call, ctx, loopNest, helper);
+    return;
+  }
+  if (isBranchCallee(call.callee, branchShadowed)) {
+    recordBranchDeclaration(call, ctx, loopNest, helper);
+    return;
+  }
+  recordPhaseAndHelperCall(call, ctx, helper);
+}
+
+/** agent 派发点记录：名字实参分档 + 位置索引（siteRanges / siteByCallNode）。 */
+function recordAgentCallSite(call: AcornCall, ctx: SkeletonParseContext, loopNest: number, helper: string | undefined): void {
+  const nameInfo = nameExprOfAgent(call, ctx.scriptSource);
+  const callSiteId = ctx.callSites.length + 1;
+  ctx.callSites.push({
+    callSiteId,
+    kind: "agent",
+    line: lineAt(ctx.scriptSource, call.start),
+    column: columnAt(ctx.scriptSource, call.start),
+    nameExpr: nameInfo?.source ?? "",
+    ...(nameInfo?.matchKind !== undefined ? { matchKind: nameInfo.matchKind } : { matchKind: "wildcard" }),
+    ...(nameInfo?.literalValue !== undefined ? { literalValue: nameInfo.literalValue } : {}),
+    ...(nameInfo?.patternSegments !== undefined ? { patternSegments: nameInfo.patternSegments } : {}),
+    ...(helper !== undefined ? { helperOf: helper } : {}),
+    callerPhases: [],
+    phase: currentScopeOf(ctx).phase,
+    loopNest,
+    dynamicName: nameInfo?.isLiteral !== true,
+  });
+  ctx.siteRanges.push({ id: callSiteId, start: call.start, end: call.end });
+  ctx.siteByCallNode.set(call as unknown as acorn.Node, callSiteId);
+}
+
+/** branch 声明记录（region 提取全部在遍历后处理；遍历期只采位置与上下文）。 */
+function recordBranchDeclaration(call: AcornCall, ctx: SkeletonParseContext, loopNest: number, helper: string | undefined): void {
+  const label = call.arguments[0];
+  const callback = call.arguments[1];
+  if (label !== undefined && callback !== undefined) {
+    ctx.branchCalls.push({
+      node: call as unknown as acorn.Node,
+      labelNode: label,
+      callbackNode: callback,
+      loopNest,
+      phase: currentScopeOf(ctx).phase,
+      enclosingList: ctx.stmtLists[ctx.stmtLists.length - 1],
+    });
+  }
+}
+
+/** 非 agent/branch 调用：字面量 phase("x") 切盒段 + helper 标识符直调采集。 */
+function recordPhaseAndHelperCall(call: AcornCall, ctx: SkeletonParseContext, helper: string | undefined): void {
+  if (isPhaseCallee(call.callee)) {
+    // 字面量实参 phase("x")：切当前盒的段（供 phases 序与盒内后续调用点归属）。
+    advanceLiteralPhase(call, ctx);
+  }
+  // helper 标识符直调记录（Identifier callee、非 agent 名；MemberExpression 不猜）。
+  // branch 是沙箱宿主原语不是 helper，不入 callerPhases 采集。
+  if (call.callee.type === "Identifier") {
+    const calleeName = (call.callee as unknown as { name: string }).name;
+    if (!ctx.agentAliases.has(calleeName) && calleeName !== "branch") {
+      ctx.helperCalls.push({ calleeName, phase: currentScopeOf(ctx).phase, enclosingHelper: helper });
+    }
+  }
+}
+
+/** phase("x") 字面量实参切当前盒段并登记 phases 序；非字面量/非字符串忽略。 */
+function advanceLiteralPhase(call: AcornCall, ctx: SkeletonParseContext): void {
+  const first = call.arguments[0];
+  if (first === undefined || first.type !== "Literal") return;
+  const value = (first as unknown as { value?: unknown }).value;
+  if (typeof value !== "string") return;
+  currentScopeOf(ctx).phase = value;
+  if (!ctx.phaseNames.includes(value)) ctx.phaseNames.push(value);
 }
 
 // ── branch 声明提取（api.md §4.A E32 方案 iii；遍历后处理，零执行否决权）────────────
@@ -310,20 +360,21 @@ function isBranchPassthroughShim(init: acorn.Node | null | undefined): boolean {
   const params = (init as unknown as { params?: acorn.Node[] }).params ?? [];
   if (params.length !== 2) return false;
   if (!isIdentifierNamed(params[0], "label") || !isIdentifierNamed(params[1], "fn")) return false;
-  let body: acorn.Node | undefined;
-  const raw = (init as unknown as { body?: acorn.Node }).body;
-  if (raw?.type === "BlockStatement") {
-    const stmts = (raw as unknown as { body?: unknown }).body;
-    if (!Array.isArray(stmts) || stmts.length !== 1) return false;
-    const only = stmts[0] as acorn.Node;
-    if (only.type !== "ReturnStatement") return false;
-    body = (only as unknown as { argument?: acorn.Node | null }).argument ?? undefined;
-  } else {
-    body = raw;
-  }
+  const body = shimForwardBodyOf(init);
   if (body?.type !== "CallExpression") return false;
   const callee = (body as unknown as AcornCall).callee;
   return callee.type === "Identifier" && isIdentifierNamed(callee, "fn") && (body as unknown as AcornCall).arguments.length === 0;
+}
+
+/** shim 转发表达式：块体取唯一 return 的实参（非 return / 非单语句 → undefined）；表达式体直接取。 */
+function shimForwardBodyOf(init: acorn.Node): acorn.Node | undefined {
+  const raw = (init as unknown as { body?: acorn.Node }).body;
+  if (raw?.type !== "BlockStatement") return raw;
+  const stmts = (raw as unknown as { body?: unknown }).body;
+  if (!Array.isArray(stmts) || stmts.length !== 1) return undefined;
+  const only = stmts[0] as acorn.Node;
+  if (only.type !== "ReturnStatement") return undefined;
+  return (only as unknown as { argument?: acorn.Node | null }).argument ?? undefined;
 }
 
 function isIdentifierNamed(node: acorn.Node | null | undefined, name: string): boolean {
@@ -511,24 +562,10 @@ function promiseAllArms(
   rec: EligibleBranchCall,
   sitesInRange: (start: number, end: number) => number[],
 ): BranchArm[] | undefined {
-  let expr: acorn.Node | undefined;
-  if (stmt.type === "ExpressionStatement") expr = (stmt as unknown as { expression?: acorn.Node }).expression;
-  else if (stmt.type === "VariableDeclaration") {
-    const decls = (stmt as unknown as { declarations?: acorn.Node[] }).declarations ?? [];
-    expr = decls.length === 1 ? (decls[0] as unknown as { init?: acorn.Node | null }).init ?? undefined : undefined;
-  }
-  if (expr?.type === "AwaitExpression") expr = (expr as unknown as { argument?: acorn.Node }).argument;
-  if (expr === undefined || expr.type !== "CallExpression") return undefined;
-  const callee = (expr as unknown as AcornCall).callee;
-  if (callee.type !== "MemberExpression") return undefined;
-  const member = callee as unknown as { computed?: boolean; object?: acorn.Node; property?: acorn.Node };
-  if (member.computed === true || member.object?.type !== "Identifier" || (member.object as unknown as { name: string }).name !== "Promise") return undefined;
-  const prop = member.property;
-  if (prop?.type !== "Identifier" || (prop as unknown as { name: string }).name !== "all" && (prop as unknown as { name: string }).name !== "allSettled") return undefined;
-  const first = (expr as unknown as AcornCall).arguments[0];
-  if (first === undefined || first.type !== "ArrayExpression") return undefined;
-  const elements = (first as unknown as { elements?: Array<acorn.Node | null> }).elements ?? [];
-  if (elements.length === 0) return undefined;
+  const expr = unwrappedStatementExpression(stmt);
+  if (expr === undefined || !isPromiseAllCall(expr)) return undefined;
+  const elements = promiseAllArrayElements(expr);
+  if (elements === undefined) return undefined;
   const arms: BranchArm[] = [];
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -538,6 +575,39 @@ function promiseAllArms(
     arms.push({ armId: `arm-${i + 1}`, armSeq: i + 1, callSiteIds: sitesInRange(range.start, range.end) });
   }
   return arms;
+}
+
+/** 语句解包为表达式：ExpressionStatement / 单声明 VariableDeclaration，剥 await 包装。 */
+function unwrappedStatementExpression(stmt: acorn.Node): acorn.Node | undefined {
+  let expr: acorn.Node | undefined;
+  if (stmt.type === "ExpressionStatement") expr = (stmt as unknown as { expression?: acorn.Node }).expression;
+  else if (stmt.type === "VariableDeclaration") {
+    const decls = (stmt as unknown as { declarations?: acorn.Node[] }).declarations ?? [];
+    expr = decls.length === 1 ? (decls[0] as unknown as { init?: acorn.Node | null }).init ?? undefined : undefined;
+  }
+  if (expr?.type === "AwaitExpression") expr = (expr as unknown as { argument?: acorn.Node }).argument;
+  return expr;
+}
+
+/** 是否顶层 Promise.all / Promise.allSettled 调用（非计算成员；别名/解构不猜）。 */
+function isPromiseAllCall(expr: acorn.Node | undefined): boolean {
+  if (expr === undefined || expr.type !== "CallExpression") return false;
+  const callee = (expr as unknown as AcornCall).callee;
+  if (callee.type !== "MemberExpression") return false;
+  const member = callee as unknown as { computed?: boolean; object?: acorn.Node; property?: acorn.Node };
+  if (member.computed === true || member.object?.type !== "Identifier" || (member.object as unknown as { name: string }).name !== "Promise") return false;
+  const prop = member.property;
+  if (prop?.type !== "Identifier" || (prop as unknown as { name: string }).name !== "all" && (prop as unknown as { name: string }).name !== "allSettled") return false;
+  return true;
+}
+
+/** Promise.all 首参全元素数组（空洞/展开/空数组/非数组 → undefined，不猜）。 */
+function promiseAllArrayElements(expr: acorn.Node): Array<acorn.Node | null> | undefined {
+  const first = (expr as unknown as AcornCall).arguments[0];
+  if (first === undefined || first.type !== "ArrayExpression") return undefined;
+  const elements = (first as unknown as { elements?: Array<acorn.Node | null> }).elements ?? [];
+  if (elements.length === 0) return undefined;
+  return elements;
 }
 
 /**
@@ -580,13 +650,7 @@ function entryJoinOf(
 
 /** 语句是否直接是一条 agent 派发语句（expr / await expr / const x = await agent(...)）。 */
 function directAgentSiteOf(stmt: acorn.Node, siteByCallNode: ReadonlyMap<acorn.Node, number>): number | undefined {
-  let expr: acorn.Node | undefined;
-  if (stmt.type === "ExpressionStatement") expr = (stmt as unknown as { expression?: acorn.Node }).expression;
-  else if (stmt.type === "VariableDeclaration") {
-    const decls = (stmt as unknown as { declarations?: acorn.Node[] }).declarations ?? [];
-    expr = decls.length === 1 ? (decls[0] as unknown as { init?: acorn.Node | null }).init ?? undefined : undefined;
-  }
-  if (expr?.type === "AwaitExpression") expr = (expr as unknown as { argument?: acorn.Node }).argument;
+  const expr = unwrappedStatementExpression(stmt);
   if (expr === undefined || expr.type !== "CallExpression") return undefined;
   const id = siteByCallNode.get(expr);
   return typeof id === "number" ? id : undefined;
@@ -603,12 +667,31 @@ function directAgentSiteOf(stmt: acorn.Node, siteByCallNode: ReadonlyMap<acorn.N
  *   不变性自然收敛。
  */
 function resolveCallerPhases(callSites: CallSite[], helperCalls: readonly HelperCallRecord[]): void {
+  const universe = collectHelperUniverse(helperCalls);
+  if (universe.size === 0) return;
+  const { direct, parentEdges } = partitionHelperCalls(helperCalls);
+  closeCallerPhaseTransitive(direct, parentEdges);
+  for (const site of callSites) {
+    if (site.helperOf === undefined) continue;
+    site.callerPhases = [...(direct.get(site.helperOf) ?? [])];
+  }
+}
+
+/** 宇宙 = 全部出现过的 helper 名（含自身无 agent 点的中间转发层，否则链闭包断裂）。 */
+function collectHelperUniverse(helperCalls: readonly HelperCallRecord[]): Set<string> {
   const universe = new Set<string>();
   for (const record of helperCalls) {
     universe.add(record.calleeName);
     if (record.enclosingHelper !== undefined) universe.add(record.enclosingHelper);
   }
-  if (universe.size === 0) return;
+  return universe;
+}
+
+/** 采集分诊：非 null phase 进 direct 桶（去重保源码首现序）；null 盒内直调产父边。 */
+function partitionHelperCalls(helperCalls: readonly HelperCallRecord[]): {
+  direct: Map<string, string[]>;
+  parentEdges: Map<string, Set<string>>;
+} {
   const direct = new Map<string, string[]>();
   const parentEdges = new Map<string, Set<string>>();
   for (const record of helperCalls) {
@@ -622,7 +705,14 @@ function resolveCallerPhases(callSites: CallSite[], helperCalls: readonly Helper
       parentEdges.set(record.calleeName, parents);
     }
   }
-  // 不动点闭包（helper 数有界；每轮至多新增元素，无进展即收敛）。
+  return { direct, parentEdges };
+}
+
+/**
+ * 链闭包不动点（helper 数有界；每轮至多新增元素，无进展即收敛）：helper G 的调用点
+ * 落在 helper P 内且 phase null → G 继承 P 的集合（环经集合不变性自然收敛）。
+ */
+function closeCallerPhaseTransitive(direct: Map<string, string[]>, parentEdges: ReadonlyMap<string, Set<string>>): void {
   let changed = true;
   while (changed) {
     changed = false;
@@ -638,10 +728,6 @@ function resolveCallerPhases(callSites: CallSite[], helperCalls: readonly Helper
       }
       if (own.length > 0) direct.set(name, own);
     }
-  }
-  for (const site of callSites) {
-    if (site.helperOf === undefined) continue;
-    site.callerPhases = [...(direct.get(site.helperOf) ?? [])];
   }
 }
 

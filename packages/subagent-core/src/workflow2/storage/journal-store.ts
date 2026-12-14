@@ -135,68 +135,49 @@ export class JournalWriter {
 export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
 	const raw = readRegularFileText(filePath, "journal");
 	const lines = raw.split("\n");
+	healTornTail(filePath, raw, lines);
+	return parseJournalLines(lines, filePath);
+}
+
+/**
+ * EOF 无换行撕裂尾自愈：尾部空白 / 半行写入（SIGKILL）→ 原地截到最后一个完整 \n；
+ * 完整 JSON 但缺 \n → normalizeMissingFinalNewline 重排（保持追加恒从行首开始的
+ * 写侧不变量）。完整前缀零损失。
+ */
+function healTornTail(filePath: string, raw: string, lines: string[]): void {
 	// 末段：split 后最后一段是末行之后的内容。文件以 \n 结尾时末段 = ""。
 	const lastSegment = lines[lines.length - 1];
 	const tornTail = lastSegment !== "";
-	if (tornTail) {
-		const candidate = lastSegment.trim();
-		let heal = false;
-		if (candidate === "") {
-			// 尾部空白（无换行结尾的空行）：截掉即可。
+	if (!tornTail) return;
+	const candidate = lastSegment.trim();
+	let heal = false;
+	if (candidate === "") {
+		// 尾部空白（无换行结尾的空行）：截掉即可。
+		heal = true;
+	} else {
+		try {
+			JSON.parse(candidate);
+		} catch {
+			// 半行写入（SIGKILL）：截断到最后一个完整 \n。
 			heal = true;
-		} else {
-			try {
-				JSON.parse(candidate);
-			} catch {
-				// 半行写入（SIGKILL）：截断到最后一个完整 \n。
-				heal = true;
-			}
-		}
-		if (heal) {
-			truncateToLastNewline(filePath, raw);
-			lines[lines.length - 1] = "";
-		} else {
-			// 完整 JSON 但缺 \n：语义完整，接受该行（下次写入续接时先补 \n）。
-			// 为保持「追加恒从行首开始」的写侧不变量，此处同样截断重排——见下方
-			// normalizeMissingFinalNewline。
-			normalizeMissingFinalNewline(filePath, raw);
 		}
 	}
+	if (heal) {
+		truncateToLastNewline(filePath, raw);
+		lines[lines.length - 1] = "";
+	} else {
+		normalizeMissingFinalNewline(filePath, raw);
+	}
+}
 
+/** 逐行解析 + 流校验（seq 严格 +1、首帧 run.created、信封形态；中段损坏零写入硬拒）。 */
+function parseJournalLines(lines: readonly string[], filePath: string): WorkflowRunEvent[] {
 	const events: WorkflowRunEvent[] = [];
 	let prevSeq = 0;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i].trim();
 		if (line === "") continue;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch (err) {
-			const isLast = i === lines.length - 1 || (i === lines.length - 2 && lines[lines.length - 1] === "");
-			if (isLast) {
-				// 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
-				throw new JournalCorruptedError(
-					storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
-				);
-			}
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`line ${i + 1} is not valid JSON (mid-stream corruption)`,
-					"the file was left byte-identical (no repair, no truncation, no append)",
-					`repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
-				),
-			);
-		}
-		const event = asWorkflowEvent(parsed);
-		if (event === undefined) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`line ${i + 1} is not a v1 workflow event envelope`,
-					"nothing was appended and the file was left untouched",
-					"restore the journal from a backup; a foreign line means the file was rewritten by another producer",
-				),
-			);
-		}
+		const event = parseJournalLine(line, i, lines.length, lines[lines.length - 1] === "", filePath);
 		if (event.seq !== prevSeq + 1) {
 			throw new JournalCorruptedError(
 				storageFaultMessage(
@@ -228,6 +209,45 @@ export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
 		);
 	}
 	return events;
+}
+
+/** 单行解析：JSON.parse 失败按撕裂尾（最后一行）与中段损坏分诊；信封形态校验。 */
+function parseJournalLine(line: string, lineIdx: number, lineCount: number, lastLineEmpty: boolean, filePath: string): WorkflowRunEvent {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch (err) {
+		throw corruptedLineError(lineIdx, lineCount, lastLineEmpty, filePath, err);
+	}
+	const event = asWorkflowEvent(parsed);
+	if (event === undefined) {
+		throw new JournalCorruptedError(
+			storageFaultMessage(
+				`line ${lineIdx + 1} is not a v1 workflow event envelope`,
+				"nothing was appended and the file was left untouched",
+				"restore the journal from a backup; a foreign line means the file was rewritten by another producer",
+			),
+		);
+	}
+	return event;
+}
+
+/** JSON.parse 失败分诊：最后一行（含倒数第二行 + 末段空的形态）与中段损坏文案不同。 */
+function corruptedLineError(lineIdx: number, lineCount: number, lastLineEmpty: boolean, filePath: string, err: unknown): JournalCorruptedError {
+	const isLast = lineIdx === lineCount - 1 || (lineIdx === lineCount - 2 && lastLineEmpty);
+	if (isLast) {
+		// 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
+		return new JournalCorruptedError(
+			storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
+		);
+	}
+	return new JournalCorruptedError(
+		storageFaultMessage(
+			`line ${lineIdx + 1} is not valid JSON (mid-stream corruption)`,
+			"the file was left byte-identical (no repair, no truncation, no append)",
+			`repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
+		),
+	);
 }
 
 // ── 读取前置与错误归一（存储读面唯一入口）─────────────────────────────────

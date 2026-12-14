@@ -69,7 +69,7 @@ import { SpillWriter, maxSpilledPart, runArtifactsDir } from "../storage/spill.t
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
 import { Workflow2Error } from "./errors.ts";
 import { ReplaySettleOrder } from "./replay-order.ts";
-import { envelopeOfDispatch, type AgentStepOpts, type RunSummaryRow, type StepDetailRow, type Workflow2EnginePorts } from "./ports.ts";
+import { envelopeOfDispatch, type AgentStepOpts, type RunSummaryRow, type StepDetailRow, type StepDispatchResult, type Workflow2EnginePorts } from "./ports.ts";
 
 export { Workflow2Error, isWorkflow2Error } from "./errors.ts";
 export type { Workflow2ErrorCode } from "./errors.ts";
@@ -292,72 +292,11 @@ export class Workflow2Engine {
 		const path = this.journalPath(input.rootSessionId, input.runId);
 		let lockRelease: (() => void) | undefined;
 		try {
-			try {
-				// 锁目录 = <runId>.jsonl.lock（api.md 存储节；acquireLock* 自追加 .lock 后缀，
-				// 传 journal 路径本身，不预拼后缀——双重后缀会偏离锁路径契约）。
-				lockRelease = acquireLockSync(path);
-			} catch (err) {
-				if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ELOCKED") {
-					throw new Workflow2Error("lock_held", `resume lock held by another process for ${input.runId}; retry after the holder finishes`);
-				}
-				throw err;
-			}
+			lockRelease = this.acquireResumeLockOrThrow(path, input.runId);
 			assertNotLegacyRunOnly(this.runsDir(input.rootSessionId), input.runId);
 			const { events, view } = this.strictRead(path, input.runId);
-			// 6 项只读校验（任一失败 → 零事件写入，保持 interrupted 无损）：
-			// ① 锁独占（上方 acquire）② 严格读（reduce，撕裂尾自愈后仍断档/损坏即拒）
-			// ③ lifecycle === interrupted ④ 首帧 scriptSource 存在且过静态检查
-			// ⑤ 可选 args 深全等 ⑥ 可选 model 目录合法。
-			if (view.lifecycle === "terminal") {
-				throw new Workflow2Error("already_terminal", `run ${input.runId} already reached terminal (outcome=${view.outcome ?? "unknown"}); resuming is not possible`);
-			}
-			if (view.lifecycle === "running") {
-				throw new Workflow2Error("run_already_running", `run ${input.runId} is running (possibly resumed by another process); abort it or wait for settlement`);
-			}
-			const firstFrame = events[0];
-			if (firstFrame.type !== "run.created" || typeof firstFrame.scriptSource !== "string" || firstFrame.scriptSource === "") {
-				throw new Workflow2Error("stream_corrupted", `run ${input.runId} first frame has no frozen scriptSource`);
-			}
-			const violations = checkScriptStaticSafety(firstFrame.scriptSource);
-			if (violations.length > 0) {
-				throw new Workflow2Error("static_check_failed", `frozen scriptSource fails sandbox static check: ${violations.map((v) => `L${v.line} ${v.message}`).join("; ")}`);
-			}
-			if (input.args !== undefined && canonicalJsonHash(input.args) !== canonicalJsonHash(firstFrame.args)) {
-				throw new Workflow2Error("args_mismatch", `resume args differ from the first-frame args of ${input.runId}; pass the original args or omit to reuse them`);
-			}
-			if (input.model !== undefined) this.ports.assertModelAvailable(input.model);
-
-			// 回放集（I6）：历史已落定步骤按首次落定序释放（I5/I6），溢出步骤结果
-			// 从 spill 文件重建信封（回放保真）。回放依据缺失必须在写盘前拒绝：
-			// 缺少信封的步骤会从回放集里消失、被当成断点重派，落定后向同一 stepIndex
-			// 追加第二条 step.settled——权威 journal 永久不可读。故 fail-fast。
-			const settledIndexes = events.filter((e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled").map((e) => e.stepIndex);
-			const envelopes = new Map<number, StepOutcomeEnvelope>();
-			const unavailable: string[] = [];
-			// 相对 spillRef 的解析锚（会话树搬迁后指针按目录展开；历史 journal 写绝对路径）。
-			const artifactsDir = runArtifactsDir(input.rootSessionId);
-			for (const [index, step] of view.steps) {
-				if (step.status === "running") continue; // 断点：重派，无回放信封
-				const restored =
-					step.result !== undefined
-						? { envelope: step.result }
-						: step.spillRef !== undefined
-							? restoreSpilledEnvelope(step.spillRef, step, artifactsDir)
-							: { reason: "inline result missing (no result and no spillRef in the settled event)" };
-				if (!("envelope" in restored)) {
-					// 原因必须透出（缺文件 / 非普通文件 / 摘要不符 → 对应不同恢复动作），
-					// 否则用户只能看到「回放依据失效」而不知道要修哪个文件。
-					unavailable.push(`step ${index}: ${restored.reason}`);
-					continue;
-				}
-				envelopes.set(index, restored.envelope);
-			}
-			if (unavailable.length > 0) {
-				throw new Workflow2Error(
-					"stream_corrupted",
-					`replay_unavailable: ${input.runId} cannot be resumed — the replay basis of settled steps is gone (${unavailable.join("; ")}). The journal was left untouched and the run stays interrupted; recovery: /workflows abort ${input.runId} if the run is no longer needed.`,
-				);
-			}
+			const firstFrame = this.assertResumableState(input, events, view);
+			const { settledIndexes, envelopes } = this.buildReplayEnvelopes(input, events, view);
 
 			// 历史进度从权威 journal 推导（续跑不得重置 run 内硬帽与溢出 part）。
 			const logProgress = logProgressOf(events);
@@ -371,24 +310,7 @@ export class Workflow2Engine {
 				live = applyEvent(live, envelope);
 				this.publishJournalEvent(input.rootSessionId, input.runId, path, envelope, live);
 			};
-			if (input.model !== undefined) {
-				const slash = input.model.indexOf("/");
-				await append({
-					type: "model.overridden",
-					provider: slash > 0 ? input.model.slice(0, slash) : input.model,
-					modelId: slash > 0 ? input.model.slice(slash + 1) : input.model,
-					...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
-				});
-			} else if (input.thinkingLevel !== undefined) {
-				await append({
-					type: "model.overridden",
-					provider: live.modelOverride?.provider ?? "",
-					modelId: live.modelOverride?.modelId ?? "",
-					thinkingLevel: input.thinkingLevel,
-				});
-			}
-			await append({ type: "run.resumed", host: `pid-${process.pid}`, replayCount: settledIndexes.length });
-			this.ports.registerPending({ id: input.runId, name: view.spec.workflowName, reviveEpoch: true });
+			await this.appendResumeEvents(input, live, append, settledIndexes.length);
 
 			const runtime = this.createRuntime(input.runId, input.rootSessionId, path, writer, live, firstFrame.scriptSource, {
 				spillPart,
@@ -402,6 +324,107 @@ export class Workflow2Engine {
 		} finally {
 			lockRelease?.();
 		}
+	}
+
+	/** resume 锁获取：ELOCKED 分诊为 lock_held 领域错误（提示等持锁方结束），其余原样抛。 */
+	private acquireResumeLockOrThrow(path: string, runId: string): () => void {
+		try {
+			// 锁目录 = <runId>.jsonl.lock（api.md 存储节；acquireLock* 自追加 .lock 后缀，
+			// 传 journal 路径本身，不预拼后缀——双重后缀会偏离锁路径契约）。
+			return acquireLockSync(path);
+		} catch (err) {
+			if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ELOCKED") {
+				throw new Workflow2Error("lock_held", `resume lock held by another process for ${runId}; retry after the holder finishes`);
+			}
+			throw err;
+		}
+	}
+
+	/**
+	 * resume 只读校验（任一失败 → 零事件写入，保持 interrupted 无损）：
+	 * ① 锁独占（acquireResumeLockOrThrow）② 严格读（reduce，撕裂尾自愈后仍断档/损坏即拒）
+	 * ③ lifecycle === interrupted ④ 首帧 scriptSource 存在且过静态检查
+	 * ⑤ 可选 args 深全等 ⑥ 可选 model 目录合法。返回校验过的首帧（run.created）。
+	 */
+	private assertResumableState(input: ResumeRunInput, events: readonly WorkflowRunEvent[], view: WorkflowRun): Extract<WorkflowRunEvent, { type: "run.created" }> {
+		if (view.lifecycle === "terminal") {
+			throw new Workflow2Error("already_terminal", `run ${input.runId} already reached terminal (outcome=${view.outcome ?? "unknown"}); resuming is not possible`);
+		}
+		if (view.lifecycle === "running") {
+			throw new Workflow2Error("run_already_running", `run ${input.runId} is running (possibly resumed by another process); abort it or wait for settlement`);
+		}
+		const firstFrame = events[0];
+		if (firstFrame.type !== "run.created" || typeof firstFrame.scriptSource !== "string" || firstFrame.scriptSource === "") {
+			throw new Workflow2Error("stream_corrupted", `run ${input.runId} first frame has no frozen scriptSource`);
+		}
+		const violations = checkScriptStaticSafety(firstFrame.scriptSource);
+		if (violations.length > 0) {
+			throw new Workflow2Error("static_check_failed", `frozen scriptSource fails sandbox static check: ${violations.map((v) => `L${v.line} ${v.message}`).join("; ")}`);
+		}
+		if (input.args !== undefined && canonicalJsonHash(input.args) !== canonicalJsonHash(firstFrame.args)) {
+			throw new Workflow2Error("args_mismatch", `resume args differ from the first-frame args of ${input.runId}; pass the original args or omit to reuse them`);
+		}
+		if (input.model !== undefined) this.ports.assertModelAvailable(input.model);
+		return firstFrame;
+	}
+
+	/**
+	 * 回放集重建（I6）：历史已落定步骤按首次落定序释放（I5/I6），溢出步骤结果从
+	 * spill 文件重建信封（回放保真）。回放依据缺失必须在写盘前拒绝：缺少信封的
+	 * 步骤会从回放集里消失、被当成断点重派，落定后向同一 stepIndex 追加第二条
+	 * step.settled——权威 journal 永久不可读。故 fail-fast。
+	 */
+	private buildReplayEnvelopes(input: ResumeRunInput, events: readonly WorkflowRunEvent[], view: WorkflowRun): { settledIndexes: number[]; envelopes: Map<number, StepOutcomeEnvelope> } {
+		const settledIndexes = events.filter((e): e is Extract<WorkflowRunEvent, { type: "step.settled" }> => e.type === "step.settled").map((e) => e.stepIndex);
+		const envelopes = new Map<number, StepOutcomeEnvelope>();
+		const unavailable: string[] = [];
+		// 相对 spillRef 的解析锚（会话树搬迁后指针按目录展开；历史 journal 写绝对路径）。
+		const artifactsDir = runArtifactsDir(input.rootSessionId);
+		for (const [index, step] of view.steps) {
+			if (step.status === "running") continue; // 断点：重派，无回放信封
+			const restored = restoreSettledEnvelope(step, artifactsDir);
+			if (!("envelope" in restored)) {
+				// 原因必须透出（缺文件 / 非普通文件 / 摘要不符 → 对应不同恢复动作），
+				// 否则用户只能看到「回放依据失效」而不知道要修哪个文件。
+				unavailable.push(`step ${index}: ${restored.reason}`);
+				continue;
+			}
+			envelopes.set(index, restored.envelope);
+		}
+		if (unavailable.length > 0) {
+			throw new Workflow2Error(
+				"stream_corrupted",
+				`replay_unavailable: ${input.runId} cannot be resumed — the replay basis of settled steps is gone (${unavailable.join("; ")}). The journal was left untouched and the run stays interrupted; recovery: /workflows abort ${input.runId} if the run is no longer needed.`,
+			);
+		}
+		return { settledIndexes, envelopes };
+	}
+
+	/** resume 事件写：model.overridden（显式传或 thinkingLevel 单独热切）+ run.resumed + revive pending。 */
+	private async appendResumeEvents(
+		input: ResumeRunInput,
+		live: WorkflowRun,
+		append: (event: PendingEvent) => Promise<void>,
+		replayCount: number,
+	): Promise<void> {
+		if (input.model !== undefined) {
+			const { provider, modelId } = splitProviderModel(input.model);
+			await append({
+				type: "model.overridden",
+				provider,
+				modelId,
+				...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+			});
+		} else if (input.thinkingLevel !== undefined) {
+			await append({
+				type: "model.overridden",
+				provider: live.modelOverride?.provider ?? "",
+				modelId: live.modelOverride?.modelId ?? "",
+				thinkingLevel: input.thinkingLevel,
+			});
+		}
+		await append({ type: "run.resumed", host: `pid-${process.pid}`, replayCount });
+		this.ports.registerPending({ id: input.runId, name: live.spec.workflowName, reviveEpoch: true });
 	}
 
 	// ── abortRun / interruptRun / settleRun / setModel ──────────────────────
@@ -748,15 +771,7 @@ export class Workflow2Engine {
 			runtime.worker?.postStepResult(message.stepIndex, { ok: false, error: { code: "invalid_step_opts", message: "agent() requires non-empty string prompt and name" }, durationMs: 0 }, false);
 			return;
 		}
-		let phaseOccurrenceIndex: number | undefined;
-		if (message.phase !== undefined) {
-			for (let i = runtime.view.phaseOccurrences.length - 1; i >= 0; i--) {
-				if (runtime.view.phaseOccurrences[i]?.phase === message.phase) {
-					phaseOccurrenceIndex = runtime.view.phaseOccurrences[i]?.occurrenceIndex;
-					break;
-				}
-			}
-		}
+		const phaseOccurrenceIndex = phaseOccurrenceIndexOf(runtime, message.phase);
 		const inputHash = canonicalJsonHash({ prompt: opts.prompt, name: opts.name, agent: opts.agent, schema: opts.schema, reuse: opts.reuse === true });
 		const historical = runtime.view.steps.get(message.stepIndex);
 
@@ -764,107 +779,132 @@ export class Workflow2Engine {
 		// （不是新步骤），历史上已落定的拒绝只能按缓存回放——重放期再走一次拒绝分支就
 		// 会为同一 stepIndex 落第二条 step.started（I5 永久损坏）。已落定步骤 inputHash
 		// 比对；漂移 fail-fast failed(replay_mismatch)。
-		if (runtime.replay !== undefined && runtime.replay.isReplay(message.stepIndex)) {
-			if (historical !== undefined && historical.inputHash !== inputHash) {
-				runtime.worker?.abortBroadcast("replay_mismatch");
-				void runtime.worker?.terminate();
-				await this.settleRun(runtime, "failed", {
-					error: `replay_mismatch: replay input hash mismatch at step ${message.stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
-				});
-				return;
-			}
-			const released = runtime.replay.arrive(message.stepIndex);
-			for (const item of released) {
-				runtime.worker?.postStepResult(item.stepIndex, item.envelope as StepOutcomeEnvelope, true);
-			}
-			return;
-		}
+		if (await this.settleOrReplayHistoricalStep(runtime, message, inputHash, historical)) return;
 
 		// I7 显式同名互斥（并发事实锚 = worker 侧发起时 pendingIndexes 快照，宿主投递
 		// 滞后免疫）：本调用发起时同名调用仍未决 → 拒（member_in_flight）。新步骤落
 		// started + 立即 settled(failed)（I5 单调无空洞 + 审计可见），零派发零成员副作
 		// 用；先发调用全部落定后的同名复用调用不受限（续写复用）。
-		// 断点重放形态（历史已有 started，如上轮在该步的 started→settled 间被中断）
-		// 不重写 started：I5 禁重复，只补派生结论的 settled（attempt 随历史）。
-		const concurrencyIndexes = message.pendingIndexes ?? [];
-		if (concurrencyIndexes.length > 1) {
-			for (const other of concurrencyIndexes) {
-				if (other === message.stepIndex) continue;
-				const otherStep = runtime.view.steps.get(other);
-				if (otherStep === undefined || otherStep.name !== opts.name) continue;
-				const rejectMessage =
-					`workflow member "${opts.name}" is still running — a run must not have two agent() calls with the same name in flight (zcode-aligned name uniqueness). ` +
-					`Recovery: await the in-flight call, or use a distinct name (e.g. "${opts.name}-2") for the concurrent call.`;
-				// 派发给 worker 的信封同时落盘：回放必须回发完全相同的信封（脚本可能按
-				// err.code 分支）；「失败步骤无 result」会让回放集缺成员，续跑只能被拒。
-				const rejectEnvelope: StepOutcomeEnvelope = {
-					ok: false,
-					error: { code: "member_in_flight", message: rejectMessage },
-					durationMs: 0,
-				};
-				if (historical === undefined) {
-					const callSiteId = runtime.binder.bind({ phase: message.phase, phaseOccurrenceIndex, stepName: opts.name });
-					await this.appendAndSync(runtime, {
-						type: "step.started",
-						stepIndex: message.stepIndex,
-						attempt: 1,
-						name: opts.name,
-						...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
-						...(message.phase !== undefined ? { phase: message.phase } : {}),
-						...(callSiteId !== undefined ? { callSiteId } : {}),
-						inputHash,
-						reuse: opts.reuse === true,
-						...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
-						...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
-					} as PendingEvent);
-				}
-				await this.appendAndSync(runtime, {
-					type: "step.settled",
-					stepIndex: message.stepIndex,
-					attempt: historical?.attempt ?? 1,
-					outcome: "failed",
-					result: rejectEnvelope,
-					durationMs: 0,
-					error: `member_in_flight: ${rejectMessage}`,
-				} as PendingEvent);
-				runtime.worker?.postStepResult(message.stepIndex, rejectEnvelope, false);
-				return;
-			}
-		}
+		if (await this.rejectMemberInFlight(runtime, message, opts, phaseOccurrenceIndex, inputHash, historical)) return;
 
 		// 未落定断点重派（UC-25）：resume 期 worker 重发的历史在途步骤（中断时
 		// step.started 已落盘、无 step.settled）。I5 单调禁重复写 started——重派静默
 		// 直发（不追加事件），落定走常规 step.settled（attempt 与历史一致）。输入确定性
 		// 判据与已落定步骤同法（I6）：inputHash 漂移 fail-fast failed(replay_mismatch)。
-		if (runtime.replay !== undefined && historical !== undefined) {
-			if (historical.inputHash !== inputHash) {
-				runtime.worker?.abortBroadcast("replay_mismatch");
-				void runtime.worker?.terminate();
-				await this.settleRun(runtime, "failed", {
-					error: `replay_mismatch: replay input hash mismatch at frontier step ${message.stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
-				});
-				return;
-			}
-			await this.dispatchStep(runtime, message.stepIndex, opts);
-			return;
-		}
+		if (await this.redispatchFrontierStep(runtime, message, inputHash, historical, opts)) return;
 
 		// 新步骤：callSiteId 绑定（I10 五步，含段游标轮转的 occurrence 归零键）→ step.started → 派发 → step.settled。
-		const callSiteId = runtime.binder.bind({ phase: message.phase, phaseOccurrenceIndex, stepName: opts.name });
-		await this.appendAndSync(runtime, {
-			type: "step.started",
-			stepIndex: message.stepIndex,
-			attempt: 1,
-			name: opts.name,
-			...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
-			...(message.phase !== undefined ? { phase: message.phase } : {}),
-			...(callSiteId !== undefined ? { callSiteId } : {}),
-			inputHash,
-			reuse: opts.reuse === true,
-			...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
-			...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
-		} as PendingEvent);
+		await this.appendAndSync(runtime, buildStepStartedEvent(runtime, message, opts, phaseOccurrenceIndex, inputHash));
 		await this.dispatchStep(runtime, message.stepIndex, opts);
+	}
+
+	/** 回放命中分支（已落定步骤）：hash 漂移 fail-fast；命中按首次落定信封回放。返回该 step-call 是否已消费。 */
+	private async settleOrReplayHistoricalStep(
+		runtime: RunRuntime,
+		message: Extract<WorkerOutboundMessage, { type: "step-call" }>,
+		inputHash: string,
+		historical: { inputHash: string } | undefined,
+	): Promise<boolean> {
+		if (runtime.replay === undefined || !runtime.replay.isReplay(message.stepIndex)) return false;
+		if (historical !== undefined && historical.inputHash !== inputHash) {
+			await this.settleReplayMismatch(runtime, message.stepIndex, "step", historical, inputHash);
+			return true;
+		}
+		const released = runtime.replay.arrive(message.stepIndex);
+		for (const item of released) {
+			runtime.worker?.postStepResult(item.stepIndex, item.envelope as StepOutcomeEnvelope, true);
+		}
+		return true;
+	}
+
+	/** 回放 mismatch fail-fast（abort 广播 + 终止 worker + settle failed；原 journal 不回滚）。 */
+	private async settleReplayMismatch(
+		runtime: RunRuntime,
+		stepIndex: number,
+		stepLabel: string,
+		historical: { inputHash: string },
+		inputHash: string,
+	): Promise<void> {
+		runtime.worker?.abortBroadcast("replay_mismatch");
+		void runtime.worker?.terminate();
+		await this.settleRun(runtime, "failed", {
+			error: `replay_mismatch: replay input hash mismatch at ${stepLabel} ${stepIndex} (non-deterministic script input); original=${historical.inputHash.slice(0, 12)} replay=${inputHash.slice(0, 12)}`,
+		});
+	}
+
+	/** I7 同名互斥检测（pendingIndexes 长度 >1 才生效）；命中即落盘拒绝。返回该 step-call 是否已消费。 */
+	private async rejectMemberInFlight(
+		runtime: RunRuntime,
+		message: Extract<WorkerOutboundMessage, { type: "step-call" }>,
+		opts: AgentStepOpts,
+		phaseOccurrenceIndex: number | undefined,
+		inputHash: string,
+		historical: { attempt?: number } | undefined,
+	): Promise<boolean> {
+		const concurrencyIndexes = message.pendingIndexes ?? [];
+		if (concurrencyIndexes.length <= 1) return false;
+		for (const other of concurrencyIndexes) {
+			if (other === message.stepIndex) continue;
+			const otherStep = runtime.view.steps.get(other);
+			if (otherStep === undefined || otherStep.name !== opts.name) continue;
+			await this.recordMemberInFlightRejection(runtime, message, opts, phaseOccurrenceIndex, inputHash, historical);
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * member_in_flight 拒绝落盘：派发给 worker 的信封同时落盘（回放必须回发完全相同的
+	 * 信封，脚本可能按 err.code 分支；「失败步骤无 result」会让回放集缺成员，续跑只能
+	 * 被拒）。断点重放形态（历史已有 started，如上轮在该步的 started→settled 间被中断）
+	 * 不重写 started：I5 禁重复，只补派生结论的 settled（attempt 随历史）。
+	 */
+	private async recordMemberInFlightRejection(
+		runtime: RunRuntime,
+		message: Extract<WorkerOutboundMessage, { type: "step-call" }>,
+		opts: AgentStepOpts,
+		phaseOccurrenceIndex: number | undefined,
+		inputHash: string,
+		historical: { attempt?: number } | undefined,
+	): Promise<void> {
+		const rejectMessage =
+			`workflow member "${opts.name}" is still running — a run must not have two agent() calls with the same name in flight (zcode-aligned name uniqueness). ` +
+			`Recovery: await the in-flight call, or use a distinct name (e.g. "${opts.name}-2") for the concurrent call.`;
+		const rejectEnvelope: StepOutcomeEnvelope = {
+			ok: false,
+			error: { code: "member_in_flight", message: rejectMessage },
+			durationMs: 0,
+		};
+		if (historical === undefined) {
+			await this.appendAndSync(runtime, buildStepStartedEvent(runtime, message, opts, phaseOccurrenceIndex, inputHash));
+		}
+		await this.appendAndSync(runtime, {
+			type: "step.settled",
+			stepIndex: message.stepIndex,
+			attempt: historical?.attempt ?? 1,
+			outcome: "failed",
+			result: rejectEnvelope,
+			durationMs: 0,
+			error: `member_in_flight: ${rejectMessage}`,
+		} as PendingEvent);
+		runtime.worker?.postStepResult(message.stepIndex, rejectEnvelope, false);
+	}
+
+	/** 未落定断点重派分支：hash 漂移 fail-fast；否则静默直发（不重复写 started）。返回是否已消费。 */
+	private async redispatchFrontierStep(
+		runtime: RunRuntime,
+		message: Extract<WorkerOutboundMessage, { type: "step-call" }>,
+		inputHash: string,
+		historical: { inputHash: string } | undefined,
+		opts: AgentStepOpts,
+	): Promise<boolean> {
+		if (runtime.replay === undefined || historical === undefined) return false;
+		if (historical.inputHash !== inputHash) {
+			await this.settleReplayMismatch(runtime, message.stepIndex, "frontier step", historical, inputHash);
+			return true;
+		}
+		await this.dispatchStep(runtime, message.stepIndex, opts);
+		return true;
 	}
 
 	private async dispatchStep(runtime: RunRuntime, stepIndex: number, opts: AgentStepOpts): Promise<void> {
@@ -874,9 +914,26 @@ export class Workflow2Engine {
 		// （旧 .record.jsonl 已废弃，读它就是第二个事实源且永远 miss）。
 		const effectiveModel = opts.model ?? effectiveModelOf(runtime);
 		const effectiveThinking = opts.thinkingLevel ?? effectiveThinkingOf(runtime);
-		let result;
+		const result = await this.dispatchViaPorts(runtime, stepIndex, opts, effectiveModel, effectiveThinking, startedAt);
+		if (runtime.view.lifecycle !== "running" || runtime.aborting) return; // 中断/终局/中止窗口后的迟到回执：不再落事件（在途步骤交 I4 收敛）。
+		const envelope = envelopeOfDispatch(result);
+		const { eventResult, spillRef } = spillOfStepResult(runtime, envelope);
+		await this.appendAndSync(runtime, buildStepSettledEvent(stepIndex, envelope, eventResult, spillRef));
+		// 信封回发 worker（agent() Promise resolve 面；漏发 = 脚本永久挂起在 await agent）。
+		runtime.worker?.postStepResult(stepIndex, envelope, false);
+	}
+
+	/** 宿主端口派发（异常信封化为 dispatch_failed 失败结果，不 reject——单步失败不炸脚本契约）。 */
+	private async dispatchViaPorts(
+		runtime: RunRuntime,
+		stepIndex: number,
+		opts: AgentStepOpts,
+		effectiveModel: string | undefined,
+		effectiveThinking: string | undefined,
+		startedAt: number,
+	): Promise<StepDispatchResult> {
 		try {
-			result = await this.ports.dispatchStep({
+			return await this.ports.dispatchStep({
 				runId: runtime.runId,
 				stepIndex,
 				opts: {
@@ -887,40 +944,12 @@ export class Workflow2Engine {
 				signal: runtime.dispatchAbort.signal,
 			});
 		} catch (err) {
-			result = {
+			return {
 				ok: false as const,
 				error: { code: "dispatch_failed", message: err instanceof Error ? err.message : String(err) },
 				durationMs: Date.now() - startedAt,
 			};
 		}
-		if (runtime.view.lifecycle !== "running" || runtime.aborting) return; // 中断/终局/中止窗口后的迟到回执：不再落事件（在途步骤交 I4 收敛）。
-		const envelope = envelopeOfDispatch(result);
-		// 大结果溢出：事件流只留 spillRef（信封本体仍回 worker；回放从 spill 文件重建）。
-		let eventResult: StepOutcomeEnvelope | undefined = envelope;
-		let spillRef: string | undefined;
-		if (envelope.ok && inlineSizeOf(envelope.value) > spillThreshold) {
-			const spill = runtime.spill.spillIfLarge(envelope.value);
-			if (spill !== undefined) {
-				spillRef = spill.spillRef;
-				eventResult = undefined;
-			}
-		}
-		await this.appendAndSync(runtime, {
-			type: "step.settled",
-			stepIndex,
-			attempt: 1,
-			outcome: envelope.ok ? "done" : "failed",
-			...(eventResult !== undefined ? { result: eventResult } : {}),
-			...(spillRef !== undefined ? { spillRef } : {}),
-			...(envelope.memberRecordId !== undefined ? { memberRecordId: envelope.memberRecordId } : {}),
-			...(envelope.sessionFile !== undefined ? { sessionFile: envelope.sessionFile } : {}),
-			...(envelope.toolCallCount !== undefined ? { toolCallCount: envelope.toolCallCount } : {}),
-			...(envelope.usage !== undefined ? { usage: envelope.usage } : {}),
-			durationMs: envelope.durationMs,
-			...(envelope.ok ? {} : { error: envelope.error.message }),
-		} as PendingEvent);
-		// 信封回发 worker（agent() Promise resolve 面；漏发 = 脚本永久挂起在 await agent）。
-		runtime.worker?.postStepResult(stepIndex, envelope, false);
 	}
 
 	private async handleScriptReturn(runtime: RunRuntime, value: unknown): Promise<void> {
@@ -1114,6 +1143,96 @@ export class Workflow2Engine {
 // ── 模块级 helper（引擎私有；与折叠/存储同源，无第二套口径）───────────────────
 
 const spillThreshold = 131_072;
+
+/** 步骤归属的阶段实例（同 phase 最近一次重入；无 phase 或未找到 → undefined）。 */
+function phaseOccurrenceIndexOf(runtime: RunRuntime, phase: string | undefined): number | undefined {
+	if (phase === undefined) return undefined;
+	for (let i = runtime.view.phaseOccurrences.length - 1; i >= 0; i--) {
+		if (runtime.view.phaseOccurrences[i]?.phase === phase) {
+			return runtime.view.phaseOccurrences[i]?.occurrenceIndex;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * step.started 事件构造（I10 callSiteId 绑定 + 生效模型快照）；新步骤与
+ * member_in_flight 拒绝共用同一形态（两次落盘的事件字段完全一致）。
+ */
+function buildStepStartedEvent(
+	runtime: RunRuntime,
+	message: Extract<WorkerOutboundMessage, { type: "step-call" }>,
+	opts: AgentStepOpts,
+	phaseOccurrenceIndex: number | undefined,
+	inputHash: string,
+): PendingEvent {
+	const callSiteId = runtime.binder.bind({ phase: message.phase, phaseOccurrenceIndex, stepName: opts.name });
+	return {
+		type: "step.started",
+		stepIndex: message.stepIndex,
+		attempt: 1,
+		name: opts.name,
+		...(phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex } : {}),
+		...(message.phase !== undefined ? { phase: message.phase } : {}),
+		...(callSiteId !== undefined ? { callSiteId } : {}),
+		inputHash,
+		reuse: opts.reuse === true,
+		...(effectiveModelOf(runtime) !== undefined ? { model: effectiveModelOf(runtime) } : {}),
+		...(effectiveThinkingOf(runtime) !== undefined ? { thinkingLevel: effectiveThinkingOf(runtime) } : {}),
+	} as PendingEvent;
+}
+
+/**
+ * 大结果溢出分流：事件流只留 spillRef（信封本体仍回 worker；回放从 spill 文件重建）。
+ */
+function spillOfStepResult(runtime: RunRuntime, envelope: StepOutcomeEnvelope): { eventResult: StepOutcomeEnvelope | undefined; spillRef: string | undefined } {
+	if (envelope.ok && inlineSizeOf(envelope.value) > spillThreshold) {
+		const spill = runtime.spill.spillIfLarge(envelope.value);
+		if (spill !== undefined) return { eventResult: undefined, spillRef: spill.spillRef };
+	}
+	return { eventResult: envelope, spillRef: undefined };
+}
+
+/** step.settled 事件构造（信封内联或 spillRef 指针；字段集与 reduce 折叠输入契约对齐）。 */
+function buildStepSettledEvent(
+	stepIndex: number,
+	envelope: StepOutcomeEnvelope,
+	eventResult: StepOutcomeEnvelope | undefined,
+	spillRef: string | undefined,
+): PendingEvent {
+	return {
+		type: "step.settled",
+		stepIndex,
+		attempt: 1,
+		outcome: envelope.ok ? "done" : "failed",
+		...(eventResult !== undefined ? { result: eventResult } : {}),
+		...(spillRef !== undefined ? { spillRef } : {}),
+		...(envelope.memberRecordId !== undefined ? { memberRecordId: envelope.memberRecordId } : {}),
+		...(envelope.sessionFile !== undefined ? { sessionFile: envelope.sessionFile } : {}),
+		...(envelope.toolCallCount !== undefined ? { toolCallCount: envelope.toolCallCount } : {}),
+		...(envelope.usage !== undefined ? { usage: envelope.usage } : {}),
+		durationMs: envelope.durationMs,
+		...(envelope.ok ? {} : { error: envelope.error.message }),
+	} as PendingEvent;
+}
+
+/** "provider/model" 拆分（无斜杠或斜杠在首位 = 整串同作 provider 与 modelId）。 */
+function splitProviderModel(model: string): { provider: string; modelId: string } {
+	const slash = model.indexOf("/");
+	return slash > 0
+		? { provider: model.slice(0, slash), modelId: model.slice(slash + 1) }
+		: { provider: model, modelId: model };
+}
+
+/** 已落定步骤的回放信封（内联结果优先；spillRef 走文件还原；均缺 → 显式原因）。 */
+function restoreSettledEnvelope(
+	step: { result?: StepOutcomeEnvelope; spillRef?: string; durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+	artifactsDir: string,
+): SpillEnvelopeRestore {
+	if (step.result !== undefined) return { envelope: step.result };
+	if (step.spillRef !== undefined) return restoreSpilledEnvelope(step.spillRef, step, artifactsDir);
+	return { reason: "inline result missing (no result and no spillRef in the settled event)" };
+}
 
 /** 补投时结果载荷不可还原的显式披露（不伪造裸 outcome 首行；保持防偷懒语义）。 */
 const RESULT_UNAVAILABLE_NOTE =

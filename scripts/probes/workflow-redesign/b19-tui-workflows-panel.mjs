@@ -72,60 +72,88 @@ function processFeed(chunk) {
   while (i < chunk.length) {
     const ch = chunk[i]
     if (ch === '\x1b') {
-      if (chunk[i + 1] === ']') {
-        // OSC（hyperlink ]8;;…ST 等）：吃到 ST（\x07 或 \x1b\\）
-        const end1 = chunk.indexOf('\x07', i)
-        const end2 = chunk.indexOf('\x1b\\', i)
-        if (end1 === -1 && end2 === -1) break // 不完整 → 留待下一 chunk
-        if (end1 !== -1 && (end2 === -1 || end1 < end2)) { i = end1 + 1; continue }
-        i = end2 + 2
-        continue
-      }
-      const m = /^\[([0-9;?<>=]*)([A-Za-z])/.exec(chunk.slice(i + 1))
-      if (m === null && !/[A-Za-z]/.test(chunk.slice(i + 2))) break // CSI 未完 → 留待下一 chunk
-      if (m !== null) {
-        const params = m[1]
-        const cmd = m[2]
-        if (cmd === 'H' || cmd === 'f') {
-          const parts = params.split(';')
-          const r = parseInt(parts[0] || '1', 10) || 1
-          const c = parseInt(parts[1] || '1', 10) || 1
-          emu.cr = Math.min(TERM_ROWS - 1, Math.max(0, r - 1))
-          emu.cc = Math.min(TERM_COLS - 1, Math.max(0, c - 1))
-        } else if (cmd === 'K') {
-          if (params === '2') emu.rows[emu.cr] = ''
-          else if (params === '0' || params === '') emu.rows[emu.cr] = emu.rows[emu.cr].slice(0, emu.cc)
-          else if (params === '1') emu.rows[emu.cr] = `${' '.repeat(Math.min(emu.cc, emu.rows[emu.cr].length))}${emu.rows[emu.cr].slice(emu.cc).replace(/[^ ]/g, ' ')}`
-        } else if (cmd === 'J') {
-          if (params === '2' || params === '3') {
-            for (let r2 = 0; r2 < TERM_ROWS; r2++) emu.rows[r2] = ''
-          }
-        } else if (cmd === 'A' || cmd === 'B' || cmd === 'C' || cmd === 'D') {
-          const n = parseInt(params || '1', 10) || 1
-          if (cmd === 'A') emu.cr = Math.max(0, emu.cr - n)
-          else if (cmd === 'B') emu.cr = Math.min(TERM_ROWS - 1, emu.cr + n)
-          else if (cmd === 'C') emu.cc = Math.min(TERM_COLS - 1, emu.cc + n)
-          else emu.cc = Math.max(0, emu.cc - n)
-        }
-        i += 1 + m[0].length
-        continue
-      }
-      i += 2
+      const next = consumeEscape(chunk, i)
+      if (next === undefined) break // 不完整 → 留待下一 chunk
+      i = next
       continue
     }
     if (ch === '\n') { emu.cr = Math.min(TERM_ROWS - 1, emu.cr + 1); emu.cc = 0; i++; continue }
     if (ch === '\r') { emu.cc = 0; i++; continue }
     if (ch === '\x08') { emu.cc = Math.max(0, emu.cc - 1); i++; continue }
-    if (ch >= ' ' && ch !== '\x7f') {
-      const row = emu.rows[emu.cr]
-      const pad = emu.cc - row.length
-      const base = pad > 0 ? row + ' '.repeat(pad) : row
-      emu.rows[emu.cr] = base.slice(0, emu.cc) + ch + (base.length > emu.cc + 1 ? base.slice(emu.cc + 1) : '')
-      emu.cc = Math.min(TERM_COLS - 1, emu.cc + 1)
-    }
+    if (ch >= ' ' && ch !== '\x7f') printChar(ch)
     i++
   }
   return chunk.slice(i)
+}
+
+/** ESC 引导的转义单元消费：返回新下标；序列不完整 → undefined。 */
+function consumeEscape(chunk, i) {
+  if (chunk[i + 1] === ']') return consumeOsc(chunk, i)
+  const m = /^\[([0-9;?<>=]*)([A-Za-z])/.exec(chunk.slice(i + 1))
+  if (m === null && !/[A-Za-z]/.test(chunk.slice(i + 2))) return undefined // CSI 未完 → 留待下一 chunk
+  if (m !== null) {
+    applyCsiCommand(m[1], m[2])
+    return i + 1 + m[0].length
+  }
+  return i + 2
+}
+
+/** OSC（hyperlink ]8;;…ST 等）：吃到 ST（\x07 或 \x1b\\）。 */
+function consumeOsc(chunk, i) {
+  const end1 = chunk.indexOf('\x07', i)
+  const end2 = chunk.indexOf('\x1b\\', i)
+  if (end1 === -1 && end2 === -1) return undefined
+  if (end1 !== -1 && (end2 === -1 || end1 < end2)) return end1 + 1
+  return end2 + 2
+}
+
+/** CSI 命令分派：光标定位/行擦除/屏擦除/相对移动。 */
+function applyCsiCommand(params, cmd) {
+  if (cmd === 'H' || cmd === 'f') applyCursorPosition(params)
+  else if (cmd === 'K') applyEraseInLine(params)
+  else if (cmd === 'J') applyEraseInDisplay(params)
+  else if (cmd === 'A' || cmd === 'B' || cmd === 'C' || cmd === 'D') applyCursorMove(params, cmd)
+}
+
+/** CUP/HVP：1-based 行列 → 0-based 并钳位到屏内。 */
+function applyCursorPosition(params) {
+  const parts = params.split(';')
+  const r = parseInt(parts[0] || '1', 10) || 1
+  const c = parseInt(parts[1] || '1', 10) || 1
+  emu.cr = Math.min(TERM_ROWS - 1, Math.max(0, r - 1))
+  emu.cc = Math.min(TERM_COLS - 1, Math.max(0, c - 1))
+}
+
+/** EL（行内擦除）：2 = 整行；0/缺省 = 光标到行尾；1 = 行首到光标化空白。 */
+function applyEraseInLine(params) {
+  if (params === '2') emu.rows[emu.cr] = ''
+  else if (params === '0' || params === '') emu.rows[emu.cr] = emu.rows[emu.cr].slice(0, emu.cc)
+  else if (params === '1') emu.rows[emu.cr] = `${' '.repeat(Math.min(emu.cc, emu.rows[emu.cr].length))}${emu.rows[emu.cr].slice(emu.cc).replace(/[^ ]/g, ' ')}`
+}
+
+/** ED（屏擦除）：2/3 = 清全屏。 */
+function applyEraseInDisplay(params) {
+  if (params === '2' || params === '3') {
+    for (let r2 = 0; r2 < TERM_ROWS; r2++) emu.rows[r2] = ''
+  }
+}
+
+/** CUU/CUD/CUF/CUB：相对移动 n 格并钳位。 */
+function applyCursorMove(params, cmd) {
+  const n = parseInt(params || '1', 10) || 1
+  if (cmd === 'A') emu.cr = Math.max(0, emu.cr - n)
+  else if (cmd === 'B') emu.cr = Math.min(TERM_ROWS - 1, emu.cr + n)
+  else if (cmd === 'C') emu.cc = Math.min(TERM_COLS - 1, emu.cc + n)
+  else emu.cc = Math.max(0, emu.cc - n)
+}
+
+/** 可打印字符写入（行尾补空格；覆盖写不清空右侧）。 */
+function printChar(ch) {
+  const row = emu.rows[emu.cr]
+  const pad = emu.cc - row.length
+  const base = pad > 0 ? row + ' '.repeat(pad) : row
+  emu.rows[emu.cr] = base.slice(0, emu.cc) + ch + (base.length > emu.cc + 1 ? base.slice(emu.cc + 1) : '')
+  emu.cc = Math.min(TERM_COLS - 1, emu.cc + 1)
 }
 
 function stripAnsi(s) {

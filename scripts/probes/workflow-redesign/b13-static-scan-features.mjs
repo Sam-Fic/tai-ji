@@ -75,28 +75,32 @@ function assertNoLiteral(label, patterns, opts = {}) {
   const compiled = patterns.map((p) => new RegExp(p));
   for (const file of scope) {
     if (allowFiles && allowFiles.has(file)) continue;
-    let src;
-    try {
-      src = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    const lines = src.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      // 注释行豁免（叙述性文本不构成代码面残留）
-      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
-      // i18n 提示文案豁免：规范允许的注入提示不属引擎注册面
-      if (opts.skipStringLines && (trimmed.startsWith('"') || trimmed.includes("\\n"))) continue;
-      for (const re of compiled) {
-        if (re.test(line)) {
-          violations.push(`${label}: ${relative(repoRoot, file)}:${i + 1} → ${trimmed.slice(0, 120)}`);
-          break;
-        }
-      }
+    scanFileForLiteral(label, file, compiled, opts);
+  }
+}
+
+/** 单文件行扫描：读失败跳过；命中行记 violations（首个命中即报，不重复记）。 */
+function scanFileForLiteral(label, file, compiled, opts) {
+  let src;
+  try {
+    src = readFileSync(file, "utf8");
+  } catch {
+    return;
+  }
+  const lines = src.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lineViolates(lines[i], compiled, opts)) {
+      violations.push(`${label}: ${relative(repoRoot, file)}:${i + 1} → ${lines[i].trim().slice(0, 120)}`);
     }
   }
+}
+
+/** 行级命中判定（注释行豁免；i18n 提示文案豁免——规范允许的注入提示不属引擎注册面）。 */
+function lineViolates(line, compiled, opts) {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return false;
+  if (opts.skipStringLines && (trimmed.startsWith('"') || trimmed.includes("\\n"))) return false;
+  return compiled.some((re) => re.test(line));
 }
 
 /** 阴性断言：文件不存在。 */
