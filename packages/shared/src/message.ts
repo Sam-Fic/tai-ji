@@ -803,7 +803,8 @@ export function parseBackgroundBashDetails(details: unknown): BackgroundBashDeta
 /**
  * workflow-result 完成通知的 reason 三态判定（D5 边界聚合 failedCount/neutralCount 的判据输入）。
  * - completed：reason === 'completed'（正常完成）
- * - failed：reason 属失败族（failed / aborted / budget_limited / time_limited）
+ * - failed：reason 属失败族（failed / aborted / budget_limited；time_limited 已随
+ *   ADR-0190/E18 退役出词表，落词表外 neutral）
  * - neutral：reason 缺失或不在 shared WorkflowDoneReason 镜像词表内（枚举漂移防御——词表外
  *   一律中性，不静默当成功；消费侧并入 neutralCount，与 cancelled 同档）；
  *   partially_succeeded 同落 neutral（部分成功非全败非全成，见镜像表行注）

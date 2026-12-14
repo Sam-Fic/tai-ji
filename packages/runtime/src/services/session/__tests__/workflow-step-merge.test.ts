@@ -19,6 +19,8 @@
  * 测试框架：vitest。运行：cd packages/runtime && npx vitest run src/services/session/__tests__/workflow-step-merge.test.ts
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { scanSubagentEntries } from '../subagent-extractor.js'
 import {
@@ -27,6 +29,9 @@ import {
 } from '../workflow-step-merge.js'
 import { SessionRecords } from '../session-records.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
+// [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
+// workflow run 域派生信号唯一喂入源（E28 后 workflow-record 条目不再被扫描）
+import { routeJournalReport } from '../journal-report-router.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
@@ -149,57 +154,39 @@ function subagentRecordEntry(
   return entries
 }
 
-/**
- * 自描述 workflow-record v2 entry 族（registered 恒有 + settled 仅 status === 'done'）。
- * v2 条目不承载 trace/agentCalls（供源 = run journal fold），故 overrides 只有身份
- * （runId）与收敛形态（status）。返回 ARRAY，call site 用 spread 展开：
- * `[...workflowRecordEntry({ ... })]`。
- */
-function workflowRecordEntry(
-  overrides: { runId?: string; status?: 'running' | 'done' } = {},
-): Array<Record<string, unknown>> {
-  const runId = overrides.runId ?? 'run-1'
-  const entries: Array<Record<string, unknown>> = [
-    {
-      type: 'custom',
-      customType: 'workflow-record',
-      id: `entry-wf-${runId}-registered`,
-      parentId: null,
-      timestamp: '2026-09-25T00:00:00Z',
-      data: {
-        v: 2,
-        kind: 'registered',
-        runId,
-        workflowName: 'test-flow',
-        scriptName: 'test-flow',
-        slug: 'test-flow',
-        startedAt: Date.parse('2026-09-25T00:00:00Z'),
-        recordPath: `workflow-state/${runId}.record.jsonl`,
-      },
-    },
-  ]
-  if (overrides.status === 'done') {
-    entries.push({
-      type: 'custom',
-      customType: 'workflow-record',
-      id: `entry-wf-${runId}-settled`,
-      parentId: null,
-      timestamp: '2026-09-25T00:00:02Z',
-      data: {
-        v: 2,
-        kind: 'settled',
-        runId,
-        status: 'done',
-        reason: 'completed',
-        outcome: 'done',
-        settledAt: Date.parse('2026-09-25T00:00:02Z'),
-        callCount: 0,
-        usedTokens: 1,
-      },
-    })
+/** workflow2 journal run 域事件 fixture（v1 信封；runId 字段仅 run.created 携带）。 */
+function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
+  const base: Record<string, unknown> = { v: 1, ts: 1000 + seq, seq, ...fields }
+  if (fields.type === 'run.created') {
+    base.runId = runId
+    base.rootSessionId = 's1'
+    base.workflowName = 'test-flow'
+    base.displayScriptPath = `/tmp/${runId}.js`
+    base.scriptSource = 'const x = 1'
+    base.args = {}
   }
-  return entries
+  return base as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
+
+/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——journal 推送用例的投影会 attach
+ * 事件源目录，void 路径防共享数据目录交叉污染（形态对齐 session-records-reconcile 文件头）。 */
+const dataDirRef = vi.hoisted(() => ({ dir: '' }))
+
+vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/pi-paths.js')>()
+  return {
+    ...actual,
+    getPiAgentDir: () => dataDirRef.dir,
+    getConfigDir: () => dataDirRef.dir,
+  }
+})
+vi.mock('@taiji/shared/paths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/shared/paths')>()
+  return { ...actual, getDataDir: () => dataDirRef.dir }
+})
+
+beforeEach(() => { dataDirRef.dir = join(tmpdir(), `workflow-step-merge-void-${process.pid}`) })
+afterEach(() => { dataDirRef.dir = '' })
 
 // ── 1. 合并矩阵全形态 ─────────────────────────────────────────────────────
 
@@ -490,7 +477,9 @@ async function makeSessionRecordsHarness() {
   }
   const records = new SessionRecords({
     pm: { getClient: vi.fn(() => client as unknown as IPiEngine) } as unknown as IProcessManager,
-    sessionStore: { scanSessions: vi.fn(() => [] as Array<{ id: string; filePath: string }>) } as unknown as ISessionStore,
+    // meta 透传：ensureProjection 找到 meta 才建带事件源投影，run 域 journal 推送才被接受
+    //（filePath 恒不存在 = 冷扫描静默空读；数据目录 = void 路径见文件头 mock）。
+    sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: `/nonexistent-workflow-step-merge-${process.pid}.jsonl` }]) } as unknown as ISessionStore,
     hasSession: vi.fn(() => true),
     getMessageBus: () => ({ publish } as unknown as IMessageBus),
   })
@@ -504,6 +493,10 @@ async function makeSessionRecordsHarness() {
       records.invalidateRecordEntries(sid, 'subagent-record')
       await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
     },
+    /** run 域 journal 推送（run journal 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
+    pushRunEvents: (runId: string, events: Array<{ type: string; ts: number; seq: number; v: number; [key: string]: unknown }>) => {
+      expect(routeJournalReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
+    },
     workflowUpdates: () => publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate'),
   }
 }
@@ -515,8 +508,9 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('record-only 成行使 steps 变化触发信号；转态使步骤状态序列变化触发信号（steps 不变）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波1：run 创建（v2 注册条目，无步骤行 steps=0）→ 1 条信号（新 run）
-    await h.invalidate('s1', [...workflowRecordEntry({ runId: 'run-d4' })], 'e1')
+    // 波1：run 注册（journal 推送 run.created——E28 后 run 注册走 workflow2 journal，
+    // 无步骤行 steps=0）→ 1 条信号（新 run）
+    h.pushRunEvents('run-d4', [wf2Event('run-d4', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
 
     // 波2：1 条 record spawn（record-only 成行，steps 0→1）→ 信号
@@ -542,8 +536,9 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('V10 信号量上界：4-agent run 全迁移序列的 workflowUpdate 信号条数 ≤ 迁移波次数（无风暴退化）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    const waves: unknown[][] = [
-      [...workflowRecordEntry({ runId: 'run-v10' })],
+    // 波0：run 注册走 journal 推送（E28 后 workflow-record 条目退役）
+    h.pushRunEvents('run-v10', [wf2Event('run-v10', 1, { type: 'run.created' })])
+    const entryWaves: unknown[][] = [
       ...[1, 2, 3, 4].map((n) => [
         ...subagentRecordEntry({
           id: `sa-v10-${n}`, origin: 'workflow', parentRunId: 'run-v10', stepIndex: n - 1,
@@ -557,11 +552,11 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
         }),
       ]),
     ]
-    for (let i = 0; i < waves.length; i++) {
-      await h.invalidate('s1', waves[i]!, `e-${i}`)
+    for (let i = 0; i < entryWaves.length; i++) {
+      await h.invalidate('s1', entryWaves[i]!, `e-${i}`)
     }
-    // 9 波（1 run 创建 + 4 spawn + 4 完成）→ 信号 ≤ 9；每轮至多一条 per-run 信号
-    expect(h.workflowUpdates().length).toBeLessThanOrEqual(waves.length)
+    // 9 波（1 run 注册 + 4 spawn + 4 完成）→ 信号 ≤ 9；每轮至多一条 per-run 信号
+    expect(h.workflowUpdates().length).toBeLessThanOrEqual(1 + entryWaves.length)
     // 全程只有 run-v10 一个 run 的信号
     const runIds = new Set(h.workflowUpdates().map(([, m]) => (m as { payload: { update: { runId: string } } }).payload.update.runId))
     expect(runIds).toEqual(new Set(['run-v10']))
@@ -647,8 +642,8 @@ describe('V9 重试三段序列', () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
 
-    // 波0 run 创建（v2 注册条目，无步骤行 steps=0）
-    await h.invalidate('s1', [...workflowRecordEntry({ runId: 'run-v9' })], 'e0')
+    // 波0 run 注册（journal 推送 run.created，无步骤行 steps=0）
+    h.pushRunEvents('run-v9', [wf2Event('run-v9', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
 
     // 波1 attempt1 派发（record-only 成行，steps 0→1，步骤状态 running）

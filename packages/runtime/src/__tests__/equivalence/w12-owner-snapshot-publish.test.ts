@@ -439,24 +439,27 @@ describe('W12 阶段 1：session.commands publish 数据源 = commands 实例快
 })
 
 describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描派生缓存（事件直写退役，mock 事件流）', () => {
-  /** 构造带 send 收集器 + 失效回调收集器的 EventInterpreter（同阶段 4 模式）。 */
+  /** 构造带 send 收集器 + 失效回调收集器 + journal 收敛边沿收集器的 EventInterpreter（同阶段 4 模式）。 */
   function makeInterpreter(sessionId: string): {
     interpreter: EventInterpreter
     frames: ServerMessage[]
     invalidations: Array<{ sessionId: string; customType: string }>
+    journalReconciles: string[]
   } {
     const frames: ServerMessage[] = []
     const invalidations: Array<{ sessionId: string; customType: string }> = []
+    const journalReconciles: string[] = []
     const interpreter = new EventInterpreter(sessionId, {
       send: (m) => { frames.push(m) },
       onRecordEntriesInvalidated: (sid, customType) => { invalidations.push({ sessionId: sid, customType }) },
+      onWorkflowJournalReconcile: (sid) => { journalReconciles.push(sid) },
     })
-    return { interpreter, frames, invalidations }
+    return { interpreter, frames, invalidations, journalReconciles }
   }
 
-  it('事件直写退役：workflow tool-call-end / workflow-result / record-entry-appended 都只触发失效回调，不产 session.workflowUpdate 帧', () => {
+  it('事件直写退役：workflow tool-call-end / workflow-result 走 journal 收敛边沿；record-entry-appended 透传失效回调，都不产 session.workflowUpdate 帧', () => {
     const sid = 'w18-wf-retire'
-    const { interpreter, frames, invalidations } = makeInterpreter(sid)
+    const { interpreter, frames, invalidations, journalReconciles } = makeInterpreter(sid)
     interpreter.interpret([
       {
         kind: 'tool-call-end',
@@ -482,11 +485,12 @@ describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描�
 
     // 证伪影子路径：事件 payload 不再进任何数据缓存——无 session.workflowUpdate 帧产出
     expect(frames.filter((m) => m.type === 'session.workflowUpdate')).toHaveLength(0)
-    expect(invalidations).toEqual([
-      { sessionId: sid, customType: 'workflow-record' },
-      { sessionId: sid, customType: 'workflow-record' },
-      { sessionId: sid, customType: 'workflow-record' },
-    ])
+    // [E28 收口] workflow-record 条目失效信号退役：workflow 域边沿换 journal 收敛边沿
+    // （B11①：tool-call-end 与 workflow-result 都是「journal 已有新帧」的确定性事实，
+    // 触发一次事件源核对）；record-entry-appended 保持任意 customType 透传（消费方
+    // invalidateRecordEntries 三族门内 no-op）。
+    expect(journalReconciles).toEqual([sid, sid])
+    expect(invalidations).toEqual([{ sessionId: sid, customType: 'workflow-record' }])
     // workflow-result customStart 帧照常转发前端（完成 turn 注入渲染不受影响）
     expect(frames.some((m) => m.type === 'message.customStart' && (m.payload as { customType?: string }).customType === 'workflow-result')).toBe(true)
   })

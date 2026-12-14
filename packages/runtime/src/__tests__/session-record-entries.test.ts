@@ -24,6 +24,9 @@ import type { IMessageBroker } from '../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
 import { readActivePiEntries } from '../services/session/session-pi-entries.js'
+// [event-push-channel] journal 推送喂入生产路径路由（SessionService 构造期注册 sink）——
+// workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-record 条目）
+import { routeJournalReport } from '../services/session/journal-report-router.js'
 
 /** 收集型 mock ws（BusClient 契约）。 */
 function createMockWs(): BusClient & { sent: string[] } {
@@ -85,7 +88,7 @@ function subagentSettledEntry(id: string, entryId: string, extra: Record<string,
   }
 }
 
-/** v2 workflow-record 注册条目（run 身份 + recordPath 锚点——recordPath 是派生视图收编键）。 */
+/** v2 workflow-record 注册条目（E28 后派生视图不再扫描该族——fixture 仅用于钉「entry 通道不产 workflow 帧」拒读在场断言）。 */
 function workflowRegisteredEntry(runId: string, entryId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     type: 'custom',
@@ -107,32 +110,18 @@ function workflowRegisteredEntry(runId: string, entryId: string, extra: Record<s
   }
 }
 
-/** v2 workflow-record 终态条目（done/interrupted 收敛词 + reason + 摘要）。 */
-function workflowSettledEntry(runId: string, status: 'done' | 'interrupted', entryId: string, reason?: string): Record<string, unknown> {
-  return {
-    type: 'custom',
-    customType: 'workflow-record',
-    id: entryId,
-    parentId: null,
-    timestamp: '2026-08-19T00:00:02Z',
-    data: {
-      v: 2,
-      kind: 'settled',
-      runId,
-      status,
-      ...(reason !== undefined ? { reason } : {}),
-      settledAt: 2000,
-      callCount: 0,
-      usedTokens: 1,
-    },
-  }
+/** workflow2 journal run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
+function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
+  return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
 
 /**
  * 最小装置：真 MessageBus + mock client（getEntries / getState / getSessionStats /
  * getCommands 可编程）。SessionService 构造形态对齐 w12-owner-snapshot-publish。
+ * sessionMeta：journal 推送用例透传（ensureProjection 经 scanSessions 找 meta 才建
+ * 带事件源的投影；缺省 [] = entry-only 降级形态）。
  */
-function makeFixture() {
+function makeFixture(sessionMeta: Array<{ id: string; filePath: string }> = []) {
   const client = {
     getEntries: vi.fn(async (_since?: string) => ({ data: { entries: [], leafId: null } }) as GetEntriesResult),
     getState: vi.fn(async () => ({ sessionName: 'w18', thinkingLevel: 'low', model: { id: 'm', provider: 'p' }, pendingMessageCount: 0 }) as Record<string, unknown>),
@@ -152,7 +141,7 @@ function makeFixture() {
     '/test/project-root',
     {} as never, // extensionService：被测路径未消费
     { getDefaultModel: () => ({ provider: 'p', modelId: 'm' }) } as never, // configStore
-    { scanSessions: vi.fn(() => []), extractSessionOutcome: vi.fn(() => null), persistSessionEnd: vi.fn() } as never, // sessionStore
+    { scanSessions: vi.fn(() => sessionMeta), extractSessionOutcome: vi.fn(() => null), persistSessionEnd: vi.fn() } as never, // sessionStore
     { pruneStaleCache: vi.fn(), readGitInfo: vi.fn(() => undefined) } as never, // gitInfoReader
     {} as never, // workspaceService
     bus,
@@ -174,7 +163,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     vi.useRealTimers()
   })
 
-  it('初始态全量：首次失效（cursor=null）→ getEntries() 无参全量 → 发布 session.subagents / session.workflowUpdate', async () => {
+  it('初始态全量：首次失效（cursor=null）→ getEntries() 无参全量 → 发布 session.subagents（workflowUpdate 不随 entry 通道，拒读钉）', async () => {
     const fx = makeFixture()
     const sid = 'w18-full'
     const ws = createMockWs()
@@ -186,6 +175,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: {
         entries: [
           subagentRegisteredEntry(sid, 'sa-1', 'e-1'),
+          // workflow-record 条目在场（拒读钉）：E28 后派生视图不再扫描该族条目
           workflowRegisteredEntry('wf-1', 'e-2'),
         ],
         leafId: 'e-2',
@@ -204,9 +194,11 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       sessionId: sid,
       subagents: [expect.objectContaining({ subagentId: 'sa-1', status: 'running' })],
     })
+    // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-record
+    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow2 journal 推送/冷读）。
+    // workflow-record 条目在场也不产帧 = 拒读在场的正向钉。
     const wfMsgs = received(ws, 'session.workflowUpdate')
-    expect(wfMsgs).toHaveLength(1)
-    expect(wfMsgs[0]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'running', reason: undefined } })
+    expect(wfMsgs).toHaveLength(0)
     // stateSnapshot last-value（重连恢复语义）：subagents 帧入快照
     const late = fx.bus.subscribe(sid, createMockWs())
     expect(late.stateSnapshot.some((m: ServerMessage) => m.type === 'session.subagents')).toBe(true)
@@ -369,36 +361,36 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     expect(fx.client.getEntries).not.toHaveBeenCalled()
   })
 
-  it('workflow 状态变化才发增量信号（同状态重新拉取不重复发 workflowUpdate 帧）', async () => {
-    const fx = makeFixture()
+  it('workflow 状态变化才发增量信号（journal 推送驱动：同水位事件不重发，终态发增量）', async () => {
+    // E28 后 workflowUpdate 派生单源 = workflow2 journal（run 域推送喂入）；entry 通道
+    // （get_entries 拉取）不再产出 workflow 帧（上一用例拒读钉）。本用例钉水位 diff
+    // 语义在新源下的等价形态：状态变化才发，同水位事件重放不重发。
     const sid = 'w18-wf-diff'
     const ws = createMockWs()
+    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run journal 目录）
+    // 的投影——journal 推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
+    // filePath 为本进程唯一不存在的路径：冷扫描/冷读按缺席静默空读，零磁盘写。
+    const fx = makeFixture([{ id: sid, filePath: `/nonexistent-session-record-entries-${process.pid}.jsonl` }])
     fx.bus.subscribe(sid, ws)
     await fx.svc.initializeManagedSession(sid, {} as unknown as IPiEngine, '/tmp', 'test')
     await vi.advanceTimersByTimeAsync(1)
 
-    fx.client.getEntries.mockResolvedValueOnce({
-      data: { entries: [workflowRegisteredEntry('wf-1', 'e-1')], leafId: 'e-1' },
-    } as GetEntriesResult)
-    fx.svc.invalidateRecordEntries(sid, 'workflow-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    // run 注册：journal 推送 run.created（seq 1）→ 新 run → 1 条信号（running）
+    const push = (events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void => {
+      expect(routeJournalReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
+    }
+    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', rootSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
+    let wfMsgs = received(ws, 'session.workflowUpdate')
+    expect(wfMsgs).toHaveLength(1)
+    expect(wfMsgs[0]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'running', reason: undefined } })
+
+    // 同水位事件重放（run.logged 推进 seq，五个水位维度全不变）：不重发 workflowUpdate
+    push([wf2Event({ type: 'run.logged', seq: 2, level: 'log', message: 'step ping' })])
     expect(received(ws, 'session.workflowUpdate')).toHaveLength(1)
 
-    // 同状态快照重新拉取（running 未变）：不发 workflowUpdate
-    fx.client.getEntries.mockResolvedValueOnce({
-      data: { entries: [workflowRegisteredEntry('wf-1', 'e-2')], leafId: 'e-2' },
-    } as GetEntriesResult)
-    fx.svc.invalidateRecordEntries(sid, 'workflow-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
-    expect(received(ws, 'session.workflowUpdate')).toHaveLength(1)
-
-    // 终态（done + reason）：发增量信号
-    fx.client.getEntries.mockResolvedValueOnce({
-      data: { entries: [workflowSettledEntry('wf-1', 'done', 'e-3', 'completed')], leafId: 'e-3' },
-    } as GetEntriesResult)
-    fx.svc.invalidateRecordEntries(sid, 'workflow-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
-    const wfMsgs = received(ws, 'session.workflowUpdate')
+    // 终态（run.settled done → 契约 reason 'completed'）：发增量信号
+    push([wf2Event({ type: 'run.settled', seq: 3, outcome: 'done' })])
+    wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(2)
     expect(wfMsgs[1]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'done', reason: 'completed' } })
   })
