@@ -66,11 +66,6 @@ export class HolderChildProcess extends EventEmitter {
           break
         case 'paused': this.emit('holder-paused', frame); break
         case 'resumed': this.emit('holder-resumed', frame); break
-        case 'error':
-          // 实例级 error 帧无 waiter 时经 onFrame 到此（resume 的 waiter 已随会话删除取消）：
-          // 记日志不升级——不是本连接的故障，不能让 runtime 整体关机
-          console.warn(`[holder] orphan instance error frame instanceId=${frame.instanceId ?? instanceId} code=${frame.code}: ${frame.message}`)
-          break
       }
     }
     holder.onFatal = error => this.fatal(error)
