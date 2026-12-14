@@ -37,14 +37,23 @@
       </span>
     </div>
 
-    <!-- Cycle 泳道（横向滚动；单轮不显示轮次条标签的轮次序仍进 testid 供断言定位） -->
+    <!-- Cycle 泳道（横向滚动；单轮不显示轮次条标签的轮次序仍进 testid 供断言定位）。
+         滚动内容包裹层 = 连线层的测量/坐标系（w-max 包住内容真实宽度，SVG inset 覆盖）；
+         有跨 ≥2 列边时顶部预留虚节点行空间（demo R-S1 虚行在节点上方空带）。 -->
     <div class="min-h-0 flex-1 overflow-auto px-3 py-2">
-      <div class="flex min-w-full flex-col gap-3">
+      <div
+        class="relative flex w-max min-w-full flex-col gap-3"
+        :class="edgeDerivation.hasSkipLanes ? 'pt-7' : ''"
+        data-testid="wfvz-canvas-content"
+      >
+        <!-- SVG 连线几何层（绝对定位覆盖层，先于泳道兄弟节点；pointer-events-none 不拦交互） -->
+        <WorkflowVizEdges :canvas="canvas" />
         <section
           v-for="cycle in canvas.cycles"
           :key="cycle.index"
           :data-testid="`wfvz-cycle-${cycle.index}`"
           class="flex flex-col gap-1.5"
+          :style="lanePadStyle(cycle.index)"
         >
           <!-- 轮次条（多轮才显示泳道标签——api.md：仅 1 轮不显示轮次条；token 供三级统计断言） -->
           <div
@@ -56,6 +65,12 @@
             <span class="text-[length:var(--text-2xs)] font-semibold text-neutral-mid">
               {{ t('panel.workflowViz.cycleLane', { n: cycle.index }) }}
             </span>
+            <!-- 末轮收敛标注（画布边界裁决：最后一轮不画回边，泳道标签注明收敛退出） -->
+            <span
+              v-if="edgeDerivation.convergedCycleIndex === cycle.index"
+              class="shrink-0 text-[length:var(--text-3xs)] text-neutral-faint"
+              data-testid="wfvz-cycle-converged"
+            >{{ convergedExitLabel }}</span>
             <span
               v-if="cycle.index < canvas.cycles.length"
               class="text-[length:var(--text-3xs)] text-neutral-faint"
@@ -167,6 +182,35 @@
             </div>
           </div>
         </section>
+        <!-- 未归属实例分组（显式分组，默认折叠；永不伪造节点）。
+             位置规则（case 58）：占比 > 50% 横跨底行整行，否则右下角；
+             虚线引导（case 41）由连线层绘制（画布左锚 → 分组框，不连任何节点）。 -->
+        <details
+          v-if="canvas.unattributed.length > 0"
+          class="shrink-0 border-t border-hairline py-1.5"
+          :class="unattributedSpanFull ? 'w-full px-3' : 'ml-auto w-fit max-w-[280px] px-2'"
+          :data-span="unattributedSpanFull ? 'full' : 'corner'"
+          data-testid="wfvz-canvas-unattributed"
+        >
+          <summary class="cursor-pointer text-[length:var(--text-2xs)] text-neutral-mid">
+            {{ t('panel.workflowViz.unattributedGroupTitle', { n: canvas.unattributed.length }) }}
+          </summary>
+          <div class="flex flex-col gap-0.5 pt-1">
+            <div
+              v-for="item in canvas.unattributed"
+              :key="item.stepIndex"
+              class="flex items-center gap-2"
+              data-testid="wfvz-unattributed-item"
+              :data-step-index="item.stepIndex"
+            >
+              <span class="size-1.5 shrink-0 rounded-full" :class="dotClass(item.call.status)" aria-hidden="true" />
+              <span class="min-w-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ item.call.agent }}</span>
+              <span class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-faint">
+                {{ t('panel.workflowViz.unattributedReason') }}
+              </span>
+            </div>
+          </div>
+        </details>
         <!-- 开跑前骨架缺席：空列提示（declaredPhases 有列但零调用点） -->
         <p
           v-if="canvas.cycles.every((c) => c.columns.length === 0)"
@@ -175,28 +219,6 @@
         >{{ t('panel.workflowViz.canvasEmpty') }}</p>
       </div>
     </div>
-
-    <!-- 未归属实例分组（显式分组，默认折叠；永不伪造节点） -->
-    <details v-if="canvas.unattributed.length > 0" class="shrink-0 border-t border-hairline px-3 py-1.5" data-testid="wfvz-canvas-unattributed">
-      <summary class="cursor-pointer text-[length:var(--text-2xs)] text-neutral-mid">
-        {{ t('panel.workflowViz.unattributedGroupTitle', { n: canvas.unattributed.length }) }}
-      </summary>
-      <div class="flex flex-col gap-0.5 pt-1">
-        <div
-          v-for="item in canvas.unattributed"
-          :key="item.stepIndex"
-          class="flex items-center gap-2"
-          data-testid="wfvz-unattributed-item"
-          :data-step-index="item.stepIndex"
-        >
-          <span class="size-1.5 shrink-0 rounded-full" :class="dotClass(item.call.status)" aria-hidden="true" />
-          <span class="min-w-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ item.call.agent }}</span>
-          <span class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-faint">
-            {{ t('panel.workflowViz.unattributedReason') }}
-          </span>
-        </div>
-      </div>
-    </details>
   </div>
 </template>
 
@@ -207,6 +229,9 @@ import { useI18n } from 'vue-i18n'
 import { Coins, Layers, Repeat, TriangleAlert } from '@lucide/vue'
 import type { WorkflowAgentCall } from '@taiji/shared'
 import { deriveRuntimeCanvas, type CanvasInstance, type CanvasRunView, type VizSkeleton } from './derive-runtime-canvas'
+import { CONVERGED_EXIT_LABEL, UNATTRIBUTED_SPAN_THRESHOLD, deriveCanvasEdges } from './derive-canvas-edges'
+import { laneReservedBottom } from './edge-geometry'
+import WorkflowVizEdges from './WorkflowVizEdges.vue'
 
 const props = defineProps<{
   /** 当前 run 派生视图（投影产物；画布消费 phases（每实例一行）/ agentCalls / usedTokens）。 */
@@ -223,6 +248,23 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const canvas = computed(() => deriveRuntimeCanvas(props.run, props.skeleton ?? undefined))
+
+/** 连线拓扑派生（与连线层共享同一 RuntimeCanvas；回边垫高/收敛标注/未归属占比的宿主侧）。 */
+const edgeDerivation = computed(() => deriveCanvasEdges(canvas.value))
+
+/** 末轮泳道收敛标注文本（TS 层产出，与通道标注同一零 `*` 零 L:col 契约）。 */
+const convergedExitLabel = CONVERGED_EXIT_LABEL
+
+/** 泳道底部垫高（回边通道空间——连线层在垫高区内画通道，构造性不穿下一泳道内容）。 */
+function lanePadStyle(cycleIndex: number): Record<string, string> {
+  const pad = laneReservedBottom(edgeDerivation.value.backLanesByCycle[cycleIndex] ?? 0)
+  return pad > 0 ? { paddingBottom: `${pad}px` } : {}
+}
+
+/** 未归属分组横跨底行（占比 > 50% → 整行；否则右下角——case 58）。 */
+const unattributedSpanFull = computed(
+  () => canvas.value.instanceCount > 0 && canvas.value.unattributed.length / canvas.value.instanceCount > UNATTRIBUTED_SPAN_THRESHOLD,
+)
 
 /** 单实例 token 合计（input+output；三级统计的「单步」级）。 */
 function instanceTokens(item: CanvasInstance): number {

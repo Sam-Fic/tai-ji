@@ -17,6 +17,9 @@
  *    prerun 与 cycle 画布双扫）。
  * ④ 点击实例卡 → 右侧 AgentStreamDrawer 打开（成员会话 tab）。
  * ⑤ 不可解析源码 → 「骨架不可用：<原因>」横幅 + 纯运行态视图，run 不被静态分析阻断。
+ * ⑦ SVG 连线几何层（A2）：开跑前骨架期即画结构边（含跨 ≥2 列空列夹层虚节点行边）；
+ *    运行后跨列前向边 / 汇流总线+汇流锚点 / 回边底部通道（标注「回边通道 · Cycle 1」）/
+ *    末轮泳道「收敛退出」标注在场；连线层文本零 `*` 零 L:col。
  *
  * 用法：node scripts/probes/workflow-redesign/b12-overlay-viz-tokens.mjs [--keep]
  */
@@ -78,23 +81,35 @@ fs.mkdirSync(dataDir, { recursive: true })
 
 const scriptDir = createScriptDir('b12')
 
-// ① 开跑前窗口夹具：phase 后 sleep 30s（零 step 窗口须盖过探针首开自愈 + DOM 断言耗时——
-//    9s 曾被 mock 环境的快速派发穿越，pending 断言读到已派发完成态），随后 agent 名 = 变量 c
-//    （表达式短名标题载体）+ 超长运行名（裁剪断言载体）。
+// ① 开跑前窗口夹具：sleep 在首个 phase() 之前 45s（零 occurrence 窗口 = 真正的静态骨架期：
+//    phaseRows 为空 → 列 = declaredPhases ∪ skeleton.phases = prep/audit/report 三列，全部
+//    待触发卡）。窗口须盖过探针首开自愈 + DOM 断言耗时——9s 曾被 mock 环境的快速派发穿越；
+//    30s 在首开托盘自愈全路径（session-opened not-found → 重开会话 → 托盘重试）下也曾被
+//    穿越，故取 45s。agent 名 = 变量 c（表达式短名标题载体）+ 超长运行名（裁剪断言载体）。
+//    声明三段且三段均有 phase() 调用（readDag2 的 additive skeleton 不携带 declaredPhases，
+//    开跑前列集 = skeleton.phases）：audit 调用但零 agent 点（空列夹层——连线层跨 ≥2 列
+//    虚节点行边的载体，case 51），prep 与 report 各一张待触发卡（结构边 + skip 边的派生载体）。
 const prerun = `/* @pi-meta
 name: viz-prerun
 description: Probe script that parks in a zero-step window before the first dispatch.
 phases:
   - prep
+  - audit
+  - report
 parameters:
   type: object
   properties: {}
 */
 const c = "long-name-" + "y".repeat(180);
+log("prerun static-skeleton window open");
+await new Promise((resolve) => setTimeout(resolve, 45000));
 phase("prep");
-log("prerun window open");
-await new Promise((resolve) => setTimeout(resolve, 30000));
 await agent({ prompt: "reply with one word", name: c, model: "mockllm/mock-sub-a" });
+phase("audit");
+log("prerun audit phase (no agents)");
+phase("report");
+log("prerun report phase");
+await agent({ prompt: "reply with one word", name: "prerun-report", model: "mockllm/mock-sub-a" });
 `
 // ② 循环泳道夹具（两轮 Review/Aggregate/Fix；跨阶段调用点在循环体内 = loopNest>0）。
 const cycle = `/* @pi-meta
@@ -119,7 +134,9 @@ const issue1 = await agent({ prompt: "review round 1: name one issue briefly", n
 await failFast({ prompt: "verify the round 1 review" });
 phase("Aggregate");
 log("round 1 aggregate start");
-await agent({ prompt: "aggregate round 1", name: "aggregator-r1", model: "mockllm/mock-sub-a" });
+for (let i = 1; i <= 2; i++) {
+  await agent({ prompt: "aggregate round 1 part " + i, name: "aggregator-r1-" + i, model: "mockllm/mock-sub-a" });
+}
 phase("Fix");
 log("round 1 fix start");
 await agent({ prompt: "fix round 1", name: "fixer-r1", model: "mockllm/mock-sub-a" });
@@ -546,6 +563,33 @@ try {
   obs('prerun.no-skeleton-unavailable', prerunStatic?.skeletonUnavailable === false, `skeletonUnavailable=${prerunStatic?.skeletonUnavailable}`)
   obs('prerun.pending-cards', (prerunStatic?.pendingCards ?? 0) >= 1, `pending=${prerunStatic?.pendingCards}`)
 
+  // ── ⑦ 连线几何层（开跑前骨架期）：SVG 在场 + 结构边（两端待触发 muted）+ 跨 ≥2 列
+  //    空列夹层虚节点行边（prep → report 跨 audit 空列）；连线层文本零 `*` 零 L:col。──
+  const prerunEdges = await pageWait(page, () => {
+    const svg = document.querySelector('[data-testid="wfvz-edges"]')
+    if (svg === null) return undefined
+    const paths = [...svg.querySelectorAll('[data-testid="wfvz-edge"]')]
+    return {
+      pathCount: paths.length,
+      structureCount: paths.filter((p) => p.getAttribute('data-structure') === 'true').length,
+      skipCount: paths.filter((p) => Number(p.getAttribute('data-span-cols') ?? 0) >= 2).length,
+      text: svg.textContent ?? '',
+    }
+  }, 15_000)
+  fact('b12.prerun-edges', prerunEdges)
+  obs('edges.prerun-svg-present', (prerunEdges?.pathCount ?? 0) >= 1, `paths=${prerunEdges?.pathCount}`)
+  obs('edges.prerun-structure-edges', (prerunEdges?.structureCount ?? 0) >= 1, `structure=${prerunEdges?.structureCount}`)
+  obs(
+    'edges.prerun-skip-lane-cross-empty-column',
+    (prerunEdges?.skipCount ?? 0) >= 1,
+    `skipEdges=${prerunEdges?.skipCount}（prep → report 跨 audit 空列，span=2 虚节点行）`,
+  )
+  obs(
+    'edges.prerun-zero-star-zero-lcol',
+    prerunEdges?.text != null && !prerunEdges.text.includes('*') && !/L\d+:\d+/.test(prerunEdges.text),
+    `hasStar=${prerunEdges?.text?.includes('*')} hasLCol=${/L\d+:\d+/.test(prerunEdges?.text ?? '')}`,
+  )
+
   // ── ② batch 3 并行扇出（等 prerun 终局后发起，避免并发 run 干扰列装配）──
   await waitRunSettled(proto, sid, prerunRunId, 90_000)
   // 关闭 overlay（Esc 通道归编排器；点关闭按钮走壳 close）。
@@ -747,6 +791,49 @@ try {
     'tokens.three-level-consistent',
     maxInstance <= maxCycle && maxCycle <= (t.total ?? 0) && cycleSum,
     `instance=${maxInstance} cycle=${maxCycle} total=${t.total} cycleSumCheck=${cycleSum}`,
+  )
+
+  // ── ⑦ 连线几何层（运行态，同在 cycle overlay）：跨列前向边 / 汇流总线+锚点（aggregator
+  //    同点双实例 → 前向边收编总线）/ 回边底部通道（cycle 1 泳道）/ 末轮「收敛退出」标注；
+  //    连线层文本零 `*` 零 L:col。──
+  const cycleEdges = await pageWait(page, () => {
+    const svg = document.querySelector('[data-testid="wfvz-edges"]')
+    if (svg === null) return undefined
+    const paths = [...svg.querySelectorAll('[data-testid="wfvz-edge"]')]
+    return {
+      pathCount: paths.length,
+      forward: paths.filter((p) => p.getAttribute('data-kind') === 'forward').length,
+      forwardCross: paths.filter((p) => p.getAttribute('data-kind') === 'forward' && Number(p.getAttribute('data-span-cols') ?? 0) >= 1).length,
+      bus: paths.filter((p) => p.getAttribute('data-kind') === 'bus').length,
+      back: paths.filter((p) => p.getAttribute('data-kind') === 'back').length,
+      junctions: svg.querySelectorAll('[data-testid="wfvz-bus-junction"]').length,
+      channelLabels: [...svg.querySelectorAll('[data-testid="wfvz-back-channel-label"]')].map((el) => el.textContent ?? ''),
+      converged: document.querySelector('[data-testid="wfvz-cycle-converged"]')?.textContent ?? null,
+      text: svg.textContent ?? '',
+    }
+  }, 15_000)
+  fact('b12.cycle-edges', cycleEdges)
+  obs('edges.cycle-svg-present', (cycleEdges?.pathCount ?? 0) >= 1, `paths=${cycleEdges?.pathCount}`)
+  obs('edges.cross-column-forward', (cycleEdges?.forwardCross ?? 0) >= 1, `forwardCross=${cycleEdges?.forwardCross}`)
+  obs(
+    'edges.bus-with-junctions',
+    (cycleEdges?.bus ?? 0) >= 1 && (cycleEdges?.junctions ?? 0) >= 1,
+    `bus=${cycleEdges?.bus} junctions=${cycleEdges?.junctions}（aggregator 同点双实例 → 前向边收编汇流总线）`,
+  )
+  obs(
+    'edges.back-edge-bottom-channel',
+    (cycleEdges?.back ?? 0) >= 1 && (cycleEdges?.channelLabels ?? []).some((label) => label.includes('回边通道')),
+    `back=${cycleEdges?.back} labels=${JSON.stringify(cycleEdges?.channelLabels)}`,
+  )
+  obs(
+    'edges.final-cycle-converged-label',
+    cycleEdges?.converged != null && cycleEdges.converged.includes('收敛退出'),
+    `converged=${cycleEdges?.converged}`,
+  )
+  obs(
+    'edges.cycle-zero-star-zero-lcol',
+    cycleEdges?.text != null && !cycleEdges.text.includes('*') && !/L\d+:\d+/.test(cycleEdges.text),
+    `hasStar=${cycleEdges?.text?.includes('*')} hasLCol=${/L\d+:\d+/.test(cycleEdges?.text ?? '')}`,
   )
 
   // 长文本裁剪（prerun run 的实例行超长名——cycle 画布内确认同款 truncate 生效 + prerun 复验）。

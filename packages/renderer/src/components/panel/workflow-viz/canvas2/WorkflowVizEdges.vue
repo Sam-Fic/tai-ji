@@ -1,0 +1,233 @@
+<template>
+  <!--
+    WorkflowVizEdges —— canvas2 SVG 连线几何层（demo 几何契约移植，branch-canvas2 A2）。
+    测量画布滚动内容包裹层内的列/卡盒 → deriveCanvasEdges 派生拓扑 → routeEdges 纯函数
+    路由 → 绝对定位 SVG 覆盖层画边（pointer-events-none，不拦卡面交互；卡为后续兄弟
+    节点自然叠于其上）。边语义见 derive-canvas-edges 头注释；几何规则 = edge-geometry
+    （R-S1 虚节点行 / R-B1 汇流总线 / R-B2 回边通道，移植自 demo 渲染器）。可见文本
+    （通道标注/收敛标注经宿主泳道头）零 `*` 零 `L<行>:<列>`。
+  -->
+  <div
+    ref="rootRef"
+    class="pointer-events-none absolute inset-0"
+    aria-hidden="true"
+    data-testid="wfvz-edges-layer"
+  >
+    <svg
+      v-if="size.w > 0 && size.h > 0"
+      :width="size.w"
+      :height="size.h"
+      class="absolute left-0 top-0 overflow-visible"
+      data-testid="wfvz-edges"
+    >
+      <!-- 回边通道标注线（虚线暖色引导，与回边横段同一 y；case 36/49） -->
+      <g v-for="ch in channels" :key="`ch-${ch.y}-${ch.x1}-${ch.x2}`">
+        <line
+          :x1="ch.x1"
+          :y1="ch.y"
+          :x2="ch.x2"
+          :y2="ch.y"
+          class="stroke-warn opacity-60"
+          stroke-width="1"
+          stroke-dasharray="7 5"
+          data-testid="wfvz-back-channel"
+        />
+        <text
+          :x="ch.x2"
+          :y="ch.y + 13"
+          text-anchor="end"
+          class="fill-neutral-faint"
+          font-size="10"
+          data-testid="wfvz-back-channel-label"
+        >{{ ch.label }}</text>
+      </g>
+      <!-- 边（kind 决定色；dashed 覆盖为 muted 虚线；structure = 静态顺序 muted 实线） -->
+      <path
+        v-for="r in routed"
+        :key="r.edge.id"
+        :d="r.d"
+        class="fill-none"
+        stroke-width="1.5"
+        :class="strokeClass(r.edge)"
+        :stroke-dasharray="r.edge.dashed ? '5 4' : undefined"
+        :data-kind="r.edge.kind"
+        :data-span-cols="r.edge.spanCols"
+        :data-structure="r.edge.structure ? 'true' : undefined"
+        data-testid="wfvz-edge"
+      />
+      <!-- 汇流锚点（视觉锚：标示汇流点，R-B1） -->
+      <circle
+        v-for="(j, i) in junctions"
+        :key="`j-${i}-${j.x}-${j.y}`"
+        :cx="j.x"
+        :cy="j.y"
+        r="3"
+        class="fill-accent"
+        data-testid="wfvz-bus-junction"
+      />
+      <!-- 未归属分组虚线引导（case 41：仅「画布外框 → 分组框」的 muted 虚线，不连任何节点） -->
+      <template v-if="unboundLead !== null">
+        <path
+          :d="unboundLead.d"
+          class="fill-none stroke-neutral-faint"
+          stroke-width="1.2"
+          stroke-dasharray="5 4"
+          data-testid="wfvz-unattributed-lead"
+        />
+        <circle
+          :cx="unboundLead.anchorX"
+          :cy="unboundLead.anchorY"
+          r="4"
+          class="fill-none stroke-neutral-faint"
+          stroke-width="1.2"
+          stroke-dasharray="3 3"
+          data-testid="wfvz-unattributed-anchor"
+        />
+      </template>
+    </svg>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { HALF_DIVISOR, routeEdges, type EdgeChannel, type GeoEdge, type GeoNode, type RoutedEdge } from './edge-geometry'
+import { deriveCanvasEdges, nodeKey } from './derive-canvas-edges'
+import type { RuntimeCanvas } from './derive-runtime-canvas'
+
+const props = defineProps<{
+  /** 画布派生产物（与宿主 WorkflowVizCanvas 同一 deriveRuntimeCanvas 实例）。 */
+  canvas: RuntimeCanvas
+}>()
+
+// 测量锚点常量（demo 未归属虚线引导的画布左锚形态 + 头行中心回退偏移）
+/** 待触发卡无实例行时，头行中心的回退偏移（卡顶 + 此值 ≈ 卡名行中心）。 */
+const HEAD_FALLBACK_INSET = 14
+/** 未归属虚线引导：画布左锚 x（demo 同款固定锚位）。 */
+const UNBOUND_ANCHOR_X = 12
+/** 未归属虚线引导：分组框顶到锚点纵段起点的偏移。 */
+const UNBOUND_ANCHOR_Y_OFFSET = 20
+/** 未归属虚线引导：锚点下方垂直下降段长度。 */
+const UNBOUND_LEAD_DROP = 40
+/** 未归属锚点圆心相对分组框顶的偏移。 */
+const UNBOUND_DOT_OFFSET = 36
+
+const rootRef = ref<HTMLElement | null>(null)
+const size = ref<{ w: number; h: number }>({ w: 0, h: 0 })
+const routed = ref<RoutedEdge[]>([])
+const channels = ref<EdgeChannel[]>([])
+const junctions = ref<Array<{ x: number; y: number }>>([])
+const unboundLead = ref<{ d: string; anchorX: number; anchorY: number } | null>(null)
+
+/** 边色（tone 单源与卡面状态色同语言：结构/弱化 = muted、前向/总线 = accent、回边 = warn）。 */
+function strokeClass(edge: GeoEdge): string {
+  if (edge.structure) return 'stroke-neutral-dim'
+  if (edge.dashed) return 'stroke-neutral-mid'
+  switch (edge.kind) {
+    case 'back':
+      return 'stroke-warn'
+    default:
+      return 'stroke-accent'
+  }
+}
+
+/** DOM 重测量 + 重路由（测量产物 → 纯函数路由，无第二套绑定）。 */
+function recompute(): void {
+  const root = rootRef.value
+  const wrapper = root?.parentElement ?? null
+  if (root === null || wrapper === null) return
+  const origin = wrapper.getBoundingClientRect()
+  const boxOf = (el: Element): { x: number; y: number; w: number; h: number } => {
+    const r = el.getBoundingClientRect()
+    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }
+  }
+
+  // 节点几何：cycle section × 列（occurrenceIndex）× 卡（callSiteId）→ 查表键
+  const nodes: Record<string, GeoNode> = {}
+  const laneBottoms: Record<number, number> = {}
+  for (const section of Array.from(wrapper.querySelectorAll('section[data-testid^="wfvz-cycle-"]'))) {
+    const m = /^wfvz-cycle-(\d+)$/.exec(section.getAttribute('data-testid') ?? '')
+    if (m === null) continue
+    const cycleIndex = Number(m[1])
+    for (const col of Array.from(section.querySelectorAll('[data-occurrence-index]'))) {
+      const occ = Number(col.getAttribute('data-occurrence-index'))
+      for (const card of Array.from(col.querySelectorAll('[data-testid^="wfvz-card-"][data-call-site-id]'))) {
+        const siteId = Number(card.getAttribute('data-call-site-id'))
+        if (!Number.isFinite(occ) || !Number.isFinite(siteId)) continue
+        const box = boxOf(card)
+        const title = card.querySelector('[data-testid="wfvz-card-title"]')
+        const titleBox = title !== null ? title.getBoundingClientRect() : null
+        const headY = titleBox !== null ? titleBox.top - origin.top + titleBox.height / HALF_DIVISOR : box.y + HEAD_FALLBACK_INSET
+        const memberRows = (Array.from(card.querySelectorAll('[data-testid^="wfvz-instance-"]')) as Element[])
+          .map((row) => {
+            const r = row.getBoundingClientRect()
+            return r.top - origin.top + r.height / HALF_DIVISOR
+          })
+        const node: GeoNode = {
+          key: nodeKey(cycleIndex, occ, siteId),
+          ...box,
+          headY,
+          memberRows: memberRows.length > 0 ? memberRows : [headY],
+          loopNest: Number(card.getAttribute('data-loop-nest') ?? 0) || 0,
+          pending: card.getAttribute('data-pending') === 'true',
+        }
+        nodes[node.key] = node
+        laneBottoms[cycleIndex] = Math.max(laneBottoms[cycleIndex] ?? 0, box.y + box.h)
+      }
+    }
+  }
+
+  const derivation = deriveCanvasEdges(props.canvas)
+  const edges = derivation.edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
+  const result = routeEdges(nodes, edges, laneBottoms)
+  routed.value = result.routed
+  channels.value = result.routed.flatMap((r) => (r.channel !== undefined ? [r.channel] : []))
+  junctions.value = result.routed.flatMap((r) => r.junctions)
+  size.value = { w: wrapper.scrollWidth, h: wrapper.scrollHeight }
+
+  // 未归属分组虚线引导（demo：画布左锚 → 分组框左缘中点，muted 虚线 = 非骨架关系）
+  const unbound = wrapper.querySelector('[data-testid="wfvz-canvas-unattributed"]')
+  if (unbound === null) {
+    unboundLead.value = null
+  } else {
+    const box = boxOf(unbound)
+    const anchorY = box.y + UNBOUND_ANCHOR_Y_OFFSET
+    unboundLead.value = {
+      d: `M${UNBOUND_ANCHOR_X},${anchorY + UNBOUND_LEAD_DROP} V${anchorY} H${box.x}`,
+      anchorX: UNBOUND_ANCHOR_X,
+      anchorY: anchorY + UNBOUND_DOT_OFFSET,
+    }
+  }
+}
+
+// 布局变化（列宽/卡展开/泳道垫高）→ rAF 幂等重测；jsdom（无 rAF/RO）直退化为挂载时单次
+let rafId = 0
+let observer: ResizeObserver | undefined
+function scheduleRecompute(): void {
+  if (rafId !== 0) return
+  if (typeof requestAnimationFrame !== 'function') {
+    recompute()
+    return
+  }
+  rafId = requestAnimationFrame(() => {
+    rafId = 0
+    recompute()
+  })
+}
+
+watch(
+  () => props.canvas,
+  () => scheduleRecompute(),
+)
+onMounted(() => {
+  scheduleRecompute()
+  const wrapper = rootRef.value?.parentElement
+  if (wrapper !== null && wrapper !== undefined && typeof ResizeObserver === 'function') {
+    observer = new ResizeObserver(() => scheduleRecompute())
+    observer.observe(wrapper)
+  }
+})
+onBeforeUnmount(() => {
+  if (rafId !== 0 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+  observer?.disconnect()
+})
+</script>
