@@ -364,6 +364,8 @@ export function recordToListItem(r: SubagentRecordView): SubagentListItem {
     ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
     origin: r.origin,
     parentRunId: r.parentRunId,
+    // [M1] 组身份 list 侧透传（undefined 自然缺省，零迁移）。
+    ...(r.groupId !== undefined ? { groupId: r.groupId } : {}),
   };
 }
 

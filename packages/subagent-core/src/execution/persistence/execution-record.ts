@@ -157,6 +157,8 @@ export function createSubagentSession(
     origin?: SubagentOrigin;
     /** origin="workflow" 时所属 workflow run 的 id（W2 写入）。 */
     parentRunId?: string;
+    /** [M1] 组身份透传通道（SubagentSession.groupId 同域；缺省 undefined = 不成组零迁移）。 */
+    groupId?: string;
     controller?: AbortController;
   },
 ): SubagentSession {
@@ -177,6 +179,8 @@ export function createSubagentSession(
     // [A3/S3 修复] 冷复活透传——origin 属 identity 域（见 identity 签名注释）
     origin: identity.origin,
     parentRunId: identity.parentRunId,
+    // [M1] 组身份随 identity 域一次确定（创建期写点唯一；G1 不可变）
+    groupId: identity.groupId,
 
     // 状态（实时更新）
     // [state-machine-infrastructure M2 机器管辖外登记] 出生构造不经机器（initial/

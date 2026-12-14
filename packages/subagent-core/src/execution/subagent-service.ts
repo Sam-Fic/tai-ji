@@ -423,8 +423,8 @@ export class SubagentService {
       resolveIdentity: (opts, pre) => this.recordAccess.resolveIdentity(opts, pre),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRegisteredRecord: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields, groupId) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields, groupId),
       buildEarlyFailedHandle: (record) => this.recordAccess.buildEarlyFailedHandle(record),
       finalizeRecord: (record, result, status, closedReason) =>
         this.recordLifecycle.finalizeRecord(record, result, status, closedReason),
@@ -493,8 +493,8 @@ export class SubagentService {
       resolveIdentity: (opts) => this.recordAccess.resolveIdentity(opts),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRegisteredRecord: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields, groupId) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields, groupId),
       getNotifyHost: () => this.notifyHost,
       getStreamSink: () => this.streamSink,
       getUiObservability: () => this.uiObservability,

@@ -7665,6 +7665,31 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 集成池登记（mkdtemp 真 fs，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。触发条件 = U5 三步写点（syncCreation 直写 / register promise / createRegisteredRecord async）或其冷路径契约任一 diff。断言本质 = 失败注入（占位文件 ENOTDIR）下的响亮 reject 与零副作用（内存/pending/引擎/v2 条目）+ 修复后重试收敛 + 冷路径同步可见性。serial=真 的理由 = 真磁盘写链共享 tmp 目录族。 设计依据 = subagent 领域重设计 §6.7（U5 落地裁决）。"
+    },
+    {
+      "id": "E2E-RECORD-03",
+      "summary": "subagent 组身份（groupId）契约检查（M1 additive 落位）：登记表机器检查（四处声明域 + 单源管线透传位白名单 / G2 单值可选 string 声明形态 / G1 record-created 帧写点唯一）+ 全链路透传单测（identity→record-created 帧→fold→manifest→读模型逐环带出；无组路径全链 undefined；旧帧无键 fixture 解析不报错；GROUP_MAX_MEMBERS 锁 20）",
+      "scope": [
+        "scripts/check-subagent-group-contract.mjs",
+        "packages/subagent-core/src/execution/__tests__/record-group-identity.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-subagent-group-contract.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-group-identity.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-subagent-group-contract.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-group-identity.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。M1 契约 = 字段存在但零消费——登记表外出现即红；M2 接组行为时扩登记表（DECLARATION_SITES/PLUMBING_SITES）与 rule scope，评审面收敛到登记 diff。设计源起 = subagent 域重设计 plan §5.1/§7（.tmp 工作产物不入 git，本登记表 + 脚本登记表为其现行 SSOT 承载）。"
     }
   ]
 }

@@ -257,6 +257,13 @@ export interface SubagentRecord {
    */
   stepIndex?: number
   /**
+   * [subagent-domain-redesign M1] 所属组 id（G1：创建期确定不可变；G2：单值字段至多
+   * 一组）。权威源 = 事件流 record-created.groupId（fold 重建链），runtime 投影透传；
+   * 缺省（undefined，存量 record / tool 直派不带组）= 不成组，旧语义零迁移。string
+   * 而非字面量联合：组名值域校验归写入侧（GROUP_ID 词表，M2 接线），读侧不收窄。
+   */
+  groupId?: string
+  /**
    * 实际执行引擎 id（P4 路由留痕，设计 D9①/D3：engine 三字段贯通）。缺省 = pi，
    * 由读侧映射（runtime subagent-engine-history 的 extractRecordEngine：undefined/
    * 空串 → 'pi'，非空透传）——派生视图层只透传不填默认值，存量 record 零迁移。

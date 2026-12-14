@@ -462,6 +462,11 @@ export interface SubagentListItem {
   origin?: SubagentOrigin;
   /** origin="workflow" 时所属 workflow run id；tool 来源恒缺省（同 record 侧）。 */
   parentRunId?: string;
+  /**
+   * [subagent-domain-redesign M1] 所属组 id（与 SubagentRecordView.groupId 同源派生视图；
+   * list 侧透传位——本批零消费，M2 的 list group 过滤消费它）。undefined = 不成组。
+   */
+  groupId?: string;
 }
 
 /**
@@ -720,6 +725,13 @@ export interface SubagentRecordView {
    * 来源）零迁移，读侧不参与 run 视图关联（无 stepIndex 的 record 不成行）。
    */
   stepIndex?: number;
+  /**
+   * [subagent-domain-redesign M1] 所属组 id（与 SubagentSession.groupId 同源派生视图：
+   * 内存源 recordToSubagent / 事件流折叠重建 identityFromFold / manifest 反查
+   * manifestToSubagent 三通道）。additive：undefined（存量 / tool 直派不带组）零迁移；
+   * 本批零消费——字段全链路落位但无行为。
+   */
+  groupId?: string;
   endedAt: number | undefined;
   turns: number;
   totalTokens: number;

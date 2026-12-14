@@ -361,6 +361,15 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   readonly stepIndex?: number;
   /**
+   * [subagent-domain-redesign M1] 所属组 id（G1：创建期身份域，reopen / 续聊不改——
+   * 唯一写点 = register 的 record-created 帧；G2：单值字段，至多属一组）。undefined
+   * （存量 record / tool 直派不带组）= 不成组，旧语义零迁移。持久化权威 = 事件流
+   * `record-created.groupId` 键（缺席 = 不成组）；manifest 与读模型是派生索引/投影
+   * （可丢可重建）。v2 注册条目不承载本字段（身份权威在事件流，载体表裁决）；
+   * 本批（M1）字段全链路落位但零消费——无组通知、无成员静默、无工具参数。
+   */
+  readonly groupId?: string;
+  /**
    * [modeless 波1·已删除字段] chatMode（对话模式标志）停写删除：万物可续后
    * 「模式」不再是 record 状态——每个 record 回合结束落 idle 可续聊（message 即续、
    * fork 可继承）。旧持久化数据（entry / binding / session identity）残留键读侧

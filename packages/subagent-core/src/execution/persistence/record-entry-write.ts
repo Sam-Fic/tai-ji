@@ -292,6 +292,8 @@ export function buildAdoptedManifestProjection(
     ...(identity.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(identity.parentRunId !== undefined ? { parentRunId: identity.parentRunId } : {}),
     ...(identity.stepIndex !== undefined ? { stepIndex: identity.stepIndex } : {}),
+    // [M1] 组身份随收编派生视图下行（created 帧承载，缺席不落键）。
+    ...(identity.groupId !== undefined ? { groupId: identity.groupId } : {}),
     ...(fold.modelOverride !== undefined
       ? {
         modelOverride: {
@@ -323,6 +325,8 @@ export function buildCreatedEventPayload(
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
     ...(record.stepIndex !== undefined ? { stepIndex: record.stepIndex } : {}),
+    // [M1] 组身份只在提供时落键（旧帧缺席 = 不成组，additive 兼容）
+    ...(record.groupId !== undefined ? { groupId: record.groupId } : {}),
     rootSessionId: record.rootSessionId ?? "",
     ...(record.parentRecordId !== undefined ? { parentRecordId: record.parentRecordId } : {}),
     depth: record.depth,

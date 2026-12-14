@@ -279,12 +279,16 @@ export class RecordAccess {
    *  origin:"workflow" + parentRunId 进 record（D1）；缺省不传 = tool 来源（存量零迁移）。
    *  [W0 / D1] stepIndex（可选）：origin="workflow" 时在 run 内的步骤索引（pump
    *  dispatch 的 callId 单源），run 视图按 (parentRunId, stepIndex) 关联 record；
-   *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。 */
+   *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。
+   *  [M1] groupId（可选）：组身份入 identity 参数面——随创建进 SubagentSession.groupId
+   *  并透传进 record-created 帧（buildCreatedEventPayload 单点）；缺省 undefined =
+   *  不成组（旧语义零迁移）。本批仅落位不消费（无组通知 / 无静默 / 无工具参数）。 */
   async createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
+    groupId?: string,
   ): Promise<SubagentSession> {
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
@@ -321,6 +325,9 @@ export class RecordAccess {
       rootSessionId: this.deps.getSessionRootId() ?? undefined,
       parentRecordId,
       depth,
+      // [M1] 组身份入 identity 参数面（缺省 undefined = 不成组，旧语义零迁移）。
+      // G3（originFields × groupId 互斥 fail-fast）属 M2 行为，本批不接。
+      ...(groupId !== undefined ? { groupId } : {}),
       // [modeless] chatMode 不落 record（「模式」不是 record 状态——万物可续，
       // conversation 派发参数已随波 5 删除）。
       // P4 引擎留痕（D9①）：opts.engine 由引擎适配层写入（PiEngine.run

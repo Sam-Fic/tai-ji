@@ -4,7 +4,6 @@
  * 与 projectV2Subagent 派生视图装配。纯函数零 IO。
  */
 import type { SubagentRecord } from '@taiji/shared'
-import type { WorkflowRun as Workflow2Run } from '@zhushanwen/subagent-core/workflow2'
 import {
   type RecordCreatedEvent,
   type RecordEventFoldState,
@@ -206,6 +205,9 @@ export function projectV2Subagent(
     origin: identity.origin,
     parentRunId: identity.parentRunId,
     stepIndex: identity.stepIndex,
+    // [M1] 组身份随 fold 投影透出（身份域 = created 帧；entry-only 兜底路径 fold 缺席 →
+    // undefined = 不成组，旧语义零迁移）。
+    groupId: fold?.identity?.groupId,
     engine: binding.engine,
     engineHandle: binding.engineHandle,
     result: resolveSubagentResult(settled, roundIdle, settledEntry),

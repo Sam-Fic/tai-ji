@@ -160,6 +160,7 @@ export interface WorkflowDispatchDeps {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
+    groupId?: string,
   ) => Promise<SubagentSession>;
   /** NotifyHost（record 级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;

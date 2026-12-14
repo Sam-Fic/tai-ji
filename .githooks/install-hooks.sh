@@ -3497,3 +3497,33 @@ echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：22 条不可改�
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""
+
+# ============================================================================
+# subagent 组身份契约检查（scripts/check-subagent-group-contract.mjs，M1）
+#   groupId 登记表机器检查：字段只允许出现在四处声明域（identity / 事件 / manifest /
+#   读模型，DECLARATION_SITES）及单源管线透传位（PLUMBING_SITES）；声明形态锁定 G2
+#   单值可选 string；record-created 帧写入唯一宿主锁定 G1（创建期一次写入）。
+#   登记表即文档（每条携带承载语义），M2 接行为时必须显式扩表——把「M1 无行为」
+#   从口头承诺变成机器判定。规则本体 = 脚本头注释 + 登记表字段，无平行规约文档。
+#   触发范围：登记表锚点所在包目录 staged 变更（subagent-core / shared / runtime
+#   session 投影层 / extensions 源码）+ 检查脚本自身（含 staged 删除——删除检查
+#   脚本也必须触发，同 record-write-surface 段惯例）。全量锚点存在性判定，不依赖
+#   staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关（R1 后惯例，
+#   SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+GROUP_CONTRACT_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/**/src/**' scripts/check-subagent-group-contract.mjs)
+if echo "$GROUP_CONTRACT_STAGED" | grep -qE "^packages/(subagent-core|shared)/src/|^packages/runtime/src/services/session/|^extensions/.*/src/|^scripts/check-subagent-group-contract\.mjs$"; then
+    print_section "[subagent 组身份契约检查]"
+    if [ ! -f "scripts/check-subagent-group-contract.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-subagent-group-contract.mjs（M1 检查交付物缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-subagent-group-contract.mjs; then
+        echo -e "${RED}[ERROR] subagent 组身份契约检查未通过——groupId 白名单外出现 / 声明形态破坏 / 帧写点漂移，按上方 ✗ 明细与恢复动作处理${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] subagent 组身份契约检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无组身份锚点载体变更，跳过 subagent 组身份契约检查${NC}"
+fi

@@ -680,6 +680,8 @@ interface FoldIdentityFields {
   origin: SubagentOrigin | undefined;
   parentRunId: string | undefined;
   stepIndex: number | undefined;
+  /** [M1] 组身份（record-created 帧读入；缺席 = 不成组）。 */
+  groupId: string | undefined;
 }
 
 /**
@@ -720,6 +722,7 @@ export function identityFromFoldSource(fold: RecordEventFoldState | undefined): 
     origin: identity.origin === "workflow" || identity.origin === "tool" ? identity.origin : undefined,
     parentRunId: optStr(identity.parentRunId),
     stepIndex: optNum(identity.stepIndex),
+    groupId: optStr(identity.groupId),
   };
 }
 
@@ -758,6 +761,7 @@ export function identityFromFold(
     origin: resolved.origin,
     parentRunId: resolved.parentRunId,
     stepIndex: resolved.stepIndex,
+    ...(resolved.groupId !== undefined ? { groupId: resolved.groupId } : {}),
     model: modelOrUndefined(created.model),
     thinkingLevel: created.thinkingLevel,
     sessionFile: file,
@@ -830,6 +834,8 @@ export function buildRecord(
       origin: base.origin,
       parentRunId: base.parentRunId,
       stepIndex: base.stepIndex,
+      // [M1] 组身份（fold 重建通道；identity entry 不承载，缺席 = 不成组）。
+      groupId: base.groupId,
       endedAt: undefined,
       turns: base.turnCount,
       totalTokens: base.totalTokens,
@@ -875,6 +881,8 @@ export function buildRecord(
       origin: base.origin,
       parentRunId: base.parentRunId,
       stepIndex: base.stepIndex,
+      // [M1] 组身份（fold 重建通道；同全量分支）。
+      groupId: base.groupId,
       endedAt: undefined,
       turns: 0,
       totalTokens: 0,
@@ -954,6 +962,8 @@ export function terminalManifestRecord(record: SubagentSession): SubagentManifes
     ...(record.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
     ...(record.stepIndex !== undefined ? { stepIndex: record.stepIndex } : {}),
+    // [M1] 组身份随终态派生视图下行（派生索引可丢可重建；缺席不落键）。
+    ...(record.groupId !== undefined ? { groupId: record.groupId } : {}),
     ...(record.modelOverride !== undefined
       ? { modelOverride: copyModelOverride(record.modelOverride) }
       : {}),
@@ -1024,6 +1034,8 @@ export function derivedManifestRecord(rec: SubagentRecordView): SubagentManifest
     ...(rec.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(rec.parentRunId !== undefined ? { parentRunId: rec.parentRunId } : {}),
     ...(rec.stepIndex !== undefined ? { stepIndex: rec.stepIndex } : {}),
+    // [M1] 组身份随派生视图下行（同 origin 族：缺席不落键，派生索引可丢可重建）。
+    ...(rec.groupId !== undefined ? { groupId: rec.groupId } : {}),
     ...(rec.modelOverride !== undefined
       ? { modelOverride: copyModelOverride(rec.modelOverride) }
       : {}),
@@ -1075,6 +1087,8 @@ export function manifestToSubagent(m: SubagentManifest): SubagentRecordView | nu
     ...(m.origin === "workflow" ? { origin: "workflow" as const } : {}),
     ...(typeof m.parentRunId === "string" && m.parentRunId !== "" ? { parentRunId: m.parentRunId } : {}),
     ...(typeof m.stepIndex === "number" ? { stepIndex: m.stepIndex } : {}),
+    // [M1] 组身份回读（旧 manifest 无字段 → undefined = 不成组，与 entry/内存源同形）。
+    ...(typeof m.groupId === "string" && m.groupId !== "" ? { groupId: m.groupId } : {}),
     ...(isValidModelOverrideShape(m.modelOverride) ? { modelOverride: m.modelOverride } : {}),
   };
 }
@@ -1135,6 +1149,9 @@ export function recordToSubagent(r: SubagentSession): SubagentRecordView {
     origin: r.origin,
     parentRunId: r.parentRunId,
     stepIndex: r.stepIndex,
+    // [M1] 组身份随内存源派生视图（持久化权威 = record-created 帧，本派生视图透传；
+    // undefined 自然缺省——存量 record 序列化字节不变，零迁移）。
+    groupId: r.groupId,
     // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷复活
     // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = record-model-override 事件
     // 帧（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。

@@ -187,6 +187,7 @@ export interface RunOrchestrationDeps {
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string },
+    groupId?: string,
   ) => Promise<SubagentSession>;
   /** [R3 RecordAccess 显式接口] worktree 前置失败的 early-return handle。 */
   readonly buildEarlyFailedHandle: (record: SubagentSession) => ExecutionHandle;

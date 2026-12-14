@@ -466,6 +466,7 @@ export type {
   WorkerLogEntry,
 } from "./shared/agent-call-types.ts";
 export { SLUG_MAX_LENGTH } from "./shared/run-vocabulary.ts";
+export { GROUP_MAX_MEMBERS } from "./shared/run-vocabulary.ts";
 
 // [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
 // 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /

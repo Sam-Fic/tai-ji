@@ -31,7 +31,7 @@ import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
 import { SubagentJournalEvent, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
 import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
-import { type RecordCreatedEvent, type RecordEvent, type RecordSettledEvent } from '@zhushanwen/subagent-core';
+import { type RecordCreatedEvent, type RecordEvent, type RecordEventFoldState, type RecordSettledEvent } from '@zhushanwen/subagent-core';
 import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
 import { appendFileSync, appendFileSync as fsAppend, chmodSync, existsSync, existsSync as fsExists, mkdirSync, mkdirSync as fsMkdir, mkdtempSync, readFileSync, readFileSync as fsRead, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -927,6 +927,23 @@ function recordJournalLines(id: string, events: RecordEvent[]): string[] {
 }
 
 
+/** 空 fold 基座（M1 组身份用例用：identity 单帧替换，其余域空态；initial fold 同形）。 */
+function emptyFold(): RecordEventFoldState {
+  return {
+    identity: undefined,
+    bound: undefined,
+    round: undefined,
+    epoch: undefined,
+    roundIdle: undefined,
+    settled: undefined,
+    reopened: undefined,
+    modelOverride: undefined,
+    status: 'running',
+    lastSeq: 1,
+    lastEvent: undefined,
+  }
+}
+
 function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {}): RecordCreatedEvent {
   return {
     type: 'record-created',
@@ -1466,6 +1483,25 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.agent).toBe('worker')
     expect(record.parentRunId).toBe('wf-1')
     expect(record.stepIndex).toBe(0)
+  })
+
+  it('M1 组身份：fold created 帧带 groupId → 派生视图透出；旧帧/entry-only 兔底 → undefined', () => {
+    const withGroup = projectV2Subagent(registered, undefined, {
+      ...emptyFold(),
+      identity: createdEvent('sa-1', 1, { groupId: 'review-round-1' }),
+    })!
+    expect(withGroup.groupId).toBe('review-round-1')
+    // 旧帧（无 groupId 键）：undefined = 不成组，不报错
+    const legacyFrame = createdEvent('sa-1')
+    expect('groupId' in legacyFrame).toBe(false)
+    const withoutGroup = projectV2Subagent(registered, undefined, {
+      ...emptyFold(),
+      identity: legacyFrame,
+    })!
+    expect(withoutGroup.groupId).toBeUndefined()
+    // entry-only 兜底路径（fold 缺席）：同 undefined
+    const entryOnly = projectV2Subagent(registered, undefined, undefined)!
+    expect(entryOnly.groupId).toBeUndefined()
   })
 
   it('两源皆缺 → null', () => {

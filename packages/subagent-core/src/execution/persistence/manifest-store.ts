@@ -70,6 +70,12 @@ export interface SubagentManifest {
   parentRunId?: string;
   stepIndex?: number;
   /**
+   * [subagent-domain-redesign M1] 组身份派生索引（record-created 帧的物化；可丢可重建
+   * ——重建 = rebuildIndexes 经 derivedManifestRecord/recordToSubagent 投影链自动带上，
+   * `eventsStamp` 水位机制不动）。undefined = 不成组（旧 manifest 零迁移，读侧检查归一）。
+   */
+  groupId?: string;
+  /**
    * [subagent-model-switch §6.2 / 顺带发现 4] 用户覆盖记录快照（与
    * SubagentRecordView.modelOverride 同形）。markModelOverride 写点同步刷新派生 manifest
    * ——磁盘快照在该写点不再停留在陈旧值（快照语义 = 各意图写点的物化派生视图，权威 =

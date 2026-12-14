@@ -230,6 +230,14 @@ export interface RecordCreatedEvent extends RecordEventEnvelope { // oe-exempt:2
   parentRunId?: string;
   /** origin="workflow" 时在 run 内的步骤索引（tool 来源缺省）。 */
   stepIndex?: number;
+  /**
+   * [subagent-domain-redesign M1] 所属组 id（additive；旧帧缺席 = 不成组）。写侧只在
+   * identity 提供时落键（buildCreatedEventPayload 条件写）；fold 读入 identity 域
+   * （RecordEventFoldState.identity.groupId）后经重建链进 manifest / 读模型。G1：帧只
+   * 写一次（created 即创建期），reopen / 续聊不改——G2 单值字段至多一组由声明形态
+   * 结构性承载（机器检查 scripts/check-subagent-group-contract.mjs）。
+   */
+  groupId?: string;
   /** 根 session id（session 隔离过滤用）。 */
   rootSessionId: string;
   /** 直接父 record id（层级树构建用；顶层缺省）。 */
