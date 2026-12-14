@@ -78,8 +78,9 @@ fs.mkdirSync(dataDir, { recursive: true })
 
 const scriptDir = createScriptDir('b12')
 
-// ① 开跑前窗口夹具：phase 后 sleep，随后 agent 名 = 变量 c（表达式原文标题载体）+ 超长
-//    运行名（裁剪断言载体）。
+// ① 开跑前窗口夹具：phase 后 sleep 30s（零 step 窗口须盖过探针首开自愈 + DOM 断言耗时——
+//    9s 曾被 mock 环境的快速派发穿越，pending 断言读到已派发完成态），随后 agent 名 = 变量 c
+//    （表达式短名标题载体）+ 超长运行名（裁剪断言载体）。
 const prerun = `/* @pi-meta
 name: viz-prerun
 description: Probe script that parks in a zero-step window before the first dispatch.
@@ -92,7 +93,7 @@ parameters:
 const c = "long-name-" + "y".repeat(180);
 phase("prep");
 log("prerun window open");
-await new Promise((resolve) => setTimeout(resolve, 9000));
+await new Promise((resolve) => setTimeout(resolve, 30000));
 await agent({ prompt: "reply with one word", name: c, model: "mockllm/mock-sub-a" });
 `
 // ② 循环泳道夹具（两轮 Review/Aggregate/Fix；跨阶段调用点在循环体内 = loopNest>0）。
@@ -330,7 +331,20 @@ async function openSessionInUI(pageRef, label) {
 }
 
 
+/**
+ * 首开自愈包装：首个 run 场景的侧栏会话行/托盘 widget 挂载晚于交互窗口时（实测确定性
+ * 复现——同轮后续批次同路径全绿），收尾清理后重走一次托盘路径再开。
+ */
 async function openOverlayForRun(pageRef, runId, scriptName) {
+  const first = await openOverlayForRunOnce(pageRef, runId, scriptName)
+  if (first === true) return true
+  await pageRef.keyboard.press('Escape').catch(() => {})
+  await sleep(1500)
+  await openSessionInUI(pageRef, 'b12-probe')
+  return openOverlayForRunOnce(pageRef, runId, scriptName)
+}
+
+async function openOverlayForRunOnce(pageRef, runId, scriptName) {
   // 托盘行点击（hostAction overlay → openWorkflowVizOverlay）：行定位 = 行主名
   // （= script 名，widget 行 label）精确匹配目标 run 的脚本名；打开判据 = overlay 壳
   // + canvas2 挂载。（HoverCopy 的 testid 是固定词，list-tree-full-* 不落 DOM——
@@ -498,7 +512,8 @@ try {
   const prerunStatic = await pageWait(page, () => {
     const canvas = document.querySelector('[data-testid="wfvz-canvas2"]')
     if (canvas === null) return undefined
-    const cards = [...canvas.querySelectorAll('[data-testid^="wfvz-card-"]')]
+    // 卡/列容器选择器带属性判据（纯前缀会误捕卡内 title/loop-marker 与列头 phase/tokens 元素）
+    const cards = [...canvas.querySelectorAll('[data-testid^="wfvz-card-"][data-call-site-id]')]
     const titles = cards.map((c) => c.querySelector('[data-testid="wfvz-card-title"]')?.textContent ?? '')
     const locations = cards.map((c) => c.querySelector('[data-testid="wfvz-card-location"]')?.textContent ?? '')
     const visibleText = canvas.textContent ?? ''
@@ -510,7 +525,7 @@ try {
       hasLCol: /L\d+:\d+/.test(visibleText),
       unsupported: document.querySelector('[data-testid="wfvz-overlay-dag-error"]') !== null || document.querySelector('.wfvz-unsupported') !== null,
       skeletonUnavailable: document.querySelector('[data-testid="wfvz-canvas-skeleton-unavailable"]') !== null,
-      columns: [...canvas.querySelectorAll('[data-testid^="wfvz-column-"]')].map((col) => col.getAttribute('data-testid')),
+      columns: [...canvas.querySelectorAll('[data-testid^="wfvz-column-"][data-occurrence-index]')].map((col) => col.getAttribute('data-testid')),
       pendingCards: cards.filter((c) => c.getAttribute('data-pending') === 'true').length,
     }
   }, 15_000)
