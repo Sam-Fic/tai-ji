@@ -225,19 +225,18 @@ assertNoLiteral("B13-06 蓝图伴生消费", [
 assertNoLiteral("B13-07 prepareStackTrace 栈帧捕获", [
   String.raw`Error\.prepareStackTrace`,
 ]);
-// [B 波次修正] registerAskSchemas 断言收口：引擎/沙箱全局注入面（engine/** + sandbox/**，
-// legacy shim 不得回引擎的阴性约束）零字面；扩展侧 legacy 兼容桥
-// （subagent-workflow/src/workflow2/legacy-script-bridge.ts，G6 收口件）以显式豁免登记——
-// 全域断言保留但对桥文件 allowFiles（除桥外任何残留仍红）。
-assertNoLiteral("B13-08 registerAskSchemas（引擎/沙箱注入面）", [
+// registerAskSchemas 全域阴性扫描（引擎与扩展运行时零字面残留；无豁免面——
+// legacy 兼容桥及其 B 波次豁免已随原生切轨删除，产物迁移由仓外构建器翻译承接）。
+assertNoLiteral("B13-08 registerAskSchemas（全域）", [
   String.raw`\bregisterAskSchemas\b`,
-], { scope: scanFiles.filter((p) => p.includes(join(repoRoot, "packages", "subagent-core", "src", "workflow2", "engine")) || p.includes(join(repoRoot, "packages", "subagent-core", "src", "workflow2", "sandbox"))) });
-assertNoLiteral("B13-08 registerAskSchemas（全域，legacy 桥豁免）", [
-  String.raw`\bregisterAskSchemas\b`,
-], { allowFiles: new Set([
-  join(repoRoot, "extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts"),
-  join(repoRoot, "extensions/universal/subagent-workflow/src/workflow2/__tests__/legacy-script-bridge.test.ts"),
-]) });
+]);
+assertNoFile("B13-08 legacy 桥文件", "extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts");
+assertNoLiteral("B13-08 运行时桥残留", [
+  String.raw`\binstallLegacyScriptBridge\b`,
+  String.raw`legacy-script-bridge`,
+  String.raw`\[wf2-legacy-shim\]`,
+  String.raw`\bscriptSourceOverride\b`,
+]);
 assertNoLiteral("B13-09 module.exports.execute 生成形态", [
   String.raw`module\.exports\.execute\s*=`,
 ]);

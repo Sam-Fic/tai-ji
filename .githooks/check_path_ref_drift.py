@@ -33,6 +33,12 @@ PATH_REF_EXEMPT = {
      "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
     ("extensions/universal/subagent-workflow/src/workflow-notify.ts",
      "scripts/probes/workflow-redesign/b7-probe-ext.ts"): "new-path-substring-fp",
+    # workflow-redesign 原生切轨（E11）：legacy-script-bridge 已删，B13/B15 阴性断言
+    # 引用旧路径 = 防复活检查语义本体（retirement-guard 同族）。
+    ("extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts",
+     "scripts/probes/workflow-redesign/b15-native-artifacts.mjs"): "retirement-guard",
     ("packages/renderer/src/components/panel/workflow-viz/blueprint-attribution.ts",
      "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
     ("packages/renderer/src/components/panel/workflow-viz/blueprint-match.ts",
