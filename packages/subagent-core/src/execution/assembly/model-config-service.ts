@@ -53,6 +53,14 @@ export interface ModelServiceSessionInit {
    * 而 resolveModel 拗错→降级不显示 model。此缓存修复该降级。
    */
   ctxModel?: ModelInfo;
+  /**
+   * 主 agent 当前 thinking 档位（session_start 注入，thinking_level_select 刷新）。
+   *
+   * 消费点 = 四象限「model 与 thinking 都不显式指定」的继承源：主 agent 跑什么档，
+   * 派发的 subagent 就继承什么档（而不是固定拉满）。未注入（裸 pi / 旧宿主）→
+   * resolver 回落「模型最高可用档」，与既有行为等价。
+   */
+  ctxThinking?: string;
 }
 
 // ============================================================
@@ -81,6 +89,8 @@ export class ModelConfigService {
   private _sessionId: string | undefined;
   /** 主 agent 当前 model 缓存（session_start 注入，model_select 刷新）。 */
   private _ctxModel: ModelInfo | undefined;
+  /** 主 agent 当前 thinking 档位缓存（session_start 注入，thinking_level_select 刷新）。 */
+  private _ctxThinking: string | undefined;
   /**
    * [subagent-model-switch §6.2] 用户覆盖记账内存表（进程内当前意图）。
    * 键 = 覆盖作用域标识：chat 域 = subagent record id、workflow 域 = runId
@@ -125,9 +135,10 @@ export class ModelConfigService {
     }
     this.modelRegistry = init.modelRegistry;
 
-    // 3. sessionId + ctxModel 缓存（model_select 后续调 setCtxModel 刷新）
+    // 3. sessionId + ctxModel/ctxThinking 缓存（model_select / thinking_level_select 刷新）
     this._sessionId = init.sessionId;
     this._ctxModel = init.ctxModel;
+    this._ctxThinking = init.ctxThinking;
   }
 
   /**
@@ -194,6 +205,15 @@ export class ModelConfigService {
    */
   setCtxModel(model: ModelInfo | undefined): void {
     this._ctxModel = model;
+    if (model === undefined) this._ctxThinking = undefined;
+  }
+
+  /**
+   * 刷新主 agent thinking 档位缓存。thinking_level_select 事件时调用。
+   * 消费点 = 四象限「model 与 thinking 都不显式指定」的继承档位。
+   */
+  setCtxThinking(level: string | undefined): void {
+    this._ctxThinking = level;
   }
 
   // ── 模型解析（SubagentService.execute 内部调）──────────────
@@ -219,6 +239,7 @@ export class ModelConfigService {
     this.assertReady();
     const config = agentConfig ?? (agentRef ? this.agentRegistry.loadByPath(agentRef) : undefined);
     // ctxModel 优先用显式传入（execute 路径），其次用 session 缓存（renderCall 路径）。
+    // ctxThinking 恒读 session 缓存（"都不指定"象限的继承源，无 per-call 语义）。
     // scopedAllowList 现读 providers.json（文件即真相，无快照陈旧；空数组 = 未启用）。
     return resolveModel(
       config,
@@ -227,6 +248,7 @@ export class ModelConfigService {
       ctxModel ?? this._ctxModel,
       userOverride,
       readScopedModels(this.agentRegistryDir),
+      this._ctxThinking,
     );
   }
 

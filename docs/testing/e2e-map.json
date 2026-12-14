@@ -4534,6 +4534,27 @@
       "owner": "packages/subagent-core"
     },
     {
+      "id": "E2E-MODELRES-01",
+      "summary": "模型/档位四象限解析单元层：create_managed_session / subagent 派发 / set-model 共用一张规则表（模型+档位按指定、档位不可用→该模型最高可用档、仅档位→报错、仅模型→最高档、都不给→继承会话模型与档位）——L1 单测资产登记防漏",
+      "scope": [
+        "packages/subagent-core/src/execution/assembly/model-resolver.ts",
+        "packages/subagent-core/src/execution/assembly/model-config-service.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/model-resolver-quadrants.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
+      "serial": false,
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/model-resolver-quadrants.test.ts",
+      "owner": "packages/subagent-core",
+      "note": "ADR-0218（2026-12 用户裁决）的四象限规则表是跨三入口的单一语义源，实现落在 model-resolver.ts / model-config-service.ts（ctxThinking 缓存）。L1 单测锁规则八行 + pi getSupportedThinkingLevels 同义档位集；L3 真机面（子会话实际模型/档位）由 E2E-EQUIV 族与 verify-taiji 剧本承接，本 rule 只防单测资产漏登记。"
+    },
+    {
       "id": "E2E-BATCH-15",
       "summary": "list 轮收条 wire 形状对拍单元层：core SubagentListLastRound ⊇ shared SubagentLastRound 键集 + 已登记偏差清单（stderrTeePath/swept）——形状漂移静态防线（subagent-observability D5 sync 交付，L1 单测资产登记防漏）",
       "scope": [

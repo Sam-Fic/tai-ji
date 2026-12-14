@@ -2,7 +2,7 @@
 
 Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（chain / parallel / scatter-gather / map-reduce），单包统一执行链 + 分层配额（ADR-030）。
 
-## 工具范围（7 tools）
+## 工具范围（8 tools）
 
 | 工具 | action 集合 | 关键参数 |
 |------|------------|---------|
@@ -13,6 +13,7 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（chain /
 | `workflow_run` | —（单动作） | `name`（`.js` 绝对路径）+ 可选 `args` / 预算，见「Workflow 生命周期」节 |
 | `workflow_control` | `status` / `abort` / `resume`（3 个） | `status`：可选 `runId`（带 = 单 run 成员表视图）；`abort` / `resume`：`runId` 必填，见「Workflow 生命周期」节 |
 | `workflow-script` | `generate` / `lint` / `save` / `delete` / `list`（5 个） | `generate`：`script` + `name`（可选 `description`）；`save`：`name`（可 `newName` 改名）；`lint` / `delete`：`name` |
+| `subagent_set_model` | —（单动作） | `subagentId`（chat 记录）**或** `runId`（workflow run 级）二选一必填；`model` 必填（`provider/modelId`，全等校验）；`thinkingLevel` 可选（缺省/不可用 = 该模型最高可用档）。活进程：模型立即热切、档位记录到下一回合；无活进程：两者均记录 |
 
 ### 批量派发（`subagent_batch`）
 
@@ -35,7 +36,7 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（chain /
 
 ## 工具激活
 
-七个工具分两档：`subagent_start` / `subagent_batch` / `workflow_run` / `workflow-script` 为 direct 常驻——注册不声明 `exposure` 字段（pi SDK 缺省 `direct`），工具声明随会话常驻、对模型默认可见，独立 pi 开箱即用；`subagent_manage` / `subagent_message` / `workflow_control` 为 deferred——不占常驻工具声明，由 pi 内置 `tool_search` 工具检索命中后按需激活，独立 pi 使用需在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀是增量修饰，保留 read/bash/edit/write 默认集），未开启 `tool_search` 时这些工具对模型不可见。
+八个工具分两档（2026-12 重划）：`subagent_start` / `subagent_batch` / `subagent_message` / `subagent_set_model` / `workflow_run` / `workflow-script` 为 direct 常驻——注册不声明 `exposure` 字段（pi SDK 缺省 `direct`），工具声明随会话常驻、对模型默认可见，独立 pi 开箱即用；`subagent_manage` / `workflow_control` 为 deferred——不占常驻工具声明，由 pi 内置 `tool_search` 工具检索命中后按需激活，独立 pi 使用需在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀是增量修饰，保留 read/bash/edit/write 默认集），未开启 `tool_search` 时这些工具对模型不可见。
 
 ## 内置 Agents
 

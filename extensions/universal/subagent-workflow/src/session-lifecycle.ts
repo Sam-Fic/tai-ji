@@ -410,6 +410,8 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
     modelRegistry: ctx.modelRegistry,
     sessionId: ctx.sessionManager.getSessionId(),
     ctxModel: ctx.model ?? undefined,
+    // 四象限「都不指定」的档位继承源——主 agent 跑什么档，派发的子代理就继承什么档。
+    ctxThinking: ctx.thinkingLevel,
   });
 
   // ── W3: handler 注入链路接通 ──

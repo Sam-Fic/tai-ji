@@ -8,7 +8,7 @@
 export const SESSION_MANAGER_MARKER = '\x00TAIJI_SESSION_MANAGER'
 
 /**
- * 10 个 action 的运行时集合（与 SessionManagerAction 类型同源——types.ts 从此派生）。
+ * 11 个 action 的运行时集合（与 SessionManagerAction 类型同源——types.ts 从此派生）。
  * event-adapter 用它把 JSON 解析出的 action 字符串收窄为联合类型，
  * 非法值折叠为 '__malformed__' 哨兵（与 handler default 分支同走 cancelled）。
  *
@@ -27,6 +27,10 @@ export const SESSION_MANAGER_MARKER = '\x00TAIJI_SESSION_MANAGER'
  * 落点 = subagent-workflow 扩展（d5 §2.1 波 6 终裁：session-manager 扩展被孙进程
  * 剔除，message_manage「任意目标」要求子代理进程可达）。旧 runtime 兼容象限：
  * 集合外值折叠 '__malformed__' 同款防线保护本 action。
+ *
+ * 'setModel'（2026-12）：set_session_model 工具的转发 action。模型切换的事实源
+ * 在 runtime（pi 进程的 set_model RPC + 读回 + 状态广播），扩展侧不能自写——
+ * 必须经本通道复用 sessionService.switchModel/setThinkingLevel 的既有编排。
  */
 export const SESSION_MANAGER_ACTIONS = [
   'create',
@@ -39,4 +43,5 @@ export const SESSION_MANAGER_ACTIONS = [
   'archive',
   'watch',
   'manage',
+  'setModel',
 ] as const

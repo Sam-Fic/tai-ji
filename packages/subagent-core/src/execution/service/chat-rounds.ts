@@ -724,8 +724,8 @@ export class ChatRounds {
     // 启动前的最后取值点定值（重派视作新一回合启动的盖章动作，非切换对历史的改写，
     // 不变量 5 不受影响）。解析走 resolveModel 第 0 层参数（canonical ref 全等 +
     // auth + 档位候选链对新模型完整裁决，§6.2 记录形态）——覆盖值后来失效（模型
-    // 下架 / 凭据撤销 / frontmatter 档位不可用）在此抛错 → onRoundRejected 失败回合末
-    // 分流（fail-fast 不降级，与显式指定不可用即抛错的现役语义同构）。
+    // 下架 / 凭据撤销）在此抛错 → onRoundRejected 失败回合末分流（fail-fast 不降级）；
+    // 档位不可用不抛错——解析链钳到同一模型的最高可用档（2026-12 四象限）。
     let identity: ResolvedIdentity;
     if (record.modelOverride !== undefined) {
       const resolvedOverride = this.deps.getModelService().resolveModel(

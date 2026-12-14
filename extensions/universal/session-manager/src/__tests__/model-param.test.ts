@@ -89,3 +89,126 @@ describe("assertModelAvailable", () => {
 		}
 	});
 });
+
+// ── 思考档位（四象限，2026-12） ──────────────────────────────
+
+import {
+	availableThinkingLevels,
+	findAvailableModel,
+	maxThinkingForModel,
+	resolveCreateLaunch,
+	resolveRequestedThinking,
+	resolveSwitchLaunch,
+} from "../model-param.ts";
+
+const REASONING = { provider: "prov", id: "reasoning", reasoning: true, thinkingLevelMap: { low: 1, medium: 2, high: 3 } };
+const NO_MAP = { provider: "prov", id: "no-map", reasoning: true };
+const PLAIN = { provider: "prov", id: "plain", reasoning: false };
+const CATALOG_CAPS = [REASONING, NO_MAP, PLAIN];
+
+describe("availableThinkingLevels（pi getSupportedThinkingLevels 同义）", () => {
+	it("非 reasoning → ['off']", () => {
+		expect(availableThinkingLevels(PLAIN)).toEqual(["off"]);
+	});
+	it("reasoning 无 map → off..high", () => {
+		expect(availableThinkingLevels(NO_MAP)).toEqual(["off", "minimal", "low", "medium", "high"]);
+	});
+	it("有 map → off..high 仅被显式 null 排除；xhigh/max 需显式条目", () => {
+		expect(availableThinkingLevels(REASONING)).toEqual(["off", "minimal", "low", "medium", "high"]);
+		expect(
+			availableThinkingLevels({ reasoning: true, thinkingLevelMap: { high: null, xhigh: "x" } }),
+		).toEqual(["off", "minimal", "low", "medium", "xhigh"]);
+	});
+});
+
+describe("maxThinkingForModel / resolveRequestedThinking", () => {
+	it("非 reasoning → off", () => {
+		expect(maxThinkingForModel(PLAIN)).toBe("off");
+		expect(resolveRequestedThinking(PLAIN, "high")).toBe("off");
+	});
+	it("reasoning 无 map → high（xhigh/max 未声明）", () => {
+		expect(maxThinkingForModel(NO_MAP)).toBe("high");
+		expect(resolveRequestedThinking(NO_MAP, "max")).toBe("high");
+	});
+	it("可用档位原样返回；非法枚举串 → 最高档", () => {
+		expect(resolveRequestedThinking(REASONING, "medium")).toBe("medium");
+		expect(resolveRequestedThinking(REASONING, "turbo")).toBe("high");
+	});
+});
+
+describe("findAvailableModel", () => {
+	it("按 provider/id 全等命中（provider id 含 / 时不切片）", () => {
+		const m = { provider: "a/b", id: "m", reasoning: false };
+		expect(findAvailableModel("a/b/m", { getAvailable: () => [m] })?.id).toBe("m");
+	});
+	it("目录读取抛错 → undefined（fail-open）", () => {
+		expect(findAvailableModel("prov/reasoning", { getAvailable: () => { throw new Error("boom"); } })).toBeUndefined();
+	});
+});
+
+describe("resolveCreateLaunch 四象限", () => {
+	const ctxModel = REASONING;
+	const ctxThinking = "medium";
+
+	it("都不给 → 继承发起会话模型 + 档位", () => {
+		expect(resolveCreateLaunch({ ctxModel, ctxThinking }, CATALOG_CAPS)).toEqual({
+			model: "prov/reasoning",
+			thinkingLevel: "medium",
+		});
+	});
+
+	it("仅 thinking → 抛错", () => {
+		expect(() => resolveCreateLaunch({ thinkingLevel: "high", ctxModel, ctxThinking }, CATALOG_CAPS)).toThrow(
+			/requires an explicit model/,
+		);
+	});
+
+	it("仅 model → 该模型最高可用档", () => {
+		expect(resolveCreateLaunch({ model: "prov/reasoning" }, CATALOG_CAPS)).toEqual({
+			model: "prov/reasoning",
+			thinkingLevel: "high",
+		});
+	});
+
+	it("model + thinking 可用 → 按指定", () => {
+		expect(resolveCreateLaunch({ model: "prov/reasoning", thinkingLevel: "low" }, CATALOG_CAPS)).toEqual({
+			model: "prov/reasoning",
+			thinkingLevel: "low",
+		});
+	});
+
+	it("model + thinking 不可用 → 该模型最高可用档", () => {
+		expect(resolveCreateLaunch({ model: "prov/reasoning", thinkingLevel: "max" }, CATALOG_CAPS)).toEqual({
+			model: "prov/reasoning",
+			thinkingLevel: "high",
+		});
+	});
+
+	it("无 ctxModel 且都不给 → 空解析（落全局默认，不虚构继承值）", () => {
+		expect(resolveCreateLaunch({}, CATALOG_CAPS)).toEqual({});
+	});
+
+	it("目录不可得（fail-open）→ 请求档位透传 / 缺省不带", () => {
+		expect(resolveCreateLaunch({ model: "any/model" }, [])).toEqual({ model: "any/model" });
+		expect(resolveCreateLaunch({ model: "any/model", thinkingLevel: "high" }, [])).toEqual({
+			model: "any/model",
+			thinkingLevel: "high",
+		});
+	});
+});
+
+describe("resolveSwitchLaunch", () => {
+	it("model 必填解析为 provider/id；档位缺省 → 最高可用档", () => {
+		expect(resolveSwitchLaunch({ model: "prov/reasoning" }, CATALOG_CAPS)).toEqual({
+			provider: "prov",
+			id: "reasoning",
+			thinkingLevel: "high",
+		});
+	});
+	it("显式档位可用 → 按指定", () => {
+		expect(resolveSwitchLaunch({ model: "prov/reasoning", thinkingLevel: "low" }, CATALOG_CAPS).thinkingLevel).toBe("low");
+	});
+	it("目录无此模型 → 抛错（fail-closed：写操作不猜测 provider/id 切片）", () => {
+		expect(() => resolveSwitchLaunch({ model: "prov/nope" }, CATALOG_CAPS)).toThrow(/not an available model/);
+	});
+});

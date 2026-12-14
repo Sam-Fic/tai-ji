@@ -149,9 +149,14 @@ function captureSubagentToolByName(toolName: string): RegisteredToolView {
 }
 
 describe("subagent tool contract [MANDATORY]", () => {
-  it("registers subagent_start / subagent_manage / subagent_message with parameters schemas (D3 拆分)", () => {
+  it("registers subagent_start / subagent_manage / subagent_message / subagent_set_model with parameters schemas", () => {
     const tools = captureSubagentTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["subagent_manage", "subagent_message", "subagent_start"]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "subagent_manage",
+      "subagent_message",
+      "subagent_set_model",
+      "subagent_start",
+    ]);
     for (const tool of tools) {
       expect(tool.parameters).toBeDefined();
     }

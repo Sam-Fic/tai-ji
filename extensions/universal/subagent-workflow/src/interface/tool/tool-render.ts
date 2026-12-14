@@ -354,3 +354,31 @@ function renderListExpanded(resp: ListResponse, theme: ThemeLike, width: number)
   }
   return lines;
 }
+
+// ============================================================
+// subagent_set_model 渲染（2026-12）
+// ============================================================
+
+/**
+ * set-model 结果渲染：折叠态一行 `details.summary`（dim），展开态回原始文本。
+ *
+ * 独立于 renderSubagentResult：那一支按 details.action 分派且要求五动作的完整结构
+ *（status/agent 等），set-model 是单一写操作、没有执行流字段——塞进联合会把 GUI 的
+ * SubagentRow 分派也拖进来。GUI 通用 tool 行直接读 details.summary，无需登记
+ * SUBAGENT_TOOL_NAMES。
+ */
+export function renderSubagentSetModelResult(
+  result: AgentToolResult<{ summary?: string }>,
+  options: { expanded: boolean },
+  theme: Theme,
+): Component {
+  const details = result.details as { summary?: unknown } | undefined;
+  const summary = typeof details?.summary === "string" ? details.summary : undefined;
+  if (!options.expanded && summary !== undefined) {
+    return new Text(theme.fg("dim", summary), 0, 0);
+  }
+  const text = Array.isArray(result.content)
+    ? result.content.map((item) => getStringText(item) ?? "").filter((s) => s !== "").join("\n")
+    : "";
+  return new Text(text, 0, 0);
+}

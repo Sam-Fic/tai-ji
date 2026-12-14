@@ -586,8 +586,9 @@ export class WorkflowDispatch {
    *
    * - pi 路径：resolveModel 第 0 层通道重解析（userOverride 槽）——registry 全等 +
    *   auth 同链复核，档位候选链含覆盖记录档位（调用参数显式档位最高，§6.2）。覆盖
-   *   值后来失效（模型下架 / 凭据撤销 / 档位不可用）在此抛错 → 调用方 catch 合成
-   *   failed result（fail-fast 不降级，与显式指定不可用即抛错的现役语义同构）。
+   *   值后来失效（模型下架 / 凭据撤销）在此抛错 → 调用方 catch 合成 failed result
+   *   （fail-fast 不降级）。档位不可用不在抛错面内：解析链按四象限钳到同一模型的
+   *   最高可用档（2026-12）。
    * - 非 pi 引擎（过渡期混合 run）：覆盖值送达引擎的真实通道 = taskSpec.model
    *   （record.model 重盖章直改 + 下方 taskSpec 组装 `model: record.model` →
    *   引擎 task.model）；引擎校验已在 identity 解析点对覆写后的 engineModel 完成

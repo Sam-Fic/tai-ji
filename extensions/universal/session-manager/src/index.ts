@@ -1,5 +1,5 @@
 // src/index.ts — @zhushanwen/pi-session-manager
-// 8 个 session 管理工具，通过 ctx.ui.select(SESSION_MANAGER_MARKER) 通道与 runtime handler 通信。
+// 9 个 session 管理工具，通过 ctx.ui.select(SESSION_MANAGER_MARKER) 通道与 runtime handler 通信。
 
 import type {
 	ExtensionAPI,
@@ -27,7 +27,13 @@ import { renderSessionManagerResult } from "./render.ts";
 import { runNotifyReconcileMaintenance } from "./notify-reconcile.ts";
 import { recordManagedNotify } from "./notify-delivery.ts";
 import { createWatchCoordinator } from "./watch-coordinator.ts";
-import { assertModelAvailable } from "./model-param.ts";
+import {
+	assertModelAvailable,
+	resolveCreateLaunch,
+	resolveSwitchLaunch,
+	THINKING_LEVELS,
+	type AvailableModel,
+} from "./model-param.ts";
 
 // 模块级 logger（default export 首行 setPiHandle 注入后自动走 appendEntry 持久化，
 // 注入前/失败降级文件日志——见 extension-logger 三层通道设计）
@@ -45,8 +51,38 @@ const CreateManagedSessionParams = Type.Object({
 				'Model for the new session in "provider/modelId" format (e.g. "deepseek/deepseek-v4-pro"). '
 				+ 'CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
 				+ 'models are rejected before the session is created (the error lists the available models). '
-				+ 'Omit to use the default model. The result carries `modelId` — the model actually in effect.',
+				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect.',
 		}),
+	),
+	thinkingLevel: Type.Optional(
+		// StringEnum 在本仓 typebox 版本下 Static 推导为 unknown（TUnsafe 静态槽未命）；
+		// 产物 schema 与 StringEnum 逐字相同（{type:'string',enum:[...]}），改用
+		// Type.Unsafe 显式给静态型（structured-output 同款先例）。
+		Type.Unsafe<string>({ type: "string", enum: [...THINKING_LEVELS], description:
+			'Thinking depth for the new session (off | minimal | low | medium | high | xhigh | max). '
+				+ 'Rules: with model → that level, or the model\'s highest available level when the level is '
+				+ 'not supported; without model → rejected (a level alone has no model to belong to). '
+				+ 'Omit model AND thinkingLevel together to inherit the calling session\'s model and thinking level.' }),
+	),
+});
+
+const SetSessionModelParams = Type.Object({
+	sessionId: Type.Optional(
+		Type.String({
+			description:
+				'Target session id (from list_sessions). Omit to change the calling session\'s own model. '
+				+ 'Switching a session that is not running activates it first — its pi process is started on demand.',
+		}),
+	),
+	model: Type.String({
+		description:
+			'Model in "provider/modelId" format — CASE-SENSITIVE and must equal an available model exactly; '
+			+ 'an unknown model fails before anything changes.',
+	}),
+	thinkingLevel: Type.Optional(
+		Type.Unsafe<string>({ type: "string", enum: [...THINKING_LEVELS], description:
+			'Thinking depth (off | minimal | low | medium | high | xhigh | max). Omit for the new model\'s '
+				+ 'highest available level. A level the model does not support falls back to its highest available level.' }),
 	),
 });
 
@@ -151,8 +187,17 @@ function arrayField(rec: Record<string, unknown> | undefined, key: string): unkn
 	return Array.isArray(v) ? v : undefined;
 }
 
-/**
- * 统一的 execute 包装：调用 select 通道并解析结果。
+/** 可用模型目录的 fail-open 读取（与 assertModelAvailable 同款）：读失败 → 空数组，
+ *  表示「无法判定」，不是「没有模型」。档位解析在空目录下退化为透传/不指定。 */
+function availableModelsOf(ctx: ExtensionToolContext): readonly AvailableModel[] {
+	try {
+		return ctx.modelRegistry.getAvailable();
+	} catch {
+		return [];
+	}
+}
+
+/** 统一 execute 包装：调用 select 通道并解析结果。
  * 返回标准 AgentToolResult 形状；select 取消/超时/异常/非 JSON 回包是错误路径，
  * 必须 throw（extension-conventions「禁止错误成功模式」——execute throw → pi
  * agent-loop catch 置 isError:true（pi-agent-core dist/agent-loop.js
@@ -193,7 +238,7 @@ async function executeTool(
 	// 成功路径副作用编排（notify-once U4）：send/create 的 willNotify arm（register + 开表）、
 	// label 缓存回填（list）——错误路径已 throw，天然不触发。
 	onResult?.(ctx, params, parsed);
-	// details.summary 一行摘要（工具收起态展示）：八工具共用本骨架统一组装，
+	// details.summary 一行摘要（工具收起态展示）：九工具共用本骨架统一组装，
 	// 文案由各工具 cfg.toSummary 从协议 params + 回包产出（未配置 = details 缺省）。
 	return {
 		content: [{ type: "text" as const, text: raw }],
@@ -257,7 +302,7 @@ interface SessionToolConfig<S extends TObject> {
 	label: string
 	description: string
 	/**
-	 * 可见性档位（ADR-0136 名单句）：缺省 = deferred（七件套）；显式 "direct" =
+	 * 可见性档位（ADR-0136 名单句，2026-12 重划）：缺省 = deferred；显式 "direct" =
 	 * 常驻声明（create_managed_session 例外，2026-10-23 裁决）。direct 形态不写
 	 * exposure 字段（与 SDK 缺省及全仓常驻工具惯例一致，pi-semantics PS-91），
 	 * helper 条件展开实现。
@@ -277,8 +322,10 @@ interface SessionToolConfig<S extends TObject> {
 	promptSnippet?: string
 	parameters: S
 	action: SessionManagerAction
-	/** schema params → 协议 params 的映射（undefined 字段由 JSON.stringify 丢弃） */
-	toParams: (params: Static<S>) => Record<string, unknown>
+	/** schema params → 协议 params 的映射（undefined 字段由 JSON.stringify 丢弃）。
+	 *  ctx 供「需读发起会话上下文」的工具（create 的模型/档位继承、set_session_model 的
+	 *  目标缺省 = 自身）使用；纯映射工具忽略第二参。 */
+	toParams: (params: Static<S>, ctx: ExtensionToolContext) => Record<string, unknown>
 	/**
 	 * 同步前置校验（仅 create 消费）：参数级校验，失败即 throw——在 select 通道往返
 	 * **之前**拦掉可自纠的非法参数，不产生 runtime 调用、不创建会话。throw 走 pi
@@ -289,7 +336,7 @@ interface SessionToolConfig<S extends TObject> {
 	/** 成功结果钩子（仅非错误通道结果触发）——notify-once 的 arm/label 缓存编排 */
 	onResult?: (ctx: ExtensionContext, params: Record<string, unknown>, result: unknown) => void
 	/**
-	 * 一行收起态摘要（details.summary 的产出函数，八工具共用 executeTool 骨架统一
+	 * 一行收起态摘要（details.summary 的产出函数，九工具共用 executeTool 骨架统一
 	 * 组装）：输入 = 协议 params（toParams 产物）+ 成功回包；纯函数、缺数据省略
 	 * 对应段不抛错。消费方 = taiji GUI 对话流（details.summary）与本包 renderResult
 	 * 折叠态（pi TUI）。
@@ -298,7 +345,7 @@ interface SessionToolConfig<S extends TObject> {
 }
 
 /**
- * 注册一个 session 管理工具。8 个工具共用同一 execute 骨架——
+ * 注册一个 session 管理工具。9 个工具共用同一 execute 骨架——
  * 统一忽略 signal/onUpdate（session 管理是单次请求-响应，无流式更新），
  * 不 ctx.ui 交互（走 marker select 通道，不弹用户 UI）。
  */
@@ -340,7 +387,7 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 			}
 			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
 			cfg.validate?.(params, ctx);
-			return executeTool(ctx, cfg.action, cfg.toParams(params), cfg.onResult, cfg.toSummary);
+			return executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
 		},
 	});
 }
@@ -399,8 +446,8 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	registerSessionTool(pi, {
 		name: "create_managed_session",
 		label: "Create Managed Session",
-		// direct 常驻（2026-10-23 裁决，ADR-0136 补记）：创建入口模型默认可见，
-		// 其余七件保持 deferred
+		// direct 常驻（2026-10-23 裁决，ADR-0136 补记）：创建入口模型默认可见；
+		// 2026-12 重划后常驻 = create / send / read / set_model，其余五件 deferred
 		exposure: "direct",
 		promptSnippet:
 			"Create a new managed child session in a working directory, optionally with an initial prompt and a model.",
@@ -408,12 +455,12 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 
 Returns the new session's id and its initial status. With a prompt it is delivered immediately (new sessions are always idle) and exactly one completion notification is delivered to this session when that first run finishes (see pending_notifications, type 'session'); without a prompt, no completion notification. If the session dies later, its terminal death is notified once regardless — independent of completion notifications.
 
-Pass \`model\` ("provider/modelId") to pick the model the new session runs on — case-sensitive, must equal an available model exactly, and an unknown or unauthenticated model is rejected before anything is created (the error lists the available models; retry with one of them, or omit the param to use the default model). The result carries \`modelId\`: the model actually in effect — check it when you need to confirm.
+Model and thinking depth follow one rule table:\n- model + thinkingLevel → both used; an unknown model fails before anything is created, and a thinking level the model does not support falls back to that model's highest available level.\n- model only → that model's highest available level.\n- thinkingLevel only → rejected (a level alone has no model to belong to).\n- neither → inherits the calling session's model and thinking level.\nThe result carries \`modelId\` and \`thinkingLevel\`: the values actually in effect — check them when you need to confirm.
 
 Different from send_to_session (delivers messages to an already-created session): this tool creates the session and can send its first message atomically in one call.
 
 ## Example
-{"cwd":"/absolute/path/to/project","label":"research","prompt":"Analyze the auth module","model":"deepseek/deepseek-v4-pro"}
+{"cwd":"/absolute/path/to/project","label":"research","prompt":"Analyze the auth module"}
 
 The returned sessionId is the value all other session tools take — keep it; list_sessions recovers it later. Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
 		parameters: CreateManagedSessionParams,
@@ -422,14 +469,27 @@ The returned sessionId is the value all other session tools take — keep it; li
 		// 的模型在创建前即 throw（错误文本列出可用模型，agent 可一次重发自纠）。
 		// ctx.modelRegistry 与子进程同 agentDir 派生（聚合路由条目同在清单内）。
 		validate: (p, ctx) => assertModelAvailable(p.model, ctx.modelRegistry),
-		toParams: (p) => ({
-			cwd: p.cwd,
-			label: p.label,
-			prompt: p.prompt,
-			model: p.model,
-			// 债权只可能在带 prompt 时产生（G1）——无 prompt 不携带 notifyId（缺省即不 arm）
-			notifyId: p.prompt !== undefined ? newNotifyId() : undefined,
-		}),
+		toParams: (p, ctx) => {
+			// 四象限解析（2026-12 裁决）：档位与模型同批落地；仅 thinking 在此报错。
+			const launch = resolveCreateLaunch(
+				{
+					model: p.model,
+					thinkingLevel: p.thinkingLevel,
+					ctxModel: ctx.model,
+					ctxThinking: ctx.thinkingLevel,
+				},
+				availableModelsOf(ctx),
+			);
+			return {
+				cwd: p.cwd,
+				label: p.label,
+				prompt: p.prompt,
+				model: launch.model,
+				thinkingLevel: launch.thinkingLevel,
+				// 债权只可能在带 prompt 时产生（G1）——无 prompt 不携带 notifyId（缺省即不 arm）
+				notifyId: p.prompt !== undefined ? newNotifyId() : undefined,
+			};
+		},
 		onResult: (ctx, params, result) => {
 			const r = asResultRecord(result);
 			if (!r || typeof r.sessionId !== "string") return;
@@ -459,8 +519,54 @@ The returned sessionId is the value all other session tools take — keep it; li
 	});
 
 	registerSessionTool(pi, {
+		name: "set_session_model",
+		label: "Set Session Model",
+		// direct 常驻（2026-12 用户裁决）：模型不对是任务进行中的即时纠偏需求，
+		// 搜一轮再激活等于中断；且新增工具模型不知道存在就不会检索。
+		exposure: "direct",
+		promptSnippet: "Change a session's model and thinking depth (defaults to the calling session)",
+		description: `Change the model and thinking depth of a session (the calling session by default).
+
+Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the new model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\nThe result carries the values read back from the engine (actual model and thinking level), not the request.
+
+Switching a session that is not currently running activates it first: the session's pi process is started on demand and stays resident. If the model switch succeeds but the thinking level fails, the error says so — the model stays switched.
+
+## Example
+{"model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}
+{"sessionId":"<id>","model":"anthropic/claude-sonnet-5","thinkingLevel":"max"}
+
+Requires the taiji desktop runtime (in standalone pi this tool hangs forever — no runtime answers the channel).`,
+		parameters: SetSessionModelParams,
+		action: "setModel",
+		// 目录全等校验（与 create 同源）：不存在/大小写不符在通道往返前即拒绝。
+		validate: (p, ctx) => assertModelAvailable(p.model, ctx.modelRegistry),
+		toParams: (p, ctx) => {
+			const launch = resolveSwitchLaunch(
+				{ model: p.model, thinkingLevel: p.thinkingLevel },
+				availableModelsOf(ctx),
+			);
+			return {
+				sessionId: p.sessionId ?? ctx.sessionManager.getSessionId(),
+				provider: launch.provider,
+				modelId: launch.id,
+				thinkingLevel: launch.thinkingLevel,
+			};
+		},
+		toSummary: (params, result) => {
+			const rec = asResultRecord(result);
+			const model = stringField(rec, "model") ?? stringField(params, "model");
+			const thinking = stringField(rec, "thinkingLevel");
+			const where = stringField(rec, "sessionId") ?? stringField(params, "sessionId");
+			return `Session ${where ?? "(self)"} model → ${model ?? "?"}${thinking ? ` · thinking ${thinking}` : ""}`;
+		},
+	});
+
+	registerSessionTool(pi, {
 		name: "send_to_session",
 		label: "Send to Session",
+		// direct 常驻（2026-12 暴露重划）：托管会话的续聊唯一入口，属「创建 → 取结果 → 续聊」
+		// 主流程节点；deferred 下每次续聊先检索一轮，交互代价大于声明成本。
+		exposure: "direct",
 		promptSnippet: "Send a labeled agent message to any unarchived session — including ones the user is actively using (queued if it is busy); the target agent reads it as its next input.",
 		description: `Send a message to an existing session. The target must be an unarchived top-level (sidebar) session from list_sessions — a session you created, a sibling session, or one the user is actively using; subagent sessions are not addressable here: the text you send is delivered there as a clearly labeled agent message from another session; the target agent still reads it as its next input and will act on it. Archived sessions (visible in list_sessions only with includeArchived:true, marked archived:true) cannot be addressed by id — sending to one errors with 'target session not found'.
 
@@ -492,6 +598,9 @@ Ids come from list_sessions — never guess; on unknown-id error re-list, don't 
 	registerSessionTool(pi, {
 		name: "read_session_history",
 		label: "Read Session History",
+		// direct 常驻（2026-12 暴露重划）：完成通知只带 status/stderr/transcript 指针、不携正文，
+		// 本工具是取结果的唯一工具通道——每个托管会话任务的必经节点（声明也最便宜）。
+		exposure: "direct",
 		promptSnippet:
 			"Read the conversation history of any top-level (sidebar) session, including offline ones (optionally only the most recent turns).",
 		description: `Read the conversation history of any top-level (sidebar) session — including sessions that are not currently running (their history is read offline from disk).
