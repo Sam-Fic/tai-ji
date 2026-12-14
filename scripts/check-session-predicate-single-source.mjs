@@ -21,9 +21,9 @@
 //   - packages/extension-protocol/.../predicates.ts：P1 判据本体定义点（M3 修正后落位——
 //     extension-protocol 禁依赖 private 包 @taiji/shared，方向取 shared re-export）。
 //   - packages/shared/src/session-list-predicates.ts：re-export + 列表谓词定义点。
-//   - packages/mobile-renderer/src/shell/subagent-records.ts：存量双副本（P1 ×2）——
-//     Phase 2 branch-client（mobile 列表行切 shared 谓词）落地时删除改引 shared，本白
-//     名单行随之退役；在册期间新副本在别处出现仍然拦截。
+//   （packages/mobile-renderer/src/shell/subagent-records.ts 存量双副本白名单行已随
+//   Phase 2 branch-client 落地退役——内联判据删除改引 shared isSubagentRecordRunning，
+//   全仓 P1 判据字面仅剩定义点与 shared re-export。）
 //
 // 运行：node scripts/check-session-predicate-single-source.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -80,9 +80,6 @@ const SCAN_ROOTS = [
 const P1_WHITELIST = new Set([
   'packages/extension-protocol/src/extensions/subagent-projection/predicates.ts',
   'packages/shared/src/session-list-predicates.ts',
-  // 存量双副本（P1 ×2）——Phase 2 branch-client 落地（mobile 列表行切 shared 谓词）时
-  // 删除改引 shared，本行白名单随之退役。
-  'packages/mobile-renderer/src/shell/subagent-records.ts',
 ])
 const P2_WHITELIST = new Set([
   'packages/shared/src/session-list-predicates.ts',

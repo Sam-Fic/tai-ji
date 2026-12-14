@@ -15,14 +15,11 @@
 //      红 = broadcastSessionList 调用点 / broker.broadcast 携 type:'config.sessions'
 //      调用点出现在白名单之外。
 //
-// 白名单（每条附理由，删除前先退役对应机制）：
-//   - transport/message-broker.ts：帧构造与广播原语本体（buildSessionListMsg +
-//     broadcastSessionList 定义；sendInitialState 拉取快照的 send 路径共用 builder）。
-//   - transport/server.ts：broker 委托方法（组合根注入面，唯一生产调用方 =
-//     publisher [过渡] legacyBroadcastSessionList 闭包）。
-//   - index.ts：publisher [过渡] legacyBroadcastSessionList 注入闭包——双壳消费
-//     session.summary 的 store 入口（Phase 2 branch-client）就绪前，每次实际发帧附带
-//     一次整表广播保持旧客户端行为等价；Phase 2 消费端就绪后删除该注入即退役（单点）。
+// 白名单（每条附理由，删除前先退役对应机制；Phase 2 已收紧——整表广播退役后仅剩
+// 拉取快照路径两处）：
+//   - transport/message-broker.ts：buildSessionListMsg 拉取快照 builder（sendInitialState
+//     连接首推共用；构造 type:'config.sessions' 拉取帧）。broadcastSessionList 整表广播
+//     方法已随 Phase 2 双壳消费就绪删除。
 //
 // 运行：node scripts/check-summary-channel.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -139,9 +136,7 @@ for (const file of runtimeFiles) {
 // ── ② config.sessions 广播面 ────────────────────────────────────────
 
 const BROADCAST_WHITELIST = [
-  'packages/runtime/src/transport/message-broker.ts', // 帧构造与广播原语本体（含 sendInitialState 拉取快照 builder 共用）
-  'packages/runtime/src/transport/server.ts',         // broker 委托方法（注入面）
-  'packages/runtime/src/index.ts',                    // publisher [过渡] legacyBroadcastSessionList 闭包（Phase 2 退役点）
+  'packages/runtime/src/transport/message-broker.ts', // buildSessionListMsg 拉取快照 builder（sendInitialState 共用；广播方法已退役删除）
 ]
 
 /** type:'config.sessions' 字面量额外白名单：拉取 reply 的 Extract 类型标注 + reply 原语

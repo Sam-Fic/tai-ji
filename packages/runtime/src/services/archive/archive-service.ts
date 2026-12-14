@@ -131,7 +131,7 @@ export interface ArchiveServiceDeps { // oe-exempt:20261020:framework:服务依�
    * 摘要增量通道（E 程序触发点 #12-#15，G2 方案 B；替代旧 broadcastSessionList 依赖）：
    * archive/purge → session.removed（携 archiveCount 角标，F14）；unarchive →
    * session.summary upsert（携 archiveCount）；压缩开始/结束 → config.archivesMeta
-   * 小帧（OQ-2）。旧整表广播面已收敛到 publisher [过渡] legacyBroadcastSessionList。
+   * 小帧（OQ-2）。旧整表广播面已随 Phase 2 双壳消费就绪退役。
    */
   notifySessionRemoved(sessionId: string, reason: 'archived' | 'purged', archiveCount?: number): void
   /** unarchive 后的单会话 upsert（session 已回场；archiveCount 随帧携桌面归档角标）。 */

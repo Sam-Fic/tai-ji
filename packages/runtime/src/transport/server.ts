@@ -462,7 +462,7 @@ export class RuntimeServer implements IMessageBroker {
       messageBus: this.messageBus,
       nextPushId: () => this.broker.nextPushId(),
       // [E 程序 G2] 触发点边沿改走摘要增量通道（publisher 单点投影 + 逐字段 diff 无变化
-      // 不发；旧 config.sessions 整表广播面已收敛到 publisher [过渡] legacyBroadcastSessionList）。
+      // 不发；旧 config.sessions 整表广播面已随 Phase 2 双壳消费就绪退役）。
       notifySessionChanged: (sessionId: string) => {
         this.summaryPublisher?.notifySessionChanged(sessionId, 'structural')
       },
@@ -534,7 +534,7 @@ export class RuntimeServer implements IMessageBroker {
         return this.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false
       },
       // [E 程序触发点 #9] agent-managed create 的摘要增量 upsert（publisher diff 无变化零帧；
-      // 旧整表广播面已收敛到 publisher [过渡] legacyBroadcastSessionList）。失败不阻断 create
+      // 旧整表广播面已随 Phase 2 双壳消费就绪退役）。失败不阻断 create
       // 结果（推补充通道 best-effort，ADR-0097）。
       notifySessionChanged: (sessionId: string) => {
         try {
@@ -579,11 +579,6 @@ export class RuntimeServer implements IMessageBroker {
   sendError(ws: WsType, code: string, message: string, id?: string, details?: ErrorDetails): void {
     this.broker.sendError(ws, code, message, id, details)
   }
-  /**
-   * fast-handoff（BLOCKER 2 / WARNING nextPushId）：暴露 broker 的 broadcast helper / push id 生成器，
-   * 供 index.ts 注入到 HandoffService（与 session-message-handler 的 create/fork/delete/rename 一致）。
-   */
-  broadcastSessionList(): void { this.broker.broadcastSessionList() }
   /** remote-config 域 1（provider 模型合并写盘）变化广播，组合根启动拉取消费。 */
   broadcastProviderList(): void { this.broker.broadcastProviderList() }
   /**

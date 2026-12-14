@@ -1212,10 +1212,10 @@ async function main(): Promise<void> {
     getArchiveCount: () => archiveServiceRef.current?.listArchiveEntries().length,
     broadcast: (msg) => server.broadcast(msg),
     nextPushId: () => server.nextPushId(),
-    // [过渡] 双壳消费 session.summary 的 store 入口（Phase 2 branch-client）就绪前，每次
-    // 实际发帧附带一次既有整表广播——旧客户端列表更新行为与改造前逐边沿等价。Phase 2
-    // 消费端就绪后删除本行注入即完成整表广播退役（单点退役，19 触发点零残留广播面）。
-    legacyBroadcastSessionList: () => server.broadcastSessionList(),
+    // [E 程序 Phase 2] 整表广播过渡已退役：双壳消费 session.summary / session.removed 的
+    // store 入口（core applySummaryUpsert / applySessionRemoved 经 SessionApiPort 增量订阅）
+    // 已接线，legacyBroadcastSessionList 不再注入（deps 缺省 = 纯增量帧形态）。config.sessions
+    // 帧面收敛为拉取快照职责（sendInitialState 连接首推 + config.sessions/session.list reply）。
   })
   summaryPublisherRef.current = summaryPublisher
   sessionService.setSummaryPublisher(summaryPublisher)
@@ -1330,8 +1330,8 @@ async function main(): Promise<void> {
   // + server（IMessageBroker 广播）+ pm（getClient 取源 session pi 句柄）。与 GitService/FileService 同模式
   // （经 server.setServices 注入到 handler），但额外经 onTurnFinalize opt 接到 EventInterpreter（见上方闭包）。
   //
-  // BLOCKER 2 / WARNING nextPushId：注入 broadcastSessionList + nextPushId（来自 broker），
-  // 与 session-message-handler 的 create/fork/delete/rename 一致。
+  // BLOCKER 2 / WARNING nextPushId：注入 nextPushId（来自 broker；列表更新面已走
+  // 上方 notifySessionChanged 增量通道——旧 broadcastSessionList 注入随整表广播退役删除）。
   // handoffService 经 server.setServices 注入到 handler（session-message-handler.ts）。
   const handoffService = new HandoffService({
     sessionService,
@@ -2119,7 +2119,7 @@ async function main(): Promise<void> {
     }),
     waitForOrphanReap: () => orphanReapChain,
     // E 程序 N4：reattach-skip 边沿终态编排（两个 skip 点 + 收割链 reject 防御分支）。
-    onSessionSkipped: (sessionId, filePath, reason) => {
+    onSessionSkipped: (sessionId, filePath, _reason) => {
       writeColdStopped(sessionId, filePath, 'reattach-skipped')
     },
     prepareHolderResume: holderMode() === 'holder' ? async sessionId => {

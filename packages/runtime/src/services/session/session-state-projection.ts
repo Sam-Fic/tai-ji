@@ -129,7 +129,7 @@ export interface SessionStateProjectionDeps {
    * persistSessionOutcome 后经 SessionSummaryPublisher 单会话 upsert（无变化零帧；
    * 频度契约 = 每回合终态恰好一帧 upsert，护栏测试 broadcast-session-list-fanout.test.ts
    * 钉住）。缺席（未注入）= no-op，既有测试装配零变化。生产 = Facade 构造器注入
-   * （publisher 晚绑定闭包；旧整表广播面已收敛到 publisher [过渡] legacyBroadcastSessionList）。
+   * （publisher 晚绑定闭包；旧整表广播面已随 Phase 2 双壳消费就绪退役）。
    */
   notifyTurnEndUpsert?(sessionId: string): void
 }

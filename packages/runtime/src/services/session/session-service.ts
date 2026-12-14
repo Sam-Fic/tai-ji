@@ -844,7 +844,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
         // status='dead' 的 upsert（removed 帧会把它从列表抹掉，破坏 dead 语义的置灰 /
         // 「重新打开」入口）。publisher 对 scanned 形态（注册表条目已删）+ exited 簿记
         // 投影 dead；快照路径（scanner）同源一致（isSessionExited 读同一集合）。
-        // [过渡] 旧客户端列表刷新由 publisher 的 legacyBroadcastSessionList 附带承载。
+        // [E 程序 Phase 2] 列表刷新 = session.summary 增量帧（双壳 store upsert 消费）。
         // publisher 未注入（测试装配）= no-op。
         this.exitedSessionIds.add(sessionId)
         this.summaryPublisher?.notifySessionChanged(sessionId, 'terminal')

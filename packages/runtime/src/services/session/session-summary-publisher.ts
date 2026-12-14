@@ -22,11 +22,12 @@
  * per-notify 异常隔离（design 非功能表第 1 行）：单次投影异常不得沿事件链冒泡打断
  * 消息处理链——try/catch + warn 显形（broadcastSessionListSafe 先例），不反噬调用链。
  *
- * **[过渡] legacyBroadcastSessionList（Phase 2 退役点）**：双壳消费 session.summary 帧的
- * store 入口（Phase 2 branch-client）就绪前，每次实际发帧附带一次既有 config.sessions
- * 整表广播——旧客户端列表更新行为与改造前逐边沿等价（无 diff 边沿用不发，含触发点 #13
- * 由 config.archivesMeta 边沿附带）。Phase 2 消费端就绪后移除该注入即完成整表广播退役
- * （单点退役，19 触发点不再有残留广播面）。
+ * **[已退役] legacyBroadcastSessionList（E 程序 Phase 2 收尾）**：过渡期「每次实际发帧
+ * 附带一次 config.sessions 整表广播」已随双壳消费端（core applySummaryUpsert /
+ * applySessionRemoved 经 SessionApiPort 增量订阅）接线退役——组合根不再注入（deps 缺省
+ * = 纯增量帧形态），config.sessions 帧面收敛为拉取快照职责（sendInitialState + reply）。
+ * 可选成员保留 = 退役形态的显式载体（测试护栏沿用），组合根注入回归即防线红
+ * （check-summary-channel.mjs 广播面白名单）。
  */
 import type { ServerMessage, SessionSummary } from '@taiji/shared'
 import type { IManagedSessionView } from './types.js'
@@ -67,8 +68,8 @@ export interface SessionSummaryPublisherDeps { // oe-exempt:20261215:framework:�
   /** ServerMessage.push 帧 id。 */
   nextPushId(): string
   /**
-   * [过渡] 既有 config.sessions 整表广播（Phase 2 双壳消费就绪后退役——见模块头注释）。
-   * 缺省 = 已退役形态（纯增量帧）。
+   * [已退役 Phase 2] 既有 config.sessions 整表广播的过渡注入点（组合根已停止注入——
+   * 见模块头注释）。缺省 = 纯增量帧形态；成员保留供测试护栏注入断言过渡行为不再发生。
    */
   legacyBroadcastSessionList?(): void
 }
