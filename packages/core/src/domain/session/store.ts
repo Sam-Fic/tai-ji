@@ -16,7 +16,7 @@
  * 壳层职责，不在本 store factory 内。
  */
 import { computed, ref } from 'vue'
-import type { SessionGroup, SessionSummary, SessionViewSnapshot } from '@taiji/shared'
+import type { SessionGroup, SessionSummary, SessionTurnPhase, SessionViewSnapshot } from '@taiji/shared'
 import { deriveStatus } from '@taiji/core/domain/chat'
 import type { DerivedStatus, DeriveStatusChat } from '@taiji/core/domain/chat'
 
@@ -54,6 +54,11 @@ export function sessionsInRuntimeGroupOrder(groups: readonly SessionGroup[]): Se
   hasBlockingOverlay?: boolean
   /** runtime session 元数据 status（未 hydrate 分区的终态兜底，W6） */
   metaStatus?: SessionSummary['status']
+  /**
+   * occupancy 派生视图 turn 维（E3；core chat store sessionPhase 读口收集）。
+   * 生成档（dispatching/generating）时终态判定让位于回合在飞事实；缺省 = 无记录全 idle。
+   */
+  occupancyTurn?: SessionTurnPhase
 }
 
 /**
@@ -78,7 +83,24 @@ export function deriveSessionStatus(
     inputs.hasBackgroundWork,
     inputs.metaStatus,
     inputs.hasBlockingOverlay ?? false,
+    inputs.occupancyTurn,
   )
+}
+
+/**
+ * SessionSummary 逐字段浅比较（undefined 与缺省键等价——序列化后同形；字段集封闭，
+ * SessionSummary 无嵌套对象，浅比较即全等）。
+ * 与 runtime publisher 的 summaryEquals 同式（投影层/消费层各自持实现——runtime 侧
+ * 本阶段冻结不反改；若未来合并，两处都改引 shared 单一实现）。
+ */
+function sessionSummaryEquals(a: SessionSummary, b: SessionSummary): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  const left = a as unknown as Record<string, unknown>
+  const right = b as unknown as Record<string, unknown>
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false
+  }
+  return true
 }
 
 /**
@@ -314,6 +336,52 @@ export function createSessionStore() {
     }
   }
 
+  // ── E 程序 branch-client：摘要增量通道消费入口（session.summary / session.removed 帧）──
+
+  /**
+   * 按会话增量 upsert（design §4 客户端 store 语义，branch-client E7）。
+   *
+   * 语义：last-value 幂等写入分组真源——
+   * - 新会话（索引无条目）：appendSession 按 cwd 归组（命中已有组入尾，否则新建组在末尾）；
+   * - 既有会话：patchSessionById 整字段替换；dead 防穿越继承 applySnapshot 整表语义——
+   *   已 dead 且新 status 非 dead → 保留 dead（dead 是客户端覆盖态：session.exited 的
+   *   进程死亡信号比磁盘 outcome 新，upsert 不得把 dead 打回终态；显式 revive 清除）；
+   * - 引用恒等（ADR-0039/ADR-0217）：新值与现值逐字段全等 → 不替换引用（patch 返 null
+   *   整体 no-op，groups 引用不变，零下游 commit）；仅替换命中条目与所在组，其余条目
+   *   /组引用恒等（列表 computed 只重算受影响条目）。
+   *
+   * 与整表快照（applySnapshot list 形态）同为 last-value 真值，后到者胜、内容恒等
+   * （同源投影：runtime publisher build 与 config.sessions reply 同一 SessionService
+   * 投影）；T8 等价性由两通道喂同一变更序列终态恒等锁定。
+   */
+  function applySummaryUpsert(session: SessionSummary): void {
+    if (sessionById.value.get(session.id) === undefined) {
+      appendSession(session)
+      return
+    }
+    patchSessionById(session.id, (target) => {
+      const status = target.status === 'dead' && session.status !== 'dead' ? 'dead' : session.status
+      const next = status === session.status ? session : { ...session, status }
+      return sessionSummaryEquals(target, next) ? null : next
+    })
+  }
+
+  /**
+   * 按会话移除（session.removed 帧驱动：删除 / 归档 / purge / deleteByCwd 出列表）。
+   *
+   * 语义对齐现「整表快照中会话消失」：分组摘除（移空组连同组移除，不留空组标题）。
+   * active 会话被删 = 只摘数据、导航不动（applySnapshot 整表形态同样不触碰 activeId；
+   * removeFromList 的 active 回退是用户显式删除编排的独有语义，帧驱动路径不复制）。
+   * 幂等：不在列表的 sid 早退（引用不变，零下游 commit）。未读基线摘除归壳层
+   * （mobile sessions-runtime 经同一帧收同源事件——core store 无未读状态）。
+   */
+  function applySessionRemoved(sessionId: string): void {
+    if (!groups.value.some((g) => g.sessions.some((s) => s.id === sessionId))) return
+    groups.value = groups.value
+      .map((g) => ({ ...g, sessions: g.sessions.filter((s) => s.id !== sessionId) }))
+      .filter((g) => g.sessions.length > 0)
+  }
+
   // ── 方法访问层（ADR-0059 决策 2）──
   // createUseSession 经这些 getter/action 访问响应式字段，不直访内部 ref（store 封装原则）。
   // 方法内部在 setup 闭包里 .value 访问自己的 ref——pinia setup store 会 unwrap 对外暴露的
@@ -329,5 +397,5 @@ export function createSessionStore() {
     return list.value
   }
 
-  return { groups, list, sessionById, activeId, active, listLoadError, applySnapshot, setListLoadError, appendSession, updateProjectId, removeFromList, markDead, revive, getActiveId, setActiveId, getList }
+  return { groups, list, sessionById, activeId, active, listLoadError, applySnapshot, setListLoadError, appendSession, updateProjectId, removeFromList, markDead, revive, applySummaryUpsert, applySessionRemoved, getActiveId, setActiveId, getList }
 }

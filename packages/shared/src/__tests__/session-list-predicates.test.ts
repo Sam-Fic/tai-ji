@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   deriveSessionListStatus,
   hasPendingUiAsk,
+  hasSessionBackgroundWork,
   isSessionListRunning,
   isSubagentRecordRunning,
   isWorkflowRecordRunning,
@@ -60,6 +61,22 @@ describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRecordRunning', 
     expect(hasPendingUiAsk({ pendingUiRequests: 1 })).toBe(true)
     expect(hasPendingUiAsk({ pendingUiRequests: 0 })).toBe(false)
     expect(hasPendingUiAsk({})).toBe(false)
+  })
+
+  it('hasSessionBackgroundWork（E13 计数半段单源）：计数 >0 即真、缺省按 0、active 不参与（working 态不得压过 pending 空窗）', () => {
+    expect(hasSessionBackgroundWork({ runningSubagents: 1 })).toBe(true)
+    expect(hasSessionBackgroundWork({ runningWorkflows: 2 })).toBe(true)
+    expect(hasSessionBackgroundWork({})).toBe(false)
+    expect(hasSessionBackgroundWork({ runningSubagents: 0, runningWorkflows: 0 })).toBe(false)
+    // active 不在计数半段：isSessionListRunning(active) 真由 status 段贡献，本谓词恒按计数
+    expect(hasSessionBackgroundWork({ runningSubagents: 0, runningWorkflows: 0 })).toBe(false)
+  })
+
+  it('isSessionListRunning = active ∨ hasSessionBackgroundWork（三段谓词的分解组合一致性）', () => {
+    const s = { status: 'done', runningSubagents: 0, runningWorkflows: 0 } as const
+    expect(isSessionListRunning(s)).toBe(hasSessionBackgroundWork(s))
+    expect(isSessionListRunning({ ...s, status: 'active' })).toBe(true)
+    expect(isSessionListRunning({ ...s, runningSubagents: 1 })).toBe(true)
   })
 
   it('workflow running 判据：running 计入，interrupted/done 不计', () => {

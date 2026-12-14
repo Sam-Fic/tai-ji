@@ -65,15 +65,25 @@ export function isWorkflowRecordRunning(w: Pick<WorkflowRunRecord, 'status'>): b
 }
 
 /**
+ * 列表行「后台工作」谓词：后台 subagent 运行 ∨ 后台 workflow 运行（不含 active——
+ * active 是回合在飞，属运行中谓词的另一半）。E13 消费方 = 9 态派生的 hasBackgroundWork
+ * 输入（语义 = 主 turn 已结束但后台仍有工作量；若喂 isSessionListRunning 会让 working
+ * 压过 pending 空窗态）。计数缺省按 0 处理。
+ */
+export function hasSessionBackgroundWork(
+  s: Pick<SessionSummary, 'runningSubagents' | 'runningWorkflows'>,
+): boolean {
+  return (s.runningSubagents ?? 0) > 0 || (s.runningWorkflows ?? 0) > 0
+}
+
+/**
  * 列表行「运行中」谓词（用户裁决三段）：active ∨ 后台 subagent 运行 ∨ 后台
  * workflow 运行。计数缺省（旧 runtime / 磁盘扫描条目）按 0 处理。
  */
 export function isSessionListRunning(
   s: Pick<SessionSummary, 'status' | 'runningSubagents' | 'runningWorkflows'>,
 ): boolean {
-  return s.status === 'active'
-    || (s.runningSubagents ?? 0) > 0
-    || (s.runningWorkflows ?? 0) > 0
+  return s.status === 'active' || hasSessionBackgroundWork(s)
 }
 
 /** 列表行「待回答」谓词：挂起 UI 请求（form/dialog/permission/planReview 口径 = runtime 挂起单表）> 0。 */

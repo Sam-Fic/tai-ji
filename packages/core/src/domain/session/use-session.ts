@@ -40,7 +40,7 @@ import type { SessionLiveStateStore } from './live-state.js'
 // AC10：跨域经 '@taiji/core/domain/chat' 公开 index API 消费（self-reference）。
 import { historyWindowFromReply, snapshotMetaFromReply, type SnapshotMeta } from '@taiji/core/domain/chat'
 import { collectImagesFromMessages, persistImagesNewestFirst } from '@taiji/core/domain/chat'
-import type { SessionApiPort, PanelOrchestrationPort, SessionEntryPort } from './api-port'
+import type { SessionApiPort, PanelOrchestrationPort, SessionEntryPort, SessionUpsertPayload, SessionRemovedPayload } from './api-port'
 import type { createSessionStore } from './store'
 import { toErrorMessage } from '../../utils/error-message'
 // [chat-log T-c] 连接掉线原因（refreshHistory 的重同步 reason 缺省值来源）——写点 =
@@ -245,16 +245,26 @@ export interface UseSessionDeps {
 // useSidebar 被 5+ 组件实例化（Sidebar/Turn/AppShell/PanelContainer/Workspace），
 // 若每实例各注册一次 onGlobalType，每次广播会触发 N 次相同整表快照应用（事件处理翻倍）。
 // 模块级 refCount：首个实例注册，末个实例卸载时取消，中间实例共享同一监听。
+// [E 程序 branch-client] 首个实例注册时顺带订阅 upsert/remove 增量帧（端口可选成员，
+// 缺省跳过）：喂 store.applySummaryUpsert / applySessionRemoved；与整表快照同为
+// last-value 真值，后到者胜（T8 等价）。
 let sessionListSubCount = 0
 let sessionListUnsub: (() => void) | null = null
 
 function bindSessionListBroadcast(
   api: SessionApiPort,
   applyListSnapshot: (groups: SessionGroup[]) => void,
+  applyUpsert?: (payload: SessionUpsertPayload) => void,
+  applyRemoved?: (payload: SessionRemovedPayload) => void,
 ): void {
   sessionListSubCount += 1
   if (sessionListSubCount === 1) {
-    sessionListUnsub = api.onConfigSessions((groups) => applyListSnapshot(groups))
+    const unsubs: Array<() => void> = [api.onConfigSessions((groups) => applyListSnapshot(groups))]
+    if (api.onSessionUpsert && applyUpsert) unsubs.push(api.onSessionUpsert(applyUpsert))
+    if (api.onSessionRemoved && applyRemoved) unsubs.push(api.onSessionRemoved(applyRemoved))
+    sessionListUnsub = () => {
+      for (const unsub of unsubs) unsub()
+    }
   }
 }
 
@@ -315,7 +325,12 @@ export function createUseSession(deps: UseSessionDeps) {
    * 这里 applySnapshot（整表形态）更新列表——只换列表，不重载历史。
    * refCount + onScopeDispose：多实例只注册一次，随组件卸载自动收尾。
    */
-  bindSessionListBroadcast(api, (groups) => store.applySnapshot({ groups }))
+  bindSessionListBroadcast(
+    api,
+    (groups) => store.applySnapshot({ groups }),
+    (payload) => store.applySummaryUpsert(payload.session),
+    (payload) => store.applySessionRemoved(payload.sessionId),
+  )
   onScopeDispose(unbindSessionListBroadcast)
 
   /**
@@ -553,7 +568,7 @@ export function createUseSession(deps: UseSessionDeps) {
   /**
    * 重命名 session（API + 乐观更新 store）。
    * 编排点在 features 层：跨 api + store 的唯一合法层。
-   * 乐观更新 = applySnapshot 本地入参只带 label；权威确认经 config.sessions 整表广播回流。
+   * 乐观更新 = applySnapshot 本地入参只带 label；权威确认经列表快照 / 增量 upsert 帧回流。
    */
   async function renameSession(id: string, label: string): Promise<void> {
     await api.rename(id, label)

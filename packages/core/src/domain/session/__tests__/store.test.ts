@@ -2289,3 +2289,179 @@ describe("use-session", () => {
     }
   }
 });
+
+// ======== 来源：E 程序 branch-client（session.summary / session.removed 消费） ========
+describe('store upsert/remove（E 程序 branch-client，T7/T8）', () => {
+  function sum(over: Partial<SessionSummary> & Pick<SessionSummary, 'id'>): SessionSummary {
+    return { label: `S-${over.id}`, cwd: '/a', status: 'idle', lastActiveAt: 100, ...over }
+  }
+
+  it('T7 upsert 新会话：按 cwd 归组（命中已有组入尾，否则新建组在末尾）', () => {
+    const store = createSessionStore()
+    store.appendSession(sum({ id: 's1', cwd: '/a' }))
+    store.applySummaryUpsert(sum({ id: 's2', cwd: '/a' }))
+    expect(store.groups.value).toEqual([{ cwd: '/a', sessions: [expect.objectContaining({ id: 's1' }), expect.objectContaining({ id: 's2' })] }])
+    store.applySummaryUpsert(sum({ id: 's3', cwd: '/b' }))
+    expect(store.groups.value.map((g) => g.cwd)).toEqual(['/a', '/b'])
+  })
+
+  it('T7 引用恒等：逐字段全等 upsert 不替换引用（groups 与条目引用均不变，零下游 commit）', () => {
+    const store = createSessionStore()
+    store.applySummaryUpsert(sum({ id: 's1' }))
+    const groupsBefore = store.groups.value
+    const entryBefore = store.sessionById.value.get('s1')
+    store.applySummaryUpsert(sum({ id: 's1' }))
+    expect(store.groups.value).toBe(groupsBefore)
+    expect(store.sessionById.value.get('s1')).toBe(entryBefore)
+  })
+
+  it('T7 引用恒等：字段变化只替换命中条目与所在组，其余组/条目引用恒等', () => {
+    const store = createSessionStore()
+    store.applySummaryUpsert(sum({ id: 's1', cwd: '/a' }))
+    store.applySummaryUpsert(sum({ id: 's2', cwd: '/b' }))
+    const groupsBefore = store.groups.value
+    const entry1Before = store.sessionById.value.get('s1')
+    store.applySummaryUpsert(sum({ id: 's2', cwd: '/b', status: 'done' }))
+    expect(store.groups.value).not.toBe(groupsBefore)
+    // 未变条目（s1）引用恒等；所在组 /b 组对象替换，/a 组引用恒等
+    expect(store.sessionById.value.get('s1')).toBe(entry1Before)
+    expect(store.groups.value.find((g) => g.cwd === '/a')).toBe(groupsBefore.find((g) => g.cwd === '/a'))
+    expect(store.groups.value.find((g) => g.cwd === '/b')).not.toBe(groupsBefore.find((g) => g.cwd === '/b'))
+    expect(store.sessionById.value.get('s2')?.status).toBe('done')
+  })
+
+  it('T7 dead 防穿越：已 dead 条目被非 dead upsert 不打回（dead 保留，其余字段照常更新）；revive 后 upsert 恢复真值', () => {
+    const store = createSessionStore()
+    store.applySummaryUpsert(sum({ id: 's1', status: 'done' }))
+    store.markDead('s1')
+    expect(store.sessionById.value.get('s1')?.status).toBe('dead')
+    // summary upsert（磁盘 outcome done）不把 dead 打回
+    store.applySummaryUpsert(sum({ id: 's1', status: 'done', label: 'S-s1-v2' }))
+    const entry = store.sessionById.value.get('s1')
+    expect(entry?.status).toBe('dead')
+    expect(entry?.label).toBe('S-s1-v2')
+    // dead upsert（session.exited 边沿 dead 帧后至）等值通过
+    store.applySummaryUpsert(sum({ id: 's1', status: 'dead' }))
+    expect(store.sessionById.value.get('s1')?.status).toBe('dead')
+    // 显式 revive 清除 dead，后续 upsert 恢复注册表真值
+    store.revive('s1')
+    store.applySummaryUpsert(sum({ id: 's1', status: 'active' }))
+    expect(store.sessionById.value.get('s1')?.status).toBe('active')
+  })
+
+  it('T7 removed：分组摘除（移空组连同组移除）；active 被删导航不动；不在列表幂等（引用不变）', () => {
+    const store = createSessionStore()
+    store.applySummaryUpsert(sum({ id: 's1', cwd: '/a' }))
+    store.applySummaryUpsert(sum({ id: 's2', cwd: '/b' }))
+    store.setActiveId('s2')
+    store.applySessionRemoved('s2')
+    expect(store.getList().map((s) => s.id)).toEqual(['s1'])
+    expect(store.getActiveId()).toBe('s2') // 只摘数据，导航不动（与整表快照消失语义一致）
+    // 幂等：不在列表的 removed 引用不变
+    const groupsBefore = store.groups.value
+    store.applySessionRemoved('s2')
+    store.applySessionRemoved('ghost')
+    expect(store.groups.value).toBe(groupsBefore)
+    // 移空组连同组移除
+    store.applySessionRemoved('s1')
+    expect(store.groups.value).toEqual([])
+  })
+
+  it('T7 removed 后同 id 复活：upsert 重新插入条目', () => {
+    const store = createSessionStore()
+    store.applySummaryUpsert(sum({ id: 's1', cwd: '/a' }))
+    store.applySessionRemoved('s1')
+    expect(store.getList()).toEqual([])
+    store.applySummaryUpsert(sum({ id: 's1', cwd: '/a', status: 'active' }))
+    expect(store.getList().map((s) => s.id)).toEqual(['s1'])
+    expect(store.sessionById.value.get('s1')?.status).toBe('active')
+  })
+
+  it('T8 等价：同一 summary 变更序列分别经「upsert 流」与「整表快照」驱动，store 终态构造性恒等（列表序/分组/字段）', () => {
+    // 变更序列：s1 建档 → s2 建档 → s1 终态翻转 → s2 删除 → s1 label 变化
+    const seq = [
+      sum({ id: 's1', cwd: '/a', status: 'idle', lastActiveAt: 1 }),
+      sum({ id: 's2', cwd: '/b', status: 'idle', lastActiveAt: 2 }),
+      sum({ id: 's1', cwd: '/a', status: 'done', lastActiveAt: 3 }),
+      sum({ id: 's1', cwd: '/a', status: 'done', lastActiveAt: 4, label: 'S-s1-x' }),
+    ]
+    const viaUpsert = createSessionStore()
+    for (const s of seq) viaUpsert.applySummaryUpsert(s)
+    viaUpsert.applySessionRemoved('s2')
+    const viaSnapshot = createSessionStore()
+    // 同源投影形态：runtime listPersistedSessions 全量分组（同 id 取最新态，组序 = 首现 cwd 序）
+    const groupsAfter = (i: number): SessionGroup[] => {
+      const byId = new Map<string, SessionSummary>()
+      for (const s of seq.slice(0, i)) byId.set(s.id, s)
+      const byCwd = new Map<string, SessionSummary[]>()
+      for (const s of byId.values()) {
+        const list = byCwd.get(s.cwd) ?? []
+        list.push(s)
+        byCwd.set(s.cwd, list)
+      }
+      return [...byCwd.entries()].map(([cwd, sessions]) => ({ cwd, sessions }))
+    }
+    // 每步整表快照（同源投影形态：runtime listPersistedSessions 全量分组）
+    for (let i = 1; i <= seq.length; i++) viaSnapshot.applySnapshot({ groups: groupsAfter(i) })
+    viaSnapshot.applySnapshot({ groups: groupsAfter(4).filter((g) => g.cwd !== '/b') })
+    // 终态：列表序 / 分组 / 字段构造性恒等
+    expect(viaUpsert.getList()).toEqual(viaSnapshot.getList())
+    expect(viaUpsert.groups.value.map((g) => g.cwd)).toEqual(viaSnapshot.groups.value.map((g) => g.cwd))
+    expect(JSON.stringify(viaUpsert.groups.value)).toBe(JSON.stringify(viaSnapshot.groups.value))
+  })
+
+  it('端口接线：createUseSession 经 api.onSessionUpsert/onSessionRemoved 收增量帧喂 store（可选成员缺省跳过）', () => {
+    // 纯同步 handler 注册/触发链（无定时窗）——共享 worker 池禁 fake timers，直接驱动
+    {
+      const scope = effectScope(true)
+      const store = scope.run(() => createSessionStore())!
+      const makeLocalPanel = () => ({
+        focusedSessionId: vi.fn(() => null),
+        activePanelId: vi.fn(() => null),
+        findPanelBySession: vi.fn(() => null),
+        loadSession: vi.fn(),
+        openPanel: vi.fn(),
+      })
+      const makeLocalChat = () => ({
+        getHistory: vi.fn().mockResolvedValue({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 }),
+        isHydrated: vi.fn(() => false),
+        hydrate: vi.fn(),
+        reconcileHistory: vi.fn(),
+        clearHistoryError: vi.fn(),
+        markHistoryFailed: vi.fn(),
+      })
+      let upsertHandler: ((payload: { sessionId: string; session: SessionSummary }) => void) | null = null
+      let removedHandler: ((payload: { sessionId: string }) => void) | null = null
+      const api = {
+        list: vi.fn().mockResolvedValue([]),
+        switchSession: vi.fn().mockResolvedValue(undefined),
+        create: vi.fn(), rename: vi.fn(), remove: vi.fn(), archive: vi.fn(),
+        removeByCwd: vi.fn(), migrateImage: vi.fn(),
+        onConfigSessions: vi.fn(() => () => {}),
+        onSessionUpsert: vi.fn((h: (payload: { sessionId: string; session: SessionSummary }) => void) => {
+          upsertHandler = h
+          return () => {}
+        }),
+        onSessionRemoved: vi.fn((h: (payload: { sessionId: string }) => void) => {
+          removedHandler = h
+          return () => {}
+        }),
+      }
+      scope.run(() => createUseSession({
+        store,
+        api: api as unknown as UseSessionDeps['api'],
+        panel: makeLocalPanel(),
+        navigation: { push: vi.fn() },
+        chat: makeLocalChat(),
+        hooks: { clearFileTree: vi.fn(), clearSubagent: vi.fn(), clearWorkflow: vi.fn(), clearExtensionUI: vi.fn(), clearExtensionHost: vi.fn(), evictChat: vi.fn(), evictVirtualKeys: vi.fn(), clearAgentCallMapping: vi.fn(), disposeChat: vi.fn(), invalidateStatus: vi.fn(), browserDestroy: vi.fn() },
+      }))
+      expect(api.onSessionUpsert).toHaveBeenCalledTimes(1)
+      expect(api.onSessionRemoved).toHaveBeenCalledTimes(1)
+      upsertHandler!({ sessionId: 's1', session: sum({ id: 's1', cwd: '/a', status: 'active' }) })
+      expect(store.sessionById.value.get('s1')?.status).toBe('active')
+      removedHandler!({ sessionId: 's1' })
+      expect(store.getList()).toEqual([])
+      resetSessionListSubForTest()
+    }
+  })
+})
