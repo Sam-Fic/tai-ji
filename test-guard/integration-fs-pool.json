@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-14T08:40:08.909Z",
-    "totalFiles": 390
+    "generatedAt": "2026-12-14T09:10:52.884Z",
+    "totalFiles": 391
   },
   "packages": {
     "packages/core": [
@@ -278,6 +278,7 @@
       "src/shared/__tests__/resource-discovery.test.ts",
       "src/workflow2/__tests__/engine-resume.test.ts",
       "src/workflow2/__tests__/file-lock.test.ts",
+      "src/workflow2/__tests__/journal-events.test.ts",
       "src/workflow2/__tests__/journal-store-robustness.test.ts",
       "src/workflow2/__tests__/journal-store.test.ts"
     ],

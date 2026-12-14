@@ -38,6 +38,10 @@
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
+    },
+    "./workflow-canvas": {
+      "types": "./src/workflow-canvas-entry.ts",
+      "import": "./src/workflow-canvas-entry.ts"
     }
   },
   "publishConfig": {
@@ -68,6 +72,10 @@
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
+      },
+      "./workflow-canvas": {
+        "types": "./dist/workflow-canvas-entry.d.ts",
+        "import": "./dist/workflow-canvas-entry.js"
       }
     }
   },

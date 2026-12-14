@@ -255,6 +255,7 @@ export class Workflow2Engine {
 			...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
 		} as PendingEvent);
 		const view = reduce([created]);
+		this.publishJournalEvent(input.rootSessionId, runId, path, created, view);
 		const runtime = this.createRuntime(runId, input.rootSessionId, path, writer, view, source);
 		this.ports.registerPending({ id: runId, name: meta.name });
 		this.launchWorker(runtime, input.args, source, input.model, input.thinkingLevel);
@@ -368,6 +369,7 @@ export class Workflow2Engine {
 			const append = async (event: PendingEvent): Promise<void> => {
 				const envelope = await writer.append(event);
 				live = applyEvent(live, envelope);
+				this.publishJournalEvent(input.rootSessionId, input.runId, path, envelope, live);
 			};
 			if (input.model !== undefined) {
 				const slash = input.model.indexOf("/");
@@ -958,6 +960,22 @@ export class Workflow2Engine {
 	private async appendAndSync(runtime: RunRuntime, event: PendingEvent): Promise<void> {
 		const envelope = await runtime.writer.append(event);
 		runtime.view = applyEvent(runtime.view, envelope);
+		this.publishJournalEvent(runtime.rootSessionId, runtime.runId, runtime.journalPath, envelope, runtime.view);
+	}
+
+	/**
+	 * journal 提交事件发布（E30 onJournalEvent 唯一发布点；调用方 = writer.append 成功且
+	 * applyEvent 更新内存视图之后）：订阅器异常仅记日志，不反向改变执行。view 是折叠
+	 * 产物快照（applyEvent 每次产新对象），订阅方持有旧引用不影响后续提交。
+	 */
+	private publishJournalEvent(rootSessionId: string, runId: string, journalPath: string, event: WorkflowRunEvent, view: WorkflowRun): void {
+		const publish = this.ports.onJournalEvent;
+		if (publish === undefined) return;
+		try {
+			publish({ rootSessionId, runId, journalPath, event, view });
+		} catch (err) {
+			this.ports.log?.("warn", `onJournalEvent subscriber failed for ${runId} seq ${event.seq}; execution unaffected`, err);
+		}
 	}
 
 	/**
@@ -993,6 +1011,7 @@ export class Workflow2Engine {
 				const append = async (event: PendingEvent): Promise<void> => {
 					const envelope = await writer.append(event);
 					live = applyEvent(live, envelope);
+					this.publishJournalEvent(rootSessionId, runId, path, envelope, live);
 				};
 				await edit({ view, append });
 				await writer.flush();

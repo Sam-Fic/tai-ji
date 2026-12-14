@@ -23,6 +23,7 @@ function card(callSiteId: number, instances = 0, loopNest = 0): CanvasCard {
     },
     title: `agent-${callSiteId}`,
     instances: Array.from({ length: instances }, (_, i) => ({
+      step: { stepIndex: callSiteId * 10 + i, stepName: `m-${i}`, status: 'done' as const },
       call: { id: callSiteId * 10 + i, agent: `m-${i}`, status: 'done' as const },
       stepIndex: callSiteId * 10 + i,
       cycle: 1,
@@ -46,6 +47,7 @@ function canvasOf(cycles: CanvasCycle[], unattributed = 0, instanceCount?: numbe
     skeletonParsed: true,
     cycles,
     unattributed: Array.from({ length: unattributed }, (_, i) => ({
+      step: { stepIndex: 9000 + i, stepName: `dyn-${i}`, status: 'done' as const },
       call: { id: 9000 + i, agent: `dyn-${i}`, status: 'done' as const },
       stepIndex: 9000 + i,
       cycle: 1,

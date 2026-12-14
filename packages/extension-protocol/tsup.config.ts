@@ -3,10 +3,11 @@ import { defineConfig } from 'tsup'
 export default defineConfig({
   // index 桶出口（纯契约/纯算法）+ 子出口：background-task / scheduler-store
   // （含 node 内建依赖，不进桶出口——浏览器消费方结构性不触达 node 内建）、
-  // contracts（轻量层：断言纯核 + 3 契约模块，禁拉全索引）与 contracts-index
+  // contracts（轻量层：断言纯核 + 3 契约模块，禁拉全索引）、contracts-index
   // （全量层：94 schema 模块 CONTRACTS 索引 + 按词表查表断言，真实需要全索引的
-  // 消费方才付冷载成本）
-  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts'],
+  // 消费方才付冷载成本）与 workflow-canvas（E31 共享画布派生：纯函数零 DOM 零外部
+  // 类型依赖，GUI/TUI 双呈现面共用；不进桶出口避免双向拉桶）
+  entry: ['src/index.ts', 'src/background-task-entry.ts', 'src/scheduler-store-entry.ts', 'src/contracts-entry.ts', 'src/contracts-index-entry.ts', 'src/fs-guard-entry.ts', 'src/workflow-canvas-entry.ts'],
   format: ['esm'],
   dts: true,
   clean: true,

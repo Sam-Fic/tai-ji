@@ -17,6 +17,11 @@
  * 坐标系 = 画布滚动内容包裹层（WorkflowVizEdges 测量 DOM 后换算），本文件零 DOM。
  * 全部可见文本产出（通道标注）零 `*` 零 `L<行>:<列>`（T013 契约，测试锁定）。
  */
+import { SKIP_SPAN_THRESHOLD, type EdgeRouteKind } from '@zhushanwen/extension-protocol/workflow-canvas'
+
+// 跨列虚节点行判据与边路由词表归共享派生单源（E31：拓扑数据侧唯一实现下沉
+// extension-protocol/workflow-canvas；本层按几何路由消费，re-export 保持既有 API）。
+export { SKIP_SPAN_THRESHOLD, type EdgeRouteKind }
 
 // ── 端点模型（demo PORT_OFFSETS 三档 + 自环顶边第 4 专用端点）────────────────
 // mid 端点在变高卡上锚头行中心（GeoNode.headY，测量产物），无常量；upper/lower 见下。
@@ -57,8 +62,6 @@ export const PORT_UPPER_HEAD_INSET = 6
 export const HALF_DIVISOR = 2
 /** 自环右缘出桩水平段长度。 */
 export const SELF_LOOP_EXIT_STUB = 16
-/** 跨列虚节点行判据（列序跨度 ≥ 2 才走虚行——画布边界裁决「判据写死」）。 */
-export const SKIP_SPAN_THRESHOLD = 2
 /** 压缩态走廊最小离卡距离 / 间隙比例 / 错开步距（间隙 < 常量档 2 倍时启用）。 */
 export const SKIP_CORRIDOR_COMPACT_MIN = 4
 export const SKIP_CORRIDOR_COMPACT_FACTOR = 0.25
@@ -69,7 +72,6 @@ export const GUTTER_COMPRESS_FACTOR = 0.35
 /** 同列右细道车道容量档（demo 车道 0/1/2，超容收编总线的派生层语义）。 */
 export const SAME_COL_LANE_CAPACITY = 3
 
-export type EdgeRouteKind = 'forward' | 'bus' | 'back' | 'self'
 export type EdgePort = 'upper' | 'mid' | 'lower'
 
 /** 几何节点（测量产物；memberRows = 成员行中心 y，≥1 条——待触发卡回退头行中心）。 */

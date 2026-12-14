@@ -7,7 +7,7 @@
  * pending-notifications 协议）。
  */
 
-import type { StepOutcomeEnvelope, UsageSummary } from "../domain/types.ts";
+import type { StepOutcomeEnvelope, UsageSummary, WorkflowRunEvent } from "../domain/types.ts";
 
 /** 沙箱专属 7 字段步骤入参（与 Subagent 域 19 字段 AgentCallOpts 严格隔离，不共用类型）。 */
 export interface AgentStepOpts { // oe-exempt:20261212:framework:沙箱↔宿主步骤入参端口契约（与 Subagent 域 19 字段 AgentCallOpts 严格隔离的独立类型面，禁止共用类型）
@@ -65,6 +65,21 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 		outcome: "done" | "partially_succeeded" | "failed" | "cancelled";
 		content: string;
 		details: Record<string, unknown>;
+	}): void;
+
+	/**
+	 * journal 提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：
+	 * 引擎只在 writer.append 成功且 applyEvent 更新内存视图后调用，覆盖首帧 run.created、
+	 * 活跃 appendAndSync 与非活跃 editJournal（resume 临界区同形提交点一并覆盖）；订阅方
+	 * 时序 = 先订阅目标 run → 再 engine.statusView 事实读 → 订阅与读取之间到达的事件按
+	 * event.seq 排队去重（取 seq 较新的 view）。订阅器异常仅记日志，不反向改变执行。
+	 */
+	onJournalEvent?(input: {
+		rootSessionId: string;
+		runId: string;
+		journalPath: string;
+		event: WorkflowRunEvent;
+		view: WorkflowRunViewAlias;
 	}): void;
 
 	/** 宿主 workspace（$CTX.workspace；缺省 process.cwd()）。 */
