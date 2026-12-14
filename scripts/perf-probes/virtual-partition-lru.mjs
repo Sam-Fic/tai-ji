@@ -54,7 +54,7 @@ import {
   parseFlags,
   resolveDevInstance,
   sleep,
-  waitForSessionComplete, refreshSessionListViaBump } from './lib/harness.mjs'
+  waitForSessionComplete, refreshSessionListViaBump, waitInstanceQuiet } from './lib/harness.mjs'
 import { createMockLlm } from './lib/mock-llm.mjs'
 
 const LRU_MAX_VIRTUAL_PARTITIONS = 12 // packages/core/src/domain/chat/lru.ts E6
@@ -318,6 +318,8 @@ async function main () {
   const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
+  // 串行验收：前序 case 的 pi 回合可能仍在跑，composer 提交会落在 pi reload 窗口（布簿观察不到）——先等实例静默
+  if (!(await waitInstanceQuiet(cdp, Math.min(90_000, remaining())))) reject('实例未在预算内静默（仍有流式/pending 回合）——弃测')
 
   // 目标 session 定位 + GUI 在场
   let sid = flags.sid ? String(flags.sid) : ''

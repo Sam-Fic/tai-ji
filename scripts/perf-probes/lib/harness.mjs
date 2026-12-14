@@ -383,6 +383,23 @@ export async function refreshSessionListViaBump (rt, cwd, tag = 'refresh') {
   return true
 }
 
+/** 实例静默门：等 renderer 无任何进行中的回合（chat store 任一分区 isGenerating / pendingSend 非空）
+ *  再继续。串行验收（tree-plant finish）下前序 case 留下仍在跑的 pi 回合：后台 delta 到达让
+ *  heap 快照锯齿（T19 假阳 9–16 MiB/循环）、composer 提交落在 pi reload 窗口（T8 布簿观察不到）。
+ *  事件驱动（轮询 DOM/store 事实），预算内未静默返回 false 由调用方弃测（不判死、不杀进程）。 */
+export async function waitInstanceQuiet (cdp, budgetMs) {
+  const deadline = Date.now() + budgetMs
+  for (;;) {
+    const busy = await cdp.send('Runtime.evaluate', {
+      expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); if (!chat || typeof chat.isGenerating !== 'function') return 'nostore'; let n = 0; for (const sid of chat.messages.keys()) { if (chat.isGenerating(sid)) n += 1 } const pending = chat.pendingSend; return n + (pending ? pending.size : 0) })()`,
+      returnByValue: true,
+    }).then((r) => r.result?.value).catch(() => 'nostore')
+    if (busy === 0) return true
+    if (Date.now() > deadline) return false
+    await sleep(400)
+  }
+}
+
 export async function ensureGuiOnSession (cdp, sid) {
   // 活跃会话判据 = 侧栏激活行（active 态绑定 text-neutral-fg）的 data-session-id。
   // [HISTORICAL] 原全局 [data-session-id] 首元素在 tray/btw 面板态会残留旧 sid（误判），

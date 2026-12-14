@@ -41,8 +41,7 @@ import {
   parseFlags,
   resolveDevInstance,
   sleep,
-  waitForSessionComplete,
-} from './lib/harness.mjs'
+  waitForSessionComplete, waitInstanceQuiet } from './lib/harness.mjs'
 
 const LRU_MAX_SESSIONS = 8 // packages/core/src/domain/chat/lru.ts 声明值（D6）
 
@@ -182,6 +181,8 @@ async function main () {
   const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
+  // 串行验收：前序 case 的 pi 回合可能仍在跑，composer 提交会落在 pi reload 窗口（布簿观察不到）——先等实例静默
+  if (!(await waitInstanceQuiet(cdp, Math.min(90_000, remaining())))) reject('实例未在预算内静默（仍有流式/pending 回合）——弃测')
 
   // 诊断口注入 + 目标（streaming 豁免）session 定位
   const grabbed = await evaluatePage(cdp, GRAB_CHAT_STORE)
@@ -192,6 +193,7 @@ async function main () {
 
   let sid = flags.sid ? String(flags.sid) : ''
   let label = ''
+  let selfCreatedTarget = false
   if (!sid) {
     const activeLabel = await evaluatePage(cdp, `(document.querySelector('[data-testid="panel-session-label"]')?.textContent || '').trim()`)
     let list
@@ -214,6 +216,7 @@ async function main () {
         label = String(sx?.label ?? `lru-target-${ts}`)
       } catch (e) { reject(`目标会话自建失败：${e.message}`) }
       if (!sid) reject('目标会话自建未返回 id')
+      selfCreatedTarget = true
       await sleep(800)
     }
   }
@@ -398,6 +401,10 @@ async function main () {
   // PASS/FAIL 都显式收场：harness 的 ack pump / 未关尽的事件句柄会让 Node 在判定输出后
   // 继续挂住（2026-12-13 复跑实测：RESULT PASS 后进程存活 3 分钟不退出）——验收 runner 等的是
   // 退出码，不是 stdout 行，挂住即无法结算。
+  // 收尾清理：删除本探针自建的会话（冷会话 + 目标会话），不把 20+ 个带 pi 子进程的会话留给
+  // 串行验收的后续 case（T19 在 56 会话实例上每循环增量被广播帧放大到 9–16 MiB，finish 实测）
+  for (const c of created) { try { await rt.call('session.delete', { sessionId: c.id }, 30_000) } catch { /* best-effort */ } }
+  if (selfCreatedTarget && sid) { try { await rt.call('session.delete', { sessionId: sid }, 30_000) } catch { /* best-effort */ } }
   console.log(`RESULT session-lru-closure ${ok ? 'PASS' : 'FAIL'} cold=${coldCount} switched=${switched} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
   process.exit(ok ? 0 : 1)
 }
