@@ -248,7 +248,7 @@ describe('确认帧分支（entry_appended / message_end）', () => {
         watermark: 10,
         messages: [assistant({
           id: 'live-a', piEntryId: 'e-a', ordinal: 1,
-          toolCalls: [{ id: 'tc-idx', toolName: 'bash', arguments: { command: 'ls' }, status: 'running' }],
+          toolCalls: [{ id: 'tc-idx', toolName: 'bash', input: { command: 'ls' }, status: 'running', startTime: 1 }],
         })],
       }))
       // 确认工具结果：applyEntry 把 output 合并进既有 assistant（跨消息更新，走 diff 段 old 分支）
