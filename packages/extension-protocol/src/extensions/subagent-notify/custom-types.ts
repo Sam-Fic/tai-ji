@@ -38,3 +38,12 @@ export const SUBAGENT_DIRECTIVE_CUSTOM_TYPE = 'subagent-directive' as const
  *  写侧 = subagent-core group-delivery（port.deliver，幂等键 group-done:<groupId>:<指纹>）；
  *  读侧 = shared parseSubagentGroupNotifyDetails / core notify-summary 聚合 / ui 折叠明细行）。 */
 export const SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE = 'subagent-group-notify' as const
+
+/** fork 会话一次性提示的 customType（[subagent-domain-redesign §6.6 U1]：fork 会话首个 run
+ *  注入一条 display:false 上下文提示——「任务是主会话的、fork 收不到结果、不用关心」。
+ *  写侧 = pi-subagent-workflow injectors/fork-notice（before_agent_start 返回 message，
+ *  禁 systemPrompt——那是整段替换语义，C-pi-09）；「只注入一次」的标记 = 这条消息落盘的
+ *  custom_message entry 本身（消息即标记，无第二份 marker 写点），读侧按
+ *  details.sessionId === 当前 sessionId 判重（fork 链继承源 session entries，作用域过滤
+ *  挡继承误判）。 */
+export const SUBAGENT_FORK_NOTICE_CUSTOM_TYPE = 'subagent-fork-notice' as const

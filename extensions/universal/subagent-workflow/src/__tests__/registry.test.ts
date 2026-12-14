@@ -213,11 +213,14 @@ describe("injector-chain-order", () => {
   /** D7 约束主体：必须恒为注入链尾的 injector setup 函数名。 */
   const CHAIN_TAIL_INJECTOR = "setupEngineAwarenessInjector";
 
-  /** index.ts 注入链全序（注册序 = 段序的唯一表达面，D7）。 */
+  /** index.ts 注入链全序（注册序 = 段序的唯一表达面，D7）。
+   *  fork-notice（U1）不碰 systemPrompt（返回值只含 message/undefined），段序无 cache
+   *  前缀敏感；engine-awareness 仍恒链尾。 */
   const EXPECTED_CHAIN_ORDER = [
     "setupSubagentListInjector",
     "setupWorkflowListInjector",
     "setupModelListInjector",
+    "setupForkNoticeInjector",
     "setupEngineAwarenessInjector",
   ];
 

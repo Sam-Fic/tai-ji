@@ -164,6 +164,12 @@ R2+ 聚合重报命中问题清单已追踪条目的形态：title 缺失侧从�
 
 **与单数派发的边界**：`subagent_start` 不传 `group` = 无组派发，完成通知逐条送达；并行任务的正确形态 = 多次 start 传同一 `group` 值（成员各自派发、天然并行；成员 task 仍须自包含，成员看不到主对话）。
 
+**跳交付成员（不产组交付的唯一形态）**：成员停因 = `interrupted-by-parent`（父会话 fork/new 拆树）时跳过该成员不触发交付——拆树后组的事件流随源会话分裂，fork/new 侧没有该组的消费方（pending 不继承、collect 入口不可达），交付无处送达；restart 族（`interrupted-by-restart`）与用户 cancel（`interrupted`）不跳——重启后必须显式上报（事实驱动⑧），取消后组仍交付（文件含该成员错误节）。判据单源 = `isSkipStopReason`（`packages/subagent-core/src/execution/domain/group-types.ts`）。
+
+### fork 一次性提示（fork-notice）
+
+fork 会话的首个 run 注入一条一次性的模型上下文提示（customType `subagent-fork-notice`，registry agent 行，`display:false` 不进对话流）：告知模型「你是 fork 会话；此前派发的 subagent 任务运行在主会话中；fork 不会收到它们的结果；不用关心（不要等待、不要找）」。为什么需要：taiji fork 是两个 pi 进程，主会话在跑的 record 归主进程所有，fork 侧永远收不到完成通知（组交付的 `interrupted-by-parent` 跳交付只管「不产交付」，不告诉 fork 侧模型「别等」）——没有提示时模型会按「通知还在路上」的错误前提行动。通道 = `before_agent_start` 返回 `message`（禁 `systemPrompt`——那是本轮整段替换语义，C-pi-09）；fork 判据 = session header 的 `parentSession` / `forkEntryId` 存在性（只判存在不解析；禁 `session_start.reason`——taiji fork 走 switch_session，reason 恒 resume 与普通 resume 不可区分）；「只注入一次」的标记 = 注入消息自身落盘的 custom_message entry（消息即标记，无第二份 marker 写点——双写在崩溃窗会分叉成永久静默），判重按 `details.sessionId` 作用域过滤（fork 链继承源 session entries，挡继承误判）；永不清（append-only）。机制落点：`extensions/universal/subagent-workflow/src/injectors/fork-notice.ts`。
+
 ### Resume 锚点（锚）
 
 subagent 跨 run 续聊时定位既有会话的凭据（引擎中立形态 `ResumeAnchor`，`packages/subagent-engine-sdk/src/protocol/contract-types.ts`）：引擎自选载体——zcode 锚 = `sessionRef {sessionId, dbPath}`（隔离库定位），pi 锚 = `{recordId?, sessionFile?}`（JSONL 定位）。经 `run.params.resume` 协议消息携带；锚判活 = 引擎侧载体存在性（库条目/文件在），失效走世代推进（reopen，同 id 带历史重开）。衍生用语：「锚稳定」（续回合 sessionId 不变）、「锚换钉」（锚被替换为新会话锚，历史连续性切断的降级形态）、「锚生命周期」（锚的确立/复刻/清空时点义务）。契约义务权威：[docs/extensions/subagents/engine-development-guide.md](../extensions/subagents/engine-development-guide.md) §5/§7/§10。

@@ -64,6 +64,7 @@ import { SubagentBgNotifyAckContract as Contract65 } from "./subagent-bg-notify-
 import { SubagentBgNotifyLedgerContract as Contract66 } from "./subagent-bg-notify-ledger"
 import { SubagentBgNotifyContract as Contract67 } from "./subagent-bg-notify"
 import { SubagentGroupNotifyContract as Contract98 } from "./subagent-group-notify"
+import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice"
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
@@ -163,6 +164,7 @@ export const CONTRACTS = {
   'subagent-bg-notify-ledger': { ...Contract66, id: 'subagent-bg-notify-ledger' },
   'subagent-bg-notify': { ...Contract67, id: 'subagent-bg-notify' },
   'subagent-group-notify': { ...Contract98, id: 'subagent-group-notify' },
+  'subagent-fork-notice': { ...Contract99, id: 'subagent-fork-notice' },
   'subagent-directive': { ...Contract68, id: 'subagent-directive' },
   'subagent-engine-changed': { ...Contract69, id: 'subagent-engine-changed' },
   'subagent-identity': { ...Contract70, id: 'subagent-identity' },

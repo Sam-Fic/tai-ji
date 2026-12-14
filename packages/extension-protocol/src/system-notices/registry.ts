@@ -400,6 +400,25 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/pi-subagent-workflow',
     trigger: '/subagents message（空闲路径无 deliverAs 同帧 append 留痕；streaming 路径入 pi 内存 nextTurn 队列、不落 entry）',
   },
+  // fork 会话一次性提示（subagent-domain-redesign §6.6 U1）：taiji fork 是两个 pi 进程，
+  // 主会话在跑的 record 归主进程所有，fork 侧永远收不到它们的完成通知——在 fork 的首个
+  // run 起手注入一条 display:false 上下文提示（你是 fork；任务在主会话；收不到结果；不用
+  // 关心），让模型不按「通知还在路上」的错误前提行动。before_agent_start 返回 message
+  // 落盘为 custom_message entry，禁止 systemPrompt（整段替换语义，C-pi-09）。
+  // 「只注入一次」的标记 = 这条 entry 本身（消息即标记，无第二份 marker 写点——双写在
+  // 崩溃窗会分叉成永久静默）；fork 链继承源 session 的 entries，判重靠切片内
+  // details.sessionId === 当前 sessionId 作用域过滤（写点常量经 SSOT import，值
+  // 不可静态求值 → R2 跳过，人工复核：display:false 与 agent 行一致）。
+  {
+    customType: 'subagent-fork-notice',
+    audience: 'agent',
+    channel: 'beforeAgentStart',
+    display: false,
+    body: 'payload',
+    dedupe: 'entry-marker',
+    owner: '@zhushanwen/pi-subagent-workflow',
+    trigger: 'before_agent_start 返回值（fork 会话首 run；消息即标记，details.sessionId 去重）',
+  },
   {
     customType: 'goal-context',
     audience: 'agent',

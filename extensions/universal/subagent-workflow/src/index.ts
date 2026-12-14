@@ -45,6 +45,8 @@ import { registerZcodeEngine } from "@zhushanwen/subagent-core";
 import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 // [engine-awareness U3/D7-④] per-turn 引擎检测编排 + before_agent_start 链尾接线
 import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
+// [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
+import { setupForkNoticeInjector } from "./injectors/fork-notice.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
@@ -123,6 +125,11 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupSubagentListInjector(pi);
   setupWorkflowListInjector(pi);
   setupModelListInjector(pi);
+  // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示：fork 判据 = header
+  // parentSession/forkEntryId，「只注入一次」靠注入 entry 自身（details.sessionId 去重）。
+  // 返回 message 不碰 systemPrompt（C-pi-09）；本段其余 injector 改 systemPrompt 尾部，
+  // 本 injector 与 systemPrompt 无交集（返回值只含 message 或 undefined），链序无敏感。
+  setupForkNoticeInjector(pi);
 
   // ════════════════════════════════════════════════════════════
   //  workflow2 域（合入切换）：引擎装配 + workflow_run /
