@@ -421,7 +421,7 @@ describe('branch 声明拓扑边（声明分叉/汇聚替换线性段）', () =>
   it('边数有界：声明边 O(arms + 成员 + join)，不产平方边', () => {
     const arms = 8
     const skeleton = forkSkeleton()
-    const wideSkeleton = {
+    const wideSkeleton: NonNullable<WorkflowCanvasDerivationInput['skeleton']> = {
       ...skeleton,
       callSites: [
         skeleton.callSites[0]!,
