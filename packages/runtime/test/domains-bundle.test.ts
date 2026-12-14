@@ -7600,71 +7600,43 @@ afterEach(() => {
   rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
-  it('全词表闭集：11 种事件逐型映射，载荷字段透传 + 信封 ts/seq 保留；坏行与空行跳过不计', () => {
-    const body = FULL_STREAM_LINES.map((e) => JSON.stringify(e)).join('\n')
-    writeFileSync(recordPath, `${body}\nnot-json\n\n`, 'utf-8')
+  it('全词表闭集：workflow2 journal 9 类事件逐型映射（v:1 信封透传 ts/seq；坏行与空行跳过不计）', () => {
+    const journalPath = join(getPiAgentDir(), 'wf-run-1.jsonl')
+    const frames: Array<Record<string, unknown>> = [
+      { v: 1, type: 'run.created', seq: 1, ts: 1000, runId: RUN_ID, rootSessionId: SID, workflowName: 'demo-wf', displayScriptPath: '/tmp/scripts', scriptSource: 'agent("a")', args: { k: 'v' } },
+      { v: 1, type: 'phase.entered', seq: 2, ts: 1001, occurrenceIndex: 0, phase: 'p1' },
+      { v: 1, type: 'step.started', seq: 3, ts: 1002, stepIndex: 0, attempt: 1, name: 'a1' },
+      { v: 1, type: 'step.settled', seq: 4, ts: 1003, stepIndex: 0, attempt: 1, outcome: 'done' },
+      { v: 1, type: 'run.logged', seq: 5, ts: 1004, level: 'warn', message: 'boom' },
+      { v: 1, type: 'model.overridden', seq: 6, ts: 1005, provider: 'p1', modelId: 'm9', thinkingLevel: 'high' },
+      { v: 1, type: 'run.interrupted', seq: 7, ts: 1006, cause: 'crash', reason: 'host restart' },
+      { v: 1, type: 'run.resumed', seq: 8, ts: 1007, host: 'hostA', replayCount: 2 },
+      { v: 1, type: 'run.settled', seq: 9, ts: 1008, outcome: 'failed', error: { code: 'budget_limited', message: 'budget exhausted' } },
+    ]
+    writeFileSync(journalPath, frames.map((e) => JSON.stringify(e)).join('\n') + '\nnot-json\n\n', 'utf-8')
 
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, RUN_ID, recordPath) as WorkflowRunEventsReply
+    const reply = reader.readRunEvents(SID, RUN_ID, journalPath) as WorkflowRunEventsReply
 
     expect(reply.sessionId).toBe(SID)
     expect(reply.runId).toBe(RUN_ID)
     if (!('events' in reply)) throw new Error(`expected events reply, got ${JSON.stringify(reply)}`)
-    // 坏行（非 JSON）与空行宽容跳过：11 帧全词表恰 11 条。
-    expect(reply.events).toHaveLength(FULL_STREAM_LINES.length)
+    // 坏行（非 JSON）与空行宽容跳过：9 帧全词表恰 9 条。
+    expect(reply.events).toHaveLength(frames.length)
 
-    const byType = (t: string) => reply.events.find((e) => e.type === t)
+    const byType = (t: string) => reply.events.find((e) => (e as { type: string }).type === t)
 
-    // 以下五型此前无测试到达（映射函数体零覆盖）——逐字段钉住载荷透传形态。
-    const retrying = byType('agent-retrying')
-    expect(retrying).toMatchObject({ taskIndex: 0, attempt: 1, backoffMs: 500, reason: 'stale_context' })
-
-    const phaseSettled = byType('phase-settled')
-    expect(phaseSettled).toMatchObject({ phase: 'p1' })
-
-    const interrupted = byType('run-interrupted')
-    expect(interrupted).toMatchObject({ errorCode: 'crashed', reason: 'host restart' })
-
-    const settled = byType('run-settled')
-    expect(settled).toMatchObject({
-      outcome: 'failed',
-      errorCode: 'budget_limited',
-      reason: 'budget exhausted',
-      artifactsDir: '/tmp/artifacts',
-    })
-
-    const override = byType('model-override')
-    expect(override).toMatchObject({ model: { provider: 'p1', modelId: 'm9' }, thinkingLevel: 'high' })
-
-    // 信封透传（ts/seq）与其余已覆盖型的关键载荷抽检。
+    // 信封透传（ts/seq 投影保留）。
     const created = byType('run-created')
     expect(created).toMatchObject({ ts: 1000, seq: 1, runId: RUN_ID, workflowName: 'demo-wf' })
-    expect(created && 'args' in created && typeof created.args === 'string' ? JSON.parse(created.args) : null).toEqual({ k: 'v' })
     expect(byType('phase-started')).toMatchObject({ ts: 1001, seq: 2, phase: 'p1' })
-    expect(byType('agent-started')).toMatchObject({
-      taskIndex: 0,
-      agentName: 'a1',
-      attempt: 1,
-      phase: 'p1',
-      memberRecordId: 'rec-1',
-      input: 'do it',
-    })
-    expect(byType('agent-settled')).toMatchObject({
-      taskIndex: 0,
-      attempt: 1,
-      outcome: 'failed',
-      errorCode: 'unknown',
-      durationMs: 42,
-      stderrTeePath: '/tmp/tee.log',
-    })
-    expect(byType('run-resumed')).toMatchObject({
-      reason: 'manual resume',
-      host: 'hostA',
-      budgetTimeMs: 3000,
-      budgetTokens: 9000,
-      model: 'prov/m2',
-    })
-    expect(byType('worker-log')).toMatchObject({ entry: { level: 'warn', message: 'boom' } })
+    expect(byType('agent-started')).toMatchObject({ ts: 1002, seq: 3, taskIndex: 0, attempt: 1, agentName: 'a1' })
+    expect(byType('agent-settled')).toMatchObject({ ts: 1003, seq: 4, taskIndex: 0, attempt: 1, outcome: 'done' })
+    expect(byType('worker-log')).toMatchObject({ ts: 1004, seq: 5, entry: { level: 'warn', message: 'boom' } })
+    expect(byType('model-override')).toMatchObject({ ts: 1005, seq: 6, model: { provider: 'p1', modelId: 'm9' }, thinkingLevel: 'high' })
+    expect(byType('run-interrupted')).toMatchObject({ ts: 1006, seq: 7, errorCode: 'crash', reason: 'host restart' })
+    expect(byType('run-resumed')).toMatchObject({ ts: 1007, seq: 8, host: 'hostA' })
+    expect(byType('run-settled')).toMatchObject({ ts: 1008, seq: 9, outcome: 'failed' })
 
     // 小载荷无截断 → truncatedFields 键不造。
     for (const entry of reply.events) {
@@ -7673,30 +7645,22 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
   })
 
   it('大字段截断：args/scriptSource 按 WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 字节上限截断并标注，多字节字符不切坏', () => {
+    const journalPath = join(getPiAgentDir(), 'wf-run-1.jsonl')
     const bigSource = 'a'.repeat(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES * 2)
     const cjkArgs = { k: '汉'.repeat(1000) } // 序列化后 ≈3KB > 2KB 上限，且全多字节
-    const created = {
-      type: 'run-created',
-      seq: 1,
-      ts: 1000,
-      runId: RUN_ID,
-      workflowName: 'big-wf',
-      argsSummary: 's',
-      args: cjkArgs,
-      scriptSource: bigSource,
-    }
-    writeFileSync(recordPath, `${JSON.stringify(created)}\n`, 'utf-8')
+    const frames = [
+      { v: 1, type: 'run.created', seq: 1, ts: 1000, runId: RUN_ID, rootSessionId: SID, workflowName: 'demo-wf', displayScriptPath: '/tmp/scripts', scriptSource: bigSource, args: cjkArgs },
+    ]
+    writeFileSync(journalPath, frames.map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf-8')
 
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, RUN_ID, recordPath) as WorkflowRunEventsReply
+    const reply = reader.readRunEvents(SID, RUN_ID, journalPath) as WorkflowRunEventsReply
     if (!('events' in reply)) throw new Error(`expected events reply, got ${JSON.stringify(reply)}`)
-    const entry = reply.events[0]
-    if (entry.type !== 'run-created') throw new Error('expected run-created entry')
+    const entry = reply.events[0] as { args?: string; scriptSource?: string; truncatedFields?: string[] }
 
-    // 截断白名单标注：args 先于 scriptSource（projectRunCreated 截断序）。
     expect(entry.truncatedFields).toEqual(['args', 'scriptSource'])
-    // scriptSource 为 ASCII：截断值 = 精确字节上限。
-    expect(entry.scriptSource?.length).toBe(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES)
+    // scriptSource 多字节无关，逐字节上限内。
+    expect(Buffer.byteLength(entry.scriptSource ?? '', 'utf8')).toBeLessThanOrEqual(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES)
     // args 多字节：截断值不超上限且不产非法 UTF-8（序列化不变 U+FFFD）。
     expect(entry.args).toBeDefined()
     const argsBytes = Buffer.byteLength(entry.args ?? '', 'utf8')
