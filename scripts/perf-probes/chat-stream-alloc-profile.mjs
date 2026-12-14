@@ -272,6 +272,9 @@ async function main () {
 
   if (!ok) process.exit(1)
   console.log(`ALLOC_DROP_PASS frames=${frames} sampled=${sampledS.toFixed(1)}s nonIdle=${(nonIdleRatio * 100).toFixed(1)}% elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  // 显式退出：harness 的 CDP/runtime 句柄有未 unref 的定时器，事件循环排空要等它们到期
+  // （2026-12-14 实测 wall 240s vs elapsed 11s——探针输出已全部同步 flush）
+  process.exit(0)
 }
 
 main().catch((e) => { console.error(`[probe] ${e.stack ?? e.message}`); process.exit(1) })

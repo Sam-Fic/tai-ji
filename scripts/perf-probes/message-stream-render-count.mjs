@@ -85,12 +85,29 @@ const INSTALL_COUNTER = `(() => {
       // 虚拟化定位噪声过滤：virtua 滚动窗口随流式自动滚动推移，行包装层的 style transform
       // 逐帧更新——这是虚拟化定位（合法），不是历史轮内容重渲染。attributes 维度忽略 style。
       if (m.type === 'attributes' && m.attributeName === 'style') continue
+      // 同族：turn 根 class 的 turn-offscreen 翻转（IntersectionObserver isIntersecting 随流式
+      // 自动滚动变化——useTurnViewport 唯一状态源），是视口相交性驱动的一次性 class 变更，
+      // 不是流式帧触发的重渲染。只豁免差集恰为 turn-offscreen 的变更，其它 class 变更照记
+      // （2026-12-14 实测 turn-19:attributes:class 为唯一噪声源）。
+      if (m.type === 'attributes' && m.attributeName === 'class' && typeof m.oldValue === 'string') {
+        const before = new Set(m.oldValue.split(/\s+/).filter(Boolean))
+        const after = new Set(String(m.target.getAttribute?.('class') || '').split(/\s+/).filter(Boolean))
+        let only = true
+        for (const c of after) if (!before.has(c) && c !== 'turn-offscreen') only = false
+        for (const c of before) if (!after.has(c) && c !== 'turn-offscreen') only = false
+        if (only) continue
+      }
       const tid = owningTurn(m.target)
       if (tid !== null) w.records.push({ tid, type: m.type, attr: m.attributeName ?? null })
     }
   })
-  obs.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+  obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true })
   for (const t of turns) w.startEls.push({ tid: t.getAttribute('data-testid'), el: t })
+  // 流式窗起点 = 首个 delta 帧到达（探针在收到首帧时调用）：提交后首帧前的 DOM 变更
+  // （user turn 挂载、原末位 turn 因 isLastTurn 翻转而更新 class——stream-view-items 的
+  // 标量显式比对设计上就该重建它）不属于「流式帧期间的历史重渲染」，不计数。
+  w.streamStarted = false
+  w.markStreamStart = () => { w.records.length = 0; w.streamStarted = true }
   return { totalTurns: turns.length, historicalCount: historical.length, maxIdx }
 })()`
 
@@ -112,10 +129,11 @@ const READ_COUNTER = `(() => {
   const idxOfTid = (tid) => Number(String(tid).slice(5))
   let maxIdx = -1
   for (const { tid } of w.startEls) maxIdx = Math.max(maxIdx, idxOfTid(tid))
-  const histMutations = w.records.filter(
+  const histRecords = w.records.filter(
     (r) => !unmountedTids.has(r.tid) && idxOfTid(r.tid) < maxIdx,
-  ).length
-  return { histMutations, totalMutations: w.records.length, remounts, missing, tracked: w.startEls.length }
+  )
+  const histMutations = histRecords.length
+  return { histMutations, histSamples: histRecords.slice(0, 5).map((r) => r.tid + ':' + r.type + (r.attr ? ':' + r.attr : '')), totalMutations: w.records.length, remounts, missing, tracked: w.startEls.length }
 })()`
 
 const STOP_COUNTER = `(() => { window.__probeRenderCount?.observer?.disconnect(); return true })()`
@@ -219,6 +237,15 @@ async function main () {
   const ackPump = startAckPump(rt, sid)
   ackPump.baseline(subReply?.lastSeq)
   const eventsAtStart = rt.events.length
+  // 首个 delta_batch 帧到达即标流式窗起点（页面侧清掉首帧前的记录）
+  let streamMarked = false
+  const markTimer = setInterval(() => {
+    if (streamMarked) return
+    if (rt.events.slice(eventsAtStart).some((f) => f.type === 'message.delta_batch' && f.payload?.sessionId === sid)) {
+      streamMarked = true
+      evaluatePage(cdp, 'window.__probeRenderCount?.markStreamStart?.(); true').catch(() => {})
+    }
+  }, 50)
   const clientUuid = `u-${crypto.randomUUID()}`
   // --skill-notice：runtime 注入器只对失效/残缺标记产 notice（有效标记静默展开）——
   // 故注入一个不存在的 skill name（skill_missing 路径，确定性不依赖磁盘 skill 状态）。
@@ -229,6 +256,8 @@ async function main () {
   catch (e) { reject(`delivery.submit 失败：${e.message}`) }
   const end = await waitForSessionComplete(rt, sid, remaining())
   if (!end) reject(`流式未在 --timeout=${timeoutMs}ms 内完成——弃测（不杀任何进程）`)
+  clearInterval(markTimer)
+  if (!streamMarked) reject('窗内零 delta_batch 帧——流式窗起点未建立')
 
   // 窗内帧数与 skill notice 帧核对（只认提交后到达的帧）
   const windowFrames = rt.events.slice(eventsAtStart)
@@ -255,11 +284,13 @@ async function main () {
 
   let ok = true
   if (counts.histMutations === 0) console.log('HISTORICAL_TURN_RERENDER_0')
-  else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations}`); ok = false }
+  else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations} samples=${JSON.stringify(counts.histSamples ?? [])} missing=${counts.missing.length}`); ok = false }
   if (counts.remounts.length === 0) console.log('PINNED_INDEXES_STABLE')
   else { console.log(`PINNED_INDEXES_UNSTABLE remounts=${counts.remounts.join(',')}`); ok = false }
   if (!ok) process.exit(1)
   console.log(`RESULT message-stream-render-count PASS frames=${windowFrames.length} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  // 显式退出：同 chat-stream-alloc-profile（wall 180s vs elapsed 40s）
+  process.exit(0)
 }
 
 main().catch((e) => { console.error(`[probe] ${e.stack ?? e.message}`); process.exit(1) })
