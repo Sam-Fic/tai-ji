@@ -182,6 +182,22 @@ describe('HolderSocket connect/send/next（握手与帧收发）', () => {
     holder.close()
   })
 
+  it('实例级 error 帧无 waiter（会话删除后 pi 子进程的孤儿 NOT_FOUND 应答）→ 不 fatal，经 onFrame 交付', async () => {
+    // 锁定 docs/todo/holder-orphan-error-frame-runtime-suicide.md 的修复：删除有 pi 子进程的会话时
+    // holder 回 HOLDER_INSTANCE_NOT_FOUND（带 instanceId），resume 的 waiter 已取消——此前一律
+    // fatal → runtime 整体 shutdown，其它会话全部断流（2026-12-14 两次实测）
+    sockServer = await startFakeHolder()
+    const fatalSpy = vi.fn()
+    const seen: HolderFrame[] = []
+    const holder = makeSocket((f) => seen.push(f), fatalSpy)
+    await holder.connect('rt-7c')
+    sockServer!.push(0, { type: 'error', code: 'HOLDER_INSTANCE_NOT_FOUND', message: 'HOLDER_INSTANCE_NOT_FOUND', instanceId: 42 })
+    await waitFor(() => seen.length > 0)
+    expect(seen[0]).toMatchObject({ type: 'error', code: 'HOLDER_INSTANCE_NOT_FOUND', instanceId: 42 })
+    expect(fatalSpy).not.toHaveBeenCalled()
+    holder.close()
+  })
+
   it('帧被切在任意字节边界仍完整解析（consume 的 LF 分帧循环）', async () => {
     sockServer = await startFakeHolder({ muteHello: true })
     const holder = makeSocket()
@@ -226,7 +242,7 @@ describe('HolderSocket 失败路径（fatal 语义）', () => {
     holder.close()
   })
 
-  it('error 帧：有 pending waiter → 精确 reject（code: message）；无 waiter → 走 fatal', async () => {
+  it('error 帧：有 pending waiter → 精确 reject（code: message）；无 waiter 的协议级 error → 走 fatal', async () => {
     sockServer = await startFakeHolder()
     // 有 waiter：pending 被 error 帧拒绝，携带 code + message
     const holderA = makeSocket()
@@ -236,13 +252,13 @@ describe('HolderSocket 失败路径（fatal 语义）', () => {
     await expect(pending).rejects.toThrow('E_HOLDER: instance gone')
     holderA.close()
 
-    // 无 waiter：error 帧进 fail → onFatal
+    // 无 waiter 的协议级 error（无 instanceId）：error 帧进 fail → onFatal
     const fatalSpy = vi.fn()
     const holderB = makeSocket(() => {}, fatalSpy)
     await holderB.connect('rt-7b')
-    sockServer!.push(1, { type: 'error', code: 'E_HOLDER', message: 'fatal path' })
+    sockServer!.push(1, { type: 'error', code: 'HOLDER_INVALID_FRAME', message: 'fatal path' })
     await waitFor(() => fatalSpy.mock.calls.length > 0)
-    expect((fatalSpy.mock.calls[0]?.[0] as Error).message).toBe('E_HOLDER: fatal path')
+    expect((fatalSpy.mock.calls[0]?.[0] as Error).message).toBe('HOLDER_INVALID_FRAME: fatal path')
     holderB.close()
   })
 

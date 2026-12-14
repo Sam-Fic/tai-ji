@@ -106,7 +106,14 @@ export class HolderSocket {
       }
       const index = this.pending.findIndex(waiter => waiter.predicate(frame))
       if (index >= 0) this.pending.splice(index, 1)[0]!.resolve(frame)
-      else if (frame.type === 'error') this.fail(new Error(`${frame.code}: ${frame.message}`))
+      // 实例级 error（带 instanceId：HOLDER_INSTANCE_NOT_FOUND 等，controller 对单个子进程实例的
+      // 应答）无 waiter 时不是连接级故障——它属于一个已结束/已回收的子进程连接（会话删除后
+      // pi 子进程的 socket 上异步到达），交给 onFrame 由 HolderChildProcess 按 instanceId 路由
+      // （无人持有则记日志丢弃）。只有无 instanceId 的协议级 error（HOLDER_INVALID_FRAME /
+      // HOLDER_UNKNOWN_FRAME）才升级为 fatal。此前一律 fatal：删除有 pi 子进程的会话会让
+      // runtime 整体 shutdown('holder-socket-closed')，其它会话全部断流
+      // （docs/todo/holder-orphan-error-frame-runtime-suicide.md，2026-12-14 两次实测）。
+      else if (frame.type === 'error' && frame.instanceId === undefined) this.fail(new Error(`${frame.code}: ${frame.message}`))
       else {
         this.frames.push(frame)
         this.onFrame(frame)
