@@ -211,7 +211,19 @@ export interface SessionHandlerContext extends MessageHandlerContext {
   broadcast(msg: ServerMessage): void
   /** 摘除 session 挂起 UI 请求并广播失效帧（P2-2 失效链；server.invalidatePendingUiRequests 薄委托） */
   invalidatePendingUiRequests(sessionId: string, reason: string): void
+  /**
+   * 挂起 UI 请求 requestId 只读集合（fix-mobile-ask-user）：session.subscribe 回放窗口按挂起表
+   * 判定 extension.dialog 帧去留的数据源——作答只摘 ExtensionTimeoutManager 挂起单表、不发
+   * 「已作答」帧，ring 历史请求帧原样重发会让已作答卡片复弹（单一事实源 = 挂起单表）。
+   * 薄委托 server 侧 getPendingRequests 只读快照派生 id 集（非破坏性）。可选成员（对齐
+   * backgroundTasks / chatLog 惯例——组合根保证注入；缺省仅出现在测试最小 mock 中，此时
+   * 回放视挂起集为空：无登记即无证据挂起，dialog 帧不回放）。
+   */
+  extensionPendingRequestIds?(sessionId: string): ReadonlySet<string>
 }
+
+/** 共享空集（回放 dialog 过滤的缺省挂起集——ctx 未注入查询时零分配）。 */
+const EMPTY_PENDING_DIALOG_IDS: ReadonlySet<string> = new Set<string>()
 
 /**
  * session/message case 路由表类型：每个消息 type 映射到对应 case 处理器，msg 参数按
@@ -297,6 +309,7 @@ function subscribedWindow(
   fromOrdinal: number | undefined,
   chatLog: SessionChatLogPort | undefined,
   sessionId: string,
+  pendingDialogIds: ReadonlySet<string>,
 ): { snapshot: ServerMessage[]; gap: boolean; entries: ConfirmedEntry[] } {
   let gap = false
   let snapshot = initial
@@ -310,6 +323,20 @@ function subscribedWindow(
       snapshot = snapshot.filter(m => (m.seq ?? 0) > fromSeq)
     }
   }
+  // [fix-mobile-ask-user] extension.dialog 请求帧回放过滤（单一事实源 = 挂起单表）：
+  // 作答只摘挂起表（handleExtensionUiResponse → removeRequest）、不发「已作答」帧，ring 中的
+  // 请求帧永不清除——重载（无 fromSeq 全量回放）/ 增量回放原样重发已作答帧，经 core 回放
+  // 管线（route-inbound crossSession + companion-bridge 无条件 ingest）→ 已作答卡片复弹；
+  // 唯一纠偏通道 getPendingRequests 快照对账只在 connected/切会话边沿单次触发，与回放存在
+  // 时序竞争。回放窗口按当前挂起表判定：requestId 不在挂起集的 dialog 帧剔除（payload 缺
+  // requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，fromSeq 增量/全量两模式
+  // 同样适用；活帧不受影响（publish 前已 registerRequest 登记，live 通路不经本函数）。
+  // 挂起集由调用方传入（纯函数，可测）。
+  snapshot = snapshot.filter((m) => {
+    if (m.type !== 'extension.dialog') return true
+    const requestId = (m.payload as { requestId?: unknown } | undefined)?.requestId
+    return typeof requestId === 'string' && pendingDialogIds.has(requestId)
+  })
   if (cut === undefined) return { snapshot, gap, entries: [] }
   snapshot = snapshot.filter((message) => !CHAT_FACT_FRAME_TYPES.has(message.type))
   const windowStart = cut.windowStartOrdinal ?? 0
@@ -1492,7 +1519,8 @@ export class SessionMessageHandler {
     // 帧装配失败不得拖垮订阅主链。已有内核运行时才发帧（无运行时 = 无队列事实可派生视图）。
     this.deliveryTopic.sync(sessionId)
     const result = bus.subscribe(sessionId, ws as unknown as BusClient)
-    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId)
+    const pendingDialogIds = this.ctx.extensionPendingRequestIds?.(sessionId) ?? EMPTY_PENDING_DIALOG_IDS
+    const window = subscribedWindow(result.snapshot, fromSeq, cut, fromOrdinal, chatLog, sessionId, pendingDialogIds)
     logChatLogResync('session.subscribe', subscribeDiagnostics(sessionId, reason, cut, window.entries, window.gap))
     // subscribe reply 携带 lastSeq 边界内的记录；该边界只初始化此连接的水位基线，不冒充
     // client.ack——引导位（ADR-0206 ③）下首条 ack 到达前的新批仍按滞后扣留。

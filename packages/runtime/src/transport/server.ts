@@ -455,6 +455,14 @@ export class RuntimeServer implements IMessageBroker {
       invalidatePendingUiRequests: (sid: string, reason: string) => {
         this.invalidatePendingUiRequests(sid, reason)
       },
+      // 挂起 UI 请求 requestId 快照（fix-mobile-ask-user）：session.subscribe 回放的 extension.dialog
+      // 帧过滤数据源（薄委托 getPendingRequests 非破坏性只读，同 getPendingUiRequests 形态）——
+      // 作答只摘挂起表不发已作答帧，回放按挂起表判定 dialog 帧去留（单一事实源）。
+      extensionPendingRequestIds: (sid: string) => {
+        const ids = new Set<string>()
+        for (const req of this.extensionTimeoutMgr.getPendingRequests(sid)) ids.add(req.requestId)
+        return ids
+      },
     })
     this.routableHandlers = assembleRoutableHandlers({
       messaging,

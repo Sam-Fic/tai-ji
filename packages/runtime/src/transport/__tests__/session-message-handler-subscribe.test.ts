@@ -51,7 +51,7 @@ type ReplyFrame = {
   payload: Record<string, unknown>
 }
 
-function makeCtx(opts: { chatLog?: SessionChatLogPort; exists?: boolean } = {}): {
+function makeCtx(opts: { chatLog?: SessionChatLogPort; exists?: boolean; pendingIds?: ReadonlySet<string> } = {}): {
   handler: SessionMessageHandler
   bus: MessageBus
   replies: ReplyFrame[]
@@ -85,6 +85,9 @@ function makeCtx(opts: { chatLog?: SessionChatLogPort; exists?: boolean } = {}):
     } as unknown as SessionHandlerContext['sessionService'],
     nextPushId: () => 'push-1',
     messageBus: bus,
+    // 挂起 UI 请求 id 集（fix-mobile-ask-user）：extension.dialog 回放过滤数据源；未传 = ctx
+    // 未注入（最小 mock 形态），此时回放视挂起集为空（无登记即无证据挂起，dialog 帧不回放）
+    ...(opts.pendingIds !== undefined ? { extensionPendingRequestIds: () => opts.pendingIds } : {}),
   }
   const handler = new SessionMessageHandler(ctx as unknown as SessionHandlerContext)
   bus.registerSubscriber = registerSubscriberSpy as unknown as MessageBus['registerSubscriber']
@@ -183,5 +186,101 @@ describe('session.subscribe 轻量订阅（E7 includeSnapshot）', () => {
     expect(reply?.inflight).toEqual({ state: 'known-empty', openMessages: [], blocks: [], tools: [] })
     expect(verifySpy).toHaveBeenCalledWith(SID, expect.objectContaining({ watermark: 7 }), undefined)
     expect(registerSubscriberSpy).toHaveBeenCalledWith(SID, ws, expect.any(Number))
+  })
+})
+
+/**
+ * extension.dialog 回放过滤（fix-mobile-ask-user）：单一事实源 = 挂起单表。
+ *
+ * 根因链：作答只摘挂起表（handleExtensionUiResponse → removeRequest）、不发「已作答」帧，
+ * ring 中的历史请求帧永不清除；mobile 重载首次订阅不带 fromSeq → 全量回放原样重发已作答帧，
+ * 经 core 回放管线（route-inbound crossSession + companion-bridge 无条件 ingest）→ 已作答
+ * 卡片复弹。修复 = subscribedWindow 回放窗口按当前挂起表判定 dialog 帧去留（与 seq 无关，
+ * 增量/全量两模式同样适用）。Mock 边界：真实 MessageBus（内存 ring）+ chatLog 桩，同步逻辑
+ * 断言，无真进程 / 真 IO / timer。
+ */
+describe('session.subscribe 回放过滤（extension.dialog 按挂起表判定，fix-mobile-ask-user）', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function publishDialog(bus: MessageBus, requestId: string): void {
+    bus.publish(SID, {
+      type: 'extension.dialog',
+      payload: { sessionId: SID, requestId, dialogKind: 'select', title: `dialog-${requestId}` },
+      id: `push-${requestId}`,
+    } as ServerMessage)
+  }
+
+  function publishStatus(bus: MessageBus, text: string): void {
+    bus.publish(SID, { type: 'message.status', payload: { sessionId: SID, status: text }, id: `push-${text}` } as ServerMessage)
+  }
+
+  function snapshotOf(reply: Record<string, unknown> | undefined): ServerMessage[] {
+    return (reply?.snapshot ?? []) as ServerMessage[]
+  }
+
+  it('无 fromSeq 全量回放：ring 含已作答+挂起两条 dialog 帧，只回放挂起那条', async () => {
+    const chatLog = { snapshot: vi.fn(() => makeCut()), entriesSince: vi.fn(() => []), verifyLeafAfterReply: vi.fn() } as unknown as SessionChatLogPort
+    const { handler, bus, replies, ws } = makeCtx({ chatLog, pendingIds: new Set(['r-pending']) })
+    publishDialog(bus, 'r-answered')
+    publishDialog(bus, 'r-pending')
+    publishStatus(bus, 'streaming')
+
+    await handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), ws as never)
+
+    const snapshot = snapshotOf(lastReplyOf(replies, 'session.subscribe'))
+    const dialogRequestIds = snapshot
+      .filter((m) => m.type === 'extension.dialog')
+      .map((m) => (m.payload as { requestId: string }).requestId)
+    // 已作答帧剔除、挂起帧保留
+    expect(dialogRequestIds).toEqual(['r-pending'])
+    expect(snapshot.map((m) => m.type)).toEqual(['extension.dialog', 'message.status'])
+  })
+
+  it('fromSeq 增量模式同样按挂起表过滤（seq > fromSeq 的已作答 dialog 帧被剔除）', async () => {
+    const chatLog = { snapshot: vi.fn(() => makeCut()), entriesSince: vi.fn(() => []), verifyLeafAfterReply: vi.fn() } as unknown as SessionChatLogPort
+    const { handler, bus, replies, ws } = makeCtx({ chatLog, pendingIds: new Set(['r-pending']) })
+    publishDialog(bus, 'r-answered-1') // seq 1（fromSeq 基准）
+    publishDialog(bus, 'r-answered-2') // seq 2：seq 过滤后仍在候选集，靠挂起表过滤剔除
+    publishDialog(bus, 'r-pending') // seq 3
+    publishStatus(bus, 'streaming') // seq 4
+
+    // fromSeq = 1：seq 过滤只剔除 seq 1，已作答 seq 2 帧必须由挂起表过滤剔除
+    await handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID, fromSeq: 1 }), ws as never)
+
+    const snapshot = snapshotOf(lastReplyOf(replies, 'session.subscribe'))
+    const dialogRequestIds = snapshot
+      .filter((m) => m.type === 'extension.dialog')
+      .map((m) => (m.payload as { requestId: string }).requestId)
+    expect(dialogRequestIds).toEqual(['r-pending'])
+    expect(snapshot.map((m) => m.type)).toEqual(['extension.dialog', 'message.status'])
+  })
+
+  it('非 dialog 帧不受挂起集影响（挂起集为空时非 dialog 帧仍全量回放）', async () => {
+    const chatLog = { snapshot: vi.fn(() => makeCut()), entriesSince: vi.fn(() => []), verifyLeafAfterReply: vi.fn() } as unknown as SessionChatLogPort
+    const { handler, bus, replies, ws } = makeCtx({ chatLog, pendingIds: new Set<string>() })
+    publishDialog(bus, 'r-stale')
+    publishStatus(bus, 'streaming')
+    bus.publish(SID, { type: 'session.restored', payload: { sessionId: SID }, id: 'push-restored' } as ServerMessage)
+
+    await handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), ws as never)
+
+    const snapshot = snapshotOf(lastReplyOf(replies, 'session.subscribe'))
+    // dialog 帧无登记不回放；非 dialog stream 帧全部保留
+    expect(snapshot.map((m) => m.type)).toEqual(['message.status', 'session.restored'])
+  })
+
+  it('挂起集含该 requestId 时 dialog 帧保留', async () => {
+    const chatLog = { snapshot: vi.fn(() => makeCut()), entriesSince: vi.fn(() => []), verifyLeafAfterReply: vi.fn() } as unknown as SessionChatLogPort
+    const { handler, bus, replies, ws } = makeCtx({ chatLog, pendingIds: new Set(['r-kept']) })
+    publishDialog(bus, 'r-kept')
+
+    await handler.handleSessionMessage(msg('session.subscribe', { sessionId: SID }), ws as never)
+
+    const snapshot = snapshotOf(lastReplyOf(replies, 'session.subscribe'))
+    expect(snapshot).toHaveLength(1)
+    expect(snapshot[0]?.type).toBe('extension.dialog')
+    expect((snapshot[0]?.payload as { requestId: string }).requestId).toBe('r-kept')
   })
 })

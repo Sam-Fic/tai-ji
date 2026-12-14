@@ -204,7 +204,14 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // transient（transient 不入 ring，断连窗口内发出的失败信号会丢）。
   'terminal.writeFailed': 'stream',
   'plugin:uiRequest': 'stream',
-  'extension.ui_request': 'stream',
+  // extension.dialog（pi1-disposition-chat-flow D6 起 dialog 族 wire 类型，SSOT = shared/protocol.ts
+  // 'extension.dialog' 类型行 + payload 定义）：挂起 UI 请求帧需断连重连/切回 session 经回放补见
+  //（session.restored 同款理由）——stream 入 ring。回放侧已作答帧的剔除由 session-message-handler
+  // subscribedWindow 按挂起表过滤（单一事实源 = ExtensionTimeoutManager 挂起单表），不在本表解决。
+  // [登记笔误修正] 原键 'extension.ui_request' 从不是现行真实 wire 类型（D6 起 dialog 族取代旧
+  // extension.ui_request，event-adapter 实发 'extension.dialog'）——旧键恒走 topicOf
+  // fallback='stream'，行为等价；本行修正使登记表如实反映 wire 名。
+  'extension.dialog': 'stream',
   'extension:notify': 'stream',
   // extension:* 全族（event-adapter.ts setEditorText → session 级 push 型，W06-M1 补录）
   'extension:setEditorText': 'stream',
