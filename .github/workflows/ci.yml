@@ -1044,6 +1044,17 @@ jobs:
         continue-on-error: true
         run: node scripts/check-record-write-surface.mjs
 
+      # B0 改名冻结白名单检查（与 pre-commit 同源直调；检查全量扫描冻结锚点文件
+      # 不依赖 staged 上下文）：22 条不可改名项（customType / 事件名 / sidecar 扩展名 /
+      # manifest 键 / 工具名 / engine wire 字段 / env 键 / 读容忍字段等）逐条验证
+      # 冻结名字仍在锚点，登记表即文档（scripts/check-rename-freeze.mjs FROZEN_ITEMS）。
+      # 本地 hook 按 staged 路径触发，CI 面是跨 worktree 的等价拦截点（D7 通则，
+      # 同上行 H4 的挂载理由）。
+      - name: Rename freeze whitelist guard (B0)
+        id: rename-freeze
+        continue-on-error: true
+        run: node scripts/check-rename-freeze.mjs
+
       # 流写逃逸护栏（2026-09-04 runtime 整机崩溃事故护栏，与 pre-commit 同源直调）：
       # 裸流写 / socket error 未挂载静态扫描——防新增代码在事件回调里裸写半关闭/
       # destroyed 流，逃逸为 uncaughtException → 整机 shutdown（D7 通则，CI 面同源拦截）。
@@ -1220,6 +1231,7 @@ jobs:
           if [ "${{ steps.domain-type-path.outcome }}" != "success" ]; then echo "::error title=domain-type-path::failed"; failed=1; fi
           if [ "${{ steps.service-boundary.outcome }}" != "success" ]; then echo "::error title=service-boundary::failed"; failed=1; fi
           if [ "${{ steps.record-write.outcome }}" != "success" ]; then echo "::error title=record-write::failed"; failed=1; fi
+          if [ "${{ steps.rename-freeze.outcome }}" != "success" ]; then echo "::error title=rename-freeze::failed"; failed=1; fi
           if [ "${{ steps.unsafe-stream.outcome }}" != "success" ]; then echo "::error title=unsafe-stream::failed"; failed=1; fi
           if [ "${{ steps.prompt-outposts.outcome }}" != "success" ]; then echo "::error title=prompt-outposts::failed"; failed=1; fi
           if [ "${{ steps.testid-parity.outcome }}" != "success" ]; then echo "::error title=testid-parity::failed"; failed=1; fi

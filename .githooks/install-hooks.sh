@@ -2469,6 +2469,36 @@ else
 fi
 
 # ============================================================================
+# 改名冻结白名单检查（scripts/check-rename-freeze.mjs，B0）
+#   subagent/workflow 域 22 条「不可改名项」（customType / 事件名 / sidecar 扩展名 /
+#   manifest 键 / 工具名 / engine wire 字段 / env 键 / 读容忍字段等）逐条验证冻结名
+#   字仍在锚点。登记表即文档（FROZEN_ITEMS 每条携带 why + 迁移方案），后续改名
+#   批次（B1+）一律绕开冻结项；动到冻结名字或锚点漂移未登记即红。
+#   触发范围：冻结锚点所在的包目录 staged 变更（subagent-core / shared /
+#   extension-protocol / subagent-engine-sdk / runtime session 服务层 /
+#   session-reader 与 subagent-workflow 扩展）+ 检查脚本自身（含 staged 删除——
+#   删除检查脚本也必须触发，同 record-write-surface 段惯例）。全量锚点存在性
+#   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
+#   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
+# ============================================================================
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/session/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+    print_section "[改名冻结白名单检查]"
+    if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-rename-freeze.mjs; then
+        echo -e "${RED}[ERROR] 改名冻结白名单检查未通过——冻结名字不得改名/删除；锚点漂移按恢复动作更新登记表路径${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 改名冻结白名单检查通过（22 条冻结项）${NC}"
+else
+    echo -e "${GREEN}[OK] 无冻结锚点载体变更，跳过改名冻结白名单检查${NC}"
+fi
+
+# ============================================================================
 # 系统消息接入契约检查（scripts/check-system-notice-contract.mjs）
 #   触发范围：extensions/**（含 shared）/ packages/subagent-core/src 与登记表本体
 #   （packages/extension-protocol/src/system-notices/registry.ts）及其 barrel 再导出
@@ -3461,6 +3491,7 @@ echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-msg-id / taiji:revoked 登记侧变更时触发：AST 字面量同串断言）"
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
+echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：22 条不可改名项逐条验证冻结名字仍在锚点，锚点路径变更时触发）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""

@@ -648,6 +648,15 @@
         }
       ]
     },
+    "invariants::Rename freeze whitelist guard (B0)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-rename-freeze.mjs"
+        }
+      ]
+    },
     "invariants::Unsafe stream writes guard": {
       "kind": "local",
       "surfaces": [

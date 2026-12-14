@@ -1036,6 +1036,26 @@
       "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径触发双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RECORD_WRITE_SURFACE 段，触发范围 packages/subagent-core/src、extensions/**/src、脚本自身；单测 scripts/__tests__/check-record-write-surface.test.mjs 同在 CI vitest 层）。设计基线 = ADR-0094（W1 介质归位：journal 唯一事实源 + 注册/终态两条 v2 条目 + 物化派生视图；写侧检查断言随写点收敛更新为 R1-R7——新写点白名单 = 事件文件双写者（record-events/run-events）+ 三 run 条目宿主（pump/lifecycle/壳 jsonl-run-store）+ store 家族（record-store/rounds face），拒绝对象 = v1 快照派生视图构造器（回潮）与载荷形态、eventLog/displayItems 死字节、.events 白名单外直写）；历史基线 = subagent-record-persistence-consolidation §3.3 D7（写侧 9 处收敛 RecordStore 唯一写入口）。grep 门是文本级兜底，模块边界一级拦截 = eslint no-restricted-imports（eslint.config.mjs subagent-core 块）——本表登记脚本资产的 coverage 与最小触发范围，路径级触发范围由 pre-commit/CI 承担"
     },
     {
+      "id": "E2E-RECORD-02",
+      "summary": "B0 改名冻结白名单检查（subagent/workflow 域 22 条不可改名项逐条验证冻结名字仍在锚点：customType/事件名/sidecar 扩展名/manifest 键/工具名/engine wire 字段/env 键/读容忍字段；登记表即文档 = 脚本内 FROZEN_ITEMS）",
+      "scope": [
+        "scripts/check-rename-freeze.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-rename-freeze.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-rename-freeze.mjs",
+      "owner": "packages/subagent-core",
+      "authority": "docs/adr/decisions.md",
+      "note": "R1 态（CI invariants 固定环节 + pre-commit 按路径双接线——SSOT = ci.yml invariants 步与 install-hooks.sh RENAME_FREEZE 段，触发范围 = 冻结锚点所在包（subagent-core/shared/extension-protocol/subagent-engine-sdk/runtime session 服务层/session-reader/subagent-workflow）+ 脚本自身）。后续改名批次（B1+）一律以本检查为护栏：动到冻结名字或锚点漂移未登记即红；锚点文件重构移动时更新 FROZEN_ITEMS 锚点路径（名字字面量不得动）。清单源起 = 改名执行清单 §B0 / recon-naming §D（.tmp 工作产物不入 git，登记表自接管为现行 SSOT）"
+    },
+    {
       "id": "E2E-PIPE-32",
       "summary": "对话流系统消息接入契约检查（登记表 SSOT + R1 未登记 customType / R2 通道可见性错配 / R3 登记表完整性）",
       "scope": [
