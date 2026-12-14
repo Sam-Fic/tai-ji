@@ -96,6 +96,7 @@ const INSTALL_COUNTER = `(() => {
         for (const c of after) if (!before.has(c) && c !== 'turn-offscreen') only = false
         for (const c of before) if (!after.has(c) && c !== 'turn-offscreen') only = false
         if (only) continue
+      w.classSamples = w.classSamples || []; if (w.classSamples.length < 6) w.classSamples.push((m.target.getAttribute?.('data-testid') || '?') + ' | ' + (m.oldValue || '') + ' => ' + String(m.target.getAttribute?.('class') || ''))
       }
       const tid = owningTurn(m.target)
       if (tid !== null) w.records.push({ tid, type: m.type, attr: m.attributeName ?? null })
@@ -133,7 +134,7 @@ const READ_COUNTER = `(() => {
     (r) => !unmountedTids.has(r.tid) && idxOfTid(r.tid) < maxIdx,
   )
   const histMutations = histRecords.length
-  return { histMutations, histSamples: histRecords.slice(0, 5).map((r) => r.tid + ':' + r.type + (r.attr ? ':' + r.attr : '')), totalMutations: w.records.length, remounts, missing, tracked: w.startEls.length }
+  return { classSamples: w.classSamples || [], histMutations, histSamples: histRecords.slice(0, 5).map((r) => r.tid + ':' + r.type + (r.attr ? ':' + r.attr : '')), totalMutations: w.records.length, remounts, missing, tracked: w.startEls.length }
 })()`
 
 const STOP_COUNTER = `(() => { window.__probeRenderCount?.observer?.disconnect(); return true })()`
@@ -156,6 +157,9 @@ async function main () {
 
   // 目标 session：显式 sid 或按消息数自动选取
   const rt = await connectRuntime(inst.dataDir).catch((e) => reject(`runtime ws 连接失败：${e.message}`))
+  // 先刷新侧栏再选 sid：seed-large-session 磁盘预置的会话未经 runtime 广播不在 session.list，
+  // 幂等重跑后旧 seed 会话文件已删——先选 sid 会落到旧会话（count 读不到 → 「无达标会话」弃测）
+  await refreshSessionListViaBump(rt, path.resolve(repo), 't7-refresh')
   let sid = flags.sid ? String(flags.sid) : ''
   let label = ''
   if (!sid) {
@@ -184,10 +188,6 @@ async function main () {
   const cdp = await connectRendererCdp(inst.cdpPort).catch((e) => reject(`renderer CDP 连接失败：${e.message}`))
   console.log('[probe] connected runtime + renderer CDP')
 
-  // 目标会话来自 seed-large-session 磁盘预置：侧栏未广播前点不到，先经 create+delete 脉冲刷新 session.list
-  // （验收命令列串联 seed，运行中的实例不会自己看到新文件——2026-12-14 finish 终裁实测）
-  console.log('[probe] 侧栏预置会话刷新脉冲（create+delete）')
-  await refreshSessionListViaBump(rt, path.resolve(repo), 't7-refresh')
   // GUI 在场校验（label 优先，回退 data-session-id 判据；全部失败 → exit 3）
   const guiOk = label
     ? await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) })
@@ -284,7 +284,7 @@ async function main () {
 
   let ok = true
   if (counts.histMutations === 0) console.log('HISTORICAL_TURN_RERENDER_0')
-  else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations} samples=${JSON.stringify(counts.histSamples ?? [])} missing=${counts.missing.length}`); ok = false }
+  else { console.log(`HISTORICAL_TURN_RERENDER_FAIL historical=${counts.histMutations} samples=${JSON.stringify(counts.histSamples ?? [])} missing=${counts.missing.length} classes=${JSON.stringify(counts.classSamples ?? [])}`); ok = false }
   if (counts.remounts.length === 0) console.log('PINNED_INDEXES_STABLE')
   else { console.log(`PINNED_INDEXES_UNSTABLE remounts=${counts.remounts.join(',')}`); ok = false }
   if (!ok) process.exit(1)
