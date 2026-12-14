@@ -136,6 +136,24 @@ function clusterByClassName (snapshotText) {
 // harness cdp.on 不支持退订：全探针只注册一个持久 chunk 汇聚点，takeSnapshot 期间
 // 把 sink 指向本次快照的缓冲（快照串行采集，无并发交叉）。
 let chunkSink = null
+/** 拍前静默门：等 renderer 无流式回合（chat store 任一分区 isGenerating / 有 inflight 提交）再采。
+ *  串行 finish 下前序 case（T8 的流式目标 + 12 切换会话、T14 的 subagent）留下仍在跑的 pi 回合，
+ *  heap 随后台 delta 到达锯齿波动（实测 104→95→104→90→106 MiB，|Δ| 中位数 13.7 假阳）；
+ *  本 case 测的是「本探针自己的增删循环」的驻留增量，须在无其它回合活动时采样。
+ *  事件驱动（轮询 DOM 事实），预算内未静默则弃测（不判死、不杀进程）。 */
+async function waitQuiet (cdp, budgetMs) {
+  const deadline = Date.now() + budgetMs
+  for (;;) {
+    const busy = await cdp.send('Runtime.evaluate', {
+      expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); if (!chat || typeof chat.isGenerating !== 'function') return 'nostore'; let n = 0; for (const sid of chat.messages.keys()) { if (chat.isGenerating(sid)) n += 1 } const pending = chat.pendingSend; return n + (pending ? pending.size : 0) })()`,
+      returnByValue: true,
+    }).then((r) => r.result?.value).catch(() => 'nostore')
+    if (busy === 0) return true
+    if (Date.now() > deadline) return false
+    await sleep(400)
+  }
+}
+
 function takeSnapshot (cdp) {
   return new Promise((resolve, reject) => {
     const chunks = []
@@ -301,6 +319,10 @@ cdp.on('HeapProfiler.addHeapSnapshotChunk', (p) => { if (chunkSink && typeof p?.
 const snapshots = []
 for (let i = 0; i < snapshotCount; i++) {
   if (i > 0) await cycle(rt, cdp, i)
+  if (!(await waitQuiet(cdp, Math.min(timeoutMs, 90_000)))) {
+    console.error('[t19] 拍前静默门未在预算内成立（renderer 仍有流式/inflight 回合）——弃测，不判泄漏')
+    process.exit(3)
+  }
   let shot
   try {
     shot = await takeSnapshot(cdp)
