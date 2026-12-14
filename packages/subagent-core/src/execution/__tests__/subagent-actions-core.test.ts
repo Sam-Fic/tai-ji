@@ -368,7 +368,7 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
   });
 
   it("正常启动 → 领域对象全字段 + execute 参数（task/slug trim、拍平透传、ctxModel/signal）", async () => {
-    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-9-abc",
       sessionFile: "sess-9.jsonl",
@@ -411,7 +411,7 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
     });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0]![0]).toEqual({
-      task: "long task", // trim 生效
+      taskPrompt: "long task", // trim 生效（B5 泛词消歧：execute 参数 task → taskPrompt）
       slug: "long-running",
       agent: "/x/agent.md",
       model: "prov/m2",
@@ -1050,7 +1050,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     for (const d of forkDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeForkService(source: SubagentRecordView | undefined, execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+  function makeForkService(source: SubagentRecordView | undefined, execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
     mode: "background",
     subagentId: "bg-new-1",
     sessionFile: "sess-new.jsonl",
@@ -1251,7 +1251,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("正常：显式 prompt → wrapForkFromPrompt 包装 + slug 派生 'src-slug-resumed' + execute 参数", async () => {
-    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-new-1",
       sessionFile: "sess-new.jsonl",
@@ -1271,7 +1271,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
       response: { newSubagentId: "bg-new-1", sourceSessionFile: forkAnchor },
     });
     expect(execute).toHaveBeenCalledWith({
-      task:
+      taskPrompt:
         "continue the work\n\n(You are continuing a previous subagent's inherited conversation via --fork. " +
         "Reconstruct state from that history first — what was done, decided, and remains — then execute the instruction above.)",
       slug: "src-slug-resumed",
@@ -1280,7 +1280,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("无 prompt → FORK_FROM_DEFAULT_PROMPT 逐字", async () => {
-    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-new-2",
       sessionFile: "sess-new-2.jsonl",
@@ -1291,7 +1291,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
       { sourceSubagentId: "bg-1", prompt: undefined },
     );
     expect(execute).toHaveBeenCalledWith({
-      task: FORK_FROM_DEFAULT_PROMPT,
+      taskPrompt: FORK_FROM_DEFAULT_PROMPT,
       slug: "src-slug-resumed",
       forkFromSessionFile: forkAnchor,
     });
@@ -1307,7 +1307,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("slug 派生：34 字符源 slug 截 27 + '-resumed'；fallback 链 slug||agent||'resumed'", async () => {
-    const execute34 = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const execute34 = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-new-3",
       sessionFile: undefined,
@@ -1319,7 +1319,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     );
     expect(execute34.mock.calls[0]![0].slug).toBe(`${"s".repeat(27)}-resumed`);
 
-    const executeAgent = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const executeAgent = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-new-4",
       sessionFile: undefined,
@@ -1334,7 +1334,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     );
     expect(executeAgent.mock.calls[0]![0].slug).toBe("/home/u/agents/helper.md-resumed");
 
-    const executeResumed = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
+    const executeResumed = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       mode: "background",
       subagentId: "bg-new-5",
       sessionFile: undefined,
@@ -1361,7 +1361,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
   afterAll(() => {
     vi.useRealTimers();
   });
-  it("失败回合事实：lastRound 携带引擎停因原值 + 失败分类 + 正文摘要 + turns；swept 失联标注随附；lastError 透传", () => {
+  it("失败回合事实：lastRound 携带引擎停因原值 + 失败分类 + 正文摘要 + turns；lastError 透传（swept 失联标注不上浮——B4 退役）", () => {
     const item = recordToListItem(
       makeRec({
         id: "bg-lr-fail",

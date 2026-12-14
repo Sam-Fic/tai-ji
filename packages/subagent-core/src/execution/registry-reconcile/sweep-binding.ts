@@ -42,8 +42,9 @@ export function settlementEvidenceToRunState(state: RunSettlementEvidence): Supe
 /**
  * [subagent-observability §3.3.4/§3.3.6 失联结清判定位] 轮收条停因 → 失联结清态
  * （reconcile-sweep 直通族的「在途被重启打断 → lost」事实判定位，走查补）：轮收条
- * 已写且停因 = 宿主重启打断族（interrupted-by-restart——u3 失联清点的轮收条补写值，
- * 也是崩溃重建单规则的无收条回落值）→ 该 record 的在途轮被宿主重启打断，其 pending
+ * 已写且停因 = 宿主重启打断族（interrupted-by-restart——崩溃重建单规则的无收条
+ * 回落值；「失联清点轮收条补写」历史写点已退役，停因值由重建单规则承载）→
+ * 该 record 的在途轮被宿主重启打断，其 pending
  * 债未经轮终发射点②结清 → 补结清为 lost（失联）。正常轮终（completed/failed——
  * 结清已随轮终发射点②完成）与其余形态归 active 不动。
  * 返回 undefined = 非失联形态（调用方回落既有分流）。

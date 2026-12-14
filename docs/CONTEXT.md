@@ -657,7 +657,7 @@ subagent 回合等待债权的结清状态词表（封闭五值 `completed/faile
 
 ### 失联清点（lost settlement）
 
-宿主重启时对「回合在途」record 的一次性簿记动作（`packages/subagent-core/src/orchestration/record-restart-sweep.ts`，合并进既有 run 级 `startup-sweep` 同一扫描入口——同一主 session 的 run 与 record 在一次遍历里一起清点）：清点对象 = 启动既有 manifest 快照重建通道的产物内存态上「running 且回合落定未写」的 record（禁止全量事件流重放 fold 判定）；活体判定 = 宿主代际归属 + pid 探活（宿主重启后孤儿引擎进程即使存活也已失去事件落盘通道，判失联）。命中即：回合落定补写失联（停因复用 `interrupted-by-restart` + `swept` 清点附注 + evidence 指针）、pending 债结清 `lost`、从占用判据与计数摘除；record 会话本体保留——续聊即重建（resume 锚点）。不做持续监控、不加定时器、无时间窗猜测（判定全锚事实）。
+宿主重启后对「回合在途」record 的失联处理（三事实通路，无独立清点扫描）：① 磁盘重建 = `persistence/record-store-rebuild.ts` 重建单规则（一律 `idle` + 停因单源，无轮收条时停因回落 `interrupted-by-restart`）；② v2 孤儿收编 = `record-store.ts` `adoptInterruptedRecord`（幂等补 `record-settled` 帧 + 终态条目 + manifest 投影，停因缺省 `interrupted-by-restart`）；③ pending 债结清 `lost` = `registry-reconcile/sweep-binding.ts` `lostSettlementOf`（session_start 对账 sweep 判宿主重启打断停因）。record 会话本体保留——续聊即重建（resume 锚点）。不做持续监控、不加定时器、无时间窗猜测（判定全锚事实）。
 
 ### 被接管回合（handled turn；prompt disposition = handled）
 

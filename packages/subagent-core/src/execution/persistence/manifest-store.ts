@@ -86,9 +86,9 @@ export interface SubagentManifest {
   closedReason?: SubagentClosedReason;
   /**
    * [W4 收敛] v2 收编 record 的被动终局停因（record-settled 帧 stopReason 同名同值
-   * ——interrupted-by-restart 族）。写入方两处，均属被动收编语义：run 侧收编派生
-   * 视图（buildAdoptedManifestProjection）与 record 侧失联清点（record-restart-sweep
-   * 的 swept 停因上派生视图）；回合结束/终态原语派生视图不写——本字段是 sweep 判据
+   * ——interrupted-by-restart 族）。唯一写入方 = 收编动作链（adoptInterruptedRecord →
+   * buildAdoptedManifestProjection；历史「record 侧失联清点」写点已随清点链退役，
+   * 停因写入并入收编单点）；回合结束/终态原语派生视图不写——本字段是 sweep 判据
    * 第三级（findAdoptedStopReasonSync）区分「收编终局」与「回合结束 idle」的唯一依据：
    * v2 收编产物不在 findLightById 读侧，判据缺席时收编 record 落 missing 分支被误
    * 注销为 expired（注销词统一手术的修复点）。不并入 closedReason：那是 close/cancel

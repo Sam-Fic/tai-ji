@@ -3982,7 +3982,7 @@
     },
     {
       "id": "E2E-BATCH-15",
-      "summary": "list 轮收条 wire 形状对拍单元层：core SubagentLastRoundView ⊇ shared SubagentLastRound 键集 + 已登记偏差清单（stderrTeePath/swept）——形状漂移静态防线（subagent-observability D5 sync 交付，L1 单测资产登记防漏）",
+      "summary": "list 轮收条 wire 形状对拍单元层：core SubagentLastRoundView ⊇ shared SubagentLastRound 键集 + 已登记偏差清单（stderrTeePath；swept 已随 B4 退役删除）——形状漂移静态防线（subagent-observability D5 sync 交付，L1 单测资产登记防漏）",
       "scope": [
         "packages/subagent-core/src/execution/assembly/**"
       ],

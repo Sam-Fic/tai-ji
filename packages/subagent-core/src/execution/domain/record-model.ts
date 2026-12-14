@@ -294,7 +294,7 @@ export interface SubagentRoundFacts { // oe-exempt:20260930:framework:领域值�
  * TUI 永远拿 RecordSnapshot（.slice() 快照），不直接持此可变对象。
  */
 export interface SubagentSession { // oe-exempt:20260930:framework:内存执行控制器状态载体——C 档拆解后的现存形态（非新增抽象；原聚合根解体去向见文件头注）
-  /** 唯一 ID（sync: "run-N"，bg: "bg-N-xxx"）。 */
+  /** 唯一 ID（`sa-<uuid>`，生产源 = record-access.ts 的 sa-${crypto.randomUUID()}）。 */
   readonly id: string;
 
   // ── 身份（创建时确定，不可变）──

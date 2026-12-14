@@ -57,14 +57,28 @@ export const permanentSessionStatusMachine = defineStateMachine({
   // 出生构造不经机器（createSubagentSession status:"running" 字面量直写）；initial 只承载
   // 声明完整性，record 诞生即 running。
   initial: "running",
+  // 事件词表按性质三组（设计 §2.2）：业务边沿（领域事实，长期保留）/ CAS 幂等·实现
+  // 痕迹（为 CAS 语义或历史终态概念残留而设）/ 迁移兼容（迁移遗留，写者消失即删）。
+  // round-started 兼具 CAS 幂等自环行（running 源），自环性质在 transitions 处已注。
   events: {
-    "enter-running": {},
-    resurrect: {},
+    // ── 业务边沿（领域事实）──
     "round-started": {},
-    "settle-legacy-closed": {},
     "round-idle": {},
     settle: {},
+    // ── CAS 幂等 / 实现痕迹 ──
+    // [退役条件] 唯一写者 tryEnterRunning（revive 编排，不清收尾位）——与 resurrect
+    // 「是否清终态遗留位」的差异收敛（历史终态概念残留消失）即删。
+    "enter-running": {},
+    // [退役条件] 写者 resurrectClosed（复活编排）+ subagent-service 复活成员直调——
+    // 复活链退役即删。
+    resurrect: {},
+    // 世代推进准入自环（idle 态内非状态转移；翻边归调用链紧随的 tryEnterRunning）。
     reopened: {},
+    // ── 迁移兼容 ──
+    // [退役条件] 唯一写者 workflow D7 例外族 settleWorkflowRecord（经
+    // trySettleLegacyClosed——markFinalized/markCancelled 迁移遗留路径）——D7 例外族
+    // 退役即删。
+    "settle-legacy-closed": {},
   },
   transitions: [
     // idle → running 翻边（单向 CAS——非 idle 源一律表外拒绝，原语转 return false）

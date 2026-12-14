@@ -64,7 +64,7 @@ import type {
  * server 实现（未来 driver host）时接口不动。
  */
 export interface EngineRunContext {
-  /** = record.id（bg-N-xxx / run-N）——journal 文件名。 */
+  /** = record.id（`sa-<uuid>`，生产源 record-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
   taskId: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
