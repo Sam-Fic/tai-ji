@@ -58,6 +58,8 @@ const SOURCE_SLOT =
 interface MountOpts {  // oe-exempt:20261027:test:
   /** 注入宿主 #source 插槽桩（源码态用例必传——插槽缺席时「源码」切换整组隐藏） */
   withSourceSlot?: boolean
+  /** 挂到 document.body（全屏 Dialog 经 reka Portal 进 body，断言需真实挂载点） */
+  attachTo?: boolean
 }
 
 function mountInline(props: Record<string, unknown>, overrides: Partial<ChatViewDeps> = {}, opts: MountOpts = {}): VueWrapper {
@@ -67,6 +69,7 @@ function mountInline(props: Record<string, unknown>, overrides: Partial<ChatView
       provide: mockChatProvide(overrides),
     },
     slots: opts.withSourceSlot ? { source: SOURCE_SLOT } : undefined,
+    ...(opts.attachTo ? { attachTo: document.body } : {}),
   })
 }
 
@@ -107,6 +110,9 @@ const loading = (w: VueWrapper) => w.find('[data-testid="html-preview-loading"]'
 const degraded = (w: VueWrapper) => w.find('[data-testid="html-preview-degraded"]')
 const refreshBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-refresh"]')
 const expandBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-expand"]')
+const fullscreenBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-fullscreen"]')
+const openBrowserBtn = (w: VueWrapper) => w.find('[data-testid="html-preview-open-browser"]')
+const openErrorRow = (w: VueWrapper) => w.find('[data-testid="html-preview-open-error"]')
 const viewToggle = (w: VueWrapper) => w.find('[data-testid="html-preview-view-toggle"]')
 
 describe('默认预览态挂载（servable → 头部条 + iframe）', () => {
@@ -151,6 +157,8 @@ describe('预检降级三原因 + 路径非法 + 无法解析（降级占位：�
     expect(frame(wrapper).exists()).toBe(false)
     expect(refreshBtn(wrapper).exists()).toBe(false)
     expect(expandBtn(wrapper).exists()).toBe(false)
+    expect(fullscreenBtn(wrapper).exists()).toBe(false)
+    expect(openBrowserBtn(wrapper).exists()).toBe(false)
   })
 
   it('空内容 → 「路径非法」且不调预检', async () => {
@@ -304,6 +312,132 @@ describe('展开-收起高度切换（固定高度降级形态：480 ⇄ 720）'
     expect(frame(wrapper).classes()).not.toContain('h-[480px]')
     await expandBtn(wrapper).trigger('click')
     expect(frame(wrapper).classes()).toContain('h-[480px]')
+  })
+})
+
+describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行）', () => {
+  /** 清掉 attachTo 容器与 Portal 残留（DialogContent 传送到 document.body） */
+  function cleanup(wrapper: VueWrapper): void {
+    wrapper.unmount()
+    document.body.innerHTML = ''
+  }
+
+  /** body 级点击（Portal 内容不在 wrapper 树内，不能用 wrapper.find） */
+  function clickInBody(testid: string): void {
+    const el = document.body.querySelector(`[data-testid="${testid}"]`) as HTMLElement | null
+    el?.click()
+  }
+
+  it('点全屏 → Dialog 内 iframe 挂载、内联 iframe 卸载；关闭 → 内联恢复', async () => {
+    const wrapper = await mountInView({ path: '/abs/report.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true, size: 2355 }),
+    }, { attachTo: true })
+    expect(fullscreenBtn(wrapper).exists()).toBe(true)
+    await fullscreenBtn(wrapper).trigger('click')
+    await flush()
+    await nextTick()
+
+    const dialog = document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')
+    expect(dialog).not.toBeNull()
+    // Dialog 内 iframe：与内联同一 local-file src + 同一 sandbox 单权限（opaque origin）
+    const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
+    expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=1')
+    expect(dialogFrame?.getAttribute('sandbox')).toBe('allow-scripts')
+    // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本）
+    expect(frame(wrapper).exists()).toBe(false)
+
+    clickInBody('html-preview-fullscreen-close')
+    await flush()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
+    expect(frame(wrapper).exists()).toBe(true)
+    cleanup(wrapper)
+  })
+
+  it('全屏 Dialog 内刷新 → revision 递增（?r=2），内联恢复后沿用新 revision', async () => {
+    const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
+    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact }, { attachTo: true })
+    await fullscreenBtn(wrapper).trigger('click')
+    await flush()
+    await nextTick()
+    clickInBody('html-preview-fullscreen-refresh')
+    await flush()
+    await nextTick()
+    const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
+    expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=2')
+    clickInBody('html-preview-fullscreen-close')
+    await flush()
+    await nextTick()
+    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=2')
+    cleanup(wrapper)
+  })
+})
+
+describe('在浏览器打开（deps.openArtifactInBrowser 一键入口）', () => {
+  it('deps 未 provide → 按钮隐藏（无打开能力不暴露入口）', async () => {
+    const wrapper = await mountInView({ path: '/abs/report.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+    })
+    expect(openBrowserBtn(wrapper).exists()).toBe(false)
+  })
+
+  it('点击 → 以解析后绝对路径调用 dep，成功后无错误行', async () => {
+    const openArtifactInBrowser = vi.fn().mockResolvedValue(undefined)
+    const wrapper = await mountInView(
+      { path: 'sub/x.html', resourceBaseDir: '/base' },
+      { probeArtifact: vi.fn().mockResolvedValue({ servable: true }), openArtifactInBrowser },
+    )
+    expect(openBrowserBtn(wrapper).exists()).toBe(true)
+    await openBrowserBtn(wrapper).trigger('click')
+    await flush()
+    expect(openArtifactInBrowser).toHaveBeenCalledWith('/base/sub/x.html')
+    expect(openErrorRow(wrapper).exists()).toBe(false)
+  })
+
+  it.each([
+    ['not_found', 'panel.htmlPreview.notFound'],
+    ['is_dir', 'panel.htmlPreview.isDir'],
+    ['out_of_whitelist', 'panel.htmlPreview.outOfWhitelist'],
+    ['unsupported_type', 'panel.htmlPreview.openUnsupportedType'],
+    ['open_failed', 'panel.htmlPreview.openFailed'],
+  ] as const)('reject 附结构化 reason=%s → 错误行显 %s', async (reason, key) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const openArtifactInBrowser = vi.fn()
+        .mockRejectedValue(Object.assign(new Error(`localFileOpenInBrowser failed: ${reason}`), { reason }))
+      const wrapper = await mountInView({ path: '/abs/report.html' }, {
+        probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+        openArtifactInBrowser,
+      })
+      await openBrowserBtn(wrapper).trigger('click')
+      await flush()
+      expect(openErrorRow(wrapper).exists()).toBe(true)
+      expect(openErrorRow(wrapper).text()).toBe(key)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('非契约 reject（无结构化 reason）→ 固定文案 openFailed；重试成功 → 错误行清除', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const openArtifactInBrowser = vi.fn()
+        .mockRejectedValueOnce(new Error('localFileOpenInBrowser unavailable'))
+        .mockResolvedValueOnce(undefined)
+      const wrapper = await mountInView({ path: '/abs/report.html' }, {
+        probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+        openArtifactInBrowser,
+      })
+      await openBrowserBtn(wrapper).trigger('click')
+      await flush()
+      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.openFailed')
+      await openBrowserBtn(wrapper).trigger('click')
+      await flush()
+      expect(openErrorRow(wrapper).exists()).toBe(false)
+      expect(openArtifactInBrowser).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

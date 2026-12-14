@@ -7,7 +7,7 @@
  *
  * 依赖方向：无下游（读全局 window.electronAPI，类型经 declare global 自动可用）
  */
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, RendererHeapSample, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableReason, LocalFileServableResult, LocalFileReadReason, LocalFileReadResult, LocalFileOpenReason, LocalFileOpenResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RemoteLinkStatus, RemoteHostView, RemoteLinkFailureKind, DiscoveredHost, RemoteDiscoverResult } from '@taiji/shared'
 import type { ImageCacheWritePort } from '@taiji/core'
 
 /** preload 注入的 electronAPI（web/mock / node 测试环境为 undefined——后者连
@@ -623,6 +623,8 @@ export type {
   LocalFileReadResult,
   LocalFileServableReason,
   LocalFileServableResult,
+  LocalFileOpenReason,
+  LocalFileOpenResult,
 }
 
 /**
@@ -648,6 +650,18 @@ export function localFileServable(absPath: string): Promise<LocalFileServableRes
 export function localFileRead(absPath: string): Promise<LocalFileReadResult> {
   if (!api?.localFileRead) return Promise.reject(new Error('localFileRead unavailable'))
   return api.localFileRead(absPath)
+}
+
+/**
+ * 在系统默认浏览器打开白名单内 HTML 产物（内联预览容器「在浏览器打开」一键入口）。
+ *
+ * 谓词与 `localFileRead` 同一白名单域，叠加 `.html` / `.htm` 扩展名白名单（openPath 不是
+ * 浏览器专用通道）。无 IPC（web/mock / 旧 preload 未暴露该通道）→ reject：调用方（容器）
+ * 显失败文案，不静默无反应。
+ */
+export function localFileOpenInBrowser(absPath: string): Promise<LocalFileOpenResult> {
+  if (!api?.localFileOpenInBrowser) return Promise.reject(new Error('localFileOpenInBrowser unavailable'))
+  return api.localFileOpenInBrowser(absPath)
 }
 
 // ── quota cookie 登录态刷新（quota:refresh-cookie invoke 通道）────────

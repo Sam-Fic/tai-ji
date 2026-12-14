@@ -47,6 +47,7 @@ import { pathToFileURL } from 'node:url'
 import { encodeCwd, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { expandLocalFilePath } from './path.js'
 import type {
+  LocalFileOpenResult,
   LocalFileReadReason,
   LocalFileReadResult,
   LocalFileServableReason,
@@ -58,6 +59,7 @@ import type {
 // gateway/local-file-handlers 与单测的既有消费方（本地探测结果 LocalFileProbeResult
 // 仍在本模块扩展）。
 export type {
+  LocalFileOpenResult,
   LocalFileReadReason,
   LocalFileReadResult,
   LocalFileServableReason,
@@ -488,4 +490,55 @@ export function readLocalFileContent(
     fs.onError?.(err, probe.resolvedPath)
     return { ok: false, reason: 'read_failed' }
   }
+}
+
+// ── local-file 系统浏览器打开（对话流 HTML 预览「在浏览器打开」一键入口）────────────
+
+/**
+ * 扩展名白名单：只有 HTML 文档允许交系统默认程序打开。
+ *
+ * 为什么需要这一关：`shell.openPath` 不是浏览器专用 API，OS 会按文件关联启动程序——
+ * 白名单内若放过任意文件（产物子树里的 `.sh` / `.command` / `.app` 等），一个来自模型
+ * 消息文本的路径载荷就能变成执行通道。扩展名白名单把语义锁死为「打开 HTML 文档」。
+ */
+export function isHtmlDocumentPath(filePath: string): boolean {
+  return /\.html?$/i.test(filePath)
+}
+
+/**
+ * 系统浏览器打开白名单内 HTML 文件（与源码读取同一 servable 谓词 + 扩展名白名单）。
+ *
+ * 判定顺序是安全性质：白名单成员资格先行短路（越界不触 fs，不构成存在性探测通道）→
+ * 存在性 → 目录性 → **扩展名白名单** → 委托系统打开器。`openPath` 由调用方注入（main 侧
+ * 传 `shell.openPath`），单测可直接栅住返回值，不碰真实系统关联。
+ *
+ * @param rawPath 绝对路径或 `~` 形态路径（IPC 入参）
+ * @param allowedPrefixes 准入前缀集（与 `readLocalFileContent` 同一读通道域）
+ * @param openPath 系统打开器（Electron `shell.openPath` 签名：返回空串 = 成功）
+ * @param fs 探测切面（缺省 node:fs；`onError` 旁路承载打开失败真因）
+ * @param sessionTmpDirs 会话项目 `.tmp/` 准入的 encodeCwd 目录集
+ */
+export async function openLocalFileInBrowser(
+  rawPath: string,
+  allowedPrefixes: readonly string[],
+  openPath: (filePath: string) => Promise<string>,
+  fs: LocalFileProbeFs = {},
+  sessionTmpDirs?: ReadonlySet<string>,
+): Promise<LocalFileOpenResult> {
+  const probe = probeLocalFileServable(rawPath, allowedPrefixes, fs, sessionTmpDirs)
+  if (!probe.servable) return { ok: false, reason: probe.reason ?? 'not_found' }
+  if (!isHtmlDocumentPath(probe.resolvedPath)) return { ok: false, reason: 'unsupported_type' }
+  let openError: string
+  try {
+    openError = await openPath(probe.resolvedPath)
+  } catch (err) {
+    fs.onError?.(err, probe.resolvedPath)
+    return { ok: false, reason: 'open_failed' }
+  }
+  if (openError !== '') {
+    // Electron 契约：openPath 成功返回空串，失败返回错误描述（不 reject）——真因落 main 日志
+    fs.onError?.(new Error(openError), probe.resolvedPath)
+    return { ok: false, reason: 'open_failed' }
+  }
+  return { ok: true }
 }

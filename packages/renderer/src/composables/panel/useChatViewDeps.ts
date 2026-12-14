@@ -59,7 +59,7 @@ import {
 } from '@taiji/ui/features/chat/markdown-incremental'
 import { renderMermaid } from '@taiji/ui/features/chat/mermaid'
 import { collectBasenames, collectFilePaths } from '@/lib/file-basename'
-import { localFileRead, localFileServable } from '@/lib/ipc'
+import { localFileOpenInBrowser, localFileRead, localFileServable } from '@/lib/ipc'
 
 /** Set 内容等价（大小 + 逐成员），白名单去重赋值的判等基础 */
 function setsEqual(a: Set<string>, b: Set<string>): boolean {
@@ -278,6 +278,17 @@ export function useChatViewDeps(
         throw Object.assign(new Error(`localFileRead failed: ${result.reason}`), { reason: result.reason })
       }
       return { content: result.content }
+    },
+    /** 在系统默认浏览器打开产物 HTML（内联容器头部「在浏览器打开」一键入口）：main 侧
+     *  谓词与 readArtifact 同一白名单域 + `.html` / `.htm` 扩展名白名单，委托 shell.openPath。
+     *  失败以 err.reason 结构化属性附于 reject 的 Error（not_found / is_dir /
+     *  out_of_whitelist / unsupported_type / open_failed）——容器按原因显具体文案；无 IPC
+     *  （web/mock）同样 reject（无 reason 属性 → 容器 fallback 固定文案）。 */
+    openArtifactInBrowser: async (absPath: string) => {
+      const result = await localFileOpenInBrowser(absPath)
+      if (!result.ok) {
+        throw Object.assign(new Error(`localFileOpenInBrowser failed: ${result.reason}`), { reason: result.reason })
+      }
     },
 
     // ── 操作回调 ──

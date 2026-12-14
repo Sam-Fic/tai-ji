@@ -125,6 +125,21 @@ export const LOCAL_FILE_SERVABLE = 'localFile:servable' as const
  */
 export const LOCAL_FILE_READ = 'localFile:read' as const
 
+/**
+ * local-file 系统浏览器打开通道（对话流 HTML 预览续作：「在浏览器打开」一键入口）。
+ *
+ * invoke 通道：内联预览容器 HtmlPreviewInline 传绝对路径，main 侧经与 `LOCAL_FILE_READ`
+ * 同一白名单谓词（产物子树 + 会话项目 `.tmp/` 子树）判定后，委托 `shell.openPath` 交系统
+ * 默认程序打开。**扩展名白名单 = `.html` / `.htm`**：openPath 并非浏览器专用通道，任意
+ * 可执行/脚本文件都会被 OS 按注册关联启动——只放行 HTML 文档是结构防线，同时把语义锁死
+ * 在「浏览器打开」而不是「打开任意文件」。
+ *
+ * 出参 = `LocalFileOpenResult`（`@taiji/shared` ipc-payloads）：越界 / 不存在 / 目录 /
+ * 非 HTML / 打开失败均返回结构化 reason，不向 renderer 抛错。
+ * 通道名沿用 `localFile:` 族前缀（与 `LOCAL_FILE_SERVABLE` / `LOCAL_FILE_READ` 同一族）。
+ */
+export const LOCAL_FILE_OPEN_IN_BROWSER = 'localFile:open-in-browser' as const
+
 // ── font:* 族（用户导入字体文件字节读取）────────────────────────────────────
 
 /**
