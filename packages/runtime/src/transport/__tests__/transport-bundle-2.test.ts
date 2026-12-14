@@ -44,7 +44,9 @@ function mockContext(sessionService: ISessionService, archiveService?: ArchiveRp
     sessionService,
     archiveService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -146,8 +148,9 @@ describe('SessionMessageHandler session.archive', () => {
 
     expect(svc.archive).toHaveBeenCalledWith(SID)
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.archive', { sessionId: SID })
-    // 广播由 service 步骤 5 自理（fake service 不广播——断言 handler 层零重复广播）
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    // 摘要增量由 service 步骤自理（fake service 不发帧——断言 handler 层零重复边沿）
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
+    expect(ctx.notifySessionRemoved).not.toHaveBeenCalled()
     expect(ctx.sendError).not.toHaveBeenCalled()
   })
 
@@ -443,7 +446,9 @@ function mockContext_m2(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -764,7 +769,9 @@ function mockContext_m3(sessionService: ISessionService = {} as unknown as ISess
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -934,7 +941,9 @@ function mockContext_m4(overrides?: Partial<SessionHandlerContext>): SessionHand
     reply: vi.fn(),
     sessionService: {} as ISessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
     ...overrides,
@@ -1055,7 +1064,7 @@ describe('SessionMessageHandler session.importCandidates', () => {
 // ── session.import ──────────────────────────────────────────
 
 describe('SessionMessageHandler session.import', () => {
-  it('成功 → importSession 收到完整 payload，reply session.import + broadcastSessionList 被调', async () => {
+  it('成功 → importSession 收到完整 payload，reply session.import + notifySessionChanged 被调', async () => {
     const svc = mockImportService()
     const result: ImportReply = { sessionId: '01a020full-uuid', targetPath: '/taiji/sessions/--x--/2026-08-27_01a020.jsonl' }
     svc.importSession.mockResolvedValue(result)
@@ -1075,14 +1084,15 @@ describe('SessionMessageHandler session.import', () => {
     expect(svc.importSession).toHaveBeenCalledWith(payload)
     expect(svc.importSession).toHaveBeenCalledTimes(1)
     expect(reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
-    // P-broadcast 时序：reply 先于广播（对齐 session.create/setProject 惯例——前端 pending
-    // 先 resolve，随后列表刷新携带新会话）。
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledWith(result.sessionId)
+    // P-notify 时序：reply 先于 upsert（对齐 session.create/setProject 惯例——前端 pending
+    // 先 resolve，随后摘要增量携带新会话）。
     const replyOrder = reply.mock.invocationCallOrder[0]
-    const broadcastOrder = (ctx.broadcastSessionList as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+    const notifyOrder = (ctx.notifySessionChanged as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
     expect(replyOrder).toBeDefined()
-    expect(broadcastOrder).toBeDefined()
-    expect(replyOrder).toBeLessThan(broadcastOrder)
+    expect(notifyOrder).toBeDefined()
+    expect(replyOrder).toBeLessThan(notifyOrder)
   })
 
   it('成功带 warning（sidecar_failed）→ 仍走成功 reply 原样透传，不走 error envelope', async () => {
@@ -1101,7 +1111,7 @@ describe('SessionMessageHandler session.import', () => {
 
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
     expect(ctx.sendError).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
   })
 
   it('ImportServiceError → code 透传 error envelope（import_invalid_session）', async () => {
@@ -1124,7 +1134,7 @@ describe('SessionMessageHandler session.import', () => {
     )
     expect(ctx.reply).not.toHaveBeenCalled()
     // 失败路径不广播（列表未变）
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('ImportServiceError → code 透传 error envelope（import_already_imported）', async () => {
@@ -1151,7 +1161,7 @@ describe('SessionMessageHandler session.import', () => {
     await handler.handleSessionMessage(msg_m4('session.import', { sourcePath: '/ext/a.jsonl', projectId: 'p1' }), ws)
 
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_failed', 'unexpected', 'msg-1')
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('非 string code（number 形态）→ 不透传，归 import_failed 兜底', async () => {
@@ -1165,7 +1175,7 @@ describe('SessionMessageHandler session.import', () => {
     await handler.handleSessionMessage(msg_m4('session.import', { sourcePath: '/ext/a.jsonl', projectId: 'p1' }), ws)
 
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_failed', 'numeric code', 'msg-1')
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
     expect(errSpy).toHaveBeenCalledOnce()
   })
 
@@ -1180,7 +1190,7 @@ describe('SessionMessageHandler session.import', () => {
     // sessionId——pi 源可不带 → 收到 undefined，与「有则必带」的实现形态锁定）
     expect(ctx.sendError).toHaveBeenCalledWith(ws, 'import_unsupported', 'import service not available', 'msg-1', undefined)
     expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
   })
 
   it('payload 携带 source/sessionId/dbPath（白名单内）→ 原样透传（zcode 形态，handler 零分支）', async () => {
@@ -1207,7 +1217,8 @@ describe('SessionMessageHandler session.import', () => {
     expect(svc.importSession).toHaveBeenCalledWith(payload)
     expect(svc.importSession).toHaveBeenCalledTimes(1)
     expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.import', result)
-    expect(ctx.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(ctx.notifySessionChanged).toHaveBeenCalledWith('normalized-id')
   })
 
   it('dbPath 白名单集合外 → sendError import_db_path_forbidden，service 不被调不广播（MF-3-1）', async () => {
@@ -1235,7 +1246,7 @@ describe('SessionMessageHandler session.import', () => {
     )
     expect(svc.importSession).not.toHaveBeenCalled()
     expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.broadcastSessionList).not.toHaveBeenCalled()
+    expect(ctx.notifySessionChanged).not.toHaveBeenCalled()
     expect(errSpy).not.toHaveBeenCalled()
   })
 
@@ -1285,7 +1296,9 @@ function mockContext_m5(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -1405,7 +1418,9 @@ function mockContext_m6(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }
@@ -1644,7 +1659,9 @@ function mockContext_m7(sessionService: ISessionService): SessionHandlerContext 
     reply: vi.fn(),
     sessionService,
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     invalidatePendingUiRequests: vi.fn(),
   }

@@ -158,9 +158,11 @@ describe('SessionService × MessageBus（wave:perf-w07）', () => {
     expect(exited!.payload).toMatchObject({ sessionId: 's-exit', code: 1 })
     expect((exited!.payload as { reason: string }).reason).toContain('boom stderr tail')
 
-    // wave:perf-w09（D1-2）：session.exited 的 broadcast 路径已删；config.sessions（全局）仍走 broker
+    // wave:perf-w09（D1-2）：session.exited 的 broadcast 路径已删；E 程序 M1：exit 收敛链
+    // 的 config.sessions 直调已删——退出收敛改走 SessionSummaryPublisher 单会话 dead upsert
+    //（[过渡] 整表广播由 publisher legacy 通道附带，本测试装配未注入 publisher = 零帧 no-op）。
     expect(findMsg(broadcasts, 'session.exited')).toBeUndefined()
-    expect(findMsg(broadcasts, 'config.sessions')).toBeDefined()
+    expect(findMsg(broadcasts, 'config.sessions')).toBeUndefined()
 
     // 退出后 bus 分区已清（clearSession）：新订阅拿到空 ring，无泄漏
     const late = bus.subscribe('s-exit', createMockWs())

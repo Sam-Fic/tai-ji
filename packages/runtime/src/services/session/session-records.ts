@@ -37,6 +37,7 @@ import type {
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
+import { isSubagentRecordRunning, isWorkflowRecordRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record / workflow-record 词表均已收 core 单源（runtime 派生视图经 core barrel 消费；
 // shared 的 subagent-record 副本仅剩 renderer 消费）
@@ -358,6 +359,13 @@ export interface SessionRecordsDeps {
   hasSession(sessionId: string): boolean
   /** MessageBus 当前值（Facade setter 晚期注入，未注入时 null → 广播 no-op）。 */
   getMessageBus(): IMessageBus | null
+  /**
+   * E 程序 N1（摘要投影 G1）：subagent/workflow 派生视图发布后同拍回调（计数与帧同拍，
+   * UR-3 置零）。publishRecordChanges 尾部在 subagents/workflowUpdate 帧命中后调用；
+   * 生产 = Facade 闭包转发 SessionSummaryPublisher.notifySessionChanged('counts')，
+   * 缺省（未注入/测试装配）= no-op。
+   */
+  notifyCountsChanged?(sessionId: string): void
   /**
    * [W4] 冷启动引擎发现回退（engines.json 缺失/损坏时）。缺省 = core 发现器三级
    * 扫描（L1 env TAIJI_AGENT_ENGINE_ROOTS / 宿主根 / L2 node 解析 / L3 config.json），
@@ -1325,6 +1333,13 @@ export class SessionRecords {
       frames.push('session.planState')
     }
 
+    // E 程序 N1（摘要投影 G1）：subagent/workflow 计数边沿与帧同拍——本函数发布完成后
+    // 立即回调（UR-3 置零：计数读口与 session.subagents / session.workflowUpdate 帧同
+    // 一派生视图实例，无窗口）。publisher 内部逐字段 diff，无变化零帧。
+    if (frames.includes('session.subagents') || frames.includes('session.workflowUpdate')) {
+      this.deps.notifyCountsChanged?.(sessionId)
+    }
+
     // [可观测性 2026-10-02] 发布观测：水位门后有帧才落一行（稳态零帧零日志）。
     // trigger = 发布归因；elapsedMs = entry 轮耗时（事件派生视图路径缺省）；
     // workflowFolds = workflowUpdate 信号涉及 run 的 fold 证据（缺席/停帧在观测范围
@@ -1506,6 +1521,22 @@ export class SessionRecords {
     const ref: QuerySessionRef = { filePath: scanned.filePath, cwd: scanned.cwd }
     this.querySessionRefs.set(sessionId, ref)
     return ref
+  }
+
+  /**
+   * E 程序 G1/N1：后台工作运行计数（内存派生视图只读快照，与 session.subagents /
+   * session.workflowUpdate 帧同源同判据——isSubagentRecordRunning /
+   * isWorkflowRecordRunning）。无缓存条目（未激活/已销毁）= 全零。供
+   * SessionSummaryPublisher 的 summary 投影读，不触发扫描不拉取。
+   */
+  getRunningCounts(sessionId: string): { runningSubagents: number; runningWorkflows: number } {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (!cache) return { runningSubagents: 0, runningWorkflows: 0 }
+    let runningSubagents = 0
+    for (const r of cache.subagents.values()) if (isSubagentRecordRunning(r)) runningSubagents++
+    let runningWorkflows = 0
+    for (const w of cache.workflows.values()) if (isWorkflowRecordRunning(w)) runningWorkflows++
+    return { runningSubagents, runningWorkflows }
   }
 
   async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> {

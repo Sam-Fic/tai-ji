@@ -127,8 +127,17 @@ export interface ArchiveServiceDeps { // oe-exempt:20261020:framework:服务依�
   trashDirectory(dirPath: string): Promise<void>
   /** 扫描缓存失效（archive/unarchive 步骤末——删除后立即从侧栏消失的同款范式）。 */
   invalidateScanCache(): void
-  /** 整表广播（config.sessions 帧全连接送达；archiveCount 携带属 u-rpc-wiring 帧构造）。 */
-  broadcastSessionList(): void
+  /**
+   * 摘要增量通道（E 程序触发点 #12-#15，G2 方案 B；替代旧 broadcastSessionList 依赖）：
+   * archive/purge → session.removed（携 archiveCount 角标，F14）；unarchive →
+   * session.summary upsert（携 archiveCount）；压缩开始/结束 → config.archivesMeta
+   * 小帧（OQ-2）。旧整表广播面已收敛到 publisher [过渡] legacyBroadcastSessionList。
+   */
+  notifySessionRemoved(sessionId: string, reason: 'archived' | 'purged', archiveCount?: number): void
+  /** unarchive 后的单会话 upsert（session 已回场；archiveCount 随帧携桌面归档角标）。 */
+  notifySessionChanged(sessionId: string, meta?: { archiveCount?: number }): void
+  /** 归档角标小帧（OQ-2）：压缩开始/结束边沿发布 config.archivesMeta。 */
+  notifyArchivesMeta(): void
   /** 恢复后的 SessionSummary 读回（unarchive reply；组装根经 scanner/lifecycle 构造）。 */
   getSessionSummary(sessionId: string): SessionSummary | undefined
   /** 汇总出声通道（生产 console.warn；测试收集断言）。 */
@@ -284,6 +293,10 @@ export class ArchiveService {
     mainPath: string | undefined,
   ): void {
     if (mainPath === undefined) return
+    // OQ-2：压缩开始边沿发布归档角标小帧（桌面归档视图「压缩中」标注的即时性载体；
+    // 列表内容零变化不发 summary——角标数在 staging 态已计入，值不变，仅作为
+    // 「有压缩开始了」的信号帧）。
+    this.deps.notifyArchivesMeta()
     void this.queueCompression(stagingLedger, unitDir).catch((e: unknown) => {
       this.deps.warn(`[archive] 后台压缩任务失败（条目保持 staging 态，启动自愈重试）(sessionId=${sessionId}): ${toMessage(e)}`)
     })
@@ -319,9 +332,10 @@ export class ArchiveService {
     // 读归档目录内明文提取名称（尾读有界）+ 写簿记骨架（D5 步骤 4）。
     const stagingLedger = writeStagingLedger({ sessionId, unitDir, originalFile, cwd })
 
-    // 步骤 5：缓存失效 + 广播（reply 由 u-rpc-wiring 层发；archiveCount 属帧构造）。
+    // 步骤 5：缓存失效 + 摘要增量 removed（reply 由 u-rpc-wiring 层发；archiveCount
+    // 角标随 removed 帧携——F14 等价保证）。列表行语义 = 该会话从侧栏消失。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
+    this.deps.notifySessionRemoved(sessionId, 'archived', this.listArchiveEntries().length)
 
     this.queueCompressionIfMain(stagingLedger, unitDir, sessionId, mainPath)
     return { sessionId }
@@ -419,12 +433,11 @@ export class ArchiveService {
         sha256: sha256Hex(compressed),
         summary,
       })
-      // 压缩完成的完成通知（D11「后台任务完成事件刷新」的事件源承载）：归档条目不在
-      // 会话列表、archiveCount 两态同计（staging/archived 均计数），会话列表帧内容不变——
-      // 广播的作用 = 提示帧本身（renderer 收帧时归档视图/摘要视图打开则重拉 config.archives，
-      // 「压缩中」标注与「摘要生成中」占位随之刷新）。拉为主：帧丢失或视图关闭时按
-      // 既有拉取路径收敛（打开视图/域内操作后刷新），无额外补偿。
-      this.deps.broadcastSessionList()
+      // 压缩完成边沿（OQ-2）：归档条目不在会话列表、archiveCount 两态同计（staging/
+      // archived 均计数），列表内容不变——不发 summary；config.archivesMeta 小帧承载
+      // 桌面归档视图「压缩中」标注消退（视图未接时收敛 = 视图内操作/重开拉取，拉为主）。
+      // 触发点 #13 的旧整表广播职责由本帧 + publisher [过渡] 通道承接。
+      this.deps.notifyArchivesMeta()
     } catch (e: unknown) {
       // 残留 tmp 不回滚（自愈行 6 清收）；条目保持 staging 态，自愈行 1 重试。
       throw new ArchiveError('archive_io_error', `压缩任务写盘失败 (sessionId=${ledger.sessionId}): ${toMessage(e)}`)
@@ -530,9 +543,10 @@ export class ArchiveService {
     })
     archiveEntryMachine.transition('restoring', 'restore_done')
 
-    // 步骤 7：缓存失效 + 广播（reply 的 SessionSummary 由 unarchive 出口构造）。
+    // 步骤 7：缓存失效 + 摘要增量 upsert（reply 的 SessionSummary 由 unarchive 出口构造；
+    // archiveCount 随 upsert 帧携——恢复后角标递减即时）。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
+    this.deps.notifySessionChanged(sessionId, { archiveCount: this.listArchiveEntries().length })
   }
 
   // ── session.purgeArchive（D5 彻底删除，全部步骤幂等）─────────────────────────
@@ -638,9 +652,10 @@ export class ArchiveService {
       ledger.status === 'archived' ? [compressedPath] : [plainPath, compressedPath]
     await disposeArchiveUnit({ unitDir, ledger, trashMain: true, mainCandidates, trash: (p) => this.deps.trash(p) })
 
-    // 步骤 7：广播 + reply（keep-all 保守保留说明——判据 referenceScan === 'failed'）。
+    // 步骤 7：摘要增量 removed + reply（keep-all 保守保留说明——判据 referenceScan === 'failed'；
+    // archiveCount 角标随 removed 帧携）。
     this.deps.invalidateScanCache()
-    this.deps.broadcastSessionList()
+    this.deps.notifySessionRemoved(sessionId, 'purged', this.listArchiveEntries().length)
     const keptSubagentsDir =
       cascadeResult.referenceScan === 'failed' ? join(this.sessionStoreRoot, sessionId, 'subagents') : undefined
     return { sessionId, ...(keptSubagentsDir !== undefined ? { keptSubagentsDir } : {}) }

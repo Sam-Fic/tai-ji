@@ -157,7 +157,10 @@ function makeFixture_m2(): Fixture {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     },
     invalidateScanCache: () => { calls.push('invalidateScan') },
-    broadcastSessionList: () => { calls.push('broadcast') },
+    // E 程序触发点 #12-#15：摘要增量边沿（removed/upsert/archivesMeta；fake 记调用序）。
+    notifySessionRemoved: (sessionId, reason, archiveCount) => { calls.push(`removed:${reason}:${archiveCount ?? '-'}`) },
+    notifySessionChanged: (sessionId, meta) => { calls.push(`upsert:${meta?.archiveCount ?? '-'}`) },
+    notifyArchivesMeta: () => { calls.push('archivesMeta') },
     // 读回链真实化（生产接线语义，index.ts 组装根同构）：活跃 summaries Map 优先
     // （模拟 sessionService.getSummary 的 lifecycle Map 读取），miss 走持久化扫描侧
     // 构造（扫 sessions/ 树按 header.id 定位 + 名称尾读）——恢复态（非活跃）session
@@ -573,8 +576,9 @@ describe('ArchiveService.archive', () => {
     expect(ledger.originalFile).toBe(`2026-10-20T00-00-00-000Z_${sid}.jsonl`)
     expect(ledger.rawBytes).toBe(originalContent.byteLength)
     // scanned 分支编排：无 suppress/detach；btw 级联停止（活跃/非活跃共用，D8——
-    // 不停止则线进程继续写留置域）+ 收殓 + 缓存失效 + 广播。
-    expect(f.calls).toEqual([`btw:${sid}`, `reap:${sid}`, 'invalidateScan', 'broadcast'])
+    // 不停止则线进程继续写留置域）+ 收殓 + 缓存失效 + 摘要 removed（archiveCount=1，
+    // 簿记在档即计数）。
+    expect(f.calls).toEqual([`btw:${sid}`, `reap:${sid}`, 'invalidateScan', 'removed:archived:1'])
   })
 
   it('活跃 session：杀 pi 前置五步复刻 delete 分支（archive 处置登记先于 detach/destroy）', async () => {
@@ -666,9 +670,9 @@ describe('ArchiveService.archive', () => {
     expect(ledger.rawBytes).toBe(0)
     expect(ledger.cwd).toBe(CWD_A)
     expect(existsSync(join(unitDir, `${fileName}.preset.json`))).toBe(true)
-    // 活跃退场照常（teardown 不因空归档跳过）+ 成功侧广播。
+    // 活跃退场照常（teardown 不因空归档跳过）+ 成功侧摘要 removed。
     expect(f.calls).toContain(`destroy:${sid}`)
-    expect(f.calls).toContain('broadcast')
+    expect(f.calls).toContain('removed:archived:1')
     // 压缩任务不派发：短暂让渡后无 .zst、无压缩域 warn、簿记保持 staging 稳定态。
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(existsSync(join(unitDir, `${fileName}.zst`))).toBe(false)
@@ -758,9 +762,9 @@ describe('后台压缩任务', () => {
     })
     // 明文已删。
     expect(existsSync(plain)).toBe(false)
-    // 压缩完成通知（D11「后台任务完成事件刷新」的事件源）：archive 步骤 5 广播 +
-    // 压缩终态写入后广播各一次（staging→archived 的 renderer 刷新由收帧侧拉取承载）。
-    expect(f.calls.filter((c) => c === 'broadcast')).toHaveLength(2)
+    // 压缩完成通知（OQ-2）：archive removed + 压缩开始/结束各一次 archivesMeta
+    // （staging→archived 的「压缩中」标注刷新由收帧侧承载）。
+    expect(f.calls.filter((c) => c === 'archivesMeta')).toHaveLength(2)
   })
 })
 // ── unarchive（恢复）─────────────────────────────────────────────────────────
@@ -797,7 +801,7 @@ describe('ArchiveService.unarchive', () => {
     expect(existsSync(join(unitDir, `2026-10-20T00-00-00-000Z_${sid}.jsonl.archive.json`))).toBe(false)
     expect(existsSync(join(unitDir, `2026-10-20T00-00-00-000Z_${sid}.jsonl.zst`))).toBe(false)
     expect(existsSync(join(unitDir, 'assets', sid, 'attachments'))).toBe(false)
-    expect(f.calls.slice(-2)).toEqual(['invalidateScan', 'broadcast'])
+    expect(f.calls.slice(-2)).toEqual(['invalidateScan', 'upsert:0'])
   })
 
   it('staging 态恢复：明文直接回原位（无压缩体可校验）', async () => {

@@ -485,7 +485,7 @@ function makeE2ePipeline(sessionService: ISessionService): E2ePipeline {
     delivery,
     sendExtensionUiResponse: (sessionId, requestId, response, method) =>
       pi.sendExtensionUiResponse(requestId, response, method),
-    broadcastSessionList: () => {},
+    notifySessionChanged: () => {},
   })
   let handling: Promise<void> = Promise.resolve()
   const interpreter = new EventInterpreter('sid-parent', {

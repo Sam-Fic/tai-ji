@@ -22,15 +22,17 @@ export interface SessionRenamedFanoutDeps {
   setLabelCache: (sessionId: string, label: string) => void
   /** 取 session cwd（basename 回落用；sessionService.getSessionCwd）。 */
   getSessionCwd: (sessionId: string) => string | undefined
-  /** 整表广播（server.broadcastSessionList——config.sessions 帧全连接送达，多窗一致）。 */
-  broadcastSessionList: () => void
+  /** 摘要增量 upsert（E 程序触发点 #6：rename 后单会话 upsert——publisher diff 吸收
+   * 双点重复为 ≤1 帧；旧整表广播面已收敛到 publisher [过渡] 通道）。 */
+  notifySummaryUpsert: (sessionId: string) => void
 }
 
 /**
- * 构造 onSessionRenamed 处理器：label 回写（清名回落 basename 派生）+ 整表广播。
+ * 构造 onSessionRenamed 处理器：label 回写（清名回落 basename 派生）+ 单会话 upsert。
  *
- * 顺序契约：先 setLabelCache 后 broadcast——整表广播现算直读内存 session.label
- * （buildSessionListMsg → getActiveSummaries → toSummary），顺序颠倒会广播旧名。
+ * 顺序契约：先 setLabelCache 后 notify——publisher upsert 现算直读内存 session.label
+ * （toSummary → buildSessionSummary），顺序颠倒会发旧名（diff 把旧名当真值）。双点
+ * 重复触发（pi 事件 + 手动 rename 两路）由 publisher diff 吸收为 ≤1 帧（fact-check P7）。
  */
 export function createSessionRenamedHandler(
   deps: SessionRenamedFanoutDeps,
@@ -43,6 +45,6 @@ export function createSessionRenamedHandler(
     // 原样透传（?? 只捕 undefined，pi trim 归一后本不该出现）。cwd 缺失（session 已
     // 不在内存 Map）时 setLabelCache 自身 no-op，回退 '' 无显示副作用。
     deps.setLabelCache(sid, name ?? basename(deps.getSessionCwd(sid) ?? ''))
-    deps.broadcastSessionList()
+    deps.notifySummaryUpsert(sid)
   }
 }

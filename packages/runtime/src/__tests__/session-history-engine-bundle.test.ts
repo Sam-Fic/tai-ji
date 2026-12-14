@@ -49,12 +49,12 @@ function makeTmpDir(prefix: string): string {
 // ← src/__tests__/session-rename-fanout.test.ts
 // ======================================================================
 
-/** 组合根注入形态的 deps 桩（sessionService.setLabelCache / getSessionCwd / server.broadcastSessionList）。 */
+/** 组合根注入形态的 deps 桩（sessionService.setLabelCache / getSessionCwd / summaryPublisher notify）。 */
 function makeDeps(cwd = '/tmp/proj-x') {
   return {
     setLabelCache: vi.fn(),
     getSessionCwd: vi.fn((): string | undefined => cwd),
-    broadcastSessionList: vi.fn(),
+    notifySummaryUpsert: vi.fn(),
   }
 }
 
@@ -1691,7 +1691,7 @@ describe('W1 fork 字段透传', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('session-rename-fanout', () => {
 describe('createSessionRenamedHandler（D4 扇出）', () => {
-  it('TC1: 得名事件 → setLabelCache(sid, name) + broadcastSessionList 各一次，先写后广播', () => {
+  it('TC1: 得名事件 → setLabelCache(sid, name) + notifySummaryUpsert 各一次，先写后发', () => {
     const deps = makeDeps()
     const handler = createSessionRenamedHandler(deps)
 
@@ -1699,10 +1699,10 @@ describe('createSessionRenamedHandler（D4 扇出）', () => {
 
     expect(deps.setLabelCache).toHaveBeenCalledTimes(1)
     expect(deps.setLabelCache).toHaveBeenCalledWith('s1', '重构配置加载')
-    expect(deps.broadcastSessionList).toHaveBeenCalledTimes(1)
-    // 顺序契约：label 先落内存，广播后现算（buildSessionListMsg 直读 session.label）
+    expect(deps.notifySummaryUpsert).toHaveBeenCalledTimes(1)
+    // 顺序契约：label 先落内存，upsert 后现算（toSummary 直读 session.label）
     expect(deps.setLabelCache.mock.invocationCallOrder[0])
-      .toBeLessThan(deps.broadcastSessionList.mock.invocationCallOrder[0])
+      .toBeLessThan(deps.notifySummaryUpsert.mock.invocationCallOrder[0])
   })
 
   it('TC2: 清名事件（name undefined）→ label 回落 basename(cwd) 派生而非空串', () => {
@@ -1716,7 +1716,7 @@ describe('createSessionRenamedHandler（D4 扇出）', () => {
     expect(deps.setLabelCache).toHaveBeenCalledWith('s1', 'feat-rename-session-mode')
     // 显式负断言（V9 回归钉）：不写空串
     expect(deps.setLabelCache.mock.calls[0][1]).not.toBe('')
-    expect(deps.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(deps.notifySummaryUpsert).toHaveBeenCalledTimes(1)
   })
 
   it('TC2b: 空串 name（≠ undefined）原样透传——回落只针对清名事件形态，不静默改写', () => {
@@ -1735,11 +1735,11 @@ describe('createSessionRenamedHandler（D4 扇出）', () => {
     const handler = createSessionRenamedHandler(deps)
 
     expect(() => handler('s-gone', undefined)).not.toThrow()
-    expect(deps.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(deps.notifySummaryUpsert).toHaveBeenCalledTimes(1)
   })
 })
 describe('session-renamed 接线（interpreter + handler，组合根 index.ts 同形态）', () => {
-  it('TC3: session-renamed 事件 → onSessionRenamed 回调触发整表广播', () => {
+  it('TC3: session-renamed 事件 → onSessionRenamed 回调触发单会话 upsert', () => {
     const deps = makeDeps()
     const handler = createSessionRenamedHandler(deps)
     const sent: ServerMessage[] = []
@@ -1748,12 +1748,12 @@ describe('session-renamed 接线（interpreter + handler，组合根 index.ts �
     interp.interpret([{ kind: 'session-renamed', name: 'agent 起的名字' }])
 
     expect(deps.setLabelCache).toHaveBeenCalledWith('s1', 'agent 起的名字')
-    expect(deps.broadcastSessionList).toHaveBeenCalledTimes(1)
+    expect(deps.notifySummaryUpsert).toHaveBeenCalledTimes(1)
   })
 
-  it('TC4 (P3 单测级): broadcastSessionList 抛错 → interpret 批次继续，后续事件照常处理', () => {
+  it('TC4 (P3 单测级): notifySummaryUpsert 抛错 → interpret 批次继续，后续事件照常处理', () => {
     const deps = makeDeps()
-    deps.broadcastSessionList = vi.fn(() => { throw new Error('ws send exploded') })
+    deps.notifySummaryUpsert = vi.fn(() => { throw new Error('ws send exploded') })
     const handler = createSessionRenamedHandler(deps)
     const sent: ServerMessage[] = []
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})

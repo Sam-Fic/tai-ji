@@ -43,6 +43,7 @@ const rh = vi.hoisted(() => ({
     reaped: [] as number[],
     failed: [] as number[],
     unsupported: false,
+    reapedSessionIds: [] as string[],
   })),
 }))
 

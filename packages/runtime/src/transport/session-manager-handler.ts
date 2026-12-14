@@ -165,8 +165,9 @@ export interface SessionManagerHandlerOptions {
    * void/undefined（client 缺失、旧测试替身）一律按失败计（`=== true` 收敛）。
    */
   sendExtensionUiResponse: (sessionId: string, requestId: string, response: unknown, method?: string) => boolean | void
-  /** 广播 session 列表变更（create 成功后触发） */
-  broadcastSessionList: () => void
+  /** 摘要增量 upsert（E 程序触发点 #9：agent-managed create 后单会话帧；publisher diff
+   * 无变化零帧） */
+  notifySessionChanged: (sessionId: string) => void
   /**
    * 通知债权状态机（notify-once U2/U3，组合根 index.ts 构造后经 server 注入）。
    * **可选 = 停用语义**：缺席（存量测试 / 退化装配）时不 arm、willNotify 恒 false、
@@ -428,13 +429,13 @@ export class SessionManagerHandler {
       modelOverride: model,
     })
 
-    // 2. broadcastSessionList（先于 sendMessage，opts 注入回调）
-    // broadcast 失败不阻断 create 结果（解耦：已广播的侧栏可见性不受 sendMessage 影响）
+    // 2. notifySessionChanged（先于 sendMessage，opts 注入回调）
+    // 失败不阻断 create 结果（解耦：侧栏可见性不受 sendMessage 影响）
     try {
-      this.opts.broadcastSessionList()
+      this.opts.notifySessionChanged(session.id)
     } catch (e) {
-      // broadcast 失败只 warn，不阻断 create 的 respond
-      console.warn('[session-manager] broadcastSessionList failed:', toErrorMessage(e))
+      // 失败只 warn，不阻断 create 的 respond
+      console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
     }
 
     // 3. sendMessage：初始 prompt 同一 handler 调用内注入（设计文档 §5.2——
