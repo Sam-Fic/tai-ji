@@ -14,6 +14,7 @@
 // （App 编排路由两通道的集成面在 mobile-form.spec / mobile-companion-band.spec）。
 import { describe, expect, it, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import FormSheet from '../FormSheet.vue'
 import FormRequestSection from '../FormRequestSection.vue'
 import { i18n } from '../../i18n'
@@ -184,9 +185,12 @@ describe('FormSheet dialog 四型（§6.5 泛化承接）', () => {
 // 防回归到「同行并列」结构。
 describe('FormRequestSection C0 选项行塔陷修复（label/说明同纵向容器）', () => {
   function mountSection(request: Record<string, unknown>) {
+    // 文案语言随测试环境 navigator.language（happy-dom 默认 en-US），断言中文键须显式钉 zh-CN
+    i18n.global.locale.value = 'zh-CN'
     return mount(FormRequestSection, {
       global: { plugins: [i18n] },
       props: { request } as never,
+      attachTo: document.body,
     })
   }
 
@@ -222,7 +226,7 @@ describe('FormRequestSection C0 选项行塔陷修复（label/说明同纵向容
     wrapper.unmount()
   })
 
-  it('Other 输入框与选项文本列左缘对齐（px-2.5 + 指示器占位 + gap，替代 px-0.5 错位）', async () => {
+  it('Other 选中后输入框在该卡内部展开（col-span-2 卡内形态）并自动聚焦', async () => {
     const wrapper = mountSection({
       form: true,
       formQuestions: [
@@ -233,10 +237,208 @@ describe('FormRequestSection C0 选项行塔陷修复（label/说明同纵向容
     await flushPromises()
     const otherInput = wrapper.find('[data-testid="form-sheet-other-input"]')
     expect(otherInput.exists()).toBe(true)
-    const wrap = otherInput.element.parentElement as HTMLElement
-    // 与选项卡同款外距（px-2.5）+ 指示器同宽占位（size-4）——文本列左缘对齐
-    expect(wrap.className).toContain('px-2.5')
-    expect(wrap.children[0]!.className).toContain('size-4')
+    // 卡内展开形态：输入框父元素 = Other 选项卡（占满第二行 col-span-2，与选项列同缘）
+    const card = wrapper.find('[data-testid="form-sheet-option-__other__"]').element
+    expect(otherInput.element.parentElement).toBe(card)
+    expect(otherInput.element.className).toContain('col-span-2')
+    // 选中后自动聚焦（桌面 ChoiceQuestion 同形态）
+    expect(document.activeElement).toBe(otherInput.element)
+    wrapper.unmount()
+  })
+})
+
+// ── FormRequestSection C1 一题一屏 stepper（重设计形态锁定）─────────────────
+//
+// 语义对齐桌面 FormOverlay：states 壳持编辑态 + activeIdx 导航；呈现按
+// mobile-redesign-demo §1 方案侧（分段进度条 + kicker + 题型标签 + 底部常驻操作条）。
+describe('FormRequestSection 一题一屏 stepper（C1 重设计）', () => {
+  const multiQuestionRequest = {
+    form: true,
+    formQuestions: [
+      { type: 'choice', header: 'db', question: '用哪个数据库？', options: [{ label: 'pg' }, { label: 'mysql' }] },
+      { type: 'choice', header: 'feat', question: '要哪些功能？', multi: true, options: [{ label: 'cache' }, { label: 'auth' }] },
+      { type: 'text', header: 'note', question: '补充说明？' },
+    ],
+  }
+
+  function mountSection(request: Record<string, unknown>, props: Record<string, unknown> = {}) {
+    // 文案语言随测试环境 navigator.language（happy-dom 默认 en-US），断言中文键须显式钉 zh-CN
+    i18n.global.locale.value = 'zh-CN'
+    return mount(FormRequestSection, {
+      global: { plugins: [i18n] },
+      props: { request, ...props } as never,
+      attachTo: document.body,
+    })
+  }
+
+  function kicker(wrapper: ReturnType<typeof mount>): string {
+    return (wrapper.find('[data-testid="form-sheet-kicker"]').element as HTMLElement).textContent ?? ''
+  }
+
+  function typeLabel(wrapper: ReturnType<typeof mount>): string {
+    return (wrapper.find('[data-testid="form-sheet-question-type"]').element as HTMLElement).textContent ?? ''
+  }
+
+  it('一次只渲染一道题：进度条段数 = 题数；kicker 问题 n / N + 题型标签随导航更新', () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    // 分段进度条（段数 = 题数；当前段 on 实心 accent）
+    expect(wrapper.findAll('[data-testid="form-sheet-progress-seg-0"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-3"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-0"]').classes()).toContain('bg-accent')
+    // kicker + 题型标签
+    expect(kicker(wrapper)).toContain('问题 1 / 3')
+    expect(typeLabel(wrapper)).toBe('单选')
+    // 只渲染首题
+    expect(wrapper.find('[data-testid="form-sheet-question-0"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="form-sheet-question-1"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="form-sheet-question-text"]').element as HTMLElement).textContent).toBe('用哪个数据库？')
+    wrapper.unmount()
+  })
+
+  it('单选点选普通选项即自动前进下一题（无人工延迟；题型标签随题切换）', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    ;(wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).click()
+    await nextTick()
+    // 无人工延迟：点选后立即前进到第二题（多选）
+    expect(wrapper.find('[data-testid="form-sheet-question-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="form-sheet-question-0"]').exists()).toBe(false)
+    expect(kicker(wrapper)).toContain('问题 2 / 3')
+    expect(typeLabel(wrapper)).toBe('多选')
+    // 已答段 done / 当前段 on
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-0"]').classes()).not.toContain('bg-accent')
+    expect(wrapper.find('[data-testid="form-sheet-progress-seg-1"]').classes()).toContain('bg-accent')
+    wrapper.unmount()
+  })
+
+  it('上一题/下一题导航；往返后答案保留（多问编辑态不丢）', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    // q0 单选：点选自动前进
+    ;(wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).click()
+    await nextTick()
+    // q1 多选：点选不前进，手动下一题
+    ;(wrapper.find('[data-testid="form-sheet-option-cache"]').element as HTMLElement).click()
+    await nextTick()
+    expect(wrapper.find('[data-testid="form-sheet-question-1"]').exists()).toBe(true)
+    ;(wrapper.find('[data-testid="form-sheet-next"]').element as HTMLElement).click()
+    await nextTick()
+    // q2 文本题
+    expect(kicker(wrapper)).toContain('问题 3 / 3')
+    expect(typeLabel(wrapper)).toBe('文本')
+    expect(wrapper.find('[data-testid="form-sheet-text-input-2"]').exists()).toBe(true)
+    // 往返：上一题回 q1，多选答案保留；再回 q0，单选答案保留
+    ;(wrapper.find('[data-testid="form-sheet-prev"]').element as HTMLElement).click()
+    await nextTick()
+    expect((wrapper.find('[data-testid="form-sheet-option-cache"]').element as HTMLElement).getAttribute('aria-checked')).toBe('true')
+    ;(wrapper.find('[data-testid="form-sheet-prev"]').element as HTMLElement).click()
+    await nextTick()
+    expect((wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).getAttribute('aria-checked')).toBe('true')
+    // 首题无上一题钮
+    expect(wrapper.find('[data-testid="form-sheet-prev"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('未答满主按钮禁用并显示「还有 n 题未答」caption；答满切换「全部已答」', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    const status = (): string => (wrapper.find('[data-testid="form-sheet-answer-status"]').element as HTMLElement).textContent ?? ''
+    expect(status()).toContain('3 题未答')
+    // q0 单选点选自动前进 → q1 多选选一项 → 下一题 → q2 文本（未答）
+    ;(wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).click()
+    await nextTick()
+    expect(status()).toContain('2 题未答')
+    ;(wrapper.find('[data-testid="form-sheet-option-cache"]').element as HTMLElement).click()
+    await nextTick()
+    ;(wrapper.find('[data-testid="form-sheet-next"]').element as HTMLElement).click()
+    await nextTick()
+    expect(status()).toContain('1 题未答')
+    // 末题主按钮 = 提交回答，未答满禁用；填入文本后启用 + caption 翻转
+    const submit = wrapper.find('[data-testid="form-sheet-form-submit"]')
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true)
+    const ta = wrapper.find('[data-testid="form-sheet-text-input-2"]')
+    ;(ta.element as HTMLTextAreaElement).value = '补充内容'
+    ;(ta.element as HTMLTextAreaElement).dispatchEvent(new Event('input'))
+    await nextTick()
+    expect((wrapper.find('[data-testid="form-sheet-form-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(status()).toContain('全部已答')
+    wrapper.unmount()
+  })
+
+  it('Other 选中不自动前进；Other 文本在导航往返后保留', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    ;(wrapper.find('[data-testid="form-sheet-option-__other__"]').element as HTMLElement).click()
+    await nextTick()
+    // 选 Other 不前进（用户要输入文本）
+    expect(wrapper.find('[data-testid="form-sheet-question-0"]').exists()).toBe(true)
+    const input = wrapper.find('[data-testid="form-sheet-other-input"]')
+    ;(input.element as HTMLInputElement).value = '自选的 TiDB'
+    ;(input.element as HTMLInputElement).dispatchEvent(new Event('input'))
+    await nextTick()
+    // Other 选中 + 有文本 = 已答，下一题可前进；往返后 Other 文本保留且输入框仍在卡内展开
+    ;(wrapper.find('[data-testid="form-sheet-next"]').element as HTMLElement).click()
+    await nextTick()
+    expect(wrapper.find('[data-testid="form-sheet-question-1"]').exists()).toBe(true)
+    ;(wrapper.find('[data-testid="form-sheet-prev"]').element as HTMLElement).click()
+    await nextTick()
+    const inputAgain = wrapper.find('[data-testid="form-sheet-other-input"]')
+    expect(inputAgain.exists()).toBe(true)
+    expect((inputAgain.element as HTMLInputElement).value).toBe('自选的 TiDB')
+    wrapper.unmount()
+  })
+
+  it('选项卡 Enter / Space 切换（IME 组合输入中的 Enter 不触发）', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    const card = wrapper.find('[data-testid="form-sheet-option-pg"]')
+    // IME 组合中：Enter 是候选词确认，不切换
+    card.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }))
+    await nextTick()
+    expect(card.element.getAttribute('aria-checked')).toBe('false')
+    // 组合结束后 Enter 切换 → 单选自动前进
+    card.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="form-sheet-question-1"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('Tab 在问题间循环导航（多问时；题型标签跟随）', async () => {
+    const wrapper = mountSection(multiQuestionRequest)
+    // Vue invoker 防重放守卫（runtime-dom createInvoker）：事件 _vts（Date.now 毫秒）≤
+    // 注册时刻 attached 时静默丢弃。mount 与 dispatch 同步相邻（同毫秒概率高）会让
+    // invoker 被跳过，与浏览器真实时序（注册与派发必跨毫秒）不符——预置 _vts（当前
+    // 毫秒 + 1，必大于注册时刻）确定性绕开毫秒撞车。
+    const mkTabEvent = (): KeyboardEvent => {
+      const e = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }) as KeyboardEvent & { _vts?: number }
+      e._vts = Date.now() + 1
+      return e
+    }
+    wrapper.find('[data-testid="form-sheet-option-pg"]').element.dispatchEvent(mkTabEvent())
+    await flushPromises()
+    expect(kicker(wrapper)).toContain('问题 2 / 3')
+    // 末题前先到末题：Tab 循环到第 3 题（文本），再 Tab 循环回首题（同样预置 _vts）
+    ;(wrapper.find('[data-testid="form-sheet-option-cache"]').element as HTMLElement).dispatchEvent(mkTabEvent())
+    await flushPromises()
+    expect(kicker(wrapper)).toContain('问题 3 / 3')
+    ;(wrapper.find('[data-testid="form-sheet-text-input-2"]').element as HTMLElement).dispatchEvent(mkTabEvent())
+    await flushPromises()
+    expect(kicker(wrapper)).toContain('问题 1 / 3')
+    wrapper.unmount()
+  })
+
+  it('单问表单：无进度条；kicker 问题 1 / 1 + 题型标签；无上一题/下一题（直接呈现题目 + 提交钮）；新请求归位首题', async () => {
+    const wrapper = mountSection({
+      form: true,
+      formQuestions: [{ type: 'choice', header: 'db', question: '用哪个数据库？', options: [{ label: 'pg' }] }],
+    })
+    // 进度条仅多问渲染（单问无导航语义）；kicker 恒渲染（题型标签单问仍有效）
+    expect(wrapper.find('[data-testid="form-sheet-progress"]').exists()).toBe(false)
+    expect(kicker(wrapper)).toContain('问题 1 / 1')
+    expect(wrapper.find('[data-testid="form-sheet-next"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="form-sheet-form-submit"]').exists()).toBe(true)
+    // 新请求（requestId 变化）→ 回到首题（单问 → 多问切换后 activeIdx 归零）
+    await wrapper.setProps({ request: multiQuestionRequest } as never)
+    await nextTick()
+    expect(kicker(wrapper)).toContain('问题 1 / 3')
+    expect(wrapper.find('[data-testid="form-sheet-progress"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })
