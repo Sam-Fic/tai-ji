@@ -94,8 +94,8 @@ function makeView(id: string): IManagedSessionView {
 interface PublisherHarness {
   publisher: SessionSummaryPublisher
   frames: ServerMessage[]
-  summaryFrames(): Array<Extract<ServerMessage, { type: 'session.summary' }>>
-  removedFrames(): Array<Extract<ServerMessage, { type: 'session.removed' }>>
+  summaryFrames(): Array<ServerMessage<'session.summary'>>
+  removedFrames(): Array<ServerMessage<'session.removed'>>
   /** 注册表视图面（registry markSessionActive 直改 view.lastActiveAt → 投影读同值）。 */
   views: Map<string, IManagedSessionView>
   /** 列表 status 面（用例直接改写模拟终态翻转）。 */
@@ -129,8 +129,8 @@ function makePublisherHarness(): PublisherHarness {
   return {
     publisher,
     frames,
-    summaryFrames: () => frames.filter((m): m is Extract<ServerMessage, { type: 'session.summary' }> => m.type === 'session.summary'),
-    removedFrames: () => frames.filter((m): m is Extract<ServerMessage, { type: 'session.removed' }> => m.type === 'session.removed'),
+    summaryFrames: () => frames.filter((m): m is ServerMessage<'session.summary'> => m.type === 'session.summary'),
+    removedFrames: () => frames.filter((m): m is ServerMessage<'session.removed'> => m.type === 'session.removed'),
     views,
     status,
     seed(sid: string, statusValue?: SessionStatus) {
@@ -316,7 +316,7 @@ describe('SessionSummaryPublisher：diff / 无变化不发 / removed / archivesM
       nextPushId: () => `push-${harness.frames.length}`,
     })
     publisher.notifyArchivesMeta('archive')
-    const meta = harness.frames.find((m): m is Extract<ServerMessage, { type: 'config.archivesMeta' }> => m.type === 'config.archivesMeta')
+    const meta = harness.frames.find((m): m is ServerMessage<'config.archivesMeta'> => m.type === 'config.archivesMeta')
     expect(meta?.payload).toEqual({ archiveCount: 5 })
     expect(harness.summaryFrames()).toHaveLength(0)
     // 压缩结束边沿再发一次（staging/archived 两态同计 → 值不变仍发，信号帧语义）
@@ -354,7 +354,7 @@ describe('SessionSummaryPublisher：diff / 无变化不发 / removed / archivesM
       nextPushId: () => 'push-1',
     })
     publisher.notifySessionChanged('cold', 'terminal')
-    const frame = frames.find((m): m is Extract<ServerMessage, { type: 'session.summary' }> => m.type === 'session.summary')
+    const frame = frames.find((m): m is ServerMessage<'session.summary'> => m.type === 'session.summary')
     expect(frame?.payload.session.status).toBe('stopped')
     // 查无条目（延迟落盘窗口）：静默跳过零帧
     publisher.notifySessionChanged('unknown', 'terminal')

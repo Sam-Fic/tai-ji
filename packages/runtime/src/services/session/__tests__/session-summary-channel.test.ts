@@ -47,7 +47,7 @@ const fakeGitReader: IGitInfoReader = {
 
 describe('buildSessionSummary 扩展投影（G1/G4/M2）', () => {
   it('occupancy 非生成中 + outcome 终态 → 如实报 done/error/stopped（旧投影恒 idle 的缺口修复）', () => {
-    const view = { ...makeView('s1'), occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false } }
+    const view = { ...makeView('s1'), occupancy: { turn: 'idle' as const, compacting: false, bash: false, handingOff: false } }
     const s = buildSessionSummary(view, fakeGitReader, { outcome: 'done' })
     expect(s.status).toBe('done')
     const s2 = buildSessionSummary(view, fakeGitReader, { outcome: 'stopped' })
@@ -55,12 +55,12 @@ describe('buildSessionSummary 扩展投影（G1/G4/M2）', () => {
   })
 
   it('occupancy generating → active（终态不覆盖生成中事实）', () => {
-    const view = { ...makeView('s1'), occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } }
+    const view = { ...makeView('s1'), occupancy: { turn: 'generating' as const, compacting: false, bash: false, handingOff: false } }
     expect(buildSessionSummary(view, fakeGitReader, { outcome: 'done' }).status).toBe('active')
   })
 
   it('exited=true（非生成中）→ dead（M2）；exited=false 回 outcome 投影', () => {
-    const view = { ...makeView('s1'), occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false } }
+    const view = { ...makeView('s1'), occupancy: { turn: 'idle' as const, compacting: false, bash: false, handingOff: false } }
     expect(buildSessionSummary(view, fakeGitReader, { outcome: 'stopped', exited: true }).status).toBe('dead')
     expect(buildSessionSummary(view, fakeGitReader, { outcome: 'stopped', exited: false }).status).toBe('stopped')
   })
@@ -123,7 +123,7 @@ describe('writeColdSessionStopped（收割/reattach-skip 终态编排）', () =>
     const calls: string[] = []
     const deps = {
       findScannedSession: (sid: string) => ({ filePath: (overrides.filePath as string | undefined) ?? `/tmp/${sid}.jsonl` }),
-      extractSessionOutcome: () => overrides.existing ?? null,
+      extractSessionOutcome: () => (overrides.existing as 'done' | 'error' | 'stopped' | null | undefined) ?? null,
       persistSessionEnd: (filePath: string, outcome: string, reason?: string) => { calls.push(`persist:${filePath}:${outcome}:${reason ?? '-'}`) },
       notifySessionChanged: (sessionId: string) => { calls.push(`notify:${sessionId}`) },
       warn: (message: string) => { calls.push(`warn:${message}`) },
