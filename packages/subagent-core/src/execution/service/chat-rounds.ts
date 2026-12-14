@@ -11,12 +11,12 @@
 // 资格引擎轴 gate（engineSupportsConversation——[modeless 波1] SP-5 记录级升级门
 // canUpgradeToConversation 消亡后的唯一资格判据）+ Continuation 生命周期显式接口（清理/清队/在途回合
 // 查询）。run 域执行入口（execute/executeAndAwait/executeViaEngine）、终态收尾
-//（settleOneShotOutcome）与 pool/worktree 资源装配留 run-orchestration。
+//（settleOneShotRound）与 pool/worktree 资源装配留 run-orchestration。
 //
 // [G2 / R1 打样模式 3] 与 run-orchestration 零互调零 import：跨文件协作经壳 deps
 // 回调编排（workflow-dispatch.ts 同款形态）——
 //   - 本聚合 → RunOrchestration：taskSpecWithModel / outcomeToAgentResult /
-//     settleOneShotOutcome / writeBindingForRecord / effectiveMaxConcurrentFor /
+//     settleOneShotRound / writeBindingForRecord / effectiveMaxConcurrentFor /
 //     resolveChatEnginePort（壳装配闭包指 runOrchestration 实例方法）；
 //   - RunOrchestration → 本聚合：startFirstChatRound（executeViaEngine 的派发调用
 //    点，经其 deps 回调；[modeless 波1] 四象限归并后唯一派发路径）。
@@ -55,7 +55,7 @@ import type { ChatDeliveryQueue } from "./chat-delivery-queue.ts";
 // [subagent-message-steer] best-effort 留痕（steer 协议错误吞错降级）。
 import { bestEffort } from "../assembly/best-effort.ts";
 import { updateFromEvent } from "../persistence/execution-record.ts";
-import { doFinalizeRoundToIdle, type SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
+import { settleRoundToIdle, type SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
 // [W1/R1 方案 A] 锚派生单点（reopenRecord 闭包分派）+ zcode 新锚 binding 补写原语
 //（D1b 边界③根治——回填点补写对齐 pi 链 writeBindingForRecord）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
@@ -121,7 +121,7 @@ const REPLAY_DELIVERY_RECORD_SCAN_LIMIT = 500;
  * - R3 聚合显式接口（finalizeFailed/finalizeAborted/archiveRecord）：意愿动作收尾
  *   的跨聚合协作（壳装配指 RecordLifecycle 实例方法）。
  * - RunOrchestration 协作回调（taskSpecWithModel/outcomeToAgentResult/
- *   settleOneShotOutcome/writeBindingForRecord/effectiveMaxConcurrentFor/
+ *   settleOneShotRound/writeBindingForRecord/effectiveMaxConcurrentFor/
  *   resolveChatEnginePort）：与 run 域编排共享的编排原语，经壳编排指
  *   runOrchestration 实例方法（G2「经壳编排」形态，workflow-dispatch 同款）。
  */
@@ -176,7 +176,7 @@ export interface ChatRoundsDeps {
   /** [RunOrchestration 协作回调] one-shot 回合结束收尾（成功/失败 settle + abort cancel
    *  语义 + D7 workflow origin 分支）。[modeless 波1] 消费方只剩 workflow 域
    *  runAndFinalize（chat 域全 record 改经 Continuation 回合结束记录）。 */
-  readonly settleOneShotOutcome: (
+  readonly settleOneShotRound: (
     record: RecordExecutionState,
     result: AgentResult,
     aborted: boolean,
@@ -283,10 +283,10 @@ export class ChatRounds {
    *   - 不终态化 acquire-abort（打断 ≠ cancel——record 保持 running）；
    *   - 回合末通知归属 Continuation 双闸（成功 gate→route / 失败独立载荷过门），
    *     主干尾部回注跳过（防双 route）。
-   * [modeless 波1] continuation 必填化：one-shot 主干分支（settleOneShotOutcome 终态
+   * [modeless 波1] continuation 必填化：one-shot 主干分支（settleOneShotRound 终态
    * 收尾 + 尾部回注）随四象限归并消亡——全 record 的回合都是 Continuation 回合
    * （万物可续：回合结束 markRoundIdle 留守、失败 MF-6 落 idle 可恢复）。one-shot 语义
-   * 终态收尾只剩 workflow 域（runAndFinalize → settleOneShotOutcome D7 分支）。
+   * 终态收尾只剩 workflow 域（runAndFinalize → settleOneShotRound D7 分支）。
    */
   kickOffChatRound(
     record: RecordExecutionState,
@@ -508,7 +508,7 @@ export class ChatRounds {
   //   - backfillChatAnchor（idle 帧锚点回填）→ sessionFile 回填改由 run 应答
   //     outcome.sessionFile 承载（+ writeBindingForRecord 落盘，UF-1）。
   //   - onChatRoundFailed（failed 相位分诊）→ Continuation.onRunSettled 失败分支
-  //     统一收尾（doFinalizeRoundToIdle outcome=failed + 失败通知，D7）。
+  //     统一收尾（settleRoundToIdle outcome=failed + 失败通知，D7）。
   //   - settleChatRoundFromResponse（首回合成功 settle 载体）→ 语义按 D7 迁移清单并入
   //     Continuation.settleRoundSuccess（round+1 / result=content / 门→route；
   //     closeAfterRound 消费随 v13.1 D1 整体退役、base 推进退役不迁移）。
@@ -543,13 +543,13 @@ export class ChatRounds {
    *     （conversation-continuation settleRoundSuccess）与失败分支
    *     （settleRoundFailed——run reject / 派发主干同步段 throw 同经 onRoundRejected）都经 finalizeRoundOutcome 回调
    *     （continuationFor 装配的单挂点）→ ChatRounds.finalizeRoundToIdle →
-   *     doFinalizeRoundToIdle → store.markRoundIdle（finalize-record.ts :277）；
+   *     settleRoundToIdle → store.markRoundIdle（finalize-record.ts :277）；
    *     cancel 抢先回合（status 检查 / 回合身份迟到检查拦截）与排队窗放弃（onAbandoned）
    *     不经 markRoundIdle——其窗口实例由 abortContinuationRound /
    *     onRecordFinalizedCleanup 两个打断/终态汇聚点补释（见各自接线处）。
    *   ② record-lifecycle.ts :566 finalizeFailed（record 创建期失败的失败回合直写）：
    *     发生在首回合派发（kickOffChatRound）之前，回合窗口实例尚未创建，无需释放接线。
-   *   ③ run-orchestration.ts :745/:748 settleOneShotOutcome：workflow 域专属（消费方
+   *   ③ run-orchestration.ts :745/:748 settleOneShotRound：workflow 域专属（消费方
    *     只剩 workflow 域 runAndFinalize），窗口收尾归 U2 的 finalizeRun 接线管辖。
    * 故 chat 域回合 idle 释放接线点 = finalizeRoundToIdle（①）。
    */
@@ -867,11 +867,11 @@ export class ChatRounds {
   }
 
   /**
-   * 对话模式回合完成收尾：委托 doFinalizeRoundToIdle（record 进 idle，保留内存 + worktree）。
+   * 对话模式回合完成收尾：委托 settleRoundToIdle（record 进 idle，保留内存 + worktree）。
    * 与 finalizeRecord 对称的委托方法，deps 同源注入。[H1 U2 / D7] 入参改回合结束 outcome
    * 判别联合（成功 = content / 失败 = reason——result 写入规则归 finalize-record 单点）。
    * Continuation 回合末分流（success/failed 两分支）消费；one-shot SP-5 共享点已
-   * [U2b] 改直连 store.markRoundIdle（settleOneShotOutcome 成功分支，不再经本方法）。
+   * [U2b] 改直连 store.markRoundIdle（settleOneShotRound 成功分支，不再经本方法）。
    *
    * [U3 pi-workflow-run-resource-model] 回合 idle 收尾追加窗口实例释放（设计 §3.3 决策
    * 2「回合 idle 即释放」+ 决策 1 按载体回收；接线点选取依据 = resolveRoundEnginePort
@@ -903,7 +903,7 @@ export class ChatRounds {
     const roundFinalPi = this.deps.waitForPiReady(
       `round final to idle (record=${record.id}, outcome=${outcome.kind})`,
     );
-    await doFinalizeRoundToIdle(
+    await settleRoundToIdle(
       {
         worktreeManager: this.deps.getWorktreeManager(),
         store: this.deps.getStore(),

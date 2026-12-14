@@ -5,7 +5,7 @@
 // 锁四面（验落定款 c：settle 链改调 transition 后直写通道删除）：
 // 1. settleWorkflowRecord 收尾单点：CAS 通过 → exec.finalizeRecord 调用（closedReason
 //    透传）；CAS 拒绝（竞态抢先收尾）→ 静默跳过（现状检查语义）。
-// 2. settleOneShotOutcome（RunOrchestration）workflow origin 分支：成功/aborted →
+// 2. settleOneShotRound（RunOrchestration）workflow origin 分支：成功/aborted →
 //    record 终态化（idle + closedReason gc/cancelled）经收尾单点。
 // 3. finalizeFailed / finalizeAborted（RecordLifecycle）workflow origin 分支：失败/
 //    取消 → 同一收尾单点（静默吞失败路径的间接接入面）。
@@ -127,9 +127,9 @@ describe("settleWorkflowRecord（D7 例外族收尾单点）", () => {
   });
 });
 
-// ── 2. settleOneShotOutcome（RunOrchestration workflow origin 分支） ──
+// ── 2. settleOneShotRound（RunOrchestration workflow origin 分支） ──
 
-describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
+describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -146,7 +146,7 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-1");
 
-    await orchestration.settleOneShotOutcome(record, successResult, false);
+    await orchestration.settleOneShotRound(record, successResult, false);
 
     expect(record.status).toBe("idle");
     expect(record.closedReason).toBe("gc");
@@ -157,7 +157,7 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-2");
 
-    await orchestration.settleOneShotOutcome(record, successResult, true);
+    await orchestration.settleOneShotRound(record, successResult, true);
 
     expect(record.status).toBe("idle");
     expect(record.closedReason).toBe("cancelled");
@@ -169,7 +169,7 @@ describe("settleOneShotOutcome 经收尾单点（workflow origin）", () => {
     const record = makeWorkflowRecord("sa-so-3");
     const failedResult: AgentResult = { ...successResult, success: false, error: "boom" };
 
-    await orchestration.settleOneShotOutcome(record, failedResult, false);
+    await orchestration.settleOneShotRound(record, failedResult, false);
 
     expect(record.status).toBe("idle");
     expect(record.closedReason).toBe("gc");
@@ -252,7 +252,7 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
   it("run-orchestration.ts 无 workflow origin 直写对（trySettleLegacyClosed + finalizeRecord 内联）", () => {
     const source = readService("run-orchestration.ts");
     expect(source).not.toContain("trySettleLegacyClosed(record");
-    // settleOneShotOutcome 改调收尾单点
+    // settleOneShotRound 改调收尾单点
     expect(source).toContain("settleWorkflowRecord(record, result, aborted ? \"cancelled\" : \"gc\"");
   });
 
@@ -1019,7 +1019,7 @@ function makeOrchestration(result: AgentResult) {
     finalizeRecord: vi.fn(async () => {}),
     // runCtx 构造消费（sessionRootId 缺省不入 wire）
     getSessionRootId: vi.fn(() => null),
-    // origin=tool 的 settleOneShotOutcome 簿记（record.status=running 时走 markRoundIdle）
+    // origin=tool 的 settleOneShotRound 簿记（record.status=running 时走 markRoundIdle）
     getStore: vi.fn(() => ({ markRoundIdle: vi.fn(), markSettled: vi.fn() })),
     // [subagent-observability §3.3.7② one-shot 通道放行（u4 并行接线）] 回合应答通知经
     // getNotifyHost().notifyComplete——本文件断言面是窗口收尾配对，替身 no-op 即可。

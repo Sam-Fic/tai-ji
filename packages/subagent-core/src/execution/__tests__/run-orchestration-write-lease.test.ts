@@ -4,13 +4,13 @@
 // 封住）+ one-shot 成功分支 markRoundIdle 接线（SP-5 与 chat 回合末共享回合结束语义）的
 // 单元级断言：
 //   1. one-shot pi 回合（kickOffChatRound 回填点）：run 应答 sessionFile 回填后
-//      `.alive` 存在且 pid=本进程；回合结束（settleOneShotOutcome SP-5 → markRoundIdle）
+//      `.alive` 存在且 pid=本进程；回合结束（settleOneShotRound SP-5 → markRoundIdle）
 //      后 marker 跨回合保留（D3a/B5）；
 //   2. 非 pi 引擎死亡（run reject → Continuation 失败分支收尾 settleRoundFailed：
 //      idle 可恢复 + 失败通知，无监督器 adopt 接管；旧 adopt 形态回填点
 //      finalizeEngineOutcome 已删——adopt 链随 one-shot engine-run 编排退役；
 //      [subagent-observability u3] adoptEngineDeath 写点已随之退役删除）；
-//   3. settleOneShotOutcome 直驱：markRoundIdle 簿记（idle 翻边 / round+1 /
+//   3. settleOneShotRound 直驱：markRoundIdle 簿记（idle 翻边 / round+1 /
 //      result / closedReason 清除）+ `.alive` 不删 + pending:unregister 发射点②
 //      store 簿记⑧单点发射（恰好一次）；
 //   4. workflow 域（executeAndAwait → runAndFinalize → outcomeToAgentResult 主回填
@@ -44,7 +44,7 @@ import type { AgentResult, RecordExecutionState } from "../domain/record-model.t
 interface ServiceInternals {
   store: RecordStore;
   runOrchestration: {
-    settleOneShotOutcome: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
+    settleOneShotRound: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
     finalizeEngineOutcome: (record: RecordExecutionState, outcome: AgentOutcome) => Promise<boolean>;
   };
 }
@@ -188,7 +188,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
 });
 
 
-describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线（U2b/C3）", () => {
+describe("settleOneShotRound SP-5 成功分支 → store.markRoundIdle 接线（U2b/C3）", () => {
   it("markRoundIdle 簿记 + `.alive` 不删（D3a 跨回合保留）+ pending:unregister 发射点② store 簿记⑧单点发射恰好一次", async () => {
     const h = makeService();
     try {
@@ -210,7 +210,7 @@ describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线�
       // 在途回合的写权声明（模拟本回合回填点已 acquire 的形态）
       h.store.acquireWriteLease(sessionFile, record.id);
 
-      await h.runOrchestration.settleOneShotOutcome(
+      await h.runOrchestration.settleOneShotRound(
         record,
         { text: "round done", turns: 1, durationMs: 100, success: true, sessionId: record.id, toolCalls: [] },
         false,
@@ -222,7 +222,7 @@ describe("settleOneShotOutcome SP-5 成功分支 → store.markRoundIdle 接线�
       expect(record.closedReason).toBeUndefined();
       expect(record.round).toBe(2);
       expect(record.result).toBe("round done");
-      // 簿记⑦：`.alive` 保留（旧 doFinalizeRoundToIdle 删点随收敛移除——B5/D3a）
+      // 簿记⑦：`.alive` 保留（旧 settleRoundToIdle 删点随收敛移除——B5/D3a）
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
       // 簿记⑧单点：注销发射点②已收尾 store 簿记⑧（SubagentService 构造点经
       // setPendingUnregister 注入 notifyHost.emitPendingUnregister），本用例期间

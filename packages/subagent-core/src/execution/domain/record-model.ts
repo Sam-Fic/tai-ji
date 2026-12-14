@@ -206,13 +206,13 @@ export interface AgentResult { // oe-exempt:20260930:framework:领域值对象�
   failureKind?: AgentFailureKind;
   /**
    * [subagent-observability §3.3.8/§3.3.3] 失败分类（AgentOutcome.failure 透传——
-   * 收尾边沿一次产出）。settleOneShotOutcome 消费：随回合落定 rec.lastRound.failure
+   * 收尾边沿一次产出）。settleOneShotRound 消费：随回合落定 rec.lastRound.failure
    * 落盘，list/通知消费方读事实分类；缺省 = 未分类（旧格式 / 合成结果放行）。
    */
   failure?: FailureCause;
   /**
    * [subagent-observability §3.3.3] 回合结束停因引擎原值（AgentOutcome.engineStopReason
-   * 透传）。settleOneShotOutcome 消费：「正常收尾」派生判据（stop 且无失败分类 =
+   * 透传）。settleOneShotRound 消费：「正常收尾」派生判据（stop 且无失败分类 =
    * completed）的事实输入；缺省 = 事实缺席，宿主回落派生展示词。
    */
   engineStopReason?: EngineStopReason;
@@ -221,20 +221,20 @@ export interface AgentResult { // oe-exempt:20260930:framework:领域值对象�
   retryAttempts?: number;
   /**
    * [subagent-observability §3.3.1/§3.3.3] 本回合被接管收尾的标注（AgentOutcome.promptDisposition
-   * 透传；handled = 本条 prompt 未启动任何 run）。settleOneShotOutcome 消费：随回合落定
+   * 透传；handled = 本条 prompt 未启动任何 run）。settleOneShotRound 消费：随回合落定
    * rec.lastRound.promptDisposition 落盘——被接管回合结清走 no_result、通知走接管分支；
    * 缺省 = 无接管事实。
    */
   promptDisposition?: "started" | "queued" | "handled";
   /**
    * [subagent-observability §3.3.2/§3.3.10] 观察性事实数组（AgentOutcome.observations
-   * 透传——引擎产出侧摘要，不改写 failure）。settleOneShotOutcome 消费：随回合落定
+   * 透传——引擎产出侧摘要，不改写 failure）。settleOneShotRound 消费：随回合落定
    * rec.lastRound.observations 落盘；缺省 = 无观察项。
    */
   observations?: string[];
   /**
    * [§3.3.6 evidence 取证指针] 引擎子进程 stderr tee 文件绝对路径（AgentOutcome.stderrTeePath
-   * 透传，失败回合诊断引用；settleOneShotOutcome 消费：随回合落定 rec.lastRound.stderrTeePath
+   * 透传，失败回合诊断引用；settleOneShotRound 消费：随回合落定 rec.lastRound.stderrTeePath
    * 落盘 → list evidence 装配）。仅诊断引用——文件受引擎侧轮转与过期清理管辖，
    * 读侧不假设其永存；缺省 = 成功回合 / 引擎未上报。
    */

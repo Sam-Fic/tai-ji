@@ -181,7 +181,7 @@ interface RecordIdentityFields {
 export interface ReconstructedRecord extends RecordIdentityFields {
   /**
    * 对话回合计数（非 identity entry 字段，reconstructFromFile 不填）。
-   * V2 idle record 的 round 只在内存维护（doFinalizeRoundToIdle 递增），磁盘重建不恢复。
+   * V2 idle record 的 round 只在内存维护（settleRoundToIdle 递增），磁盘重建不恢复。
    */
   round?: number;
   sessionFile: string;

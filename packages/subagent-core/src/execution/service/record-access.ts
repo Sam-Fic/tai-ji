@@ -65,7 +65,7 @@ const logger = getLogger("subagents");
  *  解析，如 zcode 的 defaultModelSelection）——pi 路径（resolveIdentity 三层解析）
  *  恒有值；引擎路径（resolveIdentityForEngine）在显式 model 缺席且引擎未裁决出
  *  canonical ref 时为 undefined。消费点：ctxModel 透传（RunContext.ctxModel 本就
- *  可选）、record.model 盖章（createRecordForMode 条件留空）。 */
+ *  可选）、record.model 盖章（createRegisteredRecord 条件留空）。 */
 export interface ResolvedIdentity {
   agent: string;
   agentConfig: AgentConfig | undefined;
@@ -279,7 +279,7 @@ export class RecordAccess {
    *  [W0 / D1] stepIndex（可选）：origin="workflow" 时在 run 内的步骤索引（pump
    *  dispatch 的 callId 单源），run 视图按 (parentRunId, stepIndex) 关联 record；
    *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。 */
-  createRecordForMode(
+  createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,

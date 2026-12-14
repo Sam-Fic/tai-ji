@@ -190,7 +190,7 @@ function makeHost(record: RecordExecutionState, overrides: Partial<HostCalls> = 
     finalizeRoundOutcome: async (rec, outcome) => {
       calls.order.push(`finalize:${outcome.kind}`);
       calls.finalized.push({ recordId: rec.id, outcome });
-      // 模拟真实 doFinalizeRoundToIdle 的 round+1（dedup key 断言依赖）。
+      // 模拟真实 settleRoundToIdle 的 round+1（dedup key 断言依赖）。
       // 刻意不清 closedReason（真实实现清）——notifyGate 门用例需要构造
       // 「running record + closedReason 残留」的门语义形态（真实链路该形态
       // 由 finalize 清除前的窗口构成，门是防御性第二闸）。
@@ -576,7 +576,7 @@ describe("ConversationContinuation — [S1 P1] cancel 废弃回合身份 + 迟�
 });
 
 describe("ConversationContinuation — 回合末分流（D7）与通知侧", () => {
-  it("成功回合：doFinalizeRoundToIdle(success) → notifyGate 门 → route（route 晚于簿记——order 断言）", async () => {
+  it("成功回合：settleRoundToIdle(success) → notifyGate 门 → route（route 晚于簿记——order 断言）", async () => {
     const record = makeRecord({});
     const { host, calls } = makeHost(record);
     const cont = new ConversationContinuation(record, host);
@@ -1168,7 +1168,7 @@ describe("集成：[S1 P1] cancel 后续聊——被取消回合迟到 run 应�
   });
 });
 
-describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零变化回归（G3）", () => {
+describe("集成：one-shot（非 chatMode）settleOneShotRound 四分支零变化回归（G3）", () => {
   let agentDir: string;
   let service: SubagentService;
   let store: RecordStore;
@@ -1204,22 +1204,22 @@ describe("集成：one-shot（非 chatMode）settleOneShotOutcome 四分支零�
     result: { text: string; success: boolean; error?: string },
     aborted: boolean,
   ): Promise<void> {
-    // [R4 深绑改写] settleOneShotOutcome 本体已迁 RunOrchestration 聚合（顶部
+    // [R4 深绑改写] settleOneShotRound 本体已迁 RunOrchestration 聚合（顶部
     // D7 origin==="workflow" CAS 抢锁分支原样随迁）——bracket 调用改经聚合实例。
     await (
       service as unknown as {
         runOrchestration: {
-          settleOneShotOutcome: (
+          settleOneShotRound: (
             r: RecordExecutionState,
             result: { text: string; success: boolean; error?: string },
             aborted: boolean,
           ) => Promise<void>;
         };
       }
-    ).runOrchestration.settleOneShotOutcome(record, result as never, aborted);
+    ).runOrchestration.settleOneShotRound(record, result as never, aborted);
   }
 
-  it("分支①：成功（无挂起）→ doFinalizeRoundToIdle 落 idle（SP-5——成功回合不终态化；[two-state-convergence U4/D3] 翻边 idle）", async () => {
+  it("分支①：成功（无挂起）→ settleRoundToIdle 落 idle（SP-5——成功回合不终态化；[two-state-convergence U4/D3] 翻边 idle）", async () => {
     const record = makeOneShotRecord("sa-oneshot-ok");
     await settleOneShot(record, { text: "done text", success: true }, false);
     expect(record.status).toBe("idle");

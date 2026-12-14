@@ -693,7 +693,7 @@ export class RecordStore {
    * @param outcome 回合结束结果（kind 判别：success=content / failed=reason）
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
-   *         fail-fast，对齐 doFinalizeRoundToIdle A3 断言）。
+   *         fail-fast，对齐 settleRoundToIdle A3 断言）。
    */
   markRoundIdle(id: string, outcome: SubagentRoundSettlementOutcome): boolean {
     return markRoundIdleImpl(id, outcome, this.roundsCtx);

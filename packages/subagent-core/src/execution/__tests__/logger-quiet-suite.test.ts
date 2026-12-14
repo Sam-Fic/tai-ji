@@ -88,7 +88,7 @@ import {
   trySettleLegacyClosed,
   updateFromEvent,
 } from "../persistence/execution-record.ts";
-import { doFinalizeRecord, doFinalizeRoundToIdle } from "../persistence/finalize-record.ts";
+import { doFinalizeRecord, settleRoundToIdle } from "../persistence/finalize-record.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, type SubagentRecordEntryV2 } from "../persistence/record-entry.ts";
 import { createRecordEventStream } from "../persistence/record-events.ts";
@@ -567,7 +567,7 @@ afterEach(() => {
 // store.markFinalized / markCancelled——测试相应切换为真实 RecordStore 承载
 // （manifestDir 接线第 4 构造参数 → 终态 manifest writeSync 同步落盘，D8 v7）；
 // manifest 写失败路径走缺省降级（manifestStore 异步 + mock 注入 throw）。
-// [B5] doFinalizeRoundToIdle 簿记收敛 store.markRoundIdle：record 须先 register 进
+// [B5] settleRoundToIdle 簿记收敛 store.markRoundIdle：record 须先 register 进
 // store 内存（markRoundIdle 按 id 查内存），回合结束 `.alive` 保留（D3a 跨回合延续）。
 //
 // FinalizeDeps 其余 stub 注入（manifestStore 为真实实例,指向 tmpDir）。
@@ -1034,10 +1034,10 @@ describe("doFinalizeRecord — manifest status 透传 (M3 4 态)", () => {
 });
 
 // ============================================================
-// doFinalizeRoundToIdle — chatMode 回合完成进 idle（M2-A）
+// settleRoundToIdle — chatMode 回合完成进 idle（M2-A）
 // ============================================================
 
-describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
+describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
   let tmpDir: string;
   let manifestStore: ManifestStore;
 
@@ -1053,7 +1053,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
   /** 构造 FinalizeDeps + 真实 RecordStore（markRoundIdle 按 id 查内存——record 须先
    *  register；返回 store 供 register/断言用）。worktreeManager.cleanup / store.archive
    *  为 spy 以断言「不调」。 */
-  function makeDeps(): { deps: Parameters<typeof doFinalizeRoundToIdle>[0]; store: RecordStore } {
+  function makeDeps(): { deps: Parameters<typeof settleRoundToIdle>[0]; store: RecordStore } {
     const pi = { appendEntry: vi.fn() };
     const store = new RecordStore(() => tmpDir, manifestStore, pi, () => tmpDir);
     const deps = {
@@ -1062,7 +1062,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
       modelService: {},
       pi,
       emitUnregister: vi.fn(),
-    } as unknown as Parameters<typeof doFinalizeRoundToIdle>[0];
+    } as unknown as Parameters<typeof settleRoundToIdle>[0];
     return { deps, store };
   }
 
@@ -1082,7 +1082,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     // 收尾/迟到应答造成的 idle 形态由回合结束原语的在途门拒绝（用例见下方「在途门 CAS」）。
     store.register(record);
 
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
 
     // 状态机（[two-state-convergence U4/D3] 回合结束翻边 idle——idle 即 resumable）
     expect(record.status).toBe("idle");
@@ -1099,7 +1099,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     expect(trySettleLegacyClosed(record, "user-close")).toBe(true);
     store.register(record);
 
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "late output" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "late output" });
 
     expect(record.status).toBe("idle");
     expect(record.round).toBe(0); // 回合不推进
@@ -1122,7 +1122,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     store.register(record);
     const transitionSpy = vi.spyOn(store, "reportRecordTransition");
 
-    await expect(doFinalizeRoundToIdle(deps, record, { kind: "success", content: "late" })).rejects.toThrow(
+    await expect(settleRoundToIdle(deps, record, { kind: "success", content: "late" })).rejects.toThrow(
       /terminal bookkeeping already frozen/,
     );
     // 断言先于任何簿记副作用：round 不推进、状态不回滚、无迁移上报
@@ -1137,7 +1137,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const transitionSpy = vi.spyOn(store, "reportRecordTransition");
     const record = makeMinimalRecord({ id: "rec-report", round: 2 });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(transitionSpy).toHaveBeenCalledTimes(1);
     // 上报发生在 round 推进之后（entry 携带新回合计数，重建源不滞后）
     expect(record.round).toBe(3);
@@ -1148,7 +1148,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const { deps, store } = makeDeps();
     const record = makeMinimalRecord({ id: "rec-round", round: 3 });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(record.round).toBe(4);
     expect(record.status).toBe("idle");
   });
@@ -1158,7 +1158,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const archiveSpy = vi.spyOn(store, "archive");
     const record = makeMinimalRecord({ id: "rec-noarchive" });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(archiveSpy).not.toHaveBeenCalled();
     expect(store.getMutable("rec-noarchive")).toBeDefined();
   });
@@ -1170,7 +1170,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
       worktreeHandle: { path: "/tmp/x", branch: "b", baseCommit: "c", mainCwd: "/tmp" } as never,
     });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(deps.worktreeManager.cleanup).not.toHaveBeenCalled();
   });
 
@@ -1182,7 +1182,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     store.setPendingUnregister(unregisterSpy);
     const record = makeMinimalRecord({ id: "rec-emit" });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(unregisterSpy).toHaveBeenCalledWith("rec-emit", "completed");
   });
 
@@ -1190,7 +1190,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const { deps, store } = makeDeps();
     const record = makeMinimalRecord({ id: "rec-nofreeze" });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(record.endedAt).toBeUndefined();
     expect(record.agentResult).toBeUndefined();
   });
@@ -1199,7 +1199,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const { deps, store } = makeDeps();
     const record = makeMinimalRecord({ id: "rec-derived-manifest" });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "done" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     // [B2/簿记⑫] 回合结束派生视图落盘（derivedManifestRecord——与 markSettled 字节同源）：
     // 回合结束 record 留内存 idle，缺本写则 records/ 目录缺席、session-reader manifest
     // 直读主路径永不命中。派生单点：回合结束 idle 无 closedReason → legacy "running"
@@ -1216,7 +1216,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const record = makeMinimalRecord({ id: "rec-result" });
     store.register(record);
     // [H1 U2 / D7] outcome 入参适配：成功回合正文 = content
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "review done, found 3 issues" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "review done, found 3 issues" });
     // MF-2：record.result 被 content 填充，notifier idle 分支读取后携带回复正文
     expect(record.result).toBe("review done, found 3 issues");
   });
@@ -1225,7 +1225,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const { deps, store } = makeDeps();
     const record = makeMinimalRecord({ id: "rec-result-err" });
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "failed", reason: "spawn timeout" });
+    await settleRoundToIdle(deps, record, { kind: "failed", reason: "spawn timeout" });
     // 失败回合的 notify 需可读：无前值可保 → 兜底失败摘要
     expect(record.result).toBe("round did not complete: spawn timeout");
   });
@@ -1235,7 +1235,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const record = makeMinimalRecord({ id: "rec-fail-keep-prev" });
     record.result = "last successful round output"; // 前值（有最后成功正文则保留）
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "failed", reason: "watchdog kill" });
+    await settleRoundToIdle(deps, record, { kind: "failed", reason: "watchdog kill" });
     // 前值 ?? 失败摘要 → 前值保留；失败原因归 lastError 字段与失败通知（可达性迁移）
     expect(record.result).toBe("last successful round output");
     expect(record.lastError).toBe("watchdog kill");
@@ -1246,7 +1246,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const record = makeMinimalRecord({ id: "rec-fail-last-error" });
     record.lastError = undefined;
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "failed", reason: "engine_round_crashed: x" });
+    await settleRoundToIdle(deps, record, { kind: "failed", reason: "engine_round_crashed: x" });
     expect(record.lastError).toBe("engine_round_crashed: x");
     expect(record.result).toBe("round did not complete: engine_round_crashed: x");
   });
@@ -1256,7 +1256,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     const record = makeMinimalRecord({ id: "rec-success-no-mix" });
     record.lastError = "stale error from previous round";
     store.register(record);
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "" });
     expect(record.result).toBe("");
     expect(record.result).not.toContain("stale error");
   });
@@ -1267,7 +1267,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     store.register(record);
     const failureReason =
       "subagent did not reach agent_settled within 10 min (settled watchdog); the process was terminated to bound the wait. Recovery: check state with subagents action:'list', then re-send your message to continue.";
-    await doFinalizeRoundToIdle(deps, record, { kind: "failed", reason: failureReason });
+    await settleRoundToIdle(deps, record, { kind: "failed", reason: failureReason });
     // 失败回合 record.result 携带失败摘要（前值 undefined → 失败摘要），不构成成功谎报
     expect(record.result).toBe(`round did not complete: ${failureReason}`);
     expect(record.result).not.toBe("DONE");
@@ -1279,7 +1279,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     store.register(record);
     // 预置上一回合通知文本（模拟增量语义前的 record.result 残留）
     record.result = "PREV-ROUND-TEXT";
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "" });
     // 空增量回合通知不含上一回合文本：沿用旧值会让父 agent 误读为原样重复回复（D5 判定）
     expect(record.result).toBe("");
     expect(record.result).not.toContain("PREV-ROUND-TEXT");
@@ -1292,7 +1292,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     // 成功空文本完成路径（collectResult getFullText 返回 ""、success=true）：
     // result 前值 undefined
     record.result = undefined;
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "" });
     // [R2-1] 回合结束信号优先：result 非 undefined 是完成判据位——空串承载「本回合无文本
     // 输出」的如实语义（占位制造已随空正文语义退役；「本回合完成，无文本输出」的人读
     // 文案归通知侧 §3.3.7）。
@@ -1305,7 +1305,7 @@ describe("doFinalizeRoundToIdle — chatMode 回合完成进 idle (M2-A)", () =>
     store.register(record);
     // 上一回合真实产出（本回合 record.result 前值）
     record.result = "first round output";
-    await doFinalizeRoundToIdle(deps, record, { kind: "success", content: "" });
+    await settleRoundToIdle(deps, record, { kind: "success", content: "" });
     // 空增量回合不沿用旧值：沿用会让父 agent 误读为原样重复回复（D5 判定同款）
     expect(record.result).toBe("");
   });
@@ -5825,7 +5825,7 @@ describe("SubagentService", () => {
   // 此前本文件对这些 emit 零断言，本块补齐。
   //
   // [覆盖策略] 本块覆盖不依赖 runSpawn 完成的 emit 路径：
-  //   - register emit：execute 内 createRecordForMode 之后立即触发，在 worktreeManager.create
+  //   - register emit：execute 内 createRegisteredRecord 之后立即触发，在 worktreeManager.create
   //     之前。用 worktree:true+fork:true 让 worktreeManager.create 在测试环境（agentDir 非 git
   //     repo → git status 抛错）失败，既触发 register emit，又顺路走 finalizeFailed →
   //     unregister(failed)。（T2 Wave 0 后只有 background 模式。）
@@ -5903,7 +5903,7 @@ describe("SubagentService", () => {
       // worktree create 抛错在回合 kick-off 之前（executeViaEngine 同步 catch），返回 background 形状
       expect(handle.mode).toBe("background");
 
-      // createRecordForMode 生成的 subagentId 带 sa- 前缀（sa-<uuid>）
+      // createRegisteredRecord 生成的 subagentId 带 sa- 前缀（sa-<uuid>）
       expect(handle.subagentId).toMatch(/^sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
       // register emit：background mode → id 是 sa-<uuid> 格式

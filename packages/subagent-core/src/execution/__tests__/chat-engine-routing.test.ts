@@ -1072,7 +1072,7 @@ function makeChatRounds(record: RecordExecutionState, overrides: Partial<ChatRou
         ({ prompt: opts.task, ...(model !== undefined ? { model } : {}) }) as AgentCallOpts,
     ),
     outcomeToAgentResult: vi.fn(),
-    settleOneShotOutcome: vi.fn(),
+    settleOneShotRound: vi.fn(),
     writeBindingForRecord: vi.fn(),
     effectiveMaxConcurrentFor: vi.fn(() => 4),
     resolveChatEnginePort: vi.fn(),

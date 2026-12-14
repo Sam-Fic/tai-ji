@@ -346,7 +346,7 @@ export interface ExecuteOptions {
   /**
    * 派发期模型来源（record.modelSource 盖章源——resolveIdentityForRoute/
    * resolveWorkflowIdentity 四层解析产物；stampEngineOnRecordOpts 写入 recordOpts 后
-   * 经 createRecordForMode 落 record）。undefined = 未标注（存量调用方/pi 路由未指定）。
+   * 经 createRegisteredRecord 落 record）。undefined = 未标注（存量调用方/pi 路由未指定）。
    */
   modelSource?: SubagentModelSource;
   thinkingLevel?: string;
@@ -383,7 +383,7 @@ export interface ExecuteOptions {
   // 投递。pi 对未知字段静默放行，存量调用形态的 collect 值不进本选项。
   /**
    * 实际执行引擎 id（P4 路由留痕）：pi 引擎由 PiEngine.run 在还原 opts 时写入；
-   * 缺省（历史调用方不设）= pi 派生视图。createRecordForMode 读入 record identity。
+   * 缺省（历史调用方不设）= pi 派生视图。createRegisteredRecord 读入 record identity。
    */
   engine?: string;
   // 注：fork 深度不从外部传入（曾暴露 parentForkDepth，改用 ALS 后 execute 内部从调用链派生，

@@ -8,7 +8,7 @@ import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../share
 import { type ConcurrencyPool, DefaultConcurrencyPool } from "./assembly/concurrency-pool.ts";
 // [R4] execution-record 消费（project/updateFromEvent）已随 run 域迁
 // service/run-orchestration.ts（+ workflow-dispatch.ts 的 updateFromEvent）——壳内零消费。
-// [R4] doFinalizeRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
+// [R4] settleRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
 // service/run-orchestration.ts——壳内零消费。
 // [R4] ConversationContinuation 装配（continuations 队列 + continuationFor）已随
 // Continuation 协作范围迁 service/chat-rounds.ts（2026-09-13 design-code-sync 接线）——
@@ -423,8 +423,8 @@ export class SubagentService {
       resolveIdentity: (opts, pre) => this.recordAccess.resolveIdentity(opts, pre),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRecordForMode: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRecordForMode(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields),
       buildEarlyFailedHandle: (record) => this.recordAccess.buildEarlyFailedHandle(record),
       finalizeRecord: (record, result, status, closedReason) =>
         this.recordLifecycle.finalizeRecord(record, result, status, closedReason),
@@ -469,8 +469,8 @@ export class SubagentService {
         this.runOrchestration.taskSpecWithModel(opts, model, thinkingLevel),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotOutcome: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotOutcome(record, result, aborted),
+      settleOneShotRound: (record, result, aborted) =>
+        this.runOrchestration.settleOneShotRound(record, result, aborted),
       writeBindingForRecord: (record) => this.runOrchestration.writeBindingForRecord(record),
       effectiveMaxConcurrentFor: (record) =>
         this.runOrchestration.effectiveMaxConcurrentFor(record),
@@ -493,8 +493,8 @@ export class SubagentService {
       resolveIdentity: (opts) => this.recordAccess.resolveIdentity(opts),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRecordForMode: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRecordForMode(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields),
       getNotifyHost: () => this.notifyHost,
       getStreamSink: () => this.streamSink,
       getUiObservability: () => this.uiObservability,
@@ -503,8 +503,8 @@ export class SubagentService {
         this.runOrchestration.acquirePoolOrFinalize(record, signal, priority),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotOutcome: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotOutcome(record, result, aborted),
+      settleOneShotRound: (record, result, aborted) =>
+        this.runOrchestration.settleOneShotRound(record, result, aborted),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       releaseRoundResources: (record, holdSlot, stream) =>
         this.runOrchestration.releaseRoundResources(record, holdSlot, stream),
@@ -730,7 +730,7 @@ export class SubagentService {
   }
 
   // ── 域 #13 身份解析/record 创建（R3 抽取；本体 execution/service/record-access.ts）──
-  // [R4] resolveIdentity / resolveIdentityForEngine / createRecordForMode /
+  // [R4] resolveIdentity / resolveIdentityForEngine / createRegisteredRecord /
   // buildEarlyFailedHandle 四转发已删（R3 过渡期消费方 = R4 域派发链，已随域迁
   // RunOrchestration/WorkflowDispatch，经 deps 装配闭包直指 recordAccess 聚合——
   // 壳内与全仓零剩余消费，删转发判据满足）。
@@ -830,7 +830,7 @@ export class SubagentService {
    *   丢失拒绝 + 异进程活实例探针 + 归属/直接父校验，防线零分叉）；rebuild 链内部
    *   含 markResurrected 翻边、register 与 entry 上报。
    * 归属校验语义与 message 冷复活一致：workflow 成员与 chat record 同一父链挂接
-   * （createRecordForMode 同源），跨树/跨层成员本就不可达。
+   * （createRegisteredRecord 同源），跨树/跨层成员本就不可达。
    */
   private reviveWorkflowMemberRecord(recordId: string): MemberReviveOutcome {
     const memory = this.store.getMutable(recordId);
@@ -866,7 +866,7 @@ export class SubagentService {
 
 
   /** [R4] 域 #6-#15 核心编排聚合实例：run 域执行编排（execute/executeAndAwait 入口、
-   *  引擎编排 + adopt 分诊、settleOneShotOutcome 终态收尾、pool/worktree 资源）。
+   *  引擎编排 + adopt 分诊、settleOneShotRound 终态收尾、pool/worktree 资源）。
    *  deps 全晚绑定闭包（装配见构造器），壳经下方同名方法透传，对外签名零变化。
    *  [2026-09-13 design-code-sync] Continuation 协作范围 + continuations 队列（C-4/C-5
    *  宿主）已迁下方 chatRounds 聚合。 */

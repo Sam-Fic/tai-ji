@@ -8,7 +8,7 @@
 // 递归第二层 subagent 的 parentRecordId/depth 丢失（rootSessionId 是实例字段所以正确）。
 //
 // 修复：execCtxBaseline / forkDepthBaseline 实例字段（initSession 从 env 读取，
-// 与 sessionRootId 同机制），createRecordForMode / 嵌套护栏读 ALS store 失败时兜底。
+// 与 sessionRootId 同机制），createRegisteredRecord / 嵌套护栏读 ALS store 失败时兜底。
 // 本文件验证：
 //   1. 有 env（子进程身份）→ execute 创建的 record parentRecordId/depth 来自基线
 //   2. 无 env（根进程）→ parentRecordId undefined / depth 0（顶层）

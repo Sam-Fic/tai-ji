@@ -576,7 +576,7 @@ export async function messageHandler(
   }
 
   // [U4 / §1.4 D7 域边界] workflow-origin record 不进 message 通道：workflow agent
-  // 结果由脚本返回值承载、无 message 对端（run-orchestration settleOneShotOutcome
+  // 结果由脚本返回值承载、无 message 对端（run-orchestration settleOneShotRound
   // D7 例外注释的四面连带——「被误升级为对话容器」正是本检查承接的面）。origin 是
   // 记录的真实身份维度（非「以什么方式结束」的形态枚举），此拒绝不属万物可续的
   // 形态 gate 残留。

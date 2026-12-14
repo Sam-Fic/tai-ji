@@ -203,7 +203,7 @@ export class SessionBaselines {
   /** 所属根 session ID（record 归属过滤用）。根进程 = sessionId（自己是 root）；
    *  子进程 = env PI_SUBAGENT_ROOT_SESSION_ID 贯穿的真 ROOT（initSession 读取）。
    *  与 sessionId 正交：sessionId 是本进程 pi session（事件路由等），sessionRootId 是所属根
-   *  （collectRecords filter 用，与 createRecordForMode 的 rootSessionId 盖章同源——子进程
+   *  （collectRecords filter 用，与 createRegisteredRecord 的 rootSessionId 盖章同源——子进程
    *  因此看到整棵 ROOT 树）。现行机制见 docs/architecture/subagent-identity-and-recursive-visibility.md（决策 3：rootSessionId 取环境优先）。 */
   private _sessionRootId: string | null = null;
 
@@ -367,7 +367,7 @@ export class SessionBaselines {
 
   /**
    * [递归可见性] exec 上下文基线：子进程读 env PI_SUBAGENT_SELF_RECORD_ID / DEPTH
-   * 建立身份基线后，createRecordForMode 读嵌套上下文自动正确（孙挂到子名下）。
+   * 建立身份基线后，createRegisteredRecord 读嵌套上下文自动正确（孙挂到子名下）。
    * enterWith 贯穿整个 session 生命周期（与 forkDepthAls 同构，决策 4）。
    */
   private initExecContextBaseline(envRoot: string | undefined, sessionId: string): void {
@@ -376,7 +376,7 @@ export class SessionBaselines {
       const envNestingDepth = Number.parseInt(process.env[ENV_DEPTH] ?? "0", 10);
       const nestingDepth = Number.isNaN(envNestingDepth) ? 0 : envNestingDepth;
       // [ALS 断裂修复] 基线兜底：enterWith 在 pi 事件回调模型下不可靠（机制注释见
-      // common/nesting-guard.ts ExecutionNestingContext），基线是 createRecordForMode /
+      // common/nesting-guard.ts ExecutionNestingContext），基线是 createRegisteredRecord /
       // 护栏读 ALS store 失败时的权威回退。
       this._execNesting.setBaseline({ recordId: envSelfRecord, depth: nestingDepth });
       this._execNesting.enterWith({ recordId: envSelfRecord, depth: nestingDepth });

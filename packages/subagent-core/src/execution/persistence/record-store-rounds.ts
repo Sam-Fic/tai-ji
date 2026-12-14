@@ -100,7 +100,7 @@ export interface RoundsCtx {
   /**
    * [复活登记] 回合开始 pending:register 补发（reviveEpoch 申报；未注入时容器侧 no-op）。
    * 与 emitPendingUnregister 同点成对——回合开始在册、回合结束注销，复活续跑期间差集恒计入
-   * 该 record（goal 防线判据）。首世登记已被 createRecordForMode 发射，listener 侧
+   * 该 record（goal 防线判据）。首世登记已被 createRegisteredRecord 发射，listener 侧
    * 对「id 仍活跃」的复活申报去重（同世重复广播），故首回合不产生第二条 entry。
    */
   emitPendingReviveRegister: (record: RecordExecutionState) => void;
@@ -266,7 +266,7 @@ export function markRoundStartedImpl(id: string, ctx: RoundsCtx): boolean {
  * @returns false = id 不在内存（debug 留痕，无副作用）或**在途门拒绝**（状态已非
  *          running——warn 留痕，零副作用；见下方 CAS 段）。
  * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
- *         fail-fast，对齐 doFinalizeRoundToIdle A3 断言）。
+ *         fail-fast，对齐 settleRoundToIdle A3 断言）。
  */
 /**
  * ② result 写入规则（markRoundIdleImpl 拆出，D7）：成功回合 = content 原样
@@ -440,7 +440,7 @@ export function markRoundIdleImpl(id: string, outcome: SubagentRoundSettlementOu
   // endedAt 终态冻结检查——cancel（markSettled 有意不写 endedAt）或迟到应答把 record
   // 收成 idle 后再回合结束，会静默多推一回合：round 二次递增 + binding 快照被覆写 +
   // 多写一条 record-execution-idle 事件行（事件流事实源被污染）。三类生产调用链
-  // （settleOneShotOutcome / finalizeFailed / chat 域 onRunSettled）均在 running 门下，
+  // （settleOneShotRound / finalizeFailed / chat 域 onRunSettled）均在 running 门下，
   // 本段为原语级兜底（chat 域的门与回合结束之间隔着 settleRoundXxx 的 await 边界）。
   // [state-machine-infrastructure M2 迁移] 在途门判定走机器（round-idle：仅 running
   // 源合法）。拒绝语义对齐 markReopened / markSettled：warn 留痕 + 返回 false，不抛

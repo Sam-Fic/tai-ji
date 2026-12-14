@@ -81,7 +81,7 @@ function genericStopText(stopReason: string | undefined): string {
  * | idle         | 缺失（真异常形态）                                    | failed + 通用文案 |
  *
  * gc 是双语义值按 error 分叉：写侧 D7 例外族（subagent-core run-orchestration.ts
- * settleOneShotOutcome / record-lifecycle.ts finalizeFailed）workflow origin 成功与失败
+ * settleOneShotRound / record-lifecycle.ts finalizeFailed）workflow origin 成功与失败
  * settle 均写 closed/"gc"，成败由 error 区分（成功 result.error 空、失败恒带错误文本）；
  * 与 outcome 权威派生 deriveOutcome 的 error-truthy 判定同构（历史 gc 写入点恒带
  * 非空 error——旧监督器放弃支已随 924ace33f 监督器整机清退删除——落 failed 分支
@@ -107,7 +107,7 @@ export function mapStepStatusFromRecord(record: Pick<SubagentRecord, 'status' | 
   if (reason === 'failed') return { status: 'failed', error: record.error }
   if (reason === 'gc') {
     // 双语义值按 error 分叉（写侧依据 = D7 例外族，subagent-core run-orchestration.ts
-    // settleOneShotOutcome：workflow origin 成功/失败 settle 均写 closed/"gc"，error
+    // settleOneShotRound：workflow origin 成功/失败 settle 均写 closed/"gc"，error
     // 区分——成功 result.error 空、失败恒带错误文本）。truthy 判定与写侧 outcome 权威
     // 派生 deriveOutcome 同构（空串不构成失败）；error 空判 completed，否则 failed。
     if (record.error) return { status: 'failed', error: record.error }

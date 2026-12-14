@@ -50,7 +50,7 @@ export interface FinalizeDeps {
   /**
    * [F-5 修复] record 终态化的宿主侧收尾钩子（recordId；best-effort，抛错由调用方
    * 在闭包内自行兜底）。[永久会话模型] 现行调用点（recordLifecycle.finalizeRecord →
-   * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotOutcome
+   * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotRound
    * 成功/失败/abort 终态化 + finalizeFailed / finalizeAborted 的 workflow 分支）——
    * 旧「监督器放弃（finalizeClosed）」支已随回合活性监督器整机清退删除。旧
    * finalizeEngineOutcome 兜底（引擎死亡不可接管
@@ -304,7 +304,7 @@ export type SubagentRoundSettlementOutcome =
  * @throws Error record 终态簿记已冻结（completeLegacyClosed 已跑）仍被调用（store.markRoundIdle
  *   内硬断言——冻结权威判据 = endedAt 已设，写点枚举与两构造性调用点论证见其方法头）。
  */
-export async function doFinalizeRoundToIdle(
+export async function settleRoundToIdle(
   deps: FinalizeDeps,
   record: RecordExecutionState,
   outcome: SubagentRoundSettlementOutcome,
@@ -313,7 +313,7 @@ export async function doFinalizeRoundToIdle(
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
   // session-reader manifest 直读主路径数据源），见 record-store.markRoundIdle 方法头）。
   // 返回 false = record 不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 回合末分流 / settleOneShotOutcome SP-5）的 record 均在内存，false 即
+  //（Continuation 回合末分流 / settleOneShotRound SP-5）的 record 均在内存，false 即
   // 调用方 bug，留痕足够。
   deps.store.markRoundIdle(record.id, outcome);
 

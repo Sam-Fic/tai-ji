@@ -8,7 +8,7 @@
 // ts（核心编排）。**实测与派发估算不符**：R0 重排后域段实测 1662 物理行 > 两文件容量
 // 上限（2×700），run-orchestration.ts 物理超限不可避免（偏差登记待主 agent 追认；
 // 备选方案 = 第三文件再拆 Continuation 协作范围）。两文件零互调零 import（G2 / R1 打样
-// 模式 3）：跨文件协作经壳 deps 回调编排（acquirePoolOrFinalize / settleOneShotOutcome
+// 模式 3）：跨文件协作经壳 deps 回调编排（acquirePoolOrFinalize / settleOneShotRound
 // / outcomeToAgentResult / releaseRoundResources / resolveChatEnginePort——
 // 壳装配闭包指 run-orchestration 实例方法）。
 //
@@ -125,11 +125,11 @@ export type MemberReviveOutcome =
  * - 会话基线 getter（getExecNesting / getStreamSink / getUiObservability /
  *   getSessionRootId / getPi 通道外的 NotifyHost 派生视图）：initSession 注入的运行时可变
  *   态现读。
- * - R3 聚合显式接口（resolveIdentity / resolveIdentityForEngine / createRecordForMode）
+ * - R3 聚合显式接口（resolveIdentity / resolveIdentityForEngine / createRegisteredRecord）
  *   与 #1 留壳共享依赖（getModelService / getNotifyHost）。
  * - 同域跨文件协作回调（经壳编排指 run-orchestration 实例方法，零 import）：
  *   resolveChatEnginePort / acquirePoolOrFinalize / outcomeToAgentResult /
- *   settleOneShotOutcome / releaseRoundResources；finalizeFailed 指 RecordLifecycle。
+ *   settleOneShotRound / releaseRoundResources；finalizeFailed 指 RecordLifecycle。
  */
 export interface WorkflowDispatchDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。 */
@@ -154,7 +154,7 @@ export interface WorkflowDispatchDeps {
   ) => ResolvedIdentity;
   /** [R3 RecordAccess 显式接口] 按 mode 创建 record 并注册（含 workflow originFields
    *  ——[W0 / D1] originFields 可携带 stepIndex，record 写点的唯一通道）。 */
-  readonly createRecordForMode: (
+  readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
@@ -178,7 +178,7 @@ export interface WorkflowDispatchDeps {
   readonly outcomeToAgentResult: (record: RecordExecutionState, outcome: AgentOutcome) => AgentResult;
   /** [RunOrchestration 协作回调] one-shot 终态收尾（顶部 D7 origin==="workflow"
    *  CAS 抢锁分支 = 成功即终态化 closed/gc）。 */
-  readonly settleOneShotOutcome: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
+  readonly settleOneShotRound: (record: RecordExecutionState, result: AgentResult, aborted: boolean) => Promise<void>;
   /** [R3 RecordLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: RecordExecutionState, err: unknown) => Promise<AgentResult>;
   /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
@@ -320,7 +320,7 @@ export class WorkflowDispatch {
 
     // ── record 注册（origin:"workflow" + parentRunId + stepIndex；record 级
     //    pending:register 照旧——与既有派发路径同款）──
-    const record = this.deps.createRecordForMode(identity, execOpts, "background", {
+    const record = this.deps.createRegisteredRecord(identity, execOpts, "background", {
       origin: "workflow",
       parentRunId,
       stepIndex,
@@ -545,7 +545,7 @@ export class WorkflowDispatch {
     // [listModels 异步面] await：偏好层成员校验可能发协议 listModels 帧（见
     // resolveWorkflowModel 注释）。
     const { engineModel, modelSource } = await this.resolveWorkflowModel(route, opts, agentConfig);
-    // [subagent-detail-model-info] execOpts 盖章 modelSource——createRecordForMode
+    // [subagent-detail-model-info] execOpts 盖章 modelSource——createRegisteredRecord
     // 经 opts 读取落 record（与下方 engineModel 覆写同形留痕）。
     execOpts.modelSource = modelSource;
     if (isPiRoute) {
@@ -715,7 +715,7 @@ export class WorkflowDispatch {
    *   ⑥ spawned-children 注册（dispose killAll 收割兜底，键 = record.id——dispose
    *      通道按进程组终止整组的语义保留，宿主停机/引擎退役场景触发）。
    * 池 = DefaultConcurrencyPool 共享（acquirePoolOrFinalize 同链，D3）；成功收尾 =
-   * settleOneShotOutcome 顶部 D7 origin 分支（closed/gc 立即终态化）。stream 实参
+   * settleOneShotRound 顶部 D7 origin 分支（closed/gc 立即终态化）。stream 实参
    * 缺省时自构 createBackgroundStream（设计 D2「streaming 由 service 派发路径既有
    * 通道承载」——widget 通道收敛点，kickOffChatRound 同款策略，见函数体注释）。
    */
@@ -802,8 +802,8 @@ export class WorkflowDispatch {
         eventsPath: journal.path,
       };
       const result = this.deps.outcomeToAgentResult(record, outcome);
-      // D7 收尾（origin 分支在 settleOneShotOutcome 函数顶部；aborted 判外部 signal）。
-      await this.deps.settleOneShotOutcome(record, result, signal?.aborted === true);
+      // D7 收尾（origin 分支在 settleOneShotRound 函数顶部；aborted 判外部 signal）。
+      await this.deps.settleOneShotRound(record, result, signal?.aborted === true);
       const wfResult = outcomeToWorkflowResult(outcome);
       return wfResult;
     } catch (err) {

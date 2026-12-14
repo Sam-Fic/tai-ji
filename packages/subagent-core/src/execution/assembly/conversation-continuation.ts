@@ -174,7 +174,7 @@ export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatRound 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
   dispatchChatRound(record: RecordExecutionState, input: ContinuationDispatchInput): void;
-  /** 回合结束记录（doFinalizeRoundToIdle wrapper，D7 outcome 入参）。 */
+  /** 回合结束记录（settleRoundToIdle wrapper，D7 outcome 入参）。 */
   finalizeRoundOutcome(record: RecordExecutionState, outcome: RoundSettlementOutcomeAlias): Promise<void>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
@@ -422,7 +422,7 @@ export class ConversationContinuation {
    * 回合末分流唯一入口（设计 §3.4 onRunSettled）。
    *
    * 【终态检查 = 整体 early-return，先于一切分支】record 已终态化（close/cancel
-   * 抢先）→ 直接返回：不 roundIdle（否则 close 终态化被 doFinalizeRoundToIdle 的
+   * 抢先）→ 直接返回：不 roundIdle（否则 close 终态化被 settleRoundToIdle 的
    * 「覆盖 closed 回滚为 running」机制回滚）、不通知、不 drain——S7 精确语义。
    * notifyGate 门与此正交并存（门判 closedReason 编排侧、检查判 status 终态侧，
    * 两闸判据不同源不互替）。
