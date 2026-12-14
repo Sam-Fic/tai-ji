@@ -1554,7 +1554,7 @@ describe("listLastRoundOf turns 语义（F1-46：落定自身回合终值优先�
     expect(item.lastRound?.turns).toBe(6);
   });
 
-  it("旧快照（无 turns 字段）回落 live r.turns（兼容存量 RoundFacts 形态）", () => {
+  it("旧快照（无 turns 字段）回落 live r.turns（兼容存量 SubagentRoundFacts 形态）", () => {
     const item = recordToListItem(
       makeRec({
         id: "bg-turns-2",

@@ -16,7 +16,7 @@ import {
   ManifestStore,
   readRunTerminalManifest,
   writeRunTerminalManifest,
-  type ManifestRecord,
+  type SubagentManifest,
   type RunTerminalManifest,
 } from "../persistence/manifest-store.ts";
 import { getSubagentRecordsDir } from "../assembly/path-encoding.ts";
@@ -41,8 +41,8 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // ══════ 来源: manifest-parentid.test.ts ══════
 
-/** 构造最小合法 ManifestRecord（5 必填），optional 字段按 overrides 传入。 */
-function makeBaseManifest(overrides: Partial<ManifestRecord> = {}): ManifestRecord {
+/** 构造最小合法 SubagentManifest（5 必填），optional 字段按 overrides 传入。 */
+function makeBaseManifest(overrides: Partial<SubagentManifest> = {}): SubagentManifest {
   return {
     id: "rec-test",
     rootSessionId: "session-main",
@@ -312,7 +312,7 @@ afterEach(() => {
 /** 写一个最小合法的 manifest 到指定 records 目录。 */
 function writeManifest(recordsDir: string, id: string): string {
   fs.mkdirSync(recordsDir, { recursive: true });
-  const rec: ManifestRecord = {
+  const rec: SubagentManifest = {
     id,
     rootSessionId: "sess-1",
     agentName: "worker",

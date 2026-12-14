@@ -24,7 +24,7 @@ import { getLogger } from "../../core/logger.ts";
 import { resurrectClosed } from "./execution-record.ts";
 import { updateRecordBinding, writeRecordBinding, readRecordBinding, zcodeAnchorBasePath } from "./state-marker.ts";
 import type { RecordBinding } from "./state-marker.ts";
-import type { ManifestRecord } from "./manifest-store.ts";
+import type { SubagentManifest } from "./manifest-store.ts";
 import { derivedManifestRecord, hydrateReviveBaseline, recordToSubagent, zcodeRefOf } from "./record-store-rebuild.ts";
 import { findForeignLiveInstance } from "./alive-store.ts";
 import type { RecordEventInput, RecordEventFoldState } from "./record-events.ts";
@@ -53,7 +53,7 @@ export interface TerminalCtx {
   register: (record: RecordExecutionState) => void;
   reportRecordTransition: (record: RecordExecutionState) => void;
   /** manifest 落盘统一通道（record-store.ts 私有 writeManifestPersisted 注入位）。 */
-  writeManifestPersisted: (id: string, manifest: ManifestRecord) => void;
+  writeManifestPersisted: (id: string, manifest: SubagentManifest) => void;
   /** 终态 manifest 落盘（record-store.ts 私有 writeTerminalManifest 注入位）。 */
   writeTerminalManifest: (record: RecordExecutionState) => void;
   /**

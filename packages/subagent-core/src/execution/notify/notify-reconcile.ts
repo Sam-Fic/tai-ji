@@ -129,7 +129,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    */
   readonly stopReason?: StopReason;
   /**
-   * 回合落定事实快照（结构子集 = SubagentListLastRound 的 result 位）。磁盘重建源
+   * 回合落定事实快照（结构子集 = SubagentLastRoundView 的 result 位）。磁盘重建源
    * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
    * lastRound.result——record-store-rebuild lastRoundFromFold），本位是其读侧通道。
    */

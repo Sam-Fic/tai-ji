@@ -56,7 +56,7 @@ export interface StatusProjectionTarget { // oe-exempt:20261209:framework:最小
  * `ok === false` 即「报红」：缓存值（record.status）与事件流派生值不一致——不是
  * 静默通过，调用方必须显式处置（断言/上报/拒绝继续）。
  */
-export interface RecordStatusProjectionVerdict { // oe-exempt:20261209:framework:结果判别联合契约——checkStatusProjection 的返回值快照契约（无 implements 声明，结构化传参）
+export interface StatusProjectionVerdict { // oe-exempt:20261209:framework:结果判别联合契约——checkStatusProjection 的返回值快照契约（无 implements 声明，结构化传参）
   readonly ok: boolean;
   /** 缓存值（被测 record 的 status）。 */
   readonly actual: ExecutionStatus;
@@ -76,7 +76,7 @@ export function checkStatusProjection(
   record: StatusProjectionTarget,
   events: readonly RecordEvent[],
   initial: RecordEventFoldState = INITIAL_RECORD_EVENT_FOLD_STATE,
-): RecordStatusProjectionVerdict {
+): StatusProjectionVerdict {
   const fold = foldRecordEvents(events, initial);
   return {
     ok: record.status === fold.status,

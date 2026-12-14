@@ -55,7 +55,7 @@ import type { ChatDeliveryQueue } from "./chat-delivery-queue.ts";
 // [subagent-message-steer] best-effort 留痕（steer 协议错误吞错降级）。
 import { bestEffort } from "../assembly/best-effort.ts";
 import { updateFromEvent } from "../persistence/execution-record.ts";
-import { doFinalizeRoundToIdle, type RoundSettlementOutcome } from "../persistence/finalize-record.ts";
+import { doFinalizeRoundToIdle, type SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
 // [W1/R1 方案 A] 锚派生单点（reopenRecord 闭包分派）+ zcode 新锚 binding 补写原语
 //（D1b 边界③根治——回填点补写对齐 pi 链 writeBindingForRecord）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
@@ -894,7 +894,7 @@ export class ChatRounds {
    */
   async finalizeRoundToIdle(
     record: RecordExecutionState,
-    outcome: RoundSettlementOutcome,
+    outcome: SubagentRoundSettlementOutcome,
   ): Promise<void> {
     // [§1.4 (a)] 回合结束收尾的「句柄就绪」现读判定：pi 绑定可用 → 条目写落进当前权威
     // session（正常路径完成写）；作废（会话替换窗）/ 未注入 → null（下方 FinalizeDeps.pi

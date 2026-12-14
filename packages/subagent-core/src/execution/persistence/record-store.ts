@@ -106,7 +106,7 @@ import { RECORD_EVENTS_SUFFIX, recordEventsPath } from "./record-events.ts";
 // （U6-D2 交接：binding 键 = 锚基底 + 扩展名，pi 锚基底 = 子 session 文件路径）；
 // [身份换源第二步] scanFile 的身份/统计读侧已全部换源事件流折叠——本文件对
 // .record-binding 只剩戳职责（写面覆盖写变 mtime，击穿缓存），读函数零调用。
-import type { StateMarker } from "./state-marker.ts";
+import type { BindingMarker } from "./state-marker.ts";
 import { RECORD_BINDING_SIDECAR_EXT } from "./state-marker.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./record-entry.ts";
 // [W1 / U2a] v2 条目构造 / v2 定界扫描 / 收编组装 / 事件帧载荷构造（纯函数族，
@@ -132,7 +132,7 @@ import { parentAgentSessionIdOf, writeSubagentRoleBinding } from "./agent-bindin
 // 直取（barrel 面只约束壳生产消费）。
 import { runRetentionMaintenanceRound } from "./run-state-evidence.ts";
 import { MANIFEST_INDENT_SPACES, materializeBoundRecordManifest, withEventsWatermark } from "./manifest-store.ts";
-import type { ManifestRecord, ManifestStore } from "./manifest-store.ts";
+import type { SubagentManifest, ManifestStore } from "./manifest-store.ts";
 import { INDEX_WRITE_MIN_INTERVAL_MS, loadIndex, saveIndex } from "./sessions-index.ts";
 import type { SessionsIndexEntry, SessionsIndexNegativeEntry } from "./sessions-index.ts";
 // [H4 三轴拆分] 重建与投影轴（record-store-rebuild.ts）：buildRecord 重建单规则 /
@@ -196,7 +196,7 @@ import type { AgentEvent, RecordSnapshot, SubagentListEvidence, SubagentRecord }
 // 替代重建时 externalInstance 缓存（pid 单判据 + self-pid 排除，比缓存更新鲜）。
 import { writeAliveMarker, removeAliveMarker, findForeignLiveInstance } from "./alive-store.ts";
 import { isMissingFsError } from "./fs-error.ts";
-import type { RoundSettlementOutcome } from "./finalize-record.ts";
+import type { SubagentRoundSettlementOutcome } from "./finalize-record.ts";
 
 const logger = getLogger("subagents");
 
@@ -678,7 +678,7 @@ export class RecordStore {
    *      ⑩ [subagent-observability §3.3.3 停因事实化] stopReason 写引擎原值（stop/
    *      error/aborted 优先；旧引擎无停因上报回落推断值 failed/completed——迁移期
    *      回落，被接管回合不写——status 已 idle，endedAt 不写）+ rec.lastRound 回合落定
-   *      事实快照（RoundFacts：停因/失败分类/接管三态/落定回合数 turns/usage/重试计数/
+   *      事实快照（SubagentRoundFacts：停因/失败分类/接管三态/落定回合数 turns/usage/重试计数/
    *      观察项/诊断 tee 路径——下回合开始不清）；结清发射按回合结束事实产 SettlementReason
    *      （completed/failed/cancelled/no_result，roundSettlementReasonOf——簿记⑧同点）；
    *      ⑪ [A-lite / U7] 回合结束磁盘面（锚分派对齐 markSettled：
@@ -695,7 +695,7 @@ export class RecordStore {
    * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
    *         fail-fast，对齐 doFinalizeRoundToIdle A3 断言）。
    */
-  markRoundIdle(id: string, outcome: RoundSettlementOutcome): boolean {
+  markRoundIdle(id: string, outcome: SubagentRoundSettlementOutcome): boolean {
     return markRoundIdleImpl(id, outcome, this.roundsCtx);
   }
 
@@ -942,7 +942,7 @@ export class RecordStore {
    * JSON，读侧/外部 session-reader 不感知差异）；缺省 fire-and-forget 异步写（仅纯
    * 内存测试形态）。写失败响亮（error 日志 + 用户可见 entry，对齐 writeManifestBestEffort）。
    */
-  private writeManifestPersisted(id: string, manifest: ManifestRecord): void {
+  private writeManifestPersisted(id: string, manifest: SubagentManifest): void {
     const manifestDir = this.getManifestDir?.();
     if (manifestDir !== undefined) {
       try {
@@ -1935,7 +1935,7 @@ export class RecordStore {
     // 终态落定自索引读出（快路径换源：不再读 `.state` sidecar，也不读 binding）；
     // 统计域同源（v3：turns/totalTokens 随落定入索引——快路径零内容读取即可回答
     // 「为什么停/何时停/停时多少量」）。无落定条目（无落定事件 = 在途中断）不投影。
-    const state: StateMarker | undefined =
+    const state: BindingMarker | undefined =
       hit.receipt !== undefined
         ? { status: "idle", reason: hit.receipt.stopReason, endedAt: hit.receipt.endedAt }
         : undefined;
@@ -2149,7 +2149,7 @@ export class RecordStore {
       return undefined; // 文件缺失/不可读 = 无兜底形态
     }
     try {
-      return manifestToSubagent(JSON.parse(raw) as ManifestRecord) ?? undefined;
+      return manifestToSubagent(JSON.parse(raw) as SubagentManifest) ?? undefined;
     } catch {
       return undefined; // 解析失败 = 保守（与 mergeManifestRecords 坏链侧同款）
     }
@@ -2196,7 +2196,7 @@ export class RecordStore {
   // 的职责实际由 reconstructAll 的消失文件修剪路径承担。
 
   /** FR-8: 同步读取所有 manifest 记录（封装 ManifestStore.listAllSync，消除反射访问）。 */
-  private readManifestsSync(): readonly ManifestRecord[] {
+  private readManifestsSync(): readonly SubagentManifest[] {
     return this.manifestStore?.listAllSync() ?? [];
   }
 }

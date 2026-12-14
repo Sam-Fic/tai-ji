@@ -51,7 +51,7 @@ import type {
 
 import { ROUND_TERMINAL_STOP_REASONS, STOP_REASONS } from "./record-types.ts";
 import type {
-  AbandonedRoundMark,
+  SubagentAbandonedRoundMark,
   ClosedReason,
   Epoch,
   ExecutionMode,
@@ -140,7 +140,7 @@ export function isPiTranscriptRef(ref: TranscriptRef): ref is PiTranscriptRef {
 /**
  * 协议 usage → 回合落定 usage 快照（AgentOutcomeUsage → AgentUsageTotal 单点适配）。
  * 两域形状差异：协议终态带 contextTokens/turns、无 total；回合落定快照（AgentResult.usage
- * / RoundSettlementOutcome.usage / RoundFacts.usage 同一词表）按 {@link AgentUsageTotal}
+ * / SubagentRoundSettlementOutcome.usage / SubagentRoundFacts.usage 同一词表）按 {@link AgentUsageTotal}
  * 字段口径派生 total = 四项之和。contextTokens/turns 不进快照（回合落定回合数由回合结束帧
  * turns 字段承载）。settle 两调用点（one-shot / chat 回合）共用，防两处手写漂移。
  */
@@ -153,7 +153,7 @@ export function roundUsageSnapshot(usage: AgentOutcomeUsage): AgentUsageTotal {
  * settle 站点事实载荷形状（全可选，缺省字段不落键）——{@link settlementFactsOf} 的
  * 返回型，settleRoundFailed 的 facts 入参同型复用。
  */
-export type SettlementFacts = Partial<{
+export type SubagentSettlementFacts = Partial<{
   failure: FailureCause;
   engineStopReason: EngineStopReason;
   retryAttempts: number;
@@ -169,7 +169,7 @@ export type SettlementFacts = Partial<{
  * 同构段与 chat 域 onRunSettled 失败分流 / settleRoundSuccess——多站点共用单构造器，
  * 防逐字段手写漂移（漏字段 = 回合落定事实静默缺失）。
  */
-export function settlementFactsOf(outcome: AgentOutcome): SettlementFacts {
+export function settlementFactsOf(outcome: AgentOutcome): SubagentSettlementFacts {
   return {
     ...(outcome.failure !== undefined ? { failure: outcome.failure } : {}),
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
@@ -257,7 +257,7 @@ export interface AgentResult { // oe-exempt:20260930:framework:领域值对象�
  * 结构镜像 shared SubagentLastRound 的事实子集（wire 形状 SSOT = shared；core 读模型
  * 只取事实维度——跨包形状一致由 runtime 投影产出侧 + 对拍测试锚定）。
  */
-export interface RoundFacts { // oe-exempt:20260930:framework:领域值对象——回合落定事实快照（subagent-observability §3.3.3）
+export interface SubagentRoundFacts { // oe-exempt:20260930:framework:领域值对象——回合落定事实快照（subagent-observability §3.3.3）
   /** 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS；undefined = 迁移期回落帧 / 被接管回合）。 */
   engineStopReason?: (typeof ROUND_TERMINAL_STOP_REASONS)[number];
   /** 失败分类（收尾边沿一次产出，只读不可替换——§3.3.2）。undefined = 无失败发生。 */
@@ -423,7 +423,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    * abort 时置在途回合；reopen 后残留标记自然失效。null 与 undefined 同义
    * （无标记——不存在清空操作，跨 epoch 丢弃由判定第一步承接）。
    */
-  lastAbandonedRound?: AbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   /**
    * 对话记录指针（引擎中立判别联合）。undefined = 锚尚未回填（spawn 窗口期）/
    * 旧 record（迁移期仍读 sessionFile / engineHandle 派生视图）。
@@ -454,7 +454,7 @@ export interface RecordExecutionState { // oe-exempt:20260930:framework:内存�
    * 派生视图直读）。停因词表值（rec.stopReason 旧展示位）与事实快照并存（迁移期
    * 双写，§3.4）。undefined = 本进程内尚无回合结束（重启后经 fold 重建路径恢复）。
    */
-  lastRound?: RoundFacts;
+  lastRound?: SubagentRoundFacts;
   /**
    * 对话回合计数（modeless 波1 起全 record 语义）。首回合运行时 = 0；每完成一回合
    * （finalizeRoundToIdle 进 idle）+1。undefined 时视为 0。

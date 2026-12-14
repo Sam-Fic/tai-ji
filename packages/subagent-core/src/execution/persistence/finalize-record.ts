@@ -264,7 +264,7 @@ export async function doFinalizeRecord(
  * fact 字段缺席 = 旧引擎形态——停因展示词回落回合成败判据派生（failed 回合 = failed /
  * 其余 = completed），回合结束记录与结清照常（结清按回合结束事实产 completed/failed/no_result）。
  */
-export type RoundSettlementOutcome =
+export type SubagentRoundSettlementOutcome =
   | {
       kind: "success";
       content: string;
@@ -307,7 +307,7 @@ export type RoundSettlementOutcome =
 export async function doFinalizeRoundToIdle(
   deps: FinalizeDeps,
   record: RecordExecutionState,
-  outcome: RoundSettlementOutcome,
+  outcome: SubagentRoundSettlementOutcome,
 ): Promise<void> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportRecordTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，

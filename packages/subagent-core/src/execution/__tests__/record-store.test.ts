@@ -40,7 +40,7 @@ import { writeAliveMarker } from "../persistence/alive-store.ts";
 import { createRecordEventStream, recordEventsPath } from "../persistence/record-events.ts";
 import type { RecordEvent } from "../persistence/record-events.ts";
 import { completeLegacyClosed, createRecord, projectOutcome, trySettleLegacyClosed } from "../persistence/execution-record.ts";
-import type { ManifestRecord } from "../persistence/manifest-store.ts";
+import type { SubagentManifest } from "../persistence/manifest-store.ts";
 import { ManifestStore } from "../persistence/manifest-store.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, SUBAGENT_RECORD_ENTRY_VERSION } from "../persistence/record-entry.ts";
@@ -682,11 +682,11 @@ describe("RecordStore", () => {
   // ============================================================
   describe("manifest status 越界（损坏 manifest）", () => {
     /** 构造一个 status 越界的 manifest mock。
-     *  ManifestRecord.status union 是 4 态，运行时却可能收到陈旧 "error" / 意外 "crashed"
+     *  SubagentManifest.status union 是 4 态，运行时却可能收到陈旧 "error" / 意外 "crashed"
      * 等越界值——isValidManifest 当前挡掉了大部分，但 manifestStore.listAllSync 与
      *  mapManifestStatus 之间仍有防御层（[BL-M1] 修复记录）。本测试用 unknown-cast 模拟
-     *  一个越过 ManifestRecord 静态类型的对象，验证 collectRecords 反应正确。 */
-    function brokenManifest(): ManifestRecord {
+     *  一个越过 SubagentManifest 静态类型的对象，验证 collectRecords 反应正确。 */
+    function brokenManifest(): SubagentManifest {
       // eslint-disable-next-line taste/no-unsafe-cast -- intentional: cast status 越界值模拟磁盘损坏 manifest（测试目的本身）
       return {
         id: "broken-1",
@@ -694,13 +694,13 @@ describe("RecordStore", () => {
         agentName: "worker",
         status: "crashed", // 越界值（union 不含 "crashed"，SP-1 后 valid statuses = running/closed/cancelled）
         createdAt: 1000,
-      } as unknown as ManifestRecord;
+      } as unknown as SubagentManifest;
     }
 
     /** Mock ManifestStore 让测试不依赖 fs 路径 + isValidManifest 守卫。
      *  source/target 类型不兼容是 intentional（ManifestStore 有多个方法，测试仅需 listAllSync），
      *  `as unknown as ManifestStore` 是 vitest mock 标准 pattern。*/
-    function makeManifestStoreMock(manifests: ManifestRecord[]): ManifestStore {
+    function makeManifestStoreMock(manifests: SubagentManifest[]): ManifestStore {
       // eslint-disable-next-line taste/no-unsafe-cast -- intentional: ManifestStore 有多个方法，测试仅需 listAllSync
       return {
         // 复制 manifests 防调用方意外 mutate 共享数组；vi.fn 每次调用返回独立数组
@@ -1298,7 +1298,7 @@ describe("model 水合往返（record-store-rebuild 读侧归一）", () => {
   });
 
   it("manifest 投影：model 缺失/空串 → undefined；有值 → 透传", () => {
-    const base: ManifestRecord = {
+    const base: SubagentManifest = {
       id: "sa-mani-m",
       rootSessionId: "sess-m",
       agentName: "worker",

@@ -34,8 +34,8 @@ import { bestEffort } from "./best-effort.ts";
 import { tryEnterRunning } from "../persistence/execution-record.ts";
 // 回合结束 outcome 入参（权威定义在 finalize-record.ts，本文件 re-export 供 host 契约引用；
 // finalize-record 不反向依赖本模块，无循环）。
-import { type RoundSettlementOutcome } from "../persistence/finalize-record.ts";
-export type { RoundSettlementOutcome };
+import { type SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
+export type { SubagentRoundSettlementOutcome };
 import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 import { type BgNotifyRecord, notifyGateAllowsDelivery } from "../notify/notifier.ts";
@@ -53,7 +53,7 @@ import type { WorktreeRebuildOutcome } from "../worktree/worktree-manager.ts";
 import type { RecordExecutionState } from "../domain/record-model.ts";
 // settle 站点事实载荷单点（收尾边沿六字段条件收集——onRunSettled 分流与两 settle
 // 分支共用；usage 经 roundUsageSnapshot 适配回合落定词形）。
-import { settlementFactsOf, type SettlementFacts } from "../domain/record-model.ts";
+import { settlementFactsOf, type SubagentSettlementFacts } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -227,8 +227,8 @@ export interface ContinuationHost {
   ): void;
 }
 
-/** host 契约内的 outcome 形态（RoundSettlementOutcome，见顶部 import）。 */
-type RoundSettlementOutcomeAlias = RoundSettlementOutcome;
+/** host 契约内的 outcome 形态（SubagentRoundSettlementOutcome，见顶部 import）。 */
+type RoundSettlementOutcomeAlias = SubagentRoundSettlementOutcome;
 
 /**
  * ConversationContinuation（每 record 一个实例；§3.4 全规格）。
@@ -808,7 +808,7 @@ export class ConversationContinuation {
    */
   private async settleRoundFailed(
     reason: string,
-    facts?: SettlementFacts,
+    facts?: SubagentSettlementFacts,
   ): Promise<void> {
     const record = this.record;
     await this.host.finalizeRoundOutcome(record, {

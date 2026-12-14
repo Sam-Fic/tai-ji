@@ -72,9 +72,9 @@ import {
 import type { StopReason } from "../domain/record-types.ts";
 import type { SettlementReason } from "../../shared/run-vocabulary.ts";
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
-import type { RecordExecutionState, RoundFacts } from "../domain/record-model.ts";
+import type { RecordExecutionState, SubagentRoundFacts } from "../domain/record-model.ts";
 import type { AgentEvent } from "../assembly/types.ts";
-import type { RoundSettlementOutcome } from "./finalize-record.ts";
+import type { SubagentRoundSettlementOutcome } from "./finalize-record.ts";
 
 const logger = getLogger("subagents");
 
@@ -277,7 +277,7 @@ export function markRoundStartedImpl(id: string, ctx: RoundsCtx): boolean {
  * rec.lastError 绕过数组）。返回 nextResult（调用方写入 rec.result 并供 journal
  * 摘要锚消费）。
  */
-function settleRoundResult(rec: RecordExecutionState, outcome: RoundSettlementOutcome): string | undefined {
+function settleRoundResult(rec: RecordExecutionState, outcome: SubagentRoundSettlementOutcome): string | undefined {
   if (outcome.kind === "failed") {
     appendErrorFact(rec, outcome.reason);
     // [modeless 波1] 失败回合同步写 rec.error（供派生视图/通知消费 outcome——
@@ -319,7 +319,7 @@ function persistRoundSettleDiskFace(rec: RecordExecutionState, id: string): void
 }
 
 /** 失败分类读取（判别联合收窄——failure 只在 failed 成员上，in 守卫窄化）。 */
-function failureOf(outcome: RoundSettlementOutcome): FailureCause | undefined {
+function failureOf(outcome: SubagentRoundSettlementOutcome): FailureCause | undefined {
   return "failure" in outcome ? outcome.failure : undefined;
 }
 
@@ -334,7 +334,7 @@ function failureOf(outcome: RoundSettlementOutcome): FailureCause | undefined {
  *     completed，LEGACY_INFERRED_STOP_REASONS）——迁移期回落，退役条件 =
  *     §3.4 迁移完删旧值（同批删 LEGACY_INFERRED_STOP_REASONS 成员与回落分支）。
  */
-function roundStopReasonOf(outcome: RoundSettlementOutcome): StopReason | undefined {
+function roundStopReasonOf(outcome: SubagentRoundSettlementOutcome): StopReason | undefined {
   if (outcome.promptDisposition === "handled") return undefined;
   if (outcome.engineStopReason !== undefined) return outcome.engineStopReason;
   return outcome.kind === "failed" ? "failed" : "completed";
@@ -347,7 +347,7 @@ function roundStopReasonOf(outcome: RoundSettlementOutcome): StopReason | undefi
  *   三源判别取消支）；其余 failure 在场 → failed；引擎停因 error/aborted（无失败
  *   分类的异常中止）→ failed；回落按 kind（failed 回合=failed / 成功=completed）。
  */
-function roundSettlementReasonOf(outcome: RoundSettlementOutcome): SettlementReason {
+function roundSettlementReasonOf(outcome: SubagentRoundSettlementOutcome): SettlementReason {
   if (outcome.promptDisposition === "handled") return "no_result";
   const failure = failureOf(outcome);
   if (failure?.class === "user") return "cancelled";
@@ -359,9 +359,9 @@ function roundSettlementReasonOf(outcome: RoundSettlementOutcome): SettlementRea
 /** 回合落定事实快照组装（RecordExecutionState.lastRound 载体——只收事实字段，缺省不落键）。
  *  turns = 落定时点的累计回合数（调用方传 rec.turnCount 定格——live 计数器在下一回合
  *  会推进，落定值只能随落定快照）。 */
-function roundFactsOf(outcome: RoundSettlementOutcome, turns: number): RoundFacts | undefined {
+function roundFactsOf(outcome: SubagentRoundSettlementOutcome, turns: number): SubagentRoundFacts | undefined {
   const failure = failureOf(outcome);
-  const facts: RoundFacts = {
+  const facts: SubagentRoundFacts = {
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
@@ -390,7 +390,7 @@ function buildRoundIdleEvent(
   rec: RecordExecutionState,
   stopReason: StopReason | undefined,
   nextResult: string | undefined,
-  outcome: RoundSettlementOutcome,
+  outcome: SubagentRoundSettlementOutcome,
 ): Extract<RecordEventInput, { type: "record-execution-idle" }> {
   return {
     type: "record-execution-idle",
@@ -419,7 +419,7 @@ function buildRoundIdleEvent(
   };
 }
 
-export function markRoundIdleImpl(id: string, outcome: RoundSettlementOutcome, ctx: RoundsCtx): boolean {
+export function markRoundIdleImpl(id: string, outcome: SubagentRoundSettlementOutcome, ctx: RoundsCtx): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
     logger.debug("[subagents] markRoundIdle: record not in memory", { detail: { id } });

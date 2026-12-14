@@ -330,7 +330,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       createdAt: 3000,
     });
 
-    // M3: ManifestRecord.status 4 态（running/completed/failed/cancelled）。
+    // M3: SubagentManifest.status 4 态（running/completed/failed/cancelled）。
     // v4 B-1：cancelled 不再是独立 ExecutionStatus——mapManifestStatus 映射为 closed
     //（closedReason='cancelled' 由重建路径 sidecar 推断）。crashed 不进 manifest
     //（crashed 是重启重建时靠 sidecar 四分支推断的派生态,见 record-store.ts reconstructAll）。

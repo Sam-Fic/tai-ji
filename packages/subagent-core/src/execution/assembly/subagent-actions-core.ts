@@ -28,7 +28,7 @@ import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
 import type { ExecutionStatus, ExternalState } from "../domain/record-types.ts";
 import type { RecordExecutionState } from "../domain/record-model.ts";
-import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentListLastRound, SubagentRecord } from "./types.ts";
+import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentRecord } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
 import { ResurrectDeniedError } from "../domain/record-types.ts";
@@ -305,13 +305,13 @@ export function mapExternalState(status: ExecutionStatus): ExternalState {
 
 /**
  * [subagent-observability §3.3.6 查询入口补全] list 条目的 lastRound 载荷组装：
- * 事实快照（RoundFacts——markRoundIdle 写点产出）直读透传 + 正文摘要从聚合字段
- * 派生（快照不重复存储——RoundFacts 语义）。turns 取落定自身快照（lastRound.turns
+ * 事实快照（SubagentRoundFacts——markRoundIdle 写点产出）直读透传 + 正文摘要从聚合字段
+ * 派生（快照不重复存储——SubagentRoundFacts 语义）。turns 取落定自身快照（lastRound.turns
  * = markRoundIdle 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
  * 累加，会覆盖出「上一回合落定读到新回合数」的漂移——快照优先，live 值仅作旧快照
  * 无 turns 字段的兼容回落）。undefined = 尚无已完成的回合（首回合在途/存量）。
  */
-function listLastRoundOf(r: SubagentRecord): SubagentListLastRound | undefined {
+function listLastRoundOf(r: SubagentRecord): SubagentLastRoundView | undefined {
   const lastRound = r.lastRound;
   if (lastRound === undefined) return undefined;
   return {

@@ -42,7 +42,7 @@ import {
 } from "../../core/notify-ports.ts";
 
 import { deriveOutcome } from "../persistence/execution-record.ts";
-import type { AbandonedRoundMark, ClosedReason, Epoch, ExecutionOutcome } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, ClosedReason, Epoch, ExecutionOutcome } from "../domain/record-types.ts";
 
 /**
  * 送达消息的 customType——notify 词表单源（extension-protocol 的
@@ -67,7 +67,7 @@ export interface NotifyGateRecordState {
    *  notifyId（id:epoch:round）投递日志判重承接）。 */
   readonly epoch?: Epoch;
   /** 放弃回合标记（gate 判据，单槽）：abort（cancel / 编排性关闭打断）时置在途回合。 */
-  readonly lastAbandonedRound?: AbandonedRoundMark | null;
+  readonly lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   /** 当前回合（gate 回注回合缺省源——settle 推进后的值，正常回合通知凭此
    *  越过旧标记；被中断回合不推进，迟到回注回合 ≤ 标记回合被丢弃）。 */
   readonly round?: number;

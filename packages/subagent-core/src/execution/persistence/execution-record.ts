@@ -30,7 +30,7 @@
 import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/journal-replay";
 
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
-import type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, ProjectedOutcome, RecordOrigin, StopReason } from "../domain/record-types.ts";
+import type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, SubagentProjectedOutcome, RecordOrigin, StopReason } from "../domain/record-types.ts";
 import type { AgentResult, RecordExecutionState, SubagentModelSource } from "../domain/record-model.ts";
 import type { AgentEvent, AgentEventLogEntry, AgentUsageTotal, DisplayItem, InternalToolCall, RecordSnapshot, SubagentToolDetails, ToolCall, Turn } from "../assembly/types.ts";
 
@@ -694,7 +694,7 @@ export function projectOutcome(record: {
   outcome?: ExecutionOutcome;
   closedReason?: ClosedReason;
   error?: string;
-}): ProjectedOutcome | undefined {
+}): SubagentProjectedOutcome | undefined {
   // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（markSettled
   // 的回合之间 idle 无 closedReason，不派生 outcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;

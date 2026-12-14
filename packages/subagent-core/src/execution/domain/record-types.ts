@@ -5,9 +5,9 @@
 //
 // 归位口径（登记 §2.4 已裁决）：类型若是「业务不变量与业务语言的载体、且不依赖任何
 // 外部系统形状」→ 领域层；本文件这批全部满足——状态词表（ExecutionStatus /
-// StopReason / ClosedReason / ExecutionOutcome / ProjectedOutcome / ExternalState /
-// ExecutionMode / RecordOrigin）、身份与谱系值对象（Epoch / AbandonedRoundMark /
-// TranscriptRef 族 / AliveMarker）及其配套的判定常量与 `ResurrectDeniedError`。
+// StopReason / ClosedReason / ExecutionOutcome / SubagentProjectedOutcome / ExternalState /
+// ExecutionMode / RecordOrigin）、身份与谱系值对象（Epoch / SubagentAbandonedRoundMark /
+// TranscriptRef 族 / AliveClaim）及其配套的判定常量与 `ResurrectDeniedError`。
 //
 // 现状：`execution/assembly/types.ts` 不再 re-export 本文件——领域词汇的权威路径 =
 // execution/domain/，消费方 import 直达本文件；record 聚合（RecordExecutionState）在同
@@ -126,7 +126,7 @@ export type ExecutionOutcome = "completed" | "failed" | "cancelled";
  * deriveOutcome(closedReason, error) 兜底派生；"closed-legacy" 预留给连派生输入都
  * 不足以判读的存量形态，消费方必须处理该成员（不得因未知值崩溃）。
  */
-export type ProjectedOutcome = ExecutionOutcome | "closed-legacy";
+export type SubagentProjectedOutcome = ExecutionOutcome | "closed-legacy";
 
 /**
  * 对外两态（永久会话模型 U2 迁移）：内部 ExecutionStatus 两态收敛为 agent 可理解的
@@ -240,7 +240,7 @@ export type Epoch = number;
  * record 当前 epoch，非标记槽 epoch）：①回注 epoch ≠ record 当前 epoch → 丢弃；
  * ②同 epoch 且回注回合 ≤ 标记回合 → 丢弃；否则放行。
  */
-export interface AbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
+export interface SubagentAbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
   readonly epoch: Epoch;
   readonly round: number;
 }
@@ -268,7 +268,7 @@ export type TranscriptRef = PiTranscriptRef | ZcodeTranscriptRef;
 
 /** alive marker：跨进程写权声明载体（写者 = 宿主进程；acquire/release 见
  *  alive-store 模块头；startedAt 仅载体字段，判活不消费——pid 单判据）。 */
-export interface AliveMarker { // oe-exempt:20260930:framework:领域值对象——record 存活标记（§2.4 归位搬迁，非新增抽象）
+export interface AliveClaim { // oe-exempt:20260930:framework:领域值对象——record 存活标记（§2.4 归位搬迁，非新增抽象）
   readonly pid: number;
   readonly id: string;
   readonly startedAt: number;

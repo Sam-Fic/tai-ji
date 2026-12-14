@@ -45,7 +45,7 @@ import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-e
 import { type ModelInfo, type ModelRegistryLike } from "../assembly/model-resolver.ts";
 import { type RecordExecutionState, type ModelOverride } from "../domain/record-model.ts";
 import { createRecord, completeLegacyClosed, trySettleLegacyClosed } from "../persistence/execution-record.ts";
-import { ManifestStore, materializeBoundRecordManifest, readRunTerminalManifest, type ManifestRecord } from "../persistence/manifest-store.ts";
+import { ManifestStore, materializeBoundRecordManifest, readRunTerminalManifest, type SubagentManifest } from "../persistence/manifest-store.ts";
 import { createRecordEventStream, recordEventsPath, type RecordEvent } from "../persistence/record-events.ts";
 import { RecordStore } from "../persistence/record-store.ts";
 import { derivedManifestRecord } from "../persistence/record-store-rebuild.ts";
@@ -342,7 +342,7 @@ describe("manifest-store", () => {
       });
 
       it("isValidManifest 拒绝 crashed（crashed 不进 manifest）", async () => {
-        // 直接写磁盘绕过 TS 类型（crashed 不在 ManifestRecord.status union）——若意外出现于磁盘,
+        // 直接写磁盘绕过 TS 类型（crashed 不在 SubagentManifest.status union）——若意外出现于磁盘,
         // isValidManifest 检查拒绝,listAllSync / readManifest 均不返回该 record。
         fs.writeFileSync(path.join(tmpDir, "crashed.json"), JSON.stringify({
           id: "bad-crashed", rootSessionId: "s", agentName: "w", status: "crashed", createdAt: 1,
@@ -578,7 +578,7 @@ describe("manifest-store", () => {
       for (const d of wfaceDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     });
 
-    function makeManifest(id: string): ManifestRecord {
+    function makeManifest(id: string): SubagentManifest {
       return { id, rootSessionId: "sess-w1", agentName: "worker", status: "running", createdAt: 1234 };
     }
 
@@ -593,7 +593,7 @@ describe("manifest-store", () => {
       it("检查通过但落点不可写 → false 不抛（下一物化点自愈）", () => {
         const sessionFile = path.join(dir, "sess.jsonl");
         fs.writeFileSync(sessionFile, "{}");
-        const m: ManifestRecord = { ...makeManifest("w1-bound"), sessionFile };
+        const m: SubagentManifest = { ...makeManifest("w1-bound"), sessionFile };
         expect(materializeBoundRecordManifest(blockedDir(), m)).toBe(false);
       });
     });

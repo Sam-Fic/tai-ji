@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { AliveMarker } from "../domain/record-types.ts";
+import type { AliveClaim } from "../domain/record-types.ts";
 
 const logger = getLogger("subagents");
 
@@ -29,7 +29,7 @@ const logger = getLogger("subagents");
  * 覆盖写——同一 sessionFile 只有最后一个 alive marker 有意义。
  * 失败原样上抛（IO 错不吞——acquire 失败 = 双写风险敞口，调用方响亮处理，D3c）。
  */
-export function writeAliveMarker(sessionFile: string, marker: AliveMarker): void {
+export function writeAliveMarker(sessionFile: string, marker: AliveClaim): void {
   const alivePath = `${sessionFile}.alive`;
   fs.writeFileSync(alivePath, `${JSON.stringify(marker)}\n`, "utf-8");
 }
@@ -38,7 +38,7 @@ export function writeAliveMarker(sessionFile: string, marker: AliveMarker): void
  * 读 sessionFile 旁的 .alive sidecar。
  * 返回 undefined：不存在 / 损坏 / 解析失败。
  */
-export function readAliveMarker(sessionFile: string): AliveMarker | undefined {
+export function readAliveMarker(sessionFile: string): AliveClaim | undefined {
   let raw: string;
   try {
     raw = fs.readFileSync(`${sessionFile}.alive`, "utf-8");
@@ -46,13 +46,13 @@ export function readAliveMarker(sessionFile: string): AliveMarker | undefined {
     return undefined;
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<AliveMarker>;
+    const parsed = JSON.parse(raw) as Partial<AliveClaim>;
     if (
       typeof parsed.pid === "number" &&
       typeof parsed.id === "string" &&
       typeof parsed.startedAt === "number"
     ) {
-      return parsed as AliveMarker;
+      return parsed as AliveClaim;
     }
     return undefined;
   } catch {
@@ -112,7 +112,7 @@ export function isProcessAlive(pid: number): boolean {
  *   - marker.pid 活（isProcessAlive）→ marker（他方在持，拦截）；
  *   - pid 死 / marker 缺失/损坏 → undefined（确死/无声明，放行）。
  */
-export function findForeignLiveInstance(sessionFile: string): AliveMarker | undefined {
+export function findForeignLiveInstance(sessionFile: string): AliveClaim | undefined {
   const marker = readAliveMarker(sessionFile);
   if (!marker) return undefined;
   if (marker.pid === process.pid) return undefined;

@@ -17,7 +17,7 @@ import type { ModelRef, SetModelErrorCode, WorktreeHandle } from "@zhushanwen/su
 import type { ModelInfo } from "./model-resolver.ts";
 
 // [§2.4/D2] 领域词汇与聚合的权威路径 = execution/domain/（本文件不再 re-export）
-import type { ExecutionStatus, RecordOrigin, ClosedReason, ExecutionOutcome, ProjectedOutcome, ExternalState, ExecutionMode, StopReason } from "../domain/record-types.ts";
+import type { ExecutionStatus, RecordOrigin, ClosedReason, ExecutionOutcome, SubagentProjectedOutcome, ExternalState, ExecutionMode, StopReason } from "../domain/record-types.ts";
 // [subagent-model-switch §6.2] SubagentRecord.modelOverride 的载荷类型（与
 // RecordExecutionState.modelOverride 同源——领域词汇权威在 domain/record-model.ts）。
 import type { ModelOverride, SubagentModelSource } from "../domain/record-model.ts";
@@ -142,7 +142,7 @@ export interface DisplayItem {
 // RecordExecutionState —— 唯一状态对象（Core 拥有，Runtime 引用）
 // ============================================================
 
-// 本 section 先声明 RecordExecutionState 的组成值对象（WorktreeHandle / AliveMarker /
+// 本 section 先声明 RecordExecutionState 的组成值对象（WorktreeHandle / AliveClaim /
 // PatchResult 等），RecordExecutionState 本体及其文档注释在 section 末尾。
 
 // [S4 簇 3 收编] WorktreeHandle 本地定义已删除，自 SDK re-export（原为结构等价
@@ -302,9 +302,9 @@ export interface SubagentToolDetails {
   status: ExecutionStatus;
   /**
    * 终态三态对外语义（U3 C-outcome，projectOutcome 唯一出口）。running → undefined；
-   * 历史数据无 outcome 字段时兜底派生（见 ProjectedOutcome）。
+   * 历史数据无 outcome 字段时兜底派生（见 SubagentProjectedOutcome）。
    */
-  outcome?: ProjectedOutcome;
+  outcome?: SubagentProjectedOutcome;
   mode: ExecutionMode;
   agent: string;
   model: string | undefined;
@@ -433,13 +433,13 @@ export interface SubagentListItem {
    * 不可判读的存量形态为 "closed-legacy"。GUI pane / agent 据此判读成败，
    * 无需翻 error 字段原文（S5）。
    */
-  outcome?: ProjectedOutcome;
+  outcome?: SubagentProjectedOutcome;
   /**
    * [subagent-observability §3.3.6 查询入口补全] 最近一回合的回合落定事实（引擎停因
    * 原值 / 失败分类 / 接管三态 / 结果正文摘要 / turns / usage——「上一回合怎么收尾」
    * 的查询侧真相通道）。undefined = 尚无已完成的回合（首回合在途 / 存量 record）。
    */
-  lastRound?: SubagentListLastRound;
+  lastRound?: SubagentLastRoundView;
   /**
    * [§3.3.6] 取证指针（回合落定附注载体）：事件文件定位 + fold 水位（journal seq 区间
    * 上界）+ 失联清点标注。undefined = 事件流未接线 / 存量形态。
@@ -476,7 +476,7 @@ export interface SubagentListItem {
  * [有意偏差] stderrTeePath 为 core list 证据链字段（evidence 装配供源）——shared
  * 侧（renderer lastRound 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
  */
-export interface SubagentListLastRound {
+export interface SubagentLastRoundView {
   /** 引擎停因原值（string 跨进程契约；undefined = 无停因——被接管回合）。 */
   engineStopReason?: string;
   /** 失败分类（收尾边沿一次产出）。undefined = 无失败发生。 */
@@ -536,7 +536,7 @@ export interface BgResponse {
    * 恒 undefined（JSON.stringify 落键省略）；终态成败语义经 list items[].outcome
    * 披露。旧字段 status/mode/message 原样保留（向后兼容）。
    */
-  outcome?: ProjectedOutcome;
+  outcome?: SubagentProjectedOutcome;
   /**
    * 通知投递契约回显位（U1 预置的契约声明）。恒值
    * "ledger+at-least-once"：主 agent 在当前 run 结束或有限延迟内收到完成通知，
@@ -681,7 +681,7 @@ export interface SubagentRecord {
    * 产出 → recordToSubagent 直读 / fold 重建经 projectFoldToLight 恢复——「上一回合
    * 怎么收尾」的读模型权威源）。undefined = 尚无已完成的回合（首回合在途 / 存量）。
    */
-  lastRound?: SubagentListLastRound;
+  lastRound?: SubagentLastRoundView;
   /**
    * [subagent-observability §3.3.6] 取证指针（查询漏斗 mergedRecords 单点附加，
    * 见 record-store.attachListEvidence）：eventsFile（`<recordsDir>/<id>.events`，

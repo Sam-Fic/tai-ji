@@ -390,7 +390,7 @@ export {
   assertStatusProjection,
   checkStatusProjection,
   deriveStatusFromEvents,
-  type RecordStatusProjectionVerdict,
+  type StatusProjectionVerdict,
   type StatusProjectionTarget,
 } from "./execution/domain/record-status-projection.ts";
 // [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送

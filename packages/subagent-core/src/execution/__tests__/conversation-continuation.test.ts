@@ -46,7 +46,7 @@ import type {
   ContinuationDispatchInput,
   ContinuationHost,
 } from "../assembly/conversation-continuation.ts";
-import type { RoundSettlementOutcome } from "../persistence/finalize-record.ts";
+import type { SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
 // [subagent-message-steer] 忙时受理承诺队列（行为级测试族并入本宿主——test-growth
 // ratchet 文件数棘轮纪律：同簇测试并入既有主题宿主，不新增文件）。
 import {
@@ -111,7 +111,7 @@ afterEach(() => {
 interface HostCalls {
   order: string[];
   dispatched: Array<ContinuationDispatchInput & { recordId: string }>;
-  finalized: Array<{ recordId: string; outcome: RoundSettlementOutcome }>;
+  finalized: Array<{ recordId: string; outcome: SubagentRoundSettlementOutcome }>;
   routed: string[];
   notified: BgNotifyRecord[];
   killStale: string[];

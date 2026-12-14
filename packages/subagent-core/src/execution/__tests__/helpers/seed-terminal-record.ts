@@ -22,7 +22,7 @@
 
 import * as fs from "node:fs";
 
-import type { AbandonedRoundMark, Epoch, ExecutionMode, RecordOrigin, StopReason } from "../../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, Epoch, ExecutionMode, RecordOrigin, StopReason } from "../../domain/record-types.ts";
 import {
   recordEventsPath,
   toRecordEventHeader,
@@ -77,7 +77,7 @@ type SeedTerminalRecordInput = {
     turns?: number;
     totalTokens?: number;
     /** 回合被弃置的标记（round-idle 可选载荷）。 */
-    lastAbandonedRound?: AbandonedRoundMark | null;
+    lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   };
   /**
    * 在途形态（无落定帧）：帧序 = created → [bound]，记录停在回合中/未收尾——

@@ -16,7 +16,7 @@ import { ALL_RUN_OUTCOMES } from "../../shared/run-vocabulary.ts";
 
 const logger = getLogger("subagents");
 
-export interface ManifestRecord {
+export interface SubagentManifest {
   id: string;
   rootSessionId: string;
   /** 直接父 subagent record ID（层级树构建用）。顶层 record 缺失（undefined）。M3a 补字段。 */
@@ -127,7 +127,7 @@ export const MANIFEST_INDENT_SPACES = 2;
  * 使水位在写点处构造性新鲜；读侧（mergeManifestRecords）对不上即跳过该条回落
  * 重建。事件文件不在场（纯内存/未写入）→ 原样返回（无水位 = 存量宽容形态）。
  */
-export function withEventsWatermark(manifestDir: string, manifest: ManifestRecord): ManifestRecord {
+export function withEventsWatermark(manifestDir: string, manifest: SubagentManifest): SubagentManifest {
   const stamp = statStamp(recordEventsPath(manifestDir, manifest.id));
   return stamp === null ? manifest : { ...manifest, eventsStamp: stamp };
 }
@@ -159,10 +159,10 @@ const VALID_MANIFEST_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 校验 JSON.parse 产物是否为合法 ManifestRecord。
+ * 校验 JSON.parse 产物是否为合法 SubagentManifest。
  * 关键字段类型检查——不合法返回 false，调用方据此过滤（防损坏/陈旧文件污染派生视图）。
  */
-function isValidManifest(value: unknown): value is ManifestRecord {
+function isValidManifest(value: unknown): value is SubagentManifest {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   return (
@@ -185,7 +185,7 @@ export class ManifestStore {
   /** [perf] per-file 缓存：file → { stamp, record }。record=null 表示「已解析但非法」（缓存
    *  负结果避免反复 parse 损坏文件）。stat 戳变化（writeManifest tmp→rename 后 mtime/size 变）
    *  自动失效；删除的文件在下次扫描时修剪。 */
-  private readonly cache = new Map<string, { stamp: Stamp; record: ManifestRecord | null }>();
+  private readonly cache = new Map<string, { stamp: Stamp; record: SubagentManifest | null }>();
 
   /** 已确保创建过的目录集（首写惰性 mkdir 的记忆化——目录绑定 session 树，构造期
    *  不可知；同目录二次写不再 mkdir，外部删除后的写照常上抛，fail-fast 语义保持）。 */
@@ -218,7 +218,7 @@ export class ManifestStore {
    * 调用方（RecordStore 写侧：writeManifestPersisted 缺省异步分支 / rebuildIndexes
    * 重建降级（debug 留痕））决定降级策略——各面降级策略分化见各调用点。
    */
-  async writeManifest(record: ManifestRecord): Promise<void> {
+  async writeManifest(record: SubagentManifest): Promise<void> {
     this.ensureDirOnce();
     const filePath = path.join(this.dir, `${record.id}.json`);
     const content = JSON.stringify(record, null, MANIFEST_INDENT_SPACES);
@@ -234,7 +234,7 @@ export class ManifestStore {
    * 可诊断性分档：ENOENT = 合法缺省（静默）；JSON 损坏 = warn（路径 + 原因，派生视图
    * 等待重建）；非 ENOENT 读错误 = error 留证。
    */
-  async readManifest(id: string): Promise<ManifestRecord | null> {
+  async readManifest(id: string): Promise<SubagentManifest | null> {
     const filePath = path.join(this.dir, `${id}.json`);
     let content: string;
     try {
@@ -270,7 +270,7 @@ export class ManifestStore {
    * [perf] per-file 缓存 + stat 戳校验：collectRecords 每次渲染都调本方法，旧实现每次
    * 全量 readFileSync + JSON.parse 千级 manifest（实测 ~300ms/次）。命中缓存的文件零读取。
    */
-  listAllSync(): readonly ManifestRecord[] {
+  listAllSync(): readonly SubagentManifest[] {
     let files: string[];
     try {
       files = fs.readdirSync(this.dir);
@@ -291,7 +291,7 @@ export class ManifestStore {
       if (!disk.has(f)) this.cache.delete(f);
     }
 
-    const results: ManifestRecord[] = [];
+    const results: SubagentManifest[] = [];
     for (const file of names) {
       const filePath = path.join(this.dir, file);
       const stamp = statStamp(filePath);
@@ -403,7 +403,7 @@ export class ManifestStore {
  */
 export function materializeBoundRecordManifest(
   dir: string,
-  manifest: ManifestRecord,
+  manifest: SubagentManifest,
 ): boolean {
   if (manifest.sessionFile !== undefined) {
     // pi 分支检查：子 session 文件已在盘才物化（家族扫描孤儿判定的前提不变量）。
@@ -432,9 +432,9 @@ export function materializeBoundRecordManifest(
 // run 级终局派生视图（[P1b-2 / D5-④] manifest-write 输出动作的落点）
 // ============================================================
 //
-// ManifestRecord 是 record（ask）域持久化侧——一个 workflow run 对应多条 record
+// SubagentManifest 是 record（ask）域持久化侧——一个 workflow run 对应多条 record
 //（每 ask 一条，origin="workflow" + parentRunId），run 自身无 record。run 级
-// outcome 硬套 ManifestRecord 全形会把 record 必填身份字段（rootSessionId 等）
+// outcome 硬套 SubagentManifest 全形会把 record 必填身份字段（rootSessionId 等）
 // 填成假数据，故 run 终局派生视图用同族轻量载体 RunTerminalManifest，落点与 run
 // store / journal 同目录（<workflow-state>/<runId>.json）：
 // - 文件名 = <runId>.json（不命中 run state 保留清理的 wf-*.jsonl glob——终局

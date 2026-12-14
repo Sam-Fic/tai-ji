@@ -25,14 +25,14 @@ import * as fs from "node:fs";
 import { getLogger } from "../../core/logger.ts";
 
 import { getCurrentActivity, getDisplayItems, getEventLog, isLegacyClosedSettled, markReconstructedStatus } from "./execution-record.ts";
-import type { StateMarker } from "./state-marker.ts";
+import type { BindingMarker } from "./state-marker.ts";
 import { SUBAGENT_RECORD_CUSTOM_TYPE, classifySubagentRecordEntryData } from "./record-entry.ts";
 import type {
   SubagentRecordRegisteredEntryData,
   SubagentRecordSettledEntryData,
 } from "./record-entry.ts";
 import type { RecordBoundEvent, RecordEventFoldState, RecordModelOverrideEvent } from "./record-events.ts";
-import type { ManifestRecord } from "./manifest-store.ts";
+import type { SubagentManifest } from "./manifest-store.ts";
 // [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
 // transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
 // 单源 / pi sessionFile 载体）——markSettled/markResurrected 的锚分派消费它，与
@@ -48,8 +48,8 @@ import {
   IDENTITY_HEAD_BYTES,
 } from "./session-reconstructor.ts";
 import type { ClosedReason, ExecutionMode, ExecutionStatus, RecordOrigin, ZcodeTranscriptRef } from "../domain/record-types.ts";
-import type { RecordExecutionState, RoundFacts } from "../domain/record-model.ts";
-import type { SubagentRecord, SubagentListLastRound } from "../assembly/types.ts";
+import type { RecordExecutionState, SubagentRoundFacts } from "../domain/record-model.ts";
+import type { SubagentRecord, SubagentLastRoundView } from "../assembly/types.ts";
 import { CLOSED_REASONS as CLOSED_REASON_LIST, ROUND_TERMINAL_STOP_REASONS } from "../domain/record-types.ts";
 import { isZcodeTranscriptRef, isValidStopReason } from "../domain/record-model.ts";
 
@@ -82,7 +82,7 @@ export interface Stamp {
  *  探活读侧由 (a′)(a″) 的 findForeignLiveInstance 现查探针承担（不在重建缓存）。 */
 export interface SidecarMatrix {
   /** 终态 sidecar（.state 优先，兼容旧 .finalized/.cancelled 归一）。undefined = 未终态化。 */
-  state: StateMarker | undefined;
+  state: BindingMarker | undefined;
   /** jsonl mtime（light 分支 2 的 endedAt 近似——finalize 后文件不再变化）。 */
   jsonlMtimeMs: number;
   /** 全量重建可得的精确结束时间（最后 entry ts）；light 传 undefined 回落 mtime。 */
@@ -115,7 +115,7 @@ export interface FileCacheEntry {
    */
   events: Stamp | null;
   /** 最近一次重建时读到的终态 sidecar 内容（校验命中路径复用，不重读文件）。 */
-  stateMarker: StateMarker | undefined;
+  stateMarker: BindingMarker | undefined;
 }
 
 /** 负缓存条目：确认无 identity 的文件（损坏/异构）。缓存「没有」这一事实，
@@ -169,7 +169,7 @@ export function compareRecords(a: SubagentRecord, b: SubagentRecord): number {
  * 后 manifest.status 停写（design.md「受限遗留」条款）。与投影的一致性由写侧保证
  * （manifest executionStatus 与 fold.status 同点物化）。
  *
- * manifest 写 running/closed/cancelled 三态（ManifestRecord.status union——
+ * manifest 写 running/closed/cancelled 三态（SubagentManifest.status union——
  * session-reader 兼容契约，保留），但磁盘文件可能陈旧（含历史 "completed"/"failed"/
  * "error" 值、被外部篡改）。越界值返回 null——manifestToSubagent 据此返回 null，
  * collectRecords 跳过损坏 record 并 console.warn，不因单个坏文件崩溃。
@@ -198,7 +198,7 @@ function mapManifestStatus(s: string): ExecutionStatus | null {
  * 外部写入垃圾）回落 mapManifestStatus（legacy status 越界仍返回 null 跳过——
  * 双字段全坏 = 数据损坏，维持既有 skip 语义）。
  */
-function manifestStatusToExecution(m: ManifestRecord): ExecutionStatus | null {
+function manifestStatusToExecution(m: SubagentManifest): ExecutionStatus | null {
   if (m.executionStatus === "idle" || m.executionStatus === "running") return m.executionStatus;
   return mapManifestStatus(m.status);
 }
@@ -212,7 +212,7 @@ function manifestStatusToExecution(m: ManifestRecord): ExecutionStatus | null {
  * 在途回合一一对应；回合结束写点刷 idle）。候选仍须经落定未写确认（markRoundIdle 的
  * 事件先落、manifest 后刷的崩溃半更新窗），确认通道在 sweep 编排侧。
  */
-export function manifestSnapshotInFlight(m: ManifestRecord): boolean {
+export function manifestSnapshotInFlight(m: SubagentManifest): boolean {
   return manifestStatusToExecution(m) === "running";
 }
 
@@ -498,7 +498,7 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
 /**
  * 折叠状态 → 终态落定（`.state` sidecar 退场的桥，① 读侧换源的落点）。
  *
- * 产出形态 = { status: "idle", reason, endedAt }（`StateMarker` 的现役 idle 形态）：
+ * 产出形态 = { status: "idle", reason, endedAt }（`BindingMarker` 的现役 idle 形态）：
  *   - `record-settled` 在场 → 终局落定（endedAt 用事件自带时间）；
  *   - 否则 `record-execution-idle` **且它是最后一条事件** → 回合落定（endedAt 用该事件
  *     时间；记录停在回合结束未终局）；
@@ -510,7 +510,7 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
  *
  * 纯函数：不做旧格式上行映射（那是 sidecar 存量兼容范围，随 sidecar 一起退场）。
  */
-export function stateMarkerFromFold(fold: RecordEventFoldState | undefined): StateMarker | undefined {
+export function stateMarkerFromFold(fold: RecordEventFoldState | undefined): BindingMarker | undefined {
   if (fold === undefined) return undefined;
   if (fold.settled !== undefined) {
     return { status: "idle", reason: fold.settled.stopReason, endedAt: fold.settled.endedAt };
@@ -610,7 +610,7 @@ export function projectFoldToLight(
  */
 export function lastRoundFromFold(
   fold: RecordEventFoldState | undefined,
-): SubagentListLastRound | undefined {
+): SubagentLastRoundView | undefined {
   const receipt = fold?.roundIdle;
   if (receipt === undefined) return undefined;
   return {
@@ -774,7 +774,7 @@ export function buildFileCacheEntry(
   base: IdentityHeaderRecon,
   file: string,
   stamps: FileStamps,
-  state: StateMarker | undefined,
+  state: BindingMarker | undefined,
   events: Stamp | null,
 ): FileCacheEntry {
   return {
@@ -932,7 +932,7 @@ export function buildRecord(
  *  终态化后的 executionStatus = idle（closedReason 遗留位区分死因）。
  *  [U8 / B-restart] engine/engineHandle 域随终态派生视图下行（zcode 终态 record 的
  *  manifest 兜底锚，与 derived/batch 派生视图同域）。 */
-export function terminalManifestRecord(record: RecordExecutionState): ManifestRecord {
+export function terminalManifestRecord(record: RecordExecutionState): SubagentManifest {
   return {
     id: record.id,
     rootSessionId: record.rootSessionId ?? "",
@@ -980,7 +980,7 @@ export function terminalManifestRecord(record: RecordExecutionState): ManifestRe
  */
 function legacyManifestStatusFields(
   rec: SubagentRecord,
-): Pick<ManifestRecord, "status"> {
+): Pick<SubagentManifest, "status"> {
   // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读判定 ⟺ isLegacyClosedSettled（唯一权威谓词）。
   const legacySettled = isLegacyClosedSettled(rec);
   return {
@@ -1001,7 +1001,7 @@ function legacyManifestStatusFields(
  * [U8 / B-restart] engine/engineHandle 域下行（zcode record 重启可见性兜底——
  * manifest 源派生视图据此恢复引擎身份与锚）。
  */
-export function derivedManifestRecord(rec: SubagentRecord): ManifestRecord {
+export function derivedManifestRecord(rec: SubagentRecord): SubagentManifest {
   return {
     id: rec.id,
     rootSessionId: rec.rootSessionId ?? "",
@@ -1029,7 +1029,7 @@ export function derivedManifestRecord(rec: SubagentRecord): ManifestRecord {
   };
 }
 
-/** FR-8: ManifestRecord → SubagentRecord（manifest 源派生视图）。
+/** FR-8: SubagentManifest → SubagentRecord（manifest 源派生视图）。
  *  task/slug 从 manifest 真实值映射（配合 writeManifest 补字段），缺失兜底空串；
  *  model 经空串归一缺席（R4/D6-③——undefined = 用户未指定，禁空串哨兵）。
  *  status 越界（mapManifestStatus 返回 null）时返回 null，由 collectRecords 跳过。
@@ -1041,7 +1041,7 @@ export function derivedManifestRecord(rec: SubagentRecord): ManifestRecord {
  *  权威词读回 idle；旧 manifest（无 executionStatus）回落 mapManifestStatus。
  *  [U8] engine 域回读（manifest 持久化锚的读侧半边）：zcode manifest 孤儿恢复引擎身份（engineHandle 经 isEngineHandleShape
  *  检查，未知 JSON 不裸收）。 */
-export function manifestToSubagent(m: ManifestRecord): SubagentRecord | null {
+export function manifestToSubagent(m: SubagentManifest): SubagentRecord | null {
   const status = manifestStatusToExecution(m);
   if (status === null) return null;
   return {
@@ -1181,7 +1181,7 @@ function hydrateModelOverride(
  * [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 水合（缺省回填，
  * 非空不覆盖——与 transcriptRef 同构）：
  *   - lastRound ← 最近回合落定帧（fold.roundIdle）的事实字段。组装独立于
- *     {@link lastRoundFromFold}：读模型字段集不同——record 内的 RoundFacts 只收
+ *     {@link lastRoundFromFold}：读模型字段集不同——record 内的 SubagentRoundFacts 只收
  *     「派生不出来的事实」（result 正文经读侧 summarize 从聚合字段派生，不重复
  *     存储；turns 收进快照——聚合字段 turnCount 是 live 计数器，落定值随落定定格）。
  *   - lastError ← 最新带失败原文的落定帧（新旧以 lastEvent 判定，另一帧作回落）
@@ -1191,7 +1191,7 @@ function hydrateModelOverride(
  * 回合的失败原文 fold 不保留（单槽落定），此形态 lastError 以最近落定为准——完整
  * 等价需事件流逐帧扫描或 fold 扩展失败事实槽。
  */
-/** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 RoundFacts——值域检查归一，
+/** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 SubagentRoundFacts——值域检查归一，
  *  isValidClosedReason 同款先例）。 */
 function isRoundTerminalStopReason(v: string | undefined): v is (typeof ROUND_TERMINAL_STOP_REASONS)[number] {
   return v !== undefined && (ROUND_TERMINAL_STOP_REASONS as readonly string[]).includes(v);
@@ -1206,10 +1206,10 @@ function hydrateRoundFactsAndError(record: RecordExecutionState, fold: RecordEve
   hydrateLastError(record, fold, idle);
 }
 
-/** fold.roundIdle 落定帧 → record 内 RoundFacts（只收「派生不出来的事实」字段集，见 hydrateRoundFactsAndError 头注）。 */
+/** fold.roundIdle 落定帧 → record 内 SubagentRoundFacts（只收「派生不出来的事实」字段集，见 hydrateRoundFactsAndError 头注）。 */
 function roundFactsFromIdle(
   idle: NonNullable<RecordEventFoldState["roundIdle"]>,
-): RoundFacts {
+): SubagentRoundFacts {
   return {
     ...(isRoundTerminalStopReason(idle.engineStopReason) ? { engineStopReason: idle.engineStopReason } : {}),
     ...(idle.failure !== undefined ? { failure: idle.failure } : {}),

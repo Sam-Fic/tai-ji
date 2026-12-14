@@ -8,7 +8,7 @@
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
 // 全族已退场（③）——落定由 `record-settled` / `record-execution-idle` 事件帧承载，
-// StateMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
+// BindingMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
 // session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
@@ -19,7 +19,7 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { AbandonedRoundMark, Epoch, RecordOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, Epoch, RecordOrigin, TranscriptRef } from "../domain/record-types.ts";
 
 const logger = getLogger("subagents");
 
@@ -35,15 +35,15 @@ export const RECORD_BINDING_SIDECAR_EXT = ".record-binding";
  * 旧终态二态 finalized/cancelled（③ 起写侧不再产出；buildRecord 旧值上行映射分支
  * 的词表位保留——随 U5 读侧兼容收尾一并退役）。
  */
-export type TerminalState = "idle" | "finalized" | "cancelled";
+export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
 
 /**
  * 内存落定词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
  * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-execution-idle`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
-export interface StateMarker {
-  status: TerminalState;
+export interface BindingMarker {
+  status: SettlementVocabulary;
   /** 收尾 stopReason（值域 StopReason，重建单规则消费）。 */
   reason?: string;
   /** 落定时间（settled.endedAt / 回合落定事件 ts）。 */
@@ -138,7 +138,7 @@ export interface RecordBinding {
    * 持久化）：abort 时置在途回合 {epoch, round}；reopen（epoch+1）后残留自然失效。
    * null 与 undefined 同义（无标记）。
    */
-  lastAbandonedRound?: AbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundMark | null;
 }
 
 /**
@@ -210,7 +210,7 @@ function isTranscriptRefShape(v: unknown): v is TranscriptRef {
  * {epoch: number, round: number}；null 视为合法「无标记」形态——与 undefined
  * 同义，见 RecordBinding.lastAbandonedRound 注释）。
  */
-function isAbandonedRoundMarkShape(v: unknown): v is AbandonedRoundMark {
+function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundMark {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
   return typeof r.epoch === "number" && typeof r.round === "number";
@@ -402,8 +402,8 @@ function transcriptRefOrUndefined(v: TranscriptRef | undefined): TranscriptRef |
 
 /** 放弃回合标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
 function abandonedRoundOrUndefined(
-  v: AbandonedRoundMark | null | undefined,
-): AbandonedRoundMark | null | undefined {
+  v: SubagentAbandonedRoundMark | null | undefined,
+): SubagentAbandonedRoundMark | null | undefined {
   if (v === null) return null;
   return isAbandonedRoundMarkShape(v) ? v : undefined;
 }

@@ -316,7 +316,7 @@ export interface SubagentRecord {
  */
 export interface SubagentLastRound {
   /**
-   * 引擎停因原值（值域 = 引擎原值三态 stop / error / aborted，与 core RoundFacts
+   * 引擎停因原值（值域 = 引擎原值三态 stop / error / aborted，与 core SubagentRoundFacts
    * 同名收窄一致；宿主中断族 interrupted / interrupted-by-restart /
    * interrupted-by-parent 与 reopened 不经本字段——由顶层 stopReason 的终态/中断
    * 帧承载）。string 而非字面量联合：跨进程契约 SSOT，core 词表扩值时读侧不因

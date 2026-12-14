@@ -103,17 +103,17 @@ import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 // [R6/D-R4-4] 跨聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
-import type { RoundSettlementOutcome } from "../persistence/finalize-record.ts";
+import type { SubagentRoundSettlementOutcome } from "../persistence/finalize-record.ts";
 
 const logger = getLogger("subagents");
 
 /**
- * RoundSettlementOutcome 两分支的同构可选字段透传（[§3.3.1 P6] 接管三态 / usage 快照 /
+ * SubagentRoundSettlementOutcome 两分支的同构可选字段透传（[§3.3.1 P6] 接管三态 / usage 快照 /
  * 观察事实 / 重试计数 / [§3.3.6 evidence 取证指针] stderrTeePath——AgentResult 值在
  * 场才携带，两分支消费同构，装配单点）。
  */
 function roundIdleCommonFields(result: AgentResult): Pick<
-  Extract<RoundSettlementOutcome, { kind: "success" }>,
+  Extract<SubagentRoundSettlementOutcome, { kind: "success" }>,
   "engineStopReason" | "promptDisposition" | "usage" | "retryAttempts" | "observations" | "stderrTeePath"
 > {
   return {

@@ -41,7 +41,7 @@ import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import type { Epoch, ExecutionMode, ExecutionOutcome, ExecutionStatus, RecordOrigin, StopReason } from "../domain/record-types.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
-import type { AbandonedRoundMark, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark, TranscriptRef } from "../domain/record-types.ts";
 
 const eventLogger = getLogger("record-event-journal");
 
@@ -324,7 +324,7 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
    * 回合被弃置的标记（与 .record-binding 的 lastAbandonedRound 同源；undefined = 无此
    * 记录，null = 显式清空）。回合结束是它的天然写点。
    */
-  lastAbandonedRound?: AbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   /** 回合结束时点的累计回合数快照（统计终值以 record-settled 为准，本值是过程快照）。 */
   turns: number;
   /** 回合结束时点的累计 token 快照（同上）。 */

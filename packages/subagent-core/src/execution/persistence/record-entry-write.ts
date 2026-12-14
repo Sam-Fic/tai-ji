@@ -12,7 +12,7 @@ import type {
 } from "./record-entry.ts";
 import type { StopReason } from "../domain/record-types.ts";
 import type { RecordExecutionState, SubagentModelSource } from "../domain/record-model.ts";
-import type { ManifestRecord } from "./manifest-store.ts";
+import type { SubagentManifest } from "./manifest-store.ts";
 import type { RecordEventFoldState, RecordEventInput } from "./record-events.ts";
 import type { SubagentRecord } from "../assembly/types.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -266,7 +266,7 @@ export function buildAdoptedManifestProjection(
   id: string,
   stopReason: StopReason,
   now: number,
-): ManifestRecord | undefined {
+): SubagentManifest | undefined {
   const identity = fold.identity;
   if (identity === undefined) return undefined; // 坏链检查在容器侧先行（skippedNoIdentity）
   const bound = fold.bound;

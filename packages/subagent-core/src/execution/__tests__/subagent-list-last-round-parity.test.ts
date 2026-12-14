@@ -1,5 +1,5 @@
 // core↔shared SubagentLastRound 形状对拍（[subagent-observability §3.3.6] assembly
-// SubagentListLastRound 注释声明的「跨包形状一致由对拍测试锚定」的承载文件）。
+// SubagentLastRoundView 注释声明的「跨包形状一致由对拍测试锚定」的承载文件）。
 //
 // 物理单源结构性不可行（@taiji/shared 为 private 包、subagent-core 为 npm 发布包，
 // core 生产码不 import shared 主入口），两侧各自持同形接口——漂移只能靠本对拍抓：
@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SubagentLastRound } from "@taiji/shared";
 
-import type { SubagentListLastRound } from "../assembly/types.ts";
+import type { SubagentLastRoundView } from "../assembly/types.ts";
 
 /** shared wire 契约键集样例（satisfies 编译锚——shared 侧收窄/改名即本文件编译红）。 */
 const SHARED_LAST_ROUND_SAMPLE = {
@@ -41,9 +41,9 @@ const CORE_LAST_ROUND_SAMPLE = {
   // shared 同批加字段（assembly/types.ts 注释同款登记）。
   stderrTeePath: "/tmp/tee.log",
   swept: { at: 0, evidence: "manifest=executionStatus:running" },
-} as const satisfies SubagentListLastRound;
+} as const satisfies SubagentLastRoundView;
 
-describe("SubagentListLastRound（core）↔ SubagentLastRound（shared）键集对拍", () => {
+describe("SubagentLastRoundView（core）↔ SubagentLastRound（shared）键集对拍", () => {
   it("shared wire 键集 ⊆ core list 键集（契约字段在读模型侧缺席即红）", () => {
     const sharedKeys = Object.keys(SHARED_LAST_ROUND_SAMPLE);
     for (const key of sharedKeys) {
