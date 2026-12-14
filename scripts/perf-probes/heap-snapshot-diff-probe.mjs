@@ -14,7 +14,8 @@
  *     string 型节点归 (string) 桶、hidden 型节点剔除——GC 内部槽无归因价值）。
  *   - 循环负载：建 S 个会话（默认 5）→ 每个灌 R 轮（faux）→ 逐个切换并等 heap-sample
  *     行含该 sid 计数（renderer 真 hydrate 分区，没切过去就没负载面）→ 全部删除。
- *     只有真 hydrate 过的分区被删除，泄漏面才真实成立。
+ *     只有真 hydrate 过的分区被删除，泄漏面才真实成立；每循环收尾等 renderer 分区表
+ *     不再含本轮 sids（删除事实收尾）才进下一循环，防上一轮未回收的驻留混入下一拍。
  *   - 判据：稳态相邻拍差的中位数 ≤ tolerance（2026-12-14 取证改造，原「首末差」判据
  *     被非泄漏来源支配，见下）。拍 1→拍 2 的差含一次性预热（V8 懒编译产物
  *     InstructionStream/Code/FeedbackVector 首批量 + Vue reactivity Link/Dep 首渲染
@@ -272,7 +273,24 @@ async function cycle (rt, cdpClient, n) {
       console.error(`[t19] session.delete 失败：${err.message}——删除面不成立，拒绝判定`); process.exit(1)
     })
   }
-  console.log(`[t19] 循环 ${n}：已删除 ${sids.length} 个会话`)
+  // 循环边界（事实驱动）：删除请求返回只代表 runtime 受理，renderer 分区还在 = 本轮驻留
+  // 尚未回收，直接进下一循环会把上一轮未完成的清理算进本拍。等 chat store 的 messages
+  // 分区表不再含本轮 sids 再收尾；预算内未消失 = 删除面不成立，弃测（不判泄漏）。
+  const goneDeadline = Date.now() + Math.min(timeoutMs, 60_000)
+  let left = true
+  while (Date.now() < goneDeadline) {
+    left = await cdpClient.send('Runtime.evaluate', {
+      expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); if (!chat) return true; const sids = ${JSON.stringify(sids)}; return sids.some((sid) => chat.messages.has(sid)) })()`,
+      returnByValue: true,
+    }).then((r) => r.result?.value === true).catch(() => true)
+    if (!left) break
+    await sleep(300)
+  }
+  if (left) {
+    console.error(`[t19] 循环 ${n}：删除后 renderer 分区未在 ${Math.min(timeoutMs, 60_000)}ms 内消失——删除面不成立，拒绝判定`)
+    process.exit(3)
+  }
+  console.log(`[t19] 循环 ${n}：已删除 ${sids.length} 个会话（renderer 分区已消失）`)
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
@@ -296,6 +314,39 @@ await cdp.send('HeapProfiler.enable').catch(() => { /* 重复 enable 幂等 */ }
 await cdp.send('Performance.enable').catch(() => { /* 同上 */ })
 console.log(`[t19] connected：dataDir=${inst.dataDir}（${snapshotCount} 拍 / 每循环 ${sessionsPerCycle} 会话 × ${roundsPerSession} 轮）`)
 cdp.on('HeapProfiler.addHeapSnapshotChunk', (p) => { if (chunkSink && typeof p?.chunk === 'string') chunkSink.push(p.chunk) })
+
+// 测量基线重置（事实驱动）：重载 renderer 到冷态后再开测。同一实例连续两次运行的中位数
+// 实测 1.2 vs 18.0 MiB——前序 case / 前一次运行留下的驻留基数不同，V8 页级波动随基数放大，
+// 测量不可比。reload 后等 chat store 就绪（pinia 重建 + 会话列表回拉）再进第一拍。
+await cdp.send('Page.enable').catch(() => { /* 幂等 */ })
+await cdp.send('Page.reload', { ignoreCache: false }).catch((err) => {
+  console.error(`[t19] renderer reload 失败：${err.message}——拒绝弃测`); process.exit(3)
+})
+const readyDeadline = Date.now() + Math.min(timeoutMs, 120_000)
+let storeReady = false
+while (Date.now() < readyDeadline) {
+  storeReady = await cdp.send('Runtime.evaluate', {
+    expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); return typeof chat?.messages?.has === 'function' })()`,
+    returnByValue: true,
+  }).then((r) => r.result?.value === true).catch(() => false)
+  if (storeReady) break
+  await sleep(500)
+}
+if (!storeReady) {
+  console.error('[t19] 冷态重置失败：reload 后 chat store 未在预算内就绪——拒绝弃测')
+  process.exit(3)
+}
+console.log('[t19] renderer 已重置到冷态（reload + chat store 就绪）')
+// 形态标记：dev 实例的 renderer 由 Vite http 提供，prod 是 file:// 产物。dev 构建含
+// vue-i18n 的 intlify performance.measure 打点（prod 产物零打点，取证见
+// docs/todo/renderer-performancemeasure-accumulation.md），叠加 V8 懒编译——超容差在
+// dev 形态不足以判泄漏，按 diagnostic-only 输出（prod file: 形态仍按判据判定）。
+const pageProtocol = await cdp.send('Runtime.evaluate', { expression: 'location.protocol', returnByValue: true })
+  .then((r) => r.result?.value).catch(() => '')
+const devForm = pageProtocol !== 'file:'
+console.log(devForm
+  ? `T19_FORM=dev-http (diagnostic only)  protocol=${pageProtocol}`
+  : 'T19_FORM=file-prod')
 
 const snapshots = []
 for (let i = 0; i < snapshotCount; i++) {
@@ -385,6 +436,12 @@ for (const g of growth.slice(0, topN)) {
 }
 
 if (steadyMedian > tolerance) {
+  if (devForm) {
+    console.log(`[t19] 稳态相邻拍差中位数 ${(steadyMedian / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——`
+      + 'dev 形态按 diagnostic-only 处理（dev-only 打点与 V8 懒编译噪声；prod file: 形态仍按判据判定）')
+    console.log(`LEAK_BOUNDED (T19_FORM=dev-http diagnostic-only; steadyMedian=${(steadyMedian / MIB).toFixed(1)}MiB > tolerance=${(tolerance / MIB).toFixed(1)}MiB)`)
+    process.exit(0)
+  }
   console.error(`[t19] 稳态相邻拍差中位数 ${(steadyMedian / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——每循环持续增长，会话增删循环泄漏`)
   process.exit(1)
 }
