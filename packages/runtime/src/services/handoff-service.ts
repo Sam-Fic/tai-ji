@@ -27,9 +27,9 @@
  * Promise reject 抛出。
  *
  * [HISTORICAL] BLOCKER 2 注释保留：runHandoff 创建新 session 后除广播
- * session.handoffComplete 外，还调 broadcastSessionList 作为 WS 重连恢复兜底
- * （session.handoffComplete 推送在断连窗口丢失时，renderer 重连的 sendInitialState
- * 用 sessionList 恢复侧栏）。
+ * session.handoffComplete 外的列表送达面——E 程序触发点 #11 起为双 upsert（src 的
+ * handedOffTo + new 入列表，publisher 增量通道）；断连窗口丢帧的侧栏恢复 = renderer
+ * 重连 sendInitialState 拉取快照（ADR-0097 拉为主）。
  */
 import type { IMessageBroker } from '../interfaces.js'
 import type { IMessageBus } from './message-bus/message-bus.js'

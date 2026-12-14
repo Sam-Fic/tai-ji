@@ -3,16 +3,16 @@
  *
  * 组合根 index.ts 的 onSessionRenamed 注入点闭包原先只做 setLabelCache——显示侧扇出
  * 缺口：rename 已提交成功但侧边栏不刷新，直到下一个无关操作触发整表广播。D4 修复 =
- * label 回写后追加 broadcastSessionList（行为契约对齐手动 rename 先例
- * session-message-handler 的 handleSessionRename，session-message-handler.ts）。
+ * label 回写后追加列表刷新；E 程序触发点 #6 起为单会话摘要 upsert（publisher diff
+ * 吸收手动 rename 与 pi 事件双点重复为 ≤1 帧）。
  *
  * 提取为本模块的原因（agent-settled-fanout 同款先例）：index.ts import 即执行
- * main()，闭包不可直测；扇出语义（先写后广播顺序 + 清名 basename 回落）需要
+ * main()，闭包不可直测；扇出语义（先写后发帧顺序 + 清名 basename 回落）需要
  * 单测钉住。
  *
- * 同步调用安全性（设计 P3 单测级核验结论）：broadcastSessionList 只读 session 状态
+ * 同步调用安全性（设计 P3 单测级核验结论）：摘要 upsert 只读 session 状态
  * + 发 WS 帧，无 pi 事件重入链路；若抛错由 EventInterpreter.interpret 的 per-event
- * try/catch（W1 隔离）吞掉并记日志，批次继续——事件流主链不受广播失败影响，无需
+ * try/catch（W1 隔离）吞掉并记日志，批次继续——事件流主链不受发帧失败影响，无需
  * 微任务尾部调度降级。
  */
 import { basename } from 'node:path'
