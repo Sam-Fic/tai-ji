@@ -17,12 +17,13 @@ import {
   parseBgNotifyDetails,
   parseManagedSessionNotify,
   parseQuotaWatchFinishedNotify,
+  parseSubagentGroupNotifyDetails,
   parseWorkflowResultNotify,
 } from '@taiji/shared'
 import type { BgNotifyRecord, Message } from '@taiji/shared'
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）
 import { MANAGED_SESSION_NOTIFY_CONTRACT, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
-import { WORKFLOW_RESULT_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
+import { SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE, WORKFLOW_RESULT_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 /** bg-notify 单条记录的成败三态（D5 判据输出）：成功 / 失败 / 中性（取消、判据不可得）。 */
 export type NotifyOutcome = 'success' | 'failed' | 'neutral'
@@ -133,6 +134,23 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
       unparsed: 0,
     }
   }
+  // subagent 组交付（subagent-domain-redesign §6.2 M2）：一次交付一条消息，聚合按
+  // 成员展开（count = 成员数、失败成员进 failedCount）——与 batch 展开成员同口径。
+  // 去重键 = details.notifyId（每次交付唯一幂等键）；round = delivery 序号（同组多次
+  // 交付去重时后交付让位于前交付的取法反了——notifyId 每交付唯一，round 不参与去重，
+  // 恒 -1 让位于轮终记录）；无逐成员时间字段，不计入耗时聚合。
+  if (msg.customType === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
+    const parsed = parseSubagentGroupNotifyDetails(msg.details)
+    if (!parsed) return { records: [], unparsed: 1 }
+    return {
+      records: parsed.members.map((m) => ({
+        key: parsed.notifyId,
+        round: -1,
+        outcome: m.status === 'failed' ? 'failed' : m.status === 'cancelled' ? 'neutral' : 'success',
+      })),
+      unparsed: 0,
+    }
+  }
   const details = parseBgNotifyDetails(msg.details)
   if (!details) return { records: [], unparsed: 1 }
   // batch 形态经 U9 在投递层展平归单层；此处只展开一层（存量嵌套载荷的成员会被
@@ -209,8 +227,8 @@ export function deriveNotifySummary(hiddenNotifies: Message[]): NotifySummary | 
 // settle 收纳后 TurnMeta 展开区的逐条明细行数据。与 NotifySummary 同属「载荷解析聚合轴」：
 // 判据/字段读取全部收敛在解析单点（shared 四 parser），渲染层零解析。
 
-/** 收纳明细行的通知类型（三通道 + 托管会话 + 额度守望第五成员） */
-export type FoldedNoticeType = 'bash' | 'subagent' | 'workflow' | 'managed' | 'quota-watch'
+/** 收纳明细行的通知类型（三通道 + 托管会话 + 额度守望 + subagent 组第六成员） */
+export type FoldedNoticeType = 'bash' | 'subagent' | 'workflow' | 'managed' | 'quota-watch' | 'subagent-group'
 
 /** 一条被收纳完成通知的明细行视图（展开区一行 = 图标 → 类型词 → 摘要 → 状态 → 耗时 → id） */
 export interface FoldedNoticeRow {
@@ -305,6 +323,26 @@ function managedNoticeRow(msg: Message): FoldedNoticeRow | null {
   }
 }
 
+/** 单条 subagent-group-notify 通知消息 → 明细行（解析 null 返回空列表）。一次交付一行：
+ *  summary = 组名（含交付序号），悬停全文 = 通知原文 content（每成员一行索引 + 文件
+ *  指针即悬停要读的全文），聚合成败 = 任一成员 failed → failed / 任一 cancelled →
+ *  neutral / 其余 success；id = groupId。 */
+function subagentGroupNoticeRow(msg: Message): FoldedNoticeRow | null {
+  const parsed = parseSubagentGroupNotifyDetails(msg.details)
+  if (!parsed) return null
+  const failed = parsed.members.some((m) => m.status === 'failed')
+  const cancelled = parsed.members.some((m) => m.status === 'cancelled')
+  const outcome: NotifyOutcome = failed ? 'failed' : cancelled ? 'neutral' : 'success'
+  const content = typeof msg.content === 'string' ? msg.content : ''
+  return {
+    type: 'subagent-group',
+    summary: `#${parsed.delivery} ${parsed.groupId}`,
+    fullText: content !== '' ? content : parsed.resultFile,
+    outcome,
+    id: parsed.groupId,
+  }
+}
+
 /** 单条 quota-watch:finished 通知消息 → 明细行（解析 null 返回 null）。summary 取守望
  *  providerId，id 取归属 sessionId；悬停全文 = 通知原文 content（唤醒/失败正文即悬停要读的
  *  全文，同 bash「命令原文」口径），缺/非串回退 providerId。无时长字段（守望等待时长未进
@@ -346,9 +384,15 @@ export function deriveFoldedNoticeRows(messages: Message[]): FoldedNoticeRow[] {
     }
     // 额度守望（quota-watch:finished ∈ COMPLETE_NOTIFY 泛化集合）须先于泛化分支分派：
     // 其 details 无 bg-notify 必需键（id/status/agent/startedAt），走泛化 subagentNoticeRows
-    // 解析必 null → 明细行恒空（round-2 dmg-r2-1）。
+    // 解析必 null → 明细行恒空（round-2 dmg-r2-1）。subagent-group-notify 同理前置
+    // （details 形状不同族，泛化解析必 null）。
     if (custom === QuotaWatchFinishedContract.customType) {
       const row = quotaWatchNoticeRow(msg)
+      if (row) rows.push(row)
+      continue
+    }
+    if (custom === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
+      const row = subagentGroupNoticeRow(msg)
       if (row) rows.push(row)
       continue
     }

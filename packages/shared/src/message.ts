@@ -7,7 +7,7 @@ import type { WorkflowDoneReason } from './workflow'
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
 // CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
 // 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
-import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SESSION_MANAGER_CROSS_SEND_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
+import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SESSION_MANAGER_CROSS_SEND_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, SUBAGENT_GROUP_NOTIFY_CONTRACT, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
@@ -960,6 +960,99 @@ export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinis
   return reason !== null
     ? { sessionId, providerId, outcome: QUOTA_WATCH_FINISH_REASON_OUTCOME[reason], reason }
     : { sessionId, providerId, outcome: 'neutral' }
+}
+
+// ── subagent-group-notify details 防御解析（subagent-domain-redesign §6.2 M2）──────
+
+/**
+ * subagent 组交付通知的单成员索引行结构化字段（契约 MemberSchema 的防御镜像）。
+ *
+ * 正文全文进交付文件（不截断），本结构只承载索引面：行范围供 read offset/limit
+ * 精读单成员；status 三态供聚合层成败判定。error 全文进 details 不进通知 content。
+ */
+export interface SubagentGroupNotifyMember {
+  index: number
+  subagentId: string
+  slug: string
+  agent: string
+  status: 'ok' | 'failed' | 'cancelled'
+  stopReason?: string
+  epoch: number
+  round: number
+  chars: number
+  lineStart: number
+  lineEnd: number
+  sessionFile?: string
+  error?: string
+}
+
+/** subagent 组交付通知的结构化 details（契约 producerSchema 的防御镜像）。 */
+export interface SubagentGroupNotifyDetails {
+  groupId: string
+  /** 交付序号（账本条数派生，1 起）——与交付文件名 <n> 段同值。 */
+  delivery: number
+  dispatcher: string
+  /** 交付文件绝对路径（全文恢复通道）。 */
+  resultFile: string
+  /** 投递幂等键 group-done:<groupId>:<事实指纹>。 */
+  notifyId: string
+  members: SubagentGroupNotifyMember[]
+}
+
+/**
+ * 防御性解析 customType:"subagent-group-notify" 的 details。
+ *
+ * 生产端：packages/subagent-core/src/execution/notify/group-delivery.ts
+ * deliverGroupResult（details = SubagentGroupNotifyProducer，契约 =
+ * contracts/subagent-group-notify）。runtime（convertPiHistory）与 renderer
+ * （customStart effect）共用此纯函数；必需字段缺失/类型异常 → null（消费侧
+ * 降级为 content 原文，同 parseBgNotifyDetails 范式）。
+ */
+export function parseSubagentGroupNotifyDetails(details: unknown): SubagentGroupNotifyDetails | null {
+  const accepted = acceptContractRecord(SUBAGENT_GROUP_NOTIFY_CONTRACT.schema, details)
+  if (!accepted) return null
+  const groupId = asRecordString(accepted.groupId)
+  const resultFile = asRecordString(accepted.resultFile)
+  const notifyId = asRecordString(accepted.notifyId)
+  const delivery = asRecordNumber(accepted.delivery)
+  if (!groupId || !resultFile || !notifyId || delivery === null) return null
+  const dispatcher = asRecordString(accepted.dispatcher) ?? ''
+  if (!Array.isArray(accepted.members) || accepted.members.length === 0) return null
+  const members: SubagentGroupNotifyMember[] = []
+  for (const raw of accepted.members) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const m = raw as Record<string, unknown>
+    const subagentId = asRecordString(m.subagentId)
+    const slug = asRecordString(m.slug)
+    const agent = asRecordString(m.agent)
+    const status = m.status === 'ok' || m.status === 'failed' || m.status === 'cancelled' ? m.status : null
+    const epoch = asRecordNumber(m.epoch)
+    const round = asRecordNumber(m.round)
+    const chars = asRecordNumber(m.chars)
+    const lineStart = asRecordNumber(m.lineStart)
+    const lineEnd = asRecordNumber(m.lineEnd)
+    const index = asRecordNumber(m.index)
+    if (!subagentId || slug === null || agent === null || !status || epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
+    const sessionFile = asRecordString(m.sessionFile)
+    const error = asRecordString(m.error)
+    const stopReason = asRecordString(m.stopReason)
+    members.push({
+      index,
+      subagentId,
+      slug,
+      agent,
+      status,
+      epoch,
+      round,
+      chars,
+      lineStart,
+      lineEnd,
+      ...(sessionFile !== null ? { sessionFile } : {}),
+      ...(error !== null ? { error } : {}),
+      ...(stopReason !== null ? { stopReason } : {}),
+    })
+  }
+  return { groupId, delivery, dispatcher, resultFile, notifyId, members }
 }
 
 // ── 跨会话 send_to_session details 解析（只进 UI 来源标注，不进 LLM）────────────

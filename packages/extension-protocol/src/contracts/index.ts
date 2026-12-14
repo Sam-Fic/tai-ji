@@ -63,6 +63,7 @@ import { StructuredOutputRetryReminderContract as Contract64 } from "./structure
 import { SubagentBgNotifyAckContract as Contract65 } from "./subagent-bg-notify-ack"
 import { SubagentBgNotifyLedgerContract as Contract66 } from "./subagent-bg-notify-ledger"
 import { SubagentBgNotifyContract as Contract67 } from "./subagent-bg-notify"
+import { SubagentGroupNotifyContract as Contract98 } from "./subagent-group-notify"
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
@@ -161,6 +162,7 @@ export const CONTRACTS = {
   'subagent-bg-notify-ack': { ...Contract65, id: 'subagent-bg-notify-ack' },
   'subagent-bg-notify-ledger': { ...Contract66, id: 'subagent-bg-notify-ledger' },
   'subagent-bg-notify': { ...Contract67, id: 'subagent-bg-notify' },
+  'subagent-group-notify': { ...Contract98, id: 'subagent-group-notify' },
   'subagent-directive': { ...Contract68, id: 'subagent-directive' },
   'subagent-engine-changed': { ...Contract69, id: 'subagent-engine-changed' },
   'subagent-identity': { ...Contract70, id: 'subagent-identity' },

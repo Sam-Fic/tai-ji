@@ -79,6 +79,16 @@ export const SubagentStartParams = Type.Object({
   worktree: Type.Optional(Type.Boolean({
     description: "Worktree isolation: run in a dedicated git worktree (file-system isolation — prevents write conflicts). Independent of fork. For parallel multi-agent writes; false for single-agent or read-only tasks.",
   })),
+  // [subagent-domain-redesign §6.1 M2] 组参数：模型显式给（不自动生成——模型拿不到自动
+  // id 就无法把后续成员追加到同一组）。groupId 进交付文件名，pattern 收窄到文件名安全
+  // 集防路径注入；maxLength 复用 SLUG（同族短标签单一量级锚）。运行时二次校验在
+  // startHandler（schema 强制之上再叠 handler 兜底，同 slug maxLength 双闸先例）。
+  group: Type.Optional(Type.String({
+    description:
+      "Group label (<=35 chars, [A-Za-z0-9._-]) — appends this member to that group; the group is created on first use. When ALL members of the group are settled, their results are merged into one artifact file and a single group notification arrives (with the file path and a per-member index). Adding another member or messaging a member produces the next delivery. Use the SAME group value across subagent_start calls to batch related members; omit to dispatch without a group (legacy behavior).",
+    maxLength: SLUG_MAX_LENGTH,
+    pattern: "^[A-Za-z0-9._-]+$",
+  })),
   cwd: Type.Optional(Type.String({
     description: "Working directory override. Absolute path only (no '~', no '..'). Defaults to the parent session's cwd.",
     pattern: "^/",
@@ -187,6 +197,11 @@ export const SubagentManageParams = Type.Object({
     includeWorkflow: Type.Optional(Type.Boolean({
       description:
         "Include workflow-dispatched records. Default false; pair with includeFinished:true for finished ones.",
+    })),
+    // [subagent-domain-redesign §6.1 M2] 组过滤：只列出该组成员（组只含 tool 来源，
+    // G3——includeWorkflow 缺省 false 不影响本过滤）。
+    group: Type.Optional(Type.String({
+      description: "Filter by group label (the 'group' param of subagent_start). Returns only members of that group.",
     })),
     limit: Type.Optional(Type.Number({
       description: "Max items to return. Default 20, clamped to [1, 100].",

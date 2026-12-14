@@ -101,6 +101,17 @@ const PLUMBING_SITES = [
   { file: "packages/runtime/src/services/session/events-projection-subagent-arbiter.ts", why: "projectV2Subagent wire 投影透出（shared 读模型生产端）" },
   { file: "packages/subagent-core/src/shared/run-vocabulary.ts", why: "GROUP_MAX_MEMBERS 常量定义（§6.1，M2 消费；本批定义+导出+单测锁值）" },
   { file: "packages/subagent-core/src/index.ts", why: "GROUP_MAX_MEMBERS barrel 导出（对齐 SLUG_MAX_LENGTH 导出惯例）" },
+  // ── M2 行为批（每条带 why——§7 M2 范围的落点域）──
+  { file: "packages/subagent-core/src/execution/domain/group-types.ts", why: "M2 组域叶子：GROUP_ID 常量/指纹（G5）/due 纯函数/边沿词表/collectId 构造——判定可表驱动单测的词汇单源" },
+  { file: "packages/subagent-core/src/execution/persistence/group-result-file.ts", why: "M2 交付文件：路径公式（subagent-group-<groupId>-<n>.md）+ 内容装配（行范围）+ 原子写" },
+  { file: "packages/subagent-core/src/execution/notify/group-tracker.ts", why: "M2 组跟踪器：成员表 + 账本读（readGroupLedger 覆盖集/交付序号）+ due 判定 + fold 重建（rebuildGroupMembers）" },
+  { file: "packages/subagent-core/src/execution/notify/group-delivery.ts", why: "M2 组交付：文件写 + 有界通知（≤4KB 阶梯）+ port.deliver（collectKey group: 前缀）+ 组级 pending 注销" },
+  { file: "packages/subagent-core/src/execution/notify/group-assembly.ts", why: "M2 service 装配工厂（createGroupTracker/runGroupSessionReconcile——壳行数门禁约束的闭包本体外移）" },
+  { file: "packages/subagent-core/src/execution/notify/notify-host.ts", why: "M2 pending 登记路由单漏斗（emitPendingRegisterForRecord/revive 对组成员改走 group:<id> 组级）" },
+  { file: "packages/subagent-core/src/execution/persistence/record-store.ts", why: "M2 六原语组边沿发射（setMemberEdgeObserver）+ settleRound 成员级 pending 注销对组成员跳过（组级 pending 语义）" },
+  { file: "packages/shared/src/message.ts", why: "M2 组通知 wire 读模型：parseSubagentGroupNotifyDetails 防御解析（契约 SubagentGroupNotifyContract 镜像）" },
+  { file: "packages/core/src/domain/chat/notify-summary.ts", why: "M2 GUI 聚合：subagent-group-notify 计入 count/failedCount + 折叠明细行（FoldedNoticeType 第六成员）" },
+  { file: "extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts", why: "M2 工具面 schema：subagent_start group 参数 + subagent_manage listParam.group 过滤（注释提及 groupId 进文件名的值域理由）" },
 ];
 
 /** 扫描根：与登记表覆盖面一致（extensions 根含 M2 未来落位域，提前进扫描面）。 */
@@ -226,6 +237,48 @@ function collectViolations() {
       `R3 第二帧写点嫌疑（构造 record-created 帧且出现 groupId）：\n` +
         frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
         `\n  帧写入唯一合法宿主 = record-entry-write.ts 的 buildCreatedEventPayload。`,
+    );
+  }
+
+  // ── M2 行为契约（与 M1 三条同款文本级判据）──
+
+  // R4 组交付通知已登记进完成通知轻量清单（isCompleteNotify 单源防漂移——漏登记则
+  // 对话流会把组通知当原始 custom 条目渲染 + 不作 turn 边界触发器）。
+  const completeNotify = readFileSync(resolve(ROOT, "packages/extension-protocol/src/contracts/complete-notify.ts"), "utf8");
+  if (!completeNotify.includes("subagent-group-notify")) {
+    const contractImported = completeNotify.includes("SubagentGroupNotifyContract");
+    violations.push(
+      contractImported
+        ? "R4 SubagentGroupNotifyContract 已 import 但未进 COMPLETE_NOTIFY_CONTRACTS 清单（漏登记员——parity 用例会红）。"
+        : "R4 subagent-group-notify 契约未登记进 contracts/complete-notify.ts（完成通知轻量清单少员）。",
+    );
+  }
+  // R5 组通知已在 system-notices 登记表（未登记进不了对话流通道——check-system-notice-contract 拦）。
+  const registry = readFileSync(resolve(ROOT, "packages/extension-protocol/src/system-notices/registry.ts"), "utf8");
+  if (!registry.includes("subagent-group-notify")) {
+    violations.push("R5 subagent-group-notify 未登记进 system-notices/registry.ts（对话流通道表少行）。")
+  }
+  // R6 G3 fail-fast 在场（originFields × groupId 双收 throw——workflow 成员不进组的
+  // 机器锚；判据 = createRegisteredRecord 内的守卫文案片段）。
+  const recordAccess = readFileSync(resolve(ROOT, "packages/subagent-core/src/execution/service/record-access.ts"), "utf8");
+  if (!recordAccess.includes("G3 invariant violation")) {
+    violations.push(
+      "R6 G3 守卫漂移：createRegisteredRecord 内 originFields × groupId 双收 fail-fast 文案不在场——互斥检查被删即 workflow 成员可带组，恢复该守卫或走用户裁决改约。",
+    );
+  }
+  // R7 组无自有世代字段（G5 事实指纹幂等键的否定面——组级 epoch 是第二事实源，设计 §6.3 明令不用）。
+  const groupEpochHits = [];
+  for (const root of SCAN_ROOTS) {
+    for (const file of listSourceFiles(root)) {
+      const rel = relative(ROOT, file).replaceAll("\\", "/");
+      if (rel === SELF) continue;
+      if (/\bgroupEpoch\b/.test(readFileSync(file, "utf8"))) groupEpochHits.push(rel);
+    }
+  }
+  if (groupEpochHits.length > 0) {
+    violations.push(
+      `R7 组级 epoch 字段出现（交付序号必须由账本条数派生，指纹由成员事实派生）：\n` +
+        groupEpochHits.map((f) => `    - ${f}`).join("\n"),
     );
   }
 

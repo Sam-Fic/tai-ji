@@ -32,3 +32,9 @@ export const SUBAGENT_BG_NOTIFY_CUSTOM_TYPE = 'subagent-bg-notify' as const
  *  触发 /subagents message，成功派发后落 custom_message entry——一 entry 双消费：主 agent
  *  上下文 + renderer 定向气泡）。shared parseSubagentDirective / runtime display 覆写消费。 */
 export const SUBAGENT_DIRECTIVE_CUSTOM_TYPE = 'subagent-directive' as const
+
+/** subagent 组交付通知的送达 customType（[subagent-domain-redesign §6.2 M2]：组内全部成员
+ *  落定后的有界合并通知——content ≤4KB 携带文件指针与每成员索引行，正文全文进交付文件。
+ *  写侧 = subagent-core group-delivery（port.deliver，幂等键 group-done:<groupId>:<指纹>）；
+ *  读侧 = shared parseSubagentGroupNotifyDetails / core notify-summary 聚合 / ui 折叠明细行）。 */
+export const SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE = 'subagent-group-notify' as const

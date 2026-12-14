@@ -33,6 +33,8 @@ import { ManifestStore } from "./persistence/manifest-store.ts";
 import type { ModelConfigService } from "./assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "./assembly/model-resolver.ts";
 import { type NotifyHost, type PiLike, createNotifyHost } from "./notify/notify-host.ts";
+import { createGroupTracker, runGroupSessionReconcile as runGroupSessionReconcileIn } from "./notify/group-assembly.ts";
+import { sessionArtifactsDir } from "./assembly/session-artifacts-dir.ts";
 import {
   isExcludedReconcileRecord,
   isReconcileCandidateRecord,
@@ -239,6 +241,20 @@ export class SubagentService {
 
   private readonly manifestStore: ManifestStore;
 
+  /**
+   * [subagent-domain-redesign §6.3 M2] 组跟踪器（成员表 + due 判定 + 交付触发；装配闭包
+   * 本体在 notify/group-assembly.ts——壳行数门禁约束）。边沿入口 = store.setMemberEdgeObserver
+   * 六原语发射；对账入口 = session_start。交付全同步（G6/ADR-0190，无队列无定时器）。
+   */
+  private readonly groupTracker = createGroupTracker({
+    baselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
+    readLedgerEntries: () => readSessionEntriesFromFile(this.mainSessionFile),
+    fullRecordOf: (id) => this.getFullRecord(id),
+    artifactsDir: () => sessionArtifactsDir(this.resolveStoreRootSessionId()),
+    unregisterPending: (id, reason) => this.notifyHost.emitPendingUnregister(id, reason),
+    getPi: () => this.pi,
+  });
+
   /** [F1-18 / §6.2 读取规则] workflow 域覆盖重建负缓存（已扫无覆盖的 runId 集）：
    * 从未被切换过的 run 内存恒 miss，负缓存短路重复的 journal 全量重扫（派发热路径
    * 常态开销），形态先例 = member-reuse-pool loadedRuns（每 run 至多一次 scan 含
@@ -313,6 +329,9 @@ export class SubagentService {
             },
             (process.env[ENV_SELF_RECORD_ID] ?? "") !== "",
           ),
+        // [M2 组对账] session_start 旁挂（§6.3 唯一非边沿入口）——fold 重建 + 同一 due
+        // 判定 + 幂等补投；见 groupTracker 字段注释与 runGroupSessionReconcile 实现。
+        runGroupSessionReconcile: () => this.runGroupSessionReconcile(),
       },
     );
     // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
@@ -341,13 +360,22 @@ export class SubagentService {
     this.store = new SubagentRecordStore(sessionsDir, this.manifestStore, this.pi ?? undefined, recordsDir);
     // [W4 发射点② / U5 收尾项②] settleRound 簿记⑧的 pending 注销闭包接线（唯一
     // 装配点——回合结束注销由 store 统一发射，调用方薄壳不再双轨重复发）。
-    this.store.setPendingUnregister((id, status) => this.notifyHost.emitPendingUnregister(id, status));
+    this.store.setPendingUnregister((id, status) => {
+      // [M2] 组成员不登记成员级 pending（§6.2）——成员注销跳过（组级 pending 只在组交付
+      // 时注销；listener 对未登记 id 的注销本就忽略，省 emit 免噪）。
+      if (this.store.getMutable(id)?.groupId !== undefined) return;
+      this.notifyHost.emitPendingUnregister(id, status);
+    });
     // [复活登记] 回合开始（startRound）的 pending:register 补发接线——回合开始与簿记⑧
     // 的回合结束注销同点成对（回合在飞期间差集恒计入该 record，goal 防线判据有效）。
     // 发射缝选择依据（close / model-switch 冷查不发、防幻影登记）与全仓发射点清单
     // 见 notify-host.emitPendingReviveRegister 的接口注释。listener 侧对「id 仍活跃」
     // 的复活申报去重（同世重复广播），首回合不产生第二条 entry。
     this.store.setPendingReviveRegister((record) => this.notifyHost.emitPendingReviveRegister(record));
+    // [subagent-domain-redesign §6.3 M2] 组边沿观察者接线（唯一注入点——六原语各一行
+    // 发射；tracker 内部兜错，store 写链不中断）。tracker 的交付面（文件 + 通知 +
+    // pending 注销）全同步，见 groupTracker 字段注释。
+    this.store.setMemberEdgeObserver((record, edge) => this.groupTracker.onMemberEdge(record, edge));
     // [subagent-model-switch §6.2] 覆盖记录内存表的 miss 重建通道（读取规则：解析
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
@@ -637,6 +665,19 @@ export class SubagentService {
    */
   runNotifyReconcileMaintenance(reason: string): void {
     this.notifyHost.runReconcile(reason);
+  }
+
+  /** [M2] 组对账（session_start 唯一非边沿入口；细节与兒错见 group-assembly）。 */
+  private runGroupSessionReconcile(): void {
+    runGroupSessionReconcileIn(this.groupTracker, {
+      recordsDir: () => this.recordsDir(),
+      baselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
+    });
+  }
+
+  /** [M2] 组快照只读访问（startHandler 回执 + 派发前上限校验读数；含已出册成员）。 */
+  groupStats(groupId: string): { size: number; running: number } {
+    return this.groupTracker.groupStats(groupId);
   }
 
   /**

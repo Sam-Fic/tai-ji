@@ -467,6 +467,25 @@ export type {
 } from "./shared/agent-call-types.ts";
 export { SLUG_MAX_LENGTH } from "./shared/run-vocabulary.ts";
 export { GROUP_MAX_MEMBERS } from "./shared/run-vocabulary.ts";
+// [subagent-domain-redesign M2] 组域值面：常量 + 校验/键构造纯函数（扩展工具层与测试消费；
+// tracker/delivery 是编排内部面不进 barrel——消费方经 service 装配，不外露）。
+export {
+  GROUP_ID_MAX_LENGTH,
+  GROUP_ID_PATTERN,
+  GROUP_COLLECT_PREFIX,
+  GROUP_DONE_KEY_PREFIX,
+  GROUP_DELIVERY_RULE,
+  groupCollectId,
+  groupDoneKey,
+  groupFingerprint,
+  isMemberSettled,
+  isSkipStopReason,
+  isGroupDue,
+  memberFactKey,
+  type MemberEdgeKind,
+  type GroupMemberFacts,
+} from "./execution/domain/group-types.ts";
+export { assertValidGroupId } from "./execution/assembly/subagent-actions-core.ts";
 
 // [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
 // 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /

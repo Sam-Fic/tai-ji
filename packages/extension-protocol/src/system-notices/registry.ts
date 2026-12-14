@@ -275,6 +275,21 @@ export const SYSTEM_NOTICES = [
     owner: '@zhushanwen/subagent-core',
     trigger: '子代理轮终 / 关闭边沿',
   },
+  // subagent 组交付通知（subagent-domain-redesign §6.2 M2）：组内全部成员落定后的有界合并
+  // 通知（content ≤4KB 索引行 + 文件绝对路径，正文全文进交付文件）。结果语义走投递端口
+  // 确认式送达（幂等键 group-done:<groupId>:<事实指纹>——全体成员 id:epoch:round 排序
+  // canonical JSON sha256，事实派生不由序号派生），steer 档唤醒会话（组结果要触发回合
+  // 让模型继续消费）。同族 result 行（subagent-bg-notify）同款形态。
+  {
+    customType: 'subagent-group-notify',
+    audience: 'result',
+    channel: 'immediate',
+    display: true,
+    body: 'phrase',
+    dedupe: 'port-ledger',
+    owner: '@zhushanwen/subagent-core',
+    trigger: 'subagent 组全体成员落定（事实指纹幂等交付）',
+  },
   {
     customType: 'workflow-result',
     audience: 'result',

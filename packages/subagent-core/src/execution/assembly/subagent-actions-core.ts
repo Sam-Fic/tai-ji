@@ -22,7 +22,9 @@ import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/
 // [subagent-observability §3.3.6] list lastRound.result 的摘要锚（journal 摘要同源
 // 截断——与回合落定帧 resultSummary 同一单源）。
 import { summarizeResultForJournal } from "../persistence/record-entry-write.ts";
-import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
+import { SLUG_MAX_LENGTH, GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
+import { GROUP_ID_MAX_LENGTH, GROUP_ID_PATTERN, GROUP_DELIVERY_RULE, groupCollectId } from "../domain/group-types.ts";
+import type { StartGroupReceipt } from "./types.ts";
 import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
@@ -85,6 +87,11 @@ export interface StartHandlerInput {
   task?: string;
   /** 短标签（≤35 字符，kebab-case），必填。 */
   slug?: string;
+  /**
+   * [subagent-domain-redesign §6.1 M2] 所属组（可选，模型显式给——不自动生成）。
+   * 追加一个成员到该组；组不存在则创建。不传 = 不成组（行为与今天逐字节一致）。
+   */
+  group?: string;
   agent?: string;
   model?: string;
   thinkingLevel?: string;
@@ -107,7 +114,10 @@ export interface StartHandlerInput {
   // 逐条 async 投递。
 }
 
-/** start 领域对象（宿主 adapter 包成 bg 工具结果）。 */
+/**
+ * [M2] start 领域对象新增组回执段：`group` 参数在场时携带（size/running 含本次新成员
+ * ——execute 返回时 record 已注册，tracker 已收 register 边沿）。
+ */
 export type StartHandlerResult = {
   kind: "bg";
   subagentId: string;
@@ -121,7 +131,33 @@ export type StartHandlerResult = {
    */
   model: string | undefined;
   response: BgResponse;
+  /** [M2] 组回执段（group 参数缺席时缺省——JSON.stringify 落键省略，无组路径零迁移）。 */
+  group?: StartGroupReceipt;
 };
+
+/**
+ * [M2] groupId 值域校验（单点；startHandler 入口 + 派发前成员上限检查共用）。
+ * 不合法立即 throw——record 创建前，零副作用（与 slug/task 校验同风格）。
+ */
+export function assertValidGroupId(raw: string | undefined): string {
+  const groupId = raw?.trim();
+  if (groupId === undefined || groupId === "") {
+    throw new Error(
+      'group must be a non-empty label when provided. Correct: "group":"review-round-1". Omit the field entirely to dispatch without a group.',
+    );
+  }
+  if (groupId.length > GROUP_ID_MAX_LENGTH) {
+    throw new Error(
+      `group must be ≤${GROUP_ID_MAX_LENGTH} chars (got ${groupId.length}). Shorten it, e.g. "review-r1".`,
+    );
+  }
+  if (!GROUP_ID_PATTERN.test(groupId)) {
+    throw new Error(
+      `group must match [A-Za-z0-9._-]+ (got "${groupId}") — it becomes part of the delivery filename, so only filename-safe characters are allowed.`,
+    );
+  }
+  return groupId;
+}
 
 export interface ListHandlerInput {
   includeFinished?: boolean;
@@ -131,6 +167,11 @@ export interface ListHandlerInput {
    * 手动 tool 派发的 subagent；排查 workflow 子代理时显式传 true。
    */
   includeWorkflow?: boolean;
+  /**
+   * [subagent-domain-redesign §6.1 M2] 组过滤：只列出该组成员（SubagentListItem.groupId
+   * 全等比对）。组只含 tool 来源（G3），includeWorkflow 缺省 false 不影响本过滤。
+   */
+  group?: string;
   limit?: number;
 }
 
@@ -397,9 +438,23 @@ export async function startHandler(
   );
   if (slug.length > SLUG_MAX_LENGTH) throw new Error(`slug must be ≤${SLUG_MAX_LENGTH} chars (got ${slug.length}). Shorten to a kebab-case label, e.g. "fix-login", "extract-urls".`);
 
+  // [M2] group 可选参数：值域校验（单点 assertValidGroupId）+ 派发前成员上限检查
+  //（超 GROUP_MAX_MEMBERS throw，零 record 副作用——§6.1 校验位置 = record 创建前）。
+  const groupId = input.group === undefined ? undefined : assertValidGroupId(input.group);
+  if (groupId !== undefined) {
+    const size = service.groupStats(groupId).size;
+    if (size >= GROUP_MAX_MEMBERS) {
+      throw new Error(
+        `group "${groupId}" already has ${size} member(s) — the limit is ${GROUP_MAX_MEMBERS}. ` +
+          `Recovery: use a fresh group name for the extra members, or close finished members of this group first.`,
+      );
+    }
+  }
+
   const handle = await service.execute({
     taskPrompt: task,
     slug,
+    ...(groupId !== undefined ? { groupId } : {}),
     agent: input.agent,
     model: input.model,
     thinkingLevel: input.thinkingLevel,
@@ -434,6 +489,22 @@ export async function startHandler(
     // registry 全等回显：record.model 由 resolved（裁决放行条目）拼接，原样透出。
     model: handle.details.model,
     response,
+    // [M2] 组回执段（execute 返回时 record 已注册，tracker 已收 register 边沿——
+    // size/running 含本次新成员）。无组路径键省略（JSON.stringify），零迁移。
+    ...(groupId !== undefined
+      ? {
+        group: (() => {
+          const stats = service.groupStats(groupId);
+          return {
+            groupId,
+            size: stats.size,
+            running: stats.running,
+            collectId: groupCollectId(groupId),
+            rule: GROUP_DELIVERY_RULE,
+          };
+        })(),
+      }
+      : {}),
   };
 }
 
@@ -462,6 +533,12 @@ export function listHandler(
   // 防截断（先多取再过滤）已下沉到 store 层——这里直接传 limit + filter。
   const filter = includeFinished ? "all" : "running";
   const all = service.queries.collectRecords(limit, filter, includeWorkflow);
+  // [M2] 组过滤（§6.1 list group 参数）：SubagentListItem.groupId 全等比对——
+  // 在富化合并之后过滤（groupId 是 M1 派生视图，light/full 两源均透传）。
+  const groupFilter = input?.group;
+  const filtered = groupFilter !== undefined
+    ? all.filter((r) => r.groupId === groupFilter)
+    : all;
   // collectRecords 磁盘源是 light（无 totalTokens/model 等）：SubagentListItem 对
   // LLM 消费方暴露 totalTokens/model，逐项 getFullRecord 补全（per-file 缓存，仅首次
   // 全量解析；显式 tool 调用非渲染热路径，成本可接受）。
@@ -469,7 +546,7 @@ export function listHandler(
   // mergedRecords 浅拷贝上（attachListEvidence 单点），getFullRecord（内存 recordToSubagent
   // / 磁盘 buildRecord 全量重建）不产 evidence；磁盘全量重建也不恢复回合落定快照
   // lastRound（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
-  const items: SubagentListItem[] = all.map((r) => {
+  const items: SubagentListItem[] = filtered.map((r) => {
     const full = service.queries.getFullRecord(r.id) ?? r;
     const merged: SubagentRecordView = {
       ...full,

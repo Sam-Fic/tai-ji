@@ -234,6 +234,18 @@ export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig[0].path'
 // ── 第十组对拍（域 11，quota-watch 守望目录公式，dmg-r1-6）符号 ──────────────
 /** 镜像侧源文件（extension-protocol provider-store-paths，守望目录公式 + sessionId 同域校验）。 */
 export const PROVIDER_STORE_PATHS_SRC = join(ROOT, 'packages', 'extension-protocol', 'src', 'provider-store-paths.ts')
+
+// ── 第十一组对拍（域 2 subagent-core 侧，M2 组交付文件公式单点）符号 ─────────
+/** execution 域 artifacts 公式实现体（sessionArtifactsDir；与 spill.ts re-export 单源）。 */
+export const CORE_SESSION_ARTIFACTS_DIR_SRC = join(
+  ROOT, 'packages', 'subagent-core', 'src', 'execution', 'assembly', 'session-artifacts-dir.ts',
+)
+/** workflow spill 薄壳（re-export 保持 runArtifactsDir 导出名——runtime 侧零改动）。 */
+export const CORE_SPILL_SRC = join(ROOT, 'packages', 'subagent-core', 'src', 'workflow2', 'storage', 'spill.ts')
+/** core 侧公式函数块锚点。 */
+export const CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR = 'export function sessionArtifactsDir'
+/** spill re-export 判据片段（导出名保持 + 单源 re-export 形态）。 */
+export const CORE_SPILL_REEXPORT_SNIPPET = 'sessionArtifactsDir as runArtifactsDir'
 /** 镜像侧树根段常量名（与 shared SESSION_STORE_DIR_SEGMENT 同字面）。 */
 export const PSP_STORE_SEGMENT_CONST = 'SESSION_STORE_DIRNAME'
 /** 镜像侧 sessionId 校验函数块锚点（正则所在函数）。 */
@@ -1408,7 +1420,7 @@ function compareProviderStorePaths(storeText, pspText, sharedStoreSegment, share
 }
 
 function main() {
-  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText] = readSourcesOrFail([
+  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText, coreArtifactsText, coreSpillText] = readSourcesOrFail([
     [SHARED_PATHS_SRC, 'shared paths 源文件'],
     [SHARED_STORE_SRC, 'shared session-store-paths 源文件'],
     [SYSTEM_PROMPT_SRC, 'system-prompt 源文件'],
@@ -1425,6 +1437,8 @@ function main() {
     [LLM_SHARED_CONFIG_SRC, 'llm-shared config 源文件'],
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
+    [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],
+    [CORE_SPILL_SRC, 'subagent-core workflow2 spill 源文件'],
   ])
 
   const { sharedBlock, mirrorBlock } = extractFormulaBlocksOrFail(sharedText, mirrorText)
@@ -1441,11 +1455,41 @@ function main() {
   compareArchiveMirror(sharedText, storeText, ledgerText, runtimePathsText, runtimeText, sharedSchemaText, rendererText)
   compareRetryRulesConfigFormula(retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText)
   compareProviderStorePaths(storeText, providerStorePathsText, lits.sharedStoreSegment.value, lits.sharedRegex.value)
+  compareSubagentCoreArtifactsFormula(lits.sharedSegment.value, coreArtifactsText, coreSpillText)
 
   guardExit(
-    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕逐字一致）',
+    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/spill re-export 单源〕逐字一致）',
     '产物目录公式对拍未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
   )
+}
+
+function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, spillText) {
+  // 域段字面量（core 侧双引号形态）：join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "artifacts")
+  const coreBlock = extractFunctionBlock(coreText, CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR)
+  if (coreBlock.error) fail(`core ${CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR} 提取失败: ${coreBlock.error}`)
+  exitIfFailed('域 2 subagent-core artifacts 公式对拍：函数块提取失败，按上方 ✗ 修复后重跑')
+  const m = coreBlock.text.match(/join\(getSessionStoreDir\((?:[^()]|\([^()]*\))*\),\s*rootSessionId,\s*(['"])([^'"]+)\1\)/)
+  if (!m) {
+    fail(
+      `域 2 core 侧公式形态漂移：sessionArtifactsDir 内未找到 join(getSessionStoreDir(...), rootSessionId, '<域段>') 形态——恢复动作：人工核对 ${CORE_SESSION_ARTIFACTS_DIR_SRC} 的公式（段名改写须经本守卫对拍 shared 侧确认）`,
+    )
+    return
+  }
+  const coreSegment = m[2]
+  if (coreSegment === sharedArtifactsSegment) {
+    ok(`域 2 artifacts 域段一致（'${coreSegment}'，shared getSessionArtifactsDir ↔ subagent-core sessionArtifactsDir）`)
+  } else {
+    fail(
+      `域 2 artifacts 域段漂移: shared='${sharedArtifactsSegment}' vs core='${coreSegment}'——恢复动作：人工核对 shared paths.ts getSessionArtifactsDir 与 ${CORE_SESSION_ARTIFACTS_DIR_SRC}（pi 子树禁入 shared/paths，段名镜像改须两侧同步）`,
+    )
+  }
+  if (spillText.includes(CORE_SPILL_REEXPORT_SNIPPET)) {
+    ok('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
+  } else {
+    fail(
+      `域 2 spill 薄壳漂移：${CORE_SPILL_SRC} 未保持 sessionArtifactsDir as runArtifactsDir re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
+    )
+  }
 }
 
 if (isDirectRun(import.meta.url)) main()

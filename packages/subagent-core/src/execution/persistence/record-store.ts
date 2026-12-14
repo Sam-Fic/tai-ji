@@ -188,6 +188,7 @@ import {
 } from "./record-store-rounds.ts";
 import type { RoundsCtx } from "./record-store-rounds.ts";
 import { reconstructFromFile } from "./session-reconstructor.ts";
+import type { MemberEdgeKind } from "../domain/group-types.ts";
 import type { IdentityHeaderRecon } from "./session-reconstructor.ts";
 import type { SubagentClosedReason, SubagentStopReason, TranscriptRef } from "../domain/record-types.ts";
 import type { SubagentSession, ModelOverride } from "../domain/record-model.ts";
@@ -341,6 +342,15 @@ export class SubagentRecordStore {
    * 回合开始与回合结束注销同点成对，close / model-switch 冷查（不跑回合）不产生幻影登记。
    */
   private pendingReviveRegister: ((record: SubagentSession) => void) | undefined;
+
+  /**
+   * [subagent-domain-redesign §6.3 M2] 组成员边沿观察者（六原语各一行发射，唯一注入点
+   * ——与 setPendingUnregister / setPendingReviveRegister 同款单点注入；不挂 service 层
+   * 调用点，10 处漏改风险不引入）。装配点 = SubagentService 构造器（组交付面接线），
+   * 缺省 no-op（纯内存测试形态不发射）。回调自身兜错（GroupTracker.onMemberEdge 内
+   * try/catch），发射侧零包装——边沿语义 = 状态已落定后的同步通知。
+   */
+  private memberEdgeObserver: ((record: SubagentSession, edge: MemberEdgeKind) => void) | undefined;
 
   /**
    * [v13.1 波 7] 角色标记 sidecar 已落定集合（maybeWriteRoleBinding 的停试守卫——
@@ -531,6 +541,8 @@ export class SubagentRecordStore {
         active.appendEntry?.(SUBAGENT_RECORD_CUSTOM_TYPE, toRegisteredEntryData(record));
       });
       this.notifyChange();
+      // [组边沿① register] 纯内存形态同发射（边沿语义与磁盘形态一致）。
+      this.emitMemberEdge(record, "register");
       return Promise.resolve();
     }
     // 冷路径判定先于任何 await：磁盘已有创建帧 = syncCreation 幂等早退零写入，
@@ -546,6 +558,8 @@ export class SubagentRecordStore {
       this.records.set(record.id, record);
       this.triggerRecordRetentionRound();
       this.notifyChange();
+      // [组边沿① register] 成员出生（subagent-domain-redesign §6.3；观察者缺省 no-op）。
+      this.emitMemberEdge(record, "register");
     });
   }
 
@@ -594,6 +608,8 @@ export class SubagentRecordStore {
       }
     }
     this.notifyChange();
+    // [组边沿⑥ archive] 内存出册（出册成员事实留在组表——组身份不随出册消失）。
+    this.emitMemberEdge(record, "archived");
   }
 
   /**
@@ -653,6 +669,21 @@ export class SubagentRecordStore {
   }
 
   /**
+   * [subagent-domain-redesign §6.3 M2] 注入组成员边沿观察者（六原语：register /
+   * startRound（回合重新在途）/ settleRound（回合落定）/ settleSession（中断/收尾落定）/
+   * settleOut（close 收尾）/ archive（内存出册）——各实现点一行发射）。装配点 =
+   * SubagentService 构造器（与 setPending* 同点同款）。
+   */
+  setMemberEdgeObserver(fn: ((record: SubagentSession, edge: MemberEdgeKind) => void) | undefined): void {
+    this.memberEdgeObserver = fn;
+  }
+
+  /** 组边沿发射（同步单行；观察者缺省 no-op）。 */
+  private emitMemberEdge(record: SubagentSession, edge: MemberEdgeKind): void {
+    this.memberEdgeObserver?.(record, edge);
+  }
+
+  /**
    * 意图原语：事件追加（过程记录）。turns/eventLog/totalTokens 经 execution-record
    * 事件归约累积（字段⑧），随后 entry 变迁上报（best-effort——过程面可丢，重建由
    * 子 session 文件承接）。调用方按事件粒度决定调用频率（高频 delta 逐事件上报会
@@ -672,7 +703,13 @@ export class SubagentRecordStore {
    * @returns false = id 不在内存（debug 留痕，无副作用）。
    */
   startRound(id: string): boolean {
-    return startRoundImpl(id, this.roundsCtx);
+    const started = startRoundImpl(id, this.roundsCtx);
+    // [组边沿② round-started] 成员重新在途（续聊翻边——新事实经下一落定边沿进组交付）。
+    if (started) {
+      const record = this.records.get(id);
+      if (record !== undefined) this.emitMemberEdge(record, "round-started");
+    }
+    return started;
   }
 
   /**
@@ -709,7 +746,13 @@ export class SubagentRecordStore {
    *         fail-fast，对齐 settleRoundToIdle A3 断言）。
    */
   settleRound(id: string, outcome: SubagentRoundSettlementOutcome): boolean {
-    return settleRoundImpl(id, outcome, this.roundsCtx);
+    const settled = settleRoundImpl(id, outcome, this.roundsCtx);
+    // [组边沿③ round-idle] 回合落定（idle ⟺ 无在途回合——组 due 判据的落定位）。
+    if (settled) {
+      const record = this.records.get(id);
+      if (record !== undefined) this.emitMemberEdge(record, "round-idle");
+    }
+    return settled;
   }
 
   /**
@@ -841,7 +884,11 @@ export class SubagentRecordStore {
    * @returns true = 收口完成；false = CAS 拒绝（record 非 running）。
    */
   settleSession(record: SubagentSession, stopReason: SubagentStopReason): boolean {
-    return settleSessionImpl(record, stopReason, this.terminalCtx);
+    const settled = settleSessionImpl(record, stopReason, this.terminalCtx);
+    // [组边沿④ settled] 中断/收尾落定（cancel=interrupted 与 restart 族不跳——
+    // 组仍交付；父 fork/new 的 interrupted-by-parent 由观察者侧 skip 判据跳过）。
+    if (settled) this.emitMemberEdge(record, "settled");
+    return settled;
   }
 
   /**
@@ -939,7 +986,11 @@ export class SubagentRecordStore {
    * @returns true = 收口记录写面完成（幂等，恒 true）。
    */
   settleOut(record: SubagentSession): boolean {
-    return settleOutImpl(record, this.terminalCtx);
+    const settledOut = settleOutImpl(record, this.terminalCtx);
+    // [组边沿⑤ settled-out] close 收尾落定（close 收口不产新事实——同指纹幂等
+    // 由交付面 port 账本判重承接）。
+    if (settledOut) this.emitMemberEdge(record, "settled-out");
+    return settledOut;
   }
 
   // [H4 三轴拆分] releaseWriteLease（写权 release 锚分派）已迁 record-store-terminal.ts

@@ -32,6 +32,7 @@ import { getLogger } from "../../core/logger.ts";
 import { NOTIFY_CUSTOM_TYPE, createNotifier } from "./notifier.ts";
 import type { BgNotifier, BgNotifyRecord, NotifierHost } from "./notifier.ts";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
+import { groupCollectId } from "../domain/group-types.ts";
 import type { SubagentSession } from "../domain/record-model.ts";
 
 const logger = getLogger("subagents");
@@ -81,6 +82,13 @@ export interface NotifyHost {
    * 只覆盖「id 首次出生」的登记（新建 record / 新 run）。
    */
   emitPendingRegister(id: string, name?: string, collectRootId?: string): void;
+  /**
+   * [M2] record 维度的 pending 登记路由（组成员改走组级——单漏斗）：record.groupId 在场
+   * → 登记 `group:<groupId>`（revive 申报形——组可在交付后经新成员重新激活，listener
+   * 对「id 仍活跃」的同世申报去重，重复派发不产生第二条 entry）；缺席 → 既有成员登记。
+   * 消费方 = run-orchestration 两处派发落点。
+   */
+  emitPendingRegisterForRecord(record: SubagentSession): void;
   /**
    * [复活登记] 终态翻活续跑的 pending:register 补发（reviveEpoch 申报）——revive 是
    * 「同一 id 重新进入运行态」，差集按世代抵消判定，早世代注销不再永久抵消本世
@@ -168,6 +176,19 @@ function emitPendingUnregister(
   });
 }
 
+/** [M2] 组级 pending 登记（revive 申报形——见 emitPendingRegisterForRecord 注释）。
+ *  name = groupId（组键无路径，displayAgentName 归一不需要）。 */
+function emitPendingGroupRegister(pi: PiLike | null, groupId: string): void {
+  bestEffortPiCall(pi, `pending:register emit (group=${groupId})`, (active) => {
+    active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
+      id: groupCollectId(groupId),
+      type: "subagent",
+      name: groupId,
+      [PENDING_REVIVE_EPOCH_KEY]: true,
+    });
+  });
+}
+
 /** 通知簇工厂：notifier 实例随本函数创建并封装（原 Service 构造器
  *  `createNotifier(this.piAdapter())` 的等价形态）。 */
 export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
@@ -251,6 +272,10 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // 回合直发通道全经此，禁止散改调用点）；监督器 steer 通知族不经本漏斗——随
     // adopt 豁免对 workflow record 零触发。
     if (record.origin === "workflow") return undefined;
+    // [subagent-domain-redesign §6.2 M2] 组成员静默（单漏斗扩——与 origin gate 同处同款）：
+    // 组员的成员级通知全部拒绝，组交付（group-delivery）是唯一出口；G3 保证组员必为
+    // tool 来源，两道 gate 互斥不叠加。
+    if (record.groupId !== undefined) return undefined;
     const snap = snapshot(record);
     // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读形态 ⟺ isLegacyClosedSettled（唯一
     // 权威谓词，execution-record.ts）。[U5] 新 settle 路径（settleSession/settleRound）产的 idle/resumable
@@ -360,7 +385,22 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       emitPendingRegister(deps.getPi(), id, name, collectRootId);
     },
 
+    emitPendingRegisterForRecord(record: SubagentSession): void {
+      // [M2] 组成员改走组级登记（单漏斗——§6.2 成员级 pending 不登记）；无组路径逐字节等价。
+      if (record.groupId !== undefined) {
+        emitPendingGroupRegister(deps.getPi(), record.groupId);
+        return;
+      }
+      emitPendingRegister(deps.getPi(), record.id, record.agent);
+    },
+
     emitPendingReviveRegister(record: SubagentSession): void {
+      // [M2] 组成员的复活登记同样改走组级（组交付注销后经续聊/新成员重新激活；
+      // 组级 entry 跨重启持久——差集按世代抵消，同世重复申报被 listener 去重）。
+      if (record.groupId !== undefined) {
+        emitPendingGroupRegister(deps.getPi(), record.groupId);
+        return;
+      }
       emitPendingReviveRegister(deps.getPi(), record);
     },
 

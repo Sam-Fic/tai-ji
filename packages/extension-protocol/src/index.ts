@@ -244,6 +244,7 @@ export {
 export {
   WORKFLOW_RESULT_CUSTOM_TYPE,
   SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
+  SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE,
   SUBAGENT_DIRECTIVE_CUSTOM_TYPE,
 } from './extensions/subagent-notify/custom-types'
 

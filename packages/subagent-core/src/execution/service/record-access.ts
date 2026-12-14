@@ -294,6 +294,18 @@ export class RecordAccess {
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
 
+    // [G3 fail-fast，subagent-domain-redesign §5.1/§6.1 M2] 组只对 tool 来源开放：
+    // workflow 成员同时收到 originFields 与 groupId 即 throw（双收 = 契约违反，
+    // 零 record 副作用）。依据：嵌套结构性不可能（子进程无派发工具），有派发权的
+    // 恒为顶层 tool 来源；workflow 域成员不进组（结果由脚本返回值承载，静默漏斗
+    // 语义不同族）。
+    if (originFields !== undefined && groupId !== undefined) {
+      throw new Error(
+        "G3 invariant violation: group is only available for tool-origin dispatch — " +
+          "workflow members cannot carry a groupId. Dispatch the group member via the tool surface instead.",
+      );
+    }
+
     // 从 async 调用链读父执行上下文：主 session 链上无 store → 顶层 record；
     // B run() 期间包了嵌套上下文，B 内创建 C 时读到 B → C.parentRecordId=B.id, C.depth=B.depth+1。
     // depth 语义：顶层（无父）=0；有父=父 depth+1。靠 subagentId 是否存在区分，不用负数魔数。

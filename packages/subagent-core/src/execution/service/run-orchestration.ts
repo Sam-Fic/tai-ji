@@ -354,7 +354,8 @@ export class RunOrchestration {
     // [U5] await 首帧落盘：写失败 = 本方法 reject（SAR.run catch 转结果错误）——
     // record 未入内存索引、pending 未登记、零引擎 spawn。
     const record = await this.deps.createRegisteredRecord(identity, opts, "background");
-    this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent);
+    // [M2] pending 登记路由（组成员改走组级——notify-host 单漏斗）。
+    this.deps.getNotifyHost().emitPendingRegisterForRecord(record);
 
     // ── 步骤 2.5: worktree creation (only worktree===true; handle injection is execute()'s path) ──
     // Workflow path receives boolean only (AgentCallOpts.worktree: boolean) — WorktreeHandle is a
@@ -504,10 +505,13 @@ export class RunOrchestration {
     const recordOpts: ExecuteOptions = this.stampEngineOnRecordOpts(opts, route, engineModel, modelSource, isPiRoute);
     // [U5] await 首帧落盘：写失败 = 本方法 reject（工具链收失败）——record 未入内存
     // 索引、pending 未登记、零引擎 spawn、零 worktree（后续段不可达）。
-    const record = await this.deps.createRegisteredRecord(identity, recordOpts, mode);
+    // [M2] opts.groupId 透传（§6.1：subagent_start group 参数进 identity；G3 在
+    // createRegisteredRecord 内 fail-fast——workflow 域双收即 throw）。
+    const record = await this.deps.createRegisteredRecord(identity, recordOpts, mode, undefined, recordOpts.groupId);
     // [collect 退役] 原 sync 路由派发落点（recordOpts.collect === "sync" 时登记进
     // 协调器）已随批机制删除——完成通知恒为逐条 async 投递。
-    this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent);
+    // [M2] pending 登记路由（组成员改走组级——notify-host 单漏斗）。
+    this.deps.getNotifyHost().emitPendingRegisterForRecord(record);
 
     // ── worktree 创建（仅 worktree===true 或已传入 handle 时）──
     // record 先创建，worktree 失败时可 finalizeFailed（record 已在 store 中）。

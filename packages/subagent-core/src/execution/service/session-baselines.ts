@@ -143,6 +143,12 @@ export interface SessionBaselinesDeps {
   readonly recoverOrphans: () => void;
   /** [跨域编排回调] 注册对账 sweep（#14 registry-reconcile/sweep-binding 模块函数，壳装配）。 */
   readonly runPendingReconcileSweep: () => void;
+  /**
+   * [subagent-domain-redesign §6.3 M2 跨域编排回调] 组对账（session_start 旁挂一次——
+   * crash 后从事件流 fold 重建本派发者各组 → 同一 due 判定 → 补投不重投）。排在
+   * runPendingReconcileSweep 之后（冷复活/孤儿恢复已收敛，fold 为权威重建源）。
+   */
+  readonly runGroupSessionReconcile?: () => void;
 }
 
 /** 构造期静态初值（进程级；与晚绑定 deps 分离——语义不同轴）。 */
@@ -346,6 +352,9 @@ export class SessionBaselines {
     // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态 record
     // 补发注销落盘——「注销经对账 sweep 保证落盘」的编排点）。
     this.deps.runPendingReconcileSweep();
+    // [M2] 组对账（§6.3 唯一非边沿入口，revive 链内旁挂一次）：fold 重建 + 同一 due
+    // 判定 → 幂等键判重补投。排尾——冷复活/孤儿恢复/sweep 已收敛，fold 为权威重建源。
+    this.deps.runGroupSessionReconcile?.();
   }
 
   /**

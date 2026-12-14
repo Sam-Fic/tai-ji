@@ -379,6 +379,13 @@ export interface ExecuteOptions {
   worktree?: boolean | WorktreeHandle;
   /** 覆盖执行 cwd（默认 mainCwd）。 */
   cwd?: string;
+  /**
+   * [subagent-domain-redesign §6.1 M2] 所属组 id（subagent_start `group` 参数透传，
+   * 可选 1..35 字符 [A-Za-z0-9._-]）。undefined = 不成组，行为与无组路径逐字节一致。
+   * 值域校验在 startHandler 入口（record 创建前，零副作用）；workflow 域调用方不传
+   * （G3：originFields × groupId 双收在 createRegisteredRecord fail-fast）。
+   */
+  groupId?: string;
   // [collect 退役] 原 collect 字段（sync 批通知路由选项，U1 foundation）已随批机制
   // 整体删除——批量编排走 `subagent_batch` tool（batch 模板），完成通知恒为逐条 async
   // 投递。pi 对未知字段静默放行，存量调用形态的 collect 值不进本选项。
@@ -527,6 +534,20 @@ export interface SubagentListEvidence {
   stderrTeePath?: string;
 }
 
+/** [subagent-domain-redesign §6.1 M2] subagent_start 的组回执段（小体量——content 模型可见，
+ *  details 同源）。size 含本次新成员；running 含本次新成员（派发即入池在途）。 */
+export interface StartGroupReceipt {
+  groupId: string;
+  /** 组内成员总数（含本次新成员）。 */
+  size: number;
+  /** 当前在途回合成员数（含本次新成员——派发即 running）。 */
+  running: number;
+  /** collectKey / collect_results 显式 id（group: 前缀防与 sa- 成员 id 碰撞）。 */
+  collectId: string;
+  /** 一句话交付规则（模型知道何时拿到结果、追加/续聊为何产生下一次交付）。 */
+  rule: string;
+}
+
 /** background 启动的内层响应（挂在 SubagentToolResult.bgResponse）。 */
 export interface BgResponse {
   status: "running";
@@ -633,7 +654,7 @@ export interface CloseSubagentResult {
  *   - close → closeResponse（subagentId 有值；sessionFile 无意义，可为 null）
  */
 export type SubagentToolResult =
-  | { action: "start"; subagentId: string; sessionFile: string | null; slug: string; /** registry 全等回显（U1）；undefined = 用户未指定模型（R4 缺席语义，GUI 条件渲染不显示）。 */ model: string | undefined; bgResponse: BgResponse; __gui__?: GuiRenderResult }
+  | { action: "start"; subagentId: string; sessionFile: string | null; slug: string; /** registry 全等回显（U1）；undefined = 用户未指定模型（R4 缺席语义，GUI 条件渲染不显示）。 */ model: string | undefined; bgResponse: BgResponse; /** [M2] 组回执段（subagent_start `group` 参数在场时携带——小体量：组 id/成员数/在跑数/collectKey/交付规则一句话）。 */ group?: StartGroupReceipt; __gui__?: GuiRenderResult }
   | { action: "list"; subagentId: null; sessionFile: null; listResponse: ListResponse; __gui__?: GuiRenderResult }
   | { action: "cancel"; subagentId: string; sessionFile: null; cancelResponse: CancelResponse; __gui__?: GuiRenderResult }
   | { action: "message"; subagentId: string; sessionFile: null; messageResponse: MessageResponse; __gui__?: GuiRenderResult }
