@@ -401,11 +401,15 @@ async function main () {
   // PASS/FAIL 都显式收场：harness 的 ack pump / 未关尽的事件句柄会让 Node 在判定输出后
   // 继续挂住（2026-12-13 复跑实测：RESULT PASS 后进程存活 3 分钟不退出）——验收 runner 等的是
   // 退出码，不是 stdout 行，挂住即无法结算。
-  // 收尾清理：删除本探针自建的会话（冷会话 + 目标会话），不把 20+ 个带 pi 子进程的会话留给
-  // 串行验收的后续 case（T19 在 56 会话实例上每循环增量被广播帧放大到 9–16 MiB，finish 实测）
-  for (const c of created) { try { await rt.call('session.delete', { sessionId: c.id }, 30_000) } catch { /* best-effort */ } }
-  if (selfCreatedTarget && sid) { try { await rt.call('session.delete', { sessionId: sid }, 30_000) } catch { /* best-effort */ } }
   console.log(`RESULT session-lru-closure ${ok ? 'PASS' : 'FAIL'} cold=${coldCount} switched=${switched} elapsed=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  // 收尾清理（RESULT 之后、退出之前）：删除本探针自建的会话（冷会话 + 自建目标），不把 20+
+  // 个带 pi 子进程的会话留给串行验收的后续 case（T19 在 56 会话实例上每循环增量被广播帧放大
+  // 到 9–16 MiB，finish 实测）。并行删 + 总预算封顶，清理失败不影响判定（best-effort）。
+  const toDelete = selfCreatedTarget && sid ? [...created.map((c) => c.id), sid] : created.map((c) => c.id)
+  await Promise.race([
+    Promise.allSettled(toDelete.map((id) => rt.call('session.delete', { sessionId: id }, 30_000))),
+    new Promise((r) => setTimeout(r, 45_000)),
+  ])
   process.exit(ok ? 0 : 1)
 }
 
