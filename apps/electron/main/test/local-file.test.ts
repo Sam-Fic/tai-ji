@@ -4,7 +4,7 @@
 //
 // 来源：
 //   - test/local-file-protocol.test.ts（9 用例，skip 0）
-//   - test/local-file-servable.test.ts（17 用例，skip 0）
+//   - test/local-file-servable.test.ts（19 用例，skip 0）
 //   - test/local-file-open-in-browser.test.ts（8 用例，skip 0）
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { expandLocalFilePath } from '../utils/path'
 import { buildLocalFileFetchUrl, isHtmlDocumentPath, openLocalFileInBrowser, probeLocalFileServable, probeLocalFileUrlPathname, resolveLocalFilePath, type LocalFileServableResult } from '../utils/local-file-prefixes'
 import path from 'node:path'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 
 // ======== 来源：local-file-protocol.test.ts ========
 describe("local-file-protocol", () => {
@@ -298,6 +298,24 @@ describe("local-file-servable", () => {
         statSync: () => ({ isDirectory: () => true, size: 0 }),
       })
       expect(r).toMatchObject({ servable: false, reason: 'is_dir' })
+    })
+
+    it('白名单内符号链接指向白名单外 → out_of_whitelist，且不触 stat（真实路径复核）', () => {
+      const escapeLink = path.join(allowedDir, 'escape.html')
+      symlinkSync(path.join(outsideDir, 'secret.html'), escapeLink)
+      const stat = vi.fn()
+      const r = probeLocalFileServable(escapeLink, [allowedDir + path.sep], { statSync: stat })
+      expect(r).toMatchObject({ servable: false, reason: 'out_of_whitelist', resolvedPath: '' })
+      expect(stat).not.toHaveBeenCalled()
+    })
+
+    it('白名单内符号链接指向白名单内 → 仍可服务（复核不误伤合法链接）', () => {
+      const insideLink = path.join(allowedDir, 'inside-link.html')
+      symlinkSync(path.join(allowedDir, 'page.html'), insideLink)
+      expect(probeLocalFileServable(insideLink, [allowedDir + path.sep])).toMatchObject({
+        servable: true,
+        size: 13,
+      })
     })
   })
 

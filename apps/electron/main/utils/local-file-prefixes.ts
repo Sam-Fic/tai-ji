@@ -124,21 +124,59 @@ export function computeLocalFilePrefixes(opts: LocalFilePrefixOptions): string[]
 }
 
 /**
- * 校验路径是否在允许的前缀目录内（防目录穿越）。
+ * 校验路径是否在允许的前缀目录内（防目录穿越 + 符号链接外逃）。
  * 用于 local-file:// 协议 handler 与 local-file 两条 IPC 通道的准入判定。
  *
  * 两次匹配：resolved.startsWith(prefix) 或精确等于（resolved + sep === prefix）。
  *
+ * **符号链接复核（纵深）**：词法命中后再按真实路径复核——白名单目录内一个指向
+ * 白名单外的符号链接不得把读取面/打开面带出白名单（`.tmp` 域的 S-6 复核同立场）。
+ * 真实路径先与词法前缀集比对；不中时再与前缀自身的真实形态比对（前缀本身可能是
+ * 符号链接：macOS `os.tmpdir()` 的 `/var` → `/private/var`、用户内容目录挂载在别的
+ * 卷）——两种形态都中才算合法。目标不存在（ENOENT——尚未创建的合法路径）回落
+ * 词法判定，不比复核前更紧，存在性检查后续自然接住。
+ *
+ * 检查顺序是安全性质：词法越界路径不触 fs（不构成任意路径的存在性探测通道）。
+ *
  * @param filePath 待校验路径
  * @param allowedPrefixes 允许的根目录列表（调用方负责追加 path.sep 后缀）
+ * @param fs 符号链接解析切面（缺省 node:fs；单测注入桩）
  * @returns true=在白名单内 / false=越界
  */
-export function isPathInAllowedPrefixes(filePath: string, allowedPrefixes: readonly string[]): boolean {
-  const sep = path.sep
+export function isPathInAllowedPrefixes(
+  filePath: string,
+  allowedPrefixes: readonly string[],
+  fs: Pick<SessionTmpDirFs, 'realpathSync'> = {},
+): boolean {
   const resolved = path.resolve(filePath)
-  // 前缀匹配（allowedPrefixes 已带 trailing sep）+ 精确匹配（resolved 本身就是允许目录）
-  return allowedPrefixes.some(p => resolved.startsWith(p))
-    || allowedPrefixes.some(p => resolved + sep === p)
+  if (!matchesAnyPrefix(resolved, allowedPrefixes)) return false
+  try {
+    const realpath = fs.realpathSync ?? defaultRealpath
+    const real = realpath(resolved)
+    if (matchesAnyPrefix(real, allowedPrefixes)) return true
+    // 前缀自身是符号链接的形态：真实路径落在前缀的真实根下同样合法
+    return allowedPrefixes.some((prefix) => {
+      try {
+        return matchesAnyPrefix(real, [withTrailingSep(realpath(prefix))])
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    // 目标尚不存在 / 不可解析：词法已命中，后续存在性检查报 not_found
+    return true
+  }
+}
+
+/** 词法前缀命中（带 trailing sep 防 /Users/foo 匹配 /Users/foobar；目录自身精确匹配） */
+function matchesAnyPrefix(resolvedPath: string, allowedPrefixes: readonly string[]): boolean {
+  const sep = path.sep
+  return allowedPrefixes.some(p => resolvedPath.startsWith(p))
+    || allowedPrefixes.some(p => resolvedPath + sep === p)
+}
+
+function withTrailingSep(prefix: string): string {
+  return prefix.endsWith(path.sep) ? prefix : prefix + path.sep
 }
 
 // ── 会话项目 `.tmp/` 子树准入（2026-10-15 ADR-0118 决策②代价修订 3d）──────────────────
@@ -197,13 +235,17 @@ export function collectSessionTmpEncodeCwdDirs(
  *
  * resolvedPath 必须已 path.resolve 规范化（谓词入口职责）——`..` 穿越已在 resolve 层
  * 折叠，对拍基于最终形态：`<cwd>/.tmp/../../other` 折叠后脱离 `.tmp` 前缀，不误放行。
- * Windows 形态：path.sep 为 `\` 时按同长斜杠归一副本找边界，原形态与归一形态双候选
- * 对拍（pi 在 win 上编码的是原生 `\` 路径，候选须复现两种形态）。
+ * Windows 形态：path.sep 为 `\` 时按同长斜杠归一副本找边界，边界切片取原生形态
+ * （两个形态逐字符等长，索引可直映射；encodeCwd 对 / \ : 归一并存）。
  *
  * 词法命中后做 `realpathSync` 复核（S-6）：`.tmp/` 准入只按词法形态判定时，模型可控
- * 符号链接可让 `.tmp/` 下路径指向任意文件经预览通道读出——真实路径（符号链接全部
- * 解析后）必须仍落在某会话项目的 `.tmp/` 子树内；目标不存在（ENOENT——尚未创建的
- * 合法路径）等异常回落词法判定（不比复核前更紧，后续存在性检查自然接住）。
+ * 符号链接可让 `.tmp/` 下路径指向任意文件经预览通道读出。复核按**同一会话 cwd 的真实
+ * 形态**比对——真实目标必须仍在 realpath(匹配 cwd) + `/.tmp` 下：
+ *   - 阻止 `.tmp` 内符号链接外逃；
+ *   - 同时不误拒符号链接父目录的 cwd（macOS `/var` → `/private/var`：词法 cwd 与会话
+ *     目录名一致，真实路径按真实 cwd 复核后仍属于同一 .tmp 域）。
+ * 目标或 cwd 不存在（ENOENT——尚未创建的合法路径 / 已删除的项目）等异常回落词法判定
+ * （不比复核前更紧，后续存在性检查自然接住）。
  */
 export function isPathUnderSessionTmp(
   resolvedPath: string,
@@ -211,19 +253,42 @@ export function isPathUnderSessionTmp(
   fs: Pick<SessionTmpDirFs, 'realpathSync'> = {},
 ): boolean {
   if (encodeCwdDirs.size === 0) return false
-  if (!matchesSessionTmpLexically(resolvedPath, encodeCwdDirs)) return false
-  // 只对词法白名单域内的路径触 fs（越界路径在上一行已短路），与「越界不触 fs」
-  // 的探测通道性质不冲突
+  const lexicalCwds = collectSessionTmpCwds(resolvedPath, encodeCwdDirs)
+  const realpath = fs.realpathSync ?? defaultRealpath
+  let realTarget: string
   try {
-    const realpath = fs.realpathSync ?? defaultRealpath
-    return matchesSessionTmpLexically(realpath(resolvedPath), encodeCwdDirs)
+    realTarget = realpath(resolvedPath)
   } catch {
-    return true
+    // 目标尚不存在：词法命中则按词法放行（存在性检查后续接住）
+    return lexicalCwds.length > 0
   }
+  for (const cwd of lexicalCwds) {
+    let realCwd: string
+    try {
+      realCwd = realpath(cwd)
+    } catch {
+      return true
+    }
+    if (isUnderSessionTmpRoot(realTarget, realCwd)) return true
+  }
+  if (lexicalCwds.length > 0) return false
+  // 会话目录名可能按真实 cwd 编码（pi 宿主以 process.cwd() 建会话时符号链接父目录已解析，
+  // 如 Bun 的 getcwd）：词法候选为空时按真实目标反推候选 cwd 再对拍
+  return collectSessionTmpCwds(realTarget, encodeCwdDirs)
+    .some(cwd => isUnderSessionTmpRoot(realTarget, cwd))
 }
 
-/** 词法对拍（realpath 复核前后复用同一判定；见 isPathUnderSessionTmp 注释） */
-function matchesSessionTmpLexically(resolvedPath: string, encodeCwdDirs: ReadonlySet<string>): boolean {
+/** 真实目标是否在同一 cwd 的 `.tmp` 子树内（目录自身形态也命中，供 is_dir 判定） */
+function isUnderSessionTmpRoot(target: string, cwd: string): boolean {
+  const tmpRoot = path.join(cwd, SESSION_PROJECT_TMP_SEGMENT)
+  return target === tmpRoot || target.startsWith(tmpRoot + path.sep)
+}
+
+/** 词法对拍并返回命中的 cwd 候选（原生形态；realpath 复核按同一 cwd 的真实形态比对） */
+function collectSessionTmpCwds(
+  resolvedPath: string,
+  encodeCwdDirs: ReadonlySet<string>,
+): string[] {
   const sep = path.sep
   const normalized = resolvedPath.split(sep).join('/')
   const marker = `/${SESSION_PROJECT_TMP_SEGMENT}`
@@ -240,18 +305,13 @@ function matchesSessionTmpLexically(resolvedPath: string, encodeCwdDirs: Readonl
     const i = normalized.indexOf(`${marker}/`, from)
     if (i === -1) break
     addCandidate(resolvedPath.slice(0, i))
-    addCandidate(normalized.slice(0, i))
     from = i + 1
   }
   // 目录自身形态 <cwd>/.tmp：让它进入白名单域拿到准确的 is_dir reason（而非 out_of_whitelist）
   if (normalized.endsWith(marker)) {
     addCandidate(resolvedPath.slice(0, resolvedPath.length - marker.length))
-    addCandidate(normalized.slice(0, normalized.length - marker.length))
   }
-  for (const candidate of candidates) {
-    if (encodeCwdDirs.has(encodeCwd(candidate))) return true
-  }
-  return false
+  return [...candidates].filter(c => encodeCwdDirs.has(encodeCwd(c)))
 }
 
 /**
@@ -384,10 +444,10 @@ export function probeLocalFileServable(
   sessionTmpDirs?: ReadonlySet<string>,
 ): LocalFileProbeResult {
   const resolvedPath = resolveLocalFilePath(rawPath)
-  // 检查顺序是安全性质：静态前缀集与会话项目 .tmp 对拍都属白名单域（纯字符串/目录名集
-  // 运算，不触被验路径的 fs）——两关都过不去才短路 out_of_whitelist，越界路径依旧不触 fs，
-  // 不构成任意路径的存在性探测通道
-  if (!isPathInAllowedPrefixes(resolvedPath, allowedPrefixes)
+  // 检查顺序是安全性质：静态前缀集与会话项目 .tmp 对拍都属白名单域（字符串运算 +
+  // 白名单内路径的符号链接复核，越界路径不触 fs）——两关都过不去才短路
+  // out_of_whitelist，不构成任意路径的存在性探测通道
+  if (!isPathInAllowedPrefixes(resolvedPath, allowedPrefixes, fs)
     && !(sessionTmpDirs && isPathUnderSessionTmp(resolvedPath, sessionTmpDirs, fs))) {
     return { servable: false, reason: 'out_of_whitelist', resolvedPath: '' }
   }

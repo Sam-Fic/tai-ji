@@ -4,7 +4,7 @@
 //
 // 来源：
 //   - test/input-validators.test.ts（17 用例，skip 0）
-//   - test/local-file-prefixes.test.ts（44 用例，skip 0）
+//   - test/local-file-prefixes.test.ts（50 用例，skip 0）
 
 import { describe, it, expect, vi } from 'vitest'
 import path from 'node:path'
@@ -226,6 +226,38 @@ describe("local-file-prefixes", () => {
       const prefixes = devPrefixes()
       expect(isPathInAllowedPrefixes(`${PROJECT_CWD}/assets/chart.png`, prefixes)).toBe(true)
       expect(isPathInAllowedPrefixes(`${HOME}/.ssh/id_rsa`, prefixes)).toBe(false)
+    })
+  })
+
+  describe('isPathInAllowedPrefixes: 符号链接复核（静态前缀域纵深）', () => {
+    const DOWNLOADS = `${HOME}/Downloads/`
+
+    it('白名单目录内链接指向白名单外 → 拒绝（与 .tmp 域 S-6 同立场）', () => {
+      const realpath = (p: string): string =>
+        p === `${HOME}/Downloads/escape.html` ? '/etc/passwd' : p
+      expect(isPathInAllowedPrefixes(`${HOME}/Downloads/escape.html`, [DOWNLOADS], {
+        realpathSync: realpath,
+      })).toBe(false)
+    })
+
+    it('前缀自身是符号链接（macOS /var → /private/var）→ 真实路径落在真实前缀下仍放行', () => {
+      const varPrefix = '/var/folders/zz/C/'
+      const realpath = (p: string): string => p.replace('/var/folders/zz', '/private/var/folders/zz')
+      expect(isPathInAllowedPrefixes('/var/folders/zz/C/export.png', [varPrefix], {
+        realpathSync: realpath,
+      })).toBe(true)
+    })
+
+    it('目标不存在（ENOENT）→ 回落词法判定，不误拒尚未创建的合法路径', () => {
+      expect(isPathInAllowedPrefixes(`${HOME}/Downloads/new.png`, [DOWNLOADS], {
+        realpathSync: () => { throw Object.assign(new Error('enoent'), { code: 'ENOENT' }) },
+      })).toBe(true)
+    })
+
+    it('词法越界路径不触 realpath（不构成任意路径的存在性探测通道）', () => {
+      const realpath = vi.fn()
+      expect(isPathInAllowedPrefixes('/etc/passwd', [DOWNLOADS], { realpathSync: realpath })).toBe(false)
+      expect(realpath).not.toHaveBeenCalled()
     })
   })
 
@@ -511,18 +543,41 @@ describe("local-file-prefixes", () => {
       })
 
       it('realpath 复核（S-6）：词法命中后符号链接指向 .tmp 外 → 拒绝（不静默换目标读出）', () => {
-        const realpath = vi.fn(() => '/Users/tester/.ssh/id_rsa')
-        expect(isPathUnderSessionTmp(`${PROJECT_CWD}/.tmp/evil-link`, SESSION_DIRS, { realpathSync: realpath })).toBe(false)
-        expect(realpath).toHaveBeenCalledWith(`${PROJECT_CWD}/.tmp/evil-link`)
+        const target = `${PROJECT_CWD}/.tmp/evil-link`
+        const realpath = vi.fn((p: string) => (p === target ? '/Users/tester/.ssh/id_rsa' : p))
+        expect(isPathUnderSessionTmp(target, SESSION_DIRS, { realpathSync: realpath })).toBe(false)
+        expect(realpath).toHaveBeenCalledWith(target)
       })
 
       it('realpath 复核：真实路径仍在会话项目 .tmp 内（项目内跳转/无链接）→ 放行', () => {
         expect(isPathUnderSessionTmp(`${PROJECT_CWD}/.tmp/report.html`, SESSION_DIRS, {
-          realpathSync: () => `${PROJECT_CWD}/.tmp/report.html`,
+          realpathSync: (p) => p,
         })).toBe(true)
-        expect(isPathUnderSessionTmp(`${PROJECT_CWD}/.tmp/link`, SESSION_DIRS, {
-          realpathSync: () => `${PROJECT_CWD}/.tmp/real-target.html`,
+        const link = `${PROJECT_CWD}/.tmp/link`
+        expect(isPathUnderSessionTmp(link, SESSION_DIRS, {
+          realpathSync: (p) => (p === link ? `${PROJECT_CWD}/.tmp/real-target.html` : p),
         })).toBe(true)
+      })
+
+      it('realpath 复核：cwd 是符号链接父目录（macOS /var → /private/var）→ 按真实 cwd 比对仍放行', () => {
+        // 会话目录名按词法 cwd（/var/...）编码，真实路径在 /private/var/...：复核拿同一 cwd
+        // 的真实形态做前缀，而不是用真实路径重算 encodeCwd（后者必然不匹配）
+        const lexicalCwd = '/var/folders/zz/proj'
+        const dirs = new Set(['--var-folders-zz-proj--'])
+        const realpath = (p: string): string => p.replace('/var/folders/zz', '/private/var/folders/zz')
+        expect(isPathUnderSessionTmp(`${lexicalCwd}/.tmp/x.html`, dirs, { realpathSync: realpath })).toBe(true)
+      })
+
+      it('会话目录名按真实 cwd 编码（宿主 getcwd 解符号链接）→ 按真实路径候选命中', () => {
+        // pi 宿主以 process.cwd() 建会话时可能已解掉符号链接：目录名是 --private-var-...--，
+        // 而消息里的路径仍是 /var/...——词法候选为空时必须回退真实路径候选
+        const dirs = new Set(['--private-var-folders-zz-proj--'])
+        const realpath = (p: string): string => p.replace('/var/folders/zz', '/private/var/folders/zz')
+        expect(isPathUnderSessionTmp('/var/folders/zz/proj/.tmp/x.html', dirs, { realpathSync: realpath })).toBe(true)
+        // 反向对照：真实路径不在 .tmp 内（链接外逃）→ 仍拒绝
+        const escape = (p: string): string =>
+          p === '/var/folders/zz/proj/.tmp/evil' ? '/etc/passwd' : p.replace('/var/folders/zz', '/private/var/folders/zz')
+        expect(isPathUnderSessionTmp('/var/folders/zz/proj/.tmp/evil', dirs, { realpathSync: escape })).toBe(false)
       })
 
       it('realpath 复核：目标不存在（尚未创建的合法路径）→ 回落词法判定不误拒', () => {

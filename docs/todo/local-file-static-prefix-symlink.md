@@ -1,28 +1,19 @@
-# local-file 静态前缀域缺 realpath 复核（待裁决，纵深加固）
+# local-file 静态前缀域 realpath 复核（已修复）
 
-状态：未修复，待裁决——既有白名单设计的纵深缺口（非本次改动引入）；触发前提 = 白名单目录内已存在指向外部的符号链接，而能写该目录的主体本身已具备同权限读写能力，因此不是提权通道，属「读取面/打开面与白名单意图不一致」。修复需先裁决静态前缀域是否统一按真实路径复核，以及 macOS 父目录符号链接（`/var` → `/private/var`）的双通道判定。
+状态：已修复（2026-12-15，随 fix-chat-html-full-screen 审查修复）。原登记 = 既有白名单设计的纵深缺口：静态前缀域只做词法判定，白名单目录内指向外部的符号链接会把读取/预检/打开面带出白名单。
 
-## 现状
+## 修法
 
-`apps/electron/main/utils/local-file-prefixes.ts`：
+`apps/electron/main/utils/local-file-prefixes.ts` 的共用谓词 `isPathInAllowedPrefixes` 增加真实路径复核（三个入口同源消费：协议 handler / servable 预检 / read / open-in-browser）：
 
-- 会话项目 `.tmp/` 域在词法命中后有 realpath 复核（`isPathUnderSessionTmp`，S-6：防 `.tmp/` 下符号链接指向白名单外）。
-- 静态前缀域（`computeLocalFilePrefixes` 产物：`<dataDir>` / dev 项目根 / cwd / tmpdir / Documents|Desktop|Downloads）只做词法 `isPathInAllowedPrefixes` + `statSync`（跟随符号链接）。
+1. 词法命中才触 fs（词法越界路径零 fs 访问，不构成任意路径的存在性探测通道）；
+2. `realpath(resolved)` 必须仍落在词法前缀集内，或落在**前缀自身的真实形态**内（前缀本身是符号链接：macOS `os.tmpdir()` 的 `/var` → `/private/var`、用户内容目录挂载在别的卷）；
+3. 目标不存在（ENOENT）回落词法判定，不比复核前更紧，存在性检查后续接住。
 
-同一谓词被三个入口复用，缺口对三面一致：
+单测覆盖：目录内链接外逃拒绝（且不触 stat）/ 合法链接放行 / 符号链接前缀放行 / ENOENT 回落 / 词法越界不触 realpath（`apps/electron/main/test/local-file.test.ts`、`input-validators.test.ts`）。
 
-1. `localFile:servable` / `localFile:read`（预检/源码读取）：按链接路径判定通过，读取的是链接目标内容；
-2. `localFile:open-in-browser`：把链接路径交 `shell.openPath`（`.html` / `.htm` 闸只约束链接名）；
-3. `protocol.handle('local-file')`：按链接路径判定后 `net.fetch` 跟随链接（图片/iframe 服务）。
+## 同批修复的相邻问题
 
-## 候选方向（需裁决，勿直接改）
-
-1. 静态前缀域也做 realpath 复核（与 `.tmp` 域对齐）：真实路径必须仍落在同一前缀集内。代价：前缀集需同时承认真实路径形态，否则 macOS `/var` 符号链接会让合法路径被拒——需先定义「词法命中 ∪ 真实路径命中」的判定语义。
-2. 只在打开/读取通道做复核（协议 handler 图片面不动）：缩小影响面，但三入口判定分叉。
-3. 保持现状 + 本登记（当前选择）：威胁模型上不构成提权，仅一致性/纵深缺口。
-
-## 判定方式
-
-在白名单目录（如会话 `artifacts/`）内建一个指向白名单外的 `.html` 符号链接，分别走三条通道观察：预检/读取是否成功、`open-in-browser` 是否打开、iframe 是否加载。
+会话项目 `.tmp/` 准入的 realpath 复核由「用真实路径重算 encodeCwd」改为「按同一会话 cwd 的真实形态比对」——符号链接父目录的 cwd（macOS `/var` → `/private/var`）不再被误拒，`.tmp` 内链接外逃仍拒绝。验收剧本 `p1-render-html-preview-fullscreen` 已改用 `os.tmpdir()` 作为 cwd 作回归样本。
 
 关联：`docs/architecture/data-source-registry.md` #51；ADR-0118（读/预检通道收窄 + `.tmp` realpath 复核）。
