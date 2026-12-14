@@ -8468,6 +8468,31 @@
       "owner": "scripts",
       "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
       "note": "R1 态：CI vitest 层（scripts-guards 族 SCRIPTS_GUARD_FILES 登记）随 PR 跑。契约锁：六要素任一不等必 miss、短路不付指纹、1970 年 producedAt 仍命中、脏树必 miss、L0 命令非零不读收据；消费方 = quality-gates.mjs / pr-pre-merge.sh / coverage-gate.py / metrics-gate.py / test-growth-gate.mjs 写侧与读侧。"
+    },
+    {
+      "id": "E2E-PIPE-38",
+      "summary": "E 程序静态防线脚本组：check-summary-channel（① bus 误入——session.summary/removed/config.archivesMeta 零 TOPIC_TABLE/STATE_TYPE_KEY_MAP 登记、零 bus.publish 调用点，F11/E5；② config.sessions 广播面——broadcastSessionList 与 broker 携 config.sessions 调用点 ⊆ 白名单〔拉取快照组装点 + publisher 过渡 legacy 通道〕，M1 扩展裁定）+ check-session-predicate-single-source（G8/M3 列表行谓词字面跨包副本拦截，白名单附理由与退役条件〔mobile 存量副本 Phase 2 退役〕）",
+      "scope": [
+        "scripts/check-summary-channel.mjs",
+        "scripts/check-session-predicate-single-source.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-summary-channel.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-session-predicate-single-source.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-summary-channel.mjs && node scripts/check-session-predicate-single-source.mjs",
+      "owner": "packages/runtime",
+      "authority": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "note": "R1 态（pre-commit 按路径接线——SSOT = install-hooks.sh SUMMARY_CHANNEL / PREDICATE_SS 两段，触发范围 packages/runtime/src、packages/shared/src、任意包 .ts、脚本自身）。规则本体在代码单源：message-bus.ts TOPIC_TABLE 头注释（F11）、shared/protocol.ts 帧注释、session-list-predicates.ts 模块头注释；本组脚本只把违例变红。"
     }
   ]
 }
