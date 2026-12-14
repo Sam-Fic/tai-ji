@@ -216,11 +216,11 @@ describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
     writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"], finalized: true });
     store.collectRecords(100, "all", "root-1");
 
-    // register 一个同 id 内存 running record（模拟跨重启恢复/续聊）
+    // register 一个同 id 内存 running record（模拟跨重启恢复/续聊；B5 改名后两态字段 = executionPhase）
     const mem = {
       id: "sa-1",
       agent: "worker",
-      status: "running",
+      executionPhase: "running",
       mode: "background",
       startedAt: 1000,
       rootSessionId: "root-1",

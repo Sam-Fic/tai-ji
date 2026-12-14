@@ -1285,9 +1285,10 @@ describe('EventInterpreter · handle 三段分发锚定（W3 复杂度债务偿�
 
     interpreter.interpret([{ kind: 'subagent-stream', sessionId: 'virt-1', recordId: 'rec-1', lines: ['a', 'b'] }])
 
+    // [B4 wire recordId→subagentId 过渡] 双键契约：subagentId 新键 + recordId 旧键同写同值。
     expect(sent).toEqual([{
       type: 'subagent.stream_delta',
-      payload: { sessionId: 'virt-1', recordId: 'rec-1', lines: ['a', 'b'] },
+      payload: { sessionId: 'virt-1', subagentId: 'rec-1', recordId: 'rec-1', lines: ['a', 'b'] },
     }])
   })
 

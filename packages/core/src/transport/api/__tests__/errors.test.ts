@@ -1245,9 +1245,10 @@ describe("domains", () => {
       }
       mockCommand.mockResolvedValueOnce(reply)
       await expect(subagent.setModel({ recordId: 'rec-1', provider: 'p' as never, modelId: 'm' })).resolves.toEqual(reply)
+      // [B4 wire recordId→subagentId 过渡] 双键契约：recordId 旧键 + subagentId 新键同写同值。
       expect(mockCommand).toHaveBeenCalledWith(
         'subagent.setModel',
-        { recordId: 'rec-1', provider: 'p', modelId: 'm' },
+        { recordId: 'rec-1', subagentId: 'rec-1', provider: 'p', modelId: 'm' },
       )
     })
 

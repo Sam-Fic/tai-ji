@@ -9,7 +9,6 @@
 
 import { basename } from "node:path";
 
-import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
 import { sessionArtifactsDir } from "../../execution/assembly/session-artifacts-dir.ts";
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
 import { maybeSpill, spillFilePath } from "./journal-store.ts";

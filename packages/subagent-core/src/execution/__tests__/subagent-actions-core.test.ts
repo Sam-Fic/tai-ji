@@ -828,7 +828,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     );
     expect(err.errorName).toBe("Error");
     expect(err.message).toContain("results are collected by the workflow run");
-    expect(err.message).toContain("Recovery: use action:'list' with includeWorkflow:true to inspect it.");
+    expect(err.message).toContain("Recovery: use action:'list' with includeWorkflow:true to inspect it;");
     // [S3/core-U1] 重跑指引（编排者裁定文案，逐字锁定；subagent_batch 重派已随 M3 退役）
     expect(err.message).toContain("re-run the workflow via workflow_run if you need these results again.");
     expect(deliverChatMessage).not.toHaveBeenCalled();

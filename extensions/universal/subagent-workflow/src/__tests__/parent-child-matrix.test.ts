@@ -149,7 +149,7 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     expect(count).toBe(1);
     // [U5 / §3.2.5 编排性关闭行] settle 回 idle（不终态化）+ settleOut 收尾并写入 journal 记录
     //（2026-09-16 裁决：意愿字段已全链路删除，收尾不写任何 intent 位）
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(record.closedReason).toBeUndefined();
     expect(record.lastAbandonedRound).toEqual({ reopenGeneration: 0, round: 0 });
@@ -168,24 +168,25 @@ describe("SP-4 级联关闭（真实 SubagentService）", () => {
     const count = service.onParentNew();
 
     expect(count).toBe(1);
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(store.getMutable("sa-new-1")).toBeDefined();
   });
 
-  it("多个 running record 全部级联收尾，返回 count 与 record 数一致", () => {
+  it("多个 running record 全部级联收尾，返回 count 与 record 数一致", async () => {
     const records = [
       makeRunningRecord("sa-multi-1"),
       makeRunningRecord("sa-multi-2"),
       makeRunningRecord("sa-multi-3"),
     ];
-    for (const r of records) store.register(r);
+    // [U5] register 返回首帧落盘 promise，入内存索引在落盘成功之后——级联前的登记必须 await。
+    for (const r of records) await store.register(r);
 
     const count = service.onParentNew();
 
     expect(count).toBe(3);
     for (const r of records) {
-      expect(r.status).toBe("idle");
+      expect(r.executionPhase).toBe("idle");
       expect(r.stopReason).toBe("interrupted-by-parent");
     }
     // settle 后离开 running 集（listRunningMutable 只收 running），getMutable 全员可达
@@ -290,7 +291,7 @@ describe("SP-4 index.ts 事件接线", () => {
     );
 
     expect(onParentNewSpy).toHaveBeenCalledTimes(1);
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(store.getMutable("sa-wire-new-1")).toBeDefined();
   });
@@ -310,7 +311,7 @@ describe("SP-4 index.ts 事件接线", () => {
     );
 
     expect(onParentNewSpy).not.toHaveBeenCalled();
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(store.getMutable("sa-wire-resume-1")).toBe(record);
   });
 
@@ -325,7 +326,7 @@ describe("SP-4 index.ts 事件接线", () => {
     );
 
     expect(onParentForkSpy).toHaveBeenCalledTimes(1);
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.stopReason).toBe("interrupted-by-parent");
     expect(store.getMutable("sa-wire-fork-1")).toBeDefined();
   });
