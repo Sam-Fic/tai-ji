@@ -490,10 +490,10 @@ describe("manifest-store", () => {
       return new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     }
 
-    it("断言一（family 不误标）：运行中 record（bound manifest 已写）不被标已清理——manifest 在盘即 running 派生视图", () => {
+    it("断言一（family 不误标）：运行中 record（bound manifest 已写）不被标已清理——manifest 在盘即 running 派生视图", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-family" });
-      store.register(rec);
+      await store.register(rec);
       const sessionFile = path.join(sessionsDir, "sa-guard-family.jsonl");
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
@@ -508,10 +508,10 @@ describe("manifest-store", () => {
       expect(fs.existsSync(manifest.sessionFile)).toBe(true);
     });
 
-    it("断言二（跳过自愈）：锚定未就绪时本回合不写 manifest、下一物化点（回合结束）自愈补写", () => {
+    it("断言二（跳过自愈）：锚定未就绪时本回合不写 manifest、下一物化点（回合结束）自愈补写", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-heal" });
-      store.register(rec);
+      await store.register(rec);
       // spawn 回填但子 session 文件未落盘（bound 早于首笔写入的窗口）——检查跳过。
       const sessionFile = path.join(sessionsDir, "sa-guard-heal.jsonl");
       rec.sessionFile = sessionFile; // 文件不存在
@@ -531,10 +531,10 @@ describe("manifest-store", () => {
       expect(manifest.executionStatus).toBe("idle");
     });
 
-    it("断言三（zcode 粒度）：sessionRef 双键在场即物化（会话行级判读，非 dbPath 文件存在级）", () => {
+    it("断言三（zcode 粒度）：sessionRef 双键在场即物化（会话行级判读，非 dbPath 文件存在级）", async () => {
       const store = makeStore();
       const rec = v2MakeRecord({ id: "sa-guard-zcode", engine: "zcode" });
-      store.register(rec);
+      await store.register(rec);
       // zcode 回填：engineHandle.sessionRef 双键（dbPath 指向不存在的文件——粒度
       // 断言：不查 dbPath 存在性，bound 产生点晚于引擎会话建立的裁决面）。
       rec.engineHandle = {
@@ -681,7 +681,7 @@ describe("terminal-write-latency", () => {
       for (const d of terminalWriteDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     });
 
-    it("record-settled 事件帧 + 终态 manifest 双写发生，返回 true，record 出册", () => {
+    it("record-settled 事件帧 + 终态 manifest 双写发生，返回 true，record 出册", async () => {
       const sessionFile = path.join(tmpDir, "session.jsonl");
       fs.writeFileSync(sessionFile, "{}\n", "utf8");
       const record = createSubagentSession("sa-terminal-write", {
@@ -694,7 +694,7 @@ describe("terminal-write-latency", () => {
         rootSessionId: "root",
       });
       record.sessionFile = sessionFile;
-      store.register(record);
+      await store.register(record);
       // 生产调用惯例（record-store.ts 字段写点表）：终态冻结先由调用方完成
       // （trySettleLegacyClosed 抢锁 → completeLegacyClosed 冻结 endedAt），
       // markFinalized 只吸收持久化面。
@@ -733,7 +733,7 @@ describe("terminal-write-latency", () => {
   describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     "D2 时延实测：markFinalized 终态同步写（真实磁盘）" +
       (INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ""),
-    () => {
+    async () => {
       let tmpDir: string;
       let recordsDir: string;
       let store: SubagentRecordStore;
@@ -751,7 +751,7 @@ describe("terminal-write-latency", () => {
       // 采样口径与历史系列可比：fresh record（无 endedAt，register 后直接
       // markFinalized）——计时窗内每次迭代的真实同步写 = 终态 manifest
       // writeAtomicFileSync（register 的事件面写在计时窗外）。
-      it(`markFinalized N=${SAMPLE_COUNT} 采样：P99/p50/max 落输出（水位追踪，无阈值断言）`, () => {
+      it(`markFinalized N=${SAMPLE_COUNT} 采样：P99/p50/max 落输出（水位追踪，无阈值断言）`, async () => {
         const sessionFile = path.join(tmpDir, "session.jsonl");
         fs.writeFileSync(sessionFile, "{}\n", "utf8");
         const samples: number[] = [];
@@ -766,7 +766,7 @@ describe("terminal-write-latency", () => {
             rootSessionId: "root",
           });
           record.sessionFile = sessionFile;
-          store.register(record);
+          await store.register(record);
           const t0 = performance.now();
           const persisted = store.markFinalized(record, "gc");
           const t1 = performance.now();
@@ -838,14 +838,14 @@ describe("record-store-round-manifest", () => {
     const readManifest = (id: string): Record<string, unknown> =>
       JSON.parse(fs.readFileSync(path.join(manifestDir, `${id}.json`), "utf-8")) as Record<string, unknown>;
 
-    it("zcode 路径：manifest 落盘且满足 session-reader zcode 判据（engine + sessionRef 双键 + executionStatus idle）", () => {
+    it("zcode 路径：manifest 落盘且满足 session-reader zcode 判据（engine + sessionRef 双键 + executionStatus idle）", async () => {
       const dbPath = path.join(tmpDir, "session-db", "db.sqlite");
       fs.mkdirSync(path.dirname(dbPath), { recursive: true }); // ⑪ binding 快照写锚键同目录
       const record = makeRecord("bg-zcode", {
         engine: "zcode",
         engineHandle: { sessionRef: { sessionId: "z-sess-1", dbPath }, poolKey: "shared" },
       });
-      store.register(record);
+      await store.register(record);
 
       expect(store.settleRound("bg-zcode", { kind: "success", content: "zcode done" })).toBe(true);
 
@@ -867,9 +867,9 @@ describe("record-store-round-manifest", () => {
       expect("sessionFile" in raw).toBe(false);
     });
 
-    it("pi 路径对照：manifest 被 isRecordManifest 检查语义接受（三必填 string）+ idle 派生视图双写形态", () => {
+    it("pi 路径对照：manifest 被 isRecordManifest 检查语义接受（三必填 string）+ idle 派生视图双写形态", async () => {
       const record = makeRecord("bg-pi", { sessionFile });
-      store.register(record);
+      await store.register(record);
 
       expect(store.settleRound("bg-pi", { kind: "success", content: "pi done" })).toBe(true);
 
@@ -885,12 +885,12 @@ describe("record-store-round-manifest", () => {
       expect(raw["closedReason"]).toBeUndefined();
     });
 
-    it("回归对照：markFinalized 终态路径产物形态不变（closed + closedReason）", () => {
+    it("回归对照：markFinalized 终态路径产物形态不变（closed + closedReason）", async () => {
       const record = makeRecord("bg-final", { sessionFile });
       // 终态内存冻结留调用方（completeLegacyClosed/trySettleLegacyClosed——markFinalized 只吸收
       // 持久化路径，不回写 record.closedReason，见 record-store 方法头）。
       record.closedReason = "gc";
-      store.register(record);
+      await store.register(record);
 
       expect(store.markFinalized(record)).toBe(true);
 
@@ -900,9 +900,9 @@ describe("record-store-round-manifest", () => {
       expect(raw["executionStatus"]).toBe("idle");
     });
 
-    it("跨回合幂等：多回合结束重复写派生视图（缓存性质），manifest 恒为最新合法 idle 形态", () => {
+    it("跨回合幂等：多回合结束重复写派生视图（缓存性质），manifest 恒为最新合法 idle 形态", async () => {
       const record = makeRecord("bg-multi", { sessionFile });
-      store.register(record);
+      await store.register(record);
       expect(store.settleRound("bg-multi", { kind: "success", content: "r1" })).toBe(true);
       // 第二回合（[§4] 回合结束原语的同状态在途门：须先过回合开始门）——派生视图重写幂等，
       // manifest 恒为最新合法 idle 形态。
@@ -945,14 +945,14 @@ describe("record-store-round-manifest", () => {
     const readManifest = (id: string): Record<string, unknown> =>
       JSON.parse(fs.readFileSync(path.join(manifestDir, `${id}.json`), "utf-8")) as Record<string, unknown>;
 
-    it("workflow 成员的回合结束派生视图携带 origin/parentRunId/stepIndex（run 级查询可见性键）", () => {
+    it("workflow 成员的回合结束派生视图携带 origin/parentRunId/stepIndex（run 级查询可见性键）", async () => {
       const record = makeRecord("wf-member", {
         sessionFile,
         origin: "workflow",
         parentRunId: "wf-run-1",
         stepIndex: 3,
       });
-      store.register(record);
+      await store.register(record);
       expect(store.settleRound("wf-member", { kind: "success", content: "done" })).toBe(true);
 
       const raw = readManifest("wf-member");
@@ -964,7 +964,7 @@ describe("record-store-round-manifest", () => {
       expect(members.map((r) => r.id)).toContain("wf-member");
     });
 
-    it("markModelOverride 写点同步刷新派生 manifest（事件帧先写、manifest 后写——水位新鲜 + 快照不再停留陈旧值）", () => {
+    it("markModelOverride 写点同步刷新派生 manifest（事件帧先写、manifest 后写——水位新鲜 + 快照不再停留陈旧值）", async () => {
       const record = makeRecord("ovr-member", {
         sessionFile,
         engine: "zcode",
@@ -972,7 +972,7 @@ describe("record-store-round-manifest", () => {
         origin: "workflow",
         parentRunId: "wf-run-2",
       });
-      store.register(record);
+      await store.register(record);
 
       // 创建时不写 manifest（register 契约）——覆盖写点前的磁盘快照缺席。
       expect(fs.existsSync(path.join(manifestDir, "ovr-member.json"))).toBe(false);
@@ -1189,12 +1189,12 @@ describe("record-store-orphan-revive", () => {
     /** 崩溃前形态种子（事件文件在场 = 归收编入口 recoverOrphanRecords）：真实写点落
      *  record-created / record-bound 帧（bound 携带 sessionFile 锚——活实例探针的探查
      *  对象），主 session 落同源 v2 注册条目。 */
-    function seedJournalOrphan(id: string): {
+    async function seedJournalOrphan(id: string): Promise<{
       sessionsDir: string;
       recordsDir: string;
       mainFile: string;
       sessionFile: string;
-    } {
+    }> {
       const { sessionsDir, recordsDir, mainFile } = makeOrphanLayout();
       const captured: Array<{ customType: string; data: unknown }> = [];
       const seedStore = new SubagentRecordStore(
@@ -1208,7 +1208,7 @@ describe("record-store-orphan-revive", () => {
         () => recordsDir,
       );
       const rec = v2MakeRecord({ id, rootSessionId: "sess-orphan" });
-      seedStore.register(rec); // record-created 帧 + v2 注册条目（身份 + 锚点）
+      await seedStore.register(rec); // record-created 帧 + v2 注册条目（身份 + 锚点）
       const sessionFile = path.join(sessionsDir, `${id}.jsonl`);
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
@@ -1218,8 +1218,8 @@ describe("record-store-orphan-revive", () => {
       return { sessionsDir, recordsDir, mainFile, sessionFile };
     }
 
-    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、journal 零追加、manifest 未物化", () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = seedJournalOrphan("sa-probe-1");
+    it("探针活（异宿主 pid 在持声明）→ 跳过收编：零 settled entry、journal 零追加、manifest 未物化", async () => {
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-1");
       // pid 1（launchd）必然存活且非本测试进程——异宿主「在持声明」的确定性形态
       writeAliveMarker(sessionFile, { pid: 1, id: "sa-probe-1", startedAt: Date.now() });
 
@@ -1234,8 +1234,8 @@ describe("record-store-orphan-revive", () => {
       expect(store.findAdoptedStopReasonSync("sa-probe-1")).toBeUndefined();
     });
 
-    it("pid 死（marker 残留但持有者已退）→ 正常收编：v2 idle 终态条目 + record-settled 帧（无 .state 防重锚）", () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = seedJournalOrphan("sa-probe-2");
+    it("pid 死（marker 残留但持有者已退）→ 正常收编：v2 idle 终态条目 + record-settled 帧（无 .state 防重锚）", async () => {
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-2");
       // 大 pid 用户空间必然不存在（ESRCH 判死）——原持有宿主已退出的残留 marker 形态
       writeAliveMarker(sessionFile, { pid: 9999999, id: "sa-probe-2", startedAt: Date.now() });
 
@@ -1258,8 +1258,8 @@ describe("record-store-orphan-revive", () => {
       expect(fs.existsSync(`${sessionFile}.state`)).toBe(false);
     });
 
-    it("self-pid marker（pid 复用到本进程的残留声明）→ 放行收编：原持有者已死，record 确为孤儿", () => {
-      const { sessionsDir, recordsDir, mainFile, sessionFile } = seedJournalOrphan("sa-probe-3");
+    it("self-pid marker（pid 复用到本进程的残留声明）→ 放行收编：原持有者已死，record 确为孤儿", async () => {
+      const { sessionsDir, recordsDir, mainFile, sessionFile } = await seedJournalOrphan("sa-probe-3");
       // self-pid 排除：findForeignLiveInstance 视同无 foreign——复用窗口内残留 marker
       // 不构成「异宿主在持」，record 是真孤儿应照常收编
       writeAliveMarker(sessionFile, { pid: process.pid, id: "sa-probe-3", startedAt: Date.now() });
@@ -1346,11 +1346,11 @@ describe("record-store-orphan-revive", () => {
     });
 
     /** 崩溃前形态种子：v2 注册条目 + created/bound 帧、无终态（kill -9 等价）。 */
-    function seedCrashedRecord(id: string): SubagentSession {
+    async function seedCrashedRecord(id: string): Promise<SubagentSession>{
       const captured: unknown[] = [];
       const store = new SubagentRecordStore(() => sessionsDir, undefined, v2CapturePi(captured), () => recordsDir);
       const rec = v2MakeRecord({ id });
-      store.register(rec);
+      await store.register(rec);
       const sessionFile = path.join(sessionsDir, `${id}.jsonl`);
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
@@ -1388,8 +1388,8 @@ describe("record-store-orphan-revive", () => {
     // 缺失」不对称窗口残留（appendEvent fire-and-forget 失败），不构成跳过证据：
     // 收编放行 → 追加 settled 帧修复 journal（journal 唯一事实源承诺的自愈通道），
     // 二次重启由 fold settled 拦截不重复。
-    it("夹具A journal 缺 settled 帧 + interrupted 终态条目 → 收编追加帧修复 journal，二次触发不重复", () => {
-      seedCrashedRecord("sa-adopt-orphix");
+    it("夹具A journal 缺 settled 帧 + interrupted 终态条目 → 收编追加帧修复 journal，二次触发不重复", async () => {
+      await seedCrashedRecord("sa-adopt-orphix");
       // 崩溃前条目面先行写了一条 interrupted settled（journal 帧因写失败缺失的形态）
       appendManualSettledEntry("sa-adopt-orphix", "interrupted");
 
@@ -1409,8 +1409,8 @@ describe("record-store-orphan-revive", () => {
       ).toHaveLength(1);
     });
 
-    it("夹具B journal 缺 settled 帧 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", () => {
-      seedCrashedRecord("sa-adopt-final");
+    it("夹具B journal 缺 settled 帧 + 非 interrupted 条目（completed）→ 保持跳过（双面证据成立）", async () => {
+      await seedCrashedRecord("sa-adopt-final");
       appendManualSettledEntry("sa-adopt-final", "completed");
 
       const captured: unknown[] = [];
@@ -1423,7 +1423,7 @@ describe("record-store-orphan-revive", () => {
     });
 
     it("验收③收编幂等（双重启不重复追加）：record-settled 帧恰一条、终态条目恰一条", async () => {
-      seedCrashedRecord("sa-adopt-1");
+      await seedCrashedRecord("sa-adopt-1");
 
       const capturedA: unknown[] = [];
       const storeA = rebootStore(capturedA);
@@ -1450,9 +1450,9 @@ describe("record-store-orphan-revive", () => {
       expect(capturedB).toHaveLength(0);
     });
 
-    it("夹具C 收编→复活续回合（round-started 清 fold settled）→回合完成前再崩溃→二次收编追加新帧（D4 非 interrupted 谓词复合回归）", () => {
+    it("夹具C 收编→复活续回合（round-started 清 fold settled）→回合完成前再崩溃→二次收编追加新帧（D4 非 interrupted 谓词复合回归）", async () => {
       const id = "sa-adopt-relock";
-      const rec = seedCrashedRecord(id);
+      const rec = await seedCrashedRecord(id);
 
       // 第一次收编（等价 kill -9 重启）：interrupted 收编帧 + 终态条目 + manifest。
       const first: unknown[] = [];
@@ -1486,7 +1486,7 @@ describe("record-store-orphan-revive", () => {
     });
 
     it("验收⑤v2 新路径：重启后 manifest 经收编物化恢复可见（rematerialize 桥接为 v1 兼容专属零依赖）", async () => {
-      seedCrashedRecord("sa-adopt-2");
+      await seedCrashedRecord("sa-adopt-2");
 
       // 重启前 manifest 面 = bound 物化的 running 投影（子文件在盘）。
       const beforeManifest = JSON.parse(
@@ -1511,7 +1511,8 @@ describe("record-store-orphan-revive", () => {
       const capturedSeed: unknown[] = [];
       const holdingStore = new SubagentRecordStore(() => sessionsDir, undefined, v2CapturePi(capturedSeed), () => recordsDir);
       const rec = v2MakeRecord({ id: "sa-adopt-live" });
-      holdingStore.register(rec);
+      // [U5] await 首帧落盘：v2 注册条目在落盘成功段内写（capturedSeed 同步读取前置）。
+      await holdingStore.register(rec);
       const sessionFile = path.join(sessionsDir, "sa-adopt-live.jsonl");
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
       rec.sessionFile = sessionFile;
@@ -2035,7 +2036,7 @@ describe("dispose-manifest-recovery", () => {
 
     it("M1: disposeAllRecords(parent-shutdown) 补写 manifest（legacy status running + executionStatus idle 双写）", async () => {
       const record = makeRecord({ id: "sa-m1" });
-      (service as unknown as ServiceInternals).store.register(record);
+      await (service as unknown as ServiceInternals).store.register(record);
 
       const count = service.disposeAllRecords("parent-shutdown");
       expect(count).toBe(1);
@@ -2072,7 +2073,7 @@ describe("dispose-manifest-recovery", () => {
         id: "sa-promote",
         engineHandle: { sessionRef: { sessionId: "sess-e1", sessionFile: promoted }, poolKey: "shared" },
       });
-      (service as unknown as ServiceInternals).store.register(record);
+      await (service as unknown as ServiceInternals).store.register(record);
 
       // 预写 .alive（断言 dispose 的 release 出口①——D8 终态原语内部删）
       fs.writeFileSync(
@@ -2102,7 +2103,7 @@ describe("dispose-manifest-recovery", () => {
 
     it("M1+M2: 重启冷查 manifest 源可见，endedMessageGuard 走 parent-shutdown 可重连分流", async () => {
       const record = makeRecord({ id: "sa-m1" });
-      (service as unknown as ServiceInternals).store.register(record);
+      await (service as unknown as ServiceInternals).store.register(record);
       service.disposeAllRecords("parent-shutdown");
       await vi.waitFor(() => expect(fs.existsSync(manifestPath(agentDir, "sa-m1"))).toBe(true), { interval: 1 });
       service.dispose();
@@ -2208,7 +2209,7 @@ describe("dispose-manifest-recovery", () => {
 
     it("M2: cancel 终态化补写 manifest——无 sessionFile 形态重启可见 + 主动关闭分流", async () => {
       const record = makeRecord({ id: "sa-cx" });
-      (service as unknown as ServiceInternals).store.register(record);
+      await (service as unknown as ServiceInternals).store.register(record);
       expect(service.cancel("sa-cx")).toBe(true);
 
       await vi.waitFor(() => expect(fs.existsSync(manifestPath(agentDir, "sa-cx"))).toBe(true), { interval: 1 });
@@ -2275,11 +2276,11 @@ describe("dispose-manifest-recovery", () => {
     // gate 消亡——矩阵断言改为 .state 磁盘产物 + 收尾资源侧 + 放弃标记（gate ②判据）。
     describe("[U5] disposeAllRecords 编排性关闭——语义矩阵", () => {
       /** 构造带真实 sessionFile + .alive marker 的活跃 record 并注册进 service store。 */
-      function registerActiveRecord(opts: {
+      async function registerActiveRecord(opts: {
         id: string;
         chatMode?: boolean;
         result?: string;
-      }): { record: SubagentSession; sessionFile: string } {
+      }): Promise<{ record: SubagentSession; sessionFile: string }> {
         const sessionFile = path.join(agentDir, `sess-${opts.id}.jsonl`);
         fs.writeFileSync(sessionFile, "{}\n", "utf-8");
         fs.writeFileSync(
@@ -2292,12 +2293,12 @@ describe("dispose-manifest-recovery", () => {
           result: opts.result,
           sessionFile,
         });
-        (service as unknown as ServiceInternals).store.register(record);
+        await (service as unknown as ServiceInternals).store.register(record);
         return { record, sessionFile };
       }
 
-      it("行 1 [chat × parent-shutdown]：.state 落定 status=idle + stopReason=interrupted-by-restart + .alive release", () => {
-        const { record, sessionFile } = registerActiveRecord({ id: "sa-d8-chat-shutdown" });
+      it("行 1 [chat × parent-shutdown]：.state 落定 status=idle + stopReason=interrupted-by-restart + .alive release", async () => {
+        const { record, sessionFile } = await registerActiveRecord({ id: "sa-d8-chat-shutdown" });
         expect(service.disposeAllRecords("parent-shutdown")).toBe(1);
 
         const marker = readDisposedState(agentDir, record.id);
@@ -2311,8 +2312,8 @@ describe("dispose-manifest-recovery", () => {
         expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
       });
 
-      it("行 2 [chat × parent-fork]：stopReason=interrupted-by-parent——自动收起后 message 寻回可续（旧 fork-from 承接通道消亡）", () => {
-        const { record, sessionFile } = registerActiveRecord({ id: "sa-d8-chat-fork" });
+      it("行 2 [chat × parent-fork]：stopReason=interrupted-by-parent——自动收起后 message 寻回可续（旧 fork-from 承接通道消亡）", async () => {
+        const { record, sessionFile } = await registerActiveRecord({ id: "sa-d8-chat-fork" });
         service.disposeAllRecords("parent-fork");
 
         const marker = readDisposedState(agentDir, record.id);
@@ -2323,8 +2324,8 @@ describe("dispose-manifest-recovery", () => {
         //（U4 万物可续）；message 隐含寻回经既有 revive 链承接（无意愿字段翻转）。
       });
 
-      it("行 3 [one-shot × parent-shutdown]：stopReason=interrupted-by-restart，重启冷查分流不依赖可重连集", () => {
-        registerActiveRecord({ id: "sa-d8-oneshot-shutdown" });
+      it("行 3 [one-shot × parent-shutdown]：stopReason=interrupted-by-restart，重启冷查分流不依赖可重连集", async () => {
+        await registerActiveRecord({ id: "sa-d8-oneshot-shutdown" });
         service.disposeAllRecords("parent-shutdown");
 
         const marker = readDisposedState(agentDir, "sa-d8-oneshot-shutdown");
@@ -2333,8 +2334,8 @@ describe("dispose-manifest-recovery", () => {
         // [U5] 重建单规则：一律 idle（U3）——stopReason 只是展示位，复活资格 = 物理三件套
       });
 
-      it("行 4 [one-shot × parent-new]：stopReason=interrupted-by-parent（不再谎报 gc / 不再终态化）", () => {
-        const { record, sessionFile } = registerActiveRecord({ id: "sa-d8-oneshot-new" });
+      it("行 4 [one-shot × parent-new]：stopReason=interrupted-by-parent（不再谎报 gc / 不再终态化）", async () => {
+        const { record, sessionFile } = await registerActiveRecord({ id: "sa-d8-oneshot-new" });
         service.disposeAllRecords("parent-new");
 
         const marker = readDisposedState(agentDir, record.id);
@@ -2344,9 +2345,9 @@ describe("dispose-manifest-recovery", () => {
         expect(record.closedReason).toBeUndefined();
       });
 
-      it("行 5 [one-shot 纳管态 × parent-shutdown]：settle idle → boot 重认领意愿消亡（[U5/D4 MF-1] isBootReadoptable 死代码已删，孤儿纠偏 idle 等 revive）", () => {
+      it("行 5 [one-shot 纳管态 × parent-shutdown]：settle idle → boot 重认领意愿消亡（[U5/D4 MF-1] isBootReadoptable 死代码已删，孤儿纠偏 idle 等 revive）", async () => {
         // 纳管态形态：无 result（监督器死亡接管后的 W4 形态）
-        const { record, sessionFile } = registerActiveRecord({
+        const { record, sessionFile } = await registerActiveRecord({
           id: "sa-d8-adoptable",
           result: undefined,
         });
@@ -2430,7 +2431,7 @@ describe("model-switch", () => {
   }
 
   /** 组装被测编排：真实 ModelConfigService + 真实 SubagentRecordStore（tmpdir）+ 桩通道。 */
-  function makeHarness(opts: {
+  async function makeHarness(opts: {
     registry: ModelRegistryLike;
     /** engineSetModel 桩行为（缺省 = 成功回读）。 */
     engineSetModel?: NonNullable<ModelSwitchDeps["engineSetModel"]> extends infer F ? F : never;
@@ -2439,13 +2440,13 @@ describe("model-switch", () => {
     assertRunNotTerminal?: ModelSwitchDeps["assertRunNotTerminal"];
     memberRunIds?: string[];
     capabilitiesSetModel?: "native" | "unsupported";
-  }): Harness {
+  }): Promise<Harness> {
     const dir = mkdtempSync(join(tmpdir(), "u2-model-switch-"));
     const service = new ModelConfigService({ agentDir: join(dir, "agent"), cwd: dir });
     service.initModel({ modelRegistry: opts.registry, sessionId: "sess-1" });
     const store = new SubagentRecordStore(() => join(dir, "sessions"), undefined, undefined, () => join(dir, "records"));
     const record = makeRecord("sa-demo-1");
-    store.register(record);
+    await store.register(record);
 
     const engineSetModelCalls: Harness["engineSetModelCalls"] = [];
     const persistedRunOverrides: Harness["persistedRunOverrides"] = [];
@@ -2519,7 +2520,7 @@ describe("model-switch", () => {
 
   describe("model-switch — 聚合不变量（§3.4）", () => {
     it("不变量 1：切换操作永不改写 record.model（该回合启动模型 = 历史事实）", async () => {
-      const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
+      const h = await makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       live.value = true;
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       expect(reply.scope).toBe("chat");
@@ -2528,7 +2529,7 @@ describe("model-switch", () => {
     });
 
     it("不变量 2：同一会话至多一个覆盖值——再次切换 = 整替（不叠加）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" }), makeModel({ id: "glm-5.3" })]),
       });
       const first = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
@@ -2540,7 +2541,7 @@ describe("model-switch", () => {
     });
 
     it("不变量 3：canonical ref 全等 + 目录校验通过才可写覆盖——非法 ref 零写入", async () => {
-      const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
+      const h = await makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, { provider: "zai-coding-cn", modelId: "no-such-model" });
       expect(reply).toMatchObject({ scope: "error" });
       if (reply.scope === "error") expect(reply.message).toMatch(/is not in the pi engine model catalog/);
@@ -2550,7 +2551,7 @@ describe("model-switch", () => {
 
     it("不变量 4：覆盖在场时解析产物恒等于覆盖值解析产物（第 0 层短路闭环）", async () => {
       const flash = makeModel({ id: "glm-5.3-flash", reasoning: true, thinkingLevelMap: LEVELS });
-      const h = makeHarness({ registry: makeRegistry([flash]) });
+      const h = await makeHarness({ registry: makeRegistry([flash]) });
       await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
       const override = h.record.modelOverride;
       expect(override).toBeDefined();
@@ -2564,7 +2565,7 @@ describe("model-switch", () => {
     });
 
     it("不变量 5：切换只写意图类载体——历史事实类持久化（record-created 帧）不被改写", async () => {
-      const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
+      const h = await makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
       const events = await createRecordEventStream(() => h.recordsDir).scan(h.record.id);
       const created = events.find((e) => e.type === "record-created");
@@ -2582,7 +2583,7 @@ describe("model-switch", () => {
 
   describe("model-switch — 分型处置表（§7.2 七行）", () => {
     it("行 1 成功（生效值回读到手）→ 写 + 已生效型应答（回读值，非请求值）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
       });
@@ -2604,7 +2605,7 @@ describe("model-switch", () => {
       const unauthed = makeRegistry([makeModel({ id: "glm-5.3-flash" })], []); // 无任何已鉴权模型
       for (const isLive of [false, true]) {
         live.value = isLive;
-        const h = makeHarness({ registry: unauthed, capabilitiesSetModel: "native" });
+        const h = await makeHarness({ registry: unauthed, capabilitiesSetModel: "native" });
         const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL);
         expect(reply).toMatchObject({ scope: "error" });
         if (reply.scope === "error") expect(reply.message).toMatch(/auth is not configured/);
@@ -2614,7 +2615,7 @@ describe("model-switch", () => {
     });
 
     it("行 3 快照型失败（engine_model_not_in_snapshot）→ 写 + 错误应答（模型本身有效）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
         engineSetModel: () => Promise.reject(engineError("engine_model_not_in_snapshot", "Model not found in child snapshot")),
@@ -2629,7 +2630,7 @@ describe("model-switch", () => {
     });
 
     it("写入返回值门（dmg-r1-10）：record 非内存实例（写入 false）→ 内存记录表同步跳过（无双介质劈叉），应答形态不变", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
         engineSetModel: () => Promise.reject(engineError("engine_state_readback_failed", "readback failed")),
@@ -2649,7 +2650,7 @@ describe("model-switch", () => {
     });
 
     it("行 4 run 级聚合个别成员转发失败 → run 级意图恒写（内存表 + U4a 载体桩）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         memberRunIds: ["sa-m1", "sa-m2", "sa-m3"],
         runAggregate: (input) =>
@@ -2675,7 +2676,7 @@ describe("model-switch", () => {
     });
 
     it("行 5 竞态无活进程（转发期间子进程退出）→ 写 + 提示性应答", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
         engineSetModel: () => Promise.reject(new Error("child exited during run")),
@@ -2692,7 +2693,7 @@ describe("model-switch", () => {
 
     it("行 6 引擎不支持热切（capability 预检不支持）→ 写 + 提示性应答（不发引擎调用）", async () => {
       const engineSetModelCalls: unknown[] = [];
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "unsupported",
         engineSetModel: (port, params) => {
@@ -2711,7 +2712,7 @@ describe("model-switch", () => {
     });
 
     it("行 7 生效值回读失败（engine_state_readback_failed）→ 写 + 错误应答（不虚构生效值）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         capabilitiesSetModel: "native",
         engineSetModel: () => Promise.reject(engineError("engine_state_readback_failed", "no readback receipt")),
@@ -2729,7 +2730,7 @@ describe("model-switch", () => {
 
   describe("model-switch — 应答两型 / run 非终局 fail-fast / 档位预检", () => {
     it("已记录型应答不含档位（无回读源——档位由下次解析推导，不预告猜测值）", async () => {
-      const h = makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
+      const h = await makeHarness({ registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]) });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
       expect(reply.scope).toBe("chat");
       if (reply.scope === "chat" && reply.reply.kind === "recorded") {
@@ -2741,7 +2742,7 @@ describe("model-switch", () => {
     });
 
     it("run 已终局 → 步骤① fail-fast（scope error + 零写入 + 聚合不触达）", async () => {
-      const h = makeHarness({
+      const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         assertRunNotTerminal: () => {
           throw new Error("run already terminal (done/failed/cancelled) — no future step to apply the override");
@@ -2757,7 +2758,7 @@ describe("model-switch", () => {
 
     it("thinking 档位预检：显式候选档位对新模型不可用 → 拒（不写）", async () => {
       const onlyHigh = makeModel({ id: "glm-5.3-flash", reasoning: true, thinkingLevelMap: { high: true } });
-      const h = makeHarness({ registry: makeRegistry([onlyHigh]) });
+      const h = await makeHarness({ registry: makeRegistry([onlyHigh]) });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "xhigh");
       expect(reply).toMatchObject({ scope: "error" });
       if (reply.scope === "error") expect(reply.message).toMatch(/thinkingLevel "xhigh" is not available/);
@@ -2766,7 +2767,7 @@ describe("model-switch", () => {
 
     it("凭据预检 + 档位预检先于 capability 分流（无活进程路径同样生效——§7.2 步骤①）", async () => {
       const unauthed = makeRegistry([makeModel({ id: "glm-5.3-flash" })], []);
-      const h = makeHarness({ registry: unauthed });
+      const h = await makeHarness({ registry: unauthed });
       const reply = await setModel(h.deps, { domain: "chat", record: h.record }, TARGET_MODEL, "high");
       // 无活进程路径直接走记录分支，但凭据预检已在前置校验段拦截——未到记录写侧。
       expect(reply).toMatchObject({ scope: "error" });

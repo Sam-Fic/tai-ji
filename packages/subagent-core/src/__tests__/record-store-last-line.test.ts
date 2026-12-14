@@ -377,7 +377,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     const store = new SubagentRecordStore(() => sessionsDir, manifestStore);
 
     // Register a running record in memory
-    store.register({
+    await store.register({
       id: "memory-record",
       agent: "worker",
       model: "test/model",
@@ -629,7 +629,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("磁盘重建 + 内存 running 合并：全树 A→B→C 全部可见（深度 ≥2）", () => {
+  it("磁盘重建 + 内存 running 合并：全树 A→B→C 全部可见（深度 ≥2）", async () => {
     const ROOT_SESSION = "root-merge-001";
     const store = new SubagentRecordStore(() => tmpDir);
 
@@ -655,7 +655,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
       parentRecordId: "sa-b",
       depth: 2,
     });
-    store.register(recordC);
+    await store.register(recordC);
 
     const records = store.collectRecords(100, "all", ROOT_SESSION);
     const ids = records.map((r) => r.id);
@@ -717,7 +717,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     expect(byId.get("sa-c")!.parentRecordId).toBe("sa-b");
   });
 
-  it("statusFilter='running' 返回全树（v4 B-1：深层磁盘 idle 重建为 running）", () => {
+  it("statusFilter='running' 返回全树（v4 B-1：深层磁盘 idle 重建为 running）", async () => {
     const ROOT_SESSION = "root-filter-001";
     const store = new SubagentRecordStore(() => tmpDir);
 
@@ -747,7 +747,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
       parentRecordId: "sa-b",
       depth: 2,
     });
-    store.register(recordC);
+    await store.register(recordC);
 
     const runningRecords = store.collectRecords(100, "running", ROOT_SESSION);
     const ids = runningRecords.map((r) => r.id);

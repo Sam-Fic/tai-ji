@@ -273,18 +273,19 @@ export class RecordAccess {
   }
 
   /** 步骤 2：按 mode 生成 id + controller，创建 record 并注册。
+   *  [U5] async：首帧落盘（register promise）完成才返回——写失败响亮抛出。
    *  [L-1] ExecutionMode 类型固定 "background"（sync 已删除），id/controller 分支简化。
    *  [H2 W2] originFields：workflow 域派发（executeWorkflowAgent）的来源身份——
    *  origin:"workflow" + parentRunId 进 record（D1）；缺省不传 = tool 来源（存量零迁移）。
    *  [W0 / D1] stepIndex（可选）：origin="workflow" 时在 run 内的步骤索引（pump
    *  dispatch 的 callId 单源），run 视图按 (parentRunId, stepIndex) 关联 record；
    *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。 */
-  createRegisteredRecord(
+  async createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ): SubagentSession {
+  ): Promise<SubagentSession> {
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
@@ -342,7 +343,10 @@ export class RecordAccess {
         }
         : base;
 
-    this.deps.getStore().register(record);
+    // [U5] 首帧落盘成功才算创建完成（await register promise）：写失败原样抛出
+    // ——subagent_start / workflow 派发链收失败 = 零内存登记、零 pending 登记、
+    // 零引擎 spawn（「内存有 ⟺ 磁盘有创建帧」构造性成立，不再有幽灵 record）。
+    await this.deps.getStore().register(record);
     return record;
   }
 

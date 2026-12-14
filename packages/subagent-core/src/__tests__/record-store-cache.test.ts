@@ -212,7 +212,7 @@ describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
     expect(store.collectRecords(100, "all", "root-1").map((r) => r.id)).toEqual(ids); // 负缓存稳定
   });
 
-  it("B4: getFullRecord 内存源优先——register 后直接生成派生视图全量", () => {
+  it("B4: getFullRecord 内存源优先——register 后直接生成派生视图全量", async () => {
     writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"], finalized: true });
     store.collectRecords(100, "all", "root-1");
 
@@ -239,7 +239,7 @@ describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
       error: undefined,
       sessionFile: path.join(sessionsDir, "a.jsonl"),
     } as unknown as SubagentSession;
-    store.register(mem);
+    await store.register(mem);
 
     const full = store.getFullRecord("sa-1");
     expect(full?.status).toBe("running"); // 内存 running 覆盖磁盘 closed

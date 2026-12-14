@@ -378,7 +378,7 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
     expect(found!.depth).toBe(2); // 基线 depth=1 + 1 = 2
   });
 
-  it("TC-3e: 子进程 collectRecords 用 sessionRootId 过滤（能看到 ROOT 整棵树）", () => {
+  it("TC-3e: 子进程 collectRecords 用 sessionRootId 过滤（能看到 ROOT 整棵树）", async () => {
     process.env[ENV_ROOT_SESSION_ID] = "root-main-session";
     process.env[ENV_SELF_RECORD_ID] = "sa-parent";
     process.env[ENV_DEPTH] = "1";
@@ -398,7 +398,7 @@ describe("TC-3: PI_SUBAGENT_ROOT_SESSION_ID env 贯穿正确", () => {
       parentRecordId: "sa-parent",
       depth: 2,
     });
-    store.register(recordC);
+    await store.register(recordC);
 
     // collectRecords（不带 filter）用 this.sessionRootId 过滤
     const viaService = service.queries.collectRecords(100);

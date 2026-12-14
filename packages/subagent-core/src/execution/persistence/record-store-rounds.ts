@@ -586,10 +586,18 @@ export class RecordEventsWriteFace {
    * register 写点（D3 表行 1）：record-created 帧（唯一事实写）+ v2 注册条目
    * （身份与锚点）。幂等：事件文件已有创建帧（revive / 重启后重注册）时跳过
    * 两面——事件文件是「已注册」的判定权威。
+   * [U5] 首帧 = 身份写入，不经 appendEvent（其 .catch 只 log 不 rethrow = 过程面
+   * 「可丢」语义）——直写 journal，失败原样抛出：首帧落盘失败 = record 身份未立，
+   * 上层（register → createRegisteredRecord → 派发链）必须响亮失败（零内存登记、
+   * 零引擎 spawn），不可静默降级为「内存有 / 磁盘无」。落盘成功后才推进派生面
+   * （推送 / foldCache / v2 entry——失败路径零推进，缓存不得持有幽灵事件）。
    */
-  syncCreation(record: SubagentSession): void {
+  async syncCreation(record: SubagentSession): Promise<void> {
     if (this.foldOf(record.id).identity !== undefined) return;
-    this.appendEvent(record.id, buildCreatedEventPayload(record));
+    const full = await this.journal.append(record.id, buildCreatedEventPayload(record));
+    // [event-push-channel W-P1] 落盘提交点推送（与 appendEvent 的 then 段同语义）。
+    notifyJournalAppended("record", record.id, [full]);
+    this.foldCache.set(record.id, applyRecordEvent(this.foldOf(record.id), full));
     this.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, toRegisteredEntryData(record));
   }
 

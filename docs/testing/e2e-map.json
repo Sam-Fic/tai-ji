@@ -7643,6 +7643,28 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "B4 wire 双键过渡的回归锁（写侧双键同值 + 旧载荷只带 recordId 读侧可读）；mock 层零门控，rename-execution-plan §B4/§3.3。"
+    },
+    {
+      "id": "E2E-INTEG-99",
+      "summary": "U5 record-created 首帧写失败响亮化回归：register reject + 内存零登记 + 零 v2 条目 + 冷路径零写入 + 派发链零 spawn 零 pending（TAIJI_TEST_INTEGRATION 门控）",
+      "scope": [
+        "packages/subagent-core/src/execution/persistence/record-store.ts",
+        "packages/subagent-core/src/execution/persistence/record-store-rounds.ts",
+        "packages/subagent-core/src/execution/service/record-access.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-created-write-failure.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-created-write-failure.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 集成池登记（mkdtemp 真 fs，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。触发条件 = U5 三步写点（syncCreation 直写 / register promise / createRegisteredRecord async）或其冷路径契约任一 diff。断言本质 = 失败注入（占位文件 ENOTDIR）下的响亮 reject 与零副作用（内存/pending/引擎/v2 条目）+ 修复后重试收敛 + 冷路径同步可见性。serial=真 的理由 = 真磁盘写链共享 tmp 目录族。 设计依据 = subagent 领域重设计 §6.7（U5 落地裁决）。"
     }
   ]
 }

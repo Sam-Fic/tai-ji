@@ -180,13 +180,14 @@ export interface RunOrchestrationDeps {
     agentConfig: AgentConfig | undefined,
     opts: ExecuteOptions,
   ) => ResolvedIdentity;
-  /** [R3 RecordAccess 显式接口] 按 mode 生成 id + controller，创建 record 并注册。 */
+  /** [R3 RecordAccess 显式接口] 按 mode 生成 id + controller，创建 record 并注册。
+   *  [U5] 返回 promise（首帧落盘完成才算创建；失败响亮抛出）。 */
   readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string },
-  ) => SubagentSession;
+  ) => Promise<SubagentSession>;
   /** [R3 RecordAccess 显式接口] worktree 前置失败的 early-return handle。 */
   readonly buildEarlyFailedHandle: (record: SubagentSession) => ExecutionHandle;
   /** [R3 RecordLifecycle 显式接口] D-017 时序收尾（doFinalizeRecord 委托）。 */
@@ -349,7 +350,9 @@ export class RunOrchestration {
     const identity = await this.deps.resolveIdentity(opts);
 
     // ── 步骤 2: RECORD 创建（mode="background" 进池）──
-    const record = this.deps.createRegisteredRecord(identity, opts, "background");
+    // [U5] await 首帧落盘：写失败 = 本方法 reject（SAR.run catch 转结果错误）——
+    // record 未入内存索引、pending 未登记、零引擎 spawn。
+    const record = await this.deps.createRegisteredRecord(identity, opts, "background");
     this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent);
 
     // ── 步骤 2.5: worktree creation (only worktree===true; handle injection is execute()'s path) ──
@@ -498,7 +501,9 @@ export class RunOrchestration {
     // 插入 await，不宣 extract。
     const { isPiRoute, engineModel, modelSource, identity } = await this.resolveIdentityForRoute(opts, preIdentity, route);
     const recordOpts: ExecuteOptions = this.stampEngineOnRecordOpts(opts, route, engineModel, modelSource, isPiRoute);
-    const record = this.deps.createRegisteredRecord(identity, recordOpts, mode);
+    // [U5] await 首帧落盘：写失败 = 本方法 reject（工具链收失败）——record 未入内存
+    // 索引、pending 未登记、零引擎 spawn、零 worktree（后续段不可达）。
+    const record = await this.deps.createRegisteredRecord(identity, recordOpts, mode);
     // [collect 退役] 原 sync 路由派发落点（recordOpts.collect === "sync" 时登记进
     // 协调器）已随批机制删除——完成通知恒为逐条 async 投递。
     this.deps.getNotifyHost().emitPendingRegister(record.id, record.agent);

@@ -515,25 +515,38 @@ export class SubagentRecordStore {
    *  创建帧（revive / 重启后重注册）时跳过两面。事件面未接线（无 recordsDir 的
    *  纯内存测试形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
    *  [W1 / D5] record 事件文件首写 = 统一保留维护回合的 record 域触发点
-   *  （record-only 会话的清理入口——run 域触发点在 pi 壳，本点只传 recordsDir）。 */
-  register(record: SubagentSession): void {
-    this.records.set(record.id, record);
-    // [W1 / D3 表行 1] record-created 帧（唯一事实写）+ v2 注册条目（身份与锚点）。
-    // 幂等：事件文件已有创建帧（revive / 重启后重注册）时跳过两面；事件面未接线
-    // （纯内存形态）时条目面独立工作（无幂等面——无 journal 证据源可判）。
-    if (this.eventStreamFace !== undefined) {
-      // 首写判定先于 syncCreation（其内部幂等判定同源 = fold identity——语义
-      // 单源，判定时机由本点承接以驱动维护回合触发）。
-      const isFirstEventWrite = this.eventStreamFace.foldOf(record.id).identity === undefined;
-      this.eventStreamFace.syncCreation(record);
-      if (isFirstEventWrite) this.triggerRecordRetentionRound();
-    } else {
+   *  （record-only 会话的清理入口——run 域触发点在 pi 壳，本点只传 recordsDir）。
+   *  [U5] 返回首帧落盘 promise：首帧路径落盘成功后才入内存索引——不变量
+   *  「内存有 ⟺ 磁盘有创建帧」，创建帧写失败 = register 失败（调用链响亮）。
+   *  冷路径（磁盘已有创建帧：revive / 重启后重注册 / 冷查重建）与纯内存形态
+   *  零磁盘写入，保持同步入索引——调用链内紧随的 records 索引现读（
+   *  reportSessionTransition / 回合写点的 in-memory 判定）依赖同步可见性。 */
+  register(record: SubagentSession): Promise<void> {
+    const face = this.eventStreamFace;
+    if (face === undefined) {
+      // 纯内存测试形态：无磁盘事实源（无落盘语义），同步入索引。
+      this.records.set(record.id, record);
       // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
       bestEffortPiCall(this.pi, `record registered entry (${record.id})`, (active) => {
         active.appendEntry?.(SUBAGENT_RECORD_CUSTOM_TYPE, toRegisteredEntryData(record));
       });
+      this.notifyChange();
+      return Promise.resolve();
     }
-    this.notifyChange();
+    // 冷路径判定先于任何 await：磁盘已有创建帧 = syncCreation 幂等早退零写入，
+    // 同步入索引（U5 不变量平凡成立——磁盘侧已在）。
+    if (face.foldOf(record.id).identity !== undefined) {
+      this.records.set(record.id, record);
+      this.notifyChange();
+      return Promise.resolve();
+    }
+    // 首帧路径：落盘成功后才入内存索引（失败原样抛出——调用方拿不到 promise
+//  resolve 即无内存登记；v2 条目 / 推送 / 缓存推进在 syncCreation 成功段内）。
+    return face.syncCreation(record).then(() => {
+      this.records.set(record.id, record);
+      this.triggerRecordRetentionRound();
+      this.notifyChange();
+    });
   }
 
   /**

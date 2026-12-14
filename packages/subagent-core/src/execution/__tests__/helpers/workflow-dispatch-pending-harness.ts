@@ -74,7 +74,8 @@ export function makeDispatchPendingHarness() {
     resolveChatEnginePort: () => engine,
     resolveIdentity: vi.fn(async () => identity),
     resolveIdentityForEngine: vi.fn(() => identity),
-    createRegisteredRecord: () => record,
+    // [U5] async：await 首帧落盘 promise（真实链 register 落盘完成后才返 record）。
+    createRegisteredRecord: async () => record,
     getNotifyHost: () => notifyHost,
     getStreamSink: () => null,
     getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,

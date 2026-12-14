@@ -103,13 +103,13 @@ describe("record origin/parentRunId 持久化链（H2 W1）", () => {
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("[W1/D1] v2 注册条目携带 origin/parentRunId；注册 + 终态成对落盘经真实重建路径读回不丢", () => {
+  it("[W1/D1] v2 注册条目携带 origin/parentRunId；注册 + 终态成对落盘经真实重建路径读回不丢", async () => {
     const store = new SubagentRecordStore(() => tmpDir);
     const captured: SubagentRecordEntryV2[] = [];
     store.setPi(makeCapturePi(captured));
 
     const rec = makeRecord({ id: "wf-step-1", origin: "workflow", parentRunId: "wf-run-1" });
-    store.register(rec);
+    await store.register(rec);
     expect(captured).toHaveLength(1);
     expect(captured[0]).toMatchObject({
       v: 2,
@@ -138,12 +138,12 @@ describe("record origin/parentRunId 持久化链（H2 W1）", () => {
     expect(rebuilt?.status).toBe("idle");
   });
 
-  it("[W1/D1] 缺省归一：无 origin 的 record 落 v2 注册条目 origin=\"tool\"（必填域归一，parentRunId 缺省不含键）", () => {
+  it("[W1/D1] 缺省归一：无 origin 的 record 落 v2 注册条目 origin=\"tool\"（必填域归一，parentRunId 缺省不含键）", async () => {
     const store = new SubagentRecordStore(() => tmpDir);
     const captured: SubagentRecordEntryV2[] = [];
     store.setPi(makeCapturePi(captured));
 
-    store.register(makeRecord({ id: "legacy-1" }));
+    await store.register(makeRecord({ id: "legacy-1" }));
     expect(captured).toHaveLength(1);
     // v2 契约 origin 必填：undefined 归一 "tool"（消费面负向判定零迁移）；可选域
     // parentRunId 经序列化自然缺省（断言序列化后形态——内存对象保留 undefined 键名）。
@@ -153,21 +153,21 @@ describe("record origin/parentRunId 持久化链（H2 W1）", () => {
     expect(Object.keys(persisted)).not.toContain("parentRunId");
   });
 
-  it("重建投影不过滤（D1⑤）：workflow 来源 record 经内存源投影全量返回（includeWorkflow 通道）", () => {
+  it("重建投影不过滤（D1⑤）：workflow 来源 record 经内存源投影全量返回（includeWorkflow 通道）", async () => {
     const store = new SubagentRecordStore(() => tmpDir);
-    store.register(makeRecord({ id: "wf-step-2", origin: "workflow", parentRunId: "wf-run-2" }));
+    await store.register(makeRecord({ id: "wf-step-2", origin: "workflow", parentRunId: "wf-run-2" }));
     const all = store.collectRecords(50, "all", "sess-origin", true);
     expect(all.map((r) => r.id)).toContain("wf-step-2");
     expect(all.find((r) => r.id === "wf-step-2")?.origin).toBe("workflow");
   });
 
-  it("[W0 / D1] stepIndex 往返保真：register 落盘 entry 含字段，真实重建路径读回不丢", () => {
+  it("[W0 / D1] stepIndex 往返保真：register 落盘 entry 含字段，真实重建路径读回不丢", async () => {
     const store = new SubagentRecordStore(() => tmpDir);
     const captured: SubagentRecordEntryV2[] = [];
     store.setPi(makeCapturePi(captured));
 
     const rec = makeRecord({ id: "wf-step-idx", origin: "workflow", parentRunId: "wf-run-idx", stepIndex: 7 });
-    store.register(rec);
+    await store.register(rec);
     expect(captured).toHaveLength(1);
     expect(captured[0]).toMatchObject({
       v: 2,
@@ -185,12 +185,12 @@ describe("record origin/parentRunId 持久化链（H2 W1）", () => {
     expect(rebuilt?.parentRunId).toBe("wf-run-idx");
   });
 
-  it("[W0 / D1·W1 v2] stepIndex 缺省负向：无字段 record 落 v2 条目不含键（序列化自然缺省）", () => {
+  it("[W0 / D1·W1 v2] stepIndex 缺省负向：无字段 record 落 v2 条目不含键（序列化自然缺省）", async () => {
     const store = new SubagentRecordStore(() => tmpDir);
     const captured: SubagentRecordEntryV2[] = [];
     store.setPi(makeCapturePi(captured));
 
-    store.register(makeRecord({ id: "legacy-step", origin: "workflow", parentRunId: "wf-run-legacy" }));
+    await store.register(makeRecord({ id: "legacy-step", origin: "workflow", parentRunId: "wf-run-legacy" }));
     expect(captured).toHaveLength(1);
     const persistedKeys = Object.keys(JSON.parse(JSON.stringify(captured[0])) as Record<string, unknown>);
     expect(persistedKeys).not.toContain("stepIndex");
@@ -214,10 +214,10 @@ describe("collectRecords includeWorkflow 查询面（H2 W1）", () => {
     return new SubagentRecordStore(() => tmpDir);
   }
 
-  it("缺省过滤 origin=workflow（tool record 可见），includeWorkflow:true 放行", () => {
+  it("缺省过滤 origin=workflow（tool record 可见），includeWorkflow:true 放行", async () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "tool-1" }));
-    store.register(makeRecord({ id: "wf-1", origin: "workflow", parentRunId: "run-A" }));
+    await store.register(makeRecord({ id: "tool-1" }));
+    await store.register(makeRecord({ id: "wf-1", origin: "workflow", parentRunId: "run-A" }));
 
     // 缺省（includeWorkflow=false）：workflow record 不可见
     const def = store.collectRecords(50, "all", "sess-origin");
@@ -229,21 +229,21 @@ describe("collectRecords includeWorkflow 查询面（H2 W1）", () => {
     expect(all.map((r) => r.id)).toEqual(expect.arrayContaining(["tool-1", "wf-1"]));
   });
 
-  it("origin 缺省（存量内存 record）与显式 tool 均保留（负向判定语义）", () => {
+  it("origin 缺省（存量内存 record）与显式 tool 均保留（负向判定语义）", async () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "legacy-no-origin" }));
-    store.register(makeRecord({ id: "explicit-tool", origin: "tool" }));
-    store.register(makeRecord({ id: "wf-hidden", origin: "workflow", parentRunId: "run-B" }));
+    await store.register(makeRecord({ id: "legacy-no-origin" }));
+    await store.register(makeRecord({ id: "explicit-tool", origin: "tool" }));
+    await store.register(makeRecord({ id: "wf-hidden", origin: "workflow", parentRunId: "run-B" }));
 
     const def = store.collectRecords(50, "all", "sess-origin");
     expect(def.map((r) => r.id)).toEqual(expect.arrayContaining(["legacy-no-origin", "explicit-tool"]));
     expect(def.map((r) => r.id)).not.toContain("wf-hidden");
   });
 
-  it("statusFilter=running 与 includeWorkflow 组合：workflow running 同样被缺省滤除", () => {
+  it("statusFilter=running 与 includeWorkflow 组合：workflow running 同样被缺省滤除", async () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "tool-run", executionPhase: "running" }));
-    store.register(
+    await store.register(makeRecord({ id: "tool-run", executionPhase: "running" }));
+    await store.register(
       makeRecord({ id: "wf-run", executionPhase: "running", origin: "workflow", parentRunId: "run-C" }),
     );
 
@@ -254,12 +254,12 @@ describe("collectRecords includeWorkflow 查询面（H2 W1）", () => {
     expect(runningAll.map((r) => r.id)).toEqual(expect.arrayContaining(["tool-run", "wf-run"]));
   });
 
-  it("collectRecordsByParentRunId：按 run id 精确列 record，不过滤 origin（W2/W3 消费口径）", () => {
+  it("collectRecordsByParentRunId：按 run id 精确列 record，不过滤 origin（W2/W3 消费口径）", async () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "tool-orphan" }));
-    store.register(makeRecord({ id: "wf-a1", origin: "workflow", parentRunId: "run-X", startedAt: 1000 }));
-    store.register(makeRecord({ id: "wf-a2", origin: "workflow", parentRunId: "run-X", startedAt: 2000 }));
-    store.register(makeRecord({ id: "wf-other", origin: "workflow", parentRunId: "run-Y" }));
+    await store.register(makeRecord({ id: "tool-orphan" }));
+    await store.register(makeRecord({ id: "wf-a1", origin: "workflow", parentRunId: "run-X", startedAt: 1000 }));
+    await store.register(makeRecord({ id: "wf-a2", origin: "workflow", parentRunId: "run-X", startedAt: 2000 }));
+    await store.register(makeRecord({ id: "wf-other", origin: "workflow", parentRunId: "run-Y" }));
 
     const runX = store.collectRecordsByParentRunId("run-X", 50, "sess-origin");
     expect(runX.map((r) => r.id).sort()).toEqual(["wf-a1", "wf-a2"]);
@@ -268,10 +268,10 @@ describe("collectRecords includeWorkflow 查询面（H2 W1）", () => {
     expect(store.collectRecordsByParentRunId("run-NONE", 50, "sess-origin")).toEqual([]);
   });
 
-  it("collectRecordsByParentRunId 遵循 rootSessionFilter（session 隔离口径同 collectRecords）", () => {
+  it("collectRecordsByParentRunId 遵循 rootSessionFilter（session 隔离口径同 collectRecords）", async () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "wf-sessA", origin: "workflow", parentRunId: "run-S", rootSessionId: "sess-A" }));
-    store.register(makeRecord({ id: "wf-sessB", origin: "workflow", parentRunId: "run-S", rootSessionId: "sess-B" }));
+    await store.register(makeRecord({ id: "wf-sessA", origin: "workflow", parentRunId: "run-S", rootSessionId: "sess-A" }));
+    await store.register(makeRecord({ id: "wf-sessB", origin: "workflow", parentRunId: "run-S", rootSessionId: "sess-B" }));
 
     expect(store.collectRecordsByParentRunId("run-S", 50, "sess-A").map((r) => r.id)).toEqual(["wf-sessA"]);
     expect(store.collectRecordsByParentRunId("run-S", 50, "sess-B").map((r) => r.id)).toEqual(["wf-sessB"]);
@@ -335,7 +335,7 @@ describe("治理面负向规格（D1⑥：恢复链对 workflow origin 全量可
     expect(seededLine.data.parentRunId).toBe("run-G");
   });
 
-  it("[v2/D1] 条目 schema 面：注册条目透传 origin/parentRunId/stepIndex，终态条目收敛终局域（写入侧单点）", () => {
+  it("[v2/D1] 条目 schema 面：注册条目透传 origin/parentRunId/stepIndex，终态条目收敛终局域（写入侧单点）", async () => {
     // 直连写入侧单点的补充断言（往返用例已锁全链，此处锁两族条目的字段白名单本身）。
     // 入参 = 真实 register/archive 落盘产物（不手搓 entry data 绕过写侧 schema）。
     const store = new SubagentRecordStore(() => tmpDir);
@@ -343,7 +343,7 @@ describe("治理面负向规格（D1⑥：恢复链对 workflow origin 全量可
     store.setPi(makeCapturePi(captured));
 
     const rec = makeRecord({ id: "wf-schema", origin: "workflow", parentRunId: "run-H", stepIndex: 3 });
-    store.register(rec);
+    await store.register(rec);
     const registered = captured[0];
     expect(registered).toMatchObject({
       v: 2,

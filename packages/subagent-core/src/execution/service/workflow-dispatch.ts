@@ -153,13 +153,14 @@ export interface WorkflowDispatchDeps {
     opts: ExecuteOptions,
   ) => ResolvedIdentity;
   /** [R3 RecordAccess 显式接口] 按 mode 创建 record 并注册（含 workflow originFields
-   *  ——[W0 / D1] originFields 可携带 stepIndex，record 写点的唯一通道）。 */
+   *  ——[W0 / D1] originFields 可携带 stepIndex，record 写点的唯一通道）。
+   *  [U5] 返回 promise（首帧落盘完成才算创建；失败响亮抛出）。 */
   readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ) => SubagentSession;
+  ) => Promise<SubagentSession>;
   /** NotifyHost（record 级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -319,8 +320,9 @@ export class WorkflowDispatch {
     }
 
     // ── record 注册（origin:"workflow" + parentRunId + stepIndex；record 级
-    //    pending:register 照旧——与既有派发路径同款）──
-    const record = this.deps.createRegisteredRecord(identity, execOpts, "background", {
+    //    pending:register 照旧——与既有派发路径同款）。[U5] await 首帧落盘：写失败
+    //    = 本方法 reject——record 未入内存索引、pending 未登记、成员未登记、零 spawn。
+    const record = await this.deps.createRegisteredRecord(identity, execOpts, "background", {
       origin: "workflow",
       parentRunId,
       stepIndex,

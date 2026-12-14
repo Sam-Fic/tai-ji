@@ -455,7 +455,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const { SubagentRecordStore } = await import("../persistence/record-store.ts");
     const store = new SubagentRecordStore(() => "/tmp/u5-reactivate", undefined, {});
     const record = makeIntentRecord("sa-reactivate", { executionPhase: "idle" });
-    store.register(record);
+    await store.register(record);
 
     // close 收尾写入 journal 记录（record 留内存 idle——占用位不动）
     expect(store.settleOut(record)).toBe(true);
@@ -493,7 +493,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     const store = new SubagentRecordStore(() => "/tmp/u5-markarch-hw", undefined, {});
     const handle = Object.freeze({ path: "/tmp/wt-ma", branch: "pi-sub-sa-ma-hw", baseCommit: "abc", mainCwd: "/repo" });
     const record = makeIntentRecord("sa-markarch-hw", { worktreeHandle: handle });
-    store.register(record);
+    await store.register(record);
 
     expect(store.settleOut(record)).toBe(true);
 
@@ -507,7 +507,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     expect(record.hadWorktree).toBe(true);
     // 无 worktree record：零影响（hadWorktree 不被误置）
     const bare = makeIntentRecord("sa-markarch-bare");
-    store.register(bare);
+    await store.register(bare);
     store.settleOut(bare);
     expect(bare.hadWorktree).toBeUndefined();
     store.dispose();

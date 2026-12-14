@@ -139,7 +139,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
         rootSessionId: "root-session",
         controller: new AbortController(),
       });
-      h.store.register(record);
+      await h.store.register(record);
 
       // 引擎死亡 = run reject（prepare 期/进程死亡）→ Continuation onRoundRejected →
       // settleRoundFailed（MF-6：idle 可恢复 + 失败通知）——旧 adopt 接管链（error
@@ -206,7 +206,7 @@ describe("settleOneShotRound SP-5 成功分支 → store.settleRound 接线（U2
       });
       record.roundIndex = 1;
       record.sessionFile = sessionFile;
-      h.store.register(record);
+      await h.store.register(record);
       // 在途回合的写权声明（模拟本回合回填点已 acquire 的形态）
       h.store.acquireWriteLease(sessionFile, record.id);
 

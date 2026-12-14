@@ -75,7 +75,7 @@ import type { SubagentSession } from "../domain/record-model.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
 import { makePi, type PiMock } from "./helpers/pi-mock.ts";
-import { seedTerminalRecordForSessionFile } from "./helpers/seed-terminal-record.ts";
+import { seedTerminalRecord, seedTerminalRecordForSessionFile } from "./helpers/seed-terminal-record.ts";
 
 // ── 时钟固定（duration 快照确定性，见文件头）──
 const FROZEN_NOW = 1788189209000;
@@ -2317,6 +2317,10 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     //（[H1 U6] 无条件置位已迁 Continuation revive 格 + gate；one-shot 跨重启重建
     // false 后经 message 链 gate 升级置位）
     const file = writeSessionJsonl(sessionsDir, { id: "sa-restart-1", rootSessionId: "root-session" });
+    // [U5] 生产前置：磁盘 record 必有创建帧（createRegisteredRecord await register
+    // 的构造性不变量）。夹具补齐 in-flight（created 无落定帧）形态——否则冷查重建的
+    // markResurrected → register 落首帧异步路径，内存登记延后，下方同步断言落空。
+    seedTerminalRecord(recordsDir, { id: "sa-restart-1", startedAt: 1_700_000_000_000, inFlight: true, rootSessionId: "root-session" });
     expect(store.getMutable("sa-restart-1")).toBeUndefined(); // 前置：内存确无
 
     const record = service.chatActions.getRecordForAction("sa-restart-1");

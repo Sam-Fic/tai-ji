@@ -178,19 +178,19 @@ describe("SubagentRecordStore", () => {
   // archive 立即移除
   // ============================================================
   describe("archive 立即移除", () => {
-    it("archive 后 record 立即从内存移除（不再 linger）", () => {
+    it("archive 后 record 立即从内存移除（不再 linger）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "sync-1", mode: "background", executionPhase: "idle" });
-      store.register(r);
+      await store.register(r);
       expect(store.getMutable("sync-1")).toBeDefined();
       store.archive(r);
       expect(store.getMutable("sync-1")).toBeUndefined();
     });
 
-    it("background record 同样立即移除（不再 FIFO）", () => {
+    it("background record 同样立即移除（不再 FIFO）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "bg-1", mode: "background", executionPhase: "idle" });
-      store.register(r);
+      await store.register(r);
       store.archive(r);
       expect(store.getMutable("bg-1")).toBeUndefined();
     });
@@ -200,9 +200,9 @@ describe("SubagentRecordStore", () => {
   // collectRecords：内存(running) + 磁盘(重建) 合并
   // ============================================================
   describe("collectRecords 合并", () => {
-    it("内存 running record 出现在结果中", () => {
+    it("内存 running record 出现在结果中", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
     });
@@ -229,38 +229,38 @@ describe("SubagentRecordStore", () => {
       expect(full?.status).toBe("idle"); // 单规则在全量路径同样套用
     });
 
-    it("statusFilter='running' 只剩内存 running（§3.2.4：磁盘重建恒 idle，running 只在回合在飞时有意义）", () => {
+    it("statusFilter='running' 只剩内存 running（§3.2.4：磁盘重建恒 idle，running 只在回合在飞时有意义）", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
       });
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const filter: StatusFilter = "running";
       const ids = store.collectRecords(100, filter).map((r) => r.id);
       // 磁盘 bg-1 重建为 idle（单规则），filter=running 只剩内存 run-1
       expect(ids).toEqual(["run-1"]);
     });
 
-    it("statusFilter='all'（默认）返回内存 + 磁盘", () => {
+    it("statusFilter='all'（默认）返回内存 + 磁盘", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
       });
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
       expect(ids).toContain("bg-1");
     });
 
-    it("内存 running 优先于磁盘同 id（内存覆盖）", () => {
+    it("内存 running 优先于磁盘同 id（内存覆盖）", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
         id: "dup-1", agent: "worker", mode: "background", task: "from disk", startedAt: 5000,
       });
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "dup-1", mode: "background", executionPhase: "running", startedAt: 5000 }));
+      await store.register(makeRecord({ id: "dup-1", mode: "background", executionPhase: "running", startedAt: 5000 }));
       const found = store.collectRecords(100).find((r) => r.id === "dup-1");
       expect(found?.status).toBe("running"); // 内存 running 覆盖磁盘 idle（SP-2）
     });
@@ -312,21 +312,21 @@ describe("SubagentRecordStore", () => {
   // evidence 取证指针附加（[subagent-observability §3.3.6] 查询漏斗单点）
   // ============================================================
   describe("collectRecords evidence 取证指针", () => {
-    it("事件面接线的 store：collectRecords 附加 eventsFile（D3 落点）+ lastSeq（fold 水位）", () => {
+    it("事件面接线的 store：collectRecords 附加 eventsFile（D3 落点）+ lastSeq（fold 水位）", async () => {
       const recordsDir = path.join(rootDir, "records");
       fs.mkdirSync(recordsDir, { recursive: true });
       const store = new SubagentRecordStore(() => tmpDir, undefined, undefined, () => recordsDir);
       // register 写 record-created 事件（D3 表行 1）→ fold lastSeq ≥ 1
-      store.register(makeRecord({ id: "ev-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "ev-1", mode: "background", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-1");
       expect(found?.evidence).toBeDefined();
       expect(found?.evidence?.eventsFile).toBe(recordEventsPath(recordsDir, "ev-1"));
       expect(found?.evidence?.lastSeq).toBeGreaterThanOrEqual(1);
     });
 
-    it("事件面未接线（无 manifestDir 纯内存形态）→ evidence 缺省（不产死指针）", () => {
+    it("事件面未接线（无 manifestDir 纯内存形态）→ evidence 缺省（不产死指针）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "ev-2", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "ev-2", mode: "background", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-2");
       expect(found?.evidence).toBeUndefined();
     });
@@ -336,7 +336,7 @@ describe("SubagentRecordStore", () => {
   // compareRecords 排序稳定性（内存 running record）
   // ============================================================
   describe("compareRecords 排序", () => {
-    it("status priority（running < closed）", () => {
+    it("status priority（running < closed）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
       // 被测对象 = compareRecords 的状态优先级：两条内存记录即可表达（磁盘终态投影
       // 已由事件流承载，与本用例的比较逻辑无关——不再借 sidecar fixture 造形态）。
@@ -349,8 +349,8 @@ describe("SubagentRecordStore", () => {
         stopReason: "completed",
         closedReason: "gc",
       });
-      store.register(running);
-      store.register(closed);
+      await store.register(running);
+      await store.register(closed);
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids[0]).toBe("run-1"); // running(0) 排在 closed(3) 前
     });
@@ -373,24 +373,24 @@ describe("SubagentRecordStore", () => {
   // running 态 record（M2-A chatMode 续聊；v4 B-1：旧 idle 折入 running）
   // ============================================================
   describe("running 态 record（旧 idle 折入，等待续聊）", () => {
-    it("getMutable 能查到 running record（不筛 status，running record 留内存不 archive）", () => {
+    it("getMutable 能查到 running record（不筛 status，running record 留内存不 archive）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
       const r = makeRecord({ id: "idle-1", executionPhase: "running" });
-      store.register(r);
+      await store.register(r);
       // running record 不 archive → getMutable 仍可查（续聊定位依赖此）
       expect(store.getMutable("idle-1")).toBe(r);
     });
 
-    it("running record 经 collectRecords(statusFilter=all) 可见", () => {
+    it("running record 经 collectRecords(statusFilter=all) 可见", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "idle-2", executionPhase: "running" }));
+      await store.register(makeRecord({ id: "idle-2", executionPhase: "running" }));
       const ids = store.collectRecords(100, "all").map((r) => r.id);
       expect(ids).toContain("idle-2");
     });
 
-    it("running record 经 collectRecords(statusFilter=running) 可见（v4 B-1：旧 idle 折入 running）", () => {
+    it("running record 经 collectRecords(statusFilter=running) 可见（v4 B-1：旧 idle 折入 running）", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "idle-3", executionPhase: "running" }));
+      await store.register(makeRecord({ id: "idle-3", executionPhase: "running" }));
       const ids = store.collectRecords(100, "running").map((r) => r.id);
       expect(ids).toContain("idle-3");
     });
@@ -421,14 +421,14 @@ describe("SubagentRecordStore", () => {
   // dispose / revive
   // ============================================================
   describe("dispose / revive", () => {
-    it("dispose 后 notifyChange 不再触发 listener", () => {
+    it("dispose 后 notifyChange 不再触发 listener", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
       let count = 0;
       store.onChange(() => { count++; });
-      store.register(makeRecord({ id: "r1", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "r1", startedAt: 1000 }));
       expect(count).toBe(1);
       store.dispose();
-      store.register(makeRecord({ id: "r2", startedAt: 2000 }));
+      await store.register(makeRecord({ id: "r2", startedAt: 2000 }));
       expect(count).toBe(1); // dispose 后不再通知
     });
   });
@@ -529,15 +529,15 @@ describe("SubagentRecordStore", () => {
       expect(ids.sort()).toEqual(["legacy", "tagged"]); // 全返回，不过滤
     });
 
-    it("内存源：只返回 rootSessionId 匹配的 running record", () => {
+    it("内存源：只返回 rootSessionId 匹配的 running record", async () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "mine", startedAt: 1000, rootSessionId: "sess-A" }));
-      store.register(makeRecord({ id: "other", startedAt: 2000, rootSessionId: "sess-B" }));
+      await store.register(makeRecord({ id: "mine", startedAt: 1000, rootSessionId: "sess-A" }));
+      await store.register(makeRecord({ id: "other", startedAt: 2000, rootSessionId: "sess-B" }));
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
       expect(ids).toEqual(["mine"]);
     });
 
-    it("内存+磁盘混合：同时按 session 过滤", () => {
+    it("内存+磁盘混合：同时按 session 过滤", async () => {
       writeSessionJsonl(path.join(tmpDir, "disk-A.jsonl"), {
         id: "disk-A", agent: "w", mode: "background", task: "t", startedAt: 1000, rootSessionId: "sess-A",
       });
@@ -545,8 +545,8 @@ describe("SubagentRecordStore", () => {
         id: "disk-B", agent: "w", mode: "background", task: "t", startedAt: 2000, rootSessionId: "sess-B",
       });
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "mem-A", startedAt: 3000, rootSessionId: "sess-A" }));
-      store.register(makeRecord({ id: "mem-B", startedAt: 4000, rootSessionId: "sess-B" }));
+      await store.register(makeRecord({ id: "mem-A", startedAt: 3000, rootSessionId: "sess-A" }));
+      await store.register(makeRecord({ id: "mem-B", startedAt: 4000, rootSessionId: "sess-B" }));
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id).sort();
       expect(ids).toEqual(["disk-A", "mem-A"]);
     });
@@ -1132,9 +1132,9 @@ describe("SubagentRecordStore", () => {
       return d as Record<string, unknown>;
     }
 
-    it("register：append v2 注册条目（kind=registered，身份域字段集；运行态/死字节零携带）", () => {
+    it("register：append v2 注册条目（kind=registered，身份域字段集；运行态/死字节零携带）", async () => {
       const { store, appended } = makeStoreWithPi();
-      store.register(makeRecord());
+      await store.register(makeRecord());
 
       expect(appended).toHaveLength(1);
       // 写点字面量与 record-entry.ts 常量等值（钉住双源一致性）
@@ -1161,10 +1161,10 @@ describe("SubagentRecordStore", () => {
       });
     });
 
-    it("archive：真终局（endedAt 已冻结）append v2 终态条目；one-shot 生命周期共 2 次 append", () => {
+    it("archive：真终局（endedAt 已冻结）append v2 终态条目；one-shot 生命周期共 2 次 append", async () => {
       const { store, appended } = makeStoreWithPi();
       const r = makeRecord();
-      store.register(r);
+      await store.register(r);
       // 模拟正常终态路径：trySettleLegacyClosed CAS → completeLegacyClosed 冻结 → archive（D-017 时序）
       trySettleLegacyClosed(r, "gc");
       completeLegacyClosed(r, { text: "task done", turns: 1, durationMs: 500, success: true, sessionId: "r1", toolCalls: [] }, "gc");
@@ -1376,7 +1376,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   it("register → record-created 帧 + v2 注册条目（同点双写：事件是事实、条目是锚）", async () => {
     const captured: unknown[] = [];
     const store = makeStore(captured);
-    store.register(
+    await store.register(
       v2MakeRecord({ id: "sa-v2-reg", origin: "workflow", parentRunId: "run-1", stepIndex: 2 }),
     );
 
@@ -1420,19 +1420,19 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   it("register 幂等：revive / 重启后重注册不重复落 created 帧与注册条目", async () => {
     const captured: unknown[] = [];
     const storeA = makeStore(captured);
-    storeA.register(v2MakeRecord({ id: "sa-v2-idem" }));
+    await storeA.register(v2MakeRecord({ id: "sa-v2-idem" }));
 
     // 模拟重启：全新 store 实例（fold 缓存空），同 id register（markResurrected → register 链）。
     const capturedB: unknown[] = [];
     const storeB = makeStore(capturedB);
-    storeB.register(v2MakeRecord({ id: "sa-v2-idem" }));
+    await storeB.register(v2MakeRecord({ id: "sa-v2-idem" }));
 
     const events = await v2ScanEvents(recordsDir, "sa-v2-idem");
     expect(events.filter((e) => e.type === "record-created")).toHaveLength(1);
     expect(capturedB).toHaveLength(0); // 注册条目不重复写（journal 已有创建帧）
   });
 
-  it("[复活登记] startRound → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", () => {
+  it("[复活登记] startRound → pending:register 补发（rounds ctx 注入位被调用；与回合结束注销成对）", async () => {
     const revived: SubagentSession[] = [];
     const store = makeStore();
     store.setPendingReviveRegister((record) => revived.push(record));
@@ -1441,7 +1441,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const sessionFile = path.join(sessionsDir, "sa-revive-round.jsonl");
     rec.sessionFile = sessionFile;
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
-    store.register(rec);
+    await store.register(rec);
     store.reportSessionTransition(rec);
 
     // 发射缝 = 回合开始写点（R2 裁决）：markResurrected 是 message / close / model-switch
@@ -1462,7 +1462,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const bareSession = path.join(sessionsDir, "sa-revive-bare.jsonl");
     bareRec.sessionFile = bareSession;
     fs.writeFileSync(bareSession, '{"type":"session","version":3}\n', "utf8");
-    bareStore.register(bareRec);
+    await bareStore.register(bareRec);
     bareStore.reportSessionTransition(bareRec);
     expect(() => bareStore.startRound("sa-revive-bare")).not.toThrow();
   });
@@ -1471,7 +1471,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-bound", engine: "pi" });
-    store.register(rec);
+    await store.register(rec);
 
     // spawn 应答回填：sessionFile + engineHandle（writeBindingForRecord 之后的
     // reportSessionTransition 感知链）。
@@ -1508,7 +1508,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   it("startRound → record-execution-started 帧；settleRound → record-execution-idle 帧（回合统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
-    store.register(rec);
+    await store.register(rec);
     const sessionFile = path.join(sessionsDir, "sa-v2-round.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
@@ -1543,7 +1543,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-settled" });
-    store.register(rec);
+    await store.register(rec);
     const sessionFile = path.join(sessionsDir, "sa-v2-settled.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
@@ -1589,7 +1589,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-arch" });
-    store.register(rec);
+    await store.register(rec);
     // completeLegacyClosed 桥接形态：冻结终局字段（含 endedAt）。
     rec.executionPhase = "idle";
     rec.stopReason = "completed";
@@ -1618,7 +1618,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const captured2: unknown[] = [];
     const store2 = makeStore(captured2);
     const rec2 = v2MakeRecord({ id: "sa-v2-evict" });
-    store2.register(rec2);
+    await store2.register(rec2);
     store2.archive(rec2);
     const events2 = await v2ScanEvents(recordsDir, "sa-v2-evict");
     expect(events2.map((e) => e.type)).toEqual(["record-created"]);
@@ -1627,7 +1627,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   it("markReopened → record-reopened 帧（epoch 递增 + round 归零）；重开后 round-started 清除 settled", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-reopen" });
-    store.register(rec);
+    await store.register(rec);
     const sessionFile = path.join(sessionsDir, "sa-v2-reopen.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
@@ -1658,7 +1658,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
   it("seq 单调递增（record 侧对称断言）：全部事件行 seq 严格递增且自 1 起", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-seq" });
-    store.register(rec);
+    await store.register(rec);
     const sessionFile = path.join(sessionsDir, "sa-v2-seq.jsonl");
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
@@ -1688,7 +1688,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const captured: unknown[] = [];
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-bytes" });
-    store.register(rec);
+    await store.register(rec);
     store.settleRound("sa-v2-bytes", { kind: "success", content: "r" });
     rec.endedAt = Date.now();
     store.archive(rec);
@@ -1731,7 +1731,7 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
 
   it("指定模型/档位且启用 worktree → 三个字段进 created 帧", async () => {
     const store = makeStoreForFields();
-    store.register(
+    await store.register(
       v2MakeRecord({
         id: "sa-v2-fields",
         model: "prov/model-a",
@@ -1753,7 +1753,7 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
 
   it("未指定模型/档位、未启用 worktree → 不落键（缺省语义，不写空值）", async () => {
     const store = makeStoreForFields();
-    store.register(v2MakeRecord({ id: "sa-v2-fields-empty", model: undefined }));
+    await store.register(v2MakeRecord({ id: "sa-v2-fields-empty", model: undefined }));
 
     const created = (await v2ScanEvents(fieldRecords, "sa-v2-fields-empty")).find(
       (e) => e.type === "record-created",
@@ -1956,10 +1956,10 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
     });
   }
 
-  it("settleSession 物化嵌 <id>.events 水位（写点构造性新鲜——先事件后投影写序）", () => {
+  it("settleSession 物化嵌 <id>.events 水位（写点构造性新鲜——先事件后投影写序）", async () => {
     const store = newWmStore();
     const rec = makeRecord({ id: "sa-wm" });
-    store.register(rec);
+    await store.register(rec);
     expect(store.settleSession(rec, "gc")).toBe(true);
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath("sa-wm"), "utf-8")) as {
