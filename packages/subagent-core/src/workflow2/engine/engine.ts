@@ -801,7 +801,7 @@ export class Workflow2Engine {
 					durationMs: 0,
 				};
 				if (historical === undefined) {
-					const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
+					const callSiteId = runtime.binder.bind({ phase: message.phase, phaseOccurrenceIndex, stepName: opts.name });
 					await this.appendAndSync(runtime, {
 						type: "step.started",
 						stepIndex: message.stepIndex,
@@ -847,8 +847,8 @@ export class Workflow2Engine {
 			return;
 		}
 
-		// 新步骤：callSiteId 绑定（I10 三要素）→ step.started → 派发 → step.settled。
-		const callSiteId = runtime.binder.bind({ phase: message.phase, stepName: opts.name });
+		// 新步骤：callSiteId 绑定（I10 五步，含段游标轮转的 occurrence 归零键）→ step.started → 派发 → step.settled。
+		const callSiteId = runtime.binder.bind({ phase: message.phase, phaseOccurrenceIndex, stepName: opts.name });
 		await this.appendAndSync(runtime, {
 			type: "step.started",
 			stepIndex: message.stepIndex,
