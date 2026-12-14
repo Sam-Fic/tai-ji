@@ -32,11 +32,24 @@ export function buildTraceMarkdown(rawView: WorkflowRun): string {
 	// 幂等再脱敏：面板持有的 view 已过 redactRunViewEcho，此处二次应用兜住
 	// 「直接以磁盘折叠视图调用」的旁路（导出面恒等回显面）。
 	const view = redactRunViewEcho(rawView);
-	const lines: string[] = [];
+	// 每段 helper 返回含段尾空行的完整段，顺序拼接即全文。
+	const lines = [
+		...runHeaderLines(view),
+		...phaseSectionLines(view),
+		...runLogSectionLines(view),
+		...settlementSectionLines(view),
+	];
+	return `${lines.join("\n")}\n`;
+}
 
-	lines.push(`# Workflow Run: ${view.spec.workflowName} (${view.spec.runId})`, "");
-	lines.push(`- Status: ${lifecycleText(view)}`);
-	lines.push(`- Script: ${view.spec.displayScriptPath}`);
+/** run 身份 + lifecycle/起止/时长/usage 元信息段（含段尾空行）。 */
+function runHeaderLines(view: WorkflowRun): string[] {
+	const lines = [
+		`# Workflow Run: ${view.spec.workflowName} (${view.spec.runId})`,
+		"",
+		`- Status: ${lifecycleText(view)}`,
+		`- Script: ${view.spec.displayScriptPath}`,
+	];
 	if (view.spec.slug !== undefined) lines.push(`- Slug: ${view.spec.slug}`);
 	if (view.modelOverride !== undefined) {
 		lines.push(`- Model override: ${view.modelOverride.provider}/${view.modelOverride.modelId}`);
@@ -49,14 +62,17 @@ export function buildTraceMarkdown(rawView: WorkflowRun): string {
 			: "-"}`,
 	);
 	const usage = view.usageTotal;
-	lines.push(
-		`- Usage: ${usage.totalTokens} tokens (input ${usage.input} / output ${usage.output})`,
-	);
+	lines.push(`- Usage: ${usage.totalTokens} tokens (input ${usage.input} / output ${usage.output})`);
 	lines.push("");
+	return lines;
+}
 
-	lines.push("## Phases", "");
+/** 逐 PhaseOccurrence / 逐 Step 段（含段尾空行；空集占位行也自带空行）。 */
+function phaseSectionLines(view: WorkflowRun): string[] {
+	const lines: string[] = ["## Phases", ""];
 	if (view.phaseOccurrences.length === 0) {
 		lines.push("(no phase entered)", "");
+		return lines;
 	}
 	for (const occ of view.phaseOccurrences) {
 		lines.push(`### Phase: ${occ.phase} (occurrence #${occ.occurrenceIndex}, entered ${isoOf(occ.enteredAt)})`, "");
@@ -67,39 +83,47 @@ export function buildTraceMarkdown(rawView: WorkflowRun): string {
 		}
 		for (const step of steps) lines.push(...stepLines(step), "");
 	}
+	return lines;
+}
 
-	lines.push("## Run log (seq-ordered)", "");
+/** 按 seq 混排的 run.logged 段（含段尾空行；空集占位行也自带空行）。 */
+function runLogSectionLines(view: WorkflowRun): string[] {
+	const lines: string[] = ["## Run log (seq-ordered)", ""];
 	const logs = seqOrderedLogs(view);
 	if (logs.length === 0) {
 		lines.push("(no run.logged events)", "");
-	} else {
-		for (const entry of logs) {
-			const tag = entry.truncated === true ? " [truncated]" : "";
-			lines.push(`- [${entry.seq}] [${entry.level}]${tag} ${oneLine(entry.message)}`);
-		}
-		lines.push("");
+		return lines;
 	}
+	for (const entry of logs) {
+		const tag = entry.truncated === true ? " [truncated]" : "";
+		lines.push(`- [${entry.seq}] [${entry.level}]${tag} ${oneLine(entry.message)}`);
+	}
+	lines.push("");
+	return lines;
+}
 
-	lines.push("## Settlement", "");
+/** 终局 settlement 段（含段尾空行；未落定占位行也自带空行）。 */
+function settlementSectionLines(view: WorkflowRun): string[] {
+	const lines: string[] = ["## Settlement", ""];
 	if (view.settlement === undefined) {
 		lines.push(`(not settled — lifecycle ${view.lifecycle})`, "");
-	} else {
-		lines.push(`- Outcome: ${view.settlement.outcome}`);
-		if (view.settlement.error !== undefined) lines.push(`- Error: ${oneLine(view.settlement.error)}`);
-		if (view.settlement.spillRef !== undefined) lines.push(`- Spill: ${view.settlement.spillRef}`);
-		if (view.settlement.failedSteps !== undefined && view.settlement.failedSteps.length > 0) {
-			for (const failed of view.settlement.failedSteps) {
-				lines.push(`- Failed step: #${failed.stepIndex} ${failed.name}${failed.error !== undefined ? ` — ${oneLine(failed.error)}` : ""}`);
-			}
-		}
-		if (view.settlement.result !== undefined) {
-			lines.push("", "**Result (redacted, truncated):**", "", "```");
-			lines.push(...truncateUtf8ByBytes(safeText(view.settlement.result), OUTPUT_TRUNCATE_BYTES).split("\n"));
-			lines.push("```");
-		}
-		lines.push("");
+		return lines;
 	}
-	return `${lines.join("\n")}\n`;
+	lines.push(`- Outcome: ${view.settlement.outcome}`);
+	if (view.settlement.error !== undefined) lines.push(`- Error: ${oneLine(view.settlement.error)}`);
+	if (view.settlement.spillRef !== undefined) lines.push(`- Spill: ${view.settlement.spillRef}`);
+	if (view.settlement.failedSteps !== undefined && view.settlement.failedSteps.length > 0) {
+		for (const failed of view.settlement.failedSteps) {
+			lines.push(`- Failed step: #${failed.stepIndex} ${failed.name}${failed.error !== undefined ? ` — ${oneLine(failed.error)}` : ""}`);
+		}
+	}
+	if (view.settlement.result !== undefined) {
+		lines.push("", "**Result (redacted, truncated):**", "", "```");
+		lines.push(...truncateUtf8ByBytes(safeText(view.settlement.result), OUTPUT_TRUNCATE_BYTES).split("\n"));
+		lines.push("```");
+	}
+	lines.push("");
+	return lines;
 }
 
 /** 面板/导出共用的 export 入口：写 `<agentDir>/workflow-traces/<runId>.md` 并 notify。 */

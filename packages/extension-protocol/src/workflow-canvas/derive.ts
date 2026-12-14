@@ -40,10 +40,25 @@ function unquoteLiteral(raw: string): string {
   return raw;
 }
 
+/** 标识符/成员链形态（`a.b.c`；长度 ≤ MAX_OPERAND_LENGTH）。 */
+function isPlainOperand(expr: string): boolean {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(expr) && expr.length <= MAX_OPERAND_LENGTH;
+}
+
+/** 模板串形态（首尾反引号，长度 ≥ 引号对最小值）。 */
+function isTemplateLiteral(expr: string): boolean {
+  return expr.length >= MIN_QUOTED_LENGTH && expr[0] === '`' && expr[expr.length - 1] === '`';
+}
+
+/** 字符串字面量形态（引号对壳 + 无转义序列——带转义的原文不可安全拆片段）。 */
+function isQuotedString(expr: string): boolean {
+  return /^("|').*$/.test(expr) && expr[expr.length - 1] === expr[0] && !expr.includes('\\');
+}
+
 /** 操作数短名：标识符/成员链原样；过长或复杂表达式 → …。 */
 function shortOperandOf(expr: string): string {
   const t = expr.trim();
-  return /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(t) && t.length <= MAX_OPERAND_LENGTH ? t : '…';
+  return isPlainOperand(t) ? t : '…';
 }
 
 /** 模板串结构可读化：去反引号 + `${x}` 换 `{x}`（如 `${slug}-task-${index}` → {slug}-task-{index}）。 */
@@ -60,25 +75,29 @@ function readableExprName(nameExpr: string): string | undefined {
   const t = nameExpr.trim();
   if (t === '') return undefined;
   if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(t)) return t;
-  if (t.length >= MIN_QUOTED_LENGTH && t[0] === '`' && t[t.length - 1] === '`') return readableTemplate(t);
-  // 纯 + 拼接链（项 = 字符串字面量 | 模板串 | 标识符/成员链）：全项可读才重建。
-  const parts = t.split('+').map((p) => p.trim());
-  if (parts.length >= MIN_QUOTED_LENGTH && parts.every((p) => p !== '')) {
-    const out: string[] = [];
-    for (const p of parts) {
-      if (/^("|').*$/.test(p) && p[p.length - 1] === p[0] && !p.includes('\\')) {
-        out.push(unquoteLiteral(p));
-      } else if (p.length >= MIN_QUOTED_LENGTH && p[0] === '`' && p[p.length - 1] === '`') {
-        out.push(readableTemplate(p));
-      } else if (/^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(p) && p.length <= MAX_OPERAND_LENGTH) {
-        out.push(`{${p}}`);
-      } else {
-        return undefined;
-      }
-    }
-    return out.join('');
-  }
+  if (isTemplateLiteral(t)) return readableTemplate(t);
+  return concatChainNameOf(t);
+}
+
+/** 拼接链单段 → 可读片段（字面量片段 / 模板串结构化 / {操作数}）；不可读段 = undefined。 */
+function concatPartNameOf(part: string): string | undefined {
+  if (isQuotedString(part)) return unquoteLiteral(part);
+  if (isTemplateLiteral(part)) return readableTemplate(part);
+  if (isPlainOperand(part)) return `{${part}}`;
   return undefined;
+}
+
+/** 纯 + 拼接链（段 = 字符串字面量 | 模板串 | 标识符/成员链）：全段可读才重建。 */
+function concatChainNameOf(t: string): string | undefined {
+  const parts = t.split('+').map((p) => p.trim());
+  if (parts.length < MIN_QUOTED_LENGTH || parts.some((p) => p === '')) return undefined;
+  const out: string[] = [];
+  for (const p of parts) {
+    const name = concatPartNameOf(p);
+    if (name === undefined) return undefined;
+    out.push(name);
+  }
+  return out.join('');
 }
 
 /**
@@ -274,17 +293,180 @@ function branchRegionViewsOf(
 
 // ── 双层合成主入口 ──────────────────────────────────────────────────────────
 
+/** phase occurrence 行（派生输入的行元素）。 */
+type PhaseRow = WorkflowCanvasDerivationInput['phaseOccurrences'][number];
+
+/** 列装配共享上下文（单次派生内的装配量集中传递，避免长参数表）。 */
+interface DeriveAssembly {
+  sortedSteps: readonly WorkflowCanvasStepInput[];
+  agentSites: readonly WorkflowCanvasCallSiteInput[];
+  skeleton: WorkflowCanvasSkeletonInput | null | undefined;
+  skeletonParsed: boolean;
+  /** stepIndex → cycle 序（region 臂运行证据 takenCycles 的挂接键）。 */
+  cycleOfStep: Map<number, number>;
+  unattributed: WorkflowCanvasInstance[];
+}
+
+/** 骨架静态调用点（parsed 才透传；非 agent 形态——matchKind 与 nameExpr 双缺——剔除）。 */
+function agentSitesOf(
+  skeleton: WorkflowCanvasSkeletonInput | null | undefined,
+  skeletonParsed: boolean,
+): WorkflowCanvasCallSiteInput[] {
+  return skeletonParsed ? (skeleton?.callSites ?? []).filter((s) => s.matchKind !== undefined || s.nameExpr !== undefined) : [];
+}
+
+/** 同列同名塌缩消除后的卡名（首个保留可读名，后续同名追加 callSiteId 区分）。 */
+function uniqueTitleOf(site: WorkflowCanvasCallSiteInput, seenTitles: Set<string>): string {
+  const baseTitle = cardTitleOf(site);
+  const title = seenTitles.has(baseTitle) ? `${baseTitle} #${site.callSiteId}` : baseTitle;
+  seenTitles.add(title);
+  return title;
+}
+
+/** 卡入列 + 实例 token 归列（列级 token 累加单点，装配两条路径共用）。 */
+function appendCardTo(column: WorkflowCanvasColumn, card: WorkflowCanvasCard, instances: readonly WorkflowCanvasInstance[]): void {
+  column.cards.push(card);
+  for (const item of instances) column.tokens += instanceTokens(item.step);
+}
+
+/** 单列实例收集（occurrence 归属：强归属键 → 时间窗 → phase 名首配）+ step→cycle 挂接。 */
+function columnInstancesOf(
+  sortedSteps: readonly WorkflowCanvasStepInput[],
+  phaseRows: readonly PhaseRow[],
+  occIdx: number,
+  cycleNo: number,
+  cycleOfStep: Map<number, number>,
+): WorkflowCanvasInstance[] {
+  const columnInstances: WorkflowCanvasInstance[] = [];
+  for (const step of sortedSteps) {
+    if (occurrenceIndexOf(step, phaseRows) !== occIdx) continue;
+    columnInstances.push({ step, stepIndex: step.stepIndex, cycle: cycleNo });
+    cycleOfStep.set(step.stepIndex, cycleNo);
+  }
+  return columnInstances;
+}
+
+/**
+ * 静态卡装配（skeletonParsed 列）：① 本段 phase 专属点或 callerPhases 含本列的转发点
+ * （E25——转发点在每个调用方 phase 列各一张卡，零实例保持待触发不消失）；② 其余跨阶段
+ * 点（phase===null 且 callerPhases 不含本列）仅在有真实执行时插入（Case 08 独立跨阶段
+ * 静态区语义）；③ 本列实例中无静态对应的 → 未归属（按本列 usedSites 判定，不再用全局
+ * 查表——跨 phase 执行非空 site.phase 点时实例显式落未归属，不静默消失）。
+ */
+function assembleSkeletonColumnCards(
+  column: WorkflowCanvasColumn,
+  phase: string,
+  columnInstances: readonly WorkflowCanvasInstance[],
+  agentSites: readonly WorkflowCanvasCallSiteInput[],
+  unattributed: WorkflowCanvasInstance[],
+): void {
+  const primary = agentSites.filter((s) => s.phase === phase || s.callerPhases.includes(phase));
+  const crossSites = agentSites.filter((s) => s.phase === null && !s.callerPhases.includes(phase));
+  const usedSites = new Set<number>();
+  const seenTitles = new Set<string>();
+  for (const site of [...primary, ...crossSites]) {
+    const siteInstances = columnInstances.filter((item) => item.step.callSiteId === site.callSiteId);
+    const isCross = site.phase === null && !site.callerPhases.includes(phase);
+    if (isCross && siteInstances.length === 0) continue; // 跨阶段点：零执行不渲染
+    usedSites.add(site.callSiteId);
+    appendCardTo(
+      column,
+      {
+        site,
+        title: uniqueTitleOf(site, seenTitles),
+        instances: siteInstances,
+        fanoutGroups: fanoutGroupsOf(siteInstances),
+        pending: siteInstances.length === 0,
+      },
+      siteInstances,
+    );
+  }
+  for (const item of columnInstances) {
+    if (item.step.callSiteId === undefined || !usedSites.has(item.step.callSiteId)) {
+      unattributed.push(item);
+    }
+  }
+}
+
+/** 纯运行态退化：每列一张聚合卡挂本列全部实例（零伪造静态点）。 */
+function appendRuntimeAggregateCard(column: WorkflowCanvasColumn, phase: string, columnInstances: WorkflowCanvasInstance[]): void {
+  if (columnInstances.length === 0) return;
+  appendCardTo(
+    column,
+    {
+      site: {
+        callSiteId: -1,
+        nameExpr: '',
+        matchKind: 'wildcard',
+        phase,
+        callerPhases: [],
+        loopNest: 0,
+      },
+      title: phase,
+      instances: columnInstances,
+      fanoutGroups: fanoutGroupsOf(columnInstances),
+      pending: false,
+    },
+    columnInstances,
+  );
+}
+
+/** occurrence 列装配主循环（列序 × cycle 泳道 × 卡装配 × token 汇总）。 */
+function assembleOccurrenceColumns(
+  phaseRows: readonly PhaseRow[],
+  cycles: WorkflowCanvasCycle[],
+  cycleOfOccurrence: readonly number[],
+  assembly: DeriveAssembly,
+): void {
+  for (let occIdx = 0; occIdx < phaseRows.length; occIdx++) {
+    const row = phaseRows[occIdx] as PhaseRow;
+    const cycleNo = cycleOfOccurrence[occIdx] ?? 1;
+    const cycle = cycles[cycleNo - 1] as WorkflowCanvasCycle;
+    if (cycle === undefined) continue;
+    const column: WorkflowCanvasColumn = {
+      phase: row.phase,
+      occurrenceIndex: occIdx,
+      cycle: cycleNo,
+      cards: [],
+      tokens: 0,
+    };
+    // 本列实例（occurrence 归属：强归属键 → 时间窗 → phase 名首配）。
+    const columnInstances = columnInstancesOf(assembly.sortedSteps, phaseRows, occIdx, cycleNo, assembly.cycleOfStep);
+    if (assembly.skeletonParsed && assembly.skeleton !== undefined) {
+      assembleSkeletonColumnCards(column, row.phase, columnInstances, assembly.agentSites, assembly.unattributed);
+    } else {
+      appendRuntimeAggregateCard(column, row.phase, columnInstances);
+    }
+    cycle.columns.push(column);
+    cycle.tokens += column.tokens;
+  }
+}
+
+/**
+ * 开跑前静态骨架列（零 occurrence：declaredPhases ∪ skeleton.phases 列 + 待触发卡；
+ * 转发点在每个调用方 phase 列各一张待触发卡——E25 归列契约）。
+ */
+function appendStaticPendingColumns(cycle: WorkflowCanvasCycle, staticPhases: readonly string[], agentSites: readonly WorkflowCanvasCallSiteInput[]): void {
+  for (const phase of staticPhases) {
+    const column: WorkflowCanvasColumn = { phase, occurrenceIndex: -1, cycle: 1, cards: [], tokens: 0 };
+    const seenTitles = new Set<string>();
+    for (const site of agentSites.filter((s) => s.phase === phase || s.callerPhases.includes(phase))) {
+      column.cards.push({ site, title: uniqueTitleOf(site, seenTitles), instances: [], fanoutGroups: [], pending: true });
+    }
+    cycle.columns.push(column);
+  }
+}
+
 export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): WorkflowCanvasResult {
   const skeleton = input.skeleton;
   const skeletonParsed = skeleton?.parsed === true;
-  const agentSites = skeletonParsed ? (skeleton?.callSites ?? []).filter((s) => s.matchKind !== undefined || s.nameExpr !== undefined) : [];
-  const phaseRows = [...input.phaseOccurrences];
+  const agentSites = agentSitesOf(skeleton, skeletonParsed);
+  const phaseRows: PhaseRow[] = [...input.phaseOccurrences];
   const cycleOfOccurrence = cycleAssignments(phaseRows);
   const cycleCount = Math.max(1, (phaseRows.length > 0 ? Math.max(...cycleOfOccurrence) : 1));
 
   // steps 按 stepIndex 升序（列内执行序）。
-  const sortedSteps = [...input.steps].sort((a, b) => a.stepIndex - b.stepIndex);
-  // stepIndex → cycle 序（region 臂运行证据 takenCycles 的挂接键）。
+  const sortedSteps: WorkflowCanvasStepInput[] = [...input.steps].sort((a, b) => a.stepIndex - b.stepIndex);
   const cycleOfStep = new Map<number, number>();
 
   const unattributed: WorkflowCanvasInstance[] = [];
@@ -294,103 +476,18 @@ export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): Work
     tokens: 0,
   }));
 
-  for (let occIdx = 0; occIdx < phaseRows.length; occIdx++) {
-    const row = phaseRows[occIdx] as WorkflowCanvasDerivationInput['phaseOccurrences'][number];
-    const cycle = cycles[(cycleOfOccurrence[occIdx] ?? 1) - 1] as WorkflowCanvasCycle;
-    if (cycle === undefined) continue;
-    const column: WorkflowCanvasColumn = {
-      phase: row.phase,
-      occurrenceIndex: occIdx,
-      cycle: cycleOfOccurrence[occIdx] ?? 1,
-      cards: [],
-      tokens: 0,
-    };
+  assembleOccurrenceColumns(phaseRows, cycles, cycleOfOccurrence, {
+    sortedSteps,
+    agentSites,
+    skeleton,
+    skeletonParsed,
+    cycleOfStep,
+    unattributed,
+  });
 
-    // 本列实例（occurrence 归属：强归属键 → 时间窗 → phase 名首配）。
-    const columnInstances: WorkflowCanvasInstance[] = [];
-    for (const step of sortedSteps) {
-      if (occurrenceIndexOf(step, phaseRows) === occIdx) {
-        columnInstances.push({ step, stepIndex: step.stepIndex, cycle: cycleOfOccurrence[occIdx] ?? 1 });
-        cycleOfStep.set(step.stepIndex, cycleOfOccurrence[occIdx] ?? 1);
-      }
-    }
-
-    if (skeletonParsed && skeleton !== undefined) {
-      // 静态卡装配：① 本段 phase 专属点或 callerPhases 含本列的转发点（E25——转发点在
-      // 每个调用方 phase 列各一张卡，零实例保持待触发不消失）；② 其余跨阶段点
-      // （phase===null 且 callerPhases 不含本列）仅在有真实执行时插入（Case 08 独立跨
-      // 阶段静态区语义）。
-      const primary = agentSites.filter((s) => s.phase === row.phase || s.callerPhases.includes(row.phase));
-      const crossSites = agentSites.filter((s) => s.phase === null && !s.callerPhases.includes(row.phase));
-      const usedSites = new Set<number>();
-      const seenTitles = new Set<string>();
-      for (const site of [...primary, ...crossSites]) {
-        const siteInstances = columnInstances.filter((item) => item.step.callSiteId === site.callSiteId);
-        const isCross = site.phase === null && !site.callerPhases.includes(row.phase);
-        if (isCross && siteInstances.length === 0) continue; // 跨阶段点：零执行不渲染
-        usedSites.add(site.callSiteId);
-        const baseTitle = cardTitleOf(site);
-        // 同列同名塌缩消除：首个保留可读名，后续同名追加 callSiteId 区分。
-        const title = seenTitles.has(baseTitle) ? `${baseTitle} #${site.callSiteId}` : baseTitle;
-        seenTitles.add(title);
-        const card: WorkflowCanvasCard = {
-          site,
-          title,
-          instances: siteInstances,
-          fanoutGroups: fanoutGroupsOf(siteInstances),
-          pending: siteInstances.length === 0,
-        };
-        column.cards.push(card);
-        for (const item of siteInstances) column.tokens += instanceTokens(item.step);
-      }
-      // 本列实例中无本列静态对应的 → 未归属（按本列 usedSites 判定，不再用全局查表——
-      // 跨 phase 执行非空 site.phase 点时实例显式落未归属，不静默消失）。
-      for (const item of columnInstances) {
-        if (item.step.callSiteId === undefined || !usedSites.has(item.step.callSiteId)) {
-          unattributed.push(item);
-        }
-      }
-    } else {
-      // 纯运行态退化：每列一张聚合卡挂本列全部实例（零伪造静态点）。
-      if (columnInstances.length > 0) {
-        column.cards.push({
-          site: {
-            callSiteId: -1,
-            nameExpr: '',
-            matchKind: 'wildcard',
-            phase: row.phase,
-            callerPhases: [],
-            loopNest: 0,
-          },
-          title: row.phase,
-          instances: columnInstances,
-          fanoutGroups: fanoutGroupsOf(columnInstances),
-          pending: false,
-        });
-        for (const item of columnInstances) column.tokens += instanceTokens(item.step);
-      }
-    }
-
-    cycle.columns.push(column);
-    cycle.tokens += column.tokens;
-  }
-
-  // 开跑前（零 occurrence）：静态骨架照画（declaredPhases ∪ skeleton.phases 列 + 待触发卡；
-  // 转发点在每个调用方 phase 列各一张待触发卡——E25 归列契约）。
   const staticPhases = mergeStaticPhases(skeleton);
   if (phaseRows.length === 0 && skeletonParsed && skeleton !== undefined) {
-    const cycle = cycles[0] as WorkflowCanvasCycle;
-    for (const phase of staticPhases) {
-      const column: WorkflowCanvasColumn = { phase, occurrenceIndex: -1, cycle: 1, cards: [], tokens: 0 };
-      const seenTitles = new Set<string>();
-      for (const site of agentSites.filter((s) => s.phase === phase || s.callerPhases.includes(phase))) {
-        const baseTitle = cardTitleOf(site);
-        const title = seenTitles.has(baseTitle) ? `${baseTitle} #${site.callSiteId}` : baseTitle;
-        seenTitles.add(title);
-        column.cards.push({ site, title, instances: [], fanoutGroups: [], pending: true });
-      }
-      cycle.columns.push(column);
-    }
+    appendStaticPendingColumns(cycles[0] as WorkflowCanvasCycle, staticPhases, agentSites);
   }
 
   return {

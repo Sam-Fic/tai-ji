@@ -18,7 +18,7 @@
  *   不生成运行推断边）。
  */
 
-import type { WorkflowCanvasRegionView } from './types.js';
+import type { WorkflowCanvasRegionArmView, WorkflowCanvasRegionView } from './types.js';
 
 /** 跨列虚节点行判据（列序跨度 ≥ 2 才走虚行——画布边界裁决「判据写死」）。 */
 export const SKIP_SPAN_THRESHOLD = 2;
@@ -220,130 +220,187 @@ function applyBranchRegions(
   if (regions.length === 0) return edges;
   const removals = new Set<string>();
   for (const cycle of canvas.cycles) {
-    const resolve = (siteId: number): ResolvedCard | undefined => {
-      for (let colIdx = 0; colIdx < cycle.columns.length; colIdx++) {
-        const col = cycle.columns[colIdx]!;
-        const card = col.cards.find((c) => c.site.callSiteId === siteId);
-        if (card !== undefined) return { key: nodeKey(cycle.index, col.occurrenceIndex, siteId), colIdx, loopNest: card.site.loopNest };
-      }
-      return undefined;
-    };
+    const resolve = (siteId: number): ResolvedCard | undefined => resolveCardOf(cycle, siteId);
     for (const region of regions) {
-      const entry = region.entrySiteId !== undefined ? resolve(region.entrySiteId) : undefined;
-      const join = region.joinSiteId !== undefined ? resolve(region.joinSiteId) : undefined;
-      if (region.linearBody) {
-        const arm = region.arms[0];
-        if (arm === undefined) continue;
-        const memberKeys = new Set(arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined).map((c) => c.key));
-        const taken = arm.takenCycles.includes(cycle.index);
-        for (const e of edges) {
-          if (e.declaration !== undefined) continue;
-          if (memberKeys.has(e.from) && memberKeys.has(e.to)) {
-            e.declaration = { branchId: region.branchId, regionLabel: region.label, armId: arm.armId, role: 'arm', taken };
-          }
-        }
-        continue;
-      }
-      const additions: DerivedEdge[] = [];
-      const span = new Set<string>();
-      if (entry !== undefined) span.add(entry.key);
-      if (join !== undefined) span.add(join.key);
-      let portRank = 0;
-      for (const arm of region.arms) {
-        portRank += 1;
-        const members = arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined);
-        for (const m of members) span.add(m.key);
-        const taken = arm.takenCycles.includes(cycle.index);
-        const port: DerivedEdgePort = portOfRank(portRank);
-        const decl = (role: 'fork' | 'arm' | 'join'): DerivedEdgeDeclaration => ({
-          branchId: region.branchId,
-          regionLabel: region.label,
-          armId: arm.armId,
-          role,
-          taken,
-        });
-        if (members.length === 0) {
-          // 空臂：入口→汇合点单条候选边（声明拓扑语义，不造空卡）。
-          if (entry !== undefined && join !== undefined) {
-            additions.push({
-              id: nextSeq(),
-              kind: 'forward',
-              from: entry.key,
-              to: join.key,
-              spanCols: Math.abs(join.colIdx - entry.colIdx),
-              lane: cycle.index,
-              dashed: !taken,
-              structure: false,
-              loopNest: Math.max(entry.loopNest, join.loopNest),
-              fromPort: port,
-              toPort: port,
-              declaration: decl('fork'),
-            });
-          }
-          continue;
-        }
-        if (entry !== undefined) {
-          const first = members[0]!;
-          additions.push({
-            id: nextSeq(),
-            kind: 'forward',
-            from: entry.key,
-            to: first.key,
-            spanCols: Math.abs(first.colIdx - entry.colIdx),
-            lane: cycle.index,
-            dashed: !taken,
-            structure: false,
-            loopNest: Math.max(entry.loopNest, first.loopNest),
-            fromPort: port,
-            toPort: 'mid',
-            declaration: decl('fork'),
-          });
-        }
-        for (let i = 1; i < members.length; i++) {
-          const prev = members[i - 1]!;
-          const cur = members[i]!;
-          additions.push({
-            id: nextSeq(),
-            kind: 'forward',
-            from: prev.key,
-            to: cur.key,
-            spanCols: Math.abs(cur.colIdx - prev.colIdx),
-            lane: cycle.index,
-            dashed: !taken,
-            structure: false,
-            loopNest: Math.max(prev.loopNest, cur.loopNest),
-            toPort: 'mid',
-            declaration: decl('arm'),
-          });
-        }
-        if (join !== undefined) {
-          const last = members[members.length - 1]!;
-          additions.push({
-            id: nextSeq(),
-            kind: 'forward',
-            from: last.key,
-            to: join.key,
-            spanCols: Math.abs(join.colIdx - last.colIdx),
-            lane: cycle.index,
-            dashed: !taken,
-            structure: false,
-            loopNest: Math.max(last.loopNest, join.loopNest),
-            fromPort: 'mid',
-            toPort: port,
-            declaration: decl('join'),
-          });
-        }
-      }
-      // 替换：只有本 region 本泳道产出了声明边才移除被替换的线性段（不可替换保持现状）。
-      if (additions.length > 0) {
-        for (const e of edges) {
-          if (e.declaration !== undefined) continue;
-          if (span.has(e.from) && span.has(e.to)) removals.add(e.id);
-        }
-        edges.push(...additions);
-      }
+      applyRegionToCycle(edges, region, cycle, resolve, nextSeq, removals);
     }
   }
   if (removals.size === 0) return edges;
   return edges.filter((e) => !removals.has(e.id));
+}
+
+/** 泳道内逐列查卡（callSiteId → 卡几何身份；该泳道无此卡 = undefined）。 */
+function resolveCardOf(cycle: CanvasEdgeInput['cycles'][number], siteId: number): ResolvedCard | undefined {
+  for (let colIdx = 0; colIdx < cycle.columns.length; colIdx++) {
+    const col = cycle.columns[colIdx]!;
+    const card = col.cards.find((c) => c.site.callSiteId === siteId);
+    if (card !== undefined) return { key: nodeKey(cycle.index, col.occurrenceIndex, siteId), colIdx, loopNest: card.site.loopNest };
+  }
+  return undefined;
+}
+
+/** 单泳道 × 单 region 的声明拓扑应用（linearBody 标签化 / 声明边装配 + 线性段替换）。 */
+function applyRegionToCycle(
+  edges: DerivedEdge[],
+  region: WorkflowCanvasRegionView,
+  cycle: CanvasEdgeInput['cycles'][number],
+  resolve: (siteId: number) => ResolvedCard | undefined,
+  nextSeq: () => string,
+  removals: Set<string>,
+): void {
+  if (region.linearBody) {
+    tagLinearBodyEdges(edges, region, cycle, resolve);
+    return;
+  }
+  const { additions, span } = declarationEdgesFor(region, cycle, resolve, nextSeq);
+  // 替换：只有本 region 本泳道产出了声明边才移除被替换的线性段（不可替换保持现状）。
+  if (additions.length > 0) {
+    collectRemovals(edges, span, removals);
+    edges.push(...additions);
+  }
+}
+
+/** linearBody region：只给区域内线性边挂 body 标签，不移除不新增（原线性段加标签）。 */
+function tagLinearBodyEdges(
+  edges: DerivedEdge[],
+  region: WorkflowCanvasRegionView,
+  cycle: CanvasEdgeInput['cycles'][number],
+  resolve: (siteId: number) => ResolvedCard | undefined,
+): void {
+  const arm = region.arms[0];
+  if (arm === undefined) return;
+  const memberKeys = new Set(arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined).map((c) => c.key));
+  const taken = arm.takenCycles.includes(cycle.index);
+  for (const e of edges) {
+    if (e.declaration !== undefined) continue;
+    if (memberKeys.has(e.from) && memberKeys.has(e.to)) {
+      e.declaration = declarationOf(region, arm, 'arm', taken);
+    }
+  }
+}
+
+/** 单 region × 单泳道的声明边装配（入口/汇合解析 + 臂遍历 + 跨度集）。 */
+function declarationEdgesFor(
+  region: WorkflowCanvasRegionView,
+  cycle: CanvasEdgeInput['cycles'][number],
+  resolve: (siteId: number) => ResolvedCard | undefined,
+  nextSeq: () => string,
+): { additions: DerivedEdge[]; span: Set<string> } {
+  const additions: DerivedEdge[] = [];
+  const span = new Set<string>();
+  const entry = region.entrySiteId !== undefined ? resolve(region.entrySiteId) : undefined;
+  const join = region.joinSiteId !== undefined ? resolve(region.joinSiteId) : undefined;
+  if (entry !== undefined) span.add(entry.key);
+  if (join !== undefined) span.add(join.key);
+  let portRank = 0;
+  for (const arm of region.arms) {
+    portRank += 1;
+    const members = arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined);
+    for (const m of members) span.add(m.key);
+    const taken = arm.takenCycles.includes(cycle.index);
+    const port = portOfRank(portRank);
+    if (members.length === 0) {
+      // 空臂：入口→汇合点单条候选边（声明拓扑语义，不造空卡）。
+      const bypass = bypassEdgeOf(region, arm, cycle, entry, join, taken, port, nextSeq);
+      if (bypass !== undefined) additions.push(bypass);
+      continue;
+    }
+    additions.push(...armDeclarationEdgesOf(region, arm, cycle, entry, join, members, taken, port, nextSeq));
+  }
+  return { additions, span };
+}
+
+/** 被替换线性段收集（两端都在 region 跨度内、且尚无声明标签的边）。 */
+function collectRemovals(edges: readonly DerivedEdge[], span: ReadonlySet<string>, removals: Set<string>): void {
+  for (const e of edges) {
+    if (e.declaration !== undefined) continue;
+    if (span.has(e.from) && span.has(e.to)) removals.add(e.id);
+  }
+}
+
+/** 声明 provenance 构造（region × 臂 × 角色 × taken 一次成型）。 */
+function declarationOf(
+  region: WorkflowCanvasRegionView,
+  arm: WorkflowCanvasRegionArmView,
+  role: 'fork' | 'arm' | 'join',
+  taken: boolean,
+): DerivedEdgeDeclaration {
+  return { branchId: region.branchId, regionLabel: region.label, armId: arm.armId, role, taken };
+}
+
+/** 声明前向边规格（fork/arm/join 四形态共用的端点 + 端口 + provenance）。 */
+interface DeclarationEdgeSpec {
+  lane: number;
+  from: ResolvedCard;
+  to: ResolvedCard;
+  taken: boolean;
+  declaration: DerivedEdgeDeclaration;
+  /** undefined = 该端无端口提示（臂内链的源端无提示）。 */
+  fromPort?: DerivedEdgePort;
+  toPort?: DerivedEdgePort;
+}
+
+/** 声明前向边统一构建（spanCols/loopNest 由端点推导，dashed = 未走臂灰色候选）。 */
+function declarationEdgeOf(spec: DeclarationEdgeSpec, nextSeq: () => string): DerivedEdge {
+  return {
+    id: nextSeq(),
+    kind: 'forward',
+    from: spec.from.key,
+    to: spec.to.key,
+    spanCols: Math.abs(spec.to.colIdx - spec.from.colIdx),
+    lane: spec.lane,
+    dashed: !spec.taken,
+    structure: false,
+    loopNest: Math.max(spec.from.loopNest, spec.to.loopNest),
+    ...(spec.fromPort !== undefined ? { fromPort: spec.fromPort } : {}),
+    ...(spec.toPort !== undefined ? { toPort: spec.toPort } : {}),
+    declaration: spec.declaration,
+  };
+}
+
+/**
+ * 臂声明边（入口→臂首 fork、臂内链 arm、臂末→汇合点 join；调用方保证 members 非空——
+ * 空臂走 bypassEdgeOf）。
+ */
+function armDeclarationEdgesOf(
+  region: WorkflowCanvasRegionView,
+  arm: WorkflowCanvasRegionArmView,
+  cycle: CanvasEdgeInput['cycles'][number],
+  entry: ResolvedCard | undefined,
+  join: ResolvedCard | undefined,
+  members: ResolvedCard[],
+  taken: boolean,
+  port: DerivedEdgePort,
+  nextSeq: () => string,
+): DerivedEdge[] {
+  const out: DerivedEdge[] = [];
+  if (entry !== undefined) {
+    const first = members[0]!;
+    out.push(declarationEdgeOf({ lane: cycle.index, from: entry, to: first, taken, declaration: declarationOf(region, arm, 'fork', taken), fromPort: port, toPort: 'mid' }, nextSeq));
+  }
+  for (let i = 1; i < members.length; i++) {
+    const prev = members[i - 1]!;
+    const cur = members[i]!;
+    out.push(declarationEdgeOf({ lane: cycle.index, from: prev, to: cur, taken, declaration: declarationOf(region, arm, 'arm', taken), toPort: 'mid' }, nextSeq));
+  }
+  if (join !== undefined) {
+    const last = members[members.length - 1]!;
+    out.push(declarationEdgeOf({ lane: cycle.index, from: last, to: join, taken, declaration: declarationOf(region, arm, 'join', taken), fromPort: 'mid', toPort: port }, nextSeq));
+  }
+  return out;
+}
+
+/** 空臂旁路（bypass/else 零成员）：入口→汇合点单条候选边；入口/汇合缺卡 = 不产边。 */
+function bypassEdgeOf(
+  region: WorkflowCanvasRegionView,
+  arm: WorkflowCanvasRegionArmView,
+  cycle: CanvasEdgeInput['cycles'][number],
+  entry: ResolvedCard | undefined,
+  join: ResolvedCard | undefined,
+  taken: boolean,
+  port: DerivedEdgePort,
+  nextSeq: () => string,
+): DerivedEdge | undefined {
+  if (entry === undefined || join === undefined) return undefined;
+  return declarationEdgeOf({ lane: cycle.index, from: entry, to: join, taken, declaration: declarationOf(region, arm, 'fork', taken), fromPort: port, toPort: port }, nextSeq);
 }
