@@ -95,11 +95,22 @@ describe('turn 内压缩分支（compacting ∧ 回合生成档 = 回合未落�
     expect(turnInFlight.value).toBe(false)
   })
 
-  it('非压缩态不进分支：occupancy turn=generating 但 derivedStatus 非 compacting（无 compacting 维）按集合判定', () => {
+  it('非压缩态：occupancy turn=generating → true（E3 生成档压制终态兜底——点开运行中会话即时不折，不等 message_start 回放自愈）', () => {
     const chat = useChatStore()
     const turnInFlight = mountTurnInFlight('s1')
-    // turn generating 而 compacting=false、无消息 → derivedStatus=done（终态），不在飞
+    // turn generating 而 compacting=false、无消息 → deriveStatus occupancy 生成档覆盖返
+    // streaming（T13 双分支），折叠门即时在飞（[HISTORICAL] 旧行为 done 不在飞，随 E3 翻转）
     setOccupancy(chat, 's1', 'generating', false)
+    expect(turnInFlight.value).toBe(true)
+    // turn=idle 后回落（生成档退出 → 终态兜底恢复 → 不在飞）
+    setOccupancy(chat, 's1', 'idle', false)
+    expect(turnInFlight.value).toBe(false)
+  })
+
+  it('非压缩态：turn=settling（收尾期非生成档）→ false（终态兜底照旧，deriveSessionListStatus 同口径）', () => {
+    const chat = useChatStore()
+    const turnInFlight = mountTurnInFlight('s1')
+    setOccupancy(chat, 's1', 'settling', false)
     expect(turnInFlight.value).toBe(false)
   })
 })

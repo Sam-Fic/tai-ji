@@ -12,8 +12,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { deriveSessionStatus, getPlatform } from '@taiji/core'
 import type { DeriveStatusChat, DerivedStatus } from '@taiji/core'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
-import { onGlobalType } from '@taiji/core/transport/api'
-import type { Message, SessionSummary, Segment } from '@taiji/shared'
+import { onCrossSession, onGlobalType } from '@taiji/core/transport/api'
+import type { Message, ServerMessageMap, SessionSummary, Segment, SessionTurnPhase } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { activeSessionId, deleteSession, sessionList } from './app-runtime'
 import { closeSheet, sheetSessionIdOf } from './sheet-manager'
@@ -89,26 +89,47 @@ function seedUnreadFromLastVisited(s: SessionSummary): void {
     })
 }
 
-// 未读 diff 订阅（模块级单次注册；events 全局通道 Set 允许多订阅者，与 store 整表快照
-// 的既有订阅互不干扰——core events M4 隔离语义）。基线播种：首见会话（无基线条目）走
-// seedUnreadFromLastVisited 落盘对照；此后每帧 diff：lastActiveAt 推进 ∨ status 翻转，
-// 且非当前活跃会话 → 置未读。
+// 单会话未读 diff（F10/E12：upsert 流驱动，与连接快照通道共用同一 diff 函数——每帧语义
+// 同为「该会话最新 summary」，diff 输入序列一致 ⇒ 未读集合构造性等价，design §4）。基线
+// 播种：首见会话（无基线条目）走 seedUnreadFromLastVisited 落盘对照；此后每帧 diff：
+// lastActiveAt 推进 ∨ status 翻转，且非当前活跃会话 → 置未读。返回未读集是否有变化
+//（调用方持有不可变替换权，合帧一次赋值）。
+function diffUnreadFor(s: SessionSummary, next: Set<string>): boolean {
+  const active = activeSessionId.value
+  const prev = unreadBaseline.get(s.id)
+  let changed = false
+  if (prev !== undefined && s.id !== active && (s.lastActiveAt > prev.lastActiveAt || s.status !== prev.status)) {
+    if (!next.has(s.id)) {
+      next.add(s.id)
+      changed = true
+    }
+  }
+  if (prev === undefined) seedUnreadFromLastVisited(s)
+  unreadBaseline.set(s.id, { lastActiveAt: s.lastActiveAt, status: s.status })
+  return changed
+}
+
+/** 已消失会话摘除基线与未读点（session.removed 帧承接现「已消失会话摘除」段）。 */
+function dropUnreadFor(sid: string): boolean {
+  unreadBaseline.delete(sid)
+  if (!unreadSessionIds.value.has(sid)) return false
+  const next = new Set(unreadSessionIds.value)
+  next.delete(sid)
+  unreadSessionIds.value = next
+  return true
+}
+
+// 通道一：连接/重连拉取快照（G3 保留职责；整表广播退役后本 type 唯一到达时机 =
+// sendInitialState 连接首推——快照落基线 + 重连窗口 diff + 消失会话扫除，与旧整表行为等价）。
+// 模块级单次注册；events 全局通道 Set 允许多订阅者，与 store 整表快照的既有订阅互不干扰
+//（core events M4 隔离语义）。
 void onGlobalType('config.sessions', (msg) => {
   const flat = msg.payload.groups.flatMap((g) => g.sessions)
   const seen = new Set<string>(flat.map((s) => s.id))
-  const active = activeSessionId.value
   let changed = false
   const next = new Set(unreadSessionIds.value)
   for (const s of flat) {
-    const prev = unreadBaseline.get(s.id)
-    if (prev !== undefined && s.id !== active && (s.lastActiveAt > prev.lastActiveAt || s.status !== prev.status)) {
-      if (!next.has(s.id)) {
-        next.add(s.id)
-        changed = true
-      }
-    }
-    if (prev === undefined) seedUnreadFromLastVisited(s)
-    unreadBaseline.set(s.id, { lastActiveAt: s.lastActiveAt, status: s.status })
+    if (diffUnreadFor(s, next)) changed = true
   }
   // 已消失会话（删除/deleteByCwd/归档出列表）同步摘除基线与未读（注册表级联外的兜底收敛）
   for (const sid of unreadBaseline.keys()) {
@@ -121,6 +142,21 @@ void onGlobalType('config.sessions', (msg) => {
     }
   }
   if (changed) unreadSessionIds.value = next
+})
+
+// 通道二：按会话增量边沿（E 程序 branch-client；route-inbound crossSession 通道，全局单例
+// 消费面，ADR-0060）：upsert → 单会话 diff；removed → 基线与未读点摘除。推是性能提示
+//（ADR-0097），帧丢失由重连拉取快照收敛，无重发无补偿。
+void onCrossSession((msg) => {
+  if (msg.type === 'session.summary') {
+    const { session } = msg.payload as ServerMessageMap['session.summary']
+    const next = new Set(unreadSessionIds.value)
+    if (diffUnreadFor(session, next)) unreadSessionIds.value = next
+    return
+  }
+  if (msg.type === 'session.removed') {
+    dropUnreadFor((msg.payload as ServerMessageMap['session.removed']).sessionId)
+  }
 })
 
 // 会话草稿分区（§7.1 草稿生命周期表的壳层载体：Composer 写、删除级联清；空值 = 摘除
@@ -208,6 +244,12 @@ export interface MobileGroupingDeps {  // oe-exempt:20261026:framework:壳层屏
   hasBackgroundWork(sid: string): boolean
   hasBlockingOverlay(sid: string): boolean
   isUnread(sid: string): boolean
+  /**
+   * occupancy 派生视图 turn 维（E3；core chat store sessionPhase 读口）。可选成员：
+   * 缺省 undefined = 无记录全 idle（旧形态等价）。生成档压制终态兕底——点开运行中
+   * 会话行状态即时 streaming，不等 message_start 回放自愈。
+   */
+  occupancyTurn?(sid: string): SessionTurnPhase | undefined
 }
 
 /** 进行中组收编的派生态（瞬态全集；终态 done/error/stopped 与摘要态外的归「最近」组） */
@@ -256,6 +298,7 @@ export function mobileRowStatusOf(s: SessionSummary, deps: MobileGroupingDeps): 
     hasBackgroundWork: deps.hasBackgroundWork(s.id),
     hasBlockingOverlay: deps.hasBlockingOverlay(s.id),
     metaStatus: s.status,
+    occupancyTurn: deps.occupancyTurn?.(s.id),
   })
   // waiting 双义拆分（r2-s1 spec §9.1.3 行 pill 语义：待回答 = 有待办阻塞用户应答）：
   // core deriveStatus 对「最后 toolCall running」恒返 waiting（isWaitingOnToolCall 不区分

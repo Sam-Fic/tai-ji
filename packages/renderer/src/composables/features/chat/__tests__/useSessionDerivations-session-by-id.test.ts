@@ -23,6 +23,8 @@ vi.mock('@/stores/chat', () => ({
     isGenerating: () => false,
     isCompacting: () => false,
     isActive: () => false,
+    // occupancy 派生视图读口（E3 输入收集；替身恒 idle 缺省档）
+    sessionPhase: () => ({ turn: 'idle', compacting: false, bash: false }),
   }),
 }))
 vi.mock('@/stores/extension-ui', () => ({
