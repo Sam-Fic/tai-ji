@@ -366,16 +366,20 @@ export async function collectConsoleMessages (cdp) {
 // 进任何可见窗 ⇒ 族成本 0 ⇒ 与「优化生效」产出同一行 RESULT PASS。
 // 判据 = DOM 事实，不靠时间推测。
 /** 磁盘预置会话（seed-* 脚本直写 session JSONL）不经 runtime 广播，侧栏 session.list 不含它——
- *  经 GUI「新建任务」同源通道 session.create 触发 broadcastSessionList 刷新，让预置会话进侧栏。
- *  脉冲会话**不删**：删除刚创建、pi holder 尚未 resume 完成的会话会让 runtime 收到孤儿
- *  HOLDER_INSTANCE_NOT_FOUND error 帧并整体关机（docs/todo/holder-orphan-error-frame-runtime-suicide.md，
- *  2026-12-14 实测）——占位会话以 `${tag}-` 前缀留在实例里，由下一次 seed 脚本的幂等清理或实例重置收走。
+ *  经 GUI「新建任务」同源通道 session.create 触发 broadcastSessionList 刷新，让预置会话进侧栏，
+ *  随后删除脉冲会话。[HISTORICAL] 曾改为不删：删除刚创建的会话会让 runtime 收到孤儿
+ *  HOLDER_INSTANCE_NOT_FOUND error 帧并整体关机——该 holder 缺陷已修
+ *  （docs/todo/holder-orphan-error-frame-runtime-suicide.md，commit 1659cbb26：实例级 error 帧
+ *  不升级 fatal），不删的代价是每次探针跑都留一个占位会话（finish 终裁实测堆到 129 个）。
  *  返回是否成功发了脉冲（不判刷新结果）。 */
 export async function refreshSessionListViaBump (rt, cwd, tag = 'refresh') {
+  let bumpId = ''
   try {
-    await rt.call('session.create', { cwd, label: `${tag}-${Date.now().toString(36)}`, clientUuid: `${tag}-${Math.random().toString(36).slice(2)}` }, 60_000)
+    const bump = await rt.call('session.create', { cwd, label: `${tag}-${Date.now().toString(36)}`, clientUuid: `${tag}-${Math.random().toString(36).slice(2)}` }, 60_000)
+    bumpId = bump?.session?.id ?? bump?.sessionId ?? ''
   } catch { return false }
   await sleep(1500)
+  if (bumpId) { try { await rt.call('session.delete', { sessionId: bumpId }, 30_000) } catch { /* best-effort */ } }
   return true
 }
 
