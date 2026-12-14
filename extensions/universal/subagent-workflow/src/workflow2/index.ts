@@ -15,12 +15,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { assembleWorkflow2, bindWorkflow2Factory } from "./engine-assembly.ts";
+import { installLegacyScriptBridge } from "./legacy-script-bridge.ts";
 import { registerWorkflow2Commands } from "./commands.ts";
 import { setupWorkflow2Lifecycle } from "./lifecycle.ts";
 import { registerSubagentBatchTool, registerWorkflowControlTool, registerWorkflowRunTool } from "./tools.ts";
 
 export default function workflow2Extension(pi: ExtensionAPI): void {
 	const engine = assembleWorkflow2(pi);
+	// legacy 兼容桥（G6）：仓外现役产物（merge.js / dev-merge-gates.js / pr-lifecycle.js）
+	// 仍用 registerAskSchemas + agent(n,p).ask 链式，桥在实例上单点包装 startRun（幂等）；
+	// 非 legacy 脚本零注入零开销。详见 legacy-script-bridge.ts。
+	installLegacyScriptBridge(engine);
 	bindWorkflow2Factory(pi, engine);
 
 	registerWorkflowRunTool(pi);

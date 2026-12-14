@@ -4,8 +4,11 @@
  *
  * 真实宿主 pi CLI（pi -ne --mode rpc）+ mock LLM + mkdtemp 全隔离。断言面
  * （acceptance.md B10 + 任务书）：
- * ① 新沙箱实跑 RFL：0 issue → 零修复批次 clean 收敛（reviewer 一次调用即 clean，
- *   无 aggregator/fixer 步骤）；
+ * ① 新沙箱实跑 RFL（新 API：$CTX 恒信封 agent()，引擎已删 registerAskSchemas 与
+ *   两字符串 agent(n,p)）：0 issue → 零修复批次 clean 收敛（reviewer 一次调用即 clean，
+ *   无 aggregator/fixer 步骤）；另补最小片段实跑：消费 $CTX.{runId,model,workspace} 的
+ *   恒信封 agent() 片段在真实 Worker 闭包沙箱（WorkflowWorkerHost）驱动，断言
+ *   恒 resolve 统一信封（成功 value / 失败 error.code）与 $CTX 三字段透传；
  * ② 2+1 issues 一批修复后 clean：R1 报告 → 聚合台账（1 must-fix + 2 suggestion）→
  *   分组 fix → R2 对账 → clean；suggestion_ids 真校验 = fixer 任务文档收到的建议 id
  *   集合 ⊆ review 报告实际产出的 id 集合（S-1/S-2 真进修复文档——#01a2686c
@@ -19,11 +22,20 @@
  */
 import { writeFileSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { register } from 'node:module'
 import {
   createRigDirs, spawnPi, waitReady, rootSessionId, runsDirOf,
   cleanup, obs, fact, finish, waitIdle, readJournal, repo,
 } from './_lib.mjs'
 import { startRigWithTps, readWorkflowNotifies } from './t2-lib.mjs'
+
+// 宿主模式 env 隔离（与 t2 同款；card-07-A9 根因）：探针若在 workflow 子进程里执行
+// （验收与 CI 的常规环境），`PI_WORKFLOW_SCHEMA` 会被 _lib.sanitizedEnv 原样透传给被测
+// pi；structured-output 扩展据此进入 workflow 模式，在未成功调用 structured_output 的
+// turn_end 注入 retry-reminder steer（最多 2 次）——被测会话多出模型回合，mock-1 剧本
+// 逐回合错位（实测：clean 回合被提前吞掉、后续 journal 探测误认 run）。本探针的会话是
+// 普通交互会话，不声明 workflow schema，必须剥掉该模式 env 再 spawn（不许改断言/加等待掩盖）。
+delete process.env.PI_WORKFLOW_SCHEMA
 
 const dirs = createRigDirs('b10')
 let cleanupMock
@@ -302,6 +314,74 @@ return { refs: typeof refs };
     try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ }
   }
   cleanup(dirs, cleanupMock)
+}
+
+// ══ ⑤ 新 API 最小片段实跑（acceptance B10①：$CTX 恒信封 agent() 片段）═════════
+// wfAgent 适配层已退役；此段在新 Worker 闭包沙箱（WorkflowWorkerHost + buildWorkerScript，
+// 与引擎同一条沙箱代码路径）实跑消费 $CTX.{runId,model,workspace} 的恒信封 agent() 片段，
+// 探针扮演宿主端口（step-call → step-result 信封回投），断言恒 resolve 统一信封与
+// $CTX 三字段透传。TS 源导入经 data: URL resolve 钩子（与 b9 同款）。
+try {
+  const HOOK_SRC = `
+import { existsSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+export async function resolve(specifier, context, nextResolve) {
+  if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\\.[a-z]+$/.test(specifier)) {
+    const parentPath = context.parentURL ? fileURLToPath(context.parentURL) : undefined;
+    if (parentPath !== undefined) {
+      const candidate = fileURLToPath(new URL(specifier, context.parentURL)) + '.ts';
+      if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+    }
+  }
+  return nextResolve(specifier, context);
+}
+`
+  register('data:text/javascript,' + encodeURIComponent(HOOK_SRC), import.meta.url)
+  const { WorkflowWorkerHost } = await import(join(repo, 'packages', 'subagent-core', 'src', 'workflow2', 'sandbox', 'worker-host.ts'))
+  const ctxRunId = `wf2-b10-ctx-${Date.now().toString(36)}`
+  const ctxModel = 'mockllm/mock-sub'
+  const snippet = [
+    'phase("work");',
+    'log("ctx probe: " + $CTX.runId + " model=" + String($CTX.model ?? "none"));',
+    'const withSchema = await agent({ name: "ctx-probe-schema", prompt: "echo " + $CTX.runId, schema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"], additionalProperties: false } });',
+    'const failed = await agent({ name: "ctx-probe-fail", prompt: "will be rejected", reuse: true });',
+    'return {',
+    '  runId: $CTX.runId,',
+    '  model: $CTX.model ?? null,',
+    '  workspace: $CTX.workspace,',
+    '  envelopeOk: withSchema.ok === true && withSchema.value && withSchema.value.runId === $CTX.runId,',
+    '  envelopeFailShape: failed.ok === false && failed.error && failed.error.code === "member_in_flight",',
+    '};',
+  ].join('\n')
+  const receivedOpts = []
+  const sandboxMessages = []
+  const sandboxDone = new Promise((resolveSandbox) => {
+    const host = new WorkflowWorkerHost({
+      payload: { scriptSource: snippet, args: {}, ctx: { runId: ctxRunId, model: ctxModel, workspace: dirs.projectDir } },
+      onMessage: (message) => {
+        if (message.type === 'step-call') {
+          receivedOpts.push(message.opts)
+          if (message.stepIndex === 0) host.postStepResult(0, { ok: true, value: { runId: ctxRunId }, rawText: JSON.stringify({ runId: ctxRunId }), durationMs: 4 }, false)
+          else host.postStepResult(1, { ok: false, error: { code: 'member_in_flight', message: 'in-flight mutual exclusion' }, durationMs: 2 }, false)
+          return
+        }
+        sandboxMessages.push(message)
+        if (message.type === 'return' || message.type === 'error') resolveSandbox(message)
+      },
+      onExit: () => resolveSandbox({ type: 'exit-no-return' }),
+    })
+    host.start()
+    // 断言语义超时（测试基建白名单⑤）：30s 无 return/error 判未完成（非运行时机制）
+    setTimeout(() => resolveSandbox({ type: 'deadline' }), 30000)
+  })
+  const outcome = await sandboxDone
+  obs('B10/ctx-envelope-opts', receivedOpts.length === 2 && receivedOpts[0]?.schema?.type === 'object' && receivedOpts[0]?.name === 'ctx-probe-schema' && receivedOpts[1]?.reuse === true, { receivedOpts })
+  const returned = outcome.type === 'return' && typeof outcome.value === 'object' ? outcome.value : undefined
+  obs('B10/ctx-envelope-constant-resolve', outcome.type === 'return' && !sandboxMessages.some((m) => m.type === 'error'), { outcome: outcome.type, messages: sandboxMessages.map((m) => m.type) })
+  obs('B10/ctx-fields-passthrough', returned !== undefined && returned.runId === ctxRunId && returned.model === ctxModel && returned.workspace === dirs.projectDir, { returned })
+  obs('B10/ctx-envelope-flags', returned !== undefined && returned.envelopeOk === true && returned.envelopeFailShape === true, { returned })
+} catch (err) {
+  obs('B10/ctx-segment-fatal', false, String(err && err.stack ? err.stack : err).slice(0, 400))
 }
 
 exitCode = finish('B10')

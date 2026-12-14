@@ -52,8 +52,8 @@ export interface WorkflowBudget {
 export interface WorkflowStep {
   /** call 顺序索引 */
   index: number
-  /** NEW call.status / OLD 推测（有 sessionFile 或 content → 'done'，否则 'pending'） */
-  status: 'pending' | 'running' | 'done'
+  /** NEW call.status / OLD 推测（有 sessionFile 或 content → 'done'，否则 'pending'）；journal 读侧另有 'cancelled'（I4：run.settled 终局原子收敛在途步骤，与共享 reduce() 同语义） */
+  status: 'pending' | 'running' | 'done' | 'cancelled'
   /** NEW call.opts.description */
   description?: string
   /** NEW call.opts.model */
@@ -468,8 +468,15 @@ export function parseRunRecordStream(
  * 同一渲染出口——step 的 call sessionId/sessionFile 是 LLM 跳 outline/detail 的入口，
  * sessionFile 取自 step.settled 帧信封两臂同形字段）。纯逻辑零 IO。
  *
- * status 三态：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted =
- * interrupted；run.settled = done。version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
+ * 读侧定位（F11/E4 口径）：独立只读投影实现（扩展零跨包运行时耦合，不直引共享
+ * reduce()），终态语义与 packages/subagent-core/src/workflow2/domain/reduce.ts 等价，
+ * 由 workflow-journal 等价性单测在同样本 journal 上锁定。状态机语义逐条对齐：
+ * run.interrupted 置位 / run.resumed 清除（续跑转回 running）/
+ * run.settled 终局并原子收敛在途步骤为 'cancelled'（I4）。
+ *
+ * status 三态：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted 后
+ * 未 resumed = interrupted（resumed 清除回 running）；run.settled = done。
+ * version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
  */
 export function parseWorkflow2JournalStream(
   content: string | undefined,
@@ -484,7 +491,7 @@ export function parseWorkflow2JournalStream(
   const calls = new Map<number, {
     name?: string
     model?: string
-    status: 'running' | 'done'
+    status: 'running' | 'done' | 'cancelled'
     durationMs?: number
     sessionId?: string
     sessionFile?: string
@@ -542,11 +549,21 @@ export function parseWorkflow2JournalStream(
       case 'run.interrupted':
         interrupted = true
         break
+      case 'run.resumed':
+        // 中断 → 续跑转回 running（与 WORKFLOW_RUN_MACHINE interrupted→running 同边；
+        // 漏处理会让续跑中的运行被读侧误报 interrupted）
+        interrupted = false
+        break
       case 'run.settled':
         settled = {
           ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
           ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
           ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
+        }
+        // I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：
+        // run.settled 应用时仍未 settle 的步骤标 'cancelled'，零 running 残留。
+        for (const [idx, call] of calls) {
+          if (call.status === 'running') calls.set(idx, { ...call, status: 'cancelled' })
         }
         break
       default:

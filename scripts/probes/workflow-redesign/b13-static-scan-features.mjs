@@ -70,9 +70,10 @@ const notes = [];
 
 /** 阴性断言：扫描域内零字面残留（按行级匹配，注释行豁免）。 */
 function assertNoLiteral(label, patterns, opts = {}) {
+  const scope = opts.scope ?? scanFiles;
   const allowFiles = opts.allowFiles ?? null; // 保留面文件（绝对路径集合）豁免
   const compiled = patterns.map((p) => new RegExp(p));
-  for (const file of scanFiles) {
+  for (const file of scope) {
     if (allowFiles && allowFiles.has(file)) continue;
     let src;
     try {
@@ -224,9 +225,19 @@ assertNoLiteral("B13-06 蓝图伴生消费", [
 assertNoLiteral("B13-07 prepareStackTrace 栈帧捕获", [
   String.raw`Error\.prepareStackTrace`,
 ]);
-assertNoLiteral("B13-08 registerAskSchemas", [
+// [B 波次修正] registerAskSchemas 断言收口：引擎/沙箱全局注入面（engine/** + sandbox/**，
+// legacy shim 不得回引擎的阴性约束）零字面；扩展侧 legacy 兼容桥
+// （subagent-workflow/src/workflow2/legacy-script-bridge.ts，G6 收口件）以显式豁免登记——
+// 全域断言保留但对桥文件 allowFiles（除桥外任何残留仍红）。
+assertNoLiteral("B13-08 registerAskSchemas（引擎/沙箱注入面）", [
   String.raw`\bregisterAskSchemas\b`,
-]);
+], { scope: scanFiles.filter((p) => p.includes(join(repoRoot, "packages", "subagent-core", "src", "workflow2", "engine")) || p.includes(join(repoRoot, "packages", "subagent-core", "src", "workflow2", "sandbox"))) });
+assertNoLiteral("B13-08 registerAskSchemas（全域，legacy 桥豁免）", [
+  String.raw`\bregisterAskSchemas\b`,
+], { allowFiles: new Set([
+  join(repoRoot, "extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts"),
+  join(repoRoot, "extensions/universal/subagent-workflow/src/workflow2/__tests__/legacy-script-bridge.test.ts"),
+]) });
 assertNoLiteral("B13-09 module.exports.execute 生成形态", [
   String.raw`module\.exports\.execute\s*=`,
 ]);

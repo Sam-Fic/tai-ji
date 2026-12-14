@@ -10,17 +10,20 @@
  *   双向一致；真实 ajv 校验器：合法聚合对象（suggestion>0 带完整 suggestion_ids）通过
  *   + detectLedgerDefect 全通过，注入未知键即时拒止（#01a2686c 死锁修复闭环）；
  * ③ ls packages/subagent-core/workflows/*.dwf.ts 零匹配（.dwf.ts 不落 pi 包目录）；
- * ④ 全部内置模板（5 迁移模板 + batch + review-fix-loop）新沙箱静态检查零违规、
- *   零 workerData.scriptPath 守卫、零本地 require、零 script-syntax.ts 耦合。
+ * ④ 全部内置模板（batch + review-fix-loop）新沙箱静态检查零违规、
+ *   零 workerData.scriptPath 守卫、零本地 require、零 script-syntax.ts 耦合；
+ * ⑤ 实载仓外现役产物 wait-until.js（零 agent 路径）在真实 Worker 闭包沙箱
+ *   （WorkflowWorkerHost + buildWorkerScript，与引擎同一条沙箱代码路径）完整执行：
+ *   file-present 检查起点即满足 → 结构化完成报告 return，零 step-call、零 agent 成本。
  *
  * 运行：node scripts/probes/workflow-redesign/b9-templates-compat.mjs（exit 0 + B9_PASS）
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { register } from 'node:module'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -194,6 +197,48 @@ try {
 
   const wfJs = readdirSync(WF_DIR).filter((f) => f.endsWith('.js')).sort()
   obs('B9/workflows-dir-shape', JSON.stringify(wfJs) === JSON.stringify([...SCRIPTS].sort()), { files: wfJs })
+
+  // ══ ⑤ 实载 wait-until.js 零 agent 路径在新闭包沙箱完成执行（acceptance B9③）══
+  const waitUntilPath = join(repoRoot, '.agents', 'workflows', 'wait-until.js')
+  const waitUntilSrc = readFileSync(waitUntilPath, 'utf8')
+  // 剥块注释与 // 行注释后判调用点（NO_AGENT 注释行里的「agent(」字样不构成调用面）
+  const waitUntilCode = waitUntilSrc.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
+  obs('B9/wait-until-zero-agent-source', !/\bagent\s*\(/.test(waitUntilCode), '剥注释后源零 agent( 调用点（NO_AGENT 登记形态）')
+
+  const { WorkflowWorkerHost } = await import(join(CORE, 'src', 'workflow2', 'sandbox', 'worker-host.ts'))
+  const satisfiedFile = join(tmpdir(), `wf2-b9-wait-until-${process.pid}.ok`)
+  writeFileSync(satisfiedFile, 'probe sample\n', 'utf8')
+  const sandboxMessages = []
+  const sandboxDone = new Promise((resolveSandbox) => {
+    const host = new WorkflowWorkerHost({
+      payload: {
+        scriptSource: waitUntilSrc,
+        args: {
+          targetLabel: 'B9 探针样本文件',
+          checks: JSON.stringify([{ type: 'file-present', path: satisfiedFile }]),
+          pollSeconds: 5,
+          maxRounds: 1,
+          cwd: tmpdir(),
+        },
+        ctx: { runId: 'wf2-b9-wait-until', workspace: tmpdir() },
+      },
+      onMessage: (message) => {
+        sandboxMessages.push(message)
+        if (message.type === 'return' || message.type === 'error') resolveSandbox(message)
+      },
+      onExit: () => resolveSandbox({ type: 'exit-no-return' }),
+    })
+    host.start()
+    // 断言语义超时（测试基建白名单⑤）：30s 无 return/error 判未完成（非运行时机制）
+    setTimeout(() => resolveSandbox({ type: 'deadline' }), 30000)
+  })
+  const sandboxOutcome = await sandboxDone
+  rmSync(satisfiedFile, { force: true })
+  obs('B9/wait-until-zero-agent-runtime', !sandboxMessages.some((m) => m.type === 'step-call'), { messages: sandboxMessages.map((m) => m.type) })
+  const waitReport = sandboxOutcome.type === 'return' && typeof sandboxOutcome.value === 'object' ? sandboxOutcome.value : undefined
+  obs('B9/wait-until-completed', sandboxOutcome.type === 'return' && typeof waitReport?.conclusion === 'string' && waitReport.conclusion.includes('完成：全部 1 项条件已满足')
+    && Array.isArray(waitReport.findings) && waitReport.findings.length === 1 && waitReport.findings[0].status === 'verified',
+    { outcome: sandboxOutcome.type, conclusion: String(waitReport?.conclusion ?? '').slice(0, 120), findings: waitReport?.findings })
 } catch (err) {
   process.stdout.write(`FATAL ${err && err.stack ? err.stack : String(err)}\n`)
   results.push({ id: 'B9/fatal', ok: false })
