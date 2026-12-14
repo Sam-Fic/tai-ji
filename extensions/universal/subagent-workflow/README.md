@@ -66,7 +66,7 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文�
 
 ## Orchestrator 协调器模式
 
-orchestrator 是纯协调器角色：拆解任务 → 委派 subagent → 汇总结果，自身不做执行类工作。orchestrator agent 自身也可递归委派子 orchestrator，实现分层任务拆解（深度受 `Depth: N/10` 护栏保护）。
+orchestrator 是纯协调器角色：拆解任务 → 委派 subagent → 汇总结果，自身不做执行类工作，只做本层协调——orchestrator 不派发子 orchestrator（被派发的子 agent 进程不装配派发工具，嵌套结构性不可用）。
 
 **工具约束（C1/D-5）**：内置模板不携带 `tools:` frontmatter 白名单，subagent 不以 `--tools` 白名单启动——工具约束回归宿主默认工具范围，orchestrator 靠角色职责（职责边界段）约束自身只做协调。想要白名单的用户在 `<workspace>/.agents/agents/` 放同名 `.md` 覆写（发现优先级 project 级最高，稳定遮蔽内置），或临时用 pi CLI 的 `--tools` 白名单验证：
 
@@ -82,9 +82,9 @@ pi --tools todo,goal_control,workflow_run,subagent_start,ask_user
 > ```
 > `--tools` 白名单按 tool 注册名匹配。注意 goal 扩展注册的 tool 名是 `goal_control`（非 `goal`）。
 
-### 递归深度
+### Fork 链深度护栏
 
-系统内置 `n = 10` 深度护栏（`MAX_FORK_DEPTH`，fork 链与通用嵌套两个计数器共享上限、取严者生效）：fork 链超限抛 `ForkDepthExceededError`，通用嵌套护栏报 `nested_spawn_rejected`。实测建议控制在 **3-4 层**以内——更深层会因上下文逐层压缩导致信息失真。
+fork 链（`fork:true` 会话分支）有内置深度护栏 `MAX_FORK_DEPTH = 10`（`session-context-resolver.ts`，仅作用于 fork 链）：超限抛 `ForkDepthExceededError`。subagent 无嵌套深度概念——被派发的子 agent 进程不装配派发工具，嵌套结构性不可用。
 
 ## Workflow 生命周期
 

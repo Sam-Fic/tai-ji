@@ -503,9 +503,11 @@ describe("tool-prompt-contract", () => {
  *
  * description 层（是什么 + 边界 + 唯一正例）：
  *  A1  CRITICAL + sequential + SAME message —— 同消息多调用串行执行语义
- *  A2  Nested spawning + "Depth: N/10" —— 递归允许 + 深度上限（防错误拒绝嵌套）
- *  A3  TREE-SHAPED / SELF-CONTAINED / acceptance criteria / safety rail —— 递归判据
- *  A4  You cannot —— 能力边界（无同步结果 / 无流式输出）
+ *  A4  You cannot —— 能力边界（无同步结果 / 无流式输出 / 嵌套结构性不可用）
+ *      （A2/A3 已随嵌套结构性禁用退役——U2 裁决：嵌套承诺文案已删，改负向契约：
+ *      含 "nesting is structurally unavailable"，不含 "Depth: N/10" /
+ *      "MAY call" / "safety rail"。SELF-CONTAINED 语义已由 batch 成员 schema 承载，
+ *      不在 start description 复活）
  *  A5  {"task":" —— 唯一正例的平铺形态；action 键与 "startParam" 必须不存在
  *  A7  "agent":"/….md" —— agent ref 绝对路径形态（禁裸名示例）
  * promptGuidelines 层（使用纪律单点）：
@@ -546,17 +548,15 @@ describe("tool-prompt-contract", () => {
       expect(START_DESCRIPTION.length).toBeLessThanOrEqual(2400);
     });
 
-    it("执行语义锚（A1）+ 递归锚（A2/A3）+ 能力边界锚（A4）", () => {
+    it("执行语义锚（A1）+ 嵌套负向契约（A2/A3 已退役）+ 能力边界锚（A4）", () => {
       expect(START_DESCRIPTION).toMatch(/CRITICAL/i);
       expect(START_DESCRIPTION).toMatch(/sequential/);
       expect(START_DESCRIPTION).toMatch(/SAME message/i);
-      expect(START_DESCRIPTION).toMatch(/Nested spawning/);
-      expect(START_DESCRIPTION).toMatch(/Depth: N\/10/);
-      const lower = START_DESCRIPTION.toLowerCase();
-      expect(lower).toContain("tree-shaped");
-      expect(lower).toContain("self-contained");
-      expect(lower).toContain("acceptance criteria");
-      expect(lower).toContain("safety rail");
+      // U2：嵌套在结构上不可能（被派发子进程不装配派发工具）——旧承诺锚词零残留
+      expect(START_DESCRIPTION.toLowerCase()).toContain("nesting is structurally unavailable");
+      expect(START_DESCRIPTION).not.toMatch(/Depth: N\/10/);
+      expect(START_DESCRIPTION).not.toMatch(/MAY call/i);
+      expect(START_DESCRIPTION).not.toContain("safety rail");
       expect(START_DESCRIPTION).toMatch(/You cannot/);
       expect(START_DESCRIPTION.toLowerCase()).toContain("cannot");
     });

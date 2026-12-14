@@ -204,10 +204,7 @@ CRITICAL — executionMode "sequential": multiple \`subagent_start\` calls in th
 
 - Get a synchronous/inline result — start always returns a subagentId immediately (background).
 - Read mid-flight streaming output — wait for the completion notification.
-
-## Nested spawning (recursion)
-
-A subagent MAY call \`subagent_start\` itself (environment shows "Depth: N/10"; cap 10 — depth 11 fails as a tool error, NOT a reason to refuse nesting). TREE-SHAPED work only: each level's task must be SELF-CONTAINED (the child sees your conversation only with fork:true) with its own acceptance criteria. Match depth to the tree (2-3 typical) — 10 is a safety rail, not a budget.`,
+- Nest subagents — nesting is structurally unavailable: a dispatched subagent process gets no dispatch tools, so it cannot call \`subagent_start\` (structural, not a depth limit). For parallelism, dispatch multiple independent tasks in one call (\`subagent_batch\`).`,
     promptGuidelines: [
       // tool-declaration-slimming D1：subagent_start 的使用纪律单点。勿等待/预算/模型缺省继承
       // 三类跨工具通用纪律不在此重复（收敛点 = <available_subagents> 注入段
