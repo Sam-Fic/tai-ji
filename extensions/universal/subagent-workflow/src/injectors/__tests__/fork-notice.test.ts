@@ -205,6 +205,22 @@ describe("setupForkNoticeInjector（before_agent_start 接线）", () => {
     expect(handlers.beforeAgentStart?.({ systemPrompt: "base" }, makeCtx({ header: header() as never }))).toBeUndefined();
   });
 
+  it("[攻击轮 A6] 非 fork 会话零 entries 读（getEntries 不被调用——先判 header 后扫 entries）", () => {
+    const handlers = captureHandler();
+    const getEntries = vi.fn(() => [] as SessionEntry[]);
+    const ctx = {
+      cwd: "/ws",
+      mode: "tui",
+      sessionManager: {
+        getSessionId: () => SID,
+        getHeader: () => header(), // 非 fork
+        getEntries,
+      },
+    } as unknown as ExtensionContext;
+    expect(handlers.beforeAgentStart?.({ systemPrompt: "base" }, ctx)).toBeUndefined();
+    expect(getEntries).not.toHaveBeenCalled();
+  });
+
   it("header 读取抛错 → 不注入且错误可见（logger.error 留痕，不静默不阻塞 run）", () => {
     const handlers = captureHandler();
     const throwing = (): never => {

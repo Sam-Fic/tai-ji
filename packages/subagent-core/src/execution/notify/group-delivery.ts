@@ -8,8 +8,6 @@
 // 200 字预览，超预算降级预览长度——阶梯 200→64→0）；**不回显任务提示词原文**（成员
 // task 是调用方输入，回显纯预算浪费）；正文全文只在交付文件（不截断）。
 
-import { existsSync } from "node:fs";
-
 import { assertDetails, SUBAGENT_GROUP_NOTIFY_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import { SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 import type { SubagentGroupNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
@@ -137,7 +135,8 @@ export function buildGroupNotifyContent(input: {
 }
 
 /**
- * 执行一次组交付（全同步）。步骤：交付序号（账本条数 + 1，路径占用顺延）→ 成员全文
+ * 执行一次组交付（全同步）。步骤：交付序号（request.delivery，tracker 从账本派生——
+ * 新键 = 唯一交付数 + 1，同键重放 = 既有 n 同路径重写）→ 成员全文
  * 装配 → 文件原子写 → 通知 content（≤4KB）→ assertDetails 契约自检 → port.deliver
  * （collectKey 申报）→ 组级 pending 注销（受理后）。
  *
@@ -148,14 +147,12 @@ export function deliverGroupResult(
   request: GroupDeliveryRequest,
   deps: GroupDeliveryDeps,
 ): GroupDeliveryOutcome {
-  // ── 交付序号与路径：n = 账本条数 + 1；路径已被占（崩溃窗重放 / 并发边沿）→ 顺延，
-  // 旧文件字节不变（§8 判据 6：追加产生新文件旧文件不变）。
-  let delivery = request.delivery;
-  let resultFile = groupResultFilePath(deps.artifactsDir(), request.groupId, delivery);
-  while (existsSync(resultFile)) {
-    delivery += 1;
-    resultFile = groupResultFilePath(deps.artifactsDir(), request.groupId, delivery);
-  }
+  // ── 交付序号与路径（§8 判据 7 / 设计 R2）：n 由 tracker 从账本派生——新键 = 唯一
+  // 交付数 + 1（追加必然新路径，旧文件字节不变，判据 6）；同键重放 = 账本既有 n →
+  // 同路径重写（内容以最新事实为准——「文件已写、通知未投」崩溃窗对账不产新序号文件）。
+  // 不做 existsSync 顺延：顺延会把重放变成新序号孤儿文件，正是 R2 要消除的形态。
+  const delivery = request.delivery;
+  const resultFile = groupResultFilePath(deps.artifactsDir(), request.groupId, delivery);
 
   // ── 成员全文装配（body 逐字不截断；result/error 单一入口 getFullRecord）。
   const members: Array<GroupResultFileMember> = [];

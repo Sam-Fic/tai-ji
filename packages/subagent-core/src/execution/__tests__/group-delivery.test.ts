@@ -289,17 +289,20 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     expect(readFileSync(file2, "utf-8")).toContain("second");
   });
 
-  it("路径被占（崩溃窗重放）→ 顺延新序号，不覆盖既有文件", () => {
+  it("崩溃窗重放（文件在、通知未投）→ 同 n 同路径重写，无新增文件（§8 判据 7 / 设计 R2）", () => {
     const deps = makeDeps(dir, { "sa-a": { result: "late replay" } });
-    // 预置 -1 文件（崩溃前已写、通知未落账的形态）。
+    // 预置 -1 文件（崩溃前已写、通知未投的形态）；对账重放同键 → 复用同一序号 n=1。
     writeGroupResultFile(groupResultFilePath(dir, "g1", 1), "stale crash-window content");
     const outcome = deliverGroupResult(
       { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fpx", members: [fact({ id: "sa-a" })] },
       deps,
     );
-    expect(outcome.delivery).toBe(2);
-    expect(readFileSync(groupResultFilePath(dir, "g1", 1), "utf-8")).toBe("stale crash-window content");
-    expect(readFileSync(groupResultFilePath(dir, "g1", 2), "utf-8")).toContain("late replay");
+    // 同 n 重写同路径：路径不变、内容以最新事实为准、不产生新序号孤儿文件。
+    expect(outcome.delivery).toBe(1);
+    expect(outcome.resultFile).toBe(groupResultFilePath(dir, "g1", 1));
+    expect(readFileSync(groupResultFilePath(dir, "g1", 1), "utf-8")).toContain("late replay");
+    expect(readFileSync(groupResultFilePath(dir, "g1", 1), "utf-8")).not.toContain("stale crash-window content");
+    expect(existsSync(groupResultFilePath(dir, "g1", 2))).toBe(false);
   });
 
   it("同幂等键重投被 port 判重吞（swallowed → 组 pending 仍注销）", () => {

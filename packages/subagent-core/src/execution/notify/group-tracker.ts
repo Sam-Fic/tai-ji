@@ -15,11 +15,10 @@ import { join as fsJoin } from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
 import {
+  coveredKeysOfMemberFact,
   groupDoneKey,
   groupFingerprint,
   isGroupDue,
-  isSkipStopReason,
-  memberFactKey,
   type MemberEdgeKind,
 } from "../domain/group-types.ts";
 import { SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
@@ -57,26 +56,62 @@ export interface TrackedGroupMember extends GroupMemberFacts { // oe-exempt:2026
   readonly startedAt: number;
 }
 
-/** 组账本视图：covered 成员事实集 + 已交付条数（组-作用域）。 */
+/**
+ * 组账本视图：covered 成员事实集 + 交付序号事实（组-作用域）。
+ *
+ * 交付序号事实以幂等键为主键（攻击轮 A1 归并）：outbox 条目与 notify 条目是同一次
+ * 交付的两个介质形态（同 notifyId），各计 1 会让序号跳号（1,3,5…）——归并后
+ * deliveryCount = 唯一交付数，序号连续。
+ */
 export interface GroupLedgerView { // oe-exempt:20261214:framework:账本视图窄接口（readGroupLedger 产出 + tracker 消费——deps 注入契约单实现合法）
-  /** 该组已交付通知覆盖的成员事实三元组集（"id:epoch:round"）。 */
+  /** 该组已交付通知覆盖的成员事实键集（plain + 终局维度，coveredKeysOfMemberFact 同源）。 */
   covered(groupId: string): ReadonlySet<string>;
-  /** 该组已投递条数（交付序号 n 的派生源——账本条数 + 1）。 */
+  /** 该组唯一交付数（同幂等键的 outbox/notify 双介质归并只计 1——新交付序号派生源）。 */
   deliveryCount(groupId: string): number;
+  /** 幂等键的既有交付序号（undefined = 账本无此键——同键重放复用同 n = 同路径重写，设计 R2）。 */
+  deliveryNumberOf(groupId: string, notifyId: string): number | undefined;
 }
 
 /**
  * 解析主 session entries → 组账本视图（同步、宽容读侧：坏条目跳过——与
  * notify-reconcile collectDeliveredNotifyGenerations 同款容错纪律）。
  *
- * 只认两类条目：subagent-group-notify 的已落账通知（权威账本）； delivery-port-outbox
- * 中 group 载荷（受理已发生、通知条目未落账的崩溃窗——序号不重用同路径，防追加交付
- * 覆盖旧文件）。covered 只取已落账通知的成员事实（outbox 事实由幂等键判重兜底，
- * 双计会让同指纹重判 due → 重写同路径文件，无实害但不必要）。
+ * 只认两类条目，同一次交付的两个介质形态（同幂等键归并，攻击轮 A1）：
+ *   - subagent-group-notify 已落账通知（权威账本）：covered 事实 + 序号事实；
+ *   - delivery-port-outbox 受理日志（崩溃窗：受理已落投递日志、通知条目未落账）：
+ *     只补序号事实（交付序号不回退，防同键重放覆盖旧路径）+ 不进 covered（outbox
+ *     事实由幂等键判重兜底——covered 缺席会让同指纹重判 due → 同键重放路径）。
+ *
+ * 归并规则：notifyId → delivery 序号，先见先记（outbox 恒先于其 notify 条目落盘）。
+ * covered 键 = coveredKeysOfMemberFact（plain + 宿主中断/重开族终局维度，与
+ * memberHasUncoveredFact 判侧同源——攻击轮 A3）。
  */
 export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
   const coveredByGroup = new Map<string, Set<string>>();
-  const countByGroup = new Map<string, number>();
+  const deliveriesByGroup = new Map<string, Map<string, number>>();
+  const recordDelivery = (groupId: string, notifyId: string, delivery: unknown): void => {
+    if (typeof notifyId !== "string" || notifyId === "" || typeof delivery !== "number" || delivery < 1) return;
+    let ids = deliveriesByGroup.get(groupId);
+    if (ids === undefined) {
+      ids = new Map<string, number>();
+      deliveriesByGroup.set(groupId, ids);
+    }
+    if (!ids.has(notifyId)) ids.set(notifyId, delivery);
+  };
+  const recordCovered = (groupId: string, members: unknown): void => {
+    if (!Array.isArray(members)) return;
+    const set = coveredByGroup.get(groupId) ?? new Set<string>();
+    for (const m of members) {
+      if (!m || typeof m !== "object") continue;
+      const f = m as Record<string, unknown>;
+      if (typeof f.subagentId !== "string" || typeof f.epoch !== "number" || typeof f.round !== "number") continue;
+      const stopReason = typeof f.stopReason === "string" ? f.stopReason : undefined;
+      for (const key of coveredKeysOfMemberFact({ id: f.subagentId, epoch: f.epoch, round: f.round, stopReason })) {
+        set.add(key);
+      }
+    }
+    coveredByGroup.set(groupId, set);
+  };
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") continue;
     const entry = raw as Record<string, unknown>;
@@ -86,26 +121,17 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
       const fields = details as Record<string, unknown>;
       const groupId = fields.groupId;
       if (typeof groupId !== "string" || groupId === "") continue;
-      countByGroup.set(groupId, (countByGroup.get(groupId) ?? 0) + 1);
-      const set = coveredByGroup.get(groupId) ?? new Set<string>();
-      const members = fields.members;
-      if (Array.isArray(members)) {
-        for (const m of members) {
-          if (!m || typeof m !== "object") continue;
-          const f = m as Record<string, unknown>;
-          if (typeof f.subagentId !== "string" || typeof f.epoch !== "number" || typeof f.round !== "number") continue;
-          set.add(memberFactKey(f.subagentId, f.epoch, f.round));
-        }
-      }
-      coveredByGroup.set(groupId, set);
+      recordDelivery(groupId, fields.notifyId as string, fields.delivery);
+      recordCovered(groupId, fields.members);
       continue;
     }
     if (entry.customType === "delivery-port-outbox") {
-      // 崩溃窗序号保护：受理已落投递日志但通知条目未落账 → 计数 +1，交付序号不回退
-      // （同路径重写只允许「同 n 幂等重写」——见设计 R2；新交付不得覆盖旧文件）。
+      // 崩溃窗序号事实：受理已落投递日志但通知条目未落账 → 同幂等键归并计数（交付序号
+      // 不回退；covered 缺席 → 同键重放走 R2 同路径重写，不产新序号文件）。
       const data = entry.data;
       if (data === null || typeof data !== "object") continue;
-      const payload = (data as Record<string, unknown>).payload;
+      const dataFields = data as Record<string, unknown>;
+      const payload = dataFields.payload;
       if (payload === null || typeof payload !== "object") continue;
       const payloadFields = payload as Record<string, unknown>;
       // outbox 载荷 = envelope.payload 原样（customType 在 payload 层；details 是
@@ -113,14 +139,16 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
       if (payloadFields.customType !== SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) continue;
       const details = payloadFields.details;
       if (details === null || typeof details !== "object") continue;
-      const groupId = (details as Record<string, unknown>).groupId;
+      const detailFields = details as Record<string, unknown>;
+      const groupId = detailFields.groupId;
       if (typeof groupId !== "string" || groupId === "") continue;
-      countByGroup.set(groupId, (countByGroup.get(groupId) ?? 0) + 1);
+      recordDelivery(groupId, dataFields.id as string, detailFields.delivery);
     }
   }
   return {
     covered: (groupId) => coveredByGroup.get(groupId) ?? new Set<string>(),
-    deliveryCount: (groupId) => countByGroup.get(groupId) ?? 0,
+    deliveryCount: (groupId) => deliveriesByGroup.get(groupId)?.size ?? 0,
+    deliveryNumberOf: (groupId, notifyId) => deliveriesByGroup.get(groupId)?.get(notifyId),
   };
 }
 
@@ -130,7 +158,7 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
  */
 export interface GroupDeliveryRequest { // oe-exempt:20261214:framework:tracker→deliver 注入面请求（域契约单实现合法）
   readonly groupId: string;
-  /** 交付序号（账本条数派生，1 起）。 */
+  /** 交付序号（账本派生：新键 = 唯一交付数 + 1；同键重放 = 账本既有 n，同路径重写）。 */
   readonly delivery: number;
   /** 幂等键（G5 事实指纹）。 */
   readonly notifyId: string;
@@ -218,11 +246,14 @@ export class GroupTracker {
     }
     table.set(member.id, member);
 
-    // skip 判据：父 fork/new 拆树（stopReason=interrupted-by-parent）无消费方，不交付；
-    // restart 族与用户 cancel 不跳（设计 §6.3——重启显式上报 / 取消组仍交付）。
-    if ((edge === "settled" || edge === "settled-out" || edge === "archived") && isSkipStopReason(record.stopReason)) {
-      return;
-    }
+    // [攻击轮 A4] register / round-started 时该成员必然 running（store 机器保证）→
+    // 全 idle 判据恒 false → 不可能触发 due：零账本读（R4「每次交付读一次」——账本读
+    // 收敛到可能落定的边沿与 session_start 对账时点，不在必然 running 的边沿付 O(账本)）。
+    if (edge === "register" || edge === "round-started") return;
+
+    // [攻击轮 A5] interrupted-by-parent（父 fork/new 拆树）的 skip 在 isGroupDue 内
+    // 按成员豁免事实贡献，不在此提前 return——同组其余成员的未覆盖事实仍要在本边沿
+    // 得到判定（restart 族与用户 cancel 不跳：设计 §6.3——重启显式上报 / 取消组仍交付）。
     this.evaluateAndDeliver(groupId);
   }
 
@@ -259,9 +290,13 @@ export class GroupTracker {
     const fingerprint = groupFingerprint(members);
     const notifyId = groupDoneKey(groupId, fingerprint);
     if (this.deliveredKeys.has(notifyId)) return; // 本进程已受理同指纹（port 账本在册）
+    // 交付序号（攻击轮 C / 设计 R2）：同键重放复用账本既有 n → 同路径重写（内容以
+    // 最新事实为准——「文件已写、通知未投」崩溃窗不产新序号文件）；新键 = 唯一交付数
+    // +1（outbox/notify 双介质归并后连续，不跳号——攻击轮 A1）。
+    const replayDelivery = ledger.deliveryNumberOf(groupId, notifyId);
     this.deps.deliver({
       groupId,
-      delivery: ledger.deliveryCount(groupId) + 1,
+      delivery: replayDelivery ?? ledger.deliveryCount(groupId) + 1,
       notifyId,
       members,
     });
@@ -327,10 +362,13 @@ export function rebuildGroupMembers(
     if (identity === undefined || identity.groupId === undefined) continue;
     if (identity.parentRecordId !== baselineRecordId) continue;
     // 崩溃即空闲（与 store 磁盘重建单规则同源）：fold running = 本世代在途回合已死。
+    // 停因优先级（攻击轮 A2）：settled（收终事实）优先于 roundIdle（过程事实）——
+    // 完成过回合后被中断的成员（fold 同持两帧）必须报中断停因，报成回合停因会把
+    // 中断伪装成 ok。
     const crashedRunning = foldState.status === "running";
     const stopReason = crashedRunning
       ? "interrupted-by-restart"
-      : (foldState.roundIdle?.stopReason ?? foldState.settled?.stopReason);
+      : (foldState.settled?.stopReason ?? foldState.roundIdle?.stopReason);
     const member: TrackedGroupMember = {
       id,
       epoch: foldState.epoch ?? 0,

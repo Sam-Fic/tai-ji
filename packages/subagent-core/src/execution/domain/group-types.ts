@@ -15,6 +15,7 @@
 
 import { createHash } from "node:crypto";
 
+import { NEW_STOP_REASONS } from "./record-types.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 
 /**
@@ -63,26 +64,43 @@ export function groupDoneKey(groupId: string, fingerprint: string): string {
   return `${GROUP_DONE_KEY_PREFIX}${groupId}:${fingerprint}`;
 }
 
-/** 组成员事实的判据子集（tracker 表与 fold 重建同形）。 */
+/**
+ * 成员事实的判据子集（tracker 表与 fold 重建同形）。
+ * stopReason 只在宿主中断/重开族（NEW_STOP_REASONS）时参与事实维度（终局维度）；
+ * 回合停因（stop/error/aborted）不参与——它已被 round 推进本身表达。
+ */
 export interface GroupMemberFacts { // oe-exempt:20261214:framework:G5 指纹输入值对象——tracker 表与 fold 重建共享同形（域契约单实现合法）
   readonly id: string;
   /** 世代（reopenGeneration ?? 0）。 */
   readonly epoch: number;
   /** 已完成回合数（roundIndex ?? 0）。 */
   readonly round: number;
+  /** 成员停因（展示值；仅终局族参与指纹与 covered 判据）。 */
+  readonly stopReason?: string;
 }
 
 /**
- * 事实指纹（G5）：全体成员 `id:epoch:round` 按 id 排序 → canonical JSON → sha256 hex。
+ * 事实指纹（G5）：全体成员事实按 id 排序 → canonical JSON → sha256 hex。
  *
  * 为什么由事实派生：同一成员集合同一落定状态恒同键——port 账本按键判重构造性消除
  * 「崩溃重启后重复交付」「边沿双发」两个重复注入面（R3）；新事实（追加成员 / 续聊
  * 推进回合）必然改变指纹 = 新交付。排序保证成员集合同构时指纹稳定（成员表遍历序
  * 无关）。
+ *
+ * 终局维度（攻击轮 A3）：宿主中断/重开族停因（NEW_STOP_REASONS）不推进 round，
+ * 是 round 之外的第二事实维度——进指纹（第 4 位）。不进则完成过回合的成员被
+ * cancel / interrupted-by-restart 后指纹不变 → 同幂等键 → 本进程 deliveredKeys
+ * 与 port 账本判重双双吞掉，终局事实永远无法交付（空转）。精确停因值入键：同成员
+ * 先 cancel 后 restart 的两种终局是不同事实，各自交付一次，跨重启不重投。
  */
 export function groupFingerprint(members: readonly GroupMemberFacts[]): string {
   const triples = [...members]
-    .map((m) => [m.id, m.epoch, m.round] as const)
+    .map((m) => {
+      const stop = m.stopReason;
+      return stop !== undefined && isTerminalFactStopReason(stop)
+        ? [m.id, m.epoch, m.round, stop]
+        : [m.id, m.epoch, m.round];
+    })
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const canonical = JSON.stringify(triples);
   return createHash("sha256").update(canonical, "utf8").digest("hex");
@@ -107,25 +125,74 @@ export function isSkipStopReason(stopReason: string | undefined): boolean {
 }
 
 /**
- * 组 due 判定（纯函数，设计 §6.3）：
- *   due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: (m.epoch, m.round) ∉ covered
+ * 组 due 判定（纯函数，设计 §6.3 + 攻击轮修正）：
+ *   due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: memberUncovered(m, covered)
  *
- * covered = 账本已交付成员事实集（"id:epoch:round" 三元组串）。任一成员带未覆盖
- * 事实即 due——追加成员或续聊推进回合都产生新事实，下一次交付自然涌现；全员 covered
- * 则静默（无新事实不交付）。
+ * covered = 账本已交付成员事实集。成员事实两个维度：
+ *   ① 回合维度 = "id:epoch:round" 三元组串（追加成员 / 续聊推进回合的新事实）；
+ *   ② 终局维度 = 宿主中断/重开族停因（NEW_STOP_REASONS）落定不推进回合，落定本身
+ *      即新事实——键 = "id:epoch:round:<stopReason>"。没有 ② 时，有 ≥1 完成回合的
+ *      成员被 cancel / interrupted-by-restart 后 (epoch, round) 无新事实 → 永不 due，
+ *      「restart 族不跳过」对这类形态失效（攻击轮 A3）。
+ *
+ * skip 豁免（攻击轮 A5）：interrupted-by-parent（父 fork/new 拆树）成员不贡献事实——
+ * 只豁免该成员的 ∃ 判定贡献，不中断其余成员的 due 判定。
  */
 export function isGroupDue(
-  members: readonly { id: string; epoch: number; round: number; status: "running" | "idle" }[],
+  members: readonly { id: string; epoch: number; round: number; status: "running" | "idle"; stopReason?: string }[],
   covered: ReadonlySet<string>,
 ): boolean {
   if (members.length === 0) return false;
   if (!members.every((m) => isMemberSettled(m.status))) return false;
-  return members.some((m) => !covered.has(memberFactKey(m.id, m.epoch, m.round)));
+  return members.some((m) => memberHasUncoveredFact(m, covered));
+}
+
+/**
+ * 成员是否携带未覆盖事实（due 判定的单成员子判据）。
+ * 终局维度成员（宿主中断/重开族停因）：plain 或 terminal 任一键未覆盖即未覆盖；
+ * 其余成员只看 plain 键。
+ */
+export function memberHasUncoveredFact(
+  member: { id: string; epoch: number; round: number; stopReason?: string },
+  covered: ReadonlySet<string>,
+): boolean {
+  if (isSkipStopReason(member.stopReason)) return false;
+  const plain = memberFactKey(member.id, member.epoch, member.round);
+  const terminal = terminalFactKeyOf(member);
+  if (terminal === undefined) return !covered.has(plain);
+  return !covered.has(plain) || !covered.has(terminal);
 }
 
 /** 成员事实三元组键（账本覆盖集与指纹共享的 canonical 形态）。 */
 export function memberFactKey(id: string, epoch: number, round: number): string {
   return `${id}:${epoch}:${round}`;
+}
+
+/**
+ * 终局停因判据：宿主中断/重开族（NEW_STOP_REASONS）落定是回合推进之外的第二事实
+ * 维度。回合停因（stop/error/aborted）不算——它已被 round 推进本身表达，不产生
+ * 第二键。
+ */
+function isTerminalFactStopReason(stopReason: string | undefined): boolean {
+  return stopReason !== undefined && (NEW_STOP_REASONS as readonly string[]).includes(stopReason);
+}
+
+/** 终局维度键（非终局停因 → undefined）。covered 写侧（账本行解析）与判侧共享。 */
+function terminalFactKeyOf(member: { id: string; epoch: number; round: number; stopReason?: string }): string | undefined {
+  if (!isTerminalFactStopReason(member.stopReason)) return undefined;
+  return `${memberFactKey(member.id, member.epoch, member.round)}:${member.stopReason}`;
+}
+
+/**
+ * 账本成员行 → covered 键集（readGroupLedger 与 memberHasUncoveredFact 的共享映射：
+ * 一次交付同时覆盖 plain 与 terminal 两键，防「terminal 键 covered 而 plain 未覆盖」
+ * 的残余 due 空转）。
+ */
+export function coveredKeysOfMemberFact(member: { id: string; epoch: number; round: number; stopReason?: string }): string[] {
+  const keys = [memberFactKey(member.id, member.epoch, member.round)];
+  const terminal = terminalFactKeyOf(member);
+  if (terminal !== undefined) keys.push(terminal);
+  return keys;
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   GROUP_COLLECT_PREFIX,
   GROUP_ID_MAX_LENGTH,
   GROUP_DONE_KEY_PREFIX,
+  coveredKeysOfMemberFact,
   groupCollectId,
   groupDoneKey,
   groupFingerprint,
@@ -63,6 +64,24 @@ describe("due 判定（表驱动：§6.3 settled/due/skip）", () => {
     // cancel 不跳过：被取消成员的事实（0 轮无完成回合）不在账本 → due 成立，文件含错误节。
     expect(isGroupDue([m("a", 0, 0)], covered)).toBe(true);
   });
+
+  it("终局事实维度（攻击轮 A3）：完成过回合的成员被中断 → 终局键未覆盖 → 仍 due", () => {
+    // 回合事实已交付（covered 含 a:0:1）后用户 cancel：round 无新事实，但宿主中断
+    // 族落定本身是新事实（键 a:0:1:interrupted）——没有这一维度 restart 族对这类
+    // 形态永不 due（空转）。
+    const c = new Set([memberFactKey("a", 0, 1)]);
+    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted" }], c)).toBe(true);
+    // 终局键 covered 后静默（一次交付覆盖 plain + terminal 两键）。
+    const c2 = new Set(coveredKeysOfMemberFact({ id: "a", epoch: 0, round: 1, stopReason: "interrupted" }));
+    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted" }], c2)).toBe(false);
+    // interrupted-by-restart 与 interrupted 是不同终局事实（不同停因不同键）。
+    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted-by-restart" }], c2)).toBe(true);
+  });
+
+  it("回合停因（stop/error/aborted）不产生终局维度（round 推进已表达）", () => {
+    const c = new Set([memberFactKey("a", 0, 1)]);
+    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "stop" }], c)).toBe(false);
+  });
 });
 
 describe("skip 判据（边沿停因）", () => {
@@ -79,6 +98,41 @@ describe("skip 判据（边沿停因）", () => {
     expect(isSkipStopReason("stop")).toBe(false);
     expect(isSkipStopReason("error")).toBe(false);
     expect(isSkipStopReason(undefined)).toBe(false);
+  });
+
+  it("skip 豁免只限该成员的事实贡献，不中断其余成员判定（攻击轮 A5）", () => {
+    const covered = new Set<string>();
+    // interrupted-by-parent 成员不贡献事实；同组 idle 成员有未覆盖事实 → 仍 due。
+    expect(
+      isGroupDue(
+        [
+          { id: "sa-skip", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-b", epoch: 0, round: 1, status: "idle" },
+        ],
+        covered,
+      ),
+    ).toBe(true);
+    // 全员 skip → 无人贡献事实 → 不交付（父 fork/new 拆树无消费方）。
+    expect(
+      isGroupDue(
+        [
+          { id: "sa-s1", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-s2", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
+        ],
+        covered,
+      ),
+    ).toBe(false);
+    // 其余成员 covered 后：仅剩 skip 成员未覆盖 → 不 due（skip 事实永不触发交付）。
+    const c = new Set([memberFactKey("sa-b", 0, 1)]);
+    expect(
+      isGroupDue(
+        [
+          { id: "sa-skip", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-b", epoch: 0, round: 1, status: "idle" },
+        ],
+        c,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -97,11 +151,17 @@ describe("G5 事实指纹与幂等键", () => {
     expect(a).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("追加成员 / 回合推进 / 世代推进 → 指纹变化（事实派生非序号派生）", () => {
+  it("追加成员 / 回合推进 / 世代推进 / 终局停因 → 指纹变化（事实派生非序号派生）", () => {
     const base = groupFingerprint([m("sa-a", 0, 1)]);
     expect(groupFingerprint([m("sa-a", 0, 1), m("sa-b", 0, 1)])).not.toBe(base);
     expect(groupFingerprint([m("sa-a", 0, 2)])).not.toBe(base);
     expect(groupFingerprint([m("sa-a", 1, 1)])).not.toBe(base);
+    // 终局维度（攻击轮 A3）：宿主中断族停因进指纹；回合停因（stop）不进（round 已表达）。
+    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted" }])).not.toBe(base);
+    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "stop" }])).toBe(base);
+    // 不同终局停因 = 不同事实 = 不同键（同键跨重启不重投）。
+    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted-by-restart" }]))
+      .not.toBe(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted" }]));
   });
 
   it("幂等键形态 group-done:<groupId>:<指纹>；collectId 前缀防 sa- 碰撞", () => {
@@ -124,36 +184,64 @@ describe("G5 事实指纹与幂等键", () => {
 });
 
 describe("账本解析（readGroupLedger）", () => {
-  const notifyEntry = (groupId: string, members: Array<{ subagentId: string; epoch: number; round: number }>) => ({
+  const notifyEntry = (
+    groupId: string,
+    members: Array<{ subagentId: string; epoch: number; round: number; stopReason?: string }>,
+    id: string,
+    delivery: number,
+  ) => ({
     customType: "subagent-group-notify",
-    details: { groupId, members },
+    details: { groupId, notifyId: id, delivery, members },
   });
-  const outboxEntry = (groupId: string) => ({
+  const outboxEntry = (groupId: string, id: string, delivery: number) => ({
     customType: "delivery-port-outbox",
     // outbox 载荷 = envelope.payload 原样（customType 在 payload 层，details 同构 producer）。
-    data: { id: "group-done:x:1", payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId } } },
+    data: { v: 2, id, payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId, delivery } } },
   });
 
-  it("已落账通知 → covered 三元组 + 交付计数", () => {
+  it("已落账通知 → covered 键（plain + 终局维度）+ 交付计数", () => {
     const ledger = readGroupLedger([
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }]),
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 2 }]),
+      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 2 }], "group-done:g1:k2", 2),
+      notifyEntry("g1", [{ subagentId: "sa-b", epoch: 0, round: 1, stopReason: "interrupted" }], "group-done:g1:k3", 3),
     ]);
-    expect(ledger.deliveryCount("g1")).toBe(2);
+    expect(ledger.deliveryCount("g1")).toBe(3);
     expect(ledger.covered("g1").has(memberFactKey("sa-a", 0, 1))).toBe(true);
     expect(ledger.covered("g1").has(memberFactKey("sa-a", 0, 2))).toBe(true);
+    // 终局维度键与 plain 键同批覆盖（coveredKeysOfMemberFact 同源）。
+    expect(ledger.covered("g1").has(`${memberFactKey("sa-b", 0, 1)}:interrupted`)).toBe(true);
+    expect(ledger.covered("g1").has(memberFactKey("sa-b", 0, 1))).toBe(true);
     expect(ledger.deliveryCount("g2")).toBe(0);
     expect(ledger.covered("g2").size).toBe(0);
+    expect(ledger.deliveryNumberOf("g1", "group-done:g1:k2")).toBe(2);
+    expect(ledger.deliveryNumberOf("g1", "missing")).toBeUndefined();
   });
 
-  it("outbox 崩溃窗条目只计数不进 covered（序号不回退、判重交幂等键）", () => {
+  it("同幂等键的 outbox + notify 双介质归并只计 1（攻击轮 A1：序号连续不跳号）", () => {
+    // 真实落盘形态：一次交付先落 outbox（port.deliver 受理）再落 notify 条目；
+    // 双计会把下一交付序号推成 3（1,3,5… 跳号）。
     const ledger = readGroupLedger([
-      outboxEntry("g1"),
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }]),
+      outboxEntry("g1", "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
     ]);
-    expect(ledger.deliveryCount("g1")).toBe(2);
+    expect(ledger.deliveryCount("g1")).toBe(1);
+    expect(ledger.deliveryNumberOf("g1", "group-done:g1:k1")).toBe(1);
     expect(ledger.covered("g1").has(memberFactKey("sa-a", 0, 1))).toBe(true);
-    expect(ledger.covered("g1").size).toBe(1);
+    // 归并后新交付序号 = count + 1 = 2（连续）。
+    expect(ledger.deliveryCount("g1") + 1).toBe(2);
+  });
+
+  it("outbox 崩溃窗条目只计序号不进 covered（同键重放走 R2 同路径重写）", () => {
+    const ledger = readGroupLedger([
+      outboxEntry("g1", "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
+    ]);
+    expect(ledger.deliveryCount("g1")).toBe(1);
+    // 只有 outbox（notify 未落账）：covered 缺席 → 同键 due 重判 → deliveryNumberOf 命中既有 n。
+    const crashWindow = readGroupLedger([outboxEntry("g1", "group-done:g1:k9", 2)]);
+    expect(crashWindow.deliveryCount("g1")).toBe(1);
+    expect(crashWindow.covered("g1").size).toBe(0);
+    expect(crashWindow.deliveryNumberOf("g1", "group-done:g1:k9")).toBe(2);
   });
 
   it("坏条目宽容跳过（畸形 details / 非本域 customType）", () => {
@@ -163,7 +251,7 @@ describe("账本解析（readGroupLedger）", () => {
       { customType: "other", details: { groupId: "g9" } },
       null,
       "str",
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }]),
+      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
     ]);
     expect(ledger.deliveryCount("g1")).toBe(1);
     expect(ledger.deliveryCount("g9")).toBe(0);

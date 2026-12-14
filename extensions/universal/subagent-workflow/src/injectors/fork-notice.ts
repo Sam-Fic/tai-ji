@@ -21,8 +21,13 @@
 //
 // 执行形态：handler 同步执行，只做 header 读 + entries 扫描 + 字符串拼接（对齐
 // stale-ctx-audit 排除判例——无 timer、无轮询、无跨 session 存活回调，ADR-0190）。
-// 失败响亮：header/entries 读取抛错时 log error + 本回合不注入（不阻塞 run），
+// 失败必须可见：header/entries 读取抛错时 log error + 本回合不注入（不阻塞 run），
 // 不静默吞——静默的代价是模型按「通知还在路上」的错误前提行动，比失败贵。
+//
+// [攻击轮 A6] 扫描顺序：header 判定在前（同步便宜），非 fork 直接返回——零 entries
+// 读（getEntries 全量 O(n) 数组不再发生在每个 session 的每回合）；fork 会话才全量
+// 扫描（fork 会话稀少且生命周期短；entry 增量水位会引入第二份状态，仍全量但仅在
+// fork 会话内的取舍见设计 §6.6「本方案唯一新增的每回合钩子」）。
 
 import type {
   BeforeAgentStartEvent,
@@ -113,18 +118,22 @@ export function runForkNoticeTurn(facts: ForkNoticeTurnFacts): ForkNoticeOutcome
  * 注册 fork 会话一次性提示 before_agent_start handler（injectors 链内注册；被派发
  * 子进程在 index.ts 组合根早退，到不了注入链——与「嵌套结构性不可能」一致）。
  *
- * 失败响亮（原则⑧/U5 同族）：读取抛错 → logger.error 留痕 + 本回合不注入（返回
- * undefined 不阻塞 run）——错误对用户可见（日志），不降级为静默跳过。
+ * 失败必须可见（原则⑧同族）：读取抛错 → logger.error 留痕 + 本回合不注入（返回
+ * undefined 不阻塞 run）——错误对用户可见（日志），不降级为静默吞。
+ *
+ * 扫描顺序（攻击轮 A6）：header 先判（同步便宜）——非 fork 直接返回，零 entries 读；
+ * fork 会话才读 entries 做判重。
  */
 export function setupForkNoticeInjector(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (_event: BeforeAgentStartEvent, ctx: ExtensionContext) => {
     try {
-      const facts: ForkNoticeTurnFacts = {
-        header: ctx.sessionManager.getHeader(),
-        entries: ctx.sessionManager.getEntries(),
+      const header = ctx.sessionManager.getHeader();
+      if (!isForkHeader(header)) return undefined; // 非 fork：正常路径，零 entries 读
+      const result = runForkNoticeTurn({
+        header,
+        entries: ctx.sessionManager.getEntries(), // 仅 fork 会话到达此处
         sessionId: ctx.sessionManager.getSessionId(),
-      };
-      const result = runForkNoticeTurn(facts);
+      });
       return result.outcome === "injected" ? { message: result.message } : undefined;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

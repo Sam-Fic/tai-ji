@@ -14,7 +14,7 @@ vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 import { GroupTracker, rebuildGroupMembers, type TrackedGroupMember } from "../notify/group-tracker.ts";
 import type { MemberEdgeRecord } from "../notify/group-tracker.ts";
-import { memberFactKey } from "../domain/group-types.ts";
+import { groupDoneKey, groupFingerprint, memberFactKey } from "../domain/group-types.ts";
 
 /** 边沿记录便捷构造（SubagentSession 判据子集）。 */
 function edgeRec(over: Partial<MemberEdgeRecord> & { id: string; groupId?: string }): MemberEdgeRecord {
@@ -27,40 +27,58 @@ function edgeRec(over: Partial<MemberEdgeRecord> & { id: string; groupId?: strin
   } as MemberEdgeRecord;
 }
 
-/** tracker + 交付记录假体装配（deliver 回调同步写回账本——模拟 port 受理后通知条目
- *  落账，交付序号递增的生产形态）。 */
+/** tracker + 交付记录假体装配（deliver 回调同步写回账本——模拟 port 受理 + notify
+ *  条目落账的生产形态：details 含 notifyId/delivery/members，账本归并与序号派生的
+ *  判据子集与 producer 同源）。同时记录账本读次棱（攻击轮 A4：必然 running 的边沿
+ *  零账本读）。 */
 function makeTracker(entries: unknown[] = [], baseline: string | undefined = undefined) {
   const deliveries: Array<{ groupId: string; delivery: number; notifyId: string; members: readonly TrackedGroupMember[] }> = [];
+  let ledgerReads = 0;
   const tracker = new GroupTracker({
     baselineRecordId: () => baseline,
-    readLedgerEntries: () => entries,
+    readLedgerEntries: () => {
+      ledgerReads += 1;
+      return entries;
+    },
     deliver: (request) => {
       deliveries.push(request);
       entries.push({
         customType: "subagent-group-notify",
         details: {
           groupId: request.groupId,
-          members: request.members.map((m) => ({ subagentId: m.id, epoch: m.epoch, round: m.round })),
+          notifyId: request.notifyId,
+          delivery: request.delivery,
+          members: request.members.map((m) => ({
+            subagentId: m.id,
+            epoch: m.epoch,
+            round: m.round,
+            ...(m.stopReason !== undefined ? { stopReason: m.stopReason } : {}),
+          })),
         },
       });
     },
   });
-  return { tracker, deliveries };
+  return { tracker, deliveries, entries, readsOf: () => ledgerReads };
 }
 
 describe("边沿 → due → 交付触发", () => {
-  it("register（running）不交付；settleRound（idle）后全 idle → 交付一次", () => {
-    const { tracker, deliveries } = makeTracker();
+  it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；必然 running 的边沿零账本读", () => {
+    const { tracker, deliveries, readsOf } = makeTracker();
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running" }), "register");
     expect(deliveries).toHaveLength(0);
     tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "running" }), "register");
     expect(deliveries).toHaveLength(0);
+    // [攻击轮 A4] register / round-started 必然 running → 不可能 due → 零账本读（R4）。
+    expect(readsOf()).toBe(0);
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running", roundIndex: 2 }), "round-started");
+    expect(readsOf()).toBe(0);
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(deliveries).toHaveLength(0); // sa-b 仍 running
     tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]).toMatchObject({ groupId: "g1", delivery: 1 });
     expect(deliveries[0].members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b"]);
+    expect(readsOf()).toBe(2); // 两次落定边沿各一次账本读（交付时点）
   });
 
   it("交付后同指纹重边沿不重投（本进程受理集 + 账本 covered 双保险）", () => {
@@ -96,13 +114,63 @@ describe("边沿 → due → 交付触发", () => {
     expect(deliveries[1].notifyId).not.toBe(deliveries[0].notifyId);
   });
 
-  it("interrupted-by-parent 边沿跳过（父 fork/new 拆树）", () => {
+  it("interrupted-by-parent 边沿跳过本成员事实贡献，不吞其余成员的未覆盖事实（攻击轮 A5）", () => {
     const { tracker, deliveries } = makeTracker();
+    // 成员 b 先完成回合但交付失败形态未发生（账本空）：b 的 round-idle 已触发过交付？
+    // 造形态：b 的 round-idle 在 a skip 边沿之后才来——先验证 skip 边沿不阻断 b。
     tracker.onMemberEdge(
       edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", stopReason: "interrupted-by-parent" }),
       "settled",
     );
-    expect(deliveries).toHaveLength(0);
+    expect(deliveries).toHaveLength(0); // a skip 豁免；b 尚未入表
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    // b 的事实未覆盖 → 组交付（a 的 skip 事实不阻断、也不触发）。
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].groupId).toBe("g1");
+  });
+
+  it("skip 边沿先于他员未覆盖事实到达：不提前 return，同边沿即判他员交付", () => {
+    const { tracker, deliveries } = makeTracker();
+    // b 先 idle 入表（事实未覆盖，但因 a running 不 due）……用两成员交錯构造：
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "running" }), "register");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    expect(deliveries).toHaveLength(1); // b 单员即全组 idle → 交付
+    // 交付后账本 covered b → 同事实不再重投；a skip 边沿不产生新交付。
+    tracker.onMemberEdge(
+      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", stopReason: "interrupted-by-parent" }),
+      "settled",
+    );
+    expect(deliveries).toHaveLength(1);
+  });
+
+  it("完成回合后被中断（settled 边沿）→ 终局事实触发交付（攻击轮 A3）", () => {
+    const { tracker, deliveries } = makeTracker();
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    expect(deliveries).toHaveLength(1); // 回合事实交付，账本 covered a:0:1
+    // 用户 cancel：round 无推进，但宿主中断族落定是新事实 → 必须交付（restart 族同理由）。
+    tracker.onMemberEdge(
+      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1, stopReason: "interrupted" }),
+      "settled",
+    );
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1].members[0]).toMatchObject({ id: "sa-a", round: 1, stopReason: "interrupted" });
+  });
+
+  it("崩溃窗对账重放（文件在、通知未投）→ 同幂等键复用既有序号（攻击轮 C / R2）", () => {
+    // 账本已有 outbox 条目（受理已落投递日志、notify 未落账的崩溃窗）→ 重放键命中既有 n。
+    // 幂等键与 tracker 同源推导（groupDoneKey × groupFingerprint）。
+    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", epoch: 0, round: 1 }]));
+    const entries = [
+      {
+        customType: "delivery-port-outbox",
+        data: { v: 2, id: notifyId, payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId: "g1", delivery: 1 } } },
+      },
+    ];
+    const { tracker, deliveries } = makeTracker(entries);
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].delivery).toBe(1); // 复用账本既有 n，不产生新序号
+    expect(deliveries[0].notifyId).toBe(notifyId);
   });
 
   it("restart 族与用户 cancel 不跳（组仍交付）", () => {
@@ -225,20 +293,27 @@ describe("session_start 对账（reconcileGroups + rebuildGroupMembers）", () =
       });
       const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
       const running = (id: string) => JSON.stringify({ type: "record-execution-started", seq: 3, ts: 3000, id, round: 1, epoch: 0 });
+      // 完成回合后被收终（settled 帧在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
+      const settled = (id: string, seq: number) => JSON.stringify({ type: "record-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
       writeFileSync(join(dir, "sa-b.events"), [created("sa-b", "g1"), idle("sa-b"), running("sa-b")].join("\n"));
       writeFileSync(join(dir, "sa-c.events"), [created("sa-c", undefined)].join("\n"));
       writeFileSync(join(dir, "sa-d.events"), [created("sa-d", "g1", "sa-other-parent")].join("\n"));
+      writeFileSync(join(dir, "sa-e.events"), [created("sa-e", "g1"), idle("sa-e"), settled("sa-e", 4)].join("\n"));
 
       const rebuilt = rebuildGroupMembers(dir, undefined);
       expect([...rebuilt.keys()]).toEqual(["g1"]);
       const members = rebuilt.get("g1")!;
-      expect(members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b"]);
+      expect(members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b", "sa-e"]);
       const a = members.find((m) => m.id === "sa-a")!;
       expect(a).toMatchObject({ status: "idle", round: 1, stopReason: "stop" });
       const b = members.find((m) => m.id === "sa-b")!;
       // fold running = 本世代在途回合已死 → 崩溃即空闲 + restart 停因（显式上报）。
       expect(b).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted-by-restart" });
+      // [攻击轮 A2] 停因优先级：settled（收终）优先于 roundIdle（过程）——完成回合后
+      // 中断的成员报中断停因，不是被过程帧伪装成 ok。
+      const e = members.find((m) => m.id === "sa-e")!;
+      expect(e).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted" });
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
