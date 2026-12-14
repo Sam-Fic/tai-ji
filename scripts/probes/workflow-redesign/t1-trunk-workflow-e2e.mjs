@@ -147,7 +147,7 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     obs('T1/phase-occurrences', events.filter((e) => e.type === 'phase.entered').length === 2, { phases: events.filter((e) => e.type === 'phase.entered').map((e) => `${e.occurrenceIndex}:${e.phase}`) })
 
     // 主会话零 workflow-record / workflow-state-link 直写
-    const sessionText = sessionJsonlText(dirs)
+    let sessionText = sessionJsonlText(dirs)
     obs('T1/no-main-session-workflow-record', sessionText.includes('"workflow-record"') === false, { hasRecord: sessionText.includes('"workflow-record"') })
 
     // ── workflow_control status 可查（第 2 个主回合；/workflows 命令面）──────────
@@ -193,6 +193,7 @@ return { topic: $ARGS.topic, summary: summary.value.summary, verified: verdict.o
     obs('T1/collect-results', toolEvidence && resultEvidence, { toolEvidence, resultEvidence, sample: turn3Text.slice(0, 400) })
 
     // 通知契约：session JSONL 内 workflow-result details 全字段 + 幂等键
+    sessionText = sessionJsonlText(dirs)
     const notifyMatch = sessionText.match(/\{[^{}]*"workflow-result"[^{}]*\}/) ?? []
     const hasNotifyEntry = sessionText.includes('"workflow-result"')
     const idempotentKey = sessionText.includes(`wf-done:${runId}`)
