@@ -3,11 +3,11 @@
  *
  * 合并 @zhushanwen/pi-subagents + @zhushanwen/pi-workflow 为统一包。
  * [cleanup-legacy] workflow 域合入切换：正式入口直接装配 workflow2 引擎域
- * （workflow_run / subagent_batch / workflow_control 三工具 + /workflows /subagent-model
+ * （workflow_run / workflow_control 两工具 + /workflows /subagent-model
  * 两命令 + workflow2 生命周期挂点），旧 LauncherDeps 编排域（runWorkflow 旧引擎链、
  * workflow_script 工具、旧 subagent_batch/workflow_run/workflow_control 工具、
- * workflow_script 工具）已整体退役——注册项现为 7 tool（subagent_start /
- * subagent_manage / subagent_message + subagent_batch + workflow_run / workflow_control
+ * workflow_script 工具）已整体退役——注册项现为 6 tool（subagent_start /
+ * subagent_manage / subagent_message + workflow_run / workflow_control
  * + message_manage）+ 3 command（subagents + workflows + subagent-model）+
  * messageRenderer（subagent-bg-notify）+ session 事件。
  *
@@ -125,8 +125,8 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupModelListInjector(pi);
 
   // ════════════════════════════════════════════════════════════
-  //  workflow2 域（合入切换）：引擎装配 + workflow_run / subagent_batch /
-  //  workflow_control 三工具 + /workflows /subagent-model 命令 + 5 个生命周期挂点
+  //  workflow2 域（合入切换）：引擎装配 + workflow_run /
+  //  workflow_control 两工具 + /workflows /subagent-model 命令 + 5 个生命周期挂点
   //  （session_start / session_shutdown / session_tree / agent_settled /
   //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════

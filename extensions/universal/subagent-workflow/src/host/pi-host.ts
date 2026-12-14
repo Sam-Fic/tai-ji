@@ -131,8 +131,8 @@ function discoveryAgentRoots(): DiscoveryRoot[] {
  *   - **dev / npm 形态**：`require.resolve` 沿本包依赖解析链命中 core 包；
  *   - **bundle / staged 打包形态**（2026-10-03 B′ 修复）：esbuild 自包含 bundle 把
  *     core inline、staged 布局无 node_modules ⇒ resolve 必败（实证：pi-host 日志全天
- *     202 条 'Cannot find module … workflows/README.md'，内置 7 workflow + 10 agent
- *     整体不可发现、`subagent_batch` 批量工具报 'Built-in workflow batch is not available'）。
+ *     202 条 'Cannot find module … workflows/README.md'，内置 workflow + agent
+ *     整体不可发现）。
  *     此时回退到 staged scope 根（见 stagedScopeRootFromModuleUrl）——仅当回退也不
  *     成立（异常布局/解析器不可用）才降级为不注入并 warn。
  */

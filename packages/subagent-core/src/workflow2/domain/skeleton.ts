@@ -90,7 +90,7 @@ type EligibleBranchCall = BranchCallRecord & {
 export function parseCallSiteSkeleton(scriptSource: string, declaredPhases: string[] = []): CallSiteSkeleton {
   let program: acorn.Program;
   try {
-    // workflow 脚本跑在 AsyncFunction 体：顶层 return 合法（batch.js 等真实模板恒顶层 return），
+    // workflow 脚本跑在 AsyncFunction 体：顶层 return 合法（review-fix-loop.js 等真实模板恒顶层 return），
     // module 模式下不加 allowReturnOutsideFunction 会误判全脚本语法不可解析。
     program = acorn.parse(scriptSource, { ecmaVersion: "latest", sourceType: "module", allowReturnOutsideFunction: true });
   } catch (err) {

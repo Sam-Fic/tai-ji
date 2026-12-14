@@ -17,7 +17,6 @@
   ],
   "packages": {
     "subagent-core": [
-      "src/__tests__/batch-script.test.ts",
       "src/__tests__/builtin-workflows-structure.test.ts",
       "src/__tests__/derive-closed-display-parity.test.ts",
       "src/__tests__/record-model-override.test.ts",
@@ -34,10 +33,12 @@
       "src/execution/__tests__/agent-profile.test.ts",
       "src/execution/__tests__/concurrency-pool.test.ts",
       "src/execution/__tests__/execution-record.test.ts",
+      "src/execution/__tests__/group-domain.test.ts",
       "src/execution/__tests__/host-mode.test.ts",
       "src/execution/__tests__/lifecycle-predicates.test.ts",
       "src/execution/__tests__/model-config-service.test.ts",
       "src/execution/__tests__/path-encoding.test.ts",
+      "src/execution/__tests__/record-created-write-failure.test.ts",
       "src/execution/__tests__/record-events.test.ts",
       "src/execution/__tests__/session-reconstructor.test.ts",
       "src/execution/__tests__/subagent-list-last-round-parity.test.ts",
@@ -70,6 +71,7 @@
       "src/execution/engine/client/__tests__/mirror.test.ts",
       "src/execution/engine/host/__tests__/spawned-children.test.ts",
       "src/execution/registry-reconcile/reconcile-sweep-settlement.test.ts",
+      "src/orchestration/__tests__/sandbox-host-names.test.ts",
       "src/orchestration/__tests__/workflow-state-root.test.ts",
       "src/shared/__tests__/agent-ref.test.ts",
       "src/shared/__tests__/atomic-write.test.ts",
@@ -83,12 +85,14 @@
       "src/shared/__tests__/schema-jsonify.test.ts",
       "src/shared/__tests__/scoped-models.test.ts",
       "src/shared/__tests__/zcode-model-ref.test.ts",
-      "src/workflow2/__tests__/batch-template.test.ts",
       "src/workflow2/__tests__/callsite-bind.test.ts",
       "src/workflow2/__tests__/machine.test.ts",
+      "src/workflow2/__tests__/redact.test.ts",
       "src/workflow2/__tests__/reduce.test.ts",
       "src/workflow2/__tests__/replay-order.test.ts",
-      "src/workflow2/__tests__/sandbox.test.ts"
+      "src/workflow2/__tests__/sandbox.test.ts",
+      "src/workflow2/__tests__/skeleton-branch.test.ts",
+      "src/workflow2/domain/__tests__/skeleton.test.ts"
     ],
     "core": [
       "src/assembly/__tests__/api-port.test.ts",
@@ -284,7 +288,8 @@
       "test/pending.test.ts",
       "test/route-coverage.test.ts",
       "test/rpc-client-timeout-contract.test.ts",
-      "test/session-message-handler.test.ts"
+      "test/session-message-handler.test.ts",
+      "test/subagent-wire-dualkey.test.ts"
     ],
     "renderer": [
       "src/__tests__/boot/hidden-animation-pause.test.ts",
@@ -305,13 +310,16 @@
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
       "src/components/panel/message-stream/__tests__/preview-lazy.test.ts",
+      "src/components/panel/workflow-viz/canvas2/__tests__/derive-canvas-edges.test.ts",
       "src/components/panel/workflow-viz/canvas2/__tests__/derive-runtime-canvas.test.ts",
+      "src/components/panel/workflow-viz/canvas2/__tests__/edge-geometry.test.ts",
       "src/components/settings/usage/__tests__/usage-analysis-section.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
       "src/components/ui/__tests__/ToastContainer.transition.test.ts",
       "src/composables/panel/__tests__/composition-guard.test.ts",
       "src/features/fonts/__tests__/file-font-source.test.ts",
-      "src/features/fonts/__tests__/use-font-registry.test.ts"
+      "src/features/fonts/__tests__/use-font-registry.test.ts",
+      "src/stores/subagent-wire-frame.test.ts"
     ]
   }
 }

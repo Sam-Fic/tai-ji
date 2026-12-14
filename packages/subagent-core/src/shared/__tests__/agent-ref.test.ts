@@ -44,13 +44,13 @@ describe("displayAgentName", () => {
 
 describe("displayWorkflowName", () => {
   it("mac/linux 绝对路径取 basename 并去 .js", () => {
-    expect(displayWorkflowName("/Users/x/project/.pi/workflows/batch.js")).toBe("batch");
+    expect(displayWorkflowName("/Users/x/project/.pi/workflows/review-fix-loop.js")).toBe("review-fix-loop");
     expect(displayWorkflowName("/home/u/p/.agents/workflows/parallel.js")).toBe("parallel");
   });
 
   it("windows 路径（反斜杠分隔）同样取短名", () => {
-    expect(displayWorkflowName("C:\\Users\\x\\wfs\\batch.js")).toBe("batch");
-    expect(displayWorkflowName("C:/Users/x/wfs/batch.js")).toBe("batch");
+    expect(displayWorkflowName("C:\\Users\\x\\wfs\\review-fix-loop.js")).toBe("review-fix-loop");
+    expect(displayWorkflowName("C:/Users/x/wfs/review-fix-loop.js")).toBe("review-fix-loop");
   });
 
   it("无 .js 扩展名的 basename 原样返回（不去别的后缀）", () => {
@@ -59,7 +59,7 @@ describe("displayWorkflowName", () => {
   });
 
   it("裸文件名（无目录）也去 .js", () => {
-    expect(displayWorkflowName("batch.js")).toBe("batch");
+    expect(displayWorkflowName("review-fix-loop.js")).toBe("review-fix-loop");
   });
 });
 

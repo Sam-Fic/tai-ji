@@ -9,13 +9,12 @@
  *    「现状行为即通过标准」：改造未动 zcode spawn 形态（shared-service 透传 registry
  *    保形），本组 = manifest 显式声明后的路由保形回归。
  *  - A7/V7 taiji 退出杀引擎进程：app.close() 后 zcode 引擎进程随宿主退出（宽限窗内
- *    pid 消失——stdin EOF 自灭链/停机收割）。pi 薄壳的收尾回落已由
- *    batch-window-lifecycle（A1）/ batch-s4（A2）覆盖，本组只验 zcode 面。
+ *    pid 消失——stdin EOF 自灭链/停机收割）。pi 薄壳的收尾回落场景随 batch 窗口
+ *    真机 spec 退役（M3）退场，本组只验 zcode 面。
  *
  * 断言原始证据文档 = ps 进程表（/engines/zcode/ 特征，基线差分吸收环境常驻；
  * wrapper 进程 argv = node <engineDataDir>/engines/zcode/zcode-launcher.cjs，
- * 同进程 import zcode.cjs——app-server 即该 pid）。执行侧约定与
- * batch-window-lifecycle.spec.ts 同款。
+ * 同进程 import zcode.cjs——app-server 即该 pid）。执行侧约定同本域真机 spec 惯例。
  *
  * 凭据：zcode 引擎共享宿主 HOME（spawn 不覆写），本机 ~/.zcode 凭据直接可用；
  * 缺失时任务失败归 run failed，skip 门只做 config.json 存在性宽松检查。

@@ -173,7 +173,7 @@ export class RecordLifecycle {
             `(depth=${record.depth}, parent=${record.parentRecordId ?? "?"}) is being torn down with its parent — ` +
             `its in-flight work is lost. Nested dispatch cannot outlive the parent's round (U6); ` +
             `the parent must await nested results within the same round; otherwise check ` +
-            `subagent_manage action:'list' includeWorkflow:true and re-dispatch via the subagent_batch tool.`,
+            `subagent_manage action:'list' includeWorkflow:true to inspect it, then re-run the workflow via workflow_run.`,
         );
       }
       // 回收侧 i：abort 在途 controller（排队的 acquire / 在途 signal listener 立即

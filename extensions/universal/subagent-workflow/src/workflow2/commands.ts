@@ -93,7 +93,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 			if (trimmed === "") {
 				const rows = engine.listSummaries(rootSessionId);
 				if (rows.length === 0) {
-					notify("No workflow runs in this session yet. Start one with workflow_run or subagent_batch.");
+					notify("No workflow runs in this session yet. Start one with workflow_run.");
 					return;
 				}
 				const body = rows
@@ -377,7 +377,7 @@ async function openWorkflowsPanelFromList(deps: {
 }): Promise<void> {
 	const rows = completionOrder(deps.engine.listSummaries(deps.rootSessionId));
 	if (rows.length === 0) {
-		deps.ctx.ui.notify("No workflow runs in this session yet. Start one with workflow_run or subagent_batch.", "info");
+		deps.ctx.ui.notify("No workflow runs in this session yet. Start one with workflow_run.", "info");
 		return;
 	}
 	if (rows.length === 1) {

@@ -1,13 +1,13 @@
 /**
- * tool-shared.ts — workflow / subagent_batch / workflow-script 三个 tool 的同粒度共享构件。
+ * tool-shared.ts — workflow_run / workflow_control 与 subagent 组 tool 的同粒度共享构件。
  *
  * 抽取边界（findings g11a-F1/F2/F3）：
  * - `assertNotAborted` / `optionSlugSuffix` / `renderTextResult`：三处逐字重复的
  *   入口前置与渲染片段（同粒度小函数）。
  *   字面量漏改即静默丢字段。
- * - `withGuiAttach`：RPC 模式给 details 附加 `__gui__` 的唯一实现（四个 tool 的
+ * - `withGuiAttach`：RPC 模式给 details 附加 `__gui__` 的唯一实现（tool 的
  *   attach 点收敛于此，组件构造回调由调用方提供；isGuiCapable 门控非 RPC 模式
- *   零构造——容器扩展点统一 §7.4 workflow 层 2 恢复后 workflow / subagent_batch
+ *   零构造——容器扩展点统一 §7.4 workflow 层 2 恢复后 workflow 组
  *   同样消费本单点，撤销 D8「isWorkflow 块分支不构造」裁决）。
  * - `throwPrefixed`：catch 内 `<前缀>: <msg>` 重抛（pi 的 execute-throw 契约，
  *   toErrorMessage 规整单点）。

@@ -7,8 +7,9 @@
 // worker Error.prepareStackTrace 栈帧捕获、$BUDGET/Budget/budget-update、deliverables、
 // pipeline()/parallel() 引擎原语、WorkflowAbortedError、module.exports.execute、
 // registerAskSchemas、workerData.scriptPath 旧锚与 workerData.callCache 死双轨；
-// 且保留面在场（batch.js / review-fix-loop.js / review-fix-loop-utils.cjs /
-// review-fix-loop.dwf.ts / thinkinglevel-probe.js / formatSchemaInstruction）。
+// 且保留面在场（review-fix-loop.js / review-fix-loop-utils.cjs /
+// review-fix-loop.dwf.ts / thinkinglevel-probe.js / formatSchemaInstruction；
+// batch.js 已随 subagent_batch 工具退役（subagent-domain-redesign M3），转入阴性断言。
 //
 // 判定口径（探针内统一声明，全程一致）：
 // - 扫描域 = 仓内生产代码（packages/*/src + extensions/*/src + packages/*/workflows
@@ -296,12 +297,15 @@ assertNoLiteral("B13-14 workerData.callCache 死双轨", [
 // ══════════════════════════════════════════════════════════════
 // 保留面（阳性断言）
 // ══════════════════════════════════════════════════════════════
-assertFilePresent("B13-P1", "packages/subagent-core/workflows/batch.js");
-assertFilePresent("B13-P2", "packages/subagent-core/workflows/review-fix-loop.js");
-assertFilePresent("B13-P3", "packages/subagent-core/workflows/review-fix-loop-utils.cjs");
-assertFilePresent("B13-P4", "packages/subagent-core/workflows/review-fix-loop.dwf.ts");
-assertFilePresent("B13-P5", "e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js");
-assertFilePresent("B13-P6", "extensions/universal/structured-output/src/execute.ts");
+assertFilePresent("B13-P1", "packages/subagent-core/workflows/review-fix-loop.js");
+assertFilePresent("B13-P2", "packages/subagent-core/workflows/review-fix-loop-utils.cjs");
+assertFilePresent("B13-P3", "packages/subagent-core/workflows/review-fix-loop.dwf.ts");
+assertFilePresent("B13-P4", "e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js");
+assertFilePresent("B13-P5", "extensions/universal/structured-output/src/execute.ts");
+// batch.js 阴性断言（subagent_batch 工具与执行体已随 M3 整体退役）
+if (existsSync(join(repoRoot, "packages/subagent-core/workflows/batch.js"))) {
+  violations.push("B13-P6 batch.js 已随 subagent_batch 退役（M3）——文件不应再存在");
+}
 
 // formatSchemaInstruction 跨包硬锁：定义在场 + 消费点在场
 const fsDefFile = join(repoRoot, "extensions/universal/structured-output/src/execute.ts");

@@ -186,7 +186,7 @@ export async function waitUntil(pred: () => boolean, deadlineMs: number, interva
  * 派发主回合 turn 等待（message.send 后等 message.complete 帧到齐）：超时先落 diag
  * 归因（已见事件型 + runtime 日志尾 + 控制台错误）再断言失败——失败归因纪律
  * （禁不归因重试）。命中后清空事件缓冲隔离下一断言范围。diag 落点与失败文案差异
- * 由调用方注入（batch-window-lifecycle / batch-zcode-shared-lifecycle 共用）。
+ * 由调用方注入（batch-zcode-shared-lifecycle 等共用）。
  */
 export async function awaitMainTurnComplete(opts: {
   /** 监听 WS 的事件累积缓冲 */

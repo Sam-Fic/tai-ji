@@ -1,7 +1,7 @@
 /**
  * workflow 脚本发现（workflow-redesign trunk，UC-01 最小面）。
  *
- * 扇描内置（batch.js）+ 项目（.pi/workflows/）+ 用户（~/.pi/agent/workflows/）目录，
+ * 扇描内置（packages/subagent-core/workflows/）+ 项目（.pi/workflows/）+ 用户（~/.pi/agent/workflows/）目录，
  * 逐文件经 parseResourceMeta 提取 @pi-meta；损坏脚本以具名 invalids 显式回传，
  * 不阻塞其余脚本注入（api.md UC-01 / before_agent_start 降级行为）。
  */

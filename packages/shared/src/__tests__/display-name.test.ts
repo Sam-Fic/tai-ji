@@ -36,7 +36,7 @@ describe('displayAgentName（agent ref .md → basename 短名）', () => {
 
 describe('displayWorkflowName（workflow ref .js → basename 短名）', () => {
   it('POSIX 绝对路径：/a/b/batch.js → batch', () => {
-    expect(displayWorkflowName('/abs/workflows/batch.js')).toBe('batch')
+    expect(displayWorkflowName('/abs/workflows/review-fix-loop.js')).toBe('review-fix-loop')
   })
 
   it('Windows 反分隔符：C:\\a\\batch.js → batch', () => {
