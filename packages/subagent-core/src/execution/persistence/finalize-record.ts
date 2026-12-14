@@ -48,7 +48,7 @@ export interface FinalizeDeps {
   /** pending-notifications 终态注销（绑定 pi.events.emit，由调用方闭包提供）。 */
   emitUnregister(id: string, status: string): void;
   /**
-   * [F-5 修复] record 终态化的宿主侧收尾钩子（recordId；best-effort，抛错由调用方
+   * [F-5 修复] record 终态化的宿主侧收尾钩子（subagentId；best-effort，抛错由调用方
    * 在闭包内自行兜底）。[永久会话模型] 现行调用点（recordLifecycle.finalizeRecord →
    * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotRound
    * 成功/失败/abort 终态化 + finalizeFailed / finalizeAborted 的 workflow 分支）——
@@ -61,7 +61,7 @@ export interface FinalizeDeps {
    *（onRecordFinalizedCleanup 汇聚点；[H1 U6] 旧 chat 回合路由注销侧已随 interact 面退役）。
    * finalizeRoundToIdle 不经本钩子（回 idle 非终态，续聊仍需容器）。
    */
-  onFinalized?: (recordId: string) => void;
+  onFinalized?: (subagentId: string) => void;
   /**
    * [T1/PS-9] subagent sessionDir（getSubagentSessionDir(agentDir, rootCwd)，调用方注入）。
    *
@@ -88,7 +88,7 @@ export interface FinalizeDeps {
  */
 function findSessionFileByRecordIdentity(
   sessionDir: string,
-  recordId: string,
+  subagentId: string,
 ): string | undefined {
   let names: string[];
   try {
@@ -100,7 +100,7 @@ function findSessionFileByRecordIdentity(
     if (!name.endsWith(".jsonl")) continue;
     const full = path.join(sessionDir, name);
     const recon = readIdentityHeader(full) ?? readIdentityTail(full);
-    if (recon?.id === recordId) return full;
+    if (recon?.id === subagentId) return full;
   }
   return undefined;
 }

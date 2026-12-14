@@ -200,7 +200,7 @@ export interface ChatRoundsDeps {
    * steered 偏移表在回合存活期保持）。可选成员：缺省 = 无承诺端口（测试直构
    * ChatRounds 的装配面无须感知本通道；生产壳 SubagentService 恒注入）。
    */
-  readonly getChatDeliveryQueue?: (recordId: string) => ChatDeliveryQueue | undefined;
+  readonly getChatDeliveryQueue?: (subagentId: string) => ChatDeliveryQueue | undefined;
 }
 
 /**
@@ -226,10 +226,10 @@ export class ChatRounds {
 
   // [H1 U6] resumesInFlight（record 级在途 resume 检查，[review MF1]）随 resumeColdRound
   // 退役删除——Continuation 的 activeRunId 同步占位单飞（dispatchRoundGuarded）构造性
-  // 承接防双写者语义。chatRoundRoutes（recordId 键反向通道路由表）随 interact 面退役删除。
+  // 承接防双写者语义。chatRoundRoutes（subagentId 键反向通道路由表）随 interact 面退役删除。
 
   /**
-   * [H1 U2] ConversationContinuation 实例表（recordId 键）：record 的续聊编排承载
+   * [H1 U2] ConversationContinuation 实例表（subagentId 键）：record 的续聊编排承载
    * （§3.4）。[modeless 波1] 创建点 = 全 record 首回合派发前（四象限归并）/ message
    * 到达；清理点 = record 终态化路径（onRecordFinalizedCleanup）。跨重启冷查
    * （cold-lookup）重建会创建新 record 对象——continuationFor 对缓存实例做绑定
@@ -303,7 +303,7 @@ export class ChatRounds {
     // 私货、TUI/未激活原样创建、sink 未注入降级 undefined）集中在 createBackgroundStream。
     const stream = createBackgroundStream(record.id, this.deps.getStreamSink(), this.deps.getUiObservability().getMode(), process.env);
 
-    // [H1 U6] recordId 键反向通道路由注册段已随 interact 面退役删除——流式 delta
+    // [H1 U6] subagentId 键反向通道路由注册段已随 interact 面退役删除——流式 delta
     // 恒经 run 作用域路由（runId 键 ctx.stream），中段守护刷新由 ctx.onEvent 承担。
     // [U6b / B-routing] 回合引擎按 record.engine 分派（非 pi 会话回合——zcode cold 续聊
     // 经 dispatchChatRoundForContinuation 进入本主干，写死 pi 会把 zcode 回合
@@ -643,10 +643,10 @@ export class ChatRounds {
         // [U5 / §3.2.5 形态②] apply 冲突用户可见提示（entry 落主 session，含 patch
         // 备份路径——prompt 前缀通道由 Continuation worktreeNotice 承担，双通道互补）。
         // [§1.4 (b)] best-effort：stale pi 抛错留痕不冒泡（PS-30，登记 §1.4）。
-        notifyWorktreeConflict: (recordId, patchFile) => {
-          bestEffortPiCall(this.deps.getPi(), `worktree-rebuild-conflict entry (${recordId})`, (active) => {
+        notifyWorktreeConflict: (subagentId, patchFile) => {
+          bestEffortPiCall(this.deps.getPi(), `worktree-rebuild-conflict entry (${subagentId})`, (active) => {
             active.appendEntry?.("subagent:worktree-rebuild-conflict", {
-              id: recordId,
+              id: subagentId,
               patchFile,
             });
           });
@@ -779,9 +779,9 @@ export class ChatRounds {
    * 无退出等待窗）。引擎已死场景的孤儿由引擎退出链收割兜底（红线①——engine-client
    * teardownProcess，镜像此刻已整体置死，本兜底查不到，两通道正交）。
    */
-  async killStaleChildBeforeDispatch(recordId: string): Promise<void> {
-    if (!hasLiveProcessHandle(recordId)) return;
-    killRecordChildWithEscalation(recordId, "stale-child guard (dispatch)");
+  async killStaleChildBeforeDispatch(subagentId: string): Promise<void> {
+    if (!hasLiveProcessHandle(subagentId)) return;
+    killRecordChildWithEscalation(subagentId, "stale-child guard (dispatch)");
   }
 
   /**
@@ -824,9 +824,9 @@ export class ChatRounds {
    * 没有回合结束记录，漏释 = 薄壳随 record 滞留（G1）。fire-and-forget：本汇聚点是同步
    * 链（doFinalizeRecord onFinalized 钩子），disposeAll 自身收集失败留痕不抛。
    */
-  onRecordFinalizedCleanup(recordId: string): void {
-    this.continuations.delete(recordId);
-    void disposeWorkflowWindowEngineState(recordId, "record-finalized", "chat record finalized cleanup");
+  onRecordFinalizedCleanup(subagentId: string): void {
+    this.continuations.delete(subagentId);
+    void disposeWorkflowWindowEngineState(subagentId, "record-finalized", "chat record finalized cleanup");
   }
 
   /**
@@ -941,9 +941,9 @@ export class ChatRounds {
    * 镜像记录不受影响；续聊 revive 的新回合经回合窗口解析单点重新创建实例（respawn）。
    * fire-and-forget（同步打断链无 await 位；disposeAll 失败收集留痕不抛）。
    */
-  abortContinuationRound(recordId: string): void {
-    this.continuations.get(recordId)?.abortActiveRound();
-    void disposeWorkflowWindowEngineState(recordId, "round-aborted", "chat round interrupt (abortContinuationRound)");
+  abortContinuationRound(subagentId: string): void {
+    this.continuations.get(subagentId)?.abortActiveRound();
+    void disposeWorkflowWindowEngineState(subagentId, "round-aborted", "chat round interrupt (abortContinuationRound)");
   }
 
   /**
@@ -951,7 +951,7 @@ export class ChatRounds {
    * 立即归档的分流判据。进程镜像判据（isResumable）对协议回合存在 spawn 窗/镜像未注册
    * 的误判面，在途执行状态是单一权威。
    */
-  hasActiveContinuationRound(recordId: string): boolean {
-    return this.continuations.get(recordId)?.hasActiveRound === true;
+  hasActiveContinuationRound(subagentId: string): boolean {
+    return this.continuations.get(subagentId)?.hasActiveRound === true;
   }
 }

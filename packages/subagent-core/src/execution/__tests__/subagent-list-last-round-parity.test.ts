@@ -36,11 +36,10 @@ const CORE_LAST_ROUND_SAMPLE = {
   usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, total: 4 },
   retryAttempts: 0,
   observations: [],
-  // [有意偏差] core 独有：stderrTeePath = list 证据链字段（evidence 装配供源）；
-  // swept = 失联清点附注。shared 侧（renderer 展示通道）暂不承载，透传需求出现时
-  // shared 同批加字段（assembly/types.ts 注释同款登记）。
+  // [有意偏差] core 独有：stderrTeePath = list 证据链字段（evidence 装配供源）。
+  // [B4 已删除字段] swept（失联清点附注）派生视图随退役删除——读容忍位归
+  // record-events 帧字段（B0 #19），core 侧样例同步移除。
   stderrTeePath: "/tmp/tee.log",
-  swept: { at: 0, evidence: "manifest=executionStatus:running" },
 } as const satisfies SubagentLastRoundView;
 
 describe("SubagentLastRoundView（core）↔ SubagentLastRound（shared）键集对拍", () => {
@@ -51,9 +50,9 @@ describe("SubagentLastRoundView（core）↔ SubagentLastRound（shared）键集
     }
   });
 
-  it("core 独有键恰为已登记偏差清单（stderrTeePath / swept——未登记加键即红）", () => {
+  it("core 独有键恰为已登记偏差清单（stderrTeePath；swept 已随 B4 退役删除——未登记加键即红）", () => {
     const sharedKeys = new Set(Object.keys(SHARED_LAST_ROUND_SAMPLE));
     const coreOnly = Object.keys(CORE_LAST_ROUND_SAMPLE).filter((key) => !sharedKeys.has(key));
-    expect(coreOnly.sort()).toEqual(["stderrTeePath", "swept"]);
+    expect(coreOnly.sort()).toEqual(["stderrTeePath"]);
   });
 });

@@ -62,7 +62,7 @@ function isRegistryData(value: unknown): value is { entries: WorktreeEntry[] } {
 export interface WorktreeEntry {
   /** 主仓库根目录（git -C <repo> 操作目标）。 */
   readonly repo: string;
-  /** 分支名（"pi-sub-<recordId>"）。 */
+  /** 分支名（"pi-sub-<subagentId>"）。 */
   readonly branch: string;
   /** checkout 目录（tmpdir 下，= WorktreeHandle.path）。 */
   readonly checkout: string;

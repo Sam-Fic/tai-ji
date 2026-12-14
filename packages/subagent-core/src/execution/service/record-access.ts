@@ -291,7 +291,7 @@ export class RecordAccess {
 
     // 从 async 调用链读父执行上下文：主 session 链上无 store → 顶层 record；
     // B run() 期间包了嵌套上下文，B 内创建 C 时读到 B → C.parentRecordId=B.id, C.depth=B.depth+1。
-    // depth 语义：顶层（无父）=0；有父=父 depth+1。靠 recordId 是否存在区分，不用负数魔数。
+    // depth 语义：顶层（无父）=0；有父=父 depth+1。靠 subagentId 是否存在区分，不用负数魔数。
     // [ALS 断裂修复] current() 内含基线兜底——本进程的身份在 initSession 已确定（env 注入），
     // 任何上下文下都能正确挂父链。
     const parentCtx = this.deps.getExecNesting().current();
@@ -484,9 +484,9 @@ export class RecordAccess {
       );
     }
     // [v4 A-5 / P7] 直接父校验：rootSessionId 已确认 record 属于本 session 树，但递归场景下
-    // 孙级 record（parentRecordId = 某子进程的 self recordId）的子进程句柄只存在于其直接父
+    // 孙级 record（parentRecordId = 某子进程的 self subagentId）的子进程句柄只存在于其直接父
     // 进程内存。主进程（基线 null）若仅凭 rootSessionId 通过就 message 孙级，会走
-    // 冷路径重新 spawn → 双写同一 session 文件（P7 双写者窗口）。统一用 baseline recordId 校验：
+    // 冷路径重新 spawn → 双写同一 session 文件（P7 双写者窗口）。统一用 baseline subagentId 校验：
     //   - 主进程 baseline=undefined → 只能操作 parentRecordId=undefined 的根层 record
     //   - 子进程 baseline="sa-X"    → 只能操作 parentRecordId="sa-X" 的直接孩子
     // record.parentRecordId===undefined 视作根层，仅主进程可操作（身份缺省的旧/异常 record 归此）。

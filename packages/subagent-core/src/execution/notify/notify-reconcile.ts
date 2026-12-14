@@ -624,7 +624,7 @@ export async function runNotifyReconcileMaintenance(deps: {
       deps.submitNotify(buildReconcileRedeliverPayload(record));
       result.redelivered.push(record.id);
       logger.debug("notify reconcile redelivered terminal notification via delivery port", {
-        detail: { reason: deps.reason, recordId: record.id, notifyId },
+        detail: { reason: deps.reason, subagentId: record.id, notifyId },
       });
     }
   } catch (err) {

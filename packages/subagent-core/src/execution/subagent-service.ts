@@ -197,7 +197,7 @@ export class SubagentService {
    * [subagent-message-steer] 忙时受理承诺存储端口工厂（init 透传；缺席 = busy 回落
    * v13.1 D1 忙时拒绝）。仅 createChatDeliveryQueue 装配点消费。
    */
-  private readonly createChatDeliveryStore: ((recordId: string) => ChatDeliveryStorePort | undefined) | undefined;
+  private readonly createChatDeliveryStore: ((subagentId: string) => ChatDeliveryStorePort | undefined) | undefined;
 
   /** [D4-①] 通知簇 host 面（notifyComplete/notifyClosed/pending 注册注销 + notifier
    *  实例封装，原私有通知簇四方法与模块函数的搬移落点——notify-host.ts）。
@@ -403,7 +403,7 @@ export class SubagentService {
         : {}),
       // [subagent-message-steer] close 回执 pending:N 的本通道分量（record.id 键承诺
       // 队列计数；端口缺席 = undefined → 与主通道分量同形省略字段）。
-      countQueuedChatMessages: (recordId) => this.createChatDeliveryQueue(recordId)?.pendingCount(),
+      countQueuedChatMessages: (subagentId) => this.createChatDeliveryQueue(subagentId)?.pendingCount(),
     });
     // [R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排 + pool/worktree 资源；
     // [2026-09-13 design-code-sync] Continuation 协作范围已迁 ChatRounds，chat 域回合
@@ -477,7 +477,7 @@ export class SubagentService {
       resolveChatEnginePort: () => this.runOrchestration.resolveChatEnginePort(),
       // [subagent-message-steer] 忙时受理承诺队列工厂（宿主注入端口转发；缺席 =
       // undefined → busy 回落 v13.1 D1 忙时拒绝）。
-      getChatDeliveryQueue: (recordId) => this.createChatDeliveryQueue(recordId),
+      getChatDeliveryQueue: (subagentId) => this.createChatDeliveryQueue(subagentId),
     });
     // [R4 / D-R4-1 拆分] workflow 族聚合（executeWorkflowAgent + runWorkflowEngineTask
     // + 类外派发 helper）——与 RunOrchestration 组间零互调零 import，跨文件协作
@@ -508,7 +508,7 @@ export class SubagentService {
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       releaseRoundResources: (record, holdSlot, stream) =>
         this.runOrchestration.releaseRoundResources(record, holdSlot, stream),
-      reviveMemberRecord: (recordId) => this.reviveWorkflowMemberRecord(recordId),
+      reviveMemberRecord: (subagentId) => this.reviveWorkflowMemberRecord(subagentId),
       // [subagent-model-switch §6.6② / U4b] 覆盖记录表接线（读取当前覆盖值）：
       // workflow 域作用域键 = parentRunId，读取通道 = U2 内存表单点（getModelOverride
       // ——内存命中直返 + chat 域同步重建闭包）。
@@ -581,9 +581,9 @@ export class SubagentService {
    * ChatDeliveryQueue 装配单点）。每调用新实例——实例由 Continuation / 重放扫描
    * 持有，偏移表生命周期归属持有方（队列本体无共享内存态，重建安全）。
    */
-  private createChatDeliveryQueue(recordId: string): ChatDeliveryQueue | undefined {
-    const store = this.createChatDeliveryStore?.(recordId);
-    return store === undefined ? undefined : new ChatDeliveryQueue(recordId, store);
+  private createChatDeliveryQueue(subagentId: string): ChatDeliveryQueue | undefined {
+    const store = this.createChatDeliveryStore?.(subagentId);
+    return store === undefined ? undefined : new ChatDeliveryQueue(subagentId, store);
   }
 
   // ── 域 #2 SessionBaselines 聚合转发（R1 抽取；本体 execution/service/session-baselines.ts）──
@@ -820,7 +820,7 @@ export class SubagentService {
 
   /**
    * [U4 pi-workflow-run-resource-model 决策 7] workflow 成员 revive 通道
-   * （WorkflowDispatchDeps.reviveMemberRecord 的壳装配本体，命中路径的「按 recordId
+   * （WorkflowDispatchDeps.reviveMemberRecord 的壳装配本体，命中路径的「按 subagentId
    * 取 record + revive 持久化」）：
    * - 内存 getMutable 命中：原生 running（同名并行派发）= inFlight；idle（终态写
    *   失败等降级形态）经 resurrectClosed 翻回 running（翻边 + 终态遗留位清除单点）
@@ -832,8 +832,8 @@ export class SubagentService {
    * 归属校验语义与 message 冷复活一致：workflow 成员与 chat record 同一父链挂接
    * （createRegisteredRecord 同源），跨树/跨层成员本就不可达。
    */
-  private reviveWorkflowMemberRecord(recordId: string): MemberReviveOutcome {
-    const memory = this.store.getMutable(recordId);
+  private reviveWorkflowMemberRecord(subagentId: string): MemberReviveOutcome {
+    const memory = this.store.getMutable(subagentId);
     if (memory !== undefined) {
       if (memory.status === "running" || !resurrectClosed(memory)) {
         return { kind: "inFlight", record: memory };
@@ -845,7 +845,7 @@ export class SubagentService {
       // 单发射点防双发。
       return { kind: "revived", record: memory };
     }
-    const rebuilt = coldLookupForAction(this.memberColdLookupDeps, recordId, true);
+    const rebuilt = coldLookupForAction(this.memberColdLookupDeps, subagentId, true);
     if (rebuilt === undefined) return { kind: "missing" };
     return { kind: "revived", record: rebuilt };
   }

@@ -104,7 +104,7 @@ const logger = getLogger("subagents");
 
 /**
  * [U4 pi-workflow-run-resource-model 决策 7] 成员 revive 通道的三分结果（命中路径
- * 的「按 recordId 取 record + revive 持久化」通道产物，WorkflowDispatchDeps.
+ * 的「按 subagentId 取 record + revive 持久化」通道产物，WorkflowDispatchDeps.
  * reviveMemberRecord 的返回判别联合）：
  * - revived：已结束（idle）成员翻回 running 完成并持久化（register + transition
  *   entry 上报；冷重建链内部含翻边与持久化）——调用方直入续写回合；
@@ -189,12 +189,12 @@ export interface WorkflowDispatchDeps {
   ) => void;
   /**
    * [U4 pi-workflow-run-resource-model 决策 7/10] 成员 revive 通道（命中路径的
-   * 「按 recordId 取 record + revive 持久化」；壳 subagent-service 装配本体
+   * 「按 subagentId 取 record + revive 持久化」；壳 subagent-service 装配本体
    * reviveWorkflowMemberRecord）：内存 getMutable → 冷查重建链（chat message 冷
    * 复活同源），idle → running 翻边 + 终态遗留位清除 + register/entry 上报持久化。
    * 三分结果见 {@link MemberReviveOutcome}。
    */
-  readonly reviveMemberRecord: (recordId: string) => MemberReviveOutcome;
+  readonly reviveMemberRecord: (subagentId: string) => MemberReviveOutcome;
   /**
    * [subagent-model-switch §6.6②] workflow 域用户覆盖记录读取（键 = parentRunId，
    * 覆盖作用域 = 一个 run 的剩余执行）。生产装配 = ModelConfigService.getModelOverride

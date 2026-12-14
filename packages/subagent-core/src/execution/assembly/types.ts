@@ -450,12 +450,9 @@ export interface SubagentListItem {
    * 跨回合可见，复活/续聊后仍可查）。undefined = 无失败事实（成功回合 / 存量）。
    */
   lastError?: string;
-  /**
-   * [§3.3.3/§3.3.4 失联标注（清点结果）] 宿主重启失联清点命中的回合落定附注（swept
-   * 标记 + evidence 摘要——恢复动作 = 查 evidence 指针；续聊即重建，或重新派发）。
-   * undefined = 非清点命中回合。
-   */
-  swept?: { at: number; evidence: string };
+  // [B4 已删除字段] swept（失联清点附注）派生视图消费随退役删除：清点写点不存在、
+  // 存量标注不再上浮进 list 条目；旧帧/旧 entry 残留键由 record-events 帧读容忍位承接
+  // （解析不报错不丢弃，B0 #19）。
   /**
    * 来源身份（H2 W1）：undefined（存量 list 形态 / record 无 origin）= "tool" 语义。
    * includeWorkflow 打开后 list 条目与手动派发 record 靠本字段区分（排查 workflow
@@ -504,8 +501,7 @@ export interface SubagentLastRoundView {
    * undefined = 成功回合 / 引擎未上报。
    */
   stderrTeePath?: string;
-  /** 失联清点附注（清点写点落键）。undefined = 非清点命中回合。 */
-  swept?: { at: number; evidence: string };
+  // [B4 已删除字段] swept 派生视图随退役删除（同 SubagentListItem.swept 登记理由）。
 }
 
 /** [§3.3.6] list 条目 evidence 取证指针（journal 事件文件 + fold 水位 + 引擎诊断 tee 路径）。 */
@@ -779,12 +775,8 @@ export interface SubagentRecordView {
   engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
   // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，
   // 存量 entry 残留键零迁移）。
-  /**
-   * 离开批终局标记（与 SubagentSession.batchFinalized 同源派生视图/重建——存量 entry
-   * 读侧兼容范围，[collect 退役] 起只读不写：旧 session 文件反查派生视图仍携带）。
-   * 缺省 = 未离开批 / 退役后新记录。
-   */
-  batchFinalized?: boolean;
+  // [B4 已删除字段] batchFinalized（离开批终局标记）派生视图随退役删除：无写点、
+  // 存量标注不再反查上浮；旧 entry 残留键读侧自然忽略（读容忍位 = record-model.ts）。
 }
 
 // ============================================================

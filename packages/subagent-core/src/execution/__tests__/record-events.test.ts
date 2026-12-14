@@ -1148,7 +1148,8 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
     expect(rec?.patchFile).toBeUndefined();
     expect(rec?.worktree).toBeUndefined();
     expect(rec?.round).toBeUndefined();
-    expect(rec?.batchFinalized).toBeUndefined();
+    // [B4 已删除字段] batchFinalized 派生视图已删——v2 无载体语义不变（键不再存在于视图）。
+    expect("batchFinalized" in (rec ?? {})).toBe(false);
     expect(rec?.closedReason).toBeUndefined();
   });
 

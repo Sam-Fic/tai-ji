@@ -6,7 +6,7 @@
 //   - gitRunAsync 是唯一 git 命令出口，统一超时/错误包装（旧同步 gitRun 已在 phase 2 删除）
 //   - gitRunAsync 输出保真（不 trim）：diff stdout 直接落盘为 patch，裁掉尾换行会让
 //     `git apply` 报 corrupt patch；需要干净文本的消费点（baseCommit/status 拼接）自行 trim
-//   - recordId 白名单 `^[\w-]+$` 防止路径注入
+//   - subagentId 白名单 `^[\w-]+$` 防止路径注入
 //   - clean tree 前置校验防止创建脏 worktree
 //   - checkout 放 os.tmpdir()（脱离 .git/），兼容普通 repo 与 bare+worktree 结构
 //   - mainCwd 存入 handle，不靠路径反推
@@ -45,13 +45,13 @@ export { RECONCILE_SKIP_ESCALATION_CYCLES };
 
 const logger = getLogger("subagents");
 
-// recordId 白名单：字母数字下划线短横线
+// subagentId 白名单：字母数字下划线短横线
 const SAFE_ID_RE = /^[\w-]+$/;
 
 // 默认 git 命令超时（ms）
 const GIT_TIMEOUT_MS = 30_000;
 
-/** 分支名前缀（create() 生成 `pi-sub-<recordId>`）。 */
+/** 分支名前缀（create() 生成 `pi-sub-<subagentId>`）。 */
 const BRANCH_PREFIX = "pi-sub-";
 
 /**
@@ -113,7 +113,7 @@ export type WorktreeGitRunner = (args: string[], opts: { cwd: string }) => Promi
 export interface AddWorktreeRecoveryOptions {
   /** 主仓库根目录（git cwd）。 */
   repo: string;
-  /** 目标分支名（`pi-sub-<recordId>`）——删残留分支的判据键。 */
+  /** 目标分支名（`pi-sub-<subagentId>`）——删残留分支的判据键。 */
   branch: string;
   /**
    * `worktree add` 之后的完整 git 参数（是否带 `-b` 新建由调用方决定）：
@@ -142,8 +142,8 @@ export interface AddWorktreeRecoveryOptions {
  * 形态报 `a branch named '<b>' already exists`）。create 与 reconstruct 共用本序列，
  * 仅入参（是否带 `-b`）与 `deleteStaleBranch` 由调用方决定。
  *
- * 删分支的安全性依据（仅 `deleteStaleBranch=true` 时走到）：分支名 = `pi-sub-<recordId>`，
- * 而 recordId 是 `sa-${crypto.randomUUID()}`（record-access.ts:371）产生的新 id，create
+ * 删分支的安全性依据（仅 `deleteStaleBranch=true` 时走到）：分支名 = `pi-sub-<subagentId>`，
+ * 而 subagentId 是 `sa-${crypto.randomUUID()}`（record-access.ts:371）产生的新 id，create
  * 只在新 record 上跑——同名分支不可能是其他 record / 他人的资产，只可能是上次 create
  * 回滚失败或 keepBranch 回收后的残留，故删除安全。
  *
@@ -225,13 +225,13 @@ export class WorktreeManager {
    * 为子 agent 创建隔离 worktree。
    *
    * @param mainCwd 主仓库根目录
-   * @param recordId 执行记录 ID（必须匹配 `^[\w-]+$`）
+   * @param subagentId 执行记录 ID（必须匹配 `^[\w-]+$`）
    * @returns 冻结的 WorktreeHandle
    */
-  async create(mainCwd: string, recordId: string): Promise<WorktreeHandle> {
-    if (!SAFE_ID_RE.test(recordId)) {
+  async create(mainCwd: string, subagentId: string): Promise<WorktreeHandle> {
+    if (!SAFE_ID_RE.test(subagentId)) {
       throw new DirtyWorktreeError(
-        `recordId contains unsafe characters: "${recordId}" (must match ^[\\w-]+$)`,
+        `subagentId contains unsafe characters: "${subagentId}" (must match ^[\\w-]+$)`,
       );
     }
 
@@ -255,12 +255,12 @@ export class WorktreeManager {
     // 消费点自行 trim：rev-parse 输出 "hash\n"，不 trim 会把换行带进后续 git args
     const baseCommit = revR.value.trim();
 
-    const branch = `pi-sub-${recordId}`;
+    const branch = `pi-sub-${subagentId}`;
     // checkout 放 tmpdir，脱离 .git/ 目录结构。
     // 这样 git 自行把元数据注册到 <commonDir>/worktrees/<branch>/，
     // 普通repo（.git/worktrees）与 bare+worktree（.bare/worktrees）都能正确工作。
     // [MF3] 按 encodeCwd(mainCwd) 作用域——消除不同 repo / 不同 session 并发跑 sync
-    // fork subagent 时落到同一 /tmp/pi-sub-run-1 的冲突（recordId 是 per-session 自增，无 repo 作用域）。
+    // fork subagent 时落到同一 /tmp/pi-sub-run-1 的冲突（subagentId 是 per-session 自增，无 repo 作用域）。
     const worktreePath = path.join(os.tmpdir(), "pi-subagents", encodeCwd(mainCwd), branch);
 
     // 前置清理残留 checkout 目录：上次 create 的 MF#3 回滚可能因目录非空未删干净 tmpdir，
@@ -281,7 +281,7 @@ export class WorktreeManager {
         repo: mainCwd,
         branch,
         addArgs: ["-b", branch, worktreePath, "HEAD"],
-        // `-b` 新建形态：同名分支只可能是残留（recordId 是新 uuid），删除安全且必要。
+        // `-b` 新建形态：同名分支只可能是残留（subagentId 是新 uuid），删除安全且必要。
         deleteStaleBranch: true,
       },
     );
@@ -335,7 +335,7 @@ export class WorktreeManager {
 
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 收尾续聊时 worktree 已按保留期回收 → 自动重建：
-   * worktree add（checkout 记录的分支，分支名可由 recordId 推导 `pi-sub-<id>`）+
+   * worktree add（checkout 记录的分支，分支名可由 subagentId 推导 `pi-sub-<id>`）+
    * apply patch（恢复收尾时落盘的未提交改动）→ 原地续聊（transcript 还在）。
    *
    * 三失败形态处置（设计写死）：
@@ -352,7 +352,7 @@ export class WorktreeManager {
    * encodeCwd(cwd) 物理分区存储，能扫到该 record 的进程其 cwd 必与创建时一致）。
    * 旧实现按注册表 branch 反查——收尾 cleanup 已删注册表条目 → 反查恒落空 →
    * 恒 degrade-reopen（U5-D8 偏差根因，随本修复失效）。branchName / checkout
-   * 路径按 create() 同款命名约定派生（`pi-sub-<recordId>` + tmpdir/pi-subagents/
+   * 路径按 create() 同款命名约定派生（`pi-sub-<subagentId>` + tmpdir/pi-subagents/
    * <enc(repoPath)>/<branch>）；分支存在性经 `rev-parse --verify` 实测（形态①：
    * 分支已被外部删除）。
    *
@@ -361,18 +361,18 @@ export class WorktreeManager {
    * 语义——回收责任在 core，宿主死才由 reaper 回收）。
    *
    * @param repoPath 主仓库根目录（create 时的 mainCwd 同源值）
-   * @param recordId record id（分支名推导键，必须匹配 `^[\w-]+$`）
+   * @param subagentId record id（分支名推导键，必须匹配 `^[\w-]+$`）
    * @param patchFile 收尾时落盘的 patch 备份路径（record.patchFile；undefined = 无
    *        备份——干净基线重建）
    */
-  async reconstruct(repoPath: string, recordId: string, patchFile?: string): Promise<WorktreeRebuildOutcome> {
-    if (!SAFE_ID_RE.test(recordId)) {
+  async reconstruct(repoPath: string, subagentId: string, patchFile?: string): Promise<WorktreeRebuildOutcome> {
+    if (!SAFE_ID_RE.test(subagentId)) {
       // 形态③：非法 id 是编程错误，响亮（对齐 create 同判）。
       throw new DirtyWorktreeError(
-        `recordId contains unsafe characters: "${recordId}" (must match ^[\\w-]+$)`,
+        `subagentId contains unsafe characters: "${subagentId}" (must match ^[\\w-]+$)`,
       );
     }
-    const branch = `${BRANCH_PREFIX}${recordId}`;
+    const branch = `${BRANCH_PREFIX}${subagentId}`;
     const repo = repoPath;
     // 分支存在性（形态①：分支已被外部删除——命名约定派生的分支在 repo 实测验证）。
     try {
@@ -457,7 +457,7 @@ export class WorktreeManager {
    * 避免单步失败导致后续资源泄漏。
    *
    * [S5 修复] opts.keepBranch：close 收尾回收传 true——回收 checkout（释放并发写隔离语义）
-   * 但保留分支（reconstruct 的重建依据：branchName 按 `pi-sub-<recordId>` 命名约定
+   * 但保留分支（reconstruct 的重建依据：branchName 按 `pi-sub-<subagentId>` 命名约定
    * 派生 + rev-parse --verify 验证存在性；删了分支 = 重建依据消亡 → 续聊恒降级
    * reopen）。默认 false = 删分支（终态化 / reaper / create 竞态检查等无续聊重建
    * 需求的调用方，行为零变化）。保留的分支无注册表条目，对账器方向二只扫 tmpdir

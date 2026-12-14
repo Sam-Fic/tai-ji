@@ -791,8 +791,8 @@ export class SubagentRecordStore {
    * @throws Error 写失败原样上抛（acquire 失败 = 双写风险敞口，调用方响亮处理——
    *         禁止 best-effort 吞错续跑，D3c 失败语义）。
    */
-  acquireWriteLease(sessionFile: string, recordId: string): void {
-    writeAliveMarker(sessionFile, { pid: process.pid, id: recordId, startedAt: Date.now() });
+  acquireWriteLease(sessionFile: string, subagentId: string): void {
+    writeAliveMarker(sessionFile, { pid: process.pid, id: subagentId, startedAt: Date.now() });
   }
 
   // ════════════════════════════════════════════════════════════

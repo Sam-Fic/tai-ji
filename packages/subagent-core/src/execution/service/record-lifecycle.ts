@@ -94,12 +94,12 @@ export interface RecordLifecycleDeps {
   /** [C-5 显式回调] record 终态化路径的宿主侧收尾汇聚点（#14 Continuation 实例清理，
    *  本体在壳）。disposeAllRecords/cancelBackground 直调点 + doFinalizeRecord
    *  deps.onFinalized 钩子统一经此回调。 */
-  readonly onRecordFinalizedCleanup: (recordId: string) => void;
+  readonly onRecordFinalizedCleanup: (subagentId: string) => void;
   /** [C-5 邻接回调] Continuation 在途回合打断（#14 continuations Map 消费——cancel/
    *  disposeAllRecords 的立即打断路径：中止回合级 signal + 废弃回合身份）。 */
-  readonly abortContinuationRound: (recordId: string) => void;
+  readonly abortContinuationRound: (subagentId: string) => void;
   /** [U5] 在途回合查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。 */
-  readonly hasActiveContinuationRound: (recordId: string) => boolean;
+  readonly hasActiveContinuationRound: (subagentId: string) => boolean;
   /**
    * [v13.1 D1a] 目标未结清投递承诺计数（close 回执 `pending:N` 的数据源）。
    * 返回 undefined = 本宿主未接承诺集（未知，不虚构 0——未知与确认为 0 语义不同）。
@@ -117,7 +117,7 @@ export interface RecordLifecycleDeps {
    * 键 = record.id（承诺队列文件键族）；缺席/undefined = 本分量省略，与主通道分量
    * 各自未知不虚构 0——两分量都在场时求和（同一 close 回执的两类未结清承诺）。
    */
-  readonly countQueuedChatMessages?: (recordId: string) => number | undefined;
+  readonly countQueuedChatMessages?: (subagentId: string) => number | undefined;
 }
 
 /**
@@ -344,7 +344,7 @@ export class RecordLifecycle {
     });
     try {
       // [S5 修复] keepBranch：归档回收释放 checkout（并发写隔离语义达成）但保留
-      // 分支——分支是续聊重建依据（reconstruct 按 `pi-sub-<recordId>` 命名约定 +
+      // 分支——分支是续聊重建依据（reconstruct 按 `pi-sub-<subagentId>` 命名约定 +
       // rev-parse --verify 重建；删了分支 = 重建依据消亡，续聊恒降级 reopen）。
       await manager.cleanup(handle, { keepBranch: true });
     } catch (err) {

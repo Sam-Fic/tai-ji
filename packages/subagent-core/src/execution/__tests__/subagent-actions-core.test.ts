@@ -265,7 +265,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
       model: "prov/m1",
       totalTokens: 42,
       sessionFile: "sess-1.jsonl",
-      parent: "bg-0",
+      parentSubagentId: "bg-0",
     });
   });
 
@@ -292,7 +292,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
       model: "prov/m1",
       totalTokens: 42,
       sessionFile: "sess-1.jsonl",
-      parent: undefined,
+      parentSubagentId: undefined,
       outcome: "completed",
     });
   });
@@ -488,7 +488,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
             model: "prov/full",
             totalTokens: 77,
             sessionFile: "sess-1.jsonl",
-            parent: undefined,
+            parentSubagentId: undefined,
           },
           {
             subagentId: "bg-2",
@@ -501,7 +501,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
             model: "prov/m1",
             totalTokens: 42,
             sessionFile: "sess-1.jsonl",
-            parent: undefined,
+            parentSubagentId: undefined,
             outcome: "completed",
           },
         ],
@@ -1389,10 +1389,10 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
       turns: 6,
     });
     expect(item.lastError).toContain("tier_limit_exceeded");
-    expect(item.swept).toBeUndefined();
+    expect("swept" in item).toBe(false);
   });
 
-  it("失联清点命中：lastRound.swept 附注随 lastRound 派生（清点事实落回合落定附注——恢复动作 = 查 evidence + 续聊重建）", () => {
+  it("[B4 退役] swept 派生视图已删：失联标注不再上浮（旧帧读容忍归 record-events 帧位，B0 #19）", () => {
     const item = recordToListItem(
       makeRec({
         id: "bg-lr-swept",
@@ -1400,11 +1400,11 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
         stopReason: "interrupted-by-restart",
         lastRound: {
           engineStopReason: "interrupted-by-restart",
-          swept: { at: 1_700_000_000_000, evidence: "manifest=executionStatus:running" },
         },
       }),
     );
-    expect(item.swept).toEqual({ at: 1_700_000_000_000, evidence: "manifest=executionStatus:running" });
+    expect("swept" in item).toBe(false);
+    expect("swept" in (item.lastRound ?? {})).toBe(false);
     expect(item.lastRound?.engineStopReason).toBe("interrupted-by-restart");
     // 失联非失败：无 failure 分类（红点判据读 failure——失联回合不误报红点，中性档）。
     expect(item.lastRound?.failure).toBeUndefined();

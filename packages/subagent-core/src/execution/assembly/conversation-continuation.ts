@@ -115,7 +115,7 @@ export function buildReopenSummaryPrompt(input: {
  *     引擎侧消费 = session/resume 读历史 + session/create 新 session 注入（P-1
  *     选型，原地 resume 续写被 -32031 卡死不可用），新 sessionRef 经
  *     onHandleReady 回传；
- *   - pi（缺省）：recordId + sessionFile 续写原文件。
+ *   - pi（缺省）：subagentId + sessionFile 续写原文件。
  * [池抽象降级 2026-09-13] 原 poolKey 字段已随 ResumeAnchor 协议范围退役删除——
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
@@ -128,7 +128,7 @@ export function resumeAnchorOf(record: SubagentSession): ResumeAnchor {
   }
   return {
     sessionRef: {
-      recordId: record.id,
+      subagentId: record.id,
       ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     },
   };
@@ -183,7 +183,7 @@ export interface ContinuationHost {
   /** 失败通知直投（独立构造载荷——不经 toNotifyRecord 检查映射，正文不读 record.result）。 */
   notifyRecord(record: BgNotifyRecord): void;
   /** 红线②派发前兜底：镜像在途子进程活着 → kill 等退出（引擎存活期状态错配）。 */
-  killStaleChild(recordId: string): Promise<void>;
+  killStaleChild(subagentId: string): Promise<void>;
   /** [modeless 波1] message 资格的引擎能力轴判据（conversation 位；unsupported /
    *  未注册 = false）——与 record 形态无关（万物可续，无升级概念）。 */
   engineSupportsConversation(record: SubagentSession): boolean;
@@ -209,7 +209,7 @@ export interface ContinuationHost {
    * [U5 / §3.2.5 形态②] apply 冲突的用户可见提示通道（appendEntry 落主 session，
    * 含 patch 备份路径）。
    */
-  notifyWorktreeConflict(recordId: string, patchFile: string): void;
+  notifyWorktreeConflict(subagentId: string, patchFile: string): void;
   /**
    * [subagent-message-steer] busy 目标的引擎插播预检（capabilities.steer 位 + 成员
    * 在场；路由解析失败 = false——fail-closed 回落排队形态）。

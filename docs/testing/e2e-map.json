@@ -7621,6 +7621,28 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "tree-plant workflow-redesign 运行的 trunk case 承接体（验收行原文 = 该运行 docs/acceptance.md T1/T2，运行目录在 ~/.tree-plant 不入仓）；mock LLM 零凭证零 token，mkdtemp 自建自清；空载串行（共享资源键 pi-probe）；探针 verdict 标记 T1_PASS/T2_PASS；R2 形态：改 workflow2/extension workflow2/探针本体时按本 rule 触发，tree-plant trunk 门禁另独立复跑同 case"
+    },
+    {
+      "id": "E2E-INTEG-98",
+      "summary": "B4 wire recordId→subagentId 双键过渡回归（SubagentTee 双键同写一致性 + subagent.setModel 读兼容，mock 层单测）",
+      "scope": [
+        "packages/runtime/test/subagent-wire-dualkey.test.ts",
+        "packages/shared/src/protocol.ts",
+        "packages/runtime/src/transport/subagent-message-handler.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/subagent-wire-dualkey.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "pnpm --filter @taiji/runtime exec vitest run test/subagent-wire-dualkey.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md",
+      "note": "B4 wire 双键过渡的回归锁（写侧双键同值 + 旧载荷只带 recordId 读侧可读）；mock 层零门控，rename-execution-plan §B4/§3.3。"
     }
   ]
 }

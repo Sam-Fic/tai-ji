@@ -8,7 +8,7 @@
  *   ① session.subagentEntriesAppended {sessionId: mainSid, subagentId: recordId, entries}
  *      ——终态权威，前端虚拟分区喂 applyEntry（与主对话流 message.message_end /
  *      tool_call_* 帧的 entry 形态同构，live ≡ reload 构造性成立）；
- *   ② subagent.stream_chunk {sessionId: 虚拟分区 id, recordId, msgSeq, deltaSeq, delta}
+ *   ② subagent.stream_chunk {sessionId: 虚拟分区 id, subagentId+recordId 双键同值, msgSeq, deltaSeq, delta}
  *      ——text_delta 增量内容推送（B2 subagent-stream-chunk §4.2：delta 原样转发，双序号
  *      标识拼合位置；msgSeq = per-record assistant 消息序号从 1 起、message_start 递进，
  *      deltaSeq = per-message 从 0 递增；transient 直传，断连即丢，失步/接入走
@@ -291,6 +291,8 @@ export class SubagentTee {
             type: 'subagent.stream_chunk',
             payload: {
               sessionId: this.virtualId,
+              subagentId: this.opts.recordId,
+              // [B4 wire recordId→subagentId 过渡] recordId = 旧键同写（读侧 subagentId ?? recordId）
               recordId: this.opts.recordId,
               msgSeq: state.msgSeq,
               deltaSeq: state.deltaSeq,
@@ -317,6 +319,8 @@ export class SubagentTee {
             state.inFlight = false
             const clearPayload: ServerMessageMap['subagent.stream_delta'] & { msgSeq: number } = {
               sessionId: this.virtualId,
+              subagentId: this.opts.recordId,
+              // [B4 wire recordId→subagentId 过渡] recordId = 旧键同写
               recordId: this.opts.recordId,
               lines: undefined,
               msgSeq: state.msgSeq,

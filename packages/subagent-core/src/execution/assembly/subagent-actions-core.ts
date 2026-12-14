@@ -333,7 +333,8 @@ function listLastRoundOf(r: SubagentRecordView): SubagentLastRoundView | undefin
  *
  *  [subagent-observability §3.3.6 查询入口补全] 回合落定事实字段：lastRound（引擎停因
  *  原值/失败分类/接管三态/正文摘要/turns/usage——消费方先读事实，outcome 展示词保留
- *  为兼容读侧）+ lastError（§3.3.5 派生——最后一个非空回合失败）+ swept 失联标注
+ *  为兼容读侧）+ lastError（§3.3.5 派生——最后一个非空回合失败）；swept 失联标注已随
+ *  B4 退役删除（标注不再上浮，读容忍位归 record-events 帧字段）。
  *  （§3.3.4 清点附注随 lastRound 走）。list 条目不落 budget 键（record 层为事实库、
  *  不存派发配置——键缺席 = 本读取侧不承载预算信息，不等于无界；预算触顶事实看
  *  回合落定停因 harness.turn_budget_exhausted，§3.3.6 读取侧分源）；evidence 取证指针
@@ -356,7 +357,7 @@ export function recordToListItem(r: SubagentRecordView): SubagentListItem {
     parentSubagentId: r.parentRecordId,
     outcome: projectSettlementOutcome(r),
     ...(lastRound !== undefined ? { lastRound } : {}),
-    ...(lastRound?.swept !== undefined ? { swept: lastRound.swept } : {}),
+    // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
     ...(r.lastError !== undefined ? { lastError: r.lastError } : {}),
     // [§3.3.6] 取证指针（record-store attachListEvidence 查询漏斗附加——透传；
     // undefined = 事件流未接线 / 存量形态，缺省不落键）。

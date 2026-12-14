@@ -395,10 +395,11 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   outcome?: SubagentOutcome;
   /**
-   * 离开批的终局标记（存量 entry 读侧兼容范围——[collect 退役] 起**只读不写**）。
-   * 历史写点（批收尾 flush 落标 / E9 dispose 落标）已随 sync 批机制退役删除；磁盘上
-   * 存量 record 的 batchFinalized entry 必须容忍解析（旧 session 文件可读），标记保留
-   * 为批域审计/孤儿 merge 透传侧。undefined = 未离开批 / 退役后新记录。
+   * 离开批的终局标记（[B4 改写退役理由] 纯读容忍位）。历史写点（批收尾 flush 落标 /
+   * E9 dispose 落标）已随 sync 批机制退役删除；磁盘上存量 record 的 batchFinalized
+   * entry 必须容忍解析（旧 session 文件可读，B0 #16/#19）。原「批域审计/孤儿 merge
+   * 透传侧」理由已退役——派生视图与 entry 持久化透传随 B4 删除，本标注不再上浮到
+   * 任何视图/回写。undefined = 未离开批 / 退役后新记录。
    */
   batchFinalized?: boolean;
 

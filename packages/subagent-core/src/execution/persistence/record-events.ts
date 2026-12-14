@@ -315,9 +315,10 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
   /** [u3 事实字段] 重试尝试计数（auto_retry_start 帧数；无重试 = 缺省不落键）。 */
   retryAttempts?: number;
   /**
-   * [u3 §3.3.3/§3.3.4 失联清点附注] 清点事实标记（swept 标记 + evidence）——
-   * 仅失联清点写点（startup sweep record 侧）落键，不进停因枚举（§3.3.3 走查补：
-   * 清点事实落回合落定附注）。undefined = 正常回合结束帧。
+   * [B4 退役读容忍位] 失联清点附注（swept 标记 + evidence）：生产写点不存在
+   * （历史清点链已退役），派生视图消费已删（SubagentListItem/lastRound 不再上浮，
+   * B4 同批）；本键仅为存量旧帧解析容忍（B0 #19——旧帧带键不报错不丢弃）。
+   * undefined = 正常回合结束帧。
    */
   swept?: { at: number; evidence: string };
   /**

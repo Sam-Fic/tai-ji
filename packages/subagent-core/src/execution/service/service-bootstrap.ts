@@ -85,11 +85,11 @@ export interface SubagentServiceInit {
    * [subagent-message-steer] chat 域投递承诺存储端口工厂（busy 目标的 subagent_message
    * 受理入队承载；键 = record.id）。实现 = 宿主以 @zhushanwen/session-delivery
    * createDiskDeliveryStore 装配（dir = <dataDir>/delivery-records，file =
-   * deliveryRecordsFileName(recordId)）。缺席 = busy 回落 v13.1 D1 忙时拒绝（npm
+   * deliveryRecordsFileName(subagentId)）。缺席 = busy 回落 v13.1 D1 忙时拒绝（npm
    * 裸消费方语义不变；taiji 宿主恒注入）。
    */
   createChatDeliveryStore?: (
-    recordId: string,
+    subagentId: string,
   ) => import("./chat-delivery-queue.ts").ChatDeliveryStorePort | undefined;
   /** W2: UI 请求处理回调（ask_user 扩展）。
    *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。 */

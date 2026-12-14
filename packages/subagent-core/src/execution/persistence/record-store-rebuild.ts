@@ -623,7 +623,7 @@ export function lastRoundFromFold(
     ...(receipt.retryAttempts !== undefined ? { retryAttempts: receipt.retryAttempts } : {}),
     ...(receipt.observations !== undefined ? { observations: receipt.observations } : {}),
     ...(receipt.stderrTeePath !== undefined ? { stderrTeePath: receipt.stderrTeePath } : {}), // [§3.3.6] 诊断引用透传（仅引用不假设永存）。
-    ...(receipt.swept !== undefined ? { swept: receipt.swept } : {}),
+    // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
   };
 }
 
@@ -1121,10 +1121,9 @@ export function recordToSubagent(r: SubagentSession): SubagentRecordView {
     engine: r.engine,
     // U2：engineHandle 经 entry 持久化（register/archive 双写点均经本派生视图），无则 undefined 自然省略
     engineHandle: r.engineHandle,
-    // [U5 修复 U2 披露的派生视图缺口] batchFinalized 随本派生视图持久化（register entry /
-    // archive entry 双写点均经本派生视图）。[modeless 波3] collectMode 派生视图随字段消亡删除。
-    // undefined 经 JSON.stringify 自然缺省，旧 entry 零迁移。
-    batchFinalized: r.batchFinalized,
+    // [B4 已删除字段] batchFinalized 派生视图持久化透传随退役删除（无写点、存量标注
+    // 不再随 register/archive entry 复写上浮）；旧 entry 残留键读侧自然忽略零迁移。
+    // [modeless 波3] collectMode 派生视图随字段消亡删除。
     // [H2 W1] 来源身份两字段的持久化通路 = v2 注册条目（toRegisteredEntryData 直取）
     // + binding 身份域单源（identityBindingPayload）+ 事件流 fold 重建；漏载荷则
     // entry 无 origin，重启后重建链拿不到来源、D1 派生视图过滤全失效（同型先例：H1 U5

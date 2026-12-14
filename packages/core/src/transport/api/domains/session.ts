@@ -283,7 +283,12 @@ export function getSubagentStreamState(
   sessionId: string,
   recordId: string,
 ): Promise<ServerMessageMap['session.getSubagentStreamState']> {
-  return command('session.getSubagentStreamState', { sessionId, recordId })
+  return command('session.getSubagentStreamState', {
+    sessionId,
+    // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，旧 runtime 读兼容）
+    subagentId: recordId,
+    recordId,
+  })
 }
 
 /**
