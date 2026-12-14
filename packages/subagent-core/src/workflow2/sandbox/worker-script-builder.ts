@@ -5,7 +5,14 @@
  * （run/probe-a22-sandbox.txt：Node 24.11.1 / Bun 1.3.8 / 打包 pi 1.8.0 内嵌 Bun 1.4.4）：
  * - 整体包裹顶层 IIFE（零顶层 const/let/function 声明——杜绝 Node 24 `eval: true`
  *   全局 script goal 宿主变量泄漏）
- * - 7 形参 `AsyncFunction("$ARGS","$CTX","agent","phase","log","signal","require", scriptSource)`
+ * - 8 形参 `AsyncFunction("$ARGS","$CTX","agent","phase","log","signal","require","branch", scriptSource)`
+ *   （第 8 形参 branch = 声明直通原语 `(label, fn) => fn()`，零运行时上下文零事件——
+ *   分支归属由静态骨架 I10 callSiteId→region 映射回答，api.md §2 branch 原语）
+ * - 权威保留名清单 = WORKER_SANDBOX_HOST_NAMES（8 名；语法闸与仓外构建器对账单源锚）
+ *
+ * 保留名清单单源义务：`src/orchestration/script-syntax.ts` 的
+ * WORKER_IIFE_HOST_DECLARED_NAMES 是本清单的对账镜像（仓外语法闸的读取锚），两处漂移
+ * 由 workflow2/__tests__/sandbox-host-names.test.ts 逐项相等断言拦截。
  * - `Object.defineProperty(globalThis,"require",{value:sandboxRequire,writable:false,configurable:false})`
  *   覆写冻结（Node 24 的 globalThis.require 逃逸通道封死；Bun 无该全局亦无害）
  * - sandboxRequire = module.isBuiltin(id) 且排除 bun / bun:* / module / node:module /
@@ -27,6 +34,23 @@ export type WorkerDataPayload = {
 
 /** 沙箱禁令模块集合（api.md 原词；bun:* 前缀单独判定）。 */
 const FORBIDDEN_MODULE_IDS = ["bun", "module", "node:module", "worker_threads", "node:worker_threads"] as const;
+
+/**
+ * 沙箱 AsyncFunction 8 形参保留名（api.md §2 唯一权威清单；含 branch 声明直通原语）。
+ * 消费面：沙箱形参拼接（本文件唯一拼接点）+ 仓外构建器语法闸对账（经
+ * orchestration/script-syntax.ts 镜像清单读取）。脚本顶层重声明任一名字 = 真机
+ * SyntaxError，语法闸在构建期拦下。
+ */
+export const WORKER_SANDBOX_HOST_NAMES = [
+	"$ARGS",
+	"$CTX",
+	"agent",
+	"phase",
+	"log",
+	"signal",
+	"require",
+	"branch",
+] as const;
 
 /**
  * 生成 worker eval 源码。唯一拼接点——IPC 消息词表（7 条）与沙箱契约只在本文件出现。
@@ -59,11 +83,11 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   } catch (_) {
     // Bun 部分版本 defineProperty 冻结失败：退回普通赋值保住「globalThis.require 命中
     // 同一拦截矩阵」的事实（B3 断言面：globalThis.require(...) 同步抛 forbidden），
-    // 7 形参通道仍恒在（形参 require 遮蔽全局）。
+    // 8 形参通道仍恒在（形参 require 遮蔽全局）。
     try {
       globalThis.require = sandboxRequire;
     } catch (_) {
-      // 双失败（极端宿主）：仅剩 7 形参通道，B3 的 globalThis.require 断言在关闭。
+      // 双失败（极端宿主）：仅剩 8 形参通道，B3 的 globalThis.require 断言在关闭。
     }
   }
   // $ARGS/$CTX 只读在 worker 侧重冻结：workerData 结构化克隆丢 frozen 位（V8 序列化
@@ -131,12 +155,15 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
     // 宿主侧内存表会被微任务排空绕过；快照随消息走，判据不可绕。
     _safePost({ type: "step-call", stepIndex, opts, phase: __currentPhase, pendingIndexes: [...__pending.keys()] });
   });
+  // branch 声明直通（api.md §2 定案）：严格 (label, fn) => fn()——零包裹零上下文零事件；
+  // label 静态性/遮蔽/回退语义在静态骨架层裁决，运行时不做任何校验。
+  const branch = (label, fn) => fn();
   const _AsyncFunction = (async () => {}).constructor;
   const __script = new _AsyncFunction(
-    "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require",
+    "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",
     ${scriptSourceJson}
   );
-  __script(frozenArgs, frozenCtx, agent, phase, log, controller.signal, sandboxRequire)
+  __script(frozenArgs, frozenCtx, agent, phase, log, controller.signal, sandboxRequire, branch)
     .then((value) => {
       _safePost({ type: "return", value });
     })

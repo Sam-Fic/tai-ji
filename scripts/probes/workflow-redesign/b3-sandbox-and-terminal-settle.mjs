@@ -73,6 +73,30 @@ try {
 R.ctx_readonly_effect = $CTX.runId === "tampered-from-script" ? "writable" : "readonly";
 R.ctx_run_id_visible = typeof $CTX.runId === "string" && $CTX.runId.length > 0 ? "visible" : "missing";
 
+// branch 声明直通断言（8 形参第 8 名；api.md §2：(label, fn) => fn() 零包裹，
+// await 返回值/异常/早退原样传播，回调内 phase 捕获不变且事件仅一次）
+R.branch_type = typeof branch === "function" ? "function" : String(typeof branch);
+const brRet = await branch("probe-label", async () => {
+  phase("branch-inside");
+  return 42;
+});
+R.branch_await_ret = brRet === 42 ? "passed" : String(brRet);
+phase("after-branch");
+try {
+  await branch("boom-label", async () => {
+    throw new Error("boom-inside");
+  });
+  R.branch_exc = "swallowed";
+} catch (e) {
+  R.branch_exc = e && e.message === "boom-inside" ? "propagated" : String(e && e.message);
+}
+// 早退原样传播：回调内 return 仅为回调自身返回（fn() 语义零包裹），脚本继续执行到末尾
+const earlyRet = await branch("early-label", async () => "early-value");
+R.branch_early = earlyRet === "early-value" ? "returned" : String(earlyRet);
+// 回调内 phase 后派发：step-call 携带的 phase 捕获在 branch 之后不回退（零运行时上下文）
+// ——agent 派发形态在 node 台架 branchPhaseCapture 场景覆盖（pi 侧 mock 无成员剧本，
+// matrix 只验 branch 直通与 phase 事件，两运行时同源代码）。
+
 return R;
 `
 }
@@ -99,6 +123,13 @@ async function nodeRigMatrix() {
   if (!settled) throw new Error('node matrix run never settled')
   const matrix = settled.settlement?.result
   obs('node_matrix_returned', typeof matrix === 'object' && matrix !== null, matrix)
+  obs('node_branch_channel', matrix?.branch_type === 'function' && matrix?.branch_await_ret === 'passed' && matrix?.branch_exc === 'propagated' && matrix?.branch_early === 'returned', `${matrix?.branch_type}/${matrix?.branch_await_ret}/${matrix?.branch_exc}/${matrix?.branch_early}`)
+  const nodeEvents = readEvents(jp) ?? []
+  const nodePhaseEvents = nodeEvents.filter((e) => e.type === 'phase.entered')
+  obs('node_branch_phase_capture', JSON.stringify(nodePhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), nodePhaseEvents.map((e) => e.phase).join(','))
+  const branchStep = nodeEvents.find((e) => e.type === 'step.started' && e.name === 'probe-branch-step')
+  obs('node_branch_phase_not_reset', branchStep === undefined, branchStep === undefined ? 'no-agent-in-matrix (moved to branchPhaseCapture)' : String(branchStep?.phase))
+  obs('node_journal_zero_branch_events', nodeEvents.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled'].includes(e.type)), [...new Set(nodeEvents.map((e) => e.type))].join(','))
 
   // 不可克隆返回 → value_not_clonable 结构化错误 → failed（UC-34）
   const cloneRun = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath: clonePath, args: {} })
@@ -182,6 +213,9 @@ ${nonClonableScriptSource()}
       obs('pi_matrix_done', settledMatrix?.outcome === 'done', settledMatrix?.outcome)
       obs('pi_matrix_returned', typeof settledMatrix?.result === 'object' && settledMatrix?.result !== null, typeof settledMatrix?.result)
       globalThis.__piMatrix = settledMatrix?.result
+      const piPhaseEvents = matrixJ.events.filter((e) => e.type === 'phase.entered')
+      obs('pi_branch_phase_capture', JSON.stringify(piPhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), piPhaseEvents.map((e) => e.phase).join(','))
+      obs('pi_journal_zero_branch_events', matrixJ.events.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled'].includes(e.type)), [...new Set(matrixJ.events.map((e) => e.type))].join(','))
       const settledClone = cloneJ.events.find((e) => e.type === 'run.settled')
       obs('pi_clonable_failed', settledClone?.outcome === 'failed', settledClone?.outcome)
       obs('pi_clonable_code', String(settledClone?.error ?? '').includes('value_not_clonable'), settledClone?.error)
@@ -201,6 +235,42 @@ function readPiJournalSafe(path) {
   } catch {
     return undefined
   }
+}
+
+// ── ③ branch 直通 phase 捕获（node 台架专属：真实 Worker + fake 端口）─────────
+// await branch 后派发：step-call phase 捕获不回退（零运行时上下文）、恒信封 envelope、
+// phase 事件仍仅一次。pi Bun 侧的 branch 通道与 phase 事件已由 matrix 覆盖。
+async function branchPhaseCapture() {
+  const rig = createEngineRig('b3branchphase')
+  const { reduce, Workflow2Engine } = await importEngine()
+  const fake = makeFakePorts()
+  const engine = new Workflow2Engine(fake.ports)
+  const scriptPath = writeWorkflowScript(rig.projectDir, 'b3-branch-phase', `
+phase("before-branch");
+const brRet = await branch("phase-probe", async () => {
+  phase("branch-inside");
+  return "cb";
+});
+phase("after-branch");
+const envelope = await agent({ prompt: "probe step", name: "probe-branch-step" });
+return { brRet, envelopeOk: envelope && typeof envelope === "object" && envelope.ok === true, envelopeShape: envelope && typeof envelope === "object" ? Object.keys(envelope).sort().join(",") : String(typeof envelope) };
+`)
+  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const jp = journalPathOf(rig, started.runId)
+  const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
+  if (!settled) throw new Error('branch phase run never settled')
+  const result = settled.settlement?.result
+  obs('branch_phase_return', result?.brRet === 'cb' && result?.envelopeOk === true, JSON.stringify(result))
+  obs('branch_phase_envelope', typeof result?.envelopeShape === 'string' && result?.envelopeShape.includes('ok') && result?.envelopeShape.includes('value'), result?.envelopeShape)
+  const events = readEvents(jp) ?? []
+  const phaseSeq = events.filter((e) => e.type === 'phase.entered').map((e) => e.phase)
+  obs('branch_phase_sequence', JSON.stringify(phaseSeq) === JSON.stringify(['before-branch', 'branch-inside', 'after-branch']), phaseSeq.join(','))
+  const branchStep = events.find((e) => e.type === 'step.started' && e.name === 'probe-branch-step')
+  obs('branch_phase_not_reset', branchStep?.phase === 'after-branch', branchStep?.phase)
+  const insideCount = phaseSeq.filter((p) => p === 'branch-inside').length
+  obs('branch_phase_once', insideCount === 1, insideCount)
+  obs('branch_ipc_zero_new_events', events.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled'].includes(e.type)), [...new Set(events.map((e) => e.type))].join(','))
+  rig.cleanup()
 }
 
 // ── ② resume 前置抛异常 → run.settled(failed) 原子收敛原断点 Step(0) ──────────────
@@ -282,6 +352,8 @@ try {
   obs('node_iife_no_leak', ['leak_worker', 'leak_sandbox_require', 'leak_pending', 'leak_controller', 'leak_parent_port'].every((k) => matrix?.[k] === 'clean'), FORBIDDEN_KEYS.map((k) => matrix?.[k]).join(','))
   obs('node_ctx_readonly', matrix?.ctx_frozen === 'frozen' && matrix?.ctx_readonly_effect === 'readonly' && matrix?.ctx_run_id_visible === 'visible', `${matrix?.ctx_frozen}/${matrix?.ctx_readonly_effect}/${matrix?.ctx_run_id_visible}`)
   node.rig.cleanup()
+
+  await branchPhaseCapture()
 
   await resumeExplosion()
 
