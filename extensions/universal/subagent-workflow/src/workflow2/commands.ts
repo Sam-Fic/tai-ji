@@ -219,6 +219,22 @@ type SubagentModelClassification =
 	| { kind: "workflow-run"; requestId: string; runId: string; provider: string; modelId: string; thinkingLevel?: string }
 	| { kind: "delegate" };
 
+/** delegate 分流守卫链（任一命中 = 非模型切换负载，回退 delegate 通道；顺序即判定序）。 */
+function delegateGuardHit(record: Record<string, unknown>): boolean {
+	const requestId = record.requestId;
+	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return true;
+	const runId = record.runId;
+	if (typeof runId !== "string" || runId === "") return true;
+	const recordId = record.recordId;
+	if (typeof recordId === "string" && recordId !== "") return true;
+	const provider = record.provider;
+	const modelId = record.modelId;
+	if (typeof provider !== "string" || provider === "" || typeof modelId !== "string" || modelId === "") {
+		return true;
+	}
+	return false;
+}
+
 function classifySubagentModelPayload(args: string): SubagentModelClassification {
 	let raw: unknown;
 	try {
@@ -228,17 +244,11 @@ function classifySubagentModelPayload(args: string): SubagentModelClassification
 	}
 	if (typeof raw !== "object" || raw === null) return { kind: "delegate" };
 	const record = raw as Record<string, unknown>;
-	const requestId = record.requestId;
-	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return { kind: "delegate" };
-	const runId = record.runId;
-	if (typeof runId !== "string" || runId === "") return { kind: "delegate" };
-	const recordId = record.recordId;
-	if (typeof recordId === "string" && recordId !== "") return { kind: "delegate" };
-	const provider = record.provider;
-	const modelId = record.modelId;
-	if (typeof provider !== "string" || provider === "" || typeof modelId !== "string" || modelId === "") {
-		return { kind: "delegate" };
-	}
+	if (delegateGuardHit(record)) return { kind: "delegate" };
+	const requestId = record.requestId as string;
+	const runId = record.runId as string;
+	const provider = record.provider as string;
+	const modelId = record.modelId as string;
 	const thinkingLevel = record.thinkingLevel;
 	return {
 		kind: "workflow-run",

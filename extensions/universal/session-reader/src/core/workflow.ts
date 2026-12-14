@@ -463,121 +463,136 @@ export function parseRunRecordStream(
 
 // ---- [B11④] parseWorkflow2JournalStream（workflow2 `<runId>.jsonl` → WorkflowOverview）----
 
-/**
- * workflow2 journal 流解析（9 类事件词表 → WorkflowOverview；与 renderWorkflowOverview
- * 同一渲染出口——step 的 call sessionId/sessionFile 是 LLM 跳 outline/detail 的入口，
- * sessionFile 取自 step.settled 帧信封两臂同形字段）。纯逻辑零 IO。
- *
- * 读侧定位（F11/E4 口径）：独立只读投影实现（扩展零跨包运行时耦合，不直引共享
- * reduce()），终态语义与 packages/subagent-core/src/workflow2/domain/reduce.ts 等价，
- * 由 workflow-journal 等价性单测在同样本 journal 上锁定。状态机语义逐条对齐：
- * run.interrupted 置位 / run.resumed 清除（续跑转回 running）/
- * run.settled 终局并原子收敛在途步骤为 'cancelled'（I4）。
- *
- * status 三态：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted 后
- * 未 resumed = interrupted（resumed 清除回 running）；run.settled = done。
- * version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
- */
-export function parseWorkflow2JournalStream(
-  content: string | undefined,
-  runId: string,
-  stateFile: string,
-): WorkflowOverview {
-  let workflowName: string | undefined
-  let startedAt: number | undefined
-  let interrupted = false
-  let settled: { outcome?: string; error?: string; ts?: number } | undefined
-  let usedTokens = 0
-  const calls = new Map<number, {
+/** journal 事件流折叠状态（parseWorkflow2JournalStream 逐事件累积，族处理函数共写）。 */
+interface JournalFoldState {
+  workflowName?: string
+  startedAt?: number
+  interrupted: boolean
+  settled?: { outcome?: string; error?: string; ts?: number }
+  usedTokens: number
+  calls: Map<number, {
     name?: string
     model?: string
     status: 'running' | 'done' | 'cancelled'
     durationMs?: number
     sessionId?: string
     sessionFile?: string
-  }>()
-  for (const line of content?.split('\n') ?? []) {
-    const trimmed = line.trim()
-    if (trimmed === '') continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue // 坏行跳过（撕裂尾宽容）
-    }
-    if (typeof parsed !== 'object' || parsed === null) continue
-    const rec = parsed as Record<string, unknown>
-    switch (rec.type) {
-      case 'run.created': {
-        if (typeof rec.workflowName === 'string') workflowName = rec.workflowName
-        if (typeof rec.ts === 'number') startedAt = rec.ts
-        break
-      }
-      case 'step.started': {
-        if (typeof rec.stepIndex === 'number') {
-          calls.set(rec.stepIndex, {
-            status: 'running',
-            ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
-            ...(typeof rec.model === 'string' ? { model: rec.model } : {}),
-          })
-        }
-        break
-      }
-      case 'step.settled': {
-        if (typeof rec.stepIndex === 'number') {
-          const prev = calls.get(rec.stepIndex) ?? { status: 'running' as const }
-          const result = typeof rec.result === 'object' && rec.result !== null
-            ? (rec.result as Record<string, unknown>)
-            : undefined
-          const sessionId = typeof result?.sessionId === 'string' ? result.sessionId : undefined
-          const sessionFile = typeof result?.sessionFile === 'string' ? result.sessionFile
-            : typeof rec.sessionFile === 'string' ? rec.sessionFile : undefined
-          calls.set(rec.stepIndex, {
-            ...prev,
-            status: 'done',
-            ...(typeof rec.durationMs === 'number' ? { durationMs: rec.durationMs } : {}),
-            ...(sessionId !== undefined ? { sessionId } : {}),
-            ...(sessionFile !== undefined ? { sessionFile } : {}),
-          })
-        }
-        break
-      }
-      case 'run.logged': {
-        if (rec.truncated === true) break // 截断标记不入预算
-        break
-      }
-      case 'run.interrupted':
-        interrupted = true
-        break
-      case 'run.resumed':
-        // 中断 → 续跑转回 running（与 WORKFLOW_RUN_MACHINE interrupted→running 同边；
-        // 漏处理会让续跑中的运行被读侧误报 interrupted）
-        interrupted = false
-        break
-      case 'run.settled':
-        settled = {
-          ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
-          ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
-          ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
-        }
-        // I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：
-        // run.settled 应用时仍未 settle 的步骤标 'cancelled'，零 running 残留。
-        for (const [idx, call] of calls) {
-          if (call.status === 'running') calls.set(idx, { ...call, status: 'cancelled' })
-        }
-        break
-      default:
-        break
-    }
-    // usage 累加（step.settled.usage.totalTokens；读侧预算行显示用）
-    if (rec.type === 'step.settled' && typeof rec.usage === 'object' && rec.usage !== null) {
-      const usage = rec.usage as Record<string, unknown>
-      if (typeof usage.totalTokens === 'number') usedTokens += usage.totalTokens
-    }
-  }
+  }>
+}
 
-  const status: WorkflowOverview['status'] = settled !== undefined ? 'done' : interrupted ? 'interrupted' : 'running'
-  const steps: WorkflowStep[] = [...calls.entries()]
+/** 单行 journal → Record（空行 / 坏行 / 非对象形状一律 undefined）。 */
+function parseJournalLine(line: string): Record<string, unknown> | undefined {
+  const trimmed = line.trim()
+  if (trimmed === '') return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return undefined // 坏行跳过（撕裂尾宽容）
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  return parsed as Record<string, unknown>
+}
+
+function applyRunCreated(state: JournalFoldState, rec: Record<string, unknown>): void {
+  if (typeof rec.workflowName === 'string') state.workflowName = rec.workflowName
+  if (typeof rec.ts === 'number') state.startedAt = rec.ts
+}
+
+function applyStepStarted(state: JournalFoldState, rec: Record<string, unknown>): void {
+  if (typeof rec.stepIndex !== 'number') return
+  state.calls.set(rec.stepIndex, {
+    status: 'running',
+    ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+    ...(typeof rec.model === 'string' ? { model: rec.model } : {}),
+  })
+}
+
+/** step.settled 帧的会话回联字段（result 信封 sessionId/sessionFile 优先，顶层 sessionFile 回退）。 */
+function settledSessionRefs(rec: Record<string, unknown>): { sessionId?: string; sessionFile?: string } {
+  const result = typeof rec.result === 'object' && rec.result !== null
+    ? (rec.result as Record<string, unknown>)
+    : undefined
+  const sessionId = typeof result?.sessionId === 'string' ? result.sessionId : undefined
+  const sessionFile = typeof result?.sessionFile === 'string' ? result.sessionFile
+    : typeof rec.sessionFile === 'string' ? rec.sessionFile : undefined
+  return { sessionId, sessionFile }
+}
+
+function applyStepSettled(state: JournalFoldState, rec: Record<string, unknown>): void {
+  if (typeof rec.stepIndex !== 'number') return
+  const prev = state.calls.get(rec.stepIndex) ?? { status: 'running' as const }
+  const { sessionId, sessionFile } = settledSessionRefs(rec)
+  state.calls.set(rec.stepIndex, {
+    ...prev,
+    status: 'done',
+    ...(typeof rec.durationMs === 'number' ? { durationMs: rec.durationMs } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(sessionFile !== undefined ? { sessionFile } : {}),
+  })
+  // usage 累加（step.settled.usage.totalTokens；读侧预算行显示用）
+  if (typeof rec.usage === 'object' && rec.usage !== null) {
+    const usage = rec.usage as Record<string, unknown>
+    if (typeof usage.totalTokens === 'number') state.usedTokens += usage.totalTokens
+  }
+}
+
+/** I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：零 running 残留。 */
+function cancelInFlightCalls(state: JournalFoldState): void {
+  for (const [idx, call] of state.calls) {
+    if (call.status === 'running') state.calls.set(idx, { ...call, status: 'cancelled' })
+  }
+}
+
+function applyRunSettled(state: JournalFoldState, rec: Record<string, unknown>): void {
+  state.settled = {
+    ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
+    ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
+    ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
+  }
+  cancelInFlightCalls(state)
+}
+
+/** 9 类事件词表分派：每族一个 apply 函数；未知事件宽容跳过。 */
+function applyJournalEvent(state: JournalFoldState, rec: Record<string, unknown>): void {
+  switch (rec.type) {
+    case 'run.created':
+      applyRunCreated(state, rec)
+      break
+    case 'step.started':
+      applyStepStarted(state, rec)
+      break
+    case 'step.settled':
+      applyStepSettled(state, rec)
+      break
+    case 'run.logged':
+      // no-op（截断标记不入预算：usage 只认 step.settled.usage）
+      break
+    case 'run.interrupted':
+      state.interrupted = true
+      break
+    case 'run.resumed':
+      // 中断 → 续跑转回 running（与 WORKFLOW_RUN_MACHINE interrupted→running 同边；
+      // 漏处理会让续跑中的运行被读侧误报 interrupted）
+      state.interrupted = false
+      break
+    case 'run.settled':
+      applyRunSettled(state, rec)
+      break
+    default:
+      break
+  }
+}
+
+/** 折叠状态 → WorkflowOverview（status 三态推导 + steps 投影）。 */
+function projectJournalOverview(
+  state: JournalFoldState,
+  runId: string,
+  stateFile: string,
+): WorkflowOverview {
+  const status: WorkflowOverview['status'] =
+    state.settled !== undefined ? 'done' : state.interrupted ? 'interrupted' : 'running'
+  const steps: WorkflowStep[] = [...state.calls.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([index, call]) => ({
       index,
@@ -594,12 +609,48 @@ export function parseWorkflow2JournalStream(
     stateFile,
     status,
     version: 'wf-run-v2',
-    ...(workflowName !== undefined ? { script: workflowName } : {}),
-    ...(startedAt !== undefined ? { startedAt: new Date(startedAt).toISOString() } : {}),
-    ...(settled?.ts !== undefined ? { completedAt: new Date(settled.ts).toISOString() } : {}),
-    ...(settled?.outcome !== undefined ? { reason: settled.outcome } : {}),
-    ...(settled?.error !== undefined ? { error: settled.error } : {}),
-    budget: usedTokens > 0 ? { usedTokens, totalCallCount: steps.length } : {},
+    ...(state.workflowName !== undefined ? { script: state.workflowName } : {}),
+    ...(state.startedAt !== undefined ? { startedAt: new Date(state.startedAt).toISOString() } : {}),
+    ...(state.settled?.ts !== undefined ? { completedAt: new Date(state.settled.ts).toISOString() } : {}),
+    ...(state.settled?.outcome !== undefined ? { reason: state.settled.outcome } : {}),
+    ...(state.settled?.error !== undefined ? { error: state.settled.error } : {}),
+    budget: state.usedTokens > 0 ? { usedTokens: state.usedTokens, totalCallCount: steps.length } : {},
     steps,
   }
+}
+
+/**
+ * workflow2 journal 流解析（9 类事件词表 → WorkflowOverview；与 renderWorkflowOverview
+ * 同一渲染出口——step 的 call sessionId/sessionFile 是 LLM 跳 outline/detail 的入口，
+ * sessionFile 取自 step.settled 帧信封两臂同形字段）。纯逻辑零 IO。
+ *
+ * 读侧定位（F11/E4 口径）：独立只读投影实现（扩展零跨包运行时耦合，不直引共享
+ * reduce()），终态语义与 packages/subagent-core/src/workflow2/domain/reduce.ts 等价，
+ * 由 workflow-journal 等价性单测在同样本 journal 上锁定。状态机语义逐条对齐：
+ * run.interrupted 置位 / run.resumed 清除（续跑转回 running）/
+ * run.settled 终局并原子收敛在途步骤为 'cancelled'（I4）。
+ *
+ * status 三态：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted 后
+ * 未 resumed = interrupted（resumed 清除回 running）；run.settled = done。
+ * version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
+ *
+ * 结构：逐行解析（parseJournalLine）→ 事件族分派（applyJournalEvent，每族具名
+ * apply 函数共写 JournalFoldState）→ 终态投影（projectJournalOverview）。
+ */
+export function parseWorkflow2JournalStream(
+  content: string | undefined,
+  runId: string,
+  stateFile: string,
+): WorkflowOverview {
+  const state: JournalFoldState = {
+    interrupted: false,
+    usedTokens: 0,
+    calls: new Map(),
+  }
+  for (const line of content?.split('\n') ?? []) {
+    const rec = parseJournalLine(line)
+    if (rec === undefined) continue
+    applyJournalEvent(state, rec)
+  }
+  return projectJournalOverview(state, runId, stateFile)
 }

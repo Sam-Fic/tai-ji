@@ -80,55 +80,42 @@ function safeJson(value: unknown): string | undefined {
 	}
 }
 
-/**
- * 构建 L2 右侧详情完整内容行（渲染与行数统计同源）。
- *
- * memberSnapshot = 组件在进入 L2 时按 sessionFile 一次性事实读的结果
- * （不周期重读成员文件；journal 步骤事实仍由提交事件推进）。
- */
-export function buildStepDetailLines(
-	step: {
-		stepIndex: number;
-		name: string;
-		status: "running" | "done" | "failed" | "cancelled";
-		attempt: number;
-		reuse: boolean;
-		model?: string;
-		thinkingLevel?: string;
-		phase?: string;
-		phaseOccurrenceIndex?: number;
-		startedAt: number;
-		settledAt?: number;
-		usage?: { input: number; output: number; totalTokens: number };
-		durationMs?: number;
-		error?: string;
-		result?: { ok: boolean; value?: unknown; rawText?: string; error?: { code: string; message: string } };
-		spillRef?: string;
-		memberRecordId?: string;
-		sessionFile?: string;
-		callSiteId?: number;
-	},
-	opts: {
-		expanded: boolean;
-		theme: ThemeLike;
-		width: number;
-		memberSnapshot?: MemberSnapshot;
-	},
-): string[] {
-	const width = Math.max(20, opts.width - BOX_BORDER_CHARS);
-	const lines: string[] = [];
-	const cut = (text: string): string => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
+/** L2 详情 step 输入形状（buildStepDetailLines / stepDetailLineCount 共用）。 */
+type StepDetailInput = {
+	stepIndex: number;
+	name: string;
+	status: "running" | "done" | "failed" | "cancelled";
+	attempt: number;
+	reuse: boolean;
+	model?: string;
+	thinkingLevel?: string;
+	phase?: string;
+	phaseOccurrenceIndex?: number;
+	startedAt: number;
+	settledAt?: number;
+	usage?: { input: number; output: number; totalTokens: number };
+	durationMs?: number;
+	error?: string;
+	result?: { ok: boolean; value?: unknown; rawText?: string; error?: { code: string; message: string } };
+	spillRef?: string;
+	memberRecordId?: string;
+	sessionFile?: string;
+	callSiteId?: number;
+};
 
-	lines.push(opts.theme.fg("muted", `Detail · step #${step.stepIndex}`));
+/** 详情头部段（标题 / 状态·模型 / attempt·时长·token / phase·callSite）。 */
+function detailHeaderLines(step: StepDetailInput, cut: (t: string) => string, theme: ThemeLike): string[] {
+	const lines: string[] = [];
+	lines.push(theme.fg("muted", `Detail · step #${step.stepIndex}`));
 	lines.push(
-		`${statusDotStr(statusTextOf(step), opts.theme)} ${step.status} · model: ${step.model ?? "-"}${
+		`${statusDotStr(statusTextOf(step), theme)} ${step.status} · model: ${step.model ?? "-"}${
 			step.thinkingLevel !== undefined ? ` (${step.thinkingLevel})` : ""
 		}`,
 	);
 	const usage = step.usage;
 	const tokenText = usage !== undefined ? `${usage.totalTokens} tok (in ${usage.input} / out ${usage.output})` : "tokens: -";
 	lines.push(
-		opts.theme.fg(
+		theme.fg(
 			"dim",
 			cut(`attempt ${step.attempt}${step.reuse ? " · reuse" : ""} · ${formatDuration(step.durationMs)} · ${tokenText}`),
 		),
@@ -137,31 +124,78 @@ export function buildStepDetailLines(
 		? `phase: ${step.phase}#${step.phaseOccurrenceIndex ?? 0}`
 		: "phase: -";
 	const siteText = step.callSiteId !== undefined ? ` · callSite #${step.callSiteId}` : " · unattributed";
-	lines.push(opts.theme.fg("dim", cut(`${phaseText}${siteText}`)));
+	lines.push(theme.fg("dim", cut(`${phaseText}${siteText}`)));
 	lines.push("");
+	return lines;
+}
 
-	if (step.error !== undefined) {
-		lines.push(opts.theme.fg("error", "Error"));
-		for (const line of step.error.split("\n")) lines.push(opts.theme.fg("error", cut(`  ${line}`)));
-		lines.push("");
-	}
-
-	const expandHint = step.status === "running" && step.result === undefined ? "" : ` · ⏎ ${opts.expanded ? "collapse" : "expand"}`;
-	lines.push(opts.theme.fg("muted", cut(`Result${expandHint}`)));
-	lines.push(...resultSummaryLines(step, opts.expanded));
+/** 错误段（error 多行红字 + 段尾空行；无 error 不产行）。 */
+function detailErrorLines(step: StepDetailInput, cut: (t: string) => string, theme: ThemeLike): string[] {
+	if (step.error === undefined) return [];
+	const lines: string[] = [];
+	lines.push(theme.fg("error", "Error"));
+	for (const line of step.error.split("\n")) lines.push(theme.fg("error", cut(`  ${line}`)));
 	lines.push("");
+	return lines;
+}
 
+/** Result 段（expand 提示 + resultSummaryLines + 段尾空行）。 */
+function detailResultLines(step: StepDetailInput, cut: (t: string) => string, theme: ThemeLike, expanded: boolean): string[] {
+	const lines: string[] = [];
+	const expandHint = step.status === "running" && step.result === undefined ? "" : ` · ⏎ ${expanded ? "collapse" : "expand"}`;
+	lines.push(theme.fg("muted", cut(`Result${expandHint}`)));
+	lines.push(...resultSummaryLines(step, expanded));
+	lines.push("");
+	return lines;
+}
+
+/** spill + Member 段（成员快照事实读行；均缺省时不产行）。 */
+function detailMemberLines(
+	step: StepDetailInput,
+	cut: (t: string) => string,
+	theme: ThemeLike,
+	memberSnapshot: MemberSnapshot | undefined,
+): string[] {
+	const lines: string[] = [];
 	if (step.spillRef !== undefined) {
-		lines.push(opts.theme.fg("dim", cut(`spill: ${step.spillRef}`)));
+		lines.push(theme.fg("dim", cut(`spill: ${step.spillRef}`)));
 	}
 	if (step.memberRecordId !== undefined || step.sessionFile !== undefined) {
-		lines.push(opts.theme.fg("muted", "Member"));
-		if (step.memberRecordId !== undefined) lines.push(opts.theme.fg("dim", cut(`  record: ${step.memberRecordId}`)));
-		if (step.sessionFile !== undefined) lines.push(opts.theme.fg("dim", cut(`  session: ${step.sessionFile}`)));
-		for (const line of opts.memberSnapshot?.lines ?? []) lines.push(opts.theme.fg("dim", cut(`  ${line}`)));
+		lines.push(theme.fg("muted", "Member"));
+		if (step.memberRecordId !== undefined) lines.push(theme.fg("dim", cut(`  record: ${step.memberRecordId}`)));
+		if (step.sessionFile !== undefined) lines.push(theme.fg("dim", cut(`  session: ${step.sessionFile}`)));
+		for (const line of memberSnapshot?.lines ?? []) lines.push(theme.fg("dim", cut(`  ${line}`)));
 		lines.push("");
 	}
 	return lines;
+}
+
+/**
+ * 构建 L2 右侧详情完整内容行（渲染与行数统计同源）。
+ *
+ * memberSnapshot = 组件在进入 L2 时按 sessionFile 一次性事实读的结果
+ * （不周期重读成员文件；journal 步骤事实仍由提交事件推进）。
+ *
+ * 结构：渲染段各自具名 helper（header / error / result / member），本函数只做
+ * 宽度规整 + 段顺序拼接。
+ */
+export function buildStepDetailLines(
+	step: StepDetailInput,
+	opts: {
+		expanded: boolean;
+		theme: ThemeLike;
+		width: number;
+		memberSnapshot?: MemberSnapshot;
+	},
+): string[] {
+	const width = Math.max(20, opts.width - BOX_BORDER_CHARS);
+	const cut = (text: string): string => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
+	return [
+		...detailHeaderLines(step, cut, opts.theme),
+		...detailErrorLines(step, cut, opts.theme),
+		...detailResultLines(step, cut, opts.theme, opts.expanded),
+		...detailMemberLines(step, cut, opts.theme, opts.memberSnapshot),
+	];
 }
 
 /** L2 详情内容总行数（供滚动 max 计算；与渲染同源不重复生成第二份逻辑）。 */

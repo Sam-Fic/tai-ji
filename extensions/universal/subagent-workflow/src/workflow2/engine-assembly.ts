@@ -19,11 +19,15 @@ import {
 } from "@zhushanwen/extension-protocol";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { GLOBAL_SLOT_KEYS, assertModelInCatalog, configureCore, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
+import { assertModelInCatalog, configureCore, getModelConfigService, getSubagentService, type AgentCallOpts, type AgentResult } from "@zhushanwen/subagent-core";
 import type { AgentStepOpts, StepDispatchResult, Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
 import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 import { createPiHostServices } from "../host/pi-host.ts";
+import {
+	processSlot,
+	type Workflow2JournalSubscriber,
+} from "./assembly-slot.ts";
 import { scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2");
@@ -44,6 +48,18 @@ function toAgentCallOpts(opts: AgentStepOpts): AgentCallOpts {
 	};
 }
 
+/** AgentResult.usage → 信封 usage 块（缺省字段补 0；可选维度按存在展开）。 */
+function dispatchUsageBlock(usage: NonNullable<AgentResult["usage"]>): NonNullable<StepDispatchResult["usage"]> {
+	return {
+		input: usage.input ?? 0,
+		output: usage.output ?? 0,
+		totalTokens: (usage.input ?? 0) + (usage.output ?? 0),
+		...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
+		...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
+		...(usage.cost !== undefined ? { cost: usage.cost } : {}),
+	};
+}
+
 /** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。 */
 function toDispatchResult(result: AgentResult): StepDispatchResult {
 	const usage = result.usage;
@@ -57,117 +73,25 @@ function toDispatchResult(result: AgentResult): StepDispatchResult {
 		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
 		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
 		...(result.toolCalls !== undefined ? { toolCallCount: result.toolCalls.length } : {}),
-		...(usage !== undefined
-			? {
-					usage: {
-						input: usage.input ?? 0,
-						output: usage.output ?? 0,
-						totalTokens: (usage.input ?? 0) + (usage.output ?? 0),
-						...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
-						...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
-						...(usage.cost !== undefined ? { cost: usage.cost } : {}),
-					},
-				}
-			: {}),
+		...(usage !== undefined ? { usage: dispatchUsageBlock(usage) } : {}),
 		durationMs: result.durationMs ?? 0,
 	};
 }
 
-/** workflow2 会话装配态（pi 句柄 + 引擎单例；reload 随 factory 重跑重建）。 */
-export type Workflow2Assembly = {
-	engine: Workflow2Engine;
-	/** session_start 绑定（resolveRootSessionId 用；未绑定时 fail-fast）。 */
-	rootSessionId: string | undefined;
-}
+/** workflow2 会话装配态与订阅者类型：定义在 assembly-slot（槽访问单点），此处 re-export 保持消费面 import 不动。 */
+export type { Workflow2Assembly, Workflow2JournalSubscriber } from "./assembly-slot.ts";
+
+/** 槽访问函数（processSlot / getWorkflow2Assembly / requireRootSessionId / 测试重置）：单一源 assembly-slot，re-export 保持既有消费面（commands/lifecycle/tools）不动。 */
+export {
+	_resetWorkflow2AssemblyForTest,
+	getWorkflow2Assembly,
+	requireRootSessionId,
+} from "./assembly-slot.ts";
 
 /**
- * journal 提交事件订阅者（E30 onJournalEvent 消费侧）。
- *
- * 输入即引擎 publishJournalEvent 的原参数（rootSessionId/runId/journalPath + 事件 +
- * 折叠视图快照）。订阅方自行按 runId/rootSessionId 过滤；view 是引擎内存折叠产物
- * （未脱敏），回显面消费者必须在入口处过 redactRunViewEcho（面板/托盘同约定）。
+ * 进程级装配槽：实现在 assembly-slot（断 tray-widget 反向依赖环；世代语义注释见该文件）。
+ * 本文件保留装配/hook 挂载与 pi 句柄绑定职责，经 processSlot() 读写槽。
  */
-export type Workflow2JournalSubscriber = (input: {
-	rootSessionId: string;
-	runId: string;
-	journalPath: string;
-	event: import("@zhushanwen/subagent-core/workflow2").WorkflowRunEvent;
-	view: import("@zhushanwen/subagent-core/workflow2").WorkflowRun;
-}) => void;
-
-/**
- * 进程级装配槽。
- *
- * 为什么不能放模块级变量：pi 的 extension loader 用 `createJiti(..., {moduleCache:false})`
- * 且 `reload()` 先 `clearExtensionCache()`——reload 后本模块会被整体重新求值（实测：jiti
- * 对 .ts/.js 均不复用上一世代模块实例，模块级 `let` 归零）。若装配态住模块级，reload 会
- * new 出第二个 Workflow2Engine，而旧引擎的在途 run 只存在于旧实例内存表 → 新控制面 abort
- * 报 `run_already_running`（"running in another process"）、activeRunIds 为空使
- * session_shutdown/session_tree 扫不到它、磁盘路径建第二个写者与旧 seq 相撞 → journal
- * 永久 stream_corrupted 且从 status 列表消失。引擎与 journal 单写者一一对应，因此装配态
- * 必须挂 Symbol.for 槽跨模块世代存活（同一进程只允许一个引擎实例）。
- */
-const PROCESS_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly);
-
-/**
- * 当前模块世代的宿主钩子（reload 后由新世代覆盖，旧引擎经槽取用）。
- *
- * 端口闭包由创建引擎的那个模块世代持有；reload 后新世代的 `tray-widget` 模块有自己的
- * `trayCtx`/推送实现。经槽转发而不是闭包直取，保证旧引擎的在途事件仍推进新世代的托盘，
- * 不会用已失效的旧 ctx 推送（那会静默停更）。
- */
-type Workflow2HostHooks = {
-	scheduleTrayPush: () => void;
-};
-
-type Workflow2ProcessSlot = {
-	assembly: Workflow2Assembly | undefined;
-	pi: ExtensionAPI | undefined;
-	hooks: Workflow2HostHooks | undefined;
-	/** E30 提交事件扇出集（跨世代同一 Set 实例；订阅方自过滤 runId）。 */
-	journalSubscribers: Set<Workflow2JournalSubscriber>;
-};
-
-/** 槽形状守卫（跨模块世代读 globalThis 时不做无校验断言）。 */
-function isProcessSlot(value: unknown): value is Workflow2ProcessSlot {
-	return typeof value === "object" && value !== null && "assembly" in value;
-}
-
-function processSlot(): Workflow2ProcessSlot {
-	const existing: unknown = Reflect.get(globalThis, PROCESS_SLOT_KEY);
-	if (isProcessSlot(existing)) {
-		// 跨世代槽形状补齐（同进程旧世代先建槽、新世代加字段时）：journalSubscribers
-		// 必须恒为 Set——ports.onJournalEvent 闭包按 slot.journalSubscribers 动态取用。
-		if (!(existing.journalSubscribers instanceof Set)) {
-			existing.journalSubscribers = new Set();
-		}
-		return existing;
-	}
-	const slot: Workflow2ProcessSlot = {
-		assembly: undefined,
-		pi: undefined,
-		hooks: undefined,
-		journalSubscribers: new Set(),
-	};
-	Reflect.set(globalThis, PROCESS_SLOT_KEY, slot);
-	return slot;
-}
-
-/** 测试重置（vitest 同进程多用例；生产不得调用）。 */
-export function _resetWorkflow2AssemblyForTest(): void {
-	Reflect.set(globalThis, PROCESS_SLOT_KEY, undefined);
-}
-
-/** 取当前装配（未装配 = 工具/命令不可达，给可操作错误）。 */
-export function getWorkflow2Assembly(): Workflow2Assembly {
-	const assembly = processSlot().assembly;
-	if (assembly === undefined) {
-		throw new Error(
-			"[workflow2] engine not assembled yet (before session_start). Recovery: wait for session start or restart the extension.",
-		);
-	}
-	return assembly;
-}
 
 /** pi 句柄 stale 防御的 best-effort 执行（旧装配对已替换 session 的触碰留痕不冒泡）。 */
 function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: ExtensionAPI) => T): T | undefined {
@@ -372,13 +296,4 @@ export function subscribeWorkflow2JournalEvents(subscriber: Workflow2JournalSubs
 	return () => {
 		subscribers.delete(subscriber);
 	};
-}
-
-/** 当前 rootSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
-export function requireRootSessionId(): string {
-	const assembly = getWorkflow2Assembly();
-	if (assembly.rootSessionId === undefined || assembly.rootSessionId === "") {
-		throw new Error("[workflow2] root session id not bound (before session_start). Recovery: retry after the session fully starts.");
-	}
-	return assembly.rootSessionId;
 }

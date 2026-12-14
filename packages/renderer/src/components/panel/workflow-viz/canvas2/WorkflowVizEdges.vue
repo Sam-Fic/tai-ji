@@ -159,18 +159,40 @@ function edgeLabelText(edge: GeoEdge): string {
   return `${decl.regionLabel} · ${decl.armId}`
 }
 
-/** DOM 重测量 + 重路由（测量产物 → 纯函数路由，无第二套绑定）。 */
-function recompute(): void {
-  const root = rootRef.value
-  const wrapper = root?.parentElement ?? null
-  if (root === null || wrapper === null) return
-  const origin = wrapper.getBoundingClientRect()
-  const boxOf = (el: Element): { x: number; y: number; w: number; h: number } => {
-    const r = el.getBoundingClientRect()
-    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }
-  }
+/** 元素 bounding box → 画布相对坐标盒（origin = wrapper 左上）。 */
+function relativeBox(el: Element, origin: DOMRect): { x: number; y: number; w: number; h: number } {
+  const r = el.getBoundingClientRect()
+  return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }
+}
 
-  // 节点几何：cycle section × 列（occurrenceIndex）× 卡（callSiteId）→ 查表键
+/** 卡元素 → GeoNode（siteId 非有限返回 undefined；headY 以标题行中心为准，成员行缺省回退 headY）。 */
+function cardNodeOf(card: Element, cycleIndex: number, occ: number, origin: DOMRect): GeoNode | undefined {
+  const siteId = Number(card.getAttribute('data-call-site-id'))
+  if (!Number.isFinite(occ) || !Number.isFinite(siteId)) return undefined
+  const box = relativeBox(card, origin)
+  const title = card.querySelector('[data-testid="wfvz-card-title"]')
+  const titleBox = title !== null ? title.getBoundingClientRect() : null
+  const headY = titleBox !== null ? titleBox.top - origin.top + titleBox.height / HALF_DIVISOR : box.y + HEAD_FALLBACK_INSET
+  const memberRows = (Array.from(card.querySelectorAll('[data-testid^="wfvz-instance-"]')) as Element[])
+    .map((row) => {
+      const r = row.getBoundingClientRect()
+      return r.top - origin.top + r.height / HALF_DIVISOR
+    })
+  return {
+    key: nodeKey(cycleIndex, occ, siteId),
+    ...box,
+    headY,
+    memberRows: memberRows.length > 0 ? memberRows : [headY],
+    loopNest: Number(card.getAttribute('data-loop-nest') ?? 0) || 0,
+    pending: card.getAttribute('data-pending') === 'true',
+  }
+}
+
+/** 节点几何采集：cycle section × 列（occurrenceIndex）× 卡（callSiteId）→ 查表键 + 泳道底。 */
+function collectNodeGeometry(wrapper: HTMLElement, origin: DOMRect): {
+  nodes: Record<string, GeoNode>
+  laneBottoms: Record<number, number>
+} {
   const nodes: Record<string, GeoNode> = {}
   const laneBottoms: Record<number, number> = {}
   for (const section of Array.from(wrapper.querySelectorAll('section[data-testid^="wfvz-cycle-"]'))) {
@@ -180,31 +202,37 @@ function recompute(): void {
     for (const col of Array.from(section.querySelectorAll('[data-occurrence-index]'))) {
       const occ = Number(col.getAttribute('data-occurrence-index'))
       for (const card of Array.from(col.querySelectorAll('[data-testid^="wfvz-card-"][data-call-site-id]'))) {
-        const siteId = Number(card.getAttribute('data-call-site-id'))
-        if (!Number.isFinite(occ) || !Number.isFinite(siteId)) continue
-        const box = boxOf(card)
-        const title = card.querySelector('[data-testid="wfvz-card-title"]')
-        const titleBox = title !== null ? title.getBoundingClientRect() : null
-        const headY = titleBox !== null ? titleBox.top - origin.top + titleBox.height / HALF_DIVISOR : box.y + HEAD_FALLBACK_INSET
-        const memberRows = (Array.from(card.querySelectorAll('[data-testid^="wfvz-instance-"]')) as Element[])
-          .map((row) => {
-            const r = row.getBoundingClientRect()
-            return r.top - origin.top + r.height / HALF_DIVISOR
-          })
-        const node: GeoNode = {
-          key: nodeKey(cycleIndex, occ, siteId),
-          ...box,
-          headY,
-          memberRows: memberRows.length > 0 ? memberRows : [headY],
-          loopNest: Number(card.getAttribute('data-loop-nest') ?? 0) || 0,
-          pending: card.getAttribute('data-pending') === 'true',
-        }
+        const node = cardNodeOf(card, cycleIndex, occ, origin)
+        if (node === undefined) continue
         nodes[node.key] = node
-        laneBottoms[cycleIndex] = Math.max(laneBottoms[cycleIndex] ?? 0, box.y + box.h)
+        laneBottoms[cycleIndex] = Math.max(laneBottoms[cycleIndex] ?? 0, node.y + node.h)
       }
     }
   }
+  return { nodes, laneBottoms }
+}
 
+/** 未归属分组虚线引导（demo：画布左锚 → 分组框左缘中点，muted 虚线 = 非骨架关系）。 */
+function unboundLeadOf(wrapper: HTMLElement, origin: DOMRect): { d: string; anchorX: number; anchorY: number } | null {
+  const unbound = wrapper.querySelector('[data-testid="wfvz-canvas-unattributed"]')
+  if (unbound === null) return null
+  const box = relativeBox(unbound, origin)
+  const anchorY = box.y + UNBOUND_ANCHOR_Y_OFFSET
+  return {
+    d: `M${UNBOUND_ANCHOR_X},${anchorY + UNBOUND_LEAD_DROP} V${anchorY} H${box.x}`,
+    anchorX: UNBOUND_ANCHOR_X,
+    anchorY: anchorY + UNBOUND_DOT_OFFSET,
+  }
+}
+
+/** DOM 重测量 + 重路由（测量产物 → 纯函数路由，无第二套绑定）。 */
+function recompute(): void {
+  const root = rootRef.value
+  const wrapper = root?.parentElement ?? null
+  if (root === null || wrapper === null) return
+  const origin = wrapper.getBoundingClientRect()
+
+  const { nodes, laneBottoms } = collectNodeGeometry(wrapper, origin)
   const derivation = deriveCanvasEdges(props.canvas)
   const edges = derivation.edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
   const result = routeEdges(nodes, edges, laneBottoms)
@@ -212,20 +240,7 @@ function recompute(): void {
   channels.value = result.routed.flatMap((r) => (r.channel !== undefined ? [r.channel] : []))
   junctions.value = result.routed.flatMap((r) => r.junctions)
   size.value = { w: wrapper.scrollWidth, h: wrapper.scrollHeight }
-
-  // 未归属分组虚线引导（demo：画布左锚 → 分组框左缘中点，muted 虚线 = 非骨架关系）
-  const unbound = wrapper.querySelector('[data-testid="wfvz-canvas-unattributed"]')
-  if (unbound === null) {
-    unboundLead.value = null
-  } else {
-    const box = boxOf(unbound)
-    const anchorY = box.y + UNBOUND_ANCHOR_Y_OFFSET
-    unboundLead.value = {
-      d: `M${UNBOUND_ANCHOR_X},${anchorY + UNBOUND_LEAD_DROP} V${anchorY} H${box.x}`,
-      anchorX: UNBOUND_ANCHOR_X,
-      anchorY: anchorY + UNBOUND_DOT_OFFSET,
-    }
-  }
+  unboundLead.value = unboundLeadOf(wrapper, origin)
 }
 
 // 布局变化（列宽/卡展开/泳道垫高）→ rAF 幂等重测；jsdom（无 rAF/RO）直退化为挂载时单次

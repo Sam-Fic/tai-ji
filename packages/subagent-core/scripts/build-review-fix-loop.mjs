@@ -106,7 +106,9 @@ function stitchUtils(template) {
 //    的 strict 前提——prompt 已申报字段必须在 schema 有合法申报位）；③ freshState()
 //    不含 JSON Schema 关键字（错位回归即红）；④ prompt 声明字段集合 ↔ schema
 //    properties 双向一致。
-function assertArtifactSchemaContract(piArtifact) {
+
+/** pi 产物 → 两张 schema 对象（段定位 + 求值；段缺失 / 顺序倒置即红）。 */
+function loadArtifactSchemas(piArtifact) {
   const schemaStart = piArtifact.indexOf("const issueEntryItemSchema = {");
   const fixStart = piArtifact.indexOf("const fixSchema = {");
   if (schemaStart < 0 || fixStart < 0 || fixStart <= schemaStart) {
@@ -114,7 +116,11 @@ function assertArtifactSchemaContract(piArtifact) {
   }
   const schemaSection = piArtifact.slice(schemaStart, fixStart);
   const loadSchemas = new Function(`${schemaSection}\n; return { issueEntryItemSchema, aggregatorSchema };`);
-  const { issueEntryItemSchema, aggregatorSchema } = loadSchemas();
+  return loadSchemas();
+}
+
+/** ①②：根级 strict 前提 + suggestion_ids 在册 + 两 id 列表与 issueEntryItemSchema 同构。 */
+function assertAggregatorSchemaShape(issueEntryItemSchema, aggregatorSchema) {
   if (aggregatorSchema.additionalProperties !== false) {
     throw new Error("schema 机检失败：aggregatorSchema 根级缺 additionalProperties:false（#01a2686c strict 前提）");
   }
@@ -125,6 +131,11 @@ function assertArtifactSchemaContract(piArtifact) {
   if (props.suggestion_ids.items !== issueEntryItemSchema || props.must_fix_ids.items !== issueEntryItemSchema) {
     throw new Error("schema 机检失败：must_fix_ids/suggestion_ids 未共享 issueEntryItemSchema（同构漂移）");
   }
+  return props;
+}
+
+/** ③：freshState() 段去注释后不得含 JSON Schema 关键字或 suggestion_ids（错位回归）。 */
+function assertFreshStateShape(piArtifact) {
   const freshStart = piArtifact.indexOf("function freshState() {");
   const freshEnd = piArtifact.indexOf("function loadState");
   if (freshStart < 0 || freshEnd < 0 || freshEnd <= freshStart) {
@@ -134,22 +145,30 @@ function assertArtifactSchemaContract(piArtifact) {
   if (/oneOf|items:|type:\s*["'](?:object|array)/.test(freshBody) || freshBody.includes("suggestion_ids")) {
     throw new Error("schema 机检失败：freshState() 含 JSON Schema 关键字或 suggestion_ids（错位回归）");
   }
-  const { buildAggregatorPrompt } = requireLib(join(WF, `${NAME}-utils.cjs`));
-  const prompt = buildAggregatorPrompt({ header: "H", round: 1, max: 10, roundDir: "/d", reviewResults: [], prevFixResult: null, prevTitles: [] });
+}
+
+/** ④ 块提取：从锚点前最近的 { 到独行 }（Required shape 的收尾）；字段只认恰好两空格缩进的顶层字段行（嵌套元素缩进更深，不误入）。 */
+function promptShapeFields(prompt) {
   const shapeAnchor = prompt.indexOf('"report_file"');
   if (shapeAnchor < 0) {
     throw new Error("schema 机检失败：aggregator prompt 未声明 Required shape 字段（双向机检锚点缺失）");
   }
-  // 块提取：从锚点前最近的 { 到独行 }（Required shape 的收尾）；字段只认恰好两空格
-  // 缩进的顶层字段行（嵌套元素缩进更深，不误入）。
   const blockStart = prompt.lastIndexOf("{", shapeAnchor);
   const rest = prompt.slice(blockStart);
   const endAt = rest.search(/^\}/m);
   const shapeBlock = endAt >= 0 ? rest.slice(0, endAt) : rest.slice(0, 2000);
-  const promptFields = [...shapeBlock.matchAll(/^ {2}"([a-z_]+)":/gm)].map((m) => m[1]);
-  if (promptFields.length === 0) {
+  const fields = [...shapeBlock.matchAll(/^ {2}"([a-z_]+)":/gm)].map((m) => m[1]);
+  if (fields.length === 0) {
     throw new Error("schema 机检失败：aggregator prompt Required shape 段解析为空");
   }
+  return fields;
+}
+
+/** ④：prompt 声明字段集合 ↔ schema properties 双向一致（任一方向漂移即红）。 */
+function assertPromptSchemaAlignment(props) {
+  const { buildAggregatorPrompt } = requireLib(join(WF, `${NAME}-utils.cjs`));
+  const prompt = buildAggregatorPrompt({ header: "H", round: 1, max: 10, roundDir: "/d", reviewResults: [], prevFixResult: null, prevTitles: [] });
+  const promptFields = promptShapeFields(prompt);
   const schemaFields = Object.keys(props);
   const missingInSchema = promptFields.filter((f) => !schemaFields.includes(f));
   const missingInPrompt = schemaFields.filter((f) => !promptFields.includes(f));
@@ -158,6 +177,13 @@ function assertArtifactSchemaContract(piArtifact) {
       `schema 机检失败：prompt↔schema 字段双向漂移（prompt-only: ${missingInSchema.join(", ") || "-"}；schema-only: ${missingInPrompt.join(", ") || "-"}）`,
     );
   }
+}
+
+function assertArtifactSchemaContract(piArtifact) {
+  const { issueEntryItemSchema, aggregatorSchema } = loadArtifactSchemas(piArtifact);
+  const props = assertAggregatorSchemaShape(issueEntryItemSchema, aggregatorSchema);
+  assertFreshStateShape(piArtifact);
+  assertPromptSchemaAlignment(props);
 }
 
 // ── 词法规则表（lexSegments 的分派依据）──────────────────────────────────────

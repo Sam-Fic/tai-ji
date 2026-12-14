@@ -29,7 +29,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { t, readUiLocale, type UiLocale } from "../i18n.ts";
 import { buildDualSegmentTrayWidget } from "../interface/gui/tray-widget-dual-segment.ts";
-import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts";
+import { getWorkflow2Assembly, requireRootSessionId } from "./assembly-slot.ts";
 
 const logger = getLogger("workflow2-tray");
 

@@ -177,15 +177,9 @@ interface SkipPlan { // oe-exempt:20261216:framework:路由内部产物形状（
   xOut: number
 }
 
-/**
- * 跨 ≥2 列前向边取独立虚行 y（demo assignSkipLanes 同款）：候选 = 横跨区间内节点
- * 最高顶 − TOP_GAP，与已用虚行净距不足 CLEARANCE 则逐级上移；走廊 x 按同源列同方向
- * 已用数错开（间隙紧张时按比例压缩 + 步距减半）。
- */
-function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): { plans: Map<string, SkipPlan>; padTop: number } {
-  const plans = new Map<string, SkipPlan>()
-  if (skips.length === 0) return { plans, padTop: 0 }
-  const sorted = [...skips].sort((p, q) => {
+/** skip 边确定性序：源 y → 目标 y → 源 id 字典序（lane 分配可重放）。 */
+function compareSkipEdges(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): GeoEdge[] {
+  return [...skips].sort((p, q) => {
     const a1 = nodes[p.from]
     const a2 = nodes[q.from]
     const dy = (a1?.y ?? 0) - (a2?.y ?? 0)
@@ -194,6 +188,52 @@ function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNod
     const b2 = nodes[q.to]
     return (b1?.y ?? 0) - (b2?.y ?? 0) || (p.from < q.from ? -1 : 1)
   })
+}
+
+/** 横跨区间内节点最高顶（空区间回退两端 y 较小值）。 */
+function spanTop(all: readonly GeoNode[], x1: number, x2: number, fallback: number): number {
+  let top = Number.POSITIVE_INFINITY
+  for (const n of all) {
+    if (n.x + n.w > x1 && n.x < x2 && n.y < top) top = n.y
+  }
+  return top === Number.POSITIVE_INFINITY ? fallback : top
+}
+
+/** 与已用虚行净距不足则逐级上移，至无碰撞。 */
+function nextFreeLaneY(top: number, usedLaneY: readonly number[]): number {
+  let laneY = top - SKIP_LANE_TOP_GAP
+  let collided = true
+  while (collided) {
+    collided = false
+    for (const used of usedLaneY) {
+      if (Math.abs(used - laneY) < SKIP_LANE_MIN_CLEARANCE) {
+        laneY = used - SKIP_LANE_MIN_CLEARANCE
+        collided = true
+        break
+      }
+    }
+  }
+  return laneY
+}
+
+/** 走廊 x 偏移：间隙充裕用基线 + 全步距错开，紧张按比例压缩 + 减半步距。 */
+function corridorOffset(gutter: number, k: number): number {
+  return gutter >= SKIP_CORRIDOR_BASE * GUTTER_FULL_INSET_FACTOR
+    ? SKIP_CORRIDOR_BASE + SKIP_CORRIDOR_STEP * k
+    : Math.max(SKIP_CORRIDOR_COMPACT_MIN, Math.round(gutter * SKIP_CORRIDOR_COMPACT_FACTOR)) + SKIP_CORRIDOR_COMPACT_STEP * k
+}
+
+/**
+ * 跨 ≥2 列前向边取独立虚行 y（demo assignSkipLanes 同款）：候选 = 横跨区间内节点
+ * 最高顶 − TOP_GAP，与已用虚行净距不足 CLEARANCE 则逐级上移；走廊 x 按同源列同方向
+ * 已用数错开（间隙紧张时按比例压缩 + 步距减半）。
+ *
+ * 结构：排序 / 区间扫顶 / 碰撞上移 / 走廊偏移各自具名 helper，主循环只做状态累积。
+ */
+function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): { plans: Map<string, SkipPlan>; padTop: number } {
+  const plans = new Map<string, SkipPlan>()
+  if (skips.length === 0) return { plans, padTop: 0 }
+  const sorted = compareSkipEdges(skips, nodes)
   const all = Object.values(nodes)
   const usedLaneY: number[] = []
   const usedCorridor: Record<string, number> = {}
@@ -203,23 +243,7 @@ function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNod
     if (a === undefined || b === undefined) continue
     const x1 = Math.min(a.x, b.x)
     const x2 = Math.max(a.x + a.w, b.x + b.w)
-    let top = Number.POSITIVE_INFINITY
-    for (const n of all) {
-      if (n.x + n.w > x1 && n.x < x2 && n.y < top) top = n.y
-    }
-    if (top === Number.POSITIVE_INFINITY) top = Math.min(a.y, b.y)
-    let laneY = top - SKIP_LANE_TOP_GAP
-    let collided = true
-    while (collided) {
-      collided = false
-      for (const used of usedLaneY) {
-        if (Math.abs(used - laneY) < SKIP_LANE_MIN_CLEARANCE) {
-          laneY = used - SKIP_LANE_MIN_CLEARANCE
-          collided = true
-          break
-        }
-      }
-    }
+    const laneY = nextFreeLaneY(spanTop(all, x1, x2, Math.min(a.y, b.y)), usedLaneY)
     usedLaneY.push(laneY)
     // 走廊 x：同源列 + 同方向计数错开；canvas2 间隙紧张时压缩比例 + 减半步距
     const dir = b.x >= a.x ? 1 : -1
@@ -227,10 +251,7 @@ function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNod
     const k = usedCorridor[key] ?? 0
     usedCorridor[key] = k + 1
     const gutter = Math.max(0, dir > 0 ? b.x - (a.x + a.w) : a.x - (b.x + b.w))
-    const offset =
-      gutter >= SKIP_CORRIDOR_BASE * GUTTER_FULL_INSET_FACTOR
-        ? SKIP_CORRIDOR_BASE + SKIP_CORRIDOR_STEP * k
-        : Math.max(SKIP_CORRIDOR_COMPACT_MIN, Math.round(gutter * SKIP_CORRIDOR_COMPACT_FACTOR)) + SKIP_CORRIDOR_COMPACT_STEP * k
+    const offset = corridorOffset(gutter, k)
     const xIn = (dir > 0 ? a.x + a.w : a.x) + dir * offset
     const xOut = (dir > 0 ? b.x : b.x + b.w) - dir * offset
     plans.set(edge.id, { laneY, xIn, xOut })
@@ -371,27 +392,25 @@ function busPath(a: GeoNode, targets: GeoNode[]): { d: string; junctions: Array<
   return { d: parts.join(''), junctions }
 }
 
-/**
- * 全量路由。边序 = 调用方传入序（派生层确定性序）；处理分段：自环 → 回边通道 →
- * 虚节点行 → 总线 → 常规前向（同列细道 / 相邻列走廊）。
- */
-export function routeEdges(
-  nodes: Readonly<Record<string, GeoNode>>,
-  edges: readonly GeoEdge[],
-  laneBottoms: Readonly<Record<number, number>>,
-): RouteResult {
+/** 自环段（同节点重入；派生层仅在单卡泳道回边时产出）。 */
+function routeSelfEdges(usable: readonly GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): RoutedEdge[] {
   const routed: RoutedEdge[] = []
-  const usable = edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
-
-  // 自环（同节点重入；派生层仅在单卡泳道回边时产出）
   for (const edge of usable) {
     if (edge.kind !== 'self' || edge.from !== edge.to) continue
     const a = nodes[edge.from]
     if (a === undefined) continue
     routed.push({ edge, d: selfPath(a), junctions: [] })
   }
+  return routed
+}
 
-  // 回边：分层通道 + 通道标注线
+/** 回边段：分层通道 + 通道标注线（通道分配同时产出 lanePadBottom）。 */
+function routeBackEdges(
+  usable: readonly GeoEdge[],
+  nodes: Readonly<Record<string, GeoNode>>,
+  laneBottoms: Readonly<Record<number, number>>,
+): { routed: RoutedEdge[]; backPads: Record<number, number> } {
+  const routed: RoutedEdge[] = []
   const backs = usable.filter((e) => e.kind === 'back')
   const { channels, lanePadBottom: backPads } = assignBackChannels(backs, nodes, laneBottoms)
   for (const edge of backs) {
@@ -401,8 +420,15 @@ export function routeEdges(
     if (a === undefined || b === undefined || channel === undefined) continue
     routed.push({ edge, d: backPath(a, b, channel.y), junctions: [], channel })
   }
+  return { routed, backPads }
+}
 
-  // 跨 ≥2 列前向边：虚节点行分配
+/** 虚节点行段（跨 ≥2 列前向边；lane 分配同时产出 padTop）。 */
+function routeSkipEdges(
+  usable: readonly GeoEdge[],
+  nodes: Readonly<Record<string, GeoNode>>,
+): { routed: RoutedEdge[]; padTop: number } {
+  const routed: RoutedEdge[] = []
   const skips = usable.filter((e) => e.kind === 'forward' && e.spanCols >= SKIP_SPAN_THRESHOLD)
   const { plans, padTop } = assignSkipLanes(skips, nodes)
   for (const edge of skips) {
@@ -412,8 +438,12 @@ export function routeEdges(
     if (a === undefined || b === undefined || plan === undefined) continue
     routed.push({ edge, d: skipPath(a, b, plan, edge.fromPort, edge.toPort), junctions: [] })
   }
+  return { routed, padTop }
+}
 
-  // 汇流总线
+/** 汇流总线段（R-B1）。 */
+function routeBusEdges(usable: readonly GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): RoutedEdge[] {
+  const routed: RoutedEdge[] = []
   for (const edge of usable) {
     if (edge.kind !== 'bus') continue
     const a = nodes[edge.from]
@@ -422,8 +452,12 @@ export function routeEdges(
     const { d, junctions } = busPath(a, [b])
     routed.push({ edge, d, junctions })
   }
+  return routed
+}
 
-  // 常规前向：同列细道（车道按列计数错开）/ 相邻列走廊
+/** 常规前向段：同列细道（车道按列计数错开）/ 相邻列走廊。 */
+function routePlainForwardEdges(usable: readonly GeoEdge[], nodes: Readonly<Record<string, GeoNode>>): RoutedEdge[] {
+  const routed: RoutedEdge[] = []
   const laneCounter = new Map<string, number>()
   for (const edge of usable) {
     if (edge.kind !== 'forward' || edge.spanCols >= SKIP_SPAN_THRESHOLD) continue
@@ -448,7 +482,31 @@ export function routeEdges(
       routed.push({ edge, d: corridorPath(a, b, edge.fromPort, edge.toPort), junctions: [], labelAnchor })
     }
   }
+  return routed
+}
 
+/**
+ * 全量路由。边序 = 调用方传入序（派生层确定性序）；处理分段：自环 → 回边通道 →
+ * 虚节点行 → 总线 → 常规前向（同列细道 / 相邻列走廊）。
+ *
+ * 结构：每段一个具名 route 分段函数（routeXxxEdges），本函数只做段序编排与
+ * lanePadBottom 合成。
+ */
+export function routeEdges(
+  nodes: Readonly<Record<string, GeoNode>>,
+  edges: readonly GeoEdge[],
+  laneBottoms: Readonly<Record<number, number>>,
+): RouteResult {
+  const usable = edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
+  const { routed: backRouted, backPads } = routeBackEdges(usable, nodes, laneBottoms)
+  const { routed: skipRouted, padTop } = routeSkipEdges(usable, nodes)
+  const routed = [
+    ...routeSelfEdges(usable, nodes),
+    ...backRouted,
+    ...skipRouted,
+    ...routeBusEdges(usable, nodes),
+    ...routePlainForwardEdges(usable, nodes),
+  ]
   const lanePadBottom: Record<number, number> = { ...backPads }
   return { routed, lanePadBottom, padTop }
 }

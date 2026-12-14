@@ -128,76 +128,93 @@ export function applyPanelScroll(
  * - "a"：abort 动作（running 判定在组件——视图不自行改状态，提交事件才更新）。
  * - "s"：export 动作。
  */
+/** 按键裁决结果（更新后 state + 组件动作）。 */
+type PanelKeyOutcome = { state: PanelNavState; action: PanelKeyAction };
+type KeyMatcher = (data: string, key: PanelNavKeyId) => boolean;
+
+/** 退出链（escape/ctrl+c 同映射 exit——旧面板契约沿用）：L0 → close；否则降一级（清展开/滚动态）。 */
+function exitChainAction(data: string, state: PanelNavState, matchesKey: KeyMatcher): PanelKeyOutcome | undefined {
+	if (!matchesKey(data, "escape") && !matchesKey(data, "ctrl+c")) return undefined;
+	if (state.level === 0) return { state, action: { kind: "close" } };
+	return {
+		state: {
+			...state,
+			level: (state.level - 1) as PanelLevel,
+			expanded: false,
+			scrollOffset: 0,
+			followTail: true,
+		},
+		action: { kind: "state" },
+	};
+}
+
+/** L2 滚动（键型识别；数值收敛由组件带真实 viewport/content 调 applyPanelScroll）。 */
+function scrollActionFor(data: string, state: PanelNavState, matchesKey: KeyMatcher): PanelKeyOutcome | undefined {
+	if (state.level !== 2) return undefined;
+	for (const key of ["pageUp", "pageDown", "home", "end"] as const) {
+		if (matchesKey(data, key)) {
+			return { state, action: { kind: "scroll", key } };
+		}
+	}
+	return undefined;
+}
+
+/** 上下移动：L0 移动 occurrence（重置步骤选择）；L1/L2 移动步骤（L2 重置滚动、钉底）。 */
+function movementActionFor(data: string, state: PanelNavState, shape: PanelNavShape, matchesKey: KeyMatcher): PanelKeyOutcome | undefined {
+	if (!matchesKey(data, "up") && !matchesKey(data, "down")) return undefined;
+	const delta = matchesKey(data, "up") ? -1 : 1;
+	const next = { ...state };
+	if (state.level === 0) {
+		next.occIdx = Math.min(shape.occurrenceCount - 1, Math.max(0, state.occIdx + delta));
+		next.stepIdx = 0;
+	} else {
+		const steps = shape.stepCountOf(state.occIdx);
+		next.stepIdx = Math.min(steps - 1, Math.max(0, state.stepIdx + delta));
+		if (state.level === 2) {
+			// 切步骤 → 详情重置（底部对齐语义在组件 render 钉底路径收敛）。
+			next.expanded = false;
+			next.scrollOffset = 0;
+			next.followTail = true;
+		}
+	}
+	return { state: next, action: { kind: "state" } };
+}
+
+/** 下钻 / 展开：L0→L1（有步骤才下钻）→L2；L2 切换 result 展开。 */
+function drilldownActionFor(data: string, state: PanelNavState, shape: PanelNavShape, matchesKey: KeyMatcher): PanelKeyOutcome | undefined {
+	if (!matchesKey(data, "enter")) return undefined;
+	if (state.level === 0) {
+		if (shape.stepCountOf(state.occIdx) === 0) return { state, action: { kind: "state" } };
+		return { state: { ...state, level: 1, stepIdx: 0 }, action: { kind: "state" } };
+	}
+	if (state.level === 1) {
+		return {
+			state: { ...state, level: 2, expanded: false, scrollOffset: 0, followTail: true },
+			action: { kind: "state" },
+		};
+	}
+	return { state: { ...state, expanded: !state.expanded }, action: { kind: "state" } };
+}
+
 export function processPanelKey(
 	data: string,
 	state: PanelNavState,
 	shape: PanelNavShape,
 	matchesKey: (data: string, key: PanelNavKeyId) => boolean,
 ): { state: PanelNavState; action: PanelKeyAction } {
-	// ── 退出链（escape/ctrl+c 同映射 exit——旧面板契约沿用）──────────────────
-	if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-		if (state.level === 0) return { state, action: { kind: "close" } };
-		return {
-			state: {
-				...state,
-				level: (state.level - 1) as PanelLevel,
-				expanded: false,
-				scrollOffset: 0,
-				followTail: true,
-			},
-			action: { kind: "state" },
-		};
-	}
-
-	// ── L2 滚动（键型识别；数值收敛由组件带真实 viewport/content 调 applyPanelScroll）──
-	if (state.level === 2) {
-		for (const key of ["pageUp", "pageDown", "home", "end"] as const) {
-			if (matchesKey(data, key)) {
-				return { state, action: { kind: "scroll", key } };
-			}
-		}
-	}
-
-	// ── 上下移动 ───────────────────────────────────────────────────────────
-	if (matchesKey(data, "up") || matchesKey(data, "down")) {
-		const delta = matchesKey(data, "up") ? -1 : 1;
-		const next = { ...state };
-		if (state.level === 0) {
-			next.occIdx = Math.min(shape.occurrenceCount - 1, Math.max(0, state.occIdx + delta));
-			next.stepIdx = 0;
-		} else {
-			const steps = shape.stepCountOf(state.occIdx);
-			next.stepIdx = Math.min(steps - 1, Math.max(0, state.stepIdx + delta));
-			if (state.level === 2) {
-				// 切步骤 → 详情重置（底部对齐语义在组件 render 钉底路径收敛）。
-				next.expanded = false;
-				next.scrollOffset = 0;
-				next.followTail = true;
-			}
-		}
-		return { state: next, action: { kind: "state" } };
-	}
-
-	// ── 下钻 / 展开 ────────────────────────────────────────────────────────
-	if (matchesKey(data, "enter")) {
-		if (state.level === 0) {
-			if (shape.stepCountOf(state.occIdx) === 0) return { state, action: { kind: "state" } };
-			return { state: { ...state, level: 1, stepIdx: 0 }, action: { kind: "state" } };
-		}
-		if (state.level === 1) {
-			return {
-				state: { ...state, level: 2, expanded: false, scrollOffset: 0, followTail: true },
-				action: { kind: "state" },
-			};
-		}
-		return { state: { ...state, expanded: !state.expanded }, action: { kind: "state" } };
-	}
-
-	// ── 动作键（a 中止 / s 导出）────────────────────────────────────────────
-	if (data === "a") return { state, action: { kind: "abort" } };
-	if (data === "s") return { state, action: { kind: "export" } };
-
-	return { state, action: { kind: "state" } };
+	// 段序短路：退出链 → L2 滚动 → 上下移动 → 下钻/展开 → 动作键 → 兜底保持原状。
+	const actionKey =
+		data === "a" ? ({ state, action: { kind: "abort" } } as PanelKeyOutcome)
+		: data === "s" ? ({ state, action: { kind: "export" } } as PanelKeyOutcome)
+		: undefined;
+	return (
+		exitChainAction(data, state, matchesKey) ??
+		scrollActionFor(data, state, matchesKey) ??
+		movementActionFor(data, state, shape, matchesKey) ??
+		drilldownActionFor(data, state, shape, matchesKey) ??
+		actionKey ??
+		{ state, action: { kind: "state" } }
+	);
 }
 
 /**

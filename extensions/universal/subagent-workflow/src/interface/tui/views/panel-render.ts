@@ -183,18 +183,9 @@ function renderLevel0(
 	mergeBody(lines, leftLines, rightLines, theme);
 }
 
-/** L1：左 = 本列步骤列表（卡分组标注），右 = 选中步骤摘要。 */
-function renderLevel1(
-	lines: string[],
-	model: PanelModel,
-	state: PanelNavState,
-	theme: ThemeLike,
-	mainWidth: number,
-	bodyH: number,
-): void {
+/** L1 左列：本列步骤列表（viewport 窗口 + 卡分组标注 + 选中指针）。 */
+function level1LeftLines(model: PanelModel, state: PanelNavState, theme: ThemeLike, bodyH: number): string[] {
 	const leftLines: string[] = [];
-	const rightLines: string[] = [];
-
 	const selected = model.occurrences[state.occIdx];
 	const stepEntries = stepEntriesOf(model, state);
 	leftLines.push(theme.fg("muted", selected !== undefined ? `${selected.phase} steps` : "Steps"));
@@ -210,9 +201,15 @@ function renderLevel1(
 	}
 	while (leftLines.length < bodyH) leftLines.push("");
 	leftLines.length = bodyH;
+	return leftLines;
+}
 
+/** L1 右列：选中步骤摘要（状态行 / 元信息行 / error / result 首行；空选占位）。 */
+function level1RightLines(model: PanelModel, state: PanelNavState, theme: ThemeLike, mainWidth: number, bodyH: number): string[] {
+	const rightLines: string[] = [];
 	rightLines.push(theme.fg("muted", "Step summary"));
 	rightLines.push(dashes(theme, mainWidth));
+	const stepEntries = stepEntriesOf(model, state);
 	const current = stepEntries[state.stepIdx];
 	const step = current !== undefined ? model.stepByIndex.get(current.stepIndex) : undefined;
 	if (step !== undefined) {
@@ -237,7 +234,19 @@ function renderLevel1(
 	}
 	while (rightLines.length < bodyH) rightLines.push("");
 	rightLines.length = bodyH;
-	mergeBody(lines, leftLines, rightLines, theme);
+	return rightLines;
+}
+
+/** L1：左 = 本列步骤列表（卡分组标注），右 = 选中步骤摘要。 */
+function renderLevel1(
+	lines: string[],
+	model: PanelModel,
+	state: PanelNavState,
+	theme: ThemeLike,
+	mainWidth: number,
+	bodyH: number,
+): void {
+	mergeBody(lines, level1LeftLines(model, state, theme, bodyH), level1RightLines(model, state, theme, mainWidth, bodyH), theme);
 }
 
 /** L2：左 = 步骤列表（窄列），右 = 完整步骤详情（viewport 截断 + 滚动）。 */
