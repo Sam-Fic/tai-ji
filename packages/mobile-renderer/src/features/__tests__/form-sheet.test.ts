@@ -15,6 +15,7 @@
 import { describe, expect, it, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import FormSheet from '../FormSheet.vue'
+import FormRequestSection from '../FormRequestSection.vue'
 import { i18n } from '../../i18n'
 import type { DialogRequest } from '@taiji/ui/extension-host'
 
@@ -170,6 +171,72 @@ describe('FormSheet dialog 四型（§6.5 泛化承接）', () => {
     const wrapper = mountSheet({ dialog: dialogReq({ allowCancel: false }) })
     await flushPromises()
     expect(bodyEl('form-sheet-dialog-cancel')).toBeNull()
+    wrapper.unmount()
+  })
+})
+
+// ── FormRequestSection C0 塔陷修复（选项行 label/说明布局形态锁定）─────────────
+//
+// 塌陷根因（C0）：选项卡内 label（flex-1 min-w-0）与 description（无 flex 约束）原为
+// 同一 flex 行的两个并列 span——说明文字基准宽 = 整句不换行先把行占满，label 只分到
+// 剩余 0-42px 被挤成一字一行并与说明重叠。修复形态 = 两段文字进同一纵向容器
+// （label 一行、说明排下方），说明不参与横向分配。本组用例锁定修复后的 DOM 形态，
+// 防回归到「同行并列」结构。
+describe('FormRequestSection C0 选项行塔陷修复（label/说明同纵向容器）', () => {
+  function mountSection(request: Record<string, unknown>) {
+    return mount(FormRequestSection, {
+      global: { plugins: [i18n] },
+      props: { request } as never,
+    })
+  }
+
+  it('选项卡直接子元素 = 指示器 + 纵向文本容器；label 与 description 不同一 flex 行', () => {
+    const wrapper = mountSection({
+      form: true,
+      formQuestions: [
+        {
+          type: 'choice',
+          header: 'db',
+          question: '用哪个数据库？',
+          options: [
+            { label: 'PostgreSQL', description: '默认推荐，事务与 JSON 支持完整' },
+            { label: 'MySQL' },
+          ],
+        },
+      ],
+    })
+    const card = wrapper.find('[data-testid="form-sheet-option-PostgreSQL"]')
+    expect(card.exists()).toBe(true)
+    const textCol = card.element.children[1] as HTMLElement
+    expect(textCol).toBeDefined()
+    // 纵向容器形态（flex-col）——label 与说明排下方，说明不参与横向分配
+    expect(textCol.className).toContain('flex-col')
+    const [label, desc] = Array.from(textCol.children) as HTMLElement[]
+    expect(label.textContent).toBe('PostgreSQL')
+    expect(desc.textContent).toBe('默认推荐，事务与 JSON 支持完整')
+    // 无 description 的选项：文本容器只含 label，不留空说明占位
+    const plainCard = wrapper.find('[data-testid="form-sheet-option-MySQL"]')
+    const plainCol = plainCard.element.children[1] as HTMLElement
+    expect(plainCol.children).toHaveLength(1)
+    expect(plainCol.children[0]!.textContent).toBe('MySQL')
+    wrapper.unmount()
+  })
+
+  it('Other 输入框与选项文本列左缘对齐（px-2.5 + 指示器占位 + gap，替代 px-0.5 错位）', async () => {
+    const wrapper = mountSection({
+      form: true,
+      formQuestions: [
+        { type: 'choice', header: 'db', question: '用哪个数据库？', options: [{ label: 'pg' }] },
+      ],
+    })
+    ;(wrapper.find('[data-testid="form-sheet-option-__other__"]').element as HTMLElement).click()
+    await flushPromises()
+    const otherInput = wrapper.find('[data-testid="form-sheet-other-input"]')
+    expect(otherInput.exists()).toBe(true)
+    const wrap = otherInput.element.parentElement as HTMLElement
+    // 与选项卡同款外距（px-2.5）+ 指示器同宽占位（size-4）——文本列左缘对齐
+    expect(wrap.className).toContain('px-2.5')
+    expect(wrap.children[0]!.className).toContain('size-4')
     wrapper.unmount()
   })
 })

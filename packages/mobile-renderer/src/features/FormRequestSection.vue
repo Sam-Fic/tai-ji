@@ -269,8 +269,13 @@ function showOtherInput(q: FormQuestion): boolean {
               class="mt-0.5 size-4 shrink-0 border-2 transition-colors"
               :class="[q.multi ? 'rounded-sm' : 'rounded-full', isOptionSelected(q, opt.label) ? 'border-accent bg-accent' : 'border-border-strong']"
             />
-            <span class="min-w-0 flex-1 text-[length:var(--m-text-sub)] leading-1.5 text-neutral-fg">{{ opt.label }}</span>
-            <span v-if="opt.description" class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid">{{ opt.description }}</span>
+            <!-- C0 塔陷修复：label 与 description 同纵向容器（说明排 label 下方），
+                 说明不参与横向分配——原同行并列时说明基准宽 = 整句不换行先占满，
+                 label（flex-1）只分到剩余 0-42px 被挤成一字一行并与说明重叠 -->
+            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-fg">{{ opt.label }}</span>
+              <span v-if="opt.description" class="text-[length:var(--m-text-sub)] leading-1.5 text-neutral-mid">{{ opt.description }}</span>
+            </span>
           </div>
           <!-- Other 合成选项卡（allowOther !== false 时合成于选项末尾；桌面 ChoiceQuestion
                同语义：toggle 交互与普通选项同构，选中后展开输入框） -->
@@ -290,9 +295,13 @@ function showOtherInput(q: FormQuestion): boolean {
             />
             <span class="min-w-0 flex-1 text-[length:var(--m-text-sub)] leading-1.5 text-neutral-fg">{{ t('extensionUI.other') }}</span>
           </div>
-          <div v-if="showOtherInput(q)" class="px-0.5">
+          <!-- Other 输入框与选项文本列左缘对齐（同款 px-2.5 + 指示器占位 + gap，
+               替换原 px-0.5 与选项列错位形态） -->
+          <div v-if="showOtherInput(q)" class="flex items-start gap-2 px-2.5">
+            <span class="size-4 shrink-0" aria-hidden="true" />
             <Input
               v-model="states[questionKey(q)].otherText"
+              class="min-w-0 flex-1"
               :placeholder="t('extensionUI.inputPlaceholder')"
               data-testid="form-sheet-other-input"
             />
