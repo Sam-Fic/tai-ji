@@ -12,7 +12,13 @@
  * - 两端全待触发（开跑前骨架期）→ 结构边（case 57：muted 静态顺序，区别于运行实线）；
  * - 回边：非末轮泳道「末卡 → 首卡」底部通道（case 36/49；末轮收敛不画，泳道标注
  *   「收敛退出」）；单卡泳道的回环退化为自环（case 39 路径）。
+ * - branch 声明拓扑（E32 方案 iii）：BranchRegion 内以声明分叉/汇聚候选边替换线性段
+ *   （fork 入口→臂首、臂内链、join 臂末→汇合点），候选边灰色虚线、已走臂实线；body
+ *   臂只给原线性段加标签不制造分叉；零声明输入回退既有线性结果（不运行 frontier、
+ *   不生成运行推断边）。
  */
+
+import type { WorkflowCanvasRegionView } from './types.js';
 
 /** 跨列虚节点行判据（列序跨度 ≥ 2 才走虚行——画布边界裁决「判据写死」）。 */
 export const SKIP_SPAN_THRESHOLD = 2;
@@ -31,6 +37,19 @@ const MULTI_CYCLE_MIN = 2;
 /** 边路由形态（拓扑词表；几何层按形态路由——共享包只产词表不做测量）。 */
 export type EdgeRouteKind = 'forward' | 'bus' | 'back' | 'self';
 
+/** 声明边端口词表（几何层 upper/mid/lower 三档端点的共享单源）。 */
+export type DerivedEdgePort = 'upper' | 'mid' | 'lower';
+
+/** 声明拓扑 provenance（branch region 派生边；undefined = 非声明边）。 */
+export interface DerivedEdgeDeclaration { // oe-exempt:20261216:framework:wire 形状契约（派生层 × 路由层 × 渲染层三方共享，单实现常态）
+  branchId: string;
+  regionLabel: string;
+  armId: string;
+  role: 'fork' | 'arm' | 'join';
+  /** 该边所属臂在本泳道有已绑定实例（实线）；false = 纯声明候选（灰色虚线）。 */
+  taken: boolean;
+}
+
 /** 几何节点键（测量层与派生层共享的查表键）。 */
 export function nodeKey(cycleIndex: number, occurrenceIndex: number, callSiteId: number): string {
   return `${cycleIndex}:${occurrenceIndex}:${callSiteId}`;
@@ -47,6 +66,11 @@ export interface DerivedEdge { // oe-exempt:20261216:framework:wire 形状契约
   dashed: boolean;
   structure: boolean;
   loopNest: number;
+  /** 声明分叉/汇聚边的端口提示（fork 入口出边与 join 入边按臂序上/下交替，消交叠）。 */
+  fromPort?: DerivedEdgePort;
+  toPort?: DerivedEdgePort;
+  /** 声明拓扑 provenance（undefined = 非声明边）。 */
+  declaration?: DerivedEdgeDeclaration;
 }
 
 export interface CanvasEdgeDerivation { // oe-exempt:20261216:framework:wire 形状契约（派生产物 × 宿主组件 × 测试三方共享，单实现常态）
@@ -77,7 +101,8 @@ function chainOf(cycle: CanvasEdgeInput['cycles'][number]): ChainEntry[] {
 }
 
 /** 拓扑派生的最小输入形状（渲染侧富化形态按结构兼容直接传入——线派生只消费卡身份、
- * 实例数与待触发标记，不感知站点其余字段）。 */
+ * 实例数与待触发标记，不感知站点其余字段；branchRegions 为声明 region 视图（可选——
+ * 旧形态无声明零字段即回退线性结果）。 */
 export interface CanvasEdgeInput { // oe-exempt:20261216:framework:wire 形状契约（拓扑派生最小输入形状，单实现常态）
   cycles: readonly {
     index: number;
@@ -92,6 +117,8 @@ export interface CanvasEdgeInput { // oe-exempt:20261216:framework:wire 形状�
   }[];
   unattributed: readonly unknown[];
   instanceCount: number;
+  /** branch 声明 region 视图（deriveWorkflowCanvas 产物回传；缺省 = 零声明线性回退）。 */
+  branchRegions?: readonly WorkflowCanvasRegionView[];
 }
 
 /**
@@ -147,11 +174,176 @@ export function deriveCanvasEdges(canvas: CanvasEdgeInput): CanvasEdgeDerivation
     }
   });
 
+  const finalEdges = applyBranchRegions(edges, canvas, () => `e${seq++}`);
   return {
-    edges,
+    edges: finalEdges,
     backLanesByCycle,
     convergedCycleIndex: cycles.length >= MULTI_CYCLE_MIN ? cycles.length : null,
-    hasSkipLanes: edges.some((e) => e.kind === 'forward' && e.spanCols >= SKIP_SPAN_THRESHOLD),
+    hasSkipLanes: finalEdges.some((e) => e.kind === 'forward' && e.spanCols >= SKIP_SPAN_THRESHOLD),
     unattributedRatio: canvas.instanceCount > 0 ? canvas.unattributed.length / canvas.instanceCount : 0,
   };
+}
+
+// ── branch 声明拓扑替换（E32 方案 iii：声明分叉/汇聚候选边替换线性段）──────────
+
+/** 臂序 → 端口交替（第 1 臂 upper、第 2 臂 lower、其余 mid——消交叠，与 demo 分叉形态同源）。 */
+const UPPER_PORT_RANK = 1;
+const LOWER_PORT_RANK = 2;
+
+function portOfRank(rank: number): DerivedEdgePort {
+  if (rank === UPPER_PORT_RANK) return 'upper';
+  if (rank === LOWER_PORT_RANK) return 'lower';
+  return 'mid';
+}
+
+/** 泳道内卡解析（callSiteId → 节点键 + 列序 + loopNest；该泳道无此卡 = undefined）。 */
+type ResolvedCard = { key: string; colIdx: number; loopNest: number };
+
+/**
+ * 声明拓扑替换：每个泳道内逐 region 解析臂成员卡，产出声明边（fork 入口→臂首、臂内链、
+ * join 臂末→汇合点）并移除被替换的线性段（两端都在 region 跨度内、且有声明边替换的
+ * 线性边才移除——不可替换的泳道保持现状连接）。确定性边界：
+ * - 端口按臂序上/下交替（1→upper、2→lower、其余 mid）；
+ * - 空臂（bypass/else 零成员）画入口→汇合点单条候选边，不造空 Agent 卡；
+ * - 已走臂实线（dashed:false），未走臂灰色候选（dashed:true）；开跑前（零实例泳道）
+ *   全部候选；
+ * - linearBody region 只给区域内线性边挂 body 标签，不移除不新增（原线性段加标签）；
+ * - entry/join/成员卡在本泳道缺卡时不产对应边（不跨泳道造节点——声明跨泳道汇聚的
+ *   完整证据由 region 视图的 joinSiteId/arm 归属承载）。
+ */
+function applyBranchRegions(
+  edges: DerivedEdge[],
+  canvas: CanvasEdgeInput,
+  nextSeq: () => string,
+): DerivedEdge[] {
+  const regions = canvas.branchRegions ?? [];
+  if (regions.length === 0) return edges;
+  const removals = new Set<string>();
+  for (const cycle of canvas.cycles) {
+    const resolve = (siteId: number): ResolvedCard | undefined => {
+      for (let colIdx = 0; colIdx < cycle.columns.length; colIdx++) {
+        const col = cycle.columns[colIdx]!;
+        const card = col.cards.find((c) => c.site.callSiteId === siteId);
+        if (card !== undefined) return { key: nodeKey(cycle.index, col.occurrenceIndex, siteId), colIdx, loopNest: card.site.loopNest };
+      }
+      return undefined;
+    };
+    for (const region of regions) {
+      const entry = region.entrySiteId !== undefined ? resolve(region.entrySiteId) : undefined;
+      const join = region.joinSiteId !== undefined ? resolve(region.joinSiteId) : undefined;
+      if (region.linearBody) {
+        const arm = region.arms[0];
+        if (arm === undefined) continue;
+        const memberKeys = new Set(arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined).map((c) => c.key));
+        const taken = arm.takenCycles.includes(cycle.index);
+        for (const e of edges) {
+          if (e.declaration !== undefined) continue;
+          if (memberKeys.has(e.from) && memberKeys.has(e.to)) {
+            e.declaration = { branchId: region.branchId, regionLabel: region.label, armId: arm.armId, role: 'arm', taken };
+          }
+        }
+        continue;
+      }
+      const additions: DerivedEdge[] = [];
+      const span = new Set<string>();
+      if (entry !== undefined) span.add(entry.key);
+      if (join !== undefined) span.add(join.key);
+      let portRank = 0;
+      for (const arm of region.arms) {
+        portRank += 1;
+        const members = arm.callSiteIds.map(resolve).filter((c): c is ResolvedCard => c !== undefined);
+        for (const m of members) span.add(m.key);
+        const taken = arm.takenCycles.includes(cycle.index);
+        const port: DerivedEdgePort = portOfRank(portRank);
+        const decl = (role: 'fork' | 'arm' | 'join'): DerivedEdgeDeclaration => ({
+          branchId: region.branchId,
+          regionLabel: region.label,
+          armId: arm.armId,
+          role,
+          taken,
+        });
+        if (members.length === 0) {
+          // 空臂：入口→汇合点单条候选边（声明拓扑语义，不造空卡）。
+          if (entry !== undefined && join !== undefined) {
+            additions.push({
+              id: nextSeq(),
+              kind: 'forward',
+              from: entry.key,
+              to: join.key,
+              spanCols: Math.abs(join.colIdx - entry.colIdx),
+              lane: cycle.index,
+              dashed: !taken,
+              structure: false,
+              loopNest: Math.max(entry.loopNest, join.loopNest),
+              fromPort: port,
+              toPort: port,
+              declaration: decl('fork'),
+            });
+          }
+          continue;
+        }
+        if (entry !== undefined) {
+          const first = members[0]!;
+          additions.push({
+            id: nextSeq(),
+            kind: 'forward',
+            from: entry.key,
+            to: first.key,
+            spanCols: Math.abs(first.colIdx - entry.colIdx),
+            lane: cycle.index,
+            dashed: !taken,
+            structure: false,
+            loopNest: Math.max(entry.loopNest, first.loopNest),
+            fromPort: port,
+            toPort: 'mid',
+            declaration: decl('fork'),
+          });
+        }
+        for (let i = 1; i < members.length; i++) {
+          const prev = members[i - 1]!;
+          const cur = members[i]!;
+          additions.push({
+            id: nextSeq(),
+            kind: 'forward',
+            from: prev.key,
+            to: cur.key,
+            spanCols: Math.abs(cur.colIdx - prev.colIdx),
+            lane: cycle.index,
+            dashed: !taken,
+            structure: false,
+            loopNest: Math.max(prev.loopNest, cur.loopNest),
+            toPort: 'mid',
+            declaration: decl('arm'),
+          });
+        }
+        if (join !== undefined) {
+          const last = members[members.length - 1]!;
+          additions.push({
+            id: nextSeq(),
+            kind: 'forward',
+            from: last.key,
+            to: join.key,
+            spanCols: Math.abs(join.colIdx - last.colIdx),
+            lane: cycle.index,
+            dashed: !taken,
+            structure: false,
+            loopNest: Math.max(last.loopNest, join.loopNest),
+            fromPort: 'mid',
+            toPort: port,
+            declaration: decl('join'),
+          });
+        }
+      }
+      // 替换：只有本 region 本泳道产出了声明边才移除被替换的线性段（不可替换保持现状）。
+      if (additions.length > 0) {
+        for (const e of edges) {
+          if (e.declaration !== undefined) continue;
+          if (span.has(e.from) && span.has(e.to)) removals.add(e.id);
+        }
+        edges.push(...additions);
+      }
+    }
+  }
+  if (removals.size === 0) return edges;
+  return edges.filter((e) => !removals.has(e.id));
 }

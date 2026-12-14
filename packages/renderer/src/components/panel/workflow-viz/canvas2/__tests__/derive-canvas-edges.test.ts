@@ -53,6 +53,7 @@ function canvasOf(cycles: CanvasCycle[], unattributed = 0, instanceCount?: numbe
       cycle: 1,
     })),
     staticPhases: [],
+    branchRegions: [],
     totalTokens: 0,
     instanceCount: instanceCount ?? bound.length + unattributed,
   }

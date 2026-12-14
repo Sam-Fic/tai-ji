@@ -43,9 +43,54 @@ export type CallSite = {
 	dynamicName: boolean;
 }
 
+// ── branch 声明直通（api.md §4.A E32 方案 iii：首帧 AST 声明提取，零运行时事件）──────
+
+/**
+ * 臂 id 词表：then/else/bypass = 独占分支（if/else、无 else 独占路径）；arm-N = 并行第 N
+ * 臂（Promise.all/allSettled 数组元素，N 恒等于 armSeq）；body = 声明内无可识别结构的
+ * 标签化线性段降级。稳定 id 恒为小写词表形态，展示层可映射人类可读文案但不得改写 id。
+ */
+export type BranchArmId = "then" | "else" | "bypass" | "body" | `arm-${number}`;
+
+/** 声明块内的一条臂（armSeq = 臂在声明块内的源码序，从 1 起）。 */
+export type BranchArm = {
+	armId: BranchArmId;
+	armSeq: number;
+	/** 本臂词法范围内直接包含的 agent 调用点（保源码序；嵌套 region 的点归最内层 region）。 */
+	callSiteIds: number[];
+};
+
+/**
+ * 显式 branch(label, fn) 声明提取出的静态分支区域（非 CFG、零执行否决权——只描述声明
+ * 拓扑，运行证据经 I10 callSiteId→region/arm 映射挂接，绝不反向改写绑定）。
+ */
+export type BranchRegion = {
+	/** branch-<region 源码序>，仅内部键，不显示源码坐标。 */
+	branchId: string;
+	/** branch 第一实参的完整静态文本（字符串字面量或无插值模板串）。 */
+	label: string;
+	/** 声明点所在 phase 盒；不覆盖臂内各 callSite 自身 phase。 */
+	phase: string | null;
+	/** 词法嵌套时的直接父 region（内层声明的 callback 落在外层声明的 callback 内）。 */
+	parentBranchId?: string;
+	/** 声明点循环嵌套深度；region 内调用点仍保留各自 loopNest。恒 0——循环体内声明是
+	 * 跨迭代边界形态，按线性回退不提取（api.md §4.A 规则 1）。 */
+	loopNest: number;
+	/** 区域入口 = 同一语句列表中、声明语句之前的最近一条直接 agent 派发语句；不确定缺省。 */
+	entrySiteId?: number;
+	arms: BranchArm[];
+	/** 区域汇合 = 同一语句列表、同一迭代边界内声明语句之后的首条直接 agent 派发语句；
+	 * 不确定缺省，不跨迭代拼接、不建完整 CFG。 */
+	joinSiteId?: number;
+	/** body 等降级的诊断 token（仅测试/诊断用，不进用户可见文本、不阻断执行）。 */
+	unsupportedReason?: string;
+};
+
 /** 静态骨架（只读派生，非聚合根成员；每次从不可变源码快照重算，不落盘）。 */
 export type CallSiteSkeleton = {
 	callSites: CallSite[];
+	/** 仅显式 branch 声明；非 CFG，零执行否决权（api.md §4.A E32 方案 iii 定案）。 */
+	branchRegions: BranchRegion[];
 	/** 静态可见的阶段序（显式 phase() 字面量序，去重保序）。 */
 	phases: string[];
 	/** @pi-meta phases（补充/兜底）。 */

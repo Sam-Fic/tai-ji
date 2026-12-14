@@ -18,6 +18,7 @@
 import type { WorkflowAgentCall, WorkflowRunRecord, WorkflowRunPhaseFoldEntry } from '@taiji/shared'
 import {
   deriveWorkflowCanvas,
+  type WorkflowCanvasBranchRegionInput,
   type WorkflowCanvasCallSiteInput,
   type WorkflowCanvasCard,
   type WorkflowCanvasColumn,
@@ -51,10 +52,26 @@ export interface VizCallSite { // oe-exempt:20261213:framework:wire 形状契约
 
 export interface VizSkeleton { // oe-exempt:20261213:framework:wire 形状契约（派生纯函数 × 渲染组件 × 测试三方共享的类型面，单实现常态）
 	callSites: VizCallSite[]
+	/** branch 声明 region（E32 方案 iii wire 附加字段；旧 wire 形态缺省 = 无声明）。 */
+	branchRegions?: VizBranchRegion[]
 	phases: string[]
 	declaredPhases: string[]
 	parsed: boolean
 	parseError?: string
+}
+
+/** wire branch region（runtime readDag2 skeleton 的 branchRegions 附加字段形态；与 core
+ * BranchRegion JSON 同形——armId 稳定词表 + 臂序 + 调用点清单，零源码坐标）。 */
+export interface VizBranchRegion { // oe-exempt:20261216:framework:wire 形状契约（派生纯函数 × 渲染组件 × 测试三方共享的类型面，单实现常态）
+	branchId: string
+	label: string
+	phase: string | null
+	parentBranchId?: string
+	loopNest: number
+	entrySiteId?: number
+	arms: Array<{ armId: 'then' | 'else' | 'bypass' | 'body' | `arm-${number}`; armSeq: number; callSiteIds: number[] }>
+	joinSiteId?: number
+	unsupportedReason?: string
 }
 
 /**
@@ -154,6 +171,38 @@ function callSiteInputOf(site: VizCallSite): WorkflowCanvasCallSiteInput {
   }
 }
 
+/**
+ * wire branch region → 中立输入（结构性守卫窄化：branchId/label 非空串、arms 数组合法
+ * 才透传；坏形态丢弃不伪造声明——region 是拓扑加法，零否决权）。
+ */
+function branchRegionInputOf(regions: readonly VizBranchRegion[]): WorkflowCanvasBranchRegionInput[] {
+  const out: WorkflowCanvasBranchRegionInput[] = []
+  for (const region of regions) {
+    if (typeof region?.branchId !== 'string' || region.branchId === '') continue
+    if (typeof region?.label !== 'string' || region.label === '') continue
+    if (!Array.isArray(region?.arms)) continue
+    const arms = region.arms
+      .filter((arm): arm is VizBranchRegion['arms'][number] => typeof arm?.armSeq === 'number' && Array.isArray(arm?.callSiteIds))
+      .map((arm) => ({
+        armId: arm.armId,
+        armSeq: arm.armSeq,
+        callSiteIds: arm.callSiteIds.filter((id): id is number => typeof id === 'number'),
+      }))
+    out.push({
+      branchId: region.branchId,
+      label: region.label,
+      phase: region.phase ?? null,
+      ...(region.parentBranchId !== undefined ? { parentBranchId: region.parentBranchId } : {}),
+      loopNest: typeof region.loopNest === 'number' ? region.loopNest : 0,
+      ...(region.entrySiteId !== undefined ? { entrySiteId: region.entrySiteId } : {}),
+      arms,
+      ...(region.joinSiteId !== undefined ? { joinSiteId: region.joinSiteId } : {}),
+      ...(region.unsupportedReason !== undefined ? { unsupportedReason: region.unsupportedReason } : {}),
+    })
+  }
+  return out
+}
+
 /** ISO 时间 → epoch ms（不可解析 = undefined）。 */
 function epochMsOf(iso: string | undefined): number | undefined {
   if (iso === undefined) return undefined
@@ -192,7 +241,8 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
           phases: skeleton.phases,
           declaredPhases: skeleton.declaredPhases,
           callSites: skeletonParsed ? wireSites.map(callSiteInputOf) : [],
-          branchRegions: [],
+          branchRegions:
+            skeletonParsed && skeleton.branchRegions !== undefined ? branchRegionInputOf(skeleton.branchRegions) : [],
         }
         : null,
     phaseOccurrences: (runView.phases ?? []).map((row, index) => ({

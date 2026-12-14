@@ -16,6 +16,8 @@ export type {
   WorkflowCanvasFanoutGroup,
   WorkflowCanvasColumn,
   WorkflowCanvasCycle,
+  WorkflowCanvasRegionArmView,
+  WorkflowCanvasRegionView,
   WorkflowCanvasResult,
 } from './workflow-canvas/types.js';
 export { deriveWorkflowCanvas } from './workflow-canvas/derive.js';
@@ -26,6 +28,8 @@ export {
   UNATTRIBUTED_SPAN_THRESHOLD,
   CONVERGED_EXIT_LABEL,
   type EdgeRouteKind,
+  type DerivedEdgePort,
+  type DerivedEdgeDeclaration,
   type DerivedEdge,
   type CanvasEdgeDerivation,
 } from './workflow-canvas/edges.js';

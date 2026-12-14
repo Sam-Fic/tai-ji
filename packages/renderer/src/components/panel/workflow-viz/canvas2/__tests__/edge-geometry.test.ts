@@ -193,4 +193,36 @@ describe('edge-geometry（连线几何路由）', () => {
       expect(r.d).not.toContain('NaN')
     }
   })
+
+  it('声明边（fork）：同列路径消费 upper/lower 端口 + 产出标签锚点', () => {
+    const entry = node('entry', 100, 200, 200, 80)
+    const arm1 = node('arm1', 100, 340, 200, 60)
+    const arm2 = node('arm2', 100, 460, 200, 60)
+    const fork1 = edge({ id: 'f1', from: 'entry', to: 'arm1', spanCols: 0, fromPort: 'upper', toPort: 'mid', declaration: { branchId: 'branch-1', regionLabel: '并发声明', armId: 'arm-1', role: 'fork', taken: false } })
+    const fork2 = edge({ id: 'f2', from: 'entry', to: 'arm2', spanCols: 0, fromPort: 'lower', toPort: 'mid', declaration: { branchId: 'branch-1', regionLabel: '并发声明', armId: 'arm-2', role: 'fork', taken: true } })
+    const result = routeEdges({ entry, arm1, arm2 }, [fork1, fork2], {})
+    expect(result.routed).toHaveLength(2)
+    const [r1, r2] = result.routed as [typeof result.routed[number], typeof result.routed[number]]
+    // fork1 从 upper 端口出（钳到头行带 min(headY, y+17) = y+15），fork2 从 lower 出（y+0.75h）
+    const start = (d: string): number => Number(/M(\d+),(\d+)/.exec(d)?.[2])
+    expect(start(r1.d)).toBe(Math.min(entry.y + 15, entry.y + 11 + 6))
+    expect(start(r2.d)).toBe(entry.y + Math.round(entry.h * 0.75))
+    // 标签锚点 = 两端点中点（端点 y 按端口函数取值；确定性、零测量）
+    expect(r1.labelAnchor?.y).toBe(Math.round((Math.min(entry.y + 15, entry.y + 17) + arm1.y + 15) / 2))
+    expect(r2.labelAnchor?.x).toBe(Math.round((entry.x + entry.w + arm2.x) / 2))
+  })
+
+  it('声明边（join）：跨列走廊消费 toPort，非声明边无标签锚点', () => {
+    const src = node('src', 100, 200, 200, 60)
+    const join = node('join', 420, 200, 200, 60)
+    const joinEdge = edge({ id: 'j1', from: 'src', to: 'join', spanCols: 1, fromPort: 'mid', toPort: 'lower', declaration: { branchId: 'branch-1', regionLabel: '并发声明', armId: 'arm-1', role: 'join', taken: true } })
+    const plain = edge({ id: 'p1', from: 'src', to: 'join', spanCols: 1 })
+    const result = routeEdges({ src, join }, [joinEdge, plain], {})
+    expect(result.routed).toHaveLength(2)
+    const [rj, rp] = result.routed as [typeof result.routed[number], typeof result.routed[number]]
+    // join 边落 lower 端口（y + 0.75h）：走廊路径的 V 段 = 目标端口 y
+    const endY = (d: string): number => Number(/V(\d+)/.exec(d)?.[1])
+    expect(endY(rj.d)).toBe(join.y + 45)
+    expect(rp.labelAnchor).toBeUndefined()
+  })
 })

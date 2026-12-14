@@ -17,11 +17,17 @@
  * 坐标系 = 画布滚动内容包裹层（WorkflowVizEdges 测量 DOM 后换算），本文件零 DOM。
  * 全部可见文本产出（通道标注）零 `*` 零 `L<行>:<列>`（T013 契约，测试锁定）。
  */
-import { SKIP_SPAN_THRESHOLD, type EdgeRouteKind } from '@zhushanwen/extension-protocol/workflow-canvas'
+import {
+  SKIP_SPAN_THRESHOLD,
+  type DerivedEdgeDeclaration,
+  type DerivedEdgePort,
+  type EdgeRouteKind,
+} from '@zhushanwen/extension-protocol/workflow-canvas'
 
 // 跨列虚节点行判据与边路由词表归共享派生单源（E31：拓扑数据侧唯一实现下沉
-// extension-protocol/workflow-canvas；本层按几何路由消费，re-export 保持既有 API）。
-export { SKIP_SPAN_THRESHOLD, type EdgeRouteKind }
+// extension-protocol/workflow-canvas；本层按几何路由消费，re-export 保持既有 API；
+// 声明边端口词表与 provenance 契约同源直通）。
+export { SKIP_SPAN_THRESHOLD, type EdgeRouteKind, type DerivedEdgePort, type DerivedEdgeDeclaration }
 
 // ── 端点模型（demo PORT_OFFSETS 三档 + 自环顶边第 4 专用端点）────────────────
 // mid 端点在变高卡上锚头行中心（GeoNode.headY，测量产物），无常量；upper/lower 见下。
@@ -104,6 +110,8 @@ export interface GeoEdge { // oe-exempt:20261216:framework:wire 形状契约（�
   loopNest: number
   fromPort?: EdgePort
   toPort?: EdgePort
+  /** 声明拓扑 provenance（E32 方案 iii：branch region 派生边；undefined = 非声明边）。 */
+  declaration?: DerivedEdgeDeclaration
 }
 
 /** 回边通道标注线（虚线引导 + 标签；与回边横段同一 y）。 */
@@ -120,6 +128,8 @@ export interface RoutedEdge { // oe-exempt:20261216:framework:wire 形状契约�
   d: string
   junctions: Array<{ x: number; y: number }>
   channel?: EdgeChannel
+  /** 声明边标签锚点（渲染层在锚点落 region label · armId 文本；非声明边 = undefined）。 */
+  labelAnchor?: { x: number; y: number }
 }
 
 export interface RouteResult { // oe-exempt:20261216:framework:wire 形状契约（路由产物 × 渲染组件 × 测试三方共享，单实现常态）
@@ -284,11 +294,11 @@ function assignBackChannels(
 
 // ── 路径构建（demo edgePath / busPath / backPath / topoCard 邻接几何的移植）──
 
-/** 同列前向：右缘细道（源下四分位出 → 右车道 → 目标头行中心入，目标右缘入）。 */
-function sameColumnPath(a: GeoNode, b: GeoNode, laneIndex: number): string {
+/** 同列前向：右缘细道（源端口出 → 右车道 → 目标端口入，目标右缘入；声明边消费端口）。 */
+function sameColumnPath(a: GeoNode, b: GeoNode, laneIndex: number, fromPort: EdgePort | undefined, toPort: EdgePort | undefined): string {
   const laneX = a.x + a.w + SAME_COL_LANE_BASE + Math.min(laneIndex, SAME_COL_LANE_CAPACITY - 1) * SAME_COL_LANE_STEP
-  const sy = portY(a, 'lower')
-  const ty = portY(b, 'mid')
+  const sy = portY(a, fromPort ?? 'lower')
+  const ty = portY(b, toPort ?? 'mid')
   return `M${a.x + a.w},${sy} H${laneX} V${ty} H${b.x + b.w}`
 }
 
@@ -420,13 +430,22 @@ export function routeEdges(
     const a = nodes[edge.from]
     const b = nodes[edge.to]
     if (a === undefined || b === undefined) continue
+    let labelAnchor: RoutedEdge['labelAnchor']
+    if (edge.declaration !== undefined) {
+      // 声明边标签锚点 = 两端点的几何中点（走廊/细道形态下都落在边身附近；确定性、
+      // 零测量——文本渲染归连线组件）。
+      labelAnchor = {
+        x: Math.round((a.x + a.w + b.x) / HALF_DIVISOR),
+        y: Math.round((portY(a, edge.fromPort) + portY(b, edge.toPort)) / HALF_DIVISOR),
+      }
+    }
     if (isSameColumn(a, b)) {
       const key = `${Math.round(a.x)}:${Math.round(a.y + a.h)}`
       const laneIndex = laneCounter.get(key) ?? 0
       laneCounter.set(key, laneIndex + 1)
-      routed.push({ edge, d: sameColumnPath(a, b, laneIndex), junctions: [] })
+      routed.push({ edge, d: sameColumnPath(a, b, laneIndex, edge.fromPort, edge.toPort), junctions: [], labelAnchor })
     } else {
-      routed.push({ edge, d: corridorPath(a, b, edge.fromPort, edge.toPort), junctions: [] })
+      routed.push({ edge, d: corridorPath(a, b, edge.fromPort, edge.toPort), junctions: [], labelAnchor })
     }
   }
 

@@ -216,4 +216,67 @@ describe('deriveRuntimeCanvas（B12 双层画布派生）', () => {
     expect(isVizSkeleton(null)).toBe(false)
     expect(isVizSkeleton({ parsed: true, callSites: [{ kind: 'other' }], phases: [], declaredPhases: [] })).toBe(false)
   })
+
+  it('branch 声明 region：wire branchRegions 适配为 region 视图（taken 按绑定实例）', () => {
+    const skeleton: VizSkeleton = {
+      ...cycleSkeleton(),
+      branchRegions: [
+        {
+          branchId: 'branch-1',
+          label: '并发汇聚声明',
+          phase: null,
+          loopNest: 0,
+          entrySiteId: 2,
+          joinSiteId: 3,
+          arms: [
+            { armId: 'arm-1', armSeq: 1, callSiteIds: [2] },
+            { armId: 'arm-2', armSeq: 2, callSiteIds: [4] },
+          ],
+        },
+      ],
+    }
+    const canvas = deriveRuntimeCanvas(cycleRunView(), skeleton)
+    expect(canvas.branchRegions).toHaveLength(1)
+    const view = canvas.branchRegions[0]!
+    expect(view.label).toBe('并发汇聚声明')
+    expect(view.linearBody).toBe(false)
+    // 实例 0/3 绑坐标 line5col3 = callSiteId 2（arm-1 已走，两轮）；
+    // 实例 2 绑 line13col5 = callSiteId 4（arm-2 已走一轮）——两侧都有运行证据
+    expect(view.arms[0]).toMatchObject({ armId: 'arm-1', taken: true, takenCycles: [1, 2], instanceCount: 2 })
+    expect(view.arms[1]).toMatchObject({ armId: 'arm-2', taken: true, takenCycles: [1], instanceCount: 1 })
+  })
+
+  it('branch 声明 region：旧 wire 无 branchRegions 字段仍派生（零声明空数组）', () => {
+    const canvas = deriveRuntimeCanvas(cycleRunView(), cycleSkeleton())
+    expect(canvas.branchRegions).toEqual([])
+  })
+
+  it('branch 声明 region：坏形态丢弃不伪造（branchId/label 空串、arms 非数组）', () => {
+    const skeleton: VizSkeleton = {
+      ...cycleSkeleton(),
+      branchRegions: [
+        { branchId: '', label: 'x', phase: null, loopNest: 0, arms: [] },
+        { branchId: 'b2', label: '', phase: null, loopNest: 0, arms: [] },
+        { branchId: 'b3', label: 'L', phase: null, loopNest: 0, arms: undefined as unknown as [] },
+        { branchId: 'b4', label: '合法', phase: null, loopNest: 0, arms: [{ armId: 'body', armSeq: 1, callSiteIds: [2] }] },
+      ],
+    }
+    const canvas = deriveRuntimeCanvas(cycleRunView(), skeleton)
+    expect(canvas.branchRegions.map((r) => r.branchId)).toEqual(['b4'])
+    expect(canvas.branchRegions[0]?.linearBody).toBe(true)
+  })
+
+  it('branch 声明 region：骨架不可解析时不产 region 视图（零否决权）', () => {
+    const skeleton: VizSkeleton = {
+      ...cycleSkeleton(),
+      parsed: false,
+      parseError: 'boom',
+      branchRegions: [
+        { branchId: 'branch-1', label: 'L', phase: null, loopNest: 0, arms: [{ armId: 'body', armSeq: 1, callSiteIds: [2] }] },
+      ],
+    }
+    const canvas = deriveRuntimeCanvas(cycleRunView(), skeleton)
+    expect(canvas.branchRegions).toEqual([])
+    expect(canvas.skeletonParsed).toBe(false)
+  })
 })

@@ -123,6 +123,7 @@
     "packages/extension-protocol/src/pending-entries.test.ts",
     "packages/extension-protocol/src/system-notices/**",
     "packages/extension-protocol/src/workflow-canvas/derive.test.ts",
+    "packages/extension-protocol/src/workflow-canvas/branch.test.ts",
     "packages/pi-rpc/src/__tests__/**",
     "packages/runtime/src/__tests__/crash-forensics-logger.test.ts",
     "packages/runtime/src/__tests__/infra/pi/entry-tree-builder.test.ts",

@@ -30,6 +30,7 @@ const AGENTS_SKIP_REASON = AGENTS_MATERIALIZED ? '' : '｜skip：.agents 未物�
 function skeletonOf(callsites: Array<Partial<CallSite>>): CallSiteSkeleton {
 	return {
 		parsed: true,
+		branchRegions: [],
 		declaredPhases: [],
 		phases: [],
 		callSites: callsites.map((cs, i) => deriveShape({ callSiteId: i + 1, kind: 'agent', line: i + 1, column: 1, nameExpr: '', callerPhases: [], phase: null, loopNest: 0, dynamicName: false, ...cs } as CallSite)),

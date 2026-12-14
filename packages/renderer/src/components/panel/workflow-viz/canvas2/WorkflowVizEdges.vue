@@ -53,8 +53,24 @@
         :data-kind="r.edge.kind"
         :data-span-cols="r.edge.spanCols"
         :data-structure="r.edge.structure ? 'true' : undefined"
+        :data-declaration-role="r.edge.declaration?.role"
+        :data-declaration-taken="r.edge.declaration !== undefined ? String(r.edge.declaration.taken) : undefined"
         data-testid="wfvz-edge"
       />
+      <!-- branch 声明边标签（region label · armId；已走臂 accent、候选 muted——api.md §D
+           声明拓扑合成：候选边显示 region label 与臂标签；零 * 零 L:col 契约由派生层保证） -->
+      <text
+        v-for="r in labeledEdges"
+        :key="`dl-${r.edge.id}`"
+        :x="r.labelAnchor?.x"
+        :y="r.labelAnchor?.y"
+        text-anchor="middle"
+        dominant-baseline="middle"
+        font-size="9.5"
+        :class="r.edge.declaration?.taken ? 'fill-accent' : 'fill-neutral-faint'"
+        :data-testid="'wfvz-edge-label'"
+        :data-arm-id="r.edge.declaration?.armId"
+      >{{ edgeLabelText(r.edge) }}</text>
       <!-- 汇流锚点（视觉锚：标示汇流点，R-B1） -->
       <circle
         v-for="(j, i) in junctions"
@@ -89,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HALF_DIVISOR, routeEdges, type EdgeChannel, type GeoEdge, type GeoNode, type RoutedEdge } from './edge-geometry'
 import { deriveCanvasEdges, nodeKey } from './derive-canvas-edges'
 import type { RuntimeCanvas } from './derive-runtime-canvas'
@@ -118,7 +134,9 @@ const channels = ref<EdgeChannel[]>([])
 const junctions = ref<Array<{ x: number; y: number }>>([])
 const unboundLead = ref<{ d: string; anchorX: number; anchorY: number } | null>(null)
 
-/** 边色（tone 单源与卡面状态色同语言：结构/弱化 = muted、前向/总线 = accent、回边 = warn）。 */
+/** 边色（tone 单源与卡面状态色同语言：结构/弱化 = muted、前向/总线 = accent、回边 = warn）。
+ * 声明边：已走臂实线 accent（declaration.taken → 不带 dashed 走 kind 分支），未走臂
+ * dashed:true 走 muted 虚线（灰色候选）——线型语义归派生层的 dashed/taken，不另设色源。 */
 function strokeClass(edge: GeoEdge): string {
   if (edge.structure) return 'stroke-neutral-dim'
   if (edge.dashed) return 'stroke-neutral-mid'
@@ -128,6 +146,17 @@ function strokeClass(edge: GeoEdge): string {
     default:
       return 'stroke-accent'
   }
+}
+
+/** 带标签锚点的声明边子集（标签渲染只看声明边；其余边零文本）。 */
+const labeledEdges = computed(() => routed.value.filter((r) => r.edge.declaration !== undefined && r.labelAnchor !== undefined))
+
+/** 声明边标签文本（region label · armId——稳定 id 不改写；role 不改写文本，fork/arm/join
+ * 都用同一形态，零 * 零 L:col 契约由派生层 label 保证）。 */
+function edgeLabelText(edge: GeoEdge): string {
+  const decl = edge.declaration
+  if (decl === undefined) return ''
+  return `${decl.regionLabel} · ${decl.armId}`
 }
 
 /** DOM 重测量 + 重路由（测量产物 → 纯函数路由，无第二套绑定）。 */

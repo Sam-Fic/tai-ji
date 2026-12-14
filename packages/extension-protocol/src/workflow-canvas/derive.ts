@@ -17,6 +17,8 @@ import type {
   WorkflowCanvasDerivationInput,
   WorkflowCanvasFanoutGroup,
   WorkflowCanvasInstance,
+  WorkflowCanvasRegionArmView,
+  WorkflowCanvasRegionView,
   WorkflowCanvasResult,
   WorkflowCanvasSkeletonInput,
   WorkflowCanvasStepInput,
@@ -223,6 +225,53 @@ function mergeStaticPhases(skeleton: WorkflowCanvasSkeletonInput | null | undefi
   return out;
 }
 
+// ── branch 声明 region 视图（E32 方案 iii：声明拓扑 + I10 绑定证据合成）──────────────
+
+/**
+ * 骨架 branchRegions → region 视图：静态声明原样透传（armId/armSeq 稳定 id 不改写），
+ * 运行证据按静态 callSiteId→region/arm 映射挂接——臂内存在已绑定实例即 taken，
+ * takenCycles 记录证据所在 cycle（升序去重）；绝不反向改写绑定、不复制实例。
+ * region 归属与 callerPhases 列归属正交（callerPhases/phase 不被 region 覆盖）。
+ */
+function branchRegionViewsOf(
+  skeleton: WorkflowCanvasSkeletonInput,
+  steps: readonly WorkflowCanvasStepInput[],
+  cycleOfStep: ReadonlyMap<number, number>,
+): WorkflowCanvasRegionView[] {
+  const regions = skeleton.branchRegions ?? [];
+  if (regions.length === 0) return [];
+  const views: WorkflowCanvasRegionView[] = [];
+  for (const region of regions) {
+    const arms: WorkflowCanvasRegionArmView[] = [...region.arms]
+      .sort((a, b) => a.armSeq - b.armSeq)
+      .map((arm) => {
+        const bound = steps.filter((s) => s.callSiteId !== undefined && arm.callSiteIds.includes(s.callSiteId));
+        const cycles = [...new Set(bound.map((s) => cycleOfStep.get(s.stepIndex)).filter((c): c is number => c !== undefined))].sort((a, b) => a - b);
+        return {
+          armId: arm.armId,
+          armSeq: arm.armSeq,
+          callSiteIds: [...arm.callSiteIds],
+          taken: bound.length > 0,
+          takenCycles: cycles,
+          instanceCount: bound.length,
+        };
+      });
+    views.push({
+      branchId: region.branchId,
+      label: region.label,
+      phase: region.phase,
+      ...(region.parentBranchId !== undefined ? { parentBranchId: region.parentBranchId } : {}),
+      loopNest: region.loopNest,
+      ...(region.entrySiteId !== undefined ? { entrySiteId: region.entrySiteId } : {}),
+      ...(region.joinSiteId !== undefined ? { joinSiteId: region.joinSiteId } : {}),
+      linearBody: arms.length === 1 && arms[0]!.armId === 'body',
+      arms,
+      ...(region.unsupportedReason !== undefined ? { unsupportedReason: region.unsupportedReason } : {}),
+    });
+  }
+  return views;
+}
+
 // ── 双层合成主入口 ──────────────────────────────────────────────────────────
 
 export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): WorkflowCanvasResult {
@@ -235,6 +284,8 @@ export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): Work
 
   // steps 按 stepIndex 升序（列内执行序）。
   const sortedSteps = [...input.steps].sort((a, b) => a.stepIndex - b.stepIndex);
+  // stepIndex → cycle 序（region 臂运行证据 takenCycles 的挂接键）。
+  const cycleOfStep = new Map<number, number>();
 
   const unattributed: WorkflowCanvasInstance[] = [];
   const cycles: WorkflowCanvasCycle[] = Array.from({ length: cycleCount }, (_, i) => ({
@@ -260,6 +311,7 @@ export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): Work
     for (const step of sortedSteps) {
       if (occurrenceIndexOf(step, phaseRows) === occIdx) {
         columnInstances.push({ step, stepIndex: step.stepIndex, cycle: cycleOfOccurrence[occIdx] ?? 1 });
+        cycleOfStep.set(step.stepIndex, cycleOfOccurrence[occIdx] ?? 1);
       }
     }
 
@@ -347,6 +399,7 @@ export function deriveWorkflowCanvas(input: WorkflowCanvasDerivationInput): Work
     cycles,
     unattributed,
     staticPhases,
+    branchRegions: skeletonParsed && skeleton !== undefined ? branchRegionViewsOf(skeleton, input.steps, cycleOfStep) : [],
     totalTokens: input.totalTokens ?? 0,
     instanceCount: input.steps.length,
   };

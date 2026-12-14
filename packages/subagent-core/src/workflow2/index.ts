@@ -46,7 +46,14 @@ export {
 	type ScriptOutcomeTag,
 } from "./domain/script-outcome.ts";
 export { parseCallSiteSkeleton } from "./domain/skeleton.ts";
-export type { CallSite, CallSiteKind, CallSiteSkeleton } from "./domain/skeleton-types.ts";
+export type {
+  BranchArm,
+  BranchArmId,
+  BranchRegion,
+  CallSite,
+  CallSiteKind,
+  CallSiteSkeleton,
+} from "./domain/skeleton-types.ts";
 export { createCallSiteBinder, type CallSiteBinder } from "./domain/callsite-bind.ts";
 export {
 	workflowRunJournalPath,
@@ -57,6 +64,7 @@ export {
 	type PendingEvent,
 } from "./storage/journal-store.ts";
 export { assertNotLegacyRunOnly, listNewFormatRunIds, legacyRecordPath } from "./storage/legacy-guard.ts";
+export { redactRunViewEcho } from "./storage/redact.ts";
 export { SpillWriter, runArtifactsDir } from "./storage/spill.ts";
 export { checkScriptStaticSafety, type SandboxStaticViolation } from "./sandbox/static-check.ts";
 export { buildWorkerScript, type WorkerDataPayload } from "./sandbox/worker-script-builder.ts";

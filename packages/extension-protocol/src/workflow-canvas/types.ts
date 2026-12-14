@@ -143,6 +143,43 @@ export interface WorkflowCanvasCycle { // oe-exempt:20261216:framework:wire 形�
   tokens: number;
 }
 
+// ── branch 声明 region 视图（E32 方案 iii：声明拓扑 + I10 运行证据的挂接产物）──────────
+
+/**
+ * region 臂视图：静态声明（armId/armSeq/callSiteIds）+ 运行证据（taken 由已绑定实例
+ * 判定——实例经 I10 得 callSiteId 后按静态映射挂臂；绝不反向改写绑定）。
+ */
+export interface WorkflowCanvasRegionArmView { // oe-exempt:20261216:framework:wire 形状契约（GUI/TUI 双呈现面共享的 plain-JSON 数据面，单实现常态）
+  armId: 'then' | 'else' | 'bypass' | 'body' | `arm-${number}`;
+  armSeq: number;
+  callSiteIds: readonly number[];
+  /** 该臂存在已绑定实例（全 run 口径）。 */
+  taken: boolean;
+  /** 该臂有已绑定实例的 cycle 序（1-based 升序；缺实例 = 空数组，画布保持候选态）。 */
+  takenCycles: readonly number[];
+  /** 臂内已绑定实例数。 */
+  instanceCount: number;
+}
+
+/**
+ * branch 声明 region 的派生视图（骨架 branchRegions + 步骤绑定证据的合成）：label 是
+ * 臂组标题，arms 按 armSeq 升序；linearBody = 单 body 臂的标签化线性段（无分叉语义，
+ * 只给原线性段加标签不制造分叉/汇聚边）。
+ */
+export interface WorkflowCanvasRegionView { // oe-exempt:20261216:framework:wire 形状契约（GUI/TUI 双呈现面共享的 plain-JSON 数据面，单实现常态）
+  branchId: string;
+  label: string;
+  phase: string | null;
+  parentBranchId?: string;
+  loopNest: number;
+  entrySiteId?: number;
+  joinSiteId?: number;
+  /** 单 body 臂（标签化线性段）。 */
+  linearBody: boolean;
+  arms: readonly WorkflowCanvasRegionArmView[];
+  unsupportedReason?: string;
+}
+
 /** 画布派生产物（双层合成的唯一形态）。 */
 export interface WorkflowCanvasResult { // oe-exempt:20261216:framework:wire 形状契约（GUI/TUI 双呈现面共享的 plain-JSON 数据面，单实现常态）
   /** 骨架可用（parsed === true）。false 时画布显示「骨架不可用」+ 纯运行态列。 */
@@ -154,6 +191,8 @@ export interface WorkflowCanvasResult { // oe-exempt:20261216:framework:wire 形
   unattributed: WorkflowCanvasInstance[];
   /** 静态阶段序（declaredPhases ∪ skeleton.phases——开跑前列划分）。 */
   staticPhases: string[];
+  /** branch 声明 region 视图（声明拓扑 + I10 绑定证据；零声明 = 空数组）。 */
+  branchRegions: WorkflowCanvasRegionView[];
   /** token 三级统计：单步见卡内实例、本轮见 cycle.tokens、整 Run 见 totalTokens。 */
   totalTokens: number;
   /** 实例总数（绑定的 + 未归属）。 */

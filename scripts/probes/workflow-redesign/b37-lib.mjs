@@ -1,5 +1,5 @@
 /**
- * b37-lib.mjs — B3..B7 探针共用装配（仅 b3..b7 探针消费；禁动 t1/t2、b1、b2 与 _lib.mjs）。
+ * b37-lib.mjs — B3..B7 探针共用装配（b3..b7 与 b18-* 探针消费；禁动 t1/t2、b1、b2 与 _lib.mjs）。
  *
  * 两类真机形态：
  * - 引擎真机台架（real Worker + 真单文件 journal + mkdtemp 隔离）：Node 24 strip-only

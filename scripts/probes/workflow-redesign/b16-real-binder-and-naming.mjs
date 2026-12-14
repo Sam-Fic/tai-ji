@@ -342,4 +342,60 @@ if (AGENTS_PRESENT) {
   obs('b16.firstframe-disk-stable', stable, `sites=${JSON.stringify(detail)}（同源重解析逐 callSite 稳定；产物无前导剥离）`)
 }
 
+// ── ⑥ branch region 归属覆验（波次 3：dev-merge-gates 真实 branch 声明迁移后）────
+// acceptance B16 ⑥：branch 内写点映射到预期 branchId + armId + armSeq（region label 与
+// 声明一致）；branch 外写点 region 归属为空；24/24 总数不增不减；callerPhases/phase 不被
+// region 覆盖；zcode 与 pi 产物声明拓扑一致。
+if (AGENTS_PRESENT) {
+  const { createRequire } = await import('node:module')
+  const ts = createRequire(join(repo, 'package.json'))('typescript')
+  const regionShape = (sk) => JSON.stringify((sk.branchRegions ?? []).map((r) => [r.branchId, r.label, r.arms.map((a) => [a.armId, a.armSeq, a.callSiteIds])]))
+
+  const devSrc = readFileSync(join(WF_DIR, 'dev-merge-gates.js'), 'utf8')
+  const devSk = parseCallSiteSkeleton(devSrc)
+  // ① dev 声明图：4 region、label 与声明一致、单 body 臂（真实质量闸/审查分支的标签化线性段）
+  const wantRegions = [
+    ['branch-1', 'pi 冒烟修复分支', [[ 'body', 1, [3]]]],
+    ['branch-2', 'changeset 起草分支', [['body', 1, [4, 5]]]],
+    ['branch-3', '质量门修复分支', [['body', 1, [6]]]],
+    ['branch-4', '审查修复循环', [['body', 1, []]]],
+  ]
+  obs('b16.dev.region-count', devSk.branchRegions.length === 4, `regions=${JSON.stringify(devSk.branchRegions.map((r) => r.label))}`)
+  obs('b16.dev.region-shape', regionShape(devSk) === JSON.stringify(wantRegions), `shape=${regionShape(devSk)}`)
+  obs('b16.dev.region-labels-from-declaration', devSk.branchRegions.every((r) => typeof r.label === 'string' && devSrc.includes(`branch("${r.label}"`)), `labels=${JSON.stringify(devSk.branchRegions.map((r) => r.label))}`)
+
+  // ② 写点 → region/arm 归属（静态映射；I10 绑定结果经 callSiteId 反查归属）
+  const siteRegion = new Map()
+  for (const r of devSk.branchRegions) {
+    for (const arm of r.arms) for (const id of arm.callSiteIds) siteRegion.set(id, `${r.branchId}:${arm.armId}:${arm.armSeq}`)
+  }
+  const attributionOf = (id) => siteRegion.get(id) ?? ''
+  const wantAttribution = { 1: '', 2: '', 3: 'branch-1:body:1', 4: 'branch-2:body:1', 5: 'branch-2:body:1', 6: 'branch-3:body:1', 7: '', 8: '', 9: '' }
+  const gotAttribution = Object.fromEntries(devSk.callSites.map((s) => [s.callSiteId, attributionOf(s.callSiteId)]))
+  obs('b16.dev.writepoint-region-attribution', JSON.stringify(gotAttribution) === JSON.stringify(wantAttribution), `attribution=${JSON.stringify(gotAttribution)}`)
+  // I10 绑定与归属正交：绑定结果反查归属（绑定本身由 ② 段 9/9 断言；此处断言绑定 id 的归属非空判读路径）
+  const devBinder = createCallSiteBinder(devSk)
+  const smokeFix = devSk.callSites.find((s) => (s.patternSegments ?? []).includes('dmg-smoke-fix-r'))
+  const boundSmoke = devBinder.bind({ phase: smokeFix.phase ?? '', phaseOccurrenceIndex: 0, stepName: 'dmg-smoke-fix-r1' })
+  obs('b16.dev.branch-writepoint-binding-unchanged', boundSmoke === 3 && attributionOf(boundSmoke) === 'branch-1:body:1', `bind=${String(boundSmoke)} attribution=${attributionOf(boundSmoke)}`)
+
+  // ③ callerPhases/phase 不被 region 覆盖（callSite 无 region 字段泄漏；helper 转发点保持原状）
+  const siteFieldLeak = devSk.callSites.some((s) => 'branchId' in s || 'armId' in s || 'regionOf' in s)
+  obs('b16.dev.no-region-fields-on-callsites', siteFieldLeak === false, 'callSite 零 region 字段（region 归属只经 branchRegions 静态映射）')
+
+  // ④ zcode 与 pi 产物声明拓扑一致（zcode 壳 shim 经 TS 剥离后同骨架提取）
+  const dwfSrc = readFileSync(join(WF_DIR, 'dev-merge-gates.dwf.ts'), 'utf8')
+  const dwfJs = ts.transpileModule(dwfSrc, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+  const zcSk = parseCallSiteSkeleton(dwfJs)
+  obs('b16.zcode.parsed', zcSk.parsed === true, `parseError=${zcSk.parseError ?? '-'}`)
+  obs('b16.zcode.topology-identical', regionShape(zcSk) === regionShape(devSk) && zcSk.callSites.length === devSk.callSites.length,
+    `zcodeRegions=${JSON.stringify((zcSk.branchRegions ?? []).map((r) => r.label))} piRegions=${JSON.stringify(devSk.branchRegions.map((r) => r.label))}`)
+
+  // ⑤ pr/merge 无声明产物：全部写点 region 归属为空（24/24 总数不增不减由 ② 段承载）
+  for (const name of ['pr-lifecycle.js', 'merge.js']) {
+    const sk = parseCallSiteSkeleton(readFileSync(join(WF_DIR, name), 'utf8'))
+    obs(`b16.${name.split('.')[0]}.zero-regions`, (sk.branchRegions ?? []).length === 0, `regions=${(sk.branchRegions ?? []).length}`)
+  }
+}
+
 process.exit(finish('B16_PASS'))
