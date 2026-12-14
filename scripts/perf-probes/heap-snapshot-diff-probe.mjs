@@ -96,57 +96,6 @@ function resolveInstance () {
   })
 }
 
-// ── heap-sample 日志增量读取（T9/T17 同构：offset 断点续读只认新行）───────────
-function makeHeapSampleWatcher (dataDir) {
-  const logsDir = path.join(dataDir, 'logs')
-  const offsets = new Map()
-  function scan () {
-    const found = []
-    let files = []
-    try {
-      files = fs.readdirSync(logsDir).filter((f) => /^main-.*\.log(\.\d+)?$/.test(f)).sort()
-    } catch { return found }
-    for (const f of files) {
-      const full = path.join(logsDir, f)
-      let size = 0
-      try { size = fs.statSync(full).size } catch { continue }
-      const from = offsets.get(f) ?? 0
-      if (size <= from) continue
-      let text = ''
-      let fh = -1
-      try {
-        fh = fs.openSync(full, 'r')
-        const buf = Buffer.alloc(size - from)
-        fs.readSync(fh, buf, 0, buf.length, from)
-        text = buf.toString('utf8')
-      } catch { continue } finally { if (fh >= 0) fs.closeSync(fh) }
-      offsets.set(f, size)
-      for (const line of text.split('\n')) {
-        if (!line.includes('[heap-sample]')) continue
-        const at = line.indexOf('{')
-        if (at < 0) continue
-        try {
-          found.push({ ts: Date.parse(line.slice(1, 25)), meta: JSON.parse(line.slice(at)) })
-        } catch { /* 断行跳过 */ }
-      }
-    }
-    return found
-  }
-  async function waitFor (predicate, budgetMs, markMs, reason) {
-    const deadline = Date.now() + budgetMs
-    for (;;) {
-      const hits = scan().filter((s) => Number.isFinite(s.ts) && s.ts >= markMs - 1000 && predicate(s))
-      if (hits.length > 0) return hits[hits.length - 1]
-      if (Date.now() > deadline) {
-        console.error(`[t19] heap-sample 采样行未在预算 ${budgetMs}ms 内出现（等待条件：${reason}）`)
-        return null
-      }
-      await sleep(400)
-    }
-  }
-  return { waitFor }
-}
-
 // ── 一拍快照（collectGarbage → JSHeapUsedSize → takeHeapSnapshot + 聚类解析）──
 /** 快照 JSON 解析：nodes 平铺数组按 meta.node_fields 步进读 type/name/selfSize，
  *  selfSize 按类名（strings[nameIdx]）聚合。返回 Map<类名, {count, selfSize}>。 */
@@ -285,7 +234,7 @@ async function guiSwitchByLabel (cdpClient, label, deadline, sid = '') {
 
 /** 一个增删循环：建 S 会话 ×（灌史 R + 切换 + 分区证据）→ 全部删除。
  *  分区证据 = 新 heap-sample 行含该 sid 计数（renderer 真 hydrate 过才有删除面）。 */
-async function cycle (rt, cdpClient, watch, n) {
+async function cycle (rt, cdpClient, n) {
   const sids = []
   for (let k = 0; k < sessionsPerCycle; k++) {
     const label = `t19-c${n}-s${k}-${Date.now().toString(36)}`
@@ -299,13 +248,25 @@ async function cycle (rt, cdpClient, watch, n) {
     if (!(await guiSwitchByLabel(cdpClient, label, switchMark + 20000, sid))) {
       console.error(`[t19] 循环 ${n} 会话 ${k} GUI 点击切换未生效`); process.exit(3)
     }
-    const hydrated = await watch.waitFor(
-      (s) => Number.isFinite(s.meta?.messageEntryCounts?.[sid]),
-      timeoutMs, switchMark, `循环 ${n} 会话 ${k} 分区建立`,
-    )
-    if (!hydrated) process.exit(3)
+    // 分区建立 = renderer chat store 的 messages 分区表含该 sid（与 T8/T14 同源事实）。原先读
+    // heap-sample 日志行的 messageEntryCounts[sid]：该字段有 64 条上限（防撑爆日志行），前序 case
+    // 留下多分区后新会话被截在表外 → 永远等不到（finish 串行终裁实测，2026-12-14）。
+    const partDeadline = Date.now() + Math.min(timeoutMs, 60000)
+    let partitioned = false
+    while (Date.now() < partDeadline) {
+      partitioned = await cdpClient.send('Runtime.evaluate', {
+        expression: `(() => { const app = document.querySelector('#app')?.__vue_app__; const chat = app?.config?.globalProperties?.$pinia?._s?.get('chat'); return !!(chat && chat.messages && chat.messages.has(${JSON.stringify(sid)})) })()`,
+        returnByValue: true,
+      }).then((r) => r.result?.value === true).catch(() => false)
+      if (partitioned) break
+      await sleep(300)
+    }
+    if (!partitioned) {
+      console.error(`[t19] 循环 ${n} 会话 ${k} 分区未在 ${Math.min(timeoutMs, 60000)}ms 内建立（renderer chat store 无该 sid）`)
+      process.exit(3)
+    }
     sids.push(sid)
-    console.log(`[t19] 循环 ${n}：会话 ${k + 1}/${sessionsPerCycle} 已 hydrate（计数 ${hydrated.meta.messageEntryCounts[sid]}）`)
+    console.log(`[t19] 循环 ${n}：会话 ${k + 1}/${sessionsPerCycle} 分区已建立`)
   }
   for (const sid of sids) {
     await rt.call('session.delete', { sessionId: sid }, 30000).catch((err) => {
@@ -336,11 +297,10 @@ await cdp.send('HeapProfiler.enable').catch(() => { /* 重复 enable 幂等 */ }
 await cdp.send('Performance.enable').catch(() => { /* 同上 */ })
 console.log(`[t19] connected：dataDir=${inst.dataDir}（${snapshotCount} 拍 / 每循环 ${sessionsPerCycle} 会话 × ${roundsPerSession} 轮）`)
 cdp.on('HeapProfiler.addHeapSnapshotChunk', (p) => { if (chunkSink && typeof p?.chunk === 'string') chunkSink.push(p.chunk) })
-const watch = makeHeapSampleWatcher(inst.dataDir)
 
 const snapshots = []
 for (let i = 0; i < snapshotCount; i++) {
-  if (i > 0) await cycle(rt, cdp, watch, i)
+  if (i > 0) await cycle(rt, cdp, i)
   let shot
   try {
     shot = await takeSnapshot(cdp)

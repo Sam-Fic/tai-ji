@@ -203,7 +203,19 @@ async function main () {
       }
       if (sid) break
     }
-    if (!sid) reject('无法定位当前活跃会话（panel label 与 session.list 交叉失败）——用 --sid 显式指定')
+    // 无活跃会话（串行跑时 GUI 停在已删除会话上 / 占位态）→ 自建目标会话并切过去，
+    // 不依赖「GUI 当前停在某个有历史的会话上」的隐式前置（finish 终裁实测，2026-12-14）
+    if (!sid) {
+      const ts = Date.now().toString(36)
+      try {
+        const r = await rt.call('session.create', { cwd: path.resolve(repo), label: `lru-target-${ts}`, clientUuid: `probe-lru-target-${ts}` }, 60_000)
+        const sx = r?.session ?? r
+        sid = String(sx?.id ?? r?.sessionId ?? '')
+        label = String(sx?.label ?? `lru-target-${ts}`)
+      } catch (e) { reject(`目标会话自建失败：${e.message}`) }
+      if (!sid) reject('目标会话自建未返回 id')
+      await sleep(800)
+    }
   }
   // --sid 显式指定时 label 仍为空（或落在新建任务占位）：从 session.list 反查真实 label，
   // 否则后续「切回目标」按占位文案找行恒失膑（占位不是任何会话行）。
@@ -231,10 +243,16 @@ async function main () {
   //  残留分区（上一次探针的目标会话驻留）会把代理指标抬到 2 而冷建实际零建分区
   //  （2026-12-13 复跑实测：baseline=1 来自上一轮目标，coldSnap=2 → 旧断言假阴）。
   const preColdKeys = new Set((await readSnapshot(cdp))?.keys ?? [])
+  // 压力段切换数按实例残留分区动态补足：LRU 上限 8 个槽位会被前序 case 留下的残留分区占住，
+  // 固定切 12 个时被驱逐的是残留（更旧）而不是本 case 的簿记会话（created[0]）——
+  // 切换数 = max(--switch, 残留分区数 + 上限 + 2)，保证簿记会话在压力段内被逐出
+  // （finish 串行终裁实测：残留 5 个时 mainPartitionCount=7 簿记会话仍驻留，2026-12-14）。
+  const effectiveSwitch = Math.max(switchCount, preColdKeys.size + LRU_MAX_SESSIONS + 2)
   const created = []
   const ts = Date.now().toString(36)
   const repoRoot = path.resolve(repo)
-  for (let i = 0; i < coldCount; i++) {
+  // 冷会话数下限 = 残留分区数 + 上限 + 2（压力段切换目标要够，见 effectiveSwitch）
+  for (let i = 0; i < Math.max(coldCount, preColdKeys.size + LRU_MAX_SESSIONS + 2); i++) {
     try {
       const r = await rt.call('session.create', {
         cwd: repoRoot,
@@ -308,7 +326,7 @@ async function main () {
   if (!streamingSeen) reject('流式窗未观察到 isGenerating=true——faux 前置缺失，豁免段测量无效')
 
   // ③ GUI 依次切换 N 个空闲会话（流式进行中；冷会话前 n 个，空闲 = 只切换不提交）
-  const switchTargets = switchTargetsOf(created, switchCount)
+  const switchTargets = switchTargetsOf(created, effectiveSwitch)
   const deadline = Date.now() + remaining()
   let switched = 0
   let generatingDuringPressure = true
