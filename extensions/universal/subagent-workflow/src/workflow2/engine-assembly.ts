@@ -81,6 +81,21 @@ export type Workflow2Assembly = {
 }
 
 /**
+ * journal 提交事件订阅者（E30 onJournalEvent 消费侧）。
+ *
+ * 输入即引擎 publishJournalEvent 的原参数（rootSessionId/runId/journalPath + 事件 +
+ * 折叠视图快照）。订阅方自行按 runId/rootSessionId 过滤；view 是引擎内存折叠产物
+ * （未脱敏），回显面消费者必须在入口处过 redactRunViewEcho（面板/托盘同约定）。
+ */
+export type Workflow2JournalSubscriber = (input: {
+	rootSessionId: string;
+	runId: string;
+	journalPath: string;
+	event: import("@zhushanwen/subagent-core/workflow2").WorkflowRunEvent;
+	view: import("@zhushanwen/subagent-core/workflow2").WorkflowRun;
+}) => void;
+
+/**
  * 进程级装配槽。
  *
  * 为什么不能放模块级变量：pi 的 extension loader 用 `createJiti(..., {moduleCache:false})`
@@ -109,6 +124,8 @@ type Workflow2ProcessSlot = {
 	assembly: Workflow2Assembly | undefined;
 	pi: ExtensionAPI | undefined;
 	hooks: Workflow2HostHooks | undefined;
+	/** E30 提交事件扇出集（跨世代同一 Set 实例；订阅方自过滤 runId）。 */
+	journalSubscribers: Set<Workflow2JournalSubscriber>;
 };
 
 /** 槽形状守卫（跨模块世代读 globalThis 时不做无校验断言）。 */
@@ -118,8 +135,20 @@ function isProcessSlot(value: unknown): value is Workflow2ProcessSlot {
 
 function processSlot(): Workflow2ProcessSlot {
 	const existing: unknown = Reflect.get(globalThis, PROCESS_SLOT_KEY);
-	if (isProcessSlot(existing)) return existing;
-	const slot: Workflow2ProcessSlot = { assembly: undefined, pi: undefined, hooks: undefined };
+	if (isProcessSlot(existing)) {
+		// 跨世代槽形状补齐（同进程旧世代先建槽、新世代加字段时）：journalSubscribers
+		// 必须恒为 Set——ports.onJournalEvent 闭包按 slot.journalSubscribers 动态取用。
+		if (!(existing.journalSubscribers instanceof Set)) {
+			existing.journalSubscribers = new Set();
+		}
+		return existing;
+	}
+	const slot: Workflow2ProcessSlot = {
+		assembly: undefined,
+		pi: undefined,
+		hooks: undefined,
+		journalSubscribers: new Set(),
+	};
 	Reflect.set(globalThis, PROCESS_SLOT_KEY, slot);
 	return slot;
 }
@@ -261,6 +290,21 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				}
 			}
 		},
+		onJournalEvent(input) {
+			// E30 消费侧扇出（面板/托盘等订阅方）；订阅器异常逐个隔离——一个坏订阅者
+			// 不得吞掉同次提交的其余订阅方，也不得反向改变执行（引擎侧已 try/catch 整体）。
+			for (const subscriber of slot.journalSubscribers) {
+				try {
+					subscriber(input);
+				} catch (err) {
+					logger.warn("[workflow2] journal subscriber failed (isolated; execution unaffected)", {
+						runId: input.runId,
+						seq: input.event.seq,
+						reason: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		},
 	};
 	const engine = new Workflow2Engine(ports);
 	slot.assembly = { engine, rootSessionId: undefined };
@@ -313,6 +357,21 @@ export function bindRootSessionId(ctx: ExtensionContext): void {
 	if (assembly !== undefined) {
 		assembly.rootSessionId = ctx.sessionManager.getSessionId();
 	}
+}
+
+/**
+ * 订阅 E30 journal 提交事件（面板/托盘等消费侧唯一入口）。
+ *
+ * 订阅时序契约（api.md 数据通道）：面板先经本函数订阅目标 run，再调
+ * engine.statusView 事实读基线——订阅与读取之间到达的事件由订阅方按
+ * event.seq 去重（取 seq 较新的 view）。返回退订函数（面板关闭时必须调用）。
+ */
+export function subscribeWorkflow2JournalEvents(subscriber: Workflow2JournalSubscriber): () => void {
+	const subscribers = processSlot().journalSubscribers;
+	subscribers.add(subscriber);
+	return () => {
+		subscribers.delete(subscriber);
+	};
 }
 
 /** 当前 rootSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */

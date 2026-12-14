@@ -185,6 +185,7 @@ export const CONTRACTS = {
   'workflow2-tools:log': { ...ContractW2_Workflow2Tools, id: 'workflow2-tools:log' },
   'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
   'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },
+  'workflow2-tui:log': { ...ContractW2_Workflow2Tui, id: 'workflow2-tui:log' },
   'workflow2:log': { ...ContractW2_Workflow2, id: 'workflow2:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
@@ -204,6 +205,7 @@ import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './compl
 import type { CompleteNotifyContract } from './complete-notify'
 import { ExtensionLogWorkflow2Contract as ContractW2_Workflow2 } from "./workflow2__log"
 import { ExtensionLogWorkflow2CommandsContract as ContractW2_Workflow2Commands } from "./workflow2_commands__log"
+import { ExtensionLogWorkflow2TuiContract as ContractW2_Workflow2Tui } from "./workflow2_tui__log"
 import { ExtensionLogWorkflow2LifecycleContract as ContractW2_Workflow2Lifecycle } from "./workflow2_lifecycle__log"
 import { ExtensionLogWorkflow2ToolsContract as ContractW2_Workflow2Tools } from "./workflow2_tools__log"
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }

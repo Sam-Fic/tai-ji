@@ -1,9 +1,10 @@
 /**
  * workflow2 命令注册（workflow-redesign trunk，api.md「命令」节）。
  *
- * - /workflows：abort/resume 子命令 + 无参列表（RPC 静默执行经 ctx.ui.notify 返回
- *   回执；`pause` 显式报错已废弃指路 abort）。全屏 TUI 面板（原 WorkflowsView）已随
- *   branch-cleanup-legacy 退役，命令面是 TUI/RPC 两侧的唯一入口。
+ * - /workflows：TUI 模式打开全屏面板（WorkflowsView 重建版——无参 select 选择 run、
+ *   `<runId|prefix>` 精确/唯一前缀直开、零匹配/歧义只提示不擅自打开；abort/resume
+ *   子命令 TUI/RPC 同语义）。RPC/其它模式维持静默执行经 ctx.ui.notify 回执；`pause`
+ *   显式报错已废弃指路 abort。
  * - /subagent-model：TaiJi GUI RPC 通道（单行 JSON { requestId, recordId?|runId?,
  *   provider, modelId, thinkingLevel? }）。**本文件是唯一注册点**（runId 分支落
  *   model.overridden + 派发侧覆盖，recordId 分支交 subagent-model.ts 的既有单实现）；
@@ -24,7 +25,9 @@ import { Workflow2Error, isWorkflow2Error, isWorkflowRunId, writeAtomicFileSync 
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
-import { getWorkflow2Assembly, requireRootSessionId } from "./engine-assembly.ts";
+import { openWorkflowsRunPanel } from "../interface/tui/views/WorkflowsView.ts";
+import { getWorkflow2Assembly, requireRootSessionId, subscribeWorkflow2JournalEvents } from "./engine-assembly.ts";
+import type { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 const logger = getLogger("workflow2-commands");
 
@@ -58,10 +61,17 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 					return null;
 				}
 			}
-			return [
-				{ value: "abort ", label: "abort", description: "abort <runId> — cancel running / discard interrupted" },
-				{ value: "resume ", label: "resume", description: "resume <runId> [model] — checkpoint resume" },
-			];
+			// 一级动词补全只在「空前缀或动词部分输入」时给出；runId|前缀面板打开通道返回
+			// null 不弹参数补全——参数 popup 打开时 Enter 是「接受候选」（实测会把候选词
+			// abort 插入 composer 并吞掉执行 Enter），runId 直接输入必须 Enter 直执。
+			const trimmedVerb = prefix.trim();
+			if (trimmedVerb === "" || "abort".startsWith(trimmedVerb) || "resume".startsWith(trimmedVerb)) {
+				return [
+					{ value: "abort ", label: "abort", description: "abort <runId> — cancel running / discard interrupted" },
+					{ value: "resume ", label: "resume", description: "resume <runId> [model] — checkpoint resume" },
+				].filter((opt) => trimmedVerb === "" || opt.label.startsWith(trimmedVerb));
+			}
+			return null;
 		},
 		handler: async (args, ctx) => {
 			const engine = getWorkflow2Assembly().engine;
@@ -73,6 +83,12 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 			if (trimmed.startsWith("pause")) {
 				notify("/workflows pause is removed. Use `/workflows abort <runId>` to cancel, or `/workflows resume <runId>` to continue an interrupted run.");
 				return;
+			}
+			if (ctx.mode === "tui") {
+				// TUI 全屏面板通道（api.md 命令契约）：无参 select 选择 / runId|前缀直开；
+				// abort/resume 动词返回 false 落入下方共享命令面（TUI/RPC 同语义）。
+				const handled = await handleTuiPanelCommand(trimmed, { engine, rootSessionId, ctx });
+				if (handled) return;
 			}
 			if (trimmed === "") {
 				const rows = engine.listSummaries(rootSessionId);
@@ -308,5 +324,113 @@ function replyModelSwitch(
 	} catch (err) {
 		// ui 通道缺席（非交互形态）：信箱信封已落盘，留痕不冒泡。
 		logger.debug("[workflow2] ui notify unavailable for model-switch reply", { reason: err instanceof Error ? err.message : String(err) });
+	}
+}
+
+// ── TUI 全屏面板通道（WorkflowsView 重建版；api.md 命令 + 面板契约）────────────
+
+/** run 选择条目展示（select 列表行：name + lifecycle/outcome + tokens + 短 id）。 */
+const RUN_ID_PREVIEW_CHARS = 12;
+
+/** TUI 模式命令分派：无参/单 token 走面板通道（返回 true = 已处理）；abort/resume 动词返回 false 落共享命令面。 */
+async function handleTuiPanelCommand(
+	trimmed: string,
+	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+): Promise<boolean> {
+	if (trimmed === "") {
+		await openWorkflowsPanelFromList(deps);
+		return true;
+	}
+	const parts = trimmed.split(/\s+/);
+	if (parts.length === 1 && parts[0] !== "abort" && parts[0] !== "resume") {
+		await openWorkflowsPanelByRunIdOrPrefix(parts[0], deps);
+		return true;
+	}
+	return false;
+}
+
+/**
+ * runId|前缀解析（api.md：精确匹配优先，唯一前缀匹配次之；零匹配或多个前缀候选
+ * 只提示 runId/候选，不擅自打开）。纯函数，单测直驱。
+ */
+export function resolveRunTarget<T extends { runId: string }>(
+	rows: readonly T[],
+	token: string,
+):
+	| { kind: "exact"; row: T }
+	| { kind: "prefix"; row: T }
+	| { kind: "ambiguous"; candidates: T[] }
+	| { kind: "missing" } {
+	const exact = rows.find((row) => row.runId === token);
+	if (exact !== undefined) return { kind: "exact", row: exact };
+	const matched = rows.filter((row) => row.runId.startsWith(token));
+	if (matched.length === 1) return { kind: "prefix", row: matched[0]! };
+	if (matched.length > 1) return { kind: "ambiguous", candidates: matched };
+	return { kind: "missing" };
+}
+
+/** 无参分支：0 run notify 指引；恰 1 run 直开；多 run 经 ctx.ui.select 选择后打开。 */
+async function openWorkflowsPanelFromList(deps: {
+	engine: Workflow2Engine;
+	rootSessionId: string;
+	ctx: ExtensionCommandContext;
+}): Promise<void> {
+	const rows = completionOrder(deps.engine.listSummaries(deps.rootSessionId));
+	if (rows.length === 0) {
+		deps.ctx.ui.notify("No workflow runs in this session yet. Start one with workflow_run or subagent_batch.", "info");
+		return;
+	}
+	if (rows.length === 1) {
+		await openWorkflowsPanelSafe(rows[0]!.runId, deps);
+		return;
+	}
+	const entries = rows.map(
+		(row) =>
+			`${row.name} [${row.lifecycle}${row.outcome !== undefined ? `/${row.outcome}` : ""}] · ${row.usage.totalTokens} tok · (${row.runId.slice(0, RUN_ID_PREVIEW_CHARS)})`,
+	);
+	const selected = await deps.ctx.ui.select("Select workflow:", entries);
+	if (selected === undefined) return;
+	const idx = entries.indexOf(selected);
+	if (idx === -1) return;
+	await openWorkflowsPanelSafe(rows[idx]!.runId, deps);
+}
+
+/** runId|前缀分支：精确/唯一前缀直开；歧义/零匹配只提示（不擅自打开）。 */
+async function openWorkflowsPanelByRunIdOrPrefix(
+	token: string,
+	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+): Promise<void> {
+	const rows = completionOrder(deps.engine.listSummaries(deps.rootSessionId));
+	const resolved = resolveRunTarget(rows, token);
+	if (resolved.kind === "exact" || resolved.kind === "prefix") {
+		await openWorkflowsPanelSafe(resolved.row.runId, deps);
+		return;
+	}
+	if (resolved.kind === "ambiguous") {
+		const candidates = resolved.candidates.map((row) => row.runId.slice(0, RUN_ID_PREVIEW_CHARS)).join(", ");
+		deps.ctx.ui.notify(
+			`Workflow run '${token}' is ambiguous — ${resolved.candidates.length} runs share this prefix (candidates: ${candidates}). Use the full runId.`,
+			"warning",
+		);
+		return;
+	}
+	deps.ctx.ui.notify(`No workflow run matches '${token}'.`, "warning");
+}
+
+/** 面板打开兜底（journal 不可读等引擎错误 → 可操作 notify，不冒泡炸命令通道）。 */
+async function openWorkflowsPanelSafe(
+	runId: string,
+	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+): Promise<void> {
+	try {
+		await openWorkflowsRunPanel({
+			engine: deps.engine,
+			subscribeJournal: subscribeWorkflow2JournalEvents,
+			rootSessionId: deps.rootSessionId,
+			runId,
+			ctx: deps.ctx,
+		});
+	} catch (err) {
+		deps.ctx.ui.notify(`Cannot open workflow panel for ${runId}: ${commandErrorText(err)}`, "error");
 	}
 }
