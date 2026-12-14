@@ -27,14 +27,14 @@ import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 
 /** v2 注册条目 data（register 写点；undefined 身份域归一：origin → "tool"、rootSessionId → ""）。 */
 export function toRegisteredEntryData(
-  record: { id: string; agent: string; task: string; slug: string; origin?: string; parentRunId?: string; stepIndex?: number; modelSource?: SubagentModelSource; rootSessionId?: string; parentRecordId?: string; depth: number; startedAt: number },
+  record: { id: string; agent: string; taskPrompt: string; slug: string; origin?: string; parentRunId?: string; stepIndex?: number; modelSource?: SubagentModelSource; rootSessionId?: string; parentRecordId?: string; depth: number; startedAt: number },
 ): SubagentRecordRegisteredEntryData {
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
     kind: "registered",
     id: record.id,
     agent: record.agent,
-    task: record.task,
+    task: record.taskPrompt,
     slug: record.slug,
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
@@ -73,9 +73,9 @@ export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态�
 export function settledEntrySourceOf(record: SubagentSession): SettledEntrySource {
   return {
     id: record.id,
-    status: record.status,
+    status: record.executionPhase,
     stopReason: record.stopReason,
-    outcome: record.outcome,
+    outcome: record.settlementOutcome,
     error: record.error !== undefined && record.error.length > 0 ? record.error : undefined,
     turnCount: record.turnCount,
     totalTokens: record.totalTokens,
@@ -318,7 +318,7 @@ export function buildCreatedEventPayload(
     ts: record.startedAt,
     id: record.id,
     agent: record.agent,
-    task: record.task,
+    task: record.taskPrompt,
     slug: record.slug,
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
@@ -373,7 +373,7 @@ export function buildBoundEventPayload(
     // 读数损坏固化成合法词形；正常 pi record 仍按缺省写 pi。
     engine: resolveEngineRouteId(record, record.id),
     engineHandle: record.engineHandle ?? { sessionRef: {}, poolKey: "shared" },
-    epoch: record.epoch ?? 0,
+    epoch: record.reopenGeneration ?? 0,
   };
 }
 
@@ -386,7 +386,7 @@ export function buildSettledEventPayload(
     type: "record-settled",
     ts: endedAt,
     stopReason: record.stopReason ?? "interrupted",
-    ...(record.outcome !== undefined ? { outcome: record.outcome } : {}),
+    ...(record.settlementOutcome !== undefined ? { outcome: record.settlementOutcome } : {}),
     ...(record.error !== undefined && record.error.length > 0 ? { error: record.error } : {}),
     endedAt,
     turns: record.turnCount,

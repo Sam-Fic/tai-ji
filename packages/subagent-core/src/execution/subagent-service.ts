@@ -228,7 +228,7 @@ export class SubagentService {
           return {
             ...r,
             epoch: resolveReconcileRecordEpoch(r.id, {
-              memoryEpochOf: (id) => this.store.getMutable(id)?.epoch,
+              memoryEpochOf: (id) => this.store.getMutable(id)?.reopenGeneration,
               recordsDir: () => this.recordsDir(),
             }),
           };
@@ -640,7 +640,7 @@ export class SubagentService {
   }
 
   /**
-   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 RunContext 注入
+   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 EngineRunContext 注入
    * `ctx.sessionRootId`（pi 引擎 engine_open 归属键权威源）。initSession 后有值
    * （根进程 = 本 session id；嵌套 = env 贯穿的真 ROOT）。[D3+] 壳终态保留范围。
    */
@@ -835,7 +835,7 @@ export class SubagentService {
   private reviveWorkflowMemberRecord(subagentId: string): MemberReviveOutcome {
     const memory = this.store.getMutable(subagentId);
     if (memory !== undefined) {
-      if (memory.status === "running" || !resurrectClosed(memory)) {
+      if (memory.executionPhase === "running" || !resurrectClosed(memory)) {
         return { kind: "inFlight", record: memory };
       }
       this.store.register(memory);

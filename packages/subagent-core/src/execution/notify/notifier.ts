@@ -107,7 +107,7 @@ export function notifyGateAllowsDelivery(
   // 标记槽在当前世代且回注回合 ≤ 标记回合 → 丢弃（防双发）。标记槽世代 ≠
   // 当前世代（reopen 残留）→ 标记自然失效，跨世代重复帧由 notifyId 去重承接。
   const mark = state.lastAbandonedRound;
-  if (mark != null && mark.epoch === currentEpoch) {
+  if (mark != null && mark.reopenGeneration === currentEpoch) {
     const inboundRound = state.round ?? 0;
     if (inboundRound <= mark.round) return false;
   }

@@ -193,7 +193,7 @@ function handleAssistantMessageUpdate(raw: SdkEvent, agentEvent: AgentEventSink)
  *     >30min）期间 workflow/chat 两域的无进展守护「刷新两路同时失明」→ 合法任务被判
  *     无进展取消并重试（设计 §3.3 决策 9 误杀面②）。
  *
- * 把「工具持续产出」计为活性信号：opts.onEvent → 宿主 RunContext.onEvent →
+ * 把「工具持续产出」计为活性信号：opts.onEvent → 宿主 EngineRunContext.onEvent →
  * 两域刷新面（workflow = SAR 的 journal.onEvent 包装；chat = ctx.onEvent →
  * refreshFromProtocolEvent）。逐条直接转发（原 1s 发射节流已随其原消费方
  * 「宿主无进展守护」删除而退役——本信号现为纯转发）。两条硬约束：

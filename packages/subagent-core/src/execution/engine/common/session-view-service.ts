@@ -287,7 +287,7 @@ function replayEventsToHistory(
     agent: "journal-replay",
     model: "",
     mode: "background",
-    task: "",
+    taskPrompt: "",
     slug: "",
     startedAt: 0,
   });

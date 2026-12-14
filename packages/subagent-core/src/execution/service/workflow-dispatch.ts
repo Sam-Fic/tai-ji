@@ -66,7 +66,7 @@ import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
 import { wireEventJournal } from "../engine/common/event-journal-wiring.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
-import type { EnginePort, RunContext } from "../engine/port.ts";
+import type { EnginePort, EngineRunContext } from "../engine/port.ts";
 import { DEFAULT_ENGINE_ID } from "../engine/registry.ts";
 import {
   type EngineRouteResult,
@@ -591,7 +591,7 @@ export class WorkflowDispatch {
    * - 非 pi 引擎（过渡期混合 run）：覆盖值送达引擎的真实通道 = taskSpec.model
    *   （record.model 重盖章直改 + 下方 taskSpec 组装 `model: record.model` →
    *   引擎 task.model）；引擎校验已在 identity 解析点对覆写后的 engineModel 完成
-   *   （覆写先于 resolveWorkflowIdentity）。ctxModel 派生值仅补 RunContext 形状
+   *   （覆写先于 resolveWorkflowIdentity）。ctxModel 派生值仅补 EngineRunContext 形状
    *   完备、非 pi 引擎不消费（zcode 出声忽略——zcode-engine warnIgnoredCtxModel，
    *   F16b「ctxModel 是 pi 链路兜底」）；「引擎侧只消费 provider/id 拼词形、name
    *   不参与」的表述仅对 pi 引擎成立（pi-engine buildRunIdentityParams——ctxModel →
@@ -649,7 +649,7 @@ export class WorkflowDispatch {
   }
 
   /**
-   * RunContext 组装（[D4] 身份信封 + [H2 W3] stream 缺省继承 + 会话根/run resume
+   * EngineRunContext 组装（[D4] 身份信封 + [H2 W3] stream 缺省继承 + 会话根/run resume
    * 可选键——条件展开收拢单点，执行核只管编排）。
    */
   private buildRunContext(
@@ -658,8 +658,8 @@ export class WorkflowDispatch {
     effectiveResolved: ResolvedIdentity["resolved"],
     observedEvent: (event: AgentEvent) => void,
     effectiveStream: AgentStreamSink | undefined,
-    resume: RunContext["resume"] | undefined,
-  ): RunContext {
+    resume: EngineRunContext["resume"] | undefined,
+  ): EngineRunContext {
     return {
       taskId: record.id,
       // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
@@ -728,13 +728,13 @@ export class WorkflowDispatch {
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
     /**
-     * [U4 pi-workflow-run-resource-model] 会话形态 resume 键（RunContext.resume 契约
+     * [U4 pi-workflow-run-resource-model] 会话形态 resume 键（EngineRunContext.resume 契约
      * 位——recordId 关联键 + 续聊锚点）。现状路径（首次派发）不传，wire 上不出现该键
      * （「一次性回合不传」的既有契约保形）；成员复用命中路径经 resumeAnchorOf 携带锚点
      * （pi 续写原 session 文件 / zcode 新 session 注入历史），无锚（首回合从未回填即
      * 不可达的降级形态）时锚点缺省 = 引擎开新 session。
      */
-    resume?: RunContext["resume"],
+    resume?: EngineRunContext["resume"],
   ): Promise<WorkflowAgentResult> {
     // [H2 W3 must-fix] stream 实参缺省时自构 background stream——设计 D2「streaming
     // 由 service 派发路径既有通道承载」的实体落点：W3 切换后 pump 不再构造
@@ -916,7 +916,7 @@ function workflowCallToExecuteOptions(opts: AgentCallOpts): ExecuteOptions {
   const agentName = agentLabelOf(opts);
   const slug = agentName.length > SLUG_MAX_LENGTH ? agentName.slice(0, SLUG_MAX_LENGTH) : agentName;
   return {
-    task: opts.prompt,
+    taskPrompt: opts.prompt,
     slug,
     ...present(opts.agent, (agent) => ({ agent })),
     ...present(opts.model, (model) => ({ model })),

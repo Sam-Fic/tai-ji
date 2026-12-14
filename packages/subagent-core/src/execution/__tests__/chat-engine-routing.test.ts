@@ -80,7 +80,7 @@ vi.mock("node:child_process", async () => {
 import { spawn } from "node:child_process";
 import { ChatRounds, type ChatRoundsDeps } from "../service/chat-rounds.ts";
 import { RecordEngineIdentityError } from "../engine/common/session-view-service.ts";
-import type { EnginePort, EngineRunResult, RunContext } from "../engine/port.ts";
+import type { EnginePort, EngineRunResult, EngineRunContext } from "../engine/port.ts";
 import { resolveJournalPath } from "../engine/paths.ts";
 import { clearEngines, registerEngine } from "../engine/registry.ts";
 import type {
@@ -144,7 +144,7 @@ const ZCODE_LIKE_CAPS: EngineCapabilities = {
 
 interface CapturedRun {
   task: AgentCallOpts;
-  ctx: RunContext;
+  ctx: EngineRunContext;
 }
 
 class FakeEngine implements EnginePort {
@@ -153,7 +153,7 @@ class FakeEngine implements EnginePort {
   /** U2：probe 结果注入（路由期 routeEngine 消费；缺省 ok——probe 通过的常态）。 */
   probeFailed = false;
   /** run 实现注入（缺省：挂起不 resolve——record 保持 running 便于内存断言）。 */
-  runImpl: (task: AgentCallOpts, ctx: RunContext) => Promise<{ handle: EngineHandle; outcome: AgentOutcome }>;
+  runImpl: (task: AgentCallOpts, ctx: EngineRunContext) => Promise<{ handle: EngineHandle; outcome: AgentOutcome }>;
 
   constructor(id: string) {
     this.id = id;
@@ -191,7 +191,7 @@ class FakeEngine implements EnginePort {
         }
       : { ok: true, engineVersion: "fake", checks: [{ name: "bin", ok: true }] };
   }
-  async run(task: AgentCallOpts, ctx: RunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
+  async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
     this.runs.push({ task, ctx });
     return this.runImpl(task, ctx);
   }
@@ -270,7 +270,7 @@ function setup(agentDir: string): SetupResult {
 }
 
 function baseOpts(agentDir: string, extra: Partial<ExecuteOptions> = {}): ExecuteOptions {
-  return { task: "do work", slug: "routing-test", cwd: agentDir, ctxModel: CTX_MODEL, ...extra };
+  return { taskPrompt: "do work", slug: "routing-test", cwd: agentDir, ctxModel: CTX_MODEL, ...extra };
 }
 
 /** 挂起 run 的引擎路径下取内存 running record 的 engine 盖章（collectRecords 内存源投影）。 */
@@ -957,7 +957,7 @@ function fakeCapabilities(): EngineCapabilities {
 class FakeWindowEnginePort implements EnginePort {
   readonly id: string;
   disposed = 0;
-  readonly runCalls: Array<{ task: AgentCallOpts; ctx: RunContext }> = [];
+  readonly runCalls: Array<{ task: AgentCallOpts; ctx: EngineRunContext }> = [];
   /** 本实例回填给 record 的 pi session 文件（pi 锚的锚源；测试可注入）。 */
   sessionFile = "";
 
@@ -973,7 +973,7 @@ class FakeWindowEnginePort implements EnginePort {
     return { ok: true, engineVersion: "fake-1", checks: [{ name: "invocation", ok: true }] };
   }
 
-  run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
+  run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     this.runCalls.push({ task, ctx });
     const handle: EngineHandle = {
       data: { v: 1, engineId: this.id, sessionRef: {}, adapterVersion: "fake-1" },
@@ -1023,12 +1023,12 @@ function makeRunningRecord(id: string): SubagentSession {
   const record = createSubagentSession(id, {
     agent: "general-purpose",
     mode: "background",
-    task: "chat window task",
+    taskPrompt: "chat window task",
     slug: "chat-window",
     startedAt: 1000,
     controller: new AbortController(),
   });
-  record.status = "running";
+  record.executionPhase = "running";
   return record;
 }
 
@@ -1038,8 +1038,8 @@ function makeChatRounds(record: SubagentSession, overrides: Partial<ChatRoundsDe
   const store = {
     // 回合结束记录的最小语义 mimic：翻 idle + round+1（revive 资格判定依赖 status 翻边）。
     settleRound: vi.fn((_id: string, _outcome: unknown) => {
-      record.status = "idle";
-      record.round = (record.round ?? 0) + 1;
+      record.executionPhase = "idle";
+      record.roundIndex = (record.roundIndex ?? 0) + 1;
     }),
     startRound: vi.fn(),
     register: vi.fn(),
@@ -1069,7 +1069,7 @@ function makeChatRounds(record: SubagentSession, overrides: Partial<ChatRoundsDe
     archiveSubagent: vi.fn(),
     taskSpecWithModel: vi.fn(
       (opts: ExecuteOptions, model: string | undefined): AgentCallOpts =>
-        ({ prompt: opts.task, ...(model !== undefined ? { model } : {}) }) as AgentCallOpts,
+        ({ prompt: opts.taskPrompt, ...(model !== undefined ? { model } : {}) }) as AgentCallOpts,
     ),
     outcomeToAgentResult: vi.fn(),
     settleOneShotRound: vi.fn(),
@@ -1101,7 +1101,7 @@ describe("chat 回合窗口实例接线（U3）", () => {
     const record = makeRunningRecord("u3-win-idle-1");
     const chatRounds = makeChatRounds(record);
 
-    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
+    chatRounds.startFirstChatRound(record, { taskPrompt: "round-1", slug: "chat-window" });
 
     // 回合结束记录 + 窗口释放都到达（detached 派发链经 waitFor 收敛）
     await vi.waitFor(() => {
@@ -1121,7 +1121,7 @@ describe("chat 回合窗口实例接线（U3）", () => {
     const chatRounds = makeChatRounds(record);
 
     // 回合 1：跑完落 idle，实例随回合 idle 释放
-    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
+    chatRounds.startFirstChatRound(record, { taskPrompt: "round-1", slug: "chat-window" });
     await vi.waitFor(() => expect(ports[0]!.disposed).toBe(1), { interval: 1 });
 
     // pi 锚可解析判据 = session 文件在盘（isAnchorResolvable fs.existsSync）——
@@ -1160,7 +1160,7 @@ describe("chat 回合窗口实例接线（U3）", () => {
     Object.assign(record, { engine: "zcode-like" }); // engine 只读——Object.assign 注入非 pi 显式 id
     const chatRounds = makeChatRounds(record);
 
-    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
+    chatRounds.startFirstChatRound(record, { taskPrompt: "round-1", slug: "chat-window" });
 
     await vi.waitFor(() => {
       expect(record.sessionFile).toBe(sharedPort.sessionFile);
@@ -1253,7 +1253,7 @@ class HangingDisposePort extends FakeWindowEnginePort {
     this.disposed += 1;
   }
 
-  override run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
+  override run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     this.runCalls.push({ task, ctx });
     const handle: EngineHandle = {
       data: { v: 1, engineId: this.id, sessionRef: {}, adapterVersion: "fake-1" },
@@ -1313,7 +1313,7 @@ describe("[fire-and-forget 收割] 回合结束通知不被窗口引擎 dispose 
       })) as unknown as ChatRoundsDeps["getNotifyHost"],
     });
 
-    chatRounds.startFirstChatRound(record, { task: "round-1", slug: "chat-window" });
+    chatRounds.startFirstChatRound(record, { taskPrompt: "round-1", slug: "chat-window" });
 
     // 收割链已启动（dispose 进入并挂起）——回归场景真实在场的证明：修复前
     // finalizeRoundToIdle await 本挂起链，下方通知断言必然超时红。
@@ -1323,8 +1323,8 @@ describe("[fire-and-forget 收割] 回合结束通知不被窗口引擎 dispose 
     }, { interval: 1 });
     // dispose 仍挂起（门未放行）的同时，失败回合 settle 链已走完：
     // 簿记落 idle + 失败通知发出（通知不被资源回收时延阻塞的核心断言）。
-    expect(record.status).toBe("idle");
-    expect(record.round).toBe(1);
+    expect(record.executionPhase).toBe("idle");
+    expect(record.roundIndex).toBe(1);
     expect(notifySpy).toHaveBeenCalledTimes(1);
     const notifyPayload = notifySpy.mock.calls[0]?.[0] as { id: string; error?: string } | undefined;
     expect(notifyPayload?.id).toBe(record.id);
@@ -1411,7 +1411,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
 
   it("裸名 agent ref（'worker'）→ execute 同步 reject（Invalid agent ref + 恢复指引）", async () => {
     await expect(
-      service.execute({ task: "probe task", slug: "ref-guard", agent: "worker" }),
+      service.execute({ taskPrompt: "probe task", slug: "ref-guard", agent: "worker" }),
     ).rejects.toThrow(/Invalid agent ref: worker.*<available_subagents>/s);
 
     // 引擎派发零触达 + record 未创建——非静默降级的结构性证据：
@@ -1422,7 +1422,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
 
   it("相对路径 agent ref → 同样 reject（引用唯一形态 = 绝对路径）", async () => {
     await expect(
-      service.execute({ task: "probe task", slug: "ref-guard", agent: "./agents/worker.md" }),
+      service.execute({ taskPrompt: "probe task", slug: "ref-guard", agent: "./agents/worker.md" }),
     ).rejects.toThrow(/Invalid agent ref/);
 
     expect(fake.runs.length).toBe(0);
@@ -1432,7 +1432,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
   it("绝对路径但文件不存在 → reject（not found or unreadable），非静默降级", async () => {
     const missing = path.join(tmpDir, "no-such-agent.md");
     await expect(
-      service.execute({ task: "probe task", slug: "ref-guard", agent: missing }),
+      service.execute({ taskPrompt: "probe task", slug: "ref-guard", agent: missing }),
     ).rejects.toThrow(/not found or unreadable.*<available_subagents>/s);
 
     expect(fake.runs.length).toBe(0);
@@ -1443,7 +1443,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
 
   it("不传 agent（默认 general-purpose 语义）→ 不触发 agent ref 检查", async () => {
     const promise = service.execute({
-      task: "probe task",
+      taskPrompt: "probe task",
       slug: "ref-default-ok",
       ctxModel: makeModel(),
     });
@@ -1462,7 +1462,7 @@ describe("显式 agent ref 失败报错（非静默降级 general-purpose）", (
     const agentFile = path.join(tmpDir, "worker.md");
     fs.writeFileSync(agentFile, "You are a test worker agent.");
     const promise = service.execute({
-      task: "probe task",
+      taskPrompt: "probe task",
       slug: "ref-valid-ok",
       agent: agentFile,
       ctxModel: makeModel(),
@@ -1526,7 +1526,7 @@ class CapturingNonPiEngine implements EnginePort {
     return { ok: true, engineVersion: "engine-defaults-fake", checks: [{ name: "bin", ok: true }] };
   }
 
-  run(task: AgentCallOpts, _ctx: RunContext): Promise<EngineRunResult> {
+  run(task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> {
     return new Promise<EngineRunResult>((resolve) => {
       this.runs.push({
         task,
@@ -1702,7 +1702,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
     });
     const agentPath = writeFrontmatterAgent(openHarnesses[0]!.tmpRoot, "d6-agent", "prov/front-model");
     const handle = await service.execute({
-      task: "d6 chat form1",
+      taskPrompt: "d6 chat form1",
       slug: "d6-form1",
       engine: NON_PI_ENGINE_ID,
       model: "prov/task-model",
@@ -1724,7 +1724,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
     });
     const agentPath = writeFrontmatterAgent(openHarnesses[0]!.tmpRoot, "d6-agent", "prov/front-model");
     const handle = await service.execute({
-      task: "d6 chat form2",
+      taskPrompt: "d6 chat form2",
       slug: "d6-form2",
       engine: NON_PI_ENGINE_ID,
       agent: agentPath,
@@ -1740,7 +1740,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
       [NON_PI_ENGINE_ID]: "prov/pref-model",
     });
     const handle = await service.execute({
-      task: "d6 chat form3",
+      taskPrompt: "d6 chat form3",
       slug: "d6-form3",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1756,7 +1756,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
     // 偏好只配了别的引擎 id——本引擎查表 miss（键 = route.engineId 的判别）
     const { service, nonPi, store } = makeHarness({ "other-engine": "prov/other" });
     const handle = await service.execute({
-      task: "d6 chat layer4",
+      taskPrompt: "d6 chat layer4",
       slug: "d6-layer4",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1773,7 +1773,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
       pi: "prov/pi-pref",
       [NON_PI_ENGINE_ID]: "prov/pref-model",
     });
-    await service.execute({ task: "d6 pi route", slug: "d6-pi" });
+    await service.execute({ taskPrompt: "d6 pi route", slug: "d6-pi" });
     await vi.waitFor(() => expect(fakePi.runs.length).toBe(1), { interval: 1 });
     // pi 链自有三层解析：无显式 model → ctxModel 兜底（p/m）；若误插偏好层则为
     // prov/pi-pref——本断言即判别面
@@ -1784,7 +1784,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
   it("S-2 pi 路由来源标注三层：task 空 + agent frontmatter 有 → frontmatter（pi 链自解析同样消费 frontmatter）", async () => {
     const { service, fakePi, store } = makeHarness({ pi: "prov/pi-pref" }, undefined, registryWith({ provider: "prov", id: "front-model" }));
     const agentPath = writeFrontmatterAgent(openHarnesses[0]!.tmpRoot, "s2-agent", "prov/front-model");
-    const handle = await service.execute({ task: "s2 pi front", slug: "s2-pi-front", agent: agentPath });
+    const handle = await service.execute({ taskPrompt: "s2 pi front", slug: "s2-pi-front", agent: agentPath });
     await vi.waitFor(() => expect(fakePi.runs.length).toBe(1), { interval: 1 });
     // 修复前 pi 路由标注 = explicit|default 二层：frontmatter 声明被误标「default」
     //（引擎缺省）——与「pi 链消费 agent .md 声明」的事实不符。偏好键不消费（上用例）
@@ -1798,7 +1798,7 @@ describe("D6 四层优先级：chat 域（run-orchestration）", () => {
     // 构造时 config.json 不存在（三态 absent）；派发前写盘——模拟 settings 保存
     writeEngineDefaults(h.agentDir, { [NON_PI_ENGINE_ID]: "prov/late-pref" });
     await h.service.execute({
-      task: "d6 direct read",
+      taskPrompt: "d6 direct read",
       slug: "d6-direct-read",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1829,7 +1829,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
   it("显式 model 经翻译盖章：record/task 均为引擎原生 ref（UI 跟随事实）", async () => {
     const { service, nonPi, store } = makeHarness(undefined, translatedEngineHooks());
     const handle = await service.execute({
-      task: "d6 translate explicit",
+      taskPrompt: "d6 translate explicit",
       slug: "d6-tr-explicit",
       engine: NON_PI_ENGINE_ID,
       model: "zai-coding-cn/glm-5.3-flash",
@@ -1848,7 +1848,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
       translatedEngineHooks(),
     );
     const handle = await service.execute({
-      task: "d6 translate pref-hit",
+      taskPrompt: "d6 translate pref-hit",
       slug: "d6-tr-pref-hit",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1870,7 +1870,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
       translatedEngineHooks(),
     );
     const handle = await service.execute({
-      task: "d6 translate pref-miss",
+      taskPrompt: "d6 translate pref-miss",
       slug: "d6-tr-pref-miss",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1901,7 +1901,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
       },
     );
     const handle = await service.execute({
-      task: "d6 translate pref-throw",
+      taskPrompt: "d6 translate pref-throw",
       slug: "d6-tr-pref-throw",
       engine: NON_PI_ENGINE_ID,
     });
@@ -1938,7 +1938,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
     });
     await expect(
       service.execute({
-        task: "d6 translate fail",
+        taskPrompt: "d6 translate fail",
         slug: "d6-tr-fail",
         engine: NON_PI_ENGINE_ID,
         model: "zai-coding-cn/glm-4.6v",
@@ -2316,7 +2316,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     let releaseRun!: (v: EngineRunResult) => void;
     const runSpy = vi
       .spyOn(FakeWindowEnginePort.prototype, "run")
-      .mockImplementation(async function (this: FakeWindowEnginePort, task: AgentCallOpts, ctx: RunContext) {
+      .mockImplementation(async function (this: FakeWindowEnginePort, task: AgentCallOpts, ctx: EngineRunContext) {
         this.runCalls.push({ task, ctx });
         return new Promise<EngineRunResult>((resolve) => {
           releaseRun = resolve;
@@ -2331,7 +2331,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
         return { delivered: true, requestId: "steer-req-1" };
       };
     try {
-      chatRounds.startFirstChatRound(record, { task: "round-1", slug: "steer-wire" });
+      chatRounds.startFirstChatRound(record, { taskPrompt: "round-1", slug: "steer-wire" });
       await vi.waitFor(() => expect(ports[0]!.runCalls).toHaveLength(1), { interval: 1 });
 
       const receipt = await chatRounds.deliverChatMessage(record, "change angle", "tc-1");
@@ -2354,7 +2354,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     const ports: FakeWindowEnginePort[] = [];
     usePerWindowGateway(ports);
     const record = makeRunningRecord("steer-wire-replay");
-    record.status = "idle";
+    record.executionPhase = "idle";
     const store = makeMemoryChatStore();
     const queue = new ChatDeliveryQueue(record.id, store);
     queue.enqueue("missed msg", "tc-9");
@@ -2363,14 +2363,14 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
       getChatDeliveryQueue: () => queue,
       getStore: () => ({
         settleRound: vi.fn((_id: string) => {
-          record.status = "idle";
+          record.executionPhase = "idle";
         }),
         startRound: vi.fn(),
         register: vi.fn(),
         reportSessionTransition: vi.fn(),
         listRunningMutable: vi.fn(() => [] as SubagentSession[]),
         collectRecords: vi.fn(() => [
-          { id: record.id, status: record.status } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
+          { id: record.id, status: record.executionPhase } as unknown as Parameters<ReturnType<ChatRoundsDeps["getStore"]>["collectRecords"]>[1],
         ]),
         getMutable: vi.fn(() => mutable),
       } as unknown as ChatRoundsDeps["getStore"] extends () => infer R ? R : never),

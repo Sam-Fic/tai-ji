@@ -27,6 +27,7 @@ import type { RecordBinding } from "./state-marker.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 import { derivedManifestRecord, hydrateReviveBaseline, recordToSubagent, zcodeRefOf } from "./record-store-rebuild.ts";
 import { findForeignLiveInstance } from "./alive-store.ts";
+import { abandonedRoundMarkToDiskMark } from "./record-events.ts";
 import type { RecordEventInput, RecordEventFoldState } from "./record-events.ts";
 import { ResurrectDeniedError } from "../domain/record-types.ts";
 import { permanentSessionStatusMachine } from "../domain/record-status-machine.ts";
@@ -303,13 +304,13 @@ export function releaseWriteLeaseImpl(record: SubagentSession, ctx: TerminalCtx)
 export function settleSessionImpl(record: SubagentSession, stopReason: SubagentStopReason, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] CAS 前置判定走机器（settle：仅 running 源
   // 合法）——表外拒绝经 result 策略转 warn + return false 保形。
-  if (!permanentSessionStatusMachine.transition(record.status, "settle").ok) {
+  if (!permanentSessionStatusMachine.transition(record.executionPhase, "settle").ok) {
     logger.warn("[subagents] settleSession: CAS rejected (record not running)", {
-      detail: { id: record.id, status: record.status, stopReason },
+      detail: { id: record.id, status: record.executionPhase, stopReason },
     });
     return false;
   }
-  record.status = "idle";
+  record.executionPhase = "idle";
   record.stopReason = stopReason;
   const settledAt = Date.now();
   // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
@@ -374,9 +375,9 @@ export function markReopenedImpl(record: SubagentSession, transcriptRef: Transcr
   // 源合法——不翻边，成功后 record 仍 idle，翻边归调用链紧随的 tryEnterRunning；
   // 不发翻边事件、与翻边判定同词表同构，留域内 CAS 即双轨）。binding 写盘失败 →
   // 逐字段回滚 + return false 契约留域内（D2 事务语义裁决：M2 维持域内实现）。
-  if (!permanentSessionStatusMachine.transition(record.status, "reopened").ok) {
+  if (!permanentSessionStatusMachine.transition(record.executionPhase, "reopened").ok) {
     logger.warn("[subagents] markReopened: CAS rejected (record not idle)", {
-      detail: { id: record.id, status: record.status, engine: transcriptRef.engine },
+      detail: { id: record.id, status: record.executionPhase, engine: transcriptRef.engine },
     });
     return false;
   }
@@ -384,12 +385,12 @@ export function markReopenedImpl(record: SubagentSession, transcriptRef: Transcr
   // 字段：epoch/stopReason 重开前可能是 undefined，展开 spread 会把 undefined 变成
   // 自有属性，直接逐字段赋值）。
   const prevTranscriptRef = record.transcriptRef;
-  const prevRound = record.round;
-  const prevEpoch = record.epoch;
+  const prevRound = record.roundIndex;
+  const prevEpoch = record.reopenGeneration;
   const prevStopReason = record.stopReason;
   record.transcriptRef = transcriptRef;
-  record.round = 0;
-  record.epoch = (record.epoch ?? 0) + 1;
+  record.roundIndex = 0;
+  record.reopenGeneration = (record.reopenGeneration ?? 0) + 1;
   record.stopReason = "reopened";
   // 锚分派（U7 / U6-D2）：pi = 子 session 文件锚；zcode = transcriptRef 派生锚键
   // 基底（state-marker.writeRecordBinding 键形态对 pi/zcode 同构）。epoch/统计基线
@@ -402,8 +403,8 @@ export function markReopenedImpl(record: SubagentSession, transcriptRef: Transcr
     // epoch 会被二次 reopen 击穿）——拒绝重开 + 回滚（错误详情已由 writeRecordBinding
     // warn 留痕，此处补充拒绝语境）。
     record.transcriptRef = prevTranscriptRef;
-    record.round = prevRound;
-    record.epoch = prevEpoch;
+    record.roundIndex = prevRound;
+    record.reopenGeneration = prevEpoch;
     record.stopReason = prevStopReason;
     logger.warn(
       "[subagents] markReopened: binding persistence failed — reopen rejected, record rolled back (retry the message after fixing disk state)",
@@ -416,7 +417,7 @@ export function markReopenedImpl(record: SubagentSession, transcriptRef: Transcr
   ctx.appendJournalEvent(record, {
     type: "record-reopened",
     ts: Date.now(),
-    epoch: record.epoch ?? 0,
+    epoch: record.reopenGeneration ?? 0,
     round: 0,
     // 事件流自承载绑定侧独有字段（.record-binding 退场的前置）：谱系引用。
     ...(record.transcriptRef !== undefined ? { transcriptRef: record.transcriptRef } : {}),
@@ -439,9 +440,10 @@ export function settleSnapshotPatch(
     totalTokens: record.totalTokens,
     turns: record.turnCount,
     endedAt: record.endedAt,
-    round: record.round ?? 0,
-    epoch: record.epoch,
-    lastAbandonedRound: record.lastAbandonedRound,
+    round: record.roundIndex ?? 0,
+    epoch: record.reopenGeneration,
+    // [B5 泛词消歧 A7] 内存 mark（reopenGeneration）→ binding 磁盘形状（冻结键 epoch）。
+    lastAbandonedRound: abandonedRoundMarkToDiskMark(record.lastAbandonedRound),
   };
 }
 
@@ -485,13 +487,13 @@ export function identityBindingPayload(record: SubagentSession): BindingIdentity
     parentRecordId: record.parentRecordId,
     depth: record.depth,
     agent: record.agent,
-    task: record.task,
+    task: record.taskPrompt,
     slug: record.slug,
     mode: record.mode,
     startedAt: record.startedAt,
     // 回填点早于回合结束 +1（恢复值可滞后一拍，RecordBinding.round 注释）；全载荷路径的
     // settle 快照段会用 `record.round ?? 0` 覆盖本值（两路径语义各自保持原样）。
-    round: record.round,
+    round: record.roundIndex,
     model: record.model,
     thinkingLevel: record.thinkingLevel,
     worktree: record.worktreeHandle !== undefined || record.hadWorktree === true,

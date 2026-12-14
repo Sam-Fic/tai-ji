@@ -335,7 +335,8 @@ export interface SubagentToolDetails {
 
 /** Hub.execute 的入参（sync/bg 共用）。mode 由 Hub 内部判定，不暴露给调用方。 */
 export interface ExecuteOptions {
-  task: string;
+  /** 派发 prompt 全文（B5 泛词消歧：原 `task`；与冻结持久化键 `task` 写点映射区隔）。 */
+  taskPrompt: string;
   /**
    * 短标签（≤35 字符），简述本次执行用途，展示在 TUI。必填。
    * workflow 内 agent() 调用时从 AgentCallOpts.description 透传而来。

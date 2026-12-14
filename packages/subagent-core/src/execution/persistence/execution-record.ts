@@ -137,7 +137,8 @@ export function createSubagentSession(
     modelSource?: SubagentModelSource;
     thinkingLevel?: string;
     mode: ExecutionMode;
-    task: string;
+    /** 派发 prompt 全文（B5 泛词消歧：原 `task`；与冻结持久化键 `task` 写点映射区隔）。 */
+    taskPrompt: string;
     /** 短标签（≤20 字符），必填。持久化兜底空串。 */
     slug: string;
     startedAt: number;
@@ -166,7 +167,7 @@ export function createSubagentSession(
     modelSource: identity.modelSource,
     thinkingLevel: identity.thinkingLevel,
     mode: identity.mode,
-    task: identity.task,
+    taskPrompt: identity.taskPrompt,
     slug: identity.slug,
     startedAt: identity.startedAt,
     rootSessionId: identity.rootSessionId,
@@ -181,7 +182,7 @@ export function createSubagentSession(
     // [state-machine-infrastructure M2 机器管辖外登记] 出生构造不经机器（initial/
     // 占位承载、非转移判定——对照归档单元 initial: 'staging' 同款表述，翻边判定
     // 归 record-status-machine）。
-    status: "running",
+    executionPhase: "running",
     // turns[] 初始化为 [空 turn]——第一个 turn 从创建即存在，
     // updateFromEvent 直接往 turns[last] 累积，无需「无 turn」分支判断。
     turns: [emptyTurn()],
@@ -193,7 +194,7 @@ export function createSubagentSession(
     errors: [],
     // 对话回合计数（首回合 = 0，每完成一回合 finalizeRoundToIdle +1）。modeless 波1 起
     // 全 record 自增（万物可续）。
-    round: 0,
+    roundIndex: 0,
 
     // 完成（completeLegacyClosed 唯一写点）
     endedAt: undefined,
@@ -340,7 +341,7 @@ export function getDisplayItems(record: { turns: readonly Turn[] }): DisplayItem
 export function getCurrentActivity(
   record: SubagentSession,
 ): { type: "tool" | "text" | "thinking"; label: string } | undefined {
-  if (record.status !== "running") return undefined;
+  if (record.executionPhase !== "running") return undefined;
   const turn = record.turns[record.turns.length - 1];
   if (turn === undefined || turn.closed) return undefined;
 
@@ -482,8 +483,8 @@ export function trySettleLegacyClosed(
   record: SubagentSession,
   closedReason?: SubagentClosedReason,
 ): boolean {
-  if (!permanentSessionStatusMachine.transition(record.status, "settle-legacy-closed").ok) return false;
-  record.status = "idle";
+  if (!permanentSessionStatusMachine.transition(record.executionPhase, "settle-legacy-closed").ok) return false;
+  record.executionPhase = "idle";
   record.closedReason = closedReason ?? "gc";
   record.stopReason = record.closedReason;
   return true;
@@ -505,8 +506,8 @@ export function trySettleLegacyClosed(
  * 本原语只做占用位翻转。
  */
 export function tryEnterRunning(record: SubagentSession): boolean {
-  if (!permanentSessionStatusMachine.transition(record.status, "enter-running").ok) return false;
-  record.status = "running";
+  if (!permanentSessionStatusMachine.transition(record.executionPhase, "enter-running").ok) return false;
+  record.executionPhase = "running";
   return true;
 }
 
@@ -526,14 +527,14 @@ export function tryEnterRunning(record: SubagentSession): boolean {
  */
 export function resurrectClosed(
   record: {
-    status: SubagentExecutionStatus;
+    executionPhase: SubagentExecutionStatus;
     closedReason?: SubagentClosedReason;
     stopReason?: SubagentStopReason;
     endedAt?: number;
   },
 ): boolean {
-  if (!permanentSessionStatusMachine.transition(record.status, "resurrect").ok) return false;
-  record.status = "running";
+  if (!permanentSessionStatusMachine.transition(record.executionPhase, "resurrect").ok) return false;
+  record.executionPhase = "running";
   record.closedReason = undefined;
   record.stopReason = undefined;
   record.endedAt = undefined;
@@ -582,12 +583,12 @@ export function completeLegacyClosed(
   result: SubagentSessionResult,
   closedReason?: SubagentClosedReason,
 ): void {
-  record.status = "idle";
+  record.executionPhase = "idle";
   record.closedReason = closedReason ?? "gc";
   record.stopReason = record.closedReason;
   // U3 C-outcome：outcome 唯一写入点——终态语义在此一次定形（D6），下游消费方
   // （project/list/notify 文案/渲染器）只读 record.outcome，不再各自推导。
-  record.outcome = deriveSettlementOutcome(record.closedReason, result.error);
+  record.settlementOutcome = deriveSettlementOutcome(record.closedReason, result.error);
   record.endedAt = Date.now();
   record.agentResult = result;
   record.result = result.text;
@@ -676,10 +677,16 @@ export function deriveSettlementOutcome(
  *   谓词只消费两态状态位与 closedReason 遗留位，不要求完整 record。
  */
 export function isLegacyClosedSettled(record: {
+  /** 内存源两态位（B5 改名后的 SubagentSession.executionPhase）。 */
+  executionPhase: SubagentExecutionStatus;
+  closedReason?: SubagentClosedReason;
+} | {
+  /** 冻结键镜像两态位（SubagentRecordView / notify 域投影——details/entry 词表）。 */
   status: SubagentExecutionStatus;
   closedReason?: SubagentClosedReason;
 }): boolean {
-  return record.status === "idle" && record.closedReason !== undefined;
+  const phase = "executionPhase" in record ? record.executionPhase : record.status;
+  return phase === "idle" && record.closedReason !== undefined;
 }
 
 /**
@@ -690,15 +697,23 @@ export function isLegacyClosedSettled(record: {
  * 返回值联合含 "closed-legacy" 预留态，消费方必须处理。
  */
 export function projectSettlementOutcome(record: {
+  /** 内存源两态位（SubagentSession.executionPhase）。 */
+  executionPhase: SubagentExecutionStatus;
+  settlementOutcome?: SubagentOutcome;
+  closedReason?: SubagentClosedReason;
+  error?: string;
+} | {
+  /** 冻结键镜像（SubagentRecordView / 测试子集——details 词表）。 */
   status: SubagentExecutionStatus;
   outcome?: SubagentOutcome;
   closedReason?: SubagentClosedReason;
   error?: string;
 }): SubagentProjectedOutcome | undefined {
   // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（settleSession
-  // 的回合之间 idle 无 closedReason，不派生 outcome——非终态语义）。
+  // 的回合之间 idle 无 closedReason，不派生 settlementOutcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;
-  return record.outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
+  const outcome = "executionPhase" in record ? record.settlementOutcome : record.outcome;
+  return outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
 }
 
 // ============================================================
@@ -716,7 +731,7 @@ export function computeElapsedSeconds(record: { startedAt: number; endedAt?: num
  */
 export function project(record: SubagentSession): SubagentToolDetails {
   return {
-    status: record.status,
+    status: record.executionPhase,
     outcome: projectSettlementOutcome(record),
     mode: record.mode,
     agent: record.agent,
@@ -748,9 +763,9 @@ export function snapshot(record: SubagentSession): RecordSnapshot {
     model: record.model,
     thinkingLevel: record.thinkingLevel,
     mode: record.mode,
-    task: record.task,
+    task: record.taskPrompt,
     slug: record.slug,
-    status: record.status,
+    status: record.executionPhase,
     turns: record.turnCount,
     totalTokens: record.totalTokens,
     startedAt: record.startedAt,

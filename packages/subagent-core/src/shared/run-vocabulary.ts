@@ -10,7 +10,7 @@
 // execution → orchestration 反向边。词汇本身是纯数据（无编排行为），下沉到 shared
 // 直接消边，零语义变更。
 //
-// 归位边界：本文件只放**词表与常量**；`DoneReason → RunOutcome` 映射、`RunErrorCode`
+// 归位边界：本文件只放**词表与常量**；`DoneReason → WorkflowSettlementOutcome` 映射、`RunErrorCode`
 // 判定谓词、事件 fold 等**行为**仍归 orchestration（它们要读 run 状态机语义）。
 import type { AgentFailureKind, EngineProtocolErrorCode } from "@zhushanwen/subagent-engine-sdk";
 
@@ -59,7 +59,7 @@ export const ALL_RUN_OUTCOMES = [
   "partially_succeeded",
 ] as const;
 /** run 终局形态（run-settled 与 agent-settled 共用——agent 粒度的 cancelled = run 中止连带在途 agent 终止；call 级实际值域 = done/failed/cancelled 三值）。 */
-export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
+export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
 /**
  * 终局/中断错误码：「怎么死的」（终局）与「为什么此刻被中断」（中断）的结构化编码。
  *
@@ -82,7 +82,7 @@ export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  * （SDK error-codes.ts 透传侧，预算耗尽是宿主侧裁决非引擎上报，借用即伪造自
  * 报）；AgentFailureKind 是 agent 级失败分诊三态（预算耗尽不是 agent 失败形态）。
  *
- * [D2] time_limited 保留为历史帧解析成员：升格为 RunOutcome 独立值后，新写入方
+ * [D2] time_limited 保留为历史帧解析成员：升格为 WorkflowSettlementOutcome 独立值后，新写入方
  * 不再产出该 errorCode（超时终局直写 outcome=time_limited、无码），存量帧携带
  * 该值的解析按词表成员纪律放行（解析词表而非「现存写入方」登记，删值破坏历史
  * 帧解析——同 idle-evicted 纪律）。

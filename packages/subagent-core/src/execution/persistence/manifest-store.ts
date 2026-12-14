@@ -11,7 +11,7 @@ import { recordEventsPath } from "./record-events.ts";
 import type { SubagentClosedReason, SubagentExecutionStatus } from "../domain/record-types.ts";
 // 类型范围依赖（D5 终局派生视图词表单源）——纯 type import，无运行时循环
 //（run-events 只依赖 core/logger 与 orchestration/models，不回指 execution 层）。
-import { RunErrorCode, RunOutcome } from "../../shared/run-vocabulary.ts";
+import { RunErrorCode, WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
 import { ALL_RUN_OUTCOMES } from "../../shared/run-vocabulary.ts";
 
 const logger = getLogger("subagents");
@@ -447,10 +447,10 @@ export function materializeBoundRecordManifest(
 export interface RunTerminalManifest {
   /** runId（文件名同 stem；generateRunId 的 wf-<ts>-<rand> 产物）。 */
   id: string;
-  /** 脚本身份名（RunSpec.scriptName，终局诊断的最低身份数据）。 */
+  /** 脚本身份名（WorkflowRunSpec.scriptName，终局诊断的最低身份数据）。 */
   workflowName: string;
   /** 终局形态——非空即「已终局」（D5 清理规则①单源锚定）。 */
-  outcome: RunOutcome;
+  outcome: WorkflowSettlementOutcome;
   /** 失败终局的结构化编码（completed/cancelled 缺省；abandon 路径的
    *  interrupted_abandoned 由 Q2 注册表单元附着，词表边界见 run-events.ts）。 */
   errorCode?: RunErrorCode;

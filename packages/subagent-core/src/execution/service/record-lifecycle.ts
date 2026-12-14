@@ -167,7 +167,7 @@ export class RecordLifecycle {
       // 嵌套载体实测：子 workflow 尚未跑完即被 parent-shutdown 关闭，父方对失败无感
       // ——sa-6619371b/sa-d0885b60 现场）。顶层 record 的连带关闭是编排常态不另作声
       // 张；嵌套子的连带关闭值得显式留痕供编排方排查。
-      if (record.status === "running" && record.depth > 0) {
+      if (record.executionPhase === "running" && record.depth > 0) {
         logger.warn(
           `[subagents] disposeAllRecords (${reason}): active nested subagent ${record.id} ` +
             `(depth=${record.depth}, parent=${record.parentRecordId ?? "?"}) is being torn down with its parent — ` +
@@ -186,10 +186,10 @@ export class RecordLifecycle {
       this.deps.abortContinuationRound(record.id);
       // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点。
       this.promoteSessionFileFromEngineHandle(record);
-      if (record.status === "running") {
+      if (record.executionPhase === "running") {
         // 放弃回合标记（通知 gate ②）：在途回合 {epoch, round}——迟到回注按两步判定
         // 丢弃；标记随 settle 的 binding 快照持久化（跨重启有效）。
-        record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
+        record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
         const settled = this.deps.getStore().settleSession(record, stopReason);
         if (!settled) {
           // CAS 拒绝 = 竞态抢先收尾（settle 已被其他路径执行）——不重复 settle，
@@ -273,11 +273,11 @@ export class RecordLifecycle {
    */
   async closeSubagent(record: SubagentSession, force: boolean): Promise<CloseSubagentResult> {
     this.deps.assertReady();
-    if (record.status === "running" && force) {
+    if (record.executionPhase === "running" && force) {
       // 立即终止 = cancel 语义（不终态化）+ 归档。cancelBackground 的返回值只反映
       // 「是否有在途执行被中断」，归档幂等恒执行。
       this.cancelBackground(record);
-    } else if (record.status === "running" && this.deps.hasActiveContinuationRound(record.id)) {
+    } else if (record.executionPhase === "running" && this.deps.hasActiveContinuationRound(record.id)) {
       // D1b 忙时拒绝：零副作用（设计裁决“忙时拒绝 + 父重试”取代“记住意愿自动收”）。
       return { closed: false, running: true, hint: CLOSE_BUSY_HINT };
     }
@@ -413,12 +413,12 @@ export class RecordLifecycle {
     // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
     // cancel 的 record 经 engineHandle 提升后落真实子文件）。
     this.promoteSessionFileFromEngineHandle(record);
-    if (record.status !== "running") {
+    if (record.executionPhase !== "running") {
       return false; // 无在途回合可中断（idle / 竞态已 settle）
     }
     // 置放弃回合标记（通知 gate ②判据）：在途回合 {epoch, round}。随 settleSession 的
     // binding 快照持久化（跨重启有效——丢标记 = 中断回合迟到回注防双发失效）。
-    record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
+    record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
     const persisted = this.deps.getStore().settleSession(record, "interrupted");
     if (!persisted) {
       // settleSession CAS 拒绝 = 竞态抢先收尾（同 [A2-1]——对方收尾语义优先，闭嘴
@@ -495,7 +495,7 @@ export class RecordLifecycle {
       return failedResult;
     }
     // CAS 前置：cancel/dispose 抢先 settle（status 已离 running）则跳过簿记。
-    if (record.status === "running") {
+    if (record.executionPhase === "running") {
       this.deps.getStore().settleRound(record.id, { kind: "failed", reason: errMsg });
     }
     return failedResult;

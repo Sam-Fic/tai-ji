@@ -4,7 +4,7 @@
 //
 // 为什么需要：`SubagentStream` 是应用/UI 层的具体类（`execution/assembly/stream-sink.ts`，
 // 内含 widget 绘制与 sink 装配），但编排端口（`orchestration/models/ports.ts` 的
-// AgentRunner）与引擎端口（`execution/engine/port.ts` 的 RunContext）此前直接 import
+// AgentRunner）与引擎端口（`execution/engine/port.ts` 的 EngineRunContext）此前直接 import
 // 该类——**端口 → 应用实现类**的反向依赖；同一个类名还让「端口契约」与「UI 实现」在
 // 阅读上无法区分。
 //

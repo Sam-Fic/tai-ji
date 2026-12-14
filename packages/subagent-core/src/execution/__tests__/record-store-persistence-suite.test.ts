@@ -459,7 +459,7 @@ describe("manifest-store", () => {
       agent: "worker",
       model: "m",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "v2-journal",
       startedAt: 1000,
       rootSessionId: "sess-v2",
@@ -689,7 +689,7 @@ describe("terminal-write-latency", () => {
         model: "test/model",
         mode: "background",
         slug: "t",
-        task: "terminal write probe",
+        taskPrompt: "terminal write probe",
         startedAt: 1000,
         rootSessionId: "root",
       });
@@ -761,7 +761,7 @@ describe("terminal-write-latency", () => {
             model: "test/model",
             mode: "background",
             slug: "t",
-            task: "latency probe",
+            taskPrompt: "latency probe",
             startedAt: 1000,
             rootSessionId: "root",
           });
@@ -798,7 +798,7 @@ describe("record-store-round-manifest", () => {
       agent: "worker",
       model: "m",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "round-manifest",
       startedAt: 1000,
       rootSessionId: "sess-current",
@@ -1281,7 +1281,7 @@ describe("record-store-orphan-revive", () => {
       agent: "worker",
       model: "m",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "v2-journal",
       startedAt: 1000,
       rootSessionId: "sess-v2",
@@ -1883,7 +1883,7 @@ describe("dispose-manifest-recovery", () => {
       agent: "general-purpose",
       model: "test/model",
       mode: "background",
-      task: "gate b task",
+      taskPrompt: "gate b task",
       slug: "gate-b",
       startedAt: 1000,
       rootSessionId: "root-session",
@@ -2305,8 +2305,8 @@ describe("dispose-manifest-recovery", () => {
         expect(marker.reason).toBe("interrupted-by-restart");
         expect(typeof marker.endedAt).toBe("number");
         // 编排性关闭 = settle idle + 收尾写入 journal 记录（无意愿字段）+ 在途回合置放弃标记
-        expect(record.status).toBe("idle");
-        expect(record.lastAbandonedRound).toEqual({ epoch: 0, round: 0 });
+        expect(record.executionPhase).toBe("idle");
+        expect(record.lastAbandonedRound).toEqual({ reopenGeneration: 0, round: 0 });
         // release 出口①：.alive 删除（settleOut——收尾即放弃写权）
         expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
       });
@@ -2318,7 +2318,7 @@ describe("dispose-manifest-recovery", () => {
         const marker = readDisposedState(agentDir, record.id);
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-parent");
-        expect(record.status).toBe("idle");
+        expect(record.executionPhase).toBe("idle");
         // [U5] 旧「parent-fork 不可续」收紧裁决随终态化消亡——idle + 锚在 = 可续聊
         //（U4 万物可续）；message 隐含寻回经既有 revive 链承接（无意愿字段翻转）。
       });
@@ -2340,7 +2340,7 @@ describe("dispose-manifest-recovery", () => {
         const marker = readDisposedState(agentDir, record.id);
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-parent");
-        expect(record.status).toBe("idle");
+        expect(record.executionPhase).toBe("idle");
         expect(record.closedReason).toBeUndefined();
       });
 
@@ -2355,7 +2355,7 @@ describe("dispose-manifest-recovery", () => {
 
         // [U5] settle 后内存形态：idle + interrupted-by-restart（不终态化
         // ——closedReason 恒 undefined，result 不被合成 error 抹写）
-        expect(record.status).toBe("idle");
+        expect(record.executionPhase).toBe("idle");
         expect(record.closedReason).toBeUndefined();
         expect(record.stopReason).toBe("interrupted-by-restart");
         const marker = readDisposedState(agentDir, record.id);
@@ -2364,7 +2364,7 @@ describe("dispose-manifest-recovery", () => {
         // boot 重认领意愿消亡：[U5/D4 MF-1] 磁盘重建单规则恒 idle + 孤儿恢复恒 idle
         //（无在途回合即无接管需求）——isBootReadoptable 谓词已随死代码清理删除，
         // dispose 产物 idle 形态即「等 revive」终态，无重认领路径。
-        expect(record.status).toBe("idle");
+        expect(record.executionPhase).toBe("idle");
       });
     });
   });
@@ -2412,7 +2412,7 @@ describe("model-switch", () => {
       model: "zai-coding-cn/glm-5.3",
       thinkingLevel: "high",
       mode: "background",
-      task: "demo task",
+      taskPrompt: "demo task",
       slug: "demo",
       startedAt: 1_000,
     });

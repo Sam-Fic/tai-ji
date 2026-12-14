@@ -37,7 +37,7 @@ import {
   foldRecordEvents,
   RECORD_EVENTS_SUFFIX,
 } from "./record-events.ts";
-import { RUN_EVENTS_SUFFIX, type RunErrorCode, type RunOutcome } from "../../shared/run-vocabulary.ts";
+import { RUN_EVENTS_SUFFIX, type RunErrorCode, type WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal } from "./run-event-journal.ts";
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
 
@@ -572,7 +572,7 @@ function readManifestSettlement(
     if (typeof outcome === "string") {
       return {
         reason: settledOutcomeToReason(
-          outcome as RunOutcome,
+          outcome as WorkflowSettlementOutcome,
           typeof errorCode === "string" ? (errorCode as RunErrorCode) : undefined,
         ),
       };
@@ -586,7 +586,7 @@ function readManifestSettlement(
  * = 本文件的 sweep 判据与 manifest 证据面）。budget_limited 恢复同名细分；
  * partially_succeeded 直返（折叠成 failed 即丢「部分成功」终局原因）。
  */
-function settledOutcomeToReason(outcome: RunOutcome, errorCode?: RunErrorCode): string {
+function settledOutcomeToReason(outcome: WorkflowSettlementOutcome, errorCode?: RunErrorCode): string {
   if (outcome === "failed" && errorCode === "budget_limited") {
     return errorCode;
   }

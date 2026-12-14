@@ -315,7 +315,7 @@ export type MappedPendingStatus =
  *    user-close/cancelled → cancelled（用户主动关闭/取消）、gc → unknown（通用
  *    终态无专属语义——诚实缺省，不产假成功）。
  *
- *  [workflow2 终局注销族] engine 的注销 reason 恒为 `workflow:<RunOutcome>`
+ *  [workflow2 终局注销族] engine 的注销 reason 恒为 `workflow:<WorkflowSettlementOutcome>`
  *  （workflow2/engine/engine.ts 单点产出）。四值必须显式登记：漏登记即全落
  *  `unknown`，托盘/pending 侧把已完成的工作流读成「不可判读」。语义对齐：
  *  - `workflow:done` / `workflow:partially_succeeded` → completed（脚本跑到自身终局
@@ -347,7 +347,7 @@ const REASON_STATUS_MAP: Readonly<Record<string, MappedPendingStatus>> = {
   'user-close': 'cancelled',
   disconnected: 'aborted',
   gc: 'unknown',
-  // ── [workflow2 终局注销族] `workflow:<RunOutcome>`（engine 单点产出） ──
+  // ── [workflow2 终局注销族] `workflow:<WorkflowSettlementOutcome>`（engine 单点产出） ──
   'workflow:done': 'completed',
   'workflow:partially_succeeded': 'completed',
   'workflow:failed': 'failed',

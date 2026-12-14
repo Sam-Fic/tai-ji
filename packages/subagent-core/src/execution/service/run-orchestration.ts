@@ -67,7 +67,7 @@ import { wireEventJournal } from "../engine/common/event-journal-wiring.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { resolveHostPiEnginePort } from "../engine/host/pi-host-binding.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
-import type { EnginePort, RunContext } from "../engine/port.ts";
+import type { EnginePort, EngineRunContext } from "../engine/port.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
 import { settlementFactsOf } from "../domain/record-model.ts";
 import { resolveEngineModelWithTranslation } from "../engine/model-ref-translation.ts";
@@ -377,7 +377,7 @@ export class RunOrchestration {
         // idle——新语义不写 closedReason，status 单判据即收尾判读；两态状态机下
         // running 才有在途任务）。赋值后同同步段检查：已收尾则主动 cleanup（幂等，
         // 抢先路径的收尾回收覆盖）+ throw cancelled（不进回合——避免子进程白跑）。
-        if (record.status !== "running") {
+        if (record.executionPhase !== "running") {
           cancelledDuringCreate = true;
         }
       } catch (err) {
@@ -530,7 +530,7 @@ export class RunOrchestration {
         // 赋值后同同步段检查：已收尾则主动 cleanup（幂等，抢先的 fire-and-forget
         // 清理无害）+ early-failed 返回，不进回合 kick-off（避免子进程白跑）。
         // 实现约束：赋值 → 收尾检查 → kick-off 必须在同一同步段，中间禁止插入 await。
-        if (record.status !== "running") {
+        if (record.executionPhase !== "running") {
           await this.deps.getWorktreeManager().cleanup(worktreeHandle);
           return this.deps.buildEarlyFailedHandle(record);
         }
@@ -687,7 +687,7 @@ export class RunOrchestration {
 
     let result: SubagentSessionResult;
     try {
-      const runCtx: RunContext = {
+      const runCtx: EngineRunContext = {
         taskId: record.id,
         // [D4] record 身份信封（引擎写进任务子进程身份 env；构造单点 = identityEnvelopeOf）
         identity: identityEnvelopeOf(record),
@@ -787,12 +787,12 @@ export class RunOrchestration {
       return;
     }
     // CAS 前置 + 簿记之间无 await（单线程同步段原子——cancel/dispose 抢先判定可靠）。
-    if (record.status !== "running") return;
+    if (record.executionPhase !== "running") return;
     if (aborted) {
       // [U5] cancel 语义（abort 到达本收尾 = cancel/dispose 未及处理的竞态补位）：
       // settle interrupted + 放弃回合标记（与 cancelBackground 同构——经 store.settleSession
       // CAS，竞态抢先时静默跳过）。
-      record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
+      record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
       this.deps.getStore().settleSession(record, "interrupted");
       return;
     }

@@ -19,7 +19,8 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { SubagentAbandonedRoundMark, SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundDiskMark } from "./record-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -137,8 +138,11 @@ export interface RecordBinding {
    * [§3.2.7 / u-foundation 类型范围] 放弃回合标记（通知 gate ②判据，单槽，随 binding
    * 持久化）：abort 时置在途回合 {epoch, round}；reopen（epoch+1）后残留自然失效。
    * null 与 undefined 同义（无标记）。
+   * [B5 泛词消歧 A7] 磁盘形状（冻结键 `epoch` 字节不变）；内存源
+   * （SubagentAbandonedRoundMark.reopenGeneration）经 abandonedRoundMarkToDiskMark
+   * 写点映射（单源在 record-events.ts）。
    */
-  lastAbandonedRound?: SubagentAbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
 }
 
 /**
@@ -210,7 +214,7 @@ function isTranscriptRefShape(v: unknown): v is TranscriptRef {
  * {epoch: number, round: number}；null 视为合法「无标记」形态——与 undefined
  * 同义，见 RecordBinding.lastAbandonedRound 注释）。
  */
-function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundMark {
+function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundDiskMark {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
   return typeof r.epoch === "number" && typeof r.round === "number";
@@ -402,8 +406,8 @@ function transcriptRefOrUndefined(v: TranscriptRef | undefined): TranscriptRef |
 
 /** 放弃回合标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
 function abandonedRoundOrUndefined(
-  v: SubagentAbandonedRoundMark | null | undefined,
-): SubagentAbandonedRoundMark | null | undefined {
+  v: SubagentAbandonedRoundDiskMark | null | undefined,
+): SubagentAbandonedRoundDiskMark | null | undefined {
   if (v === null) return null;
   return isAbandonedRoundMarkShape(v) ? v : undefined;
 }

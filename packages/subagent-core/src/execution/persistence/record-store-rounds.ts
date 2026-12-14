@@ -47,6 +47,7 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./record-entry.ts";
 // reporter（select marker 通道带回执推送 runtime 派生视图）。
 import { notifyJournalAppended } from "./journal-notify.ts";
 import {
+  abandonedRoundMarkToDiskMark,
   INITIAL_RECORD_EVENT_FOLD_STATE,
   applyRecordEvent,
   createRecordEventStream,
@@ -189,7 +190,7 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
   if (rec.endedAt !== undefined) {
     throw new Error(
       `startRound(${id}): terminal bookkeeping already frozen ` +
-        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
+        `(status: ${rec.executionPhase}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
         `round-start would resurrect a finalized record. ` +
         `Recovery: caller must gate on record.status before dispatching a round; revived records must clear endedAt via markResurrected/reviveOrThrow first.`,
     );
@@ -198,8 +199,8 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
   // 机器两行承载：idle 源 = 翻边执行 / running 源 = 幂等重申自环——被机器表外拒绝
   // 即行为漂移，续回合/首回合主链的回合开始簿记会静默失败）。两态词表内本判定结构性恒
   // ok，拒绝分支是 result 判别联合的类型收窄位，行为零变化。
-  if (!permanentSessionStatusMachine.transition(rec.status, "round-started").ok) return false;
-  rec.status = "running";
+  if (!permanentSessionStatusMachine.transition(rec.executionPhase, "round-started").ok) return false;
+  rec.executionPhase = "running";
   rec.result = undefined;
   // [U6/D4 回合开始清点族扩字段] 上回合停因随回合开始清点——isOccupied 的 stopReason 子句
   // 依赖本清点（W4 死亡纳管态已随 adoptEngineDeath 写点退役删除——[subagent-
@@ -213,8 +214,8 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
   ctx.appendJournalEvent(rec, {
     type: "record-execution-started",
     ts: Date.now(),
-    round: rec.round ?? 0,
-    epoch: rec.epoch ?? 0,
+    round: rec.roundIndex ?? 0,
+    epoch: rec.reopenGeneration ?? 0,
   });
   // [subagent-observability §3.3.4] 回合开始 manifest 派生视图刷新——running 快照与在途
   // 回合一一对应（此前回合开始不写 manifest，续回合在途崩溃的快照停在上回合 idle，失联清点的
@@ -397,7 +398,7 @@ function buildRoundIdleEvent(
     ts: Date.now(),
     // 回合结束时点的累计回合数（[② 读侧换源] ——revive 水合 round 的折叠源，原 binding
     // round 快照的承载接替；③ increment 已在上方法簿记③完成）。
-    round: rec.round ?? 0,
+    round: rec.roundIndex ?? 0,
     // [u3 §3.3.3] 停因展示位（引擎原值优先 / 迁移期回落，被接管回合无停因不落键——
     // 同 roundStopReasonOf）+ 事实字段并行产出。
     ...(stopReason !== undefined ? { stopReason } : {}),
@@ -415,7 +416,10 @@ function buildRoundIdleEvent(
     resultSummary: summarizeResultForJournal(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
     // 事件流自承载绑定侧独有字段（.record-binding 退场的前置）：回合被弃置的标记。
-    ...(rec.lastAbandonedRound !== undefined ? { lastAbandonedRound: rec.lastAbandonedRound } : {}),
+    // [B5 泛词消歧 A7] 内存 mark（reopenGeneration）→ 事件帧磁盘形状（冻结键 epoch）。
+    ...(rec.lastAbandonedRound !== undefined
+      ? { lastAbandonedRound: abandonedRoundMarkToDiskMark(rec.lastAbandonedRound) }
+      : {}),
   };
 }
 
@@ -431,7 +435,7 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
     // startRoundImpl 门，D6-M2 边界声明）。
     throw new Error(
       `settleRound(${id}): terminal bookkeeping already frozen ` +
-        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
+        `(status: ${rec.executionPhase}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
         `round-idle finalization would resurrect a finalized record. ` +
         `Recovery: caller must gate on record.status === "running" before settling a round.`,
     );
@@ -446,9 +450,9 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
   // 源合法）。拒绝语义对齐 markReopened / settleSession：warn 留痕 + 返回 false，不抛
   // 错——调用链是 `void settleRoundXxx(...)` 的断头 promise 形式，抛错会升级为无人接
   // 的 promise 拒绝（而不是被上层的 status 门接住）。
-  if (!permanentSessionStatusMachine.transition(rec.status, "round-idle").ok) {
+  if (!permanentSessionStatusMachine.transition(rec.executionPhase, "round-idle").ok) {
     logger.warn("[subagents] settleRound: CAS rejected (record not running)", {
-      detail: { id, status: rec.status, stopReason: rec.stopReason },
+      detail: { id, status: rec.executionPhase, stopReason: rec.stopReason },
     });
     return false;
   }
@@ -456,9 +460,9 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
   // ①③④：回合结束翻边 idle（[two-state-convergence U4/D3] 收尾权威词）+ 回合推进 +
   // 清残留死因；⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081）。resumable 字段已
   // 退役（[U5/D4]，见方法头⑤）。
-  rec.status = "idle";
+  rec.executionPhase = "idle";
   rec.closedReason = undefined;
-  rec.round = (rec.round ?? 0) + 1;
+  rec.roundIndex = (rec.roundIndex ?? 0) + 1;
   // ⑩ [subagent-observability §3.3.3 停因事实化] 回合结束停因：停因只存事实——引擎原值
   // 直接写入（见 roundStopReasonOf；被接管回合无停因不写；旧引擎无事实回落派生展示词，
   // 迁移期回落）。status 已翻 idle（U4 翻边）；中断族走 settleSession interrupted 族不经

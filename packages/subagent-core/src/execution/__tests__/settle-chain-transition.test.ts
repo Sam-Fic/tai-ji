@@ -79,7 +79,7 @@ function makeWorkflowRecord(id: string): SubagentSession {
   return createSubagentSession(id, {
     agent: "reviewer",
     mode: "background",
-    task: "review it",
+    taskPrompt: "review it",
     slug: "reviewer",
     startedAt: Date.now(),
     origin: "workflow",
@@ -111,7 +111,7 @@ describe("settleWorkflowRecord（D7 例外族收尾单点）", () => {
 
     expect(finalizeRecord).toHaveBeenCalledTimes(1);
     expect(finalizeRecord).toHaveBeenCalledWith(successResult, "gc");
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
   });
 
@@ -148,7 +148,7 @@ describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
 
     await orchestration.settleOneShotRound(record, successResult, false);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
     expect(finalizeRecord).toHaveBeenCalledWith(record, expect.objectContaining({ success: true }), "closed", "gc");
   });
@@ -159,7 +159,7 @@ describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
 
     await orchestration.settleOneShotRound(record, successResult, true);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("cancelled");
     expect(finalizeRecord).toHaveBeenCalledWith(record, successResult, "closed", "cancelled");
   });
@@ -171,7 +171,7 @@ describe("settleOneShotRound 经收尾单点（workflow origin）", () => {
 
     await orchestration.settleOneShotRound(record, failedResult, false);
 
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
     expect(finalizeRecord).toHaveBeenCalledWith(record, failedResult, "closed", "gc");
   });
@@ -204,7 +204,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
 
     expect(result.success).toBe(false);
     expect(result.error).toContain("engine crashed");
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("gc");
   });
 
@@ -215,7 +215,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const result = await lifecycle.finalizeAborted(record);
 
     expect(result.success).toBe(false);
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBe("cancelled");
   });
 
@@ -224,7 +224,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const record = createSubagentSession("sa-ff-2", {
       agent: "a",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "a",
       startedAt: Date.now(),
     });
@@ -232,7 +232,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const result = await lifecycle.finalizeFailed(record, new Error("x"));
 
     expect(result.success).toBe(false);
-    expect(record.status).toBe("running"); // 走 settleRound 分支（running 保持）
+    expect(record.executionPhase).toBe("running"); // 走 settleRound 分支（running 保持）
   });
 });
 
@@ -462,7 +462,7 @@ function makeEndedAtRecord(id: string, over: Partial<SubagentSession> = {}): Sub
     agent: "worker",
     model: "prov/m1",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "ended-at",
     startedAt: 1000,
     rootSessionId: "root-A",
@@ -490,7 +490,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
   });
   it("running 回合结束载荷物化 endedAt = 派生时刻", () => {
     const host = makeHost();
-    const record = makeEndedAtRecord("sa-round-idle", { status: "idle" });
+    const record = makeEndedAtRecord("sa-round-idle", { executionPhase: "idle" });
     // 生产形态前提：settleRound 不写内存 endedAt（「终态冻结信号」）——载荷缺值即本单元根因。
     expect(record.endedAt).toBeUndefined();
 
@@ -504,7 +504,7 @@ describe("[U8] 物化域 = running 回合结束 + 批成员", () => {
 
   it("物化域内快照已有 endedAt 优先透传（不覆写为派生时刻）", () => {
     const host = makeHost();
-    const roundTerminal = makeEndedAtRecord("sa-has-ended", { status: "idle", endedAt: 4242 });
+    const roundTerminal = makeEndedAtRecord("sa-has-ended", { executionPhase: "idle", endedAt: 4242 });
     expect(host.toNotifyRecord(roundTerminal)!.endedAt).toBe(4242);
   });
 });
@@ -521,9 +521,9 @@ describe("[U8] 域外分支不合成新值（原值透传）", () => {
   });
   it("legacyClosed 无原值 → 不补；有原值 → 透传", () => {
     const host = makeHost();
-    const legacy = makeEndedAtRecord("sa-legacy", { status: "idle", closedReason: "gc" });
+    const legacy = makeEndedAtRecord("sa-legacy", { executionPhase: "idle", closedReason: "gc" });
     const legacyWithHistory = makeEndedAtRecord("sa-legacy-hist", {
-      status: "idle",
+      executionPhase: "idle",
       closedReason: "gc",
       endedAt: 777,
     });
@@ -547,7 +547,7 @@ describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
   });
   it("返回对象固定：时钟推进不追涨，新派生视图才取新时钟", () => {
     const host = makeHost();
-    const notify = host.toNotifyRecord(makeEndedAtRecord("sa-fixed", { status: "idle" }));
+    const notify = host.toNotifyRecord(makeEndedAtRecord("sa-fixed", { executionPhase: "idle" }));
     expect(notify!.endedAt).toBe(FROZEN_NOW);
 
     vi.setSystemTime(FROZEN_NOW + AN_HOUR_MS);
@@ -555,15 +555,15 @@ describe("[U8] 派生边界一次完成 + record 内存零触碰", () => {
     // 物化 = 边界一次求值（非 getter / 延迟计算）——已返回对象不随读取时刻增长。
     expect(notify!.endedAt).toBe(FROZEN_NOW);
     // 每次派生视图独立物化：新派生视图取当时时钟。
-    expect(host.toNotifyRecord(makeEndedAtRecord("sa-fixed-2", { status: "idle" }))!.endedAt).toBe(
+    expect(host.toNotifyRecord(makeEndedAtRecord("sa-fixed-2", { executionPhase: "idle" }))!.endedAt).toBe(
       FROZEN_NOW + AN_HOUR_MS,
     );
   });
 
   it("endedAt 不写回 record 内存（「终态冻结信号」不变量）", () => {
     const host = makeHost();
-    const roundTerminal = makeEndedAtRecord("sa-mem", { status: "idle" });
-    const legacy = makeEndedAtRecord("sa-mem-legacy", { status: "idle", closedReason: "gc" });
+    const roundTerminal = makeEndedAtRecord("sa-mem", { executionPhase: "idle" });
+    const legacy = makeEndedAtRecord("sa-mem-legacy", { executionPhase: "idle", closedReason: "gc" });
 
     host.toNotifyRecord(roundTerminal);
     host.toNotifyRecord(legacy);
@@ -587,7 +587,7 @@ describe("[U8] 收尾提示投递链复用同一映射（notifyClosed）", () =>
     const pi = makePi();
     const host = makeHost(pi);
 
-    host.notifyClosed(makeEndedAtRecord("sa-close", { status: "idle" }));
+    host.notifyClosed(makeEndedAtRecord("sa-close", { executionPhase: "idle" }));
 
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
     const details = pi.sendMessage.mock.calls[0]![0].details as BgNotifyRecord;
@@ -891,7 +891,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
     const entry = toRegisteredEntryData({
       id: "sa-1",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       depth: 0,
       startedAt: 1000,
@@ -904,7 +904,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
     const noSource = toRegisteredEntryData({
       id: "sa-2",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       depth: 0,
       startedAt: 1000,
@@ -997,7 +997,7 @@ function makeToolRecord(id: string): SubagentSession {
   return createSubagentSession(id, {
     agent: "reviewer",
     mode: "background",
-    task: "review it",
+    taskPrompt: "review it",
     slug: "reviewer",
     startedAt: Date.now(),
     origin: "tool",
@@ -1047,7 +1047,7 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
     const runErr = new Error("engine run boom");
     const pending = orchestration.runAndFinalize(
       record,
-      { task: "review it", slug: "reviewer" } as ExecuteOptions,
+      { taskPrompt: "review it", slug: "reviewer" } as ExecuteOptions,
       identity,
       undefined,
       0,
@@ -1075,7 +1075,7 @@ describe("runAndFinalize one-shot 窗口收尾（D3-A4 失败路径）", () => {
 
     const pending = orchestration.runAndFinalize(
       record,
-      { task: "review it", slug: "reviewer" } as ExecuteOptions,
+      { taskPrompt: "review it", slug: "reviewer" } as ExecuteOptions,
       identity,
       undefined,
       0,

@@ -1077,7 +1077,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
       "utf-8",
     );
     const { deps, store } = makeDeps();
-    const record = makeMinimalRecord({ id: "rec-idle", sessionFile, round: 0 });
+    const record = makeMinimalRecord({ id: "rec-idle", sessionFile, roundIndex: 0 });
     // [§4] 回合结束契约前置：record 在途（makeMinimalRecord 缺省 running）——
     // 收尾/迟到应答造成的 idle 形态由回合结束原语的在途门拒绝（用例见下方「在途门 CAS」）。
     store.register(record);
@@ -1085,15 +1085,15 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
 
     // 状态机（[two-state-convergence U4/D3] 回合结束翻边 idle——idle 即 resumable）
-    expect(record.status).toBe("idle");
-    expect(record.round).toBe(1);
+    expect(record.executionPhase).toBe("idle");
+    expect(record.roundIndex).toBe(1);
     // [B5] .alive marker 回合结束保留（旧行为「删 marker」随 D3a 跨回合延续退役）
     expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);
   });
 
   it("[§4 在途门 CAS] close 侧抢先收尾（legacy close CAS 已跑、有意不写 endedAt）+ 迟到回合结束 → 拒绝：回合不推进、迟到正文不写", async () => {
     const { deps, store } = makeDeps();
-    const record = makeMinimalRecord({ id: "rec-late-settle", round: 0 });
+    const record = makeMinimalRecord({ id: "rec-late-settle", roundIndex: 0 });
     // close 侧赢：trySettleLegacyClosed 语义（running → idle + closedReason，不写
     // endedAt）——正是 endedAt 冻结门拦不住、而回合轴此前无状态门的形态。
     expect(trySettleLegacyClosed(record, "user-close")).toBe(true);
@@ -1101,8 +1101,8 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
 
     await settleRoundToIdle(deps, record, { kind: "success", content: "late output" });
 
-    expect(record.status).toBe("idle");
-    expect(record.round).toBe(0); // 回合不推进
+    expect(record.executionPhase).toBe("idle");
+    expect(record.roundIndex).toBe(0); // 回合不推进
     expect(record.result).toBeUndefined(); // 迟到正文不落
     expect(record.stopReason).toBe("user-close"); // 收尾停因不被覆写
     expect(loggerMock.warn).toHaveBeenCalledWith(
@@ -1116,7 +1116,7 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     const record = makeMinimalRecord({ id: "rec-frozen" });
     // closeChatIdle / disposeAllRecords 等完整终态化路径的产物：completeLegacyClosed 已跑
     //（endedAt 冻结）+ status=closed。迟到的回合末分流调用必须被断言拒绝。
-    record.status = "idle";
+    record.executionPhase = "idle";
     record.closedReason = "user-close";
     record.endedAt = 12345;
     store.register(record);
@@ -1126,8 +1126,8 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
       /terminal bookkeeping already frozen/,
     );
     // 断言先于任何簿记副作用：round 不推进、状态不回滚、无迁移上报
-    expect(record.round).toBeUndefined();
-    expect(record.status).toBe("idle");
+    expect(record.roundIndex).toBeUndefined();
+    expect(record.executionPhase).toBe("idle");
     expect(transitionSpy).not.toHaveBeenCalled();
     expect(deps.emitUnregister).not.toHaveBeenCalled();
   });
@@ -1135,22 +1135,22 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
   it("W16: 回合结束上报 reportSessionTransition（settleRound 簿记⑨，entry 携带新回合计数）", async () => {
     const { deps, store } = makeDeps();
     const transitionSpy = vi.spyOn(store, "reportSessionTransition");
-    const record = makeMinimalRecord({ id: "rec-report", round: 2 });
+    const record = makeMinimalRecord({ id: "rec-report", roundIndex: 2 });
     store.register(record);
     await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
     expect(transitionSpy).toHaveBeenCalledTimes(1);
     // 上报发生在 round 推进之后（entry 携带新回合计数，重建源不滞后）
-    expect(record.round).toBe(3);
-    expect(record.status).toBe("idle");
+    expect(record.roundIndex).toBe(3);
+    expect(record.executionPhase).toBe("idle");
   });
 
   it("record.round 已为 N → round 变 N+1", async () => {
     const { deps, store } = makeDeps();
-    const record = makeMinimalRecord({ id: "rec-round", round: 3 });
+    const record = makeMinimalRecord({ id: "rec-round", roundIndex: 3 });
     store.register(record);
     await settleRoundToIdle(deps, record, { kind: "success", content: "done" });
-    expect(record.round).toBe(4);
-    expect(record.status).toBe("idle");
+    expect(record.roundIndex).toBe(4);
+    expect(record.executionPhase).toBe("idle");
   });
 
   it("不调 store.archive（record 留内存，getMutable 仍可查）", async () => {
@@ -2166,7 +2166,7 @@ function runningRecord(over: Partial<SubagentSession> = {}): SubagentSession {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
-    task: "do things",
+    taskPrompt: "do things",
     slug: "do-things",
     startedAt: 1,
   });
@@ -2224,7 +2224,7 @@ afterEach(() => {
   it("trySettleLegacyClosed（settle 方向）：running→idle 收尾 + closedReason/stopReason 双写", () => {
     const rec = runningRecord();
     expect(trySettleLegacyClosed(rec, "gc")).toBe(true);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(rec.closedReason).toBe("gc");
     expect(rec.stopReason).toBe("gc");
   });
@@ -2240,17 +2240,17 @@ afterEach(() => {
     const rec = runningRecord();
     expect(trySettleLegacyClosed(rec, "gc")).toBe(true);
     expect(tryEnterRunning(rec)).toBe(true);
-    expect(rec.status).toBe("running");
+    expect(rec.executionPhase).toBe("running");
     expect(tryEnterRunning(rec)).toBe(false); // 已 running：非法迁移拒绝
-    expect(rec.status).toBe("running");
+    expect(rec.executionPhase).toBe("running");
   });
 
   it("running↔idle 往返迁移（settle → wake → settle）构造性成立", () => {
     const rec = runningRecord();
     expect(trySettleLegacyClosed(rec, "user-close")).toBe(true);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(tryEnterRunning(rec)).toBe(true);
-    expect(rec.status).toBe("running");
+    expect(rec.executionPhase).toBe("running");
     // tryEnterRunning 只翻占用位不清收尾位（清位归 resurrectClosed / U4 接管编排）——
     // 单向职责最小化，非法清位场景由专属原语承接。
     expect(rec.closedReason).toBe("user-close");
@@ -2259,9 +2259,9 @@ afterEach(() => {
   it("settleSession CAS：非 running 拒绝收尾（warn 返回 false，状态不被改写）", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     expect(store.settleSession(rec, "interrupted")).toBe(false);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(rec.stopReason).toBeUndefined();
   });
 
@@ -2270,7 +2270,7 @@ afterEach(() => {
     const rec = runningRecord();
     const ref: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "new.jsonl") };
     expect(store.markReopened(rec, ref)).toBe(false);
-    expect(rec.epoch).toBeUndefined();
+    expect(rec.reopenGeneration).toBeUndefined();
     expect(rec.transcriptRef).toBeUndefined();
   });
 
@@ -2278,13 +2278,13 @@ afterEach(() => {
     const rec = runningRecord();
     expect(trySettleLegacyClosed(rec, "gc")).toBe(true);
     expect(resurrectClosed(rec)).toBe(true);
-    expect(rec.status).toBe("running");
+    expect(rec.executionPhase).toBe("running");
     expect(rec.closedReason).toBeUndefined();
     expect(rec.stopReason).toBeUndefined();
     expect(rec.endedAt).toBeUndefined();
     // running 入态防御性 no-op：接管是已收尾 record 的专属回边
     expect(resurrectClosed(rec)).toBe(false);
-    expect(rec.status).toBe("running");
+    expect(rec.executionPhase).toBe("running");
   });
 
   it("completeLegacyClosed 桥接：冻结 idle + closedReason/stopReason 双写 + outcome 派生", () => {
@@ -2294,10 +2294,10 @@ afterEach(() => {
       { text: "done", turns: 1, durationMs: 5, success: true, sessionId: "bg-1", toolCalls: [] },
       "gc",
     );
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(rec.closedReason).toBe("gc");
     expect(rec.stopReason).toBe("gc");
-    expect(rec.outcome).toBe("completed");
+    expect(rec.settlementOutcome).toBe("completed");
     expect(rec.endedAt).toBeDefined();
   });
 });
@@ -2318,10 +2318,10 @@ afterEach(() => {
   it("内存侧：status=idle + stopReason 写入；closedReason 不写（非终态）；record 留内存", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.round = 2;
+    rec.roundIndex = 2;
     store.register(rec);
     expect(store.settleSession(rec, "interrupted")).toBe(true);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(rec.stopReason).toBe("interrupted");
     expect(rec.closedReason).toBeUndefined();
     expect(rec.endedAt).toBeUndefined(); // 非终态，duration 语义保持
@@ -2350,7 +2350,7 @@ afterEach(() => {
     const rec = runningRecord();
     rec.totalTokens = 4200;
     rec.turnCount = 7;
-    rec.round = 3;
+    rec.roundIndex = 3;
     rec.endedAt = undefined;
     seedBinding(rec.sessionFile!);
     store.register(rec);
@@ -2367,7 +2367,7 @@ afterEach(() => {
     const rec = runningRecord();
     rec.totalTokens = 900;
     rec.turnCount = 4;
-    rec.round = 2;
+    rec.roundIndex = 2;
     store.register(rec);
     store.settleSession(rec, "gc");
     // spawn 回填点 binding 写失败（best-effort）的窗口下，settle 写点承担创建路径——
@@ -2412,7 +2412,7 @@ afterEach(() => {
     (rec as { sessionFile?: string }).sessionFile = undefined;
     store.register(rec);
     expect(store.settleSession(rec, "gc")).toBe(true);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
   });
 });
 
@@ -2432,23 +2432,23 @@ afterEach(() => {
   it("内存侧：新 transcriptRef + round 归零 + epoch+1 + stopReason=reopened；残留 lastAbandonedRound 不迁移", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.round = 5;
-    rec.lastAbandonedRound = { epoch: 0, round: 4 };
-    rec.status = "idle";
+    rec.roundIndex = 5;
+    rec.lastAbandonedRound = { reopenGeneration: 0, round: 4 };
+    rec.executionPhase = "idle";
     store.register(rec);
     const ref: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "new.jsonl") };
     expect(store.markReopened(rec, ref)).toBe(true);
     expect(rec.transcriptRef).toEqual(ref);
-    expect(rec.round).toBe(0);
-    expect(rec.epoch).toBe(1);
+    expect(rec.roundIndex).toBe(0);
+    expect(rec.reopenGeneration).toBe(1);
     expect(rec.stopReason).toBe("reopened");
-    expect(rec.lastAbandonedRound).toEqual({ epoch: 0, round: 4 }); // 跨 epoch 自然失效（判定层承接）
+    expect(rec.lastAbandonedRound).toEqual({ reopenGeneration: 0, round: 4 }); // 跨世代自然失效（判定层承接）
   });
 
   it("binding 面：pi 锚在新 sessionFile 旁造新 binding（epoch/transcriptRef/round 持久化）", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     store.register(rec);
     const newFile = path.join(sessionsDir, "reopened.jsonl");
     store.markReopened(rec, { engine: "pi", sessionFile: newFile });
@@ -2463,7 +2463,7 @@ afterEach(() => {
   it("zcode 锚：内存侧照常重开，binding 随锚键基底落盘（U6 会话库锚承接）", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     store.register(rec);
     // dbPath 对齐真实形态：zcode 锚的 binding 落 `<dbPath>.<sessionId>` 旁（session-db
     // 目录由引擎创建，真实环境恒存在）——binding 写失败会被 markReopened 拒绝（epoch
@@ -2473,7 +2473,7 @@ afterEach(() => {
     const dbPath = path.join(zcodeDbDir, "db.sqlite");
     const ref: TranscriptRef = { engine: "zcode", sessionId: "sess-abc", dbPath };
     expect(store.markReopened(rec, ref)).toBe(true);
-    expect(rec.epoch).toBe(1);
+    expect(rec.reopenGeneration).toBe(1);
     expect(rec.transcriptRef).toEqual(ref);
     expect(readRecordBinding(`${dbPath}.sess-abc`)?.epoch).toBe(1);
   });
@@ -2481,9 +2481,9 @@ afterEach(() => {
   it("binding 写失败（新锚目录不存在）：拒绝重开 + 内存侧回滚（epoch 随 binding 持久化是硬要求，防二次 reopen 击穿）", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.round = 3;
+    rec.roundIndex = 3;
     rec.stopReason = "interrupted";
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     store.register(rec);
     // 失败注入：新锚落在不存在的子目录——writeRecordBinding 的 tmp 独占创建 ENOENT
     //（warn 留痕不抛），markReopened 必须拒绝而非吞错续跑。
@@ -2494,14 +2494,14 @@ afterEach(() => {
     expect(store.markReopened(rec, badRef)).toBe(false);
     // 内存侧逐字段还原（record 保持重开前 idle 形态——拒绝情形不留半重开状态）
     expect(rec.transcriptRef).toBeUndefined();
-    expect(rec.round).toBe(3);
-    expect(rec.epoch).toBeUndefined();
+    expect(rec.roundIndex).toBe(3);
+    expect(rec.reopenGeneration).toBeUndefined();
     expect(rec.stopReason).toBe("interrupted");
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     // 拒绝后 record 可重试：合法新锚重开成功（epoch 从重开前基线推进）
     const goodRef: TranscriptRef = { engine: "pi", sessionFile: path.join(sessionsDir, "reopened.jsonl") };
     expect(store.markReopened(rec, goodRef)).toBe(true);
-    expect(rec.epoch).toBe(1);
+    expect(rec.reopenGeneration).toBe(1);
     expect(readRecordBinding(goodRef.sessionFile!)?.epoch).toBe(1);
   });
 });
@@ -2522,24 +2522,24 @@ afterEach(() => {
   it("连续 reopen 单调递增（0 → 1 → 2）；常态 undefined 与 0 同义", () => {
     const store = newStore();
     const rec = runningRecord();
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     store.register(rec);
-    expect(rec.epoch ?? 0).toBe(0);
+    expect(rec.reopenGeneration ?? 0).toBe(0);
 
     const fileA = path.join(sessionsDir, "gen-a.jsonl");
     const fileB = path.join(sessionsDir, "gen-b.jsonl");
     store.markReopened(rec, { engine: "pi", sessionFile: fileA });
-    expect(rec.epoch).toBe(1);
-    rec.status = "idle";
+    expect(rec.reopenGeneration).toBe(1);
+    rec.executionPhase = "idle";
     store.markReopened(rec, { engine: "pi", sessionFile: fileB });
-    expect(rec.epoch).toBe(2);
+    expect(rec.reopenGeneration).toBe(2);
     // 跨重启恢复：新锚旁 binding 携带 epoch，读侧可复原单调计数
     expect(readRecordBinding(fileB)?.epoch).toBe(2);
   });
 
   it("从 binding 恢复的 epoch 继续递增（跨进程防撞链封住）", () => {
     const rec = runningRecord();
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     const store = newStore();
     store.register(rec);
     const fileA = path.join(sessionsDir, "gen-a.jsonl");
@@ -2547,12 +2547,12 @@ afterEach(() => {
     // 模拟跨重启：新 store 实例 + record 从 binding 重建（epoch 读回）
     const restored = readRecordBinding(fileA)?.epoch ?? 0;
     const rec2 = runningRecord();
-    rec2.epoch = restored;
-    rec2.status = "idle";
+    rec2.reopenGeneration = restored;
+    rec2.executionPhase = "idle";
     const store2 = newStore();
     store2.register(rec2);
     store2.markReopened(rec2, { engine: "pi", sessionFile: path.join(sessionsDir, "gen-b.jsonl") });
-    expect(rec2.epoch).toBe(2); // 不被二次 reopen 击穿（丢 epoch 会撞回 1）
+    expect(rec2.reopenGeneration).toBe(2); // 不被二次 reopen 击穿（丢 epoch 会撞回 1）
   });
 });
 
@@ -2644,7 +2644,7 @@ function baseRecord() {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
-    task: "do things",
+    taskPrompt: "do things",
     slug: "do-things",
     startedAt: 1,
   });
@@ -2852,7 +2852,7 @@ afterEach(() => {
   it("createSubagentSession 不传新字段时四字段均 undefined（旧词汇零迁移）", () => {
     const rec = baseRecord();
     expect(rec.stopReason).toBeUndefined();
-    expect(rec.epoch).toBeUndefined();
+    expect(rec.reopenGeneration).toBeUndefined();
     expect(rec.lastAbandonedRound).toBeUndefined();
     expect(rec.transcriptRef).toBeUndefined();
   });
@@ -2860,13 +2860,13 @@ afterEach(() => {
   it("四字段可选赋值（类型层验证：U2 写点就绪）", () => {
     const rec = baseRecord();
     rec.stopReason = "interrupted-by-parent";
-    rec.epoch = 1;
-    rec.lastAbandonedRound = { epoch: 0, round: 3 };
+    rec.reopenGeneration = 1;
+    rec.lastAbandonedRound = { reopenGeneration: 0, round: 3 };
     rec.transcriptRef = { engine: "pi", sessionFile: "a.jsonl" };
 
     expect(rec.stopReason).toBe("interrupted-by-parent");
-    expect(rec.epoch).toBe(1);
-    expect(rec.lastAbandonedRound).toEqual({ epoch: 0, round: 3 });
+    expect(rec.reopenGeneration).toBe(1);
+    expect(rec.lastAbandonedRound).toEqual({ reopenGeneration: 0, round: 3 });
     expect(rec.transcriptRef).toEqual({ engine: "pi", sessionFile: "a.jsonl" });
   });
 });
@@ -2888,7 +2888,7 @@ afterEach(() => {
     store.register(rec);
 
     expect(store.settleSession(rec, "interrupted")).toBe(true);
-    expect(rec.status).toBe("idle");
+    expect(rec.executionPhase).toBe("idle");
     expect(rec.stopReason).toBe("interrupted");
   });
 });
@@ -2944,7 +2944,7 @@ function piRecord(id: string, sessionFile: string, over: Partial<SubagentSession
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
-    task: "do things",
+    taskPrompt: "do things",
     slug: "do-things",
     startedAt: 1,
     rootSessionId: "root-1",
@@ -2992,7 +2992,7 @@ function zcodeRecord(id: string, dbPath: string, sessionId: string, over: Partia
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
-    task: "do zcode things",
+    taskPrompt: "do zcode things",
     slug: "zcode-things",
     startedAt: 1,
     rootSessionId: "root-1",
@@ -3055,7 +3055,7 @@ afterEach(() => {
         ts: 900,
         turns: 7,
         totalTokens: 4200,
-        lastAbandonedRound: { epoch: 1, round: 2 },
+        lastAbandonedRound: { reopenGeneration: 1, round: 2 },
       },
       epoch: 1,
     });
@@ -3064,17 +3064,17 @@ afterEach(() => {
     // 冷查重建链的最小等价形态（resurrectColdRecord 的 store 面契约边界）：
     // createSubagentSession 归零基线 + sessionFile/round 水合（cold-lookup 职责）。
     const rec = piRecord("bg-1", child);
-    rec.round = 3;
+    rec.roundIndex = 3;
     store2.markResurrected(rec, true);
 
     // [U7] 统计基线水合：turns/tokens/round/epoch/放弃回合标记从折叠恢复，
     // 不随 createSubagentSession 归零。
     expect(rec.turnCount).toBe(7);
     expect(rec.totalTokens).toBe(4200);
-    expect(rec.round).toBe(3);
-    expect(rec.epoch).toBe(1);
-    expect(rec.lastAbandonedRound).toEqual({ epoch: 1, round: 2 });
-    expect(rec.status).toBe("running"); // resurrectClosed 翻回
+    expect(rec.roundIndex).toBe(3);
+    expect(rec.reopenGeneration).toBe(1);
+    expect(rec.lastAbandonedRound).toEqual({ reopenGeneration: 1, round: 2 });
+    expect(rec.executionPhase).toBe("running"); // resurrectClosed 翻回
 
     // 新回合增量在基线上累加（updateFromEvent 唯一更新点）：turn_end 后 turnCount =
     // 基线 7 + 1，不每回合从零。
@@ -3208,7 +3208,7 @@ afterEach(() => {
     expect(rec.lastRound).toEqual({ turns: 3 });
     expect(rec.lastError).toBeUndefined();
     expect(rec.turnCount).toBe(3);
-    expect(rec.round).toBe(1);
+    expect(rec.roundIndex).toBe(1);
   });
 });
 
@@ -3239,7 +3239,7 @@ afterEach(() => {
       usage: { input: 100, output: 200, cacheRead: 0, cacheWrite: 0 },
     });
     updateFromEvent(rec, { type: "turn_end" });
-    rec.round = 1;
+    rec.roundIndex = 1;
     // 回合开始写入 journal 记录（round-started 帧携带 round=1——[② 读侧换源] 后重建 round 的折叠源）。
     storeA.startRound("bg-1");
     expect(storeA.settleSession(rec, "gc")).toBe(true);
@@ -3280,10 +3280,10 @@ afterEach(() => {
   it("settleSession（zcode 锚）：锚键 binding 落盘（epoch/统计终值/transcriptRef），无 .state 面（无文件锚）", () => {
     const dbPath = path.join(dir, "db.sqlite");
     const store = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { round: 2 });
+    const rec = zcodeRecord("zc-1", dbPath, "s-1", { roundIndex: 2 });
     rec.turnCount = 6;
     rec.totalTokens = 800;
-    rec.epoch = 1;
+    rec.reopenGeneration = 1;
     store.register(rec);
     expect(store.settleSession(rec, "gc")).toBe(true);
 
@@ -3305,10 +3305,10 @@ afterEach(() => {
     const dbPath = path.join(dir, "db.sqlite");
     // 宿主 A settle（锚键 binding 落盘）。
     const storeA = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { round: 2 });
+    const rec = zcodeRecord("zc-1", dbPath, "s-1", { roundIndex: 2 });
     rec.turnCount = 6;
     rec.totalTokens = 800;
-    rec.epoch = 1;
+    rec.reopenGeneration = 1;
     storeA.register(rec);
     storeA.settleSession(rec, "gc");
 
@@ -3357,10 +3357,10 @@ afterEach(() => {
   it("markResurrected（zcode 锚）：锚键 acquire + binding 水合（epoch/统计）+ register", () => {
     const dbPath = path.join(dir, "db.sqlite");
     const storeA = newStore();
-    const rec = zcodeRecord("zc-1", dbPath, "s-1", { round: 2 });
+    const rec = zcodeRecord("zc-1", dbPath, "s-1", { roundIndex: 2 });
     rec.turnCount = 6;
     rec.totalTokens = 800;
-    rec.epoch = 1;
+    rec.reopenGeneration = 1;
     storeA.register(rec);
     storeA.settleSession(rec, "gc");
 
@@ -3376,8 +3376,8 @@ afterEach(() => {
     // 统计/epoch 基线水合（不再被「no sessionFile anchor」硬拒）。
     expect(rec2.turnCount).toBe(6);
     expect(rec2.totalTokens).toBe(800);
-    expect(rec2.epoch).toBe(1);
-    expect(rec2.status).toBe("running");
+    expect(rec2.reopenGeneration).toBe(1);
+    expect(rec2.executionPhase).toBe("running");
     expect(storeB.getMutable("zc-1")).toBe(rec2);
   });
 
@@ -3400,14 +3400,14 @@ afterEach(() => {
     const rec = zcodeRecord("zc-1", dbPath, "s-1");
     rec.turnCount = 6;
     rec.totalTokens = 800;
-    rec.epoch = 1;
+    rec.reopenGeneration = 1;
     store.register(rec);
     // 旧锚（s-1）先经 settle 落 binding（reopen 前提：锚失效但历史键留存）。
     store.settleSession(rec, "gc");
 
     const newRef: TranscriptRef = { engine: "zcode", sessionId: "s-2", dbPath };
     expect(store.markReopened(rec, newRef)).toBe(true);
-    expect(rec.epoch).toBe(2);
+    expect(rec.reopenGeneration).toBe(2);
     expect(rec.transcriptRef).toEqual(newRef);
 
     const binding = readRecordBinding(zcodeAnchorBasePath({ sessionId: "s-2", dbPath }));
@@ -3431,7 +3431,7 @@ afterEach(() => {
 
     store.settleOut(rec);
     expect(fs.existsSync(`${base}.alive`)).toBe(false);
-    expect(rec.status).toBe("running"); // 收尾写入 journal 记录不动占用位
+    expect(rec.executionPhase).toBe("running"); // 收尾写入 journal 记录不动占用位
   });
 
   it("双锚皆缺（spawn 窗口期）→ markResurrected 维持响亮硬拒（现行语义保留）", () => {
@@ -3440,7 +3440,7 @@ afterEach(() => {
       agent: "general-purpose",
       model: "test/model",
       mode: "background",
-      task: "t",
+      taskPrompt: "t",
       slug: "t",
       startedAt: 1,
     });
@@ -3469,7 +3469,7 @@ afterEach(() => {
     // 写侧快照双双落盘）。
     const storeA = newStore();
     const recA = piRecord("bg-1", child);
-    recA.round = 2;
+    recA.roundIndex = 2;
     storeA.register(recA);
     storeA.startRound("bg-1");
     for (let i = 0; i < 5; i += 1) {
@@ -3506,7 +3506,7 @@ afterEach(() => {
     // 覆盖原断言的回归意图）。
     expect(rec.turnCount).toBe(5);
     expect(rec.totalTokens).toBe(1500);
-    expect(rec.round).toBe(2);
+    expect(rec.roundIndex).toBe(2);
 
     // 磁盘 binding 写侧原值未被覆盖（merge 读侧不变——写侧快照仍在，读侧已换源）。
     expect(readRecordBinding(child)?.turns).toBe(5);
@@ -3588,7 +3588,7 @@ function makeRecordExecutionState(id: string, overrides: Partial<SubagentSession
     agent: "worker",
     model: "test/model",
     mode: "background",
-    task: "compat task",
+    taskPrompt: "compat task",
     slug: "compat",
     startedAt: 1000,
     rootSessionId: "root-session",
@@ -3915,7 +3915,7 @@ function makeRecord(id: string, overrides: Partial<SubagentSession> = {}): Subag
     agent: "worker",
     model: "test/model",
     mode: "background",
-    task: "rebuild task",
+    taskPrompt: "rebuild task",
     slug: "rebuild",
     startedAt: 1000,
     rootSessionId: "root-session",
@@ -4199,7 +4199,7 @@ describe("[U4c/G2] manifest 词汇双写——四写面旧三态投影 + executi
     const store = new SubagentRecordStore(() => sessionsDir, undefined, undefined, () => recordsDir);
     const sessionFile = path.join(sessionsDir, "20260912T000006_fin.jsonl");
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
-    const record = makeRecord("sa-fin", { sessionFile, status: "idle", closedReason: "parent-shutdown", endedAt: 2000 });
+    const record = makeRecord("sa-fin", { sessionFile, executionPhase: "idle", closedReason: "parent-shutdown", endedAt: 2000 });
 
     expect(store.markFinalized(record, "parent-shutdown")).toBe(true);
     const manifest = readManifest("sa-fin");
@@ -4809,7 +4809,7 @@ describe("[UF-1] record-store 据事件流折叠重建（跨重启空内存场�
       agent: "general-purpose",
       model: undefined,
       mode: "background",
-      task: "binding task",
+      taskPrompt: "binding task",
       slug: "bind-test",
       startedAt: STARTED_AT,
       rootSessionId: "root-session",
@@ -5089,7 +5089,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       agent: "general-purpose",
       model: "prov/model-1",
       mode: "background",
-      task: "workflow task",
+      taskPrompt: "workflow task",
       slug: "wf-step",
       startedAt: STARTED_AT,
       rootSessionId: "root-session",
@@ -5131,7 +5131,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
       agent: "general-purpose",
       model: "prov/model-1",
       mode: "background",
-      task: "tool task",
+      taskPrompt: "tool task",
       slug: "tool",
       startedAt: STARTED_AT,
       rootSessionId: "root-session",
@@ -5195,15 +5195,15 @@ function makeChatRecord(id: string, sessionFile: string): SubagentSession {
     model: "prov/model-1",
     thinkingLevel: "low",
     mode: "background",
-    task: "initial task",
+    taskPrompt: "initial task",
     slug: "cont",
     startedAt: 1000,
     rootSessionId: "root-session",
 
     controller: new AbortController(),
   });
-  record.status = "running";
-  record.round = 1;
+  record.executionPhase = "running";
+  record.roundIndex = 1;
   record.sessionFile = sessionFile;
   fs.writeFileSync(sessionFile, "{}\n", "utf-8");
   return record;
@@ -5260,7 +5260,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     await vi.waitFor(() => expect(fs.existsSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(true), { interval: 1 });
     // 回合正常收尾（绑定写不影响派发主路径）——先等回合结束 round+1 完成，再读快照
     //（[A-lite] 回合结束 settleRound 亦 merge binding，读取须在回合结束收尾后无竞态）。
-    await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
     const binding = readRecordBinding(sessionFile);
     expect(binding).toMatchObject({
       v: 1,
@@ -5275,7 +5275,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
       model: "prov/model-1",
     });
     // [two-state-convergence U4/D3] 回合结束翻边 idle（idle 即 resumable）。
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
   });
 
   it("⑤ 绑定写失败（只读目录）不阻塞派发主路径：回合正常 settle，仅 warn", async () => {
@@ -5291,7 +5291,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     fake.runs[0]!.settle({ content: "reply", sessionFile });
 
     // 主路径不受影响：回填推进 + 回合结束收尾照常
-    await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
     expect(record.sessionFile).toBe(sessionFile);
     // 记录侧如实留痕：绑定缺失 + warn
     expect(fs.existsSync(`${sessionFile}${RECORD_BINDING_SIDECAR_EXT}`)).toBe(false);
@@ -5317,11 +5317,11 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     const record = service.chatActions.getRecordForAction("sa-bind-1");
     expect(record.sessionFile).toBe(file);
     expect(record.rootSessionId).toBe("root-session");
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(store.getMutable("sa-bind-1")).toBe(record); // register 生效
 
     // 可 message：续聊 run 以原 sessionFile 为 resume 锚点（续写原文件）。
-    // chat 会话形态参数挂在 RunContext（协议 run.params.chat 的承载位），非 task。
+    // chat 会话形态参数挂在 EngineRunContext（协议 run.params.chat 的承载位），非 task。
     await service.chatActions.deliverChatMessage(record, "resume after restart");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     const chatParams = fake.runs[0]!.ctx.resume;
@@ -5343,7 +5343,7 @@ describe("[UF-1] SubagentService 集成：回填点绑定落盘 + 跨重启 mess
     // [U4 / §3.2.3] 终态落定只是展示位：折叠身份在 + 锚可解析 → 冷查重建
     // 注册放行（终态单向语义随终态概念消亡），续聊 resume 续写原文件。
     const record = service.chatActions.getRecordForAction("sa-bind-1");
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(store.getMutable("sa-bind-1")).toBe(record);
   });
 });
@@ -5476,7 +5476,7 @@ describe("SubagentService", () => {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
-        task: "late task",
+        taskPrompt: "late task",
         slug: "late",
         startedAt: 1_000_000,
         rootSessionId: "s1",
@@ -5559,7 +5559,7 @@ describe("SubagentService", () => {
         model: "test/model",
         mode: "background",
         slug: "notify-probe",
-        task: "notify probe",
+        taskPrompt: "notify probe",
         startedAt: 1_000_000,
         rootSessionId: "s1",
       });
@@ -5573,7 +5573,7 @@ describe("SubagentService", () => {
           model: "test/model",
           mode: "background",
           slug: "notify-probe-2",
-          task: "notify probe 2",
+          taskPrompt: "notify probe 2",
           startedAt: 1_000_000,
           rootSessionId: "s1",
         }),
@@ -5638,7 +5638,7 @@ describe("SubagentService", () => {
         model: "test/model",
         mode: "background",
         slug: "t",
-        task: "long task",
+        taskPrompt: "long task",
         startedAt: 1_000_000,
         rootSessionId: "s1",
         controller,
@@ -5654,7 +5654,7 @@ describe("SubagentService", () => {
         agent: "general-purpose",
         model: "test/model",
         mode: "background",
-        task: "sync task",
+        taskPrompt: "sync task",
         slug: "test",
         startedAt: 1_000_000,
         rootSessionId: "s1",
@@ -5672,13 +5672,13 @@ describe("SubagentService", () => {
         model: "test/model",
         mode: "background",
         slug: "t",
-        task: "done task",
+        taskPrompt: "done task",
         startedAt: 1_000_000,
         rootSessionId: "s1",
         controller,
       });
       // 直接改 status 模拟终态（不走 CAS——测试不关心状态机，只关心 dispose 的 abort 过滤）
-      record.status = "idle";
+      record.executionPhase = "idle";
       getStore(service).register(record);
       return record;
     }
@@ -5878,7 +5878,7 @@ describe("SubagentService", () => {
         model: "test/model",
         mode: "background",
         slug: "t",
-        task: "cancel target",
+        taskPrompt: "cancel target",
         startedAt: 1_000_000,
         rootSessionId: "s1",
         controller,
@@ -5893,7 +5893,7 @@ describe("SubagentService", () => {
       const { service, pi } = makeReadyServiceWithPi();
 
       const handle = await service.execute({
-        task: "wt fail bg",
+        taskPrompt: "wt fail bg",
         slug: "test",
         worktree: true,
         fork: true,
@@ -5927,7 +5927,7 @@ describe("SubagentService", () => {
     it("cancel(background) → unregister(reason=interrupted) 被 emit（[U5] cancel = 中断回合 settle，不终态化）", () => {
       const { service, pi } = makeReadyServiceWithPi();
       const record = injectRunningBackground(service, "bg-cancel-1");
-      expect(record.status).toBe("running");
+      expect(record.executionPhase).toBe("running");
 
       const ok = service.cancel("bg-cancel-1");
 
@@ -5980,7 +5980,7 @@ describe("SubagentService", () => {
       injectRunningBackground(service, "bg-running-1");
       injectRunningBackground(service, "bg-running-2");
       const terminal = injectRunningBackground(service, "bg-done");
-      terminal.status = "idle"; // 模拟终态，dispose 不应为其 emit
+      terminal.executionPhase = "idle"; // 模拟终态，dispose 不应为其 emit
 
       service.dispose();
 
@@ -6112,14 +6112,14 @@ function makeIdleRecord(id = "sa-chat"): SubagentSession {
     model: "test/test-model",
     thinkingLevel: "low",
     mode: "background",
-    task: "initial task",
+    taskPrompt: "initial task",
     slug: "chat",
     startedAt: 1000,
     rootSessionId: "root-session",
   });
   // v4 B-1：idle 折入 running。"等待续聊"态现为 status="running"（hasArmedIdleTimer/isResumable 派生谓词区分）。
-  record.status = "running";
-  record.round = 1;
+  record.executionPhase = "running";
+  record.roundIndex = 1;
   record.controller = new AbortController();
   return record;
 }
@@ -6161,12 +6161,12 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
   });
 
   it("续聊 message → run 收到 resume 锚点（ctx.resume 唯一会话形态键）；回合结束 round+1 翻 idle（[two-state-convergence U4] 写侧翻边）", async () => {
-    const beforeRound = record.round;
+    const beforeRound = record.roundIndex;
 
     await service.chatActions.deliverChatMessage(record, "next round msg");
 
     // Continuation：锚点校验通过后派发（record 保持 running）
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
 
     // detached：等协议 run 被调（续聊 = ctx.resume 锚点）
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
@@ -6184,8 +6184,8 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
 
     // 等 detached 完成：round 累加、回合结束翻 idle（[two-state-convergence U4/D3] 写侧
     // 翻边——idle 即 resumable，续聊经 revive 过站，SP-5 寻址链不查 status）
-    await vi.waitFor(() => expect(record.round).toBe(beforeRound! + 1), { interval: 1 });
-    expect(record.status).toBe("idle");
+    await vi.waitFor(() => expect(record.roundIndex).toBe(beforeRound! + 1), { interval: 1 });
+    expect(record.executionPhase).toBe("idle");
     expect(record.result).toBe("round text");
     expect(record.stopReason).toBe("completed");
   });
@@ -6199,7 +6199,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     fake.runs[0]!.settle({ content: "first round text" });
     await vi.waitFor(() => expect(record.stopReason).toBe("completed"), { interval: 1 });
     // 翻边形态自检：回合结束落 idle（resumable 无、closedReason 清、stopReason=completed）
-    expect(record.status).toBe("idle");
+    expect(record.executionPhase).toBe("idle");
     expect(record.closedReason).toBeUndefined();
     expect(record.stopReason).toBe("completed");
 
@@ -6214,14 +6214,14 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     };
     const entrySnapshots: Array<{ status?: string; result?: string; round?: number }> = [];
     const transitionSpy = vi.spyOn(storeLike.store, "reportSessionTransition").mockImplementation((rec) => {
-      entrySnapshots.push({ status: rec.status, result: rec.result, round: rec.round });
+      entrySnapshots.push({ status: rec.executionPhase, result: rec.result, round: rec.roundIndex });
     });
-    const roundBefore = record.round;
+    const roundBefore = record.roundIndex;
 
     await service.chatActions.deliverChatMessage(record, "revive after idle round");
 
     // revive 过站：tryEnterRunning 翻回 running（dispatchRoundGuarded 检查由此放行）
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     // 迁移 entry 精确断言（R3——断言「恰一条」而非「无副作用」）：message 链共落两条
     // 设计内 entry——①revive 迁移 entry（reviveClosedRecord 无条件落，携带上回合 result）
     // 恰一条；②回合开始重置 entry（startRound 簿记，result 已清）恰一条。
@@ -6234,7 +6234,7 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
     // closedReason 保持清除态。result 在 message 返回时点已被回合开始清点
     //（startRound 收敛——isStreaming 公式要求），revive 过站瞬间 result 保留的
     // 证据由上方 revive entry 快照承载（e.result = "first round text"）。
-    expect(record.round).toBe(roundBefore);
+    expect(record.roundIndex).toBe(roundBefore);
     expect(record.closedReason).toBeUndefined();
     expect(record.result).toBeUndefined();
     // 新回合派发：fake 引擎收到续回合 run（resume 续写原文件）
@@ -6244,24 +6244,24 @@ describe("会话形态续聊投递（run + resume 锚点）", () => {
   });
 
   it("[U4 万物可续] 旧终态遗留位 record（idle + closedReason=gc）→ 直接接管派发，不硬拒（形态枚举 gate 消亡）", async () => {
-    record.status = "idle";
+    record.executionPhase = "idle";
     // [U4 / §3.2.3] 旧终态遗留位（closedReason 有值，无论是否可重连集）只是展示位，
     // 不参与资格判定——message 到达直接翻回 running 派发新回合（万物可续）。
     record.closedReason = "gc";
     await service.chatActions.deliverChatMessage(record, "msg");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(record.closedReason).toBeUndefined(); // 翻边清遗留位（notifyGate 门判据）
   });
 
   it("[U3 / §3.2.4 桥接] 新侧 idle（closedReason undefined，回合之间空闲）→ 直接接管派发，不硬拒", async () => {
-    record.status = "idle";
+    record.executionPhase = "idle";
     // settleSession 回合收尾 / 磁盘重建单规则产出的 idle 无旧终态遗留位——message 到达
     // 直接翻回 running 派发新回合（万物可续）
     expect(record.closedReason).toBeUndefined();
     await service.chatActions.deliverChatMessage(record, "msg after settle");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
   });
 
   it("[U4] record 无 sessionFile（从未开跑）→ 全新 session 直派（resume:undefined），不拒绝", async () => {
@@ -6331,7 +6331,7 @@ describe("deliverChatMessage（chatMode 统一投递 → Continuation 派发）"
     expect(run.ctx.resume?.recordId).toBe(record.id);
     expect(run.ctx.resume?.resume?.sessionRef["sessionFile"]).toBe(record.sessionFile);
     // 回合开始执行态信号清除（§5.4 isStreaming 公式）+ 迁移上报
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(record.result).toBeUndefined();
   });
 });
@@ -6395,7 +6395,7 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
 
     // 在途回合正常收敛（无队列可 drain → 无后续派发）
     fake.runs[0]!.settle({ content: "done" });
-    await vi.waitFor(() => expect(record.status).toBe("idle"), { interval: 1 });
+    await vi.waitFor(() => expect(record.executionPhase).toBe("idle"), { interval: 1 });
     expect(fake.runs.length).toBe(1);
   });
 
@@ -6421,8 +6421,8 @@ describe("deliverChatMessage 并发检查（review round2 MF1）", () => {
     fake.runs[1]!.settle({ content: "B done" });
     // 回合结束记录完成（Continuation 无全局在途集合——终态检查由 per-record 实例承载），
     // 断言两回合各自 round+1 即单飞收尾的可观察结果。
-    await vi.waitFor(() => expect(record.round).toBe(2), { interval: 1 });
-    await vi.waitFor(() => expect(recordB.round).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(recordB.roundIndex).toBe(2), { interval: 1 });
   });
 });
 
@@ -6476,15 +6476,15 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
   it("blocks abandoned-round hits; allows settled/running without marks", () => {
     // 放弃回合标记命中（承接原 cancelled 阻断防双发）：同世代回注回合 ≤ 标记回合 → 丢弃。
     expect(
-      notifyGateAllowsDelivery({ lastAbandonedRound: { epoch: 0, round: 2 }, round: 2 }),
+      notifyGateAllowsDelivery({ lastAbandonedRound: { reopenGeneration: 0, round: 2 }, round: 2 }),
     ).toBe(false);
     // 标记槽世代 ≠ 当前世代（reopen 残留）→ 标记自然失效，新世代正常回合放行。
     expect(
-      notifyGateAllowsDelivery({ epoch: 1, round: 1, lastAbandonedRound: { epoch: 0, round: 2 } }),
+      notifyGateAllowsDelivery({ epoch: 1, round: 1, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
     ).toBe(true);
     // 正常回合（round 已推进越过旧标记）放行——重复帧由 notifyId 去重兜底。
     expect(
-      notifyGateAllowsDelivery({ round: 3, lastAbandonedRound: { epoch: 0, round: 2 } }),
+      notifyGateAllowsDelivery({ round: 3, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
     ).toBe(true);
     // 无标记（settle 竞态迟到回注、user-close/gc 等真实收尾）照旧回注。
     // [u-arch] gate ①（intent=archived 静默）随收起概念删除退役——编排性关闭的
@@ -6503,7 +6503,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
       model: "test/model",
       mode: "background",
       slug: "t",
-      task: "test",
+      taskPrompt: "test",
       startedAt: 1000,
       rootSessionId: "root-session",
       controller: new AbortController(),
@@ -6514,11 +6514,11 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     // [modeless 波1] 经 Continuation 统一入口驱动：message 派发回合（run 挂起）→
     // 编排性关闭先行（settleOut——disposeAllRecords 的 store 原语）→ 迟到引擎
     // 应答被 gate 阻断。
-    record.status = "idle";
+    record.executionPhase = "idle";
     store.register(record);
     await service.chatActions.deliverChatMessage(record, "go");
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
-    record.lastAbandonedRound = { epoch: record.epoch ?? 0, round: record.round ?? 0 };
+    record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
     store.settleOut(record);
     fake.runs[0]!.settle({ content: "late round text" });
     await Promise.resolve();
@@ -6538,7 +6538,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
       model: "test/model",
       mode: "background",
       slug: "t",
-      task: "test",
+      taskPrompt: "test",
       startedAt: 1000,
       rootSessionId: "root-session",
       controller: new AbortController(),
@@ -6546,7 +6546,7 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
     // 旧终态遗留形态（idle + gc 遗留展示位——[U2 桥接] 旧终态形态读侧兼容）+
     // register 进 store 的完整生产形态。message → revive 翻边清遗留位（closedReason
     // 残留会让 notifyGate 门误拦本回合通知）→ 回合结束 route 送达。
-    record.status = "idle";
+    record.executionPhase = "idle";
     record.endedAt = Date.now();
     record.closedReason = "gc";
     store.register(record);
@@ -6613,7 +6613,7 @@ function makeRecord(
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
-    task: "test",
+    taskPrompt: "test",
     startedAt: 1000,
     rootSessionId: sessionRootId,
     controller: new AbortController(),
@@ -6658,7 +6658,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   // ---------- 身份 sa-A：直接父，放行孙级 B ----------
 
   it("身份=sa-A（直接父）→ 放行操作孙级 record B（parentRecordId=sa-A）", () => {
-    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, status: "running" });
+    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, executionPhase: "running" });
     store.register(recordB);
     internals.baselines.execNesting.setBaseline(PARENT_A);
 
@@ -6668,7 +6668,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   // ---------- 身份 undefined（主进程）：拒绝孙级，放行根层 ----------
 
   it("身份=undefined（主进程）拒绝孙级 record B，错误含 'direct parent' + 'parent=sa-A'", () => {
-    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, status: "running" });
+    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, executionPhase: "running" });
     store.register(recordB);
     internals.baselines.execNesting.setBaseline(MAIN_PROCESS);
 
@@ -6677,7 +6677,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   });
 
   it("身份=undefined（主进程）放行顶层 record（parentRecordId=undefined 视为根层）", () => {
-    const topRecord = makeRecord("sa-top", sessionRootId, { parentRecordId: undefined, depth: 0, status: "running" });
+    const topRecord = makeRecord("sa-top", sessionRootId, { parentRecordId: undefined, depth: 0, executionPhase: "running" });
     store.register(topRecord);
     internals.baselines.execNesting.setBaseline(MAIN_PROCESS);
 
@@ -6687,7 +6687,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   // ---------- 身份 sa-B（兄弟进程）：拒绝孙级 ----------
 
   it("身份=sa-B（兄弟进程）拒绝孙级 record B（parentRecordId=sa-A ≠ baseline sa-B）", () => {
-    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, status: "running" });
+    const recordB = makeRecord("sa-B", sessionRootId, { parentRecordId: "sa-A", depth: 2, executionPhase: "running" });
     store.register(recordB);
     internals.baselines.execNesting.setBaseline(SIBLING_B);
 
@@ -6698,7 +6698,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   // ---------- 身份缺省语义 + 更深递归 ----------
 
   it("子进程（baseline=sa-A）拒绝顶层 record（身份缺省视为根层，仅主进程可操作）", () => {
-    const topRecord = makeRecord("sa-top", sessionRootId, { parentRecordId: undefined, depth: 0, status: "running" });
+    const topRecord = makeRecord("sa-top", sessionRootId, { parentRecordId: undefined, depth: 0, executionPhase: "running" });
     store.register(topRecord);
     internals.baselines.execNesting.setBaseline(PARENT_A);
 
@@ -6706,7 +6706,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
   });
 
   it("P7 场景：主进程拒绝曾孙 record C（parentRecordId=sa-B），错误含 baseline=root + parent=sa-B", () => {
-    const recordC = makeRecord("sa-C", sessionRootId, { parentRecordId: "sa-B", depth: 3, status: "running" });
+    const recordC = makeRecord("sa-C", sessionRootId, { parentRecordId: "sa-B", depth: 3, executionPhase: "running" });
     store.register(recordC);
     internals.baselines.execNesting.setBaseline(MAIN_PROCESS);
 
@@ -6718,7 +6718,7 @@ describe("[v4 A-5 / P7] getRecordForAction 直接父校验", () => {
 
   it("rootSessionId 不匹配仍优先拒绝（直接父校验在 rootSessionId 校验之后，不绕过归属检查）", () => {
     // 跨 session 树的 record：rootSessionId 不匹配 → 走首个 throw（not found or not owned）
-    const foreignRecord = makeRecord("sa-foreign", "other-session", { parentRecordId: "sa-A", depth: 2, status: "running" });
+    const foreignRecord = makeRecord("sa-foreign", "other-session", { parentRecordId: "sa-A", depth: 2, executionPhase: "running" });
     store.register(foreignRecord);
     internals.baselines.execNesting.setBaseline(PARENT_A);
 
@@ -6815,7 +6815,7 @@ describe("SubagentService.setModel 壳接线（§7.2 目标 5）", () => {
       model: "zai-coding-cn/glm-5.3",
       thinkingLevel: "high",
       mode: "background",
-      task: "shell switch demo",
+      taskPrompt: "shell switch demo",
       slug: "shell-switch",
       startedAt: 1_000,
     });
@@ -7149,7 +7149,7 @@ function makeRecord(id = "sa-test"): SubagentSession {
     agent: "general-purpose",
     model: "test-model",
     mode: "background",
-    task: "do something",
+    taskPrompt: "do something",
     slug: "test",
     startedAt: 1000,
     rootSessionId: "root-session",
@@ -7208,7 +7208,7 @@ afterEach(() => {
 
     // 真实链路：execute → kickOffChatRound → 协议 engine.run（会话形态 resume{recordId}）。
     const handle = await service.execute({
-      task: "tell me something",
+      taskPrompt: "tell me something",
       slug: "round-notify",
     });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
@@ -7240,8 +7240,8 @@ afterEach(() => {
     const record = internals.store.getMutable(handle.subagentId);
     expect(record).toBeDefined();
     expect(record!.result).toBe(ROUND_REPLY);
-    expect(record!.status).toBe("idle");
-    expect(record!.round).toBe(1);
+    expect(record!.executionPhase).toBe("idle");
+    expect(record!.roundIndex).toBe(1);
     // 锚点回填：run 应答 outcome.sessionFile 已回填 record（[H1 U6] 旧 idle 相位
     // anchor 驱动退役后的唯一回填点，+ record-binding sidecar 落盘）
     expect(record!.sessionFile).toBe(SESSION_FILE);
@@ -7309,7 +7309,7 @@ afterEach(() => {
     // toNotifyRecord 映射 + notifier.notify）——观察点挂 notifyComplete（record 入参）。
     const spy = vi.spyOn(internals.notifyHost, "notifyComplete");
 
-    const handle = await service.execute({ task: "do something", slug: "test" });
+    const handle = await service.execute({ taskPrompt: "do something", slug: "test" });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "first-round-done" });
 
@@ -7318,8 +7318,8 @@ afterEach(() => {
     await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { interval: 1 });
     const record = internals.store.getMutable(handle.subagentId);
     expect(record).toBeDefined();
-    expect(record!.status).toBe("idle");
-    expect(record!.round).toBe(1);
+    expect(record!.executionPhase).toBe("idle");
+    expect(record!.roundIndex).toBe(1);
     expect(record!.result).toBe("first-round-done");
     // 首条通知入参 = 完成通知的 record（回合结束翻边 idle，round 已随簿记 +1 透传，
     // result 从应答 content 写入——BgNotifyRecord 派生视图 status="running" 由
@@ -7345,14 +7345,14 @@ afterEach(() => {
     // mode==="background" 计数 → 对该 record 恒 true → notify 恒挂 60s 合并窗口，
     // 主 agent 的续聊回复固定延迟 60s（G1 失效）。修复后排除 isIdle（timer armed）
     // record → 立即 flush。
-    const handle = await service.execute({ task: "do something", slug: "test" });
+    const handle = await service.execute({ taskPrompt: "do something", slug: "test" });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "first-round-done" });
 
     // [M3] 立即 flush——同步断言 sendMessage 已发出（旧实现此处挂 60s timer，0 次调用）
     await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalledTimes(1), { interval: 1 });
     const settled = internals.store.getMutable(handle.subagentId)!;
-    expect(settled.round).toBe(1);
+    expect(settled.roundIndex).toBe(1);
     expect(settled.result).toBe("first-round-done"); // 真实派生（非手工预置）
 
     // double-notify 防护：显式再 notifyComplete 一次（同 id:round）→ port 幂等键
@@ -7364,13 +7364,13 @@ afterEach(() => {
     // [subagent-observability §3.3.7③] 攒批窗退役后 deliver opts 无 merge 字段，
     // 边沿即投（done 通知受理即注入；M3 判据回归锚改锚「无合批选项」形态）。
     const busy = makeRecord("sa-busy");
-    busy.status = "running";
+    busy.executionPhase = "running";
     internals.store.register(busy);
     // 协议形态的「活进程」记录 = core 侧 spawnedChildren 镜像活位（原 hasRunningBackground
     // 判据 hasLiveProcessHandle 读本镜像；该谓词已随攒批窗退役删除）。
     coreSpawnedChildrenMirror().register(busy.id, { pid: 4321, killed: false });
     const done = makeRecord("sa-done");
-    done.status = "idle"; // V1 终态形态：settleRound 收尾 idle，toNotifyRecord 放行
+    done.executionPhase = "idle"; // V1 终态形态：settleRound 收尾 idle，toNotifyRecord 放行
     internals.store.register(done);
     internals.notifyHost.notifyComplete(done);
     expect(pi.sendMessage).toHaveBeenCalledTimes(2); // 边沿即投——受理即注入
@@ -7380,7 +7380,7 @@ afterEach(() => {
   it("[N1 载荷派生视图] one-shot 成功完成通知：details.status=running（回合结束通知形态）、正文含真实结果，恰 1 条", async () => {
     service.initSession({ pi, sessionId: "root-session" }); // 换上带 spy 捕获的 pi
 
-    const handle = await service.execute({ task: "one shot task", slug: "oneshot-n1" });
+    const handle = await service.execute({ taskPrompt: "one shot task", slug: "oneshot-n1" });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "done" });
 
@@ -7409,7 +7409,7 @@ afterEach(() => {
     // record 落 idle 留守可续聊（万物可续：message 直接续、fork-from 可继承），未终态化
     const record = internals.store.getMutable(handle.subagentId);
     expect(record).toBeDefined();
-    expect(record!.status).toBe("idle");
+    expect(record!.executionPhase).toBe("idle");
     expect(record!.result).toBe("done");
   });
 });
@@ -7640,7 +7640,7 @@ afterEach(() => {
     setup();
     writeRegister("bg-done", "subagent");
     const h = makeBinding({ sessionFile });
-    h.store.memory.set("bg-done", makeRecord({ id: "bg-done", status: "idle", closedReason: "cancelled" }));
+    h.store.memory.set("bg-done", makeRecord({ id: "bg-done", executionPhase: "idle", closedReason: "cancelled" }));
     runPendingReconcileSweepForService(h.binding, false);
     expect(h.pi?.appended).toEqual([
       { customType: "pending:unregister", data: { id: "bg-done", reason: "cancelled", status: "cancelled" } },

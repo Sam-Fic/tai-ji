@@ -323,10 +323,14 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   readonly modelOverride?: ModelOverride;
   readonly mode: ExecutionMode;
-  readonly task: string;
+  /**
+   * 派发 prompt 全文（B5 泛词消歧：原 `task` 与「任务声明对象」双词，统一到 prompt 义）。
+   * 持久化键 `task`（manifest / v2 entry / binding 载荷）为冻结键，写点映射。
+   */
+  readonly taskPrompt: string;
   /**
    * 人类可读的短标签（≤35 字符），简述本次 subagent「在做什么」。
-   * 区别于 agent（类型名）/ task（完整 prompt）。旧持久化 record 反序列化时缺失兜底空串。
+   * 区别于 agent（类型名）/ taskPrompt（完整 prompt）。旧持久化 record 反序列化时缺失兜底空串。
    */
   readonly slug: string;
   readonly startedAt: number;
@@ -379,7 +383,12 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
   // 非 record 身份；旧 entry 残留键读侧自然忽略，零迁移。
 
   // ── 状态（实时更新）──
-  status: SubagentExecutionStatus;
+  /**
+   * 执行阶段两态（B5 泛词消歧：原 `status` 与五套同词值域并存，内存缓存字段解耦命名）。
+   * v2 settled entry 冻结字面 `status: "idle"` 写点映射；类型 {@link SubagentExecutionStatus}
+   * 即本字段的域限定名。
+   */
+  executionPhase: SubagentExecutionStatus;
   /**
    * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，见 {@link SubagentClosedReason}）。
    * 桥接不变量：本字段非 undefined ⟺ 旧「closed 终态」（配合 status="idle"）；
@@ -393,7 +402,11 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    * 一次计算，消费方只读本字段不再自行推导。向后兼容：旧 record / 磁盘重建
    * record 无此字段，派生视图层按 projectSettlementOutcome 兜底（closed-legacy 语义）。
    */
-  outcome?: SubagentOutcome;
+  /**
+   * 终局三态派生缓存（B5 泛词消歧：原 `outcome` 与 workflow 四值 / protocol 5 值 / bg-notify
+   * 三值同词不同值域，内存源字段解耦命名）。v2 settled entry 冻结键 `outcome?:` 写点映射。
+   */
+  settlementOutcome?: SubagentOutcome;
   /**
    * 离开批的终局标记（[B4 改写退役理由] 纯读容忍位）。历史写点（批收尾 flush 落标 /
    * E9 dispose 落标）已随 sync 批机制退役删除；磁盘上存量 record 的 batchFinalized
@@ -418,7 +431,11 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    * 世代计数（reopen 防撞）：undefined 与 0 同义（常态）。reopen 时 +1；
    * 随 `.record-binding` 持久化（跨重启单调是硬要求，见 {@link SubagentEpoch}）。
    */
-  epoch?: SubagentEpoch;
+  /**
+   * 世代计数（B5 泛词消歧：原 `epoch` 与 pending reviveEpoch / epoch-ms 时间戳同词多义）。
+   * binding 载荷 / bg-notify 载荷 / notifyId 拼接点的冻结键 `epoch` 写点映射。
+   */
+  reopenGeneration?: SubagentEpoch;
   /**
    * 放弃回合标记（通知 gate ②判据，单槽，随 binding 持久化）：
    * abort 时置在途回合；reopen 后残留标记自然失效。null 与 undefined 同义
@@ -460,7 +477,11 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    * 对话回合计数（modeless 波1 起全 record 语义）。首回合运行时 = 0；每完成一回合
    * （finalizeRoundToIdle 进 idle）+1。undefined 时视为 0。
    */
-  round?: number;
+  /**
+   * 回合序号（B5 泛词消歧：对齐 stepIndex/taskIndex 词族）。binding 载荷 / bg-notify
+   * 载荷 / notifyId 拼接点的冻结键 `round` 写点映射。
+   */
+  roundIndex?: number;
   // [H1 U6 / D7 ③] roundBaseTurnIndex（增量通知 base 记录）已退役删除——消费函数
   // getFullTextFrom/nextRoundBaseTurnIndex 与唯一写点 settleChatRoundFromResponse 随
   // chat 域载体退役，生产零调用（base 推进 = 死记录）。

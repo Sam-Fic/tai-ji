@@ -256,7 +256,7 @@ function resurrectColdRecord(
     model: found.model,
     thinkingLevel: found.thinkingLevel,
     mode: found.mode,
-    task: found.task,
+    taskPrompt: found.task,
     slug: found.slug,
     startedAt: found.startedAt,
     rootSessionId: found.rootSessionId,
@@ -283,7 +283,7 @@ function resurrectColdRecord(
   });
   record.sessionFile = found.sessionFile;
   record.engineHandle = found.engineHandle;
-  record.round = found.round;
+  record.roundIndex = found.round;
   // [U6 / §3.2.6] transcript 锚水合：SubagentRecordView（entry engineHandle.sessionRef）
   // → SubagentSession.transcriptRef（zcode 锚经 transcriptAnchorOf 派生单点——与
   // isAnchorResolvable / Continuation resumeAnchor 同源，防三处判据漂移）。pi 锚

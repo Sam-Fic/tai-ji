@@ -48,7 +48,7 @@ import { canonicalJsonHash } from "../../shared/canonical-json.ts";
 import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { acquireLockSync } from "../../shared/file-lock.ts";
 import { collapseToSingleLine } from "../../shared/text-safety.ts";
-import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type RunOutcome, type StepOutcomeEnvelope, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
+import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type WorkflowSettlementOutcome, type StepOutcomeEnvelope, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId, isWorkflowRunId } from "../domain/ids.ts";
 import { applyEvent, reduce } from "../domain/reduce.ts";
 import { parseCallSiteSkeleton } from "../domain/skeleton.ts";
@@ -470,7 +470,7 @@ export class Workflow2Engine {
 	 * 不回执，若先等 inFlight 则用户的收终路径被交给被中止对象（abort 永久悬停、pending
 	 * 不注销、无通知）。迟到的派发回执由 aborting / lifecycle 判定丢弃。
 	 */
-	private async settleRun(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+	private async settleRun(runtime: RunRuntime, outcome: WorkflowSettlementOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
 		if (runtime.settling !== undefined) {
 			await runtime.settling;
 			return;
@@ -481,7 +481,7 @@ export class Workflow2Engine {
 	}
 
 	/** settleRun 的落盘体（一次性闸门内部；只能经 settleRun 进入）。 */
-	private async commitSettlement(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+	private async commitSettlement(runtime: RunRuntime, outcome: WorkflowSettlementOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
 		// 结算之后任何派发回执都无落点；顺带尽力通知宿主侧在途派发停止（不等待回执）。
 		runtime.aborting = true;
 		runtime.dispatchAbort.abort(outcome === "cancelled" ? (extras.error ?? "cancelled") : "run settled");
@@ -1072,7 +1072,7 @@ export class Workflow2Engine {
 	 * 脱敏归属：通知正文与 details 经 delivery-port 写入主会话 JSONL（跨会话持久、进
 	 * 模型上下文），所以两处都是回显面——正文里的 `[script: …]` 标签订在脱敏前构造，
 	 * 脱敏只替换凭据形态（标签本身无凭据形态，原样保留；判定见 storage/redact.ts）。 */
-	private deliverSettlementOf(view: WorkflowRun, outcome: RunOutcome, scriptResult?: unknown, unavailableReason?: string): void {
+	private deliverSettlementOf(view: WorkflowRun, outcome: WorkflowSettlementOutcome, scriptResult?: unknown, unavailableReason?: string): void {
 		const result = scriptResult !== undefined ? scriptResult : view.settlement?.result;
 		const tag = extractScriptOutcomeTag(result);
 		const firstLine = buildNotifyFirstLine(view.spec.workflowName, outcome, result);

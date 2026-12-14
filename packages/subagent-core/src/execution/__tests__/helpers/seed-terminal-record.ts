@@ -27,6 +27,7 @@ import {
   recordEventsPath,
   toRecordEventHeader,
 } from "../../persistence/record-events.ts";
+import { abandonedRoundMarkToDiskMark } from "../../persistence/record-events.ts";
 import type { RecordEventInput } from "../../persistence/record-events.ts";
 import { IDENTITY_CUSTOM_TYPE } from "../../persistence/session-reconstructor.ts";
 
@@ -132,8 +133,9 @@ function buildSeedFrames(input: SeedTerminalRecordInput): RecordEventInput[] {
       stopReason,
       turns: input.idleRound.turns ?? 0,
       totalTokens: input.idleRound.totalTokens ?? 0,
+      // [B5 泛词消歧 A7] 事件帧 mark = 磁盘形状（冻结键 epoch）；内存 mark 写点映射。
       ...(input.idleRound.lastAbandonedRound !== undefined
-        ? { lastAbandonedRound: input.idleRound.lastAbandonedRound }
+        ? { lastAbandonedRound: abandonedRoundMarkToDiskMark(input.idleRound.lastAbandonedRound) }
         : {}),
     };
     return [

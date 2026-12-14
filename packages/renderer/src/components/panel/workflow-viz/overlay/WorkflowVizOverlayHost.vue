@@ -264,7 +264,7 @@ const runModelDisplay = computed<{ label?: string; overridden: boolean } | undef
     stampedModel: authoritative.model,
     modelOverride: authoritative.modelOverride?.model,
     recentEffectiveModel: authoritative.recentEffectiveModel,
-    recordStatus: authoritative.status,
+    rawAgentStatus: authoritative.status,
   })
   // 盖章值是引擎原生 ref 的模型段拼写（runtime 增强只反翻 provider 段），触发器文本与
   // 下拉选中态同源，统一按清单行归一到 pi 行原生 id（canonicalize 对已是 pi 拼写的

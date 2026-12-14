@@ -64,7 +64,7 @@ const logger = getLogger("subagents");
  *  [R4/D6-②] resolved.model 可缺席：undefined = 用户未指定模型（引擎走自身缺省
  *  解析，如 zcode 的 defaultModelSelection）——pi 路径（resolveIdentity 三层解析）
  *  恒有值；引擎路径（resolveIdentityForEngine）在显式 model 缺席且引擎未裁决出
- *  canonical ref 时为 undefined。消费点：ctxModel 透传（RunContext.ctxModel 本就
+ *  canonical ref 时为 undefined。消费点：ctxModel 透传（EngineRunContext.ctxModel 本就
  *  可选）、record.model 盖章（createRegisteredRecord 条件留空）。 */
 export interface ResolvedIdentity {
   agent: string;
@@ -314,7 +314,7 @@ export class RecordAccess {
       ...(opts.modelSource !== undefined ? { modelSource: opts.modelSource } : {}),
       thinkingLevel: identity.resolved.thinkingLevel,
       mode,
-      task: opts.task,
+      taskPrompt: opts.taskPrompt,
       slug: opts.slug,
       startedAt: Date.now(),
       rootSessionId: this.deps.getSessionRootId() ?? undefined,
@@ -323,7 +323,7 @@ export class RecordAccess {
       // [modeless] chatMode 不落 record（「模式」不是 record 状态——万物可续，
       // conversation 派发参数已随波 5 删除）。
       // P4 引擎留痕（D9①）：opts.engine 由引擎适配层写入（PiEngine.run
-      // 从 RunContext 回填；缺省视为 pi，存量调用方零感知）
+      // 从 EngineRunContext 回填；缺省视为 pi，存量调用方零感知）
       engine: opts.engine,
       // [collect 退役] collect 路由选项不在 record 落值（原 sync 成员由
       // executeViaEngine 派发时点登记进协调器，随批机制删除——collect 值从未入 record）。

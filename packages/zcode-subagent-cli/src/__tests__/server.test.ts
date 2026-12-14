@@ -26,7 +26,7 @@ import {
 
 import { EngineProtocolServer } from "../server.ts";
 import { ZCODE_ADAPTER_VERSION } from "../constants.ts";
-import type { AgentCallOpts, EnginePort, EngineRunResult, RunContext } from "../port-types.ts";
+import type { AgentCallOpts, EnginePort, EngineRunResult, EngineRunContext } from "../port-types.ts";
 
 // ── fixture（合成的引擎数据形态；dbPath 等路径只是内存字符串，无 fs 语义）──
 
@@ -105,7 +105,7 @@ function makeEngine(overrides: Partial<EnginePort> = {}): EnginePort {
     id: "zcode",
     capabilities: vi.fn((): EngineCapabilities => ({ ...CAPABILITIES })),
     probe: vi.fn(async (): Promise<ProbeReport> => ({ ...PROBE_REPORT })),
-    run: vi.fn(async (_task: AgentCallOpts, _ctx: RunContext): Promise<EngineRunResult> => {
+    run: vi.fn(async (_task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> => {
       return { handle: { data: { ...HANDLE } }, outcome: { ...FAKE_OUTCOME } };
     }),
     read: vi.fn(async (): Promise<SessionView> => ({ ...SESSION_VIEW })),
@@ -299,11 +299,11 @@ describe("methodHandlers 表驱动路由（逐方法 → EnginePort 成员）", 
 
 // ── run 协议载荷还原 + 事件/反向通道 ──
 
-describe("run：协议载荷 → 本地 AgentCallOpts/RunContext", () => {
+describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
   it("全字段还原：ctx.model 合回 task、ctxModel 解析、streamMode、反向通道、事件 seq 单调、终态拆包", async () => {
-    let captured: { task: AgentCallOpts; ctx: RunContext } | undefined;
+    let captured: { task: AgentCallOpts; ctx: EngineRunContext } | undefined;
     const engine = makeEngine({
-      run: vi.fn(async (task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> => {
+      run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
         captured = { task, ctx };
         ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
         ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
@@ -348,7 +348,7 @@ describe("run：协议载荷 → 本地 AgentCallOpts/RunContext", () => {
     expect(p2).toMatchObject({ runId: "run-1", seq: 2, event: { type: "message_end" } });
 
     // 本地全量 task 还原（ctx.model/cwd 合回；task 其余字段透传——schema 本体在 task，
-    // D1 后 wire 不再有 schemaEnv 通道）+ RunContext 断言
+    // D1 后 wire 不再有 schemaEnv 通道）+ EngineRunContext 断言
     expect(captured?.task).toEqual({
       prompt: "做点什么",
       denyTools: ["bash"],
@@ -367,7 +367,7 @@ describe("run：协议载荷 → 本地 AgentCallOpts/RunContext", () => {
     // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
     expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
 
-    // 终态应答：进程内 {data} 包装拆掉（协议 RunResult.handle = EngineHandleData 本体）
+    // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
     const resp = await sink.waitFor(
       (f) => f.id === 2 && (f.result !== undefined || f.error !== undefined),
       "run response",
@@ -410,16 +410,16 @@ describe("run：协议载荷 → 本地 AgentCallOpts/RunContext", () => {
         `run#${i}`,
       );
       expect(resp.error, `ctxModel=${JSON.stringify(ref)} 不应报错`).toBeUndefined();
-      const ctx = (engine.run as Mock).mock.calls[i]?.[1] as RunContext;
+      const ctx = (engine.run as Mock).mock.calls[i]?.[1] as EngineRunContext;
       expect(ctx.ctxModel, `ctxModel=${JSON.stringify(ref)} 应归一为 undefined`).toBeUndefined();
     }
   });
 
   it("cancel：活跃 run 的 signal 被 abort（reason 透传）；收尾后 cancel 幂等 ok；迟到事件 seq 回落 0", async () => {
-    let capturedCtx: RunContext | undefined;
+    let capturedCtx: EngineRunContext | undefined;
     let release!: (value: EngineRunResult) => void;
     const engine = makeEngine({
-      run: vi.fn((_task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> => {
+      run: vi.fn((_task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
         capturedCtx = ctx;
         return new Promise<EngineRunResult>((resolve) => {
           release = resolve;
@@ -499,7 +499,7 @@ describe("reverseRequest 客户端", () => {
     });
     try {
       const engine = makeEngine({
-        run: vi.fn(async (_task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> => {
+        run: vi.fn(async (_task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
           ctx.stream?.onDelta("流片段");
           return { handle: { data: { ...HANDLE } }, outcome: { ...FAKE_OUTCOME } };
         }),

@@ -163,9 +163,10 @@ export interface SubagentModelDisplayInput { // oe-exempt:20261006:framework:wir
   modelOverride?: string
   /** 最近生效值（详情载荷 recentEffectiveModel——pi session model_change 尾条目）。 */
   recentEffectiveModel?: { provider: string; modelId: string }
-  /** 详情载荷主体执行状态（chat 域 = SubagentRecord.status；workflow 域 = WorkflowAgentCall.status）。
-   *  分支④活进程门控（§6.4/§9 消费域三条件之一）：仅 'running' 时分支④可达。 */
-  recordStatus?: SubagentStatus | WorkflowAgentCall['status']
+  /** 详情载荷主体的引擎原生执行状态（B5 泛词消歧 A9：原 recordStatus——record 词退役 +
+   *  双族 union 语义显名；chat 域 = SubagentStatus，workflow 域 = WorkflowAgentCall.status，
+   *  调用点判别）。分支④活进程门控（§6.4/§9 消费域三条件之一）：仅 'running' 时分支④可达。 */
+  rawAgentStatus?: SubagentStatus | WorkflowAgentCall['status']
 }
 
 /**
@@ -201,12 +202,12 @@ export function resolveSubagentModelDisplay(input: SubagentModelDisplayInput): S
   if (input.display?.overrideIntent !== undefined) {
     return { label: input.display.overrideIntent, overridden: true }
   }
-  // ④ 分叉态重载（回执态整体缺席 + 活进程在场——recordStatus === 'running'）：
+  // ④ 分叉态重载（回执态整体缺席 + 活进程在场——rawAgentStatus === 'running'）：
   //    详情载荷最近生效值承接（不回退覆盖意图值）。门控语义：「重载后显示轮内生效值」
   //    只对正在运行的成员有意义（§6.4/§9 消费域三条件）；已结束成员不吃
   //    recentEffectiveModel（pi 成员该值恒有值——spawn 首条即写 model_change），落到
   //    ②' 覆盖意图或盖章值
-  if (input.recordStatus === 'running' && input.recentEffectiveModel !== undefined) {
+  if (input.rawAgentStatus === 'running' && input.recentEffectiveModel !== undefined) {
     return {
       label: toModelRef(input.recentEffectiveModel.provider, input.recentEffectiveModel.modelId),
       overridden: overrideIntent !== undefined,
@@ -348,7 +349,7 @@ export function useSubagentModelSourceBadge(
       stampedModel: recordValue.model,
       modelOverride: recordValue.modelOverride?.model,
       recentEffectiveModel: recordValue.recentEffectiveModel,
-      recordStatus: recordValue.status,
+      rawAgentStatus: recordValue.status,
     })
   })
   const modelTriggerTitle = computed<string>(() => {

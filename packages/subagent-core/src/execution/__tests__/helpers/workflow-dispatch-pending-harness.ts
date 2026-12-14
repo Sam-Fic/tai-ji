@@ -36,7 +36,7 @@ export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): Sub
     ...createSubagentSession(id, {
       agent: "general-purpose",
       mode: "background",
-      task: "调研 A",
+      taskPrompt: "调研 A",
       slug: "research-a",
       startedAt: 0,
     }),

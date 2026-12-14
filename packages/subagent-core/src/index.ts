@@ -68,7 +68,7 @@ export {
 export type {
   EnginePort,
   EngineRunResult,
-  RunContext,
+  EngineRunContext,
 } from "./execution/engine/port.ts";
 export type {
   AgentEvent,
@@ -80,7 +80,7 @@ export type {
   ReplayedTurn,
   SessionView,
 } from "./execution/engine/types.ts";
-// RunContext 的成员类型（ctxModel / stream）——类型闭包随 EnginePort 必然公开，
+// EngineRunContext 的成员类型（ctxModel / stream）——类型闭包随 EnginePort 必然公开，
 // 显式导出免宿主深路径兜圈；type-only（SubagentStream 是 execution 内部实现，禁 new）。
 export type { ModelInfo } from "./execution/assembly/model-resolver.ts";
 export type { SubagentStream } from "./execution/assembly/stream-sink.ts";

@@ -761,7 +761,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 
   it("[modeless 波1·升级删除] running record 收 message → 直接投递（无 chatMode 置位）", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
-    const rec = makeExecRecord({ id: "bg-1", status: "running" });
+    const rec = makeExecRecord({ id: "bg-1", executionPhase: "running" });
     await messageHandler(
       makeService({ getRecordForAction: vi.fn(() => rec), deliverChatMessage }),
       { subagentId: "bg-1", text: "hi" },
@@ -771,7 +771,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 
   it("[modeless 波1] message 资格引擎轴拒绝：unsupported 引擎（engineSupportsConversation=false）→ 硬拒 + fork/重派指引", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
-    const zcodeRec = makeExecRecord({ id: "bg-z", status: "running", engine: "zcode" });
+    const zcodeRec = makeExecRecord({ id: "bg-z", executionPhase: "running", engine: "zcode" });
     const err = await errOf(() =>
       messageHandler(
         makeService({
@@ -792,7 +792,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
     const corrupt = makeExecRecord({
       id: "bg-corrupt",
-      status: "running",
+      executionPhase: "running",
       engine: undefined,
       engineHandle: {
         sessionRef: { sessionId: "sess-corrupt", dbPath: "db.sqlite" },
@@ -1686,14 +1686,14 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
     // 重生回边：closed → running，终态语义位清除
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(record.closedReason).toBeUndefined();
     expect(record.endedAt).toBeUndefined();
     // [modeless 波1] chatMode 水合丢弃（旧持久化残留键不进内存 record）
     //（undefined）→ 重建 false（升级置位归 Continuation revive 格 + gate，不在重建层）
     // 身份/续聊字段从磁盘候选回填
     expect(record.sessionFile).toBe(sessionFile);
-    expect(record.round).toBe(2);
+    expect(record.roundIndex).toBe(2);
     expect(record.model).toBe("test/model-a");
     expect(record.hadWorktree).toBe(false);
     // register + [v8.5 D] 重生后立刻上报 transition entry（live ≡ reload）
@@ -1733,7 +1733,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     // 三件套全量（markResurrected wasClosed=true）：
     //   ① 内存翻回 running（acquire marker 先行 + resurrectClosed 内存翻回）
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     //   ② 磁盘终态位不再需要清理（③ 后终态由事件流折叠决定，重开由 record-reopened 表达）
     //   ③ .alive 写权声明 acquire 到当前进程
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
@@ -1744,7 +1744,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledWith(record);
     // 现状登记：resurrectColdRecord 的重建回填域不含 stopReason（候选的回合结束停因展示位
     // 不跨重启水合）——重建水合缺口归 U5/U6 重建侧批次，本批不扩 readopt 行为。
-    expect(record.round).toBe(1);
+    expect(record.roundIndex).toBe(1);
   });
 
   it("负向对照：重生被检查拒绝（worktree 绑定丢失）→ 终态 sidecar 不被误删", () => {
@@ -1769,7 +1769,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(vi.mocked(deps.collectRecords)).not.toHaveBeenCalled();
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
   });
@@ -1781,7 +1781,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(vi.mocked(deps.collectRecords)).not.toHaveBeenCalled();
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
   });
@@ -1792,7 +1792,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -1802,7 +1802,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -1899,7 +1899,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid });
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
@@ -1917,7 +1917,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile, closedReason: _reason })] });
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(record.closedReason).toBeUndefined();
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
@@ -1927,7 +1927,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile })] });
 
     const record = coldLookupForAction(deps, "sa-cold-1", false)!;
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -2009,7 +2009,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     // 「接管即声明」：running 接管形态无终态位可删，但 acquire 照做——A 崩溃（marker
     // pid 死）→ B 接管刷新 pid=B → C 再触达被拦（S8⑤ 验收锚点的磁盘侧前置）。
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
@@ -2326,14 +2326,14 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     // sessionFile 从磁盘重建结果回填
     expect(record.sessionFile).toBe(file);
     // round 从 found 回填：light 磁盘重建无 round（内存态字段，跨重启不恢复）→ undefined
-    expect(record.round).toBeUndefined();
+    expect(record.roundIndex).toBeUndefined();
     // 身份字段从磁盘 identity entry 回填
     expect(record.agent).toBe("general-purpose");
-    expect(record.task).toBe("restart recovery task");
+    expect(record.taskPrompt).toBe("restart recovery task");
     expect(record.slug).toBe("restart-test");
     expect(record.rootSessionId).toBe("root-session");
     expect(record.parentRecordId).toBeUndefined();
-    expect(record.status).toBe("running");
+    expect(record.executionPhase).toBe("running");
     // register 生效：进内存，二次调用走内存命中（同一引用）
     expect(store.getMutable("sa-restart-1")).toBe(record);
     expect(service.chatActions.getRecordForAction("sa-restart-1")).toBe(record);
@@ -2365,7 +2365,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
 
     const record = service.chatActions.getRecordForAction("sa-fin");
-    expect(record.status).toBe("running"); // 接管翻边
+    expect(record.executionPhase).toBe("running"); // 接管翻边
     expect(record.sessionFile).toBe(file);
     expect(store.getMutable("sa-fin")).toBe(record); // 重建注册
   });
@@ -2631,8 +2631,8 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     const file = writeResumeSessionJsonl(sessionsDir, { id: "sa-u4-reopen", rootSessionId: "root-session-cur" });
     const record = service.chatActions.getRecordForAction("sa-u4-reopen");
     // 模拟既往回合状态（binding 快照域有值——摘要来源）
-    record.status = "idle";
-    record.round = 1;
+    record.executionPhase = "idle";
+    record.roundIndex = 1;
     record.result = "round one conclusion";
     record.turnCount = 7;
     record.totalTokens = 500;
@@ -2648,9 +2648,9 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
 
     // 世代推进：round 归零 + epoch+1 + stopReason=reopened（markReopened 原语副作用）
-    expect(record.status).toBe("running");
-    expect(record.round).toBe(0);
-    expect(record.epoch).toBe(1);
+    expect(record.executionPhase).toBe("running");
+    expect(record.roundIndex).toBe(0);
+    expect(record.reopenGeneration).toBe(1);
     // [U6/D4 回合开始清点族扩字段] reopened 展示位随清点族退役——markReopened 写入的
     // stopReason='reopened' 被 revive 格同步清（重开信息由摘要 prompt 体感承载）。
     expect(record.stopReason).toBeUndefined();

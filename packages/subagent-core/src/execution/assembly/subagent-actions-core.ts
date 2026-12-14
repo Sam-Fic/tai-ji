@@ -396,7 +396,7 @@ export async function startHandler(
   if (slug.length > SLUG_MAX_LENGTH) throw new Error(`slug must be ≤${SLUG_MAX_LENGTH} chars (got ${slug.length}). Shorten to a kebab-case label, e.g. "fix-login", "extract-urls".`);
 
   const handle = await service.execute({
-    task,
+    taskPrompt: task,
     slug,
     agent: input.agent,
     model: input.model,
@@ -702,7 +702,7 @@ export async function forkFromHandler(
   // slug 派生：源 slug + -resumed 后缀（截断到上限）。仅展示标签，不需唯一。
   const baseSlug = (source.slug || source.agent || "resumed").slice(0, SLUG_MAX_LENGTH - "-resumed".length);
   const handle = await service.execute({
-    task,
+    taskPrompt: task,
     slug: `${baseSlug}-resumed`,
     forkFromSessionFile: source.sessionFile,
   });

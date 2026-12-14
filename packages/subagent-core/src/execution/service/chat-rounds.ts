@@ -326,7 +326,7 @@ export class ChatRounds {
       }
       try {
         // 协议 run + [H2 Gate B 修复] live reducer 喂入 + [U6b / B-routing] 运行中句柄
-        // 回填：闭包装配（observedEvent / backfillRoundHandle）与 RunContext 条件
+        // 回填：闭包装配（observedEvent / backfillRoundHandle）与 EngineRunContext 条件
         // spread [metrics-gate cyclo 偿还 / 行为保持] 原样提取至 runChatRoundViaEngine
         //（判据 / 载荷 / 闭包时序逐字节等价——详细锚点注释随迁该方法）。
         const { outcome } = await this.runChatRoundViaEngine(
@@ -764,8 +764,8 @@ export class ChatRounds {
     }
     const opts: ExecuteOptions =
       spec !== undefined
-        ? { ...spec.opts, task: input.task, worktree: record.worktreeHandle }
-        : { task: input.task, slug: record.slug, worktree: record.worktreeHandle };
+        ? { ...spec.opts, taskPrompt: input.task, worktree: record.worktreeHandle }
+        : { taskPrompt: input.task, slug: record.slug, worktree: record.worktreeHandle };
     this.kickOffChatRound(record, opts, identity, input.signal, PRIORITY_BACKGROUND, input.resume, {
       onSettled: input.handlers.onSettled,
       onRejected: input.handlers.onRejected,

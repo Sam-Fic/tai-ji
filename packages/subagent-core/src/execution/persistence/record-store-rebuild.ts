@@ -31,6 +31,7 @@ import type {
   SubagentRecordRegisteredEntryData,
   SubagentRecordSettledEntryData,
 } from "./record-entry.ts";
+import { abandonedRoundMarkFromDiskMark } from "./record-events.ts";
 import type { RecordBoundEvent, RecordEventFoldState, RecordModelOverrideEvent } from "./record-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 // [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
@@ -944,7 +945,7 @@ export function terminalManifestRecord(record: SubagentSession): SubagentManifes
     createdAt: record.startedAt,
     completedAt: record.endedAt ?? Date.now(),
     sessionFile: record.sessionFile,
-    task: record.task,
+    task: record.taskPrompt,
     slug: record.slug,
     model: record.model,
     engine: record.engine,
@@ -1087,7 +1088,7 @@ export function recordToSubagent(r: SubagentSession): SubagentRecordView {
   return {
     id: r.id,
     agent: r.agent,
-    status: r.status,
+    status: r.executionPhase,
     closedReason: r.closedReason,
     // [U2 additive] 展示维度随本派生视图进读侧与 bound/settle manifest 物化；持久化路径
     // 已换源 = v2 条目构造器直取字段 + 事件流 fold 重建（v1 全量快照 entry 已停写，
@@ -1104,14 +1105,14 @@ export function recordToSubagent(r: SubagentSession): SubagentRecordView {
     totalTokens: r.totalTokens,
     model: r.model,
     thinkingLevel: r.thinkingLevel,
-    task: r.task,
+    task: r.taskPrompt,
     currentActivity: getCurrentActivity(r),
     eventLog: getEventLog(r),
     displayItems: getDisplayItems(r),
     result: r.result,
     error: r.error,
     sessionFile: r.sessionFile,
-    round: r.round,
+    round: r.roundIndex,
     // [modeless 波1] chatMode 派生视图随字段消亡删除（renderer isDone 判据改走
     // idle+result 形态，GUI 链波 4 处理）：
     // 完成态 one-shot 永远显示 waiting。单测 schema 断言曾因内存对象保留 undefined
@@ -1241,11 +1242,12 @@ export function hydrateReviveBaseline(record: SubagentSession, fold: RecordEvent
   const stats = baselineStatisticsFromFold(fold);
   if (stats.turns !== undefined) record.turnCount = Math.max(record.turnCount, stats.turns);
   if (stats.totalTokens !== undefined) record.totalTokens = Math.max(record.totalTokens, stats.totalTokens);
-  if (stats.round !== undefined) record.round = Math.max(record.round ?? 0, stats.round);
-  if (fold.epoch !== undefined) record.epoch = Math.max(record.epoch ?? 0, fold.epoch);
+  if (stats.round !== undefined) record.roundIndex = Math.max(record.roundIndex ?? 0, stats.round);
+  if (fold.epoch !== undefined) record.reopenGeneration = Math.max(record.reopenGeneration ?? 0, fold.epoch);
   const abandoned = fold.roundIdle?.lastAbandonedRound;
   if (record.lastAbandonedRound == null && abandoned != null) {
-    record.lastAbandonedRound = abandoned;
+    // [B5 泛词消歧 A7] fold 磁盘形状（冻结键 epoch）→ 内存 mark（reopenGeneration）。
+    record.lastAbandonedRound = abandonedRoundMarkFromDiskMark(abandoned);
   }
   const reopenedRef = fold.reopened?.transcriptRef;
   if (record.transcriptRef === undefined && reopenedRef !== undefined) {

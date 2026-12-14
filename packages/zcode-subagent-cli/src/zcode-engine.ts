@@ -59,7 +59,7 @@ import type {
   ProbeReport,
   SessionView,
 } from "@zhushanwen/subagent-engine-sdk";
-import type { AgentCallOpts, EngineHandle, EnginePort, EngineRunResult, RunContext } from "./port-types.ts";
+import type { AgentCallOpts, EngineHandle, EnginePort, EngineRunResult, EngineRunContext } from "./port-types.ts";
 import {
   ZCODE_ADAPTER_VERSION,
   ZCODE_APPSERVER_ERR_BUSY_SESSION,
@@ -249,7 +249,7 @@ export class ZcodeEngine implements EnginePort {
   }
 
   /** D1 主语义：唯一通道 = app-server 常驻连接（spawn 降级链已删除）。 */
-  async run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
+  async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     // [D3-④] fork/maxTurns 的能力拒绝已上提到宿主调用前预检
     //（common/capability-gate，capabilities.maxTurns 扩位承载）——引擎内不再做
     // shape 检查（拦截逻辑单点化，重演双轨根因的形态被删除）。
@@ -266,7 +266,7 @@ export class ZcodeEngine implements EnginePort {
    * onHandleReady 在 create 应答后（§3.4 不变量 3；原 onPoolResolved prepare 期
    * 声明已随 [池抽象降级 2026-09-13] poolKey 协议范围退役删除）。
    */
-  private async runViaAppServer(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
+  private async runViaAppServer(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     const startedAt = Date.now();
     // pre-aborted 短路：取消先于启动——不创建会话、不触发连接惰性启动（防误杀共享
     // 进程殃及在途任务）
@@ -310,7 +310,7 @@ export class ZcodeEngine implements EnginePort {
   }
 
   /** pre-aborted 短路收尾：合成中止 outcome + 'shared' 锚定 handle。 */
-  private abortedAppServerRun(task: AgentCallOpts, ctx: RunContext, startedAt: number): EngineRunResult {
+  private abortedAppServerRun(task: AgentCallOpts, ctx: EngineRunContext, startedAt: number): EngineRunResult {
     const outcome = this.finalizeOutcome(
       task,
       ctx,
@@ -340,7 +340,7 @@ export class ZcodeEngine implements EnginePort {
    */
   private async runAppServerAttemptsWithRetry(
     task: AgentCallOpts,
-    ctx: RunContext,
+    ctx: EngineRunContext,
     modelRef: string | undefined,
     cwd: string,
     basePrompt: string,
@@ -409,7 +409,7 @@ export class ZcodeEngine implements EnginePort {
    */
   private async attemptAppServerTurn(
     task: AgentCallOpts,
-    ctx: RunContext,
+    ctx: EngineRunContext,
     modelRef: string | undefined,
     cwd: string,
     prompt: string,
@@ -499,7 +499,7 @@ export class ZcodeEngine implements EnginePort {
    */
   private async classifyAppServerTurnFailure(
     err: unknown,
-    ctx: RunContext,
+    ctx: EngineRunContext,
     args: {
       rt: AppServerRuntime;
       turn: Promise<unknown>;
@@ -708,7 +708,7 @@ export class ZcodeEngine implements EnginePort {
   /** 终态合成（extension-conventions 函数 80 行上限，从 run 提取）：aborted / run-failed / parsed 三分支。 */
   private finalizeOutcome(
     task: AgentCallOpts,
-    ctx: RunContext,
+    ctx: EngineRunContext,
     final: AttemptResult,
     usageAcc: { input: number; output: number; cacheRead: number; cacheWrite: number; has: boolean },
     startedAt: number,
@@ -957,7 +957,7 @@ export class ZcodeEngine implements EnginePort {
    * （reasoning 唯一生效通道，见 buildAppServerCreateParams 头注）：有值域时
    * off/minimal 归一最小档、非命中档取非最小档末值；无值域时维持恒等透传。
    */
-  private warnThoughtLevelUncommon(task: AgentCallOpts, ctx: RunContext): void {
+  private warnThoughtLevelUncommon(task: AgentCallOpts, ctx: EngineRunContext): void {
     const thoughtLevel = task.thinkingLevel?.trim();
     if (thoughtLevel === undefined || thoughtLevel === "") return;
     if (COMMON_THOUGHT_LEVELS.includes(thoughtLevel)) return;
@@ -978,7 +978,7 @@ export class ZcodeEngine implements EnginePort {
    * R4 条件携带移除——warn 可达即缺席态（显式 task.model 在 requested 非空早退处
    * 返回），无第三形态。
    */
-  private warnIgnoredCtxModel(task: AgentCallOpts, ctx: RunContext): void {
+  private warnIgnoredCtxModel(task: AgentCallOpts, ctx: EngineRunContext): void {
     if (ctx.ctxModel === undefined) return;
     const requested = task.model?.trim();
     if (requested !== undefined && requested !== "") return;
@@ -999,7 +999,7 @@ export class ZcodeEngine implements EnginePort {
    * 裸跑，而是返回锚失效声明段：让模型知情「延续但无历史」，基于最新消息独立
    * 续推，而非在缺上下文时臆测连续性。用户消息照常执行，不炸轮。
    */
-  private async buildResumeHistoryPrefix(ctx: RunContext): Promise<string | undefined> {
+  private async buildResumeHistoryPrefix(ctx: EngineRunContext): Promise<string | undefined> {
     const anchor = zcodeResumeAnchorOf(ctx, this.deps.engineDataDir());
     if (anchor === undefined) return undefined;
     const rt = this.ensureAppServerRuntime();
@@ -1049,7 +1049,7 @@ export class ZcodeEngine implements EnginePort {
  * 无前缀路径（与读通道失败的降级语义同族，不炸轮）。
  */
 function zcodeResumeAnchorOf(
-  ctx: RunContext,
+  ctx: EngineRunContext,
   engineDataDir: string,
 ): { sessionId: string; dbPath: string } | undefined {
   const ref = ctx.resume?.resume?.sessionRef;
@@ -1178,7 +1178,7 @@ function syntheticAppServerOutput(exitCode: number | null): AttemptOutput {
 }
 
 /** appserver 路径的 aborted 三态（abortMessage 描述 D3 链形态）。 */
-function abortedAppServerAttempt(ctx: RunContext): AttemptResult {
+function abortedAppServerAttempt(ctx: EngineRunContext): AttemptResult {
   void ctx;
   return {
     kind: "aborted",

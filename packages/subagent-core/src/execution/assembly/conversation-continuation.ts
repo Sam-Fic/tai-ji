@@ -282,7 +282,7 @@ export class ConversationContinuation {
    * 透传至 host.dispatchChatRound——保 schema/maxTurns 等首回合声明。
    */
   startFirstRound(opts: import("./types.ts").ExecuteOptions): void {
-    this.dispatchRoundGuarded([opts.task], true, { opts });
+    this.dispatchRoundGuarded([opts.taskPrompt], true, { opts });
   }
 
   // ── D4 状态迁移表：message 行 ────────────────────────────────────
@@ -311,7 +311,7 @@ export class ConversationContinuation {
     const record = this.record;
     // [u-arch merge] reactivateRecord 挂点随 dev 线意图机制清除移除——寻回语义由
     // reviveOrThrow 构造性承接（万物可续：close 收尾写入 journal 记录 record 的续聊照常可达）。
-    if (record.status !== "running") {
+    if (record.executionPhase !== "running") {
       this.reviveOrThrow();
     }
     if (this.activeRunId !== undefined) {
@@ -381,7 +381,7 @@ export class ConversationContinuation {
     if (!this.host.engineSupportsConversation(record)) return false;
     const pending = this.queue?.pendingEntries() ?? [];
     if (pending.length === 0) return false;
-    if (record.status !== "running") {
+    if (record.executionPhase !== "running") {
       this.reviveOrThrow(); // idle → revive 翻边（与 onMessage 同一准入原语）
     }
     this.dispatchRoundGuarded(pending.map((e) => e.text), false);
@@ -435,7 +435,7 @@ export class ConversationContinuation {
     // record 的已消费承诺也要兑现，close 回执 pending:N 才不虚报）：已消费 → 兑现，
     // 未消费/无法裁决 → 降级留守（下一回合边界 / 启动重放补投）。
     this.queue?.settleVerdict(piAnchorSessionFile(this.record));
-    if (this.record.status !== "running") {
+    if (this.record.executionPhase !== "running") {
       return;
     }
     if (outcome.error !== undefined) {
@@ -457,7 +457,7 @@ export class ConversationContinuation {
     // [subagent-message-steer] 落定边沿 steer 消费裁决（prepare 期失败同样可能已
     // 发生 steer 等待窗——裁决同 onRunSettled 口径）。
     this.queue?.settleVerdict(piAnchorSessionFile(this.record));
-    if (this.record.status !== "running") return;
+    if (this.record.executionPhase !== "running") return;
     voidRoundFinalChain(this.settleRoundFailed(toErrorMessage(err)), "settleRoundFailed (onRoundRejected)");
   }
 
@@ -496,7 +496,7 @@ export class ConversationContinuation {
     firstRoundSpec?: { opts: import("./types.ts").ExecuteOptions },
   ): void {
     const record = this.record;
-    if (record.status !== "running") return;
+    if (record.executionPhase !== "running") return;
     if (this.activeRunId !== undefined) return; // 双保险（正常路径 onMessage 已分流）
     let freshSession = false;
     let summaryPrefix = this.pendingReopenSummary;
@@ -561,7 +561,7 @@ export class ConversationContinuation {
       // 信号已在 host 侧留痕。残余双写窗由 S4 实测与红线③登记承接。
       void err;
     }
-    if (record.status !== "running") {
+    if (record.executionPhase !== "running") {
       // 兜底窗内 close/cancel 抢先收尾 → 本回合作废（终态检查同构语义）。
       this.clearActiveRound();
       return;
@@ -585,7 +585,7 @@ export class ConversationContinuation {
     // 静默翻回 running：内存态与磁盘已落的 stopReason / `.state` 落定分叉。
     // 此处同步复查（本行到 startRound 之间无 await，同 tick 内不可被抢占，
     // 由结构本身保证）；处置与 :460 的终态门逐字同形。
-    if (record.status !== "running") {
+    if (record.executionPhase !== "running") {
       this.clearActiveRound();
       return;
     }
@@ -680,9 +680,9 @@ export class ConversationContinuation {
   private reopenSummaryFor(record: SubagentSession): string {
     return buildReopenSummaryPrompt({
       id: record.id,
-      task: record.task,
+      task: record.taskPrompt,
       agent: record.agent,
-      round: record.round ?? 0,
+      round: record.roundIndex ?? 0,
       ...(record.totalTokens !== undefined ? { totalTokens: record.totalTokens } : {}),
       ...(record.turnCount !== undefined ? { turns: record.turnCount } : {}),
       ...(record.result !== undefined ? { lastResult: record.result } : {}),
@@ -837,7 +837,7 @@ export class ConversationContinuation {
         : {}),
       startedAt: record.startedAt,
       endedAt: Date.now(),
-      round: record.round,
+      round: record.roundIndex,
       ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     };
     this.host.notifyRecord(notify);
@@ -883,9 +883,9 @@ export class ConversationContinuation {
       // 摘要快照先于 markReopened（后者 round 归零——摘要须反映重开前的历史回合数）。
       const summary = buildReopenSummaryPrompt({
         id: record.id,
-        task: record.task,
+        task: record.taskPrompt,
         agent: record.agent,
-        round: record.round ?? 0,
+        round: record.roundIndex ?? 0,
         ...(record.totalTokens !== undefined ? { totalTokens: record.totalTokens } : {}),
         ...(record.turnCount !== undefined ? { turns: record.turnCount } : {}),
         ...(record.result !== undefined ? { lastResult: record.result } : {}),

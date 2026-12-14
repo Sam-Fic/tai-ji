@@ -68,7 +68,7 @@ function makeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
     agent: "worker",
     model: "m",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "test",
     startedAt: 1000,
     rootSessionId: "sess-current",
@@ -180,7 +180,7 @@ describe("SubagentRecordStore", () => {
   describe("archive 立即移除", () => {
     it("archive 后 record 立即从内存移除（不再 linger）", () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      const r = makeRecord({ id: "sync-1", mode: "background", status: "idle" });
+      const r = makeRecord({ id: "sync-1", mode: "background", executionPhase: "idle" });
       store.register(r);
       expect(store.getMutable("sync-1")).toBeDefined();
       store.archive(r);
@@ -189,7 +189,7 @@ describe("SubagentRecordStore", () => {
 
     it("background record 同样立即移除（不再 FIFO）", () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      const r = makeRecord({ id: "bg-1", mode: "background", status: "idle" });
+      const r = makeRecord({ id: "bg-1", mode: "background", executionPhase: "idle" });
       store.register(r);
       store.archive(r);
       expect(store.getMutable("bg-1")).toBeUndefined();
@@ -260,7 +260,7 @@ describe("SubagentRecordStore", () => {
         id: "dup-1", agent: "worker", mode: "background", task: "from disk", startedAt: 5000,
       });
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "dup-1", mode: "background", status: "running", startedAt: 5000 }));
+      store.register(makeRecord({ id: "dup-1", mode: "background", executionPhase: "running", startedAt: 5000 }));
       const found = store.collectRecords(100).find((r) => r.id === "dup-1");
       expect(found?.status).toBe("running"); // 内存 running 覆盖磁盘 idle（SP-2）
     });
@@ -340,12 +340,12 @@ describe("SubagentRecordStore", () => {
       const store = new SubagentRecordStore(() => tmpDir);
       // 被测对象 = compareRecords 的状态优先级：两条内存记录即可表达（磁盘终态投影
       // 已由事件流承载，与本用例的比较逻辑无关——不再借 sidecar fixture 造形态）。
-      const running = makeRecord({ id: "run-1", mode: "background", startedAt: 3000, status: "running" });
+      const running = makeRecord({ id: "run-1", mode: "background", startedAt: 3000, executionPhase: "running" });
       const closed = makeRecord({
         id: "done-1",
         mode: "background",
         startedAt: 5000,
-        status: "idle",
+        executionPhase: "idle",
         stopReason: "completed",
         closedReason: "gc",
       });
@@ -375,7 +375,7 @@ describe("SubagentRecordStore", () => {
   describe("running 态 record（旧 idle 折入，等待续聊）", () => {
     it("getMutable 能查到 running record（不筛 status，running record 留内存不 archive）", () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      const r = makeRecord({ id: "idle-1", status: "running" });
+      const r = makeRecord({ id: "idle-1", executionPhase: "running" });
       store.register(r);
       // running record 不 archive → getMutable 仍可查（续聊定位依赖此）
       expect(store.getMutable("idle-1")).toBe(r);
@@ -383,14 +383,14 @@ describe("SubagentRecordStore", () => {
 
     it("running record 经 collectRecords(statusFilter=all) 可见", () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "idle-2", status: "running" }));
+      store.register(makeRecord({ id: "idle-2", executionPhase: "running" }));
       const ids = store.collectRecords(100, "all").map((r) => r.id);
       expect(ids).toContain("idle-2");
     });
 
     it("running record 经 collectRecords(statusFilter=running) 可见（v4 B-1：旧 idle 折入 running）", () => {
       const store = new SubagentRecordStore(() => tmpDir);
-      store.register(makeRecord({ id: "idle-3", status: "running" }));
+      store.register(makeRecord({ id: "idle-3", executionPhase: "running" }));
       const ids = store.collectRecords(100, "running").map((r) => r.id);
       expect(ids).toContain("idle-3");
     });
@@ -1186,7 +1186,7 @@ describe("SubagentRecordStore", () => {
 
     it("reportSessionTransition：[W1/D2 停写写点] 零 entry 追加（过程面改走事件文件通道）", () => {
       const { store, appended } = makeStoreWithPi();
-      const r = makeRecord({ round: 1 });
+      const r = makeRecord({ roundIndex: 1 });
       store.reportSessionTransition(r);
 
       // v1 快照 entry（turns/engineHandle 过程投影）停写——可观测面移交事件文件
@@ -1321,7 +1321,7 @@ function v2MakeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
     agent: "worker",
     model: "m",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "v2-journal",
     startedAt: 1000,
     rootSessionId: "sess-v2",
@@ -1591,9 +1591,9 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const rec = v2MakeRecord({ id: "sa-v2-arch" });
     store.register(rec);
     // completeLegacyClosed 桥接形态：冻结终局字段（含 endedAt）。
-    rec.status = "idle";
+    rec.executionPhase = "idle";
     rec.stopReason = "completed";
-    rec.outcome = "completed";
+    rec.settlementOutcome = "completed";
     rec.endedAt = 12345;
     rec.result = "done text";
     rec.turnCount = 2;

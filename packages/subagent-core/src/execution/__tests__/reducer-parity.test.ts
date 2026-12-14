@@ -51,7 +51,7 @@ function makeCore(): SubagentSession {
     agent: "reviewer",
     mode: "background",
     slug: "parity",
-    task: "parity check",
+    taskPrompt: "parity check",
     startedAt: 1000,
   });
 }
@@ -215,7 +215,7 @@ function makeRebuildRecord(turns: Turn[]) {
   const record = createSubagentSession("sa-d5", {
     agent: "worker",
     mode: "background",
-    task: "multi round result",
+    taskPrompt: "multi round result",
     slug: "worker",
     startedAt: 1_780_000_000_000,
   });

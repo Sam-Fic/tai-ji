@@ -404,7 +404,7 @@ describe('mapReasonToStatus（reason→status 落盘契约权威单点，D10）'
     expect(mapReasonToStatus('gc')).toBe('unknown')
   })
 
-  it('workflow2 终局注销族逐项映射（engine 恒发 workflow:<RunOutcome>，不得落 unknown）', () => {
+  it('workflow2 终局注销族逐项映射（engine 恒发 workflow:<WorkflowSettlementOutcome>，不得落 unknown）', () => {
     // 四个值缺一即静默落 unknown：已完成的工作流在托盘/pending 侧被读成「不可判读」。
     expect(mapReasonToStatus('workflow:done')).toBe('completed')
     // partially_succeeded = 跑到自身终局且有部分交付 → completed（失败细节由终局

@@ -8,13 +8,13 @@
 //   ① SettlementReason 结清枚举封闭五值（completed/failed/cancelled/lost/no_result，
 //      §3.3.6）+ 解析缺省 unknown 的 fail-visible 类型面（词表外 reason 不落五值）
 //      + 与 extension-protocol SETTLEMENT_REASONS 的跨包对拍（词表漂移防线）；
-//   ② RunOutcome 四值（含 partially_succeeded 成员交付结算派生档，§3.3.8）+ 双包
+//   ② WorkflowSettlementOutcome 四值（含 partially_succeeded 成员交付结算派生档，§3.3.8）+ 双包
 //      对账的 core 侧成员集合（runtime workflow-outcome-vocab-parity 断言的 core
 //      输入面）。
 //
 // [cleanup-legacy] DoneReason 三词表对拍段与 RunDoneReason 镜像锚随 DoneReason
 // 权威词表退役（agent-call-types）删除；time_limited 成员（run 级超时终局）随
-// 墙钟判死机制全仓退役（ADR-0190）从 RunOutcome / RunErrorCode / RunDoneReason
+// 墙钟判死机制全仓退役（ADR-0190）从 WorkflowSettlementOutcome / RunErrorCode / RunDoneReason
 // 三处一并收窄——历史帧解析按 ADR-0141 旧格式一刀切口径处置（legacy_format_
 // unsupported），不再为已无写入方的成员保留解析词表。
 //
@@ -64,7 +64,7 @@ describe("SettlementReason 结清枚举（§3.3.6 封闭五值）", () => {
   });
 });
 
-describe("RunOutcome 枚举完整性（§3.3.8 成员交付派生档）", () => {
+describe("WorkflowSettlementOutcome 枚举完整性（§3.3.8 成员交付派生档）", () => {
   it("四值：done/failed/cancelled + partially_succeeded（成员交付结算派生的独立档）", () => {
     expect([...ALL_RUN_OUTCOMES]).toEqual([
       "done",

@@ -102,12 +102,12 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
     const h = makeService();
     try {
       const sessionFile = path.join(h.agentDir, "oneshot-session.jsonl");
-      const handle = await h.service.execute({ task: "lease probe", slug: "lease" });
+      const handle = await h.service.execute({ taskPrompt: "lease probe", slug: "lease" });
       await vi.waitFor(() => expect(h.fake.runs.length).toBe(1), { interval: 1 });
       h.fake.runs[0]!.settle({ content: "done text", sessionFile });
 
       const record = h.store.getMutable(handle.subagentId);
-      await vi.waitFor(() => expect(record?.status).toBe("idle"), { interval: 1 });
+      await vi.waitFor(() => expect(record?.executionPhase).toBe("idle"), { interval: 1 });
       // SP-5：成功回合落 idle 可续聊（settleRound 簿记；[two-state-convergence
       // U4/D3] 翻边后 idle 即 resumable）
       expect(record?.closedReason).toBeUndefined();
@@ -133,7 +133,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",
-        task: "t",
+        taskPrompt: "t",
         slug: "engine-death",
         startedAt: 1000,
         rootSessionId: "root-session",
@@ -151,10 +151,10 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
       }));
 
       await vi.waitFor(() => {
-        expect(record.status).toBe("idle");
+        expect(record.executionPhase).toBe("idle");
         expect(record.lastError).toContain("engine process exited");
       }, { interval: 1 });
-      expect(record.round).toBe(1);
+      expect(record.roundIndex).toBe(1);
     } finally {
       h.service.dispose();
       clearEngines();
@@ -166,7 +166,7 @@ describe("spawn 侧写权声明挂钩（D3a v8 时机①——U2b/C3）", () => 
     const h = makeService();
     try {
       const sessionFile = path.join(h.agentDir, "wf-session.jsonl");
-      const execP = h.service.executeAndAwait({ task: "wf lease", slug: "wf" });
+      const execP = h.service.executeAndAwait({ taskPrompt: "wf lease", slug: "wf" });
       await vi.waitFor(() => expect(h.fake.runs.length).toBe(1), { interval: 1 });
       h.fake.runs[0]!.settle({ content: "wf done", sessionFile });
       const result = await execP;
@@ -198,13 +198,13 @@ describe("settleOneShotRound SP-5 成功分支 → store.settleRound 接线（U2
         agent: "general-purpose",
         model: "prov/model-1",
         mode: "background",
-        task: "t",
+        taskPrompt: "t",
         slug: "sp5",
         startedAt: 1000,
         rootSessionId: "root-session",
         controller: new AbortController(),
       });
-      record.round = 1;
+      record.roundIndex = 1;
       record.sessionFile = sessionFile;
       h.store.register(record);
       // 在途回合的写权声明（模拟本回合回填点已 acquire 的形态）
@@ -218,9 +218,9 @@ describe("settleOneShotRound SP-5 成功分支 → store.settleRound 接线（U2
 
       // 簿记①-⑥：翻边 idle（[two-state-convergence U4/D3]）+ result 写入 + round+1
       // + closedReason 清除
-      expect(record.status).toBe("idle");
+      expect(record.executionPhase).toBe("idle");
       expect(record.closedReason).toBeUndefined();
-      expect(record.round).toBe(2);
+      expect(record.roundIndex).toBe(2);
       expect(record.result).toBe("round done");
       // 簿记⑦：`.alive` 保留（旧 settleRoundToIdle 删点随收敛移除——B5/D3a）
       expect(fs.existsSync(`${sessionFile}.alive`)).toBe(true);

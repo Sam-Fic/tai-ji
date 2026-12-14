@@ -56,7 +56,7 @@ function makeRecord(over: Partial<SubagentSession> = {}): SubagentSession {
     agent: "worker",
     model: "m",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "origin-test",
     startedAt: 1000,
     rootSessionId: "sess-origin",
@@ -120,7 +120,7 @@ describe("record origin/parentRunId 持久化链（H2 W1）", () => {
     });
 
     // 终态条目（真实 archive 写点）补齐条目对——身份域只在注册条目，重建链按对读回。
-    store.archive({ ...rec, status: "idle", stopReason: "completed", endedAt: 2000, turnCount: 2, totalTokens: 30, result: "ok" });
+    store.archive({ ...rec, executionPhase: "idle", stopReason: "completed", endedAt: 2000, turnCount: 2, totalTokens: 30, result: "ok" });
     expect(captured).toHaveLength(2);
     expect(captured[1]).toMatchObject({
       v: 2,
@@ -242,9 +242,9 @@ describe("collectRecords includeWorkflow 查询面（H2 W1）", () => {
 
   it("statusFilter=running 与 includeWorkflow 组合：workflow running 同样被缺省滤除", () => {
     const store = makeStore();
-    store.register(makeRecord({ id: "tool-run", status: "running" }));
+    store.register(makeRecord({ id: "tool-run", executionPhase: "running" }));
     store.register(
-      makeRecord({ id: "wf-run", status: "running", origin: "workflow", parentRunId: "run-C" }),
+      makeRecord({ id: "wf-run", executionPhase: "running", origin: "workflow", parentRunId: "run-C" }),
     );
 
     const running = store.collectRecords(50, "running", "sess-origin");
@@ -378,7 +378,7 @@ describe("治理面负向规格（D1⑥：恢复链对 workflow origin 全量可
 
     store.archive({
       ...rec,
-      status: "idle",
+      executionPhase: "idle",
       stopReason: "completed",
       endedAt: 2000,
       turnCount: 2,

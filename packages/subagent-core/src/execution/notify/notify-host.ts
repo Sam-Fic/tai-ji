@@ -261,7 +261,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     // 收尾 idle 放行（失败回合 settle 同形态——[U5] 万物可续，失败通知可达）；在跑回合
     // （running）静默。载荷派生视图分支不受影响：回合结束收尾 idle 统一走 running 载荷
     //（[modeless 波1·SP-5]）。拦截集不变：running 仍静默。
-    if (!legacyClosed && record.status !== "idle") {
+    if (!legacyClosed && record.executionPhase !== "idle") {
       return undefined;
     }
     // legacyClosed → BgNotifyRecord.closed（旧终态遗留文案族）；回合结束收尾
@@ -294,10 +294,10 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       endedAt: notifyStatus === "running" ? (snap.endedAt ?? Date.now()) : snap.endedAt,
       patchFile: record.patchFile,
       // round 透传给 notifier 的 dedup key（对话模式按回合去重，G1 决策 9）。
-      round: record.round,
+      round: record.roundIndex,
       // [U5 / §3.2.3] 世代透传（notifyId 的 epoch 防撞段——reopen 后 round 归零不与
       // 历史回合撞键）。
-      epoch: record.epoch,
+      epoch: record.reopenGeneration,
       // SP-1: closedReason 透传给 notifier（L2 原因，供通知文案按需展示）。
       closedReason: record.closedReason,
       // [subagent-observability §3.3.7①] 回合落定事实透传（回合应答文案五分支判定输入
@@ -352,7 +352,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
       notify.round = undefined;
       notify.status = "closed";
       if (emptyBody) notify.result = "";
-      if (record.round != null) notify.totalRounds = record.round;
+      if (record.roundIndex != null) notify.totalRounds = record.roundIndex;
       notifier.notify(notify);
     },
 

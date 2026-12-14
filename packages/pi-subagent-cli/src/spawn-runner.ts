@@ -113,7 +113,7 @@ export interface SpawnRunCallbacks {
   onDelta?: (delta: string) => void;
 }
 
-/** runSpawnOnce 的入参（协议 RunParams 的引擎侧还原形态）。 */
+/** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
   /** record 锚（= run.params.runId）。 */
   recordId: string;

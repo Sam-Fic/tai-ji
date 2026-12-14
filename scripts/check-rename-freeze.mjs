@@ -283,7 +283,12 @@ const FROZEN_ITEMS = [
     anchors: [
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*closedReason\?:/m },
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*batchFinalized\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*round\?:/m },
+      // DRIFT（B5 批登记）：round 读容忍锚由 record-model.ts 内存字段声明迁至 binding
+      // 载荷磁盘键声明——B5 A5 把内存字段改名 roundIndex（reopenGeneration 同批），
+      // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
+      // 磁盘键位）+ idle/settled 帧的 round 值域（record-events）。锚点更新不改变
+      // 「名字不得变」语义，冻结对象自始至终是磁盘键。
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*round\?:/m },
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*patchFile\?:/m },
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*worktreeHandle\?:/m },
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", contains: "已删除字段] chatMode" },

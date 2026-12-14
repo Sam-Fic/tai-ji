@@ -4,7 +4,7 @@
  * 六边形分层最内圈：纯 TS 零 IO 零重依赖。本文件是 9 类事件词表与聚合根的唯一
  * 声明处（design.md「领域模型核心摘要」/ api.md「9 类领域事件契约」的代码单源）。
  *
- * 终局词表 RunOutcome 与 packages/extension-protocol/src/contracts/workflow-result.ts
+ * 终局词表 WorkflowSettlementOutcome 与 packages/extension-protocol/src/contracts/workflow-result.ts
  * WorkflowResultProducerSchema 的 outcome 枚举同词（done / partially_succeeded /
  * failed / cancelled）——delivery-port.ts:682 强校验，写 succeeded 即
  * CompatContractViolation，禁止第二套词表。
@@ -12,7 +12,7 @@
 
 /** 终局词表（与 WorkflowResultContract 同词，零词表翻译）。 */
 export const RUN_OUTCOMES = ["done", "partially_succeeded", "failed", "cancelled"] as const;
-export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+export type WorkflowSettlementOutcome = (typeof RUN_OUTCOMES)[number];
 
 /** 持久生命周期三态（WORKFLOW_RUN_MACHINE 状态词表持久子集；init 是首帧前的瞬态）。 */
 export const LIFECYCLE_STATES = ["running", "interrupted", "terminal"] as const;
@@ -96,7 +96,7 @@ export type PhaseOccurrence = {
 }
 
 /** run.created 载荷（首帧冻结的运行规格）。 */
-export type RunSpec = {
+export type WorkflowRunSpec = {
 	runId: string;
 	rootSessionId: string;
 	workflowName: string;
@@ -161,7 +161,7 @@ export type WorkflowEventType =
 /** 9 类事件判别联合（api.md「9 类领域事件契约」的代码单源）。 */
 export type WorkflowRunEvent = WorkflowEventBase &
 	(
-		| ({ type: "run.created" } & RunSpec)
+		| ({ type: "run.created" } & WorkflowRunSpec)
 		| { type: "phase.entered"; occurrenceIndex: number; phase: string }
 		| {
 				type: "step.started";
@@ -205,7 +205,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 		| { type: "run.resumed"; host: string; replayCount: number; model?: string }
 		| {
 				type: "run.settled";
-				outcome: RunOutcome;
+				outcome: WorkflowSettlementOutcome;
 				result?: unknown;
 				spillRef?: string;
 				error?: string;
@@ -215,8 +215,8 @@ export type WorkflowRunEvent = WorkflowEventBase &
 	);
 
 /** run.settled 终局附加信息的折叠形态。 */
-export type RunSettlement = {
-	outcome: RunOutcome;
+export type WorkflowRunSettlement = {
+	outcome: WorkflowSettlementOutcome;
 	settledAt: number;
 	result?: unknown;
 	spillRef?: string;
@@ -226,10 +226,10 @@ export type RunSettlement = {
 
 /** 聚合根 WorkflowRun（唯一承载运行规格、生命周期、结果与轨迹）。 */
 export type WorkflowRun = {
-	spec: RunSpec;
+	spec: WorkflowRunSpec;
 	lifecycle: LifecycleState;
-	outcome?: RunOutcome;
-	settlement?: RunSettlement;
+	outcome?: WorkflowSettlementOutcome;
+	settlement?: WorkflowRunSettlement;
 	interruptCause?: InterruptCause;
 	interruptReason?: string;
 	/** 后写覆盖前写的整 run 模型覆盖（running / interrupted 态均可写）。 */

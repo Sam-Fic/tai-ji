@@ -39,9 +39,41 @@ import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
-import type { SubagentEpoch, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
+import type { SubagentEpoch, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason, TranscriptRef } from "../domain/record-types.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
-import type { SubagentAbandonedRoundMark, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundMark } from "../domain/record-types.ts";
+
+// ── 放弃回合标记的磁盘形状（B5 泛词消歧 A7 单源）──────────────────
+
+/**
+ * 放弃回合标记的磁盘形状（.events 帧内 lastAbandonedRound 键的值 + .record-binding
+ * 载荷同款）：冻结键 `epoch` 字节不变（B0-06 绑定 sidecar 身份锚）。内存源
+ * {@link SubagentAbandonedRoundMark}（reopenGeneration）与本形状的写读映射单源 =
+ * {@link abandonedRoundMarkToDiskMark} / {@link abandonedRoundMarkFromDiskMark}——
+ * 事件帧与 binding 载荷两个磁盘介质共用，禁散写。
+ */
+export interface SubagentAbandonedRoundDiskMark {
+  epoch: number;
+  round: number;
+}
+
+/** 内存 mark → 磁盘形状（写点映射；null/undefined 透传保留「无标记」三态）。 */
+export function abandonedRoundMarkToDiskMark(
+  mark: SubagentAbandonedRoundMark | null | undefined,
+): SubagentAbandonedRoundDiskMark | null | undefined {
+  if (mark === undefined) return undefined;
+  if (mark === null) return null;
+  return { epoch: mark.reopenGeneration, round: mark.round };
+}
+
+/** 磁盘形状 → 内存 mark（读点映射；null/undefined 透传）。 */
+export function abandonedRoundMarkFromDiskMark(
+  mark: SubagentAbandonedRoundDiskMark | null | undefined,
+): SubagentAbandonedRoundMark | null | undefined {
+  if (mark === undefined) return undefined;
+  if (mark === null) return null;
+  return { reopenGeneration: mark.epoch, round: mark.round };
+}
 
 const eventLogger = getLogger("record-event-journal");
 
@@ -324,8 +356,11 @@ export interface RecordExecutionIdleEvent extends RecordEventEnvelope { // oe-ex
   /**
    * 回合被弃置的标记（与 .record-binding 的 lastAbandonedRound 同源；undefined = 无此
    * 记录，null = 显式清空）。回合结束是它的天然写点。
+   * [B5 泛词消歧 A7] 磁盘形状 = {@link SubagentAbandonedRoundDiskMark}（冻结键 `epoch`
+   * 字节不变）；内存源（SubagentAbandonedRoundMark.reopenGeneration）经
+   * {@link abandonedRoundMarkToDiskMark} 写点映射，读写两侧零磁盘变更。
    */
-  lastAbandonedRound?: SubagentAbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
   /** 回合结束时点的累计回合数快照（统计终值以 record-settled 为准，本值是过程快照）。 */
   turns: number;
   /** 回合结束时点的累计 token 快照（同上）。 */

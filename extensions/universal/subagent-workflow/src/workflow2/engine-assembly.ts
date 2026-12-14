@@ -6,7 +6,7 @@
  * pending-notifications 协议（events.emit + 终局 appendEntry 权威直落），通知走
  * delivery-port（notifyId 幂等键 wf-done:<runId>，rejected 单次重提后移交对账）。
  *
- * 本文件是适配器层：领域词表（RunOutcome / StepOutcomeEnvelope）不翻译，直接透传。
+ * 本文件是适配器层：领域词表（WorkflowSettlementOutcome / StepOutcomeEnvelope）不翻译，直接透传。
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

@@ -43,7 +43,7 @@ import {
 import { PI_ADAPTER_VERSION, PI_ENGINE_ID } from "./constants.ts";
 import { setModelOnActiveChild, steerActiveChild } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
-import type { AgentCallOpts, EngineHandle, EnginePort, EngineCtxModel, RunContext } from "./port-types.ts";
+import type { AgentCallOpts, EngineHandle, EnginePort, EngineCtxModel, EngineRunContext } from "./port-types.ts";
 import type { PiInvocation } from "./pi-invocation.ts";
 import { getPiInvocation } from "./pi-invocation.ts";
 import {
@@ -163,13 +163,13 @@ export class PiEngine implements EnginePort {
     return report;
   }
 
-  /** run 的引擎侧实现：协议 RunParams → spawn-runner 单次执行（chat 回合 = run 派发
+  /** run 的引擎侧实现：协议 EngineRunParams → spawn-runner 单次执行（chat 回合 = run 派发
    * 形态，[H1 U3] 不再经 ChatSessionRegistry——见 buildRunParams）。
    *
    * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经
    * ctx.onHandleReady（→ host/handleReady）；子进程 pid/状态经镜像回调上报。
    * 抛错语义（core PiEngine.run ①）：prepare 期失败 reject，不产生 handle。 */
-  async run(task: AgentCallOpts, ctx: RunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
+  async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
     // dataRoot 前置 fail-fast（缺失即 engine_not_found，prepare 期 reject 不产生
     // handle）。dataDir 本身不参与 sessionDir 推导——session 目录唯一源 = 宿主注入
     // ctx.sessionDir（Option C）。
@@ -293,7 +293,7 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
   );
 }
 
-/** run 的 spawn 入参还原（协议 RunParams → SpawnRunParams；首回合与续聊回合
+/** run 的 spawn 入参还原（协议 EngineRunParams → SpawnRunParams；首回合与续聊回合
  * 共用同一派发形态——[H1 U3/U6] chat-run 统一 + resume 键为唯一会话形态键，设计 §3.3 D6/D7）：
  *   - record 锚：续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
  *     首回合 = runId；
@@ -301,7 +301,7 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
  *     spawn-args `--session` 续写原文件（首回合无锚点 = 新建）。 */
 function buildRunParams(
   task: AgentCallOpts,
-  ctx: RunContext,
+  ctx: EngineRunContext,
   cwd: string,
 ): SpawnRunParams {
   const resumeParams = ctx.resume;
@@ -338,7 +338,7 @@ function missingSessionDirError(): EngineSdkError {
 
 /** resume 锚点提取：ctx.resume.resume.sessionRef.sessionFile → spawn-args `--session`
  * 续写原文件（首回合无锚点 = 新建）。string 之外的类型经 refString guard 丢弃。 */
-function resolveResumeSessionFile(resumeParams: RunContext["resume"]): string | undefined {
+function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): string | undefined {
   return resumeParams === undefined
     ? undefined
     : refString(resumeParams.resume?.sessionRef ?? {}, "sessionFile");
@@ -349,7 +349,7 @@ function resolveResumeSessionFile(resumeParams: RunContext["resume"]): string | 
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
-  ctx: RunContext,
+  ctx: EngineRunContext,
   hasResume: boolean,
 ): Pick<SpawnRunParams, "recordId" | "agentName" | "model"> {
   return {
@@ -362,7 +362,7 @@ function buildRunIdentityParams(
 }
 
 /** 可选透传 flags：协议 task/ctx 的条件字段逐项展开（undefined 不挂键）。 */
-function buildRunOptionalFlags(task: AgentCallOpts, ctx: RunContext): Partial<SpawnRunParams> {
+function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Partial<SpawnRunParams> {
   return {
     ...(task.thinkingLevel !== undefined ? { thinkingLevel: task.thinkingLevel } : {}),
     // [D1 schema 传输归位] schema 本体经 wire task.schema 单字段透传（env 字符串
@@ -400,7 +400,7 @@ function buildRunResumeFlags(resumeFile: string | undefined): Partial<SpawnRunPa
 
 /** 一次性 run 的回调装配（事件/句柄/镜像回调 + stream/askUser 接线）。 */
 function buildRunCallbacks(
-  ctx: RunContext,
+  ctx: EngineRunContext,
   askUserHandler: ((req: UiRequest) => Promise<UiResponse>) | undefined,
 ): SpawnRunCallbacks {
   return {

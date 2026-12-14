@@ -483,13 +483,13 @@ export class SubagentRecordStore {
    */
   private verifyStatusProjectionAtJournalWrite(record: SubagentSession): void {
     const fold = this.eventStreamFace?.foldOf(record.id);
-    if (fold === undefined || fold.status === record.status) return;
+    if (fold === undefined || fold.status === record.executionPhase) return;
     logger.error(
       "[subagents] record status projection mismatch at journal write point — status cache drifted from the event stream",
       {
         detail: {
           id: record.id,
-          status: record.status,
+          status: record.executionPhase,
           foldedStatus: fold.status,
           lastEvent: fold.lastEvent?.type,
           recovery: "update record.status and the lifecycle frame at the same write point",
@@ -1106,7 +1106,7 @@ export class SubagentRecordStore {
   abortRunningControllers(): number {
     let n = 0;
     for (const r of this.records.values()) {
-      if (r.status === "running" && r.controller) {
+      if (r.executionPhase === "running" && r.controller) {
         r.controller.abort();
         n++;
       }
@@ -1117,14 +1117,14 @@ export class SubagentRecordStore {
   /** 列出所有 running record 的只读快照（widget 计数、诊断用）。 */
   listRunning(): RecordSnapshot[] {
     return [...this.records.values()]
-      .filter((r) => r.status === "running")
+      .filter((r) => r.executionPhase === "running")
       .map((r) => toSnapshot(r));
   }
 
   /** 列出全部 running record 的可变引用（disposeAllRecords 级联关闭等编排消费；只读快照走 listRunning）。 */
   listRunningMutable(): SubagentSession[] {
     return [...this.records.values()]
-      .filter((r) => r.status === "running");
+      .filter((r) => r.executionPhase === "running");
   }
 
   /**

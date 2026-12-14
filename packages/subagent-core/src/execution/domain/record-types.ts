@@ -103,9 +103,9 @@ export const CLOSED_REASONS: readonly SubagentClosedReason[] = [
  * 终态三态对外语义（U3 C-outcome 一等披露）。
  *
  * [W2 D5 词表单源 → D2 实施期裁决]（workflow-run-resume-revision）：原
- * `Exclude<RunOutcome, "interrupted">` 派生别名取消——interrupted 已移出
- * RunOutcome，Exclude 失去意义。本域（execution/subagent-record）词表改为独立
- * 实体字面量、与 RunOutcome 解耦：设计 D2 只裁决了 run 域词表改名
+ * `Exclude<WorkflowSettlementOutcome, "interrupted">` 派生别名取消——interrupted 已移出
+ * WorkflowSettlementOutcome，Exclude 失去意义。本域（execution/subagent-record）词表改为独立
+ * 实体字面量、与 WorkflowSettlementOutcome 解耦：设计 D2 只裁决了 run 域词表改名
  * （completed→done）与 call 级（run 域 agent-settled 帧）随改传导，未裁决
  * execution/subagent-record 域（Out of scope 射程外——本域 outcome 语义是 record
  * 终局形态，与 run 域 status/outcome 同词原则无涉），本域写入值保持不变。消费方
@@ -235,13 +235,15 @@ export type SubagentEpoch = number;
 
 /**
  * 放弃回合标记（§3.2.7 通知 gate ②判据，单槽）：abort（用户 cancel / 编排性关闭
- * 打断）时置为在途回合 {epoch, round}；reopen（epoch+1）后残留标记自然失效（跨
+ * 打断）时置为在途回合 {reopenGeneration, round}；reopen（世代 +1）后残留标记自然失效（跨
  * epoch 丢弃是去重语义的正确执行）。迟到回注判定**显式两步**（比较基准 =
- * record 当前 epoch，非标记槽 epoch）：①回注 epoch ≠ record 当前 epoch → 丢弃；
- * ②同 epoch 且回注回合 ≤ 标记回合 → 丢弃；否则放行。
+ * record 当前世代 {@link SubagentEpoch}，非标记槽世代）：①回注世代 ≠ record 当前世代 → 丢弃；
+ * ②同世代且回注回合 ≤ 标记回合 → 丢弃；否则放行。
+ * [B5 泛词消歧] 世代字段内存名 reopenGeneration（与 {@link SubagentSession.reopenGeneration}
+ * 同词）；binding 载荷冻结键 `epoch` 写点映射。
  */
 export interface SubagentAbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
-  readonly epoch: SubagentEpoch;
+  readonly reopenGeneration: SubagentEpoch;
   readonly round: number;
 }
 
