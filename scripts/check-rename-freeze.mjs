@@ -215,10 +215,13 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-13b",
-    name: "engine wire 字段 RunParams.runId / RunParams.task / CancelParams.runId / ReadParams.handle",
+    name: "engine wire 字段 RunParams.runId / RunParams.task / CancelParams.runId / ReadParams.handle / RunResumeParams.recordId+resume",
     // 锚点取字段形态而非接口声明行——冻结对象是 wire 字段名，接口名（TS identifier）
     // 不在冻结范围；字段锚点同时避免本脚本源码出现 interface 声明形态被 oe-assert
     // single-impl 初筛误拦（新增 .mjs 内的字符串字面量被当新增接口声明计数）。
+    // [F2 补登记] B4 双键登记漏了 resume 帧：RunResumeParams 外层 recordId 与内层
+    // ResumeAnchor.sessionRef 定位键（pi = recordId）同属冻结帧——宿主构造点
+    // resumeAnchorOf 曾把 sessionRef 键改 subagentId（无消费点，断链），已回退。
     why: "engine-protocol v1 已发布；外部引擎按字段名取数",
     migration: "engine-protocol 升位（v2）+ 双名兼容期",
     anchors: [
@@ -226,6 +229,8 @@ const FROZEN_ITEMS = [
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "runId: string;" },
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "reason: string;" },
       { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "handle: EngineHandleData;" },
+      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "recordId: string;" },
+      { file: "packages/subagent-engine-sdk/src/protocol/methods.ts", contains: "resume?: RunResumeParams;" },
     ],
   },
   {

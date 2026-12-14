@@ -279,6 +279,57 @@ describe("session_start 对账（reconcileGroups + rebuildGroupMembers）", () =
     expect(deliveries).toHaveLength(0);
   });
 
+  it("账本只有 outbox+ack（collect 收取路径）→ 对账不重投不写文件（攻击轮 MF-2）", () => {
+    // collect_results 收取路径：通知不落账（不进 push 管线），账本 = 受理日志 + 收取终局。
+    // covered 必须从 ack 回指 outbox 载荷补齐——缺席会让每次 session_start 对账重投
+    // 并先写孤儿序号文件（port 侧判重只吞通知不回收文件）。
+    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", epoch: 0, round: 1 }]));
+    const outboxEntry = {
+      customType: "delivery-port-outbox",
+      data: { v: 2, id: notifyId, payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId: "g1", delivery: 1, members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] } } },
+    };
+    const withAck = makeTracker([
+      outboxEntry,
+      { customType: "delivery-port-ack", data: { v: 2, id: notifyId, outcome: "collected" } },
+    ]);
+    withAck.tracker.reconcileGroups(
+      new Map([[
+        "g1",
+        [{ id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
+      ]]),
+    );
+    expect(withAck.deliveries).toHaveLength(0); // covered 补齐 → 不重投（文件写在 deliver 内，不投即不写）
+
+    // 对照：同账本去 ack（受理后崩溃于收取前）→ 仍 due 重投（covered 只由 collected ack 补）。
+    const withoutAck = makeTracker([{ ...outboxEntry, data: { ...outboxEntry.data } }]);
+    withoutAck.tracker.reconcileGroups(
+      new Map([[
+        "g1",
+        [{ id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
+      ]]),
+    );
+    expect(withoutAck.deliveries).toHaveLength(1);
+    expect(withoutAck.deliveries[0].delivery).toBe(1); // 同键重放复用账本序号，不跳号
+
+    // 不计数：ack covered sa-a 后新增未覆盖成员 → 新指纹交付序号 = outbox 唯一交付数 +1，
+    // ack 不进序号事实（错计则这里跳到 3）。
+    const growWithAck = makeTracker([
+      outboxEntry,
+      { customType: "delivery-port-ack", data: { v: 2, id: notifyId, outcome: "collected" } },
+    ]);
+    growWithAck.tracker.reconcileGroups(
+      new Map([[
+        "g1",
+        [
+          { id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
+          { id: "sa-b", epoch: 0, round: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
+        ],
+      ]]),
+    );
+    expect(growWithAck.deliveries).toHaveLength(1);
+    expect(growWithAck.deliveries[0].delivery).toBe(2);
+  });
+
   it("rebuildGroupMembers：带 groupId 帧按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
     const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");

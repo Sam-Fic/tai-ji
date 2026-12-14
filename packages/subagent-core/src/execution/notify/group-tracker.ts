@@ -76,11 +76,17 @@ export interface GroupLedgerView { // oe-exempt:20261214:framework:账本视图�
  * 解析主 session entries → 组账本视图（同步、宽容读侧：坏条目跳过——与
  * notify-reconcile collectDeliveredNotifyGenerations 同款容错纪律）。
  *
- * 只认两类条目，同一次交付的两个介质形态（同幂等键归并，攻击轮 A1）：
+ * 只认三类条目，同一次交付的两个介质形态（同幂等键归并，攻击轮 A1）：
  *   - subagent-group-notify 已落账通知（权威账本）：covered 事实 + 序号事实；
  *   - delivery-port-outbox 受理日志（崩溃窗：受理已落投递日志、通知条目未落账）：
  *     只补序号事实（交付序号不回退，防同键重放覆盖旧路径）+ 不进 covered（outbox
- *     事实由幂等键判重兜底——covered 缺席会让同指纹重判 due → 同键重放路径）。
+ *     事实由幂等键判重兜底——covered 缺席会让同指纹重判 due → 同键重放路径）；
+ *   - delivery-port-ack outcome=collected（collect_results 收取终局，攻击轮 MF-2）：
+ *     收取路径的通知不落账（不进 push 管线），covered 从 ack 匹配的 outbox 载荷补齐——
+ *     缺席会让每次 session_start 对账把已收取交付重判 due → 重投 + 孤儿序号文件。
+ *     covered 补记不计数（序号事实由 outbox 承载，收取无新序号）；outcome 缺席
+ *     （push 内核终局，权威 covered 已由 notify 条目承载）与 "discarded"（forget
+ *     丢弃，交付未发生，对账应重投）不补 covered。
  *
  * 归并规则：notifyId → delivery 序号，先见先记（outbox 恒先于其 notify 条目落盘）。
  * covered 键 = coveredKeysOfMemberFact（plain + 宿主中断/重开族终局维度，与
@@ -98,6 +104,8 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
     }
     if (!ids.has(notifyId)) ids.set(notifyId, delivery);
   };
+  /** outbox 条目 id → 组身份 + 成员事实（ack collected 回指 outbox 的匹配源）。 */
+  const groupMembersByOutboxId = new Map<string, { groupId: string; members: unknown }>();
   const recordCovered = (groupId: string, members: unknown): void => {
     if (!Array.isArray(members)) return;
     const set = coveredByGroup.get(groupId) ?? new Set<string>();
@@ -142,7 +150,26 @@ export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
       const detailFields = details as Record<string, unknown>;
       const groupId = detailFields.groupId;
       if (typeof groupId !== "string" || groupId === "") continue;
-      recordDelivery(groupId, dataFields.id as string, detailFields.delivery);
+      const outboxId = dataFields.id;
+      if (typeof outboxId !== "string" || outboxId === "") continue;
+      recordDelivery(groupId, outboxId, detailFields.delivery);
+      // ack 回指源（append-only 序：outbox 恒先于其 ack 落盘，ack 读到时必已登记）。
+      groupMembersByOutboxId.set(outboxId, { groupId, members: detailFields.members });
+      continue;
+    }
+    if (entry.customType === "delivery-port-ack") {
+      // [MF-2] collect 收取终局 → covered 补齐（不计数）。customType 按值锚定（同
+      // notify-reconcile 口径：本文件不 import port 包，词表漂移 = 退化为漏收，
+      // 保守方向——对账重投由 port 幂等判重吞通知，不炸语义）。
+      const data = entry.data;
+      if (data === null || typeof data !== "object") continue;
+      const dataFields = data as Record<string, unknown>;
+      if (dataFields.outcome !== "collected") continue;
+      const ackId = dataFields.id;
+      if (typeof ackId !== "string" || ackId === "") continue;
+      const outbox = groupMembersByOutboxId.get(ackId);
+      if (outbox === undefined) continue; // 非组交付 / 畸形序（outbox 缺席）→ 不猜
+      recordCovered(outbox.groupId, outbox.members);
     }
   }
   return {

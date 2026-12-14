@@ -115,7 +115,10 @@ export function buildReopenSummaryPrompt(input: {
  *     引擎侧消费 = session/resume 读历史 + session/create 新 session 注入（P-1
  *     选型，原地 resume 续写被 -32031 卡死不可用），新 sessionRef 经
  *     onHandleReady 回传；
- *   - pi（缺省）：subagentId + sessionFile 续写原文件。
+ *   - pi（缺省）：recordId + sessionFile 续写原文件。[F2 wire 键定夺] sessionRef
+ *     是引擎 wire 载荷（remote-engine 直传 run.params.resume，B0-13b 冻结帧），键名
+ *     须与 SDK RunResumeParams/EngineHandleData 定位形态（pi = recordId）一致——
+ *     pi-subagent-cli / zcode-shim 对 sessionRef.subagentId 零消费，改名即断链。
  * [池抽象降级 2026-09-13] 原 poolKey 字段已随 ResumeAnchor 协议范围退役删除——
  * 两引擎恒 'shared'，锚点补全 handle 无需池定位。
  */
@@ -128,7 +131,7 @@ export function resumeAnchorOf(record: SubagentSession): ResumeAnchor {
   }
   return {
     sessionRef: {
-      subagentId: record.id,
+      recordId: record.id,
       ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     },
   };
