@@ -26,7 +26,7 @@ const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
 // ── 扫描域收集 ────────────────────────────────────────────────
 
 const EXCLUDED_DIR_NAMES = new Set([
-  "node_modules", "dist", "test-results", "__tests__", "__fixtures__", "mocks",
+  "node_modules", "dist", "dist.bundle", "test-results", "__tests__", "__fixtures__", "mocks",
   ".git", "coverage", "docs", "probes", "bench", "resources", "skills",
 ]);
 const EXCLUDED_DIR_PARTS = ["scripts/probes", ".agents", "apps/electron/resources"];
@@ -154,27 +154,18 @@ assertNoLiteral("B13-04 skill-discovery 消费", [
 ]);
 
 // ══════════════════════════════════════════════════════════════
-// 4. parseWorkflowDag 与 R-A..R-G 方言硬闸（消费面删除）
-//    [规格冲突消解] runtime（B13 扫描域外的本枝禁触面）的旧 record 读侧 readDag
-//    经 barrel 消费 core parseWorkflowDag——解析器文件族本体与 barrel 导出保留
-//    （唯一消费者 = runtime 兼容读，随旧 record 保留期清空消亡）；本断言锁
-//    「方言硬闸的独立消费面」零残留（lintScript / script-generate / extension
-//    工具 / script-lint 门禁链——这些才是 B13 删除面的语义本体）。
+// 4. parseWorkflowDag 与 R-A..R-G 方言硬闸（E28 整族拆除：全仓零字面）
+//    [E28 收口] runtime 旧读臂已切 legacy_format_unsupported——解析器文件族本体
+//    （5 文件）与 barrel 兼容导出（含「规格冲突消解」注释段）已拆除，方言硬闸
+//    消费面与解析器本体一并全仓零字面（无豁免集——runtime 读侧不再消费该族）。
 // ══════════════════════════════════════════════════════════════
+assertNoFile("B13-05 方言解析器文件族", "packages/subagent-core/src/shared/workflow-dag-parser.ts");
+assertNoFile("B13-05 方言解析器文件族", "packages/subagent-core/src/shared/workflow-dag-parser-scope.ts");
+assertNoFile("B13-05 方言解析器文件族", "packages/subagent-core/src/shared/script-analysis.ts");
+assertNoFile("B13-05 方言解析器文件族", "packages/subagent-core/src/shared/script-analysis-ast.ts");
+assertNoFile("B13-05 方言解析器文件族", "packages/subagent-core/src/shared/script-analysis-rule-checks.ts");
+assertNoFile("B13-05 workflow-record-entry 读侧分类族", "packages/subagent-core/src/orchestration/workflow-record-entry.ts");
 {
-  // 扫描域豁免：core 解析器文件本体 + runtime（禁触面）——只扫其余生产代码
-  const parserExempt = new Set([
-    join(repoRoot, "packages/subagent-core/src/shared/workflow-dag-parser.ts"),
-    join(repoRoot, "packages/subagent-core/src/shared/workflow-dag-parser-scope.ts"),
-    join(repoRoot, "packages/subagent-core/src/shared/script-analysis.ts"),
-    join(repoRoot, "packages/subagent-core/src/shared/script-analysis-ast.ts"),
-    join(repoRoot, "packages/subagent-core/src/shared/script-analysis-rule-checks.ts"),
-    join(repoRoot, "packages/subagent-core/src/index.ts"),
-  ]);
-  const runtimeFiles = scanFiles.filter((p) => p.includes(`${join(repoRoot, "packages/runtime")}`));
-  const dialectScanFiles = scanFiles.filter(
-    (p) => !parserExempt.has(p) && !runtimeFiles.includes(p),
-  );
   const dialectPatterns = [
     String.raw`from\s+"[^"]*workflow-dag-parser`,
     String.raw`\bparseWorkflowDag\(`,
@@ -183,7 +174,7 @@ assertNoLiteral("B13-04 skill-discovery 消费", [
     String.raw`\blintScript\(`,
     String.raw`generateWorkflowScript`,
   ].map((p) => new RegExp(p));
-  for (const file of dialectScanFiles) {
+  for (const file of scanFiles) {
     let src2;
     try { src2 = readFileSync(file, "utf8"); } catch { continue; }
     const lines = src2.split("\n");
@@ -245,8 +236,13 @@ assertNoLiteral("B13-10 WorkflowAbortedError", [
 ]);
 
 // ══════════════════════════════════════════════════════════════
-// 7. $BUDGET / Budget / budget-update（run 级预算链）
+// 7. $BUDGET / Budget / budget-update / assertEntryTokenBudget（run 级预算链）
+//    [F21/B14 词表收口] assertEntryTokenBudget 入口断言已随预算词表退役删除
+//    （entry-guards 只余 assertSlugWithinLimit）。
 // ══════════════════════════════════════════════════════════════
+assertNoLiteral("B13-11 assertEntryTokenBudget 入口断言", [
+  String.raw`\bassertEntryTokenBudget\b`,
+]);
 assertNoLiteral("B13-11 $BUDGET 注入", [
   String.raw`\$BUDGET`,
 ]);
@@ -318,6 +314,23 @@ if (!existsSync(fsDefFile) || !readFileSync(fsDefFile, "utf8").includes("formatS
 // workflow2 保留面（替换面在场即「删除面彻底」的结构性证据）
 assertFilePresent("B13-P8", "packages/subagent-core/src/workflow2/engine/engine.ts");
 assertFilePresent("B13-P9", "extensions/universal/subagent-workflow/src/workflow2/tools.ts");
+
+// [E28 收口] runtime 旧读臂 legacy_format_unsupported 在场断言（裁决 2=A 结构化
+// 拒读的真实落点——session-records 路由层 + shared 协议闭集双锚）
+{
+  const routingSrc = readFileSync(join(repoRoot, "packages/runtime/src/services/session/session-records.ts"), "utf8");
+  if (!routingSrc.includes("legacy_format_unsupported")) {
+    violations.push("B13-P10 runtime 旧格式路由缺 legacy_format_unsupported（session-records.ts）");
+  } else {
+    notes.push("B13-P10: runtime 旧格式路由 legacy_format_unsupported 在场 ✓ session-records.ts");
+  }
+  const protocolSrc = readFileSync(join(repoRoot, "packages/shared/src/protocol.ts"), "utf8");
+  if (!protocolSrc.includes("'legacy_format_unsupported'")) {
+    violations.push("B13-P10 shared 协议闭集缺 legacy_format_unsupported（protocol.ts）");
+  } else {
+    notes.push("B13-P10: shared 协议闭集 legacy_format_unsupported 在场 ✓ protocol.ts");
+  }
+}
 
 // ══════════════════════════════════════════════════════════════
 // 汇总

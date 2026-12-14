@@ -186,8 +186,8 @@ export function closeWorkflowVizOverlayForSession(sessionId: string): void {
 
 /**
  * DAG 拉取执行体。错误二分归一（overlay/types.ts WorkflowVizDagLoadError）：
- * 结构化领域回执 code 透传（parse_failed/no_script_source/record_not_found/path_rejected）；
- * RPC 通道错误（reject）归一为 'channel'。在途丢弃：settle 时活跃组合已切走/关闭 → 丢弃
+ * 结构化领域回执 code 透传（legacy_format_unsupported/no_script_source/record_not_found/
+ * path_rejected）；RPC 通道错误（reject）归一为 'channel'。在途丢弃：settle 时活跃组合已切走/关闭 → 丢弃
  * 写入（对齐 workflowStore D11①；本模块关闭不清骨架态，重开同 run 会被 open 的重置覆盖）。
  */
 async function loadDag(sessionId: string, runId: string): Promise<void> {

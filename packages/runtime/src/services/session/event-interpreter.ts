@@ -41,8 +41,9 @@
 import type { ServerMessage, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
 import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
-// subagent-record / workflow-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费）
-import { SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
+// subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
+// workflow-record 词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + journal 收敛边沿）
+import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
 // [M5] smart-context 落盘信号词表与解析（extension-protocol 单源；写侧扩展 / 读侧 runtime 同值依赖）
@@ -1305,9 +1306,9 @@ export class EventInterpreter {
       this.opts.onRecordEntriesInvalidated?.(this.sessionId, SUBAGENT_RECORD_CUSTOM_TYPE)
     }
     if (WORKFLOW_TOOL_NAMES.has(toolName)) {
-      this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
       // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= journal
       // 可能有新帧的事实边沿——核对一次事件源（同 handleWorkflowResult 收敛语义）。
+      // （workflow-record 条目失效信号已随 E28 读臂拆除退役——workflow2 不写主会话条目。）
       try {
         this.opts.onWorkflowJournalReconcile?.(this.sessionId)
       } catch (err) {
@@ -1458,7 +1459,6 @@ export class EventInterpreter {
   private handleWorkflowResult(msg: ServerMessage): void {
     const payload = msg.payload as { customType?: string } | undefined
     if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
-    this.opts.onRecordEntriesInvalidated?.(this.sessionId, WORKFLOW_RECORD_CUSTOM_TYPE)
     // [B11① 尾帧收敛边沿] 终局通知到达 = journal 已有终局帧的确定性事实——核对一次
     // 事件源（推送尾帧丢失时由此收敛，不等下一轮查询）。
     try {

@@ -1728,9 +1728,9 @@ describe('SessionMessageHandler session.getWorkflowRunEvents', () => {
 describe('SessionMessageHandler session.getWorkflowDag', () => {
   it('成功与结构化错误臂（四码闭集形态）都经 reply 正常返回', async () => {
     const dagReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, dag: { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] } }
-    const parseFailedReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, code: 'parse_failed', message: 'unsupported syntax' }
+    const legacyReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, code: 'legacy_format_unsupported', message: 'legacy run (.record.jsonl) is no longer readable' }
     const svc = fakeSessionService_m3({
-      getWorkflowDag: vi.fn().mockResolvedValueOnce(dagReply).mockResolvedValueOnce(parseFailedReply),
+      getWorkflowDag: vi.fn().mockResolvedValueOnce(dagReply).mockResolvedValueOnce(legacyReply),
     })
     const ctx = mockContext_m7(svc)
     const handler = new SessionMessageHandler(ctx)
@@ -1741,7 +1741,7 @@ describe('SessionMessageHandler session.getWorkflowDag', () => {
 
     expect(ctx.sendError).not.toHaveBeenCalled()
     expect(ctx.reply).toHaveBeenNthCalledWith(1, ws, 'm1', 'session.workflowDag', dagReply)
-    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowDag', parseFailedReply)
+    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowDag', legacyReply)
   })
 
   it('通道错误：service throw → workflow_dag_failed error envelope（sessionId 必带）', async () => {

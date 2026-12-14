@@ -26,7 +26,6 @@ import {
   getSubagentRecordsDir,
   recordEventsPath,
   resolvePiWorkflowRunsDir,
-  RUN_EVENTS_SUFFIX,
 } from '@zhushanwen/subagent-core'
 
 import type { SubagentModelSwitchGateway } from '../interfaces.js'
@@ -469,24 +468,14 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
     if (target.runId !== undefined) {
       if (!TARGET_ID_PATTERN.test(target.runId)) return undefined
       return sessions.find((s) => {
-        // [B11②] workflow2 journal 优先（`<runId>.jsonl`，首帧 run.created rootSessionId
-        // 归属）；新格式缺席才回落旧 `.record.jsonl`（存量窗口）。
+        // [B11②] workflow2 journal 单源（`<runId>.jsonl`，首帧 run.created rootSessionId
+        // 归属）；[裁决 2=A/E28 收口] 旧 `.record.jsonl` 回落臂已拆除——仅存旧格式的
+        // run 不再被解析为切换目标（按 ID 触达由面板侧按 target_not_found 分型拒绝；
+        // 旧 run 恢复动作 = 重新发起）。
         const wf2JournalFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}.jsonl`)
-        if (existsSync(wf2JournalFile)) {
-          const anchored2 = readWorkflow2JournalRootSessionId(wf2JournalFile)
-          return anchored2 === undefined || anchored2 === s.id
-        }
-        const journalFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}${RUN_EVENTS_SUFFIX}`)
-        if (!existsSync(journalFile)) return false
-        // 归属判定 = run-created 首帧 rootSessionId 精确匹配（对齐 recordId 侧
-        // D3-A4 形态：目录由 cwd 派生、同 cwd 多会话共享——存在性只作快速过滤，
-        // 首个命中会把请求路由到非归属会话的 pi 进程，宿主归属校验拒绝，成员端口
-        // 解析落空而覆盖意图已写共享 journal，显示与实况不符）。旧格式首帧（本字段
-        // 落地前的流，含 resume 复活的存量 run）无该字段 → undefined → 回落目录
-        // 存在性命中（「旧格式行放行」同 scriptSource 先例——严格拒绝会让存量 run
-        // 的模型切换整体失效，行为劣化）。
-        const anchored = readEventsRootSessionId(journalFile, 'run-created')
-        return anchored === undefined || anchored === s.id
+        if (!existsSync(wf2JournalFile)) return false
+        const anchored2 = readWorkflow2JournalRootSessionId(wf2JournalFile)
+        return anchored2 === undefined || anchored2 === s.id
       })
     }
     if (target.recordId !== undefined) {

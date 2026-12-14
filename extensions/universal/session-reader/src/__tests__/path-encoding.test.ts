@@ -30,7 +30,6 @@ import { createSubagentSession } from '@zhushanwen/subagent-core/execution/persi
 import { listRecordManifests, type RecordManifest } from '../discovery/subagents.js'
 import { findZcodeEntryAnchor, type ZcodeAnchor } from '../discovery/entry-anchor.js'
 import { readZcodeManifest, listZcodeManifests } from '../discovery/zcode-manifest.js'
-import { WORKFLOW_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_ENTRY_VERSION } from '@zhushanwen/subagent-core'
 import { parseRunSnapshot, renderWorkflowOverview } from '../core/workflow.js'
 import { extractRecordStreamSessionFiles, readRunSnapshot, resolveWorkflows, RUN_RECORD_STREAM_SUFFIX } from '../discovery/workflows.js'
 
@@ -1807,10 +1806,11 @@ describe('resolveWorkflows（v2 注册条目单档发现链）', () => {
     expect(workflows).toEqual([])
   })
 
-  it('跨包契约检查：发现链判别的本地字面量 === subagent-core 写侧单源（[D1] record 后缀）', () => {
-    // 源码本地持有磁盘协议字符串与版本/尾段（生产依赖范围不引 subagent-core），锚定两侧同值
-    expect(WORKFLOW_RECORD_CUSTOM_TYPE).toBe('workflow-record')
-    expect(WORKFLOW_RECORD_ENTRY_VERSION).toBe(2)
+  it('跨包契约检查：发现链尾段常量 = 冻结 wire 协议字符串（[D1] record 后缀）', () => {
+    // 源码本地持有磁盘协议字符串（生产依赖范围不引 subagent-core）。历史写侧单源
+    // （workflow-record-entry）已随 E28 拆除——字面量冻结为 wire 协议，原跨包漂移
+    // 断言随之退役；本断言保留 RUN_RECORD_STREAM_SUFFIX 导出锚（防无意改动存量
+    // 条目/文件名的后缀判别面）。
     expect(RUN_RECORD_STREAM_SUFFIX).toBe('.record.jsonl')
   })
 })

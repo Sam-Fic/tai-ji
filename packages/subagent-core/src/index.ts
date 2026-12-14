@@ -467,39 +467,16 @@ export type {
 } from "./shared/agent-call-types.ts";
 export { SLUG_MAX_LENGTH } from "./shared/run-vocabulary.ts";
 
-// [兼容读窗口] legacy `.record.jsonl` 读侧常量与词表：run 域持久化已收敛到 workflow2
-// 单文件 journal，但存量 v1 盘上记录仍有读侧消费（runtime 事件流读取与模型目标解析的
-// 回落分支）——只导出读侧符号，写侧构造器全域禁写（R3 锁）。
-export {
-  ALL_RUN_OUTCOMES,
-  RUN_EVENT_TYPES,
-  RUN_EVENTS_SUFFIX,
-  type RunOutcome,
-} from "./shared/run-vocabulary.ts";
-export { type WorkflowRunEvent } from "./shared/run-event-contracts.ts";
+// [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
+// 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /
+// WorkflowRunEvent 的 barrel 读侧导出全部退役（内部消费走同层相对 import，不受影响）；
+// parseWorkflowDag + script-analysis 方言文件族已 git rm（唯一消费者 = 已拆除的 runtime
+// 旧读臂）；workflow-record-entry 读侧分类族同批拆除（runtime v2 条目扫描随条目通道
+// 消费面退役）。
 
 // workflow 脚本资产面：registry 契约 + 实现（[cleanup-legacy] lintScript /
-// workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧新格式
-// DAG 静态蓝图由 workflow2 parseCallSiteSkeleton 承接）。
-// [规格冲突消解] parseWorkflowDag + script-analysis 方言文件族保留：runtime
-// （本枝禁触）的旧 record 读侧 readDag 经 barrel 消费该解析器——删除导出即
-// runtime 编译崩。方言硬闸的独立消费面（lintScript / script-generate /
-// workflow_script 工具 / 前端蓝图）已全部删除，解析器本体只余 runtime 兼容读
-// 一个消费者；其退役随 runtime 旧 record 读侧消亡（30 天保留期清空后成死码）。
-export { parseWorkflowDag, WORKFLOW_DAG_DEFAULT_PHASE } from "./shared/workflow-dag-parser.ts";
-export type {
-  WorkflowDag,
-  WorkflowDagEdge,
-  WorkflowDagEdgeKind,
-  WorkflowDagFindingSummary,
-  WorkflowDagLoop,
-  WorkflowDagNode,
-  WorkflowDagNodeKind,
-  WorkflowDagParseResult,
-  WorkflowDagPhase,
-  WorkflowDagPhaseCertainty,
-  WorkflowDagParallelGroup,
-} from "./shared/workflow-dag-parser.ts";
+// workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧静态蓝图
+// 由 workflow2 parseCallSiteSkeleton 承接）。
 export type { WorkflowScriptRegistry } from "./orchestration/models/workflow-script-registry.ts";
 export { WorkflowScriptRegistryImpl } from "./orchestration/workflow-script-registry-impl.ts";
 // WorkflowScript 实体与按路径加载工厂（第三宿主零复刻脚本加载，G3/S5）。
@@ -523,22 +500,6 @@ export type {
   WorkflowScanConfig,
   WorkflowSource,
 } from "./orchestration/config-loader.ts";
-
-// ── workflow-record entry 读侧契约（[规格冲突消解] runtime 禁触面的消费锚）──
-// runtime events-projection / workflow-record-projection 的存量条目派生视图消费
-// classify + v2 类型族——写点构造器（buildWorkflowRecord*EntryData）的调用方已随
-// 旧引擎编排面退役（写点清零，check-record-write-surface R3 全域禁写），本文件
-// 只余读侧分类与类型；其退役随 runtime 旧 record 读侧消亡。
-export {
-  WORKFLOW_RECORD_CUSTOM_TYPE,
-  WORKFLOW_STATE_LINK_CUSTOM_TYPE,
-  WORKFLOW_RECORD_ENTRY_VERSION,
-  classifyWorkflowRecordEntryData,
-} from "./orchestration/workflow-record-entry.ts";
-export {
-  type WorkflowRecordRegisteredEntryData,
-  type WorkflowRecordSettledEntryData,
-} from "./orchestration/workflow-record-entry.ts";
 
 // 终局证据判定核与保留期维护（workflow-run-store-convergence U3+U4：自
 // orchestration/file-run-store.ts 迁入 execution/persistence/，RunStore 写实现
@@ -602,11 +563,11 @@ export {
 export { THINKING_ORDER } from "./shared/model-ref.ts";
 // [§2.6] 进程级全局槽键单一声明处（壳侧托管槽 dialogQueue/workflowDomainState 同源消费）。
 export { GLOBAL_SLOT_KEYS, type GlobalSlotName } from "./shared/global-slots.ts";
-// 入口态 fail-fast 断言（tokens 负值、slug 长度）：两个 tool 入口
-// 共用的同一份实现（findings g11a-F2；schema 第一道关卡之外，副作用链之前的运行时
-// 第二道）。（assertEntryTimeBudget 已随 workflow run 级时间预算机制删除。）
+// 入口态 fail-fast 断言（slug 长度）：tool 入口共用的同一份实现（findings g11a-F2；
+// schema 第一道关卡之外，副作用链之前的运行时第二道）。（assertEntryTimeBudget 已随
+// workflow run 级时间预算机制删除；assertEntryTokenBudget 已随预算词表收口删除——
+// workflow2 无预算原语，TypeBox schema 的 tokens 字段已随运行面移除。）
 export {
-  assertEntryTokenBudget,
   assertSlugWithinLimit,
 } from "./shared/entry-guards.ts";
 // 资源发现侧（W2③）：discoverResources——agent .md / workflow .js 的多源统一发现

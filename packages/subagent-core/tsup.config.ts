@@ -75,8 +75,8 @@ const bundleConfig = defineConfig({
   // 2026-09-16 改发 @zhushanwen scope——npm 无 taiji org），随包名一并更新；
   // @zhushanwen/subagent-engine-sdk（W12：worktree git 出站卫生经其
   // buildOutboundChildEnv）由前缀正则覆盖，显式条目保留作冗余声明。
-  // acorn：workflow-dag-parser（可视化 U1）的解析依赖，声明位置约束 = 只在
-  // 本包声明（runtime 不声明，经 bundle inline 传递，设计 P2/U1）。
+  // acorn：workflow2 骨架解析器（parseCallSiteSkeleton）的解析依赖，声明位置约束 =
+  // 只在本包声明（runtime 不声明，经 bundle inline 传递）。
   noExternal: [/^@zhushanwen\//, '@zhushanwen/subagent-engine-sdk', 'ajv', 'yaml', 'acorn'],
 })
 

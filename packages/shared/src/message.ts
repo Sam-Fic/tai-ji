@@ -823,7 +823,6 @@ const WORKFLOW_DONE_REASON_OUTCOME: Record<WorkflowDoneReason, WorkflowResultOut
   failed: 'failed',
   aborted: 'failed',
   budget_limited: 'failed',
-  time_limited: 'failed',
   // [subagent-observability §3.3.8] 部分成功 = 存在失败成员但非全败——不落 failed
   // 计数（夸大失败数）也不落 completed（吞失败成分，即本设计反对的 done 吞失败）。
   // 「部分成功」独立档呈现已落（u4，f64d98dbe）：TUI display-state.ts 独立档 +

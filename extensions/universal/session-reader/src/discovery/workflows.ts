@@ -88,14 +88,16 @@ function sessionRefFromPath(path: string, pathToRef: Map<string, SessionRef>): S
 /**
  * `workflow-record` custom entry 的 customType 值。
  *
- * 磁盘 JSONL 协议字符串（跨侧契约）：写侧单源 = subagent-core
- * workflow-record-entry.ts 的 WORKFLOW_RECORD_CUSTOM_TYPE。reader 生产依赖范围不引
- * subagent-core（同 entry-anchor.ts 的协议字面量模式），两侧漂移由 workflow.test.ts
- * 的跨包断言检查。
+ * 磁盘 JSONL 协议字符串（跨侧契约）：历史写侧单源 = subagent-core
+ * workflow-record-entry.ts（该族已随 E28 读臂拆除退役，协议字面量冻结）——reader
+ * 生产依赖范围不引 subagent-core（包架构裁决），本地持有字面量；新格式读面
+ * （workflow/runs/*.jsonl）不再消费 v2 注册条目，本字面量仅服务存量盘上条目的
+ * v1 兼容发现分流。
  */
 const WORKFLOW_RECORD_CUSTOM_TYPE = 'workflow-record'
 
-/** v2 条目 data 的认识版本（写侧 WORKFLOW_RECORD_ENTRY_VERSION 同值，W1 起 = 2）。 */
+/** v2 条目 data 的认识版本（历史写侧 WORKFLOW_RECORD_ENTRY_VERSION 同值，W1 起 = 2；
+ * 写侧单源已随 E28 拆除，字面量冻结）。 */
 const WORKFLOW_RECORD_ENTRY_V2 = 2
 
 /**

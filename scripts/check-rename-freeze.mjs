@@ -240,14 +240,17 @@ const FROZEN_ITEMS = [
   {
     id: "B0-14",
     name: "customType 4 个（workflow-record / workflow-state-link / workflow-result / subagent-bg-notify）",
-    // DRIFT：workflow-record-entry.ts 自 execution/orchestration/ 移至 orchestration/；
-    // subagent-notify 扩展已解散，workflow-result / subagent-bg-notify 两 customType
+    // DRIFT：subagent-notify 扩展已解散，workflow-result / subagent-bg-notify 两 customType
     // 的声明 SSOT 现在位于 extension-protocol（原扩展目录已不存在）。
+    // [E28 收口] workflow-record-entry.ts 已拆除（runtime 旧读臂切 legacy_format_unsupported
+    // 后整族退役）——workflow-record 锚点迁至 extension-protocol contracts 注册表；
+    // workflow-state-link 生产面归零（读侧不再识别旧指针条目），契约登记项随 C-ext-33
+    // 双门同步移除，字面量仅存于历史盘上数据（无活性锚可钉，冻结语义由「不再登记活性
+    // 契约」承载——复活即双门红）。
     why: "同 B0-01，已落盘 custom entry",
     migration: "同 B0-01",
     anchors: [
-      { file: "packages/subagent-core/src/orchestration/workflow-record-entry.ts", contains: 'WORKFLOW_RECORD_CUSTOM_TYPE = "workflow-record"' },
-      { file: "packages/subagent-core/src/orchestration/workflow-record-entry.ts", contains: 'WORKFLOW_STATE_LINK_CUSTOM_TYPE = "workflow-state-link"' },
+      { file: "packages/extension-protocol/src/contracts/workflow-record.ts", contains: "'workflow-record'" },
       { file: "packages/extension-protocol/src/extensions/subagent-notify/custom-types.ts", contains: "WORKFLOW_RESULT_CUSTOM_TYPE = 'workflow-result'" },
       { file: "packages/extension-protocol/src/extensions/subagent-notify/custom-types.ts", contains: "SUBAGENT_BG_NOTIFY_CUSTOM_TYPE = 'subagent-bg-notify'" },
     ],
@@ -322,11 +325,14 @@ const FROZEN_ITEMS = [
     name: "读侧字段名 swept / batchFinalized",
     why: "存量 entry/帧可能带这两个键；删读点 = 旧数据丢标注",
     migration: "字段名冻结；解析容忍保留（派生视图字段可按主方案删除，读容忍不可删）",
+    // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept、
+    // SubagentRecordView.batchFinalized 及 record-store-rebuild 两处透传）已按主方案
+    // 口径删除（清点写点不存在，标注不再上浮——B4 同 commit 登记理由）；读容忍位
+    // 保持：swept = record-events 帧字段，batchFinalized = record-model 模型字段。
+    // 锚点随之收敛到两处读容忍位（原 assembly/types.ts 两锚随派生视图删除撤销）。
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/record-events.ts", pattern: /^\s*swept\?:/m },
-      { file: "packages/subagent-core/src/execution/assembly/types.ts", pattern: /^\s*swept\?:/m },
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*batchFinalized\?:/m },
-      { file: "packages/subagent-core/src/execution/assembly/types.ts", pattern: /^\s*batchFinalized\?:/m },
     ],
   },
   {

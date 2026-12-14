@@ -31,6 +31,22 @@ PATH_REF_EXEMPT = {
      "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
     ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts",
      "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    # [E28 收口] 方言解析器文件族 + workflow-record-entry 读侧分类族 assertNoFile
+    # 退役守卫（防复活——引用即检查语义本身，同上 retirement-guard 先例）
+    ("packages/subagent-core/src/shared/workflow-dag-parser.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/shared/workflow-dag-parser-scope.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/shared/script-analysis.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/shared/script-analysis-ast.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/shared/script-analysis-rule-checks.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/workflow-record-entry.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
+    ("packages/subagent-core/src/orchestration/workflow-record-entry.ts",
+     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "retirement-guard",
     ("extensions/universal/subagent-workflow/src/workflow-notify.ts",
      "scripts/probes/workflow-redesign/b7-probe-ext.ts"): "new-path-substring-fp",
     # workflow-redesign 原生切轨（E11）：legacy-script-bridge 已删，B13/B15 阴性断言

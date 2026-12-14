@@ -10,8 +10,6 @@ import {
   type RecordEventFoldState,
   type SubagentRecordRegisteredEntryData,
   type SubagentRecordSettledEntryData,
-  type WorkflowRecordRegisteredEntryData,
-  type WorkflowRecordSettledEntryData,
 } from '@zhushanwen/subagent-core'
 import { resolveSubagentLastRound } from './events-projection-last-round.js'
 

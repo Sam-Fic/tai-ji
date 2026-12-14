@@ -53,8 +53,7 @@ export type SubagentStatus = 'running' | 'idle'
 /**
  * 派发期模型来源（SubagentRecord.modelSource 同语义锚；与 subagent-core 域内本地
  * 副本逐字段等值——副本 = packages/subagent-core/src/execution/domain/record-model.ts
- * 的 SubagentModelSource，core 不依赖 @taiji/shared，workflow-dag-parser 同款边界，
- * 双侧值域修改须同步）。同步的机器检查 = 双侧运行时清单对拍单测
+ * 的 SubagentModelSource，core 不依赖 @taiji/shared，双侧值域修改须同步。同步的机器检查 = 双侧运行时清单对拍单测
  * （subagent-core src/execution/__tests__/subagent-model-source-parity.test.ts：
  * 编译期双向类型兼容断言 + 运行时清单逐项比对，任一侧增删值即红）。
  */
@@ -171,7 +170,7 @@ export interface SubagentRecord {
    * 只记录 spawn 时点来源，不随后续切换变化。additive：undefined（存量 record）=
    * 来源未知，读侧不展示标注。注意：subagent-core 域内有逐字段等值的本地副本
    * （packages/subagent-core/src/execution/domain/record-model.ts 的 SubagentModelSource；
-   * core 不依赖 @taiji/shared，workflow-dag-parser 同款边界），双侧值域修改须同步
+   * core 不依赖 @taiji/shared，双侧值域修改须同步
    * （机器检查 = 对拍单测，见 SubagentModelSource 类型注释）。
    */
   modelSource?: SubagentModelSource
