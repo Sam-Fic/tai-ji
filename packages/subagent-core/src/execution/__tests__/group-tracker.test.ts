@@ -4,6 +4,9 @@
 // 触发；deliver 回调注入假体，零真 FS 零真 port）。覆盖：全 idle 才交付 / 续聊重新
 // 交付 / interrupted-by-parent 跳过 / 同指纹不重投（本进程受理集）/ fold 重建对账
 // （整表替换 + 崩溃即空闲）/ 成员数与组快照。
+//
+// 纯逻辑文件（默认池）：真 FS 用例在 group-tracker-fs.test.ts（集成池；MF-6 拆分——
+// 整文件连坐曾把本文件 12 条纯逻辑用例拖入门控）。共享假体在 group-tracker-fixtures.ts。
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,54 +15,9 @@ const { loggerMock } = vi.hoisted(() => ({
 }));
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
-import { GroupTracker, rebuildGroupMembers, type TrackedGroupMember } from "../notify/group-tracker.ts";
-import type { MemberEdgeRecord } from "../notify/group-tracker.ts";
-import { groupDoneKey, groupFingerprint, memberFactKey } from "../domain/group-types.ts";
-
-/** 边沿记录便捷构造（SubagentSession 判据子集）。 */
-function edgeRec(over: Partial<MemberEdgeRecord> & { id: string; groupId?: string }): MemberEdgeRecord {
-  return {
-    parentRecordId: undefined,
-    executionPhase: "idle",
-    roundIndex: 0,
-    reopenGeneration: 0,
-    ...over,
-  } as MemberEdgeRecord;
-}
-
-/** tracker + 交付记录假体装配（deliver 回调同步写回账本——模拟 port 受理 + notify
- *  条目落账的生产形态：details 含 notifyId/delivery/members，账本归并与序号派生的
- *  判据子集与 producer 同源）。同时记录账本读次棱（攻击轮 A4：必然 running 的边沿
- *  零账本读）。 */
-function makeTracker(entries: unknown[] = [], baseline: string | undefined = undefined) {
-  const deliveries: Array<{ groupId: string; delivery: number; notifyId: string; members: readonly TrackedGroupMember[] }> = [];
-  let ledgerReads = 0;
-  const tracker = new GroupTracker({
-    baselineRecordId: () => baseline,
-    readLedgerEntries: () => {
-      ledgerReads += 1;
-      return entries;
-    },
-    deliver: (request) => {
-      deliveries.push(request);
-      entries.push({
-        customType: "subagent-group-notify",
-        details: {
-          groupId: request.groupId,
-          notifyId: request.notifyId,
-          delivery: request.delivery,
-          members: request.members.map((m) => ({
-            subagentId: m.id,
-            epoch: m.epoch,
-            round: m.round,
-            ...(m.stopReason !== undefined ? { stopReason: m.stopReason } : {}),
-          })),
-        },
-      });
-    },
-  });
-  return { tracker, deliveries, entries, readsOf: () => ledgerReads };
-}
+import { GroupTracker } from "../notify/group-tracker.ts";
+import { groupDoneKey, groupFingerprint } from "../domain/group-types.ts";
+import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 
 describe("边沿 → due → 交付触发", () => {
   it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；必然 running 的边沿零账本读", () => {
@@ -235,7 +193,7 @@ describe("memberCount / groupStats（派发前上限校验读数）", () => {
   });
 });
 
-describe("session_start 对账（reconcileGroups + rebuildGroupMembers）", () => {
+describe("session_start 对账（reconcileGroups 整表替换 + covered 判定）", () => {
   it("整表替换：旧表清空 + 重建事实进表 + due 即补投", () => {
     const ledger = [
       { customType: "subagent-group-notify", details: { groupId: "g-old", members: [{ subagentId: "sa-stale", epoch: 0, round: 9 }] } },
@@ -328,45 +286,5 @@ describe("session_start 对账（reconcileGroups + rebuildGroupMembers）", () =
     );
     expect(growWithAck.deliveries).toHaveLength(1);
     expect(growWithAck.deliveries[0].delivery).toBe(2);
-  });
-
-  it("rebuildGroupMembers：带 groupId 帧按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
-    const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const dir = mkdtempSync(join(tmpdir(), "grp-rebuild-"));
-    try {
-      const created = (id: string, groupId: string | undefined, parent?: string) => JSON.stringify({
-        type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
-        origin: "tool", rootSessionId: "s", depth: 0, mode: "background", startedAt: 1000,
-        ...(groupId !== undefined ? { groupId } : {}),
-        ...(parent !== undefined ? { parentRecordId: parent } : {}),
-      });
-      const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
-      const running = (id: string) => JSON.stringify({ type: "record-execution-started", seq: 3, ts: 3000, id, round: 1, epoch: 0 });
-      // 完成回合后被收终（settled 帧在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
-      const settled = (id: string, seq: number) => JSON.stringify({ type: "record-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
-      writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
-      writeFileSync(join(dir, "sa-b.events"), [created("sa-b", "g1"), idle("sa-b"), running("sa-b")].join("\n"));
-      writeFileSync(join(dir, "sa-c.events"), [created("sa-c", undefined)].join("\n"));
-      writeFileSync(join(dir, "sa-d.events"), [created("sa-d", "g1", "sa-other-parent")].join("\n"));
-      writeFileSync(join(dir, "sa-e.events"), [created("sa-e", "g1"), idle("sa-e"), settled("sa-e", 4)].join("\n"));
-
-      const rebuilt = rebuildGroupMembers(dir, undefined);
-      expect([...rebuilt.keys()]).toEqual(["g1"]);
-      const members = rebuilt.get("g1")!;
-      expect(members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b", "sa-e"]);
-      const a = members.find((m) => m.id === "sa-a")!;
-      expect(a).toMatchObject({ status: "idle", round: 1, stopReason: "stop" });
-      const b = members.find((m) => m.id === "sa-b")!;
-      // fold running = 本世代在途回合已死 → 崩溃即空闲 + restart 停因（显式上报）。
-      expect(b).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted-by-restart" });
-      // [攻击轮 A2] 停因优先级：settled（收终）优先于 roundIdle（过程）——完成回合后
-      // 中断的成员报中断停因，不是被过程帧伪装成 ok。
-      const e = members.find((m) => m.id === "sa-e")!;
-      expect(e).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted" });
-    } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-    }
   });
 });

@@ -531,13 +531,23 @@ export function listHandler(
 
   // collectRecords 是 service 核心能力：statusFilter 决定 running-only 还是全部。
   // 防截断（先多取再过滤）已下沉到 store 层——这里直接传 limit + filter。
-  const filter = includeFinished ? "all" : "running";
-  const all = service.queries.collectRecords(limit, filter, includeWorkflow);
+  // [MF-4] 组查询语义 = 全成员含已落定 + 截断前过滤：group 过滤绕过默认 running
+  // filter（组员已交付即落定，running-only 会把组查成「不存在」），并以 MAX_LIST_LIMIT
+  // 上限取数、组过滤后再截 limit（collectRecords 的 slice(limit) 在组过滤之前，直接
+  // 传 limit 会把窗外组员截丢——组员与全 record 流同序竞争窗口）。组员上限
+  // GROUP_MAX_MEMBERS=20 ≤ MAX_LIST_LIMIT=100，单组查询窗口充分；多组并存致非本组
+  // record 挤爆 100 窗的极端形态由后续 store 层 groupId 过滤参数承接（当前不下沉）。
+  const groupFilter = input?.group;
+  const filter = groupFilter !== undefined || includeFinished ? "all" : "running";
+  const all = service.queries.collectRecords(
+    groupFilter !== undefined ? MAX_LIST_LIMIT : limit,
+    filter,
+    includeWorkflow,
+  );
   // [M2] 组过滤（§6.1 list group 参数）：SubagentListItem.groupId 全等比对——
   // 在富化合并之后过滤（groupId 是 M1 派生视图，light/full 两源均透传）。
-  const groupFilter = input?.group;
   const filtered = groupFilter !== undefined
-    ? all.filter((r) => r.groupId === groupFilter)
+    ? all.filter((r) => r.groupId === groupFilter).slice(0, limit)
     : all;
   // collectRecords 磁盘源是 light（无 totalTokens/model 等）：SubagentListItem 对
   // LLM 消费方暴露 totalTokens/model，逐项 getFullRecord 补全（per-file 缓存，仅首次
