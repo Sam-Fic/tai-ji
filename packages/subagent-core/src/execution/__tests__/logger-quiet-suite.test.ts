@@ -59,6 +59,7 @@ import {
   loadGlobalConfig,
   readEngineDefaults,
   readGlobalConfig,
+  readMaxConcurrent,
   sanitizeEngineDefaults,
   type GlobalConfigReadResult,
 } from "../assembly/config.ts";
@@ -324,6 +325,41 @@ afterEach(() => {
     expect(loadGlobalConfig(tmpDir)).toEqual({ ...DEFAULT_CONFIG });
     writeConfig(tmpDir, "{not valid json");
     expect(loadGlobalConfig(tmpDir)).toEqual({ ...DEFAULT_CONFIG });
+  });
+});
+
+// ============================================================
+// readMaxConcurrent（M4 并发热生效直读：readGlobalConfig 三态归一取 maxConcurrent）
+// ============================================================
+
+describe("readMaxConcurrent (M4 直读)", () => {
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
+});
+afterEach(() => {
+  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+});
+  it("合法值透传（每次调用读盘，改文件即新值）", () => {
+    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 2 }));
+    expect(readMaxConcurrent(tmpDir)).toBe(2);
+    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 3 }));
+    expect(readMaxConcurrent(tmpDir)).toBe(3);
+  });
+
+  it("坏值（0/负/小数/字符串）回默认 6（复用既有 sanitize 路径）", () => {
+    for (const bad of [0, -3, 4.5, "eight"]) {
+      writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: bad }));
+      expect(readMaxConcurrent(tmpDir)).toBe(6);
+    }
+  });
+
+  it("文件不存在（absent）→ 默认 6", () => {
+    expect(readMaxConcurrent(tmpDir)).toBe(6);
+  });
+
+  it("坏 JSON（failed）→ 默认 6", () => {
+    writeConfig(tmpDir, "{broken");
+    expect(readMaxConcurrent(tmpDir)).toBe(6);
   });
 });
 

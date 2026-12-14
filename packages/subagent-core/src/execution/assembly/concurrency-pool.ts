@@ -38,7 +38,12 @@ export interface ConcurrencyPool {
   release(): void;
   /** 当前已占用槽位数（诊断/widget 用）。 */
   readonly active: number;
-  /** 实例级最大并发配额。调用方可据此计算分层配额（max(1, maxConcurrent - depth)）。 */
+  /**
+   * 当前生效配额取值源（唯一读法）：注入 readMaxConcurrent 时每次读取现取
+   * （M4 热生效——改配置不重启，下次 acquire 即新值）；未注入 = 构造期配额。
+   * 调用方可据此计算分层配额（max(1, maxConcurrent - depth)），与 acquire
+   * 内部回退读同一取值源。
+   */
   readonly maxConcurrent: number;
 }
 
@@ -46,9 +51,16 @@ export interface ConcurrencyPool {
  * 默认实现：maxConcurrent 槽位 + 可策略化排队队列。
  *
  *   acquire(priority, effectiveMaxConcurrent?):
- *     effective = effectiveMaxConcurrent ?? maxConcurrent
+ *     effective = effectiveMaxConcurrent ?? maxConcurrent（热读取值源，见下）
  *     active < effective → active++, resolve
  *     否则 → 入队 { priority, resolve, seq }
+ *
+ *   M4 并发热生效：可选注入 readMaxConcurrent，maxConcurrent 属性每次读取现取
+ *   （acquire 时点直读一次，无定时器/轮询/watcher——config.json 是低频小文件，
+ *   直读即真理通道，同款形态见 assembly/config.ts readEngineDefaults，ADR-0097）。
+ *   未注入 = 构造期配额（纯内存测试形态零改动）。边界（§4.2 登记）：调小配额
+ *   不杀在跑任务（只影响后续 acquire 的放行判定）；已入队条目的 effective 在
+ *   入队时定格（release 不复查的既有契约不变，见下）。
  *
  *   release():
  *     queue 非空 → 按 queuePolicy 选一个条目出队 resolve（active 不变）：
@@ -71,17 +83,38 @@ export class DefaultConcurrencyPool implements ConcurrencyPool {
   private seqCounter = 0;
   private readonly queuePolicy: QueuePolicy;
 
-  /** 下限 1——maxConcurrent=0 会让 acquire 永久排队死锁（C3 修复）。 */
-  readonly maxConcurrent: number;
+  /**
+   * 构造期配额（缺省值）：未注入 readMaxConcurrent 时即生效配额；注入后仅作
+   * 注入缺失时的回退。下限 1——0 会让 acquire 永久排队死锁（C3 修复）。
+   */
+  private readonly defaultMaxConcurrent: number;
 
-  constructor(maxConcurrent: number, queuePolicy: QueuePolicy = "priority") {
-    this.maxConcurrent = Math.max(1, maxConcurrent);
+  /**
+   * M4 并发热生效注入：acquire 时点现取配额。由装配点接 config 直读
+ * （sanitize/坏值回默认由 config 层承担）；池侧仍 clamp 下限 1，保持 C3
+ * 不变量对任意注入源成立。
+   */
+  private readonly readMaxConcurrent?: () => number;
+
+  /** 当前生效配额（唯一取值源，接口语义见 ConcurrencyPool.maxConcurrent）。 */
+  get maxConcurrent(): number {
+    return Math.max(1, this.readMaxConcurrent?.() ?? this.defaultMaxConcurrent);
+  }
+
+  constructor(
+    maxConcurrent: number,
+    queuePolicy: QueuePolicy = "priority",
+    readMaxConcurrent?: () => number,
+  ) {
+    this.defaultMaxConcurrent = Math.max(1, maxConcurrent);
     this.queuePolicy = queuePolicy;
+    this.readMaxConcurrent = readMaxConcurrent;
   }
 
   acquire(priority: number, effectiveMaxConcurrent?: number, signal?: AbortSignal): Promise<void> {
-    // effectiveMaxConcurrent 覆盖实例级默认配额（分层配额：调用方传 max(1, maxConcurrent - depth)）。
-    // 不修改实例级 maxConcurrent——实例配额是全局共享上限，分层配额是本次 acquire 的局部上限。
+    // effectiveMaxConcurrent 覆盖当前配额（分层配额：调用方传 max(1, maxConcurrent - depth)）。
+    // 回退读 this.maxConcurrent getter = 热读取值源（注入时现取），与
+    // effectiveMaxConcurrentFor 的公式输入同源——不造两个读法。
     const effective = effectiveMaxConcurrent ?? this.maxConcurrent;
     if (this._active < effective) {
       this._active += 1;
@@ -156,13 +189,19 @@ export class DefaultConcurrencyPool implements ConcurrencyPool {
 
 /** createConcurrencyPool 选项（对象参数构造——导出范围禁止位置参数歧义，D7/U4）。 */
 export interface CreateConcurrencyPoolOptions {
-  /** 实例级最大并发配额。0/负数 clamp 到 1（防 acquire 永久排队死锁，C3 修复语义）。 */
+  /** 构造期配额（缺省值）：未注入 readMaxConcurrent 时即生效配额。0/负数 clamp 到 1（C3）。 */
   maxConcurrent: number;
   /**
    * 排队策略（见 QueuePolicy）。缺省 `"priority"`——与 pi 既有消费
    * （`new DefaultConcurrencyPool(n)`）行为逐点等值，缺省即零回归。
    */
   queuePolicy?: QueuePolicy;
+  /**
+   * M4 并发热生效注入：acquire 时点每次现取配额（缺省 = 构造值）。不做
+   * 定时器/轮询/watcher——只在读取时点直读一次；坏值/缺文件由装配点的
+   * config sanitize 路径承担（回默认 6）。
+   */
+  readMaxConcurrent?: () => number;
 }
 
 /**
@@ -174,5 +213,9 @@ export interface CreateConcurrencyPoolOptions {
  * 公式见类注释与 slots 消费方）。
  */
 export function createConcurrencyPool(options: CreateConcurrencyPoolOptions): ConcurrencyPool {
-  return new DefaultConcurrencyPool(options.maxConcurrent, options.queuePolicy ?? "priority");
+  return new DefaultConcurrencyPool(
+    options.maxConcurrent,
+    options.queuePolicy ?? "priority",
+    options.readMaxConcurrent,
+  );
 }

@@ -5,7 +5,7 @@
 // session_start 时经 initSession 注入 pi；modelRegistry/entries 归 ModelConfigService.initModel。
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../shared/agent-call-types.ts";
-import { type ConcurrencyPool, DefaultConcurrencyPool } from "./assembly/concurrency-pool.ts";
+import { type ConcurrencyPool, createConcurrencyPool } from "./assembly/concurrency-pool.ts";
 // [R4] execution-record 消费（project/updateFromEvent）已随 run 域迁
 // service/run-orchestration.ts（+ workflow-dispatch.ts 的 updateFromEvent）——壳内零消费。
 // [R4] settleRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
@@ -30,7 +30,8 @@ import { markAllSpawnedChildrenDead } from "./engine/host/spawned-children.ts";
 // [R4] 引擎路由/registry/model-validation/engine-sdk 消费已随 run 域与 workflow 族迁
 // 两个聚合文件——壳内零消费。
 import { ManifestStore } from "./persistence/manifest-store.ts";
-import type { ModelConfigService } from "./assembly/model-config-service.ts";
+import { type ModelConfigService } from "./assembly/model-config-service.ts";
+import { readMaxConcurrent } from "./assembly/config.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "./assembly/model-resolver.ts";
 import { type NotifyHost, type PiLike, createNotifyHost } from "./notify/notify-host.ts";
 import { createGroupTracker, runGroupSessionReconcile as runGroupSessionReconcileIn } from "./notify/group-assembly.ts";
@@ -337,7 +338,15 @@ export class SubagentService {
     // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
     // portFactory 构造 EngineClient 时读取该登记）。
     setHostUiRequestEndpoint(init.uiRequestHandler);
-    this.pool = new DefaultConcurrencyPool(this.modelService.getGlobalConfig().maxConcurrent);
+    // [M4 并发热生效] 池配额改为 acquire 时点直读 <agentDir>/subagents/config.json：
+    // 改配置不重启即生效（读值源唯一 = pool.maxConcurrent getter，acquire 回退与
+    // effectiveMaxConcurrentFor 公式同源）。构造值仅作注入缺省；sanitize/坏值回
+    // 默认 6 由 readMaxConcurrent 复用既有 sanitize 路径承担（ADR-0097 直读即
+    // 真理通道；不做定时器/轮询/watcher，只在 acquire 时点读一次）。
+    this.pool = createConcurrencyPool({
+      maxConcurrent: this.modelService.getGlobalConfig().maxConcurrent,
+      readMaxConcurrent: () => readMaxConcurrent(this.modelService.getAgentDir()),
+    });
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());
     // [session-store-layout-inversion D2/D3] 目录分区键 = rootSessionId（session 存储
     // 树 `<root>/<rootSid>/subagents/`，随会话整树回收）。宿主进程构造期尚无
