@@ -212,3 +212,28 @@ describe("resolveSwitchLaunch", () => {
 		expect(() => resolveSwitchLaunch({ model: "prov/nope" }, CATALOG_CAPS)).toThrow(/not an available model/);
 	});
 });
+
+// ── 与 pi 实装的同值对拍（防手写镜像漂移） ──────────────────────
+//
+// availableThinkingLevels 是 pi getSupportedThinkingLevels 的手写镜像（core 不能 import
+// 扩展侧包、本包也不该在运行期依赖 pi-ai）。此处的 devDependency 只为对拍：两套实现
+// 对同一批模型必须产出逐字相同的档位集，任何一侧语义变化即红。
+
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+
+describe("availableThinkingLevels ≡ pi getSupportedThinkingLevels", () => {
+	const cases: Array<{ reasoning: boolean; thinkingLevelMap?: Record<string, unknown> }> = [
+		{ reasoning: false },
+		{ reasoning: true },
+		{ reasoning: true, thinkingLevelMap: {} },
+		{ reasoning: true, thinkingLevelMap: { off: "off", low: "low", high: "high" } },
+		{ reasoning: true, thinkingLevelMap: { high: null } },
+		{ reasoning: true, thinkingLevelMap: { xhigh: "x", max: "m" } },
+		{ reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: null } },
+	];
+
+	it.each(cases)("model %#", (model) => {
+		const piLevels = getSupportedThinkingLevels(model as never) as readonly string[];
+		expect(availableThinkingLevels(model)).toEqual(piLevels);
+	});
+});
