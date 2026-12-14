@@ -90,12 +90,10 @@ export interface CanvasInstance { // oe-exempt:20261213:framework:wire 形状契
 
 /** 静态调用点卡（一列内一张；跨阶段调用点在多个列各有一张独立卡）。 */
 export interface CanvasCard { // oe-exempt:20261213:framework:wire 形状契约（派生纯函数 × 渲染组件 × 测试三方共享的类型面，单实现常态）
-	/** 静态调用点（骨架查表产物）。 */
+	/** 静态调用点（骨架查表产物；line/column 仅内部对齐，不进任何 DOM 可见文本）。 */
 	site: VizCallSite
-	/** 显示名：nameExpr 原文（agent(c) 显示 `c`；字面量保留原文）——永不渲染 `*`。 */
+	/** 人类可读卡名（命名降级规则见 cardTitleOf——零 * / 零 L:col / 零裸表达式原文）。 */
 	title: string
-	/** 源码定位标签（`L<line>:<col>`）。 */
-	location: string
 	/** 本阶段挂接的实例（stepIndex 升序）。 */
 	instances: CanvasInstance[]
 	/** 并行扇出组（instances 内时间重叠的连续段；单实例/无重叠 = 空数组——实例直接平铺）。 */
@@ -154,9 +152,72 @@ export interface RuntimeCanvas { // oe-exempt:20261213:framework:wire 形状契�
 	instanceCount: number
 }
 
-/** 卡显示名（nameExpr 原文；空 = 无名字实参形态——显示 `(call)`）。 */
+// ── 人类可读卡名（T013：卡上零 * / 零 L:col / 零裸表达式原文）────────────────
+
+/** 引号对最小长度（`"x"` = 2：首尾引号 + 至少 1 字符）。 */
+const MIN_QUOTED_LENGTH = 2
+/** 操作数短名上限（超出按 … 降级——防长表达式挤爆卡面）。 */
+const MAX_OPERAND_LENGTH = 40
+
+/** 去字符串字面量引号壳（raw 切片首尾同引号即去；内部转义序列原样保留）。 */
+function unquoteLiteral(raw: string): string {
+  if (raw.length >= MIN_QUOTED_LENGTH) {
+    const q = raw[0]
+    if ((q === '"' || q === "'") && raw[raw.length - 1] === q) return raw.slice(1, -1)
+  }
+  return raw
+}
+
+/** 操作数短名：标识符/成员链原样；过长或复杂表达式 → …。 */
+function shortOperandOf(expr: string): string {
+  const t = expr.trim()
+  return /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(t) && t.length <= MAX_OPERAND_LENGTH ? t : '…'
+}
+
+/** 模板串结构可读化：去反引号 + `${x}` 换 `{x}`（如 `${slug}-task-${index}` → {slug}-task-{index}）。 */
+function readableTemplate(t: string): string {
+  return t.slice(1, -1).replace(/\$\{([^}]*)\}/g, (_, inner: string) => `{${shortOperandOf(inner)}}`)
+}
+
+/**
+ * 表达式名字可读化（demo 命名降级契约）：标识符 → 原名；模板串 → 结构化；
+ * 字符串拼接链 → 字面量片段 + {操作数} 重建；其余复杂表达式 → undefined
+ * （上层降级「调用点 #N」——宁编号不打不可读原文）。
+ */
+function readableExprName(nameExpr: string): string | undefined {
+  const t = nameExpr.trim()
+  if (t === '') return undefined
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(t)) return t
+  if (t.length >= MIN_QUOTED_LENGTH && t[0] === '`' && t[t.length - 1] === '`') return readableTemplate(t)
+  // 纯 + 拼接链（项 = 字符串字面量 | 模板串 | 标识符/成员链）：全项可读才重建。
+  const parts = t.split('+').map((p) => p.trim())
+  if (parts.length >= MIN_QUOTED_LENGTH && parts.every((p) => p !== '')) {
+    const out: string[] = []
+    for (const p of parts) {
+      if (/^("|').*$/.test(p) && p[p.length - 1] === p[0] && !p.includes('\\')) {
+        out.push(unquoteLiteral(p))
+      } else if (p.length >= MIN_QUOTED_LENGTH && p[0] === '`' && p[p.length - 1] === '`') {
+        out.push(readableTemplate(p))
+      } else if (/^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(p) && p.length <= MAX_OPERAND_LENGTH) {
+        out.push(`{${p}}`)
+      } else {
+        return undefined
+      }
+    }
+    return out.join('')
+  }
+  return undefined
+}
+
+/**
+ * 卡显示名（人类可读命名降级）：helper 转发点 → `<helper> · 转发`；字面量名 → 去引号
+ * 值；可读表达式 → 结构化形态（模板/拼接链）；其余 → `调用点 #<callSiteId>`（源码序
+ * 编号降级）。永不产出 `*` / L:col / 裸模板串原文。
+ */
 function cardTitleOf(site: VizCallSite): string {
-  return site.nameExpr !== '' ? site.nameExpr : '(call)'
+  if (site.helperOf !== undefined) return `${site.helperOf} · 转发`
+  if (site.dynamicName === false) return unquoteLiteral(site.nameExpr)
+  return readableExprName(site.nameExpr) ?? `调用点 #${site.callSiteId}`
 }
 
 /** 单实例 token 合计（usage 缺席按 0）。 */
@@ -312,9 +373,10 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
     }
 
     if (skeletonParsed) {
-      // 静态卡装配：本段 phase 的专属点（源码序）+ 跨阶段点（phase===null）按本列
-      // 真实执行的实例插入（零实例不渲染——「每列只显示真实执行过的跨阶段点」）。
-      const phaseSites = agentSites.filter((s) => s.phase === row.phase && s.loopNest === 0)
+      // 静态卡装配：本段 phase 的专属点（源码序；loopNest 只做 ↻ 标注不影响归属）+
+      // 跨阶段点（phase===null，如 helper 转发）按本列真实执行的实例插入（零实例不渲染——
+      // 「每列只显示真实执行过的跨阶段点」）。
+      const phaseSites = agentSites.filter((s) => s.phase === row.phase)
       const crossSites = agentSites.filter((s) => s.phase === null)
       const usedSites = new Set<number>()
       for (const site of [...phaseSites, ...crossSites]) {
@@ -329,7 +391,6 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
         const cards: CanvasCard = {
           site,
           title: cardTitleOf(site),
-          location: `L${site.line}:${site.column}`,
           instances: siteInstances,
           fanoutGroups: fanoutGroupsOf(siteInstances),
           pending: siteInstances.length === 0,
@@ -358,7 +419,6 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
             dynamicName: false,
           },
           title: row.phase,
-          location: '',
           instances: columnInstances,
           fanoutGroups: fanoutGroupsOf(columnInstances),
           pending: false,
@@ -377,11 +437,10 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
     const cycle = cycles[0]
     for (const phase of staticPhases) {
       const column: CanvasColumn = { phase, occurrenceIndex: -1, cycle: 1, cards: [], tokens: 0 }
-      for (const site of agentSites.filter((s) => s.phase === phase && s.loopNest === 0)) {
+      for (const site of agentSites.filter((s) => s.phase === phase)) {
         column.cards.push({
           site,
           title: cardTitleOf(site),
-          location: `L${site.line}:${site.column}`,
           instances: [],
           fanoutGroups: [],
           pending: true,

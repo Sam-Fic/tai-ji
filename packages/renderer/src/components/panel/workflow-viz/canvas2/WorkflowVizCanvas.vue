@@ -2,8 +2,9 @@
   <!--
     WorkflowVizCanvas —— 双层画布（branch-host-projection B12）：静态骨架层 + 运行实例层。
     数据源 = deriveRuntimeCanvas(runView, skeleton) 纯函数派生（本组件只做呈现，零第二套
-    绑定/零状态判定）；静态卡 = 骨架调用点（title = nameExpr 原文，永不渲染 *；L<line>:<col>
-    定位；loopNest>0 带 ↻ 标注），实例 = 时间窗归属列 × callSite 坐标挂卡，跨阶段调用点
+    绑定/零状态判定）；静态卡 = 骨架调用点（title = 人类可读命名降级——实参短名/字面量值/
+    结构化模板（{x} 形态）/「<helper> · 转发」/「调用点 #N」；零 *、零 L<行>:<列>；
+    loopNest>0 带 ↻ 标注），实例 = 时间窗归属列 × callSite 坐标挂卡，跨阶段调用点
     在每个真实执行的列各一张卡且只挂本列实例，未归属实例独立分组（零伪造 rt-* 节点）。
     token 三级统计 = 卡内实例 / Cycle 泳道头 / 壳 header 整 Run（totalTokens）。
     骨架不可用（parsed:false，零否决权）→ 顶部横幅 + 纯运行态退化列（run 照常呈现）。
@@ -92,7 +93,7 @@
                 :key="`${card.site.callSiteId}-${card.site.line}:${card.site.column}`"
                 class="flex flex-col gap-1 rounded-sm border px-2 py-1.5"
                 :class="card.pending ? 'border-dashed border-hairline' : 'border-hairline bg-bg-input'"
-                :data-testid="`wfvz-card-${card.location !== '' ? card.location : card.title}`"
+                :data-testid="`wfvz-card-${card.site.callSiteId}`"
                 :data-call-site-id="card.site.callSiteId"
                 :data-loop-nest="card.site.loopNest"
                 :data-pending="card.pending ? 'true' : 'false'"
@@ -110,10 +111,6 @@
                     aria-hidden="true"
                     data-testid="wfvz-card-loop-marker"
                   />
-                  <span
-                    class="shrink-0 font-mono text-[length:var(--text-3xs)] text-neutral-faint"
-                    data-testid="wfvz-card-location"
-                  >{{ card.location }}</span>
                 </div>
                 <!-- 并行扇出组头（同卡时间重叠 ≥2 实例：并发数 + 组 token） -->
                 <div
@@ -154,7 +151,7 @@
                     data-testid="wfvz-instance-tokens"
                   >{{ instanceTokens(item) }}</span>
                 </Button>
-                <!-- 待触发（零实例静态点：名字表达式 + 定位，中性虚线卡） -->
+                <!-- 待触发（零实例静态点：可读名 + ↻ 标注，中性虚线卡） -->
                 <span
                   v-if="card.pending"
                   class="text-[length:var(--text-3xs)] text-neutral-faint"

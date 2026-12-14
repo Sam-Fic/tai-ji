@@ -3,13 +3,18 @@
  * B12 真机探针：浮层双层画布 + 已用 token 统计（renderer 资源，CDP 驱动；判定值 B12_PASS）。
  *
  * 断言面（acceptance.md B12 行逐条落探针）：
+ * ⑥ 真实 RFL 产物静态骨架（段⑥，不经 app 实例）：packages/subagent-core 真实交付产物
+ *    review-fix-loop.js 经共享 parseCallSiteSkeleton —— 只产 agent 点（零 log/phase 误报）、
+ *    phase 归属段位正确、failFastAgent helperOf 标注、loopNest=2。
  * ① 开跑前静态骨架（零 step 窗口 = 探针夹具脚本 phase 后 sleep 6s）：agent(c) 卡标题 =
- *    表达式原文 `c`（无 `*`）+ `L<行>:<列>` 定位；零 unsupported 拒绝页。
+ *    可读降级名 `c`（表达式短名，非裸原文/非 `*`）+ 零 L<行>:<列> 可见文本；零 unsupported
+ *    拒绝页。
  * ② 运行后绑定：subagent_batch 3 并行实例同 callSiteId 扇出组（组头并发数=3、零 rt-* 派生
  *    卡、零空壳孤立卡）；两轮 Review/Aggregate/Fix 切 `Cycle 1 ↺ Cycle 2` 泳道；跨阶段调用
  *    点两列各一卡、各挂本列实例（不窜列不复制）；列内序 = 静态源码序 × stepIndex。
  * ③ token 三级（实例 < 本轮 < 整 Run，后值严格更大）+ 事件流 seq 混排（worker-log 与步骤
- *    同列表序）+ 长文本卡片裁剪不越右边框。
+ *    同列表序）+ 长文本卡片裁剪不越右边框；画布 DOM 零 `*` 零 L:col（段⑤可读化断言，
+ *    prerun 与 cycle 画布双扫）。
  * ④ 点击实例卡 → 右侧 AgentStreamDrawer 打开（成员会话 tab）。
  * ⑤ 不可解析源码 → 「骨架不可用：<原因>」横幅 + 纯运行态视图，run 不被静态分析阻断。
  *
@@ -18,6 +23,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import {
   obs, finish, fact, sleep,
@@ -26,6 +33,39 @@ import {
   runsDirOf, readJournals, waitForJournal, waitFor, waitIdle, findSessionJsonl,
   createProbeInstance,
 } from './b11-lib.mjs'
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+
+/**
+ * 真实 RFL 产物静态骨架探针（段⑥——结构断言对真实交付产物而非玩具夹具；
+ * B12 曾只用 makeScript() 无循环玩具夹具，绕过了「log 全量误报 + 循环内 phase
+ * 置 null → 开跑前骨架全空」缺陷，G4 实锤缺口）。经 tsx 调共享 parseCallSiteSkeleton。
+ */
+function probeRealRflSkeleton() {
+  const rflPath = path.join(REPO_ROOT, 'packages', 'subagent-core', 'workflows', 'review-fix-loop.js')
+  const coreDir = path.join(REPO_ROOT, 'packages', 'subagent-core')
+  const evalScript = [
+    "import fs from 'node:fs';",
+    "import { parseCallSiteSkeleton } from './src/workflow2/domain/skeleton.ts';",
+    `const src = fs.readFileSync(${JSON.stringify(rflPath)}, 'utf8');`,
+    'const sk = parseCallSiteSkeleton(src);',
+    'process.stdout.write(JSON.stringify({',
+    '  parsed: sk.parsed,',
+    '  total: sk.callSites.length,',
+    '  allAgent: sk.callSites.every((s) => s.kind === "agent"),',
+    '  phases: sk.phases,',
+    '  helpers: sk.callSites.filter((s) => s.helperOf !== undefined).map((s) => ({ helperOf: s.helperOf, phase: s.phase, loopNest: s.loopNest, nameExpr: s.nameExpr })),',
+    '  segment: sk.callSites.filter((s) => s.helperOf === undefined).map((s) => ({ phase: s.phase, loopNest: s.loopNest, nameExpr: s.nameExpr, dynamicName: s.dynamicName })),',
+    '}));',
+  ].join('\n')
+  // 测试基建语义超时（探针子进程上限；非运行时判死机制）。
+  const r = spawnSync('npx', ['tsx', '-e', evalScript], { cwd: coreDir, encoding: 'utf-8', timeout: 120_000 })
+  if (r.status !== 0 || !r.stdout.trim().startsWith('{')) {
+    return { parsed: false, error: (r.stderr || r.stdout || '').slice(-400) }
+  }
+  return JSON.parse(r.stdout.trim())
+}
+
 
 const argv = process.argv.slice(2)
 const keep = argv.includes('--keep')
@@ -374,6 +414,37 @@ async function openOverlayForRun(pageRef, runId, scriptName) {
 }
 
 try {
+  // ── ⑥ 真实 RFL 产物静态骨架（结构断言，不依赖 app 实例——先于 DOM 段）──
+  const rfl = probeRealRflSkeleton()
+  fact('b12.real-rfl-skeleton', rfl)
+  obs('realrfl.parsed', rfl.parsed === true, rfl.parsed === true ? `total=${rfl.total}` : `error=${rfl.error ?? '?'}`)
+  obs(
+    'realrfl.agent-only-no-log-false-positive',
+    rfl.allAgent === true && rfl.total === 5,
+    `total=${rfl.total} allAgent=${rfl.allAgent}（RFL 真实 agent 派发结构 = 1 helper 转发 + 2 aggregate + 2 commit 修复）`,
+  )
+  obs('realrfl.phases-order', JSON.stringify(rfl.phases) === JSON.stringify(['Review', 'Aggregate', 'Fix']), `phases=${JSON.stringify(rfl.phases)}`)
+  obs(
+    'realrfl.helper-failfastagent',
+    rfl.helpers?.length === 1 && rfl.helpers[0]?.helperOf === 'failFastAgent' && rfl.helpers[0]?.phase === null,
+    `helpers=${JSON.stringify(rfl.helpers)}`,
+  )
+  const seg = rfl.segment ?? []
+  const aggregateSites = seg.filter((s) => s.phase === 'Aggregate')
+  const fixSites = seg.filter((s) => s.phase === 'Fix')
+  obs(
+    'realrfl.phase-attribution-loopnest',
+    aggregateSites.length === 2 &&
+      fixSites.length === 2 &&
+      [...aggregateSites, ...fixSites].every((s) => s.loopNest === 2),
+    `aggregate=${aggregateSites.length} fix=${fixSites.length} loopNests=${[...aggregateSites, ...fixSites].map((s) => s.loopNest).join(',')}`,
+  )
+  obs(
+    'realrfl.readable-names',
+    seg.every((s) => !/[*]/.test(s.nameExpr)),
+    `nameExprs=${JSON.stringify(seg.map((s) => s.nameExpr))}`,
+  )
+
   instance = await createProbeInstance({ name: instanceName, script, dataDir, tps: 700 })
   const info = await instance.launch()
   fact('env.launch', { pid: info.pid, dataDir })
@@ -422,18 +493,21 @@ try {
   const opened = await openOverlayForRun(page, prerunRunId, 'viz-prerun')
   obs('overlay.open-via-tray', opened, opened ? 'overlay + canvas2 mounted' : 'overlay not opened from tray row')
 
-  // 静态骨架：agent(c) 卡标题 = 表达式原文 c + L<行>:<列> 定位 + 零 `*` + 零 unsupported。
+  // 静态骨架：agent(c) 卡标题 = 可读降级名 c（表达式短名）+ 零 `*` + 零 L<行>:<列>
+  //（T013：行号列号曾画在卡上被用户明令否决——location 只留在数据模型供内部对齐）+ 零 unsupported。
   const prerunStatic = await pageWait(page, () => {
     const canvas = document.querySelector('[data-testid="wfvz-canvas2"]')
     if (canvas === null) return undefined
     const cards = [...canvas.querySelectorAll('[data-testid^="wfvz-card-"]')]
     const titles = cards.map((c) => c.querySelector('[data-testid="wfvz-card-title"]')?.textContent ?? '')
     const locations = cards.map((c) => c.querySelector('[data-testid="wfvz-card-location"]')?.textContent ?? '')
+    const visibleText = canvas.textContent ?? ''
     return {
       cardCount: cards.length,
       titles,
       locations,
-      hasStar: canvas.textContent?.includes('*') ?? true,
+      hasStar: visibleText.includes('*'),
+      hasLCol: /L\d+:\d+/.test(visibleText),
       unsupported: document.querySelector('[data-testid="wfvz-overlay-dag-error"]') !== null || document.querySelector('.wfvz-unsupported') !== null,
       skeletonUnavailable: document.querySelector('[data-testid="wfvz-canvas-skeleton-unavailable"]') !== null,
       columns: [...canvas.querySelectorAll('[data-testid^="wfvz-column-"]')].map((col) => col.getAttribute('data-testid')),
@@ -448,9 +522,9 @@ try {
     `titles=${JSON.stringify(prerunStatic?.titles)}`,
   )
   obs(
-    'prerun.location-format',
-    (prerunStatic?.locations ?? []).some((l) => /^L\d+:\d+$/.test(l)),
-    `locations=${JSON.stringify(prerunStatic?.locations)}`,
+    'prerun.zero-location-format',
+    (prerunStatic?.locations ?? []).every((l) => !/^L\d+:\d+$/.test(l)) && prerunStatic?.hasLCol === false,
+    `locations=${JSON.stringify(prerunStatic?.locations)} hasLCol=${prerunStatic?.hasLCol}`,
   )
   obs('prerun.no-star', prerunStatic?.hasStar === false, `hasStar=${prerunStatic?.hasStar}`)
   obs('prerun.no-unsupported-page', prerunStatic?.unsupported === false, `unsupported=${prerunStatic?.unsupported}`)
@@ -602,6 +676,12 @@ try {
       cycle: [...canvas.querySelectorAll('[data-testid="wfvz-cycle-tokens"]')].map((el) => Number((el.textContent ?? '').match(/(\d+)/)?.[1] ?? 0)),
       instance: [...canvas.querySelectorAll('[data-testid="wfvz-instance-tokens"]')].map((el) => Number((el.textContent ?? '').match(/(\d+)/)?.[1] ?? 0)),
     }
+    const visibleText = canvas.textContent ?? ''
+    const readable = {
+      hasStar: visibleText.includes('*'),
+      hasLCol: /L\d+:\d+/.test(visibleText),
+      cardTitles: [...canvas.querySelectorAll('[data-testid="wfvz-card-title"]')].map((el) => el.textContent ?? ''),
+    }
     const cycleEls = [...canvas.querySelectorAll('[data-testid^="wfvz-cycle-"]')].filter((c) => /^wfvz-cycle-\d+$/.test(c.getAttribute('data-testid') ?? ''))
     const cycleTokenSums = cycleEls.every((cyc) => {
       const inst = [...cyc.querySelectorAll('[data-testid="wfvz-instance-tokens"]')].reduce((sum, el) => sum + Number(el.textContent ?? '0'), 0)
@@ -621,6 +701,7 @@ try {
       tokens,
       cycleTokenSums,
       instanceTotal: [...canvas.querySelectorAll('[data-testid^="wfvz-instance-"]')].length,
+      readable,
     }
     void cycleTokenSums
   }, 20_000)
@@ -632,6 +713,11 @@ try {
   obs('cycle.cross-site-two-columns', (cycleCanvas?.crossSiteCount ?? 0) >= 1, `crossSites=${cycleCanvas?.crossSiteCount}`)
   obs('cycle.cross-no-dup', cycleCanvas?.crossNoDup === true, `crossNoDup=${cycleCanvas?.crossNoDup}`)
   obs('cycle.column-order-stepindex', cycleCanvas?.perCardOrder === true, `perCardOrder=${cycleCanvas?.perCardOrder}`)
+  obs(
+    'cycle.readable-zero-star-zero-lcol',
+    cycleCanvas?.readable?.hasStar === false && cycleCanvas?.readable?.hasLCol === false,
+    `hasStar=${cycleCanvas?.readable?.hasStar} hasLCol=${cycleCanvas?.readable?.hasLCol} titles=${JSON.stringify(cycleCanvas?.readable?.cardTitles)}`,
+  )
 
   // token 三级：实例最大值 < 本轮最大值 < 整 Run。
   const t = cycleCanvas?.tokens ?? {}

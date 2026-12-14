@@ -118,18 +118,18 @@ describe('deriveRuntimeCanvas（B12 双层画布派生）', () => {
     expect(card?.fanoutGroups[0]?.totalTokens).toBe(30)
   })
 
-  it('开跑前（零 occurrence）：declaredPhases 列 + 待触发卡（nameExpr 原文 + L 行:列）', () => {
+  it('开跑前（零 occurrence）：declaredPhases 列 + 待触发卡（可读名；零 L:col）', () => {
     const view: CanvasRunView = { status: 'running', agentCalls: [], usedTokens: 0 }
     const canvas = deriveRuntimeCanvas(view, cycleSkeleton())
     expect(canvas.cycles).toHaveLength(1)
     expect(canvas.cycles[0]?.columns.map((c) => c.phase)).toEqual(['Review', 'Aggregate', 'Fix'])
     const reviewCards = canvas.cycles[0]?.columns[0]?.cards ?? []
-    expect(reviewCards).toHaveLength(0) // 骨架点全 loopNest>0（跨阶段）——零实例不渲染
-    // 待触发形态由静态 phase 段专属点承载：换固定 phase 骨架验证
+    expect(reviewCards).toHaveLength(0) // 骨架点全 phase=null（跨阶段）——零实例不渲染
+    // 待触发形态由静态 phase 段专属点承载：换固定 phase 骨架验证（loopNest>0 不再影响归属）
     const fixed: VizSkeleton = {
       ...cycleSkeleton(),
       callSites: [
-        { callSiteId: 1, kind: 'agent', line: 111, column: 45, nameExpr: 'c', phase: 'prep', loopNest: 0, dynamicName: true },
+        { callSiteId: 1, kind: 'agent', line: 111, column: 45, nameExpr: 'c', phase: 'prep', loopNest: 2, dynamicName: true },
       ],
       phases: ['prep'],
       declaredPhases: ['prep'],
@@ -138,7 +138,53 @@ describe('deriveRuntimeCanvas（B12 双层画布派生）', () => {
     const card = canvas2.cycles[0]?.columns[0]?.cards[0]
     expect(card?.pending).toBe(true)
     expect(card?.title).toBe('c')
-    expect(card?.location).toBe('L111:45')
+    expect(card?.site.loopNest).toBe(2)
+    expect(JSON.stringify(canvas2)).not.toMatch(/L\d+:\d+/)
+  })
+
+  it('卡名可读化降级：helper 转发 / 字面量 / 模板串 / 拼接链 / 复杂表达式，全卡零 * 零 L:col', () => {
+    const view: CanvasRunView = { status: 'running', agentCalls: [], usedTokens: 0 }
+    const skeleton: VizSkeleton = {
+      callSites: [
+        { callSiteId: 1, kind: 'agent', line: 3, column: 3, nameExpr: '"aggregate"', phase: 'Aggregate', loopNest: 2, dynamicName: false },
+        { callSiteId: 2, kind: 'agent', line: 6, column: 5, nameExpr: 'call', phase: 'Aggregate', loopNest: 0, dynamicName: true, helperOf: 'failFastAgent' },
+        { callSiteId: 3, kind: 'agent', line: 9, column: 3, nameExpr: '`' + '${slug}-task-${index}' + '`', phase: 'Build', loopNest: 0, dynamicName: true },
+        { callSiteId: 4, kind: 'agent', line: 12, column: 3, nameExpr: '"commit-env-fix-b" + batchIndex + "-r" + round', phase: 'Fix', loopNest: 2, dynamicName: true },
+        { callSiteId: 5, kind: 'agent', line: 15, column: 3, nameExpr: 'a.b ? x(y) : z', phase: 'Fix', loopNest: 2, dynamicName: true },
+      ],
+      phases: ['Aggregate', 'Build', 'Fix'],
+      declaredPhases: ['Aggregate', 'Build', 'Fix'],
+      parsed: true,
+    }
+    const canvas = deriveRuntimeCanvas(view, skeleton)
+    const titles = canvas.cycles[0]?.columns.flatMap((col) => col.cards.map((card) => card.title)) ?? []
+    expect(titles).toContain('aggregate')
+    expect(titles).toContain('failFastAgent · 转发')
+    expect(titles).toContain('{slug}-task-{index}')
+    expect(titles).toContain('commit-env-fix-b{batchIndex}-r{round}')
+    expect(titles).toContain('调用点 #5')
+    const allText = JSON.stringify(canvas)
+    expect(allText).not.toContain('*')
+    expect(allText).not.toMatch(/L\d+:\d+/)
+  })
+
+  it('运行期列：phase 段专属点不再被 loopNest 过滤（RFL 形态开跑前 Aggregate/Fix 列非空）', () => {
+    const view: CanvasRunView = { status: 'running', agentCalls: [], usedTokens: 0 }
+    const skeleton: VizSkeleton = {
+      callSites: [
+        { callSiteId: 1, kind: 'agent', line: 5, column: 3, nameExpr: '"reviewer" + r', phase: null, loopNest: 0, dynamicName: true, helperOf: 'failFastAgent' },
+        { callSiteId: 2, kind: 'agent', line: 9, column: 3, nameExpr: '"aggregate"', phase: 'Aggregate', loopNest: 2, dynamicName: false },
+        { callSiteId: 3, kind: 'agent', line: 13, column: 5, nameExpr: '"commit-env-fix-b" + batchIndex', phase: 'Fix', loopNest: 2, dynamicName: true },
+      ],
+      phases: ['Review', 'Aggregate', 'Fix'],
+      declaredPhases: [],
+      parsed: true,
+    }
+    const canvas = deriveRuntimeCanvas(view, skeleton)
+    const cols = canvas.cycles[0]?.columns ?? []
+    expect(cols.find((c) => c.phase === 'Review')?.cards).toHaveLength(0) // 跨阶段点零执行不渲染
+    expect(cols.find((c) => c.phase === 'Aggregate')?.cards.map((c) => c.title)).toEqual(['aggregate'])
+    expect(cols.find((c) => c.phase === 'Fix')?.cards.map((c) => c.title)).toEqual(['commit-env-fix-b{batchIndex}'])
   })
 
   it('骨架不可用：parsed:false → 纯运行态退化列 + parseError 透出（零伪造静态点）', () => {
