@@ -269,7 +269,7 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
  * IManagedSessionView → SessionSummary 的透传，非读取点）。
  */
 export const SURFACE_PASSTHROUGH_EXCLUDE = new Set([
-  'packages/runtime/src/services/session/session-summary.ts:38',
+  'packages/runtime/src/services/session/session-summary.ts:61',
 ])
 
 /**
@@ -301,8 +301,8 @@ export const SURFACE_READ_POINTS = new Map([
   // armNotifyClaim/sendDispatchFailureResult 提取，handleList 拆 listScanEntries/mergeArchiveEntries/
   // filterBySearch，提取体插入同一文件前段）；1217→672 / 827→356 随 max-lines 拆分漂移
   // （notify bridge 与 query helpers 提取至同目录独立文件）
-  ['packages/runtime/src/transport/session-manager-handler.ts:356', 'btw-address-gate'],
-  ['packages/runtime/src/transport/session-manager-handler.ts:672', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:357', 'btw-address-gate'],
+  ['packages/runtime/src/transport/session-manager-handler.ts:673', 'btw-address-gate'],
   // 用途②：抑制类只读判别（W4b 收编后判别器 = session.list {surface:'btw'} 拉取缓存，
   // 入口 = btw-line-membership 模块；原 session.surfaces 派生表已按协议收缩删除）
   ['packages/renderer/src/composables/effects/useCompletionNotify.ts:59', 'suppression'],
