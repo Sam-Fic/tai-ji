@@ -150,21 +150,32 @@ describe('W4TC3: UserBubble 展示态', () => {
   })
 })
 
-// ── [vid-view-readonly] vid 视图（subagent/agentcall 快照）动作入口裁剪 ──
+// ── [vid-view-readonly] vid 视图（subagent 快照）动作入口裁剪 ──
 // vid 只做前端路由 key，编辑重发 / 撤回是动作类 RPC，会被 shared vid RPC 门拒绝——入口裁剪
 // 在 UserBubble 单点完成（isVidView 谓词 import 自 shared）；复制是本地动作保留。
+// [cleanup-legacy] E23/A15 裁决：agentcall 两段式通道构造全仓清零（B14-06 负向组），
+// UserBubble 的 agentcall 特判分支随之拆除——agentcall vid 不再有只读裁剪终态，
+// 动作防御下沉 shared vid-rpc-gate（见下方对位条目）。
 // 编辑按钮无专属 testid，按 title 定位（vitest.setup 的 t mock 返回 key 本身）。
 describe('[vid-view-readonly] UserBubble vid 视图动作裁剪', () => {
-  it.each([
-    ['subagent 三段式 vid', 'subagent:main-1:sub-1'],
-    ['agentcall 两段式 vid', 'agentcall:acs-1'],
-  ])('%s → 编辑/撤回按钮不渲染，仅剩复制', (_label, vid) => {
-    const wrapper = mountBubble({ sessionId: vid, canEdit: true, isSessionEditable: false })
+  it('subagent 三段式 vid → 编辑/撤回按钮不渲染，仅剩复制', () => {
+    const wrapper = mountBubble({ sessionId: 'subagent:main-1:sub-1', canEdit: true, isSessionEditable: false })
     const actions = wrapper.find('[data-testid="user-bubble-actions"]')
     expect(actions.exists()).toBe(true)
     expect(actions.find('button[title="panel.message.editReplace"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="msg-revoke-button"]').exists()).toBe(false)
     expect(actions.findAll('button')).toHaveLength(1) // 仅复制
+  })
+
+  it('agentcall 两段式 vid 不再特判（E23 通道退役：分支拆除终态，按钮渲染与真实 id 同径）', () => {
+    // 锁拆除终态：UserBubble 零 agentcall 分支（B14-06 锁零活跃构造点，分支不可回潮）；
+    // 动作类 RPC 防御由 shared vid-rpc-gate 承担（入口不再重复判）。
+    const wrapper = mountBubble({ sessionId: 'agentcall:acs-1', canEdit: true, isSessionEditable: false })
+    const actions = wrapper.find('[data-testid="user-bubble-actions"]')
+    expect(actions.exists()).toBe(true)
+    expect(actions.find('button[title="panel.message.editReplace"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="msg-revoke-button"]').exists()).toBe(true)
+    expect(actions.findAll('button')).toHaveLength(3)
   })
 
   it('真实 id（canEdit=true 非活跃）→ 三按钮照常渲染（对照）', () => {
