@@ -2698,8 +2698,9 @@ export type SessionEditAndResendReply =
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
  * 字面量逐字对齐；改码须先改设计再同步此处与 workflow-viz-protocol.test.ts 锚定集）。
  * 值语义：
- * - legacy_format_unsupported：旧格式 run（同目录仅存 `.record.jsonl`，裁决 2=A 一刀切
- *   拒读——api.md「旧格式一刀切处置」；静态指引无重试）；
+ * - legacy_format_unsupported：预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态
+ *   （真实旧 run id 不匹配 wf2 id 词表，runtime 读侧路由 record_not_found；工具 / 命令
+ *   侧则先经 isWorkflowRunId 词表判 invalid_params；静态指引无重试）；
  * - no_script_source：journal 首帧无冻结 scriptSource（解析器写前冻结缺失）；
  * - record_not_found：journal 文件不存在或已被清理（点击列表中这类 run 打开 overlay
  *   即触发，非边角）；
@@ -2731,7 +2732,9 @@ export type WorkflowDagReply =
 /**
  * session.getWorkflowRunEvents 的错误码闭集（workflow-visualization 设计 §3.1-2
  * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：legacy_format_unsupported →
- * 旧格式 run（裁决 2=A 一刀切拒读）静态指引；record_not_found → 静态指引
+ * 预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态（真实旧 run id 路由
+ * record_not_found——runtime 读侧；工具/命令侧先经 id 词表判 invalid_params）静态指引；
+ * record_not_found → 静态指引
  * 「该 run 无事件流记录（已清理）」；暂时性失败走 RPC 通道错误 error
  * envelope → 子页错误 + 重试按钮——两形态在 renderer 侧归一。
  */

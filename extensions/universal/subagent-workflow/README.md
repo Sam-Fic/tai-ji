@@ -90,11 +90,11 @@ pi --tools todo,goal_control,workflow_run,subagent_start,ask_user
 
 Workflow run 有两类结束形态：**终局**（outcome 区分 `done` / `partially_succeeded` / `failed` / `cancelled`——成败已定）与**中断**（`interrupted` 暂停态——执行被打断但可续跑）。`workflow_run` 启动 run；`workflow_control` 共 3 个 action：`status` / `abort` / `resume`。run 的 `name` 仅接受 `.js` 绝对路径（通常是 `<available_workflows>` 条目的 `<location>`；任意声明 `@pi-meta kind:"workflow"` 的绝对 `.js` 路径均可），裸名 / 相对路径拒绝（`not_found`，拒单文案列全部可用条目及 location，按 location 重试即可）。
 
-- **status（状态查询）**：`{"action":"status"}` 列本会话全部 run 摘要（内存活跃 + `workflow/runs/*.jsonl` 磁盘扫描，runId 倒序；每行含 lifecycle/outcome/name/elapsed/tokens，脚本非正常终局带 `script:<tag>`）；带 `{"action":"status","runId":"<id>"}` 返回该 run 摘要 + 步骤表（每步一行：`stepIndex / status / name / model / durationMs / tokens / error`，超 8000 字符时优先保留失败行）。带 `runId` 查无此 run 时报错并给出恢复动作；仅存旧 `<runId>.record.jsonl` 时报 `legacy_format_unsupported`
+- **status（状态查询）**：`{"action":"status"}` 列本会话全部 run 摘要（内存活跃 + `workflow/runs/*.jsonl` 磁盘扫描，runId 倒序；每行含 lifecycle/outcome/name/elapsed/tokens，脚本非正常终局带 `script:<tag>`）；带 `{"action":"status","runId":"<id>"}` 返回该 run 摘要 + 步骤表（每步一行：`stepIndex / status / name / model / durationMs / tokens / error`，超 8000 字符时优先保留失败行）。带 `runId` 查无此 run 时报错并给出恢复动作；`wf2-` 形态 id 仅存旧 `<runId>.record.jsonl` 时报 `legacy_format_unsupported`（真实旧格式 run id 不匹配 wf2 词表，直接判参数非法）
 - **abort（主动取消）**：`{"action":"abort","runId":"<id>"}` → `cancelled` 终局（在途步骤原子收敛为 `cancelled`）。要新结果就重新 run
 - **resume（断点续跑）**：`{"action":"resume","runId":"<id>"}`（可选 `args` 必须与首帧参数 deep-equal；可选 `model` / `thinkingLevel` 切模型）——对 interrupted run 从断点恢复：已完成的调用回放缓存零 token、未完成的按三档恢复（会话完整 → 捞回结果；请求未完成 → 同会话续写；会话不在 → 整跑）；`/workflows resume <id>` 同能力
 - **session 切换/关闭时**，所有 running run 转 `interrupted` 暂停态（被打断不记失败）——回原 session 可 resume 续跑
-- **持久化 = 真单文件事件流**（`<runId>.jsonl`，append-only 单一事实源）：9 类事件由共享 `reduce()` 折叠得出；旧 `<runId>.record.jsonl` 读/续跑显式报 `legacy_format_unsupported`，不做兼容视图
+- **持久化 = 真单文件事件流**（`<runId>.jsonl`，append-only 单一事实源）：9 类事件由共享 `reduce()` 折叠得出；旧格式 `<runId>.record.jsonl` 不做兼容视图（`wf2-` 形态 id 仅存旧记录时报 `legacy_format_unsupported`；真实旧格式 run id 不匹配 wf2 词表，读/续跑判参数非法）
 - **步骤失败即信封化**：单个 `agent()` 失败以 `step.settled(failed)` 落定并继续其余步骤，run 按结果聚合为 `partially_succeeded` / `failed`；无 worker 崩溃自动重建/重试（ADR-0190：不做自动恢复，失败显式上报）
 
 ## 性能：sessions-index.json 持久化索引

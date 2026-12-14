@@ -96,7 +96,7 @@ export default {
     eventsNotFound: 'No event stream record for this run',
     eventsNotFoundHint: 'The run record has been cleaned up; the event stream is unavailable',
     eventsLegacy: 'Legacy-format runs are no longer readable',
-    eventsLegacyHint: 'Legacy format (.record.jsonl) has been retired by the one-cut verdict; re-initiate unfinished runs to continue',
+    eventsLegacyHint: 'This run only has a legacy record (.record.jsonl), which the current version no longer reads; re-initiate the workflow to continue',
     eventsLoadFailed: 'Failed to load event stream',
     eventsOversize: 'Event stream too large, unavailable',
     eventsOversizeHint: 'This run’s record file exceeds the read limit (32 MB); the event stream cannot be shown. The run itself is unaffected',

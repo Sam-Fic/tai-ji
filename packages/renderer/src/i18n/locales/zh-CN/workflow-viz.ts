@@ -103,7 +103,7 @@ export default {
     eventsNotFound: '该 run 无事件流记录',
     eventsNotFoundHint: '运行记录已被清理，无法查看事件流',
     eventsLegacy: '旧格式 run 已不再支持读取',
-    eventsLegacyHint: '旧格式（.record.jsonl）已随一刀切处置退役；重新发起未完成的工作流即可继续',
+    eventsLegacyHint: '该运行仅存旧格式记录（.record.jsonl），当前版本已不再读取；如需继续请重新发起工作流',
     eventsLoadFailed: '事件流加载失败',
     eventsOversize: '事件流过大，暂不可用',
     eventsOversizeHint: '该 run 的记录文件超出读取上限（32MB），事件流无法展示；run 本身不受影响',
