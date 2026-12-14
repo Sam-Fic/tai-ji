@@ -337,17 +337,6 @@ if (!storeReady) {
   process.exit(3)
 }
 console.log('[t19] renderer 已重置到冷态（reload + chat store 就绪）')
-// 形态标记：dev 实例的 renderer 由 Vite http 提供，prod 是 file:// 产物。dev 构建含
-// vue-i18n 的 intlify performance.measure 打点（prod 产物零打点，取证见
-// docs/todo/renderer-performancemeasure-accumulation.md），叠加 V8 懒编译——超容差在
-// dev 形态不足以判泄漏，按 diagnostic-only 输出（prod file: 形态仍按判据判定）。
-const pageProtocol = await cdp.send('Runtime.evaluate', { expression: 'location.protocol', returnByValue: true })
-  .then((r) => r.result?.value).catch(() => '')
-const devForm = pageProtocol !== 'file:'
-console.log(devForm
-  ? `T19_FORM=dev-http (diagnostic only)  protocol=${pageProtocol}`
-  : 'T19_FORM=file-prod')
-
 const snapshots = []
 for (let i = 0; i < snapshotCount; i++) {
   if (i > 0) await cycle(rt, cdp, i)
@@ -436,12 +425,6 @@ for (const g of growth.slice(0, topN)) {
 }
 
 if (steadyMedian > tolerance) {
-  if (devForm) {
-    console.log(`[t19] 稳态相邻拍差中位数 ${(steadyMedian / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——`
-      + 'dev 形态按 diagnostic-only 处理（dev-only 打点与 V8 懒编译噪声；prod file: 形态仍按判据判定）')
-    console.log(`LEAK_BOUNDED (T19_FORM=dev-http diagnostic-only; steadyMedian=${(steadyMedian / MIB).toFixed(1)}MiB > tolerance=${(tolerance / MIB).toFixed(1)}MiB)`)
-    process.exit(0)
-  }
   console.error(`[t19] 稳态相邻拍差中位数 ${(steadyMedian / MIB).toFixed(1)}MiB 超容差 ${(tolerance / MIB).toFixed(1)}MiB——每循环持续增长，会话增删循环泄漏`)
   process.exit(1)
 }
