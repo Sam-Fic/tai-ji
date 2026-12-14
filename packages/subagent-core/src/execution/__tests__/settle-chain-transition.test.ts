@@ -948,7 +948,7 @@ describe("modelSource 写侧：注册/终态条目与 created 帧同域派生视
       startedAt: 1000,
       id: "sa-1",
       agent: "worker",
-      task: "t",
+      taskPrompt: "t",
       slug: "worker",
       origin: "tool",
       rootSessionId: "root",

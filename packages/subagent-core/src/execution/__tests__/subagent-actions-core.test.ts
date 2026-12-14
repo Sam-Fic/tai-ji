@@ -67,6 +67,7 @@ import { ModelConfigService } from "../assembly/model-config-service.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "../assembly/path-encoding.ts";
 import type { ExecutionHandle, SubagentRecordView, SubagentToolDetails } from "../assembly/types.ts";
 import { clearEngines } from "../engine/registry.ts";
+import { createSubagentSession } from "../persistence/execution-record.ts";
 import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../persistence/alive-store.ts";
 import { readRecordBinding } from "../persistence/state-marker.ts";
 import { SubagentRecordStore } from "../persistence/record-store.ts";
@@ -117,31 +118,20 @@ function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetai
 }
 
 function makeExecRecord(over: Partial<SubagentSession> = {}): SubagentSession {
-  return {
-    id: "bg-1",
+  // [B5 夹具对齐] 走唯一创建入口——旧手写对象的 task/status 死键随单 cast 绕过 tsc，
+  // 新字段形态（taskPrompt/executionPhase）由工厂给定（攻击视角二 MF-3）。
+  const rec = createSubagentSession(over.id ?? "bg-1", {
     agent: "/home/u/agents/reader.md",
     model: "prov/m1",
     thinkingLevel: undefined,
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "src-slug",
     startedAt: 1000,
     rootSessionId: "root-A",
-    parentRecordId: undefined,
-    depth: 0,
-    status: "running",
-    turns: [],
-    turnCount: 1,
-    totalTokens: 10,
-    lastError: undefined,
-    endedAt: undefined,
-    result: undefined,
-    error: undefined,
-    agentResult: undefined,
-    controller: undefined,
-    sessionFile: "sess-1.jsonl",
-    ...over,
-  } as SubagentSession;
+  });
+  rec.sessionFile = "sess-1.jsonl";
+  return Object.assign(rec, over);
 }
 
 function makeRec(over: Partial<SubagentRecordView> = {}): SubagentRecordView {

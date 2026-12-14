@@ -232,7 +232,7 @@ describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
       totalTokens: 42,
       model: "m/x",
       thinkingLevel: undefined,
-      task: "test task",
+      taskPrompt: "test task",
       eventLog: [],
       displayItems: [],
       result: "live result",

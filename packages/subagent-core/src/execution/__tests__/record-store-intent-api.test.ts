@@ -1338,30 +1338,19 @@ describe("agent-binding-sidecar（spawn 链角色标记 sidecar 写点）", () =
   });
 
   function makeBindingRecord(over: Partial<SubagentSession> = {}): SubagentSession {
-    return {
-      id: "sa-test",
+    // [B5 夹具对齐] 走唯一创建入口——旧手写对象的 task/status/round 死键随单 cast
+    // 绕过 tsc，新字段形态由工厂给定（攻击视角二 MF-3）。
+    const rec = createSubagentSession(over.id ?? "sa-test", {
       agent: "general-purpose",
       model: undefined,
       thinkingLevel: undefined,
-      task: "t",
+      mode: "background",
+      taskPrompt: "t",
       slug: "s",
       startedAt: 1,
       rootSessionId: "root-1",
-      parentRecordId: undefined,
-      depth: 0,
-      status: "running",
-      turns: [],
-      turnCount: 0,
-      totalTokens: 0,
-      lastError: undefined,
-      round: 0,
-      endedAt: undefined,
-      result: undefined,
-      error: undefined,
-      agentResult: undefined,
-      controller: undefined,
-      ...over,
-    } as SubagentSession;
+    });
+    return Object.assign(rec, over);
   }
 
   describe("writeSubagentRoleBinding（spawn 链角色标记写点）", () => {

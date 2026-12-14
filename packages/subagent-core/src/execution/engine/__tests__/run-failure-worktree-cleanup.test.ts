@@ -20,22 +20,23 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { doFinalizeRecord, type FinalizeDeps } from "../../persistence/finalize-record.ts";
+import { createSubagentSession } from "../../persistence/execution-record.ts";
 import type { SubagentSessionResult, SubagentSession } from "../../domain/record-model.ts";
 import type { WorktreeHandle } from "../../assembly/types.ts";
 
-/** 最小 record（worktree 绑定可注入；status running 供终态迁移）。 */
+/** 最小 record（走唯一创建入口，worktree 绑定可注入；executionPhase running 供终态迁移——
+ *  [B5 夹具对齐] 旧手写对象的 task/status 死键随 `as unknown as` 绕过 tsc，攻击视角二 MF-3）。 */
 function makeRecord(worktreeHandle?: WorktreeHandle): SubagentSession {
-  return {
-    id: "sa-w3-cleanup",
+  const record = createSubagentSession("sa-w3-cleanup", {
     agent: "tester",
     model: "prov/model",
-    task: "t",
-    status: "running",
+    taskPrompt: "t",
+    slug: "w3-cleanup",
     mode: "background",
     startedAt: Date.now(),
-    turnCount: 0,
-    ...(worktreeHandle !== undefined ? { worktreeHandle } : {}),
-  } as unknown as SubagentSession;
+  });
+  if (worktreeHandle !== undefined) record.worktreeHandle = worktreeHandle;
+  return record;
 }
 
 function makeDeps(cleanup: ReturnType<typeof vi.fn>): FinalizeDeps {

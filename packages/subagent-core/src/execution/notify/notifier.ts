@@ -61,16 +61,20 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 /**
  * notify 门的 record 状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
  * 全部从 SubagentSession 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
+ * [B5 对齐] 字段名 = record 内存字段名（reopenGeneration / roundIndex）——gate 直传
+ * record（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundRound
+ * 恒 `?? 0`，带放弃标记的 record 全部通知被吞（cancel 后续聊新回合成功通知静默丢失，
+ * 攻击视角二 MF-5 根因）。
  */
 export interface NotifyGateRecordState {
-  /** record 当前世代（标记判定的比较基准——非标记槽 epoch；跨世代重复帧由
+  /** record 当前世代（标记判定的比较基准——非标记槽世代；跨世代重复帧由
    *  notifyId（id:epoch:round）投递日志判重承接）。 */
-  readonly epoch?: SubagentEpoch;
+  readonly reopenGeneration?: SubagentEpoch;
   /** 放弃回合标记（gate 判据，单槽）：abort（cancel / 编排性关闭打断）时置在途回合。 */
   readonly lastAbandonedRound?: SubagentAbandonedRoundMark | null;
   /** 当前回合（gate 回注回合缺省源——settle 推进后的值，正常回合通知凭此
    *  越过旧标记；被中断回合不推进，迟到回注回合 ≤ 标记回合被丢弃）。 */
-  readonly round?: number;
+  readonly roundIndex?: number;
 }
 
 /**
@@ -92,10 +96,10 @@ export interface NotifyGateRecordState {
  * 迟到回注的最终拦断面 = 回合身份检查（Continuation.abortActiveRound 废弃回合身份）+
  * 投递日志 notifyId 判重。
  *
- * 正常回合通知不该被旧标记吞的论证（为何比较 record.round 而非标记槽）：正常回合 N settle
- * 后 round 已推进（settleRound +1），回注回合 = record.round > 标记回合 → 放行，重复帧由
- * notifyId 去重兜底；只有「被显式放弃的回合」才进标记（stopReason 单值会被新回合覆盖，
- * 无法承载 per-round 终局）。
+ * 正常回合通知不该被旧标记吞的论证（为何比较 record.roundIndex 而非标记槽）：正常回合 N
+ * settle 后 roundIndex 已推进（settleRound +1），回注回合 = record.roundIndex > 标记回合 →
+ * 放行，重复帧由 notifyId 去重兜底；只有「被显式放弃的回合」才进标记（stopReason 单值会被
+ * 新回合覆盖，无法承载 per-round 终局）。
  *
  * 消费方：Continuation 成功/失败分支双闸 + drain 丢弃通知 + 泛化派发主干尾部
  *（one-shot 回注）+ watchdog 失败通知（run-orchestration）。
@@ -103,12 +107,12 @@ export interface NotifyGateRecordState {
 export function notifyGateAllowsDelivery(
   state: NotifyGateRecordState,
 ): boolean {
-  const currentEpoch = state.epoch ?? 0;
+  const currentEpoch = state.reopenGeneration ?? 0;
   // 标记槽在当前世代且回注回合 ≤ 标记回合 → 丢弃（防双发）。标记槽世代 ≠
   // 当前世代（reopen 残留）→ 标记自然失效，跨世代重复帧由 notifyId 去重承接。
   const mark = state.lastAbandonedRound;
   if (mark != null && mark.reopenGeneration === currentEpoch) {
-    const inboundRound = state.round ?? 0;
+    const inboundRound = state.roundIndex ?? 0;
     if (inboundRound <= mark.round) return false;
   }
   return true;

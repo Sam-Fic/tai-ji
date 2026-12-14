@@ -575,31 +575,21 @@ afterEach(() => {
 // re-export 壳同名符号）在合并文件内冲突，别名 ExecutionAgentResult——体用点 1 处随改
 // （函数返回类型标注，断言零改动）。
 {
+/** 最小 record（走唯一创建入口——executionPhase/roundIndex 等新字段形态由工厂给定，
+ *  禁手写对象 + 单 cast 的旧键形态：单 cast 绕过 tsc，settleRoundToIdle CAS 门读
+ *  executionPhase 得 undefined 即整套件红，攻击视角二 MF-2）。 */
 function makeMinimalRecord(overrides: Partial<SubagentSession> = {}): SubagentSession {
-  return {
-    id: "finalize-test",
+  const record = createSubagentSession(overrides.id ?? "finalize-test", {
     agent: "worker",
     model: "test/model",
     thinkingLevel: undefined,
     mode: "background",
-    task: "test",
+    taskPrompt: "test",
+    slug: "test",
     startedAt: 1000,
     rootSessionId: "session-main",
-    parentRecordId: undefined,
-    depth: 0,
-    status: "running",
-    turns: [],
-    turnCount: 0,
-    totalTokens: 0,
-    lastError: undefined,
-    endedAt: undefined,
-    result: undefined,
-    error: undefined,
-    agentResult: undefined,
-    sessionFile: undefined,
-    controller: undefined,
-    ...overrides,
-  } as SubagentSession;
+  });
+  return Object.assign(record, overrides);
 }
 
 function makeMinimalResult(): ExecutionAgentResult {
@@ -1125,8 +1115,8 @@ describe("settleRoundToIdle — chatMode 回合完成进 idle (M2-A)", () => {
     await expect(settleRoundToIdle(deps, record, { kind: "success", content: "late" })).rejects.toThrow(
       /terminal bookkeeping already frozen/,
     );
-    // 断言先于任何簿记副作用：round 不推进、状态不回滚、无迁移上报
-    expect(record.roundIndex).toBeUndefined();
+    // 断言先于任何簿记副作用：round 不推进（工厂基线 0，冻结门拒绝后不动）、状态不回滚、无迁移上报
+    expect(record.roundIndex).toBe(0);
     expect(record.executionPhase).toBe("idle");
     expect(transitionSpy).not.toHaveBeenCalled();
     expect(deps.emitUnregister).not.toHaveBeenCalled();
@@ -5446,7 +5436,7 @@ describe("SubagentService", () => {
       expect(() => service.queries.findRecord("any")).toThrow(/session ended|session_start|new session/i);
     });
 
-    it("dispose 回收 session 句柄：替换窗口内迟到的写侧不触达 stale pi（不崩进程）", () => {
+    it("dispose 回收 session 句柄：替换窗口内迟到的写侧不触达 stale pi（不崩进程）", async () => {
       // [HISTORICAL] 2026-09-22 真机崩溃（登记见 已归档设计档案 §1.4，已根治）：
       // session 替换（newSession/fork）后 pi 旧 handle 全方法抛 stale 错（runner.invalidate
       // → assertActive），单例 Service 的 _pi 残留指向旧 session——替换窗口内迟到的
@@ -5483,12 +5473,14 @@ describe("SubagentService", () => {
       });
       // register 的 appendEntry 上报 + settleRound 簿记⑧ pending 注销——句柄已回收，
       // 两路都不触达 stale pi（修复前：直接抛 STALE_MSG → 崩进程）
-      expect(() => store.register(record)).not.toThrow();
+      // [U5] 首帧路径内存入表在 syncCreation 之后（写盘成功才入索引）——后续断言
+      // 读内存形态必须先 await。
+      await expect(store.register(record)).resolves.toBeUndefined();
       expect(() =>
         store.settleRound("late-round", { kind: "success", content: "late round done" }),
       ).not.toThrow();
       // 簿记⑧ 确实走到了（record 翻边 idle）——no-op 是句柄短路不是路径没走
-      expect(Reflect.get(store, "records").get("late-round").status).toBe("idle");
+      expect(Reflect.get(store, "records").get("late-round")?.executionPhase).toBe("idle");
     });
 
     it("dispose 幂等(多次调用不抛)", () => {
@@ -6476,22 +6468,22 @@ describe("T4① notify gate（[U5 / §3.2.7] 放弃回合标记阻断 / 其余�
   it("blocks abandoned-round hits; allows settled/running without marks", () => {
     // 放弃回合标记命中（承接原 cancelled 阻断防双发）：同世代回注回合 ≤ 标记回合 → 丢弃。
     expect(
-      notifyGateAllowsDelivery({ lastAbandonedRound: { reopenGeneration: 0, round: 2 }, round: 2 }),
+      notifyGateAllowsDelivery({ lastAbandonedRound: { reopenGeneration: 0, round: 2 }, roundIndex: 2 }),
     ).toBe(false);
     // 标记槽世代 ≠ 当前世代（reopen 残留）→ 标记自然失效，新世代正常回合放行。
     expect(
-      notifyGateAllowsDelivery({ epoch: 1, round: 1, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
+      notifyGateAllowsDelivery({ reopenGeneration: 1, roundIndex: 1, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
     ).toBe(true);
-    // 正常回合（round 已推进越过旧标记）放行——重复帧由 notifyId 去重兜底。
+    // 正常回合（roundIndex 已推进越过旧标记）放行——重复帧由 notifyId 去重兜底。
     expect(
-      notifyGateAllowsDelivery({ round: 3, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
+      notifyGateAllowsDelivery({ roundIndex: 3, lastAbandonedRound: { reopenGeneration: 0, round: 2 } }),
     ).toBe(true);
     // 无标记（settle 竞态迟到回注、user-close/gc 等真实收尾）照旧回注。
     // [u-arch] gate ①（intent=archived 静默）随收起概念删除退役——编排性关闭的
     // 迟到回注阻断由放弃回合标记（下方 dispose 集成用例）+ 回合身份检查 + notifyId
     // 记录集承接。
     expect(notifyGateAllowsDelivery({})).toBe(true);
-    expect(notifyGateAllowsDelivery({ round: 5 })).toBe(true);
+    expect(notifyGateAllowsDelivery({ roundIndex: 5 })).toBe(true);
   });
 
   it("kickOffChatRound 迟到应答回注不注入已编排性关闭的 record（放弃回合标记 gate 承接，[u-arch] gate ①删除后主防线）", async () => {
@@ -7303,7 +7295,7 @@ afterEach(() => {
     fs.rmSync(agentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("[T1 独有面] 首回合 notifyComplete 入参形状：回合结束翻边 idle 后簿记（round 透传 + result 已写）", async () => {
+  it("[T1 独有面] 首回合 notifyComplete 入参形状：回合结束翻边 idle 后簿记（roundIndex 透传 + result 已写）", async () => {
     service.initSession({ pi, sessionId: "root-session" }); // 换上带 spy 捕获的 pi
     // [collect 退役] 成功回合完成通知唯一通道 = notifyHost.notifyComplete（内部
     // toNotifyRecord 映射 + notifier.notify）——观察点挂 notifyComplete（record 入参）。
@@ -7326,7 +7318,7 @@ afterEach(() => {
     // notify-host 的映射用例承保）。[collect 退役] 原「settle 内 notify 与 run 续体
     // collectCoordinator 回注」双调用点收敛为成功回合单通道——用户可见部分
     //（pi.sendMessage）恒 1 条（末尾断言）。
-    expect(spy.mock.calls[0]?.[0]).toMatchObject({ id: record!.id, round: 1, result: "first-round-done" });
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ id: record!.id, roundIndex: 1, result: "first-round-done" });
     // record 留 store（首回合完成不终态化——原 early-return 的正语义）
     expect(internals.store.getMutable(record!.id)).toBe(record);
     // 双通知点同 id:round → dedup：用户可见恰 1 条
@@ -7519,22 +7511,19 @@ function makeBinding(overrides: {
   return { binding, store: storeHarness, pi };
 }
 
-/** 内存 SubagentSession 替身（字段访问范围：id/agent/slug/status/result/
- *  rootSessionId/startedAt/closedReason）。 */
+/** 内存 SubagentSession 替身（走唯一创建入口；字段访问范围：id/agent/slug/
+ *  executionPhase/closedReason/result/rootSessionId/startedAt）。 */
 function makeRecord(overrides: Partial<SubagentSession> = {}): SubagentSession {
-  return {
-    id: "bg-1",
+  const rec = createSubagentSession(overrides.id ?? "bg-1", {
     agent: "worker",
     model: "m",
     mode: "background",
-    task: "t",
+    taskPrompt: "t",
     slug: "fix-bug",
     startedAt: Date.now() - 1000,
-    status: "running",
     rootSessionId: "root-1",
-    turnCount: 3,
-    ...overrides,
-  } as SubagentSession;
+  });
+  return Object.assign(rec, overrides);
 }
 
 /** 磁盘 SubagentRecordView 替身（findLightById 返回形态，最小字段集）。 */
