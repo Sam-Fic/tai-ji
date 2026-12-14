@@ -96,10 +96,9 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
   localFileRead(absPath: string): Promise<LocalFileReadResult>
   /**
    * 在系统默认浏览器打开产物 HTML（内联预览容器头部「在浏览器打开」一键入口）：
-   * 准入 = 与 `localFileRead` 同一白名单谓词（产物子树 + 会话项目 `.tmp/` 子树）叠加
-   * `.html` / `.htm` 扩展名白名单；通过后 main 侧 `shell.openPath` 交系统默认程序。
-   * 越界 / 不存在 / 目录 / 非 HTML / 打开失败均返回结构化 `{ ok: false, reason }`，
-   * 不向 renderer 抛错（消费方按原因显具体文案）。
+   * 准入 = 与 `localFileRead` 同一白名单谓词 + `.html` / `.htm` 扩展名闸（闸门理由单点在
+   * main `isHtmlDocumentPath`）；通过后 main 侧 `shell.openPath` 交系统默认程序。
+   * 失败回结构化 `{ ok: false, reason }`，不向 renderer 抛错。
    */
   localFileOpenInBrowser(absPath: string): Promise<LocalFileOpenResult>
   /** 监听 macOS 全屏状态变化 */

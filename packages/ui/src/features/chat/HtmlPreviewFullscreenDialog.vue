@@ -3,8 +3,8 @@
 
   形态：复用 ui Dialog 原语（遮罩 + Esc 关闭 + 焦点圈定 + sr-only 标题/描述），头部条
   （文件名 + 大小 + 刷新 + 在浏览器打开 + 关闭）+ iframe 占满剩余视口。iframe 与内联容器
-  同一 local-file src（父容器在打开期间卸载内联 iframe，保证同一时刻只有一个 iframe 实例
-  执行文档脚本）。
+  同一 local-file src；父容器在打开瞬间卸载内联 iframe（开侧单实例），关侧退出过渡窗
+  内两 iframe 短暂共存（取舍见父容器文件头）。
 
   安全不变量与内联容器同源：容器 DOM 由 Vue 模板产出（不经 v-html / 信任槽），iframe
   sandbox 单权限 allow-scripts（opaque origin，不给 allow-same-origin / allow-top-navigation /
@@ -19,7 +19,7 @@
     <DialogContent
       hide-close
       data-testid="html-preview-fullscreen-dialog"
-      class="flex h-[92vh] w-[95vw] max-w-[95vw] flex-col gap-0 overflow-hidden p-0"
+      class="flex h-[92vh] w-[95vw] flex-col gap-0 overflow-hidden p-0"
     >
       <DialogTitle class="sr-only">{{ t('panel.htmlPreview.fullscreenTitle') }}</DialogTitle>
       <DialogDescription class="sr-only">{{ t('panel.htmlPreview.fullscreenDesc') }}</DialogDescription>

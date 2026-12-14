@@ -8,15 +8,15 @@
   「源码 | 预览」切换默认预览 + 刷新 + 全屏 + 在浏览器打开 + 收起/展开）+ sandbox iframe
   本体；预检不过时容器退化为降级占位（原卡片降级形态延续）。
 
-  全屏预览：Dialog（复用 ui 原语，遮罩 + Esc/关闭按钮）内 iframe 占满视口；打开期间
-  内联 iframe 卸载（同一时刻只有一个 iframe 实例执行脚本，不双开）。关闭后内联 iframe
-  按当前 src 重新挂载——iframe 重挂载必然重新执行文档脚本，这是浏览器语义（DOM 节点
-  重建），不是状态丢失补偿面。
+  全屏预览：Dialog（复用 ui 原语，遮罩 + Esc/关闭按钮）内 iframe 占满视口；打开瞬间
+  内联 iframe 卸载（开侧单实例，不双跑脚本）。关闭后内联 iframe 按当前 src 重新挂载
+  ——iframe 重挂载必然重新执行文档脚本，这是浏览器语义（DOM 节点重建），不是状态丢失
+  补偿面；Dialog 退出过渡窗（~150ms）内两 iframe 短暂共存，属显式取舍（不为过渡引入
+  时间逻辑）。
 
   在浏览器打开：经 deps.openArtifactInBrowser（可选注入）调主进程
-  `localFile:open-in-browser`，白名单谓词与源码读取同域 + `.html` / `.htm` 扩展名白名单
-  后 shell.openPath 交系统默认程序。打开失败按结构化 reason 在头部条下方显具体文案
-  （无墙钟自动消失，下一次点击重试即刷新）；deps 未 provide 时按钮隐藏。
+  `localFile:open-in-browser`（白名单同源码读取 + `.html`/`.htm` 闸 → shell.openPath），
+  失败按结构化 reason 现译显示；deps 未 provide 时按钮隐藏。
 
   高度策略（实施降级，设计 §6.3 高度自适应条款「协作脚本不可假设」）：iframe 高度固定
   480px（超限 iframe 内部滚动），「展开」切 720px——不做内容高度自适应。原设计的
@@ -155,15 +155,16 @@
         </div>
       </div>
 
-      <!-- 浏览器打开失败：按结构化 reason 显具体文案（无墙钟自动消失；下一次点击重试即刷新） -->
+      <!-- 浏览器打开失败：按结构化 reason 现译显具体文案（locale 切换跟随；无墙钟自动消失，
+           下一次点击重试即刷新） -->
       <div
-        v-if="openError"
+        v-if="openErrorText"
         class="border-b border-border px-3 py-1 text-[length:var(--text-2xs)] text-danger"
         data-testid="html-preview-open-error"
-      >{{ openError }}</div>
+      >{{ openErrorText }}</div>
 
-      <!-- 预览态：预检 pending 中性加载 / sandbox iframe（懒挂载：进视口才设 src；全屏期间内联 iframe 卸载，
-           同一时刻只有全屏 Dialog 内的一个 iframe 在执行——避免同一预览双实例同时跑脚本） -->
+      <!-- 预览态：预检 pending 中性加载 / sandbox iframe（懒挂载：进视口才设 src；全屏打开瞬间
+           内联 iframe 卸载，开侧单实例；关侧 Dialog 退出过渡窗内短暂共存，见文件头说明） -->
       <div v-if="viewMode === 'preview'">
         <div
           v-if="!iframeMounted"
@@ -227,7 +228,7 @@
         :src="iframeSrc"
         :name="displayName"
         :size-text="sizeText"
-        :open-error="openError"
+        :open-error="openErrorText"
         :open-in-browser-available="openInBrowserAvailable"
         :opening="opening"
         @refresh="refresh"
@@ -297,12 +298,14 @@ const probeState = ref<ProbeState>({ kind: 'pending' })
 const viewMode = ref<InlineViewMode>('preview')
 /** 收起/展开高度切换（480 ⇄ 720，模板 Tailwind 类 h-[480px] / h-[720px]；超限由 iframe 内部滚动承载） */
 const expanded = ref(false)
-/** 全屏预览 Dialog（打开期间内联 iframe 卸载，单实例执行） */
+/** 全屏预览 Dialog（开侧单实例：打开瞬间内联 iframe 卸载；关侧 Dialog 退出过渡窗内两 iframe
+ *  短暂共存——为 150ms 重叠引入时间逻辑得不偿失，按现状接受） */
 const fullscreenOpen = ref(false)
-/** 「在浏览器打开」在途锁（防重复点击，无墙钟超时；失败由 openError 承载） */
+/** 「在浏览器打开」在途锁（防重复点击，无墙钟超时；失败由 openErrorReason 承载） */
 const opening = ref(false)
-/** 「在浏览器打开」失败文案（null = 无错误；下一次点击或路径变更时清空，不做时间自动消失） */
-const openError = ref<string | null>(null)
+/** 「在浏览器打开」失败原因（null = 无错误；下一次点击或路径变更时清空，不做时间自动消失）。
+ *  存结构化 reason 而非已翻译文案：locale 热切换时文案跟随，与 sourceErrorText 同范式。 */
+const openErrorReason = ref<string | null>(null)
 /** 懒挂载：进视口后恒 true（已挂载不卸载） */
 const inView = ref(false)
 /** 刷新在途：重检期间保持 iframe 挂载（避免闪空），servable 后 ?r=n 递增重导航 */
@@ -335,14 +338,18 @@ const degradeReason = computed<string | null>(() => {
   return null
 })
 
-/** 降级原因 → i18n key（字面全路径：locale 反向检查要求每个叶子 key 在源码里有字面引用，
- *  动态拼接 `panel.htmlPreview.degrade.${reason}` 会被判为死键） */
-const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
-  invalid_path: 'panel.htmlPreview.invalidPath',
-  unresolved_path: 'panel.htmlPreview.unresolvedPath',
+/** 文件状态原因 → i18n key（降级占位与浏览器打开共用；字面全路径便于反向引用检查） */
+const FILE_REASON_LABEL_KEYS: Readonly<Record<string, string>> = {
   not_found: 'panel.htmlPreview.notFound',
   is_dir: 'panel.htmlPreview.isDir',
   out_of_whitelist: 'panel.htmlPreview.outOfWhitelist',
+}
+
+/** 降级原因 → i18n key（文件状态三原因 + 路径两原因） */
+const DEGRADE_LABEL_KEYS: Readonly<Record<string, string>> = {
+  ...FILE_REASON_LABEL_KEYS,
+  invalid_path: 'panel.htmlPreview.invalidPath',
+  unresolved_path: 'panel.htmlPreview.unresolvedPath',
 }
 
 const displayName = computed(() => basenameOf(trimmedPath.value) || trimmedPath.value || '—')
@@ -395,14 +402,20 @@ const openInBrowserAvailable = computed(
   () => typeof deps.openArtifactInBrowser === 'function' && resolvedPath.value !== null,
 )
 
-/** 打开失败原因 → i18n key（字面全路径，locale 反向检查要求源码里有字面引用） */
+/** 打开失败原因 → i18n key（文件状态三原因 + 打开域两原因） */
 const OPEN_ERROR_LABEL_KEYS: Readonly<Record<string, string>> = {
-  not_found: 'panel.htmlPreview.notFound',
-  is_dir: 'panel.htmlPreview.isDir',
-  out_of_whitelist: 'panel.htmlPreview.outOfWhitelist',
+  ...FILE_REASON_LABEL_KEYS,
   unsupported_type: 'panel.htmlPreview.openUnsupportedType',
   open_failed: 'panel.htmlPreview.openFailed',
 }
+
+/** 打开失败文案（reason 现译——locale 切换跟随；未映射 reason → 固定文案） */
+const openErrorText = computed<string | null>(() => {
+  const reason = openErrorReason.value
+  if (reason === null) return null
+  const key = OPEN_ERROR_LABEL_KEYS[reason]
+  return t(key ?? 'panel.htmlPreview.openFailed')
+})
 
 /** 在系统默认浏览器打开：失败按结构化原因显具体文案（出声不静默），成功清空旧错误 */
 async function openInBrowser(): Promise<void> {
@@ -410,25 +423,25 @@ async function openInBrowser(): Promise<void> {
   const open = deps.openArtifactInBrowser
   if (path === null || !open || opening.value) return
   opening.value = true
-  openError.value = null
+  openErrorReason.value = null
   try {
     await open(path)
   } catch (e) {
     console.warn('[HtmlPreviewInline] openArtifactInBrowser failed:', e)
-    const reason = readReasonOf(e)
-    const key = reason !== undefined ? OPEN_ERROR_LABEL_KEYS[reason] : undefined
-    openError.value = t(key ?? 'panel.htmlPreview.openFailed')
+    // 迟到回包：目标路径已变（流式 fence 改写 / 切 session），不得把旧文件错误写到新文件上
+    if (path !== resolvedPath.value) return
+    openErrorReason.value = readReasonOf(e) ?? 'open_failed'
   } finally {
     opening.value = false
   }
 }
 
 /** 路径变更 → 旧错误不再对应新文件；降级（文件没了/非法）→ 关闭全屏 Dialog 并清错 */
-watch(resolvedPath, () => { openError.value = null })
+watch(resolvedPath, () => { openErrorReason.value = null })
 watch(degradeReason, (reason) => {
   if (reason === null) return
   fullscreenOpen.value = false
-  openError.value = null
+  openErrorReason.value = null
 })
 
 // ── 预检（probe）──

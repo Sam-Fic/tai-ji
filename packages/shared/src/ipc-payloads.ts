@@ -424,10 +424,9 @@ export type LocalFileReadResult =
   | { ok: false; reason: LocalFileReadReason }
 
 /**
- * `localFile:open-in-browser` 失败原因（对话流 HTML 预览「在浏览器打开」一键入口）：
+ * `localFile:open-in-browser` 失败原因：
  * - servable 三原因：白名单 / 存在性 / 目录性（与预检同一谓词，判定顺序同源）
- * - `unsupported_type`：白名单内但不是 HTML 文档（`.html` / `.htm`）——openPath 不是浏览器
- *   专用通道，非 HTML 文件可能被 OS 关联到可执行程序，扩展名白名单是结构防线
+ * - `unsupported_type`：白名单内但不是 HTML 文档（闸门理由见 main `isHtmlDocumentPath`）
  * - `open_failed`：`shell.openPath` 返回错误（无默认处理程序 / 权限等，真因落 main 日志）
  */
 export type LocalFileOpenReason = LocalFileServableReason | 'unsupported_type' | 'open_failed'

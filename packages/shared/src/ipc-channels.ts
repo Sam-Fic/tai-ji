@@ -130,13 +130,14 @@ export const LOCAL_FILE_READ = 'localFile:read' as const
  *
  * invoke 通道：内联预览容器 HtmlPreviewInline 传绝对路径，main 侧经与 `LOCAL_FILE_READ`
  * 同一白名单谓词（产物子树 + 会话项目 `.tmp/` 子树）判定后，委托 `shell.openPath` 交系统
- * 默认程序打开。**扩展名白名单 = `.html` / `.htm`**：openPath 并非浏览器专用通道，任意
- * 可执行/脚本文件都会被 OS 按注册关联启动——只放行 HTML 文档是结构防线，同时把语义锁死
- * 在「浏览器打开」而不是「打开任意文件」。
+ * 默认程序打开；额外叠加 `.html` / `.htm` 扩展名闸（闸门理由单点在 main
+ * `utils/local-file-prefixes.ts` 的 `isHtmlDocumentPath`）。
  *
- * 出参 = `LocalFileOpenResult`（`@taiji/shared` ipc-payloads）：越界 / 不存在 / 目录 /
- * 非 HTML / 打开失败均返回结构化 reason，不向 renderer 抛错。
- * 通道名沿用 `localFile:` 族前缀（与 `LOCAL_FILE_SERVABLE` / `LOCAL_FILE_READ` 同一族）。
+ * 信任边界：外开不继承应用内预览的文档 CSP（`default-src 'none'`）——真实浏览器无此
+ * 限制（可出网/可弹窗）；这是用户显式点击动作带来的边界变更，不是静默行为。
+ *
+ * 出参 = `LocalFileOpenResult`：越界 / 不存在 / 目录 / 非 HTML / 打开失败均返回结构化
+ * reason，不向 renderer 抛错。通道名沿用 `localFile:` 族前缀。
  */
 export const LOCAL_FILE_OPEN_IN_BROWSER = 'localFile:open-in-browser' as const
 

@@ -144,9 +144,8 @@ export function registerLocalFileHandlers(): void {
   })
 
   // localFile:open-in-browser：容器头部「在浏览器打开」一键入口。准入 = 与源码读取同一
-  // servable 谓词（白名单前排 + 存在 + 非目录）叠加 `.html` / `.htm` 扩展名白名单——
-  // openPath 不是浏览器专用通道，非 HTML 文件可能被 OS 关联到可执行程序（结构防线）。
-  // 打开失败（无默认处理程序 / 权限）→ open_failed，真因落 main 日志。
+  // servable 谓词 + `.html` / `.htm` 扩展名闸（闸门理由见 `isHtmlDocumentPath`）；
+  // 打开失败 → open_failed，真因落 main 日志。
   ipcMain.handle(LOCAL_FILE_OPEN_IN_BROWSER, async (_event, rawPath: unknown): Promise<LocalFileOpenResult> => {
     if (typeof rawPath !== 'string' || rawPath.length === 0) {
       return { ok: false, reason: 'out_of_whitelist' }

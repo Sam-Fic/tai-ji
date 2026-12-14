@@ -5,6 +5,7 @@
 // 来源：
 //   - test/local-file-protocol.test.ts（9 用例，skip 0）
 //   - test/local-file-servable.test.ts（17 用例，skip 0）
+//   - test/local-file-open-in-browser.test.ts（8 用例，skip 0）
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { homedir, tmpdir } from 'node:os'

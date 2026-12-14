@@ -332,44 +332,96 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
     const wrapper = await mountInView({ path: '/abs/report.html' }, {
       probeArtifact: vi.fn().mockResolvedValue({ servable: true, size: 2355 }),
     }, { attachTo: true })
-    expect(fullscreenBtn(wrapper).exists()).toBe(true)
-    await fullscreenBtn(wrapper).trigger('click')
-    await flush()
-    await nextTick()
+    try {
+      expect(fullscreenBtn(wrapper).exists()).toBe(true)
+      await fullscreenBtn(wrapper).trigger('click')
+      await flush()
+      await nextTick()
 
-    const dialog = document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')
-    expect(dialog).not.toBeNull()
-    // Dialog 内 iframe：与内联同一 local-file src + 同一 sandbox 单权限（opaque origin）
-    const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
-    expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=1')
-    expect(dialogFrame?.getAttribute('sandbox')).toBe('allow-scripts')
-    // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本）
-    expect(frame(wrapper).exists()).toBe(false)
+      const dialog = document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')
+      expect(dialog).not.toBeNull()
+      // Dialog 内 iframe：与内联同一 local-file src + 同一 sandbox 单权限（opaque origin）
+      const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
+      expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=1')
+      expect(dialogFrame?.getAttribute('sandbox')).toBe('allow-scripts')
+      // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本）
+      expect(frame(wrapper).exists()).toBe(false)
 
-    clickInBody('html-preview-fullscreen-close')
-    await flush()
-    await nextTick()
-    expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
-    expect(frame(wrapper).exists()).toBe(true)
-    cleanup(wrapper)
+      clickInBody('html-preview-fullscreen-close')
+      await flush()
+      await nextTick()
+      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
+      expect(frame(wrapper).exists()).toBe(true)
+    } finally {
+      cleanup(wrapper)
+    }
   })
 
   it('全屏 Dialog 内刷新 → revision 递增（?r=2），内联恢复后沿用新 revision', async () => {
     const probeArtifact = vi.fn().mockResolvedValue({ servable: true })
     const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact }, { attachTo: true })
-    await fullscreenBtn(wrapper).trigger('click')
-    await flush()
-    await nextTick()
-    clickInBody('html-preview-fullscreen-refresh')
-    await flush()
-    await nextTick()
-    const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
-    expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=2')
-    clickInBody('html-preview-fullscreen-close')
-    await flush()
-    await nextTick()
-    expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=2')
-    cleanup(wrapper)
+    try {
+      await fullscreenBtn(wrapper).trigger('click')
+      await flush()
+      await nextTick()
+      clickInBody('html-preview-fullscreen-refresh')
+      await flush()
+      await nextTick()
+      const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
+      expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=2')
+      clickInBody('html-preview-fullscreen-close')
+      await flush()
+      await nextTick()
+      expect(frame(wrapper).attributes('src')).toBe('local-file:///abs/report.html?r=2')
+    } finally {
+      cleanup(wrapper)
+    }
+  })
+
+  it('全屏内刷新遇 not_found → Dialog 自动关闭并落降级占位（不留空壳 Dialog）', async () => {
+    const probeArtifact = vi.fn()
+      .mockResolvedValueOnce({ servable: true })
+      .mockResolvedValueOnce({ servable: false, reason: 'not_found' })
+    const wrapper = await mountInView({ path: '/abs/report.html' }, { probeArtifact }, { attachTo: true })
+    try {
+      await fullscreenBtn(wrapper).trigger('click')
+      await flush()
+      await nextTick()
+      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).not.toBeNull()
+
+      clickInBody('html-preview-fullscreen-refresh')
+      await flush()
+      await nextTick()
+      expect(degraded(wrapper).exists()).toBe(true)
+      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
+      expect(document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')).toBeNull()
+    } finally {
+      cleanup(wrapper)
+    }
+  })
+
+  it('全屏 Dialog 内「在浏览器打开」失败 → Dialog 内错误行显示原因（与内联错误行同源状态）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const openArtifactInBrowser = vi.fn()
+      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: open_failed'), { reason: 'open_failed' }))
+    const wrapper = await mountInView({ path: '/abs/report.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+      openArtifactInBrowser,
+    }, { attachTo: true })
+    try {
+      await fullscreenBtn(wrapper).trigger('click')
+      await flush()
+      await nextTick()
+      clickInBody('html-preview-fullscreen-open-browser')
+      await flush()
+      await nextTick()
+      const err = document.body.querySelector('[data-testid="html-preview-fullscreen-open-error"]')
+      expect(err?.textContent?.trim()).toBe('panel.htmlPreview.openFailed')
+      expect(openArtifactInBrowser).toHaveBeenCalledTimes(1)
+    } finally {
+      cleanup(wrapper)
+      warn.mockRestore()
+    }
   })
 })
 
@@ -438,6 +490,40 @@ describe('在浏览器打开（deps.openArtifactInBrowser 一键入口）', () =
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('路径变更 → 旧错误行清除（错误不跟随到新文件）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const openArtifactInBrowser = vi.fn()
+      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: not_found'), { reason: 'not_found' }))
+    const wrapper = await mountInView({ path: '/abs/a.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+      openArtifactInBrowser,
+    })
+    try {
+      await openBrowserBtn(wrapper).trigger('click')
+      await flush()
+      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.notFound')
+      await wrapper.setProps({ path: '/abs/b.html' })
+      await flush()
+      expect(openErrorRow(wrapper).exists()).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('在途锁：双击只调用一次 dep（事件完成解锁，无时间窗）', async () => {
+    let resolveOpen: (() => void) | undefined
+    const openArtifactInBrowser = vi.fn(() => new Promise<void>((resolve) => { resolveOpen = resolve }))
+    const wrapper = await mountInView({ path: '/abs/report.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+      openArtifactInBrowser,
+    })
+    await openBrowserBtn(wrapper).trigger('click')
+    await openBrowserBtn(wrapper).trigger('click')
+    expect(openArtifactInBrowser).toHaveBeenCalledTimes(1)
+    resolveOpen?.()
+    await flush()
   })
 })
 
