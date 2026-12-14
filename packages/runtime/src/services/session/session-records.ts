@@ -38,11 +38,10 @@ import type {
   PlanDocMeta,
 } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
-// subagent-record / workflow-record 词表均已收 core 单源（runtime 派生视图经 core barrel 消费；
-// shared 的 subagent-record 副本仅剩 renderer 消费）
+// subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；workflow-record
+// 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  WORKFLOW_RECORD_CUSTOM_TYPE,
   getSubagentRecordsDir,
   resolvePiWorkflowRunsDir,
   readGlobalConfig,
@@ -578,7 +577,6 @@ export class SessionRecords {
     // 新成员漏扩本门/扫描器时失效链静默断链，无日志不可排查——此前纯早退 = 永久静默丢弃。
     if (
       customType !== SUBAGENT_RECORD_CUSTOM_TYPE &&
-      customType !== WORKFLOW_RECORD_CUSTOM_TYPE &&
       customType !== PLAN_STATE_CUSTOM_TYPE
     ) {
       warnUnknownCustomTypeOnce(customType)
@@ -1871,41 +1869,49 @@ export class SessionRecords {
 
   /**
    * [可视化 U3，设计 §3.1-4] 单 run 事件流原文拉取（session.getWorkflowRunEvents 后端）。
-   * record 路径发现 = 派生视图源 v2 注册条目的 recordPath 锚点（引擎写侧与实写侧同源；
-   * 注册条目缺席 = 该 run 非本会话实体或 record 流已被清理 → 结构化 record_not_found，
-   * 与派生视图定界语义一致）。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
+   * journal 路径发现 = workflow2 runs 目录（`<runId>.jsonl` 在场即新格式源）；[裁决 2=A
+   * 旧格式一刀切] 仅存旧 `.record.jsonl` 的 run 显式返回 `legacy_format_unsupported`
+   * （api.md「旧格式一刀切处置」——旧记录重建代价 = 未完旧运行重新发起），均不在场
+   * 才落 record_not_found。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
    */
   async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-    // [B11①] workflow2 journal 优先：`<runId>.jsonl` 在场即新格式源（workflow2 run 不写
-    // v2 注册条目，旧 recordPath 定位对新 run 恒 miss）；旧格式（同目录 .record.jsonl）在
-    // reader 侧显式分诊为不可读。均不在场才落旧 recordPath 定位链（存量 v2 条目 run）。
+    // [B11①] workflow2 journal 优先：`<runId>.jsonl` 在场即新格式源。
     const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
     if (journalPath !== undefined) {
-      return this.runEventsReader.readRunEvents2(sessionId, runId, journalPath)
+      return this.runEventsReader.readRunEvents(sessionId, runId, journalPath)
     }
-    const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
-    if (recordPath === undefined) {
-      return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
+    // [裁决 2=A] 旧格式一刀切（E28 收口）：同目录仅存 `.record.jsonl` 的旧 run 显式拒读。
+    if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
+      return {
+        sessionId,
+        runId,
+        code: 'legacy_format_unsupported',
+        message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
+      }
     }
-    return this.runEventsReader.readRunEvents(sessionId, runId, recordPath)
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
   }
 
   /**
    * [可视化 U3，设计 §3.1-5] 单 run DAG 静态蓝图拉取（session.getWorkflowDag 后端）。
-   * 读 record 首帧 scriptSource 原文调 core 解析器；错误臂四码全枚举；DAG 成功缓存
-   * 在 reader（runId 内存缓存仅成功结果，失败不缓存故 parse_failed 可重试）。
+   * 读 journal 首帧 scriptSource → 共享骨架解析（零否决权）；错误臂闭集 + DAG 成功
+   * 缓存在 reader（runId 内存缓存仅成功结果）。旧格式路由同 getWorkflowRunEvents。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-    // [B12] workflow2 journal 优先（静态骨架经共享 parseCallSiteSkeleton；同 readRunEvents2 路由语义）。
+    // [B12] workflow2 journal 优先（静态骨架经共享 parseCallSiteSkeleton）。
     const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
     if (journalPath !== undefined) {
-      return this.runEventsReader.readDag2(sessionId, runId, journalPath)
+      return this.runEventsReader.readDag(sessionId, runId, journalPath)
     }
-    const recordPath = this.resolveWorkflowRecordPath(sessionId, runId)
-    if (recordPath === undefined) {
-      return { sessionId, runId, code: 'record_not_found', message: `no v2 workflow record registration for run ${runId} in this session` }
+    if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
+      return {
+        sessionId,
+        runId,
+        code: 'legacy_format_unsupported',
+        message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
+      }
     }
-    return this.runEventsReader.readDag(sessionId, runId, recordPath)
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
   }
 
   /**
@@ -1926,18 +1932,20 @@ export class SessionRecords {
   }
 
   /**
-   * [可视化 U3] record 路径发现：session meta（[U2 D5] 直查单点，与
-   * getSubagents/getWorkflows 同理——miss 回退扫描内刚落盘 session 仍 force 旁路
-   * TTL）→ 派生视图源 v2 注册条目 recordPath。
-   * 注册条目缺席（run 非本会话实体 / v1 会话 / pi 延迟写入窗口）返回 undefined。
+   * [裁决 2=A 旧格式一刀切] legacy record 在场判定（`<runsDir>/<runId>.record.jsonl`
+   * statSync 存在性）：runId 白名单同 resolveWorkflow2JournalPath（路径穿越防线单源），
+   * 后缀字面量 = 旧格式固定名（格式已冻结，不再单源常量——core RUN_EVENTS_SUFFIX
+   * 兼容导出随 E28 拆除）。
    */
-  private resolveWorkflowRecordPath(sessionId: string, runId: string): string | undefined {
-    const target = this.resolveQuerySessionRef(sessionId)
-    if (!target) return undefined
-    const cache = this.ensureRecordEntriesCache(sessionId)
-    // target 透传 = 查询核对素材（[U1 续读化] size/游标核对，同 getSubagents，查询是真理通道）
-    const projection = this.ensureProjection(sessionId, cache, target)
-    return projection.sources.v2WorkflowRegistered.get(runId)?.recordPath
+  private hasLegacyWorkflowRecord(sessionId: string, runId: string): boolean {
+    if (!isWorkflowRunId(runId)) return false
+    const legacyPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.record.jsonl`)
+    try {
+      statSync(legacyPath)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /**

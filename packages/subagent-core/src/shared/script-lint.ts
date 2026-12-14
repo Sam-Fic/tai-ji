@@ -16,9 +16,9 @@ export interface LintFinding {
   message: string;
   suggestion: string;
   /**
-   * 规则 id：R-* = 方言规则（script-analysis 规则表闭集，与 parser 共享）；
-   * legacy-* = 方言外旧规则（本文件 AST 遍历）；parse-failed = 语法错；
-   * internal-parse-drift = lint 内部两次解析不一致（防御分支，理论不可达）。
+   * 规则 id：W1-W4 = meta 质量检查（本文件词表）；parse-failed = 语法错。
+   * （R-* 方言规则 id 域已随 script-analysis 方言硬闸拆除 E28 退役——本类型字段
+   * 保留为 LintResult 契约形态，lintAgentMeta 只产 W 前缀与 parse-failed。）
    */
   ruleId?: string;
 }

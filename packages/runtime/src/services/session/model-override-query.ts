@@ -5,9 +5,10 @@
  * 权威源（shared SubagentModelOverrideStatus 注释锚定）：
  * - chat 域：record 事件文件（`<recordsDir>/<recordId><RECORD_EVENTS_SUFFIX>`）的
  *   `record-model-override` 帧（core RecordEventFoldState.modelOverride 槽位的盘上源）；
- * - run 域：run journal（`<root>/<sid>/workflow/runs/<runId><RUN_EVENTS_SUFFIX>`，
+ * - run 域：workflow2 journal（`<root>/<sid>/workflow/runs/<runId>.jsonl`，
  *   resolvePiWorkflowRunsDir 派生，与下方定位链同源）的
- *   `model-override` 帧（core latestModelOverride 的盘上源）。
+ *   `model.overridden` 帧（折叠聚合的盘上源；[裁决 2=A/E28 收口] 旧 `.record.jsonl`
+ *   回落读臂已拆除——旧 run 无新格式 journal 即无覆盖显示，字段缺席语义）。
  *
  * 读取语义 = 尾向扫描首条命中即权威值：两域 fold 对覆盖帧都是「后写整替、无清除帧」
  * （record-events.ts applyRecordEvent 的 modelOverride case / run-events.ts
@@ -28,8 +29,8 @@
  *   → recordEventsPath（core 单源，含 recordId 白名单防穿越）；
  * - run：sessionId → resolvePiWorkflowRunsDir(sessionId)（session 存储树内
  *   `<root>/<sid>/workflow/runs/`，ensureProjection runJournalDir 同式派生）→
- *   `<runId><RUN_EVENTS_SUFFIX>`。[session-store-layout-inversion D2/D3] 分区键
- *   即当前 sid——旧形态「scanSessions filePath → dirname/workflow-state」的 cwd 含
+ *   `<runId>.jsonl`（workflow2 单文件格式）。[session-store-layout-inversion D2/D3]
+ *   分区键即当前 sid——旧形态「scanSessions filePath → dirname/workflow-state」的 cwd 含
  *   `:`/`\` 错位限制随 cwd 分区布局退役。
  *
  * 错误形态：查询是详情载荷组装路径的内嵌步骤，IO/解析失败降级返回 undefined
@@ -44,13 +45,10 @@ import {
   getSubagentRecordsDir,
   parseRecordEventFileLine,
   recordEventsPath,
-  RUN_EVENTS_SUFFIX,
   resolvePiWorkflowRunsDir,
   type RecordEvent,
-  type WorkflowRunEvent,
 } from '@zhushanwen/subagent-core'
 import { toErrorMessage } from '../../utils/errors.js'
-import { parseWorkflowRunEventFileLine } from './events-projection.js'
 import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
 import type { WorkflowRunEvent as Workflow2Event } from '@zhushanwen/subagent-core/workflow2'
 
@@ -61,10 +59,9 @@ const OVERRIDE_TAIL_WINDOW_BYTES = OVERRIDE_TAIL_WINDOW_KB * BYTES_PER_KB
 
 /**
  * run id 白名单：`[\w-]{1,128}`（与 core record id 白名单 RECORD_ID_PATTERN /
- * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。run journal 文件名
- * = runId + RUN_EVENTS_SUFFIX 直拼（core runEventJournalPathIn 读面刻意不夹带
- * 校验），防穿越校验归本查询读入口，与 getRecordOverride 经 recordEventsPath
- * 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
+ * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。workflow2 journal 文件名
+ * = runId + '.jsonl' 直拼，防穿越校验归本查询读入口，与 getRecordOverride 经
+ * recordEventsPath 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
  */
 const RUN_ID_PATTERN = /^[\w-]{1,128}$/
 
@@ -192,9 +189,10 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
         return undefined
       }
       const runsDir = resolvePiWorkflowRunsDir(sessionId, deps.dataDir)
-      // [B11②] workflow2 journal 优先（`<runId>.jsonl` 的 model.overridden 帧——
-      // 三参 setModel 的落盘形态，尾向扫描首条命中即权威值，与旧读语义同构）；
-      // 新文件缺席回落旧 `.record.jsonl`（存量过渡窗口）。
+      // [B11②] workflow2 journal 单源（`<runId>.jsonl` 的 model.overridden 帧——
+      // 三参 setModel 的落盘形态，尾向扫描首条命中即权威值）；[裁决 2=A/E28 收口]
+      // 旧 `.record.jsonl` 回落读臂已拆除——旧 run 无新格式 journal 即按无覆盖显示
+      // （字段缺席 = 无覆盖语义，不虚构）。
       const wf2JournalPath = join(runsDir, `${runId}.jsonl`)
       const wf2Frame = readTailFrame<Workflow2Event>(
         wf2JournalPath,
@@ -205,15 +203,7 @@ export function createModelOverrideQuery(deps: ModelOverrideQueryDeps): ModelOve
       if (wf2Frame !== undefined && wf2Frame.type === 'model.overridden') {
         return toOverrideStatus({ provider: wf2Frame.provider, modelId: wf2Frame.modelId }, wf2Frame.thinkingLevel)
       }
-      const journalPath = join(runsDir, `${runId}${RUN_EVENTS_SUFFIX}`)
-      const frame = readTailFrame<WorkflowRunEvent>(
-        journalPath,
-        parseWorkflowRunEventFileLine,
-        (event) => event.type === 'model-override',
-        'run override',
-      )
-      if (frame === undefined || frame.type !== 'model-override') return undefined
-      return toOverrideStatus(frame.model, frame.thinkingLevel)
+      return undefined
     },
   }
 }

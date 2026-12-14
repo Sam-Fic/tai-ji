@@ -879,8 +879,8 @@ const sessionImpl = {
   /**
    * Mock run DAG 蓝图（workflow-visualization §3.1-5；[G4 锚定补齐] 同因：门面三元下 mock
    * 缺成员即接口同构破）。[D8 定稿②③] 按 runId 查预置表返回——成功臂 fixtureDagByRun
-   * （预置成品 DAG，mock 内不跑解析器）、错误臂 fixtureDagErrors（parse_failed 演员——
-   * 降级断言 V5①/OV4 的唯一数据源）；未登记 runId 恒 record_not_found 领域回执
+   * （预置成品 DAG，mock 内不跑解析器）、错误臂 fixtureDagErrors（dag-error 演员——
+   * 降级断言的唯一数据源）；未登记 runId 恒 record_not_found 领域回执
    *（形态对齐 real 错误臂；未登记 runId 的降级形态仍由本负例承载）。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {

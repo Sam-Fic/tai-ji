@@ -83,7 +83,6 @@ import { ExtensionLogTodoContract as Contract85 } from "./todo__log"
 import { UnifiedHooksToolErrorContract as Contract87 } from "./unified-hooks__tool-error"
 import { WorkflowRecordContract as Contract88 } from "./workflow-record"
 import { WorkflowResultContract as Contract89 } from "./workflow-result"
-import { WorkflowStateLinkContract as Contract90 } from "./workflow-state-link"
 import { ZcodeImportCompactionContract as Contract92 } from "./zcode-import__compaction"
 import { QuotaWatchHintContract as Contract94 } from "./quota-watch__hint"
 import { CrossSessionSendContract as Contract95 } from "./session-manager-cross-send"
@@ -181,7 +180,9 @@ export const CONTRACTS = {
   'unified-hooks:tool-error': { ...Contract87, id: 'unified-hooks:tool-error' },
   'workflow-record': { ...Contract88, id: 'workflow-record' },
   'workflow-result': { ...Contract89, id: 'workflow-result' },
-  'workflow-state-link': { ...Contract90, id: 'workflow-state-link' },
+  // [E28 收口] 'workflow-state-link' 契约项已随生产面归零移除（workflow-record-entry
+  // 读侧分类族拆除后零生产消费——session-reader 旧指针链已不识别该条目，wire 字面量
+  // 只存于历史盘上数据，按解析词表纪律不再登记活性契约）。
   'workflow2-tools:log': { ...ContractW2_Workflow2Tools, id: 'workflow2-tools:log' },
   'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
   'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },

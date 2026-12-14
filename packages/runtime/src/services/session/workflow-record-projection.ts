@@ -1,12 +1,11 @@
 /**
- * workflow record 派生视图族（自 events-projection 拆出——subagent 域与 workflow 域
- * 是两个变化原因，派生判定各自独立演进；合并仲裁与 sources 持有态留主文件）。
+ * workflow run 投影族（自 events-projection 拆出）：① workflow2 聚合同源投影
+ * （projectWorkflow2Run——B11① 后唯一投影点）；② run 详情载荷的模型字段增强
+ * （projectSubagentModelDetailIntoRuns——subagent-model-switch transport 行）。
+ *
+ * （旧 v2 注册/终态条目派生视图 projectV2Workflow 已随 E28 读臂拆除退役——workflow
+ * 域持久化收敛 workflow2 单文件 journal，条目通道不再有消费面。）
  */
-import type {
-  RunOutcome,
-  WorkflowRecordRegisteredEntryData,
-  WorkflowRecordSettledEntryData,
-} from "@zhushanwen/subagent-core";
 import {
   outcomeToContractReason,
   type CallSiteSkeleton,
@@ -19,127 +18,12 @@ import type {
   WorkflowAgentCall,
   WorkflowRunPhaseFoldEntry,
 } from "@taiji/shared";
-// [subagent-observability §3.3.8 消费链②] 值域对账锚：收窄 Set 改从 shared
-// WORKFLOW_DONE_REASON_ALL 单源构造——扩值单点（联合 + 元组 + 本 Set 三处收敛为
-// 两处），runtime 双包值级等价断言的对账范围声明覆盖本派生视图收窄点。
-import { WORKFLOW_DONE_REASON_ALL } from "@taiji/shared";
 import type { SessionMetaRef } from "./model-override-query.js";
 import { extractRecordEngine } from "./subagent-engine-history.js";
 
 /** ms → ISO（WorkflowAgentCall/WorkflowRunRecord 时间契约是 ISO 字符串）。 */
 function toIso(ms: number): string {
   return new Date(ms).toISOString()
-}
-
-/** shared WorkflowDoneReason 词表集合（core DoneReason 收窄用，值级检查；单源 =
- *  shared WORKFLOW_DONE_REASON_ALL 元组——partially_succeeded 扩值随 shared 同步）。 */
-const WORKFLOW_DONE_REASON_SET: ReadonlySet<string> = new Set<string>(WORKFLOW_DONE_REASON_ALL)
-
-/** 值级检查（Set.has 无类型窄化能力——显式谓词窄化到 shared 信号侧词表）。 */
-function isWorkflowDoneReason(value: string): value is NonNullable<WorkflowRunRecord['reason']> {
-  return WORKFLOW_DONE_REASON_SET.has(value)
-}
-
-/** [projectV2Workflow 拆分] 三态派生（entry-only 降级派生视图的判据面）。
- *
- * run 域持久化已收敛到 workflow2 单文件 journal：活体投影由 runFolds 全集承担
- * （projectWorkflow2Run），本函数只服务 entry-only 兜底——v1 注册/终态条目是唯一
- * 来源时（旧 run 的 journal 已被外部清理或从未存在），终态条目三态自描述
- * （schema 契约见 core workflow-record-entry）：done/interrupted 直读，其余 running。
- * 事件 fold 参数随旧域折叠实现退役删除（终态唯一折叠 = workflow2 reduce）。
- */
-function resolveWorkflowStatus(
-  settledEntry: WorkflowRecordSettledEntryData | undefined,
-): WorkflowRunRecord['status'] {
-  if (settledEntry?.status === 'done') return 'done'
-  if (settledEntry?.status === 'interrupted') return 'interrupted'
-  return 'running'
-}
-
-/**
- * [projectV2Workflow 拆分] fold 骨架兜底链（created 元数据半边）：scriptName/startedAt
- * 取注册条目，缺省回落 fold.created（run journal 重建的 run 名与起始时间），再缺省恒
- * ('(unknown)' / epoch 0)。独立小函数：`?.`/`??` 长链是圈复杂度计数大户，主归并函数保持平铺。
- */
-function resolveWorkflowOrigin(
-  registered: WorkflowRecordRegisteredEntryData | undefined,
-): Pick<WorkflowRunRecord, 'scriptName' | 'startedAt'> {
-  return {
-    scriptName: registered?.scriptName ?? '(unknown)',
-    startedAt: toIso(registered?.startedAt ?? 0),
-  }
-}
-
-/**
- * [projectV2Workflow 拆分] 身份半边归并：runId/scriptName/slug/scriptPath/startedAt 的
- * 注册条目 → fold 骨架兜底链（stateFilePath = 注册条目 recordPath 承载，v2 无
- * state 文件锚；v1 快照路径恒 '' 由 workflow-extractor 对空串隐藏）。
- * scriptPath：注册条目带 scriptPath（新 run）；旧条目/ v1 缺省 ''（消费侧按缺省
- * 处理，不回落猜路径）。
- */
-function resolveWorkflowIdentity(
-  registered: WorkflowRecordRegisteredEntryData | undefined,
-  settledEntry: WorkflowRecordSettledEntryData,
-): Pick<WorkflowRunRecord, 'runId' | 'scriptName' | 'slug' | 'scriptPath' | 'startedAt' | 'stateFilePath'> {
-  const origin = resolveWorkflowOrigin(registered)
-  return {
-    runId: registered?.runId ?? settledEntry.runId,
-    scriptName: origin.scriptName,
-    slug: registered?.slug,
-    scriptPath: registered?.scriptPath ?? '',
-    startedAt: origin.startedAt,
-    stateFilePath: registered?.recordPath ?? '',
-  }
-}
-
-/**
- * [projectV2Workflow 拆分] 终局半边归并：统计摘要（条目独有）+ outcome/errorCode
- * （事件终帧优先、条目兜底）；条件展开保持「键缺席」语义（与原组装逐字节同构）。
- */
-function resolveWorkflowSettlement(
-  settledEntry: WorkflowRecordSettledEntryData | undefined,
-): Partial<Pick<WorkflowRunRecord, 'completedAt' | 'usedTokens' | 'totalCallCount' | 'outcome' | 'errorCode'>> {
-  const outcome: WorkflowRunRecord['outcome'] | undefined = settledEntry?.outcome
-  const errorCode: string | undefined = settledEntry?.errorCode
-  return {
-    ...(settledEntry !== undefined ? { completedAt: toIso(settledEntry.settledAt) } : {}),
-    ...(settledEntry !== undefined ? { usedTokens: settledEntry.usedTokens } : {}),
-    ...(settledEntry !== undefined ? { totalCallCount: settledEntry.callCount } : {}),
-    ...(outcome !== undefined ? { outcome } : {}),
-    ...(errorCode !== undefined ? { errorCode } : {}),
-  }
-}
-
-/**
- * v2 workflow 实体的合并派生视图：事件 fold 供骨架（ask 步骤行）与终局，注册/
- * 终态条目供 scriptName/slug/reason 词表与统计摘要。
- *
- * 定界（run 域的 session 归属）：注册或终态条目缺席 = 该 run 非本会话实体
- * （workflow-state 目录按 cwd 共享，其他会话的 run 只存在于 run journal——不进派生视图）。
- */
-export function projectV2Workflow(
-  registered: WorkflowRecordRegisteredEntryData | undefined,
-  settledEntry: WorkflowRecordSettledEntryData | undefined,
-): WorkflowRunRecord | null {
-  if (registered === undefined && settledEntry === undefined) return null
-  const status = resolveWorkflowStatus(settledEntry)
-  // reason 词表收窄：core DoneReason ⊃ shared WorkflowDoneReason（core 另含
-  // invalid_args 等扩展值，shared 信号侧不认——词表外按缺省归一，不硬透传）
-  const reason =
-    settledEntry?.reason !== undefined && isWorkflowDoneReason(settledEntry.reason)
-      ? settledEntry.reason
-      : undefined
-  const identity = resolveWorkflowIdentity(registered, settledEntry!)
-  const settlement = resolveWorkflowSettlement(settledEntry)
-  return {
-    ...identity,
-    status,
-    reason,
-    // entry-only 视图无步骤骨架行（骨架唯一来源 = workflow2 reduce 的 step 表）：
-    // 空数组是显式「无数据」，不伪造节点。
-    agentCalls: [],
-    ...settlement,
-  }
 }
 
 /**
@@ -210,8 +94,7 @@ export function projectSubagentModelDetailIntoRuns(
  * 并行绑定索引 (parentRunId, record id) → record——后者供成员复用续写行反查（续写
  * call.id 与复用 record.stepIndex 错位，stepIndex 索引对复用行永远 miss，见
  * workflow-step-merge.buildMemberBindingIndex 同型注释）。独立小函数：嵌套循环与
- * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺（与 resolveWorkflowOrigin
- * 同款取向）。
+ * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺。
  */
 function buildMemberIndexByRun(subagents: SubagentRecord[]): {
   byStep: Map<string, Map<number, SubagentRecord>>

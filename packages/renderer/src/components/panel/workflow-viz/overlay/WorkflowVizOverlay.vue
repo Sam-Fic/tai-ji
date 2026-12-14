@@ -424,6 +424,7 @@ const dagErrorLabel = computed(() => {
   const err = props.dagError
   if (!err) return ''
   switch (err.code) {
+    case 'legacy_format_unsupported': return t('panel.workflowViz.dagErrorLegacyFormat')
     case 'no_script_source': return t('panel.workflowViz.dagErrorNoScriptSource')
     case 'record_not_found': return t('panel.workflowViz.dagErrorRecordNotFound')
     case 'path_rejected': return t('panel.workflowViz.dagErrorPathRejected')

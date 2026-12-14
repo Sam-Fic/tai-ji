@@ -71,7 +71,6 @@ import { createTsxPathsTsconfig, type TsxPathsTsconfig } from './helpers/tsx-for
 import { DEFAULT_DISCOVERY_CONFIG, DEFAULT_NETWORK_PROXY_CONFIG, PRESET_EXTENSION_DIRS, READ_PRECHECK_MAX_BYTES, type ServerMessage, ServerMessageUnion, type SkillDirConfig, WORKFLOW_RUN_EVENT_TRUNCATE_BYTES, WorkflowRunOutcome, WorkflowRunStatus, type ClientMessage, type NetworkProxyConfig, type PluginEventPayload, type WorkflowRunEventsReply, validateNetworkProxyConfig } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import { ASK_USER_MARKER, SESSION_MANAGER_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol';
-import { ALL_RUN_OUTCOMES } from '@zhushanwen/subagent-core';
 import { fork } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, realpathSync, rm, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7136,7 +7135,6 @@ const SHARED_WORKFLOW_RUN_OUTCOMES = [
   'done',
   'failed',
   'cancelled',
-  'time_limited',
   'partially_succeeded',
 ] as const satisfies readonly WorkflowRunOutcome[]
 
@@ -7570,29 +7568,19 @@ describe('extractWorkflowsFromSessionFile', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('workflow-outcome-vocab-parity', () => {
 describe('outcome 词表双包值级等价（[W2 D5] core ≡ shared）', () => {
-  it('core ALL_RUN_OUTCOMES 与 shared 词表成员逐成员一致（[D2] 四值 + [subagent-observability §3.3.8] 第五值）', () => {
-    expect([...ALL_RUN_OUTCOMES].sort()).toEqual([...SHARED_WORKFLOW_RUN_OUTCOMES].sort())
-    expect(ALL_RUN_OUTCOMES).toContain('time_limited')
-    // [subagent-observability §3.3.8] partially_succeeded 双侧同批扩值（成员交付结算派生）
-    expect(ALL_RUN_OUTCOMES).toContain('partially_succeeded')
+  it('shared 词表成员闭集（四值；time_limited 已随词表收口退役——ADR-0190 后墙钟超时终局不存在）', () => {
+    expect([...SHARED_WORKFLOW_RUN_OUTCOMES].sort()).toEqual(['cancelled', 'done', 'failed', 'partially_succeeded'])
+    expect(SHARED_WORKFLOW_RUN_OUTCOMES).not.toContain('time_limited')
     // [D2] interrupted 已移出 outcome（入 status 三态）——词表不含
-    expect(ALL_RUN_OUTCOMES).not.toContain('interrupted')
+    expect(SHARED_WORKFLOW_RUN_OUTCOMES).not.toContain('interrupted')
   })
 
-  it('五值全表快照（词表扩缩值时本用例红——两侧同步显式重审）', () => {
-    expect([...ALL_RUN_OUTCOMES].sort()).toEqual([
-      'cancelled',
-      'done',
-      'failed',
-      'partially_succeeded',
-      'time_limited',
-    ])
+  it('四值全表快照（词表扩缩值时本用例红——同步显式重审；time_limited 已随词表收口退役）', () => {
     expect([...SHARED_WORKFLOW_RUN_OUTCOMES].sort()).toEqual([
       'cancelled',
       'done',
       'failed',
       'partially_succeeded',
-      'time_limited',
     ])
   })
 })

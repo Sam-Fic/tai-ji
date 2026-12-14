@@ -109,7 +109,7 @@ export type SubagentRecordEntryV2 =
   | SubagentRecordRegisteredEntryData
   | SubagentRecordSettledEntryData;
 
-/** entry 分类判别联合（判别键 = ok；与 workflow-record-entry 的同构裁决见 classify 注释）。 */
+/** entry 分类判别联合（判别键 = ok；与已拆除的 workflow-record-entry（E28）曾有的同构裁决见 classify 注释）。 */
 export type SubagentRecordEntryClassification =
   /** 当前版本 v2，kind 已过词表判定（形状校验归消费方解码层）。 */
   | { ok: true; entry: SubagentRecordEntryV2 }
@@ -118,7 +118,8 @@ export type SubagentRecordEntryClassification =
 /**
  * entry data → 分类（纯函数，无 IO 无日志；判定与策略分离，日志策略留消费方）。
  *
- * 分支语义（对齐 workflow-record-entry.classifyWorkflowRecordEntryData 同构裁决）：
+ * 分支语义（对齐 workflow-record-entry.classifyWorkflowRecordEntryData 的同构裁决——
+ * 该族已随 E28 拆除，此处保留历史判据溯源）：
  * - wrong-type：data 非对象（截断/半写）；
  * - missing-v：对象但 v 缺失（写点恒定写 v，缺失即形态损坏）；
  * - future-v：v 有值但不是当前版本（含类型漂移与已删的 v1 全量快照形态——旧形态

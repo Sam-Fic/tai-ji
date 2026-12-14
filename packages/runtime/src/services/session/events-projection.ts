@@ -54,12 +54,11 @@ import { PLAN_STATE_CUSTOM_TYPE, type SubagentJournalReport } from '@zhushanwen/
 import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
 import { isEnoent } from '../../utils/errors.js'
 import {
-  SUBAGENT_RECORD_CUSTOM_TYPE, WORKFLOW_RECORD_CUSTOM_TYPE,
-  classifySubagentRecordEntryData, classifyWorkflowRecordEntryData, foldRecordEvents,
+  SUBAGENT_RECORD_CUSTOM_TYPE,
+  classifySubagentRecordEntryData, foldRecordEvents,
   INITIAL_RECORD_EVENT_FOLD_STATE, parseRecordEventFileLine, isRecordEventHeaderLine, readEventTail, RECORD_EVENTS_SUFFIX,
   type RecordEvent, type RecordEventFoldState,
   type SubagentRecordRegisteredEntryData, type SubagentRecordSettledEntryData,
-  type WorkflowRecordRegisteredEntryData, type WorkflowRecordSettledEntryData,
 } from '@zhushanwen/subagent-core'
 // [B11① 托管态同源投影] run 域换源 workflow2：折叠原语 = 共享 reduce()/applyEvent（
 // subagent-core/workflow2 子路径——与托盘/浮层/session_read 全量共用同一折叠，禁第二套 fold）；
@@ -70,16 +69,14 @@ import {
   type WorkflowRun as Workflow2Run,
   type WorkflowRunEvent as Workflow2Event,
 } from '@zhushanwen/subagent-core/workflow2'
-// [events-projection 拆分] run 行解析器移驻 sibling（max-lines 上限顶满，last-round
-// 同款先例）；经本文件 re-export 维持原导出路径（model-override-query /
-// workflow-run-events-reader / 测试的 import 零改动）
-export { parseWorkflowRunEventFileLine } from './events-projection-run-line.js'
+// [events-projection 拆分] run 行解析器（旧 .record.jsonl 读面）已随 E28 读臂拆除退役；
+// 新格式行解析器在 events-projection-run2-line.ts（本文件直接消费）。
 
 import { parseWorkflow2EventFileLine, isWorkflow2JournalFileName, runIdOfWorkflow2JournalFileName } from './events-projection-run2-line.js'
 
 import { mergeWorkflowStepRecords } from './workflow-step-merge.js'
 // [subagent-observability u3 F4] lastRound wire 产出单点（独立模块——本文件行数上限顶满）。
-import { projectV2Workflow, projectWorkflow2Run } from "./workflow-record-projection.js"
+import { projectWorkflow2Run } from "./workflow-record-projection.js"
 // [U3 异步整建通道] 分片扫描生成器（entry 源分片节奏单源，见 session-file-extraction.ts）
 import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 
@@ -98,12 +95,11 @@ import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 // 不校验的最小运行时键守卫（id/runId/recordPath 的 typeof 检查——防御截断半写
 // 形态），不再重复形状校验。
 
-/** v2 条目族扫描结果（entry 源的 v2 半边）。 */
+/** v2 条目族扫描结果（entry 源的 v2 半边；workflow 域半边已随 E28 读臂拆除退役——run
+ * 域持久化收敛 workflow2 单文件 journal 后，workflow 条目不再有任何消费面）。 */
 export interface V2EntryScan { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   subagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
   subagentSettled: Map<string, SubagentRecordSettledEntryData>
-  workflowRegistered: Map<string, WorkflowRecordRegisteredEntryData>
-  workflowSettled: Map<string, WorkflowRecordSettledEntryData>
 }
 
 /** [scanV2RecordEntries 拆分] subagent 域 v2 条目收编（classify 单源判 v/kind，id 键守卫归本层）。 */
@@ -118,34 +114,17 @@ function scanSubagentV2Entry(data: unknown, result: V2EntryScan): void {
   }
 }
 
-/** [scanV2RecordEntries 拆分] workflow 域 v2 条目收编（runId/recordPath 键守卫归本层）。 */
-function scanWorkflowV2Entry(data: unknown, result: V2EntryScan): void {
-  const classification = classifyWorkflowRecordEntryData(data)
-  if (classification.ok || classification.reason !== 'v2') return
-  const v2 = classification.entry
-  if (
-    v2.kind === 'registered' &&
-    typeof v2.runId === 'string' &&
-    typeof v2.recordPath === 'string'
-  ) {
-    result.workflowRegistered.set(v2.runId, v2)
-  } else if (v2.kind === 'settled' && typeof v2.runId === 'string') {
-    result.workflowSettled.set(v2.runId, v2)
-  }
-}
-
 /**
  * entry 批 → v2 注册/终态条目（classify 单源判 v/kind，字段守卫归本层）。
  *
  * 同 id 后到覆盖（append-only 语义：注册条目恰一条、终态条目收编补写同形态）。
  * 词表外形态（future-v / unknown-kind）静默跳过——坏行宽容，不炸投影。
+ * （workflow-record 域半边已随 E28 读臂拆除退役——该 customType 条目不再被扫描。）
  */
 export function scanV2RecordEntries(entries: readonly unknown[]): V2EntryScan {
   const result: V2EntryScan = {
     subagentRegistered: new Map(),
     subagentSettled: new Map(),
-    workflowRegistered: new Map(),
-    workflowSettled: new Map(),
   }
   for (const entry of entries) {
     if (typeof entry !== 'object' || entry === null) continue
@@ -153,8 +132,6 @@ export function scanV2RecordEntries(entries: readonly unknown[]): V2EntryScan {
     if (e.type !== 'custom') continue
     if (e.customType === SUBAGENT_RECORD_CUSTOM_TYPE) {
       scanSubagentV2Entry(e.data, result)
-    } else if (e.customType === WORKFLOW_RECORD_CUSTOM_TYPE) {
-      scanWorkflowV2Entry(e.data, result)
     }
   }
   return result
@@ -166,8 +143,6 @@ export { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 export interface EventProjectionSources { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   v2SubagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
   v2SubagentSettled: Map<string, SubagentRecordSettledEntryData>
-  v2WorkflowRegistered: Map<string, WorkflowRecordRegisteredEntryData>
-  v2WorkflowSettled: Map<string, WorkflowRecordSettledEntryData>
   /** record 事件文件 fold（sa-id → 当前态）。 */
   recordFolds: Map<string, RecordEventFoldState>
   /** [B11①] workflow2 journal fold（runId → 共享 reduce() 折叠产物聚合视图）。 */
@@ -181,8 +156,6 @@ export function initialEventProjectionSources(): EventProjectionSources {
   return {
     v2SubagentRegistered: new Map(),
     v2SubagentSettled: new Map(),
-    v2WorkflowRegistered: new Map(),
-    v2WorkflowSettled: new Map(),
     recordFolds: new Map(),
     runFolds: new Map(),
     runCreatedTs: new Map(),
@@ -247,12 +220,12 @@ function mergeSubagentHalf(
   return subagents
 }
 
-/** [mergeEventProjection 拆分] workflow 半边：runFolds（workflow2 聚合）为全集 × v2 条目兜底 × 事件 fold 合并。
+/** [mergeEventProjection 拆分] workflow 半边：runFolds（workflow2 聚合）为全集。
  *
- * [B11① 托管态同源投影] 定界集合从「v2 注册/终态条目并集」换为 **runFolds 全集**（
- * workflow/runs/<runId>.jsonl 的折叠产物——workflow2 不再写主会话 workflow-record 条目，
- * 条目定界会让新 run 永不出现在投影里）；workflow2 聚合在场即投影（projectWorkflow2Run），
- * 条目仅作 entry-source-only 降级兜底（fold 缺席的窗外遗留实体——旧域兼容窗口）。
+ * [B11① 托管态同源投影] 定界集合 = **runFolds 全集**（workflow/runs/<runId>.jsonl 的
+ * 折叠产物——workflow2 不写主会话 workflow-record 条目）；[裁决 2=A/E28 收口] 旧域
+ * entry-only 降级兜底已随 workflow-record 条目扫描退役——旧 run 不再出现在 workflow
+ * 列表（按 ID 显式触达报 legacy_format_unsupported，见 session-records 路由）。
  * journalPath 由调用方注入（stateFilePath 展示位）；skeletonOf 由投影实例记忆化注入
  * （callSite 坐标回填——纯函数本体不持缓存）。
  */
@@ -261,26 +234,15 @@ function mergeWorkflowHalf(
   opts: { journalPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
 ): Map<string, WorkflowRunRecord> {
   const workflows = new Map<string, WorkflowRunRecord>()
-  const runIds = new Set<string>()
-  for (const runId of sources.runFolds.keys()) runIds.add(runId)
-  for (const runId of sources.v2WorkflowRegistered.keys()) runIds.add(runId)
-  for (const runId of sources.v2WorkflowSettled.keys()) runIds.add(runId)
-  for (const runId of runIds) {
+  for (const runId of sources.runFolds.keys()) {
     const view = sources.runFolds.get(runId)
-    if (view !== undefined) {
-      const skeleton = opts.skeletonOf?.(runId)
-      workflows.set(runId, projectWorkflow2Run(view, {
-        createdTs: sources.runCreatedTs.get(runId),
-        journalPath: opts.journalPathOf?.(runId),
-        ...(isWorkflow2Skeleton(skeleton) ? { skeleton } : {}),
-      }))
-      continue
-    }
-    const record = projectV2Workflow(
-      sources.v2WorkflowRegistered.get(runId),
-      sources.v2WorkflowSettled.get(runId),
-    )
-    if (record !== null) workflows.set(runId, record)
+    if (view === undefined) continue
+    const skeleton = opts.skeletonOf?.(runId)
+    workflows.set(runId, projectWorkflow2Run(view, {
+      createdTs: sources.runCreatedTs.get(runId),
+      journalPath: opts.journalPathOf?.(runId),
+      ...(isWorkflow2Skeleton(skeleton) ? { skeleton } : {}),
+    }))
   }
   return workflows
 }
@@ -434,16 +396,12 @@ export class SessionEventProjection {
       if (fullRebuild) {
         this.sources.v2SubagentRegistered.clear()
         this.sources.v2SubagentSettled.clear()
-        this.sources.v2WorkflowRegistered.clear()
-        this.sources.v2WorkflowSettled.clear()
       }
       const v2 = scanV2RecordEntries(entries)
       v2.subagentRegistered.forEach((reg, id) => {
         if (reg.rootSessionId === this.sessionId) this.sources.v2SubagentRegistered.set(id, reg)
       })
       v2.subagentSettled.forEach((s, id) => this.sources.v2SubagentSettled.set(id, s))
-      v2.workflowRegistered.forEach((reg, runId) => this.sources.v2WorkflowRegistered.set(runId, reg))
-      v2.workflowSettled.forEach((s, runId) => this.sources.v2WorkflowSettled.set(runId, s))
       this.recompute()
     } finally {
       this.applyingEntryBatch = false
@@ -765,21 +723,10 @@ export class SessionEventProjection {
    * 事件 fold 缺终局事件行、且条目时点晚于 fold 末事件 ts → 触发一次该文件补读。
    * 判定单点 = recompute（entry 源与事件源两半都在场后才有意义）；同一条目时点
    * 只触发一次（attempted 水位——补读后条件仍在 = journal 确实无后续事件，防读循环）。
+   * （run 域半边已随 E28 workflow-record 条目扫描退役——workflow2 run 的终局帧由
+   * journal tailer 直接消费，无 entry 通道兜底语义。）
    */
   private checkFinalEntryCatchup(): void {
-    // run 域：done 条目 → 缺 run.settled 帧；interrupted 条目 → 缺 run.interrupted 帧（[B11①] 判据换 workflow2 聚合字段）
-    this.sources.v2WorkflowSettled.forEach((entry, runId) => {
-      const fold = this.sources.runFolds.get(runId)
-      if (fold === undefined || this.runJournalDir === undefined) return
-      const terminalFolded =
-          entry.status === 'done' ? fold.settlement !== undefined
-            : entry.status === 'interrupted' ? fold.lifecycle === 'interrupted'
-              : true // 未知 status：不触发（条目词表外形态交仲裁层兜底）
-      if (terminalFolded || this.finalCatchupAttempted.get(`run:${runId}`) === entry.settledAt) return
-      if ((this.runLastEventTs.get(runId) ?? 0) >= entry.settledAt) return
-      this.finalCatchupAttempted.set(`run:${runId}`, entry.settledAt)
-      this.readFromOffset('run', runId)
-    })
     // record 域：终态条目在场而 fold 缺 record-settled 帧（record 域同构判据）
     this.sources.v2SubagentSettled.forEach((entry, id) => {
       const fold = this.sources.recordFolds.get(id)

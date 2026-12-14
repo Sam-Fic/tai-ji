@@ -660,7 +660,6 @@ export type {
   WorkflowDagParallelGroup,
   WorkflowDagLoop,
   WorkflowDag,
-  WorkflowDagFinding,
 } from './workflow'
 // [W2 D8] 状态中文显示名词表运行时常量（ALL = 值域全集 / LABELS = outcome → 中文
 // 显示名（成功/失败/已取消/已超时/部分成功），通知渲染与 tray 文案消费它 / COVERAGE_LOCK =
@@ -686,11 +685,11 @@ export {
   WORKFLOW_RUN_EVENT_TYPES_ALL,
   WORKFLOW_RUN_EVENT_ENTRY_COVERAGE_LOCK,
 } from './workflow'
-// [可视化 U2] DAG 跨侧运行时常量单源（workflow-dag.ts 纯常量模块）——renderer 经
-// 包根消费（dag/layout 空缺省分区消隐判据 + dag/callpoint-name 模板名变量段标记）；
-// subagent-core 经 './workflow-dag' subpath 消费（解析器产出侧，bundle 内联——见
-// 该模块头注释）。
-export { WORKFLOW_DAG_DEFAULT_PHASE, WORKFLOW_DAG_VAR_MARKER } from './workflow-dag'
+// [可视化 U2] DAG 跨侧运行时常量单源（workflow-dag.ts 纯常量模块）——workflow2
+// 骨架→兼容 DAG 派生视图（runtime workflow2-events-entry）经包根消费缺省分区名。
+// （VAR_MARKER 已随 core 解析器方言族拆除 E28 删除；'./workflow-dag' subpath 出口
+// 同步移除——唯一 subpath 消费方是已拆除的解析器。）
+export { WORKFLOW_DAG_DEFAULT_PHASE } from './workflow-dag'
 // pi-preset 用具名导出（S-SH-3）：避免 export * 导致的命名冲突与 tree-shaking 不友好。
 // 所有 type / const / 运行时检查均显式列出，新增导出时同步在此登记。
 export type {

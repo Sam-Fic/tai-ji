@@ -42,7 +42,7 @@ import type {
 // ./quota-call-refresh，本文件仅登记 type→payload 映射
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { SubagentRecord } from './subagent'
-import type { WorkflowDag, WorkflowDagFinding, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
+import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
 import type {
@@ -2698,17 +2698,15 @@ export type SessionEditAndResendReply =
  * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
  * 字面量逐字对齐；改码须先改设计再同步此处与 workflow-viz-protocol.test.ts 锚定集）。
  * 值语义：
- * - parse_failed：脚本含解析器不支持的语法（解析器 fail-fast，不产半个错误 DAG）；
- * - unsupported：脚本过 acorn 解析但方言 lint 有 error 级违规（静态结构事实不可得，
- *   不产半个 DAG；reply 附 findings 摘要供降级展示）；
- * - no_script_source：旧格式 run（run-created 帧无 scriptSource——record 单源收敛前）；
- * - record_not_found：record 文件不存在或已被清理（v1 run / 过保留期——点击列表中
- *   这类 run 打开 overlay 即触发，非边角）；
+ * - legacy_format_unsupported：旧格式 run（同目录仅存 `.record.jsonl`，裁决 2=A 一刀切
+ *   拒读——api.md「旧格式一刀切处置」；静态指引无重试）；
+ * - no_script_source：journal 首帧无冻结 scriptSource（解析器写前冻结缺失）；
+ * - record_not_found：journal 文件不存在或已被清理（点击列表中这类 run 打开 overlay
+ *   即触发，非边角）；
  * - path_rejected：路径白名单拒绝（防御性返回）。
  */
 export type WorkflowDagErrorCode =
-  | 'parse_failed'
-  | 'unsupported'
+  | 'legacy_format_unsupported'
   | 'no_script_source'
   | 'record_not_found'
   | 'path_rejected'
@@ -2717,11 +2715,10 @@ export type WorkflowDagErrorCode =
  * session.getWorkflowDag 的 reply（workflow-visualization 设计 §3.1-5）。
  *
  * 成功形态：{ sessionId, runId, dag }——DAG JSON（WorkflowDag，runtime 按 runId 内存缓存、
- * 仅缓存成功结果，失败不缓存故 parse_failed 可重试）。
- * 错误形态：{ sessionId, runId, code, message, findings? }——五码闭集（见 WorkflowDagErrorCode）。错误臂
+ * 仅缓存成功结果）。
+ * 错误形态：{ sessionId, runId, code, message }——四码闭集（见 WorkflowDagErrorCode）。错误臂
  * 不走统一 error envelope——它们是设计内领域回执（renderer 按码分流降级形态：
- * parse_failed 给重试解析入口；unsupported 展示方言 lint findings 摘要（仅该码携带
- * findings，可可选字段——其余码不带）；no_script_source / record_not_found 静态指引、无重试
+ * legacy_format_unsupported / no_script_source / record_not_found 静态指引、无重试
  * 按钮），判别字段 code。RPC 通道错误（service 抛错走 server 中央 catch）另走
  * error envelope；两通道在 renderer 侧经同一错误适配函数归一为「DAG 不可得 + 原因码」。
  * 两臂恒带 sessionId——C-comm-05 会话隔离（runtime→前端消息必须带 sessionId，
@@ -2729,15 +2726,16 @@ export type WorkflowDagErrorCode =
  */
 export type WorkflowDagReply =
   | { sessionId: string; runId: string; dag: WorkflowDag }
-  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string; findings?: WorkflowDagFinding[] }
+  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string }
 
 /**
  * session.getWorkflowRunEvents 的错误码闭集（workflow-visualization 设计 §3.1-2
- * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：record_not_found → 静态指引
- * 「该 run 无事件流记录（旧格式或已清理）」；暂时性失败走 RPC 通道错误 error
+ * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：legacy_format_unsupported →
+ * 旧格式 run（裁决 2=A 一刀切拒读）静态指引；record_not_found → 静态指引
+ * 「该 run 无事件流记录（已清理）」；暂时性失败走 RPC 通道错误 error
  * envelope → 子页错误 + 重试按钮——两形态在 renderer 侧归一。
  */
-export type WorkflowRunEventsErrorCode = 'record_not_found'
+export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_unsupported'
 
 /**
  * session.getWorkflowRunEvents 的 reply（workflow-visualization 设计 §3.1-4 D4）。

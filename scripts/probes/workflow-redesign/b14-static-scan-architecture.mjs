@@ -11,10 +11,10 @@
 //
 // 判定口径（探针内统一声明，全程一致）：
 // - 扫描域 = 仓内生产代码（packages/*/src + extensions/*/src），排除 node_modules /
-//   dist / 测试 / scripts/probes / docs / .agents / apps/electron/resources。
-//   runtime（本枝禁触面）在读侧保留 workflow-record 词表消费——读侧不拦（写点
-//   才是 B14 删除面），runtime 豁免写点类阴性断言的「消费命中」误报（按
-//   WORKFLOW_RECORD_CUSTOM_TYPE 定义文件与 append 写点定位，不按 grep 词表词）。
+//   dist / dist.bundle（构建产物——源真值判定，产物面由 check-core-dist-gate 承载）/
+//   测试 / scripts/probes / docs / .agents / apps/electron/resources。
+//   [E28 收口] workflow-record-entry 本体已拆、runtime 条目消费已退役——写点断言
+//   豁免面只剩 session-reader discovery 的冻结 wire 字面量（B11④ 旧格式发现分流）。
 // - 阴性断言按「代码面字面」判定（import/声明/写点字面）；注释与文档叙述豁免。
 // - 运行：node scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs
 //   退出码 0 = B14_PASS；非 0 = 存在残留（明细见输出）。
@@ -25,7 +25,7 @@ import { join, relative, resolve } from "node:path";
 const repoRoot = resolve(import.meta.dirname, "..", "..", "..");
 
 const EXCLUDED_DIR_NAMES = new Set([
-  "node_modules", "dist", "test-results", "__tests__", "__fixtures__", "mocks",
+  "node_modules", "dist", "dist.bundle", "test-results", "__tests__", "__fixtures__", "mocks",
   ".git", "coverage", "docs", "probes", "bench", "resources", "skills",
 ]);
 const EXCLUDED_DIR_PARTS = ["scripts/probes", ".agents", "apps/electron/resources"];
@@ -145,18 +145,13 @@ assertNoLiteral("B14-02 proper-lockfile import", [
 // ══════════════════════════════════════════════════════════════
 // 4. 主会话 workflow-record / workflow-state-link 写点
 // ══════════════════════════════════════════════════════════════
-// [规格冲突消解] workflow-record-entry.ts 本体保留（runtime 禁触面的读侧契约单源：
-// classify + v2 类型族，零写点构造器）——见上方写点断言的豁免登记。
+// [E28 收口] workflow-record-entry.ts 本体已拆除（runtime 旧读臂切 legacy_format_unsupported
+// 后整族退役）——写点断言零豁免面：runtime 消费已随条目扫描退役；session-reader
+// discovery 的本地字面量（冻结 wire 协议字符串，B11④ 旧格式发现分流）是唯一持名面，
+// 豁免保留。写点构造器与 append 族全仓零字面。
 {
-  // 豁免（读侧兼容锚，非写点）：runtime events-projection（本枝禁触面）的存量条目
-  // 分类消费 + session-reader discovery（旧格式发现，B11④ 显式不兼容口径的兼容层）
-  // ——写点构造器与 append 族才是 B14 删除面。
   const wrScope = scanFiles.filter(
-    (p) =>
-      !p.includes(join(repoRoot, "packages/runtime")) &&
-      !p.includes(join(repoRoot, "extensions/universal/session-reader")) &&
-      // 契约定义文件本体豁免（runtime 读侧消费锚——常量/类型/classify 单源）
-      !p.includes(join(repoRoot, "packages/subagent-core/src/orchestration/workflow-record-entry.ts")),
+    (p) => !p.includes(join(repoRoot, "extensions/universal/session-reader")),
   );
   assertNoLiteral("B14-04 workflow-record 写点", [
     String.raw`WORKFLOW_RECORD_CUSTOM_TYPE\s*=`,
@@ -164,10 +159,11 @@ assertNoLiteral("B14-02 proper-lockfile import", [
     String.raw`appendWorkflowRecord(Registered|Settled|Interrupted)Entry`,
   ], { scope: wrScope });
 }
+assertNoFile("B14-04 workflow-record-entry 文件", "packages/subagent-core/src/orchestration/workflow-record-entry.ts");
 assertNoLiteral("B14-04 workflow-state-link 写点", [
   String.raw`WORKFLOW_STATE_LINK_CUSTOM_TYPE\s*=`,
 ], { scope: scanFiles.filter(
-  (p) => !p.includes(join(repoRoot, "packages/subagent-core/src/orchestration/workflow-record-entry.ts")),
+  (p) => !p.includes(join(repoRoot, "extensions/universal/session-reader")),
 ) });
 
 // ══════════════════════════════════════════════════════════════
@@ -220,21 +216,18 @@ assertNoLiteral("B14-07 RunStore port no-op 契约", [
   // - 扫描域 = workflow run 域（subagent-core / subagent-workflow / renderer
   //   workflow-viz / shared/src）——这些域的 time_limited 成员是 run 终局词表成员；
   // - 豁免（非 run 词表域，域外语义）：
-  //   · extensions/universal/pending-notifications（本枝禁触）——PendingStatus 的
-  //     time_limited 是历史 reason 解析兼容通道；
-  //   · base-tool-enhance / goal——bg 通知 reason 与 GoalStatus 是各自独立域词表；
-  //   · packages/shared/src/workflow.ts 的 wire 协议词表（WorkflowRunOutcome /
-  //     WorkflowDoneReason）——runtime（本枝禁触）派生视图与 renderer 的跨包契约
-  //     类型，其 time_limited 成员随 runtime 派生视图消亡（写方已零），收窄归
-  //     runtime 禁触面。
-  const tlAllow = new Set([join(repoRoot, "packages/shared/src/workflow.ts")]);
+  //   · extensions/universal/pending-notifications / base-tool-enhance / goal——
+  //     各自独立域词表（PendingStatus 历史 reason 解析兼容通道 / bg 通知 reason /
+  //     GoalStatus）；packages/extension-protocol 的 MappedPendingStatus 同族
+  //     （历史 reason 解析兼容，包域不在本扫描域）；
+  //   · packages/shared/src/workflow.ts 的 time_limited 成员已随 F21 词表收口删除
+  //     （runtime 派生视图写方为零，裁决 2=A 后协议面不再携带）——本域零豁免。
   const tlScope = scanFiles.filter(
     (p) =>
-      (p.includes(join(repoRoot, "packages/subagent-core")) ||
-        p.includes(join(repoRoot, "packages/shared/src")) ||
-        p.includes(join(repoRoot, "extensions/universal/subagent-workflow")) ||
-        p.includes(join(repoRoot, "packages/renderer/src/components/panel/workflow-viz"))) &&
-      !(tlAllow.has(p)),
+      p.includes(join(repoRoot, "packages/subagent-core")) ||
+      p.includes(join(repoRoot, "packages/shared/src")) ||
+      p.includes(join(repoRoot, "extensions/universal/subagent-workflow")) ||
+      p.includes(join(repoRoot, "packages/renderer/src/components/panel/workflow-viz")),
   );
   assertNoLiteral("B14-08 time_limited 词表成员", [
     String.raw`"time_limited"`,
