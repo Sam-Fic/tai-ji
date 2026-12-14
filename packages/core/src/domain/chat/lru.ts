@@ -34,6 +34,18 @@
  *   的 session 焦点切走后分区保留，全枚举会永久过度豁免，R2 S1）。deleteSession 路径的
  *   agentcall 清理仍走 hooks.evictVirtualKeys（workflow 映射全量，无豁免——session 已删）
  * - 驱逐时同步清 hydrated 标记（AC-8：切回重新 hydrate）
+ * - [prune-adversarial P-01-3] 虚拟分区驱逐时经注入回调清理 streaming 状态机的 chunk
+ *   分区（evictVirtualPartitionsIfNeeded 独立上限路径逐 vid 调 deps.clearSubagentChunkState；
+ *   主会话驱逐联动路径的 chunk 清理由 registerSessionEviction 注册的
+ *   clearSubagentChunkStateForSession 承接，本模块只做驱逐登记）——缺该清理时被驱逐的
+ *   subagent 记录把 buffer/pendingTextChunks 留在内存，E6「≈30-40MB」目标不闭合
+ * - [prune-adversarial P-02-2] 虚拟分区驱逐同步登记 evictedVirtualVids（三条驱逐路径：
+ *   独立上限 / 主会话 subagent 前缀联动 / agentcall 回调联动），供 chunk 写入路径
+ *   （streaming-state-machine 分区创建入口经 isEvictedVirtualKey）拦截「已驱逐分区被
+ *   下一条 chunk 以空数组静默重建」的复活循环；重开灌流（store applySubagentEntries /
+ *   setMessages）经 clearEvictedVirtualKey 解除登记，恢复正常写入。标记只覆盖 LRU
+ *   驱逐族路径（evictVirtualKey 显式删除 = deleteSession 编排，面板随会话销毁，chunk 源
+ *   已断，不登记）
  *
  * LRU 时序：用模块级 Map<sessionId, timestamp> 记录访问顺序。
  * touchLru 更新时间戳，evictIfNeeded 按时间戳排序驱逐最久未访问的。
@@ -45,6 +57,9 @@
 // 相对路径直达定义处（mutations.ts）：经 '@taiji/core' barrel 回引会成环
 // （index re-export 本模块，本模块又 import index），ESM 序隐患
 import { deleteMessages } from './mutations'
+// 相对路径直达定义处（foundation/use-session-scoped-state.ts）：W1 已落地的 LRU 驱逐
+// 注册表（缺陷 D 收口——驱逐后可重建缓存释放；与本模块无环：该模块不回引 chat）
+import { triggerSessionEvictions } from '../../foundation/use-session-scoped-state'
 
 /**
  * LRU 保留阈值：最近 8 个 session（D6）。
@@ -52,6 +67,15 @@ import { deleteMessages } from './mutations'
  * panel 绑定 session 不在本阈值/豁免集内判定，由 composable 层刷新 recency 保护（见文件头注释）。
  */
 export const LRU_MAX_SESSIONS = 8
+
+/**
+ * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* / agentcall:* 前缀键）独立 LRU 驻留上限。
+ * 虚拟分区单个均值约 2.5–3.3 MB，无上限时随主会话活动无界堆积（12-10 事故实测 p=159）；
+ * 12 个上限约 30–40 MB，覆盖「一次浏览往返」的子代理点开量级。与主会话上限正交：
+ * 驱逐由 evictVirtualPartitionsIfNeeded 在虚拟分区写入点触发（store.touchVirtualPartitionForLru），
+ * 豁免 deps.viewedVids()（正在查看）与 deps.isExempt()（流式/交接态）。
+ */
+export const LRU_MAX_VIRTUAL_PARTITIONS = 12
 
 /**
  * 运行时可变上限覆盖（memory-relief 压窗，crash-forensics §3.3 D4 / 偏差 #28②）。
@@ -96,6 +120,45 @@ export function getLruMaxSessions(): number {
  */
 // taste:allow-no-data-owner W24-EX-C（非 GUI 数据技术结构，登记草稿）：session LRU 访问序元数据（驱逐算法内部结构，非 GUI 数据）
 const sessionLastAccessed = new Map<string, number>()
+
+/**
+ * [prune-adversarial P-02-2] 已被 LRU 驱逐的虚拟分区登记（模块级，驱逐登记 / 重开解除的
+ * 单一事实源）。消费方 = streaming-state-machine 的 chunk 分区创建入口（分区不复活）与
+ * store 的分区重建写入口（applySubagentEntries / setMessages 灌流即解除）。
+ * 集合增长边界：成员只随驱逐 add（上限滚动集 ≤ 主 8 + 虚拟 12 量级）与重开灌流 delete /
+ * 会话删除（disposeSession）delete，无独立生命周期泄漏面。**模块级是刻意设计**：驱逐登记
+ * 是进程级事实（与 triggerSessionEvictions 注册表同范式），跨 store 实例共享——测试隔离
+ * 经 _resetLruForTest 整体重置，不在生产路径按实例分区。
+ */
+// taste:allow-no-data-owner W24-EX-C（非 GUI 数据技术结构，登记草稿）：虚拟分区驱逐登记表（驱逐算法内部结构，非 GUI 数据）
+const evictedVirtualVids = new Set<string>()
+
+/**
+ * [prune-adversarial P-02-2] 该虚拟分区是否已被 LRU 驱逐且尚未重开灌流。
+ * chunk 写入路径分区创建入口据此拦截复活（详见 streaming-state-machine 守卫注释）。
+ */
+export function isEvictedVirtualKey(virtualId: string): boolean {
+  return evictedVirtualVids.has(virtualId)
+}
+
+/**
+ * [prune-adversarial P-02-2] 解除驱逐登记（重开灌流：分区重新驻留的事实点调用，
+ * 挂点 = store 的 applySubagentEntries / setMessages）。非虚拟键 / 未登记键 delete 幂等 no-op。
+ */
+export function clearEvictedVirtualKey(virtualId: string): void {
+  evictedVirtualVids.delete(virtualId)
+}
+
+/**
+ * [prune-review R6] 清除某主会话名下全部虚拟键的驱逐登记（会话删除 disposeSession 调用）。
+ * 登记是模块级跨 store 实例，不清则同 id 重建会话的首条 chunk 被「已驱逐」守卫吞掉。
+ * 判据复用 isVirtualKeyOf（subagent:<mainSid>: 前缀）；非虚拟键入参 no-op。
+ */
+export function clearEvictedVirtualKeysOf(mainSid: string): void {
+  for (const vid of [...evictedVirtualVids]) {
+    if (isVirtualKeyOf(vid, mainSid)) evictedVirtualVids.delete(vid)
+  }
+}
 
 /**
  * 更新 session 的访问时间戳（LRU recency）。
@@ -181,6 +244,15 @@ export interface LruEvictDeps {
    * 直注真实源；未装配 / core 单测缺省空集 = 无查看保护（旧行为）。
    */
   viewedVids: () => Set<string>
+  /**
+   * [prune-adversarial P-01-3] 虚拟分区驱逐时清理该 vid 名下的 subagent chunk 分区状态机
+   * （streaming-state-machine clearSubagentChunkState 闭包方法，store 装配点注入——与
+   * agentCallEvictionsOf 同款 B9 注入模式）。缺省（core 单测 / 未装配）no-op。
+   * 仅独立上限路径 evictVirtualPartitionsIfNeeded 逐 vid 消费：主会话驱逐联动的 chunk
+   * 清理由 registerSessionEviction 注册的 clearSubagentChunkStateForSession 全量承接
+   * （两路径已并行覆盖），联动循环只做 evictedVirtualVids 登记。
+   */
+  clearSubagentChunkState?: (vid: string) => void
 }
 
 /**
@@ -214,9 +286,12 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
   for (const sid of deps.messagesValue().keys()) {
     if (isVirtualKey(sid)) continue
     if (deps.isExempt(sid)) continue
-    const lastAccessed = sessionLastAccessed.get(sid)
-    if (lastAccessed === undefined) continue
-    candidates.push({ sid, lastAccessed })
+    // [缺陷 A frontend-incremental] 未 touch 分区不再跳过——视为 lastAccessed=0 最旧
+    // 候选纳入淘汰。旧形态 `lastAccessed === undefined → continue` 让「经确认帧写入但
+    // 从未经 getMessages/hydrate/select 路径 touch」的分区永久逃逸阈值（首订路径不
+    // lruTouch 的历史缺口），驻留随会话历史线性增长。undefined = 无记录 = 从未被访问，
+    // 是合法的最旧候选；升序排序后恒排淘汰区首位（0 最早）。
+    candidates.push({ sid, lastAccessed: sessionLastAccessed.get(sid) ?? 0 })
   }
 
   if (candidates.length <= maxSessions) return
@@ -233,6 +308,10 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
     deps.deleteMessageKey(sid)
     deps.deleteHydrated(sid)
     sessionLastAccessed.delete(sid)
+    // [缺陷 D frontend-incremental] 可重建缓存驱逐回调（TurnRenderCache / fileTree tree /
+    // chunk 分区等，注册方保证不触碰 inflightCounts/submitSeqs 等不可重建簿记）——
+    // 单回调异常由 triggerSessionEvictions 内部 catch+warn，不阻断其余清理与其余候选驱逐。
+    triggerSessionEvictions(sid)
 
     // 派生键同驱（AC-2 subagent 前缀 + B9 agentcall 回调；btw 线派生同入口，见 helper 头注释）
     evictDerivedPartitions(sid, deps)
@@ -252,9 +331,53 @@ export function evictSessionWithVirtual(sessionId: string, deps: LruEvictDeps): 
   deps.deleteMessageKey(sessionId)
   deps.deleteHydrated(sessionId)
   sessionLastAccessed.delete(sessionId)
+  // [缺陷 D] 显式驱逐同样触发可重建缓存清理（与阈值路径同语义，两路径共用回调注册表）
+  triggerSessionEvictions(sessionId)
 
   // 派生键同驱（两路径共用同一入口，与 evictIfNeeded 同构）
   evictDerivedPartitions(sessionId, deps)
+}
+
+/**
+ * [缺陷 B/E6 frontend-incremental] 虚拟分区独立上限驱逐：统计 messages 中全部
+ * isVirtualKey 分区，豁免 deps.viewedVids()（正在查看——面板不白屏）与 deps.isExempt()
+ * （流式/交接态），超过 LRU_MAX_VIRTUAL_PARTITIONS 按 sessionLastAccessed 升序
+ * （未记录按 0 = 最旧候选）驱逐最旧：清 messages 分区（deleteMessageKey 内联清
+ * turnInFlight / changeSetStatuses 前缀 / entryStates / foldStates 等派生簿记）+
+ * hydrated 标记 + 时序记录。由 store 的虚拟分区写入点（applySubagentEntries /
+ * stream chunk 通道）经 touchVirtualPartitionForLru 触发。
+ */
+export function evictVirtualPartitionsIfNeeded(deps: LruEvictDeps): void {
+  const viewed = deps.viewedVids()
+  const candidates: Array<{ vid: string; lastAccessed: number }> = []
+  for (const vid of deps.messagesValue().keys()) {
+    if (!isVirtualKey(vid)) continue
+    if (viewed.has(vid)) continue
+    if (deps.isExempt(vid)) continue
+    candidates.push({ vid, lastAccessed: sessionLastAccessed.get(vid) ?? 0 })
+  }
+  if (candidates.length <= LRU_MAX_VIRTUAL_PARTITIONS) return
+  candidates.sort((a, b) => a.lastAccessed - b.lastAccessed)
+  const toEvict = candidates.slice(0, candidates.length - LRU_MAX_VIRTUAL_PARTITIONS)
+  for (const { vid } of toEvict) {
+    deps.deleteMessageKey(vid)
+    deps.deleteHydrated(vid)
+    sessionLastAccessed.delete(vid)
+    // [prune-adversarial P-01-3] 该 vid 名下 chunk 分区状态机（buffer 数组 +
+    // pendingTextChunks 链表）随分区一并清除——缺该清理时被驱逐的 subagent 记录把
+    // 流式簿记留在内存，E6 上限不闭合。
+    // [prune-adversarial P-02-2] 同步登记驱逐：下一条 chunk 到达时写入路径拦截静默重建
+    // （否则分区以空数组复活且文本头段丢失，驱逐-复活可无限循环）。
+    evictedVirtualVids.add(vid)
+    deps.clearSubagentChunkState?.(vid)
+  }
+}
+
+/**
+ * [frontend-incremental F11 诊断计数口] LRU 时序表条目数（内存诊断导出消费；只读）。
+ */
+export function getLruTrackedCount(): number {
+  return sessionLastAccessed.size
 }
 
 /**
@@ -284,6 +407,9 @@ function evictDerivedPartitions(sid: string, deps: LruEvictDeps): void {
     if (isVirtualKeyOf(virtualKey, sid)) {
       deps.deleteMessageKey(virtualKey)
       sessionLastAccessed.delete(virtualKey)
+      // [prune-adversarial P-02-2] 联动驱逐同样登记（chunk 清理由
+      // clearSubagentChunkStateForSession 注册回调承接，此处只登记防 chunk 复活）
+      evictedVirtualVids.add(virtualKey)
     }
   }
   evictAgentCallPartitions(deps.agentCallEvictionsOf(sid), deps)
@@ -301,6 +427,9 @@ function evictAgentCallPartitions(vids: string[], deps: LruEvictDeps): void {
   for (const vid of vids) {
     deps.deleteMessageKey(vid)
     sessionLastAccessed.delete(vid)
+    // [prune-adversarial P-02-2] agentcall 键名下无 chunk 分区（chunk 状态机仅服务
+    // subagent 流），登记为防御性一致（未来通道接入时拦截复活不依赖路径枚举完整）
+    evictedVirtualVids.add(vid)
   }
 }
 
@@ -309,6 +438,7 @@ function evictAgentCallPartitions(vids: string[], deps: LruEvictDeps): void {
  */
 export function _resetLruForTest(): void {
   sessionLastAccessed.clear()
+  evictedVirtualVids.clear()
   setLruMaxSessions(null)
 }
 
@@ -345,6 +475,9 @@ export function makeLruEvictDeps(
   deleteChangeSetStatuses: (sid: string) => void,
   agentCallEvictionsOf: (mainSid: string) => string[] = () => [],
   viewedVids: () => Set<string> = () => new Set(),
+  // [prune-adversarial P-01-3] 可选注入（缺省 no-op = 未装配环境行为不变）：虚拟分区独立
+  // 上限驱逐时清理该 vid 名下 chunk 分区状态机，见 LruEvictDeps 字段注释
+  clearSubagentChunkState: (vid: string) => void = () => {},
 ): LruEvictDeps {
   return {
     // [W7] getter 而非快照——deleteMessageKey/deleteHydrated 会替换 .value，
@@ -380,5 +513,6 @@ export function makeLruEvictDeps(
     },
     agentCallEvictionsOf,
     viewedVids,
+    clearSubagentChunkState,
   }
 }

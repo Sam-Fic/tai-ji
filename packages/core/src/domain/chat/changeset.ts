@@ -18,12 +18,12 @@
  *
  * 纯函数 mergeFileChanges 直接 export（无状态依赖，从 chat-readers 平移至此）。
  */
-import { ref } from 'vue'
-import type { Ref } from 'vue'
 import type { ChangeSetStatus, FileChange } from '@taiji/shared'
 import { findLastAssistantIndex } from './chunk-processor'
 // 相对路径直达定义处（mutations.ts）：经 '@taiji/core' barrel 回引会成环，ESM 序隐患
 import { commitMessages, type MessagesRef } from './mutations'
+// 相对路径直达定义处（foundation/keyed-shallow-map.ts）：W3 单键隔离容器
+import { createKeyedShallowMap, type KeyedShallowMap } from '../../foundation/keyed-shallow-map'
 
 /** 审查态集合（单向检查内拦 ready 覆盖用）：用户交互驱动的终态，runtime 帧不得改写 */
 const REVIEW_STATUSES: ReadonlySet<ChangeSetStatus> = new Set(['partially-reviewed', 'resolved', 'superseded'])
@@ -74,8 +74,10 @@ export function mergeFileChanges(incoming: FileChange[], baseline: FileChange[])
  * - changeSetStatuses：本控制器创建并独占，记录每条变更集的状态。
  */
 export interface ChangeSetController {
-  /** 按 `${sessionId}:${messageId}` 分区的变更集状态表（ChangeSetCard 5 态） */
-  changeSetStatuses: Ref<Map<string, ChangeSetStatus>>
+  /** 按 `${sessionId}:${messageId}` 分区的变更集状态表（ChangeSetCard 5 态）。
+   *  [W3 单键隔离迁移] KeyedShallowMap：get/set 单键 track/写，A 会话状态写零触发
+   *  B 会话订阅者（getChangeSetStatus 读口单键；旧 Ref<Map> 消费方零生产直读）。 */
+  changeSetStatuses: KeyedShallowMap<ChangeSetStatus>
   /** 取指定 message 的变更集状态（ChangeSetCard 渲染用，无则 undefined） */
   getChangeSetStatus: (sessionId: string, messageId: string) => ChangeSetStatus | undefined
   /** 设置变更集状态（用户 Accept/Reject 驱动 partially-reviewed/resolved/superseded） */
@@ -95,23 +97,26 @@ export interface ChangeSetController {
 /**
  * 构造变更集控制器（chat store 在 setup 内调用一次，传入其拥有的 messages ref）。
  *
- * 返回的控制器内部创建 changeSetStatuses ref，并闭包封装 get/set/apply/supersede 逻辑。
- * chat store 把返回的成员原样挂到 store 的 return 上，公共 API 与原实现完全一致。
+ * 返回的控制器内部创建 changeSetStatuses（[W3 单键隔离迁移] KeyedShallowMap：同 key
+ * set 只推进该 key 槽位，A 会话变更集帧零失效 B 会话派生），并闭包封装
+ * get/set/apply/supersede 逻辑。chat store 把返回的成员原样挂到 store 的 return 上，
+ * 公共 API 与原实现完全一致（读口 getChangeSetStatus 单键语义不变）。
  */
 export function createChangeSetController(
   messages: MessagesRef,
 ): ChangeSetController {
-  /** 按 `${sessionId}:${messageId}` 分区的变更集状态（W10，ChangeSetCard 5 态） */
-  const changeSetStatuses = ref<Map<string, ChangeSetStatus>>(new Map())
+  /** 按 `${sessionId}:${messageId}` 分区的变更集状态（W10，ChangeSetCard 5 态）。
+   *  [W3] KeyedShallowMap：同 key set 只推进该 key 槽位；缺席 key get track 键集版本号。 */
+  const changeSetStatuses = createKeyedShallowMap<ChangeSetStatus>()
 
-  /** 取指定 message 的变更集状态（ChangeSetCard 渲染用，无则 undefined） */
+  /** 取指定 message 的变更集状态（ChangeSetCard 渲染用，无则 undefined；单键读口）。 */
   function getChangeSetStatus(sessionId: string, messageId: string): ChangeSetStatus | undefined {
-    return changeSetStatuses.value.get(`${sessionId}:${messageId}`)
+    return changeSetStatuses.get(`${sessionId}:${messageId}`)
   }
 
-  /** 设置变更集状态（用户 Accept/Reject 驱动 partially-reviewed/resolved/superseded） */
+  /** 设置变更集状态（用户 Accept/Reject 驱动 partially-reviewed/resolved/superseded；单键写）。 */
   function setChangeSetStatus(sessionId: string, messageId: string, status: ChangeSetStatus): void {
-    changeSetStatuses.value = new Map(changeSetStatuses.value).set(`${sessionId}:${messageId}`, status)
+    changeSetStatuses.set(`${sessionId}:${messageId}`, status)
   }
 
   /**
@@ -143,7 +148,7 @@ export function createChangeSetController(
     // - ready 不覆盖审查态（partially-reviewed/resolved/superseded）；ready → ready 幂等重放放行
     //   （runtime 重推的同 messageId ready 全集，状态与数据均无害）。
     const guardKey = `${sessionId}:${messageId}`
-    const prevStatus = changeSetStatuses.value.get(guardKey)
+    const prevStatus = changeSetStatuses.get(guardKey)
     if (changeSetStatus === 'accumulating' && prevStatus !== undefined && prevStatus !== 'accumulating') {
       return
     }
@@ -168,8 +173,9 @@ export function createChangeSetController(
     next[targetIdx] = { ...target, fileChanges: merged }
     commitMessages(messages, sessionId, next)
 
-    // 记录变更集状态（供 ChangeSetCard 渲染 5 态；guardKey 同 `${sessionId}:${messageId}`）
-    changeSetStatuses.value = new Map(changeSetStatuses.value).set(guardKey, changeSetStatus)
+    // 记录变更集状态（供 ChangeSetCard 渲染 5 态；guardKey 同 `${sessionId}:${messageId}`；
+    // [W3] 单键 set，其他会话订阅者零失效）
+    changeSetStatuses.set(guardKey, changeSetStatus)
   }
 
   /**
@@ -178,18 +184,16 @@ export function createChangeSetController(
    * D5 重构：git.commit 成功后工作区 diff 重置，runtime 广播 message.changeSetInvalidated，
    * 前端把该 session 的非 resolved 态 changeSet 推 superseded（保留已 resolved 的历史审查记录）。
    * resolved 态不覆盖——用户已明确接受的变更不应因后续 commit 而状态丢失。
+   * [W3] 逐键 set（每张卡独立触发，其他会话订阅者零失效）。
    */
   function markChangeSetsSuperseded(sessionId: string): void {
     const prefix = `${sessionId}:`
-    let changed = false
-    const next = new Map(changeSetStatuses.value)
-    for (const [key, status] of next) {
-      if (key.startsWith(prefix) && status !== 'resolved') {
-        next.set(key, 'superseded')
-        changed = true
-      }
+    const staleKeys: string[] = []
+    for (const key of changeSetStatuses.keys()) {
+      if (!key.startsWith(prefix)) continue
+      if (changeSetStatuses.get(key) !== 'resolved') staleKeys.push(key)
     }
-    if (changed) changeSetStatuses.value = next
+    for (const key of staleKeys) changeSetStatuses.set(key, 'superseded')
   }
 
   return {

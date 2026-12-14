@@ -87,7 +87,7 @@ import type { Component } from 'vue'
 import { Button } from '@taiji/ui'
 import RunTraceTable from './RunTraceTable.vue'
 import RunEventStream from './RunEventStream.vue'
-import { deriveWorkflowGanttSegments } from '../gantt-segments'
+import { createMemoizedGanttSegments } from '../gantt-segments'
 import { useWorkflowStore } from '@/stores/workflow'
 import type { WorkflowRunRecord } from '@taiji/shared'
 
@@ -131,7 +131,10 @@ function subpageLabel(page: Subpage): string {
 /** 事件流缓存读（与事件流子页共享同一份拉取；未拉取/失败时段派生输入为空——不分段降级）。 */
 const events = computed(() => store.runEventsOf(props.run.runId)?.events)
 
-const segments = computed(() => deriveWorkflowGanttSegments(events.value ?? []))
+// [W6] 记忆化派生（本实例闭包，gantt-segments 工厂）：同事件流引用重复派生（nowMs tick /
+// 子页切换引发的 computed 重跑）直接命中缓存同引用，不重跑全量分段。
+const memoizedGanttSegments = createMemoizedGanttSegments()
+const segments = computed(() => memoizedGanttSegments.derive(events.value ?? []))
 
 /** call 行标签（taskIndex → agent 名，来自事件流 agent-started 帧——与 Gantt 行模型的
  *  taskIndex 键域同源；行内 #taskIndex 降级由组件缺省承载，本层只做标签注入）。 */

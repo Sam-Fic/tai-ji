@@ -934,6 +934,109 @@ describe("store", () => {
       store.activeId.value = 'ghost'
       expect(store.active.value).toBeNull() // 未命中
     })
+
+    // ── frontend-incremental E9：sessionById O(1) 索引 ──────────────────
+
+    it('TC-E9-1: sessionById 按 id O(1) 查找，与 list 条目同引用；未知 id 返回 undefined', () => {
+      const store = createSessionStore()
+      const s1 = makeSession({ id: 's1', cwd: '/a' })
+      const s2 = makeSession({ id: 's2', cwd: '/b' })
+      store.applySnapshot({ groups: [{ cwd: '/a', sessions: [s1] }, { cwd: '/b', sessions: [s2] }] })
+
+      const byId = store.sessionById.value
+      expect(byId.size).toBe(2)
+      expect(byId.get('s1')).toBe(store.list.value.find((s) => s.id === 's1'))
+      expect(byId.get('s2')).toBe(store.list.value.find((s) => s.id === 's2'))
+      expect(byId.get('nope')).toBeUndefined()
+
+      // 整表替换后索引同步派生（单一真源 groups → list → sessionById）
+      store.applySnapshot({ groups: [{ cwd: '/b', sessions: [makeSession({ id: 's2', cwd: '/b' })] }] })
+      expect(store.sessionById.value.size).toBe(1)
+      expect(store.sessionById.value.has('s1')).toBe(false)
+      expect(store.sessionById.value.get('s2')?.id).toBe('s2')
+
+      // active 经 sessionById 派生（E9 接线后语义不变）
+      store.activeId.value = 's2'
+      expect(store.active.value?.id).toBe('s2')
+      store.activeId.value = 'ghost'
+      expect(store.active.value).toBeNull()
+    })
+
+    // ── frontend-incremental W5：浅层不可变替换（去 deep watch 依赖） ──────
+
+    it('TC-W5-1: applySnapshot(id,…) 浅引用变化——命中组/条目新引用，未变组与未变条目引用恒等', () => {
+      const store = createSessionStore()
+      const s1 = makeSession({ id: 's1', label: '旧名' })
+      const s2 = makeSession({ id: 's2', label: '不动' })
+      const s3 = makeSession({ id: 's3', cwd: '/b', label: '他组' })
+      store.applySnapshot({ groups: [{ cwd: '/a', sessions: [s1, s2] }, { cwd: '/b', sessions: [s3] }] })
+
+      const groupsBefore = store.groups.value
+      store.applySnapshot('s1', { label: '新名' })
+
+      // groups 浅引用已替换（浅 watch 可感知）
+      expect(store.groups.value).not.toBe(groupsBefore)
+      // 命中组新对象、命中条目新对象
+      expect(store.groups.value[0]).not.toBe(groupsBefore[0])
+      expect(store.groups.value[0].sessions[0]).not.toBe(groupsBefore[0].sessions[0])
+      expect(store.groups.value[0].sessions[0].label).toBe('新名')
+      // 未变条目引用恒等（同组内 s2）
+      expect(store.groups.value[0].sessions[1]).toBe(groupsBefore[0].sessions[1])
+      expect(store.groups.value[0].sessions[1].label).toBe('不动')
+      // 未变组引用恒等（/b 组）
+      expect(store.groups.value[1]).toBe(groupsBefore[1])
+      // 语义等价：list 读到新值
+      expect(store.list.value.find((s) => s.id === 's1')?.label).toBe('新名')
+    })
+
+    it('TC-W5-2: 快照字段与现值全同 → no-op 早退（groups 引用不变，零无谓失效）', () => {
+      const store = createSessionStore()
+      const s1 = makeSession({ id: 's1', label: '同名', status: 'idle' })
+      store.applySnapshot({ groups: [{ cwd: '/a', sessions: [s1] }] })
+
+      const groupsBefore = store.groups.value
+      store.applySnapshot('s1', { label: '同名', status: 'idle' })
+      expect(store.groups.value).toBe(groupsBefore)
+
+      // 部分字段变化仍走替换，另一字段保留现值（D1b 语义不回退）
+      store.applySnapshot('s1', { label: '同名', status: 'dead' })
+      expect(store.groups.value).not.toBe(groupsBefore)
+      expect(store.list.value.find((s) => s.id === 's1')?.label).toBe('同名')
+      expect(store.list.value.find((s) => s.id === 's1')?.status).toBe('dead')
+    })
+
+    it('TC-W5-3: updateProjectId 浅层替换——命中条目新对象、未变组/条目恒等；同值 no-op；空串置 undefined', () => {
+      const store = createSessionStore()
+      const s1 = makeSession({ id: 's1' })
+      const s2 = makeSession({ id: 's2' })
+      const s3 = makeSession({ id: 's3', cwd: '/b' })
+      store.applySnapshot({ groups: [{ cwd: '/a', sessions: [s1, s2] }, { cwd: '/b', sessions: [s3] }] })
+
+      const groupsBefore = store.groups.value
+      store.updateProjectId('s2', 'proj-1')
+      expect(store.groups.value).not.toBe(groupsBefore)
+      expect(store.groups.value[0]).not.toBe(groupsBefore[0])
+      expect(store.groups.value[0].sessions[1]).not.toBe(groupsBefore[0].sessions[1])
+      expect(store.list.value.find((s) => s.id === 's2')?.projectId).toBe('proj-1')
+      // 未变条目（同组 s1）与未变组（/b）引用恒等
+      expect(store.groups.value[0].sessions[0]).toBe(groupsBefore[0].sessions[0])
+      expect(store.groups.value[1]).toBe(groupsBefore[1])
+
+      // 同值写 no-op：groups 引用不变
+      const afterFirst = store.groups.value
+      store.updateProjectId('s2', 'proj-1')
+      expect(store.groups.value).toBe(afterFirst)
+
+      // 空串置 undefined（原语义保留：projectId || undefined）
+      store.updateProjectId('s2', '')
+      expect(store.groups.value).not.toBe(afterFirst)
+      expect(store.list.value.find((s) => s.id === 's2')?.projectId).toBeUndefined()
+
+      // 未知 id 静默：groups 引用不变
+      const beforeNoop = store.groups.value
+      store.updateProjectId('nope', 'proj-x')
+      expect(store.groups.value).toBe(beforeNoop)
+    })
   })
 });
 

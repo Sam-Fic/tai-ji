@@ -115,6 +115,8 @@ const IMPLEMENTED_KNOWN_REASONS = [
   'checkpoint-write-failed',
   // renderer 错误页手动重试成功（window-factory recovered 行，fix-renderer-crash-recovery）
   'manual-retry',
+  // minidump 启动回填（diagnostics/minidump-backfill.ts：无 v8 OOM 崩点注解的二进制崩溃）
+  'minidump',
 ]
 // schema JSON 块顶层字段集（14 个，与 CrashJournalEvent 字段一一对应）
 const DESIGN_TOP_LEVEL_FIELDS = [

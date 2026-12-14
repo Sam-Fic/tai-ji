@@ -981,12 +981,12 @@ const sessionImpl = {
    * （applyRecord / applySnapshot）不因缺字段走兼容分支。
    * 不抛错——保持与 real domain 签名同构（facade 三元要求），renderer 的 reconcile 路径在 mock 下走空 snapshot + stateSnapshot。
    */
-  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+  async subscribe(_sessionId: string, _fromSeq?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
     return { snapshot: [], stateSnapshot: [], lastSeq: 0, entries: [], watermark: 0, inflight: { state: 'known-empty', openMessages: [], blocks: [], tools: [] }, pending: [], notices: [], fileChanges: [] }
   },
 
-  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason): Promise<ServerMessageMap['session.subscribe']> {
+  async subscribeByOrdinal(_sessionId: string, _fromOrdinal?: number, _reason?: import('@taiji/shared').ResyncReason, _opts?: { includeSnapshot?: boolean }): Promise<ServerMessageMap['session.subscribe']> {
     await sleep(TIMING.ack)
     return {
       snapshot: [],

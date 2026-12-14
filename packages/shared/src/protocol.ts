@@ -1351,7 +1351,10 @@ export interface ClientMessageMap {
   // （若 ring 内已淘汰 fromSeq 之前的消息则返回全量 snapshot + reply 标记 gap=true）。
   // reply 'session.subscribe' { snapshot: ServerMessage[]; lastSeq: number; gap?: boolean }。
   // [chat-log T-c] reason：同 session.history（重连 / runtime 重启 / seq 回拉的路径标注）。
-  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason }
+  // includeSnapshot（E7 轻量订阅）：false = 轻量订阅——仅订阅状态/生命周期帧（reply 只带
+  // stateSnapshot/lastSeq），不拉消息快照与 entries；缺省 true = 完整快照订阅（向后兼容，
+  // 既有客户端零改动）。
+  'session.subscribe': { sessionId: string; fromOrdinal?: number; fromSeq?: number; reason?: ResyncReason; includeSnapshot?: boolean }
   // session.unsubscribe（runtime-message-bus wave:runtime-wiring 补登记，对应 IF7 契约）：
   // renderer 切走 session 时调用（可选），触发 bus.unsubscribe 减少不活跃 session 的 live push 开销。
   // 不调也安全——ws 断开时 ConnectionManager.onClose → bus.unsubscribeAll 兜底。

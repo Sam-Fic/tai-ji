@@ -86,6 +86,45 @@
   </div>
 </template>
 
+<!-- [C4] 未高亮降级行缓存工厂（双 script 块：工厂供单测直消费引用恒等契约，运行时 WeakMap
+     实例在 setup 闭包内创建——组件实例级，非模块级可变量；见下方模块块注释） -->
+<script lang="ts">
+// parseDiff 导入统一收在本模块块（双 script 块合并编译，setup 块共用同一导入，避免类型重复声明）
+import { parseDiff, type ParsedDiff, type DiffHunk, type DiffLine, type DiffSegment } from './parseDiff'
+
+/** 扩展 DiffLine：带高亮后的 html（shiki 拆行结果） */
+export interface RenderedLine extends DiffLine {
+  html: string
+}
+
+/** 降级行缓存（每组件实例一份工厂闭包）。 */
+export interface FallbackHunkLineCache {
+  linesOf(hunk: DiffHunk): RenderedLine[]
+}
+
+/**
+ * [C4] 未高亮降级路径的行缓存工厂（frontend-incremental-impl Stage 3）。
+ *
+ * 高亮未就绪时每次 codeLines 调用都对 hunk.lines 全量克隆补 html:''（千行 hunk 每帧
+ * 千个对象）；patch 内 DiffHunk 对象引用稳定（parseDiff 产物在 patch 生命周期内不变），
+ * WeakMap 按 hunk 引用缓存降级行数组：命中直接返回同一数组引用，未命中才构造并缓存。
+ * patch 切换后旧 hunk 对象被 GC，条目随之回收，无泄漏。正确性锚：hunk 引用同 ⇒ lines
+ * 内容同（不可变替换）⇒ 降级行值恒等；高亮就绪后 renderedHunks 接管，本缓存不再被读。
+ */
+export function createFallbackHunkLineCache(): FallbackHunkLineCache {
+  const fallbackHunkLines = new WeakMap<DiffHunk, RenderedLine[]>()
+  return {
+    linesOf(hunk) {
+      const hit = fallbackHunkLines.get(hunk)
+      if (hit !== undefined) return hit
+      const built: RenderedLine[] = hunk.lines.map((l) => ({ ...l, html: '' }))
+      fallbackHunkLines.set(hunk, built)
+      return built
+    },
+  }
+}
+</script>
+
 <script setup lang="ts">
 /**
  * diff 着色渲染器。
@@ -97,7 +136,6 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitCompare } from '@lucide/vue'
-import { parseDiff, type ParsedDiff, type DiffHunk, type DiffLine, type DiffSegment } from './parseDiff'
 import { highlightCode } from '../markdown'
 import { extToLang } from './file-type'
 
@@ -142,13 +180,11 @@ const parsed = ref<ParsedDiff>({ hunks: [] })
  *  分支——内容仍按原始行渲染（+/- 语义色保留），用户可见降级而非静默丢高亮。 */
 const renderFailed = ref(false)
 
-/** 扩展 DiffLine：带高亮后的 html（shiki 拆行结果） */
-interface RenderedLine extends DiffLine {
-  html: string
-}
-
 /** 每个 hunk 的渲染行缓存（高亮后），按 hunk 索引存 */
 const renderedHunks = ref<RenderedLine[][]>([])
+
+/** [C4] 降级行缓存（工厂闭包 WeakMap，实例级随组件生命周期） */
+const fallbackHunkLineCache = createFallbackHunkLineCache()
 
 /**
  * 模板取第 hi 个 hunk 的渲染行。
@@ -157,8 +193,8 @@ const renderedHunks = ref<RenderedLine[][]>([])
 function codeLines(hunk: DiffHunk, hi: number): RenderedLine[] {
   const rendered = renderedHunks.value[hi]
   if (rendered && rendered.length === hunk.lines.length) return rendered
-  // 降级：未高亮，用原始 line 补 html='' 走纯文本
-  return hunk.lines.map((l) => ({ ...l, html: '' }))
+  // 降级：未高亮，用原始 line 补 html='' 走纯文本（[C4] 同 hunk 复用同一数组引用）
+  return fallbackHunkLineCache.linesOf(hunk)
 }
 
 function sign(line: RenderedLine): string {

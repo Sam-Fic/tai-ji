@@ -11,6 +11,7 @@ import { useChatStore } from '@/stores/chat';
 import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type SubagentRecord, type SubagentStatus } from '@taiji/shared';
 import { isActiveBackgroundTaskState, isTerminalBackgroundTaskState } from '@zhushanwen/extension-protocol';
 import { createPinia, setActivePinia } from 'pinia';
+import { nextTick, watchEffect } from 'vue';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // wave3 簇 [renderer/node] 2 文件
@@ -501,6 +502,34 @@ describe('createPartitionedRecords — record 表四件套', () => {
     p.apply('s1', [{ id: 'a' }])
     p.apply('s1', [])
     expect(p.get('s1')).toEqual([])
+  })
+
+  it('[frontend-incremental W2] 单键隔离：会话 A apply/clear 不触发会话 B 订阅者重算（keyed 写，非整 Map 替换）', async () => {
+    const p = createPartitionedRecords<{ id: string }>()
+    const viewB = p.recordsOf('B')
+    let runs = 0
+    const stop = watchEffect(() => {
+      void viewB.value
+      runs += 1
+    })
+    expect(runs).toBe(1) // 初始求值恰 1 次
+
+    // A 的写入对 B 订阅者 0 次重算（W2 验收锚：整 Map 替换基线此处必然 +1）
+    p.apply('A', [{ id: 'a1' }])
+    await nextTick()
+    expect(runs).toBe(1)
+
+    // B 自身写入 → 恰 1 次重算（隔离不是断路：本 key 读者仍响应）
+    p.apply('B', [{ id: 'b1' }])
+    await nextTick()
+    expect(runs).toBe(2)
+    expect(viewB.value).toEqual([{ id: 'b1' }])
+
+    // A 的 clear 同样不连坐 B
+    p.clear('A')
+    await nextTick()
+    expect(runs).toBe(2)
+    stop()
   })
 })
 

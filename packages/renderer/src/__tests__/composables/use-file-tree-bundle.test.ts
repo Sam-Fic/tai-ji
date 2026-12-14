@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { watch, nextTick, ref } from 'vue'
 import type { FileNode, FileChange, GitFileStatus, GitStatusResult, Message } from '@taiji/shared'
+import { triggerSessionEvictions } from '@taiji/core'
 import { useFileTree } from '@/composables/features/file-tree/useFileTree'
 import { watchFileChangesForInvalidation } from '@/composables/features/file-tree/useFileChangeInvalidation'
 import { useFileTreeStore } from '@/stores/fileTree'
@@ -266,6 +267,87 @@ describe('useFileTree.expandNode T2.3/T2.4/T2.5', () => {
   })
 })
 
+describe('useFileTree P-01-4 驱逐守卫（迟到回写拦截）', () => {
+  /** 最小 GitStatusResult fixture（isRepo=false → loadTree 跳过 overlay 回写）。 */
+  const noRepoStatus = (sid: string): GitStatusResult => ({
+    sessionId: sid, isRepo: false, files: [],
+    stagedCount: 0, unstagedCount: 0, stats: { add: 0, del: 0 }, hasConflict: false,
+  })
+
+  it('在途 loadTree 期间驱逐 → 迟到回写被拦（tree 不复活、标记保留）', async () => {
+    const store = useFileTreeStore()
+    let resolveTree: (nodes: FileNode[]) => void = () => {}
+    mockFileTree.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveTree = resolve }),
+    )
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-ev'))
+    const { loadTree } = useFileTree()
+    const pending = loadTree('s-ev')
+    // await 窗口内触发 LRU 驱逐回调（fileTree 驱逐联动：删分桶 + 登记标记）
+    triggerSessionEvictions('s-ev')
+    resolveTree([{ path: 'a.ts', name: 'a.ts', type: 'file' }])
+    await pending
+    // 迟到回写被拦：分桶不复活（否则该 sid 的 messages 分区已删，复活的 tree 无驱逐点永久驻留）
+    expect(store.getTree('s-ev')).toBeUndefined()
+    expect(store.isSessionEvicted('s-ev')).toBe(true)
+  })
+
+  it('驱逐后重开 loadTree 解除标记，回写恢复', async () => {
+    const store = useFileTreeStore()
+    triggerSessionEvictions('s-re')
+    expect(store.isSessionEvicted('s-re')).toBe(true)
+    mockFileTree.mockResolvedValueOnce([{ path: 'b.ts', name: 'b.ts', type: 'file' }])
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-re'))
+    const { loadTree } = useFileTree()
+    await loadTree('s-re')
+    expect(store.getTree('s-re')).toEqual([{ path: 'b.ts', name: 'b.ts', type: 'file' }])
+    expect(store.isSessionEvicted('s-re')).toBe(false)
+  })
+
+  it('在途 expandNode 期间驱逐 → 迟到回写被拦（children merge 不复活 tree 分桶）', async () => {
+    const store = useFileTreeStore()
+    store.setTree('s-ex', [{ path: 'src', name: 'src', type: 'dir' }])
+    let resolveExpand: (children: FileNode[]) => void = () => {}
+    mockFileExpand.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveExpand = resolve }),
+    )
+    const { expandNode } = useFileTree()
+    const pending = expandNode('s-ex', 'src')
+    triggerSessionEvictions('s-ex')
+    resolveExpand([{ path: 'src/x.ts', name: 'x.ts', type: 'file' }])
+    await pending
+    // 驱逐删了分桶，迟到回写被拦未复活（setNodeState loaded 会 mergeChildren 重建 tree）
+    expect(store.getTree('s-ex')).toBeUndefined()
+    expect(store.getNodeState('s-ex', 'src').status).not.toBe('loaded')
+  })
+
+  // [prune-review R2] 驱逐保留 nodeStates（E5：廉价 UI 状态），await 前写的 'loading' 必须在拦截
+  // 时复位——否则重开后同目录再点走幂等去重直接 return，永久转圈。
+  it('R2：在途 expandNode 被驱逐拦截后 loading 态复位，重开后再点能重发请求', async () => {
+    const store = useFileTreeStore()
+    store.setTree('s-r2', [{ path: 'src', name: 'src', type: 'dir' }])
+    let resolveExpand: (children: FileNode[]) => void = () => {}
+    mockFileExpand.mockImplementationOnce(
+      () => new Promise<FileNode[]>((resolve) => { resolveExpand = resolve }),
+    )
+    const { expandNode, loadTree } = useFileTree()
+    const pending = expandNode('s-r2', 'src')
+    triggerSessionEvictions('s-r2')
+    resolveExpand([{ path: 'src/x.ts', name: 'x.ts', type: 'file' }])
+    await pending
+    expect(store.getNodeState('s-r2', 'src').status).toBe('unloaded')
+    // 重开 + 再点同目录 → 必须重发请求（loading 残留时 mockFileExpand 不再被调）
+    mockFileTree.mockResolvedValueOnce([{ path: 'src', name: 'src', type: 'dir' }])
+    mockGitStatus.mockResolvedValueOnce(noRepoStatus('s-r2'))
+    await loadTree('s-r2')
+    mockFileExpand.mockResolvedValueOnce([{ path: 'src/y.ts', name: 'y.ts', type: 'file' }])
+    mockFileExpand.mockClear()
+    await expandNode('s-r2', 'src')
+    expect(mockFileExpand).toHaveBeenCalledWith('s-r2', 'src')
+    expect(store.getNodeState('s-r2', 'src').status).toBe('loaded')
+  })
+})
+
 describe('useFileTree.setFilter W15/D-7.1 过滤防抖', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -372,10 +454,10 @@ describe('useFileChangeInvalidation', () => {
  * - ready 触发失效且清单精确（仅该 ready 变更集的 fileChanges，非全消息重扫）
  * - 同文件二次修改（第二个 ready 含同 path）再次失效（比旧 diff 语义更准）
  * - debounce 窗口内多次 ready 只发一次 git.status RPC
- * - setGitOverlay 回写后 getDirChangeCount 反映新 overlay（W15 联动）
+ * - setGitOverlay 回写后 overlay 反映新状态（回写拦防：孤儿分桶不重建）
  * - E9-b RPC 失败降级不写 overlay；E9-c 回写落捕获 sid 分桶
  * - W19 review Fix-1：debounce 窗口内 deleteSession（分桶+分区已销毁）后 timer 到点
- *   不重建孤儿 gitOverlay/dirChangeCounts 分桶
+ *   不重建孤儿 gitOverlay 分桶
  * - 异 sid 分区替换不触发（W11 触发收敛回归）；sid 切换重置快照（切回重失效）
  *
  * mock 策略：vi.mock('@/api')（git.status）+ fake timers（300ms debounce）+ 真实
@@ -537,7 +619,7 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('overlay 回写联动 W15 预聚合：setGitOverlay 后 getDirChangeCount 反映新 overlay', async () => {
+  it('overlay 回写联动：setGitOverlay 后 overlay 反映新状态（E14：dirChangeCounts 死代码已删，回写观测改走 getGitStatus）', async () => {
     vi.useFakeTimers()
     try {
       const chatStore = useChatStore()
@@ -546,17 +628,16 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
       chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant')])
       const unwatch = watchFileChangesForInvalidation(ref('s1'), vi.fn())
       try {
-        // 回写前无计数
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(0)
+        // 回写前 overlay 为空（E14：W15 预聚合随死代码删除，回写观测改走 getGitStatus）
+        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
 
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
         await vi.advanceTimersByTimeAsync(300)
 
-        // overlay 回写 + 祖先目录预聚合（W15：随 setGitOverlay 一次构建）
+        // overlay 回写：ready 变更集的 git.status 结果全量落桶
         expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeDefined()
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(2)
-        expect(fileTreeStore.getDirChangeCount('s1', 'src/lib')).toBe(1)
+        expect(fileTreeStore.getGitStatus('s1', 'src/lib/b.ts')).toBeDefined()
       } finally {
         unwatch()
       }
@@ -670,10 +751,9 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
         chatStore.disposeSession('s1')
 
         await vi.advanceTimersByTimeAsync(300)
-        // RPC 正常发出（检查在其后），但回写被拦：孤儿 gitOverlay/dirChangeCounts 分桶不重建
+        // RPC 正常发出（检查在其后），但回写被拦：孤儿 gitOverlay 分桶不重建
         expect(mockGitStatus).toHaveBeenCalledTimes(1)
         expect(fileTreeStore.gitOverlay.has('s1')).toBe(false)
-        expect(fileTreeStore.getDirChangeCount('s1', 'src')).toBe(0)
       } finally {
         unwatch()
       }

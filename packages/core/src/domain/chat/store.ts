@@ -6,7 +6,7 @@
  */
 import { ref, shallowRef, type ShallowRef } from 'vue'
 import { commitMessages, truncateMessagesFrom, prependHistory as prependHistoryMut, createAssistantErrorMessage } from './mutations'
-import { truncateToolOutputBatch, truncateToolOutputBatchCached } from './truncate-tool-output'
+import { truncateToolOutputCached, truncateToolOutputBatchCached } from './truncate-tool-output'
 import { dispatchMessageEvent, clearNaturalTurnEndSeen } from './effects/registry'
 import { markLastAssistantInterrupted, resetNaturalTurnEnd } from './effects/complete-streaming'
 import { applyThinkingBodySnapshot } from './effects/delta-batch'
@@ -23,9 +23,15 @@ import {
   touchLru as lruTouch,
   evictIfNeeded as lruEvictIfNeeded,
   evictSessionWithVirtual as lruEvictSession,
+  evictVirtualPartitionsIfNeeded as lruEvictVirtualPartitions,
   makeLruEvictDeps,
   disposeLruEntry,
+  getLruTrackedCount,
+  isVirtualKey,
+  clearEvictedVirtualKey,
+  clearEvictedVirtualKeysOf,
 } from './lru'
+import { createKeyedShallowMap, type KeyedShallowMap } from '../../foundation/keyed-shallow-map'
 import { findLastAssistantIndex } from './chunk-processor'
 import { markBashError, clearExecutingBash } from './bash-effects'
 import { createChangeSetController } from './changeset'
@@ -104,6 +110,55 @@ function attachRunningToolCall(prev: Message[], form: PiToolCallEntryForm): Mess
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * [W3 单键隔离迁移] 扁平记录值浅比较（keyedMapCompatRef 的 diff 写判定）。
+ * RetryState / SessionOccupancyState 均为扁平字面量对象（值全 primitive），逐字段
+ * Object.is 即等价判定；同值写跳过 = 单键槽位零冗余触发。
+ */
+function shallowRecordEqual<V>(a: V | undefined, b: V): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  const ra = a as Record<string, unknown>
+  const rb = b as Record<string, unknown>
+  const keysA = Object.keys(ra)
+  if (keysA.length !== Object.keys(rb).length) return false
+  return keysA.every((key) => Object.is(ra[key], rb[key]))
+}
+
+/**
+ * [W3 单键隔离迁移] KeyedShallowMap 的 `{ value: Map }` 兼容视图（禁改文件注入专用）。
+ *
+ * 迁移后 retryStates/occupancies 的内部存储 = 单键隔离 KeyedShallowMap（A 会话写只推进
+ * A 槽位），但消费方 effects/registry 与 streaming-state-machine（本轮禁改文件）的读写
+ * 形态是 `{ value: Map }` + 「整 Map 替换表达单键写」。本视图双向适配：
+ * - getter 物化当前快照（非响应式读——消费点全在事件 handler / 收尾遍历，不在 computed 内）;
+ * - setter diff 写回 keyed map：消失键 delete、值同（浅比较）跳过、值异 set——整 Map
+ *   替换在 keyed 侧仍落地为单键写，单键隔离语义不破坏。
+ *
+ * **禁在响应式上下文（computed/watch getter）中读本视图**——物化读会 track 键集版本号，
+ * 任何键写都触发。响应式读永远走 keyed map 本体（store 方法读口）。
+ */
+function keyedMapCompatRef<V>(source: KeyedShallowMap<V>): { value: Map<string, V> } {
+  return {
+    get value(): Map<string, V> {
+      const out = new Map<string, V>()
+      for (const key of source.keys()) {
+        const value = source.get(key)
+        if (value !== undefined) out.set(key, value)
+      }
+      return out
+    },
+    set value(next: Map<string, V>) {
+      for (const key of source.keys()) {
+        if (!next.has(key)) source.delete(key)
+      }
+      for (const [key, value] of next) {
+        if (!shallowRecordEqual(source.get(key), value)) source.set(key, value)
+      }
+    },
+  }
 }
 
 /**
@@ -199,13 +254,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /**
    * [session-occupancy u5b / D1] occupancy 派生视图分区（session.occupancy state topic 驱动，
    * per-session 三维 {turn, compacting, bash}）。occupancy 权威在 runtime（D3 状态机），本
-   * Map 是表现派生视图：isCompacting 由 compacting 维度派生（单一来源，[HISTORICAL] compactingSessions
+   * 表是表现派生视图：isCompacting 由 compacting 维度派生（单一来源，[HISTORICAL] compactingSessions
    * Set 双轨退役——u3 前 renderer 从 session.compacting/compacted 事件拼装，P3 双轨收敛）。
-   * 无记录 = 全 idle（getOccupancy 返回缺省值，路由 direct）。
+   * 无记录 = 全 idle（sessionPhase 返回缺省值，路由 direct）。
    * 断连收尾（clearIndependentTransient）删分区——重连后 resubscribeAll 的 stateSnapshot
    * 回放恢复真实值（G4）。
+   *
+   * [W3 单键隔离迁移] 内部存储 = KeyedShallowMap：sessionPhase/isCompacting/isHandingOff
+   * 读口单键 track，A 会话 occupancy 帧零触发 B 会话派生（读口形态未变，消费方零改动）。
+   * stream-state-machine deps 经 keyedMapCompatRef 适配（其消费点全在事件 handler，
+   * 非响应式路径）。响应式读永远走 store 方法，禁读本表建依赖。
    */
-  const occupancies = ref<Map<string, SessionOccupancyState>>(new Map())
+  const occupanciesStore = createKeyedShallowMap<SessionOccupancyState>()
   /** compacting reason 平行表（M4：session.compacting{reason} 驱动，浮层文案源保留）。
    *  区分手动（'manual'）/自动（'threshold'|'overflow'），驱动 MessageStream compacting 浮层文案。
    *  [u5b] membership 已切 occupancy 派生，本 Map 只承载文案源：session.compacting 写入 /
@@ -232,8 +292,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   /** [chat-flow-consistency §6 裁决表「状态机｜交接在途状态归属」行] handingOff 瞬时态子域控制器已退役：membership 改读
    *  occupancy 派生视图第四维（isHandingOff 读 occupancies，与 isCompacting 同型对称），
    *  原 handingOffSessions Set / setHandingOff 平行存储删除。 */
-  /** 按 sessionId 分区的自动重试态（W06-B，auto_retry_start/end） */
-  const retryStates = ref<Map<string, RetryState>>(new Map())
+  /** 按 sessionId 分区的自动重试态（W06-B，auto_retry_start/end）。
+   *
+   * [W3 单键隔离迁移] 内部存储 = KeyedShallowMap（对齐 occupanciesStore）：getRetryState
+   * 读口单键 track，A 会话 auto_retry 帧零触发 B 会话派生。写路径两处（effects/registry
+   * ctx 与 stream-state-machine deps）经 keyedMapCompatRef 适配（消费点全在事件 handler，
+   * 非响应式路径）。 */
+  const retryStatesStore = createKeyedShallowMap<RetryState>()
   // [u5a 退役] `queueStates` 分区 + `getQueueState` / `clearQueueState` 已删除：唯一写方
   // （message.queue_update handler）随投递所有权内核 u3b 退役（内核排队取代 pi 快照），队列区
   // 展示数据源改为 session.delivery 状态帧单一来源（u3c：useQueueRows 读内核派生视图）——本分区
@@ -334,8 +399,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   //    [B2 subagent-stream-chunk §4.3] 增量 chunk 消费状态机同体，拉取执行器经 options 注入）──
   const streamingStateMachine = createStreamingStateMachine({
     messages,
-    occupancies,
-    retryStates,
+    // [W3] keyed 两表的兼容视图（消费点全在事件 handler / 收尾遍历，非响应式路径）
+    occupancies: keyedMapCompatRef(occupanciesStore),
+    retryStates: keyedMapCompatRef(retryStatesStore),
     pendingSend,
     clearOccupancy,
     subagentStreamPull: options.subagentStreamPull,
@@ -407,17 +473,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 历史 messageId 与残留 status key 异源，残留条目行为上碰巧 no-op 但 map 泄漏）。
    */
   function deleteChangeSetStatusesFor(sessionId: string): void {
-    if (changeSetStatuses.value.size === 0) return
+    // [W3] changeSetStatuses 已迁 KeyedShallowMap：前缀命中逐键 delete（每键独立触发，
+    // 其他 sid 的订阅者零失效）；空表时 keys() 空迭代零成本，无需 size 早退。
     const prefix = `${sessionId}:`
-    let changed = false
-    const next = new Map(changeSetStatuses.value)
-    for (const key of next.keys()) {
-      if (key.startsWith(prefix)) {
-        next.delete(key)
-        changed = true
-      }
+    for (const key of changeSetStatuses.keys()) {
+      if (key.startsWith(prefix)) changeSetStatuses.delete(key)
     }
-    if (changed) changeSetStatuses.value = next
   }
   /** LRU 驱逐依赖（setup 时构造一次复用，闭包经 getter 延迟读取无快照陈旧，详见 ./README.md）。
    *  D-3：deleteStreamingFlag 注入——deleteMessageKey 删 key 时同步清 streaming 派生状态
@@ -459,6 +520,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [D5/AU1] 查看态豁免源（drawer control getViewedVids）：evictIfNeeded 入口对
     // viewed 中非虚拟成员（正在查看的 btw 线）刷新 recency → 查看中不落阈值驱逐
     getViewedVids,
+    // [prune-adversarial P-01-3] 虚拟分区独立上限驱逐路径同步清该 vid 名下 chunk 分区
+    // 状态机（buffer/pendingTextChunks 随分区一并释放，E6 上限闭合）——与 evictVirtualKey
+    // 单键路径 / evictSessionWithVirtual 主会话路径（clearSubagentChunkStateForSession）
+    // 对齐；缺该清理时驱动逐后 chunk 分区簿记驻留 + 下一条 chunk 以空数组复活分区（P-02-2）
+    (vid) => streamingStateMachine.clearSubagentChunkState(vid),
   )
   /** W3 H3：LRU 驱逐（阈值触发）/ 显式驱逐（带虚拟 key）/ [M7] 单虚拟 key 删除 */
   function evictIfNeeded(): void { lruEvictIfNeeded(lruEvictDeps) }
@@ -477,9 +543,22 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     streamingStateMachine.clearSubagentChunkState(virtualId)
   }
 
-  /** 取指定 session 的自动重试态（无则 undefined） */
+  /**
+   * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* / agentcall:* 前缀键）写入后的 LRU
+   * recency 刷新 + 独立上限驱逐触发。虚拟分区此前无独立驻留上限，随主会话活动无界
+   * 堆积（12-10 事故实测 p=159）；写入点逐次触发 evictVirtualPartitionsIfNeeded——
+   * 超过 LRU_MAX_VIRTUAL_PARTITIONS 按 sessionLastAccessed 升序驱逐最旧（viewed /
+   * 豁免分区不动）。统计 O(P)（分区数 < 50）纯指针遍历，chunk 频率下成本可忽略。
+   */
+  function touchVirtualPartitionForLru(virtualId: string): void {
+    if (!isVirtualKey(virtualId)) return
+    touchLru(virtualId)
+    lruEvictVirtualPartitions(lruEvictDeps)
+  }
+
+  /** 取指定 session 的自动重试态（无则 undefined）。[W3] 单键读：只 track 该 sid 槽位。 */
   function getRetryState(sessionId: string): RetryState | undefined {
-    return retryStates.value.get(sessionId)
+    return retryStatesStore.get(sessionId)
   }
 
   // [u5a 退役] 前身 getQueueState / clearQueueState（queueStates 分区的读侧与写侧）已删除——
@@ -527,7 +606,15 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    */
   const foldStates = new Map<string, SessionFoldState>()
 
-  /** 取（惰性建）指定 session 的折叠状态分区。 */
+  /**
+   * [E2 frontend-incremental] 主会话投影截断缓存（factory 级，与 subagentProjectedCache
+   * 同构）：rebuildFileLogProjection 分层投影与 C1 冷路径共用的短路表——同引用必得同产物
+   * （ADR-0039 不可变替换 + truncateToolOutput 纯函数），历史 toolOutput 不变的消息 100%
+   * 复用原引用，每帧零重复 encode。随 factory 实例隔离（测试隔离），弱引用免清理挂点。
+   */
+  const mainProjectedCache = new WeakMap<Message, Message>()
+
+  /** 取（惰性建）指定 session 的折叠状态分区。分层投影切片同步初始化（完整干净）。 */
   function getFoldState(sessionId: string): SessionFoldState {
     let st = foldStates.get(sessionId)
     if (st === undefined) {
@@ -546,6 +633,16 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         closedBlocks: new Set(),
         closedTools: new Set(),
         prefixOrdinals: [],
+        // [E1 分层增量物化] 投影切片（空基线，首次重建由脏位驱动）
+        projectedBase: [],
+        baseDirty: true,
+        sortedOrdinals: [],
+        persistentIds: new Map(),
+        projectedPending: [],
+        pendingDirty: true,
+        projectedNotices: new Map(),
+        deliveredToolResultIds: new Set(),
+        lastAssistantWithToolCalls: -1,
       }
       foldStates.set(sessionId, st)
     }
@@ -579,43 +676,62 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       .map(([, message]) => message)
   }
 
-  function lastAssistantWithToolCallsIndex(messages: readonly Message[]): number {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if ((messages[index]!.toolCalls?.length ?? 0) > 0) return index
+  /**
+   * [E1 分层增量物化] 持久层升序消息视图：直接消费维护的 sortedOrdinals（O(N) 指针读，
+   * 零排序）——全排序版 persistentMessagesOf 仅保留给冷路径诊断用途。
+   * **前置条件**：sortedOrdinals 与 st.persistent 键集同步（写点纪律见 rebuildSortedOrdinals /
+   * insertOrdinalSorted）。
+   */
+  function orderedPersistentMessages(st: SessionFoldState): Message[] {
+    return st.sortedOrdinals.map((ordinal) => st.persistent.get(ordinal)!)
+  }
+
+  /** [E1] sortedOrdinals 全量重建（快照整体替换 / prepend 基线两个冷路径）。 */
+  function rebuildSortedOrdinals(st: SessionFoldState): void {
+    st.sortedOrdinals = [...st.persistent.keys()].sort((a, b) => a - b)
+  }
+
+  /** [E1] sortedOrdinals 增量插入（确认路径新增 ordinal，通常尾部追加）；已存在时幂等跳过。 */
+  function insertOrdinalSorted(st: SessionFoldState, ordinal: number): void {
+    const arr = st.sortedOrdinals
+    let lo = 0
+    let hi = arr.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (arr[mid]! < ordinal) lo = mid + 1
+      else hi = mid
     }
-    return -1
+    if (arr[lo] === ordinal) return
+    arr.splice(lo, 0, ordinal)
   }
 
   /**
-   * [prune A2-5] fileChanges 派发分流：incremental（默认）只派发 dirtyFileChangeKeys 里的
-   * 脏记录——记录 upsert 时登记、派发后清空，每条确认的重建不再对全部历史记录逐条重派
-   * `message.file_changes`（记录数 N 随会话龄只增，N×K 次派发全部落在渲染主线程）；
-   * full 仅限整表重建入口（规则 1 快照整体替换，st.fileChanges 换新表后消费方需要全量
-   * 重投影）。F-R3 保真：每条记录的每次内容变化恰好派发一次（full 或 dirty）。
+   * [W1/E12 确认路径增量] reducer 累积态全量重算（快照整体替换 / prepend 基线两个
+   * 冷路径调用：persistent 换新表后下标空间与 delivered 集全部失效，逐条确认的增量
+   * 回写通道不适用）。确认路径的正常增量由 applyConfirmedEntry 消费 applyEntry 产物
+   * 回写，不经本函数。
    */
-  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
-    // [filelog M1] masked 本地项不出投影（正文留待确认层供超阈值正文提升 capturePromotedBody）
-    const pendingProjection = [...st.pending].filter(([key]) => st.localUser.get(key)?.masked !== true).map(([, message]) => message)
-    const next = [
-      ...persistentMessagesOf(st),
-      ...pendingProjection,
-      ...st.inflightMessages.values(),
-    ]
-    const notices = [...st.notices.entries()]
-      .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
-    for (const [, notice] of notices) {
-      if (next.some((message) => message.id === notice.key)) continue
-      if (notice.kind === 'turn-stopped' && !shouldProjectTurnStopped(sessionId, next)) continue
-      const message = noticeMessageFromRecord(notice.kind, notice.key, noticePayloadOf(notice))
-      if (message === undefined) continue
-      let insertAt = 0
-      for (let index = 0; index < next.length; index += 1) {
-        const ordinal = next[index]!.ordinal
-        if (ordinal !== undefined && ordinal <= notice.afterOrdinal) insertAt = index + 1
+  function rescanDerivedToolState(st: SessionFoldState): void {
+    st.deliveredToolResultIds = new Set()
+    for (const message of orderedPersistentMessages(st)) {
+      for (const tool of message.toolCalls ?? []) {
+        if (tool.status !== 'running' && tool.output !== undefined) st.deliveredToolResultIds.add(tool.id)
       }
-      next.splice(insertAt, 0, message)
     }
-    commitMessages(messages, sessionId, truncateToolOutputBatch(next.map((message) => ({ ...message }))))
+    st.lastAssistantWithToolCalls = lastAssistantWithToolCallsIndex(orderedPersistentMessages(st))
+  }
+
+  /** 逐项引用比较（0 变更早退判定；引用相等 = 内容相等，ADR-0039）。 */
+  function sameMessageRefs(a: readonly Message[], b: readonly Message[]): boolean {
+    if (a.length !== b.length) return false
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index] !== b[index]) return false
+    }
+    return true
+  }
+
+  /** 投影后的 fileChanges 记录派发（full 全量 / incremental 脏键，PRUNE2-A2-5 单点提取）。 */
+  function dispatchFileChangeRecords(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental'): void {
     if (mode === 'full') {
       st.dirtyFileChangeKeys.clear()
       for (const record of st.fileChanges.values()) {
@@ -635,6 +751,84 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       })
     }
     st.dirtyFileChangeKeys.clear()
+  }
+
+  function lastAssistantWithToolCallsIndex(messages: readonly Message[]): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if ((messages[index]!.toolCalls?.length ?? 0) > 0) return index
+    }
+    return -1
+  }
+
+  /**
+   * [prune A2-5] fileChanges 派发分流：incremental（默认）只派发 dirtyFileChangeKeys 里的
+   * 脏记录——记录 upsert 时登记、派发后清空，每条确认的重建不再对全部历史记录逐条重派
+   * `message.file_changes`（记录数 N 随会话龄只增，N×K 次派发全部落在渲染主线程）；
+   * full 仅限整表重建入口（规则 1 快照整体替换，st.fileChanges 换新表后消费方需要全量
+   * 重投影）。F-R3 保真：每条记录的每次内容变化恰好派发一次（full 或 dirty）。
+   */
+  /**
+   * [frontend-incremental H1/E1 档位 1 分层增量物化] 文件即日志投影重建（唯一投影来源）。
+   *
+   * 三层分拆 + 脏位驱动：
+   * - base（持久层）：仅 baseDirty 重算——sortedOrdinals 升序展开，每条经
+   *   truncateToolOutputCached（WeakMap 命中零 encode，无截断历史 100% 原引用 ===）；
+   * - pending（待确认层）：仅 pendingDirty 重算（masked 过滤 + 截断缓存同款）；
+   * - inflight + notices：每帧直接消费（inflight 体量小；notices 按 NoticeRecord 引用
+   *   复用投影 Message，record 每次内容变化都换新对象——引用即失效信号）。
+   *
+   * 拼装后与当前分区逐项引用比较：全部相同（重复确认幂等 / 无变化 hint 帧等）零
+   * commitMessages 早退（缺口⑥的收敛点）；有变化才提交新数组（未变消息引用恒等）。
+   * 对外数据结构与 commitMessages 签名零改动。
+   */
+  function rebuildFileLogProjection(sessionId: string, st: SessionFoldState, mode: 'full' | 'incremental' = 'incremental'): void {
+    if (st.baseDirty) {
+      st.projectedBase = st.sortedOrdinals.map((ordinal) =>
+        truncateToolOutputCached(st.persistent.get(ordinal)!, mainProjectedCache))
+      st.baseDirty = false
+    }
+    if (st.pendingDirty) {
+      // [filelog M1] masked 本地项不出投影（正文留待确认层供超阈值正文提升 capturePromotedBody）
+      st.projectedPending = [...st.pending]
+        .filter(([key]) => st.localUser.get(key)?.masked !== true)
+        .map(([, message]) => truncateToolOutputCached(message, mainProjectedCache))
+      st.pendingDirty = false
+    }
+    const next = [...st.projectedBase, ...st.projectedPending]
+    for (const message of st.inflightMessages.values()) {
+      next.push(truncateToolOutputCached(message, mainProjectedCache))
+    }
+    const notices = [...st.notices.entries()]
+      .sort((a, b) => a[1].afterOrdinal - b[1].afterOrdinal)
+    for (const [key, notice] of notices) {
+      if (next.some((message) => message.id === key)) continue
+      if (notice.kind === 'turn-stopped' && !shouldProjectTurnStopped(sessionId, next)) continue
+      const cached = st.projectedNotices.get(key)
+      const message = cached !== undefined && cached.record === notice
+        ? cached.message
+        : noticeMessageFromRecord(notice.kind, key, noticePayloadOf(notice))
+      if (message === undefined) {
+        st.projectedNotices.delete(key)
+        continue
+      }
+      if (cached === undefined || cached.record !== notice) {
+        st.projectedNotices.set(key, { record: notice, message })
+      }
+      let insertAt = 0
+      for (let index = 0; index < next.length; index += 1) {
+        const ordinal = next[index]!.ordinal
+        if (ordinal !== undefined && ordinal <= notice.afterOrdinal) insertAt = index + 1
+      }
+      next.splice(insertAt, 0, message)
+    }
+    // [0 变更早退] 与当前分区逐项引用比较——全同（重复确认 / 无变化帧）零 commitMessages。
+    const prev = messages.value.get(sessionId)?.value
+    if (prev !== undefined && sameMessageRefs(prev, next)) {
+      dispatchFileChangeRecords(sessionId, st, mode)
+      return
+    }
+    commitMessages(messages, sessionId, next)
+    dispatchFileChangeRecords(sessionId, st, mode)
   }
 
   function persistentTailMessages(st: SessionFoldState, limit: number): Message[] {
@@ -771,6 +965,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       additions.set(message.ordinal, { ...message })
     }
     for (const [ordinal, message] of additions) st.persistent.set(ordinal, message)
+    // [E1 分层增量] 持久层键集/累积态随前插重建（冷路径全量，投影重算由脏位驱动）
+    for (const message of additions.values()) st.persistentIds.set(message.piEntryId ?? message.id, message.ordinal!)
+    rebuildSortedOrdinals(st)
+    st.baseDirty = true
+    rescanDerivedToolState(st)
     st.prefixOrdinals = [...st.persistent.keys()].filter((ordinal) => ordinal < windowStart).sort((a, b) => a - b)
     // filelog F15：prepend 先于首个快照到达时也建立 pathVersion/fileLogMode 基线——不落盘会让
     // 后续 hint 帧回退 legacy 分支、且下一次同 pathVersion 全量快照被误判 pathChanged 丢掉已前插页。
@@ -921,8 +1120,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   ): void {
     const oldPending = st.pending
     st.pending = new Map((snapshot.pending ?? []).map((message) => [message.id, { ...message }]))
+    st.pendingDirty = true // [E1] 待确认层整体替换 → 投影层标脏
     if (instanceChanged) {
       st.localUser.clear()
+      st.pendingDirty = true
       return
     }
     const persistentIds = new Set([...persistent.values()].map((message) => message.id))
@@ -967,6 +1168,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     st.windowStartOrdinal = windowStartOrdinal
     st.prefixOrdinals = pathChanged ? [] : [...persistent.keys()].filter((ordinal) => ordinal < windowStartOrdinal).sort((a, b) => a - b)
     st.persistent = persistent
+    // [E1 分层增量] 持久层整体替换：键集索引 / 累积态全量重建（冷路径），投影重算由脏位驱动
+    st.persistentIds = new Map([...persistent].map(([ordinal, message]) => [message.piEntryId ?? message.id, ordinal]))
+    rebuildSortedOrdinals(st)
+    st.baseDirty = true
     applySnapshotPendingWithLocalBubbles(st, snapshot, persistent, instanceChanged)
     const inflight = snapshot.inflight ?? { state: 'known-empty', openMessages: [], blocks: [], tools: [] }
     const state = resolveSnapshotInflightState(inflight)
@@ -974,6 +1179,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 在途工具尾窗并入持久层宿主（须在 closedTools 种子之后：种子按 output 保守闭合，
     // 合并时对运行中 callId 撤销闭合）
     mergeInflightToolsIntoPersistent(st, inflight)
+    // [E1] merge 改写了持久层消息的 toolCall 终态（output 尾窗/running 回置）——
+    // 累积态按合并后持久层重算（mergeInflight 在种子之后、本点之前，顺序已保证）
+    rescanDerivedToolState(st)
     // [filelog m3] 快照 persistent × 临时层互斥不再做内容扫描：文件行 × 待确认层互斥由
     // runtime 快照装配精确承担（tail-reader-snapshot computePendingExclusions）；快照
     // pending 段整体信任（规则 1），残余靠下一次快照整体替换清除。
@@ -993,30 +1201,39 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     lruTouch(sessionId)
   }
 
-  function removePendingAndInflight(st: SessionFoldState, key: string | undefined, entryId: string | undefined): void {
+  function removePendingAndInflight(st: SessionFoldState, key: string | undefined, entryId: string | undefined): boolean {
+    // [E1/缺口⑤⑥] 返回是否真的删过临时层（幂等确认的零分配 no-op 判定基线）；删除
+    // 发生即标 pendingDirty（投影残余清理依赖重建）。
+    let changed = false
     if (key !== undefined) {
-      st.pending.delete(key)
-      st.inflightMessages.delete(key)
+      if (st.pending.delete(key)) changed = true
+      if (st.inflightMessages.delete(key)) changed = true
       // [filelog M2] 确认收口本地乐观气泡登记（幂等：重复确认走同一路径，登记不残留）
-      st.localUser.delete(key)
+      if (st.localUser.delete(key)) changed = true
     }
     if (entryId !== undefined) {
       const alias = st.aliases.get(entryId)
       if (alias !== undefined) {
-        st.pending.delete(alias)
-        st.inflightMessages.delete(alias)
-        st.localUser.delete(alias)
+        if (st.pending.delete(alias)) changed = true
+        if (st.inflightMessages.delete(alias)) changed = true
+        if (st.localUser.delete(alias)) changed = true
       }
       for (const [pendingKey, message] of st.pending) {
         if (message.piEntryId === entryId) {
           st.pending.delete(pendingKey)
           st.localUser.delete(pendingKey)
+          changed = true
         }
       }
       for (const [inflightKey, message] of st.inflightMessages) {
-        if (message.piEntryId === entryId) st.inflightMessages.delete(inflightKey)
+        if (message.piEntryId === entryId) {
+          st.inflightMessages.delete(inflightKey)
+          changed = true
+        }
       }
     }
+    if (changed) st.pendingDirty = true
+    return changed
   }
 
   function readConfirmationIdentity(
@@ -1084,43 +1301,61 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     entryId: string,
     type: string | undefined,
   ): void {
-    const previous = persistentMessagesOf(st)
+    // [W1/E12 确认路径增量] 基线从 sortedOrdinals 直接展开（免全排序）；累积态跨确认
+    // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，record/mark 均产新引用）。
+    const previous = orderedPersistentMessages(st)
     const state: ChatViewState = {
       messages: previous,
       orphanToolResults: [],
-      deliveredToolResultIds: new Set(previous.flatMap((message) =>
-        (message.toolCalls ?? []).filter((tool) => tool.status !== 'running' && tool.output !== undefined).map((tool) => tool.id))),
-      lastAssistantWithToolCalls: lastAssistantWithToolCallsIndex(previous),
+      deliveredToolResultIds: st.deliveredToolResultIds,
+      lastAssistantWithToolCalls: st.lastAssistantWithToolCalls,
       // [chat-flow-v2 M3] 基线传入（首个 model_change 确认与基线比较出行）……
       ...(st.lastModel !== undefined && { lastModel: st.lastModel }),
     }
     const nextViewState = applyEntry(state, entry as PiEntry)
     // ……应用后回写（真实切换更新基线；首条只写基线不出行语义保持）
     st.lastModel = nextViewState.lastModel
-    const derived = nextViewState.messages.map((message) => ({
-      // [m1] 定向子代理气泡通道覆写（与 runtime 快照装配同一 shared 单点）——filelog 确认
-      // 路径就地放行，两链路派生深度一致；legacy/mock 分区的 live 通道不经此处
-      //（message.customStart 走 effects，resolveNoticeDisplay 'live' 保持广播 overlay 载体）。
-      ...overrideSubagentDirectiveDisplay(message),
-      ...(message.toolCalls === undefined ? {} : {
-        toolCalls: message.toolCalls.map((tool) => st.closedTools.has(tool.id) && tool.status === 'running'
-          ? { ...tool, status: 'completed' as const }
-          : tool),
-      }),
-    }))
-    const previousByKey = new Map(previous.map((message) => [message.piEntryId ?? message.id, message]))
+    st.deliveredToolResultIds = nextViewState.deliveredToolResultIds
+    st.lastAssistantWithToolCalls = nextViewState.lastAssistantWithToolCalls
+    // [m1] 定向子代理气泡通道覆写 + closedTools 修正——条件展开保留未变消息原引用
+    //（override 幂等原引用 + 无修正时零克隆，为下方 diff 写提供引用恒等信号）
+    const derived = nextViewState.messages.map((message) => {
+      const overridden = overrideSubagentDirectiveDisplay(message)
+      if (overridden.toolCalls === undefined) return overridden
+      let callsChanged = false
+      const nextCalls = overridden.toolCalls.map((tool) => {
+        if (st.closedTools.has(tool.id) && tool.status === 'running') {
+          callsChanged = true
+          return { ...tool, status: 'completed' as const }
+        }
+        return tool
+      })
+      return callsChanged ? { ...overridden, toolCalls: nextCalls } : overridden
+    })
+    // [W1/E12] diff 只写变化项：applyEntry copy-on-write 已保证未变消息保留原引用，
+    // 引用相同即零写零克隆；只有真实变化的槽位才落 st.persistent（baseDirty 驱动投影
+    // 局部重算）。替代旧「全表 flatMap 累积态 + 全表克隆覆写」。旧条目定位走持久层 id
+    // 索引（persistentIds：diff 键 → ordinal）——不再每次确认建 O(N) 哈希（card-03/4）。
     const assignedOrdinals = new Set<number>()
     for (const message of derived) {
-      const old = previousByKey.get(message.piEntryId ?? message.id)
+      const oldOrdinal = st.persistentIds.get(message.piEntryId ?? message.id)
+      const old = oldOrdinal === undefined ? undefined : st.persistent.get(oldOrdinal)
       if (old !== undefined) {
-        st.persistent.set(old.ordinal!, { ...message, ordinal: old.ordinal })
+        if (message !== old) {
+          st.persistent.set(old.ordinal!, message.ordinal === old.ordinal ? message : { ...message, ordinal: old.ordinal })
+          st.baseDirty = true
+        }
         continue
       }
       if (assignedOrdinals.has(ordinal)) {
         console.warn('[chat] confirmation produced duplicate ordinal', { sessionId, ordinal, entryId, type })
         continue
       }
-      st.persistent.set(ordinal, { ...message, id: key ?? message.id, ordinal })
+      const stored = { ...message, id: key ?? message.id, ordinal }
+      st.persistent.set(ordinal, stored)
+      st.persistentIds.set(stored.piEntryId ?? stored.id, ordinal)
+      insertOrdinalSorted(st, ordinal)
+      st.baseDirty = true
       assignedOrdinals.add(ordinal)
     }
   }
@@ -1139,12 +1374,14 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     recordClosedToolResult(st, rawEntry)
     const aliasKeyBefore = st.aliases.get(entryId)
     const promotedBody = capturePromotedBody(st, key, aliasKeyBefore)
-    removePendingAndInflight(st, key, entryId)
+    const removedTemporary = removePendingAndInflight(st, key, entryId)
     // 键别名登记先于幂等早退（filelog F08）：序号已在持久层的重复确认也要登记 alias，
     // 否则后续快照改用 runtime alias 时同一 runtime 生命周期内消息 id 漂移。
     if (key !== undefined) st.aliases.set(entryId, key)
     if (st.persistent.has(ordinal)) {
-      settleConfirmation(sessionId, st)
+      // [缺口⑥] 重复确认幂等命中：仅当确实移除了临时层（投影残余需要清理）才重投影；
+      // 否则零分配 no-op（removePendingAndInflight 未删任何项 = 状态零变化）。
+      if (removedTemporary) settleConfirmation(sessionId, st)
       return
     }
     if (ordinal < st.windowStartOrdinal) {
@@ -1156,7 +1393,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         windowStartOrdinal: st.windowStartOrdinal,
         watermark: st.watermark,
       })
-      settleConfirmation(sessionId, st)
+      // 同缺口⑥：窗口外行只清待确认态——确实删过临时层才提交投影清理
+      if (removedTemporary) settleConfirmation(sessionId, st)
       return
     }
     if (ordinal <= st.watermark) {
@@ -1179,13 +1417,18 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       applyConfirmedEntry(sessionId, st, rawEntry, key, ordinal, entryId, type)
     } else if (promotedBody !== undefined) {
       // 超阈值行正文提升（filelog F03/R3）：确认帧无 entry 时以删层前捕获的临时层正文落持久层
-      st.persistent.set(ordinal, {
+      const promoted = {
         ...promotedBody,
         id: key ?? promotedBody.id,
         piEntryId: entryId,
         ordinal,
-        status: 'complete',
-      })
+        status: 'complete' as const,
+      }
+      st.persistent.set(ordinal, promoted)
+      // [E1] 持久层键集新增：索引/身份集同步 + 投影标脏
+      st.persistentIds.set(promoted.piEntryId ?? promoted.id, ordinal)
+      insertOrdinalSorted(st, ordinal)
+      st.baseDirty = true
     }
     st.watermark = Math.max(st.watermark, ordinal)
     settleConfirmation(sessionId, st)
@@ -1205,17 +1448,30 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         ? payload['messageId']
         : undefined
     if (key === undefined) return
-    st.inflightMessages.delete(key)
+    const removedInflight = st.inflightMessages.delete(key)
     const message = messageFromEntry(entry as PiEntry, key)
-    if (message === undefined) return
+    if (message === undefined) {
+      // [缺口⑤] 删过 inflight 但无正文可落：投影也必须提交清理残余在途气泡
+      if (removedInflight) rebuildFileLogProjection(sessionId, st)
+      return
+    }
     // [filelog M1] 规则 3 同 key 到达 = 该消息的权威定稿体已至，解除本地乐观气泡 masked
     //（morph 后排队投递的送达定稿经本路径重新可见）
     // [filelog m3] 写入前身份守卫：无 key 确认先到（同 entry 已在持久层尾部窗口 / 别名已
     // 指向该 key）→ 不写第二份待确认副本（其确认帧可能无 key 可删）
-    if (pendingEndDuplicateByIdentity(st, key, message)) return
+    // [缺口⑤] 去重早退不吞投影提交：本帧已删过 inflight（规则 3 交接原子性——在途层
+    // 残余必须随本帧清理），即使待确认副本因身份守卫不写，投影仍要随删层更新。
+    if (pendingEndDuplicateByIdentity(st, key, message)) {
+      if (removedInflight) rebuildFileLogProjection(sessionId, st)
+      return
+    }
     const localEntry = st.localUser.get(key)
-    if (localEntry !== undefined) localEntry.masked = false
+    if (localEntry !== undefined) {
+      localEntry.masked = false
+      st.pendingDirty = true // masked 翻转影响投影过滤
+    }
     st.pending.set(key, message)
+    st.pendingDirty = true
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -1232,6 +1488,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     const thinking = [...(message.thinking ?? [])]
     const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
     if (index < 0) {
+      // [缺口③] 新建 thinking 块首帧必须 from === 0（与 text 分支偏移门对称）：乱序
+      // 首帧（from > 0）落地会产生无头截断正文，拒绝等权威全文（block_end/message_end）。
+      if (delta.from !== 0) return undefined
       thinking.push({
         id: `th-${message.id}-${delta.contentIndex}`,
         content: delta.text,
@@ -1318,6 +1577,12 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       const next = updateToolCallInMessage(message, callId, update)
       if (next === undefined) continue
       st.persistent.set(ordinal, next)
+      st.baseDirty = true // [E1] 持久层消息变更 → 投影标脏
+      // hint 通道可能把 toolCall 推到终态（output 写入 / error）——同步已送达累积态，
+      // 防下一条同 id toolResult 确认被 orphan 判定误追加（delivered 基线滞后）。
+      for (const tool of next.toolCalls ?? []) {
+        if (tool.status !== 'running' && tool.output !== undefined) st.deliveredToolResultIds.add(tool.id)
+      }
       return true
     }
     return false
@@ -1336,6 +1601,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       const next = updateToolCallInMessage(message, callId, update)
       if (next === undefined) continue
       st.pending.set(pendingKey, next)
+      st.pendingDirty = true // [E1] 待确认层消息变更 → 投影标脏
       return true
     }
     return false
@@ -1366,11 +1632,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 输出期（auto_retry_end 在 assistant message_end 才发）、自然终态守卫不复位。
     clearPendingSend(sessionId)
     resetNaturalTurnEnd(sessionId)
-    if (retryStates.value.has(sessionId)) {
-      const nextMap = new Map(retryStates.value)
-      nextMap.delete(sessionId)
-      retryStates.value = nextMap
-    }
+    retryStatesStore.delete(sessionId)
     if (key === undefined) return
     if (st.pending.has(key) || [...st.persistent.values()].some((message) => message.id === key)) return
     if (!st.inflightMessages.has(key)) {
@@ -1390,7 +1652,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   function applyHintProgress(
     st: SessionFoldState,
     progress: Array<{ key?: unknown; contentIndex?: unknown; bytes?: unknown; chars?: unknown }>,
-  ): void {
+  ): boolean {
+    let changed = false
     for (const item of progress) {
       if (typeof item.key !== 'string' || typeof item.contentIndex !== 'number'
         || typeof item.bytes !== 'number' || typeof item.chars !== 'number') continue
@@ -1401,7 +1664,82 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         bytes: item.bytes,
         chars: item.chars,
       }))
+      changed = true
     }
+    return changed
+  }
+
+  /**
+   * [H1 批内单次 join] 批内多条 delta 累积：偏移门逐条判定（语义与单条版
+   * applyDeltaToInflight 逐条一致），chunks 只追加不物化，批尾对受影响块单次
+   * joinBlockChunks 重建 content。全 no-op（偏移不匹配 / 已闭合 / 新建块 from > 0）
+   * 返回 undefined（调用方零 commitMessages 早退）。
+   */
+  function applyDeltaBatchToInflight(message: Message, deltas: Delta[]): Message | undefined {
+    let textChunks: { chunks: string[]; len: number } | undefined
+    let textTouched = false
+    let thinking: NonNullable<Message['thinking']> | undefined
+    const thinkingAcc = new Map<number, { index: number; chunks: string[]; len: number }>()
+    let thinkingTouched = false
+    for (const delta of deltas) {
+      if (delta.type === 'text') {
+        if (textChunks === undefined) {
+          textChunks = message.textChunks ?? {
+            chunks: message.content === '' ? [] : [message.content as string],
+            len: typeof message.content === 'string' ? message.content.length : 0,
+          }
+        }
+        if (textChunks.len !== delta.from) continue // 偏移不匹配：该条丢弃（与单条版同语义）
+        textChunks = { chunks: [...textChunks.chunks, delta.text], len: textChunks.len + delta.text.length }
+        textTouched = true
+        continue
+      }
+      const acc = thinkingAcc.get(delta.contentIndex)
+      if (acc !== undefined) {
+        if (acc.len !== delta.from) continue
+        acc.chunks.push(delta.text)
+        acc.len += delta.text.length
+        continue
+      }
+      if (thinking === undefined) thinking = [...(message.thinking ?? [])]
+      const index = thinking.findIndex((block) => block.contentIndex === delta.contentIndex)
+      if (index < 0) {
+        // [缺口③] 新建 thinking 块首帧 from === 0 门（与 text 分支对称）
+        if (delta.from !== 0) continue
+        const block = {
+          id: `th-${message.id}-${delta.contentIndex}`,
+          content: delta.text,
+          collapsed: false,
+          startTime: Date.now(),
+          contentIndex: delta.contentIndex,
+          chunks: { chunks: [delta.text], len: delta.text.length },
+        }
+        thinking.push(block)
+        thinkingAcc.set(delta.contentIndex, { index: thinking.length - 1, chunks: [delta.text], len: delta.text.length })
+        thinkingTouched = true
+        continue
+      }
+      const block = thinking[index]!
+      const chunks = block.chunks ?? { chunks: block.content === '' ? [] : [block.content], len: block.content.length }
+      if (chunks.len !== delta.from) continue
+      thinkingAcc.set(delta.contentIndex, { index, chunks: [...chunks.chunks, delta.text], len: chunks.len + delta.text.length })
+      thinkingTouched = true
+    }
+    if (!textTouched && !thinkingTouched) return undefined
+    let result = message
+    if (textTouched) {
+      // 批尾单次物化：joinBlockChunks 一次重建 content
+      result = { ...result, content: joinBlockChunks(textChunks!), textChunks: textChunks! }
+    }
+    if (thinkingTouched) {
+      const arr = thinking!
+      for (const acc of thinkingAcc.values()) {
+        const blockChunks = { chunks: acc.chunks, len: acc.len }
+        arr[acc.index] = { ...arr[acc.index]!, content: joinBlockChunks(blockChunks), chunks: blockChunks }
+      }
+      result = { ...result, thinking: arr }
+    }
+    return result
   }
 
   function handleHintDeltaBatch(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
@@ -1412,14 +1750,29 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       bytes?: unknown
       chars?: unknown
     }> : []
-    applyHintProgress(st, progress)
+    let changed = applyHintProgress(st, progress)
+    // [H1 批内单次 join] 批内 delta 按 key 聚合（保持顺序），逐消息单次累积物化；
+    // [缺口④] closedBlocks 键含 type 维度（runtime 合并器已声明 thinking 与 text 即使
+    // contentIndex 相同也不可混）。
+    const deltasByKey = new Map<string, Delta[]>()
     for (const delta of deltas) {
-      if (st.closedBlocks.has(`${delta.key}:${delta.contentIndex}`)) continue
-      const message = st.inflightMessages.get(delta.key)
-      if (message === undefined) continue
-      const updated = applyDeltaToInflight(message, delta)
-      if (updated !== undefined) st.inflightMessages.set(delta.key, updated)
+      if (st.closedBlocks.has(`${delta.key}:${delta.type}:${delta.contentIndex}`)) continue
+      if (!st.inflightMessages.has(delta.key)) continue
+      const list = deltasByKey.get(delta.key)
+      if (list !== undefined) list.push(delta)
+      else deltasByKey.set(delta.key, [delta])
     }
+    for (const [key, list] of deltasByKey) {
+      const message = st.inflightMessages.get(key)
+      if (message === undefined) continue
+      const updated = applyDeltaBatchToInflight(message, list)
+      if (updated !== undefined) {
+        st.inflightMessages.set(key, updated)
+        changed = true
+      }
+    }
+    // [H1] 批内全部 no-op（偏移不匹配 / 已闭合 / 空 deltas）时直接早退零 commitMessages
+    if (!changed) return
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -1432,7 +1785,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   ): void {
     if (key === undefined) return
     const contentIndex = typeof payload['contentIndex'] === 'number' ? payload['contentIndex'] : 0
-    if (st.closedBlocks.has(`${key}:${contentIndex}`)) return
+    // [缺口④] closedBlocks 键含 type 维度（thinking 与 text 同 contentIndex 互不串槽）
+    if (st.closedBlocks.has(`${key}:${type}:${contentIndex}`)) return
     const message = st.inflightMessages.get(key)
     if (message === undefined) return
     const updated = applyDeltaToInflight(message, {
@@ -1469,7 +1823,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         textChunks: { chunks: [text], len: text.length },
       })
     }
-    st.closedBlocks.add(`${key}:${contentIndex}`)
+    // [缺口④] closedBlocks 键含 type 维度（与 delta 通道同键法——块闭合记录与后续
+    // 滞后 delta 的丢弃判定同维度，text/thinking 同 contentIndex 互不遮蔽）
+    st.closedBlocks.add(`${key}:${payload['type'] === 'thinking' ? 'thinking' : 'text'}:${contentIndex}`)
     rebuildFileLogProjection(sessionId, st)
   }
 
@@ -1499,8 +1855,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
 
   function writeToolHintHost(st: SessionFoldState, host: ToolHintHost, toolCalls: ToolCall[]): void {
     if (host.layer === 'inflight') st.inflightMessages.set(host.message.id, { ...host.message, toolCalls })
-    else if (host.layer === 'persistent') st.persistent.set(host.ordinal, { ...host.message, toolCalls })
-    else st.pending.set(host.key, { ...host.message, toolCalls })
+    else if (host.layer === 'persistent') {
+      st.persistent.set(host.ordinal, { ...host.message, toolCalls })
+      st.baseDirty = true // [E1] 持久层消息变更 → 投影标脏
+    } else {
+      st.pending.set(host.key, { ...host.message, toolCalls })
+      st.pendingDirty = true // [E1] 待确认层消息变更 → 投影标脏
+    }
   }
 
   function handleHintToolCallStart(sessionId: string, st: SessionFoldState, payload: Record<string, unknown>): void {
@@ -1699,7 +2060,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         .filter(([key, entry]) => !entry.masked && !snapshot.messages.some((m) => m.id === key))
         .map(([key]) => prev.find((m) => m.id === key))
         .filter((m): m is Message => m !== undefined)
-    commitMessages(messages, sessionId, truncateToolOutputBatch([...snapshot.messages.map((m) => ({ ...m })), ...localBubbles]))
+    // [C1] 截断走缓存版（无 toolCalls 消息原引用透传，mock/纯投影分区的历史引用恒等）
+    commitMessages(messages, sessionId, truncateToolOutputBatchCached([...snapshot.messages, ...localBubbles], mainProjectedCache))
     if (window) setHistoryWindow(sessionId, window)
   }
 
@@ -1773,7 +2135,9 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     dispatchMessageEvent(
       {
         messages,
-        retryStates,
+        // [W3] retryStates 已迁 KeyedShallowMap，registry（禁改文件）消费形态 { value: Map }
+        // 经兼容视图适配（其读写点全在事件 handler，非响应式路径）
+        retryStates: keyedMapCompatRef(retryStatesStore),
         applyFileChanges,
         markChangeSetsSuperseded,
         finalizeSession,
@@ -1847,10 +2211,13 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     bumpBaselinePrependTickIfNeeded(sessionId, cur, messages.value.get(sessionId)?.value ?? [])
   }
 
-  /** 直接覆盖某 session 的消息（subagent 虚拟 session 用，不受 hydrated 检查；回流路径截断 AC-10/D9）。 */
+  /** 直接覆盖某 session 的消息（subagent 虚拟 session 用，不受 hydrated 检查；回流路径截断 AC-10/D9）。
+   *  [C1] 截断走缓存版（无需截断的消息原引用透传——分区与调用方历史引用恒等）。 */
   function setMessages(sessionId: string, history: Message[]): void {
-    const cloned = truncateToolOutputBatch(history.map((m) => ({ ...m })))
-    commitMessages(messages, sessionId, cloned)
+    // [prune-adversarial P-02-2] 分区重建写入口即重开灌流事实：解除 LRU 驱逐登记，
+    // 后续 chunk 恢复正常写入（非虚拟键 / 未登记键 delete 幂等 no-op）
+    clearEvictedVirtualKey(sessionId)
+    commitMessages(messages, sessionId, truncateToolOutputBatchCached(history, mainProjectedCache))
   }
 
   /** W4 H4：全量历史去重合并到头部（加载更多）。文件即日志模式只接受带 ordinal 的前缀页。 */
@@ -1864,7 +2231,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       applyFileLogPrepend(sessionId, st ?? getFoldState(sessionId), { messages: fullHistory, ...meta, prepend: true })
       return
     }
-    prependHistoryMut(messages, sessionId, truncateToolOutputBatch(fullHistory.map((m) => ({ ...m }))))
+    prependHistoryMut(messages, sessionId, truncateToolOutputBatchCached(fullHistory, mainProjectedCache))
   }
 
   /**
@@ -1915,6 +2282,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       if (!isLocalUserKeyKnown(foldState, derivedMsg.id)) {
         foldState.pending.set(derivedMsg.id, { ...derivedMsg, content: segments })
         foldState.localUser.set(derivedMsg.id, { masked: false })
+        foldState.pendingDirty = true // [E1] 乐观气泡入待确认层 → 投影标脏
         rebuildFileLogProjection(sessionId, foldState)
       }
       return derivedMsg.id
@@ -2051,24 +2419,29 @@ export function createChatStore(options: ChatStoreOptions = {}) {
   const subagentProjectedCache = new WeakMap<Message, Message>()
 
   function applySubagentEntries(virtualId: string, entries: Array<PiEntry | PiToolCallEntryForm>): void {
+    // [prune-adversarial P-02-2] 重开灌流（access 拉取回填）即解除 LRU 驱逐登记：被驱逐
+    // 分区重新驻留，后续 chunk 恢复正常写入（未登记键 delete 幂等 no-op）
+    clearEvictedVirtualKey(virtualId)
     // PiEntry 先喂 reducer（fold 顺序敏感：assistant 定稿 → toolResult 的窗口配对回填依赖顺序）
     for (const entry of entries) {
       if (entry.type !== 'toolCall') applyEntryFrame(virtualId, entry)
     }
     // 基线派生视图（无 PiEntry 的纯 toolCall 帧不触发派生视图——分区保持，overlay 直接操作 ref）。
     // 已生成过派生视图的消息引用直接复用上次产物（reducer 不截断、历史 toolCall 原文 MB 级时
-    // 每帧全量重编码是派生视图热开销），输出形态与 truncateToolOutputBatch(map 浅拷贝) 逐值一致。
+    // 每帧全量重编码是派生视图热开销），无需截断的消息原引用透传（E17 修订后无浅拷贝）。
     // buffer.state 活容器在此同步消费（紧随上方 feed，不跨帧持有数组引用）；
     // truncateToolOutputBatchCached 恒返回新数组，活数组不出本表达式
     const buf = entryStates.get(virtualId)
     if (buf) {
       commitMessages(messages, virtualId, truncateToolOutputBatchCached(buf.state.messages, subagentProjectedCache))
+      touchVirtualPartitionForLru(virtualId)
     }
     // toolCall overlay 后置：基于派生视图后分区操作，保证挂载目标是基线末位 assistant
     for (const form of entries) {
       if (form.type !== 'toolCall') continue
       const prev = messages.value.get(virtualId)?.value ?? []
       commitMessages(messages, virtualId, attachRunningToolCall(prev, form))
+      touchVirtualPartitionForLru(virtualId)
     }
   }
 
@@ -2137,7 +2510,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         || isActiveTurnPhase(sessionPhase(sid).turn)
         || isCompacting(sid)
         || isHandingOff(sid)
-        || retryStates.value.has(sid)
+        || retryStatesStore.has(sid)
         || pendingSend.value.has(sid)
       ) {
         resetTransientStates(sid, reason)
@@ -2220,7 +2593,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 事件只承载浮层 reason 文案源）。
    */
   function isCompacting(sessionId: string): boolean {
-    return occupancies.value.get(sessionId)?.compacting === true
+    return occupanciesStore.get(sessionId)?.compacting === true
   }
 
   /**
@@ -2229,7 +2602,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 唯一来源 = session.occupancy 帧（handoff-service 经转移原语置位/复位）。
    */
   function isHandingOff(sessionId: string): boolean {
-    return occupancies.value.get(sessionId)?.handingOff === true
+    return occupanciesStore.get(sessionId)?.handingOff === true
   }
 
   /**
@@ -2238,25 +2611,23 @@ export function createChatStore(options: ChatStoreOptions = {}) {
    * 整体替换该 sid 分区（帧是全量四维快照 turn/compacting/bash/handingOff，非 patch）。
    */
   function setOccupancy(sessionId: string, occupancy: SessionOccupancyState): void {
-    occupancies.value = new Map(occupancies.value).set(sessionId, occupancy)
+    occupanciesStore.set(sessionId, occupancy)
   }
 
   /** [u5b / D1] 删除 occupancy 分区（断连收尾 clearIndependentTransient / disposeSession）。
    *  删除后派生回落全 idle；重连后 stateSnapshot 回放恢复真实值。 */
   function clearOccupancy(sessionId: string): void {
-    if (!occupancies.value.has(sessionId)) return
-    const next = new Map(occupancies.value)
-    next.delete(sessionId)
-    occupancies.value = next
+    occupanciesStore.delete(sessionId)
   }
 
   /**
    * [u5b / D1] sessionPhase —— occupancy 派生视图读口（P4 ActivityStrip / 发送位形态与
    * 角标 / Alt+⏎ 分流的单一数据源；语义命名面向消费方）。无记录（未收到任何帧 /
    * 已断连收尾）= 全 idle 缺省。原 getOccupancy 读口已删（生产外部消费 0，同值双读口收敛本口）。
+   * [W3] 单键读：只 track 该 sid 槽位，A 会话 occupancy 帧零触发 B 会话派生。
    */
   function sessionPhase(sessionId: string): SessionOccupancyState {
-    return occupancies.value.get(sessionId) ?? { turn: 'idle', compacting: false, bash: false }
+    return occupanciesStore.get(sessionId) ?? { turn: 'idle', compacting: false, bash: false }
   }
 
   /** 设置/清除 compacting reason 文案源（session.compacting{reason} 写 / session.compacted 清）。
@@ -2411,15 +2782,19 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     let localRemoved = false
     const localEntry = st.localUser.get(messageId)
     if (localEntry !== undefined) {
-      if (mode === 'mask') localEntry.masked = true
-      else {
+      if (mode === 'mask') {
+        localEntry.masked = true
+        st.pendingDirty = true // [E1] masked 翻转影响投影过滤
+      } else {
         st.localUser.delete(messageId)
         st.pending.delete(messageId)
+        st.pendingDirty = true // [E1] 待确认层删除 → 投影标脏
       }
       localRemoved = true
     }
     const removedPending = deleteByIdentityFrom(st.pending, messageId)
     const removedInflight = deleteByIdentityFrom(st.inflightMessages, messageId)
+    if (removedPending) st.pendingDirty = true
     if (localRemoved || removedPending || removedInflight) rebuildFileLogProjection(sessionId, st)
   }
 
@@ -2449,7 +2824,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // 避免 TS 将不同 Map 元素推断为具体联合类型导致 new Map(ref.value) 不兼容。
     // inflightCounts（[steer-bubble D4]）：disposeSession 同步清 inflight——确认基线随分区
     // 销毁作废（与 LRU 驱逐的刻意豁免不同，见 lruEvictDeps 处声明注释）。
-    const mapRefs: { value: Map<string, unknown> }[] = [messages, retryStates, inflightCounts, compactingReasons, occupancies, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
+    const mapRefs: { value: Map<string, unknown> }[] = [messages, inflightCounts, compactingReasons, historyWindows, submitSeqs, baselinePrependTicks, turnInFlight]
     const setRefs: { value: Set<string> }[] = [hydrated, pendingSend, failedHistory, respawnPending]
     for (const ref of mapRefs) {
       if (ref.value.has(sessionId)) {
@@ -2458,6 +2833,10 @@ export function createChatStore(options: ChatStoreOptions = {}) {
         ref.value = next
       }
     }
+    // [W3] occupancies / retryStates 已迁 KeyedShallowMap（非 Map ref 形态）——单键 delete
+    // 摘分区（无记录时幂等 no-op，不推进键集）。
+    occupanciesStore.delete(sessionId)
+    retryStatesStore.delete(sessionId)
     // Set ref：不可变写保证响应式
     for (const ref of setRefs) {
       if (ref.value.has(sessionId)) {
@@ -2479,6 +2858,11 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [fix-chat-flow-stuck C-3] 回合终态竞态标记同点清理（effects/registry 模块级 Set，
     // 与 executingBash 同编排清理范式）
     clearNaturalTurnEndSeen(sessionId)
+    // [prune-review R6] 虚拟分区驱逐登记随会话删除同点清理：登记是模块级（跨 store 实例），
+    // 不清则同 id 重建会话的首条 chunk 被「已驱逐」守卫吞掉（分区永不重建）。本键自身 +
+    // 名下 subagent:<sid>:* 虚拟键一并清。
+    clearEvictedVirtualKey(sessionId)
+    clearEvictedVirtualKeysOf(sessionId)
     // [chat-log T-a2] turnInFlight 随 setRefs 分区销毁（回合在途标记随会话删除同点清理，
     // 旧 sessionStreamingFlags D-3 同语义；回合重建由快照/记录重放恢复）
     // [B2 subagent-stream-chunk §4.3] subagent chunk 分区状态机随 session 销毁清除——本方法
@@ -2489,11 +2873,38 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     disposeLruEntry(sessionId) // R5: 清理 LRU 时序记录，防止内存泄漏
   }
 
+  /**
+   * [frontend-incremental F11 诊断计数口] 分区细分计数（内存诊断导出消费；只读，无副作用）。
+   * mainPartitionCount / virtualPartitionCount / totalMessages 读 messages 分区表，
+   * foldStateCount / entryStateCount 读 factory 级簿记表，lruTrackedCount 读 LRU 时序表。
+   */
+  function getDiagnosticsCounts(): ChatStoreDiagnosticsCounts {
+    let mainPartitionCount = 0
+    let virtualPartitionCount = 0
+    let totalMessages = 0
+    for (const [sid, partition] of messages.value) {
+      if (isVirtualKey(sid)) virtualPartitionCount += 1
+      else mainPartitionCount += 1
+      totalMessages += partition.value.length
+    }
+    return {
+      mainPartitionCount,
+      virtualPartitionCount,
+      foldStateCount: foldStates.size,
+      entryStateCount: entryStates.size,
+      lruTrackedCount: getLruTrackedCount(),
+      totalMessages,
+    }
+  }
+
   return {
     messages,
     pendingSend,
-    occupancies,
-    retryStates,
+    // [W3 单键隔离迁移] occupancy 派生视图分区（KeyedShallowMap；读口 sessionPhase /
+    // isCompacting / isHandingOff 单键 track，写口 setOccupancy / clearOccupancy 单键写）
+    occupancies: occupanciesStore,
+    // [W3 单键隔离迁移] 自动重试态分区（KeyedShallowMap；读口 getRetryState 单键 track）
+    retryStates: retryStatesStore,
     inflightCounts,
     // [chat-flow-consistency F1] 提交序号分区 ref（readers 面；watch 源值载体）
     submitSeqs,
@@ -2520,16 +2931,29 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     // [u4d] 历史预算截断窗口状态（ref + 读/写/清，SSOT 见 truncated-window.ts）
     historyWindows, getHistoryWindow, setHistoryWindow, clearHistoryWindow,
     prependHistory,
-    applySubagentStreamDelta: (virtualId: string, lines: string[]) => streamingStateMachine.applySubagentStreamDelta(virtualId, lines),
-    finalizeSubagentStream: (virtualId: string) => streamingStateMachine.finalizeSubagentStream(virtualId),
+    applySubagentStreamDelta: (virtualId: string, lines: string[]) => {
+      streamingStateMachine.applySubagentStreamDelta(virtualId, lines)
+      touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6] 虚拟分区写入后 touch + 上限驱逐
+    },
+    finalizeSubagentStream: (virtualId: string) => {
+      streamingStateMachine.finalizeSubagentStream(virtualId)
+      touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
+    },
     // [B2 subagent-stream-chunk §4.3] 增量 chunk 消费状态机入口（契约见 streaming-state-machine.ts；
     // 消费方 = renderer subagent store 分派改造（u-renderer）：chunk / 拉取 / 清除三路接线）
-    applySubagentStreamChunk: (virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string) =>
-      streamingStateMachine.applySubagentStreamChunk(virtualId, recordId, msgSeq, deltaSeq, delta),
-    applySubagentStreamState: (virtualId: string, recordId: string, response: SubagentStreamStateSnapshot) =>
-      streamingStateMachine.applySubagentStreamState(virtualId, recordId, response),
+    applySubagentStreamChunk: (virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string) => {
+      streamingStateMachine.applySubagentStreamChunk(virtualId, recordId, msgSeq, deltaSeq, delta)
+      touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6] 虚拟分区写入后 touch + 上限驱逐
+    },
+    applySubagentStreamState: (virtualId: string, recordId: string, response: SubagentStreamStateSnapshot) => {
+      streamingStateMachine.applySubagentStreamState(virtualId, recordId, response)
+      touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
+    },
     requestSubagentStreamState: (virtualId: string, recordId: string) => streamingStateMachine.requestSubagentStreamState(virtualId, recordId),
-    sealSubagentStream: (virtualId: string, recordId: string, msgSeq: number) => streamingStateMachine.sealSubagentStream(virtualId, recordId, msgSeq),
+    sealSubagentStream: (virtualId: string, recordId: string, msgSeq: number) => {
+      streamingStateMachine.sealSubagentStream(virtualId, recordId, msgSeq)
+      touchVirtualPartitionForLru(virtualId) // [缺陷 B/E6]
+    },
     markSubagentStreamDegraded: (virtualId: string, recordId: string) => streamingStateMachine.markSubagentStreamDegraded(virtualId, recordId),
     isSubagentStreamDegraded: (virtualId: string, recordId: string) => streamingStateMachine.isSubagentStreamDegraded(virtualId, recordId),
     clearSubagentChunkState: (virtualId: string, recordId?: string) => streamingStateMachine.clearSubagentChunkState(virtualId, recordId),
@@ -2583,6 +3007,8 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     evictIfNeeded,
     evictSessionWithVirtual,
     evictVirtualKey,
+    // [frontend-incremental F11] 分区细分诊断计数口（内存诊断导出消费）
+    getDiagnosticsCounts,
     /**
      * [D6①/u6.1] 测试逃生舱命名空间：状态逃生舱并入此处，顶层导出删除（renderer-deepening D6）。
      * 生产代码（组件/composable/effects）禁读——taste-lint 规则 no-chat-ops-in-components
@@ -2595,12 +3021,32 @@ export function createChatStore(options: ChatStoreOptions = {}) {
       _entryStatesForTest: entryStates,
       /** [chat-log T-a1] per-session 折叠状态（快照/门控簿记断言用，生产代码勿读）。 */
       _foldStatesForTest: foldStates,
+      /** [prune-adversarial P-01-3] subagent chunk 分区表只读引用（驱逐清理/复活拦截断言用，生产代码勿读）。 */
+      _chunkPartitionsForTest: streamingStateMachine._chunkPartitionsForTest,
     },
   }
 }
 
 /** chat store factory 产物类型（renderer defineStore 包装 + core 单测共用，避免手写大 interface 漂移） */
 export type ChatStoreInstance = ReturnType<typeof createChatStore>
+
+/**
+ * [frontend-incremental F11] 分区细分诊断计数（getDiagnosticsCounts 产物）。
+ */
+export interface ChatStoreDiagnosticsCounts {
+  /** 非虚拟主会话分区数 */
+  mainPartitionCount: number
+  /** subagent:* / agentcall:* 虚拟分区数 */
+  virtualPartitionCount: number
+  /** 文件即日志折叠状态分区数 */
+  foldStateCount: number
+  /** reducer 累积态分区数 */
+  entryStateCount: number
+  /** LRU 时序表条目数（getLruTrackedCount） */
+  lruTrackedCount: number
+  /** 全部分区消息总数 */
+  totalMessages: number
+}
 
 /**
  * [D6②/u6.1] chat store facet：readers 面——消费组件可碰的渲染读侧。
@@ -2634,6 +3080,7 @@ export type ChatStoreReaders = Pick<
   | 'getSubmitSeq'
   | 'getHistoryWindow'
   | 'isSubagentStreamDegraded'
+  | 'getDiagnosticsCounts'
 >
 
 

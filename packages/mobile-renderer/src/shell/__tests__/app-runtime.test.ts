@@ -112,6 +112,10 @@ describe('sessionEntry 端口束装配（D2/U5）', () => {
   beforeEach(() => {
     _resetLruForTest()
     resetChatModuleStateForTest()
+    // [缺陷 A 连带] chatStore 是模块级单例，分区跨用例残留；旧 evictIfNeeded 对无 touch
+    // 记录的分区 skip（残留被掩盖），缺陷 A 修复后残留分区视为最旧候选参与淘汰，会让
+    // 「未超阈值」用例实际候选超阈。逐个 dispose 清干净单例分区（seed 名单 = u5-evt-*）。
+    for (let i = 0; i < 12; i++) chatStore.disposeSession(`u5-evt-${i}`)
     mockStreamSubscribe.mockClear()
     mockUnsubscribe.mockClear()
   })

@@ -47,6 +47,10 @@
       "types": "./src/foundation/use-session-scoped-state.ts",
       "import": "./src/foundation/use-session-scoped-state.ts"
     },
+    "./foundation/keyed-shallow-map": {
+      "types": "./src/foundation/keyed-shallow-map.ts",
+      "import": "./src/foundation/keyed-shallow-map.ts"
+    },
     "./domain/session-trace": {
       "types": "./src/domain/session-trace/index.ts",
       "import": "./src/domain/session-trace/index.ts"

@@ -7902,7 +7902,7 @@
       },
       "run": "env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/tail-read-budget.mjs --repo . --baseline docs/chat-log-filelog/baseline/resync-before.json --artifacts-dir .run/tree-plant/chat-log-filelog/exec/filelog-runtime-f-n1",
       "owner": "packages/runtime/src/services/session",
-      "authority": "docs/chat-log-filelog/acceptance.md",
+      "authority": "docs/TROUBLESHOOTING.md",
       "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。运行须 env -u TAIJI_AGENT_SUBAGENT。基线在尾读代码改动前以同场景、同 faux 脚本采集 24 次 history RTT；改造后要求 oversize 拍存在、确认帧无 entry、尾读采样 p99 < 2ms、history p95 ≤ 基线 p95 × 1.5。采样只覆盖 runtime 文件侧，不包含 WS 出站与 renderer 渲染；含图断言取 history 图片投影与工具详情 image/png，不推断行内像素。剧本实体在 .agents（未入 git），仓内文件是薄壳。"
     },
     {
@@ -8044,6 +8044,33 @@
       "owner": "packages/runtime/src/services/session",
       "authority": "docs/chat-log-filelog/acceptance.md",
       "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload user key 摘要队列、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
+    },
+    {
+      "id": "E2E-CHATLOG-16",
+      "summary": "chat-log LRU 驱逐后重入完整恢复与统一 replaySubscribeReply（验收 T9，缺口①/W7）：被主会话 LRU（LRU_MAX_SESSIONS=8）驱逐的会话切回后从文件尾完整恢复、无重复无丢；首订与重连走同一回放函数（reply 携带 messages/pathVersion/entries/stateSnapshot 统一形态，轻量订阅 reply 不带 messages 段）",
+      "scope": [
+        "packages/core/src/domain/chat/lru.ts",
+        "packages/core/src/domain/chat/store.ts",
+        "packages/core/src/coordination/subscription-state.ts",
+        "e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron + faux 装配 + GUI 在场（驱逐需灌 10+ 填充会话），CI 无图形会话；R2 按改动范围触发"
+      },
+      "run": "前置：dev 实例 faux 装配（verify-taiji §1.1；响应脚本步数 ≥ rounds + fill-sessions × fill-rounds）且 GUI 在场。执行：env -u TAIJI_AGENT_SUBAGENT node e2e/chat-log/lru-rehydrate-and-subscribe.e2e.mjs --repo .（--instance-name <n> 走 verify-taiji 隔离实例；exit 3 = 前置缺失弃测）",
+      "owner": "packages/core/src/domain/chat",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机；资源 app-instance，与其它 chat-log 真机串行。观测两层事实各答一半断言：① renderer store 真值 = heap-sample 日志行 meta.messageEntryCounts[sid]（事件边界采样，探针以 session.switch RPC + 侧栏真实点击制造边界，逐步以新行 meta 为判据，非时间等待）；② runtime 文件真值 = 探针自持 WS 的 session.subscribe reply 逐 id 比对（驱逐前首订 vs 驱逐后新连接重订），两次 reply 相等 + 均携带 messages/pathVersion 段 = 无重复无丢 + 统一回放形态旁证（MessageStream virtua 虚拟化，DOM 计数不可用）。判据输出 REHYDRATE_OK；exit 0/1（断言失败）/2（用法错误）/3（拒绝弃测）。实例解析经 harness resolveProbeInstance 单源：缺省 dev-instance.mjs --print 派生、--data-dir+--cdp-port 成对覆盖、--instance-name 走 verify-taiji 隔离实例派生（P-08-2）。"
     },
     {
       "id": "E2E-SCRIPTS-01",
@@ -8267,6 +8294,105 @@
       "owner": "scripts/",
       "authority": "docs/adr/decisions.md",
       "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
+    },
+    {
+      "id": "E2E-DIAG-07",
+      "summary": "堆采样细分计数与 minidump 自动归因回填（frontend-incremental T17）：heap-sample 含 workingSetSizeKB 与分区计数；启动回填 .dmp 注解到 crashes/main.jsonl",
+      "scope": [
+        "apps/electron/main/diagnostics/**",
+        "packages/shared/src/crash-journal-schema.ts",
+        "packages/renderer/src/boot/heap-observer.ts",
+        "e2e/diagnostics/synthetic-minidump.mjs",
+        "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs",
+        "scripts/perf-probes/lib/harness-guards.selftest.mjs",
+        "scripts/perf-probes/lib/vitest-lock.sh"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/synthetic-minidump.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/harness-guards.selftest.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/perf-probes/lib/vitest-lock.sh"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "前置：dev 实例在跑（TAIJI_DEV_BACKGROUND=1 pnpm dev）。执行：node e2e/diagnostics/heap-sample-and-minidump-backfill.e2e.mjs --repo .（回填段以 tsx 子进程直驱真实 backfillMinidumpSummaries，对 mkdtemp 隔离的 pendingDir+journal（零实例 journal 写入）；exit 3 = 前置缺失弃测；夹具自检：node e2e/diagnostics/__tests__/synthetic-minidump.selftest.mjs（零实例依赖，形态 A 字节结构 + 真实解析器契约层往返）",
+      "owner": "apps/electron/main/diagnostics",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机；断言口径 = heap-sample 行字段在场 + 假 .dmp 注解往返逐字段一致。 harness 值域守卫与隔离实例解析的锁定自检（P-08-2/P-08-3）与变异锁定包装器随本 rule 看护。"
+    },
+    {
+      "id": "E2E-CRASHREC-05",
+      "summary": "renderer 连续崩溃 5 次 main 存活与错误页恢复（frontend-incremental T20）：main PID 不变、file: crash.html 可见、点重试恢复、零 ptype=browser minidump",
+      "scope": [
+        "apps/electron/main/window/window-factory.ts",
+        "apps/electron/main/diagnostics/**"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "e2e/crash-recovery/prod-renderer-crash-main-survives.e2e.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "前置：dev 实例在跑；严格口径为打包产物或 dev 的 file: 加载形态（探针打 T20_FORM=file-prod），dev http 下降级执行（打 degraded）。执行：node e2e/crash-recovery/prod-renderer-crash-main-survives.e2e.mjs --repo .（exit 3 = 无法定位 preload 隔离世界注入崩溃，弃测）",
+      "owner": "apps/electron/main/window",
+      "authority": "docs/TROUBLESHOOTING.md",
+      "note": "R2 态 + 真机独占；崩溃注入 = preload 隔离世界 process.crash()（仓内无诊断 RPC）。"
+    },
+    {
+      "id": "E2E-FINCR-01",
+      "summary": "frontend-incremental 静态不变式扫描（T10/T16/T18）：runtime 对 agent/sessions 零写点 + 本次改动零定时器/fs.watch + store 无缓存 truncate 零残留 + 删除清单 7 项零生产命中 + ADR 断言",
+      "scope": [
+        "scripts/probes/frontend-incremental-adr-check.mjs",
+        "scripts/probes/frontend-incremental-deletions-check.mjs",
+        "scripts/probes/frontend-incremental-invariants.mjs",
+        "scripts/probes/no-uncached-truncate-in-store.mjs",
+        "packages/core/src/domain/chat/store.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-adr-check.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-deletions-check.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/frontend-incremental-invariants.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/probes/no-uncached-truncate-in-store.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "node scripts/probes/frontend-incremental-invariants.mjs && node scripts/probes/no-uncached-truncate-in-store.mjs && node scripts/probes/frontend-incremental-deletions-check.mjs && node scripts/probes/frontend-incremental-adr-check.mjs",
+      "owner": "scripts/probes",
+      "authority": "docs/testing/perf-probes.md",
+      "note": "R2 态（触发条件 = 4 个静态探针本体或被扫描的 store.ts diff）。零实例依赖（纯源码扫描 + tsx 直驱），扫描器改动即重跑；断言口径见各脚本头注释（INVARIANTS_OK / CLEAN / DELETIONS_VERIFIED / ADR 标记串）。"
     },
     {
       "id": "E2E-GATESCOPE-01",

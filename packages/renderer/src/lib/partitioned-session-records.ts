@@ -11,28 +11,41 @@
  * 与 useSessionScopedState 的边界：那是 per-instance composable（组件多实例各持分区表），
  * 本工具服务 store 模块单例（跨组件共享、切走不清、deleteSession 精确释放）——语义不同构，
  * 不可合并。各 store 的领域分区语义（存什么、何时清）注释保留在 store 侧，本文件只持通用范式。
+ *
+ * [frontend-incremental W2/E15] 单键隔离：apply/clear 曾用「整 Map 不可变替换」写法，任一
+ * session 的记录帧会让全部会话的 derivedStatus / hasBackgroundWork computed 失效重算
+ * （S 倍放大）。现改 Vue 响应式 Map 的 keyed set/delete（与 core createKeyedShallowMap
+ * 同一隔离不变量：同 key 写只触发本 key 的订阅者、缺席 key 读键集版本可被首次 set 唤醒），
+ * 会话 A apply 时订阅会话 B 的 computed 重算 0 次。容器仍是 Ref<Map> 而非 KeyedShallowMap：
+ * 三 store（不可改消费方）以 `recordsBySession.value = new Map()` 作 clearAll 全局重置入口、
+ * 既有测试以 pinia 解包赋值作播种入口——Ref<Map> 形态是本工厂对三 store 的兼容契约，
+ * key 级隔离由响应式 Map 的 keyed 追踪承载（语义与 KeyedShallowMap 等价，容器零双源）。
  */
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 
 interface PartitionedRecords<T> {
-  /** 分区表 state（ref：apply/clear 不可变替换触发响应性；全清场景直接整表替换 new Map()） */
+  /** 分区表 state（响应式 Map：apply/clear 走 keyed set/delete 单键隔离触发；全清场景整表替换 new Map()） */
   recordsBySession: Ref<Map<string, T[]>>
   /** 响应式视图：指定 session 分区（组件 computed 订阅用，切会话读不同分区自动重算） */
   recordsOf(sessionId: string): ComputedRef<T[]>
   /** 非响应式读：指定 session 分区（getter / derivedStatus computed 内调，无则空数组，不写 Map） */
   get(sessionId: string): T[]
-  /** 写入指定 session 分区（不可变替换整 Map，确保 Map 响应性触发） */
+  /** 写入指定 session 分区（keyed set：仅本 sid 槽位触发，其他会话读者零重算） */
   apply(sessionId: string, list: T[]): void
   /** 精确释放指定 session 分区（deleteSession 调，防泄漏 ADR-0049 AC-8；幂等） */
   clear(sessionId: string): void
 }
 
-/** 创建按 sessionId 分区的 record 表（四件套：state ref + 响应式视图 + 非响应式读 + 不可变写/清） */
+/** 创建按 sessionId 分区的 record 表（四件套：state ref + 响应式视图 + 非响应式读 + keyed 写/清） */
 export function createPartitionedRecords<T>(): PartitionedRecords<T> {
-  // shallowRef：写入恒为整 Map 不可变替换（浅层跟踪即触发全部依赖），且避免泛型 T 被深度
-  // UnwrapRef 改写类型（同 useSessionMarkers / useForkBranchNotify 的 Map shallowRef 范式）
-  const recordsBySession = shallowRef<Map<string, T[]>>(new Map())
+  // 深响应式 Map：keyed set/delete 只触发本 key 的订阅者（W2 单键隔离，见文件头注释）；
+  // 整表替换仅保留 clearAll 全局重置语义（消费方 .value = new Map()，触发全部会话读者是该
+  // 重置语义的正确形态）。响应式 Map 对值的深代理不破坏引用恒等——同一天同一 raw 数组读出
+  // 的代理恒等（Vue 代理按 raw 弱缓存），下游按引用记忆的派生缓存不失稳。
+  // 类型标注：ref() 的 UnwrapRef 对未解析泛型 T 会改写为 UnwrapRefSimple<T>（运行时同一
+  // 容器，纯类型层形态差）——显式断言回声明契约，同 setting-field.ts 泛型容器先例。
+  const recordsBySession = ref(new Map<string, T[]>()) as Ref<Map<string, T[]>>
 
   function recordsOf(sessionId: string): ComputedRef<T[]> {
     return computed(() => recordsBySession.value.get(sessionId) ?? [])
@@ -43,14 +56,14 @@ export function createPartitionedRecords<T>(): PartitionedRecords<T> {
   }
 
   function apply(sessionId: string, list: T[]): void {
-    recordsBySession.value = new Map(recordsBySession.value).set(sessionId, list)
+    // keyed set：仅本 sid 的槽位触发——其他会话分区的 computed/watch 重算 0 次
+    recordsBySession.value.set(sessionId, list)
   }
 
   function clear(sessionId: string): void {
     if (!recordsBySession.value.has(sessionId)) return
-    const next = new Map(recordsBySession.value)
-    next.delete(sessionId)
-    recordsBySession.value = next
+    // keyed delete：仅摘本 sid 分区并通知其读者，其他会话读者不失效
+    recordsBySession.value.delete(sessionId)
   }
 
   return { recordsBySession, recordsOf, get, apply, clear }

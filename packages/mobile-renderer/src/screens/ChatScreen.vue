@@ -34,12 +34,11 @@ import type { Message, Segment } from '@taiji/shared'
 import {
   appendActionNotice,
   chatStore,
-  sessionList,
   useChatInstance,
 } from '../shell/app-runtime'
 import { goBackFromChat, shellRoute } from '../shell/route'
 import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
-import { setDraft } from '../shell/sessions-runtime'
+import { sessionById, setDraft } from '../shell/sessions-runtime'
 import { useInputCompactness, useInputCompactnessMeasurement } from '../shell/input-compactness'
 import { useTurnObservation } from '../features/turn-observation'
 import RunBand from '../features/RunBand.vue'
@@ -68,7 +67,9 @@ const { t } = useI18n()
 
 // ── 页头数据（标题 / 模型 chip）────────────────────────────────────────────
 
-const summary = computed(() => sessionList.value.find((s) => s.id === props.sessionId))
+// summary 改读 sessionById O(1) 索引（M7/C3 移动壳半边；索引宿主 sessions-runtime，
+// sessionList 线性 find 退役）
+const summary = computed(() => sessionById.value.get(props.sessionId))
 const title = computed(() => summary.value?.label ?? t('mobile.chat.untitled'))
 
 /** 已退出（dead）态（§5.2 契约「聊天历史只读、输入条隐藏」）：session.exited → 壳 store
@@ -85,8 +86,15 @@ const sessionDead = computed(() => summary.value?.status === 'dead')
 const isActive = computed(() => chatStore.isActive(props.sessionId))
 const { observedDuration, completedSteps, totalSteps, observedRound } = useTurnObservation(computed(() => props.sessionId))
 
-/** 消息分区读（出错条 + 状态行共用；上移自出错条段——P2-10 状态行稳定源引用） */
+/** 消息分区读（上移自出错条段——P2-10 状态行稳定源引用） */
 const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId))
+
+/** 末条消息（M7 依赖收窄）：statusLine / turnError 只关心分区尾——中段消息换引用
+ *  （工具状态翻转、历史条目确认等）不再触发这两个读口重算，流式帧下两者只跟随末位元素 */
+const lastMessage = computed<Message | undefined>(() => {
+  const msgs = messages.value
+  return msgs.length > 0 ? msgs[msgs.length - 1] : undefined
+})
 
 /** 页头状态行（P2-10 稳定源重写 / §9.2.9 + 裁决 C4 三态）：生成中（模板分段渲染计时/步数）
  *  → 待回答（askPending）→ 已停止（活性消失 ∧ 上轮存在）。stoppedFrozen 下降沿快照退役——
@@ -95,7 +103,7 @@ const messages = computed<Message[]>(() => chatStore.getMessages(props.sessionId
 const statusLine = computed(() => {
   if (isActive.value) return t('mobile.chat.statusRunning')
   if (props.askPending) return t('mobile.chat.statusWaiting')
-  if (messages.value.length > 0) return t('mobile.chat.statusStopped')
+  if (lastMessage.value !== undefined) return t('mobile.chat.statusStopped')
   return ''
 })
 
@@ -122,8 +130,7 @@ const permissionBarText = computed(() => {
 // ── 出错条（§6.14；回合失败 = 分区尾 assistant error 消息 ∧ 非生成中）────────────
 
 const turnError = computed(() => {
-  const msgs = messages.value
-  const last = msgs[msgs.length - 1]
+  const last = lastMessage.value
   if (!last || last.role !== 'assistant' || last.status !== 'error' || !last.error) return null
   // 生成中（用户已重发/新回合在跑）不出错条——isActive 时错误消息随重试截断离场或待收敛
   if (chatStore.isActive(props.sessionId)) return null
@@ -140,7 +147,14 @@ async function onRetryTurn(): Promise<void> {
   const failed = turnError.value
   if (!failed || retrying.value) return
   const msgs = chatStore.getMessages(sid)
-  const lastUser = [...msgs].reverse().find((m) => m.role === 'user')
+  // 倒序 for 循环找末条 user（M7：消除 [...msgs].reverse() 全数组克隆——低频路径但克隆非免费）
+  let lastUser: Message | undefined
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role === 'user') {
+      lastUser = msgs[i]
+      break
+    }
+  }
   if (!lastUser) return
   const segments: Segment[] = Array.isArray(lastUser.content)
     ? lastUser.content

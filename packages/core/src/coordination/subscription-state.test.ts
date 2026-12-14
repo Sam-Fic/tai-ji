@@ -12,7 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, type Mock, afterEach, beforeAll } from 'vitest'
 import { configureRouteInbound, ROUTE_TABLE, type TransportPorts, type InboundEffects } from './route-inbound'
-import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, setWatermarkAckPort, reportAppliedWatermark, subscribeSessionFromOrdinal, setGapHistoryRefreshPort, type SubscriptionState } from './subscription-state'
+import { resetSubscriptionStates, subscribeSession, getSubscriptionState, resubscribeAll, seqGate, setSubscriptionPorts, clearSubscription, updateLastSeenSeq, evalSeqGap, setWatermarkAckPort, reportAppliedWatermark, subscribeSessionFromOrdinal, setGapHistoryRefreshPort, invalidateSubscription, type SubscriptionState } from './subscription-state'
 import { noteConnectionUnavailable, resetResyncTrigger } from './resync-trigger'
 import { type ServerMessage, PI_RESPAWN_NOTICE_CUSTOM_TYPE, type Message } from '@taiji/shared'
 import { effectScope, ref, nextTick, type Ref } from 'vue'
@@ -2150,5 +2150,195 @@ describe('subscribeSessionFromOrdinal（ordinal 订阅）', () => {
     subscribeByOrdinal.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 8, gap: true })
     resubscribeAll('reconnect')
     await vi.waitFor(() => expect(gapPort).toHaveBeenCalledWith(SID))
+  })
+})
+
+// 统一回放与轻量订阅（frontend-incremental-impl 20261213：E7/E8/E10/W7 + 契约缺口①②）。
+// 覆盖：首订 seq 路径直接消费 session.snapshot（缺口①）、invalidateSubscription 清 ordinal
+// 去重键（缺口②）、includeSnapshot:false 轻量订阅透传与档位簿记、轻量 → 完整升级放行。
+describe('统一回放 + 轻量订阅（E7/E8/E10/W7 + 缺口①②）', () => {
+  const SID = 's-unified'
+  let replay: Mock
+  let subscribe: Mock
+  let subscribeByOrdinal: Mock
+  let ack: Mock
+
+  beforeEach(() => {
+    resetSubscriptionStates()
+    vi.restoreAllMocks()
+    replay = vi.fn()
+    subscribe = vi.fn()
+    subscribeByOrdinal = vi.fn()
+    ack = vi.fn()
+    setWatermarkAckPort(ack)
+    setGapHistoryRefreshPort(() => {})
+    setSubscriptionPorts({ subscribe, replay, subscribeByOrdinal })
+  })
+
+  afterEach(() => {
+    setWatermarkAckPort(() => {})
+    setGapHistoryRefreshPort(() => {})
+  })
+
+  function filelogReply(): Record<string, unknown> {
+    return {
+      snapshot: [msg(1)],
+      stateSnapshot: [],
+      lastSeq: 9,
+      pathVersion: { instance: 'inst-1', n: 3 },
+      messages: [],
+      truncated: false,
+      loadedTurns: 4,
+      totalTurnsEstimate: 12,
+      watermark: 8,
+      leafEntryId: 'leaf-9',
+      windowStartOrdinal: 0,
+      pending: [],
+      notices: [],
+      fileChanges: [],
+    }
+  }
+
+  it('缺口①（E8）：首订 seq 路径 reply 带 pathVersion+messages → 直接消费 session.snapshot 整段（与重连路径同语义，不再分叉）', async () => {
+    subscribe.mockResolvedValue(filelogReply())
+    await subscribeSession(SID)
+    expect(replay.mock.calls.map(([, m]) => m.type)).toEqual(['session.ping', 'session.snapshot'])
+    const snap = replay.mock.calls[1]![1]
+    expect(snap.payload).toMatchObject({
+      sessionId: SID,
+      truncated: false,
+      loadedTurns: 4,
+      totalTurnsEstimate: 12,
+      watermark: 8,
+      pathVersion: { instance: 'inst-1', n: 3 },
+      leafEntryId: 'leaf-9',
+    })
+    expect(getSubscriptionState(SID)?.lastOrdinal).toBe(8)
+  })
+
+  it('缺口②：invalidateSubscription 清带 fromOrdinal 的 ordinal 去重键（死 Promise 不吞 respawn 后首订）', async () => {
+    let resolveFirst!: (v: { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }) => void
+    subscribeByOrdinal.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve }),
+    )
+    const p1 = subscribeSessionFromOrdinal(SID, 2)
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(1)
+    invalidateSubscription(SID)
+    subscribeByOrdinal.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 3 })
+    const p2 = subscribeSessionFromOrdinal(SID, 2)
+    // 残留死 Promise 已被清：重订发出第二次真实 RPC
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(2)
+    resolveFirst({ snapshot: [], stateSnapshot: [], lastSeq: 2 })
+    await Promise.all([p1, p2])
+  })
+
+  it('缺口②：invalidateSubscription 清无 fromOrdinal 的 ordinal 等值键（ordinal:${sid}）', async () => {
+    let resolveFirst!: (v: { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }) => void
+    subscribeByOrdinal.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve }),
+    )
+    const p1 = subscribeSessionFromOrdinal(SID)
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(1)
+    invalidateSubscription(SID)
+    subscribeByOrdinal.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 3 })
+    const p2 = subscribeSessionFromOrdinal(SID)
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(2)
+    resolveFirst({ snapshot: [], stateSnapshot: [], lastSeq: 2 })
+    await Promise.all([p1, p2])
+  })
+
+  it('缺口②：不误伤同前缀兄弟 session（invalidate s-uni 不清 ordinal:s-uni-x 在途键）', async () => {
+    const resolvers: Array<(v: { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }) => void> = []
+    subscribeByOrdinal.mockImplementation(
+      () => new Promise((resolve) => { resolvers.push(resolve) }),
+    )
+    const p1 = subscribeSessionFromOrdinal('s-uni', 2)
+    const p2 = subscribeSessionFromOrdinal('s-uni-x', 2)
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(2)
+    invalidateSubscription('s-uni')
+    // 兄弟 session 的在途去重条目存活：同参再订阅被收敛到同一 Promise（仍 2 次 RPC）
+    const p3 = subscribeSessionFromOrdinal('s-uni-x', 2)
+    expect(subscribeByOrdinal).toHaveBeenCalledTimes(2)
+    resolvers[0]?.({ snapshot: [], stateSnapshot: [], lastSeq: 2 })
+    resolvers[1]?.({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await Promise.all([p1, p2, p3])
+  })
+
+  it('E7：includeSnapshot:false 轻量订阅——选项透传 RPC、只回放 stateSnapshot、状态标 light', async () => {
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [msg(4, 'session.occupancy')], lastSeq: 4 })
+    await subscribeSession(SID, undefined, undefined, { includeSnapshot: false })
+    expect(subscribe).toHaveBeenCalledWith(SID, undefined, undefined, { includeSnapshot: false })
+    expect(replay.mock.calls.map(([, m]) => m.type)).toEqual(['session.occupancy'])
+    expect(getSubscriptionState(SID)).toEqual({ lastSeenSeq: 4, subscribed: true, ackedWatermark: 4, snapshotMode: 'light' })
+  })
+
+  it('E7：轻量 ordinal 订阅——选项透传 ordinal 端口、档位标 light', async () => {
+    subscribeByOrdinal.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 4 })
+    await subscribeSessionFromOrdinal(SID, undefined, undefined, undefined, { includeSnapshot: false })
+    expect(subscribeByOrdinal).toHaveBeenCalledWith(SID, undefined, undefined, { includeSnapshot: false })
+    expect(getSubscriptionState(SID)?.snapshotMode).toBe('light')
+  })
+
+  it('E7：已完整订阅后再发轻量请求 → no-op（不重发 RPC、不降级档位）', async () => {
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await subscribeSession(SID)
+    await subscribeSession(SID, undefined, undefined, { includeSnapshot: false })
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    expect(getSubscriptionState(SID)?.snapshotMode).toBeUndefined()
+  })
+
+  it('E7：轻量订阅后再以完整请求订阅 → 放行真实 RPC（不被幂等检查误吞），档位升级 full', async () => {
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [msg(4, 'session.occupancy')], lastSeq: 4 })
+    await subscribeSession(SID, undefined, undefined, { includeSnapshot: false })
+    expect(getSubscriptionState(SID)?.snapshotMode).toBe('light')
+    // 升级（显式 includeSnapshot:true）+ 缺省请求（同义）：都必须真实发 RPC
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await subscribeSession(SID, undefined, undefined, { includeSnapshot: true })
+    await subscribeSession(SID)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    expect(getSubscriptionState(SID)?.snapshotMode).toBeUndefined()
+  })
+
+  it('E7：轻量与完整请求在途不互吞（去重键含档位）；light 后落不覆盖已 full 档位', async () => {
+    const resolvers: Array<(v: { snapshot: ServerMessage[]; stateSnapshot: ServerMessage[]; lastSeq: number }) => void> = []
+    subscribe.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve) }))
+    const p1 = subscribeSession(SID, undefined, undefined, { includeSnapshot: false })
+    const p2 = subscribeSession(SID)
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    resolvers[0]?.({ snapshot: [], stateSnapshot: [], lastSeq: 4 })
+    resolvers[1]?.({ snapshot: [], stateSnapshot: [], lastSeq: 9 })
+    await Promise.all([p1, p2])
+    expect(getSubscriptionState(SID)?.snapshotMode).toBeUndefined()
+    expect(getSubscriptionState(SID)?.lastSeenSeq).toBe(9)
+  })
+
+  it('E7：resubscribeAll 对轻量条目按轻量重订（重连不灌全量），完整条目请求体不变', async () => {
+    subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 4 })
+    await subscribeSession(SID, undefined, undefined, { includeSnapshot: false })
+    const fullSid = 's-unified-full'
+    subscribe.mockResolvedValueOnce({ snapshot: [], stateSnapshot: [], lastSeq: 5 })
+    await subscribeSession(fullSid)
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 6 })
+    resubscribeAll('reconnect')
+    // 总计 4 次：2 次初始订阅 + 2 次重订（轻量按轻量、完整不传 opts）
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(4))
+    expect(subscribe).toHaveBeenNthCalledWith(3, SID, 4, 'reconnect', { includeSnapshot: false })
+    expect(subscribe).toHaveBeenNthCalledWith(4, fullSid, 5, 'reconnect')
+  })
+
+  // [prune-review R1] 同构漏口：subscribed=false 的意图条目（断线期间 light 订阅 RPC 失败
+  // 留下）重订走 else 分支——原实现 3 参无 opts → 重连一次把全部未打开会话全量灌库 + 档位
+  // 抹成 full。断言：该分支同样带 light 档位。
+  it('resubscribeAll 对 subscribed=false 的 light 意图条目重订保档位（R1）', async () => {
+    subscribe.mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 })
+    // 制造 light 意图条目：首次订阅 RPC 失败（意图条目 subscribed=false + snapshotMode:'light'）
+    subscribe.mockRejectedValueOnce(new Error('rpc down'))
+    await subscribeSession('s-light-intent', undefined, undefined, { includeSnapshot: false }).catch(() => {})
+    expect(getSubscriptionState('s-light-intent')?.subscribed).toBe(false)
+    expect(getSubscriptionState('s-light-intent')?.snapshotMode).toBe('light')
+    subscribe.mockClear()
+    resubscribeAll('reconnect')
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1))
+    expect(subscribe).toHaveBeenCalledWith('s-light-intent', undefined, 'reconnect', { includeSnapshot: false })
   })
 })

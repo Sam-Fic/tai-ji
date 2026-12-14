@@ -240,7 +240,9 @@ class ReferenceModel {
   }
 
   applyDelta(key: string, from: number, text: string): void {
-    if (this.closedBlocks.has(`${key}:0`)) return
+    // [缺口④ 镜像同步] 实装键法含 type 维度（text/thinking 同 contentIndex 不串槽）；
+    // 本模型只建模 text 块，键字面量对齐实装 text 形态。
+    if (this.closedBlocks.has(`${key}:text:0`)) return
     const message = this.inflight.get(key)
     if (message === undefined || message.content.length !== from) return
     this.inflight.set(key, { ...message, content: message.content + text })
@@ -249,7 +251,7 @@ class ReferenceModel {
   applyBlockEnd(key: string, text: string): void {
     const message = this.inflight.get(key)
     if (message !== undefined) this.inflight.set(key, { ...message, content: text })
-    this.closedBlocks.add(`${key}:0`)
+    this.closedBlocks.add(`${key}:text:0`)
   }
 
   applyTurnComplete(): void {

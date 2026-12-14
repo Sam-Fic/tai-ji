@@ -97,7 +97,19 @@ export class HolderController {
     throw new Error(`invalid holder transition: ${this.state} + ${event}`)
   }
 
+  /** 单向帧：runtime 侧 fire-and-forget、不等回执（HolderChildProcess.kill/stdin/relabel/resume
+   *  与收到 frames 后回的 ack/checkpoint）。目标实例已退出（pi 退出 → onPiExit 从实例表删除）
+   *  时这类帧是 no-op——回 error 帧会让 runtime 的 HolderSocket 把它当连接级 fatal（该帧无
+   *  waiter 可配对），进而关掉整个 runtime：删除一个 pi 已退出、收尾 ack/checkpoint 仍在路上的
+   *  会话即可触发（docs/todo/holder-orphan-error-frame-runtime-suicide.md，2026-12-14 实测
+   *  create→立即 delete 一次就复现）。请求-应答帧（spawn/attach）保持 error 应答。 */
+  private static readonly ONE_WAY_FRAME_TYPES = new Set<ClientFrame['type']>(['kill', 'stdin', 'relabel', 'resume', 'ack', 'checkpoint'])
+
   handle(connection: RuntimeConnection, frame: ClientFrame): void {
+    if ('instanceId' in frame && HolderController.ONE_WAY_FRAME_TYPES.has(frame.type) && !this.instances.has(frame.instanceId)) {
+      console.warn(`[holder] drop ${frame.type} for instance ${frame.instanceId}: already reclaimed (pi exited)`)
+      return
+    }
     switch (frame.type) {
       case 'hello': return this.handleHello(connection, frame)
       case 'spawn': return this.handleSpawn(connection, frame)

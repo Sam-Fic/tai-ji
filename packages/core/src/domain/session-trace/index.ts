@@ -14,11 +14,21 @@ export {
 } from './context-boundary'
 export type { TraceContextBoundary } from './context-boundary'
 export {
+  createTraceRowSummaryCache,
+  createTraceRowsDerivation,
   mapSessionTraceRows,
   resolveTraceRowKind,
   SYSTEM_PROMPT_CUSTOM_TYPE,
 } from './trace-rows'
-export type { SessionTraceInput, TraceRow, TraceRowMeta } from './trace-rows'
+export type {
+  MapSessionTraceRowsOptions,
+  RowSummary,
+  SessionTraceInput,
+  TraceRow,
+  TraceRowMeta,
+  TraceRowSummaryCache,
+  TraceRowsDerivation,
+} from './trace-rows'
 export { blockHeadline, extractContentBlocks } from './trace-blocks'
 export type { TraceContentBlock } from './trace-blocks'
 export { filterTraceRows, TRACE_KIND_GROUPS } from './trace-filter'

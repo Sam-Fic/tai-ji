@@ -239,6 +239,30 @@ describe('确认帧分支（entry_appended / message_end）', () => {
     expect(msg?.toolCalls?.[0]).toMatchObject({ id: 'tc-closed', status: 'completed' })
   })
 
+  it('旧条目定位走持久层 id 索引：id ≠ piEntryId 的既有消息被确认路径合并更新，不重复落条', () => {
+    const store = createChatStore()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      // 真实形态：快照消息 id（渲染/本地 key）与 piEntryId（文件 entry id）不同
+      store.applySnapshot(SID, snapshotOf({
+        watermark: 10,
+        messages: [assistant({
+          id: 'live-a', piEntryId: 'e-a', ordinal: 1,
+          toolCalls: [{ id: 'tc-idx', toolName: 'bash', input: { command: 'ls' }, status: 'running', startTime: 1 }],
+        })],
+      }))
+      // 确认工具结果：applyEntry 把 output 合并进既有 assistant（跨消息更新，走 diff 段 old 分支）
+      record(store, 'message.entry_appended', { ordinal: 2, entryId: 'e-tr', entry: toolResultEntry('e-tr', 'tc-idx', 'indexed-out') })
+      const messages = store.getMessages(SID)
+      // 索引键若与 diff 键不同构（存裸 id 而查 piEntryId），old 定位失败 → 走新增分支 → 多一条消息
+      expect(messages).toHaveLength(1)
+      expect(messages[0]!.id).toBe('live-a')
+      expect(messages[0]!.toolCalls?.[0]?.output).toBe('indexed-out')
+      const duplicate = warn.mock.calls.filter((call) => String(call[0]).includes('duplicate ordinal'))
+      expect(duplicate).toEqual([])
+    } finally { warn.mockRestore() }
+  })
+
   it('无 entry 的超阈值确认把待确认层正文提升为持久层（保留 key / 补 piEntryId / 序号）', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({ watermark: 0 }))

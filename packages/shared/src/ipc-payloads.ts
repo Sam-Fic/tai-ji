@@ -102,6 +102,24 @@ export interface RendererHeapSample {
   lruMaxSessions?: number
   /** 各 session 消息条目计数（超过上限时截断，见 RENDERER_HEAP_SAMPLE_COUNT_CAP）。 */
   messageEntryCounts?: Record<string, number>
+
+  // ── 细分计数（frontend-incremental F11/Stage 3 观测补强：支配者定位的读侧维度）──
+  // 优先经 core chat getDiagnosticsCounts() 读口取值（W2-G1 提供）；读口缺席/形态
+  // 不符时 renderer 降级实算前三字段。字段全可选——读口与降级都拿不到的维度省略
+  // （「不知道 ≠ 没打点」）。
+  /** 主会话分区数（非 subagent:/agentcall: 前缀的分区，≈ 主 LRU 占用）。 */
+  mainPartitionCount?: number
+  /** 虚拟分区数（subagent:/agentcall: 前缀，独立 LRU 上限约束）。 */
+  virtualPartitionCount?: number
+  /** fold 状态存量（core SessionFoldState Map，含未 hydrate 的状态残留观测）。 */
+  foldStateCount?: number
+  /** entry 状态存量（core entry 派生状态 Map）。 */
+  entryStateCount?: number
+  /** LRU 簿记跟踪的 sid 数（含虚拟分区，对照 mainPartitionCount/virtualPartitionCount）。 */
+  lruTrackedCount?: number
+  /** 各分区消息条目总数（全量分区统计；messageEntryCounts 受 CAP=16 截断，
+   *  仅当 partitionCount ≤ 16 时两者之和才可比——对账需先核 partitionCount）。 */
+  totalMessages?: number
 }
 
 // ── toolResult 图片落盘（IMAGE_CACHE_WRITE = 'image-cache:write' invoke 通道）

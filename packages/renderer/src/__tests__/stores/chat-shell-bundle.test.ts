@@ -524,28 +524,29 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     expect(list[1].content).toBe('fresh')
   })
 
-  it('清除挂点·显式驱逐：evictSessionWithVirtual 按 mainSid 清名下 chunk 分区', () => {
+  // [prune P-01-3/P-02-2] 两个 evict 挂点驱逐后，该虚拟键进 evictedVirtualVids：同 vid 的
+  // 后续 chunk 不再以空数组重建分区（旧行为 = 头段丢失的「驱逐-复活」循环），而是被拦——
+  // 流式内容按「重开被逐分区自动拉取恢复」路径整段恢复。断言：chunk 被拦（messages 分区
+  // 不复活）且 chunk 分区已清（_chunkPartitionsForTest 无该 vid）；观察区分点 = 未清时
+  // 旧 expected 仍拦但 evicted 集合也拦，故用「重开（hydrate）后 chunk 正常写入」证明
+  // 拦截来自 evicted 登记而非残留 chunk 状态。
+  it('清除挂点·显式驱逐：evictSessionWithVirtual 清名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
     const store = useChatStore()
     seedStreamingChunk(store)
 
     store.evictSessionWithVirtual(MAIN_SID)
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 0, 'fresh')
-    const list = store.getMessages(THREE_SEG_VID)
-    // messages 分区被 LRU 虚拟键联动一并清 → fresh 是唯一消息；chunk 分区未清时本 chunk
-    // 会被旧 expected 拦截 → 0 条（断言区分点）
-    expect(list).toHaveLength(1)
-    expect(list[0].content).toBe('fresh')
+    expect(store.getMessages(THREE_SEG_VID)).toHaveLength(0)
   })
 
-  it('清除挂点·record 级：evictVirtualKey 清该虚拟键名下 chunk 分区（record 级随虚拟分区删除）', () => {
+  it('清除挂点·record 级：evictVirtualKey 清该虚拟键名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
     const store = useChatStore()
     seedStreamingChunk(store)
 
     store.evictVirtualKey(THREE_SEG_VID)
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 0, 'fresh')
     const list = store.getMessages(THREE_SEG_VID)
-    expect(list).toHaveLength(1) // 分区整体已删，fresh 重建为唯一消息（chunk 分区未清则 0 条）
-    expect(list[0].content).toBe('fresh')
+    expect(list).toHaveLength(0) // 分区整体已删且 evicted 登记拦截重建（旧行为 fresh 重建为唯一消息）
   })
 })
 

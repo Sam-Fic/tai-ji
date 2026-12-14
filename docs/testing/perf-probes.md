@@ -45,6 +45,20 @@ cpuprofile 双口径聚合（inclusive 沿 parent 链 + self-time 帧）的**唯
 | `scroll-churn.mjs` / `scroll-count.mjs` / `follow-health.mjs` | 行为探针 | 滚动写归因 / 贴底红线断言（gap ≤4px 违规 exit 5）/ 流式期日志 delta |
 | `edge-fade-mask.mjs` / `rail-visual-diff.mjs` / `streaming-placeholder.mjs` / `shiki-html-diff.mjs` / `shiki-fallback-probe.mjs` / `csp-worker-probe.cjs` / `tree-flags-probe.mjs` / `ignore-match-fuzz.mjs` | 场景探针 | batch2-4 验收 case 的单场景断言（EdgeFade mask / rail golden 对拍 / 占位行为 / shiki 对拍与降级 / CSP worker 形态 / tree flags / ignore fuzz） |
 | `pi-profile-launcher.mjs` / `b5-start-instance.sh` / `vp/vp.mjs` / `fixtures/` / `golden/` | 辅助 | pi 置换 launcher（macOS `sample` 直采 Bun SEA）/ 隔离实例启动（env 装配）/ verify-taiji runner 的仓内稳定调用路径（纯委托，权威在 `.agents/skills/verify-taiji/scripts/`）/ 合成语料与 golden 基准 |
+| `message-stream-render-count.mjs` / `session-lru-closure.mjs` / `chat-stream-alloc-profile.mjs` | frontend-incremental 采集探针 | 消息流历史轮零 re-render（MutationObserver 历史轮计数）/ 主会话 LRU 闭环（分区上限 + 退订 RPC + streaming 豁免）/ 流式窗分配速率与热点排除；每条 case 与预期标记串的对应见 `docs/frontend-incremental` 设计包的 acceptance 表 |
+| `virtual-partition-lru.mjs` / `warm-path-incremental.mjs` / `mobile-stream-identity.mjs` / `heap-snapshot-diff-probe.mjs` | frontend-incremental 采集探针 | 虚拟分区上限与查看态豁免 / 温路径长尾增量（Trace 5000 行 + Gantt 记忆化 + 297-assistant 前缀复用，CDP 与 tsx 双轨断言源）/ mobile 流式引用恒等与 keep-mounted 稳定（桌面壳无 mobile 窗口 → 包内 spec 直驱口径）/ 多轮会话增删堆快照差值有界 + 增长类名诊断 |
+
+### 无实例依赖的验收探针（scripts/perf + scripts/probes）
+
+frontend-incremental 验收的轻量组不走真机：`scripts/perf/*.mjs` 与 `scripts/probes/*.mjs` 用
+`--import tsx` 直驱 core/renderer/mobile 源码（零 app 依赖、零 token），断言不变式与标记串。
+资产：`chat-store-driver.mjs`（store 驱动夹具）/ `streaming-identity-probe.mjs` /
+`confirmation-identity-probe.mjs` / `inflight-offset-gate-probe.mjs` / `handoff-atomicity-probe.mjs` /
+`snapshot-gate-probe.mjs` / `keyed-isolation-probe.mjs` / `file-tree-isolation-probe.mjs` /
+`mobile-warm-path-isolation-probe.mjs`（会话/隔离层）与 `probes/frontend-incremental-adr-check.mjs` /
+`probes/frontend-incremental-invariants.mjs` / `probes/no-uncached-truncate-in-store.mjs` /
+`probes/frontend-incremental-deletions-check.mjs`（静态不变式层）。纪律与真机组同款：PASS/FAIL 只在
+断言有效后判定，前置缺失即 exit 3 拒绝弃测。
 
 ## 使用
 

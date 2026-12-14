@@ -32,7 +32,6 @@
  * 均由 configureRouteInbound 注入）。不依赖任何 store / renderer 模块。
  */
 import type { ServerMessage, ServerMessageMap, ResyncReason } from '@taiji/shared'
-import type * as sessionDomain from '../transport/api/domains/session'
 import { createInflightDedup } from '../foundation/create-inflight-dedup'
 import { lastUnavailableReason } from './resync-trigger'
 
@@ -69,6 +68,14 @@ export interface SubscriptionState {
    * 缺省 = 0（从未回报）。
    */
   ackedWatermark?: number
+  /**
+   * [E7 轻量订阅] 快照订阅档位：'full' = 已完成完整快照订阅（消息体 + entries 已回放）；
+   * 'light' = 轻量订阅（仅状态/生命周期帧，reply 不带消息快照）。commit 单调规则：
+   * full 一经建立不被轻量订阅覆盖（轻量订阅命中已 full 状态时保留 'full'）；轻量 → 完整
+   * 的升级由 subscribeSession 幂等检查放行（本字段为 'light' 时完整请求不再短路，防
+   * 去重误吞）。缺省（意图条目 / 历史条目）语义等同 'full'（向后兼容）。
+   */
+  snapshotMode?: 'full' | 'light'
 }
 
 /**
@@ -97,18 +104,37 @@ const subscriptionStates = new Map<string, SubscriptionState>()
 // taste:allow-no-data-owner W24-EX-A（ADR-0049 全局 sid 协调器/订阅注册基建，登记草稿）：in-flight 订阅去重表（并发收敛到同一 Promise，非 GUI 数据）
 const subscribeDedup = createInflightDedup<void>()
 
-function subscribeKey(sessionId: string, fromSeq?: number): string {
-  return fromSeq === undefined ? sessionId : `${sessionId}:${fromSeq}`
+function subscribeKey(sessionId: string, fromSeq: number | undefined, light: boolean): string {
+  const base = fromSeq === undefined ? sessionId : `${sessionId}:${fromSeq}`
+  // [E7] 轻量请求键加后缀：与完整请求不互吞（同一 session 的轻量在途不吞完整升级，反之亦然）。
+  // 完整请求键保持历史形态（`sid` / `sid:${fromSeq}`），既有调用方字节不变。
+  return light ? `${base}:light` : base
 }
 
 // ── 端口注入（C1：内部注入点，非公共 API） ─────────────────────────
 
 /**
+ * session.subscribe 请求选项（E7 轻量订阅）：
+ * - includeSnapshot 缺省/true = 完整快照订阅（reply 带消息快照与 entries，向后兼容）；
+ * - false = 轻量订阅——仅订阅状态/生命周期帧（reply 只带 stateSnapshot/lastSeq），
+ *   不拉消息快照与 entries（协议字段见 shared ClientMessageMap['session.subscribe']）。
+ */
+export interface SessionSubscribeOptions {
+  includeSnapshot?: boolean
+}
+
+/**
  * subscribe RPC 签名类型（D3 连带①）：直引 core transport/api/domains/session 的
- * subscribe（不再从 TransportPorts 派生——后者已降级为 route-inbound 的内部测试 seam）。
+ * subscribe 形状并放宽末位选项参数（E7 轻量订阅透传——transport 装配点跟进前，三参
+ * 实现按结构兼容赋值，第 4 参在 RPC 侧接入后即达线上）。
  * 模块内私有（零外部消费，不放大 @taiji/core 公共范围）。
  */
-type SubscribeRpc = typeof sessionDomain.subscribe
+type SubscribeRpc = (
+  sessionId: string,
+  fromSeq: number | undefined,
+  reason: ResyncReason | undefined,
+  opts?: SessionSubscribeOptions,
+) => Promise<ServerMessageMap['session.subscribe']>
 
 /**
  * route-inbound 侧需要的最小端口面（subscribe RPC + 回放 dispatcher）。
@@ -121,7 +147,12 @@ type SubscribeRpc = typeof sessionDomain.subscribe
  */
 type SubscriptionPorts = {
   subscribe: SubscribeRpc
-  subscribeByOrdinal?: (sessionId: string, fromOrdinal?: number, reason?: ResyncReason) => Promise<ServerMessageMap['session.subscribe']>
+  subscribeByOrdinal?: (
+    sessionId: string,
+    fromOrdinal: number | undefined,
+    reason: ResyncReason | undefined,
+    opts?: SessionSubscribeOptions,
+  ) => Promise<ServerMessageMap['session.subscribe']>
   /** 回放分发：snapshot/stateSnapshot 内消息经此进入与 live 相同的路由管线。 */
   replay(sessionId: string, msg: ServerMessage): void
 }
@@ -163,6 +194,24 @@ let gapHistoryRefreshImpl: ((sessionId: string) => void | Promise<void>) | undef
 
 export function setGapHistoryRefreshPort(impl: (sessionId: string) => void | Promise<void>): void {
   gapHistoryRefreshImpl = impl
+}
+
+/**
+ * 订阅回放同步窗计数器（[prune F-06-3 / P-01-2] light 档位判定用）。
+ *
+ * `replaySubscribeReply` 的回放段是**同步**分发（replay dispatcher 逐个 sync dispatch），
+ * 期间到达的 `session.snapshot` 帧属于「订阅 reply 的落库通道」——light→full 升级时它
+ * 必须先于 commitSubscribeBaseline 落地（此刻档位仍是 light）。而 runtime tail-reader 的
+ * transient pushSnapshot 在任意时刻到达，不区分订阅档位。两者同型同路，唯一可靠区分 =
+ * 是否处于本次回放同步窗内。
+ *
+ * 消费方：core chat 的 session.snapshot 分支（light && !isSubscribeReplaying() → 跳过）。
+ */
+let replayDepth = 0
+
+/** 当前是否处于订阅 reply 的同步回放窗内（非响应式、零异步）。 */
+export function isSubscribeReplaying(): boolean {
+  return replayDepth > 0
 }
 
 /**
@@ -351,7 +400,23 @@ type ReplayDispatcher = SubscriptionPorts['replay']
  * 让订阅端（useChat/useSessionEvents 等）复现已发生事件。回放循环内收集已回放
  * seq（含被 drop 的——drop 意味着该消息此前已经处理过），供 stateSnapshot 重叠去重。
  */
-function replaySubscribeSnapshot(
+function replaySubscribeReply(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+  replay: ReplayDispatcher,
+): void {
+  // [prune F-06-3 / P-01-2] 回放同步窗：期间 dispatch 的 session.snapshot 属于「订阅 reply
+  // 落库通道」（light→full 升级必须先于 commitSubscribeBaseline 落地），core chat 侧据此
+  // 放行；窗外同型帧（runtime pushSnapshot 的 transient 广播）在 light 档位一律跳过。
+  replayDepth += 1
+  try {
+    replaySubscribeReplyInner(sessionId, reply, replay)
+  } finally {
+    replayDepth -= 1
+  }
+}
+
+function replaySubscribeReplyInner(
   sessionId: string,
   reply: ServerMessageMap['session.subscribe'],
   replay: ReplayDispatcher,
@@ -360,6 +425,18 @@ function replaySubscribeSnapshot(
   for (const msg of reply.snapshot) {
     replay(sessionId, msg)
     if (typeof msg.seq === 'number') replayedSeqs.add(msg.seq)
+  }
+  // [chat-log filelog F05 / 契约缺口①统一回放（E8/W7）] 消费 reply 的整张快照段：runtime 的
+  // subscribe reply 携带与 session.history 同构的 messages/inflight/pending/notices/fileChanges
+  // /pathVersion（文件即日志分支）。旧实现首订路径只回放 entries（逐条 O(N²) 确认循环，
+  // 且整段被丢弃——gap 时缺口永久跳过、runtime 重启后的 pathVersion 变更与陈旧
+  // inflight/pending 都无从校正），与重连路径分叉；统一后两条路径同语义：以 session.snapshot
+  // 帧回放（文件快照六条规则整体替换；规则 1 三元比较天然拒绝陈旧 reply）。
+  // 仅在 reply 真的携带 messages 段时应用：缺失（旧 runtime reply / 测试 stub / E7 轻量
+  // 订阅 reply）不应用，防空 messages 段把已 hydrate 的持久层整体清掉（entries 回放仍是
+  // 增量回填通道）。
+  if (reply.pathVersion !== undefined && reply.messages !== undefined) {
+    replay(sessionId, subscribeReplySnapshotMessage(sessionId, reply))
   }
   // [chat-log filelog] entries：序号 > fromOrdinal 的活跃路径 entry 确认（直接读文件）。
   // 经同一 replay dispatcher 进入 routeInbound 管线：dispatchSession → chat 侧 applyRecord
@@ -370,7 +447,7 @@ function replaySubscribeSnapshot(
   // 登记 SSOT = message-bus STATE_TYPE_KEY_MAP 静态键 + STATE_TYPE_KEY_PAYLOAD_DERIVED
   // 载荷派生登记——新增 state topic 时两表即回放集，无第三处清单，不做计数与列举），逐条
   // replay 让 routeInbound 兜底分支据此更新对应 store（occupancy → sessionPhase 派生，
-  // delivery → 队列区派生视图）。
+  // delivery → 队列区派生视图）。E7 轻量订阅的 reply 只带本段（不拉消息快照与 entries）。
   // stateSnapshot 与 snapshot 独立（snapshot 受 fromSeq 增量过滤，stateSnapshot 是
   // last-value 不受影响），同一条消息（同 seq）可能同时出现在两者——ring 内未溢出时
   // snapshot 已回放过，skip 防二连击；ring 溢出后只剩 last-value 的旧消息不在
@@ -426,7 +503,23 @@ function nextOrdinalBaseline(
  * 「reply.lastSeq < prevLastSeen」无法区分「新 seq 空间」与「同 bus RPC 快照落后于 live 推进」
  *（后者取 min 会错误回退基线），由 resubscribeAll 在发 RPC 前重置条目解决（prevLastSeen=0）。
  */
-function commitSubscribeBaseline(sessionId: string, reply: ServerMessageMap['session.subscribe']): void {
+/**
+ * [E7] 本次订阅 commit 的快照档位：完整请求恒 'full'；轻量请求命中已 full 状态时保留
+ * 'full'（轻量订阅不覆盖已 full 订阅态——并发窗口内 full 先落、light 后到时状态不回退），
+ * 否则 'light'。
+ */
+function resolveSnapshotModeField(sessionId: string, requestedFull: boolean): { snapshotMode: 'light' } | Record<string, never> {
+  if (requestedFull) return {}
+  const existing = subscriptionStates.get(sessionId)
+  if (existing?.subscribed && existing.snapshotMode !== 'light') return {}
+  return { snapshotMode: 'light' }
+}
+
+function commitSubscribeBaseline(
+  sessionId: string,
+  reply: ServerMessageMap['session.subscribe'],
+  requestedFull: boolean,
+): void {
   const existingNow = subscriptionStates.get(sessionId)
   const lastSeenSeq = Math.max(
     reply.lastSeq,
@@ -441,11 +534,12 @@ function commitSubscribeBaseline(sessionId: string, reply: ServerMessageMap['ses
   const ordinalFields = hasOrdinalEvidence(reply, existingNow)
     ? { lastOrdinal: nextOrdinalBaseline(reply, existingNow) }
     : {}
+  const snapshotModeField = resolveSnapshotModeField(sessionId, requestedFull)
   subscriptionStates.set(
     sessionId,
     carriedGapSeqs !== undefined && carriedGapSeqs.size > 0
-      ? { lastSeenSeq, ...ordinalFields, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
-      : { lastSeenSeq, ...ordinalFields, subscribed: true },
+      ? { lastSeenSeq, ...ordinalFields, ...snapshotModeField, subscribed: true, gapDispatchedSeqs: carriedGapSeqs }
+      : { lastSeenSeq, ...ordinalFields, ...snapshotModeField, subscribed: true },
   )
 }
 
@@ -469,7 +563,12 @@ function commitSubscribeBaseline(sessionId: string, reply: ServerMessageMap['ses
  * 调用方（routeInbound gap reconcile / renderer ensureStreamSubscription）fire-and-forget
  * 不 await，失败属连接级故障，WS 重连后重建。不抛——抛出变 unhandled rejection。
  */
-export async function subscribeSession(sessionId: string, fromSeq?: number, reason?: ResyncReason): Promise<void> {
+export async function subscribeSession(
+  sessionId: string,
+  fromSeq?: number,
+  reason?: ResyncReason,
+  opts?: SessionSubscribeOptions,
+): Promise<void> {
   // 端口捕获为局部 const（非空检查的 narrowing 跨 run 回调闭包保留；模块级 let 的收窄
   // 在传参回调内失效）。fn 于 run() 调用的同一同步帧执行到首个 await，捕获值与实时读取恒等。
   const subscribe = subscribeImpl
@@ -483,33 +582,53 @@ export async function subscribeSession(sessionId: string, fromSeq?: number, reas
   // 幂等检查：已 subscribed 不重复订阅（避免 reconcile 期间重复 RPC + snapshot 二次回放）。
   // 但 fromSeq 显式传入时（gap 检测触发 reconcile）跳过检查——这是显式 backfill 请求，
   // 必须发 RPC 回拉缺失段（即使已 subscribed）。
+  // [E7 轻量订阅] 已订阅时的档位分流：轻量请求恒 no-op（bus 订阅本身已覆盖状态/
+  // 生命周期帧，重放无新信息，且不得把已 full 订阅态降级标记）；完整请求仅在当前档位为
+  // 'light' 时放行升级（轻量 → 完整必须发真实 RPC 拉消息快照，不能被幂等检查误吞）；
+  // 'full' / 历史条目（undefined ≡ full）维持短路。
+  const includeSnapshot = opts?.includeSnapshot !== false
   const existing = subscriptionStates.get(sessionId)
-  if (existing?.subscribed && fromSeq === undefined) return
+  if (existing?.subscribed && fromSeq === undefined) {
+    if (!includeSnapshot || existing.snapshotMode !== 'light') return
+  }
 
   // in-flight 去重（MF-2）：检查通过后、await 前的窗口内并发调用复用同一 Promise，
-  // 避免重复 RPC + 重复 snapshot 回放。key 含 fromSeq（gap backfill 不吞 initial subscribe）。
+  // 避免重复 RPC + 重复 snapshot 回放。key 含 fromSeq（gap backfill 不吞 initial subscribe），
+  // [E7] 再含档位（轻量在途不吞完整升级，反之亦然）。
   // settle 即清（成败都清：失败可重试，成功靠 subscribed 检查拦截后续调用）由 factory 内建。
-  const key = subscribeKey(sessionId, fromSeq)
+  const key = subscribeKey(sessionId, fromSeq, !includeSnapshot)
+  const light = !includeSnapshot
   return subscribeDedup.run(key, async (): Promise<void> => {
     // 登记「订阅意图」条目（M1/W09 follow-up）：RPC 失败时留存 subscribed=false 的意图记录，
     // 供 WS 重连后 resubscribeAll 重发（否则断线期间新 session 的订阅意图丢失——
     // useChat 侧 streamSubscriptions 已同步记录，core 侧无条目则重连恢复遍历不到该 sid）。
     // subscribed=false 走 gap 检测兼容路径（evalSeqGap 分支 1/2），行为与「无条目」一致。
+    // [E7 轻量订阅补完] 意图条目同步携带档位：factory 同步段先于 ensureStreamSubscription 的
+    // handler 注册执行（createInflightDedup.run 同步调用 fn 至首个 await），RPC 在途窗口内
+    // 到达的 message.* 帧即可读到 snapshotMode='light'（否则缺省 ≡ full，首帧在 reply 前
+    // 到达会漏写入分区——0 消息空分区修复的时序闭合点）。
     if (!subscriptionStates.has(sessionId)) {
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, subscribed: false })
+      subscriptionStates.set(
+        sessionId,
+        light
+          ? { lastSeenSeq: 0, snapshotMode: 'light', subscribed: false }
+          : { lastSeenSeq: 0, subscribed: false },
+      )
     }
     // reply 形状 = shared ServerMessageMap['session.subscribe']（[chat-log T-a1] 增可选
     // records/epoch/watermark/inflight——用 ServerMessageMap 引用避免第三份手写形状漂移）
     let reply: ServerMessageMap['session.subscribe']
     try {
-      reply = await subscribe(sessionId, fromSeq, reason)
+      reply = opts !== undefined
+        ? await subscribe(sessionId, fromSeq, reason, opts)
+        : await subscribe(sessionId, fromSeq, reason)
     } catch (e) {
       // subscribe 失败：不标记 subscribed（下次可重试）。不抛——调用方 fire-and-forget。
       console.warn(`[core/subscription-state] subscribe failed for session ${sessionId}:`, e)
       return
     }
-    replaySubscribeSnapshot(sessionId, reply, replay)
-    commitSubscribeBaseline(sessionId, reply)
+    replaySubscribeReply(sessionId, reply, replay)
+    commitSubscribeBaseline(sessionId, reply, includeSnapshot)
     // [chat-log conflation-ack] 基线建立后回报一次水位：runtime 出站层据此知道消费方已追平
     // 到 lastSeenSeq，随后到达的 delta 批不被无依据地扣留（首订快照回放路径的收敛点）。
     reportAppliedWatermark(sessionId)
@@ -540,34 +659,11 @@ function subscribeReplySnapshotMessage(
   } satisfies ServerMessage
 }
 
-function replayOrdinalSubscribeReply(
+function commitOrdinalSubscribeBaseline(
   sessionId: string,
   reply: ServerMessageMap['session.subscribe'],
-  replay: ReplayDispatcher,
+  requestedFull: boolean,
 ): void {
-  const replayedSeqs = new Set<number>()
-  for (const message of reply.snapshot) {
-    replay(sessionId, message)
-    if (typeof message.seq === 'number') replayedSeqs.add(message.seq)
-  }
-  // [chat-log filelog F05] 消费 reply 的整张快照段：runtime 的 subscribe reply 携带与
-  // session.history 同构的 messages/inflight/pending/notices/fileChanges/pathVersion（文件即
-  // 日志分支）。旧实现只回放 entries，整段被丢弃——gap（entries 为空）时缺口永久跳过、
-  // runtime 重启后的 pathVersion 变更与陈旧 inflight/pending 都无从校正。以 session.snapshot
-  // 帧回放（文件快照六条规则整体替换；规则 1 三元比较天然拒绝陈旧 reply）。
-  // 仅在 reply 真的携带 messages 段时应用：缺失（旧 runtime reply / 测试 stub）不应用，
-  // 防空 messages 段把已 hydrate 的持久层整体清掉（entries 回放仍是增量回填通道）。
-  if (reply.pathVersion !== undefined && reply.messages !== undefined) {
-    replay(sessionId, subscribeReplySnapshotMessage(sessionId, reply))
-  }
-  if ((reply.entries?.length ?? 0) > 0) replayConfirmedEntries(sessionId, reply.entries!, replay)
-  for (const message of reply.stateSnapshot) {
-    if (typeof message.seq === 'number' && replayedSeqs.has(message.seq)) continue
-    replay(sessionId, message)
-  }
-}
-
-function commitOrdinalSubscribeBaseline(sessionId: string, reply: ServerMessageMap['session.subscribe']): void {
   const existing = subscriptionStates.get(sessionId)
   const lastSeenSeq = Math.max(
     reply.lastSeq,
@@ -586,7 +682,12 @@ function commitOrdinalSubscribeBaseline(sessionId: string, reply: ServerMessageM
       ...(reply.entries ?? []).map((entry) => entry.ordinal),
       existing?.lastOrdinal ?? -1,
     )
-  subscriptionStates.set(sessionId, { lastSeenSeq, lastOrdinal, subscribed: true })
+  subscriptionStates.set(sessionId, {
+    lastSeenSeq,
+    lastOrdinal,
+    ...resolveSnapshotModeField(sessionId, requestedFull),
+    subscribed: true,
+  })
 }
 
 /** 以文件序号水位订阅；对话事实只按 ordinal 幂等，总线 seq 仅用于非对话帧。 */
@@ -595,6 +696,7 @@ export async function subscribeSessionFromOrdinal(
   fromOrdinal?: number,
   reason?: ResyncReason,
   onGap?: () => void | Promise<void>,
+  opts?: SessionSubscribeOptions,
 ): Promise<void> {
   const subscribe = subscribeByOrdinalImpl
   const replay = replayImpl
@@ -602,20 +704,35 @@ export async function subscribeSessionFromOrdinal(
     console.warn(`[core/subscription-state] ordinal subscribe port not injected, skip subscribe for ${sessionId}`)
     return
   }
-  const key = `ordinal:${subscribeKey(sessionId, fromOrdinal)}`
+  // [E7 轻量订阅] 已订阅会话的轻量请求 no-op（不降级 full、不重放；完整请求保持既有
+  // 语义——无幂等短路，由壳层 streamSubscriptions 守卫 + 去重表收敛并发）。
+  const includeSnapshot = opts?.includeSnapshot !== false
+  const existing = subscriptionStates.get(sessionId)
+  if (existing?.subscribed === true && !includeSnapshot) return
+  const key = `ordinal:${subscribeKey(sessionId, fromOrdinal, !includeSnapshot)}`
+  const light = !includeSnapshot
   return subscribeDedup.run(key, async (): Promise<void> => {
+    // [E7 轻量订阅补完] 意图条目同步携带档位（同 subscribeSession factory 内注释：RPC 在途
+    // 窗口的档位读口闭合；lastOrdinal: -1 = 无已确认文件序号基线）。
     if (!subscriptionStates.has(sessionId)) {
-      subscriptionStates.set(sessionId, { lastSeenSeq: 0, lastOrdinal: -1, subscribed: false })
+      subscriptionStates.set(
+        sessionId,
+        light
+          ? { lastSeenSeq: 0, lastOrdinal: -1, snapshotMode: 'light', subscribed: false }
+          : { lastSeenSeq: 0, lastOrdinal: -1, subscribed: false },
+      )
     }
     let reply: ServerMessageMap['session.subscribe']
     try {
-      reply = await subscribe(sessionId, fromOrdinal, reason)
+      reply = opts !== undefined
+        ? await subscribe(sessionId, fromOrdinal, reason, opts)
+        : await subscribe(sessionId, fromOrdinal, reason)
     } catch (error) {
       console.warn(`[core/subscription-state] ordinal subscribe failed for session ${sessionId}:`, error)
       return
     }
-    replayOrdinalSubscribeReply(sessionId, reply, replay)
-    commitOrdinalSubscribeBaseline(sessionId, reply)
+    replaySubscribeReply(sessionId, reply, replay)
+    commitOrdinalSubscribeBaseline(sessionId, reply, includeSnapshot)
     reportAppliedWatermark(sessionId)
     if (reply.gap === true && onGap !== undefined) await onGap()
   }).promise
@@ -658,9 +775,17 @@ export function clearSubscription(sessionId: string): void {
  */
 export function invalidateSubscription(sessionId: string): void {
   subscriptionStates.delete(sessionId)
-  // keys() 快照副本后前缀匹配删除（factory 契约：迭代中删除安全）
+  // keys() 快照副本后前缀匹配删除（factory 契约：迭代中删除安全）。
+  // [契约缺口②] ordinal 去重键同步清理：键形态 = `ordinal:${sid}`（无 fromOrdinal）/
+  // `ordinal:${sid}:${fromOrdinal}`（含 E7 轻量后缀 `:light`）——漏匹配会让 respawn 后
+  // 首次 ordinal 订阅被残留 in-flight 死 Promise 收敛而不重发 subscribe RPC。
+  // 精确匹配边界：`ordinal:${sid}` 只等值匹配 + `ordinal:${sid}:` 前缀匹配，不会误伤
+  // 同前缀兄弟 session（如 sid='s1' 不命中 'ordinal:s1x:...'）。
   for (const key of subscribeDedup.keys()) {
-    if (key === sessionId || key.startsWith(`${sessionId}:`)) {
+    if (
+      key === sessionId || key.startsWith(`${sessionId}:`)
+      || key === `ordinal:${sessionId}` || key.startsWith(`ordinal:${sessionId}:`)
+    ) {
       subscribeDedup.delete(key)
     }
   }
@@ -726,11 +851,16 @@ export function resubscribeAll(reason?: ResyncReason): void {
   for (const [sessionId, state] of subscriptionStates) {
     if (state.subscribed) {
       const fromOrdinal = state.lastOrdinal !== undefined && state.lastOrdinal >= 0 ? state.lastOrdinal : undefined
+      // [E7 轻量订阅] 轻量条目按轻量重订（重连不把未打开会话全量灌库）；完整条目不传 opts
+      //（缺省即完整，请求体与既有字节不变）。档位随重置条目保留：RPC 失败后下次重连仍按原档重试。
+      const light = state.snapshotMode === 'light'
+      const resubOpts: SessionSubscribeOptions | undefined = light ? { includeSnapshot: false } : undefined
       // ackedWatermark 一并清零：断线期间消费方投影可能已被快照整体替换，旧水位对新 seq 空间
       // 无意义（留着会让 runtime 误判「已追平」而跳过合并——那是优化不是正确性，但零依据）。
       subscriptionStates.set(sessionId, {
         lastSeenSeq: 0,
         ...(state.lastOrdinal !== undefined ? { lastOrdinal: -1 } : {}),
+        ...(light ? { snapshotMode: 'light' as const } : {}),
         subscribed: false,
         ackedWatermark: 0,
       })
@@ -739,16 +869,20 @@ export function resubscribeAll(reason?: ResyncReason): void {
         const onGap = gapHistoryRefreshImpl !== undefined
           ? (): void => { void gapHistoryRefreshImpl?.(sessionId) }
           : undefined
-        void subscribeSessionFromOrdinal(sessionId, fromOrdinal, trigger, onGap).catch((e) =>
+        void subscribeSessionFromOrdinal(sessionId, fromOrdinal, trigger, onGap, resubOpts).catch((e) =>
           console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
         )
       } else {
-        void subscribeSession(sessionId, state.lastSeenSeq, trigger).catch((e) =>
+        void subscribeSession(sessionId, state.lastSeenSeq, trigger, resubOpts).catch((e) =>
           console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
         )
       }
     } else {
-      void subscribeSession(sessionId, undefined, trigger).catch((e) =>
+      // [prune-review R1] 断线期间留下 subscribed=false 的意图条目（含 light 档位，P-01-1 的
+      // 意图条目带档位修复）重订时必须保档：不带 opts 会把未打开会话全量灌库 + 抹成 full。
+      const retryOpts: SessionSubscribeOptions | undefined =
+        state.snapshotMode === 'light' ? { includeSnapshot: false } : undefined
+      void subscribeSession(sessionId, undefined, trigger, retryOpts).catch((e) =>
         console.warn(`[core/subscription-state] resubscribe failed for session ${sessionId}:`, e),
       )
     }

@@ -105,6 +105,18 @@ export function createSessionStore() {
   )
 
   /**
+   * id → SessionSummary 索引（frontend-incremental E9 / C3）：由 groups 派生的 O(1) 查找表，
+   * 取代侧栏派生链内逐 session 的 `list.find` 线性扫描（合计 O(S²) → O(S)）。
+   * 只读暴露：消费方经 `.get(id)` 查找，写入仍归 applySnapshot / appendSession 等入口
+   * （groups 是唯一真源，本索引是纯派生视图，随 groups 引用替换自动重算）。
+   */
+  const sessionById = computed<ReadonlyMap<string, SessionSummary>>(() => {
+    const m = new Map<string, SessionSummary>()
+    for (const s of list.value) m.set(s.id, s)
+    return m
+  })
+
+  /**
    * 当前导航/启动语义的 session ID。不驱动 UI 高亮——UI 高亮由
    * useSidebar.focusedSessionId（panel store activePanelId → sessionId 派生）负责。
    * activeId 仅用于：removeFromList 删 active 回退判断、deleteSession 回退、
@@ -119,7 +131,7 @@ export function createSessionStore() {
   const listLoadError = ref<string | null>(null)
 
   const active = computed<SessionSummary | null>(
-    () => list.value.find((s) => s.id === activeId.value) ?? null,
+    () => (activeId.value ? sessionById.value.get(activeId.value) ?? null : null),
   )
 
   /**
@@ -177,9 +189,30 @@ export function createSessionStore() {
       }))
       return
     }
-    const target = list.value.find((s) => s.id === idOrList)
-    if (!target) return
-    mergeViewSnapshot(target, snapshot)
+    mergeViewSnapshot(idOrList, snapshot)
+  }
+
+  /**
+   * W5 浅层不可变替换的共用底座：按 id 定位 session 所在组，仅对命中条目与所在组
+   * 构造新对象/新数组并赋新 `groups.value`；其余组与 session 保持原引用。
+   * patch 返回 null = 无字段变化，整体 no-op（不替换 groups 引用，浅 watch 不无谓失效）。
+   *
+   * 这是 groups 单条替换的标准写法（appendSession 的组内追加与之同族）：调用方
+   * （useSessionDerivations 等）对 groups 用浅监听即可感知描述字段变化，不再需要
+   * `{ deep: true }` 深度追踪整棵分组树（W5 缺陷收口）。
+   */
+  function patchSessionById(id: string, patch: (s: SessionSummary) => SessionSummary | null): void {
+    const gi = groups.value.findIndex((g) => g.sessions.some((s) => s.id === id))
+    if (gi === -1) return
+    const group = groups.value[gi]
+    const si = group.sessions.findIndex((s) => s.id === id)
+    const next = patch(group.sessions[si])
+    if (!next) return
+    const sessions = group.sessions.slice()
+    sessions[si] = next
+    const nextGroups = groups.value.slice()
+    nextGroups[gi] = { ...group, sessions }
+    groups.value = nextGroups
   }
 
   /**
@@ -187,22 +220,34 @@ export function createSessionStore() {
    * 的字段（值 !== undefined）直接覆盖，含显式空值（owner 声明空即空）；undefined = 快照未
    * 涉及，保留现值。
    *
+   * [W5 浅层不可变替换] 命中字段与现值全同 → no-op 早退（groups 引用不变）；任一命中字段
+   * 变化 → 该条目新对象 + 所在组新 sessions 数组 + groups 新数组，未变组/条目引用恒等——
+   * 不再原地 mutate 条目（原写法不替换 groups 引用，迫使消费方 `{ deep: true }` watch）。
+   *
    * [W1 会话架构四层分离] 只写**描述字段**：label / status（owner 权威；projectId 不在
    * SessionViewSnapshot 内，走整表快照 / updateProjectId）。
    * modelId / thinkingLevel / tokenCount 三个运行时状态字段的写入分支已删除——它们属于状态层
    * （domain/session/live-state），列表成员资格不得成为状态写入判据（设计 §1.3 根因一）。
    * 同批删除 W15「扫描占位值检查」的状态字段部分（检查对象已不在本函数范围）。
    */
-  function mergeViewSnapshot(target: SessionSummary, snapshot: SessionViewSnapshot | undefined): void {
+  function mergeViewSnapshot(id: string, snapshot: SessionViewSnapshot | undefined): void {
     if (!snapshot) return
-    if (snapshot.label !== undefined) target.label = snapshot.label
-    if (snapshot.status !== undefined) target.status = snapshot.status
+    patchSessionById(id, (target) => {
+      const label = snapshot.label !== undefined ? snapshot.label : target.label
+      const status = snapshot.status !== undefined ? snapshot.status : target.status
+      if (label === target.label && status === target.status) return null
+      return { ...target, label, status }
+    })
   }
 
-  /** 更新 session 归属 project（乐观更新，setProject RPC 后调用；广播全量覆盖幂等）。 */
+  /** 更新 session 归属 project（乐观更新，setProject RPC 后调用；广播全量覆盖幂等）。
+   *  W5：同值 no-op；变化走浅层不可变替换（语义同 mergeViewSnapshot）。 */
   function updateProjectId(id: string, projectId: string): void {
-    const target = list.value.find((s) => s.id === id)
-    if (target) target.projectId = projectId || undefined
+    const next = projectId || undefined
+    patchSessionById(id, (target) => {
+      if (next === target.projectId) return null
+      return { ...target, projectId: next }
+    })
   }
 
   /**
@@ -249,11 +294,21 @@ export function createSessionStore() {
     listLoadError.value = msg
   }
 
-  /** 追加单个新建 session（按 cwd 归组：命中已有组则入尾，否则新建组在末尾） */
+  /** 追加单个新建 session（按 cwd 归组：命中已有组则入尾，否则新建组在末尾）
+   *  [prune P-07-7] 命中已有组时也走不可变替换（换 groups 引用 + 换该组对象）：groups 是深 ref，
+   *  原 group.sessions.push 原地写不触发浅 watch——fork 分支创建（useForkActions）正是
+   *  useForkNoticeEffect 需感知的场景，原地 push 会让 fork notice 漏掉新建分支。
+   *  写法与 patchSessionById 同族：slice 本地副本修改 + 索引替换命中组对象 + 重赋 groups.value。 */
   function appendSession(s: SessionSummary): void {
-    const group = groups.value.find((g) => g.cwd === s.cwd)
-    if (group) {
-      group.sessions.push(s)
+    const idx = groups.value.findIndex((g) => g.cwd === s.cwd)
+    if (idx >= 0) {
+      const hit = groups.value[idx]
+      if (hit === undefined) return
+      const sessions = hit.sessions.slice()
+      sessions.push(s)
+      const nextGroups = groups.value.slice()
+      nextGroups[idx] = { ...hit, sessions }
+      groups.value = nextGroups
     } else {
       groups.value = [...groups.value, { cwd: s.cwd, sessions: [s] }]
     }
@@ -274,5 +329,5 @@ export function createSessionStore() {
     return list.value
   }
 
-  return { groups, list, activeId, active, listLoadError, applySnapshot, setListLoadError, appendSession, updateProjectId, removeFromList, markDead, revive, getActiveId, setActiveId, getList }
+  return { groups, list, sessionById, activeId, active, listLoadError, applySnapshot, setListLoadError, appendSession, updateProjectId, removeFromList, markDead, revive, getActiveId, setActiveId, getList }
 }

@@ -470,8 +470,14 @@ export async function subscribe(
   sessionId: string,
   fromSeq?: number,
   reason?: ResyncReason,
+  opts?: { includeSnapshot?: boolean },
 ): Promise<ServerMessageMap['session.subscribe']> {
-  return command('session.subscribe', { sessionId, fromSeq, reason })
+  return command('session.subscribe', {
+    sessionId,
+    fromSeq,
+    reason,
+    ...(opts?.includeSnapshot !== undefined ? { includeSnapshot: opts.includeSnapshot } : {}),
+  })
 }
 
 /** 以文件序号水位订阅；对话事实按 ordinal 回放。 */
@@ -479,8 +485,14 @@ export async function subscribeByOrdinal(
   sessionId: string,
   fromOrdinal?: number,
   reason?: ResyncReason,
+  opts?: { includeSnapshot?: boolean },
 ): Promise<ServerMessageMap['session.subscribe']> {
-  return command('session.subscribe', { sessionId, fromOrdinal, reason })
+  return command('session.subscribe', {
+    sessionId,
+    fromOrdinal,
+    reason,
+    ...(opts?.includeSnapshot !== undefined ? { includeSnapshot: opts.includeSnapshot } : {}),
+  })
 }
 
 /**
