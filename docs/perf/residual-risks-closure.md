@@ -28,7 +28,7 @@
 
 ### 1.2 修复（commit 52b49aa16）
 
-`useVirtuaFollow.scrollToRealBottom` 增加恒等写守卫：距底（`scrollSize + endOffset - scrollOffset - viewportSize`）≤ 1px 时跳过 `scrollToIndex`。判据全部读 virtua store 属性（零 DOM 几何读、零强制布局）；endOffset 计入距底（否则差一个 tail+padTop 时会误判已到底而漏跟随）。
+`useVirtuaFollow.scrollToRealBottom` 的恒等写守卫（现行）：距底 ≤ 1px 跳过回底写。主路径（scrollEl 注入）判据 = DOM gap `scrollHeight − scrollTop − clientHeight` ≤1px；兑底路径（scrollEl 未注入，测试宿主）判据 = virtua store 属性 `scrollSize + endOffset + S 残留补偿 − scrollOffset − viewportSize` ≤1px。真实底部判据需要 DOM 真值——virtua 测量缓存有 S 记账残留 / itemSize 估算偏差 / CV 占位冻结三类失真；endOffset 计入距底（否则差一个 tail+padTop 时会误判已到底而漏跟随）。
 
 - 单测 41 条全绿，含 2 条新用例（已底→跳过；距底 2px→照常写）；**变异验证**：摘掉守卫新用例必红。
 - 正确性红线实测（`scripts/perf-probes/scroll-count.mjs`，流结束 gap ≤4px 断言，违规 exit 5）：ON/OFF 两臂 mid-stream(30s) 均贴底（top=284.5/max=285）、结束 gap 0 / −0.5。

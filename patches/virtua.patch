@@ -1,0 +1,30 @@
+diff --git a/lib/vue/index.cjs b/lib/vue/index.cjs
+index 68ce5648f7d14d4887fbe95676bb720f48e22625..d040b96cfacb9f6691ca3710ad869dbc20788728 100644
+--- a/lib/vue/index.cjs
++++ b/lib/vue/index.cjs
+@@ -391,7 +391,9 @@ t), m = e => n(e.t(), e.o()), _ = (e, t, o, r) => {
+     return {
+         J(n) {
+             t || (o = n.ownerDocument.defaultView, t = new o.ResizeObserver(t => {
+-                r = t, e(t), r = null;
++                r = t, e(t), o.requestAnimationFrame(() => {
++                r = null;
++            });
+             })), r && !r.some(e => e.target.contains(n)) ? o.requestAnimationFrame(() => {
+                 n.isConnected && t.observe(n);
+             }) : t.observe(n);
+diff --git a/lib/vue/index.js b/lib/vue/index.js
+index 38287398924914e9df8d2ae0e6768aea37a9aad2..a8eecf5162c4642d39ebf7e870da4bc67f8c7d56 100644
+--- a/lib/vue/index.js
++++ b/lib/vue/index.js
+@@ -387,7 +387,9 @@ a), b = e => p(e.t(), e.o()), v = (e, t, o, r) => {
+     return {
+         J(n) {
+             t || (o = n.ownerDocument.defaultView, t = new o.ResizeObserver(t => {
+-                r = t, e(t), r = null;
++                r = t, e(t), o.requestAnimationFrame(() => {
++                r = null;
++            });
+             })), r && !r.some(e => e.target.contains(n)) ? o.requestAnimationFrame(() => {
+                 n.isConnected && t.observe(n);
+             }) : t.observe(n);
