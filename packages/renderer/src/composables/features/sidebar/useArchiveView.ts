@@ -168,19 +168,20 @@ async function purgeArchiveEntry(archive: ArchiveSummary): Promise<void> {
 }
 
 /**
- * 批量彻底删除（归档列表筛选行的「N 项」钮，两段确认后）：对传入条目**串行**循环
- * session.purgeArchive（幂等 + runtime 侧 per-session 串行已内建，前端循环即承载批量
- * 语义，不新增批量 RPC）。逐条独立 catch 经 archiveErrorKey('purge', e) 单点分流（与
- * 单条 purgeArchiveEntry 同源，archive-error-text.ts 映射只读复用）——archive_not_found
- * 幂等语义下目标已达成（归档已不存在，重试恒失败），计成功口径不入 failed（不触发
- * 「可重试」误导指引；批量在途行级钮未禁用的并发删除 toast 噪声同此收敛）；其余失败
- * 不中断整批（失败显式上报），结束统一 refreshArchives 一次（循环内不逐条刷新，避免
- * N 次拉取）+ toast 按结果分流：全成功 info；含 keep-all 保守分支 warning 出声
- * （keptSubagentsDir 携带，与单条 purgeArchiveEntry 同语义）；含失败 warning 汇总
- * 成功/失败数并附首个失败原因文案。在途防重入：store.batchPurging 期间新触发直接
- * 忽略。主区 selected 落在成功删除集合时与单条删除同编排：清空选中 + 导航回 chat；
- * 落在失败条目时保留选中与摘要视图（与单条 purgeArchiveEntry 失败分支同编排——失败
- * 显式上报后用户经摘要视图与列表行重试，不清选中不踢回 chat）。
+ * 批量彻底删除（归档列表筛选行的「N 项」钮，两段确认后）：单次 session.purgeArchiveBatch
+ * 承载整批（runtime 侧单次扫描定位全部簿记 + 有限并发逐条执行 + 尾帧单次批量广播调用合并——
+ * 替代旧「前端串行循环逐条 session.purgeArchive」：那形态每条前后各一次无缓存归档根全扫，
+ * 批量 N 条 = O(N·M) 次同步文件读 + N 次往返）。结果 toast 分流与 selected 联动语义与
+ * 串行版一致：archive_not_found 幂等达成按成功口径吸收（reply 'purged' 已含该语义，
+ * 不触发「可重试」误导指引）；逐条失败不中断整批（reply 'failed' 逐条承载），结束统一
+ * refreshArchives 一次 + toast 按结果分流：全成功 info；含 keep-all 保守分支 warning
+ * 出声（keptSubagentsDir 携带，与单条 purgeArchiveEntry 同语义）；含失败 warning 汇总
+ * 成功/失败数并附首个失败原因文案（archiveErrorKey 单点映射按 reply 携带 errorCode 复用）。
+ * 整批 RPC 级失败（连接中断 / archive_unsupported 等逐条吸收不了的形态）toastError 显式
+ * 上报。在途防重入：store.batchPurging 期间新触发直接忽略。主区 selected 落在成功删除
+ * 集合时与单条删除同编排：清空选中 + 导航回 chat；落在失败条目时保留选中与摘要视图
+ * （与单条 purgeArchiveEntry 失败分支同编排——失败显式上报后用户经摘要视图与列表行
+ * 重试，不清选中不踢回 chat）。
  */
 /** 批量 purge 逐条统计（结果 toast 分流与 selected 联动判定共用同一口径）。 */
 interface BatchPurgeStats {
@@ -192,42 +193,46 @@ interface BatchPurgeStats {
 }
 
 /**
- * [purgeArchivesBatch 拆分] 串行逐条 purge 与计数归集：archive_not_found 幂等达成按
- * 成功口径吸收；其余失败不中断整批，首条真实失败登记原因文案。循环内全部异常在
- * 逐条 catch 吸收，函数不抛（batchPurging 复位由调用方 finally 承担）。
+ * [purge-archive-batch] 批量 purge 结果统计归集：单次批量 RPC 的 reply.results 映射为
+ * toast 分流口径（与串行版逐条统计一致——'purged' 含 not-found 幂等达成计成功，
+ * 'purged_kept' 另计 keep-all，'failed' 登记首条失败文案）。函数不捕异常——整批 RPC
+ * 级失败向上抛，由 purgeArchivesBatch catch 出声。
  */
 async function purgeEachArchive(entries: ArchiveSummary[]): Promise<BatchPurgeStats> {
   const stats: BatchPurgeStats = { ok: 0, kept: 0, failed: 0, firstFailure: null, failedSessionIds: new Set() }
-  for (const entry of entries) {
-    try {
-      const reply = await sessionApi.purgeArchive(entry.sessionId)
-      stats.ok += 1
-      if (reply.keptSubagentsDir !== undefined) stats.kept += 1
-    } catch (e) {
-      const key = archiveErrorKey('purge', e)
-      if (key === 'archive.error.notFound') {
-        // archive_not_found（映射 archive-error-text.ts:30）：幂等达成，按成功口径吸收
-        stats.ok += 1
-      } else {
-        stats.failed += 1
-        stats.failedSessionIds.add(entry.sessionId)
-        if (stats.firstFailure === null) {
-          stats.firstFailure = t(key ?? 'archive.entry.purgeFailed', { msg: toErrorMessage(e) })
-        }
+  const reply = await sessionApi.purgeArchiveBatch(entries.map((e) => e.sessionId))
+  for (const result of reply.results) {
+    if (result.outcome === 'failed') {
+      stats.failed += 1
+      stats.failedSessionIds.add(result.sessionId)
+      if (stats.firstFailure === null) {
+        // archiveErrorKey 单点映射按 reply 携带 errorCode 复用（{code} 形态适配同一映射表，
+        // 与单条 catch 分支同源）；errorCode 缺席（理论不可达）回退操作级通用模板。
+        const key = archiveErrorKey('purge', { code: result.errorCode })
+        stats.firstFailure = t(key ?? 'archive.entry.purgeFailed', { msg: result.errorMessage ?? '' })
       }
+    } else {
+      stats.ok += 1
+      if (result.outcome === 'purged_kept') stats.kept += 1
     }
   }
   return stats
 }
 
 async function purgeArchivesBatch(entries: ArchiveSummary[]): Promise<void> {
-  const { info: toastInfo, warning: toastWarning } = useToast()
+  const { error: toastError, info: toastInfo, warning: toastWarning } = useToast()
   const store = useArchiveStore()
   if (store.batchPurging || entries.length === 0) return
   store.batchPurging = true
   let stats: BatchPurgeStats
   try {
     stats = await purgeEachArchive(entries)
+  } catch (e) {
+    // 整批 RPC 级失败（连接中断 / archive_unsupported 等）：显式上报 + 列表不刷新
+    //（磁盘无变化）；batchPurging 复位由 finally 承担。逐条失败不走本分支（service
+    // 逐条吸收进 reply.results）。
+    toastError(t('archive.entry.purgeFailed', { msg: toErrorMessage(e) }))
+    return
   } finally {
     store.batchPurging = false
   }

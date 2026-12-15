@@ -171,6 +171,8 @@ export type {
   SessionArchiveRequest, SessionArchiveReply,
   SessionUnarchiveRequest, SessionUnarchiveReply,
   SessionPurgeArchiveRequest, SessionPurgeArchiveReply,
+  SessionPurgeArchiveBatchRequest, SessionPurgeArchiveBatchReply,
+  SessionPurgeBatchEntryResult,
   ConfigArchivesReply,
 } from './archive'
 export {

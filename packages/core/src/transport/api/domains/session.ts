@@ -8,7 +8,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, ResyncReason } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -228,6 +228,16 @@ export async function unarchive(sessionId: string): Promise<SessionSummary> {
  */
 export function purgeArchive(sessionId: string): Promise<{ sessionId: string; keptSubagentsDir?: string }> {
   return command('session.purgeArchive', { sessionId })
+}
+
+/**
+ * 批量彻底删除归档 session（runtime 侧单次扫描定位 + 有限并发 + 广播合并，替代前端
+ * 逐条串行循环）。reply.results 与入参等长等序（重复 id 经 transport 入口去重）：'purged' 含 archive_not_found 幂等达成；
+ * 'failed' 逐条承载 errorCode/errorMessage 不中断整批；archiveCount = 整批收尾后的单次
+ * 扫描计数（角标一次收敛）。
+ */
+export function purgeArchiveBatch(sessionIds: string[]): Promise<SessionPurgeArchiveBatchReply> {
+  return command('session.purgeArchiveBatch', { sessionIds })
 }
 
 /** 拉取归档列表（config.archives；拉为主——打开归档视图时调用，列表 = 归档目录扫描派生） */

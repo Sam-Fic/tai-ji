@@ -229,6 +229,26 @@ describe("mock-domains", () => {
       await expect(session.purgeArchive('ghost-id')).rejects.toThrow('不存在')
     })
 
+    it('归档域批量：purgeArchiveBatch 全链路（真实 + ghost 幂等吸收）+ archiveCount 尾计数', async () => {
+      const c1 = await session.create('/tmp/arc-b1', 'arc-b1')
+      const c2 = await session.create('/tmp/arc-b2', 'arc-b2')
+      await session.archive(c1.id)
+      await session.archive(c2.id)
+
+      const reply = await session.purgeArchiveBatch([c1.id, 'ghost-b1', c2.id])
+
+      // results 与入参等长等序；ghost 幂等吸收为 purged（与 runtime 口径一致，不抛错）
+      expect(reply.results).toEqual([
+        { sessionId: c1.id, outcome: 'purged' },
+        { sessionId: 'ghost-b1', outcome: 'purged' },
+        { sessionId: c2.id, outcome: 'purged' },
+      ])
+      expect(reply.archiveCount).toBe(0)
+      expect(await session.listArchives()).toEqual([])
+      // 空入参合法：no-op reply（results 空 + 当前计数）
+      await expect(session.purgeArchiveBatch([])).resolves.toEqual({ results: [], archiveCount: 0 })
+    })
+
     it('getCommands / getContext / getSubagents(s3 fixture) / getWorkflows / 空历史与 stub 动作', async () => {
       const cmds = await session.getCommands('s1')
       expect(cmds.commands.length).toBeGreaterThan(0)

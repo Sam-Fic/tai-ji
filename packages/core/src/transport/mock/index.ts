@@ -806,6 +806,26 @@ const sessionImpl = {
     return { sessionId }
   },
 
+  /**
+   * Mock 批量彻底删除：逐条复用 purgeArchive 内存语义，not-found 幂等吸收为 'purged'
+   * （与 runtime 口径一致）；mock 无 keep-all 分支，恒干净删除。archiveCount = 收尾后计数。
+   */
+  async purgeArchiveBatch(sessionIds: string[]): Promise<import('@taiji/shared').SessionPurgeArchiveBatchReply> {
+    const results: import('@taiji/shared').SessionPurgeBatchEntryResult[] = []
+    for (const sessionId of [...new Set(sessionIds)]) {
+      await sleep(TIMING.ack)
+      const idx = mockArchives.findIndex((a) => a.sessionId === sessionId)
+      if (idx !== -1) {
+        mockArchives.splice(idx, 1)
+        mockArchivedSessions.delete(sessionId)
+      }
+      // idx === -1：archive_not_found 幂等达成，计 'purged'（与 runtime 批量口径一致）。
+      results.push({ sessionId, outcome: 'purged' })
+    }
+    pushSessionList()
+    return { results, archiveCount: mockArchives.length }
+  },
+
   /** Mock 归档列表：内存数组快照（调用方突变不污染源）。 */
   async listArchives(): Promise<ArchiveSummary[]> {
     await sleep(TIMING.ack)
