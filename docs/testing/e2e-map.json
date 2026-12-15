@@ -8289,6 +8289,45 @@
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 LD1–LD4 四段由验收探针（运行目录 run/probes/ld-listdir-contract.mjs）承接，仓内仓外双层"
+    },
+    {
+      "id": "E2E-FILE-12",
+      "summary": "artifact 产物端点契约测试（remote-host-parity F8/F9/F10，EP1–EP5 仓内承接）：票据生命周期单测（签发/短TTL注入过期/轮换/连接撤销/重启失效）、归属校验纯逻辑（穿越/编码注入/绝对路径/containment）、端点状态码矩阵（mock fs 进程内驱动：200响应头CSP/403/404/405/413/500/日志剥票据）+ 集成门控 symlink 真实 tmpdir（树外逃逸/树内自引用/dataDir symlink 链）",
+      "scope": [
+        "packages/runtime/src/services/artifact-service.ts",
+        "packages/runtime/src/infra/artifact-http.ts",
+        "packages/runtime/src/transport/artifact-message-handler.ts",
+        "packages/runtime/src/transport/connection-manager.ts",
+        "packages/runtime/test/artifact-ticket.test.ts",
+        "packages/runtime/test/artifact-ownership.test.ts",
+        "packages/runtime/test/artifact-http.test.ts",
+        "packages/runtime/test/artifact-ownership-fs.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ticket.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ownership.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-http.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/artifact-ownership-fs.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
     }
   ]
 }

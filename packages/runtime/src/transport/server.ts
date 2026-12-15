@@ -38,7 +38,9 @@ import type { MessageManageService } from '../services/session/message-manage-se
 import type { ClaimLedger } from '../services/session/notify-claims.js'
 import { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import type { PendingUIRequest, PendingUIRequestResolved } from '../services/extension-timeout-manager.js'
-import { ConnectionManager, type ConnectionManagerOptions } from './connection-manager.js'
+import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHandler } from './connection-manager.js'
+import { ArtifactMessageHandler } from './artifact-message-handler.js'
+import type { ArtifactService } from '../services/artifact-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
@@ -114,6 +116,13 @@ export interface RuntimeServerOptionalServices {
   aggregationQuotaRefresher?: AggregationQuotaRefresher
   /** 语音合成朗读编排服务（ai-voice-tts 设计 §7.4）：tts.getConfig/configure/speak/getCapabilities 路由依赖。可选：未注入时该批 case 落 unknown_type。 */
   tts?: TtsService
+  /**
+   * 产物归属服务（remote-host-parity E2/E4）：ArtifactService 单实例——三消费面共用：
+   * ① ArtifactMessageHandler（artifact.ticket RPC 签发）；② server onDisconnect 的
+   * 连接撤销；③ 组合根 createArtifactHttpHandler 的端点鉴权/归属校验。可选（存量测试
+   * 装配缺省 = artifact.ticket 落 unknown_type、端点不注入）。
+   */
+  artifact?: ArtifactService
   handoff?: HandoffService
   preset?: PresetService
   auth?: IAuthService
@@ -240,6 +249,12 @@ export class RuntimeServer implements IMessageBroker {
   private sessionManagerHandler!: SessionManagerHandler
   /** problem-solve-canvas U3：canvas transport handler（CanvasService 由 canvas-assembly 构造并被 handler 持有）。 */
   private canvasHandler!: CanvasMessageHandler
+  /** 产物归属服务（remote-host-parity E2）：optional.artifact 注入（见 RuntimeServerOptionalServices.artifact）。 */
+  private artifactService?: ArtifactService
+  /** 产物端点票据的 ws→连接标识映射（WeakMap：随连接对象消亡，无需显式删）。 */
+  private readonly artifactConnectionIds = new WeakMap<WsType, string>()
+  /** 产物端点连接标识序号（artifactConnectionIdOf 的分配器）。 */
+  private artifactConnectionSeq = 0
 
   /**
    * D1: 中央分发表。此前是 55 行 switch，每个 case 纯转发、零逻辑。
@@ -267,7 +282,13 @@ export class RuntimeServer implements IMessageBroker {
       onConnect: (ws) => this.broker.sendInitialState(ws),
       onMessage: (msg, ws) => this.handleMessage(msg, ws),
       sendError: (ws, code, message, id, details) => this.broker.sendError(ws, code, message, id, details),
-      onDisconnect: (ws) => this.messageBus?.unsubscribeAll(ws as unknown as import('../services/message-bus/types.js').BusClient),
+      onDisconnect: (ws) => {
+        // 产物票据撤销（remote-host-parity E4）：WS 断开即撤销该连接签发的全部票据——
+        // ConnectionManager 的 handleClose（authed 分支）→ 本回调，是连接生命周期的
+        // 单点收口；票据签发必在 authed 之后，撤销覆盖完整。
+        if (this.artifactService) this.artifactService.revokeConnection(this.artifactConnectionIdOf(ws))
+        this.messageBus?.unsubscribeAll(ws as unknown as import('../services/message-bus/types.js').BusClient)
+      },
     }, authToken, cmOptions)
   }
 
@@ -296,7 +317,7 @@ export class RuntimeServer implements IMessageBroker {
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive } = optional
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, artifact } = optional
     this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
     this.gitService = git
     this.fileService = file
@@ -330,6 +351,7 @@ export class RuntimeServer implements IMessageBroker {
     this.modelService = model
     this.skillRegistry = skillRegistry
     this.importService = importService
+    this.artifactService = artifact
     if (extension) this.extensionService = extension
     if (plugin) this.pluginService = plugin
     //（wave:perf-w09 接口收敛）plugin.setMessageBus 的 wire 已归位组合根（index.ts，
@@ -464,12 +486,39 @@ export class RuntimeServer implements IMessageBroker {
       pluginService: this.pluginService,
       gitService: this.gitService,
       fileService: this.fileService,
+      // 产物域（remote-host-parity E5）：ArtifactService 实例与 ws 连接标识分配器透传
+      // assembleFeatureHandlers（ArtifactMessageHandler 装配依赖）。
+      artifactService: this.artifactService,
+      artifactConnectionId: (ws) => this.artifactConnectionIdOf(ws),
       messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
       broadcastProviderList: () => this.broker.broadcastProviderList(),
     })
+  }
+
+  /**
+   * ws → 稳定连接标识（remote-host-parity E4）：ArtifactMessageHandler 签发时绑定 +
+   * onDisconnect 撤销时索引，两侧同 key。WeakMap get-or-create：首次见该 ws 分配序号 id。
+   */
+  private artifactConnectionIdOf(ws: WsType): string {
+    let id = this.artifactConnectionIds.get(ws)
+    if (id === undefined) {
+      this.artifactConnectionSeq += 1
+      id = `artifact-conn-${this.artifactConnectionSeq}`
+      this.artifactConnectionIds.set(ws, id)
+    }
+    return id
+  }
+
+  /**
+   * 组合根回填产物端点 handler（remote-host-parity E3）：ArtifactService 构造后调用
+   *（sessionService 依赖在 RuntimeServer 构造期不可得，注入走 setter；server.start 前
+   * 回填完成，无请求处理窗口）。透传 ConnectionManager.setArtifactHandler。
+   */
+  setArtifactHttpHandler(handler: ArtifactHttpHandler): void {
+    this.conn.setArtifactHandler(handler)
   }
 
   /** SessionManagerHandler：agent-managed session 请求处理（select 通道 + SESSION_MANAGER_MARKER）。 */

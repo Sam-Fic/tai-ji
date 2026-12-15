@@ -355,6 +355,9 @@ export type ClientMessageType =
   // 任意绝对路径/~/...，相对路径拒绝，不返回文件内容）。session 无关（跨会话）。
   | 'file.listDir'
   | 'file.tree' | 'file.tree.expand' | 'file.search' | 'file.search.cwd'
+  // artifact.ticket（remote-host-parity F9）：产物端点票据签发 RPC——经已鉴权 WS 签发，
+  // 绑定 sessionId；票据校验/撤销/轮换语义见 runtime ArtifactService。reply 同名（payload 消费型）。
+  | 'artifact.ticket'
   | 'git.diff'
   | 'file.write.create' | 'file.write.rename' | 'file.write.delete'
   | 'git.status' | 'git.stage' | 'git.unstage' | 'git.commit' | 'git.checkout' | 'git.checkoutCwd' | 'git.createBranch'
@@ -516,6 +519,8 @@ export type ClientMessageType =
 // 互锁：类型加成员而清单漏 → 下方完备性断言编译错（错误信息列缺失成员名）；
 // 清单写错名 → satisfies 编译错。两处同文件相邻，改类型时同屏维护清单。
 export const CLIENT_MESSAGE_TYPES = [
+  // ── artifact 域 ──
+  'artifact.ticket',
   // ── aggregation 域 ──
   'aggregation.deleteRoute', 'aggregation.getRouteView', 'aggregation.saveRoute',
   // ── backgroundTask 域 ──
@@ -1587,6 +1592,8 @@ export interface ClientMessageMap {
   /** file.listDir：单层目录列举（远程目录浏览器数据源）。绝对路径或 `~/...`；相对/空路径拒绝
    *  （invalid_path）；与 session 无关（跨会话，任意主机路径列举）。 */
   'file.listDir': { path: string }
+  // artifact.ticket：产物端点票据签发请求（sessionId 过 isPiSessionId + 会话存在校验）
+  'artifact.ticket': { sessionId: string }
   'file.read': { path: string; sessionId?: string }
   'file.tree': { sessionId: string }
   'file.tree.expand': { sessionId: string; path: string }
@@ -2190,6 +2197,7 @@ export type ServerMessageType =
   | 'message.customStart'
   | 'file.read:result'
   | 'file.listDir:result'
+  | 'artifact.ticket:result'
   | 'file.tree:result' | 'file.tree.expand:result' | 'file.search:result' | 'file.search.cwd:result'
   | 'git.diff:result'
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
@@ -4025,6 +4033,9 @@ export interface ServerMessageMapBase {
   // file.listDir:result：单层目录列举 reply（remote-host-parity F4）。path = 归一后绝对路径
   // （~ 已展开，浏览器导航续传用）；entries 无任何文件内容字段（只有名字/类型/大小）。
   'file.listDir:result': DirListResult
+  // artifact.ticket:result：产物端点票据签发回执（remote-host-parity F9）。ticket 为高熵
+  // base64url（≥128 bit，路径段安全字符）；expiresAt 为绝对过期时刻（epoch ms，客户端据此自判剩余窗）。
+  'artifact.ticket:result': { ticket: string; expiresAt: number }
   // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
   'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string }
@@ -4457,6 +4468,7 @@ export interface ReplyPayloadMap {
   'extension.installGit': ServerMessageMap['extension.discovered']
   'extension.recommended': ServerMessageMap['extension.recommended']
   'file.listDir': ServerMessageMap['file.listDir:result']
+  'artifact.ticket': ServerMessageMap['artifact.ticket:result']
   'file.read': ServerMessageMap['file.read:result']
   'file.search': ServerMessageMap['file.search:result']
   'file.search.cwd': ServerMessageMap['file.search.cwd:result']

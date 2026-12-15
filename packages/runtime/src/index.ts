@@ -5,6 +5,11 @@ import { hostname, platform, release } from 'node:os'
 // remote-access 装配决策 helper（U0.1 三字段 / A22 连接串兜底输出；决策逻辑本体在
 // infra/remote-access-wiring.ts 可测模块——组合根只调用于装配点）。
 import { buildRemoteAccessListenOptions, printRemoteConnectionHints } from './infra/remote-access-wiring.js'
+// 产物端点（remote-host-parity E2/E3）：ArtifactService（票据 store + 会话树归属校验）
+// 与 HTTP handler 工厂——组合根构造 + setArtifactHttpHandler 回填（sessionService 依赖
+// 在 server 构造期不可得，注入走 setter；server.start 前完成，无请求处理窗口）。
+import { createArtifactHttpHandler } from './infra/artifact-http.js'
+import { ArtifactService } from './services/artifact-service.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 import { SessionService } from './services/session/session-service.js'
 // chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
@@ -1390,6 +1395,15 @@ async function main(): Promise<void> {
     ],
   })
 
+  // ── 产物端点装配（remote-host-parity E2/E3/E5）──────────────────
+  // ArtifactService 单实例三消费面：artifact.ticket RPC（setServices optional.artifact）、
+  // WS 断开撤销（server onDisconnect 回调内）、HTTP 端点鉴权/归属校验（下方 handler 注入）。
+  // sessionExists 直接透传 ISessionService 的在场判定（lifecycle 在册 ∨ 磁盘扫描可发现）。
+  const artifactService = new ArtifactService({
+    sessionExists: (sessionId) => sessionService.sessionExists?.(sessionId) ?? false,
+  })
+  server.setArtifactHttpHandler(createArtifactHttpHandler(artifactService))
+
   modelService.setServices(sessionService, configService, server)
 
   // U6（D2② 在线对账接线）：①session 附着触发对账（fire-and-forget，内部降级不阻断附着）；
@@ -1748,6 +1762,9 @@ async function main(): Promise<void> {
     plugin: pluginService,
     git: gitService,
     file: fileService,
+    // 产物域（remote-host-parity E5）：artifact.ticket RPC 路由（ArtifactMessageHandler
+    // 装配）+ server onDisconnect 撤销回调共享同一实例（上方构造）。
+    artifact: artifactService,
     workspace: workspaceService,
     appInfo,
     skillRegistry,

@@ -9,6 +9,7 @@ import type { ClientMessage, ClientMessageType, ServerMessage } from '@taiji/sha
 import type { ISessionService, IExtensionService, IPluginService } from '../interfaces.js'
 import type { GitService } from '../services/git-service.js'
 import type { FileService } from '../services/file-service.js'
+import type { ArtifactService } from '../services/artifact-service.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import { UsageStatsService } from '../services/usage/usage-stats-service.js'
@@ -21,6 +22,7 @@ import { PluginMessageHandler } from './plugin-message-handler.js'
 import { SubagentMessageHandler } from './subagent-message-handler.js'
 import { GitMessageHandler } from './git-message-handler.js'
 import { FileMessageHandler } from './file-message-handler.js'
+import { ArtifactMessageHandler } from './artifact-message-handler.js'
 import { WorkspaceMessageHandler } from './workspace-message-handler.js'
 import { ProjectMessageHandler } from './project-message-handler.js'
 import { WorktreeMessageHandler } from './worktree-message-handler.js'
@@ -50,6 +52,7 @@ export type RoutableHandlers = {
   usageMessageHandler: UsageMessageHandler
   presetMessageHandler?: PresetMessageHandler
   btwMessageHandler?: BtwMessageHandler
+  artifactMessageHandler?: ArtifactMessageHandler
 }
 
 export type AssembleRoutableHandlersDeps = {
@@ -60,6 +63,10 @@ export type AssembleRoutableHandlersDeps = {
   pluginService?: IPluginService
   gitService?: GitService
   fileService?: FileService
+  /** 产物归属服务（remote-host-parity E2/E5）：ArtifactMessageHandler 装配依赖；缺席 = artifact.ticket 落 unknown_type。 */
+  artifactService?: ArtifactService
+  /** ws → 稳定连接标识（server.ts 单点分配；票据绑定/轮换/撤销的索引键）。 */
+  artifactConnectionId?: (ws: WsType) => string
   messageBus?: IMessageBus
   extensionTimeoutMgr: ExtensionTimeoutManager
   nextPushId: () => string
@@ -149,6 +156,16 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
         resolveMain: btw.resolveMain,
       })
       : undefined,
+    // 产物票据签发（remote-host-parity E5）：ArtifactService 与 ws 连接标识分配器都就绪
+    // 才装配（组合根把两者经 deps 传入；存量测试装配缺省 = unknown_type）。
+    artifactMessageHandler:
+      deps.artifactService && deps.artifactConnectionId
+        ? new ArtifactMessageHandler({
+          ...messaging,
+          artifactService: deps.artifactService,
+          connectionIdOf: deps.artifactConnectionId,
+        })
+        : undefined,
   }
 }
 
@@ -217,6 +234,7 @@ export function buildServerRoutes(params: {
     ...entriesFrom(routable.usageMessageHandler, (h, msg, ws) => h.handleUsageMessage(msg, ws)),
     ...entriesFrom(routable.presetMessageHandler, (h, msg, ws) => h.handlePresetMessage(msg, ws)),
     ...entriesFrom(routable.btwMessageHandler, (h, msg, ws) => h.handleBtwMessage(msg, ws)),
+    ...entriesFrom(routable.artifactMessageHandler, (h, msg, ws) => h.handleArtifactMessage(msg, ws)),
   ]
 
   const seen = new Set<ClientMessageType>()

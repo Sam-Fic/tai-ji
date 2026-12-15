@@ -189,6 +189,23 @@ export const IMAGE_RAW_SAFE_MAX_BYTES: number = (MAX_WS_PAYLOAD_BYTES * 3) / 4
 export const IMAGE_RAW_SAFE_MAX_MB: number = IMAGE_RAW_SAFE_MAX_BYTES / 1024 / 1024
 
 /**
+ * 产物端点票据有效期（remote-host-parity F9）：WS 签发的 `artifact.ticket` 的懒过期
+ * TTL——读时判定（`Date.now() > expiresAt` 即拒），无定时器无轮询（ADR-0097/0190：
+ * 票据是凭据 TTL，不是任务级墙钟判死；撤销通道 = WS 断开 revokeConnection / 重签轮换 /
+ * 进程重启全失效）。30 分钟覆盖单次预览会话，缩短会增加 iframe 重取频率，不改变安全面。
+ */
+// eslint-disable-next-line no-magic-numbers -- 30 × 60s = 30 分钟（凭据 TTL，非可调参数）
+export const ARTIFACT_TICKET_TTL_MS: number = 30 * 60 * 1000
+
+/**
+ * 产物端点单响应字节上限（remote-host-parity F8）：stat 预判超限即 413 显式拒绝，
+ * 不截断。同源取 MAX_WS_PAYLOAD_BYTES（16 MiB）——产物读取面（HTTP GET 单文件）与
+ * WS 载荷面（base64 回传）共享同一传输大小标尺，两端上限漂移会让「HTTP 能读、WS 拉不动」
+ * 的产物出现双标行为。
+ */
+export const ARTIFACT_MAX_RESPONSE_BYTES: number = MAX_WS_PAYLOAD_BYTES
+
+/**
  * ADR-0021 §2/§3 预设可选 skill/agent/extension 目录候选（UI 「可选目录」的固定来源）。
  *
  * SSOT：services/skill-dir-config.ts（buildDirConfigs 读取端）与 infra/pi/discovery-store.ts
