@@ -28,6 +28,7 @@
  * 拉取快照职责（sendInitialState + reply）。
  */
 import type { ServerMessage, SessionSummary } from '@taiji/shared'
+import { sessionSummaryEquals } from '@taiji/shared'
 import type { IManagedSessionView } from './types.js'
 
 /** 帧类型（wire SSOT = shared protocol.ts；此处只做判别字面量的本地窄化）。 */
@@ -94,17 +95,6 @@ export interface SessionSummaryPublisher { // oe-exempt:20261215:framework:计�
 /** 上次发布版缓存（per-session；进程内存态）。 */
 type LastPublishedMap = Map<string, SessionSummary>
 
-/** 逐字段浅比较（undefined 与缺省键等价——序列化后同形）。 */
-function summaryEquals(a: SessionSummary, b: SessionSummary): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
-  const left = a as unknown as Record<string, unknown>
-  const right = b as unknown as Record<string, unknown>
-  for (const key of keys) {
-    if (left[key] !== right[key]) return false
-  }
-  return true
-}
-
 /** 上次发布版缓存实例（模块级单例持有在 createSessionSummaryPublisher 闭包内）。 */
 export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps): SessionSummaryPublisher {
   const lastPublished: LastPublishedMap = new Map()
@@ -135,7 +125,7 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
       const summary = buildSummary(sessionId)
       if (summary === undefined) return // 两路径均不可得（延迟落盘窗口 / 磁盘竞态）：静默跳过，重连拉取收敛
       const previous = lastPublished.get(sessionId)
-      if (previous !== undefined && summaryEquals(previous, summary)) {
+      if (previous !== undefined && sessionSummaryEquals(previous, summary)) {
         // 无变化不发（防风暴根）。归档边沿的 archiveCount 伴随元数据不参与 diff 判定——
         // meta 携带与内容变化正交，diff 空时元数据也不重复发（unarchive 必有内容变化）。
         return
@@ -179,7 +169,7 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
       for (const summary of summaries) {
         const sid = summary.id
         const previous = lastPublished.get(sid)
-        if (previous !== undefined && summaryEquals(previous, summary)) continue
+        if (previous !== undefined && sessionSummaryEquals(previous, summary)) continue
         publishUpsert(sid, summary)
       }
     } catch (e) {

@@ -17,6 +17,7 @@
  */
 import { computed, ref } from 'vue'
 import type { SessionGroup, SessionSummary, SessionTurnPhase, SessionViewSnapshot } from '@taiji/shared'
+import { sessionSummaryEquals } from '@taiji/shared'
 import { deriveStatus } from '@taiji/core/domain/chat'
 import type { DerivedStatus, DeriveStatusChat } from '@taiji/core/domain/chat'
 
@@ -85,22 +86,6 @@ export function deriveSessionStatus(
     inputs.hasBlockingOverlay ?? false,
     inputs.occupancyTurn,
   )
-}
-
-/**
- * SessionSummary 逐字段浅比较（undefined 与缺省键等价——序列化后同形；字段集封闭，
- * SessionSummary 无嵌套对象，浅比较即全等）。
- * 与 runtime publisher 的 summaryEquals 同式（投影层/消费层各自持实现——runtime 侧
- * 本阶段冻结不反改；若未来合并，两处都改引 shared 单一实现）。
- */
-function sessionSummaryEquals(a: SessionSummary, b: SessionSummary): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
-  const left = a as unknown as Record<string, unknown>
-  const right = b as unknown as Record<string, unknown>
-  for (const key of keys) {
-    if (left[key] !== right[key]) return false
-  }
-  return true
 }
 
 /**

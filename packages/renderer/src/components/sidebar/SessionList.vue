@@ -525,7 +525,7 @@ function onSetProject(payload: { sessionId: string; projectId: string }): void {
 /** 恢复高亮落点展开（session-archive §5.1 恢复高亮的可见性前提，与拖拽/菜单/删除归回
  *  同族的「落进收起区的内容必须立即可见」保证）：restoredSessionId 置位后按分组切分
  *  结果定位恢复会话的归属组——命名组 → expandGroup，默认区或查不到 → expandDefaultZone。
- *  列表数据与置位同为依赖：恢复的会话行经 broadcastSessionList 广播异步回流，置位早于
+ *  列表数据与置位同为依赖：恢复的会话行经列表刷新帧（增量 upsert / 拉取快照）异步回流，置位早于
  *  回流时由数据到达后的再次触发补上展开（展开原语幂等，重复触发无副作用）。 */
 watch(
   [() => props.restoredSessionId, () => props.groups],

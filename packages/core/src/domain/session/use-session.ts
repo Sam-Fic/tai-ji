@@ -321,8 +321,9 @@ export function createUseSession(deps: UseSessionDeps) {
 
   /**
    * session.list server-push 订阅（#7 方案 A）。
-   * runtime 在 create/delete/rename 后 broadcastSessionList 推全量分组，
-   * 这里 applySnapshot（整表形态）更新列表——只换列表，不重载历史。
+   * runtime 在边沿刷新列表：生产 = SessionSummaryPublisher 增量帧（session.summary upsert /
+   * session.removed 摘除，E 程序 G3）+ config.sessions 拉取快照帧（sendInitialState 连接首推 /
+   * reply）。这里 applySnapshot（整表形态）更新列表——只换列表，不重载历史。
    * refCount + onScopeDispose：多实例只注册一次，随组件卸载自动收尾。
    */
   bindSessionListBroadcast(
@@ -686,8 +687,8 @@ export function createUseSession(deps: UseSessionDeps) {
    * RPC 成功后：wasActive 快照 → cleanupSessionState（panel 解绑 + 全部 per-session
    * 分区释放 + triggerSessionCleanups——与 deleteSession 共用同一清理链，归档 session
    * 对前端即退场）→ wasActive 时回退 list[0] / 空态（归档的恰是当前查看的 session 时
-   * 切回相邻 session）。列表数据刷新由 runtime broadcastSessionList 帧回流（远端窗口
-   * 同款，P7——本编排不做额外远端通知）。
+   * 切回相邻 session）。列表数据刷新由 runtime 列表帧回流（增量 session.summary/session.removed
+   * + 拉取快照——远端窗口同款，P7——本编排不做额外远端通知）。
    *
    * 与 deleteSession 的差异仅在 RPC 与语义（归档非销毁，恢复后完整回场）；清理编排
    * 完全同族——归档 session 的全部前端 per-session 状态（chat 分区/流订阅/LRU/文件树）

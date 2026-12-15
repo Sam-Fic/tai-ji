@@ -146,12 +146,12 @@ export type {
 } from './session'
 // 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
 // hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
-// isWorkflowRecordRunning —— runtime
+// isWorkflowRecordRunning / sessionSummaryEquals —— runtime
 // publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
 // scripts/check-session-predicate-single-source.mjs。
 export {
   deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
-  isSubagentRecordRunning, isWorkflowRecordRunning,
+  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
 } from './session-list-predicates'
 export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，

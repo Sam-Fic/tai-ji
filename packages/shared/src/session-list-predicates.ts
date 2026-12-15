@@ -90,3 +90,22 @@ export function isSessionListRunning(
 export function hasPendingUiAsk(s: Pick<SessionSummary, 'pendingUiRequests'>): boolean {
   return (s.pendingUiRequests ?? 0) > 0
 }
+
+/**
+ * SessionSummary 逐字段浅比较（摘要通道投影 diff 单源）：undefined 与缺省键等价——
+ * 序列化后同形；字段集封闭、SessionSummary 无嵌套对象，浅比较即全等。
+ *
+ * 消费方 = runtime SessionSummaryPublisher（发布去重 diff）与 core session store
+ * （upsert 引用不等时的值等判定）。原 runtime summaryEquals 与 core
+ * sessionSummaryEquals 双副本收编于此（2026-12 fix-mobile-ask-user 分支 dev-merge
+ * suggestion：趁 2 处收编消掉第三副本温床，两侧同式测试保留作行为锁）。
+ */
+export function sessionSummaryEquals(a: SessionSummary, b: SessionSummary): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  const left = a as unknown as Record<string, unknown>
+  const right = b as unknown as Record<string, unknown>
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false
+  }
+  return true
+}
