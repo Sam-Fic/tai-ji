@@ -3194,8 +3194,9 @@ afterEach(() => {
 
     // 旧帧无引擎事实字段（迁移期回落帧形态）→ lastRound 不伪造事实（无停因/失败
     // 分类等键），只恢复帧上承载的落定回合数（F1-46：turns 是落定帧事实，水合与写侧
-    // roundFactsOf 同判据透传）；lastError 不伪造（无失败事实）；统计维度水合不受影响。
-    expect(rec.lastRound).toEqual({ turns: 3 });
+    // roundFactsOf 同判据透传）；settledAt = 落定时点（随落定快照，帧 ts 同值单源）；
+    // lastError 不伪造（无失败事实）；统计维度水合不受影响。
+    expect(rec.lastRound).toEqual({ turns: 3, settledAt: expect.any(Number) });
     expect(rec.lastError).toBeUndefined();
     expect(rec.turnCount).toBe(3);
     expect(rec.roundIndex).toBe(1);
