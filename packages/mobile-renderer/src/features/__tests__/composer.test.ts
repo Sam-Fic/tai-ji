@@ -1383,11 +1383,10 @@ import { applySubagentRecords } from '../../shell/subagent-records'
 // InputOverlay 半屏输入浮层补测 —— 候选链（四源投影 + pick 收口）、快捷符注入、
 // Esc 收起（组件面板 + document 两层）、把手收起、合成附件入口、drawer 注入消费。
 //
-// 披露（缺陷移出单测层）：「@ 通道子代理候选的点击 pick」不做用例——产品缺陷
-// （pickCandidate 的 commit 在 chip onChanged 回声后执行，subagent 段序列化为空串 →
-// 触发符消失 → closed→committed 表外转移 throw，纯逻辑序列化问题非环境敏感），
-// 登记与修复方向见 docs/todo/input-overlay-subagent-pick-illegal-transition.md；
-// 修复后可恢复该用例（Enter 键盘 pick 已覆盖 commit 收口语义）。
+// 披露（缺陷修复后回填）：「@ 通道子代理候选的点击 pick」用例已恢复（原产品缺陷
+// closed→committed 表外转移 throw 的根因链与修复定案见
+// docs/todo/input-overlay-subagent-pick-illegal-transition.md；单 commit 点后回声恒落
+// committed 态不转移，throw 路径不可达）。
 //
 // 分工边界：发送幂等/草稿/锚定/中断全链由本文件前部 composer 段（同 mount 宿主）覆盖，
 // 本段只补其未触达的候选与壳层交互路径。mock 策略与 composer 段共享同一 mock：
@@ -1798,7 +1797,7 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
     wrapper.unmount()
   })
 
-  it('@ 快捷符：运行中子代理候选点选 → subagent chip', async () => {
+  it('@ 快捷符：全量 records 子代理候选点选 → subagent chip', async () => {
     subagentRecordsValue.value = [{ subagentId: 'sa-9', slug: 'fix-bug', status: 'running' }]
     const wrapper = mountComposer()
     await flushPromises()
@@ -1812,6 +1811,23 @@ describe('InputOverlay 候选面板交互（G5 §9.2.5：快捷符 / 键盘 / �
     await flushPromises()
 
     expect(draftOf(SID)).toEqual([{ type: 'subagent', subagentId: 'sa-9', slug: 'fix-bug' }])
+    wrapper.unmount()
+  })
+
+  it('@ 通道子代理候选点击 pick：面板收起 + subagent chip 入编辑器 DOM（docs/todo 表外转移缺陷的恢复验证锚）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    await typeText(wrapper, '@')
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="mobile-candidate-subagent-reviewer-1"]').trigger('click')
+    await nextTick()
+
+    // 面板收起（committed 收口，用户可见）——subagent 段序列化为空串，回声不重开面板
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
+    // chip 在编辑器 DOM（subagent 段 prompt 序列化为空串，文本断言不可见——dataset 是可靠观测点）
+    const chip = wrapper.get('[role="textbox"]').element.querySelector('[data-chip-type="subagent"]')
+    expect(chip?.getAttribute('data-chip-subagent-id')).toBe('sub-1')
     wrapper.unmount()
   })
 

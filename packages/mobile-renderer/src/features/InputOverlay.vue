@@ -260,10 +260,13 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true
  * 候选选中（点击与 Enter 同一选中路径）：既有 chip 通路插入 badge（命令 insertSlashChip /
  * 技能 insertSkillChip——getSegments 序列化 taiji-skill 标记、回显、随光标移动删除全由
  * dom-core chip 机制承载）。触发 query 的清除 = 先删触发 token 再插 chip；
- * 状态先收口（commit）再动 DOM——剥符的 setText 会触发 reportInput，open 态会被
- * 判 closed，随后的 commit 就成表外转移（closed→committed fail-fast throw）；committed 态
- * reportInput 不再转移（closed 分支只对 open），chip 插入照常。
+ * 状态恰一次收口（commit）在动 DOM 之前；DOM 写回声不进候选状态机（pickingGuard，
+ * docs/todo/input-overlay-subagent-pick-illegal-transition.md 定案）：chip 插入后的
+ * onChanged → reportInput 是程序化回声而非用户输入——剥符 setText 与插 chip 的序列化
+ * 文本仍以触发符开头（如 slash chip → '/name'），若照常消费会 committed→open 幻象重开
+ * 面板；guard 为同步重入哨（无时间窗，ADR-0190 合规）。
  */
+let pickingGuard = false
 function pickCandidate(item: CandidateItem): void {
   const comp = input.value
   if (!comp) return
@@ -272,30 +275,34 @@ function pickCandidate(item: CandidateItem): void {
   const q = candidate.query.value ?? ''
   const needle = trig + q
   candidate.commit(item)
-  const start = text.lastIndexOf(needle)
-  if (start >= 0) {
-    const next = text.slice(0, start) + text.slice(start + needle.length)
-    comp.setText(next)
+  pickingGuard = true
+  try {
+    const start = text.lastIndexOf(needle)
+    if (start >= 0) {
+      const next = text.slice(0, start) + text.slice(start + needle.length)
+      comp.setText(next)
+    }
+    if (item.kind === 'skill') {
+      comp.insertSkillChip(item.name)
+    } else if (item.kind === 'command') {
+      comp.insertSlashChip(item.name)
+    } else if (item.kind === 'session') {
+      // 会话候选（# 触发）：session chip（session 段 {sessionId, label}——dom-core 专用
+      // chip，序列化走 session segment 精确语义）
+      comp.insertSessionChip(findSessionIdByLabel(item.name) ?? '', item.name)
+    } else if (item.pinned) {
+      // 「新建子代理…」固定尾项（桌面 CommandPopover 同语义）：subagentId 空串 + 占位 slug
+      // chip——发送链 core useChat 对空 subagentId 自动生成 slug（占位文案不可作 id），
+      // 新建动作真实可达非置灰
+      comp.insertSubagentChip('', t('mobile.candidate.newSubagentPlaceholder'))
+    } else {
+      // 子代理候选（@ 触发）：subagent chip（subagent 段 {subagentId, slug}——D1 裁决
+      // @ = 子代理指令的精确段语义）
+      comp.insertSubagentChip(item.id ?? item.name, item.name)
+    }
+  } finally {
+    pickingGuard = false
   }
-  if (item.kind === 'skill') {
-    comp.insertSkillChip(item.name)
-  } else if (item.kind === 'command') {
-    comp.insertSlashChip(item.name)
-  } else if (item.kind === 'session') {
-    // 会话候选（# 触发）：session chip（session 段 {sessionId, label}——dom-core 专用
-    // chip，序列化走 session segment 精确语义）
-    comp.insertSessionChip(findSessionIdByLabel(item.name) ?? '', item.name)
-  } else if (item.pinned) {
-    // 「新建子代理…」固定尾项（桌面 CommandPopover 同语义）：subagentId 空串 + 占位 slug
-    // chip——发送链 core useChat 对空 subagentId 自动生成 slug（占位文案不可作 id），
-    // 新建动作真实可达非置灰
-    comp.insertSubagentChip('', t('mobile.candidate.newSubagentPlaceholder'))
-  } else {
-    // 子代理候选（@ 触发）：subagent chip（subagent 段 {subagentId, slug}——D1 裁决
-    // @ = 子代理指令的精确段语义）
-    comp.insertSubagentChip(item.id ?? item.name, item.name)
-  }
-  candidate.commit(item)
 }
 
 // ── 发送编排（useComposerSend 共享；输入源 = ComposerInput 实例）────────────
@@ -322,6 +329,7 @@ const sendGroupDisabled = computed(() => !send.showStop.value && (send.askLocked
 function reportInput(text: string): void {
   onInputChange(text)
   send.reportHasInput(text.trim() !== '')
+  if (pickingGuard) return // 选中链 DOM 写回声不进候选状态机（程序化回声非用户输入）
   // 候选触发判定（caret-based，mobile-redesign §4）：光标前文本（ComposerInput
   // getTextBeforeCursor → dom-core textBeforeCursorFromEl，选区折叠 + 光标所在文本节点）。
   // 无光标形态（程序化写入 / 测试直写 DOM）回退全文——桌面 detectSlashTrigger 程序化
