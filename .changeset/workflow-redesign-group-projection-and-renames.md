@@ -1,10 +1,9 @@
 ---
-"@zhushanwen/subagent-core": minor
+"@zhushanwen/subagent-core": major
 "@zhushanwen/extension-protocol": minor
-"@zhushanwen/pi-subagent-workflow": minor
+"@zhushanwen/pi-subagent-workflow": major
 "@zhushanwen/pi-subagent-cli": minor
-"@zhushanwen/zcode-subagent-cli": minor
-"@zhushanwen/pi-subagent-engine-sdk": minor
+"@zhushanwen/zcode-subagent-cli": major
 "@zhushanwen/pi-ext-guards": minor
 "@zhushanwen/pi-scheduler": minor
 "@zhushanwen/pi-session-reader": minor

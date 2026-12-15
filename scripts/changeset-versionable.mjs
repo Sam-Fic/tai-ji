@@ -55,13 +55,18 @@ export function loadPackageRegistry(root) {
 }
 
 /**
- * 声明包名清单 → 不可版本化子集（private ∨ ignore）。包不存在于 workspace 的声明
- * 不在此判（typo 由 check-version-changes.sh WARN_DECLARED_PACKAGE_NOT_FOUND 承接，
- * 两个检查互不越界）。
+ * 声明包名清单 → 无效声明子集。三种无效形态：
+ * ① 幽灵名（声明名 ∉ registry.byName）：指向全仓不存在的包——实际包名 typo、已删包
+ *    或同名包从未存在。声明确实永不生效（version 阶段无处可写），但与 private 不同，
+ *    它通常意味着声明者想写的真实包被漏发——必须拦在 pre-commit/Gate-1a.5 而不是
+ *    等 check-version-changes.sh 的 WARN（那是 merge 阶段 4N 的提示性输出，拦不住）。
+ * ② private 包声明：永不生效——纯 private 声明被 version 静默跳过（文件永久残留），
+ *    与发布包混合声明则阻断 version（assemble-release-plan throw）。
+ * ③ ignore 清单内包声明：changesets shouldSkipPackage 同语义跳过。
  */
 export function findUnversionable(declaredNames, registry) {
   return declaredNames.filter((name) => {
     const pkg = registry.byName.get(name)
-    return (pkg && pkg.private) || registry.ignoreSet.has(name)
+    return !pkg || pkg.private || registry.ignoreSet.has(name)
   })
 }

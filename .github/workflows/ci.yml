@@ -1055,6 +1055,16 @@ jobs:
         continue-on-error: true
         run: node scripts/check-rename-freeze.mjs
 
+      # M1 subagent 组身份契约检查（与 pre-commit 同源直调；检查全量扫描 groupId 登记
+      # 表与出现域，不依赖 staged 上下文）：groupId 只允许出现在登记表
+      # （DECLARATION_SITES ∪ PLUMBING_SITES）列出的声明域及透传位，登记表即文档
+      # （scripts/check-subagent-group-contract.mjs）。本地 hook 按 staged 路径触发，
+      # CI 面是跨 worktree 的等价拦截点（D7 通则，同上行 B0 的挂载理由）。
+      - name: Subagent group identity contract guard (M1)
+        id: group-contract
+        continue-on-error: true
+        run: node scripts/check-subagent-group-contract.mjs
+
       # 流写逃逸护栏（2026-09-04 runtime 整机崩溃事故护栏，与 pre-commit 同源直调）：
       # 裸流写 / socket error 未挂载静态扫描——防新增代码在事件回调里裸写半关闭/
       # destroyed 流，逃逸为 uncaughtException → 整机 shutdown（D7 通则，CI 面同源拦截）。
@@ -1232,6 +1242,7 @@ jobs:
           if [ "${{ steps.service-boundary.outcome }}" != "success" ]; then echo "::error title=service-boundary::failed"; failed=1; fi
           if [ "${{ steps.record-write.outcome }}" != "success" ]; then echo "::error title=record-write::failed"; failed=1; fi
           if [ "${{ steps.rename-freeze.outcome }}" != "success" ]; then echo "::error title=rename-freeze::failed"; failed=1; fi
+          if [ "${{ steps.group-contract.outcome }}" != "success" ]; then echo "::error title=group-contract::failed"; failed=1; fi
           if [ "${{ steps.unsafe-stream.outcome }}" != "success" ]; then echo "::error title=unsafe-stream::failed"; failed=1; fi
           if [ "${{ steps.prompt-outposts.outcome }}" != "success" ]; then echo "::error title=prompt-outposts::failed"; failed=1; fi
           if [ "${{ steps.testid-parity.outcome }}" != "success" ]; then echo "::error title=testid-parity::failed"; failed=1; fi

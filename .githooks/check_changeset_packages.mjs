@@ -2,9 +2,13 @@
 /**
  * check_changeset_packages.mjs —— pre-commit：changeset 声明包合法性检查。
  *
- * 拦截对不可版本化包（private ∨ .changeset/config.json ignore）的 changeset 声明：
- * 纯 private 声明被 changeset version 静默跳过（文件永久残留，v0.11.9 发布前才被
- * 人工发现），混合声明阻断 version。判定唯一源 = scripts/changeset-versionable.mjs。
+ * 拦截两类无效声明：
+ * ① 幽灵名：声明的包在 workspace 不存在（实际包名 typo / 已删包）——声明确实永不生效，
+ *    且通常意味着想写的真实包被漏发（v0.13.x 发布线实战：@zhushanwen/pi-subagent-engine-sdk
+ *    指向不存在包，实际包为 @zhushanwen/subagent-engine-sdk）；
+ * ② 不可版本化包（private ∨ .changeset/config.json ignore）：纯 private 声明被
+ *    changeset version 静默跳过（文件永久残留，v0.11.9 发布前才被人工发现），
+ *    混合声明阻断 version。判定唯一源 = scripts/changeset-versionable.mjs。
  *
  * 用法（install-hooks.sh 挂载）：node .githooks/check_changeset_packages.mjs <staged .changeset/*.md 路径>...
  *       （测试/手工探针）node .githooks/check_changeset_packages.mjs --root <dir> <路径>...
@@ -59,15 +63,30 @@ function main(argv) {
   const bad = findUnversionable(declared.map((d) => d.name), registry)
   if (bad.length === 0) process.exit(0)
 
-  console.error('[ERROR] changeset 声明了不可版本化的包（private 或 config.ignore 清单内），声明永不生效：')
-  for (const name of bad) {
-    const hits = declared.filter((d) => d.name === name)
-    for (const h of hits) {
-      console.error(`  - ${h.file}: '${h.name}': ${h.bumpType}`)
+  // 幽灵名与不可版本化包分开呈报：修法不同——前者核对实际包名后更正，后者删声明
+  const ghosts = bad.filter((name) => !registry.byName.has(name))
+  const skipped = bad.filter((name) => registry.byName.has(name))
+
+  if (ghosts.length > 0) {
+    console.error('[ERROR] changeset 声明了 workspace 不存在的包（幽灵名：实际包名 typo 或已删包），声明永不生效：')
+    for (const name of ghosts) {
+      for (const h of declared.filter((d) => d.name === name)) {
+        console.error(`  - ${h.file}: '${h.name}': ${h.bumpType}`)
+      }
     }
+    console.error('[FIX] 核对实际包名（pnpm ls -r --depth -1 或对应目录 package.json 的 name）后更正 frontmatter；若该包已被删除则移除该声明行')
   }
-  console.error('[FIX] 该包为 private（不发 npm），版本语义由 Electron 发布线承载，不经 changesets：')
-  console.error('[FIX]   从 frontmatter 删除对应行，或 git restore --staged --worktree .changeset/<文件> 删除整个 changeset 文件')
+  if (skipped.length > 0) {
+    console.error('[ERROR] changeset 声明了不可版本化的包（private 或 config.ignore 清单内），声明永不生效：')
+    for (const name of skipped) {
+      const hits = declared.filter((d) => d.name === name)
+      for (const h of hits) {
+        console.error(`  - ${h.file}: '${h.name}': ${h.bumpType}`)
+      }
+    }
+    console.error('[FIX] 该包为 private（不发 npm），版本语义由 Electron 发布线承载，不经 changesets：')
+    console.error('[FIX]   从 frontmatter 删除对应行，或 git restore --staged --worktree .changeset/<文件> 删除整个 changeset 文件')
+  }
   process.exit(1)
 }
 
