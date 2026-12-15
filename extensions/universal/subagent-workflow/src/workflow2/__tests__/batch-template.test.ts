@@ -6,18 +6,13 @@
 //    throw 且错误信息含 tried 列表（候选构造含 stagedSiblingPath 的 import.meta.url
 //    推导，两用例都会实际执行该分支）。
 //
-// [已知生产缺陷记录 2026-12-15，本轮只测不改产码] staged 候选的两级上跳（"..",
-// ".."）在打包/staged 形态解析到错误层级：bundle 后本文件平铺进 <staged>/@zhushanwen/
-// pi-subagent-workflow/index.js，dirname 即扩展包根，两级上跳落到 Resources/extensions/
-// 而真实 staged 布局是包目录内 workflows/batch.js（bundle-extensions.mjs copyWorkflowDir
-// → join(outDir, "workflows")）。实证：对仓内 staged 树复刻实现推导 → candidates 命中
-// Resources/extensions/workflows/batch.js（不存在），实际文件在
-// apps/electron/resources/extensions/@zhushanwen/pi-subagent-workflow/workflows/batch.js。
-// 打包态无 node_modules → npm 候选必败 → 唯一候选 staged 落空 → subagent_batch 恒抛
-// "builtin batch.js template not found"（dev 源码形态被 npm-resolve 候选掩盖）。
-// 修复落定后补 S1 点名的 staged 形态命中断言（tmp 构造 <staged>/@zhushanwen/
-// pi-subagent-workflow/{index.js,workflows/batch.js} 布局 + 断言同包目录命中）——
-// 在现实现下该断言恒红，故本文件不写假绿断言。
+// [生产缺陷修复记录 2026-12-15] staged 候选曾用两级上跳（"..", ".."）——bundle 后
+// 本文件平铺进 <staged>/@zhushanwen/pi-subagent-workflow/index.js，dirname 即扩展包根，
+// 两级上跳落到 Resources/extensions/ 而真实 staged 布局是包目录内 workflows/batch.js
+// （bundle-extensions.mjs copyWorkflowDir → join(outDir, "workflows")）。打包态无
+// node_modules → npm 候选必败 → 唯一候选落空 → subagent_batch 恒抛（dev 源码形态被
+// npm-resolve 候选掩盖，electron-build/extension-api 审查 C1 同点）。已修为零上跳；
+// 下方 staged 公式防回归断言锁定该形态。
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,13 +75,32 @@ describe("builtinBatchTemplatePath 双候选解析", () => {
 		}
 		expect(message).toContain("builtin batch.js template not found");
 		expect(message).toContain("tried:");
-		// tried 列表含 staged 候选推导路径（src/workflow2 两级上跳 = 扩展包根 + workflows/batch.js）
+		// tried 列表含 staged 候选推导路径（bundle 平铺单文件 → dirname 即包根 → 零上跳）
 		expect(message).toMatch(/workflows[/\\]batch\.js/);
 		expect(message).toContain("Recovery:");
-		// staged 候选推导与实现同形：实现位于 src/workflow2/（两级上跳 = 扩展包根）；
-		// 本测试文件在 src/workflow2/__tests__/，推导需三级上跳对齐同一绝对路径
-		const stagedCandidate = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "workflows", "batch.js");
+		// staged 候选推导与实现同形（零上跳）：vitest 下实现的 import.meta.url =
+		// src/workflow2/batch-template.ts → dirname = src/workflow2/ → 候选 =
+		// src/workflow2/workflows/batch.js；本测试文件在 __tests__/，上跳一级对齐实现目录
+		const stagedCandidate = join(dirname(dirname(fileURLToPath(import.meta.url))), "workflows", "batch.js");
 		expect(message).toContain(stagedCandidate);
 		expect(existsSync(stagedCandidate)).toBe(false);
 	});
+});
+
+// S1 防回归（electron-build/extension-api 审查 C1）：staged 候选必须解析到包目录内
+// workflows/batch.js。bundle 单文件平铺 → dirname 即包根 → 零上跳；源码形态不落此候选
+// （走 npm resolve），故以「实现源码公式 + 仓内 staged 真树布局」双锚锁定。
+it("staged 候选公式 = 包目录内 workflows/batch.js（零上跳，防两级上跳回归）", async () => {
+	const { readFileSync } = await import("node:fs");
+	const src = readFileSync(new URL("../batch-template.ts", import.meta.url), "utf8");
+	expect(src).toContain('"workflows", "batch.js"');
+	// 两级上跳形态（曾致打包态 subagent_batch 恒炸）不得回归
+	expect(src).not.toMatch(/join\(dirname\([^)]*\),\s*"\.\.",\s*"\.\."/);
+	// 仓内 staged 真树锚（bundle-extensions 产物在盘时）：包目录内布局成立
+	const pkgRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url)))); // → <pkg>
+	const repoRoot = join(pkgRoot, "..", "..", "..");
+	const stagedPkg = join(repoRoot, "apps", "electron", "resources", "extensions", "@zhushanwen", "pi-subagent-workflow");
+	if (existsSync(join(stagedPkg, "index.js"))) {
+		expect(existsSync(join(stagedPkg, "workflows", "batch.js"))).toBe(true);
+	}
 });

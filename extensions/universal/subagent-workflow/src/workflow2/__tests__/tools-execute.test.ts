@@ -306,11 +306,8 @@ describe("workflow_control execute — status", () => {
 		expect(body).toContain(`#7 [failed] ${longName}-7`);
 		// 超预算的其余步骤行被丢弃（优先保留失败行）
 		expect(body).not.toContain(`${longName}-0`);
-		// [生产缺陷留痕 2026-12-15，本轮只测不改产码] renderStepRows 的截断标记臂把
-		// "\n(truncated; failed rows prioritized)" 字符串 spread 进数组（逐字符元素）再
-		// join("\n")，标记被打散成每字符一行的竖排文本——标记字符串不完整。本用例只断
-		// 言不受该缺陷影响的稳定契约（预算 / 失败行保留 / 其余行丢弃）；标记完整性断言
-		// 待产码修复后补（修复形态应为 ["\n(truncated..."] 或直接字符串拼接）。
+		// 截断标记完整性（曾因字符串被 spread 进数组退化成逐字符竖排——2026-12-15 修复）
+		expect(body).toContain("(truncated; failed rows prioritized)");
 	});
 
 	it("超预算且无失败行 → 步骤区清空（只留 summary，不无差别截断）", async () => {

@@ -284,7 +284,7 @@ function renderStepRows(steps: Array<{ stepIndex: number; status: string; name: 
 	let out = rows.map((r) => r.line).join("\n");
 	if (out.length > STATUS_RENDER_BUDGET_CHARS) {
 		const failedLines = rows.filter((r) => r.failed).map((r) => r.line);
-		out = [...failedLines, ...(failedLines.length > 0 ? "\n(truncated; failed rows prioritized)" : [])].join("\n").slice(0, STATUS_RENDER_BUDGET_CHARS);
+		out = [...failedLines, ...(failedLines.length > 0 ? ["\n(truncated; failed rows prioritized)"] : [])].join("\n").slice(0, STATUS_RENDER_BUDGET_CHARS);
 	}
 	return out;
 }
