@@ -7395,12 +7395,14 @@
     },
     {
       "id": "E2E-WFDIALECT-01",
-      "summary": "workflow 脚本方言 lint 门禁（阶段 1 D-L）：pre-commit staged 检查（install-hooks 2g+ 段）+ CI invariants + checker 黑盒单测——acorn 封闭方言规则 R-A..R-G（注入名只许裸 callee / phase 实参字面量等）拦 LLM 生成与手工写入的越方言脚本，parseWorkflowDag 独立对拍 parse_failed；被看护对象 = subagent-core workflows 产物与 _shared 内核",
+      "summary": "workflow2 脚本静态契约门禁（workflow-redesign 现行形态）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测——parseCallSiteSkeleton 骨架解析（零否决权：parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红）+ 零本地 require 闭包红线（workflow2 模板自包含单文件，相对路径 require 一律红）；被看护对象 = subagent-core workflows 产物（batch.js / review-fix-loop.js）与 .agents/workflows 共享产物",
       "scope": [
         ".githooks/check-workflow-scripts.mjs",
         ".githooks/install-hooks.sh",
         "scripts/__tests__/check-workflow-scripts.test.mjs",
-        "packages/subagent-core/workflows/**"
+        "packages/subagent-core/workflows/**",
+        "packages/subagent-core/src/workflow2/domain/skeleton.ts",
+        "packages/subagent-core/src/workflow2/sandbox/static-check.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -7417,8 +7419,8 @@
       "serial": false,
       "run": "node .githooks/check-workflow-scripts.mjs",
       "owner": "workflow-dag-redesign",
-      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（方言规则本体代码单源 = packages/subagent-core/src/shared/script-analysis.ts 的 WORKFLOW_DIALECT_RULES）",
-      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫描 11 个 pi 产物全规则 + _shared/*.cjs 方言段；parseWorkflowDag 独立对拍仅拦 parse_failed，unsupported 待阶段 2 后纳管）；generate/run 两处进程内门禁不经本对账（script-generate 闸 4c + lifecycle WorkflowScriptLintError，红灯用例在各自包测试）"
+      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow2/domain/skeleton.ts 的 parseCallSiteSkeleton 与 workflow2/sandbox/static-check.ts）",
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫 packages/subagent-core/workflows/*.js + .agents/workflows/*.js：骨架解析不抛 + 零相对路径 require）；进程内同族门禁 = workflow2 派发/resume 前置 static-check（workflow2/sandbox/static-check.ts：本地 require / 动态 import / process.getBuiltinModule 同步拒绝），红灯用例在 core 包测试，不经本对账"
     },
     {
       "id": "E2E-INTEG-97",
