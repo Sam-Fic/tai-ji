@@ -2435,6 +2435,46 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
       deduped: false,
     });
   });
+
+  // ============================================================
+  // 组跟踪器读面 + workflow 成员 revive 壳装配（增量覆盖补齐）
+  // ============================================================
+  it("groupStats 透传 tracker 只读快照：未登记组返回零", () => {
+    expect(service.groupStats("g-unknown")).toEqual({ size: 0, running: 0 });
+  });
+
+  it("reviveWorkflowMemberRecord：内存 running → inFlight；内存已收尾 idle → 翻回 revived", async () => {
+    const svc = service as unknown as {
+      reviveWorkflowMemberRecord(id: string): { kind: string; record?: SubagentSession };
+    };
+
+    const running = makeExecRecord({ id: "sa-revive-running", rootSessionId: "root-session" });
+    running.executionPhase = "running";
+    await store.register(running);
+    expect(svc.reviveWorkflowMemberRecord("sa-revive-running").kind).toBe("inFlight");
+
+    const idle = makeExecRecord({ id: "sa-revive-idle", rootSessionId: "root-session" });
+    idle.executionPhase = "idle";
+    idle.closedReason = "gc";
+    await store.register(idle);
+    const revived = svc.reviveWorkflowMemberRecord("sa-revive-idle");
+    expect(revived.kind).toBe("revived");
+    expect(revived.record?.executionPhase).toBe("running");
+  });
+
+  it("reviveWorkflowMemberRecord：内存 miss → 冷查重建（revived）/ 查无此人 → missing", () => {
+    const svc = service as unknown as {
+      reviveWorkflowMemberRecord(id: string): { kind: string; record?: SubagentSession };
+    };
+    expect(svc.reviveWorkflowMemberRecord("sa-revive-missing").kind).toBe("missing");
+
+    // 磁盘 record（内存 miss）→ memberColdLookupDeps 冷查重建链
+    writeSessionJsonl(sessionsDir, { id: "sa-revive-cold", rootSessionId: "root-session" });
+    seedTerminalRecord(recordsDir, { id: "sa-revive-cold", startedAt: 1_700_000_000_000, inFlight: true, rootSessionId: "root-session" });
+    const cold = svc.reviveWorkflowMemberRecord("sa-revive-cold");
+    expect(cold.kind).toBe("revived");
+    expect(cold.record?.id).toBe("sa-revive-cold");
+  });
 });
 // 来源段：permanent-session-universal-resume.test.ts
 //
