@@ -148,6 +148,9 @@ const INTEGRATION_TESTS = [
   // 豁免 e2e-map 逐条登记，不受本表头 e2e-map 登记义务约束。
   'src/__tests__/wiring-bundle.test.ts',
   'src/services/__tests__/provider-instances-store.test.ts',
+  // file.listDir 真实 IO（remote-host-parity F4）：真 FsExecutor + 真磁盘（隐藏目录/chmod 000
+  // 解除/2001 真文件截断/symlink 不 follow），整文件 describe.skipIf 门控（不入 UNGATED_CARRIERS）。
+  'test/file-listdir-real-io.test.ts',
 ] as const
 
 /**

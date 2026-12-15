@@ -9,7 +9,7 @@
  * 依赖方向：command（类型化原语，统一 pending.createCommandId + register + transport.send）。不 import events（file 无 server-push 订阅）。
  * 失败走 error envelope（routeInbound 对 type==='error' 走 pending.reject，code 透传到 Error.code）。
  */
-import type { FileNode } from '@taiji/shared'
+import type { DirListResult, FileNode } from '@taiji/shared'
 import { command } from '../request'
 
 /**
@@ -46,4 +46,14 @@ export async function read(
   if (sessionId !== undefined) payload.sessionId = sessionId
   const reply = await command('file.read', payload)
   return { content: reply.content, truncated: reply.truncated }
+}
+
+/**
+ * 单层目录列举（remote-host-parity F4，目录浏览器唯一合规数据源）。
+ * @param path 绝对路径或 `~/...`（相对/空路径被 runtime 拒绝为 invalid_path）
+ * @returns path = 归一后绝对路径（~ 已展开，浏览器导航续传用）；entries 只有
+ *          名字/类型/大小（无文件内容字段）；truncated = 超过 LIST_DIR_MAX_ENTRIES 截断标记
+ */
+export async function listDir(path: string): Promise<DirListResult> {
+  return command('file.listDir', { path })
 }

@@ -17,7 +17,7 @@ import type { Segment } from './segments'
 // 形状与「回合进行中」判定集合 SSOT 在 ./session-occupancy
 import type { SessionTurnPhase } from './session-occupancy'
 import type { PiEntry, PiMessageEntry, PiToolCallEntryForm } from './pi-entry'
-import type { FileNode } from './file-tree'
+import type { DirListResult, FileNode } from './file-tree'
 // 领域 DTO 已下沉到各自领域文件（E2 架构候选）：protocol.ts 仅保留 type→payload 映射 SSOT，
 // 领域形状（ExtensionInfo / GitStatusResult / PluginInfo …）按领域就近归属。
 import type { ExtensionInfo, RecommendedExtension, ExtensionInteractMethod, ExtensionUpgradeResult } from './extension'
@@ -351,6 +351,9 @@ export type ClientMessageType =
   // 裁决 = ①调用防陈旧，家族切换时消费侧调用）。reply pong ack。
   | 'plugin.ui.clearMount'
   | 'file.read'
+  // file.listDir：单层目录列举 RPC（remote-host-parity F4，远程目录浏览器唯一合规数据源；
+  // 任意绝对路径/~/...，相对路径拒绝，不返回文件内容）。session 无关（跨会话）。
+  | 'file.listDir'
   | 'file.tree' | 'file.tree.expand' | 'file.search' | 'file.search.cwd'
   | 'git.diff'
   | 'file.write.create' | 'file.write.rename' | 'file.write.delete'
@@ -554,7 +557,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'extension.setAutoUpgrade', 'extension.toggle', 'extension.ui_response', 'extension.uninstall',
   'extension.upgrade',
   // ── file 域 ──
-  'file.read', 'file.search', 'file.search.cwd', 'file.tree', 'file.tree.expand', 'file.write.create',
+  'file.listDir', 'file.read', 'file.search', 'file.search.cwd', 'file.tree', 'file.tree.expand', 'file.write.create',
   'file.write.delete', 'file.write.rename',
   // ── git 域 ──
   'git.checkout', 'git.checkoutCwd', 'git.commit', 'git.createBranch', 'git.diff', 'git.stage', 'git.status',
@@ -1581,6 +1584,9 @@ export interface ClientMessageMap {
   'plugin.cancelInstall': { pluginId: string }
   // plugin.listVersions：版本下拉数据源（packageName = npm 包名，scoped 形态原样）。
   'plugin.listVersions': { packageName: string }
+  /** file.listDir：单层目录列举（远程目录浏览器数据源）。绝对路径或 `~/...`；相对/空路径拒绝
+   *  （invalid_path）；与 session 无关（跨会话，任意主机路径列举）。 */
+  'file.listDir': { path: string }
   'file.read': { path: string; sessionId?: string }
   'file.tree': { sessionId: string }
   'file.tree.expand': { sessionId: string; path: string }
@@ -2183,6 +2189,7 @@ export type ServerMessageType =
   | 'message.changeSetInvalidated'
   | 'message.customStart'
   | 'file.read:result'
+  | 'file.listDir:result'
   | 'file.tree:result' | 'file.tree.expand:result' | 'file.search:result' | 'file.search.cwd:result'
   | 'git.diff:result'
   | 'file.write.create:result' | 'file.write.rename:result' | 'file.write.delete:result'
@@ -4015,6 +4022,9 @@ export interface ServerMessageMapBase {
   // requests 元素是 runtime PendingUIRequest（runtime 专有类型，未下沉 shared），
   // 用 unknown[] 保持 shared 依赖最小化（与 extension.ui_request 的 askUserQuestions:unknown[] 先例一致）。
   'extension.pendingRequests': { sessionId: string; requests: unknown[] }
+  // file.listDir:result：单层目录列举 reply（remote-host-parity F4）。path = 归一后绝对路径
+  // （~ 已展开，浏览器导航续传用）；entries 无任何文件内容字段（只有名字/类型/大小）。
+  'file.listDir:result': DirListResult
   // file.read:result：file.read reply（file-message-handler.ts:86 reply { content, truncated, path }，runtime 不发 sessionId）。
   // sessionId optional 对齐前端 file.ts:47 register（无 sessionId）+ rpc-type-pairing.test U1（带 sessionId 样本）。
   'file.read:result': { sessionId?: string; content: string; truncated: boolean; path: string }
@@ -4446,6 +4456,7 @@ export interface ReplyPayloadMap {
   'extension.installDir': ServerMessageMap['extension.discovered']
   'extension.installGit': ServerMessageMap['extension.discovered']
   'extension.recommended': ServerMessageMap['extension.recommended']
+  'file.listDir': ServerMessageMap['file.listDir:result']
   'file.read': ServerMessageMap['file.read:result']
   'file.search': ServerMessageMap['file.search:result']
   'file.search.cwd': ServerMessageMap['file.search.cwd:result']

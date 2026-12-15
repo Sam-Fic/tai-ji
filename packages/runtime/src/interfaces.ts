@@ -26,6 +26,7 @@ import type {
   PluginInfo,
   GitStatusResult,
   FileNode,
+  DirListResult,
   SubagentRecord,
   SubagentSetModelReply,
   WorkflowRunRecord,
@@ -1040,6 +1041,9 @@ export interface IFileService {
   /** landing cwd 路核心（file.search.cwd）：全量递归给定 cwd；session 路经 searchFiles 薄包装复用。
    *  truncated = DoS 上限 5000 截止（D7，file.search.cwd:result 携带；file.search:result 不带）。 */
   searchFilesInCwd(cwd: string, showIgnored?: boolean): Promise<{ files: FileNode[]; truncated: boolean }>
+  /** 单层目录列举（file.listDir，remote-host-parity F4）：session 无关任意主机路径，
+   *  相对/空路径拒绝（invalid_path）；返回归一绝对路径 + entries（无文件内容）+ 截断标记。 */
+  listDir(path: string): Promise<DirListResult>
   readFile(sessionId: string, path: string): Promise<{ content: string; truncated: boolean }>
   readFileFromWhitelist(path: string): Promise<{ content: string; truncated: boolean }>
   createFile(sessionId: string, path: string, content: string): Promise<never>

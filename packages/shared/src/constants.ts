@@ -139,6 +139,17 @@ export const SYSTEM_PROMPT_MAX_LENGTH = 16000 as const
 export const RENAME_INSTRUCTION_MAX_LENGTH = 2000 as const
 
 /**
+ * file.listDir 单层列举原始条目上限（remote-host-parity F4/E6，目录浏览器数据源）。
+ *
+ * 超限返回前 N 条并置 truncated:true（截断事实来自 runtime，不静默截断）；恰达上限且无
+ * 剩余条目 truncated:false。目录浏览器逐级浏览形态下单屏条目远小于此值，2000 只防
+ * 超大目录（vendor/构建产物）无上界传输。SSOT 在 shared（E6 契约单源），runtime 截断
+ * 与前端提示共用此值。
+ */
+// eslint-disable-next-line no-magic-numbers -- remote-host-parity 设计标定上限，依据见上方 JSDoc
+export const LIST_DIR_MAX_ENTRIES: number = 2000
+
+/**
  * 图片附件相关上限（SSOT）。
  *
  * write-session-image IPC 校验单图大小用 SINGLE_MAX_BYTES（防超大输入撑爆内存/磁盘）。

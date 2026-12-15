@@ -10,7 +10,7 @@
  * ignore 策略：与 real FileService 一致——始终返回 ignored 节点并标 ignored=true，
  * 前端全量显示（2026-10-15 裁决：showIgnored 过滤开关退役，跟踪态由文件名颜色区分）。
  */
-import type { FileNode } from '@taiji/shared'
+import type { DirListResult, FileNode } from '@taiji/shared'
 
 /** mock 延迟（与 mock/index TIMING.ack 一致量级；setMockTiming 单入口同步注入，默认值不变） */
 const TIMING = { ack: 40 }
@@ -106,5 +106,18 @@ export const file = {
     if (ext === 'json') return { content: `{\n  "name": "sample",\n  "version": "1.0.0"\n}\n`, truncated: false }
     if (ext === 'md') return { content: `# ${path}\n\nSample markdown content.\n`, truncated: false }
     return { content: `// mock content for ${path}`, truncated: false }
+  },
+
+  /**
+   * 单层目录列举 mock（file.listDir，与 real api/domains/file 同接口）：返回 MOCK_TREE
+   * 顶层的单层视图（无 cwd 语义，固定从伪根列举）。
+   */
+  async listDir(_path: string): Promise<DirListResult> {
+    await sleep(TIMING.ack)
+    return {
+      path: _path,
+      entries: MOCK_TREE.map((n) => ({ name: n.name, type: n.type, size: n.size })),
+      truncated: false,
+    }
   },
 }

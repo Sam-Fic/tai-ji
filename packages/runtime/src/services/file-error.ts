@@ -13,6 +13,8 @@ export type FileErrorCode =
   | 'permission_denied'
   | 'out_of_cwd' // NFR-AC-S2 越界统一守门
   | 'not_found'
+  | 'invalid_path' // file.listDir：相对/空路径拒绝（无 session 上下文，相对语义不成立）
+  | 'not_a_directory' // file.listDir：目标存在但不是目录（stat 先行区分，readdir ENOTDIR 不再歧义）
   | 'read_failed'
   | 'not_implemented' // AC-14.4 file.write 骨架（#14 实现延后，handler 转 { implemented:false }）
 

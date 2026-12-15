@@ -1,0 +1,23 @@
+{
+  "name": "artifact",
+  "summary": "产物端点（remote-host-parity F8/F9/F10）：runtime 带票据产物 HTTP 端点（artifact-http）+ ArtifactService（票据生命周期/路径归属校验）+ WS artifact.ticket RPC（artifact-message-handler）；桌面缓存拉取与移动端同源直连的数据面",
+  "layers": [
+    "runtime"
+  ],
+  "scope": {
+    "runtime": [
+      "packages/runtime/src/infra/artifact-http.ts",
+      "packages/runtime/src/services/artifact-service.ts",
+      "packages/runtime/src/transport/artifact-message-handler.ts"
+    ]
+  },
+  "tests": [
+    "packages/runtime/test/artifact-http.test.ts",
+    "packages/runtime/test/artifact-ownership.test.ts",
+    "packages/runtime/test/artifact-ticket.test.ts",
+    "packages/runtime/test/artifact-ownership-fs.test.ts"
+  ],
+  "sharedBy": {},
+  "contracts": [],
+  "e2eRules": []
+}

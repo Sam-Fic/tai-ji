@@ -44,6 +44,7 @@ export class FileMessageHandler {
     'file.search',
     'file.search.cwd',
     'file.read',
+    'file.listDir',
     'file.write.create',
     'file.write.rename',
     'file.write.delete',
@@ -65,6 +66,8 @@ export class FileMessageHandler {
         return this.handleSearchCwd(msg as Extract<ClientMessage, { type: 'file.search.cwd' }>, ws)
       case 'file.read':
         return this.handleRead(msg as Extract<ClientMessage, { type: 'file.read' }>, ws)
+      case 'file.listDir':
+        return this.handleListDir(msg as Extract<ClientMessage, { type: 'file.listDir' }>, ws)
       case 'file.write.create':
         return this.handleWriteCreate(msg as Extract<ClientMessage, { type: 'file.write.create' }>, ws)
       case 'file.write.rename':
@@ -132,6 +135,22 @@ export class FileMessageHandler {
       return this.ctx.reply(ws, msg.id, 'file.read:result', { content: result.content, truncated: result.truncated, path })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId ?? '', e)
+    }
+  }
+
+  /**
+   * file.listDir（remote-host-parity F4）：单层目录列举，目录浏览器数据源。session 无关
+   * （reply 契约无 sessionId 字段，与 file.search.cwd 同形态）；路径归一/错误映射/截断在
+   * FileService.listDir，本方法只做信封转换。
+   */
+  private async handleListDir(msg: Extract<ClientMessage, { type: 'file.listDir' }>, ws: WsType): Promise<void> {
+    const { path } = msg.payload
+    try {
+      const result = await this.ctx.fileService.listDir(path)
+      return this.ctx.reply(ws, msg.id, 'file.listDir:result', result)
+    } catch (e) {
+      // 无 sessionId 上下文，传空串 → sendFileError 省略 details（同 handleSearchCwd）
+      return this.sendFileError(ws, msg.id, '', e)
     }
   }
 

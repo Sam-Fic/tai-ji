@@ -8262,6 +8262,33 @@
       "owner": "scripts/",
       "authority": "docs/adr/decisions.md",
       "note": "2026-12-11 通道 2 批次登记（防漏登记门禁）：全仓 1701 测试文件干跑零误报；白名单盲测实证（解除豁免即双红）；挂载点 = .githooks/install-hooks.sh pre-commit 0.9 段；根因 = 37516c62e（coverage 饿死），修复 = 5acfa83f5"
+    },
+    {
+      "id": "E2E-FILE-11",
+      "summary": "file.listDir 契约测试（remote-host-parity F4，LD1–LD4 仓内承接）：mock 型单测（路径归一/错误映射/截断/handler 分派）+ 集成门控真 IO（隐藏目录/chmod 000 解除/2001 真文件截断/symlink 不 follow，零 token）",
+      "scope": [
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/transport/file-message-handler.ts",
+        "packages/runtime/test/file-listdir.test.ts",
+        "packages/runtime/test/file-listdir-real-io.test.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-listdir.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/file-listdir-real-io.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-listdir.test.ts test/file-listdir-real-io.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#2-测试分层",
+      "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 LD1–LD4 四段由验收探针（运行目录 run/probes/ld-listdir-contract.mjs）承接，仓内仓外双层"
     }
   ]
 }
