@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 export const repo = resolve(here, '..', '..', '..')
 const PI_BIN = join(repo, 'apps', 'electron', 'resources', 'pi', 'pi-darwin-arm64')
-const WORKFLOW2_EXT = join(repo, 'extensions', 'universal', 'subagent-workflow', 'src', 'workflow2', 'index.ts')
+// workflow2 不是独立 extension 入口（域装配点 mountWorkflow2Domain 由包组合根 src/index.ts
+// 消费）——探针挂包根正式入口，与 taiji 装载同源。
+const WORKFLOW2_EXT = join(repo, 'extensions', 'universal', 'subagent-workflow', 'index.ts')
 const BASE_TOOL_ENHANCE_EXT = join(repo, 'extensions', 'universal', 'base-tool-enhance', 'index.ts')
 const PENDING_EXT = join(repo, 'extensions', 'universal', 'pending-notifications', 'src', 'index.ts')
 // structured-output 是 subagent-workflow 的 optional peerDep（独立 pi 形态的 schema
