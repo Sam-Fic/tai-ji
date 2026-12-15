@@ -114,7 +114,7 @@ pi 进程（每 session 一个）                     runtime（Node sidecar） 
 用户点击运行中的行 → 右侧 drawer 打开「后台命令」tab：
   命令全文（pnpm test --filter @taiji/frontend，可复制）
   元信息：bt-1789...-a1b2c3 · pid 53241 · 开始 14:32:05 · 已运行 00:37
-  输出（尾部，等宽滚动块，每 2s 自动跟随增长）：
+  输出（尾部，等宽滚动块，事件驱动跟随增长：outputChanged / updated 帧边沿重拉）：
     ✓ packages/core/src/extension-host/view-host-store.test.ts (18)
     Tests  31 passed | 12 failed
   [终止任务] 按钮
@@ -212,11 +212,11 @@ pi 进程（每 session 一个）                     runtime（Node sidecar） 
 - **证据**：`notify.ts:144-173`（非 killed 一律 sendMessage + steer/triggerTurn）；`notify.ts:146`（killed 不发）；`bash-kill-tool.ts:76-87`（跨进程拒绝语义——kill 本就允许非发起方路径存在）；extension 设计 §3.5「kill 路径不 sendMessage」先例。
 - **效果**：G3 主路径完整成立（终止 + 不惊扰 AI）；S2/P7 验收断言对话侧零变化（主路径口径）。**边界注（诚实登记，R2 复审后收窄口径）**：① 分支③属主活的覆盖写仍按 exit 边沿语义（natural → sendMessage）——该场景任务本就自己死了，通知 AI 属既有行为语义，不是 UI kill 引入的；② timeout 交叉残余窗口——kill 与 armed timeout 到期同秒级重叠时，extension 的 `markKillingIntent('timeout')` 无条件覆盖内存 intent（runtime 预写对 pi 内存不可见）→ 该次 kill 的 reason=timeout → 通知「timed out」唤醒 AI。窗口 = SIGKILL 已发令到进程实际死亡之间 timeout 恰好到点（身份校验仍匹配时 mark 会先覆盖、exit 边沿随后按 intent 收尾——此时 intent 已是 timeout，属既有行为形态），且同型竞态在 AI bash_kill × timeout 交叉中本就是 extension 既有行为（非本设计新造）；经 U6 配套加固（pid 已死跳过 mark）后**收窄至 SIGKILL 生效前的毫秒级重叠窗**，加固未上线的版本组合下窗口仍在（发布范围同 bundle 不出现）。
 
-**D7：输出详情 = 按需 tail RPC + running 时 2s 自动跟随（选定）**
-- **采用**：drawer 打开/切任务时拉一次 `backgroundTask.output`；任务 running 且 drawer 保持打开时每 2s 重新拉取（renderer 侧 interval，drawer 关闭/任务终态/组件卸载即停——停止条件依赖 store 的终态感知，广播/轮询送达后自动停，C6 拉取兜底覆盖断连窗口）。算法 = 从文件末尾按字节窗口读（`output-tail.ts:34-74` 同语义，runtime 侧独立实现，不 import extension 代码）。
-- **不采用**：WS 流式推送输出（增量拼接、断线补齐、背压全要做，收益仅省 2s 轮询；输出观感本就是日志滚动）。
-- **证据**：子进程持 fd 直写、随时可 tail（§2.2 表）；bash_output 工具同款 tail 语义先例（2000 行/50KB 上界）。
-- **效果**：G2 的输出跟随成立；实现侧一个 RPC + 一个 interval。
+**D7：输出详情 = 按需 tail RPC + 事件驱动跟随（realtime-file-refresh 现行：订阅 RPC + outputChanged + exit 边沿 re-tail，零 timer）**
+- **采用**：drawer 打开/切任务时拉一次 `backgroundTask.output`；其后按需重拉——renderer 在 bashTask tab 挂载且条目为活动态（running / killing）时发 `backgroundTask.outputWatch` 订阅 RPC（renderer 侧 refCount 合并多实例；卸载 / 切任务 / 条目转终态 → `backgroundTask.outputUnwatch`），runtime `BackgroundTaskService` 按 (sessionId, taskId) refCount 持有订阅表并驱动 `OutputFileWatcher`（`packages/runtime/src/infra/system/output-file-watcher.ts`，每任务一个 `fs.watch(outputFile)`，IO 轮次 `setImmediate` 合帧）→ 输出写入时推 `backgroundTask:outputChanged { sessionId, taskId }` 提示帧（只提示不携带内容，ADR-0097）→ renderer 尾随重拉 output（`createInflightDedup({ trailing: true })`：1 跑 + 1 排，零 timer）。`backgroundTask:updated`（registry 变更，含 exit 边沿）到达也 re-tail，保证退出后呈现最终输出；输出文件被删 → 同一次提示帧重拉回 `lost=true` → 「输出不可用」态（不保留旧内容）；watcher error / 文件被删 → 关闭 + warn，恢复归下一次 outputWatch 订阅边沿；任务终态 / session 删除 → 订阅自动清理（无订阅者零观测零帧，B5）。算法 = 从文件末尾按字节窗口读（`output-tail.ts:34-74` 同语义，runtime 侧独立实现，不 import extension 代码）。
+- **不采用**：WS 流式推送输出（增量拼接、断线补齐、背压全要做，收益仅省一次 re-tail；输出观感本就是日志滚动）；renderer 侧周期轮询（ADR-0190 丁类已退役，面板输出跟随改事件驱动）。
+- **证据**：子进程持 fd 直写、随时可 tail（§2.2 表）；bash_output 工具同款 tail 语义先例（2000 行/50KB 上界）；realtime-file-refresh 设计 E12 / E13 / E14 / E15 与 ADR-0219（裁决 B：输出日志文件 fs.watch 与 cwd 观测同族归类放行，零 timer）。
+- **效果**：G2 的输出跟随成立；实现侧 = 两订阅 RPC + 一提示帧 + runtime 单文件 watcher（订阅期有界：watcher 数 ≤ 订阅中的运行任务数）。
 
 **D8：session 隔离与生命周期（选定）**
 - **采用**：① renderer 侧任务状态用 `useSessionScopedState` 工厂建 per-session Map 分区（ADR-0049 范式，`core/src/foundation/use-session-scoped-state.ts:103`），WS handler 一律 `updateFor(capturedSid)`；**WS 消息 listener 收敛为模块级单例注册（refCount 或应用生命周期持有），消费组件（列表视图 + split mode 下 per-pane 多实例的 DetailPanel）只读写分区状态，不各自挂 listener**（AGENTS.md 规则 2：Event bus listener 防重复注册）；**筛选桶状态同样按 session 分区，组件纯读，禁 watch(sessionId) 清空**（设计期经独立筛选分区 composable 承载，该模块已随 L2 视图退役删除；同语义现由 composer 任务托盘 bash 面板自持）；② 轮询/广播域严格以 sessionId 为键（registry 目录、message-bus publish、store 分区三层同键）；③ **watched 集合生命周期**：session 首次 `backgroundTask.list` RPC 即加入 watched（D3），退订挂 session 销毁汇聚点（session-service `removeSessionEntry`，与 reaper 触发范围 A 同挂点，R1 审查建议采纳）——watched 集合上界 = 运行期内被查看过的 session 数，每 session 成本 = 1 次 stat/2s，可忽略；垃圾 sessionId（renderer 传错）同样入集合但 stat ENOENT 按空表静默处理（不告警刷屏，R2 I4）；split mode 双 pane 双 session 并存时 watched 自然是两 pane session 的并集（各自 list 过）；④ `session-destroyed` → renderer 分区清理（`useSidebar.deleteSession` 统一编排既有链路）+ runtime 侧移出 watched；⑤ fork/新 session 的 registry 目录为空 → 空态（C5，正确语义）。

@@ -128,6 +128,7 @@ import { GitChangeTrigger } from './services/git/git-change-trigger.js'
 import { GitRepoResolver } from './infra/system/git-repo-resolver.js'
 import { GitHeadWatcher } from './infra/system/git-head-watcher.js'
 import { CwdWatcher } from './infra/system/cwd-watcher.js'
+import { OutputFileWatcher } from './infra/system/output-file-watcher.js'
 import { GitInfoReader } from './infra/system/git-info-reader.js'
 // turn 边界索引扫描 port 的生产装配（C-comm-03：services 层 IO 须经 port——scan/verify 两
 // 原语同名函数在组合根简写属性装配，经 SessionService 构造透传 historyReader/TurnIndexStore）。
@@ -868,6 +869,20 @@ async function main(): Promise<void> {
     },
   })
 
+  // realtime-file-refresh（设计实体 E14 / E12 / E13）：后台命令输出文件观测——infra
+  // OutputFileWatcher 对订阅中的任务 outputFile 挂单文件 fs.watch（IO 轮次合帧，零 timer）；
+  // 订阅表与 refCount 归 BackgroundTaskService（需求驱动：打开 bashTask tab 才订阅，无订阅者
+  // 零观测零帧）。回调在本组合根装配为 session 级提示帧 backgroundTask:outputChanged
+  // （只带 sessionId + taskId，不带内容；ADR-0097）。exit 边沿仍以 backgroundTask:updated 为准。
+  const outputFileWatcher = new OutputFileWatcher({
+    onOutputChanged: (sessionId, taskId) => {
+      messageBus.publish(sessionId, {
+        type: 'backgroundTask:outputChanged',
+        payload: { sessionId, taskId },
+      })
+    },
+  })
+
   const fileChangeDiff = new FileChangeDiffAdapter(gitStateService)
 
   // sd-u5（session-delivery）：agent_settled 多播订阅列表。原 onAgentSettled 注入点是
@@ -1467,6 +1482,9 @@ async function main(): Promise<void> {
   // 传导给 dispatcher；setter 内部同步回填 dispatcher（仅走 setter 路径时保证 dispatcher
   // 不持 undefined bus，见 session-service.setMessageBus）。
   sessionService.setMessageBus(messageBus)
+  // realtime-file-refresh E14：注入输出文件观测器（BackgroundTaskService 持订阅表并驱动
+  // OutputFileWatcher；session 删除经 removeSessionEntry → backgroundTasks.unwatch 释放）。
+  sessionService.setOutputFileWatcher(outputFileWatcher)
 
   // ── composer-gen-stats（u3）：GenStatsService 装配（依赖 bus publish 通道 + pm + sessionService；
   // 存储算法 SSOT 在 gen-stats-store.ts，本处只接线）。三件事：
@@ -1902,6 +1920,8 @@ async function main(): Promise<void> {
       gitChangeTrigger?.dispose()
       // realtime-file-refresh：关 cwd watcher（递归 fs.watch 句柄，挂载集合随 runtime 进程消失）
       cwdWatcher.dispose()
+      // realtime-file-refresh：关输出文件 watcher（订阅句柄；订阅表随 runtime 进程消失）
+      outputFileWatcher.dispose()
       // sd-u5：ClaimLedger 收尾——先读 count（D7b 非零 warn：内存账本随重启物理消失，
       // 持久化二期根治）再 dispose（顺序约束：warn 在 dispose 前读 count）。
       const unsettledClaims = claimLedger.count()

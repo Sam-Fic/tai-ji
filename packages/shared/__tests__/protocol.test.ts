@@ -220,6 +220,15 @@ type _Assert_Reply_bgList = AssertHasKey<ReplyPayloadMap, 'backgroundTask.list'>
 type _Assert_Reply_bgOutput = AssertHasKey<ReplyPayloadMap, 'backgroundTask.output'>
 type _Assert_Reply_bgKill = AssertHasKey<ReplyPayloadMap, 'backgroundTask.kill'>
 
+// realtime-file-refresh E12/E13：订阅 RPC 两件 + 提示帧（联合 / 载荷 / ReplyPayloadMap 三处登记）
+type _Assert_Client_bgOutputWatch = AssertHasKey<ClientMessageMap, 'backgroundTask.outputWatch'>
+type _Assert_Client_bgOutputUnwatch = AssertHasKey<ClientMessageMap, 'backgroundTask.outputUnwatch'>
+type _Assert_Server_bgOutputWatchResult = AssertHasKey<ServerMessageMapBase, 'backgroundTask.outputWatchResult'>
+type _Assert_Server_bgOutputUnwatchResult = AssertHasKey<ServerMessageMapBase, 'backgroundTask.outputUnwatchResult'>
+type _Assert_Server_bgOutputChanged = AssertHasKey<ServerMessageMapBase, 'backgroundTask:outputChanged'>
+type _Assert_Reply_bgOutputWatch = AssertHasKey<ReplyPayloadMap, 'backgroundTask.outputWatch'>
+type _Assert_Reply_bgOutputUnwatch = AssertHasKey<ReplyPayloadMap, 'backgroundTask.outputUnwatch'>
+
 /** 运行态条目样例（必填 8 字段；断言共享）。 */
 const runningEntry: BackgroundTaskRegistryEntry = {
   taskId: 'bt-1',
@@ -248,6 +257,13 @@ describe('backgroundTask RPC 请求 payload 形状（D3）', () => {
   it('kill 请求必带 sessionId/taskId', () => {
     const payload: ClientMessageMap['backgroundTask.kill'] = { sessionId: 'sess-1', taskId: 'bt-1' }
     expect(payload.taskId).toBe('bt-1')
+  })
+
+  it('outputWatch / outputUnwatch 请求必带 sessionId/taskId（需求驱动订阅，E12）', () => {
+    const watch: ClientMessageMap['backgroundTask.outputWatch'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    const unwatch: ClientMessageMap['backgroundTask.outputUnwatch'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    expect(watch).toEqual({ sessionId: 'sess-1', taskId: 'bt-1' })
+    expect(unwatch).toEqual({ sessionId: 'sess-1', taskId: 'bt-1' })
   })
 })
 
@@ -304,6 +320,26 @@ describe('backgroundTask 回执/广播 payload 形状（D3）', () => {
       corrupted: true,
     }
     expect(corruptBroadcast.corrupted).toBe(true)
+  })
+
+  it('outputWatch / outputUnwatch 回执：watching 表示本次调用后的订阅态', () => {
+    const watching: ServerMessageMapBase['backgroundTask.outputWatchResult'] = {
+      sessionId: 'sess-1', taskId: 'bt-1', watching: true,
+    }
+    const notWatching: ServerMessageMapBase['backgroundTask.outputUnwatchResult'] = {
+      sessionId: 'sess-1', taskId: 'bt-1', watching: false,
+    }
+    expect(watching.watching).toBe(true)
+    expect(notWatching.watching).toBe(false)
+  })
+
+  it('backgroundTask:outputChanged 提示帧：只带 sessionId + taskId，不带输出内容（ADR-0097）', () => {
+    const type: ServerMessageType = 'backgroundTask:outputChanged'
+    expect(type).toBe('backgroundTask:outputChanged')
+    const frame: ServerMessageMapBase['backgroundTask:outputChanged'] = { sessionId: 'sess-1', taskId: 'bt-1' }
+    expect(Object.keys(frame).sort()).toEqual(['sessionId', 'taskId'])
+    expect('text' in frame).toBe(false)
+    expect('content' in frame).toBe(false)
   })
 })
 

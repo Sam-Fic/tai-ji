@@ -456,8 +456,11 @@ export type ClientMessageType =
   | 'aggregation.getRouteView' | 'aggregation.saveRoute' | 'aggregation.deleteRoute'
   // backgroundTask 域（docs/architecture/background-task-sidebar-view.md §3.3 D3，u-proto）：后台命令
   // 侧边栏的拉取/操作 RPC——list 拉全量并隐式把 session 加入 runtime watched 集合（D8③）；
-  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵。回执/广播登记见 ServerMessageType。
+  // output 按字节窗口 tail 输出尾部；kill 走 D6 分支矩阵；outputWatch / outputUnwatch 为
+  // realtime-file-refresh E12 需求驱动订阅（打开 bashTask tab 订阅、关闭/终态退订）。回执/广播
+  // 登记见 ServerMessageType。
   | 'backgroundTask.list' | 'backgroundTask.output' | 'backgroundTask.kill'
+  | 'backgroundTask.outputWatch' | 'backgroundTask.outputUnwatch'
   // btw.*（btw-question 设计 D6，M2-a 协议根节点；W4b 线枚举帧退役）：btw 旁路线 2 个
   // 控制帧——create（建线 + fork 主会话当前进度）/ remove（关线销毁，单线级联）。
   // ack 必回（ReplyPayloadMap 两帧全登记）。发送复用 message.send（sessionId = btw 线
@@ -518,6 +521,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'aggregation.deleteRoute', 'aggregation.getRouteView', 'aggregation.saveRoute',
   // ── backgroundTask 域 ──
   'backgroundTask.kill', 'backgroundTask.list', 'backgroundTask.output',
+  'backgroundTask.outputUnwatch', 'backgroundTask.outputWatch',
   // ── btw 域 ──
   'btw.create', 'btw.remove',
   // ── canvas 域 ──
@@ -1825,6 +1829,11 @@ export interface ClientMessageMap {
   'backgroundTask.output': { sessionId: string; taskId: string; maxBytes?: number }
   // kill：终止任务（D6 分支矩阵；reason 回执语义见 BackgroundTaskKillReason）。
   'backgroundTask.kill': { sessionId: string; taskId: string }
+  // outputWatch / outputUnwatch（realtime-file-refresh E12）：输出文件观测的需求驱动订阅——
+  // runtime 按 (sessionId, taskId) refCount（首个订阅挂 fs.watch，归零 / 任务终态 / session
+  // 删除关闭；无订阅者零观测零帧）。条目不存在或已终态 → reply watching=false（幂等，不报错）。
+  'backgroundTask.outputWatch': { sessionId: string; taskId: string }
+  'backgroundTask.outputUnwatch': { sessionId: string; taskId: string }
   // ── btw.*（btw-question D6 控制帧，M2-a；W4b 线枚举帧退役后剩 create/remove 两帧）──
   // ack 必回：两帧在 ReplyPayloadMap 全登记（create payload 消费型、remove ack 型）；
   // 失败走统一 error envelope（错误契约 D10）。线枚举（原 btw.list { mainSid }）已随
@@ -2275,7 +2284,14 @@ export type ServerMessageType =
   // 对齐 extension:widgetGui），payload 单对象必带 sessionId（架构规则 7），
   // 经 IMessageBus.publish(sessionId, msg) session 级定向推。
   | 'backgroundTask.tasks' | 'backgroundTask.outputResult' | 'backgroundTask.killResult'
+  | 'backgroundTask.outputWatchResult' | 'backgroundTask.outputUnwatchResult'
   | 'backgroundTask:updated'
+  // backgroundTask:outputChanged（realtime-file-refresh E13）：被订阅任务的输出日志文件本
+  // IO 轮次有写入的提示帧（Server→Client 冒号 camelCase 同族；payload 单对象 {sessionId, taskId}
+  // 不带输出内容——拉为主 ADR-0097，允许丢失）。只在 ≥1 订阅者时发布（无订阅者零帧）。未入
+  // TOPIC_TABLE → topicOf fallback 'stream'（入 ring 占 seq，幂等提示帧重放无害）。exit 边沿
+  // 仍以 backgroundTask:updated 为准（updated 到达也 re-tail，保证退出后最终输出）。
+  | 'backgroundTask:outputChanged'
   // file:changed（realtime-file-refresh 设计实体 E1）：session cwd 内容失效提示帧（Server→Client
   // 冒号 camelCase 同族；payload 单对象必带 sessionId，经 IMessageBus.publish(sessionId, msg)
   // 定向推）。只带 type / path 不带内容（ADR-0097 推 = 性能提示，允许丢失）；type 沿用 fs.watch
@@ -4262,6 +4278,13 @@ export interface ServerMessageMapBase {
   'backgroundTask.outputResult': { sessionId: string; taskId: string; text: string; truncated: boolean; lost: boolean }
   // backgroundTask.kill 的 reply（D6 分支矩阵回执；reason 语义见 BackgroundTaskKillReason）。
   'backgroundTask.killResult': { sessionId: string; taskId: string; killed: boolean; reason: BackgroundTaskKillReason }
+  // backgroundTask.outputWatch / outputUnwatch 的 reply：watching = 本次调用后的观测态
+  // （false = 无订阅 / 条目不存在 / 已终态 / 输出文件不可挂载）。
+  'backgroundTask.outputWatchResult': { sessionId: string; taskId: string; watching: boolean }
+  'backgroundTask.outputUnwatchResult': { sessionId: string; taskId: string; watching: boolean }
+  // backgroundTask:outputChanged：被订阅任务输出文件写入的 session 级提示帧（realtime-file-refresh
+  // E13）。只带 sessionId + taskId，不带内容；与 backgroundTask:updated 并列（exit 边沿以后者为准）。
+  'backgroundTask:outputChanged': { sessionId: string; taskId: string }
   // backgroundTask:updated：registry 变更的 session 级广播（Server→Client 冒号 camelCase，
   // 命名规则同族；经 IMessageBus.publish(sessionId, msg) 定向推）。
   // 广播只做增量刷新、不做唯一真相——renderer 切换/激活 session 后仍须主动 list 拉取
@@ -4820,6 +4843,8 @@ export interface ReplyPayloadMap {
   'backgroundTask.list': ServerMessageMap['backgroundTask.tasks']
   'backgroundTask.output': ServerMessageMap['backgroundTask.outputResult']
   'backgroundTask.kill': ServerMessageMap['backgroundTask.killResult']
+  'backgroundTask.outputWatch': ServerMessageMap['backgroundTask.outputWatchResult']
+  'backgroundTask.outputUnwatch': ServerMessageMap['backgroundTask.outputUnwatchResult']
   // ── delivery 域（投递所有权内核 D5，u-contracts 契约先行；行为实现归 u1/u2/u3a）──
   // 四 RPC 全部 payload 消费型，reply 与 request 同名（backgroundTask 域同款模式）。
   // 同步失败走 error envelope（内核 FIFO 无界接受，正常路径无拒绝 reply 态——D5）。

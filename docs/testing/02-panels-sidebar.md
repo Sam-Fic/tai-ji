@@ -209,6 +209,12 @@ pnpm dev
 | G3 stage 在途外部改动 | `page.routeWebSocket` 扣留 `git.stage` 回执（renderer pending）期间外部修改另一文件 → 在途期间零竞争 `git.status` 请求；放行后操作收尾重拉使变更集包含外部修改（与 porcelain 一致）、`git.status` 请求计数 1..2（收尾 1 + 尾随 ≤1）；`git diff --cached` 含被 stage 文件且不含外部改动文件 |
 | G4 commit 在途外部改动 | 填 message 点提交、扣留 `git.commit` 回执期间外部新建文件 → 零竞争 `git.status` 请求；放行后变更集显示新文件为未跟踪（`?`）；`git show --name-only HEAD` 不含新文件、commit 主题 = 填写值；`git.status` 计数 1..2 |
 | G5 cwd 变非仓库降级 | `.git` 目录改名（cwd 变非仓库）后外部改文件 + 新建 → `git-unavailable` 出现（runtime `gitUnavailableReason` 含 `not_a_repo`）；`file-view-root` / `drawer-panel` 仍在、树刷新出新行（树角标保持旧值并 warn） |
+| B1 输出尾部随输出增长 | 经 composer 发起后台命令（for 1..30，0.5s 间隔打印 line-i）→ 打开 bashTask tab：命令运行期间（registry 仍 running / `bash-task-kill` 仍在）输出区至少两次出现新的 line-N（事件驱动，非退出后才有）；B 通道 `backgroundTask.outputWatch` 已发、`backgroundTask:outputChanged` 帧计数 > 0 |
+| B2 退出后最终输出 | 同上命令退出（registry 终态 / `backgroundTask:updated` 到达）→ 输出区末尾 = `line-30`（exit 边沿至少重拉一次呈现最终输出；含退出前最后一次写入） |
+| B3 观测订阅生命周期 | 打开运行中任务 bashTask tab → `outputChanged` 帧开始增长；关闭 drawer（`drawer-close`）→ 帧计数停止增长（输出文件继续增长也不再发帧）；重开再关两次后 runtime 日志 `outputWatch` 订阅计数归零（`subscribers=0`）；任务自然退出后 runtime 自动释放订阅（`reason=task-ended`） |
+| B4 运行中计时事件边沿 | 运行中命令的 `bash-task-meta-duration` 文本在两次输出到达之间递增（打开 / 切任务 / 两帧边沿重算 `now`，无独立 timer）；期间无 drawer 交互（drawer 不动） |
+| B5 无订阅零帧 | drawer 从未打开过运行中任务 → 该任务期间 `backgroundTask:outputChanged` 帧数 = 0（B 通道计数 + CDP 确认 renderer 未发 `backgroundTask.outputWatch`）；`backgroundTask:updated` 仍到达（既有行为不变） |
+| B6 输出文件丢失 | 运行中任务的输出日志文件被外部删除 → 下一次 `outputChanged` / `updated` 重拉后输出区显示 lost 态提示（`bash-task-output-unavailable`，既有「输出不可用」文案），不显示旧内容（`bash-task-output` 消失） |
 
 ## 8. Playwright E2E 测试（已落地）
 
@@ -1124,15 +1130,15 @@ mock 层的 Playwright E2E（`e2e/*.spec.ts`）无法覆盖本功能——mock �
 AI 把 bash 命令转后台执行后，任务落在 per-session registry.json。本功能提供用户可见可控面：
 
 - **列表**（现行 = composer 任务托盘的 bash 面板；原 = Sidebar plugins tab →「后台命令」L2 tab，已退役）：两桶筛选（运行中/已结束 + 计数，默认运行中；无「全部」桶）、两行式 item（状态 icon + 命令 + 耗时 / pid · exit）、running 行行内两段式终止（✕ → ✓）、点击行开 drawer；
-- **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（running 时 2s 跟随）、两段式终止按钮 + 回执分支 toast。
+- **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（事件驱动跟随：outputWatch 订阅 + outputChanged / updated 帧边沿重拉）、两段式终止按钮 + 回执分支 toast。
 
-数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播），renderer `useBackgroundTasks` per-session 分区。测试框架（vitest 用例）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
+数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/output-file-watcher.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
 
 ## §2 组件结构概述
 
 列表侧（**已退役，2026-09-16**）：原由 `PluginViewContainer.vue`（NATIVE_VIEWS 路由，viewId='background-tasks'）挂 `BackgroundTaskListView.vue`（容器 `background-task-list`），含全量空态、三桶筛选槽、两行式任务行与行内两段式终止、损坏/断连横幅。该路由表、视图组件与筛选分区 composable 均已删除；同一形态（两桶筛选槽 + 两行式 item + 行内两段式终止 + 可行动空态）现由 composer 任务托盘的 bash 面板承载（`packages/renderer/src/components/panel/tray/TrayNativePanel.vue`，testid `tray-bash-*` / `tray-panel-*`）：托盘为运行中/已结束两桶（无「全部」桶），面板内恒渲染筛选槽与单一空态（默认桶空 → 「查看已结束 (N)」显式切桶），无原「全量空态不渲染筛选条」分支（全量无记录时托盘条目整体不渲染，面板不可达）；分桶判据仍是同一 SSOT（`packages/renderer/src/lib/background-task-bucket.ts`）。
 
-Drawer 侧（现行）：`DrawerPanel.vue` tab 栏 bashTask 值（`drawer-tab-bashTask`，复用既有 `drawer-tab-{key}` 模板），`PanelContainer.vue` v-if 分支挂 `BackgroundTaskDetailPanel.vue`（容器 `bash-task-detail`）：命令全文 `bash-task-command` + 复制按钮 `bash-task-copy`、元信息行 `bash-task-meta`（状态色点 `bash-task-status-dot` + taskid/pid/started/duration/exit/reason 各 span）、输出区三态互斥（`bash-task-output` 有内容且 running 时 2s 跟随 / `bash-task-output-unavailable` 文件已清理 / `bash-task-output-empty` loaded 且空）、running 时的两段式终止按钮 `bash-task-kill`（`data-armed="true"` 为确认态）。
+Drawer 侧（现行）：`DrawerPanel.vue` tab 栏 bashTask 值（`drawer-tab-bashTask`，复用既有 `drawer-tab-{key}` 模板），`PanelContainer.vue` v-if 分支挂 `BackgroundTaskDetailPanel.vue`（容器 `bash-task-detail`）：命令全文 `bash-task-command` + 复制按钮 `bash-task-copy`、元信息行 `bash-task-meta`（状态色点 `bash-task-status-dot` + taskid/pid/started/duration/exit/reason 各 span）、输出区三态互斥（`bash-task-output` 有内容（outputChanged / updated 帧边沿重拉） / `bash-task-output-unavailable` 文件已清理（lost）/ `bash-task-output-empty` loaded 且空）、running 时的两段式终止按钮 `bash-task-kill`（`data-armed="true"` 为确认态）。
 
 ## §3 data-testid 清单
 
@@ -1171,14 +1177,15 @@ testid 以组件 template 内 data-testid 属性为准（drawer 表已核实有�
 | `bash-task-meta-taskid` / `-pid` / `-started` / `-duration` | 恒显（duration 文案随 running/终态切换） |
 | `bash-task-meta-exit` | 仅 exitCode 非 undefined |
 | `bash-task-meta-reason` | 仅终态（orphaned 或 exited+reason） |
-| `bash-task-output` | output 拉到且非空（running 时 2s 跟随） |
+| `bash-task-output` | output 拉到且非空（outputChanged / updated 帧边沿重拉） |
 | `bash-task-output-unavailable` | output 文件丢失/清理（lost） |
 | `bash-task-output-empty` | output loaded 但为空 |
 | `bash-task-kill` | 仅 running（killing/终态无按钮）；`data-armed="true"` = 确认态 |
 
 ### 测试注意
 
-- running 计时用 fake timers（列表 1s tick / drawer 输出跟随 2s interval；托盘 bash 面板行同款）；
+- running 计时：drawer 侧不建独立 timer（打开 / 切任务 / 两帧边沿重算 `now`）；列表/托盘 bash 面板行 1s tick 保持既有；
+- 输出跟随：事件驱动（订阅 RPC + 提示帧），drawer 输出跟随不再有 2s interval；单测用 fake timers 锁定「时间推进不触发拉取」；
 - 杀进程是 mock RPC，不会真杀——行内终止断言两段式状态机（testid 切换）而非进程消失；
 - i18n key：drawer 侧见 `packages/renderer/src/i18n/locales/{zh-CN,en-US}/panel.ts`（`panel.sideDrawer.bashTask*`）；列表/计数侧见 `tray.ts`（`panel.tray.*`，聚合器展开并入 panel 命名空间）——原 `sidebar.backgroundTaskList.*` 20 键（filter 3 + 直属字符串 9 + status 6 + 横幅 2）已随 L2 视图退役删除。文案断言用 override `t(key)` 注入而非依赖 locale 文件（组件测试既有形态）。
 

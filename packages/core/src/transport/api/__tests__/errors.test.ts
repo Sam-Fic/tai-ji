@@ -51,7 +51,7 @@ import {
   confirmPluginInstall,
   cancelPluginInstall,
 } from '../domains/plugin'
-import { list as listBackgroundTasks, output as outputBackgroundTask, kill as killBackgroundTask } from '../domains/background-task'
+import { list as listBackgroundTasks, output as outputBackgroundTask, kill as killBackgroundTask, outputWatch as watchBackgroundTaskOutput, outputUnwatch as unwatchBackgroundTaskOutput } from '../domains/background-task'
 import { worktreeApi } from '../domains/worktree'
 import { getQuotaCallRefresh, setQuotaCallRefresh, onQuotaCallRefresh } from '../domains/config'
 
@@ -1540,6 +1540,25 @@ describe("backgroundTaskDomain", () => {
       expect(mockCommand).toHaveBeenCalledWith('backgroundTask.kill', { sessionId: 'sess-1', taskId: 'bt-1' })
       expect(result).toBe(reply)
       expect(result.reason).toBe('killed')
+    })
+  })
+
+  describe('backgroundTask.outputWatch / outputUnwatch 封装（E12）', () => {
+    it('outputWatch：command("backgroundTask.outputWatch", { sessionId, taskId })，watching 透传', async () => {
+      const reply = { sessionId: 'sess-1', taskId: 'bt-1', watching: true }
+      mockCommand.mockResolvedValue(reply)
+      const result = await watchBackgroundTaskOutput('sess-1', 'bt-1')
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.outputWatch', { sessionId: 'sess-1', taskId: 'bt-1' })
+      expect(result).toBe(reply)
+      expect(result.watching).toBe(true)
+    })
+
+    it('outputUnwatch：command("backgroundTask.outputUnwatch", { sessionId, taskId })，watching=false 透传', async () => {
+      const reply = { sessionId: 'sess-1', taskId: 'bt-1', watching: false }
+      mockCommand.mockResolvedValue(reply)
+      const result = await unwatchBackgroundTaskOutput('sess-1', 'bt-1')
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.outputUnwatch', { sessionId: 'sess-1', taskId: 'bt-1' })
+      expect(result.watching).toBe(false)
     })
   })
 });

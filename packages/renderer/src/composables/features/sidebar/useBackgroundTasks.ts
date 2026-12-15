@@ -39,6 +39,17 @@ import type { BackgroundTaskEntry } from '@/lib/background-task-bucket'
 
 /** 广播消息 type（shared protocol.ts SSOT；Server→Client 冒号 camelCase）。 */
 const UPDATED_TYPE = 'backgroundTask:updated'
+/** 输出增长提示帧（realtime-file-refresh E13；只提示不携带内容，消费方 re-tail output）。 */
+const OUTPUT_CHANGED_TYPE = 'backgroundTask:outputChanged'
+
+/**
+ * 后台任务帧边沿事件（面板 re-tail / 计时重算的触发源）：
+ * - updated：registry 变更（spawn / exit / kill 边沿；exit 边沿的权威信号，到达也 re-tail）
+ * - outputChanged：被订阅任务的输出写入提示（只带 taskId）
+ */
+export type BackgroundTaskFrameEdge =
+  | { kind: 'updated' }
+  | { kind: 'outputChanged'; taskId: string }
 
 /** per-session 分区形态。 */
 interface BackgroundTasksPartition {
@@ -64,6 +75,22 @@ type BroadcastListener = (sid: string, tasks: BackgroundTaskEntry[], corrupted: 
 // @data-owner #25
 const broadcastListeners = new Set<BroadcastListener>()
 
+/** 帧边沿 listener（updated / outputChanged，同一物理订阅分发；面板 re-tail 与计时重算的触发源）。 */
+// @data-owner #25
+const frameEdgeListeners = new Set<(sid: string, edge: BackgroundTaskFrameEdge) => void>()
+
+/**
+ * outputWatch 订阅的 renderer 侧 refCount 记账（key = `${sid}\0${taskId}`）：
+ * 首个订阅发 backgroundTask.outputWatch RPC，归零发 backgroundTask.outputUnwatch；
+ * 同 key 多实例（split mode 双 pane）合并为一次物理订阅。
+ */
+// @data-owner #25
+const outputWatchCounts = new Map<string, { sid: string; taskId: string; count: number }>()
+
+function outputWatchKey(sid: string, taskId: string): string {
+  return `${sid}\u0000${taskId}`
+}
+
 /** per-sid 物理订阅表：sid → { count: 实例引用数, unsub: 退订函数 }。 */
 // @data-owner #25
 const sidSubscriptions = new Map<string, { count: number; unsub: () => void }>()
@@ -78,15 +105,24 @@ function acquireBroadcastSubscription(sid: string): void {
   // 的迟到广播仍带旧 sid 进来，实例 listener 拿 capturedSid 调 updateFor 写旧 sid 分区，
   // 不污染新 sid 分区（M1 竞态结构性消除，ADR-0049）。
   const unsub = events.on(sid, (msg) => {
-    if (msg.type !== UPDATED_TYPE) return
-    // session 通道 handler 无泛型收窄（events.ts 宽 MessageHandler）；payload 形状由
-    // shared protocol.ts ServerMessageMap 契约化，运行时仅检查 tasks 数组（坏形状跳过本拍，
-    // 下拍广播/拉取自愈）。corrupted 缺省按 false（协议字段前向兼容，S7）。
-    const payload = msg.payload as { tasks?: unknown; corrupted?: unknown }
-    if (!Array.isArray(payload.tasks)) return
-    const corrupted = payload.corrupted === true
-    for (const listener of broadcastListeners) {
-      listener(sid, payload.tasks as BackgroundTaskEntry[], corrupted)
+    if (msg.type === UPDATED_TYPE) {
+      // session 通道 handler 无泛型收窄（events.ts 宽 MessageHandler）；payload 形状由
+      // shared protocol.ts ServerMessageMap 契约化，运行时仅检查 tasks 数组（坏形状跳过本拍，
+      // 下拍广播/拉取自愈）。corrupted 缺省按 false（协议字段前向兼容，S7）。
+      const payload = msg.payload as { tasks?: unknown; corrupted?: unknown }
+      if (!Array.isArray(payload.tasks)) return
+      const corrupted = payload.corrupted === true
+      for (const listener of broadcastListeners) {
+        listener(sid, payload.tasks as BackgroundTaskEntry[], corrupted)
+      }
+      for (const listener of frameEdgeListeners) listener(sid, { kind: 'updated' })
+      return
+    }
+    if (msg.type === OUTPUT_CHANGED_TYPE) {
+      // 提示帧只带 sessionId + taskId（不带内容——拉为主 ADR-0097）：坏形状丢弃本帧
+      const payload = msg.payload as { taskId?: unknown }
+      if (typeof payload.taskId !== 'string' || payload.taskId === '') return
+      for (const listener of frameEdgeListeners) listener(sid, { kind: 'outputChanged', taskId: payload.taskId })
     }
   })
   sidSubscriptions.set(sid, { count: 1, unsub })
@@ -137,7 +173,60 @@ export function __resetBackgroundTasksForTest(): void {
   for (const { unsub } of sidSubscriptions.values()) unsub()
   sidSubscriptions.clear()
   broadcastListeners.clear()
+  frameEdgeListeners.clear()
+  outputWatchCounts.clear()
   listFetchDedup.clear()
+}
+
+// ── 输出观测订阅记账（realtime-file-refresh E12；renderer 侧 refCount）──
+
+function acquireOutputWatch(sid: string, taskId: string): void {
+  const key = outputWatchKey(sid, taskId)
+  const existing = outputWatchCounts.get(key)
+  if (existing) {
+    existing.count += 1
+    return
+  }
+  outputWatchCounts.set(key, { sid, taskId, count: 1 })
+  void backgroundTaskApi.outputWatch(sid, taskId).catch((err: unknown) => {
+    // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志；
+    // 下一个帧边沿 / 重连边沿会重试订阅，不影响拉取为主的内容新鲜度。
+    console.debug('[background-tasks] outputWatch failed', sid, taskId, err)
+  })
+}
+
+function releaseOutputWatch(sid: string, taskId: string): void {
+  const key = outputWatchKey(sid, taskId)
+  const existing = outputWatchCounts.get(key)
+  if (!existing) return
+  existing.count -= 1
+  if (existing.count > 0) return
+  outputWatchCounts.delete(key)
+  void backgroundTaskApi.outputUnwatch(sid, taskId).catch((err: unknown) => {
+    // 降级策略（best-effort）：退订失败仅留诊断日志；runtime 侧另有任务终态 / session 删除
+    // 自动清理兜底，不阻塞本地 refCount 归零。
+    console.debug('[background-tasks] outputUnwatch failed', sid, taskId, err)
+  })
+}
+
+/**
+ * 重连边沿重放订阅（事件边沿，无定时器）：先发一次 outputUnwatch 清掉同进程残留的旧订阅
+ * 计数（同 runtime 重连时旧订阅表仍在），再发 outputWatch 重建——成对 net 归零，不漂移。
+ */
+async function replayOutputWatches(): Promise<void> {
+  for (const { sid, taskId } of [...outputWatchCounts.values()]) {
+    const key = outputWatchKey(sid, taskId)
+    try {
+      await backgroundTaskApi.outputUnwatch(sid, taskId)
+      // await 窗口内订阅已释放（面板卸载 / 退订）→ 不重建
+      if (!outputWatchCounts.has(key)) continue
+      await backgroundTaskApi.outputWatch(sid, taskId)
+    } catch (err) {
+      // 降级策略（best-effort）：重连重放失败只留诊断日志；下一个输出帧 / 用户动作仍可收敛，
+      // 不阻断其他订阅项的重放。
+      console.debug('[background-tasks] outputWatch replay failed', sid, taskId, err)
+    }
+  }
 }
 
 export interface UseBackgroundTasksReturn {
@@ -149,6 +238,15 @@ export interface UseBackgroundTasksReturn {
    * 调用方无需 try-catch）。
    */
   refresh: (targetSid?: string) => Promise<void>
+  /**
+   * 订阅帧边沿（updated / outputChanged；经同一 per-sid 物理订阅分发，规则 2）。
+   * 注销随本 composable 所在 scope 销毁自动完成（无需消费方手动调）。
+   */
+  onFrameEdge: (handler: (sid: string, edge: BackgroundTaskFrameEdge) => void) => void
+  /** 获取某任务输出观测订阅（renderer 侧 refCount；首个订阅发 outputWatch RPC）。 */
+  acquireOutputWatch: (sid: string, taskId: string) => void
+  /** 释放某任务输出观测订阅（归零发 outputUnwatch RPC）。 */
+  releaseOutputWatch: (sid: string, taskId: string) => void
 }
 
 /**
@@ -240,21 +338,39 @@ export function useBackgroundTasks(sessionIdRef: Ref<string | null | undefined>)
   // 重连恢复路径（S6）：runtime 重启/WS 断连后 ring 为空（重放无补偿），列表停留旧缓存——
   // connected 边沿重新拉取当前焦点 sid。每实例各自 watch 并写各自分区（badge 常驻实例 + 列表
   // 视图实例同 sid 时 RPC 经 requestSharedList 去重收敛为一次）；不 immediate（挂载期由
-  // 拉取路径覆盖，仅响应断→连边沿）。
+  // 拉取路径覆盖，仅响应断→连边沿）。输出观测订阅同一边沿重放（E12：事件边沿，无定时器）。
   watch(getState(), (s) => {
-    if (s === 'connected') void refresh()
+    if (s === 'connected') {
+      void refresh()
+      void replayOutputWatches()
+    }
   })
+
+  // 帧边沿 listener 注册（实例级持有，scope 销毁时从模块集移除）
+  const localEdgeListeners = new Set<(sid: string, edge: BackgroundTaskFrameEdge) => void>()
+  function onFrameEdge(handler: (sid: string, edge: BackgroundTaskFrameEdge) => void): void {
+    localEdgeListeners.add(handler)
+    frameEdgeListeners.add(handler)
+  }
 
   // cleanup 编排：session 销毁（useSidebar.deleteSession → triggerSessionCleanups）时的
   // 分区删除与僵尸写回拦截（deletedSids）均由 useSessionScopedState 自动注册承载
   //（D-B2-1），本模块无自有簿记需登记。
   onScopeDispose(() => {
     broadcastListeners.delete(listener)
+    for (const handler of localEdgeListeners) frameEdgeListeners.delete(handler)
+    localEdgeListeners.clear()
     // 释放本实例持有的订阅引用（watch 维护的 acquire/release 在卸载后不再触发，此处按
     // 卸载时刻的 sid 补一次 release；旧 sid 已在切换时释放过）
     const sid = normalizedSid.value
     if (sid) releaseBroadcastSubscription(sid)
   })
 
-  return { current: scoped.current, refresh }
+  return {
+    current: scoped.current,
+    refresh,
+    onFrameEdge,
+    acquireOutputWatch,
+    releaseOutputWatch,
+  }
 }

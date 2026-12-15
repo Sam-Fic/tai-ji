@@ -43,18 +43,36 @@ import { nextTick } from 'vue'
 import type { FileNode } from '@taiji/shared'
 
 // ── mock：任务分区状态根（测试直接 mutate 模拟 list reply / 广播 / 终态翻转）──
+// 帧边沿（updated / outputChanged）由测试经 capturedEdgeHandlers 手动派发；
+// outputWatch 订阅的 acquire / release 用 spy 记录（renderer 侧 refCount 记账在真实模块单测覆盖）
 let partitionState: { tasks: BackgroundTaskEntry[]; loaded: boolean }
+type TestFrameEdge = { kind: 'updated' } | { kind: 'outputChanged'; taskId: string }
+const capturedEdgeHandlers: Array<(sid: string, edge: TestFrameEdge) => void> = []
+const acquireOutputWatch = vi.fn()
+const releaseOutputWatch = vi.fn()
 vi.mock('@/composables/features/sidebar/useBackgroundTasks', () => ({
   useBackgroundTasks: () => ({
     current: computed(() => partitionState),
     refresh: vi.fn().mockResolvedValue(undefined),
+    onFrameEdge: (handler: (sid: string, edge: TestFrameEdge) => void) => {
+      capturedEdgeHandlers.push(handler)
+    },
+    acquireOutputWatch,
+    releaseOutputWatch,
   }),
 }))
 
-// ── mock：output/kill RPC（domain 薄转发，回执形状 = shared protocol.ts SSOT）──
+/** 派发一帧边沿到本测试生命周期内注册的全部 handler（模拟 useBackgroundTasks 物理订阅分发） */
+function emitEdge(edge: TestFrameEdge, sid: string = SID): void {
+  for (const handler of capturedEdgeHandlers) handler(sid, edge)
+}
+
+// ── mock：output/kill/outputWatch RPC（domain 薄转发，回执形状 = shared protocol.ts SSOT）──
 vi.mock('@taiji/core/transport/api/domains/background-task', () => ({
   output: vi.fn(),
   kill: vi.fn(),
+  outputWatch: vi.fn(),
+  outputUnwatch: vi.fn(),
 }))
 
 // ── i18n 文件内 override：t(key, named) → `key(k=v)`（key 引用 + 参数双断言范围）──
@@ -112,6 +130,7 @@ function mountDetail() {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  capturedEdgeHandlers.length = 0
   _resetDrawerForTest()
   bindDrawerSessionId(ref(SID))
   usePanelStore().loadSession(ROOT_PANEL_ID, SID)
@@ -119,6 +138,7 @@ beforeEach(() => {
   vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
   // output 默认回执：非跟随用例（元信息/kill 组）挂载首次拉取不落 debug 噪音
   vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply())
+  vi.mocked(backgroundTaskApi.outputWatch).mockResolvedValue({ sessionId: SID, taskId: TASK_ID, watching: true })
   useToast().toasts.value = []
 })
 
@@ -215,14 +235,14 @@ describe('BackgroundTaskDetailPanel 元信息渲染（G2）', () => {
   })
 })
 
-describe('BackgroundTaskDetailPanel 输出加载（D7 修订：打开/切任务拉一次，无自动跟随——ADR-0190 丁类退役）', () => {
+describe('BackgroundTaskDetailPanel 输出跟随（realtime-file-refresh E15：事件驱动 + 1 跑 + 1 排，零 timer）', () => {
   // 本节专用 fake timers（原文件顶层，下沉节内——不渗漏到 FileView 节的真实 setTimeout 链）
   beforeEach(() => {
     vi.useFakeTimers({ now: FIXED_NOW })
   })
 
 
-  it('running：挂载拉取一次；时间推进不再触发拉取（自动跟随已退役——重开 drawer 或切任务再拉）', async () => {
+  it('running：挂载拉取一次 + acquire outputWatch；时间推进不再触发拉取（零 timer）；卸载 release', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
     vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'tail-1' }))
@@ -230,32 +250,161 @@ describe('BackgroundTaskDetailPanel 输出加载（D7 修订：打开/切任务�
     await flushPromises()
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
     expect(backgroundTaskApi.output).toHaveBeenCalledWith(SID, TASK_ID)
+    expect(acquireOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
     expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('tail-1')
 
     await vi.advanceTimersByTimeAsync(6000)
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    expect(releaseOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
+  })
+
+  it('outputChanged 帧（命中选中任务）：尾随重拉 output + 计时事件边沿重算（F6，无 timer）；drawer 不动', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-1' }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
+      'panel.sideDrawer.bashTaskRunningFor(duration=00:37)',
+    )
+
+    // 零 timer：仅时间推进不触发拉取也不改写计时（running 计时不建独立 timer）
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
+      'panel.sideDrawer.bashTaskRunningFor(duration=00:37)',
+    )
+
+    // 输出到达边沿（outputChanged）：重拉 output + now 重算 → 时长递增（事件驱动）
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-1\nline-2' }))
+    emitEdge({ kind: 'outputChanged', taskId: TASK_ID })
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toContain('line-2')
+    expect(wrapper.find('[data-testid="bash-task-meta-duration"]').text()).toBe(
+      'panel.sideDrawer.bashTaskRunningFor(duration=00:41)',
+    )
     wrapper.unmount()
   })
 
-  it('任务终态（分区条目 state 翻转）：终态广播不触发额外拉取（无跟随机制，零 timer 刷新）', async () => {
+  it('outputChanged 帧（非选中任务）/ 异 sid 帧：忽略，不重拉；updated 帧：重拉 + 计时重算', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
-    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply())
     const wrapper = mountDetail()
     await flushPromises()
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
 
-    // 广播送达 → 分区条目翻终态（无自动跟随——广播只翻状态不拉输出）
+    emitEdge({ kind: 'outputChanged', taskId: 'bt-other' })
+    emitEdge({ kind: 'updated' }, 'sess-other')
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+
+    // updated 帧（registry 变更，含 exit 边沿）：到达也重拉
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'updated-tail' }))
+    emitEdge({ kind: 'updated' })
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('updated-tail')
+    wrapper.unmount()
+  })
+
+  it('在途期间连续帧边沿：1 跑 + 1 排（尾随补拉合并为一次），终态 = 最新输出', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    let resolveFirst!: (reply: ReturnType<typeof outputReply>) => void
+    vi.mocked(backgroundTaskApi.output).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve }),
+    )
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1) // 首次在途
+
+    // 在途期间连续 3 次 outputChanged 帧 → 不并发重拉（同 key 复用）
+    emitEdge({ kind: 'outputChanged', taskId: TASK_ID })
+    emitEdge({ kind: 'outputChanged', taskId: TASK_ID })
+    emitEdge({ kind: 'updated' })
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+
+    // 放行首轮 → 尾随补拉自动再跑一轮
+    vi.mocked(backgroundTaskApi.output).mockResolvedValueOnce(outputReply({ text: 'latest-tail' }))
+    resolveFirst(outputReply({ text: 'stale-tail' }))
+    await flushPromises()
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('latest-tail')
+    wrapper.unmount()
+  })
+
+  it('任务终态（分区条目 state 翻转 = exit 边沿）：重拉一次呈现最终输出 + 释放 outputWatch；之后零拉取', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-28' }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+
+    // 终态翻转（exit 边沿）：至少重拉一次呈现最终输出 + outputUnwatch
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'line-28\nline-30' }))
     partitionState.tasks = [
-      makeEntry({ state: 'exited', exitCode: 1, reason: 'natural', endedAt: FIXED_NOW, durationMs: 1000 }),
+      makeEntry({ state: 'exited', exitCode: 0, reason: 'natural', endedAt: FIXED_NOW, durationMs: 1000 }),
     ]
     await flushPromises()
+    expect(releaseOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toContain('line-30')
+
     await vi.advanceTimersByTimeAsync(6000)
-    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
+    expect(backgroundTaskApi.output).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
 
-  it('组件卸载（drawer 关闭同机制）：卸载后零拉取（无 interval 可清理——单次拉取模型）', async () => {
+  it('切任务：释放旧任务 outputWatch + 获取新任务；旧回执迟到不写新视图', async () => {
+    const TASK_ID_2 = 'bt-20260906-d4e5f6'
+    partitionState.tasks = [makeEntry(), makeEntry({ taskId: TASK_ID_2, command: 'pnpm lint' })]
+    selectTask(TASK_ID)
+    let resolveOld!: (reply: ReturnType<typeof outputReply>) => void
+    vi.mocked(backgroundTaskApi.output).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveOld = resolve }),
+    )
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(acquireOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
+
+    vi.mocked(backgroundTaskApi.output).mockResolvedValueOnce(outputReply({ taskId: TASK_ID_2, text: 'new-task-tail' }))
+    selectTask(TASK_ID_2)
+    await flushPromises()
+    expect(releaseOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
+    expect(acquireOutputWatch).toHaveBeenCalledWith(SID, TASK_ID_2)
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('new-task-tail')
+
+    // 旧任务回执迟到 → seq 守卫丢弃
+    resolveOld(outputReply({ text: 'old-task-tail' }))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('new-task-tail')
+    await expect(wrapper.find('[data-testid="bash-task-command"]').text()).toBe('pnpm lint')
+    wrapper.unmount()
+  })
+
+  it('lost 态随帧边沿到达：outputChanged 重拉回 lost=true → 「输出不可用」文案，不保留旧内容（B6）', async () => {
+    partitionState.tasks = [makeEntry()]
+    selectTask(TASK_ID)
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: 'old-line-content' }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-output"]').text()).toBe('old-line-content')
+
+    vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply({ text: '', lost: true }))
+    emitEdge({ kind: 'outputChanged', taskId: TASK_ID })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bash-task-output-unavailable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bash-task-output"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('组件卸载（drawer 关闭同机制）：卸载后零拉取且 outputUnwatch 释放（无 interval 可清理）', async () => {
     partitionState.tasks = [makeEntry()]
     selectTask(TASK_ID)
     vi.mocked(backgroundTaskApi.output).mockResolvedValue(outputReply())
@@ -263,6 +412,7 @@ describe('BackgroundTaskDetailPanel 输出加载（D7 修订：打开/切任务�
     await flushPromises()
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
     wrapper.unmount()
+    expect(releaseOutputWatch).toHaveBeenCalledWith(SID, TASK_ID)
 
     await vi.advanceTimersByTimeAsync(6000)
     expect(backgroundTaskApi.output).toHaveBeenCalledTimes(1)
@@ -281,6 +431,8 @@ describe('BackgroundTaskDetailPanel 输出加载（D7 修订：打开/切任务�
     expect(wrapper.find('[data-testid="bash-task-output"]').exists()).toBe(false)
     // 元信息不受输出丢失影响（§3.1：元信息正常展示）
     expect(wrapper.find('[data-testid="bash-task-meta-pid"]').exists()).toBe(true)
+    // 终态任务不 acquire outputWatch
+    expect(acquireOutputWatch).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

@@ -28,6 +28,7 @@ import {
   isTerminalBackgroundTaskState,
   type BackgroundTaskRegistryEntry,
 } from '@zhushanwen/extension-protocol'
+import type { OutputFileWatcher } from '../../infra/system/output-file-watcher.js'
 import {
   isPidAlive,
   killProcessTree,
@@ -52,6 +53,27 @@ import {
 } from './output-tail.js'
 
 const LOG_TAG = '[bg-task-service]'
+
+/**
+ * 输出文件观测器窄接口（realtime-file-refresh E14 / E12）：组合根注入真实
+ * OutputFileWatcher（infra），单测注入替身；未注入时 outputWatch 恒回 watching=false。
+ */
+export type BackgroundTaskOutputWatcher = Pick<
+  OutputFileWatcher,
+  'watch' | 'unwatch' | 'unwatchSession' | 'isWatching'
+>
+
+/** 单个 (sessionId, taskId) 的输出观测订阅（refCount 合并多订阅方）。 */
+interface OutputSubscription {
+  sessionId: string
+  taskId: string
+  count: number
+  outputFile: string
+}
+
+function outputSubscriptionKey(sessionId: string, taskId: string): string {
+  return `${sessionId}\u0000${taskId}`
+}
 
 /** 进程原语回退路径诊断的 console 适配（protocol onFallback → runtime console 通道；对齐 reaper 同款注入形态）。 */
 const processFallbackLog: ProcessFallbackLogger = (step, err) =>
@@ -125,6 +147,13 @@ export class BackgroundTaskService {
   private readonly watched = new Set<string>()
   /** 共享 last-seen mtime（事件钩子/自写自检两方共用的唯一变更判定状态，D2）。 */
   private readonly lastSeenMtime = new Map<string, number | undefined>()
+  /**
+   * 输出文件观测订阅表（realtime-file-refresh E12）：key = `${sessionId}\0${taskId}`，
+   * refCount 合并多订阅方（多 panel）。需求驱动：无订阅者零观测零帧（B5）。
+   */
+  private readonly outputSubscriptions = new Map<string, OutputSubscription>()
+  /** 输出文件观测器（组合根后置注入，同 setMessageBus 模式；未注入时 outputWatch 恒回 false）。 */
+  private outputFileWatcher: BackgroundTaskOutputWatcher | null = null
 
   constructor(options: BackgroundTaskServiceOptions) {
     this.onTasksChanged = options.onTasksChanged
@@ -151,6 +180,120 @@ export class BackgroundTaskService {
   unwatch(sessionId: string): void {
     this.watched.delete(sessionId)
     this.lastSeenMtime.delete(sessionId)
+    // 输出观测订阅随之释放（session 删除 → 关闭该 session 全部 watcher；E14 生命周期）
+    for (const [key, sub] of [...this.outputSubscriptions]) {
+      if (sub.sessionId !== sessionId) continue
+      this.outputSubscriptions.delete(key)
+      console.log(`${LOG_TAG} outputWatch release sid=${sessionId} taskId=${sub.taskId} reason=session-destroyed subscribers=0`)
+    }
+    this.outputFileWatcher?.unwatchSession(sessionId)
+  }
+
+  /** 注入输出文件观测器（组合根后置注入，同 setMessageBus / setConfigService 惯例）。 */
+  setOutputFileWatcher(watcher: BackgroundTaskOutputWatcher | undefined): void {
+    this.outputFileWatcher = watcher ?? null
+  }
+
+  // ── 输出文件观测订阅（realtime-file-refresh E12 / B3 / B5 / B6）──────────
+
+  /**
+   * 订阅任务输出文件观测（需求驱动；runtime 侧按 (sessionId, taskId) refCount）：
+   * - 首个订阅 → 对 registry 条目的 outputFile 挂 fs.watch（路径零推导，I-13）
+   * - 已有订阅 → refCount +1 不新建 watcher；若 watcher 已因 error / 文件被删被拆，
+   *   本次订阅边沿重挂（失败 → 拆订阅回 false）
+   * - 条目不存在 / 已终态 / 输出文件不可挂载 → watching=false（幂等，不报错、不入表）
+   *
+   * @returns 本次调用后的观测态（watching）
+   */
+  outputWatch(sessionId: string, taskId: string): boolean {
+    const entry = this.listTasks(sessionId).entries.find((e) => e.taskId === taskId)
+    if (!entry || isTerminalBackgroundTaskState(entry.state)) {
+      this.releaseOutputSubscription(sessionId, taskId, 'task-terminal')
+      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=${entry ? 'task-terminal' : 'task-missing'}`)
+      return false
+    }
+    const watcher = this.outputFileWatcher
+    if (!watcher) {
+      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=no-watcher`)
+      return false
+    }
+    const key = outputSubscriptionKey(sessionId, taskId)
+    const existing = this.outputSubscriptions.get(key)
+    if (existing) {
+      existing.count += 1
+      if (!watcher.isWatching(sessionId, taskId) && !watcher.watch(sessionId, taskId, existing.outputFile)) {
+        // 重挂失败（文件已丢失 / 不可挂）：拆订阅回 watching=false（下次订阅边沿再试）
+        this.outputSubscriptions.delete(key)
+        console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=watch-failed`)
+        return false
+      }
+      console.log(`${LOG_TAG} outputWatch subscribe sid=${sessionId} taskId=${taskId} subscribers=${existing.count}`)
+      return true
+    }
+    if (!watcher.watch(sessionId, taskId, entry.outputFile)) {
+      console.log(`${LOG_TAG} outputWatch skip sid=${sessionId} taskId=${taskId} reason=watch-failed`)
+      return false
+    }
+    this.outputSubscriptions.set(key, { sessionId, taskId, count: 1, outputFile: entry.outputFile })
+    console.log(`${LOG_TAG} outputWatch subscribe sid=${sessionId} taskId=${taskId} subscribers=1`)
+    return true
+  }
+
+  /**
+   * 退订任务输出文件观测：refCount −1，归零才关 watcher。
+   * @returns 本次调用后的观测态（watching = 仍有订阅且 watcher 在场）
+   */
+  outputUnwatch(sessionId: string, taskId: string): boolean {
+    const key = outputSubscriptionKey(sessionId, taskId)
+    const existing = this.outputSubscriptions.get(key)
+    if (!existing) {
+      // 幂等：无订阅（任务终态已自动清理 / 重复退订）→ false
+      return false
+    }
+    existing.count -= 1
+    if (existing.count > 0) {
+      console.log(`${LOG_TAG} outputUnwatch sid=${sessionId} taskId=${taskId} subscribers=${existing.count}`)
+      return this.outputFileWatcher?.isWatching(sessionId, taskId) ?? false
+    }
+    this.outputSubscriptions.delete(key)
+    this.outputFileWatcher?.unwatch(sessionId, taskId)
+    console.log(`${LOG_TAG} outputUnwatch sid=${sessionId} taskId=${taskId} subscribers=0`)
+    return false
+  }
+
+  /** 订阅清理单点：拆订阅 + 关 watcher + 日志留痕（exit 边沿 / session 删除 / span 死条目共用）。 */
+  private releaseOutputSubscription(sessionId: string, taskId: string, reason: string): void {
+    const key = outputSubscriptionKey(sessionId, taskId)
+    if (!this.outputSubscriptions.delete(key)) return
+    this.outputFileWatcher?.unwatch(sessionId, taskId)
+    console.log(`${LOG_TAG} outputWatch release sid=${sessionId} taskId=${taskId} reason=${reason} subscribers=0`)
+  }
+
+  /**
+   * exit / 终态收尾：checkForChanges 检测到 registry 变化后，对已有输出订阅重读条目——
+   * 条目缺失或转终态即释放订阅并关 watcher（B3「任务退出后订阅自动清理」）。
+   * 只在存在订阅时读 registry（有界：订阅只在可见 drawer 打开期间存在）。
+   */
+  private reapTerminalOutputSubscriptions(): void {
+    if (this.outputSubscriptions.size === 0) return
+    const sessions = new Set<string>()
+    for (const sub of this.outputSubscriptions.values()) sessions.add(sub.sessionId)
+    for (const sessionId of sessions) {
+      let entries: BackgroundTaskRegistryEntry[]
+      try {
+        entries = this.listTasks(sessionId).entries
+      } catch (err) {
+        console.warn(`${LOG_TAG} outputWatch reap skipped (registry read failed): sid=${sessionId}`, err instanceof Error ? err.message : err)
+        continue
+      }
+      const byId = new Map(entries.map((e) => [e.taskId, e]))
+      for (const sub of [...this.outputSubscriptions.values()]) {
+        if (sub.sessionId !== sessionId) continue
+        const entry = byId.get(sub.taskId)
+        if (entry && !isTerminalBackgroundTaskState(entry.state)) continue
+        this.releaseOutputSubscription(sessionId, sub.taskId, 'task-ended')
+      }
+    }
   }
 
   // ── registry 读（D1） ────────────────────────────────────────────
@@ -208,12 +351,18 @@ export class BackgroundTaskService {
       // 广播时点文件已完整落盘（tmp+rename 原子性），消费方读到的即最新值
       this.onTasksChanged(sessionId)
     }
+    // exit 边沿：registry 变化后清理已转终态任务的输出观测订阅（B3）
+    this.reapTerminalOutputSubscriptions()
   }
 
   /** 清空 watched 状态（service 生命周期终点）。 */
   dispose(): void {
     this.watched.clear()
     this.lastSeenMtime.clear()
+    for (const sub of this.outputSubscriptions.values()) {
+      this.outputFileWatcher?.unwatch(sub.sessionId, sub.taskId)
+    }
+    this.outputSubscriptions.clear()
   }
 
   // ── kill 五分支矩阵（D6 表格逐行） ────────────────────────────────
