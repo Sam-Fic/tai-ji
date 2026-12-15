@@ -1,7 +1,7 @@
 // src/__tests__/index.test.ts
 // Tests the factory + execute orchestration (FR-1/7/8/9/10/13) with mocked ctx/pi.
-import { getAskUserAnswer, getAskUserOther } from "@zhushanwen/extension-protocol";
-import { describe, expect, it } from "vitest";
+import { getAskUserAnswer, getAskUserOther, isNoAskActive, NO_ASK_INTERCEPT_GUIDANCE, NO_ASK_INTERCEPT_TEXT, NO_ASK_SLOT_KEY } from "@zhushanwen/extension-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import factory from "../index";
 import { mockTui, stubTheme } from "./fixtures";
@@ -1024,5 +1024,93 @@ describe("protoAnswersToResult 解码视图等价锚（internal Question ≡ 旧
 		expect(getAskUserAnswer({ Tools: JSON.stringify(["B", "A"]) }, internal[1]!)).toEqual(["B", "A"]);
 		expect(getAskUserOther({ "Tools__other": "Custom" }, internal[1]!)).toBe("Custom");
 		expect(getAskUserAnswer({}, internal[0]!)).toBeUndefined();
+	});
+});
+
+// ── F7/E13: no-ask 全托管拦截（execute 校验后的单点拦截）──
+// 与本文件同 mock 形态（getTool / makeCtx / makeHeadlessCtx），slot 注入控制 isNoAskActive。
+// 锁三件事：
+//  ① 激活 → 固定文案 Result（details: questions 空 / answers 空 / cancelled:false /
+//     summary = NO_ASK_INTERCEPT_TEXT），零交互挂起（ui.custom 不被触达）；
+//  ② 非激活（slot 显式 false / slot 缺席 fail-open）→ 原 headless 分支照常 throw +
+//     disableAskUser 收尾，零变化；
+//  ③ 拦截点位于参数校验之后（激活 + 非法参数仍走校验 throw——锁定插点次序，防上移吞校验）。
+
+/** 注入 no-ask 谓词 slot（goal 扩展在生产挂闭包，测试直接置函数）。 */
+const setNoAsk = (active: boolean): void => {
+	Reflect.set(globalThis, NO_ASK_SLOT_KEY, () => active);
+};
+
+afterEach(() => {
+	Reflect.deleteProperty(globalThis, NO_ASK_SLOT_KEY);
+});
+
+describe("execute — no-ask intercept (F7 / E13)", () => {
+	it("激活 → 固定文案正常返回（软拦截，非 error 结果），details 四字段形状，零交互挂起", async () => {
+		setNoAsk(true);
+		expect(isNoAskActive()).toBe(true);
+		const tool = getTool();
+		const ctx = makeCtx();
+		const custom = vi.spyOn(ctx.ui, "custom");
+
+		const res = (await tool.execute("id", validSingle, undefined, undefined, ctx)) as {
+			isError?: boolean;
+			content: { type: string; text: string }[];
+			details: { questions: unknown[]; answers: Record<string, string>; cancelled: boolean; summary: string };
+		};
+
+		// 软拦截：正常返回（非 throw / 非 error 结果——不进工具报错审计）
+		expect(res.isError).toBeFalsy();
+		expect(res.content[0]!.text).toBe(`${NO_ASK_INTERCEPT_TEXT}\n${NO_ASK_INTERCEPT_GUIDANCE}`);
+		expect(res.details).toEqual({
+			questions: [],
+			answers: {},
+			cancelled: false,
+			summary: NO_ASK_INTERCEPT_TEXT,
+		});
+		// 拦截在交互之前：ui.custom 不被触达（审批/表单不挂起）
+		expect(custom).not.toHaveBeenCalled();
+	});
+
+	it("激活 + 非法参数仍走校验 throw（拦截点位于校验之后，不吞参数校验）", async () => {
+		setNoAsk(true);
+		const tool = getTool();
+		await expect(
+			tool.execute(
+				"id",
+				{
+					questions: [
+						{ question: "Same", options: [{ label: "A" }, { label: "B" }] },
+						{ question: "Same", options: [{ label: "C" }, { label: "D" }] },
+					],
+				},
+				undefined,
+				undefined,
+				makeCtx(),
+			),
+		).rejects.toThrow("Duplicate");
+	});
+
+	it("slot 显式 false → 原 headless 分支照常 throw + disableAskUser 收尾", async () => {
+		setNoAsk(false);
+		const captured: string[][] = [];
+		const tool = getTool({
+			setActiveTools: (names: string[]) => {
+				captured.push(names);
+			},
+		});
+		await expect(
+			tool.execute("id", validSingle, undefined, undefined, makeHeadlessCtx()),
+		).rejects.toThrow(/disabled/);
+		// 原路径的禁用收尾未变（防 LLM 反复重试）
+		expect(captured[0]).not.toContain("ask_user");
+	});
+
+	it("slot 缺席（goal 扩展被禁用）→ fail-open 走原路径 headless throw", async () => {
+		expect(isNoAskActive()).toBe(false);
+		const tool = getTool();
+		await expect(
+			tool.execute("id", validSingle, undefined, undefined, makeHeadlessCtx()),
+		).rejects.toThrow(/disabled/);
 	});
 });
