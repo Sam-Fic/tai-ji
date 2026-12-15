@@ -44,6 +44,16 @@ export function runningSubagentRecordsOf(sessionId: string): SubagentRecord[] {
   return (recordsBySession.get(sessionId) ?? []).filter(isSubagentRecordRunning)
 }
 
+/**
+ * 该 session 全量 subagent 记录读口（mobile-redesign §4 @ 候选数据面对齐桌面：桌面
+ * CommandPopover @ 通道 = subagentStore per-session 分区全量 records，不只运行中——
+ * 运行中过滤使候选常态恒空。与 runningSubagentRecordsOf 同一分区同一判据源，
+ * 单数据源禁第二副本）。
+ */
+export function subagentRecordsOf(sessionId: string): SubagentRecord[] {
+  return recordsBySession.get(sessionId) ?? []
+}
+
 /** 测试重置（模块级分区单例跨用例残留清零；生产代码禁止消费，对齐 __testing 先例） */
 function resetSubagentPartitionsForTest(): void {
   recordsBySession.clear()

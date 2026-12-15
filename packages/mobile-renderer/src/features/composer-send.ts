@@ -15,6 +15,7 @@ import { attachmentsOf, clearReadyAttachmentsById, readyImageSegmentsOf } from '
 import { showToast } from '../shell/toast'
 import type { Segment } from '@taiji/shared'
 import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEditAnchorOf, useChatInstance } from '../shell/app-runtime'
+import { closeSheet } from '../shell/sheet-manager'
 import { showErrorBar } from '../shell/error-bar'
 import type { DeliveryTiming } from './delivery-timing'
 
@@ -107,6 +108,13 @@ export function useComposerSend(
     }
   }
 
+  /** 发送成功收尾（成功路径单点）：清输入 + 收层。失败路径不经过此点——错误行/回填
+   *  保留可重试。closeSheet 幂等（无槽位 no-op）：收起态发送（无浮层）同链无害。 */
+  function finishAfterSuccess(src: ComposerSendInputSource): void {
+    closeSheet()
+    src.clearInput()
+  }
+
   async function deliverOnce(): Promise<void> {
     const sid = sessionIdRef.value
     const src = input.value
@@ -127,13 +135,13 @@ export function useComposerSend(
         const reply = await editDelivery(sid, anchorUuid, segmentsToPrompt(segments), segments)
         clearQueueEditFor(sid)
         if (reply.edited) {
-          src.clearInput()
+          finishAfterSuccess(src)
           clearReadyAttachmentsById(sid, sentAttachmentIds)
           return
         }
         showErrorBar(t(editReplyNoticeKey(reply.reason)))
         if (!(await deliverNew(sid, segments, src))) return
-        src.clearInput()
+        finishAfterSuccess(src)
         clearReadyAttachmentsById(sid, sentAttachmentIds)
         return
       }
@@ -148,7 +156,7 @@ export function useComposerSend(
       console.error('[composer] send failed:', e)
       return
     }
-    src.clearInput()
+    finishAfterSuccess(src)
   }
 
   async function deliverNew(sid: string, segments: Segment[], src: ComposerSendInputSource): Promise<boolean> {

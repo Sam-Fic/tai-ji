@@ -325,6 +325,8 @@ export default {
       groupSubagents: 'Subagents',
       skillMark: 'Skill',
       empty: 'No matches',
+      newSubagent: 'New subagent…',
+      newSubagentPlaceholder: 'New task',
     },
     queueSheet: {
       title: 'Queue',

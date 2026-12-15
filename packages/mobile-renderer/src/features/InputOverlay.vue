@@ -1,29 +1,44 @@
 <script setup lang="ts">
-// InputOverlay —— 半屏输入浮层（G4，spec §9.2.5/§10.11）。
-// - 从底部占约半屏（45dvh），上方对话流保持可滚动（遮罩上半屏不拦截滚动：pointer-events 穿透）
-// - 底部单行：`/` `#` `@` 三个快捷符号 + split 发送位（发送逻辑经 useComposerSend 共享，
-//   输入源 = ComposerInput 实例段）；不设顶部工具栏与折叠按钮
-// - 收起：点对话流（非滚动）/把手/Esc；滚动对话流不收起
-// - 草稿：ComposerInput 输入即写草稿表（onInputChange → setDraft）；再开恢复同一草稿
-//   （ComposerInput 挂载时 setText 回填，聚焦到末尾）
-// - 候选面板挂点（G5 枝 3 接 CandidatePanel；本枝先落 `/` `#` `@` 快捷符占位）
+// InputOverlay —— 停靠式输入面板（mobile-redesign §4 方案 A 重做，前身半屏浮层 G4）。
+//
+// 几何：壳根内 `absolute bottom-0`（App.vue 壳根高度 = --shell-viewport-h）——安卓
+// interactive-widget=resizes-content 与 iOS 变量两条路殊途同归，面板贴在键盘上方；
+// 高度随内容（编辑器单行起步六行封顶 + 候选 max-h），不再 45dvh 定高。面板上方
+// veil 轻遮罩（--scrim-veil）盖住对话流，点遮罩收层（取代旧「点对话流 tap 收起」
+// 监听——遮罩在场时对话流不可直达，双通道冗余已删）。Sheet 同款层级语言：
+// --m-radius-sheet 顶圆角 + bg-bg-elevated + 上抛阴影 + --m-sheet-max 限高。
+//
+// 收回入口：dock-top 行 44px 收起钮（chevron-down）；发送成功自动收层（composer-send
+// 成功路径 closeSheet，失败保留错误行可重试）；Esc 保留（候选 open 态先关候选）。
+//
+// 候选：浮在输入框上方（桌面 CommandPopover 位置语义）；@ 数据面 = 本会话全量
+// subagent records + 固定「新建子代理…」尾项（桌面 buildSubagentCandidates 同语义；
+// 空串 subagentId chip 经发送链自动建子代理——桌面同款，动作真实存在非置灰）；
+// / 数据面 = pi 命令 + registry 技能（config.getGlobalSkills/getProjectSkills——桌面
+// CommandPopover panel 态同源，pi getCommands 的 skill 项滞后快照已剔除）；
+// 触发检测 = caret-based（ComposerInput getTextBeforeCursor → dom-core
+// textBeforeCursorFromEl；无光标程序化写入回退全文，桌面程序化兜底同语义）。
+//
+// 草稿：ComposerInput 输入即写草稿表（onInputChange → setDraft）；再开恢复同一草稿
+// （ComposerInput 挂载时 setSegments 回填）。附件链 / TimingMenu / askLock 语义不变。
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@taiji/ui'
 import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
-import { Clock, Paperclip, Send, Square } from '@lucide/vue'
+import { AtSign, ChevronDown, Clock, Hash, Paperclip, Send, Slash, Square } from '@lucide/vue'
+import { getGlobalSkills, getProjectSkills } from '@taiji/core/transport/api/domains/config'
+import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
+import { segmentsToText, splitCompositeModelId, type SkillInfo } from '@taiji/shared'
 import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
 import AttachmentBadge from './AttachmentBadge.vue'
 import AttachmentTray from './AttachmentTray.vue'
-import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
-import { closeSheet } from '../shell/sheet-manager'
-import { segmentsToText } from '@taiji/shared'
+import { closeSheet, openSheet } from '../shell/sheet-manager'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
-import { composerInjectionStore, fetchSessionCommands, sessionList } from '../shell/app-runtime'
-import { runningSubagentRecordsOf } from '../shell/subagent-records'
+import { composerInjectionStore, fetchSessionCommands, liveStateOf, sessionList } from '../shell/app-runtime'
+import { subagentRecordsOf } from '../shell/subagent-records'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
 import { useInputCompactness } from '../shell/input-compactness'
 import { useCandidate, type CandidateItem } from './candidate'
@@ -31,14 +46,14 @@ import CandidatePanel from './CandidatePanel.vue'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
 
-const props = defineProps<{ sessionId: string 
+const props = defineProps<{ sessionId: string
   /** 表单型 ask 在场（§9.2.4-2/AC-14/C12）：发送/时机 caret 禁用——与收起态 Composer 同锁（P1-B：浮层不得成为旁路） */
   askLock?: boolean
 }>()
 
 const { t, locale } = useI18n()
 
-// 占位文案提示浮层可供性（Wave-C：快捷符 / # @ 在场提示）：locales 归 Wave-A 批次，
+// 占位文案提示浮层可供性（快捷符 / # @ 在场提示）：locales 归 Wave-A 批次，
 // 本批组件内双语默认值承载（与收起态 Composer 同一口径）；Wave-A 落 locale 后可切回 t()。
 const placeholderText = computed(() =>
   locale.value.startsWith('zh') ? '点此输入消息，支持 / # @' : 'Tap to type, supports / # @',
@@ -49,9 +64,8 @@ const attachments = computed(() => attachmentsOf(props.sessionId).value)
 const attachmentCount = computed(() => attachments.value.length)
 
 // 紧凑态消费（P2-B 收尾）：读 shell/input-compactness 模块级单值（#118）——测量在
-// ChatScreen，浮层（App.vue 挂载的 Sheet）不在其子树，经同一模块 ref 共享；把手/
-// 输入区间距收窄 + badge 文件名收窄，面板根带 data-compact/input-region-compact 锚点
-// （与 footer 同名锚点形态，测试与验收断言点）
+// ChatScreen，浮层不在其子树，经同一模块 ref 共享；中段区间距收窄 + badge 文件名收窄，
+// 面板根带 data-compact/input-region-compact 锚点（与 footer 同名锚点形态）
 const inputCompact = useInputCompactness()
 
 /** 附件移除（P2-22 内联 badge 行 × 钮消费；与 tray 同一壳层写口） */
@@ -78,33 +92,77 @@ const deps: ComposerInputDeps = {
 const input = ref<InstanceType<typeof ComposerInput> | null>(null)
 provide(ComposerInputDepsKey, deps)
 const { timing, setTiming } = useDeliveryTiming(computed(() => props.sessionId))
+
+// ── dock-top 模型 chip（demo 形态：与收起钮同一行）───────────────────────────
+// 模型短名：liveState 复合串 "provider/modelId" 尾段（与收起态 Composer 同构拆段口径）。
+const modelShortName = computed(() => {
+  const v = liveStateOf(props.sessionId)?.modelId
+  return v ? splitCompositeModelId(v).modelId : null
+})
+
 // ── 草稿链 ──────────────────────────────────────────────────────────────────
-// 挂载 = 恢复草稿到输入框（聚焦到草稿末尾——spec「再次点内联框恢复同一草稿（聚焦到草稿
-// 末尾）」）；卸载 = 输入即写已保证草稿在 store，无需额外收尾。
+// 挂载 = 恢复草稿到输入框（聚焦到草稿末尾）；卸载 = 输入即写已保证草稿在 store。
 const pendingCommands = ref<Array<{ name: string; description?: string; source: string }>>([])
-// 候选数据源（动态来源，壳层零写死枚举）：命令/技能 = session.getCommands 真实清单
-// （source 字段判别）；会话 = sessionList 投影（label）；子代理 = subagent-records
-// （slug）——spec §9.2.5 四类全量（S2-Q13 落点缺失修复）。
-// 技能名归一（S2-A2）：pi get_commands 技能项 name 带 'skill:' 前缀，候选显示/过滤/
-// chip 插入一律剥前缀取 bare 名（对齐桌面 bareSkillCommandName 语义）。
+// registry 技能（/ 通道数据面对齐桌面：pi getCommands 的 skill 项是滞后快照，桌面
+// CommandPopover panel 态已剔除改 registry 源——mobile 同判同源，core config 域 RPC
+// 对移动壳可达（桌面 useGlobalSkills/useProjectSkills 消费同一 transport API）。
+const registrySkills = ref<SkillInfo[]>([])
+
+/** 内部命令过滤（`__` 前缀 = host 内部命令不可见；桌面 internal-command-filter 同约定） */
+function isInternalName(name: string): boolean {
+  return name.startsWith('__')
+}
+
+/** registry 技能拉取：global ∪ project（按 cwd 分区；name 去重——桌面 buildSkillCandidates 同口径）。
+ *  独立数据源 Promise.allSettled（全局/项目任一失败不拖垮另一路，失败路静默空表）。 */
+async function loadRegistrySkills(): Promise<void> {
+  const cwd = sessionList.value.find((s) => s.id === props.sessionId)?.cwd ?? null
+  const [global, project] = await Promise.allSettled([
+    getGlobalSkills(),
+    cwd === null ? Promise.resolve<SkillInfo[]>([]) : getProjectSkills(cwd),
+  ])
+  if (global.status === 'rejected') console.warn('[input-overlay] getGlobalSkills failed:', global.reason)
+  if (project.status === 'rejected') console.warn('[input-overlay] getProjectSkills failed:', project.reason)
+  const seen = new Set<string>()
+  const merged: SkillInfo[] = []
+  for (const result of [global, project]) {
+    if (result.status !== 'fulfilled') continue
+    for (const s of result.value) {
+      if (seen.has(s.name)) continue
+      seen.add(s.name)
+      merged.push(s)
+    }
+  }
+  registrySkills.value = merged
+}
+
+// 候选数据源（动态来源，壳层零写死枚举）：命令 = session.getCommands（pi 真源 command 项，
+// skill 项剔除——滞后快照由 registry 源承接）；技能 = registry globalSkills∪projectSkills；
+// 会话 = sessionList 投影；子代理 = subagent-records 全量（桌面 @ 通道全量口径，非仅
+// running）+ 固定「新建子代理…」尾项（pinned）。
 const candidateItems = computed<CandidateItem[]>(() => {
-  const fromCommands: CandidateItem[] = pendingCommands.value.map((c) => ({
-    name: c.source === 'skill' ? (c.name.startsWith('skill:') ? c.name.slice('skill:'.length) : c.name) : c.name,
-    kind: c.source === 'skill' ? ('skill' as const) : ('command' as const),
-    description: c.description,
-  }))
+  const fromCommands: CandidateItem[] = pendingCommands.value
+    .filter((c) => c.source !== 'skill' && !isInternalName(c.name))
+    .map((c) => ({ name: c.name, kind: 'command' as const, description: c.description }))
+  const fromSkills: CandidateItem[] = registrySkills.value
+    .filter((s) => !isInternalName(s.name))
+    .map((s) => ({ name: s.name, kind: 'skill' as const, description: s.description }))
   const fromSessions: CandidateItem[] = sessionList.value.map((s) => ({
     name: s.label,
     kind: 'session' as const,
     id: s.id,
     description: s.cwd,
   }))
-  const fromSubagents: CandidateItem[] = runningSubagentRecordsOf(props.sessionId).map((r) => ({
-    name: r.slug,
+  // 全量 records（桌面 buildSubagentCandidates 同口径）：slug 缺省兜底 subagentId；
+  // 副行 = agent（缺省 direct）· status（桌面 subText 同构）
+  const fromSubagents: CandidateItem[] = subagentRecordsOf(props.sessionId).map((r) => ({
+    name: r.slug || r.subagentId,
     kind: 'subagent' as const,
     id: r.subagentId,
+    description: [r.agent || 'direct', r.status].filter(Boolean).join(' · '),
   }))
-  return [...fromCommands, ...fromSessions, ...fromSubagents]
+  const newSubagent: CandidateItem = { name: t('mobile.candidate.newSubagent'), kind: 'subagent', pinned: true }
+  return [...fromCommands, ...fromSkills, ...fromSessions, ...fromSubagents, newSubagent]
 })
 
 /** label → sessionId（# 会话候选 chip 组装；sessionList 投影内查——同 label 取首个，与行展示同源） */
@@ -113,8 +171,8 @@ function findSessionIdByLabel(label: string): string | undefined {
 }
 const candidate = useCandidate(candidateItems)
 
-/** 快捷符注入（S2-F15）：末尾（无尾空格则补一个）追加触发符——触发判定要求行首或空格后，
- *  追加后 candidate 检测器开启对应通道的候选面板。 */
+/** 快捷符注入（S2-F15）：末尾（无尾空格则补一个）追加触发符——追加后 setText 落尾光标，
+ *  caret 检测开启对应通道的候选面板。 */
 function quickTrigger(sym: '/' | '#' | '@'): void {
   const comp = input.value
   if (!comp) return
@@ -129,7 +187,7 @@ onMounted(() => {
   if (comp && segments.length > 0) {
     comp.setSegments(segments)
   }
-  // 命令清单主动拉（候选数据源，G5 枝 3 消费；broadcast 时序竞争规则的主动拉取模式）
+  // 候选数据源主动拉（broadcast 时序竞争规则的主动拉取模式）：命令清单 + registry 技能
   fetchSessionCommands(props.sessionId)
     .then((list) => {
       pendingCommands.value = list
@@ -138,10 +196,10 @@ onMounted(() => {
       console.warn('[input-overlay] getCommands failed:', e)
       pendingCommands.value = []
     })
+  void loadRegistrySkills()
 })
 
-// 切会话恢复目标草稿（§9.2.7：切会话恢复目标草稿，再切回保留）——watch 补挂载后切换
-// 形态（挂载时序由上方 onMounted 承接）
+// 切会话恢复目标草稿（§9.2.7）——watch 补挂载后切换形态（挂载时序由上方 onMounted 承接）
 watch(
   () => props.sessionId,
   (sid) => {
@@ -150,6 +208,7 @@ watch(
     const segments = draftOf(sid)
     comp.setSegments(segments)
     send.reportHasInput(segmentsToText(segments).trim() !== '')
+    void loadRegistrySkills()
   },
 )
 
@@ -160,10 +219,8 @@ function onInputChange(_text: string): void {
 }
 
 // ── 关闭交互 ────────────────────────────────────────────────────────────────
-// Esc 收起；把手点击收起；「点对话流（非滚动）收起」由遮罩上半屏实现：遮罩上半屏是
-// pointer-events: none 的透明层（滚动穿透到对话流），对话流自身 pointerdown 冒泡不到
-// 浮层——点击（非滚动手势）经对话流 click 关闭由 ChatScreen 装配层 wire（本组件只管
-// Esc 与把手，职责单点）。
+// Esc 收层（候选 open 态先关候选）；veil 点击收层（上方遮罩 = 对话流区的收回入口，
+// 取代旧「点对话流 tap」监听——遮罩在场时对话流不可直达，双通道冗余已删）。
 function onKeydown(e: KeyboardEvent): void {
   // 候选键盘导航优先（↑↓/Enter/Esc 同一路径；open 态 Esc = 关候选不关浮层）；
   // Enter 选中回传 picked → 与点击同一 pickCandidate 单点（剥符 + chip 插入 + commit）
@@ -178,7 +235,7 @@ function onKeydown(e: KeyboardEvent): void {
     closeSheet()
     return
   }
-  // Enter 发送（§9.2.5/§16-9 物理键盘；Shift+Enter 换行由 dom-core 编辑器内消化不冒泡到
+  // Enter 发送（物理键盘；Shift+Enter 换行由 dom-core 编辑器内消化不冒泡到
   // 此；组合态不发送——dom-core composing guard 已挡，isComposing 双保险）。仅编辑器内
   // Enter 发送：按钮聚焦的 Enter 交给按钮自身 click 语义（防双投）；hasInput 门槛与发送钮同源。
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -190,7 +247,7 @@ function onKeydown(e: KeyboardEvent): void {
     void send.onSend()
   }
 }
-// 全局 Esc（spec §9.2.5「Esc 同样收起」——焦点不在浮层内时也收起；候选 open 态优先关候选）
+// 全局 Esc（焦点不在浮层内时也收起；候选 open 态优先关候选）
 function onDocKeydown(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
   if (candidate.state.value === 'open') return
@@ -198,13 +255,14 @@ function onDocKeydown(e: KeyboardEvent): void {
 }
 onMounted(() => document.addEventListener('keydown', onDocKeydown, true))
 onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true))
+
 /**
  * 候选选中（点击与 Enter 同一选中路径）：既有 chip 通路插入 badge（命令 insertSlashChip /
  * 技能 insertSkillChip——getSegments 序列化 taiji-skill 标记、回显、随光标移动删除全由
  * dom-core chip 机制承载）。触发 query 的清除 = 先删触发 token 再插 chip；
- * 状态先收口（commit）再动 DOM——剥符的 setText 会触发 reportInput('')，open 态会被
- * 判 closed，随后的 commit 就成表外转移（closed→committed fail-fast throw，点击选中必炸）；
- * committed 态 reportInput 不再转移（closed 分支只对 open），chip 插入照常。
+ * 状态先收口（commit）再动 DOM——剥符的 setText 会触发 reportInput，open 态会被
+ * 判 closed，随后的 commit 就成表外转移（closed→committed fail-fast throw）；committed 态
+ * reportInput 不再转移（closed 分支只对 open），chip 插入照常。
  */
 function pickCandidate(item: CandidateItem): void {
   const comp = input.value
@@ -227,6 +285,11 @@ function pickCandidate(item: CandidateItem): void {
     // 会话候选（# 触发）：session chip（session 段 {sessionId, label}——dom-core 专用
     // chip，序列化走 session segment 精确语义）
     comp.insertSessionChip(findSessionIdByLabel(item.name) ?? '', item.name)
+  } else if (item.pinned) {
+    // 「新建子代理…」固定尾项（桌面 CommandPopover 同语义）：subagentId 空串 + 占位 slug
+    // chip——发送链 core useChat 对空 subagentId 自动生成 slug（占位文案不可作 id），
+    // 新建动作真实可达非置灰
+    comp.insertSubagentChip('', t('mobile.candidate.newSubagentPlaceholder'))
   } else {
     // 子代理候选（@ 触发）：subagent chip（subagent 段 {subagentId, slug}——D1 裁决
     // @ = 子代理指令的精确段语义）
@@ -252,16 +315,18 @@ watch(sendInput, (v) => {
 })
 const send = useComposerSend(computed(() => props.sessionId), sendInputRef, timing, computed(() => props.askLock === true))
 
-/** 发送位禁用（仅 send 分支；stop 分支容器保持正常底——停止恒可点）——容器 --surface-2 底 + dim 图标联动（Wave-C demo 形态） */
+/** 发送位禁用（仅 send 分支；stop 分支容器保持正常底——停止恒可点）——容器 --surface-2 底 + dim 图标联动 */
 const sendGroupDisabled = computed(() => !send.showStop.value && (send.askLocked.value || !send.hasInput.value))
 
 // hasInput 报告（ComposerInput @input 驱动按钮态）
 function reportInput(text: string): void {
   onInputChange(text)
   send.reportHasInput(text.trim() !== '')
-  // 候选触发判定（G5）：光标前文本近似 = 全文（移动端主路径 caret 在末尾；mid-string
-  // 编辑的近似登记设计修订）。空格后 `/` 不触发（spec §21.2 本轮不实现）。
-  candidate.onInputChanged(text)
+  // 候选触发判定（caret-based，mobile-redesign §4）：光标前文本（ComposerInput
+  // getTextBeforeCursor → dom-core textBeforeCursorFromEl，选区折叠 + 光标所在文本节点）。
+  // 无光标形态（程序化写入 / 测试直写 DOM）回退全文——桌面 detectSlashTrigger 程序化
+  // 兜底同语义，非时间补偿。
+  candidate.onInputChanged(input.value?.getTextBeforeCursor() ?? text)
 }
 
 // 注入消费（浮层打开态：取消回填进输入框光标处——insertTextAtCursor 语义）
@@ -286,54 +351,86 @@ onBeforeUnmount(() => {
 })
 </script>
 
-
 <template>
-  <div class="fixed inset-0 z-40" data-testid="mobile-input-overlay">
-    <!-- 上半屏：透明 + pointer-events none（对话流保持可滚动、点击收起由对话流侧 wire） -->
-    <div class="pointer-events-none absolute inset-x-0 top-0 h-[55dvh]" aria-hidden="true" />
-    <!-- 下半屏面板（约 45dvh）；紧凑态收窄把手区/输入区间距（§14.2 浮层侧消费） -->
+  <!-- 壳根内停靠（App.vue 壳根 relative + height: var(--shell-viewport-h)）：根容器填满壳根，
+       veil 吃掉面板上方全部空间（含页头），面板贴底随内容生长 -->
+  <div class="absolute inset-0 z-40 flex flex-col" data-testid="mobile-input-overlay">
+    <!-- veil 轻遮罩（--scrim-veil，比 Sheet 模态遮罩淡——对话流可辨，点即收层） -->
     <div
-      class="absolute inset-x-0 bottom-0 flex h-[45dvh] flex-col rounded-t-xl border-t border-[var(--border)] bg-surface pb-[var(--safe-area-bottom)]"
+      class="min-h-0 flex-1 bg-[var(--scrim-veil)]"
+      data-testid="mobile-overlay-veil"
+      @click="closeSheet()"
+    />
+    <!-- 面板（Sheet 同款层级语言：16px 顶圆角 + bg-elevated + 上抛阴影 + --m-sheet-max 限高）；
+         紧凑态收窄中段间距（§14.2 浮层侧消费） -->
+    <div
+      class="flex max-h-[var(--m-sheet-max)] flex-col rounded-t-[var(--m-radius-sheet)] border-t border-[var(--border-strong)] bg-bg-elevated pb-[calc(8px+var(--safe-area-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.18)]"
       :class="inputCompact ? 'input-region-compact' : ''"
       :data-compact="inputCompact"
       data-testid="mobile-input-overlay-panel"
       @keydown="onKeydown"
     >
-      <!-- 把手（taste:allow-native-button：拖拽把手语义，Button 基座无把手形态）；紧凑态变矮 -->
-      <button
-        type="button"
-        class="mx-auto w-10 rounded-full bg-bg-active"
-        :class="inputCompact ? 'mt-0.5 h-3' : 'mt-1 h-5'"
-        :aria-label="t('mobile.composer.closeOverlay')"
-        data-testid="mobile-input-overlay-handle"
-        @click="closeSheet()"
-      />
-      <!-- 发送失败内联错误行（D6；浮层内失败可重试可见） -->
-      <p
-        v-if="send.sendFailed.value"
-        class="px-3 pt-1 text-xs text-neutral-fg"
-        role="alert"
-        data-testid="mobile-overlay-send-error"
-      >
-        {{ t('mobile.composer.sendFailed') }}
-      </p>
-      <!-- 输入框（120px 高度上限，超过内部滚动）；紧凑态水平/顶部间距收窄 -->
-      <div class="min-h-0 flex-1 overflow-y-auto" :class="inputCompact ? 'px-2 pt-0.5' : 'px-3 pt-1'">
-        <div class="rounded-lg border border-[var(--border)] bg-bg-input px-3 py-2">
+      <!-- dock-top：44px 收起钮 + 模型 chip（demo 形态同一行） -->
+      <div class="flex items-center gap-1 px-2 pt-1.5">
+        <!-- taste:allow-native-button 收起钮（icon-only 形态，Button 基座 icon 档热区 44 但视觉重，demo 形态为轻量圆钮） -->
+        <button
+          type="button"
+          class="flex size-11 shrink-0 items-center justify-center rounded-full text-neutral-mid hover:text-neutral-fg"
+          data-testid="mobile-overlay-collapse"
+          :aria-label="t('mobile.composer.closeOverlay')"
+          @click="closeSheet()"
+        >
+          <ChevronDown class="size-5" />
+        </button>
+        <!-- taste:allow-native-button 模型 chip（menuitem 形态 + truncate span，同收起态 meta 行） -->
+        <button
+          type="button"
+          class="flex h-8 min-w-0 items-center gap-1 rounded-full border border-[var(--border-strong)] px-2.5 text-[length:var(--m-text-sub)] text-neutral-fg"
+          data-testid="mobile-overlay-model-chip"
+          :title="t('mobile.composer.modelChipTitle')"
+          @click="openSheet('model')"
+        >
+          <span class="max-w-40 truncate">{{ modelShortName ?? t('mobile.composer.modelUnknown') }}</span>
+        </button>
+        <span class="min-w-0 flex-1" />
+      </div>
+      <!-- 中段（限高内滚动：候选 + 编辑器 + 附件，超出内滚不撑破面板） -->
+      <div class="min-h-0 flex-1 overflow-y-auto" :class="inputCompact ? 'px-2' : 'px-3'">
+        <!-- 发送失败内联错误行（D6；浮层内失败可重试可见） -->
+        <p
+          v-if="send.sendFailed.value"
+          class="pt-1 text-xs text-neutral-fg"
+          role="alert"
+          data-testid="mobile-overlay-send-error"
+        >
+          {{ t('mobile.composer.sendFailed') }}
+        </p>
+        <!-- 候选面板（G5）：浮在输入框上方（桌面 CommandPopover 位置语义）；↑↓/Enter/Esc 与点击同路径 -->
+        <CandidatePanel
+          v-if="candidate.state.value === 'open'"
+          class="mt-1.5"
+          :items="candidate.filtered.value"
+          :highlighted="candidate.highlighted.value"
+          :panel-testid="'mobile-overlay-candidates'"
+          @pick="pickCandidate"
+        />
+        <!-- 输入盒（demo .editor：radius-card + border-strong + bg-input；内距由
+             ComposerInput density=mobile 自带——去旧第二层外包内距） -->
+        <div class="mt-1.5 rounded-[var(--radius-card)] border border-[var(--border-strong)] bg-bg-input">
           <ComposerInput
             ref="input"
+            density="mobile"
             :session-id="sessionId"
             :placeholder="placeholderText"
             data-testid="mobile-input-overlay-editor"
             @input="reportInput"
           />
-          <!-- 附件 badge 行（P2-22 §10.11：输入框内 badge 图标+文件名+右侧 x；与 tray 同源
-               per-session Map，点 x 移除；上传中转圈、失败警示同 tray 语义。单行横滚形态
-               ——紧凑态仅收窄 gap 与每条 badge 文件名占宽，形态不变） -->
+          <!-- 附件 badge 行（P2-22 §10.11：输入盒内 badge 图标+文件名+右侧 x；与 tray 同源
+               per-session Map，点 x 移除；上传中转圈、失败警示同 tray 语义。单行横滚形态） -->
           <div
             v-if="attachments.length > 0"
-            class="flex overflow-x-auto"
-            :class="inputCompact ? 'gap-0.5 pt-0.5' : 'gap-1 pt-1'"
+            class="flex overflow-x-auto px-2 pb-2"
+            :class="inputCompact ? 'gap-0.5' : 'gap-1'"
             data-testid="mobile-input-attachments"
           >
             <AttachmentBadge
@@ -346,59 +443,83 @@ onBeforeUnmount(() => {
             />
           </div>
         </div>
-        <!-- 附件 tray + 合成附件入口（r2-s3 G6：浮层底部行；与折叠态同源 per-session Map） -->
-        <div class="flex items-center gap-2 px-3 pt-1">
-          <AttachmentTray v-if="attachmentCount > 0" class="min-w-0 flex-1 px-0" :session-id="sessionId" />
-          <!-- taste:allow-native-button 浮层合成附件钮（同 meta 行形态） -->
-          <button
-            type="button"
-            class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-mid hover:text-neutral-fg"
-            data-testid="mobile-overlay-attach"
-            :aria-label="t('mobile.attachment.attach')"
-            @click="openAttachPicker()"
-          >
-            <Paperclip class="size-4" />
-            <span
-              v-if="attachmentCount > 0"
-              class="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] text-white"
-              data-testid="mobile-overlay-attach-badge"
-            >{{ attachmentCount }}</span>
-          </button>
-        </div>
-        <!-- 候选面板（G5）：位于输入框下方、底部按钮上方；↑↓/Enter/Esc 与点击同路径 -->
-        <CandidatePanel
-          v-if="candidate.state.value === 'open'"
-          class="mt-1"
-          :items="candidate.filtered.value"
-          :highlighted="candidate.highlighted.value"
-          :panel-testid="'mobile-overlay-candidates'"
-          @pick="pickCandidate"
-        />
+        <!-- 附件 tray（与折叠态同组件同源；合成入口在 dock-bottom 回形针钮） -->
+        <AttachmentTray v-if="attachmentCount > 0" class="mt-1.5 min-w-0 px-0" :session-id="sessionId" />
       </div>
-      <!-- 底部单行：/#@ 快捷符（左侧，demo 形态）+ split 发送位（spec §9.2.5 浮层底部单行；
-           无顶部工具栏）。快捷符可点（S2-F15）：注入触发符并把候选面板打开到对应通道；
-           Wave-C：间距对齐 4 的倍数（紧凑态 0.5 档升 1 档）；发送位与收起态同款容器
-           （send 左 caret 右 + 1px 分隔线，disabled --surface-2 底 + dim 图标）。 -->
-      <div class="flex items-center" :class="inputCompact ? 'gap-1 px-1 py-1' : 'gap-1 px-2 py-1'">
-        <!-- taste:allow-native-button：快捷符注入键（保持 span 语义形态，原生 button 禁令例外） -->
-        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-slash" :aria-label="t('mobile.overlay.quickSlash')" @click="quickTrigger('/')">/</button>
-        <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
-        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-hash" :aria-label="t('mobile.overlay.quickHash')" @click="quickTrigger('#')">#</button>
-        <!-- taste:allow-native-button：同上（快捷符注入键，span 形态语义） -->
-        <button type="button" class="flex h-11 min-w-11 items-center justify-center px-1 text-sm text-neutral-fg-3 outline-none" data-testid="mobile-overlay-at" :aria-label="t('mobile.overlay.quickAt')" @click="quickTrigger('@')">@</button>
+      <!-- dock-bottom：/ # @ 带 border chip 钮（demo .qk：36px 高圆角胶囊 + 图标 + 文案，
+           激活态 accent-soft = 对应通道候选面板在场）+ 回形针 36px + split 发送位（36px） -->
+      <div class="flex items-center" :class="inputCompact ? 'gap-1 px-2 pt-1.5' : 'gap-1.5 px-3 pt-2'">
+        <!-- taste:allow-native-button 快捷符注入键（带通道候选在场激活态） -->
+        <button
+          type="button"
+          class="flex h-9 min-w-11 items-center justify-center gap-1 rounded-full border px-2.5 text-[length:var(--m-text-callout)] font-semibold"
+          :class="candidate.state.value === 'open' && candidate.trigger.value === '/'
+            ? 'border-accent bg-[var(--accent-soft)] text-accent'
+            : 'border-[var(--border-strong)] text-neutral-fg'"
+          data-testid="mobile-overlay-slash"
+          :aria-label="t('mobile.overlay.quickSlash')"
+          @click="quickTrigger('/')"
+        >
+          <Slash class="size-3.5" />
+          <span>{{ t('mobile.candidate.groupCommands') }}</span>
+        </button>
+        <!-- taste:allow-native-button 同上（# 通道） -->
+        <button
+          type="button"
+          class="flex h-9 min-w-11 items-center justify-center gap-1 rounded-full border px-2.5 text-[length:var(--m-text-callout)] font-semibold"
+          :class="candidate.state.value === 'open' && candidate.trigger.value === '#'
+            ? 'border-accent bg-[var(--accent-soft)] text-accent'
+            : 'border-[var(--border-strong)] text-neutral-fg'"
+          data-testid="mobile-overlay-hash"
+          :aria-label="t('mobile.overlay.quickHash')"
+          @click="quickTrigger('#')"
+        >
+          <Hash class="size-3.5" />
+          <span>{{ t('mobile.candidate.groupSessions') }}</span>
+        </button>
+        <!-- taste:allow-native-button 同上（@ 通道） -->
+        <button
+          type="button"
+          class="flex h-9 min-w-11 items-center justify-center gap-1 rounded-full border px-2.5 text-[length:var(--m-text-callout)] font-semibold"
+          :class="candidate.state.value === 'open' && candidate.trigger.value === '@'
+            ? 'border-accent bg-[var(--accent-soft)] text-accent'
+            : 'border-[var(--border-strong)] text-neutral-fg'"
+          data-testid="mobile-overlay-at"
+          :aria-label="t('mobile.overlay.quickAt')"
+          @click="quickTrigger('@')"
+        >
+          <AtSign class="size-3.5" />
+          <span>{{ t('mobile.candidate.groupSubagents') }}</span>
+        </button>
         <span class="min-w-0 flex-1" />
-        <!-- 发送位容器（Wave-C，与收起态同款）：同底色 + 1px 分隔线；disabled 态 --surface-2 底
-             + dim 图标（非 accent 半透明）；端角子元素控制（不用 overflow-hidden——菜单浮层弹出容器外） -->
+        <!-- taste:allow-native-button 合成附件钮（36px 圆形 + 数量角标，demo .iconbtn 形态） -->
+        <button
+          type="button"
+          class="relative flex size-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] text-neutral-mid hover:text-neutral-fg"
+          data-testid="mobile-overlay-attach"
+          :aria-label="t('mobile.attachment.attach')"
+          @click="openAttachPicker()"
+        >
+          <Paperclip class="size-4" />
+          <span
+            v-if="attachmentCount > 0"
+            class="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] text-white"
+            data-testid="mobile-overlay-attach-badge"
+          >{{ attachmentCount }}</span>
+        </button>
+        <!-- 发送位容器（36px 档，demo .sendbtn 圆角 10px）：同底色容器 + 1px 分隔线；
+             disabled 态 --surface-2 底 + dim 图标（非 accent 半透明）；端角子元素控制
+             （不用 overflow-hidden——TimingMenu 浮层弹出容器外） -->
         <div
-          class="flex shrink-0 items-center rounded-lg border border-[var(--border)]"
+          class="flex shrink-0 items-center rounded-[10px] border border-[var(--border)]"
           :class="sendGroupDisabled ? 'border-transparent bg-[var(--surface-2)]' : 'bg-bg-input'"
           data-testid="mobile-overlay-send-group"
         >
           <Button
             v-if="send.showStop.value"
             variant="default"
-            size="icon-44"
-            class="rounded-l-lg rounded-r-none"
+            size="icon-36"
+            class="rounded-l-[10px] rounded-r-none"
             data-testid="mobile-overlay-stop"
             :aria-label="send.stopTarget.value === 'compacting' ? t('mobile.composer.stopCompacting') : t('mobile.composer.stop')"
             @click="send.onStop()"
@@ -408,9 +529,9 @@ onBeforeUnmount(() => {
           <Button
             v-else
             variant="default"
-            size="icon-44"
+            size="icon-36"
             :class="[
-              'relative rounded-l-lg rounded-r-none',
+              'relative rounded-l-[10px] rounded-r-none',
               sendGroupDisabled ? 'bg-[var(--surface-2)] text-[var(--neutral-dim)] disabled:opacity-100' : '',
             ]"
             data-testid="mobile-overlay-send"
@@ -421,8 +542,8 @@ onBeforeUnmount(() => {
             <Send class="size-4" />
             <Clock v-if="send.queueBadge.value" class="absolute right-[2px] top-[2px] size-[8px]" aria-hidden="true" />
           </Button>
-          <span class="h-6 w-px shrink-0 bg-[var(--border)]" aria-hidden="true" />
-          <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" />
+          <span class="h-5 w-px shrink-0 bg-[var(--border)]" aria-hidden="true" />
+          <TimingMenu :session-id="sessionId" :timing="timing" :set-timing="setTiming" :disabled="send.askLocked.value" compact />
         </div>
       </div>
     </div>

@@ -327,6 +327,8 @@ export default {
       groupSubagents: '子代理',
       skillMark: '技能',
       empty: '无匹配项',
+      newSubagent: '新建子代理…',
+      newSubagentPlaceholder: '新任务',
     },
     queueSheet: {
       title: '队列',

@@ -157,6 +157,10 @@
      静默失效不报错——无消费点也须随 preset 声明面补齐 */
   --scrim: rgba(0, 0, 0, 0.8);
   --shadow-drawer-left: -24px 0 48px rgba(0, 0, 0, 0.4);
+  /* 输入浮层轻遮罩（mobile-redesign §4 veil，demo 同值）：比 --scrim 淡的非模态遮罩——
+     对话流可辨（点即收层），与 Sheet 模态遮罩（--m-scrim 0.66）拉开层级；亮色族
+     由下方 light 块覆盖 */
+  --scrim-veil: rgba(0, 0, 0, 0.5);
 
   /* ── 层级 / 组件尺寸 ──────────────────────────────────── */
   --content-max-w: min(720px, 100%); /* 内容列最大宽（settings 等收窄；窄容器自动让位满宽） */
@@ -234,6 +238,7 @@
   --bg-stage: #dee3da;
   --bg: #eef1ea;                /* 与桌面皓 bg 同步（青玉相舞台，2026-10-17 对话流颜色提案） */
   /* --bg-sunken 不重声明：继承 :root var(--bg) 公式随本块 --bg 自动跟随 */
+  --scrim-veil: rgba(0, 0, 0, 0.28); /* 输入浮层轻遮罩亮档（demo 同值） */
   --surface: #f7f6f3;
   --surface-hover: #e6e4e0;
   --surface-2: #efede9;         /* = demo 亮族 --card-head（设置分组卡头） */

@@ -29,6 +29,7 @@ import type { Segment } from '@taiji/shared'
 import {
   getSegmentsFromEl,
   getTextFromEl,
+  textBeforeCursorFromEl,
   detectHashTriggerFromEl,
   detectFileDollarTriggerFromEl,
   detectSubagentTriggerFromEl,
@@ -102,6 +103,8 @@ export function useContenteditableInput(
   onPaste: (e: ClipboardEvent) => void
   syncEmpty: (text?: string) => void
   getText: () => string
+  /** 光标前文本（caret-based 触发检测消费；无光标形态返回 null，语义见 textBeforeCursorFromEl） */
+  getTextBeforeCursor: () => string | null
   getSegments: () => Segment[]
   saveSelection: () => void
   restoreSelection: () => void
@@ -143,6 +146,10 @@ export function useContenteditableInput(
 
   function getText(): string {
     return getTextFromEl(getEl())
+  }
+
+  function getTextBeforeCursor(): string | null {
+    return textBeforeCursorFromEl(getEl())
   }
 
   function getSegments(): Segment[] {
@@ -455,6 +462,7 @@ export function useContenteditableInput(
     onPaste,
     syncEmpty,
     getText,
+    getTextBeforeCursor,
     getSegments,
     saveSelection,
     restoreSelection,

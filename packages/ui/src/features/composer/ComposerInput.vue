@@ -9,17 +9,26 @@
     props/emits/expose 契约不变（C1 契约），壳层 deps（pasteImage/renderIcon/t）
     经 ComposerInputDeps inject token 注入（clarify C1，对齐 w6 ChatViewDeps 范式）。
   -->
-  <!-- 几何与字号锁 demo workbench.css composer 段：--fs-lg 14px（--text-base 档，R4 降档）+
+  <!-- 几何与字号锁 demo workbench.css composer 段：桌面档 --fs-lg 14px（--text-base 档，R4 降档）+
        两行起步 min-height:calc(3em+19px)（2 行 × 1.5 行高 + 上下 padding 和 13+6=19px，
        border-box 联动）+ 5 行封顶 max-height:calc(7.5em+19px)（同式外推）；聚焦无焦点边界
        （demo R3 撤销：composer 输入区无焦点边界，光标即焦点反馈），is-focused 状态类
        保留为聚焦挂点（现行无样式消费方）。
        break-words（overflow-wrap，demo workbench.css .composer-input 同声明）：超长 URL
-       等无断点长串在词内折行，防撑破横向。 -->
+       等无断点长串在词内折行，防撑破横向。
+       density='mobile'：移动壳浮层消费的几何档（mobile-redesign §4）——单行起步/六行封顶、
+       --m-text-body 字号、--m-leading-body 行高、10/12 内距；桌面消费方缺省不变。 -->
   <div
     ref="elRef"
-    class="composer-input relative min-h-[calc(3em+19px)] max-h-[calc(7.5em+19px)] overflow-y-auto px-4 pt-[13px] pb-[6px] text-[length:var(--text-base)] leading-[1.5] text-neutral-fg outline-none break-words"
-    :class="{ 'is-empty': isEmpty, 'is-focused': isFocused }"
+    class="composer-input relative overflow-y-auto outline-none break-words"
+    :class="[
+      density === 'mobile'
+        ? // 移动档（mobile-redesign §4）：单行起步 + 六行封顶，字号/行高/内距 --m-* 档
+          'min-h-[calc(var(--m-leading-body)*1em+20px)] max-h-[calc(var(--m-leading-body)*6em+20px)] px-3 py-2.5 text-[length:var(--m-text-body)] leading-[var(--m-leading-body)] text-neutral-fg'
+        : // 桌面档（demo workbench.css composer 段）：--fs-lg 14px + 两行起步/五行封顶
+          'min-h-[calc(3em+19px)] max-h-[calc(7.5em+19px)] px-4 pt-[13px] pb-[6px] text-[length:var(--text-base)] leading-[1.5] text-neutral-fg',
+      { 'is-empty': isEmpty, 'is-focused': isFocused },
+    ]"
     :contenteditable="!disabled"
     :data-placeholder="placeholder"
     role="textbox"
@@ -62,8 +71,13 @@ const props = withDefaults(
      * isBashMode（draft.trimStart().startsWith('!')）传入。
      */
     suppressTriggers?: boolean
+    /**
+     * 几何档（mobile-redesign §4）：'desktop'（缺省）= 桌面 demo 档两行起步五行封顶；
+     * 'mobile' = 移动壳浮层档单行起步六行封顶 + --m-* 字号行高内距。
+     */
+    density?: 'desktop' | 'mobile'
   }>(),
-  { placeholder: '', disabled: false, sessionId: null, suppressTriggers: false },
+  { placeholder: '', disabled: false, sessionId: null, suppressTriggers: false, density: 'desktop' },
 )
 
 const emit = defineEmits<{
@@ -137,6 +151,7 @@ const {
   setText,
   insertTextAtCursor,
   moveCaretVertical,
+  getTextBeforeCursor,
 } = useContenteditableInput(elRef, {
   onInput: (text) => emit('input', text),
   onSlashTrigger: (payload) => emit('slash-trigger', payload),
@@ -270,6 +285,8 @@ defineExpose({
   clear,
   focus,
   getText,
+  /** 光标前文本（caret-based 候选触发消费；无光标形态 null——调用方自选回退） */
+  getTextBeforeCursor,
   getSegments,
   setText,
   setSegments,
