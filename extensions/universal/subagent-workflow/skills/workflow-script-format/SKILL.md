@@ -151,7 +151,7 @@ const [r1, r2, r3] = await parallel([
 ]);
 ```
 
-并发默认上限 6（ConcurrencyPool 限流，`maxConcurrent=6` 来源 ADR-030 决策 3），超出自动排队。元素也可以是返回 Promise 的函数，会被直接调用。
+并发不限制（用户裁决：删除 maxConcurrent 配置参数，subagent 并发不再排队）。元素也可以是返回 Promise 的函数，会被直接调用。
 
 ### `pipeline(...)` — Execute stages sequentially
 

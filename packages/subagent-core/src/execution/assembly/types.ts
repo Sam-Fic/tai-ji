@@ -829,13 +829,12 @@ export interface SubagentRecordView {
  * 全局配置（~/.pi/agent/subagents/config.json）。
  *
  * 模型解析已退化为「主 agent model 优先，仅 override 时查 registry」——
- * 不再有 category/fallback/yolo 字段。config.json 只保留 maxConcurrent
- * （pool 大小）。旧 config.json 中的 categories/fallback 等字段读取时忽略。
+ * 不再有 category/fallback/yolo 字段。并发上限已删除（用户裁决：子代理并发不限制），
+ * 旧 config.json 中的 maxConcurrent / categories / fallback 等字段读取时忽略。
  * [collect 退役] 原 collectSync 节随 sync 批机制删除，残留键读取时忽略（零迁移）。
  */
 export interface SubagentsGlobalConfig {
   version: number;
-  maxConcurrent: number;
   /**
    * 全局默认执行引擎（D9 三层优先级的最底层：调用参数 > agent frontmatter > 本值）。
    * 缺省 'pi'（P4 路由层 DEFAULT_ENGINE_ID）。加载期只做类型校验，注册表校验归路由层。

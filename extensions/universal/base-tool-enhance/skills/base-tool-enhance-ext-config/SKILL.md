@@ -1,6 +1,6 @@
 ---
 name: base-tool-enhance-ext-config
-description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/白名单配置时加载。说明配置文件路径与热重载生效时机、6 键 schema（forceBackgroundPatterns / disableBuiltinForcePatterns / foregroundTimeoutSeconds / backgroundTimeoutSeconds / idleBackgroundSec / maxConcurrentBackground）与默认值、force-background 白名单命中语义（测试命令自动转后台、忽略显式 timeout、返回 task_id、单文件测试留前台、截断管道拒绝、sleep 轮询拒绝）、用户正则自动命令位置锚定约定（无需自带 ^，容忍 env/KEY=VAL 前缀）、项目级配置（configs/base-tool-enhance.json，追加-only 白名单）。触发词：bash background、后台任务配置、force-background 白名单、测试命令自动后台、dev server 自动后台、backgroundTimeoutSeconds、foregroundTimeoutSeconds、idleBackgroundSec、maxConcurrentBackground、configs/base-tool-enhance、项目级白名单、base-tool-enhance-ext-config。"
+description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/白名单配置时加载。说明配置文件路径与热重载生效时机、5 键 schema（forceBackgroundPatterns / disableBuiltinForcePatterns / foregroundTimeoutSeconds / backgroundTimeoutSeconds / idleBackgroundSec）与默认值、force-background 白名单命中语义（测试命令自动转后台、忽略显式 timeout、返回 task_id、单文件测试留前台、截断管道拒绝、sleep 轮询拒绝）、用户正则自动命令位置锚定约定（无需自带 ^，容忍 env/KEY=VAL 前缀）、项目级配置（configs/base-tool-enhance.json，追加-only 白名单）。触发词：bash background、后台任务配置、force-background 白名单、测试命令自动后台、dev server 自动后台、backgroundTimeoutSeconds、foregroundTimeoutSeconds、idleBackgroundSec、configs/base-tool-enhance、项目级白名单、base-tool-enhance-ext-config。"
 ---
 
 # base-tool-enhance 配置指南
@@ -23,7 +23,7 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 
 文件不存在 / JSON 解析失败 → 全默认值继续工作（工具不报错，warn 落扩展日志）。单键类型错/非法值 → **仅该键**回退默认 + warn，不整体拒载；未知键忽略（前向兼容）。
 
-## 字段表（6 键）
+## 字段表（5 键）
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -32,7 +32,6 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 | `foregroundTimeoutSeconds` | number \| null | `null` | `null` = 不注入（pi 原生不限时）；正数 = 前台命令未填 timeout 时注入的默认秒数。非正数/非有限数 → 回退 null + warn；超 int32 毫秒上限自动 clamp |
 | `backgroundTimeoutSeconds` | number \| null | `null` | 同上，后台任务未填 timeout 时的默认秒数 |
 | `idleBackgroundSec` | number \| null | `600` | 前台命令输出静默满此值转后台（不杀命令，只解除阻塞）；显式 null = 关闭机制；坏值回退默认 + warn，小数 floor 至 ≥1 |
-| `maxConcurrentBackground` | number | `8` | 后台任务并发上限，正整数（小数取 floor） |
 
 示例（最小可用——只关内置白名单 + 给用户正则 + 后台默认超时）：
 
@@ -42,8 +41,7 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
   "forceBackgroundPatterns": ["pnpm\\s+typecheck", "make\\s+-j\\d+"],
   "foregroundTimeoutSeconds": null,
   "backgroundTimeoutSeconds": 600,
-  "idleBackgroundSec": 600,
-  "maxConcurrentBackground": 8
+  "idleBackgroundSec": 600
 }
 ```
 
@@ -54,9 +52,9 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 | | 用户全局配置 | 项目级配置 |
 |------|------|------|
 | 路径 | `<agentDir>/config/base-tool-enhance-ext-config.json` | `<项目根>/configs/base-tool-enhance.json` |
-| 可配键 | 全部 6 键 | 仅 `forceBackgroundPatterns`（string[]），其余键（含 `_doc`）一律忽略 |
+| 可配键 | 全部 5 键 | 仅 `forceBackgroundPatterns`（string[]），其余键（含 `_doc`）一律忽略 |
 
-**追加-only 信任边界**：项目文件结构上只产出白名单正则——读不到也不提供 `disableBuiltinForcePatterns` / timeout / 并发上限等任何开关，项目文件永远无法关闭内置组或放宽限制；全部开关仍由用户全局配置唯一裁决。反向同样正交：`disableBuiltinForcePatterns: true` 只关闭内置两组，项目级与用户正则不受它管辖。
+**追加-only 信任边界**：项目文件结构上只产出白名单正则——读不到也不提供 `disableBuiltinForcePatterns` / timeout 等任何开关，项目文件永远无法关闭内置组或放宽限制；全部开关仍由用户全局配置唯一裁决。反向同样正交：`disableBuiltinForcePatterns: true` 只关闭内置两组，项目级与用户正则不受它管辖。
 
 **校验与容错**：每条正则经三道闸（长度上限 200 字符 / 嵌套无界量词静态拒绝 / 防御性编译），单条坏项丢弃 + warn，其余保留；文件缺失 → 静默空数组（可选配置，多数项目没有，不告警）；坏 JSON / 根非对象 / 键非数组 → warn + 空数组（warn 在扩展日志）。锚定约定与用户正则相同（见下节）。
 
@@ -96,6 +94,5 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 | 项目级正则不生效 | 确认文件在 `<项目根>/configs/base-tool-enhance.json`（项目根 = cwd 向上首个含 pnpm-workspace.yaml 或 .git 的祖先）；只认 `forceBackgroundPatterns` 数组键；坏条目被丢弃的 warn 在扩展日志 |
 | 命令被拒收（truncating pipe） | 白名单命令带了 `\| grep/rg/tail/head` 且链内无 `tee`——去掉管道重跑，完成后 grep 返回的 Output 文件（见命中语义 5） |
 | sleep / 轮询循环被拒收 | 会话有可等待活跃任务时的盲等拦截——结束本轮等完成通知唤醒，不要换姿势重试 sleep（见命中语义 6） |
-| 后台任务报 limit reached | 并发达到 `maxConcurrentBackground` 上限——错误文案含最老任务 task_id，用 `bash_kill` 释放或调大配置 |
 | 命令总被转后台但不想要 | 该命令命中了白名单——`disableBuiltinForcePatterns:true` 关内置组，或缩小用户正则 |
 | 配置键改了无效 | 单键非法被回退默认（warn 在扩展日志）；确认 JSON 值类型正确（如 timeout 键是数字或 null，不是字符串） |

@@ -39,8 +39,10 @@ export const REMOTE_CONFIG_SOURCES = [
 ] as const
 
 
-/** 新鲜度窗口 4h = 14_400_000ms（窗口内直接用缓存，不发网络请求；对齐 pi remote-catalog 的 4h 节奏）。 */
-const REFRESH_INTERVAL_MS = 14_400_000
+/** 新鲜度窗口 1h = 3_600_000ms（窗长 SSOT，本仓其余注释/文档一律不复制数字）。
+ * 窗口内直接用缓存，不发网络请求。触发点只有启动 +30s 与进设置 Provider 页两个事件，
+ * 无定时器（ADR-0190），窗长收紧不增加任何后台请求；raw CDN 缓存 ~5min 不构成下限约束。 */
+const REFRESH_INTERVAL_MS = 3_600_000
 const REQUEST_TIMEOUT_MS = 8000
 const CACHE_VERSION = 1
 /** JSON 落盘缩进（全仓 JSON_INDENT = 2 约定）。 */

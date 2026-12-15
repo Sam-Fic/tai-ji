@@ -111,7 +111,7 @@ function injectServiceFakes(): void {
 	} as never);
 	setModelConfigService({
 		initModel: vi.fn(),
-		reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+		reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
 	} as never);
 }
 
@@ -222,7 +222,7 @@ beforeEach(() => {
 	resetModelServiceSlot();
 	setModelConfigService({
 		applyGlobalConfig: vi.fn(),
-		getGlobalConfig: vi.fn(() => ({ version: 1, defaultEngine: "pi", maxConcurrent: 6 })),
+		getGlobalConfig: vi.fn(() => ({ version: 1, defaultEngine: "pi" })),
 	} as never);
 });
 

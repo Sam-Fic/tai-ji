@@ -134,7 +134,7 @@ export function setRetryRulesCustom(
 
 /**
  * 远程域刷新 + 生效落盘（config-service 远程同步挂点调用）：refreshRemoteConfig 拉取
- * （4h 节流 + ETag + fail-safe 链内建）→ 重算 effectiveRules 段落盘（extension 下轮
+ * （checkedAt 节流 + ETag + fail-safe 链内建）→ 重算 effectiveRules 段落盘（extension 下轮
  * 判定热重载吃到）。
  *
  * 基线默认生效语义：ext-config 缺席（新机器 / 从未打开 settings）时首次同步即补写
@@ -142,7 +142,7 @@ export function setRetryRulesCustom(
  * 是功能默认生效面（「可重试错误不再被判死」），文件缺席不等于功能缺席。
  */
 export async function syncRetryRulesRemote(): Promise<{ refreshed: boolean; reason?: string }> {
-  // 拉取先行（4h 节流 + ETag + fail-safe 链内建；失败也走缓存/基线，不阻断下方重算）。
+  // 拉取先行（checkedAt 节流 + ETag + fail-safe 链内建；失败也走缓存/基线，不阻断下方重算）。
   const { refreshed, reason } = await refreshRemoteConfig('retry-rules', isRetryRulesRemoteConfig)
   // effectiveRules 是 runtime 拥有的**派生段**（extension 判定唯一消费面，用户只编辑
   // customRules）——每次同步无条件重算落盘（编译期基线 ⊕ 可用远程层 ⊕ 现有

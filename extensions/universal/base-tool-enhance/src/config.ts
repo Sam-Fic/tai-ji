@@ -18,8 +18,6 @@ import {
 	normalizeIdleBackgroundSec as normalizeIdleBackgroundSecShared,
 } from "@zhushanwen/extension-protocol";
 
-import { DEFAULT_MAX_CONCURRENT_BACKGROUND } from "./background/spawn-background.ts";
-
 const logger = getLogger("base-tool-enhance");
 
 /** llm-shared 泛型 config 的包名（决定文件名 <dataDir>/config/base-tool-enhance-ext-config.json）。 */
@@ -51,18 +49,15 @@ export interface BaseToolEnhanceConfig {
 	 * ≥1 整数（消费者 = 包装脚本 --idle 参数，只接受非负整数秒）。
 	 */
 	idleBackgroundSec: number | null;
-	maxConcurrentBackground: number;
 }
 
-/** 默认配置（零配置状态：内置白名单两组全生效、双模式不注入 timeout、空闲转后台 600s、并发 8）。 */
+/** 默认配置（零配置状态：内置白名单两组全生效、双模式不注入 timeout、空闲转后台 600s）。 */
 export const DEFAULT_BASE_TOOL_ENHANCE_CONFIG: BaseToolEnhanceConfig = {
 	forceBackgroundPatterns: [],
 	disableBuiltinForcePatterns: false,
 	foregroundTimeoutSeconds: null,
 	backgroundTimeoutSeconds: null,
 	idleBackgroundSec: DEFAULT_IDLE_BACKGROUND_SEC,
-	// 单一来源：与 spawnBackgroundTask 的 opts.maxConcurrent 缺省同值（M2 常量）
-	maxConcurrentBackground: DEFAULT_MAX_CONCURRENT_BACKGROUND,
 };
 
 /** 配置文件完整路径（诊断文案与测试用）。 */
@@ -167,15 +162,6 @@ function normalizeDisableBuiltinForcePatterns(raw: unknown): boolean {
 	return false;
 }
 
-/** 正有限数取 floor（并发数语义为整数）；类型错/负数/0 → 默认 8 + warn。 */
-function normalizeMaxConcurrentBackground(raw: unknown): number {
-	if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-		return Math.floor(raw);
-	}
-	if (raw !== undefined) warnInvalid("maxConcurrentBackground", raw, String(DEFAULT_MAX_CONCURRENT_BACKGROUND));
-	return DEFAULT_MAX_CONCURRENT_BACKGROUND;
-}
-
 /**
  * 单键归一化（永不 throw——llm-shared 只在文件整体解析失败时走 catch 回退，键级
  * 问题在这里就地消化）。未知键忽略（前向兼容）。
@@ -196,7 +182,6 @@ export function normalizeBaseToolEnhanceConfig(raw: unknown): BaseToolEnhanceCon
 		foregroundTimeoutSeconds: normalizeSecondsKey(raw.foregroundTimeoutSeconds, "foregroundTimeoutSeconds", null),
 		backgroundTimeoutSeconds: normalizeSecondsKey(raw.backgroundTimeoutSeconds, "backgroundTimeoutSeconds", null),
 		idleBackgroundSec: normalizeIdleBackgroundSec(raw.idleBackgroundSec),
-		maxConcurrentBackground: normalizeMaxConcurrentBackground(raw.maxConcurrentBackground),
 	};
 }
 

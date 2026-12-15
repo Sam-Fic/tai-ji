@@ -881,6 +881,8 @@ export class RunOrchestration {
   /**
    * 分层并发配额：depth 越深可用配额越少（下限 1）。fork 深度护栏在池维度的映射，
    * 公式约定以 concurrency-pool.ts 注释为登记处、此处为唯一代码锚点。
+   * 注：并发上限已按用户裁决删除（UnlimitedConcurrencyPool.maxConcurrent = Infinity），
+   * 本公式恒返 Infinity（保留以维持执行编排 deps 契约）。
    */
   effectiveMaxConcurrentFor(record: SubagentSession): number {
     return Math.max(1, this.deps.getPool().maxConcurrent - record.depth);

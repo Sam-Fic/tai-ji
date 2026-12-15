@@ -43,8 +43,7 @@
       {
         "path": "subagents/config.json",
         "content": {
-          "version": 1,
-          "maxConcurrent": 6
+          "version": 1
         }
       }
     ]

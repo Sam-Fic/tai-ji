@@ -1,20 +1,15 @@
 ---
 name: subagent-ext-config
-description: "使用或排查 @zhushanwen/pi-subagent-workflow 的引擎路由与并发池配置时加载。说明 config.json 三环境路径与动态推导方法、字段表（defaultEngine / maxConcurrent 两键）、三层路由优先级、生效时机（defaultEngine 新 session 生效；maxConcurrent 下次派发即生效）、probe 缓存语义、并行聚合（group 参数多次派发）、验证步骤与常见错误。触发词：subagent 引擎配置、切换 subagent 引擎、defaultEngine、maxConcurrent、并发池、zcode 派发、subagent 配置在哪、engine_not_found、engine_probe_failed、engine_config_unreadable、subagent-ext-config。"
+description: "使用或排查 @zhushanwen/pi-subagent-workflow 的引擎路由与并行聚合配置时加载。说明 config.json 三环境路径与动态推导方法、字段表（defaultEngine；子代理并发上限已删除——不限制）、三层路由优先级、生效时机（新 session 生效）、probe 缓存语义、并行聚合（group 参数多次派发）、验证步骤与常见错误。触发词：subagent 引擎配置、切换 subagent 引擎、defaultEngine、zcode 派发、subagent 配置在哪、engine_not_found、engine_probe_failed、engine_config_unreadable、subagent-ext-config。"
 ---
 
 # subagent-workflow 引擎路由配置指南
 
 > @zhushanwen/pi-subagent-workflow：subagent 派发扩展。支持多引擎路由（pi / zcode），路由偏好来自 config.json + 调用点覆盖。本指南讲清配置位置、字段语义、生效时机与排查路径。
 
-## 生效时机（两线不同，先看这条）
+## 生效时机
 
-| 字段 | 生效时机 |
-|------|---------|
-| `defaultEngine`（含引擎路由与 probe 结果） | 新 session 生效：配置在 pi 子进程启动与每次 `session_start` 各读一次，session 内不重读 |
-| `maxConcurrent` | **下次派发即生效**：派发时点直读 config.json（零缓存），改完文件无需新建 session，并发池下次 acquire 现取新值 |
-
-用户问「改了没生效」时先按字段分流：引擎相关的改动要新建 session；并发数改动只要再派发一次。不要怀疑文件路径。
+`defaultEngine`（含引擎路由与 probe 结果）：新 session 生效——配置在 pi 子进程启动与每次 `session_start` 各读一次，session 内不重读。用户问「改了没生效」时先确认这一点，不要怀疑文件路径。
 
 ## 配置文件在哪（三环境）
 
@@ -35,15 +30,13 @@ config.json 位于 pi agent 目录下的 `subagents/config.json`，随环境不�
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `defaultEngine` | string | 缺省由路由层落 `'pi'` | 全局默认引擎。合法值 `'pi'` / `'zcode'`。坏值（非字符串/空串）**静默忽略**回缺省 pi，不报错——排查「改了 defaultEngine 却还在用 pi」时先检查 JSON 值合法性。指向未安装引擎时不回落：派发期报 `engine_not_found` |
-| `maxConcurrent` | number | `6` | subagent 并发池大小。正整数，非正整数/非整数回默认。派发时点直读：改配置下次派发即生效（无需新建 session） |
 
 示例（最小可用）：
 
 ```json
 {
   "version": 1,
-  "defaultEngine": "zcode",
-  "maxConcurrent": 6
+  "defaultEngine": "zcode"
 }
 ```
 
@@ -71,7 +64,7 @@ config.json 位于 pi agent 目录下的 `subagents/config.json`，随环境不�
 
 改完配置后：
 
-1. **按字段分流**：引擎相关改动 → 新建 session；`maxConcurrent` 改动 → 直接进入下一步。
+1. 确认改动后已新建 session（配置在 `session_start` 时读取）。
 2. 让主 agent 派一个 subagent（用 `subagent_start` 派单任务并直接传 `engine` 字段；并行多任务用同 `group` 值多次派发，成员级引擎同改）。
 3. taiji composer **任务托盘**（task tray）的 Subagents 面板看该项最左的引擎 icon（pi / zcode）——这是统一验证面。
 4. journal 落点 `~/.taiji-dev/engines/<engineId>/` **仅适用非 pi 引擎**（zcode 分支建 journal）；pi 分支不建 journal，pi 任务以 icon 为验证面。
@@ -85,5 +78,4 @@ config.json 位于 pi agent 目录下的 `subagents/config.json`，随环境不�
 | `engine_config_unreadable` | 全局 config.json 存在但读不出来（坏 JSON / 权限）——修复或删除该文件后重试（不按内置缺省 pi 执行） |
 | zcode 任务传了引擎不支持的能力参数被预检拒绝（`engine_capability_unsupported`） | 预检以引擎 manifest 能力位为准：start 场景当前 zcode 仅拒 `maxTurns`（capabilities.maxTurns=false）；`fork` / `worktree` 对 zcode 放行（fork 借 conversation='cold' 通道族判定、worktree 借 sandbox='emulated' 判定）。`conversation` 显式参数已随 modeless 重构从 start schema 删除，传入被静默忽略、不存在拒绝。被拒时去掉对应参数重派，或改用 `engine: pi`（`subagent_start` 字段）——预检在 record 创建前同步拒绝，可立即换引擎 |
 | 改了 `defaultEngine` 没生效 | 两种可能：① 当前 session 不重读配置——新建 session；② 值非法被静默忽略回 pi——核对 JSON 值 |
-| 改了 `maxConcurrent` 没生效 | 值非法（0/负/小数/非数字）被回默认 6——核对 JSON 值；合法值下次派发即生效，无需新建 session |
 | probe 结果与 CLI 实际状态不符 | 探针进程存活期内缓存——CLI 刚装好/刚损坏，需新建 session 重置缓存 |
