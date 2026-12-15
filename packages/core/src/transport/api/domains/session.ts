@@ -232,7 +232,7 @@ export function purgeArchive(sessionId: string): Promise<{ sessionId: string; ke
 
 /**
  * 批量彻底删除归档 session（runtime 侧单次扫描定位 + 有限并发 + 广播合并，替代前端
- * 逐条串行循环）。reply.results 与入参等长等序：'purged' 含 archive_not_found 幂等达成；
+ * 逐条串行循环）。reply.results 与入参等长等序（重复 id 经 transport 入口去重）：'purged' 含 archive_not_found 幂等达成；
  * 'failed' 逐条承载 errorCode/errorMessage 不中断整批；archiveCount = 整批收尾后的单次
  * 扫描计数（角标一次收敛）。
  */

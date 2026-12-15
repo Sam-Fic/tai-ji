@@ -169,7 +169,7 @@ async function purgeArchiveEntry(archive: ArchiveSummary): Promise<void> {
 
 /**
  * 批量彻底删除（归档列表筛选行的「N 项」钮，两段确认后）：单次 session.purgeArchiveBatch
- * 承载整批（runtime 侧单次扫描定位全部簿记 + 有限并发逐条执行 + 尾帧单组广播合并——
+ * 承载整批（runtime 侧单次扫描定位全部簿记 + 有限并发逐条执行 + 尾帧单次批量广播调用合并——
  * 替代旧「前端串行循环逐条 session.purgeArchive」：那形态每条前后各一次无缓存归档根全扫，
  * 批量 N 条 = O(N·M) 次同步文件读 + N 次往返）。结果 toast 分流与 selected 联动语义与
  * 串行版一致：archive_not_found 幂等达成按成功口径吸收（reply 'purged' 已含该语义，

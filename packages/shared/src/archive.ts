@@ -425,7 +425,8 @@ export interface SessionPurgeArchiveReply { // oe-exempt:20261020:framework:SDK 
 // 为什么加批量 RPC（推翻「前端串行循环即承载批量语义」的原决策）：批量入口逐条
 // session.purgeArchive 时，每条 purge 前后各做一次无缓存归档根全扫（开头定位簿记 +
 // 结尾 removed 帧角标），批量 N 条 = O(N·M) 次同步文件读；批量 RPC 在 runtime 侧
-// 一次扫描定位全部簿记、收尾单次计数 + 单组 removed 广播，扫描降到 O(N+M)。逐条
+// 一次扫描定位全部簿记、收尾单次计数 + 单次批量广播调用（publisher 逐 session 发 removed
+// 帧，同携一次扫描的计数），扫描降到 O(N+M)。逐条
 // 幂等与 per-session 串行化语义原样保留（本 RPC 不改单条删除的任何行为）。
 
 /** 批量内单条删除结果（per-entry 口径；失败不中断整批，错误逐条承载）。 */
@@ -451,7 +452,7 @@ export interface SessionPurgeBatchEntryResult { // oe-exempt:20261020:framework:
   errorMessage?: string
 }
 
-/** session.purgeArchiveBatch 请求（批量彻底删除；sessionIds 顺序即 results 顺序）。 */
+/** session.purgeArchiveBatch 请求（批量彻底删除；sessionIds 顺序即 results 顺序，重复 id 经 transport 入口去重）。 */
 export interface SessionPurgeArchiveBatchRequest { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态
   sessionIds: string[]
 }
@@ -459,7 +460,7 @@ export interface SessionPurgeArchiveBatchRequest { // oe-exempt:20261020:framewo
 /**
  * session.purgeArchiveBatch reply。
  *
- * results：与请求 sessionIds 等长等序；archiveCount：整批收尾后的归档计数（单次
+ * results：与去重后的 sessionIds 等长等序（重复 id 在 transport 入口收敛为单条目）；archiveCount：整批收尾后的归档计数（单次
  * 扫描派生，随 removed 广播帧携带——角标一次收敛，替代逐条帧各自重扫的口径）。
  */
 export interface SessionPurgeArchiveBatchReply { // oe-exempt:20261020:framework:SDK 契约接口——跨进程/跨包协议载体，接口先立、单实现常态

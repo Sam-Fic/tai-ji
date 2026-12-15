@@ -995,7 +995,7 @@ describe('ArchiveService.purgeArchive', () => {
 // ── purgeArchiveBatch（批量彻底删除）──────────────────────────────────────
 
 describe('ArchiveService.purgeArchiveBatch', () => {
-  it('正常链 + 幂等吸收：混合 [ok, ok, ghost] 全部 purged，单组 removedBatch 尾帧 + 单次计数', async () => {
+  it('正常链 + 幂等吸收：混合 [ok, ok, ghost] 全部 purged，单次 removedBatch 广播 + 单次计数', async () => {
     const f = makeFixture_m2()
     const sid1 = 'sess-bbbb01'
     const sid2 = 'sess-cccc02'
@@ -1017,7 +1017,8 @@ describe('ArchiveService.purgeArchiveBatch', () => {
     ])
     // 整批收尾后单次计数（两单元已删 → 0）。
     expect(reply.archiveCount).toBe(0)
-    // 广播合并：成功集合单组 removedBatch 尾帧（不在逐条 removed 帧形态）。
+    // 广播合并：成功集合单次 removedBatch 广播调用（publisher 内部逐 session 发帧，
+    // 同携一次扫描的计数；不在逐条 notifySessionRemoved 形态）。
     expect(f.calls.filter((c) => c.startsWith('removedBatch:'))).toEqual(['removedBatch:2:purged:0'])
     // 无逐条 purged removed 帧（removed:archived:* 是前置 archiveAndCompress 的归档边沿，不在本断言面）。
     expect(f.calls.filter((c) => c.startsWith('removed:purged:'))).toEqual([])

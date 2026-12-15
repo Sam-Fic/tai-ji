@@ -166,7 +166,7 @@ export interface ArchiveServiceDeps { // oe-exempt:20261020:framework:服务依�
    */
   notifySessionRemoved(sessionId: string, reason: 'archived' | 'purged', archiveCount?: number): void
   /**
-   * 结构性移除批量（purge-archive-batch 尾帧：成功集合单组广播 + 单次扫描派生的
+   * 结构性移除批量（purge-archive-batch 尾帧：成功集合单次批量广播调用——publisher 逐 session 发帧 + 单次扫描派生的
    * archiveCount，角标一次收敛）。缺省（既有测试 deps 未注入）= service 内退化逐条
    * notifySessionRemoved，行为等价。
    */
@@ -704,7 +704,8 @@ export class ArchiveService {
     await disposeArchiveUnit({ unitDir, ledger, trashMain: true, mainCandidates, trash: (p) => this.deps.trash(p) })
 
     // 缓存失效收尾（removed 广播归各公共入口：单条 = purgeArchive 包装逐帧携当次计数；
-    // 批量 = purgeArchiveBatch 尾帧单组广播——逐条 notify 在批量下会退化为 N 次全扫 + N 帧）。
+    // 批量 = purgeArchiveBatch 尾帧单次批量广播调用（publisher 逐 session 发 N 帧、计数只扫一次）
+    // ——逐条 notify 在批量下会退化为 N 次全扫 + N 帧）。
     this.deps.invalidateScanCache()
     const keptSubagentsDir =
       cascadeResult.referenceScan === 'failed' ? join(this.sessionStoreRoot, sessionId, 'subagents') : undefined
@@ -713,7 +714,7 @@ export class ArchiveService {
 
   /**
    * 批量彻底删除（session.purgeArchiveBatch）：单次扫描定位全部簿记 → 有限并发逐条
-   * 执行步骤 1-6 核心 → 收尾单次计数 + 真实删除集合单组 removed 广播（角标一次收敛）。
+   * 执行步骤 1-6 核心 → 收尾单次计数 + 真实删除集合单次批量广播调用（publisher 逐 session 发 removed 帧，角标一次收敛）。
    *
    * 与单条路径的关系：per-session 串行化（serialize）原样生效——批量内同 sessionId 去重
    * 后仍与其他入口（单条 RPC / agent 工具）的同 session 操作互斥排队；跨 session 无互斥
@@ -722,7 +723,8 @@ export class ArchiveService {
    * per-entry 失败吸收：预扫描无簿记或执行时簿记已被并发操作删除 → 'purged'（幂等达成，
    * 与前端原串行循环「archive_not_found 计成功」口径一致）；其余异常按 ArchiveError code
    * （词表外归一 'archive_failed'，与单条 RPC error envelope 同口径）记 'failed'，不中断
-   * 整批。results 与入参等长等序。
+   * 整批。results 与入参等长等序（transport 入口对重复 id 去重；service 层对重复入参同样安全——
+   * 第二次执行时幂等门吸收为 no-op）。
    */
   async purgeArchiveBatch(sessionIds: readonly string[]): Promise<SessionPurgeArchiveBatchReply> {
     // 单次扫描定位（O(M) 一次）——替代逐条 findLedgerBySessionId 的 O(N·M) 重扫。
@@ -758,7 +760,7 @@ export class ArchiveService {
         }
       },
     )
-    // 尾帧：整批收尾后的单次计数 + 真实删除集合单组广播（角标一次收敛；幂等 no-op 与
+    // 尾帧：整批收尾后的单次计数 + 真实删除集合单次批量广播调用（角标一次收敛；幂等 no-op 与
     // 失败条目不在集合——前者不在归档列表、后者仍在场）。
     const archiveCount = this.listArchiveEntries().length
     if (actuallyPurged.length > 0) {
