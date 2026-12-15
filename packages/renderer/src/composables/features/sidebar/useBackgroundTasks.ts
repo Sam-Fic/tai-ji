@@ -88,6 +88,10 @@ const frameEdgeListeners = new Set<(sid: string, edge: BackgroundTaskFrameEdge) 
 // @data-owner #25
 const outputWatchCounts = new Map<string, { sid: string; taskId: string; count: number }>()
 
+/** 重连重放的在途 Promise（模块级单次：多实例同 flush 复用一次重放；settle 即清）。 */
+// @data-owner #25
+let replayInFlight: Promise<void> | null = null
+
 function outputWatchKey(sid: string, taskId: string): string {
   return `${sid}\u0000${taskId}`
 }
@@ -177,6 +181,7 @@ export function __resetBackgroundTasksForTest(): void {
   frameEdgeListeners.clear()
   outputWatchCounts.clear()
   listFetchDedup.clear()
+  replayInFlight = null
 }
 
 // ── 输出观测订阅记账（realtime-file-refresh E12；renderer 侧 refCount）──
@@ -190,15 +195,29 @@ function acquireOutputWatch(sid: string, taskId: string): void {
   }
   const entry = { sid, taskId, count: 1 }
   outputWatchCounts.set(key, entry)
-  void backgroundTaskApi.outputWatch(sid, taskId).catch((err: unknown) => {
-    // [prune-adversarial wave2 P1-2] 失败排空：订阅 RPC reject 时删掉本条（仅当仍是自己——
-    // 期间可能已 release / 重建新条目），下次 acquire 重新发 outputWatch 而非只 count++；
-    // 排空后对应 release 无条目可减，不发多余 outputUnwatch（release 平衡）。
-    if (outputWatchCounts.get(key) === entry) outputWatchCounts.delete(key)
-    // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志，
-    // 不影响拉取为主的内容新鲜度。
-    console.debug('[background-tasks] outputWatch failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
-  })
+  void backgroundTaskApi.outputWatch(sid, taskId)
+    .then((reply) => {
+      // reply watching=false（条目不存在 / 已终态 / 输出文件不可挂载）：runtime 未建立订阅。
+      // 清本地记账（不保留 phantom count，否则面板后续边沿不再重试、输出尾部静默停跟），
+      // warn 一次压平参数留痕（仅当仍是自己——期间可能已 release / 重建）；下一次 acquire 可为重试边沿。
+      if (reply.watching === true) return
+      if (outputWatchCounts.get(key) !== entry) return
+      outputWatchCounts.delete(key)
+      console.warn(
+        '[background-tasks] outputWatch declined (watching=false)',
+        sanitizeLogValue(sid),
+        sanitizeLogValue(taskId),
+      )
+    })
+    .catch((err: unknown) => {
+      // [prune-adversarial wave2 P1-2] 失败排空：订阅 RPC reject 时删掉本条（仅当仍是自己——
+      // 期间可能已 release / 重建新条目），下次 acquire 重新发 outputWatch 而非只 count++；
+      // 排空后对应 release 无条目可减，不发多余 outputUnwatch（release 平衡）。
+      if (outputWatchCounts.get(key) === entry) outputWatchCounts.delete(key)
+      // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志，
+      // 不影响拉取为主的内容新鲜度。
+      console.debug('[background-tasks] outputWatch failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
+    })
 }
 
 function releaseOutputWatch(sid: string, taskId: string): void {
@@ -218,21 +237,33 @@ function releaseOutputWatch(sid: string, taskId: string): void {
 /**
  * 重连边沿重放订阅（事件边沿，无定时器）：先发一次 outputUnwatch 清掉同进程残留的旧订阅
  * 计数（同 runtime 重连时旧订阅表仍在），再发 outputWatch 重建——成对 net 归零，不漂移。
+ * 模块级 in-flight 单次：≥2 个 composable 实例（BackgroundTaskDetailPanel / useTrayCounts）
+ * 同一 flush 内各自收到 connected 边沿时复用同一 Promise，只重放一次——否则同 key 发 2 次
+ * unwatch + 2 次 watch，runtime refCount 比 renderer 多 (N−1)，面板卸载一次后 watcher 仍活
+ * （订阅者归零不关闭）。
  */
-async function replayOutputWatches(): Promise<void> {
-  for (const { sid, taskId } of [...outputWatchCounts.values()]) {
-    const key = outputWatchKey(sid, taskId)
+async function replayOutputWatchesOnce(): Promise<void> {
+  for (const [key, entry] of [...outputWatchCounts.entries()]) {
     try {
-      await backgroundTaskApi.outputUnwatch(sid, taskId)
-      // await 窗口内订阅已释放（面板卸载 / 退订）→ 不重建
-      if (!outputWatchCounts.has(key)) continue
-      await backgroundTaskApi.outputWatch(sid, taskId)
+      await backgroundTaskApi.outputUnwatch(entry.sid, entry.taskId)
+      // await 窗口内订阅已释放或重建（退订后重新订阅的新条目会自行发 outputWatch）→ 不重建
+      if (outputWatchCounts.get(key) !== entry) continue
+      await backgroundTaskApi.outputWatch(entry.sid, entry.taskId)
     } catch (err) {
       // 降级策略（best-effort）：重连重放失败只留诊断日志；下一个输出帧 / 用户动作仍可收敛，
       // 不阻断其他订阅项的重放。
-      console.debug('[background-tasks] outputWatch replay failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
+      console.debug('[background-tasks] outputWatch replay failed', sanitizeLogValue(entry.sid), sanitizeLogValue(entry.taskId), err)
     }
   }
+}
+
+function replayOutputWatches(): Promise<void> {
+  if (replayInFlight) return replayInFlight
+  const inFlight = replayOutputWatchesOnce().finally(() => {
+    if (replayInFlight === inFlight) replayInFlight = null
+  })
+  replayInFlight = inFlight
+  return inFlight
 }
 
 export interface UseBackgroundTasksReturn {

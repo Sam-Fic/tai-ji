@@ -118,6 +118,24 @@ describe('fileTreeStore.invalidate 父目录链（E8）', () => {
 })
 
 describe('fileTreeStore.mergeRootTree（顶层原位刷新保展开态，F12）', () => {
+  it('一级目录新回执自带 children（新鲜优先）：保留全部新 children，不用旧树缓存覆盖', () => {
+    const store = useFileTreeStore()
+    store.setTree('s1', [dir('src', [file('src/a.ts')])])
+    store.mergeRootTree('s1', [dir('src', [file('src/a.ts'), file('src/b.ts')])])
+    expect(store.getTree('s1')![0]!.children?.map((n) => n.path)).toEqual(['src/a.ts', 'src/b.ts'])
+  })
+
+  it('新回执未带 children 的深层目录才搬回旧缓存；一级目录自带新鲜 children 时深层旧缓存仍可搬回', () => {
+    const store = useFileTreeStore()
+    store.setTree('s1', [dir('src', [dir('src/lib', [file('src/lib/util.ts')])])])
+    store.setNodeState('s1', 'src/lib', { status: 'loaded' })
+    store.addExpanded('s1', 'src/lib')
+    store.mergeRootTree('s1', [dir('src', [dir('src/lib'), file('src/new.ts')])])
+    const src = store.getTree('s1')![0]!
+    expect(src.children?.map((n) => n.path)).toEqual(['src/lib', 'src/new.ts'])
+    expect(src.children?.[0]?.children?.map((n) => n.path)).toEqual(['src/lib/util.ts'])
+  })
+
   it('新顶层节点反映变化；已展开目录的 children 按 path 搬回；已删路径的展开记录 graceful 移除', () => {
     const store = useFileTreeStore()
     store.setTree('s1', [dir('src', [dir('src/lib', [file('src/lib/util.ts')])]), dir('gone', [file('gone/x.ts')])])

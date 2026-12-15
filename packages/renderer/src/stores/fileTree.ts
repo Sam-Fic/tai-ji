@@ -219,12 +219,20 @@ function collectLoadedChildren(nodes: FileNode[], into: Map<string, FileNode[]>)
   }
 }
 
-/** 把收集到的 children 按 path 搬回新树对应目录（新树中已不存在的目录自然丢弃）。 */
+/**
+ * 把收集到的 children 按 path 搬回新树对应目录（新树中已不存在的目录自然丢弃）。
+ * 新鲜优先：file.tree 回执对每个顶层目录已预载一级 children（FileService.listTree），
+ * 新节点自带 children 时保留新鲜值、不得被旧树覆盖——只有新节点自身未带 children
+ * （二级及更深目录，回执不携带）才从旧树搬回；其后仍递归进 children 为更深的已加载
+ * 目录（旧树里的二级展开目录）找回旧 children。
+ */
 function reattachLoadedChildren(nodes: FileNode[], from: Map<string, FileNode[]>): void {
   for (const node of nodes) {
     if (node.type !== 'dir') continue
-    const children = from.get(node.path)
-    if (children !== undefined) node.children = children
+    if (node.children === undefined) {
+      const children = from.get(node.path)
+      if (children !== undefined) node.children = children
+    }
     if (node.children) reattachLoadedChildren(node.children, from)
   }
 }
@@ -548,7 +556,9 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    * 顶层根的原位刷新（realtime-file-refresh E8 / F12：顶层增删改名后重拉 file.tree，保展开态）。
    * 直接 setTree 会丢掉已展开目录懒加载来的 children（file.tree 只带一级子）——展开中的目录会
    * 变成「展开但无子行」。故把旧树中已加载的 children 按 path 搬进新树（原位替换语义同
-   * mergeChildren），顶层列表本身的变化由新 nodes 反映；已不在树中的展开路径 graceful 移除
+   * mergeChildren）——新鲜优先：新 nodes 已自带的 children（file.tree 对顶层目录预载的一级
+   * 子）保留不覆盖，只对回执未带 children 的目录搬回旧值；顶层列表本身的变化由新 nodes 反映；
+   * 已不在树中的展开路径 graceful 移除
    * （D-019 rehydrate 同款）。被搬入的 children 若自身也陈旧，由同一轮失效帧对该目录的
    * 重拉（all:true 对全部展开目录重拉 / 子路径事件的父目录重拉）覆盖。
    */

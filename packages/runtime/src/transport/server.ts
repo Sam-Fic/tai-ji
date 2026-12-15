@@ -101,11 +101,11 @@ export interface RuntimeServerOptionalServices {
   file?: FileService
   /**
    * cwd 观测挂点（realtime-file-refresh 设计实体 E4）：file.tree / file.tree.expand / file.read /
-   * git.status 成功路径调用，把该 session 的 cwd 带进 CwdWatcher 挂载集合（幂等；组合根解析
-   * cwd 并调 observe）。可选：缺省 = 不观测（存量测试装配零变化）。watcher 是读路径旁路，
+   * git.status 的 handler 把 service 解析出的 cwd 经回调交给本挂点（幂等；组合根直接调 observe，
+   * 同一次 RPC 不再二次定位 session→cwd）。可选：缺省 = 不观测（存量测试装配零变化）。watcher 是读路径旁路，
    * 挂点内部不抛（构造失败在 CwdWatcher 内 warn 收窄）。
    */
-  observeCwd?: (sessionId: string) => void
+  observeCwd?: (sessionId: string, cwd: string) => void
   workspace?: WorkspaceService
   appInfo?: { appVersion: string; piVersion: string }
   skillRegistry?: SkillRegistry

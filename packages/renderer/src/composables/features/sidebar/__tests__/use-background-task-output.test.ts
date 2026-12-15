@@ -271,3 +271,96 @@ describe('useBackgroundTasks 帧边沿分发（outputChanged / updated）', () =
     expect(a.edges).toHaveLength(aCountBefore)
   })
 })
+
+describe('useBackgroundTasks 重连重放多实例去重（CA-2）', () => {
+  it('两实例同 flush 触发只重放一次（in-flight 复用）；runtime refCount 与 renderer 记账一致，卸载释放后归零', async () => {
+    let runtimeSubscribers = 0
+    apiMock.outputWatch.mockImplementation(async (sessionId: string, taskId: string) => {
+      runtimeSubscribers += 1
+      return { sessionId, taskId, watching: true }
+    })
+    apiMock.outputUnwatch.mockImplementation(async (sessionId: string, taskId: string) => {
+      runtimeSubscribers = Math.max(0, runtimeSubscribers - 1)
+      return { sessionId, taskId, watching: runtimeSubscribers > 0 }
+    })
+    const a = mountHost('s1')
+    const b = mountHost('s1')
+    await settle()
+
+    a.tasks.acquireOutputWatch('s1', 't1')
+    b.tasks.acquireOutputWatch('s1', 't1')
+    await settle()
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(1)
+    expect(runtimeSubscribers).toBe(1)
+
+    // 断连 → 重连：两实例的 watch(getState()) 在同一 flush 内各调一次 replayOutputWatches
+    wsMock.ref!.value = 'disconnected'
+    await nextTick()
+    wsMock.ref!.value = 'connected'
+    await nextTick()
+    await settle()
+    await settle()
+
+    // 模块级 in-flight 复用：「watch → unwatch → watch」只一次（不双发 unwatch/watch）
+    expect(apiMock.outputUnwatch).toHaveBeenCalledTimes(1)
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(2)
+    expect(runtimeSubscribers).toBe(1)
+
+    // 先释放一个实例：renderer 记账 2→1，不发 RPC；runtime watcher 仍活
+    a.tasks.releaseOutputWatch('s1', 't1')
+    await settle()
+    expect(apiMock.outputUnwatch).toHaveBeenCalledTimes(1)
+    expect(runtimeSubscribers).toBe(1)
+
+    // 再释放最后一个订阅者：renderer 归零 → 一次 outputUnwatch → runtime 归零、watcher 关闭
+    b.tasks.releaseOutputWatch('s1', 't1')
+    await settle()
+    expect(apiMock.outputUnwatch).toHaveBeenCalledTimes(2)
+    expect(runtimeSubscribers).toBe(0)
+  })
+})
+
+describe('useBackgroundTasks outputWatch reply watching=false 处置（CA-9）', () => {
+  it('reply watching=false → 清记账（不保留 phantom count）+ warn 一次；release 不多发 unwatch；再 acquire 重发 RPC', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    apiMock.outputWatch.mockResolvedValueOnce({ sessionId: 's1', taskId: 't1', watching: false })
+    const a = mountHost('s1')
+    await settle()
+
+    a.tasks.acquireOutputWatch('s1', 't1')
+    await settle()
+    await settle()
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]![0])).toContain('outputWatch declined')
+    expect(warn.mock.calls[0]![1]).toBe('s1')
+    expect(warn.mock.calls[0]![2]).toBe('t1')
+
+    // 记账已清：release 无条目可减，不发 unwatch
+    a.tasks.releaseOutputWatch('s1', 't1')
+    expect(apiMock.outputUnwatch).not.toHaveBeenCalled()
+
+    // 下一次 acquire（面板边沿重试）重发 RPC
+    a.tasks.acquireOutputWatch('s1', 't1')
+    expect(apiMock.outputWatch).toHaveBeenCalledTimes(2)
+    await settle()
+    a.tasks.releaseOutputWatch('s1', 't1')
+    expect(apiMock.outputUnwatch).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('watching=false warn 参数压平换行：sid / taskId 含控制字符不伪造独立日志行', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    apiMock.outputWatch.mockResolvedValueOnce({ sessionId: 's1\n[forged-sid]', taskId: 't1\n[forged-task]', watching: false })
+    const a = mountHost('s1')
+    await settle()
+    a.tasks.acquireOutputWatch('s1\n[forged-sid]', 't1\n[forged-task]')
+    await settle()
+    await settle()
+    const call = warn.mock.calls.find((c) => String(c[0]).includes('outputWatch declined'))
+    expect(call).toBeDefined()
+    expect(call![1]).toBe('s1 [forged-sid]')
+    expect(call![2]).toBe('t1 [forged-task]')
+    warn.mockRestore()
+  })
+})

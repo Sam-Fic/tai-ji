@@ -107,23 +107,6 @@ export function resolveSessionContext(
   return { kind: 'not-found' }
 }
 
-/**
- * 组合根 observeCwd 挂点实装（realtime-file-refresh E4；prune-attacks card08 P3-10）：
- * session → cwd 定位与 file/git 纯读链同源——经 resolveSessionContext 两级解析（内存活跃
- * 表 → 磁盘会话 header cwd）。只用内存活跃表（getSummary）会让冷读态（kill -9 恢复窗口
- * 的纯读会话）file.tree / file.read / git.status 照常成功却永不挂 watcher；btw-line /
- * not-found 不挂（无非 btw 受信 cwd）。
- */
-export function createObserveCwd(deps: {
-  lookupActiveCwd: (sessionId: string) => string | undefined
-  observe: (sessionId: string, cwd: string) => void
-}): (sessionId: string) => void {
-  return (sessionId: string) => {
-    const ctx = resolveSessionContext(sessionId, deps.lookupActiveCwd)
-    if (ctx.kind === 'active' || ctx.kind === 'disk') deps.observe(sessionId, ctx.cwd)
-  }
-}
-
 /** FileService 依赖（accept deps，可测性：executor + sessionService 经构造注入）。 */
 export interface FileServiceOptions {
   sessionService: ISessionService
@@ -185,10 +168,16 @@ export class FileService implements IFileService {
    *
    * ignore 策略：始终返回所有节点，对 .gitignore 命中的节点标记 `ignored=true`，
    * 前端全量显示（2026-10-15 裁决：showIgnored 过滤开关退役，跟踪态由文件名颜色区分）。
+   * @param onCwdResolved cwd 解析成功后的即时回调（realtime-file-refresh E4 observeCwd 挂点）：
+   *   handler 经此回传把 cwd 带进 CwdWatcher 挂载集合（在真实 IO 之前调用，读与观测起点
+   *   零漏事件窗）。挂点由 service 回传而非 handler 自定位：同一次 RPC 只解析一次 session→cwd，
+   *   冷读态（内存活跃表未命中）不产生第二次 scanPiSessions 全扫。失败路径（session 不存在 /
+   *   btw 不在册）在 requireCwd 抛错，不触发回调。
    * @throws FileError('session_not_found' | 'permission_denied')
    */
-  async listTree(sessionId: string): Promise<FileNode[]> {
+  async listTree(sessionId: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     // 越界守门（NFR-AC-S2 统一守门，cwd 自身恒在子树内，守门为一致性）
     if (!isUnderOrEqual(cwd, cwd)) throw new FileError('out_of_cwd', cwd)
     const matcher = await this.loadMatcher(cwd)
@@ -210,8 +199,9 @@ export class FileService implements IFileService {
    * 同 listTree 的 ignore 策略：始终返回所有节点并标记 ignored=true。
    * @throws FileError('out_of_cwd' | 'session_not_found' | 'permission_denied')
    */
-  async expandDir(sessionId: string, path: string): Promise<FileNode[]> {
+  async expandDir(sessionId: string, path: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     const resolvePath_ = resolvePath(cwd, path)
     if (!isUnderOrEqual(cwd, resolvePath_)) throw new FileError('out_of_cwd', path) // 越界统一守门
     const relParent = relative(cwd, resolvePath_) || '' // 相对 cwd 的目录路径（无前导斜杠）
@@ -231,8 +221,10 @@ export class FileService implements IFileService {
     sessionId: string,
     path: string,
     ifNoneMatch?: string,
+    onCwdResolved?: (cwd: string) => void,
   ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }> {
     const cwd = this.requireCwd(sessionId)
+    onCwdResolved?.(cwd)
     // 路径识别：~ 展开 → 绝对路径直接用，相对路径基于 cwd resolve
     const expandedPath = expandHome(path)
     const resolvePath_ = isAbsolute(expandedPath) ? resolvePath(expandedPath) : resolvePath(cwd, expandedPath)

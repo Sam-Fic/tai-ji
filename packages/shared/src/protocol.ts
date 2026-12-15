@@ -2296,7 +2296,7 @@ export type ServerMessageType =
   // 冒号 camelCase 同族；payload 单对象必带 sessionId，经 IMessageBus.publish(sessionId, msg)
   // 定向推）。只带 type / path 不带内容（ADR-0097 推 = 性能提示，允许丢失）；type 沿用 fs.watch
   // 词汇但仅作提示不作语义（darwin 文件内容修改也报 rename），消费方一律按 path 裁决。
-  // all:true = 本轮路径数超上限折叠为全量失效提示（changes 省略）。未入 TOPIC_TABLE →
+  // all:true = 本轮路径数超上限折叠为全量失效提示（changes 为空数组，不省略）。未入 TOPIC_TABLE →
   // topicOf fallback 'stream'（入 ring 占 seq、断连可回放，幂等提示帧重放无害）。
   | 'file:changed'
   // readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期定形，

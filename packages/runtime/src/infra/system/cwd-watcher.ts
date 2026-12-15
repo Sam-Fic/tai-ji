@@ -36,7 +36,10 @@
  *
  * error 处置（设计非功能项「watcher error 显式上报与收窄拆除」）：主 watcher 构造抛 /
  * error 事件 → 只拆该 cwd 的 watcher + warn（含 errno），挂载集合保留——恢复归下一次
- * observe 边沿，无自动补挂定时器（ADR-0190 禁一切周期 / 判死机制）。cwd 被删走同一路径。
+ * observe 边沿，无自动补挂定时器（ADR-0190 禁一切周期 / 判死机制）。
+ * cwd 本身被删（平台差异，darwin 实测 2026-12-16 一致性攻击探针）：darwin 删除被观测 cwd
+ * 不产生 error 事件也不拆 watcher（零事件零 warn，watcher 仍在册）——目录重建后 FSEvents
+ * 按路径自动恢复并照常上报事件（自愈）；Linux / win32 形态未实测（不预设分支）。
  *
  * 🔒 三层架构：infra 实现（fs.watch IO + 合帧）；帧只带 type / path（shared 契约
  * FileChangedPayload 的 changes 段），不带内容（ADR-0097）。本模块不 value import services

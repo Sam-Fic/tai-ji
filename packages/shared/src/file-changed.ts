@@ -39,7 +39,7 @@ export interface FileChangedPayload { // oe-exempt:20261215:framework:WS 协议�
   sessionId: string
   /** 本轮去重后的失效路径集；all=true 时为空数组 */
   changes: FileChangedChange[]
-  /** true = 路径集超上限折叠，changes 省略，消费方对全部可见面重拉 */
+  /** true = 路径集超上限折叠，changes 为空数组（不省略），消费方对全部可见面重拉 */
   all?: boolean
   /** all:true 的原因 */
   reason?: FileChangedAllReason

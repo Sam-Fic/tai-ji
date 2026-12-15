@@ -1,9 +1,11 @@
 /**
- * cwd 观测挂点单测（realtime-file-refresh 设计实体 E4）：file.tree / file.tree.expand / file.read（带
- * sessionId）/ git.status 的 handler 在读 RPC 前调 `ctx.observeCwd(sessionId)`（组合根注入，可选）。
+ * cwd 观测挂点单测（realtime-file-refresh 设计实体 E4）：file.tree / file.tree.expand / file.read
+ * （带 sessionId）/ git.status 的 handler 通过 service 回调收到已解析的 cwd，再调
+ * `ctx.observeCwd(sessionId, cwd)`（组合根注入，可选）——挂点不自行定位 session→cwd
+ * （冷读态单次 scanPiSessions，见 cwd-observe-cold-session.test.ts）。
  *
- * mock 型：fileService / gitService / sessionService 全替身，断言挂点调用次数与顺序、缺省装配零变化。
- * 不含真实 fs（handler 层无 IO）。
+ * mock 型：fileService / gitService / sessionService 全替身，断言挂点调用次数与参数、cwd 回调
+ * 时机（真实 IO 之前）、缺省装配零变化。不含真实 fs（handler 层无 IO）。
  *
  * 运行：cd packages/runtime && npx vitest run test/cwd-observe-hook.test.ts
  */
@@ -41,17 +43,23 @@ function makeFileHandler(fileServiceMethods: Record<string, ReturnType<typeof vi
 }
 
 describe('cwd 观测挂点 observeCwd（realtime-file-refresh E4）', () => {
-  it('file.tree / file.tree.expand / file.read（带 sessionId）成功路径各调一次 observeCwd(sessionId)', async () => {
+  it('file.tree / file.tree.expand / file.read（带 sessionId）service 回传 cwd → 各调一次 observeCwd(sessionId, cwd)', async () => {
     const observeCwd = vi.fn()
-    const { handler } = makeFileHandler({
-      listTree: vi.fn().mockResolvedValue([]),
-      expandDir: vi.fn().mockResolvedValue([]),
-      readFile: vi.fn().mockResolvedValue({ content: 'x', truncated: false }),
-    }, observeCwd)
+    const listTree = vi.fn(async (_sid: string, onCwd?: (cwd: string) => void) => { onCwd?.('/work/repo'); return [] })
+    const expandDir = vi.fn(async (_sid: string, _path: string, onCwd?: (cwd: string) => void) => { onCwd?.('/work/repo'); return [] })
+    const readFile = vi.fn(async (_sid: string, _path: string, _etag?: string, onCwd?: (cwd: string) => void) => {
+      onCwd?.('/work/repo')
+      return { content: 'x', truncated: false }
+    })
+    const { handler } = makeFileHandler({ listTree, expandDir, readFile }, observeCwd)
     await handler.handleFileMessage(buildMsg('file.tree', { sessionId: 's1' }), WS)
     await handler.handleFileMessage(buildMsg('file.tree.expand', { sessionId: 's1', path: 'src' }), WS)
     await handler.handleFileMessage(buildMsg('file.read', { sessionId: 's1', path: 'src/a.ts' }), WS)
-    expect(observeCwd.mock.calls).toEqual([['s1'], ['s1'], ['s1']])
+    expect(observeCwd.mock.calls).toEqual([['s1', '/work/repo'], ['s1', '/work/repo'], ['s1', '/work/repo']])
+    // service 只被调一次：handler 不再在 RPC 之前自行定位再调 observe
+    expect(listTree).toHaveBeenCalledTimes(1)
+    expect(expandDir).toHaveBeenCalledTimes(1)
+    expect(readFile).toHaveBeenCalledTimes(1)
   })
 
   it('白名单 file.read（无 sessionId）与 file.search.cwd（无 session 上下文）不观测', async () => {
@@ -65,14 +73,27 @@ describe('cwd 观测挂点 observeCwd（realtime-file-refresh E4）', () => {
     expect(observeCwd).not.toHaveBeenCalled()
   })
 
-  it('observe 先于 RPC 执行（读与观测起点之间零漏事件窗）；RPC 失败不影响观测已建立', async () => {
+  it('observe 先于 service 实际 IO（service 解析 cwd 即回调，零漏事件窗）；RPC 后续失败不影响观测已建立', async () => {
     const order: string[] = []
     const observeCwd = vi.fn(() => { order.push('observe') })
-    const expandDir = vi.fn(async () => { order.push('expand'); throw new FileError('permission_denied', 'denied') })
+    const expandDir = vi.fn(async (_sid: string, _path: string, onCwd?: (cwd: string) => void) => {
+      onCwd?.('/work/repo')
+      order.push('expand')
+      throw new FileError('permission_denied', 'denied')
+    })
     const { errors, handler } = makeFileHandler({ expandDir }, observeCwd)
     await handler.handleFileMessage(buildMsg('file.tree.expand', { sessionId: 's1', path: 'locked' }), WS)
     expect(order).toEqual(['observe', 'expand'])
     expect(errors).toHaveLength(1)
+  })
+
+  it('service 解析失败（session_not_found）不回调 cwd → observeCwd 不调用', async () => {
+    const observeCwd = vi.fn()
+    const expandDir = vi.fn(async () => { throw new FileError('session_not_found', 'gone') })
+    const { errors, handler } = makeFileHandler({ expandDir }, observeCwd)
+    await handler.handleFileMessage(buildMsg('file.tree.expand', { sessionId: 'sX', path: 'src' }), WS)
+    expect(observeCwd).not.toHaveBeenCalled()
+    expect(errors[0]?.code).toBe('session_not_found')
   })
 
   it('缺省（存量测试装配无 observeCwd）→ 不抛、行为不变', async () => {
@@ -81,9 +102,12 @@ describe('cwd 观测挂点 observeCwd（realtime-file-refresh E4）', () => {
     expect(replies[0]?.type).toBe('file.tree:result')
   })
 
-  it('git.status 成功路径调 observeCwd(sessionId)', async () => {
+  it('git.status service 回传 cwd → 调 observeCwd(sessionId, cwd)', async () => {
     const observeCwd = vi.fn()
-    const status = vi.fn().mockResolvedValue({ sessionId: 's1', isRepo: true, files: [], stagedCount: 0, unstagedCount: 0, hasConflict: false })
+    const status = vi.fn(async (_sid: string, onCwd?: (cwd: string) => void) => {
+      onCwd?.('/work/repo')
+      return { sessionId: 's1', isRepo: true, files: [], stagedCount: 0, unstagedCount: 0, hasConflict: false }
+    })
     const reply = vi.fn()
     const handler = new GitMessageHandler({
       send: vi.fn(),
@@ -95,8 +119,8 @@ describe('cwd 观测挂点 observeCwd（realtime-file-refresh E4）', () => {
       observeCwd,
     })
     await handler.handleGitMessage(buildMsg('git.status', { sessionId: 's1' }), WS)
-    expect(observeCwd).toHaveBeenCalledWith('s1')
-    expect(status).toHaveBeenCalledWith('s1')
+    expect(observeCwd).toHaveBeenCalledWith('s1', '/work/repo')
+    expect(status).toHaveBeenCalledWith('s1', expect.any(Function))
     expect(reply).toHaveBeenCalledTimes(1)
   })
 })

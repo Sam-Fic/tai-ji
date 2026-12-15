@@ -266,7 +266,8 @@ function clearDocBody(): void {
 }
 /**
  * 失效重读队列（E7 尾随重拉的 doc 面组装，1 跑 + 1 排零 timer，C-data-18 禁手写同构）：
- * 模块级（doc tab 单实例——DrawerPanel 按 activeTab 条件挂载）+ path key。
+ * 组件实例级（`<script setup>` 顶层声明，随组件挂载建立 / 卸载销毁；DrawerPanel 按 activeTab
+ * 条件挂载保证同时单实例）+ path key。无跨实例共享状态，不属模块级缓存（无 @data-owner 登记义务）。
  */
 const docReload = createInflightDedup<void>({ trailing: true })
 /** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜，

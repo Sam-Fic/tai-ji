@@ -29,10 +29,11 @@ import { sendHandlerError } from './handler-utils.js'
 export interface FileHandlerContext extends MessageHandlerContext {
   fileService: IFileService
   /**
-   * cwd 观测挂点（realtime-file-refresh E4）：file.tree / file.tree.expand / file.read（带 sessionId
-   * 的 cwd 守门路）成功路径调用，幂等。可选：缺省 = 不观测（存量测试装配零变化）。
+   * cwd 观测挂点（realtime-file-refresh E4）：service 解析 cwd 成功后经回调回传（file.tree /
+   * file.tree.expand / file.read 带 sessionId 路），handler 立即调 `observeCwd(sessionId, cwd)`——
+   * 幂等，且在真实 IO 之前。可选：缺省 = 不观测（存量测试装配零变化）。
    */
-  observeCwd?: (sessionId: string) => void
+  observeCwd?: (sessionId: string, cwd: string) => void
 }
 
 export class FileMessageHandler {
@@ -81,9 +82,12 @@ export class FileMessageHandler {
 
   private async handleTree(msg: Extract<ClientMessage, { type: 'file.tree' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
-    this.ctx.observeCwd?.(sessionId)
+    const observe = this.ctx.observeCwd
     try {
-      const tree = await this.ctx.fileService.listTree(sessionId)
+      // 挂点由 service 解析 cwd 后回传：同一次 RPC 只解析一次 session→cwd（冷读态单次全扫）
+      const tree = observe
+        ? await this.ctx.fileService.listTree(sessionId, (cwd) => observe(sessionId, cwd))
+        : await this.ctx.fileService.listTree(sessionId)
       return this.ctx.reply(ws, msg.id, 'file.tree:result', { sessionId, tree })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId, e)
@@ -92,9 +96,11 @@ export class FileMessageHandler {
 
   private async handleTreeExpand(msg: Extract<ClientMessage, { type: 'file.tree.expand' }>, ws: WsType): Promise<void> {
     const { sessionId, path } = msg.payload
-    this.ctx.observeCwd?.(sessionId)
+    const observe = this.ctx.observeCwd
     try {
-      const children = await this.ctx.fileService.expandDir(sessionId, path)
+      const children = observe
+        ? await this.ctx.fileService.expandDir(sessionId, path, (cwd) => observe(sessionId, cwd))
+        : await this.ctx.fileService.expandDir(sessionId, path)
       return this.ctx.reply(ws, msg.id, 'file.tree.expand:result', { sessionId, children })
     } catch (e) {
       return this.sendFileError(ws, msg.id, sessionId, e)
@@ -134,10 +140,12 @@ export class FileMessageHandler {
     // realtime-file-refresh E5：ifNoneMatch 透传 + 回执 etag / notModified 透传（字段缺省形态
     // 兼容旧 renderer——不传 ifNoneMatch 时两字段照带，消费方按可选字段处理）。
     const { path, sessionId, ifNoneMatch } = msg.payload
-    if (sessionId) this.ctx.observeCwd?.(sessionId)
+    const observe = sessionId ? this.ctx.observeCwd : undefined
     try {
       const result = sessionId
-        ? await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch)
+        ? observe
+          ? await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch, (cwd) => observe(sessionId, cwd))
+          : await this.ctx.fileService.readFile(sessionId, path, ifNoneMatch)
         : await this.ctx.fileService.readFileFromWhitelist(path, ifNoneMatch)
       return this.ctx.reply(ws, msg.id, 'file.read:result', {
         content: result.content,

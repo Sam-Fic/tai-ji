@@ -1011,7 +1011,11 @@ export interface IPluginService {
  * 方法签名与 GitService（services/git-service.ts）逐字对齐——行为保持不变。
  */
 export interface IGitService {
-  getStatus(sessionId: string): Promise<GitStatusResult>
+  /**
+   * 查 cwd 全量 git 状态。`onCwdResolved` = cwd 解析成功后的即时回调（handler 的 observeCwd
+   * 挂点用，见 file-service 同名参数说明）：把本次已解析的 cwd 交回调用方，避免二次定位全扫。
+   */
+  getStatus(sessionId: string, onCwdResolved?: (cwd: string) => void): Promise<GitStatusResult>
   getFileDiff(sessionId: string, path: string): Promise<{ patch: string; binary: boolean }>
   stage(sessionId: string, filePaths?: string[]): Promise<void>
   unstage(sessionId: string, filePaths?: string[]): Promise<void>
@@ -1034,8 +1038,9 @@ export interface IGitService {
  * 方法签名与 FileService（services/file-service.ts）逐字对齐——行为保持不变。
  */
 export interface IFileService {
-  listTree(sessionId: string): Promise<FileNode[]>
-  expandDir(sessionId: string, path: string): Promise<FileNode[]>
+  /** `onCwdResolved` = cwd 解析成功后的即时回调（见 FileService.listTree 注释）。 */
+  listTree(sessionId: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]>
+  expandDir(sessionId: string, path: string, onCwdResolved?: (cwd: string) => void): Promise<FileNode[]>
   searchFiles(sessionId: string, showIgnored?: boolean): Promise<FileNode[]>
   /** landing cwd 路核心（file.search.cwd）：全量递归给定 cwd；session 路经 searchFiles 薄包装复用。
    *  truncated = DoS 上限 5000 截止（D7，file.search.cwd:result 携带；file.search:result 不带）。 */
@@ -1044,6 +1049,7 @@ export interface IFileService {
     sessionId: string,
     path: string,
     ifNoneMatch?: string,
+    onCwdResolved?: (cwd: string) => void,
   ): Promise<{ content: string; truncated: boolean; etag?: string; notModified?: boolean }>
   readFileFromWhitelist(
     path: string,

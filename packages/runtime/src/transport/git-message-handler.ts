@@ -35,10 +35,11 @@ export interface GitHandlerContext extends MessageHandlerContext {
    */
   broadcastChangeSetInvalidated: (sessionId: string, reason: 'committed') => void
   /**
-   * cwd 观测挂点（realtime-file-refresh E4）：git.status 成功路径调用，把该 session 的 cwd 带进
-   * CwdWatcher 挂载集合（幂等）。可选：缺省 = 不观测（存量测试装配零变化）。
+   * cwd 观测挂点（realtime-file-refresh E4）：service 解析 cwd 成功后经回调回传（git.status），
+   * handler 立即调 `observeCwd(sessionId, cwd)`——幂等，且在真实 IO 之前。
+   * 可选：缺省 = 不观测（存量测试装配零变化）。
    */
-  observeCwd?: (sessionId: string) => void
+  observeCwd?: (sessionId: string, cwd: string) => void
 }
 
 export class GitMessageHandler {
@@ -75,9 +76,11 @@ export class GitMessageHandler {
 
   private async handleStatus(msg: Extract<ClientMessage, { type: 'git.status' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
-    this.ctx.observeCwd?.(sessionId)
+    const observe = this.ctx.observeCwd
     try {
-      const result = await this.ctx.gitService.getStatus(sessionId)
+      const result = observe
+        ? await this.ctx.gitService.getStatus(sessionId, (cwd) => observe(sessionId, cwd))
+        : await this.ctx.gitService.getStatus(sessionId)
       return this.ctx.reply(ws, msg.id, 'git.status:result', result)
     } catch (e) {
       return this.sendGitError(ws, msg.id, sessionId, e)

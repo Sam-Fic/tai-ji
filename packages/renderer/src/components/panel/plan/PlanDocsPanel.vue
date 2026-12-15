@@ -343,7 +343,7 @@ function clearDocBody(): void {
   docEtag = null
 }
 
-/** 失效重读队列（E7：1 跑 + 1 排零 timer，模块级单实例 + path key，C-data-18） */
+/** 失效重读队列（E7：1 跑 + 1 排零 timer，组件实例级单实例 + path key，C-data-18；随组件挂载建立 / 卸载销毁） */
 const docReload = createInflightDedup<void>({ trailing: true })
 /** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜 */
 let planDocLoadSeq = 0

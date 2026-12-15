@@ -223,7 +223,7 @@ pnpm dev
 | C1 失焦补偿 | 窗口失焦（window blur 事件驱动）期间外部新建 / 改写文件 → 重新聚焦（window focus 事件）后树行新文件出现（展开态保持）、预览 `detail-content` 含新标记行、git 面板变更集 = `git status --porcelain`；B 通道聚焦后三面各重拉恰一次（`file.tree` 1 / `file.tree.expand(docs)` 1 / `file.read` 1 带 `ifNoneMatch` / `git.status` 1） |
 | C2 切走零重拉 / 切回一次重拉 | 两个 session A / B（两个临时仓库）：切到 B 后在 A 仓库外部改文件（runtime 已广播 A 的 `file:changed`）→ A 分区零重拉 RPC（按 `payload.sessionId = A` 过滤 `file.tree` / `file.tree.expand` / `file.read` / `git.status` 均 0）；切回 A 后 `git.status` 1 / `file.tree` 1 / `file.tree.expand(docs)` 1 且树行与磁盘一致、`docs` 仍展开 |
 | C3 drawer 关闭期间改动重开补偿 | 预览 tab 打开后关闭 drawer（`detail-pane` 卸载 → 期间该文件零 `file.read`）→ 外部改写该文件 → 重开 drawer（同 tab）：`detail-content` = 磁盘新内容、`detail-tab` data-path 不变 count=1；重开边沿恰一次 `file.read` 带 `ifNoneMatch`、回执全量新内容 + 新 etag（notModified 非真） |
-| X1 静态无 timer 扫描 | `node e2e/file-live/x1-static-no-timer.mjs`：目录级扫描失效重拉模块族（runtime infra/system、services/background-task、shared protocol、core file/background-task api 域、renderer file-tree feature、stores/fileTree.ts、BackgroundTaskDetailPanel.vue）`setInterval(` / `setTimeout(`；允许清单仅两行（git-head-watcher 500ms debounce、useFileTree 200ms 过滤防抖），其余命中列文件与行 exit 1；pass 输出 `no-timer-ok` |
+| X1 静态无 timer 扫描 | `node e2e/file-live/x1-static-no-timer.mjs`：扫描范围 = 任务根 diff 改动产品源文件等效全集（模块族目录级：runtime infra/system、services/background-task、renderer file-tree feature；并上 diff 内改动的产品单文件：组合根 index.ts、file/git service 与 handler、transport server*、fs/git executor、extension-protocol output-tail、shared file-changed/protocol、core file/background-task 域与 mock、renderer 四面消费组件/useBackgroundTasks 等，测试与 e2e 资产不扫）`setInterval(` / `setTimeout(`；允许清单仅四行（git-head-watcher 500ms debounce、useFileTree 200ms 过滤防抖、runtime/src/index.ts remote-config 启动延迟单次拉取、core mock sleep 助手），其余命中列文件与行 exit 1；pass 输出 `no-timer-ok` |
 | X2 帧形状进程内探针 | `node --import tsx e2e/file-live/x2-frame-shape.mjs`：临时目录驱动真实 CwdWatcher / OutputFileWatcher 收集帧样本——每帧含 `sessionId`、`file:changed` 无 content / text、`backgroundTask:outputChanged` 仅 `sessionId` + `taskId`；哨兵裸 `fs.watch(recursive)` 收到合成 `change:<根 basename>` 后让出一个 setImmediate 轮次断言 CwdWatcher 零帧，随后写真实文件恰一帧且不含根 basename；pass 输出 `frame-shape-ok` |
 
 ## 8. Playwright E2E 测试（已落地）
@@ -1142,7 +1142,7 @@ AI 把 bash 命令转后台执行后，任务落在 per-session registry.json。
 - **列表**（现行 = composer 任务托盘的 bash 面板；原 = Sidebar plugins tab →「后台命令」L2 tab，已退役）：两桶筛选（运行中/已结束 + 计数，默认运行中；无「全部」桶）、两行式 item（状态 icon + 命令 + 耗时 / pid · exit）、running 行行内两段式终止（✕ → ✓）、点击行开 drawer；
 - **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（事件驱动跟随：outputWatch 订阅 + outputChanged / updated 帧边沿重拉）、两段式终止按钮 + 回执分支 toast。
 
-数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/output-file-watcher.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
+数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/output-file-watcher.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
 
 ## §2 组件结构概述
 
@@ -1204,7 +1204,7 @@ testid 以组件 template 内 data-testid 属性为准（drawer 表已核实有�
 - 设计文档：[background-task-sidebar-view.md](../architecture/background-task-sidebar-view.md)（终态 §3.1 / 筛选 D10 / kill 矩阵 D6 / 输出跟随 D7；含 2026-09-16 视图侧退役说明）+ [composer-task-tray.md](../design/composer-task-tray.md)（现行列表/计数入口）
 - DrawerPanel 宿主：bashTask tab 为第 8 tab（drawer 4 点接线见 background-task-sidebar-view.md D5）
 - 列表侧范式：composer 任务托盘 bash 面板（分桶槽/两行式 item/行内两段式终止；原 Agents tab 同构先例已随侧栏任务 tab 退役）
-- 组件测试：`packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`（16 用例）；列表/计数侧 = `packages/renderer/src/__tests__/panel/tray/`（原 background-task-list-view.test.ts 已随视图退役删除）
+- 组件测试：`packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts`（默认档执行，25 用例）；列表/计数侧 = `packages/renderer/src/__tests__/panel/tray/`（原 background-task-list-view.test.ts 已随视图退役删除）
 
 ---
 

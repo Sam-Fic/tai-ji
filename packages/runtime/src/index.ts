@@ -150,7 +150,7 @@ import { registerProviderWriteProxy, createPluginManifestReader } from './servic
 // 三家 TTS driver 工厂与表单派生视图（ai-voice-tts u2，infra/tts 唯一装配出口）——组合根 import
 // infra 装配是 C-comm-03 的合法例外（services 层禁 infra，组合根不在此列）。
 import { createTtsDriver, getTtsFormModels } from './infra/tts/index.js'
-import { FileService, createObserveCwd } from './services/file-service.js'
+import { FileService } from './services/file-service.js'
 import { getSkillDirs } from './infra/pi/discovery-store.js'
 import { expandHome } from './utils/path-utils.js'
 import { HandoffService } from './services/handoff-service.js'
@@ -1828,14 +1828,10 @@ async function main(): Promise<void> {
     plugin: pluginService,
     git: gitService,
     file: fileService,
-    // realtime-file-refresh E4：file.tree / file.tree.expand / file.read / git.status 成功路径把
-    // session 的 cwd 带进 CwdWatcher 挂载集合（幂等）。定位与 file/git 纯读链同源（两级解析：
-    // 内存活跃表 → 磁盘会话 header cwd，createObserveCwd 实装在 file-service）——冷读态
-    // （kill -9 恢复窗口不在内存表的会话）首次读 RPC 也能挂上观测，不静默跳过。
-    observeCwd: createObserveCwd({
-      lookupActiveCwd: (sid) => sessionService.getSummary(sid)?.cwd,
-      observe: (sid, cwd) => cwdWatcher.observe(sid, cwd),
-    }),
+    // realtime-file-refresh E4：file.tree / file.tree.expand / file.read / git.status 的 service 解析
+    // cwd 成功后经回调把 cwd 回传 handler → 本挂点直接 observe（幂等）。不再在挂点内自行定位
+    // session→cwd：同一次读 RPC 只解析一次（冷读态单次 scanPiSessions 全扫，零二次全扫）。
+    observeCwd: (sid, cwd) => cwdWatcher.observe(sid, cwd),
     workspace: workspaceService,
     appInfo,
     skillRegistry,

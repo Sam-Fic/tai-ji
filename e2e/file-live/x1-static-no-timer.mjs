@@ -3,19 +3,22 @@
  * e2e/file-live/x1-static-no-timer.mjs —— realtime-file-refresh X1（compensate 枝）：
  * 「新代码无判死 / 无周期轮询」的轻量静态扫描（替代真机长跑观察；acceptance.md X1 行）。
  *
- * 扫描范围（失效重拉模块族目录级）：
- * - packages/runtime/src/infra/system 全目录（CwdWatcher / OutputFileWatcher / GitHeadWatcher）
- * - packages/runtime/src/services/background-task 全目录（Output tail / 订阅表）
- * - packages/shared/src/protocol.ts（两新帧协议面）
- * - packages/core/src/transport/api/domains/{file,background-task}.ts（RPC api 域）
- * - packages/renderer/src/composables/features/file-tree 全目录（失效重拉 / 补偿入口）
- * - packages/renderer/src/stores/fileTree.ts
- * - packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue
+ * 扫描范围（开关表第 13 行「任务根 diff 内新增 / 改动文件」的等效全集，产品代码）：
+ * - 目录级（模块族全目录，未来新增文件自动纳入）：
+ *   packages/runtime/src/infra/system、packages/runtime/src/services/background-task、
+ *   packages/renderer/src/composables/features/file-tree
+ * - 单文件级（任务根 diff 219fa8ff6..HEAD 改动过的产品源文件——含组合根 index.ts、
+ *   file/git service 与 handler、transport server*、fs/git executor、extension-protocol
+ *   output-tail、shared file-changed/protocol、core file/background-task 域与 mock、
+ *   renderer 四面消费组件/useBackgroundTasks）：见 SCAN_TARGETS
+ * - 不扫描测试文件与 e2e 验收资产（测试基建用 setTimeout 作事件驱动同步，ADR-0190 白名单⑤）
  *
- * 判据：grep 字面量 `setInterval(` 与 `setTimeout(`；允许清单仅两行并带理由（均为既有己类、
+ * 判据：grep 字面量 `setInterval(` 与 `setTimeout(`；允许清单仅四行并带理由（均为既有己类、
  * 与失效重拉无关）：
  *   1. git-head-watcher.ts 的 500ms debounce
  *   2. useFileTree.ts 的 200ms 过滤防抖
+ *   3. runtime/src/index.ts 的 remote-config 启动延迟单次拉取（既有，未改动行）
+ *   4. core/src/transport/mock/file.ts 的 mock sleep 助手（既有，未改动行）
  * 其余命中逐条列出文件与行并 exit 1；全过打印末行含 `no-timer-ok` 并 exit 0。
  */
 import fs from 'node:fs'
@@ -26,17 +29,42 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 /** 扫描目标（相对 REPO_ROOT；recursive=true 递归全目录，否则单文件）。 */
 const SCAN_TARGETS = [
+  // 目录级（模块族全目录）
   { path: 'packages/runtime/src/infra/system', recursive: true },
   { path: 'packages/runtime/src/services/background-task', recursive: true },
+  { path: 'packages/renderer/src/composables/features/file-tree', recursive: true },
+  // 单文件级：任务根 diff 内改动的产品源文件（与目录级并集 = 任务根 diff 产品代码全集）
   { path: 'packages/shared/src/protocol.ts' },
+  { path: 'packages/shared/src/file-changed.ts' },
+  { path: 'packages/shared/src/index.ts' },
+  { path: 'packages/shared/src/log-sanitize.ts' },
   { path: 'packages/core/src/transport/api/domains/file.ts' },
   { path: 'packages/core/src/transport/api/domains/background-task.ts' },
-  { path: 'packages/renderer/src/composables/features/file-tree', recursive: true },
+  { path: 'packages/core/src/transport/mock/file.ts' },
+  { path: 'packages/extension-protocol/src/output-tail.ts' },
+  { path: 'packages/renderer/src/composables/features/sidebar/useBackgroundTasks.ts' },
   { path: 'packages/renderer/src/stores/fileTree.ts' },
   { path: 'packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue' },
+  { path: 'packages/renderer/src/components/panel/CommandDocPanel.vue' },
+  { path: 'packages/renderer/src/components/panel/DetailPane.vue' },
+  { path: 'packages/renderer/src/components/panel/plan/PlanDocsPanel.vue' },
+  { path: 'packages/renderer/src/components/sidebar/FileView.vue' },
+  { path: 'packages/renderer/src/components/workspace/PanelContainer.vue' },
+  { path: 'packages/runtime/src/index.ts' },
+  { path: 'packages/runtime/src/interfaces.ts' },
+  { path: 'packages/runtime/src/infra/fs-executor.ts' },
+  { path: 'packages/runtime/src/infra/git-executor.ts' },
+  { path: 'packages/runtime/src/services/file-service.ts' },
+  { path: 'packages/runtime/src/services/git/git-state-service.ts' },
+  { path: 'packages/runtime/src/services/session/session-service.ts' },
+  { path: 'packages/runtime/src/transport/file-message-handler.ts' },
+  { path: 'packages/runtime/src/transport/git-message-handler.ts' },
+  { path: 'packages/runtime/src/transport/server-routes.ts' },
+  { path: 'packages/runtime/src/transport/server.ts' },
+  { path: 'packages/runtime/src/transport/session-message-handler.ts' },
 ]
 
-/** 允许清单（仅两行，均带理由；每条允许该文件内恰好一次对应 token 命中）。 */
+/** 允许清单（仅四行，均带理由；每条允许该文件内恰好一次对应 token 命中）。 */
 const ALLOWLIST = [
   {
     file: 'packages/runtime/src/infra/system/git-head-watcher.ts',
@@ -47,6 +75,16 @@ const ALLOWLIST = [
     file: 'packages/renderer/src/composables/features/file-tree/useFileTree.ts',
     token: 'setTimeout(',
     reason: '既有 200ms 过滤防抖（W15/D-7.1 既有己类，与失效重拉无关）',
+  },
+  {
+    file: 'packages/runtime/src/index.ts',
+    token: 'setTimeout(',
+    reason: '既有 remote-config 启动延迟单次拉取（30s 单次、unref，本任务未改动该行；非判死 / 轮询）',
+  },
+  {
+    file: 'packages/core/src/transport/mock/file.ts',
+    token: 'setTimeout(',
+    reason: '既有 mock sleep 助手（mock 层 ack 时延，本任务未改动该行；非判死 / 轮询）',
   },
 ]
 
