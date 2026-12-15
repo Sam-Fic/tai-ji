@@ -311,7 +311,7 @@ export class ConfigService implements IConfigService {
 
   /**
    * taiji 远程配置拉取 + 三个域同步（remote-config 域 1 provider 清单 + 域 2 quota-fetchers +
-   * 域 3 retry-rules，checkedAt 4h 节流在 fetch 层内建）。触发点：进设置 Provider 页
+   * 域 3 retry-rules，checkedAt 节流在 fetch 层内建）。触发点：进设置 Provider 页
    * （handleRefreshProviderCatalogs 顺带）+ runtime 启动延迟（组合根）。
    *
    * 域 2（quota-fetchers）只有读侧消费方（quota-providers/index.ts 的 loadRemoteConfig），
