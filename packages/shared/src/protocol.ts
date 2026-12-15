@@ -61,6 +61,8 @@ import type {
   SessionUnarchiveReply,
   SessionPurgeArchiveRequest,
   SessionPurgeArchiveReply,
+  SessionPurgeArchiveBatchRequest,
+  SessionPurgeArchiveBatchReply,
   ConfigArchivesReply,
 } from './archive'
 // codemode 域：payload/reply 形状 SSOT 在 ./codemode（codemode 设计 D1/A1，本文件仅登记
@@ -275,7 +277,7 @@ export type ClientMessageType =
   // 的归档态版本）；config.archives 拉归档列表（拉为主——打开归档视图时调用）。命名避开
   // session.restore（已承载「重开 dead session 重新 spawn pi」语义）。reply 与 request 同名
   //（payload 消费型，session.getSubagentStreamState 同模式）。
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
   | 'message.send' | 'message.abort'
   // delivery.*（投递所有权内核 D5，ADR-0046 配对）：renderer 统一提交/单条撤销/全量回收回草稿/
   // 断连重报四 RPC。submit 后内核永不拒绝（排队取代拒绝）。
@@ -595,6 +597,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.migrateImage',
   'notice.append',
   'session.purgeArchive',
+  'session.purgeArchiveBatch',
   'session.rename',
   'body.subscribe',
   'session.removeAttachment',
@@ -1387,6 +1390,8 @@ export interface ClientMessageMap {
   'session.archive': SessionArchiveRequest
   'session.unarchive': SessionUnarchiveRequest
   'session.purgeArchive': SessionPurgeArchiveRequest
+  // session.purgeArchiveBatch：批量彻底删除（单次扫描定位 + 有限并发 + 广播合并；请求形状 SSOT = ./archive）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchRequest
   // config.archives：归档列表拉取（无参数——列表 = 归档目录扫描全量派生，D9 不变量 3）。
   'config.archives': Record<string, never>
   // message.send：images 是 Cmd+V 富呈现通路的图片数据（base64，不含 data: 前缀）。
@@ -2131,7 +2136,7 @@ export type ServerMessageType =
   // （request = 发起记录，reply = 记录身份三件套 {seq, epoch, key}）。
   | 'notice.append'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
-  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'session.purgeArchiveBatch' | 'config.archives'
   // config.archivesMeta（E 程序 OQ-2 采纳裁定）：归档角标小帧（≈40B，全局通道，payload
   // 无 sessionId）。承载整表广播退役后桌面归档视图「压缩中」标注的即时性——runtime 在
   // 归档压缩开始/结束边沿发布（archive-service）；不经 message-bus（同 session.summary
@@ -3475,6 +3480,9 @@ export interface ServerMessageMapBase {
   'session.archive': SessionArchiveReply
   'session.unarchive': SessionUnarchiveReply
   'session.purgeArchive': SessionPurgeArchiveReply
+  // session.purgeArchiveBatch：批量彻底删除 reply——per-entry 结果逐条承载（失败不中断整批），
+  // archiveCount 为整批收尾后的单次扫描计数（替代逐条 removed 帧的逐次重扫角标口径）。
+  'session.purgeArchiveBatch': SessionPurgeArchiveBatchReply
   'config.archives': ConfigArchivesReply
   // session.subagents：当前 session 派生的 subagent 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + record 事件文件 journal tail
@@ -4550,6 +4558,7 @@ export interface ReplyPayloadMap {
   'session.archive': ServerMessageMap['session.archive']
   'session.unarchive': ServerMessageMap['session.unarchive']
   'session.purgeArchive': ServerMessageMap['session.purgeArchive']
+  'session.purgeArchiveBatch': ServerMessageMap['session.purgeArchiveBatch']
   'config.archives': ServerMessageMap['config.archives']
   // plugin.* RPC reply 映射（plugin-message-handler.ts 全部发 reply）：
   //  - plugin.list / toggle / uninstall / install → reply 'config.plugins' { plugins }（前端读 plugins 列表刷新 UI）

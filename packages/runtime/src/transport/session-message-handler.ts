@@ -83,7 +83,7 @@ export const OUTPUT_TAIL_MAX_REQUEST_BYTES = 1_048_576
  */
 export type ArchiveRpcPort = Pick<
   ArchiveService,
-  'archive' | 'unarchive' | 'purgeArchive' | 'listArchiveEntries'
+  'archive' | 'unarchive' | 'purgeArchive' | 'purgeArchiveBatch' | 'listArchiveEntries'
 >
 
 /** Interface for server methods needed by this handler */
@@ -627,6 +627,7 @@ export class SessionMessageHandler {
     'session.archive': (msg, ws) => this.handleSessionArchive(msg, ws),
     'session.unarchive': (msg, ws) => this.handleSessionUnarchive(msg, ws),
     'session.purgeArchive': (msg, ws) => this.handleSessionPurgeArchive(msg, ws),
+    'session.purgeArchiveBatch': (msg, ws) => this.handleSessionPurgeArchiveBatch(msg, ws),
     'config.archives': (msg, ws) => this.handleConfigArchives(msg, ws),
     'message.send': (msg, ws) => this.handleMessageSend(msg, ws),
     'message.abort': (msg, ws) => this.handleMessageAbort(msg, ws),
@@ -1032,6 +1033,30 @@ export class SessionMessageHandler {
       })
     } catch (e) {
       return this.reportArchiveFailure(ws, msg.id, 'session.purgeArchive', sessionId, e)
+    }
+  }
+
+  private async handleSessionPurgeArchiveBatch(msg: Extract<ClientMessage, { type: 'session.purgeArchiveBatch' }>, ws: WsType): Promise<void> {
+    // wire 预检：非空 string 数组（JSON 层可写任意形态，requireArchiveSessionId 同款防线）；
+    // 空数组合法（no-op reply——results 空 + 当前计数，调用方 renderer 已有 length===0 短路）。
+    const sessionIds = msg.payload.sessionIds
+    if (
+      !Array.isArray(sessionIds) ||
+      sessionIds.some((s) => typeof s !== 'string' || s === '')
+    ) {
+      return this.ctx.sendError(ws, 'invalid_payload', 'session.purgeArchiveBatch requires an array of non-empty "sessionIds" strings', msg.id)
+    }
+    const archive = this.requireArchiveService(ws, msg)
+    if (!archive) return
+    try {
+      // 去重（同 sessionId 双条目防呆：串行化队列 + 幂等门会正确吸收，去重免无谓队列）。
+      const reply = await archive.purgeArchiveBatch([...new Set(sessionIds)])
+      return this.ctx.reply(ws, msg.id, 'session.purgeArchiveBatch', reply)
+    } catch (e) {
+      // 整批级失败（per-entry 失败已在 service 逐条吸收，此分支只覆盖意外）：归一
+      // archive_failed，口径同 reportArchiveFailure（无单条 sessionId 可附，details 不带）。
+      console.error(`[runtime] session.purgeArchiveBatch failed (code=archive_failed):`, toErrorMessage(e))
+      return this.ctx.sendError(ws, 'archive_failed', toErrorMessage(e), msg.id)
     }
   }
 

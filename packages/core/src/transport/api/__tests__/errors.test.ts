@@ -608,6 +608,20 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[4].slice(0, 2)).toEqual(['config.archives', {}])
     })
 
+    it('归档域批量：purgeArchiveBatch 的 type + payload + reply 透传（per-entry 结果原样）', async () => {
+      const reply = {
+        results: [
+          { sessionId: 's1', outcome: 'purged' },
+          { sessionId: 's2', outcome: 'purged_kept', keptSubagentsDir: '/tmp/keep' },
+          { sessionId: 's3', outcome: 'failed', errorCode: 'archive_io_error', errorMessage: 'io' },
+        ],
+        archiveCount: 1,
+      } as const
+      mockCommand.mockResolvedValueOnce(reply)
+      await expect(session.purgeArchiveBatch(['s1', 's2', 's3'])).resolves.toEqual(reply)
+      expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['session.purgeArchiveBatch', { sessionIds: ['s1', 's2', 's3'] }])
+    })
+
     it('setThinkingLevel / getSubagents / getSubagentHistory / 引擎配置', async () => {
       mockCommand.mockResolvedValueOnce({ sessionId: 's1', level: 'max' })
       await expect(session.setThinkingLevel('s1', 'max')).resolves.toEqual({ sessionId: 's1', level: 'max' })

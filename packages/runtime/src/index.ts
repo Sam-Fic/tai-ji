@@ -1722,6 +1722,9 @@ async function main(): Promise<void> {
     // [E 程序触发点 #12-#15] 归档域摘要增量边沿（removed 携角标 / upsert 携角标 /
     // 压缩边沿 archivesMeta 小帧，OQ-2）。
     notifySessionRemoved: (sessionId, reason, archiveCount) => summaryPublisher.notifySessionRemoved(sessionId, reason, archiveCount),
+    // [purge-archive-batch] 批量尾帧：成功集合单组 removed 广播（publisher 原生批量形态，
+    // deleteByCwd 同通道）——批量 RPC 的角标一次收敛依赖本接线。
+    notifySessionsRemoved: (sessionIds, reason, archiveCount) => summaryPublisher.notifySessionsRemoved(sessionIds, reason, archiveCount),
     notifySessionChanged: (sessionId, meta) => summaryPublisher.notifySessionChanged(sessionId, 'archive', meta),
     notifyArchivesMeta: () => summaryPublisher.notifyArchivesMeta('archive'),
     // unarchive reply 的 SessionSummary 读回：活跃 Map（getSummary）优先；恢复态

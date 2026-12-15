@@ -5,7 +5,7 @@ import { ImportServiceError, type ImportService } from '../../services/session/i
 import { SessionNotFoundError, SessionStateQuery, _resetSessionStateQueryForTest, bindSessionStateQuery, type SessionStateQueryDeps } from '../../services/session/session-state-query.js';
 import { OUTPUT_TAIL_MAX_REQUEST_BYTES, SessionMessageHandler, type ArchiveRpcPort, type SessionHandlerContext } from '../session-message-handler.js';
 import { SubagentMessageHandler } from '../subagent-message-handler.js';
-import type { ArchiveSummary, ClientMessage, SessionSummary } from '@taiji/shared';
+import type { ArchiveSummary, ClientMessage, SessionPurgeArchiveBatchReply, SessionSummary } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import type { BackgroundTaskRegistryEntry } from '@zhushanwen/extension-protocol';
 import { zcodeImportDbAllowlist } from '@zhushanwen/zcode-session-source';
@@ -65,6 +65,10 @@ function fakeArchiveService(archives: ArchiveSummary[] = []): ArchiveRpcPort {
     archive: vi.fn(async (sessionId: string) => ({ sessionId })),
     unarchive: vi.fn(async (sessionId: string) => ({ sessionId, session: RESTORED_SUMMARY })),
     purgeArchive: vi.fn(async (sessionId: string) => ({ sessionId })),
+    purgeArchiveBatch: vi.fn(async (sessionIds: readonly string[]) => ({
+      results: sessionIds.map((sessionId) => ({ sessionId, outcome: 'purged' as const })),
+      archiveCount: archives.length,
+    })),
     listArchiveEntries: vi.fn(() => archives),
   }
 }
@@ -82,18 +86,19 @@ afterEach(() => {
 // ── handles 清单 ────────────────────────────────────────────────
 
 describe('SessionMessageHandler.handles（归档域）', () => {
-  it('认领 session.archive / session.unarchive / session.purgeArchive / config.archives 四消息', () => {
+  it('认领 session.archive / session.unarchive / session.purgeArchive / session.purgeArchiveBatch / config.archives 五消息', () => {
     const handler = new SessionMessageHandler(mockContext(fakeSessionService()))
     expect(handler.handles).toContain('session.archive')
     expect(handler.handles).toContain('session.unarchive')
     expect(handler.handles).toContain('session.purgeArchive')
+    expect(handler.handles).toContain('session.purgeArchiveBatch')
     expect(handler.handles).toContain('config.archives')
   })
 })
 // ── 端口缺省防御分支 ────────────────────────────────────────────
 
 describe('SessionMessageHandler archive 端口缺省', () => {
-  it('archiveService 未注入 → 三 RPC + config.archives 均 archive_unsupported envelope', async () => {
+  it('archiveService 未注入 → 四 RPC + config.archives 均 archive_unsupported envelope', async () => {
     const ctx = mockContext(fakeSessionService(), undefined)
     const handler = new SessionMessageHandler(ctx)
     const ws = mockWs()
@@ -101,15 +106,17 @@ describe('SessionMessageHandler archive 端口缺省', () => {
     await handler.handleSessionMessage(msg('session.archive', { sessionId: SID }), ws)
     await handler.handleSessionMessage(msg('session.unarchive', { sessionId: SID }), ws)
     await handler.handleSessionMessage(msg('session.purgeArchive', { sessionId: SID }), ws)
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID] }), ws)
     await handler.handleSessionMessage(msg('config.archives', {}), ws)
 
-    expect(ctx.sendError).toHaveBeenCalledTimes(4)
+    expect(ctx.sendError).toHaveBeenCalledTimes(5)
     for (const call of vi.mocked(ctx.sendError).mock.calls) {
       expect(call[1]).toBe('archive_unsupported')
     }
-    // 带 sessionId 的三 RPC envelope 携带 sessionId；config.archives 无请求参数不带
+    // 带 sessionId 的三 RPC envelope 携带 sessionId；批量与 config.archives 无单条 id 不带
     expect(vi.mocked(ctx.sendError).mock.calls[0][4]).toEqual({ sessionId: SID })
     expect(vi.mocked(ctx.sendError).mock.calls[3][4]).toBeUndefined()
+    expect(vi.mocked(ctx.sendError).mock.calls[4][4]).toBeUndefined()
     expect(ctx.reply).not.toHaveBeenCalled()
   })
 })
@@ -282,6 +289,60 @@ describe('SessionMessageHandler session.purgeArchive', () => {
       'msg-1',
       { sessionId: SID },
     )
+  })
+})
+// ── session.purgeArchiveBatch ───────────────────────────────
+
+describe('SessionMessageHandler session.purgeArchiveBatch', () => {
+  it('批量透传：入参去重后调 service，reply 原样携带 results + archiveCount', async () => {
+    const svc = fakeArchiveService()
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+    const reply = {
+      results: [
+        { sessionId: SID, outcome: 'purged' },
+        { sessionId: 's2', outcome: 'failed', errorCode: 'archive_io_error', errorMessage: 'io' },
+      ],
+      archiveCount: 1,
+    } satisfies SessionPurgeArchiveBatchReply
+    vi.mocked(svc.purgeArchiveBatch).mockResolvedValueOnce(reply)
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID, 's2', SID] }), ws)
+
+    expect(svc.purgeArchiveBatch).toHaveBeenCalledWith([SID, 's2']) // 同 id 双条目去重
+    expect(ctx.reply).toHaveBeenCalledWith(ws, 'msg-1', 'session.purgeArchiveBatch', reply)
+  })
+
+  it.each([
+    ['非数组', { sessionIds: 'not-array' }],
+    ['含空串', { sessionIds: [SID, ''] }],
+    ['含非 string 成员', { sessionIds: [SID, 42] }],
+  ])('wire 预检 invalid_payload：%s', async (_label, payload) => {
+    const svc = fakeArchiveService()
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', payload), ws)
+
+    expect(svc.purgeArchiveBatch).not.toHaveBeenCalled()
+    expect(ctx.sendError).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(ctx.sendError).mock.calls[0][1]).toBe('invalid_payload')
+  })
+
+  it('整批级意外失败 → archive_failed envelope（无单条 sessionId 可附，details 不带）', async () => {
+    const svc = fakeArchiveService()
+    vi.mocked(svc.purgeArchiveBatch).mockRejectedValueOnce(new Error('boom'))
+    const ctx = mockContext(fakeSessionService(), svc)
+    const handler = new SessionMessageHandler(ctx)
+    const ws = mockWs()
+
+    await handler.handleSessionMessage(msg('session.purgeArchiveBatch', { sessionIds: [SID] }), ws)
+
+    expect(ctx.sendError).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(ctx.sendError).mock.calls[0][1]).toBe('archive_failed')
+    expect(vi.mocked(ctx.sendError).mock.calls[0][4]).toBeUndefined()
   })
 })
 // ── 错误码词表守门（envelope code 不泄漏系统码）─────────────────
