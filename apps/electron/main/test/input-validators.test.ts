@@ -569,7 +569,7 @@ describe("local-file-prefixes", () => {
       })
 
       it('会话目录名按真实 cwd 编码（宿主 getcwd 解符号链接）→ 按真实路径候选命中', () => {
-        // pi 宿主以 process.cwd() 建会话时可能已解掉符号链接：目录名是 --private-var-...--，
+        // 实测宿主建会话时可能已解掉符号链接：目录名是 --private-var-...--，
         // 而消息里的路径仍是 /var/...——词法候选为空时必须回退真实路径候选
         const dirs = new Set(['--private-var-folders-zz-proj--'])
         const realpath = (p: string): string => p.replace('/var/folders/zz', '/private/var/folders/zz')

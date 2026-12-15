@@ -5,7 +5,7 @@
 // 来源：
 //   - test/local-file-protocol.test.ts（9 用例，skip 0）
 //   - test/local-file-servable.test.ts（19 用例，skip 0）
-//   - test/local-file-open-in-browser.test.ts（8 用例，skip 0）
+//   - test/local-file-open-in-browser.test.ts（10 用例，skip 0）
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { homedir, tmpdir } from 'node:os'
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { expandLocalFilePath } from '../utils/path'
 import { buildLocalFileFetchUrl, isHtmlDocumentPath, openLocalFileInBrowser, probeLocalFileServable, probeLocalFileUrlPathname, resolveLocalFilePath, type LocalFileServableResult } from '../utils/local-file-prefixes'
 import path from 'node:path'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 
 // ======== 来源：local-file-protocol.test.ts ========
 describe("local-file-protocol", () => {
@@ -408,11 +408,11 @@ describe('local-file-open-in-browser', () => {
     expect(isHtmlDocumentPath('/a/html')).toBe(false)
   })
 
-  it('白名单内 HTML → 交给系统打开器（解析后绝对路径）并返回 ok', async () => {
+  it('白名单内 HTML → 交给系统打开器（真实路径）并返回 ok', async () => {
     const filePath = path.join(allowedDir, 'page.html')
     const openPath = vi.fn().mockResolvedValue('')
     await expect(openLocalFileInBrowser(filePath, prefixes(), openPath)).resolves.toEqual({ ok: true })
-    expect(openPath).toHaveBeenCalledWith(filePath)
+    expect(openPath).toHaveBeenCalledWith(realpathSync(filePath))
   })
 
   it('.htm / 大写扩展名同样放行', async () => {
@@ -462,7 +462,7 @@ describe('local-file-open-in-browser', () => {
       { onError: (err, filePath) => { seen.push(`${filePath}:${(err as Error).message}`) } },
     )
     expect(r).toEqual({ ok: false, reason: 'open_failed' })
-    expect(seen).toEqual([`${path.join(allowedDir, 'page.html')}:Failed to open path`])
+    expect(seen).toEqual([`${realpathSync(path.join(allowedDir, 'page.html'))}:Failed to open path`])
   })
 
   it('openPath reject → open_failed（不向 IPC 边界抛错）', async () => {
@@ -474,7 +474,29 @@ describe('local-file-open-in-browser', () => {
       { onError: (_err, filePath) => seen.push(filePath) },
     )
     expect(r).toEqual({ ok: false, reason: 'open_failed' })
-    expect(seen).toEqual([path.join(allowedDir, 'page.html')])
+    expect(seen).toEqual([realpathSync(path.join(allowedDir, 'page.html'))])
+  })
+
+  it('白名单内 .html 链接指向同域非 HTML → unsupported_type（扩展名闸作用在真实目标上）', async () => {
+    const payload = path.join(allowedDir, 'payload.command')
+    writeFileSync(payload, 'echo pwn')
+    const link = path.join(allowedDir, 'report.html')
+    symlinkSync(payload, link)
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(link, prefixes(), openPath)).resolves.toEqual({
+      ok: false,
+      reason: 'unsupported_type',
+    })
+    expect(openPath).not.toHaveBeenCalled()
+  })
+
+  it('白名单内 .html 链接指向同域 HTML → 打开真实目标（不交链接本身）', async () => {
+    const target = path.join(allowedDir, 'page.html')
+    const link = path.join(allowedDir, 'alias.html')
+    symlinkSync(target, link)
+    const openPath = vi.fn().mockResolvedValue('')
+    await expect(openLocalFileInBrowser(link, prefixes(), openPath)).resolves.toEqual({ ok: true })
+    expect(openPath).toHaveBeenCalledWith(realpathSync(target))
   })
 })
 

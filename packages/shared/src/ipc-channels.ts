@@ -10,12 +10,13 @@
  * - 单动作扁平 kebab-case：'renderer-log'（同 'runtime-port' / 'open-external' / 'reveal-in-folder'）
  * - 领域通道族 `domain:action` 冒号式：'image-cache:write'（同 'browser:create' / 'update:check' / 'sound:list'）
  *   领域前缀内层同用 kebab-case（image-cache / debug / diagnostics）；例外 = `localFile:` 族
- *   （`localFile:servable` / `localFile:read`，均为设计/ADR 逐字记录值）
- *   ——该族字面量已由设计 §6.9 D9 / ADR-0118 第 3 条与 renderer 侧 lib/ipc、preload/index.d.ts
- *   注释逐字记录为契约，改 kebab 会与设计/ADR 记录漂移，故保持设计字面量，此处只做 SSOT 收敛。
+ *   （`localFile:servable` / `localFile:read` / `localFile:open-in-browser`，均为设计/ADR 逐字
+ *   记录值）——该族字面量已由设计 §6.9 D9 / ADR-0118 第 3 条与 3e（打开通道）及 renderer 侧
+ *   lib/ipc、preload/index.d.ts 注释逐字记录为契约，改 kebab 会与设计/ADR 记录漂移，故保持
+ *   设计字面量，此处只做 SSOT 收敛。
  *
  * 消费方：u2-renderer-errors（RENDERER_LOG）· u7-memory-governance（IMAGE_CACHE_WRITE）·
- * chat-html-support u2-infra（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ）。
+ * chat-html-support u2-infra（LOCAL_FILE_SERVABLE / LOCAL_FILE_READ / LOCAL_FILE_OPEN_IN_BROWSER）。
  */
 
 /**

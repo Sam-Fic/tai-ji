@@ -289,9 +289,9 @@ info string 为 `html-preview` 的 fenced code block，内容是被预览 HTML �
 **代码映射**: 段切分 `packages/renderer/src/composables/logic/markdown-incremental.ts`（`'html-preview'` 段类型）→ 分发 `packages/ui/src/features/chat/MarkdownRenderer.vue` → 内联预览容器 `HtmlPreviewInline.vue`（v16）。
 
 ### 预览卡片（v16 后：内联预览容器的降级占位存续形态）
-HTML 预览块在对话流中的渲染载体为**内联预览容器**（v16，ADR-0119）：头部条（文件名/大小 + 源码-预览切换 + 刷新 + 收起/展开）+ sandbox iframe 原位嵌入消息流，脚本可执行、原位渲染、免点击跳转。「卡片」概念（v16 前形态：消息内单按钮卡片，点击后抽屉渲染）仅存续于降级占位——预检不过时容器退化为降级占位（文件名 + 原因两行，无操作区）。走 Vue 段组件产出 DOM，不经 v-html / DOMPurify 通道（用户 HTML 白名单契约不受影响）。
+HTML 预览块在对话流中的渲染载体为**内联预览容器**（v16，ADR-0119）：头部条（文件名/大小 + 源码-预览切换 + 刷新 + 收起/展开 + 全屏 + 在浏览器打开）+ sandbox iframe 原位嵌入消息流，脚本可执行、原位渲染、免点击跳转；全屏 = Dialog 内同源 iframe（单实例，打开期间内联卸载），在浏览器打开 = `localFile:open-in-browser`（主进程白名单 + 真实目标 HTML 扩展名闸后交系统默认程序）。「卡片」概念（v16 前形态：消息内单按钮卡片，点击后抽屉渲染）仅存续于降级占位——预检不过时容器退化为降级占位（文件名 + 原因两行，无操作区）。走 Vue 段组件产出 DOM，不经 v-html / DOMPurify 通道（用户 HTML 白名单契约不受影响）。
 
-**代码映射**: `packages/ui/src/features/chat/HtmlPreviewInline.vue`；预检能力经 `chat-view-deps.ts` 的 `probeArtifact?` 注入（未 provide → 跳过预检、不显示大小）；源码态读取经 `readArtifact?`（`localFile:read` 通道）。
+**代码映射**: `packages/ui/src/features/chat/HtmlPreviewInline.vue` + `HtmlPreviewFullscreenDialog.vue`；预检能力经 `chat-view-deps.ts` 的 `probeArtifact?` 注入（未 provide → 跳过预检、不显示大小）；源码态读取经 `readArtifact?`（`localFile:read` 通道）；在浏览器打开经 `openArtifactInBrowser?`（`localFile:open-in-browser` 通道）。
 
 ### 渲染态（v16 退役词条）
 DetailPane 对 HTML 文件的 iframe 预览形态（v16 前与「源码态」相对、可切换）——v16 已退役（ADR-0119）：DetailPane 对 `.html` 恢复 shiki 源码高亮，机制规格（`sandbox="allow-scripts"` iframe、无 `allow-same-origin` 落 opaque origin、servable 预检、URL 百分号编码、`?r=n` 刷新）整体平移至内联预览容器承载。现役「源码态」= 容器头部切换（iframe 卸载、内容经 `localFile:read` 读取走 shiki 高亮）与 DetailPane 源码高亮。

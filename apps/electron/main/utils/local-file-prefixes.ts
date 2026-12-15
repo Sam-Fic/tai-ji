@@ -54,7 +54,7 @@ import type {
   LocalFileServableResult,
 } from '@taiji/shared'
 
-// local-file 两条 IPC 通道的 payload 类型定义 SSOT = `@taiji/shared`
+// local-file 三条 IPC 通道的 payload 类型定义 SSOT = `@taiji/shared`
 // （packages/shared/src/ipc-payloads.ts，C-comm-22 唯一类型源）；此处 re-export 保持
 // gateway/local-file-handlers 与单测的既有消费方（本地探测结果 LocalFileProbeResult
 // 仍在本模块扩展）。
@@ -125,7 +125,7 @@ export function computeLocalFilePrefixes(opts: LocalFilePrefixOptions): string[]
 
 /**
  * 校验路径是否在允许的前缀目录内（防目录穿越 + 符号链接外逃）。
- * 用于 local-file:// 协议 handler 与 local-file 两条 IPC 通道的准入判定。
+ * 用于 local-file:// 协议 handler 与 local-file 三条 IPC 通道的准入判定。
  *
  * 两次匹配：resolved.startsWith(prefix) 或精确等于（resolved + sep === prefix）。
  *
@@ -272,8 +272,8 @@ export function isPathUnderSessionTmp(
     if (isUnderSessionTmpRoot(realTarget, realCwd)) return true
   }
   if (lexicalCwds.length > 0) return false
-  // 会话目录名可能按真实 cwd 编码（pi 宿主以 process.cwd() 建会话时符号链接父目录已解析，
-  // 如 Bun 的 getcwd）：词法候选为空时按真实目标反推候选 cwd 再对拍
+  // 会话目录名可能按真实 cwd 编码（实测 macOS /var 形态：宿主 getcwd 已解符号链接）：
+  // 词法候选为空时按真实目标反推候选 cwd 再对拍
   return collectSessionTmpCwds(realTarget, encodeCwdDirs)
     .some(cwd => isUnderSessionTmpRoot(realTarget, cwd))
 }
@@ -315,9 +315,10 @@ function collectSessionTmpCwds(
 }
 
 /**
- * localFile:servable / localFile:read 两条 IPC 通道的准入前缀（读/预检通道单独收窄）。
+ * localFile:servable / localFile:read / localFile:open-in-browser 三条 IPC 通道的准入前缀
+ * （读/预检/打开通道单独收窄）。
  *
- * 两条 IPC 的消费域 = session 存储树内产物子树 `<dataDir>/ext-sessions/<sessionId>/artifacts/`
+ * 三条 IPC 的消费域 = session 存储树内产物子树 `<dataDir>/ext-sessions/<sessionId>/artifacts/`
  * （HtmlPreviewInline 挂载前 size 预检 + 源码态读取、useDetailPane 抽屉产物源码读取——全部
  * 调用链只消费产物路径）。与渲染范围协议 handler 的全量白名单（computeLocalFilePrefixes）分离：
  * 通道入参含模型消息文本承载的路径载荷（html-preview fence），全量白名单含 `<dataDir>` 整前缀
@@ -429,8 +430,10 @@ export function buildLocalFileFetchUrl(resolvedPath: string): string {
 /**
  * servable 谓词：白名单成员资格（先行短路）→ 存在性 → 目录性。
  *
- * **检查顺序是安全性质**：越界路径一律返回 out_of_whitelist 且不触 fs——否则
- * 「越界不存在」与「越界存在」的响应差异会成为任意路径的存在性探测通道。
+ * **检查顺序是安全性质**：词法越界路径（不含 `.tmp` 边界）一律返回 out_of_whitelist 且不触
+ * stat/realpath——否则「越界不存在」与「越界存在」的响应差异会成为任意路径的存在性探测
+ * 通道。含 `.tmp` 边界的路径需 realpath 核对会话目录名（会话目录名可能按真实 cwd 编码），
+ * 响应仍统一为 out_of_whitelist。
  *
  * @param rawPath 绝对路径或 `~` 形态路径（IPC 入参）
  * @param allowedPrefixes computeLocalFilePrefixes 产出（已带 trailing path.sep）
@@ -445,7 +448,7 @@ export function probeLocalFileServable(
 ): LocalFileProbeResult {
   const resolvedPath = resolveLocalFilePath(rawPath)
   // 检查顺序是安全性质：静态前缀集与会话项目 .tmp 对拍都属白名单域（字符串运算 +
-  // 白名单内路径的符号链接复核，越界路径不触 fs）——两关都过不去才短路
+  // 白名单内路径的符号链接复核；词法越界路径不触 fs）——两关都过不去才短路
   // out_of_whitelist，不构成任意路径的存在性探测通道
   if (!isPathInAllowedPrefixes(resolvedPath, allowedPrefixes, fs)
     && !(sessionTmpDirs && isPathUnderSessionTmp(resolvedPath, sessionTmpDirs, fs))) {
@@ -521,8 +524,9 @@ function defaultReadFile(filePath: string): Uint8Array {
 /**
  * 读白名单内文件内容（源码态通道）。
  *
- * 谓词与 servable 预检 / 协议 handler 同源（probeLocalFileServable）——越界路径一律
- * `out_of_whitelist` 且不触 fs（检查顺序是安全性质，不构成存在性探测通道）。准入域由
+ * 谓词与 servable 预检 / 协议 handler 同源（probeLocalFileServable）——词法越界路径
+ * 一律 `out_of_whitelist` 且不触 stat/realpath（检查顺序是安全性质，不构成存在性探测通道）。
+ * 准入域由
  * 调用方传入的前缀集裁决：IPC 读通道传 computeLocalFileReadPrefixes 的产物子树（收窄范围），
  * 协议 handler 面如需全文读取才传 computeLocalFilePrefixes 全量白名单。
  *
@@ -569,8 +573,12 @@ export function isHtmlDocumentPath(filePath: string): boolean {
  * 系统浏览器打开白名单内 HTML 文件（与源码读取同一 servable 谓词 + 扩展名白名单）。
  *
  * 判定顺序是安全性质：白名单成员资格先行短路（越界不触 fs，不构成存在性探测通道）→
- * 存在性 → 目录性 → **扩展名白名单** → 委托系统打开器。`openPath` 由调用方注入（main 侧
- * 传 `shell.openPath`），单测可直接栅住返回值，不碰真实系统关联。
+ * 存在性 → 目录性 → **真实目标的扩展名白名单** → 委托系统打开器。`openPath` 由调用方
+ * 注入（main 侧传 `shell.openPath`），单测可直接栅住返回值，不碰真实系统关联。
+ *
+ * 扩展名闸必须作用在 realpath 之后：白名单内（artifacts / 会话 .tmp）是 agent 可写域，
+ * 一个 `report.html -> payload.command` 的同域链接能过期名闸把 OS 文件关联变成执行通道；
+ * 对真实目标判扩展名并打开真实路径，同时消掉检查与打开之间的链接交换窗口。
  *
  * @param rawPath 绝对路径或 `~` 形态路径（IPC 入参）
  * @param allowedPrefixes 准入前缀集（与 `readLocalFileContent` 同一读通道域）
@@ -587,17 +595,26 @@ export async function openLocalFileInBrowser(
 ): Promise<LocalFileOpenResult> {
   const probe = probeLocalFileServable(rawPath, allowedPrefixes, fs, sessionTmpDirs)
   if (!probe.servable) return { ok: false, reason: probe.reason ?? 'not_found' }
-  if (!isHtmlDocumentPath(probe.resolvedPath)) return { ok: false, reason: 'unsupported_type' }
+  let realPath: string
+  try {
+    realPath = (fs.realpathSync ?? defaultRealpath)(probe.resolvedPath)
+  } catch (err) {
+    // 探测已确认存在，realpath 失败属竞争（删除/权限）——不降级到词法路径打开，
+    // 否则会绕过扩展名闸
+    fs.onError?.(err, probe.resolvedPath)
+    return { ok: false, reason: 'open_failed' }
+  }
+  if (!isHtmlDocumentPath(realPath)) return { ok: false, reason: 'unsupported_type' }
   let openError: string
   try {
-    openError = await openPath(probe.resolvedPath)
+    openError = await openPath(realPath)
   } catch (err) {
-    fs.onError?.(err, probe.resolvedPath)
+    fs.onError?.(err, realPath)
     return { ok: false, reason: 'open_failed' }
   }
   if (openError !== '') {
     // Electron 契约：openPath 成功返回空串，失败返回错误描述（不 reject）——真因落 main 日志
-    fs.onError?.(new Error(openError), probe.resolvedPath)
+    fs.onError?.(new Error(openError), realPath)
     return { ok: false, reason: 'open_failed' }
   }
   return { ok: true }

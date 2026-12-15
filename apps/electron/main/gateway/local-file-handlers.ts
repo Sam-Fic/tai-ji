@@ -89,7 +89,7 @@ function getReadChannelPrefixes(): string[] {
 /**
  * 会话项目 `.tmp/` 准入的 encodeCwd 目录集（每次调用现算——readdir 本地 fs µs 级，
  * 无缓存无时间平抑面；目录集 = main 自有 sessions 目录事实源，ADR-0118 3d）。
- * 单一来源：main.ts 协议 handler 与本模块两条 IPC 共用。
+ * 单一来源：main.ts 协议 handler 与本模块三条 IPC 共用。
  */
 export function getSessionTmpEncodeCwdDirs(): ReadonlySet<string> {
   return collectSessionTmpEncodeCwdDirs(getPiSessionsDir(), {}, (err, dir) =>
@@ -98,15 +98,18 @@ export function getSessionTmpEncodeCwdDirs(): ReadonlySet<string> {
 }
 
 /**
- * 注册 localFile:servable 预检 IPC 与 localFile:read 源码读取 IPC（形态对齐 privileged-handlers.ts
- * 的 ipcMain.handle）。准入只依赖 getDataDir()（产物子树收窄范围，与 dev/prod 无关），不注入
- * IpcHandlerDeps。
+ * 注册 localFile:servable 预检 IPC、localFile:read 源码读取 IPC 与 localFile:open-in-browser
+ * 打开 IPC（形态对齐 privileged-handlers.ts 的 ipcMain.handle）。准入只依赖 getDataDir()
+ * （产物子树收窄范围，与 dev/prod 无关），不注入 IpcHandlerDeps。
  *
- * 通道名 SSOT = `@taiji/shared` 的 `LOCAL_FILE_SERVABLE` / `LOCAL_FILE_READ`
- * （packages/shared/src/ipc-channels.ts），preload.ts 同 import——禁止两侧字面量分叉。
+ * 通道名 SSOT = `@taiji/shared` 的 `LOCAL_FILE_SERVABLE` / `LOCAL_FILE_READ` /
+ * `LOCAL_FILE_OPEN_IN_BROWSER`（packages/shared/src/ipc-channels.ts），preload.ts 同 import
+ * ——禁止两侧字面量分叉。
  *
- * 出参 = `{ servable, reason?, size? }`；检查顺序（白名单先行短路 → 存在性 → 目录性）
- * 由 probeLocalFileServable 保证——越界路径不触 fs，不构成任意路径的存在性探测通道。
+ * 出参：servable = `{ servable, reason?, size? }`；read = `{ ok, content?, truncated?, reason? }`；
+ * open = `{ ok } | { ok: false, reason }`（reason 含 unsupported_type）。检查顺序（白名单先行
+ * 短路 → 存在性 → 目录性 → 打开面的真实目标扩展名）由 local-file-prefixes 同一谓词保证
+ * ——词法越界路径不触 fs，不构成任意路径的存在性探测通道。
  * IPC 边界防御：非 string / 空串直接拒（与越界同形返回，不给探测量）。
  */
 export function registerLocalFileHandlers(): void {
