@@ -495,6 +495,7 @@ export class RuntimeServer implements IMessageBroker {
       fileService: this.fileService,
       messageBus: this.messageBus,
       extensionTimeoutMgr: this.extensionTimeoutMgr,
+      clearExtensionTimeout: (requestId) => this.clearExtensionTimeout(requestId),
       nextPushId: () => this.broker.nextPushId(),
       broadcast: (msg) => this.broker.broadcast(msg),
       broadcastProviderList: () => this.broker.broadcastProviderList(),

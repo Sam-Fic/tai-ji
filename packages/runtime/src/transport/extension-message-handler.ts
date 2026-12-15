@@ -16,6 +16,13 @@ export interface ExtensionHandlerContext extends MessageHandlerContext {
   sessionService: ISessionService
   extensionService: IExtensionService | undefined
   extensionTimeoutMgr: ExtensionTimeoutManager
+  /**
+   * 应答摘除单点（E 程序 N2 respond 口）：server.clearExtensionTimeout 薄委托——
+   * 摘除命中才发摘要增量 upsert（miss = 幂等重复应答，计数未变零帧）。ui_response
+   * 的摘除必须走本口而非直调 extensionTimeoutMgr.removeRequest，否则挂起计数回落
+   * 不发帧，后台会话「待回答」标记不熄灭。
+   */
+  clearExtensionTimeout(requestId: string): void
 }
 
 /**
@@ -88,7 +95,8 @@ export class ExtensionMessageHandler {
 
     const client = this.ctx.sessionService.getRpcClient(extSid)
     if (!client) {
-      this.ctx.extensionTimeoutMgr.removeRequest(requestId)
+      // N2 respond 口（error 分支同样挂帧）：摘除经 server 单点，命中才发 pendingUi 回落 upsert。
+      this.ctx.clearExtensionTimeout(requestId)
       return this.ctx.sendError(ws, 'handler_error', `No active session for extension response: ${extSid}`, msg.id, { sessionId: extSid })
     }
     // M1/RT-1#4：sendRaw 返 false（pi 进程不在/已退出或 stdin 写失败）时该应答已无法
@@ -97,7 +105,9 @@ export class ExtensionMessageHandler {
     // error envelope 上行（无 msg.id 的 fire-and-forget，renderer 经 route-inbound D6b
     // onSessionError 兜底进消息流 + toast，用户作答不再石沉大海）。
     const delivered = client.sendExtensionUiResponse(requestId, extResult ?? null, method)
-    this.ctx.extensionTimeoutMgr.removeRequest(requestId)
+    // N2 respond 口：摘除经 server.clearExtensionTimeout 单点（直调 mgr.removeRequest 是
+    // MF-1 缺陷形态——绕过挂 notify 的四口，计数回落不发帧，后台会话「待回答」不熄灭）。
+    this.ctx.clearExtensionTimeout(requestId)
     if (!delivered) {
       return this.ctx.sendError(
         ws,
