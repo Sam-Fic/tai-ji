@@ -73,6 +73,47 @@ function makeServer(publisher: SessionSummaryPublisher, rpcClient: { sendExtensi
   return { server, sessionService }
 }
 
+describe('session 生命周期触发点 → publisher 真实 ctx 闭包（server.ts 装配线覆盖）', () => {
+  it('session.create 成功臂：ctx.notifySessionChanged 转发 (id, structural)', async () => {
+    const publisher = makePublisher()
+    const { server, sessionService } = makeServer(publisher, undefined)
+    ;(sessionService as unknown as { create: ReturnType<typeof vi.fn> }).create.mockResolvedValue({ id: 'sess-new' })
+    const ws = { send: vi.fn() } as never
+    const handler = (server as unknown as { sessionHandler: { handleSessionMessage(msg: unknown, ws: never): Promise<void> } }).sessionHandler
+
+    await handler.handleSessionMessage({ id: 'm1', type: 'session.create', payload: { name: 'n' } } as never, ws)
+
+    expect(publisher.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(publisher.notifySessionChanged).toHaveBeenCalledWith('sess-new', 'structural')
+  })
+
+  it('session.delete 成功臂：ctx.notifySessionRemoved 转发 (id, deleted)', async () => {
+    const publisher = makePublisher()
+    const { server, sessionService } = makeServer(publisher, undefined)
+    ;(sessionService as unknown as Record<string, ReturnType<typeof vi.fn>>).delete = vi.fn(async () => {})
+    const ws = { send: vi.fn() } as never
+    const handler = (server as unknown as { sessionHandler: { handleSessionMessage(msg: unknown, ws: never): Promise<void> } }).sessionHandler
+
+    await handler.handleSessionMessage({ id: 'm2', type: 'session.delete', payload: { sessionId: 'sess-gone' } } as never, ws)
+
+    expect(publisher.notifySessionRemoved).toHaveBeenCalledTimes(1)
+    expect(publisher.notifySessionRemoved).toHaveBeenCalledWith('sess-gone', 'deleted', undefined)
+  })
+
+  it('session.deleteByCwd 成功臂：ctx.notifySessionsRemoved 批量转发 (ids, deleteByCwd)', async () => {
+    const publisher = makePublisher()
+    const { server, sessionService } = makeServer(publisher, undefined)
+    ;(sessionService as unknown as Record<string, ReturnType<typeof vi.fn>>).deleteByCwd = vi.fn(async () => ({ deleted: ['sid-a', 'sid-b'] }))
+    const ws = { send: vi.fn() } as never
+    const handler = (server as unknown as { sessionHandler: { handleSessionMessage(msg: unknown, ws: never): Promise<void> } }).sessionHandler
+
+    await handler.handleSessionMessage({ id: 'm3', type: 'session.deleteByCwd', payload: { cwd: '/mock-cwd' } } as never, ws)
+
+    expect(publisher.notifySessionsRemoved).toHaveBeenCalledTimes(1)
+    expect(publisher.notifySessionsRemoved).toHaveBeenCalledWith(['sid-a', 'sid-b'], 'deleteByCwd')
+  })
+})
+
 /** 生产同形 ExtensionMessageHandler ctx：clearExtensionTimeout 薄委托 server 单点（server-routes.ts 装配形态镜像）。 */
 function makeExtensionHandler(server: RuntimeServer, sessionService: ISessionService) {
   return new ExtensionMessageHandler({
