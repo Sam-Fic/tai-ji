@@ -41,6 +41,12 @@ const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
  *
  * 两键泄漏都只在 taiji 宿主 / 子代理 shell 内跑测才红，主会话 shell 恒绿——与身份族
  * 同属「运行者进程身份决定红绿」的非确定性。
+ * - TAIJI_AGENT_PI_EXECUTABLE：runtime 注入引擎 launch env 的锚定 pi 可执行文件（SDK
+ *   L0 键，pi-invocation 分支 0 最高优先）。打包态 TaiJi 会话的子代理 shell 继承后，
+ *   pi-subagent-cli 的 getPiInvocation 把 fake pi / node 入口形态全部改判为锚定 binary，
+ *   run-spawn / spawn-runner / protocol-bin-e2e 真 spawn 用例整面假红（18 例，2026-12-15
+ *   fix-workflow-resume 分支 coverage-gate 实证）；锚定行为由 pi-invocation.test.ts 分支 0
+ *   用例内显式 set 承载，不受净化影响。
  *
  * 键集单一登记 = test-guard/host-strip-env-keys.json（gate 侧 scripts/quality-gates.mjs
  * 的 HOST_ONLY_ENV_KEYS 同表消费）；对账检查 = node scripts/check-host-strip-env-keys-sync.mjs
@@ -48,7 +54,7 @@ const HOST_IDENTITY_ENV_PREFIXES = ['PI_SUBAGENT_'] as const
  * 源码模块纪律，对账走字面量 grep 而非 import；新增宿主注入单键 = 登记表与本表同批补，
  * 漏改任一处必红。
  */
-const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET'] as const
+const HOST_IDENTITY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE'] as const
 
 for (const prefix of HOST_IDENTITY_ENV_PREFIXES) {
   for (const key of Object.keys(process.env)) {

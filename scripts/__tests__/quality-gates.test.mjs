@@ -414,9 +414,11 @@ describe('buildGateEnv：门禁子进程 PATH 自举', () => {
       MY_FLAG: '1',
       TAIJI_AGENT_SUBAGENT: '1',
       TAIJI_PI_HOLDER_SOCKET: '/tmp/holder.sock',
+      TAIJI_AGENT_PI_EXECUTABLE: '/opt/pi/bin/pi-darwin-arm64',
     })
     expect(env.TAIJI_AGENT_SUBAGENT).toBeUndefined()
     expect(env.TAIJI_PI_HOLDER_SOCKET).toBeUndefined()
+    expect(env.TAIJI_AGENT_PI_EXECUTABLE).toBeUndefined()
     expect(env.MY_FLAG).toBe('1')
   })
   it('不存在的候选目录不追加', () => {
