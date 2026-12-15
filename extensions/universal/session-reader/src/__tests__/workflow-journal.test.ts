@@ -6,16 +6,17 @@
  *   运行不再被误报 interrupted）；
  * ② run.settled 后未 settle 的步骤收敛为 'cancelled'（I4 终局无在途残留；
  *   与引擎共享 reduce() 的 applyRunSettled 同语义）；
- * ③ 与引擎共享 reduce()（packages/subagent-core/src/workflow2/domain/reduce.ts）
+ * ③ 与引擎共享 reduce()（经 @zhushanwen/subagent-core/workflow2 barrel——
+ *   packages/subagent-core workflow2 域折叠单点）
  *   在同样本 journal 上终态等价：lifecycle 三态映射、逐步骤状态（含 I4 收敛）一致。
  *
- * 读侧是独立只读投影（扩展零跨包运行时耦合，生产不引 subagent-core）；subagent-core
- * 仅作 devDependency 在等价性测试里消费（跨包 alias 见 vitest.config.ts）。
+ * 读侧是独立只读投影（生产代码零跨包运行时耦合）；subagent-core 仅测试层等价性
+ * 断言消费（package.json dependencies 声明 + extension-dependencies.json 登记，
+ * 经 @zhushanwen/subagent-core/workflow2 barrel——不走 vitest 深路径 alias）。
  */
 import { describe, expect, it } from "vitest";
 
-import { reduce } from "@zhushanwen/subagent-core/workflow2/domain/reduce.ts";
-import type { WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2/domain/types.ts";
+import { reduce, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
 
 import { parseWorkflow2JournalStream, renderWorkflowOverview } from "../core/workflow.ts";
 

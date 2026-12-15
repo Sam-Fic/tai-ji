@@ -24,10 +24,10 @@
     "@zhushanwen/pi-ext-guards": "workspace:*",
     "@zhushanwen/pi-extension-logger": "workspace:*",
     "@zhushanwen/session-core": "workspace:*",
+    "@zhushanwen/subagent-core": "workspace:*",
     "@zhushanwen/zcode-session-source": "workspace:*"
   },
   "devDependencies": {
-    "@zhushanwen/subagent-core": "workspace:*",
     "@vitest/coverage-v8": "^4.1.9",
     "vitest": "^4.1.8"
   },

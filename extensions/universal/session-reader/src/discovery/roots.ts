@@ -111,6 +111,20 @@ export function resolveStoreSubagentsDir(agentDir: string, rootSessionId: string
   return join(resolveSessionStoreRoot(agentDir), rootSessionId, SUBAGENTS_DIRNAME)
 }
 
+/**
+ * 存储树某会话分区的 workflow2 journal 域目录
+ *（`<root>/<sessionId>/workflow/runs/`；shared getSessionStoreDir 同公式镜像，树根段
+ * 经 resolveSessionStoreRoot——对拍机检锚点 scripts/check-artifact-dir-formula-sync.mjs
+ * 域 9 只盯本文件，消费方不得手拼第二实现）。sessionId 过 PI_SESSION_ID_PATTERN
+ * 同域校验防路径穿越（shared paths.ts 公式同款）。
+ */
+export function resolveStoreWorkflowRunsDir(agentDir: string, sessionId: string): string {
+  if (!PI_SESSION_ID_PATTERN.test(sessionId)) {
+    throw new Error(`invalid session id for session-store path: ${sessionId}`)
+  }
+  return join(resolveSessionStoreRoot(agentDir), sessionId, 'workflow', 'runs')
+}
+
 /** subagent 会话 jsonl 目录（`<root>/<rootSessionId>/subagents/sessions/`）。 */
 export function resolveStoreSubagentSessionsDir(agentDir: string, rootSessionId: string): string {
   return join(resolveStoreSubagentsDir(agentDir, rootSessionId), 'sessions')

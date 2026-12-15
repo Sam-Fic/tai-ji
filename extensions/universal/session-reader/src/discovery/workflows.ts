@@ -1,7 +1,8 @@
 import { readFile, readdir } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { parseSessionContent, type Entry } from '@zhushanwen/session-core'
 import type { SessionRef, WorkflowRef } from '../core/family.js'
+import { resolveStoreWorkflowRunsDir } from './roots.js'
 import { extractSessionIdFromFilename } from './subagents.js'
 
 // ============================================================
@@ -255,11 +256,13 @@ export function isWorkflow2JournalPath(path: string): boolean {
 }
 
 /**
- * workflow2 runs 目录推导（taiji 宿主布局：`<dataDir>/ext-sessions/<sid>/workflow/runs/`，
- * dataDir = dirname(agentDir)；独立 pi 无该树 → 目录缺席 = 空，发现链静默退旧通道）。
+ * workflow2 runs 目录推导（taiji 宿主布局：`<dataDir>/ext-sessions/<sid>/workflow/runs/`）。
+ * 路径公式单点 = roots.ts resolveStoreWorkflowRunsDir（存储树根段 + sessionId 词表校验
+ * 同源；对拍机检锚点 check-artifact-dir-formula-sync.mjs 域 9 只盯 roots.ts，本文件
+ * 不得手拼第二实现）。独立 pi 无该树 → 目录缺席 = 空，发现链静默退旧通道。
  */
 export function workflow2RunsDirOf(agentDir: string, sessionId: string): string {
-  return join(dirname(agentDir), 'ext-sessions', sessionId, 'workflow', 'runs')
+  return resolveStoreWorkflowRunsDir(agentDir, sessionId)
 }
 
 /**

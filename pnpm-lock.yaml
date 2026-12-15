@@ -843,6 +843,9 @@ importers:
       '@zhushanwen/session-core':
         specifier: workspace:*
         version: link:../../../packages/session-core
+      '@zhushanwen/subagent-core':
+        specifier: workspace:*
+        version: link:../../../packages/subagent-core
       '@zhushanwen/zcode-session-source':
         specifier: workspace:*
         version: link:../../../packages/zcode-session-source
@@ -853,9 +856,6 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^4.1.9
         version: 4.1.9(vitest@4.1.9)
-      '@zhushanwen/subagent-core':
-        specifier: workspace:*
-        version: link:../../../packages/subagent-core
       vitest:
         specifier: ^4.1.8
         version: 4.1.9(patch_hash=16be816248ed71e79219e3c54e541926a1b66ba17de669fcbf4d2a9816367dcf)(@opentelemetry/api@1.9.0)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.9)(happy-dom@20.10.6)(jsdom@29.1.1(@noble/hashes@2.2.0))(vite@8.1.3(@types/node@24.13.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0))
