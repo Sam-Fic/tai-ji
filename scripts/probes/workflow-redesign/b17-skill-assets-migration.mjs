@@ -246,27 +246,37 @@ function checkExecuteFullWorkflow() {
 
 // ── ③ 两夹具沙箱实跑 + journal 读侧静态断言 ────────────────────────────────
 
-async function checkFixtures() {
-  // 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）
-  // 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）；
-  // 夹具调用块顶层 key 检查：零 description（旧 API 字段）/ cwd / timeoutMs，name 在场
-  // —— schema 内层 JSON-Schema 字段的 description 不在顶层，不误伤。
-  const callOptsOk = (src) => {
-    const blocks = agentCallBlocks(src);
-    return blocks.length > 0 && blocks.every((b) => {
-      const keys = topLevelKeys(b);
-      return keys.has("name") && !keys.has("description") && !keys.has("cwd") && !keys.has("timeoutMs");
-    });
-  };
-  const sandboxHosts = (args, agent) => [args, {}, agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH];
+// 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）
+const sandboxHosts = (args, agent) => [args, {}, agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH];
+
+/** canary 成员成功信封（序号区分 summary，供 name/canary 断言对账）。 */
+const canarySuccessEnv = (i) => ({ ok: true, value: { summary: `FANOUT_MEMBER_STEP_${i}_CANARY` }, rawText: "x", durationMs: 1 });
+
+/**
+ * 夹具调用块顶层 key 检查：零 description（旧 API 字段）/ cwd / timeoutMs，name 在场
+ * —— schema 内层 JSON-Schema 字段的 description 不在顶层，不误伤。
+ */
+function callOptsOk(src) {
+  const blocks = agentCallBlocks(src);
+  return blocks.length > 0 && blocks.every((b) => {
+    const keys = topLevelKeys(b);
+    return keys.has("name") && !keys.has("description") && !keys.has("cwd") && !keys.has("timeoutMs");
+  });
+}
+
+/** fanout-canary 源形态静态断言：零 parallel()/description: + 新 API 锚点。 */
+function checkCanarySource() {
   // fanout-canary：Promise.all fan-out + 恒信封解包 + 失败即 throw。
   const canarySrc = readFileSync(CANARY, "utf8");
   obs("③ fanout-canary 零 parallel()/description:（调用字段）", !canarySrc.includes("parallel(") && callOptsOk(canarySrc), `blocks=${agentCallBlocks(canarySrc).length}`);
   obs("③ fanout-canary 新 API 形态（Promise.all + name + 信封解包）", canarySrc.includes("Promise.all(") && canarySrc.includes('name: "canary-" + i') && canarySrc.includes("raw.ok !== true") && canarySrc.includes("raw.value"), "成功取 value，失败 throw");
-  const canaryEnv = (i) => ({ ok: true, value: { summary: `FANOUT_MEMBER_STEP_${i}_CANARY` }, rawText: "x", durationMs: 1 });
+}
+
+/** fanout-canary 沙箱实跑（全成功路径）：解包 value + name/schema 调用形态。 */
+async function runCanarySuccess() {
   try {
-    const mock = makeMockAgent([canaryEnv(0), canaryEnv(1)]);
-    const run = compileHostBody(canarySrc);
+    const mock = makeMockAgent([canarySuccessEnv(0), canarySuccessEnv(1)]);
+    const run = compileHostBody(readFileSync(CANARY, "utf8"));
     const out = await run(...sandboxHosts({ tasks: ["第一路", "第二路"] }, mock.agent));
     const namesOk = mock.calls.length === 2 && mock.calls.every((c, i) => c.name === `canary-${i}`) && mock.calls.every((c) => c.schema !== undefined && typeof c.prompt === "string");
     const resultsOk = JSON.stringify(out?.results) === JSON.stringify([{ summary: "FANOUT_MEMBER_STEP_0_CANARY" }, { summary: "FANOUT_MEMBER_STEP_1_CANARY" }]);
@@ -274,36 +284,62 @@ async function checkFixtures() {
   } catch (e) {
     obs("③ fanout-canary 沙箱实跑全成功（解包 value + name/schema 调用形态）", false, e instanceof Error ? e.message : String(e));
   }
+}
+
+/** fanout-canary 沙箱实跑（成员失败路径）：失败即 throw 不吞。 */
+async function runCanaryFailureThrows() {
+  const failEnv = { ok: false, error: { code: "schema_deterministic", message: "no structured output" }, durationMs: 1 };
   try {
-    const mock = makeMockAgent([canaryEnv(0), { ok: false, error: { code: "schema_deterministic", message: "no structured output" }, durationMs: 1 }]);
-    const run = compileHostBody(canarySrc);
+    const mock = makeMockAgent([canarySuccessEnv(0), failEnv]);
+    const run = compileHostBody(readFileSync(CANARY, "utf8"));
     await run(...sandboxHosts({ tasks: ["第一路", "第二路"] }, mock.agent));
     obs("③ fanout-canary 成员失败即 throw（canary 全成功预期不吞失败）", false, "失败信封未上抛");
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     obs("③ fanout-canary 成员失败即 throw（canary 全成功预期不吞失败）", msg.includes("fanout-canary member") && msg.includes("schema_deterministic"), msg);
   }
+}
 
-  // fanout-partial：allSettled 吸收 + 恒信封（失败成员以 rejected 形态呈现，不冒充业务对象）。
+/** fanout-partial 源形态静态断言：零 parallel()/description: + allSettled/new-API 锚点。 */
+function checkPartialSource() {
   const partialSrc = readFileSync(PARTIAL, "utf8");
   obs("③ fanout-partial 零 parallel()/description:（调用字段）", !partialSrc.includes("parallel(") && callOptsOk(partialSrc), `blocks=${agentCallBlocks(partialSrc).length}`);
   obs("③ fanout-partial 新 API 形态（allSettled + name + 信封解包）", partialSrc.includes("Promise.allSettled(") && partialSrc.includes('name: "partial-" + i') && partialSrc.includes("raw.ok !== true"), "失败成员 reason = code: message");
+}
+
+/** fanout-partial settled 结果逐成员断言（fulfilled/rejected + code:message + per-call model）。 */
+function partialSettledAssertions(out, mock) {
+  const s0 = out?.settled?.[0];
+  const s1 = out?.settled?.[1];
+  const ok0 = s0?.status === "fulfilled" && s0?.summary === "PARTIAL_MEMBER_OK_CANARY";
+  const ok1 = s1?.status === "rejected" && String(s1?.reason).includes("provider.protocol_unsupported") && String(s1?.reason).includes("queue exhausted 404");
+  const modelOk = mock.calls[0]?.model === "mockllm/mock-sub-a" && mock.calls[1]?.model === "mockllm/mock-sub-b";
+  return { ok0, ok1, modelOk };
+}
+
+/** fanout-partial 沙箱实跑：成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留。 */
+async function runPartialSandbox() {
+  // fanout-partial：allSettled 吸收 + 恒信封（失败成员以 rejected 形态呈现，不冒充业务对象）。
   try {
     const mock = makeMockAgent([
       { ok: true, value: { summary: "PARTIAL_MEMBER_OK_CANARY" }, rawText: "x", durationMs: 1 },
       { ok: false, error: { code: "provider.protocol_unsupported", message: "queue exhausted 404" }, durationMs: 2 },
     ]);
-    const run = compileHostBody(partialSrc);
+    const run = compileHostBody(readFileSync(PARTIAL, "utf8"));
     const out = await run(...sandboxHosts({ tasks: ["a", "b"], models: ["mockllm/mock-sub-a", "mockllm/mock-sub-b"] }, mock.agent));
-    const s0 = out?.settled?.[0];
-    const s1 = out?.settled?.[1];
-    const ok0 = s0?.status === "fulfilled" && s0?.summary === "PARTIAL_MEMBER_OK_CANARY";
-    const ok1 = s1?.status === "rejected" && String(s1?.reason).includes("provider.protocol_unsupported") && String(s1?.reason).includes("queue exhausted 404");
-    const modelOk = mock.calls[0]?.model === "mockllm/mock-sub-a" && mock.calls[1]?.model === "mockllm/mock-sub-b";
+    const { ok0, ok1, modelOk } = partialSettledAssertions(out, mock);
     obs("③ fanout-partial 沙箱实跑（成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留）", ok0 && ok1 && modelOk, `settled=${JSON.stringify(out?.settled)}`);
   } catch (e) {
     obs("③ fanout-partial 沙箱实跑（成功成员 fulfilled / 失败成员 rejected 含 code:message，per-call model 保留）", false, e instanceof Error ? e.message : String(e));
   }
+}
+
+async function checkFixtures() {
+  checkCanarySource();
+  await runCanarySuccess();
+  await runCanaryFailureThrows();
+  checkPartialSource();
+  await runPartialSandbox();
 }
 
 /** journal 读侧静态断言：.record.jsonl 仅以排除过滤形态出现；新词表锚点在场；语法可编译。 */

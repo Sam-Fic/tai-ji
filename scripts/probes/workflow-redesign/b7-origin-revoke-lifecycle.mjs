@@ -502,140 +502,17 @@ async function reconcileAndSweep() {
   let d3
   let mock3
   try {
-    const fastPath = join(dirs.projectDir, 'b7-fast.js')
-    writeFileSync(fastPath, MEMBER_SCRIPT)
-    const loopPath = join(dirs.projectDir, 'b7-looper.js')
-    writeFileSync(loopPath, LOOP_SCRIPT(300))
-    const rig1 = await startRig(dirs, {
-      // D1 无 base-tool-enhance（delivery-port 未绑定）→ 通知缺失且无 triggerTurn，
-      // 队列不自动推进 → 两个 workflow_run 分两次显式 prompt 消费。mock-sub 供
-      // fast run 的成员成功完成（reason=completed 断言面）。
-      'mock-sub': [{ text: 'DONE', stopReason: 'stop' }],
-      'mock-1': [
-        { toolCalls: [{ name: 'workflow_run', args: { name: fastPath, args: {} } }], stopReason: 'toolUse' },
-        { text: 'fast started.', stopReason: 'stop' },
-        { toolCalls: [{ name: 'workflow_run', args: { name: loopPath, args: {} } }], stopReason: 'toolUse' },
-        { text: 'looper started.', stopReason: 'stop' },
-      ],
-    })
-    mock1 = rig1
-    d1 = spawnCustom(dirs, [WORKFLOW2_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
-    if (!(await waitReady(d1))) throw new Error(`D1 not ready; stderr=${d1.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(d1)
-    const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
-
-    const mark = d1.mark()
-    await waitIdle(d1)
-    await d1.call('prompt', { message: 'Start the fast workflow.' })
-    if (!(await d1.waitSettled(mark, 60000))) throw new Error('D1 turn 1 not settled')
-    // run1 终局后再起 looper（独立 prompt；run 终局与通知缺失无依赖）
-    const fastRunIdWait = d1.waitFor(() => {
-      for (const runId of listRunIds(runsDir)) {
-        const events = readJsonlSafe(join(runsDir, `${runId}.jsonl`)) ?? []
-        if (events.some((e) => e.type === 'run.settled')) return runId
-      }
-      return undefined
-    }, 60000, 100)
-    const mark2 = d1.mark()
-    await d1.call('prompt', { message: 'Start the looper workflow.' })
-    if (!(await d1.waitSettled(mark2, 60000))) throw new Error('D1 turn 2 not settled')
-
-    // run1（fast）终局但通知缺失（port 未绑定）
-    const fastRunId = await fastRunIdWait
-    if (fastRunId === undefined) throw new Error('fast run never settled')
-    fact('sweep-fastRunId', fastRunId)
-    const noticeCountAfterFast = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    obs('B7_miss_witnessed_no_notice', noticeCountAfterFast === 0, noticeCountAfterFast)
-
-    // run2（looper）在途 → SIGKILL（残留 running journal）
-    const loopRunId = await d1.waitFor(() => {
-      const ids = listRunIds(runsDir).filter((id) => id !== fastRunId)
-      const withStart = ids.find((id) => (readJsonlSafe(join(runsDir, `${id}.jsonl`)) ?? []).some((e) => e.type === 'step.started'))
-      return withStart
-    }, 60000, 100)
-    if (loopRunId === undefined) throw new Error('looper never started')
-    fact('sweep-loopRunId', loopRunId)
-    d1.kill('SIGKILL')
-    await new Promise((r) => {
-      if (d1.child.exitCode !== null || d1.child.signalCode !== null) return r(undefined)
-      d1.child.on('exit', () => r(undefined))
-    })
-    const killState = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
-    obs('b7_sigkill_left_running', !killState.some((e) => e.type === 'run.interrupted') && !killState.some((e) => e.type === 'run.settled'), killState.map((e) => e.type).join(','))
-
-    // session 文件路径（<ts>_<sid>.jsonl）
-    const sessionPath = await waitFor(() => {
-      if (!existsSync(dirs.sessionsDir)) return undefined
-      const hit = readdirSync(dirs.sessionsDir).find((f) => f.endsWith(`_${sid}.jsonl`))
-      return hit === undefined ? undefined : join(dirs.sessionsDir, hit)
-    }, 10000)
-    if (sessionPath === undefined) throw new Error(`session file not found for ${sid}`)
-
-    // D2：完整实例 resume 会话 → startupSweep 收编 run2 + 对账边沿补投 run1
-    const rig2 = await startRig(dirs, { 'mock-1': [], 'mock-sub': [] })
-    mock2 = rig2
-    d2 = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
-    if (!(await waitReady(d2))) throw new Error(`D2 not ready; stderr=${d2.stderrText().slice(0, 500)}`)
-    const sw = await d2.call('switch_session', { sessionPath })
-    if (sw?.success !== true) throw new Error(`switch_session failed: ${JSON.stringify(sw).slice(0, 200)}`)
-
-    // ⑤ startupSweep：run2 幂等补写 run.interrupted(startup_sweep)
-    const sweepEvent = await d2.waitFor(() => {
-      const events = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
-      return events.find((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep')
-    }, 30000, 50)
-    obs('B7_startup_sweep_interrupted', sweepEvent?.cause === 'startup_sweep', `${sweepEvent?.cause}/${String(sweepEvent?.reason).slice(0, 40)}`)
-    const sweepCount = (readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []).filter((e) => e.type === 'run.interrupted').length
-    obs('b7_sweep_single_event', sweepCount === 1, sweepCount)
-
-    // ③ 补投：workflow2 形态的对账边沿 = agent_settled（会话无在途回合则不触发）——
-    // 直调真实对账函数（probe_reconcile）驱动一次补投，随后断言通知落盘。
-    await waitIdle(d2)
-    const reconcileMark = notifyMark(d2)
-    await d2.call('prompt', { message: '/probe_reconcile' })
-    const reconcileResult = await d2.waitFor(() => {
-      const hits = notifySince(d2, reconcileMark, 'PROBE_RECONCILE')
-      return hits.length > 0 ? JSON.parse(hits[0].message.slice('PROBE_RECONCILE '.length)) : undefined
-    }, 30000)
-    fact('probe-reconcile-result', JSON.stringify(reconcileResult))
-    obs('B7_probe_reconcile_direct_scan', typeof reconcileResult?.scanned === 'number' && reconcileResult.scanned >= 2, `scanned=${reconcileResult?.scanned}`)
-    obs('B7_reconcile_redelivered_missed_notice', Array.isArray(reconcileResult?.redelivered) && reconcileResult.redelivered.includes(fastRunId), JSON.stringify(reconcileResult?.redelivered))
-    obs('b7_reconcile_skip_non_terminal', reconcileResult?.skippedNotTerminal?.includes(loopRunId) === true, JSON.stringify(reconcileResult?.skippedNotTerminal))
-    const delivered = await d2.waitFor(() => {
-      const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-      return count >= 1 ? count : undefined
-    }, 30000, 100)
-    const sessionText = sessionJsonlText(dirs)
-    const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    obs('b7_notice_single_entry', delivered === 1 && wfResultCount === 1, wfResultCount)
-    obs('B7_notice_contract_fields', sessionText.includes(`"notifyId":"wf-done:${fastRunId}"`) && sessionText.includes('"outcome":"done"') && sessionText.includes('"reason":"completed"'), `notifyId=wf-done:${fastRunId}`)
-
-    // 幂等：第二次对账（同一函数直扫）不再重投
-    const idemMark = notifyMark(d2)
-    await d2.call('prompt', { message: '/probe_reconcile' })
-    const idemResult = await d2.waitFor(() => {
-      const hits = notifySince(d2, idemMark, 'PROBE_RECONCILE')
-      return hits.length > 0 ? JSON.parse(hits[0].message.slice('PROBE_RECONCILE '.length)) : undefined
-    }, 30000)
-    fact('probe-reconcile-idempotent', JSON.stringify(idemResult))
-    obs('b7_probe_reconcile_idempotent', idemResult?.redelivered?.length === 0 && (idemResult?.skippedDelivered?.includes(fastRunId) === true), JSON.stringify({ redelivered: idemResult?.redelivered, skippedDelivered: idemResult?.skippedDelivered }))
-
-    // ⑤ 幂等：第三个实例再进同一会话 → 不重复收编
-    const rig3 = await startRig(dirs, { 'mock-1': [], 'mock-sub': [] })
-    mock3 = rig3
-    d3 = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
-    if (!(await waitReady(d3))) throw new Error(`D3 not ready; stderr=${d3.stderrText().slice(0, 500)}`)
-    const sw3 = await d3.call('switch_session', { sessionPath })
-    if (sw3?.success !== true) throw new Error('D3 switch_session failed')
-    await d3.waitFor(() => {
-      const events = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
-      const sweeps = events.filter((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep')
-      return sweeps.length >= 1 ? sweeps.length : undefined
-    }, 30000, 50)
-    const finalSweeps = (readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []).filter((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep').length
-    obs('B7_sweep_idempotent', finalSweeps === 1, finalSweeps)
-    const finalNotices = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    obs('b7_notice_still_single', finalNotices === 1, finalNotices)
+    const p1 = await sweepD1RunsAndKill(dirs)
+    d1 = p1.d1
+    mock1 = p1.mock
+    const p2 = await sweepD2ResumeAndSweep(dirs, p1)
+    d2 = p2.d2
+    mock2 = p2.mock
+    await sweepReconcileDelivery(dirs, d2, p1)
+    await sweepReconcileIdempotent(d2, p1)
+    const p3 = await sweepThirdInstanceIdempotent(dirs, p1)
+    d3 = p3.d3
+    mock3 = p3.mock
   } finally {
     try { d1?.kill() } catch { /* exited */ }
     try { d2?.kill() } catch { /* exited */ }
@@ -644,6 +521,153 @@ async function reconcileAndSweep() {
     try { mock2?.cleanupMock?.() } catch { /* closed */ }
     try { mock3?.cleanupMock?.() } catch { /* closed */ }
   }
+}
+
+/** D1 段（补投/收编原料）：无 delivery-port 双 run 起跑——fast 终局通知缺失 + looper 在途 SIGKILL 残留。 */
+async function sweepD1RunsAndKill(dirs) {
+  const fastPath = join(dirs.projectDir, 'b7-fast.js')
+  writeFileSync(fastPath, MEMBER_SCRIPT)
+  const loopPath = join(dirs.projectDir, 'b7-looper.js')
+  writeFileSync(loopPath, LOOP_SCRIPT(300))
+  const rig1 = await startRig(dirs, {
+    // D1 无 base-tool-enhance（delivery-port 未绑定）→ 通知缺失且无 triggerTurn，
+    // 队列不自动推进 → 两个 workflow_run 分两次显式 prompt 消费。mock-sub 供
+    // fast run 的成员成功完成（reason=completed 断言面）。
+    'mock-sub': [{ text: 'DONE', stopReason: 'stop' }],
+    'mock-1': [
+      { toolCalls: [{ name: 'workflow_run', args: { name: fastPath, args: {} } }], stopReason: 'toolUse' },
+      { text: 'fast started.', stopReason: 'stop' },
+      { toolCalls: [{ name: 'workflow_run', args: { name: loopPath, args: {} } }], stopReason: 'toolUse' },
+      { text: 'looper started.', stopReason: 'stop' },
+    ],
+  })
+  const d1 = spawnCustom(dirs, [WORKFLOW2_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
+  if (!(await waitReady(d1))) throw new Error(`D1 not ready; stderr=${d1.stderrText().slice(0, 500)}`)
+  const sid = rootSessionId(d1)
+  const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
+
+  const mark = d1.mark()
+  await waitIdle(d1)
+  await d1.call('prompt', { message: 'Start the fast workflow.' })
+  if (!(await d1.waitSettled(mark, 60000))) throw new Error('D1 turn 1 not settled')
+  // run1 终局后再起 looper（独立 prompt；run 终局与通知缺失无依赖）
+  const fastRunIdWait = d1.waitFor(() => {
+    for (const runId of listRunIds(runsDir)) {
+      const events = readJsonlSafe(join(runsDir, `${runId}.jsonl`)) ?? []
+      if (events.some((e) => e.type === 'run.settled')) return runId
+    }
+    return undefined
+  }, 60000, 100)
+  const mark2 = d1.mark()
+  await d1.call('prompt', { message: 'Start the looper workflow.' })
+  if (!(await d1.waitSettled(mark2, 60000))) throw new Error('D1 turn 2 not settled')
+
+  // run1（fast）终局但通知缺失（port 未绑定）
+  const fastRunId = await fastRunIdWait
+  if (fastRunId === undefined) throw new Error('fast run never settled')
+  fact('sweep-fastRunId', fastRunId)
+  const noticeCountAfterFast = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  obs('B7_miss_witnessed_no_notice', noticeCountAfterFast === 0, noticeCountAfterFast)
+
+  // run2（looper）在途 → SIGKILL（残留 running journal）
+  const loopRunId = await d1.waitFor(() => {
+    const ids = listRunIds(runsDir).filter((id) => id !== fastRunId)
+    const withStart = ids.find((id) => (readJsonlSafe(join(runsDir, `${id}.jsonl`)) ?? []).some((e) => e.type === 'step.started'))
+    return withStart
+  }, 60000, 100)
+  if (loopRunId === undefined) throw new Error('looper never started')
+  fact('sweep-loopRunId', loopRunId)
+  d1.kill('SIGKILL')
+  await new Promise((r) => {
+    if (d1.child.exitCode !== null || d1.child.signalCode !== null) return r(undefined)
+    d1.child.on('exit', () => r(undefined))
+  })
+  const killState = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
+  obs('b7_sigkill_left_running', !killState.some((e) => e.type === 'run.interrupted') && !killState.some((e) => e.type === 'run.settled'), killState.map((e) => e.type).join(','))
+
+  // session 文件路径（<ts>_<sid>.jsonl）
+  const sessionPath = await waitFor(() => {
+    if (!existsSync(dirs.sessionsDir)) return undefined
+    const hit = readdirSync(dirs.sessionsDir).find((f) => f.endsWith(`_${sid}.jsonl`))
+    return hit === undefined ? undefined : join(dirs.sessionsDir, hit)
+  }, 10000)
+  if (sessionPath === undefined) throw new Error(`session file not found for ${sid}`)
+  return { d1, mock: rig1, runsDir, sid, fastRunId, loopRunId, sessionPath }
+}
+
+/** D2 段：完整实例 resume 会话 → startupSweep 幂等收编 run2（单事件）。 */
+async function sweepD2ResumeAndSweep(dirs, { sessionPath, runsDir, loopRunId }) {
+  const rig2 = await startRig(dirs, { 'mock-1': [], 'mock-sub': [] })
+  const d2 = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
+  if (!(await waitReady(d2))) throw new Error(`D2 not ready; stderr=${d2.stderrText().slice(0, 500)}`)
+  const sw = await d2.call('switch_session', { sessionPath })
+  if (sw?.success !== true) throw new Error(`switch_session failed: ${JSON.stringify(sw).slice(0, 200)}`)
+
+  // ⑤ startupSweep：run2 幂等补写 run.interrupted(startup_sweep)
+  const sweepEvent = await d2.waitFor(() => {
+    const events = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
+    return events.find((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep')
+  }, 30000, 50)
+  obs('B7_startup_sweep_interrupted', sweepEvent?.cause === 'startup_sweep', `${sweepEvent?.cause}/${String(sweepEvent?.reason).slice(0, 40)}`)
+  const sweepCount = (readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []).filter((e) => e.type === 'run.interrupted').length
+  obs('b7_sweep_single_event', sweepCount === 1, sweepCount)
+  return { d2, mock: rig2 }
+}
+
+/** 直扫对账一次（/probe_reconcile 驱动真实对账函数）并取 PROBE_RECONCILE 结果信封。 */
+async function runProbeReconcile(d2) {
+  const mark = notifyMark(d2)
+  await d2.call('prompt', { message: '/probe_reconcile' })
+  return d2.waitFor(() => {
+    const hits = notifySince(d2, mark, 'PROBE_RECONCILE')
+    return hits.length > 0 ? JSON.parse(hits[0].message.slice('PROBE_RECONCILE '.length)) : undefined
+  }, 30000)
+}
+
+/** ③ 补投断言段：对账边沿补投 run1 通知落盘（契约字段 + 单条）。 */
+async function sweepReconcileDelivery(dirs, d2, { fastRunId, loopRunId }) {
+  // workflow2 形态的对账边沿 = agent_settled（会话无在途回合则不触发）——
+  // 直调真实对账函数（probe_reconcile）驱动一次补投，随后断言通知落盘。
+  await waitIdle(d2)
+  const reconcileResult = await runProbeReconcile(d2)
+  fact('probe-reconcile-result', JSON.stringify(reconcileResult))
+  obs('B7_probe_reconcile_direct_scan', typeof reconcileResult?.scanned === 'number' && reconcileResult.scanned >= 2, `scanned=${reconcileResult?.scanned}`)
+  obs('B7_reconcile_redelivered_missed_notice', Array.isArray(reconcileResult?.redelivered) && reconcileResult.redelivered.includes(fastRunId), JSON.stringify(reconcileResult?.redelivered))
+  obs('b7_reconcile_skip_non_terminal', reconcileResult?.skippedNotTerminal?.includes(loopRunId) === true, JSON.stringify(reconcileResult?.skippedNotTerminal))
+  const delivered = await d2.waitFor(() => {
+    const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+    return count >= 1 ? count : undefined
+  }, 30000, 100)
+  const sessionText = sessionJsonlText(dirs)
+  const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  obs('b7_notice_single_entry', delivered === 1 && wfResultCount === 1, wfResultCount)
+  obs('B7_notice_contract_fields', sessionText.includes(`"notifyId":"wf-done:${fastRunId}"`) && sessionText.includes('"outcome":"done"') && sessionText.includes('"reason":"completed"'), `notifyId=wf-done:${fastRunId}`)
+}
+
+/** 幂等断言段：第二次对账（同一函数直扫）不再重投。 */
+async function sweepReconcileIdempotent(d2, { fastRunId }) {
+  const idemResult = await runProbeReconcile(d2)
+  fact('probe-reconcile-idempotent', JSON.stringify(idemResult))
+  obs('b7_probe_reconcile_idempotent', idemResult?.redelivered?.length === 0 && (idemResult?.skippedDelivered?.includes(fastRunId) === true), JSON.stringify({ redelivered: idemResult?.redelivered, skippedDelivered: idemResult?.skippedDelivered }))
+}
+
+/** ⑤ 第三实例再进同一会话 → sweep 不重复收编（幂等终态）。 */
+async function sweepThirdInstanceIdempotent(dirs, { sessionPath, runsDir, loopRunId }) {
+  const rig3 = await startRig(dirs, { 'mock-1': [], 'mock-sub': [] })
+  const d3 = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
+  if (!(await waitReady(d3))) throw new Error(`D3 not ready; stderr=${d3.stderrText().slice(0, 500)}`)
+  const sw3 = await d3.call('switch_session', { sessionPath })
+  if (sw3?.success !== true) throw new Error('D3 switch_session failed')
+  await d3.waitFor(() => {
+    const events = readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []
+    const sweeps = events.filter((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep')
+    return sweeps.length >= 1 ? sweeps.length : undefined
+  }, 30000, 50)
+  const finalSweeps = (readJsonlSafe(join(runsDir, `${loopRunId}.jsonl`)) ?? []).filter((e) => e.type === 'run.interrupted' && e.cause === 'startup_sweep').length
+  obs('B7_sweep_idempotent', finalSweeps === 1, finalSweeps)
+  const finalNotices = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  obs('b7_notice_still_single', finalNotices === 1, finalNotices)
+  return { d3, mock: rig3 }
 }
 
 // ── 主编排 ───────────────────────────────────────────────────────────────────────
