@@ -51,6 +51,7 @@ import { setupModelListInjector } from "./injectors/model-list-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
 import { setupModelEvents } from "./model-events.ts";
+import { setupSubagentsCascadeEvents } from "./subagents-events.ts";
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
 import { renderGroupNotifyMessage } from "./interface/gui/group-notify-render.ts";
 import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
@@ -117,6 +118,12 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
+  // /fork 与 /new 的父级联关闭 handler（record 池 CAS 转终态 + archive + worktree
+  // 清理）。历史：旧装配点 setupWorkflowDomain 随旧 workflow 域退役后本挂点一度零
+  // importer（/new、/fork 后旧 record 与子进程不再级联关闭），生产入口在此显式接回；
+  // 与 setupModelEvents 同理——事件 handler 必须在 factory 期一次性注册，不要挪进按
+  // session 装配的模块。
+  setupSubagentsCascadeEvents(pi);
   pi.registerMessageRenderer(SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, renderBgNotifyMessage);
   // [conformance D21] 组交付通知同族注册——pi 独立形态不再走缺省 custom 渲染。
   pi.registerMessageRenderer(SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE, renderGroupNotifyMessage);
