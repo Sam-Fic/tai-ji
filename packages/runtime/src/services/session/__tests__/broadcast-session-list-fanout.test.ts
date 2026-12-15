@@ -360,6 +360,74 @@ describe('SessionSummaryPublisher：diff / 无变化不发 / removed / archivesM
     publisher.notifySessionChanged('unknown', 'terminal')
     expect(frames).toHaveLength(1)
   })
+
+  it('注册表命中：buildSummary 走 buildActiveSummary 返回（scanned 路径零调用），build 无产出时静默零帧', () => {
+    const activeSummary: SessionSummary = { id: 'live', label: 'live', cwd: '/tmp', status: 'idle', lastActiveAt: 7 }
+    const buildScannedSummary = vi.fn(() => {
+      throw new Error('scanned path must not be hit for registered session')
+    })
+    let buildCalls = 0
+    const frames: ServerMessage[] = []
+    const publisher = createSessionSummaryPublisher({
+      getSessionView: () => makeView('live'),
+      // 首调返回 summary；次调返回 undefined（在册但投影竞态窗口形态）
+      buildActiveSummary: () => (buildCalls++ === 0 ? activeSummary : undefined),
+      buildScannedSummary,
+      listAllSidebarSummaries: () => [],
+      broadcast: (msg) => frames.push(msg),
+      nextPushId: () => 'push-1',
+    })
+    publisher.notifySessionChanged('live', 'structural')
+    const frame = frames.find((m): m is ServerMessage<'session.summary'> => m.type === 'session.summary')
+    expect(frame?.payload.session).toEqual(activeSummary)
+    expect(buildScannedSummary).not.toHaveBeenCalled()
+    // 注册表命中但 buildActiveSummary 无产出（竞态窗口）：不回退 scanned 路径，静默零帧
+    publisher.notifySessionChanged('live', 'structural')
+    expect(frames).toHaveLength(1)
+    expect(buildScannedSummary).not.toHaveBeenCalled()
+  })
+
+  it('notifySessionsChanged 批量：逐 sid 各一帧（deleteByCwd / 收割批形态）', () => {
+    const harness = makePublisherHarness()
+    harness.seed('m1', 'idle')
+    harness.seed('m2', 'idle')
+    harness.publisher.notifySessionsChanged(['m1', 'm2'], 'structural')
+    const sids = harness.summaryFrames().map((m) => m.payload.sessionId)
+    expect(sids).toEqual(['m1', 'm2'])
+  })
+
+  it('best-effort 出站隔离：broadcast 抛错时 removed / flushAll / archivesMeta 均不上抛且 warn 出声', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const summary: SessionSummary = { id: 's1', label: 's1', cwd: '/tmp', status: 'idle', lastActiveAt: 1 }
+      const publisher = createSessionSummaryPublisher({
+        getSessionView: () => makeView('s1'),
+        buildActiveSummary: () => summary,
+        buildScannedSummary: () => undefined,
+        listAllSidebarSummaries: () => [summary],
+        getArchiveCount: () => 2,
+        broadcast: () => { throw new Error('socket exploded') },
+        nextPushId: () => 'push-1',
+      })
+      expect(() => publisher.notifySessionRemoved('s1', 'purged')).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[session-summary-publisher] notifySessionRemoved failed (non-blocking, sid=s1, reason=purged):',
+        expect.any(Error),
+      )
+      expect(() => publisher.flushAll()).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[session-summary-publisher] flushAll failed (non-blocking):',
+        expect.any(Error),
+      )
+      expect(() => publisher.notifyArchivesMeta('archive')).not.toThrow()
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[session-summary-publisher] notifyArchivesMeta failed (non-blocking, source=archive):',
+        expect.any(Error),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })
 
 describe('git flushAll（触发点 #10，F12 简化裁定）：首建帧 + 无变化零帧 + 变化恰一帧', () => {
