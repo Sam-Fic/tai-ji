@@ -3769,29 +3769,6 @@
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（整文件 5 条均为门控用例；注册点清单的细粒度断言已分散在各专测——工具名/命令/handler 注册有独立单测承载，本组只锁组合根接线完整性）。触发条件 = 包 src 任一 diff 命中。断言本质 = factory 全图装载与注册点全集（进程内重副作用：信号钩子 / 用户 pi 目录读取 / 引擎登记，不占单测层）；serial=真 的理由 = 全扩展模块图 import 装载成本 + 门控内 beforeAll 30s 装载预算。CI test-extensions job 已带 env=1。"
     },
     {
-      "id": "E2E-INTEG-46",
-      "summary": "review-fix-loop 真链层：worker 线程消息协议全链锚点 + autoCommit 真 git 统一 commit 两形态（真 worker + 真 tmp git 仓，TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "packages/subagent-core/src/orchestration/**",
-        "packages/subagent-core/workflows/review-fix-loop.js",
-        "packages/subagent-core/workflows/review-fix-loop-utils.cjs",
-        "extensions/universal/subagent-workflow/src/jsonl-run-store.ts"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-subagent-workflow exec vitest run src/__tests__/workflows-e2e.test.ts",
-      "owner": "extensions/universal/subagent-workflow",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = 编排链（orchestration / rfl workflow 脚本 / jsonl-run-store）任一 diff 命中。断言本质 = 真实 worker 线程消息协议与真 git 集成的 commit 收敛 / index.lock 争用失败路径（28 条编排/对账用例已 faux worker 化留默认组，断言逐字保留）；serial=真 的理由 = 真线程 + 真 git 子进程。CI test-extensions job 已带 env=1。"
-    },
-    {
       "id": "E2E-INTEG-50",
       "summary": "base-tool-enhance 真进程核心层：short task 全链 / bash_kill 真杀链 / timeout 真杀链 / 进程退出收殓 / 真实时钟自然完成不补杀（TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
