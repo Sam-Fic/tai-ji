@@ -290,7 +290,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				const retry = retryPort?.deliver(envelope, { collectKey: [runId] });
 				if (retry === undefined || retry.kind === "rejected") {
 					logger.warn(
-						"[workflow2] settlement notify rejected twice; recovery handed to the notify reconcile edge (agent_settled / session_start)",
+						"[workflow2] settlement notify rejected twice; recovery handed to the notify reconcile edge (agent_settled)",
 						{ runId, notifyId, outcome },
 					);
 				}

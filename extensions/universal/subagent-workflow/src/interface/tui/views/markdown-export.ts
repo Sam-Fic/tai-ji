@@ -10,15 +10,20 @@
  * I8——导出不得编造这些段）、源码坐标（callSiteId 仅内部键）。
  *
  * 本文件构建为纯函数（可单测）；落盘 + notify 的 IO 边在 exportTraceToFile。
+ *
+ * 写点 = ADR-0141 会话存储树 artifacts 域子目录
+ * `<dataDir>/ext-sessions/<rootSessionId>/artifacts/workflow-traces/<runId>.md`
+ * （会话产物语义；目录随会话删除整树级联回收，原 `<agentDir>/workflow-traces/`
+ * 无界累积写点退役）。路径推导经 subagent-core workflow2 的 runArtifactsDir
+ * （= shared paths.ts getSessionArtifactsDir 同字面镜像，对拍机检守护）。
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join as pathJoin } from "node:path";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
-import { redactRunViewEcho, type PhaseOccurrence, type Step, type WorkflowRun } from "@zhushanwen/subagent-core/workflow2";
+import { redactRunViewEcho, runArtifactsDir, type PhaseOccurrence, type Step, type WorkflowRun } from "@zhushanwen/subagent-core/workflow2";
 
 import { seqOrderedLogs } from "./panel-model.ts";
 import { formatDuration, truncateUtf8ByBytes } from "./detail-content.ts";
@@ -102,9 +107,9 @@ export function buildTraceMarkdown(rawView: WorkflowRun): string {
 	return `${lines.join("\n")}\n`;
 }
 
-/** 面板/导出共用的 export 入口：写 `<agentDir>/workflow-traces/<runId>.md` 并 notify。 */
-export function exportTraceToFile(view: WorkflowRun, ctx: ExtensionContext): void {
-	const dir = pathJoin(getAgentDir(), "workflow-traces");
+/** 面板/导出共用的 export 入口：写会话存储树 artifacts 域的 `workflow-traces/<runId>.md` 并 notify。 */
+export function exportTraceToFile(view: WorkflowRun, ctx: ExtensionContext, rootSessionId: string): void {
+	const dir = pathJoin(runArtifactsDir(rootSessionId), "workflow-traces");
 	const filePath = pathJoin(dir, `${view.spec.runId}.md`);
 	try {
 		mkdirSync(dir, { recursive: true });

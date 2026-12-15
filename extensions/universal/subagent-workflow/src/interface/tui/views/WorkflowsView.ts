@@ -194,7 +194,7 @@ export async function openWorkflowsRunPanel(input: {
 				}
 				case "export":
 					// 导出当前最新折叠视图（与屏幕同源；journal 不可证内容不进导出）。
-					exportTraceToFile(model.view, input.ctx);
+					exportTraceToFile(model.view, input.ctx, input.rootSessionId);
 					return;
 				case "scroll": {
 					const step = currentStepOf(state);

@@ -31,7 +31,6 @@
     "src/host/",
     "src/injectors/",
     "src/interface/",
-    "src/workflow-notify-reconcile.ts",
     "src/workflow2/"
   ],
   "taiji": {

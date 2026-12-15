@@ -9,7 +9,8 @@
 // ① 无参选择 run（ctx.ui.select）/ 精确 runId / 唯一前缀打开；歧义/零匹配只提示不擅自打开；
 //    overlay 全屏 + L0→L1→L2 三级导航、Enter/Esc/滚动正确；
 // ② 运行中 `a` 与 engine abort 同路径（journal run.settled(cancelled) 落盘后面板才更新——
-//    无乐观改写由单测 + 静态扫描承接）；`s` 在 <agentDir>/workflow-traces/<runId>.md 生成
+//    无乐观改写由单测 + 静态扫描承接）；`s` 在会话存储树 artifacts 域
+//    <dataDir>/ext-sessions/<rootSid>/artifacts/workflow-traces/<runId>.md 生成
 //    脱敏 Markdown（含 phase/step/log/usage；无 Budget / 无 Prompt / 无 toolCalls；secret 全遮蔽）；
 // ③ subagent_batch 成员同卡分组（一卡 ×N）；RFL 同名主调/重试与 helper 转发按共享派生落列
 //    （与 GUI 同一 deriveWorkflowCanvas——同源由构造保证，本探针断言 TUI 文本呈现与
@@ -607,8 +608,8 @@ return { ok: a.ok && b.ok && h1.ok && h2.ok };
     await waitScreen('cancelled', 8000, 'panel auto-update after run.settled (no keystrokes)')
     obs('B19/2b/panel-update-only-after-settlement', panelBlock()?.includes('cancelled') === true, { block: (panelBlock() ?? '').split('\n').slice(0, 3).join(' | ') })
 
-    // ② `s` 导出（终局态 slow run）：workflow-traces/<runId>.md 脱敏 Markdown。
-    const exportDir = join(hostAgentDirOf(dirs), 'workflow-traces')
+    // ② `s` 导出（终局态 slow run）：会话存储树 artifacts 域 workflow-traces/<runId>.md 脱敏 Markdown。
+    const exportDir = join(dirs.taijiDataDir, 'ext-sessions', rootSid, 'artifacts', 'workflow-traces')
     const slowExportPath = join(exportDir, `${slowRunId}.md`)
     await pi.feed.write('s')
     {

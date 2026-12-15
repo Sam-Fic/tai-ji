@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 /**
- * B7 真机探针（pi-rpc）：Origin Gate 四面隔离 + 主会话撤回拦截 + notify-reconcile
- * 直扫补投 + reload 保活 + startupSweep 崩溃收编。
+ * B7 真机探针（pi-rpc）：Origin Gate 四面隔离 + 主会话撤回拦截 + agent_settled
+ * 通知对账补投 + reload 保活 + startupSweep 崩溃收编。
  *
  * ① origin:"workflow" 成员：默认 subagent_manage list 隐藏（includeWorkflow:true
  *   可见）、subagent_message 硬拒、独立完成通知静默（成员零 bg-notify，run 恰一条
  *   wf-done）。经真实 SubagentService + 真实 core handler（b7-probe-ext 采集）。
  * ② running 态树导航（桌面撤回/编辑信令同路）被 session_before_tree 门取消；
  *   中止（转 terminal）后放行 —— session_tree 静默打断被结构性阻断。
- * ③ 停写 workflow-record 后对账直扫 workflow/runs/*.jsonl 补投漏发通知：
- *   delivery-port 未绑定的实例跑出的终局 run（通知缺失）→ 换完整实例 resume 会话
- *   → 对账边沿补投（恰一条、契约字段齐）；probe_reconcile 直调对账函数验证
- *   直扫 + 幂等（已补投不再重投）。
+ * ③ 终局通知漏发补投（workflow2 轻量通知对账）：delivery-port 未绑定的实例跑出的
+ *   终局 run（通知缺失）→ 换完整实例 resume 会话 → agent_settled 对账边沿补投
+ *   （恰一条、契约字段齐）；第二次对账边沿不再重投（notifyId 幂等键判重）。
  * ④ session_shutdown(reload) 保活（run 不中断、最终完成且恰一条通知）；非 reload
  *   关闭（new_session）转 interrupted 不发完成通知。
  * ⑤ 强杀（SIGKILL）残留 running journal → 下次会话 startupSweep 幂等补写
@@ -36,25 +35,6 @@ const PROBE_EXT = join(here, 'b7-probe-ext.ts')
 /** 事件流中检索 helper 扩展的 notify 出口（extension_ui_request notify 事件）。 */
 function notifyEvents(pi, prefix) {
   return pi.lines.filter((l) => l.type === 'extension_ui_request' && l.method === 'notify' && typeof l.message === 'string' && l.message.startsWith(prefix))
-}
-
-/** 等待 helper 扩展出口 payload（条件轮询；返回解析后的 JSON 或原文）。 */
-async function waitForNotify(pi, prefix, parse = true, timeoutMs = 30000) {
-  const hit = await waitFor(() => {
-    const hits = notifyEvents(pi, prefix)
-    return hits.length > 0 ? hits[hits.length - 1].message : undefined
-  }, timeoutMs)
-  if (hit === undefined) return undefined
-  return parse ? JSON.parse(hit.slice(prefix.length).trim()) : hit
-}
-
-/** pi 事件流静默（无在途回合）+ 通知窗口重置点。 */
-function notifyMark(pi) {
-  return pi.lines.length
-}
-
-function notifySince(pi, mark, prefix) {
-  return pi.lines.slice(mark).filter((l) => l.type === 'extension_ui_request' && l.method === 'notify' && typeof l.message === 'string' && l.message.startsWith(prefix))
 }
 
 /** 组装探针 pi（扩展集可裁剪：无 BASE_TOOL_ENHANCE = delivery-port 未绑定形态）。 */
@@ -509,7 +489,7 @@ async function reconcileAndSweep() {
     d2 = p2.d2
     mock2 = p2.mock
     await sweepReconcileDelivery(dirs, d2, p1)
-    await sweepReconcileIdempotent(d2, p1)
+    await sweepReconcileIdempotent(dirs, d2)
     const p3 = await sweepThirdInstanceIdempotent(dirs, p1)
     d3 = p3.d3
     mock3 = p3.mock
@@ -550,22 +530,21 @@ async function sweepD1RunsAndKill(dirs) {
   await waitIdle(d1)
   await d1.call('prompt', { message: 'Start the fast workflow.' })
   if (!(await d1.waitSettled(mark, 60000))) throw new Error('D1 turn 1 not settled')
-  // run1 终局后再起 looper（独立 prompt；run 终局与通知缺失无依赖）
-  const fastRunIdWait = d1.waitFor(() => {
+  // fast 终局后再起 looper（run 终局与通知缺失无依赖，但必须先等 fast 消费完
+  // mock-sub 的唯一 DONE 响应——looper 成员按设计打空队列快速失败，若先于 fast
+  // 成员抢消费会把 fast run 打成 failed，非确定性）。
+  const fastRunId = await d1.waitFor(() => {
     for (const runId of listRunIds(runsDir)) {
       const events = readJsonlSafe(join(runsDir, `${runId}.jsonl`)) ?? []
       if (events.some((e) => e.type === 'run.settled')) return runId
     }
     return undefined
   }, 60000, 100)
+  if (fastRunId === undefined) throw new Error('fast run never settled')
+  fact('sweep-fastRunId', fastRunId)
   const mark2 = d1.mark()
   await d1.call('prompt', { message: 'Start the looper workflow.' })
   if (!(await d1.waitSettled(mark2, 60000))) throw new Error('D1 turn 2 not settled')
-
-  // run1（fast）终局但通知缺失（port 未绑定）
-  const fastRunId = await fastRunIdWait
-  if (fastRunId === undefined) throw new Error('fast run never settled')
-  fact('sweep-fastRunId', fastRunId)
   const noticeCountAfterFast = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
   obs('B7_miss_witnessed_no_notice', noticeCountAfterFast === 0, noticeCountAfterFast)
 
@@ -597,7 +576,12 @@ async function sweepD1RunsAndKill(dirs) {
 
 /** D2 段：完整实例 resume 会话 → startupSweep 幂等收编 run2（单事件）。 */
 async function sweepD2ResumeAndSweep(dirs, { sessionPath, runsDir, loopRunId }) {
-  const rig2 = await startRig(dirs, { 'mock-1': [], 'mock-sub': [] })
+  const rig2 = await startRig(dirs, {
+    // 两个空回合响应 = 对账边沿驱动段的两次 tick（见 driveReconcileTurn）；
+    // mock-sub 供对账期内可能出现的成员回合。
+    'mock-1': [{ text: 'ok', stopReason: 'stop' }, { text: 'ok', stopReason: 'stop' }],
+    'mock-sub': [],
+  })
   const d2 = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
   if (!(await waitReady(d2))) throw new Error(`D2 not ready; stderr=${d2.stderrText().slice(0, 500)}`)
   const sw = await d2.call('switch_session', { sessionPath })
@@ -614,41 +598,42 @@ async function sweepD2ResumeAndSweep(dirs, { sessionPath, runsDir, loopRunId }) 
   return { d2, mock: rig2 }
 }
 
-/** 直扫对账一次（/probe_reconcile 驱动真实对账函数）并取 PROBE_RECONCILE 结果信封。 */
-async function runProbeReconcile(d2) {
-  const mark = notifyMark(d2)
-  await d2.call('prompt', { message: '/probe_reconcile' })
-  return d2.waitFor(() => {
-    const hits = notifySince(d2, mark, 'PROBE_RECONCILE')
-    return hits.length > 0 ? JSON.parse(hits[0].message.slice('PROBE_RECONCILE '.length)) : undefined
-  }, 30000)
+/** agent_settled 对账边沿驱动：跑一个空回合落定（reconcileNotifies 挂在该边沿）。 */
+async function driveReconcileTurn(d2) {
+  const mark = d2.mark()
+  await d2.call('prompt', { message: 'reconcile tick' })
+  if (!(await d2.waitSettled(mark, 60000))) throw new Error('reconcile tick not settled')
 }
 
-/** ③ 补投断言段：对账边沿补投 run1 通知落盘（契约字段 + 单条）。 */
-async function sweepReconcileDelivery(dirs, d2, { fastRunId, loopRunId }) {
-  // workflow2 形态的对账边沿 = agent_settled（会话无在途回合则不触发）——
-  // 直调真实对账函数（probe_reconcile）驱动一次补投，随后断言通知落盘。
+/** ③ 补投断言段：对账边沿补投 run1 通知落盘（契约字段 + 恰一条）。 */
+async function sweepReconcileDelivery(dirs, d2, { fastRunId }) {
+  // workflow2 形态的对账边沿 = agent_settled——空回合落定触发 reconcileNotifies，
+  // 已绑定的 delivery-port 按 wf-done:<runId> 幂等键补投 D1 缺失的 fast run 通知。
   await waitIdle(d2)
-  const reconcileResult = await runProbeReconcile(d2)
-  fact('probe-reconcile-result', JSON.stringify(reconcileResult))
-  obs('B7_probe_reconcile_direct_scan', typeof reconcileResult?.scanned === 'number' && reconcileResult.scanned >= 2, `scanned=${reconcileResult?.scanned}`)
-  obs('B7_reconcile_redelivered_missed_notice', Array.isArray(reconcileResult?.redelivered) && reconcileResult.redelivered.includes(fastRunId), JSON.stringify(reconcileResult?.redelivered))
-  obs('b7_reconcile_skip_non_terminal', reconcileResult?.skippedNotTerminal?.includes(loopRunId) === true, JSON.stringify(reconcileResult?.skippedNotTerminal))
+  await driveReconcileTurn(d2)
   const delivered = await d2.waitFor(() => {
     const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
     return count >= 1 ? count : undefined
   }, 30000, 100)
-  const sessionText = sessionJsonlText(dirs)
-  const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-  obs('b7_notice_single_entry', delivered === 1 && wfResultCount === 1, wfResultCount)
-  obs('B7_notice_contract_fields', sessionText.includes(`"notifyId":"wf-done:${fastRunId}"`) && sessionText.includes('"outcome":"done"') && sessionText.includes('"reason":"completed"'), `notifyId=wf-done:${fastRunId}`)
+  obs('B7_reconcile_redelivered_missed_notice', delivered === 1, delivered)
+  // interrupted（startup_sweep 收编）非终局词表成员，不入补投——恰一条即 skip 语义的观测面
+  obs('b7_notice_single_entry', delivered === 1, delivered)
+  // 契约字段条件轮询（与落盘写并发读的竞态由条件等待吸收；不再单读断言）。
+  const contractOk = await d2.waitFor(() => {
+    const text = sessionJsonlText(dirs)
+    return text.includes(`"notifyId":"wf-done:${fastRunId}"`) && text.includes('"outcome":"done"') && text.includes('"reason":"completed"') ? true : undefined
+  }, 30000, 100)
+  // 失败时详情携带实际 entry 行（契约漂移证据；脱敏面 = pi 出站 session JSONL 自身）。
+  const entryLine = sessionJsonlText(dirs).split('\n').find((l) => l.includes('"workflow-result"')) ?? '(workflow-result entry line not found)'
+  obs('B7_notice_contract_fields', contractOk === true, contractOk === true ? `notifyId=wf-done:${fastRunId}` : entryLine.slice(0, 600))
 }
 
-/** 幂等断言段：第二次对账（同一函数直扫）不再重投。 */
-async function sweepReconcileIdempotent(d2, { fastRunId }) {
-  const idemResult = await runProbeReconcile(d2)
-  fact('probe-reconcile-idempotent', JSON.stringify(idemResult))
-  obs('b7_probe_reconcile_idempotent', idemResult?.redelivered?.length === 0 && (idemResult?.skippedDelivered?.includes(fastRunId) === true), JSON.stringify({ redelivered: idemResult?.redelivered, skippedDelivered: idemResult?.skippedDelivered }))
+/** 幂等断言段：第二次对账边沿（同幂等键）不再重投。 */
+async function sweepReconcileIdempotent(dirs, d2) {
+  await waitIdle(d2)
+  await driveReconcileTurn(d2)
+  const finalCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  obs('b7_reconcile_idempotent', finalCount === 1, finalCount)
 }
 
 /** ⑤ 第三实例再进同一会话 → sweep 不重复收编（幂等终态）。 */

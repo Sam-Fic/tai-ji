@@ -1,17 +1,16 @@
 // src/session-journal-read.ts
 //
 // session JSONL 落盘条目的磁盘读侧（对账补投判据事实源的共享读原语）——原角色
-// 载体 = 三域各自持有的同构副本（bash pending-reconcile.ts / session-manager
-// notify-reconcile.ts / subagent-workflow workflow-notify-reconcile.ts 的
-// readSessionFileEntries，近逐字同构、容错口径一致），随判据链收编进本包单源。
+// 载体 = 两域各自持有的同构副本（bash pending-reconcile.ts / session-manager
+// notify-reconcile.ts 的 readSessionFileEntries，近逐字同构、容错口径一致），随判据链收编进本包单源。
 // 机制动机（pi SessionManager._appendEntry 幽灵内存 entry 形态——persist 失败无
 // 回滚，内存账不可作判据事实源）的 pi 侧实锚登记 = docs/pi-semantics.json PS-97。
 // 域侧退化语义（no-persist 形态退化内存账 + warn）经 resolveReconcileFactEntries
-// 收编本文件单源（session-manager / workflow 两域消费；bash 域文案词序与其余两域
-// 不同，保持域内原样，登记在该域）。
+// 收编本文件单源（session-manager 单域消费；bash 域文案词序与其不同，
+// 保持域内原样，登记在该域）。
 //
 // logger 归因：本包共享原语的 warn 走本包通道（getLogger("pi-delivery-port")），
-// 不按消费域归因（三域调用点零参数差异；读失败本身是共享原语事件，域归因由调用
+// 不按消费域归因（各域调用点零参数差异；读失败本身是共享原语事件，域归因由调用
 // 栈排障定位）。容错口径与 packages/subagent-core 的同构读原语
 // readSessionEntriesFromFile 互指登记见该函数头注（core 受 core ← extensions
 // 依赖方向红线不进本包；读错误 warn + [] 口径两侧一致，warn 文本同串——
@@ -68,14 +67,14 @@ export function readSessionFileEntries(sessionFile: string): unknown[] {
 }
 
 /**
- * 对账事实源解析（session-manager / workflow 两域对账编排共用的 no-persist 退化
+ * 对账事实源解析（session-manager 域对账编排共用的 no-persist 退化
  * 形态单源）：sessionFile 在场 = 读磁盘落盘条目（readSessionFileEntries）；缺席
  * （no-persist 形态，磁盘事实结构性不存在）退化内存 entries + warn——该形态
  * _persist no-op 恒成功、无幽灵态，内存账即完整事实。warn 文案 domain 段参数化
- * （域标签进文案首位，子串 "fell back to in-memory entries" 为两域测试的共享断言锚）。
+ * （域标签进文案首位，子串 "fell back to in-memory entries" 为域侧测试的共享断言锚）。
  */
 export function resolveReconcileFactEntries(opts: {
-	/** 域标签（warn 文案归因段：如 "managed notify reconcile" / "workflow notify reconcile"）。 */
+	/** 域标签（warn 文案归因段：如 "managed notify reconcile"）。 */
 	domain: string;
 	/** 入口来源（warn detail 透传——入口来源日志可辨）。 */
 	reason: string;
