@@ -1230,3 +1230,91 @@ describe('envelope 三码（runtime 内部标记码翻译）', () => {
   })
 })
 })
+
+// ======================================================================
+// ← E 程序触发点 #1/#4/#7：create/delete/setProject 后摘要增量通知接线
+// ======================================================================
+
+describe('session-message-handler E 程序触发点（create/delete/setProject）', () => {
+/**
+ * 触发点接线单测：三个 handler 流程的 reply 成功臂后必须发出对应摘要通知
+ * （#1 create → notifySessionChanged / #4 delete → notifySessionRemoved('deleted') /
+ * #7 setProject → notifySessionChanged）。Mock 边界：SessionHandlerContext 窄替身
+ * （reply/sendError 捕获 + sessionService 三方法桩 + 通知 spy）；不触真实注册表与 pi。
+ */
+const SID_TP = 'sess-trigger-points'
+
+function makeTpHarness(service: Record<string, unknown>) {
+  const replies: { type: string; payload: Record<string, unknown> }[] = []
+  const ctx = {
+    send: vi.fn(),
+    reply: vi.fn((_ws: unknown, _id: string | undefined, type: string, payload: Record<string, unknown>) => {
+      replies.push({ type, payload })
+    }),
+    sendError: vi.fn(),
+    sessionService: service as unknown as SessionHandlerContext['sessionService'],
+    nextPushId: vi.fn(() => 'push-1'),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
+    broadcast: vi.fn(),
+  }
+  const handler = new SessionMessageHandler(ctx as unknown as SessionHandlerContext)
+  return { handler, replies, ctx }
+}
+
+const WS_TP = {} as never
+
+async function callTp(handler: SessionMessageHandler, m: ClientMessage): Promise<void> {
+  await handler.handleSessionMessage(m, WS_TP)
+}
+
+it('#1 create 成功臂 → reply session.created 后 notifySessionChanged(新会话 id)', async () => {
+  // handler 只读 session.id（摘要通知入参）；最小形态即可
+  const created = { id: 'sess-new-1' }
+  const create = vi.fn(async () => created)
+  const { handler, replies, ctx } = makeTpHarness({ create })
+  await callTp(handler, { type: 'session.create', id: 'm1', payload: { cwd: '/proj', label: 'n1' } } as unknown as ClientMessage)
+  expect(create).toHaveBeenCalledWith('/proj', 'n1', expect.objectContaining({ clientUuid: undefined }))
+  expect(replies).toHaveLength(1)
+  expect(replies[0]?.type).toBe('session.created')
+  expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+  expect(ctx.notifySessionChanged).toHaveBeenCalledWith('sess-new-1')
+})
+
+it('#4 delete 成功臂 → reply session.deleted 后 notifySessionRemoved(sid, deleted)', async () => {
+  const del = vi.fn(async () => undefined)
+  const { handler, replies, ctx } = makeTpHarness({ delete: del })
+  await callTp(handler, { type: 'session.delete', id: 'm2', payload: { sessionId: SID_TP } } as unknown as ClientMessage)
+  expect(del).toHaveBeenCalledWith(SID_TP)
+  expect(replies).toHaveLength(1)
+  expect(replies[0]?.type).toBe('session.deleted')
+  expect(replies[0]?.payload).toEqual({ sessionId: SID_TP })
+  expect(ctx.notifySessionRemoved).toHaveBeenCalledTimes(1)
+  expect(ctx.notifySessionRemoved).toHaveBeenCalledWith(SID_TP, 'deleted')
+})
+
+it('#7 setProject 成功臂 → reply session.setProject 后 notifySessionChanged(sid)', async () => {
+  const setProject = vi.fn(async () => undefined)
+  const { handler, replies, ctx } = makeTpHarness({ setProject })
+  await callTp(handler, { type: 'session.setProject', id: 'm3', payload: { sessionId: SID_TP, projectId: 'proj-x' } } as unknown as ClientMessage)
+  expect(setProject).toHaveBeenCalledWith(SID_TP, 'proj-x')
+  expect(replies).toHaveLength(1)
+  expect(replies[0]?.type).toBe('session.setProject')
+  expect(replies[0]?.payload).toEqual({ sessionId: SID_TP, projectId: 'proj-x' })
+  expect(ctx.notifySessionChanged).toHaveBeenCalledTimes(1)
+  expect(ctx.notifySessionChanged).toHaveBeenCalledWith(SID_TP)
+})
+
+it('通知在 reply 之后（P-notify 时序：前端 pending 先 resolve，随后摘要增量到达）', async () => {
+  const created = { id: 'sess-order-1' }
+  const create = vi.fn(async () => created)
+  const { handler, ctx } = makeTpHarness({ create })
+  await callTp(handler, { type: 'session.create', id: 'm4', payload: { cwd: '/proj' } } as unknown as ClientMessage)
+  const replyOrder = (ctx.reply as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+  const notifyOrder = (ctx.notifySessionChanged as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+  expect(replyOrder).toBeDefined()
+  expect(notifyOrder).toBeDefined()
+  expect(replyOrder).toBeLessThan(notifyOrder)
+})
+})
