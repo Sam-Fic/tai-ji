@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import {
   getSpawnMarkersPath,
   isStagedMarkerPath,
+  readSpawnMarkerEntries,
   readSpawnMarkerList,
   recordSpawnMarkers,
   selectSpawnMarkerPaths,
@@ -355,6 +356,53 @@ describe('D · readSpawnMarkerList 读侧（u17 reap 判据③数据源）', () 
       writeFileSync(getSpawnMarkersPath(dir), `${JSON.stringify(entries, null, 2)}\n`, 'utf-8')
       expect(readSpawnMarkerList(dir)).toEqual(entries)
       expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('D5 混合形态条目（E10 新旧共存）→ entries 归一对象视图 + list 投影为 path 数组', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-spawn-markers-read-'))
+    try {
+      mkdirSync(join(dir, 'run'), { recursive: true })
+      const bare = join(dir, 'extensions', 'bare-str')
+      const withSid = join(dir, 'extensions', 'with-sid')
+      const objNoSid = join(dir, 'npm', 'node_modules', 'obj-no-sid')
+      const objEmptySid = join(dir, 'npm', 'node_modules', 'obj-empty-sid')
+      // 三种条目混合：旧形态裸字符串 / 对象含 sessionId / 对象不含 sessionId / 对象 sessionId 空串
+      writeFileSync(
+        getSpawnMarkersPath(dir),
+        JSON.stringify([bare, { path: withSid, sessionId: 'sess-9' }, { path: objNoSid }, { path: objEmptySid, sessionId: '' }]),
+        'utf-8',
+      )
+      // 结构化视图：字符串归一为 { path }；sessionId 非空串才携带（空串 = 未知归属，键省略）
+      expect(readSpawnMarkerEntries(dir)).toEqual([
+        { path: bare },
+        { path: withSid, sessionId: 'sess-9' },
+        { path: objNoSid },
+        { path: objEmptySid },
+      ])
+      // 字符串投影视图（u17 reap 判据③）：逐条目取 path，保序
+      expect(readSpawnMarkerList(dir)).toEqual([bare, withSid, objNoSid, objEmptySid])
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('D6 条目既非字符串也非合法对象 → null + warn（malformed；对象形态闭集外的元素不静默吞）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-spawn-markers-read-'))
+    try {
+      mkdirSync(join(dir, 'run'), { recursive: true })
+      const p = getSpawnMarkersPath(dir)
+      // 对象缺 path 字段 / path 非字符串 / null 元素 / 空串 path（typeof string 分支放行的旧形态边界值单列）
+      writeFileSync(p, JSON.stringify([{ sessionId: 's1' }, { path: 42 }, null]), 'utf-8')
+      expect(readSpawnMarkerEntries(dir)).toBeNull()
+      expect(String(warnSpy.mock.calls.at(-1)?.[0])).toContain('malformed')
+      // 空串 path 是字符串分支（旧形态）合法归一——不抛，条目保留 { path: '' }
+      writeFileSync(p, JSON.stringify(['']), 'utf-8')
+      expect(readSpawnMarkerEntries(dir)).toEqual([{ path: '' }])
+      expect(readSpawnMarkerList(dir)).toEqual([''])
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
