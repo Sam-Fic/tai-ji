@@ -305,6 +305,26 @@ describe('G5 非仓库错误态显式提示（gitUnavailableReason）', () => {
     }
   })
 
+  it('P5-5 warn 内插 sid / gitUnavailableReason 压平换行（防独立日志行伪造）', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const forgedSid = 's1\n[forged-zero]'
+      mockGitStatus.mockResolvedValueOnce({
+        ...repoResult(forgedSid, []),
+        isRepo: false,
+        gitUnavailableReason: 'not_a_repo\n[forged-line]',
+      })
+      mountHost(forgedSid)
+      await settle()
+      const msg = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('git 不可用')) ?? ''
+      expect(msg).not.toMatch(/[\r\n\u2028\u2029]/)
+      expect(msg).toContain('sid=s1 [forged-zero]')
+      expect(msg).toContain('(not_a_repo [forged-line])')
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   it('真非仓库（isRepo=false 无 reason）→ result 无 reason（GitPanel 走空态），不写 overlay', async () => {
     const store = useFileTreeStore()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

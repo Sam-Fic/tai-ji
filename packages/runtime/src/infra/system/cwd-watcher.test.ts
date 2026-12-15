@@ -385,22 +385,71 @@ describe('CwdWatcher worktree 布局 gitdir 观测（P2-5）', () => {
     }])
   })
 
-  it('gitdir watcher error → 与主 watcher 一并拆（同一 error 收尾）；下一次 observe 重挂两者', () => {
+  it('gitdir watcher error（异步）→ 只拆 gitdir watcher，主 cwd watcher 保持可用（P5-2）', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const rig = makeRig({ readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null) })
     rig.watcher.observe('s1', '/repo/wt')
     rig.mounts[1].watcher.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
-    expect(rig.mounts[0].watcher.close).toHaveBeenCalledTimes(1)
     expect(rig.mounts[1].watcher.close).toHaveBeenCalledTimes(1)
-    expect(rig.watcher.watchedCwdsForTests()).toEqual([])
-    expect(String(warn.mock.calls[0][0])).toContain('/repo/wt')
+    expect(rig.mounts[0].watcher.close).not.toHaveBeenCalled()
+    expect(rig.watcher.watchedCwdsForTests()).toEqual(['/repo/wt'])
+    const msg = String(warn.mock.calls[0][0])
+    expect(msg).toContain('gitdir fs.watch error (ENOENT)')
+    expect(msg).toContain('/main/.git/worktrees/wt')
 
-    // 重挂边沿：两个 watcher 都重新建
+    // 主 watcher 继续收事件进帧（该 cwd 工作树实时刷新不受连坐）
+    rig.emitAt(0, 'rename', 'a.ts')
+    rig.flushRounds()
+    expect(rig.frames[0].changes).toEqual([{ type: 'rename', path: 'a.ts' }])
+
+    // 重复 observe 不重挂（不重复 warn）；主 watcher 失效后下一次 observe 重挂两者
+    rig.watcher.observe('s1', '/repo/wt')
+    expect(rig.mounts).toHaveLength(2)
+    expect(warn).toHaveBeenCalledTimes(1)
+    rig.mounts[0].watcher.emit('error', Object.assign(new Error('EMFILE'), { code: 'EMFILE' }))
+    expect(rig.watcher.watchedCwdsForTests()).toEqual([])
     rig.watcher.observe('s1', '/repo/wt')
     expect(rig.mounts).toHaveLength(4)
     rig.emitAt(3, 'rename', 'index')
     rig.flushRounds()
-    expect(rig.frames[0].changes).toEqual([{ type: 'rename', path: '.git/index' }])
+    expect(rig.frames[1].changes).toEqual([{ type: 'rename', path: '.git/index' }])
+    warn.mockRestore()
+  })
+
+  it('gitdir watcher 构造同步抛（ENOENT）→ 只 warn 并放弃 gitdir watcher，主 watcher 正常收事件（P5-2）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const mainWatchers: FakeWatcher[] = []
+    const flushQueue: Array<() => void> = []
+    const frames: Array<{ changes: Array<{ type: string; path: string }> }> = []
+    const watchImpl = vi.fn((cwd: string, _opts: unknown, listener: Listener) => {
+      if (cwd === '/main/.git/worktrees/wt') {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      }
+      const watcher = new FakeWatcher()
+      mainWatchers.push(watcher)
+      watcher.on('event', (eventType: WatchEventType, filename: string | null) => listener(eventType, filename))
+      return watcher
+    })
+    const watcher = new CwdWatcher({
+      onCwdChanged: (frame) => frames.push({ changes: frame.changes }),
+      watchImpl: watchImpl as never,
+      scheduleFlush: (cb) => {
+        flushQueue.push(cb)
+      },
+      readGitDir: (cwd) => (cwd === '/repo/wt' ? '/main/.git/worktrees/wt' : null),
+    })
+    watcher.observe('s1', '/repo/wt')
+    expect(mainWatchers).toHaveLength(1)
+    expect(watcher.watchedCwdsForTests()).toEqual(['/repo/wt'])
+    const msg = String(warn.mock.calls[0]?.[0])
+    expect(msg).toContain('gitdir fs.watch error (ENOENT)')
+    expect(msg).not.toContain('watcher for /repo/wt closed')
+
+    mainWatchers[0].emit('event', 'rename', 'src/a.ts')
+    for (const cb of flushQueue.splice(0)) cb()
+    expect(frames[0].changes).toEqual([{ type: 'rename', path: 'src/a.ts' }])
+    watcher.dispose()
+    expect(mainWatchers[0].close).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })
 

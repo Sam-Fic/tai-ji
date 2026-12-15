@@ -28,6 +28,7 @@
  *   归一后判定语义 = 物理路径包含关系。expandDir 保持词法判定不变。
  */
 import { resolve as resolvePath, join, relative, isAbsolute } from 'node:path'
+import { sanitizeLogValue } from '@taiji/shared'
 import type { FileNode } from '@taiji/shared'
 import type { IgnoreMatcher } from '../infra/fs/ignore-parser.js'
 import { compileIgnoreRules, matchPath } from '../infra/fs/ignore-parser.js'
@@ -573,7 +574,7 @@ export class FileService implements IFileService {
    * TAIJI_LOG_LEVEL=debug 时可见）。
    */
   private async loadFileMatcher(gitignorePath: string): Promise<IgnoreMatcher> {
-    console.debug(`[file-service] .gitignore 读取/编译: ${gitignorePath}`)
+    console.debug(`[file-service] .gitignore 读取/编译: ${sanitizeLogValue(gitignorePath)}`)
     return compileIgnoreRules(await this.readIgnoreFile(gitignorePath))
   }
 

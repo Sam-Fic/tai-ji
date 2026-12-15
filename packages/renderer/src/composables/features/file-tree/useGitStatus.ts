@@ -42,6 +42,7 @@ import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { refreshVisibleFaces, registerVisibleFace } from './refresh-visible-faces'
+import { sanitizeLogValue } from '@taiji/shared'
 import type { GitStatusResult } from '@taiji/shared'
 
 /** git 四态（优先级 conflict > dirty > staged > clean） */
@@ -191,14 +192,14 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
       fileTreeStore.setGitOverlay(sid, r.files)
     } else if (r.gitUnavailableReason) {
       // G5：git 不可用 / cwd 变非仓库——面板显示 git-unavailable，角标保持旧值并留痕
-      console.warn(`[useGitStatus] git 不可用，角标保持旧值: sid=${sid} (${r.gitUnavailableReason})`)
+      console.warn(`[useGitStatus] git 不可用，角标保持旧值: sid=${sanitizeLogValue(sid)} (${sanitizeLogValue(r.gitUnavailableReason)})`)
     }
   }
 
   /** status 失败降级：error 进分区，旧 result 与 overlay 保持（不写 overlay，不打断 renderer） */
   function applyError(sid: string, e: unknown): void {
     scoped.updateFor(sid, (p) => { p.error = e instanceof Error ? e.message : String(e) })
-    console.warn(`[useGitStatus] git.status 刷新失败，角标保持旧值: sid=${sid}`, e)
+    console.warn(`[useGitStatus] git.status 刷新失败，角标保持旧值: sid=${sanitizeLogValue(sid)}`, e)
   }
 
   /** status 拉取执行体（尾随队列复跑的就是本闭包；失败形态内聚，永不 reject） */

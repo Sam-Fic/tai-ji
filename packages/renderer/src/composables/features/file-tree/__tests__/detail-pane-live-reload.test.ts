@@ -290,4 +290,16 @@ describe('畸形帧', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })
+
+  it('P5-5 畸形帧 warn 内插 sid 压平换行（防独立日志行伪造）', async () => {
+    const forged = 's1\n[forged]'
+    mountPane(forged)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    dispatchSession(forged, { type: 'file:changed', payload: { sessionId: forged } })
+    await nextTick()
+    const msg = String(warn.mock.calls[0]?.[0])
+    expect(msg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(msg).toContain('sid=s1 [forged]')
+    warn.mockRestore()
+  })
 })

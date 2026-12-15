@@ -160,6 +160,7 @@ import { selectedCommandName } from '@taiji/core/domain/drawer'
 import { SLASH_ICON_COMPONENTS } from '@/composables/slashIcons'
 import * as fileApi from '@taiji/core/transport/api/domains/file'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
+import { sanitizeLogValue } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import { useCopy } from '@/composables/useCopy'
 import { useToast } from '@/composables/useToast'
@@ -174,12 +175,6 @@ import { Button } from '@/components/ui/button'
 
 const { t } = useI18n()
 const { error: toastError } = useToast()
-
-/** 日志内插值压平（与 runtime utils/log-sanitize 同口径；renderer 不跨包 import，就地实现）。 */
-const LOG_CONTROL_CHARS = /[\u0000-\u001f\u007f\u2028\u2029]/g
-function sanitizeLogValue(value: string): string {
-  return value.replace(LOG_CONTROL_CHARS, ' ')
-}
 
 const props = defineProps<{
   /** drawer 所属 panel 的 session（查 commandStore + file.read cwd 守门用） */
@@ -423,9 +418,11 @@ async function reloadSkillDoc(path: string): Promise<void> {
   })
 }
 
-// [prune-adversarial wave2 P3-4] 补偿边沿（F9 / F16 边界：cwd 外文档无 file:changed 事件）：
-// 面板打开由 watch(skillPath, { immediate }) 首读；窗口聚焦 / 切 session 经可见面统一入口
-// 重读当前文档（走既有 notModified/etag 静默通路，不闪 loading 不清空正文）。
+// [prune-adversarial wave2 P3-4 / wave3 P5-1] 补偿边沿（F9 / F16 边界：cwd 外文档无
+// file:changed 事件）：面板打开由 watch(skillPath, { immediate }) 首读；窗口聚焦 / 切 session
+// 经可见面统一入口重读当前文档（走既有 notModified/etag 静默通路，不闪 loading 不清空正文）。
+// 切 session 的 props 传播时序由统一入口的微任务复评承载（refreshVisibleFaces），面板不再
+// 自建 props.sessionId 旁路 watcher（单一事实源，避免同一边沿双拉）。
 const unregisterDocFace = registerVisibleFace({
   getSid: () => props.sessionId,
   refresh: (sid) => {
@@ -435,20 +432,6 @@ const unregisterDocFace = registerVisibleFace({
   },
 })
 onScopeDispose(unregisterDocFace)
-
-// 切 session 边沿：useGitStatus 的统一入口 watcher 早于子组件 props 更新，按本面 sid 收口会跳过
-// 旧 props 的 face；面板自行响应 props.sessionId 变化静默重读当前文档（同路径未变时走 etag）。
-watch(
-  () => props.sessionId,
-  (sid, prevSid) => {
-    if (!sid || sid === prevSid) return
-    const path = skillPath.value
-    if (!path) return
-    // 同一次切换若 skillPath 也变化，切换键 watch 已发起加载，不再并发重读
-    if (loadingPath === path) return
-    void reloadSkillDoc(path)
-  },
-)
 
 const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
 onDocMessage('file:changed', (msg, sid) => {

@@ -12,14 +12,14 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent } from 'vue'
+import { defineComponent, h, ref, watch } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { dispatchSession } from '@taiji/core/transport/api'
 import { getSettingsStore } from '@taiji/core'
 import type { SkillInfo } from '@taiji/shared'
 import { useCommandStore, __testing } from '@/composables/features/command/useCommandStore'
 import { useSideDrawer, resetSideDrawer } from '@/composables/features/drawer/useSideDrawer'
-import { __resetVisibleFacesForTest } from '@/composables/features/file-tree/refresh-visible-faces'
+import { __resetVisibleFacesForTest, refreshVisibleFaces } from '@/composables/features/file-tree/refresh-visible-faces'
 import CommandDocPanel from '@/components/panel/CommandDocPanel.vue'
 
 const readMock = vi.fn()
@@ -279,16 +279,26 @@ describe('CommandDocPanel 失效重读（E9 / F16）', () => {
     wrapper.unmount()
   })
 
-  it('P3-4 切 session 边沿：以新 sessionId 静默重读当前文档（走 etag 通路）', async () => {
+  it('P3-4 / P5-1 切 session 边沿（真实父子 props 拓扑）：pre-flush 统一入口 + 微任务复评 → 以新 sessionId 静默重读', async () => {
     await setup()
     readMock.mockResolvedValue({ content: '# demo\n\nv1 marker\n', truncated: false, etag: '10-100' })
     useSideDrawer().open('doc', { commandName: '/skill:demo' })
-    const wrapper = mountPanel()
+    // 复刻 PanelContainer 拓扑：父级常驻 watcher（pre-flush）先于子组件 props 传播触发统一入口
+    const sid = ref('s1')
+    const Host = defineComponent({
+      setup() {
+        watch(sid, (s) => {
+          if (s) refreshVisibleFaces(s)
+        })
+        return () => h(CommandDocPanel, { sessionId: sid.value })
+      },
+    })
+    const wrapper = mount(Host, { global: { stubs: { MarkdownRenderer: mdStub } } })
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.find('[data-testid="command-doc-content"]').exists()).toBe(true))
 
     readMock.mockClear()
-    await wrapper.setProps({ sessionId: 's2' })
+    sid.value = 's2'
     await flushPromises()
     await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(1))
     expect(readMock).toHaveBeenCalledWith(DOC_PATH, 's2', '10-100')

@@ -43,7 +43,7 @@ import {
   writeOrphanedTerminalLocked,
 } from '../session/background-task-reaper.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
-import { sanitizeLogValue } from '../../utils/log-sanitize.js'
+import { sanitizeLogValue } from '@taiji/shared'
 import { writeExitedTransitionalLocked, writeKillingStateLocked } from './registry-write.js'
 import { probeProcessStartTimeMs } from './process-probe.js'
 import {

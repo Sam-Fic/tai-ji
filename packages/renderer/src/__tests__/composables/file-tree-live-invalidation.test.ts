@@ -336,6 +336,26 @@ describe('setupLiveInvalidation（file:changed 帧订阅）', () => {
     warn.mockRestore()
   })
 
+  it('P5-5 畸形帧 warn 与 overlay 失败 warn 内插 sid / sessionId 压平换行（防独立日志行伪造）', async () => {
+    const forged = 's1\n[forged]'
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mountSubscriber(forged)
+    dispatchSession(forged, { type: 'file:changed', payload: { sessionId: forged } })
+    await nextTick()
+    const frameMsg = String(warn.mock.calls.find((c) => String(c[0]).includes('畸形'))?.[0])
+    expect(frameMsg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(frameMsg).toContain('sid=s1 [forged]')
+
+    // overlay 拉取失败路径：sessionId 同样压平
+    mockFileTree.mockResolvedValueOnce([])
+    mockGitStatus.mockRejectedValueOnce(new Error('boom'))
+    await useFileTree().loadTree(forged)
+    const overlayMsg = String(warn.mock.calls.find((c) => String(c[0]).includes('git.status overlay'))?.[0])
+    expect(overlayMsg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(overlayMsg).toContain('sid=s1 [forged]')
+    warn.mockRestore()
+  })
+
   it('组件卸载后退订：帧到达零 RPC', async () => {
     await seedTree()
     const w = mountSubscriber('s1')

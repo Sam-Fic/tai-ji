@@ -33,6 +33,7 @@ import type { ComputedRef, Ref } from 'vue'
 import * as events from '@taiji/core/transport/api'
 import { getState } from '@taiji/core/transport/ws-client'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
+import { sanitizeLogValue } from '@taiji/shared'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import * as backgroundTaskApi from '@taiji/core/transport/api/domains/background-task'
 import type { BackgroundTaskEntry } from '@/lib/background-task-bucket'
@@ -196,7 +197,7 @@ function acquireOutputWatch(sid: string, taskId: string): void {
     if (outputWatchCounts.get(key) === entry) outputWatchCounts.delete(key)
     // 降级策略（best-effort）：订阅是性能提示通道（ADR-0097），失败只留诊断日志，
     // 不影响拉取为主的内容新鲜度。
-    console.debug('[background-tasks] outputWatch failed', sid, taskId, err)
+    console.debug('[background-tasks] outputWatch failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
   })
 }
 
@@ -210,7 +211,7 @@ function releaseOutputWatch(sid: string, taskId: string): void {
   void backgroundTaskApi.outputUnwatch(sid, taskId).catch((err: unknown) => {
     // 降级策略（best-effort）：退订失败仅留诊断日志；runtime 侧另有任务终态 / session 删除
     // 自动清理兜底，不阻塞本地 refCount 归零。
-    console.debug('[background-tasks] outputUnwatch failed', sid, taskId, err)
+    console.debug('[background-tasks] outputUnwatch failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
   })
 }
 
@@ -229,7 +230,7 @@ async function replayOutputWatches(): Promise<void> {
     } catch (err) {
       // 降级策略（best-effort）：重连重放失败只留诊断日志；下一个输出帧 / 用户动作仍可收敛，
       // 不阻断其他订阅项的重放。
-      console.debug('[background-tasks] outputWatch replay failed', sid, taskId, err)
+      console.debug('[background-tasks] outputWatch replay failed', sanitizeLogValue(sid), sanitizeLogValue(taskId), err)
     }
   }
 }
@@ -301,7 +302,7 @@ export function useBackgroundTasks(sessionIdRef: Ref<string | null | undefined>)
         .then((raw): ListReplySnapshot | null => parseListReply(raw))
         .catch((err: unknown) => {
           // debug 级：可重试瞬态 + transport/pending 层已记错误，避免断连期刷屏（§3.1 断连路径）。
-          console.debug('[background-tasks] list failed, keep cached partition', sid, err)
+          console.debug('[background-tasks] list failed, keep cached partition', sanitizeLogValue(sid), err)
           return null
         }),
     ).promise

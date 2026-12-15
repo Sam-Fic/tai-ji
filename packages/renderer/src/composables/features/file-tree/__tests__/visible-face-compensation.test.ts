@@ -18,7 +18,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h, ref, nextTick, onScopeDispose, type Ref } from 'vue'
+import { computed, defineComponent, h, ref, nextTick, onScopeDispose, watch, type PropType, type Ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { dispatchSession } from '@taiji/core/transport/api'
 import { resetSideDrawer } from '@/composables/features/drawer/useSideDrawer'
@@ -383,5 +383,98 @@ describe('F8 / F9：切 session 一次重拉、非可见分区零 RPC、focus �
     const readPaths = mockFileRead.mock.calls.map((c) => c[0])
     expect(readPaths.filter((p) => p === 'docs/loaded.md').length).toBe(1)
     expect(readPaths.filter((p) => p === 'docs/fresh.md').length).toBe(1)
+  })
+})
+
+describe('P5-1 切 session 边沿：pre-flush 统一入口 + 后代 props 滞后复评（双身份隔离保持）', () => {
+  it('父级 pre-flush watcher 触发时后代 props 尚未更新 → 渲染 flush 后按新 sid 复评补刷；异 sid 面仍不跨刷', async () => {
+    const calls: string[] = []
+    const sidRef = ref<string | null>('sA')
+    const Child = defineComponent({
+      props: { sessionId: { type: String as PropType<string | null>, default: null } },
+      setup(props) {
+        const unregister = registerVisibleFace({
+          getSid: () => props.sessionId,
+          refresh: (sid) => calls.push(`child:${sid}`),
+        })
+        onScopeDispose(unregister)
+        return () => h('div')
+      },
+    })
+    const Parent = defineComponent({
+      setup() {
+        const unregisterGit = registerVisibleFace({
+          getSid: () => sidRef.value,
+          refresh: (sid) => calls.push(`git:${sid}`),
+        })
+        onScopeDispose(unregisterGit)
+        const unregisterOther = registerVisibleFace({
+          getSid: () => 'sid-other',
+          refresh: (sid) => calls.push(`other:${sid}`),
+        })
+        onScopeDispose(unregisterOther)
+        watch(sidRef, (sid) => {
+          if (sid) refreshVisibleFaces(sid)
+        })
+        return () => h(Child, { sessionId: sidRef.value })
+      },
+    })
+    const wrapper = mount(Parent)
+    trackers.push(wrapper)
+    await nextTick()
+    calls.length = 0
+
+    sidRef.value = 'sB'
+    await settle()
+    expect(calls.sort()).toEqual(['child:sB', 'git:sB'])
+    wrapper.unmount()
+  })
+
+  it('P5-5 可见面刷新失败 warn 内插 sid 压平换行（防独立日志行伪造）', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const forged = 's1\n[forged]'
+    const un = registerVisibleFace({
+      getSid: () => forged,
+      refresh: () => {
+        throw new Error('face boom')
+      },
+    })
+    refreshVisibleFaces(forged)
+    const msg = String(warn.mock.calls[0]?.[0])
+    expect(msg).not.toMatch(/[\r\n\u2028\u2029]/)
+    expect(msg).toContain('sid=s1 [forged]')
+    un()
+    warn.mockRestore()
+  })
+
+  it('useDetailPane 经 computed(props.sessionId) 注册：切 session 后已加载预览 tab 重读新 session', async () => {
+    seedDetailTab('sA', 'docs/x.md')
+    seedDetailTab('sB', 'docs/x.md')
+    const sidRef = ref<string | null>('sA')
+    const DetailChild = defineComponent({
+      props: { sessionId: { type: String as PropType<string | null>, default: null } },
+      setup(props) {
+        useDetailPane(computed(() => props.sessionId))
+        return () => h('div')
+      },
+    })
+    const Parent = defineComponent({
+      setup() {
+        watch(sidRef, (sid) => {
+          if (sid) refreshVisibleFaces(sid)
+        })
+        return () => h(DetailChild, { sessionId: sidRef.value })
+      },
+    })
+    const wrapper = mount(Parent)
+    trackers.push(wrapper)
+    await settle()
+    vi.clearAllMocks()
+
+    sidRef.value = 'sB'
+    await settle()
+    expect(mockFileRead).toHaveBeenCalledTimes(1)
+    expect(mockFileRead).toHaveBeenLastCalledWith('docs/x.md', 'sB', '100-3')
+    wrapper.unmount()
   })
 })

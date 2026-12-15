@@ -12,12 +12,12 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent } from 'vue'
+import { defineComponent, h, ref, watch } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { dispatchSession } from '@taiji/core/transport/api'
 import type { PlanStateView } from '@taiji/shared'
 import { usePlanStore } from '@/stores/plan-store'
-import { __resetVisibleFacesForTest } from '@/composables/features/file-tree/refresh-visible-faces'
+import { __resetVisibleFacesForTest, refreshVisibleFaces } from '@/composables/features/file-tree/refresh-visible-faces'
 import PlanDocsPanel from '@/components/panel/plan/PlanDocsPanel.vue'
 
 const readMock = vi.fn()
@@ -213,7 +213,7 @@ describe('PlanDocsPanel 失效重读（E9 / F16）', () => {
     wrapper.unmount()
   })
 
-  it('P3-4 切 session 边沿：以新 sessionId 静默重读当前文档', async () => {
+  it('P3-4 / P5-1 切 session 边沿（真实父子 props 拓扑）：pre-flush 统一入口 + 微任务复评 → 以新 sessionId 静默重读', async () => {
     seedView()
     usePlanStore().applyFrame('s2', {
       isActive: true,
@@ -224,12 +224,22 @@ describe('PlanDocsPanel 失效重读（E9 / F16）', () => {
       docs: [{ fileName: 'plan.md', absPath: DOC_ABS, sourceSkill: '', version: 1 }],
     })
     readMock.mockResolvedValue({ content: '# plan\n\nv1 marker\n', truncated: false, etag: '10-100' })
-    const wrapper = mountPanel()
+    // 复刻 PanelContainer 拓扑：父级常驻 watcher（pre-flush）先于子组件 props 传播触发统一入口
+    const sid = ref('s1')
+    const Host = defineComponent({
+      setup() {
+        watch(sid, (s) => {
+          if (s) refreshVisibleFaces(s)
+        })
+        return () => h(PlanDocsPanel, { sessionId: sid.value })
+      },
+    })
+    const wrapper = mount(Host, { global: { stubs: { MarkdownRenderer: mdStub } } })
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.find('[data-testid="plan-docs-content"]').text()).toContain('v1 marker'))
 
     readMock.mockClear()
-    await wrapper.setProps({ sessionId: 's2' })
+    sid.value = 's2'
     await flushPromises()
     await vi.waitFor(() => expect(readMock).toHaveBeenCalledTimes(1))
     expect(readMock).toHaveBeenCalledWith(DOC_ABS, 's2', '10-100')

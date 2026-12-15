@@ -90,6 +90,10 @@
       "purpose": "local-file:// 协议 URL 构造（renderer img src 唯一构造点，浏览器安全纯函数）。"
     },
     {
+      "file": "log-sanitize.ts",
+      "purpose": "日志内插值压平单源（用户可控字符串进 console 前压平换行/控制字符，runtime 与 renderer 同口径共用，防日志行伪造）。"
+    },
+    {
       "file": "mandatory-extensions.json",
       "purpose": "数据清单（机器可读 SSOT）"
     },

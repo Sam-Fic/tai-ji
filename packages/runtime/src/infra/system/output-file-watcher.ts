@@ -23,7 +23,7 @@
  */
 import { existsSync, lstatSync, watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
-import { sanitizeLogValue } from '../../utils/log-sanitize.js'
+import { sanitizeLogValue } from '@taiji/shared'
 
 export interface OutputFileWatcherOptions { // oe-exempt:20261215:framework:类型契约先行——infra 模块选项契约，组合根装配 + 单测注入替身两个消费方
   /** 合帧回调（每 (sessionId, taskId) 每 IO 轮次至多一次）：组合根接 messageBus.publish(backgroundTask:outputChanged) */

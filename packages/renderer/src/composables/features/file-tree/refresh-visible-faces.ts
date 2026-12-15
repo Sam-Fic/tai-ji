@@ -6,7 +6,9 @@
  *   该面有可见消费者**（F8：非可见 session 分区不订阅不刷新；无注册项的面不可被补偿边沿刷新）。
  * - 统一入口 `refreshVisibleFaces(sid)`：只对自身 sid 等于入参的已注册可见面各重拉一次
  *   （face 绑定自身 sid 收口，双实例 / 多 pane 不跨 session 透传；各面内部复用自身的尾随
- *   重拉原语，本模块不重发 RPC）。
+ *   重拉原语，本模块不重发 RPC）。切 session 边沿由 pre-flush watcher 触发时，后代组件
+ *   props 尚未传播、其 face.getSid() 仍报旧 sid——本轮被跳过的面在渲染 flush 微任务后
+ *   复评一次（仍要求 getSid() === sid，双身份隔离不破；零 timer）。
  * - 边沿：
  *   ① 窗口 focus / document visibilitychange→visible —— 模块级 refCount 监听（AGENTS.md 规则 2：
  *      多实例防重复注册；首个面注册安装、末个面注销拆除），隐藏态不拉；
@@ -20,6 +22,7 @@
  * - 单面失败不阻断其他面（逐面 try/catch + warn）。
  */
 import { watch } from 'vue'
+import { sanitizeLogValue } from '@taiji/shared'
 
 /** 一个可见面的补偿刷新契约：`getSid` 绑定该面自身 session（同时用于 focus 边沿解析与
  *  刷新匹配）；`refresh(sid)` 仅在 face.getSid() === sid 时调用。 */
@@ -39,23 +42,50 @@ function isDocumentVisible(): boolean {
   return typeof document === 'undefined' || document.visibilityState === 'visible'
 }
 
+function refreshFace(face: VisibleFace, sid: string): void {
+  try {
+    face.refresh(sid)
+  } catch (e) {
+    // best-effort：单面失败不阻断其余面（设计降级行为 = 逐面隔离 + warn）；失败面由下一动作边沿再补拉
+    console.warn(`[refreshVisibleFaces] 可见面刷新失败（已继续其余面）sid=${sanitizeLogValue(sid)}:`, e)
+  }
+}
+
+/** 渲染 flush 后的复评：面仍须在册且 sid 已收敛到入参才刷新（双身份隔离 / 注销硬门禁）。 */
+function refreshLaggingFace(face: VisibleFace, sid: string): void {
+  if (!faces.has(face)) return
+  if (face.getSid() !== sid) return
+  refreshFace(face, sid)
+}
+
 /**
  * 统一补偿入口：对当前可见 sid 的全部已注册面各重拉一次。
  * 窗口隐藏 / 失焦（visibilityState ≠ visible）时不拉（F8：非可见面不后台刷新）。
  */
 export function refreshVisibleFaces(sid: string | null | undefined): void {
   if (!sid || !isDocumentVisible()) return
+  const lagging: VisibleFace[] = []
   for (const face of [...faces]) {
     // [prune-adversarial wave2 P3-9] face 绑定自身 sid：只刷新匹配 sid 的面（F8 非可见分区
     // 不后台刷新；跨 session 透传会刷到非可见面的分区）
-    if (face.getSid() !== sid) continue
-    try {
-      face.refresh(sid)
-    } catch (e) {
-      // best-effort：单面失败不阻断其余面（设计降级行为 = 逐面隔离 + warn）；失败面由下一动作边沿再补拉
-      console.warn(`[refreshVisibleFaces] 可见面刷新失败（已继续其余面）sid=${sid}:`, e)
+    if (face.getSid() !== sid) {
+      lagging.push(face)
+      continue
     }
+    refreshFace(face, sid)
   }
+  if (lagging.length === 0) return
+  // [prune-adversarial wave3 P5-1] 切 session 边沿由常驻 useGitStatus 的 pre-flush watcher
+  // 触发：此刻后代组件（DrawerPanel→DetailPane / 文件树 / 文档面板）的 props.sessionId 尚未
+  // 传播，face.getSid() 仍返回旧 sid → 门禁会跳过这些面（已加载预览 tab 不重读）。渲染 flush
+  // 是当前微任务，结束后 props 已收敛；对**本轮被跳过**的面再复评一次——仍要求 getSid() ===
+  // sid（双身份隔离不破，异 sid 面不会跨 session 透传）。零 timer：用的是渲染传播顺序而非时间窗。
+  queueMicrotask(() => {
+    if (!isDocumentVisible()) return
+    for (const face of lagging) {
+      refreshLaggingFace(face, sid)
+    }
+  })
 }
 
 /** focus / visibilitychange 边沿：收集在册面的 distinct sid（单面板一个、多实例多个），各走统一入口一次。 */

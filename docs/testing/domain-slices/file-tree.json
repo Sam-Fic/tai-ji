@@ -12,8 +12,7 @@
       "packages/runtime/src/transport/file-message-handler.ts",
       "packages/runtime/src/infra/system/output-file-watcher.ts",
       "packages/runtime/src/services/background-task/background-task-service.ts",
-      "packages/runtime/src/transport/session-message-handler.ts",
-      "packages/runtime/src/utils/log-sanitize.ts"
+      "packages/runtime/src/transport/session-message-handler.ts"
     ],
     "renderer": [
       "packages/renderer/src/stores/fileTree.ts",
@@ -28,6 +27,7 @@
       "packages/renderer/src/components/workspace/PanelContainer.vue"
     ],
     "shared": [
+      "packages/shared/src/log-sanitize.ts",
       "packages/shared/src/file-changed.ts",
       "packages/shared/src/protocol.ts"
     ],
@@ -55,7 +55,8 @@
     "packages/runtime/test/file-live-fs.integration.test.ts",
     "packages/runtime/test/cwd-observe-cold-session.test.ts",
     "packages/runtime/test/log-sanitize.test.ts",
-    "packages/runtime/test/non-regular-file-guard.test.ts"
+    "packages/runtime/test/non-regular-file-guard.test.ts",
+    "packages/shared/__tests__/log-sanitize.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

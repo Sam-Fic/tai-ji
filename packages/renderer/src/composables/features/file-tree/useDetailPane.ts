@@ -39,6 +39,7 @@ import { useSessionStore } from '@/stores/session'
 import { useSideDrawer } from '@/composables/features/drawer/useSideDrawer'
 import { closeDrawerIfTabsEmpty } from '@taiji/core/domain/drawer'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
+import { sanitizeLogValue } from '@taiji/shared'
 import { registerSessionCleanup } from '@/composables/useSessionScopedState'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { registerVisibleFace } from './refresh-visible-faces'
@@ -435,7 +436,7 @@ export function useDetailPane(sessionId: Ref<string | null>) {
         return
       }
       if (!Array.isArray(payload.changes)) {
-        console.warn(`[useDetailPane] file:changed 帧畸形（changes 非数组且无 all），已丢弃: sid=${sid}`)
+        console.warn(`[useDetailPane] file:changed 帧畸形（changes 非数组且无 all），已丢弃: sid=${sanitizeLogValue(sid)}`)
         return
       }
       const paths: string[] = []

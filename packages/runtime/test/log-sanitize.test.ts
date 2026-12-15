@@ -1,27 +1,19 @@
 /**
  * 日志换行注入防线单测（prune-attacks card04 P4-2，runtime 站点）。
  *
- * 用户可控字符串（cwd / taskId / sessionId）进入 console 日志前经 sanitizeLogValue 压平成
- * 单行——否则含 `\n[file:changed] ...` 的 cwd / taskId 可把一条 warn 拆成两条外观合法的
- * 独立日志行。覆盖 helper 本体 + 两个 call site（CwdWatcher.handleWatchError、
- * BackgroundTaskService.outputWatch 跳过日志）。
+ * 用户可控字符串（cwd / taskId / sessionId）进入 console 日志前经 shared 单源
+ * sanitizeLogValue 压平成单行——否则含 `\n[file:changed] ...` 的 cwd / taskId 可把一条
+ * warn 拆成两条外观合法的独立日志行。覆盖 runtime 两个 call site（CwdWatcher.handleWatchError、
+ * BackgroundTaskService.outputWatch 跳过日志）；helper 本体单测在 packages/shared。
  *
  * 运行：cd packages/runtime && npx vitest run test/log-sanitize.test.ts
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { sanitizeLogValue } from '../src/utils/log-sanitize.js'
 import { CwdWatcher } from '../src/infra/system/cwd-watcher.js'
 import { BackgroundTaskService } from '../src/services/background-task/background-task-service.js'
 
 afterEach(() => {
   vi.restoreAllMocks()
-})
-
-describe('sanitizeLogValue：换行 / 控制字符压平', () => {
-  it('\\r \\n \\u2028 \\u2029 与 C0 控制字符 → 空格；普通字符保留', () => {
-    expect(sanitizeLogValue('a\nb\rc\u2028d\u2029e\u0000f')).toBe('a b c d e f')
-    expect(sanitizeLogValue('/repo/path with space/a.ts')).toBe('/repo/path with space/a.ts')
-  })
 })
 
 describe('runtime 日志站点压平（P4-2）', () => {

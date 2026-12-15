@@ -26,6 +26,7 @@
  */
 import type { Ref } from 'vue'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
+import { sanitizeLogValue } from '@taiji/shared'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { file as fileApi, git as gitApi } from '@/api'
 import { watchFileChangesForInvalidation } from './useFileChangeInvalidation'
@@ -227,7 +228,7 @@ export function useFileTree() {
         return
       }
       if (!Array.isArray(payload.changes)) {
-        console.warn(`[fileTree] file:changed 帧畸形（changes 非数组且无 all），已丢弃: sid=${sid}`)
+        console.warn(`[fileTree] file:changed 帧畸形（changes 非数组且无 all），已丢弃: sid=${sanitizeLogValue(sid)}`)
         return
       }
       // 树消费方忽略 .git/ 前缀路径（git 内部文件不是树节点；git 面的脏提示由 useGitStatus 消费同一帧）
@@ -297,7 +298,7 @@ export function useFileTree() {
       // RD-5#3：git.status rejected（非仓库 / 越界 / 超时 / 断连）——降级为无 overlay（角标
       // 不显示）本身正确，但此前该分支不进任何语句、零留痕，「角标缺失」与「git 挂了」
       // 不可分（红线 1）。树仍渲染，用户可开 git 抽屉手动刷新恢复。
-      console.warn(`[fileTree] git.status overlay 拉取失败，角标降级为不显示: sid=${sessionId}`, overlayResult.reason)
+      console.warn(`[fileTree] git.status overlay 拉取失败，角标降级为不显示: sid=${sanitizeLogValue(sessionId)}`, overlayResult.reason)
     }
 
     // [prune-adversarial wave2 P1-6] 树已落盘 → 回放暂存的失效（补拉一次，防陈旧快照）

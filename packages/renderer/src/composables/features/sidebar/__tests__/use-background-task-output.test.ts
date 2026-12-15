@@ -186,6 +186,21 @@ describe('useBackgroundTasks outputWatch 失败排空（prune wave2 P1-2）', ()
     expect(apiMock.outputUnwatch).toHaveBeenCalledWith('s1', 't1')
     debug.mockRestore()
   })
+
+  it('P5-5 outputWatch 失败 debug 参数压平换行：sid / taskId 含控制字符不伪造独立日志行', async () => {
+    const a = mountHost('s1')
+    await settle()
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    apiMock.outputWatch.mockRejectedValueOnce(new Error('ws not open'))
+    a.tasks.acquireOutputWatch('s1\n[forged-sid]', 't1\n[forged-task]')
+    await settle()
+    await settle()
+    const call = debug.mock.calls.find((c) => String(c[0]).includes('outputWatch failed'))
+    expect(call).toBeDefined()
+    expect(call![1]).toBe('s1 [forged-sid]')
+    expect(call![2]).toBe('t1 [forged-task]')
+    debug.mockRestore()
+  })
 })
 
 describe('useBackgroundTasks 帧边沿分发（outputChanged / updated）', () => {

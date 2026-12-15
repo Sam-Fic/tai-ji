@@ -440,27 +440,18 @@ async function reloadPlanDoc(path: string): Promise<void> {
   })
 }
 
-// [wave2 P3-4] 补偿边沿（cwd 外文档无事件）：面板打开首拉 / 聚焦 / 切 session 经可见面静默重读
+// [wave2 P3-4 / wave3 P5-1] 补偿边沿（cwd 外文档无事件）：面板打开首拉 / 聚焦 / 切 session
+// 经可见面统一入口静默重读（切 session 的 props 传播时序由 refreshVisibleFaces 微任务复评承载，
+// 不再自建 props.sessionId 旁路 watcher——单一事实源，避免同一边沿双拉）。
 const unregisterPlanDocFace = registerVisibleFace({
   getSid: () => props.sessionId,
-  refresh: () => {
+  refresh: (sid) => {
+    if (sid !== props.sessionId) return
     const doc = selectedDoc.value
     if (doc) void reloadPlanDoc(doc.absPath)
   },
 })
 onScopeDispose(unregisterPlanDocFace)
-
-// 切 session 边沿：统一入口 watcher 早于 props 更新会按旧 sid 跳过本面，面板自查 props 静默重读
-watch(
-  () => props.sessionId,
-  (sid, prevSid) => {
-    // 刷新键同时变化时已由 loadSelected 发起加载，不再并发重读
-    if (!sid || sid === prevSid) return
-    const doc = selectedDoc.value
-    if (!doc || loadingPath === doc.absPath) return
-    void reloadPlanDoc(doc.absPath)
-  },
-)
 
 const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
 onDocMessage('file:changed', (msg, sid) => {

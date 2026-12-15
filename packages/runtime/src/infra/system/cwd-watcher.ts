@@ -30,11 +30,13 @@
  * worktree 布局（prune-attacks card05 P2-5）：cwd/.git 是 gitfile（`gitdir: <path>`）时
  * 额外观测其 gitdir（cwd 之外，非递归）——纯索引操作（git add / git reset）只写该目录的
  * index，事件映射为 `.git/<rel>` 进帧（git 面脏提示；树消费方按约定忽略 `.git/` 前缀）；
- * 主 watcher 与 gitdir watcher 同属一个挂载条目，error / forget / dispose 一并收尾。
+ * 主 watcher 与 gitdir watcher 同属一个挂载条目，forget / dispose 与主 watcher error 一并
+ * 收尾；**gitdir 附属 watcher 自身失败（构造同步抛 / error 事件）不连坐主 watcher**——只
+ * warn 并放弃 gitdir watcher（失去索引事件，工作树刷新保持可用；prune-attacks wave3 P5-2）。
  *
- * error 处置（设计非功能项「watcher error 显式上报与收窄拆除」）：构造抛 / error 事件 →
- * 只拆该 cwd 的 watcher + warn（含 errno），挂载集合保留——恢复归下一次 observe 边沿，
- * 无自动补挂定时器（ADR-0190 禁一切周期 / 判死机制）。cwd 被删走同一路径。
+ * error 处置（设计非功能项「watcher error 显式上报与收窄拆除」）：主 watcher 构造抛 /
+ * error 事件 → 只拆该 cwd 的 watcher + warn（含 errno），挂载集合保留——恢复归下一次
+ * observe 边沿，无自动补挂定时器（ADR-0190 禁一切周期 / 判死机制）。cwd 被删走同一路径。
  *
  * 🔒 三层架构：infra 实现（fs.watch IO + 合帧）；帧只带 type / path（shared 契约
  * FileChangedPayload 的 changes 段），不带内容（ADR-0097）。本模块不 value import services
@@ -45,7 +47,7 @@ import type { FSWatcher, WatchEventType } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { FILE_CHANGED_PATH_LIMIT } from '@taiji/shared'
 import type { FileChangedChange, FileChangedType } from '@taiji/shared'
-import { sanitizeLogValue } from '../../utils/log-sanitize.js'
+import { sanitizeLogValue } from '@taiji/shared'
 
 /**
  * 观测排除集（路径首段命中即丢弃）：与 services/file-service 的 BUILTIN_IGNORE_DIRS 同源，
@@ -264,10 +266,12 @@ export class CwdWatcher {
       const gitWatcher = this.watchImpl(entry.gitDir, { persistent: false }, (eventType, filename) => {
         this.onWatchEvent(entry, eventType, filename, '.git/')
       })
-      gitWatcher.on('error', (err: NodeJS.ErrnoException) => this.handleWatchError(entry, err))
+      gitWatcher.on('error', (err: NodeJS.ErrnoException) => {
+        if (entry.gitDirWatcher === gitWatcher) this.handleGitDirWatchError(entry, err)
+      })
       entry.gitDirWatcher = gitWatcher
     } catch (e) {
-      this.handleWatchError(entry, e)
+      this.handleGitDirWatchError(entry, e)
     }
   }
 
@@ -312,6 +316,29 @@ export class CwdWatcher {
     const changes: FileChangedChange[] = []
     for (const [path, type] of pending) changes.push({ type, path })
     this.callbacks.onCwdChanged({ cwd: entry.cwd, changes }, new Set(entry.sessionIds))
+  }
+
+  /**
+   * gitdir 附属 watcher 失败处置（prune-attacks wave3 P5-2）：与主 cwd watcher 隔离——只关闭
+   * 并放弃 gitdir watcher（等主 watcher 下次 mount 边沿再试），主递归 watcher 保持可用
+   * （该 cwd 工作树实时刷新不受连坐；修复前 ENOENT 会把整个 cwd 的 watcher 拆掉）。
+   * 无定时重试（ADR-0190）：主 watcher 存活期间 observe 不重 mount，不会重复 warn。
+   */
+  private handleGitDirWatchError(entry: CwdEntry, err: unknown): void {
+    const gitDirWatcher = entry.gitDirWatcher
+    entry.gitDirWatcher = null
+    if (gitDirWatcher) {
+      try {
+        gitDirWatcher.close()
+      // eslint-disable-next-line taste/no-silent-catch -- close 竞态失败（watcher 已死/目录已删）无害且不可恢复，同 closeWatcher
+      } catch {
+        // Ignore watcher close errors
+      }
+    }
+    console.warn(
+      `[cwd-watcher] gitdir fs.watch error${extractErrno(err)} — gitdir watcher for ${sanitizeLogValue(entry.gitDir ?? '')} closed ` +
+        '（主 cwd watcher 保持可用；gitdir 索引事件缺失，恢复归下一次 mount 边沿，ADR-0190）',
+    )
   }
 
   /**
