@@ -2,7 +2,7 @@
 
 状态：**环体已定位并补丁修复（2026-12-15，分支 fix-renderer-blank）**。此前登记（2026-11-08 归因）将环主体定位在「virtua 库内部 RO 回调同步写 spacer/transform」——**该归因不准确**：真实环体 = Vue 微任务 flush 落在 RO 广播循环内的微任务检查点（HTML 规范：RO 回调返回后执行微任务检查点）→ 流式期 range 边缘新挂载 item 的 post watch 在广播循环内同步 `observe()` → 新观察的初始投递进入同一轮广播的下一轮迭代 → 计入本轮投递 → 超限即 undelivered 告警。virtua 0.54.2 的推迟守卫（pending 非空时推迟 observe 一帧）对本形态失效：其 pending 在回调函数体内同步清空（`r = t, e(t), r = null`），回调返回后守卫窗口已关闭，微任务里的 observe 恒走同步分支。
 
-修复（patches/virtua@0.54.2.patch，pnpm patch 机制）：pending 清空从回调内同步改为下一帧 rAF——广播循环及其同帧微任务窗口内新 observe 恒走推迟分支（requestAnimationFrame 内 observe），不产生本轮后续迭代的新观察；rAF 清空时机与推迟 observe 的目标帧一致，无时序冲突。副作用：广播窗口内新挂载 item 的初次测量延迟一帧（初始投递时机本就在下一次广播，仅估算高度多展示一帧，估算收敛路径已有）。
+修复（patches/virtua.patch，pnpm patch 机制，裸键登记——升级打不上即 install 红）：pending 清空从回调内同步改为下一帧 rAF——广播循环及其同帧微任务窗口内新 observe 恒走推迟分支（requestAnimationFrame 内 observe），不产生本轮后续迭代的新观察；rAF 清空时机与推迟 observe 的目标帧一致，无时序冲突。副作用：广播窗口内新挂载 item 的初次测量延迟一帧（初始投递时机本就在下一次广播，仅估算高度多展示一帧，估算收敛路径已有）。受影响消费者面 = 全部 virtua/vue Virtualizer 消费者（MessageStream / MobileMessageStream / TraceView / FileView，跨 renderer 与 mobile-renderer 两壳）；退役条件 = 上游 virtua 修复 RO 广播窗 observe 时序后删除补丁。
 
 历史归因记录（2026-11-08，保留作探针数据源）：dev 实例探针真机数据回收，流式期 top 注册点 = useMessageStreamFollowTriggers 的 wrap RO（14 回调/60s 窗）与 virtua 库内部 RO（10 回调/窗），告警计数（x10~x12/窗）与两者活动量成正比。当时两项修复（virtua 0.50.0→0.54.2 吸收上游 suppress、wrap RO 回调零强制布局读）告警量级不变——与本次归因修正一致：环主体不在业务侧回调内几何读写，而在 virtua resizer 的 observe 时序。真机验收（四场景流式窗告警计数）随本分支收尾验证，补丁后预期告警归零或量级衰减一个数量级以上。
 

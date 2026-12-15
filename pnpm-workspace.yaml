@@ -19,5 +19,5 @@ overrides:
 
 patchedDependencies:
   '@vitest/utils': patches/@vitest__utils.patch
-  virtua@0.54.2: patches/virtua@0.54.2.patch
+  virtua: patches/virtua.patch
   vitest: patches/vitest.patch

@@ -14,9 +14,9 @@ patchedDependencies:
   '@vitest/utils':
     hash: 3fb82dab743b430dfc69b417beb133d20f47eaf7d3159fb70b68fd60ed657079
     path: patches/@vitest__utils.patch
-  virtua@0.54.2:
+  virtua:
     hash: 66751e70acf083aaa3637d87b7c00486e1930ea27b3dfc1cddc0b1aafff302fb
-    path: patches/virtua@0.54.2.patch
+    path: patches/virtua.patch
   vitest:
     hash: 16be816248ed71e79219e3c54e541926a1b66ba17de669fcbf4d2a9816367dcf
     path: patches/vitest.patch
