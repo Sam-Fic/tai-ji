@@ -1,13 +1,13 @@
 # @zhushanwen/pi-subagent-workflow
 
-Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文件 workflow 脚本 + 批量并发派发），单包统一执行链 + 分层配额（ADR-030）。
+Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文件 workflow 脚本 + 组并行聚合），单包统一执行链 + 分层配额（ADR-030）。
 
-## 工具范围（7 tools）
+## 工具范围（6 tools）
 
 | 工具 | action 集合 | 关键参数 |
 |------|------------|---------|
-| `subagent_start` | —（单动作） | `task` + `slug`（≤35 字符）必填；可选 `agent`（.md 绝对路径，缺省 general-purpose）、`model`、`thinkingLevel`、`skillPath`、`appendSystemPrompt`、`schema`、`maxTurns`、`graceTurns`、`fork`、`worktree`、`cwd`、`engine` |
-| `subagent_manage` | `list` / `cancel` / `close`（3 个） | `cancel` / `close`：`subagentId` 必填 |
+| `subagent_start` | —（单动作） | `task` + `slug`（≤35 字符）必填；可选 `agent`（.md 绝对路径，缺省 general-purpose）、`model`、`thinkingLevel`、`skillPath`、`appendSystemPrompt`、`schema`、`maxTurns`、`graceTurns`、`fork`、`worktree`、`cwd`、`engine`、`group`（组标签，≤35 字符，并行聚合见下节） |
+| `subagent_manage` | `list` / `cancel` / `close`（3 个） | `cancel` / `close`：`subagentId` 必填；`list`：可选 `listParam`（`groupId` 组过滤 / `includeFinished` / `includeWorkflow` / `limit`） |
 | `subagent_message` | `message` / `fork-from`（2 个） | `message`：`subagentId` + `text` 必填；`fork-from`：`sourceSubagentId` 必填 |
 | `workflow_run` | —（单动作） | `name`（`.js` 绝对路径）+ 可选 `args` / `slug` / `model` / `thinkingLevel`，见「Workflow 生命周期」节 |
 | `workflow_control` | `status` / `abort` / `resume`（3 个） | `status`：可选 `runId`（带 = 单 run 成员表视图）；`abort` / `resume`：`runId` 必填，见「Workflow 生命周期」节 |
@@ -24,7 +24,7 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文�
 
 - 成员各自 `subagent_start` 派发、天然并行；`task` 仍须自包含（成员看不到主对话）
 - 组成员完成后零成员级通知——只有组交付一条；组通知也可经 `collect_results {"ids":["group:<组名>"]}` 批量收取
-- 任一成员失败或被取消组仍交付（该成员以 error 节呈现）；成员清单可用 `subagent_manage {"action":"list","listParam":{"group":"<组名>"}}` 查看
+- 任一成员失败或被取消组仍交付（该成员以 error 节呈现）；成员清单可用 `subagent_manage {"action":"list","listParam":{"groupId":"<组名>"}}` 查看
 - 不传 `group` = 无组派发（完成通知逐条送达）
 
 ## 工具激活

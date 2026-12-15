@@ -10,7 +10,7 @@
 //
 // 检查语义（与 B0 执行口径一致）：
 //   1. 冻结 ≠ 必须继续写：允许「停写 + 读侧宽容」（manifest status / closedReason /
-//      batchFinalized 都是这个形态），冻结只约束「名字不得变」——因此锚点允许是
+//      swept 都是这个形态），冻结只约束「名字不得变」——因此锚点允许是
 //      字段声明、兼容映射表、文档化容忍注释或守卫函数，登记表逐条写明期望形态。
 //   2. 本检查是全量锚点存在性判定（不依赖 staged 上下文，CI 面等价拦截）；本地
 //      pre-commit 按锚点路径触发。
@@ -282,18 +282,20 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-16",
-    name: "存量字段读容忍（closedReason / batchFinalized / round / worktree / patchFile / resumable / chatMode / displayItems / eventLog）",
+    name: "存量字段读容忍（closedReason / round / worktree / patchFile / resumable / chatMode / displayItems / eventLog）",
     // DRIFT（登记时点实测，语义未失守）：① v1 全量快照 entry 形态已随「项目未上线、
     // 无 v1 数据」整体删除（record-entry.ts 头注），本条现行语义 = 存量字段读容忍
     // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从 record 契约删除字段本体，
     // 容忍语义文档化（「读侧自然忽略 / 宽容形状」注释）——锚点 = 该文档注释仍在；
     // 注释消失 = 容忍依据失登记，红。③ displayItems / eventLog 现役载体 = 读模型
     // （assembly/types.ts）+ 写面死字节守卫（check-record-write-surface R6）。
+    // ④ batchFinalized 声明位随 redesign §5.2 删除（conformance D15，2026-12-15）——
+    // 写点随 sync 批机制退役后零读零写，磁盘存量键容忍由「多余 JSON 字段无害」
+    // 结构容忍承接，锚点撤销（B0-19 同批登记）。
     why: "旧 session 文件必须可解析；删读容忍 = 老 session 解析失败",
     migration: "字段可停写（不写即可），解析容忍不可删",
     anchors: [
       { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*closedReason\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*batchFinalized\?:/m },
       // DRIFT（B5 批登记）：round 读容忍锚由 record-model.ts 内存字段声明迁至 binding
       // 载荷磁盘键声明——B5 A5 把内存字段改名 roundIndex（reopenGeneration 同批），
       // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
@@ -338,17 +340,17 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-19",
-    name: "读侧字段名 swept / batchFinalized",
-    why: "存量 entry/帧可能带这两个键；删读点 = 旧数据丢标注",
+    name: "读侧字段名 swept",
+    why: "存量帧可能带该键；删读点 = 旧数据丢标注",
     migration: "字段名冻结；解析容忍保留（派生视图字段可按主方案删除，读容忍不可删）",
-    // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept、
-    // SubagentRecordView.batchFinalized 及 record-store-rebuild 两处透传）已按主方案
+    // [B4 退役登记] 派生视图字段（SubagentListItem/LastRoundView.swept）已按主方案
     // 口径删除（清点写点不存在，标注不再上浮——B4 同 commit 登记理由）；读容忍位
-    // 保持：swept = record-events 帧字段，batchFinalized = record-model 模型字段。
-    // 锚点随之收敛到两处读容忍位（原 assembly/types.ts 两锚随派生视图删除撤销）。
+    // 保持：swept = record-events 帧字段。
+    // [D15 退役登记 2026-12-15] batchFinalized 声明位（record-model.ts）随 redesign
+    // §5.2 删除——写点随 sync 批机制退役后零读零写，磁盘存量键容忍由「多余 JSON
+    // 字段无害」结构容忍承接（B0-16 ④ 同批登记），本条锚点随之收敛到 swept 一处。
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/record-events.ts", pattern: /^\s*swept\?:/m },
-      { file: "packages/subagent-core/src/execution/domain/record-model.ts", pattern: /^\s*batchFinalized\?:/m },
     ],
   },
   {

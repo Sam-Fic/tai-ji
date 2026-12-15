@@ -676,7 +676,7 @@ export class SubagentService {
     this.notifyHost.runReconcile(reason);
   }
 
-  /** [M2] 组对账（session_start 唯一非边沿入口；细节与兒错见 group-assembly）。 */
+  /** [M2] 组对账（session_start 唯一非边沿入口；细节与错误处置见 group-assembly）。 */
   private runGroupSessionReconcile(): void {
     runGroupSessionReconcileIn(this.groupTracker, {
       recordsDir: () => this.recordsDir(),

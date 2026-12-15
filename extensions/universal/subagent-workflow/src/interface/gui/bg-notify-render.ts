@@ -119,8 +119,10 @@ export function renderBgNotifyMessage(
  * 它是全局重置会清除背景色（背景框内省略号后失去背景的根因）。
  * 本组件在施加背景前，把行内全局 reset 替换为只重置前景/粗体/斜体/下划线
  * 的精确 reset（不含背景 `\x1b[49m`），确保背景不断裂。
+ *
+ * 导出面：组交付通知渲染器（group-notify-render.ts）同族复用同一背景框。
  */
-class BorderedBgBox implements Component {
+export class BorderedBgBox implements Component {
   private lines: string[];
   private t: ThemeLike;
   private cache: { width: number; lines: string[] } | undefined;

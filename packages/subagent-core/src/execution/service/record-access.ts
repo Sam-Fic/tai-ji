@@ -282,7 +282,9 @@ export class RecordAccess {
    *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。
    *  [M1] groupId（可选）：组身份入 identity 参数面——随创建进 SubagentSession.groupId
    *  并透传进 record-created 帧（buildCreatedEventPayload 单点）；缺省 undefined =
-   *  不成组（旧语义零迁移）。本批仅落位不消费（无组通知 / 无静默 / 无工具参数）。 */
+   *  不成组（旧语义零迁移）。行为面（M2 已落）：组交付族全链路消费（tracker 组判定 /
+   *  成员级通知静默漏斗 / list group 过滤；消费点登记表 =
+   *  scripts/check-subagent-group-contract.mjs）。 */
   async createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
@@ -338,7 +340,8 @@ export class RecordAccess {
       parentRecordId,
       depth,
       // [M1] 组身份入 identity 参数面（缺省 undefined = 不成组，旧语义零迁移）。
-      // G3（originFields × groupId 互斥 fail-fast）属 M2 行为，本批不接。
+      // G3（originFields × groupId 互斥 fail-fast）已在本方法头部执行（双收 throw、
+      // 零 record 副作用）——本行只做身份落位。
       ...(groupId !== undefined ? { groupId } : {}),
       // [modeless] chatMode 不落 record（「模式」不是 record 状态——万物可续，
       // conversation 派发参数已随波 5 删除）。

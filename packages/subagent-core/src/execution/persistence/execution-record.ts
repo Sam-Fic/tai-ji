@@ -139,7 +139,7 @@ export function createSubagentSession(
     mode: ExecutionMode;
     /** 派发 prompt 全文（B5 泛词消歧：原 `task`；与冻结持久化键 `task` 写点映射区隔）。 */
     taskPrompt: string;
-    /** 短标签（≤20 字符），必填。持久化兜底空串。 */
+    /** 短标签（≤SLUG_MAX_LENGTH=35 字符，与 subagent_start schema maxLength 同源）；必填。持久化兜底空串。 */
     slug: string;
     startedAt: number;
     /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层同值。 */

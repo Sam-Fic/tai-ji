@@ -9,7 +9,8 @@
 //
 // 不变量锚（设计 §5.1）：
 //   G5 交付幂等键由事实派生不由序号派生——group-done:<groupId>:<指纹>，指纹 =
-//      全体成员 id:epoch:round 排序后 canonical JSON 的 sha256；
+//      全体成员事实键（id:epoch:round；宿主中断/重开族停因加第 4 维 stopReason，
+//      攻击轮 A3）排序后 canonical JSON 的 sha256；
 //   G2 一个 subagent 至多属一组——groupId 单值字段（声明域机检 =
 //      scripts/check-subagent-group-contract.mjs R2）。
 

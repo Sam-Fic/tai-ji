@@ -180,8 +180,8 @@ export const RUN_EVENTS_SUFFIX = ".record.jsonl";
 export const SLUG_MAX_LENGTH = 35;
 
 /**
- * 组内成员数上限（[subagent-domain-redesign §6.1 M1] 预置常量——M2 的 subagent_start
- * `group` 参数消费它，本批只定义 + 导出 + 单测锁值，零消费点）。
+ * 组内成员数上限（[subagent-domain-redesign §6.1] 预置常量——消费方 = subagent_start
+ * `group` 参数的上限校验与第 21 个成员的 throw 文案）。
  *
  * 为什么是 20：组交付的合并文件按成员一节一行索引（通知索引行数需要上界——行数
  * 随成员数线性增长，无上界则超组把通知索引与交付文件膨胀到不可读），成员数上界 =
@@ -189,7 +189,7 @@ export const SLUG_MAX_LENGTH = 35;
  * 同一「单次编排可管理成员数」的量级锚，不引入第二个数字。
  *
  * 与 SLUG_MAX_LENGTH 同文件同族（groupId 进文件名 → 值域同 SLUG 的字符集约束，
- * 长度常量 M2 随 group 参数校验同批落位）；放在 core 的 run-vocabulary（不进
+ * 长度常量随 group 参数校验落位）；放在 core 的 run-vocabulary（不进
  * @taiji/shared）：消费方只有 core 侧校验与回执文案，不跨包。
  */
 export const GROUP_MAX_MEMBERS = 20;

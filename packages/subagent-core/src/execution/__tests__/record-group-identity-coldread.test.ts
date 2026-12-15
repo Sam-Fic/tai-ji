@@ -170,7 +170,7 @@ describe("G1 冷读路径①：重启后索引命中（identityBaseFromIndexEntr
     expect(store2.findLightById("sa-idx-a")?.groupId).toBe("g-cold");
 
     // list {group} 端到端：组过滤命中（修复前恒空）。
-    const r = listHandler(serviceOfStore(store2), { group: "g-cold" });
+    const r = listHandler(serviceOfStore(store2), { groupId: "g-cold" });
     expect(r.response.items.map((i) => i.subagentId)).toContain("sa-idx-a");
     expect(r.response.items.map((i) => i.groupId)).toContain("g-cold");
   });

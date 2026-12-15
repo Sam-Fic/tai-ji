@@ -44,6 +44,11 @@ export interface GroupResultFileMember { // oe-exempt:20261214:framework:交付�
   round: number;
   startedAt?: number;
   endedAt?: number;
+  /**
+   * 回合落定时点（record.lastRound.settledAt 透传——两态模型的收终事实，D17）。
+   * undefined = 无已落定回合（零回合成员被中断）/ 旧数据。
+   */
+  settledAt?: number;
   sessionFile?: string;
   /** 失败成员的错误全文（多行压成字面 \n 转义保持 meta 块单行——全文不丢）。 */
   error?: string;
@@ -98,14 +103,19 @@ export function buildGroupResultFile(input: GroupResultFileInput): GroupResultFi
 
   const sections = input.members.map((member) => {
     const chars = member.body.length;
+    // durationMs 两态语义（conformance D17）：有收终事实（legacy 终态 endedAt 或
+    // 回合落定 settledAt）且 ≥ startedAt 才出数字——不产估算；否则输出 open（两态
+    // 模型无终态冻结、duration 语义保持 running 起算——settleRound「endedAt 不写」
+    // 同款口径；此前恒 ? 的死字段由此变回真事实字段）。
+    const endAt = member.endedAt ?? member.settledAt;
+    const durationMs =
+      member.startedAt !== undefined && endAt !== undefined && endAt >= member.startedAt
+        ? String(endAt - member.startedAt)
+        : "open";
     const title = `## [${member.index}] ${member.slug} — ${member.agent} — ${memberStatusWord(member)} — ${chars} chars — lines 0-0`;
     const meta: string[] = [
       `- subagentId: ${member.subagentId}   epoch/round: ${member.epoch}/${member.round}`,
-      `- model: ${member.model ?? "(none)"}   durationMs: ${
-        member.startedAt !== undefined && member.endedAt !== undefined && member.endedAt >= member.startedAt
-          ? member.endedAt - member.startedAt
-          : "?"
-      }   status: ${member.status}${member.sessionFile ? `   sessionFile: ${member.sessionFile}` : ""}`,
+      `- model: ${member.model ?? "(none)"}   durationMs: ${durationMs}   status: ${member.status}${member.sessionFile ? `   sessionFile: ${member.sessionFile}` : ""}`,
     ];
     if (member.error !== undefined) meta.push(`- error: ${escapeMetaLine(member.error)}`);
     const bodyLines = member.body === "" ? [] : member.body.split("\n");

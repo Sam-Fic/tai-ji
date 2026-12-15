@@ -120,9 +120,14 @@ export const SubagentManageParams = Type.Object({
         "Include workflow-dispatched records. Default false; pair with includeFinished:true for finished ones.",
     })),
     // [subagent-domain-redesign §6.1 M2] 组过滤：只列出该组成员（组只含 tool 来源，
-    // G3——includeWorkflow 缺省 false 不影响本过滤）。
-    group: Type.Optional(Type.String({
-      description: "Filter by group label (the 'group' param of subagent_start). Returns only members of that group.",
+    // G3——includeWorkflow 缺省 false 不影响本过滤）。入参与 start `group` 参数同名值域
+    // （maxLength/pattern 同款双闸；过滤是全等比对，非法值只会查空——收窄值域让
+    // 拼写错误在 schema 层即报错而非静默空结果）。入参/出参同名（groupId）。
+    groupId: Type.Optional(Type.String({
+      description:
+        "Filter by group label (the 'group' param of subagent_start; <=35 chars, [A-Za-z0-9._-]). Returns only members of that group.",
+      maxLength: SLUG_MAX_LENGTH,
+      pattern: "^[A-Za-z0-9._-]+$",
     })),
     limit: Type.Optional(Type.Number({
       description: "Max items to return. Default 20, clamped to [1, 100].",

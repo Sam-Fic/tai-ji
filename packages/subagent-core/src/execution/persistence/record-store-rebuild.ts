@@ -623,6 +623,8 @@ export function lastRoundFromFold(
     ...(receipt.usage !== undefined ? { usage: receipt.usage } : {}),
     ...(receipt.retryAttempts !== undefined ? { retryAttempts: receipt.retryAttempts } : {}),
     ...(receipt.observations !== undefined ? { observations: receipt.observations } : {}),
+    // 回合落定时点（帧 ts = settle 写点事实——与内存写点 lastRound.settledAt 同值单源）。
+    settledAt: receipt.ts,
     ...(receipt.stderrTeePath !== undefined ? { stderrTeePath: receipt.stderrTeePath } : {}), // [§3.3.6] 诊断引用透传（仅引用不假设永存）。
     // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
   };
@@ -1237,6 +1239,8 @@ function roundFactsFromIdle(
     ...(idle.usage !== undefined ? { usage: idle.usage } : {}),
     ...(idle.retryAttempts !== undefined ? { retryAttempts: idle.retryAttempts } : {}),
     ...(idle.observations !== undefined ? { observations: idle.observations } : {}),
+    // 回合落定时点（帧 ts = settle 写点事实，与内存写点同值单源——组交付 durationMs 消费）。
+    settledAt: idle.ts,
   };
 }
 

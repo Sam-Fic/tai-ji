@@ -12,6 +12,9 @@ import { rebuildGroupMembers, GroupTracker, type TrackedGroupMember } from "./gr
 import { deliverGroupResult, type GroupDeliveryDeps } from "./group-delivery.ts";
 import type { PiLike } from "./notify-host.ts";
 import { bestEffortPiCall } from "../assembly/best-effort.ts";
+import { getLogger } from "../../core/logger.ts";
+
+const logger = getLogger("subagents");
 
 /** 组交付面的宿主装配入参（全部惰性闭包——session 级状态运行时可变）。 */
 export interface GroupAssemblyDeps { // oe-exempt:20261214:framework:service 装配入参契约（壳薄面单点装配——域契约单实现合法）
@@ -67,7 +70,13 @@ export function runGroupSessionReconcile(
   let recordsDir: string;
   try {
     recordsDir = deps.recordsDir();
-  } catch {
+  } catch (err) {
+    // 失败显式上报（事实驱动⑔）：跳过对账但不静默——留痕 + 指出自然重试时点
+    // （下一 session_start 对账 / 任一成员边沿），不降级为吞错。
+    logger.error(
+      "[subagents] group reconcile skipped: recordsDir() threw; uncovered facts retried at next session_start or member edge",
+      { detail: { err: err instanceof Error ? err.message : String(err) } },
+    );
     return;
   }
   const rebuilt = rebuildGroupMembers(recordsDir, deps.baselineRecordId());

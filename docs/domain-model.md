@@ -1,6 +1,6 @@
 # taiji 领域模型登记
 
-> **本文件定位**：领域聚合、不变量与状态机的登记处（统一语言词条在 [CONTEXT.md](CONTEXT.md)）。当前登记域：**画布（problem-solve canvas，聚合与不变量，2026-10）**；**状态机基建与六域状态机（run / 画布节点 / plan / goal / permanent-session + 归档单元 + session occupancy turn，2026-10，见下「状态机基建」节）**；**会话健康分层（停滞判定三层信号源与判定权归属，2026-11，见下「会话健康分层」节）**；**session 存储归档域（归档单元聚合 + 不变量 + 转移表，2026-10，见下「session 存储归档域」节）**；**subagent 会话回合债权域（record 会话 / 回合 / 债权聚合不变量，2026-10，见下「subagent 会话回合债权域」节）**；**消息投递域（收件箱聚合与四条不变量，2026-12，见下「消息投递域」节）**；**模型路由域（模型路由 / 端点 / 路由规则概念与不变量 AX1-AX5，2026-11，见下「模型路由域」节）**。
+> **本文件定位**：领域聚合、不变量与状态机的登记处（统一语言词条在 [CONTEXT.md](CONTEXT.md)）。当前登记域：**画布（problem-solve canvas，聚合与不变量，2026-10）**；**状态机基建与六域状态机（run / 画布节点 / plan / goal / permanent-session + 归档单元 + session occupancy turn，2026-10，见下「状态机基建」节）**；**会话健康分层（停滞判定三层信号源与判定权归属，2026-11，见下「会话健康分层」节）**；**session 存储归档域（归档单元聚合 + 不变量 + 转移表，2026-10，见下「session 存储归档域」节）**；**subagent 会话回合债权域（record 会话 / 回合 / 债权聚合不变量，2026-10，见下「subagent 会话回合债权域」节）**；**subagent 组交付域（组派生投影与不变量 G1–G6，2026-12，见下「subagent 组交付域」节）**；**消息投递域（收件箱聚合与四条不变量，2026-12，见下「消息投递域」节）**；**模型路由域（模型路由 / 端点 / 路由规则概念与不变量 AX1-AX5，2026-11，见下「模型路由域」节）**。
 >
 ## 状态机基建（@zhushanwen/state-machine）
 
@@ -161,6 +161,20 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 3. **回合落定只存事实**（引擎停因原值 + FailureCause + 结果正文），推断词只派生不存储——「completed」这类「没报错=成功」的推断只允许作为展示层派生词（引擎停因 = stop 且无失败分类 → 派生「正常收尾」）；被接管回合（promptDisposition=handled）无停因、构造性不满足派生判据，不产生假成功
 4. **派生视图只读事实源**（manifest / 通知文案 / list 字段 / 展示词 / renderer 失败红点判据全部消费回合落定事实字段，禁止自建成败推断）
 5. **债权结清状态如实**（SettlementReason 封闭五值 completed/failed/cancelled/lost/no_result，fail-visible——词表外解析缺省 unknown，「遇未知按成功」的 fail-open 方向废除）；run 终局如实吸收成员交付（partially_succeeded 入 RunOutcome 值域，一半失败不再显示 done）
+
+## subagent 组交付域（subagent-domain-redesign，2026-12）
+> 机制纪律：组**不是聚合根**——是派发者维度上的派生投影：成员集合 ← 事件流 `record-created.groupId`（无组注册表文件、无组级状态）；落定态 ← 成员两态（running/idle）；交付历史 ← 主 session entries 的 `subagent-group-notify` 账本（port 确认式送达，幂等键判重）。实现 = `packages/subagent-core/src/execution/domain/group-types.ts`（纯判据叶子）+ `notify/group-tracker.ts`（边沿事实累积表）+ `notify/group-delivery.ts`（交付执行）；声明域机检 = `scripts/check-subagent-group-contract.mjs`（登记表即 SSOT）。
+
+不变量 G1–G6（全部可核对，违反即缺陷）：
+
+1. **G1 组成员身份不可变**——`groupId` 创建期冻结（唯一写点 = register 的 record-created 帧），reopen / 续聊不改；跨重启三条冷读路径（索引命中 / identity-entry 头部 / 冷复活）与 fold 重建路径都读回（重启后 `subagent_manage list` 组过滤仍命中、冷复活成员仍走组静默漏斗）
+2. **G2 一个 subagent 至多属一组**——`groupId` 单值可选字段（数组/映射形态不过声明正则即红，机检 R2）
+3. **G3 组只对 tool 来源开放**——workflow 域派发同时收到 `originFields` 与 `groupId` 即 fail-fast throw（零 record 副作用；唯一构造入口 `createRegisteredRecord`，无绕过入口）
+4. **G4 组键派发者内唯一**——归属判据 = `parentRecordId === baselineRecordId`（崩溃恢复 fold 重建同判据）；跨 rootSessionId 隔离为结构性（recordsDir 按 rootSessionId 分区）
+5. **G5 交付幂等键由事实派生**——`group-done:<groupId>:<指纹>`，指纹 = 全体成员事实键（id:epoch:round；宿主中断/重开族停因加第 4 维 stopReason）排序后 canonical JSON 的 sha256——同成员集合同落定状态恒同键（崩溃重启/边沿双发不重复注入），新事实必新键（追加成员/续聊推进回合必产生下一次交付）
+6. **G6 交付全同步**——边沿 → 判定 → 交付单同步链，无队列无定时器无轮询（ADR-0190）；交付失败只留痕不抛（store 边沿链不中断），未覆盖事实留在表内下一边沿 / session_start 对账自然重判（事实驱动⑧，无内联重试）
+
+due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`；skip 按成员豁免（`interrupted-by-parent` 不贡献事实，其余成员同边照常判定；restart 族与用户 cancel 不跳——重启显式上报、取消组仍交付）。账本读时序：全成员落定的廉价存在性判定挡在账本读前（未全员落定的边沿零 IO）。
 
 ## 消息投递域
 > 机制纪律：投递规则单点在内核 `packages/session-delivery/`（条目状态机 / 判重 / 送达凭据 / `DeliveryStore` 端口，零 pi 依赖零 fs 知识），两个薄适配只做端点能力——runtime 文本投递（`packages/runtime/src/services/session/session-delivery-registry.ts`）与 pi 内通知投递（`extensions/shared/delivery-port/`）。统一语言词条（投递承诺 / 送达判据 / 投递记录 / 落定）见 [CONTEXT.md](CONTEXT.md)「统一投递」节。

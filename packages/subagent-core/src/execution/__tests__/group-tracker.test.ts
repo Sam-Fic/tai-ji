@@ -20,7 +20,7 @@ import { groupDoneKey, groupFingerprint } from "../domain/group-types.ts";
 import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 
 describe("边沿 → due → 交付触发", () => {
-  it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；必然 running 的边沿零账本读", () => {
+  it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；未全员落定的边沿零账本读", () => {
     const { tracker, deliveries, readsOf } = makeTracker();
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running" }), "register");
     expect(deliveries).toHaveLength(0);
@@ -32,11 +32,14 @@ describe("边沿 → due → 交付触发", () => {
     expect(readsOf()).toBe(0);
     tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(deliveries).toHaveLength(0); // sa-b 仍 running
+    // [conformance D18] 未全员落定 → 不可能 due：零账本读（廉价判定挡在读前，
+    // 不再为注定 not-due 的边沿付全量主 session 文件读）。
+    expect(readsOf()).toBe(0);
     tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]).toMatchObject({ groupId: "g1", delivery: 1 });
     expect(deliveries[0].members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b"]);
-    expect(readsOf()).toBe(2); // 两次落定边沿各一次账本读（交付时点）
+    expect(readsOf()).toBe(1); // 账本读只在全员落定（= 交付时点）边沿发生一次
   });
 
   it("交付后同指纹重边沿不重投（本进程受理集 + 账本 covered 双保险）", () => {

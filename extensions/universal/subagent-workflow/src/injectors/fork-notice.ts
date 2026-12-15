@@ -137,7 +137,7 @@ export function setupForkNoticeInjector(pi: ExtensionAPI): void {
       return result.outcome === "injected" ? { message: result.message } : undefined;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      logger.error(`[fork-notice] fork 提示判定失败，本回合不注入: ${reason}`);
+      logger.error(`[fork-notice] fork notice evaluation failed; skipped this turn: ${reason}`);
       return undefined;
     }
   });

@@ -472,7 +472,8 @@ export interface SubagentListItem {
   parentRunId?: string;
   /**
    * [subagent-domain-redesign M1] 所属组 id（与 SubagentRecordView.groupId 同源派生视图；
-   * list 侧透传位——本批零消费，M2 的 list group 过滤消费它）。undefined = 不成组。
+   * list 侧透传位——subagent_manage list 的 `listParam.group` 过滤消费它）。
+   * undefined = 不成组。
    */
   groupId?: string;
 }
@@ -498,6 +499,12 @@ export interface SubagentLastRoundView {
   result?: string;
   /** 本回合结束时的累计回合数。 */
   turns?: number;
+  /**
+   * 回合落定时点（帧 ts = settle 写点事实；与内存 lastRound.settledAt 同值单源）。
+   * core-only 证据链字段（组交付 durationMs 消费）——shared SubagentLastRound 暂不承载
+   * （同 stderrTeePath 的登记偏差先例，parity 测试方向 shared ⊆ core 不受影响）。
+   */
+  settledAt?: number;
   /** 回合落定 usage 快照（最终尝试值）。 */
   usage?: AgentUsageTotal;
   /** 重试尝试计数（auto_retry_start 帧数）。 */
@@ -751,7 +758,7 @@ export interface SubagentRecordView {
    * [subagent-domain-redesign M1] 所属组 id（与 SubagentSession.groupId 同源派生视图：
    * 内存源 recordToSubagent / 事件流折叠重建 identityFromFold / manifest 反查
    * manifestToSubagent 三通道）。additive：undefined（存量 / tool 直派不带组）零迁移；
-   * 本批零消费——字段全链路落位但无行为。
+   * 行为面：组交付族读侧（list group 过滤 / 组通知静默漏斗判据）消费。
    */
   groupId?: string;
   endedAt: number | undefined;

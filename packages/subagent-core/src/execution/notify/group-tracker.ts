@@ -19,6 +19,7 @@ import {
   groupDoneKey,
   groupFingerprint,
   isGroupDue,
+  isMemberSettled,
   type MemberEdgeKind,
 } from "../domain/group-types.ts";
 import { SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
@@ -311,8 +312,13 @@ export class GroupTracker {
   private evaluateAndDeliver(groupId: string): void {
     const table = this.groups.get(groupId);
     if (table === undefined || table.size === 0) return;
-    const ledger = readGroupLedger(this.deps.readLedgerEntries());
     const members = [...table.values()];
+    // [conformance D18 时序] 全成员未落定 → 不可能 due：存在性廉价判定
+    // （isMemberSettled，零 IO）挡在账本读之前——他人仍在跑、根本不可能交付的落定
+    // 边沿不再全量读 + 逐行 parse 主 session 文件；账本读收敛到「全员落定」的边沿与
+    // session_start 对账时点（R4「每次交付读一次」的字面形态）。
+    if (!members.every((m) => isMemberSettled(m.status))) return;
+    const ledger = readGroupLedger(this.deps.readLedgerEntries());
     if (!isGroupDue(members, ledger.covered(groupId))) return;
     const fingerprint = groupFingerprint(members);
     const notifyId = groupDoneKey(groupId, fingerprint);

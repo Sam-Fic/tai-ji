@@ -359,14 +359,20 @@ function roundSettlementReasonOf(outcome: SubagentRoundSettlementOutcome): Settl
 
 /** 回合落定事实快照组装（SubagentSession.lastRound 载体——只收事实字段，缺省不落键）。
  *  turns = 落定时点的累计回合数（调用方传 rec.turnCount 定格——live 计数器在下一回合
- *  会推进，落定值只能随落定快照）。 */
-function roundFactsOf(outcome: SubagentRoundSettlementOutcome, turns: number): SubagentRoundFacts | undefined {
+ *  会推进，落定值只能随落定快照）；settledAt = 落定时点（settleRoundImpl 一次取值，
+ *  与 record-execution-idle 帧 ts 同值单源）。 */
+function roundFactsOf(
+  outcome: SubagentRoundSettlementOutcome,
+  turns: number,
+  settledAt: number,
+): SubagentRoundFacts | undefined {
   const failure = failureOf(outcome);
   const facts: SubagentRoundFacts = {
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
     turns,
+    settledAt,
     ...(outcome.usage !== undefined ? { usage: outcome.usage } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
     ...(outcome.observations !== undefined ? { observations: outcome.observations } : {}),
@@ -392,10 +398,13 @@ function buildRoundIdleEvent(
   stopReason: SubagentStopReason | undefined,
   nextResult: string | undefined,
   outcome: SubagentRoundSettlementOutcome,
+  settledAt: number,
 ): Extract<RecordEventInput, { type: "record-execution-idle" }> {
   return {
     type: "record-execution-idle",
-    ts: Date.now(),
+    // 落定时点（settleRoundImpl 一次取值，与内存 lastRound.settledAt 同值单源——
+    // 同一落定事实不产两份时间）。
+    ts: settledAt,
     // 回合结束时点的累计回合数（[② 读侧换源] ——revive 水合 round 的折叠源，原 binding
     // round 快照的承载接替；③ increment 已在上方法簿记③完成）。
     round: rec.roundIndex ?? 0,
@@ -468,10 +477,12 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
   // 迁移期回落）。status 已翻 idle（U4 翻边）；中断族走 settleSession interrupted 族不经
   // 本原语，值域无冲突。endedAt 内存位不写（终态冻结信号，写了会击穿方法头 A3 断言
   // ——同 record 跨回合结束第二次即抛错；对齐 settleSession「非终态不写 endedAt」先例），
-  // 落定时间戳只进磁盘侧。回合落定事实快照随⑩同点写入（内存读侧权威源，下回合开始
+  // 落定时间戳进 lastRound.settledAt（与磁盘帧 ts 同值单源——不进 endedAt 终态语义）。
+  // 回合落定事实快照随⑩同点写入（内存读侧权威源，下回合开始
   // 不清——「上一回合怎么收尾」跨回合可见）。
   rec.stopReason = roundStopReasonOf(outcome);
-  rec.lastRound = roundFactsOf(outcome, rec.turnCount);
+  const settledAt = Date.now();
+  rec.lastRound = roundFactsOf(outcome, rec.turnCount, settledAt);
   persistRoundSettleDiskFace(rec, id);
   // ⑦ `.alive` 保留——无删除动作（D3a 跨回合延续，见方法头）。
   // ⑧ pending 结清发射点②（已接线 SubagentService 装配点；未注入时跳过——纯内存
@@ -486,7 +497,7 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
   // ⑨ entry 上报（best-effort 过程面）→ [W1 / D2 停写写点] reportSessionTransition
   // 不再落 v1 快照 entry，只做引擎域回填感知（record-bound 帧）。
   ctx.reportSessionTransition(rec);
-  ctx.appendJournalEvent(rec, buildRoundIdleEvent(rec, rec.stopReason, rec.result, outcome));
+  ctx.appendJournalEvent(rec, buildRoundIdleEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
   // ⑫ [B2] 回合结束 manifest 派生视图（session-reader manifest 直读主路径的数据源）：
   // 回合结束 record 留内存 idle（U4 翻边），不经任何终态/回收写点——缺本写则 records/
   // 目录长期缺席该 record，外部直读只能落 entry 慢兜底。写的是派生视图（缓存性质，

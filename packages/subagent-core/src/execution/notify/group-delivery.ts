@@ -56,9 +56,9 @@ export interface GroupDeliveryDeps { // oe-exempt:20261214:framework:交付宿�
       /**
        * [conformance MF-2] 上一回合落定事实快照（SubagentRecordView.lastRound 的判据
        * 子面——failure.raw 是成员失败文本的唯一磁盘可靠源，结构化最小面不拖入整个
-       * FailureCause 词表）。
+       * FailureCause 词表）；settledAt 是两态模型的收终事实（D17 durationMs 源）。
        */
-      lastRound?: { failure?: { raw?: string } | undefined };
+      lastRound?: { failure?: { raw?: string } | undefined; settledAt?: number };
     }
     | undefined;
   /** artifacts 目录（rootSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
@@ -104,7 +104,6 @@ function previewOf(body: string, max: number): string {
 export function buildGroupNotifyContent(input: {
   groupId: string;
   delivery: number;
-  dispatcher: string;
   resultFile: string;
   total: number;
   ok: number;
@@ -116,7 +115,7 @@ export function buildGroupNotifyContent(input: {
     const lines: string[] = [
       `Subagent group "${input.groupId}" delivery #${input.delivery} — ${input.total} member(s): ok ${input.ok} / failed ${input.failed} / cancelled ${input.cancelled}.`,
       `Full result file (untruncated): ${input.resultFile}`,
-      "Per-member (read body with read offset=lineStart limit=lineEnd-lineStart+1):",
+      "Per-member (read body with read offset=lineStart limit=lineEnd-lineStart+1; lineStart 0 = empty body, nothing to read):",
     ];
     for (const m of input.members) {
       const stop = m.stopReason !== undefined ? ` (${m.stopReason})` : "";
@@ -160,8 +159,12 @@ export function deliverGroupResult(
   const resultFile = groupResultFilePath(deps.artifactsDir(), request.groupId, delivery);
 
   // ── 成员全文装配（body 逐字不截断；result/error 单一入口 getFullRecord）。
+  // 节序 = 派发序（startedAt 升序，id 同锚稳定序——uuid 随机序不承载任何语义，
+  // 派发序才是读者对「成员清单」的自然预期，conformance D17）。
   const members: Array<GroupResultFileMember> = [];
-  const sorted = [...request.members].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sorted = [...request.members].sort(
+    (a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
   sorted.forEach((fact, index) => {
     const full = deps.fullRecordOf(fact.id);
     const body = full?.result ?? "";
@@ -184,6 +187,7 @@ export function deliverGroupResult(
       round: fact.round,
       ...(full?.startedAt !== undefined ? { startedAt: full.startedAt } : {}),
       ...(full?.endedAt !== undefined ? { endedAt: full.endedAt } : {}),
+      ...(full?.lastRound?.settledAt !== undefined ? { settledAt: full.lastRound.settledAt } : {}),
       ...(full?.sessionFile !== undefined ? { sessionFile: full.sessionFile } : {}),
       ...(error !== undefined ? { error } : {}),
       body,
@@ -206,7 +210,6 @@ export function deliverGroupResult(
   const content = buildGroupNotifyContent({
     groupId: request.groupId,
     delivery,
-    dispatcher: deps.dispatcherLabel(),
     resultFile,
     total: members.length,
     ok,

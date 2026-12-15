@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // scripts/check-subagent-group-contract.mjs
 //
-// subagent 组身份（groupId）登记表机器检查——[subagent-domain-redesign M1]。
+// subagent 组身份（groupId）登记表机器检查——[subagent-domain-redesign]。
 //
 // 设计基线：.tmp/subagent-domain-redesign-plan.md §5.1（实体表 + 不变量 G1/G2 +
-// 持久化载体表）/ §5.3 M1 行 / §7 门禁行（本脚本即该行 M1 范围的落位形态）。
+// 持久化载体表）/ §7 门禁行（本脚本即该行的落位形态；M1 首批落登记表，M2 起随行为
+// 落地扩登记）。
 //
-// M1 契约 = 「字段存在但全仓零消费」：groupId 只允许出现在登记表列出的四处声明域
-// （identity / 事件 / manifest / 读模型）及其单源管线透传位。任何登记表外的出现
-// （新的声明、新的消费点、散落的字面量）即红——把「M1 无行为」从口头承诺变成
-// 机器判定；M2 接行为时必须显式扩登记表（每条带 why），评审面收敛到一次登记 diff。
+// 现行契约（M2 已接行为）：groupId 是「登记表内单源流转」字段——只允许出现在
+// 登记表列出的四处声明域（identity / 事件 / manifest / 读模型）及其单源管线透传位；
+// 行为面消费（组通知 / 静默漏斗 / tracker 判定 / list 过滤）必须经这些登记位流转。
+// 任何登记表外的出现（新的声明、新的消费点、散落的字面量）即红——把「组身份单源」
+// 从口头承诺变成机器判定；新增消费点必须显式扩登记表（每条带 why），评审面收敛到
+// 一次登记 diff。
 //
 // 检查语义：
 //   R1 白名单出现域：扫描根（subagent-core / shared / runtime session 投影 / extensions
@@ -38,7 +41,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF = relative(ROOT, fileURLToPath(import.meta.url)).replaceAll("\\", "/");
 
-// ── 登记表（约定落在代码里：本表即 M1 契约的现行 SSOT，无平行规约文档）────
+// ── 登记表（约定落在代码里：本表即组身份单源契约的现行 SSOT，无平行规约文档）────
 
 /**
  * 四处声明域（设计 §5.1 持久化载体表的 M1 落位）。decl 锚 = 声明行判据；
@@ -115,6 +118,8 @@ const PLUMBING_SITES = [
   // ── [conformance MF-1 / G1] 冷读路径补齐批（组身份跨重启三路径）──
   { file: "packages/subagent-core/src/execution/persistence/sessions-index.ts", why: "[MF-1] SessionsIndexEntry.groupId 索引维度（v5 升版作废旧索引一次性重探）+ loadIndex 可选 string 守卫——索引命中路径组身份可读" },
   { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resurrectColdRecord 组身份透传（同 origin/engine 惯例走 createSubagentSession）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
+  // ── [conformance D21] pi TUI 渲染面 ──
+  { file: "extensions/universal/subagent-workflow/src/interface/gui/group-notify-render.ts", why: "[D21] subagent-group-notify 的 pi 独立形态 messageRenderer（details.groupId 防御解析作视觉判据；只读展示，无行为面）" },
 ];
 
 /** 扫描根：与登记表覆盖面一致（extensions 根含 M2 未来落位域，提前进扫描面）。 */
@@ -185,7 +190,7 @@ function collectViolations() {
     violations.push(
       `R1 groupId 白名单外出现（${hits.length} 文件）：\n` +
         hits.map((f) => `    - ${f}`).join("\n") +
-        `\n  M1 契约 = 字段存在但零消费；新出现位必须先登记 PLUMBING_SITES/DECLARATION_SITES（附 why）或属 M2 行为批（单独评审）。`,
+        `\n  现行契约 = 登记表内单源流转；新出现位必须先登记 PLUMBING_SITES/DECLARATION_SITES（附 why，单次登记 diff 评审）。`,
     );
   }
 
@@ -335,8 +340,8 @@ const violations = collectViolations();
 if (violations.length > 0) {
   console.error(`[subagent-group-contract] ✗ ${violations.length} 项违规：\n`);
   for (const v of violations) console.error(`  ✗ ${v}\n`);
-  console.error("  恢复动作：M1 契约内 = 把出现位登记进本脚本登记表（附 why）；");
-  console.error("  行为类消费 = 属 M2 范围，撤出本批单独提交。声明锚点漂移 = 更新登记表路径。");
+  console.error("  恢复动作：把出现位登记进本脚本登记表（附 why，走单次登记 diff 评审）；");
+  console.error("  声明锚点漂移 = 更新登记表路径。");
   process.exit(1);
 }
 console.log(

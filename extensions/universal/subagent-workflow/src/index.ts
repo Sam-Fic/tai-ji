@@ -42,7 +42,7 @@ import { syncEnginesFile } from "@zhushanwen/subagent-core";
 // engineDataDir 默认走 common/data-dir SSOT）
 import { registerZcodeEngine } from "@zhushanwen/subagent-core";
 // bg-notify 送达通道 customType（notify 词表单源，与 shared/runtime/core 消费侧同源）
-import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 // [engine-awareness U3/D7-④] per-turn 引擎检测编排 + before_agent_start 链尾接线
 import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
@@ -52,6 +52,7 @@ import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
 import { setupModelEvents } from "./model-events.ts";
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
+import { renderGroupNotifyMessage } from "./interface/gui/group-notify-render.ts";
 import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
 import { registerMessageManageTool } from "./interface/tool/message-manage-tool.ts";
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
@@ -117,6 +118,8 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
   pi.registerMessageRenderer(SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, renderBgNotifyMessage);
+  // [conformance D21] 组交付通知同族注册——pi 独立形态不再走缺省 custom 渲染。
+  pi.registerMessageRenderer(SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE, renderGroupNotifyMessage);
 
   // ════════════════════════════════════════════════════════════
   //  injectors：before_agent_start 注入 <available_subagents> + <available_workflows>

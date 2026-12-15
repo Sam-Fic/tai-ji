@@ -565,8 +565,9 @@ export class SubagentRecordStore {
 
   /**
    * [W1 / D5] record 域保留维护回合触发（record 事件文件首写时）：fire-and-forget
-   * ——register 是同步写点（pi 工具 handler 同步链直调），无 await 通道；维护回合
-   * 内部全降级不抛，此处 catch 兜底防接线面意外。只传 recordsDir（record 域精确
+   * ——不阻塞 register 返回链（U5 后 register 首帧路径返回落盘 promise，调用方可
+   * await；本触发点在其成功段内执行，自身不向调用链回传错误）；维护回合内部全降级
+   * 不抛，此处 catch 兜底防接线面意外。只传 recordsDir（record 域精确
    * 锚 = manifestDir）；run 域目录锚在 pi 壳触发点（新 run 首写 / session_start
    * 兜底），core 侧无从精确推导 pi sessionDir 布局（见 RetentionMaintenanceInput
    * 的可选域说明）。

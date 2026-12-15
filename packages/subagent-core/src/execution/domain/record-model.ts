@@ -1,5 +1,14 @@
 // src/execution/domain/record-model.ts
 //
+// [subagent 是什么·权威声明（subagent-domain-redesign §2.4/§7）] 本文件的
+// `SubagentSession` = **一次可续聊的 subagent 执行实例的内存执行控制器状态**：
+// 身份域（id / agent / model / task / slug / groupId / parentRecordId…，创建期
+// 一次性确定，reopen / 续聊不改）+ 两态执行状态机（running / idle——回合结束翻
+// idle、message 即续，无终态冻结）+ 回合事实累积（turns / lastRound / errors
+// 只追加）。它**不是领域聚合根**：全部事实可由事件流
+// （`<recordsDir>/<id>.events`）fold 重建，内存对象只是边沿事实的累积缓存；
+// 工具面 / 通知 / 组交付消费的都是本载体的派生视图（assembly/types.ts）。
+//
 // [unified-delivery-semantics v13.1 波 7 C 档拆解] 原领域聚合根接口
 // **解体退役**（不设别名——字段去向表即迁移指南，见 design.md「拆解去向表」与
 // run/impact/d2-orchestration-dismantle.md §2.1 逐字段表；拆解前名字面不落码，
@@ -270,6 +279,13 @@ export interface SubagentRoundFacts { // oe-exempt:20260930:framework:领域值�
   usage?: AgentUsageTotal;
   /** 重试尝试计数（auto_retry_start 帧数）。undefined = 无重试事实。 */
   retryAttempts?: number;
+  /**
+   * 回合落定时点（settleRound 写点一次取值，与 record-execution-idle 帧 ts 同值——
+   * 同一落定事实的内存/磁盘双侧单源）。消费方 = 组交付文件 durationMs（两态模型无
+   * 终态 endedAt，回合落定时点是唯一收终事实）。undefined = 旧数据（settledAt
+   * 引入前落定）/ 回落帧。
+   */
+  settledAt?: number;
   /** 观察性事实（§3.3.10 降级通道，不改写 failure）。undefined = 无观察项。 */
   observations?: string[];
   /**
@@ -365,8 +381,10 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    * 唯一写点 = register 的 record-created 帧；G2：单值字段，至多属一组）。undefined
    * （存量 record / tool 直派不带组）= 不成组，旧语义零迁移。持久化权威 = 事件流
    * `record-created.groupId` 键（缺席 = 不成组）；manifest 与读模型是派生索引/投影
-   * （可丢可重建）。v2 注册条目不承载本字段（身份权威在事件流，载体表裁决）；
-   * 本批（M1）字段全链路落位但零消费——无组通知、无成员静默、无工具参数。
+   * （可丢可重建）。v2 注册条目不承载本字段（身份权威在事件流，载体表裁决）。
+   * 行为面（M2 已落）：组交付族全链路消费——start `group` 参数、组成员级通知与
+   * pending 静默漏斗、tracker 组判定与交付、list `group` 过滤；消费点登记表 =
+   * scripts/check-subagent-group-contract.mjs（偏离即红）。
    */
   readonly groupId?: string;
   /**
@@ -407,23 +425,18 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   closedReason?: SubagentClosedReason;
   /**
-   * 终态三态对外语义（U3 C-outcome）。completeLegacyClosed 唯一写入点按 deriveSettlementOutcome
-   * 一次计算，消费方只读本字段不再自行推导。向后兼容：旧 record / 磁盘重建
-   * record 无此字段，派生视图层按 projectSettlementOutcome 兜底（closed-legacy 语义）。
-   */
-  /**
-   * 终局三态派生缓存（B5 泛词消歧：原 `outcome` 与 workflow 四值 / protocol 5 值 / bg-notify
-   * 三值同词不同值域，内存源字段解耦命名）。v2 settled entry 冻结键 `outcome?:` 写点映射。
+   * 终局三态派生缓存（U3 C-outcome 对外语义 + B5 泛词消歧命名——原 `outcome` 与
+   * workflow 四值 / protocol 5 值 / bg-notify 三值同词不同值域）。completeLegacyClosed
+   * 唯一写入点按 deriveSettlementOutcome 一次计算，消费方只读本字段不再自行推导。
+   * 向后兼容：旧 record / 磁盘重建 record 无此字段，派生视图层按
+   * projectSettlementOutcome 兜底（closed-legacy 语义）。v2 settled entry 冻结键
+   * `outcome?:` 写点映射。
    */
   settlementOutcome?: SubagentOutcome;
-  /**
-   * 离开批的终局标记（[B4 改写退役理由] 纯读容忍位）。历史写点（批收尾 flush 落标 /
-   * E9 dispose 落标）已随 sync 批机制退役删除；磁盘上存量 record 的 batchFinalized
-   * entry 必须容忍解析（旧 session 文件可读，B0 #16/#19）。原「批域审计/孤儿 merge
-   * 透传侧」理由已退役——派生视图与 entry 持久化透传随 B4 删除，本标注不再上浮到
-   * 任何视图/回写。undefined = 未离开批 / 退役后新记录。
-   */
-  batchFinalized?: boolean;
+  // [已删除字段] batchFinalized（离开批终局标记）随 redesign §5.2 删除（conformance
+  // D15）：写点随 sync 批机制退役后全仓零读零写，磁盘存量键由「多余 JSON 字段无害」
+  // 的结构容忍承接（无需 TS 声明位）；改名冻结登记表（check-rename-freeze
+  // B0-16/B0-19）锚点同批撤销。
 
   // ── 永久会话模型新维度（§3.2.1；u-foundation 类型范围，U2 实装写点）──
   // 全部可选、缺省 undefined = 旧语义零迁移（现有 record 构造不破坏）。
@@ -437,11 +450,9 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   stopReason?: SubagentStopReason;
   /**
-   * 世代计数（reopen 防撞）：undefined 与 0 同义（常态）。reopen 时 +1；
-   * 随 `.record-binding` 持久化（跨重启单调是硬要求，见 {@link SubagentEpoch}）。
-   */
-  /**
-   * 世代计数（B5 泛词消歧：原 `epoch` 与 pending reviveEpoch / epoch-ms 时间戳同词多义）。
+   * 世代计数（reopen 防撞；B5 泛词消歧命名——原 `epoch` 与 pending reviveEpoch /
+   * epoch-ms 时间戳同词多义）：undefined 与 0 同义（常态）。reopen 时 +1；随
+   * `.record-binding` 持久化（跨重启单调是硬要求，见 {@link SubagentEpoch}）；
    * binding 载荷 / bg-notify 载荷 / notifyId 拼接点的冻结键 `epoch` 写点映射。
    */
   reopenGeneration?: SubagentEpoch;
@@ -483,12 +494,10 @@ export interface SubagentSession { // oe-exempt:20260930:framework:内存执行�
    */
   lastRound?: SubagentRoundFacts;
   /**
-   * 对话回合计数（modeless 波1 起全 record 语义）。首回合运行时 = 0；每完成一回合
-   * （finalizeRoundToIdle 进 idle）+1。undefined 时视为 0。
-   */
-  /**
-   * 回合序号（B5 泛词消歧：对齐 stepIndex/taskIndex 词族）。binding 载荷 / bg-notify
-   * 载荷 / notifyId 拼接点的冻结键 `round` 写点映射。
+   * 对话回合计数（modeless 波1 起全 record 语义；B5 泛词消歧命名——对齐
+   * stepIndex/taskIndex 词族）。首回合运行时 = 0；每完成一回合
+   * （finalizeRoundToIdle 进 idle）+1，undefined 时视为 0。binding 载荷 /
+   * bg-notify 载荷 / notifyId 拼接点的冻结键 `round` 写点映射。
    */
   roundIndex?: number;
   // [H1 U6 / D7 ③] roundBaseTurnIndex（增量通知 base 记录）已退役删除——消费函数

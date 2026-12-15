@@ -170,8 +170,9 @@ export interface ListHandlerInput {
   /**
    * [subagent-domain-redesign §6.1 M2] 组过滤：只列出该组成员（SubagentListItem.groupId
    * 全等比对）。组只含 tool 来源（G3），includeWorkflow 缺省 false 不影响本过滤。
+   * 入参/出参同名（groupId——与响应条目字段同名，消除异名对账成本）。
    */
-  group?: string;
+  groupId?: string;
   limit?: number;
 }
 
@@ -540,7 +541,7 @@ export function listHandler(
   // 传 limit 会把窗外组员截丢——组员与全 record 流同序竞争窗口）。组员上限
   // GROUP_MAX_MEMBERS=20 ≤ MAX_LIST_LIMIT=100，单组查询窗口充分；多组并存致非本组
   // record 挤爆 100 窗的极端形态由后续 store 层 groupId 过滤参数承接（当前不下沉）。
-  const groupFilter = input?.group;
+  const groupFilter = input?.groupId;
   const filter = groupFilter !== undefined || includeFinished ? "all" : "running";
   const all = service.queries.collectRecords(
     groupFilter !== undefined ? MAX_LIST_LIMIT : limit,
