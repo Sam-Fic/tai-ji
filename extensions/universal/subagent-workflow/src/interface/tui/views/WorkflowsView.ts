@@ -40,7 +40,7 @@ import {
 	type PanelNavState,
 	type PanelNavShape,
 } from "./panel-nav.ts";
-import { renderPanelFrame, panelBodyHeight } from "./panel-render.ts";
+import { panelBodyHeight, panelStepEntries, renderPanelFrame } from "./panel-render.ts";
 import { stepDetailLineCount, type MemberSnapshot } from "./detail-content.ts";
 import { exportTraceToFile } from "./markdown-export.ts";
 import { MIN_BODY_LINES } from "./view-constants.ts";
@@ -147,15 +147,14 @@ export async function openWorkflowsRunPanel(input: {
 		function navShape(): PanelNavShape {
 			return {
 				occurrenceCount: model.occurrences.length,
-				stepCountOf: (occIdx) => model.occurrences[occIdx]?.stepIndices.length ?? 0,
+				stepCountOf: (occIdx) => panelStepEntries(model, occIdx).length,
 			};
 		}
 
+		/** 当前步骤 = 渲染列表第 stepIdx 行（卡实例序，与 panel-render 同一序源）。 */
 		function currentStepOf(navState: PanelNavState) {
-			const occ = model.occurrences[navState.occIdx];
-			if (occ === undefined) return undefined;
-			const stepIndex = occ.stepIndices[navState.stepIdx];
-			return stepIndex !== undefined ? model.stepByIndex.get(stepIndex) : undefined;
+			const entry = panelStepEntries(model, navState.occIdx)[navState.stepIdx];
+			return entry !== undefined ? model.stepByIndex.get(entry.stepIndex) : undefined;
 		}
 
 		function snapshotFor(navState: PanelNavState): MemberSnapshot | undefined {

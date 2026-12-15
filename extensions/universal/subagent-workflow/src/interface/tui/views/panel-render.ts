@@ -328,7 +328,16 @@ export interface PanelStepEntry { // oe-exempt:20261214:framework:类型契约�
 
 /** 当前 occurrence 的步骤条目（卡实例序 + 未归属组兜底）。 */
 function stepEntriesOf(model: PanelModel, state: PanelNavState): PanelStepEntry[] {
-	const selected = model.occurrences[state.occIdx];
+	return panelStepEntries(model, state.occIdx);
+}
+
+/**
+ * 指定 occurrence 的步骤条目序（L1/L2 列表与组件「当前步骤」的唯一序源）：卡实例序 +
+ * 未归属组兜底。组件的 currentStepOf / navShape 必须走同一函数——按 stepIndices 数值序
+ * 取步会与渲染列表的卡序错位（高亮行与详情行不是同一步：成员快照 / 滚动收敛按另一步算）。
+ */
+export function panelStepEntries(model: PanelModel, occIdx: number): PanelStepEntry[] {
+	const selected = model.occurrences[occIdx];
 	const entries: PanelStepEntry[] = [];
 	if (selected !== undefined) {
 		for (const card of selected.cards) {
