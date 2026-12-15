@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, ref, nextTick, type Ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { dispatchSession } from '@taiji/core/transport/api'
 import { resetSideDrawer } from '@/composables/features/drawer/useSideDrawer'
 import { useDetailPane } from '@/composables/features/file-tree/useDetailPane'
@@ -141,7 +141,7 @@ describe('E9：失效订阅过滤与队列', () => {
     mockFileRead.mockClear()
     changed('s1', ['other/file.ts', 'docs/b.md'])
     await nextTick()
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(mockFileRead).not.toHaveBeenCalled()
   })
 
@@ -152,7 +152,7 @@ describe('E9：失效订阅过滤与队列', () => {
     mockFileRead.mockClear()
     changed('s2', ['docs/a.md'])
     await nextTick()
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(mockFileRead).not.toHaveBeenCalled()
   })
 
@@ -178,7 +178,7 @@ describe('E9：失效订阅过滤与队列', () => {
     await vi.waitFor(() => expect(reloadCalls).toBe(2))
     await vi.waitFor(() => expect(useFileTreeStore().getDetailTab('s1', 'docs/a.md')?.content).toBe('v2 line\n'))
     // 补拉轮不再有第三轮（1 跑 + 1 排收敛）
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(reloadCalls).toBe(2)
   })
 
@@ -210,7 +210,7 @@ describe('E9：失效订阅过滤与队列', () => {
     mockFileRead.mockClear()
     changed('s1', ['artifacts/out.md'])
     await nextTick()
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(mockLocalFileRead).not.toHaveBeenCalled()
     expect(mockFileRead).not.toHaveBeenCalled()
   })
@@ -268,14 +268,14 @@ describe('E17 预览面切片：focus / visibility 补偿边沿', () => {
     mockFileRead.mockClear()
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
     document.dispatchEvent(new Event('visibilitychange'))
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(mockFileRead).not.toHaveBeenCalled()
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     // 卸载后监听拆除：focus 零 RPC
     while (trackers.length) trackers.pop()?.unmount()
     await nextTick()
     window.dispatchEvent(new Event('focus'))
-    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
     expect(mockFileRead).not.toHaveBeenCalled()
   })
 })
