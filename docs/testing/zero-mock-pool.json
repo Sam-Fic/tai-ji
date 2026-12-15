@@ -310,16 +310,12 @@
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
       "src/components/panel/message-stream/__tests__/preview-lazy.test.ts",
-      "src/components/panel/workflow-viz/canvas2/__tests__/derive-canvas-edges.test.ts",
-      "src/components/panel/workflow-viz/canvas2/__tests__/derive-runtime-canvas.test.ts",
-      "src/components/panel/workflow-viz/canvas2/__tests__/edge-geometry.test.ts",
       "src/components/settings/usage/__tests__/usage-analysis-section.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
       "src/components/ui/__tests__/ToastContainer.transition.test.ts",
       "src/composables/panel/__tests__/composition-guard.test.ts",
       "src/features/fonts/__tests__/file-font-source.test.ts",
-      "src/features/fonts/__tests__/use-font-registry.test.ts",
-      "src/stores/subagent-wire-frame.test.ts"
+      "src/features/fonts/__tests__/use-font-registry.test.ts"
     ]
   }
 }

@@ -74,7 +74,6 @@
     "packages/renderer/src/__tests__/panel/session-trace/trace-view.test.ts",
     "packages/renderer/src/__tests__/panel/session-trace/useSessionTrace.test.ts",
     "packages/renderer/src/__tests__/panel/subagent-tab-bundle.test.ts",
-    "packages/renderer/src/stores/subagent-wire-frame.test.ts",
     "packages/renderer/src/__tests__/session-subagents-fallback.test.ts",
     "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
     "packages/renderer/src/components/panel/__tests__/SubagentTab.model-popover.test.ts",
