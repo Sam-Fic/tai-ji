@@ -19,6 +19,7 @@ export type Workflow2ErrorCode =
 	| "lock_held"
 	| "args_mismatch"
 	| "invalid_params"
+	| "event_not_serializable"
 	| "data_dir_unhealthy"
 	| "script_read_failed";
 

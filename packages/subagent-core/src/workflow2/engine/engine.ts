@@ -113,7 +113,7 @@ type RunRuntime = {
 	scriptFinished: boolean;
 	/** 中止窗口标志（abort/interrupt 已广播）：派发回执不再落 step.settled，交 run.settled 的 I4 原子收敛为 cancelled。 */
 	aborting: boolean;
-	/** 结算闸门（一次性事件）：同步置位后并发调用共享同一 promise，第二个 abort 不会各落一条 run.settled。 */
+	/** 结算闸门（一次性事件）：同步置位后并发调用共享同一 promise，第二个 abort 不会各落一条 run.settled；失败后复位（run 仍可重入收敛），见 settleRun。 */
 	settling: Promise<void> | undefined;
 }
 
@@ -476,8 +476,18 @@ export class Workflow2Engine {
 			return;
 		}
 		if (runtime.view.lifecycle === "terminal") return;
-		runtime.settling = this.commitSettlement(runtime, outcome, extras);
-		await runtime.settling;
+		const attempt = this.commitSettlement(runtime, outcome, extras);
+		runtime.settling = attempt;
+		try {
+			await attempt;
+		} catch (err) {
+			// 闸门复位（显式失败处置）：结算失败（如 journal 写盘瞬时故障）后 run 仍可重入
+			// 收敛——不复位会让后续 abortRun await 同一 rejected promise 原样重抛，本进程内
+			// 该 run 既不能完成也不能取消，只剩进程重启可收编。并发调用方仍共享本次失败
+			// （await 同一 attempt 原样重抛，绝不各落一条 run.settled）。
+			if (runtime.settling === attempt) runtime.settling = undefined;
+			throw err;
+		}
 	}
 
 	/** settleRun 的落盘体（一次性闸门内部；只能经 settleRun 进入）。 */
@@ -688,8 +698,19 @@ export class Workflow2Engine {
 					workspace: this.ports.workspace,
 				}),
 			},
-			onMessage: (message) => void this.handleWorkerMessage(runtime, message),
-			onExit: () => void this.handleWorkerExit(runtime),
+			// 脚本侧收敛（return/error/exit）失败显式处置：settleRun 失败已复位闸门（run 仍
+			// 可 abort 收敛），此处只留日志——否则结算失败变 unhandled rejection（Node 默认
+			// 炸进程），run 卡死且零痕迹。用户主动 abort 的失败不走这里（直接抛给调用方）。
+			onMessage: (message) => {
+				this.handleWorkerMessage(runtime, message).catch((err) => {
+					this.ports.log?.("error", `workflow run ${runtime.runId} worker message settlement failed; the run stays abortable — abort it to converge`, err);
+				});
+			},
+			onExit: () => {
+				this.handleWorkerExit(runtime).catch((err) => {
+					this.ports.log?.("error", `workflow run ${runtime.runId} exit settlement failed; the run stays abortable — abort it to converge`, err);
+				});
+			},
 		});
 		runtime.worker = host;
 		host.start();

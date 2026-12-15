@@ -81,7 +81,7 @@ export class JournalWriter {
 		this.nextSeq = nextSeq;
 	}
 
-	/** 当前下一 seq（resume 前置校验 / pending 构造读）。 */
+	/** 当前下一 seq（分配在链式闭包内：排队中事件尚未消费 seq；失败已回退）。 */
 	get pendingSeq(): number {
 		return this.nextSeq;
 	}
@@ -89,28 +89,48 @@ export class JournalWriter {
 	/**
 	 * 追加一条事件（内部完成 seq/ts 分配、单行序列化、串行落盘）。
 	 * resolve 值 = 已落盘的完整信封（内存视图增量折叠与磁盘同源，禁止第二套 ts/seq）。
+	 *
+	 * seq 分配与序列化都在链式闭包内：序列化失败（非 JSON 序列化载荷）或写盘失败都不
+	 * 消费 seq、不落盘——下一事件续用同一 seq，磁盘上永不断档（断档 = 永久
+	 * stream_corrupted）。闭包外任何同步工作都会把「已分配未落盘」的 seq 泄漏进后续
+	 * 事件，并在载荷含 BigInt 等可结构化克隆但不可 JSON 序列化的值时同步 throw。
 	 */
 	append(event: PendingEvent): Promise<WorkflowRunEvent> {
 		if (this.closed) {
 			return Promise.reject(new Error(`journal writer closed: ${this.filePath}`));
 		}
-		const seq = this.nextSeq++;
-		const ts = Date.now();
-		const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
-		const line = `${JSON.stringify(envelope)}\n`;
-		const run = this.chain.then(() => {
+		const run = this.chain.then((): WorkflowRunEvent => {
+			const seq = this.nextSeq++;
+			const ts = Date.now();
+			const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
+			let line: string;
+			try {
+				line = `${JSON.stringify(envelope)}\n`;
+			} catch (err) {
+				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
+				throw new Workflow2Error(
+					"event_not_serializable",
+					storageFaultMessage(
+						`journal event payload is not JSON-serializable (${err instanceof Error ? err.message : String(err)})`,
+						"nothing was appended and the seq was returned to the writer",
+						"make the script return JSON-safe values (normalize BigInt / circular references before returning)",
+					),
+				);
+			}
 			try {
 				mkdirSync(dirname(this.filePath), { recursive: true, mode: STORAGE_DIR_MODE });
 				appendFileSync(this.filePath, line, { encoding: "utf8", mode: STORAGE_FILE_MODE });
 			} catch (err) {
+				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
 				// 写面同样收敛成领域错误：调用方需要「现象/未做什么/恢复动作」，
 				// 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
 				throw storageFault(err, "workflow journal", this.filePath, "write");
 			}
+			return envelope;
 		});
 		// 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
-		this.chain = run.catch(() => undefined);
-		return run.then(() => envelope);
+		this.chain = run.then(() => undefined, () => undefined);
+		return run;
 	}
 
 	/** 等待全部在途写入完成（shutdown 收尾 / 测试断言前用）。 */
