@@ -1438,21 +1438,11 @@ describe('parseRunSnapshot', () => {
     expect(step.durationMs).toBe(9)
   })
 
-  it('TC-w5-parse-old：OLD 格式 (无 v) 尽力解析为 legacy overview，step status 推测', () => {
-    const overview = parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running') // 顶层 status
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    expect(overview!.startedAt).toBe('2026-01-01T00:00:00Z')
-    expect(overview!.budget.usedTokens).toBe(0)
-    expect(overview!.budget.usedCost).toBe(0)
-    // steps
-    expect(overview!.steps).toHaveLength(1)
-    const step = overview!.steps[0]
-    expect(step.index).toBe(0) // callCache 顺序索引
-    expect(step.status).toBe('pending') // content='' 空串不算完成标志 → pending
-    expect(step.sessionFile).toBeUndefined() // OLD 未持久化
+  it('[cleanup-legacy 退役] TC-w5-parse-old：OLD 格式（无 v）→ null（旧 record 快照随旧引擎退役，workflow_read 旧格式显式不兼容）', () => {
+    // 退役注记：旧行为「OLD 尽力解析为 legacy overview」已随 cleanup-legacy（B13/B14）
+    // 删除——parseRunSnapshot 只认 NEW（v1/v2），OLD/异构一律 null（调用方按
+    // snapshot-unparseable 跳过），不静默采用不可信旧快照。
+    expect(parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')).toBeNull()
   })
 
   it('TC-w5-parse-corrupt-nonobject：非对象输入（null/undefined/string/number/array）返回 null', () => {
@@ -1847,19 +1837,15 @@ describe('readRunSnapshot + parseRunSnapshot 磁盘回路（fixture）', () => {
     expect(overview!.steps[0].sessionId).toBeTruthy()
   })
 
-  it('TC-w5-disk-old-guard：OLD 快照落盘读回，尽力解析为 legacy overview', async () => {
+  it('[cleanup-legacy 退役] TC-w5-disk-old-guard：OLD 快照落盘读回 → parseRunSnapshot 返回 null', async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'wf-disk-old-'))
     const wfPath = join(tmpDir, 'wf-old.jsonl')
     await writeFile(wfPath, JSON.stringify(OLD_SNAPSHOT_FIXTURE) + '\n')
 
     const snap = await readRunSnapshot(wfPath)
     expect(snap).not.toBeUndefined()
-    const overview = parseRunSnapshot(snap, 'wf-skip-ok', wfPath)
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running')
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    // OLD callCache value 无 sessionFile → step 无跳转入口
-    expect(overview!.steps[0].sessionFile).toBeUndefined()
+    // [cleanup-legacy 退役] OLD 快照读回原文仍在（readRunSnapshot 不挑格式），但
+    // parseRunSnapshot 只认 NEW——旧格式显式不兼容（对齐 B11④/E28 口径）。
+    expect(parseRunSnapshot(snap, 'wf-skip-ok', wfPath)).toBeNull()
   })
 })
