@@ -10,16 +10,19 @@
 //      字面量的调用点。规则原文：packages/runtime/src/services/message-bus/message-bus.ts
 //      TOPIC_TABLE 头注释 + packages/shared/src/protocol.ts 帧注释。
 //
-//   ② config.sessions 广播面检查（M1 扩展裁定）：整表广播触发点已全部改走
-//      SessionSummaryPublisher 增量边沿；config.sessions 帧面收敛为「拉取快照」职责。
-//      红 = broadcastSessionList 调用点 / broker.broadcast 携 type:'config.sessions'
-//      调用点出现在白名单之外。
+//   ② config.sessions 广播面检查（M1 扩展裁定；S-1 收紧为成员/调用级白名单）：整表广播
+//      触发点已全部改走 SessionSummaryPublisher 增量边沿；config.sessions 帧面收敛为
+//      「拉取快照」职责。红 = 任意大小写 broadcastSessionList 出现（注入/重挂零豁免），
+//      或 type:'config.sessions' 字面量出现在成员级白名单（broker builder 函数体 /
+//      handler Extract 类型标注）之外。
 //
-// 白名单（每条附理由，删除前先退役对应机制；Phase 2 已收紧——整表广播退役后仅剩
-// 拉取快照路径两处）：
-//   - transport/message-broker.ts：buildSessionListMsg 拉取快照 builder（sendInitialState
-//     连接首推共用；构造 type:'config.sessions' 拉取帧）。broadcastSessionList 整表广播
-//     方法已随 Phase 2 双壳消费就绪删除。
+// 白名单（成员/调用级，每条附理由）：
+//   - transport/message-broker.ts：仅 buildSessionListMsg 函数体内允许
+//     type:'config.sessions' 字面量（拉取快照 builder，sendInitialState 连接首推共用）。
+//   - transport/session-message-handler.ts：仅 Extract<ClientMessage, { type:'config.sessions' }>
+//     类型标注形态（handleConfigSessions reply 拉取快照组装点签名）。
+//   任意大小写 broadcastSessionList（含 legacyBroadcastSessionList 注入复活）零豁免——
+//   整表广播已退役（publisher 可选注入成员已删），重挂即红。
 //
 // 运行：node scripts/check-summary-channel.mjs
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -133,17 +136,29 @@ for (const file of runtimeFiles) {
   }
 }
 
-// ── ② config.sessions 广播面 ────────────────────────────────────────
+// ── ② config.sessions 广播面（成员/调用级白名单——文件级豁免是缺陷形态：broker 内
+//    重挂整表广播方法不红） ────────────────────────────────────
 
-const BROADCAST_WHITELIST = [
-  'packages/runtime/src/transport/message-broker.ts', // buildSessionListMsg 拉取快照 builder（sendInitialState 共用；广播方法已退役删除）
-]
+/** 成员级白名单目标文件（行内容谓词判定，非文件级豁免）。 */
+const BROKER_FILE = 'packages/runtime/src/transport/message-broker.ts'
+const HANDLER_REPLY_FILE = 'packages/runtime/src/transport/session-message-handler.ts'
 
-/** type:'config.sessions' 字面量额外白名单：拉取 reply 的 Extract 类型标注 + reply 原语
- * （G3：config.sessions 保留拉取快照职责，reply 组装点是 M1 扩展裁定的白名单面）。 */
-const TYPE_LITERAL_EXTRA_WHITELIST = [
-  'packages/runtime/src/transport/session-message-handler.ts', // handleConfigSessions reply（拉取快照组装点）
-]
+/** 提取函数体行号集合（brace 计数；签名行含 signatureNeedle 起算，balance 归零收口）。 */
+function functionBodyLines(lines, signatureNeedle) {
+  const body = new Set()
+  const start = lines.findIndex((l) => l.includes(signatureNeedle))
+  if (start === -1) return body
+  let balance = 0
+  for (let i = start; i < lines.length; i++) {
+    body.add(i)
+    for (const ch of lines[i]) {
+      if (ch === '{') balance += 1
+      else if (ch === '}') balance -= 1
+    }
+    if (balance === 0 && i > start) break
+  }
+  return body
+}
 
 const scanRoots = [join(ROOT, 'packages/runtime/src'), join(ROOT, 'packages/shared/src')]
 const scanned = new Set()
@@ -154,17 +169,27 @@ for (const root of scanRoots) {
     scanned.add(rel)
     const src = stripComments(readFileSync(file, 'utf8'))
     const lines = src.split('\n')
+    const relNorm = rel.split(sep).join('/')
 
-    const checkHit = (needle, label, extraWhitelist = []) => {
+    const brokerBuilderLines = relNorm === BROKER_FILE ? functionBodyLines(lines, 'buildSessionListMsg') : new Set()
+
+    const checkHit = (needle, label, allow) => {
       lines.forEach((line, i) => {
         if (!line.includes(needle)) return
-        const relNorm = rel.split(sep).join('/')
-        if (BROADCAST_WHITELIST.includes(relNorm) || extraWhitelist.includes(relNorm)) return
-        errors.push(`[广播面] ${relNorm}:${i + 1} 出现 ${label}（触发点已全量改走 SessionSummaryPublisher；白名单 = 拉取快照组装点 + publisher [过渡] 通道，M1 扩展裁定）`)
+        if (allow && allow(i, line)) return
+        errors.push(`[广播面] ${relNorm}:${i + 1} 出现 ${label}（触发点已全量改走 SessionSummaryPublisher；成员级白名单 = broker buildSessionListMsg 拉取快照 builder + handler Extract 类型标注，整表广播重挂零豁免）`)
       })
     }
+
+    // 任意大小写 broadcastSessionList（含 legacyBroadcastSessionList 注入复活）零豁免
     checkHit('broadcastSessionList', 'broadcastSessionList 调用点')
-    checkHit(`type: 'config.sessions'`, "broker 携 type:'config.sessions' 调用点", TYPE_LITERAL_EXTRA_WHITELIST)
+    checkHit('BroadcastSessionList', 'legacyBroadcastSessionList/整表广播成员出现')
+    // type:'config.sessions' 字面量：仅 broker builder 函数体内 + handler Extract 类型标注形态
+    checkHit(`type: 'config.sessions'`, "broker 携 type:'config.sessions' 调用点", (i, line) => {
+      if (brokerBuilderLines.has(i)) return true
+      if (relNorm === HANDLER_REPLY_FILE) return line.includes("Extract<ClientMessage, { type: 'config.sessions' }>")
+      return false
+    })
   }
 }
 
@@ -173,4 +198,4 @@ if (errors.length > 0) {
   for (const e of errors) console.error('  - ' + e)
   process.exit(1)
 }
-console.log('[check-summary-channel] OK（bus 误入零命中；config.sessions 广播面 ⊆ 白名单）')
+console.log('[check-summary-channel] OK（bus 误入零命中；config.sessions 广播面 ⊆ 成员级白名单）')

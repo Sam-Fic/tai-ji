@@ -1212,10 +1212,8 @@ async function main(): Promise<void> {
     getArchiveCount: () => archiveServiceRef.current?.listArchiveEntries().length,
     broadcast: (msg) => server.broadcast(msg),
     nextPushId: () => server.nextPushId(),
-    // [E 程序 Phase 2] 整表广播过渡已退役：双壳消费 session.summary / session.removed 的
-    // store 入口（core applySummaryUpsert / applySessionRemoved 经 SessionApiPort 增量订阅）
-    // 已接线，legacyBroadcastSessionList 不再注入（deps 缺省 = 纯增量帧形态）。config.sessions
-    // 帧面收敛为拉取快照职责（sendInitialState 连接首推 + config.sessions/session.list reply）。
+    // 整表广播已退役（过渡注入成员已删）：publisher 出站唯一形态 = broker.broadcast 增量帧，
+    // config.sessions 帧面收敛为拉取快照职责（sendInitialState 连接首推 + config.sessions/session.list reply）。
   })
   summaryPublisherRef.current = summaryPublisher
   sessionService.setSummaryPublisher(summaryPublisher)

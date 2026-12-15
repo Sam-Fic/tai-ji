@@ -22,12 +22,10 @@
  * per-notify 异常隔离（design 非功能表第 1 行）：单次投影异常不得沿事件链冒泡打断
  * 消息处理链——try/catch + warn 显形（broadcastSessionListSafe 先例），不反噬调用链。
  *
- * **[已退役] legacyBroadcastSessionList（E 程序 Phase 2 收尾）**：过渡期「每次实际发帧
- * 附带一次 config.sessions 整表广播」已随双壳消费端（core applySummaryUpsert /
- * applySessionRemoved 经 SessionApiPort 增量订阅）接线退役——组合根不再注入（deps 缺省
- * = 纯增量帧形态），config.sessions 帧面收敛为拉取快照职责（sendInitialState + reply）。
- * 可选成员保留 = 退役形态的显式载体（测试护栏沿用），组合根注入回归即防线红
- * （check-summary-channel.mjs 广播面白名单）。
+ * 出站唯一形态 = broker.broadcast 增量帧（无整表广播、无 legacy 过渡通道——过渡期
+ * 「发帧附带整表广播」已随双壳消费端接线退役，可选注入成员已删除）：check-summary-channel.mjs
+ * 对任意大小写 broadcastSessionList 零豁免——注入/重挂即红。config.sessions 帧面收敛为
+ * 拉取快照职责（sendInitialState + reply）。
  */
 import type { ServerMessage, SessionSummary } from '@taiji/shared'
 import type { IManagedSessionView } from './types.js'
@@ -67,11 +65,6 @@ export interface SessionSummaryPublisherDeps { // oe-exempt:20261215:framework:�
   broadcast(msg: ServerMessage): void
   /** ServerMessage.push 帧 id。 */
   nextPushId(): string
-  /**
-   * [已退役 Phase 2] 既有 config.sessions 整表广播的过渡注入点（组合根已停止注入——
-   * 见模块头注释）。缺省 = 纯增量帧形态；成员保留供测试护栏注入断言过渡行为不再发生。
-   */
-  legacyBroadcastSessionList?(): void
 }
 
 /** 归档域边沿的 upsert 伴随元数据（F14：unarchive 携 archiveCount）。 */
@@ -135,7 +128,6 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
       id: deps.nextPushId(),
       payload: { sessionId, session: summary, ...(meta?.archiveCount !== undefined ? { archiveCount: meta.archiveCount } : {}) },
     })
-    deps.legacyBroadcastSessionList?.()
   }
 
   function notifySessionChanged(sessionId: string, source: SummaryChangeSource, meta?: SummaryChangeMeta): void {
@@ -150,6 +142,8 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
       }
       publishUpsert(sessionId, summary, meta)
     } catch (e) {
+      // 降级策略（best-effort）：单次投影异常不上抛（沿事件链冒泡会打断消息处理）——
+      // warn 显形后丢帧收敛 = 重连 + config.sessions 快照拉取（ADR-0097），不重试不排队。
       console.warn(`[session-summary-publisher] notifySessionChanged failed (non-blocking, sid=${sessionId}, source=${source}):`, e)
     }
   }
@@ -166,8 +160,9 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
         id: deps.nextPushId(),
         payload: { sessionId, reason, ...(archiveCount !== undefined ? { archiveCount } : {}) },
       })
-      deps.legacyBroadcastSessionList?.()
     } catch (e) {
+      // 降级策略（best-effort）：removed 帧发送异常不上抛（同 per-notify 隔离契约）；
+      // 缓存条目已先行删除，消费侧重连拉取快照即收敛（结构性移除无增量补发通道）。
       console.warn(`[session-summary-publisher] notifySessionRemoved failed (non-blocking, sid=${sessionId}, reason=${reason}):`, e)
     }
   }
@@ -188,6 +183,8 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
         publishUpsert(sid, summary)
       }
     } catch (e) {
+      // 降级策略（best-effort）：全表 flush 异常不上抛（git 边沿链内调用）；已发帧有效，
+      // 未发会话靠下一边沿或拉取快照收敛。
       console.warn('[session-summary-publisher] flushAll failed (non-blocking):', e)
     }
   }
@@ -201,8 +198,8 @@ export function createSessionSummaryPublisher(deps: SessionSummaryPublisherDeps)
         id: deps.nextPushId(),
         payload: { archiveCount },
       })
-      deps.legacyBroadcastSessionList?.()
     } catch (e) {
+      // 降级策略（best-effort）：角标小帧发送异常不上抛；消费方按 0 隐藏，下次边沿重发。
       console.warn(`[session-summary-publisher] notifyArchivesMeta failed (non-blocking, source=${source}):`, e)
     }
   }

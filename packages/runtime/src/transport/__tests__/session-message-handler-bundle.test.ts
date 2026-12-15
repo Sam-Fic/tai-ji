@@ -312,7 +312,10 @@ function makeHarness(
       pushSeq += 1
       return `push-${pushSeq}`
     }),
-    broadcastSessionList: vi.fn(),
+    // 摘要增量通知 spy（ctx 现行必选成员；曾残留已退役的 broadcastSessionList: vi.fn() 死重）
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
     ...(opts.withRegistry === false ? {} : { deliveryRegistry: registry }),
     ...(opts.withBus === false ? {} : { messageBus: bus }),
@@ -1111,7 +1114,9 @@ function makeHarness(outcome?: EditResendOutcome | Error): Harness {
     sessionService: { editAndResend } as unknown as SessionHandlerContext['sessionService'],
     deliveryRegistry: { attachSegments },
     nextPushId: vi.fn(() => 'push-1'),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
+    notifySessionRemoved: vi.fn(),
+    notifySessionsRemoved: vi.fn(),
     broadcast: vi.fn(),
   }
   const handler = new SessionMessageHandler(ctx as unknown as SessionHandlerContext)

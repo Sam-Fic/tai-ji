@@ -10,7 +10,7 @@
  * SessionSummary 删除（状态归状态层 live-state，列表只承载导航），原 tokenCount 的
  * usage 实例快照派生读点（getReplicatedStates 形参）随之退役。
  */
-import type { SessionStatus, SessionSummary } from '@taiji/shared'
+import type { SessionSummary } from '@taiji/shared'
 import { deriveSessionListStatus, type SessionListOutcome } from '@taiji/shared'
 import type { IGitInfoReader } from '../ports/git-info.js'
 import type { IManagedSessionView } from './types.js'

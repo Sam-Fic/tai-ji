@@ -425,8 +425,8 @@ describe('19 触发点映射语义表（T3 对账面：publisher 侧边沿语义
     // 无帧族（#13 压缩完成 → archivesMeta 承载；R 拉取快照 → 不经 publisher）：
     publisher.notifyArchivesMeta('archive')
     expect(harness.frames.some((m) => m.type === 'config.archivesMeta')).toBe(true)
-    // runtime 侧零整表帧产出（config.sessions 广播面收敛到 [过渡] legacy 注入闭包，
-    // 静态防线 scripts/check-summary-channel.mjs 持有白名单面）
+    // runtime 侧零整表帧产出（publisher 出站唯一形态 = broker.broadcast 增量帧，
+    // 静态防线 scripts/check-summary-channel.mjs 对任意大小写 broadcastSessionList 零豁免）
     expect(harness.frames.filter((m) => m.type === 'config.sessions')).toHaveLength(0)
   })
 })
