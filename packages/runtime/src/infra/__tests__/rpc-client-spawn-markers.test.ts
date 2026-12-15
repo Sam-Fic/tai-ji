@@ -95,8 +95,10 @@ function flagValues(args: string[], flag: string): string[] {
   return values
 }
 
-function readSpawnMarkers(): string[] {
-  return JSON.parse(readFileSync(getSpawnMarkersPath(argvDataDir), 'utf-8')) as string[]
+/** 取清单条目（E10 新形态：对象 { path, sessionId? }；本测试 RpcClient.start 未携
+ *  sessionId → 条目只含 path）。 */
+function readSpawnMarkers(): Array<{ path: string; sessionId?: string }> {
+  return JSON.parse(readFileSync(getSpawnMarkersPath(argvDataDir), 'utf-8')) as Array<{ path: string; sessionId?: string }>
 }
 
 describe('A · RpcClient.start：argv 无 --session-dir + 清单落盘（集成测试侧）', () => {
@@ -152,7 +154,8 @@ describe('A · RpcClient.start：argv 无 --session-dir + 清单落盘（集成�
       ])
       expect(flagValues(capturedSpawnArgs, '--skill')).toEqual([stagedSkill, userAgents])
       // 清单 = staged 子集（保序：skill 在前），用户三来源（~/.pi、项目 .pi、~/.agents）全排除
-      expect(readSpawnMarkers()).toEqual([stagedSkill, stagedDev, dataDirNpm])
+      // E10 新形态：条目为对象 { path }（sessionId 未携 → 键省略）
+      expect(readSpawnMarkers()).toEqual([{ path: stagedSkill }, { path: stagedDev }, { path: dataDirNpm }])
     } finally {
       await client.kill()
     }

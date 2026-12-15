@@ -1107,6 +1107,9 @@ function makeCtx(client: IPiEngine | undefined): { ctx: ExtensionHandlerContext;
     sessionService: { getRpcClient: vi.fn(() => client) },
     extensionService: undefined,
     extensionTimeoutMgr: mgr,
+    // N2 respond 口（ctx 现行必选成员）：镜像 server.clearExtensionTimeout 装配——
+    // 薄委托 mgr.removeRequest（fixture 无 summaryPublisher，省略 notify 分支）
+    clearExtensionTimeout: (requestId: string) => { mgr.removeRequest(requestId) },
   } as unknown as ExtensionHandlerContext
   return { ctx, sendError, mgr }
 }

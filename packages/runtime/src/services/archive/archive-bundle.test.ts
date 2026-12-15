@@ -577,8 +577,15 @@ describe('ArchiveService.archive', () => {
     expect(ledger.rawBytes).toBe(originalContent.byteLength)
     // scanned 分支编排：无 suppress/detach；btw 级联停止（活跃/非活跃共用，D8——
     // 不停止则线进程继续写留置域）+ 收殓 + 缓存失效 + 摘要 removed（archiveCount=1，
-    // 簿记在档即计数）。
-    expect(f.calls).toEqual([`btw:${sid}`, `reap:${sid}`, 'invalidateScan', 'removed:archived:1'])
+    // 簿记在档即计数）+ 压缩开始边沿 archivesMeta 小帧（OQ-2，写在主文件在场的
+    // queueCompressionIfMain 内）。
+    expect(f.calls).toEqual([
+      `btw:${sid}`,
+      `reap:${sid}`,
+      'invalidateScan',
+      'removed:archived:1',
+      'archivesMeta',
+    ])
   })
 
   it('活跃 session：杀 pi 前置五步复刻 delete 分支（archive 处置登记先于 detach/destroy）', async () => {
