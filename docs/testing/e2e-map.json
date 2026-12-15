@@ -3,7 +3,7 @@
     "name": "taiji e2e 资产登记表（SSOT）",
     "description": "全部 e2e 资产与其触发范围的机器可读登记：「改了哪个域 → 跑哪些 e2e」的对账依据。summary 仅导航；资产内容与执行口径的权威源是 authority 指向的文档与 asset 本体。收录以磁盘实际为准（脚本/目录改名或增删时同 commit 更新本表）。",
     "fields": {
-      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链） / CHATLOG（chat-log 域：会话日志折叠 / 快照锚派生 / 记录投影的实机验收 case T1 切回零重复与 T2 断连重连 + runtime 重启，faux 演员零 token）",
+      "id": "E2E-<域>-<两位序号>，域取现有测试域：ELECTRON（electron-smoke P0 子集）/ VISUAL（像素 diff）/ MOCK（行为 mock 层 mock 全量）/ REAL（真实 app 启动层）/ EQUIV（等价性双轨）/ MODELS（models.json sanitize 真机层）/ RENAME（rename-session e2e）/ SCHED（scheduler 真实环境实测）/ BATCH（subagent_batch 批量编排真机链）/ SKILLRELOAD（skill-reload 演化残留：断连恢复等真实 app 层，原 reload 非破坏层已随编排退役删除）/ BTW（btw 旁路提问双进程并发不变量真实进程层） / ZCODE（zcode 引擎会话库域）/ PROP（集成线传播检查）/ MODELREF（extensions 资产模型引用漂移检查）/ RECORD（record 持久化写侧唯一入口检查）/ THIRDHOST（subagent-core 第三宿主 barrel 契约探针）/ PIPE（工程门与检查脚本组：review-pipeline 质量门脚本、pre-commit 检查检测单测、思考档位差分探针、select-affected-e2e 对账脚本、npm 发布范围一致性检查）/ RESUME（workflow run 断点续跑场景族：resume/record 链路确定性场景 + 真机门段拆分）/ SESSMGR（session-manager 域：cw 剧本族 mock 探针层 + 真 pi 全链路真机冒烟轨 + managed session 死亡通知真机层） / REMOTE（远程访问域：手机浏览器 LAN 直连真机/仿真验收） / TERMINAL（终端多实例真实 app 层：切换条多实例 / 实例级生命周期 / 编号不复用 / 世代重置与对账） / MCP（MCP 服务器管理域真机子集） / BTASK（bash 后台任务域：完成通知入账全链真机层） / DELIVERY（统一消息投递域：文本投递路径磁盘 outbox 崩溃恢复，mock 单测层 + kill -9 runtime 真实进程层双层口径；真机 collect 挂起收取链） / CTRL（subagent control 通道集成组：server × 真实引擎 × 假 pi） / NETPROXY（LLM 网络代理分流域：mock 代理/SOCKS5 工具自测 + 分流前提漂移探针 + extension 三连） / ARCHIVE（session 归档域：归档/恢复/彻底删除 mock 层行为用例） / INTEG（集成测试门控组：真进程 / 真实 IO 用例，门控 = TAIJI_TEST_INTEGRATION，本地默认跳过、CI 或按改动范围启用；id 序号按包顺序分配） / UPDATER（升级脚本 E2E 档：真 hdiutil 小容量卷 × 真 ditto 的磁盘满组合行为，门控 = TAIJI_E2E_UPDATER，CI 不跑、按改动范围触发或手动跑） / EXECCT（执行域 M0 契约层契约测试：身份契约（identity）+ 状态词表与转移契约（status）L1 单测） / PERF（真机性能测量工具族：CPU profile / GPU trace / TTFT 探针与离线复算、归档对账门禁） / BTE（base-tool-enhance bash 后台 subagent 语义一致域真机探针：D14 静默降级退役后的 subagent×主进程 parity，模型驱动真机链） / CHATLOG（chat-log 域：会话日志折叠 / 快照锚派生 / 记录投影的实机验收 case T1 切回零重复与 T2 断连重连 + runtime 重启，faux 演员零 token） / SESSUM（session-summary-channel E 程序「会话摘要投影 + 增量通道」真机验收族：T14 移动壳列表四态点亮 + T15 断连重连 close code 分流扩展段 + T16 帧度量探针）",
       "summary": "一句话摘要（仅导航）",
       "scope": "代码 glob 数组（触发范围）。只支持两种形态：<prefix>/** 前缀通配与精确路径（与 scripts/select-constraints.mjs 同款零依赖匹配语义：prefix/** → startsWith，精确路径 → 全等）",
       "layer": "L1 = 零 token mock/smoke（CI 固定环节）| L2 = 真实进程非真实 LLM（真实 app/pi 进程、mock 构建或 mock 数据）| L2.5 = faux（真实进程 + faux LLM 演员，凭证无关零 token）| L3 = 真实 LLM",
@@ -8493,6 +8493,36 @@
       "owner": "packages/runtime",
       "authority": "packages/runtime/src/services/session/session-summary-publisher.ts",
       "note": "R1 态（pre-commit 按路径接线——SSOT = install-hooks.sh SUMMARY_CHANNEL / PREDICATE_SS 两段，触发范围 packages/runtime/src、packages/shared/src、任意包 .ts、脚本自身）。规则本体在代码单源：message-bus.ts TOPIC_TABLE 头注释（F11）、shared/protocol.ts 帧注释、session-list-predicates.ts 模块头注释；本组脚本只把违例变红。"
+    },
+    {
+      "id": "E2E-SESSUM-01",
+      "summary": "session-summary-channel E 程序真机验收族：T14 移动壳列表四态点亮（subagent/workflow 运行计数 + form 挂起待答 + done/stopped/error 终态翻转，列表页全程观察 + session.summary upsert 帧取证）；T15 扩展段（offline→online / SIGTERM 1001 / SIGKILL 1006 / token 轮换 1008 close code 分流文案 + shell-failed-retry 点击恢复 + 预算耗尽落连接页）；T16 度量探针（20 会话负载单边沿帧数/字节数 + 整表对照 + 列表首读请求数）",
+      "scope": [
+        "packages/runtime/src/services/session/**",
+        "packages/core/src/domain/session/**",
+        "packages/core/src/domain/chat/derive-status.ts",
+        "packages/shared/src/session-list-predicates.ts",
+        "packages/shared/src/session.ts",
+        "packages/mobile-renderer/src/**",
+        "scripts/probes/session-summary-channel/**"
+      ],
+      "layer": "L2.5",
+      "assets": [
+        {
+          "kind": "probe",
+          "ref": "scripts/probes/session-summary-channel/measure-edge-frames.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "ci": {
+        "runnable": false,
+        "skipReason": "真 Electron 窗口 + 真 pi 子进程 + 移动壳 Playwright iPhone 仿真 + 按 worktree 名派生的端口段：需桌面环境；mock-http 通道零 token 但装配库依赖 .agents symlink（workspace 级共享实体不入库）——归 R2 按改动范围触发，PR / merge / CI 门禁不跑"
+      },
+      "run": "node .agents/skills/verify-taiji/scripts/run.mjs scenarios/mobile-session-summary-list.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/<worktree>/sessum-t14 --json && node .agents/skills/verify-taiji/scripts/run.mjs scenarios/mobile-disconnect-reconnect.mjs --artifacts-dir ~/.agents/skill-data/verify-taiji/<worktree>/sessum-t15 --json && node scripts/probes/session-summary-channel/measure-edge-frames.mjs --out .run/t16-edge-frames-report.json",
+      "owner": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "authority": "packages/runtime/src/services/session/session-summary-publisher.ts",
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 七条 glob（runtime session services / core session+derive-status / shared 谓词与 SessionSummary 契约 / mobile-renderer 整包 / 探针族自身）diff 命中时开发期空载串行执行 run；PR / merge / CI 门禁不跑（ci.skipReason 登记）。资源 = app-instance 独占（serial：三资产共用一类真机资源，同 worktree 同时只能跑一个实例，三命令串行）。case 语义与判据契约 = acceptance.md（~/.agents/skill-data/tech-design/taiji/session-summary-channel/docs/acceptance.md T14/T15/T16 行；不入库，wire 契约锚 = publisher 源码头注释与 shared session-list-predicates.ts）。剧本实体住 .agents/skills/verify-taiji/scenarios/mobile-session-summary-list.mjs 与 mobile-disconnect-reconnect.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-PLUGINPROBE-01 同款登记形态）；仓内探针 measure-edge-frames.mjs 自包含（依赖 .agents 的 verify-taiji 装配库，RF-6 先例；exit 0=PASS / 1=哨兵失败 / 2=装配异常，结构化 JSON 报告经 --out 落盘）。T14 断言组：行 pill「运行中/待回答」点亮（deriveStatus working/waiting 优先级）+ config.sessions reply 计数字段（runningSubagents/runningWorkflows/pendingUiRequests，G1/G4）+ 三种终态翻转（不再需要点开即正确）+ upsert 帧字节 ≤1.2KB。T15 断言组：close code 分流三态（1001→restarting / 1006→reconnecting / 1008→failedHostClosed 或凭据重摄先行落 token-input——真机事实分支，failed 分支单测背书 connect-screen.test.ts）+ shell-failed-retry 点击恢复 + 预算耗尽落连接页。T16 判据：每边沿帧数 ≤3（O(1)）、单帧 ≤1229B、列表首读整表帧 ≤2、边沿窗口整表推送 = 0（F11 过渡广播退役）。前置：pnpm --filter @taiji/mobile-renderer build（壳静态托管 dist）；subagent/workflow 孙进程只有 mock-http 零 token 通道（faux 不可达）。"
     }
   ]
 }
