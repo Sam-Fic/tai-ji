@@ -446,13 +446,13 @@ describe("rebuild-manifest-dual-write", () => {
         agent: 'worker',
         model: 'prov/m1',
         mode: 'background',
-        task: 'dual write task',
+        // [B5 泛词消歧] 派发 prompt 字段 = taskPrompt（持久化键 `task` 的写点映射位）
+        taskPrompt: 'dual write task',
         slug: 'dual',
         startedAt: 1000,
         rootSessionId: ROOT_SESSION,
         parentRecordId: 'sa-parent',
         depth: 1,
-        chatMode: false,
         controller: new AbortController(),
       })
       Object.assign(record, {
@@ -1438,21 +1438,12 @@ describe('parseRunSnapshot', () => {
     expect(step.durationMs).toBe(9)
   })
 
-  it('TC-w5-parse-old：OLD 格式 (无 v) 尽力解析为 legacy overview，step status 推测', () => {
-    const overview = parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running') // 顶层 status
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    expect(overview!.startedAt).toBe('2026-01-01T00:00:00Z')
-    expect(overview!.budget.usedTokens).toBe(0)
-    expect(overview!.budget.usedCost).toBe(0)
-    // steps
-    expect(overview!.steps).toHaveLength(1)
-    const step = overview!.steps[0]
-    expect(step.index).toBe(0) // callCache 顺序索引
-    expect(step.status).toBe('pending') // content='' 空串不算完成标志 → pending
-    expect(step.sessionFile).toBeUndefined() // OLD 未持久化
+  it('TC-w5-parse-old：OLD 格式 (无 v，callCache 双轨) 显式不兼容 → null（[cleanup-legacy] 旧 record 快照随旧引擎退役，B11④）', () => {
+    // 旧格式解码包被整体删除：workflow_read 对存量 OLD 快照不再尽力解析（返回 null，
+    // 调用方按 ES-wf-snapshot-unparseable 跳过），防止旧引擎读臂回潮。
+    expect(parseRunSnapshot(OLD_SNAPSHOT_FIXTURE, 'wf-old-link', '/abs/wf-old.jsonl')).toBeNull()
+    // 带 v 但值在认识集合外（wf-run-v3 及之后）同样不解析
+    expect(parseRunSnapshot({ ...OLD_SNAPSHOT_FIXTURE, v: 'wf-run-v3' }, 'r', 's')).toBeNull()
   })
 
   it('TC-w5-parse-corrupt-nonobject：非对象输入（null/undefined/string/number/array）返回 null', () => {
@@ -1847,19 +1838,14 @@ describe('readRunSnapshot + parseRunSnapshot 磁盘回路（fixture）', () => {
     expect(overview!.steps[0].sessionId).toBeTruthy()
   })
 
-  it('TC-w5-disk-old-guard：OLD 快照落盘读回，尽力解析为 legacy overview', async () => {
+  it('TC-w5-disk-old-guard：OLD 快照落盘读回（读取层仍通），类型化按旧格式一刀切返回 null', async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'wf-disk-old-'))
     const wfPath = join(tmpDir, 'wf-old.jsonl')
     await writeFile(wfPath, JSON.stringify(OLD_SNAPSHOT_FIXTURE) + '\n')
 
+    // readRunSnapshot 是与格式无关的原始快照读取层（返 unknown）；格式判定归 parseRunSnapshot
     const snap = await readRunSnapshot(wfPath)
     expect(snap).not.toBeUndefined()
-    const overview = parseRunSnapshot(snap, 'wf-skip-ok', wfPath)
-    expect(overview).not.toBeNull()
-    expect(overview!.version).toBe('legacy')
-    expect(overview!.status).toBe('running')
-    expect(overview!.script).toBe('workflow-wf-skip-ok') // name 映射
-    // OLD callCache value 无 sessionFile → step 无跳转入口
-    expect(overview!.steps[0].sessionFile).toBeUndefined()
+    expect(parseRunSnapshot(snap, 'wf-skip-ok', wfPath)).toBeNull()
   })
 })
