@@ -35,9 +35,9 @@ export function registerIpcHandlers(deps: IpcHandlerDeps): void {
   registerBrowserHandlers(deps.browserViewManager, deps.getMainWindow)
   registerUpdateHandlers(deps)
   registerSoundHandlers()
-  // local-file servable 预检 + 源码读取 IPC（chat-html-support §6.9 D9）：挂载前准入
-  // 检查与源码态读取，谓词与 main.ts 的 local-file 协议 handler 同一模块；准入前缀 =
-  // 产物子树收窄范围（computeLocalFileReadPrefixes），无需注入 deps
+  // local-file servable 预检 + 源码读取 + 系统浏览器打开 IPC（chat-html-support §6.9 D9）：
+  // 挂载前准入检查、源码态读取与「在浏览器打开」一键入口，谓词与 main.ts 的 local-file
+  // 协议 handler 同一模块；准入前缀 = 产物子树收窄范围（computeLocalFileReadPrefixes），无需注入 deps
   registerLocalFileHandlers()
   registerRendererLogHandler()
   // [D6-⑨ u7] toolResult 图片落盘（含启动清扫：孤儿扫描 + 软上限）

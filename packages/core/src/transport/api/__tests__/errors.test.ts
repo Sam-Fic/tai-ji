@@ -5,8 +5,18 @@
 // 来源：
 //   - src/transport/api/__tests__/domains.test.ts（86 用例，skip 0）
 //   - src/transport/__tests__/errors.test.ts（5 用例，skip 0）
+//   - src/transport/api/__tests__/plugin-domain-rpc.test.ts（12 用例，skip 0）
+//   - src/transport/api/__tests__/background-task-domain.test.ts（6 用例，skip 0）
+//   - src/transport/api/__tests__/worktree.test.ts（3 用例，skip 0）
+//   - src/transport/api/__tests__/config-quota-call-refresh-domain.test.ts（4 用例，skip 0）
+//
+// 簇合并（test-growth 文件并簇）：后四者与 domains.test.ts 同属「域 RPC 薄封装」面，
+// mock 面相容（同 mock ../request 的 command；config 订阅面复用同一 ../events
+// onGlobalType 通道），故并入本文件，it 层名与断言语义零改动。
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { QuotaCallRefreshConfig } from '@taiji/shared'
+import type { BackgroundTaskRegistryEntry } from '@zhushanwen/extension-protocol'
 import * as btw from '../domains/btw'
 import * as chat from '../domains/chat'
 import { notDeliveredError, transportUnavailableError, isNotDeliveredError } from '../../errors'
@@ -27,6 +37,23 @@ import * as terminal from '../domains/terminal'
 import * as tts from '../domains/tts'
 import * as usage from '../domains/usage'
 import * as workspace from '../domains/workspace'
+import {
+  invokePlugin,
+  listAvailablePlugins,
+  getPluginCatalog,
+  sendPluginUiEvent,
+  listPlugins,
+  togglePlugin,
+  getPluginUiSnapshot,
+  clearPluginMountUi,
+  executePluginCommand,
+  preparePluginInstall,
+  confirmPluginInstall,
+  cancelPluginInstall,
+} from '../domains/plugin'
+import { list as listBackgroundTasks, output as outputBackgroundTask, kill as killBackgroundTask } from '../domains/background-task'
+import { worktreeApi } from '../domains/worktree'
+import { getQuotaCallRefresh, setQuotaCallRefresh, onQuotaCallRefresh } from '../domains/config'
 
 const mockCommand = vi.fn<(type: string, payload: unknown) => Promise<Record<string, unknown>>>()
 /** events mock：捕获 handler 供测试手动派发消息（模拟 server-push） */
@@ -1304,6 +1331,314 @@ describe("errors", () => {
       expect(isNotDeliveredError(transportUnavailableError('disconnected'))).toBe(false)
       expect(isNotDeliveredError(new Error('other'))).toBe(false)
       expect(isNotDeliveredError(undefined)).toBe(false)
+    })
+  })
+});
+
+// ======== 来源：plugin-domain-rpc.test.ts（provider-plugin-access D9 / D8 / U5，验收⑤「core domain 方法」段） ========
+// runtime 注册与 reply 组装由 packages/runtime/test/plugin-rpc-bundle.test.ts /
+// plugin-commands-executor-timeout.test.ts 承载；本段只验 renderer 侧发帧契约（两侧合起来 = RPC 往返）。
+describe("pluginDomainRpc", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockCommand.mockResolvedValue({})
+  })
+
+  describe('plugin.invoke 域封装（D9）', () => {
+    it('带 params：透传 pluginId/method/params，控制范围超时，解包 reply.result', async () => {
+      mockCommand.mockResolvedValue({ result: { loggedIn: true } })
+      const r = await invokePlugin('wool-workbuddy', 'getStatus', { providerId: 'wool-workbuddy' })
+      expect(mockCommand).toHaveBeenCalledWith(
+        'plugin.invoke',
+        { pluginId: 'wool-workbuddy', method: 'getStatus', params: { providerId: 'wool-workbuddy' } },
+      )
+      expect(r).toEqual({ loggedIn: true })
+    })
+
+    it('无 params：payload 不带 params 键（可选键省略形态）', async () => {
+      mockCommand.mockResolvedValue({ result: 'ok' })
+      await invokePlugin('wool-workbuddy', 'refreshCatalog')
+      expect(mockCommand.mock.calls[0]?.[1]).toEqual({ pluginId: 'wool-workbuddy', method: 'refreshCatalog' })
+    })
+  })
+
+  describe('清单域封装（U5）', () => {
+    it('listAvailablePlugins → plugin.listAvailable 无参帧 + reply 原样返回', async () => {
+      const reply = { plugins: [{ packageName: '@acme/plugin-wool-workbuddy', pluginId: 'wool-workbuddy', displayName: 'WorkBuddy', pluginVersion: '1.0.0', installed: false }] }
+      mockCommand.mockResolvedValue(reply)
+      const r = await listAvailablePlugins()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.listAvailable', {})
+      expect(r).toEqual(reply)
+    })
+
+    it('getPluginCatalog → plugin.catalog 无参帧 + reply 原样返回', async () => {
+      const reply = { entries: [{ packageName: '@acme/plugin-wool-workbuddy', pluginId: 'wool-workbuddy', displayName: 'WorkBuddy', pluginVersion: '1.0.0' }] }
+      mockCommand.mockResolvedValue(reply)
+      const r = await getPluginCatalog()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.catalog', {})
+      expect(r).toEqual(reply)
+    })
+  })
+
+  describe('plugin.uiEvent 域封装（D8，command 通道）', () => {
+    it('经 command 发 plugin.uiEvent 帧（payload 原样）并等 pong ack settle', async () => {
+      const payload = { pluginId: 'wool-workbuddy', viewId: 'authorize', componentId: 'pat', event: 'change', value: 'token' }
+      await expect(sendPluginUiEvent(payload)).resolves.toBeUndefined()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.uiEvent', payload)
+    })
+
+    it('未送达（WS 未 OPEN）→ command 立即 reject 透传，不留 65s 悬挂窗口（语义实装在 request.ts command 本体，此处验证透传）', async () => {
+      mockCommand.mockRejectedValue(
+        Object.assign(new Error('transport unavailable (ws not open)'), { code: 'disconnected', notDelivered: true }),
+      )
+      await expect(
+        sendPluginUiEvent({ pluginId: 'p', viewId: 'v', componentId: 'c', event: 'change', value: 1 }),
+      ).rejects.toMatchObject({ code: 'disconnected', notDelivered: true })
+    })
+  })
+
+  describe('插件运行态封装（S13：list / toggle / ui.snapshot / ui.clearMount）', () => {
+    it('listPlugins → plugin.list 无参帧，解包 reply.plugins', async () => {
+      const plugins = [{ id: 'wool-workbuddy', status: 'crashed' }]
+      mockCommand.mockResolvedValue({ plugins })
+      await expect(listPlugins()).resolves.toBe(plugins)
+      expect(mockCommand).toHaveBeenCalledWith('plugin.list', {})
+    })
+
+    it('togglePlugin → plugin.toggle 透传 pluginId/enabled，解包 reply.plugins', async () => {
+      const plugins = [{ id: 'wool-workbuddy', status: 'active' }]
+      mockCommand.mockResolvedValue({ plugins })
+      await expect(togglePlugin('wool-workbuddy', false)).resolves.toBe(plugins)
+      expect(mockCommand).toHaveBeenCalledWith('plugin.toggle', { pluginId: 'wool-workbuddy', enabled: false })
+    })
+
+    it('getPluginUiSnapshot → plugin.ui.snapshot 透传 filter（scope 二选一形态原样）', async () => {
+      const snapshot = { partitions: {} }
+      mockCommand.mockResolvedValue(snapshot)
+      const filter = { mountId: 'mount-1', pluginId: 'wool-workbuddy', viewId: 'authorize' }
+      await expect(getPluginUiSnapshot(filter)).resolves.toBe(snapshot)
+      expect(mockCommand).toHaveBeenCalledWith('plugin.ui.snapshot', filter)
+    })
+
+    it('getPluginUiSnapshot 缺省 filter = 全量拉取（空对象帧）', async () => {
+      mockCommand.mockResolvedValue({ partitions: {} })
+      await getPluginUiSnapshot()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.ui.snapshot', {})
+    })
+
+    it('clearPluginMountUi → plugin.ui.clearMount 透传 mountId 并等 pong ack settle', async () => {
+      await expect(clearPluginMountUi('mount-1')).resolves.toBeUndefined()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.ui.clearMount', { mountId: 'mount-1' })
+    })
+  })
+
+  describe('插件命令与两段式安装封装（D7/S7 + U4/U6）', () => {
+    it('executePluginCommand → plugin.executeCommand payload 原样透传并等 pong ack settle', async () => {
+      const payload = { pluginId: 'wool-workbuddy', commandId: 'probe-command', args: { k: 1 } }
+      await expect(executePluginCommand(payload)).resolves.toBeUndefined()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.executeCommand', payload)
+    })
+
+    it('preparePluginInstall → plugin.prepareInstall 透传 packageSpec，知情面 reply 原样返回', async () => {
+      const reply = { pluginId: 'wool-workbuddy', packageName: '@acme/plugin-wool-workbuddy', version: '1.0.0', capabilities: [], readPaths: [], permissions: [] }
+      mockCommand.mockResolvedValue(reply)
+      await expect(preparePluginInstall('@acme/plugin-wool-workbuddy')).resolves.toBe(reply)
+      expect(mockCommand).toHaveBeenCalledWith('plugin.prepareInstall', { packageSpec: '@acme/plugin-wool-workbuddy' })
+    })
+
+    it('confirmPluginInstall → plugin.confirmInstall 透传 pluginId，reply 原样返回', async () => {
+      const reply = { success: true }
+      mockCommand.mockResolvedValue(reply)
+      await expect(confirmPluginInstall('wool-workbuddy')).resolves.toBe(reply)
+      expect(mockCommand).toHaveBeenCalledWith('plugin.confirmInstall', { pluginId: 'wool-workbuddy' })
+    })
+
+    it('cancelPluginInstall → plugin.cancelInstall 透传 pluginId 并等 pong ack settle', async () => {
+      await expect(cancelPluginInstall('wool-workbuddy')).resolves.toBeUndefined()
+      expect(mockCommand).toHaveBeenCalledWith('plugin.cancelInstall', { pluginId: 'wool-workbuddy' })
+    })
+  })
+});
+
+// ======== 来源：background-task-domain.test.ts（corrupted 链路收尾补丁：list 透传 reply 对象形状） ========
+describe("backgroundTaskDomain", () => {
+  function makeEntry(taskId: string, overrides: Partial<BackgroundTaskRegistryEntry> = {}): BackgroundTaskRegistryEntry {
+    return {
+      taskId,
+      pid: 53241,
+      command: 'pnpm test',
+      outputFile: '/tmp/bt.log',
+      startedAt: 1_700_000_000_000,
+      state: 'running',
+      ownerPiPid: 40001,
+      sessionId: 'sess-1',
+      ...overrides,
+    }
+  }
+
+  beforeEach(() => {
+    mockCommand.mockReset()
+  })
+
+  describe('backgroundTask.list 透传（corrupted 链路收尾）', () => {
+    it('损坏拍：reply 全形透传（tasks 空 + corrupted:true），不折叠为纯数组', async () => {
+      const reply = { sessionId: 'sess-1', tasks: [], corrupted: true }
+      mockCommand.mockResolvedValue(reply)
+
+      const result = await listBackgroundTasks('sess-1')
+
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.list', { sessionId: 'sess-1' })
+      expect(result).toBe(reply)
+      expect(result.corrupted).toBe(true)
+      expect(result.tasks).toHaveLength(0)
+    })
+
+    it('正常拍：corrupted 显式 false 原样透传 + 条目全量（consumer parseListReply 对象分支命中）', async () => {
+      const entry = makeEntry('bt-1')
+      const reply = { sessionId: 'sess-1', tasks: [entry], corrupted: false }
+      mockCommand.mockResolvedValue(reply)
+
+      const result = await listBackgroundTasks('sess-1')
+
+      expect(result.tasks).toHaveLength(1)
+      expect(result.tasks[0].taskId).toBe('bt-1')
+      expect(result.corrupted).toBe(false)
+    })
+
+    it('corrupted 字段缺省（前向兼容形态）透传时不伪造值', async () => {
+      const reply = { sessionId: 'sess-1', tasks: [] }
+      mockCommand.mockResolvedValue(reply)
+
+      const result = await listBackgroundTasks('sess-1')
+
+      expect('corrupted' in result).toBe(false)
+    })
+  })
+
+  describe('backgroundTask.output 封装', () => {
+    it('maxBytes 未传：params 不出现该键', async () => {
+      mockCommand.mockResolvedValue({ sessionId: 'sess-1', taskId: 'bt-1', text: '', truncated: false, lost: true })
+      await outputBackgroundTask('sess-1', 'bt-1')
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.output', { sessionId: 'sess-1', taskId: 'bt-1' })
+    })
+
+    it('maxBytes 传入：params 展开 + lost reply 透传', async () => {
+      const reply = { sessionId: 'sess-1', taskId: 'bt-1', text: 'tail', truncated: true, lost: false }
+      mockCommand.mockResolvedValue(reply)
+      const result = await outputBackgroundTask('sess-1', 'bt-1', 4096)
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.output', { sessionId: 'sess-1', taskId: 'bt-1', maxBytes: 4096 })
+      expect(result).toBe(reply)
+      expect(result.lost).toBe(false)
+    })
+  })
+
+  describe('backgroundTask.kill 封装', () => {
+    it('command("backgroundTask.kill", { sessionId, taskId })，回执 reason 透传', async () => {
+      const reply = { sessionId: 'sess-1', taskId: 'bt-1', killed: true, reason: 'killed' as const }
+      mockCommand.mockResolvedValue(reply)
+      const result = await killBackgroundTask('sess-1', 'bt-1')
+      expect(mockCommand).toHaveBeenCalledWith('backgroundTask.kill', { sessionId: 'sess-1', taskId: 'bt-1' })
+      expect(result).toBe(reply)
+      expect(result.reason).toBe('killed')
+    })
+  })
+});
+
+// ======== 来源：worktree.test.ts（RPC type / payload 形状） ========
+describe("worktreeDomain", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockCommand.mockImplementation(async () => ({}))
+  })
+
+  describe('worktree 域 RPC 封装', () => {
+    it('create 透传 WorktreeCreateParams 并原样返回 reply', async () => {
+      const reply = { cwd: '/ws/root/wt/feat-x', branch: 'feat-x' }
+      mockCommand.mockResolvedValue(reply)
+      const params = { branch: 'feat-x', baseBranch: 'main', workspaceHint: 'dev' }
+      const r = await worktreeApi.create(params)
+      // create 是长任务（git add + setup 脚本 + 失败回滚），等待挂到 runtime 回执或断连收尾，无超时
+      expect(mockCommand).toHaveBeenCalledWith('worktree.create', params)
+      expect(r).toEqual(reply)
+    })
+
+    it('listBranches 携带 cwd', async () => {
+      const reply = { branches: [], defaultBranch: 'main' }
+      mockCommand.mockResolvedValue(reply)
+      const r = await worktreeApi.listBranches('/ws/root')
+      expect(mockCommand).toHaveBeenCalledWith('worktree.listBranches', { cwd: '/ws/root' })
+      expect(r).toEqual(reply)
+    })
+
+    it('list 携带 cwd', async () => {
+      const reply = { worktrees: [] }
+      mockCommand.mockResolvedValue(reply)
+      const r = await worktreeApi.list('/ws/root')
+      expect(mockCommand).toHaveBeenCalledWith('worktree.list', { cwd: '/ws/root' })
+      expect(r).toEqual(reply)
+    })
+  })
+});
+
+// ======== 来源：config-quota-call-refresh-domain.test.ts（quota-call-refresh §G4） ========
+// runtime 注册与 reply 组装由 runtime 的 quota-call-refresh-config-message-handler 测试承载；
+// 本段只验 renderer 侧发帧契约。
+describe("configQuotaCallRefreshDomain", () => {
+  const globalTypeHandlers = new Map<string, (msg: { payload: unknown }) => void>()
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    globalTypeHandlers.clear()
+    // ../events mock 工厂把 onGlobalType 转发到 mockOnGlobalType——本段把它接到捕获表，
+    // 供订阅类用例手动派发（与独立文件时的 mock 工厂内建捕获表等价）
+    mockOnGlobalType.mockImplementation((type: string, handler: (msg: { payload: unknown }) => void) => {
+      globalTypeHandlers.set(type, handler)
+      return () => {
+        globalTypeHandlers.delete(type)
+      }
+    })
+    mockCommand.mockResolvedValue({ config: { threshold: 50 }, corrupted: false })
+  })
+
+  describe('config.getQuotaCallRefresh 域封装', () => {
+    it('帧 type 与 payload 形状正确，reply 解包为 { config, corrupted }', async () => {
+      mockCommand.mockResolvedValue({ config: { threshold: 7 }, corrupted: true })
+      const r = await getQuotaCallRefresh()
+      expect(mockCommand).toHaveBeenCalledWith('config.getQuotaCallRefresh', {})
+      expect(r).toEqual({ config: { threshold: 7 }, corrupted: true })
+    })
+
+    it('reply 缺 corrupted 字段时解包为 false', async () => {
+      mockCommand.mockResolvedValue({ config: { threshold: 50 } })
+      const r = await getQuotaCallRefresh()
+      expect(r.corrupted).toBe(false)
+    })
+  })
+
+  describe('config.setQuotaCallRefresh 域封装', () => {
+    it('config 走 payload.config 通道，reply 解包同构', async () => {
+      const cfg: QuotaCallRefreshConfig = { threshold: 9 }
+      mockCommand.mockResolvedValue({ config: { threshold: 9 }, corrupted: false })
+      const r = await setQuotaCallRefresh(cfg)
+      expect(mockCommand).toHaveBeenCalledWith('config.setQuotaCallRefresh', { config: cfg })
+      expect(r).toEqual({ config: { threshold: 9 }, corrupted: false })
+    })
+  })
+
+  describe('config.onQuotaCallRefresh 订阅封装', () => {
+    it('订阅全局 config.quotaCallRefresh 通道，payload 解包（corrupted 缺省 false）', () => {
+      const seen: Array<{ cfg: QuotaCallRefreshConfig; corrupted: boolean }> = []
+      const off = onQuotaCallRefresh((cfg, corrupted) => seen.push({ cfg, corrupted }))
+      const handler = globalTypeHandlers.get('config.quotaCallRefresh')
+      expect(handler).toBeDefined()
+      handler?.({ payload: { config: { threshold: 6 } } })
+      handler?.({ payload: { config: { threshold: 8 }, corrupted: true } })
+      expect(seen).toEqual([
+        { cfg: { threshold: 6 }, corrupted: false },
+        { cfg: { threshold: 8 }, corrupted: true },
+      ])
+      off()
+      expect(globalTypeHandlers.has('config.quotaCallRefresh')).toBe(false)
     })
   })
 });

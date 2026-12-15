@@ -1,5 +1,13 @@
+/**
+ * 字体来源层单测（FileFontSource 导入命名/FontFace 契约 + SystemFontSource 家族聚合）。
+ *
+ * 两来源层是并列实现（文件导入 / 系统枚举），同文件承载（原 system-font-source.test.ts
+ * 已并入，describe/it 原样搬运）。共用 hooks：beforeEach 装假 FontFace/document.fonts；
+ * afterEach 的 restore() 即 vi.unstubAllGlobals()，同时收敛系统测试的 queryLocalFonts stub。
+ */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FileFontSource, suggestFontFamily, type FileFontSourceDeps } from '../file-font-source'
+import { SystemFontSource } from '../system-font-source'
 import type { ReadFontBytesResult } from '@taiji/shared'
 import { installFakeFontEnvironment } from './font-test-environment'
 
@@ -90,5 +98,45 @@ describe('FileFontSource 导入命名与 FontFace 调用契约', () => {
       filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff', 'woff2'] }],
     })
     expect(suggestFontFamily('/fonts/My.Font.woff2')).toBe('My.Font')
+  })
+})
+
+// ═══ 来源：system-font-source.test.ts（系统字体枚举）═══
+describe('SystemFontSource 家族聚合', () => {
+  it('同家族多 face/style 去重，按家族名排序（小样本覆盖 1031→316 的同一算法）', async () => {
+    const query = vi.fn(async () => [
+      { family: 'Maple Mono', style: 'Regular' },
+      { family: 'Menlo', style: 'Regular' },
+      { family: 'Maple Mono', style: 'Bold' },
+      { family: 'PingFang SC', style: 'Regular' },
+      { family: 'Menlo', style: 'Italic' },
+      { family: 'Maple Mono', style: 'Italic' },
+      { family: 'Menlo', style: 'Bold' },
+    ])
+    vi.stubGlobal('queryLocalFonts', query)
+
+    const entries = await new SystemFontSource().list()
+    expect(entries).toEqual([
+      { family: 'Maple Mono', source: 'system' },
+      { family: 'Menlo', source: 'system' },
+      { family: 'PingFang SC', source: 'system' },
+    ])
+  })
+
+  it('无应用层缓存：连续 list 都调用 queryLocalFonts', async () => {
+    const query = vi.fn(async () => [{ family: 'Menlo' }])
+    vi.stubGlobal('queryLocalFonts', query)
+    const source = new SystemFontSource()
+    await source.list()
+    await source.list()
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['返回空数组', async () => []],
+    ['抛权限错误', async () => { throw new Error('permission denied') }],
+  ])('权限受限形态：%s → 空清单且不抛错', async (_name, implementation) => {
+    vi.stubGlobal('queryLocalFonts', vi.fn(implementation))
+    await expect(new SystemFontSource().list()).resolves.toEqual([])
   })
 })

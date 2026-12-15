@@ -1,7 +1,7 @@
 // apps/electron/preload/preload.ts
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
-import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, QUOTA_REFRESH_COOKIE,
+import type { LatestReleaseInfo, UpdateStage, UpdateSettings, UpdateErrorPayload, ProxyTestResult, LaunchResult, UpdateCheckResult, UpdateInstallResult, CompatibleRestartCapability, PiGuidance, RendererLogPayload, ImageCacheWritePayload, ImageCacheWriteResult, DebugRunLogRetentionResult, DiagnosticExportBundlePayload, DiagnosticExportBundleResult, SessionJsonlExportPayload, SessionJsonlExportResult, RemoteAccessInfo, ShieldsFacesPayload, OverlayContentKind, BrowserFrameState, LocalFileServableResult, LocalFileReadResult, LocalFileOpenResult, RuntimeTargetSnapshot, QuotaRefreshCookiePayload, QuotaRefreshCookieResult, ReadFontBytesResult, RendererHeapSample, RemoteLinkStatus, RemoteLinkFailureKind, RemoteHostView } from '@taiji/shared'
+import { RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, LOCAL_FILE_OPEN_IN_BROWSER, QUOTA_REFRESH_COOKIE,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_TARGET_SNAPSHOT, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   RL_GET_STATUS, RL_STATUS_UPDATED, RL_CONNECT, RL_DISCONNECT, RL_RESTART_RUNTIME, RL_DISCOVER, RL_DISCOVER_RESULT, RL_HOSTS_LIST, RL_HOSTS_SAVE, RL_HOSTS_REMOVE,
   CREATE_WINDOW, GET_WINDOWS, FOCUS_WINDOW, WINDOW_LIST_UPDATED, WINDOW_MINIMIZE, WINDOW_TOGGLE_MAXIMIZE, WINDOW_TOGGLE_FULLSCREEN, WINDOW_IS_FULLSCREEN, WINDOW_CLOSE, FULLSCREEN_CHANGED, TERMINAL_FOCUS_CHANGED,
@@ -94,6 +94,13 @@ export interface ElectronAPI { // oe-exempt:20261003:framework:类型契约先�
    * 回落既有 cwd 通道。
    */
   localFileRead(absPath: string): Promise<LocalFileReadResult>
+  /**
+   * 在系统默认浏览器打开产物 HTML（内联预览容器头部「在浏览器打开」一键入口）：
+   * 准入 = 与 `localFileRead` 同一白名单谓词 + `.html` / `.htm` 扩展名闸（闸门理由单点在
+   * main `isHtmlDocumentPath`）；通过后 main 侧 `shell.openPath` 交系统默认程序。
+   * 失败回结构化 `{ ok: false, reason }`，不向 renderer 抛错。
+   */
+  localFileOpenInBrowser(absPath: string): Promise<LocalFileOpenResult>
   /** 监听 macOS 全屏状态变化 */
   onFullscreenChanged(callback: (payload: { isFullscreen: boolean }) => void): () => void
   // ── 窗口控制（三平台自绘红黄绿点击，ADR-0200）─────────────────
@@ -405,11 +412,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readFontBytes: (path: string) => ipcRenderer.invoke(READ_FONT_BYTES, { path }),
   openExternal: (url: string) => ipcRenderer.invoke(OPEN_EXTERNAL, url),
   revealInFolder: (filePath: string) => ipcRenderer.invoke(REVEAL_IN_FOLDER, filePath),
-  // 通道名 SSOT = @taiji/shared 的 LOCAL_FILE_SERVABLE / LOCAL_FILE_READ
-  // （packages/shared/src/ipc-channels.ts）；main 侧 gateway/local-file-handlers 同 import
-  // ——两侧禁止字面量分叉
+  // 通道名 SSOT = @taiji/shared 的 LOCAL_FILE_SERVABLE / LOCAL_FILE_READ /
+  // LOCAL_FILE_OPEN_IN_BROWSER（packages/shared/src/ipc-channels.ts）；main 侧
+  // gateway/local-file-handlers 同 import——两侧禁止字面量分叉
   localFileServable: (absPath: string) => ipcRenderer.invoke(LOCAL_FILE_SERVABLE, absPath),
   localFileRead: (absPath: string) => ipcRenderer.invoke(LOCAL_FILE_READ, absPath),
+  localFileOpenInBrowser: (absPath: string) => ipcRenderer.invoke(LOCAL_FILE_OPEN_IN_BROWSER, absPath),
   onFullscreenChanged: (callback: (payload: { isFullscreen: boolean }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: { isFullscreen: boolean }) => callback(payload)
     ipcRenderer.on(FULLSCREEN_CHANGED, handler)

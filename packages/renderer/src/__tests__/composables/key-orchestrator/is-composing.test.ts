@@ -12,8 +12,13 @@
  *
  * 测试框架：vitest（happy-dom）；真实 KeyboardEvent / Composition 事件 + 真实 core 状态。
  * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/key-orchestrator/
+ *
+ * 同文件内另承载输入区的组合态守卫（原 composition-guard.test.ts 已并入）：两者共用
+ * 同一套 compositionstart/end 事实源，分居「编排器键路」与「输入区吞键判据」两端。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
 
 const windowClose = vi.fn(() => Promise.resolve())
 vi.mock('@/lib/ipc', () => ({
@@ -37,6 +42,7 @@ import {
   resetOrchestratorFixtures,
   startOrchestrator,
 } from './helpers'
+import { useCompositionGuard } from '@/composables/panel/composition-flag'
 
 beforeEach(() => {
   resetOrchestratorFixtures()
@@ -114,5 +120,64 @@ describe('IME 组合态三键一律不动作（isComposing 检查统一前置）
     handleToggleBottomDrawerShortcut()
     expect(containerStates().bottom, '再按 ⌃` 收回').toBe(false)
     stop()
+  })
+})
+
+// ═══ 来源：composition-guard.test.ts（输入区组合态守卫，ADR-0200）═══
+/**
+ * useCompositionGuard 单测。
+ *
+ * 锁死合一判据 shouldSwallow 的双保险语义：窗口级组合标记（compositionstart/end
+ * 挂 window capture）与事件自身 isComposing 任一为真即吞键——两条链手拼判据的
+ * 收敛点，新增输入区的统一入口。
+ */
+
+const CompositionHost = defineComponent({
+  setup() {
+    const { composing, shouldSwallow } = useCompositionGuard()
+    return { composing, shouldSwallow }
+  },
+  render() { return h('div') },
+})
+
+/** 仅携带 isComposing 的伪键盘事件（守卫只消费该字段）。 */
+function imeKeyEvent(isComposing: boolean): KeyboardEvent {
+  return { isComposing } as KeyboardEvent
+}
+
+describe('useCompositionGuard（ADR-0200）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('无组合态：吞键判据为 false', () => {
+    const wrapper = mount(CompositionHost)
+    expect(wrapper.vm.shouldSwallow(imeKeyEvent(false))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('compositionstart 后吞键（窗口 capture 监听生效），compositionend 后恢复', async () => {
+    const wrapper = mount(CompositionHost)
+    expect(wrapper.vm.shouldSwallow(imeKeyEvent(false))).toBe(false)
+
+    window.dispatchEvent(new Event('compositionstart'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.composing).toBe(true)
+    expect(wrapper.vm.shouldSwallow(imeKeyEvent(false))).toBe(true)
+
+    window.dispatchEvent(new Event('compositionend'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.vm.composing).toBe(false)
+    expect(wrapper.vm.shouldSwallow(imeKeyEvent(false))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('事件自身 isComposing 为真时吞键（引擎乱序面双保险）', () => {
+    const wrapper = mount(CompositionHost)
+    expect(wrapper.vm.shouldSwallow(imeKeyEvent(true))).toBe(true)
+    wrapper.unmount()
   })
 })

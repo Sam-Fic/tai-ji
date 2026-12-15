@@ -378,7 +378,7 @@ export { PI_HOLDER_SOCKET_ENV, APP_VERSION_ENV, PI_BINARY_SHA256_ENV, MAIN_PID_E
 // Electron IPC 通道名 SSOT（u-foundation：全量 invoke / 推送通道常量——preload 与
 // main 两侧注册 import 消费，renderer 经 preload electronAPI 方法面间接使用）。
 export {
-  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ,
+  RENDERER_LOG, IMAGE_CACHE_WRITE, DEBUG_RUN_LOG_RETENTION, DIAGNOSTICS_EXPORT_BUNDLE, DIAGNOSTICS_HEAP_SAMPLE, SESSION_EXPORT_JSONL, LOCAL_FILE_SERVABLE, LOCAL_FILE_READ, LOCAL_FILE_OPEN_IN_BROWSER,
   RUNTIME_PORT, RUNTIME_ERROR, RUNTIME_RESTARTING, RUNTIME_FAILED, GET_RUNTIME_START_ERROR, RUNTIME_RESTART,
   // 连接目标快照读口（connection-datasync-ssot §6.1，u1 同批接线 preload / renderer ipc）
   GET_RUNTIME_TARGET_SNAPSHOT,
@@ -397,8 +397,8 @@ export {
 export type {
   LocalFileServableReason,
   LocalFileServableResult,
-  LocalFileReadReason,
-  LocalFileReadResult,
+  LocalFileReadReason, LocalFileReadResult,
+  LocalFileOpenReason, LocalFileOpenResult,
 } from './ipc-payloads'
 // renderer-log 通道 payload 类型（u2：preload ElectronAPI 签名与 main
 // handler 校验共用同一形态声明，防两端漂移；main 侧仍做运行时再校验，见 ipc-payloads.ts 头注释）。

@@ -1,13 +1,14 @@
 /**
  * 合并产物（round5-f S8，簇 3-10 拆对子集）。
  *
- * 来源四文件（describe/it 原样搬运）：use-context-usage（14 例）、useAccordionGuard
+ * 来源五文件（describe/it 原样搬运）：use-context-usage（14 例）、useAccordionGuard
  * （14 例）、useToast.limiter（3 例，原 node 环境）、session-display-status（3 例，
- * 原 node 环境）——两 node 文件为纯逻辑，并入默认环境产物（波 1 迁移先例）。
+ * 原 node 环境）、session-file-format（5 例，原 node 环境）——三 node 文件为纯逻辑，
+ * 并入默认环境产物（波 1 迁移先例）。
  * mock 复筛已核：use-context-usage 的深路径 session 域 mock（仅 getContext）与
  * @/api spread 门面（helpers/session-context-mock，{...actual, session} 形态）不入
- * 其余三节链（AccordionGuard 仅 vue、sessionStatus 仅 type re-export、useToast 仅
- * vue + @taiji/shared）。
+ * 其余四节链（AccordionGuard 仅 vue、sessionStatus 仅 type re-export、useToast 仅
+ * vue + @taiji/shared、sessionFileFormat 仅字符串纯函数）。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { defineComponent, h, ref, nextTick } from 'vue'
@@ -30,6 +31,7 @@ import { useAccordionGuard } from '@/composables/features/settings/useAccordionG
 import { useToast, setToastLimiter } from '@/composables/useToast'
 import { UI_TOAST_LIMITS } from '@taiji/shared'
 import { DISPLAY_STATUS, DOT_CLASS, isSessionCompleted } from '@/composables/logic/sessionStatus'
+import { formatShortSessionFile } from '@/composables/logic/session-file-format'
 import type { SessionStatus } from '@taiji/shared'
 // ═══ 来源：use-context-usage.test.ts ═══
 // ── mock 边界：getContext RPC mock 掉；门面 session 重指回 mock 的 domain ──
@@ -1105,5 +1107,46 @@ describe('U-B: DISPLAY_STATUS / isSessionCompleted 判据 SSOT', () => {
       const isGreen = DOT_CLASS[DISPLAY_STATUS[s]] === 'bg-success'
       expect(isSessionCompleted(s)).toBe(isGreen)
     }
+  })
+})
+
+// ═══ 来源：session-file-format.test.ts（原 node 环境，pragma 已去除）═══
+/**
+ * formatShortSessionFile 纯函数单测。
+ *
+ * 测什么 bug：pi session 文件命名是 `<ISO_timestamp>_<uuidv7>.jsonl`，
+ * 展示需取 uuidv7 前 8 位（对齐 coding-agent SDK 示例 slice(0,8)）。
+ * 防的 bug：
+ * - 正则解析失败时兜底（不能崩，不能返回空）
+ * - 前 8 位 vs 后 8 位的混淆（uuidv7 前缀含时间戳，前 8 位才有语义）
+ * - 无扩展名 / 路径含特殊字符等边界
+ */
+describe('formatShortSessionFile', () => {
+  it('U1: 标准格式取 uuidv7 前 8 位', () => {
+    const path =
+      '/Users/u/.taiji/agent/sessions/cwd-hash/2026-07-09T11-16-46-632Z_019f4698-2fa8-791c-858f-d02ba39d9676.jsonl'
+    expect(formatShortSessionFile(path)).toBe('019f4698.jsonl')
+  })
+
+  it('U2: 仅文件名（无目录前缀）也能解析', () => {
+    expect(formatShortSessionFile('2026-07-09T08-00-16-918Z_019f45e4-4a16-7584-aa4e-1a1e69383a47.jsonl')).toBe(
+      '019f45e4.jsonl',
+    )
+  })
+
+  it('U3: 空字符串兜底返回占位符', () => {
+    expect(formatShortSessionFile('')).toBe('')
+  })
+
+  it('U4: 无下划线分隔的兜底——取 basename 去扩展名后前 8 位', () => {
+    // 非 pi 标准命名（如用户自定义），退化为 basename 前 8 位
+    expect(formatShortSessionFile('/some/path/abcdefgh1234.jsonl')).toBe('abcdefgh.jsonl')
+  })
+
+  it('U5: 路径含多个下划线只匹配最后一个 _xxx.jsonl', () => {
+    // cwd hash 目录名含下划线，不能误匹配目录段
+    const path =
+      '/Users/u/.taiji/agent/sessions/--Users-u-Code-proj_workspace--/2026-07-09T11-16-46-632Z_019f4698-2fa8-791c.jsonl'
+    expect(formatShortSessionFile(path)).toBe('019f4698.jsonl')
   })
 })
