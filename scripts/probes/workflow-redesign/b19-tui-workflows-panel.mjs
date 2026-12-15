@@ -33,7 +33,9 @@ import { startRigWithTps, readJournalById, reduceRun } from './t2-lib.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..', '..')
 const PI_BIN = join(repo, 'apps', 'electron', 'resources', 'pi', 'pi-darwin-arm64')
-const WORKFLOW2_EXT = join(repo, 'extensions', 'universal', 'subagent-workflow', 'src', 'workflow2', 'index.ts')
+// workflow2 不是独立 extension 入口（域装配点由包组合根 src/index.ts 消费）——挂包根正式入口，
+// 与 taiji 装载同源（同 _lib.mjs WORKFLOW2_EXT 的 card-07-A9 修复）。
+const WORKFLOW2_EXT = join(repo, 'extensions', 'universal', 'subagent-workflow', 'index.ts')
 const BASE_TOOL_ENHANCE_EXT = join(repo, 'extensions', 'universal', 'base-tool-enhance', 'index.ts')
 const PENDING_EXT = join(repo, 'extensions', 'universal', 'pending-notifications', 'src', 'index.ts')
 const STRUCTURED_OUTPUT_EXT = join(repo, 'extensions', 'universal', 'structured-output', 'index.ts')
@@ -471,7 +473,8 @@ return { ok: a.ok && b.ok && h1.ok && h2.ok };
     while (Date.now() < readyDeadline) {
       // 就绪信号 = 启动横幅的扩展清单（扩展装载是启动链最后一段；composer 随后可输入）。
       const text = screenText()
-      if (text.includes('[Extensions]') && text.includes('workflow2')) { ready = true; break }
+      // 包根入口注册名 = subagent-workflow（旧 src/workflow2/index.ts 入口时代显示 workflow2）。
+      if (text.includes('[Extensions]') && text.includes('subagent-workflow')) { ready = true; break }
       if (pi.child.exitCode !== null) break
       await sleep(60)
     }

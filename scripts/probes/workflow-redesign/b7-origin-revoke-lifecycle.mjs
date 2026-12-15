@@ -582,24 +582,23 @@ async function runTwoWorkflowsViaExplicitPrompts(d1, dirs, runsDir) {
   await waitIdle(d1)
   await d1.call('prompt', { message: 'Start the fast workflow.' })
   if (!(await d1.waitSettled(mark, 60000))) throw new Error('D1 turn 1 not settled')
-  // run1 终局后再起 looper（独立 prompt；run 终局与通知缺失无依赖）
-  const fastRunIdWait = d1.waitFor(() => {
+  // 先等 fast run 终局再起 looper（串行化 prep）：两 run 成员共用 mock-sub 队列的唯一一步，
+  // 并发窗口内 loop-0 抢先消耗会把 fast 的成员挤成 404 failed，漏投通知契约面
+  // （done/completed）随之漂移——被测行为是「漏投 + 补投」，不测并发竞争。
+  const fastRunId = await d1.waitFor(() => {
     for (const runId of listRunIds(runsDir)) {
       const events = readJsonlSafe(join(runsDir, `${runId}.jsonl`)) ?? []
       if (events.some((e) => e.type === 'run.settled')) return runId
     }
     return undefined
   }, 60000, 100)
-  const mark2 = d1.mark()
-  await d1.call('prompt', { message: 'Start the looper workflow.' })
-  if (!(await d1.waitSettled(mark2, 60000))) throw new Error('D1 turn 2 not settled')
-
-  // run1（fast）终局但通知缺失（port 未绑定）
-  const fastRunId = await fastRunIdWait
   if (fastRunId === undefined) throw new Error('fast run never settled')
   fact('sweep-fastRunId', fastRunId)
   const noticeCountAfterFast = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
   obs('B7_miss_witnessed_no_notice', noticeCountAfterFast === 0, noticeCountAfterFast)
+  const mark2 = d1.mark()
+  await d1.call('prompt', { message: 'Start the looper workflow.' })
+  if (!(await d1.waitSettled(mark2, 60000))) throw new Error('D1 turn 2 not settled')
   return fastRunId
 }
 
@@ -664,19 +663,34 @@ async function reconcileAndAssertRedelivery(d2, dirs, fastRunId, loopRunId) {
   // session_start(reload) 驱动一次对账边沿，随后断言通知落盘与契约字段。
   await waitIdle(d2)
   await d2.call('prompt', { message: '/probe_reload' })
-  const delivered = await d2.waitFor(() => {
+  const waitForNotice = () => d2.waitFor(() => {
     const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
     return count >= 1 ? count : undefined
   }, 30000, 100)
+  let delivered = await waitForNotice()
+  if (delivered === undefined) {
+    // session_start 边沿的对账跑在 delivery-port 重绑之前（扩展注册序：workflow2 先于
+    // base-tool-enhance）——reload 后首条边沿可能撞 port 缺席 / disposed 残留而错过
+    // （rejected 不入去重窗，下一对账边沿幂等重查，失败不吞通知）。对账的确定性边沿 =
+    // agent_settled（回合收尾，port 已在场）：驱动一个无工具空回合再等补投。被测行为
+    // 不变：漏投通知经对账边沿补投 + 契约字段 + 幂等不重投；边沿微观时序不是断言面。
+    const mark = d2.mark()
+    await d2.call('prompt', { message: 'reconcile edge ping (no tools)' })
+    await d2.waitSettled(mark, 30000).catch(() => {})
+    delivered = await waitForNotice()
+  }
   const sessionText = sessionJsonlText(dirs)
   const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
   obs('B7_reconcile_redelivered_missed_notice', wfResultCount >= 1 && sessionText.includes(`"notifyId":"wf-done:${fastRunId}"`), `count=${wfResultCount}`)
   obs('b7_notice_single_entry', delivered === 1 && wfResultCount === 1, wfResultCount)
   obs('B7_notice_contract_fields', sessionText.includes(`"notifyId":"wf-done:${fastRunId}"`) && sessionText.includes('"outcome":"done"') && sessionText.includes('"reason":"completed"'), `notifyId=wf-done:${fastRunId}`)
 
-  // 幂等：第二次对账边沿（再 reload）不重投（delivery-port 按 notifyId 判重吞掉）
+  // 幂等：第二次对账边沿（再 reload + 收尾边沿）不重投（delivery-port 按 notifyId 判重吞掉）
   await d2.call('prompt', { message: '/probe_reload' })
   await waitIdle(d2)
+  const idemMark = d2.mark()
+  await d2.call('prompt', { message: 'idempotence edge ping (no tools)' })
+  await d2.waitSettled(idemMark, 30000).catch(() => {})
   const wfResultAfter = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
   obs('b7_reconcile_idempotent', wfResultAfter === 1, wfResultAfter)
 }

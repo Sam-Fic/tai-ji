@@ -432,18 +432,28 @@ function makeFactoryAt(startSeq) {
       && view.lifecycle === 'interrupted',
       `last event=${last.type}#${last.seq} modelOverride=${JSON.stringify(view.modelOverride)} lifecycle=${view.lifecycle}`)
   }
-  // running 态磁盘 run → 允许；settled 后 terminal → 拒且零写入
+  // running 态磁盘 run → M6 稳态单写者归属后 fail-fast（running = 活宿主 worker 推进中，
+  // 外部进程 editJournal 就是第二写者）；探针直写 settler 收终后 terminal → 拒且零写入。
   {
     const runId = generateWorkflowRunId()
     const path = workflowRunJournalPath(sid, runId, dataDir)
     const writer = new JournalWriter(path, 1)
     await writer.append({ type: 'run.created', runId, rootSessionId: sid, workflowName: 'b1-model-run', displayScriptPath: '/d/m2.js', scriptSource: 'log(1);', args: {} })
     await writer.flush()
-    await engine.setModel(sid, runId, 'prov-r', 'model-r')
-    const runningEvents = readJournalEvents(path)
-    const runningOk = runningEvents.length === 2 && runningEvents[1].type === 'model.overridden' && reduce(runningEvents).lifecycle === 'running'
-    // 外部追加后 seq 计数与旧 writer 脱钩：按当前事件数重建 settler（生产同式）
-    const settler = new JournalWriter(path, runningEvents.length + 1)
+    const bytesBeforeRunning = readFileSync(path)
+    let runningRejected = false
+    let runningCode = ''
+    try {
+      await engine.setModel(sid, runId, 'prov-r', 'model-r')
+    } catch (err) {
+      runningRejected = err instanceof Workflow2Error && err.code === 'run_already_running'
+      runningCode = err instanceof Workflow2Error ? err.code : err?.message
+    }
+    obs('b1.engine.setModel.running', runningRejected && bytesBeforeRunning.equals(readFileSync(path)),
+      `running disk setModel → ${runningRejected ? `rejected (${runningCode})` : 'NOT rejected'}; journal bytes unchanged=${bytesBeforeRunning.equals(readFileSync(path))}`)
+    // 外部追加后 seq 计数与旧 writer 脱钩：按当前事件数重建 settler（生产同式）——探针直写等价
+    // 「属主宿主自己收终」，绕开磁盘写门归属判定（第二写者禁令针对的是外部进程写活 run）。
+    const settler = new JournalWriter(path, readJournalEvents(path).length + 1)
     await settler.append({ type: 'run.settled', outcome: 'done' })
     await settler.flush()
     const bytesBefore = readFileSync(path)
@@ -456,7 +466,6 @@ function makeFactoryAt(startSeq) {
       code = err instanceof Workflow2Error ? err.code : err?.message
     }
     const bytesAfter = readFileSync(path)
-    obs('b1.engine.setModel.running', runningOk, `running setModel appends model.overridden (events=${runningEvents.length})`)
     obs('b1.engine.setModel.terminal-reject', terminalRejected && bytesBefore.equals(bytesAfter),
       `terminal setModel → ${terminalRejected ? `rejected (${code})` : 'NOT rejected'}; journal bytes unchanged=${bytesBefore.equals(bytesAfter)}`)
   }

@@ -306,10 +306,13 @@ return {
   obs('b2.spill.big-spilled',
     typeof bigSettled?.spillRef === 'string' && !('result' in bigSettled),
     `big step.settled spillRef=${bigSettled?.spillRef ? 'present' : 'MISSING'} result=${'result' in (bigSettled ?? {}) ? 'LEAKED' : 'absent'}`)
+  // spillRef 现为 basename 指针（回放依据 resolve 单点在 journal-store resolveSpillRef）——
+  // 断言指针形态 + join(artifactsDir) 后的真实落点存在与体量。
+  const spillPath = bigSettled?.spillRef !== undefined ? join(ARTIFACTS_DIR, bigSettled.spillRef) : undefined
   obs('b2.spill.artifacts-formula',
-    bigSettled?.spillRef === join(ARTIFACTS_DIR, `wf-${started.runId}-1.json`) && existsSync(bigSettled.spillRef) && statSync(bigSettled.spillRef).size > RESULT_SPILL_THRESHOLD_BYTES,
-    `spill file inside <dataDir>/ext-sessions/${SID}/artifacts/, size=${bigSettled?.spillRef ? statSync(bigSettled.spillRef).size : 'n/a'} bytes`)
-  const spilledRoundTrip = bigSettled?.spillRef !== undefined ? (() => { try { return JSON.parse(readFileSync(bigSettled.spillRef, 'utf8')).blob === bigValue } catch { return false } })() : false
+    bigSettled?.spillRef === `wf-${started.runId}-1.json` && spillPath !== undefined && existsSync(spillPath) && statSync(spillPath).size > RESULT_SPILL_THRESHOLD_BYTES,
+    `spillRef basename form, file inside <dataDir>/ext-sessions/${SID}/artifacts/, size=${spillPath !== undefined && existsSync(spillPath) ? statSync(spillPath).size : 'n/a'} bytes`)
+  const spilledRoundTrip = spillPath !== undefined ? (() => { try { return JSON.parse(readFileSync(spillPath, 'utf8')).blob === bigValue } catch { return false } })() : false
   obs('b2.spill.round-trip', spilledRoundTrip, 'spill file content JSON.parse round-trips to the original big value')
   obs('b2.spill.small-inline',
     smallSettled !== undefined && 'result' in smallSettled && smallSettled.result?.ok === true && smallSettled.result?.value?.msg === 'tiny'
