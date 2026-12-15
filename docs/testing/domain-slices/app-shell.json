@@ -21,6 +21,7 @@
   },
   "tests": [
     "packages/renderer/src/__tests__/App.test.ts",
+    "packages/renderer/src/lib/__tests__/ipc-local-file.test.ts",
     "packages/renderer/src/components/shell/__tests__/PiSetupGuidance.test.ts",
     "packages/renderer/src/__tests__/boot/**",
     "packages/renderer/src/__tests__/composables/fork-keymap.test.ts",
