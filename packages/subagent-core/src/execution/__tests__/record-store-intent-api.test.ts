@@ -1116,8 +1116,13 @@ describe("settleRound 回合落定事实化（subagent-observability u3）", () 
     // 构造性不满足，stopReason 不写。
     expect(record.stopReason).toBeUndefined();
     expect(record.result).toBe("");
-    // 落定快照恒带回合数事实（F1-46：turns 随落定定格——本用例 record 零 turn）。
-    expect(record.lastRound).toEqual({ promptDisposition: "handled", turns: 0 });
+    // 落定快照恒带回合数事实（F1-46：turns 随落定定格——本用例 record 零 turn）；
+    // settledAt = 落定时点（随落定快照，与 record-execution-idle 帧 ts 同值单源）。
+    expect(record.lastRound).toEqual({
+      promptDisposition: "handled",
+      turns: 0,
+      settledAt: expect.any(Number),
+    });
     const frame = readIdleFrame("bg-handled");
     expect(frame?.stopReason).toBeUndefined();
     expect(frame?.engineStopReason).toBeUndefined();
