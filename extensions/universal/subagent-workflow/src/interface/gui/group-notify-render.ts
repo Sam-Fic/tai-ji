@@ -21,8 +21,11 @@ import { BorderedBgBox } from "./bg-notify-render.ts";
 import { truncLine } from "../tui/tui-kit.ts";
 import type { ThemeLike } from "../format/format.ts";
 
-/** 头行最大显示宽度（组名过长截断，统计段保持可见）。 */
-const HEAD_MAX_WIDTH = 72;
+/** 头行最大显示宽度：容纳图标 + 契约上限 35 字符的组 id + 完整成败统计段
+ *  （`✓ group "<35>" — delivery #N — M member(s): ok A / failed B / cancelled C` ≈ 103 可视列）。 */
+const HEAD_MAX_WIDTH = 104;
+/** 头行固定段的可视宽度：图标 + 空格 + `group ""` 引号包裹（组名之外的全部非统计字符）。 */
+const HEAD_FIXED_WIDTH = 2 + 'group ""'.length;
 /** 正文行（文件路径）最大显示宽度。 */
 const BODY_MAX_WIDTH = 80;
 
@@ -79,8 +82,12 @@ export function renderGroupNotifyMessage(
       : record.cancelled > 0
         ? { icon: "■", color: "muted" as const }
         : { icon: "✓", color: "success" as const };
+  const stats = ` — delivery #${record.delivery} — ${record.ok + record.failed + record.cancelled} member(s): ok ${record.ok} / failed ${record.failed} / cancelled ${record.cancelled}`;
+  // 组名按剩余预算截断（统计段优先可见）：契约允许 groupId 到 35 字符，整行尾截断会把
+  // 成败统计整段切掉——组名是可识别的短标签，统计才是通知的正文。
+  const nameBudget = Math.max(1, HEAD_MAX_WIDTH - stats.length - HEAD_FIXED_WIDTH);
   const head = truncLine(
-    `${t.fg(glyph.color, glyph.icon)} ${t.bold(`group "${record.groupId}"`)}${t.fg("dim", ` — delivery #${record.delivery} — ${record.ok + record.failed + record.cancelled} member(s): ok ${record.ok} / failed ${record.failed} / cancelled ${record.cancelled}`)}`,
+    `${t.fg(glyph.color, glyph.icon)} ${t.bold(`group "${truncLine(record.groupId, nameBudget)}"`)}${t.fg("dim", stats)}`,
     HEAD_MAX_WIDTH,
   );
   const body = t.fg("dim", truncLine(record.resultFile, BODY_MAX_WIDTH));
