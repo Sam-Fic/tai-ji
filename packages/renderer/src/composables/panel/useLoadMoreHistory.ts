@@ -82,7 +82,10 @@ export function useLoadMoreHistory(
   sessionId: () => string,
   /**
    * 列表项数 getter（顶部条占位判据：无条目时条不渲染，占位归 0）。
-   * 前置条件：getter 不得引用 setup 期「本调用点之后才声明的绑定」——isPrepend 复位
+   * 前置条件①：getter 必须读响应式数据源（如 store 数组 length）——isPrepend 复位 watch
+   * 以 getter 读数变化为复位触发源，非响应式 getter 下长度变化不复位，静默退化回
+   * finally-only 复位。
+   * 前置条件②：getter 不得引用 setup 期「本调用点之后才声明的绑定」——isPrepend 复位
    * watch 创建即求值 getter，组件内经 onMounted 延迟注册规避 TDZ（MessageStream 的 getter
    * 闭包引用后置声明的 streamItems）；组件外（无当前实例）同步直接注册，后置声明绑定会
    * 即时命中 TDZ。

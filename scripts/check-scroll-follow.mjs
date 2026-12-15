@@ -31,6 +31,9 @@
  *   scrollTo(scrollHeight) 主路径 + healSResidual 1px 自愈位移，STANDARDS §3.2 /
  *   PERFORMANCE §1-10）。virtua 仍是唯一 scrollTop 状态 owner（外部写经其 scroll 监听
  *   吸收），白名单外的 DOM 直写会绕开唯一入口的脱离判据，一律拦截。
+ *   口径边界：检查面只拦「直接写 scrollTop / 调 scrollTo」两类形态；同族写形态
+ *   （scrollBy / scroll / scrollIntoView / scrollTop++/--）不在拦截面——跟随链路当前
+ *   无此类写入点，出现新的此类写入时先扩本检查模式再落码（登记制，同白名单扩登记流程）。
  *
  * 注释行豁免（实施计划偏差 #6 主 agent 裁决）：lineage/历史性注释提及（如
  * useVirtuaFollow.ts 头部 R3 事故背景注释、MessageStream.vue vlistBottom 死路径标注）

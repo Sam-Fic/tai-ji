@@ -16,6 +16,12 @@
 
 候选修法：`onSessionRebuild` 同步复位 `sHealPending = false`（与 `lastOffset = NaN` 同一入口，一行改动）。终局 PR 期裁决是否实施。
 
+## ③ 关联披露（第 2 轮审查补充，随本条一并裁决）
+
+- healSResidual 与 force smooth 动画互斥：胶囊点击 force smooth 场景下，首个 scroll 回声触发的 1px 自愈直写会取消进行中的原生平滑动画（CSSOM View：scrollTop 写取消 smooth），动画停在半路；收敛抑制窗防误脱离、150ms 后 scroll-end 冲销清零，不锁死。发生率受 S 产生源已封死约束（主路径 DOM 真值 + 原生平滑不再产生 S），窗口极窄。
+- `jumpResidualS` 以 `getItemOffset(0) === -S` 反推 virtua 内部 S 记账（依赖 raw(0)=0 与 `$getItemOffset = raw − S` 不变量），属对 virtua 内部 store 的耦合读数；裸键补丁使 virtua 升级在 install 期响亮失败（不静默漂移），单测按 mock 语义锁定行为。终局裁决①时一并评估是否在自愈读数处登记 virtua 版本锚点。
+- clamp 变体：scrollTop=0 时 ±1px 自愈写被 clamp 恒等、无 scroll 事件、门挂起——候选修法②不覆盖此路径，裁决时一并考虑。
+
 ## 关联
 
 - 实装：`packages/renderer/src/composables/panel/useVirtuaFollow.ts`（scrollToRealBottom 主路径 / healSResidual / onSessionRebuild）
