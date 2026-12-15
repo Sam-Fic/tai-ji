@@ -175,13 +175,17 @@ describe('P1: registry 并发写×读 1000 次 parse 成功率 100%', () => {
     mkdirSync(dirname(registryPath()), { recursive: true })
     writeFileSync(registryPath(), `${JSON.stringify({ version: 1, entries: [makeEntry({ taskId: 'bt-init' })] }, null, 2)}\n`, 'utf8')
     let writes = 0
-    const writer = setInterval(() => {
+    let writerActive = true
+    const writerTick = (): void => {
+      if (!writerActive) return
       // 模拟 extension/reaper 写侧：tmp + rename 原子写（循环 rename 新文件）
       const tmp = `${registryPath()}.tmp_writer_${process.pid}`
       writeFileSync(tmp, `${JSON.stringify({ version: 1, entries: [makeEntry({ taskId: `bt-w${writes}` })] }, null, 2)}\n`, 'utf8')
       renameSync(tmp, registryPath())
       writes++
-    }, 0)
+      setImmediate(writerTick)
+    }
+    setImmediate(writerTick)
     let reads = 0
     let corrupted = 0
     try {
@@ -191,7 +195,7 @@ describe('P1: registry 并发写×读 1000 次 parse 成功率 100%', () => {
         if (reads % 25 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
       }
     } finally {
-      clearInterval(writer)
+      writerActive = false
     }
     expect(reads).toBe(1000)
     expect(corrupted).toBe(0)

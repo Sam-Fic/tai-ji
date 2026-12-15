@@ -22,7 +22,9 @@
       "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue",
       "packages/renderer/src/components/panel/GitPanel.vue",
       "packages/renderer/src/composables/features/sidebar/useBackgroundTasks.ts",
-      "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue"
+      "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
+      "packages/renderer/src/components/sidebar/FileView.vue",
+      "packages/renderer/src/components/workspace/PanelContainer.vue"
     ],
     "shared": [
       "packages/shared/src/file-changed.ts",
@@ -47,7 +49,8 @@
     "packages/runtime/test/git-panel-invalidation.test.ts",
     "packages/runtime/src/infra/system/output-file-watcher.test.ts",
     "packages/runtime/test/background-task-output-watch.test.ts",
-    "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts"
+    "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

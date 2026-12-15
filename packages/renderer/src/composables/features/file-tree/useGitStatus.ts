@@ -35,12 +35,13 @@
  * 不再依赖 watch 手动清空（watch 清理派反模式）。pending 是 transient UI guard（阻塞
  * 重复点击 / 操作串行），不按 session 分区。
  */
-import { ref, computed, watch, inject, provide, reactive, type InjectionKey, type Ref, type ComputedRef } from 'vue'
+import { ref, computed, watch, inject, provide, reactive, getCurrentScope, onScopeDispose, type InjectionKey, type Ref, type ComputedRef } from 'vue'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { git as gitApi } from '@/api'
 import { useSessionEvents } from '@/composables/features/chat/useSessionEvents'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useFileTreeStore } from '@/stores/fileTree'
+import { refreshVisibleFaces, registerVisibleFace } from './refresh-visible-faces'
 import type { GitStatusResult } from '@taiji/shared'
 
 /** git 四态（优先级 conflict > dirty > staged > clean） */
@@ -287,12 +288,26 @@ export function useGitStatus(sessionIdRef: Ref<string | null> | (() => string | 
     })
   }
 
-  // 切换 session 时刷新——分区天然隔离（新 sid 读到 init 默认值：result=null/commitMsg=''/
-  // error=''），不需要手动清空。watch immediate 保持首挂载时拉取。
+  // 补偿边沿统一入口可见面注册（realtime-file-refresh E17 / F8 / F9）：git 面（面板 + 树角标
+  // overlay）在 useGitStatus 实例存续期间始终是当前聚焦 session 的可见面；sid 由 getSid 解析，
+  // 刷新按 sid 校验（非当前 session 不刷——单面板下实例只服务 focusedSessionId）。
+  if (getCurrentScope()) {
+    const unregisterFace = registerVisibleFace({
+      getSid: () => getSessionId(),
+      refresh: (sid) => {
+        if (sid === getSessionId()) void refresh()
+      },
+    })
+    onScopeDispose(unregisterFace)
+  }
+
+  // 切换 session / 首挂载边沿（补偿边沿统一入口，E17）：经 refreshVisibleFaces 重拉当前可见面
+  // （本面注册在案，git.status 经同一尾随队列刷新一次；树 / 预览面若有可见消费者同批刷新）。
+  // 分区天然隔离（新 sid 读到 init 默认值：result=null/commitMsg=''/error=''），不需要手动清空。
   watch(
     sidRef,
-    () => {
-      void refresh()
+    (sid) => {
+      if (sid) refreshVisibleFaces(sid)
     },
     { immediate: true },
   )

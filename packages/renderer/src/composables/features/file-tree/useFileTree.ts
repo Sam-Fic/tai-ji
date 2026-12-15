@@ -118,6 +118,17 @@ export function useFileTree() {
   }
 
   /**
+   * 补偿边沿重拉（realtime-file-refresh E17 / F8 / F9）：对已加载的树重拉顶层根与全部展开中
+   * 目录（各经尾随重拉队列一次，不翻 loading、不动展开态）。未加载过树的 session（首次进入由
+   * loadTree 首拉）无可见内容可补拉，直接跳过。由 refreshVisibleFaces 统一入口 / FileView 挂载边沿调用。
+   */
+  function refreshVisibleTree(sessionId: string): void {
+    if (!store.getTree(sessionId)) return
+    reloadDir(sessionId, '')
+    for (const dir of store.liveExpandedDirs(sessionId)) reloadDir(sessionId, dir)
+  }
+
+  /**
    * 失效统一入口（两路信号汇合：`file:changed` 帧 / ready 帧）：
    * - all=false：按变更路径取父目录链标 invalidated；其中展开中的目录与顶层根立即重拉
    * - all=true：树内全部目录标 invalidated；顶层根 + 全部展开中目录立即重拉
@@ -351,5 +362,6 @@ export function useFileTree() {
     setupInvalidation,
     setupLiveInvalidation,
     applyInvalidation,
+    refreshVisibleTree,
   }
 }

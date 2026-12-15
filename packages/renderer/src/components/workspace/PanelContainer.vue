@@ -272,6 +272,7 @@ import { usePanelStore } from '@/stores/panel'
 import { useSessionStore } from '@/stores/session'
 import { useSessionDerivations } from '@/composables/features/chat/useSessionDerivations'
 import { provideGitStatus } from '@/composables/features/file-tree/useGitStatus'
+import { setupDrawerCompensationEdge } from '@/composables/features/file-tree/refresh-visible-faces'
 import { useDrawerSplitWidth, useBottomDrawerHeight } from '@/composables/features/drawer/useDrawerSplitWidth'
 import { useDrawerContentDispatch } from '@/composables/features/drawer/useDrawerContentDispatch'
 import { focusComposer } from '@/composables/features/app/key-orchestrator'
@@ -407,6 +408,16 @@ function onDrawerToggle(): void {
  *  git 入口按钮已从 PanelHeader 移除（用户裁决 2026-10-06）：仅删顶栏入口，drawer git tab
  *  能力保留（openDrawerTab('git') 通道与 GitPanel 挂载不动，后续可经编程路径再接入口）。 */
 provideGitStatus(() => panelSessionId.value)
+
+// 补偿边沿（realtime-file-refresh E17 / F9）：drawer 打开 / 切 tab 是用户动作边沿 → 经统一入口
+// 重拉当前 session 可见面各一次（树 / 预览 / git 面板；隐藏窗口与非可见 session 分区无注册面，
+// 不刷新）。同 session 内的 drawer 边沿才触发（切 session 的分区控制态跳变归 session 切换边沿，
+// 由 useGitStatus 的 sid watcher 经同一入口驱动，避免同一边沿两次重拉）。
+setupDrawerCompensationEdge({
+  sid: () => panelSessionId.value,
+  isOpen: () => drawerOpen.value,
+  activeTab: () => drawerTab.value,
+})
 
 // ── AC-13：drawer 打开期间 agent 新消息感知（壳层职责，C3；旧 SideDrawer 逻辑迁移）──
 // drawer 打开时对话流被遮挡，agent 新消息需非侵入式感知（spec §4.5）。

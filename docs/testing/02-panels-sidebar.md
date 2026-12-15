@@ -118,6 +118,11 @@ file-filter-input input → store.setFilter(query)（useFileTree 200ms 防抖提
        → 顶层根重拉走 store.mergeRootTree（保已展开目录的懒加载 children，已删路径 graceful 移除）
   └─ useGitStatus：同一帧 → git.status 重拉（外部 git add 只写 .git/index 也能反映到变更集）
   └─ AI turn 边界的 message.file_changes ready 帧 → 同一入口 applyInvalidation（两路信号一处合并）
+  └─ E17 补偿边沿统一入口 refreshVisibleFaces(sid)（refresh-visible-faces.ts；窗口 focus /
+       visibilitychange→visible、drawer 打开·切 tab、切换 session）：对已注册可见面（树 / 预览 /
+       git 面板 + overlay）各重拉一次（各面内部复用尾随重拉队列，零 timer）；可见面仅在组件挂载
+       （有可见消费者）时注册、卸载即注销——非可见 session 分区不订阅不刷新（F8），切回 / 挂载
+       边沿补一次；单面失败不阻断其余面
 ```
 
 设计 SSOT：ADR-0219（docs/adr/decisions.md）；帧契约：`packages/shared/src/file-changed.ts`；`type` 字段仅提示不作语义（darwin 文件内容修改也报 `rename`），消费方一律按 path 裁决。
@@ -215,6 +220,11 @@ pnpm dev
 | B4 运行中计时事件边沿 | 运行中命令的 `bash-task-meta-duration` 文本在两次输出到达之间递增（打开 / 切任务 / 两帧边沿重算 `now`，无独立 timer）；期间无 drawer 交互（drawer 不动） |
 | B5 无订阅零帧 | drawer 从未打开过运行中任务 → 该任务期间 `backgroundTask:outputChanged` 帧数 = 0（B 通道计数 + CDP 确认 renderer 未发 `backgroundTask.outputWatch`）；`backgroundTask:updated` 仍到达（既有行为不变） |
 | B6 输出文件丢失 | 运行中任务的输出日志文件被外部删除 → 下一次 `outputChanged` / `updated` 重拉后输出区显示 lost 态提示（`bash-task-output-unavailable`，既有「输出不可用」文案），不显示旧内容（`bash-task-output` 消失） |
+| C1 失焦补偿 | 窗口失焦（window blur 事件驱动）期间外部新建 / 改写文件 → 重新聚焦（window focus 事件）后树行新文件出现（展开态保持）、预览 `detail-content` 含新标记行、git 面板变更集 = `git status --porcelain`；B 通道聚焦后三面各重拉恰一次（`file.tree` 1 / `file.tree.expand(docs)` 1 / `file.read` 1 带 `ifNoneMatch` / `git.status` 1） |
+| C2 切走零重拉 / 切回一次重拉 | 两个 session A / B（两个临时仓库）：切到 B 后在 A 仓库外部改文件（runtime 已广播 A 的 `file:changed`）→ A 分区零重拉 RPC（按 `payload.sessionId = A` 过滤 `file.tree` / `file.tree.expand` / `file.read` / `git.status` 均 0）；切回 A 后 `git.status` 1 / `file.tree` 1 / `file.tree.expand(docs)` 1 且树行与磁盘一致、`docs` 仍展开 |
+| C3 drawer 关闭期间改动重开补偿 | 预览 tab 打开后关闭 drawer（`detail-pane` 卸载 → 期间该文件零 `file.read`）→ 外部改写该文件 → 重开 drawer（同 tab）：`detail-content` = 磁盘新内容、`detail-tab` data-path 不变 count=1；重开边沿恰一次 `file.read` 带 `ifNoneMatch`、回执全量新内容 + 新 etag（notModified 非真） |
+| X1 静态无 timer 扫描 | `node e2e/file-live/x1-static-no-timer.mjs`：目录级扫描失效重拉模块族（runtime infra/system、services/background-task、shared protocol、core file/background-task api 域、renderer file-tree feature、stores/fileTree.ts、BackgroundTaskDetailPanel.vue）`setInterval(` / `setTimeout(`；允许清单仅两行（git-head-watcher 500ms debounce、useFileTree 200ms 过滤防抖），其余命中列文件与行 exit 1；pass 输出 `no-timer-ok` |
+| X2 帧形状进程内探针 | `node --import tsx e2e/file-live/x2-frame-shape.mjs`：临时目录驱动真实 CwdWatcher / OutputFileWatcher 收集帧样本——每帧含 `sessionId`、`file:changed` 无 content / text、`backgroundTask:outputChanged` 仅 `sessionId` + `taskId`；哨兵裸 `fs.watch(recursive)` 收到合成 `change:<根 basename>` 后让出一个 setImmediate 轮次断言 CwdWatcher 零帧，随后写真实文件恰一帧且不含根 basename；pass 输出 `frame-shape-ok` |
 
 ## 8. Playwright E2E 测试（已落地）
 
