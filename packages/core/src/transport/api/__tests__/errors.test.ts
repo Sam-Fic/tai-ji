@@ -616,6 +616,15 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[5].slice(0, 2)).toEqual(['session.setSubagentEngineDefaultModel', { engineId: 'zcode', modelRef: 'zai-coding-cn/glm-5.3' }])
     })
 
+    it('getSubagentStreamState：[B4 wire recordId→subagentId 过渡] 新键 subagentId 与旧键 recordId 同写同值（旧 runtime 读兼容），reply 原样透传', async () => {
+      mockCommand.mockResolvedValueOnce({ sessionId: 's1', recordId: 'sa', phase: 'running' })
+      await expect(session.getSubagentStreamState('s1', 'sa')).resolves.toEqual({ sessionId: 's1', recordId: 'sa', phase: 'running' })
+      expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual([
+        'session.getSubagentStreamState',
+        { sessionId: 's1', subagentId: 'sa', recordId: 'sa' },
+      ])
+    })
+
     it('workflow 派生：getWorkflows / getAgentCallHistory / getAgentCallFilePath / workflowAction / subagentAction', async () => {
       mockCommand.mockResolvedValueOnce({ workflows: [{ runId: 'r1' }] })
       // [RT-4#8] 结构化返回透传（workflows + oversize?）：api domain 不再解包 .workflows

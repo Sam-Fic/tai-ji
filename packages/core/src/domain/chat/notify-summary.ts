@@ -49,7 +49,7 @@ export interface NotifySummary {
 /** 聚合中间记录：bg-notify 单条/批成员与 workflow-result 归一形态（去重 + 判据 + 耗时共用） */
 interface NotifyRecordEntry {
   /** 去重键：BgNotifyRecord.id（轮终 key `id:round` 的 id 部）/ workflow details.runId /
-   *  quota-watch 终态消息 msg.id（dmg-r1-4） */
+   *  quota-watch 终态消息 msg.id（dmg-r1-4）/ 组交付 `notifyId:subagentId`（按成员去重） */
   key: string
   /** 轮次排序键（round ?? -1；归档/提示类无 round 让位于轮终；workflow 无轮次概念恒 -1） */
   round: number
@@ -136,15 +136,16 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
   }
   // subagent 组交付（subagent-domain-redesign §6.2 M2）：一次交付一条消息，聚合按
   // 成员展开（count = 成员数、失败成员进 failedCount）——与 batch 展开成员同口径。
-  // 去重键 = details.notifyId（每次交付唯一幂等键）；round = delivery 序号（同组多次
-  // 交付去重时后交付让位于前交付的取法反了——notifyId 每交付唯一，round 不参与去重，
-  // 恒 -1 让位于轮终记录）；无逐成员时间字段，不计入耗时聚合。
+  // 去重键 = notifyId + 成员 subagentId：同次交付重放（notifyId 幂等键）按成员去重，
+  // 成员之间互不吞计（只用 notifyId 会让同次交付的多成员在去重时折叠成首成员一条，
+  // 失败成员被首成员的成败冒充）；round = -1 恒让位于轮终记录；无逐成员时间字段，
+  // 不计入耗时聚合。
   if (msg.customType === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
     const parsed = parseSubagentGroupNotifyDetails(msg.details)
     if (!parsed) return { records: [], unparsed: 1 }
     return {
       records: parsed.members.map((m) => ({
-        key: parsed.notifyId,
+        key: `${parsed.notifyId}:${m.subagentId}`,
         round: -1,
         outcome: m.status === 'failed' ? 'failed' : m.status === 'cancelled' ? 'neutral' : 'success',
       })),
