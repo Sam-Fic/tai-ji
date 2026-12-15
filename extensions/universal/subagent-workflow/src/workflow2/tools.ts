@@ -166,7 +166,8 @@ function renderStepRows(steps: Array<{ stepIndex: number; status: string; name: 
 	let out = rows.map((r) => r.line).join("\n");
 	if (out.length > STATUS_RENDER_BUDGET_CHARS) {
 		const failedLines = rows.filter((r) => r.failed).map((r) => r.line);
-		out = [...failedLines, ...(failedLines.length > 0 ? "\n(truncated; failed rows prioritized)" : [])].join("\n").slice(0, STATUS_RENDER_BUDGET_CHARS);
+		// 截断标注作为独立一行（数组元素）：裸字符串经展开运算符会按字符拆成逐行单字。
+		out = [...failedLines, ...(failedLines.length > 0 ? ["(truncated; failed rows prioritized)"] : [])].join("\n").slice(0, STATUS_RENDER_BUDGET_CHARS);
 	}
 	return out;
 }
