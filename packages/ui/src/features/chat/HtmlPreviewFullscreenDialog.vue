@@ -19,7 +19,7 @@
     <DialogContent
       hide-close
       data-testid="html-preview-fullscreen-dialog"
-      class="flex h-[92vh] w-[95vw] flex-col gap-0 overflow-hidden p-0"
+      class="flex h-[92vh] w-[95vw] max-w-[95vw] flex-col gap-0 overflow-hidden p-0"
     >
       <DialogTitle class="sr-only">{{ t('panel.htmlPreview.fullscreenTitle') }}</DialogTitle>
       <DialogDescription class="sr-only">{{ t('panel.htmlPreview.fullscreenDesc') }}</DialogDescription>

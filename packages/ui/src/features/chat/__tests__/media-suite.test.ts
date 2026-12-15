@@ -340,17 +340,22 @@ describe('全屏预览（Dialog 内 iframe 与内联同一 src，单实例执行
 
       const dialog = document.body.querySelector('[data-testid="html-preview-fullscreen-dialog"]')
       expect(dialog).not.toBeNull()
+      // DialogContent 基类带 max-w-lg（twMerge 里 w 与 max-w 不同组）——必须显式覆盖，
+      // 否则「全屏」实际只有 512px 宽
+      expect(dialog?.className).toContain('max-w-[95vw]')
       // Dialog 内 iframe：与内联同一 local-file src + 同一 sandbox 单权限（opaque origin）
       const dialogFrame = document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')
       expect(dialogFrame?.getAttribute('src')).toBe('local-file:///abs/report.html?r=1')
       expect(dialogFrame?.getAttribute('sandbox')).toBe('allow-scripts')
-      // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本）
+      // 单实例不变量：打开期间内联 iframe 卸载（不双开脚本），但保留同高占位
       expect(frame(wrapper).exists()).toBe(false)
+      expect(wrapper.find('[data-testid="html-preview-frame-spacer"]').exists()).toBe(true)
 
       clickInBody('html-preview-fullscreen-close')
       await flush()
       await nextTick()
       expect(document.body.querySelector('[data-testid="html-preview-fullscreen-frame"]')).toBeNull()
+      expect(wrapper.find('[data-testid="html-preview-frame-spacer"]').exists()).toBe(false)
       expect(frame(wrapper).exists()).toBe(true)
     } finally {
       cleanup(wrapper)
@@ -505,6 +510,26 @@ describe('在浏览器打开（deps.openArtifactInBrowser 一键入口）', () =
       await flush()
       expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.notFound')
       await wrapper.setProps({ path: '/abs/b.html' })
+      await flush()
+      expect(openErrorRow(wrapper).exists()).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('打开失败后刷新成功 → 错误行清除（预览已恢复不撒谎）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const openArtifactInBrowser = vi.fn()
+      .mockRejectedValue(Object.assign(new Error('localFileOpenInBrowser failed: not_found'), { reason: 'not_found' }))
+    const wrapper = await mountInView({ path: '/abs/report.html' }, {
+      probeArtifact: vi.fn().mockResolvedValue({ servable: true }),
+      openArtifactInBrowser,
+    })
+    try {
+      await openBrowserBtn(wrapper).trigger('click')
+      await flush()
+      expect(openErrorRow(wrapper).text()).toBe('panel.htmlPreview.notFound')
+      await refreshBtn(wrapper).trigger('click')
       await flush()
       expect(openErrorRow(wrapper).exists()).toBe(false)
     } finally {

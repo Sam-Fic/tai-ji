@@ -185,6 +185,14 @@
           :src="iframeSrc"
           title="html-preview"
         />
+        <!-- 全屏期间占位：内联 iframe 已卸载（单实例），但保留同一高度——否则消息流
+             高度在 Modal 后塌成 0、关闭瞬间列表跳一次 -->
+        <div
+          v-else
+          data-testid="html-preview-frame-spacer"
+          class="block w-full"
+          :class="expanded ? 'h-[720px]' : 'h-[480px]'"
+        />
       </div>
 
       <!-- 源码态：iframe 卸载，内容经 deps.readArtifact 读取后交宿主提供的 #source 插槽
@@ -496,6 +504,8 @@ async function refresh(): Promise<void> {
   }
   if (probeState.value.kind === 'servable' || probeState.value.kind === 'skipped') {
     revision.value += 1
+    // 刷新成功 = 文件重新可服务：清掉上一次「在浏览器打开」失败的旧错误行
+    openErrorReason.value = null
   }
 }
 
