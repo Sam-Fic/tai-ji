@@ -10,8 +10,8 @@
  * [K-9] 跨 store 失效编排（W6 起，W19/D-9 改 ready 帧驱动）：setupInvalidation 经共享 helper
  * watch chat store 的 file_changes ready 转变 → 按 sessionId 过滤 → applyInvalidation。
  * store 不自行监听（stores 间禁止 import）。overlay 回写（setGitOverlay 第二调用点，
- * loadTree 之外）由 useFileChangeInvalidation 内部职责二承担——ready 后 debounce 300ms →
- * git.status RPC → setGitOverlay（W15 预聚合自动重建）。
+ * loadTree 之外）并入 useGitStatus 的尾随重拉队列（realtime-file-refresh E10 / E11：与 git
+ * 面板同源、零 timer；旧 useFileChangeInvalidation 的 300ms debounce 已退役）。
  *
  * 实时失效（realtime-file-refresh 设计实体 E7 / E8 / E11，用户裁决 A 放行 2026-12-15）：
  * - 失效源两路（`file:changed` 帧 = runtime CwdWatcher 的 OS fs 事件；ready 帧 = AI turn 边界的

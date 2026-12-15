@@ -693,3 +693,154 @@ describe('GitStateService repo 观测器（缓存治理批 4 U10）', () => {
     expect(calls).toEqual(['/repo'])
   })
 })
+
+/**
+ * 失效链（realtime-file-refresh F7 / E10 / G5）：file:changed 帧 → 组合根 invalidateByCwd → 变更集失效；
+ * 在途 getStatus 期间到达的失效不丢失（dead 标记防旧值复活）；曾为仓库的 cwd 丢失 .git 显式不可用。
+ */
+describe('GitStateService 失效链（realtime-file-refresh F7 / G5）', () => {
+  const REPO_STATUS = '## main\0 M a.ts\0'
+  const REPO_STATUS_WITH_EXTERNAL = '## main\0 M a.ts\0?? external.txt\0'
+
+  it('invalidateByCwd 在 getStatus 在途期间到达：在途旧结果不回写缓存；重拉读到外部改动后的新状态（在途失效不丢失）', async () => {
+    const fake = createFakeExecutor()
+    const svc = createService(fake.executor)
+    fake.setImpl(async (_cwd, command) =>
+      command === 'status' ? { stdout: REPO_STATUS, stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 },
+    )
+    // 播种缓存（面板此前已拉到状态）
+    const seeded = await svc.getStatus('sid-1', '/repo')
+    expect(seeded.files.map((f) => f.path)).toEqual(['a.ts'])
+
+    let phase: 'old' | 'new' = 'old'
+    let releaseStatus: ((res: GitExecutorResult) => void) | undefined
+    fake.setImpl((_cwd, command) => {
+      if (command !== 'status') return Promise.resolve({ stdout: '', stderr: '', exitCode: 0 })
+      if (phase === 'old') {
+        return new Promise<GitExecutorResult>((resolve) => { releaseStatus = resolve })
+      }
+      return Promise.resolve({ stdout: REPO_STATUS_WITH_EXTERNAL, stderr: '', exitCode: 0 })
+    })
+
+    vi.advanceTimersByTime(2001) // 越过 TTL，发起一次在途 getStatus
+    const inflight = svc.getStatus('sid-1', '/repo')
+    await flush()
+    expect(fake.countOf('status')).toBe(2) // 播种 1 + 在途 1
+
+    // 在途期间 file:changed 帧到达 → 组合根调 invalidateByCwd（覆盖该 cwd 全部 session）
+    svc.invalidateByCwd('/repo')
+    // 在途旧结果落定（外部改动前发起）：调用方仍拿到结果，但不得回写缓存
+    phase = 'new'
+    releaseStatus?.({ stdout: REPO_STATUS, stderr: '', exitCode: 0 })
+    const stale = await inflight
+    expect(stale.files.map((f) => f.path)).toEqual(['a.ts'])
+
+    // 尾随重拉重新执行（未命中缓存、未复用在途死条目）→ 外部改动可见
+    const fresh = await svc.getStatus('sid-1', '/repo')
+    expect(fresh.files.map((f) => f.path).sort()).toEqual(['a.ts', 'external.txt'])
+    expect(fake.countOf('status')).toBe(3)
+  })
+
+  it('invalidateByCwd 清非仓库负缓存：.git 出现（file:changed 失效边沿）后重新探测并收敛为仓库（不残留 60s 陈旧）', async () => {
+    const fake = createFakeExecutor()
+    const svc = createService(fake.executor)
+    let repo = false
+    fake.setImpl(async (_cwd, command) => {
+      if (!repo) return { stdout: '', stderr: NOT_REPO_STDERR, exitCode: 128 }
+      if (command === 'status') return { stdout: REPO_STATUS, stderr: '', exitCode: 0 }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const first = await svc.getStatus('sid-1', '/repo')
+    expect(first.isRepo).toBe(false)
+    expect(first.gitUnavailableReason).toBeUndefined()
+    expect(fake.countOf('status')).toBe(1)
+    // 负缓存命中：二次调用零 spawn
+    await svc.getStatus('sid-1', '/repo')
+    expect(fake.countOf('status')).toBe(1)
+
+    // `.git` 创建（fs 事件 → 组合根 invalidateByCwd）→ 负缓存清 → 下一次重拉重新探测
+    repo = true
+    svc.invalidateByCwd('/repo')
+    const fresh = await svc.getStatus('sid-1', '/repo')
+    expect(fresh.isRepo).toBe(true)
+    expect(fresh.files.map((f) => f.path)).toEqual(['a.ts'])
+    expect(fake.countOf('status')).toBe(2)
+  })
+
+  it('已知仓库丢失 .git（cwd 变非仓库）：显式不可用（not_a_repo），不写负缓存；.git 恢复后立即可读（G5）', async () => {
+    const fake = createFakeExecutor()
+    const svc = createService(fake.executor)
+    let state: 'repo' | 'gone' = 'repo'
+    fake.setImpl(async (_cwd, command) => {
+      if (state === 'gone') return { stdout: '', stderr: NOT_REPO_STDERR, exitCode: 128 }
+      if (command === 'status') return { stdout: REPO_STATUS, stderr: '', exitCode: 0 }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const initial = await svc.getStatus('sid-1', '/repo')
+    expect(initial.isRepo).toBe(true)
+
+    // .git 被改名 → fs 事件失效 → 重拉
+    state = 'gone'
+    svc.invalidateByCwd('/repo')
+    const lost = await svc.getStatus('sid-1', '/repo')
+    expect(lost.isRepo).toBe(false)
+    expect(lost.gitUnavailableReason).toContain('not_a_repo')
+    const statusCallsAfterLost = fake.countOf('status')
+
+    // 外部再改文件 → 又一次失效边沿 → 仍显式不可用（未写负缓存，每次都重探）
+    svc.invalidateByCwd('/repo')
+    const lostAgain = await svc.getStatus('sid-1', '/repo')
+    expect(lostAgain.gitUnavailableReason).toContain('not_a_repo')
+    expect(fake.countOf('status')).toBe(statusCallsAfterLost + 1)
+
+    // .git 恢复 → fs 事件失效 → 立即回到仓库态（无 60s 负缓存陈旧窗）
+    state = 'repo'
+    svc.invalidateByCwd('/repo')
+    const recovered = await svc.getStatus('sid-1', '/repo')
+    expect(recovered.isRepo).toBe(true)
+    expect(recovered.gitUnavailableReason).toBeUndefined()
+  })
+
+  it('从未是仓库的 cwd 经 invalidateByCwd 重探仍静默降级（isRepo=false 无 reason），不进「仓库丢失」分支', async () => {
+    const fake = createFakeExecutor()
+    const svc = createService(fake.executor)
+    fake.setImpl(async (_cwd, command) =>
+      command === 'status' ? { stdout: '', stderr: NOT_REPO_STDERR, exitCode: 128 } : { stdout: '', stderr: '', exitCode: 0 },
+    )
+    const first = await svc.getStatus('sid-1', '/plain-dir')
+    expect(first.isRepo).toBe(false)
+    expect(first.gitUnavailableReason).toBeUndefined()
+
+    svc.invalidateByCwd('/plain-dir')
+    const again = await svc.getStatus('sid-1', '/plain-dir')
+    expect(again.isRepo).toBe(false)
+    expect(again.gitUnavailableReason).toBeUndefined()
+    expect(fake.countOf('status')).toBe(2)
+  })
+
+  it('locale 化 stderr（zh「致命错误：不是 git 仓库」）：已知仓库丢失 .git 仍显式不可用（判据不依赖英文正则）', async () => {
+    const fake = createFakeExecutor()
+    const svc = createService(fake.executor)
+    const ZH_NOT_REPO_STDERR = '致命错误：不是 git 仓库（或者任何父目录）：.git'
+    let state: 'repo' | 'gone' = 'repo'
+    fake.setImpl(async (_cwd, command) => {
+      if (state === 'gone') return { stdout: '', stderr: ZH_NOT_REPO_STDERR, exitCode: 128 }
+      if (command === 'status') return { stdout: REPO_STATUS, stderr: '', exitCode: 0 }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+    expect((await svc.getStatus('sid-1', '/repo')).isRepo).toBe(true)
+
+    state = 'gone'
+    svc.invalidateByCwd('/repo')
+    const lost = await svc.getStatus('sid-1', '/repo')
+    expect(lost.isRepo).toBe(false)
+    expect(lost.gitUnavailableReason).toContain('not_a_repo')
+
+    // 恢复
+    state = 'repo'
+    svc.invalidateByCwd('/repo')
+    expect((await svc.getStatus('sid-1', '/repo')).isRepo).toBe(true)
+  })
+})

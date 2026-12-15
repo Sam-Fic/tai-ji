@@ -440,30 +440,23 @@ describe('useFileTree.setFilter W15/D-7.1 过滤防抖', () => {
 
 describe('useFileChangeInvalidation', () => {
 /**
- * watchFileChangesForInvalidation 单测（W19 / D-9 ready 帧驱动失效 + overlay 回写）。
- *
- * 背景：W11（R-16）已把 watch source 迁到 per-sid 内层 ref；W19（D-9 / R-23）在其上加
- * 业务判定——回调扫尾部消息的 changeSetStatus（存于 chatStore.changeSetStatuses Map，
- * 经 applyFileChanges 写入），仅 ready 转变时执行两职责：
- * - 职责一：ready 清单 paths → onInvalidate（目录/搜索缓存失效）
- * - 职责二：debounce 300ms → git.status RPC → fileTreeStore.setGitOverlay（W15 预聚合联动）
+ * watchFileChangesForInvalidation 单测（W19 / D-9 ready 帧驱动失效；realtime-file-refresh E11
+ * 退役 300ms overlay debounce——职责二（git.status → setGitOverlay）并入 useGitStatus 尾随重拉
+ * 队列，本 helper 只保留职责一：ready 清单 paths → onInvalidate）。
  *
  * 锁定行为：
  * - token 路径（text commit / accumulating 中间帧）零 RPC / 零 onInvalidate 副作用
  *   （watch 回调可触发，P-D9-3 探针口径：零副作用非零回调）
  * - ready 触发失效且清单精确（仅该 ready 变更集的 fileChanges，非全消息重扫）
  * - 同文件二次修改（第二个 ready 含同 path）再次失效（比旧 diff 语义更准）
- * - debounce 窗口内多次 ready 只发一次 git.status RPC
- * - setGitOverlay 回写后 overlay 反映新状态（回写拦防：孤儿分桶不重建）
- * - E9-b RPC 失败降级不写 overlay；E9-c 回写落捕获 sid 分桶
- * - W19 review Fix-1：debounce 窗口内 deleteSession（分桶+分区已销毁）后 timer 到点
- *   不重建孤儿 gitOverlay 分桶
+ * - 零 timer 零 RPC：ready 帧不再触发 git.status / 不再写 overlay（职责二移出，并入
+ *   useGitStatus；见 useGitStatus 失效/overlay 单测）
  * - 异 sid 分区替换不触发（W11 触发收敛回归）；sid 切换重置快照（切回重失效）
  *
- * mock 策略：vi.mock('@/api')（git.status）+ fake timers（300ms debounce）+ 真实
- * chat/fileTree store（pinia）——失效与 overlay 走真实 store 链路。
+ * mock 策略：vi.mock('@/api')（git.status 断言零调用）+ fake timers + 真实 chat/fileTree store
+ * （pinia）——失效走真实 store 链路。
  *
- * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/useFileChangeInvalidation.test.ts
+ * 运行：cd packages/renderer && npx vitest run src/__tests__/composables/use-file-tree-bundle.test.ts
  */
 
 /** 构造 complete 消息（assistant 可带 fileChanges） */
@@ -585,7 +578,7 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('debounce 300ms：窗口内两次 ready 只发一次 git.status RPC，回写取最后一次', async () => {
+  it('E11 退役 debounce：窗口内两次 ready 各触发失效，git.status 零调用（职责二并入 useGitStatus，零 timer）', async () => {
     vi.useFakeTimers()
     try {
       const chatStore = useChatStore()
@@ -597,20 +590,17 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
       try {
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
-        // 第二个 ready 进窗口（新 turn）：debounce 重置，只保留最后一次
         chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant'), msg('u2', 'user'), msg('a2', 'assistant')])
         await nextTick()
         chatStore.applyFileChanges('s1', 'a2', [fc('src/b.ts')], 'ready', true)
         await nextTick()
 
-        await vi.advanceTimersByTimeAsync(299)
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(onInvalidate).toHaveBeenCalledTimes(2)
+        expect(onInvalidate).toHaveBeenLastCalledWith('s1', ['src/b.ts'])
+        // 职责二（git.status → setGitOverlay）已移出：零 RPC、不写 overlay、无遗留 timer
         expect(mockGitStatus).not.toHaveBeenCalled()
-        await vi.advanceTimersByTimeAsync(1)
-        expect(mockGitStatus).toHaveBeenCalledTimes(1)
-        expect(mockGitStatus).toHaveBeenCalledWith('s1')
-
-        // 回写生效（W15 联动见下一条，此处先断言 overlay 非空）
-        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeDefined()
+        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
       } finally {
         unwatch()
       }
@@ -619,25 +609,23 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('overlay 回写联动：setGitOverlay 后 overlay 反映新状态（E14：dirChangeCounts 死代码已删，回写观测改走 getGitStatus）', async () => {
+  it('职责二移出：ready 帧不再写 overlay（overlay 刷新并入 useGitStatus 尾随队列，同源 git.status）', async () => {
     vi.useFakeTimers()
     try {
       const chatStore = useChatStore()
       const fileTreeStore = useFileTreeStore()
-      mockGitStatus.mockResolvedValue(gitStatusReply('s1', [gitFile('src/a.ts'), gitFile('src/lib/b.ts')]))
+      mockGitStatus.mockResolvedValue(gitStatusReply('s1', [gitFile('src/a.ts')]))
       chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant')])
-      const unwatch = watchFileChangesForInvalidation(ref('s1'), vi.fn())
+      const onInvalidate = vi.fn()
+      const unwatch = watchFileChangesForInvalidation(ref('s1'), onInvalidate)
       try {
-        // 回写前 overlay 为空（E14：W15 预聚合随死代码删除，回写观测改走 getGitStatus）
-        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
-
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
-        await vi.advanceTimersByTimeAsync(300)
+        await vi.advanceTimersByTimeAsync(1000)
 
-        // overlay 回写：ready 变更集的 git.status 结果全量落桶
-        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeDefined()
-        expect(fileTreeStore.getGitStatus('s1', 'src/lib/b.ts')).toBeDefined()
+        expect(onInvalidate).toHaveBeenCalledTimes(1)
+        expect(mockGitStatus).not.toHaveBeenCalled()
+        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
       } finally {
         unwatch()
       }
@@ -646,7 +634,7 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('E9-b 降级：git.status reject 时不写 overlay 不抛；职责一（失效）不依赖 RPC 照常执行', async () => {
+  it('失效不依赖 RPC：ready 帧同步触发 onInvalidate，不发起 git.status（零 RPC）', async () => {
     vi.useFakeTimers()
     try {
       const chatStore = useChatStore()
@@ -658,42 +646,11 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
       try {
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
-        expect(onInvalidate).toHaveBeenCalledTimes(1) // 职责一先行（本地清单，RPC 无关）
+        expect(onInvalidate).toHaveBeenCalledTimes(1)
 
-        await vi.advanceTimersByTimeAsync(300)
-        expect(mockGitStatus).toHaveBeenCalledTimes(1)
-        // overlay 保持旧值（未写入）
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(mockGitStatus).not.toHaveBeenCalled()
         expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeUndefined()
-      } finally {
-        unwatch()
-      }
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('E9-c stale 竞态：debounce 到点前切 session，回写仍落原 sid 分桶（不串新 session）', async () => {
-    vi.useFakeTimers()
-    try {
-      const chatStore = useChatStore()
-      const fileTreeStore = useFileTreeStore()
-      mockGitStatus.mockResolvedValue(gitStatusReply('s1', [gitFile('src/a.ts')]))
-      chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant')])
-      chatStore.setMessages('s2', [msg('u1', 'user'), msg('a1', 'assistant')])
-
-      const sidRef = ref('s1')
-      const unwatch = watchFileChangesForInvalidation(sidRef, vi.fn())
-      try {
-        chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
-        await nextTick()
-        // RPC 在途前切到 s2
-        sidRef.value = 's2'
-        await nextTick()
-        await vi.advanceTimersByTimeAsync(300)
-
-        // 回写落捕获的 s1 桶，s2 不受影响
-        expect(fileTreeStore.getGitStatus('s1', 'src/a.ts')).toBeDefined()
-        expect(fileTreeStore.getGitStatus('s2', 'src/a.ts')).toBeUndefined()
       } finally {
         unwatch()
       }
@@ -733,35 +690,6 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
     }
   })
 
-  it('W19 review Fix-1：debounce 窗口内 deleteSession，timer 到点不重建已销毁 sid 的 overlay 分桶', async () => {
-    vi.useFakeTimers()
-    try {
-      const chatStore = useChatStore()
-      const fileTreeStore = useFileTreeStore()
-      mockGitStatus.mockResolvedValue(gitStatusReply('s1', [gitFile('src/a.ts')]))
-      chatStore.setMessages('s1', [msg('u1', 'user'), msg('a1', 'assistant')])
-      const unwatch = watchFileChangesForInvalidation(ref('s1'), vi.fn())
-      try {
-        chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
-        await nextTick()
-
-        // debounce 窗口内销毁 session（模拟 useSidebar cleanupSessionState 的销毁序列：
-        // fileTree clearSession 删分桶 + chat disposeSession 删 messages 分区）
-        fileTreeStore.clearSession('s1')
-        chatStore.disposeSession('s1')
-
-        await vi.advanceTimersByTimeAsync(300)
-        // RPC 正常发出（检查在其后），但回写被拦：孤儿 gitOverlay 分桶不重建
-        expect(mockGitStatus).toHaveBeenCalledTimes(1)
-        expect(fileTreeStore.gitOverlay.has('s1')).toBe(false)
-      } finally {
-        unwatch()
-      }
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('sid 切换重置快照：切走再切回，尾部 ready 重新失效（对齐切回全量语义）', async () => {
     vi.useFakeTimers()
     try {
@@ -776,7 +704,6 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
       try {
         chatStore.applyFileChanges('s1', 'a1', [fc('src/a.ts')], 'ready', true)
         await nextTick()
-        await vi.advanceTimersByTimeAsync(300) // flush 首次回写
         expect(onInvalidate).toHaveBeenCalledTimes(1)
 
         // 切到 s2 再切回 s1：无新帧，但快照重置 → 尾部 ready 重新失效
@@ -787,8 +714,8 @@ describe('watchFileChangesForInvalidation（W19/D-9：ready 帧驱动失效 + ov
         await nextTick()
         expect(onInvalidate).toHaveBeenCalledTimes(2)
         expect(onInvalidate).toHaveBeenLastCalledWith('s1', ['src/a.ts'])
-        await vi.advanceTimersByTimeAsync(300) // flush 切回触发的回写
-        expect(mockGitStatus).toHaveBeenCalledTimes(2)
+        // 职责二移出：全程零 git.status 调用
+        expect(mockGitStatus).not.toHaveBeenCalled()
       } finally {
         unwatch()
       }

@@ -8557,7 +8557,7 @@
     },
     {
       "id": "E2E-FILELIVE-01",
-      "summary": "file-live 域（realtime-file-refresh trunk + preview 枝）：cwd 事件观测 → file:changed 失效提示帧 → 文件树展开中目录尾随重拉 + 打开中预览 tab / doc·plan 面板正文 / 图片预览失效重读端到端真机验收 T1–T8 + P1–P7（preview 就地更新滚动保持 / diff 更新 / 删除错误态 / etag 未变短路 / 改名错误态 / doc·plan 面板正文 / 图片 ?v=etag 重载），verify-taiji faux 实例 + CDP + 协议帧计数，零 token",
+      "summary": "file-live 域（realtime-file-refresh trunk + preview + gitpanel 枝）：cwd 事件观测 → file:changed 失效提示帧 → 文件树展开中目录尾随重拉 + 打开中预览 tab / doc·plan 面板正文 / 图片预览失效重读 + git 面板变更集 / 树角标自动刷新与操作在途共存端到端真机验收 T1–T8 + P1–P7（preview 就地更新滚动保持 / diff 更新 / 删除错误态 / etag 未变短路 / 改名错误态 / doc·plan 面板正文 / 图片 ?v=etag 重载）+ G1–G5（git 面板自动反映 / 树角标刷新 / stage·commit 在途外部改动 / cwd 变非仓库 git-unavailable 降级），verify-taiji faux 实例 + CDP + 协议帧计数，零 token",
       "scope": [
         "e2e/file-live/**",
         "packages/core/src/transport/api/domains/file.ts",
@@ -8565,13 +8565,16 @@
         "packages/renderer/src/components/panel/CommandDocPanel.vue",
         "packages/renderer/src/components/panel/DetailPane.vue",
         "packages/renderer/src/components/panel/plan/PlanDocsPanel.vue",
+        "packages/renderer/src/components/panel/GitPanel.vue",
         "packages/renderer/src/composables/features/file-tree/**",
         "packages/renderer/src/stores/fileTree.ts",
         "packages/runtime/src/infra/system/cwd-watcher.ts",
         "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/git/git-state-service.ts",
         "packages/runtime/src/transport/file-message-handler.ts",
         "packages/runtime/test/cwd-observe-hook.test.ts",
         "packages/runtime/test/file-read-etag.test.ts",
+        "packages/runtime/test/git-panel-invalidation.test.ts",
         "packages/shared/src/file-changed.ts",
         "packages/shared/src/protocol.ts"
       ],
@@ -8640,6 +8643,26 @@
         {
           "kind": "script",
           "ref": "e2e/file-live/image-preview-reloads-on-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-panel-auto-reflect.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/tree-overlay-refresh.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/stage-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/commit-inflight-external-change.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "e2e/file-live/git-status-fail-degraded.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8651,7 +8674,7 @@
       "run": "node e2e/file-live/tree-new-file-appears.mjs --repo . --artifacts-dir .run/file-live-artifacts/tree-new-file-appears",
       "owner": "packages/renderer/src/composables/features/file-tree/useFileTree.ts",
       "authority": "docs/testing/02-panels-sidebar.md",
-      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 各条 diff 命中时开发期空载串行执行（单 case 上限 600000ms，同枝 case 逐条串行：trunk T1–T8 八条 + preview 枝 P1–P7 七条逐条串行；T9 = node scripts/test-related.mjs 轻量脚本自检，不属 e2e/file-live/ 看护目录不在 assets）；PR / merge / CI 门禁不跑。断言口径依据 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节：A 通道 file-tree-* / detail-* / command-doc-* / plan-docs-* DOM 与 scrollTop / tab 身份，B 通道协议客户端 file:changed 帧计数与形状 + CDP WS 帧计数（file.read 带 ifNoneMatch、回执 etag / notModified、git.diff / file.tree.expand 请求计数），C 通道临时仓库 ls / git diff / git status --porcelain 对照。剧本实体住 .agents/skills/verify-taiji/scenarios/rt-<slug>.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-CHATLOG-01 同款登记形态）；仓内 e2e/file-live/<slug>.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127 明确报错、不静默跳过。runtime observeCwd 挂点单测与 file.read etag 读链单测（packages/runtime/test/file-read-etag.test.ts）是默认单测层的 mock 型用例，登记在此只为 watched root 防漏登记（E2E-RT-01 同款），diff 命中即随域单跑。"
+      "note": "R2 态（e2e 资产归宿纪律三态）：触发条件 = scope 各条 diff 命中时开发期空载串行执行（单 case 上限 600000ms，同枝 case 逐条串行：trunk T1–T8 八条 + preview 枝 P1–P7 七条 + gitpanel 枝 G1–G5 五条逐条串行；T9 = node scripts/test-related.mjs 轻量脚本自检，不属 e2e/file-live/ 看护目录不在 assets）；PR / merge / CI 门禁不跑。断言口径依据 docs/testing/02-panels-sidebar.md「实时刷新（file:changed）验收口径」小节：A 通道 file-tree-* / detail-* / command-doc-* / plan-docs-* / git-* DOM 与 scrollTop / tab 身份，B 通道协议客户端 file:changed 帧计数与形状 + CDP WS 帧计数（file.read 带 ifNoneMatch、回执 etag / notModified、git.diff / file.tree.expand / git.status 请求计数与 git.stage·git.commit 回执扣留），C 通道临时仓库 ls / git diff / git show / git status --porcelain 对照。剧本实体住 .agents/skills/verify-taiji/scenarios/rt-<slug>.mjs（workspace 级共享、未入 git，不能作为 asset ref——E2E-CHATLOG-01 同款登记形态）；仓内 e2e/file-live/<slug>.mjs 是 spawnSync 薄壳，.agents 缺失时 exit 127 明确报错、不静默跳过。runtime observeCwd 挂点单测、file.read etag 读链单测（packages/runtime/test/file-read-etag.test.ts）与 git 面失效 / 在途共存单测（packages/runtime/test/git-panel-invalidation.test.ts）是默认单测层的 mock 型用例，登记在此只为 watched root 防漏登记（E2E-RT-01 同款），diff 命中即随域单跑。"
     },
     {
       "id": "E2E-PIPE-39",

@@ -204,6 +204,11 @@ pnpm dev
 | P5 改名错误态 | 外部 mv → 旧路径 tab 重读后 `detail-error`；不自动新建 tab（count 恒 1、data-path 不变） |
 | P6 doc / plan 面板正文 | 外部改写 SKILL.md / plan.md → `command-doc-content` / `plan-docs-content` 含新标记行；期间 `command-doc-loading` / `plan-docs-loading` 不出现（静默重读，N-23）；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
 | P7 图片 ?v=etag 重载 | 外部覆盖写图片 → `detail-image` 内 img 的 src 查询串 `?v=<etag>` 变化并重新加载完成（naturalWidth > 0、无失败占位）、tab 身份不变；B 通道重读带 `ifNoneMatch`、回执 etag 变化 |
+| G1 git 面板自动反映 | drawer 开 git tab（前态干净无行）→ 外部修改 + 新建 + 删除各一文件 → `git-file-scroll` 行 = `git status --porcelain` 逐条（路径 + 徽标 `M` / `?` / `D`，徽标口径 = runtime `xyToGitStatus` + GitPanel `statusBadge`），全程无手动刷新点击；B 通道 `file:changed` 帧形状合法 |
+| G2 树行角标刷新 | 外部修改已跟踪文件 + 新建未跟踪文件（无 turn 边界）→ 修改行角标 `M` + `bg-warn-soft text-warn`、新文件行角标 `A` + `bg-success-soft text-success`（与 `porcelain` ` M` / `??` 经 `treeBadgeForXy` 同口径）；新行出现在顶层列表 |
+| G3 stage 在途外部改动 | `page.routeWebSocket` 扣留 `git.stage` 回执（renderer pending）期间外部修改另一文件 → 在途期间零竞争 `git.status` 请求；放行后操作收尾重拉使变更集包含外部修改（与 porcelain 一致）、`git.status` 请求计数 1..2（收尾 1 + 尾随 ≤1）；`git diff --cached` 含被 stage 文件且不含外部改动文件 |
+| G4 commit 在途外部改动 | 填 message 点提交、扣留 `git.commit` 回执期间外部新建文件 → 零竞争 `git.status` 请求；放行后变更集显示新文件为未跟踪（`?`）；`git show --name-only HEAD` 不含新文件、commit 主题 = 填写值；`git.status` 计数 1..2 |
+| G5 cwd 变非仓库降级 | `.git` 目录改名（cwd 变非仓库）后外部改文件 + 新建 → `git-unavailable` 出现（runtime `gitUnavailableReason` 含 `not_a_repo`）；`file-view-root` / `drawer-panel` 仍在、树刷新出新行（树角标保持旧值并 warn） |
 
 ## 8. Playwright E2E 测试（已落地）
 
@@ -399,7 +404,7 @@ testid 以组件 template 内 data-testid 属性为准（下表均已核实有�
 | `drawer-tab-{key}` | DrawerPanel.vue | tab 栏按钮（终态 8 员：git/doc/detail/subagent/workflow/bashTask/plan/btw；terminal 迁底抽屉、browser 走浮层） |
 | `drawer-panel` / `drawer-close` | DrawerPanel.vue | 抽屉容器 / 关闭（`drawer-pin` 已随 docked 死状态删除，display-containers §6.6③） |
 
-> GitPanel 仅有 `git-inject-file` 一个 testid，git 状态内容查询仍靠内部元素文本；CommandDocPanel 正文 testid = `command-doc-content`（其余沿用既有四态锚点 `command-doc-loading` / `command-doc-load-failed`）。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
+> GitPanel testid：`git-inject-file`（行内注入钮）、`git-file-scroll`（变更集滚动容器，行 = `li > span(statusBadge) + span(path)`）、`git-unavailable`（git 不可用 / cwd 变非仓库的错误态区块，realtime-file-refresh G5 断言锚）；其余内容查询靠内部元素文本（四态 pill / 行徽标）。CommandDocPanel 正文 testid = `command-doc-content`（其余沿用既有四态锚点 `command-doc-loading` / `command-doc-load-failed`）。bashTask tab（后台命令详情）的完整 testid 清单见 [02-panels-sidebar.md](./02-panels-sidebar.md)。
 
 ## 4. detail tab 数据流（useDetailPane）
 
