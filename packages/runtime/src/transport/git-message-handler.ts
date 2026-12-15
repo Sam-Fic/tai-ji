@@ -34,6 +34,11 @@ export interface GitHandlerContext extends MessageHandlerContext {
    * 旧的 changeSet 卡片成为过期数据。server 注入此方法向所有订阅该 session 的前端广播。
    */
   broadcastChangeSetInvalidated: (sessionId: string, reason: 'committed') => void
+  /**
+   * cwd 观测挂点（realtime-file-refresh E4）：git.status 成功路径调用，把该 session 的 cwd 带进
+   * CwdWatcher 挂载集合（幂等）。可选：缺省 = 不观测（存量测试装配零变化）。
+   */
+  observeCwd?: (sessionId: string) => void
 }
 
 export class GitMessageHandler {
@@ -70,6 +75,7 @@ export class GitMessageHandler {
 
   private async handleStatus(msg: Extract<ClientMessage, { type: 'git.status' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
+    this.ctx.observeCwd?.(sessionId)
     try {
       const result = await this.ctx.gitService.getStatus(sessionId)
       return this.ctx.reply(ws, msg.id, 'git.status:result', result)

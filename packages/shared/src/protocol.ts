@@ -18,6 +18,7 @@ import type { Segment } from './segments'
 import type { SessionTurnPhase } from './session-occupancy'
 import type { PiEntry, PiMessageEntry, PiToolCallEntryForm } from './pi-entry'
 import type { FileNode } from './file-tree'
+import type { FileChangedPayload } from './file-changed'
 // 领域 DTO 已下沉到各自领域文件（E2 架构候选）：protocol.ts 仅保留 type→payload 映射 SSOT，
 // 领域形状（ExtensionInfo / GitStatusResult / PluginInfo …）按领域就近归属。
 import type { ExtensionInfo, RecommendedExtension, ExtensionInteractMethod, ExtensionUpgradeResult } from './extension'
@@ -2273,6 +2274,13 @@ export type ServerMessageType =
   // 经 IMessageBus.publish(sessionId, msg) session 级定向推。
   | 'backgroundTask.tasks' | 'backgroundTask.outputResult' | 'backgroundTask.killResult'
   | 'backgroundTask:updated'
+  // file:changed（realtime-file-refresh 设计实体 E1）：session cwd 内容失效提示帧（Server→Client
+  // 冒号 camelCase 同族；payload 单对象必带 sessionId，经 IMessageBus.publish(sessionId, msg)
+  // 定向推）。只带 type / path 不带内容（ADR-0097 推 = 性能提示，允许丢失）；type 沿用 fs.watch
+  // 词汇但仅作提示不作语义（darwin 文件内容修改也报 rename），消费方一律按 path 裁决。
+  // all:true = 本轮路径数超上限折叠为全量失效提示（changes 省略）。未入 TOPIC_TABLE →
+  // topicOf fallback 'stream'（入 ring 占 seq、断连可回放，幂等提示帧重放无害）。
+  | 'file:changed'
   // readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期定形，
   // 实装随 M2）：readiness = 拉取 RPC reply（与 ClientMessageType 的 'runtime.readiness'
   // request 同名——payload 消费型同名模式），同时是初始推送 readiness 段的帧型
@@ -4255,6 +4263,9 @@ export interface ServerMessageMapBase {
   //（架构约定「runtime broadcast 时序竞争」C6：拉取兜底是唯一真相入口）。
   // corrupted 语义与 backgroundTask.tasks 同源（损坏空表标记，S7）；缺省/false = 正常拍。
   'backgroundTask:updated': { sessionId: string; tasks: BackgroundTaskRegistryEntry[]; corrupted?: boolean }
+  // file:changed：session cwd 内容失效提示（realtime-file-refresh E1；形状 = FileChangedPayload）。
+  // changes 为空且 all=true 表示路径集超 FILE_CHANGED_PATH_LIMIT 折叠；消费方对全部可见面重拉。
+  'file:changed': FileChangedPayload
 
   // ── readiness 域（startup-readiness-and-current-state 设计 §7.1/D1，u-m0 M0 契约期）──
   // readiness：拉取 RPC reply + 初始推送 readiness 段共用帧型（sendInitialState 批内

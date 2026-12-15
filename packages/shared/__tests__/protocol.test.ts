@@ -21,7 +21,10 @@ import type {
   BackgroundTaskKillReason,
   BackgroundTaskRegistryEntry,
   BtwForkState,
+  ServerMessageType,
 } from '../src/protocol'
+import { FILE_CHANGED_PATH_LIMIT } from '../src/file-changed'
+import type { FileChangedPayload } from '../src/file-changed'
 
 // ── 编译期类型断言辅助 ─────────────────────────────────────────
 // 如果类型不存在于映射中，条件类型求值为 never → 赋值失败 → tsc 报错。
@@ -464,5 +467,42 @@ describe('btw.* 2 帧登记完整性（D6，M2-a；W4b 线枚举帧退役）', (
     expect(_no_btw_send).toBe(false)
     expect(_no_btw_close).toBe(false)
     expect(_no_btw_list).toBe(false)
+  })
+})
+
+// ── file:changed（realtime-file-refresh 设计实体 E1）：cwd 内容失效提示帧 ──────────────
+// ServerMessageType 联合 + ServerMessageMapBase 载荷双重登记（漏任一处：联合缺 = 构造点 tsc 报错；
+// 载荷缺 = 退化为 Record<string, unknown> 失去契约校验，D5 收益丢失）。
+type _Assert_Server_fileChanged = AssertHasKey<ServerMessageMapBase, 'file:changed'>
+
+describe('file:changed 失效提示帧契约（realtime-file-refresh E1）', () => {
+  it('帧型登记：ServerMessageType 联合 + ServerMessageMapBase 载荷同在', () => {
+    const type: ServerMessageType = 'file:changed'
+    expect(type).toBe('file:changed')
+    const frame: ServerMessageMapBase['file:changed'] = {
+      sessionId: 'sess-1',
+      changes: [{ type: 'rename', path: 'src/new.ts' }],
+    }
+    expect(frame.changes[0]?.path).toBe('src/new.ts')
+  })
+
+  it('载荷只带 type / path 不带内容（ADR-0097）；type 词汇 = fs.watch 两值', () => {
+    const frame: FileChangedPayload = {
+      sessionId: 'sess-1',
+      changes: [
+        { type: 'rename', path: 'a.ts' },
+        { type: 'change', path: 'b.ts' },
+      ],
+    }
+    expect(Object.keys(frame).sort()).toEqual(['changes', 'sessionId'])
+    for (const c of frame.changes) expect(Object.keys(c).sort()).toEqual(['path', 'type'])
+    expect(new Set(frame.changes.map((c) => c.type))).toEqual(new Set(['rename', 'change']))
+  })
+
+  it('all:true 折叠形态：changes 为空 + reason=overflow；上限常量 1000', () => {
+    const folded: FileChangedPayload = { sessionId: 'sess-1', changes: [], all: true, reason: 'overflow' }
+    expect(folded.all).toBe(true)
+    expect(folded.changes).toEqual([])
+    expect(FILE_CHANGED_PATH_LIMIT).toBe(1000)
   })
 })

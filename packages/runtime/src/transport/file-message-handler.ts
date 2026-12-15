@@ -28,6 +28,11 @@ import { sendHandlerError } from './handler-utils.js'
 /** File handler 的上下文（extends 共享发消息契约 + 领域依赖） */
 export interface FileHandlerContext extends MessageHandlerContext {
   fileService: IFileService
+  /**
+   * cwd 观测挂点（realtime-file-refresh E4）：file.tree / file.tree.expand / file.read（带 sessionId
+   * 的 cwd 守门路）成功路径调用，幂等。可选：缺省 = 不观测（存量测试装配零变化）。
+   */
+  observeCwd?: (sessionId: string) => void
 }
 
 export class FileMessageHandler {
@@ -76,6 +81,7 @@ export class FileMessageHandler {
 
   private async handleTree(msg: Extract<ClientMessage, { type: 'file.tree' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
+    this.ctx.observeCwd?.(sessionId)
     try {
       const tree = await this.ctx.fileService.listTree(sessionId)
       return this.ctx.reply(ws, msg.id, 'file.tree:result', { sessionId, tree })
@@ -86,6 +92,7 @@ export class FileMessageHandler {
 
   private async handleTreeExpand(msg: Extract<ClientMessage, { type: 'file.tree.expand' }>, ws: WsType): Promise<void> {
     const { sessionId, path } = msg.payload
+    this.ctx.observeCwd?.(sessionId)
     try {
       const children = await this.ctx.fileService.expandDir(sessionId, path)
       return this.ctx.reply(ws, msg.id, 'file.tree.expand:result', { sessionId, children })
@@ -125,6 +132,7 @@ export class FileMessageHandler {
     // file.read 分流（#7 BC-3 扩展）：有 sessionId → readFile(sessionId, path) cwd 守门（文件树预览）；
     // 无 sessionId → readFileFromWhitelist（BC-3 三目录白名单：skill 文件预览，向后兼容）。
     const { path, sessionId } = msg.payload
+    if (sessionId) this.ctx.observeCwd?.(sessionId)
     try {
       const result = sessionId
         ? await this.ctx.fileService.readFile(sessionId, path)
