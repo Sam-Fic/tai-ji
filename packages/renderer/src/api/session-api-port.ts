@@ -27,6 +27,7 @@
 import { session as sessionApi } from '@/api'
 import * as events from '@taiji/core/transport/api'
 import { command } from '@taiji/core/transport/api'
+import type { ServerMessageMap } from '@taiji/shared'
 import type { SessionApiPort } from '@taiji/core'
 
 /**
@@ -48,6 +49,18 @@ export function buildSessionApiPort(): SessionApiPort {
       sessionApi.migrateImage(...args),
     onConfigSessions: (...args: Parameters<SessionApiPort['onConfigSessions']>) =>
       events.onGlobalType('config.sessions', (msg) => args[0](msg.payload.groups)),
+    // [E 程序 branch-client] 增量帧订阅（ADR-0060 crossSession 通道收窄；mobile
+    // app-runtime.ts 同构适配）：core bindSessionListBroadcast 订阅后喂 store
+    // applySummaryUpsert / applySessionRemoved。载荷形状锁 ServerMessageMap——
+    // runtime 改帧形状此处编译红。
+    onSessionUpsert: (handler) =>
+      events.onCrossSession((msg) => {
+        if (msg.type === 'session.summary') handler(msg.payload as ServerMessageMap['session.summary'])
+      }),
+    onSessionRemoved: (handler) =>
+      events.onCrossSession((msg) => {
+        if (msg.type === 'session.removed') handler(msg.payload as ServerMessageMap['session.removed'])
+      }),
     // [W2] session.getState 直发（不经 session 域代理，理由见文件头）。reply 与 request
     // 同名、payload 消费型；会话不存在 = SESSION_NOT_FOUND reject（core 侧显式未知）。
     getState: (id: string) =>

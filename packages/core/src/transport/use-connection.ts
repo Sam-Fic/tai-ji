@@ -104,6 +104,8 @@ export interface ConnectionProfilePort {
  *   可选字段 = 形态判别的一半（init 收敛点）：有值 = 本地形态，无值 = 远程形态。
  *   electron 装配恒注入（含 VITE_MOCK 构建——mock 由 env.isMock 优先分流，与 ipc 正交）
  * - visibility → visibilityState + visibilitychange 监听（壳层 DOM 实现）
+ * - pageEvents → 可选；bfcache 恢复（pageshow persisted）/ 网络恢复（online）事件入口
+ *   + navigator.onLine 同步事实查询（离线守卫），桌面装配不注入 = 无此两入口、行为不变
  * - env → VITE_MOCK / DEV（core 不能读构建环境标志，由壳读）
  * - connectionProfile → 远程形态专用（本地/mock 形态忽略）；移动壳装配注入
  * - effects → useMessageEffects（renderer 层 store 副作用，§11.4）
@@ -146,6 +148,23 @@ export interface ConnectionPorts {
   visibility: {
     isVisible(): boolean
     onVisibilityChange(handler: () => void): () => void
+  }
+  /**
+   * 页面事件恢复端口（F 连接失败恢复：bfcache 恢复 / 网络恢复两个事件驱动重连入口的
+   * 注入面）。可选——桌面装配不注入 = 不安装监听，行为不变；core 零 window / navigator
+   * 直读（headless 约束），DOM 事实经本端口进。移动壳装配注入（bootstrap ← platform
+   * adapter 的 window 监听实装）。
+   */
+  pageEvents?: {
+    /** 同步事实查询：网络可用性（navigator.onLine）。离线守卫输入；false = 不发起注定失败的重连。 */
+    isOnline(): boolean
+    /**
+     * bfcache 恢复监听（window 'pageshow' 且 persisted=true 才回调——persisted 过滤在
+     * 壳层完成，core 不感知 DOM 事件类型）。
+     */
+    onPersistedPageShow(handler: () => void): () => void
+    /** 网络恢复事件监听（window 'online'）。 */
+    onOnline(handler: () => void): () => void
   }
   env: {
     isMock: boolean
@@ -201,6 +220,10 @@ let removeStateWatch: (() => void) | null = null
 let removeQueueDropListener: (() => void) | null = null
 /** visibility 监听的取消函数（teardown 时调用；非空即已安装） */
 let removeVisibilityListener: (() => void) | null = null
+/** bfcache 恢复（pageshow persisted）监听的取消函数（teardown 时调用；非空即已安装） */
+let removePageShowListener: (() => void) | null = null
+/** 网络恢复（online）监听的取消函数（teardown 时调用；非空即已安装） */
+let removeOnlineListener: (() => void) | null = null
 /** auth 接受（实例核对）监听的取消函数（本地形态安装；teardown 时调用） */
 let removeAuthAcceptedListener: (() => void) | null = null
 /** 本地形态 auth 拒绝（快照重拉换凭据）监听的取消函数；远程形态的 D8 转发监听见 installAuthRejectionSignal */
@@ -267,6 +290,41 @@ function connectWs(url: string, credentials: ConnectCredentials): void {
   lastConnectedUrl = url
   lastCredentials = credentials
   connect(url, credentials)
+}
+
+/**
+ * 前台恢复重连编排（三入口共享检查链，单点演化）：visibility 切回可见（W4）/ bfcache
+ * 恢复（pageshow persisted）/ 网络恢复（online）三个「用户在场信号」共用同一检查顺序——
+ * 语义 = 「回到可交互场景且当前未连接时，用最近一次连接目标主动重试一次」。自动重连
+ * 机制已删（时间机制删除裁决）：断连恢复 = 本链三入口 / 用户手动重试 / 快照推送。
+ */
+function attemptForegroundReconnect(ports: ConnectionPorts): void {
+  // 检查 1：只有回到可见（visible）才重连；后台触发的页面/网络事件不发起
+  if (!ports.visibility.isVisible()) return
+  // 检查 2：已连接就不重连（避免无谓连接触发）。
+  if (getState().value === 'connected') return
+  // 检查 3：从未连过（无 url/凭据复用）则不触发——重连分支簿记前提。
+  if (!lastConnectedUrl || !lastCredentials) return
+  // 检查 4：auth 拒绝抑制位生效（remote-use D8）→ 不自动重连，等 token 重试路径
+  // （本地形态的快照重拉在 recoverAfterAuthRejection 内自行驱动，不经本链）。
+  if (isAuthRejectedSuppressed()) return
+  // 检查 5：离线守卫（同步事实查询）——onLine === false 时发起重连注定失败（回前台时
+  // WiFi 未恢复 / 已切蜂窝），不发起、等 online 事件携带网络恢复事实再入本链。
+  // 端口未注入（桌面装配）= 无守卫信息，按在线放行。
+  if (ports.pageEvents && !ports.pageEvents.isOnline()) return
+  // 本地形态：凭据从当前期望快照取（§7 副作用归属表「visibility 切前台重连保留，
+  // 凭据改为从连接控制器取当前快照凭据」）——期望快照必有（本链前提 = 连过，本地形态
+  // 连过 ⇔ 快照已建立；快照若已推进则 connect 的目标正是新快照端口/凭据）。
+  if (resolveConnectionMode(ports).kind === 'local') {
+    if (expectedSnapshot) {
+      connectWs(localRuntimeUrl(expectedSnapshot.port), {
+        auth: 'token',
+        token: expectedSnapshot.token,
+      })
+    }
+    return
+  }
+  connectWs(lastConnectedUrl, lastCredentials)
 }
 
 // ── 快照裁决（§6.3 裁决表——推送与拉取两路汇合的唯一入口）──────────────────
@@ -494,32 +552,28 @@ export function useConnection() {
     // W4：安装 visibilitychange 监听（幂等——removeVisibilityListener 检查防重复注册）。
     // 用户从其它标签页 / 系统切回应用（visibilityState 变 visible）且当前未连接时，
     // 用最近一次 url 主动重连（用户在场信号驱动的恢复入口；自动重连机制已删，
-    // 断连恢复 = 本入口 / 用户手动重试 / 快照推送三选一）。
+    // 断连恢复 = 前台恢复链三入口 / 用户手动重试 / 快照推送）
     if (!removeVisibilityListener) {
       removeVisibilityListener = ports.visibility.onVisibilityChange(() => {
-        // 检查 1：只有切回可见（visible）才重连，切到后台（hidden）不触发
-        if (!ports.visibility.isVisible()) return
-        // 检查 2：已连接就不重连（避免无谓连接触发）。
-        if (getState().value === 'connected') return
-        // 检查 3：从未连过（无 url/凭据复用）则不触发——重连分支簿记前提。
-        if (!lastConnectedUrl || !lastCredentials) return
-        // 检查 4：auth 拒绝抑制位生效（remote-use D8）→ 不自动重连，等 token 重试路径
-        // （本地形态的快照重拉在 recoverAfterAuthRejection 内自行驱动，不经本分支）。
-        if (isAuthRejectedSuppressed()) return
-        // 本地形态：凭据从当前期望快照取（§7 副作用归属表「visibility 切前台重连保留，
-        // 凭据改为从连接控制器取当前快照凭据」）——期望快照必有（本分支前提 = 连过，
-        // 本地形态连过 ⇔ 快照已建立；快照若已推进则 connect 的目标正是新快照端口/凭据）。
-        if (resolveConnectionMode(ports).kind === 'local') {
-          if (expectedSnapshot) {
-            connectWs(localRuntimeUrl(expectedSnapshot.port), {
-              auth: 'token',
-              token: expectedSnapshot.token,
-            })
-          }
-          return
-        }
-        connectWs(lastConnectedUrl, lastCredentials)
+        attemptForegroundReconnect(ports)
       })
+    }
+
+    // F 连接失败恢复：bfcache 恢复（pageshow persisted）与网络恢复（online）两个事件
+    // 驱动重连入口，与 visibility 共用 attemptForegroundReconnect 同一检查链（含离线
+    // 守卫——移动壳回前台时 WiFi 未恢复的形态由 online 事件接力，不发起注定失败的连接）。
+    // 端口未注入（桌面装配）= 不安装监听，桌面行为不变。幂等键 = 各自取消函数。
+    if (ports.pageEvents) {
+      if (!removePageShowListener) {
+        removePageShowListener = ports.pageEvents.onPersistedPageShow(() => {
+          attemptForegroundReconnect(ports)
+        })
+      }
+      if (!removeOnlineListener) {
+        removeOnlineListener = ports.pageEvents.onOnline(() => {
+          attemptForegroundReconnect(ports)
+        })
+      }
     }
 
     if (initialised) {
@@ -761,6 +815,15 @@ export function useConnection() {
     if (removeVisibilityListener) {
       removeVisibilityListener()
       removeVisibilityListener = null
+    }
+    // F：卸载 pageshow / online 恢复入口监听（与 init 的安装配对）
+    if (removePageShowListener) {
+      removePageShowListener()
+      removePageShowListener = null
+    }
+    if (removeOnlineListener) {
+      removeOnlineListener()
+      removeOnlineListener = null
     }
     // 本地形态 auth 信号监听卸载（与 installLocalAuthVerification 配对）
     if (removeAuthAcceptedListener) {

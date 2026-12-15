@@ -8,6 +8,7 @@
 // 失效重算，桌面 W2 同族治理的移动壳半边）。接线位在壳扩展层非 factory 内：onSubagents 由
 // bootstrap effects 直挂本模块导出的 applySubagentRecords（factory 不含 subagent 语义，D5 去留表）。
 import { createKeyedShallowMap } from '@taiji/core/foundation/keyed-shallow-map'
+import { isSubagentRecordRunning } from '@taiji/shared'
 import type { SubagentRecord } from '@taiji/shared'
 
 /**
@@ -27,15 +28,12 @@ export function applySubagentRecords(sessionId: string, subagents: SubagentRecor
 
 /**
  * 该 session 是否有真在跑的 subagent（remote-use U20/A14：移动列表状态点 working 态的
- * hasBackgroundWork 输入源）。占用判据与 runningSubagentRecordsOf 同式（running 且无
- * stopReason，镜像桌面 isRunningProjection SSOT 口径——core deriveSessionStatus 下沉后
- * 本读口只负责收集该布尔输入，判据本体归状态派生谓词的输入契约，不在此重复成第二判定）。
+ * hasBackgroundWork 输入源）。判据本体单点 = @taiji/shared isSubagentRecordRunning
+ *（E 程序 G8/M3 谓词下沉后删除的存量双副本——防线白名单行随之退役）。
  * 读口在调用方 computed 体内调用即建立对 recordsBySession 的响应式依赖（分区变化自动重算）。
  */
 export function hasRunningSubagents(sessionId: string): boolean {
-  return (recordsBySession.get(sessionId) ?? []).some(
-    (r) => r.status === 'running' && r.stopReason === undefined,
-  )
+  return (recordsBySession.get(sessionId) ?? []).some(isSubagentRecordRunning)
 }
 
 /**
@@ -43,9 +41,17 @@ export function hasRunningSubagents(sessionId: string): boolean {
  * = running 过滤消费）。与 hasRunningSubagents 同一判据同一分区（单数据源，禁第二副本）。
  */
 export function runningSubagentRecordsOf(sessionId: string): SubagentRecord[] {
-  return (recordsBySession.get(sessionId) ?? []).filter(
-    (r) => r.status === 'running' && r.stopReason === undefined,
-  )
+  return (recordsBySession.get(sessionId) ?? []).filter(isSubagentRecordRunning)
+}
+
+/**
+ * 该 session 全量 subagent 记录读口（mobile-redesign §4 @ 候选数据面对齐桌面：桌面
+ * CommandPopover @ 通道 = subagentStore per-session 分区全量 records，不只运行中——
+ * 运行中过滤使候选常态恒空。与 runningSubagentRecordsOf 同一分区同一判据源，
+ * 单数据源禁第二副本）。
+ */
+export function subagentRecordsOf(sessionId: string): SubagentRecord[] {
+  return recordsBySession.get(sessionId) ?? []
 }
 
 /** 测试重置（模块级分区单例跨用例残留清零；生产代码禁止消费，对齐 __testing 先例） */

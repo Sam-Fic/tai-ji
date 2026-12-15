@@ -1960,6 +1960,13 @@ export const MESSAGE_BLOCKED_CODE: MessageBlockedCode = 'message_blocked'
 
 export type ServerMessageType =
   | 'session.created' | 'session.deleted' | 'session.deletedByCwd' | 'config.sessions' | 'session.history' | 'session.switched'
+  // session.summary / session.removed（E 程序「会话摘要投影 + 增量通道」G2，方案 B）：
+  // 按会话增量 upsert / remove（last-value、幂等）。**不经 message-bus**（无 seq、
+  // 无 ring、无 stateSnapshot 回放——design F11 删除裁定：重连收敛只靠 config.sessions
+  // 拉取快照；runtime 侧 TOPIC_TABLE 注释同源，机器检查 scripts/check-summary-channel.mjs）。
+  // 帧经 broker 全局通道广播（与 config.sessions 同通路），payload 顶层 sessionId
+  // 供 route-inbound sid 路由 + 跨会话消费面（core 分发骨架为 Phase 2 branch-client）。
+  | 'session.summary' | 'session.removed'
   | 'session.compacting' | 'session.compacted' | 'session.compactBackground' | 'session.renamed' | 'session.forkNotice' | 'session.skillNotice' | 'session.handoffStarted' | 'session.handoffComplete' | 'session.handoffAborted' | 'session.setProject'
   // session.occupancy（session-occupancy-send-closure P3）：占用四维快照（turn/compacting/
   // bash/handingOff）广播（state topic，
@@ -2125,6 +2132,11 @@ export type ServerMessageType =
   | 'notice.append'
   // session 归档域 reply（与 request 同名，payload 消费型——session.getSubagentStreamState 同模式）
   | 'session.archive' | 'session.unarchive' | 'session.purgeArchive' | 'config.archives'
+  // config.archivesMeta（E 程序 OQ-2 采纳裁定）：归档角标小帧（≈40B，全局通道，payload
+  // 无 sessionId）。承载整表广播退役后桌面归档视图「压缩中」标注的即时性——runtime 在
+  // 归档压缩开始/结束边沿发布（archive-service）；不经 message-bus（同 session.summary
+  // 族的 F11 裁定）。
+  | 'config.archivesMeta'
   | 'session.exited'
   // D7（u8-pi-respawn）：pi 崩溃自动恢复结果推送（payload 见
   // ServerMessageMapBase 两行注释）。
@@ -3197,6 +3209,21 @@ export interface ServerMessageMapBase {
   // 变更点）= 归档目录条目数（侧栏归档入口角标数据源），reply 与广播帧均携带；可选字段
   //（旧 runtime / mock 缺省 = 无归档数据，消费方按 0 隐藏角标）。
   'config.sessions': { groups: SessionGroup[]; archiveCount?: number }
+  // session.summary（E 程序方案 B）：按会话增量 upsert（last-value、幂等；无 seq、无 ring、
+  // 无 stateSnapshot 回放——design F11 删除裁定，重连收敛只靠 config.sessions 拉取快照）。
+  // payload.sessionId 顶层在场（路由规则 #7 + 跨会话消费面分流）；session 为完整
+  // SessionSummary（非字段级 delta——单帧 ~1KB，delta 无收益）。archiveCount?：仅归档
+  // 域边沿携带（unarchive upsert，桌面角标消费，F14 等价保证）；非归档边沿恒缺省。
+  // **字段封闭性约束**：summary 若未来引入无界载荷（如内嵌摘要文本），必须先登记
+  // outbound-frame-registry LARGE_FIELD_REGISTRY（广播通道 × 连接数放大面）。
+  'session.summary': { sessionId: string; session: SessionSummary; archiveCount?: number }
+  // session.removed（同上族）：按会话移除（删除 / 归档 / purge / deleteByCwd 出列表）。
+  // reason 封闭枚举；archiveCount? 仅 archived/purged 边沿携带（桌面归档角标同源）。
+  'session.removed': { sessionId: string; reason: 'deleted' | 'deleteByCwd' | 'archived' | 'purged'; archiveCount?: number }
+  // config.archivesMeta（OQ-2）：归档角标小帧（全局通道）。archiveCount 与 config.sessions
+  // 帧同源同语义（listArchiveEntries 过滤 .restoring 后长度）；压缩开始/结束边沿发布，
+  // 桌面归档视图消费（Phase 2 branch-client 接线）。
+  'config.archivesMeta': { archiveCount: number }
   /** config.systemPrompt：reply + broadcast + 初始推送三用。corrupted=true 表示磁盘配置损坏已回退默认（SR5）。 */
   'config.systemPrompt': { config: SystemPromptConfig; corrupted?: boolean }
   // config.uiLocaleSet：config.setUiLocale 的 ack 型 reply（无读回字段——写盘失败走错误信封）。

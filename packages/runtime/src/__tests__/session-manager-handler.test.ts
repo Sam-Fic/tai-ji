@@ -4,7 +4,7 @@
  * 覆盖（分节概述，验收 id 在各 describe 名内）：
  * - U4 六 action 分支：A1 create 四步串行链路 / A2 send/history/status/list/abort /
  *   A3 malformed 兜底 / A4 错误闭环（含 createdId 有值时附 sessionId+hint）/
- *   A5 modelId 从 state.model 组装 / A6 broadcastSessionList opts 注入与解耦
+ *   A5 modelId 从 state.model 组装 / A6 notifySessionChanged opts 注入与解耦
  *   （A9「handler 接线验证」已删——expect(promise) 无判别力，见文内 [2026-09 测试舰队
  *   审查 r2-20] 注释，真实行为验证由 A1~A6 各 action 用例承担）
  * - u8: 子会话 project 归属继承父会话
@@ -82,7 +82,7 @@ function makeMockOptions(overrides: Partial<SessionManagerHandlerOptions> = {}):
     sessionService: makeMockSessionService(),
     delivery: makeMockDelivery(),
     sendExtensionUiResponse: vi.fn(() => true),
-    broadcastSessionList: vi.fn(),
+    notifySessionChanged: vi.fn(),
     claims,
     ...overrides,
   }
@@ -176,7 +176,7 @@ describe('SessionManagerHandler', () => {
   })
 
   describe('U4-A1: create 分支完整链路', () => {
-    it('四步串行时序：create → broadcastSessionList → respond({sessionId,status,modelId})', async () => {
+    it('四步串行时序：create → notifySessionChanged → respond({sessionId,status,modelId})', async () => {
       const session = makeSessionSummary({ id: 'new-session' })
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
@@ -198,8 +198,8 @@ describe('SessionManagerHandler', () => {
         persistLabel: true,
       })
 
-      // 2. broadcastSessionList 被调用（opts 注入）
-      expect(opts.broadcastSessionList).toHaveBeenCalled()
+      // 2. notifySessionChanged 被调用（opts 注入）
+      expect(opts.notifySessionChanged).toHaveBeenCalled()
 
       // 3. respond 携 sessionId/status/modelId + notify-once D6 两字段（无 prompt → willNotify:false；lifetimeNotifyId 恒在）
       expect(opts.sendExtensionUiResponse).toHaveBeenCalledWith('sid-parent', 'req-1', expect.any(String), 'select')
@@ -236,8 +236,8 @@ describe('SessionManagerHandler', () => {
         persistLabel: true,
       })
 
-      // broadcastSessionList 无参调用（签名已收窄为 ()，上下文由 server 侧组装）
-      expect(opts.broadcastSessionList).toHaveBeenCalledWith()
+      // notifySessionChanged 携新会话 id 调用（E 程序触发点 #9）
+      expect(opts.notifySessionChanged).toHaveBeenCalledWith(expect.any(String))
     })
 
     it('create 带 model → 透传为 SessionCreateOptions.modelOverride（子会话生效模型）', async () => {
@@ -943,7 +943,7 @@ describe('SessionManagerHandler', () => {
       })
 
       // 模拟 sendExtensionUiResponse 抛错（模拟外部异常）
-      // 注意：broadcastSessionList 失败现在被内部 catch 不会传播
+      // 注意：notifySessionChanged 失败现在被内部 catch 不会传播
       // 所以我们模拟一个不同的场景：在 respond 之前发生异常
       let callCount = 0
       opts.sendExtensionUiResponse = vi.fn().mockImplementation(() => {
@@ -996,8 +996,8 @@ describe('SessionManagerHandler', () => {
     })
   })
 
-  describe('U4-A6: broadcastSessionList opts 注入与解耦', () => {
-    it('create 成功后 broadcastSessionList 被调用（无参，签名收窄）', async () => {
+  describe('U4-A6: notifySessionChanged opts 注入与解耦', () => {
+    it('create 成功后 notifySessionChanged 被调用（携新会话 id）', async () => {
       const session = makeSessionSummary()
       const opts = makeMockOptions({
         sessionService: makeMockSessionService({
@@ -1012,7 +1012,7 @@ describe('SessionManagerHandler', () => {
         parentAgentSessionId: 'parent',
       })
 
-      expect(opts.broadcastSessionList).toHaveBeenCalledWith()
+      expect(opts.notifySessionChanged).toHaveBeenCalledWith(expect.any(String))
     })
 
     it('broadcast 失败不影响 create 的 respond', async () => {
@@ -1022,7 +1022,7 @@ describe('SessionManagerHandler', () => {
           create: vi.fn().mockResolvedValue(session),
         }),
       })
-      opts.broadcastSessionList = vi.fn().mockImplementation(() => {
+      opts.notifySessionChanged = vi.fn().mockImplementation(() => {
         throw new Error('broadcast failed')
       })
       const handler = new SessionManagerHandler(opts)

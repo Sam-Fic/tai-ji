@@ -32,7 +32,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { textToSegments } from '@taiji/shared'
-import { getDeliveryProjectionRef } from '@taiji/core'
+import { replaceDeliveryProjection, resetDeliveryProjectionForTest } from '@taiji/core'
 import type { DeliveryFrameEntry } from '@taiji/core'
 import { useChatStore } from '@/stores/chat'
 
@@ -84,17 +84,19 @@ import Composer from '@/components/panel/Composer.vue'
 // resetChatModuleState 来自被 mock 的 useChat 模块（vi.fn，测试隔离占位）
 import { resetChatModuleState } from '@/composables/features/chat/useChat'
 
-/** 写投递派生视图（模拟内核 session.delivery 帧到达后的派生视图状态） */
+/** 写投递派生视图（模拟内核 session.delivery 帧到达后的派生视图状态）。
+ *  [W3 单键隔离迁移] 写路径 = replaceDeliveryProjection 单键 set（真实 KeyedShallowMap
+ *  槽位 shallowRef 推进）；旧 ref.value 整表替换写法在稳定视图对象上只换属性引用，
+ *  不触任何响应式源——挂载后的写入不再唤醒行派生 computed。 */
 function setProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  // 稳定 KeyedShallowMap 视图：必须原地 set（整值替换会丢响应式，队列区不重渲染）
-  getDeliveryProjectionRef().value.set(sid, entries)
+  replaceDeliveryProjection(sid, entries)
 }
 
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   lastInputText.value = ''
-  getDeliveryProjectionRef().value.clear()
+  resetDeliveryProjectionForTest()
   deliveryMock.cancelDelivery.mockResolvedValue({ clientUuid: 'u-1', cancelled: true, content: '被撤销的文本' })
   deliveryMock.resyncDelivery.mockResolvedValue({ sessionId: 's1', deduped: [] })
   resetChatModuleState()

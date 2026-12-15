@@ -577,6 +577,35 @@ describe("route-inbound", () => {
       )
     })
 
+    it('⑩c3 session.summary / session.removed（E 程序增量帧）命中 crossSession 骨架条目 → 双通道分发', () => {
+      // E 程序 branch-client 路由契约（design §路由与消费）：二帧带顶层 sessionId 走 sid
+      // 分支——seqGate 无 seq 放行（error 条目同款，broker 全局通道帧不占 bus seq 空间）→
+      // dispatchSession（未订阅会话空 handler 集 no-op）→ crossSession 到全局单例消费面
+      //（desktop session-api-port 列表接线 / mobile 未读 / desktop useArchiveView）。
+      const ports = makePorts()
+      const dispatcher = configureRouteInbound(ports)
+      dispatcher(sessionMsg('session.summary', { sessionId: 's1', session: { id: 's1', label: 'L', cwd: '/c', status: 'idle', lastActiveAt: 1 } }))
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
+      expect(ports.events.dispatchCrossSession).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'session.summary' }),
+      )
+      dispatcher(sessionMsg('session.removed', { sessionId: 's1', reason: 'deleted' }))
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(2)
+      expect(ports.events.dispatchCrossSession).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'session.removed' }),
+      )
+      // 骨架条目形状锁定（纯声明式，零 effect/guard）
+      expect(ROUTE_TABLE['session.summary']).toEqual({ crossSession: true })
+      expect(ROUTE_TABLE['session.removed']).toEqual({ crossSession: true })
+      // 零 effect 回调触发（骨架条目无 sessionEffect）
+      const effects = makeEffects()
+      const dispatcher2 = configureRouteInbound(makePorts(), effects)
+      dispatcher2(sessionMsg('session.summary', { sessionId: 's1', session: { id: 's1', label: 'L', cwd: '/c', status: 'idle', lastActiveAt: 1 } }))
+      expect(effects.onSessionExited).not.toHaveBeenCalled()
+      expect(effects.onSubagents).not.toHaveBeenCalled()
+      expect(effects.onSessionError).not.toHaveBeenCalled()
+    })
+
     it('⑩d seq gap drop 的 crossSession 声明条目消息 → dispatchSession / dispatchCrossSession 均不调', async () => {
       const ports = makePorts()
       const dispatcher = configureRouteInbound(ports)
@@ -631,6 +660,8 @@ describe("route-inbound", () => {
         'plugin:uiRequest',
         'plugin:viewUpdate',
         'plugin:headerActionUpdate',
+        'session.summary',
+        'session.removed',
       ]
       for (const type of literals) {
         const ports = makePorts()

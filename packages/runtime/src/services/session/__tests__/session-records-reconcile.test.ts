@@ -800,3 +800,51 @@ describe('U6d invalidateDerivedState 撤回失效契约', () => {
     expect(client.getEntries).not.toHaveBeenCalled()
   })
 })
+
+// ── E 程序 N1（摘要投影 G1）：派生视图发布后同拍计数回调 ────────────────────
+//
+// publishRecordChanges 尾部在 subagents/workflowUpdate 帧命中后调 notifyCountsChanged
+// （UR-3 置零：计数读口与帧同一派生视图实例，无窗口）。生产 = Facade 闭包转发
+// SessionSummaryPublisher.notifySessionChanged('counts')（publisher 逐字段 diff，无
+// 变化零帧）。纯 mock 装置（本文件既有形态）。
+describe('E 程序 N1：派生视图发布后同拍计数回调', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('subagents 帧发布轮 → notifyCountsChanged 恰好一次（携 sessionId）', async () => {
+    const notifyCountsChanged = vi.fn()
+    const { records, publish, client } = makeRecords({ notifyCountsChanged })
+    const fire = registerSession(records)
+    await seedRound(records, fire, client, [
+      ...subagentRecordEntries('sa-1', 'running', 'e1'),
+    ], 'e1')
+
+    expect(framesOf(publish, 'session.subagents')).toHaveLength(1)
+    expect(notifyCountsChanged).toHaveBeenCalledTimes(1)
+    expect(notifyCountsChanged).toHaveBeenCalledWith('s1')
+  })
+
+  it('planState-only 帧（无 subagent/workflow 帧）→ notifyCountsChanged 不触发', async () => {
+    const notifyCountsChanged = vi.fn()
+    const { records, publish, client } = makeRecords({ notifyCountsChanged })
+    const fire = registerSession(records)
+    await seedRound(records, fire, client, [
+      planStateEntry(fullPlanData('awaiting'), 'e3'),
+    ], 'e3')
+
+    expect(framesOf(publish, 'session.planState')).toHaveLength(1)
+    expect(notifyCountsChanged).not.toHaveBeenCalled()
+  })
+
+  it('零帧轮（稳态快照 == 水位）→ notifyCountsChanged 不触发', async () => {
+    const notifyCountsChanged = vi.fn()
+    const { records, client } = makeRecords({ notifyCountsChanged })
+    const fire = registerSession(records)
+    const entries = [...subagentRecordEntries('sa-1', 'running', 'e1')]
+    await seedRound(records, fire, client, entries, 'e1')
+    expect(notifyCountsChanged).toHaveBeenCalledTimes(1)
+    // 第二轮同内容（cursor 前进、派生快照不变）→ 零帧 → 计数回调不触发
+    await seedRound(records, fire, client, entries, 'e1')
+    expect(notifyCountsChanged).toHaveBeenCalledTimes(1)
+  })
+})

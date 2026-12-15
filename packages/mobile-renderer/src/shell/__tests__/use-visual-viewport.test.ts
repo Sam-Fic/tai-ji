@@ -2,6 +2,7 @@
 // 注入假 viewport 对象驱动——系统对象注入可测形态，零真实 viewport 依赖）。
 import { describe, expect, it, beforeEach } from 'vitest'
 import {
+  SHELL_KEYBOARD_INSET_VAR,
   SHELL_VIEWPORT_HEIGHT_VAR,
   useVisualViewport,
   type VisualViewportLike,
@@ -38,9 +39,14 @@ function rootVar(): string {
   return document.documentElement.style.getPropertyValue(SHELL_VIEWPORT_HEIGHT_VAR)
 }
 
+function keyboardInsetVar(): string {
+  return document.documentElement.style.getPropertyValue(SHELL_KEYBOARD_INSET_VAR)
+}
+
 describe('useVisualViewport 高度接管（§6.16）', () => {
   beforeEach(() => {
     document.documentElement.style.removeProperty(SHELL_VIEWPORT_HEIGHT_VAR)
+    document.documentElement.style.removeProperty(SHELL_KEYBOARD_INSET_VAR)
   })
 
   it('启用即写入初值（挂载时高度即时正确，不等首个事件）', () => {
@@ -86,5 +92,43 @@ describe('useVisualViewport 高度接管（§6.16）', () => {
     const cleanup = useVisualViewport(null)
     expect(rootVar()).toBe('')
     expect(() => cleanup()).not.toThrow()
+  })
+})
+
+describe('键盘 inset 写入（mobile-redesign §4 B 地基）', () => {
+  beforeEach(() => {
+    document.documentElement.style.removeProperty(SHELL_KEYBOARD_INSET_VAR)
+  })
+
+  it('height < innerHeight → inset = 差值（iOS 键盘顶起形态）；同步驱动（无定时器）', () => {
+    const vp = new FakeViewport()
+    const cleanup = useVisualViewport(vp, () => 800)
+    vp.height = 560
+    vp.emit('resize')
+    expect(keyboardInsetVar()).toBe('240px')
+    cleanup()
+  })
+
+  it('height ≥ innerHeight → inset 归零（安卓 resizes-content：innerHeight 随页缩小，变量恒 0px）', () => {
+    const vp = new FakeViewport()
+    const cleanup = useVisualViewport(vp, () => 400)
+    vp.height = 400
+    vp.emit('resize')
+    expect(keyboardInsetVar()).toBe('0px')
+    // 负差值同样钳到 0（scroll 抖动防护）
+    vp.height = 480
+    vp.emit('scroll')
+    expect(keyboardInsetVar()).toBe('0px')
+    cleanup()
+  })
+
+  it('cleanup 清除 inset 变量（卸载不留壳外残留）', () => {
+    const vp = new FakeViewport()
+    const cleanup = useVisualViewport(vp, () => 800)
+    vp.height = 500
+    vp.emit('resize')
+    expect(keyboardInsetVar()).toBe('300px')
+    cleanup()
+    expect(keyboardInsetVar()).toBe('')
   })
 })

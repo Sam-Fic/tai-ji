@@ -37,7 +37,7 @@ import {
   useChatInstance,
 } from '../shell/app-runtime'
 import { goBackFromChat, shellRoute } from '../shell/route'
-import { activeSheet, closeSheet, openSheet } from '../shell/sheet-manager'
+import { openSheet } from '../shell/sheet-manager'
 import { sessionById, setDraft } from '../shell/sessions-runtime'
 import { useInputCompactness, useInputCompactnessMeasurement } from '../shell/input-compactness'
 import { useTurnObservation } from '../features/turn-observation'
@@ -184,30 +184,11 @@ watch(shellRoute, (to, from) => {
   }
 })
 
-// ── 输入浮层收起（P2-15 §9.2.5/AC-29：点对话流（非滚动）收起）──────────────
-// InputOverlay 头注释声明的装配点（此前未接）：浮层开启时对话流任意 tap 收起。滚动
-// 判别 = pointerdown 锚点与 click 落点位移（> 阈值 = 滚动手势，不收起）——事件驱动
-// 零定时器（ADR-0190）。监听经 attrs 透传落在 MobileMessageStream 根元素。
-
-/** tap/滚动位移判别阈值（px；触屏 slop 惯例量级） */
-const STREAM_TAP_SLOP_PX = 10
-const overlayOpen = computed(() => activeSheet.value === 'inputOverlay')
-let streamPointerOrigin: { x: number; y: number } | null = null
-
-function onStreamPointerdown(e: PointerEvent): void {
-  streamPointerOrigin = { x: e.clientX, y: e.clientY }
-}
-
-function onStreamClick(e: MouseEvent): void {
-  if (!overlayOpen.value) return
-  const origin = streamPointerOrigin
-  streamPointerOrigin = null
-  if (origin === null) return
-  const dx = e.clientX - origin.x
-  const dy = e.clientY - origin.y
-  if (Math.hypot(dx, dy) > STREAM_TAP_SLOP_PX) return
-  closeSheet()
-}
+// ── 输入浮层收起（§9.2.5/AC-29）───────────────────────────────────────
+// [mobile-redesign §4 重做] 点对话流 tap 收起的监听已删：停靠式浮层开启时面板上方
+// 铺 veil 轻遮罩（InputOverlay 内，点遮罩收层），对话流不可直达——双通道（遮罩点击
+// + 流 tap 位移判别）冗余且流 tap 路径已不可达，以实现简洁者为准收单通道（Esc 与
+// 发送成功收层在浮层/composer-send 侧不变）。
 
 // ── 输入区紧凑模式（P2-14，§14.2「footer 超 app 高度 45% 进入紧凑…消息流至少保留 38%」）──
 // 测量实现与紧凑态单值在 shell/input-compactness（#118，模块级单例跨挂载存活）：测量接线
@@ -285,13 +266,10 @@ const streamCompactClass = computed(() =>
       :total-steps="totalSteps"
     />
 
-    <!-- 消息流（P2-15：pointerdown/click 经 attrs 透传落流根——浮层开启时点对话流
-         （非滚动）收起，位移判别在 ChatScreen 侧） -->
+    <!-- 消息流 -->
     <MobileMessageStream
       :session-id="sessionId"
       :class="streamCompactClass"
-      @pointerdown="onStreamPointerdown"
-      @click="onStreamClick"
     />
 
     <!-- 输入区 footer 容器（P2-14 紧凑模式测量体：ResizeObserver 事件驱动测高，

@@ -37,6 +37,7 @@ import type {
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
+import { isSubagentRecordRunning, isWorkflowRecordRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record / workflow-record 词表均已收 core 单源（runtime 派生视图经 core barrel 消费；
 // shared 的 subagent-record 副本仅剩 renderer 消费）
@@ -358,6 +359,13 @@ export interface SessionRecordsDeps {
   hasSession(sessionId: string): boolean
   /** MessageBus 当前值（Facade setter 晚期注入，未注入时 null → 广播 no-op）。 */
   getMessageBus(): IMessageBus | null
+  /**
+   * E 程序 N1（摘要投影 G1）：subagent/workflow 派生视图发布后同拍回调（计数与帧同拍，
+   * UR-3 置零）。publishRecordChanges 尾部在 subagents/workflowUpdate 帧命中后调用；
+   * 生产 = Facade 闭包转发 SessionSummaryPublisher.notifySessionChanged('counts')，
+   * 缺省（未注入/测试装配）= no-op。
+   */
+  notifyCountsChanged?(sessionId: string): void
   /**
    * [W4] 冷启动引擎发现回退（engines.json 缺失/损坏时）。缺省 = core 发现器三级
    * 扫描（L1 env TAIJI_AGENT_ENGINE_ROOTS / 宿主根 / L2 node 解析 / L3 config.json），
@@ -1267,36 +1275,70 @@ export class SessionRecords {
       return []
     }
     const frames: string[] = []
+    this.publishSubagentsFrameIfChanged(bus, cache, sessionId, frames)
+    const workflowSignalRunIds = this.publishWorkflowUpdateFrames(bus, cache, sessionId, frames)
+    this.publishPlanStateFrameIfChanged(bus, cache, sessionId, frames)
 
-    if (subagentsDifferFromPublished(cache.subagents, cache.publishedSubagents)) {
-      // [U3 / D12] 发布链死扫描与无效定位锚构造已删（本帧原有一轮 sessionStore 全目录
-      // 重扫 + SessionMetaRef 锚构造）——产物在 model-override-query 侧已无消费方
-      // （getRecordOverride 第三参形参下划线忽略、getRunOverride 形参已删，注释明言
-      // 反推链已消失）。删除后每次发布省一轮全目录扫描；覆盖查询的定位锚语义保留在
-      // 查询路径（getSubagents/getWorkflows 的 target 透传，非本帧）。
-      // [合并裁决] theirs 在本帧构造 resolveQuerySessionRef 锚透传的形态不并入：合并后
-      // 发布体 enhanceSubagentDetails 调用（下方）不传 resolved、覆盖查询实现侧已忽略
-      // 该参——锚在此处解析后无消费点（unused variable），取 dev 线删除形态。
-      bus.publish(sessionId, {
-        type: 'session.subagents',
-        // 详情载荷增强（覆盖状态 + 最近生效值）在帧构造点施放——派生缓存（cache.subagents）
-        // 保持纯派生视图产物，增强不回写缓存、不参与水位 diff（覆盖写入的 runtime 感知走
-        // record 事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
-        // [U1-lite D10] 推送帧携带 additive「批进行中」标志（判据与 getSubagents 同源：
-        // 在途 entry 拉取轮或投影批加载窗口）。批末补发点投影批标志已闭（endBatch 先清
-        // 标志再补发），本帧值实际由在途轮显形。呈现半边（消费方对无旧数据会话据 true
-        // 显示骨架屏、不把部分数据当全量照显）归后续波次（u-m2/SC9）接线，本模块只交
-        // 机制半边。
-        payload: {
-          sessionId,
-          subagents: this.enhanceSubagentDetails(sessionId, Array.from(cache.subagents.values())),
-          batchInProgress: cache.inflight !== null || (cache.projection?.isBatchLoading() ?? false),
-        },
-      })
-      cache.publishedSubagents = new Map(cache.subagents) // publish 完成即推进（镜像当前派生 id 集）
-      frames.push('session.subagents')
+    // E 程序 N1（摘要投影 G1）：subagent/workflow 计数边沿与帧同拍——发布完成后
+    // 立即回调（UR-3 置零：计数读口与 session.subagents / session.workflowUpdate 帧同
+    // 一派生视图实例，无窗口）。publisher 内部逐字段 diff，无变化零帧。
+    if (frames.includes('session.subagents') || frames.includes('session.workflowUpdate')) {
+      this.deps.notifyCountsChanged?.(sessionId)
     }
 
+    this.logRecordFramesPublished(cache, sessionId, source, frames, roundStartedAt, workflowSignalRunIds)
+    return frames
+  }
+
+  /**
+   * subagents 帧水位发布（与 publishedSubagents diff，无变化零帧）。帧构造、水位推进
+   * 语义原样保持——实现体自 publishRecordChanges 原文搬移，出处注释随代码保留。
+   */
+  private publishSubagentsFrameIfChanged(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): void {
+    if (!subagentsDifferFromPublished(cache.subagents, cache.publishedSubagents)) return
+    // [U3 / D12] 发布链死扫描与无效定位锚构造已删（本帧原有一轮 sessionStore 全目录
+    // 重扫 + SessionMetaRef 锚构造）——产物在 model-override-query 侧已无消费方
+    // （getRecordOverride 第三参形参下划线忽略、getRunOverride 形参已删，注释明言
+    // 反推链已消失）。删除后每次发布省一轮全目录扫描；覆盖查询的定位锚语义保留在
+    // 查询路径（getSubagents/getWorkflows 的 target 透传，非本帧）。
+    // [合并裁决] theirs 在本帧构造 resolveQuerySessionRef 锚透传的形态不并入：合并后
+    // 发布体 enhanceSubagentDetails 调用（下方）不传 resolved、覆盖查询实现侧已忽略
+    // 该参——锚在此处解析后无消费点（unused variable），取 dev 线删除形态。
+    bus.publish(sessionId, {
+      type: 'session.subagents',
+      // 详情载荷增强（覆盖状态 + 最近生效值）在帧构造点施放——派生缓存（cache.subagents）
+      // 保持纯派生视图产物，增强不回写缓存、不参与水位 diff（覆盖写入的 runtime 感知走
+      // record 事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
+      // [U1-lite D10] 推送帧携带 additive「批进行中」标志（判据与 getSubagents 同源：
+      // 在途 entry 拉取轮或投影批加载窗口）。批末补发点投影批标志已闭（endBatch 先清
+      // 标志再补发），本帧值实际由在途轮显形。呈现半边（消费方对无旧数据会话据 true
+      // 显示骨架屏、不把部分数据当全量照显）归后续波次（u-m2/SC9）接线，本模块只交
+      // 机制半边。
+      payload: {
+        sessionId,
+        subagents: this.enhanceSubagentDetails(sessionId, Array.from(cache.subagents.values())),
+        batchInProgress: cache.inflight !== null || (cache.projection?.isBatchLoading() ?? false),
+      },
+    })
+    cache.publishedSubagents = new Map(cache.subagents) // publish 完成即推进（镜像当前派生 id 集）
+    frames.push('session.subagents')
+  }
+
+  /**
+   * workflowUpdate 信号帧水位发布（发射前可读性门 + 逐信号 publish；无变化零帧）。
+   * 返回信号涉及 run 的 runId 序列（观测载荷，与发布同轮采集）。
+   */
+  private publishWorkflowUpdateFrames(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): string[] {
     // [待裁决项 5 根治 2026-10-04] 发射前可读性门：信号构造源与读路径同一派生视图实例，
     // 现行调用图下结构性可读、常态零拦截——它是发射点的显式不变量（未来信号源与读源
     // 解耦时在此拦截，替代消费侧时间兜底）。不可读 run 不进本轮发布 = 推迟到下一轮触发。
@@ -1315,32 +1357,49 @@ export class SessionRecords {
       cache.publishedWorkflows = projectPublishedWorkflowStates(cache.workflows)
       frames.push('session.workflowUpdate')
     }
+    return workflowSignalRunIds
+  }
 
-    if (planStateDiffersFromPublished(cache.planState, cache.publishedPlanState)) {
-      bus.publish(sessionId, {
-        type: 'session.planState',
-        payload: { sessionId, planState: cache.planState ?? INACTIVE_PLAN_STATE_VIEW },
-      })
-      cache.publishedPlanState = cache.planState
-      frames.push('session.planState')
-    }
+  /** planState 帧水位发布（与 publishedPlanState diff，无变化零帧）。 */
+  private publishPlanStateFrameIfChanged(
+    bus: IMessageBus,
+    cache: RecordEntriesCache,
+    sessionId: string,
+    frames: string[],
+  ): void {
+    if (!planStateDiffersFromPublished(cache.planState, cache.publishedPlanState)) return
+    bus.publish(sessionId, {
+      type: 'session.planState',
+      payload: { sessionId, planState: cache.planState ?? INACTIVE_PLAN_STATE_VIEW },
+    })
+    cache.publishedPlanState = cache.planState
+    frames.push('session.planState')
+  }
 
-    // [可观测性 2026-10-02] 发布观测：水位门后有帧才落一行（稳态零帧零日志）。
-    // trigger = 发布归因；elapsedMs = entry 轮耗时（事件派生视图路径缺省）；
-    // workflowFolds = workflowUpdate 信号涉及 run 的 fold 证据（缺席/停帧在观测范围
-    // 直接分形，空窗类事故一步定位）。
-    if (frames.length > 0) {
-      logger.info('[session-records] record frames published', {
-        sessionId,
-        trigger: source,
-        frames,
-        ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
-        ...(workflowSignalRunIds.length > 0
-          ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
-          : {}),
-      })
-    }
-    return frames
+  /**
+   * [可观测性 2026-10-02] 发布观测：水位门后有帧才落一行（稳态零帧零日志）。
+   * trigger = 发布归因；elapsedMs = entry 轮耗时（事件派生视图路径缺省）；
+   * workflowFolds = workflowUpdate 信号涉及 run 的 fold 证据（缺席/停帧在观测范围
+   * 直接分形，空窗类事故一步定位）。
+   */
+  private logRecordFramesPublished(
+    cache: RecordEntriesCache,
+    sessionId: string,
+    source: RecordPublishSource,
+    frames: readonly string[],
+    roundStartedAt: number | undefined,
+    workflowSignalRunIds: readonly string[],
+  ): void {
+    if (frames.length === 0) return
+    logger.info('[session-records] record frames published', {
+      sessionId,
+      trigger: source,
+      frames: [...frames],
+      ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
+      ...(workflowSignalRunIds.length > 0
+        ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
+        : {}),
+    })
   }
 
   /**
@@ -1506,6 +1565,22 @@ export class SessionRecords {
     const ref: QuerySessionRef = { filePath: scanned.filePath, cwd: scanned.cwd }
     this.querySessionRefs.set(sessionId, ref)
     return ref
+  }
+
+  /**
+   * E 程序 G1/N1：后台工作运行计数（内存派生视图只读快照，与 session.subagents /
+   * session.workflowUpdate 帧同源同判据——isSubagentRecordRunning /
+   * isWorkflowRecordRunning）。无缓存条目（未激活/已销毁）= 全零。供
+   * SessionSummaryPublisher 的 summary 投影读，不触发扫描不拉取。
+   */
+  getRunningCounts(sessionId: string): { runningSubagents: number; runningWorkflows: number } {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (!cache) return { runningSubagents: 0, runningWorkflows: 0 }
+    let runningSubagents = 0
+    for (const r of cache.subagents.values()) if (isSubagentRecordRunning(r)) runningSubagents++
+    let runningWorkflows = 0
+    for (const w of cache.workflows.values()) if (isWorkflowRecordRunning(w)) runningWorkflows++
+    return { runningSubagents, runningWorkflows }
   }
 
   async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> {

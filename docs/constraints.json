@@ -651,7 +651,7 @@
     },
     {
       "id": "C-comm-06",
-      "summary": "session 级消息必须经 MessageBus publish（单调 seq）；切 session 经 session.subscribe 快照回放 + lastSeq 基线 + gap reconcile；禁绕过 bus 直接 broadcast",
+      "summary": "session 级消息必须经 MessageBus publish（单调 seq）；切 session 经 session.subscribe 快照回放 + lastSeq 基线 + gap reconcile；禁绕过 bus 直接 broadcast。**已裁决例外（fix-mobile-ask-user 分支登记，arch-boundary 审查建议采纳）**：会话列表行 last-value 增量帧（session.summary / session.removed / config.archivesMeta）经 broker 全局通道 broadcast，不经对话流 bus——F11 裁定（无 seq/ring/stateSnapshot 回放，last-value upsert 幂等，丢帧收敛 = 重连/进列表页拉取 config.sessions 快照〔ADR-0097〕），与被替代的 config.sessions 整表通道同通路同语义，非新开创旁路类目；规则本体 = message-bus TOPIC_TABLE 头注释 + shared/protocol.ts 帧注释，机器防线 = scripts/check-summary-channel.mjs（bus 误入与整表广播复活双拦截）",
       "scope": [
         "packages/runtime/src/**",
         "packages/renderer/src/**"

@@ -1519,7 +1519,9 @@ describe("'archive' 处置登记（条目 28：GUI 归档路径的收尾触发�
       trash: async () => {},
       trashDirectory: async () => {},
       invalidateScanCache: () => {},
-      broadcastSessionList: () => {},
+      notifySessionRemoved: () => {},
+      notifySessionChanged: () => {},
+      notifyArchivesMeta: () => {},
       getSessionSummary: () => undefined,
       warn: () => {},
     }

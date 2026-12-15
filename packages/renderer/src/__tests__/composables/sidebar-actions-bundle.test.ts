@@ -93,7 +93,7 @@ vi.mock('@/composables/useToast', () => ({
 import { useSidebarSessionActions } from '@/composables/features/sidebar/useSidebarSessionActions'
 import { consumeForcedExit, resetForcedExitMarks } from '@/composables/effects/forced-exit-marks'
 import { useArchiveView, useArchiveCountBroadcast } from '@/composables/features/sidebar/useArchiveView'
-import { dispatchGlobal } from '@taiji/core/transport/api'
+import { dispatchCrossSession, dispatchGlobal } from '@taiji/core/transport/api'
 import { useArchiveStore } from '@/stores/archive'
 import { useNavigationStore } from '@/stores/navigation'
 import { useSessionStore } from '@/stores/session'
@@ -439,7 +439,7 @@ describe('markRestored 恢复高亮生命周期（§5.1「accent-soft 高亮渐�
   })
 })
 
-describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）', () => {
+describe('归档角标帧消费（E 程序 OQ-2/F14：config.archivesMeta + crossSession archiveCount 双通道；旧 config.sessions 整表广播已退役）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -456,7 +456,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockClear()
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_1', type: 'config.sessions', payload: { groups: [], archiveCount: 3 } })
+    dispatchGlobal({ id: 'push_meta_1', type: 'config.archivesMeta', payload: { archiveCount: 3 } })
     await Promise.resolve()
 
     expect(useArchiveStore().archiveCount).toBe(3)
@@ -470,7 +470,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([makeArchive()])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_2', type: 'config.sessions', payload: { groups: [], archiveCount: 1 } })
+    dispatchGlobal({ id: 'push_meta_2', type: 'config.archivesMeta', payload: { archiveCount: 1 } })
     await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
 
     expect(useArchiveStore().archives).toHaveLength(1)
@@ -485,7 +485,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([archived])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_3', type: 'config.sessions', payload: { groups: [], archiveCount: 1 } })
+    dispatchGlobal({ id: 'push_meta_3', type: 'config.archivesMeta', payload: { archiveCount: 1 } })
     // 占位清除判据（D11）：ArchiveMainView 以 selected 驱动 ArchiveSummaryView，selected
     // 持旧 staging 引用则 isArchived 恒 false、「摘要生成中」占位永不消失——重锚后
     // status 须为 archived（pinia store 读出对象为 reactive proxy，引用断言不可靠，
@@ -502,7 +502,7 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockResolvedValue([])
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_5', type: 'config.sessions', payload: { groups: [], archiveCount: 0 } })
+    dispatchGlobal({ id: 'push_meta_5', type: 'config.archivesMeta', payload: { archiveCount: 0 } })
     await vi.waitFor(() => expect(store.selected).toBeNull(), { interval: 1 })
 
     wrapper.unmount()
@@ -514,10 +514,40 @@ describe('config.sessions 帧消费（D11 压缩完成刷新 + 角标更新）',
     apiMocks.listArchives.mockClear()
     const wrapper = mountSubscriber()
 
-    dispatchGlobal({ id: 'push_broadcast_4', type: 'config.sessions', payload: { groups: [] } })
+    dispatchGlobal({ id: 'push_meta_4', type: 'config.archivesMeta', payload: {} } as unknown as Parameters<typeof dispatchGlobal>[0])
     await Promise.resolve()
 
     expect(store.archiveCount).toBe(7) // 缺省不覆盖（拉取对账另按列表事实源收敛）
+    expect(apiMocks.listArchives).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('crossSession 归档域边沿帧携 archiveCount（F14）：removed(archived) 与 upsert(unarchive) 更新角标 + 视图打开顺带刷新', async () => {
+    useArchiveStore().openView()
+    // 列表 mock 与帧计数一致（refreshArchives 落地 archiveCount=list.length，与帧值互证）
+    const archives5 = Array.from({ length: 5 }, (_, i) => makeArchive(`arc-i-${i}`))
+    const archives4 = Array.from({ length: 4 }, (_, i) => makeArchive(`arc-u-${i}`))
+    apiMocks.listArchives.mockClear()
+    apiMocks.listArchives.mockResolvedValue(archives5)
+    const wrapper = mountSubscriber()
+
+    // session.removed（archived 边沿，archiveCount 携带）→ 角标 + 刷新
+    dispatchCrossSession({ id: 'push_inc_1', type: 'session.removed', payload: { sessionId: 's9', reason: 'archived', archiveCount: 5 } } as Parameters<typeof dispatchCrossSession>[0])
+    await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
+    expect(useArchiveStore().archiveCount).toBe(5)
+
+    // session.summary（unarchive 边沿，archiveCount 携带）→ 角标回落 + 再刷新
+    apiMocks.listArchives.mockClear()
+    apiMocks.listArchives.mockResolvedValue(archives4)
+    dispatchCrossSession({ id: 'push_inc_2', type: 'session.summary', payload: { sessionId: 's9', session: { id: 's9', label: 'L', cwd: '/c', status: 'idle', lastActiveAt: 1 }, archiveCount: 4 } } as unknown as Parameters<typeof dispatchCrossSession>[0])
+    await vi.waitFor(() => expect(apiMocks.listArchives).toHaveBeenCalledTimes(1), { interval: 1 })
+    expect(useArchiveStore().archiveCount).toBe(4)
+
+    // 非归档边沿（archiveCount 缺省）→ 角标不动、不刷新（diff 无变化帧高频，字段缺席即滤）
+    apiMocks.listArchives.mockClear()
+    dispatchCrossSession({ id: 'push_inc_3', type: 'session.summary', payload: { sessionId: 's9', session: { id: 's9', label: 'L', cwd: '/c', status: 'done', lastActiveAt: 2 } } } as unknown as Parameters<typeof dispatchCrossSession>[0])
+    await Promise.resolve()
+    expect(useArchiveStore().archiveCount).toBe(4)
     expect(apiMocks.listArchives).not.toHaveBeenCalled()
     wrapper.unmount()
   })

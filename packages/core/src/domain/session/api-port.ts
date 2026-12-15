@@ -8,7 +8,10 @@
  * 契约边界：getHistory 不在此端口（属 chat 域）——selectSession 的 hydrate
  * 经 ChatApiPort（w3 use-session 的 ChatHydratePort 注入回调）承接。
  */
-import type { PanelLeaf, SessionGroup, SessionSummary, BatchDeleteResult, ThinkingLevel, SessionArchiveReply } from '@taiji/shared'
+import type { PanelLeaf, SessionGroup, SessionSummary, BatchDeleteResult, ThinkingLevel, SessionArchiveReply, ServerMessageMap } from '@taiji/shared'
+/** 增量帧 payload 类型别名（wire SSOT = shared protocol.ts ServerMessageMap）。 */
+export type SessionUpsertPayload = ServerMessageMap['session.summary']
+export type SessionRemovedPayload = ServerMessageMap['session.removed']
 /**
  * session 后端操作端口。
  * 壳侧实现：renderer 现 api/domains/session（pending/events/request/domains 原样继承，是好地基不动）。
@@ -65,12 +68,29 @@ export interface SessionApiPort {
    */
   migrateImage(p: { fromPath: string; sessionId: string; fileName: string }): Promise<{ path: string }>
   /**
-   * 订阅 config.sessions 广播（bindSessionListBroadcast 用，w3 追加）。
-   * runtime 在 create/delete/rename 后 broadcastSessionList 推全量分组；
-   * 返回退订函数。对齐 ChatApiPort.streamSubscribe 的「域内订阅放 api port」模式。
+   * 订阅 config.sessions 快照帧（bindSessionListBroadcast 用，w3 追加；E 程序 G3 后本帧
+   * 面收敛为拉取快照职责——sendInitialState 连接首推 + reply；列表更新走下方
+   * onSessionUpsert/onSessionRemoved 增量通道）。返回退订函数。对齐
+   * ChatApiPort.streamSubscribe 的「域内订阅放 api port」模式。
    * 壳侧实现：@/api/events.onGlobalType('config.sessions') 并在适配层提取 msg.payload.groups。
    */
   onConfigSessions(handler: (groups: SessionGroup[]) => void): () => void
+  /**
+   * [E 程序 branch-client] 订阅按会话增量 upsert（session.summary 帧，ADR-0060 全局单例
+   * 消费面；帧带顶层 sessionId 走 sid 分支 + crossSession 双通道，帧不出现在本订阅以外的
+   * 通道）。core bindSessionListBroadcast 订阅后喂 store.applySummaryUpsert（引用恒等 +
+   * dead 防穿越，design §4）；未读等壳层消费方各自另订同源事件。
+   * 可选成员（getState? 先例）：缺省静默跳过——旧壳/mock 零改动（core 订阅前判空）。
+   * 壳侧实现：onCrossSession 收窄 msg.type === 'session.summary'。
+   */
+  onSessionUpsert?(handler: (payload: SessionUpsertPayload) => void): () => void
+  /**
+   * [E 程序 branch-client] 订阅按会话移除（session.removed 帧，reason 封闭枚举）。
+   * core bindSessionListBroadcast 订阅后喂 store.applySessionRemoved（分组摘除，导航不动）。
+   * 可选成员语义同 onSessionUpsert。壳侧实现：onCrossSession 收窄
+   * msg.type === 'session.removed'。
+   */
+  onSessionRemoved?(handler: (payload: SessionRemovedPayload) => void): () => void
   /**
    * [W2 权威拉取与冷读] 拉取会话运行时状态（modelId / thinkingLevel）。
    *

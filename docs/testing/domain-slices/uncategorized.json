@@ -4,7 +4,9 @@
   "layers": [],
   "scope": {
     "runtime": [
-      "packages/runtime/src/services/background-task/update-broadcast.ts"
+      "packages/runtime/src/services/background-task/update-broadcast.ts",
+      "scripts/check-session-predicate-single-source.mjs",
+      "scripts/check-summary-channel.mjs"
     ],
     "renderer": [
       "packages/renderer/src/__tests__/locale-inject-key.ts",

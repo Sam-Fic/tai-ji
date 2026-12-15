@@ -85,7 +85,14 @@ export type ConnectCredentials =
  * 同源 RFC，两侧常量各自就近维护。可读性 P6 探针已证（2026-10-03，Chromium 收
  * close(1001,'Server shutting down') 后 onclose event.code===1001）。
  */
-const WS_CLOSE_GOING_AWAY = 1001
+export const WS_CLOSE_GOING_AWAY = 1001
+/**
+ * WS 1008 Policy Violation（RFC 6455）——runtime 拒绝连接的策略性关闭码：auth 失败
+ * （token 集合成员比较不通过）与非回环连接在远程访问关态被踢（connection-manager）。
+ * 客户端据此把 failed 归因为「主机已关闭远程访问或凭据失效」（文案分流消费在壳层）。
+ * 与 runtime 侧 WS_CLOSE_POLICY_VIOLATION 同码，协议值同源 RFC，两侧常量各自就近维护。
+ */
+export const WS_CLOSE_POLICY_VIOLATION = 1008
 /** 断连日志的 close reason 截断上限（字符）：reason 极端长时防日志行爆长，超长部分丢弃。 */
 const WS_CLOSE_REASON_LOG_MAX_CHARS = 120
 /**
@@ -185,6 +192,22 @@ export function onGoingAway(cb: () => void): () => void {
   return () => {
     if (goingAwayHandler === cb) goingAwayHandler = null
   }
+}
+
+// ── 最近一次异常关闭的 close code（failed 归因事实，壳层文案分流消费）──────
+
+/**
+ * 最近一次 WS 异常关闭的 close code（onclose 记录；连接发起时清零——新尝试的关闭
+ * 事实必须重新采集）。null = 无关闭事实（尚未关闭 / mock 桩无事件形态 / 已被新连接
+ * 清零）。编排型拆连（disconnect 摘回调后 close）不记录——那是主动拆连不是异常关闭。
+ * 只读面 = getLastCloseCode()；消费方在进入 failed 迁移沿快照（failed 页文案分流：
+ * 1001 重启窗口 / 1008 主机关闭远程访问或凭据失效 / 其余通用）。
+ */
+let lastCloseCode: number | null = null
+
+/** 最近一次异常关闭的 close code 只读面（语义见 lastCloseCode 声明处）。 */
+export function getLastCloseCode(): number | null {
+  return lastCloseCode
 }
 
 /** auth 拒绝重连抑制位查询（use-connection 的 visibility 主动重连触发点检查用）。 */
@@ -392,6 +415,8 @@ export function connect(url: string, credentials: ConnectCredentials): void {
   if (ws && ws.readyState !== WS_READY_STATE.CLOSED) return
 
   state.value = 'connecting'
+  // 新连接 = 关闭事实重置（上一代连接的 close code 不跨连接泄漏进 failed 归因）
+  lastCloseCode = null
   const gen = ++wsGeneration
   // 本代 auth 状态初始化（skip 模式在 onopen 即视为完成）；后续读写都走模块级
   // connectionAuthed——send() 需要在 connect 闭包外感知 auth 进度（pre-auth 入队门槛）。
@@ -495,6 +520,8 @@ export function connect(url: string, credentials: ConnectCredentials): void {
       ? `code=${event.code} wasClean=${event.wasClean}${event.reason ? ` reason="${event.reason.slice(0, WS_CLOSE_REASON_LOG_MAX_CHARS)}"` : ''}`
       : 'no close event (mock stub)'
     console.warn('[ws] closed:', closeDesc)
+    // 关闭事实记录（先于置 failed：消费方在 failed 迁移沿快照读本值）。
+    lastCloseCode = event?.code ?? null
     // D8 close code 分流（只读码不加协议）：1001 = runtime 计划内关停 → 先触发消费方
     // 文案信号再置 failed（顺序对齐 authRejected「先置位再 close」——信号先落）；
     // 无事件形态（mock 桩）或非 1001 不触发。

@@ -181,7 +181,10 @@ import { findHolderInstance, holderMode, listHolderInstances } from './infra/pi/
 import { REMOTE_RESTART_EXIT_CODE, RUNTIME_ID_ENV } from '@taiji/shared'
 // u17（设计 §6.12）：spawn 清单读侧在 infra SSOT（读写同模块）；组合根注入给 services 层
 // （D6c port 纪律——reap/startup-background-init 不直接 import infra）。
-import { readSpawnMarkerList, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
+import { readSpawnMarkerList, readSpawnMarkerEntries, sweepStaleSpawnMarkerTmpFiles } from './infra/pi/spawn-markers.js'
+// E 程序（会话摘要投影 + 增量通道）：摘要投影与增量发布单点。
+import { createSessionSummaryPublisher, type SessionSummaryPublisher } from './services/session/session-summary-publisher.js'
+import { writeColdSessionStopped } from './services/session/cold-session-terminal.js'
 // A1-2（provider-config-quota 架构）：models.json 寄生字段 → config/providers.json 迁移。
 // 挂载薄包装在独立小模块 run-extras-migration.ts（失败语义 + 返回值契约可单测，
 // 组合根 import 即执行 main() 不可直测）；此处 readExtrasWithFallback 供 QuotaService 双读。
@@ -827,7 +830,9 @@ async function main(): Promise<void> {
   const gitStateService = new GitStateService({ executor: gitExecutor, repoObserver: getSharedRepoObserver() })
   const gitChangeTrigger = new GitChangeTrigger({
     observations: gitStateService,
-    pushSessionList: () => server.broadcastSessionList(),
+    // [E 程序触发点 #10/F12] git 边沿摘要全表 diff（无变化零帧）。publisher 构造序晚于
+    // 本行（sessionService 之后）——经 ref 晚绑定闭包动态读。
+    flushSessionSummaries: () => summaryPublisherRef.current?.flushAll(),
   })
   const gitHeadWatcher = new GitHeadWatcher({
     onGitEvent: (cwds) => gitChangeTrigger.refresh(cwds, 'watch'),
@@ -1073,7 +1078,9 @@ async function main(): Promise<void> {
       onSessionRenamed: createSessionRenamedHandler({
         setLabelCache: (sid, label) => sessionService.setLabelCache(sid, label),
         getSessionCwd: (sid) => sessionService.getSessionCwd(sid),
-        broadcastSessionList: () => server.broadcastSessionList(),
+        // [E 程序触发点 #6] rename 事件路径的单会话 upsert（publisher ref 晚绑定——
+        // createAdapter 工厂体执行时 publisher 已就绪）。
+        notifySummaryUpsert: (sid) => summaryPublisherRef.current?.notifySessionChanged(sid, 'structural'),
       }),
       // W7：标量实例失效接线（延迟解析——interpreter 构造时实例尚未注册，见 opts 类型注释）。
       thinkingLevelState: () => sessionService.getScalarReplicatedStates(sessionId)?.thinkingLevel,
@@ -1189,6 +1196,29 @@ async function main(): Promise<void> {
     } satisfies ITurnIndexScanner,
   )
 
+  // ── E 程序：摘要投影与增量发布单点（SessionSummaryPublisher，方案 B）─────
+  // 构造位置：sessionService 之后（读口闭包全动态）、archiveService / handoff /
+  // setServices 之前（后三者的触发点闭包直读实例）。早于本行的触发点闭包
+  // （gitChangeTrigger / createAdapter 内 rename-fanout）经 summaryPublisherRef 晚绑定。
+  const summaryPublisherRef: { current?: SessionSummaryPublisher } = { current: undefined }
+  const summaryPublisher = createSessionSummaryPublisher({
+    getSessionView: (sessionId) => sessionService.getSession(sessionId),
+    buildActiveSummary: (sessionId) => {
+      const view = sessionService.getSession(sessionId)
+      return view !== undefined ? sessionService.toSummary(view) : undefined
+    },
+    buildScannedSummary: (sessionId) => sessionService.findScannedSummary(sessionId),
+    listAllSidebarSummaries: () => sessionService.listAllSidebarSummaries(),
+    getArchiveCount: () => archiveServiceRef.current?.listArchiveEntries().length,
+    broadcast: (msg) => server.broadcast(msg),
+    nextPushId: () => server.nextPushId(),
+    // 整表广播已退役（过渡注入成员已删）：publisher 出站唯一形态 = broker.broadcast 增量帧，
+    // config.sessions 帧面收敛为拉取快照职责（sendInitialState 连接首推 + config.sessions/session.list reply）。
+  })
+  summaryPublisherRef.current = summaryPublisher
+  sessionService.setSummaryPublisher(summaryPublisher)
+  sessionService.setPendingUiCountSource((sessionId) => server.getPendingUiRequests(sessionId).length)
+
   // 归档服务晚绑定引用（delivery registry isSessionArchived 消费——构造序在 registry 之后）
   const archiveServiceRef: { current?: ArchiveService } = { current: undefined }
   // sd-u5（session-delivery）：delivery 内核的 runtime 装配（design.md §3.1 调用方 B）。
@@ -1209,9 +1239,9 @@ async function main(): Promise<void> {
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,
     getWatermark: (sid) => tailReaders.get(sid)?.watermark,
-    // [remote-use-mobile-v2 §6.3 fallback] prompt 受理写点补发整表广播（未读「新投递」
-    // 触发源）：与 handoffService 装配同款注入（server.broadcastSessionList 整表通道）。
-    broadcastSessionList: () => server.broadcastSessionList(),
+    // [E 程序 T3 #17/#18] prompt 受理写点改走摘要增量通道（单会话 upsert；未读「新投递」
+    // 触发源）：与 handoffService 装配同款注入（publisher 实例直读——构造序在本行之前）。
+    notifySummaryUpsert: (sid) => summaryPublisher.notifySessionChanged(sid, 'delivery-accepted'),
     // v13.1 D3 注入锚：执行派发事实（prompt / sendCustomMessage 被 pi 受理）→ 债权
     // markInjected（meta.notifyId/parentSid 透传；受理不注入——受理与派发之间 settle
     // 不兑现 armed，U5 误兑现根因消除）。create 路径经 sendDirect meta 同锚合一。
@@ -1298,15 +1328,16 @@ async function main(): Promise<void> {
   // + server（IMessageBroker 广播）+ pm（getClient 取源 session pi 句柄）。与 GitService/FileService 同模式
   // （经 server.setServices 注入到 handler），但额外经 onTurnFinalize opt 接到 EventInterpreter（见上方闭包）。
   //
-  // BLOCKER 2 / WARNING nextPushId：注入 broadcastSessionList + nextPushId（来自 broker），
-  // 与 session-message-handler 的 create/fork/delete/rename 一致。
+  // BLOCKER 2 / WARNING nextPushId：注入 nextPushId（来自 broker；列表更新面已走
+  // 上方 notifySessionChanged 增量通道——旧 broadcastSessionList 注入随整表广播退役删除）。
   // handoffService 经 server.setServices 注入到 handler（session-message-handler.ts）。
   const handoffService = new HandoffService({
     sessionService,
     broker: server,
     // [chat-flow-consistency R1] handingOff 维 state-topic 广播通道（session.occupancy 帧）
     messageBus,
-    broadcastSessionList: () => server.broadcastSessionList(),
+    // [E 程序触发点 #11] handoff 双 upsert（src 的 handedOffTo + new 入列表）。
+    notifySessionChanged: (sid) => summaryPublisher.notifySessionChanged(sid, 'structural'),
     nextPushId: () => server.nextPushId(),
   })
 
@@ -1674,7 +1705,11 @@ async function main(): Promise<void> {
     trash: (path) => sessionStore.trash(path),
     trashDirectory: (dirPath) => sessionStore.trashDirectory(dirPath),
     invalidateScanCache: () => sessionStore.invalidateScanCache(),
-    broadcastSessionList: () => server.broadcastSessionList(),
+    // [E 程序触发点 #12-#15] 归档域摘要增量边沿（removed 携角标 / upsert 携角标 /
+    // 压缩边沿 archivesMeta 小帧，OQ-2）。
+    notifySessionRemoved: (sessionId, reason, archiveCount) => summaryPublisher.notifySessionRemoved(sessionId, reason, archiveCount),
+    notifySessionChanged: (sessionId, meta) => summaryPublisher.notifySessionChanged(sessionId, 'archive', meta),
+    notifyArchivesMeta: () => summaryPublisher.notifyArchivesMeta('archive'),
     // unarchive reply 的 SessionSummary 读回：活跃 Map（getSummary）优先；恢复态
     // （非活跃）session 走持久化扫描侧构造——unarchive 不 spawn pi、不进 lifecycle
     // Map（Map 装载唯一入口 = create/restore/fork），只接 getSummary 时恢复后必然
@@ -1788,6 +1823,9 @@ async function main(): Promise<void> {
     // 导入会话（import-session D5/U2 + 多源 §3.7）：session.importCandidates / session.import
     // 路由，payload.source（缺省 'pi'）在 ImportService 内按注册表分发。
     importService,
+    // E 程序 G2：摘要投影与增量发布单点（session.message-handler 触发点 + pendingUi 四口
+    // + session-manager create 边沿的 upsert/removed 出口；组合根构造于上方）。
+    summaryPublisher,
     // composer-gen-stats（D4）：session.getGenStats 恢复路径 RPC（降级链 + 写 3 回填在 service 内部）。
     genStats: genStatsService,
     // 归档域（session-archive D5）：三 RPC + config.archives + config.sessions 帧 archiveCount
@@ -1990,6 +2028,17 @@ async function main(): Promise<void> {
   // u5（crash-forensics D3）：孤儿收殓完成 promise 经交付回调同步捕获（调度即交付——
   // 回调在本调用同步段内触发，早于 reattach 编排的首个 await），供下方编排等待收割。
   let orphanReapChain: Promise<void> = Promise.resolve()
+  // ── E 程序 N3/N4（G5）：收割 / reattach-skip 的终态 stopped 落盘 + 摘要 upsert ──
+  // 编排体提取在 cold-session-terminal.ts（本文件 import 即执行 main() 不可直测）。
+  const writeColdStopped = (sessionId: string, filePath: string | undefined, reason: string): void => {
+    writeColdSessionStopped({
+      findScannedSession: (sid) => sessionService.findScannedSession(sid),
+      extractSessionOutcome: (fp) => sessionStore.extractSessionOutcome(fp),
+      persistSessionEnd: (fp, outcome, r) => sessionStore.persistSessionEnd(fp, outcome, r),
+      notifySessionChanged: (sid) => summaryPublisher.notifySessionChanged(sid, 'terminal'),
+      warn: (message) => console.warn(message),
+    }, sessionId, filePath, reason)
+  }
   void runStartupBackgroundInit({
     configStore,
     authStorage,
@@ -2009,6 +2058,11 @@ async function main(): Promise<void> {
     },
     // u17 判据 v2：spawn 清单读取（infra 读侧经 port 注入；闭包绑定组合根同源 getDataDir()）
     readSpawnMarkers: () => readSpawnMarkerList(getDataDir()),
+    // E 程序 N3/E10：清单条目视图（path→sessionId 反查源）+ 收割成功批终态编排。
+    readSpawnMarkerEntries: () => readSpawnMarkerEntries(getDataDir()),
+    onReapedSessions: (sessionIds) => {
+      for (const sid of sessionIds) writeColdStopped(sid, undefined, 'orphan-reaped')
+    },
     // 加固轮：spawn 清单 tmp 残片清扫（infra 实现经 port 注入，同上闭包形态）
     sweepSpawnMarkerTmpResidue: () => sweepStaleSpawnMarkerTmpFiles(getDataDir()),
     // S-9：legacy provider 迁移完成后触发镜像重跑——迁移写入的配置不在启动同步快照内，
@@ -2062,6 +2116,10 @@ async function main(): Promise<void> {
       log: (message) => console.warn('[reattach]', message),
     }),
     waitForOrphanReap: () => orphanReapChain,
+    // E 程序 N4：reattach-skip 边沿终态编排（两个 skip 点 + 收割链 reject 防御分支）。
+    onSessionSkipped: (sessionId, filePath, _reason) => {
+      writeColdStopped(sessionId, filePath, 'reattach-skipped')
+    },
     prepareHolderResume: holderMode() === 'holder' ? async sessionId => {
       const instances = await listHolderInstances(process.env.TAIJI_RUNTIME_ID ?? `runtime-${process.pid}`)
       const instance = findHolderInstance(instances, sessionId)

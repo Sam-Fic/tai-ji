@@ -41,7 +41,7 @@ export interface EntryInvalidationDispatchDeps {
   /**
    * 注册时校验 sessionId 存在于当前会话列表（防无界注册表——不存在 → 拒绝注册）。
    * PluginService 装配时注入 sessionService.listPersistedSessions 的存在性谓词
-   * （UI 侧边栏会话列表同一权威源，broadcastSessionList 同查询口）；deps 后置绑定
+   * （UI 侧边栏会话列表同一权威源，config.sessions 拉取快照同查询口）；deps 后置绑定
    * （setSessionService 晚于构造），谓词在调用时求值。
    */
   sessionExists: (sessionId: string) => boolean

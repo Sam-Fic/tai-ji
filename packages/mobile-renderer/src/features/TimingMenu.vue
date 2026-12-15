@@ -9,13 +9,21 @@ import { ChevronDown, ChevronsDown, MoveDown } from '@lucide/vue'
 import type { DeliveryTiming } from './delivery-timing'
 import { queueEditAnchorOf } from '../shell/app-runtime'
 
-const props = defineProps<{
-  sessionId: string
-  disabled?: boolean
-  /** timing 意图与切换器由宿主下发（Composer 常驻实例持有分区——菜单 v-if 卸载不丢记忆） */
-  timing: DeliveryTiming
-  setTiming: (next: DeliveryTiming) => void
-}>()
+const props = withDefaults(
+  defineProps<{
+    sessionId: string
+    disabled?: boolean
+    /** timing 意图与切换器由宿主下发（Composer 常驻实例持有分区——菜单 v-if 卸载不丢记忆） */
+    timing: DeliveryTiming
+    setTiming: (next: DeliveryTiming) => void
+    /**
+     * 紧凑档（mobile-redesign §4：浮层 dock-bottom 36px 发送位）：caret 36px + 菜单贴
+     * 底偏移随缩；缺省 false = 收起态 44px 档不变。仅视觉档，选时语义零变化。
+     */
+    compact?: boolean
+  }>(),
+  { compact: false },
+)
 
 const { t } = useI18n()
 const open = ref(false)
@@ -60,10 +68,13 @@ onBeforeUnmount(() => {
   <div ref="rootEl" class="relative" data-testid="mobile-timing-root">
     <!-- Wave-C：caret 位于发送位容器右端（spec「主按钮…右侧 caret」），右端角随容器、左端方角；
          disabled（askLock/锚定）形态 = dim 图标（去旧 opacity-40 半透明——demo 非 accent 半透明口径） -->
+    <!-- compact = 浮层 36px 发送位档（同容器圆角 10px 随组），缺省 44px 档 -->
     <!-- taste:allow-native-button 菜单宿主钮（aria-expanded/aria-haspopup 语义，Button 基座无此形态） -->
     <button
       type="button"
-      class="flex size-11 shrink-0 items-center justify-center rounded-r-lg rounded-l-none text-neutral-fg-2 disabled:text-[var(--neutral-dim)]"
+      :class="props.compact
+        ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-r-[10px] rounded-l-none text-neutral-fg-2 disabled:text-[var(--neutral-dim)]'
+        : 'flex size-11 shrink-0 items-center justify-center rounded-r-lg rounded-l-none text-neutral-fg-2 disabled:text-[var(--neutral-dim)]'"
       :disabled="disabled || anchorLocked"
       data-testid="mobile-timing-caret"
       :aria-label="t('mobile.composer.timingMenu')"
@@ -74,7 +85,8 @@ onBeforeUnmount(() => {
     </button>
     <div
       v-if="open"
-      class="absolute bottom-12 right-0 z-20 w-64 rounded-lg border border-[var(--border)] bg-surface p-1 shadow-lg"
+      class="absolute right-0 z-20 w-64 rounded-lg border border-[var(--border)] bg-surface p-1 shadow-lg"
+      :class="props.compact ? 'bottom-10' : 'bottom-12'"
       data-testid="mobile-timing-menu"
       role="menu"
     >

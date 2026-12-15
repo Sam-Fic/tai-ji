@@ -115,6 +115,15 @@ export type TopicKind = 'state' | 'stream' | 'transient'
  * 不收录：RPC reply 型（*.result、session.subscribe/history/renamed 等走 reply 通道，无 seq/ring 语义）
  * 与全局消息（config.*、app.info、plugin:crashed 等 payload 无 sessionId，走 broker.broadcast）。
  *
+ * **session.summary / session.removed / config.archivesMeta 刻意不入本表（E 程序 F11 删除裁定）**：
+ * 这三类增量帧不经 bus.publish —— 它们走 broker 全局通道广播（SessionSummaryPublisher 唯一出站），
+ * 与 config.sessions 同通路。不入 bus 即无快照键：不占 state/stream 全序 seq 计数器、不入 ring
+ * （不冲刷对话帧预算）、不写 stateSnapshot（桌面全量轻订阅重连时不放大 N×summary）。summary 是
+ * last-value 幂等 upsert，丢帧收敛契约 = 重连/进列表页拉取 config.sessions 快照（ADR-0097 拉为主），
+ * 不需要 bus 回放保证。未来若把这三类 type 误经 bus.publish 发送，它们会走本表 miss fallback
+ * = 'stream'（入 ring 占 seq）——语义漂移由 scripts/check-summary-channel.mjs 静态拦截
+ * （断言三类型不在本表/STATE_TYPE_KEY_MAP/STATE_NO_KEY_TOPICS 且无 bus.publish 调用点）。
+ *
  * **未入表类型的 fallback = 'stream'（R-07 裁决）**：与改造前语义一致（所有 publish 都入 ring），
  * 是唯一不产生行为回归的默认——fallback 到 transient 会静默丢消息（不可回放），fallback 到
  * state 需要快照键。新增消息类型忘记入表时走 stream 最安全。
@@ -204,7 +213,14 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // transient（transient 不入 ring，断连窗口内发出的失败信号会丢）。
   'terminal.writeFailed': 'stream',
   'plugin:uiRequest': 'stream',
-  'extension.ui_request': 'stream',
+  // extension.dialog（pi1-disposition-chat-flow D6 起 dialog 族 wire 类型，SSOT = shared/protocol.ts
+  // 'extension.dialog' 类型行 + payload 定义）：挂起 UI 请求帧需断连重连/切回 session 经回放补见
+  //（session.restored 同款理由）——stream 入 ring。回放侧已作答帧的剔除由 session-message-handler
+  // subscribedWindow 按挂起表过滤（单一事实源 = ExtensionTimeoutManager 挂起单表），不在本表解决。
+  // [登记笔误修正] 原键 'extension.ui_request' 从不是现行真实 wire 类型（D6 起 dialog 族取代旧
+  // extension.ui_request，event-adapter 实发 'extension.dialog'）——旧键恒走 topicOf
+  // fallback='stream'，行为等价；本行修正使登记表如实反映 wire 名。
+  'extension.dialog': 'stream',
   'extension:notify': 'stream',
   // extension:* 全族（event-adapter.ts setEditorText → session 级 push 型，W06-M1 补录）
   'extension:setEditorText': 'stream',

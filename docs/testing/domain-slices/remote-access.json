@@ -73,6 +73,7 @@
     "packages/mobile-renderer/src/features/__tests__/tool-detail-diff-review.test.ts",
     "packages/mobile-renderer/src/features/__tests__/turn-timer.test.ts",
     "packages/mobile-renderer/src/screens/__tests__/chat-screen.test.ts",
+    "packages/mobile-renderer/src/screens/__tests__/connect-screen.test.ts",
     "packages/mobile-renderer/src/screens/__tests__/sessions-screen.test.ts",
     "packages/mobile-renderer/src/screens/__tests__/settings-screen.test.ts",
     "packages/mobile-renderer/src/shell/__tests__/app-runtime-sessions.test.ts",

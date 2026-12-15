@@ -81,13 +81,17 @@ export function useSessionDerivations() {
         //（core SessionStatusInputs.hasBlockingOverlay 承接该输入；移动壳无此源恒 false，D9② 白名单）
         const hasBlockingOverlay = extensionUIStore.hasPendingBlockingOverlay(id)
         // 判定谓词 = core deriveSessionStatus（U20 下沉单点，与移动列表同源）；
-        // isActive/isCompacting 体内读取建立 chat 分区响应式依赖
+        // isActive/isCompacting 体内读取建立 chat 分区响应式依赖。
+        // occupancyTurn（E3）：occupancy 派生视图 turn 维（sessionPhase 单键读建立同分区
+        // 依赖）——生成档压制终态兑底（订阅 reply stateSnapshot 回放即生效，订阅
+        // 后须 useTurnInFlight 经派生自动受益，零额外接线）。
         return deriveSessionStatus(id, chat, {
           isActive: chat.isActive(id),
           isCompacting: chat.isCompacting(id),
           hasBackgroundWork,
           metaStatus: meta,
           hasBlockingOverlay,
+          occupancyTurn: chat.sessionPhase(id).turn,
         })
       })
       statusCache.set(id, c)

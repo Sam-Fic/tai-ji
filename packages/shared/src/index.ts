@@ -144,6 +144,16 @@ export type { SegmentsMetadataFile, SegmentsMetadataEntry } from './message-meta
 export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'
+// 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
+// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
+// isWorkflowRecordRunning / sessionSummaryEquals —— runtime
+// publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
+// scripts/check-session-predicate-single-source.mjs。
+export {
+  deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
+  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
+} from './session-list-predicates'
+export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，
 // 实施计划 u-foundation：ArchiveSummary / 簿记 schema 与解析校验 / 三 RPC payload /
 // 错误码词表——runtime ArchiveService、renderer 归档视图、session-reader 三端共同

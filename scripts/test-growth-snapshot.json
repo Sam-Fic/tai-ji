@@ -98,6 +98,16 @@
         "keys": [
           "packages/extension-protocol"
         ]
+      },
+      {
+        "date": "2026-12-15",
+        "reason": "re-anchor to merge-base 7145e5986: snapshot lagged dev-line growth since dev-0.13.12; user-directed repair, HEAD ratchet untouched",
+        "keys": [
+          "packages/core",
+          "packages/mobile-renderer",
+          "packages/renderer",
+          "packages/ui"
+        ]
       }
     ]
   },
@@ -343,12 +353,12 @@
       "measuredAt": "2026-12-08T01:28:36.644Z"
     },
     "packages/core": {
-      "files": 122,
+      "files": 129,
       "cpuSeconds": {
-        "median": 25.23,
+        "median": 21.66,
         "range": 0
       },
-      "measuredAt": "2026-12-08T23:57:50.019Z"
+      "measuredAt": "2026-12-15T03:42:38.873Z"
     },
     "packages/dom-core": {
       "files": 11,
@@ -367,12 +377,12 @@
       "measuredAt": "2026-12-10T16:37:46.434Z"
     },
     "packages/mobile-renderer": {
-      "files": 41,
+      "files": 44,
       "cpuSeconds": {
-        "median": 44.405,
-        "range": 2.77
+        "median": 54.15,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:31:14.330Z"
+      "measuredAt": "2026-12-15T03:42:38.873Z"
     },
     "packages/pi-rpc": {
       "files": 6,
@@ -391,12 +401,12 @@
       "measuredAt": "2026-12-08T01:31:33.067Z"
     },
     "packages/renderer": {
-      "files": 153,
+      "files": 160,
       "cpuSeconds": {
-        "median": 146.54,
-        "range": 6.99
+        "median": 142.8,
+        "range": 0
       },
-      "measuredAt": "2026-12-08T01:35:03.531Z"
+      "measuredAt": "2026-12-15T03:42:38.873Z"
     },
     "packages/runtime": {
       "files": 119,
@@ -455,12 +465,12 @@
       "measuredAt": "2026-12-08T01:38:02.131Z"
     },
     "packages/ui": {
-      "files": 46,
+      "files": 48,
       "cpuSeconds": {
-        "median": 39.81,
+        "median": 47.51,
         "range": 0
       },
-      "measuredAt": "2026-12-10T16:17:09.558Z"
+      "measuredAt": "2026-12-15T03:42:38.873Z"
     },
     "packages/zcode-session-source": {
       "files": 5,

@@ -10,8 +10,8 @@
  * 形态 = 模块级单例函数集（subagent-composer-lane / useChat 的 tFn 先例）：消费点跨
  * Sidebar（侧栏视图切换）与 MainPanel→ArchiveMainView（主区恢复编排）两棵子树，
  * 无组件作用域依赖（store 走 pinia 单例、toast 文案走 i18n.global.t），多调用点返回
- * 等价闭包。恢复后的会话列表刷新走 runtime unarchive 步骤 7 的 broadcastSessionList
- * 广播回流（core bindSessionListBroadcast 自动 applySnapshot——owner 唯一写通道，
+ * 等价闭包。恢复后的会话列表刷新走 runtime unarchive 边沿的列表帧回流（publisher 增量
+ * session.summary upsert + 拉取快照；core bindSessionListBroadcast 自动 applySnapshot——owner 唯一写通道，
  * 本编排不旁路直呼 store mutation；会话列表重连重拉由 core 域同步器 sessions 域边沿承载，connection-datasync-ssot §6.4）。
  *
  * 恢复成功编排（D5 步骤 7 / D10）：unarchive reply 的 SessionSummary 不自动切入
@@ -22,7 +22,7 @@
  * 显式上报）。
  */
 import { onScopeDispose } from 'vue'
-import type { ArchiveSummary } from '@taiji/shared'
+import type { ArchiveSummary, ServerMessage, ServerMessageMap } from '@taiji/shared'
 import { session as sessionApi } from '@/api'
 import * as events from '@taiji/core/transport/api'
 import { toErrorMessage } from '@taiji/core'
@@ -104,8 +104,8 @@ function displayName(archive: ArchiveSummary): string {
  * SessionSummary 消费点（D5 步骤 7「前端高亮置顶」）：id 登记 restoredSessionId 驱动
  * 会话列表行 accent-soft 高亮渐隐（§5.1 恢复样例）；「原项目组顶部」构造性成立——
  * 恢复路径全量重写主文件使 mtime = 恢复时刻，列表序 = mtime 降序，无需前端重排。
- * 恢复的 session 回场会话列表由 runtime broadcastSessionList 广播回流（core
- * bindSessionListBroadcast 自动 applySnapshot——数据 owner 唯一写通道，本编排不旁路
+ * 恢复的 session 回场会话列表由 runtime 列表帧回流（publisher 增量 session.summary upsert
+ * + 拉取快照；core bindSessionListBroadcast 自动 applySnapshot——数据 owner 唯一写通道，本编排不旁路
  * 直呼 store mutation；会话列表重连重拉由 core 域同步器 sessions 域边沿承载，connection-datasync-ssot §6.4）。失败
  * toast 按 error envelope code 分流（§5.2 界面表现 + 恢复指引；未知码回退通用模板）。
  * 入口按 sessionId 防重入：在途期间同一行再次触发直接忽略（列表行钮同时禁用）。
@@ -267,45 +267,67 @@ export function useArchiveView() {
 }
 
 /**
- * archiveCount 角标的广播订阅（config.sessions 帧携带值，D5 协议变更点）：
- * 模块级 refCount + onScopeDispose 订阅——范式对齐 core use-session.ts 的
- * bindSessionListBroadcast（同帧既有消费者）：首个实例注册、末个实例卸载退订，
- * 多实例共享同一监听；组件 setup 顶层同步绑定（订阅只是 handler 注册表写操作，
- * 不依赖 mounted 时序）。裸订阅配逐实例退订会在多实例挂载下提前删掉共享监听
- * （onGlobalType 底层 Set 对同一 handler 引用去重，首个实例退订即全删）。字段
- * 缺省（旧 runtime / mock 无归档数据）不覆盖现值；冷启动首帧前角标读初始 0 隐藏，
- * Sidebar 挂载时的 openArchiveView 首拉对账兜底。与 useSidebar 的 onConfigSessions
- * （core 列表应用通道，同款 refCount 防重复）职责正交：本订阅只读 archiveCount
- * 字段 + 承载压缩完成的顺带刷新（见 handleConfigSessionsFrame）。
+ * archiveCount 角标订阅（E 程序 OQ-2 采纳裁定 + F14：双通道单消费，替代旧
+ * config.sessions 整表广播的角标即时性）。
  *
- * 压缩完成刷新（D11「后台任务完成事件刷新」/ §5.1「后台压缩完成后自动刷新」的
- * renderer 消费点）：runtime 压缩任务终态写入后广播 config.sessions 帧（帧内容不含
- * 归档列表数据——archiveCount 两态同计不变），本订阅收帧时归档视图（viewOpen）或
- * 摘要视图（selected）打开则顺带 refreshArchives 重拉 config.archives，「压缩中」
- * 标注与「摘要生成中」占位随之刷新。推管即时拉管正确（ADR-0097）：帧丢失或视图
- * 关闭时按既有拉取路径收敛，无轮询无补偿。
+ * 通道一 config.archivesMeta（全局通道，≈40B）：压缩开始/结束边沿发布——「压缩中」
+ * 标注即时性的载体（整表广播退役后触发点 #13 的唯一信号源）。
+ * 通道二 crossSession 帧 archiveCount 字段（F14）：归档域边沿随帧携带——session.removed
+ * 携（archived/purged）、session.summary 携（unarchive）。非归档边沿恒缺省 = 不动角标。
+ *
+ * 模块级 refCount + onScopeDispose 订阅——范式对齐 core use-session.ts 的
+ * bindSessionListBroadcast：首个实例注册、末个实例卸载退订，多实例共享同一监听；
+ * 组件 setup 顶层同步绑定（订阅只是 handler 注册表写操作，不依赖 mounted 时序）。
+ * 裸订阅配逐实例退订会在多实例挂载下提前删掉共享监听。字段缺省（旧 runtime / mock
+ * 无归档数据）不覆盖现值；冷启动首帧前角标读初始 0 隐藏，Sidebar 挂载时的
+ * openArchiveView 首拉对账兜底。
+ *
+ * 收帧时归档视图（viewOpen）或摘要视图（selected）打开则顺带 refreshArchives 重拉
+ * config.archives，「压缩中」标注与「摘要生成中」占位随之刷新（D11/§5.1 renderer
+ * 消费点）。推管即时拉管正确（ADR-0097）：帧丢失或视图关闭时按既有拉取路径收敛，
+ * 无轮询无补偿。
  */
 let archiveCountSubCount = 0
 let archiveCountUnsub: (() => void) | null = null
+let summaryCountUnsub: (() => void) | null = null
 
 export function useArchiveCountBroadcast(): void {
   archiveCountSubCount += 1
   if (archiveCountSubCount === 1) {
-    archiveCountUnsub = events.onGlobalType('config.sessions', handleConfigSessionsFrame)
+    archiveCountUnsub = events.onGlobalType('config.archivesMeta', handleArchivesMetaFrame)
+    summaryCountUnsub = events.onCrossSession(handleSummaryFrameArchiveCount)
   }
   onScopeDispose(() => {
     archiveCountSubCount = Math.max(0, archiveCountSubCount - 1)
-    if (archiveCountSubCount === 0 && archiveCountUnsub) {
+    if (archiveCountSubCount === 0 && archiveCountUnsub && summaryCountUnsub) {
       archiveCountUnsub()
+      summaryCountUnsub()
       archiveCountUnsub = null
+      summaryCountUnsub = null
     }
   })
 }
 
 /** 收帧处理（提取为模块函数供测试直调）：角标更新 + 视图打开时的归档列表顺带刷新。 */
-function handleConfigSessionsFrame(msg: { payload: { archiveCount?: unknown } }): void {
-  const count = msg.payload.archiveCount
-  if (typeof count === 'number') useArchiveStore().setCount(count)
+function handleArchivesMetaFrame(msg: { payload: ServerMessageMap['config.archivesMeta'] }): void {
+  handleArchiveCount(msg.payload.archiveCount)
+}
+
+/**
+ * crossSession 帧 archiveCount（F14）：仅归档域边沿携带（removed archived/purged、
+ * upsert unarchive）；非归档边沿缺省 = 不动角标不刷新（diff 无变化帧高频，字段缺席即滤）。
+ */
+function handleSummaryFrameArchiveCount(msg: ServerMessage): void {
+  if (msg.type !== 'session.summary' && msg.type !== 'session.removed') return
+  const count = (msg.payload as { archiveCount?: unknown }).archiveCount
+  if (typeof count !== 'number') return
+  handleArchiveCount(count)
+}
+
+/** 角标更新 + 视图打开时的归档列表顺带刷新（双通道共用尾段）。缺数字字段（旧 runtime）不覆盖现值。 */
+function handleArchiveCount(count: unknown): void {
   const store = useArchiveStore()
+  if (typeof count !== 'number') return
+  store.setCount(count)
   if (store.viewOpen || store.selected !== null) void refreshArchives()
 }

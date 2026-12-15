@@ -244,7 +244,9 @@ function buildGroups(): SessionGroup[] {
 }
 
 /**
- * 模拟 runtime broadcastSessionList（create/delete/rename 后推全量分组到 global 通道）。
+ * mock 推 config.sessions 全量分组快照到 global 通道（create/delete/rename 边沿共用）。
+ * 生产形态 = SessionSummaryPublisher 增量帧（session.summary/session.removed）+ 拉取快照；
+ * mock 无 publisher 装配，以整表推送近似（VITE_MOCK dev-only，终态收敛一致）。
  * useSidebar 经 events.onGlobalType('config.sessions') 订阅（refCount 防重复），mock 直 dispatchGlobal。
  */
 function pushSessionList(): void {
@@ -614,7 +616,7 @@ const sessionImpl = {
     if (projectId !== undefined) s.projectId = projectId
     if (clientUuid !== undefined) recordMockCreate(clientUuid, s)
     fixtureSessions.push(s)
-    // 模拟 runtime create 后 broadcastSessionList（server-push 全量分组）
+    // create 后推 config.sessions 全量分组快照（mock 形态；生产 = publisher session.summary 边沿帧）
     pushSessionList()
     return { ...s }
   },
@@ -691,7 +693,7 @@ const sessionImpl = {
     const target = fixtureSessions.find((s) => s.id === sessionId)
     if (!target) throw new Error(`mock: session ${sessionId} 不存在`)
     target.label = label
-    // 模拟 runtime rename 后 broadcastSessionList
+    // rename 后推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
   },
 
@@ -710,7 +712,7 @@ const sessionImpl = {
     if (idx === -1) throw new Error(`mock: session ${sessionId} 不存在`)
     fixtureSessions.splice(idx, 1)
     delete fixtureMessages[sessionId]
-    // 模拟 runtime delete 后 broadcastSessionList
+    // delete 后推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
   },
 
@@ -731,7 +733,7 @@ const sessionImpl = {
       delete fixtureMessages[s.id]
       deleted.push(s.id)
     }
-    // 模拟 runtime deleteByCwd 后单次 broadcastSessionList
+    // deleteByCwd 后单次推 config.sessions 全量分组快照（mock 形态）
     pushSessionList()
     return { cwd, deleted, failed: [] }
   },

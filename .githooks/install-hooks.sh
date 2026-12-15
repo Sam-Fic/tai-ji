@@ -3415,6 +3415,59 @@ if [ -f ".githooks/snapshot-skills.sh" ]; then
 fi
 
 # ============================================================================
+# E 程序静态防线：摘要通道 bus 误入 + config.sessions 广播面（scripts/check-summary-channel.mjs）
+#   触发范围：packages/runtime/src / packages/shared/src / 检查脚本本体（wire 契约与
+#   发布通路变更面）。规则本体 = message-bus.ts TOPIC_TABLE 头注释（F11 删除裁定）
+#   + shared/protocol.ts 帧注释；本门只把违例变红：① session.summary/removed/
+#   config.archivesMeta 入 TOPIC_TABLE/STATE_TYPE_KEY_MAP 或 bus.publish 调用点；
+#   ② broadcastSessionList / broker 携 config.sessions 调用点逸出白名单（拉取快照
+#   组装点 + publisher [过渡] legacy 通道，M1 扩展裁定）。
+#   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+SUMMARY_CHANNEL_STAGED=$(git diff --cached --name-only -- 'packages/runtime/src/**' 'packages/shared/src/**' 'scripts/check-summary-channel.mjs')
+if echo "$SUMMARY_CHANNEL_STAGED" | grep -qE "^packages/(runtime|shared)/src/|^scripts/check-summary-channel\.mjs$"; then
+    print_section "[摘要通道静态防线]"
+    if [ ! -f "scripts/check-summary-channel.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-summary-channel.mjs（防线缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-summary-channel.mjs; then
+        echo -e "${RED}[ERROR] 摘要通道静态防线未通过——按上方 ✗ 明细修复（白名单条目均附理由与退役条件）${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 摘要通道静态防线通过（bus 误入零命中 + 广播面 ⊆ 白名单）${NC}"
+else
+    echo -e "${GREEN}[OK] 无摘要通道载体变更，跳过摘要通道静态防线${NC}"
+fi
+
+# ============================================================================
+# E 程序静态防线：列表行谓词单源（scripts/check-session-predicate-single-source.mjs）
+#   触发范围：任意包 .ts 源码（判据字面跨包扫描面）。规则本体 =
+#   packages/shared/src/session-list-predicates.ts 模块头注释；本门拦截判据字面模式
+#   （status==='running' && stopReason===undefined / 计数 ?? 0 拆字 / 'active' 三元合成）
+#   在白名单（shared 定义点 + extension-protocol 本体 + mobile 存量副本〔Phase 2 退役〕）
+#   之外出现。
+#   不设独立 SKIP_* 开关（R1 后惯例，SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+PREDICATE_SS_STAGED=$(git diff --cached --name-only -- '*.ts' 'scripts/check-session-predicate-single-source.mjs')
+if echo "$PREDICATE_SS_STAGED" | grep -qE "\.ts$|^scripts/check-session-predicate-single-source\.mjs$"; then
+    print_section "[列表行谓词单源防线]"
+    if [ ! -f "scripts/check-session-predicate-single-source.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-session-predicate-single-source.mjs（防线缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-session-predicate-single-source.mjs; then
+        echo -e "${RED}[ERROR] 列表行谓词副本拦截——按上方 ✗ 明细改为 import @taiji/shared 谓词单源${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 列表行谓词单源防线通过（判据字面零第二副本）${NC}"
+else
+    echo -e "${GREEN}[OK] 无 TS 源码变更，跳过列表行谓词单源防线${NC}"
+fi
+
+# ============================================================================
 # 全部通过
 # ============================================================================
 
@@ -3522,6 +3575,8 @@ echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-msg-id / taiji:revoked 登记侧变更时触发：AST 字面量同串断言）"
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
+echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
+echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""
