@@ -36,7 +36,7 @@
  *
  * @param sessionId 当前 session id getter
  */
-import { computed, nextTick, reactive, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, watch, type ComputedRef, type Ref } from 'vue'
 import { useChat } from '@/composables/features/chat/useChat'
 import { useChatStore } from '@/stores/chat'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
@@ -153,6 +153,34 @@ export function useLoadMoreHistory(
       })
     },
   )
+
+  // [shift-window 2026-12-15] isPrepend 误真窗口收窄：手动翻页把 isPrepend 置 true 后
+  // 直到 finally（await loadMoreHistory + nextTick 完成）才复位——慢网翻页期间窗口是「整段
+  // await」，任何尾部 append（用户发送 / system/bash notice / streaming 开新回合）都被 virtua
+  // 当成当前插处理（case 5 shift 分支按插入项估算高度 scrollBy 补偿），视口瞬跳一个估算高度。
+  // 修法 = 长度变化后一拍复位：置位后首次长度变化（无论前插那批数据还是 await 期间尾部
+  // append）即安排 nextTick 复位，与 virtua 消费 length change 的时序兼容（watcher flush 在
+  // 渲染帧，nextTick 在其后）；连续翻页时第二页置位重新走同一路径，各自复位。finally 复位
+  // 保留作兑底（加载失败长度不变时也复位）。两路复位幂等。
+  // 注册在 onMounted 内：watch 创建即求值 getter，itemCount 闭包引用宿主的 streamItems
+  // （声明序在本 composable 调用点之后）——创建期求值会命中 TDZ（ReferenceError），
+  // mounted 后 streamItems 必已初始化，且 isPrepend 只在挂载后的翻页交互中为 true，语义等价。
+  onMounted(() => {
+    watch(
+      () => [itemCount?.() ?? 0, isPrepend.value] as const,
+      ([count, prep], [prevCount]) => {
+        if (!prep || count === prevCount) return
+        const sid = sessionId()
+        void nextTick().then(() => {
+          state.updateFor(sid, (s) => {
+            // finally 已收敛（loadingMore=false）时 isPrepend 已被复位，不重复写
+            if (!s.loadingMore) return
+            s.isPrepend = false
+          })
+        })
+      },
+    )
+  })
 
   async function handleLoadMore(): Promise<void> {
     if (loadingMore.value || !showLoadMore.value) return

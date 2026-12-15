@@ -23,7 +23,6 @@
       v-memo="rowMemoDeps(row, i)"
       v-bind="rowAnchorAttrs"
       class="agg-row-in"
-      :style="{ animationDelay: `${rowDelayMs(i)}ms` }"
       :data-testid="`agg-row-${i}`"
     >
       <SegmentThinkingRow
@@ -107,27 +106,12 @@ function rowMemoDeps(row: TapeRow, index: number): unknown[] {
   return [row.block.block.ref, thinkingOpen, props.live, index]
 }
 
-/** 行错峰延迟常量：打开窗口时首行 30ms 起、逐行 +10ms、封顶 160ms */
-const ROW_DELAY_BASE_MS = 30
-const ROW_DELAY_STEP_MS = 10
-const ROW_DELAY_MAX_MS = 160
-
-/**
- * 行错峰延迟只给「打开窗口时已在场」的行（用户显式动作的反馈）；之后追加的行零延迟出现——
- * 进行中的最新一行晚一步才浮现，会显得迟滞。
- */
-const openingRowCount = ref(Number.MAX_SAFE_INTEGER)
 /* 展开内容浮现 500ms：挂载即播（onMounted 后挂类，避免首帧抢在插入前播）；
    收起再展开重新挂载重新播放（用户显式动作反馈，D10 语义） */
 const bodyIn = ref(false)
 onMounted(() => {
   bodyIn.value = true
-  openingRowCount.value = rows.value.length
 })
-function rowDelayMs(index: number): number {
-  if (index >= openingRowCount.value) return 0
-  return Math.min(ROW_DELAY_BASE_MS + index * ROW_DELAY_STEP_MS, ROW_DELAY_MAX_MS)
-}
 
 /**
  * 成员行点击 → 右抽屉 toolCall tab。锚定 id（pi toolCallId，跨对象替换稳定）而非对象引用：
@@ -154,9 +138,13 @@ function openDetail(tool: ToolCall): void {
   }
 }
 
-/* 行浮现（220ms + 打开时的错峰延迟）：只用透明度 */
+/* 行浮现（220ms）：只用透明度。
+   [S-residual 2026-12-15] 去除 backwards + animationDelay 错峰组合：delay 期 backwards fill
+   把元素压在 from 帧 opacity 0，Chromium 在 virtua contain wrapper + 高频 reflow 下动画启动
+   丢失时元素永久停在透明帧（窗口内容整体不可见的直接成因）。去掉 delay + fill 后动画丢失
+   降级为「无动效」（常态 opacity 1），不再有空白形态；错峰感舍弃（同帧 220ms 淡入）。 */
 .agg-row-in {
-  animation: agg-row-in 220ms var(--ease-out-soft, ease-out) backwards;
+  animation: agg-row-in 220ms var(--ease-out-soft, ease-out);
 }
 
 @keyframes agg-row-in {

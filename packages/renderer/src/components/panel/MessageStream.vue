@@ -459,6 +459,9 @@ const { stickToBottom, showJumpButton, onScroll, onWheel, onTouchStart, onTouchM
     follow: useVirtuaFollow({
       vlistRef,
       itemCount: () => streamItems.value.length, // [D1] 末项索引直取数据源（= :data 同一 streamItems 基准）
+      // [S-residual 2026-12-15] 注入 scrollEl：回底走 DOM 真值路径（scrollHeight 直写/原生平滑，
+      // 免疫 virtua 缓存失真与 S 记账残留）+ 启用 S 残留的事件驱动自愈。
+      scrollEl: () => scrollEl.value,
       // [batch2 F4] D2 endOffset = tailHeight + headOffset：tailHeight 补 Virtualizer 之后的尾部块，
       // headOffset 补 contentWrapEl 之前的流内前置 spacer（padTop）——virtua container-driver $scroll
       // 目标公式不含此前置兄弟，补偿后贴底 follow 落点 = 真实底部（gap 记账误差归零），浏览器 clamp 自收敛。
