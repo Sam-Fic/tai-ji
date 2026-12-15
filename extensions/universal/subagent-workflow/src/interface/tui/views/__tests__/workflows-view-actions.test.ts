@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reduce, type WorkflowRun, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
 
 import { invokeAbortWithNotify, openWorkflowsRunPanel, type WorkflowPanelEnginePort } from "../WorkflowsView.ts";
-import type { Workflow2JournalSubscriber } from "../../../workflow2/engine-assembly.ts";
+import type { Workflow2JournalSubscriber } from "../../../../workflow2/engine-assembly.ts";
 import { exportTraceToFile } from "../markdown-export.ts";
 import { resolveRunTarget } from "../../../../workflow2/commands.ts";
 
