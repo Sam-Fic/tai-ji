@@ -33,7 +33,7 @@ type ModalPhase = 'form' | 'progress' | 'success' | 'error' | 'exists'
 /** detect-failed：detectWorkspace 抛错（RPC/IO 故障），语义上 ≠「不是 Git 仓库」 */
 type RepoMode = 'bare-workspace' | 'plain-repo' | 'not-repo' | 'detect-failed'
 type LocationMode = 'workspace' | 'repo-dir' | 'dedicated-dir'
-interface BranchItem { name: string; group: 'quick' | 'remote' | 'local' }
+interface BranchItem { name: string; group: 'quick' | 'local' | 'remote' }
 
 const SUCCESS_EMIT_DELAY_MS = 2000
 
@@ -87,10 +87,13 @@ const isRepoDetected = computed(() => isBareMode.value || isPlainRepoMode.value)
 const isRepoUnavailable = computed(() => isNotRepoMode.value || isDetectFailedMode.value)
 const dedicatedDirPreview = computed(() => `~/worktrees/${dirPreview.value || '...'}`)
 
+/** 分组顺序 = 分组渲染顺序（quick → local → remote）：本地分支是日常基线，远程放末尾
+ *  （用户裁决 2026-12：优先展示本地）。 */
+const BRANCH_GROUPS = ['quick', 'local', 'remote'] as const
 const allBranchItems = computed<BranchItem[]>(() => {
   const items: BranchItem[] = [{ name: currentBranch.value, group: 'quick' }]
-  for (const b of remoteBranches.value) items.push({ name: b, group: 'remote' })
   for (const b of localBranches.value) { if (b !== currentBranch.value) items.push({ name: b, group: 'local' }) }
+  for (const b of remoteBranches.value) items.push({ name: b, group: 'remote' })
   return items
 })
 const filteredBranchItems = computed(() => {
@@ -281,7 +284,7 @@ onBeforeUnmount(() => { cancelled.value = true; clearSuccessTimer() })
                 <Input v-model="baseSearch" data-testid="worktree-base-search" :placeholder="t('newTask.createWorktree.baseSearchPlaceholder')" class="h-8 bg-bg-input text-[length:var(--text-sm)]" />
               </div>
               <div class="max-h-60 overflow-y-auto py-1">
-                <template v-for="(group, gIdx) in (['quick', 'remote', 'local'] as const)" :key="group">
+                <template v-for="(group, gIdx) in BRANCH_GROUPS" :key="group">
                   <div v-if="groupItems(group).length > 0" :class="gIdx > 0 ? 'mt-1 border-t border-hairline' : ''" class="px-3 py-1 text-[length:var(--text-2xs)] text-neutral-dim">
                     {{ group === 'quick' ? t('newTask.createWorktree.baseGroupQuick') : group === 'remote' ? t('newTask.createWorktree.baseGroupRemote') : t('newTask.createWorktree.baseGroupLocal') }}
                   </div>
