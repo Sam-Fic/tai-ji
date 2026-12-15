@@ -668,25 +668,32 @@ export const useFileTreeStore = defineStore('fileTree', () => {
    * 扩展为父目录链语义）。
    *
    * 失效范围 = 每条变更路径的**父目录**（目录项增删改名只影响父目录的子项列表：文件 `a/b.ts`
-   * → `a/b`；目录 `a/b` → `a`；顶层 `x.ts` → `''` 顶层根），去重后返回受影响目录列表供调用方
-   * 决定哪些立即重拉（展开中的目录）。无 nodeState 记录的目录也登记 invalidated：首加载的
-   * 一级子目录自带 children 但无记录，不登记则下一次展开会按「unloaded 且有 children」复用陈旧列表。
-   * loading / error 态不动（在途加载自带新结果；error 态的重试归用户交互或下一次失效）。
-   * 供 composable 派发（useFileTree.applyInvalidation），store 不自行监听（stores 间禁止 import）。
+   * → `a`；目录 `a/b` → `a`；顶层 `x.ts` → `''` 顶层根）**∪ 该路径自身（仅当它是展开中的目录）**：
+   * 目录路径上的 rename 事件是歧义的（条目变化 / 元数据变化 / 子项事件被 FSEvents 合并到目录——
+   * darwin 实测 `chmod 000 dir` 与刚建的子文件合并只报 `rename dir`），对展开中目录多拉一次自身
+   * （一次 RPC）让「目录自身不可读」能落 error 占位（T8）；未展开目录不拉。
+   * 去重后返回受影响目录列表供调用方决定哪些立即重拉（展开中的目录）。无 nodeState 记录的目录也登记
+   * invalidated：首加载的一级子目录自带 children 但无记录，不登记则下一次展开会按「unloaded 且有
+   * children」复用陈旧列表。loading / error 态不动（在途加载自带新结果；error 态的重试归用户交互或
+   * 下一次失效）。供 composable 派发（useFileTree.applyInvalidation），store 不自行监听（stores 间禁止 import）。
    *
    * @returns 受影响的目录路径（去重，含 '' 表示顶层根）
    */
   function invalidate(sessionId: string, paths: string[]): string[] {
     const sessionStates = ensureNodeStates(sessionId)
+    const expanded = expandedPaths.value.get(sessionId)
     const affected: string[] = []
-    for (const p of paths) {
-      const dir = parentDirPath(p)
-      if (affected.includes(dir)) continue
+    const mark = (dir: string): void => {
+      if (affected.includes(dir)) return
       affected.push(dir)
       const current = sessionStates.get(dir)
       if (current === undefined || current.status === 'loaded' || current.status === 'invalidated') {
         sessionStates.set(dir, { status: 'invalidated' })
       }
+    }
+    for (const p of paths) {
+      mark(parentDirPath(p))
+      if (expanded?.has(p)) mark(p)
     }
     return affected
   }

@@ -83,6 +83,21 @@ describe('fileTreeStore.invalidate 父目录链（E8）', () => {
     expect(store.getNodeState('s1', 'docs').status).toBe('invalidated')
   })
 
+  it('变更路径本身是展开中目录 → 自身也标 invalidated 并进受影响列表（目录事件歧义：chmod / 合并的子项事件）', () => {
+    const store = useFileTreeStore()
+    store.setTree('s1', [dir('src', [dir('src/lib')]), dir('docs', [file('docs/a.md')])])
+    store.setNodeState('s1', 'src/lib', { status: 'loaded' })
+    store.setNodeState('s1', 'docs', { status: 'loaded' })
+    store.addExpanded('s1', 'src/lib') // 展开中；docs 未展开
+    expect(store.invalidate('s1', ['src/lib'])).toEqual(['src', 'src/lib'])
+    expect(store.getNodeState('s1', 'src/lib').status).toBe('invalidated')
+    // 未展开目录自身的事件只影响父目录
+    expect(store.invalidate('s1', ['docs'])).toEqual([''])
+    expect(store.getNodeState('s1', 'docs').status).toBe('loaded')
+    // 文件路径（非目录）即便同名也不会在 expandedPaths 中 → 只标父目录
+    expect(store.invalidate('s1', ['README.md'])).toEqual([''])
+  })
+
   it('loading / error 态不动（在途加载自带新结果；error 归重试路径）', () => {
     const store = useFileTreeStore()
     store.setNodeState('s1', 'src', { status: 'loading' })
