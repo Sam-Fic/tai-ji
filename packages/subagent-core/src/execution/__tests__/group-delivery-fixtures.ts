@@ -32,7 +32,9 @@ export function fact(over: Partial<TrackedGroupMember> & { id: string }): Tracke
 }
 
 /** deps 假体（成员全文来自内存表；artifactsDir 由调用方注入）。 */
-export function makeDeps(dir: string, fulls: Record<string, { result?: string; error?: string; lastError?: string; sessionFile?: string; startedAt?: number; endedAt?: number; model?: string; slug?: string; agent?: string }> = {}): GroupDeliveryDeps {
+/** deps 假体（成员全文来自内存表；artifactsDir 由调用方注入）。fulls 值类型 =
+ *  GroupDeliveryDeps.fullRecordOf 的窄面（[conformance MF-2] lastRound 判据子集）。 */
+export function makeDeps(dir: string, fulls: Record<string, { result?: string; error?: string; lastRound?: { failure?: { raw?: string } | undefined }; sessionFile?: string; startedAt?: number; endedAt?: number; model?: string; slug?: string; agent?: string }> = {}): GroupDeliveryDeps {
   return {
     fullRecordOf: (id) => fulls[id],
     artifactsDir: () => dir,

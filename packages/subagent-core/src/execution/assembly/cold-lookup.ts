@@ -279,6 +279,12 @@ function resurrectColdRecord(
     // record 两字段本就 undefined，透传无害。
     origin: found.origin,
     parentRunId: found.parentRunId,
+    // [conformance MF-1 / G1] 组身份透传（同 origin 惯例）：漏传则冷复活成员
+    // record.groupId === undefined——GroupTracker.handleEdge 直接忽略（续聊新回合不触发
+    // 交付）、四道单漏斗按成员级放行（成员级通知 + 成员级 pending 回潮，正是 §6.2 要
+    // 消灭的形态）。前置：found 的磁盘重建源（索引 v5 / probeAndCache fold 补齐）已
+    // 携带 groupId——本透传只是把重建链已有的身份送进内存 record。
+    ...(found.groupId !== undefined ? { groupId: found.groupId } : {}),
     controller: new AbortController(),
   });
   record.sessionFile = found.sessionFile;

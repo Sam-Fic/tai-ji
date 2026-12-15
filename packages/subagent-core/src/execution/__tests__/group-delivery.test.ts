@@ -42,7 +42,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
   it("写文件 + 投递（collectKey = group:<id>）+ 失败成员错误全文进 details", () => {
     const deps = makeDeps(dir, {
       "sa-ok": { result: bodyOf(4, "ok"), slug: "ok-slug", agent: "worker", startedAt: 1000, endedAt: 2000, model: "p/m", sessionFile: "/s/sa-ok.jsonl" },
-      "sa-bad": { error: "engine exploded", lastError: "engine exploded", slug: "bad-slug", agent: "worker" },
+      "sa-bad": { error: "engine exploded", slug: "bad-slug", agent: "worker" },
     });
     const outcome = deliverGroupResult(
       { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-ok", slug: "ok-slug" }), fact({ id: "sa-bad", slug: "bad-slug", stopReason: "error", round: 0 })] },
@@ -66,6 +66,57 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     const members = env.details.members as Array<{ subagentId: string; status: string; error?: string }>;
     expect(members.find((m) => m.subagentId === "sa-bad")).toMatchObject({ status: "failed", error: "engine exploded" });
     expect(env.details.resultFile).toBe(file);
+  });
+
+  it("[conformance MF-2] 回合 1 失败 + 续聊回合 2 成功 → 交付 status 非 failed、文件无 error 节", () => {
+    // 两态模型下的成员事实：回合 2 续聊成功——error 已被 startRound 清空（不落键）、
+    // lastRound 是成功回合（无 failure）。修复前的 `error ?? lastError` 回退把该成员
+    // 永远判 failed（文件 error 节 / 通知 status / GUI 红点三处连带）；修复后判据
+    // 只读本交付回合事实，且 deps 窄面已结构性移除 lastError 键（回退通道编译不过）。
+    const deps = makeDeps(dir, {
+      "sa-recover": {
+        result: bodyOf(2, "recovered"),
+        lastRound: { failure: undefined },
+        slug: "recover-slug",
+        agent: "worker",
+      },
+    });
+    const outcome = deliverGroupResult(
+      { groupId: "g-recover", delivery: 1, notifyId: "group-done:g-recover:fp1", members: [fact({ id: "sa-recover", round: 2 })] },
+      deps,
+    );
+    expect(outcome.receipt).toBe("accepted");
+    const file = groupResultFilePath(dir, "g-recover", 1);
+    const text = readFileSync(file, "utf-8");
+    expect(text).toContain("members: 1 (ok 1 / failed 0 / cancelled 0)");
+    expect(text).toContain(bodyOf(2, "recovered"));
+    expect(text).not.toContain("- error:");
+    const members = fake.envelopes[0].details.members as Array<{ subagentId: string; status: string; error?: string }>;
+    expect(members[0]).toMatchObject({ subagentId: "sa-recover", status: "ok" });
+    expect(members[0].error).toBeUndefined();
+  });
+
+  it("[conformance MF-2] 磁盘源形态：error 缺席 + lastRound.failure.raw 在场 → failed 且 error 节带分类原文", () => {
+    // lastRound.failure.raw 是失败文本在磁盘重建源的可靠落点（error 不落盘，startRound
+    // 清空后无痕）——判据的第二事实源，与上一用例（成功回合无 failure → ok）构成正反两向。
+    const deps = makeDeps(dir, {
+      "sa-failed": {
+        result: "",
+        lastRound: { failure: { raw: "engine crashed mid-round" } },
+        slug: "failed-slug",
+        agent: "worker",
+      },
+    });
+    const outcome = deliverGroupResult(
+      { groupId: "g-diskfail", delivery: 1, notifyId: "group-done:g-diskfail:fp1", members: [fact({ id: "sa-failed", round: 1 })] },
+      deps,
+    );
+    expect(outcome.receipt).toBe("accepted");
+    const text = readFileSync(groupResultFilePath(dir, "g-diskfail", 1), "utf-8");
+    expect(text).toContain("members: 1 (ok 0 / failed 1 / cancelled 0)");
+    expect(text).toContain("- error: engine crashed mid-round");
+    const members = fake.envelopes[0].details.members as Array<{ subagentId: string; status: string }>;
+    expect(members[0]).toMatchObject({ subagentId: "sa-failed", status: "failed" });
   });
 
   it("追加交付产生新文件、旧文件字节不变（§8 判据 6）", () => {

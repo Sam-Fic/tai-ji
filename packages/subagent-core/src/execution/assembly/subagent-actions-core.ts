@@ -446,7 +446,10 @@ export async function startHandler(
     if (size >= GROUP_MAX_MEMBERS) {
       throw new Error(
         `group "${groupId}" already has ${size} member(s) — the limit is ${GROUP_MAX_MEMBERS}. ` +
-          `Recovery: use a fresh group name for the extra members, or close finished members of this group first.`,
+          // [conformance MF-3] 恢复动作只留「换新组名」：memberCount 只增不减（tracker
+          // 成员表对 archived 边沿是 upsert 非删除，组身份不随出册消失）——close 成员
+          // 不释放名额，写进文案就是虚假承诺（第 21 个成员照样 throw）。
+          `Recovery: use a fresh group name for the extra members.`,
       );
     }
   }

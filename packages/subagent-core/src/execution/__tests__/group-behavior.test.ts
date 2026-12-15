@@ -192,14 +192,17 @@ describe("pending 登记路由单漏斗（组员改走组级）", () => {
 // ── startHandler 20 上限（service 假体注入——stats 读数超限 throw）─────────
 
 describe("startHandler 组上限（派发前 throw，零副作用）", () => {
-  it("size ≥ GROUP_MAX_MEMBERS → throw（换组名/先 close 恢复动作）", async () => {
+  it("size ≥ GROUP_MAX_MEMBERS → throw，恢复动作只指换新组名（close 不释放名额）", async () => {
     const service = {
       groupStats: () => ({ size: GROUP_MAX_MEMBERS, running: 0 }),
       execute: vi.fn(),
     } as unknown as Parameters<typeof startHandler>[0];
-    await expect(
-      startHandler(service, { task: "t", slug: "s", group: "full" }, undefined),
-    ).rejects.toThrow(/limit is 20/);
+    const promise = startHandler(service, { task: "t", slug: "s", group: "full" }, undefined);
+    // [conformance MF-3] memberCount 只增不减（tracker 表对 archived 边沿是 upsert），
+    // close finished members 不释放名额——文案只剩换组名一条可行动作。
+    await expect(promise).rejects.toThrow(/limit is 20/);
+    await expect(promise).rejects.toThrow(/use a fresh group name/);
+    await expect(promise).rejects.not.toThrow(/close finished/);
     expect((service.execute as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
   });
 

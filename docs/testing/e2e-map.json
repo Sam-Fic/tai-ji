@@ -7775,6 +7775,28 @@
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "F2 攻击轮 MF-6 交付：原 4 条真 FS 用例从 logger-quiet-suite 整文件连坐中拆出，node:fs 模块级 mock 化后回默认池（单测只留 mock 型）。"
+    },
+    {
+      "id": "E2E-INTEG-88",
+      "summary": "G1 组身份冷读路径端到端档：真 store 写点（register 事件帧）+ 索引落盘/重启命中 + identity-entry 头部 fold 补齐 + 冷复活全链（toNotifyRecord 静默 + tracker 交付边沿）——TAIJI_TEST_INTEGRATION 门控",
+      "scope": [
+        "packages/subagent-core/src/execution/persistence/record-store.ts",
+        "packages/subagent-core/src/execution/persistence/sessions-index.ts",
+        "packages/subagent-core/src/execution/assembly/cold-lookup.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/record-group-identity-coldread.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": true,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/execution/__tests__/record-group-identity-coldread.test.ts",
+      "owner": "packages/subagent-core",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 文件级门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）。触发条件 = scope 内读侧身份重建链（索引投影/索引命中/探测补齐/冷复活透传）任一 diff 命中。断言本质 = 组身份跨重启端到端（conformance MF-1）：真 FS 上走生产写点，不手搓缓存内部形态；serial=真 的理由 = 真实索引落盘轮询与共享 tmp 根布局。"
     }
   ]
 }

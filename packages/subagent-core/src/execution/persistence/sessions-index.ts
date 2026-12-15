@@ -41,7 +41,7 @@ const logger = getLogger("subagents");
 export const INDEX_FILENAME = "sessions-index.json";
 
 /** 索引格式版本。schema 变更必须递增：低版本文件整体丢弃（空索引，下回合 dirty 重写自愈）；高版本整体忽略（higherVersion，不重写）。 */
-export const INDEX_VERSION = 4;
+export const INDEX_VERSION = 5;
 
 /** 两次成功落盘的最小墙钟间隔（节流：overlay 打开期间的高频扫描不放大磁盘写）。 */
 export const INDEX_WRITE_MIN_INTERVAL_MS = 60_000;
@@ -93,6 +93,14 @@ export interface SessionsIndexEntry {
   /** origin="workflow" 时所属 workflow run id（undefined = 缺失/tool 来源）。 */
   parentRunId?: string;
   /**
+   * [subagent-domain-redesign G1 / conformance MF-1] 所属组 id（undefined = 不成组）。
+   * v5 升版理由与 origin v4 同构：v4 条目产自「探测侧不投影 groupId」的旧写侧，成员
+   * record 的组身份在索引命中路径恒缺席——重启后 list {group} 查空、冷复活成员退化为
+   * 成员级通知（组身份不可变 G1 跨重启失守）。升版作废旧索引一次性重探（探测侧
+   * probeAndCache 现从 fold 补齐 groupId，新条目维度在位）。
+   */
+  groupId?: string;
+  /**
    * 事件文件（`<recordsDir>/<id>.events`）戳——缓存键第四维（v2 引入）。回合落定写在
    * jsonl 末次写入之后，只比 jsonl 会把过期终态判成新鲜。undefined = 无事件文件。
    */
@@ -125,7 +133,7 @@ export interface SessionsIndexNegativeEntry {
 }
 
 /** 磁盘 JSON 格式版本（唯一写点 = 索引重建；读侧按 it 拒旧格式）。 */
-export const SESSIONS_INDEX_VERSION = 4;
+export const SESSIONS_INDEX_VERSION = 5;
 
 /** 磁盘 JSON 顶层结构（key = jsonl basename 不含路径）。 */
 export interface SessionsIndexFile {
@@ -174,12 +182,13 @@ function hasSessionDescFields(v: Record<string, unknown>): boolean {
   return typeof v.task === "string" && typeof v.slug === "string" && typeof v.startedAt === "number";
 }
 
-/** 可选 string 字段组（rootSessionId/parentRecordId/parentRunId：undefined 表示缺失，合法）。 */
+/** 可选 string 字段组（rootSessionId/parentRecordId/parentRunId/groupId：undefined 表示缺失，合法）。 */
 function hasOptionalStringFields(v: Record<string, unknown>): boolean {
   return (
     (v.rootSessionId === undefined || typeof v.rootSessionId === "string") &&
     (v.parentRecordId === undefined || typeof v.parentRecordId === "string") &&
-    (v.parentRunId === undefined || typeof v.parentRunId === "string")
+    (v.parentRunId === undefined || typeof v.parentRunId === "string") &&
+    (v.groupId === undefined || typeof v.groupId === "string")
   );
 }
 

@@ -1944,6 +1944,10 @@ export class SubagentRecordStore {
     // 归一复用 identityFromFoldSource 单源（JSON 值不裸收）。补齐谓词收窄为
     // "workflow"：tool 来源 undefined 与 "tool" 读侧同义（缺省语义），保持 undefined
     // 即零行为变化；workflow 是唯一被 origin 门槛消费的值（D7 检查 + D1 过滤）。
+    // [conformance MF-1] groupId 同款补齐（G1 跨重启）：identity entry 本体也不承载
+    // groupId（record-created 帧是唯一写源）——header 命中路径不补则组身份跨重启丢失
+    // （list {group} 查空 / 冷复活成员退化成员级通知）。与 origin 不同：groupId 无
+    // 值域收窄（任意合法组标签），缺席 = 不成组（无安全消费面），直接 ??= 透传。
     if (base.origin === undefined) {
       const foldIdentity = identityFromFoldSource(fold);
       if (foldIdentity?.origin === "workflow") {
@@ -1951,6 +1955,7 @@ export class SubagentRecordStore {
         base.parentRunId = base.parentRunId ?? foldIdentity.parentRunId;
       }
     }
+    base.groupId = base.groupId ?? identityFromFoldSource(fold)?.groupId;
     const state = stateMarkerFromFold(fold);
     const entry = buildFileCacheEntry(base, file, stamps, state, this.eventsStampOfId(base.id));
     // [U7 / §3.2.7 统计口径单基准] 统计域换源折叠 + [subagent-model-switch §6.2]
@@ -2154,6 +2159,10 @@ export class SubagentRecordStore {
           // binding 缺失面互补，索引命中路径不再静默抹掉 workflow 身份）。
           origin: cached.light.origin,
           parentRunId: cached.light.parentRunId,
+          // [conformance MF-1 / G1] 组身份随投影入索引（v5）：重启后 list {group} 与
+          // 冷复活续聊的组交付依赖本维度在索引命中路径可读；写侧不投影则升版重探
+          // 也拿不到值（v5 升版理由见 SessionsIndexEntry.groupId 注释）。
+          groupId: cached.light.groupId,
           // v2：事件文件戳（缓存键第四维）与终态落定（索引自承终态域——快路径零内容
           // 读取即可回答「为什么停/何时停」）。
           ...(cached.events !== null
@@ -2245,6 +2254,13 @@ export class SubagentRecordStore {
           jsonlMtimeMs: entry.jsonl.mtimeMs,
           fullEndedAt: recon.endedAt,
         });
+        // [conformance MF-1 / G1] full 重建的组身份补齐：reconstructFromFile 从子文件
+        // identity entry 读身份，不承载 groupId（唯一权威 = record-created 帧，只进
+        // light 探测/fold）；listHandler 富化合并 full 优先——缺齐会在富化时把 light
+        // 已恢复的组身份抹掉（list {group} 条目退化为无组，G1 展示面破防）。
+        if (entry.full.groupId === undefined && entry.light.groupId !== undefined) {
+          entry.full.groupId = entry.light.groupId;
+        }
       } else {
         entry.full = entry.light; // 哨兵：无详情可补，后续直取 light（戳变化时重置重试）
       }
@@ -2287,8 +2303,8 @@ export class SubagentRecordStore {
  * binding 文件时走——scanFile 的 stamps.binding === null 分支，而 binding 是
  * stepIndex 的唯一磁盘载体，索引不承载本字段）；sessionFile 取调用方传入路径
  * （绝对路径不落索引，加载侧由 sessionsDir + basename 重构）；worktree 索引不承载
- * （缺席 = 未启用），不拷贝保持 undefined。origin/parentRunId 值已过 loadIndex
- * 守卫（undefined/字面量白名单），直传即安全。
+ * （缺席 = 未启用），不拷贝保持 undefined。origin/parentRunId/groupId 值已过
+ * loadIndex 守卫（undefined/string 形态），直传即安全。
  */
 function identityBaseFromIndexEntry(hit: SessionsIndexEntry, file: string): IdentityHeaderRecon {
   return {
@@ -2305,6 +2321,9 @@ function identityBaseFromIndexEntry(hit: SessionsIndexEntry, file: string): Iden
     origin: hit.origin,
     parentRunId: hit.parentRunId,
     stepIndex: undefined,
+    // [conformance MF-1 / G1] 组身份随 v5 索引入位：漏拷则索引命中路径组身份静默
+    // undefined（可选字段漏拷是静默 undefined——本 helper 头注纪律的执行面）。
+    ...(hit.groupId !== undefined ? { groupId: hit.groupId } : {}),
     model: hit.model,
     thinkingLevel: hit.thinkingLevel,
     sessionFile: file,
