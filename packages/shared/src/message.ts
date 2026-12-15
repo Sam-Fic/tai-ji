@@ -1009,6 +1009,53 @@ export interface SubagentGroupNotifyDetails {
  * （customStart effect）共用此纯函数；必需字段缺失/类型异常 → null（消费侧
  * 降级为 content 原文，同 parseBgNotifyDetails 范式）。
  */
+/** 成员状态三值词表（非成员即解析失败）。 */
+function asGroupNotifyMemberStatus(v: unknown): SubagentGroupNotifyMember['status'] | null {
+  return v === 'ok' || v === 'failed' || v === 'cancelled' ? v : null
+}
+
+/** 成员必需数值段（epoch/round/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
+function groupNotifyMemberNumbers(m: Record<string, unknown>) {
+  const epoch = asRecordNumber(m.epoch)
+  const round = asRecordNumber(m.round)
+  const chars = asRecordNumber(m.chars)
+  const lineStart = asRecordNumber(m.lineStart)
+  const lineEnd = asRecordNumber(m.lineEnd)
+  const index = asRecordNumber(m.index)
+  if (epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
+  return { epoch, round, chars, lineStart, lineEnd, index }
+}
+
+/** 单成员防御解析（必需段缺失/类型异常 → null，整帧随之判 null）。 */
+function parseSubagentGroupNotifyMember(raw: unknown): SubagentGroupNotifyMember | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const m = raw as Record<string, unknown>
+  const subagentId = asRecordString(m.subagentId)
+  const slug = asRecordString(m.slug)
+  const agent = asRecordString(m.agent)
+  const status = asGroupNotifyMemberStatus(m.status)
+  const numbers = groupNotifyMemberNumbers(m)
+  if (!subagentId || slug === null || agent === null || status === null || numbers === null) return null
+  const sessionFile = asRecordString(m.sessionFile)
+  const error = asRecordString(m.error)
+  const stopReason = asRecordString(m.stopReason)
+  return {
+    index: numbers.index,
+    subagentId,
+    slug,
+    agent,
+    status,
+    epoch: numbers.epoch,
+    round: numbers.round,
+    chars: numbers.chars,
+    lineStart: numbers.lineStart,
+    lineEnd: numbers.lineEnd,
+    ...(sessionFile !== null ? { sessionFile } : {}),
+    ...(error !== null ? { error } : {}),
+    ...(stopReason !== null ? { stopReason } : {}),
+  }
+}
+
 export function parseSubagentGroupNotifyDetails(details: unknown): SubagentGroupNotifyDetails | null {
   const accepted = acceptContractRecord(SUBAGENT_GROUP_NOTIFY_CONTRACT.schema, details)
   if (!accepted) return null
@@ -1021,37 +1068,9 @@ export function parseSubagentGroupNotifyDetails(details: unknown): SubagentGroup
   if (!Array.isArray(accepted.members) || accepted.members.length === 0) return null
   const members: SubagentGroupNotifyMember[] = []
   for (const raw of accepted.members) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    const m = raw as Record<string, unknown>
-    const subagentId = asRecordString(m.subagentId)
-    const slug = asRecordString(m.slug)
-    const agent = asRecordString(m.agent)
-    const status = m.status === 'ok' || m.status === 'failed' || m.status === 'cancelled' ? m.status : null
-    const epoch = asRecordNumber(m.epoch)
-    const round = asRecordNumber(m.round)
-    const chars = asRecordNumber(m.chars)
-    const lineStart = asRecordNumber(m.lineStart)
-    const lineEnd = asRecordNumber(m.lineEnd)
-    const index = asRecordNumber(m.index)
-    if (!subagentId || slug === null || agent === null || !status || epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
-    const sessionFile = asRecordString(m.sessionFile)
-    const error = asRecordString(m.error)
-    const stopReason = asRecordString(m.stopReason)
-    members.push({
-      index,
-      subagentId,
-      slug,
-      agent,
-      status,
-      epoch,
-      round,
-      chars,
-      lineStart,
-      lineEnd,
-      ...(sessionFile !== null ? { sessionFile } : {}),
-      ...(error !== null ? { error } : {}),
-      ...(stopReason !== null ? { stopReason } : {}),
-    })
+    const member = parseSubagentGroupNotifyMember(raw)
+    if (member === null) return null
+    members.push(member)
   }
   return { groupId, delivery, dispatcher, resultFile, notifyId, members }
 }

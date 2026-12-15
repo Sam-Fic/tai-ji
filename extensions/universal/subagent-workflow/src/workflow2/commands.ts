@@ -227,17 +227,22 @@ function classifySubagentModelPayload(args: string): SubagentModelClassification
 		return { kind: "delegate" };
 	}
 	if (typeof raw !== "object" || raw === null) return { kind: "delegate" };
-	const record = raw as Record<string, unknown>;
+	return classifyWorkflowRunPayload(raw as Record<string, unknown>) ?? { kind: "delegate" };
+}
+
+/** [classifySubagentModelPayload 拆分] workflow-run 域字段守卫（requestId 白名单 / 恰好只有 runId /
+ *  provider/modelId 齐备；任一不符 → undefined = 归 delegate 域）。 */
+function classifyWorkflowRunPayload(record: Record<string, unknown>): Extract<SubagentModelClassification, { kind: "workflow-run" }> | undefined {
 	const requestId = record.requestId;
-	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return { kind: "delegate" };
+	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return undefined;
 	const runId = record.runId;
-	if (typeof runId !== "string" || runId === "") return { kind: "delegate" };
+	if (typeof runId !== "string" || runId === "") return undefined;
 	const recordId = record.recordId;
-	if (typeof recordId === "string" && recordId !== "") return { kind: "delegate" };
+	if (typeof recordId === "string" && recordId !== "") return undefined;
 	const provider = record.provider;
 	const modelId = record.modelId;
 	if (typeof provider !== "string" || provider === "" || typeof modelId !== "string" || modelId === "") {
-		return { kind: "delegate" };
+		return undefined;
 	}
 	const thinkingLevel = record.thinkingLevel;
 	return {

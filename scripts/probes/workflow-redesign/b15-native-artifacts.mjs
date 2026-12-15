@@ -98,22 +98,27 @@ function builderModule() {
 
 // ── ① 构建对账 + 产物静态形态 ────────────────────────────────────────────────
 
-async function staticBuildContract() {
+function staticBuildGateCheck() {
   const check = spawnSync(process.execPath, [join(WF, "scripts", "build-workflows.mjs"), "--check"], {
     cwd: repo, encoding: "utf8", timeout: 120_000,
   })
   obs("build_check_green", check.status === 0, `exit=${check.status} ${check.status !== 0 ? check.stderr.slice(0, 400) : ""}`)
   // 语法闸非跳过：仓内 cwd 下闸真实执行（跳过会打 stderr 文案）；负例形态经构建器闸函数直验
   obs("gate_live_no_skip", !check.stderr.includes("语法闸跳过"), check.stderr.includes("语法闸跳过") ? "skipped" : "ran")
-  const { checkPiArtifactSyntax, translateNativeAsk } = await builderModule()
+}
+
+async function staticGateFunctionNegative() {
+  const { checkPiArtifactSyntax } = await builderModule()
   const real = readFileSync(PRODUCTS.merge, "utf8")
   obs("gate_real_product_pass", checkPiArtifactSyntax("merge", real) === null, "8 名锚 new Function 闸过")
   const badBranch = checkPiArtifactSyntax("merge", real + "\nconst branch = async () => {};\n")
   obs("gate_rejects_top_level_branch", badBranch !== null && badBranch.includes("branch"), String(badBranch ?? "").slice(0, 120))
   const badAgent = checkPiArtifactSyntax("merge", real + "\nconst agent = 1;\n")
   obs("gate_rejects_top_level_agent", badAgent !== null && badAgent.includes("agent"), String(badAgent ?? "").slice(0, 120))
+}
 
-  // 产物派发点数 + 零残留（raw grep 口径：pi 产物已无注释级残留字面）
+// 产物派发点数 + 零残留（raw grep 口径：pi 产物已无注释级残留字面）
+function staticDispatchResidue() {
   for (const [name, path] of Object.entries(PRODUCTS)) {
     const src = readFileSync(path, "utf8")
     const dispatch = src.split("await agent({").length - 1
@@ -122,8 +127,10 @@ async function staticBuildContract() {
     obs(`zero_register_${name}`, !src.includes("registerAskSchemas"), "raw grep")
     obs(`zero_legacy_shim_${name}`, !src.includes("[wf2-legacy-shim]") && !src.includes("installLegacyScriptBridge") && !src.includes("scriptSourceOverride"), "raw grep")
   }
+}
 
-  // AST 词法作用域覆盖（merge rescue 三个互斥同名 const a 各自独立翻译为不同派发点）
+// AST 词法作用域覆盖（merge rescue 三个互斥同名 const a 各自独立翻译为不同派发点）
+function staticAstScopeCoverage() {
   const mergeSrc = readFileSync(PRODUCTS.merge, "utf8")
   for (const prefix of ["rescue-premerge-r", "rescue-version-r", "rescue-bump-r"]) {
     const hits = mergeSrc.split(`name: \`${prefix}`).length - 1
@@ -140,8 +147,10 @@ async function staticBuildContract() {
   for (const [tag, literal] of [["pr_meta", '"pr-meta"'], ["suite_fix", "`suite-fix-r${round}`"], ["simplify_apply", '"simplify-apply"']]) {
     obs(`pr_direct_chain_${tag}`, prSrc.includes(`await agent({ name: ${literal}`), literal)
   }
+}
 
-  // zcode 壳 branch 直通 shim（恰一份登记面）+ pi 产物零顶层 branch 声明
+// zcode 壳 branch 直通 shim（恰一份登记面）+ pi 产物零顶层 branch 声明
+function staticZcodeShim() {
   const zcodeShim = 'const branch = (label: string, fn: () => Promise<void> | void): Promise<void> | void => fn();'
   const devDwf = readFileSync(join(WF, "dev-merge-gates.dwf.ts"), "utf8")
   const mergeDwf = readFileSync(join(WF, "merge.dwf.ts"), "utf8")
@@ -154,9 +163,10 @@ async function staticBuildContract() {
     const topLevelBranch = sf.statements.some((st) => ts.isVariableStatement(st) && st.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === "branch"))
     obs(`pi_no_top_level_branch_${name}`, !topLevelBranch, "branch = 沙箱第 8 形参")
   }
+}
 
-  // 引擎零改造（裁决 ②）：workflow2 引擎面零桥字面、零 branch 运行时上下文
-  const engineDir = join(repo, "packages", "subagent-core", "src", "workflow2")
+// 引擎零改造（裁决 ②）：workflow2 引擎面零桥字面、零 branch 运行时上下文
+function collectEngineBridgeHits(engineDir) {
   const engineHits = []
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -168,14 +178,22 @@ async function staticBuildContract() {
     }
   }
   walk(engineDir)
+  return engineHits
+}
+
+function staticEngineZeroBridge() {
+  const engineDir = join(repo, "packages", "subagent-core", "src", "workflow2")
+  const engineHits = collectEngineBridgeHits(engineDir)
   obs("engine_zero_bridge", engineHits.length === 0, engineHits.join(",") || "engine/** 零桥字面")
   // 沙箱 8 形参 + WORKER_SANDBOX_HOST_NAMES 含 branch（构建器产出核验的引擎侧锚）
   const builderSrc = readFileSync(join(repo, "packages", "subagent-core", "src", "workflow2", "sandbox", "worker-script-builder.ts"), "utf8")
   obs("sandbox_8_params_branch", builderSrc.includes('"$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",'), "AsyncFunction 形参表 8 名")
   const hostNames = builderSrc.match(/WORKER_SANDBOX_HOST_NAMES = \[([\s\S]*?)\] as const/)
   obs("host_names_export_branch", hostNames !== null && hostNames[1].includes('"branch"'), "WORKER_SANDBOX_HOST_NAMES 含 branch")
+}
 
-  // branch 回调内 .ask() pass-through 翻译（构建器翻译器能力核验；合成 fixture）
+// branch 回调内 .ask() pass-through 翻译（构建器翻译器能力核验；合成 fixture）
+async function staticBranchTranslation() {
   const branchFixture = `type BranchReport = { verdict: string }
 async function main() {
   const out = await branch("quality-gate", async () => {
@@ -186,11 +204,22 @@ async function main() {
   const chained = await branch("chained", async () => agent("chain-agent", "chain persona").ask("BranchReport", "direct prompt"));
   return [out, chained];
 }`
+  const { translateNativeAsk } = await builderModule()
   const translated = translateNativeAsk(branchFixture, ["BranchReport"], "b15-branch-fixture", { expectedDispatch: 2 })
   obs("branch_callback_ask_translated", translated.includes('await branch("quality-gate"') && translated.includes('await branch("chained"'), "branch 调用原样透传")
   obs("branch_callback_dispatch_shape", translated.includes('name: "branch-agent"') && translated.includes('schema: SCHEMA_BY_KEY["BranchReport"]') && !translated.includes(".ask("), "回调内 handle ask 展开为恒信封派发")
   obs("branch_callback_persona_first", translated.includes('prompt: "branch persona" + "\\n\\n" +'), "persona 前置形态")
   obs("branch_callback_model_passthrough", translated.split("model: $CTX.model").length - 1 === 2, "两派发点均透传 $CTX.model")
+}
+
+async function staticBuildContract() {
+  staticBuildGateCheck()
+  await staticGateFunctionNegative()
+  staticDispatchResidue()
+  staticAstScopeCoverage()
+  staticZcodeShim()
+  staticEngineZeroBridge()
+  await staticBranchTranslation()
 }
 
 // ── ②③④ 真机 Worker 抽取件驱动（真实 WorkflowWorkerHost + Workflow2Engine + mock 派发端）──
@@ -218,10 +247,8 @@ async function engineRigRun(label, scriptBody, { behaviors = {}, model, args = {
   }
 }
 
-/** ② merge rescueOnce 抽取件：persona 前置 / schema / $CTX.model / 独立派发 / 成功解包 /
- *  __invalidAsk 回喂 / 重试第 2 次收敛。 */
-async function mergeRetryConvergence() {
-  const product = readFileSync(PRODUCTS.merge, "utf8")
+/** merge rescueOnce 抽取件：七段顶层声明缺失即 throw（产物形态变化须同步本探针）。 */
+function extractMergeRescueParts(product) {
   const parts = extractTopLevelStatements(product, [
     "const SCHEMA_BY_KEY", "const RESCUE_REDLINES", "function tailLines", "class Escalation",
     "async function rescueOnce", "function rescuePrompt", "const invalidAskNote",
@@ -229,51 +256,64 @@ async function mergeRetryConvergence() {
   for (const name of ["SCHEMA_BY_KEY", "RESCUE_REDLINES", "tailLines", "Escalation", "rescueOnce", "rescuePrompt", "invalidAskNote"]) {
     if (!parts.some((p) => p.includes(name))) throw new Error(`merge 抽取缺 ${name}——产物形态变化须同步本探针`)
   }
-  const wrap = () => `let featWt = "/tmp/wf15-feat";
+  return parts
+}
+
+/** rescueOnce 驱动壳：注入 featWt/branchName 后调一次 rescueOnce（outcome ok 信封）。 */
+function mergeRetryWrapSource(parts) {
+  return `let featWt = "/tmp/wf15-feat";
 let branchName = "wf15-branch";
 ${parts.join("\n\n")}
 const __out = await rescueOnce("premerge", 1, "boom-gate-fail", "hint: rerun");
 return JSON.stringify({ outcome: "ok", value: __out });
 `
+}
+
+/** ②-A：首派发无效 → 回喂 → 第 2 次收敛（value 解包）。 */
+async function mergeConvergeCaseA(scriptBody, model, personaPrefix) {
+  let calls = 0
+  const captured = []
+  const run = await engineRigRun("merge-converge", scriptBody, {
+    model,
+    behaviors: {
+      "rescue-premerge-r1": async (call) => {
+        calls++
+        captured.push(call.opts)
+        return calls === 1
+          ? { ok: true, value: { action: "bogus", summary: "", filesChanged: [], residualRisk: "" }, rawText: "raw1", durationMs: 1 }
+          : { ok: true, value: { action: "fixed", summary: "done", filesChanged: ["a.ts"], residualRisk: "" }, rawText: "raw2", durationMs: 1 }
+      },
+    },
+  })
+  obs("merge_retry_two_dispatches", calls === 2, `独立派发 ${calls}/2`)
+  obs("merge_no_reuse", run.dispatchLog.every((d) => d.reuse === false), "reuse 逐派发 false")
+  obs("merge_persona_first", typeof captured[0]?.prompt === "string" && captured[0].prompt.startsWith(personaPrefix), String(captured[0]?.prompt ?? "").slice(0, 60))
+  obs("merge_schema_attached", captured[0]?.schema?.properties?.action?.enum?.includes("fixed") === true, JSON.stringify(captured[0]?.schema?.properties?.action?.enum))
+  obs("merge_model_passthrough", captured[0]?.model === model, String(captured[0]?.model))
+  obs("merge_feedback_note", typeof captured[1]?.prompt === "string" && captured[1].prompt.includes("上一次返回被判为无效"), "第 2 派发回喂失败原因")
+  obs("merge_value_unwrapped", run.outcome === "done" && JSON.parse(run.result ?? "{}").value?.action === "fixed", String(run.result ?? "").slice(0, 120))
+}
+
+/** ②-B：两派发均失败信封 → __invalidAsk 回喂 → 两次无效 Escalation（失败标记进 lastErr）。 */
+async function mergeConvergeCaseB(scriptBody, model) {
+  const run = await engineRigRun("merge-invalid", scriptBody, {
+    model,
+    behaviors: {
+      "rescue-premerge-r1": async () => ({ ok: false, error: { code: "provider_quota", message: "额度耗尽" }, durationMs: 1 }),
+    },
+  })
+  const errText = String(run.error ?? "")
+  obs("merge_invalid_ask_feedback", run.outcome === "failed" && errText.includes("provider_quota") && errText.includes("额度耗尽"), errText.slice(0, 160))
+}
+
+async function mergeRetryConvergence() {
+  const product = readFileSync(PRODUCTS.merge, "utf8")
+  const parts = extractMergeRescueParts(product)
+  const scriptBody = mergeRetryWrapSource(parts)
   const model = "mockllm/wf15-model"
   const personaPrefix = "merge 发布流程阶段 1 的兜底修复 agent"
-
-  // ②-A：首派发无效 → 回喂 → 第 2 次收敛（value 解包）
-  {
-    let calls = 0
-    const captured = []
-    const run = await engineRigRun("merge-converge", wrap(), {
-      model,
-      behaviors: {
-        "rescue-premerge-r1": async (call) => {
-          calls++
-          captured.push(call.opts)
-          return calls === 1
-            ? { ok: true, value: { action: "bogus", summary: "", filesChanged: [], residualRisk: "" }, rawText: "raw1", durationMs: 1 }
-            : { ok: true, value: { action: "fixed", summary: "done", filesChanged: ["a.ts"], residualRisk: "" }, rawText: "raw2", durationMs: 1 }
-        },
-      },
-    })
-    obs("merge_retry_two_dispatches", calls === 2, `独立派发 ${calls}/2`)
-    obs("merge_no_reuse", run.dispatchLog.every((d) => d.reuse === false), "reuse 逐派发 false")
-    obs("merge_persona_first", typeof captured[0]?.prompt === "string" && captured[0].prompt.startsWith(personaPrefix), String(captured[0]?.prompt ?? "").slice(0, 60))
-    obs("merge_schema_attached", captured[0]?.schema?.properties?.action?.enum?.includes("fixed") === true, JSON.stringify(captured[0]?.schema?.properties?.action?.enum))
-    obs("merge_model_passthrough", captured[0]?.model === model, String(captured[0]?.model))
-    obs("merge_feedback_note", typeof captured[1]?.prompt === "string" && captured[1].prompt.includes("上一次返回被判为无效"), "第 2 派发回喂失败原因")
-    obs("merge_value_unwrapped", run.outcome === "done" && JSON.parse(run.result ?? "{}").value?.action === "fixed", String(run.result ?? "").slice(0, 120))
-  }
-
-  // ②-B：两派发均失败信封 → __invalidAsk 回喂 → 两次无效 Escalation（失败标记进 lastErr）
-  {
-    const run = await engineRigRun("merge-invalid", wrap(), {
-      model,
-      behaviors: {
-        "rescue-premerge-r1": async () => ({ ok: false, error: { code: "provider_quota", message: "额度耗尽" }, durationMs: 1 }),
-      },
-    })
-    const errText = String(run.error ?? "")
-    obs("merge_invalid_ask_feedback", run.outcome === "failed" && errText.includes("provider_quota") && errText.includes("额度耗尽"), errText.slice(0, 160))
-  }
+  await mergeConvergeCaseA(scriptBody, model, personaPrefix)
+  await mergeConvergeCaseB(scriptBody, model)
 }
 
 /** ③ dev 无效 changeset 声明路径：真派发 ChangesetRepairReport + action/files 消费。 */

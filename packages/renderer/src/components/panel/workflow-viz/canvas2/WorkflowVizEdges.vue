@@ -165,45 +165,8 @@ function recompute(): void {
   const wrapper = root?.parentElement ?? null
   if (root === null || wrapper === null) return
   const origin = wrapper.getBoundingClientRect()
-  const boxOf = (el: Element): { x: number; y: number; w: number; h: number } => {
-    const r = el.getBoundingClientRect()
-    return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }
-  }
 
-  // 节点几何：cycle section × 列（occurrenceIndex）× 卡（callSiteId）→ 查表键
-  const nodes: Record<string, GeoNode> = {}
-  const laneBottoms: Record<number, number> = {}
-  for (const section of Array.from(wrapper.querySelectorAll('section[data-testid^="wfvz-cycle-"]'))) {
-    const m = /^wfvz-cycle-(\d+)$/.exec(section.getAttribute('data-testid') ?? '')
-    if (m === null) continue
-    const cycleIndex = Number(m[1])
-    for (const col of Array.from(section.querySelectorAll('[data-occurrence-index]'))) {
-      const occ = Number(col.getAttribute('data-occurrence-index'))
-      for (const card of Array.from(col.querySelectorAll('[data-testid^="wfvz-card-"][data-call-site-id]'))) {
-        const siteId = Number(card.getAttribute('data-call-site-id'))
-        if (!Number.isFinite(occ) || !Number.isFinite(siteId)) continue
-        const box = boxOf(card)
-        const title = card.querySelector('[data-testid="wfvz-card-title"]')
-        const titleBox = title !== null ? title.getBoundingClientRect() : null
-        const headY = titleBox !== null ? titleBox.top - origin.top + titleBox.height / HALF_DIVISOR : box.y + HEAD_FALLBACK_INSET
-        const memberRows = (Array.from(card.querySelectorAll('[data-testid^="wfvz-instance-"]')) as Element[])
-          .map((row) => {
-            const r = row.getBoundingClientRect()
-            return r.top - origin.top + r.height / HALF_DIVISOR
-          })
-        const node: GeoNode = {
-          key: nodeKey(cycleIndex, occ, siteId),
-          ...box,
-          headY,
-          memberRows: memberRows.length > 0 ? memberRows : [headY],
-          loopNest: Number(card.getAttribute('data-loop-nest') ?? 0) || 0,
-          pending: card.getAttribute('data-pending') === 'true',
-        }
-        nodes[node.key] = node
-        laneBottoms[cycleIndex] = Math.max(laneBottoms[cycleIndex] ?? 0, box.y + box.h)
-      }
-    }
-  }
+  const { nodes, laneBottoms } = measureNodes(wrapper, origin)
 
   const derivation = deriveCanvasEdges(props.canvas)
   const edges = derivation.edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
@@ -213,18 +176,101 @@ function recompute(): void {
   junctions.value = result.routed.flatMap((r) => r.junctions)
   size.value = { w: wrapper.scrollWidth, h: wrapper.scrollHeight }
 
-  // 未归属分组虚线引导（demo：画布左锚 → 分组框左缘中点，muted 虚线 = 非骨架关系）
-  const unbound = wrapper.querySelector('[data-testid="wfvz-canvas-unattributed"]')
-  if (unbound === null) {
-    unboundLead.value = null
-  } else {
-    const box = boxOf(unbound)
-    const anchorY = box.y + UNBOUND_ANCHOR_Y_OFFSET
-    unboundLead.value = {
-      d: `M${UNBOUND_ANCHOR_X},${anchorY + UNBOUND_LEAD_DROP} V${anchorY} H${box.x}`,
-      anchorX: UNBOUND_ANCHOR_X,
-      anchorY: anchorY + UNBOUND_DOT_OFFSET,
+  unboundLead.value = unboundLeadOf(wrapper, origin)
+}
+
+/** 元素盒 → 画布坐标（相对 wrapper 原点）。 */
+function boxOf(el: Element, origin: DOMRect): { x: number; y: number; w: number; h: number } {
+  const r = el.getBoundingClientRect()
+  return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height }
+}
+
+/** [recompute 拆分] 节点几何测量：cycle section × 列（occurrenceIndex）× 卡（callSiteId）→ 查表键。 */
+function measureNodes(
+  wrapper: HTMLElement,
+  origin: DOMRect,
+): { nodes: Record<string, GeoNode>; laneBottoms: Record<number, number> } {
+  const nodes: Record<string, GeoNode> = {}
+  const laneBottoms: Record<number, number> = {}
+  for (const section of Array.from(wrapper.querySelectorAll('section[data-testid^="wfvz-cycle-"]'))) {
+    const m = /^wfvz-cycle-(\d+)$/.exec(section.getAttribute('data-testid') ?? '')
+    if (m === null) continue
+    measureCycleColumns(section, Number(m[1]), origin, nodes, laneBottoms)
+  }
+  return { nodes, laneBottoms }
+}
+
+/** [measureNodes 拆分] 单 cycle section 内逐列逐卡测量。 */
+function measureCycleColumns(
+  section: Element,
+  cycleIndex: number,
+  origin: DOMRect,
+  nodes: Record<string, GeoNode>,
+  laneBottoms: Record<number, number>,
+): void {
+  for (const col of Array.from(section.querySelectorAll('[data-occurrence-index]'))) {
+    const occ = Number(col.getAttribute('data-occurrence-index'))
+    for (const card of Array.from(col.querySelectorAll('[data-testid^="wfvz-card-"][data-call-site-id]'))) {
+      measureCard(card, occ, cycleIndex, origin, nodes, laneBottoms)
     }
+  }
+}
+
+/** [measureNodes 拆分] 单卡 → GeoNode（siteId 非有限跳过；title 实测头线，实例行实测中线）。 */
+function measureCard(
+  card: Element,
+  occ: number,
+  cycleIndex: number,
+  origin: DOMRect,
+  nodes: Record<string, GeoNode>,
+  laneBottoms: Record<number, number>,
+): void {
+  const siteId = Number(card.getAttribute('data-call-site-id'))
+  if (!Number.isFinite(occ) || !Number.isFinite(siteId)) return
+  const box = boxOf(card, origin)
+  const headY = cardHeadYOf(card, box, origin)
+  const memberRows = cardMemberRowsOf(card, origin)
+  const node: GeoNode = {
+    key: nodeKey(cycleIndex, occ, siteId),
+    ...box,
+    headY,
+    memberRows: memberRows.length > 0 ? memberRows : [headY],
+    loopNest: Number(card.getAttribute('data-loop-nest') ?? 0) || 0,
+    pending: card.getAttribute('data-pending') === 'true',
+  }
+  nodes[node.key] = node
+  laneBottoms[cycleIndex] = Math.max(laneBottoms[cycleIndex] ?? 0, box.y + box.h)
+}
+
+/** [measureCard 拆分] 头线 y（title 元素实测垂直中点；缺失回退盒顶 + 兜底 inset）。 */
+function cardHeadYOf(
+  card: Element,
+  box: { x: number; y: number; w: number; h: number },
+  origin: DOMRect,
+): number {
+  const title = card.querySelector('[data-testid="wfvz-card-title"]')
+  const titleBox = title !== null ? title.getBoundingClientRect() : null
+  return titleBox !== null ? titleBox.top - origin.top + titleBox.height / HALF_DIVISOR : box.y + HEAD_FALLBACK_INSET
+}
+
+/** [measureCard 拆分] 实例行中线 y 列表（逐行实测）。 */
+function cardMemberRowsOf(card: Element, origin: DOMRect): number[] {
+  return (Array.from(card.querySelectorAll('[data-testid^="wfvz-instance-"]')) as Element[]).map((row) => {
+    const r = row.getBoundingClientRect()
+    return r.top - origin.top + r.height / HALF_DIVISOR
+  })
+}
+
+/** [recompute 拆分] 未归属分组虚线引导（demo：画布左锚 → 分组框左缘中点，muted 虚线 = 非骨架关系）。 */
+function unboundLeadOf(wrapper: HTMLElement, origin: DOMRect): { d: string; anchorX: number; anchorY: number } | null {
+  const unbound = wrapper.querySelector('[data-testid="wfvz-canvas-unattributed"]')
+  if (unbound === null) return null
+  const box = boxOf(unbound, origin)
+  const anchorY = box.y + UNBOUND_ANCHOR_Y_OFFSET
+  return {
+    d: `M${UNBOUND_ANCHOR_X},${anchorY + UNBOUND_LEAD_DROP} V${anchorY} H${box.x}`,
+    anchorX: UNBOUND_ANCHOR_X,
+    anchorY: anchorY + UNBOUND_DOT_OFFSET,
   }
 }
 

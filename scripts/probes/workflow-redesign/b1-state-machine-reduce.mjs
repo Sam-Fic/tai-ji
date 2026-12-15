@@ -102,20 +102,33 @@ function fold(events) {
   return view
 }
 
-/** 深比较（覆盖 Map / 数组 / plain object）。 */
-function deepEqual(a, b) {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (a instanceof Map && b instanceof Map) {
-    if (a.size !== b.size) return false
-    for (const [k, v] of a) if (!b.has(k) || !deepEqual(v, b.get(k))) return false
-    return true
-  }
+/** 标量/类型不符臂：非对象或一方 null。 */
+function deepEqualPrimitiveMismatch(a, b) {
+  return typeof a !== 'object' || typeof b !== 'object' || a === null || b === null
+}
+
+/** Map 臂：size 等长 + 逐键递归。 */
+function deepEqualMaps(a, b) {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) if (!b.has(k) || !deepEqual(v, b.get(k))) return false
+  return true
+}
+
+/** plain object / array 臂：同类形态 + 键集等长 + 逐键递归。 */
+function deepEqualObjects(a, b) {
   if (Array.isArray(a) !== Array.isArray(b)) return false
   const ka = Object.keys(a), kb = Object.keys(b)
   if (ka.length !== kb.length) return false
   for (const k of ka) if (!deepEqual(a[k], b[k])) return false
   return true
+}
+
+/** 深比较（覆盖 Map / 数组 / plain object）。 */
+function deepEqual(a, b) {
+  if (a === b) return true
+  if (deepEqualPrimitiveMismatch(a, b)) return false
+  if (a instanceof Map && b instanceof Map) return deepEqualMaps(a, b)
+  return deepEqualObjects(a, b)
 }
 
 const allEventTypes = ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled']

@@ -84,25 +84,36 @@ export function isVizSkeleton(value: unknown): value is VizSkeleton {
   if (typeof rec.parsed !== 'boolean' || !Array.isArray(rec.callSites) || !Array.isArray(rec.phases) || !Array.isArray(rec.declaredPhases)) {
     return false
   }
-  for (const site of rec.callSites) {
-    if (typeof site !== 'object' || site === null) return false
-    const s = site as { callSiteId?: unknown; kind?: unknown; line?: unknown; column?: unknown; nameExpr?: unknown; phase?: unknown; loopNest?: unknown; dynamicName?: unknown; matchKind?: unknown; callerPhases?: unknown }
-    if (
-      typeof s.callSiteId !== 'number' ||
-			(s.kind !== 'agent' && s.kind !== 'phase' && s.kind !== 'log') ||
-			typeof s.line !== 'number' ||
-			typeof s.column !== 'number' ||
-			typeof s.nameExpr !== 'string' ||
-			(typeof s.phase !== 'string' && s.phase !== null) ||
-			typeof s.loopNest !== 'number' ||
-			typeof s.dynamicName !== 'boolean'
-    ) {
-      return false
-    }
-    if (s.matchKind !== undefined && s.matchKind !== 'literal' && s.matchKind !== 'pattern' && s.matchKind !== 'wildcard') return false
-    if (s.callerPhases !== undefined && !Array.isArray(s.callerPhases)) return false
-  }
-  return true
+  return rec.callSites.every(isVizCallSite)
+}
+
+/** 单调用点守卫（骨架必填段 + 可选段两段；新增骨架字段均为可选——旧 wire 形态仍然通过）。 */
+function isVizCallSite(site: unknown): boolean {
+  if (typeof site !== 'object' || site === null) return false
+  const s = site as { callSiteId?: unknown; kind?: unknown; line?: unknown; column?: unknown; nameExpr?: unknown; phase?: unknown; loopNest?: unknown; dynamicName?: unknown; matchKind?: unknown; callerPhases?: unknown }
+  return vizCallSiteCoreFieldsOk(s) && vizCallSiteOptionalFieldsOk(s)
+}
+
+/** [isVizCallSite 拆分] 必填段（callSiteId/kind/line/column/nameExpr/phase/loopNest/dynamicName）。 */
+function vizCallSiteCoreFieldsOk(s: {
+  callSiteId?: unknown; kind?: unknown; line?: unknown; column?: unknown; nameExpr?: unknown; phase?: unknown; loopNest?: unknown; dynamicName?: unknown;
+}): boolean {
+  return (
+    typeof s.callSiteId === 'number' &&
+    (s.kind === 'agent' || s.kind === 'phase' || s.kind === 'log') &&
+    typeof s.line === 'number' &&
+    typeof s.column === 'number' &&
+    typeof s.nameExpr === 'string' &&
+    (typeof s.phase === 'string' || s.phase === null) &&
+    typeof s.loopNest === 'number' &&
+    typeof s.dynamicName === 'boolean'
+  )
+}
+
+/** [isVizCallSite 拆分] 可选段（matchKind 词表 + callerPhases 数组）。 */
+function vizCallSiteOptionalFieldsOk(s: { matchKind?: unknown; callerPhases?: unknown }): boolean {
+  if (s.matchKind !== undefined && s.matchKind !== 'literal' && s.matchKind !== 'pattern' && s.matchKind !== 'wildcard') return false
+  return s.callerPhases === undefined || Array.isArray(s.callerPhases)
 }
 
 // ── 运行实例视图（WorkflowRunRecord 的画布消费投影输入）────────────────────
@@ -178,29 +189,42 @@ function callSiteInputOf(site: VizCallSite): WorkflowCanvasCallSiteInput {
 function branchRegionInputOf(regions: readonly VizBranchRegion[]): WorkflowCanvasBranchRegionInput[] {
   const out: WorkflowCanvasBranchRegionInput[] = []
   for (const region of regions) {
-    if (typeof region?.branchId !== 'string' || region.branchId === '') continue
-    if (typeof region?.label !== 'string' || region.label === '') continue
-    if (!Array.isArray(region?.arms)) continue
-    const arms = region.arms
-      .filter((arm): arm is VizBranchRegion['arms'][number] => typeof arm?.armSeq === 'number' && Array.isArray(arm?.callSiteIds))
-      .map((arm) => ({
-        armId: arm.armId,
-        armSeq: arm.armSeq,
-        callSiteIds: arm.callSiteIds.filter((id): id is number => typeof id === 'number'),
-      }))
-    out.push({
-      branchId: region.branchId,
-      label: region.label,
-      phase: region.phase ?? null,
-      ...(region.parentBranchId !== undefined ? { parentBranchId: region.parentBranchId } : {}),
-      loopNest: typeof region.loopNest === 'number' ? region.loopNest : 0,
-      ...(region.entrySiteId !== undefined ? { entrySiteId: region.entrySiteId } : {}),
-      arms,
-      ...(region.joinSiteId !== undefined ? { joinSiteId: region.joinSiteId } : {}),
-      ...(region.unsupportedReason !== undefined ? { unsupportedReason: region.unsupportedReason } : {}),
-    })
+    if (branchRegionHeaderOk(region)) out.push(branchRegionInput(region))
   }
   return out
+}
+
+/** [branchRegionInputOf 拆分] region 头部守卫（branchId/label 非空串 + arms 数组；坏形态丢弃不伪造声明）。 */
+function branchRegionHeaderOk(region: VizBranchRegion): boolean {
+  if (typeof region?.branchId !== 'string' || region.branchId === '') return false
+  if (typeof region?.label !== 'string' || region.label === '') return false
+  return Array.isArray(region?.arms)
+}
+
+/** [branchRegionInputOf 拆分] arms 段守卫窄化（armSeq 数值 + callSiteIds 数组）+ id 数值过滤。 */
+function branchRegionArmsOf(region: VizBranchRegion): WorkflowCanvasBranchRegionInput['arms'] {
+  return region.arms
+    .filter((arm): arm is VizBranchRegion['arms'][number] => typeof arm?.armSeq === 'number' && Array.isArray(arm?.callSiteIds))
+    .map((arm) => ({
+      armId: arm.armId,
+      armSeq: arm.armSeq,
+      callSiteIds: arm.callSiteIds.filter((id): id is number => typeof id === 'number'),
+    }))
+}
+
+/** [branchRegionInputOf 拆分] 单 region → 中立输入（头部已过守卫，字段逐个透传 + 兼底）。 */
+function branchRegionInput(region: VizBranchRegion): WorkflowCanvasBranchRegionInput {
+  return {
+    branchId: region.branchId,
+    label: region.label,
+    phase: region.phase ?? null,
+    ...(region.parentBranchId !== undefined ? { parentBranchId: region.parentBranchId } : {}),
+    loopNest: typeof region.loopNest === 'number' ? region.loopNest : 0,
+    ...(region.entrySiteId !== undefined ? { entrySiteId: region.entrySiteId } : {}),
+    arms: branchRegionArmsOf(region),
+    ...(region.joinSiteId !== undefined ? { joinSiteId: region.joinSiteId } : {}),
+    ...(region.unsupportedReason !== undefined ? { unsupportedReason: region.unsupportedReason } : {}),
+  }
 }
 
 /** ISO 时间 → epoch ms（不可解析 = undefined）。 */

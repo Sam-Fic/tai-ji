@@ -46,17 +46,7 @@ export function reduce(events: readonly WorkflowRunEvent[]): WorkflowRun {
 export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEvent): WorkflowRun {
 	const lifecycle = prev === undefined ? "init" : stateOf(prev);
 	const nextLifecycle = transitionLifecycle(lifecycle, event);
-
-	// seq 严格 +1 校验（首帧 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
-	// 对一切消费路径（内存事件注入 / 测试）兜底同一不变量。
-	if (prev !== undefined && event.seq !== prev.seq + 1) {
-		throw new JournalCorruptedError(
-			`seq gap: expected ${prev.seq + 1}, got ${event.seq} (type=${event.type})`,
-		);
-	}
-	if (prev === undefined && event.seq !== 1) {
-		throw new JournalCorruptedError(`first frame seq must be 1, got ${event.seq}`);
-	}
+	assertSeqContinuity(prev, event);
 
 	const run: WorkflowRun =
 		prev === undefined
@@ -75,27 +65,45 @@ export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEven
 		case "run.logged":
 			return applyRunLogged(run, event);
 		case "model.overridden":
-			run.modelOverride = {
-				provider: event.provider,
-				modelId: event.modelId,
-				...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
-			};
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
 		case "run.interrupted":
-			run.interruptCause = event.cause;
-			run.interruptReason = event.reason;
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
 		case "run.resumed":
-			run.seq = event.seq;
-			run.lastEventTs = event.ts;
-			return run;
+			return applyRunMetadataEvent(run, event);
 		case "run.settled":
 			return applyRunSettled(run, event);
 	}
+}
+
+/** [applyEvent 拆分] seq 严格 +1 校验（首帧 seq === 1；I8）。磁盘读侧 journal-store 亦校验，此处
+ *  对一切消费路径（内存事件注入 / 测试）兜底同一不变量。 */
+function assertSeqContinuity(prev: WorkflowRun | undefined, event: WorkflowRunEvent): void {
+	if (prev !== undefined && event.seq !== prev.seq + 1) {
+		throw new JournalCorruptedError(
+			`seq gap: expected ${prev.seq + 1}, got ${event.seq} (type=${event.type})`,
+		);
+	}
+	if (prev === undefined && event.seq !== 1) {
+		throw new JournalCorruptedError(`first frame seq must be 1, got ${event.seq}`);
+	}
+}
+
+/** [applyEvent 拆分] run 级元数据帧归并（model.overridden / run.interrupted / run.resumed——直接落 run 字段 + seq/ts 推进）。 */
+function applyRunMetadataEvent(
+	run: WorkflowRun,
+	event: Extract<WorkflowRunEvent, { type: "model.overridden" | "run.interrupted" | "run.resumed" }>,
+): WorkflowRun {
+	if (event.type === "model.overridden") {
+		run.modelOverride = {
+			provider: event.provider,
+			modelId: event.modelId,
+			...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
+		};
+	} else if (event.type === "run.interrupted") {
+		run.interruptCause = event.cause;
+		run.interruptReason = event.reason;
+	}
+	run.seq = event.seq;
+	run.lastEventTs = event.ts;
+	return run;
 }
 
 /** 折叠视图的当前状态（持久态；折叠产物的 lifecycle 即状态机态）。 */
@@ -308,6 +316,13 @@ function addUsage(total: UsageSummary, usage: UsageSummary | undefined): UsageSu
 		input,
 		output,
 		totalTokens: input + output,
+		...usageOptionalFieldsOf(total, usage),
+	};
+}
+
+/** [addUsage 拆分] 可选累计段（cacheRead/cacheWrite/cost——任一侧在场即累加，缺席归零）。 */
+function usageOptionalFieldsOf(total: UsageSummary, usage: UsageSummary): Pick<UsageSummary, "cacheRead" | "cacheWrite" | "cost"> {
+	return {
 		...(usage.cacheRead !== undefined || total.cacheRead !== undefined
 			? { cacheRead: (total.cacheRead ?? 0) + (usage.cacheRead ?? 0) }
 			: {}),

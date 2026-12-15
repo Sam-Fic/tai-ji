@@ -43,24 +43,7 @@ const PREVIEW_LADDER = [PREVIEW_FULL_CHARS, PREVIEW_SHORT_CHARS, PREVIEW_NONE_CH
 /** 组交付的宿主注入面（subagent-service 装配；全部惰性闭包——session 级状态运行时可变）。 */
 export interface GroupDeliveryDeps { // oe-exempt:20261214:framework:交付宿主注入契约（service 装配单点 + 单测假体两消费）
   /** 成员全文读取（单一入口 getFullRecord：内存直读 / 磁盘全量重建）。 */
-  fullRecordOf(id: string):
-    | {
-      result?: string;
-      error?: string;
-      sessionFile?: string;
-      startedAt?: number;
-      endedAt?: number;
-      model?: string;
-      slug?: string;
-      agent?: string;
-      /**
-       * [conformance MF-2] 上一回合落定事实快照（SubagentRecordView.lastRound 的判据
-       * 子面——failure.raw 是成员失败文本的唯一磁盘可靠源，结构化最小面不拖入整个
-       * FailureCause 词表）；settledAt 是两态模型的收终事实（D17 durationMs 源）。
-       */
-      lastRound?: { failure?: { raw?: string } | undefined; settledAt?: number };
-    }
-    | undefined;
+  fullRecordOf(id: string): GroupMemberFullRecord | undefined;
   /** artifacts 目录（rootSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
   artifactsDir(): string;
   /** 派发者身份展示（根层 "root"，否则派发 record id）。 */
@@ -78,6 +61,74 @@ export interface GroupDeliveryOutcome { // oe-exempt:20261214:framework:交付�
   delivery: number;
   /** port 受理形态：accepted / swallowed（幂等命中）/ direct-fallback（端口缺席降级）。 */
   receipt: "accepted" | "swallowed" | "direct-fallback";
+}
+
+/** 成员全文记录视图（getFullRecord 判据子面；原内联形态具名化供装配 helper 引用）。 */
+interface GroupMemberFullRecord {
+  result?: string;
+  error?: string;
+  sessionFile?: string;
+  startedAt?: number;
+  endedAt?: number;
+  model?: string;
+  slug?: string;
+  agent?: string;
+  /**
+   * [conformance MF-2] 上一回合落定事实快照（SubagentRecordView.lastRound 的判据
+   * 子面——failure.raw 是成员失败文本的唯一磁盘可靠源，结构化最小面不拖入整个
+   * FailureCause 词表）；settledAt 是两态模型的收终事实（D17 durationMs 源）。
+   */
+  lastRound?: { failure?: { raw?: string } | undefined; settledAt?: number };
+}
+
+/** [deliverGroupResult 拆分] 单成员全文装配（派发序位 + fact 事实 + full 记录 → 文件成员行）。 */
+function assembleGroupResultMember(
+  fact: TrackedGroupMember,
+  index: number,
+  full: GroupMemberFullRecord | undefined,
+): GroupResultFileMember {
+  const body = full?.result ?? "";
+  // [conformance MF-2] 失败事实只读本交付判定的回合：error = 当前回合失败文本
+  // （startRound 清空——内存源）；lastRound.failure.raw = 收尾边沿一次产出的分类原文
+  // （内存源与 fold 重建源都在场——磁盘源 error 不落盘时的可靠源）。不读 lastError：
+  // 它是「最后一个非空回合失败、跨回合可见、成功落定不清」的只追加事实——回退到它
+  // 会把「回合 1 失败 → 续聊回合 2 成功」的成员永远判 failed（文件 error 节 / 通知
+  // status / GUI 红点三处连带），恰好打在组设计正面鼓励的续聊交付语义上。
+  const error = full?.error ?? full?.lastRound?.failure?.raw;
+  return {
+    index,
+    subagentId: fact.id,
+    slug: full?.slug ?? fact.slug,
+    agent: full?.agent ?? fact.agent,
+    model: full?.model,
+    status: memberStatusOf(fact, error),
+    ...memberLifecycleFieldsOf(fact, full, error),
+    body,
+  };
+}
+
+/** 生命周期 / 回联可选段字段集（epoch/round 必填，其余可选透传）。 */
+type GroupMemberLifecycleFields = Pick<
+  GroupResultFileMember,
+  "stopReason" | "epoch" | "round" | "startedAt" | "endedAt" | "settledAt" | "sessionFile" | "error"
+>;
+
+/** [assembleGroupResultMember 拆分] 生命周期 / 回联段（fact 权威位次 + full 记录可选回联字段）。 */
+function memberLifecycleFieldsOf(
+  fact: TrackedGroupMember,
+  full: GroupMemberFullRecord | undefined,
+  error: string | undefined,
+): GroupMemberLifecycleFields {
+  return {
+    ...(fact.stopReason !== undefined ? { stopReason: fact.stopReason } : {}),
+    epoch: fact.epoch,
+    round: fact.round,
+    ...(full?.startedAt !== undefined ? { startedAt: full.startedAt } : {}),
+    ...(full?.endedAt !== undefined ? { endedAt: full.endedAt } : {}),
+    ...(full?.lastRound?.settledAt !== undefined ? { settledAt: full.lastRound.settledAt } : {}),
+    ...(full?.sessionFile !== undefined ? { sessionFile: full.sessionFile } : {}),
+    ...(error !== undefined ? { error } : {}),
+  };
 }
 
 /** 成员三态判定（文件与通知同源同值）：error 在场 = failed；宿主中断/重开族停因 =
@@ -166,32 +217,7 @@ export function deliverGroupResult(
     (a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   sorted.forEach((fact, index) => {
-    const full = deps.fullRecordOf(fact.id);
-    const body = full?.result ?? "";
-    // [conformance MF-2] 失败事实只读本交付判定的回合：error = 当前回合失败文本
-    // （startRound 清空——内存源）；lastRound.failure.raw = 收尾边沿一次产出的分类原文
-    // （内存源与 fold 重建源都在场——磁盘源 error 不落盘时的可靠源）。不读 lastError：
-    // 它是「最后一个非空回合失败、跨回合可见、成功落定不清」的只追加事实——回退到它
-    // 会把「回合 1 失败 → 续聊回合 2 成功」的成员永远判 failed（文件 error 节 / 通知
-    // status / GUI 红点三处连带），恰好打在组设计正面鼓励的续聊交付语义上。
-    const error = full?.error ?? full?.lastRound?.failure?.raw;
-    members.push({
-      index,
-      subagentId: fact.id,
-      slug: full?.slug ?? fact.slug,
-      agent: full?.agent ?? fact.agent,
-      model: full?.model,
-      status: memberStatusOf(fact, error),
-      ...(fact.stopReason !== undefined ? { stopReason: fact.stopReason } : {}),
-      epoch: fact.epoch,
-      round: fact.round,
-      ...(full?.startedAt !== undefined ? { startedAt: full.startedAt } : {}),
-      ...(full?.endedAt !== undefined ? { endedAt: full.endedAt } : {}),
-      ...(full?.lastRound?.settledAt !== undefined ? { settledAt: full.lastRound.settledAt } : {}),
-      ...(full?.sessionFile !== undefined ? { sessionFile: full.sessionFile } : {}),
-      ...(error !== undefined ? { error } : {}),
-      body,
-    });
+    members.push(assembleGroupResultMember(fact, index, deps.fullRecordOf(fact.id)));
   });
 
   // ── 文件（正文全文，不截断）。

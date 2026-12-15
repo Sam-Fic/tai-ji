@@ -116,9 +116,28 @@ export function buildStepDetailLines(
 	},
 ): string[] {
 	const width = Math.max(20, opts.width - BOX_BORDER_CHARS);
+	const cut = lineCutter(width);
 	const lines: string[] = [];
-	const cut = (text: string): string => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
+	pushDetailHeaderBlock(lines, step, opts, cut);
+	pushDetailErrorBlock(lines, step, opts, cut);
+	pushDetailResultBlock(lines, step, opts, cut);
+	pushDetailSpillBlock(lines, step, opts, cut);
+	pushDetailMemberBlock(lines, step, opts, cut);
+	return lines;
+}
 
+/** 详情入参形状（buildStepDetailLines 签名的类型查询别名，块 helper 共用）。 */
+type StepDetailInput = Parameters<typeof buildStepDetailLines>[0];
+type StepDetailOpts = Parameters<typeof buildStepDetailLines>[1];
+type DetailCut = (text: string) => string;
+
+/** 行截断器（详情宽度 = 面板宽 − 盒边框；尾字符换省略号）。 */
+function lineCutter(width: number): DetailCut {
+	return (text) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text);
+}
+
+/** [buildStepDetailLines 拆分] 头部块（step 身份 / status·model / attempt·时长·token / phase·callSite）。 */
+function pushDetailHeaderBlock(lines: string[], step: StepDetailInput, opts: StepDetailOpts, cut: DetailCut): void {
 	lines.push(opts.theme.fg("muted", `Detail · step #${step.stepIndex}`));
 	lines.push(
 		`${statusDotStr(statusTextOf(step), opts.theme)} ${step.status} · model: ${step.model ?? "-"}${
@@ -139,29 +158,38 @@ export function buildStepDetailLines(
 	const siteText = step.callSiteId !== undefined ? ` · callSite #${step.callSiteId}` : " · unattributed";
 	lines.push(opts.theme.fg("dim", cut(`${phaseText}${siteText}`)));
 	lines.push("");
+}
 
-	if (step.error !== undefined) {
-		lines.push(opts.theme.fg("error", "Error"));
-		for (const line of step.error.split("\n")) lines.push(opts.theme.fg("error", cut(`  ${line}`)));
-		lines.push("");
-	}
+/** [buildStepDetailLines 拆分] Error 块（全文逐行，错误色）。 */
+function pushDetailErrorBlock(lines: string[], step: StepDetailInput, opts: StepDetailOpts, cut: DetailCut): void {
+	if (step.error === undefined) return;
+	lines.push(opts.theme.fg("error", "Error"));
+	for (const line of step.error.split("\n")) lines.push(opts.theme.fg("error", cut(`  ${line}`)));
+	lines.push("");
+}
 
+/** [buildStepDetailLines 拆分] Result 块（展开提示 + 摘要行；running 无结果时零提示）。 */
+function pushDetailResultBlock(lines: string[], step: StepDetailInput, opts: StepDetailOpts, cut: DetailCut): void {
 	const expandHint = step.status === "running" && step.result === undefined ? "" : ` · ⏎ ${opts.expanded ? "collapse" : "expand"}`;
 	lines.push(opts.theme.fg("muted", cut(`Result${expandHint}`)));
 	lines.push(...resultSummaryLines(step, opts.expanded));
 	lines.push("");
+}
 
-	if (step.spillRef !== undefined) {
-		lines.push(opts.theme.fg("dim", cut(`spill: ${step.spillRef}`)));
-	}
-	if (step.memberRecordId !== undefined || step.sessionFile !== undefined) {
-		lines.push(opts.theme.fg("muted", "Member"));
-		if (step.memberRecordId !== undefined) lines.push(opts.theme.fg("dim", cut(`  record: ${step.memberRecordId}`)));
-		if (step.sessionFile !== undefined) lines.push(opts.theme.fg("dim", cut(`  session: ${step.sessionFile}`)));
-		for (const line of opts.memberSnapshot?.lines ?? []) lines.push(opts.theme.fg("dim", cut(`  ${line}`)));
-		lines.push("");
-	}
-	return lines;
+/** [buildStepDetailLines 拆分] Spill 块（溢出文件指针单行）。 */
+function pushDetailSpillBlock(lines: string[], step: StepDetailInput, opts: StepDetailOpts, cut: DetailCut): void {
+	if (step.spillRef === undefined) return;
+	lines.push(opts.theme.fg("dim", cut(`spill: ${step.spillRef}`)));
+}
+
+/** [buildStepDetailLines 拆分] Member 块（recordId / sessionFile / 成员文件快照行）。 */
+function pushDetailMemberBlock(lines: string[], step: StepDetailInput, opts: StepDetailOpts, cut: DetailCut): void {
+	if (step.memberRecordId === undefined && step.sessionFile === undefined) return;
+	lines.push(opts.theme.fg("muted", "Member"));
+	if (step.memberRecordId !== undefined) lines.push(opts.theme.fg("dim", cut(`  record: ${step.memberRecordId}`)));
+	if (step.sessionFile !== undefined) lines.push(opts.theme.fg("dim", cut(`  session: ${step.sessionFile}`)));
+	for (const line of opts.memberSnapshot?.lines ?? []) lines.push(opts.theme.fg("dim", cut(`  ${line}`)));
+	lines.push("");
 }
 
 /** L2 详情内容总行数（供滚动 max 计算；与渲染同源不重复生成第二份逻辑）。 */

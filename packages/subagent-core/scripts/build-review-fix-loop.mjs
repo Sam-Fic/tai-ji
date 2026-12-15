@@ -106,7 +106,9 @@ function stitchUtils(template) {
 //    的 strict 前提——prompt 已申报字段必须在 schema 有合法申报位）；③ freshState()
 //    不含 JSON Schema 关键字（错位回归即红）；④ prompt 声明字段集合 ↔ schema
 //    properties 双向一致。
-function assertArtifactSchemaContract(piArtifact) {
+
+/** 从 pi 产物切片求值出 issueEntryItemSchema / aggregatorSchema（段序漂移即红）。 */
+function loadAggregatorSchemas(piArtifact) {
   const schemaStart = piArtifact.indexOf("const issueEntryItemSchema = {");
   const fixStart = piArtifact.indexOf("const fixSchema = {");
   if (schemaStart < 0 || fixStart < 0 || fixStart <= schemaStart) {
@@ -114,7 +116,11 @@ function assertArtifactSchemaContract(piArtifact) {
   }
   const schemaSection = piArtifact.slice(schemaStart, fixStart);
   const loadSchemas = new Function(`${schemaSection}\n; return { issueEntryItemSchema, aggregatorSchema };`);
-  const { issueEntryItemSchema, aggregatorSchema } = loadSchemas();
+  return loadSchemas();
+}
+
+/** 断言①②：根级 strict + suggestion_ids 在场 + 两数组同构共享 issueEntryItemSchema。 */
+function assertSchemaShape(issueEntryItemSchema, aggregatorSchema) {
   if (aggregatorSchema.additionalProperties !== false) {
     throw new Error("schema 机检失败：aggregatorSchema 根级缺 additionalProperties:false（#01a2686c strict 前提）");
   }
@@ -125,6 +131,11 @@ function assertArtifactSchemaContract(piArtifact) {
   if (props.suggestion_ids.items !== issueEntryItemSchema || props.must_fix_ids.items !== issueEntryItemSchema) {
     throw new Error("schema 机检失败：must_fix_ids/suggestion_ids 未共享 issueEntryItemSchema（同构漂移）");
   }
+  return props;
+}
+
+/** 断言③：freshState() 不含 JSON Schema 关键字（错位回归即红）。 */
+function assertFreshStateClean(piArtifact) {
   const freshStart = piArtifact.indexOf("function freshState() {");
   const freshEnd = piArtifact.indexOf("function loadState");
   if (freshStart < 0 || freshEnd < 0 || freshEnd <= freshStart) {
@@ -134,19 +145,17 @@ function assertArtifactSchemaContract(piArtifact) {
   if (/oneOf|items:|type:\s*["'](?:object|array)/.test(freshBody) || freshBody.includes("suggestion_ids")) {
     throw new Error("schema 机检失败：freshState() 含 JSON Schema 关键字或 suggestion_ids（错位回归）");
   }
+}
+
+/** 断言④：prompt 声明字段集合 ↔ schema properties 双向一致。 */
+function assertPromptSchemaParity(props) {
   const { buildAggregatorPrompt } = requireLib(join(WF, `${NAME}-utils.cjs`));
   const prompt = buildAggregatorPrompt({ header: "H", round: 1, max: 10, roundDir: "/d", reviewResults: [], prevFixResult: null, prevTitles: [] });
   const shapeAnchor = prompt.indexOf('"report_file"');
   if (shapeAnchor < 0) {
     throw new Error("schema 机检失败：aggregator prompt 未声明 Required shape 字段（双向机检锚点缺失）");
   }
-  // 块提取：从锚点前最近的 { 到独行 }（Required shape 的收尾）；字段只认恰好两空格
-  // 缩进的顶层字段行（嵌套元素缩进更深，不误入）。
-  const blockStart = prompt.lastIndexOf("{", shapeAnchor);
-  const rest = prompt.slice(blockStart);
-  const endAt = rest.search(/^\}/m);
-  const shapeBlock = endAt >= 0 ? rest.slice(0, endAt) : rest.slice(0, 2000);
-  const promptFields = [...shapeBlock.matchAll(/^ {2}"([a-z_]+)":/gm)].map((m) => m[1]);
+  const promptFields = extractPromptShapeFields(prompt, shapeAnchor);
   if (promptFields.length === 0) {
     throw new Error("schema 机检失败：aggregator prompt Required shape 段解析为空");
   }
@@ -158,6 +167,23 @@ function assertArtifactSchemaContract(piArtifact) {
       `schema 机检失败：prompt↔schema 字段双向漂移（prompt-only: ${missingInSchema.join(", ") || "-"}；schema-only: ${missingInPrompt.join(", ") || "-"}）`,
     );
   }
+}
+
+/** 块提取：从锚点前最近的 { 到独行 }（Required shape 的收尾）；字段只认恰好两空格
+ *  缩进的顶层字段行（嵌套元素缩进更深，不误入）。 */
+function extractPromptShapeFields(prompt, shapeAnchor) {
+  const blockStart = prompt.lastIndexOf("{", shapeAnchor);
+  const rest = prompt.slice(blockStart);
+  const endAt = rest.search(/^\}/m);
+  const shapeBlock = endAt >= 0 ? rest.slice(0, endAt) : rest.slice(0, 2000);
+  return [...shapeBlock.matchAll(/^ {2}"([a-z_]+)":/gm)].map((m) => m[1]);
+}
+
+function assertArtifactSchemaContract(piArtifact) {
+  const { issueEntryItemSchema, aggregatorSchema } = loadAggregatorSchemas(piArtifact);
+  const props = assertSchemaShape(issueEntryItemSchema, aggregatorSchema);
+  assertFreshStateClean(piArtifact);
+  assertPromptSchemaParity(props);
 }
 
 // ── 词法规则表（lexSegments 的分派依据）──────────────────────────────────────

@@ -133,64 +133,29 @@ export function processPanelKey(
 	state: PanelNavState,
 	shape: PanelNavShape,
 	matchesKey: (data: string, key: PanelNavKeyId) => boolean,
-): { state: PanelNavState; action: PanelKeyAction } {
+): PanelKeyResult {
 	// ── 退出链（escape/ctrl+c 同映射 exit——旧面板契约沿用）──────────────────
-	if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-		if (state.level === 0) return { state, action: { kind: "close" } };
-		return {
-			state: {
-				...state,
-				level: (state.level - 1) as PanelLevel,
-				expanded: false,
-				scrollOffset: 0,
-				followTail: true,
-			},
-			action: { kind: "state" },
-		};
+	{
+		const exit = exitKeyResult(data, state, matchesKey);
+		if (exit !== undefined) return exit;
 	}
 
 	// ── L2 滚动（键型识别；数值收敛由组件带真实 viewport/content 调 applyPanelScroll）──
-	if (state.level === 2) {
-		for (const key of ["pageUp", "pageDown", "home", "end"] as const) {
-			if (matchesKey(data, key)) {
-				return { state, action: { kind: "scroll", key } };
-			}
-		}
+	{
+		const scroll = scrollKeyResult(data, state, matchesKey);
+		if (scroll !== undefined) return scroll;
 	}
 
 	// ── 上下移动 ───────────────────────────────────────────────────────────
-	if (matchesKey(data, "up") || matchesKey(data, "down")) {
-		const delta = matchesKey(data, "up") ? -1 : 1;
-		const next = { ...state };
-		if (state.level === 0) {
-			next.occIdx = Math.min(shape.occurrenceCount - 1, Math.max(0, state.occIdx + delta));
-			next.stepIdx = 0;
-		} else {
-			const steps = shape.stepCountOf(state.occIdx);
-			next.stepIdx = Math.min(steps - 1, Math.max(0, state.stepIdx + delta));
-			if (state.level === 2) {
-				// 切步骤 → 详情重置（底部对齐语义在组件 render 钉底路径收敛）。
-				next.expanded = false;
-				next.scrollOffset = 0;
-				next.followTail = true;
-			}
-		}
-		return { state: next, action: { kind: "state" } };
+	{
+		const move = moveKeyResult(data, state, shape, matchesKey);
+		if (move !== undefined) return move;
 	}
 
 	// ── 下钻 / 展开 ────────────────────────────────────────────────────────
-	if (matchesKey(data, "enter")) {
-		if (state.level === 0) {
-			if (shape.stepCountOf(state.occIdx) === 0) return { state, action: { kind: "state" } };
-			return { state: { ...state, level: 1, stepIdx: 0 }, action: { kind: "state" } };
-		}
-		if (state.level === 1) {
-			return {
-				state: { ...state, level: 2, expanded: false, scrollOffset: 0, followTail: true },
-				action: { kind: "state" },
-			};
-		}
-		return { state: { ...state, expanded: !state.expanded }, action: { kind: "state" } };
+	{
+		const enter = enterKeyResult(data, state, shape, matchesKey);
+		if (enter !== undefined) return enter;
 	}
 
 	// ── 动作键（a 中止 / s 导出）────────────────────────────────────────────
@@ -198,6 +163,83 @@ export function processPanelKey(
 	if (data === "s") return { state, action: { kind: "export" } };
 
 	return { state, action: { kind: "state" } };
+}
+
+/** processPanelKey 返回形状（键组 helper 共用）。 */
+type PanelKeyResult = { state: PanelNavState; action: PanelKeyAction };
+
+/** [processPanelKey 拆分] 退出链裁决（escape/ctrl+c 同映射 exit——旧面板契约沿用；L0 关闭，其余降一级）。 */
+function exitKeyResult(data: string, state: PanelNavState, matchesKey: (data: string, key: PanelNavKeyId) => boolean): PanelKeyResult | undefined {
+	if (!matchesKey(data, "escape") && !matchesKey(data, "ctrl+c")) return undefined;
+	if (state.level === 0) return { state, action: { kind: "close" } };
+	return {
+		state: {
+			...state,
+			level: (state.level - 1) as PanelLevel,
+			expanded: false,
+			scrollOffset: 0,
+			followTail: true,
+		},
+		action: { kind: "state" },
+	};
+}
+
+/** [processPanelKey 拆分] L2 滚动裁决（键型识别；数值收敛由组件带真实 viewport/content 调 applyPanelScroll）。 */
+function scrollKeyResult(data: string, state: PanelNavState, matchesKey: (data: string, key: PanelNavKeyId) => boolean): PanelKeyResult | undefined {
+	if (state.level !== 2) return undefined;
+	for (const key of ["pageUp", "pageDown", "home", "end"] as const) {
+		if (matchesKey(data, key)) {
+			return { state, action: { kind: "scroll", key } };
+		}
+	}
+	return undefined;
+}
+
+/** [processPanelKey 拆分] 上下移动裁决（L0 移动 occurrence 重置步骤选择；L1/L2 移动步骤，L2 重置详情）。 */
+function moveKeyResult(
+	data: string,
+	state: PanelNavState,
+	shape: PanelNavShape,
+	matchesKey: (data: string, key: PanelNavKeyId) => boolean,
+): PanelKeyResult | undefined {
+	if (!matchesKey(data, "up") && !matchesKey(data, "down")) return undefined;
+	const delta = matchesKey(data, "up") ? -1 : 1;
+	const next = { ...state };
+	if (state.level === 0) {
+		next.occIdx = Math.min(shape.occurrenceCount - 1, Math.max(0, state.occIdx + delta));
+		next.stepIdx = 0;
+	} else {
+		const steps = shape.stepCountOf(state.occIdx);
+		next.stepIdx = Math.min(steps - 1, Math.max(0, state.stepIdx + delta));
+		if (state.level === 2) {
+			// 切步骤 → 详情重置（底部对齐语义在组件 render 钉底路径收敛）。
+			next.expanded = false;
+			next.scrollOffset = 0;
+			next.followTail = true;
+		}
+	}
+	return { state: next, action: { kind: "state" } };
+}
+
+/** [processPanelKey 拆分] enter 裁决（L0→L1 有步骤才下钻 / L1→L2 / L2 切换 result 展开）。 */
+function enterKeyResult(
+	data: string,
+	state: PanelNavState,
+	shape: PanelNavShape,
+	matchesKey: (data: string, key: PanelNavKeyId) => boolean,
+): PanelKeyResult | undefined {
+	if (!matchesKey(data, "enter")) return undefined;
+	if (state.level === 0) {
+		if (shape.stepCountOf(state.occIdx) === 0) return { state, action: { kind: "state" } };
+		return { state: { ...state, level: 1, stepIdx: 0 }, action: { kind: "state" } };
+	}
+	if (state.level === 1) {
+		return {
+			state: { ...state, level: 2, expanded: false, scrollOffset: 0, followTail: true },
+			action: { kind: "state" },
+		};
+	}
+	return { state: { ...state, expanded: !state.expanded }, action: { kind: "state" } };
 }
 
 /**

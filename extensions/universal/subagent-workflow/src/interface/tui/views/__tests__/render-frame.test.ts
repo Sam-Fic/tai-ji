@@ -8,7 +8,7 @@ import { reduce, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflo
 import { buildPanelModel, parsePanelSkeleton } from "../panel-model.ts";
 import { renderPanelFrame } from "../panel-render.ts";
 import { initialPanelNavState } from "../panel-nav.ts";
-import type { ThemeLike } from "../../format/format.ts";
+import type { ThemeLike } from "../../../format/format.ts";
 
 const theme: ThemeLike = {
   bg: (_c, t) => t,

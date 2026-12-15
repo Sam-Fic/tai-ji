@@ -140,15 +140,6 @@ vi.mock("../interface/command/subagents.ts", () => ({
 vi.mock("../interface/gui/bg-notify-render.ts", () => ({
   renderBgNotifyMessage: vi.fn(),
 }));
-vi.mock("../interface/tool/tool-workflow.ts", () => ({
-  registerWorkflowTool: vi.fn(),
-}));
-vi.mock("../interface/tool/tool-workflow-script.ts", () => ({
-  registerWorkflowScriptTool: vi.fn(),
-}));
-vi.mock("../interface/command/commands.ts", () => ({
-  registerWorkflowsCommand: vi.fn(),
-}));
 
 // ── import 被测工厂（静态 import——检查 Map 经 _resetOncePerProcessForTest 重置，
 //    免付每用例 resetModules 全图重建） ──

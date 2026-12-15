@@ -69,6 +69,39 @@ const scanFiles = [
 const violations = [];
 const notes = [];
 
+/** 注释行豁免（叙述性文本不构成代码面残留）。 */
+function isCommentLine(trimmed) {
+  return trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*");
+}
+
+/** i18n 提示文案豁免：规范允许的注入提示不属引擎注册面。 */
+function isStringHintLine(trimmed) {
+  return trimmed.startsWith('"') || trimmed.includes("\\n");
+}
+
+/** 单文件扫描：命中任一 pattern 即记违规（每行至多记一条）。 */
+function scanFileForLiterals(label, file, compiled, opts) {
+  let src;
+  try {
+    src = readFileSync(file, "utf8");
+  } catch {
+    return;
+  }
+  const lines = src.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (isCommentLine(trimmed)) continue;
+    if (opts.skipStringLines && isStringHintLine(trimmed)) continue;
+    for (const re of compiled) {
+      if (re.test(line)) {
+        violations.push(`${label}: ${relative(repoRoot, file)}:${i + 1} → ${trimmed.slice(0, 120)}`);
+        break;
+      }
+    }
+  }
+}
+
 /** 阴性断言：扫描域内零字面残留（按行级匹配，注释行豁免）。 */
 function assertNoLiteral(label, patterns, opts = {}) {
   const scope = opts.scope ?? scanFiles;
@@ -76,27 +109,7 @@ function assertNoLiteral(label, patterns, opts = {}) {
   const compiled = patterns.map((p) => new RegExp(p));
   for (const file of scope) {
     if (allowFiles && allowFiles.has(file)) continue;
-    let src;
-    try {
-      src = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    const lines = src.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      // 注释行豁免（叙述性文本不构成代码面残留）
-      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
-      // i18n 提示文案豁免：规范允许的注入提示不属引擎注册面
-      if (opts.skipStringLines && (trimmed.startsWith('"') || trimmed.includes("\\n"))) continue;
-      for (const re of compiled) {
-        if (re.test(line)) {
-          violations.push(`${label}: ${relative(repoRoot, file)}:${i + 1} → ${trimmed.slice(0, 120)}`);
-          break;
-        }
-      }
-    }
+    scanFileForLiterals(label, file, compiled, opts);
   }
 }
 

@@ -478,106 +478,141 @@ export function parseRunRecordStream(
  * 未 resumed = interrupted（resumed 清除回 running）；run.settled = done。
  * version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
  */
-export function parseWorkflow2JournalStream(
-  content: string | undefined,
-  runId: string,
-  stateFile: string,
-): WorkflowOverview {
-  let workflowName: string | undefined
-  let startedAt: number | undefined
-  let interrupted = false
-  let settled: { outcome?: string; error?: string; ts?: number } | undefined
-  let usedTokens = 0
-  const calls = new Map<number, {
-    name?: string
-    model?: string
-    status: 'running' | 'done' | 'cancelled'
-    durationMs?: number
-    sessionId?: string
-    sessionFile?: string
-  }>()
-  for (const line of content?.split('\n') ?? []) {
-    const trimmed = line.trim()
-    if (trimmed === '') continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue // 坏行跳过（撕裂尾宽容）
-    }
-    if (typeof parsed !== 'object' || parsed === null) continue
-    const rec = parsed as Record<string, unknown>
-    switch (rec.type) {
-      case 'run.created': {
-        if (typeof rec.workflowName === 'string') workflowName = rec.workflowName
-        if (typeof rec.ts === 'number') startedAt = rec.ts
-        break
-      }
-      case 'step.started': {
-        if (typeof rec.stepIndex === 'number') {
-          calls.set(rec.stepIndex, {
-            status: 'running',
-            ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
-            ...(typeof rec.model === 'string' ? { model: rec.model } : {}),
-          })
-        }
-        break
-      }
-      case 'step.settled': {
-        if (typeof rec.stepIndex === 'number') {
-          const prev = calls.get(rec.stepIndex) ?? { status: 'running' as const }
-          const result = typeof rec.result === 'object' && rec.result !== null
-            ? (rec.result as Record<string, unknown>)
-            : undefined
-          const sessionId = typeof result?.sessionId === 'string' ? result.sessionId : undefined
-          const sessionFile = typeof result?.sessionFile === 'string' ? result.sessionFile
-            : typeof rec.sessionFile === 'string' ? rec.sessionFile : undefined
-          calls.set(rec.stepIndex, {
-            ...prev,
-            status: 'done',
-            ...(typeof rec.durationMs === 'number' ? { durationMs: rec.durationMs } : {}),
-            ...(sessionId !== undefined ? { sessionId } : {}),
-            ...(sessionFile !== undefined ? { sessionFile } : {}),
-          })
-        }
-        break
-      }
-      case 'run.logged': {
-        if (rec.truncated === true) break // 截断标记不入预算
-        break
-      }
-      case 'run.interrupted':
-        interrupted = true
-        break
-      case 'run.resumed':
-        // 中断 → 续跑转回 running（与 WORKFLOW_RUN_MACHINE interrupted→running 同边；
-        // 漏处理会让续跑中的运行被读侧误报 interrupted）
-        interrupted = false
-        break
-      case 'run.settled':
-        settled = {
-          ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
-          ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
-          ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
-        }
-        // I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：
-        // run.settled 应用时仍未 settle 的步骤标 'cancelled'，零 running 残留。
-        for (const [idx, call] of calls) {
-          if (call.status === 'running') calls.set(idx, { ...call, status: 'cancelled' })
-        }
-        break
-      default:
-        break
-    }
-    // usage 累加（step.settled.usage.totalTokens；读侧预算行显示用）
-    if (rec.type === 'step.settled' && typeof rec.usage === 'object' && rec.usage !== null) {
-      const usage = rec.usage as Record<string, unknown>
-      if (typeof usage.totalTokens === 'number') usedTokens += usage.totalTokens
-    }
-  }
+/** workflow2 journal 折叠状态（9 类事件逐帧累加，投影在收尾统一完成）。 */
+interface Workflow2JournalFold {
+  workflowName?: string
+  startedAt?: number
+  interrupted: boolean
+  settled?: { outcome?: string; error?: string; ts?: number }
+  usedTokens: number
+  calls: Map<number, Workflow2CallFold>
+}
 
-  const status: WorkflowOverview['status'] = settled !== undefined ? 'done' : interrupted ? 'interrupted' : 'running'
-  const steps: WorkflowStep[] = [...calls.entries()]
+/** 单步折叠态（step.started 骨架 → step.settled 终局字段覆盖）。 */
+interface Workflow2CallFold {
+  name?: string
+  model?: string
+  status: 'running' | 'done' | 'cancelled'
+  durationMs?: number
+  sessionId?: string
+  sessionFile?: string
+}
+
+/** journal 行判形（trim / JSON.parse / object 三道；坏行 → undefined 跳过）。 */
+function parseJournalLine(line: string): Record<string, unknown> | undefined {
+  const trimmed = line.trim()
+  if (trimmed === '') return undefined
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    return parsed as Record<string, unknown>
+  } catch {
+    return undefined // 坏行跳过（撕裂尾宽容）
+  }
+}
+
+/** [parseWorkflow2JournalStream 拆分] 单帧归并（9 类事件 switch 派发 + usage 累加）。 */
+function applyWorkflow2JournalEvent(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  switch (rec.type) {
+    case 'run.created':
+      applyWorkflow2RunCreated(fold, rec)
+      break
+    case 'step.started':
+      applyWorkflow2StepStarted(fold, rec)
+      break
+    case 'step.settled':
+      applyWorkflow2StepSettled(fold, rec)
+      break
+    case 'run.logged':
+      break // 截断标记不入预算（读侧预算行不走本通路）
+    case 'run.interrupted':
+      fold.interrupted = true
+      break
+    case 'run.resumed':
+      // 中断 → 续跑转回 running（与 WORKFLOW_RUN_MACHINE interrupted→running 同边；
+      // 漏处理会让续跑中的运行被读侧误报 interrupted）
+      fold.interrupted = false
+      break
+    case 'run.settled':
+      applyWorkflow2RunSettled(fold, rec)
+      break
+    default:
+      break
+  }
+  accumulateWorkflow2Usage(fold, rec)
+}
+
+/** [applyWorkflow2JournalEvent 拆分] run.created 归并（workflowName + startedAt，类型守卫逐字段）。 */
+function applyWorkflow2RunCreated(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  if (typeof rec.workflowName === 'string') fold.workflowName = rec.workflowName
+  if (typeof rec.ts === 'number') fold.startedAt = rec.ts
+}
+
+/** [applyWorkflow2JournalEvent 拆分] step.started 归并（骨架行，首见生效）。 */
+function applyWorkflow2StepStarted(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  if (typeof rec.stepIndex !== 'number') return
+  fold.calls.set(rec.stepIndex, {
+    status: 'running',
+    ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
+    ...(typeof rec.model === 'string' ? { model: rec.model } : {}),
+  })
+}
+
+/** [applyWorkflow2StepSettled 拆分] 信封字段抽取（result 载荷 sessionId / 两臂同形 sessionFile）。 */
+function settledEnvelopeFieldsOf(rec: Record<string, unknown>): { sessionId?: string; sessionFile?: string } {
+  const result = typeof rec.result === 'object' && rec.result !== null
+    ? (rec.result as Record<string, unknown>)
+    : undefined
+  const sessionId = typeof result?.sessionId === 'string' ? result.sessionId : undefined
+  const sessionFile = typeof result?.sessionFile === 'string' ? result.sessionFile
+    : typeof rec.sessionFile === 'string' ? rec.sessionFile : undefined
+  return { sessionId, sessionFile }
+}
+
+/** [applyWorkflow2JournalEvent 拆分] step.settled 归并（终局字段覆盖，已有行字段保留）。 */
+function applyWorkflow2StepSettled(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  if (typeof rec.stepIndex !== 'number') return
+  const prev = fold.calls.get(rec.stepIndex) ?? { status: 'running' as const }
+  const { sessionId, sessionFile } = settledEnvelopeFieldsOf(rec)
+  fold.calls.set(rec.stepIndex, {
+    ...prev,
+    status: 'done',
+    ...(typeof rec.durationMs === 'number' ? { durationMs: rec.durationMs } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(sessionFile !== undefined ? { sessionFile } : {}),
+  })
+}
+
+/** [applyWorkflow2JournalEvent 拆分] run.settled 归并（终局字段 + I4 在途步收敛）。 */
+function applyWorkflow2RunSettled(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  fold.settled = {
+    ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
+    ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
+    ...(typeof rec.ts === 'number' ? { ts: rec.ts } : {}),
+  }
+  // I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：
+  // run.settled 应用时仍未 settle 的步骤标 'cancelled'，零 running 残留。
+  for (const [idx, call] of fold.calls) {
+    if (call.status === 'running') fold.calls.set(idx, { ...call, status: 'cancelled' })
+  }
+}
+
+/** [applyWorkflow2JournalEvent 拆分] usage 累加（step.settled.usage.totalTokens；读侧预算行显示用）。 */
+function accumulateWorkflow2Usage(fold: Workflow2JournalFold, rec: Record<string, unknown>): void {
+  if (rec.type !== 'step.settled' || typeof rec.usage !== 'object' || rec.usage === null) return
+  const usage = rec.usage as Record<string, unknown>
+  if (typeof usage.totalTokens === 'number') fold.usedTokens += usage.totalTokens
+}
+
+/** [parseWorkflow2JournalStream 拆分] status 投影（settled > interrupted > running）。 */
+function workflow2StatusOf(fold: Workflow2JournalFold): WorkflowOverview['status'] {
+  if (fold.settled !== undefined) return 'done'
+  return fold.interrupted ? 'interrupted' : 'running'
+}
+
+/** [parseWorkflow2JournalStream 拆分] 步骤投影（stepIndex 升序 + 可选字段透传）。 */
+function workflow2StepsOf(fold: Workflow2JournalFold): WorkflowStep[] {
+  return [...fold.calls.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([index, call]) => ({
       index,
@@ -588,18 +623,33 @@ export function parseWorkflow2JournalStream(
       ...(call.sessionId !== undefined ? { sessionId: call.sessionId } : {}),
       ...(call.sessionFile !== undefined ? { sessionFile: call.sessionFile } : {}),
     }))
+}
+
+export function parseWorkflow2JournalStream(
+  content: string | undefined,
+  runId: string,
+  stateFile: string,
+): WorkflowOverview {
+  const fold: Workflow2JournalFold = { interrupted: false, usedTokens: 0, calls: new Map() }
+  for (const line of content?.split('\n') ?? []) {
+    const rec = parseJournalLine(line)
+    if (rec !== undefined) applyWorkflow2JournalEvent(fold, rec)
+  }
+
+  const status = workflow2StatusOf(fold)
+  const steps = workflow2StepsOf(fold)
 
   return {
     runId,
     stateFile,
     status,
     version: 'wf-run-v2',
-    ...(workflowName !== undefined ? { script: workflowName } : {}),
-    ...(startedAt !== undefined ? { startedAt: new Date(startedAt).toISOString() } : {}),
-    ...(settled?.ts !== undefined ? { completedAt: new Date(settled.ts).toISOString() } : {}),
-    ...(settled?.outcome !== undefined ? { reason: settled.outcome } : {}),
-    ...(settled?.error !== undefined ? { error: settled.error } : {}),
-    budget: usedTokens > 0 ? { usedTokens, totalCallCount: steps.length } : {},
+    ...(fold.workflowName !== undefined ? { script: fold.workflowName } : {}),
+    ...(fold.startedAt !== undefined ? { startedAt: new Date(fold.startedAt).toISOString() } : {}),
+    ...(fold.settled?.ts !== undefined ? { completedAt: new Date(fold.settled.ts).toISOString() } : {}),
+    ...(fold.settled?.outcome !== undefined ? { reason: fold.settled.outcome } : {}),
+    ...(fold.settled?.error !== undefined ? { error: fold.settled.error } : {}),
+    budget: fold.usedTokens > 0 ? { usedTokens: fold.usedTokens, totalCallCount: steps.length } : {},
     steps,
   }
 }

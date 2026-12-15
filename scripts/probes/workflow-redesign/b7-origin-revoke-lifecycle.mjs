@@ -272,74 +272,102 @@ function listRunIds(runsDir) {
 
 // ── ④a reload 保活 ───────────────────────────────────────────────────────────────
 
+/** b7 探针通用装配：looper 脚本落盘 + mock 剧本 + pi spawn + 就绪等待。 */
+async function startB7Rig(dirs, looperRounds, buildMockScript) {
+  const scriptPath = join(dirs.projectDir, 'b7-looper.js')
+  writeFileSync(scriptPath, LOOP_SCRIPT(looperRounds))
+  const rig = await startRig(dirs, buildMockScript(scriptPath))
+  const pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
+  if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
+  const sid = rootSessionId(pi)
+  const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
+  return { rig, pi, runsDir, sid }
+}
+
+/** 发起 looper 首回合并等 journal 出现（runId + journal 路径）。 */
+async function startLooperRun(pi, runsDir, factLabel) {
+  const mark = pi.mark()
+  await waitIdle(pi)
+  await pi.call('prompt', { message: 'Start the looper workflow.' })
+  if (!(await pi.waitSettled(mark, 60000))) throw new Error('turn not settled')
+  const runId = await pi.waitFor(() => listRunIds(runsDir)[0], 30000, 50)
+  if (runId === undefined) throw new Error('no journal appeared')
+  fact(factLabel, runId)
+  const jp = join(runsDir, `${runId}.jsonl`)
+  return { runId, jp }
+}
+
+/** 等 run 真正在途（首步 started）。 */
+async function waitLooperStepStarted(pi, jp, failMessage) {
+  const started = await pi.waitFor(() => readJsonlSafe(jp)?.some((e) => e.type === 'step.started'), 30000, 50)
+  if (!started) throw new Error(failMessage)
+}
+
+/** 新 runtime 上的探活 ping（旧实例 ctx 在 reload 后失效，直接 ack 不可达）。 */
+async function pingUntilAlive(pi) {
+  let pinged = false
+  for (let attempt = 0; attempt < 20 && !pinged; attempt++) {
+    if (pi.child.exitCode !== null) break
+    await pi.call('prompt', { message: '/probe_ping' }, 60000).catch(() => undefined)
+    pinged = notifyEvents(pi, 'PROBE_PING').length > 0
+    if (!pinged) await new Promise((r) => setTimeout(r, 100))
+  }
+  return pinged
+}
+
+/** reload（session_shutdown(reload) + session_start(reload)）：保活不中断 + 探活。 */
+async function reloadAndPing(pi) {
+  const reloadMark = pi.mark()
+  const reloadBeginMark = notifyEvents(pi, 'PROBE_RELOAD').length
+  const reloadResp = await pi.call('prompt', { message: '/probe_reload' }, 60000)
+  if (reloadResp?.success !== true) throw new Error(`probe_reload prompt failed: ${JSON.stringify(reloadResp).slice(0, 200)}`)
+  const reloadBegan = notifyEvents(pi, 'PROBE_RELOAD').length > reloadBeginMark
+  const pinged = await pingUntilAlive(pi)
+  obs('b7_reload_completed_runtime_alive', reloadBegan && pinged, `began=${reloadBegan} ping=${pinged}`)
+}
+
+/** reload 保活断言面：零 interrupted + 恰一条 run.settled + 恰一条 wf-done 通知。 */
+async function reloadKeepaliveAssertions(pi, dirs, jp) {
+  // reload 后 journal 不得出现 interrupted（保活）
+  const noInterrupt = await pi.waitFor(() => {
+    const events = readJsonlSafe(jp) ?? []
+    return events.some((e) => e.type === 'run.interrupted') ? false : true
+  }, 5000, 100)
+  obs('B7_reload_keepalive_no_interrupt', noInterrupt === true, 'run survived the reload boundary')
+
+  // 保活最终完成：恰一条 run.settled(done) + 恰一条 wf-done 通知
+  const settledCount = await pi.waitFor(() => {
+    const events = readJsonlSafe(jp) ?? []
+    const settled = events.filter((e) => e.type === 'run.settled')
+    return settled.length >= 1 ? settled : undefined
+  }, 120000, 200)
+  const settledEvents = Array.isArray(settledCount) ? settledCount : []
+  obs('B7_reload_run_completed', settledEvents.length === 1 && typeof settledEvents[0]?.outcome === 'string', `${settledEvents.length}/${settledEvents[0]?.outcome}`)
+  const interruptedCount = (readJsonlSafe(jp) ?? []).filter((e) => e.type === 'run.interrupted').length
+  obs('b7_reload_zero_interrupted_events', interruptedCount === 0, interruptedCount)
+  // 等通知边沿（delivery followUp triggerTurn）落 session
+  const noticeSeen = await pi.waitFor(() => (countCustomTypeEntries(dirs.sessionsDir, 'workflow-result') >= 1 ? true : undefined), 30000, 100)
+  const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  obs('B7_reload_single_notice', noticeSeen === true && wfResultCount === 1, wfResultCount)
+}
+
 async function reloadKeepAlive() {
   const dirs = createRigDirs('b7reload')
   let pi
   let mock
   try {
-    const scriptPath = join(dirs.projectDir, 'b7-looper.js')
-    writeFileSync(scriptPath, LOOP_SCRIPT(12))
-    const rig = await startRig(dirs, {
+    const rig0 = await startB7Rig(dirs, 12, (scriptPath) => ({
       'mock-1': [
         { toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, args: {} } }], stopReason: 'toolUse' },
         { text: 'started.', stopReason: 'stop' },
       ],
-    })
-    mock = rig
-    pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
-    if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
-    const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
-
-    const mark = pi.mark()
-    await waitIdle(pi)
-    await pi.call('prompt', { message: 'Start the looper workflow.' })
-    if (!(await pi.waitSettled(mark, 60000))) throw new Error('turn not settled')
-    const runId = await pi.waitFor(() => listRunIds(runsDir)[0], 30000, 50)
-    if (runId === undefined) throw new Error('no journal appeared')
-    fact('reload-runId', runId)
-    const jp = join(runsDir, `${runId}.jsonl`)
-
-    // 等 run 真正在途（首步 started）
-    const started = await pi.waitFor(() => readJsonlSafe(jp)?.some((e) => e.type === 'step.started'), 30000, 50)
-    if (!started) throw new Error('looper never started a step')
-
-    // reload（session_shutdown(reload) + session_start(reload)）：保活不中断
-    const reloadMark = pi.mark()
-    const reloadBeginMark = notifyEvents(pi, 'PROBE_RELOAD').length
-    const reloadResp = await pi.call('prompt', { message: '/probe_reload' }, 60000)
-    if (reloadResp?.success !== true) throw new Error(`probe_reload prompt failed: ${JSON.stringify(reloadResp).slice(0, 200)}`)
-    const reloadBegan = notifyEvents(pi, 'PROBE_RELOAD').length > reloadBeginMark
-    // 完成信号 = 新 runtime 上的探活 ping（旧实例 ctx 在 reload 后失效，直接 ack 不可达）
-    let pinged = false
-    for (let attempt = 0; attempt < 20 && !pinged; attempt++) {
-      if (pi.child.exitCode !== null) break
-      await pi.call('prompt', { message: '/probe_ping' }, 60000).catch(() => undefined)
-      pinged = notifyEvents(pi, 'PROBE_PING').length > 0
-      if (!pinged) await new Promise((r) => setTimeout(r, 100))
-    }
-    obs('b7_reload_completed_runtime_alive', reloadBegan && pinged, `began=${reloadBegan} ping=${pinged}`)
-    // reload 后 journal 不得出现 interrupted（保活）
-    const noInterrupt = await pi.waitFor(() => {
-      const events = readJsonlSafe(jp) ?? []
-      return events.some((e) => e.type === 'run.interrupted') ? false : true
-    }, 5000, 100)
-    obs('B7_reload_keepalive_no_interrupt', noInterrupt === true, 'run survived the reload boundary')
-
-    // 保活最终完成：恰一条 run.settled(done) + 恰一条 wf-done 通知
-    const settledCount = await pi.waitFor(() => {
-      const events = readJsonlSafe(jp) ?? []
-      const settled = events.filter((e) => e.type === 'run.settled')
-      return settled.length >= 1 ? settled : undefined
-    }, 120000, 200)
-    const settledEvents = Array.isArray(settledCount) ? settledCount : []
-    obs('B7_reload_run_completed', settledEvents.length === 1 && typeof settledEvents[0]?.outcome === 'string', `${settledEvents.length}/${settledEvents[0]?.outcome}`)
-    const interruptedCount = (readJsonlSafe(jp) ?? []).filter((e) => e.type === 'run.interrupted').length
-    obs('b7_reload_zero_interrupted_events', interruptedCount === 0, interruptedCount)
-    // 等通知边沿（delivery followUp triggerTurn）落 session
-    const noticeSeen = await pi.waitFor(() => (countCustomTypeEntries(dirs.sessionsDir, 'workflow-result') >= 1 ? true : undefined), 30000, 100)
-    const wfResultCount = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    obs('B7_reload_single_notice', noticeSeen === true && wfResultCount === 1, wfResultCount)
+    }))
+    mock = rig0.rig
+    pi = rig0.pi
+    const { jp } = await startLooperRun(pi, rig0.runsDir, 'reload-runId')
+    await waitLooperStepStarted(pi, jp, 'looper never started a step')
+    await reloadAndPing(pi)
+    await reloadKeepaliveAssertions(pi, dirs, jp)
   } finally {
     try { pi?.kill() } catch { /* exited */ }
     cleanup(dirs, mock?.cleanupMock)
@@ -353,9 +381,7 @@ async function revokeGateAndShutdown() {
   let pi
   let mock
   try {
-    const scriptPath = join(dirs.projectDir, 'b7-looper.js')
-    writeFileSync(scriptPath, LOOP_SCRIPT(30))
-    const rig = await startRig(dirs, {
+    const rig0 = await startB7Rig(dirs, 30, (scriptPath) => ({
       'mock-1': [
         { toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, args: {} } }], stopReason: 'toolUse' },
         { text: 'A started.', stopReason: 'stop' },
@@ -363,101 +389,109 @@ async function revokeGateAndShutdown() {
         { toolCalls: [{ name: 'workflow_run', args: { name: scriptPath, args: {} } }], stopReason: 'toolUse' },
         { text: 'B started.', stopReason: 'stop' },
       ],
-    })
-    mock = rig
-    pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
-    if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
-    const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
+    }))
+    mock = rig0.rig
+    pi = rig0.pi
+    const { runId, jp } = await startLooperRun(pi, rig0.runsDir, 'nav-runId')
+    await waitLooperStepStarted(pi, jp, 'looper never started')
 
-    const mark = pi.mark()
-    await waitIdle(pi)
-    await pi.call('prompt', { message: 'Start the looper workflow.' })
-    if (!(await pi.waitSettled(mark, 60000))) throw new Error('turn not settled')
-    const runId = await pi.waitFor(() => listRunIds(runsDir)[0], 30000, 50)
-    if (runId === undefined) throw new Error('no journal appeared')
-    fact('nav-runId', runId)
-    const jp = join(runsDir, `${runId}.jsonl`)
-    const started = await pi.waitFor(() => readJsonlSafe(jp)?.some((e) => e.type === 'step.started'), 30000, 50)
-    if (!started) throw new Error('looper never started')
+    const firstEntryId = await navTargetOf(pi)
+    await assertNavBlockedWhileRunning(pi, jp, firstEntryId)
 
-    // 导航目标：树根（首个 entry）
-    const treeResp = await pi.call('get_tree', {})
-    const tree = treeResp?.data?.tree
-    const firstEntryId = extractFirstEntryId(tree)
-    fact('nav-target', firstEntryId)
-    if (typeof firstEntryId !== 'string' || firstEntryId === '') throw new Error(`no nav target from get_tree: ${JSON.stringify(tree).slice(0, 200)}`)
+    await abortLooperA(pi, dirs, jp, runId)
 
-    // ② running 态导航被门取消（session_tree 静默打断被阻断）
-    const noticesBefore = notifyEvents(pi, 'PROBE_NAV').length
-    await pi.call('prompt', { message: `/probe_nav ${firstEntryId}` })
-    const blocked = await pi.waitFor(() => {
-      const hits = notifyEvents(pi, 'PROBE_NAV').slice(noticesBefore)
-      return hits.length > 0 ? JSON.parse(hits[hits.length - 1].message.slice('PROBE_NAV '.length)) : undefined
-    }, 30000)
-    obs('B7_nav_blocked_while_running', blocked?.cancelled === true, JSON.stringify(blocked))
-    // 被阻断的导航没有打断 run：journal 仍 running（无 interrupted）
-    const stillRunning = await pi.waitFor(() => {
-      const events = readJsonlSafe(jp) ?? []
-      return events.some((e) => e.type === 'run.interrupted') ? false : true
-    }, 3000, 100)
-    obs('b7_blocked_nav_did_not_interrupt', stillRunning === true, stillRunning)
+    await shutdownInterruptsB(pi, dirs, rig0.runsDir, runId)
 
-    // 中止 A（active abort → terminal(cancelled) + 单条通知；通知 triggerTurn 消费
-    // 队列余下步 → looper B 自动起跑）
-    const noticesBeforeAbort = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    await waitIdle(pi)
-    await pi.call('prompt', { message: `/workflows abort ${runId}` })
-    const abortSettled = await pi.waitFor(() => {
-      const events = readJsonlSafe(jp) ?? []
-      return events.find((e) => e.type === 'run.settled')
-    }, 30000, 50)
-    obs('b7_abort_terminal_cancelled', abortSettled?.outcome === 'cancelled', abortSettled?.outcome)
-    const noticesAfterAbort = await pi.waitFor(() => {
-      const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-      return count > noticesBeforeAbort ? count : undefined
-    }, 30000, 100)
-    obs('b7_abort_single_notice', noticesAfterAbort === noticesBeforeAbort + 1, `${noticesBeforeAbort}→${noticesAfterAbort}`)
-
-    // B（队列余步自动起跑）在途 → ④b 非 reload 关闭（new_session）转 interrupted 不发通知
-    const jpB = await pi.waitFor(() => {
-      const other = listRunIds(runsDir).find((id) => id !== runId)
-      return other !== undefined && (readJsonlSafe(join(runsDir, `${other}.jsonl`)) ?? []).some((e) => e.type === 'step.started')
-        ? join(runsDir, `${other}.jsonl`) : undefined
-    }, 60000, 100)
-    if (jpB === undefined) {
-      throw new Error(`looper B never started; runs=${listRunIds(runsDir).join(',')}`)
-    }
-    const noticeCountBeforeShutdown = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
-    await waitIdle(pi)
-    await pi.call('new_session', {})
-    const interrupted = await pi.waitFor(() => {
-      const events = readJsonlSafe(jpB) ?? []
-      return events.find((e) => e.type === 'run.interrupted')
-    }, 30000, 50)
-    obs('B7_shutdown_interrupted_no_notice', interrupted?.cause === 'shutdown' && countCustomTypeEntries(dirs.sessionsDir, 'workflow-result') === noticeCountBeforeShutdown, `${interrupted?.cause}/notices=${countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')}`)
-
-    // ② 放行：A/B 均非 running → 切回原会话导航成功（session_tree 正常触发）
-    const sessionPath = await waitFor(() => {
-      if (!existsSync(dirs.sessionsDir)) return undefined
-      const hit = readdirSync(dirs.sessionsDir).find((f) => f.endsWith(`_${sid}.jsonl`))
-      return hit === undefined ? undefined : join(dirs.sessionsDir, hit)
-    }, 10000)
-    if (sessionPath === undefined) throw new Error(`session file not found for ${sid}`)
-    const swBack = await pi.call('switch_session', { sessionPath })
-    if (swBack?.success !== true) throw new Error(`switch_session back failed: ${JSON.stringify(swBack).slice(0, 200)}`)
-    await waitIdle(pi)
-    const noticesBeforeRelease = notifyEvents(pi, 'PROBE_NAV').length
-    await pi.call('prompt', { message: `/probe_nav ${firstEntryId}` })
-    const released = await pi.waitFor(() => {
-      const hits = notifyEvents(pi, 'PROBE_NAV').slice(noticesBeforeRelease)
-      return hits.length > 0 ? JSON.parse(hits[hits.length - 1].message.slice('PROBE_NAV '.length)) : undefined
-    }, 30000)
-    obs('B7_nav_released_after_terminal', released !== undefined && released.cancelled === false, JSON.stringify(released))
+    await assertNavReleased(pi, dirs, rig0.sid, firstEntryId)
   } finally {
     try { pi?.kill() } catch { /* exited */ }
     cleanup(dirs, mock?.cleanupMock)
   }
+}
+
+/** 导航目标：树根（首个 entry）；取不到即 throw（get_tree 形态漂移）。 */
+async function navTargetOf(pi) {
+  const treeResp = await pi.call('get_tree', {})
+  const tree = treeResp?.data?.tree
+  const firstEntryId = extractFirstEntryId(tree)
+  fact('nav-target', firstEntryId)
+  if (typeof firstEntryId !== 'string' || firstEntryId === '') throw new Error(`no nav target from get_tree: ${JSON.stringify(tree).slice(0, 200)}`)
+  return firstEntryId
+}
+
+/** ② running 态导航被门取消（session_tree 静默打断被阻断）+ 零中断副作用。 */
+async function assertNavBlockedWhileRunning(pi, jp, firstEntryId) {
+  const noticesBefore = notifyEvents(pi, 'PROBE_NAV').length
+  await pi.call('prompt', { message: `/probe_nav ${firstEntryId}` })
+  const blocked = await pi.waitFor(() => {
+    const hits = notifyEvents(pi, 'PROBE_NAV').slice(noticesBefore)
+    return hits.length > 0 ? JSON.parse(hits[hits.length - 1].message.slice('PROBE_NAV '.length)) : undefined
+  }, 30000)
+  obs('B7_nav_blocked_while_running', blocked?.cancelled === true, JSON.stringify(blocked))
+  // 被阻断的导航没有打断 run：journal 仍 running（无 interrupted）
+  const stillRunning = await pi.waitFor(() => {
+    const events = readJsonlSafe(jp) ?? []
+    return events.some((e) => e.type === 'run.interrupted') ? false : true
+  }, 3000, 100)
+  obs('b7_blocked_nav_did_not_interrupt', stillRunning === true, stillRunning)
+}
+
+/** 中止 A（active abort → terminal(cancelled) + 单条通知；通知 triggerTurn 消费
+ *  队列余下步 → looper B 自动起跑）。 */
+async function abortLooperA(pi, dirs, jp, runId) {
+  const noticesBeforeAbort = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  await waitIdle(pi)
+  await pi.call('prompt', { message: `/workflows abort ${runId}` })
+  const abortSettled = await pi.waitFor(() => {
+    const events = readJsonlSafe(jp) ?? []
+    return events.find((e) => e.type === 'run.settled')
+  }, 30000, 50)
+  obs('b7_abort_terminal_cancelled', abortSettled?.outcome === 'cancelled', abortSettled?.outcome)
+  const noticesAfterAbort = await pi.waitFor(() => {
+    const count = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+    return count > noticesBeforeAbort ? count : undefined
+  }, 30000, 100)
+  obs('b7_abort_single_notice', noticesAfterAbort === noticesBeforeAbort + 1, `${noticesBeforeAbort}→${noticesAfterAbort}`)
+}
+
+/** ④b 非 reload 关闭（new_session）转 interrupted 不发通知（B 在途）。 */
+async function shutdownInterruptsB(pi, dirs, runsDir, runId) {
+  const jpB = await pi.waitFor(() => {
+    const other = listRunIds(runsDir).find((id) => id !== runId)
+    return other !== undefined && (readJsonlSafe(join(runsDir, `${other}.jsonl`)) ?? []).some((e) => e.type === 'step.started')
+      ? join(runsDir, `${other}.jsonl`) : undefined
+  }, 60000, 100)
+  if (jpB === undefined) {
+    throw new Error(`looper B never started; runs=${listRunIds(runsDir).join(',')}`)
+  }
+  const noticeCountBeforeShutdown = countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')
+  await waitIdle(pi)
+  await pi.call('new_session', {})
+  const interrupted = await pi.waitFor(() => {
+    const events = readJsonlSafe(jpB) ?? []
+    return events.find((e) => e.type === 'run.interrupted')
+  }, 30000, 50)
+  obs('B7_shutdown_interrupted_no_notice', interrupted?.cause === 'shutdown' && countCustomTypeEntries(dirs.sessionsDir, 'workflow-result') === noticeCountBeforeShutdown, `${interrupted?.cause}/notices=${countCustomTypeEntries(dirs.sessionsDir, 'workflow-result')}`)
+}
+
+/** ② 放行：A/B 均非 running → 切回原会话导航成功（session_tree 正常触发）。 */
+async function assertNavReleased(pi, dirs, sid, firstEntryId) {
+  const sessionPath = await waitFor(() => {
+    if (!existsSync(dirs.sessionsDir)) return undefined
+    const hit = readdirSync(dirs.sessionsDir).find((f) => f.endsWith(`_${sid}.jsonl`))
+    return hit === undefined ? undefined : join(dirs.sessionsDir, hit)
+  }, 10000)
+  if (sessionPath === undefined) throw new Error(`session file not found for ${sid}`)
+  const swBack = await pi.call('switch_session', { sessionPath })
+  if (swBack?.success !== true) throw new Error(`switch_session back failed: ${JSON.stringify(swBack).slice(0, 200)}`)
+  await waitIdle(pi)
+  const noticesBeforeRelease = notifyEvents(pi, 'PROBE_NAV').length
+  await pi.call('prompt', { message: `/probe_nav ${firstEntryId}` })
+  const released = await pi.waitFor(() => {
+    const hits = notifyEvents(pi, 'PROBE_NAV').slice(noticesBeforeRelease)
+    return hits.length > 0 ? JSON.parse(hits[hits.length - 1].message.slice('PROBE_NAV '.length)) : undefined
+  }, 30000)
+  obs('B7_nav_released_after_terminal', released !== undefined && released.cancelled === false, JSON.stringify(released))
 }
 
 /** get_tree 返回形状弹性提取首个 entry id。 */

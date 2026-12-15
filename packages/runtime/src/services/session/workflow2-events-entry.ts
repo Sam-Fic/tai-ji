@@ -56,96 +56,114 @@ export function workflow2SkeletonOf(events: readonly Workflow2Event[]): CallSite
 export function projectWorkflow2EventEntry(event: Workflow2Event, skeleton: CallSiteSkeleton | undefined): WorkflowRunEventEntry {
   const envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'> = { ts: event.ts, seq: event.seq }
   switch (event.type) {
-    case 'run.created': {
-      const truncatedFields: WorkflowRunEventTruncatedField[] = []
-      const args = truncateTextPayload(JSON.stringify(event.args ?? {}), 'args', truncatedFields)
-      const scriptSource = truncateTextPayload(event.scriptSource, 'scriptSource', truncatedFields)
-      return {
-        type: 'run-created',
-        ...envelope,
-        runId: event.runId,
-        workflowName: event.workflowName,
-        argsSummary: JSON.stringify(event.args ?? {}).slice(0, WF2_ARGS_SUMMARY_MAX_CHARS),
-        ...(args !== undefined ? { args } : {}),
-        ...(event.model !== undefined ? { model: event.model } : {}),
-        ...(scriptSource !== undefined ? { scriptSource } : {}),
-        scriptPath: event.displayScriptPath,
-        ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-      }
-    }
-    case 'phase.entered':
-      return { type: 'phase-started', ...envelope, phase: event.phase }
-    case 'step.started': {
-      const callSite = wf2CallSiteCoordOf(skeleton, event.callSiteId)
-      return {
-        type: 'agent-started',
-        ...envelope,
-        taskIndex: event.stepIndex,
-        agentName: event.name,
-        attempt: event.attempt,
-        ...(event.phase !== undefined ? { phase: event.phase } : {}),
-        ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
-        ...(callSite !== undefined ? { callSite } : {}),
-      }
-    }
-    case 'step.settled': {
-      const truncatedFields: WorkflowRunEventTruncatedField[] = []
-      const result = truncateJsonPayload(event.result as Record<string, unknown> | undefined, 'result', truncatedFields)
-      return {
-        type: 'agent-settled',
-        ...envelope,
-        taskIndex: event.stepIndex,
-        attempt: event.attempt,
-        outcome: event.outcome,
-        durationMs: event.durationMs,
-        ...(event.error !== undefined ? { errorCode: event.error } : {}),
-        ...(result !== undefined ? { result } : {}),
-        ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-      }
-    }
-    case 'run.logged': {
-      const truncatedFields: WorkflowRunEventTruncatedField[] = []
-      const message = truncateTextPayload(event.message, 'entryMessage', truncatedFields)
-      return {
-        type: 'worker-log',
-        ...envelope,
-        entry: { level: event.level, message: message ?? '' },
-        ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
-      }
-    }
-    case 'model.overridden':
-      return {
-        type: 'model-override',
-        ...envelope,
-        model: { provider: event.provider, modelId: event.modelId },
-        ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
-      }
-    case 'run.interrupted':
-      return { type: 'run-interrupted', ...envelope, errorCode: event.cause, ...(event.reason !== undefined ? { reason: event.reason } : {}) }
-    case 'run.resumed':
-      return {
-        type: 'run-resumed',
-        ...envelope,
-        ...(event.host !== undefined ? { host: event.host } : {}),
-        ...(event.model !== undefined ? { model: event.model } : {}),
-        reason: `replay=${event.replayCount}`,
-      }
-    case 'run.settled': {
-      const tag = extractScriptOutcomeTag(event.result)
-      return {
-        type: 'run-settled',
-        ...envelope,
-        outcome: event.outcome,
-        ...(event.error !== undefined ? { errorCode: event.error } : {}),
-        // 脚本非正常终局标签（[script: <label>] 的原标签）走 reason 摘要位——托盘副标题
-        // 与浮层头标签消费位（api.md 通知契约同源函数 extractScriptOutcomeTag）。
-        ...(tag !== undefined ? { reason: tag.label } : {}),
-        artifactsDir: '',
-        ...(event.failedSteps !== undefined
-          ? { failedMembers: event.failedSteps.map((s) => ({ taskIndex: s.stepIndex, cause: s.error ?? s.name })) }
-          : {}),
-      }
-    }
+    case 'run.created': return projectRunCreated(event, envelope)
+    case 'phase.entered': return { type: 'phase-started', ...envelope, phase: event.phase }
+    case 'step.started': return projectStepStarted(event, skeleton, envelope)
+    case 'step.settled': return projectStepSettled(event, envelope)
+    case 'run.logged': return projectRunLogged(event, envelope)
+    case 'model.overridden': return projectModelOverridden(event, envelope)
+    case 'run.interrupted': return projectRunInterrupted(event, envelope)
+    case 'run.resumed': return projectRunResumed(event, envelope)
+    case 'run.settled': return projectRunSettled(event, envelope)
+  }
+}
+
+function projectRunCreated(event: Extract<Workflow2Event, { type: 'run.created' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  const truncatedFields: WorkflowRunEventTruncatedField[] = []
+  const args = truncateTextPayload(JSON.stringify(event.args ?? {}), 'args', truncatedFields)
+  const scriptSource = truncateTextPayload(event.scriptSource, 'scriptSource', truncatedFields)
+  return {
+    type: 'run-created',
+    ...envelope,
+    runId: event.runId,
+    workflowName: event.workflowName,
+    argsSummary: JSON.stringify(event.args ?? {}).slice(0, WF2_ARGS_SUMMARY_MAX_CHARS),
+    ...(args !== undefined ? { args } : {}),
+    ...(event.model !== undefined ? { model: event.model } : {}),
+    ...(scriptSource !== undefined ? { scriptSource } : {}),
+    scriptPath: event.displayScriptPath,
+    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
+  }
+}
+
+function projectStepStarted(event: Extract<Workflow2Event, { type: 'step.started' }>, skeleton: CallSiteSkeleton | undefined, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  const callSite = wf2CallSiteCoordOf(skeleton, event.callSiteId)
+  return {
+    type: 'agent-started',
+    ...envelope,
+    taskIndex: event.stepIndex,
+    agentName: event.name,
+    attempt: event.attempt,
+    ...(event.phase !== undefined ? { phase: event.phase } : {}),
+    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    ...(callSite !== undefined ? { callSite } : {}),
+  }
+}
+
+function projectStepSettled(event: Extract<Workflow2Event, { type: 'step.settled' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  const truncatedFields: WorkflowRunEventTruncatedField[] = []
+  const result = truncateJsonPayload(event.result as Record<string, unknown> | undefined, 'result', truncatedFields)
+  return {
+    type: 'agent-settled',
+    ...envelope,
+    taskIndex: event.stepIndex,
+    attempt: event.attempt,
+    outcome: event.outcome,
+    durationMs: event.durationMs,
+    ...(event.error !== undefined ? { errorCode: event.error } : {}),
+    ...(result !== undefined ? { result } : {}),
+    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
+  }
+}
+
+function projectRunLogged(event: Extract<Workflow2Event, { type: 'run.logged' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  const truncatedFields: WorkflowRunEventTruncatedField[] = []
+  const message = truncateTextPayload(event.message, 'entryMessage', truncatedFields)
+  return {
+    type: 'worker-log',
+    ...envelope,
+    entry: { level: event.level, message: message ?? '' },
+    ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
+  }
+}
+
+function projectModelOverridden(event: Extract<Workflow2Event, { type: 'model.overridden' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  return {
+    type: 'model-override',
+    ...envelope,
+    model: { provider: event.provider, modelId: event.modelId },
+    ...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
+  }
+}
+
+function projectRunInterrupted(event: Extract<Workflow2Event, { type: 'run.interrupted' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  return { type: 'run-interrupted', ...envelope, errorCode: event.cause, ...(event.reason !== undefined ? { reason: event.reason } : {}) }
+}
+
+function projectRunResumed(event: Extract<Workflow2Event, { type: 'run.resumed' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  return {
+    type: 'run-resumed',
+    ...envelope,
+    ...(event.host !== undefined ? { host: event.host } : {}),
+    ...(event.model !== undefined ? { model: event.model } : {}),
+    reason: `replay=${event.replayCount}`,
+  }
+}
+
+function projectRunSettled(event: Extract<Workflow2Event, { type: 'run.settled' }>, envelope: Pick<WorkflowRunEventEntry, 'ts' | 'seq'>): WorkflowRunEventEntry {
+  const tag = extractScriptOutcomeTag(event.result)
+  return {
+    type: 'run-settled',
+    ...envelope,
+    outcome: event.outcome,
+    ...(event.error !== undefined ? { errorCode: event.error } : {}),
+    // 脚本非正常终局标签（[script: <label>] 的原标签）走 reason 摘要位——托盘副标题
+    // 与浮层头标签消费位（api.md 通知契约同源函数 extractScriptOutcomeTag）。
+    ...(tag !== undefined ? { reason: tag.label } : {}),
+    artifactsDir: '',
+    ...(event.failedSteps !== undefined
+      ? { failedMembers: event.failedSteps.map((s) => ({ taskIndex: s.stepIndex, cause: s.error ?? s.name })) }
+      : {}),
   }
 }
 

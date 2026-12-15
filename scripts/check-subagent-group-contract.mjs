@@ -168,10 +168,11 @@ function listSourceFiles(root) {
   return out;
 }
 
-function collectViolations() {
-  const violations = [];
+// 每条规则一个收集函数（各返违规数组），collectViolations 只做同序拼接——
+// 顺序契约 = R1→R7 逐条呈报，与单函数时代逐字一致。
 
-  // R1 白名单出现域
+function collectR1WhitelistViolations() {
+  const violations = [];
   const allowed = new Set([
     ...DECLARATION_SITES.map((s) => s.file),
     ...PLUMBING_SITES.map((s) => s.file),
@@ -193,8 +194,11 @@ function collectViolations() {
         `\n  现行契约 = 登记表内单源流转；新出现位必须先登记 PLUMBING_SITES/DECLARATION_SITES（附 why，单次登记 diff 评审）。`,
     );
   }
+  return violations;
+}
 
-  // R2 声明位锚点（存在 + G2 单值形态）
+function collectR2DeclarationViolations() {
+  const violations = [];
   for (const site of DECLARATION_SITES) {
     const abs = resolve(ROOT, site.file);
     if (!existsSync(abs)) {
@@ -215,8 +219,11 @@ function collectViolations() {
       );
     }
   }
+  return violations;
+}
 
-  // R3 帧写点唯一（文本级兜底）
+function collectR3FrameWriteViolations() {
+  const violations = [];
   const writer = resolve(ROOT, "packages/subagent-core/src/execution/persistence/record-entry-write.ts");
   const writerContent = readFileSync(writer, "utf8");
   if (!writerContent.includes(FRAME_WRITE_SNIPPET)) {
@@ -226,6 +233,18 @@ function collectViolations() {
         `    G1 = 组身份创建期一次写入；帧写入点漂移须更新本判据并确认仍单点。`,
     );
   }
+  const frameWriteOccurrences = collectR3SecondWriterSuspects();
+  if (frameWriteOccurrences.length > 0) {
+    violations.push(
+      `R3 第二帧写点嫌疑（构造 record-created 帧且出现 groupId）：\n` +
+        frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
+        `\n  帧写入唯一合法宿主 = record-entry-write.ts 的 buildCreatedEventPayload。`,
+    );
+  }
+  return violations;
+}
+
+function collectR3SecondWriterSuspects() {
   const frameWriteOccurrences = [];
   const declarationFiles = new Set(DECLARATION_SITES.map((s) => s.file));
   for (const root of SCAN_ROOTS) {
@@ -240,18 +259,13 @@ function collectViolations() {
       }
     }
   }
-  if (frameWriteOccurrences.length > 0) {
-    violations.push(
-      `R3 第二帧写点嫌疑（构造 record-created 帧且出现 groupId）：\n` +
-        frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
-        `\n  帧写入唯一合法宿主 = record-entry-write.ts 的 buildCreatedEventPayload。`,
-    );
-  }
+  return frameWriteOccurrences;
+}
 
-  // ── M2 行为契约（与 M1 三条同款文本级判据）──
-
-  // R4 组交付通知已登记进完成通知轻量清单（isCompleteNotify 单源防漂移——漏登记则
-  // 对话流会把组通知当原始 custom 条目渲染 + 不作 turn 边界触发器）。
+// R4 组交付通知已登记进完成通知轻量清单（isCompleteNotify 单源防漂移——漏登记则
+// 对话流会把组通知当原始 custom 条目渲染 + 不作 turn 边界触发器）。
+function collectR4CompleteNotifyViolations() {
+  const violations = [];
   const completeNotify = readFileSync(resolve(ROOT, "packages/extension-protocol/src/contracts/complete-notify.ts"), "utf8");
   if (!completeNotify.includes("subagent-group-notify")) {
     const contractImported = completeNotify.includes("SubagentGroupNotifyContract");
@@ -261,20 +275,35 @@ function collectViolations() {
         : "R4 subagent-group-notify 契约未登记进 contracts/complete-notify.ts（完成通知轻量清单少员）。",
     );
   }
-  // R5 组通知已在 system-notices 登记表（未登记进不了对话流通道——check-system-notice-contract 拦）。
+  return violations;
+}
+
+// R5 组通知已在 system-notices 登记表（未登记进不了对话流通道——check-system-notice-contract 拦）。
+function collectR5SystemNoticeViolations() {
+  const violations = [];
   const registry = readFileSync(resolve(ROOT, "packages/extension-protocol/src/system-notices/registry.ts"), "utf8");
   if (!registry.includes("subagent-group-notify")) {
     violations.push("R5 subagent-group-notify 未登记进 system-notices/registry.ts（对话流通道表少行）。")
   }
-  // R6 G3 fail-fast 在场（originFields × groupId 双收 throw——workflow 成员不进组的
-  // 机器锚；判据 = createRegisteredRecord 内的守卫文案片段）。
+  return violations;
+}
+
+// R6 G3 fail-fast 在场（originFields × groupId 双收 throw——workflow 成员不进组的
+// 机器锚；判据 = createRegisteredRecord 内的守卫文案片段）。
+function collectR6FailFastViolations() {
+  const violations = [];
   const recordAccess = readFileSync(resolve(ROOT, "packages/subagent-core/src/execution/service/record-access.ts"), "utf8");
   if (!recordAccess.includes("G3 invariant violation")) {
     violations.push(
       "R6 G3 守卫漂移：createRegisteredRecord 内 originFields × groupId 双收 fail-fast 文案不在场——互斥检查被删即 workflow 成员可带组，恢复该守卫或走用户裁决改约。",
     );
   }
-  // R7 组无自有世代字段（G5 事实指纹幂等键的否定面——组级 epoch 是第二事实源，设计 §6.3 明令不用）。
+  return violations;
+}
+
+// R7 组无自有世代字段（G5 事实指纹幂等键的否定面——组级 epoch 是第二事实源，设计 §6.3 明令不用）。
+function collectR7EpochViolations() {
+  const violations = [];
   const groupEpochHits = [];
   for (const root of SCAN_ROOTS) {
     for (const file of listSourceFiles(root)) {
@@ -289,8 +318,19 @@ function collectViolations() {
         groupEpochHits.map((f) => `    - ${f}`).join("\n"),
     );
   }
-
   return violations;
+}
+
+function collectViolations() {
+  return [
+    ...collectR1WhitelistViolations(),
+    ...collectR2DeclarationViolations(),
+    ...collectR3FrameWriteViolations(),
+    ...collectR4CompleteNotifyViolations(),
+    ...collectR5SystemNoticeViolations(),
+    ...collectR6FailFastViolations(),
+    ...collectR7EpochViolations(),
+  ];
 }
 
 // ── 自检（--self-test：引擎正反例，不触仓库）──────────────────────

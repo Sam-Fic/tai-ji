@@ -38,7 +38,7 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
 import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.ts";
-import { bindRootSessionId, getWorkflow2Assembly } from "./engine-assembly.ts";
+import { bindRootSessionId, getWorkflow2Assembly, setWorkflow2HostHooks } from "./engine-assembly.ts";
 import { attachWorkflow2Tray, detachWorkflow2Tray, scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2-lifecycle");
@@ -56,6 +56,10 @@ export type Workflow2LifecycleDeps = {
 
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
 export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2LifecycleDeps = {}): void {
+	// [B11 托盘边沿束] 本世代托盘推送钩子先登记（factory 期；reload 后由新世代覆盖）——
+	// 即使复用旧引擎，后续端口边沿也推到本世代的托盘模块（经槽转发，见 engine-assembly
+	// Workflow2HostHooks 注释；托盘反读装配态会成环，故由 lifecycle 层单向桥接）。
+	setWorkflow2HostHooks({ scheduleTrayPush: () => scheduleWorkflow2TrayPush() });
 	// 清单注入装的是 canonical injector（非本文件重实现）：默认入口（src/index.ts）已在
 	// 前面装过 → 幂等 no-op；`TAIJI_WORKFLOW2=1` 的独立入口（src/workflow2/index.ts）不
 	// 经 src/index.ts 装配，由本处补装——两种入口组合下都恰好一个写者、一份渲染实现。

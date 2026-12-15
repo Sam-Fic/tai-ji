@@ -110,33 +110,47 @@ function asOutboundMessage(raw: unknown): WorkerOutboundMessage | undefined {
 	if (typeof record.type !== "string") return undefined;
 	switch (record.type) {
 		case "step-call":
-			if (typeof record.stepIndex !== "number") return undefined;
-			return {
-				type: "step-call",
-				stepIndex: record.stepIndex,
-				opts: record.opts,
-				...(typeof record.phase === "string" ? { phase: record.phase } : {}),
-				...(Array.isArray(record.pendingIndexes) ? { pendingIndexes: record.pendingIndexes.filter((n): n is number => typeof n === "number") } : {}),
-			};
+			return asStepCallMessage(record);
 		case "phase":
-			if (typeof record.phase !== "string") return undefined;
-			return { type: "phase", phase: record.phase };
+			return typeof record.phase === "string" ? { type: "phase", phase: record.phase } : undefined;
 		case "log":
-			if (typeof record.message !== "string") return undefined;
-			return {
-				type: "log",
-				level: record.level === "warn" || record.level === "error" ? record.level : "log",
-				message: record.message,
-			};
+			return asLogMessage(record);
 		case "return":
 			return { type: "return", value: record.value };
 		case "error":
-			return {
-				type: "error",
-				code: typeof record.code === "string" ? record.code : "script_error",
-				message: typeof record.message === "string" ? record.message : String(record.message ?? ""),
-			};
+			return asErrorMessage(record);
 		default:
 			return undefined;
 	}
+}
+
+/** [asOutboundMessage 拆分] step-call 帧守卫（stepIndex 必填 + phase/pendingIndexes 可选段）。 */
+function asStepCallMessage(record: Record<string, unknown>): WorkerOutboundMessage | undefined {
+	if (typeof record.stepIndex !== "number") return undefined;
+	return {
+		type: "step-call",
+		stepIndex: record.stepIndex,
+		opts: record.opts,
+		...(typeof record.phase === "string" ? { phase: record.phase } : {}),
+		...(Array.isArray(record.pendingIndexes) ? { pendingIndexes: record.pendingIndexes.filter((n): n is number => typeof n === "number") } : {}),
+	};
+}
+
+/** [asOutboundMessage 拆分] log 帧守卫（message 必填；level 白名单外归 "log"）。 */
+function asLogMessage(record: Record<string, unknown>): WorkerOutboundMessage | undefined {
+	if (typeof record.message !== "string") return undefined;
+	return {
+		type: "log",
+		level: record.level === "warn" || record.level === "error" ? record.level : "log",
+		message: record.message,
+	};
+}
+
+/** [asOutboundMessage 拆分] error 帧守卫（code/message 缺席归默认值）。 */
+function asErrorMessage(record: Record<string, unknown>): WorkerOutboundMessage | undefined {
+	return {
+		type: "error",
+		code: typeof record.code === "string" ? record.code : "script_error",
+		message: typeof record.message === "string" ? record.message : String(record.message ?? ""),
+	};
 }

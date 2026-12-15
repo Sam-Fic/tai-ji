@@ -155,86 +155,15 @@ export class JournalWriter {
 export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
 	const raw = readRegularFileText(filePath, "journal");
 	const lines = raw.split("\n");
-	// 末段：split 后最后一段是末行之后的内容。文件以 \n 结尾时末段 = ""。
-	const lastSegment = lines[lines.length - 1];
-	const tornTail = lastSegment !== "";
-	if (tornTail) {
-		const candidate = lastSegment.trim();
-		let heal = false;
-		if (candidate === "") {
-			// 尾部空白（无换行结尾的空行）：截掉即可。
-			heal = true;
-		} else {
-			try {
-				JSON.parse(candidate);
-			} catch {
-				// 半行写入（SIGKILL）：截断到最后一个完整 \n。
-				heal = true;
-			}
-		}
-		if (heal) {
-			truncateToLastNewline(filePath, raw);
-			lines[lines.length - 1] = "";
-		} else {
-			// 完整 JSON 但缺 \n：语义完整，接受该行（下次写入续接时先补 \n）。
-			// 为保持「追加恒从行首开始」的写侧不变量，此处同样截断重排——见下方
-			// normalizeMissingFinalNewline。
-			normalizeMissingFinalNewline(filePath, raw);
-		}
-	}
+	healJournalTail(filePath, raw, lines);
 
 	const events: WorkflowRunEvent[] = [];
 	let prevSeq = 0;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i].trim();
 		if (line === "") continue;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch (err) {
-			const isLast = i === lines.length - 1 || (i === lines.length - 2 && lines[lines.length - 1] === "");
-			if (isLast) {
-				// 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
-				throw new JournalCorruptedError(
-					storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
-				);
-			}
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`line ${i + 1} is not valid JSON (mid-stream corruption)`,
-					"the file was left byte-identical (no repair, no truncation, no append)",
-					`repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
-				),
-			);
-		}
-		const event = asWorkflowEvent(parsed);
-		if (event === undefined) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`line ${i + 1} is not a v1 workflow event envelope`,
-					"nothing was appended and the file was left untouched",
-					"restore the journal from a backup; a foreign line means the file was rewritten by another producer",
-				),
-			);
-		}
-		if (event.seq !== prevSeq + 1) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`seq gap at line ${i + 1}: expected ${prevSeq + 1}, got ${event.seq}`,
-					"nothing was appended and the file was left untouched",
-					"restore a backup that has no gap; a seq gap means two writers interleaved or a line was removed, and appending further would make the stream permanently unreadable",
-				),
-			);
-		}
-		if (events.length === 0 && event.type !== "run.created") {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`first frame must be run.created, got ${event.type}`,
-					"nothing was appended and the file was left untouched",
-					"restore the journal from a backup; a stream without its first frame cannot be folded into a run",
-				),
-			);
-		}
+		const parsed = parseJournalLineOrThrow(line, i, lines, filePath);
+		const event = validatedEventOrThrow(parsed, filePath, i + 1, prevSeq, events.length === 0);
 		prevSeq = event.seq;
 		events.push(event);
 	}
@@ -248,6 +177,90 @@ export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
 		);
 	}
 	return events;
+}
+
+/** [readJournalEvents 拆分] 末段撕裂尾自愈（原地截断到最后一个完整 \n；完整 JSON 缺 \n 归一化重排）。 */
+function healJournalTail(filePath: string, raw: string, lines: string[]): void {
+	// 末段：split 后最后一段是末行之后的内容。文件以 \n 结尾时末段 = ""。
+	const lastSegment = lines[lines.length - 1];
+	if (lastSegment === "") return;
+	const candidate = lastSegment.trim();
+	const heal = candidate === "" || !isParseableJson(candidate);
+	if (heal) {
+		// 尾部空白（无换行结尾的空行）或半行写入（SIGKILL）：截断到最后一个完整 \n。
+		truncateToLastNewline(filePath, raw);
+		lines[lines.length - 1] = "";
+	} else {
+		// 完整 JSON 但缺 \n：语义完整，接受该行（下次写入续接时先补 \n）。
+		// 为保持「追加恒从行首开始」的写侧不变量，此处同样截断重排——见下方
+		// normalizeMissingFinalNewline。
+		normalizeMissingFinalNewline(filePath, raw);
+	}
+}
+
+/** [healJournalTail 拆分] JSON 可解析性判定（半行写入 = 不可解析）。 */
+function isParseableJson(text: string): boolean {
+	try {
+		JSON.parse(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** [readJournalEvents 拆分] 单行解析（末行解析失败防御性归一硬拒；中段损坏硬拒）。 */
+function parseJournalLineOrThrow(line: string, i: number, lines: readonly string[], filePath: string): unknown {
+	try {
+		return JSON.parse(line);
+	} catch (err) {
+		const isLast = i === lines.length - 1 || (i === lines.length - 2 && lines[lines.length - 1] === "");
+		if (isLast) {
+			// 不可达（撕裂尾已在上方自愈）；防御性归一为硬拒。
+			throw new JournalCorruptedError(
+				storageFaultMessage(`torn tail parse failed: ${String(err)}`, "nothing was appended and the file was left untouched", `inspect the last bytes of ${filePath} (a half-written line from a killed writer); a complete event prefix can be recovered by truncating at the last newline`),
+			);
+		}
+		throw new JournalCorruptedError(
+			storageFaultMessage(
+				`line ${i + 1} is not valid JSON (mid-stream corruption)`,
+				"the file was left byte-identical (no repair, no truncation, no append)",
+				`repair ${filePath} by hand or restore it from a backup; auto-repair is impossible because the missing events cannot be rebuilt`,
+			),
+		);
+	}
+}
+
+/** [readJournalEvents 拆分] 单事件三重校验（信封形态 / seq 连续 / 首帧 run.created）。 */
+function validatedEventOrThrow(parsed: unknown, filePath: string, lineNo: number, prevSeq: number, isFirst: boolean): WorkflowRunEvent {
+	const event = asWorkflowEvent(parsed);
+	if (event === undefined) {
+		throw new JournalCorruptedError(
+			storageFaultMessage(
+				`line ${lineNo} is not a v1 workflow event envelope`,
+				"nothing was appended and the file was left untouched",
+				"restore the journal from a backup; a foreign line means the file was rewritten by another producer",
+			),
+		);
+	}
+	if (event.seq !== prevSeq + 1) {
+		throw new JournalCorruptedError(
+			storageFaultMessage(
+				`seq gap at line ${lineNo}: expected ${prevSeq + 1}, got ${event.seq}`,
+				"nothing was appended and the file was left untouched",
+				"restore a backup that has no gap; a seq gap means two writers interleaved or a line was removed, and appending further would make the stream permanently unreadable",
+			),
+		);
+	}
+	if (isFirst && event.type !== "run.created") {
+		throw new JournalCorruptedError(
+			storageFaultMessage(
+				`first frame must be run.created, got ${event.type}`,
+				"nothing was appended and the file was left untouched",
+				"restore the journal from a backup; a stream without its first frame cannot be folded into a run",
+			),
+		);
+	}
+	return event;
 }
 
 // ── 读取前置与错误归一（存储读面唯一入口）─────────────────────────────────

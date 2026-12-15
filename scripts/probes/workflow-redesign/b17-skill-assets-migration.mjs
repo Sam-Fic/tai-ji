@@ -120,43 +120,53 @@ function agentCallBlocks(src) {
   return blocks;
 }
 
+/** topLevelKeys 扫描字表（串起始符 / 深度开括号 / 深度闭括号）。 */
+const TOPOBJ_STRING_STARTERS = new Set(["\"", "'", "`"]);
+const TOPOBJ_DEPTH_OPENERS = new Set(["{", "(", "["]);
+const TOPOBJ_DEPTH_CLOSERS = new Set(["}", ")", "]"]);
+
+/** 串内字符步进：转义跳过（prev 清空）/ 闭串；返回下一个 i（跳过被转义字符）。 */
+function topLevelKeysScanStringChar(state, ch, i) {
+  if (ch === "\\") { state.prev = ""; return i + 1; }
+  if (ch === state.inStr) state.inStr = null;
+  state.prev = ch;
+  return i;
+}
+
+/** 顶层 key 收集（深度 1、前驱为 { 或 , 的标识符后随冒号；shorthand 无冒号不记）。 */
+function topLevelKeysCollect(keys, objSrc, i) {
+  const m = /^[A-Za-z_$][\w$]*\s*:/.exec(objSrc.slice(i));
+  if (m !== null) keys.add(m[0].split(":")[0].trim());
+}
+
 /** 对象字面量顶层 key 集合（串感知 + 深度扫描；空白不隔断 key 判定；shorthand 属性无冒号不记）。 */
 function topLevelKeys(objSrc) {
   const keys = new Set();
-  let depth = 0;
-  let inStr = null;
-  let prev = "";
+  const state = { depth: 0, inStr: null, prev: "" };
   for (let i = 0; i < objSrc.length; i++) {
     const ch = objSrc[i];
-    if (inStr !== null) {
-      if (ch === "\\") { i++; prev = ""; continue; }
-      if (ch === inStr) inStr = null;
-      prev = ch;
-      continue;
-    }
-    if (ch === "\"" || ch === "'" || ch === "`") { inStr = ch; prev = ch; continue; }
-    if (ch === "{" || ch === "(" || ch === "[") { depth += 1; prev = ch; continue; }
-    if (ch === "}" || ch === ")" || ch === "]") { depth -= 1; prev = ch; continue; }
-    if (/[A-Za-z_$]/.test(ch) && depth === 1 && (prev === "{" || prev === ",")) {
-      const m = /^[A-Za-z_$][\w$]*\s*:/.exec(objSrc.slice(i));
-      if (m !== null) keys.add(m[0].split(":")[0].trim());
-    }
-    if (!/\s/.test(ch)) prev = ch;
+    if (state.inStr !== null) { i = topLevelKeysScanStringChar(state, ch, i); continue; }
+    if (TOPOBJ_STRING_STARTERS.has(ch)) { state.inStr = ch; state.prev = ch; continue; }
+    if (TOPOBJ_DEPTH_OPENERS.has(ch)) { state.depth += 1; state.prev = ch; continue; }
+    if (TOPOBJ_DEPTH_CLOSERS.has(ch)) { state.depth -= 1; state.prev = ch; continue; }
+    if (/[A-Za-z_$]/.test(ch) && state.depth === 1 && (state.prev === "{" || state.prev === ",")) topLevelKeysCollect(keys, objSrc, i);
+    if (!/\s/.test(ch)) state.prev = ch;
   }
   return keys;
 }
 
 // ── ① design-code-sync-loop.js ─────────────────────────────────────────────
 
-async function checkDesignCodeSyncLoop() {
-  const src = readFileSync(DCS_PI, "utf8");
+function checkDcsEntityLink() {
   obs("① pi 入口在盘（~/.pi/agent/workflows symlink）", existsSync(DCS_PI), DCS_PI);
   let sameEntity = false;
   try {
     sameEntity = realpathSync(DCS_PI) === realpathSync(DCS_ENTITY) && statSync(DCS_ENTITY).isFile();
   } catch { /* 实体不可达 */ }
   obs("① zsw-skills 实体源与 pi 入口同文件（迁移覆盖实体）", sameEntity, `${DCS_PI} -> ${DCS_ENTITY}`);
+}
 
+function checkDcsSourceAnchors(src) {
   obs("① 零旧对象形态（description: 字段调用）", !src.includes("description: desc") && !/agent\(\{[^}]*description:/s.test(src), "零 agent({…description:…}) 残留");
   obs("① 调用块顶层零 description 字段（name: desc 在场）", agentCallBlocks(src).every((b) => !topLevelKeys(b).has("description") && topLevelKeys(b).has("name")), `blocks=${agentCallBlocks(src).length}`);
   obs("① name 字段对齐（name: desc）", src.includes("name: desc"), "desc 直取 name 原文");
@@ -164,40 +174,36 @@ async function checkDesignCodeSyncLoop() {
   const errMap = src.includes("raw.error.code") && src.includes("raw.error.message");
   const valueReturn = src.includes("return raw.value");
   obs("① 恒信封解包（ok 分支 + error.code/message 映射 + 成功返回 raw.value）", okBranch && errMap && valueReturn, `okBranch=${okBranch} errMap=${errMap} valueReturn=${valueReturn}`);
+}
 
-  // 沙箱求值：切片全部 SCHEMA_* 定义 + SCHEMA_BY_KEY + wfAgent，mock agent 端口走解包往返。
-  const schemaConsts = sliceAllSchemaConsts(src);
-  const schemaBlock = sliceBalanced(src, "const SCHEMA_BY_KEY = {");
-  const wfAgentBlock = sliceBalanced(src, "function wfAgent(name, persona) {");
-  const slicesOk = schemaConsts.length > 0 && schemaBlock !== null && wfAgentBlock !== null;
-  obs("① wfAgent/SCHEMA_* 定义可切片（形态完整）", slicesOk, `consts=${schemaConsts.length}B byKey=${schemaBlock?.length ?? 0}B wfAgent=${wfAgentBlock?.length ?? 0}B`);
-  if (!slicesOk) return;
-  const schemaAndAgent = `${schemaConsts}\n${schemaBlock}\n${wfAgentBlock}`;
+/** SCHEMA_BY_KEY.FixOutcome 沙箱求值（形态不完整/求值抛错 → undefined）。 */
+function fixOutcomeSchemaOf(schemaConsts, schemaBlock) {
+  try {
+    return vm.runInNewContext(`${schemaConsts}\n${schemaBlock}\nSCHEMA_BY_KEY.FixOutcome`, Object.create(null), { timeout: 500 });
+  } catch { return undefined; }
+}
 
-  const expectedSchema = (() => {
-    try {
-      return vm.runInNewContext(`${schemaConsts}\n${schemaBlock}\nSCHEMA_BY_KEY.FixOutcome`, Object.create(null), { timeout: 500 });
-    } catch { return undefined; }
-  })();
+/** 以独立参数注入 NAME/PERSONA/TYPE_KEY/INSTRUCTIONS 跑一次 ask 往返。 */
+async function runDcsRoundtrip(schemaAndAgent, envelopes) {
+  const fn = new (Object.getPrototypeOf(async function () {}).constructor)(
+    "NAME", "PERSONA", "TYPE_KEY", "INSTRUCTIONS", "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",
+    `${schemaAndAgent}\nconst w = wfAgent(NAME, PERSONA); return await w.ask(TYPE_KEY, INSTRUCTIONS);`,
+  );
+  const ctx = makeMockAgent(envelopes);
+  const value = await fn(
+    "主审-r2", "你是审查者", "FixOutcome", "修复 must-fix 条目",
+    {}, {}, ctx.agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH,
+  );
+  return { value, calls: ctx.calls };
+}
 
-  /** 以独立参数注入 NAME/PERSONA/TYPE_KEY/INSTRUCTIONS 跑一次 ask 往返。 */
-  const runRoundtrip = async (envelopes) => {
-    const fn = new (Object.getPrototypeOf(async function () {}).constructor)(
-      "NAME", "PERSONA", "TYPE_KEY", "INSTRUCTIONS", "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",
-      `${schemaAndAgent}\nconst w = wfAgent(NAME, PERSONA); return await w.ask(TYPE_KEY, INSTRUCTIONS);`,
-    );
-    const ctx = makeMockAgent(envelopes);
-    const value = await fn(
-      "主审-r2", "你是审查者", "FixOutcome", "修复 must-fix 条目",
-      {}, {}, ctx.agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH,
-    );
-    return { value, calls: ctx.calls };
-  };
-
+/** 双向往返断言面（成功解包 + 失败上抛；两段在同一 async 层直接 await 往返，
+ *  微任务 tick 数与拆前一致——① 段 obs 与 ③ 段的交错点不变）。 */
+async function checkDcsRoundtrips(schemaAndAgent, expectedSchema) {
   const outcomeValue = { fixed: ["a.ts"], summary: "done" };
   const okEnv = { ok: true, value: outcomeValue, rawText: "raw", durationMs: 1 };
   try {
-    const { value, calls } = await runRoundtrip([okEnv]);
+    const { value, calls } = await runDcsRoundtrip(schemaAndAgent, [okEnv]);
     const call = calls[0] ?? {};
     const personaPrefixed = typeof call.prompt === "string" && call.prompt.startsWith("你是审查者");
     const valueOk = JSON.stringify(value) === JSON.stringify(outcomeValue);
@@ -211,12 +217,29 @@ async function checkDesignCodeSyncLoop() {
 
   const failEnv = { ok: false, error: { code: "schema_deterministic", message: "member finished without structured output" }, durationMs: 2 };
   try {
-    await runRoundtrip([failEnv]);
+    await runDcsRoundtrip(schemaAndAgent, [failEnv]);
     obs("① 失败往返上抛可操作错误（code: message）", false, "失败信封未上抛");
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     obs("① 失败往返上抛可操作错误（code: message）", msg.includes("schema_deterministic") && msg.includes("member finished without structured output"), msg);
   }
+}
+
+async function checkDesignCodeSyncLoop() {
+  const src = readFileSync(DCS_PI, "utf8");
+  checkDcsEntityLink();
+  checkDcsSourceAnchors(src);
+
+  // 沙箱求值：切片全部 SCHEMA_* 定义 + SCHEMA_BY_KEY + wfAgent，mock agent 端口走解包往返。
+  const schemaConsts = sliceAllSchemaConsts(src);
+  const schemaBlock = sliceBalanced(src, "const SCHEMA_BY_KEY = {");
+  const wfAgentBlock = sliceBalanced(src, "function wfAgent(name, persona) {");
+  const slicesOk = schemaConsts.length > 0 && schemaBlock !== null && wfAgentBlock !== null;
+  obs("① wfAgent/SCHEMA_* 定义可切片（形态完整）", slicesOk, `consts=${schemaConsts.length}B byKey=${schemaBlock?.length ?? 0}B wfAgent=${wfAgentBlock?.length ?? 0}B`);
+  if (!slicesOk) return;
+  const schemaAndAgent = `${schemaConsts}\n${schemaBlock}\n${wfAgentBlock}`;
+  const expectedSchema = fixOutcomeSchemaOf(schemaConsts, schemaBlock);
+  await checkDcsRoundtrips(schemaAndAgent, expectedSchema);
 }
 
 // ── ② execute-full-workflow.js ─────────────────────────────────────────────
@@ -387,65 +410,89 @@ function runVerifyScenario(scenario, artifactsRoot) {
   return { res, verdict, artifactsDir };
 }
 
-async function checkRealDevice() {
-  const artifactsRoot = mkdtempSync(join(tmpdir(), "b17-artifacts-"));
-  fact("④ artifacts 根", artifactsRoot);
-  const failedScenarios = [];
-  for (const scenario of RUNNER_SCENARIOS) {
-    const name = scenario.split("/").pop();
-    const { res, verdict, artifactsDir } = runVerifyScenario(scenario, artifactsRoot);
-    const passed = verdict?.verdict === "pass" && res.status === 0;
-    obs(`④ runner ${name} verdict=pass`, passed, `verdict=${verdict?.verdict ?? "<missing>"} exit=${res.status} dir=${artifactsDir}`);
-    if (!passed) {
-      failedScenarios.push(name);
-      const report = (() => { try { return readFileSync(join(artifactsDir, "report.md"), "utf8"); } catch { return ""; } })();
-      fact(`④ ${name} 失败归因`, report.slice(0, 3000) || res.stdout?.slice(-2000) || res.stderr?.slice(-2000) || "(无输出)");
-    }
-    // 证据含新 journal：canary 两剧本（dispatch/partial）的证据树内存在 workflow-journal*.txt
-    // 附件（附件落 runDir = artifactsDir/<runId>/<scenario>/，递归找；notify/cold-fold 以
-    // run.settled 事件断言，无该附件形态）。
-    const journalEvidence = (() => {
-      const hits = [];
-      const walk = (dir, depth) => {
-        if (depth > 4) return;
-        let entries = [];
-        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-        for (const e of entries) {
-          const full = join(dir, e.name);
-          if (e.isDirectory()) walk(full, depth + 1);
-          else if (e.name.startsWith("workflow-journal")) hits.push(full);
-        }
-      };
-      walk(artifactsDir, 0);
-      return hits;
-    })();
-    const needsJournalEvidence = scenario.includes("p0-subagent-workflow-dispatch") || scenario.includes("p0-workflow-partial-and-notify-edge");
-    obs(`④ ${name} 证据含新 journal 附件`, !needsJournalEvidence || journalEvidence.length > 0, journalEvidence.join(",") || "(无附件)（该剧本不以 journal 附件为证据面）");
+/** 逐剧本 runner 检查：verdict/exit 判定 + 失败归因 + journal 附件证据面。 */
+function checkRunnerScenario(scenario, artifactsRoot, failedScenarios) {
+  const name = scenario.split("/").pop();
+  const { res, verdict, artifactsDir } = runVerifyScenario(scenario, artifactsRoot);
+  const passed = verdict?.verdict === "pass" && res.status === 0;
+  obs(`④ runner ${name} verdict=pass`, passed, `verdict=${verdict?.verdict ?? "<missing>"} exit=${res.status} dir=${artifactsDir}`);
+  if (!passed) {
+    failedScenarios.push(name);
+    fact(`④ ${name} 失败归因`, scenarioFailureReport(artifactsDir, res));
   }
+  // 证据含新 journal：canary 两剧本（dispatch/partial）的证据树内存在 workflow-journal*.txt
+  // 附件（附件落 runDir = artifactsDir/<runId>/<scenario>/，递归找；notify/cold-fold 以
+  // run.settled 事件断言，无该附件形态）。
+  const journalEvidence = collectJournalEvidence(artifactsDir);
+  const needsJournalEvidence = scenario.includes("p0-subagent-workflow-dispatch") || scenario.includes("p0-workflow-partial-and-notify-edge");
+  obs(`④ ${name} 证据含新 journal 附件`, !needsJournalEvidence || journalEvidence.length > 0, journalEvidence.join(",") || "(无附件)（该剧本不以 journal 附件为证据面）");
+}
 
-  // mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新 journal。
+/** 失败剧本的归因文本（report.md 优先，退回 stdout/stderr 尾段）。 */
+function scenarioFailureReport(artifactsDir, res) {
+  const report = (() => { try { return readFileSync(join(artifactsDir, "report.md"), "utf8"); } catch { return ""; } })();
+  return report.slice(0, 3000) || res.stdout?.slice(-2000) || res.stderr?.slice(-2000) || "(无输出)";
+}
+
+/** 证据树内 workflow-journal* 附件（深 4 层；目录不可读按空处理）。 */
+function collectJournalEvidence(artifactsDir) {
+  const hits = [];
+  const walk = (dir, depth) => {
+    if (depth > 4) return;
+    let entries = [];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (e.name.startsWith("workflow-journal")) hits.push(full);
+    }
+  };
+  walk(artifactsDir, 0);
+  return hits;
+}
+
+/** mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新 journal。 */
+function runMockWorkflowProbe() {
   const res = spawnSync(process.execPath, [JOURNAL_FILES[4], "--repo", repo, "--timeout-ms", "150000"], {
     cwd: repo,
     encoding: "utf8",
     timeout: 360_000,
     env: { ...process.env, TAIJI_DEV_BACKGROUND: "1" },
   });
-  let probeJson = null;
-  try {
-    const lastLine = (res.stdout ?? "").trim().split("\n").pop() ?? "";
-    if (lastLine.startsWith("{")) probeJson = JSON.parse(lastLine);
-  } catch { /* stdout 末行非 JSON */ }
+  const probeJson = mockProbeJsonOf(res);
   const reachable = probeJson?.conclusion === "mock-workflow-reachable";
   obs("④ mock-llm-workflow 探针通过（mock-workflow-reachable）", reachable && res.status === 0, `conclusion=${probeJson?.conclusion ?? "<missing>"} exit=${res.status} reason=${String(probeJson?.reason ?? "").slice(0, 200)}`);
-  const probeJournal = (() => {
-    const dir = probeJson?.evidenceDir;
-    if (typeof dir !== "string" || !existsSync(dir)) return [];
-    return readdirSync(dir).filter((f) => f.startsWith("workflow-journal"));
-  })();
+  const probeJournal = mockProbeJournalFiles(probeJson);
   const journalHasCanary = probeJournal.some((f) => {
     try { return readFileSync(join(probeJson.evidenceDir, f), "utf8").includes("FANOUT_MEMBER_STEP_0_CANARY"); } catch { return false; }
   });
   obs("④ mock 探针证据含新 journal（workflow-journal 附件 + canary 在场）", probeJournal.length > 0 && journalHasCanary, probeJournal.join(",") || "(无附件)");
+}
+
+/** mock 探针 stdout 末行 JSON（非 JSON 形态 → null）。 */
+function mockProbeJsonOf(res) {
+  try {
+    const lastLine = (res.stdout ?? "").trim().split("\n").pop() ?? "";
+    if (lastLine.startsWith("{")) return JSON.parse(lastLine);
+  } catch { /* stdout 末行非 JSON */ }
+  return null;
+}
+
+/** mock 探针证据目录内 workflow-journal* 文件名（目录缺失 → 空表）。 */
+function mockProbeJournalFiles(probeJson) {
+  const dir = probeJson?.evidenceDir;
+  if (typeof dir !== "string" || !existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.startsWith("workflow-journal"));
+}
+
+async function checkRealDevice() {
+  const artifactsRoot = mkdtempSync(join(tmpdir(), "b17-artifacts-"));
+  fact("④ artifacts 根", artifactsRoot);
+  const failedScenarios = [];
+  for (const scenario of RUNNER_SCENARIOS) {
+    checkRunnerScenario(scenario, artifactsRoot, failedScenarios);
+  }
+  runMockWorkflowProbe();
   return failedScenarios;
 }
 

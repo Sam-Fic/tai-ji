@@ -24,7 +24,6 @@ import type { AgentStepOpts, StepDispatchResult, Workflow2EnginePorts } from "@z
 import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 import { createPiHostServices } from "../host/pi-host.ts";
-import { scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2");
 
@@ -56,26 +55,39 @@ export function toDispatchResult(result: AgentResult): StepDispatchResult {
 		...(result.error !== undefined
 			? { error: { code: result.failureKind ?? "step_failed", message: result.error } }
 			: {}),
+		...dispatchOptionalFieldsOf(result),
+		...(usage !== undefined ? { usage: dispatchUsageOf(usage) } : {}),
+		durationMs: result.durationMs ?? 0,
+	};
+}
+
+/** [toDispatchResult 拆分] 回联可选段（sessionId / memberRecordId / sessionFile / toolCallCount）。
+ *  [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面 memberRecordId）：下游
+ *  journal step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
+ *  undefined（RW §2.1 断链的最后一环）。 */
+function dispatchOptionalFieldsOf(result: AgentResult): Pick<
+	StepDispatchResult,
+	"sessionId" | "memberRecordId" | "sessionFile" | "toolCallCount"
+> {
+	return {
 		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
-		// [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面
-		// memberRecordId）：下游 journal step 帧写点与 GUI 成员详情入口的消费链已在位，
-		// 此前唯独本读取面缺席 → 写点恒 undefined（RW §2.1 断链的最后一环）。
 		...(result.subagentId !== undefined ? { memberRecordId: result.subagentId } : {}),
 		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
 		...(result.toolCalls !== undefined ? { toolCallCount: result.toolCalls.length } : {}),
-		...(usage !== undefined
-			? {
-					usage: {
-						input: usage.input ?? 0,
-						output: usage.output ?? 0,
-						totalTokens: (usage.input ?? 0) + (usage.output ?? 0),
-						...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
-						...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
-						...(usage.cost !== undefined ? { cost: usage.cost } : {}),
-					},
-				}
-			: {}),
-		durationMs: result.durationMs ?? 0,
+	};
+}
+
+/** [toDispatchResult 拆分] usage 换算（input/output 缺席归零，totalTokens = input + output）。 */
+function dispatchUsageOf(usage: NonNullable<AgentResult["usage"]>): NonNullable<StepDispatchResult["usage"]> {
+	const input = usage.input ?? 0;
+	const output = usage.output ?? 0;
+	return {
+		input,
+		output,
+		totalTokens: input + output,
+		...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
+		...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
+		...(usage.cost !== undefined ? { cost: usage.cost } : {}),
 	};
 }
 
@@ -121,10 +133,18 @@ const PROCESS_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly);
  * 端口闭包由创建引擎的那个模块世代持有；reload 后新世代的 `tray-widget` 模块有自己的
  * `trayCtx`/推送实现。经槽转发而不是闭包直取，保证旧引擎的在途事件仍推进新世代的托盘，
  * 不会用已失效的旧 ctx 推送（那会静默停更）。
+ *
+ * 登记点 = 装配代 factory（setupWorkflow2Lifecycle → setWorkflow2HostHooks）：引擎不直接
+ * import 托盘模块（托盘反读装配态会成环——托盘 → engine-assembly 单向依赖）。
  */
 type Workflow2HostHooks = {
 	scheduleTrayPush: () => void;
 };
+
+/** 本世代宿主钩子登记（factory 期调用；reload 后由新世代覆盖）。 */
+export function setWorkflow2HostHooks(hooks: Workflow2HostHooks): void {
+	processSlot().hooks = hooks;
+}
 
 type Workflow2ProcessSlot = {
 	assembly: Workflow2Assembly | undefined;
@@ -201,8 +221,6 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	// reload/factory 重跑语义不变；两入口互斥装载无覆盖冲突。
 	configureCore(createPiHostServices());
 	const slot = processSlot();
-	// 本世代钩子先登记：即使复用旧引擎，后续端口边沿也推到本世代的托盘模块。
-	slot.hooks = { scheduleTrayPush: () => scheduleWorkflow2TrayPush() };
 	if (slot.assembly !== undefined) {
 		logger.debug("[workflow2] factory rerun: reusing the in-process engine (in-flight runs stay controllable)", {
 			activeRuns: slot.assembly.rootSessionId === undefined ? "unbound" : slot.assembly.engine.activeRunIds(slot.assembly.rootSessionId).length,

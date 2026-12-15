@@ -25,13 +25,9 @@ registerTsHook()
 
 // ── ① ReplaySettleOrder：Promise.all 反序落定 + 续跑按历史落定序释放 ─────────────
 
-async function replayOrderGate() {
-  const rig = createEngineRig('b5order')
-  const { reduce, Workflow2Engine } = await importEngine()
-  const paGate = deferred()
-  const pbGate = deferred()
-  const tailGate = deferred()
-  const fake = makeFakePorts({
+/** 反序落定门控行为：pa/pb/tail 各自等 gate + abort 信号即时回埨 aborted。 */
+function makeOrderGateBehaviors(paGate, pbGate, tailGate) {
+  return {
     behaviors: {
       pa: async (call) => {
         if (call.signal?.aborted) return { ok: false, error: { code: 'aborted', message: 'sig' }, durationMs: 1 }
@@ -49,24 +45,11 @@ async function replayOrderGate() {
         return { ok: true, value: 'ok:tail', rawText: 'ok:tail', durationMs: 5 }
       },
     },
-  })
-  const engine = new Workflow2Engine(fake.ports)
-  const scriptPath = writeWorkflowScript(rig.projectDir, 'b5-order', `
-log("round-start");
-const order = [];
-const p0 = agent({ prompt: "branch a", name: "pa" }).then((r) => { order.push("pa"); return r; });
-const p1 = agent({ prompt: "branch b", name: "pb" }).then((r) => { order.push("pb"); return r; });
-const pair = await Promise.all([p0, p1]);
-log("resolve-order:" + order.join(","));
-log("frontier");
-const tail = await agent({ prompt: "tail", name: "tail" });
-return { order, tail: tail.value };
-`)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
-  fact('order-runId', run.runId)
+  }
+}
 
-  // 首跑：pb 先落定（step1 先于 step0）
+/** 首跑：pb 先落定（step1 先于 step0）→ resolve 序锚点 + tail 启动。 */
+async function firstRoundSettleOrder(jp, reduce, paGate, pbGate) {
   const bothStarted = await waitForView(jp, reduce, (v) => v.steps.get(0)?.status === 'running' && v.steps.get(1)?.status === 'running', 30000)
   if (!bothStarted) throw new Error('two branches never started')
   pbGate.resolve('r1')
@@ -76,13 +59,17 @@ return { order, tail: tail.value };
   obs('b5_first_round_order', String(frontier?.message) === 'resolve-order:pb,pa', frontier?.message)
   const tailStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 2, 30000)
   if (!tailStarted) throw new Error('tail step never started')
+}
 
-  // journal 落定序证据：step.settled(1) 先于 step.settled(0)
+/** journal 落定序证据：step.settled(1) 先于 step.settled(0)。 */
+function settleOrderEvidence(jp) {
   const events = readEvents(jp) ?? []
   const settleSeq = events.filter((e) => e.type === 'step.settled').map((e) => e.stepIndex)
   obs('b5_historical_settle_order_1_first', JSON.stringify(settleSeq) === JSON.stringify([1, 0]), JSON.stringify(settleSeq))
+}
 
-  // 中断（tail 在途）→ 续跑：回放集 [1,0] 按历史落定序释放；tail（未落定断点）重派
+/** 中断（tail 在途）→ 续跑：回放集 [1,0] 按历史落定序释放；tail（未落定断点）重派。 */
+async function interruptAndResumeOrder(engine, rig, jp, reduce, run, fake, tailGate) {
   await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'b5 probe interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b5_interrupted_with_two_settled', interrupted?.lifecycle === 'interrupted' && interrupted?.steps.get(0)?.status === 'done' && interrupted?.steps.get(1)?.status === 'done', interrupted?.lifecycle)
@@ -103,6 +90,33 @@ return { order, tail: tail.value };
   // 回放值保真（缓存释放序尾值）
   obs('b5_replay_values_faithful', settled?.settlement?.result?.tail === 'ok:tail', JSON.stringify(settled?.settlement?.result))
   fact('b5-dispatch-log', JSON.stringify(fake.dispatchLog))
+}
+
+async function replayOrderGate() {
+  const rig = createEngineRig('b5order')
+  const { reduce, Workflow2Engine } = await importEngine()
+  const paGate = deferred()
+  const pbGate = deferred()
+  const tailGate = deferred()
+  const fake = makeFakePorts(makeOrderGateBehaviors(paGate, pbGate, tailGate))
+  const engine = new Workflow2Engine(fake.ports)
+  const scriptPath = writeWorkflowScript(rig.projectDir, 'b5-order', `
+log("round-start");
+const order = [];
+const p0 = agent({ prompt: "branch a", name: "pa" }).then((r) => { order.push("pa"); return r; });
+const p1 = agent({ prompt: "branch b", name: "pb" }).then((r) => { order.push("pb"); return r; });
+const pair = await Promise.all([p0, p1]);
+log("resolve-order:" + order.join(","));
+log("frontier");
+const tail = await agent({ prompt: "tail", name: "tail" });
+return { order, tail: tail.value };
+`)
+  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
+  const jp = journalPathOf(rig, run.runId)
+  fact('order-runId', run.runId)
+  await firstRoundSettleOrder(jp, reduce, paGate, pbGate)
+  settleOrderEvidence(jp)
+  await interruptAndResumeOrder(engine, rig, jp, reduce, run, fake, tailGate)
   rig.cleanup()
 }
 
@@ -153,14 +167,84 @@ return { x: x.value, y: y.value };
 
 // ── ③ reuse 互斥 + memberRecordId 透传 ─────────────────────────────────────────
 
-async function reuseMutexAndPassthrough() {
-  const rig = createEngineRig('b5reuse')
-  const { reduce, Workflow2Engine } = await importEngine()
-  const fake = makeFakePorts({
+/** reuse 互斥台架行为：worker 固定成员身份回埨。 */
+function makeReuseBehaviors() {
+  return {
     behaviors: {
       worker: async () => ({ ok: true, value: 'W', rawText: 'W', memberRecordId: 'member-worker-fixed', durationMs: 5 }),
     },
-  })
+  }
+}
+
+/** reuse 互斥 + memberRecordId 透传断言面（结算 + 派发数 + journal 信封链）。 */
+function reuseMutexAssertions(jp, fake, settled) {
+  // 被拒并发步是真实步骤失败：2 done + 1 failed → partially_succeeded（诚实结算）
+  obs('b5_reuse_run_partially_succeeded', reuseSettledOutcomeOk(settled), reuseSettledOutcomeDetail(settled))
+  const result = settled?.settlement?.result
+  // 并发同名 reuse：第二个立即被拒 member_in_flight
+  obs('B5_reuse_in_flight_rejected', reuseInFlightOk(result), result?.secondErrorCode)
+  // 拒绝零派发：worker 真实派发恰两次（first + third；clash 未派发）
+  const workerDispatches = fake.dispatchLog.filter((d) => d.name === 'worker').length
+  obs('b5_clash_zero_dispatch', workerDispatches === 2, workerDispatches)
+  // 步骤结束后复用续写：third 与 first 同一成员身份（memberRecordId 透传）
+  obs('B5_reuse_revive_same_member', reuseReviveOk(result), reuseReviveDetail(result))
+  // 信封 → step.settled 事件透传链
+  const events = readEvents(jp) ?? []
+  const settledWithMember = journalSettledWithMember(events)
+  obs('b5_member_record_id_in_journal', settledWithMember.length === 2, settledWithMember.length)
+  const clashEnvelope = findClashEnvelope(events)
+  obs('b5_clash_settled_failed_envelope', clashEnvelopeOk(clashEnvelope), clashEnvelopeDetail(clashEnvelope))
+}
+
+/** 诚实结算形态断言（2 done + 1 failed → partially_succeeded）。 */
+function reuseSettledOutcomeOk(settled) {
+  return settled?.outcome === 'partially_succeeded'
+}
+
+/** 结算形态 detail（lifecycle/outcome 串）。 */
+function reuseSettledOutcomeDetail(settled) {
+  return `${settled?.lifecycle}/${settled?.outcome}`
+}
+
+/** 并发同名 reuse 第二调被拒断言（member_in_flight）。 */
+function reuseInFlightOk(result) {
+  return result?.secondErrorCode === 'member_in_flight'
+}
+
+/** 复用续写同一成员身份断言（first/third 同 memberRecordId）。 */
+function reuseReviveOk(result) {
+  return result?.first === 'member-worker-fixed' && result?.third === 'member-worker-fixed'
+}
+
+/** 复用续写 detail（first/third 串）。 */
+function reuseReviveDetail(result) {
+  return `${result?.first}/${result?.third}`
+}
+
+/** journal 内携带固定 memberRecordId 的 step.settled 事件（恰两次）。 */
+function journalSettledWithMember(events) {
+  return events.filter((e) => e.type === 'step.settled' && e.memberRecordId === 'member-worker-fixed')
+}
+
+/** clash 被拒步的信封（step.settled + member_in_flight 错误）。 */
+function findClashEnvelope(events) {
+  return events.find((e) => e.type === 'step.settled' && String(e.error ?? '').includes('member_in_flight'))
+}
+
+/** clash 信封失败形态断言（在场 + outcome=failed）。 */
+function clashEnvelopeOk(clashEnvelope) {
+  return clashEnvelope !== undefined && clashEnvelope.outcome === 'failed'
+}
+
+/** clash 信封 detail（outcome/error 前 60 字）。 */
+function clashEnvelopeDetail(clashEnvelope) {
+  return `${clashEnvelope?.outcome}/${String(clashEnvelope?.error ?? '').slice(0, 60)}`
+}
+
+async function reuseMutexAndPassthrough() {
+  const rig = createEngineRig('b5reuse')
+  const { reduce, Workflow2Engine } = await importEngine()
+  const fake = makeFakePorts(makeReuseBehaviors())
   const engine = new Workflow2Engine(fake.ports)
   const scriptPath = writeWorkflowScript(rig.projectDir, 'b5-reuse', `
 log("reuse-round");
@@ -179,22 +263,7 @@ return {
   const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
   const jp = journalPathOf(rig, run.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
-  // 被拒并发步是真实步骤失败：2 done + 1 failed → partially_succeeded（诚实结算）
-  obs('b5_reuse_run_partially_succeeded', settled?.outcome === 'partially_succeeded', `${settled?.lifecycle}/${settled?.outcome}`)
-  const result = settled?.settlement?.result
-  // 并发同名 reuse：第二个立即被拒 member_in_flight
-  obs('B5_reuse_in_flight_rejected', result?.secondErrorCode === 'member_in_flight', result?.secondErrorCode)
-  // 拒绝零派发：worker 真实派发恰两次（first + third；clash 未派发）
-  const workerDispatches = fake.dispatchLog.filter((d) => d.name === 'worker').length
-  obs('b5_clash_zero_dispatch', workerDispatches === 2, workerDispatches)
-  // 步骤结束后复用续写：third 与 first 同一成员身份（memberRecordId 透传）
-  obs('B5_reuse_revive_same_member', result?.first === 'member-worker-fixed' && result?.third === 'member-worker-fixed', `${result?.first}/${result?.third}`)
-  // 信封 → step.settled 事件透传链
-  const events = readEvents(jp) ?? []
-  const settledWithMember = events.filter((e) => e.type === 'step.settled' && e.memberRecordId === 'member-worker-fixed')
-  obs('b5_member_record_id_in_journal', settledWithMember.length === 2, settledWithMember.length)
-  const clashEnvelope = events.find((e) => e.type === 'step.settled' && String(e.error ?? '').includes('member_in_flight'))
-  obs('b5_clash_settled_failed_envelope', clashEnvelope !== undefined && clashEnvelope.outcome === 'failed', `${clashEnvelope?.outcome}/${String(clashEnvelope?.error ?? '').slice(0, 60)}`)
+  reuseMutexAssertions(jp, fake, settled)
   rig.cleanup()
 }
 

@@ -94,90 +94,130 @@ export interface GroupLedgerView { // oe-exempt:20261214:framework:账本视图�
  * memberHasUncoveredFact 判侧同源——攻击轮 A3）。
  */
 export function readGroupLedger(entries: readonly unknown[]): GroupLedgerView {
-  const coveredByGroup = new Map<string, Set<string>>();
-  const deliveriesByGroup = new Map<string, Map<string, number>>();
-  const recordDelivery = (groupId: string, notifyId: string, delivery: unknown): void => {
-    if (typeof notifyId !== "string" || notifyId === "" || typeof delivery !== "number" || delivery < 1) return;
-    let ids = deliveriesByGroup.get(groupId);
-    if (ids === undefined) {
-      ids = new Map<string, number>();
-      deliveriesByGroup.set(groupId, ids);
-    }
-    if (!ids.has(notifyId)) ids.set(notifyId, delivery);
-  };
-  /** outbox 条目 id → 组身份 + 成员事实（ack collected 回指 outbox 的匹配源）。 */
-  const groupMembersByOutboxId = new Map<string, { groupId: string; members: unknown }>();
-  const recordCovered = (groupId: string, members: unknown): void => {
-    if (!Array.isArray(members)) return;
-    const set = coveredByGroup.get(groupId) ?? new Set<string>();
-    for (const m of members) {
-      if (!m || typeof m !== "object") continue;
-      const f = m as Record<string, unknown>;
-      if (typeof f.subagentId !== "string" || typeof f.epoch !== "number" || typeof f.round !== "number") continue;
-      const stopReason = typeof f.stopReason === "string" ? f.stopReason : undefined;
-      for (const key of coveredKeysOfMemberFact({ id: f.subagentId, epoch: f.epoch, round: f.round, stopReason })) {
-        set.add(key);
-      }
-    }
-    coveredByGroup.set(groupId, set);
+  const fold: GroupLedgerFold = {
+    coveredByGroup: new Map(),
+    deliveriesByGroup: new Map(),
+    groupMembersByOutboxId: new Map(),
   };
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") continue;
-    const entry = raw as Record<string, unknown>;
-    if (entry.customType === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
-      const details = entry.details;
-      if (details === null || typeof details !== "object") continue;
-      const fields = details as Record<string, unknown>;
-      const groupId = fields.groupId;
-      if (typeof groupId !== "string" || groupId === "") continue;
-      recordDelivery(groupId, fields.notifyId as string, fields.delivery);
-      recordCovered(groupId, fields.members);
-      continue;
-    }
-    if (entry.customType === "delivery-port-outbox") {
-      // 崩溃窗序号事实：受理已落投递日志但通知条目未落账 → 同幂等键归并计数（交付序号
-      // 不回退；covered 缺席 → 同键重放走 R2 同路径重写，不产新序号文件）。
-      const data = entry.data;
-      if (data === null || typeof data !== "object") continue;
-      const dataFields = data as Record<string, unknown>;
-      const payload = dataFields.payload;
-      if (payload === null || typeof payload !== "object") continue;
-      const payloadFields = payload as Record<string, unknown>;
-      // outbox 载荷 = envelope.payload 原样（customType 在 payload 层；details 是
-      // SubagentGroupNotifyProducer 同构——customType 不在 details 内）。
-      if (payloadFields.customType !== SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) continue;
-      const details = payloadFields.details;
-      if (details === null || typeof details !== "object") continue;
-      const detailFields = details as Record<string, unknown>;
-      const groupId = detailFields.groupId;
-      if (typeof groupId !== "string" || groupId === "") continue;
-      const outboxId = dataFields.id;
-      if (typeof outboxId !== "string" || outboxId === "") continue;
-      recordDelivery(groupId, outboxId, detailFields.delivery);
-      // ack 回指源（append-only 序：outbox 恒先于其 ack 落盘，ack 读到时必已登记）。
-      groupMembersByOutboxId.set(outboxId, { groupId, members: detailFields.members });
-      continue;
-    }
-    if (entry.customType === "delivery-port-ack") {
-      // [MF-2] collect 收取终局 → covered 补齐（不计数）。customType 按值锚定（同
-      // notify-reconcile 口径：本文件不 import port 包，词表漂移 = 退化为漏收，
-      // 保守方向——对账重投由 port 幂等判重吞通知，不炸语义）。
-      const data = entry.data;
-      if (data === null || typeof data !== "object") continue;
-      const dataFields = data as Record<string, unknown>;
-      if (dataFields.outcome !== "collected") continue;
-      const ackId = dataFields.id;
-      if (typeof ackId !== "string" || ackId === "") continue;
-      const outbox = groupMembersByOutboxId.get(ackId);
-      if (outbox === undefined) continue; // 非组交付 / 畸形序（outbox 缺席）→ 不猜
-      recordCovered(outbox.groupId, outbox.members);
-    }
+    applyGroupLedgerEntry(fold, raw as Record<string, unknown>);
   }
   return {
-    covered: (groupId) => coveredByGroup.get(groupId) ?? new Set<string>(),
-    deliveryCount: (groupId) => deliveriesByGroup.get(groupId)?.size ?? 0,
-    deliveryNumberOf: (groupId, notifyId) => deliveriesByGroup.get(groupId)?.get(notifyId),
+    covered: (groupId) => fold.coveredByGroup.get(groupId) ?? new Set<string>(),
+    deliveryCount: (groupId) => fold.deliveriesByGroup.get(groupId)?.size ?? 0,
+    deliveryNumberOf: (groupId, notifyId) => fold.deliveriesByGroup.get(groupId)?.get(notifyId),
   };
+}
+
+/** 账本折叠态（三类条目逐帧累加；闭包 → 显式 ctx 传参，逐条目拆分）。 */
+interface GroupLedgerFold {
+  coveredByGroup: Map<string, Set<string>>;
+  deliveriesByGroup: Map<string, Map<string, number>>;
+  /** outbox 条目 id → 组身份 + 成员事实（ack collected 回指 outbox 的匹配源）。 */
+  groupMembersByOutboxId: Map<string, { groupId: string; members: unknown }>;
+}
+
+/** [readGroupLedger 拆分] 单条目派发（三类 customType 逐帧归并；陌生类型忽略）。 */
+function applyGroupLedgerEntry(fold: GroupLedgerFold, entry: Record<string, unknown>): void {
+  if (entry.customType === SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) {
+    applyLedgerNotifyEntry(fold, entry);
+    return;
+  }
+  if (entry.customType === "delivery-port-outbox") {
+    applyLedgerOutboxEntry(fold, entry);
+    return;
+  }
+  if (entry.customType === "delivery-port-ack") {
+    applyLedgerAckEntry(fold, entry);
+  }
+}
+
+/** 交付序号事实归并（幂等键先见先记；outbox 恒先于其 notify 条目落盘，序号不回退）。 */
+function recordLedgerDelivery(fold: GroupLedgerFold, groupId: string, notifyId: unknown, delivery: unknown): void {
+  if (typeof notifyId !== "string" || notifyId === "" || typeof delivery !== "number" || delivery < 1) return;
+  let ids = fold.deliveriesByGroup.get(groupId);
+  if (ids === undefined) {
+    ids = new Map<string, number>();
+    fold.deliveriesByGroup.set(groupId, ids);
+  }
+  if (!ids.has(notifyId)) ids.set(notifyId, delivery);
+}
+
+/** covered 事实归并（成员事实键集 = coveredKeysOfMemberFact，与判侧同源——攻击轮 A3）。 */
+function recordLedgerCovered(fold: GroupLedgerFold, groupId: string, members: unknown): void {
+  if (!Array.isArray(members)) return;
+  const set = fold.coveredByGroup.get(groupId) ?? new Set<string>();
+  for (const m of members) {
+    if (!m || typeof m !== "object") continue;
+    const f = m as Record<string, unknown>;
+    if (typeof f.subagentId !== "string" || typeof f.epoch !== "number" || typeof f.round !== "number") continue;
+    const stopReason = typeof f.stopReason === "string" ? f.stopReason : undefined;
+    for (const key of coveredKeysOfMemberFact({ id: f.subagentId, epoch: f.epoch, round: f.round, stopReason })) {
+      set.add(key);
+    }
+  }
+  fold.coveredByGroup.set(groupId, set);
+}
+
+/** [applyGroupLedgerEntry 拆分] notify 条目归并（details 判形 → 序号 + covered 双事实）。 */
+function applyLedgerNotifyEntry(fold: GroupLedgerFold, entry: Record<string, unknown>): void {
+  const details = entry.details;
+  if (details === null || typeof details !== "object") return;
+  const fields = details as Record<string, unknown>;
+  const groupId = fields.groupId;
+  if (typeof groupId !== "string" || groupId === "") return;
+  recordLedgerDelivery(fold, groupId, fields.notifyId, fields.delivery);
+  recordLedgerCovered(fold, groupId, fields.members);
+}
+
+/** [applyLedgerOutboxEntry 拆分] outbox 载荷判形（payload 层 customType 锚定 → details）。 */
+function outboxGroupFieldsOf(entry: Record<string, unknown>): { outboxId: string; fields: Record<string, unknown> } | undefined {
+  const data = entry.data;
+  if (data === null || typeof data !== "object") return undefined;
+  const dataFields = data as Record<string, unknown>;
+  const payload = dataFields.payload;
+  if (payload === null || typeof payload !== "object") return undefined;
+  const payloadFields = payload as Record<string, unknown>;
+  // outbox 载荷 = envelope.payload 原样（customType 在 payload 层；details 是
+  // SubagentGroupNotifyProducer 同构——customType 不在 details 内）。
+  if (payloadFields.customType !== SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE) return undefined;
+  const details = payloadFields.details;
+  if (details === null || typeof details !== "object") return undefined;
+  const fields = details as Record<string, unknown>;
+  const outboxId = dataFields.id;
+  if (typeof outboxId !== "string" || outboxId === "") return undefined;
+  return { outboxId, fields };
+}
+
+/** [applyGroupLedgerEntry 拆分] outbox 条目归并：崩溃窗序号事实（受理已落投递日志但通知条目未落账 → 同幂等键归并计数；covered 缺席 → 同键重放走 R2 同路径重写，不产新序号文件）+ ack 回指源登记。 */
+function applyLedgerOutboxEntry(fold: GroupLedgerFold, entry: Record<string, unknown>): void {
+  const group = outboxGroupFieldsOf(entry);
+  if (group === undefined) return;
+  const groupId = group.fields.groupId;
+  if (typeof groupId !== "string" || groupId === "") return;
+  recordLedgerDelivery(fold, groupId, group.outboxId, group.fields.delivery);
+  // ack 回指源（append-only 序：outbox 恒先于其 ack 落盘，ack 读到时必已登记）。
+  fold.groupMembersByOutboxId.set(group.outboxId, { groupId, members: group.fields.members });
+}
+
+/** [applyGroupLedgerEntry 拆分] ack 条目归并：[MF-2] collect 收取终局 → covered 补齐（不计数）。
+ *
+ * customType 按值锚定（同 notify-reconcile 口径：本文件不 import port 包，词表漂移 = 退化为漏收，
+ * 保守方向——对账重投由 port 幂等判重吞通知，不炸语义）。covered 补记不计数（序号事实由
+ * outbox 承载，收取无新序号）；outcome 缺席（push 内核终局，权威 covered 已由 notify 条目
+ * 承载）与 "discarded"（forget 丢弃，交付未发生，对账应重投）不补 covered。
+ */
+function applyLedgerAckEntry(fold: GroupLedgerFold, entry: Record<string, unknown>): void {
+  const data = entry.data;
+  if (data === null || typeof data !== "object") return;
+  const dataFields = data as Record<string, unknown>;
+  if (dataFields.outcome !== "collected") return;
+  const ackId = dataFields.id;
+  if (typeof ackId !== "string" || ackId === "") return;
+  const outbox = fold.groupMembersByOutboxId.get(ackId);
+  if (outbox === undefined) return; // 非组交付 / 畸形序（outbox 缺席）→ 不猜
+  recordLedgerCovered(fold, outbox.groupId, outbox.members);
 }
 
 /**
@@ -377,44 +417,71 @@ export function rebuildGroupMembers(
   }
   for (const name of names) {
     if (!name.endsWith(RECORD_EVENTS_SUFFIX)) continue;
-    const id = name.slice(0, -RECORD_EVENTS_SUFFIX.length);
-    let content: string;
-    try {
-      content = fs.readFileSync(fsJoin(recordsDir, name), "utf-8");
-    } catch {
-      continue;
-    }
-    const events: RecordEvent[] = [];
-    for (const line of content.split("\n")) {
-      if (line === "") continue;
-      const event = parseRecordEventFileLine(line);
-      if (event !== undefined) events.push(event); // 空行/头行/坏行跳过（u0 行解析器内消化）
-    }
-    const foldState: RecordEventFoldState = foldRecordEvents(events);
-    const identity = foldState.identity;
-    if (identity === undefined || identity.groupId === undefined) continue;
-    if (identity.parentRecordId !== baselineRecordId) continue;
-    // 崩溃即空闲（与 store 磁盘重建单规则同源）：fold running = 本世代在途回合已死。
-    // 停因优先级（攻击轮 A2）：settled（收终事实）优先于 roundIdle（过程事实）——
-    // 完成过回合后被中断的成员（fold 同持两帧）必须报中断停因，报成回合停因会把
-    // 中断伪装成 ok。
-    const crashedRunning = foldState.status === "running";
-    const stopReason = crashedRunning
-      ? "interrupted-by-restart"
-      : (foldState.settled?.stopReason ?? foldState.roundIdle?.stopReason);
-    const member: TrackedGroupMember = {
-      id,
-      epoch: foldState.epoch ?? 0,
-      round: foldState.round ?? 0,
-      status: "idle",
-      ...(stopReason !== undefined ? { stopReason } : {}),
-      slug: identity.slug,
-      agent: identity.agent,
-      startedAt: identity.startedAt,
-    };
-    const list = result.get(identity.groupId) ?? [];
-    list.push(member);
-    result.set(identity.groupId, list);
+    rebuildMembersFromRecordFile(recordsDir, name, baselineRecordId, result);
   }
   return result;
+}
+
+/** [rebuildGroupMembers 拆分] 单 .events 文件归并（读失败跳过——宽容读侧，漏员不炸对账）。 */
+function rebuildMembersFromRecordFile(
+  recordsDir: string,
+  name: string,
+  baselineRecordId: string | undefined,
+  result: Map<string, TrackedGroupMember[]>,
+): void {
+  const id = name.slice(0, -RECORD_EVENTS_SUFFIX.length);
+  let content: string;
+  try {
+    content = fs.readFileSync(fsJoin(recordsDir, name), "utf-8");
+  } catch {
+    return;
+  }
+  const foldState = foldRecordEvents(parseRecordEventLines(content));
+  const tracked = trackedMemberOf(id, foldState, baselineRecordId);
+  if (tracked === undefined) return;
+  const list = result.get(tracked.groupId) ?? [];
+  list.push(tracked.member);
+  result.set(tracked.groupId, list);
+}
+
+/** [rebuildMembersFromRecordFile 拆分] 文件内容 → 事件数组（空行/头行/坏行跳过——u0 行解析器内消化）。 */
+function parseRecordEventLines(content: string): RecordEvent[] {
+  const events: RecordEvent[] = [];
+  for (const line of content.split("\n")) {
+    if (line === "") continue;
+    const event = parseRecordEventFileLine(line);
+    if (event !== undefined) events.push(event);
+  }
+  return events;
+}
+
+/** [trackedMemberOf 拆分] 停因选择（攻击轮 A2）：settled（收终事实）优先于 roundIdle（过程事实）；
+ *  fold 仍 running = 本世代在途回合已死 → interrupted-by-restart。完成过回合后被中断的成员
+ *  （fold 同持两帧）必须报中断停因，报成回合停因会把中断伪装成 ok。 */
+function memberStopReasonOf(foldState: RecordEventFoldState): string | undefined {
+  if (foldState.status === "running") return "interrupted-by-restart";
+  return foldState.settled?.stopReason ?? foldState.roundIdle?.stopReason;
+}
+
+/** [rebuildMembersFromRecordFile 拆分] fold → 组成员表条目（identity/parent 不符 → undefined）。 */
+function trackedMemberOf(
+  id: string,
+  foldState: RecordEventFoldState,
+  baselineRecordId: string | undefined,
+): { groupId: string; member: TrackedGroupMember } | undefined {
+  const identity = foldState.identity;
+  if (identity === undefined || identity.groupId === undefined) return undefined;
+  if (identity.parentRecordId !== baselineRecordId) return undefined;
+  const stopReason = memberStopReasonOf(foldState);
+  const member: TrackedGroupMember = {
+    id,
+    epoch: foldState.epoch ?? 0,
+    round: foldState.round ?? 0,
+    status: "idle",
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    slug: identity.slug,
+    agent: identity.agent,
+    startedAt: identity.startedAt,
+  };
+  return { groupId: identity.groupId, member };
 }

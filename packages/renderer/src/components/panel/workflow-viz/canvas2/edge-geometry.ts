@@ -201,43 +201,63 @@ function assignSkipLanes(skips: GeoEdge[], nodes: Readonly<Record<string, GeoNod
     const a = nodes[edge.from]
     const b = nodes[edge.to]
     if (a === undefined || b === undefined) continue
-    const x1 = Math.min(a.x, b.x)
-    const x2 = Math.max(a.x + a.w, b.x + b.w)
-    let top = Number.POSITIVE_INFINITY
-    for (const n of all) {
-      if (n.x + n.w > x1 && n.x < x2 && n.y < top) top = n.y
-    }
-    if (top === Number.POSITIVE_INFINITY) top = Math.min(a.y, b.y)
-    let laneY = top - SKIP_LANE_TOP_GAP
-    let collided = true
-    while (collided) {
-      collided = false
-      for (const used of usedLaneY) {
-        if (Math.abs(used - laneY) < SKIP_LANE_MIN_CLEARANCE) {
-          laneY = used - SKIP_LANE_MIN_CLEARANCE
-          collided = true
-          break
-        }
-      }
-    }
+    const laneY = skipLaneYOf(a, b, all, usedLaneY)
     usedLaneY.push(laneY)
-    // 走廊 x：同源列 + 同方向计数错开；canvas2 间隙紧张时压缩比例 + 减半步距
-    const dir = b.x >= a.x ? 1 : -1
-    const key = `${Math.round(a.x)}:${dir > 0 ? 'R' : 'L'}`
-    const k = usedCorridor[key] ?? 0
-    usedCorridor[key] = k + 1
-    const gutter = Math.max(0, dir > 0 ? b.x - (a.x + a.w) : a.x - (b.x + b.w))
-    const offset =
-      gutter >= SKIP_CORRIDOR_BASE * GUTTER_FULL_INSET_FACTOR
-        ? SKIP_CORRIDOR_BASE + SKIP_CORRIDOR_STEP * k
-        : Math.max(SKIP_CORRIDOR_COMPACT_MIN, Math.round(gutter * SKIP_CORRIDOR_COMPACT_FACTOR)) + SKIP_CORRIDOR_COMPACT_STEP * k
-    const xIn = (dir > 0 ? a.x + a.w : a.x) + dir * offset
-    const xOut = (dir > 0 ? b.x : b.x + b.w) - dir * offset
+    const { xIn, xOut } = skipCorridorPlanOf(a, b, usedCorridor)
     plans.set(edge.id, { laneY, xIn, xOut })
   }
   const minLane = Math.min(...usedLaneY)
   const padTop = Math.max(0, SKIP_LANE_TOP_MIN - minLane)
   return { plans, padTop }
+}
+
+/** [assignSkipLanes 拆分] 单边走廊 y：候选 = 横跨区间内节点最高顶 − TOP_GAP，与已用虚行净距不足 CLEARANCE 则逐级上移。 */
+function skipLaneYOf(
+  a: GeoNode,
+  b: GeoNode,
+  all: readonly GeoNode[],
+  usedLaneY: readonly number[],
+): number {
+  const x1 = Math.min(a.x, b.x)
+  const x2 = Math.max(a.x + a.w, b.x + b.w)
+  let top = Number.POSITIVE_INFINITY
+  for (const n of all) {
+    if (n.x + n.w > x1 && n.x < x2 && n.y < top) top = n.y
+  }
+  if (top === Number.POSITIVE_INFINITY) top = Math.min(a.y, b.y)
+  let laneY = top - SKIP_LANE_TOP_GAP
+  let collided = true
+  while (collided) {
+    collided = false
+    for (const used of usedLaneY) {
+      if (Math.abs(used - laneY) < SKIP_LANE_MIN_CLEARANCE) {
+        laneY = used - SKIP_LANE_MIN_CLEARANCE
+        collided = true
+        break
+      }
+    }
+  }
+  return laneY
+}
+
+/** [assignSkipLanes 拆分] 走廊 x 注册 + 端点出入 x（同源列 + 同方向计数错开；间隙紧张时压缩比例 + 减半步距）。 */
+function skipCorridorPlanOf(a: GeoNode, b: GeoNode, usedCorridor: Record<string, number>): { xIn: number; xOut: number } {
+  const dir = b.x >= a.x ? 1 : -1
+  const key = `${Math.round(a.x)}:${dir > 0 ? 'R' : 'L'}`
+  const k = usedCorridor[key] ?? 0
+  usedCorridor[key] = k + 1
+  const gutter = Math.max(0, dir > 0 ? b.x - (a.x + a.w) : a.x - (b.x + b.w))
+  const offset = skipCorridorOffsetOf(gutter, k)
+  const xIn = (dir > 0 ? a.x + a.w : a.x) + dir * offset
+  const xOut = (dir > 0 ? b.x : b.x + b.w) - dir * offset
+  return { xIn, xOut }
+}
+
+/** [skipCorridorPlanOf 拆分] 走廊偏移（间隙充足用基准 + 步距；紧张时压缩比例 + 紧凑步距）。 */
+function skipCorridorOffsetOf(gutter: number, k: number): number {
+  return gutter >= SKIP_CORRIDOR_BASE * GUTTER_FULL_INSET_FACTOR
+    ? SKIP_CORRIDOR_BASE + SKIP_CORRIDOR_STEP * k
+    : Math.max(SKIP_CORRIDOR_COMPACT_MIN, Math.round(gutter * SKIP_CORRIDOR_COMPACT_FACTOR)) + SKIP_CORRIDOR_COMPACT_STEP * k
 }
 
 // ── 回边通道分层（R-B2 移植）───────────────────────────────────────────────
@@ -383,17 +403,42 @@ export function routeEdges(
   const routed: RoutedEdge[] = []
   const usable = edges.filter((e) => nodes[e.from] !== undefined && nodes[e.to] !== undefined)
 
-  // 自环（同节点重入；派生层仅在单卡泳道回边时产出）
+  routeSelfEdges(usable, nodes, routed)
+
+  // 回边：分层通道 + 通道标注线
+  const backs = usable.filter((e) => e.kind === 'back')
+  const { channels, lanePadBottom: backPads } = assignBackChannels(backs, nodes, laneBottoms)
+  routeBackEdges(backs, nodes, channels, routed)
+
+  // 跨 ≥2 列前向边：虚节点行分配
+  const skips = usable.filter((e) => e.kind === 'forward' && e.spanCols >= SKIP_SPAN_THRESHOLD)
+  const { plans, padTop } = assignSkipLanes(skips, nodes)
+  routeSkipEdges(skips, nodes, plans, routed)
+
+  routeBusEdges(usable, nodes, routed)
+  routeForwardEdges(usable, nodes, routed)
+
+  const lanePadBottom: Record<number, number> = { ...backPads }
+  return { routed, lanePadBottom, padTop }
+}
+
+/** [routeEdges 拆分] 自环段（同节点重入；派生层仅在单卡泳道回边时产出）。 */
+function routeSelfEdges(usable: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>, routed: RoutedEdge[]): void {
   for (const edge of usable) {
     if (edge.kind !== 'self' || edge.from !== edge.to) continue
     const a = nodes[edge.from]
     if (a === undefined) continue
     routed.push({ edge, d: selfPath(a), junctions: [] })
   }
+}
 
-  // 回边：分层通道 + 通道标注线
-  const backs = usable.filter((e) => e.kind === 'back')
-  const { channels, lanePadBottom: backPads } = assignBackChannels(backs, nodes, laneBottoms)
+/** [routeEdges 拆分] 回边段（分层通道 y + 通道标注）。 */
+function routeBackEdges(
+  backs: GeoEdge[],
+  nodes: Readonly<Record<string, GeoNode>>,
+  channels: Map<string, EdgeChannel>,
+  routed: RoutedEdge[],
+): void {
   for (const edge of backs) {
     const a = nodes[edge.from]
     const b = nodes[edge.to]
@@ -401,10 +446,15 @@ export function routeEdges(
     if (a === undefined || b === undefined || channel === undefined) continue
     routed.push({ edge, d: backPath(a, b, channel.y), junctions: [], channel })
   }
+}
 
-  // 跨 ≥2 列前向边：虚节点行分配
-  const skips = usable.filter((e) => e.kind === 'forward' && e.spanCols >= SKIP_SPAN_THRESHOLD)
-  const { plans, padTop } = assignSkipLanes(skips, nodes)
+/** [routeEdges 拆分] 跨列前向段（虚节点行 y + 走廊出入 x）。 */
+function routeSkipEdges(
+  skips: GeoEdge[],
+  nodes: Readonly<Record<string, GeoNode>>,
+  plans: Map<string, SkipPlan>,
+  routed: RoutedEdge[],
+): void {
   for (const edge of skips) {
     const a = nodes[edge.from]
     const b = nodes[edge.to]
@@ -412,8 +462,10 @@ export function routeEdges(
     if (a === undefined || b === undefined || plan === undefined) continue
     routed.push({ edge, d: skipPath(a, b, plan, edge.fromPort, edge.toPort), junctions: [] })
   }
+}
 
-  // 汇流总线
+/** [routeEdges 拆分] 汇流总线段。 */
+function routeBusEdges(usable: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>, routed: RoutedEdge[]): void {
   for (const edge of usable) {
     if (edge.kind !== 'bus') continue
     const a = nodes[edge.from]
@@ -422,23 +474,17 @@ export function routeEdges(
     const { d, junctions } = busPath(a, [b])
     routed.push({ edge, d, junctions })
   }
+}
 
-  // 常规前向：同列细道（车道按列计数错开）/ 相邻列走廊
+/** [routeEdges 拆分] 常规前向段（同列细道：车道按列计数错开 / 相邻列走廊）。 */
+function routeForwardEdges(usable: GeoEdge[], nodes: Readonly<Record<string, GeoNode>>, routed: RoutedEdge[]): void {
   const laneCounter = new Map<string, number>()
   for (const edge of usable) {
     if (edge.kind !== 'forward' || edge.spanCols >= SKIP_SPAN_THRESHOLD) continue
     const a = nodes[edge.from]
     const b = nodes[edge.to]
     if (a === undefined || b === undefined) continue
-    let labelAnchor: RoutedEdge['labelAnchor']
-    if (edge.declaration !== undefined) {
-      // 声明边标签锚点 = 两端点的几何中点（走廊/细道形态下都落在边身附近；确定性、
-      // 零测量——文本渲染归连线组件）。
-      labelAnchor = {
-        x: Math.round((a.x + a.w + b.x) / HALF_DIVISOR),
-        y: Math.round((portY(a, edge.fromPort) + portY(b, edge.toPort)) / HALF_DIVISOR),
-      }
-    }
+    const labelAnchor = forwardLabelAnchorOf(edge, a, b)
     if (isSameColumn(a, b)) {
       const key = `${Math.round(a.x)}:${Math.round(a.y + a.h)}`
       const laneIndex = laneCounter.get(key) ?? 0
@@ -448,7 +494,13 @@ export function routeEdges(
       routed.push({ edge, d: corridorPath(a, b, edge.fromPort, edge.toPort), junctions: [], labelAnchor })
     }
   }
+}
 
-  const lanePadBottom: Record<number, number> = { ...backPads }
-  return { routed, lanePadBottom, padTop }
+/** [routeForwardEdges 拆分] 声明边标签锚点 = 两端点的几何中点（走廊/细道形态下都落在边身附近；确定性、零测量——文本渲染归连线组件）。 */
+function forwardLabelAnchorOf(edge: GeoEdge, a: GeoNode, b: GeoNode): RoutedEdge['labelAnchor'] {
+  if (edge.declaration === undefined) return undefined
+  return {
+    x: Math.round((a.x + a.w + b.x) / HALF_DIVISOR),
+    y: Math.round((portY(a, edge.fromPort) + portY(b, edge.toPort)) / HALF_DIVISOR),
+  }
 }
