@@ -100,6 +100,28 @@ file-filter-input input → store.setFilter(query)（useFileTree 200ms 防抖提
        → 全无匹配 → 派生视图空 → file-empty 显示
 ```
 
+### 4.4 实时刷新链路（realtime-file-refresh，`file:changed` 帧 → 展开中目录重拉）
+
+```
+外部进程写 session cwd（编辑器 / git / 构建脚本；来源不限 AI 工具）
+  └─ runtime infra CwdWatcher：递归 fs.watch(cwd) → 启动期合成根事件丢弃 → 排除首段
+       （node_modules / dist / build / coverage / .next / .cache / .turbo；.git 内只滤 *.lock）
+       → 路径去重 + >1000 折叠 all:true → setImmediate 轮次合帧（零 timer）
+       → 组合根：gitStateService.invalidateByCwd + 对 observe 了该 cwd 的每个 session publish
+         `file:changed { sessionId, changes:[{type,path}], all?, reason? }`（只带 type / path）
+  └─ renderer FileView（useFileTree.setupLiveInvalidation，useSessionEvents per-sid 订阅）
+       → applyInvalidation：按父目录链 fileTreeStore.invalidate（文件 → 父目录；目录 → 父目录；
+         顶层 → '' 根；预载一级目录无记录也登记）→ 展开中目录 + 顶层根立即重拉
+       → 重拉经模块级尾随队列 createInflightDedup({ trailing: true })：1 跑 + 1 排、零 timer
+         （在途期间新失效合并为一次补拉）；不翻 loading（children 原位替换，展开态 / 滚动 /
+         选中不跳变）；失败落 error 态（既有 file-tree-error-<path> 占位行）
+       → 顶层根重拉走 store.mergeRootTree（保已展开目录的懒加载 children，已删路径 graceful 移除）
+  └─ useGitStatus：同一帧 → git.status 重拉（外部 git add 只写 .git/index 也能反映到变更集）
+  └─ AI turn 边界的 message.file_changes ready 帧 → 同一入口 applyInvalidation（两路信号一处合并）
+```
+
+设计 SSOT：ADR-0219（docs/adr/decisions.md）；帧契约：`packages/shared/src/file-changed.ts`；`type` 字段仅提示不作语义（darwin 文件内容修改也报 `rename`），消费方一律按 path 裁决。
+
 ## 5. mock 数据
 
 [`transport/mock/file.ts`](../../packages/core/src/transport/mock/file.ts) + [`transport/mock/git.ts`](../../packages/core/src/transport/mock/git.ts)：
@@ -154,6 +176,27 @@ pnpm dev
 - 真实 git status 解析（pi 的 git 输出格式）
 - 大型项目性能（懒加载是否真的只加载一级）
 - 路径检查（BC-3 白名单：file.read 允许 3 全局目录 + session.cwd 子树）
+
+### 7.1 实时刷新（file:changed）验收口径（realtime-file-refresh，e2e-map rule E2E-FILELIVE-01 的 authority）
+
+真机 case 经 verify-taiji 驱动（仓内薄壳 `e2e/file-live/<slug>.mjs` → `.agents/skills/verify-taiji/scenarios/rt-<slug>.mjs`），每 case 自建临时 git 仓库作 session cwd（外部写文件 / git 操作只发生在该仓库），三通道互证：
+
+| 通道 | 观测点 |
+|------|--------|
+| A（UI） | `file-tree-dir-{path}` / `file-tree-file-{path}` / `file-tree-error-{path}` 行的可见性；`file-tree-dir-{path}` 的 `aria-expanded`（刷新前后恒 `true`）；滚动容器 `scrollTop` 前后差 ≤ 2px；选中行 testid 不变；行 DOM 节点身份（刷新前给可见行打标记，刷新后标记仍在 = 无整树重渲染） |
+| B（协议） | 第二条 WS 连接 `session.subscribe` 后收 `file:changed` 帧：必带 `sessionId`、只带 `type` / `path`（无 content / text）、不含根 basename 合成路径；CDP `Network.webSocketFrameSent` 计 renderer 发出的 `file.tree.expand` / `file.tree` 请求（只读） |
+| C（磁盘） | 临时仓库 `ls` / `git status --porcelain` 与树行对照 |
+
+| case | 判据 |
+|------|------|
+| T1 外部新建出现在已展开目录 | 新行出现；`src` / `src/lib` aria-expanded 不变；`src/lib` 自动重拉恰一次、`src` 零次 |
+| T2 删除 / 重命名 | 旧路径行消失、新路径行出现；对应父目录各重拉一次 |
+| T3 顶层新建 / 删除 | 首层列表出现 / 消失（事件父为空串 → `file.tree` 重拉根，展开目录 children 保留） |
+| T4 刷新稳定 | 三层 aria-expanded 全保持、scrollTop 差 ≤ 2px、选中行不变、行节点身份不变；刷新前 / 中 / 后三帧截屏 |
+| T5 排除目录 / .git 索引 | node_modules / dist 内写入零帧零重拉；外部 `git add` → 一帧（含 `.git/index`）、git 面暂存态翻转、树不重拉 `.git/` 路径 |
+| T6 checkout 风暴 | 两分支各 200 文件来回切一次：`file:changed` 帧 ≤ 20 且单帧路径 ≤ 1000 或 `all:true`；树与磁盘一致 |
+| T7 在途尾随重拉 | 首次重拉 reply 被扣留期间连续 3 次新建 → 放行后 `file.tree.expand` 请求 = 首次 + 1；终态 = 磁盘 |
+| T8 目录删除 / 权限错误 | 展开中目录被 `rm -rf` → 父目录重拉后行消失；`chmod 000` → `file-tree-error-<B>` 持久占位，点击占位行折叠、再点目录行重发 expand；`chmod 755` 后折叠再展开进 loaded；同帧其他目录照常 |
 
 ## 8. Playwright E2E 测试（已落地）
 
