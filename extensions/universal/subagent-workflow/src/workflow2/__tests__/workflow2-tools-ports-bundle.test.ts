@@ -16,18 +16,13 @@
 //    throw 且错误信息含 tried 列表（候选构造含 stagedSiblingPath 的 import.meta.url
 //    推导，两用例都会实际执行该分支）。
 //
-// [已知生产缺陷记录 2026-12-15，本轮只测不改产码] staged 候选的两级上跳（"..",
-// ".."）在打包/staged 形态解析到错误层级：bundle 后本文件平铺进 <staged>/@zhushanwen/
-// pi-subagent-workflow/index.js，dirname 即扩展包根，两级上跳落到 Resources/extensions/
-// 而真实 staged 布局是包目录内 workflows/batch.js（bundle-extensions.mjs copyWorkflowDir
-// → join(outDir, "workflows")）。实证：对仓内 staged 树复刻实现推导 → candidates 命中
-// Resources/extensions/workflows/batch.js（不存在），实际文件在
-// apps/electron/resources/extensions/@zhushanwen/pi-subagent-workflow/workflows/batch.js。
-// 打包态无 node_modules → npm 候选必败 → 唯一候选 staged 落空 → subagent_batch 恒抛
-// "builtin batch.js template not found"（dev 源码形态被 npm-resolve 候选掩盖）。
-// 修复落定后补 S1 点名的 staged 形态命中断言（tmp 构造 <staged>/@zhushanwen/
-// pi-subagent-workflow/{index.js,workflows/batch.js} 布局 + 断言同包目录命中）——
-// 在现实现下该断言恒红，故本文件不写假绿断言。
+// [生产缺陷修复记录 2026-12-15] staged 候选曾用两级上跳（"..", ".."）——bundle 后本
+// 文件平铺进 <staged>/@zhushanwen/pi-subagent-workflow/index.js，dirname 即扩展包根，
+// 两级上跳落到 Resources/extensions/ 而真实 staged 布局是包目录内 workflows/batch.js
+// （bundle-extensions.mjs copyWorkflowDir → join(outDir, "workflows")）。打包态无
+// node_modules → npm 候选必败 → subagent_batch 恒抛（dev 源码形态被 npm-resolve 候选
+// 掩盖，electron-build/extension-api 审查 C1 同点）。已修为零上跳；下方 S1 防回归断言
+// 锁定该形态。
 //
 // ── 域 A3（engine-assembly-ports）：assembleWorkflow2 构造的 Workflow2EnginePorts ──
 // dispatchStep（Service 缺席 fail-closed / 结果映射）/ findRunningMembers / assertModelAvailable /
