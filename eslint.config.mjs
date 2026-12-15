@@ -1182,10 +1182,13 @@ export default [
   // [H3/R4 已消解] 注释）。fix(subagent-notify) reconcile epoch 批次后折算 502 > 500 微超——按
   // 「微超即提额，保留软上限告警」先例（pi-provider-store 508→520 同型）设 max 520；壳面再拆属
   // 独立重构任务。
+  // [M2 2026-12-14] 组域装配净增（groupTracker 字段 deps + session_start 对账接线 +
+  // groupStats 转发 + 成员注销 guard——闭包本体已外移 notify/group-assembly.ts）后折算 541
+  // 微超——同型提额 545（「微超即提额」），「增长即告警」语义维持；组域再拆归独立重构任务。
   {
     files: ['packages/subagent-core/src/execution/subagent-service.ts'],
     rules: {
-      'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
     },
   },
 ];

@@ -52,9 +52,9 @@ import {
   type InitializeParams,
   type InitializeResult,
   type ProbeReport,
-  type ReadParams,
+  type EngineReadParams,
   type ReverseResponseResult,
-  type RunParams,
+  type EngineRunParams,
   type SessionView,
   type SetModelParams,
   type SetModelResult,
@@ -67,7 +67,7 @@ import {
 import { PI_ADAPTER_VERSION } from "./constants.ts";
 import { listPiModels, resolvePiAgentDir, validatePiModel } from "./engine-query.ts";
 import { PiEngine } from "./pi-engine.ts";
-import { parseCtxModel, type EnginePort, type EngineStream, type EngineCtxModel, type RunContext } from "./port-types.ts";
+import { parseCtxModel, type EnginePort, type EngineStream, type EngineCtxModel, type EngineRunContext } from "./port-types.ts";
 import { toErrorMessage } from "./error-message.ts";
 
 const logger = getLogger("pi-engine-cli");
@@ -137,9 +137,9 @@ export class EngineProtocolServer {
       initialize: (params) => this.initialize(params as InitializeParams),
       probe: (params) =>
         this.engine.probe(typeof params === "object" && params !== null ? (params as { force?: boolean }) : undefined) as Promise<ProbeReport>,
-      run: (params) => this.run(params as RunParams),
+      run: (params) => this.run(params as EngineRunParams),
       cancel: (params) => this.cancel(params as { runId: string; reason: string }),
-      read: (params) => this.read(params as ReadParams),
+      read: (params) => this.read(params as EngineReadParams),
       // 查询范围两方法路由 engine-query（pi-workflow-run-resource-model §3.3 决策 11
       // 方案 B：读 pi 数据目录 json，不经 engine 实例——PiEngine 本就未实装该可选能力）
       listModels: () => ({ models: listPiModels(this.queryAgentDir) }),
@@ -176,9 +176,9 @@ export class EngineProtocolServer {
     return result;
   }
 
-  // ── run：协议载荷 → 本地 AgentCallOpts/RunContext；事件 → 通知/host 通道 ──
+  // ── run：协议载荷 → 本地 AgentCallOpts/EngineRunContext；事件 → 通知/host 通道 ──
 
-  private async run(params: RunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
+  private async run(params: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
     if (!this.initialized) throw notInitializedError();
     if (params.resume !== undefined) this.assertResumeRunFrame(params.resume);
     const { runId, task, ctx } = params;
@@ -228,12 +228,12 @@ export class EngineProtocolServer {
     assertChatConversationSupported(this.engine.id, this.engine.capabilities());
   }
 
-  /** RunContext 装配（协议 ctx 还原 + host/* 反向通道接线；事件 seq 由 emitEvent 计数）。 */
+  /** EngineRunContext 装配（协议 ctx 还原 + host/* 反向通道接线；事件 seq 由 emitEvent 计数）。 */
   private buildRunContext(
-    params: RunParams,
+    params: EngineRunParams,
     controller: AbortController,
     chatRecordId: string | undefined,
-  ): RunContext {
+  ): EngineRunContext {
     const { runId, ctx } = params;
     const ctxModel: EngineCtxModel | undefined = parseCtxModel(ctx.ctxModel);
     const stream: EngineStream | undefined = ctx.streamMode === "stream"
@@ -295,7 +295,7 @@ export class EngineProtocolServer {
     return { ok: true };
   }
 
-  private read(params: ReadParams): Promise<SessionView> {
+  private read(params: EngineReadParams): Promise<SessionView> {
     return this.engine.read({ data: params.handle });
   }
 

@@ -102,6 +102,8 @@ const SCRIPTS_GUARD_FILES = [
   // TEST_FILE_RE 单源 ↔ install-hooks.sh shell 镜像机器对账单测（branch-review G2：4 处手抄镜像
   // 零对账，演进静默劈叉；真仓文件逐字断言，零 fixture；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/test-file-patterns.test.mjs',
+  // strip-comments walker 逐字节等价锁单测（scripts/lib/strip-comments.mjs 单源收编；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/strip-comments.test.mjs',
 ]
 
 /**

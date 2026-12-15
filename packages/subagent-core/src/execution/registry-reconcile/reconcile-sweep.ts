@@ -66,13 +66,13 @@ const logger = getLogger("subagents");
  *  磁盘 findLightById 两级）。 */
 export type SupervisedRecordState =
   /** 活跃（真在跑 / [two-state-convergence U4] 轮终翻边 idle——sweep 只对账
-   *  pending-notifications registry，轮终 record 的注销已随 markRoundIdle 簿记⑧
+   *  pending-notifications registry，轮终 record 的注销已随 settleRound 簿记⑧
    *  发射、不在册，保守归 active 不动）——不动。 */
   | "active"
   /** 终态（closed / 失联结清），携 settlementReason——pending 注销 reason 的
-   *  直通载体，字段名按结清事实词正名（不借 ClosedReason 词表语义名：lost 等
+   *  直通载体，字段名按结清事实词正名（不借 SubagentClosedReason 词表语义名：lost 等
    *  结清值不在该词表）。直通值域横跨 SettlementReason（词表内直通）∪ 历史
-   *  ClosedReason ∪ run 侧 DoneReason 派生 ∪ adopted StopReason（三族词表外
+   *  SubagentClosedReason ∪ run 侧 DoneReason 派生 ∪ adopted SubagentStopReason（三族词表外
    *  直通）——类型保持 string 宽容是设计内合法产出，词表判读统一交下游
    *  extension-protocol resolveSettlementReason 解析表（词表外落 unknown，
    *  fail-visible），不在此层收窄封闭。 */

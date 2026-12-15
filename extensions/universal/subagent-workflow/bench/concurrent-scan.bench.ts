@@ -4,7 +4,7 @@
 // 上游 .taiji-harness/2026-08-15-subagent-workflow-perf/sessions-index-design.md）。
 //
 // 场景：模拟 taiji session-pool 的多个 pi 进程共享同一 sessionsDir——同进程内起
-// N 个 RecordStore 实例各循环 M 轮 collectRecords（同进程多实例交错，非跨进程并发：
+// N 个 SubagentRecordStore 实例各循环 M 轮 collectRecords（同进程多实例交错，非跨进程并发：
 // 写路径 tmp(pid)+fsync+rename 与跨进程相同，交错已覆盖 rename 竞争窗口），外部随机
 // append/touch 制造文件变化（append 只追加不含 "subagent-identity" 特征串的纯日志行——
 // identity 探测结论不变，原始证据文档 固定；touch 只改 mtime）。写入侧为 tmp(pid+seq)+rename
@@ -31,9 +31,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { RecordStore } from "@zhushanwen/subagent-core";
+import { SubagentRecordStore } from "@zhushanwen/subagent-core";
 import { INDEX_FILENAME } from "@zhushanwen/subagent-core/execution/persistence/sessions-index.ts";
-import type { SubagentRecord } from "@zhushanwen/subagent-core";
+import type { SubagentRecordView } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 const DEFAULT_WORKERS = 3;
@@ -85,7 +85,7 @@ interface ParsedArgs {
 const USAGE = `用法: npx tsx bench/concurrent-scan.bench.ts <sessionsDir> [--workers N] [--iters N] [--limit N] [--seed N]
 
   <sessionsDir>  真实 sessions 目录的【副本】路径（如 /tmp/bench-enc/<enc>/sessions）
-  --workers N    并发 RecordStore 实例数（默认 ${DEFAULT_WORKERS}）
+  --workers N    并发 SubagentRecordStore 实例数（默认 ${DEFAULT_WORKERS}）
   --iters N      每实例 collectRecords 轮数（默认 ${DEFAULT_ITERS}）
   --limit N      collectRecords limit（默认 ${DEFAULT_LIMIT}）
   --seed N       随机种子（默认 ${DEFAULT_SEED}，固定种子可复现变异序列）`;
@@ -154,7 +154,7 @@ function parseArgs(argv: readonly string[]): { ok: true; value: ParsedArgs } | {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function projectRecords(records: readonly SubagentRecord[]): string[] {
+function projectRecords(records: readonly SubagentRecordView[]): string[] {
 	return records.map((r) => [r.id, r.agent, r.task, r.rootSessionId ?? "", r.status].join("\u0001"));
 }
 
@@ -308,8 +308,8 @@ function buildGroundTruth(args: {
 	resolvedSessionsDir: string;
 }): { ok: true; gt: string[]; recordCount: number } | { ok: false } {
 	rmIndexArtifacts(args.encDir);
-	const gtStore = new RecordStore(() => args.sessionsDir);
-	let gtRecords: readonly SubagentRecord[];
+	const gtStore = new SubagentRecordStore(() => args.sessionsDir);
+	let gtRecords: readonly SubagentRecordView[];
 	try {
 		gtRecords = gtStore.collectRecords(args.limit, "all");
 	} finally {
@@ -372,8 +372,8 @@ async function runConcurrentPhase(args: {
 	}
 
 	// ── 并发阶段：N 实例 × M 轮，轮间随机变异，yield 让在途写与下一轮扫描交错 ──
-	const stores: RecordStore[] = [];
-	for (let w = 0; w < workers; w++) stores.push(new RecordStore(() => sessionsDir));
+	const stores: SubagentRecordStore[] = [];
+	for (let w = 0; w < workers; w++) stores.push(new SubagentRecordStore(() => sessionsDir));
 	const mismatches: string[] = [];
 	const t0 = performance.now();
 	let indexRewrites = 0;

@@ -1,19 +1,19 @@
 // src/execution/assembly/agent-result-mapper.ts
 //
-// D-A10: subagents AgentResult → workflow AgentResult 映射。
+// D-A10: subagents SubagentSessionResult → workflow SubagentSessionResult 映射。
 // 纯 DTO 映射函数——executeAndAwait 出口调，SAR 不感知形状差异。
 //
 // 接线层级：[模块内直调] —— SubagentService.executeAndAwait 出口调。
 
 import type { AgentResult as WorkflowAgentResult, AgentUsage as WorkflowAgentUsage, ToolCallEntry } from "../../shared/agent-call-types.ts";
-import type { AgentResult as SubagentsAgentResult } from "../domain/record-model.ts";
+import type { SubagentSessionResult as SubagentsAgentResult } from "../domain/record-model.ts";
 import type { AgentUsageTotal, ToolCall } from "./types.ts";
 
 /** safeStringify 的 JSON 截断长度（字符），防大对象拼进 toolCalls 挤爆 trace。 */
 const TOOL_ARGS_JSON_MAX_CHARS = 500;
 
 /**
- * D-A10: subagents AgentResult → workflow AgentResult 映射。
+ * D-A10: subagents SubagentSessionResult → workflow SubagentSessionResult 映射。
  *
  * 字段映射表：
  *   subagents                         → workflow
@@ -28,11 +28,14 @@ const TOOL_ARGS_JSON_MAX_CHARS = 500;
  *   usage (AgentUsageTotal)           → usage (AgentUsage: input/output/cacheRead/cacheWrite/cost/contextTokens/turns)
  *   toolCalls (ToolCall[])            → toolCalls (ToolCallEntry[]: name/input)
  *
- * @param r subagents 管道产出的 AgentResult（runSpawn/collectResult 出口形状）
- * @returns workflow 编排层消费的 AgentResult（executeAgentCall/finalizeCall 入参形状）
+ * @param r subagents 管道产出的 SubagentSessionResult（runSpawn/collectResult 出口形状）
+ * @param subagentId 本调用的 record id（[conformance MF-6] 可选——调用方从 record 透传，
+ *   经 AgentResult.subagentId 进 workflow2 StepDispatchResult.memberRecordId；缺省不落键）
+ * @returns workflow 编排层消费的 SubagentSessionResult（executeAgentCall/finalizeCall 入参形状）
  */
 export function mapToWorkflowAgentResult(
   r: SubagentsAgentResult,
+  subagentId?: string,
 ): WorkflowAgentResult {
   return {
     content: r.text,
@@ -44,6 +47,8 @@ export function mapToWorkflowAgentResult(
     durationMs: r.durationMs,
     sessionId: r.sessionId,
     sessionFile: r.sessionFile,
+    // [conformance MF-6] record id 透传（GUI 成员详情入口的定位键）。
+    ...(subagentId !== undefined ? { subagentId } : {}),
     usage: r.usage ? mapUsage(r.usage, r.turns) : undefined,
     toolCalls: r.toolCalls ? mapToolCalls(r.toolCalls) : undefined,
   };
@@ -56,7 +61,7 @@ export function mapToWorkflowAgentResult(
  * workflow AgentUsage:       { input, output, cacheRead, cacheWrite, cost, contextTokens, turns }
  *
  * contextTokens ≈ total（subagents 的四项之和，近似上下文 token 量）。
- * turns 来自 AgentResult.turns（非 usage 内字段）。
+ * turns 来自 SubagentSessionResult.turns（非 usage 内字段）。
  */
 function mapUsage(u: AgentUsageTotal, turns: number): WorkflowAgentUsage {
   return {

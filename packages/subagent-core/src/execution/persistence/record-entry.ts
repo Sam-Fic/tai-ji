@@ -13,7 +13,7 @@
 // customType 与既有 `subagent-identity`（session 文件首行身份 entry）同族命名
 //（连字符风格）；custom entry 由 pi 写进 session JSONL，不进 LLM context。
 
-import type { ExecutionOutcome, RecordOrigin, StopReason } from "../domain/record-types.ts";
+import type { SubagentOutcome, SubagentOrigin, SubagentStopReason } from "../domain/record-types.ts";
 import type { SubagentModelSource } from "../domain/record-model.ts";
 
 /** 自描述 record entry 的 customType。写点字面量与本常量的等值由
@@ -52,7 +52,7 @@ export interface SubagentRecordRegisteredEntryData {
   agent: string;
   task: string;
   slug: string;
-  origin: RecordOrigin;
+  origin: SubagentOrigin;
   /** origin="workflow" 时所属 run id（tool 来源缺省）。 */
   parentRunId?: string;
   /** origin="workflow" 时在 run 内的步骤索引（tool 来源缺省）。 */
@@ -82,8 +82,8 @@ export interface SubagentRecordSettledEntryData {
   id: string;
   /** 占用两态（永久会话模型）：终态收敛为 idle + stopReason 表达「为什么停」。 */
   status: "idle";
-  stopReason: StopReason;
-  outcome?: ExecutionOutcome;
+  stopReason: SubagentStopReason;
+  outcome?: SubagentOutcome;
   error?: string;
   endedAt: number;
   /** 统计终值（record-settled 事件同源）。 */

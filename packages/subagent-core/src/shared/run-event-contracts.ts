@@ -22,7 +22,7 @@
 // 契约（AgentResult / WorkerLogEntry）。
 
 import type { AgentResult, WorkerLogEntry } from "./agent-call-types.ts";
-import type { RunErrorCode, RunOutcome } from "./run-vocabulary.ts";
+import type { RunErrorCode, WorkflowSettlementOutcome } from "./run-vocabulary.ts";
 
 // ── 事件词表（D5-2 → [D4] 对齐 pi 9 个 + model-override + worker-log，11 个）──
 
@@ -80,23 +80,23 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    * 宿主会话锚缺席时不落字段——与 scriptPath/model 同款条件式）。
    */
   rootSessionId?: string;
-  /** 脚本身份名（RunSpec.scriptName，meta.name 或文件名 stem）。 */
+  /** 脚本身份名（WorkflowRunSpec.scriptName，meta.name 或文件名 stem）。 */
   workflowName: string;
   /** 调用参数摘要（截断的序列化形态——展示/日志用途的行内小摘要；恢复读面优先
    *  消费下方 args 全文字段，摘要仅旧格式帧回落）。 */
   argsSummary: string;
   /**
-   * 调用参数全文（RunSpec.args 原文，设计 §3.1 载荷表 run-created 行「args」——
+   * 调用参数全文（WorkflowRunSpec.args 原文，设计 §3.1 载荷表 run-created 行「args」——
    * D14 逐字段深度比对与 resume 重放的 $ARGS 恢复依赖完整 args，摘要截断形态
    * 使两者退化为「传 args 一律拒绝」/「$ARGS 回落空对象」）。可选 = 读取面对
    * 旧格式行放行（载荷缺失回落 argsSummary 尽力恢复），写侧契约由写入方承担
    * （写入点 = terminal-actions dispatchRunCreated，scriptSource 同款处理）。
    */
   args?: Record<string, unknown>;
-  /** run 级 model 引用（RunSpec.model；缺省 = 继承主 agent 模型）。 */
+  /** run 级 model 引用（WorkflowRunSpec.model；缺省 = 继承主 agent 模型）。 */
   model?: string;
   /**
-   * 脚本源全文（RunSpec.scriptSource 原文，[D1] record 单源存储收敛——设计
+   * 脚本源全文（WorkflowRunSpec.scriptSource 原文，[D1] record 单源存储收敛——设计
    * workflow-run-resume-revision §3.1 载荷表）。record 流是唯一事实源后，脚本
    * 确定性重放（resume 的缓存回放）所需的 scriptSource 只能从本帧恢复——快照
    * 投影文件已删，无第二落点。可选 = 读取面对旧格式行放行（载荷缺失不拒绝），
@@ -104,7 +104,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    */
   scriptSource?: string;
   /**
-   * 脚本文件所在目录的路径锚定（RunSpec.scriptPath 原文——worker 沙箱 eval 模式
+   * 脚本文件所在目录的路径锚定（WorkflowRunSpec.scriptPath 原文——worker 沙箱 eval 模式
    * 无 __dirname，模板脚本靠 workerData.scriptPath 定位 _shared 族共享件）。
    * resume 重建 spec 时从本字段恢复锚定；缺失 = 旧格式行回落空串，旧 run 的模板
    * 脚本 resume 由模板脚本内建 fail-fast 拒绝（已知边界，不走兼容读）。可选 =
@@ -113,7 +113,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    */
   scriptPath?: string;
   /**
-   * run 级时间预算上界（ms，RunSpec.budgetTimeMs 原文——run 创建时的墙钟预算）。
+   * run 级时间预算上界（ms，WorkflowRunSpec.budgetTimeMs 原文——run 创建时的墙钟预算）。
    * record 单源后 resume 无法从别处恢复原预算约束，本字段是唯一数据面：resume
    * 重建 spec 时据此恢复（未显式传 time 即继承），复活 run 在错误重试重建时按
    * 「剩余活跃预算」（搁置时间不计）重排计时器；缺失 = 旧格式行（本载荷落地前的
@@ -123,7 +123,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
    */
   budgetTimeMs?: number;
   /**
-   * run 级 token 预算上界（RunSpec.budgetTokens 原文——run 创建时的 token 消耗上限，
+   * run 级 token 预算上界（WorkflowRunSpec.budgetTokens 原文——run 创建时的 token 消耗上限，
    * Budget.isExceeded 的加权口径）。record 单源后 resume 无法从别处恢复原预算约束，
    * 本字段是唯一数据面：resume 重建 spec 时据此恢复（未显式传 tokens 即继承），
    * 复活 run 的引擎侧 maxTokens 投影（lifecycle createRunningRun / worker-host budget
@@ -215,8 +215,8 @@ export interface AgentSettledEvent extends EventEnvelope { // oe-exempt:20260929
   taskIndex: number;
   /** 终局尝试的序号（agent 粒度 attempt=1 即终局，无 agent 级重试波时恒 1）。 */
   attempt: number;
-  /** call 终局形态（复用 RunOutcome；call 级实际值域 = done/failed/cancelled 三值——time_limited 为 run 级、interrupted 已移出 outcome，均不出现在本帧）。 */
-  outcome: RunOutcome;
+  /** call 终局形态（复用 WorkflowSettlementOutcome；call 级实际值域 = done/failed/cancelled 三值——time_limited 为 run 级、interrupted 已移出 outcome，均不出现在本帧）。 */
+  outcome: WorkflowSettlementOutcome;
   /** 失败时的结构化编码（成功/取消缺省）。agent 级实装取值 = result.failureKind
    *  （AgentFailureKind 三值 + unknown 缺省，dispatchAgentSettled 映射）；engine_crashed
    *  等 run 级 RunErrorCode 值属 run-settled 帧，不出现在本帧。 */
@@ -412,7 +412,7 @@ export interface PartialMemberReport { // oe-exempt:20260930:framework:workflow/
 /** `run-settled`——run 终局（一个 run 恰好一帧；终局通知的单点判定源，防多处各判漏分支）。 */
 export interface RunSettledEvent extends EventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "run-settled";
-  outcome: RunOutcome;
+  outcome: WorkflowSettlementOutcome;
   /** 失败时的结构化编码（done/cancelled/time_limited 缺省——[D2] 后 failed 终局的 budget_limited 与因提取码承载）。 */
   errorCode?: RunErrorCode;
   /** 终局原因摘要（自由文本；干净完成可缺省）。 */

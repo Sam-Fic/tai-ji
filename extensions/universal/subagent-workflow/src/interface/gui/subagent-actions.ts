@@ -66,8 +66,17 @@ export function adapter(
     const d = input.domain;
     // MF-3（决策 10 细则 4）：LLM content (text) 用 null 瘦身，防诱导 agent 用 read 绕过工具
     // 直接读 session 文件。真实 sessionFile 仅 details 保留（供 GUI/程序化消费）。
-    // [U1] model 为 registry 全等回显（放行即全等）。
-    result = { action, subagentId: d.subagentId, sessionFile: null, slug: d.slug, model: d.model, bgResponse: d.response };
+    // [U1] model 为 registry 全等回显（放行即全等）。[M2] group 回执段透传（小体量——
+    // 组 id/size/running/collectId/规则一句话；无组路径键省略）。
+    result = {
+      action,
+      subagentId: d.subagentId,
+      sessionFile: null,
+      slug: d.slug,
+      model: d.model,
+      bgResponse: d.response,
+      ...(d.group !== undefined ? { group: d.group } : {}),
+    };
   } else if (action === "list") {
     result = { action, subagentId: null, sessionFile: null, listResponse: input.domain.response };
   } else if (action === "cancel") {
@@ -92,7 +101,15 @@ export function adapter(
   let detailsBase: SubagentToolResult = result;
   if (action === "start") {
     const d = input.domain;
-    detailsBase = { action: "start", subagentId: d.subagentId, sessionFile: d.sessionFile ?? null, slug: d.slug, model: d.model, bgResponse: d.response };
+    detailsBase = {
+      action: "start",
+      subagentId: d.subagentId,
+      sessionFile: d.sessionFile ?? null,
+      slug: d.slug,
+      model: d.model,
+      bgResponse: d.response,
+      ...(d.group !== undefined ? { group: d.group } : {}),
+    };
   }
 
   // GUI 协议：RPC 模式下附加结构化渲染数据（attach 单点在 tool-shared；组件构造

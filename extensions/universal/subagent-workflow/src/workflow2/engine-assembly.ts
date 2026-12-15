@@ -6,7 +6,7 @@
  * pending-notifications 协议（events.emit + 终局 appendEntry 权威直落），通知走
  * delivery-port（notifyId 幂等键 wf-done:<runId>，rejected 单次重提后移交对账）。
  *
- * 本文件是适配器层：领域词表（RunOutcome / StepOutcomeEnvelope）不翻译，直接透传。
+ * 本文件是适配器层：领域词表（WorkflowSettlementOutcome / StepOutcomeEnvelope）不翻译，直接透传。
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -26,9 +26,9 @@ import { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 import { createPiHostServices } from "../host/pi-host.ts";
 import {
 	processSlot,
+	type Workflow2HostHooks,
 	type Workflow2JournalSubscriber,
 } from "./assembly-slot.ts";
-import { scheduleWorkflow2TrayPush } from "./tray-widget.ts";
 
 const logger = getLogger("workflow2");
 
@@ -48,20 +48,10 @@ function toAgentCallOpts(opts: AgentStepOpts): AgentCallOpts {
 	};
 }
 
-/** AgentResult.usage → 信封 usage 块（缺省字段补 0；可选维度按存在展开）。 */
-function dispatchUsageBlock(usage: NonNullable<AgentResult["usage"]>): NonNullable<StepDispatchResult["usage"]> {
-	return {
-		input: usage.input ?? 0,
-		output: usage.output ?? 0,
-		totalTokens: (usage.input ?? 0) + (usage.output ?? 0),
-		...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
-		...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
-		...(usage.cost !== undefined ? { cost: usage.cost } : {}),
-	};
-}
-
-/** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。 */
-function toDispatchResult(result: AgentResult): StepDispatchResult {
+/** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。
+ *  导出面：纯函数测试锚定（engine-assembly-dispatch.test.ts——[conformance MF-6]
+ *  subagentId → memberRecordId 映射的回归锚），非引擎扩展点。 */
+export function toDispatchResult(result: AgentResult): StepDispatchResult {
 	const usage = result.usage;
 	return {
 		ok: result.error === undefined,
@@ -70,11 +60,39 @@ function toDispatchResult(result: AgentResult): StepDispatchResult {
 		...(result.error !== undefined
 			? { error: { code: result.failureKind ?? "step_failed", message: result.error } }
 			: {}),
+		...dispatchOptionalFieldsOf(result),
+		...(usage !== undefined ? { usage: dispatchUsageOf(usage) } : {}),
+		durationMs: result.durationMs ?? 0,
+	};
+}
+
+/** [toDispatchResult 拆分] 回联可选段（sessionId / memberRecordId / sessionFile / toolCallCount）。
+ *  [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面 memberRecordId）：下游
+ *  journal step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
+ *  undefined（RW §2.1 断链的最后一环）。 */
+function dispatchOptionalFieldsOf(result: AgentResult): Pick<
+	StepDispatchResult,
+	"sessionId" | "memberRecordId" | "sessionFile" | "toolCallCount"
+> {
+	return {
 		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
+		...(result.subagentId !== undefined ? { memberRecordId: result.subagentId } : {}),
 		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
 		...(result.toolCalls !== undefined ? { toolCallCount: result.toolCalls.length } : {}),
-		...(usage !== undefined ? { usage: dispatchUsageBlock(usage) } : {}),
-		durationMs: result.durationMs ?? 0,
+	};
+}
+
+/** [toDispatchResult 拆分] usage 换算（input/output 缺席归零，totalTokens = input + output）。 */
+function dispatchUsageOf(usage: NonNullable<AgentResult["usage"]>): NonNullable<StepDispatchResult["usage"]> {
+	const input = usage.input ?? 0;
+	const output = usage.output ?? 0;
+	return {
+		input,
+		output,
+		totalTokens: input + output,
+		...(usage.cacheRead !== undefined ? { cacheRead: usage.cacheRead } : {}),
+		...(usage.cacheWrite !== undefined ? { cacheWrite: usage.cacheWrite } : {}),
+		...(usage.cost !== undefined ? { cost: usage.cost } : {}),
 	};
 }
 
@@ -87,6 +105,11 @@ export {
 	getWorkflow2Assembly,
 	requireRootSessionId,
 } from "./assembly-slot.ts";
+
+/** 本世代宿主钩子登记（factory 期由 setupWorkflow2Lifecycle 调用；reload 后由新世代覆盖）。 */
+export function setWorkflow2HostHooks(hooks: Workflow2HostHooks): void {
+	processSlot().hooks = hooks;
+}
 
 /**
  * 进程级装配槽：实现在 assembly-slot（断 tray-widget 反向依赖环；世代语义注释见该文件）。
@@ -119,8 +142,6 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	// reload/factory 重跑语义不变；正式入口直接装配（无第二入口，无覆盖冲突）。
 	configureCore(createPiHostServices());
 	const slot = processSlot();
-	// 本世代钩子先登记：即使复用旧引擎，后续端口边沿也推到本世代的托盘模块。
-	slot.hooks = { scheduleTrayPush: () => scheduleWorkflow2TrayPush() };
 	if (slot.assembly !== undefined) {
 		logger.debug("[workflow2] factory rerun: reusing the in-process engine (in-flight runs stay controllable)", {
 			activeRuns: slot.assembly.rootSessionId === undefined ? "unbound" : slot.assembly.engine.activeRunIds(slot.assembly.rootSessionId).length,

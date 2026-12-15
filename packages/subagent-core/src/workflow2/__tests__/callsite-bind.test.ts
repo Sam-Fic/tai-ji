@@ -1,7 +1,7 @@
 // callsite-bind 单测（I10 五步确定性绑定——branch-host-projection B16 的常驻回归钩）。
 //
 // fixture 策略：真实交付产物优先——
-// - review-fix-loop.js / batch.js（仓内 packages/subagent-core/workflows/）：宿主已复现的
+// - review-fix-loop.js（仓内 packages/subagent-core/workflows/）：宿主已复现的
 //   三个 UNBOUND 失效锚（Aggregate/aggregate、Fix/commit-env-fix-b1-r1、
 //   Fix/commit-content-fix-b1-r1-a1）必须保持转绿（+ 拼接链此前被当通配致多候选无法消歧）；
 // - .agents/workflows/{dev-merge-gates,pr-lifecycle,merge}.js（workspace 根共享实体，
@@ -20,7 +20,6 @@ import type { CallSite, CallSiteSkeleton } from '../domain/skeleton-types.ts'
 
 /** 真实交付产物（仓内）。 */
 const RFL_PATH = fileURLToPath(new URL('../../../workflows/review-fix-loop.js', import.meta.url))
-const BATCH_PATH = fileURLToPath(new URL('../../../workflows/batch.js', import.meta.url))
 /** workspace 共享实体（worktree/.agents symlink → workspace 根 .agents；CI 无则跳过）。 */
 const WF_DIR = fileURLToPath(new URL('../../../../../.agents/workflows/', import.meta.url))
 const AGENTS_MATERIALIZED = existsSync(WF_DIR + 'dev-merge-gates.js')
@@ -61,7 +60,7 @@ function unquote(raw: string): string {
 // ── 定向行为（五步逐条） ─────────────────────────────────────────────────────
 
 describe('createCallSiteBinder：I10 五步确定性绑定', () => {
-	it('② 模板串 pattern 分档：剥包裹反引号后按段匹配（batch.js ${slug}-task-${index} 回归）', () => {
+	it('② 模板串 pattern 分档：剥包裹反引号后按段匹配（原 batch.js ${slug}-task-${index} 形态的回归，fixture 内嵌）', () => {
 		const binder = createCallSiteBinder(
 			skeletonOf([{ nameExpr: '`' + '${slug}-task-${index}' + '`', dynamicName: true, phase: 'batch' }]),
 		)
@@ -231,15 +230,6 @@ describe('createCallSiteBinder：真实 review-fix-loop.js 失效锚与 9/9 轮�
 		expect(envFix?.matchKind).toBe('pattern')
 		const contentFix = sk.callSites.find((s) => (s.patternSegments ?? []).includes('commit-content-fix-b'))
 		expect(contentFix?.matchKind).toBe('pattern')
-	})
-
-	it('batch.js：模板串单点绑定三个扇出实例（同 callSiteId 扇出组）', () => {
-		const batchSk = parseCallSiteSkeleton(readFileSync(BATCH_PATH, 'utf8'))
-		const batchBinder = createCallSiteBinder(batchSk)
-		expect(batchSk.callSites).toHaveLength(1)
-		for (const i of [0, 1, 2]) {
-			expect(batchBinder.bind({ phase: 'batch', phaseOccurrenceIndex: 0, stepName: `b12fan-task-${i}` })).toBe(1)
-		}
 	})
 })
 

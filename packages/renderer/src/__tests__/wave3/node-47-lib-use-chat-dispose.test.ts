@@ -760,7 +760,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: true,
     },
     {
-      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——markRoundStarted
+      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startRound
       // 已清上轮 stopReason，record 与首轮在途同形）。若清点失效（stale stopReason
       // 残留）本谓词将误排除——该失效由 subagent-core 轮始清点测试检查，
       // 本行钉住「扩字段后第 2+ 轮在途不误排除」的renderer侧终态。
@@ -797,7 +797,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: false,
     },
     {
-      // 形态 7：§3.4 第 7 行 中断收尾（markSettled idle + interrupted 族）
+      // 形态 7：§3.4 第 7 行 中断收尾（settleSession idle + interrupted 族）
       name: "7 中断收尾（idle + stopReason='interrupted'）",
       rec: makeRecord('idle', { stopReason: 'interrupted' }),
       occupied: false,

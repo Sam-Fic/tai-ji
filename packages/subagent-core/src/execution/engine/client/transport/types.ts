@@ -52,7 +52,7 @@ export interface EngineLaunchSpec { // oe-exempt:20261018:framework:extension↔
   /** 引擎 manifest 声明的 envPrefixes 放行前缀（runtime 构建 env 用）。 */
   envPrefixes: string[];
   /**
-   * 主会话根 id（嵌套同值）——run 路径 = RunContext.sessionRootId（权威源）；未注入
+   * 主会话根 id（嵌套同值）——run 路径 = EngineRunContext.sessionRootId（权威源）；未注入
    * （探针 / standalone）传空串占位，由 runtime transport 以 control env 回落。
    * 连接上第一个 engine_open 确定归属，后续不一致 → engine_open_failed；local 实现
    * 忽略（standalone 无 runtime 归属概念）。

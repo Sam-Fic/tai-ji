@@ -318,6 +318,7 @@ export default {
     noticeFoldedWorkflow: '已处理 Workflow',
     noticeFoldedManagedSession: '已处理托管会话',
     noticeFoldedQuotaWatch: '已处理额度守望',
+    noticeFoldedSubagentGroup: '已处理 Subagent 组',
     // 折叠行失败词标（warn 色胶囊，不展开也可扫到异常终态）
     noticeFoldFailedTag: '{count} 项失败',
     // 类型词（解释卡词头 / 展开明细行类型列）
@@ -326,12 +327,14 @@ export default {
     noticeTypeWorkflow: 'Workflow',
     noticeTypeManagedSession: '托管会话',
     noticeTypeQuotaWatch: '额度守望',
+    noticeTypeSubagentGroup: 'Subagent 组',
     // 类型词解释卡词义（§3.5：一句词义 + 该类型汇总）
     noticeTypeDescBash: '后台命令：在你确认前已在后台启动的 shell 命令，完成时以通知到达，本轮结束时收进这条摘要。',
     noticeTypeDescSubagent: '后台子代理：独立运行的子代理任务，完成后汇报结果。',
     noticeTypeDescWorkflow: '后台 workflow：多步编排运行，完成后汇报整体结果。',
     noticeTypeDescManagedSession: '托管子会话：由主会话托管运行的子会话，终态以通知到达。',
     noticeTypeDescQuotaWatch: '额度守望：等待供应商额度窗口翻新的后台守望，等待结束或失败时以通知到达。',
+    noticeTypeDescSubagentGroup: 'Subagent 组交付：同组全部成员落定后合并交付到产物文件，通知携带文件指针与每成员索引行。',
     // 解释卡该类型汇总（失败 K 仅在 K>0 时追加拼接）
     noticeTypeSummaryOk: '{total} 条 · 成功 {ok}',
     noticeTypeSummaryFail: '失败 {failed}',

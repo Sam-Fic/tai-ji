@@ -25,7 +25,7 @@
 //    coldLookupDeps 消费）保持 private。原 private 方法因壳转发需要可见性放宽为
 //    public（strangler 必然，非行为变化）。
 // 3. 只搬不改：方法体除依赖注入通道替换（this.X → this.deps.getX()）外逐字节保留
-//    ——本聚合侧的写点通道（r0-inventory 清单②）：#13 创建期 createRecord + store.register
+//    ——本聚合侧的写点通道（r0-inventory 清单②）：#13 创建期 createSubagentSession + store.register
 //   （C+B 通道）、#3 manifest 重物化派生视图（D 通道）原样随迁，不经任何中转。
 
 import { getLogger } from "../../core/logger.ts";
@@ -33,7 +33,7 @@ import { toErrorMessage } from "../../core/error-message.ts";
 
 import { bestEffort } from "../assembly/best-effort.ts";
 import { COLD_LOOKUP_SCAN_LIMIT, coldLookupForAction, type ColdLookupDeps } from "../assembly/cold-lookup.ts";
-import { createRecord, project, snapshot } from "../persistence/execution-record.ts";
+import { createSubagentSession, project, snapshot } from "../persistence/execution-record.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import {
   joinEngineModelRef,
@@ -45,15 +45,15 @@ import { getEngine, listEngines } from "../engine/registry.ts";
 import type { ManifestStore } from "../persistence/manifest-store.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "../assembly/model-resolver.ts";
-import type { RecordStore, StatusFilter } from "../persistence/record-store.ts";
+import type { SubagentRecordStore, StatusFilter } from "../persistence/record-store.ts";
 // [R6/D-R3-2] 跨进程身份 env 名 ENV_SELF_RECORD_ID 归位常量叶子文件
 // service-constants.ts（原 SSOT 在 session-baselines.ts，R3 时的聚合间单向 import
 // 合法边随之消除）——聚合→支撑文件方向（import 常量），检查允许。
 import { ENV_SELF_RECORD_ID } from "./service-constants.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/record-model.ts";
 import type { ExecutionMode } from "../domain/record-types.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
-import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentRecord } from "../assembly/types.ts";
+import type { SubagentSession } from "../domain/record-model.ts";
+import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentRecordView } from "../assembly/types.ts";
 
 const logger = getLogger("subagents");
 
@@ -64,8 +64,8 @@ const logger = getLogger("subagents");
  *  [R4/D6-②] resolved.model 可缺席：undefined = 用户未指定模型（引擎走自身缺省
  *  解析，如 zcode 的 defaultModelSelection）——pi 路径（resolveIdentity 三层解析）
  *  恒有值；引擎路径（resolveIdentityForEngine）在显式 model 缺席且引擎未裁决出
- *  canonical ref 时为 undefined。消费点：ctxModel 透传（RunContext.ctxModel 本就
- *  可选）、record.model 盖章（createRecordForMode 条件留空）。 */
+ *  canonical ref 时为 undefined。消费点：ctxModel 透传（EngineRunContext.ctxModel 本就
+ *  可选）、record.model 盖章（createRegisteredRecord 条件留空）。 */
 export interface ResolvedIdentity {
   agent: string;
   agentConfig: AgentConfig | undefined;
@@ -84,8 +84,8 @@ export interface RecordAccessDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。查询/action
    *  入口的就绪门（findRecord/lookupRecordAnyState/getRecordForAction）。 */
   readonly assertReady: () => void;
-  /** RecordStore（#1 留壳共享依赖；本聚合消费方：恢复扫描/查询派生视图/注册/冷查）。 */
-  readonly getStore: () => RecordStore;
+  /** SubagentRecordStore（#1 留壳共享依赖；本聚合消费方：恢复扫描/查询派生视图/注册/冷查）。 */
+  readonly getStore: () => SubagentRecordStore;
   /** ManifestStore（#1 留壳；tmp 恢复 + 重物化派生视图写）。 */
   readonly getManifestStore: () => ManifestStore;
   /** ModelConfigService（resolveIdentity 三层解析 + agentConfig 加载）。 */
@@ -137,7 +137,7 @@ export class RecordAccess {
     }
   }
 
-  /** 孤儿终态恢复委托（RecordStore.recoverOrphanRecords 的唯一调用入口，维持 store
+  /** 孤儿终态恢复委托（SubagentRecordStore.recoverOrphanRecords 的唯一调用入口，维持 store
    *  private 封装——与 recoverManifestTmpFiles 同模式；[D4] public 面收窄：唯一调用方
    *  是 initSession，转 private）。判定语义见 store 侧注释。
    *  mainSessionFile 随调用透传（v2 D3 覆写 merge 数据源：主文件末条 entry 的批域
@@ -273,32 +273,51 @@ export class RecordAccess {
   }
 
   /** 步骤 2：按 mode 生成 id + controller，创建 record 并注册。
+   *  [U5] async：首帧落盘（register promise）完成才返回——写失败响亮抛出。
    *  [L-1] ExecutionMode 类型固定 "background"（sync 已删除），id/controller 分支简化。
    *  [H2 W2] originFields：workflow 域派发（executeWorkflowAgent）的来源身份——
    *  origin:"workflow" + parentRunId 进 record（D1）；缺省不传 = tool 来源（存量零迁移）。
    *  [W0 / D1] stepIndex（可选）：origin="workflow" 时在 run 内的步骤索引（pump
    *  dispatch 的 callId 单源），run 视图按 (parentRunId, stepIndex) 关联 record；
-   *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。 */
-  createRecordForMode(
+   *  undefined（SAR 直调占位路径 / 旧调用方）经 JSON.stringify 自然缺省零迁移。
+   *  [M1] groupId（可选）：组身份入 identity 参数面——随创建进 SubagentSession.groupId
+   *  并透传进 record-created 帧（buildCreatedEventPayload 单点）；缺省 undefined =
+   *  不成组（旧语义零迁移）。行为面（M2 已落）：组交付族全链路消费（tracker 组判定 /
+   *  成员级通知静默漏斗 / list group 过滤；消费点登记表 =
+   *  scripts/check-subagent-group-contract.mjs）。 */
+  async createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
-  ): RecordExecutionState {
+    groupId?: string,
+  ): Promise<SubagentSession> {
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
 
+    // [G3 fail-fast，subagent-domain-redesign §5.1/§6.1 M2] 组只对 tool 来源开放：
+    // workflow 成员同时收到 originFields 与 groupId 即 throw（双收 = 契约违反，
+    // 零 record 副作用）。依据：嵌套结构性不可能（子进程无派发工具），有派发权的
+    // 恒为顶层 tool 来源；workflow 域成员不进组（结果由脚本返回值承载，静默漏斗
+    // 语义不同族）。
+    if (originFields !== undefined && groupId !== undefined) {
+      throw new Error(
+        "G3 invariant violation: group is only available for tool-origin dispatch — " +
+          "workflow members cannot carry a groupId. Dispatch the group member via the tool surface instead.",
+      );
+    }
+
     // 从 async 调用链读父执行上下文：主 session 链上无 store → 顶层 record；
     // B run() 期间包了嵌套上下文，B 内创建 C 时读到 B → C.parentRecordId=B.id, C.depth=B.depth+1。
-    // depth 语义：顶层（无父）=0；有父=父 depth+1。靠 recordId 是否存在区分，不用负数魔数。
+    // depth 语义：顶层（无父）=0；有父=父 depth+1。靠 subagentId 是否存在区分，不用负数魔数。
     // [ALS 断裂修复] current() 内含基线兜底——本进程的身份在 initSession 已确定（env 注入），
     // 任何上下文下都能正确挂父链。
     const parentCtx = this.deps.getExecNesting().current();
     const parentRecordId = parentCtx?.recordId;
     const depth = parentCtx ? parentCtx.depth + 1 : 0;
 
-    const base = createRecord(id, {
+    const base = createSubagentSession(id, {
       agent: identity.agent,
       // model 留痕词形与拆分同源（joinEngineModelRef）：provider 为空串只写 id——
       // 契约变更④的无斜杠 ref（provider=""/id=ref）不得落成 "/ref" 或 "ref/" 畸形；
@@ -314,25 +333,29 @@ export class RecordAccess {
       ...(opts.modelSource !== undefined ? { modelSource: opts.modelSource } : {}),
       thinkingLevel: identity.resolved.thinkingLevel,
       mode,
-      task: opts.task,
+      taskPrompt: opts.taskPrompt,
       slug: opts.slug,
       startedAt: Date.now(),
       rootSessionId: this.deps.getSessionRootId() ?? undefined,
       parentRecordId,
       depth,
+      // [M1] 组身份入 identity 参数面（缺省 undefined = 不成组，旧语义零迁移）。
+      // G3（originFields × groupId 互斥 fail-fast）已在本方法头部执行（双收 throw、
+      // 零 record 副作用）——本行只做身份落位。
+      ...(groupId !== undefined ? { groupId } : {}),
       // [modeless] chatMode 不落 record（「模式」不是 record 状态——万物可续，
       // conversation 派发参数已随波 5 删除）。
       // P4 引擎留痕（D9①）：opts.engine 由引擎适配层写入（PiEngine.run
-      // 从 RunContext 回填；缺省视为 pi，存量调用方零感知）
+      // 从 EngineRunContext 回填；缺省视为 pi，存量调用方零感知）
       engine: opts.engine,
       // [collect 退役] collect 路由选项不在 record 落值（原 sync 成员由
       // executeViaEngine 派发时点登记进协调器，随批机制删除——collect 值从未入 record）。
       controller,
     });
     // [H2 W2] 来源身份在对象构造点落位（origin/parentRunId 为 readonly，创建期一次性
-    // 写入——与 createRecord 的 identity 语义同款「创建时确定，不可变」）。
+    // 写入——与 createSubagentSession 的 identity 语义同款「创建时确定，不可变」）。
     // [W0 / D1] stepIndex 同族落位（readonly 身份域；undefined 自然缺省）。
-    const record: RecordExecutionState =
+    const record: SubagentSession =
       originFields !== undefined
         ? {
           ...base,
@@ -342,13 +365,16 @@ export class RecordAccess {
         }
         : base;
 
-    this.deps.getStore().register(record);
+    // [U5] 首帧落盘成功才算创建完成（await register promise）：写失败原样抛出
+    // ——subagent_start / workflow 派发链收失败 = 零内存登记、零 pending 登记、
+    // 零引擎 spawn（「内存有 ⟺ 磁盘有创建帧」构造性成立，不再有幽灵 record）。
+    await this.deps.getStore().register(record);
     return record;
   }
 
   /** [MF#R4] worktree 前置失败的 early-return handle。
    *  record 已被 finalizeFailed 收尾为 failed、detached promise 从未启动。 */
-  buildEarlyFailedHandle(record: RecordExecutionState): ExecutionHandle {
+  buildEarlyFailedHandle(record: SubagentSession): ExecutionHandle {
     const details = project(record);
     return { mode: "background", subagentId: record.id, sessionFile: record.sessionFile, details };
   }
@@ -378,7 +404,7 @@ export class RecordAccess {
    *
    * 返回 undefined：id 在内存与磁盘均不存在。
    */
-  lookupRecordAnyState(id: string): SubagentRecord | undefined {
+  lookupRecordAnyState(id: string): SubagentRecordView | undefined {
     try {
       this.deps.assertReady();
     } catch {
@@ -408,14 +434,14 @@ export class RecordAccess {
     limit: number,
     statusFilter: StatusFilter = "all",
     includeWorkflow: boolean = false,
-  ): SubagentRecord[] {
+  ): SubagentRecordView[] {
     return this.deps.getStore().collectRecords(limit, statusFilter, this.deps.getSessionRootId() ?? this.deps.getSessionId() ?? undefined, includeWorkflow);
   }
 
   /** [perf] 单 record 详情懒加载（全量：eventLog/displayItems/result/turns/tokens）。
    *  内存 running record 直接派生；磁盘 record 全量重建（per-file 缓存，stat 戳校验）。
    *  返回 undefined：id 不存在于内存与磁盘。 */
-  getFullRecord(id: string): SubagentRecord | undefined {
+  getFullRecord(id: string): SubagentRecordView | undefined {
     return this.deps.getStore().getFullRecord(id);
   }
 
@@ -436,7 +462,7 @@ export class RecordAccess {
       // 「查询能力必须与文案指引一致」同款论证。
       this.deps.getStore().collectRecords(limit, statusFilter, rootFilter, true),
     register: (record) => this.deps.getStore().register(record),
-    reportRecordTransition: (record) => this.deps.getStore().reportRecordTransition(record),
+    reportSessionTransition: (record) => this.deps.getStore().reportSessionTransition(record),
     // [U2a/B4] 透明重生回边原语（store.markResurrected）——ColdLookupDeps 新增字段的
     // 机械装配行（接口装配点不在 U2a 领地清单内的连带接线）。
     markResurrected: (record, wasClosed) => this.deps.getStore().markResurrected(record, wasClosed),
@@ -457,22 +483,22 @@ export class RecordAccess {
    * [用户裁决 2026-12-11] 跨会话树的子代理不可寻址：会话间自由对话限于父会话（顶层会话）
    * 之间；子代理会话属其父会话的内部执行体，不对外开放。保留 rootSessionId 归属门。
    * reconstructAll 已将跨重启 record（无 sidecar marker + pid 死）标记为 running（v4 B-1 跨重启可续聊语义，record-store buildRecord 分支 4），
-   * collectRecords 返回的 SubagentRecord 可直接转为可变 RecordExecutionState 供续操作。
+   * collectRecords 返回的 SubagentRecordView 可直接转为可变 SubagentSession 供续操作。
    *
    * @param id subagent record id
    * @param opts.allowReconnect [U4 退役保留] 两态万物可续下 idle 全候选（冷查无把门
    *   语义，见 cold-lookup.coldLookupForAction 注）——参数只为调用方签名兼容保留，值
    *   不参与判定。
-   * @returns 可变 RecordExecutionState（message/close handler 直接操作）
+   * @returns 可变 SubagentSession（message/close handler 直接操作）
    * @throws Error record 不存在 / 非本 session 所有（含恢复指引）
    * @throws ResurrectDeniedError 命中可重连集但被 worktree/异进程活实例检查拦截（自带完整行动语言）
    */
-  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState {
+  getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentSession {
     this.deps.assertReady();
     let record = this.deps.getStore().getMutable(id);
     // SP-2 跨重启恢复：内存未命中时，从磁盘 collectRecords 重建 idle record。
     // reconstructAll 已将跨重启 record（无 sidecar + pid 死）标记为 running（v4 B-1 可续聊语义，非 crashed），
-    // 直接转为可变 RecordExecutionState register 进内存，供 message/close action 续操作。
+    // 直接转为可变 SubagentSession register 进内存，供 message/close action 续操作。
     if (!record) {
       // [D4-③] 冷查/复活链在 cold-lookup.ts（[H1 U6] 原 cold-resurrect.ts 改名落位）。
       record = coldLookupForAction(this.coldLookupDeps, id, opts?.allowReconnect === true);
@@ -484,9 +510,9 @@ export class RecordAccess {
       );
     }
     // [v4 A-5 / P7] 直接父校验：rootSessionId 已确认 record 属于本 session 树，但递归场景下
-    // 孙级 record（parentRecordId = 某子进程的 self recordId）的子进程句柄只存在于其直接父
+    // 孙级 record（parentRecordId = 某子进程的 self subagentId）的子进程句柄只存在于其直接父
     // 进程内存。主进程（基线 null）若仅凭 rootSessionId 通过就 message 孙级，会走
-    // 冷路径重新 spawn → 双写同一 session 文件（P7 双写者窗口）。统一用 baseline recordId 校验：
+    // 冷路径重新 spawn → 双写同一 session 文件（P7 双写者窗口）。统一用 baseline subagentId 校验：
     //   - 主进程 baseline=undefined → 只能操作 parentRecordId=undefined 的根层 record
     //   - 子进程 baseline="sa-X"    → 只能操作 parentRecordId="sa-X" 的直接孩子
     // record.parentRecordId===undefined 视作根层，仅主进程可操作（身份缺省的旧/异常 record 归此）。

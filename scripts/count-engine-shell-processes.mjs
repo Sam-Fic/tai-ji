@@ -13,10 +13,10 @@
 //   `node_modules/.bin/pi-subagent-cli` 或直跑 `bin/pi-subagent-cli.mjs`。
 // - `/engines/`：打包态 staged 引擎 bundle 目录段（scripts/bundle-extensions.mjs
 //   ENGINES_STAGED_ROOT = apps/electron/resources/engines/<id>/index.js，经
-//   electron-builder extraResources 随包安装）。两特征与 e2e/batch-s4-abort-no-orphan.
-//   spec.ts 头注（:36-40）的引擎宿主特征集逐字同源。
+//   electron-builder extraResources 随包安装）。两特征源出引擎宿主特征集设计口径
+//   （V1；原 s4 真机 spec 头注已随该 spec 在 M3 退役删除）。
 //
-// 判定 = 命令行含任一特征（并集，s4 spec / 设计 V1 口径）。注意并集口径下 zcode 的
+// 判定 = 命令行含任一特征（并集，设计 V1 口径）。注意并集口径下 zcode 的
 // staged 薄壳（/engines/zcode/）也计入——A1/A3 用「派发前基线 → 终态后复测」的差分
 // 判定，环境内常驻引擎薄壳（zcode 懒加载单例）被基线吸收；测试进程 cmdline 含仓内
 // pi-subagent-cli 路径的噪声同理被差分吸收。

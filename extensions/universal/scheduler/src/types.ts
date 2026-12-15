@@ -7,7 +7,7 @@ export {
   HISTORY_LIMIT,
 } from '@zhushanwen/extension-protocol'
 export type {
-  ExecutionRecord,
+  SchedulerExecutionRecord,
   ScheduleSpec,
   ScheduledTask,
   TaskKind,

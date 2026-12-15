@@ -13,7 +13,7 @@
 // 通道不得共用连接（探针经 env 回落的 temp 根 vs run ctx 的真根）。
 //
 // 归属键来源（D4 env × spawn 点矩阵 / D5）：socket = CONTROL_ENV_SOCKET；rootSessionId
-// 优先 spec.rootSessionId（run 路径 = RunContext.sessionRootId 权威源；探针等无 ctx
+// 优先 spec.rootSessionId（run 路径 = EngineRunContext.sessionRootId 权威源；探针等无 ctx
 // 调用为空串），否则 control env 的 CONTROL_ENV_ROOT_SESSION_ID（runtime 注入的
 // spawn 期初值，create 路径可能是 temp id），再否则身份 env 的
 // PI_SUBAGENT_ROOT_SESSION_ID（嵌套真根）；parentRecordId/depth 仅嵌套携带（来自本进程身份 env：

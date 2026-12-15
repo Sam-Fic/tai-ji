@@ -648,6 +648,24 @@
         }
       ]
     },
+    "invariants::Rename freeze whitelist guard (B0)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-rename-freeze.mjs"
+        }
+      ]
+    },
+    "invariants::Subagent group identity contract guard (M1)": {
+      "kind": "local",
+      "surfaces": [
+        {
+          "surface": "pre-commit",
+          "anchor": "check-subagent-group-contract.mjs"
+        }
+      ]
+    },
     "invariants::Unsafe stream writes guard": {
       "kind": "local",
       "surfaces": [

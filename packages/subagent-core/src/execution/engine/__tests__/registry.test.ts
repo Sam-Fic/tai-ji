@@ -16,7 +16,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 import { EngineClient } from "../client/engine-client.ts";
 import { RemoteEngine } from "../client/remote-engine.ts";
-import type { EnginePort, RunContext } from "../port.ts";
+import type { EnginePort, EngineRunContext } from "../port.ts";
 import {
   clearEngines,
   DEFAULT_ENGINE_ID,
@@ -55,7 +55,7 @@ function makeFakeEngine(id: string): EnginePort {
     }),
     probe: () =>
       Promise.resolve({ ok: true, engineVersion: "0.0.0-test", checks: [{ name: "stub", ok: true }] }),
-    run: (_task: AgentCallOpts, _ctx: RunContext) =>
+    run: (_task: AgentCallOpts, _ctx: EngineRunContext) =>
       Promise.reject(new Error("fake engine: run not implemented")),
     read: (_handle: Parameters<EnginePort["read"]>[0]): Promise<SessionView> =>
       Promise.resolve({ engineId: id, turns: [], source: "outcome-only" }),

@@ -1,28 +1,14 @@
-// workflow2-tools-ports-bundle.test.ts — workflow2 工具执行面 + 引擎端口兑现面 + batch 模板解析（bundle 合并）。
+// workflow2-tools-ports-bundle.test.ts — workflow2 工具执行面 + 引擎端口兑现面（bundle 合并）。
 //
-// test-growth 文件数棘轮（用户裁决「减量不 accept」）：原 tools-execute / batch-template /
-// engine-assembly-ports 三文件合并为本文件，用例全集不变。三域共用装配槽 / Service 单例槽 /
-// delivery-port 重置钩子；域间隔离靠独立 sid 常量（TOOLS_SID / PORTS_SID）。
+// test-growth 文件数棘轮（用户裁决「减量不 accept」）：原 tools-execute / engine-assembly-ports
+// 两文件合并为本文件（原 batch-template 域随 subagent_batch M3 退役删除）。两域共用装配槽 /
+// Service 单例槽 / delivery-port 重置钩子；域间隔离靠独立 sid 常量（TOOLS_SID / PORTS_SID）。
 //
 // ── 域 A1（tools-execute）：workflow2 三工具 execute 主体直调（mock 型单测）──
 // 被测单元 = workflow2/tools.ts 的 execute 闭包；引擎边界经装配槽注入 fake
 // Workflow2Engine（与 tool-render.test.ts 的注册捕获形态同源），断言面 =
 // 工具结果文本 + details 载荷 + 引擎调用参数（参数映射 / ~/ 展开 / 前置拒绝 /
 // 错误重抛契约）。不 mock 被测代码自身。
-//
-// ── 域 A2（batch-template）：内置 batch.js 模板路径双候选解析 ──
-// ① 源码形态 npm resolve 命中（packages/subagent-core/workflows/batch.js）；
-// ② npm resolve 失败（createRequire 抛错）→ staged 兄弟目录候选落空 → 双候选落空
-//    throw 且错误信息含 tried 列表（候选构造含 stagedSiblingPath 的 import.meta.url
-//    推导，两用例都会实际执行该分支）。
-//
-// [生产缺陷修复记录 2026-12-15] staged 候选曾用两级上跳（"..", ".."）——bundle 后本
-// 文件平铺进 <staged>/@zhushanwen/pi-subagent-workflow/index.js，dirname 即扩展包根，
-// 两级上跳落到 Resources/extensions/ 而真实 staged 布局是包目录内 workflows/batch.js
-// （bundle-extensions.mjs copyWorkflowDir → join(outDir, "workflows")）。打包态无
-// node_modules → npm 候选必败 → subagent_batch 恒抛（dev 源码形态被 npm-resolve 候选
-// 掩盖，electron-build/extension-api 审查 C1 同点）。已修为零上跳；下方 S1 防回归断言
-// 锁定该形态。
 //
 // ── 域 A3（engine-assembly-ports）：assembleWorkflow2 构造的 Workflow2EnginePorts ──
 // dispatchStep（Service 缺席 fail-closed / 结果映射）/ findRunningMembers / assertModelAvailable /
@@ -31,9 +17,7 @@
 // 端口对象经引擎实例的 ports 字段取用（构造注入面；取用带运行时形状守卫）。
 // 双 Service 经 setSubagentService/setModelConfigService 单例槽注入，delivery-port 经
 // bindDeliveryPort/_resetDeliveryPortForTest 绑定。
-import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,34 +35,6 @@ vi.mock("@zhushanwen/pi-extension-logger", async (importOriginal) => {
 	return { ...actual, getLogger: () => loggerSpy };
 });
 
-// [域 A2] fileURLToPath(import.meta.url) 在 vitest 下不可注入（实现单点无参数化），npm 候选
-// 的失败臂经 node:module createRequire 代理模拟；fail=false 时透传真实 require（本文件
-// 其余域的模块图不受扰动，含 subagent-core 的 require.resolve 消费点）。
-const { resolveState } = vi.hoisted(() => ({
-	resolveState: { fail: false },
-}));
-
-vi.mock("node:module", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:module")>();
-	return {
-		...actual,
-		createRequire: (...args: Parameters<typeof actual.createRequire>) => {
-			const req = actual.createRequire(...args);
-			if (!resolveState.fail) return req;
-			return new Proxy(req, {
-				get(target, prop) {
-					if (prop === "resolve") {
-						return () => {
-							throw new Error("mocked: module resolution unavailable (staged-form fallback probe)");
-						};
-					}
-					return Reflect.get(target, prop);
-				},
-			});
-		},
-	};
-});
-
 import { GLOBAL_SLOT_KEYS, setModelConfigService, setSubagentService } from "@zhushanwen/subagent-core";
 import {
 	PENDING_REGISTER_ENTRY_TYPE,
@@ -88,8 +44,7 @@ import {
 import { Workflow2Error, type Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
 
 import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts";
-import { registerSubagentBatchTool, registerWorkflowControlTool, registerWorkflowRunTool } from "../tools.ts";
-import { builtinBatchTemplatePath } from "../batch-template.ts";
+import { registerWorkflowControlTool, registerWorkflowRunTool } from "../tools.ts";
 import {
 	assembleWorkflow2,
 	bindRootSessionId,
@@ -148,7 +103,6 @@ function captureExecutes(engine: Record<string, unknown>): Record<string, Execut
 	} as unknown as ExtensionAPI;
 	processSlot().assembly = { engine: engine as never, rootSessionId: TOOLS_SID };
 	registerWorkflowRunTool(pi);
-	registerSubagentBatchTool(pi);
 	registerWorkflowControlTool(pi);
 	const out: Record<string, ExecuteFn> = {};
 	for (const [name, tool] of tools) {
@@ -250,17 +204,15 @@ beforeEach(() => {
 	loggerSpy.error.mockClear();
 	loggerSpy.debug.mockClear();
 	loggerSpy.info.mockClear();
-	resolveState.fail = false;
 });
 
 afterEach(() => {
 	_resetWorkflow2AssemblyForTest();
 	_resetDeliveryPortForTest();
 	resetServiceSlots();
-	resolveState.fail = false;
 });
 
-// ═══ 域 A1 用例：三工具 execute（原 tools-execute.test.ts）═══
+// ═══ 域 A1 用例：两工具 execute（原 tools-execute.test.ts）═══
 describe("workflow_run execute", () => {
 	it("happy path：启动 run 并回吐 runId + collect 指引（details 恒带键）", async () => {
 		const engine = fakeEngine();
@@ -332,88 +284,6 @@ describe("workflow_run execute", () => {
 		await expect(
 			captureExecutes(failing("plain string failure")).workflow_run("c6", { name: "/a.js" }, undefined, undefined, noopCtx),
 		).rejects.toThrow("plain string failure");
-	});
-});
-
-describe("subagent_batch execute", () => {
-	const batchPathPattern = /workflows[/\\]batch\.js$/;
-
-	it("happy path：固定走内置 batch.js，任务/可选参数全量透传", async () => {
-		const engine = fakeEngine();
-		const execute = captureExecutes(engine).subagent_batch;
-		const result = await execute(
-			"b1",
-			{
-				tasks: [{ task: "t1" }, { task: "t2" }],
-				agent: "/abs/agent.md",
-				model: "p/m",
-				thinkingLevel: "off",
-				maxConcurrency: 2,
-				slug: "scan",
-			},
-			undefined,
-			undefined,
-			noopCtx,
-		);
-
-		const call = (engine.startRun as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Record<string, unknown>;
-		expect(call.scriptPath).toMatch(batchPathPattern);
-		expect(call.args).toEqual({
-			tasks: [{ task: "t1" }, { task: "t2" }],
-			agent: "/abs/agent.md",
-			model: "p/m",
-			thinkingLevel: "off",
-			maxConcurrency: 2,
-			slug: "scan",
-		});
-		// run 级 override 与成员级默认同源透传
-		expect(call.model).toBe("p/m");
-		expect(call.thinkingLevel).toBe("off");
-		expect(textOf(result)).toContain("Batch started in background (2 tasks)");
-		expect(result.details).toMatchObject({ action: "batch", runId: RUN_ID, status: "running", taskCount: 2 });
-	});
-
-	it("缺省 slug 生成 batch-<base36> 形态", async () => {
-		const engine = fakeEngine();
-		const execute = captureExecutes(engine).subagent_batch;
-		await execute("b2", { tasks: [{ task: "t" }] }, undefined, undefined, noopCtx);
-		const call = (engine.startRun as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as { args: { slug?: string } };
-		expect(call.args.slug).toMatch(/^batch-[0-9a-z]+$/);
-	});
-
-	it("入口侧越界拒绝（fail-closed，引擎零触碰）：空任务集 / 超上限 / 空白 task / 非法 maxConcurrency", async () => {
-		const engine = fakeEngine();
-		const execute = captureExecutes(engine).subagent_batch;
-		await expect(execute("b3", { tasks: [] }, undefined, undefined, noopCtx)).rejects.toThrow(/invalid_params.*1\.\.20/);
-		const tooMany = Array.from({ length: 21 }, (_, i) => ({ task: `t${i}` }));
-		await expect(execute("b4", { tasks: tooMany }, undefined, undefined, noopCtx)).rejects.toThrow(/invalid_params.*1\.\.20/);
-		await expect(execute("b5", { tasks: [{ task: "   " }] }, undefined, undefined, noopCtx)).rejects.toThrow(
-			/invalid_params.*tasks\[0\]\.task/,
-		);
-		for (const bad of [0, 21, 1.5]) {
-			await expect(execute("b6", { tasks: [{ task: "t" }], maxConcurrency: bad }, undefined, undefined, noopCtx)).rejects.toThrow(
-				/invalid_params.*maxConcurrency/,
-			);
-		}
-		expect(engine.startRun).not.toHaveBeenCalled();
-	});
-
-	it("dispatch 前中止与引擎拒绝同 workflow_run 契约", async () => {
-		const engine = fakeEngine();
-		const execute = captureExecutes(engine).subagent_batch;
-		const controller = new AbortController();
-		controller.abort();
-		await expect(execute("b7", { tasks: [{ task: "t" }] }, controller.signal, undefined, noopCtx)).rejects.toThrow(
-			"subagent_batch aborted before dispatch",
-		);
-		const failing = fakeEngine({
-			startRun: vi.fn(async () => {
-				throw new Workflow2Error("data_dir_unhealthy", "runs dir unreadable");
-			}),
-		});
-		await expect(
-			captureExecutes(failing).subagent_batch("b8", { tasks: [{ task: "t" }] }, undefined, undefined, noopCtx),
-		).rejects.toThrow(/\[data_dir_unhealthy\]/);
 	});
 });
 
@@ -560,55 +430,6 @@ describe("workflow_control execute — abort / resume", () => {
 			captureExecutes(fakeEngine()).workflow_control("r4", { action: "resume", runId: RUN_ID }, controller.signal, undefined, noopCtx),
 		).rejects.toThrow("workflow_control aborted before dispatch");
 	});
-});
-
-// ═══ 域 A2 用例：batch.js 模板路径双候选（原 batch-template.test.ts）═══
-describe("builtinBatchTemplatePath 双候选解析", () => {
-	it("源码形态：npm resolve 命中 subagent-core 包内 workflows/batch.js（存在性成立）", () => {
-		const resolved = builtinBatchTemplatePath();
-		expect(existsSync(resolved)).toBe(true);
-		expect(resolved.replaceAll("\\", "/")).toContain("packages/subagent-core/workflows/batch.js");
-	});
-
-	it("npm 候选失败 → staged 候选落空 → 双候选落空 throw，错误含 tried 列表", () => {
-		resolveState.fail = true;
-		let message = "";
-		try {
-			builtinBatchTemplatePath();
-			expect.unreachable("must throw when both candidates miss");
-		} catch (err) {
-			message = err instanceof Error ? err.message : String(err);
-		}
-		expect(message).toContain("builtin batch.js template not found");
-		expect(message).toContain("tried:");
-		// tried 列表含 staged 候选推导路径（bundle 平铺单文件 → dirname 即包根 → 零上跳）
-		expect(message).toMatch(/workflows[/\\]batch\.js/);
-		expect(message).toContain("Recovery:");
-		// staged 候选推导与实现同形（零上跳）：vitest 下实现的 import.meta.url =
-		// src/workflow2/batch-template.ts → dirname = src/workflow2/ → 候选 =
-		// src/workflow2/workflows/batch.js；本测试文件在 __tests__/，上跳一级对齐实现目录
-		const stagedCandidate = join(dirname(dirname(fileURLToPath(import.meta.url))), "workflows", "batch.js");
-		expect(message).toContain(stagedCandidate);
-		expect(existsSync(stagedCandidate)).toBe(false);
-	});
-});
-
-// S1 防回归（electron-build/extension-api 审查 C1）：staged 候选必须解析到包目录内
-// workflows/batch.js。bundle 单文件平铺 → dirname 即包根 → 零上跳；源码形态不落此候选
-// （走 npm resolve），故以「实现源码公式 + 仓内 staged 真树布局」双锚锁定。
-it("staged 候选公式 = 包目录内 workflows/batch.js（零上跳，防两级上跳回归）", async () => {
-	const { readFileSync } = await import("node:fs");
-	const src = readFileSync(new URL("../batch-template.ts", import.meta.url), "utf8");
-	expect(src).toContain('"workflows", "batch.js"');
-	// 两级上跳形态（曾致打包态 subagent_batch 恒炸）不得回归
-	expect(src).not.toMatch(/join\(dirname\([^)]*\),\s*"\.\.",\s*"\.\."/);
-	// 仓内 staged 真树锚（bundle-extensions 产物在盘时）：包目录内布局成立
-	const pkgRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url)))); // → <pkg>
-	const repoRoot = join(pkgRoot, "..", "..", "..");
-	const stagedPkg = join(repoRoot, "apps", "electron", "resources", "extensions", "@zhushanwen", "pi-subagent-workflow");
-	if (existsSync(join(stagedPkg, "index.js"))) {
-		expect(existsSync(join(stagedPkg, "workflows", "batch.js"))).toBe(true);
-	}
 });
 
 // ═══ 域 A3 用例：引擎端口兑现面（原 engine-assembly-ports.test.ts）═══

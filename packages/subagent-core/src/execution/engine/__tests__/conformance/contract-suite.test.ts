@@ -33,7 +33,7 @@ import { EngineSdkError } from "@zhushanwen/subagent-engine-sdk";
 import type { AgentCallOpts } from "../../../../shared/agent-call-types.ts";
 import { EngineClient } from "../../client/engine-client.ts";
 import { RemoteEngine } from "../../client/remote-engine.ts";
-import type { RunContext } from "../../port.ts";
+import type { EngineRunContext } from "../../port.ts";
 import type { AgentEvent, EngineHandle, ProbeReport } from "../../types.ts";
 import { eventsToSessionView } from "../../common/journal-replay.ts";
 import { JournalWriter } from "../../common/event-journal.ts";
@@ -99,7 +99,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
     try {
       const controller = new AbortController();
       const events: AgentEvent[] = [];
-      const ctx: RunContext = {
+      const ctx: EngineRunContext = {
         taskId: "w10-c4-abort",
         // [session-store-layout-inversion] 派发器在 active session 内注入
         // sessionRootId（wire sessionDir 分区键的编排层权威源）——conformance 黑盒

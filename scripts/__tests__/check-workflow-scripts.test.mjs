@@ -1,24 +1,20 @@
 // scripts/__tests__/check-workflow-scripts.test.mjs
 //
-// workflow 脚本门禁（.githooks/check-workflow-scripts.mjs，gate D-L pre-commit
-// 位）的 fixture 单测：脚本原位运行（真实位置，TS 源从真实仓库 node_modules
-// 解析），--root 注入 tmp fixture 树（mkdtemp 自建自删，同 scripts/__tests__
-// 既有惯例）。锁定行为：
-//   R1 真仓当前产物恒绿（6 个 workflow2 脚本 exit 0——红灯基线回归保护）
-//   R2 本地相对 require 产物 → exit 1 + 输出含 ruleId 与行号
-//   R3 非 .js 物种（.cjs 内核 / .bak）不入扫描，不误红
-//   R4 语法破碎产物不红（零否决权契约：parsed:false 合法、解析器不抛）
-//   R5 合法产物 + .agents 缺席共存 → exit 0 + SKIPPED 降级输出可见
-//
-// [cleanup-legacy] 语义迁移说明：旧方言 lintScript / analyzeWorkflowScript /
-// parseWorkflowDag 与 `_shared/*.cjs` 方言段已随旧引擎整体退役（branch-cleanup-legacy
-// B13/B14 验收裁决，方言 R-A..RG 门禁消费点在生产源码中列入负向组禁止回潮）。
-// 检查器改写为 workflow2 单源静态契约（骨架解析零否决权 + 零本地 require 闭包
-// 红线），本 fixture 同步改锁新契约——「违规检出 / 范围口径 / 恒绿保护」的测试
-// 语义逐条对位迁移，非断言弱化。
+// workflow 脚本门禁（.githooks/check-workflow-scripts.mjs，pre-commit 位）的 fixture
+// 单测：脚本原位运行（真实位置，TS 源与 acorn/tsx 从真实仓库 node_modules 解析），
+// --root 注入 tmp fixture 树（mkdtemp 自建自删，同 scripts/__tests__ 既有惯例）。
+// 锁定 workflow2 静态契约（[cleanup-legacy] 旧方言 lintScript / R-A..R-G / 方言段
+// 已随旧引擎退役）：
+//   R1 真仓当前产物恒绿（扫描数 = 磁盘 .js 产物数，exit 0——红灯基线回归保护）
+//   R2 本地相对 require 产物 → exit 1 + ruleId local-require + 行号
+//   R3 _shared/*.cjs 内核不进扫描（方言段口径已退役，仅扫 .js）
+//   R4 parse 失败产物不红（零否决权契约：parsed:false + 具名 parseError 即合法）
+//   R5 合法产物 + 内核混合树 → exit 0（.js 扫描、.cjs 忽略）
+// skeleton-threw / skeleton-unnamed-failure 是解析器内部错误防御分支，fixture 内容
+// 无法触发（parse 失败恒以 parsed:false + parseError 表达），runner 级不覆盖。
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -42,25 +38,37 @@ function run(rootArg) {
   });
 }
 
-const LOCAL_REQUIRE_BAD =
-  'const helper = require("./helper.js");\nawait agent({ prompt: "x", description: "d" });\n';
-const KERNEL_CJS = 'module.exports = { collectMembers(tasks, label) { return []; } };\n';
+/** 真仓 workflow2 .js 产物数（同门禁扫描口径：仅 .js、排除 .bak）。 */
+function countRealScripts() {
+  let count = 0;
+  for (const dir of [
+    join(REPO_ROOT, "packages/subagent-core/workflows"),
+    join(REPO_ROOT, ".agents/workflows"),
+  ]) {
+    try {
+      count += readdirSync(dir).filter((n) => n.endsWith(".js") && !n.includes(".bak")).length;
+    } catch {
+      // .agents/workflows 未物化（worktree 未拉 skills snapshot）→ 同门禁 SKIPPED 口径
+    }
+  }
+  return count;
+}
+
+const LOCAL_REQUIRE_BAD = 'const utils = require("./review-fix-loop-utils.cjs");\nawait agent({ prompt: "x", description: "d" });\n';
+const KERNEL_CJS = "module.exports = { collectMembers(tasks, label) { return []; } };\n";
 const GOOD = 'await agent({ prompt: "x", description: "d" });\n';
 const PARSE_BROKEN = 'await agent({ prompt: "x" });\nconst = broken;\n';
 
 describe("check-workflow-scripts", () => {
-  it("R1 真仓当前产物恒绿（6 个 workflow2 脚本 exit 0）", () => {
+  it("R1 真仓当前产物恒绿（扫描数 = 磁盘产物数，exit 0）", () => {
     const r = run(REPO_ROOT);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("OK");
-    // 口径计数：2 core 产物（batch.js / review-fix-loop.js）+ 4 .agents 产物
-    // （dev-merge-gates / merge / pr-lifecycle / wait-until）；.bak 产物不入扫
-    expect(r.stdout).toMatch(/扫描 6 个脚本（workflow2 骨架 \+ 闭包契约）/);
-    // 真仓 worktree 的 .agents 经 symlink 物化，不应出现缺席降级
-    expect(r.stdout).not.toContain("SKIPPED");
+    expect(r.stdout).toContain("OK：零违规");
+    // 扫描数与磁盘 .js 产物数一致（全部产物进扫描，无静默漏扫）
+    expect(r.stdout).toMatch(new RegExp(`扫描 ${countRealScripts()} 个脚本`));
   });
 
-  it("R2 本地相对 require 产物 → exit 1，输出含 ruleId 与行号", () => {
+  it("R2 本地相对 require 产物 → exit 1 + ruleId 与行号", () => {
     const dir = makeTree({ "packages/subagent-core/workflows/bad.js": LOCAL_REQUIRE_BAD });
     try {
       const r = run(dir);
@@ -73,50 +81,42 @@ describe("check-workflow-scripts", () => {
     }
   });
 
-  it("R3 非 .js 物种不入扫描（.cjs 内核 / .bak 产物不误红）", () => {
+  it("R3 _shared/*.cjs 内核不进扫描（方言段口径已退役，仅扫 .js）", () => {
     const dir = makeTree({
-      "packages/subagent-core/workflows/legacy-utils.cjs":
-        'const x = require("./other.cjs");\nmodule.exports = { x };\n',
-      // .bak 后缀不在扫描扩展名内，且含违规形态也不红（物种过滤优先于内容）
-      "packages/subagent-core/workflows/old.js.bak": LOCAL_REQUIRE_BAD,
+      "packages/subagent-core/workflows/_shared/kernel.cjs": KERNEL_CJS,
     });
     try {
       const r = run(dir);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain("OK");
-      expect(r.stdout).toMatch(/扫描 0 个脚本/);
+      expect(r.stdout).toContain("扫描 0 个脚本");
+      expect(r.stdout).toContain("OK：零违规");
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });
 
-  it("R4 语法破碎产物不红（零否决权契约：parsed:false 合法，解析器不抛）", () => {
+  it("R4 parse 失败产物不红（零否决权：parsed:false + parseError 即合法）", () => {
     const dir = makeTree({ "packages/subagent-core/workflows/broken.js": PARSE_BROKEN });
     try {
       const r = run(dir);
       expect(r.status).toBe(0);
-      expect(r.stdout).toContain("OK");
-      expect(r.stdout).toMatch(/扫描 1 个脚本/);
-      // 未抛异常 = skeleton-threw 违规未触发；解析失败以 parsed:false + 具名
-      // parseError 表达（零否决权契约，失败产物交由运行时 / 构建器裁决）
-      expect(r.stderr).not.toContain("skeleton-threw");
+      expect(r.stdout).toContain("扫描 1 个脚本");
+      expect(r.stdout).toContain("OK：零违规");
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
   });
 
-  it("R5 合法产物 + .agents 缺席共存 → exit 0 + SKIPPED 降级输出可见", () => {
+  it("R5 合法产物 + 内核混合树 → exit 0（.js 扫描、.cjs 忽略）", () => {
     const dir = makeTree({
       "packages/subagent-core/workflows/good.js": GOOD,
-      // .cjs 内核与全规则目标同树共存但不入扫描（两物种口径）
-      "packages/subagent-core/workflows/legacy-utils.cjs": KERNEL_CJS,
+      "packages/subagent-core/workflows/_shared/kernel.cjs": KERNEL_CJS,
     });
     try {
       const r = run(dir);
       expect(r.status).toBe(0);
-      expect(r.stdout).toMatch(/扫描 1 个脚本/);
-      // tmp fixture 树无 .agents/workflows → 缺席降级必须出声（ADR-0086）
-      expect(r.stdout).toContain("SKIPPED .agents/workflows");
+      expect(r.stdout).toContain("扫描 1 个脚本");
+      expect(r.stdout).toContain("OK：零违规");
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }

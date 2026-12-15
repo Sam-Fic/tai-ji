@@ -28,7 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findRunSettlementEvidence } from "../../execution/persistence/run-state-evidence.ts";
 import { RUN_EVENTS_SUFFIX } from "../../shared/run-vocabulary.ts";
 import { createRunEventJournal, setRunEventJournalDirForTest } from "../../execution/persistence/run-event-journal.ts";
-import { RecordStore } from "../../execution/persistence/record-store.ts";
+import { SubagentRecordStore } from "../../execution/persistence/record-store.ts";
 import { runPendingReconcileSweepForService } from "../../execution/registry-reconcile/sweep-binding.ts";
 import type { ReconcileSweepBinding } from "../../execution/registry-reconcile/sweep-binding.ts";
 import {
@@ -153,7 +153,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
 
   function makeBinding(sessionFile: string, appended: Array<{ customType: string; data: unknown }>): ReconcileSweepBinding {
     return {
-      getStore: () => new RecordStore(() => path.join(tmpDir, "records")),
+      getStore: () => new SubagentRecordStore(() => path.join(tmpDir, "records")),
       getPi: () =>
         ({
           appendEntry: (type: string, data: unknown) => appended.push({ customType: type, data }),

@@ -242,3 +242,48 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`缺失文件的三段式回执${INT
 		expect(existsSync(path)).toBe(false);
 	});
 });
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`JournalWriter 故障不消费 seq（BL-MF1 回归锚）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
+	it.skipIf(IS_ROOT)("写盘失败（EACCES）→ data_dir_unhealthy；seq 回退，恢复后续用同一 seq（无断档）", async () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		const writer = new JournalWriter(path, 1);
+		await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		chmodSync(path, 0o444);
+		let thrown: unknown;
+		try {
+			await writer.append({ type: "run.logged", level: "log", message: "blocked" } as never);
+		} catch (err) {
+			thrown = err;
+		} finally {
+			chmodSync(path, 0o600);
+		}
+		expect(thrown).toBeInstanceOf(Workflow2Error);
+		expect((thrown as Workflow2Error).code).toBe("data_dir_unhealthy");
+		// 磁盘上仍只有 seq 1（失败尝试零落盘）；恢复后下一事件续用 seq 2，无断档
+		expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1]);
+		const envelope = await writer.append({ type: "run.logged", level: "log", message: "after" } as never);
+		expect(envelope.seq).toBe(2);
+		expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1, 2]);
+		await writer.flush();
+		writer.close();
+	});
+
+	it("序列化失败（BigInt 载荷）→ event_not_serializable；零落盘；后续事件续用同一 seq（无断档）", async () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		const writer = new JournalWriter(path, 1);
+		let thrown: unknown;
+		try {
+			await writer.append({ type: "run.logged", level: "log", message: { big: 1n } } as never);
+		} catch (err) {
+			thrown = err;
+		}
+		expect(thrown).toBeInstanceOf(Workflow2Error);
+		expect((thrown as Workflow2Error).code).toBe("event_not_serializable");
+		// 序列化失败不建目录不落文件：下一事件从 seq 1 起（首帧 run.created），磁盘无断档
+		expect(existsSync(path)).toBe(false);
+		await writer.append({ type: "run.created", runId: RUN_ID, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/tmp/demo.js", scriptSource: 'log("x");', args: {} } as never);
+		expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1]);
+		await writer.flush();
+		writer.close();
+	});
+});

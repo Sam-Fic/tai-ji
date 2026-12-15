@@ -41,13 +41,13 @@ import { createResourceListInjector } from "./resource-list-injector.ts";
  * 引导语与具体 workflow 解耦：不写死内置名（列表本身已含全部 workflow，名字/描述
  * 每 turn 由 @pi-meta 动态注入），只给通用路由指引 + read location 参数指针。
  *
- * 末句 = 批量入口的 pi 壳附加句（D5③）：条目侧 when/notFor 走模板 @pi-meta
+ * 末句 = pi 壳附加句（D5③）：条目侧 when/notFor 走模板 @pi-meta
  * （宿主中立、双宿主共享，注入点只渲染 name/description/location，元数据经 read
- * <location> 取）；「subagent_batch tool 是 batch 的执行体」是 pi 壳专属表述，故放这里
+ * <location> 取）；末句的并行路由指引是 pi 壳专属表述，故放这里
  * 而不进模板 meta——zsw 宿主清单注入不会照搬本句。
  */
 export const WORKFLOW_LIST_GUIDE =
-	"The following workflows are available. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). Use workflow_control (action: status) to inspect running state. For 2+ independent tasks dispatched together, prefer the `subagent_batch` tool — it drives the batch workflow for you.";
+	"The following workflows are available. All listed workflows run directly via the workflow_run tool. For parameter details, read the <location> script file (script header has @pi-meta parameters + usage). Use workflow_control (action: status) to inspect running state. For 2+ independent tasks dispatched together, use the subagent_start tool with a shared \"group\" label — results merge into one artifact with a single group notification.";
 
 /**
  * 解析 workflow .js 文件的 meta（name + description），经 IF1 parseResourceMeta。

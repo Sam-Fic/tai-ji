@@ -204,3 +204,17 @@ export function readEngineDefaults(agentDir: string): Record<string, string> {
   const read = readGlobalConfig(agentDir);
   return read.status === "ok" ? (read.config.engineDefaults ?? {}) : {};
 }
+
+/**
+ * 派发时点直读 maxConcurrent（M4 并发热生效）：每次调用读盘、零缓存（config.json
+ * 是低频小文件，直读即真理通道——拉为主原则 ADR-0097）。与 readEngineDefaults 同款
+ * 形态；由 subagent-service 装配点注入并发池，改配置不重启即生效（下次 acquire 现取）。
+ * 读取三态归一：ok/absent 态的 config 均已经 sanitize（坏值（0/负/小数/字符串）
+ * 由既有 sanitizeMaxConcurrent 路径回默认 6，本函数不重复校验）；failed 态
+ * （判别联合无 config 字段）回默认 6，读失败时 readGlobalConfig 已落 warn，
+ * 此处不静默。
+ */
+export function readMaxConcurrent(agentDir: string): number {
+  const read = readGlobalConfig(agentDir);
+  return read.status === "failed" ? DEFAULT_MAX_CONCURRENT : read.config.maxConcurrent;
+}

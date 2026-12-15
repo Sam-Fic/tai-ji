@@ -5,10 +5,10 @@
 // session_start 时经 initSession 注入 pi；modelRegistry/entries 归 ModelConfigService.initModel。
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../shared/agent-call-types.ts";
-import { type ConcurrencyPool, DefaultConcurrencyPool } from "./assembly/concurrency-pool.ts";
+import { type ConcurrencyPool, createConcurrencyPool } from "./assembly/concurrency-pool.ts";
 // [R4] execution-record 消费（project/updateFromEvent）已随 run 域迁
 // service/run-orchestration.ts（+ workflow-dispatch.ts 的 updateFromEvent）——壳内零消费。
-// [R4] doFinalizeRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
+// [R4] settleRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
 // service/run-orchestration.ts——壳内零消费。
 // [R4] ConversationContinuation 装配（continuations 队列 + continuationFor）已随
 // Continuation 协作范围迁 service/chat-rounds.ts（2026-09-13 design-code-sync 接线）——
@@ -30,9 +30,12 @@ import { markAllSpawnedChildrenDead } from "./engine/host/spawned-children.ts";
 // [R4] 引擎路由/registry/model-validation/engine-sdk 消费已随 run 域与 workflow 族迁
 // 两个聚合文件——壳内零消费。
 import { ManifestStore } from "./persistence/manifest-store.ts";
-import type { ModelConfigService } from "./assembly/model-config-service.ts";
+import { type ModelConfigService } from "./assembly/model-config-service.ts";
+import { readMaxConcurrent } from "./assembly/config.ts";
 import type { AgentConfig, ModelInfo, ResolvedModel } from "./assembly/model-resolver.ts";
 import { type NotifyHost, type PiLike, createNotifyHost } from "./notify/notify-host.ts";
+import { createGroupTracker, runGroupSessionReconcile as runGroupSessionReconcileIn } from "./notify/group-assembly.ts";
+import { sessionArtifactsDir } from "./assembly/session-artifacts-dir.ts";
 import {
   isExcludedReconcileRecord,
   isReconcileCandidateRecord,
@@ -45,7 +48,7 @@ import {
 export { notifyGateAllowsDelivery } from "./notify/notifier.ts";
 import { getSubagentRecordsDir, getSubagentSessionDir } from "./assembly/path-encoding.ts";
 import type { StatusFilter } from "./persistence/record-store.ts";
-import { RecordStore } from "./persistence/record-store.ts";
+import { SubagentRecordStore } from "./persistence/record-store.ts";
 // 注册表对账 sweep（initSession 挂点；绑定侧在 registry-reconcile/sweep-binding.ts
 // ——变化原因独立）。
 import { runPendingReconcileSweepForService } from "./registry-reconcile/sweep-binding.ts";
@@ -54,9 +57,9 @@ import { runPendingReconcileSweepForService } from "./registry-reconcile/sweep-b
 import type { StreamSink } from "./assembly/stream-sink.ts";
 // [R4] state-marker（writeRecordBinding）已迁 run-orchestration；EngineSdkError/
 // ResumeAnchor（引擎死亡分诊）已迁 run-orchestration。
-import type { ClosedReason } from "./domain/record-types.ts";
-import type { RecordExecutionState, ModelOverride } from "./domain/record-model.ts";
-import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentRecord } from "./assembly/types.ts";
+import type { SubagentClosedReason } from "./domain/record-types.ts";
+import type { SubagentSession, ModelOverride } from "./domain/record-model.ts";
+import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentRecordView } from "./assembly/types.ts";
 // [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
 import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
 import { SET_MODEL_NOT_ACTIVE_CODE } from "@zhushanwen/subagent-engine-sdk";
@@ -188,7 +191,7 @@ export class SubagentService {
   // ── 域 #1 依赖装配（壳组合根；R1-R4 抽取后留壳）（R0 重排）──
 
   private readonly pool: ConcurrencyPool;
-  private readonly store: RecordStore;
+  private readonly store: SubagentRecordStore;
   private readonly modelService: ModelConfigService;
   private readonly cwd: string;
   private readonly worktreeManager: WorktreeManager;
@@ -197,7 +200,7 @@ export class SubagentService {
    * [subagent-message-steer] 忙时受理承诺存储端口工厂（init 透传；缺席 = busy 回落
    * v13.1 D1 忙时拒绝）。仅 createChatDeliveryQueue 装配点消费。
    */
-  private readonly createChatDeliveryStore: ((recordId: string) => ChatDeliveryStorePort | undefined) | undefined;
+  private readonly createChatDeliveryStore: ((subagentId: string) => ChatDeliveryStorePort | undefined) | undefined;
 
   /** [D4-①] 通知簇 host 面（notifyComplete/notifyClosed/pending 注册注销 + notifier
    *  实例封装，原私有通知簇四方法与模块函数的搬移落点——notify-host.ts）。
@@ -219,7 +222,7 @@ export class SubagentService {
         this.queries.collectRecords(NOTIFY_RECONCILE_SCAN_LIMIT, "all", true).map((r) => {
           // [F1-13 结论 A] 世代透传：补投幂等键 `id[:epoch]` 与主路径同构 +
           // 送达痕迹/投递日志判据按世代匹配的判定输入。生产装配是 ReconcileNotifyRecord
-          // 的构建点（SubagentRecord 公开面不携带 epoch——notify 域自有投影类型承载）。
+          // 的构建点（SubagentRecordView 公开面不携带 epoch——notify 域自有投影类型承载）。
           // 提取成本收窄：预检同款判据（notify-reconcile 导出的同一纯函数，非第二套
           // 逻辑）先行——非候选 record（running 在途 / 排除位命中）零 fs 成本直落；
           // 候选集内存源 getMutable 命中也零 fs，仅磁盘重建候选读一次 `.events` fold
@@ -228,7 +231,7 @@ export class SubagentService {
           return {
             ...r,
             epoch: resolveReconcileRecordEpoch(r.id, {
-              memoryEpochOf: (id) => this.store.getMutable(id)?.epoch,
+              memoryEpochOf: (id) => this.store.getMutable(id)?.reopenGeneration,
               recordsDir: () => this.recordsDir(),
             }),
           };
@@ -238,6 +241,20 @@ export class SubagentService {
   });
 
   private readonly manifestStore: ManifestStore;
+
+  /**
+   * [subagent-domain-redesign §6.3 M2] 组跟踪器（成员表 + due 判定 + 交付触发；装配闭包
+   * 本体在 notify/group-assembly.ts——壳行数门禁约束）。边沿入口 = store.setMemberEdgeObserver
+   * 六原语发射；对账入口 = session_start。交付全同步（G6/ADR-0190，无队列无定时器）。
+   */
+  private readonly groupTracker = createGroupTracker({
+    baselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
+    readLedgerEntries: () => readSessionEntriesFromFile(this.mainSessionFile),
+    fullRecordOf: (id) => this.getFullRecord(id),
+    artifactsDir: () => sessionArtifactsDir(this.resolveStoreRootSessionId()),
+    unregisterPending: (id, reason) => this.notifyHost.emitPendingUnregister(id, reason),
+    getPi: () => this.pi,
+  });
 
   /** [F1-18 / §6.2 读取规则] workflow 域覆盖重建负缓存（已扫无覆盖的 runId 集）：
    * 从未被切换过的 run 内存恒 miss，负缓存短路重复的 journal 全量重扫（派发热路径
@@ -313,12 +330,23 @@ export class SubagentService {
             },
             (process.env[ENV_SELF_RECORD_ID] ?? "") !== "",
           ),
+        // [M2 组对账] session_start 旁挂（§6.3 唯一非边沿入口）——fold 重建 + 同一 due
+        // 判定 + 幂等补投；见 groupTracker 字段注释与 runGroupSessionReconcile 实现。
+        runGroupSessionReconcile: () => this.runGroupSessionReconcile(),
       },
     );
     // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
     // portFactory 构造 EngineClient 时读取该登记）。
     setHostUiRequestEndpoint(init.uiRequestHandler);
-    this.pool = new DefaultConcurrencyPool(this.modelService.getGlobalConfig().maxConcurrent);
+    // [M4 并发热生效] 池配额改为 acquire 时点直读 <agentDir>/subagents/config.json：
+    // 改配置不重启即生效（读值源唯一 = pool.maxConcurrent getter，acquire 回退与
+    // effectiveMaxConcurrentFor 公式同源）。构造值仅作注入缺省；sanitize/坏值回
+    // 默认 6 由 readMaxConcurrent 复用既有 sanitize 路径承担（ADR-0097 直读即
+    // 真理通道；不做定时器/轮询/watcher，只在 acquire 时点读一次）。
+    this.pool = createConcurrencyPool({
+      maxConcurrent: this.modelService.getGlobalConfig().maxConcurrent,
+      readMaxConcurrent: () => readMaxConcurrent(this.modelService.getAgentDir()),
+    });
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());
     // [session-store-layout-inversion D2/D3] 目录分区键 = rootSessionId（session 存储
     // 树 `<root>/<rootSid>/subagents/`，随会话整树回收）。宿主进程构造期尚无
@@ -338,16 +366,25 @@ export class SubagentService {
     // 的 manifest 面走 writeAtomicFileSync 同步落盘——停机窗
     // fire-and-forget 竞态构造性消灭；生产构造点恒传 manifestDir（见下方构造
     // 调用），缺省降级异步分支仅纯内存测试形态可达。
-    this.store = new RecordStore(sessionsDir, this.manifestStore, this.pi ?? undefined, recordsDir);
-    // [W4 发射点② / U5 收尾项②] markRoundIdle 簿记⑧的 pending 注销闭包接线（唯一
+    this.store = new SubagentRecordStore(sessionsDir, this.manifestStore, this.pi ?? undefined, recordsDir);
+    // [W4 发射点② / U5 收尾项②] settleRound 簿记⑧的 pending 注销闭包接线（唯一
     // 装配点——回合结束注销由 store 统一发射，调用方薄壳不再双轨重复发）。
-    this.store.setPendingUnregister((id, status) => this.notifyHost.emitPendingUnregister(id, status));
-    // [复活登记] 回合开始（markRoundStarted）的 pending:register 补发接线——回合开始与簿记⑧
+    this.store.setPendingUnregister((id, status) => {
+      // [M2] 组成员不登记成员级 pending（§6.2）——成员注销跳过（组级 pending 只在组交付
+      // 时注销；listener 对未登记 id 的注销本就忽略，省 emit 免噪）。
+      if (this.store.getMutable(id)?.groupId !== undefined) return;
+      this.notifyHost.emitPendingUnregister(id, status);
+    });
+    // [复活登记] 回合开始（startRound）的 pending:register 补发接线——回合开始与簿记⑧
     // 的回合结束注销同点成对（回合在飞期间差集恒计入该 record，goal 防线判据有效）。
     // 发射缝选择依据（close / model-switch 冷查不发、防幻影登记）与全仓发射点清单
     // 见 notify-host.emitPendingReviveRegister 的接口注释。listener 侧对「id 仍活跃」
     // 的复活申报去重（同世重复广播），首回合不产生第二条 entry。
     this.store.setPendingReviveRegister((record) => this.notifyHost.emitPendingReviveRegister(record));
+    // [subagent-domain-redesign §6.3 M2] 组边沿观察者接线（唯一注入点——六原语各一行
+    // 发射；tracker 内部兜错，store 写链不中断）。tracker 的交付面（文件 + 通知 +
+    // pending 注销）全同步，见 groupTracker 字段注释。
+    this.store.setMemberEdgeObserver((record, edge) => this.groupTracker.onMemberEdge(record, edge));
     // [subagent-model-switch §6.2] 覆盖记录内存表的 miss 重建通道（读取规则：解析
     // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
@@ -403,7 +440,7 @@ export class SubagentService {
         : {}),
       // [subagent-message-steer] close 回执 pending:N 的本通道分量（record.id 键承诺
       // 队列计数；端口缺席 = undefined → 与主通道分量同形省略字段）。
-      countQueuedChatMessages: (recordId) => this.createChatDeliveryQueue(recordId)?.pendingCount(),
+      countQueuedChatMessages: (subagentId) => this.createChatDeliveryQueue(subagentId)?.pendingCount(),
     });
     // [R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排 + pool/worktree 资源；
     // [2026-09-13 design-code-sync] Continuation 协作范围已迁 ChatRounds，chat 域回合
@@ -423,8 +460,8 @@ export class SubagentService {
       resolveIdentity: (opts, pre) => this.recordAccess.resolveIdentity(opts, pre),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRecordForMode: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRecordForMode(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields, groupId) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields, groupId),
       buildEarlyFailedHandle: (record) => this.recordAccess.buildEarlyFailedHandle(record),
       finalizeRecord: (record, result, status, closedReason) =>
         this.recordLifecycle.finalizeRecord(record, result, status, closedReason),
@@ -464,20 +501,20 @@ export class SubagentService {
       getUiObservability: () => this.uiObservability,
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
-      archiveRecord: (record, source) => this.recordLifecycle.archiveRecord(record, source),
+      archiveSubagent: (record, source) => this.recordLifecycle.archiveSubagent(record, source),
       taskSpecWithModel: (opts, model, thinkingLevel) =>
         this.runOrchestration.taskSpecWithModel(opts, model, thinkingLevel),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotOutcome: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotOutcome(record, result, aborted),
+      settleOneShotRound: (record, result, aborted) =>
+        this.runOrchestration.settleOneShotRound(record, result, aborted),
       writeBindingForRecord: (record) => this.runOrchestration.writeBindingForRecord(record),
       effectiveMaxConcurrentFor: (record) =>
         this.runOrchestration.effectiveMaxConcurrentFor(record),
       resolveChatEnginePort: () => this.runOrchestration.resolveChatEnginePort(),
       // [subagent-message-steer] 忙时受理承诺队列工厂（宿主注入端口转发；缺席 =
       // undefined → busy 回落 v13.1 D1 忙时拒绝）。
-      getChatDeliveryQueue: (recordId) => this.createChatDeliveryQueue(recordId),
+      getChatDeliveryQueue: (subagentId) => this.createChatDeliveryQueue(subagentId),
     });
     // [R4 / D-R4-1 拆分] workflow 族聚合（executeWorkflowAgent + runWorkflowEngineTask
     // + 类外派发 helper）——与 RunOrchestration 组间零互调零 import，跨文件协作
@@ -493,8 +530,8 @@ export class SubagentService {
       resolveIdentity: (opts) => this.recordAccess.resolveIdentity(opts),
       resolveIdentityForEngine: (engine, engineModel, agent, agentConfig, opts) =>
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
-      createRecordForMode: (identity, opts, mode, originFields) =>
-        this.recordAccess.createRecordForMode(identity, opts, mode, originFields),
+      createRegisteredRecord: (identity, opts, mode, originFields, groupId) =>
+        this.recordAccess.createRegisteredRecord(identity, opts, mode, originFields, groupId),
       // [workflow2 resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
       // findRunningMembers 消费）。
       peekMemberMemory: (recordId) => this.store.getMutable(recordId),
@@ -506,12 +543,12 @@ export class SubagentService {
         this.runOrchestration.acquirePoolOrFinalize(record, signal, priority),
       outcomeToAgentResult: (record, outcome) =>
         this.runOrchestration.outcomeToAgentResult(record, outcome),
-      settleOneShotOutcome: (record, result, aborted) =>
-        this.runOrchestration.settleOneShotOutcome(record, result, aborted),
+      settleOneShotRound: (record, result, aborted) =>
+        this.runOrchestration.settleOneShotRound(record, result, aborted),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       releaseRoundResources: (record, holdSlot, stream) =>
         this.runOrchestration.releaseRoundResources(record, holdSlot, stream),
-      reviveMemberRecord: (recordId) => this.reviveWorkflowMemberRecord(recordId),
+      reviveMemberRecord: (subagentId) => this.reviveWorkflowMemberRecord(subagentId),
       // [subagent-model-switch §6.6② / U4b] 覆盖记录表接线（读取当前覆盖值）：
       // workflow 域作用域键 = parentRunId，读取通道 = U2 内存表单点（getModelOverride
       // ——内存命中直返 + chat 域同步重建闭包）。
@@ -584,9 +621,9 @@ export class SubagentService {
    * ChatDeliveryQueue 装配单点）。每调用新实例——实例由 Continuation / 重放扫描
    * 持有，偏移表生命周期归属持有方（队列本体无共享内存态，重建安全）。
    */
-  private createChatDeliveryQueue(recordId: string): ChatDeliveryQueue | undefined {
-    const store = this.createChatDeliveryStore?.(recordId);
-    return store === undefined ? undefined : new ChatDeliveryQueue(recordId, store);
+  private createChatDeliveryQueue(subagentId: string): ChatDeliveryQueue | undefined {
+    const store = this.createChatDeliveryStore?.(subagentId);
+    return store === undefined ? undefined : new ChatDeliveryQueue(subagentId, store);
   }
 
   // ── 域 #2 SessionBaselines 聚合转发（R1 抽取；本体 execution/service/session-baselines.ts）──
@@ -642,8 +679,21 @@ export class SubagentService {
     this.notifyHost.runReconcile(reason);
   }
 
+  /** [M2] 组对账（session_start 唯一非边沿入口；细节与错误处置见 group-assembly）。 */
+  private runGroupSessionReconcile(): void {
+    runGroupSessionReconcileIn(this.groupTracker, {
+      recordsDir: () => this.recordsDir(),
+      baselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
+    });
+  }
+
+  /** [M2] 组快照只读访问（startHandler 回执 + 派发前上限校验读数；含已出册成员）。 */
+  groupStats(groupId: string): { size: number; running: number } {
+    return this.groupTracker.groupStats(groupId);
+  }
+
   /**
-   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 RunContext 注入
+   * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 EngineRunContext 注入
    * `ctx.sessionRootId`（pi 引擎 engine_open 归属键权威源）。initSession 后有值
    * （根进程 = 本 session id；嵌套 = env 贯穿的真 ROOT）。[D3+] 壳终态保留范围。
    */
@@ -700,7 +750,7 @@ export class SubagentService {
    * [U4c / G1] 缓存降级重建通道（boot 全量路径）：manifest 与 sessions-index 均为
    * 可丢缓存，本入口在 boot revive 完成后（initSession 的孤儿恢复/重物化已收敛
    * 磁盘态）全量重建——幂等补缺（幸存 manifest 不覆写），失败静默降级不抛。
-   * 语义细节见 RecordStore.rebuildIndexes（D5 三要素）。壳纯转发。
+   * 语义细节见 SubagentRecordStore.rebuildIndexes（D5 三要素）。壳纯转发。
    */
   rebuildIndexes(): number {
     return this.store.rebuildIndexes();
@@ -716,7 +766,7 @@ export class SubagentService {
   /** SP-4: 关闭所有活跃 record（dispose 编排 parent-shutdown 路径 + D3 对外面）。
    *  本体已迁 RecordLifecycle（三条回收路径 + manifest 补写 + 锚点提升时序逐行等价随迁）；
    *  壳纯转发，对外签名不变。 */
-  disposeAllRecords(reason: ClosedReason): number {
+  disposeAllRecords(reason: SubagentClosedReason): number {
     return this.recordLifecycle.disposeAllRecords(reason);
   }
 
@@ -733,7 +783,7 @@ export class SubagentService {
   }
 
   // ── 域 #13 身份解析/record 创建（R3 抽取；本体 execution/service/record-access.ts）──
-  // [R4] resolveIdentity / resolveIdentityForEngine / createRecordForMode /
+  // [R4] resolveIdentity / resolveIdentityForEngine / createRegisteredRecord /
   // buildEarlyFailedHandle 四转发已删（R3 过渡期消费方 = R4 域派发链，已随域迁
   // RunOrchestration/WorkflowDispatch，经 deps 装配闭包直指 recordAccess 聚合——
   // 壳内与全仓零剩余消费，删转发判据满足）。
@@ -750,7 +800,7 @@ export class SubagentService {
 
   /** [v8.5 A1/B] 全态查找（message 拒绝文案分流 + fork-from 源解析共用）。本体已迁
    *  RecordAccess；壳纯转发。 */
-  private lookupRecordAnyState(id: string): SubagentRecord | undefined {
+  private lookupRecordAnyState(id: string): SubagentRecordView | undefined {
     return this.recordAccess.lookupRecordAnyState(id);
   }
 
@@ -768,12 +818,12 @@ export class SubagentService {
     limit: number,
     statusFilter: StatusFilter = "all",
     includeWorkflow: boolean = false,
-  ): SubagentRecord[] {
+  ): SubagentRecordView[] {
     return this.recordAccess.collectRecords(limit, statusFilter, includeWorkflow);
   }
 
   /** [perf] 单 record 详情懒加载。本体已迁 RecordAccess；壳纯转发。 */
-  private getFullRecord(id: string): SubagentRecord | undefined {
+  private getFullRecord(id: string): SubagentRecordView | undefined {
     return this.recordAccess.getFullRecord(id);
   }
 
@@ -786,7 +836,7 @@ export class SubagentService {
    * 按 id 查 record 并做归属校验（message/close action 的统一入口；含 SP-2 冷查复活
    * 与 v4 A-5 直接父校验）。本体已迁 RecordAccess；壳纯转发，签名不变。
    */
-  private getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): RecordExecutionState {
+  private getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentSession {
     return this.recordAccess.getRecordForAction(id, opts);
   }
 
@@ -801,7 +851,7 @@ export class SubagentService {
    * close action 的统一行为分流（v13.1 D1：忙时拒绝 / force abort+归档 / 立即归档）。
    * 本体已迁 RecordLifecycle；壳纯转发，签名不变。
    */
-  private closeSubagent(record: RecordExecutionState, force: boolean): Promise<CloseSubagentResult> {
+  private closeSubagent(record: SubagentSession, force: boolean): Promise<CloseSubagentResult> {
     return this.recordLifecycle.closeSubagent(record, force);
   }
 
@@ -823,7 +873,7 @@ export class SubagentService {
 
   /**
    * [U4 pi-workflow-run-resource-model 决策 7] workflow 成员 revive 通道
-   * （WorkflowDispatchDeps.reviveMemberRecord 的壳装配本体，命中路径的「按 recordId
+   * （WorkflowDispatchDeps.reviveMemberRecord 的壳装配本体，命中路径的「按 subagentId
    * 取 record + revive 持久化」）：
    * - 内存 getMutable 命中：原生 running（同名并行派发）= inFlight；idle（终态写
    *   失败等降级形态）经 resurrectClosed 翻回 running（翻边 + 终态遗留位清除单点）
@@ -833,22 +883,22 @@ export class SubagentService {
    *   丢失拒绝 + 异进程活实例探针 + 归属/直接父校验，防线零分叉）；rebuild 链内部
    *   含 markResurrected 翻边、register 与 entry 上报。
    * 归属校验语义与 message 冷复活一致：workflow 成员与 chat record 同一父链挂接
-   * （createRecordForMode 同源），跨树/跨层成员本就不可达。
+   * （createRegisteredRecord 同源），跨树/跨层成员本就不可达。
    */
-  private reviveWorkflowMemberRecord(recordId: string): MemberReviveOutcome {
-    const memory = this.store.getMutable(recordId);
+  private reviveWorkflowMemberRecord(subagentId: string): MemberReviveOutcome {
+    const memory = this.store.getMutable(subagentId);
     if (memory !== undefined) {
-      if (memory.status === "running" || !resurrectClosed(memory)) {
+      if (memory.executionPhase === "running" || !resurrectClosed(memory)) {
         return { kind: "inFlight", record: memory };
       }
       this.store.register(memory);
-      this.store.reportRecordTransition(memory);
+      this.store.reportSessionTransition(memory);
       // [复活登记] 不在此发射——成员复用两形态（内存翻活 / 冷查重建）在调用方
       // tryReviveWorkflowMember 汇合后统一补发（见 workflow-dispatch 的复活登记注释），
       // 单发射点防双发。
       return { kind: "revived", record: memory };
     }
-    const rebuilt = coldLookupForAction(this.memberColdLookupDeps, recordId, true);
+    const rebuilt = coldLookupForAction(this.memberColdLookupDeps, subagentId, true);
     if (rebuilt === undefined) return { kind: "missing" };
     return { kind: "revived", record: rebuilt };
   }
@@ -861,7 +911,7 @@ export class SubagentService {
     collectRecords: (limit, statusFilter, rootFilter) =>
       this.store.collectRecords(limit, statusFilter, rootFilter, true),
     register: (record) => this.store.register(record),
-    reportRecordTransition: (record) => this.store.reportRecordTransition(record),
+    reportSessionTransition: (record) => this.store.reportSessionTransition(record),
     markResurrected: (record, wasClosed) => this.store.markResurrected(record, wasClosed),
     getSessionRootId: () => this.sessionRootId,
     getBaselineRecordId: () => this.execNesting.baseline()?.recordId ?? undefined,
@@ -869,7 +919,7 @@ export class SubagentService {
 
 
   /** [R4] 域 #6-#15 核心编排聚合实例：run 域执行编排（execute/executeAndAwait 入口、
-   *  引擎编排 + adopt 分诊、settleOneShotOutcome 终态收尾、pool/worktree 资源）。
+   *  引擎编排 + adopt 分诊、settleOneShotRound 终态收尾、pool/worktree 资源）。
    *  deps 全晚绑定闭包（装配见构造器），壳经下方同名方法透传，对外签名零变化。
    *  [2026-09-13 design-code-sync] Continuation 协作范围 + continuations 队列（C-4/C-5
    *  宿主）已迁下方 chatRounds 聚合。 */
@@ -1064,7 +1114,7 @@ export class SubagentService {
    * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与 record 无关）。
    *  本体在 ChatRounds；壳纯转发（subagent-actions-core 消费）。
    */
-  engineSupportsConversation(record: Pick<RecordExecutionState, "engine">): boolean {
+  engineSupportsConversation(record: Pick<SubagentSession, "engine">): boolean {
     return this.chatRounds.engineSupportsConversation(record);
   }
 
@@ -1073,7 +1123,7 @@ export class SubagentService {
    *  统一投递入口（modeless：全 record）。本体已迁 ChatRounds；壳纯转发
    * （chatActions 聚合范围消费）。 */
   private async deliverChatMessage(
-    record: RecordExecutionState,
+    record: SubagentSession,
     text: string,
     clientUuid?: string,
   ): Promise<{ delivery: ChatMessageDeliveryForm; deduped: boolean }> {

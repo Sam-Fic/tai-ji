@@ -48,7 +48,7 @@ import { canonicalJsonHash } from "../../shared/canonical-json.ts";
 import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { acquireLockSync, isPidAlive } from "../../shared/file-lock.ts";
 import { collapseToSingleLine } from "../../shared/text-safety.ts";
-import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type RunOutcome, type StepOutcomeEnvelope, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
+import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, MAX_RUN_LOG_MESSAGE_CHARS, type WorkflowSettlementOutcome, type StepOutcomeEnvelope, type Step, type WorkflowRun, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId, isWorkflowRunId } from "../domain/ids.ts";
 import { applyEvent, previewEvent, reduce } from "../domain/reduce.ts";
 import { parseCallSiteSkeleton } from "../domain/skeleton.ts";
@@ -113,7 +113,7 @@ type RunRuntime = {
 	scriptFinished: boolean;
 	/** 中止窗口标志（abort/interrupt 已广播）：派发回执不再落 step.settled，交 run.settled 的 I4 原子收敛为 cancelled。 */
 	aborting: boolean;
-	/** 结算闸门（一次性事件）：同步置位后并发调用共享同一 promise，第二个 abort 不会各落一条 run.settled。 */
+	/** 结算闸门（一次性事件）：同步置位后并发调用共享同一 promise，第二个 abort 不会各落一条 run.settled；失败后复位（run 仍可重入收敛），见 settleRun。 */
 	settling: Promise<void> | undefined;
 }
 
@@ -536,18 +536,28 @@ export class Workflow2Engine {
 	 * 不回执，若先等 inFlight 则用户的收终路径被交给被中止对象（abort 永久悬停、pending
 	 * 不注销、无通知）。迟到的派发回执由 aborting / lifecycle 判定丢弃。
 	 */
-	private async settleRun(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+	private async settleRun(runtime: RunRuntime, outcome: WorkflowSettlementOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
 		if (runtime.settling !== undefined) {
 			await runtime.settling;
 			return;
 		}
 		if (runtime.view.lifecycle === "terminal") return;
-		runtime.settling = this.commitSettlement(runtime, outcome, extras);
-		await runtime.settling;
+		const attempt = this.commitSettlement(runtime, outcome, extras);
+		runtime.settling = attempt;
+		try {
+			await attempt;
+		} catch (err) {
+			// 闸门复位（显式失败处置）：结算失败（如 journal 写盘瞬时故障）后 run 仍可重入
+			// 收敛——不复位会让后续 abortRun await 同一 rejected promise 原样重抛，本进程内
+			// 该 run 既不能完成也不能取消，只剩进程重启可收编。并发调用方仍共享本次失败
+			// （await 同一 attempt 原样重抛，绝不各落一条 run.settled）。
+			if (runtime.settling === attempt) runtime.settling = undefined;
+			throw err;
+		}
 	}
 
 	/** settleRun 的落盘体（一次性闸门内部；只能经 settleRun 进入）。 */
-	private async commitSettlement(runtime: RunRuntime, outcome: RunOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
+	private async commitSettlement(runtime: RunRuntime, outcome: WorkflowSettlementOutcome, extras: { result?: unknown; error?: string }): Promise<void> {
 		// 结算之后任何派发回执都无落点；顺带尽力通知宿主侧在途派发停止（不等待回执）。
 		runtime.aborting = true;
 		runtime.dispatchAbort.abort(outcome === "cancelled" ? (extras.error ?? "cancelled") : "run settled");
@@ -790,7 +800,7 @@ export class Workflow2Engine {
 		runtime.worker = undefined;
 		worker?.abortBroadcast("journal write failed");
 		void worker?.terminate();
-		this.ports.log?.("info", `worker stopped after journal write failure for ${runtime.runId}; run left as-is on disk for manual recovery`, err instanceof Error ? err.message : String(err));
+		this.ports.log?.("error", `worker stopped after journal write failure for ${runtime.runId}; the run stays abortable — abort it to converge; run left as-is on disk for manual recovery`, err instanceof Error ? err.message : String(err));
 	}
 
 	private async handleWorkerMessage(runtime: RunRuntime, message: WorkerOutboundMessage): Promise<void> {
@@ -1072,8 +1082,8 @@ export class Workflow2Engine {
 	 * 确认（previewEvent），非法事件在 writer.append 之前 fail-fast（journal 零写入
 	 * 零 seq 消耗）；落盘后 applyEvent 同步内存视图（与磁盘同源）。
 	 *
-	 * 写失败处置：writer 已毒化（后续 append 一律 reject），本层标记存储不健康 + 留
-	 * 痕后原样上抛（首败即停、失败显式上报；恢复只走人工——ADR-0190）。
+	 * 写失败处置：writer 已回退 seq（失败事件零落盘、无断档），本层标记存储不健康 +
+	 * 留痕后原样上抛（首败即停、失败显式上报；恢复只走人工——ADR-0190）。
 	 */
 	private async appendAndSync(runtime: RunRuntime, event: PendingEvent): Promise<void> {
 		previewEvent(runtime.view, event);
@@ -1082,7 +1092,7 @@ export class Workflow2Engine {
 			envelope = await runtime.writer.append(event);
 		} catch (err) {
 			this.markUnhealthy();
-			this.ports.log?.("error", `workflow journal write failed for ${runtime.runId}; the writer is poisoned and the event was not appended. Recovery: repair the storage tree (permissions/space/mount), then re-issue the workflow (no auto-retry by design)`, err);
+			this.ports.log?.("error", `workflow journal write failed for ${runtime.runId}; the event was not appended and its seq was returned to the writer. Recovery: repair the storage tree (permissions/space/mount), then retry the operation (no automatic retry by design)`, err);
 			throw err;
 		}
 		runtime.view = applyEvent(runtime.view, envelope);
@@ -1200,7 +1210,7 @@ export class Workflow2Engine {
 	 * 脱敏归属：通知正文与 details 经 delivery-port 写入主会话 JSONL（跨会话持久、进
 	 * 模型上下文），所以两处都是回显面——正文里的 `[script: …]` 标签订在脱敏前构造，
 	 * 脱敏只替换凭据形态（标签本身无凭据形态，原样保留；判定见 storage/redact.ts）。 */
-	private deliverSettlementOf(view: WorkflowRun, outcome: RunOutcome, scriptResult?: unknown, unavailableReason?: string): boolean {
+	private deliverSettlementOf(view: WorkflowRun, outcome: WorkflowSettlementOutcome, scriptResult?: unknown, unavailableReason?: string): boolean {
 		const result = scriptResult !== undefined ? scriptResult : view.settlement?.result;
 		const tag = extractScriptOutcomeTag(result);
 		const firstLine = buildNotifyFirstLine(view.spec.workflowName, outcome, result);

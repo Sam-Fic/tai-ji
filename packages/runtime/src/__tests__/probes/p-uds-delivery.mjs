@@ -26,7 +26,7 @@
  *   UDS-D8  persist 失败不产生假受理：persist 抛错 → 受理被拒（无队列行、无假「已受理」）
  *   UDS-D9  出站首败留队 + 显式上报；重启后重放接管补投
  *   UDS-D10 断连未知：回排队 + 上报「未知」（不标失败）；会话记录裁决补投
- *   UDS-D2 status 是投影：真 RecordStore 写点逐点核对（缓存值 == 事件流派生值）；
+ *   UDS-D2 status 是投影：真 SubagentRecordStore 写点逐点核对（缓存值 == 事件流派生值）；
  *           构造 events/record 不一致 → 一致性检查报红（ok=false / 断言抛错）
  *   UDS-D5 结果可重建：多轮执行（真轮终物化）后 archive 写出父会话 settled entry——
  *           rebuildResult() 与该 entry 的 result 逐字相等（非末条，全部轮次拼接）
@@ -45,9 +45,9 @@
  *   UDS-R5 rewind 前置：目标在跑（occupancy dispatching）→ {revoked:false,
  *           error:"busy"}；零 nav 信令零树操作（不杀在途执行）
  *   UDS-C1 C 档拆解（波 7）：类型面解体（ExecutionRecord 退役不设别名；
- *           RecordExecutionState 导出；ExecutionStatus 值域 running|idle 保留）、
+ *           SubagentSession 导出；SubagentExecutionStatus 值域 running|idle 保留）、
  *           角色标记跨包往返（core 写点 → runtime readAgentBinding 读回）、真
- *           RecordStore transition 写点驱动（顶层/嵌套父会话供源）、rebuildResult
+ *           SubagentRecordStore transition 写点驱动（顶层/嵌套父会话供源）、rebuildResult
  *           旧名在场、tsc --noEmit 绿
  *   UDS-C2 C 档静态门禁：subagent-core/src 全扫（排除 index/alias 文件名）零
  *           ExecutionRecord 字面（与 acceptance C2 grep 同语义）
@@ -89,10 +89,10 @@ async function load() {
     CROSS_SEND_TYPE: epMod.SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
     applySessionOccupancyTransition: interpreterMod.applySessionOccupancyTransition,
     // D2/D5：真 subagent-core 写点与派生函数（不走 runtime 中转层）。
-    RecordStore: coreMod.RecordStore,
+    SubagentRecordStore: coreMod.SubagentRecordStore,
     parseRecordEventFileLine: coreMod.parseRecordEventFileLine,
-    deriveStatusFromEvents: coreMod.deriveStatusFromEvents,
-    checkStatusProjection: coreMod.checkStatusProjection,
+    deriveSubagentStatusFromEvents: coreMod.deriveSubagentStatusFromEvents,
+    checkSubagentStatusProjection: coreMod.checkSubagentStatusProjection,
     assertStatusProjection: coreMod.assertStatusProjection,
     getFullText: coreMod.getFullText,
     rebuildResult: coreMod.rebuildResult,
@@ -824,9 +824,9 @@ function makeTurn(text) {
 }
 
 /**
- * 最小合法 subagent record（字段集与 core createRecord 同形）。
+ * 最小合法 subagent record（字段集与 core createSubagentSession 同形）。
  *
- * 不 import core 的 createRecord：保持内核 barrel 导出面最小（D2/D5 的验收面
+ * 不 import core 的 createSubagentSession：保持内核 barrel 导出面最小（D2/D5 的验收面
  * 只依赖投影函数与重建函数）；字段漂移由探针运行时失败显式上报。
  */
 function makeSubagentRecord(id, over = {}) {
@@ -866,12 +866,12 @@ function makeSubagentRecord(id, over = {}) {
 }
 
 /**
- * 真 RecordStore 装配：sessionsDir/manifestDir 均落 WORK_ROOT（临时目录），
+ * 真 SubagentRecordStore 装配：sessionsDir/manifestDir 均落 WORK_ROOT（临时目录），
  * pi 通道为内存替身（捕获 appendEntry 载荷 = 父会话条目写面）。
  * 事件文件（record journal）与 manifest 均真实落盘。
  */
 function makeSubagentStore(tag, capturedEntries) {
-  const { RecordStore } = MOD
+  const { SubagentRecordStore } = MOD
   const sessionsDir = join(WORK_ROOT, `subagent-sessions-${tag}`)
   const recordsDir = join(WORK_ROOT, `subagent-records-${tag}`)
   mkdirSync(sessionsDir, { recursive: true })
@@ -881,7 +881,7 @@ function makeSubagentStore(tag, capturedEntries) {
       capturedEntries.push({ customType, data })
     },
   }
-  const store = new RecordStore(() => sessionsDir, undefined, pi, () => recordsDir)
+  const store = new SubagentRecordStore(() => sessionsDir, undefined, pi, () => recordsDir)
   return { store, recordsDir }
 }
 
@@ -900,7 +900,7 @@ function readRecordEvents(recordsDir, id) {
 /**
  * UDS-D2：status 是投影。
  *
- * ① 真实写点逐点核对：register / markRoundStarted / markRoundIdle 每次落账后，
+ * ① 真实写点逐点核对：register / startRound / settleRound 每次落账后，
  *    record.status（缓存值）与事件流派生值相等（ok=true，lastEvent 对应生命周期帧）。
  * ② 构造不一致：events 与 record 两个方向各造一次——一致性检查必须报红
  *    （ok=false，派生值指向事件流真值），断言函数必须抛错（不静默通过）。
@@ -915,11 +915,11 @@ async function udsD2() {
   const verifyAtWritePoint = async (label) => {
     await flush(8)
     const events = readRecordEvents(recordsDir, id)
-    const verdict = MOD.checkStatusProjection(record, events)
+    const verdict = MOD.checkSubagentStatusProjection(record, events)
     assert(verdict.ok === true, `${label}: 一致性检查应放行（record=${record.status}, expected=${verdict.expected}）`)
     assertEqual(verdict.actual, verdict.expected, `${label}: 缓存值 == 事件流派生值`)
     assertEqual(
-      MOD.deriveStatusFromEvents(events),
+      MOD.deriveSubagentStatusFromEvents(events),
       verdict.expected,
       `${label}: 唯一派生点（fold.status）与核对值同源`,
     )
@@ -929,32 +929,32 @@ async function udsD2() {
   store.register(record)
   await verifyAtWritePoint('register')
 
-  store.markRoundStarted(id)
+  store.startRound(id)
   await verifyAtWritePoint('round-started#1')
 
-  store.markRoundIdle(id, { kind: 'success', content: 'round 1' })
+  store.settleRound(id, { kind: 'success', content: 'round 1' })
   await verifyAtWritePoint('round-idle#1')
 
-  store.markRoundStarted(id)
+  store.startRound(id)
   await verifyAtWritePoint('round-started#2')
 
-  store.markRoundIdle(id, { kind: 'success', content: 'round 2' })
+  store.settleRound(id, { kind: 'success', content: 'round 2' })
   await verifyAtWritePoint('round-idle#2')
 
   const events = readRecordEvents(recordsDir, id)
   const lastLifecycle = events.filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override').at(-1)
   assertEqual(lastLifecycle?.type, 'record-execution-idle', '最后一条状态承载帧 = record-execution-idle')
-  assertEqual(MOD.deriveStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
+  assertEqual(MOD.deriveSubagentStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
 
   // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
-  const staleRunning = MOD.checkStatusProjection({ id, status: 'running' }, events)
+  const staleRunning = MOD.checkSubagentStatusProjection({ id, status: 'running' }, events)
   assert(staleRunning.ok === false, 'D2 不一致（record=running / events=idle）必须报红')
   assertEqual(staleRunning.actual, 'running', '报红：actual = 缓存值')
   assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
 
   // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
   const startedOnly = events.filter((e) => e.type !== 'record-execution-idle')
-  const staleIdle = MOD.checkStatusProjection({ id, status: 'idle' }, startedOnly)
+  const staleIdle = MOD.checkSubagentStatusProjection({ id, status: 'idle' }, startedOnly)
   assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
   assertEqual(staleIdle.expected, 'running', '报红：派生值 = running（最后一条状态帧是 round-started）')
 
@@ -972,9 +972,9 @@ async function udsD2() {
   assert(threw, 'D2 断言不一致必须抛错（不静默通过）')
 
   // 剩余生命周期写点同样逐点核对（settled / reopened；status 与帧同点落账）。
-  store.markRoundStarted(id)
+  store.startRound(id)
   await verifyAtWritePoint('round-started#3')
-  store.markSettled(record, 'completed')
+  store.settleSession(record, 'completed')
   await verifyAtWritePoint('settled')
   store.markReopened(record, { engine: 'pi', sessionFile: record.sessionFile })
   await verifyAtWritePoint('reopened')
@@ -984,7 +984,7 @@ async function udsD2() {
     .filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override')
     .at(-1)
   assertEqual(finalLifecycle?.type, 'record-reopened', '最后一条状态承载帧 = record-reopened')
-  assertEqual(MOD.deriveStatusFromEvents(finalEvents), 'idle', 'reopened 后派生值 = idle')
+  assertEqual(MOD.deriveSubagentStatusFromEvents(finalEvents), 'idle', 'reopened 后派生值 = idle')
 
   console.log(`  UDS-D2 写点核对：${checkpoints.join(' → ')}`)
 }
@@ -992,7 +992,7 @@ async function udsD2() {
 /**
  * UDS-D5：结果可重建。
  *
- * 三轮执行走真实轮终物化（markRoundStarted / markRoundIdle）：每轮 content 按
+ * 三轮执行走真实轮终物化（startRound / settleRound）：每轮 content 按
  * 生产规则产出（collectOutcome 的 content = getFullText(record)），轮终写入
  * record.result；最后 endedAt + archive → 真实 settleViaJournal 写出父会话
  * settled entry（result 全文唯一落点）。断言：
@@ -1015,10 +1015,10 @@ async function udsD5() {
   const resultAfterRound = []
   record.turns = []
   for (const texts of rounds) {
-    store.markRoundStarted(id)
+    store.startRound(id)
     record.turns.push(...texts.map(makeTurn))
     const content = MOD.getFullText(record) // 生产规则：collectOutcome 的 content
-    store.markRoundIdle(id, { kind: 'success', content })
+    store.settleRound(id, { kind: 'success', content })
     resultAfterRound.push(record.result)
   }
   await flush(8)
@@ -1374,11 +1374,11 @@ async function udsR5() {
 
 /**
  * UDS-C1：C 档拆解（波 7）——v13.1 权威形态（api §3：ExecutionRecord 拆解退役不设
- * 别名；ExecutionStatus 保留原名；列表/状态由 .agent.json 推导）。
+ * 别名；SubagentExecutionStatus 保留原名；列表/状态由 .agent.json 推导）。
  *
- * ① 类型面：barrel 导出 RecordExecutionState（拆解后形态）、旧名零出现（无别名）；
- * ② ExecutionStatus 值域保留：出生 running / 轮终 idle（唯一派生点同源验证）；
- * ③ 角色标记跨包往返：core 写点（真 RecordStore transition 驱动 + 直调）写
+ * ① 类型面：barrel 导出 SubagentSession（拆解后形态）、旧名零出现（无别名）；
+ * ② SubagentExecutionStatus 值域保留：出生 running / 轮终 idle（唯一派生点同源验证）；
+ * ③ 角色标记跨包往返：core 写点（真 SubagentRecordStore transition 驱动 + 直调）写
  *    <sessionFile>.agent.json → runtime readAgentBinding 读回 spawnSource/parent；
  * ④ rebuildResult 旧签名在场（波 5 已落，拆解不搬不走）。
  * ⑤ tsc --noEmit 绿（subagent-core 包）。
@@ -1389,13 +1389,13 @@ async function udsC1() {
 
   // ① 类型面：barrel 导出新名、旧名零出现（不设别名）。
   const barrel = readFileSync(join(coreSrc, 'index.ts'), 'utf8')
-  assert(barrel.includes('export type { RecordExecutionState'), 'barrel 导出拆解后类型 RecordExecutionState')
+  assert(barrel.includes('export type { SubagentSession'), 'barrel 导出拆解后类型 SubagentSession')
   assert(!barrel.includes('ExecutionRecord'), 'barrel 零旧名字面（无 @deprecated 别名）')
   const recordModel = readFileSync(join(coreSrc, 'execution', 'domain', 'record-model.ts'), 'utf8')
-  assert(recordModel.includes('export interface RecordExecutionState'), '拆解后类型本体在 record-model.ts')
+  assert(recordModel.includes('export interface SubagentSession'), '拆解后类型本体在 record-model.ts')
   assert(!/export (interface|type|const) ExecutionRecord/.test(recordModel), '旧名零声明（不设 @deprecated 别名，v13.1 裁决）')
 
-  // ② ExecutionStatus 值域保留（两态词 running|idle，唯一派生点同源）。
+  // ② SubagentExecutionStatus 值域保留（两态词 running|idle，唯一派生点同源）。
   assertEqual(MOD.INITIAL_RECORD_EVENT_FOLD_STATE.status, 'running', '出生语义 = running')
   const createdEvent = {
     type: 'record-created', seq: 1, ts: 1, id: 'sa-c1', agent: 'a', task: 't', slug: 's',
@@ -1404,9 +1404,9 @@ async function udsC1() {
   const settledEvent = {
     type: 'record-settled', seq: 2, ts: 2, stopReason: 'completed', endedAt: 2, turns: 1, totalTokens: 1,
   }
-  assertEqual(MOD.deriveStatusFromEvents([createdEvent, settledEvent]), 'idle', '轮终后派生 = idle')
+  assertEqual(MOD.deriveSubagentStatusFromEvents([createdEvent, settledEvent]), 'idle', '轮终后派生 = idle')
 
-  // ③ 角色标记跨包往返（真 RecordStore transition 写点驱动）。
+  // ③ 角色标记跨包往返（真 SubagentRecordStore transition 写点驱动）。
   const sessionsDir = join(WORK_ROOT, 'c1-sessions')
   mkdirSync(sessionsDir, { recursive: true })
   const parentFile = join(sessionsDir, '2026-12-09T10-00-00-000Z_parent-sid.jsonl')
@@ -1420,7 +1420,7 @@ async function udsC1() {
   // 顶层：父会话 = 根会话（rootSessionId 供源）。
   const child = makeSubagentRecord('sa-c1-child', { sessionFile: childFile, rootSessionId: ROOT_SID })
   store.register(child)
-  store.reportRecordTransition(child)
+  store.reportSessionTransition(child)
   assertEqual(MOD.readAgentBinding(childFile), { spawnSource: 'agent', parentAgentSessionId: ROOT_SID },
     '顶层角色标记：core 写点 → runtime 读侧契约一致')
 
@@ -1428,12 +1428,12 @@ async function udsC1() {
   //（供源差异是本断言的核心：nested 的 sidecar 指 parent-sid，不是 root-sid）。
   const parent = makeSubagentRecord('sa-c1-parent', { sessionFile: parentFile, rootSessionId: ROOT_SID })
   store.register(parent)
-  store.reportRecordTransition(parent)
+  store.reportSessionTransition(parent)
   const nested = makeSubagentRecord('sa-c1-nested', {
     sessionFile: nestedFile, rootSessionId: ROOT_SID, parentRecordId: 'sa-c1-parent', depth: 1,
   })
   store.register(nested)
-  store.reportRecordTransition(nested)
+  store.reportSessionTransition(nested)
   assertEqual(MOD.readAgentBinding(nestedFile), { spawnSource: 'agent', parentAgentSessionId: 'parent-sid' },
     '嵌套父会话供源 = 父 record 的 session id（非根回退）')
   // 直调面：解析纯函数与供源函数（不经 store 内部路径，证据更直接）。

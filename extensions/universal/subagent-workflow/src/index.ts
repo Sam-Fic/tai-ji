@@ -3,11 +3,11 @@
  *
  * 合并 @zhushanwen/pi-subagents + @zhushanwen/pi-workflow 为统一包。
  * [cleanup-legacy] workflow 域合入切换：正式入口直接装配 workflow2 引擎域
- * （workflow_run / subagent_batch / workflow_control 三工具 + /workflows /subagent-model
+ * （workflow_run / workflow_control 两工具 + /workflows /subagent-model
  * 两命令 + workflow2 生命周期挂点），旧 LauncherDeps 编排域（runWorkflow 旧引擎链、
  * workflow_script 工具、旧 subagent_batch/workflow_run/workflow_control 工具、
  * workflow_script 工具）已整体退役——注册项现为 7 tool（subagent_start /
- * subagent_manage / subagent_message + subagent_batch + workflow_run / workflow_control
+ * subagent_manage / subagent_message / subagent_set_model + workflow_run / workflow_control
  * + message_manage）+ 3 command（subagents + workflows + subagent-model）+
  * messageRenderer（subagent-bg-notify）+ session 事件。
  *
@@ -42,15 +42,18 @@ import { syncEnginesFile } from "@zhushanwen/subagent-core";
 // engineDataDir 默认走 common/data-dir SSOT）
 import { registerZcodeEngine } from "@zhushanwen/subagent-core";
 // bg-notify 送达通道 customType（notify 词表单源，与 shared/runtime/core 消费侧同源）
-import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
+import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 // [engine-awareness U3/D7-④] per-turn 引擎检测编排 + before_agent_start 链尾接线
 import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
+// [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
+import { setupForkNoticeInjector } from "./injectors/fork-notice.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupSubagentsCascadeEvents } from "./subagents-events.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
 import { setupModelEvents } from "./model-events.ts";
 import { renderBgNotifyMessage } from "./interface/gui/bg-notify-render.ts";
+import { renderGroupNotifyMessage } from "./interface/gui/group-notify-render.ts";
 import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
 import { registerMessageManageTool } from "./interface/tool/message-manage-tool.ts";
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
@@ -115,7 +118,15 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
+  // /fork 与 /new 的父级联关闭 handler（record 池 CAS 转终态 + archive + worktree
+  // 清理）。历史：旧装配点 setupWorkflowDomain 随旧 workflow 域退役后本挂点一度零
+  // importer（/new、/fork 后旧 record 与子进程不再级联关闭），生产入口在此显式接回；
+  // 与 setupModelEvents 同理——事件 handler 必须在 factory 期一次性注册，不要挪进按
+  // session 装配的模块。
+  setupSubagentsCascadeEvents(pi);
   pi.registerMessageRenderer(SUBAGENT_BG_NOTIFY_CUSTOM_TYPE, renderBgNotifyMessage);
+  // [conformance D21] 组交付通知同族注册——pi 独立形态不再走缺省 custom 渲染。
+  pi.registerMessageRenderer(SUBAGENT_GROUP_NOTIFY_CUSTOM_TYPE, renderGroupNotifyMessage);
 
   // ════════════════════════════════════════════════════════════
   //  injectors：before_agent_start 注入 <available_subagents> + <available_workflows>
@@ -124,20 +135,19 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupSubagentListInjector(pi);
   setupWorkflowListInjector(pi);
   setupModelListInjector(pi);
+  // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示：fork 判据 = header
+  // parentSession/forkEntryId，「只注入一次」靠注入 entry 自身（details.sessionId 去重）。
+  // 返回 message 不碰 systemPrompt（C-pi-09）；本段其余 injector 改 systemPrompt 尾部，
+  // 本 injector 与 systemPrompt 无交集（返回值只含 message 或 undefined），链序无敏感。
+  setupForkNoticeInjector(pi);
 
   // ════════════════════════════════════════════════════════════
-  //  workflow2 域（合入切换）：引擎装配 + workflow_run / subagent_batch /
-  //  workflow_control 三工具 + /workflows /subagent-model 命令 + 5 个生命周期挂点
+  //  workflow2 域（合入切换）：引擎装配 + workflow_run /
+  //  workflow_control 两工具 + /workflows /subagent-model 命令 + 5 个生命周期挂点
   //  （session_start / session_shutdown / session_tree / agent_settled /
   //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════
   mountWorkflow2Domain(pi);
-
-  // ════════════════════════════════════════════════════════════
-  //  subagent 级联收尾（/fork、/new 前清旧 record——原 workflow-events.ts:698
-  //  装配点随 cleanup-legacy 退役后漏接，parent-child-matrix SP-4 锚定）。
-  // ════════════════════════════════════════════════════════════
-  setupSubagentsCascadeEvents(pi);
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——

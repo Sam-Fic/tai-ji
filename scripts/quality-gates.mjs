@@ -391,10 +391,14 @@ export function judgeNoLcov(report, readHead, exemptFiles = new Map()) {
  * holderMode() 判定读到它会走宿主路径（2026-12-08 dev-merge-gates 连续三轮 gates 假红
  * 的根因——workflow agent 继承宿主 env，而手工会话一直靠 env -u 绕行）；
  * TAIJI_AGENT_SUBAGENT 是统一嵌套标记，泄漏时 isSubagentProcess / SDK nesting-guard
- * 把 gate 子进程误判为引擎子代理（装配断言整面假红）。gate 是仓库内封闭执行体，剥离后
+ * 把 gate 子进程误判为引擎子代理（装配断言整面假红）；TAIJI_AGENT_PI_EXECUTABLE 是
+ * runtime 注入引擎 launch env 的锚定 pi 可执行文件（SDK L0 键），泄漏时 pi-subagent-cli
+ * 的 getPiInvocation 分支 0 把测试的 fake pi / node 入口形态改判为锚定 binary，
+ * coverage-gate 内 run-spawn / spawn-runner / protocol-bin-e2e 真 spawn 用例整面假红
+ * （2026-12-15 打包态 TaiJi 会话内跑 gates 实证 18 例）。gate 是仓库内封闭执行体，剥离后
  * 行为与无宿主环境一致。
  */
-const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
+const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE']
 
 export function buildGateEnv(baseEnv = process.env) {
   const existing = splitPath(baseEnv.PATH)

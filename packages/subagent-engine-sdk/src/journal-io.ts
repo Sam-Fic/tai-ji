@@ -22,7 +22,7 @@ interface JournalLine {
   v: 1;
   /** host 落盘时刻（Date.now()，ms）。 */
   ts: number;
-  /** = RunContext.taskId = record.id（journal 文件名与池引用计数 key）。 */
+  /** = EngineRunContext.taskId = record.id（journal 文件名与池引用计数 key）。 */
   taskId: string;
   engineId: string;
   seq: number;

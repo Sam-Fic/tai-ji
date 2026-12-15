@@ -11,37 +11,8 @@ import {
   coreSpawnedChildrenMirror,
   _resetCoreSpawnedChildrenMirrorForTest,
 } from "../engine/host/spawned-children.ts";
-import type { RecordExecutionState } from "../domain/record-model.ts";
 
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
-
-/** 构造最小 RecordExecutionState（status 默认 running）。 */
-function makeRecord(overrides: Partial<RecordExecutionState> = {}): RecordExecutionState {
-  return {
-    id: "sa-test",
-    agent: "general-purpose",
-    model: "test/model",
-    thinkingLevel: undefined,
-    mode: "background",
-    task: "test",
-    startedAt: Date.now(),
-    rootSessionId: "root",
-    parentRecordId: undefined,
-    depth: 0,
-    status: "running",
-    turns: [],
-    turnCount: 0,
-    totalTokens: 0,
-    lastError: undefined,
-    round: 0,
-    endedAt: undefined,
-    result: undefined,
-    error: undefined,
-    agentResult: undefined,
-    controller: undefined,
-    ...overrides,
-  } as RecordExecutionState;
-}
 
 describe("lifecycle-predicates (v4 B-1)", () => {
   beforeEach(() => {

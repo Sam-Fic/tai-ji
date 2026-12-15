@@ -81,7 +81,7 @@ describe("B′：staged/bundle 形态的 core 资产发现根", () => {
   });
 
   it("stagedScopeRootFromModuleUrl：dev 形态（非 scope 布局）→ undefined（不误触发回退）", () => {
-    const devLike = pathToFileURL(join(CORE_PKG, "workflows", "fan-out.js")).href;
+    const devLike = pathToFileURL(join(CORE_PKG, "workflows", "review-fix-loop.js")).href;
     expect(stagedScopeRootFromModuleUrl(devLike)).toBeUndefined();
   });
 
@@ -97,19 +97,18 @@ describe("B′：staged/bundle 形态的 core 资产发现根", () => {
     expect(corePackageNpmRoot(moduleUrl)).toBe(scopeDir);
   });
 
-  it("builtinWorkflowsRoot：dev/workspace 形态 → core 包 workflows 根（固定执行体路径解析的锚）", () => {
+  it("builtinWorkflowsRoot：dev/workspace 形态 → core 包 workflows 根（内置模板路径解析的锚）", () => {
     const root = builtinWorkflowsRoot();
     expect(root).toBeDefined();
-    // 两种布局的候选包目录之一，且批量工具固定执行体确在其中
+    // 两种布局的候选包目录之一，且内置模板确在其中
     expect(root).toMatch(/workflows$/);
-    expect(existsSync(join(root as string, "batch.js")), "batch.js 应在内置 workflows 根下").toBe(true);
-    expect(existsSync(join(root as string, "review-fix-loop-utils.cjs"))).toBe(true);
+    expect(existsSync(join(root as string, "review-fix-loop.js")), "review-fix-loop.js 应在内置 workflows 根下").toBe(true);
   });
 
   it("builtinWorkflowsRoot：bundle 形态 → staged scope 下 pi-subagent-workflow/workflows（拷贝布局）", () => {
     const { scopeDir, moduleUrl } = makeStagedLayout();
     expect(builtinWorkflowsRoot(moduleUrl)).toBe(join(scopeDir, "pi-subagent-workflow", "workflows"));
-    expect(existsSync(join(scopeDir, "pi-subagent-workflow", "workflows", "batch.js"))).toBe(true);
+    expect(existsSync(join(scopeDir, "pi-subagent-workflow", "workflows", "review-fix-loop.js"))).toBe(true);
   });
 });
 
@@ -128,9 +127,7 @@ describe("B′：回退根下的**发现结果**（本批防复发的核心断�
       .map((r) => r.path.split("/").pop() as string)
       .sort();
     expect(names).toEqual(sourceExpected("workflows"));
-    // 回归锚：批量入口的固定执行体必须在列
-    expect(names).toContain("batch.js");
-    // 收敛修复循环产物仍在列（B15 构建期切轨后的核心产物；fan-out 通用模板已随产物重建退役）
+    // 回归锚：唯一内置模板必须在列（subagent_batch 已随 M3 退役，无独立固定执行体）
     expect(names).toContain("review-fix-loop.js");
   });
 

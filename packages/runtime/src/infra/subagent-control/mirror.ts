@@ -324,11 +324,12 @@ export class SubagentMirrorHub {
     rec.tee.markDegraded()
     // DC-8：降级即时广播——降级后 tee feed 变 no-op、不再有 chunk，drawer 已打开且无
     // 失步拉取时用户得不到任何信号。payload 与 session.subagentEntriesAppended 同约定
-    //（sessionId = 主 session id，recordId 即 subagentId）；消费端写到与拉取响应
+    //（sessionId = 主 session id，subagentId 即 subagent record 键；[B4 wire recordId→subagentId
+    // 过渡] recordId = 旧键同写，读侧 subagentId ?? recordId）；消费端写到与拉取响应
     // degraded 字段同一位（拉取快照仍是权威来源）。
     this.publish(rec.rootSessionId, {
       type: 'session.subagentStreamDegraded',
-      payload: { sessionId: rec.rootSessionId, recordId: rec.recordId },
+      payload: { sessionId: rec.rootSessionId, subagentId: rec.recordId, recordId: rec.recordId },
     })
     this.warn(
       `[subagent-mirror] degraded rootSessionId=${rec.rootSessionId} recordId=${rec.recordId} `

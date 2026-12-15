@@ -791,4 +791,71 @@ return { big: big.value.length, tail: tail.value };
 		expect(settled?.outcome).toBe("done");
 		expect((settled?.result as { big: number }).big).toBe(bigValue.length);
 	});
+
+	// BL-MF1 回归锚（旧引擎 non-cloneable-return 用例删除后无等价覆盖）：
+	// 结算一次性闸门失败后必须复位——失败后 run 仍可 abort 收敛，journal 无断档。
+	it.skipIf(IS_ROOT)(
+		"结算失败 → 闸门复位：run.settled 落盘 EACCES 后 abortRun 仍收敛 cancelled（journal 无断档）",
+		{ timeout: 30_000 },
+		async () => {
+			const rootSessionId = "wf2-engine-resume-root";
+			// s1 的行为体在宿主侧 chmod journal：窗口卡在 step.settled 之后 / return 结算
+			// 落盘之前，让 run.settled 的 appendFileSync 以 EACCES 失败（结算失败，非派发失败）。
+			const journalBox: { path: string } = { path: "" };
+			const { ports } = makePorts({
+				s0: async () => ({ ok: true, value: "A", rawText: "A", durationMs: 3 }),
+				s1: async () => {
+					chmodSync(journalBox.path, 0o444);
+					return { ok: true, value: "B", rawText: "B", durationMs: 3 };
+				},
+			});
+			const failureLogs: string[] = [];
+			const deliveries: string[] = [];
+			const engine = new Workflow2Engine({
+				...ports,
+				log: (level, message) => {
+					if (level === "error") failureLogs.push(message);
+				},
+				deliverSettlement: (payload) => {
+					deliveries.push(payload.outcome);
+					return true;
+				},
+			});
+			const scriptPath = writeWorkflowScript(rig, "engine-settle-gate", `
+const a = await agent({ prompt: "step zero", name: "s0" });
+agent({ prompt: "step one", name: "s1" }); // fire-and-forget：chmod 落在 return 结算前的窗口
+return { a: a.value };
+`);
+			const run = await engine.startRun({ rootSessionId, scriptPath, args: {} });
+			const journalPath = run.journalPath;
+			journalBox.path = journalPath;
+
+			// 等「结算失败」显式日志（事件驱动轮询，非盲等）：失败已出声且闸门已复位
+			const deadline = Date.now() + 20_000;
+			while (Date.now() < deadline && !failureLogs.some((m) => m.includes("stays abortable"))) {
+				await sleep(POLL_INTERVAL_MS);
+			}
+			expect(failureLogs.some((m) => m.includes("stays abortable"))).toBe(true);
+			// 失败的结算尝试零落盘：journal 仍严格可读，无 run.settled、无断档
+			const eventsAtFailure = readEvents(journalPath);
+			expect(eventsAtFailure.filter((e) => e.type === "run.settled")).toHaveLength(0);
+
+			// 恢复写权限后 abort 收敛：闸门已复位，新结算尝试把 run 落成 cancelled
+			chmodSync(journalPath, 0o600);
+			await engine.abortRun(rootSessionId, run.runId, "gate-reset probe");
+
+			const events = readEvents(journalPath);
+			// seq 严格递增无空洞（失败尝试未消费 seq）
+			expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+			const settled = events.filter((e) => e.type === "run.settled") as Array<Extract<WorkflowRunEvent, { type: "run.settled" }>>;
+			expect(settled).toHaveLength(1);
+			expect(settled[0]?.outcome).toBe("cancelled");
+			// I4 收敛：fire-and-forget 的 s1 只有一条 started，无独立 settled（终局原子收敛）
+			expect(events.filter((e) => e.type === "step.started" && e.stepIndex === 1)).toHaveLength(1);
+			// 终局通知恰一次（C-ext-26：cancelled 单条；失败尝试不发通知）
+			expect(deliveries).toEqual(["cancelled"]);
+			// 终态磁盘可见：statusView 磁盘折叠 lifecycle = terminal
+			expect(engine.statusView(rootSessionId, run.runId).view.lifecycle).toBe("terminal");
+		},
+	);
 });

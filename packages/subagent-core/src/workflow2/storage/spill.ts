@@ -7,22 +7,19 @@
  * + ≤200 字预览。
  */
 
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 
-import { getSessionStoreDir } from "@taiji/shared/session-store-paths";
-import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
+import { sessionArtifactsDir } from "../../execution/assembly/session-artifacts-dir.ts";
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
 import { maybeSpill, spillFilePath } from "./journal-store.ts";
 
 /** run 的溢出产物目录（`<dataDir>/ext-sessions/<rootSid>/artifacts/`）。
  *
- * pi 子树禁入 '@taiji/shared/paths'（C-proc-26：其 env 缺省形态的准入检查在打包态
- * pi 进程内必抛），故以同域纯公式镜像：getSessionStoreDir(base) + <sid> + 'artifacts'
- * ——与 paths.ts getSessionArtifactsDir 同公式；字面量一致性由
- * scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护，禁改本字面量。 */
-export function runArtifactsDir(rootSessionId: string, dataDir?: string): string {
-	return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "artifacts");
-}
+ * [M2] 公式搬家：实体现体迁至 execution/assembly/session-artifacts-dir.ts（execution
+ * 域组交付文件同用一公式——execution 不 import workflow2，故单点下沉到 execution），
+ * 本处 re-export 保持既有导出名（runtime 侧 workflow-retention 零改动）。字面量
+ * 一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护，禁改公式段。 */
+export { sessionArtifactsDir as runArtifactsDir };
 
 /** spill 文件名形态（唯一命名点：`wf-<runId>-<part>.json`）。 */
 const spillFileSuffix = ".json";

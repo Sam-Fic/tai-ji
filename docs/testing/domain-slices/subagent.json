@@ -90,6 +90,7 @@
     "packages/runtime/src/services/session/__tests__/workflow-retention.test.ts",
     "packages/runtime/src/transport/__tests__/server-ui-invalidation.test.ts",
     "packages/runtime/src/transport/__tests__/server-vid-guard.test.ts",
+    "packages/runtime/test/subagent-wire-dualkey.test.ts",
     "packages/runtime/test/subagent-extractor.test.ts",
     "packages/shared/src/__tests__/protocol-subagent-stream.test.ts",
     "packages/shared/src/__tests__/subagent.test.ts",
@@ -117,7 +118,6 @@
   "e2eRules": [
     "E2E-BATCH-05",
     "E2E-BATCH-07",
-    "E2E-BATCH-10",
     "E2E-BATCH-12",
     "E2E-BATCH-13",
     "E2E-BATCH-14",

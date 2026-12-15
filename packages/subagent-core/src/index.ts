@@ -68,7 +68,7 @@ export {
 export type {
   EnginePort,
   EngineRunResult,
-  RunContext,
+  EngineRunContext,
 } from "./execution/engine/port.ts";
 export type {
   AgentEvent,
@@ -80,7 +80,7 @@ export type {
   ReplayedTurn,
   SessionView,
 } from "./execution/engine/types.ts";
-// RunContext 的成员类型（ctxModel / stream）——类型闭包随 EnginePort 必然公开，
+// EngineRunContext 的成员类型（ctxModel / stream）——类型闭包随 EnginePort 必然公开，
 // 显式导出免宿主深路径兜圈；type-only（SubagentStream 是 execution 内部实现，禁 new）。
 export type { ModelInfo } from "./execution/assembly/model-resolver.ts";
 export type { SubagentStream } from "./execution/assembly/stream-sink.ts";
@@ -189,9 +189,9 @@ export { registerNativeSessionReader } from "./execution/engine/common/session-v
 // 的步骤状态映射按词表判定（消费方引用常量，勿手抄字面量清单）。
 export { CLOSED_REASONS, NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, STOP_REASONS, ResurrectDeniedError } from "./execution/domain/record-types.ts";
 export { DEFAULT_AGENT_NAME } from "./execution/domain/record-model.ts";
-export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentRecord, SubagentToolResult } from "./execution/assembly/types.ts";
-export type { ClosedReason, ExecutionMode, ExecutionOutcome, ExecutionStatus, ExternalState } from "./execution/domain/record-types.ts";
-export type { RecordExecutionState, ModelOverride } from "./execution/domain/record-model.ts";
+export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentRecordView, SubagentToolResult } from "./execution/assembly/types.ts";
+export type { SubagentClosedReason, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, ExternalState } from "./execution/domain/record-types.ts";
+export type { SubagentSession, ModelOverride } from "./execution/domain/record-model.ts";
 // [subagent-model-switch U6] setModel 编排应答契约 type-only 导出：/subagent-model 命令
 // handler（extension 壳）消费——壳生产消费纪律禁止深路径 import；type-only 编译期擦除，
 // 零运行时情形。形状 SSOT 仍在 service/model-switch.ts。
@@ -213,14 +213,14 @@ export type {
 } from "./execution/assembly/types.ts";
 
 // execution-record 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
-// calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentRecord 派生视图族）。
+// calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentRecordView 派生视图族）。
 // rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {
   computeElapsedSeconds,
-  deriveOutcome,
+  deriveSettlementOutcome,
   getAllToolCalls,
   getFullText,
-  projectOutcome,
+  projectSettlementOutcome,
   rebuildResult,
 } from "./execution/persistence/execution-record.ts";
 
@@ -336,12 +336,12 @@ export {
 } from "./execution/worktree/worktree-capability.ts";
 export { SubprocessAgentRunner } from "./execution/assembly/subprocess-agent-runner.ts";
 
-// record 存储侧：RecordStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
+// record 存储侧：SubagentRecordStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
 // 已随 2026-09-13 barrel 收窄出公共范围——前两者为定义文件内部类型闭包、后者仅
 // bench/测试深路径消费）；StatusFilter 为状态查询路径的类型闭包
 //（@experimental U10 / D6：lookupRecordAnyState 全态查询等签名直接引用）。
 export {
-  RecordStore,
+  SubagentRecordStore,
   type StatusFilter,
 } from "./execution/persistence/record-store.ts";
 
@@ -388,9 +388,9 @@ export {
 // （派生值本体 = RecordEventFoldState.status，applyRecordEvent 是唯一写者）。
 export {
   assertStatusProjection,
-  checkStatusProjection,
-  deriveStatusFromEvents,
-  type RecordStatusProjectionVerdict,
+  checkSubagentStatusProjection,
+  deriveSubagentStatusFromEvents,
+  type StatusProjectionVerdict,
   type StatusProjectionTarget,
 } from "./execution/domain/record-status-projection.ts";
 // [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送
@@ -470,6 +470,26 @@ export type {
   WorkerLogEntry,
 } from "./shared/agent-call-types.ts";
 export { SLUG_MAX_LENGTH } from "./shared/run-vocabulary.ts";
+export { GROUP_MAX_MEMBERS } from "./shared/run-vocabulary.ts";
+// [subagent-domain-redesign M2] 组域值面：常量 + 校验/键构造纯函数（扩展工具层与测试消费；
+// tracker/delivery 是编排内部面不进 barrel——消费方经 service 装配，不外露）。
+export {
+  GROUP_ID_MAX_LENGTH,
+  GROUP_ID_PATTERN,
+  GROUP_COLLECT_PREFIX,
+  GROUP_DONE_KEY_PREFIX,
+  GROUP_DELIVERY_RULE,
+  groupCollectId,
+  groupDoneKey,
+  groupFingerprint,
+  isMemberSettled,
+  isSkipStopReason,
+  isGroupDue,
+  memberFactKey,
+  type MemberEdgeKind,
+  type GroupMemberFacts,
+} from "./execution/domain/group-types.ts";
+export { assertValidGroupId } from "./execution/assembly/subagent-actions-core.ts";
 
 // [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
 // 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /

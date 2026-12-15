@@ -66,7 +66,7 @@ const ENV_KEYS_REGISTRY_REL = join('test-guard', 'receipt-env-keys.json')
  * envSignature 采样前剥离：这些键标识「运行者进程身份」，同一门在宿主 shell 与手工
  * shell 里跑必须产出同一 envSignature，否则收据永远假失效。
  */
-export const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET']
+export const HOST_ONLY_ENV_KEYS = ['TAIJI_AGENT_SUBAGENT', 'TAIJI_PI_HOLDER_SOCKET', 'TAIJI_AGENT_PI_EXECUTABLE']
 
 /**
  * test-growth 门输入里的共享收集输入六文件（照抄 scripts/test-growth-gate.mjs

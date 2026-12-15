@@ -17,7 +17,6 @@
   ],
   "packages": {
     "subagent-core": [
-      "src/__tests__/batch-script.test.ts",
       "src/__tests__/builtin-workflows-structure.test.ts",
       "src/__tests__/derive-closed-display-parity.test.ts",
       "src/__tests__/record-model-override.test.ts",
@@ -34,10 +33,13 @@
       "src/execution/__tests__/agent-profile.test.ts",
       "src/execution/__tests__/concurrency-pool.test.ts",
       "src/execution/__tests__/execution-record.test.ts",
+      "src/execution/__tests__/group-assembly-wiring.test.ts",
+      "src/execution/__tests__/group-domain.test.ts",
       "src/execution/__tests__/host-mode.test.ts",
       "src/execution/__tests__/lifecycle-predicates.test.ts",
       "src/execution/__tests__/model-config-service.test.ts",
       "src/execution/__tests__/path-encoding.test.ts",
+      "src/execution/__tests__/record-created-write-failure.test.ts",
       "src/execution/__tests__/record-events.test.ts",
       "src/execution/__tests__/session-reconstructor.test.ts",
       "src/execution/__tests__/subagent-list-last-round-parity.test.ts",
@@ -84,7 +86,6 @@
       "src/shared/__tests__/schema-jsonify.test.ts",
       "src/shared/__tests__/scoped-models.test.ts",
       "src/shared/__tests__/zcode-model-ref.test.ts",
-      "src/workflow2/__tests__/batch-template.test.ts",
       "src/workflow2/__tests__/callsite-bind.test.ts",
       "src/workflow2/__tests__/machine.test.ts",
       "src/workflow2/__tests__/redact.test.ts",
@@ -298,7 +299,8 @@
       "test/pending.test.ts",
       "test/route-coverage.test.ts",
       "test/rpc-client-timeout-contract.test.ts",
-      "test/session-message-handler.test.ts"
+      "test/session-message-handler.test.ts",
+      "test/subagent-wire-dualkey.test.ts"
     ],
     "renderer": [
       "src/__tests__/boot/hidden-animation-pause.test.ts",
@@ -317,7 +319,6 @@
       "src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
       "src/components/panel/__tests__/terminal-instance-bar.test.ts",
       "src/components/panel/__tests__/terminal-xterm-options.test.ts",
-      "src/components/panel/workflow-viz/canvas2/__tests__/derive-runtime-canvas.test.ts",
       "src/components/settings/usage/__tests__/usage-analysis-section.test.ts",
       "src/components/sidebar/__tests__/SegmentedTab.test.ts",
       "src/components/ui/__tests__/ToastContainer.transition.test.ts",

@@ -1,4 +1,4 @@
-// [perf] RecordStore per-file 缓存 + light 列表扫描的行为测试。
+// [perf] SubagentRecordStore per-file 缓存 + light 列表扫描的行为测试。
 //
 // 覆盖（方案 A + B）：
 //   A1. stat 命中 → 零文件读取（去掉读权限仍返回记录，证明只 stat 不 read）
@@ -18,13 +18,13 @@ import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { RecordStore } from "../execution/persistence/record-store";
-import type { RecordExecutionState } from "../execution/domain/record-model.ts";
+import { SubagentRecordStore } from "../execution/persistence/record-store";
+import type { SubagentSession } from "../execution/domain/record-model.ts";
 
-describe("RecordStore per-file cache + light scan [perf]", () => {
+describe("SubagentRecordStore per-file cache + light scan [perf]", () => {
   let rootDir: string;
   let sessionsDir: string;
-  let store: RecordStore;
+  let store: SubagentRecordStore;
 
   beforeEach(() => {
     // [DS3] 两层布局：sessionsDir 深一层（对齐生产 <enc> 段结构），sessions-index.json
@@ -33,7 +33,7 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-cache-"));
     sessionsDir = path.join(rootDir, "sessions");
     fs.mkdirSync(sessionsDir);
-    store = new RecordStore(() => sessionsDir);
+    store = new SubagentRecordStore(() => sessionsDir);
   });
 
   afterEach(() => {
@@ -212,15 +212,15 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
     expect(store.collectRecords(100, "all", "root-1").map((r) => r.id)).toEqual(ids); // 负缓存稳定
   });
 
-  it("B4: getFullRecord 内存源优先——register 后直接生成派生视图全量", () => {
+  it("B4: getFullRecord 内存源优先——register 后直接生成派生视图全量", async () => {
     writeSession({ name: "a.jsonl", id: "sa-1", assistantTexts: ["r1"], finalized: true });
     store.collectRecords(100, "all", "root-1");
 
-    // register 一个同 id 内存 running record（模拟跨重启恢复/续聊）
+    // register 一个同 id 内存 running record（模拟跨重启恢复/续聊；B5 改名后两态字段 = executionPhase）
     const mem = {
       id: "sa-1",
       agent: "worker",
-      status: "running",
+      executionPhase: "running",
       mode: "background",
       startedAt: 1000,
       rootSessionId: "root-1",
@@ -232,14 +232,14 @@ describe("RecordStore per-file cache + light scan [perf]", () => {
       totalTokens: 42,
       model: "m/x",
       thinkingLevel: undefined,
-      task: "test task",
+      taskPrompt: "test task",
       eventLog: [],
       displayItems: [],
       result: "live result",
       error: undefined,
       sessionFile: path.join(sessionsDir, "a.jsonl"),
-    } as unknown as RecordExecutionState;
-    store.register(mem);
+    } as unknown as SubagentSession;
+    await store.register(mem);
 
     const full = store.getFullRecord("sa-1");
     expect(full?.status).toBe("running"); // 内存 running 覆盖磁盘 closed

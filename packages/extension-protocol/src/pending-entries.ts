@@ -305,7 +305,7 @@ export type MappedPendingStatus =
  *
  *  [subagent-observability §3.3.6 三组词表外字面量显式映射（走查补）] 此前直落
  *  default=completed 的三组生产字面量显式登记：
- *  - `running`（markRoundIdle 轮终注销恒发字面量——轮结束事实明确、成败未载的
+ *  - `running`（settleRound 轮终注销恒发字面量——轮结束事实明确、成败未载的
  *    历史簿记）→ completed（历史口径显式化；新写入方按轮终事实产 completed/failed，
  *    字面量随 u3 判定链接线退役）；
  *  - `closed`（doFinalize 编排性收尾）→ cancelled；
@@ -315,7 +315,7 @@ export type MappedPendingStatus =
  *    user-close/cancelled → cancelled（用户主动关闭/取消）、gc → unknown（通用
  *    终态无专属语义——诚实缺省，不产假成功）。
  *
- *  [workflow2 终局注销族] engine 的注销 reason 恒为 `workflow:<RunOutcome>`
+ *  [workflow2 终局注销族] engine 的注销 reason 恒为 `workflow:<WorkflowSettlementOutcome>`
  *  （workflow2/engine/engine.ts 单点产出）。四值必须显式登记：漏登记即全落
  *  `unknown`，托盘/pending 侧把已完成的工作流读成「不可判读」。语义对齐：
  *  - `workflow:done` / `workflow:partially_succeeded` → completed（脚本跑到自身终局
@@ -347,7 +347,7 @@ const REASON_STATUS_MAP: Readonly<Record<string, MappedPendingStatus>> = {
   'user-close': 'cancelled',
   disconnected: 'aborted',
   gc: 'unknown',
-  // ── [workflow2 终局注销族] `workflow:<RunOutcome>`（engine 单点产出） ──
+  // ── [workflow2 终局注销族] `workflow:<WorkflowSettlementOutcome>`（engine 单点产出） ──
   'workflow:done': 'completed',
   'workflow:partially_succeeded': 'completed',
   'workflow:failed': 'failed',

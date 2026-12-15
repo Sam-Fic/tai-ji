@@ -29,7 +29,7 @@ import {
   type ProtocolParamsMap,
   type ProtocolResultMap,
   type RunContextParams,
-  type RunParams,
+  type EngineRunParams,
 } from "../protocol/methods.ts";
 import type { AssertMutuallyAssignable } from "../protocol/contract-types.ts";
 import {
@@ -281,8 +281,8 @@ describe("帧判别检查（四帧型互斥判别，W2 行解析器消费）", (
 describe("run.params.ctx 增量字段（F6 sessionRootId：engine_open 归属键权威源）", () => {
   const v1Ctx: RunContextParams = { cwd: "/tmp" };
 
-  it("带 sessionRootId 的 run ctx 可构造（RunParams 形态承载）", () => {
-    const run: RunParams = {
+  it("带 sessionRootId 的 run ctx 可构造（EngineRunParams 形态承载）", () => {
+    const run: EngineRunParams = {
       runId: "run-1",
       task: { prompt: "do" },
       ctx: { ...v1Ctx, sessionRootId: "root-sess-9" },
@@ -291,7 +291,7 @@ describe("run.params.ctx 增量字段（F6 sessionRootId：engine_open 归属键
   });
 
   it("v1 形态（无 sessionRootId）零破坏——additive 可选，旧宿主/引擎语义不变", () => {
-    const run: RunParams = { runId: "run-1", task: { prompt: "do" }, ctx: v1Ctx };
+    const run: EngineRunParams = { runId: "run-1", task: { prompt: "do" }, ctx: v1Ctx };
     expect(run.ctx.sessionRootId).toBeUndefined();
   });
 });
@@ -300,7 +300,7 @@ describe("run.params.ctx 增量字段（Option C sessionDir：宿主权威 subag
   const v1Ctx: RunContextParams = { cwd: "/tmp" };
 
   it("带 sessionDir 的 run ctx 可构造（引擎据此组装 --session-dir，不自推导）", () => {
-    const run: RunParams = {
+    const run: EngineRunParams = {
       runId: "run-1",
       task: { prompt: "do" },
       ctx: { ...v1Ctx, sessionDir: "/agent/subagents/--Users-x-proj--/sessions" },
@@ -309,7 +309,7 @@ describe("run.params.ctx 增量字段（Option C sessionDir：宿主权威 subag
   });
 
   it("v1 形态（无 sessionDir）零破坏——additive 可选，旧引擎走 [LEGACY] fallback", () => {
-    const run: RunParams = { runId: "run-1", task: { prompt: "do" }, ctx: v1Ctx };
+    const run: EngineRunParams = { runId: "run-1", task: { prompt: "do" }, ctx: v1Ctx };
     expect(run.ctx.sessionDir).toBeUndefined();
   });
 });
@@ -324,7 +324,7 @@ describe("schema 载体统一（D1：schema 跨进程只经 wire task.schema 单
   });
 
   it("schema 本体经 task.schema 承载、ctx 不出现 schemaEnv 键（运行时帧形态）", () => {
-    const run: RunParams = {
+    const run: EngineRunParams = {
       runId: "run-1",
       task: { prompt: "do", schema: { type: "object" } },
       ctx: { cwd: "/tmp" },

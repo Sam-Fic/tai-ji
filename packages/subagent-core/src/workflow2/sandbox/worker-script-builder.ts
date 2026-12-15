@@ -158,6 +158,35 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   // branch 声明直通（api.md §2 定案）：严格 (label, fn) => fn()——零包裹零上下文零事件；
   // label 静态性/遮蔽/回退语义在静态骨架层裁决，运行时不做任何校验。
   const branch = (label, fn) => fn();
+  // return 值 JSON 归一：结构化克隆放行但 JSON.stringify 抛错的值（BigInt / 循环引用）
+  // 若直发宿主，会在宿主侧 journal 落盘时炸掉结算（run 永不 settled、终局通知永不发出）。
+  // 先探测整体可序列化性——原生可序列化的值原样直通（正常路径零改写，含 Date 的
+  // toJSON 语义）；不可序列化再逐层归一：BigInt → "<digits>n"、循环引用 → "[Circular]"、
+  // function/symbol → String()，其余节点保持 JSON.stringify 原生语义（抛 getter 异常
+  // 则与原生一致向上抛，由 .catch 转 error 消息）。
+  const __jsonSafeReturn = (value) => {
+    try {
+      JSON.stringify(value);
+      return value;
+    } catch (_) {}
+    const seen = new Set();
+    const walk = (v) => {
+      if (typeof v === "bigint") return String(v) + "n";
+      if (typeof v === "function" || typeof v === "symbol") return String(v);
+      if (v === null || typeof v !== "object") return v;
+      if (seen.has(v)) return "[Circular]";
+      seen.add(v);
+      try {
+        if (Array.isArray(v)) return v.map(walk);
+        const out = {};
+        for (const k of Object.keys(v)) out[k] = walk(v[k]);
+        return out;
+      } finally {
+        seen.delete(v);
+      }
+    };
+    return walk(value);
+  };
   const _AsyncFunction = (async () => {}).constructor;
   const __script = new _AsyncFunction(
     "$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",
@@ -165,7 +194,7 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   );
   __script(frozenArgs, frozenCtx, agent, phase, log, controller.signal, sandboxRequire, branch)
     .then((value) => {
-      _safePost({ type: "return", value });
+      _safePost({ type: "return", value: __jsonSafeReturn(value) });
     })
     .catch((err) => {
       const code = err && err.code === "sandbox_require_forbidden" ? "sandbox_require_forbidden" : "script_error";

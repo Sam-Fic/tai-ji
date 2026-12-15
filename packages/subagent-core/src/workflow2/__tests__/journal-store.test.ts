@@ -128,7 +128,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		expect(() => reduce(events)).not.toThrow();
 	});
 
-	it.skipIf(IS_ROOT)("写失败即毒化 writer：本条 reject，后续 append 一律 reject 同一故障，文件零断档", async () => {
+	it.skipIf(IS_ROOT)("写失败 → data_dir_unhealthy；seq 回退不消费，恢复后下一事件续用同一 seq（文件零断档）", async () => {
 		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(path, `${firstFrameLine()}\n`, "utf8");
@@ -136,17 +136,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		chmodSync(path, 0o400);
 		try {
 			const writer = new JournalWriter(path, 2);
-			const first = writer.append({ type: "run.logged", level: "log", message: "will fail" } as never);
-			await expect(first).rejects.toThrow(/data_dir_unhealthy/);
-			// 毒化后：后续 append（排队窗口内外两形态）一律 reject，不再尝试落盘——
-			// 若放行，失败事件已消耗的 seq 永不在文件里，后续事件落盘即制造读侧断档
-			await expect(writer.append({ type: "run.logged", level: "log", message: "poisoned too" } as never)).rejects.toThrow(/data_dir_unhealthy/);
-			await expect(writer.append({ type: "run.logged", level: "log", message: "still poisoned" } as never)).rejects.toThrow(/data_dir_unhealthy/);
-			expect(writer.isPoisoned).toBe(true);
-			// 文件字节无损：只有首帧，无半行无断档
+			await expect(writer.append({ type: "run.logged", level: "log", message: "will fail" } as never)).rejects.toThrow(/data_dir_unhealthy/);
+			// 失败尝试零落盘：文件字节无损，只有首帧
 			const events = readJournalEvents(path);
 			expect(events.map((e) => e.seq)).toEqual([1]);
 			expect(readFileSync(path, "utf8").endsWith("\n")).toBe(true);
+			// 写权限恢复后：seq 未被失败事件消费，下一事件续用 seq 2，无断档
+			chmodSync(path, 0o600);
+			const ok = await writer.append({ type: "run.logged", level: "log", message: "after restore" } as never);
+			expect(ok.seq).toBe(2);
+			expect(readJournalEvents(path).map((e) => e.seq)).toEqual([1, 2]);
+			await writer.flush();
 		} finally {
 			chmodSync(path, 0o600);
 		}

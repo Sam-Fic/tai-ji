@@ -51,7 +51,7 @@ describe('parseChangesetFrontmatter：两种引号 + 无 scope 包名 + 边界',
 
 // ---------- findUnversionable ----------
 
-describe('findUnversionable：private ∨ ignore 判定（shouldSkipPackage 同语义）', () => {
+describe('findUnversionable：幽灵名 ∨ private ∨ ignore 判定', () => {
   const registry = {
     byName: new Map([
       ['@taiji/shared', { private: true, dir: '/x/packages/shared' }],
@@ -65,8 +65,11 @@ describe('findUnversionable：private ∨ ignore 判定（shouldSkipPackage 同�
   it('ignore 清单命中（含非 private 条目）', () => {
     expect(findUnversionable(['frozen-pkg'], registry)).toEqual(['frozen-pkg'])
   })
-  it('发布包与 workspace 外包名放行（typo 归 check-version-changes 承接）', () => {
-    expect(findUnversionable(['@zhushanwen/pi-todo', 'no-such-pkg'], registry)).toEqual([])
+  it('幽灵名（registry 缺名）命中：实际包名 typo 或已删包，声明确实永不生效且真实包可能被漏发', () => {
+    expect(findUnversionable(['no-such-pkg'], registry)).toEqual(['no-such-pkg'])
+  })
+  it('发布包放行', () => {
+    expect(findUnversionable(['@zhushanwen/pi-todo'], registry)).toEqual([])
   })
 })
 
@@ -147,6 +150,16 @@ describe('check_changeset_packages.mjs 端到端（--root 指临时仓）', () =
     const r = spawnSync('node', [HOOK_SCRIPT, '--root', root, '.changeset/c.md'], { encoding: 'utf-8' })
     expect(r.status).toBe(0)
   })
+  it('幽灵名声明（workspace 缺名）→ exit 1，[ERROR]/[FIX] 走幽灵名文案不提 private', () => {
+    writeFileSync(join(root, '.changeset', 'd.md'), '---\n"@zhushanwen/pi-no-such-pkg": minor\n---\n')
+    stageFile(root, '.changeset/d.md')
+    const r = spawnSync('node', [HOOK_SCRIPT, '--root', root, '.changeset/d.md'], { encoding: 'utf-8' })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(".changeset/d.md: '@zhushanwen/pi-no-such-pkg': minor")
+    expect(r.stderr).toContain('workspace 不存在的包')
+    expect(r.stderr).toContain('核对实际包名')
+    expect(r.stderr).not.toContain('private（不发 npm）')
+  })
   it('无文件参数 → exit 0（不跑判定）', () => {
     const r = spawnSync('node', [HOOK_SCRIPT, '--root', root], { encoding: 'utf-8' })
     expect(r.status).toBe(0)
@@ -183,6 +196,21 @@ describe('changeset-check.mjs 无效声明方向（fail 无条件于 base）', (
     const r = spawnSync('node', [CHECK_SCRIPT, '--json'], { cwd: root, encoding: 'utf-8' })
     expect(r.status).toBe(0)
     expect(JSON.parse(r.stdout).status).toBe('skip') // 无 git base → 方向① skip
+  })
+  it('磁盘残留幽灵名声明 → status fail + missing 标记 + 幽灵名文案（与 private 分流）', () => {
+    const residue = join(root, '.changeset', 'ghost-residue.md')
+    writeFileSync(residue, '---\n"@zhushanwen/pi-no-such-pkg": minor\n---\n')
+    const r = spawnSync('node', [CHECK_SCRIPT, '--json'], { cwd: root, encoding: 'utf-8' })
+    expect(r.status).toBe(1)
+    const j = JSON.parse(r.stdout)
+    expect(j.status).toBe('fail')
+    expect(j.unversionable).toEqual([
+      { file: '.changeset/ghost-residue.md', name: '@zhushanwen/pi-no-such-pkg', bumpType: 'minor', missing: true },
+    ])
+    expect(j.lines[0]).toContain('workspace 不存在的包')
+    expect(j.lines.join('\n')).not.toContain('private/config.ignore')
+    // 扫描式判定：用例自清残留，防泄漏到同 root 的后续用例
+    rmSync(residue)
   })
 })
 

@@ -86,7 +86,7 @@ export const WORKFLOW_DONE_REASON_COVERAGE_LOCK: _WorkflowDoneReasonCoversAll = 
  * 含 agent 名/phase/model/sessionId/用量/耗时/状态。下方 WorkflowAgentCall
  * 与 WorkflowRunRecord 行内的 trace.* / state.* / meta.* / budget.* 括注沿用
  * 历史快照形态的字段路径（快照类型已随 v1 兼容读删除，ADR-0095），仅作
- * 字段语义参考；spec.* 括注指向现役 core RunSpec，非历史形态。
+ * 字段语义参考；spec.* 括注指向现役 core WorkflowRunSpec，非历史形态。
  */
 export interface WorkflowAgentCall {
   /** call 序号（trace.stepIndex） */
@@ -437,7 +437,7 @@ export interface WorkflowRunCreatedEntry extends WorkflowRunEventEntryBase {
   type: 'run-created'
   /** run 唯一 id（全词表唯一携带 runId 的事件）。 */
   runId: string
-  /** 脚本身份名（RunSpec.scriptName 同源）。 */
+  /** 脚本身份名（WorkflowRunSpec.scriptName 同源）。 */
   workflowName: string
   /** 调用参数摘要（引擎写侧恒写的行内小摘要，原文透传不截断）。 */
   argsSummary: string

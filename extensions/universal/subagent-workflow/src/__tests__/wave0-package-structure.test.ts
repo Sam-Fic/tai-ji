@@ -2,7 +2,7 @@
  * Wave 0 TDD: 包结构合并验证（组合根全图装载层）
  *
  * 本文件 = 组合根接线完整性：装载 index.js 全模块图 + factory 对 mock api 执行
- * 一次，断言注册点全集（7 tool + 2 command + messageRenderer + session 事件
+ * 一次，断言注册点全集（6 tool + 2 command + messageRenderer + session 事件
  * handler）。全图装载（import 成本 + factory 进程级副作用：process 信号 hook、
  * 读用户 pi 目录、引擎登记）是集成属性，经 TAIJI_TEST_INTEGRATION 门控——本地
  * 默认跳过，CI / 按改动范围触发时真跑（门控约定见 docs/TEST-STRATEGY.md
@@ -13,7 +13,7 @@
  * - subagent_start/manage/message 三工具名：interface/tool/__tests__/subagent-tool-actions.test.ts
  * - subagents tool：interface/tool/__tests__/tool-subagents.test.ts
  * - workflow_run / workflow_control：interface/tool/__tests__/tool-workflow.test.ts
- * - message_manage：interface/tool/__tests__/message-manage-tool.test.ts
+ * - workflow-script：interface/tool/__tests__/tool-workflow-script.test.ts
  * - /subagents 命令：__tests__/sdk-contract.test.ts + rpc-command-handling.test.ts
  * - /workflows 命令：interface/command/__tests__/commands-open.test.ts / commands-resume.test.ts
  * - subagent-bg-notify renderer：__tests__/contract.notify-custom-types.test.ts
@@ -78,17 +78,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       mod.default(mounted.api);
     }, 30_000);
 
-    it("AC-1.1: registers 7 tools (subagent 组三件 + subagent_batch + workflow 组两件 + message_manage)", () => {
-      // 7 tools: subagent_start/manage/message (from subagents) + subagent_batch +
-      // workflow_run/workflow_control + message_manage（workflow_script 已随 cleanup-legacy 退役）
+    it("AC-1.1: registers 6 tools (subagent 组三件 + message_manage + workflow 组两件)", () => {
+      // D3 拆分后 6 tools: subagent_start/manage/message + message_manage +
+      // workflow_run/workflow_control（subagent_batch 与 workflow_script 已退役）
       expect(mounted.tools).toContain("subagent_start");
       expect(mounted.tools).toContain("subagent_manage");
       expect(mounted.tools).toContain("subagent_message");
-      expect(mounted.tools).toContain("subagent_batch");
+      expect(mounted.tools).toContain("message_manage");
       expect(mounted.tools).toContain("workflow_run");
       expect(mounted.tools).toContain("workflow_control");
-      expect(mounted.tools).toContain("message_manage");
-      expect(mounted.tools.length).toBeGreaterThanOrEqual(7);
+      expect(mounted.tools).not.toContain("subagent_batch");
+      expect(mounted.tools.length).toBeGreaterThanOrEqual(6);
     });
 
     it("AC-1.1: registers 2 commands (subagents + workflows)", () => {

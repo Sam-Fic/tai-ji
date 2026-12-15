@@ -62,7 +62,7 @@ import { PassThrough } from "node:stream";
 
 import { vi } from "vitest";
 
-import { createRecord } from "../../persistence/execution-record.ts";
+import { createSubagentSession } from "../../persistence/execution-record.ts";
 
 // [W3 改写] RunOptions / SessionRunnerContext 类型源（inproc session-runner（已删））
 // 随删件消亡——makeOpts/makeCtx 改用结构化最小类型（消费方为 keep-alive 系历史
@@ -195,13 +195,13 @@ export function mockSessionFileExists(
 
 // ── record / opts / ctx 构造（3 文件一致的最小合法形状）──
 
-/** 构造最小合法的 RecordExecutionState（runSpawn 入参）。 */
+/** 构造最小合法的 SubagentSession（runSpawn 入参）。 */
 export function makeRecord(id = "run-1") {
-  return createRecord(id, {
+  return createSubagentSession(id, {
     agent: "general-purpose",
     model: "test-model",
     mode: "background",
-    task: "do something",
+    taskPrompt: "do something",
     slug: "spawn-mock",
     startedAt: 1_000_000,
     rootSessionId: "root-session",
@@ -363,14 +363,14 @@ export function tempPromptModule() {
 // ── recursive-visibility / schema-env 族 fixture（env 断言族专用，与上方 makeRecord 系
 // 默认值不同：/fake/* 路径 + test/model 形态参与 PI_SUBAGENT_* 断言，逐字保留原值）──
 
-/** 构造 env 注入断言族的 RecordExecutionState（可 override id/depth）。 */
+/** 构造 env 注入断言族的 SubagentSession（可 override id/depth）。 */
 export function makeVisibilityRecord(overrides: { id?: string; depth?: number } = {}) {
-  return createRecord(overrides.id ?? "sa-test-record", {
+  return createSubagentSession(overrides.id ?? "sa-test-record", {
     agent: "general-purpose",
     model: "test/model",
     mode: "background",
     slug: "t",
-    task: "test task",
+    taskPrompt: "test task",
     startedAt: Date.now(),
     rootSessionId: "should-be-overridden-by-sessionRootId-source",
     parentRecordId: undefined,

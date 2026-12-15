@@ -183,7 +183,21 @@ function renderLevel0(
 	mergeBody(lines, leftLines, rightLines, theme);
 }
 
-/** L1 左列：本列步骤列表（viewport 窗口 + 卡分组标注 + 选中指针）。 */
+/** L1：左 = 本列步骤列表（卡分组标注），右 = 选中步骤摘要。 */
+function renderLevel1(
+	lines: string[],
+	model: PanelModel,
+	state: PanelNavState,
+	theme: ThemeLike,
+	mainWidth: number,
+	bodyH: number,
+): void {
+	const leftLines = level1LeftLines(model, state, theme, bodyH);
+	const rightLines = level1RightLines(model, state, theme, mainWidth, bodyH);
+	mergeBody(lines, leftLines, rightLines, theme);
+}
+
+/** [renderLevel1 拆分] 左列：本列步骤列表（卡分组标注 + viewport 窗口，pad 到满高）。 */
 function level1LeftLines(model: PanelModel, state: PanelNavState, theme: ThemeLike, bodyH: number): string[] {
 	const leftLines: string[] = [];
 	const selected = model.occurrences[state.occIdx];
@@ -204,31 +218,15 @@ function level1LeftLines(model: PanelModel, state: PanelNavState, theme: ThemeLi
 	return leftLines;
 }
 
-/** L1 右列：选中步骤摘要（状态行 / 元信息行 / error / result 首行；空选占位）。 */
+/** [renderLevel1 拆分] 右列：选中步骤摘要（未选占位，pad 到满高）。 */
 function level1RightLines(model: PanelModel, state: PanelNavState, theme: ThemeLike, mainWidth: number, bodyH: number): string[] {
 	const rightLines: string[] = [];
 	rightLines.push(theme.fg("muted", "Step summary"));
 	rightLines.push(dashes(theme, mainWidth));
-	const stepEntries = stepEntriesOf(model, state);
-	const current = stepEntries[state.stepIdx];
+	const current = stepEntriesOf(model, state)[state.stepIdx];
 	const step = current !== undefined ? model.stepByIndex.get(current.stepIndex) : undefined;
 	if (step !== undefined) {
-		rightLines.push(`${statusDotStr(step.status, theme)} #${step.stepIndex} ${step.name}`);
-		rightLines.push(
-			theme.fg(
-				"dim",
-				truncPlain(
-					`${step.status} · ${step.model ?? "-"} · ${formatDuration(step.durationMs)} · ${
-						step.usage?.totalTokens !== undefined ? `${step.usage.totalTokens} tok` : "tokens: -"
-					}${step.phase !== undefined ? ` · ${step.phase}#${step.phaseOccurrenceIndex ?? 0}` : ""}`,
-					mainWidth,
-				),
-			),
-		);
-		if (step.error !== undefined) {
-			rightLines.push(theme.fg("error", truncPlain(`  error: ${firstLineOf(step.error)}`, mainWidth)));
-		}
-		rightLines.push(theme.fg("dim", truncPlain(`  ${firstLineOf(resultFirstLine(step))}`, mainWidth)));
+		pushStepSummaryLines(rightLines, step, theme, mainWidth);
 	} else {
 		rightLines.push(theme.fg("dim", "  (no step selected)"));
 	}
@@ -237,16 +235,24 @@ function level1RightLines(model: PanelModel, state: PanelNavState, theme: ThemeL
 	return rightLines;
 }
 
-/** L1：左 = 本列步骤列表（卡分组标注），右 = 选中步骤摘要。 */
-function renderLevel1(
-	lines: string[],
-	model: PanelModel,
-	state: PanelNavState,
-	theme: ThemeLike,
-	mainWidth: number,
-	bodyH: number,
-): void {
-	mergeBody(lines, level1LeftLines(model, state, theme, bodyH), level1RightLines(model, state, theme, mainWidth, bodyH), theme);
+/** [level1RightLines 拆分] 单步摘要行（状态头 / 维度行 / error / result 首行）。 */
+function pushStepSummaryLines(lines: string[], step: Step, theme: ThemeLike, mainWidth: number): void {
+	lines.push(`${statusDotStr(step.status, theme)} #${step.stepIndex} ${step.name}`);
+	lines.push(
+		theme.fg(
+			"dim",
+			truncPlain(
+				`${step.status} · ${step.model ?? "-"} · ${formatDuration(step.durationMs)} · ${
+					step.usage?.totalTokens !== undefined ? `${step.usage.totalTokens} tok` : "tokens: -"
+				}${step.phase !== undefined ? ` · ${step.phase}#${step.phaseOccurrenceIndex ?? 0}` : ""}`,
+				mainWidth,
+			),
+		),
+	);
+	if (step.error !== undefined) {
+		lines.push(theme.fg("error", truncPlain(`  error: ${firstLineOf(step.error)}`, mainWidth)));
+	}
+	lines.push(theme.fg("dim", truncPlain(`  ${firstLineOf(resultFirstLine(step))}`, mainWidth)));
 }
 
 /** L2：左 = 步骤列表（窄列），右 = 完整步骤详情（viewport 截断 + 滚动）。 */
@@ -322,7 +328,16 @@ export interface PanelStepEntry { // oe-exempt:20261214:framework:类型契约�
 
 /** 当前 occurrence 的步骤条目（卡实例序 + 未归属组兜底）。 */
 function stepEntriesOf(model: PanelModel, state: PanelNavState): PanelStepEntry[] {
-	const selected = model.occurrences[state.occIdx];
+	return panelStepEntries(model, state.occIdx);
+}
+
+/**
+ * 指定 occurrence 的步骤条目序（L1/L2 列表与组件「当前步骤」的唯一序源）：卡实例序 +
+ * 未归属组兜底。组件的 currentStepOf / navShape 必须走同一函数——按 stepIndices 数值序
+ * 取步会与渲染列表的卡序错位（高亮行与详情行不是同一步：成员快照 / 滚动收敛按另一步算）。
+ */
+export function panelStepEntries(model: PanelModel, occIdx: number): PanelStepEntry[] {
+	const selected = model.occurrences[occIdx];
 	const entries: PanelStepEntry[] = [];
 	if (selected !== undefined) {
 		for (const card of selected.cards) {

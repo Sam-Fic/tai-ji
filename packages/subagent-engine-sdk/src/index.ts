@@ -58,7 +58,7 @@ export * from "./best-effort.ts";
 export * from "./journal-io.ts";
 
 // 引擎进程内契约范围七符号 + parseCtxModel（S4 簇 1：pi/zcode port-types.ts 本地镜像
-// 收编，两包改 re-export shim。收主 barrel 不进 protocol/——RunContext 含
+// 收编，两包改 re-export shim。收主 barrel 不进 protocol/——EngineRunContext 含
 // AbortSignal/回调非序列化成员；全量任务声明名 EngineAgentCallOpts 避让 protocol
 // 的 AgentCallOpts 引擎侧子集）。
 export * from "./port-contract.ts";

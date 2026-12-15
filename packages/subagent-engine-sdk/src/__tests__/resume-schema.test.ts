@@ -6,7 +6,7 @@
 //   1. resume 键 schema 校验通过（载荷级 runSessionParamsSchema + 帧级 request
 //      schema 对含 resume 键的 run 帧放行）；
 //   2. 非法 resume 载荷拒绝（形状负向全集）。
-// [H1 U6] 双键并存期的同形断言族（RunChatParams ≡ RunResumeParams / RunParams
+// [H1 U6] 双键并存期的同形断言族（RunChatParams ≡ RunResumeParams / EngineRunParams
 // 双键并存可构造）已随 `chat` 键整体退役一并删除（impl-plan §5 U1 偏差登记的
 // U6 处置范围）——resume 为唯一会话形态键。
 
@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import {
   runSessionParamsSchema,
   requestFrameSchema,
-  type RunParams,
+  type EngineRunParams,
 } from "../protocol/index.ts";
 
 const ajv = new Ajv({ strict: false });
@@ -52,8 +52,8 @@ describe("run.params.resume：schema 校验通过（H1 U6 唯一会话形态键�
     }
   });
 
-  it("RunParams.resume 可构造（唯一会话形态可选键）", () => {
-    const run: RunParams = {
+  it("EngineRunParams.resume 可构造（唯一会话形态可选键）", () => {
+    const run: EngineRunParams = {
       runId: "run-1",
       task: { prompt: "do" },
       ctx: { cwd: "/tmp" },

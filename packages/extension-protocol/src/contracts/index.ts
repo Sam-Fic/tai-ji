@@ -63,10 +63,12 @@ import { StructuredOutputRetryReminderContract as Contract64 } from "./structure
 import { SubagentBgNotifyAckContract as Contract65 } from "./subagent-bg-notify-ack"
 import { SubagentBgNotifyLedgerContract as Contract66 } from "./subagent-bg-notify-ledger"
 import { SubagentBgNotifyContract as Contract67 } from "./subagent-bg-notify"
+import { SubagentGroupNotifyContract as Contract98 } from "./subagent-group-notify"
+import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice"
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
-import { SubagentRecordContract as Contract71 } from "./subagent-record"
+import { SubagentRecordEntryContract as Contract71 } from "./subagent-record"
 import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
@@ -161,6 +163,8 @@ export const CONTRACTS = {
   'subagent-bg-notify-ack': { ...Contract65, id: 'subagent-bg-notify-ack' },
   'subagent-bg-notify-ledger': { ...Contract66, id: 'subagent-bg-notify-ledger' },
   'subagent-bg-notify': { ...Contract67, id: 'subagent-bg-notify' },
+  'subagent-group-notify': { ...Contract98, id: 'subagent-group-notify' },
+  'subagent-fork-notice': { ...Contract99, id: 'subagent-fork-notice' },
   'subagent-directive': { ...Contract68, id: 'subagent-directive' },
   'subagent-engine-changed': { ...Contract69, id: 'subagent-engine-changed' },
   'subagent-identity': { ...Contract70, id: 'subagent-identity' },

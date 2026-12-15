@@ -1,6 +1,7 @@
 // U2 + E1: 内置 workflow 脚本 null guard 覆盖 + 文件结构一致性
 //
-// E1: workflows/ 目录含 workflow2 物种两内置模板（batch.js / review-fix-loop.js），
+// E1: workflows/ 目录含 workflow2 物种唯一内置模板（review-fix-loop.js；
+// batch.js 已随 subagent_batch 工具退役，M3），
 // 每个 meta.name 与文件名 stem 一致。
 //
 // U2: agent() 失败时 resolve 成空字符串/undefined（设计行为），脚本直接访问
@@ -21,7 +22,7 @@ import { describe, expect, it } from "vitest";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS_DIR = join(__dirname, "../../workflows");
 
-const SCRIPTS = ["batch.js", "review-fix-loop.js"] as const;
+const SCRIPTS = ["review-fix-loop.js"] as const;
 
 function readScript(name: string): string {
   return readFileSync(join(WORKFLOWS_DIR, name), "utf-8");
@@ -34,7 +35,7 @@ function extractMetaName(src: string): string | null {
 }
 
 describe("E1: 内置 workflow 文件结构一致性", () => {
-  it("workflows/ 目录含 workflow2 物种两内置模板（零旧方言模板与 _shared 内核）", () => {
+  it("workflows/ 目录含 workflow2 物种唯一内置模板（零旧方言模板与 _shared 内核）", () => {
     const files = readdirSync(WORKFLOWS_DIR).filter((f) => f.endsWith(".js"));
     expect(files.sort()).toEqual([...SCRIPTS].sort());
     // 旧方言模板与 _shared 辅助 .cjs 零残留（B13 阴性约束）
@@ -58,7 +59,6 @@ describe("E1: 内置 workflow 文件结构一致性", () => {
 describe("U2: 内置脚本 agent() 返回值属性访问含 null guard", () => {
   // workflow2 物种恒信封 agent()（恒 resolve {ok, value, error}），失败成员经
   // envelope 判别后走显式字段检查；返回值直接属性访问仍须 guard（?. 或 && 型）。
-  // batch.js 零返回值属性访问（经 envelope.ok 判别提取），不在本组。
   const GUARD_SCRIPTS = ["review-fix-loop.js"] as const;
 
   it.each(GUARD_SCRIPTS)("%s 含 optional chaining（?.）null guard 模式", (filename) => {

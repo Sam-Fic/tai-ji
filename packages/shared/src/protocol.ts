@@ -1302,9 +1302,14 @@ export interface ClientMessageMap {
   // subagent 列表/对话流读取（runtime 直读主 session JSONL + subagent JSONL，不依赖扩展）
   'session.getSubagents': { sessionId: string }
   'session.getSubagentHistory': { sessionId: string; subagentId: string }
-  // session.getSubagentStreamState（B2 subagent-stream-chunk §4.1）：recordId 定位目标
+  // session.getSubagentStreamState（B2 subagent-stream-chunk §4.1）：subagentId 定位目标
   // subagent record；reply 与 request 同名（payload 消费型，形状见 ServerMessageMapBase）。
-  'session.getSubagentStreamState': { sessionId: string; recordId: string }
+  // [B4 wire recordId→subagentId 两步走②] subagentId = 新权威键，recordId = 旧键读兼容：
+  // 双方同写两键（同值同源），读侧 subagentId ?? recordId（旧载荷只带 recordId 合法）。
+  // 为什么过渡：wire 键改名 = 协议格式变更，dev HMR 新 renderer / 新旧 runtime 版本错配
+  // 窗口内旧帧旧请求必须可读；双键双读构造性消除窗口失配。退役条件 = 协议版本升位
+  // （单独 commit，排双键观测通过之后），届时 recordId 转可删。
+  'session.getSubagentStreamState': { sessionId: string; subagentId: string; recordId?: string }
   // plan 模式（plan 模式重设计 D1-⑥/D5）：getPlanState 状态首次拉取，reply 复用 session.planState
   // 广播 payload（同 session.getSubagents → session.subagents 复用形态）；abortPlan 为 PlanModeBar
   // 退出命令（确认 Popover 后），
@@ -1528,9 +1533,11 @@ export interface ClientMessageMap {
   'model.list': Record<string, never>
   'model.switch': { sessionId: string; provider: ProviderId; modelId: string }
   // subagent.setModel 请求（subagent-model-switch §7.1 wire 契约，U1 消费）：
-  // recordId = chat 域 subagent 会话目标（chat 应答两型）；runId = workflow run 级全切目标
+  // subagentId = chat 域 subagent 会话目标（chat 应答两型）；runId = workflow run 级全切目标
   // （聚合应答三组件）。两键互斥按目标二选一；provider/modelId 平铺照 model.switch 形态。
-  'subagent.setModel': { recordId?: string; runId?: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
+  // [B4 wire recordId→subagentId 过渡] recordId = subagentId 旧键读兼容（同写两键同值，
+  // 读侧 subagentId ?? recordId；二选一判定对两键取合后进行，过渡注释见 session.getSubagentStreamState）。
+  'subagent.setModel': { subagentId?: string; recordId?: string; runId?: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
   'session.setThinkingLevel': { sessionId: string; level: string }
   // [退役待删 R2-D] 三条目已死（无发送方无 handler，见 ClientMessageType 段退役注释），
   // payload 形状仅为协议登记完整性保留，勿据此实现消费方。
@@ -3550,11 +3557,12 @@ export interface ServerMessageMapBase {
   }
   // session.subagentStreamDegraded（DC-8，subagent-control-delivery-residue）：raw mirror
   // seq 空洞 → runtime 停止 live 发布时的一次性广播信号（非 last-value 快照，幂等消费）。
-  // sessionId 是主 session id（bus 路由键 + 帧归属），recordId 即 subagentId（tee 帧口径）。
+  // sessionId 是主 session id（bus 路由键 + 帧归属），subagentId 即 subagent record 键（tee 帧口径；
+  // [B4 wire recordId→subagentId 过渡] recordId = 旧键读兼容，同写两键同值）。
   // 消费端（useSubagentTabData 恒订阅 handler）应用到与 session.getSubagentStreamState 拉取
   // 响应同一 per-(virtualId, recordId) 降级位——拉取响应的 degraded 字段仍是该位权威来源
   //（推送只是「drawer 已打开且无后续 chunk」场景的即时性补强，缺席丢失由接入拉取兜底）。
-  'session.subagentStreamDegraded': { sessionId: string; recordId: string }
+  'session.subagentStreamDegraded': { sessionId: string; subagentId: string; recordId?: string }
   // session.workflows：当前 session 派生的 workflow 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run journal（workflow/runs/
   //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-record v2
@@ -3637,19 +3645,21 @@ export interface ServerMessageMapBase {
   // subagent.stream_delta：running subagent 的逐字 streaming（路径 A-1）。
   // pi 扩展层合并 text_delta 后经 ctx.ui.setWidget("subagent-stream-<recordId>", lines) 转发，
   // runtime EventAdapter 捕获后转为此 WS 帧。lines 是累积全文（split('\n')），undefined = 终态清除。
+  // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，读侧 ?? 兼容；
+  // 过渡注释见 session.getSubagentStreamState）。
   // B2 起 R 路径（chunk 化，§4.2）不再经此通道发内容，仅收尾清除帧经此发送；清除帧 additive
   // 携带 msgSeq（= 被清除消息的序号，供消费端封口水位，§4.1），内容帧不再出现。
-  'subagent.stream_delta': { sessionId: string; recordId: string; lines: string[] | undefined; msgSeq?: number }
+  'subagent.stream_delta': { sessionId: string; subagentId: string; recordId?: string; lines: string[] | undefined; msgSeq?: number }
   // subagent.stream_chunk（B2 subagent-stream-chunk §4.1）：running subagent 的增量内容推送，
   // 唯一的内容推送通道。transient 主题（与 subagent.stream_delta 同族：不分配 seq、不入 ring、
   // 不写快照，直传订阅者，断连即丢，无回放；topic 登记在 runtime message-bus TOPIC_TABLE）。
-  // delta 是真增量片段（非累积全文），消费端按 (recordId, msgSeq, deltaSeq) 双序号拼合：
+  // delta 是真增量片段（非累积全文），消费端按 (subagentId, msgSeq, deltaSeq) 双序号拼合：
   // - msgSeq = per-record assistant 消息序号（表达消息边界，现协议靠全量覆盖隐式表达）；
   //   产生端从 1 开始（首条 assistant 消息 = 1，message_start 递进），消费端状态机初始 0；
   // - deltaSeq = per-message 从 0 递增。
   // 失步（deltaSeq 跳号）与接入（晚订阅/刷新）恢复走 session.getSubagentStreamState 拉取；
   // 定稿仍由 subagent.stream_delta 的清除消息（lines: undefined）+ entry 权威链收敛。
-  'subagent.stream_chunk': { sessionId: string; recordId: string; msgSeq: number; deltaSeq: number; delta: string }
+  'subagent.stream_chunk': { sessionId: string; subagentId: string; recordId?: string; msgSeq: number; deltaSeq: number; delta: string }
   // session.getSubagentStreamState：session.getSubagentStreamState RPC 的 reply（与 request
   // 同名——session.subscribe 模式）。运行中 subagent 流状态的只读快照（SubagentTee 既有内存
   // 状态的派生视图，不新增保留状态）：

@@ -8,7 +8,7 @@
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
 // 全族已退场（③）——落定由 `record-settled` / `record-execution-idle` 事件帧承载，
-// StateMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
+// BindingMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
 // session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
@@ -19,7 +19,8 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { AbandonedRoundMark, Epoch, RecordOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/record-types.ts";
+import type { SubagentAbandonedRoundDiskMark } from "./record-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -35,16 +36,16 @@ export const RECORD_BINDING_SIDECAR_EXT = ".record-binding";
  * 旧终态二态 finalized/cancelled（③ 起写侧不再产出；buildRecord 旧值上行映射分支
  * 的词表位保留——随 U5 读侧兼容收尾一并退役）。
  */
-export type TerminalState = "idle" | "finalized" | "cancelled";
+export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
 
 /**
  * 内存落定词汇（折叠派生视图 {@link ../record-store-rebuild.stateMarkerFromFold} 的产物
  * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-execution-idle`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
-export interface StateMarker {
-  status: TerminalState;
-  /** 收尾 stopReason（值域 StopReason，重建单规则消费）。 */
+export interface BindingMarker {
+  status: SettlementVocabulary;
+  /** 收尾 stopReason（值域 SubagentStopReason，重建单规则消费）。 */
   reason?: string;
   /** 落定时间（settled.endedAt / 回合落定事件 ts）。 */
   endedAt?: number;
@@ -95,7 +96,7 @@ export interface RecordBinding {
    * 本 sidecar 是磁盘重建侧 origin 过滤（subagents list / TUI overlay）的唯一承载，
    * 漏本字段则收尾/重启后 workflow record 逃过派生视图过滤（Gate B S3 FAIL 根因）。
    */
-  origin?: RecordOrigin;
+  origin?: SubagentOrigin;
   /**
    * origin="workflow" 时所属 workflow run id；tool 来源恒缺省。W2/W3 run 视图按
    * collectRecordsByParentRunId 从本字段回查本 run 的 record 集。
@@ -125,7 +126,7 @@ export interface RecordBinding {
    * 依赖跨重启单调，丢 epoch 会被二次 reopen 击穿（notifyId `id:epoch:round`
    * 防撞维度）。undefined（存量 binding）= epoch 0。
    */
-  epoch?: Epoch;
+  epoch?: SubagentEpoch;
   /**
    * [§3.2.6 / u-foundation 类型范围] 对话记录指针（引擎中立判别联合，pi=sessionFile /
    * zcode=sessionId+dbPath）——binding 是锚的持久化承载面之一（内存 record 同名
@@ -137,8 +138,11 @@ export interface RecordBinding {
    * [§3.2.7 / u-foundation 类型范围] 放弃回合标记（通知 gate ②判据，单槽，随 binding
    * 持久化）：abort 时置在途回合 {epoch, round}；reopen（epoch+1）后残留自然失效。
    * null 与 undefined 同义（无标记）。
+   * [B5 泛词消歧 A7] 磁盘形状（冻结键 `epoch` 字节不变）；内存源
+   * （SubagentAbandonedRoundMark.reopenGeneration）经 abandonedRoundMarkToDiskMark
+   * 写点映射（单源在 record-events.ts）。
    */
-  lastAbandonedRound?: AbandonedRoundMark | null;
+  lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
 }
 
 /**
@@ -210,7 +214,7 @@ function isTranscriptRefShape(v: unknown): v is TranscriptRef {
  * {epoch: number, round: number}；null 视为合法「无标记」形态——与 undefined
  * 同义，见 RecordBinding.lastAbandonedRound 注释）。
  */
-function isAbandonedRoundMarkShape(v: unknown): v is AbandonedRoundMark {
+function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundDiskMark {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
   return typeof r.epoch === "number" && typeof r.round === "number";
@@ -391,7 +395,7 @@ function strOr(v: string | undefined, fallback: string): string {
 }
 
 /** 来源身份字面量检查（非法/缺省 → undefined = "tool" 语义，H2 S3）。 */
-function originOrUndefined(v: RecordOrigin | undefined): RecordOrigin | undefined {
+function originOrUndefined(v: SubagentOrigin | undefined): SubagentOrigin | undefined {
   return v === "workflow" || v === "tool" ? v : undefined;
 }
 
@@ -402,8 +406,8 @@ function transcriptRefOrUndefined(v: TranscriptRef | undefined): TranscriptRef |
 
 /** 放弃回合标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
 function abandonedRoundOrUndefined(
-  v: AbandonedRoundMark | null | undefined,
-): AbandonedRoundMark | null | undefined {
+  v: SubagentAbandonedRoundDiskMark | null | undefined,
+): SubagentAbandonedRoundDiskMark | null | undefined {
   if (v === null) return null;
   return isAbandonedRoundMarkShape(v) ? v : undefined;
 }

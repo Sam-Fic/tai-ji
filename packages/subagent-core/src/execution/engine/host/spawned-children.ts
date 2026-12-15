@@ -101,7 +101,7 @@ export function coreSpawnedChildrenMirror(): CoreSpawnedChildrenMirror {
 // ── 公共部分 API（subagent-service / SAR 消费）─────────────────────────
 
 /**
- * 子进程注册（宿主记账回调 RunContext.onChildSpawned 的落点）：写镜像。
+ * 子进程注册（宿主记账回调 EngineRunContext.onChildSpawned 的落点）：写镜像。
  * 引擎经 host/childSpawned 上报的形态经 client/mirror 落同一张镜像（单源）。
  */
 export function registerSpawnedChildForRecord(recordId: string, child: ChildProcess): void {

@@ -75,9 +75,10 @@ const PROTOCOL_SOURCE = readFileSync(PROTOCOL_TS, 'utf8')
 // ── 运行期测试 ─────────────────────────────────────────────────
 
 describe('SC1: subagent.stream_chunk 消息型（transient）', () => {
-  it('payload 形状：sessionId + recordId + msgSeq + deltaSeq + delta 可构造', () => {
+  it('payload 形状：sessionId + subagentId（新键，双键过渡期同写 recordId 旧键）+ msgSeq + deltaSeq + delta 可构造', () => {
     const payload: ServerMessageMapBase['subagent.stream_chunk'] = {
       sessionId: 'subagent:main-1:sa-1',
+      subagentId: 'rec-1',
       recordId: 'rec-1',
       msgSeq: 1,
       deltaSeq: 0,
@@ -90,7 +91,7 @@ describe('SC1: subagent.stream_chunk 消息型（transient）', () => {
 
   it('delta 为真增量片段（可空串，非累积全文形态——lines 数组不在此消息上）', () => {
     const payload: ServerMessageMapBase['subagent.stream_chunk'] = {
-      sessionId: 's', recordId: 'r', msgSeq: 1, deltaSeq: 7, delta: '',
+      sessionId: 's', subagentId: 'r', recordId: 'r', msgSeq: 1, deltaSeq: 7, delta: '',
     }
     expect(payload.delta).toBe('')
     expect('lines' in payload).toBe(false)
@@ -119,12 +120,13 @@ describe('SC2: session.getSubagentStreamState 请求', () => {
     expect(t).toBe('session.getSubagentStreamState')
   })
 
-  it('入参形状：sessionId + recordId 双参数（recordId 定位 record，无可选字段）', () => {
+  it('入参形状：sessionId + subagentId（B4 双键过渡：recordId 旧键读兼容，双写同值）', () => {
     const payload: ClientMessageMap['session.getSubagentStreamState'] = {
       sessionId: 'main-1',
+      subagentId: 'rec-1',
       recordId: 'rec-1',
     }
-    expect(Object.keys(payload).sort()).toEqual(['recordId', 'sessionId'])
+    expect(Object.keys(payload).sort()).toEqual(['recordId', 'sessionId', 'subagentId'])
   })
 })
 

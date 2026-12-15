@@ -244,3 +244,44 @@ describe("WorkflowWorkerHost 线程级 error 载荷（run.settled.error 可操�
 		expect(exits[0]?.error).toBeUndefined();
 	});
 });
+
+describe("Worker return 值 JSON 归一（BL-MF1 回归锚：BigInt 曾在宿主侧落盘时炸结算）", () => {
+	it("BigInt 载荷 → 归一为 \"<digits>n\" 字符串，宿主侧 JSON.stringify 不再抛", async () => {
+		const messages = await runScript(`
+			return { n: 10n, plain: "x" };
+		`);
+		const ret = findMessage(messages, "return");
+		expect(ret).toBeDefined();
+		const value = (ret as { value: { n: string; plain: string } }).value;
+		expect(value.n).toBe("10n");
+		expect(value.plain).toBe("x");
+		expect(() => JSON.stringify(value)).not.toThrow();
+	});
+
+	it("循环引用 → [Circular] 标记（结构化克隆放行、JSON.stringify 抛错的另一族）", async () => {
+		const messages = await runScript(`
+			const node = { name: "a" };
+			node.self = node;
+			return node;
+		`);
+		const ret = findMessage(messages, "return");
+		expect(ret).toBeDefined();
+		const value = (ret as { value: { name: string; self: string } }).value;
+		expect(value.name).toBe("a");
+		expect(value.self).toBe("[Circular]");
+		expect(() => JSON.stringify(value)).not.toThrow();
+	});
+
+	it("JSON 原生可序列化 return 原样直通（Date 本体保留，不被归一 walk 摊平）", async () => {
+		const messages = await runScript(`
+			return { at: new Date(0), m: "ok" };
+		`);
+		const ret = findMessage(messages, "return");
+		expect(ret).toBeDefined();
+		const value = (ret as { value: { at: unknown; m: string } }).value;
+		expect(value.m).toBe("ok");
+		// 直通证据：结构化克隆保 Date 本体；若误走归一 walk，Date 会被 Object.entries 摊平成 {}
+		expect(value.at instanceof Date).toBe(true);
+		expect(JSON.stringify(value)).toContain("1970-01-01");
+	});
+});

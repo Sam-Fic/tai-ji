@@ -27,6 +27,9 @@ PATH_REF_EXEMPT = {
     # workflow-redesign B13/B14 阴性扫描探针：断言退役面保持不存在（防复活），
     # 引用即检查语义本身；b7-probe-ext 为 stem 前缀碰撞误伤（workflow-notify-reconcile.ts
     # 仍存在，旧 workflow-notify.ts 的去扩展名 stem 是其前缀）。
+    # [M3] batch.js 阴性断言同族（subagent_batch 工具与执行体已退役，防复活）。
+    ("packages/subagent-core/workflows/batch.js",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
     ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow-script.ts",
      "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
     ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts",

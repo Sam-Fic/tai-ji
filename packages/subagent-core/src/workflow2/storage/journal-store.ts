@@ -74,8 +74,6 @@ export class JournalWriter {
 	private readonly filePath: string;
 	private chain: Promise<void> = Promise.resolve();
 	private closed = false;
-	/** 毒化态故障（写失败一次即置位；置位后所有 append 一律 reject 同一故障）。 */
-	private poisoned: Error | undefined;
 
 	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
 	// 参数属性变换，构造形态保持与本文件其余字段声明同风格。
@@ -84,54 +82,56 @@ export class JournalWriter {
 		this.nextSeq = nextSeq;
 	}
 
-	/** 当前下一 seq（resume 前置校验 / pending 构造读）。 */
+	/** 当前下一 seq（分配在链式闭包内：排队中事件尚未消费 seq；失败已回退）。 */
 	get pendingSeq(): number {
 		return this.nextSeq;
-	}
-
-	/** 是否已毒化（写失败过一次；恢复只走人工——修复存储后重新发起 / resume）。 */
-	get isPoisoned(): boolean {
-		return this.poisoned !== undefined;
 	}
 
 	/**
 	 * 追加一条事件（内部完成 seq/ts 分配、单行序列化、串行落盘）。
 	 * resolve 值 = 已落盘的完整信封（内存视图增量折叠与磁盘同源，禁止第二套 ts/seq）。
 	 *
-	 * 毒化纪律（单写者 seq 空洞防线）：写失败一次即毒化本 writer——后续 append 一律
-	 * reject 同一故障，不再尝试落盘。原因：seq 在落盘前分配，失败的那条 seq N 永远
-	 * 不会出现在文件里；若放行后续事件以 seq N+1 落盘，读侧严格 +1 校验即断档，journal
-	 * 永久 stream_corrupted。毒化后恢复只走人工（ADR-0190：零重试零时间窗）。
+	 * seq 分配与序列化都在链式闭包内：序列化失败（非 JSON 序列化载荷）或写盘失败都不
+	 * 消费 seq、不落盘——下一事件续用同一 seq，磁盘上永不断档（断档 = 永久
+	 * stream_corrupted）。闭包外任何同步工作都会把「已分配未落盘」的 seq 泄漏进后续
+	 * 事件，并在载荷含 BigInt 等可结构化克隆但不可 JSON 序列化的值时同步 throw。
 	 */
 	append(event: PendingEvent): Promise<WorkflowRunEvent> {
 		if (this.closed) {
 			return Promise.reject(new Error(`journal writer closed: ${this.filePath}`));
 		}
-		if (this.poisoned !== undefined) {
-			return Promise.reject(this.poisoned);
-		}
-		const seq = this.nextSeq++;
-		const ts = Date.now();
-		const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
-		const line = `${JSON.stringify(envelope)}\n`;
-		const run = this.chain.then(() => {
-			// 排队窗口内的二次毒化检查：本事件排队时 writer 尚未毒化、轮到落盘时前序
-			// 失败已置位——绝不落盘（否则本事件以更大 seq 落盘即制造读侧断档）。
-			if (this.poisoned !== undefined) throw this.poisoned;
+		const run = this.chain.then((): WorkflowRunEvent => {
+			const seq = this.nextSeq++;
+			const ts = Date.now();
+			const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
+			let line: string;
+			try {
+				line = `${JSON.stringify(envelope)}\n`;
+			} catch (err) {
+				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
+				throw new Workflow2Error(
+					"event_not_serializable",
+					storageFaultMessage(
+						`journal event payload is not JSON-serializable (${err instanceof Error ? err.message : String(err)})`,
+						"nothing was appended and the seq was returned to the writer",
+						"make the script return JSON-safe values (normalize BigInt / circular references before returning)",
+					),
+				);
+			}
 			try {
 				mkdirSync(dirname(this.filePath), { recursive: true, mode: STORAGE_DIR_MODE });
 				appendFileSync(this.filePath, line, { encoding: "utf8", mode: STORAGE_FILE_MODE });
 			} catch (err) {
+				this.nextSeq = seq; // 未落盘即未消费：seq 回退，无断档。
 				// 写面同样收敛成领域错误：调用方需要「现象/未做什么/恢复动作」，
 				// 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
-				const fault = storageFault(err, "workflow journal", this.filePath, "write");
-				this.poisoned = fault;
-				throw fault;
+				throw storageFault(err, "workflow journal", this.filePath, "write");
 			}
+			return envelope;
 		});
 		// 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
-		this.chain = run.catch(() => undefined);
-		return run.then(() => envelope);
+		this.chain = run.then(() => undefined, () => undefined);
+		return run;
 	}
 
 	/** 等待全部在途写入完成（shutdown 收尾 / 测试断言前用）。 */

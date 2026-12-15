@@ -46,6 +46,7 @@ import {
   RETRY_RULES_EXT_PKG_NAME,
   RETRY_RULES_STARTUP_CONFIG_PATH,
   PSP_STORE_SEGMENT_CONST,
+  CORE_SPILL_REEXPORT_SNIPPET,
   extractConfigRelJoinSegments,
   extractConfigPathTemplateSegments,
   extractStartupConfigPath,
@@ -508,14 +509,37 @@ const providerStorePathsSrc = ({ storeSegment = 'ext-sessions', regex = DEFAULT_
     ``,
   ].join('\n')
 
+// 第十一组（域 2 subagent-core 侧，M2 组交付文件公式单点）fixture：artifacts 公式
+// 实现体（core 双引号形态，execution 域单点）+ workflow spill 薄壳（re-export 保持
+// runArtifactsDir 导出名）；drift 注入段名 / 摘除 re-export 观察域 2 各轴红。
+const coreSessionArtifactsDirSrc = ({ segment = 'artifacts' } = {}) =>
+  [
+    `import { join } from "node:path"`,
+    ``,
+    `export function sessionArtifactsDir(rootSessionId: string, dataDir?: string): string {`,
+    `  return join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "${segment}")`,
+    `}`,
+    ``,
+  ].join('\n')
+
+const coreSpillSrc = ({ reexport = true } = {}) =>
+  [
+    `import { sessionArtifactsDir } from "../../execution/assembly/session-artifacts-dir.ts"`,
+    ``,
+    ...(reexport
+      ? [`export { sessionArtifactsDir as runArtifactsDir }`, ``]
+      : [`export { spillFilePath }`, ``]),
+  ].join('\n')
+
 /**
  * tmp mirror 工厂：目录布局对齐守卫 ROOT 相对路径（packages/shared/src、extensions/taiji/
  * system-prompt/src、packages/runtime/src/infra/pi、extensions/universal/base-tool-enhance/
- * src/background、extensions/universal/session-reader/src、packages/renderer/src）。
+ * src/background、extensions/universal/session-reader/src、packages/renderer/src、
+ * packages/subagent-core/src）。
  * overrides 覆盖任一侧公式（漂移注入点），missing 指定不落盘的文件。root/落盘/清理/
  * 守卫副本装置见 guard-mirror.mjs。
  */
-function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, missing = [] } = {}) {
+function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, coreArtifacts = {}, spill = {}, missing = [] } = {}) {
   return makeGuardMirror({
     prefix: 'artifact-formula-fx-',
     files: {
@@ -535,6 +559,8 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'extensions/shared/llm-shared/src/config.ts': llmSharedConfigSrc(llmShared),
       'extensions/universal/retry-rules/package.json': retryRulesExtPkgJson(retryRulesPkg),
       'packages/extension-protocol/src/provider-store-paths.ts': providerStorePathsSrc(psp),
+      'packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts': coreSessionArtifactsDirSrc(coreArtifacts),
+      'packages/subagent-core/src/workflow2/storage/spill.ts': coreSpillSrc(spill),
     },
     missing,
     script: SCRIPT,
@@ -582,6 +608,9 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       expect(r.stdout).toContain(`域 11 存储树根段一致（'ext-sessions'，shared ↔ extension-protocol 守望公式镜像）`)
       expect(r.stdout).toContain(`域 11 sessionId 校验正则一致（${DEFAULT_REGEX}，shared 正则第四对拍方）`)
       expect(r.stdout).toContain(`域 11 镜像 getQuotaWatchDir 经 ${PSP_STORE_SEGMENT_CONST} 拼路径（无旁路字面量）`)
+      // 第十一组（域 2，M2 组交付文件公式单点）：subagent-core artifacts 公式 + spill 薄壳
+      expect(r.stdout).toContain(`域 2 artifacts 域段一致（'artifacts'，shared ${SHARED_FN} ↔ subagent-core sessionArtifactsDir）`)
+      expect(r.stdout).toContain('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
     } finally {
       fx.cleanup()
     }
@@ -911,6 +940,42 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       const r = fx.run()
       expect(r.status).toBe(1)
       expect(r.stderr).toContain('renderer 归档预检正文源文件 缺失')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（域 2 subagent-core artifacts 域段与 shared getSessionArtifactsDir 不一致）→ exit 1，报双侧值', () => {
+    const fx = makeMirror({ coreArtifacts: { segment: 'artifact' } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain(`域 2 artifacts 域段漂移: shared='artifacts' vs core='artifact'`)
+      expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（域 2 spill 薄壳摘除 runArtifactsDir re-export）→ exit 1，报公式单源指引', () => {
+    const fx = makeMirror({ spill: { reexport: false } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain(`域 2 spill 薄壳漂移：`)
+      expect(r.stderr).toContain(`未保持 ${CORE_SPILL_REEXPORT_SNIPPET} re-export`)
+      expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('域 2 交付文件缺失 → exit 1，报 session-artifacts-dir 缺失路径（M2 组对拍含新增源）', () => {
+    const fx = makeMirror({ missing: ['packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts'] })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('subagent-core session-artifacts-dir 源文件 缺失')
     } finally {
       fx.cleanup()
     }

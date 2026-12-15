@@ -2,7 +2,7 @@
 //
 // 协议化 spawn 执行器（W7，impl-plan §2.7）——runSpawn 的引擎侧本体迁移。
 //
-// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 RecordExecutionState）
+// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 SubagentSession）
 // session-pending 等宿主编排件；协议化后引擎进程内只保留
 // 「spawn pi 子进程 + stdout pump + 事件翻译 + UI 请求发射 + 结果收集」，宿主侧
 // 记录由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance
@@ -113,7 +113,7 @@ export interface SpawnRunCallbacks {
   onDelta?: (delta: string) => void;
 }
 
-/** runSpawnOnce 的入参（协议 RunParams 的引擎侧还原形态）。 */
+/** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
   /** record 锚（= run.params.runId）。 */
   recordId: string;

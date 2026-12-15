@@ -10,7 +10,7 @@
 // execution → orchestration 反向边。词汇本身是纯数据（无编排行为），下沉到 shared
 // 直接消边，零语义变更。
 //
-// 归位边界：本文件只放**词表与常量**；`DoneReason → RunOutcome` 映射、`RunErrorCode`
+// 归位边界：本文件只放**词表与常量**；`DoneReason → WorkflowSettlementOutcome` 映射、`RunErrorCode`
 // 判定谓词、事件 fold 等**行为**仍归 orchestration（它们要读 run 状态机语义）。
 import type { AgentFailureKind, EngineProtocolErrorCode } from "@zhushanwen/subagent-engine-sdk";
 
@@ -59,7 +59,7 @@ export const ALL_RUN_OUTCOMES = [
   "partially_succeeded",
 ] as const;
 /** run 终局形态（run-settled 与 agent-settled 共用——agent 粒度的 cancelled = run 中止连带在途 agent 终止；call 级实际值域 = done/failed/cancelled 三值）。 */
-export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
+export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
 /**
  * 终局/中断错误码：「怎么死的」（终局）与「为什么此刻被中断」（中断）的结构化编码。
  *
@@ -82,7 +82,7 @@ export type RunOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  * （SDK error-codes.ts 透传侧，预算耗尽是宿主侧裁决非引擎上报，借用即伪造自
  * 报）；AgentFailureKind 是 agent 级失败分诊三态（预算耗尽不是 agent 失败形态）。
  *
- * [D2] time_limited 保留为历史帧解析成员：升格为 RunOutcome 独立值后，新写入方
+ * [D2] time_limited 保留为历史帧解析成员：升格为 WorkflowSettlementOutcome 独立值后，新写入方
  * 不再产出该 errorCode（超时终局直写 outcome=time_limited、无码），存量帧携带
  * 该值的解析按词表成员纪律放行（解析词表而非「现存写入方」登记，删值破坏历史
  * 帧解析——同 idle-evicted 纪律）。
@@ -178,6 +178,21 @@ export const RUN_EVENTS_SUFFIX = ".record.jsonl";
  * 与壳侧 tool schema maxLength 共享引用。
  */
 export const SLUG_MAX_LENGTH = 35;
+
+/**
+ * 组内成员数上限（[subagent-domain-redesign §6.1] 预置常量——消费方 = subagent_start
+ * `group` 参数的上限校验与第 21 个成员的 throw 文案）。
+ *
+ * 为什么是 20：组交付的合并文件按成员一节一行索引（通知索引行数需要上界——行数
+ * 随成员数线性增长，无上界则超组把通知索引与交付文件膨胀到不可读），成员数上界 =
+ * 索引行数上界。与已退役 batch 工具的 maxItems 同值（BATCH_MAX_TASKS = 20）——
+ * 同一「单次编排可管理成员数」的量级锚，不引入第二个数字。
+ *
+ * 与 SLUG_MAX_LENGTH 同文件同族（groupId 进文件名 → 值域同 SLUG 的字符集约束，
+ * 长度常量随 group 参数校验落位）；放在 core 的 run-vocabulary（不进
+ * @taiji/shared）：消费方只有 core 侧校验与回执文案，不跨包。
+ */
+export const GROUP_MAX_MEMBERS = 20;
 
 /**
  * [D1] run journal 事件词表（值权威在本文件）。run 事件载荷契约（信封 + 事件

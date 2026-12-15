@@ -16,7 +16,7 @@
 // run 应答时点 = agent_settled（outcome = 本轮内容非会话终态）；[H1 U6] interact 面
 // 与 recordId 键路由模拟面已随 chat 域退役删除。
 
-import type { EnginePort, EngineRunResult, RunContext } from "../../../execution/engine/port.ts";
+import type { EnginePort, EngineRunResult, EngineRunContext } from "../../../execution/engine/port.ts";
 import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 import type {
   AgentOutcome,
@@ -30,12 +30,12 @@ import { registerEngine } from "../../../execution/engine/registry.ts";
 /** 一次 run 调用的捕获（task + ctx + 结算控制范围）。 */
 export class FakeRun {
   readonly task: AgentCallOpts;
-  readonly ctx: RunContext;
+  readonly ctx: EngineRunContext;
   private resolve!: (r: EngineRunResult) => void;
   private reject!: (err: unknown) => void;
   readonly promise: Promise<EngineRunResult>;
 
-  constructor(task: AgentCallOpts, ctx: RunContext, autoRejectOnAbort = false) {
+  constructor(task: AgentCallOpts, ctx: EngineRunContext, autoRejectOnAbort = false) {
     this.task = task;
     this.ctx = ctx;
     this.promise = new Promise<EngineRunResult>((res, rej) => {
@@ -127,7 +127,7 @@ export class FakePiEnginePort implements EnginePort {
     return { ok: true, engineVersion: "fake-1", checks: [{ name: "invocation", ok: true, detail: "fake" }] };
   }
 
-  run(task: AgentCallOpts, ctx: RunContext): Promise<EngineRunResult> {
+  run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     const captured = new FakeRun(task, ctx, this.autoRejectOnAbort);
     this.runs.push(captured);
     return captured.promise;

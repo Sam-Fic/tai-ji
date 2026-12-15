@@ -8,7 +8,7 @@
  * 1. 合并矩阵全形态：trace 独有 / record 独有 / 双有 / 一键多 record 收敛（双 running
  *    tiebreak + 僵尸 running × 新 attempt 终态，设计检查点③）/ 无 stepIndex 检查 /
  *    跨 run 桶隔离 / 幂等；
- * 2. R1 两态→四态映射矩阵 13 值域逐行（StopReason 全枚举，含中断族三值与兜底行）；
+ * 2. R1 两态→四态映射矩阵 13 值域逐行（SubagentStopReason 全枚举，含中断族三值与兜底行）；
  * 3. subagent-record v2 条目 → SubagentRecord 身份域派生视图（parentRunId/stepIndex/origin）；
  * 4. 水位信号：steps / 步骤状态序列变化触发信号、同值重放去重 + V10 信号量上界
  *    （4-agent run 信号条数 ≤ 迁移波次数）；
@@ -188,7 +188,7 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
 beforeEach(() => { dataDirRef.dir = join(tmpdir(), `workflow-step-merge-void-${process.pid}`) })
 afterEach(() => { dataDirRef.dir = '' })
 
-// ── 1. 合并矩阵全形态 ─────────────────────────────────────────────────────
+// ── 1. 合并矩阵全形态 ──────────────────────────────────────────────────────
 
 describe('合并矩阵全形态（D2 R2/R3）', () => {
   it('trace 独有（无有效候选——候选集空 / 同 run 候选全被检查排除）：骨架行维持原样，record 原对象引用保持', () => {
@@ -388,9 +388,9 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
   })
 })
 
-// ── 2. R1 映射矩阵 StopReason 词表成员逐行 ────────────────────────────────
+// ── 2. R1 映射矩阵 SubagentStopReason 词表成员逐行 ────────────────────────────────
 
-describe('R1 两态→四态映射矩阵（D2 R1，StopReason 词表成员逐行）', () => {
+describe('R1 两态→四态映射矩阵（D2 R1，SubagentStopReason 词表成员逐行）', () => {
   it('running（无论 stopReason 残留）→ running，error 清空', () => {
     expect(mapStepStatusFromRecord({ status: 'running' })).toEqual({ status: 'running', error: undefined })
     // 防御：running + stopReason 脏残留（轮始清点前的瞬态）同样 running

@@ -35,9 +35,9 @@ export interface JournalWiringOptions {
   forwardEvents?: (event: AgentEvent) => void;
 }
 
-/** wireEventJournal 的产物（喂给 RunContext 的回调簇 + 终态收尾/回填面）。 */
+/** wireEventJournal 的产物（喂给 EngineRunContext 的回调簇 + 终态收尾/回填面）。 */
 export interface JournalWiring {
-  /** journaling onEvent：先落盘再转发——RunContext.onEvent 的值。 */
+  /** journaling onEvent：先落盘再转发——EngineRunContext.onEvent 的值。 */
   onEvent: (event: AgentEvent) => void;
   /**
    * 终态落盘路径（writer 是路径权威）。read 第②级的自描述定位符数据源：

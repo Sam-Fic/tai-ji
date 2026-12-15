@@ -116,7 +116,6 @@
     "packages/dom-core/src/**",
     "packages/extension-protocol/src/contracts/**",
     "packages/extension-protocol/src/core/**",
-    "packages/extension-protocol/src/extensions/no-ask.test.ts",
     "packages/extension-protocol/src/extensions/ui-form/ui-form.test.ts",
     "packages/extension-protocol/src/helpers.test.ts",
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",

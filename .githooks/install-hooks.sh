@@ -2490,13 +2490,73 @@ if echo "$RECORD_WRITE_SURFACE_STAGED" | grep -qE "^packages/subagent-core/src/|
         exit 1
     fi
     if ! node scripts/check-record-write-surface.mjs; then
-        echo -e "${RED}[ERROR] record 持久化写点检查未通过——store 外 record 写点直写，按上方 ✗ 明细与 Recovery 指引改调 RecordStore 意图原语${NC}"
+        echo -e "${RED}[ERROR] record 持久化写点检查未通过——store 外 record 写点直写，按上方 ✗ 明细与 Recovery 指引改调 SubagentRecordStore 意图原语${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
     echo -e "${GREEN}[OK] record 持久化写点检查通过${NC}"
 else
     echo -e "${GREEN}[OK] 无 record 写点载体变更，跳过 record 持久化写点检查${NC}"
+fi
+
+# ============================================================================
+# 改名冻结白名单检查（scripts/check-rename-freeze.mjs，B0）
+#   subagent/workflow 域 22 条「不可改名项」（customType / 事件名 / sidecar 扩展名 /
+#   manifest 键 / 工具名 / engine wire 字段 / env 键 / 读容忍字段等）逐条验证冻结名
+#   字仍在锚点。登记表即文档（FROZEN_ITEMS 每条携带 why + 迁移方案），后续改名
+#   批次（B1+）一律绕开冻结项；动到冻结名字或锚点漂移未登记即红。
+#   触发范围：冻结锚点所在的包目录 staged 变更（subagent-core / shared /
+#   extension-protocol / subagent-engine-sdk / runtime session 服务层 /
+#   session-reader 与 subagent-workflow 扩展）+ 检查脚本自身（含 staged 删除——
+#   删除检查脚本也必须触发，同 record-write-surface 段惯例）。全量锚点存在性
+#   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
+#   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
+# ============================================================================
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/session/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+    print_section "[改名冻结白名单检查]"
+    if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-rename-freeze.mjs; then
+        echo -e "${RED}[ERROR] 改名冻结白名单检查未通过——冻结名字不得改名/删除；锚点漂移按恢复动作更新登记表路径${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 改名冻结白名单检查通过（22 条冻结项）${NC}"
+else
+    echo -e "${GREEN}[OK] 无冻结锚点载体变更，跳过改名冻结白名单检查${NC}"
+fi
+
+# ============================================================================
+# subagent 组身份契约检查（scripts/check-subagent-group-contract.mjs，M1）
+#   groupId 登记表机器检查：字段只允许出现在四处声明域（identity / 事件 / manifest /
+#   读模型，DECLARATION_SITES）及单源管线透传位（PLUMBING_SITES）；声明形态锁定 G2
+#   单值可选 string；record-created 帧写入唯一宿主锁定 G1（创建期一次写入）。
+#   登记表即文档（每条携带承载语义），M2 接行为时必须显式扩表——把「M1 无行为」
+#   从口头承诺变成机器判定。规则本体 = 脚本头注释 + 登记表字段，无平行规约文档。
+#   触发范围：登记表锚点所在包目录 staged 变更（subagent-core / shared / runtime
+#   session 投影层 / extensions 源码）+ 检查脚本自身（含 staged 删除——删除检查
+#   脚本也必须触发，同 record-write-surface 段惯例）。全量锚点存在性判定，不依赖
+#   staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关（R1 后惯例，
+#   SKIP_ALL_CHECKS 总开关兑底）。
+# ============================================================================
+GROUP_CONTRACT_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/**/src/**' scripts/check-subagent-group-contract.mjs)
+if echo "$GROUP_CONTRACT_STAGED" | grep -qE "^packages/(subagent-core|shared)/src/|^packages/runtime/src/services/session/|^extensions/.*/src/|^scripts/check-subagent-group-contract\.mjs$"; then
+    print_section "[subagent 组身份契约检查]"
+    if [ ! -f "scripts/check-subagent-group-contract.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-subagent-group-contract.mjs（M1 检查交付物缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-subagent-group-contract.mjs; then
+        echo -e "${RED}[ERROR] subagent 组身份契约检查未通过——groupId 白名单外出现 / 声明形态破坏 / 帧写点漂移，按上方 ✗ 明细与恢复动作处理${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] subagent 组身份契约检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无组身份锚点载体变更，跳过 subagent 组身份契约检查${NC}"
 fi
 
 # ============================================================================
@@ -3579,6 +3639,7 @@ echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
+echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：23 条不可改名项逐条验证冻结名字仍在锚点，锚点路径变更时触发）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""

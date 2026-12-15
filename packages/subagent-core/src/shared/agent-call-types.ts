@@ -276,6 +276,15 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  */
   sessionFile?: string;
  /**
+ * [conformance MF-6] 本调用的 subagent record id（§7 M2 顺带项，修 RW §2.1 断链）：
+ * workflow2 引擎把它经 StepDispatchResult.memberRecordId 写进 journal step 帧，
+ * GUI 成员详情入口（SubagentTab / AgentTabContent / WorkflowVizOverlayHost）据此定位
+ * record——此前 AgentResult 不携带 record id，写点恒缺席。由 dispatch 链生产点从
+ * record.id 透传（非引擎协议字段，纯宿主侧载荷）；缺省 undefined = 旧调用方/失败
+ * 早退形态（零迁移）。
+ */
+  subagentId?: string;
+ /**
  * Absolute path of the git worktree used for filesystem isolation (set when
  * worktree isolation is active). Injected by executeAndAwait from record.worktreeHandle.path.
  *
@@ -337,7 +346,7 @@ export interface ExecutionTraceNode { // oe-exempt:20261023:framework:追踪节�
   sessionFile?: string;
 }
 
-// [H2 W3] `live?: RecordExecutionState` 字段已删除（设计 subagent-workflow-record-
+// [H2 W3] `live?: SubagentSession` 字段已删除（设计 subagent-workflow-record-
 // unification.md D2：trace node 的 live 字段删除，只保留 result 终态摘要）。运行期
 // 实时进度改由 views 经 store 查询 collectRecordsByParentRunId(parentRunId) 订阅
 // 真实 record（origin:"workflow"），不再经 pump 旁路 progress record 挂载。

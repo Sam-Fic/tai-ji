@@ -14,7 +14,7 @@
    cancelled → aborted）。outcome 字段本身同词直传（time_limited 永不产——零墙钟）。
  */
 
-import type { RunOutcome } from "./types.ts";
+import type { WorkflowSettlementOutcome } from "./types.ts";
 
 /** 正常业务终局白名单（terminated 字段的清洁值；api.md 原词）。 */
 const CLEAN_TERMINATED_VALUES = new Set(["clean", "completed", "converged", "skipped"]);
@@ -69,7 +69,7 @@ export function extractScriptOutcomeTag(scriptResult: unknown): ScriptOutcomeTag
  */
 export function buildNotifyFirstLine(
 	workflowName: string,
-	outcome: RunOutcome,
+	outcome: WorkflowSettlementOutcome,
 	scriptResult: unknown,
 ): string {
 	const base = `Workflow '${workflowName}' finished: ${outcome}`;
@@ -82,7 +82,7 @@ export const NON_CLEAN_REMINDER =
 	"Note: the script reported a non-clean business outcome above — do NOT report this run as a plain success; inspect the tag and act on it.";
 
 /** 领域终局 → WorkflowResultProducerSchema.reason 词映射（唯一映射点）。 */
-export function outcomeToContractReason(outcome: RunOutcome): "completed" | "partially_succeeded" | "failed" | "aborted" {
+export function outcomeToContractReason(outcome: WorkflowSettlementOutcome): "completed" | "partially_succeeded" | "failed" | "aborted" {
 	switch (outcome) {
 		case "done":
 			return "completed";
@@ -106,7 +106,7 @@ export type StepTally = {
 export function computeRunOutcome(
 	tally: StepTally,
 	scriptResult: unknown,
-): RunOutcome {
+): WorkflowSettlementOutcome {
 	if (typeof scriptResult === "object" && scriptResult !== null) {
 		const status = (scriptResult as Record<string, unknown>).status;
 		if (status === "failed") return "failed";

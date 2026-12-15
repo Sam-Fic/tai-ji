@@ -221,7 +221,7 @@ describe("BgNotifier collectKey 申报 — 该操作世代的第一个通知", (
   });
 
   it("首轮通知（round 推进后 =1）申报 collectKey: [id]；后续轮次（round≥2）不申报", () => {
-    // 首个轮终通知：markRoundIdle 轮终簿记先于通知发出（finalizeRoundOutcome 内
+    // 首个轮终通知：settleRound 轮终簿记先于通知发出（finalizeRoundOutcome 内
     // round 0/undefined → 1），notifier 收到的 record.round = 1。
     notifier.notify(notifyRecord("bg-collect-1", { round: 1 }));
     notifier.notify(notifyRecord("bg-collect-1", { round: 2 }));
@@ -501,7 +501,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
 
   it("[review 修复] gc-failed + patchFile 并存 → failed 文案优先（失败轮也会写 patchFile，patch 提示不可达）", () => {
     // 回归锚定：doFinalizeRecord Step 0 对 worktreeHandle 无条件 collectPatch，gc 失败 +
-    // worktree 并存时 patchFile 有值。[U3] 判定收尾到单一 deriveOutcome（cancelled →
+    // worktree 并存时 patchFile 有值。[U3] 判定收尾到单一 deriveSettlementOutcome（cancelled →
     // failed → patch/result），否则 LLM 被告知 completed 掩盖失败。
     notifier.notify({
       id: "sa-ptr-8", status: "closed", closedReason: "gc", agent: "w",
@@ -532,7 +532,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     );
   });
 
-  it("[U3] details payload 物化 outcome：closed 入参缺省时按 deriveOutcome 兜底填充", () => {
+  it("[U3] details payload 物化 outcome：closed 入参缺省时按 deriveSettlementOutcome 兜底填充", () => {
     notifier.notify({
       id: "sa-u3-mat", status: "closed", closedReason: "gc", agent: "w",
       error: "boom",

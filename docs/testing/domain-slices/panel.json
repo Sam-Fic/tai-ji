@@ -65,9 +65,7 @@
     "packages/renderer/src/components/panel/__tests__/ModelPickerPanel.route-hit.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.dead-diagnostics-export.test.ts",
     "packages/renderer/src/components/panel/__tests__/Panel.test.ts",
-    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",
-    "packages/renderer/src/components/panel/workflow-viz/canvas2/__tests__/derive-runtime-canvas.test.ts",
-    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
+    "packages/renderer/src/components/panel/__tests__/model-picker-data.route-hit-projection.test.ts",    "packages/renderer/src/composables/panel/__tests__/composables-panel-mock-bundle.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-load-more-history.test.ts"
   ],
   "sharedBy": {

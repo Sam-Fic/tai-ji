@@ -930,9 +930,10 @@ export class EventInterpreter {
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
+        // （[B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写同值）
         this.send({
           type: 'subagent.stream_delta' as ServerMessageType,
-          payload: { sessionId: ev.sessionId, recordId: ev.recordId, lines: ev.lines },
+          payload: { sessionId: ev.sessionId, subagentId: ev.recordId, recordId: ev.recordId, lines: ev.lines },
         })
         return true
       case 'record-entry-appended':

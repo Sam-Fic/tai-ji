@@ -12,27 +12,27 @@ import { describe, expect, it } from "vitest";
 // [round5-g 合并产物] 吸收同被测值域（record-model.ts）姊妹件：
 // - subagent-model-source-parity.test.ts（SubagentModelSource 双侧值域对拍，原
 //   src/execution/__tests__/ 下）。
-import type { RecordExecutionState, ModelOverride } from "../execution/domain/record-model.ts";
+import type { SubagentSession, ModelOverride } from "../execution/domain/record-model.ts";
 import type { SubagentModelSource as SharedSubagentModelSource } from '@taiji/shared'
 import { SUBAGENT_MODEL_SOURCE_ALL } from '@taiji/shared'
 import type { SubagentModelSource as CoreSubagentModelSource } from "../execution/domain/record-model.ts"
 import { SUBAGENT_MODEL_SOURCES } from "../execution/domain/record-model.ts";
 
-/** 最小合法 RecordExecutionState（必填字段全给；与状态机语义无关的执行内容留空）。 */
-function minimalRecord(): RecordExecutionState {
+/** 最小合法 SubagentSession（必填字段全给；与状态机语义无关的执行内容留空）。 */
+function minimalRecord(): SubagentSession {
   return {
     id: "bg-1-abc",
     agent: "general-purpose",
     model: "zai-coding-cn/glm-5.3",
     thinkingLevel: undefined,
     mode: "background",
-    task: "demo task",
+    taskPrompt: "demo task",
     slug: "demo",
     startedAt: 1_000,
     rootSessionId: "root-s1",
     parentRecordId: undefined,
     depth: 0,
-    status: "running",
+    executionPhase: "running",
     turns: [],
     turnCount: 0,
     totalTokens: 0,
@@ -52,9 +52,9 @@ describe("modelOverride 用户覆盖记录字段契约", () => {
       thinkingLevel: "high",
       setAt: 1_760_000_000_000,
     };
-    const record: RecordExecutionState = { ...minimalRecord(), modelOverride: override };
+    const record: SubagentSession = { ...minimalRecord(), modelOverride: override };
 
-    const roundTripped = JSON.parse(JSON.stringify(record)) as RecordExecutionState;
+    const roundTripped = JSON.parse(JSON.stringify(record)) as SubagentSession;
 
     expect(roundTripped.modelOverride).toEqual(override);
     expect(roundTripped.modelOverride?.ref).toEqual({
@@ -70,9 +70,9 @@ describe("modelOverride 用户覆盖记录字段契约", () => {
       ref: { provider: "zai-coding-cn", modelId: "glm-5.3" },
       setAt: 1_760_000_000_001,
     };
-    const record: RecordExecutionState = { ...minimalRecord(), modelOverride: override };
+    const record: SubagentSession = { ...minimalRecord(), modelOverride: override };
 
-    const roundTripped = JSON.parse(JSON.stringify(record)) as RecordExecutionState;
+    const roundTripped = JSON.parse(JSON.stringify(record)) as SubagentSession;
 
     expect(roundTripped.modelOverride).toEqual(override);
     expect(roundTripped.modelOverride?.thinkingLevel).toBeUndefined();
@@ -84,7 +84,7 @@ describe("modelOverride 用户覆盖记录字段契约", () => {
     // 模拟旧 session 文件条目：无 modelOverride 键（序列化前也不存在该键）。
     expect(Object.hasOwn(legacy, "modelOverride")).toBe(false);
 
-    const roundTripped = JSON.parse(JSON.stringify(legacy)) as RecordExecutionState;
+    const roundTripped = JSON.parse(JSON.stringify(legacy)) as SubagentSession;
 
     expect(roundTripped.modelOverride).toBeUndefined();
     expect(Object.hasOwn(roundTripped, "modelOverride")).toBe(false);

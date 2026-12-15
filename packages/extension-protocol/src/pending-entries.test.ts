@@ -389,7 +389,7 @@ describe('mapReasonToStatus（reason→status 落盘契约权威单点，D10）'
   })
 
   it('三组词表外字面量显式映射（§3.3.6：不再直落 default）', () => {
-    // markRoundIdle 轮终注销字面量（历史口径显式化——新写入方退役该字面量）
+    // settleRound 轮终注销字面量（历史口径显式化——新写入方退役该字面量）
     expect(mapReasonToStatus('running')).toBe('completed')
     // doFinalize 编排性收尾
     expect(mapReasonToStatus('closed')).toBe('cancelled')
@@ -404,7 +404,7 @@ describe('mapReasonToStatus（reason→status 落盘契约权威单点，D10）'
     expect(mapReasonToStatus('gc')).toBe('unknown')
   })
 
-  it('workflow2 终局注销族逐项映射（engine 恒发 workflow:<RunOutcome>，不得落 unknown）', () => {
+  it('workflow2 终局注销族逐项映射（engine 恒发 workflow:<WorkflowSettlementOutcome>，不得落 unknown）', () => {
     // 四个值缺一即静默落 unknown：已完成的工作流在托盘/pending 侧被读成「不可判读」。
     expect(mapReasonToStatus('workflow:done')).toBe('completed')
     // partially_succeeded = 跑到自身终局且有部分交付 → completed（失败细节由终局
@@ -451,7 +451,7 @@ describe('SettlementReason 结清枚举（subagent-observability §3.3.6 新权�
   })
 
   it('三组词表外字面量的结清解析（§3.3.6 处置语义）', () => {
-    // markRoundIdle "running"：轮终注销簿记不载成败事实 → no_result（无事实可依）
+    // settleRound "running"：轮终注销簿记不载成败事实 → no_result（无事实可依）
     expect(resolveSettlementReason('running')).toBe('no_result')
     // doFinalize "closed"：编排性收尾 → cancelled
     expect(resolveSettlementReason('closed')).toBe('cancelled')
