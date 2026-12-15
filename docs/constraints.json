@@ -2782,17 +2782,17 @@
     },
     {
       "id": "C-ext-23",
-      "summary": "session 替换/恢复非破坏语义四支柱（原 skill-reload-nondestructive D11；2026-09-25 W5 skill 变更→pi reload 编排退役，pi 侧不再有 reload 触发范围，四支柱转为 pi 进程崩溃恢复/session 替换路径的防御性锁定，机制与测试保留）：subagent-workflow 的 session_shutdown 处理必须按 reason 分支，替换/恢复不得触发 dispose/terminate/store 清理；registerEngineDescriptor 同稳定标识覆盖不得 dispose 已实例化单例；host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；session 重启后 session_start 必须走 adoption（同 sessionId 接管而非重建）且不得运行 kill-9 恢复。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即四支柱锁定落点：reload 分支 / adoption 含恢复门控 / 同标识重注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
+      "summary": "session 替换/恢复非破坏语义四支柱（workflow2 引擎现行形态；旧 workflow-events/adoption 侧锚点测试随旧编排域删除退役）：① session_shutdown 处理必须按 reason 分支——reload 保活跳过破坏性终止，非 reload 才广播 abort + run.interrupted(shutdown) 收尾；② 引擎装配槽同进程 factory 重跑（含 pi reload 重求值整个模块图）必须复用同一 Workflow2Engine 实例——引擎与 journal 单写者一一对应，第二实例会让旧引擎在途 run 变成不可中止且 seq 相撞的僵尸；③ host-ui-endpoint 槽的 EngineClient 消费点必须现读（不得构造期固化）；④ session_start 生命周期必须先判定 workflow runs 目录可用性——不可读置 storeHealthy = false + 明确错误回执（发起/续跑以 data_dir_unhealthy fail-fast，不阻塞会话启动），reload 活体接管跳过崩溃恢复收编。执行方式 = 单测锁定（运行载体 = 包内 vitest，authority 所列测试文件即支柱锁定落点：装配 reload 幂等 / session_start 目录健康门控 / 引擎注册幂等 / 槽现读路由；「R2 按改动范围触发」无独立机器触发器，以 CR 的 scope 匹配近似承载），改 scope 面实现必须同批维持这些测试的断言语义，不得为通过测试弱化断言",
       "scope": [
-        "extensions/universal/subagent-workflow/src/workflow-events.ts",
+        "extensions/universal/subagent-workflow/src/workflow2/engine-assembly.ts",
+        "extensions/universal/subagent-workflow/src/workflow2/lifecycle.ts",
         "extensions/universal/subagent-workflow/src/session-lifecycle.ts",
-        "extensions/universal/subagent-workflow/src/jsonl-run-store.ts",
         "packages/subagent-core/src/execution/engine/registry.ts",
         "packages/subagent-core/src/execution/engine/client/reverse-router.ts"
       ],
       "authority": [
-        "../extensions/universal/subagent-workflow/src/__tests__/workflow-events.test.ts",
-        "../extensions/universal/subagent-workflow/src/__tests__/adoption.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/engine-assembly-reload.test.ts",
+        "../extensions/universal/subagent-workflow/src/workflow2/__tests__/lifecycle-session-start.test.ts",
         "../packages/subagent-core/src/execution/engine/__tests__/registry.test.ts",
         "../packages/subagent-core/src/execution/engine/client/__tests__/engine-client.test.ts"
       ],
@@ -3883,16 +3883,16 @@
     },
     {
       "id": "C-sw-02",
-      "summary": "workflow 脚本封闭方言约束：注入名（agent/parallel/pipeline 等）只许裸 callee 直呼、phase 实参只许字面量等（规则全集 = WORKFLOW_DIALECT_RULES R-A..R-G 代码单源）——LLM 生成与手工写入的越方言脚本在三处红灯（generate 拒绝写盘 / run 拒绝启动 / pre-commit+CI 扫产物），DAG 解析器对 lint 红 scriptSource 返回 unsupported 不产节点（渲染层显示 findings，不猜）",
+      "summary": "workflow2 脚本静态契约（旧封闭方言世界已退役，现行门禁两道）：① parseCallSiteSkeleton 骨架解析（domain/skeleton.ts 单源）零否决权——parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红；② 零本地 require 闭包红线——workflow2 模板自包含单文件，相对路径 require 一律红（绝对路径与 node: 内建由沙箱 require 白名单运行时拦截，静态面只查相对加载）。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 扫 packages/subagent-core/workflows/*.js 与 .agents/workflows/*.js 产物；sandbox static-check 在派发/resume 前对脚本源做零副作用文本扫描（本地 require / 动态 import / process.getBuiltinModule 命中即同步拒绝，不创建 journal）",
       "scope": [
         "packages/subagent-core/workflows/**",
-        "packages/subagent-core/src/shared/script-analysis.ts",
-        "packages/subagent-core/src/shared/workflow-dag-parser.ts",
         ".agents/workflows/**",
         "packages/renderer/src/components/panel/workflow-viz/**"
       ],
       "authority": [
-        "../packages/subagent-core/src/shared/script-analysis.ts",
+        "../.githooks/check-workflow-scripts.mjs",
+        "../packages/subagent-core/src/workflow2/sandbox/static-check.ts",
+        "../packages/subagent-core/src/workflow2/domain/skeleton.ts",
         "adr/decisions.md#ADR-0213"
       ],
       "dimensions": [
