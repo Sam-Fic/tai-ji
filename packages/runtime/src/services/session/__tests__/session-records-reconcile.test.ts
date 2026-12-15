@@ -46,6 +46,9 @@ import {
   RECORD_RECONCILE_ROUND_BUDGET_MS,
 } from '../session-records.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
+// [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
+// workflow 域派生信号唯一喂入源（E28 后 workflowRecordEntries 条目不再被扫描）
+import { routeJournalReport } from '../journal-report-router.js'
 
 /** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——见文件头「数据目录隔离」段。 */
 const dataDirRef = vi.hoisted(() => ({ dir: '' }))
@@ -146,45 +149,6 @@ function subagentRecordEntries(id: string, status: string, entryId: string, extr
   return family
 }
 
-/**
- * v2 workflow-record 条目族（W1 [D1] 同构：注册 + 终态两条小条目）。
- *
- * 注册条目恒在场（身份域：runId/workflowName/scriptName/slug/startedAt/recordPath）；
- * status 非 running 再补终态条目（终局域：done/interrupted + reason + 统计摘要）。
- * v2 条目范围不携 trace——agentCalls 由 run journal fold 供源（本文件 entry-only 装置无
- * run journal 目录，fold 恒缺席 → agentCalls 恒空）。
- */
-function workflowRecordEntries(
-  runId: string,
-  status: 'running' | 'done',
-  entryId: string,
-  reason?: string,
-): Array<Record<string, unknown>> {
-  const family = [recordEntry('workflow-record', entryId, {
-    v: 2,
-    kind: 'registered',
-    runId,
-    workflowName: 'test-flow',
-    scriptName: 'test-flow',
-    slug: 'test-flow',
-    startedAt: 1000,
-    recordPath: `/tmp/workflow-state/${runId}.record.jsonl`,
-  })]
-  if (status !== 'running') {
-    family.push(recordEntry('workflow-record', `${entryId}-settled`, {
-      v: 2,
-      kind: 'settled',
-      runId,
-      status: 'done',
-      ...(reason !== undefined ? { reason } : {}),
-      settledAt: 2000,
-      callCount: 0,
-      usedTokens: 1,
-    }))
-  }
-  return family
-}
-
 /** plan-state entry fixture（data 平铺四必填 + 三 optional）。 */
 function planStateEntry(data: Record<string, unknown>, entryId: string): Record<string, unknown> {
   return {
@@ -259,6 +223,27 @@ async function seedRound(
   await flushDebounce()
 }
 
+/** workflow2 journal run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
+function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
+  return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
+}
+
+/**
+ * run 域 journal 推送（生产 event-push-channel 路由）。本文件数据目录 = void 路径
+ * （永不创建）：run journal 目录定义在投影上但磁盘缺席，seq 从 1 连续的推送免缺口
+ * 补读 = 零盘读；推送喂入在 fake timers 下同步完成。
+ */
+function pushRunReport(runId: string, events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void {
+  expect(routeJournalReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
+}
+
+/** workflow 域用例的 sessionStore meta 透传（ensureProjection 找到 meta 才建带事件源投影；filePath 恒不存在 = 冷扫描静默空读）。 */
+function journalDrivenSessionStore(): Partial<SessionRecordsDeps> {
+  return {
+    sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: `/nonexistent-reconcile-${process.pid}.jsonl` }]) } as unknown as ISessionStore,
+  }
+}
+
 // ── 发布门换基线（D2：发布判定 = 派生快照 vs 已发布快照）────────────────────
 
 describe('送达水位发布门', () => {
@@ -266,13 +251,15 @@ describe('送达水位发布门', () => {
   afterEach(() => { vi.useRealTimers() })
 
   it('正常路径首发：三家族帧发布且内容等价（帧形态与水位门前逐一等价）', async () => {
-    const { records, publish, client } = makeRecords()
+    // workflow 域换 journal 推送驱动（E28 后 workflowRecordEntries 条目不再被扫描）。
+    const { records, publish, client } = makeRecords(journalDrivenSessionStore())
     const fire = registerSession(records)
     await seedRound(records, fire, client, [
       ...subagentRecordEntries('sa-1', 'running', 'e1'),
-      ...workflowRecordEntries('run-1', 'running', 'e2'),
       planStateEntry(fullPlanData('awaiting'), 'e3'),
     ], 'e3')
+    // run 注册：journal 推送 run.created（run journal 目录 = void 路径，seq 连续免补读零盘读）
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
 
     expect(framesOf(publish, 'session.subagents')).toHaveLength(1)
     expect((framesOf(publish, 'session.subagents')[0][1] as { payload: { subagents: Array<{ subagentId: string }> } }).payload.subagents)
@@ -310,29 +297,25 @@ describe('送达水位发布门', () => {
   })
 
   it('workflowUpdate 按差异 run 构造：多 run 仅差异 run 出信号', async () => {
-    const { records, publish, client } = makeRecords()
+    // workflow 域换 journal 推送驱动（E28）；meta 透传同「正常路径首发」用例。
+    const { records, publish, client } = makeRecords(journalDrivenSessionStore())
     const fire = registerSession(records)
-    await seedRound(records, fire, client, [
-      ...workflowRecordEntries('run-1', 'running', 'e1'),
-      ...workflowRecordEntries('run-2', 'running', 'e2'),
-    ], 'e2')
+    await seedRound(records, fire, client, [], 'e0')
+    // 两个新 run 注册：journal 推送各一条 running 信号
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
+    pushRunReport('run-2', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-2', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
     expect(framesOf(publish, 'session.workflowUpdate')).toHaveLength(2) // 两个新 run 各一条
 
     // delta：仅 run-2 翻终态 → 只出 run-2 的信号（run-1 无差异不出）
-    client.getEntries.mockResolvedValue({
-      data: { entries: [...workflowRecordEntries('run-2', 'done', 'e3', 'completed')], leafId: 'e3' },
-    })
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await flushDebounce()
+    pushRunReport('run-2', [wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
     const signals = framesOf(publish, 'session.workflowUpdate').map(([, m]) => (m as { payload: { update: { runId: string; status: string; reason?: string } } }).payload.update)
     expect(signals).toHaveLength(3)
     expect(signals[2]).toEqual({ runId: 'run-2', status: 'done', reason: 'completed' })
 
-    // [登记 §3.3 迁移] 原「running 中仅步骤数变化（trace +1）也出信号」断言删除：v2 条目范围
-    // 不携 trace，agentCalls 由 run journal fold 供源——本文件 entry-only 装置（sessionStore
-    // 恒空 → 无 run journal 目录）fold 缺席，agentCalls 恒空，步骤数/步骤状态维度无 entry 侧
-    // 可达形态。该维度由 session-records.test.ts「派生视图驱动信号」用例（world 装置 + run journal
-    // 追加 record 终态 → stepStatuses 翻转）覆盖。
+    // [登记 §3.3 迁移] 原「running 中仅步骤数变化（trace +1）也出信号」断言保留语义但换源：
+    // agentCalls 由 run journal fold 供源——步骤数/步骤状态维度由 journal 推送（step.started
+    // 等）驱动，entry 通道不可达。该维度由 session-records.test.ts「派生视图驱动信号」用例
+    // （world 装置 + run journal 追加 record 终态 → stepStatuses 翻转）覆盖。
   })
 
   it('fullRebuild 内容不变零帧（cursor 自愈全量重新拉取旧形态发冗余帧——A5 已知差异锁定）', async () => {
@@ -485,33 +468,33 @@ describe('A5 反向：无 reload 演进序列', () => {
   afterEach(() => { vi.useRealTimers() })
 
   it('帧只在真实内容变化时发；最终帧 == 派生终态（消费端视图等价）', async () => {
-    const { records, publish, client } = makeRecords()
+    // workflow 域换 journal 推送驱动（E28）。
+    const { records, publish, client } = makeRecords(journalDrivenSessionStore())
     const fire = registerSession(records)
 
-    // 轮 1：subagent + workflow 起跑
+    // 轮 1：subagent 起跑（entry）+ workflow run 注册（journal 推送）
     await seedRound(records, fire, client, [
       ...subagentRecordEntries('sa-1', 'running', 'e1'),
-      ...workflowRecordEntries('run-1', 'running', 'e2'),
-    ], 'e2')
+    ], 'e1')
+    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
     expect(publish).toHaveBeenCalledTimes(2) // subagents 全量帧 + workflow 新 run 信号
 
-    // 轮 2（增量）：subagent 轮终（result 写入）+ run 终态 + plan 进入
+    // 轮 2（增量）：subagent 轮终（result 写入，entry）+ run 终态（journal 推送）+ plan 进入（entry）
     client.getEntries.mockResolvedValue({
       data: { entries: [
         ...subagentRecordEntries('sa-1', 'idle', 'e3', { result: 'round output' }),
-        ...workflowRecordEntries('run-1', 'done', 'e4', 'completed'),
         planStateEntry(fullPlanData('awaiting'), 'e5'),
       ], leafId: 'e5' },
     })
     records.invalidateRecordEntries('s1', 'subagent-record')
     await flushDebounce()
+    pushRunReport('run-1', [wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
     expect(publish).toHaveBeenCalledTimes(5) // +subagents +workflowUpdate +planState 各一
 
     // 轮 3（增量）：同值重复 entry（新 entryId 同内容）→ 零帧（帧序列为改动前子集：无内容变化必无帧）
     client.getEntries.mockResolvedValue({
       data: { entries: [
         ...subagentRecordEntries('sa-1', 'idle', 'e6', { result: 'round output' }),
-        ...workflowRecordEntries('run-1', 'done', 'e7', 'completed'),
         planStateEntry(fullPlanData('awaiting'), 'e8'),
       ], leafId: 'e8' },
     })
@@ -537,21 +520,24 @@ describe('对账轮同值增量全量比对零帧（profiling 门①·单测半�
   afterEach(() => { vi.useRealTimers() })
 
   it('faux 规模（50 subagent×2KB + 20 workflow + plan）同值增量对账：增量路径确认 + 全量比对后 diff 空（零帧）', async () => {
+    // workflow 域换 journal 推送驱动（E28）：20 个 run 注册走推送，entry 通道只携 subagent + plan。
     const bigTask = 'x'.repeat(2048)
     const subEntries = Array.from({ length: 50 }, (_, i) => subagentRecordEntries(`sa-${i}`, 'idle', `e-sub-${i}`, { task: bigTask, result: bigTask })).flat()
-    const wfEntries = Array.from({ length: 20 }, (_, i) => workflowRecordEntries(`run-${i}`, 'done', `e-wf-${i}`, 'completed')).flat()
-    const entries = [...subEntries, ...wfEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
+    const entries = [...subEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
 
-    const { records, publish, client } = makeRecords()
+    const { records, publish, client } = makeRecords(journalDrivenSessionStore())
     const fire = registerSession(records)
 
-    // 轮 1：全量拉取 + 首发布（建立水位）
+    // 轮 1：全量拉取 + 20 run journal 推送 + 首发布（建立水位）
     await seedRound(records, fire, client, entries, 'e-plan')
+    for (let i = 0; i < 20; i++) {
+      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
+    }
     expect(publish).toHaveBeenCalled()
 
     // 轮 2（对账，agent_settled 路径）：增量批返回全部同值 entry（新 entryId 同内容）——
     // merge 全量 + 水位全量比对 = 单轮对账最重形态（稳态 diff 路径全走、无 publish 兜底）
-    const sameValueDelta = entries.map((e) => ({ ...(e as Record<string, unknown>), id: `${(e as { id: string }).id}-r2` }))
+    const sameValueDelta = [...entries.map((e) => ({ ...(e as Record<string, unknown>), id: `${(e as { id: string }).id}-r2` }))]
     client.getEntries.mockResolvedValue({ data: { entries: sameValueDelta, leafId: 'e-plan-r2' } })
     const framesBefore = publish.mock.calls.length
     records.reconcileRecordEntries('s1')
@@ -577,20 +563,23 @@ describe.skipIf(
   })
 
   it('稳态单轮对账 ≤100ms/session/轮（faux 规模：50 subagent×2KB + 20 workflow + plan 全量比对）', async () => {
+    // workflow 域换 journal 推送驱动（E28）：20 个 run 注册走推送，entry 通道只携 subagent + plan。
     const bigTask = 'x'.repeat(2048)
     const subEntries = Array.from({ length: 50 }, (_, i) => subagentRecordEntries(`sa-${i}`, 'idle', `e-sub-${i}`, { task: bigTask, result: bigTask })).flat()
-    const wfEntries = Array.from({ length: 20 }, (_, i) => workflowRecordEntries(`run-${i}`, 'done', `e-wf-${i}`, 'completed')).flat()
-    const entries = [...subEntries, ...wfEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
+    const entries = [...subEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
 
-    const { records, publish, client } = makeRecords()
+    const { records, publish, client } = makeRecords(journalDrivenSessionStore())
     recordsUnderTest = records
     const fire = registerSession(records)
 
-    // 轮 1：全量拉取 + 首发布（建立水位）
+    // 轮 1：全量拉取 + 20 run journal 推送 + 首发布（建立水位）
     client.getEntries.mockResolvedValue({ data: { entries, leafId: 'e-plan' } })
     fire('s1')
     records.invalidateRecordEntries('s1', 'subagent-record')
     await new Promise<void>((resolve) => { setTimeout(resolve, SCALAR_STATE_DEBOUNCE_MS + 50) })
+    for (let i = 0; i < 20; i++) {
+      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, rootSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
+    }
     expect(publish).toHaveBeenCalled()
 
     // 轮 2（对账）：增量批返回全部同值 entry（新 entryId 同内容）——merge 全量 + 水位全量
