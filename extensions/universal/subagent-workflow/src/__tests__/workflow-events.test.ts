@@ -1128,7 +1128,7 @@ describe("组合根接线：registerWorkflowsCommand 第三参 lazyDeps.onRunDon
     const { setModelConfigService } = await import("@zhushanwen/subagent-core");
     setModelConfigService({
       initModel: vi.fn(),
-      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
     } as never);
 
     // 预置 cap+1 个 done run：本轮 completedAt 最新，evict 应淘汰最旧 seed-0

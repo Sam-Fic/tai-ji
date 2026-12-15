@@ -8,10 +8,10 @@
 //   workflow run parallel --args target="..." --args 'perspectives=["security","readability"]'（pi 宿主语法）
 //   zsw workflow --workflow parallel --task "<分析目标>" --workdir <绝对路径>（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际执行以 SessionStart 注入段的 node "<绝对路径>/bin/zsw.js" 形态为准；per-workflow 参数用 zsw 专属 flag，语义见 @pi-meta parameters）
 //
-// ⚠️ 分层配额规则（来源：ADR-030 决策 3）：
-//   - 全局并发上限 maxConcurrent = 6
-//   - parallel() 内的 agent() 调用共享配额池，超出自动排队（不报错）
-//   - 本脚本默认 3 视角并行，配额充足
+// 并发说明（用户裁决：子代理并发不限制）：
+//   - maxConcurrent 配置参数已删除，agent() 调用无并发上限
+//   - parallel() 内的 agent() 调用不排队、不报错
+//   - 本脚本默认 3 视角并行
 //
 // ⚠️ lintScript 约束（本脚本已遵守）：含 parallel() 入口，禁止 bare IIFE
 

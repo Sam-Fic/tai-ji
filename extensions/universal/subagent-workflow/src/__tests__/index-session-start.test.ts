@@ -167,7 +167,7 @@ async function runSessionAssembly(mode: "tui" | "rpc" | "json" | "print", entrie
     initModel: mockInitModel,
     // session_start 的 lastEngine 基线读取经本方法（构造性同源）：absent → lastEngine
     // 归一 'pi'，与旧实现 readGlobalConfig 读不到文件时的行为一致
-    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
   } as never);
   await setupSessionLifecycle(createFakePi(), createFakeCtx(mode, entries), {
     worktreeManager: { scan: vi.fn(async () => {}) },
@@ -197,7 +197,7 @@ async function mountWithLoadAll(loadAll: () => Promise<unknown[]>): Promise<{
   } as never);
   setModelConfigService({
     initModel: vi.fn(),
-    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
   } as never);
 
   let sessionStartHandler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;

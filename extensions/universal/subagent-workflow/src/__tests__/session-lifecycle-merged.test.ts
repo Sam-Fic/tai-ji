@@ -49,7 +49,7 @@ vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", 
 vi.mock("@zhushanwen/subagent-core/execution/assembly/model-config-service.ts", () => ({
   ModelConfigService: class {
     initModel = vi.fn();
-    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } }));
+    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1 } }));
   },
   getModelConfigService: () => null,
   setModelConfigService: vi.fn(),
@@ -338,7 +338,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
       rebuildIndexes: vi.fn(() => 0),
     };
     const fakeModelService = {
-      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
     };
     const createServices = vi.fn(() => ({
       service: fakeService,
@@ -529,7 +529,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     };
     const fakeModelService = {
       initModel: vi.fn(),
-      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
     };
     const deps: SessionLifecycleDeps = {
       worktreeManager: {
@@ -593,7 +593,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
           service: fakeService,
           modelService: {
             initModel: vi.fn(),
-            reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+            reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
           },
           reused: false,
         })) as unknown as SessionLifecycleDeps["createServices"],
@@ -898,7 +898,7 @@ describe("session_start crash recovery — store.loadAll 路径（吸收自 cras
         },
         modelService: {
           initModel: vi.fn(),
-          reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+          reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
         },
         reused: false,
       })) as never,
@@ -1039,7 +1039,7 @@ describe("[W1 / D4] kill-9 收编 fixture：journal 终态 + 条目恰两条 + m
           },
           modelService: {
             initModel: vi.fn(),
-            reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+            reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
           },
           reused: false,
         })) as never,

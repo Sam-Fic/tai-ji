@@ -125,11 +125,6 @@ export function countActiveTasks(): number {
 	return getActiveTasks().length;
 }
 
-/** 最老活跃任务（并发上限满时列入错误文案）。 */
-export function oldestActiveTask(): BackgroundTask | undefined {
-	return getActiveTasks().sort((a, b) => a.startedAt - b.startedAt)[0];
-}
-
 /**
  * 标 killing intent（瞬态 running→killing）。bash_kill 与后台 timeout 定时器共用；
  * 调用方负责同步写 registry 侧（两侧一致是查询结果可见性前提；先内存后 registry

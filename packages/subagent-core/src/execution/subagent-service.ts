@@ -5,7 +5,7 @@
 // session_start 时经 initSession 注入 pi；modelRegistry/entries 归 ModelConfigService.initModel。
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../shared/agent-call-types.ts";
-import { type ConcurrencyPool, DefaultConcurrencyPool } from "./assembly/concurrency-pool.ts";
+import { type ConcurrencyPool, UnlimitedConcurrencyPool } from "./assembly/concurrency-pool.ts";
 // [R4] execution-record 消费（project/updateFromEvent）已随 run 域迁
 // service/run-orchestration.ts（+ workflow-dispatch.ts 的 updateFromEvent）——壳内零消费。
 // [R4] doFinalizeRoundToIdle（finalizeRoundToIdle wrapper）已随 run 域迁
@@ -318,7 +318,8 @@ export class SubagentService {
     // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
     // portFactory 构造 EngineClient 时读取该登记）。
     setHostUiRequestEndpoint(init.uiRequestHandler);
-    this.pool = new DefaultConcurrencyPool(this.modelService.getGlobalConfig().maxConcurrent);
+    // 用户裁决：子代理并发不限制（maxConcurrent 配置参数已删除）——池恒立即放行。
+    this.pool = new UnlimitedConcurrencyPool();
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());
     // [session-store-layout-inversion D2/D3] 目录分区键 = rootSessionId（session 存储
     // 树 `<root>/<rootSid>/subagents/`，随会话整树回收）。宿主进程构造期尚无

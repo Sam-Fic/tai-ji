@@ -748,13 +748,15 @@ describe("timeout injection dual-mode (M4, 优先级 LLM 显式 > 配置默认 >
 		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ timeoutSec: undefined }));
 	});
 
-	it("并发上限走配置 maxConcurrentBackground（缺省 8）", async () => {
+	it("后台 spawn 不再传并发上限（maxConcurrentBackground 已删除）", async () => {
 		setupFactory();
-		useConfig({ maxConcurrentBackground: 3 });
 		spawnBackgroundTaskMock.mockReturnValue(makeSpawnedTask("sleep 5"));
 		const tool = createBashOverrideToolDefinition();
 		await tool.execute("t7", { command: "sleep 5", background: true }, undefined, undefined, createCtx() as never);
 
-		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ maxConcurrent: 3 }));
+		const callArg = spawnBackgroundTaskMock.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+		expect(callArg).toBeDefined();
+		expect(callArg).not.toHaveProperty("maxConcurrent");
 	});
+
 });

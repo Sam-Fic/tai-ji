@@ -62,8 +62,9 @@ export interface ConcurrencyPool {
  *   concurrency-pool.test T-A2 锚定）。需要严格分层隔离的宿主应在条目侧
  *   自行保证，勿依赖 release 时点复查。
  *
- * 类保留内部消费（subagent-service 深路径）；对外导出范围走 createConcurrencyPool
+ * 限流池实现保留供装配/测试注入使用；对外导出范围走 createConcurrencyPool
  * 工厂（对象参数 + 策略枚举，不暴露本类名与位置参数构造——D7/U4 裁决）。
+ * SubagentService 现用 UnlimitedConcurrencyPool（用户裁决：子代理并发不限制）。
  */
 export class DefaultConcurrencyPool implements ConcurrencyPool {
   private _active = 0;
@@ -151,6 +152,27 @@ export class DefaultConcurrencyPool implements ConcurrencyPool {
 
   get active(): number {
     return this._active;
+  }
+}
+
+/**
+ * 无上限并发池（用户裁决：子代理并发不限制——config.maxConcurrent 已删除）。
+ *
+ * SubagentService 使用本实现：acquire 立即放行（不排队、不 reject），active 仅作
+ * 诊断计数。保留 ConcurrencyPool 接口以维持执行编排回调契约（调用方无需改动）。
+ */
+export class UnlimitedConcurrencyPool implements ConcurrencyPool {
+  private _active = 0;
+  readonly maxConcurrent = Number.POSITIVE_INFINITY;
+  get active(): number {
+    return this._active;
+  }
+  acquire(): Promise<void> {
+    this._active += 1;
+    return Promise.resolve();
+  }
+  release(): void {
+    if (this._active > 0) this._active -= 1;
   }
 }
 

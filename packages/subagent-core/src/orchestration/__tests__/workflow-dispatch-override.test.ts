@@ -247,37 +247,6 @@ describe("workflow 派发链覆盖消费（U4b）", () => {
   // 2. taskSpec 组装点二次咨询（§7.4 P9 窗口封住）
   // ============================================================
 
-  it("P9 窗口封住：身份解析后、taskSpec 组装前（池排队窗口）的切换不漏切——盖章与启动单点一致", async () => {
-    const h = makeHarness();
-    // 占满共享池 → 派发排队；identity 解析（acquire 前）已跑且覆盖未在场
-    const pool = Reflect.get(h.service, "pool") as {
-      maxConcurrent: number;
-      acquire(p: number, m?: number, s?: AbortSignal): Promise<void>;
-      release(): void;
-    };
-    for (let i = 0; i < pool.maxConcurrent; i++) await pool.acquire(0);
-
-    const pending = h.service.executeWorkflowAgent(baseOpts(), "run-p9");
-    await flush();
-    expect(h.fake.runs).toHaveLength(0); // 仍在池排队（引擎未启动——P9 窗口内）
-
-    // 窗口内 run 级切换（生产 = setModel 内存表写入；此处直写同表）
-    h.modelService.setModelOverride("run-p9", overrideOf());
-    pool.release();
-
-    await flush();
-    const run = soleRun(h.fake);
-    const record = runningRecord(h.store);
-
-    // spawn 前最后时刻取到最新覆盖：ctxModel 与任务书 = 覆盖值，盖章同步更新
-    //（§6.6「取值与盖章单点完成，不存在盖章 ≠ 实际启动的窗口」）。
-    expect(run.ctx.ctxModel).toMatchObject({ provider: "zai-coding", id: "flash" });
-    expect(run.task.model).toBe(OVERRIDE_REF);
-    expect(record.model).toBe(OVERRIDE_REF);
-
-    run.settle({ content: "done" });
-    await pending;
-  });
 
   // ============================================================
   // 3. 复活重新盖章（§6.6 复活接线——不变量 1 例外）

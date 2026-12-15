@@ -144,7 +144,6 @@ describe("normalizeBaseToolEnhanceConfig（键级矩阵）", () => {
 			foregroundTimeoutSeconds: 30,
 			backgroundTimeoutSeconds: 600,
 			idleBackgroundSec: 1800,
-			maxConcurrentBackground: 16,
 		});
 		expect(config).toEqual({
 			forceBackgroundPatterns: ["sleep \\d+", "make .*"],
@@ -152,7 +151,6 @@ describe("normalizeBaseToolEnhanceConfig（键级矩阵）", () => {
 			foregroundTimeoutSeconds: 30,
 			backgroundTimeoutSeconds: 600,
 			idleBackgroundSec: 1800,
-			maxConcurrentBackground: 16,
 		});
 		expect(warnMock).not.toHaveBeenCalled();
 	});
@@ -257,14 +255,10 @@ describe("normalizeBaseToolEnhanceConfig（键级矩阵）", () => {
 		expect(warnMock).toHaveBeenCalledTimes(1);
 	});
 
-	it("maxConcurrentBackground：0/负数/字符串 → 默认 8 + warn；小数 floor；合法整数原样", () => {
-		for (const bad of [0, -1, "8", Number.NaN]) {
-			warnMock.mockClear();
-			expect(normalizeBaseToolEnhanceConfig({ maxConcurrentBackground: bad }).maxConcurrentBackground).toBe(8);
-			expect(warnMock).toHaveBeenCalledTimes(1);
-		}
-		expect(normalizeBaseToolEnhanceConfig({ maxConcurrentBackground: 4.9 }).maxConcurrentBackground).toBe(4);
-		expect(normalizeBaseToolEnhanceConfig({ maxConcurrentBackground: 16 }).maxConcurrentBackground).toBe(16);
+	it("旧 maxConcurrentBackground 键已删除：残留配置按未知键忽略（不 warn、不回填）", () => {
+		const config = normalizeBaseToolEnhanceConfig({ maxConcurrentBackground: 4 });
+		expect(config).not.toHaveProperty("maxConcurrentBackground");
+		expect(warnMock).not.toHaveBeenCalled();
 	});
 
 	it("未知键忽略（前向兼容，不 warn 不拒载）", () => {
@@ -291,10 +285,9 @@ describe("loadBaseToolEnhanceConfig（llm-shared loadConfig 集成）", () => {
 	});
 
 	it("键级坏配置经 loadConfig 读取同样键级回退（normalize 永不整体拒载）", () => {
-		writeConfigFile(JSON.stringify({ foregroundTimeoutSeconds: -3, maxConcurrentBackground: 4, idleBackgroundSec: -3 }));
+		writeConfigFile(JSON.stringify({ foregroundTimeoutSeconds: -3, idleBackgroundSec: -3 }));
 		const config = loadBaseToolEnhanceConfig();
 		expect(config.foregroundTimeoutSeconds).toBeNull();
-		expect(config.maxConcurrentBackground).toBe(4);
 		expect(config.idleBackgroundSec).toBe(600);
 	});
 
@@ -1165,7 +1158,7 @@ describe("session_start chain: reconcile (M3, reap sunk into runtime by u-bte-re
 // ← src/__tests__/subagent-idle-conversion.test.ts（idle 转后台 subagent 形态单测）
 // ======================================================================
 
-// 被测行为（设计开关表「idle 转后台（subagent 进程内）」行 + maxConcurrentBackground 行）：
+// 被测行为（设计开关表「idle 转后台（subagent 进程内）」行）：
 //   1. subagent 形态静默命令走 A5 包装；wrapper 转后台标记返回时按登记链接管
 //      （[TAIJI-FG-BG] 结果 + running 登记 + registry.json + exit-watch 守望不误判活任务）
 //   2. idleBackgroundSec=null 在 subagent 形态同样回落官方原生（opt-out 不因进程形态失效）
@@ -1402,17 +1395,16 @@ describe("idle-to-background in subagent form (bg-enable 枝，开关表行「id
 	});
 });
 
-describe("idle 转后台不过并发门（开关表行「maxConcurrentBackground」列注）", () => {
+describe("idle 转后台登记计入活跃表（并发上限已删除，登记永不拒绝）", () => {
 	beforeEach(idleBeforeEach);
 	afterEach(idleAfterEach);
 
-	it("池满（活跃任务 ≥ 上限）时转后台登记仍受理：拒绝登记 = 标记行已打印而任务不存在", async () => {
+	it("已有 running 任务时转后台登记照常受理并计入活跃表", async () => {
 		subagentEnv(true);
-		useConfig({ idleBackgroundSec: 1, maxConcurrentBackground: 1 });
+		useConfig({ idleBackgroundSec: 1 });
 		officialSimulatesIdleConversion();
 
-		// 预填一个 running 任务占满池（纯内存登记，spawn 侧上限语义已由
-		// background-lifecycle 门控组覆盖——此处只验登记门不存在的现行语义）
+		// 预填一个 running 任务（纯内存登记）
 		const filler: BackgroundTask = {
 			taskId: "bt-1700000000-filler0",
 			pid: 4_000_000,
@@ -1429,7 +1421,6 @@ describe("idle 转后台不过并发门（开关表行「maxConcurrentBackground
 
 		const result = await executeBash("sleep 20");
 
-		// 池满不拒：转后台登记照常受理（countActiveTasks 2 > max 1）
 		const text = resultText(result);
 		expect(text).toContain("[TAIJI-FG-BG]");
 		expect(countActiveTasks()).toBe(2);

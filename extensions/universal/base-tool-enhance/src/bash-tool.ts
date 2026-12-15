@@ -133,7 +133,6 @@ function startBackgroundAndReply(
 		dataDir: resolveTaijiDataDir(),
 		sessionId: ctx.sessionManager.getSessionId(),
 		timeoutSec,
-		maxConcurrent: config.maxConcurrentBackground,
 	});
 	if (!spawned.ok) {
 		throw new Error(spawned.error);
@@ -464,10 +463,8 @@ export function parseStateFile(statePath: string): { pid?: number; converted?: b
  * 由 exit-watch.ts 的 pid 守望承载（attachExitWatch，部件 5）。
  * 超时启用接线（矩阵 C2）：backgroundTimeoutSeconds 经 armBackgroundTimeout（自
  * spawn-background.ts 导出）挂 task.timeoutTimer——漏接则转后台任务不受后台超时约束。
- * 并发池关系（设计 §5 部件 2）：**不过并发门**（池满不拒——命令已存活，拒绝登记 =
- * 标记行已打印而任务不存在 + 孤儿进程；spawn 侧 maxConcurrentBackground 上限语义 =
- * spawn 准入控制，非表容量硬限）。登记进表即为 running 条目、计入 countActiveTasks、
- * 占用池（挤占形态 = 池满时显式后台 spawn 被拒，错误文案含 bash_kill 指引可处置）。
+ * 并发语义：**无并发上限**（用户裁决：删除 maxConcurrentBackground，后台 bash 不限制
+ * 并发）——登记进表即为 running 条目、计入 countActiveTasks，从不拒绝。
  */
 export function registerConvertedTask(opts: {
 	taskId: string;

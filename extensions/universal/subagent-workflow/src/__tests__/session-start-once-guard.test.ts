@@ -134,7 +134,7 @@ vi.mock("@zhushanwen/subagent-core/execution/assembly/model-config-service.ts", 
   ModelConfigService: class {
     initModel = mockInitModel;
     // session_start 的 lastEngine 基线读取经本方法（构造性同源）
-    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } }));
+    reloadGlobalConfig = vi.fn(() => ({ status: "absent", config: { version: 1 } }));
   },
   getModelConfigService: () => null,
   setModelConfigService: vi.fn(),

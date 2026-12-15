@@ -1728,7 +1728,7 @@ export class SessionRecords {
       // 无既有配置 / 坏 JSON / 非对象 → 新建（与 setSubagentDefaultEngine 同款取舍）
       const conf = readConfigJsonForRmw(configPath)
       // 既有偏好经 readGlobalConfig sanitize 后取用（用户手编脏条目不连坐合法偏好）；
-      // 其余字段原样保留（defaultEngine/maxConcurrent/未知键）
+      // 其余字段原样保留（defaultEngine/未知键）
       const read = readGlobalConfig(getPiAgentDir())
       const existing = read.status === 'ok' ? read.config.engineDefaults : undefined
       const defaults: Record<string, string> = { ...(existing ?? {}) }

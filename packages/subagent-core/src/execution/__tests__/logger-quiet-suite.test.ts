@@ -148,8 +148,8 @@ import { countActiveFromEntries } from "../../../../../extensions/universal/pend
 // src/__tests__/config.test.ts
 //
 // loadGlobalConfig + readGlobalConfig（三态，设计 D5）测试。
-// 配置已退化为仅 maxConcurrent + 引擎路由字段（模型解析改为「主 agent model 优先」，
-// 不再有 categories/fallback/yolo/session 级覆盖）。
+// 配置已退化为引擎路由字段（模型解析改为「主 agent model 优先」，
+// 不再有 categories/fallback/yolo/session 级覆盖；maxConcurrent 已删除——并发不限制）。
 // 合并注记：来源文件的文件级 mkdtemp hook（tmpDir）按服务面下沉进六个 describe；
 // writeConfig/makeModel/makeRegistry/seedEngineDefaults 收进区块作用域。
 {
@@ -178,32 +178,32 @@ afterEach(() => {
   it("returns default config when file does not exist", () => {
     const cfg = loadGlobalConfig(tmpDir);
     expect(cfg.version).toBe(1);
-    expect(cfg.maxConcurrent).toBe(6);
+    expect(cfg).toEqual({ version: 1 });
   });
 
   it("returns default config when JSON is corrupt", () => {
     writeConfig(tmpDir, "{not valid json");
     const cfg = loadGlobalConfig(tmpDir);
     expect(cfg.version).toBe(1);
-    expect(cfg.maxConcurrent).toBe(6);
+    expect(cfg).toEqual({ version: 1 });
   });
 
   it("deep-merges with defaults: missing fields fall back to defaults", () => {
     writeConfig(tmpDir, JSON.stringify({ version: 1 }));
     const cfg = loadGlobalConfig(tmpDir);
     expect(cfg.version).toBe(1);
-    expect(cfg.maxConcurrent).toBe(6);
+    expect(cfg).toEqual({ version: 1 });
   });
 
-  it("loads valid config with maxConcurrent override", () => {
+  it("legacy maxConcurrent is ignored (parameter deleted — no limit)", () => {
     writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 8 }));
     const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.maxConcurrent).toBe(8);
+    expect(cfg).not.toHaveProperty("maxConcurrent");
   });
 
-  it("ignores legacy categories/fallback/yoloByDefault fields (model resolution deprecated)", () => {
+  it("ignores legacy categories/fallback/yoloByDefault/maxConcurrent fields", () => {
     // 旧 config.json 仍可能含这些字段——读取时不报错，但 SubagentsGlobalConfig
-    // 类型上已不含它们，loadGlobalConfig 只取 version + maxConcurrent。
+    // 类型上已不含它们，loadGlobalConfig 只取 version（+ 可选引擎路由字段）。
     writeConfig(
       tmpDir,
       JSON.stringify({
@@ -215,44 +215,8 @@ afterEach(() => {
       }),
     );
     const cfg = loadGlobalConfig(tmpDir);
-    expect(cfg.maxConcurrent).toBe(6);
     expect(cfg.version).toBe(1);
-    // 仅两个字段（类型保证）
-    expect(Object.keys(cfg).sort()).toEqual(["maxConcurrent", "version"]);
-  });
-});
-
-// ============================================================
-// sanitizeMaxConcurrent（经 loadGlobalConfig 间接覆盖）
-// ============================================================
-
-describe("sanitizeMaxConcurrent (via loadGlobalConfig)", () => {
-beforeEach(() => {
-  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-config-test-"));
-});
-afterEach(() => {
-  fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-});
-  it("rejects non-number maxConcurrent → default", () => {
-    writeConfig(tmpDir, JSON.stringify({ maxConcurrent: "eight" }));
-    expect(loadGlobalConfig(tmpDir).maxConcurrent).toBe(6);
-  });
-
-  it("rejects non-integer maxConcurrent → default", () => {
-    writeConfig(tmpDir, JSON.stringify({ maxConcurrent: 4.5 }));
-    expect(loadGlobalConfig(tmpDir).maxConcurrent).toBe(6);
-  });
-
-  it("rejects zero/negative maxConcurrent → default", () => {
-    writeConfig(tmpDir, JSON.stringify({ maxConcurrent: 0 }));
-    expect(loadGlobalConfig(tmpDir).maxConcurrent).toBe(6);
-    writeConfig(tmpDir, JSON.stringify({ maxConcurrent: -1 }));
-    expect(loadGlobalConfig(tmpDir).maxConcurrent).toBe(6);
-  });
-
-  it("accepts positive integer", () => {
-    writeConfig(tmpDir, JSON.stringify({ maxConcurrent: 16 }));
-    expect(loadGlobalConfig(tmpDir).maxConcurrent).toBe(16);
+    expect(Object.keys(cfg).sort()).toEqual(["version"]);
   });
 });
 
@@ -289,7 +253,7 @@ afterEach(() => {
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(result.config.defaultEngine).toBe("zcode");
-    expect(result.config.maxConcurrent).toBe(8);
+    expect(result.config).not.toHaveProperty("maxConcurrent");
     expect(loggerMock.warn).not.toHaveBeenCalled();
   });
 
@@ -355,45 +319,45 @@ beforeEach(() => {
 afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
-  it("重载生效：写新 maxConcurrent 后 reload，getGlobalConfig 反映新值", () => {
+  it("重载生效：写新 defaultEngine 后 reload，getGlobalConfig 反映新值", () => {
     const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
     service.initModel({
       modelRegistry: makeRegistry([makeModel()]),
       sessionId: "s1",
     });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 9 }));
+    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
     service.reloadGlobalConfig();
-    expect(service.getGlobalConfig().maxConcurrent).toBe(9);
+    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
   });
 
   it("幂等可重入：连续两次 reload 结果一致且不抛错", () => {
     const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 9 }));
+    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
     service.reloadGlobalConfig();
     service.reloadGlobalConfig();
-    expect(service.getGlobalConfig().maxConcurrent).toBe(9);
+    expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
   });
 
   it("initModel 行为零变化：内部走 reloadGlobalConfig，注入的 modelRegistry 可用", () => {
     const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 9, defaultEngine: "zcode" }));
+    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode", engineDefaults: { zcode: "p/m" } }));
     service.initModel({
       modelRegistry: makeRegistry([makeModel()]),
       sessionId: "s1",
     });
     // initModel 首步重载配置 → 构造后写入的 config 值在 initModel 后可见
-    expect(service.getGlobalConfig().maxConcurrent).toBe(9);
     expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
+    expect(service.getGlobalConfig().engineDefaults).toEqual({ zcode: "p/m" });
     expect(() => service.getModelRegistry()).not.toThrow();
   });
 
   it("三态返回：文件存在 → ok 且返回值含文件值；文件删除 → absent 且缓存变缺省", () => {
     const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 9, defaultEngine: "zcode" }));
+    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
     const okResult = service.reloadGlobalConfig();
     expect(okResult.status).toBe("ok");
     if (okResult.status !== "ok") return; // 判别联合收窄（运行时 guard）
-    expect(okResult.config.maxConcurrent).toBe(9);
+    expect(okResult.config.defaultEngine).toBe("zcode");
     expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
 
     fs.rmSync(getGlobalConfigPath(tmpDir));
@@ -405,7 +369,7 @@ afterEach(() => {
 
   it("failed 保持缓存：坏 JSON 重读返回 failed 且缓存保持上次值，不被打回缺省", () => {
     const service = new ModelConfigService({ agentDir: tmpDir, cwd: tmpDir });
-    writeConfig(tmpDir, JSON.stringify({ version: 1, maxConcurrent: 9, defaultEngine: "zcode" }));
+    writeConfig(tmpDir, JSON.stringify({ version: 1, defaultEngine: "zcode" }));
     service.reloadGlobalConfig();
     writeConfig(tmpDir, "{not valid json");
     const result = service.reloadGlobalConfig();
@@ -413,7 +377,6 @@ afterEach(() => {
     if (result.status !== "failed") return;
     expect(result.reason).not.toBe("");
     // 旧缺陷回归锁定：旧实现用静默 loadGlobalConfig，读失败把好缓存打回 DEFAULT_CONFIG
-    expect(service.getGlobalConfig().maxConcurrent).toBe(9);
     expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
   });
 
@@ -422,25 +385,22 @@ afterEach(() => {
     // 手工构造 read 结果（绕过读取层 sanitize）：锁定「提交什么缓存什么」的纯赋值语义
     const okRead: GlobalConfigReadResult = {
       status: "ok",
-      config: { version: 1, maxConcurrent: 7, defaultEngine: "zcode" },
+      config: { version: 1, defaultEngine: "zcode" },
     };
     expect(service.applyGlobalConfig(okRead)).toBe(okRead);
-    expect(service.getGlobalConfig().maxConcurrent).toBe(7);
     expect(service.getGlobalConfig().defaultEngine).toBe("zcode");
 
     const absentRead: GlobalConfigReadResult = {
       status: "absent",
-      config: { version: 1, maxConcurrent: 5 },
+      config: { version: 1 },
     };
     expect(service.applyGlobalConfig(absentRead)).toBe(absentRead);
-    expect(service.getGlobalConfig().maxConcurrent).toBe(5);
-    expect(service.getGlobalConfig().defaultEngine).toBeUndefined();
+    expect(service.getGlobalConfig()).toEqual({ version: 1 });
 
     // failed 保持：缓存停在最近一次成功提交的值
     const failedRead: GlobalConfigReadResult = { status: "failed", reason: "EACCES" };
     expect(service.applyGlobalConfig(failedRead)).toBe(failedRead);
-    expect(service.getGlobalConfig().maxConcurrent).toBe(5);
-    expect(service.getGlobalConfig().defaultEngine).toBeUndefined();
+    expect(service.getGlobalConfig()).toEqual({ version: 1 });
   });
 });
 

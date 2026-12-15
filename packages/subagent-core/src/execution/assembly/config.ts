@@ -1,8 +1,9 @@
 // src/execution/assembly/config.ts
 //
 // 全局配置（~/.pi/agent/subagents/config.json）。
-// 仅保留 maxConcurrent（pool 大小）。模型解析已退化为「主 agent model 优先」，
-// 不再有 category/fallback/session 级覆盖——相关字段读取时忽略。
+// 并发上限已删除（用户裁决：子代理并发不限制）；仅保留 version / defaultEngine /
+// engineDefaults。模型解析已退化为「主 agent model 优先」，不再有
+// category/fallback/session 级覆盖——相关字段（含旧 maxConcurrent）读取时忽略。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -30,15 +31,11 @@ const logger = getLogger("subagents");
  */
 export const DEFAULT_CONFIG: SubagentsGlobalConfig = {
   version: 1,
-  maxConcurrent: 6,
 };
 
 // [collect 退役] 原 collectSync 配置节（DEFAULT_COLLECT_SYNC / sanitizeCollectSync）
 // 已随 sync 批机制整体删除——config.json 中残留的 collectSync 键读取时忽略（与
 // categories/fallback 等旧字段同判，零迁移）。
-
-/** 默认 maxConcurrent（DEFAULT_CONFIG 的镜像，sanitize 用）。 */
-const DEFAULT_MAX_CONCURRENT = 6;
 
 // ============================================================
 // 路径
@@ -132,25 +129,17 @@ function errnoCodeOf(err: unknown): string | undefined {
 
 /**
  * 已解析 JSON 的 sanitize（loadGlobalConfig 与 readGlobalConfig 共用，防两处漂移）。
- * 非法值静默回缺省——config.json 是用户手编文件，坏值不炸启动（与 maxConcurrent
- * 同判）；但「文件读不出来」不是坏值，由三态读取区分并让路由链显式拒绝。
+ * 非法值静默回缺省——config.json 是用户手编文件，坏值不炸启动；
+ * 但「文件读不出来」不是坏值，由三态读取区分并让路由链显式拒绝。
  */
 function sanitizeParsedConfig(parsed: Partial<SubagentsGlobalConfig>): SubagentsGlobalConfig {
   const defaultEngine = sanitizeDefaultEngine(parsed.defaultEngine);
   const engineDefaults = sanitizeEngineDefaults(parsed.engineDefaults);
   return {
     version: parsed.version ?? DEFAULT_CONFIG.version,
-    maxConcurrent: sanitizeMaxConcurrent(parsed.maxConcurrent),
     ...(defaultEngine !== undefined ? { defaultEngine } : {}),
     ...(engineDefaults !== undefined ? { engineDefaults } : {}),
   };
-}
-
-/** maxConcurrent 校验：正整数，否则默认。 */
-function sanitizeMaxConcurrent(value: unknown): number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0
-    ? value
-    : DEFAULT_MAX_CONCURRENT;
 }
 
 /**

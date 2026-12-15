@@ -113,7 +113,7 @@ function injectLifecycleFakes(): void {
   } as never);
   setModelConfigService({
     initModel: vi.fn(),
-    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+    reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
   } as never);
 }
 
@@ -128,7 +128,7 @@ function makeSeamDeps(overrides: Partial<SessionLifecycleDeps> = {}): SessionLif
         },
         modelService: {
           initModel: vi.fn(),
-          reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+          reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
         },
         reused: false,
       }) as never,

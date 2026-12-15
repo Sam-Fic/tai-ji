@@ -1429,31 +1429,6 @@ afterEach(() => {
     expect(pi.events.emit).not.toHaveBeenCalledWith("pending:register", expect.anything());
   });
 
-  it("池排队中被 abort → run 域 cancelled 收尾（acquirePoolOrFinalize S1 同款分支）", async () => {
-    const { service, store, fake, entries } = makeHarness();
-    // 占满共享池（maxConcurrent 槽全占）→ 新派发排队；run 级 signal abort → cancelled 收尾
-    const pool = Reflect.get(service, "pool") as {
-      maxConcurrent: number;
-      acquire(p: number, m?: number, s?: AbortSignal): Promise<void>;
-      release(): void;
-    };
-    for (let i = 0; i < pool.maxConcurrent; i++) await pool.acquire(0);
-
-    const controller = new AbortController();
-    const pending = service.executeWorkflowAgent(baseOpts(), "run-2", controller.signal);
-    await flush();
-    expect(fake.runs).toHaveLength(0); // 仍在排队（未触达 engine.run）
-    const record = runningRecord(store);
-    expect(record.status).toBe("running");
-
-    controller.abort();
-    const result = await pending;
-    expect(result.error).toContain("cancelled"); // 合成 failed result 回脚本
-    expect(record.status).toBe("idle");
-    expect(record.closedReason).toBe("cancelled"); // run 域 cancelled 收尾
-    expect(entries.at(-1)).toMatchObject({ id: record.id, kind: "settled", stopReason: "cancelled" });
-    expect(fake.runs).toHaveLength(0); // 零引擎副作用
-  });
 });
 
 // ============================================================

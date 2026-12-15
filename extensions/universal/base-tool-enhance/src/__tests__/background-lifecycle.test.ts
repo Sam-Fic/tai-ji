@@ -86,7 +86,7 @@ import { handleTaskExit, refreshPiReference, resetNotifyForTest } from "../backg
 import { setOnTaskExit } from "../background/exit-collector.ts";
 import { getRegistryPath, readRegistry, taskToRegistryEntry, writeRegistryEntry } from "../background/registry.ts";
 import type { BackgroundTask, RegistryEntry } from "../background/types.ts";
-import { DEFAULT_MAX_CONCURRENT_BACKGROUND, spawnBackgroundTask } from "../background/spawn-background.ts";
+import { spawnBackgroundTask } from "../background/spawn-background.ts";
 import { clearTaskStoreForTest, countEvictedUnsettledTasks, getActiveTasks, getTask, markKillingIntent, markResultSettled } from "../background/task-store.ts";
 import { reapBackgroundTasksNow, resetProcessExitGuardForTest } from "../background/process-exit-guard.ts";
 import { handleUserBash } from "../user-bash-interceptor.ts";
@@ -184,7 +184,7 @@ async function pollUntilTicked(check: () => boolean, deadlineMs: number, what: s
 	}
 }
 
-function spawnBg(command: string, extra: { timeoutSec?: number; maxConcurrent?: number } = {}) {
+function spawnBg(command: string, extra: { timeoutSec?: number } = {}) {
 	return spawnBackgroundTask({
 		command,
 		cwd: process.cwd(),
@@ -195,7 +195,7 @@ function spawnBg(command: string, extra: { timeoutSec?: number; maxConcurrent?: 
 }
 
 /** spawn 后台命令并断言受理成功（拒绝即炸出用例——正向用例样板收敛点）。 */
-function spawnOk(command: string, extra: { timeoutSec?: number; maxConcurrent?: number } = {}) {
+function spawnOk(command: string, extra: { timeoutSec?: number } = {}) {
 	const spawned = spawnBg(command, extra);
 	if (!spawned.ok) throw new Error(spawned.error);
 	return spawned.task;
@@ -585,39 +585,6 @@ describe("bash_kill tool (killing intent, single-point finalization)", () => {
 		const result = JSON.parse(await killTool(task.taskId)) as { killed: boolean };
 		expect(result.killed).toBe(true);
 		expect(killTreeCalls).toContain(task.pid);
-	});
-});
-
-// ──────────────────────── 单测层：并发上限（D10） ────────────────────────
-
-describe("concurrency cap (D10, default 8)", () => {
-	it("rejects the 9th task with the oldest task id in the error", () => {
-		const tasks: string[] = [];
-		for (let i = 0; i < DEFAULT_MAX_CONCURRENT_BACKGROUND; i++) {
-			const task = spawnOk("sleep 30");
-			// 桩端点同毫秒连发：直接改写条目 startedAt 保证「最老」判定确定有序
-			//（单例表持同一对象引用；真 spawn 形态靠错峰 sleep，此处无需）
-			task.startedAt = 1_000 + i;
-			tasks.push(task.taskId);
-		}
-		const ninth = spawnBg("echo should-fail");
-		expect(ninth.ok).toBe(false);
-		if (!ninth.ok) {
-			expect(ninth.error).toContain(`max ${DEFAULT_MAX_CONCURRENT_BACKGROUND} concurrent`);
-			expect(ninth.error).toContain(tasks[0]); // 最老 task_id
-			expect(ninth.error).toContain("bash_kill");
-		}
-	});
-
-	it("P0-3: maxConcurrent=0 with zero active tasks is rejected (no silent pass, limit stays effective)", () => {
-		// 0 活跃 >= 0 上限 → oldestActiveTask() undefined——原实现静默放行，上限失效
-		const result = spawnBg("echo should-fail", { maxConcurrent: 0 });
-		expect(result.ok).toBe(false);
-		if (!result.ok) {
-			expect(result.error).toContain("concurrency limit configuration invalid");
-			expect(result.error).toContain("maxConcurrent=0");
-			expect(result.error).toContain("maxConcurrentBackground");
-		}
 	});
 });
 

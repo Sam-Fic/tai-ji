@@ -1083,7 +1083,7 @@ describe("tool-workflow", () => {
   function setCatalogService(entries: Array<{ provider: string; id: string }>): void {
     setModelConfigService({
       initModel: vi.fn(),
-      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })),
+      reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1 } })),
       getModelRegistry: () => ({ getAvailable: () => entries }),
       getScopedModels: () => [],
     } as never);

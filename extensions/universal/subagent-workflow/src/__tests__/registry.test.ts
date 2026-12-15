@@ -829,7 +829,7 @@ describe("engine-awareness", () => {
   function okRead(defaultEngine: string | undefined): GlobalConfigReadResult {
   	return {
   		status: "ok",
-  		config: { version: 1, maxConcurrent: 6, ...(defaultEngine !== undefined ? { defaultEngine } : {}) },
+  		config: { version: 1, ...(defaultEngine !== undefined ? { defaultEngine } : {}) },
   	};
   }
 
@@ -942,7 +942,7 @@ describe("engine-awareness", () => {
   	});
 
   	it("ENOENT（absent）= 合法缺省 pi：正常触发变更（D5 态 2）", () => {
-  		const read: GlobalConfigReadResult = { status: "absent", config: { version: 1, maxConcurrent: 6 } };
+  		const read: GlobalConfigReadResult = { status: "absent", config: { version: 1 } };
   		const { deps, calls, sent, applied } = makeDeps({
   			readConfig: () => read,
   			getLastEngine: () => "zcode",

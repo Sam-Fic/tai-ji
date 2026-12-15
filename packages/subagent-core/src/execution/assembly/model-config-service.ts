@@ -63,7 +63,7 @@ export interface ModelServiceSessionInit {
  * 配置 + 模型解析 Service。进程级单例。
  *
  *   ┌──────────────────────────────────────────────────────┐
- *   │  globalConfig（~/.pi/.../config.json，仅 maxConcurrent）│
+ *   │  globalConfig（~/.pi/.../config.json，defaultEngine 等）│
  *   │  agentRegistry（agent .md 发现 + frontmatter）         │
  *   │  modelRegistry（SDK 注入的可用模型）                    │
  *   │                                                      │
