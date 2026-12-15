@@ -641,3 +641,103 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-second.events"))).toBe(true);
   });
 });
+
+// ── 组 7：session_before_tree 运行态门（branch-sandbox-resume B7②）────────────────
+//
+// 断言面 = 门的对外行为：本会话存在 running run 时树导航被取消（{ cancel: true }）；
+// 无 run / 全部非 running / journal 不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
+// 事实（workflow/runs/*.jsonl → reduce → lifecycle），不读内存。注册幂等（模块级标志），
+// 本组经 vi.resetModules + 动态 import 取新世代的 session-lifecycle 模块（放在文件末尾：
+// resetModules 后 mock 工厂重跑，文件顶部静态绑定仍是旧实例，不影响前面各组）。
+
+describe("session_before_tree 运行态门（B7②）", () => {
+  const TREE_SID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
+  const RUNNING_ID = "wf2-1797174961944-bb57f5fb0c5c";
+  const SETTLED_ID = "wf2-1797174962000-aaaaaaaaaaaa";
+  let dataDir: string;
+  let runsDir: string;
+
+  function journal(runId: string, frames: Array<Record<string, unknown>>): string {
+    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, rootSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
+    return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
+  }
+
+  async function mountGate(): Promise<{ gate: (event: unknown, ctx: unknown) => Promise<unknown>; registered: number }> {
+    vi.resetModules();
+    const fresh = await import("../session-lifecycle.ts");
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+    let registered = 0;
+    const pi = {
+      appendEntry: () => {
+        /* fake */
+      },
+      events: { emit: () => {
+        /* fake */
+      } },
+      on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+        if (event === "session_before_tree") registered += 1;
+        handlers.set(event, handler);
+      },
+      sendMessage: () => {
+        /* fake */
+      },
+      registerTool: () => {
+        /* fake */
+      },
+    } as unknown as ExtensionAPI;
+    const deps: SessionLifecycleDeps = {
+      worktreeManager: { scan: vi.fn(async () => {}) },
+      createServices: vi.fn(() => ({
+        service: { initSession: vi.fn(), recoverManifestTmpFiles: vi.fn(async () => ({ deleted: 0, recovered: 0 })), rebuildIndexes: vi.fn(() => 0) },
+        modelService: { initModel: vi.fn(), reloadGlobalConfig: vi.fn(() => ({ status: "absent", config: { version: 1, maxConcurrent: 6 } })) },
+        reused: false,
+      })) as unknown as SessionLifecycleDeps["createServices"],
+    };
+    await fresh.setupSessionLifecycle(pi, createFakeCtx(TREE_SID), deps);
+    // 注册幂等：同世代第二次装配不再注册 session_before_tree
+    await fresh.setupSessionLifecycle(pi, createFakeCtx(TREE_SID), deps);
+    const gate = handlers.get("session_before_tree");
+    if (gate === undefined) throw new Error("session_before_tree handler not registered");
+    return { gate, registered };
+  }
+
+  const treeCtx = (sid: string = TREE_SID) => ({ sessionManager: { getSessionId: () => sid } });
+
+  beforeEach(() => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-tree-gate-"));
+    runsDir = path.join(dataDir, "ext-sessions", TREE_SID, "workflow", "runs");
+    vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDir);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("runs 目录缺席 / 非法 sid → 放行（undefined）；注册幂等（同世代恰一次）", async () => {
+    const { gate, registered } = await mountGate();
+    expect(registered).toBe(1);
+    expect(await gate({}, treeCtx())).toBeUndefined();
+    expect(await gate({}, treeCtx("../../escape"))).toBeUndefined();
+  });
+
+  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏 journal 跳过 → 放行", async () => {
+    fs.mkdirSync(runsDir, { recursive: true });
+    const { gate } = await mountGate();
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), journal(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
+    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), journal(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
+    fs.writeFileSync(path.join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "not-json\n");
+    expect(await gate({}, treeCtx())).toEqual({ cancel: true });
+
+    // 运行态推进：run.settled 落盘后放行（事实驱动，无宽限窗）
+    fs.appendFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), `${JSON.stringify({ v: 1, type: "run.settled", seq: 2, ts: 2000, outcome: "cancelled" })}\n`);
+    expect(await gate({}, treeCtx())).toBeUndefined();
+  });
+
+  it("旧格式 .record.jsonl 不计入运行态（裁决 2=A 列表不混入旧格式）", async () => {
+    fs.mkdirSync(runsDir, { recursive: true });
+    const { gate } = await mountGate();
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.record.jsonl`), journal(RUNNING_ID, []));
+    expect(await gate({}, treeCtx())).toBeUndefined();
+  });
+});

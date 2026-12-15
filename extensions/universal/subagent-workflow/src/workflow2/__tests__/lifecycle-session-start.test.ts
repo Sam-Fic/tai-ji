@@ -10,13 +10,13 @@
  * global-setup），不另建隔离目录：本用例只需要一个可改权限的目录，不需要目录级
  * 隔离，改动全在该 sid 分区内并在 afterEach 收回。
  */
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { assembleWorkflow2, bindWorkflow2Factory, getWorkflow2Assembly } from "../engine-assembly.ts";
+import { assembleWorkflow2, bindWorkflow2Factory, getWorkflow2Assembly, requireRootSessionId } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle } from "../lifecycle.ts";
 
 /** 合法 pi session id 形态（resolvePiWorkflowRunsDir 过 isPiSessionId 同域校验）。 */
@@ -179,5 +179,163 @@ describe("session_start runs 目录可用性（card-05-A4）", () => {
 		await expect(harness.engine.startRun({ rootSessionId: ROOT_SESSION_ID, scriptPath, args: {} })).rejects.toMatchObject({
 			code: "data_dir_unhealthy",
 		});
+	});
+});
+
+// ── 崩溃收编 / 关闭中断 / 通知对账（api.md 挂点表其余三行）────────────────────
+
+const SWEPT_RUN_ID = "wf2-1797174961944-bb57f5fb0c5c";
+const DONE_RUN_ID = "wf2-1797174962000-aaaaaaaaaaaa";
+
+function journalLines(runId: string, frames: Array<Record<string, unknown>>): string {
+	const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, rootSessionId: ROOT_SESSION_ID, workflowName: "swept", displayScriptPath: "/x.js", scriptSource: 'await agent({ description: "a" })', args: {} };
+	return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1000 + (i + 1) * 10, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
+}
+
+const STEP_STARTED = { type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false };
+const RUN_SETTLED_DONE = { type: "run.settled", outcome: "done" };
+
+function lastFrameType(path: string): string | undefined {
+	const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "");
+	const last = lines[lines.length - 1];
+	return last === undefined ? undefined : (JSON.parse(last) as { type?: string; cause?: string }).type === "run.interrupted" ? `run.interrupted:${(JSON.parse(last) as { cause?: string }).cause}` : (JSON.parse(last) as { type?: string }).type;
+}
+
+type LifecycleHandler = (event: Record<string, unknown>, ctx: ExtensionContext) => Promise<void>;
+
+/** 装配引擎 + 捕获全部生命周期 handler（事件名 → handler 列表）。 */
+function setupLifecycleHarness(assembleSession?: () => Promise<void>): {
+	engine: ReturnType<typeof getWorkflow2Assembly>["engine"];
+	handlers: Map<string, LifecycleHandler[]>;
+	ctx: ExtensionContext;
+	notify: ReturnType<typeof vi.fn>;
+} {
+	const handlers = new Map<string, LifecycleHandler[]>();
+	const pi = {
+		on: (event: string, handler: LifecycleHandler) => {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		appendEntry: () => {
+			/* no-op */
+		},
+		registerTool: () => {
+			/* no-op */
+		},
+		registerCommand: () => {
+			/* no-op */
+		},
+		registerMessageRenderer: () => {
+			/* no-op */
+		},
+		events: { emit: () => {}, on: () => {} },
+	} as unknown as ExtensionAPI;
+	const engine = assembleWorkflow2(pi);
+	bindWorkflow2Factory(pi, engine);
+	engine.markHealthy();
+	setupWorkflow2Lifecycle(pi, { assembleSession: assembleSession ?? (async () => {}) });
+	const notify = vi.fn();
+	const ctx = {
+		cwd: dataDir,
+		mode: "tui",
+		sessionManager: { getSessionId: () => ROOT_SESSION_ID },
+		ui: { notify },
+	} as unknown as ExtensionContext;
+	return { engine, handlers, ctx, notify };
+}
+
+function fire(handlers: Map<string, LifecycleHandler[]>, event: string, payload: Record<string, unknown>, ctx: ExtensionContext): Promise<void> {
+	const list = handlers.get(event);
+	if (list === undefined || list.length === 0) throw new Error(`${event} handler not registered`);
+	return Promise.all(list.map((h) => h(payload, ctx))).then(() => undefined);
+}
+
+describe("session_start 崩溃收编（startup sweep）", () => {
+	it("盘上 running run → 补写 run.interrupted(startup_sweep)；损坏 journal 跳过不阻断；已终态不动；reload 跳过收编", async () => {
+		mkdirSync(runsDir, { recursive: true });
+		const running = join(runsDir, `${SWEPT_RUN_ID}.jsonl`);
+		const corrupt = join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl");
+		const done = join(runsDir, `${DONE_RUN_ID}.jsonl`);
+		writeFileSync(running, journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		writeFileSync(corrupt, "not-json\n\n");
+		writeFileSync(done, journalLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
+
+		const harness = setupLifecycleHarness();
+		await fire(harness.handlers, "session_start", { type: "session_start", reason: "reload" }, harness.ctx);
+		expect(lastFrameType(running)).toBe("step.started");
+
+		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
+		expect(lastFrameType(running)).toBe("run.interrupted:startup_sweep");
+		expect(lastFrameType(done)).toBe("run.settled");
+		expect(readFileSync(corrupt, "utf8")).toBe("not-json\n\n");
+		expect(harness.engine.isHealthy).toBe(true);
+		expect(harness.notify).not.toHaveBeenCalled();
+	});
+
+	it("assembleSession 抛错 → 记 warn 不阻断：rootSessionId 仍绑定、收编照常", async () => {
+		mkdirSync(runsDir, { recursive: true });
+		const running = join(runsDir, `${SWEPT_RUN_ID}.jsonl`);
+		writeFileSync(running, journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		const harness = setupLifecycleHarness(async () => {
+			throw new Error("service assembly boom");
+		});
+		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
+		expect(requireRootSessionId()).toBe(ROOT_SESSION_ID);
+		expect(lastFrameType(running)).toBe("run.interrupted:startup_sweep");
+	});
+});
+
+describe("session_shutdown / session_tree：全部 running 中断（单条失败隔离）", () => {
+	it("非 reload 关闭：activeRunIds 逐个 interruptRun(shutdown)，单条失败记日志继续；reload 跳过；rootSessionId 未绑定不动", async () => {
+		const harness = setupLifecycleHarness();
+		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
+		const activeRunIds = vi.spyOn(harness.engine, "activeRunIds").mockReturnValue([SWEPT_RUN_ID, DONE_RUN_ID]);
+		const interruptRun = vi.spyOn(harness.engine, "interruptRun").mockImplementation(async (_sid: string, runId: string) => {
+			if (runId === DONE_RUN_ID) throw new Error("lock busy");
+		});
+
+		await fire(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "shutdown" }, harness.ctx);
+		expect(interruptRun).toHaveBeenCalledTimes(2);
+		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, SWEPT_RUN_ID, "shutdown", "session shutdown / tree navigation");
+		expect(interruptRun).toHaveBeenCalledWith(ROOT_SESSION_ID, DONE_RUN_ID, "shutdown", "session shutdown / tree navigation");
+
+		interruptRun.mockClear();
+		await fire(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "reload" }, harness.ctx);
+		expect(interruptRun).not.toHaveBeenCalled();
+
+		await fire(harness.handlers, "session_tree", { type: "session_tree" }, harness.ctx);
+		expect(interruptRun).toHaveBeenCalledTimes(2);
+
+		// factory 重跑清空绑定（reload 窗口）：关闭/切树无归属，不动任何 run
+		interruptRun.mockClear();
+		bindWorkflow2Factory({} as ExtensionAPI, harness.engine);
+		await fire(harness.handlers, "session_shutdown", { type: "session_shutdown", reason: "shutdown" }, harness.ctx);
+		await fire(harness.handlers, "session_tree", { type: "session_tree" }, harness.ctx);
+		expect(interruptRun).not.toHaveBeenCalled();
+		activeRunIds.mockRestore();
+		interruptRun.mockRestore();
+	});
+});
+
+describe("agent_settled 通知对账（终局 run 的 wf-done 幂等补投）", () => {
+	it("runs 目录缺席不动；盘上终局 run 首次 redeliverSettlement，进程内按 runId 去重；非终态/损坏不补投", async () => {
+		const harness = setupLifecycleHarness();
+		await fire(harness.handlers, "session_start", { type: "session_start", reason: "new" }, harness.ctx);
+		const redeliver = vi.spyOn(harness.engine, "redeliverSettlement").mockImplementation(() => {});
+		await fire(harness.handlers, "agent_settled", { type: "agent_settled" }, harness.ctx);
+		expect(redeliver).not.toHaveBeenCalled();
+
+		mkdirSync(runsDir, { recursive: true });
+		writeFileSync(join(runsDir, `${DONE_RUN_ID}.jsonl`), journalLines(DONE_RUN_ID, [RUN_SETTLED_DONE]));
+		writeFileSync(join(runsDir, `${SWEPT_RUN_ID}.jsonl`), journalLines(SWEPT_RUN_ID, [STEP_STARTED]));
+		writeFileSync(join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "garbage\n");
+		await fire(harness.handlers, "agent_settled", { type: "agent_settled" }, harness.ctx);
+		expect(redeliver).toHaveBeenCalledTimes(1);
+		const view = redeliver.mock.calls[0]![0] as { lifecycle: string; spec: { runId: string } };
+		expect(view.lifecycle).toBe("terminal");
+		expect(view.spec.runId).toBe(DONE_RUN_ID);
+
+		await fire(harness.handlers, "agent_settled", { type: "agent_settled" }, harness.ctx);
+		expect(redeliver).toHaveBeenCalledTimes(1);
+		redeliver.mockRestore();
 	});
 });
