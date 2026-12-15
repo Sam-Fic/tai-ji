@@ -34,16 +34,6 @@ import { TEST_FILE_RE } from '../scripts/test-file-patterns.mjs'
 
 /** 文件级豁免登记表（唯一登记处）：路径 → 理由。新增逐条附理由，禁止整类放宽。 */
 const BLIND_WAIT_EXEMPT = {
-  // waitForTerminal helper：每轮先查 isRunSettled 条件再 sleep，超时带 run 状态诊断——条件轮询间隔，非盲等
-  'packages/subagent-core/src/orchestration/__tests__/non-cloneable-return-e2e.test.ts':
-    'waitForTerminal 条件轮询的循环间隔（先查条件再 sleep，超时抛错带状态快照）',
-  // L233 的 setTimeout 在被 lintScript 静态分析的 fixture 源码字符串里，永不执行——测试输入数据
-  'packages/subagent-core/src/orchestration/__tests__/script-lint.test.ts':
-    'setTimeout 出现在被静态分析的 fixture 源码字符串中（测试输入，非执行代码）',
-  // CDP 轮询循环间隔，且用例被 it.skipIf(TAIJI_E2E_HOST_PROJECTION_CDP) 门控默认跳过
-  // （scenario-25-host-projection.test.ts 已并入 scenario-probes.test.ts，键随迁）
-  'extensions/universal/subagent-workflow/src/__tests__/scenario-probes.test.ts':
-    'CDP 条件轮询间隔 + 用例经 it.skipIf 门控',
   // waitFor helper：每轮先查条件再 sleep，超时预算 + flake 归因注释——仓内条件轮询标准形态
   'apps/electron/main/test/updater.test.ts': 'waitFor helper 条件轮询间隔（updater-script-integration 并入产物后随迁，round5-g）',
   'apps/electron/main/test/updater.e2e.test.ts': 'waitFor helper 条件轮询间隔（e2e 三段拆分随迁，同 updater.test.ts 先例）',

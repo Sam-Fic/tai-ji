@@ -26,13 +26,12 @@
  *    alias 同理）。
  * 3. 检查点 5：worker 入口模块的 import 子图不含 core/host-services 与
  *    core/notify-ports（worker 内零宿主服务，设计 §5 检查点 5）。worker 入口
- *    集合（读码确认）：① workflows/ 全部脚本——worker 线程内经
- *    require(workerData.scriptPath) 或 SCRIPT_DIR 相对 require 加载
- *    （orchestration/worker-host.ts eval:true + worker-script-builder.ts 生成
- *    内联源码）；② worker-script-builder.ts 内联 worker 模板源码
- *    （new Worker(code, { eval: true }) 的执行体，字符串字面量承载）。
- *    orchestration/launcher.ts 是主线程编排（agent-call 经 postMessage 回主线程，
- *    AgentRunner 在主线程），不在 worker 闭包内。
+ *    集合（读码确认）：① workflows/ 全部脚本——worker 线程内经受控 require
+ *    加载（workflow2 沙箱 IIFE 闭包，workerData 首帧 scriptSource 快照为执行体）；
+ *    ② workflow2/sandbox/worker-script-builder.ts 构建的 worker 执行体源码
+ *    （字符串字面量承载）。
+ *    [cleanup-legacy] orchestration/ 旧引擎（worker-host eval:true 生成链 /
+ *    launcher 主线程编排）已退役。
  *
  * 扫描形态：原文 + 定向模式（同 check-extension-dependencies.mjs 的一层路径残留
  * 扫描），不做 JS/TS 词法化——正则字面量（实证 src/orchestration/script-lint.ts:531
@@ -293,7 +292,8 @@ for (const root of workerRoots) {
   scanWorkerClosure(root, dirname(root), new Set())
 }
 
-// 3b. worker-script-builder.ts：eval:true 内联模板的承载文件。
+// 3b. worker-script-builder.ts：worker 执行体构建的承载文件（[cleanup-legacy]
+//     自 orchestration/ 迁至 workflow2/sandbox/——新沙箱 IIFE 闭包）。
 //     模板源码在字符串字面量里，在 worker 线程执行——其 require 面只允许 node
 //     内置，且禁止任何 host-services / notify-ports / 禁用依赖引用。该文件自身
 //     的真实 import（主线程、type-only）不在 call-form 扫描范围，不误报。
@@ -303,7 +303,7 @@ for (const root of workerRoots) {
 //     不区分模板字面量区段与主线程代码，worker-script-builder.ts 主线程侧未来
 //     若合法 import core/host-services 会误报。修复方向（模板字面量区段提取 +
 //     node 内置放行后的裸名 fail-closed）留待真实用例出现时实施。
-const WSB_REL = 'src/orchestration/worker-script-builder.ts'
+const WSB_REL = 'src/workflow2/sandbox/worker-script-builder.ts'
 const wsbFile = join(CORE_DIR, WSB_REL)
 if (existsSync(wsbFile)) {
   const text = readFileSync(wsbFile, 'utf-8')

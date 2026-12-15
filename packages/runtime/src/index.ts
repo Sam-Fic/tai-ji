@@ -71,9 +71,8 @@ import { ModelService } from './services/model-service.js'
 import { mandatoryExtensions } from '@taiji/shared'
 import type { ImportSourceKind } from '@taiji/shared'
 import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
-// startupSweep：启动收编扫描 core 装配单点（挂点见 main() 内 registerRuntimeInstance
-// 之后的时序硬声明注释段）。
-import { startupSweep } from '@zhushanwen/subagent-core'
+// [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；见 workflow-retention.ts）
+import { sweepWorkflowRunRetention } from './services/session/workflow-retention.js'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
 import { probeSingleInstance, registerRuntimeInstance } from './infra/single-instance-guard.js'
 // u1b（crash-forensics-and-watchdog D1）runtime journal 单例。初始化是组合根职责（与
@@ -481,14 +480,24 @@ async function main(): Promise<void> {
   // 非权威，supervisor runtime.port 通道并行）。
   registerRuntimeInstance(getDataDir(), port)
 
-  // [MANDATORY] 时序硬声明（决策 1，登记见 docs/adr/decisions.md 启动扫描条目）：
-  // startup sweep 必须先于任何 pi spawn：本时点无新 pi（启动段不 spawn）、单实例
-  // 锁已确立——判读 running 的 run 其执行者只可能是上一生命周期的孤儿 pi，孤儿
-  // pi 正常收尾时收编被三面证据幂等让位（创建顺序契约，ADR-0122 判定层；原
-  // graceWindowMs 宽限窗已删）。挪动此调用序前必读设计 §3.3 决策 1。扫描是旁路
-  // 维护：startupSweep 结构性不 reject（内部失败只 warn/error 留痕），await 返回
-  // 后启动主路径照常继续。
-  await startupSweep(getDataDir, logger)
+  // 旧域 startup sweep（record 域孤儿 run 收编）随 workflow 终态重写退役：run 域
+  // 持久化收敛到 workflow2 单文件 journal，启动收编由下方 retention 清扫与 extension
+  // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
+
+  // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；running/interrupted 永
+  // 不按龄清理——判定锚 = 折叠产物 settlement.settledAt 事实源时间）。一次性启动扫描，
+  // 零定时器零轮询（ADR-0190 白名单③「残留文件按龄清理」）；旁路维护：失败只 warn
+  // 不阻断启动（同 startupSweep 语义）。
+  try {
+    const retention = sweepWorkflowRunRetention(getDataDir())
+    if (retention.deleted.length > 0 || retention.keptUnreadable > 0) {
+      logger.info(
+        `[workflow-retention] swept ${retention.journalsScanned} journals across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
+      )
+    }
+  } catch (err) {
+    logger.warn(`[workflow-retention] sweep failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`)
+  }
 
   // u1b（crash-forensics-and-watchdog D1）：runtime journal 单例初始化。位置与时序对齐上方
   // initLogger（同处于组合根最早期、数据目录 getDataDir() 可用性已由 initLogger 验证）；
@@ -1131,6 +1140,11 @@ async function main(): Promise<void> {
       // 15s 定时兜底已随 ADR-0122 退役，见 session-records.ts 退役登记）。
       onRecordReconcile: (sid) => {
         sessionService.reconcileRecordEntries(sid)
+      },
+      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域 journal
+      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowJournal）。
+      onWorkflowJournalReconcile: (sid) => {
+        sessionService.reconcileWorkflowJournal(sid)
       },
       // W1（fix-chat-flow-order 探针 ②）：agent_settled（run 级联结束，晚于 pi finally 的
       // bash 落盘 flush）→ dispatcher 按序发布 per-session bash 待落列（D2 双分支延迟）。

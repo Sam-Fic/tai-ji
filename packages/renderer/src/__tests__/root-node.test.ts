@@ -483,18 +483,17 @@ import { WORKFLOW_RUN_OUTCOME_LABELS } from '@taiji/shared'
 
 const sorted = (values: readonly string[]): string[] => [...values].sort()
 
-describe('中文显示名词表单源（[W2 D8] WORKFLOW_RUN_OUTCOME_LABELS 消费接线）', () => {
-  it('逐值显示名断言（[D2] 后：成功/失败/已取消/已超时/部分成功——shared 常量为唯一权威，消费方零翻译）', () => {
+describe('中文显示名词表单源（WORKFLOW_RUN_OUTCOME_LABELS 消费接线）', () => {
+  it('逐值显示名断言（四值终态词表：成功/失败/已取消/部分成功——shared 常量为唯一权威，消费方零翻译）', () => {
     expect(WORKFLOW_RUN_OUTCOME_LABELS.done).toBe('成功')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.failed).toBe('失败')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.cancelled).toBe('已取消')
-    expect(WORKFLOW_RUN_OUTCOME_LABELS.time_limited).toBe('已超时')
     expect(WORKFLOW_RUN_OUTCOME_LABELS.partially_succeeded).toBe('部分成功')
   })
 
-  it('「已取消」（主动）与「已超时」（预算超时）禁混用锚：显示名两两互异（[subagent-observability §3.3.8] 扩第五值后同锚）', () => {
+  it('显示名两两互异（[subagent-observability §3.3.8] 同锚，四值终态）', () => {
     const labels = Object.values(WORKFLOW_RUN_OUTCOME_LABELS)
-    expect(sorted(labels)).toEqual(sorted(['成功', '失败', '已取消', '已超时', '部分成功']))
+    expect(sorted(labels)).toEqual(sorted(['成功', '失败', '已取消', '部分成功']))
     expect(new Set(labels).size).toBe(labels.length)
   })
 })

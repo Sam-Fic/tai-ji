@@ -214,6 +214,11 @@ ALLOWLIST: dict[str, str] = {
     "scripts/perf-probes/seed-subagent-session.mjs": "frontend-incremental 验收 seed：dev 树内全新合成 subagent 记录会话（登记表 §4 ㉕）",
     "scripts/usage-ledger/static-no-leak.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/static-no-poll.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
+    "scripts/probes/workflow-redesign/_lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
+    "scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉖）",
+    "scripts/probes/workflow-redesign/t2-lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
+    "scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉖）",
+    "scripts/probes/workflow-redesign/b11-lib.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本与 mock models.json fixture（登记表 §4 ㉖）",
 }
 
 # ---------------------------------------------------------------------------

@@ -160,6 +160,12 @@ export interface WorkflowDispatchDeps {
     mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
   ) => RecordExecutionState;
+  /**
+   * [workflow2 resume 前置核实] 断点成员活态事实读取（记录域唯一事实源）：按 recordId
+   * 读内存执行态。findRunningMembers 据此判「仍在收敛」——只判内存（getMutable），
+   * 磁盘 stale-running 交派发链冷查的异进程探针裁决，本查询不越权猜测。
+   */
+  readonly peekMemberMemory: (recordId: string) => RecordExecutionState | undefined;
   /** NotifyHost（record 级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -367,6 +373,24 @@ export class WorkflowDispatch {
    * / 未命中 → 返回 undefined，调用方走新建路径。调用前提 = 路由/预检/identity 的
    * 同步拒绝序列已在调用方先行完成（D3 顺序红线不受本拆分影响）。
    */
+  /**
+   * [workflow2 resume 前置核实] 断点成员收敛事实查询：按成员绑定池找 record，再以
+   * **内存存活态**判「仍在收敛」——本进程持有的 running record 恒在内存（archive
+   * 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程探针裁决，
+   * 本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的名字子集；
+   * 引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
+   */
+  async findRunningMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
+    const running: string[] = [];
+    for (const name of names) {
+      const recordId = await lookupMemberRecordId(parentRunId, name, this.memberReusePoolIo);
+      if (recordId === undefined) continue;
+      const memory = this.deps.peekMemberMemory(recordId);
+      if (memory !== undefined && memory.status === "running") running.push(name);
+    }
+    return running;
+  }
+
   private async tryReviveWorkflowMember(
     parentRunId: string,
     memberName: string,
@@ -408,13 +432,15 @@ export class WorkflowDispatch {
       );
     }
     if (revived.kind === "inFlight") {
-      // run 内名唯一（zcode 对齐语义）——同名并行第二写者 = 同一 session 文件
-      // 双写，fail-fast 拒绝（脚本观察到本 call 失败，已飞成员不受影响）。
+      // run 内名唯一（zcode 对齐语义）——同名成员上一代尚未释放前不能开新写者（同一
+      // session 文件双写），fail-fast 拒绝（脚本观察到本 call 失败，已飞成员不受影响）。
+      // 两种真实成因都写进文案：脚本并行同名调用，或 resume 重派断点步时上一代成员
+      // 仍在收敛（正常 resume 流程已在写盘前核实释放，走到这里的多是核实与派发之间
+      // 的窄窗）——恢复动作按成因二选一，不再误导为单一「两个 agent() 在飞」。
       throw new Error(
-        `workflow member "${memberName}" (record ${memberRecordId}) is still running — ` +
-        `a run must not have two agent() calls with the same name in flight (zcode-aligned ` +
-        `name uniqueness). Recovery: await the in-flight call, or use a distinct name ` +
-        `(e.g. \`${memberName}-2\`) for the concurrent call.`,
+        `workflow member "${memberName}" (record ${memberRecordId}) is still running — a member with the same name must release before a new generation starts (zcode-aligned name uniqueness). ` +
+        `If this call is a parallel same-name dispatch, await the in-flight call or use a distinct name (e.g. \`${memberName}-2\`); ` +
+        `if it is a resume redispatch of an interrupted step, the previous generation member is still converging: re-issue the resume after it settles.`,
       );
     }
     // missing：池命中但 record 不可达（磁盘被清等实施外损耗）——按未命中降级

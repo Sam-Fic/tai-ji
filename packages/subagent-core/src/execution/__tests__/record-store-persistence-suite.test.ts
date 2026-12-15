@@ -2744,7 +2744,7 @@ describe("model-switch", () => {
       const h = makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
         assertRunNotTerminal: () => {
-          throw new Error("run already terminal (done/failed/cancelled/time_limited) — no future step to apply the override");
+          throw new Error("run already terminal (done/failed/cancelled) — no future step to apply the override");
         },
       });
       const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);

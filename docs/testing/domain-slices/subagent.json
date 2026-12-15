@@ -78,7 +78,6 @@
     "packages/renderer/src/components/panel/__tests__/SubagentTab.bundle.test.ts",
     "packages/renderer/src/components/panel/__tests__/SubagentTab.model-popover.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts",
-    "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-pure-bundle.test.ts",
     "packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts",
     "packages/runtime/src/__tests__/infra/subagent-control/**",
     "packages/runtime/src/__tests__/subagent-engine-history.test.ts",
@@ -87,6 +86,8 @@
     "packages/runtime/src/services/session/__tests__/trace-sync.test.ts",
     "packages/runtime/src/services/session/__tests__/workflow-step-merge.test.ts",
     "packages/runtime/src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts",
+    "packages/runtime/src/services/session/__tests__/workflow-journal-special-file.test.ts",
+    "packages/runtime/src/services/session/__tests__/workflow-retention.test.ts",
     "packages/runtime/src/transport/__tests__/server-ui-invalidation.test.ts",
     "packages/runtime/src/transport/__tests__/server-vid-guard.test.ts",
     "packages/runtime/test/subagent-extractor.test.ts",
@@ -99,7 +100,8 @@
     "packages/subagent-core/src/**",
     "packages/subagent-engine-sdk/src/**",
     "packages/zcode-subagent-cli/src/**",
-    "extensions/universal/structured-output/tests/delivery-gate.test.ts"
+    "extensions/universal/structured-output/tests/delivery-gate.test.ts",
+    "packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-gantt-bundle.test.ts"
   ],
   "sharedBy": {},
   "contracts": [
@@ -113,23 +115,13 @@
     }
   ],
   "e2eRules": [
-    "E2E-BATCH-01",
-    "E2E-BATCH-02",
-    "E2E-BATCH-03",
-    "E2E-BATCH-04",
     "E2E-BATCH-05",
-    "E2E-BATCH-06",
     "E2E-BATCH-07",
-    "E2E-BATCH-08",
     "E2E-BATCH-10",
-    "E2E-BATCH-11",
     "E2E-BATCH-12",
     "E2E-BATCH-13",
     "E2E-BATCH-14",
     "E2E-BATCH-15",
-    "E2E-RESUME-01",
-    "E2E-RESUME-02",
-    "E2E-RESUME-03",
     "E2E-CTRL-01"
   ],
   "w2bMountCompat": {

@@ -63,9 +63,9 @@ import {
   listRecordManifests,
   type RecordManifest,
 } from './discovery/subagents.js'
-import { readRunSnapshot, resolveWorkflows } from './discovery/workflows.js'
+import { readRunSnapshot, resolveWorkflows, isWorkflow2JournalPath, resolveWorkflow2Runs, workflow2RunsDirOf } from './discovery/workflows.js'
 import { parseSessionFile, type ParseResult } from '@zhushanwen/session-core'
-import { parseRunRecordStream, parseRunSnapshot, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
+import { parseRunSnapshot, parseWorkflow2JournalStream, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
 import { buildTreeView } from './core/tree.js'
 import { segmentTurns } from './core/turns.js'
 import { renderOutline, renderExpand, renderDetail, type OutlineOptions } from './core/render.js'
@@ -1166,12 +1166,21 @@ async function renderSingleWorkflowRun(
     contentParts: string[]
   },
 ): Promise<void> {
-  // [D16③] 概览链换源：v2 档的 stateFile = record 流路径（recordPath 锚点语义
-  // 重定义）——直读流经 parseRunRecordStream 概览（[D2] 三态 status；空流/读失败
-	// 映射 running，活跃 run 概览不退化为 skipped——红线）。record 后缀以外的
+  // [D16③] 概览链换源分流：① workflow2 journal（`<runId>.jsonl`，B11④）→ 直读流经
+  // parseWorkflow2JournalStream 概览（三态 status；step.settled.sessionFile 保跳转指针）；
+  // ② 旧 `.record.jsonl`（裁决 2=A 一刀切）→ 显式报不兼容（不解析不静默）；③ 其余
   // stateFile（v1 快照档空串 / 旧指针档 link path）走原快照链。
+  if (isWorkflow2JournalPath(wf.stateFile)) {
+    await renderRunFromWorkflow2Journal(wf, ctx)
+    return
+  }
   if (wf.stateFile.endsWith('.record.jsonl')) {
-    await renderRunFromRecordStream(wf, ctx)
+    // 旧格式显式不兼容（裁决 2=A：零旧格式解码包被，可操作错误指向新格式）
+    ctx.skippedRuns.push({ runId: wf.runId, stateFile: wf.stateFile, reason: 'legacy_format_unsupported' })
+    ctx.contentParts.push(
+      `run ${wf.runId}: legacy_format_unsupported——旧格式（.record.jsonl）已移除，不再支持读取。` +
+      `👉 新格式 run 的数据文件为 <runId>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`,
+    )
     return
   }
   const snap = await readRunSnapshot(wf.stateFile)
@@ -1191,8 +1200,8 @@ async function renderSingleWorkflowRun(
   ctx.contentParts.push(renderWorkflowOverview(overview))
 }
 
-/** [renderSingleWorkflowRun 拆分] record 流直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
-async function renderRunFromRecordStream(
+/** [renderSingleWorkflowRun 拆分] workflow2 journal 直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
+async function renderRunFromWorkflow2Journal(
   wf: WorkflowRef,
   ctx: {
     runs: WorkflowOverview[]
@@ -1207,7 +1216,7 @@ async function renderRunFromRecordStream(
   } catch {
     content = undefined // 流被清理/不可读 → 空流解析（running 兜底，不 skipped）
   }
-  const overview = parseRunRecordStream(content, wf.runId, wf.stateFile)
+  const overview = parseWorkflow2JournalStream(content, wf.runId, wf.stateFile)
   ctx.runs.push(overview)
   ctx.runIds.push(wf.runId)
   ctx.contentParts.push(renderWorkflowOverview(overview))
@@ -1253,7 +1262,13 @@ async function doWorkflow(
     // resolveSessionId 保证（kind==='ok' 前已 existsSync/扫描校验）。
     const sessionIdToPath = new Map<string, string>([[resolved.sessionId, resolved.fileName]])
     const pathToRef = new Map<string, SessionRef>()
-    workflows = await resolveWorkflows(resolved.sessionId, sessionIdToPath, pathToRef)
+    // [B11④] workflow2 journal 发现（`<runId>.jsonl` 直扫）∪ 旧注册条目通道，runId 去重
+    // （workflow2 优先）；旧格式（仅存 .record.jsonl）不进发现链——按 runId 显式查询时
+    // 走 ⑤ 的 legacy 显式报不兼容分支。
+    const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, resolved.sessionId), pathToRef)
+    const legacyRuns = await resolveWorkflows(resolved.sessionId, sessionIdToPath, pathToRef)
+    const seenRunIds = new Set(wf2Runs.map((w) => w.runId))
+    workflows = [...wf2Runs, ...legacyRuns.filter((w) => !seenRunIds.has(w.runId))]
   } catch (e) {
     throw err(
       `读取 workflow run 失败：${resolved.sessionId}（${toErrorMessage(e)}）。👉 检查 session 或用 find 重新定位。`,
@@ -1277,6 +1292,17 @@ async function doWorkflow(
   if (requestedRunId !== undefined) {
     selected = workflows.filter((w) => w.runId === requestedRunId)
     if (selected.length === 0) {
+      // [B11④ 裁决 2=A] per-id 查询命中仅存旧格式的 run（workflow/runs/ 下只有
+      // `<runId>.record.jsonl`，无新格式 `<runId>.jsonl`）→ 显式报不兼容（可操作
+      // 错误指路新格式），不落「无匹配」泛化提示。
+      const legacyPath = join(workflow2RunsDirOf(agentDir, resolved.sessionId), `${requestedRunId}.record.jsonl`)
+      if (existsSync(legacyPath)) {
+        const text =
+          `run ${requestedRunId}: legacy_format_unsupported——旧格式（.record.jsonl）已移除，不再支持读取。` +
+          `👉 新格式 run 的数据文件为 <runId>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`
+        const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
+        return { content: [{ type: 'text', text }], details }
+      }
       // ES-wf-runid-not-found：列出可用 runId + 👉（不抛错，与 F2 多匹配消歧同构）
       const lines = allRunIds.map((rid) => `  ${rid}`).join('\n')
       const text =

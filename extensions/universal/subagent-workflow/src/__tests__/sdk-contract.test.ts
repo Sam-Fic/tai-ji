@@ -43,31 +43,9 @@ vi.mock(
   },
 );
 
-import { registerWorkflowsCommand } from "../interface/command/commands.ts";
 import { registerSubagentTool } from "../interface/tool/subagent-tool.ts";
 import { registerSubagentsCommand } from "../interface/command/subagents.ts";
-import type { LauncherDeps } from "@zhushanwen/subagent-core";
 import { mockExtensionApi } from "@zhushanwen/subagent-core/testing/execution/__tests__/helpers/mock-extension-api.ts";
-
-/**
- * 构造最小 LauncherDeps mock（契约测试只捕获 handler，从不调用它，
- * 故 deps 字段全为占位 no-op 即可——registerWorkflowsCommand 注册时不读 deps，
- * 仅存入 handler 闭包）。
- *
- * 用 `as unknown as LauncherDeps` 与 orchestration/__tests__ 同模式（该类型字段多，
- * 全字段构造冗余；占位足够此处断言注册名 + handler arity 的需要）。
- */
-function makeLauncherDepsStub(): LauncherDeps {
-  return {
-    registry: { get: vi.fn() },
-    runs: new Map(),
-    store: { save: vi.fn(), loadAll: vi.fn(async () => []) },
-    workerHost: { start: vi.fn() },
-    runner: { run: vi.fn() },
-    log: vi.fn(),
-    eventBus: { emit: vi.fn() },
-  } as unknown as LauncherDeps;
-}
 
 // ============================================================
 // /subagents command 契约
@@ -92,38 +70,6 @@ describe("/subagents command contract [MANDATORY]", () => {
     registerSubagentsCommand(pi);
     expect(capturedHandler).toBeDefined();
     // function.length 反映必填参数数（ctx 至少是第 2 个）
-    expect(capturedHandler!.length).toBeGreaterThanOrEqual(2);
-  });
-});
-
-// ============================================================
-// /workflows command 契约 [MANDATORY]
-// ============================================================
-//
-// registerWorkflowsCommand(api, getRuns, deps) 注册名为 "workflows" 的命令，
-// handler 是 (args, ctx)。与 /subagents 同构的注册契约——此处锁住注册名 + handler arity，
-// 防止重构时改名或丢参数导致 /workflows 命令失效。
-describe("/workflows command contract [MANDATORY]", () => {
-  it("registers a command named 'workflows'", () => {
-    let registeredName: string | undefined;
-    const pi = mockExtensionApi({
-      registerCommand: (name: string) => { registeredName = name; },
-    });
-    // getRuns / deps 契约测试不调用 handler，传最小合法值即可
-    registerWorkflowsCommand(pi, () => new Map(), makeLauncherDepsStub());
-    expect(registeredName).toBe("workflows");
-  });
-
-  it("handler accepts (args, ctx) — two parameters", () => {
-    let capturedHandler: ((...args: unknown[]) => unknown) | undefined;
-    const pi = mockExtensionApi({
-      registerCommand: (_name: string, command: { handler: (...args: unknown[]) => unknown }) => {
-        capturedHandler = command.handler;
-      },
-    });
-    registerWorkflowsCommand(pi, () => new Map(), makeLauncherDepsStub());
-    expect(capturedHandler).toBeDefined();
-    // function.length 反映必填参数数（args + ctx = 2）
     expect(capturedHandler!.length).toBeGreaterThanOrEqual(2);
   });
 });

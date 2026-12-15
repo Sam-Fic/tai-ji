@@ -228,14 +228,14 @@ describe("review-fix-loop.js buildCallRecord（calls[] 十字段条目）", () =
     const { buildCallRecord } = loadScriptFns(logs);
     buildCallRecord({
       batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p", meta: { value: "ok", error: "agent timeout" },
+      prompt: "p", meta: { ok: false, value: "ok", error: { code: "x", message: "agent timeout" } }, // ok:false 失败信封
     });
     buildCallRecord({
       batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p", meta: { durationMs: 5 }, // returnMeta 在但 usage 缺失
+      prompt: "p", meta: { ok: true, value: {}, durationMs: 5 }, // 成功信封但 usage 缺失（透传降级）
     });
     expect(logs).toHaveLength(1);
-    expect(logs[0]).toContain("returnMeta usage/durationMs missing");
+    expect(logs[0]).toContain("envelope usage/durationMs missing");
   });
 
   it("A10 回归：多次降级调用只 WARN 一次（不逐调用刷屏）", () => {
@@ -244,7 +244,7 @@ describe("review-fix-loop.js buildCallRecord（calls[] 十字段条目）", () =
     for (let i = 0; i < 3; i++) {
       buildCallRecord({
         batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-        prompt: "p", meta: { durationMs: 5 }, // usage 缺失
+        prompt: "p", meta: { ok: true, value: {}, durationMs: 5 }, // 成功信封但 usage 缺失
       });
     }
     expect(logs).toHaveLength(1);
@@ -285,7 +285,7 @@ describe("review-fix-loop.js buildCallRecord（calls[] 十字段条目）", () =
   it("durationMs 非数（字符串/null）→ 条目记 null + WARN", () => {
     const logs: string[] = [];
     const { buildCallRecord } = loadScriptFns(logs);
-    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: { durationMs: "1200", usage: {} } }).durationMs).toBeNull();
+    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: { ok: true, value: {}, durationMs: "1200", usage: {} } }).durationMs).toBeNull();
     expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: { durationMs: null, usage: {} } }).durationMs).toBeNull();
     expect(logs).toHaveLength(1);
   });
@@ -442,13 +442,15 @@ describe("review-fix-loop.js fixAgent=fallow-scan 显式拒收（RX2-F2）", () 
   ) => (this: unknown, ...args: unknown[]) => Promise<unknown>;
 
   const RFL_PATH = join(__dirname, "..", "..", "workflows", "review-fix-loop.js");
-  const runner = new AsyncFunction("workerData", "$ARGS", "require", "log", "$MODEL", WORKFLOW_SOURCE + "\n");
+  // workflow2 物种（F2/F7）：产物读 $CTX（沙箱只读执行上下文）；旧 $MODEL/workerData
+  // 形参保留（产物已不读，多余形参无害）。
+  const runner = new AsyncFunction("workerData", "$ARGS", "require", "log", "$MODEL", "$CTX", WORKFLOW_SOURCE + "\n");
   const requireFromTest = createRequire(import.meta.url);
 
   /** 跑整脚本顶层；两个用例的参数形态都必然 reject（fail-fast），resolve 即测试失败。 */
   async function runTopLevelExpectThrow(args: Record<string, unknown>): Promise<string> {
     try {
-      await runner({ scriptPath: RFL_PATH }, args, requireFromTest, () => {}, "probe-model");
+      await runner({ scriptPath: RFL_PATH }, args, requireFromTest, () => {}, "probe-model", { runId: "probe-run", workspace: process.cwd(), model: "probe-model" });
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
@@ -718,7 +720,7 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
       expect(captured[0].commitInstr).toBe("COMMIT-INSTR");
     });
 
-    it("调用字段：schema 恒等 fixSchema、model=MODEL、returnMeta=true、agent=FIX_DEF.path", () => {
+    it("调用字段：schema 恒等 fixSchema、model=MODEL、name=FIX_DEF.name-<gid>（旧 returnMeta 契约随物种退役）、agent=FIX_DEF.path", () => {
       const { sandbox, captured } = callsSandbox({
         fixGroups: [{ id: "G7", issueIds: ["A-1"] }],
         entries: [{ id: "A-1", severity: "major", title: "alpha" }],
@@ -727,20 +729,20 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
       const { groupCalls } = loadFns(sandbox);
       expect(groupCalls[0].schema).toBe(FIX_SCHEMA);
       expect(groupCalls[0].model).toBe("model/x");
-      expect(groupCalls[0].returnMeta).toBe(true);
+      expect(groupCalls[0].returnMeta).toBeUndefined();
       expect(groupCalls[0].agent).toBe("/agents/fx.md");
-      expect(groupCalls[0].description).toBe("fxagent-G7");
+      expect(groupCalls[0].name).toBe("fxagent-G7");
       expect(captured).toHaveLength(1);
     });
 
-    it("FIX_DEF=null → description 兜底 fix-<gid>，无 agent 键（通用 subagent 路径）", () => {
+    it("FIX_DEF=null → name 兜底 fix-<gid>，无 agent 键（通用 subagent 路径）", () => {
       const { sandbox } = callsSandbox({
         fixGroups: [{ id: "G1", issueIds: ["A-1"] }],
         entries: [{ id: "A-1", severity: "major", title: "alpha" }],
         fixDef: null,
       });
       const { groupCalls } = loadFns(sandbox);
-      expect(groupCalls[0].description).toBe("fix-G1");
+      expect(groupCalls[0].name).toBe("fix-G1");
       expect(Object.prototype.hasOwnProperty.call(groupCalls[0], "agent")).toBe(false);
     });
 
@@ -753,7 +755,7 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
         fixesCaution: [],
       });
       const { groupCalls } = loadFns(sandbox);
-      expect(groupCalls[0].description).toBe("named-only-G3");
+      expect(groupCalls[0].name).toBe("named-only-G3");
       expect(Object.prototype.hasOwnProperty.call(groupCalls[0], "agent")).toBe(false);
       expect(captured[0].reportPath).toBe("");
       expect(captured[0].caution).toEqual([]);

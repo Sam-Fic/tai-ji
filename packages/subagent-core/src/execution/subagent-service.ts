@@ -495,6 +495,9 @@ export class SubagentService {
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
       createRecordForMode: (identity, opts, mode, originFields) =>
         this.recordAccess.createRecordForMode(identity, opts, mode, originFields),
+      // [workflow2 resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
+      // findRunningMembers 消费）。
+      peekMemberMemory: (recordId) => this.store.getMutable(recordId),
       getNotifyHost: () => this.notifyHost,
       getStreamSink: () => this.streamSink,
       getUiObservability: () => this.uiObservability,
@@ -1016,6 +1019,17 @@ export class SubagentService {
     stepIndex?: number,
   ): Promise<WorkflowAgentResult> {
     return this.workflowDispatch.executeWorkflowAgent(opts, parentRunId, signal, onEvent, stream, stepIndex);
+  }
+
+  /**
+   * [workflow2 resume 前置核实] 断点成员收敛事实查询（Workflow2EnginePorts.
+   * findRunningMembers 的宿主半边）：workflow2 引擎在 resume 写盘前查询断点步骤成员
+   * 是否仍在本进程收敛中（成员绑定池 + 记录域内存活态），仍在收敛即拒 resume——
+   * 避免重派撞派发链 inFlight fail-fast 把断点步打永久 failed。纯事实查询，零副作用
+   * 零计时（不翻边不注册；回收收敛后重发 resume 即可）。
+   */
+  findRunningWorkflowMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
+    return this.workflowDispatch.findRunningMembers(parentRunId, names);
   }
 
   /**

@@ -197,7 +197,7 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 ---
 
 
-> [STALE 2026-09-13] 本文撰写于 subagent-workflow 重构前：档位 A 的 L1 harness（`worker-script-builder.ts` + `worker-script-builder-runtime.test.ts`）已随重构并入 host/injectors 而删除，同名等价物不存在（现行源码见 `extensions/universal/subagent-workflow/src/{host,injectors}/`）。仅保留仍然有效的章节：§2 断言价值层级方法论、§3 档位 C real E2E 结论、§4 pi-mono 参考模式、§5 决策树；现存测试覆盖 = `extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts`（L1.5）+ `e2e/workflow-thinkinglevel-real.spec.ts`（L2/L3）。
+> [STALE 2026-09-13] 本文撰写于 subagent-workflow 重构前：档位 A 的 L1 harness（`worker-script-builder.ts` + `worker-script-builder-runtime.test.ts`）已随重构并入 host/injectors 而删除，同名等价物不存在（现行源码见 `extensions/universal/subagent-workflow/src/{host,injectors}/`）。仅保留仍然有效的章节：§2 断言价值层级方法论、§3 档位 C real E2E 结论、§4 pi-mono 参考模式、§5 决策树；现存测试覆盖 = workflow2 引擎域单测（`packages/subagent-core/src/workflow2/__tests__/`，含 engine-resume / sandbox / journal-store-robustness）+ `e2e/workflow-thinkinglevel-real.spec.ts`（L2/L3）。
 >
 > **定位**：[TEST-STRATEGY.md](../TEST-STRATEGY.md) 的分层 SSOT 覆盖「单元/集成/E2E mock 层/dev 冒烟」，[00-overview.md](./00-overview.md) 覆盖「app 级 real-mode Playwright E2E」。本文补两者之间的空白——**extension（尤其 `extensions/universal/subagent-workflow`）层如何做运行时断言**：从源码字符串断言（L0）一路到真实 LLM（L3）。
 >
@@ -248,7 +248,7 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 
 - **真实程度**：覆盖「`actionRun` 把 `params.model` 塞进 `RunSpec.model`」+「`worker-host` 把 `spec.model` 透传到 workerData」这两段生产代码。
 - **确定性**：✅ 完全确定（真 lifecycle + 真 JsonlRunStore temp dir，mock runner）。
-- **现存实现**：[`extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts`](../../extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts) 的 `makeMockRunner()`——`runner.run` 是 `vi.fn`，`mock.calls[N][0]` 即 AgentCall 的 `opts`（含 `opts.model`）。
+- **现存实现**：workflow2 引擎域单测（`packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts` 等）——model/thinkingLevel 在 dispatchStep → toAgentCallOpts 的流转由 `commands-subagent-model.test.ts` 与 `engine-resume.test.ts` 锚定。
 - **何时用**：改动涉及 model/thinkingLevel 字段在 actionRun → RunSpec → workerData 的流转时，本档位是回归防线。
 
 ---
@@ -340,7 +340,7 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 验证目标 | 档位 | 文件 | 价值层级 |
 |---|---|---|---|
-| run-level 字段流转（actionRun → RunSpec → workerData → agent-call opts）| B | [`extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts`](../../extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts) | L1.5 |
+| run-level 字段流转（dispatchStep → toAgentCallOpts → 引擎派发 opts）| B | `packages/subagent-core/src/workflow2/__tests__/`（engine-resume / commands-subagent-model） | L1.5 |
 | runSpawn（spawn pi 子进程的业务逻辑）| mock spawn | `run-spawn-integration.test.ts` 等（FakeChild）| L0.5（mock 边界 = spawn）|
 | workflow agent() thinkingLevel 端到端（per-call）| C real | `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 |
 
@@ -352,7 +352,7 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 文件 | 作用 |
 |---|---|
-| `extensions/universal/subagent-workflow/src/__tests__/workflows-e2e.test.ts` | L1.5 真 lifecycle + mock runner（现行 SSOT）|
+| `packages/subagent-core/src/workflow2/__tests__/`（engine-resume 等） | L1.5 真 journal + 引擎域单测（现行 SSOT）|
 | `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 real LLM E2E 模板 |
 | `e2e/fixtures/launch-app-real.ts` | real-mode Electron launch fixture |
 | `~/GitApp/pi-ecosystem/pi-mono/packages/ai/src/providers/faux.ts` | pi faux provider（mock LLM 边界）|

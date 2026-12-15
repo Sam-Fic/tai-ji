@@ -1,11 +1,12 @@
 /**
  * parseWorkflowResultNotify 单测（对话流系统通知渲染升级 D5）。
  *
- * 覆盖：reason 三态判定（completed / 失败族四值 / 词表外与缺失 → neutral）+ 防御矩阵——
+ * 覆盖：reason 三态判定（completed / 失败族三值 / 词表外与缺失 → neutral）+ 防御矩阵——
  * runId 缺失、非 string、空串、details 非对象形态 → null（消息级中性）。
  *
  * 判据词表 = shared/src/workflow.ts 的 WorkflowDoneReason 镜像：
- * completed / failed / aborted / budget_limited / time_limited。
+ * completed / failed / aborted / budget_limited（time_limited 已随 ADR-0190/E18
+ * 墙钟判死退役从词表删除，落在词表外 → neutral）。
  *
  * 消费点：core message-turns notifySummary 派生（去重键 = runId；failed → failedCount，
  * neutral → neutralCount）。生产端 = extensions/universal/subagent-workflow notifyDone。
@@ -35,8 +36,8 @@ describe('parseWorkflowResultNotify 合法输入与三态判定', () => {
     })
   })
 
-  it('reason 失败族四值 → outcome failed（failed / aborted / budget_limited / time_limited）', () => {
-    for (const reason of ['failed', 'aborted', 'budget_limited', 'time_limited']) {
+  it('reason 失败族三值 → outcome failed（failed / aborted / budget_limited）', () => {
+    for (const reason of ['failed', 'aborted', 'budget_limited']) {
       expect(parseWorkflowResultNotify({ ...doneDetails, reason })).toEqual({
         runId: 'wf-1783679279983-hlpc46',
         outcome: 'failed',
@@ -77,6 +78,9 @@ describe('parseWorkflowResultNotify reason 缺失/词表外 → 记录级 neutra
     expect(parseWorkflowResultNotify({ ...doneDetails, reason: 'circular' })?.outcome).toBe('neutral')
     expect(parseWorkflowResultNotify({ ...doneDetails, reason: 'invalid_args' })?.outcome).toBe('neutral')
     expect(parseWorkflowResultNotify({ ...doneDetails, reason: 'completed ' })?.outcome).toBe('neutral')
+    // [E18 收口] time_limited 已随 ADR-0190 墙钟判死退役从 WorkflowDoneReason 删除——
+    // 旧载荷落词表外 → neutral（退役值拒收在场的正向钉，不复活兼容臂）。
+    expect(parseWorkflowResultNotify({ ...doneDetails, reason: 'time_limited' })?.outcome).toBe('neutral')
   })
 })
 

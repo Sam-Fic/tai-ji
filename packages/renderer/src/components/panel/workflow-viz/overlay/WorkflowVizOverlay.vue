@@ -32,17 +32,13 @@
   只有两路（点遮罩 / 右上关闭按钮，均走 OverlayShell 的 close 事件 → 本层 close() 上抛）。
 
   单例语义：壳自身无实例状态残留——「开新 run 切内容」由挂载方保持单实例并切换
-  props（run/dag），切换 run 时 DAG 视口重置在画布组件内处理（D11③）。D10 回落：
-  本壳**不内置** Guard——Guard（WorkflowVizOverlayGuard）由挂载方包在壳外（errorCaptured
-  只捕获后代错误，壳自身 render 帧的错误只有父层能捕）；壳经 emits 暴露回落链所需语义
-  （close / select / retry-dag），fallback 动作序列的接线归 U6（WorkflowVizOverlayHost）。
+  props（run/skeleton）。D10 回落：本壳**不内置** Guard——Guard（WorkflowVizOverlayGuard）
+  由挂载方包在壳外（errorCaptured 只捕获后代错误，壳自身 render 帧的错误只有父层能捕）；
+  壳经 emits 暴露回落链所需语义（close），fallback 动作序列的接线归 U6（WorkflowVizOverlayHost）。
 
-  数据边界（u4 与 u5 的派生单处分工）：节点七态映射（nodeStates）与已用时长
-  （elapsedMs，含 D9 中断停走口径）为已派生输入——单点实现在 renderer 侧
-  gantt-segments 派生（deriveNodeStatus）与 workflowStore（deriveWorkflowRunElapsedMs），
-  本壳纯展示不自行判定；DAG 不可得的降级形态（原因码 + parse_failed 重试入口 +
-  按 phase 分组只读列表）在本壳实现（上区行为，数据 = run.agentCalls；unsupported
-  附方言 findings 摘要列表，独立组件 WorkflowVizUnsupported，不渲染空图）。
+  数据边界（u4 与 u5 的派生单处分工）：已用时长（elapsedMs，含 D9 中断停走口径）
+  为已派生输入——单点实现在 workflowStore（deriveWorkflowRunElapsedMs），本壳纯展示
+  不自行判定；骨架不可得的降级形态（原因码提示）在本壳实现（上区行为）。
 
   纵向份额（D1 常量口径）：上区 flex-[1.6] / 下区 flex-1 = 61.5% / 38.5%（分母 =
   面板内容高）；下 dock 低于最小可用高度时 dock 内部滚动（overflow-y-auto 既有链），
@@ -162,87 +158,25 @@
       </Button>
     </nav>
 
-      <!-- body tab=runs（显式内置分支，§7.3 不做 v-else 兜底）：上区 DAG（纵向主视图，全宽）
-           + 下区实况面板 dock（slot），份额 1.6:1 -->
+      <!-- body tab=runs（显式内置分支，§7.3 不做 v-else 兜底）：上区画布（纵向主视图，全宽）
+           + 下区实况面板 dock（slot），份额 1.6:1。
+           [cleanup-legacy] 双层画布唯一分支：WorkflowVizCanvas（静态骨架 + 运行实例双层，
+           零 unsupported 拒绝页）。旧 DAG 链（legacy run 分支 / 蓝图伴生模块 / 不支持页）
+           已随旧引擎退役；骨架缺失（拉取失败/未就绪）走错误提示或加载态。
+           -->
       <div v-if="tab === 'runs'" class="flex min-h-0 flex-1 flex-col">
         <aside
           class="relative flex min-h-0 flex-[1.6] flex-col"
           data-testid="wfvz-overlay-dag-pane"
         >
-          <!-- DAG 就绪：画布 + 未匹配分组同链（v-else-if/v-else 降级与解析中接续本链——三态互斥） -->
-          <template v-if="dag !== null">
-          <WorkflowVizDag
-            :dag="dag"
-            :node-states="nodeStates"
-            :instances-by-node="instancesByNode"
-            :run-status="run?.status"
-            :run-outcome="run?.outcome"
-            :active-phase="activePhase"
-            @select="(payload) => emit('select', payload)"
+          <template v-if="skeleton !== null && skeleton !== undefined">
+          <WorkflowVizCanvas
+            :run="run ?? emptyRunView"
+            :skeleton="skeleton"
+            @open-agent="(call) => emit('open-agent', call)"
           />
-          <!-- D4 状态图例：实例行 dot 四态 + 未触发（方案 C 后画布可见形态；卡片本体
-               中性不进图例），dot 类与实例行/占位行同源（「图例 = DAG 的图例」）；停止
-               叠加两档说明由容器 title 承载；绝对定位层不占画布布局流，pointer-events-none
-               不拦截节点点击与缩放手势（V3-wf⑤） -->
-          <div
-            class="pointer-events-none absolute bottom-2 left-3 flex items-center gap-3 rounded-sm border border-hairline bg-surface px-2.5 py-1.5"
-            :title="t('panel.workflowViz.legendStopTitle')"
-            data-testid="wfvz-dag-legend"
-          >
-            <span
-              v-for="entry in legendEntries"
-              :key="entry.key"
-              class="inline-flex items-center gap-1.5 text-[length:var(--text-2xs)] text-neutral-mid"
-            >
-              <svg class="size-2 shrink-0" viewBox="0 0 8 8" aria-hidden="true">
-                <!-- dot fill 单类（dotClass 预组装，含未触发的淡化形态）——禁另挂基础
-                     fill 类：Tailwind 同属性任意值类按值字母序发射，双类并存时
-                     neutral-dim 后发覆盖 tone 色（tone.ts 模块注释载机制与根因） -->
-                <circle
-                  :class="entry.dotClass"
-                  cx="4"
-                  cy="4"
-                  r="4"
-                  :data-testid="`wfvz-dag-legend-dot-${entry.key}`"
-                />
-              </svg>
-              {{ entry.label }}
-            </span>
-          </div>
-          <!-- 未匹配实例分组（D2⑥：零命中/歧义实例不静默丢弃——画布下方按 phase
-               分组的指定展示侧；正常 run 无未匹配实例时零渲染，画布不受影响） -->
-          <div
-            v-if="unmatchedGroups.length > 0"
-            class="flex max-h-[35%] flex-none flex-col gap-1 overflow-y-auto border-t border-hairline px-3 py-2"
-            data-testid="wfvz-overlay-unmatched"
-          >
-            <p class="text-[length:var(--text-3xs)] font-semibold text-neutral-dim">{{ t('panel.workflowViz.unmatchedGroupTitle') }}</p>
-            <div
-              v-for="group in unmatchedGroups"
-              :key="group.phase"
-              class="flex flex-col gap-0.5"
-              :data-testid="`wfvz-overlay-unmatched-group-${group.phase || 'unknown'}`"
-            >
-              <p class="text-[length:var(--text-3xs)] text-neutral-faint">{{ group.phase || t('panel.workflowViz.unmatchedPhaseUnknown') }}</p>
-              <div
-                v-for="item in group.items"
-                :key="item.call.id"
-                class="flex items-center gap-2 rounded-sm px-1 py-[3px]"
-                :data-ambiguous="item.ambiguous ? 'true' : 'false'"
-                :data-hit-count="item.hitCount"
-                data-testid="wfvz-overlay-unmatched-item"
-              >
-                <span class="size-1.5 shrink-0 rounded-full" :class="callDotClass(item.call.status)" />
-                <span class="min-w-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ item.call.agent }}</span>
-                <span
-                  class="ml-auto shrink-0 font-mono text-[length:var(--text-3xs)]"
-                  :class="item.ambiguous ? 'text-warn' : 'text-neutral-dim'"
-                >{{ unmatchedNote(item) }}</span>
-              </div>
-            </div>
-          </div>
           </template>
-          <!-- DAG 不可得：降级列表 + 原因码（parse_failed 附重试入口；unsupported 附 findings 摘要，不渲染空图） -->
+          <!-- 骨架不可得（journal 缺失/路径拒绝/无首帧源码/通道错误）：错误提示单点。 -->
           <div
             v-else-if="dagError"
             class="flex flex-col gap-2 overflow-y-auto p-3"
@@ -256,39 +190,6 @@
               data-testid="wfvz-overlay-dag-error-code"
             >
               {{ dagError.code }}
-            </div>
-            <!-- unsupported 态：方言 findings 摘要列表（独立组件 WorkflowVizUnsupported） -->
-            <WorkflowVizUnsupported
-              v-if="dagError.code === 'unsupported'"
-              :findings="dagError.findings"
-            />
-            <Button
-              v-if="dagError.code === 'parse_failed'"
-              variant="ghost"
-              size="sm"
-              data-testid="wfvz-overlay-dag-retry"
-              @click="emit('retry-dag')"
-            >
-              {{ t('panel.workflowViz.dagRetryParse') }}
-            </Button>
-            <!-- 降级列表：按 phase 分组的调用点只读形态 -->
-            <div
-              v-for="group in fallbackGroups"
-              :key="group.phase"
-              class="flex flex-col gap-0.5"
-              :data-testid="`wfvz-overlay-dag-fallback-group-${group.phase}`"
-            >
-              <p v-if="hasExplicitPhases" class="text-[length:var(--text-3xs)] font-semibold text-neutral-dim">{{ group.phase }}</p>
-              <div
-                v-for="call in group.calls"
-                :key="call.id"
-                class="flex items-center gap-2 rounded-sm px-1 py-[3px]"
-                :data-state="call.status"
-                data-testid="wfvz-overlay-dag-fallback-call"
-              >
-                <span class="size-1.5 shrink-0 rounded-full" :class="callDotClass(call.status)" />
-                <span class="truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ call.agent }}</span>
-              </div>
             </div>
           </div>
           <!-- 解析中 -->
@@ -350,25 +251,18 @@ import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LucideIcon } from '@lucide/vue'
 import { ChevronDown, Workflow } from '@lucide/vue'
-import { WORKFLOW_RUN_OUTCOME_LABELS, type ProviderId, type WorkflowAgentCall, type WorkflowDag, type WorkflowRunRecord } from '@taiji/shared'
-import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
-import { contributionIconComponent } from '@taiji/ui'
+import { WORKFLOW_RUN_OUTCOME_LABELS, type ProviderId, type WorkflowAgentCall, type WorkflowRunRecord } from '@taiji/shared'
 import { Button } from '@/components/ui/button'
 import { PopoverTrigger } from '@/components/ui/popover'
 import ModelSelectPopover from '@/components/panel/ModelSelectPopover.vue'
 import { ViewHost } from '@taiji/ui/extension-host'
-import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 import { useOverlayControl } from '@taiji/core/domain/overlay'
 import { deriveOverlayTabSegments, type OverlayTabSegment } from '@taiji/core/domain/overlay'
 import OverlayShell from './OverlayShell.vue'
-import WorkflowVizUnsupported from './WorkflowVizUnsupported.vue'
-import WorkflowVizDag from '../dag/WorkflowVizDag.vue'
-import { dotTone, UNTRIGGERED_DOT_TONE } from '../dag/tone'
-import { SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
-import { buildFallbackGroups, buildUnmatchedGroups, hasExplicitPhase as hasAnyExplicitPhase, type FallbackGroup, type UnmatchedGroup } from './overlay-fallback-groups'
+import WorkflowVizCanvas from '../canvas2/WorkflowVizCanvas.vue'
+import { formatDuration, segmentIconComponent, SCHEDULER_MODAL_VIEW_ID, type OverlayTab } from './workflow-viz-overlay'
 import type { OverlayKind } from '@taiji/core/domain/overlay'
-import type { WorkflowUnmatchedInstance } from '../blueprint-match'
-import type { WorkflowVizDagClickPayload, WorkflowVizDagNodeStatus } from '../dag/types'
+import type { VizSkeleton } from '../canvas2/derive-runtime-canvas'
 import type { WorkflowVizDagLoadError } from './types'
 
 // CanvasPane 异步导入（problem-solve-canvas §3.1(3)：画布主体与 workflow 壳主 chunk 解耦）
@@ -379,26 +273,17 @@ const props = withDefaults(
     open: boolean
     /** 当前 run 记录（getWorkflows 通道；null = 数据未就绪，header 出空骨架）。 */
     run: WorkflowRunRecord | null
-    /** DAG 蓝图（getWorkflowDag 成功臂；null + dagError=null = 解析中）。 */
-    dag: WorkflowDag | null
-    /** DAG 不可得归一错误（null = 通道正常）。 */
+    /** 骨架不可得归一错误（null = 通道正常）。 */
     dagError: WorkflowVizDagLoadError | null
+    /**
+     * 静态骨架（workflow2 run 的 getWorkflowDag reply 附加字段，经形状守卫窄化；
+     * null = 未就绪——加载态接管）。
+     */
+    skeleton?: VizSkeleton | null
     /** 一级 tab 展示态（受控——SSOT 在控制器 workflow-viz-overlay.ts，Host 透传；壳纯展示不持有）。 */
     tab?: OverlayTab
     /** scheduler tab 内容的所属会话（ViewHost per-session 分区键；缺省 = 取不到树走 hidden 空态）。 */
     schedulerSessionId?: string
-    /** 节点七态映射（已派生输入，透传画布；派生单处在 u5）。 */
-    nodeStates?: Record<string, WorkflowVizDagNodeStatus>
-    /** 当前 phase 分区（已派生输入，透传画布）。 */
-    activePhase?: string | null
-    /**
-     * 执行实例挂接映射（已派生输入，透传画布——匹配+展示派生单处在容器 Host，
-     * deriveDisplayDag 产物 instancesByNode：键 = 展示键（复制节点 `<nodeId>@<phase>`，
-     * 单分区节点 node.id）；节点实例行渲染 + 增高节点布局高度表的数据源）。
-     */
-    instancesByNode?: Map<string, WorkflowAgentCall[]>
-    /** 未匹配实例（已派生输入——匹配单处在容器 Host；仅 legacy record 可能非空，零命中/歧义不静默丢弃；壳按 phase 分组渲染画布下方的指定分组，命中数/歧义标注随行）。 */
-    unmatched?: WorkflowUnmatchedInstance[]
     /**
      * 已用时长 ms（已派生输入——D9「中断停走」口径由上层单处派生函数产出；
      * 缺省不渲染时长槽，本壳不做计时派生）。
@@ -418,10 +303,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** 关闭动作统一出口（右上关闭按钮 / 点遮罩走 close；ESC 由栈序编排器直接关 core 开合态，不经本壳）。 */
   close: []
-  /** DAG 点击上抛转发（agent 节点 / pending 节点=phase 语义 / phase 分区）。 */
-  select: [payload: WorkflowVizDagClickPayload]
-  /** DAG 解析重试（parse_failed 专属入口——失败不缓存故可重试）。 */
-  'retry-dag': []
+  /** 双层画布实例点击上抛（宿主接 AgentStreamDrawer.openAgent）。 */
+  'open-agent': [call: WorkflowAgentCall]
   /** 一级 tab 切换上抛（受控模式：tab SSOT 在控制器，Host 写回 setOverlayTab）。 */
   'update:tab': [tab: OverlayTab]
   /** run 级执行模型全切上抛（标题栏入口；切换动作/回执/switching 门在宿主）。 */
@@ -444,6 +327,9 @@ const canvasPaneSessionId = computed<string>(() => {
   return cur !== null && cur.kind === 'canvas' ? cur.payload.sessionId : ''
 })
 
+/** 画布空视图兜底（run 记录未就绪窗口——骨架先到时画布先画静态层，实例层随记录到达）。 */
+const emptyRunView = computed(() => ({ status: 'running' as const, agentCalls: [], usedTokens: 0 }))
+
 // ── 一级 tab 条（注册表派生，容器扩展点统一 §7.3 浮层标签条行）──
 
 // 派生段集（静态：内置内容视图不随运行时状态变化；序 = OVERLAY_REGISTRY 序 = 呈现序）。
@@ -458,10 +344,6 @@ const activeSegment = computed<OverlayTabSegment | null>(() =>
  * 错名 warn + 共享组件表换算——内置段 pluginId = taiji-host，contributionId = tab 位；
  * 本壳零本地映射表，未声明/错名落统一兜底）。
  */
-function segmentIconComponent(seg: OverlayTabSegment): LucideIcon {
-  return contributionIconComponent({ pluginId: HOST_PLUGIN_ID, contributionId: seg.value, icon: seg.icon })
-}
-
 /**
  * 段文案（§6.16④ 内置项恒走 labelKey；runs 段显式内置——workflow 注册表条目的 labelKey
  * 是浮层标题键而非 tab 标签键（条目语义 = 条目文本），runs 保留既有 tab 标签键）。
@@ -495,33 +377,6 @@ function onTabClick(value: OverlayTab): void {
   emit('update:tab', value)
 }
 
-// ── D4 状态图例（画布可见形态 + 停止叠加说明；挂 DAG 区左下，绝对定位不占布局流）──
-
-/**
- * 图例描述画布实际可见形态（方案 C 后 = 实例行 dot 四态 + 未触发占位；卡片本体
- * 中性无状态，不再进图例）：running / done / failed / cancelled 消费 dag/tone.ts
- * 的 dotTone（与实例行 dot 同源的单一事实源）；「未触发」= 0 实例占位卡 dot（消费
- * dag/tone.ts 的 UNTRIGGERED_DOT_TONE，与节点占位卡 dot 同源；中性淡化，与实例
- * 行点区分）。cancelled（§3.3.8 run 终局收尾在途成员，中性档）与 run 级 outcome
- * 文案同词「已取消」。
- * 停止叠加两档不进常驻图例，由图例容器 title 承载说明（i18n legendStopTitle）。
- */
-const LEGEND_ENTRIES = [
-  { status: 'running', labelKey: 'panel.sideDrawer.workflowRunning' },
-  { status: 'done', labelKey: 'panel.workflowViz.statusDone' },
-  { status: 'failed', labelKey: 'panel.workflowViz.statusFailed' },
-  { status: 'cancelled', labelKey: 'panel.workflowViz.statusCancelled' },
-] as const satisfies ReadonlyArray<{ status: WorkflowVizDagNodeStatus; labelKey: string }>
-
-/** 图例条目（序：运行中 / 完成 / 失败 / 已取消 / 未触发）。 */
-const legendEntries = computed(() => [
-  ...LEGEND_ENTRIES.map((entry) => ({
-    key: entry.status,
-    label: t(entry.labelKey),
-    dotClass: dotTone(entry.status),
-  })),
-  { key: 'untriggered', label: t('panel.workflowViz.callPointUntriggered'), dotClass: UNTRIGGERED_DOT_TONE },
-])
 
 // ── 关闭通道（壳两通道：按钮/遮罩统一 close 事件上抛；ESC 归编排器）──
 
@@ -546,7 +401,7 @@ const pillDotClass = computed(() => {
   if (run.status === 'running') return 'bg-accent'
   if (run.status === 'interrupted') return 'bg-neutral-dim opacity-50'
   if (run.outcome === 'done') return 'bg-success'
-  if (run.outcome === 'failed' || run.outcome === 'time_limited') return 'bg-danger'
+  if (run.outcome === 'failed') return 'bg-danger'
   return 'bg-neutral-dim opacity-50'
 })
 
@@ -561,32 +416,15 @@ const pillClass = computed(() => {
   if (run.status === 'running') return 'border-accent bg-accent-soft text-accent'
   if (run.status === 'interrupted') return 'border-hairline text-neutral-mid'
   if (run.outcome === 'done') return 'border-success bg-success-soft text-success'
-  if (run.outcome === 'failed' || run.outcome === 'time_limited') return 'border-danger bg-danger-soft text-danger'
+  if (run.outcome === 'failed') return 'border-danger bg-danger-soft text-danger'
   return 'border-hairline text-neutral-mid'
 })
-
-// ── DAG 不可得降级列表 + 未匹配实例分组（分组派生单点在 overlay-fallback-groups.ts）──
-
-const fallbackGroups = computed<FallbackGroup[]>(() => buildFallbackGroups(props.run))
-
-/** 存在显式 phase 才显示分组 header（线性脚本无 phase 不分组）。 */
-const hasExplicitPhases = computed(() => hasAnyExplicitPhase(fallbackGroups.value))
-
-const unmatchedGroups = computed<UnmatchedGroup[]>(() => buildUnmatchedGroups(props.unmatched))
-
-/** 随行标注（D2③ 原文口径：歧义 =「歧义（命中 N 个调用点）」，零命中给短标注）。 */
-function unmatchedNote(item: WorkflowUnmatchedInstance): string {
-  return item.ambiguous
-    ? t('panel.workflowViz.unmatchedAmbiguous', { n: item.hitCount })
-    : t('panel.workflowViz.unmatchedZeroHit')
-}
 
 const dagErrorLabel = computed(() => {
   const err = props.dagError
   if (!err) return ''
   switch (err.code) {
-    case 'parse_failed': return t('panel.workflowViz.dagErrorParseFailed')
-    case 'unsupported': return t('panel.workflowViz.dagErrorUnsupported')
+    case 'legacy_format_unsupported': return t('panel.workflowViz.dagErrorLegacyFormat')
     case 'no_script_source': return t('panel.workflowViz.dagErrorNoScriptSource')
     case 'record_not_found': return t('panel.workflowViz.dagErrorRecordNotFound')
     case 'path_rejected': return t('panel.workflowViz.dagErrorPathRejected')
@@ -595,21 +433,5 @@ const dagErrorLabel = computed(() => {
   }
 })
 
-// ── 展示工具 ──
-
-/** ms → 耗时（无小时档口径；换算单点在 lib/duration-format）。 */
-function formatDuration(ms: number): string {
-  return formatCompactDuration(Math.floor(ms / MS_PER_SECOND), { hours: false })
-}
-
-function callDotClass(status: WorkflowAgentCall['status']): string {
-  switch (status) {
-    case 'done': return 'bg-success'
-    case 'failed': return 'bg-danger'
-    case 'running': return 'bg-accent'
-    case 'pending': return 'bg-neutral-dim opacity-40'
-    default: return ''
-  }
-}
 </script>
 

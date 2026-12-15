@@ -24,8 +24,7 @@ import { join, dirname } from 'node:path'
 import type { ServerMessage, SubagentModelOverrideStatus, SubagentRecord } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import type { SubagentJournalEvent, SubagentJournalReport } from '@zhushanwen/extension-protocol'
-import type { RunEventFoldCheckpoint, WorkflowRecordRegisteredEntryData } from '@zhushanwen/subagent-core'
-import { getSubagentRecordsDir, resolvePiWorkflowRunsDir, getSubagentMessageResultsDir, WORKFLOW_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
+import { getSubagentRecordsDir, resolvePiWorkflowRunsDir, getSubagentMessageResultsDir } from '@zhushanwen/subagent-core'
 import { logger } from '../../../infra/logger.js'
 import { EventAdapter } from '../../../infra/pi/event-adapter.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
@@ -42,7 +41,7 @@ import type { SkillInjector, SkillInjectionResult } from '../skill-injector.js'
 import { readPiSessionLatestModelChange, DEFAULT_SUBAGENT_ENGINE } from '../subagent-engine-history.js'
 import { extractSubagentsFromSessionFile } from '../subagent-extractor.js'
 import { extractWorkflowsFromSessionFile } from '../workflow-extractor.js'
-import { projectSubagentModelDetailIntoRuns, projectV2Workflow } from '../workflow-record-projection.js'
+import { projectSubagentModelDetailIntoRuns } from '../workflow-record-projection.js'
 // [U3 D3] 同步预算/异步读入用例族：分片扫描器行为直测（软预算行边界停 + 字节级 carry）
 import { scanRecordFamilyEntriesFromSessionFile, scanRecordFamilyInSegments, type RecordFamilyScanResult } from '../session-file-extraction.js'
 
@@ -353,27 +352,6 @@ function planFramesOf(publish: ReturnType<typeof vi.fn>): unknown[] {
   return publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.planState')
 }
 
-/** v2 workflow 注册条目 entry（fixture 形态对齐 events-projection.test.ts 同名 helper）。 */
-function workflowRegisteredEntry(runId: string, recordPath: string): Record<string, unknown> {
-  return {
-    type: 'custom',
-    customType: 'workflow-record',
-    id: 'e-wf-1',
-    parentId: null,
-    timestamp: '2026-10-02T00:00:00Z',
-    data: {
-      v: 2,
-      kind: 'registered',
-      runId,
-      workflowName: 'test-flow',
-      scriptName: 'test-flow',
-      slug: 'tf',
-      startedAt: 1000,
-      recordPath,
-    },
-  }
-}
-
 function workflowFramesOf(publish: ReturnType<typeof vi.fn>): unknown[] {
   return publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate')
 }
@@ -604,10 +582,11 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       const sessionFile = join(sessionDir, '2026-01-01T00-00-00-000Z_s1.jsonl')
       mkdirSync(sessionDir, { recursive: true })
       writeFileSync(sessionFile, '')
-      const journal = join(runDir, 'wf-1.record.jsonl')
+      // [E28 收口] entry 通道已退役——journal 是唯一种子（workflow2 单文件格式，v:1 信封）
+      const journal = join(runDir, 'wf-1.jsonl')
       writeFileSync(
         journal,
-        JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'f', argsSummary: '', ts: 1000, seq: 1 }) + '\n',
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }) + '\n',
       )
 
       const meta = { id: 's1', filePath: sessionFile, cwd: '/proj' }
@@ -616,12 +595,11 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       })
       const fire = registerSession(records)
       fire('s1')
-      client.getEntries.mockResolvedValue({
-        data: { entries: [workflowRegisteredEntry('wf-1', journal)], leafId: 'e1' },
-      })
+      client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'e1' } })
 
-      // 轮 1（entry 路径送注册条目；attach 冷读抢跑 fold，asks=0）
-      records.invalidateRecordEntries('s1', 'workflow-record')
+      // 轮 1（[E28 收口] entry 通道退役：journal fold 冷读是唯一种子，首发归因
+      // = event-projection；拉取面对账 diff 恒空——水位已在冷读发布时推进）
+      records.invalidateRecordEntries('s1', 'subagent-record')
       await flushDebounce()
       await flushMicrotasks()
       expect(workflowFramesOf(publish)).toHaveLength(1)
@@ -629,7 +607,7 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       expect(round1).toHaveLength(1)
       expect(round1[0]![1]).toMatchObject({
         sessionId: 's1',
-        trigger: 'invalidate',
+        trigger: 'event-projection',
         frames: ['session.workflowUpdate'],
         workflowFolds: { 'wf-1': { fold: 'present', asks: 0 } },
       })
@@ -638,8 +616,8 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
       // 推进 → 归因发布；event-tail watch 已随 event-push-channel 退役，读活动事实
       // = routeJournalReport 送达并应用，不再有 tailer 观测行）
       const agentStarted: SubagentJournalEvent = {
-        type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100, seq: 2,
-      }
+        v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2,
+      } as unknown as SubagentJournalEvent
       appendFileSync(journal, JSON.stringify(agentStarted) + '\n')
       loggerInfo.mockClear()
       const report: SubagentJournalReport = {
@@ -666,10 +644,11 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
   })
 })
 
-describe('降级派生视图闩死修复（2026-10-02）', () => {
-  // 事故形态同源：meta 缺席窗口（pi flush 前）创建的 entry-only 派生视图此前被 ensureProjection
-  // 早退永久复用——fold 通道终身死亡。修复后 meta 可得即升级（读写触点驱动，零定时器）。
-  it('meta 缺席时降级（agentCalls 空）；meta 可得后 getWorkflows 触发升级——fold 冷读补齐 + event-projection 发布归因', async () => {
+describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役后 fold 单源）', () => {
+  // [E28 收口] 原「entry-only 降级派生视图 + meta 可得升级」语义随 workflow-record 条目
+  // 通道退役消失：meta 缺席 = 零派生视图（无列表）；meta 可得 = getWorkflows 直查建立
+  // fold 派生视图（journal 冷读，读活动事实 = 读写触点驱动，零定时器）。
+  it('meta 缺席 → 零派生视图；meta 可得后 getWorkflows 触发 fold 冷读补齐 + event-projection 发布归因', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wf-upgrade-'))
     try {
       const sessionDir = join(dir, 'sessions', 'enc-cwd')
@@ -679,12 +658,13 @@ describe('降级派生视图闩死修复（2026-10-02）', () => {
       const sessionFile = join(sessionDir, '2026-01-01T00-00-00-000Z_s1.jsonl')
       mkdirSync(sessionDir, { recursive: true })
       writeFileSync(sessionFile, '')
-      const journal = join(runDir, 'wf-1.record.jsonl')
+      // [E28 收口] journal 是唯一种子（workflow2 单文件格式，v:1 信封）
+      const journal = join(runDir, 'wf-1.jsonl')
       writeFileSync(
         journal,
         [
-          JSON.stringify({ type: 'run-created', runId: 'wf-1', workflowName: 'f', argsSummary: '', ts: 1000, seq: 1 }),
-          JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'w1', attempt: 1, ts: 1100, seq: 2 }),
+          JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+          JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
         ].join('\n') + '\n',
       )
 
@@ -695,28 +675,19 @@ describe('降级派生视图闩死修复（2026-10-02）', () => {
       })
       const fire = registerSession(records)
       fire('s1')
-      client.getEntries.mockResolvedValue({
-        data: { entries: [workflowRegisteredEntry('wf-1', journal)], leafId: 'e1' },
-      })
+      client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'e1' } })
 
-      // 阶段 1：meta 不可得 → 降级派生视图（无 tailer）→ entry 路径仍发布 run 信号（icon 形态），
-      // fold 证据 = absent（事故签名：有 icon 无 agent 的构造性成因可观测分形）
-      records.invalidateRecordEntries('s1', 'workflow-record')
+      // 阶段 1：meta 不可得 → 无派生视图（entry 通道已退役，journal 冷读无入口）→ 零 run 信号
+      records.invalidateRecordEntries('s1', 'subagent-record')
       await flushDebounce()
       await flushMicrotasks()
-      expect(workflowFramesOf(publish)).toHaveLength(1)
-      const round1 = framesPublishedEvents()
-      expect(round1[0]![1]).toMatchObject({
-        sessionId: 's1',
-        trigger: 'invalidate',
-        workflowFolds: { 'wf-1': { fold: 'absent' } },
-      })
+      expect(workflowFramesOf(publish)).toHaveLength(0)
 
-      // 阶段 2：meta 可得（pi 已 flush）→ ensureProjection 升级路径 → tailer 冷读 fold
+      // 阶段 2：meta 可得（pi 已 flush）→ ensureProjection 建立 + journal 冷读 fold
       metaVisible = true
       const upgraded = await records.getWorkflows('s1')
       expect(upgraded.records.find((r) => r.runId === 'wf-1')?.agentCalls).toHaveLength(1)
-      // 升级的 rescan 经 fireChange → 发布路径：归因 event-projection（旧代码此处永远静默）
+      // fold 冷读的 fireChange → 发布路径：归因 event-projection
       expect(framesPublishedEvents().some(([, m]) => m.trigger === 'event-projection')).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -1286,165 +1257,6 @@ describe('workflow-viz-projection', () => {
 // [session-store-layout-inversion D2/D3] run journal 生产同源目录 + 树清理
 // ── ① 派生视图透出（纯函数直调）────────────────────────────────
 
-const REGISTERED: WorkflowRecordRegisteredEntryData = {
-  v: 2,
-  kind: 'registered',
-  runId: 'run-1',
-  workflowName: 'flow',
-  scriptName: 'flow',
-  slug: 'flow',
-  startedAt: 1000,
-  recordPath: '/tmp/agent/sessions/x/workflow-state/run-1.record.jsonl',
-}
-
-/** 构造 fold 检查点最小形态（派生视图只读 created/asks/phases/state.lifecycle/runSettled）。 */
-function makeFold(overrides: Partial<RunEventFoldCheckpoint> = {}): RunEventFoldCheckpoint {
-  return {
-    state: { lifecycle: 'running' },
-    lastSeq: 5,
-    created: { runId: 'run-1', workflowName: 'flow', argsSummary: 'task=demo', ts: 1000 },
-    asks: new Map(),
-    phases: new Map(),
-    runSettled: undefined,
-    ...overrides,
-  }
-}
-
-describe('projectV2Workflow：fold 新字段透出（U3 §3.1-4）', () => {
-  it('per-call attempts / lastRetry / usage 分项透传（usage → inputTokens/outputTokens/turns，不造嵌套 usage）', () => {
-    const fold = makeFold({
-      asks: new Map([
-        [
-          0,
-          {
-            taskIndex: 0,
-            agentName: 'reviewer',
-            phase: 'review',
-            startedAt: 1100,
-            lastProgressAt: 1200,
-            attempts: 2,
-            lastRetry: { attempt: 1, backoffMs: 500, reason: 'transient boom' },
-            // core AgentUsage = SDK AgentOutcomeUsage 别名（含 turns/contextTokens）
-            usage: { input: 10, output: 20, cacheRead: 1, cacheWrite: 2, cost: 0.5, contextTokens: 40, turns: 3 },
-            settled: { outcome: 'done', durationMs: 150, ts: 1300 },
-          },
-        ],
-      ]),
-    })
-    const record = projectV2Workflow(REGISTERED, undefined, fold)
-    expect(record).not.toBeNull()
-    const call = record!.agentCalls[0]!
-    expect(call.attempts).toBe(2)
-    expect(call.lastRetry).toEqual({ attempt: 1, backoffMs: 500, reason: 'transient boom' })
-    expect(call.inputTokens).toBe(10)
-    expect(call.outputTokens).toBe(20)
-    expect(call.turns).toBe(3)
-    // usage 分项数据进协议但只经 inputTokens/outputTokens/turns 三字段——同一信息禁止双轨（u2 冻结裁决）
-    expect((call as unknown as Record<string, unknown>)['usage']).toBeUndefined()
-  })
-
-  it('无重试记录的 call 不造 attempts/lastRetry 键（缺省语义）', () => {
-    const fold = makeFold({
-      asks: new Map([
-        [0, { taskIndex: 0, agentName: 'dev', startedAt: 1100, lastProgressAt: 1200, settled: { outcome: 'done', ts: 1300 } }],
-      ]),
-    })
-    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
-    expect(call).not.toHaveProperty('attempts')
-    expect(call).not.toHaveProperty('lastRetry')
-    expect(call).not.toHaveProperty('inputTokens')
-  })
-
-  it('运行时事实字段（阶段 0）：fold 骨架行 callSite / dispatchChain / agentRef 原值透传到 agentCalls（键缺席语义）', () => {
-    const callSite = { line: 9, column: 17 }
-    const dispatchChain = [{ line: 9, column: 17 }, { line: 40, column: 3 }]
-    const fold = makeFold({
-      asks: new Map([
-        [
-          0,
-          {
-            taskIndex: 0,
-            agentName: 'reviewer',
-            phase: 'review',
-            startedAt: 1100,
-            lastProgressAt: 1200,
-            callSite,
-            dispatchChain,
-            agentRef: '/agents/reviewer.md',
-            settled: { outcome: 'done', durationMs: 150, ts: 1300 },
-          },
-        ],
-      ]),
-    })
-    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
-    expect(call.callSite).toEqual(callSite)
-    expect(call.dispatchChain).toEqual(dispatchChain)
-    expect(call.agentRef).toBe('/agents/reviewer.md')
-  })
-
-  it('运行时事实字段：骨架行不带三字段（旧 journal / 无脚本帧 / 纯 prompt）→ agentCall 不造键', () => {
-    const fold = makeFold({
-      asks: new Map([
-        [0, { taskIndex: 0, agentName: 'dev', startedAt: 1100, lastProgressAt: 1200, settled: { outcome: 'done', ts: 1300 } }],
-      ]),
-    })
-    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
-    expect(call).not.toHaveProperty('callSite')
-    expect(call).not.toHaveProperty('dispatchChain')
-    expect(call).not.toHaveProperty('agentRef')
-  })
-
-  it('运行时事实字段：agentRef 缺省（纯 prompt 调用）而坐标在场 → 三字段逐字段独立造键，不互相牵连', () => {
-    const fold = makeFold({
-      asks: new Map([
-        [
-          0,
-          {
-            taskIndex: 0,
-            agentName: 'dev',
-            startedAt: 1100,
-            lastProgressAt: 1200,
-            callSite: { line: 3, column: 10 },
-            dispatchChain: [{ line: 3, column: 10 }, { line: 8, column: 7 }],
-            settled: { outcome: 'done', ts: 1300 },
-          },
-        ],
-      ]),
-    })
-    const call = projectV2Workflow(REGISTERED, undefined, fold)!.agentCalls[0]!
-    expect(call.callSite).toEqual({ line: 3, column: 10 })
-    expect(call.dispatchChain).toHaveLength(2)
-    expect(call).not.toHaveProperty('agentRef')
-  })
-
-  it('phases 折叠透出（last-wins 单行快照；settledBy 是 fold 内部标记不透出）', () => {
-    const fold = makeFold({
-      phases: new Map([
-        ['preflight', { phase: 'preflight', startedAt: 1010 }],
-        ['review', { phase: 'review', startedAt: 1050, settledAt: 1300, settledBy: 'frame' }],
-      ]),
-    })
-    const record = projectV2Workflow(REGISTERED, undefined, fold)
-    expect(record!.phases).toEqual([
-      { phase: 'preflight', startedAt: 1010 },
-      { phase: 'review', startedAt: 1050, settledAt: 1300 },
-    ])
-    expect((record!.phases![0] as unknown as Record<string, unknown>)['settledBy']).toBeUndefined()
-  })
-
-  it('created.argsSummary 透传；fold 缺席（entry-only 降级）不造 phases/argsSummary 键', () => {
-    const withArgs = projectV2Workflow(REGISTERED, undefined, makeFold())
-    expect(withArgs!.argsSummary).toBe('task=demo')
-    expect(withArgs!.phases).toBeUndefined()
-
-    const bare = makeFold({ created: undefined, phases: new Map(), asks: new Map() })
-    const record = projectV2Workflow(REGISTERED, undefined, bare)
-    expect(record).not.toBeNull()
-    expect(record).not.toHaveProperty('argsSummary')
-    expect(record).not.toHaveProperty('phases')
-  })
-})
-
 // ── ② 水位 diff 扩两维（全链：真实 run journal + journal 推送喂入）──
 
 // [文件级并行防互踩] 分区键不用 's1'：同包 session-records-w0-observe.test.ts 的
@@ -1470,30 +1282,8 @@ function appendFrame(frame: Record<string, unknown>): void {
 function makeRecords() {
   const publish = vi.fn()
   const client = {
-    getEntries: vi.fn(async () => ({
-      data: {
-        entries: [
-          {
-            type: 'custom',
-            customType: 'workflow-record',
-            id: 'e1',
-            parentId: null,
-            timestamp: '2026-10-02T00:00:00Z',
-            data: {
-              v: 2,
-              kind: 'registered',
-              runId: 'run-1',
-              workflowName: 'flow',
-              scriptName: 'flow',
-              slug: 'flow',
-              startedAt: 1000,
-              recordPath: runJournalPath,
-            },
-          },
-        ],
-        leafId: 'e1',
-      },
-    })),
+    // [E28 收口] entry 通道退役——journal 是唯一种子（run-1.jsonl，beforeEach 落盘）
+    getEntries: vi.fn(async () => ({ data: { entries: [], leafId: 'e1' } })),
     prompt: vi.fn(async () => undefined),
   }
   const deps: SessionRecordsDeps = {
@@ -1508,12 +1298,12 @@ function makeRecords() {
   return { records, publish, client }
 }
 
-/** 订阅 + 首轮拉取（注册条目经 get_entries 喂派生视图），返回 workflowUpdate 信号读取器。 */
+/** 订阅 + 首轮触发（attach 冷读 journal fold + 拉取面对账），返回 workflowUpdate 信号读取器。 */
 async function setupFirstRound(records: SessionRecords, client: ReturnType<typeof makeRecords>['client']) {
   const handlers: Array<(sessionId: string) => void> = []
   records.subscribe({ onSessionRegistered: (h) => { handlers.push(h) } })
   for (const h of handlers) h(SID)
-  records.invalidateRecordEntries(SID, 'workflow-record')
+  records.invalidateRecordEntries(SID, 'subagent-record')
   await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
   void client
 }
@@ -1529,11 +1319,11 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
     vi.useFakeTimers()
     dir = mkdtempSync(join(tmpdir(), 'wf-viz-projection-'))
     // [session-store-layout-inversion] 生产同源目录 `<root>/<sid>/workflow/runs/`：
-    // 冷读目录（ensureProjection 注入 resolvePiWorkflowRunsDir）必须与 fixture 一致，
-    // 否则 fold 无 run-created 前置、推送增量（agent-retrying/phase-*）落空不发信号
+    // 冷读目录（ensureProjection 注入 resolvePiWorkflowRunsDir）必须与 fixture 一致
+    //（[E28 收口] workflow2 单文件格式 `<runId>.jsonl`，v:1 信封帧）
     const runJournalDir = resolvePiWorkflowRunsDir(SID)
     mkdirSync(runJournalDir, { recursive: true })
-    runJournalPath = join(runJournalDir, 'run-1.record.jsonl')
+    runJournalPath = join(runJournalDir, 'run-1.jsonl')
   })
 
   afterEach(() => {
@@ -1543,51 +1333,47 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
     rmSync(join(getSessionStoreDir(), SID), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  it('重试边沿发信号：agent-retrying 落盘（status 仍 running）→ 新增一条 workflowUpdate', async () => {
+  it('step 转态发信号：step.settled 落盘（status 翻转）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ type: 'run-created', runId: 'run-1', workflowName: 'flow', argsSummary: '', ts: 1000 })}\n` +
-      `${JSON.stringify({ type: 'agent-started', taskIndex: 0, agentName: 'reviewer', attempt: 1, phase: 'review', ts: 1100 })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "r" })', args: {} })}\n` +
+      `${JSON.stringify({ v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer', inputHash: 'h0', reuse: false })}\n`,
     )
     const { records, publish, client } = makeRecords()
     await setupFirstRound(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1) // 新 run 首发
 
-    appendFrame({ type: 'agent-retrying', taskIndex: 0, attempt: 1, backoffMs: 500, reason: 'transient', ts: 1200 })
+    appendFrame({ v: 1, type: 'step.settled', seq: 3, ts: 1200, stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 100 })
     const updates = workflowUpdates(publish)
-    expect(updates).toHaveLength(2) // 重试边沿：attempts 入 stepStatuses 指纹（盲区②修复）
+    expect(updates).toHaveLength(2) // 步骤状态翻转：stepStatuses 指纹推进
     expect(updates[1]).toEqual({ runId: 'run-1', status: 'running' })
   })
 
-  it('纯脚本 phase 转态发信号：phase-started 落盘（零 agent 事件）→ 新增一条 workflowUpdate', async () => {
+  it('纯脚本 phase 转态发信号：phase.entered 落盘（零 agent 事件）→ 新增一条 workflowUpdate', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ type: 'run-created', runId: 'run-1', workflowName: 'flow', argsSummary: '', ts: 1000 })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
     await setupFirstRound(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1)
 
-    appendFrame({ type: 'phase-started', phase: 'preflight', ts: 1050 })
+    appendFrame({ v: 1, type: 'phase.entered', seq: 2, ts: 1050, occurrenceIndex: 0, phase: 'preflight' })
     const updates = workflowUpdates(publish)
-    expect(updates).toHaveLength(2) // phases 折叠入指纹（盲区①修复：纯脚本 phase 无 agent 事件也发信号）
+    expect(updates).toHaveLength(2) // phases 折叠入指纹：纯脚本 phase 无 agent 事件也发信号
     expect(updates[1]).toEqual({ runId: 'run-1', status: 'running' })
-
-    // phase 收束（phase-settled）同样翻动指纹
-    appendFrame({ type: 'phase-settled', phase: 'preflight', ts: 1060 })
-    expect(workflowUpdates(publish)).toHaveLength(3)
   })
 
-  it('worker-log 不纳入 diff 维度（D4 已接受代价）：追加日志帧不发新信号', async () => {
+  it('run.logged 不纳入 diff 维度（D4 已接受代价）：追加日志帧不发新信号', async () => {
     writeFileSync(
       runJournalPath,
-      `${JSON.stringify({ type: 'run-created', runId: 'run-1', workflowName: 'flow', argsSummary: '', ts: 1000 })}\n`,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
     await setupFirstRound(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1)
 
-    appendFrame({ type: 'worker-log', entry: { level: 'log', message: 'noise' }, ts: 1060 })
+    appendFrame({ v: 1, type: 'run.logged', seq: 2, ts: 1060, message: 'noise' })
     expect(workflowUpdates(publish)).toHaveLength(1) // 滞后到下一转态信号，不放大为拉取频率
   })
 })
@@ -1663,25 +1449,14 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  /** v2 workflow 注册条目（events-projection scanWorkflowV2Entry 的键检查最小子集 + 常用字段）。 */
-  function workflowRegisteredEntry(runId: string): Record<string, unknown> {
-    return {
-      type: 'custom',
-      customType: WORKFLOW_RECORD_CUSTOM_TYPE,
-      id: `e-${runId}`,
-      parentId: null,
-      timestamp: '2026-10-04T10:00:00Z',
-      data: {
-        v: 2,
-        kind: 'registered',
-        runId,
-        workflowName: 'gate-flow',
-        scriptName: 'gate-flow',
-        slug: 'gate-flow',
-        startedAt: 1756000000000,
-        recordPath: join(tempDir, 'workflow-state', `${runId}.record.jsonl`),
-      },
-    }
+  /** workflow2 journal 种子（[E28 收口] entry 通道退役——journal fold 是唯一派生源）。 */
+  function seedGateJournal(runId: string): void {
+    const runJournalDir = resolvePiWorkflowRunsDir('sid-gate')
+    mkdirSync(runJournalDir, { recursive: true })
+    writeFileSync(
+      join(runJournalDir, `${runId}.jsonl`),
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1756000000000, runId, rootSessionId: 'sid-gate', workflowName: 'gate-flow', displayScriptPath: '/gate.js', scriptSource: 'const x = 1', args: {} })}\n`,
+    )
   }
 
   function makeHarness(entries: unknown[]): {
@@ -1725,12 +1500,13 @@ describe('SessionRecords workflowUpdate 发射链路 — 信号发出时数据�
     return { records, published, register: () => onRegistered?.('sid-gate') }
   }
 
-  it('invalidate → 防抖拉取 → bus 收到 workflowUpdate，且同刻 getWorkflows 返回该 run（found=true）', async () => {
-    const harness = makeHarness([workflowRegisteredEntry('wf-gate-1')])
+  it('journal fold 冷读 → invalidate 对账 → bus 收到 workflowUpdate，且同刻 getWorkflows 返回该 run（found=true）', async () => {
+    seedGateJournal('wf-gate-1')
+    const harness = makeHarness([])
     harness.register()
 
-    // entry_appended 失效信号（防抖 SCALAR_STATE_DEBOUNCE_MS=300 后拉取）
-    harness.records.invalidateRecordEntries('sid-gate', WORKFLOW_RECORD_CUSTOM_TYPE)
+    // 失效信号（防抖 SCALAR_STATE_DEBOUNCE_MS=300 后拉取对账；派生视图 = journal fold 冷读）
+    harness.records.invalidateRecordEntries('sid-gate', 'subagent-record')
     await vi.advanceTimersByTimeAsync(300)
     await vi.waitFor(() => {
       expect(harness.published.some((m) => m.type === 'session.workflowUpdate')).toBe(true)

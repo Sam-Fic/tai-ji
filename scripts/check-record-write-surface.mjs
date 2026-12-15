@@ -29,12 +29,12 @@
 //      RecordEventsWriteFace 容器——W1 v2 两条款写点宿主）与常量定义所在文件
 //      （record-entry.ts）。appendEntry 是 pi 全局通路，全域禁不可行，按
 //      customType 限定到「写」形态（读侧失效回调/类型声明不拦）。
-//   R3 workflow-record entry 写点白名单（W1 新增；D15/D7 裁决点 7 扩）：append 条目
-//      调用 × customType 引用（WORKFLOW_RECORD_CUSTOM_TYPE 常量或 "workflow-record"
-//      字面量）只许四写点宿主——lifecycle.ts（收编终态条目补写 hook 面）、壳
-//      jsonl-run-store.ts（loadAll 终态条目幂等补写）、terminal-actions.ts（D15
-//      终局编排单一入口的注册/终态条目写点）、resume-run.ts（D7/裁决点 7 resume 链
-//      注册条目写点）。其余文件（含 extension 域）一律违规。
+//   R3 workflow-record entry 全域禁写（[cleanup-legacy] 反转）：append 条目调用 ×
+//      customType 引用（WORKFLOW_RECORD_CUSTOM_TYPE 常量或 "workflow-record" 字面量）
+//      在任何文件出现即违规——四写点宿主（lifecycle.ts / 壳 jsonl-run-store.ts /
+//      terminal-actions.ts / resume-run.ts）已随旧引擎编排面退役，主会话
+//      workflow-record 写点全部清零，回潮即红（读侧消费不拦——runtime extractor
+//      的存量条目派生视图照旧）。
 //   R4 v1 快照派生视图构造器拒绝（W1 新增，subagent-record 族；登记 §3.3 后全域拒绝）：
 //      v1 全量快照写点与其兼容层（toSubagentRecordEntry / reportSubagentRecord）
 //      已随「项目未上线、无 v1 数据」整体删除——白名单清空，任何位置再出现
@@ -61,9 +61,6 @@
 //     manifest-store.ts（R1 定义行豁免：函数/类方法定义处，非调用方）
 //   - 常量定义：record-entry.ts（R2 豁免）、workflow-record-entry.ts（R3 天然
 //     不命中——定义行无 append 调用）
-//   - run 族四写点宿主：lifecycle.ts / 壳 jsonl-run-store.ts /
-//     terminal-actions.ts（D15）/ resume-run.ts（D7/裁决点 7）
-//     （R3 豁免；R5/R6 在宿主内照常拦截）
 //   - 事件文件双写者：record-events.ts / run-events.ts（R7 豁免）
 //   - delivery-port 投递日志 entry（delivery-port-outbox / delivery-port-ack，
 //     journal.ts；v1 存量 subagent-bg-notify-ledger 兼容读）、reconcile-sweep
@@ -168,19 +165,10 @@ const ENTRY_DEFINITION_FILES = new Set([
   "packages/subagent-core/src/execution/persistence/record-entry.ts",
 ]);
 
-/** R3 白名单：workflow-record 四写点宿主（D15 注册/终态 + 收编补写 + 壳 fallback + D7/裁决点 7 resume）。 */
-const WF_ENTRY_HOST_FILES = new Set([
-  "packages/subagent-core/src/orchestration/lifecycle.ts",
-  "extensions/universal/subagent-workflow/src/jsonl-run-store.ts",
-  "packages/subagent-core/src/orchestration/terminal-actions.ts",
-  "packages/subagent-core/src/orchestration/resume-run.ts",
-]);
-
 /** R7 白名单：事件文件追加入口（record 事件文件 + run journal 的唯一写点，经
  *  shared/jsonl-event-stream.ts 基座落地——§3.1.3 后 append/scan 单源，两域只提供策略）。 */
 const EVENTS_WRITER_FILES = new Set([
   "packages/subagent-core/src/execution/persistence/record-events.ts",
-  "packages/subagent-core/src/orchestration/run-events.ts",
   "packages/subagent-core/src/shared/jsonl-event-stream.ts",
 ]);
 
@@ -341,14 +329,13 @@ function scanWindowRules(rel, i, window, flags, violations) {
         `reportSubagentRecord（appendEntry 是 pi 全局通路，record 域 customType 限定唯一，D7 ②）。`,
     );
   }
-  // R3：workflow-record entry 写点白名单（四写点宿主外违规）。
-  if (hasWorkflowType && !WF_ENTRY_HOST_FILES.has(rel)) {
+  // R3：workflow-record entry 全域禁写（[cleanup-legacy] 反转——写点宿主已退役）。
+  if (hasWorkflowType) {
     violations.push(
-      `${rel}:${i + 1} [R3] customType "workflow-record" 的 entry 写出现在四写点宿主外——` +
-        `run 族条目写点只许 lifecycle.ts（收编终态条目补写）、壳 jsonl-run-store.ts` +
-        `（loadAll 幂等补写）、terminal-actions.ts（D15 终局编排注册/终态条目）与` +
-        `resume-run.ts（D7/裁决点 7 resume 链注册条目）。` +
-        `Recovery: 经 core run 写链（terminal-actions 终局编排 / 收编入口）落条目，勿在消费侧直写（ADR-0094）。`,
+      `${rel}:${i + 1} [R3] customType "workflow-record" 的 entry 写点出现——` +
+        `workflow-record 主会话条目已随旧引擎编排面整体退役（写点清零），` +
+        `全域禁写（读侧消费不拦）。` +
+        `Recovery: workflow run 数据一律落 workflow/runs/<runId>.jsonl journal（workflow2 单文件存储），勿写主会话条目。`,
     );
   }
   // R5：workflow-record v1 快照载荷形态（全域拒绝，含四宿主自身）。
@@ -386,7 +373,7 @@ function main() {
   }
   console.log(
     `[record-write-surface] OK：${files.length} 个源文件（packages/*/src + extensions/**/src，tests 豁免）` +
-      ` 写点检查零命中（R1 八名函数 + R2 subagent-record + R3 workflow-record 白名单 +` +
+      ` 写点检查零命中（R1 八名函数 + R2 subagent-record + R3 workflow-record 全域禁写 +` +
       ` R4 v1 派生器 + R5 v1 快照载荷 + R6 死字节 + R7 .events 直写，ADR-0078）`,
   );
   return 0;

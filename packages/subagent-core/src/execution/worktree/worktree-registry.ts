@@ -12,12 +12,12 @@
 //
 // 并发模型：
 //   - 跨进程互斥（D5a）：add/remove 的 load→mutate→save 全程持
-//     proper-lockfile 异步锁（<worktrees.json>.lock，协议登记 data-source-registry.md §6）。
-//     锁不可用（重试耗尽）时降级为无锁 RMW + warn——注册表是 best-effort 数据，
+//     shared/file-lock 中立目录锁（<worktrees.json>.lock，协议登记 data-source-registry.md §6）。
+//     锁不可用（ELOCKED）时降级为无锁 RMW + warn——注册表是 best-effort 数据，
 //     降级不比锁前更差，条目丢失由 reaper 对账兜底（worktree-manager scan 的
 //     双向 diff，见 reconcileWithPhysical）。
 //   - 同步 IO（readFileSync/writeFileSync）持锁执行：锁内临界区毫秒级，
-//     async 锁 + sync IO 组合在单线程 event loop 内无 interleaving。
+//     sync 锁 + sync IO 组合在单线程 event loop 内无 interleaving。
 //   - 原子写：tmp+rename 统一走 shared/atomic-write（U6b），防写一半崩溃产生损坏 JSON。
 
 import * as fs from "node:fs";
@@ -25,7 +25,7 @@ import * as path from "node:path";
 
 import { getLogger } from "../../core/logger.ts";
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
-import lockfile from "proper-lockfile";
+import { acquireLockSync } from "../../shared/file-lock.ts";
 
 import { bestEffort } from "../assembly/best-effort.ts";
 
@@ -39,11 +39,10 @@ export const SPAWN_GRACE_MS = 60_000;
 const JSON_INDENT = 2;
 
 /**
- * 锁参数（[甲类裁决] 时间机制删除后的形态）：stale 夺锁已删（stale:false——持锁
- * 进程崩溃后的残留锁不再被按时间夺取，锁冲突直接 ELOCKED 报错给调用方）；获取
- * 重试已删（retries:0——锁被占 = 另一写方在途，立即显式失败，不退避等待）。
- * 互斥由 lockfile 路径（<worktrees.json>.lock）+ mkdir 原子协议保证
- *（协议登记 data-source-registry.md §6）。
+ * 锁参数（[甲类裁决] 时间机制删除后的形态）：无 stale 时间夺锁（属主死亡经
+ * owner.json CAS 接管——确定性事实，非时间窗，ADR-0190）；获取重试已删（锁被占
+ * = 另一写方在途，立即显式失败，不退避等待）。互斥由 shared/file-lock 的
+ * mkdir 原子协议保证（协议登记 data-source-registry.md §6）。
  */
 
 /** 注册表 JSON 顶层结构的运行时类型检查。 */
@@ -157,43 +156,25 @@ export class WorktreeRegistry {
   }
 
   /**
-   * proper-lockfile 直用的跨进程锁（取代已删除的共享 file-lock 包装，抽包去依赖）。
-   * 锁协议对齐现存三方同协议实现——runtime 侧 packages/runtime/src/utils/file-lock.ts
-   * 的 withFileLockAsync（范本 pi FileAuthStorageBackend，参数对齐 proper-lockfile
-   * 内部 retry 库）与 extension 侧 @zhushanwen/pi-file-lock：
-   *   - lockfile 路径 = <目标文件>.lock（proper-lockfile 默认，与 runtime 侧/
-   *     extension 侧同一路径才互斥）
-   *   - realpath:false —— 目标文件不存在也可锁（realpath 默认 true 时 ENOENT）
-   *   - stale:0 —— 禁用按时间夺锁（proper-lockfile 对 stale<=0 跳过陈旧检查；
-   *     持锁进程崩溃的残留锁不被自动夺取，锁冲突 = ELOCKED 立即报错给调用方）
-   *   - retries:0 —— 获取重试已删（锁被占 = 另一写方在途，立即显式失败）
-   *   - onCompromised：锁被外部改写（mtime 漂移等）时标记，fn 执行前抛错——
-   *     防止在失去互斥保证的锁下写盘（对齐 pi throwIfCompromised 语义）
+   * shared/file-lock 中立目录锁的直用点（旧锁实现带 stale 钳位 2s 时间夺锁，
+   * 违反 ADR-0190 且非零依赖，已迁离；本锁协议与 resume 锁同源单实现）。锁协议：
+   *   - 锁目录路径 = <目标文件>.lock（与 resume 锁同族，路径形态不变——
+   *     与 runtime 侧/extension 侧 file-lock 语义互不干扰，各自独立目标）
+   *   - 属主死亡（SIGKILL 残锁）经 owner.json pid/start-time CAS 原地接管
+   *   - 锁被活属主持有 → 同步抛 ELOCKED（调用方 mutate 降级无锁 RMW + warn）
    */
-  private async withLock(fn: () => void): Promise<void> {
-    // 锁前确保父目录存在：proper-lockfile 创建 lockfile（<目标>.lock）需要目录在
-    const dir = path.dirname(this.filePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
-    let compromised: Error | undefined;
-    const release = await lockfile.lock(this.filePath, {
-      realpath: false,
-      stale: 0,
-      retries: 0,
-      onCompromised: (err: Error) => {
-        compromised = err;
-      },
-    });
+  private withLock(fn: () => void): void {
+    // acquireLockSync 内部自建父目录（mkdir recursive）
+    const release = acquireLockSync(this.filePath);
     try {
-      if (compromised) throw compromised;
       fn();
     } finally {
       try {
-        await release();
+        release();
       } catch (unlockErr) {
-        // 锁已 compromised（被外部改写）时 unlock 必然失败且可忽略——记录留痕
-        // 不外抛（对齐被替换的 file-lock 包装 finally catch 语义）。
-        logger.debug("unlock failed after compromise (ignorable)", {
+        // 释放失败不外抛（对齐被替换的旧锁实现 finally catch 语义）；
+        // 残留锁目录由属主死亡事实在下一次 acquire 接管。
+        logger.debug("worktree registry unlock failed (ignorable)", {
           detail: { err: unlockErr instanceof Error ? unlockErr.message : String(unlockErr) },
         });
       }

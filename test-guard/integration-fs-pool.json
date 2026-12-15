@@ -1,8 +1,8 @@
 {
   "_meta": {
     "purpose": "真文件系统协作测试池（mkdtemp 闭包判据）登记表：门控关闭时各包不收集这些文件，TAIJI_TEST_INTEGRATION=1 时真跑。入池判据 = 测试文件本体或其一阶本地 import 的同仓文件命中 mkdtemp（二阶不扩）；实现唯一同源 = scripts/integration-fs-pool-scan.mjs。生成器 = scripts/gen-integration-fs-pool.mjs；漂移检查 = scripts/check-integration-fs-pool.mjs；裁决与口径 = docs/TEST-STRATEGY.md「新写测试判据」（2026-12-03 用户裁决：单测只留 mock 型）与测试耗时防劣化设计 §4 第 5 步（闭包扩容，两轮动态验证后落盘）。",
-    "generatedAt": "2026-12-12T23:44:31.691Z",
-    "totalFiles": 427
+    "generatedAt": "2026-12-15T09:30:20.396Z",
+    "totalFiles": 394
   },
   "packages": {
     "packages/core": [
@@ -160,6 +160,8 @@
       "src/services/session/__tests__/tail-reader-system-pairing.test.ts",
       "src/services/session/__tests__/trace-sync.test.ts",
       "src/services/session/__tests__/turn-index-store.test.ts",
+      "src/services/session/__tests__/workflow-journal-special-file.test.ts",
+      "src/services/session/__tests__/workflow-retention.test.ts",
       "src/services/session/__tests__/workflow-skill-bundle.test.ts",
       "src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts",
       "src/services/session/session-root-bundle.test.ts",
@@ -222,12 +224,9 @@
       "src/__tests__/parse-first-line-bundle.test.ts"
     ],
     "packages/shared": [
-      "src/__tests__/ipc-endpoint.test.ts",
-      "src/execution/__tests__/s2-diff-tool.test.ts"
+      "src/__tests__/ipc-endpoint.test.ts"
     ],
     "packages/subagent-core": [
-      "src/__tests__/batch-script.test.ts",
-      "src/__tests__/fan-out-script.test.ts",
       "src/__tests__/record-store-cache.test.ts",
       "src/__tests__/record-store-index.test.ts",
       "src/__tests__/record-store-last-line.test.ts",
@@ -240,6 +239,7 @@
       "src/execution/__tests__/chat-engine-routing.test.ts",
       "src/execution/__tests__/conversation-continuation.test.ts",
       "src/execution/__tests__/engine-journal-gc.test.ts",
+      "src/execution/__tests__/event-tail-fifo.test.ts",
       "src/execution/__tests__/logger-quiet-suite.test.ts",
       "src/execution/__tests__/manifest-store-suite.test.ts",
       "src/execution/__tests__/model-config-service.test.ts",
@@ -272,38 +272,17 @@
       "src/execution/engine/client/__tests__/engine-client.test.ts",
       "src/execution/engine/client/__tests__/pid-file.test.ts",
       "src/execution/notify/__tests__/notify-reconcile.test.ts",
-      "src/execution/registry-reconcile/orphan-reap.test.ts",
       "src/execution/registry-reconcile/reconcile-sweep-settlement.test.ts",
       "src/orchestration/__tests__/config-loader.test.ts",
-      "src/orchestration/__tests__/file-run-store.test.ts",
-      "src/orchestration/__tests__/lifecycle-recover-crashed.test.ts",
-      "src/orchestration/__tests__/lifecycle.test.ts",
-      "src/orchestration/__tests__/logger-quiet-suite.test.ts",
-      "src/orchestration/__tests__/model-switch-wiring.test.ts",
-      "src/orchestration/__tests__/pending-workflow-notify-loop.test.ts",
-      "src/orchestration/__tests__/rebuild-sample-fixture.test.ts",
-      "src/orchestration/__tests__/record-restart-sweep.test.ts",
-      "src/orchestration/__tests__/resume-args-guard.test.ts",
-      "src/orchestration/__tests__/resume-orchestration.test.ts",
-      "src/orchestration/__tests__/resume-replay-validation.test.ts",
-      "src/orchestration/__tests__/run-event-dispatch.test.ts",
-      "src/orchestration/__tests__/run-events-model-override.test.ts",
-      "src/orchestration/__tests__/run-events.test.ts",
-      "src/orchestration/__tests__/run-fold-cache.test.ts",
-      "src/orchestration/__tests__/run-registry.test.ts",
-      "src/orchestration/__tests__/run-settle-accounting.test.ts",
-      "src/orchestration/__tests__/run-terminal-projection.test.ts",
-      "src/orchestration/__tests__/script-generate.test.ts",
-      "src/orchestration/__tests__/skill-discovery.test.ts",
-      "src/orchestration/__tests__/startup-sweep.test.ts",
-      "src/orchestration/__tests__/worker-log-persistence.test.ts",
-      "src/orchestration/__tests__/worker-message-pump-handlers.test.ts",
-      "src/orchestration/__tests__/workflow-dispatch-override.test.ts",
-      "src/orchestration/__tests__/workflow-files.test.ts",
       "src/orchestration/__tests__/workflow-script-registry-impl.test.ts",
       "src/orchestration/__tests__/workflow-state-root.test.ts",
       "src/shared/__tests__/atomic-write.test.ts",
-      "src/shared/__tests__/resource-discovery.test.ts"
+      "src/shared/__tests__/resource-discovery.test.ts",
+      "src/workflow2/__tests__/engine-resume.test.ts",
+      "src/workflow2/__tests__/file-lock.test.ts",
+      "src/workflow2/__tests__/journal-events.test.ts",
+      "src/workflow2/__tests__/journal-store-robustness.test.ts",
+      "src/workflow2/__tests__/journal-store.test.ts"
     ],
     "packages/subagent-engine-sdk": [
       "src/__tests__/cli-entry.test.ts"
@@ -452,30 +431,18 @@
       "src/__tests__/path-encoding.test.ts",
       "src/__tests__/roots-merged.test.ts",
       "src/__tests__/roots.test.ts",
-      "src/__tests__/tool-handler.test.ts"
+      "src/__tests__/tool-handler.test.ts",
+      "src/__tests__/workflow-journal-special-file.test.ts"
     ],
     "extensions/universal/subagent-workflow": [
-      "src/__tests__/adoption.test.ts",
-      "src/__tests__/commands.test.ts",
       "src/__tests__/delivery-records-count.test.ts",
       "src/__tests__/i18n.test.ts",
-      "src/__tests__/jsonl-run-store-anchors.test.ts",
-      "src/__tests__/jsonl-run-store-merged.test.ts",
       "src/__tests__/parent-child-matrix.test.ts",
-      "src/__tests__/record-mode/record-integrity.test.ts",
       "src/__tests__/registry.test.ts",
       "src/__tests__/rfl-cli.test.ts",
-      "src/__tests__/scenario-merged.test.ts",
-      "src/__tests__/scenario-probes.test.ts",
-      "src/__tests__/scenario.test.ts",
-      "src/__tests__/session-lifecycle-merged.test.ts",
-      "src/__tests__/workflow-notify-reconcile.test.ts",
-      "src/__tests__/workflows-e2e.test.ts",
       "src/host/__tests__/pi-host.test.ts",
       "src/host/__tests__/staged-discovery.test.ts",
-      "src/interface/command/__tests__/subagent-model.test.ts",
-      "src/interface/tool/__tests__/tool-workflow-resume.test.ts",
-      "src/interface/tool/__tests__/tool-workflow.test.ts"
+      "src/interface/command/__tests__/subagent-model.test.ts"
     ],
     "extensions/shared/delivery-port": [
       "src/__tests__/reconcile-judgement.test.ts"

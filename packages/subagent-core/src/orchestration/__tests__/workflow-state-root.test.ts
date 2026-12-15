@@ -27,10 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { findRunSettlementEvidence } from "../../execution/persistence/run-state-evidence.ts";
 import { RUN_EVENTS_SUFFIX } from "../../shared/run-vocabulary.ts";
-import { createRunEventJournal } from "../run-events.ts";
-import {
-  setRunEventJournalDirForTest,
-} from "../terminal-actions.ts";
+import { createRunEventJournal, setRunEventJournalDirForTest } from "../../execution/persistence/run-event-journal.ts";
 import { RecordStore } from "../../execution/persistence/record-store.ts";
 import { runPendingReconcileSweepForService } from "../../execution/registry-reconcile/sweep-binding.ts";
 import type { ReconcileSweepBinding } from "../../execution/registry-reconcile/sweep-binding.ts";
@@ -143,7 +140,7 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     return { runsDir };
   }
 
-  async function seedJournalIn(dir: string, runId: string, settled?: { outcome: "done" | "failed" | "cancelled" | "time_limited" }): Promise<void> {
+  async function seedJournalIn(dir: string, runId: string, settled?: { outcome: "done" | "failed" | "cancelled" }): Promise<void> {
     const journal = createRunEventJournal(dir);
     await journal.append(runId, { type: "run-created", runId, workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
     if (settled !== undefined) {

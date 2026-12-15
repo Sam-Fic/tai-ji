@@ -1010,8 +1010,10 @@ fi
 #     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
 # ============================================================================
 
-WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts packages/subagent-core/src/shared/script-analysis.ts packages/subagent-core/src/shared/workflow-dag-parser.ts .githooks/check-workflow-scripts.mjs)
-if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/(script-lint|script-analysis|workflow-dag-parser)\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——方言 lint 门禁
+# 触发面只剩 script-lint.ts（lintAgentMeta）与 workflows/ 资产。
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
     print_section "[workflow 脚本方言 lint 门禁]"
     if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"

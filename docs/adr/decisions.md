@@ -1624,7 +1624,9 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 
 **关键取舍**：**事实与猜测的分界刚性**——能证单一（single）才产边与直挂；证不了单一（multi）如实多呈现；依赖运行时值（dynamic）如实标注；全无证据（unphase）不造 phase。三处「猜」的旧机制（词法 phase、命运结算、众数重归属）一律退役而非修补——猜错的表现（空态/串线/错分区）是契约层缺陷的症状。**版面骨架静态化（D-S）**：重归属退役后分区序/列序完全由静态声明与 phase 图推导，运行时事件只挂实例——run 中途新出现的 phase 补尾呈现，不触发重排。**旧 record 兼容降级**：无 dispatchChain 的旧帧走 legacy 名称族回退，随记录保留期自然消亡，不做迁移。
 
-**依据**：设计文档 `.tmp/plans/taiji-workflow-dag-packages-re/design.md`（七项裁决 D-A/D-B/D-C/D-P/D-S/D-L/D-N）+ 两份分析（problem1-blueprint-contract.md / problem2-edge-routing.md）；机器证据：11 产物方言零 error（基线 27）、解析快照（V2-1）、48 格检测器矩阵（V4）、workflow-viz 360 测试、真机 V0 三项（v0-evidence-rerun）与 V4 目视（v4-evidence）。约束登记 C-sw-02（方言门禁）。测试资产：`.githooks/check-workflow-scripts.mjs`、`__tests__/dag-geometry.ts`、fixtures product-dag-full/real-run-displays。
+**退役注记（workflow-redesign 收尾，2026-12-15）**：②③ 的封闭方言四处门禁与 sound-or-multi 解析器已随 script-analysis.ts / workflow-dag-parser.ts 删除整体退役（旧方言世界随 workflow2 引擎换代退场）——现行门禁 = `.githooks/check-workflow-scripts.mjs` 骨架解析（parseCallSiteSkeleton 零否决）+ 零本地 require 闭包红线（约束 C-sw-02 现行登记，E28 收口）；本条目其余裁决（运行时事实字段 callSite/agentRef / D-1 拓扑布局 / 事实与猜测分界）不受本次退役影响，条目编号保留不动。
+
+**依据**：设计文档 `.tmp/plans/taiji-workflow-dag-packages-re/design.md`（七项裁决 D-A/D-B/D-C/D-P/D-S/D-L/D-N）+ 两份分析（problem1-blueprint-contract.md / problem2-edge-routing.md）；机器证据：11 产物方言零 error（基线 27）、解析快照（V2-1）、48 格检测器矩阵（V4）、workflow-viz 360 测试、真机 V0 三项（v0-evidence-rerun）与 V4 目视（v4-evidence）。约束登记 C-sw-02（方言门禁，现行语义见 constraints.json 现行版）。测试资产：`.githooks/check-workflow-scripts.mjs`、`__tests__/dag-geometry.ts`、fixtures product-dag-full/real-run-displays。
 ### ADR-0214 session-manager 跨会话互操作：归属门改存在性门 + `list_sessions` 全量列表（2026-12-07 用户裁决，session-free-interconnect）
 
 **裁决（R1-R5，用户 ask_user 逐字登记，范围权威）**：
