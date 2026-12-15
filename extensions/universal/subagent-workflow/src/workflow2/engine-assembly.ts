@@ -116,7 +116,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	// 不经旧入口，缺 configureCore 时孙进程扩展白名单（extensionPaths 端口）恒空——
 	// 带 schema 的 agent() 步骤在 spawn-runner schema-arming 断言②秒级 fail-fast
 	// （断言判据与 pi-host 白名单是同一契约两端）。configureCore 覆盖式写入，
-	// reload/factory 重跑语义不变；两入口互斥装载无覆盖冲突。
+	// reload/factory 重跑语义不变；正式入口直接装配（无第二入口，无覆盖冲突）。
 	configureCore(createPiHostServices());
 	const slot = processSlot();
 	// 本世代钩子先登记：即使复用旧引擎，后续端口边沿也推到本世代的托盘模块。
@@ -156,6 +156,14 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				stepIndex,
 			);
 			return toDispatchResult(result);
+		},
+		async findRunningMembers({ runId, members }) {
+			// [workflow2 resume 前置核实] 断点成员收敛事实查询的宿主半边：委托 SubagentService
+			// （成员绑定池 + 记录域内存活态）。Service 缺席 = 无成员可查（装配失败形态，
+			// 派发面同样会 fail closed）——返回空集放行，由 resume 后续校验/派发链收口。
+			const service = getSubagentService();
+			if (service === null) return [];
+			return service.findRunningWorkflowMembers(runId, members);
 		},
 		assertModelAvailable(model) {
 			if (model === undefined) return;
@@ -198,8 +206,9 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			};
 			const port = getDeliveryPort();
 			if (port === undefined) {
-				logger.warn("[workflow2] delivery port not bound — settlement notify skipped (reconcile edge will re-deliver)", { runId, notifyId });
-				return;
+				// 端口缺席 = 未受理：对账边沿（session_start / agent_settled / 切回）按同幂等键补投。
+				logger.warn("[workflow2] delivery port not bound — settlement notify not delivered (notify reconcile edge will re-deliver)", { runId, notifyId });
+				return false;
 			}
 			const result = port.deliver(envelope, { collectKey: [runId] });
 			if (result.kind === "rejected") {
@@ -208,11 +217,14 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				const retry = retryPort?.deliver(envelope, { collectKey: [runId] });
 				if (retry === undefined || retry.kind === "rejected") {
 					logger.warn(
-						"[workflow2] settlement notify rejected twice; recovery handed to the notify reconcile edge (agent_settled / session_start)",
+						"[workflow2] settlement notify rejected twice; recovery handed to the notify reconcile edge (session_start / agent_settled / resume)",
 						{ runId, notifyId, outcome },
 					);
+					return false;
 				}
 			}
+			// accepted（已受理出站）与 swallowed（幂等判重——此前已出站）都算已交付。
+			return true;
 		},
 		onJournalEvent(input) {
 			// E30 消费侧扇出（面板/托盘等订阅方）；订阅器异常逐个隔离——一个坏订阅者
@@ -260,7 +272,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	const originalDeliver = ports.deliverSettlement.bind(ports);
 	ports.deliverSettlement = (input) => {
 		trayPush();
-		originalDeliver(input);
+		return originalDeliver(input);
 	};
 	return engine;
 }

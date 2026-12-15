@@ -140,8 +140,12 @@ type LockOwnerInfo = LockOwner & {
 	token?: string;
 };
 
-/** pid 判活（ESRCH = 已死，EPERM = 存在但属其他用户仍视为活）。 */
-function isPidAlive(pid: number): boolean {
+/**
+ * pid 判活（ESRCH = 已死，EPERM = 存在但属其他用户仍视为活）。
+ * 导出给 journal 归属宿主判活消费（engine interruptRun 磁盘分支）——pid 存活判定
+ * 全仓单源本实现（确定性事实判定，非时间窗）。
+ */
+export function isPidAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try {
 		process.kill(pid, 0);

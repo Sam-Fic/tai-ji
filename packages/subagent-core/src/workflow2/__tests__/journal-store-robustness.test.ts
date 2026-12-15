@@ -143,7 +143,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`权限位：文件 0o600 / 目录 0
 		const artifactsDir = join(dir, "artifacts");
 		const spill = maybeSpill("Z".repeat(140_000), artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
 		expect(spill).toBeDefined();
-		const spillPath = spill?.spillRef as string;
+		const spillPath = join(artifactsDir, spill?.spillRef as string);
 		expect(statSync(spillPath).mode & 0o777).toBe(0o600);
 		expect(statSync(spillDigestPath(spillPath)).mode & 0o777).toBe(0o600);
 		expect(statSync(artifactsDir).mode & 0o777).toBe(0o700);
@@ -157,32 +157,44 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`spill 完整性：写入记录摘�
 		const artifactsDir = join(dir, "artifacts");
 		const spill = maybeSpill(bigValue, artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
 		expect(spill).toBeDefined();
-		const spillPath = spill?.spillRef as string;
-		expect(readFileSync(spillDigestPath(spillPath), "utf8").trim()).toBe(spill?.sha256);
-		expect(readSpillResult(spillPath).value).toEqual(bigValue);
+		const ref = spill?.spillRef as string;
+		expect(readFileSync(join(artifactsDir, spillDigestPath(ref)), "utf8").trim()).toBe(spill?.sha256);
+		expect(readSpillResult(ref, artifactsDir).value).toEqual(bigValue);
 	});
 
 	it("spill 内容被改写（摘要未同步）→ 完整性失配硬拒（禁止静默采用）", () => {
 		const artifactsDir = join(dir, "artifacts");
 		const spill = maybeSpill(bigValue, artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
-		const spillPath = spill?.spillRef as string;
-		writeFileSync(spillPath, `${JSON.stringify({ payload: "TAMPERED" })}\n`, "utf8");
-		expect(() => readSpillResult(spillPath)).toThrow(/integrity mismatch/);
-		expect(() => readSpillResult(spillPath)).toThrow(/Recovery:/);
+		const ref = spill?.spillRef as string;
+		writeFileSync(join(artifactsDir, ref), `${JSON.stringify({ payload: "TAMPERED" })}\n`, "utf8");
+		expect(() => readSpillResult(ref, artifactsDir)).toThrow(/integrity mismatch/);
+		expect(() => readSpillResult(ref, artifactsDir)).toThrow(/Recovery:/);
 	});
 
-	it("摘要判据缺失 → 显式拒绝（不可校验的依据不采用）", () => {
+	it("摘要判据缺失（无 journal 摘要的历史形态回落旁文件）→ 显式拒绝（不可校验的依据不采用）", () => {
 		const artifactsDir = join(dir, "artifacts");
 		const spill = maybeSpill(bigValue, artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
-		const spillPath = spill?.spillRef as string;
-		rmSync(spillDigestPath(spillPath));
-		expect(() => readSpillResult(spillPath)).toThrow(/integrity record missing/);
+		const ref = spill?.spillRef as string;
+		rmSync(join(artifactsDir, spillDigestPath(ref)));
+		expect(() => readSpillResult(ref, artifactsDir)).toThrow(/integrity record missing/);
+	});
+
+	it("journal 内摘要是权威判据：旁文件缺失仍可校验；失配硬拒不采信旁文件", () => {
+		const artifactsDir = join(dir, "artifacts");
+		const spill = maybeSpill(bigValue, artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
+		const ref = spill?.spillRef as string;
+		// 旁文件 .sha256 缺失（诊断降级可选）：journal 摘要随事件同源持久，单独可校验
+		rmSync(join(artifactsDir, spillDigestPath(ref)));
+		expect(readSpillResult(ref, artifactsDir, spill?.sha256).value).toEqual(bigValue);
+		// journal 摘要与内容不符 → 硬拒（旁文件存在且匹配也不采信——权威在 journal）
+		writeFileSync(join(artifactsDir, spillDigestPath(ref)), `${spill?.sha256}\n`, "utf8");
+		expect(() => readSpillResult(ref, artifactsDir, "f".repeat(64))).toThrow(/integrity mismatch/);
 	});
 
 	it("spill 路径被替换成 FIFO → 三段式错误，不永久阻塞", () => {
 		const artifactsDir = join(dir, "artifacts");
 		const spill = maybeSpill(bigValue, artifactsDir, RUN_ID, 1, (p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }));
-		const spillPath = spill?.spillRef as string;
+		const spillPath = join(artifactsDir, spill?.spillRef as string);
 		rmSync(spillPath);
 		execFileSync("mkfifo", [spillPath]);
 		const child = runInChild(readProbeBody("readSpillResult"), spillPath);
@@ -200,7 +212,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`spill 完整性：写入记录摘�
 			(p, c) => writeAtomicFileSync(p, c, { encoding: "utf8" }),
 		);
 		expect(spill?.preview).not.toContain("sk-live-BBBB");
-		expect(readFileSync(spill?.spillRef as string, "utf8")).toContain("sk-live-BBBB");
+		expect(readFileSync(join(dir, "artifacts", spill?.spillRef as string), "utf8")).toContain("sk-live-BBBB");
 	});
 });
 

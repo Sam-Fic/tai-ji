@@ -35,6 +35,7 @@ import {
 } from "@zhushanwen/subagent-core/workflow2";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
 
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
 import { setupWorkflowListInjector } from "../injectors/workflow-list-injector.ts";
@@ -56,9 +57,9 @@ export type Workflow2LifecycleDeps = {
 
 /** 注册全部生命周期挂点（factory 期调用一次）。 */
 export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2LifecycleDeps = {}): void {
-	// 清单注入装的是 canonical injector（非本文件重实现）：默认入口（src/index.ts）已在
-	// 前面装过 → 幂等 no-op；`TAIJI_WORKFLOW2=1` 的独立入口（src/workflow2/index.ts）不
-	// 经 src/index.ts 装配，由本处补装——两种入口组合下都恰好一个写者、一份渲染实现。
+	// 清单注入装的是 canonical injector（非本文件重实现）：组合根（src/index.ts）已在
+	// 前面装过 → 幂等 no-op；本函数不再重复装——单一入口组合下恒恰好一个写者、一份
+	// 渲染实现。
 	setupWorkflowListInjector(pi);
 	const assembleSession =
 		deps.assembleSession ??
@@ -78,6 +79,10 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 		if (event.reason !== "reload") {
 			await startupSweep(ctx);
 		}
+		// 终局通知对账（session_start 边沿；含 reload）：进程死亡窗口丢失的 wf-done 通知
+		// 按 notifyId 幂等补投（delivery-port 判重，已送达无副作用）。必须挂在
+		// bindRootSessionId 之后（对账读 runs 目录要 rootSessionId）。
+		await reconcileNotifies();
 		// [B11] 托盘初始推送（attach ctx + 绝对投影重推；reload 活体接管同样重推一次）。
 		attachWorkflow2Tray(ctx);
 	});
@@ -97,6 +102,16 @@ export function setupWorkflow2Lifecycle(pi: ExtensionAPI, deps: Workflow2Lifecyc
 		// [B11] 主回合收尾边沿 → 托盘重推（回合内步骤落定后的收敛帧；与 reconcileNotifies
 		// 同边沿，queueMicrotask 合并去重）。
 		scheduleWorkflow2TrayPush();
+	});
+
+	// 切回边沿对账（D8② 三入口同构的补强边沿）：同进程「切走会话再切回」不重发
+	// session_start，切走期间结算的 run 的通知债权由本边沿承接。触发源 = base-tool-enhance
+	// 注册的 `__taiji_bg_reconcile__` 内部命令，经三方共同依赖包 pi-delivery-port 的
+	// 进程级注册槽派发（session-manager 域同款接线先例）。订阅生命周期与 pi.on 装配期
+	// 订阅同款：同域 key 重复订阅覆盖前值（reload 后新闭包覆盖旧闭包，无死 handler）。
+	// 域侧围栏 = reconcileNotifies 内部全量 catch，异常不向派发方传播。
+	subscribeResumeReconcile("subagent-workflow", () => {
+		void reconcileNotifies();
 	});
 }
 
@@ -193,9 +208,10 @@ async function reconcileNotifies(): Promise<void> {
 			if (notifiedRunIds.has(runId)) continue;
 			const view = foldJournal(join(runsDir, `${runId}.jsonl`));
 			if (view === undefined || view.lifecycle !== "terminal") continue;
-			notifiedRunIds.add(runId);
-			// 幂等键 = wf-done:<runId>；已送达由 delivery-port 判重吞掉，未送达补投。
-			assembly.engine.redeliverSettlement(view);
+			// 受理成功才入进程内去重窗：投递失败（端口缺席 / rejected）保持候选，下一对账
+			// 边沿幂等重查（幂等键 = wf-done:<runId>；已送达由 delivery-port 判重吞掉，
+			// 未送达补投）。失败也标记 = 补投链回退：对账边沿从此跳过该 id，通知永失。
+			if (assembly.engine.redeliverSettlement(view)) notifiedRunIds.add(runId);
 		}
 	} catch (err) {
 		// 对账异常只记日志不抛错影响主回合（api.md 降级行为）。

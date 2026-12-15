@@ -84,6 +84,8 @@ export type Step = {
 	usage?: UsageSummary;
 	durationMs?: number;
 	error?: string;
+	/** 溢出结果完整性摘要（写侧随 spillRef 同帧落 journal；回放校验的权威判据）。 */
+	spillSha256?: string;
 }
 
 /** 阶段实例（每次 phase.entered 生成独立实例，杜绝跨阶段窜列与多轮混叠）。 */
@@ -161,7 +163,7 @@ export type WorkflowEventType =
 /** 9 类事件判别联合（api.md「9 类领域事件契约」的代码单源）。 */
 export type WorkflowRunEvent = WorkflowEventBase &
 	(
-		| ({ type: "run.created" } & RunSpec)
+		| ({ type: "run.created"; /** 创建宿主标记（`pid-<pid>`；跨进程写门归属判活的磁盘事实）。 */ host?: string } & RunSpec)
 		| { type: "phase.entered"; occurrenceIndex: number; phase: string }
 		| {
 				type: "step.started";
@@ -185,6 +187,8 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				/** 严禁含 toolCalls 大数组（I8；>128KB 溢出 artifacts/ 留 spillRef）。 */
 				result?: StepOutcomeEnvelope;
 				spillRef?: string;
+				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				spillSha256?: string;
 				memberRecordId?: string;
 				sessionFile?: string;
 				toolCallCount?: number;
@@ -208,6 +212,8 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				outcome: RunOutcome;
 				result?: unknown;
 				spillRef?: string;
+				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				spillSha256?: string;
 				error?: string;
 				/** 失败步骤明细（partially_succeeded / failed 附）。 */
 				failedSteps?: Array<{ stepIndex: number; name: string; error?: string }>;
@@ -220,6 +226,8 @@ export type RunSettlement = {
 	settledAt: number;
 	result?: unknown;
 	spillRef?: string;
+	/** journal 内摘要（回放校验权威判据；旁文件 .sha256 降级为诊断）。 */
+	spillSha256?: string;
 	error?: string;
 	failedSteps?: Array<{ stepIndex: number; name: string; error?: string }>;
 }
@@ -232,6 +240,8 @@ export type WorkflowRun = {
 	settlement?: RunSettlement;
 	interruptCause?: InterruptCause;
 	interruptReason?: string;
+	/** 归属宿主标记（`pid-<pid>`；最后一条 run.created / run.resumed 的 host，折叠产物）。 */
+	host?: string;
 	/** 后写覆盖前写的整 run 模型覆盖（running / interrupted 态均可写）。 */
 	modelOverride?: { provider: string; modelId: string; thinkingLevel?: string };
 	phaseOccurrences: PhaseOccurrence[];

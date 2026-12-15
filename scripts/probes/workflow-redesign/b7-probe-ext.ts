@@ -5,12 +5,13 @@
  * 职责：把 pi 内不可从 RPC 直达的面暴露成机器可读出口——
  * - probe_workflow_gate 工具：Origin Gate 四面事实（默认 list 隐藏 / includeWorkflow
  *   可见 / subagent_message 硬拒）经真实 SubagentService + 真实 core handler 采集；
- * - probe_reconcile 命令：真机直调 workflow-notify-reconcile 的唯一对账函数
- *   （直扫 workflow/runs/*.jsonl 判据链），返回 NotifyReconcileResult JSON；
  * - probe_nav 命令：ctx.navigateTree（树导航 = 桌面撤回/编辑信令与裸 pi 同路），
  *   返回 {cancelled} —— running 态被 session_before_tree 门取消、中断后放行的观测面；
  * - probe_reload 命令：ctx.reload()（session_shutdown(reload) + session_start(reload)）
  *   的唯一 RPC 触发点。
+ * （原 probe_reconcile 命令随 workflow-notify-reconcile.ts 孤儿模块删除退役：
+ *   workflow 域通知对账现由 lifecycle 的 engine redeliverSettlement 链承接，
+ *   三边沿 = session_start / agent_settled / 切回。）
  *
  * 机器可读通道 = ctx.ui.notify（RPC 模式产出 extension_ui_request 事件，探针解析）。
  */
@@ -23,7 +24,6 @@ import { Type } from "typebox";
 import { getSubagentService } from "../../../packages/subagent-core/src/index.ts";
 // subagent-actions-core 非 package exports 子径 → 同款相对路径直引。
 import { listHandler, messageHandler } from "../../../packages/subagent-core/src/execution/assembly/subagent-actions-core.ts";
-import { runNotifyReconcileMaintenance } from "../../../extensions/universal/subagent-workflow/src/workflow-notify-reconcile.ts";
 
 /** 单项列表的最小投影（JSON 通道瘦身；origin/parentRunId 是 gate 断言键）。 */
 type ItemProjection = {
@@ -101,21 +101,6 @@ export default function b7ProbeExtension(pi: ExtensionAPI): void {
 					}),
 				}],
 			};
-		},
-	});
-
-	pi.registerCommand("probe_reconcile", {
-		description: "B7 probe: run the real workflow notify reconcile (direct runs-dir scan) and report its result JSON",
-		handler: async (_args, ctx) => {
-			const result = await runNotifyReconcileMaintenance({
-				reason: "probe",
-				pi,
-				entries: ctx.sessionManager.getEntries(),
-				sessionFile: ctx.sessionManager.getSessionFile(),
-				// 显式 sid：跨 jiti 模块实例加载时进程级锚不可见（模块级 let 实例私有）。
-				rootSessionId: ctx.sessionManager.getSessionId(),
-			});
-			ctx.ui.notify(`PROBE_RECONCILE ${JSON.stringify(result)}`, "info");
 		},
 	});
 

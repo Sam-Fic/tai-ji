@@ -49,9 +49,10 @@ export class SpillWriter {
 	}
 
 	/**
-	 * 超阈值则溢出落盘并返回 { spillRef, preview }；未超阈值返回 undefined（结果内联）。
+	 * 超阈值则溢出落盘并返回 { spillRef, preview, sha256 }；未超阈值返回 undefined（结果内联）。
+	 * sha256 必须随同一事件落 journal（回放校验权威判据；旁文件 .sha256 降级为诊断）。
 	 */
-	spillIfLarge(value: unknown): { spillRef: string; preview: string } | undefined {
+	spillIfLarge(value: unknown): { spillRef: string; preview: string; sha256: string } | undefined {
 		this.part += 1;
 		return maybeSpill(value, this.artifactsDir, this.runId, this.part, (path, content) =>
 			writeAtomicFileSync(path, content, { encoding: "utf8" }),

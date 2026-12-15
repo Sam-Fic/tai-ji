@@ -99,6 +99,7 @@ function applyRunStateEvent(run: WorkflowRun, event: WorkflowRunEvent): Workflow
 			break;
 		}
 		case "run.resumed":
+			run.host = event.host;
 			break;
 		case "run.settled":
 			return applyRunSettled(run, event);
@@ -134,6 +135,7 @@ function initRun(event: WorkflowRunEvent): WorkflowRun {
 			...(event.model !== undefined ? { model: event.model } : {}),
 			...(event.thinkingLevel !== undefined ? { thinkingLevel: event.thinkingLevel } : {}),
 		},
+		...(event.host !== undefined ? { host: event.host } : {}),
 		lifecycle: "running",
 		phaseOccurrences: [],
 		steps: new Map(),
@@ -236,6 +238,7 @@ function applyStepSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { t
 		durationMs: event.durationMs,
 		...(event.result !== undefined ? { result: event.result } : {}),
 		...(event.spillRef !== undefined ? { spillRef: event.spillRef } : {}),
+		...(event.spillSha256 !== undefined ? { spillSha256: event.spillSha256 } : {}),
 		...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
 		...(event.sessionFile !== undefined ? { sessionFile: event.sessionFile } : {}),
 		...(event.toolCallCount !== undefined ? { toolCallCount: event.toolCallCount } : {}),
@@ -304,6 +307,7 @@ function applyRunSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { ty
 		settledAt: event.ts,
 		...(event.result !== undefined ? { result: event.result } : {}),
 		...(event.spillRef !== undefined ? { spillRef: event.spillRef } : {}),
+		...(event.spillSha256 !== undefined ? { spillSha256: event.spillSha256 } : {}),
 		...(event.error !== undefined ? { error: event.error } : {}),
 		...(event.failedSteps !== undefined ? { failedSteps: event.failedSteps } : {}),
 	};
@@ -316,6 +320,32 @@ function applyRunSettled(run: WorkflowRun, event: Extract<WorkflowRunEvent, { ty
 function mergedAmount(total: number | undefined, add: number | undefined): number | undefined {
 	if (total === undefined && add === undefined) return undefined;
 	return (total ?? 0) + (add ?? 0);
+}
+
+/** 草稿事件（PendingEvent 同形；域层不反向依赖存储层，按同公式镜像）。 */
+type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
+type DraftEvent = DistributiveOmit<WorkflowRunEvent, "seq" | "ts" | "v">;
+
+/**
+ * 校验先行专用：在 view 的**隔离克隆**上试应用一个事件（合法返回克隆，非法原样抛）。
+ *
+ * 为什么存在：写侧必须在 writer.append **之前**确认转移合法（非法事件落到磁盘 =
+ * journal 永久不可折叠 + seq 已消耗的空洞），而 applyEvent 的 apply* 会对传入视图的
+ * 嵌套容器原位变更（steps Map / phaseOccurrences 及其 stepIndices / logs），直接对
+ * 活跃视图试应用会把「预检」变成「预提交」。克隆面恰好覆盖这些原位变更点，其余字段
+ * 浅拷贝即可（apply 只整体换引用）。seq/ts 用占位值驱动与正式折叠同一套校验（机器
+ * 转移 + I4/I5 + seq 续延）；调用方拿克隆只做合法性判定，不落地。
+ */
+export function previewEvent(view: WorkflowRun, event: DraftEvent): WorkflowRun {
+	const draft = { v: 1, seq: view.seq + 1, ts: view.lastEventTs, ...event } as WorkflowRunEvent;
+	const clone: WorkflowRun = {
+		...view,
+		steps: new Map(view.steps),
+		phaseOccurrences: view.phaseOccurrences.map((o) => ({ ...o, stepIndices: [...o.stepIndices] })),
+		logs: [...view.logs],
+		usageTotal: { ...view.usageTotal },
+	};
+	return applyEvent(clone, draft);
 }
 
 /** 用量累加（usage 缺席按零处理；totalTokens = input + output）。 */

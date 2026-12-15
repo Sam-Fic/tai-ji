@@ -58,14 +58,26 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	/** pending 注销（终局配对；进程内 emit + 权威 appendEntry 由 adapter 内聚）。 */
 	unregisterPending(id: string, reason: string): void;
 
-	/** 终局通知投递（adapter 走 delivery-port，notifyId 幂等键 = wf-done:<runId>）。 */
+	/**
+	 * 终局通知投递（adapter 走 delivery-port，notifyId 幂等键 = wf-done:<runId>）。
+	 * 返回受理结果：true = 已交付（受理或幂等判重吞掉——通知已出站或此前已出站）；
+	 * false = 未受理（投递拒绝 / 端口缺席），恢复交对账边沿（session_start /
+	 * agent_settled / 切回）按同幂等键补投。
+	 */
 	deliverSettlement(input: {
 		runId: string;
 		workflowName: string;
 		outcome: "done" | "partially_succeeded" | "failed" | "cancelled";
 		content: string;
 		details: Record<string, unknown>;
-	}): void;
+	}): boolean;
+
+	/**
+	 * 断点成员收敛事实查询（resume 校验期；宿主以成员绑定池 + 记录域活态回答，
+	 * 引擎裁决）：返回仍在收敛中的名字子集。缺席端口 = 查询能力未装配（跳过核实，
+	 * 派发期 inFlight 拒绝仍在）。
+	 */
+	findRunningMembers?(input: { runId: string; members: string[] }): Promise<string[]>;
 
 	/**
 	 * journal 提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：

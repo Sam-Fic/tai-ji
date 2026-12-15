@@ -75,6 +75,7 @@ export function makeDispatchPendingHarness() {
     resolveIdentity: vi.fn(async () => identity),
     resolveIdentityForEngine: vi.fn(() => identity),
     createRecordForMode: () => record,
+    peekMemberMemory: () => undefined,
     getNotifyHost: () => notifyHost,
     getStreamSink: () => null,
     getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,

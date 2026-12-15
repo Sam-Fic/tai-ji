@@ -38,7 +38,9 @@ function makePorts(failOnceAtSeq?: number): {
 		assertModelAvailable() {},
 		registerPending() {},
 		unregisterPending() {},
-		deliverSettlement() {},
+		deliverSettlement() {
+			return true;
+		},
 		async dispatchStep() {
 			return { ok: true, value: "ok", rawText: "ok", durationMs: 2 };
 		},

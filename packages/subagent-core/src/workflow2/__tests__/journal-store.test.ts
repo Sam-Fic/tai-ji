@@ -3,11 +3,12 @@
 // 真文件系统协作测试（mkdtemp 自建自清；fs-guard 白名单 tmpdir）→ 集成池
 // （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 
 import { JournalCorruptedError, LegacyFormatError, type WorkflowRunEvent } from "../domain/types.ts";
 import { generateWorkflowRunId } from "../domain/ids.ts";
@@ -22,6 +23,9 @@ const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：$
 
 const ROOT_SID = "0f0e0d0c-0b0a-0908-0706-050403020100";
 const RUN_ID = "wf2-1700000000000-000000000000";
+
+/** 权限类用例在 root 下不成立（root 无视 mode 位）——与 journal-store-robustness 同口径。 */
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 let dir: string;
 
@@ -123,28 +127,57 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		// 折叠同源：writer 产物直接可 reduce
 		expect(() => reduce(events)).not.toThrow();
 	});
+
+	it.skipIf(IS_ROOT)("写失败即毒化 writer：本条 reject，后续 append 一律 reject 同一故障，文件零断档", async () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, `${firstFrameLine()}\n`, "utf8");
+		// journal 文件只读 → appendFileSync 打开失败 EACCES → data_dir_unhealthy
+		chmodSync(path, 0o400);
+		try {
+			const writer = new JournalWriter(path, 2);
+			const first = writer.append({ type: "run.logged", level: "log", message: "will fail" } as never);
+			await expect(first).rejects.toThrow(/data_dir_unhealthy/);
+			// 毒化后：后续 append（排队窗口内外两形态）一律 reject，不再尝试落盘——
+			// 若放行，失败事件已消耗的 seq 永不在文件里，后续事件落盘即制造读侧断档
+			await expect(writer.append({ type: "run.logged", level: "log", message: "poisoned too" } as never)).rejects.toThrow(/data_dir_unhealthy/);
+			await expect(writer.append({ type: "run.logged", level: "log", message: "still poisoned" } as never)).rejects.toThrow(/data_dir_unhealthy/);
+			expect(writer.isPoisoned).toBe(true);
+			// 文件字节无损：只有首帧，无半行无断档
+			const events = readJournalEvents(path);
+			expect(events.map((e) => e.seq)).toEqual([1]);
+			expect(readFileSync(path, "utf8").endsWith("\n")).toBe(true);
+		} finally {
+			chmodSync(path, 0o600);
+		}
+	});
 });
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `spill：>128KiB 溢出 artifacts，阈值内内联${INTEGRATION_DESCRIBE_SUFFIX}`,
   () => {
-	it("超阈值结果原子落 artifacts/ 并返回 spillRef + 200 字预览", () => {
+	it("超阈值结果原子落 artifacts/ 并返回相对 spillRef + sha256 + 200 字预览", () => {
 		const artifactsDir = runArtifactsDir(ROOT_SID, dir);
 		const spill = new SpillWriter(artifactsDir, RUN_ID);
 		const bigValue = { blob: "x".repeat(RESULT_SPILL_THRESHOLD_BYTES + 1024) };
 
 		const result = spill.spillIfLarge(bigValue);
 		expect(result).toBeDefined();
-		expect(result?.spillRef).toContain(`wf-${RUN_ID}-1.json`);
-		expect(existsSync(result?.spillRef ?? "")).toBe(true);
+		// spillRef 存 basename（相对指针；随会话树搬迁仍可解析，resolveSpillRef 展开）
+		expect(result?.spillRef).toBe(`wf-${RUN_ID}-1.json`);
+		const spillPath = join(artifactsDir, result?.spillRef ?? "");
+		expect(existsSync(spillPath)).toBe(true);
 		expect(result?.preview.length).toBe(200);
+		// sha256 随返回值透出（调用方随同一事件落 journal；回放校验权威判据）
+		expect(result?.sha256).toMatch(/^[0-9a-f]{64}$/);
+		expect(result?.sha256).toBe(createHash("sha256").update(`${JSON.stringify(bigValue)}\n`, "utf8").digest("hex"));
 
-		const written = JSON.parse(readFileSync(result?.spillRef ?? "", "utf8"));
+		const written = JSON.parse(readFileSync(spillPath, "utf8"));
 		expect(written.blob.length).toBe(bigValue.blob.length);
 
 		// part 计数递增：第二次溢出落 -2
 		const second = spill.spillIfLarge({ blob: "y".repeat(RESULT_SPILL_THRESHOLD_BYTES + 1) });
-		expect(second?.spillRef).toContain(`wf-${RUN_ID}-2.json`);
+		expect(second?.spillRef).toBe(`wf-${RUN_ID}-2.json`);
 	});
 
 	it("阈值内返回 undefined（内联，零文件副作用）", () => {
@@ -210,7 +243,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 			assertModelAvailable: () => {},
 			registerPending: () => {},
 			unregisterPending: () => {},
-			deliverSettlement: () => {},
+			deliverSettlement: () => true,
 			workspace: dir,
 		};
 		const engine = new Workflow2Engine(ports);
@@ -224,8 +257,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 	});
 });
 
-// ── engine.setModel：模型覆盖发射路径（B1/B11 接线面；running/interrupted 允许、
-//    terminal 拒且零写入）。engine 磁盘路径经 env 数据根（fs-guard 固定 tmp）。──
+// ── engine.setModel：模型覆盖发射路径（B1/B11 接线面；interrupted 磁盘允许、
+//    running/terminal 拒且零写入）。engine 磁盘路径经 env 数据根（fs-guard 固定 tmp）。──
 
 function enginePortsStub(): Workflow2EnginePorts {
 	return {
@@ -233,7 +266,7 @@ function enginePortsStub(): Workflow2EnginePorts {
 		assertModelAvailable: () => {},
 		registerPending: () => {},
 		unregisterPending: () => {},
-		deliverSettlement: () => {},
+		deliverSettlement: () => true,
 		workspace: dir,
 	};
 }
@@ -280,30 +313,38 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 		expect(view.modelOverride).toMatchObject({ provider: "prov-a", modelId: "model-b", thinkingLevel: "high" });
 	});
 
-	it("running 允许；settled 后 terminal → already_terminal 且零写入", async () => {
+	it("磁盘 running（活宿主持有）→ run_already_running 拒绝且零写入；settled 后 terminal → already_terminal", async () => {
 		const runId = generateWorkflowRunId();
 		const path = await seedJournal(runId, [
-			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
 		]);
 		const engine = new Workflow2Engine(enginePortsStub());
-		await engine.setModel(ROOT_SID, runId, "prov-r", "model-r");
-		const running = readJournalEvents(path);
-		expect(running).toHaveLength(2);
-		expect(reduce(running).lifecycle).toBe("running");
-
-		// 外部追加后按当前水位重建 writer（与生产同式），落终局
-		const settler = new JournalWriter(path, running.length + 1);
-		await settler.append({ type: "run.settled", outcome: "done" });
-		await settler.flush();
+		// 磁盘 running = 活宿主的 worker 正在推进（稳态单写者归属）：外部进程 editJournal
+		// 即第二写者，fail-fast 拒绝（旧「running 也允许」的缺口收口）。
 		const before = readFileSync(path);
 		let code: string | undefined;
 		try {
-			await engine.setModel(ROOT_SID, runId, "prov-x", "model-x");
+			await engine.setModel(ROOT_SID, runId, "prov-r", "model-r");
 		} catch (err) {
 			code = err instanceof Workflow2Error ? err.code : undefined;
 		}
-		expect(code).toBe("already_terminal");
+		expect(code).toBe("run_already_running");
 		expect(readFileSync(path).equals(before)).toBe(true);
+
+		// 外部追加后按当前水位重建 writer（与生产同式），落终局
+		const events = readJournalEvents(path);
+		const settler = new JournalWriter(path, events.length + 1);
+		await settler.append({ type: "run.settled", outcome: "done" });
+		await settler.flush();
+		const beforeTerminal = readFileSync(path);
+		let terminalCode: string | undefined;
+		try {
+			await engine.setModel(ROOT_SID, runId, "prov-x", "model-x");
+		} catch (err) {
+			terminalCode = err instanceof Workflow2Error ? err.code : undefined;
+		}
+		expect(terminalCode).toBe("already_terminal");
+		expect(readFileSync(path).equals(beforeTerminal)).toBe(true);
 	});
 });
 
@@ -374,7 +415,10 @@ return { logged: true };
 		const delivered: Array<{ runId: string; outcome: string }> = [];
 		const engine = new Workflow2Engine({
 			...enginePortsStub(),
-			deliverSettlement: (input) => delivered.push({ runId: input.runId, outcome: input.outcome }),
+			deliverSettlement: (input) => {
+				delivered.push({ runId: input.runId, outcome: input.outcome });
+				return true;
+			},
 		});
 		const started = await engine.startRun({ rootSessionId: ROOT_SID, scriptPath, args: {} });
 		const path = started.journalPath;
@@ -405,5 +449,53 @@ return { logged: true };
 		expect(view.logsTruncated).toBe(true);
 		expect(view.logs).toHaveLength(201);
 		expect(delivered).toEqual([{ runId: started.runId, outcome: "done" }]);
+	});
+});
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `engine.interruptRun 磁盘分支：宿主 pid 判活（稳态单写者归属）${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+	it("journal 归属宿主仍存活 → run_already_running 拒绝且零写入（活宿主的 run 不收编）", async () => {
+		const runId = generateWorkflowRunId();
+		const path = await seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: `pid-${process.pid}` },
+		]);
+		const engine = new Workflow2Engine(enginePortsStub());
+		const before = readFileSync(path);
+		let code: string | undefined;
+		try {
+			await engine.interruptRun(ROOT_SID, runId, "startup_sweep", "host-alive probe");
+		} catch (err) {
+			code = err instanceof Workflow2Error ? err.code : undefined;
+		}
+		expect(code).toBe("run_already_running");
+		expect(readFileSync(path).equals(before)).toBe(true);
+		expect(reduce(readJournalEvents(path)).lifecycle).toBe("running");
+	});
+
+	it("journal 归属宿主已死（崩溃残留）→ 收编：追加 run.interrupted(startup_sweep)", async () => {
+		const runId = generateWorkflowRunId();
+		const path = await seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {}, host: "pid-999999999" },
+		]);
+		const engine = new Workflow2Engine(enginePortsStub());
+		await engine.interruptRun(ROOT_SID, runId, "startup_sweep", "host-dead adoption probe");
+		const events = readJournalEvents(path);
+		const last = events[events.length - 1];
+		expect(last.type).toBe("run.interrupted");
+		expect(last).toMatchObject({ cause: "startup_sweep", seq: 2 });
+		expect(reduce(events).lifecycle).toBe("interrupted");
+	});
+
+	it("host 字段缺席（旧 journal）→ 按收编默认放行（收编链存在理由 = 崩溃恢复）", async () => {
+		const runId = generateWorkflowRunId();
+		const path = await seedJournal(runId, [
+			{ type: "run.created", runId, rootSessionId: ROOT_SID, workflowName: "demo", displayScriptPath: "/d/x.js", scriptSource: "log(1);", args: {} },
+		]);
+		const engine = new Workflow2Engine(enginePortsStub());
+		await engine.interruptRun(ROOT_SID, runId, "startup_sweep", "no-host adoption probe");
+		const events = readJournalEvents(path);
+		expect(events[events.length - 1]?.type).toBe("run.interrupted");
+		expect(reduce(events).lifecycle).toBe("interrupted");
 	});
 });

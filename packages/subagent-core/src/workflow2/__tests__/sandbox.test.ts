@@ -6,8 +6,9 @@
 
 import { Worker } from "node:worker_threads";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { WorkflowWorkerHost, type WorkerExitInfo } from "../sandbox/worker-host.ts";
 import { buildWorkerScript, type WorkerDataPayload } from "../sandbox/worker-script-builder.ts";
 
 /** 跑一段脚本并收集全部出站消息（return/error 即收束；exit/线程异常兜底 resolve）。 */
@@ -209,5 +210,37 @@ describe("Worker 沙箱 require 白名单", () => {
 		expect(first.pendingIndexes).toEqual([0]);
 		expect(second.stepIndex).toBe(1);
 		expect(second.pendingIndexes).toEqual([0, 1]);
+	});
+});
+
+describe("WorkflowWorkerHost 线程级 error 载荷（run.settled.error 可操作化）", () => {
+	it("线程级异常（eval 源码顶层 throw）→ onExit 携带 error 载荷（此前被空 catch 吞掉）", async () => {
+		const exits: WorkerExitInfo[] = [];
+		const host = new WorkflowWorkerHost({
+			payload: { scriptSource: "return 1;", args: {}, ctx: {} },
+			onMessage: () => {},
+			onExit: (info) => exits.push(info),
+			// 线程级故障注入：生成源码本身顶层 throw（脚本语法错误位置在载荷里）
+			buildSource: () => 'throw new Error("worker thread boom at script.js:1:1");',
+		});
+		host.start();
+		await vi.waitUntil(() => host.isExited, { timeout: 2_000, interval: 20 });
+		expect(exits).toHaveLength(1);
+		expect(exits[0]?.exitCode).not.toBe(0);
+		expect(exits[0]?.error).toContain("worker thread boom");
+	});
+
+	it("正常退出（无 error 事件）→ onExit 不携带 error 字段", async () => {
+		const exits: WorkerExitInfo[] = [];
+		const host = new WorkflowWorkerHost({
+			payload: { scriptSource: "return 1;", args: {}, ctx: {} },
+			onMessage: () => {},
+			onExit: (info) => exits.push(info),
+			buildSource: () => "setTimeout(() => {}, 5);",
+		});
+		host.start();
+		await vi.waitUntil(() => host.isExited, { timeout: 2_000, interval: 20 });
+		expect(exits).toHaveLength(1);
+		expect(exits[0]?.error).toBeUndefined();
 	});
 });

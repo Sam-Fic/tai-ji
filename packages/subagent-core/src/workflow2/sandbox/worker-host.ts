@@ -20,9 +20,11 @@ export type WorkerOutboundMessage =
 	| { type: "return"; value: unknown }
 	| { type: "error"; code: string; message: string };
 
-/** Worker 退出信息（code = 退出码；exitEvent = 是否正常 exit 事件）。 */
+/** Worker 退出信息（code = 退出码；error = 线程级异常载荷，通常先于 exit 触发）。 */
 export type WorkerExitInfo = {
 	exitCode: number;
+	/** 线程级 error 载荷（未捕获异常 / eval 源码语法错误等）；无 error 事件退出时缺席。 */
+	error?: string;
 }
 
 export type WorkerHostDeps = {
@@ -66,14 +68,18 @@ export class WorkflowWorkerHost {
 			if (message === undefined) return;
 			this.deps.onMessage(message);
 		});
-		worker.on("error", () => {
-			// 线程级异常（未捕获同步 throw 等）：worker 线程自身通常随后 exit；error
-			// 与 exit 都不携带脚本语义 —— 引擎经 exit 收敛，此处只吞事件防 uncaught。
+		// 线程级异常载荷（未捕获同步 throw / eval 源码语法错误等）：worker 线程自身通常
+		// 随后 exit，且 error 事件恒先于 exit——捕获后随退出信息交引擎（run.settled.error
+		// 可操作化，脚本语法错误的位置就在载荷里）。此前此处空 catch 吞事件，线程崩溃
+		// 只能收敛成无诊断的「exited without a script settlement」。
+		let threadError: string | undefined;
+		worker.on("error", (err: Error) => {
+			threadError = err instanceof Error ? err.message : String(err);
 		});
 		worker.on("exit", (exitCode: number) => {
 			if (this.exited) return;
 			this.exited = true;
-			this.deps.onExit({ exitCode });
+			this.deps.onExit({ exitCode, ...(threadError !== undefined ? { error: threadError } : {}) });
 		});
 	}
 

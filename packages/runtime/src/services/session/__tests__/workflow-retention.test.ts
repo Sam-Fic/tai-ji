@@ -52,11 +52,12 @@ function writeTerminalJournal(runId: string, settledAt: number): string {
   return path
 }
 
-/** 用真实 SpillWriter 落一个溢出产物（part 1）+ 完整性判据。 */
+/** 用真实 SpillWriter 落一个溢出产物（part 1）+ 完整性判据（返回绝对路径；spillRef 现为相对指针）。 */
 function writeRealSpill(runId: string): { spillRef: string; digestPath: string } {
-  const spill = new SpillWriter(runArtifactsDir(ROOT_SID, dir), runId).spillIfLarge({ payload: 'A'.repeat(140_000) })
+  const artifactsDir = runArtifactsDir(ROOT_SID, dir)
+  const spill = new SpillWriter(artifactsDir, runId).spillIfLarge({ payload: 'A'.repeat(140_000) })
   if (spill === undefined) throw new Error('spill writer refused the oversized value')
-  return { spillRef: spill.spillRef, digestPath: `${spill.spillRef}.sha256` }
+  return { spillRef: join(artifactsDir, spill.spillRef), digestPath: `${join(artifactsDir, spill.spillRef)}.sha256` }
 }
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带回收溢出产物${INTEGRATION_DESCRIBE_SUFFIX}`, () => {

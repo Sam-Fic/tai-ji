@@ -22,7 +22,7 @@
 
 import { appendFileSync, closeSync, chmodSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, ftruncateSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
 import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
 import { JournalCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
@@ -73,6 +73,8 @@ export class JournalWriter {
 	private readonly filePath: string;
 	private chain: Promise<void> = Promise.resolve();
 	private closed = false;
+	/** 毒化态故障（写失败一次即置位；置位后所有 append 一律 reject 同一故障）。 */
+	private poisoned: Error | undefined;
 
 	// 显式字段赋值而非 TS 参数属性：strip-only 运行时（裸 Node 加载轻量探针）不支持
 	// 参数属性变换，构造形态保持与本文件其余字段声明同风格。
@@ -86,26 +88,44 @@ export class JournalWriter {
 		return this.nextSeq;
 	}
 
+	/** 是否已毒化（写失败过一次；恢复只走人工——修复存储后重新发起 / resume）。 */
+	get isPoisoned(): boolean {
+		return this.poisoned !== undefined;
+	}
+
 	/**
 	 * 追加一条事件（内部完成 seq/ts 分配、单行序列化、串行落盘）。
 	 * resolve 值 = 已落盘的完整信封（内存视图增量折叠与磁盘同源，禁止第二套 ts/seq）。
+	 *
+	 * 毒化纪律（单写者 seq 空洞防线）：写失败一次即毒化本 writer——后续 append 一律
+	 * reject 同一故障，不再尝试落盘。原因：seq 在落盘前分配，失败的那条 seq N 永远
+	 * 不会出现在文件里；若放行后续事件以 seq N+1 落盘，读侧严格 +1 校验即断档，journal
+	 * 永久 stream_corrupted。毒化后恢复只走人工（ADR-0190：零重试零时间窗）。
 	 */
 	append(event: PendingEvent): Promise<WorkflowRunEvent> {
 		if (this.closed) {
 			return Promise.reject(new Error(`journal writer closed: ${this.filePath}`));
+		}
+		if (this.poisoned !== undefined) {
+			return Promise.reject(this.poisoned);
 		}
 		const seq = this.nextSeq++;
 		const ts = Date.now();
 		const envelope = { v: ENVELOPE_VERSION, seq, ts, ...event } as WorkflowRunEvent;
 		const line = `${JSON.stringify(envelope)}\n`;
 		const run = this.chain.then(() => {
+			// 排队窗口内的二次毒化检查：本事件排队时 writer 尚未毒化、轮到落盘时前序
+			// 失败已置位——绝不落盘（否则本事件以更大 seq 落盘即制造读侧断档）。
+			if (this.poisoned !== undefined) throw this.poisoned;
 			try {
 				mkdirSync(dirname(this.filePath), { recursive: true, mode: STORAGE_DIR_MODE });
 				appendFileSync(this.filePath, line, { encoding: "utf8", mode: STORAGE_FILE_MODE });
 			} catch (err) {
 				// 写面同样收敛成领域错误：调用方需要「现象/未做什么/恢复动作」，
 				// 而不是一条裸 EACCES（tray/命令层无法从 fs 错误推导下一步）。
-				throw storageFault(err, "workflow journal", this.filePath, "write");
+				const fault = storageFault(err, "workflow journal", this.filePath, "write");
+				this.poisoned = fault;
+				throw fault;
 			}
 		});
 		// 链条吸收失败（后续事件仍按序尝试；调用方经自身 run 得知失败）。
@@ -420,6 +440,10 @@ export function spillFilePath(artifactsDir: string, runId: string, part: number)
 /**
  * 结果溢出判定与落盘：>128 KiB 原子写 artifacts/（tmp+rename），事件流只留
  * spillRef 相对指针与 ≤200 字预览；≤ 阈值返回 undefined（内联）。
+ *
+ * spillRef 存 **basename**（相对指针）：journal 随会话树整体搬迁后指针仍可解析
+ * （resolveSpillRef 按 artifacts 目录展开），写绝对路径则搬迁即永久失效。摘要 sha256
+ * 由调用方随同一事件落 journal（回放校验权威判据）；旁文件 .sha256 降级为诊断。
  */
 export function maybeSpill(
 	value: unknown,
@@ -448,7 +472,7 @@ export function maybeSpill(
 	writeAtomic(`${target}${SPILL_DIGEST_SUFFIX}`, `${sha256}\n`);
 	tightenFileMode(`${target}${SPILL_DIGEST_SUFFIX}`);
 	// preview 是回显面（journal/status 可见）：盘上原文保留作取证源，预览过脱敏。
-	return { spillRef: target, preview: redactSecrets(serialized.slice(0, 200)), sha256 };
+	return { spillRef: basename(target), preview: redactSecrets(serialized.slice(0, 200)), sha256 };
 }
 
 // ── 溢出内容读取（回放依据唯一入口）─────────────────────────────────────
@@ -500,33 +524,48 @@ export type SpillReadResult = { value: unknown; sha256: string };
  * 为什么必须校验：spill 文件是 resume 回放已落定步骤的**结果依据**。它落在会话 artifacts
  * 目录里，用户/备份/迁移/其他进程都可合法改写；不校验即等于允许事后篡改历史步骤结果，
  * 脚本据此算出的终局切换到“静默错误”（实测陷阱：同 run 两个 epoch 拿到不同值、零告警）。
- * 摘要记录在写入时落盘（`<spill>.sha256`），与内容不同步 = 依据不可信 → fail-fast。
+ *
+ * 判据两级：journal 内摘要（expectedSha256，随事件同帧落盘——与 spill 文件同源持久，
+ * 是权威判据）优先；调用方未携带（历史 journal 无摘要字段）时回落旁文件 .sha256
+ * （历史行为，保留兼容已存在的旧 run）。旁文件在新写入下仅作诊断（权威在 journal）。
  *
  * 前置检查同 journal：非普通文件直接报错（FIFO open 会永久阻塞）。
  */
-export function readSpillResult(spillRef: string, artifactsDir?: string): SpillReadResult {
+export function readSpillResult(spillRef: string, artifactsDir?: string, expectedSha256?: string): SpillReadResult {
 	const filePath = resolveSpillRef(spillRef, artifactsDir);
 	const raw = readRegularFileText(filePath, "spill result");
 	const actual = sha256Of(raw);
-	const digestPath = spillDigestPath(filePath);
-	if (!existsSync(digestPath)) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`spill integrity record missing: ${digestPath}`,
-				"nothing was replayed and the spill file was left untouched (an unverifiable replay basis is never adopted silently)",
-				"restore the .sha256 file from the same backup as the spill file, or abort this run and start a new one",
-			),
-		);
-	}
-	const recorded = readRegularFileText(digestPath, "spill result").trim();
-	if (recorded !== actual) {
-		throw new JournalCorruptedError(
-			storageFaultMessage(
-				`spill integrity mismatch for ${filePath}: recorded ${recorded.slice(0, 16)}…, actual ${actual.slice(0, 16)}…`,
-				"nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
-				`restore the spill file and its .sha256 from a backup taken together, or abort this run and start a new one`,
-			),
-		);
+	if (expectedSha256 !== undefined) {
+		if (expectedSha256 !== actual) {
+			throw new JournalCorruptedError(
+				storageFaultMessage(
+					`spill integrity mismatch for ${filePath}: journal recorded ${expectedSha256.slice(0, 16)}…, actual ${actual.slice(0, 16)}…`,
+					"nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
+					`restore the spill file from a backup taken together with its journal, or abort this run and start a new one`,
+				),
+			);
+		}
+	} else {
+		const digestPath = spillDigestPath(filePath);
+		if (!existsSync(digestPath)) {
+			throw new JournalCorruptedError(
+				storageFaultMessage(
+					`spill integrity record missing: ${digestPath}`,
+					"nothing was replayed and the spill file was left untouched (an unverifiable replay basis is never adopted silently)",
+					"restore the .sha256 file from the same backup as the spill file, or abort this run and start a new one",
+				),
+			);
+		}
+		const recorded = readRegularFileText(digestPath, "spill result").trim();
+		if (recorded !== actual) {
+			throw new JournalCorruptedError(
+				storageFaultMessage(
+					`spill integrity mismatch for ${filePath}: recorded ${recorded.slice(0, 16)}…, actual ${actual.slice(0, 16)}…`,
+					"nothing was replayed — a rewritten replay basis would silently change what the replayed script computes",
+					`restore the spill file and its .sha256 from a backup taken together, or abort this run and start a new one`,
+				),
+			);
+		}
 	}
 	let value: unknown;
 	try {

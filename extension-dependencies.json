@@ -23,7 +23,7 @@
         {
           "package": "@zhushanwen/pi-ext-guards",
           "type": "package",
-          "reason": "代码层静态 import guardStaleCtx/oncePerProcess/isEnoentError/toErrorMessage（src 根 index.ts/workflow-notify-reconcile.ts/session-lifecycle.ts 与 interface/ 下 helpers/commands/subagents/subagent-tool/tool-workflow/tool-workflow-script、host/ 下 pi-host、injectors/ 下 model-list/resource-list-injector——共 12 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import guardStaleCtx/oncePerProcess/isEnoentError/toErrorMessage（src 根 index.ts/session-lifecycle.ts 与 interface/ 下 helpers/commands/subagents/subagent-tool/tool-workflow/tool-workflow-script、host/ 下 pi-host、injectors/ 下 model-list/resource-list-injector——共 12 文件 top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/pi-pending-notifications",
@@ -334,6 +334,11 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/subagent-core",
+          "type": "package",
+          "reason": "测试层等价性断言消费（src/__tests__/workflow-journal.test.ts 经 @zhushanwen/subagent-core/workflow2 barrel import reduce/WorkflowRunEvent，与引擎共享同一 reduce() 折叠单点；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
         }
       ]
     },

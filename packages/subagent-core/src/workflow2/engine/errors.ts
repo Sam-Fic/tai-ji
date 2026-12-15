@@ -15,6 +15,7 @@ export type Workflow2ErrorCode =
 	| "model_not_available"
 	| "run_already_running"
 	| "not_interrupted"
+	| "member_still_running"
 	| "already_terminal"
 	| "lock_held"
 	| "args_mismatch"
