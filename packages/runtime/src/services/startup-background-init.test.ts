@@ -305,6 +305,68 @@ describe('⑨ 孤儿 pi 收殓挂载（integrity-hardening §3.4 D4a）', () => 
       vi.useRealTimers()
     }
   })
+
+  it('E 程序 N3/G5：收割成功批非空 reapedSessionIds → onReapedSessions 收到定位链 sessionId', async () => {
+    vi.useFakeTimers()
+    try {
+      rh.reapOrphanPiProcesses.mockResolvedValueOnce({
+        scanned: 1,
+        reaped: [100],
+        failed: [],
+        unsupported: false,
+        reapedSessionIds: ['sess-orphan-a', 'sess-orphan-b'],
+      })
+      const onReapedSessions = vi.fn()
+      const { deps } = makeDeps()
+      await runStartupBackgroundInit({ ...deps, onReapedSessions })
+      // then 链在 kick-off 后 microtask 内 settle：推进即到位
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onReapedSessions).toHaveBeenCalledTimes(1)
+      expect(onReapedSessions).toHaveBeenCalledWith(['sess-orphan-a', 'sess-orphan-b'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reapedSessionIds 为空（清单旧形态/定位不可得）→ onReapedSessions 零调用（宁漏不误写）', async () => {
+    vi.useFakeTimers()
+    try {
+      const onReapedSessions = vi.fn()
+      const { deps } = makeDeps()
+      await runStartupBackgroundInit({ ...deps, onReapedSessions })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onReapedSessions).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('onReapedSessions 回调抛错 → 只 warn 不上抛（终态编排 best-effort，收割链不被击穿）', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      rh.reapOrphanPiProcesses.mockResolvedValueOnce({
+        scanned: 1,
+        reaped: [100],
+        failed: [],
+        unsupported: false,
+        reapedSessionIds: ['sess-orphan-a'],
+      })
+      const onReapedSessions = vi.fn(() => { throw new Error('persist boom') })
+      const { deps } = makeDeps()
+      await runStartupBackgroundInit({ ...deps, onReapedSessions })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[runtime] reaped-session terminal write failed (non-blocking):',
+        expect.any(Error),
+      )
+      // 回调异常不阻断链尾的后台任务收殓挂载点
+      expect(rh.reapOrphanPiProcesses).toHaveBeenCalledTimes(1)
+    } finally {
+      warnSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('① 迁移后 zcode provider 镜像触发（S-9，dev-0.11.7-review-residue）', () => {
