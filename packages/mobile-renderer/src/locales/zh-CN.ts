@@ -7,7 +7,9 @@ export default {
   mobile: {
     quickSlash: '/ 命令',
     quickHash: '# 会话',
-    quickAt: '@ 子代理',
+    // @ 是 vue-i18n 消息编译器保留字（linked-message 语法），字面 @ 须 {'@'} 转义——否则
+    // 消息编译失败真机回退 key 字面量（aria-label 读屏念 key，MF-3 同族缺陷另一形态）
+    quickAt: "{'@'} 子代理",
     connecting: '连接中…',
     reconnecting: '连接已断开，正在重连…',
     restarting: '服务重启中，即将恢复…',

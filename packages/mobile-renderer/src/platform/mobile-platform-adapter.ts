@@ -7,9 +7,6 @@
 // 守卫输入）——core 零 window / navigator 直读（headless 约束），经 bootstrap 的
 // ConnectionPorts.pageEvents 注入消费。
 //
-// 实现 core P0 已导出的 PlatformPort 接口（kind/storage/webSocket 三字段），kind='mobile'。
-// 对接 core/src/platform/port.ts 的 providePlatform/getPlatform 注入点。
-//
 // real 实装（替换 pre-P0 stub）：
 //   - storage：localStorage 桥接（KVStorage 异步签名按契约保持——localStorage 为同步 API，
 //     以 Promise 包装；持久化支撑 D4「remote token 验身后落盘」= G3 免重扫的物理载体）

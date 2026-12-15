@@ -88,6 +88,38 @@ function handleImagePasteEvent(
 }
 
 /**
+ * 文本偏移 → Range 折叠点（setText 数值 caret 档的放置器，模块级纯函数——
+ * composable 行数预算项）。偏移口径 = DOM 文本节点串联（br/块级分行不占字符，
+ * getText 的 \n 来自它们）；偏移越界/无文本节点回退末尾，同 'end' 兼底。
+ */
+function placeRangeAtTextOffset(el: HTMLDivElement, range: Range, offset: number): void {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let remaining = offset
+  let lastText: Text | null = null
+  let placed = false
+  while (walker.nextNode()) {
+    const current = walker.currentNode as Text
+    const len = current.textContent?.length ?? 0
+    if (remaining <= len) {
+      range.setStart(current, Math.max(0, remaining))
+      range.collapse(true)
+      placed = true
+      break
+    }
+    remaining -= len
+    lastText = current
+  }
+  if (placed) return
+  if (lastText) {
+    range.setStart(lastText, lastText.length)
+    range.collapse(true)
+  } else {
+    range.selectNodeContents(el)
+    range.collapse(false)
+  }
+}
+
+/**
  * @param elRef contenteditable 根元素 ref
  * @param callbacks 触发事件 + Backspace-chip 删除委派 + pasteImage 注入
  */
@@ -114,7 +146,7 @@ export function useContenteditableInput(
   clearSubagentQueryText: () => void
   clearSkillQueryText: () => void
   clear: () => void
-  setText: (text: string, caretPosition?: 'start' | 'end') => void
+  setText: (text: string, caretPosition?: 'start' | 'end' | number) => void
   insertTextAtCursor: (text: string) => void
   moveCaretVertical: (dir: 'up' | 'down') => 'moved' | 'at-edge'
 } {
@@ -411,7 +443,15 @@ export function useContenteditableInput(
     onInput()
   }
 
-  function setText(text: string, caretPosition: 'start' | 'end' = 'end'): void {
+  /**
+   * 程序化整框重写 + 光标定位。
+   *
+   * caretPosition 三档：'start' / 'end'（既有档）；number = 文本偏移（getText 序列化口径
+   * = 文本节点串联，不含 <br>/chip 子树）。mobile-redesign §4 caret-based 触发检测配套：
+   * 中间触发候选 pick 的剥符重写需把光标落在剥离点（原位插 chip），'start'/'end' 两档
+   * 均无法表达——文本中段光标缺失即 pick 链 chip 错位到末尾。
+   */
+  function setText(text: string, caretPosition: 'start' | 'end' | number = 'end'): void {
     const el = getEl()
     if (!el) return
     preferredCaretX = null
@@ -424,7 +464,9 @@ export function useContenteditableInput(
     selectionRestore.reset()
     el.focus()
     const range = document.createRange()
-    if (caretPosition === 'start') {
+    if (typeof caretPosition === 'number') {
+      placeRangeAtTextOffset(el, range, caretPosition)
+    } else if (caretPosition === 'start') {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
       const firstText = walker.nextNode()
       if (firstText) {

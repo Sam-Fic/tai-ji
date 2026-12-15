@@ -5,7 +5,8 @@ export default {
   mobile: {
     quickSlash: '/ commands',
     quickHash: '# sessions',
-    quickAt: '@ subagents',
+    // @ 是 vue-i18n 消息编译器保留字，字面 @ 须 {'@'} 转义（同 zh-CN 注释）
+    quickAt: "{'@'} subagents",
     connecting: 'Connecting…',
     reconnecting: 'Disconnected, reconnecting…',
     restarting: 'Server restarting, will be back…',

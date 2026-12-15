@@ -441,4 +441,31 @@ describe('FormRequestSection 一题一屏 stepper（C1 重设计）', () => {
     expect(wrapper.find('[data-testid="form-sheet-progress"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('同 questionKey 二连请求：新请求到达清空残留答案（UI-S1 对齐桌面每请求新实例语义）', async () => {
+    // 同 header（questionKey 同源）同题干、不同 requestId 的两请求——模拟 agent 重发修正版表单
+    const makeRequest = (id: string) => ({
+      requestId: id,
+      form: true,
+      formQuestions: [{ type: 'choice', header: 'db', question: '用哪个数据库？', options: [{ label: 'pg' }, { label: 'mysql' }] }],
+    })
+    const wrapper = mountSection(makeRequest('req-ui-s1-a'))
+    // 请求 A 答一半（选中 pg）
+    ;(wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).click()
+    await nextTick()
+    expect((wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).getAttribute('aria-checked')).toBe('true')
+    expect((wrapper.find('[data-testid="form-sheet-form-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+    // 同 key 新请求 B 到达：残留答案必须清（否则用户直接提交非预期答案）
+    await wrapper.setProps({ request: makeRequest('req-ui-s1-b') } as never)
+    await nextTick()
+    expect((wrapper.find('[data-testid="form-sheet-option-pg"]').element as HTMLElement).getAttribute('aria-checked')).not.toBe('true')
+    expect((wrapper.find('[data-testid="form-sheet-form-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+    // 重建后作答链路完好：重新选中 + 提交回传 requestId B（payload 不含 A 的残留）
+    ;(wrapper.find('[data-testid="form-sheet-option-mysql"]').element as HTMLElement).click()
+    await nextTick()
+    ;(wrapper.find('[data-testid="form-sheet-form-submit"]').element as HTMLElement).click()
+    await nextTick()
+    expect(wrapper.emitted('submit')).toEqual([[{ requestId: 'req-ui-s1-b', result: JSON.stringify({ db: 'mysql' }) }]])
+    wrapper.unmount()
+  })
 })

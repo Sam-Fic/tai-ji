@@ -1588,6 +1588,66 @@ describe('候选选中（点击与 Enter 同一选中路径）', () => {
     expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('中间触发 pick：chip 落在剥离点原位、触发符后文本保留在 chip 后（UI-S2 caret-based 配套）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    // 中间触发形态（真实 caret）：首行前导文本 + 换行 + 行首触发 token，token 后有尾随文本；
+    // 光标折叠在 token 后（slash 行首限定 = 光标所在文本节点开头，故第二行行首触发）
+    const el = wrapper.get('[role="textbox"]').element as HTMLDivElement
+    el.innerHTML = 'ab<br>/ne cd'
+    const triggerNode = el.childNodes[2] as Text // 'ab' → br → '/ne cd'
+    expect(triggerNode.textContent).toBe('/ne cd')
+    const range = document.createRange()
+    range.setStart(triggerNode, 3) // 光标在 '/ne' 之后
+    range.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+    // input 事件驱动候选触发判定（caret-based：光标前片段 '/ne' → query 'ne'）
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find('[data-testid="mobile-overlay-candidates"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="mobile-candidate-command-new_task"]').trigger('click')
+    await nextTick()
+    // chip 在剥离点原位：前导 'ab' 在 chip 前；尾随 ' cd' 保留在 chip 后（spacer 与 br
+    // 之间的空文本节点是 DOM spec insertNode 末边界切分产物，跨引擎在处，不逐节点硬链）
+    const chip = el.querySelector('.slash-chip') as HTMLElement | null
+    expect(chip).not.toBeNull()
+    expect(chip?.dataset.chipName).toBe('new_task')
+    expect((chip?.previousSibling as Text | null)?.textContent).toBe('ab')
+    expect((chip?.nextSibling as Text | null)?.textContent).toBe('\u200B')
+    expect(el.querySelectorAll('br')).toHaveLength(1)
+    expect((el.lastChild as Text).textContent).toBe(' cd')
+    // 用户可见 DOM 整体断言：前导文本 + chip + 尾随文本（chip 序列化 '/new_task'）
+    expect(el.textContent).toBe('ab/new_task\u200B cd')
+    wrapper.unmount()
+  })
+})
+
+// MF-3 回归锚：快捷符钮 aria-label 曾引用不存在的 locale key（mobile.overlay.* 路径错位），
+// vue-i18n 回退链全 miss → 读屏念字面 key（双侧同缺故对齐检查不拦，测试绿但缺陷在场）。
+describe('快捷符钮 aria-label（MF-3 死 key 回归锚）', () => {
+  it('三钮 aria-label 解析为真实文案（≠ 字面 key 形态、非 undefined）', async () => {
+    const wrapper = mountOverlay()
+    await flushPromises()
+    const cases = [
+      { testid: 'mobile-overlay-slash', deadKey: 'mobile.overlay.quickSlash', liveKey: 'mobile.quickSlash' },
+      { testid: 'mobile-overlay-hash', deadKey: 'mobile.overlay.quickHash', liveKey: 'mobile.quickHash' },
+      { testid: 'mobile-overlay-at', deadKey: 'mobile.overlay.quickAt', liveKey: 'mobile.quickAt' },
+    ] as const
+    for (const { testid, deadKey, liveKey } of cases) {
+      const label = wrapper.get(`[data-testid="${testid}"]`).attributes('aria-label')
+      expect(label).toBeDefined()
+      expect(label).not.toBe(deadKey)
+      expect(label).not.toContain('mobile.overlay.')
+      expect(label).toBe(tOf(liveKey))
+    }
+    // @ 钮消息编译成功（locale 值 '{'@'}' 转义生效——裸 '@' 是 vue-i18n linked 保留字，
+    // 编译失败真机回退 key 字面量）
+    expect(wrapper.get('[data-testid="mobile-overlay-at"]').attributes('aria-label')).toMatch(/^@/)
+    wrapper.unmount()
+  })
 })
 
 describe('Esc 收起（候选优先于浮层；mobile-redesign §4 收回入口三通道）', () => {

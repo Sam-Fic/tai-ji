@@ -117,9 +117,17 @@ const activeIdx = ref(0)
 const currentQuestion = computed(() => questionsList.value[activeIdx.value])
 const isLastQuestion = computed(() => activeIdx.value >= questionsList.value.length - 1)
 
-/** 新请求（requestId 变化）→ 回到首题（同请求重复帧不动——dedup 后 props 恒定） */
+/** 新请求（requestId 变化）→ 回到首题 + 清空答案状态（桌面 FormOverlay 每请求新实例
+ *  语义——FormSheet 常驻挂载组件实例跨请求存活，questionKey 相同的残留答案必须清，
+ *  防 agent 重发修正版表单时用户直接提交非预期答案）。清空后就地重建（同一同步段内
+ *  完成，无渲染拍间隙——后续 watch 与渲染读到的 states 恒为新请求的初始态）。 */
 watch(() => props.request?.requestId, () => {
   activeIdx.value = 0
+  for (const key of Object.keys(states)) delete states[key]
+  for (const q of questionsList.value) {
+    if (q.type === 'schedule') continue
+    states[questionKey(q)] = initialQuestionState()
+  }
 })
 
 function advanceToNext(): void {

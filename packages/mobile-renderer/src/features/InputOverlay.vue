@@ -27,9 +27,8 @@ import { Button } from '@taiji/ui'
 import { ComposerInput, ComposerInputDepsKey } from '@taiji/ui/features/composer'
 import type { ComposerInputDeps } from '@taiji/ui/features/composer'
 import { AtSign, ChevronDown, Clock, Hash, Paperclip, Send, Slash, Square } from '@lucide/vue'
-import { getGlobalSkills, getProjectSkills } from '@taiji/core/transport/api/domains/config'
 import type { HandleImagePasteResult } from '@taiji/dom-core/composer/input'
-import { segmentsToText, splitCompositeModelId, type SkillInfo } from '@taiji/shared'
+import { segmentsToText, splitCompositeModelId } from '@taiji/shared'
 import { attachmentsOf, removeAttachment } from '../shell/attachments'
 import { enqueueUpload } from './attachment-upload'
 import { openAttachPicker as openAttachPickerShared } from './attach-picker'
@@ -37,11 +36,11 @@ import AttachmentBadge from './AttachmentBadge.vue'
 import AttachmentTray from './AttachmentTray.vue'
 import { closeSheet, openSheet } from '../shell/sheet-manager'
 import { draftOf, setDraft } from '../shell/sessions-runtime'
-import { composerInjectionStore, fetchSessionCommands, liveStateOf, sessionList } from '../shell/app-runtime'
-import { subagentRecordsOf } from '../shell/subagent-records'
+import { composerInjectionStore, liveStateOf } from '../shell/app-runtime'
 import { useComposerSend, type ComposerSendInputSource } from './composer-send'
 import { useInputCompactness } from '../shell/input-compactness'
 import { useCandidate, type CandidateItem } from './candidate'
+import { useCandidateSources } from './use-candidate-sources'
 import CandidatePanel from './CandidatePanel.vue'
 import { useDeliveryTiming } from './delivery-timing'
 import TimingMenu from './TimingMenu.vue'
@@ -102,74 +101,10 @@ const modelShortName = computed(() => {
 
 // ── 草稿链 ──────────────────────────────────────────────────────────────────
 // 挂载 = 恢复草稿到输入框（聚焦到草稿末尾）；卸载 = 输入即写已保证草稿在 store。
-const pendingCommands = ref<Array<{ name: string; description?: string; source: string }>>([])
-// registry 技能（/ 通道数据面对齐桌面：pi getCommands 的 skill 项是滞后快照，桌面
-// CommandPopover panel 态已剔除改 registry 源——mobile 同判同源，core config 域 RPC
-// 对移动壳可达（桌面 useGlobalSkills/useProjectSkills 消费同一 transport API）。
-const registrySkills = ref<SkillInfo[]>([])
-
-/** 内部命令过滤（`__` 前缀 = host 内部命令不可见；桌面 internal-command-filter 同约定） */
-function isInternalName(name: string): boolean {
-  return name.startsWith('__')
-}
-
-/** registry 技能拉取：global ∪ project（按 cwd 分区；name 去重——桌面 buildSkillCandidates 同口径）。
- *  独立数据源 Promise.allSettled（全局/项目任一失败不拖垮另一路，失败路静默空表）。 */
-async function loadRegistrySkills(): Promise<void> {
-  const cwd = sessionList.value.find((s) => s.id === props.sessionId)?.cwd ?? null
-  const [global, project] = await Promise.allSettled([
-    getGlobalSkills(),
-    cwd === null ? Promise.resolve<SkillInfo[]>([]) : getProjectSkills(cwd),
-  ])
-  if (global.status === 'rejected') console.warn('[input-overlay] getGlobalSkills failed:', global.reason)
-  if (project.status === 'rejected') console.warn('[input-overlay] getProjectSkills failed:', project.reason)
-  const seen = new Set<string>()
-  const merged: SkillInfo[] = []
-  for (const result of [global, project]) {
-    if (result.status !== 'fulfilled') continue
-    for (const s of result.value) {
-      if (seen.has(s.name)) continue
-      seen.add(s.name)
-      merged.push(s)
-    }
-  }
-  registrySkills.value = merged
-}
-
-// 候选数据源（动态来源，壳层零写死枚举）：命令 = session.getCommands（pi 真源 command 项，
-// skill 项剔除——滞后快照由 registry 源承接）；技能 = registry globalSkills∪projectSkills；
-// 会话 = sessionList 投影；子代理 = subagent-records 全量（桌面 @ 通道全量口径，非仅
-// running）+ 固定「新建子代理…」尾项（pinned）。
-const candidateItems = computed<CandidateItem[]>(() => {
-  const fromCommands: CandidateItem[] = pendingCommands.value
-    .filter((c) => c.source !== 'skill' && !isInternalName(c.name))
-    .map((c) => ({ name: c.name, kind: 'command' as const, description: c.description }))
-  const fromSkills: CandidateItem[] = registrySkills.value
-    .filter((s) => !isInternalName(s.name))
-    .map((s) => ({ name: s.name, kind: 'skill' as const, description: s.description }))
-  const fromSessions: CandidateItem[] = sessionList.value.map((s) => ({
-    name: s.label,
-    kind: 'session' as const,
-    id: s.id,
-    description: s.cwd,
-  }))
-  // 全量 records（桌面 buildSubagentCandidates 同口径）：slug 缺省兜底 subagentId；
-  // 副行 = agent（缺省 direct）· status（桌面 subText 同构）
-  const fromSubagents: CandidateItem[] = subagentRecordsOf(props.sessionId).map((r) => ({
-    name: r.slug || r.subagentId,
-    kind: 'subagent' as const,
-    id: r.subagentId,
-    description: [r.agent || 'direct', r.status].filter(Boolean).join(' · '),
-  }))
-  const newSubagent: CandidateItem = { name: t('mobile.candidate.newSubagent'), kind: 'subagent', pinned: true }
-  return [...fromCommands, ...fromSkills, ...fromSessions, ...fromSubagents, newSubagent]
-})
-
-/** label → sessionId（# 会话候选 chip 组装；sessionList 投影内查——同 label 取首个，与行展示同源） */
-function findSessionIdByLabel(label: string): string | undefined {
-  return sessionList.value.find((s) => s.label === label)?.id
-}
-const candidate = useCandidate(candidateItems)
+// 候选数据源装配（命令/技能/会话/子代理四通道 + 挂载拉取 + 切会话重拉）已提取到
+// use-candidate-sources composable（script 行数预算项，行为零变化提取）。
+const sources = useCandidateSources(() => props.sessionId, (key) => t(key))
+const candidate = useCandidate(sources.candidateItems)
 
 /** 快捷符注入（S2-F15）：末尾（无尾空格则补一个）追加触发符——追加后 setText 落尾光标，
  *  caret 检测开启对应通道的候选面板。 */
@@ -187,16 +122,6 @@ onMounted(() => {
   if (comp && segments.length > 0) {
     comp.setSegments(segments)
   }
-  // 候选数据源主动拉（broadcast 时序竞争规则的主动拉取模式）：命令清单 + registry 技能
-  fetchSessionCommands(props.sessionId)
-    .then((list) => {
-      pendingCommands.value = list
-    })
-    .catch((e) => {
-      console.warn('[input-overlay] getCommands failed:', e)
-      pendingCommands.value = []
-    })
-  void loadRegistrySkills()
 })
 
 // 切会话恢复目标草稿（§9.2.7）——watch 补挂载后切换形态（挂载时序由上方 onMounted 承接）
@@ -208,7 +133,6 @@ watch(
     const segments = draftOf(sid)
     comp.setSegments(segments)
     send.reportHasInput(segmentsToText(segments).trim() !== '')
-    void loadRegistrySkills()
   },
 )
 
@@ -280,7 +204,11 @@ function pickCandidate(item: CandidateItem): void {
     const start = text.lastIndexOf(needle)
     if (start >= 0) {
       const next = text.slice(0, start) + text.slice(start + needle.length)
-      comp.setText(next)
+      // 剥离点即光标落点（setText 数值 caret 档）：中间触发的 chip 原位插入——缺省 'end'
+      // 会让光标跳末尾，后续 insertChipAtSelection 把 chip 错插到末尾（审查 S-2）。
+      // getText 坐标 → DOM 文本节点坐标换算：\n 来自 <br>/块级分行，不占文本字符。
+      const newlines = text.slice(0, start).split('\n').length - 1
+      comp.setText(next, start - newlines)
     }
     if (item.kind === 'skill') {
       comp.insertSkillChip(item.name)
@@ -289,7 +217,7 @@ function pickCandidate(item: CandidateItem): void {
     } else if (item.kind === 'session') {
       // 会话候选（# 触发）：session chip（session 段 {sessionId, label}——dom-core 专用
       // chip，序列化走 session segment 精确语义）
-      comp.insertSessionChip(findSessionIdByLabel(item.name) ?? '', item.name)
+      comp.insertSessionChip(sources.findSessionIdByLabel(item.name) ?? '', item.name)
     } else if (item.pinned) {
       // 「新建子代理…」固定尾项（桌面 CommandPopover 同语义）：subagentId 空串 + 占位 slug
       // chip——发送链 core useChat 对空 subagentId 自动生成 slug（占位文案不可作 id），
@@ -465,7 +393,7 @@ onBeforeUnmount(() => {
             ? 'border-accent bg-[var(--accent-soft)] text-accent'
             : 'border-[var(--border-strong)] text-neutral-fg'"
           data-testid="mobile-overlay-slash"
-          :aria-label="t('mobile.overlay.quickSlash')"
+          :aria-label="t('mobile.quickSlash')"
           @click="quickTrigger('/')"
         >
           <Slash class="size-3.5" />
@@ -479,7 +407,7 @@ onBeforeUnmount(() => {
             ? 'border-accent bg-[var(--accent-soft)] text-accent'
             : 'border-[var(--border-strong)] text-neutral-fg'"
           data-testid="mobile-overlay-hash"
-          :aria-label="t('mobile.overlay.quickHash')"
+          :aria-label="t('mobile.quickHash')"
           @click="quickTrigger('#')"
         >
           <Hash class="size-3.5" />
@@ -493,7 +421,7 @@ onBeforeUnmount(() => {
             ? 'border-accent bg-[var(--accent-soft)] text-accent'
             : 'border-[var(--border-strong)] text-neutral-fg'"
           data-testid="mobile-overlay-at"
-          :aria-label="t('mobile.overlay.quickAt')"
+          :aria-label="t('mobile.quickAt')"
           @click="quickTrigger('@')"
         >
           <AtSign class="size-3.5" />
