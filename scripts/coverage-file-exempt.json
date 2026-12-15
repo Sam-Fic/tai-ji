@@ -49,6 +49,14 @@
     {
       "file": "packages/renderer/src/components/panel/workflow-viz/canvas2/WorkflowVizEdges.vue",
       "reason": "同上：edge-geometry 纯路由函数已单测，本文件仅 SVG path 渲染与 DOM recompute 布景；真实渲染面由 B12/B19 覆盖"
+    },
+    {
+      "file": "extensions/universal/subagent-workflow/src/interface/tui/views/WorkflowsView.ts",
+      "reason": "TUI 全屏面板渲染族（面板状态机 + 逐帧渲染）——2026-12-15 workflow2 行为面补测轮裁决：行为面（引擎端口/命令 handler/生命周期）已补至增量 80.4%，TUI 渲染层为弱信号面（快照式凑数测试无抓 bug 价值），面板打开/分派契约已由 commands-workflows-handler.test.ts 以 mock 断言，渲染正确性归 TUI 手动验收与 verify-taiji 真机面"
+    },
+    {
+      "file": "extensions/universal/subagent-workflow/src/interface/tui/views/detail-content.ts",
+      "reason": "TUI 面板详情区派生渲染（step/trace 行组装，55% 已由既有渲染侧用例覆盖）——同 WorkflowsView.ts 裁决：渲染族弱信号面不强行凑线，行为面已由 workflow2 域单测承载"
     }
   ]
 }
