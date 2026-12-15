@@ -141,6 +141,9 @@ export interface EngineRunContext {
   resume?: { recordId: string; resume?: ResumeAnchor };
 }
 
+/** @deprecated B5 改名（EngineRunContext），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type RunContext = EngineRunContext;
+
 export interface EngineHandle {
   readonly data: EngineHandleData;
 }

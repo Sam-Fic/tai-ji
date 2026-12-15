@@ -215,16 +215,25 @@ export interface EngineRunParams {
   resume?: RunResumeParams;
 }
 
+/** @deprecated B5 改名（EngineRunParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type RunParams = EngineRunParams;
+
 /** run 终态应答（期间事件经 event 通知；长运行方法，应答到达即终态）。 */
 export interface EngineRunWireResult {
   handle: EngineHandleData;
   outcome: AgentOutcome;
 }
 
+/** @deprecated B5 改名（EngineRunWireResult），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type RunResult = EngineRunWireResult;
+
 export interface EngineCancelParams {
   runId: string;
   reason: string;
 }
+
+/** @deprecated B5 改名（EngineCancelParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type CancelParams = EngineCancelParams;
 
 /**
  * cancel 应答（受理确认）。终态本体由该 run 的 run 终态应答承载（abort 合成终态经
@@ -243,6 +252,9 @@ export interface EngineReadParams {
    *  的定位需要它）。 */
   dataDir: string;
 }
+
+/** @deprecated B5 改名（EngineReadParams），旧名类型别名保留一个发布周期供第三方引擎迁移，下个 major 删除。 */
+export type ReadParams = EngineReadParams;
 
 export interface ListModelsParams {
   /** 占位空参（帧形状一致性；未来诊断参数在此扩展）。 */

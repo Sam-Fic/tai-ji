@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/check-rename-freeze.mjs
 //
-// B0 改名冻结白名单机器检查：subagent / workflow 域 22 条「不可改名项」逐条验证
+// B0 改名冻结白名单机器检查：subagent / workflow 域 23 条「不可改名项」逐条验证
 // 「冻结名字仍存在于其锚点」。后续所有改名批次（B1+）以本检查为护栏——动到冻结
 // 名字（改名 / 删除 / 锚点漂移未登记）即红。
 //
@@ -250,14 +250,20 @@ const FROZEN_ITEMS = [
     // [E28 收口] workflow-record-entry.ts 已拆除（runtime 旧读臂切 legacy_format_unsupported
     // 后整族退役）——workflow-record 锚点迁至 extension-protocol contracts 注册表；
     // workflow-state-link 生产面归零（读侧不再识别旧指针条目），契约登记项随 C-ext-33
-    // 双门同步移除，字面量仅存于历史盘上数据（无活性锚可钉，冻结语义由「不再登记活性
-    // 契约」承载——复活即双门红）。
-    why: "同 B0-01，已落盘 custom entry",
-    migration: "同 B0-01",
+    // 双门同步移除。
+    // [B0-14 显式接受（攻击视角二 S2，恢复动作 3）] workflow-state-link 读侧已退役：
+    // runtime workflow-extractor 与 session-reader 发现链不再识别旧指针条目（历史盘上
+    // 数据静默消失，不解析不迁移）——裁决来源 cead18082（wave 6，E28 家族收口）。名字
+    // 面只在 contracts/index.ts 注释注册位与盘上存量数据（无活性代码锚可钉，锚点 =
+    // 该注释行：注释消失 = 退役事实失登记，红）。本条为「显式接受退役」而非改名放行：
+    // 名字面若在未来任何载体复活，仍受「同名字面不得漂移」约束（复活即双门红）。
+    why: "同 B0-01，已落盘 custom entry（workflow-state-link 例外：读侧已退役——cead18082 显式接受，见上方 [B0-14 显式接受] 注）",
+    migration: "同 B0-01；workflow-state-link 不迁移（读侧已退役，复活须先恢复识别链再谈键名）",
     anchors: [
       { file: "packages/extension-protocol/src/contracts/workflow-record.ts", contains: "'workflow-record'" },
       { file: "packages/extension-protocol/src/extensions/subagent-notify/custom-types.ts", contains: "WORKFLOW_RESULT_CUSTOM_TYPE = 'workflow-result'" },
       { file: "packages/extension-protocol/src/extensions/subagent-notify/custom-types.ts", contains: "SUBAGENT_BG_NOTIFY_CUSTOM_TYPE = 'subagent-bg-notify'" },
+      { file: "packages/extension-protocol/src/contracts/index.ts", contains: "'workflow-state-link' 契约项已随生产面归零移除" },
     ],
   },
   {
@@ -352,6 +358,38 @@ const FROZEN_ITEMS = [
     migration: "不可放宽，只可收紧并配数据清洗",
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/record-events.ts", contains: "const RECORD_ID_PATTERN = /^[\\w-]{1,128}$/;" },
+    ],
+  },
+  {
+    id: "B0-21",
+    name: "B5 写点映射的磁盘键（.events 帧键 round/epoch · v2 entry task/status/outcome · bg-notify 载荷 epoch）",
+    // [F2b 补登记（攻击视角二 S1）] B5 泛词消歧只改内存字段名（taskPrompt /
+    // executionPhase / settlementOutcome / roundIndex / reopenGeneration），磁盘键
+    // 字节不变——写点映射行是磁盘键的现行承载位。锚点取映射行字面量：内存字段
+    // 再改名时漏改映射行 = 磁盘载荷缺键（写入侧崩）或错键（历史数据失联），映射行
+    // 消失/漂移即红。binding 载荷 round/epoch 的声明侧锚已在 B0-16（state-marker），
+    // 本条补齐其余写点。
+    why: "已落盘 .events 帧与 v2 entry / bg-notify 载荷的磁盘键名；无版本磁盘 schema，改名 = 历史 session 解析失联",
+    migration: "读侧双识别 + 长期共存；新名只能追加（同 B0-01）",
+    anchors: [
+      // .events 帧键 round/epoch：record-execution-started（rounds 217-218）/
+      // record-execution-idle（rounds 401）/ record-reopened（terminal 420-421）/
+      // record-bound（entry-write 380）/ settle 快照 binding patch（terminal 443-444）
+      { file: "packages/subagent-core/src/execution/persistence/record-store-rounds.ts", contains: "round: rec.roundIndex ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/record-store-rounds.ts", contains: "epoch: rec.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "epoch: record.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "round: record.roundIndex ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/record-store-terminal.ts", contains: "round: 0," },
+      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "epoch: record.reopenGeneration ?? 0," },
+      // v2 entry 磁盘键 task/status/outcome（registered entry task 映射行 + settled
+      // entry status 字面/outcome 条件键 + SettledEntrySource status 映射行）
+      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "task: record.taskPrompt," },
+      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "status: record.executionPhase," },
+      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: 'status: "idle",' },
+      { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", contains: "{ outcome: source.outcome }" },
+      // bg-notify 载荷 epoch：wire 契约 schema 声明 + 内存映射写点
+      { file: "packages/extension-protocol/src/contracts/subagent-bg-notify.ts", contains: "epoch: Type.Optional(Type.Number())," },
+      { file: "packages/subagent-core/src/execution/notify/notify-host.ts", contains: "epoch: record.reopenGeneration," },
     ],
   },
 ];

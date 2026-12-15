@@ -271,7 +271,7 @@ function scanWriteLineRules(rel, i, line, lines, flags, violations) {
       violations.push(
         `${rel}:${i + 1} [R1] record 写点函数直调 \`${name}(...)\` 出现在 store 外——` +
           `record 持久化写点的唯一入口是 SubagentRecordStore 意图原语（markFinalized/markCancelled/` +
-          `settleSession/markBatchFinalized/markIdleArchived/acquireWriteLease 等）。` +
+          `settleSession/settleRound/markReopened/settleOut/acquireWriteLease/reportSessionTransition 等）。` +
           `Recovery: 改调 store 意图原语（写点知识归 store 内部，D7/G1）。`,
       );
     }
