@@ -38,17 +38,18 @@
  * journal 未创建）静默返回，其余故障 warn 留痕后 undefined；载荷查询故障不得炸掉
  * 面板列表读 RPC；undefined = 字段缺席 = 无覆盖语义，不虚构。
  */
-import { openSync, readSync, closeSync, statSync } from 'node:fs'
+import { readSync, closeSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SubagentModelOverrideStatus } from '@taiji/shared'
 import {
   getSubagentRecordsDir,
+  openRegularFileSync,
   parseRecordEventFileLine,
   recordEventsPath,
   resolvePiWorkflowRunsDir,
   type RecordEvent,
 } from '@zhushanwen/subagent-core'
-import { toErrorMessage } from '../../utils/errors.js'
+import { isEnoent, toErrorMessage } from '../../utils/errors.js'
 import { parseWorkflow2EventFileLine } from './events-projection-run2-line.js'
 import type { WorkflowRunEvent as Workflow2Event } from '@zhushanwen/subagent-core/workflow2'
 
@@ -100,41 +101,41 @@ export interface ModelOverrideQueryDeps { // oe-exempt:20261006:framework:查询
   dataDir?: string
 }
 
-/**
- * 尾块倒序读出首条命中帧：
- * 窗口起点切在行中间时残行不可解析，解析器按坏行跳过（两域 parse 均宽容语义）。
- */
 function readTailFrame<T>(
   filePath: string,
   parseLine: (line: string) => T | undefined,
   isTarget: (frame: T) => boolean,
   warnTag: string,
 ): T | undefined {
+  // 常规文件前置（shared regular-file 原语——O_NONBLOCK open + 同 fd fstat，替代
+  // statSync + openSync 两步：TOCTOU 窗口消除，FIFO/socket 挂死面收口，ADR-0190）；
+  // size 取 fstat 同 fd 值。窗口起点切在行中间时残行不可解析，解析器按坏行跳过
+  //（两域 parse 均宽容语义）。
+  let fd: number
   let size: number
   try {
-    size = statSync(filePath).size
+    const opened = openRegularFileSync(filePath)
+    fd = opened.fd
+    size = opened.size
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (isEnoent(e)) {
       return undefined // 文件不存在（覆盖从未下达 / journal 未创建）= 合法缺省 = 无覆盖
     }
-    console.warn(`[model-override-query] ${warnTag} stat failed (${toErrorMessage(e)}): ${filePath}`)
+    console.warn(`[model-override-query] ${warnTag} open/stat failed (${toErrorMessage(e)}): ${filePath}`)
     return undefined
   }
-  const readLen = Math.min(size, OVERRIDE_TAIL_WINDOW_BYTES)
-  const start = size - readLen
   let text: string
   try {
+    const readLen = Math.min(size, OVERRIDE_TAIL_WINDOW_BYTES)
+    const start = size - readLen
     const buf = Buffer.alloc(readLen)
-    const fd = openSync(filePath, 'r')
-    try {
-      readSync(fd, buf, 0, readLen, start)
-    } finally {
-      closeSync(fd)
-    }
+    readSync(fd, buf, 0, readLen, start)
     text = buf.toString('utf8')
   } catch (e) {
     console.warn(`[model-override-query] ${warnTag} tail read failed (${toErrorMessage(e)}): ${filePath}`)
     return undefined
+  } finally {
+    closeSync(fd)
   }
   const lines = text.split('\n')
   for (let i = lines.length - 1; i >= 0; i--) {

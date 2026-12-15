@@ -85,7 +85,7 @@ function runInChild(body: string, arg: string): { status: number | null; stdout:
 }
 
 /** 读路径探针体：返回码 0 = 抛出（预期），2 = 未抛（说明挂死被绕过了）。 */
-function readProbeBody(fnName: "readJournalEvents" | "readSpillResult"): string {
+function readProbeBody(fnName: "readJournalEvents" | "readSpillResult" | "readJournalText"): string {
 	return [
 		`try { mod.${fnName}(process.argv[2]); console.log("RETURNED"); process.exit(2); }`,
 		`catch (err) { console.log("THREW " + String(err.code) + " " + String(err.message)); process.exit(0); }`,
@@ -98,6 +98,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`读前置：特殊文件不挂死�
 		mkdirSync(join(path, ".."), { recursive: true });
 		execFileSync("mkfifo", [path]);
 		const child = runInChild(readProbeBody("readJournalEvents"), path);
+		expect(child.status).toBe(0);
+		expect(child.stdout).toContain("THREW stream_corrupted");
+		expect(child.stdout).toContain("not a regular file (FIFO)");
+		expect(child.stdout).toContain("Recovery:");
+	});
+
+	it("只读入口 readJournalText 同一前置：journal 路径被替换成 FIFO → 三段式错误，不永久阻塞", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		mkdirSync(join(path, ".."), { recursive: true });
+		execFileSync("mkfifo", [path]);
+		const child = runInChild(readProbeBody("readJournalText"), path);
 		expect(child.status).toBe(0);
 		expect(child.stdout).toContain("THREW stream_corrupted");
 		expect(child.stdout).toContain("not a regular file (FIFO)");

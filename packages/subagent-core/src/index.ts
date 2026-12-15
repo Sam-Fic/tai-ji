@@ -401,6 +401,9 @@ export {
   type EventLineParser,
   type EventTailChunk,
 } from "./execution/persistence/event-tail.ts";
+// 常规文件读前置原语（runtime journal 头窗口 / 尾窗口读与 core 存储读面同一机制——
+// FIFO/socket 挂死面收口，ADR-0190 无看门狗；契约见 shared/regular-file.ts 头注）。
+export { NotRegularFileError, openRegularFileSync } from "./shared/regular-file.ts";
 
 // agent-registry 执行消费方：loadByPath 直接加载（@experimental U10 / D6）+
 // parseAgentProfile 宽容解析（无 frontmatter 不拒、name 缺省 stem、返回 body 与

@@ -1,4 +1,5 @@
-import { readFile, readdir } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { open as openFile, readFile, readdir, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parseSessionContent, type Entry } from '@zhushanwen/session-core'
 import type { SessionRef, WorkflowRef } from '../core/family.js'
@@ -256,6 +257,35 @@ export function isWorkflow2JournalPath(path: string): boolean {
 }
 
 /**
+ * journal 只读前置（镜像 core 存储层读前置契约——subagent-core
+ * shared/regular-file.ts 的 openRegularFileSync 同式：O_NONBLOCK open + 同 fd
+ * fstat 确认常规文件再读）。
+ *
+ * 为什么：runs 目录出现同名 FIFO/socket 时 readFile 会永久阻塞（FIFO 无写端
+ * open 即挂起），ADR-0190 无看门狗；本包生产依赖不引 subagent-core（包架构
+ * 裁决），故本地镜像同式前置，一致性靠本注释锚定 + core 侧对拍 FIFO 测试。
+ * 非常规文件 / 读失败 → undefined（calls=[] 的 run 存在性兕底，与流被清理同
+ * 语义）。
+ */
+async function readJournalFileGuarded(journalPath: string): Promise<string | undefined> {
+  let fh: FileHandle
+  try {
+    fh = await openFile(journalPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+  } catch {
+    return undefined
+  }
+  try {
+    const stats = await fh.stat()
+    if (!stats.isFile()) return undefined
+    return await fh.readFile('utf8')
+  } catch {
+    return undefined
+  } finally {
+    await fh.close()
+  }
+}
+
+/**
  * workflow2 runs 目录推导（taiji 宿主布局：`<dataDir>/ext-sessions/<sid>/workflow/runs/`）。
  * 路径公式单点 = roots.ts resolveStoreWorkflowRunsDir（存储树根段 + sessionId 词表校验
  * 同源；对拍机检锚点 check-artifact-dir-formula-sync.mjs 域 9 只盯 roots.ts，本文件
@@ -308,12 +338,7 @@ export async function resolveWorkflow2Runs(runsDir: string, pathToRef: Map<strin
   for (const name of names.filter((n) => isWorkflow2JournalPath(n))) {
     const runId = name.slice(0, -WORKFLOW2_JOURNAL_SUFFIX.length)
     const journalPath = join(runsDir, name)
-    let content: string | undefined
-    try {
-      content = await readFile(journalPath, 'utf8')
-    } catch {
-      content = undefined
-    }
+    const content = await readJournalFileGuarded(journalPath)
     const sessionFiles = content === undefined ? [] : extractWorkflow2SessionFiles(content)
     workflows.push({
       runId,

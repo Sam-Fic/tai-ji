@@ -14,7 +14,7 @@
  * = 重试切换，当前生效状态以面板与记录链/journal 为准——不虚构「未生效」。
  */
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, openSync, readFileSync, readSync, unlinkSync } from 'node:fs'
+import { closeSync, existsSync, readFileSync, readSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -24,6 +24,7 @@ import type {
 import {
   getSubagentModelSwitchResultsDir,
   getSubagentRecordsDir,
+  openRegularFileSync,
   recordEventsPath,
   resolvePiWorkflowRunsDir,
 } from '@zhushanwen/subagent-core'
@@ -391,18 +392,24 @@ function isCreatedFrame(parsed: unknown, createdType: string): boolean {
  * 简化：journal 首帧行短（scriptSource 在载荷尾部），4KB 窗口取首行整行即可）。
  */
 function readWorkflow2JournalRootSessionId(journalFile: string): string | undefined {
-  let text: string
+  // 常规文件前置（shared regular-file 原语——O_NONBLOCK open + 同 fd fstat）：runs
+  // 目录出现同名 FIFO 时裸 openSync('r') 会永久阻塞（无写端），ADR-0190 无看门狗。
+  // 非常规文件 / 打开失败一律归无锚（缺失语义归调用方裁决——runId 侧回落目录存在性）。
+  let fd: number
   try {
-    const fd = openSync(journalFile, 'r')
-    try {
-      const buf = Buffer.alloc(HEAD_BYTES)
-      const read = readSync(fd, buf, 0, HEAD_BYTES, 0)
-      text = buf.toString('utf8', 0, read)
-    } finally {
-      closeSync(fd)
-    }
+    fd = openRegularFileSync(journalFile).fd
   } catch {
     return undefined
+  }
+  let text: string
+  try {
+    const buf = Buffer.alloc(HEAD_BYTES)
+    const read = readSync(fd, buf, 0, HEAD_BYTES, 0)
+    text = buf.toString('utf8', 0, read)
+  } catch {
+    return undefined
+  } finally {
+    closeSync(fd)
   }
   const firstLine = text.split('\n').find((l) => l.trim() !== '')
   if (firstLine === undefined) return undefined
@@ -434,7 +441,15 @@ function anchorRootSessionId(parsed: unknown): string | undefined {
  * 扫描——created 帧恒在文件头部，无后续可扫）。
  */
 function readEventsRootSessionId(eventsFile: string, createdType: string): string | undefined {
-  const fd = openSync(eventsFile, 'r')
+  // 常规文件前置（同 readWorkflow2JournalRootSessionId——records 目录同名 FIFO 的
+  // 挂死面同族，shared regular-file 原语）。打开失败 / 非常规文件归无锚
+  // （调用方按未命中裁决——读侧不抛，检查读不炸扫描链）。
+  let fd: number
+  try {
+    fd = openRegularFileSync(eventsFile).fd
+  } catch {
+    return undefined
+  }
   try {
     const head = readHeadWindowLines(fd)
     if (head === undefined) return undefined

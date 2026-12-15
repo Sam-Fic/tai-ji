@@ -714,6 +714,10 @@
         {
           "kind": "harness",
           "ref": "packages/subagent-core/src/execution/persistence/record-store-rebuild.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/event-tail-fifo.test.ts"
         }
       ],
       "trigger": "on-diff",

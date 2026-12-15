@@ -20,11 +20,12 @@
  * - 回显面脱敏归 redact.ts；本文件**不**在写入路径脱敏（回放保真优先，见 redact.ts 头注）。
  */
 
-import { appendFileSync, closeSync, chmodSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, ftruncateSync } from "node:fs";
+import { appendFileSync, closeSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, statSync, ftruncateSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
 import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
+import { NotRegularFileError, openRegularFileSync } from "../../shared/regular-file.ts";
 import { JournalCorruptedError, type WorkflowRunEvent } from "../domain/types.ts";
 import { Workflow2Error } from "../engine/errors.ts";
 import { redactSecrets } from "./redact.ts";
@@ -157,6 +158,20 @@ export function readJournalEvents(filePath: string): WorkflowRunEvent[] {
 	const lines = raw.split("\n");
 	healTornTail(filePath, raw, lines);
 	return parseJournalLines(lines, filePath);
+}
+
+/**
+ * journal 原文只读入口：与 readJournalEvents 同一读前置（常规文件确认），但零 heal
+ * 写副作用（不截断撕裂尾、不补尾换行——heal 写只归持锁者）且零解析（原文按 utf8
+ * 返回，逐行语义归调用方）。
+ *
+ * 消费面 = 锁外只读投影（runtime 事件流拉取 RPC 等展示读）：它们没有 writer 的持锁
+ * 身份，读到的撕裂尾原样上呈，绝不在锁外改文件。非常规文件（FIFO/socket/设备/目录）
+ * 与缺失文件抛 JournalCorruptedError（stream_corrupted）——该路径不可作为 journal
+ * 使用，调用方归各自的结构化错误臂。
+ */
+export function readJournalText(filePath: string): string {
+	return readRegularFileText(filePath, "journal");
 }
 
 /**
@@ -326,32 +341,33 @@ function storageFault(err: unknown, role: string, filePath: string, operation: "
 	);
 }
 
-/** 文件类型的人类可读描述（错误文案用）。 */
-function describeFileType(stats: ReturnType<typeof fstatSync>): string {
-	if (stats.isFIFO()) return "FIFO";
-	if (stats.isSocket()) return "socket";
-	if (stats.isDirectory()) return "directory";
-	if (stats.isCharacterDevice()) return "character device";
-	if (stats.isBlockDevice()) return "block device";
-	return "special file";
-}
-
 /**
- * 读普通文件文本：open(O_NONBLOCK) + fstat 确认 isFile，再读。
+ * 读普通文件文本：常规文件前置（openRegularFileSync——O_NONBLOCK open + 同 fd fstat）
+ * + 读，再按存储层语义归一错误。
  *
- * 为什么不用「existsSync + readFileSync」或「statSync 后再 readFileSync」：
- * - FIFO/socket/设备文件上 readFileSync 会永久阻塞（无写端时）；ADR-0190 无看门狗，
- *   一次挂死即整条控制面（status / 托盘 / 对账 / 留存清扫）不可用；
- * - stat 后读之间存在 TOCTOU 窗口（stat 时是普通文件、读时被换成 FIFO）；
- *   open 时带 O_NONBLOCK 让 FIFO 的 open 本身也不阻塞，fstat 在同一个 fd 上判定，
- *   窗口从结构上消失（O_NONBLOCK 对普通文件无副作用）。
+ * 前置机制本体在 shared/regular-file.ts（TOCTOU 窗口与挂死面分析见该文件头注）；本
+ * 函数只做角色化错误归一：
+ * - 非常规文件（FIFO/socket/目录/设备）→ JournalCorruptedError（该文件不可作为事件
+ *   流使用——零读取零改动；直接 readFileSync 会永久阻塞，ADR-0190 无看门狗）；
+ * - ENOENT → JournalCorruptedError（文件缺失）；
+ * - EACCES/EPERM/ENOSPC/EROFS/EIO → data_dir_unhealthy；其余读失败 → stream_corrupted
+ *   （storageFault 分诊）。
  */
 function readRegularFileText(filePath: string, role: StorageFileRole): string {
 	const label = ROLE_LABELS[role];
 	let fd: number;
 	try {
-		fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+		fd = openRegularFileSync(filePath).fd;
 	} catch (err) {
+		if (err instanceof NotRegularFileError) {
+			throw new JournalCorruptedError(
+				storageFaultMessage(
+					`${label} path is not a regular file (${err.fileType}): ${filePath}`,
+					"nothing was read and nothing was modified (reading a FIFO/socket/device would block forever)",
+					`move the special file away and restore the real file from a backup; the ${role} cannot be served from a special file`,
+				),
+			);
+		}
 		const code = errCodeOf(err);
 		if (code === "ENOENT") {
 			throw new JournalCorruptedError(
@@ -365,19 +381,8 @@ function readRegularFileText(filePath: string, role: StorageFileRole): string {
 		throw storageFault(err, label, filePath, "read");
 	}
 	try {
-		const stats = fstatSync(fd);
-		if (!stats.isFile()) {
-			throw new JournalCorruptedError(
-				storageFaultMessage(
-					`${label} path is not a regular file (${describeFileType(stats)}): ${filePath}`,
-					"nothing was read and nothing was modified (reading a FIFO/socket/device would block forever)",
-					`move the special file away and restore the real file from a backup; the ${role} cannot be served from a special file`,
-				),
-			);
-		}
 		return readFileSync(fd, "utf8");
 	} catch (err) {
-		if (err instanceof JournalCorruptedError || err instanceof Workflow2Error) throw err;
 		throw storageFault(err, label, filePath, "read");
 	} finally {
 		closeSync(fd);

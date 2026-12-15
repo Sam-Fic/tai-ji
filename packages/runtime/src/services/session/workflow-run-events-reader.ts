@@ -30,15 +30,16 @@
  * - RPC 通道错误（throw → server 中央 catch → sendError）：非 ENOENT 的 fs 错误等
  *   暂时性失败（renderer 据此给重试按钮）。
  */
-import { readFileSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import {
-  BYTES_PER_MB,
   READ_PRECHECK_MAX_BYTES,
   type WorkflowDagReply,
   type WorkflowRunEventsReply,
 } from '@taiji/shared'
 import {
+  JournalCorruptedError,
   parseCallSiteSkeleton,
+  readJournalText,
   type CallSiteSkeleton,
   type WorkflowRunEvent as Workflow2Event,
 } from '@zhushanwen/subagent-core/workflow2'
@@ -56,9 +57,11 @@ import {
   type Workflow2DagPayload,
 } from './workflow2-events-entry.js'
 
-/** workflow2 journal 全量读（逐行复用投影解析器——坏行宽容跳过计 warn，与 tailer 同语义）。 */
+/** workflow2 journal 全量读（journal 原文只读入口 readJournalText——常规文件前置，
+ *  无 heal 写副作用：撕裂尾原样上呈，不在锁外改文件；逐行复用投影解析器——坏行宽容
+ *  跳过计 warn，与 tailer 同语义）。 */
 function readWorkflow2JournalFile(journalPath: string): Workflow2Event[] {
-  const content = readFileSync(journalPath, 'utf8')
+  const content = readJournalText(journalPath)
   const events: Workflow2Event[] = []
   let skipped = 0
   for (const line of content.split('\n')) {
@@ -150,8 +153,11 @@ export class WorkflowRunEventsReader {
     try {
       events = readWorkflow2JournalFile(journalPath)
     } catch (e) {
-      if (isEnoent(e)) {
-        return { sessionId, runId, code: 'record_not_found', message: `workflow journal not found: ${journalPath}` }
+      // 只读入口的三段式领域错误（文件缺失 / 非常规文件——该 journal 不可读）归
+      // record_not_found 结构化错误臂（含 message 全文）；存储根真故障
+      // （data_dir_unhealthy 等）按通道错误上抛（renderer 给重试按钮）。
+      if (e instanceof JournalCorruptedError) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow journal unreadable: ${e.message}` }
       }
       throw e
     }
@@ -182,8 +188,9 @@ export class WorkflowRunEventsReader {
     try {
       events = readWorkflow2JournalFile(journalPath)
     } catch (e) {
-      if (isEnoent(e)) {
-        return { sessionId, runId, code: 'record_not_found', message: `workflow journal not found: ${journalPath}` }
+      // 同 readRunEvents：领域错误（缺失 / 非常规文件）归 record_not_found 结构化臂。
+      if (e instanceof JournalCorruptedError) {
+        return { sessionId, runId, code: 'record_not_found', message: `workflow journal unreadable: ${e.message}` }
       }
       throw e
     }

@@ -136,4 +136,35 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
     const left = readdirSync(runArtifactsDir(ROOT_SID, dir)).filter((name) => name.startsWith(`wf-${OLD_RUN}-`))
     expect(left).toEqual([])
   })
+
+  it('非 sessionId 形态一级目录被跳过（ADR-0141 遍历点纪律：不进路径拼接不误扫）', () => {
+    const expired = NOW - TERMINAL_RUN_RETENTION_MS - 1
+    writeTerminalJournal(OLD_RUN, expired) // 合法树：过期 terminal → 应被清扫
+    const invalidNames = ['bad:sid', '.hidden', 'space id']
+    for (const name of invalidNames) {
+      const invalidRunsDir = join(dir, 'ext-sessions', name, 'workflow', 'runs')
+      mkdirSync(invalidRunsDir, { recursive: true })
+      // 与合法树同形的过期 terminal journal——旧行为会被误扫误删，新行为必须整树跳过
+      writeFileSync(
+        join(invalidRunsDir, `${OLD_RUN}.jsonl`),
+        [
+          {
+            v: 1, seq: 1, ts: expired - 1_000, type: 'run.created',
+            runId: OLD_RUN, rootSessionId: name, workflowName: 'demo',
+            displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
+          },
+          { v: 1, seq: 2, ts: expired, type: 'run.settled', outcome: 'done' },
+        ].map((line) => JSON.stringify(line)).join('\n') + '\n',
+        'utf8',
+      )
+    }
+
+    const result = sweepWorkflowRunRetention(dir, NOW)
+
+    expect(result.deleted).toEqual([OLD_RUN])
+    expect(result.sessionTrees).toBe(1)
+    for (const name of invalidNames) {
+      expect(existsSync(join(dir, 'ext-sessions', name, 'workflow', 'runs', `${OLD_RUN}.jsonl`))).toBe(true)
+    }
+  })
 })

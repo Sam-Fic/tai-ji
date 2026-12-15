@@ -14,7 +14,7 @@ import { JournalCorruptedError, LegacyFormatError, type WorkflowRunEvent } from 
 import { generateWorkflowRunId } from "../domain/ids.ts";
 import { reduce } from "../domain/reduce.ts";
 import { assertNotLegacyRunOnly, listNewFormatRunIds } from "../storage/legacy-guard.ts";
-import { JournalWriter, RESULT_SPILL_THRESHOLD_BYTES, readJournalEvents, workflowRunJournalPath } from "../storage/journal-store.ts";
+import { JournalWriter, RESULT_SPILL_THRESHOLD_BYTES, readJournalEvents, readJournalText, workflowRunJournalPath } from "../storage/journal-store.ts";
 import { SpillWriter, runArtifactsDir } from "../storage/spill.ts";
 import { Workflow2Engine, Workflow2Error, type Workflow2EnginePorts } from "../engine/engine.ts";
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../test-guard/integration-gate.ts";
@@ -449,6 +449,35 @@ return { logged: true };
 		expect(view.logsTruncated).toBe(true);
 		expect(view.logs).toHaveLength(201);
 		expect(delivered).toEqual([{ runId: started.runId, outcome: "done" }]);
+	});
+});
+
+describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
+  `readJournalText：锁外只读入口（常规文件前置 + 零 heal 写副作用）${INTEGRATION_DESCRIBE_SUFFIX}`,
+  () => {
+	it("返回原文全文（含撕裂尾），文件字节不变——heal 写只归持锁者，锁外读不碰盘", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		const raw = `${firstFrameLine()}\n${secondFrameLine()}\n{"v":1,"seq":3,"ts":1700000000002,`;
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, raw, "utf8");
+		const before = readFileSync(path);
+		expect(readJournalText(path)).toBe(raw);
+		expect(readFileSync(path).equals(before)).toBe(true);
+	});
+
+	it("journal 缺失 → stream_corrupted 三段式（零写入）", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		expect(() => readJournalText(path)).toThrow(JournalCorruptedError);
+		expect(() => readJournalText(path)).toThrow(/journal file missing/);
+		expect(() => readJournalText(path)).toThrow(/Recovery:/);
+		expect(existsSync(path)).toBe(false);
+	});
+
+	it("路径是目录（占位）→ not a regular file 三段式", () => {
+		const path = workflowRunJournalPath(ROOT_SID, RUN_ID, dir);
+		mkdirSync(path, { recursive: true });
+		expect(() => readJournalText(path)).toThrow(/not a regular file \(directory\)/);
+		expect(() => readJournalText(path)).toThrow(/Recovery:/);
 	});
 });
 

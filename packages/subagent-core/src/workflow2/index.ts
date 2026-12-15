@@ -59,6 +59,7 @@ export {
 	workflowRunJournalPath,
 	workflowRunLockPath,
 	readJournalEvents,
+	readJournalText,
 	JournalWriter,
 	RESULT_SPILL_THRESHOLD_BYTES,
 	type PendingEvent,

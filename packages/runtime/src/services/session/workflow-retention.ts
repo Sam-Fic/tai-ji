@@ -20,7 +20,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { listNewFormatRunIds, readJournalEvents, reduce, runArtifactsDir, type WorkflowRun, type WorkflowRunEvent } from '@zhushanwen/subagent-core/workflow2'
-import { getSessionStoreDir } from '@taiji/shared/session-store-paths'
+import { getSessionStoreDir, getSessionWorkflowRunsDir, isPiSessionId } from '@taiji/shared/session-store-paths'
 
 /** 终局留存天数（api.md TERMINAL_RUN_RETENTION_DAYS；常量单源本文件，读写同处）。 */
 const TERMINAL_RUN_RETENTION_DAYS = 30
@@ -96,7 +96,13 @@ export function sweepWorkflowRunRetention(dataDir: string, now: number = Date.no
     return result
   }
   for (const sid of entries) {
-    const runsDir = join(storeDir, sid, 'workflow', 'runs')
+    // ADR-0141 遍历点纪律：一级目录名必须过 isPiSessionId 同域校验，非合法形态一律
+    // 跳过——存储树一级目录名即 sessionId，非法名（冒号/空格/前导点/路径片段）不进
+    // 路径拼接，不误扫垃圾目录、无穿越面。
+    if (!isPiSessionId(sid)) continue
+    // 路径纯公式单源（shared getSessionWorkflowRunsDir——禁手拼第二实现，与
+    // journal-store 写侧同一推导）。
+    const runsDir = getSessionWorkflowRunsDir(sid, dataDir)
     if (!existsSync(runsDir)) continue
     result.sessionTrees += 1
     for (const runId of listNewFormatRunIds(runsDir)) {

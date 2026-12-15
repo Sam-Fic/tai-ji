@@ -30,7 +30,10 @@
 // JsonlEventStream.scanFile 的 strategy.isHeader 同构）。日志策略同构注入
 // （调用方按 skippedLines 自持），判定与策略分离。
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, readFileSync } from "node:fs";
+
+import { errorCodeOf } from "../../shared/fs-error.ts";
+import { NotRegularFileError, openRegularFileSync } from "../../shared/regular-file.ts";
 
 /** 换行字节（行边界判定用；UTF-8 多字节序列内部不出现 0x0A，字节级切割安全）。 */
 const NEWLINE_BYTE = 0x0a;
@@ -77,6 +80,9 @@ export interface EventTailChunk<T> { // oe-exempt:20260929:framework:workflow/re
  *
  * - ENOENT → 空结果 + offset 归零（文件未创建 / 已清理——pi 延迟写入同族的
  *   缺省语义，消费方按空流处理）；
+ * - 非常规文件（FIFO/socket/设备/目录）→ 同一缺省家族（空结果 + 偏移归零）：该
+ *   路径不可作为事件流使用，读前常规文件前置拦截（openRegularFileSync），避免
+ *   readFileSync 在无写端 FIFO 上永久阻塞（ADR-0190 无看门狗）；
  * - offset ≥ 文件大小 → 空结果、偏移不动（重复补读的零成本快路径）；
  * - offset > 文件大小 → truncated：从 0 全量重读（文件重建/轮转；重复行去重
  *   归域 fold）；
@@ -93,52 +99,58 @@ export function readEventTail<T>(
    */
   isHeader?: (line: string) => boolean,
 ): EventTailChunk<T> {
+  // 读前常规文件前置（与 journal-store 存储读面同一原语 openRegularFileSync：
+  // O_NONBLOCK open + 同 fd fstat，TOCTOU/挂死面分析见 shared/regular-file.ts 头注）。
+  // 已记偏移后 journal 被替换为 FIFO 的形态（offset>0 ∧ size=0 → 走 truncated 全量
+  // 重读臂）正是 readFileSync 永久阻塞的挂死入口；ADR-0190 无看门狗，必须前置挡住。
+  let fd: number;
   let size: number;
   try {
-    size = statSync(filePath).size;
+    const opened = openRegularFileSync(filePath);
+    fd = opened.fd;
+    size = opened.size;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    // 缺省语义家族（空结果 + 偏移归零，消费方按空流处理）：
+    // - ENOENT：文件未创建 / 已清理（pi 延迟写入同族的缺省语义）；
+    // - 非常规文件（FIFO/socket/设备/目录）：该路径不可作为事件流使用——按同一
+    //   缺省家族降级（游标归零后命中 size===offset 快路径，稳态零成本，不挂死）。
+    // 其余（EACCES/EIO…）按既有纪律原样上抛（调用方 warn 留痕）。
+    if (error instanceof NotRegularFileError || errorCodeOf(error) === "ENOENT") {
       return { events: [], nextOffset: 0, skippedLines: 0, truncated: false };
     }
     throw error;
   }
-  if (size === offset) {
-    return { events: [], nextOffset: offset, skippedLines: 0, truncated: false };
-  }
-  const truncated = offset > size;
-  const start = truncated ? 0 : offset;
-  let buf: Buffer;
   try {
-    buf = readFileSync(filePath);
-  } catch (error) {
-    // stat 与 read 之间被清理（retention prune / rescan 竞态）——与首段 ENOENT 同族
-    // 缺省语义：空结果 + 偏移归零（下次补读从 0 重新收敛）
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { events: [], nextOffset: 0, skippedLines: 0, truncated: false };
+    if (size === offset) {
+      return { events: [], nextOffset: offset, skippedLines: 0, truncated: false };
     }
-    throw error;
-  }
-  // 完整区 = [0, lastNewline+1)——其后是不完整尾行，等下次拼齐
-  const lastNewline = buf.lastIndexOf(NEWLINE_BYTE);
-  if (lastNewline + 1 <= start) {
-    // 起点之后没有新的完整行（例如上次停在同一行内、其后只有半行追加）。
-    // truncated 时起点已归零——无可推进的完整行边界，偏移同样归零（防陈旧偏移
-    // 在空文件/无换行文件上每轮重复判 truncated 重读）。
-    return { events: [], nextOffset: truncated ? 0 : offset, skippedLines: 0, truncated };
-  }
-  const completeText = buf.subarray(start, lastNewline + 1).toString("utf8");
-  const { lines } = splitCompleteLines(completeText);
-  const events: T[] = [];
-  let skippedLines = 0;
-  for (const line of lines) {
-    const parsed = parseLine(line);
-    if (parsed !== undefined) {
-      events.push(parsed);
-      continue;
+    const truncated = offset > size;
+    const start = truncated ? 0 : offset;
+    const buf = readFileSync(fd);
+    // 完整区 = [0, lastNewline+1)——其后是不完整尾行，等下次拼齐
+    const lastNewline = buf.lastIndexOf(NEWLINE_BYTE);
+    if (lastNewline + 1 <= start) {
+      // 起点之后没有新的完整行（例如上次停在同一行内、其后只有半行追加）。
+      // truncated 时起点已归零——无可推进的完整行边界，偏移同样归零（防陈旧偏移
+      // 在空文件/无换行文件上每轮重复判 truncated 重读）。
+      return { events: [], nextOffset: truncated ? 0 : offset, skippedLines: 0, truncated };
     }
-    // 解析器拒绝的行二分：头行命中（合法存在）静默跳过不计数，其余 = 真坏行计数
-    if (isHeader !== undefined && isHeader(line)) continue;
-    skippedLines += 1;
+    const completeText = buf.subarray(start, lastNewline + 1).toString("utf8");
+    const { lines } = splitCompleteLines(completeText);
+    const events: T[] = [];
+    let skippedLines = 0;
+    for (const line of lines) {
+      const parsed = parseLine(line);
+      if (parsed !== undefined) {
+        events.push(parsed);
+        continue;
+      }
+      // 解析器拒绝的行二分：头行命中（合法存在）静默跳过不计数，其余 = 真坏行计数
+      if (isHeader !== undefined && isHeader(line)) continue;
+      skippedLines += 1;
+    }
+    return { events, nextOffset: lastNewline + 1, skippedLines, truncated };
+  } finally {
+    closeSync(fd);
   }
-  return { events, nextOffset: lastNewline + 1, skippedLines, truncated };
 }
