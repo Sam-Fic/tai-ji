@@ -1988,7 +1988,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "消费方（C-ext-05 direct 常驻全集，2026-10-23 ADR-0136 重划终态）：goal_control（extensions/universal/goal）、schedule / schedule_control（extensions/universal/scheduler）、compact_context（extensions/universal/smart-context）、create_managed_session（extensions/universal/session-manager，direct 档经 registerSessionTool 条件展开不写字段）、plan（extensions/universal/plan）、workflow-script / subagent_batch（extensions/universal/subagent-workflow）的注册断言与 JSDoc 注释。与 PS-79 分工：PS-79 登记 ToolExposure 五档分级与 setActiveTools 声明语义，本条登记「缺字段 = direct 缺省」本身。pi 升级时重验：grep dist/core/agent-session.js '_getToolExposure'（?? 兜底值是否仍为 direct）+ types.d.ts exposure 注释 Default 值是否漂移"
+      "note": "消费方（C-ext-05 direct 常驻全集，2026-10-23 ADR-0136 重划终态）：goal_control（extensions/universal/goal）、schedule / schedule_control（extensions/universal/scheduler）、compact_context（extensions/universal/smart-context）、create_managed_session（extensions/universal/session-manager，direct 档经 registerSessionTool 条件展开不写字段）、plan（extensions/universal/plan）、workflow-script / subagent_batch（extensions/universal/subagent-workflow）的注册断言与 JSDoc 注释。与 PS-79 分工：PS-79 登记 ToolExposure 五档分级与 setActiveTools 声明语义，本条登记「缺字段 = direct 缺省」本身。pi 升级时重验：grep dist/core/agent-session.js '_getToolExposure'（?? 兜底值是否仍为 direct）+ types.d.ts exposure 注释 Default 值是否漂移；2026-12 暴露重划新增 direct：send_to_session / read_session_history / set_session_model（session-manager）、subagent_message / subagent_set_model（subagent-workflow）。"
     },
     "verifiedWith": "1.8.0"
   },

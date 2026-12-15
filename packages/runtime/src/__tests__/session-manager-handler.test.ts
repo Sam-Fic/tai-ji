@@ -1805,3 +1805,67 @@ describe('SessionManagerHandler', () => {
   })
 
 })
+
+// ============================================================
+// setModel（2026-12 set_session_model 工具面）
+// ============================================================
+
+describe('SessionManagerHandler — setModel', () => {
+  it('switchModel + setThinkingLevel 串联：回包为两次读回的生效值', async () => {
+    const switchModel = vi.fn().mockResolvedValue('deepseek/deepseek-v4-pro')
+    const setThinkingLevel = vi.fn().mockResolvedValue('high')
+    const opts = makeMockOptions({
+      sessionService: makeMockSessionService({ switchModel, setThinkingLevel } as never),
+    })
+    const handler = new SessionManagerHandler(opts)
+
+    await handler.handle('req-1', 'sid-parent', 'setModel', {
+      sessionId: 's1',
+      provider: 'deepseek',
+      modelId: 'deepseek-v4-pro',
+      thinkingLevel: 'max',
+    })
+
+    expect(switchModel).toHaveBeenCalledWith('s1', 'deepseek', 'deepseek-v4-pro')
+    // pi 的 set_model 会把档位重置为 per-model/全局默认 → 必须显式再落一次解析终值
+    expect(setThinkingLevel).toHaveBeenCalledWith('s1', 'max')
+    expect(respondAt(opts)).toEqual({
+      sessionId: 's1',
+      model: 'deepseek/deepseek-v4-pro',
+      thinkingLevel: 'high', // 读回值（pi 可能钳制），不回显请求值
+    })
+  })
+
+  it('params 形状非法 → error envelope（不流入 sessionService）', async () => {
+    const switchModel = vi.fn()
+    const opts = makeMockOptions({
+      sessionService: makeMockSessionService({ switchModel } as never),
+    })
+    const handler = new SessionManagerHandler(opts)
+
+    await handler.handle('req-1', 'sid-parent', 'setModel', { sessionId: 's1', provider: 'deepseek' })
+
+    expect(switchModel).not.toHaveBeenCalled()
+    expect(String(respondAt(opts).error)).toContain("invalid params for session-manager action 'setModel'")
+  })
+
+  it('模型已切、档位失败 → 错误里如实点明模型已生效（不回滚）', async () => {
+    const switchModel = vi.fn().mockResolvedValue('deepseek/deepseek-v4-pro')
+    const setThinkingLevel = vi.fn().mockRejectedValue(new Error('set_thinking_level failed'))
+    const opts = makeMockOptions({
+      sessionService: makeMockSessionService({ switchModel, setThinkingLevel } as never),
+    })
+    const handler = new SessionManagerHandler(opts)
+
+    await handler.handle('req-1', 'sid-parent', 'setModel', {
+      sessionId: 's1',
+      provider: 'deepseek',
+      modelId: 'deepseek-v4-pro',
+      thinkingLevel: 'max',
+    })
+
+    const payload = respondAt(opts)
+    expect(String(payload.error)).toContain('model switched to "deepseek/deepseek-v4-pro"')
+    expect(String(payload.error)).toContain('set_thinking_level failed')
+  })
+})

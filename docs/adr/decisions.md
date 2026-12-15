@@ -108,6 +108,32 @@ btw 旁路提问（主对话旁开 drawer 辅助对话流）的会话形态定�
 
 > **补记（2026-10-23，可见性重划 + 批量工具改名，同日两轮裁决的终态）**：defer/direct 名单按用户裁决重划（上文名单句已同步）——转常驻（移出 defer）：plan、goal_control、schedule、schedule_control、compact_context、workflow-script、create_managed_session、subagent_batch；转收起（移入 defer）：subagent_manage、subagent_message、workflow_control。批量派发工具 `subagents` 改名 `subagent_batch`（反转 §3.3.4 零改名裁决）并常驻（ADR-0156 决策 3 的常驻裁决与首调可见性论证随改名恢复成立）。改名配套三件：① `WORKFLOW_TOOL_NAMES` 集合（packages/shared/src/constants.ts）加新名并保留旧名——历史会话 toolCall 渲染依赖旧名在集（ADR-0135 同模式）；② permission 旧名展开表加 `subagents → ["subagent_batch"]`（精确规则原地展开，ADR-0135 同机制；登记 [extension-conventions.md](../extensions/extension-conventions.md)「跨包隐式契约」条）；③ 跨工具交叉引用（subagent_start promptGuidelines 的批量入口引用）同批改新名。边界说明：session-manager 由八件套整体 defer 改为 create_managed_session 常驻 + 其余七件 defer——创建入口常驻（模型默认可见可建），管理/终局操作保持低频 defer，delete_session「平时不可见降低误用面」保护语义不变；转收起工具的发现链路 = workflow_run 常驻 description 指名引用 workflow_control（按名检索即达——BM25 排名的高置信经验、非构造性保证，pi@1.0.0 实装锚：检索语料含工具名 = dist/extensions/tool-search/tool.js:85、候选含非活跃 deferred = :149，语义登记 PS-90），subagent_manage/message 经 tool_search 检索激活（激活当轮起 promptSnippet 进系统提示词工具文字清单——pi@1.0.0 实装锚：snippet 表构建不限 exposure = dist/core/agent-session.js:2802-2807、渲染 = 激活集 ∩ 有 snippet = dist/core/system-prompt.js:82，语义登记 PS-89）。
 
+> **补记（2026-12，模型/思考档位工具面 + 暴露重划）**：direct 名单增两件——`set_session_model`、`subagent_set_model`（用户裁决「改模型必须可见」：模型不对是任务进行中的即时纠偏需求，检索一轮等于中断；且新增能力模型不知道存在就不会去检索）。同时 promote 三个主流程节点工具：`send_to_session`、`read_session_history`（完成通知只带 status/stderr/transcript 指针、不携正文，它是取结果的唯一工具通道）、`subagent_message`（续聊节点 + 嵌套 action 形状首调易错）。deferred 终态 = `list_sessions`、`get_session_status`、`abort_session`、`archive_session`、`delete_session`、`subagent_manage`、`message_manage`、`workflow_control`。判据（写死为下次重划口径）：① 主流程链节点 → direct；② 嵌套 schema 首调正确性关键 → direct；③ 链上节点无按名检索入口 → direct；④ 破坏性/终局 → deferred（附误用保护）；⑤ 声明预算按实测字符数登记——本次一次性脚本实测（registerTool 载荷 JSON 序列化，18 工具全量）direct 9 件合计 28,278 字符（重划前 5 件 16,422，+72%；增量 = 三个 promote 6,318 + `set_session_model` 1,890 + `subagent_set_model` 2,364 + 既有工具文案增补），deferred 8 件合计 15,029（重划前 21,347）；新增 direct 的增量须在实施 PR 内实测登记。
+
+### ADR-0218 模型 / 思考档位四象限规则 + 改模型工具面（2026-12 用户裁决）
+
+**决策**：模型与思考档位的解析在三处入口（`create_managed_session`、subagent 派发 `subagent_start` / `subagent_batch` / workflow `agent()`、`set_session_model` / `subagent_set_model`）共用同一张表：
+
+| 输入 | 模型 | 思考等级 |
+|------|------|----------|
+| model + thinking | 按指定 | 按指定；该模型不可用 → **该模型最高可用档** |
+| 仅 thinking | — | **报错**（无显式模型来源时） |
+| 仅 model | 按指定 | **该模型最高可用档** |
+| 都不给（仅 create/派发） | **发起会话当前模型** | **发起会话当前思考等级** |
+
+「显式模型来源」= 工具参数（含 batch 合并后的 run/member 级）∪ agent `.md` frontmatter ∪ 已记账的用户覆盖（set-model 写入的 override）。三者在场任一时 thinking 可单独给出（前端 agent 配置不被「仅传档位」锁死）；全缺席时「仅 thinking」立即报错退回自纠，不套在继承模型上猜。
+
+「最高可用档」语义与 pi 的 `getSupportedThinkingLevels` 逐字对齐（`node_modules/@earendil-works/pi-ai/dist/models.js`）：非 reasoning → `off`；reasoning 无 `thinkingLevelMap` → `off..high`（`xhigh`/`max` 必须由 map 显式声明）；有 map → `off..high` 仅被显式 `null` 排除、`xhigh`/`max` 需显式非 undefined 条目。实现分两份镜像（`packages/subagent-core/src/execution/assembly/model-resolver.ts` 与 `extensions/universal/session-manager/src/model-param.ts`）——core 不能 import 扩展侧包，反之亦然；生效值仍以 `get_state` 读回为准（pi 侧 `clampThinkingLevel` 是第二层）。
+
+**语义变更（替换旧零宽容原则）**：显式档位不可用不再抛错，钳到同一模型的最高可用档——同模型内换档不构成「用 X 实际用 Y」，且一次调用只提交一个模型选择；模型本身的错误（不存在 / 无凭据）仍一律抛错，不降级。仅 thinking 无模型来源从「套在继承模型上」改为失败。
+
+**改模型工具面**（`set_session_model` / `subagent_set_model`，均 direct 常驻）：`set_session_model` 经 `SESSION_MANAGER_MARKER` 新增 `setModel` action 复用 runtime `sessionService.switchModel`（激活前置：冷会话 restore 拉活并常驻；快照自愈；`get_state` 读回；三状态失效；错误分型），随后显式 `setThinkingLevel`——pi 的 `set_model` 会把档位重置为 per-model/全局默认，不能依赖联动值。`subagent_set_model` 在扩展进程内直调 `getSubagentService().setModel`（`subagent.setModel` 的 runtime gateway 只为 renderer 而存在，工具不需要绕行）；活进程场景「模型立即生效、档位记录到下一回合生效」如实分列回执。
+
+**不采用**：thinking 单独给出时静默套用继承模型（歧义留在系统里）；档位不可用时回退到 pi 默认 medium（不是最高档）；为 set-model 新写一套模型切换编排（复制激活/自愈/读回/广播四件事）；用 `pi.setModel` 改会话模型（runtime 不监听 `model_select`，`session.modelId` 与 renderer 状态会与引擎劈叉）；给 subagent 的引擎协议加档位参数做热切（两条 RPC 串行会留「模型切了档位没切」的半态，记录路径语义确定）。
+
+**登记**：实装 = `packages/subagent-core/src/execution/assembly/model-resolver.ts`（四象限 + `ctxThinking`）、`.../assembly/model-config-service.ts`（档位缓存）、`extensions/universal/subagent-workflow/src/model-events.ts`（`thinking_level_select` 刷新）、`extensions/universal/session-manager/src/model-param.ts`（目录全等 + 档位解析）、`.../src/index.ts`（create / set_session_model）、`packages/extension-protocol/src/extensions/session-manager/`（`setModel` action + `thinkingLevel` 字段）、`packages/runtime/src/transport/session-manager-handler.ts`（`handleSetModel`）；工具暴露重划见 ADR-0136 2026-12 补记。
+
+
 ## 通信与协议
 
 ### ADR-0055 MessageBus：per-session 消息分发 SSOT

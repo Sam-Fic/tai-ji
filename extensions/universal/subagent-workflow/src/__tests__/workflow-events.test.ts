@@ -1094,11 +1094,12 @@ describe("runSettledEffects：三步固定顺序", () => {
 // completion-signal-delivery D8② 增补 agent_settled（wf-done 通知对账步入口②，
 // 注册位 = session_start 之后），序列 6 → 7。
 
-/** 锁定的注册顺序（波 2 后 6 事件 + D8② 对账订阅 = 7 事件序列，逐位不变契约）。 */
+/** 锁定的注册顺序（波 2 后 6 事件 + D8② 对账订阅 + 2026-12 档位继承刷新 = 8 事件序列，逐位不变契约）。 */
 const EXPECTED_REGISTRATION_ORDER = [
   "session_start",
   "agent_settled",
   "model_select",
+  "thinking_level_select",
   "session_tree",
   "session_before_fork",
   "session_before_switch",
@@ -1106,7 +1107,7 @@ const EXPECTED_REGISTRATION_ORDER = [
 ] as const;
 
 describe("setupWorkflowDomain pi.on 注册顺序", () => {
-  it("7 个事件按锁定序列逐位注册（跨域 setup* 调用原位、不改变序列；agent_settled = D8② 对账步入口②）", () => {
+  it("8 个事件按锁定序列逐位注册（跨域 setup* 调用原位、不改变序列；thinking_level_select = 档位继承刷新）", () => {
     const { pi, handlers } = makePi();
     setupWorkflowDomain(pi);
 

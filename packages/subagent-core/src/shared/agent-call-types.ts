@@ -127,13 +127,19 @@ export interface AgentCallOpts { // oe-exempt:20261023:framework:调用契约接
   schema?: Record<string, unknown>;
  /**
  * Model to use (e.g. "router-openai/glm-5.1").
- * When omitted, pi's default model is used.
+ * Resolution order (top wins): this field > agent .md frontmatter model > the main agent's
+ * current model (2026-12 four-quadrant rule). An explicit model that does not exist throws —
+ * never silently substituted.
  */
   model?: string;
  /**
  * Thinking level override (e.g. "high", "medium", "low").
- * M2: Added to align with subagent path's ExecuteOptions.thinkingLevel.
- * When omitted, agent .md frontmatter thinkingLevel is used (via resolveIdentity/getAgentConfig).
+ * Rules (2026-12, same table as `subagent_start` / session create):
+ *   - with a model (this call or agent frontmatter) → that level, or the model's highest
+ *     available level when the level is not supported;
+ *   - without any explicit model source → rejected (a level alone has no model to belong to);
+ *   - model only (no thinking) → the model's highest available level;
+ *   - neither → the main agent's current thinking level.
  */
   thinkingLevel?: string;
  /** Scene name passed through to the worker for model-selection hints. */

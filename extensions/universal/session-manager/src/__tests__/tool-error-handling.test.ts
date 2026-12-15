@@ -86,19 +86,27 @@ describe("U5-A4 tool-error-handling", () => {
 		expect(JSON.parse(result.content[0].text)).toEqual({ queued: true });
 	});
 
-	it("all 8 tools handle null gracefully（cancelled throw）", async () => {
+	it("all 9 tools handle null gracefully（cancelled throw）", async () => {
 		const { registered, ctx } = createToolHarness(vi.fn().mockResolvedValue(null));
+		// set_session_model 的 model 必须能在目录里全等命中（写操作 fail-closed），
+		// 故该工具走带 modelRegistry 的 ctx；其余工具的 ctx 形态不变。
+		const catalog = [{ provider: "deepseek", id: "deepseek-v4-pro", reasoning: true }];
 		for (const tool of registered) {
 			const params = tool.name === "create_managed_session"
 				? { cwd: "/tmp" }
-				: tool.name === "send_to_session"
-					? { sessionId: "s1", prompt: "hi" }
-					: tool.name === "read_session_history"
-						? { sessionId: "s1" }
-						: tool.name === "list_sessions"
-							? {}
-							: { sessionId: "s1" };
-			await expect(tool.execute("call-1", params, undefined, undefined, ctx)).rejects.toThrow(
+				: tool.name === "set_session_model"
+					? { sessionId: "s1", model: "deepseek/deepseek-v4-pro" }
+					: tool.name === "send_to_session"
+						? { sessionId: "s1", prompt: "hi" }
+						: tool.name === "read_session_history"
+							? { sessionId: "s1" }
+							: tool.name === "list_sessions"
+								? {}
+								: { sessionId: "s1" };
+			const toolCtx = tool.name === "set_session_model"
+				? { ...ctx, modelRegistry: { getAvailable: () => catalog } }
+				: ctx;
+			await expect(tool.execute("call-1", params, undefined, undefined, toolCtx)).rejects.toThrow(
 				/cancelled/,
 			);
 		}
